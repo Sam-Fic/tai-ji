@@ -27,7 +27,6 @@ export function createMemberRecord(
     task: defaults.task,
     slug: defaults.slug,
     status: "running",
-    mode: "background",
     startedAt: 1000,
     mainSessionId: defaults.mainSessionId,
     parentSubagentId: undefined,

@@ -13,7 +13,7 @@
 // customType 与既有 `subagent-identity`（session 文件首行身份 entry）同族命名
 //（连字符风格）；custom entry 由 pi 写进 session JSONL，不进 LLM context。
 
-import type { SubagentOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
+import type { TurnOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
 import type { SubagentModelSource } from "../domain/subagent-model.ts";
 
 /** 自描述 record entry 的 customType。写点字面量与本常量的等值由
@@ -83,7 +83,12 @@ export interface SubagentSettledEntryData {
   /** 占用两态（永久会话模型）：终态收敛为 idle + stopReason 表达「为什么停」。 */
   status: "idle";
   stopReason: SubagentStopReason;
-  outcome?: SubagentOutcome;
+  /**
+   * 终局三态（completed/failed/cancelled）。[Batch B-2 改名] 磁盘键 outcome →
+   * turnOutcome：写侧只写新键，旧条目的 `outcome` 键由解析层归一兼容读（B0-21
+   * 冻结键承载位随改名更新）。
+   */
+  turnOutcome?: TurnOutcome;
   error?: string;
   endedAt: number;
   /** 统计终值（record-settled 事件同源）。 */
@@ -98,7 +103,7 @@ export interface SubagentSettledEntryData {
    * 引擎自描述定位符（session-reader 末条锚定依赖——sessionRef 双键取自本条，
    * 不升级则 zcode 锚链兜底对新记录失效，D1 版本门补齐清单同款义务）。
    */
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string };
+  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
   sessionFile?: string;
   /** 终局结果全文（一次性写——事件文件只存摘要锚，本条目是全文唯一落点）。 */
   result?: string;

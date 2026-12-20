@@ -168,7 +168,7 @@ export class EngineNotFoundError extends Error {
  *
  * [D6 改造（ADR-0079）] singletons 只服务 shared-service 引擎（进程级懒加载单例）；
  * per-window 引擎不进 singletons——窗口实例由窗口对象持有（window-instances 表 +
- * routing/chat-rounds 的窗口状态），getEngine 对其返回**同步只读代理**（见
+ * routing/chat-turns 的窗口状态），getEngine 对其返回**同步只读代理**（见
  * readOnlyEngineProxy）。readOnlyProxies 是代理的实现缓存（代理无进程无连接，纯
  * manifest 快照读——缓存的是快照读侧，不是活实例；descriptor 覆盖重注册时清掉）。
  */
@@ -233,7 +233,7 @@ export class WindowScopeEngineError extends Error {
         `be a permanently undisposed orphan). Sync read-only members (capabilities / listModels / ` +
         `validateModel) read the manifest snapshot directly. Recovery: resolve the engine through ` +
         `the window-instance resolution point for your dispatch window (workflow run: ` +
-        `resolveWorkflowWindowEnginePort; chat round: ChatRounds.resolveRoundEnginePort) or the ` +
+        `resolveWorkflowWindowEnginePort; chat round: ChatTurns.resolveRoundEnginePort) or the ` +
         `engine gateway injected at the SAR probe/getEngineFn seam.`,
     );
     this.name = "WindowScopeEngineError";
@@ -256,7 +256,7 @@ export class WindowScopeEngineError extends Error {
  * 引擎改走协议 RPC（连接级）——代理面绑定 staticModelListOf(descriptor.manifest)
  * 纯快照映射（永不触碰连接：经代理 spawn = 无人登记的孤儿连接，正是本代理要拦的
  * 形态；无静态枚举引擎按 null 降级，与快照时代语义保形）。活清单经窗口实例
- * （resolveWorkflowWindowEnginePort / ChatRounds.resolveRoundEnginePort）取。
+ * （resolveWorkflowWindowEnginePort / ChatTurns.resolveRoundEnginePort）取。
  */
 function readOnlyEngineProxy(id: string, descriptor: CliEngineDescriptor): EnginePort {
   const engine = descriptor.portFactory();

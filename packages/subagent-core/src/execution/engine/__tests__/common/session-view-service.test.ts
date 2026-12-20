@@ -58,7 +58,6 @@ function makeRecord(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot
     engine: "zcode",
     engineHandle: {
       sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-      poolKey: "shared",
     },
     ...overrides,
   };
@@ -82,17 +81,15 @@ describe("parseEngineHandle（唯一 guard）", () => {
     expect(
       parseEngineHandle({
         sessionRef: { sessionId: "s", dbPath: "db.sqlite" },
-        poolKey: "shared",
         eventsPath: "/tmp/j.jsonl",
       }),
     ).toEqual({
       sessionRef: { sessionId: "s", dbPath: "db.sqlite" },
-      poolKey: "shared",
       eventsPath: "/tmp/j.jsonl",
     });
     expect(
-      parseEngineHandle({ sessionRef: { sessionId: "s" }, poolKey: "shared" }),
-    ).toEqual({ sessionRef: { sessionId: "s" }, poolKey: "shared" });
+      parseEngineHandle({ sessionRef: { sessionId: "s" } }),
+    ).toEqual({ sessionRef: { sessionId: "s" } });
   });
 
   it("坏形状整体拒绝：非对象 / poolKey 缺失或空 / sessionRef 非法", () => {
@@ -101,19 +98,19 @@ describe("parseEngineHandle（唯一 guard）", () => {
     expect(parseEngineHandle({ sessionRef: {}, poolKey: "" })).toBeUndefined();
     expect(parseEngineHandle({ sessionRef: {}, poolKey: 1 })).toBeUndefined();
     expect(parseEngineHandle({ poolKey: "shared" })).toBeUndefined();
-    expect(parseEngineHandle({ sessionRef: [], poolKey: "shared" })).toBeUndefined();
+    expect(parseEngineHandle({ sessionRef: [] })).toBeUndefined();
   });
 
   it("sessionRef 含非 string 值 → 整体拒绝（收敛选 extractor 严格版）", () => {
     expect(
-      parseEngineHandle({ sessionRef: { sessionId: "s", n: 1 }, poolKey: "shared" }),
+      parseEngineHandle({ sessionRef: { sessionId: "s", n: 1 } }),
     ).toBeUndefined();
   });
 
   it("eventsPath 空串视为缺省", () => {
     expect(
-      parseEngineHandle({ sessionRef: {}, poolKey: "shared", eventsPath: "" }),
-    ).toEqual({ sessionRef: {}, poolKey: "shared" });
+      parseEngineHandle({ sessionRef: {}, eventsPath: "" }),
+    ).toEqual({ sessionRef: {} });
   });
 });
 
@@ -127,7 +124,7 @@ describe("extractEngineId / resolveEngineRouteId（引擎路由裁决单点）",
 
   it("engineHandle 在场但 sessionRef 为空（无原生锚）→ 仍走 pi 缺省", () => {
     expect(
-      extractEngineId(makeRecord({ engine: undefined, engineHandle: { sessionRef: {}, poolKey: "shared" } })),
+      extractEngineId(makeRecord({ engine: undefined, engineHandle: { sessionRef: {} } })),
     ).toBe("pi");
   });
 
@@ -254,7 +251,6 @@ describe("降级链编排", () => {
     const record = makeRecord({
       engineHandle: {
         sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-        poolKey: "shared",
         eventsPath,
       },
     });
@@ -328,7 +324,6 @@ describe("降级链编排", () => {
     const record = makeRecord({
       engineHandle: {
         sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-        poolKey: "shared",
         eventsPath,
       },
     });
@@ -446,7 +441,6 @@ describe("②级重放派生视图 parity（基准 = 收敛前 runtime 手写链
       ...recordOverrides,
       engineHandle: {
         sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-        poolKey: "shared",
         eventsPath,
       },
     });
@@ -566,7 +560,6 @@ describe("②级重放派生视图 parity（基准 = 收敛前 runtime 手写链
       result: "fallback",
       engineHandle: {
         sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-        poolKey: "shared",
         eventsPath: outsidePath,
       },
     });
@@ -581,7 +574,6 @@ describe("②级重放派生视图 parity（基准 = 收敛前 runtime 手写链
       result: "r",
       engineHandle: {
         sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-        poolKey: "shared",
         eventsPath,
       },
     });
@@ -604,7 +596,6 @@ describe("message_end 携带 error 的记账语义（现役 zcode 不产出，�
     const record = makeRecord({
       engineHandle: {
         sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-        poolKey: "shared",
         eventsPath,
       },
     });
@@ -623,7 +614,6 @@ describe("message_end 携带 error 的记账语义（现役 zcode 不产出，�
     const record = makeRecord({
       engineHandle: {
         sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-        poolKey: "shared",
         eventsPath,
       },
     });
@@ -648,7 +638,6 @@ describe("message_end 携带 error 的记账语义（现役 zcode 不产出，�
     const record = makeRecord({
       engineHandle: {
         sessionRef: { sessionId: "sess-1", dbPath: ".zcode/cli/db/db.sqlite" },
-        poolKey: "shared",
         eventsPath,
       },
     });

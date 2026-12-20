@@ -99,14 +99,14 @@ describe("reconstructFromFile", () => {
     it("单 assistant message → 1 turn，text/usage 正确", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 500 }),
+        identityEntry({ id: "bg-1", agent: "worker", task: "do it", startedAt: 500 }),
         assistantEntry([{ type: "text", text: "hello world" }]),
       ]);
       const rec = reconstructFromFile(filePath);
       expect(rec).toBeDefined();
       expect(rec!.id).toBe("bg-1");
       expect(rec!.agent).toBe("worker");
-      expect(rec!.mode).toBe("background");
+      expect(rec!.status).toBe("idle"); /* [Batch B-4] mode 断言退役 */
       expect(rec!.task).toBe("do it");
       expect(rec!.status).toBe("idle");
       expect(rec!.turns).toHaveLength(1);
@@ -119,7 +119,7 @@ describe("reconstructFromFile", () => {
     it("thinking block 累积进 turn.thinking", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([
           { type: "thinking", thinking: "let me think" },
           { type: "text", text: "answer" },
@@ -133,7 +133,7 @@ describe("reconstructFromFile", () => {
     it("多 assistant message → 多 turn，result 用空行拼接", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "first" }], { ts: 1000 }),
         assistantEntry([{ type: "text", text: "second" }], { ts: 2000, parentId: undefined }),
       ]);
@@ -146,7 +146,7 @@ describe("reconstructFromFile", () => {
     it("空正文（无 text block）→ result 空串保真（§3.3.3 空正文语义：空串 = 无文本输出，非异常）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "toolCall", id: "tc-1", name: "bash", arguments: {} }], { ts: 1000 }),
         toolResultEntry("tc-1", "bash", { text: "ok" }),
         assistantEntry([], { ts: 2000 }),
@@ -161,7 +161,7 @@ describe("reconstructFromFile", () => {
     it("读出 identity 里的 mainSessionId", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100, mainSessionId: "sess-A" }),
+        identityEntry({ id: "bg-1", agent: "w", task: "t", startedAt: 100, mainSessionId: "sess-A" }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -171,7 +171,7 @@ describe("reconstructFromFile", () => {
     it("旧文件 identity 写 parentSessionId → fallback 读到 mainSessionId（向后兼容）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100, parentSessionId: "sess-legacy" }),
+        identityEntry({ id: "bg-1", agent: "w", task: "t", startedAt: 100, parentSessionId: "sess-legacy" }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -181,7 +181,7 @@ describe("reconstructFromFile", () => {
     it("identity 无 mainSessionId（旧文件）→ mainSessionId 为 undefined", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "bg-1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -191,7 +191,7 @@ describe("reconstructFromFile", () => {
     it("读出 identity 里的 slug", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", slug: "extract-urls", startedAt: 100 }),
+        identityEntry({ id: "bg-1", agent: "w", task: "t", slug: "extract-urls", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -201,7 +201,7 @@ describe("reconstructFromFile", () => {
     it("旧文件 identity 无 slug → 兜底空串（向后兼容）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "bg-1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -211,7 +211,7 @@ describe("reconstructFromFile", () => {
     it("读出 identity 里的 parentSubagentId/depth（递归层级）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "run-2", agent: "w", mode: "background", task: "t", startedAt: 100, mainSessionId: "sess-A", parentSubagentId: "run-1", depth: 2 }),
+        identityEntry({ id: "run-2", agent: "w", task: "t", startedAt: 100, mainSessionId: "sess-A", parentSubagentId: "run-1", depth: 2 }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -222,7 +222,7 @@ describe("reconstructFromFile", () => {
     it("旧文件无 parentSubagentId/depth → 兜底 undefined/0（顶层）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100, mainSessionId: "sess-A" }),
+        identityEntry({ id: "bg-1", agent: "w", task: "t", startedAt: 100, mainSessionId: "sess-A" }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -233,7 +233,7 @@ describe("reconstructFromFile", () => {
     it("endedAt 为最后一条 entry 的时间戳（非 now）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "bg-1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "first" }], { ts: 1000 }),
         assistantEntry([{ type: "text", text: "second" }], { ts: 5000, parentId: undefined }),
       ]);
@@ -249,7 +249,7 @@ describe("reconstructFromFile", () => {
     it("toolCall + toolResult → InternalToolCall done", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([
           { type: "toolCall", id: "call-1", name: "read", arguments: { path: "/x.ts" } },
         ]),
@@ -266,7 +266,7 @@ describe("reconstructFromFile", () => {
     it("toolResult isError → InternalToolCall failed", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([
           { type: "toolCall", id: "call-1", name: "bash", arguments: { command: "false" } },
         ]),
@@ -280,7 +280,7 @@ describe("reconstructFromFile", () => {
     it("孤儿 toolResult（无匹配 toolCall）→ 丢弃，不崩", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "ok" }]),
         toolResultEntry("nonexistent", "read"),
       ]);
@@ -297,7 +297,7 @@ describe("reconstructFromFile", () => {
     it("stopReason=error → lastError + error 字段", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "partial" }], {
           stopReason: "error", errorMessage: "API timeout",
         }),
@@ -311,7 +311,7 @@ describe("reconstructFromFile", () => {
     it("stopReason=aborted 无 errorMessage → lastError = 'aborted'", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "" }], { stopReason: "aborted" }),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -322,7 +322,7 @@ describe("reconstructFromFile", () => {
     it("前序 error 但最后 stop → lastError 保留（[subagent-observability §3.3.5 u3 收编] 错误事实只追加不清除——与 SDK reducer 新语义镜像一致），status=done", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "oops" }], {
           stopReason: "error", errorMessage: "transient", ts: 1000,
         }),
@@ -344,7 +344,7 @@ describe("reconstructFromFile", () => {
     it("tool_start + tool_end + turn_end 条目", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([
           { type: "toolCall", id: "c1", name: "read", arguments: { path: "/x.ts" } },
         ]),
@@ -382,7 +382,7 @@ describe("reconstructFromFile", () => {
     it("有 identity 但无 assistant message → undefined", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
       ]);
       expect(reconstructFromFile(filePath)).toBeUndefined();
     });
@@ -391,7 +391,7 @@ describe("reconstructFromFile", () => {
       const fd = fs.openSync(filePath, "w");
       fs.writeSync(fd, `${JSON.stringify(headerLine())}\n`);
       fs.writeSync(fd, "THIS IS NOT JSON\n");
-      fs.writeSync(fd, `${JSON.stringify(identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }))}\n`);
+      fs.writeSync(fd, `${JSON.stringify(identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }))}\n`);
       fs.writeSync(fd, `${JSON.stringify(assistantEntry([{ type: "text", text: "survived" }]))}\n`);
       fs.closeSync(fd);
       const rec = reconstructFromFile(filePath);
@@ -417,7 +417,7 @@ describe("reconstructFromFile", () => {
     it("首行（header 位）损坏 JSON → 跳过该行，后续行仍解析", () => {
       const fd = fs.openSync(filePath, "w");
       fs.writeSync(fd, "CORRUPTED FIRST LINE\n");
-      fs.writeSync(fd, `${JSON.stringify(identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }))}\n`);
+      fs.writeSync(fd, `${JSON.stringify(identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }))}\n`);
       fs.writeSync(fd, `${JSON.stringify(assistantEntry([{ type: "text", text: "after corrupt header" }]))}\n`);
       fs.closeSync(fd);
       const rec = reconstructFromFile(filePath);
@@ -433,7 +433,7 @@ describe("reconstructFromFile", () => {
     it("identity custom entry 的 data 非法（缺 task）→ undefined", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", startedAt: 100 }), // 缺 task
+        identityEntry({ id: "r1", agent: "w", startedAt: 100 }), // 缺 task
         assistantEntry([{ type: "text", text: "orphan identity" }]),
       ]);
       expect(reconstructFromFile(filePath)).toBeUndefined();
@@ -442,7 +442,7 @@ describe("reconstructFromFile", () => {
     it("model_change → model = provider/modelId（多次出现时后写覆盖）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         { type: "model_change", provider: "p1", modelId: "m1", timestamp: new Date(500).toISOString() },
         assistantEntry([{ type: "text", text: "first" }], { ts: 1000 }),
         { type: "model_change", provider: "p2", modelId: "m2", timestamp: new Date(1500).toISOString() },
@@ -455,7 +455,7 @@ describe("reconstructFromFile", () => {
     it("model_change 字段非字符串（provider 缺失）→ model 保持缺席 undefined（[R4/D6-①] 空串哨兵退役）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         { type: "model_change", provider: 42, modelId: "m1", timestamp: new Date(500).toISOString() },
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
@@ -466,7 +466,7 @@ describe("reconstructFromFile", () => {
     it("thinking_level_change → thinkingLevel 恢复；无该 entry → undefined", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         { type: "thinking_level_change", thinkingLevel: "high", timestamp: new Date(500).toISOString() },
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
@@ -475,7 +475,7 @@ describe("reconstructFromFile", () => {
 
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const withoutLevel = reconstructFromFile(filePath);
@@ -485,7 +485,7 @@ describe("reconstructFromFile", () => {
     it("entry.timestamp 非法（Date.parse NaN）→ endedAt 回落 message.timestamp", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         { ...(assistantEntry([{ type: "text", text: "bad ts" }], { ts: 7777 }) as Record<string, unknown>), timestamp: "not-a-date" },
       ]);
       const rec = reconstructFromFile(filePath);
@@ -495,7 +495,7 @@ describe("reconstructFromFile", () => {
     it("assistant message 无 content（非数组）→ 空 turn，usage 与 stopReason 均被跳过", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         {
           type: "message",
           timestamp: new Date(3000).toISOString(),
@@ -523,7 +523,7 @@ describe("reconstructFromFile", () => {
     it("assistant message content 合法但无 usage → totalTokens 0，正常重建", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         {
           type: "message",
           timestamp: new Date(1000).toISOString(),
@@ -543,7 +543,7 @@ describe("reconstructFromFile", () => {
     it("孤儿 toolCall（toolResult 未到达）→ toolCalls 空，turn_end label 兜底 'turn'", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "toolCall", id: "c1", name: "read", arguments: { path: "/x" } }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -556,7 +556,7 @@ describe("reconstructFromFile", () => {
     it("stopReason 非 error/aborted/stop（如 length）→ lastError 保持前值不清除", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "text", text: "oops" }], {
           stopReason: "error", errorMessage: "transient", ts: 1000,
         }),
@@ -570,7 +570,7 @@ describe("reconstructFromFile", () => {
     it("toolResult 配对 → result.content/details 透传，startedTs 取 assistant timestamp", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100 }),
         assistantEntry([{ type: "toolCall", id: "c9", name: "bash", arguments: { command: "ls" } }]),
         toolResultEntry("c9", "bash", { text: "file1\nfile2" }),
       ]);
@@ -583,7 +583,7 @@ describe("reconstructFromFile", () => {
     it("identity 的 worktree/forkDepth 经展开透传到 record（[modeless 波1] chatMode 读侧丢弃）", () => {
       writeJsonl([
         headerLine(),
-        identityEntry({ id: "r1", agent: "w", mode: "background", task: "t", startedAt: 100, chatMode: true, worktree: true, forkDepth: 2 }),
+        identityEntry({ id: "r1", agent: "w", task: "t", startedAt: 100, chatMode: true, worktree: true, forkDepth: 2 }),
         assistantEntry([{ type: "text", text: "ok" }]),
       ]);
       const rec = reconstructFromFile(filePath);
@@ -649,7 +649,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
   it("identity 之后的 model_change 不捕获（找到即停）", () => {
     writeRaw([
       JSON.stringify(headerLine()),
-      JSON.stringify(identityEntry({ id: "bg-8", agent: "w", mode: "background", task: "t", startedAt: 1 })),
+      JSON.stringify(identityEntry({ id: "bg-8", agent: "w", task: "t", startedAt: 1 })),
       JSON.stringify({ type: "model_change", provider: "late", modelId: "m", timestamp: new Date(900).toISOString() }),
     ]);
     // [R4/D6-①] 缺席语义：identity 之后途经的 model_change 不捕获 → undefined
@@ -672,7 +672,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
     writeRaw([
       JSON.stringify(headerLine()),
       fillerLine,
-      JSON.stringify(identityEntry({ id: "bg-tail", agent: "w", mode: "background", task: "t", startedAt: 7 })),
+      JSON.stringify(identityEntry({ id: "bg-tail", agent: "w", task: "t", startedAt: 7 })),
     ]);
     expect(readIdentityHeader(filePath)).toBeUndefined();
     const tail = readIdentityTail(filePath);
@@ -687,8 +687,8 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
     writeRaw([
       JSON.stringify(headerLine()),
       fillerLine,
-      JSON.stringify(identityEntry({ id: "bg-old", agent: "w", mode: "background", task: "t", startedAt: 1 })),
-      JSON.stringify(identityEntry({ id: "bg-new", agent: "w", mode: "background", task: "t2", startedAt: 2 })),
+      JSON.stringify(identityEntry({ id: "bg-old", agent: "w", task: "t", startedAt: 1 })),
+      JSON.stringify(identityEntry({ id: "bg-new", agent: "w", task: "t2", startedAt: 2 })),
     ]);
     expect(readIdentityTail(filePath)?.id).toBe("bg-new");
     expect(readIdentityAnywhere(filePath)?.id).toBe("bg-new");
@@ -699,7 +699,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
       JSON.stringify(headerLine()),
       fillerLine,
       '{"type":"custom","customType":"subagent-identity","data":{"id":"trunc"', // 截断行
-      JSON.stringify(identityEntry({ id: "bg-after-trunc", agent: "w", mode: "background", task: "t", startedAt: 3 })),
+      JSON.stringify(identityEntry({ id: "bg-after-trunc", agent: "w", task: "t", startedAt: 3 })),
     ]);
     expect(readIdentityTail(filePath)?.id).toBe("bg-after-trunc");
   });
@@ -707,7 +707,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
   it("旧 identity（parentSessionId、无 slug/depth）→ mainSessionId fallback + slug 兜底空串 + depth 0", () => {
     writeRaw([
       JSON.stringify(headerLine()),
-      JSON.stringify(identityEntry({ id: "bg-old", agent: "w", mode: "background", task: "t", startedAt: 1, parentSessionId: "sess-legacy" })),
+      JSON.stringify(identityEntry({ id: "bg-old", agent: "w", task: "t", startedAt: 1, parentSessionId: "sess-legacy" })),
     ]);
     expect(readIdentityHeader(filePath)).toMatchObject({
       id: "bg-old",
@@ -721,7 +721,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
   it("identity 的 worktree 透传到轻量 recon（[modeless 波1] chatMode 读侧丢弃——旧文件残留键忽略）", () => {
     writeRaw([
       JSON.stringify(headerLine()),
-      JSON.stringify(identityEntry({ id: "bg-chat", agent: "w", mode: "background", task: "t", startedAt: 1, chatMode: true, worktree: true })),
+      JSON.stringify(identityEntry({ id: "bg-chat", agent: "w", task: "t", startedAt: 1, chatMode: true, worktree: true })),
     ]);
     expect(readIdentityHeader(filePath)).toMatchObject({ worktree: true });
   });
@@ -729,7 +729,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
   it("identity data 非法（缺 task）→ 各入口 undefined", () => {
     writeRaw([
       JSON.stringify(headerLine()),
-      JSON.stringify(identityEntry({ id: "bg-bad", agent: "w", mode: "background", startedAt: 1 })), // 缺 task
+      JSON.stringify(identityEntry({ id: "bg-bad", agent: "w", startedAt: 1 })), // 缺 task
     ]);
     expect(readIdentityHeader(filePath)).toBeUndefined();
     expect(readIdentityTail(filePath)).toBeUndefined();
@@ -739,7 +739,7 @@ describe("轻量 identity 扫描（readIdentityHeader / readIdentityTail / readI
   it("损坏行（无特征串）预筛跳过，identity 行仍命中", () => {
     writeRaw([
       "THIS IS NOT JSON",
-      JSON.stringify(identityEntry({ id: "bg-prefilter", agent: "w", mode: "background", task: "t", startedAt: 5 })),
+      JSON.stringify(identityEntry({ id: "bg-prefilter", agent: "w", task: "t", startedAt: 5 })),
     ]);
     expect(readIdentityHeader(filePath)?.id).toBe("bg-prefilter");
   });
@@ -775,7 +775,7 @@ describe("[H2 S3] identity 面 origin/parentRunId 透传", () => {
 
   it("往返保真：identity(origin=workflow, parentRunId) → 全量重建 + 轻量扫描均透传", () => {
     writeOriginJsonl({
-      id: "bg-wf", agent: "worker", mode: "background", task: "wf task", startedAt: 10,
+      id: "bg-wf", agent: "worker", task: "wf task", startedAt: 10,
       origin: "workflow", parentRunId: "wf-run-9",
     });
 
@@ -791,7 +791,7 @@ describe("[H2 S3] identity 面 origin/parentRunId 透传", () => {
   });
 
   it("缺省负向：旧 identity（无 origin/parentRunId）→ 重建两字段 undefined（= tool 语义）", () => {
-    writeOriginJsonl({ id: "bg-old", agent: "w", mode: "background", task: "t", startedAt: 1 });
+    writeOriginJsonl({ id: "bg-old", agent: "w", task: "t", startedAt: 1 });
 
     expect(reconstructFromFile(filePath)!.origin).toBeUndefined();
     expect(reconstructFromFile(filePath)!.parentRunId).toBeUndefined();
@@ -801,7 +801,7 @@ describe("[H2 S3] identity 面 origin/parentRunId 透传", () => {
 
   it("非法值检查：origin 非白名单 / parentRunId 非 string → 检查归一 undefined（不抛）", () => {
     writeOriginJsonl({
-      id: "bg-bad", agent: "w", mode: "background", task: "t", startedAt: 1,
+      id: "bg-bad", agent: "w", task: "t", startedAt: 1,
       origin: "bogus", parentRunId: 42,
     });
 
@@ -815,7 +815,7 @@ describe("[H2 S3] identity 面 origin/parentRunId 透传", () => {
 
   it("origin=tool 显式值 → 透传保留（负向判定 `!== \"workflow\"` 依赖真实值）", () => {
     writeOriginJsonl({
-      id: "bg-tool", agent: "w", mode: "background", task: "t", startedAt: 1,
+      id: "bg-tool", agent: "w", task: "t", startedAt: 1,
       origin: "tool",
     });
     expect(reconstructFromFile(filePath)!.origin).toBe("tool");

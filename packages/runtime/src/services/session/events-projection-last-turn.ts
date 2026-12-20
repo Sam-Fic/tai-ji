@@ -1,7 +1,7 @@
-// src/runtime/services/session/events-projection-last-round.ts
+// src/runtime/services/session/events-projection-last-turn.ts
 //
-// [subagent-observability u3 F4 §3.3.6 wire 透传] 轮终收条帧 → Subagent.lastRound
-// 的运行时产出单点（shared 契约字段——renderer 失败红点判据与 SubagentTab lastRound
+// [subagent-observability u3 F4 §3.3.6 wire 透传] 轮终收条帧 → Subagent.lastTurn
+// 的运行时产出单点（shared 契约字段——renderer 失败红点判据与 SubagentTab lastTurn
 // 展示的数据源）。
 //
 // 独立模块的原因：events-projection.ts 体量已被行数上限护栏顶满（max-lines 520），
@@ -14,11 +14,11 @@
 import type { Subagent } from '@taiji/shared'
 import type { SubagentEventFoldState } from '@zhushanwen/subagent-core'
 
-export function resolveSubagentLastRound(
-  roundIdle: SubagentEventFoldState['roundIdle'],
-): Subagent['lastRound'] {
-  if (roundIdle === undefined) return undefined
-  const { engineStopReason, failure, promptDisposition, resultSummary, turns, usage, retryAttempts, observations } = roundIdle
+export function resolveSubagentLastTurn(
+  turnReceipt: SubagentEventFoldState['turnReceipt'],
+): Subagent['lastTurn'] {
+  if (turnReceipt === undefined) return undefined
+  const { engineStopReason, failure, promptDisposition, resultSummary, turns, usage, retryAttempts, observations } = turnReceipt
   return {
     ...(engineStopReason !== undefined ? { engineStopReason } : {}),
     ...(failure !== undefined ? { failure } : {}),

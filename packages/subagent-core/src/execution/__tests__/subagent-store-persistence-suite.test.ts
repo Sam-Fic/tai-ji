@@ -136,7 +136,7 @@ describe("manifest-store", () => {
         const record = {
           id: "550e8400-e29b-41d4-a716-446655440000",
           mainSessionId: "session-123",
-          agentName: "worker",
+          agent: "worker",
           status: "running" as const,
           createdAt: Date.now(),
         };
@@ -154,7 +154,7 @@ describe("manifest-store", () => {
         const record = {
           id: "test-atomic",
           mainSessionId: "session-123",
-          agentName: "worker",
+          agent: "worker",
           status: "running" as const,
           createdAt: Date.now(),
         };
@@ -172,7 +172,7 @@ describe("manifest-store", () => {
         const record = {
           id: "test-error",
           mainSessionId: "session-123",
-          agentName: "worker",
+          agent: "worker",
           status: "running" as const,
           createdAt: Date.now(),
         };
@@ -215,7 +215,7 @@ describe("manifest-store", () => {
         fs.writeFileSync(tmpPath, JSON.stringify({
           id,
           mainSessionId: "session-123",
-          agentName: "worker",
+          agent: "worker",
           status: "running",
           createdAt: Date.now(),
         }));
@@ -259,7 +259,7 @@ describe("manifest-store", () => {
         const record = {
           id: "test-read",
           mainSessionId: "session-123",
-          agentName: "worker",
+          agent: "worker",
           status: "running" as const,
           createdAt: Date.now(),
         };
@@ -277,15 +277,15 @@ describe("manifest-store", () => {
 
     describe("listAllSync (A3)", () => {
       it("正常读：返回目录下所有合法 manifest", async () => {
-        await store.writeManifest({ id: "a-1", mainSessionId: "s", agentName: "w", status: "running" as const, createdAt: 1 });
-        await store.writeManifest({ id: "a-2", mainSessionId: "s", agentName: "w", status: "closed" as const, createdAt: 2 });
+        await store.writeManifest({ id: "a-1", mainSessionId: "s", agent: "w", status: "running" as const, createdAt: 1 });
+        await store.writeManifest({ id: "a-2", mainSessionId: "s", agent: "w", status: "closed" as const, createdAt: 2 });
         const all = store.listAllSync();
         expect(all.length).toBe(2);
         expect(all.map((r) => r.id).sort()).toEqual(["a-1", "a-2"]);
       });
 
       it("损坏文件跳过：非法 JSON + 非 manifest schema 不计入，合法的正常返回", async () => {
-        await store.writeManifest({ id: "good", mainSessionId: "s", agentName: "w", status: "running" as const, createdAt: 1 });
+        await store.writeManifest({ id: "good", mainSessionId: "s", agent: "w", status: "running" as const, createdAt: 1 });
         fs.writeFileSync(path.join(tmpDir, "broken.json"), "not json {{{");
         fs.writeFileSync(path.join(tmpDir, "wrong-schema.json"), JSON.stringify({ id: "x", foo: "bar" }));
         const all = store.listAllSync();
@@ -301,11 +301,11 @@ describe("manifest-store", () => {
       });
 
       it("tmp 文件跳过：.tmp. 后缀不计入（不与正式 manifest 重复）", async () => {
-        await store.writeManifest({ id: "keep", mainSessionId: "s", agentName: "w", status: "running" as const, createdAt: 1 });
+        await store.writeManifest({ id: "keep", mainSessionId: "s", agent: "w", status: "running" as const, createdAt: 1 });
         // 同 id 的残留 tmp（合法内容）——必须被跳过，避免与正式 manifest 重复计数
         fs.writeFileSync(
           path.join(tmpDir, "keep.json.tmp.123"),
-          JSON.stringify({ id: "keep", mainSessionId: "s", agentName: "w", status: "running", createdAt: 1 }),
+          JSON.stringify({ id: "keep", mainSessionId: "s", agent: "w", status: "running", createdAt: 1 }),
         );
         const all = store.listAllSync();
         expect(all.length).toBe(1);
@@ -320,7 +320,7 @@ describe("manifest-store", () => {
         const record = {
           id: "test-cancelled-4state",
           mainSessionId: "session-123",
-          agentName: "worker",
+          agent: "worker",
           status: "cancelled" as const,
           createdAt: Date.now(),
           completedAt: Date.now(),
@@ -332,10 +332,10 @@ describe("manifest-store", () => {
       });
 
       it("listAllSync 接受全部合法态（含 cancelled）", async () => {
-        await store.writeManifest({ id: "s-running", mainSessionId: "s", agentName: "w", status: "running" as const, createdAt: 1 });
-        await store.writeManifest({ id: "s-completed", mainSessionId: "s", agentName: "w", status: "closed" as const, createdAt: 2 });
-        await store.writeManifest({ id: "s-failed", mainSessionId: "s", agentName: "w", status: "closed" as const, createdAt: 3 });
-        await store.writeManifest({ id: "s-cancelled", mainSessionId: "s", agentName: "w", status: "cancelled" as const, createdAt: 4 });
+        await store.writeManifest({ id: "s-running", mainSessionId: "s", agent: "w", status: "running" as const, createdAt: 1 });
+        await store.writeManifest({ id: "s-completed", mainSessionId: "s", agent: "w", status: "closed" as const, createdAt: 2 });
+        await store.writeManifest({ id: "s-failed", mainSessionId: "s", agent: "w", status: "closed" as const, createdAt: 3 });
+        await store.writeManifest({ id: "s-cancelled", mainSessionId: "s", agent: "w", status: "cancelled" as const, createdAt: 4 });
         const all = store.listAllSync();
         expect(all.length).toBe(4);
         expect(all.map((r) => r.status).sort()).toEqual(["cancelled", "closed", "closed", "running"]);
@@ -345,7 +345,7 @@ describe("manifest-store", () => {
         // 直接写磁盘绕过 TS 类型（crashed 不在 SubagentManifest.status union）——若意外出现于磁盘,
         // isValidManifest 检查拒绝,listAllSync / readManifest 均不返回该 record。
         fs.writeFileSync(path.join(tmpDir, "crashed.json"), JSON.stringify({
-          id: "bad-crashed", mainSessionId: "s", agentName: "w", status: "crashed", createdAt: 1,
+          id: "bad-crashed", mainSessionId: "s", agent: "w", status: "crashed", createdAt: 1,
         }));
         expect(store.listAllSync()).toEqual([]);
         expect(await store.readManifest("bad-crashed")).toBeNull();
@@ -353,7 +353,7 @@ describe("manifest-store", () => {
 
       it("isValidManifest 拒绝未知 status 值", async () => {
         fs.writeFileSync(path.join(tmpDir, "unknown.json"), JSON.stringify({
-          id: "bad-unknown", mainSessionId: "s", agentName: "w", status: "totally-unknown", createdAt: 1,
+          id: "bad-unknown", mainSessionId: "s", agent: "w", status: "totally-unknown", createdAt: 1,
         }));
         expect(store.listAllSync()).toEqual([]);
       });
@@ -365,7 +365,7 @@ describe("manifest-store", () => {
         const records = Array.from({ length: N }, (_, i) => ({
           id: `concurrent-${i}`,
           mainSessionId: "s",
-          agentName: "w",
+          agent: "w",
           status: "running" as const,
           createdAt: i,
         }));
@@ -393,7 +393,7 @@ describe("manifest-store", () => {
 
       it("rename 抛 ENOSPC：writeManifest rejects + tmp 文件被清理 + 最终 manifest 未写入", async () => {
         renameErrorRef.current = Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
-        const rec = { id: "disk-full", mainSessionId: "s", agentName: "w", status: "running" as const, createdAt: 1 };
+        const rec = { id: "disk-full", mainSessionId: "s", agent: "w", status: "running" as const, createdAt: 1 };
         await expect(store.writeManifest(rec)).rejects.toThrow();
 
         const files = fs.readdirSync(tmpDir);
@@ -403,7 +403,7 @@ describe("manifest-store", () => {
 
       it("rename 抛 EACCES：同样清理 tmp + throw（不掩盖原错误）", async () => {
         renameErrorRef.current = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-        const rec = { id: "perm-denied", mainSessionId: "s", agentName: "w", status: "running" as const, createdAt: 1 };
+        const rec = { id: "perm-denied", mainSessionId: "s", agent: "w", status: "running" as const, createdAt: 1 };
         await expect(store.writeManifest(rec)).rejects.toThrow();
 
         const files = fs.readdirSync(tmpDir);
@@ -422,7 +422,7 @@ describe("manifest-store", () => {
         const record = {
           id: "fsync-fail",
           mainSessionId: "session-123",
-          agentName: "worker",
+          agent: "worker",
           status: "running" as const,
           createdAt: Date.now(),
         };
@@ -458,8 +458,7 @@ describe("manifest-store", () => {
     const base = createSubagentState("bg-v2", {
       agent: "worker",
       model: "m",
-      mode: "background",
-      taskPrompt: "t",
+      task: "t",
       slug: "v2-journal",
       startedAt: 1000,
       mainSessionId: "sess-v2",
@@ -524,7 +523,7 @@ describe("manifest-store", () => {
 
       // 下一物化点（回合结束 settleRound 的 writeDerivedManifest）自愈补写。
       fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
-      store.settleRound("sa-guard-heal", { kind: "success", content: "ok" });
+      store.settleTurn("sa-guard-heal", { kind: "success", content: "ok" });
       const manifest = JSON.parse(
         fs.readFileSync(path.join(recordsDir, "sa-guard-heal.json"), "utf8") as string,
       ) as { executionStatus: string };
@@ -539,7 +538,6 @@ describe("manifest-store", () => {
       // 断言：不查 dbPath 存在性，bound 产生点晚于引擎会话建立的裁决面）。
       rec.engineHandle = {
         sessionRef: { sessionId: "sess-zc-1", dbPath: path.join(rootDir, "nonexistent", "db.sqlite") },
-        poolKey: "shared",
       };
       store.reportSessionTransition(rec);
 
@@ -579,7 +577,7 @@ describe("manifest-store", () => {
     });
 
     function makeManifest(id: string): SubagentManifest {
-      return { id, mainSessionId: "sess-w1", agentName: "worker", status: "running", createdAt: 1234 };
+      return { id, mainSessionId: "sess-w1", agent: "worker", status: "running", createdAt: 1234 };
     }
 
     /** 目标父段被文件挡住的目录路径：writeAtomicFileSync（ensureDir 默认）抛 ENOTDIR。 */
@@ -687,9 +685,8 @@ describe("terminal-write-latency", () => {
       const record = createSubagentState("sa-terminal-write", {
         agent: "general-purpose",
         model: "test/model",
-        mode: "background",
         slug: "t",
-        taskPrompt: "terminal write probe",
+        task: "terminal write probe",
         startedAt: 1000,
         mainSessionId: "root",
       });
@@ -759,9 +756,8 @@ describe("terminal-write-latency", () => {
           const record = createSubagentState(`sa-latency-${i}`, {
             agent: "general-purpose",
             model: "test/model",
-            mode: "background",
             slug: "t",
-            taskPrompt: "latency probe",
+            task: "latency probe",
             startedAt: 1000,
             mainSessionId: "root",
           });
@@ -797,8 +793,7 @@ describe("record-store-round-manifest", () => {
     const base = createSubagentState(id, {
       agent: "worker",
       model: "m",
-      mode: "background",
-      taskPrompt: "t",
+      task: "t",
       slug: "round-manifest",
       startedAt: 1000,
       mainSessionId: "sess-current",
@@ -819,11 +814,11 @@ describe("record-store-round-manifest", () => {
     let sessionFile: string;
     let store: SubagentStore;
     // [round6 慢用例治理] 删除推迟 afterAll（每例 mkdtempSync 独占目录，隔离不变）。
-    const roundManifestDirs: string[] = [];
+    const turnManifestDirs: string[] = [];
 
     beforeEach(() => {
       tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "round-manifest-"));
-      roundManifestDirs.push(tmpDir);
+      turnManifestDirs.push(tmpDir);
       sessionsDir = path.join(tmpDir, "sessions");
       manifestDir = path.join(tmpDir, "records");
       store = makeStore(sessionsDir, manifestDir);
@@ -832,7 +827,7 @@ describe("record-store-round-manifest", () => {
     });
 
     afterAll(() => {
-      for (const d of roundManifestDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+      for (const d of turnManifestDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     });
 
     const readManifest = (id: string): Record<string, unknown> =>
@@ -843,11 +838,11 @@ describe("record-store-round-manifest", () => {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true }); // ⑪ binding 快照写锚键同目录
       const record = makeRecord("bg-zcode", {
         engine: "zcode",
-        engineHandle: { sessionRef: { sessionId: "z-sess-1", dbPath }, poolKey: "shared" },
+        engineHandle: { sessionRef: { sessionId: "z-sess-1", dbPath } },
       });
       await store.register(record);
 
-      expect(store.settleRound("bg-zcode", { kind: "success", content: "zcode done" })).toBe(true);
+      expect(store.settleTurn("bg-zcode", { kind: "success", content: "zcode done" })).toBe(true);
 
       expect(fs.existsSync(path.join(manifestDir, "bg-zcode.json"))).toBe(true);
       const raw = readManifest("bg-zcode");
@@ -871,7 +866,7 @@ describe("record-store-round-manifest", () => {
       const record = makeRecord("bg-pi", { sessionFile });
       await store.register(record);
 
-      expect(store.settleRound("bg-pi", { kind: "success", content: "pi done" })).toBe(true);
+      expect(store.settleTurn("bg-pi", { kind: "success", content: "pi done" })).toBe(true);
 
       const raw = readManifest("bg-pi");
       // isRecordManifest 三必填（session-reader subagents.ts）：id/mainSessionId/sessionFile。
@@ -903,11 +898,11 @@ describe("record-store-round-manifest", () => {
     it("跨回合幂等：多回合结束重复写派生视图（缓存性质），manifest 恒为最新合法 idle 形态", async () => {
       const record = makeRecord("bg-multi", { sessionFile });
       await store.register(record);
-      expect(store.settleRound("bg-multi", { kind: "success", content: "r1" })).toBe(true);
+      expect(store.settleTurn("bg-multi", { kind: "success", content: "r1" })).toBe(true);
       // 第二回合（[§4] 回合结束原语的同状态在途门：须先过回合开始门）——派生视图重写幂等，
       // manifest 恒为最新合法 idle 形态。
-      expect(store.startRound("bg-multi")).toBe(true);
-      expect(store.settleRound("bg-multi", { kind: "success", content: "r2" })).toBe(true);
+      expect(store.startTurn("bg-multi")).toBe(true);
+      expect(store.settleTurn("bg-multi", { kind: "success", content: "r2" })).toBe(true);
 
       const raw = readManifest("bg-multi");
       expect(raw["id"]).toBe("bg-multi");
@@ -953,7 +948,7 @@ describe("record-store-round-manifest", () => {
         stepIndex: 3,
       });
       await store.register(record);
-      expect(store.settleRound("wf-member", { kind: "success", content: "done" })).toBe(true);
+      expect(store.settleTurn("wf-member", { kind: "success", content: "done" })).toBe(true);
 
       const raw = readManifest("wf-member");
       expect(raw["origin"]).toBe("workflow");
@@ -968,7 +963,7 @@ describe("record-store-round-manifest", () => {
       const record = makeRecord("ovr-member", {
         sessionFile,
         engine: "zcode",
-        engineHandle: { sessionRef: { sessionId: "z-1", dbPath: path.join(tmpDir, "db.sqlite") }, poolKey: "shared" },
+        engineHandle: { sessionRef: { sessionId: "z-1", dbPath: path.join(tmpDir, "db.sqlite") } },
         origin: "workflow",
         parentRunId: "wf-run-2",
       });
@@ -1012,7 +1007,7 @@ describe("record-store-round-manifest", () => {
         JSON.stringify({
           id: "corrupt-ovr",
           mainSessionId: "sess-current",
-          agentName: "worker",
+          agent: "worker",
           status: "running",
           createdAt: 1000,
           modelOverride: { ref: { provider: 42 }, setAt: "not-a-number" },
@@ -1068,7 +1063,6 @@ describe("record-store-orphan-revive", () => {
       task: "orphan revive",
       slug: "s",
       status: "running",
-      mode: "background",
       startedAt: 1000,
       mainSessionId: "sess-orphan",
       parentSubagentId: undefined,
@@ -1144,7 +1138,7 @@ describe("record-store-orphan-revive", () => {
 
       // ── 阶段 3：append 恢复 + /new 复活（revive 复位 orphanJudged）→ 重判纠偏落盘 ──
       failAppend = false;
-      store.revive();
+      store.resume();
       store.recoverEntryOnlyOrphans(mainFile, "sess-orphan");
 
       expect(appended).toHaveLength(1); // 未 revive 时 orphanJudged 残留 → 零新 entry，此处红
@@ -1280,8 +1274,7 @@ describe("record-store-orphan-revive", () => {
     const base = createSubagentState("bg-v2", {
       agent: "worker",
       model: "m",
-      mode: "background",
-      taskPrompt: "t",
+      task: "t",
       slug: "v2-journal",
       startedAt: 1000,
       mainSessionId: "sess-v2",
@@ -1434,8 +1427,8 @@ describe("record-store-orphan-revive", () => {
       expect(capturedA.filter((c) => (c as { data: { kind?: string } }).data?.kind === "settled")).toHaveLength(1);
       const manifest = JSON.parse(
         fs.readFileSync(path.join(recordsDir, "sa-adopt-1.json"), "utf8") as string,
-      ) as { id: string; agentName: string; executionStatus: string; stopReason?: string };
-      expect(manifest).toMatchObject({ id: "sa-adopt-1", agentName: "worker", executionStatus: "idle" });
+      ) as { id: string; agent: string; executionStatus: string; stopReason?: string };
+      expect(manifest).toMatchObject({ id: "sa-adopt-1", agent: "worker", executionStatus: "idle" });
       // [W4 收敛] 收编停因上投影——sweep 判据第三级（findAdoptedStopReasonSync）的读取源。
       expect(manifest.stopReason).toBe("interrupted-by-restart");
       // 判据第三级本体：收编 manifest → 停因；非收编形态（文件缺失）→ undefined。
@@ -1463,10 +1456,10 @@ describe("record-store-orphan-revive", () => {
       // settled 被 round-started 清除（subagent-events.ts fold 转移），旧 interrupted
       // 终态条目在（stopReason=interrupted-by-restart，中断族不构成跳过证据）。
       const liveStore = new SubagentStore(() => sessionsDir, undefined, v2CapturePi([]), () => recordsDir);
-      liveStore.markResurrected(rec, true);
-      expect(liveStore.startRound(id)).toBe(true);
+      liveStore.markResumed(rec, true);
+      expect(liveStore.startTurn(id)).toBe(true);
       expect(
-        v2ReadEventLines(recordsDir, id).filter((e) => e.type === "record-execution-started"),
+        v2ReadEventLines(recordsDir, id).filter((e) => e.type === "record-turn-started"),
       ).toHaveLength(1);
 
       // 回合完成前再崩溃 → 重启二次收编：旧 any-settled 判定会被首次收编的 interrupted
@@ -1549,8 +1542,8 @@ describe("record-store-orphan-revive", () => {
         ts: Date.now(),
         sessionFile: "/tmp/x.jsonl",
         engine: "pi",
-        engineHandle: { sessionRef: {}, poolKey: "shared" },
-        epoch: 0,
+        engineHandle: { sessionRef: {} },
+        reopenGeneration: 0,
       });
       expect(store.adoptInterruptedRecord("sa-broken-chain")).toBe("skippedNoIdentity");
 
@@ -1699,7 +1692,7 @@ describe("sync-collect-recovery", () => {
           JSON.stringify({
             type: "custom", id: `cid-${subagentId}-1`, parentId: null, timestamp: ts,
             customType: "subagent-identity",
-            data: { id: subagentId, agent: "/agents/worker.md", mode: "background", task, startedAt: 1000, mainSessionId: ROOT_SESSION, depth: 0 },
+            data: { id: subagentId, agent: "/agents/worker.md", task, startedAt: 1000, mainSessionId: ROOT_SESSION, depth: 0 },
           }) + "\n" +
           JSON.stringify({
             type: "custom", id: `cid-${subagentId}-2`, parentId: `cid-${subagentId}-1`, timestamp: ts,
@@ -1713,7 +1706,7 @@ describe("sync-collect-recovery", () => {
 
     /** 种下「崩溃前主文件末条序列」：注册（running）→ 回合结束（idle + stopReason/result
      *  全文 + sessionFile）——v2 条目族（终态载荷只活在 settled 条目）。 */
-    function seedRoundTerminalEntries(id: string, childFile: string, result: string, model: string): void {
+    function seedTurnTerminalEntries(id: string, childFile: string, result: string, model: string): void {
       seedRecord(memberRecord({ id, sessionFile: childFile, model }));
       seedRecord(
         memberRecord({ id, sessionFile: childFile, model, status: "idle", stopReason: "completed", result }),
@@ -1774,7 +1767,7 @@ describe("sync-collect-recovery", () => {
     it("kill -9 同构主用例：回合结束 idle 末条自洽 → 重启 orphan 判定自洽 + 收编幂等", async () => {
       // ── 崩溃前形态：注册（running）→ 回合结束（idle + stopReason/result 全文）──
       const childFile = writeChildSessionFile("sa-kill9", "kill -9 crash task");
-      seedRoundTerminalEntries("sa-kill9", childFile, "kill-9 full result body", "prov/round-m");
+      seedTurnTerminalEntries("sa-kill9", childFile, "kill-9 full result body", "prov/round-m");
 
       // ── 重启（写文件 pi：orphan 收编 entry 一旦命中即真实落盘）──
       // initSession 内已真实跑 orphan 恢复（ENV 已剥 → 根进程判定）。
@@ -1883,8 +1876,7 @@ describe("dispose-manifest-recovery", () => {
     const r = createSubagentState(id, {
       agent: "general-purpose",
       model: "test/model",
-      mode: "background",
-      taskPrompt: "gate b task",
+      task: "gate b task",
       slug: "gate-b",
       startedAt: 1000,
       mainSessionId: "root-session",
@@ -1929,7 +1921,6 @@ describe("dispose-manifest-recovery", () => {
       slug: "gate-b",
       status: "idle",
       stopReason: rec.stopReason ?? rec.closedReason,
-      mode: "background",
       startedAt: 1000,
       mainSessionId: "root-session",
       parentSubagentId: undefined,
@@ -1984,7 +1975,6 @@ describe("dispose-manifest-recovery", () => {
       origin: "tool",
       mainSessionId: "root-session",
       depth: 0,
-      mode: "background",
       startedAt: 1000,
     });
   }
@@ -2054,7 +2044,7 @@ describe("dispose-manifest-recovery", () => {
       expect(manifest.status).toBe("running");
       expect(manifest.closedReason).toBeUndefined();
       expect(manifest.mainSessionId).toBe("root-session");
-      expect(manifest.agentName).toBe("general-purpose");
+      expect(manifest.agent).toBe("general-purpose");
       expect(manifest.createdAt).toBe(1000);
       expect(manifest.executionStatus).toBe("idle");
       // 原子写无 tmp 残留（0 字节/半写 tmp 只在崩溃打断 writeAtomicFile 时出现）
@@ -2071,7 +2061,7 @@ describe("dispose-manifest-recovery", () => {
       fs.writeFileSync(promoted, "{}\n", "utf-8");
       const record = makeRecord({
         id: "sa-promote",
-        engineHandle: { sessionRef: { sessionId: "sess-e1", sessionFile: promoted }, poolKey: "shared" },
+        engineHandle: { sessionRef: { sessionId: "sess-e1", sessionFile: promoted } },
       });
       await (service as unknown as ServiceInternals).store.register(record);
 
@@ -2250,7 +2240,7 @@ describe("dispose-manifest-recovery", () => {
         JSON.stringify({
           id: "sa-ucx",
           mainSessionId: "root-session",
-          agentName: "general-purpose",
+          agent: "general-purpose",
           status: "closed",
           closedReason: "user-close",
           createdAt: 1000,
@@ -2306,8 +2296,8 @@ describe("dispose-manifest-recovery", () => {
         expect(marker.reason).toBe("interrupted-by-restart");
         expect(typeof marker.endedAt).toBe("number");
         // 编排性关闭 = settle idle + 收尾写入 journal 记录（无意愿字段）+ 在途回合置放弃标记
-        expect(record.executionPhase).toBe("idle");
-        expect(record.lastAbandonedRound).toEqual({ reopenGeneration: 0, round: 0 });
+        expect(record.status).toBe("idle");
+        expect(record.lastAbandonedTurn).toEqual({ reopenGeneration: 0, turn: 0 });
         // release 出口①：.alive 删除（settleOut——收尾即放弃写权）
         expect(fs.existsSync(`${sessionFile}.alive`)).toBe(false);
       });
@@ -2319,7 +2309,7 @@ describe("dispose-manifest-recovery", () => {
         const marker = readDisposedState(agentDir, record.id);
         expect(marker.status).toBe("idle");
         expect(marker.reason).toBe("interrupted-by-parent");
-        expect(record.executionPhase).toBe("idle");
+        expect(record.status).toBe("idle");
         // [U5] 旧「parent-fork 不可续」收紧裁决随终态化消亡——idle + 锚在 = 可续聊
         //（U4 万物可续）；message 隐含寻回经既有 revive 链承接（无意愿字段翻转）。
       });
@@ -2341,7 +2331,7 @@ describe("dispose-manifest-recovery", () => {
         const marker = readDisposedState(agentDir, record.id);
         expect(marker.status).toBe("idle");
         expect(marker.reason).toBe("interrupted-by-parent");
-        expect(record.executionPhase).toBe("idle");
+        expect(record.status).toBe("idle");
         expect(record.closedReason).toBeUndefined();
       });
 
@@ -2356,7 +2346,7 @@ describe("dispose-manifest-recovery", () => {
 
         // [U5] settle 后内存形态：idle + interrupted-by-restart（不终态化
         // ——closedReason 恒 undefined，result 不被合成 error 抹写）
-        expect(record.executionPhase).toBe("idle");
+        expect(record.status).toBe("idle");
         expect(record.closedReason).toBeUndefined();
         expect(record.stopReason).toBe("interrupted-by-restart");
         const marker = readDisposedState(agentDir, record.id);
@@ -2365,7 +2355,7 @@ describe("dispose-manifest-recovery", () => {
         // boot 重认领意愿消亡：[U5/D4 MF-1] 磁盘重建单规则恒 idle + 孤儿恢复恒 idle
         //（无在途回合即无接管需求）——isBootReadoptable 谓词已随死代码清理删除，
         // dispose 产物 idle 形态即「等 revive」终态，无重认领路径。
-        expect(record.executionPhase).toBe("idle");
+        expect(record.status).toBe("idle");
       });
     });
   });
@@ -2412,8 +2402,7 @@ describe("model-switch", () => {
       agent: "general-purpose",
       model: "zai-coding-cn/glm-5.3",
       thinkingLevel: "high",
-      mode: "background",
-      taskPrompt: "demo task",
+      task: "demo task",
       slug: "demo",
       startedAt: 1_000,
     });

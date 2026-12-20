@@ -174,7 +174,7 @@ describe("[W2/V4 D6] sweep 判据源改接后的 v2 run 补注销（真实判定
     await journal.append("wf-v4-live", {
       type: "agent-started",
       taskIndex: 1,
-      agentName: "a",
+      agent: "a",
       attempt: 1,
       ts: 1001,
     });
@@ -279,7 +279,7 @@ async function writeLiveJournal(runId: string): Promise<void> {
   await journal.append(runId, {
     type: "agent-started",
     taskIndex: 1,
-    agentName: "a",
+    agent: "a",
     attempt: 1,
     ts: 1001,
   });

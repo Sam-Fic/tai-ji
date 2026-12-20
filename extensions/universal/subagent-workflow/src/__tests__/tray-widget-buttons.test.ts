@@ -13,7 +13,7 @@
 //     多行不串台）。
 //
 // 判据单点：running/失败判据 = @zhushanwen/extension-protocol subagent-projection
-// （isRunningProjection / failedRoundOf，本测试经构造 fixture 消费真实产物）；workflow
+// （isRunningProjection / failedTurnOf，本测试经构造 fixture 消费真实产物）；workflow
 // 三态 = core runSummary 派生视图（真聚合根 fixture）。
 
 import { beforeEach, describe, expect, it } from "vitest";
@@ -128,13 +128,13 @@ describe("buildSubagentTrayWidget 行内操作按钮（M3，使用者视角）",
     ]);
   });
 
-  it("user.cancelled 行（主动中止非失败，failedRoundOf 排除）→ 无行内操作按钮", () => {
+  it("user.cancelled 行（主动中止非失败，failedTurnOf 排除）→ 无行内操作按钮", () => {
     const widget = subagentWidget([
       makeRecord({
         id: "rec-cancel",
         status: "idle",
         stopReason: "aborted",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "aborted",
           failure: { class: "user", kind: "cancelled", retryable: false, raw: "user aborted" },
         },

@@ -44,9 +44,8 @@ function makeRecord(id: string, mainSessionId = "sess-u5"): SubagentState {
   return createSubagentState(id, {
     agent: "general-purpose",
     model: "prov/model-1",
-    mode: "background",
     slug: "u5",
-    taskPrompt: "u5 record-created write failure",
+    task: "u5 record-created write failure",
     startedAt: 1000,
     mainSessionId,
     controller: new AbortController(),
@@ -238,7 +237,7 @@ describe("execute 全链创建帧写失败（U5 §10.1 #18）", () => {
 
     const store = (service as unknown as { store: SubagentStore }).store;
     await expect(
-      service.execute({ taskPrompt: "u5 full-chain probe", slug: "u5-full", cwd: agentDir, ctxModel: CTX_MODEL }),
+      service.execute({ task: "u5 full-chain probe", slug: "u5-full", cwd: agentDir, ctxModel: CTX_MODEL }),
     ).rejects.toThrow();
 
     expect(fake.runs).toHaveLength(0); // 零引擎 spawn

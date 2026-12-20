@@ -4,7 +4,7 @@
 //   - legacy 终态族（markFinalized / markCancelled——workflow D7 例外族专用，U5 退役）；
 //   - settle / 收尾动作族（settleSession / markReopened / settleOut——
 //     永久会话模型 §3.2.2/§3.2.5）；
-//   - 磁盘终态位翻活（markResurrected）；[collect 退役] 原 sync 批终态
+//   - 磁盘终态位翻活（markResumed）；[collect 退役] 原 sync 批终态
 //     （markBatchFinalized）已随批机制删除；
 //   - binding settle 快照族（settleSnapshotPatch / fullBindingPayload /
 //     persistSettleSnapshot——U7 统计口径的写侧载荷）与写权 release 锚分派
@@ -21,15 +21,15 @@
 
 import { getLogger } from "../../core/logger.ts";
 
-import { resurrectClosed } from "./subagent-execution.ts";
+import { resumeClosed } from "./subagent-execution.ts";
 import { updateRecordBinding, writeRecordBinding, readRecordBinding, zcodeAnchorBasePath } from "./state-marker.ts";
 import type { RecordBinding } from "./state-marker.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
-import { derivedManifestRecord, hydrateReviveBaseline, recordToSubagent, zcodeRefOf } from "./subagent-store-rebuild.ts";
+import { derivedManifestRecord, hydrateResumeBaseline, recordToSubagent, zcodeRefOf } from "./subagent-store-rebuild.ts";
 import { findForeignLiveInstance } from "./alive-store.ts";
-import { abandonedRoundMarkToDiskMark } from "./subagent-events.ts";
+import { abandonedTurnMarkToDiskMark } from "./subagent-events.ts";
 import type { SubagentEventInput, SubagentEventFoldState } from "./subagent-events.ts";
-import { ResurrectDeniedError } from "../domain/subagent-types.ts";
+import { ReopenDeniedError } from "../domain/subagent-types.ts";
 import { permanentSessionStatusMachine } from "../domain/subagent-status-machine.ts";
 import { isPiTranscriptRef } from "../domain/subagent-model.ts";
 import type { SubagentClosedReason, SubagentStopReason, TranscriptRef } from "../domain/subagent-types.ts";
@@ -65,7 +65,7 @@ export interface TerminalCtx {
   /** [W1 / D3] record 事件追加注入位（markReopened 的 record-reopened 帧）。 */
   appendJournalEvent: (record: SubagentState, input: SubagentEventInput) => void;
   /**
-   * [② 读侧换源] fold 访问注入位（markResurrected 的 revive 基线水合消费——
+   * [② 读侧换源] fold 访问注入位（markResumed 的 resume 基线水合消费——
    * subagent-store 构造点绑定 `this.eventStreamFace?.foldOf`；事件流未接线返回
    * undefined = 水合 no-op，与纯内存测试形态对齐）。
    */
@@ -156,7 +156,7 @@ export function markCancelledImpl(record: SubagentState, ctx: TerminalCtx): bool
  * 意图原语：磁盘终态位翻回活态（透明重生回边整体收编，D3c 规格）。
  *
  * acquire-first 顺序（单 try 域原子收敛）：写 `.alive` 写权声明（acquire）→
- * resurrectClosed 内存翻回 + register——acquire 失败**响亮抛错**（禁止 best-effort
+ * resumeClosed 内存翻回 + register——acquire 失败**响亮抛错**（禁止 best-effort
  * 吞错续跑：acquire 失败 = 双写风险敞口）。磁盘终态位已随落定 sidecar 退场（③）：
  * 磁盘终态由事件流折叠判定，重开不再需要清理磁盘终态位，`wasClosed` 的翻回由
  * record-reopened 帧表达。reportTransition（entry 上报）留编排层（纯投递副作用，
@@ -173,7 +173,7 @@ export function markCancelledImpl(record: SubagentState, ctx: TerminalCtx): bool
  * zcode 的异进程占用探针收编到 acquire 点（cold-lookup 探针侧只覆盖 sessionFile
  * 形态——findColdLookupCandidate 对无 sessionFile 候选不探）。
  *
- * [U7 / §3.2.7] revive 统计基线水合先于 acquire/register：冷复活链的 createSubagentState
+ * [U7 / §3.2.7] resume 统计基线水合先于 acquire/register：冷 resume 链的 createSubagentState
  * 产物 turnCount/totalTokens/round/epoch 全部归零，不水合则 register/reportSessionTransition
  * 的 entry 派生视图以归零值 last-writer-wins 覆盖磁盘原值（GUI 快修批次⑤根因）——
  * 事件流折叠（settle/回合落定帧，[② 读侧换源] 后的权威终值）恢复基线，新回合增量
@@ -182,9 +182,9 @@ export function markCancelledImpl(record: SubagentState, ctx: TerminalCtx): bool
  * @param record 调用方重建的可变 record（createSubagentState 产物）
  * @param wasClosed 磁盘候选是否为 closed 形态（cold-lookup 的 found.status 判定）
  * @throws Error acquire 或终态位删除失败（含双锚皆缺——无锚点无法声明写权）；
- *         zcode 锚被异进程持有时 ResurrectDeniedError（含 pid 与恢复指引）。
+ *         zcode 锚被异进程持有时 ReopenDeniedError（含 pid 与恢复指引）。
  */
-export function markResurrectedImpl(record: SubagentState, wasClosed: boolean, ctx: TerminalCtx): void {
+export function markResumedImpl(record: SubagentState, wasClosed: boolean, ctx: TerminalCtx): void {
   const { id, sessionFile } = record;
   const zcodeAnchor = sessionFile === undefined ? zcodeRefOf(record) : undefined;
   // 写权声明键：pi = 子 session 文件；zcode = transcriptRef 派生锚基底。双锚皆缺
@@ -197,8 +197,8 @@ export function markResurrectedImpl(record: SubagentState, wasClosed: boolean, c
         : undefined;
   if (leaseBase === undefined) {
     throw new Error(
-      `markResurrected(${id}): no sessionFile anchor — cannot acquire write lease; ` +
-        `resurrect aborted without touching disk or memory (no half-state).`,
+      `markResumed(${id}): no sessionFile anchor — cannot acquire write lease; ` +
+        `resume aborted without touching disk or memory (no half-state).`,
     );
   }
   // zcode 锚 acquire 前探针（pi 路径的探针在 cold-lookup 候选定位统一执行；zcode
@@ -207,7 +207,7 @@ export function markResurrectedImpl(record: SubagentState, wasClosed: boolean, c
   if (sessionFile === undefined) {
     const foreign = findForeignLiveInstance(leaseBase);
     if (foreign) {
-      throw new ResurrectDeniedError(
+      throw new ReopenDeniedError(
         `another process (pid ${foreign.pid}) is writing this session (${leaseBase}, ` +
           `startedAt=${new Date(foreign.startedAt).toISOString()}); ` +
           `close it or wait for it to exit, then retry.`,
@@ -217,7 +217,7 @@ export function markResurrectedImpl(record: SubagentState, wasClosed: boolean, c
   // [U7 / §3.2.7] 统计基线水合（纯读 + 内存赋值，无副作用——折叠缺失/无落定时
   // 静默保持归零基线）：[② 读侧换源] 读源 = 事件流折叠（ctx.foldOf），原 binding
   // 快照读侧已退场（事件流是唯一事实源）。
-  hydrateReviveBaseline(record, ctx.foldOf(record.id));
+  hydrateResumeBaseline(record, ctx.foldOf(record.id));
   try {
     // acquire-first：先声明写权——失败即中止，终态位未删（D3c (i)/(ii) 形态锚）。
     ctx.acquireLease(leaseBase, { pid: process.pid, id, startedAt: Date.now() });
@@ -226,24 +226,24 @@ export function markResurrectedImpl(record: SubagentState, wasClosed: boolean, c
     void wasClosed;
   } catch (err) {
     logger.error(
-      `[subagents] markResurrected(${id}) failed to acquire/flip terminal position; ` +
-        `resurrect aborted loudly (disk keeps a closed-readable shape (possibly via legacy filename), memory unregistered)`,
+      `[subagents] markResumed(${id}) failed to acquire/flip terminal position; ` +
+        `resume aborted loudly (disk keeps a closed-readable shape (possibly via legacy filename), memory unregistered)`,
       { detail: { sessionFile: sessionFile ?? leaseBase, error: err instanceof Error ? err.message : String(err) } },
     );
     throw new Error(
-      `markResurrected(${id}): write-lease acquire/terminal-position flip failed for ${sessionFile ?? leaseBase} ` +
+      `markResumed(${id}): write-lease acquire/terminal-position flip failed for ${sessionFile ?? leaseBase} ` +
         `(${err instanceof Error ? err.message : String(err)}). Recovery: inspect disk (permissions/full) and retry message; ` +
-        `terminal state remains closed (possibly via legacy filename), the record stays resurrectable.`,
+        `terminal state remains closed (possibly via legacy filename), the record stays resumable.`,
       { cause: err },
     );
   }
-  resurrectClosed(record);
+  resumeClosed(record);
   ctx.register(record);
-  // [复活登记 · 设计注] markResurrected 是一切冷查动作（message / close / setModel）
-  // 共用的原语，**不在**这里发复活登记——close 与 model switch 对归档 record 的冷查
+  // [resume 登记 · 设计注] markResumed 是一切冷查动作（message / close / setModel）
+  // 共用的原语，**不在**这里发resume 登记——close 与 model switch 对归档 record 的冷查
   // 不跑任何回合，没有配对注销，在此发射会留下永久活跃 pending（goal 永久 defer 的
-  // 镜像卡死）。复活登记的发射缝 = 「确定会跑回合」的写点：chat 域 startRound
-  // （回合结束注销配对）/ workflow 成员复用（tryReviveWorkflowMember，成员终局注销配对）
+  // 镜像卡死）。resume 登记的发射缝 = 「确定会跑回合」的写点：chat 域 startTurn
+  // （回合结束注销配对）/ workflow 成员复用（tryResumeWorkflowMember，成员终局注销配对）
   // / run resume（resume-run，run 终局注销配对）。
 }
 
@@ -264,7 +264,7 @@ function commitDerivedTransition(record: SubagentState, ctx: TerminalCtx): void 
 
 /**
  * [U7 / §3.2.4 release 出口] 写权声明 release 的锚分派：pi = 子 session 文件
- * （现行键）；zcode = transcriptRef 派生锚基底（markResurrected acquire 的对称
+ * （现行键）；zcode = transcriptRef 派生锚基底（markResumed acquire 的对称
  * 反向）。双锚皆缺（spawn 窗口期未确立锚）无声明可释——静默跳过（acquire 同形态
  * 硬拒，对称成立）。
  */
@@ -304,13 +304,13 @@ export function releaseWriteLeaseImpl(record: SubagentState, ctx: TerminalCtx): 
 export function settleSessionImpl(record: SubagentState, stopReason: SubagentStopReason, ctx: TerminalCtx): boolean {
   // [state-machine-infrastructure M2 迁移] CAS 前置判定走机器（settle：仅 running 源
   // 合法）——表外拒绝经 result 策略转 warn + return false 保形。
-  if (!permanentSessionStatusMachine.transition(record.executionPhase, "settle").ok) {
+  if (!permanentSessionStatusMachine.transition(record.status, "settle").ok) {
     logger.warn("[subagents] settleSession: CAS rejected (record not running)", {
-      detail: { id: record.id, status: record.executionPhase, stopReason },
+      detail: { id: record.id, status: record.status, stopReason },
     });
     return false;
   }
-  record.executionPhase = "idle";
+  record.status = "idle";
   record.stopReason = stopReason;
   const settledAt = Date.now();
   // [U7 / §3.2.7 统计口径单基准] settle 快照锚分派（U6-D2 交接收编）：
@@ -329,7 +329,7 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
   } else if (zcodeAnchor !== undefined) {
     // [U7 / U6-D2] zcode 锚 settle 快照：锚键基底承载（readRecordBinding/
     // writeRecordBinding 的键形态对 pi/zcode 同构，见 state-marker 注释）。
-    // transcriptRef 显式落位（锚键是派生形态，显式字段让 markResurrected 水合
+    // transcriptRef 显式落位（锚键是派生形态，显式字段让 markResumed 水合
     // 与重启恢复的读侧单源）。
     persistSettleSnapshot(zcodeAnchorBasePath(zcodeAnchor), record, zcodeAnchor);
   } else {
@@ -362,8 +362,8 @@ export function settleSessionImpl(record: SubagentState, stopReason: SubagentSto
  * [U7 / U6-D2 收编] zcode 锚同款落盘（锚键基底派生，见 zcodeAnchorBasePath）。
  * **binding 写失败 = 拒绝重开**（§3.4 失败语义）：epoch 未落盘时推进内存世代会让
  * 二次 reopen 防撞击穿——内存侧回滚（transcriptRef/round/epoch/stopReason 还原，
- * record 保持原 idle 形态可重试）并返回 false，走调用方既有拒绝路径（reviveOrThrow
- * 响亮报错 + Recovery 指引，不崩进程）。残留 lastAbandonedRound 不迁移（跨 epoch
+ * record 保持原 idle 形态可重试）并返回 false，走调用方既有拒绝路径（resumeOrThrow
+ * 响亮报错 + Recovery 指引，不崩进程）。残留 lastAbandonedTurn 不迁移（跨 epoch
  * 自然失效，§3.2.7——判定第一步以 record 当前 epoch 为基准丢弃旧世代回注）。
  * `.alive` 写权声明迁移归调用方编排（acquireWriteLease 于新锚确立时）。
  *
@@ -375,9 +375,9 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
   // 源合法——不翻边，成功后 record 仍 idle，翻边归调用链紧随的 tryEnterRunning；
   // 不发翻边事件、与翻边判定同词表同构，留域内 CAS 即双轨）。binding 写盘失败 →
   // 逐字段回滚 + return false 契约留域内（D2 事务语义裁决：M2 维持域内实现）。
-  if (!permanentSessionStatusMachine.transition(record.executionPhase, "reopened").ok) {
+  if (!permanentSessionStatusMachine.transition(record.status, "reopened").ok) {
     logger.warn("[subagents] markReopened: CAS rejected (record not idle)", {
-      detail: { id: record.id, status: record.executionPhase, engine: transcriptRef.engine },
+      detail: { id: record.id, status: record.status, engine: transcriptRef.engine },
     });
     return false;
   }
@@ -385,11 +385,11 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
   // 字段：epoch/stopReason 重开前可能是 undefined，展开 spread 会把 undefined 变成
   // 自有属性，直接逐字段赋值）。
   const prevTranscriptRef = record.transcriptRef;
-  const prevRound = record.roundIndex;
+  const prevTurn = record.turnIndex;
   const prevEpoch = record.reopenGeneration;
   const prevStopReason = record.stopReason;
   record.transcriptRef = transcriptRef;
-  record.roundIndex = 0;
+  record.turnIndex = 0;
   record.reopenGeneration = (record.reopenGeneration ?? 0) + 1;
   record.stopReason = "reopened";
   // 锚分派（U7 / U6-D2）：pi = 子 session 文件锚；zcode = transcriptRef 派生锚键
@@ -399,11 +399,11 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
     ? transcriptRef.sessionFile
     : zcodeAnchorBasePath(transcriptRef);
   if (!writeRecordBinding(anchorBase, fullBindingPayload(record, transcriptRef))) {
-    // epoch 随 binding 持久化是硬要求（types.ts SubagentEpoch：防撞依赖跨重启单调，丢
+    // epoch 随 binding 持久化是硬要求（types.ts SubagentReopenGeneration：防撞依赖跨重启单调，丢
     // epoch 会被二次 reopen 击穿）——拒绝重开 + 回滚（错误详情已由 writeRecordBinding
     // warn 留痕，此处补充拒绝语境）。
     record.transcriptRef = prevTranscriptRef;
-    record.roundIndex = prevRound;
+    record.turnIndex = prevTurn;
     record.reopenGeneration = prevEpoch;
     record.stopReason = prevStopReason;
     logger.warn(
@@ -417,8 +417,8 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
   ctx.appendJournalEvent(record, {
     type: "record-reopened",
     ts: Date.now(),
-    epoch: record.reopenGeneration ?? 0,
-    round: 0,
+    reopenGeneration: record.reopenGeneration ?? 0,
+    turn: 0,
     // 事件流自承载绑定侧独有字段（.record-binding 退场的前置）：谱系引用。
     ...(record.transcriptRef !== undefined ? { transcriptRef: record.transcriptRef } : {}),
   });
@@ -435,15 +435,15 @@ export function markReopenedImpl(record: SubagentState, transcriptRef: Transcrip
  */
 export function settleSnapshotPatch(
   record: SubagentState,
-): Pick<RecordBinding, "totalTokens" | "turns" | "endedAt" | "round" | "epoch" | "lastAbandonedRound"> {
+): Pick<RecordBinding, "totalTokens" | "turns" | "endedAt" | "turn" | "reopenGeneration" | "lastAbandonedTurn"> {
   return {
     totalTokens: record.totalTokens,
     turns: record.turnCount,
     endedAt: record.endedAt,
-    round: record.roundIndex ?? 0,
-    epoch: record.reopenGeneration,
-    // [B5 泛词消歧 A7] 内存 mark（reopenGeneration）→ binding 磁盘形状（冻结键 epoch）。
-    lastAbandonedRound: abandonedRoundMarkToDiskMark(record.lastAbandonedRound),
+    turn: record.turnIndex ?? 0,
+    reopenGeneration: record.reopenGeneration,
+    // [Batch B/C 改名] 内存 mark → binding 磁盘形状（键 reopenGeneration/turn；旧形状读侧忽略）。
+    lastAbandonedTurn: abandonedTurnMarkToDiskMark(record.lastAbandonedTurn),
   };
 }
 
@@ -458,9 +458,8 @@ export type BindingIdentityPayload = Pick<
   | "agent"
   | "task"
   | "slug"
-  | "mode"
   | "startedAt"
-  | "round"
+  | "turn"
   | "model"
   | "thinkingLevel"
   | "worktree"
@@ -487,13 +486,12 @@ export function identityBindingPayload(record: SubagentState): BindingIdentityPa
     parentSubagentId: record.parentSubagentId,
     depth: record.depth,
     agent: record.agent,
-    task: record.taskPrompt,
+    task: record.task,
     slug: record.slug,
-    mode: record.mode,
     startedAt: record.startedAt,
-    // 回填点早于回合结束 +1（恢复值可滞后一拍，RecordBinding.round 注释）；全载荷路径的
-    // settle 快照段会用 `record.round ?? 0` 覆盖本值（两路径语义各自保持原样）。
-    round: record.roundIndex,
+    // 回填点早于回合结束 +1（恢复值可滞后一拍，RecordBinding.turn 注释）；全载荷路径的
+    // settle 快照段会用 `record.turn ?? 0` 覆盖本值（两路径语义各自保持原样）。
+    turn: record.turnIndex,
     model: record.model,
     thinkingLevel: record.thinkingLevel,
     worktree: record.worktreeHandle !== undefined || record.hadWorktree === true,
@@ -550,7 +548,7 @@ export function persistSettleSnapshot(basePath: string, record: SubagentState, t
  *
  * 幂等：release 对缺失 marker 静默、worktree 清句对无 handle no-op（重复 close /
  * dispose 重复调用无害）。record 留内存 idle（收尾 ≠ 内存回收——占用位不动，
- * message 随时可续聊复活）。
+ * message 随时可续聊重开）。
  *
  * session-reader 下行映射（§3.2.8）：本原语经 derivedManifestRecord 映射——
  * 收尾 record（idle、无 closedReason）legacy status="running" +

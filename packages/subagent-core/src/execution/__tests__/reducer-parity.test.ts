@@ -49,9 +49,8 @@ afterEach(() => {
 function makeCore(): SubagentState {
   return createSubagentState("sa-parity", {
     agent: "reviewer",
-    mode: "background",
     slug: "parity",
-    taskPrompt: "parity check",
+    task: "parity check",
     startedAt: 1000,
   });
 }
@@ -214,8 +213,7 @@ function turn(text: string): Turn {
 function makeRebuildRecord(turns: Turn[]) {
   const record = createSubagentState("sa-d5", {
     agent: "worker",
-    mode: "background",
-    taskPrompt: "multi round result",
+    task: "multi round result",
     slug: "worker",
     startedAt: 1_780_000_000_000,
   });

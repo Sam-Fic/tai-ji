@@ -519,7 +519,7 @@ rl.on("line", (line) => {
   const baseParams = (h: Harness, overrides: Partial<SpawnRunParams> = {}): SpawnRunParams => ({
     subagentId: "rec-int-1",
     task: "integrate me",
-    agentName: "integration-agent",
+    agent: "integration-agent",
     model: "prov/model-1",
     sessionDir: h.sessionDir,
     cwd: h.rootDir,

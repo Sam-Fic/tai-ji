@@ -2,13 +2,13 @@
  * GUI 协议映射辅助函数 —— run/subagent 状态字符串 → 协议 TreeItem 状态 + 图标。
  *
  * 协议包 @zhushanwen/extension-protocol 的 list-tree 组件用 TreeItem.status（三态）
- * + TreeItem.icon 表达运行态。本模块把**子代理执行状态**（SubagentExecutionStatus）映射到
+ * + TreeItem.icon 表达运行态。本模块把**子代理执行状态**（SubagentStatus）映射到
  * 这两个枚举，供 subagent-actions.ts 复用。
  *
  * 参考：@zhushanwen/extension-protocol GuiComponentProps['list-tree']。
  */
 
-import type { SubagentExecutionStatus } from "@zhushanwen/subagent-core";
+import type { SubagentStatus } from "@zhushanwen/subagent-core";
 import type { GuiContext, TreeItem, TreeItemIcon } from "@zhushanwen/extension-protocol";
 
 /**
@@ -30,7 +30,7 @@ export function toGuiCtx(ctx: { mode: GuiContext["mode"]; hasUI: boolean } | und
 type TreeStatus = NonNullable<TreeItem["status"]>;
 
 /**
- * [§2.2 入参收窄] 本模块服务的状态域 = **子代理执行状态**（`SubagentExecutionStatus`
+ * [§2.2 入参收窄] 本模块服务的状态域 = **子代理执行状态**（`SubagentStatus`
  * "running" | "idle"，唯一生产调用方 subagent-actions.ts 传的就是 SubagentListItem
  * .status）。
  *
@@ -39,7 +39,7 @@ type TreeStatus = NonNullable<TreeItem["status"]>;
  * 失败关键词分支在生产**全部不可达**，用例也只是在测死词表。收窄到显式联合后，
  * 新增状态值会在编译期强制补齐分支（与 format.ts 的 statusGlyph 同款做法）。
  */
-type SubagentDisplayStatus = SubagentExecutionStatus;
+type SubagentDisplayStatus = SubagentStatus;
 
 /** 子代理状态 → 协议三态 / 图标（穷尽 switch，无 default 静默兜底）。 */
 function displayIndexOf(status: SubagentDisplayStatus): { tree: TreeStatus; icon: TreeItemIcon } {

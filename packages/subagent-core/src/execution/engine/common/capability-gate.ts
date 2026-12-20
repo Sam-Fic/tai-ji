@@ -27,7 +27,7 @@
 //   - **多声明**（manifest 声明支持而引擎实际不支持）→ gate 读不到（同步部分只有
 //     manifest），由首个 run 的协议握手 `initialize` 发现 → engine_capability_mismatch
 //     该 run 失败 + record 标 failed + **清理 run 前已建的前置副作用**（worktree：
-//     executeViaEngine 在 kickOffChatRound 派发前创建，经 finalizeFailed → finalizeRecord
+//     executeViaEngine 在 kickOffChatTurn 派发前创建，经 finalizeFailed → finalizeRecord
 //     Step 3b cleanupWorktreeIfBound 清理）。判定函数 = 本文件
 //     assertGateCapabilitiesMatched（core 侧判据；协议客户端握手尾接线归 client/ 领地）。
 //   - **非 gate 位**（personaInjection / eventGranularity / sessionRead / resume /
@@ -177,7 +177,7 @@ export function assertGateCapabilitiesMatched(
  *
  * 两个写点共同消费（改动这两处必须协同）：
  *   - 写点①messageHandler 入口：subagent-actions-core；
- *   - 写点②Continuation revive 翻边格：conversation-continuation。
+ *   - 写点②Continuation resume 翻边格：conversation-continuation。
  *
  * unsupported 引擎的 record 收到 message 即拒——续聊行为悬空（Continuation 续聊轮
  * 依赖引擎 resume 能力），guard 文案指引 fork/重派。

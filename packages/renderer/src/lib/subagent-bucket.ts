@@ -27,7 +27,7 @@
 import type { FailureCause } from '@taiji/shared'
 import { failureCauseLabel, isRunningProjection } from '@zhushanwen/extension-protocol'
 
-// [dmg-r1-4 判据下沉] isRunningProjection / failedRoundOf / failureCauseLabel 的
+// [dmg-r1-4 判据下沉] isRunningProjection / failedTurnOf / failureCauseLabel 的
 // 实现单点已下沉 @zhushanwen/extension-protocol（extensions/subagent-projection/
 // predicates.ts）——插件侧托盘 widget（subagent-workflow interface/gui/tray-widget.ts）
 // 与本模块 import 同一实现，镜像手抄退役。本模块保留宿主侧消费锚点（下方 re-export）

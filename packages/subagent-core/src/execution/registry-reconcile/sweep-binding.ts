@@ -101,7 +101,7 @@ export function runPendingReconcileSweepForService(binding: ReconcileSweepBindin
       lookupRecordState: (id) => {
         // [W2/V3 D5 桥接判据收敛] 旧「closed 终态」读判定 ⟺ isLegacyClosedSettled（唯一
         // 权威谓词）。[two-state-convergence U4] 轮终翻边 idle（无 closedReason）归 active
-        // ——sweep 对账面行为不变（轮终注销已随 settleRound 簿记⑧发射，不在册）。
+        // ——sweep 对账面行为不变（轮终注销已随 settleTurn 簿记⑧发射，不在册）。
         const memory = binding.getStore().getMutable(id);
         if (memory !== undefined) {
           if (isLegacyClosedSettled(memory)) {

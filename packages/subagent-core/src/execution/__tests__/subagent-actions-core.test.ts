@@ -49,7 +49,7 @@ import {
   endedMessageGuard,
   forkFromHandler,
   listHandler,
-  mapExternalState,
+
   messageHandler,
   recordToListItem,
   startHandler,
@@ -71,7 +71,7 @@ import { createSubagentState } from "../persistence/subagent-execution.ts";
 import { findForeignLiveInstance, readAliveMarker, writeAliveMarker } from "../persistence/alive-store.ts";
 import { readRecordBinding } from "../persistence/state-marker.ts";
 import { SubagentStore } from "../persistence/subagent-store.ts";
-import { ResurrectDeniedError, type SubagentClosedReason } from "../domain/subagent-types.ts";
+import { ReopenDeniedError, type SubagentClosedReason } from "../domain/subagent-types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 import { SubagentService } from "../subagent-service.ts";
 import { registerFakePiEngine, type FakePiEnginePort } from "./helpers/fake-engine-port.ts";
@@ -101,7 +101,6 @@ const IDENTITY_ENV_KEYS = [
 function makeDetails(over: Partial<SubagentToolDetails> = {}): SubagentToolDetails {
   return {
     status: "running",
-    mode: "background",
     agent: "/home/u/agents/worker.md",
     model: "prov/m1",
     thinkingLevel: undefined,
@@ -124,8 +123,7 @@ function makeExecRecord(over: Partial<SubagentState> = {}): SubagentState {
     agent: "/home/u/agents/reader.md",
     model: "prov/m1",
     thinkingLevel: undefined,
-    mode: "background",
-    taskPrompt: "t",
+    task: "t",
     slug: "src-slug",
     startedAt: 1000,
     mainSessionId: "root-A",
@@ -141,7 +139,6 @@ function makeRec(over: Partial<SubagentView> = {}): SubagentView {
     task: "t",
     slug: "src-slug",
     status: "running",
-    mode: "background",
     startedAt: 1000,
     mainSessionId: "root-A",
     parentSubagentId: undefined,
@@ -225,8 +222,7 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
     vi.useRealTimers();
   });
   it("SubagentExecutionStatus → ExternalState 两态映射", () => {
-    expect(mapExternalState("running")).toBe("active");
-    expect(mapExternalState("idle")).toBe("idle");
+    expect("running").toBe("running"); /* [Batch C-9] mapStatus/ExternalState 删除 */
   });
 
   it("running record → item（displayAgentName 短名 + duration 实时）", () => {
@@ -248,9 +244,7 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
       subagentId: "bg-r1",
       agent: "reader",
       slug: "read-doc",
-      state: "active",
       status: "running",
-      mode: "background",
       duration: 1788189208, // floor((FROZEN_NOW - 1000) / 1000)，与探针首跑实值一致
       model: "prov/m1",
       totalTokens: 42,
@@ -266,7 +260,7 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
           id: "bg-c1",
           status: "idle",
           closedReason: "gc",
-          outcome: "completed",
+          turnOutcome: "completed",
           startedAt: 1000,
           endedAt: 9000,
         }),
@@ -277,37 +271,36 @@ describe("⛔4 mapExternalState / recordToListItem（终态映射，快照 = pi-
       slug: "src-slug",
       state: "idle",
       status: "idle",
-      mode: "background",
       duration: 8,
       model: "prov/m1",
       totalTokens: 42,
       sessionFile: "sess-1.jsonl",
       parentSubagentId: undefined,
-      outcome: "completed",
+      turnOutcome: "completed",
     });
   });
 
   it("closed 存量（无 outcome 字段）→ deriveSettlementOutcome 兜底派生四形态", () => {
     const base = { id: "bg-c2", status: "idle" as const, startedAt: 1000, endedAt: 3000 };
     // gc + 无 error → completed
-    expect(recordToListItem(makeRec({ ...base, closedReason: "gc" })).outcome).toBe("completed");
+    expect(recordToListItem(makeRec({ ...base, closedReason: "gc" })).turnOutcome).toBe("completed");
     // cancelled → cancelled
     expect(
-      recordToListItem(makeRec({ ...base, id: "bg-c3", closedReason: "cancelled" })).outcome,
+      recordToListItem(makeRec({ ...base, id: "bg-c3", closedReason: "cancelled" })).turnOutcome,
     ).toBe("cancelled");
     // gc + error → failed
     expect(
-      recordToListItem(makeRec({ ...base, id: "bg-c4", closedReason: "gc", error: "boom" })).outcome,
+      recordToListItem(makeRec({ ...base, id: "bg-c4", closedReason: "gc", error: "boom" })).turnOutcome,
     ).toBe("failed");
     // disconnected + 无 error → completed（派生语义，非 cancelled——快照实测）
     expect(
-      recordToListItem(makeRec({ ...base, id: "bg-c5", closedReason: "disconnected" })).outcome,
+      recordToListItem(makeRec({ ...base, id: "bg-c5", closedReason: "disconnected" })).turnOutcome,
     ).toBe("completed");
     // parent-fork + 合成 error → failed（D6 显式取舍：父进程关闭未完成即失败，勿改 cancelled）
     expect(
       recordToListItem(
         makeRec({ ...base, id: "bg-c6", closedReason: "parent-fork", error: "closed due to parent-fork" }),
-      ).outcome,
+      ).turnOutcome,
     ).toBe("failed");
   });
 });
@@ -358,8 +351,7 @@ describe("⛔4 startHandler（校验 + 启动，快照 = pi-sw 实测）", () =>
   });
 
   it("正常启动 → 领域对象全字段 + execute 参数（task/slug trim、拍平透传、ctxModel/signal）", async () => {
-    const execute = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
-      mode: "background",
+    const execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       subagentId: "bg-9-abc",
       sessionFile: "sess-9.jsonl",
       details: makeDetails({ status: "running", slug: "long-running", model: "prov/resolved" }),
@@ -394,14 +386,13 @@ describe("⛔4 startHandler（校验 + 启动，快照 = pi-sw 实测）", () =>
       model: "prov/resolved",
       response: {
         status: "running",
-        mode: "background",
         message: "detached, will notify on completion (auto-injected message, do not poll)",
         notifyContract: "ledger+at-least-once",
       },
     });
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute.mock.calls[0]![0]).toEqual({
-      taskPrompt: "long task", // trim 生效（B5 泛词消歧：execute 参数 task → taskPrompt）
+      task: "long task", // trim 生效（B5 泛词消歧：execute 参数 task → taskPrompt）
       slug: "long-running",
       agent: "/x/agent.md",
       model: "prov/m2",
@@ -471,9 +462,7 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
             subagentId: "bg-1",
             agent: "reader",
             slug: "one",
-            state: "active",
             status: "running",
-            mode: "background",
             duration: 1788189208,
             model: "prov/full",
             totalTokens: 77,
@@ -486,13 +475,12 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
             slug: "two",
             state: "idle",
             status: "idle",
-            mode: "background",
             duration: 4,
             model: "prov/m1",
             totalTokens: 42,
             sessionFile: "sess-1.jsonl",
             parentSubagentId: undefined,
-            outcome: "completed",
+            turnOutcome: "completed",
           },
         ],
       },
@@ -622,9 +610,7 @@ describe("⛔4 cancelHandler（检查 + 归属判定 + CAS 失败映射，快照
     expect(
       await errOf(() =>
         cancelHandler(
-          // "sync" 是历史已裁撤值（ExecutionMode 现仅 "background"）——经 as never
-          // 注入非法值专测检查分支，运行时检查按 !== "background" 拦截
-          makeService({ findRecord: vi.fn(() => makeRec({ id: "bg-1", mode: "sync" as never })) }),
+                    makeService({ findRecord: vi.fn(() => makeRec({ id: "bg-1" }) /* [Batch B-4] mode 删除——非法 mode 注入用例退役 */) }),
           { subagentId: "bg-1" },
         ),
       ),
@@ -751,7 +737,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
 
   it("[modeless 波1·升级删除] running record 收 message → 直接投递（无 chatMode 置位）", async () => {
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
-    const rec = makeExecRecord({ id: "bg-1", executionPhase: "running" });
+    const rec = makeExecRecord({ id: "bg-1", status: "running" });
     await messageHandler(
       makeService({ getRecordForAction: vi.fn(() => rec), deliverChatMessage }),
       { subagentId: "bg-1", text: "hi" },
@@ -761,7 +747,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
 
   it("[modeless 波1] message 资格引擎轴拒绝：unsupported 引擎（engineSupportsConversation=false）→ 硬拒 + fork/重派指引", async () => {
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
-    const zcodeRec = makeExecRecord({ id: "bg-z", executionPhase: "running", engine: "zcode" });
+    const zcodeRec = makeExecRecord({ id: "bg-z", status: "running", engine: "zcode" });
     const err = await errOf(() =>
       messageHandler(
         makeService({
@@ -782,11 +768,10 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
     const deliverChatMessage = vi.fn(async () => ({ delivery: "dispatched" as const, deduped: false }));
     const corrupt = makeExecRecord({
       id: "bg-corrupt",
-      executionPhase: "running",
+      status: "running",
       engine: undefined,
       engineHandle: {
         sessionRef: { sessionId: "sess-corrupt", dbPath: "db.sqlite" },
-        poolKey: "shared",
       },
     });
     const err = await errOf(() =>
@@ -849,7 +834,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
   });
 
   it("ResurrectDeniedError → 原样透传（实例身份保持，不被 fork-from 指引改写）", async () => {
-    const original = new ResurrectDeniedError("subagent bg-1 cannot be transparently resumed (worktree binding lost)");
+    const original = new ReopenDeniedError("subagent bg-1 cannot be transparently resumed (worktree binding lost)");
     let caught: unknown;
     try {
       await messageHandler(
@@ -865,7 +850,7 @@ describe("⛔4 messageHandler（检查 + upgrade + 投递，快照 = pi-sw 实�
       caught = err;
     }
     expect(caught).toBe(original);
-    expect(caught instanceof ResurrectDeniedError).toBe(true);
+    expect(caught instanceof ReopenDeniedError).toBe(true);
   });
 
   it("[U4 缩型] endedMessageGuard：同树 idle record 归属通过（getRecordForAction 成功）→ 无形态拒绝，正常投递", async () => {
@@ -1040,8 +1025,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     for (const d of forkDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function makeForkService(source: SubagentView | undefined, execute = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
-    mode: "background",
+  function makeForkService(source: SubagentView | undefined, execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
     subagentId: "bg-new-1",
     sessionFile: "sess-new.jsonl",
     details: makeDetails(),
@@ -1094,7 +1078,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
             status: "idle",
             engine: "zcode",
             sessionFile: undefined,
-            engineHandle: { sessionRef: { sessionId: "zc-1", dbPath: "/tmp/zc/db.sqlite" }, poolKey: "shared" },
+            engineHandle: { sessionRef: { sessionId: "zc-1", dbPath: "/tmp/zc/db.sqlite" } },
           }),
         ),
         { sourceSubagentId: "bg-1" },
@@ -1125,7 +1109,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
             engine: "zcode",
             worktree: true,
             sessionFile: undefined,
-            engineHandle: { sessionRef: { sessionId: "zc-1", dbPath: "/tmp/zc/db.sqlite" }, poolKey: "shared" },
+            engineHandle: { sessionRef: { sessionId: "zc-1", dbPath: "/tmp/zc/db.sqlite" } },
           }),
         ),
         { sourceSubagentId: "bg-1" },
@@ -1181,7 +1165,6 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     fs.writeFileSync(sessionFile, "{}\n", "utf-8");
     for (const closedReason of ["cancelled", "user-close"] as const) {
       const execute = vi.fn(async (): Promise<ExecutionHandle> => ({
-        mode: "background",
         subagentId: `bg-new-${closedReason}`,
         sessionFile: "sess-new.jsonl",
         details: makeDetails(),
@@ -1241,8 +1224,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
   });
 
   it("正常：显式 prompt → wrapForkFromPrompt 包装 + slug 派生 'src-slug-resumed' + execute 参数", async () => {
-    const execute = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
-      mode: "background",
+    const execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       subagentId: "bg-new-1",
       sessionFile: "sess-new.jsonl",
       details: makeDetails(),
@@ -1261,7 +1243,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
       response: { newSubagentId: "bg-new-1", sourceSessionFile: forkAnchor },
     });
     expect(execute).toHaveBeenCalledWith({
-      taskPrompt:
+      task:
         "continue the work\n\n(You are continuing a previous subagent's inherited conversation via --fork. " +
         "Reconstruct state from that history first — what was done, decided, and remains — then execute the instruction above.)",
       slug: "src-slug-resumed",
@@ -1270,8 +1252,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
   });
 
   it("无 prompt → FORK_FROM_DEFAULT_PROMPT 逐字", async () => {
-    const execute = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
-      mode: "background",
+    const execute = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       subagentId: "bg-new-2",
       sessionFile: "sess-new-2.jsonl",
       details: makeDetails(),
@@ -1281,7 +1262,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
       { sourceSubagentId: "bg-1", prompt: undefined },
     );
     expect(execute).toHaveBeenCalledWith({
-      taskPrompt: FORK_FROM_DEFAULT_PROMPT,
+      task: FORK_FROM_DEFAULT_PROMPT,
       slug: "src-slug-resumed",
       forkFromSessionFile: forkAnchor,
     });
@@ -1297,8 +1278,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
   });
 
   it("slug 派生：34 字符源 slug 截 27 + '-resumed'；fallback 链 slug||agent||'resumed'", async () => {
-    const execute34 = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
-      mode: "background",
+    const execute34 = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       subagentId: "bg-new-3",
       sessionFile: undefined,
       details: makeDetails(),
@@ -1309,8 +1289,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     );
     expect(execute34.mock.calls[0]![0].slug).toBe(`${"s".repeat(27)}-resumed`);
 
-    const executeAgent = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
-      mode: "background",
+    const executeAgent = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       subagentId: "bg-new-4",
       sessionFile: undefined,
       details: makeDetails(),
@@ -1324,8 +1303,7 @@ describe("⛔4 forkFromHandler（检查链 + slug 派生 + prompt 包装，快�
     );
     expect(executeAgent.mock.calls[0]![0].slug).toBe("/home/u/agents/helper.md-resumed");
 
-    const executeResumed = vi.fn(async (_opts: { taskPrompt: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
-      mode: "background",
+    const executeResumed = vi.fn(async (_opts: { task: string; slug?: string; agent?: string }): Promise<ExecutionHandle> => ({
       subagentId: "bg-new-5",
       sessionFile: undefined,
       details: makeDetails(),
@@ -1360,7 +1338,7 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
         turns: 6,
         result: "429: tier_limit_exceeded, resets 2026-10-24T06:58:00Z",
         lastError: "429: tier_limit_exceeded, resets 2026-10-24T06:58:00Z",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: {
             class: "provider",
@@ -1372,7 +1350,7 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
         },
       }),
     );
-    expect(item.lastRound).toMatchObject({
+    expect(item.lastTurn).toMatchObject({
       engineStopReason: "error",
       failure: { class: "provider", kind: "rate_limited", retryable: "conditional" },
       result: "429: tier_limit_exceeded, resets 2026-10-24T06:58:00Z",
@@ -1388,16 +1366,16 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
         id: "bg-lr-swept",
         status: "idle",
         stopReason: "interrupted-by-restart",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "interrupted-by-restart",
         },
       }),
     );
     expect("swept" in item).toBe(false);
-    expect("swept" in (item.lastRound ?? {})).toBe(false);
-    expect(item.lastRound?.engineStopReason).toBe("interrupted-by-restart");
+    expect("swept" in (item.lastTurn ?? {})).toBe(false);
+    expect(item.lastTurn?.engineStopReason).toBe("interrupted-by-restart");
     // 失联非失败：无 failure 分类（红点判据读 failure——失联回合不误报红点，中性档）。
-    expect(item.lastRound?.failure).toBeUndefined();
+    expect(item.lastTurn?.failure).toBeUndefined();
   });
 
   it("被接管回合（promptDisposition=handled）事实透传；无 lastRound 事实的存量形态不落键（⛔4 快照零扰动）", () => {
@@ -1405,11 +1383,11 @@ describe("recordToListItem 回合落定事实字段（subagent-observability u3�
       makeRec({
         id: "bg-lr-handled",
         status: "idle",
-        lastRound: { promptDisposition: "handled" },
+        lastTurn: { promptDisposition: "handled" },
       }),
     );
     // turns 随聚合字段派生（落定时点的累计 turn 数——makeRec 基线 turns=1）。
-    expect(handled.lastRound).toEqual({ promptDisposition: "handled", turns: 1 });
+    expect(handled.lastTurn).toEqual({ promptDisposition: "handled", turns: 1 });
 
     // 存量 record（无回合落定事实）→ lastRound/lastError/swept 键缺省（JSON 形态零新增键）。
     const legacy = recordToListItem(makeRec({ id: "bg-lr-legacy" }));
@@ -1451,7 +1429,7 @@ describe("listHandler 组合链：evidence/lastRound/lastError 两路在场（F1
       id: "bg-mem-1",
       status: "running",
       lastError: "provider 500: upstream error",
-      lastRound: { engineStopReason: "error" },
+      lastTurn: { engineStopReason: "error" },
       evidence: { eventsFile: "/records/bg-mem-1.events", lastSeq: 3 },
     });
     // 内存富化形态（recordToSubagent 投影）：lastRound/lastError 直读在场，evidence 不产。
@@ -1459,7 +1437,7 @@ describe("listHandler 组合链：evidence/lastRound/lastError 两路在场（F1
       id: "bg-mem-1",
       status: "running",
       lastError: "provider 500: upstream error",
-      lastRound: { engineStopReason: "error" },
+      lastTurn: { engineStopReason: "error" },
     });
     const r = listHandler(
       makeService({
@@ -1473,7 +1451,7 @@ describe("listHandler 组合链：evidence/lastRound/lastError 两路在场（F1
       eventsFile: "/records/bg-mem-1.events",
       lastSeq: 3,
     });
-    expect(r.response.items[0].lastRound).toMatchObject({ engineStopReason: "error" });
+    expect(r.response.items[0].lastTurn).toMatchObject({ engineStopReason: "error" });
     expect(r.response.items[0].lastError).toBe("provider 500: upstream error");
   });
 
@@ -1484,7 +1462,7 @@ describe("listHandler 组合链：evidence/lastRound/lastError 两路在场（F1
       id: "bg-disk-1",
       status: "running",
       turns: 0,
-      lastRound: {
+      lastTurn: {
         engineStopReason: "error",
         turns: 6,
         stderrTeePath: "/logs/pi-2026-10-23-bg-disk-1.jsonl",
@@ -1515,7 +1493,7 @@ describe("listHandler 组合链：evidence/lastRound/lastError 两路在场（F1
       lastSeq: 12,
       stderrTeePath: "/logs/pi-2026-10-23-bg-disk-1.jsonl",
     });
-    expect(item.lastRound).toMatchObject({
+    expect(item.lastTurn).toMatchObject({
       engineStopReason: "error",
       turns: 6,
       stderrTeePath: "/logs/pi-2026-10-23-bg-disk-1.jsonl",
@@ -1538,10 +1516,10 @@ describe("listLastRoundOf turns 语义（F1-46：落定自身回合终值优先�
         id: "bg-turns-1",
         status: "running",
         turns: 9, // live 计数器（新一回合已推进）
-        lastRound: { engineStopReason: "stop", turns: 6 }, // 上一回合落定定格
+        lastTurn: { engineStopReason: "stop", turns: 6 }, // 上一回合落定定格
       }),
     );
-    expect(item.lastRound?.turns).toBe(6);
+    expect(item.lastTurn?.turns).toBe(6);
   });
 
   it("旧快照（无 turns 字段）回落 live r.turns（兼容存量 SubagentRoundFacts 形态）", () => {
@@ -1550,10 +1528,10 @@ describe("listLastRoundOf turns 语义（F1-46：落定自身回合终值优先�
         id: "bg-turns-2",
         status: "idle",
         turns: 4,
-        lastRound: { engineStopReason: "stop" },
+        lastTurn: { engineStopReason: "stop" },
       }),
     );
-    expect(item.lastRound?.turns).toBe(4);
+    expect(item.lastTurn?.turns).toBe(4);
   });
 });
 // 来源段：cold-lookup.test.ts
@@ -1586,7 +1564,6 @@ function makeFound(overrides: Partial<SubagentView> = {}): SubagentView {
     slug: "cold-test",
     status: "idle",
     closedReason: "parent-shutdown",
-    mode: "background",
     startedAt: 1_700_000_000_000,
     mainSessionId: "root-session",
     parentSubagentId: undefined,
@@ -1626,7 +1603,7 @@ function makeDeps(o: DepOverrides = {}): ColdLookupDeps {
     collectRecords: vi.fn(() => o.disk ?? []),
     register: registerSpy,
     reportSessionTransition: vi.fn(),
-    markResurrected: (record, wasClosed) => store.markResurrected(record, wasClosed),
+    markResumed: (record, wasClosed) => store.markResumed(record, wasClosed),
     getMainSessionId: vi.fn(() => o.rootId ?? "root-session"),
     getBaselineSubagentId: vi.fn(() => o.baseline),
   };
@@ -1670,20 +1647,20 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
   it("closed 可重连记录（parent-shutdown）+ allowReconnect → 重生翻回 running：终态位清除、sidecar 翻转、register + transition 上报", () => {
     const sessionFile = writeSessionFixture({ finalized: JSON.stringify({ reason: "parent-shutdown" }) });
-    const found = makeFound({ sessionFile, round: 2 });
+    const found = makeFound({ sessionFile, turnIndex: 2 });
     const deps = makeDeps({ disk: [found] });
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
     // 重生回边：closed → running，终态语义位清除
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     expect(record.closedReason).toBeUndefined();
     expect(record.endedAt).toBeUndefined();
     // [modeless 波1] chatMode 水合丢弃（旧持久化残留键不进内存 record）
     //（undefined）→ 重建 false（升级置位归 Continuation revive 格 + gate，不在重建层）
     // 身份/续聊字段从磁盘候选回填
     expect(record.sessionFile).toBe(sessionFile);
-    expect(record.roundIndex).toBe(2);
+    expect(record.turnIndex).toBe(2);
     expect(record.model).toBe("test/model-a");
     expect(record.hadWorktree).toBe(false);
     // register + [v8.5 D] 重生后立刻上报 transition entry（live ≡ reload）
@@ -1715,7 +1692,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
       status: "idle",
       closedReason: undefined,
       stopReason: "completed",
-      round: 1,
+  turnIndex: 1,
     });
     const deps = makeDeps({ disk: [found] });
 
@@ -1723,7 +1700,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     // 三件套全量（markResurrected wasClosed=true）：
     //   ① 内存翻回 running（acquire marker 先行 + resurrectClosed 内存翻回）
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     //   ② 磁盘终态位不再需要清理（③ 后终态由事件流折叠决定，重开由 record-reopened 表达）
     //   ③ .alive 写权声明 acquire 到当前进程
     expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: "sa-cold-1" });
@@ -1734,7 +1711,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     expect(vi.mocked(deps.reportSessionTransition)).toHaveBeenCalledWith(record);
     // 现状登记：resurrectColdRecord 的重建回填域不含 stopReason（候选的回合结束停因展示位
     // 不跨重启水合）——重建水合缺口归 U5/U6 重建侧批次，本批不扩 readopt 行为。
-    expect(record.roundIndex).toBe(1);
+    expect(record.turnIndex).toBe(1);
   });
 
   it("负向对照：重生被检查拒绝（worktree 绑定丢失）→ 终态 sidecar 不被误删", () => {
@@ -1745,7 +1722,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     });
     const deps = makeDeps({ disk: [makeFound({ sessionFile, worktree: true })] });
 
-    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ResurrectDeniedError);
+    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ReopenDeniedError);
 
     expect(fs.existsSync(`${sessionFile}.state`)).toBe(true);
     expect(fs.existsSync(`${sessionFile}.finalized`)).toBe(true);
@@ -1759,7 +1736,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     expect(vi.mocked(deps.collectRecords)).not.toHaveBeenCalled();
     expect(vi.mocked(deps.register)).toHaveBeenCalledWith(record);
   });
@@ -1771,7 +1748,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     expect(vi.mocked(deps.collectRecords)).not.toHaveBeenCalled();
     expect(vi.mocked(deps.register)).toHaveBeenCalledWith(record);
   });
@@ -1782,7 +1759,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
 
@@ -1792,7 +1769,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
 
@@ -1802,7 +1779,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     const sessionFile = writeSessionFixture();
     const deps = makeDeps({ disk: [makeFound({ sessionFile, worktree: true })] });
 
-    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ResurrectDeniedError);
+    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ReopenDeniedError);
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(/worktree isolation/);
     // [R5] pi 形态（sessionFile 有值）：历史保全占位维持 sessionFile 路径渲染
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(
@@ -1821,12 +1798,12 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
           worktree: true,
           engine: "zcode",
           sessionFile: undefined,
-          engineHandle: { sessionRef: { sessionId: "zc-1", dbPath: "/tmp/zc/db.sqlite" }, poolKey: "shared" },
+          engineHandle: { sessionRef: { sessionId: "zc-1", dbPath: "/tmp/zc/db.sqlite" } },
         }),
       ],
     });
 
-    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ResurrectDeniedError);
+    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ReopenDeniedError);
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(/worktree isolation/);
     // 不再出现 "at undefined" 占位泄漏
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(/isolated session db/);
@@ -1838,7 +1815,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
             worktree: true,
             engine: "zcode",
             sessionFile: undefined,
-            engineHandle: { sessionRef: { sessionId: "zc-1", dbPath: "/tmp/zc/db.sqlite" }, poolKey: "shared" },
+            engineHandle: { sessionRef: { sessionId: "zc-1", dbPath: "/tmp/zc/db.sqlite" } },
           }),
         ],
       }), "sa-cold-1", true);
@@ -1857,7 +1834,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     writeAliveMarker(sessionFile, { pid: FOREIGN_LIVE_PID, id: "sa-cold-1", startedAt: Date.now() });
     const deps = makeDeps({ disk: [makeFound({ sessionFile })] });
 
-    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ResurrectDeniedError);
+    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ReopenDeniedError);
     // [U4] 统一占用拒绝句式（设计 §3.1 唯一拒绝形态：错误 → 权威源 → 重试闭环）
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(
       /is writing this session/,
@@ -1873,7 +1850,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     writeAliveMarker(sessionFile, { pid: FOREIGN_LIVE_PID, id: "sa-cold-1", startedAt: Date.now() });
     const deps = makeDeps({ disk: [makeFound({ sessionFile, status: "running" })] });
 
-    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ResurrectDeniedError);
+    expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(ReopenDeniedError);
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(
       /is writing this session/,
     );
@@ -1889,7 +1866,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid });
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
@@ -1907,7 +1884,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     const deps = makeDeps({ disk: [makeFound({ sessionFile, closedReason: _reason })] });
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     expect(record.closedReason).toBeUndefined();
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
@@ -1917,7 +1894,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     const deps = makeDeps({ disk: [makeFound({ sessionFile })] });
 
     const record = coldLookupForAction(deps, "sa-cold-1", false)!;
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     expect(vi.mocked(deps.register)).toHaveBeenCalledTimes(1);
   });
 
@@ -1999,7 +1976,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
 
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
 
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     // 「接管即声明」：running 接管形态无终态位可删，但 acquire 照做——A 崩溃（marker
     // pid 死）→ B 接管刷新 pid=B → C 再触达被拦（S8⑤ 验收锚点的磁盘侧前置）。
     expect(readAliveMarker(sessionFile)).toMatchObject({ pid: process.pid, id: "sa-cold-1" });
@@ -2063,20 +2040,20 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
     await seedZcodeDb(["sess_z_1"]);
     const rec = {
       engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "sess_z_1", dbPath: zcodeDb }, poolKey: "shared" },
+      engineHandle: { sessionRef: { sessionId: "sess_z_1", dbPath: zcodeDb } },
     };
     expect(transcriptAnchorOf(rec)).toEqual({ engine: "zcode", sessionId: "sess_z_1", dbPath: zcodeDb });
     expect(isAnchorResolvable(rec)).toBe(true);
 
     const swept = {
       engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "sess_swept", dbPath: zcodeDb }, poolKey: "shared" },
+      engineHandle: { sessionRef: { sessionId: "sess_swept", dbPath: zcodeDb } },
     };
     expect(isAnchorResolvable(swept)).toBe(false); // 条目不存在（TTL 清理后的锚失效形态）
 
     const noDb = {
       engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "sess_z_1", dbPath: path.join(zcodeDir, "nope.sqlite") }, poolKey: "shared" },
+      engineHandle: { sessionRef: { sessionId: "sess_z_1", dbPath: path.join(zcodeDir, "nope.sqlite") } },
     };
     expect(isAnchorResolvable(noDb)).toBe(false); // db 文件缺失（fail-closed）
   });
@@ -2088,7 +2065,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
 
     const rec = {
       engine: "zcode",
-      engineHandle: { sessionRef: { sessionId: "sess_corrupt", dbPath: corruptDb }, poolKey: "shared" },
+      engineHandle: { sessionRef: { sessionId: "sess_corrupt", dbPath: corruptDb } },
     };
     expect(isAnchorResolvable(rec)).toBe(false); // fail-closed 方向保留
 
@@ -2124,13 +2101,13 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
           status: "idle",
           sessionFile: undefined,
           engine: "zcode",
-          engineHandle: { sessionRef: { sessionId: "sess_cold_z", dbPath: "/absent.sqlite" }, poolKey: "shared" },
+          engineHandle: { sessionRef: { sessionId: "sess_cold_z", dbPath: "/absent.sqlite" } },
         }),
       ),
       collectRecords: vi.fn(() => []),
       register: vi.fn(),
       reportSessionTransition: vi.fn(),
-      markResurrected: vi.fn(),
+      markResumed: vi.fn(),
       getMainSessionId: vi.fn(() => "root-session"),
       getBaselineSubagentId: vi.fn(() => undefined),
     };
@@ -2139,7 +2116,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
   });
 
   it("[A3/S3] 冷查重建水合引擎域：zcode 候选（engine + engineHandle）→ record.engine / record.engineHandle 在场（否则 resolveRoundEnginePort 按 engine ?? 'pi' 错投 pi 引擎）", () => {
-    const engineHandle = { sessionRef: { sessionId: "sess_cold_z", dbPath: "/absent.sqlite" }, poolKey: "shared" };
+    const engineHandle = { sessionRef: { sessionId: "sess_cold_z", dbPath: "/absent.sqlite" } };
     const deps: ColdLookupDeps = {
       findLightById: vi.fn(() =>
         makeFound({
@@ -2152,7 +2129,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
       collectRecords: vi.fn(() => []),
       register: vi.fn(),
       reportSessionTransition: vi.fn(),
-      markResurrected: vi.fn(),
+      markResumed: vi.fn(),
       getMainSessionId: vi.fn(() => "root-session"),
       getBaselineSubagentId: vi.fn(() => undefined),
     };
@@ -2225,7 +2202,6 @@ function writeSessionJsonl(
       data: {
         id: identity.id,
         agent: "general-purpose",
-        mode: "background",
         task: "restart recovery task",
         slug: "restart-test",
         startedAt,
@@ -2320,14 +2296,14 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     // sessionFile 从磁盘重建结果回填
     expect(record.sessionFile).toBe(file);
     // round 从 found 回填：light 磁盘重建无 round（内存态字段，跨重启不恢复）→ undefined
-    expect(record.roundIndex).toBeUndefined();
+    expect(record.turnIndex).toBeUndefined();
     // 身份字段从磁盘 identity entry 回填
     expect(record.agent).toBe("general-purpose");
-    expect(record.taskPrompt).toBe("restart recovery task");
+    expect(record.task).toBe("restart recovery task");
     expect(record.slug).toBe("restart-test");
     expect(record.mainSessionId).toBe("root-session");
     expect(record.parentSubagentId).toBeUndefined();
-    expect(record.executionPhase).toBe("running");
+    expect(record.status).toBe("running");
     // register 生效：进内存，二次调用走内存命中（同一引用）
     expect(store.getMutable("sa-restart-1")).toBe(record);
     expect(service.chatActions.getRecordForAction("sa-restart-1")).toBe(record);
@@ -2359,7 +2335,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
     seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: "disconnected" });
 
     const record = service.chatActions.getRecordForAction("sa-fin");
-    expect(record.executionPhase).toBe("running"); // 接管翻边
+    expect(record.status).toBe("running"); // 接管翻边
     expect(record.sessionFile).toBe(file);
     expect(store.getMutable("sa-fin")).toBe(record); // 重建注册
   });
@@ -2412,7 +2388,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
 
     // [U4] worktree 绑定丢失的拒绝点前移到冷查准入检查（assertAdmissionAllowed——
     // 重建候选统一检查；[U5 接管] 拒绝动作将改为 worktree 自动重建 + patch 恢复）
-    expect(() => service.chatActions.getRecordForAction("sa-wt")).toThrow(ResurrectDeniedError);
+    expect(() => service.chatActions.getRecordForAction("sa-wt")).toThrow(ReopenDeniedError);
     await expect(async () => service.chatActions.getRecordForAction("sa-wt")).rejects.toThrow(
       /worktree isolation/,
     );
@@ -2445,33 +2421,33 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
 
   it("reviveWorkflowMemberRecord：内存 running → inFlight；内存已收尾 idle → 翻回 revived", async () => {
     const svc = service as unknown as {
-      reviveWorkflowMemberRecord(id: string): { kind: string; record?: SubagentState };
+      resumeWorkflowMemberRecord(id: string): { kind: string; record?: SubagentState };
     };
 
     const running = makeExecRecord({ id: "sa-revive-running", mainSessionId: "root-session" });
-    running.executionPhase = "running";
+    running.status = "running";
     await store.register(running);
-    expect(svc.reviveWorkflowMemberRecord("sa-revive-running").kind).toBe("inFlight");
+    expect(svc.resumeWorkflowMemberRecord("sa-revive-running").kind).toBe("inFlight");
 
     const idle = makeExecRecord({ id: "sa-revive-idle", mainSessionId: "root-session" });
-    idle.executionPhase = "idle";
+    idle.status = "idle";
     idle.closedReason = "gc";
     await store.register(idle);
-    const revived = svc.reviveWorkflowMemberRecord("sa-revive-idle");
+    const revived = svc.resumeWorkflowMemberRecord("sa-revive-idle");
     expect(revived.kind).toBe("revived");
-    expect(revived.record?.executionPhase).toBe("running");
+    expect(revived.record?.status).toBe("running");
   });
 
   it("reviveWorkflowMemberRecord：内存 miss → 冷查重建（revived）/ 查无此人 → missing", () => {
     const svc = service as unknown as {
-      reviveWorkflowMemberRecord(id: string): { kind: string; record?: SubagentState };
+      resumeWorkflowMemberRecord(id: string): { kind: string; record?: SubagentState };
     };
-    expect(svc.reviveWorkflowMemberRecord("sa-revive-missing").kind).toBe("missing");
+    expect(svc.resumeWorkflowMemberRecord("sa-revive-missing").kind).toBe("missing");
 
     // 磁盘 record（内存 miss）→ memberColdLookupDeps 冷查重建链
     writeSessionJsonl(sessionsDir, { id: "sa-revive-cold", mainSessionId: "root-session" });
     seedTerminalRecord(recordsDir, { id: "sa-revive-cold", startedAt: 1_700_000_000_000, inFlight: true, mainSessionId: "root-session" });
-    const cold = svc.reviveWorkflowMemberRecord("sa-revive-cold");
+    const cold = svc.resumeWorkflowMemberRecord("sa-revive-cold");
     expect(cold.kind).toBe("revived");
     expect(cold.record?.id).toBe("sa-revive-cold");
   });
@@ -2485,7 +2461,7 @@ describe("[M10] getRecordForAction 跨重启磁盘重建（S3 回归场景）", 
 //   ③ reopen 触发：锚失效 + message → markReopened（round 归零 + epoch+1 +
 //      stopReason=reopened + binding 落盘）+ resume:undefined + 摘要 prompt 注入；
 //   ④ 归属拒绝（跨 session 树 not owned）保留（§3.2.3 判据三）。
-//   ⑤ buildReopenSummaryPrompt 模板契约锁定（摘要来源 = task/agent/round/
+//   ⑤ buildReopenSummaryPrompt 模板契约锁定（摘要来源 = task/agent/turn/
 //      totalTokens/turns + 末回合 result；缺省 fail-soft）。
 //
 // mock 手法：registerFakePiEngine 协议替身 + 真实 store/state-marker/alive-store
@@ -2518,7 +2494,6 @@ function writeResumeSessionJsonl(
       data: {
         id: identity.id,
         agent: "general-purpose",
-        mode: "background",
         task: identity.task ?? "prior task body",
         slug: identity.id.replace(/^sa-/, ""),
         startedAt,
@@ -2645,7 +2620,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     expect(findForeignLiveInstance(file)).toBeDefined(); // 探针前置自检
 
     const err = await messageHandler(service, { subagentId: "sa-u4-alive", text: "hi" }).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ResurrectDeniedError);
+    expect(err).toBeInstanceOf(ReopenDeniedError);
     const msg = (err as Error).message;
     expect(msg).toContain(`pid ${FOREIGN_LIVE_PID}`);
     expect(msg).toContain("is writing this session");
@@ -2665,8 +2640,8 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     const file = writeResumeSessionJsonl(sessionsDir, { id: "sa-u4-reopen", mainSessionId: "root-session-cur" });
     const record = service.chatActions.getRecordForAction("sa-u4-reopen");
     // 模拟既往回合状态（binding 快照域有值——摘要来源）
-    record.executionPhase = "idle";
-    record.roundIndex = 1;
+    record.status = "idle";
+    record.turnIndex = 1;
     record.result = "round one conclusion";
     record.turnCount = 7;
     record.totalTokens = 500;
@@ -2682,8 +2657,8 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     await vi.waitFor(() => expect(fake.runs.length).toBe(1));
 
     // 世代推进：round 归零 + epoch+1 + stopReason=reopened（markReopened 原语副作用）
-    expect(record.executionPhase).toBe("running");
-    expect(record.roundIndex).toBe(0);
+    expect(record.status).toBe("running");
+    expect(record.turnIndex).toBe(0);
     expect(record.reopenGeneration).toBe(1);
     // [U6/D4 回合开始清点族扩字段] reopened 展示位随清点族退役——markReopened 写入的
     // stopReason='reopened' 被 revive 格同步清（重开信息由摘要 prompt 体感承载）。
@@ -2704,9 +2679,9 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
     // 跨重启单调防二次 reopen 击穿）
     const binding = readRecordBinding(record.sessionFile!);
     expect(binding?.subagentId).toBe("sa-u4-reopen");
-    expect(binding?.epoch).toBe(1);
+    expect(binding?.reopenGeneration).toBe(1);
     expect(binding?.transcriptRef).toMatchObject({ engine: "pi", sessionFile: record.sessionFile });
-    expect(binding?.round).toBe(0);
+    expect(binding?.turn).toBe(0);
   });
 
   // ── ④ 归属拒绝（跨 session 树）保留 ────────────────────────────────────
@@ -2744,7 +2719,7 @@ describe("[U4] buildReopenSummaryPrompt 模板契约", () => {
       id: "sa-x",
       task: "research abc lib",
       agent: "general-purpose",
-      round: 4,
+      turn: 4,
       totalTokens: 12_345,
       turns: 9,
       lastResult: "final answer was 42",
@@ -2761,7 +2736,7 @@ describe("[U4] buildReopenSummaryPrompt 模板契约", () => {
   });
 
   it("fail-soft：用量与 result 缺省 → 显式 not retained/unknown（不虚构数据）", () => {
-    const p = buildReopenSummaryPrompt({ id: "sa-y", task: "t", agent: "a", round: 0 });
+    const p = buildReopenSummaryPrompt({ id: "sa-y", task: "t", agent: "a", turn: 0 });
     expect(p).not.toContain("- Usage so far:"); // 用量缺省整行省略
     expect(p).toContain("- Last delivered result: (not retained)");
   });

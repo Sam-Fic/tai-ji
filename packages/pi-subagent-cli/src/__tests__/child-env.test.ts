@@ -18,7 +18,7 @@ describe("identity-env", () => {
 
   const BASE_PARAMS = {
     subagentId: "sa-child",
-    agentName: "reviewer",
+    agent: "reviewer",
     task: "review this",
     cwd: "/repo/worktree",
   };
@@ -34,8 +34,7 @@ describe("identity-env", () => {
       expect(env[KEY.rootCwd]).toBe("/repo/worktree");
       // 顶层（父进程无 DEPTH）→ 子进程深度 1
       expect(env[KEY.depth]).toBe("1");
-      // 缺省 mode = background；无 fork 链、无 worktree、无父 record → 不写
-      expect(env[KEY.mode]).toBe("background");
+      // [Batch B-4] mode（PI_SUBAGENT_MODE）随 ExecutionMode 退役停写。
       expect(env[KEY.forkDepth]).toBeUndefined();
       expect(env[KEY.worktree]).toBeUndefined();
       expect(env[KEY.parentSubagentId]).toBeUndefined();
@@ -55,7 +54,6 @@ describe("identity-env", () => {
           [KEY.depth]: "2",
           [KEY.forkDepth]: "1",
           [KEY.selfSubagentId]: "sa-parent",
-          [KEY.mode]: "chat",
           [KEY.worktree]: "true",
         },
       );
@@ -64,7 +62,6 @@ describe("identity-env", () => {
       expect(env[KEY.depth]).toBe("3");
       expect(env[KEY.forkDepth]).toBe("1");
       expect(env[KEY.parentSubagentId]).toBe("sa-parent");
-      expect(env[KEY.mode]).toBe("chat");
       expect(env[KEY.worktree]).toBe("true");
     });
 
@@ -75,17 +72,18 @@ describe("identity-env", () => {
       expect(env[KEY.worktree]).toBe("true");
     });
 
-    it("[D4] record 身份信封在场：slug / startedAt / mode 三键由信封权威写入", () => {
+    it("[D4] record 身份信封在场：slug / startedAt 两键由信封权威写入（[Batch B-4] mode 键退役）", () => {
       const env: Record<string, string> = {};
       applyIdentityEnvToChildEnv(
         env,
-        { ...BASE_PARAMS, identity: { slug: "fix-bug-42", startedAt: 1_700_000_000_000, mode: "chat" } },
+        { ...BASE_PARAMS, identity: { slug: "fix-bug-42", startedAt: 1_700_000_000_000 } },
         // 父 env 的旧值不得覆盖信封（宿主派发值是权威）
-        { [KEY.slug]: "stale-slug", [KEY.startedAt]: "1", [KEY.mode]: "background" },
+        { [KEY.slug]: "stale-slug", [KEY.startedAt]: "1", ["PI_SUBAGENT_MODE"]: "background" },
       );
       expect(env[KEY.slug]).toBe("fix-bug-42");
       expect(env[KEY.startedAt]).toBe("1700000000000");
-      expect(env[KEY.mode]).toBe("chat");
+      // [Batch B-4] mode 停写（父 env 旧键不透传）。
+      expect(env["PI_SUBAGENT_MODE"]).toBeUndefined(); /* [Batch B-4] 停写 */
     });
 
     it("[D4] 信封部分在场：缺席键按既有继承/缺省语义回落（不写空串、不写 NaN）", () => {
@@ -96,19 +94,19 @@ describe("identity-env", () => {
         { [KEY.startedAt]: "1700000000000" },
       );
       expect(env[KEY.slug]).toBe("only-slug");
-      // startedAt 回落父 env；mode 无父值 → 缺省 background
+      // startedAt 回落父 env；[Batch B-4] mode 停写。
       expect(env[KEY.startedAt]).toBe("1700000000000");
-      expect(env[KEY.mode]).toBe("background");
+      expect(env["PI_SUBAGENT_MODE"]).toBeUndefined(); /* [Batch B-4] 停写 */
       // 信封与父 env 都没有 → 不写该键（读者按可选回落）
       expect(env[KEY.slug]).toBe("only-slug");
     });
 
-    it("[D4] 信封缺省：三键均不写（除非父 env 携带）——保持既有回落面", () => {
+    it("[D4] 信封缺省：两键均不写（除非父 env 携带）——保持既有回落面", () => {
       const env: Record<string, string> = {};
       applyIdentityEnvToChildEnv(env, BASE_PARAMS, {});
       expect(env[KEY.slug]).toBeUndefined();
       expect(env[KEY.startedAt]).toBeUndefined();
-      expect(env[KEY.mode]).toBe("background");
+      expect(env["PI_SUBAGENT_MODE"]).toBeUndefined(); /* [Batch B-4] 停写 */
     });
 
     it("覆盖既有 env 值（deny 终态写回的语义：以本次 run 的事实为准）", () => {
@@ -145,7 +143,7 @@ describe("task-pi-env-shape", () => {
     return {
       subagentId: "sa-task-pi",
       task: "do the thing",
-      agentName: "impl-worker",
+      agent: "impl-worker",
       model: "prov/model-1",
       sessionDir: "/tmp/sessions",
       cwd: "/repo/worktree",

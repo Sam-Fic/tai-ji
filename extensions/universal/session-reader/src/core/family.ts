@@ -36,9 +36,9 @@ export interface SubagentRef extends SessionRef {
   cleanedUp?: boolean
   /** subagent 任务文本（manifest.task，P-fallback 时 identity.data.task；两者都无则 undefined） */
   task?: string
-  /** agent 类型名（manifest.agentName，P-fallback 时 identity.data.agent；同语义异名） */
-  agentName?: string
-  /** 模型 id（仅 manifest 有；P-fallback 时 undefined）。仅 details 可见，不进文本渲染（D2②：展示侧只取 status/agentName/task） */
+  /** agent 类型名（manifest.agent，P-fallback 时 identity.data.agent；同语义异名） */
+  agent?: string
+  /** 模型 id（仅 manifest 有；P-fallback 时 undefined）。仅 details 可见，不进文本渲染（D2②：展示侧只取 status/agent/task） */
   model?: string
   /** 终态 completed/failed/running（仅 manifest 有；P-fallback 时 undefined） */
   status?: string
@@ -93,10 +93,10 @@ export interface ZcodeFamilyNode {
   id: string
   /** subagent 的发起 session id（subagentsByRoot 挂载键，与 pi identity.data.mainSessionId 同语义） */
   mainSessionId: string
-  /** slug 标签（discovery 组装时已兜底 m.slug ?? m.agentName ?? ''，与 pi 孤儿链同款） */
+  /** slug 标签（discovery 组装时已兜底 m.slug ?? m.agent ?? ''，与 pi 孤儿链同款） */
   slug: string
   /** agent 类型名 */
-  agentName?: string
+  agent?: string
   task?: string
   model?: string
   status?: string
@@ -134,7 +134,7 @@ export function buildZcodeSubagentsByRoot(
       // D5-1：锚可解析（枚举谓词已过）∧ 库文件存在 → false；缺一 → true（GC 语义）
       cleanedUp: !n.dbFileExists,
       task: n.task,
-      agentName: n.agentName,
+      agent: n.agent,
       model: n.model,
       status: n.status,
       // sessionFile 不设：zcode 无 session.jsonl（pi 孤儿保留 GC 路径，zcode 无路径可保留）
@@ -164,9 +164,9 @@ interface SubagentIdentityData {
   task?: string
   /**
    * agent 类型名（identity.data.agent）。
-   * 同语义异名：manifest.agentName ↔ identity.data.agent。buildFamilyFromFs 组装
-   * identity entry 时把 manifest.agentName 映射到 data.agent，此处统一读 data.agent
-   * 填 SubagentRef.agentName，消费方无需感知来源差异。
+   * 同语义异名：manifest.agent ↔ identity.data.agent。buildFamilyFromFs 组装
+   * identity entry 时把 manifest.agent 映射到 data.agent，此处统一读 data.agent
+   * 填 SubagentRef.agent，消费方无需感知来源差异。
    */
   agent?: string
   /** 模型 id（仅 manifest 主路径写入；P-fallback 无） */
@@ -282,8 +282,8 @@ function buildSubagentsByRoot(
       cleanedUp: !fileStats.has(ident.id),
       // U4 富字段：从 identity data 读（manifest 主/P-fallback 由 buildFamilyFromFs 组装时决定）
       task: ident.data.task,
-      // 异名映射：identity.data.agent ↔ manifest.agentName（buildFamilyFromFs 组装时统一到 data.agent）
-      agentName: ident.data.agent,
+      // 异名映射：identity.data.agent ↔ manifest.agent（buildFamilyFromFs 组装时统一到 data.agent）
+      agent: ident.data.agent,
       model: ident.data.model,
       status: ident.data.status,
       sessionFile: ident.data.sessionFile,

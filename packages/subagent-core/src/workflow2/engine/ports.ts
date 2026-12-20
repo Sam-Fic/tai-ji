@@ -52,8 +52,8 @@ export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎�
 	/** 模型目录校验（run 级初始模型 / resume 显式模型；非法 throw 含恢复指引）。 */
 	assertModelAvailable(model: string | undefined): void;
 
-	/** pending 登记（type: "workflow"；reviveEpoch 申报复活登记）。 */
-	registerPending(input: { id: string; name: string; reviveEpoch?: boolean }): void;
+	/** pending 登记（type: "workflow"；resumed 申报 resume 登记，[Batch C-6] 原键 reviveEpoch）。 */
+	registerPending(input: { id: string; name: string; resumed?: boolean }): void;
 
 	/** pending 注销（终局配对；进程内 emit + 权威 appendEntry 由 adapter 内聚）。 */
 	unregisterPending(id: string, reason: string): void;

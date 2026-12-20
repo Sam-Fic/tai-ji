@@ -45,7 +45,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
       "sa-bad": { error: "engine exploded", slug: "bad-slug", agent: "worker" },
     });
     const outcome = deliverGroupResult(
-      { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-ok", slug: "ok-slug" }), fact({ id: "sa-bad", slug: "bad-slug", stopReason: "error", round: 0 })] },
+      { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-ok", slug: "ok-slug" }), fact({ id: "sa-bad", slug: "bad-slug", stopReason: "error", turn: 0 })] },
       deps,
     );
     expect(outcome.receipt).toBe("accepted");
@@ -76,13 +76,13 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
     const deps = makeDeps(dir, {
       "sa-recover": {
         result: bodyOf(2, "recovered"),
-        lastRound: { failure: undefined },
+        lastTurn: { failure: undefined },
         slug: "recover-slug",
         agent: "worker",
       },
     });
     const outcome = deliverGroupResult(
-      { groupId: "g-recover", delivery: 1, notifyId: "group-done:g-recover:fp1", members: [fact({ id: "sa-recover", round: 2 })] },
+      { groupId: "g-recover", delivery: 1, notifyId: "group-done:g-recover:fp1", members: [fact({ id: "sa-recover", turn: 2 })] },
       deps,
     );
     expect(outcome.receipt).toBe("accepted");
@@ -102,13 +102,13 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
     const deps = makeDeps(dir, {
       "sa-failed": {
         result: "",
-        lastRound: { failure: { raw: "engine crashed mid-round" } },
+        lastTurn: { failure: { raw: "engine crashed mid-round" } },
         slug: "failed-slug",
         agent: "worker",
       },
     });
     const outcome = deliverGroupResult(
-      { groupId: "g-diskfail", delivery: 1, notifyId: "group-done:g-diskfail:fp1", members: [fact({ id: "sa-failed", round: 1 })] },
+      { groupId: "g-diskfail", delivery: 1, notifyId: "group-done:g-diskfail:fp1", members: [fact({ id: "sa-failed", turn: 1 })] },
       deps,
     );
     expect(outcome.receipt).toBe("accepted");
@@ -122,7 +122,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
   it("追加交付产生新文件、旧文件字节不变（§8 判据 6）", () => {
     const deps = makeDeps(dir, { "sa-a": { result: "first" } });
     deliverGroupResult(
-      { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-a", round: 1 })] },
+      { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-a", turn: 1 })] },
       deps,
     );
     const file1 = groupResultFilePath(dir, "g1", 1);
@@ -130,7 +130,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
     // 账本记入首次交付（covered）后追加成员 → 第二次交付。
     const ledger = [{
       customType: "subagent-group-notify",
-      details: { groupId: "g1", members: [{ subagentId: "sa-a", epoch: 0, round: 1 }] },
+      details: { groupId: "g1", members: [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }] },
     }];
     const trackerDeps = {
       fullRecordOf: (id: string) => (id === "sa-b" ? { result: "second" } : { result: "first" }),
@@ -140,7 +140,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
       sendDirectFallback: () => {},
     };
     deliverGroupResult(
-      { groupId: "g1", delivery: 2, notifyId: "group-done:g1:fp2", members: [fact({ id: "sa-a", round: 1 }), fact({ id: "sa-b", round: 1 })] },
+      { groupId: "g1", delivery: 2, notifyId: "group-done:g1:fp2", members: [fact({ id: "sa-a", turn: 1 }), fact({ id: "sa-b", turn: 1 })] },
       { ...trackerDeps, readLedgerEntries: () => ledger } as GroupDeliveryDeps,
     );
     const file2 = groupResultFilePath(dir, "g1", 2);

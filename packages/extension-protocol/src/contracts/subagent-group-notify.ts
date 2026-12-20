@@ -23,9 +23,9 @@ const MemberSchema = Type.Object({
   /** 回合收尾停因原值（引擎 stop/error/aborted 或宿主中断族）；undefined = 无停因事实。 */
   stopReason: Type.Optional(Type.String()),
   /** 世代（reopen 防撞维度；0 = 首世代）。 */
-  epoch: Type.Number(),
-  /** 已完成回合数（回合落定后 settleRound 推进；0 = 尚无完成回合）。 */
-  round: Type.Number(),
+  reopenGeneration: Type.Number(),
+  /** 已完成回合数（回合落定后 settleTurn 推进；0 = 尚无完成回合）。 */
+  turn: Type.Number(),
   /** 成员正文字符数（交付文件中逐字全文的长度）。 */
   chars: Type.Number(),
   /** 成员正文在交付文件内的行范围（1-based 闭区间，供 read offset/limit 精读单成员）。 */

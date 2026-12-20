@@ -13,7 +13,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import {
 	PENDING_REGISTER_ENTRY_TYPE,
-	PENDING_REVIVE_EPOCH_KEY,
+	PENDING_RESUMED_KEY,
 	PENDING_UNREGISTER_ENTRY_TYPE,
 	WORKFLOW_RESULT_CUSTOM_TYPE,
 } from "@zhushanwen/extension-protocol";
@@ -196,13 +196,13 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			}
 			assertModelInCatalog(model, modelService.getModelRegistry(), { source: "workflow2 model override" });
 		},
-		registerPending({ id, name, reviveEpoch }) {
+		registerPending({ id, name, resumed }) {
 			withPi(slot.pi, "pending:register", (active) => {
 				active.events.emit(PENDING_REGISTER_ENTRY_TYPE, {
 					id,
 					type: "workflow",
 					name,
-					...(reviveEpoch === true ? { [PENDING_REVIVE_EPOCH_KEY]: true } : {}),
+					...(resumed === true ? { [PENDING_RESUMED_KEY]: true } : {}),
 				});
 			});
 		},

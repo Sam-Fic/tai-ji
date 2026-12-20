@@ -23,8 +23,8 @@ import { getLogger } from "../../core/logger.ts";
 
 import { bestEffort, bestEffortPiCall } from "../assembly/best-effort.ts";
 // [subagent-observability u3] 回合结束事实字段类型（FailureCause 权威 = SDK 协议词表家址；
-// ROUND_TERMINAL_STOP_REASONS = 回合结束停因写入值域锚）。
-import { ROUND_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
+// TURN_TERMINAL_STOP_REASONS = 回合结束停因写入值域锚）。
+import { TURN_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
 import type { FailureCause } from "@zhushanwen/subagent-engine-sdk";
 import type { AgentUsageTotal } from "@zhushanwen/subagent-engine-sdk";
 import { completeLegacyClosed } from "./subagent-execution.ts";
@@ -50,16 +50,16 @@ export interface FinalizeDeps {
   /**
    * [F-5 修复] record 终态化的宿主侧收尾钩子（subagentId；best-effort，抛错由调用方
    * 在闭包内自行兜底）。[永久会话模型] 现行调用点（recordLifecycle.finalizeRecord →
-   * doFinalizeRecord 的全部生产入口）：workflow-origin D7 例外族（settleOneShotRound
+   * doFinalizeRecord 的全部生产入口）：workflow-origin D7 例外族（settleOneShotTurn
    * 成功/失败/abort 终态化 + finalizeFailed / finalizeAborted 的 workflow 分支）——
    * 旧「监督器放弃（finalizeClosed）」支已随回合活性监督器整机清退删除。旧
    * finalizeEngineOutcome 兜底（引擎死亡不可接管
-   * 形态的终态化）已删——引擎死亡现走 Continuation 失败分支收尾（settleRoundFailed，
+   * 形态的终态化）已删——引擎死亡现走 Continuation 失败分支收尾（settleTurnFailed，
    * idle 可恢复不终态化），不经本钩子。旧「全部 closed 终态必经路径」口径已失效：tool-origin 回合结束走
-   * settle/settleRound 不终态化（万物可续 G1），close = 收尾落定（consumePendingArchive）、
+   * settle/settleTurn 不终态化（万物可续 G1），close = 收尾落定（consumePendingArchive）、
    * dispose = settle + 自动收尾，均不经本钩子。收尾面现 = Continuation 实例清理
    *（onRecordFinalizedCleanup 汇聚点；[H1 U6] 旧 chat 回合路由注销侧已随 interact 面退役）。
-   * finalizeRoundToIdle 不经本钩子（回 idle 非终态，续聊仍需容器）。
+   * finalizeTurnToIdle 不经本钩子（回 idle 非终态，续聊仍需容器）。
    */
   onFinalized?: (subagentId: string) => void;
   /**
@@ -224,7 +224,7 @@ export async function doFinalizeRecord(
   // pending-notifications：终态注销（只记 registry 状态，通知由 BgNotifier 发）
   // [W4 发射点枚举归属①] 注销合法发射点枚举（设计 D2）第 ① 处：subagent record
   // 终态化（finalizeRecord 路径）。其余合法发射点：② = store
-  // .settleRound 簿记⑧（U5 收尾后编排层无直发；setPendingUnregister →
+  // .settleTurn 簿记⑧（U5 收尾后编排层无直发；setPendingUnregister →
   // emitPendingUnregister 唯一发射）；③ workflow run 终局写入（dispatch 链
   // terminal，[D6(a)] 终局判定走终局记录注册表）；
   // ⑤ 注册对账 sweep 补发（registry-reconcile/reconcile-sweep.ts）。进程退出本身
@@ -249,7 +249,7 @@ export async function doFinalizeRecord(
  * AgentOutcome.content 映射产物）；失败回合 reason = 失败原因原文。
  *
  * [subagent-observability u3 §3.3.3 回合落定事实化] 回合结束事实字段（全可选，additive）：
- *   - engineStopReason — 引擎停因原值（值域 = ROUND_TERMINAL_STOP_REASONS 三态）。
+ *   - engineStopReason — 引擎停因原值（值域 = TURN_TERMINAL_STOP_REASONS 三态）。
  *     产出方 = u1 判定链接线（收尾边沿三汇合）；缺省 = 迁移期回落旧推断值
  *     completed/failed（双写，§3.4——退役条件 = 迁移完删旧值）。
  *   - failure — 失败分类（FailureCause，收尾边沿一次产出；本层只透传不改写）。
@@ -264,11 +264,11 @@ export async function doFinalizeRecord(
  * fact 字段缺席 = 旧引擎形态——停因展示词回落回合成败判据派生（failed 回合 = failed /
  * 其余 = completed），回合结束记录与结清照常（结清按回合结束事实产 completed/failed/no_result）。
  */
-export type SubagentRoundSettlementOutcome =
+export type SubagentTurnSettlementOutcome =
   | {
       kind: "success";
       content: string;
-      engineStopReason?: (typeof ROUND_TERMINAL_STOP_REASONS)[number];
+      engineStopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
       promptDisposition?: "started" | "queued" | "handled";
       usage?: AgentUsageTotal;
       retryAttempts?: number;
@@ -278,7 +278,7 @@ export type SubagentRoundSettlementOutcome =
   | {
       kind: "failed";
       reason: string;
-      engineStopReason?: (typeof ROUND_TERMINAL_STOP_REASONS)[number];
+      engineStopReason?: (typeof TURN_TERMINAL_STOP_REASONS)[number];
       failure?: FailureCause;
       promptDisposition?: "started" | "queued" | "handled";
       usage?: AgentUsageTotal;
@@ -290,8 +290,8 @@ export type SubagentRoundSettlementOutcome =
 /**
  * 对话模式回合完成收尾：record 进 idle 态（非终态化，等待续聊）。
  *
-   * [U2a/B5] 回合结束记录全集（①-⑫）归属 store.settleRound——本方法瘦身为编排薄壳。
- * 簿记语义（细节与 result 写入规则见 subagent-store.settleRound 方法头）：
+   * [U2a/B5] 回合结束记录全集（①-⑫）归属 store.settleTurn——本方法瘦身为编排薄壳。
+ * 簿记语义（细节与 result 写入规则见 subagent-store.settleTurn 方法头）：
  *   - 不调 completeLegacyClosed（record 不冻结，保留 turns[] 等运行时状态供续聊累积）
  *   - 不调 store.archive（record 留内存，getMutable 可查、list 可见）
  *   - 不 cleanup worktree（保留对话模式工作目录）
@@ -299,25 +299,25 @@ export type SubagentRoundSettlementOutcome =
  *     settleOut 单出口；回合结束 record 保持 idle 可续聊态、随时续聊 spawn 写同一
  *     sessionFile，删则回合后跨进程防御空窗）
  *   - [A3] 终态簿记已冻结（endedAt 已设）的调用由 store 内硬断言 fail-fast
- *     （复活终态的调用即 bug——S7 防御），throw 先于 store 簿记⑧的注销发射
+ *     （翻活终态的调用即 bug——S7 防御），throw 先于 store 簿记⑧的注销发射
  *
- * @throws Error record 终态簿记已冻结（completeLegacyClosed 已跑）仍被调用（store.settleRound
+ * @throws Error record 终态簿记已冻结（completeLegacyClosed 已跑）仍被调用（store.settleTurn
  *   内硬断言——冻结权威判据 = endedAt 已设，写点枚举与两构造性调用点论证见其方法头）。
  */
-export async function settleRoundToIdle(
+export async function settleTurnToIdle(
   deps: FinalizeDeps,
   record: SubagentState,
-  outcome: SubagentRoundSettlementOutcome,
+  outcome: SubagentTurnSettlementOutcome,
 ): Promise<void> {
   // 簿记①-⑫归属（含 A3 硬断言与⑨ reportSessionTransition entry 上报；⑩ stopReason
   // 展示位 / ⑪ 回合结束磁盘写点为 A-lite 增补 / ⑫ 回合结束 manifest 派生视图（B2 修复，
-  // session-reader manifest 直读主路径数据源），见 subagent-store.settleRound 方法头）。
+  // session-reader manifest 直读主路径数据源），见 subagent-store.settleTurn 方法头）。
   // 返回 false = record 不在 store 内存（debug 留痕，无副作用）——两构造性调用点
-  //（Continuation 回合末分流 / settleOneShotRound SP-5）的 record 均在内存，false 即
+  //（Continuation 回合末分流 / settleOneShotTurn SP-5）的 record 均在内存，false 即
   // 调用方 bug，留痕足够。
-  deps.store.settleRound(record.id, outcome);
+  deps.store.settleTurn(record.id, outcome);
 
   // [W4 发射点②] pending 注销（进程已死，从活跃后代差集移除）已随 U5 收尾进
-  // settleRound 簿记⑧——SubagentService 构造点经 setPendingUnregister 注入
+  // settleTurn 簿记⑧——SubagentService 构造点经 setPendingUnregister 注入
   // notifyHost.emitPendingUnregister，本编排层不再双轨重复发射。
 }

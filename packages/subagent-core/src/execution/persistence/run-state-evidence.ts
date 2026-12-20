@@ -57,7 +57,7 @@ function isEnoentError(err: unknown): boolean {
 // 错误字符串化经 deps 注入（宿主各自的 logger tag / error 工具保持自治，行为差异
 // 仅 log tag 文案）。
 
-/** pruneTerminalRunFiles / runRetentionMaintenanceRound 的宿主注入依赖（日志与错误字符串化——tag 前缀由注入方决定）。 */
+/** pruneTerminalRunFiles / runRetentionMaintenanceSweep 的宿主注入依赖（日志与错误字符串化——tag 前缀由注入方决定）。 */
 export interface PruneStateDeps { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** warn 通道（readdir / unlink 失败留证；清理是旁路维护，失败不抛） */
   warn: (msg: string) => void;
@@ -222,7 +222,7 @@ async function deleteRunFootprint(
  * retention 纪律（候选枚举 / fold 终态资格 / 保留窗口 / 任何失败不抛）+ 成对删
  * （state + journal）+ manifest 永不随裁。窗口解析（env 通道）缺省经
  * {@link resolveStateTtlMs}——窗口是唯一资格判据。
- * 统一维护轮（runRetentionMaintenanceRound）与直接调用方共用同一实装。
+ * 统一维护轮（runRetentionMaintenanceSweep）与直接调用方共用同一实装。
  *
  * [D1 后射程（workflow-run-resume-revision 裁决点 7）] pi 壳域 run 的唯一磁盘清理
  * 通道 = 保留期维护回合（prune 终局足迹）——本函数的
@@ -313,7 +313,7 @@ export interface PruneTerminalRecordEventFilesResult { // oe-exempt:20260929:fra
 
 /**
  * record 域保留清理（W1 D5：record 事件文件与 run journal 同判据——fold 终态 +
- * 窗口）。运行中/非终态永不清（settled 被 reopened/round-started 清除 = 回边续跑，
+ * 窗口）。运行中/非终态永不清（settled 被 reopened/turn-started 清除 = 回边续跑，
  * 保护语义与 fold 派生视图单源）；manifest（<sa-id>.json）不触碰——其清理归删主会话
  * 级联（随子代理文件族删，runtime session-content-cascade，2026-10-12 裁决）。
  */
@@ -434,7 +434,7 @@ function defaultRetentionDeps(): PruneStateDeps {
  * 关闭期无代价；持续增长 = 启用判据②校准的反向触发信号（磁盘占用实测超配额
  * 同触发）。
  */
-export async function runRetentionMaintenanceRound(
+export async function runRetentionMaintenanceSweep(
   input: RetentionMaintenanceInput,
   options: RetentionMaintenanceOptions = {},
   deps: PruneStateDeps = defaultRetentionDeps(),

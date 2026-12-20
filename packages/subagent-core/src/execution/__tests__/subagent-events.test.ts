@@ -9,8 +9,8 @@
 //   |                       | parentRunId?/stepIndex?/mainSessionId/     |              |
 //   |                       | parentSubagentId?/depth/mode/startedAt)      |              |
 //   | record-bound          | sessionFile/engine/engineHandle/epoch      | spawn 回填（.record-binding 写点）|
-//   | record-execution-started  | round 序号/epoch                           | resumeRound / reopen 后续回合 |
-//   | record-execution-idle     | stopReason/回合统计(turns/tokens 快照)/      | 回合结束 settleRound（.state 写点）|
+//   | record-turn-started  | round 序号/epoch                           | resumeRound / reopen 后续回合 |
+//   | record-turn-ended     | stopReason/回合统计(turns/tokens 快照)/      | 回合结束 settleRound（.state 写点）|
 //   |                       | result 摘要锚?                            |              |
 //   | record-settled        | stopReason/outcome/error?/endedAt/         | archive / settleSession / legacy 终态 |
 //   |                       | 统计终值/result 摘要锚                     |              |
@@ -58,7 +58,7 @@ import {
 import {
   buildRecord,
   collectV2EntryPairs,
-  lastRoundFromFold,
+  lastTurnFromFold,
   v2PairToRecord,
 } from "../persistence/subagent-store-rebuild.ts";
 import type {
@@ -92,7 +92,6 @@ function createdInput(over: Partial<CreatedInput> = {}): CreatedInput {
     stepIndex: 2,
     mainSessionId: "root-A",
     depth: 1,
-    mode: "background",
     startedAt: 1780000000000,
     ...over,
   };
@@ -103,7 +102,7 @@ function settledInput(over: Partial<SettledInput> = {}): SettledInput {
     type: "record-settled",
     ts: 1780000123000,
     stopReason: "completed",
-    outcome: "completed",
+    turnOutcome: "completed",
     endedAt: 1780000123000,
     turns: 3,
     totalTokens: 4500,
@@ -125,8 +124,8 @@ describe("词表钉住（D3 映射表逐项对应 6 类 + [subagent-model-switch
     expect([...SUBAGENT_EVENT_TYPES]).toEqual([
       "record-created",
       "record-bound",
-      "record-execution-started",
-      "record-execution-idle",
+      "record-turn-started",
+      "record-turn-ended",
       "record-settled",
       "record-reopened",
       "record-model-override",
@@ -186,10 +185,10 @@ describe("journal 读写原语（seq 单调分配 / scan 宽容解析）", () =>
     const journal = createSubagentEventStream(() => journalDir);
     const first = await journal.append("sa-1", createdInput());
     const second = await journal.append("sa-1", {
-      type: "record-execution-started",
+      type: "record-turn-started",
       ts: 1780000001000,
-      round: 1,
-      epoch: 0,
+      turn: 1,
+      reopenGeneration: 0,
     });
     const third = await journal.append("sa-1", settledInput());
     expect([first.seq, second.seq, third.seq]).toEqual([1, 2, 3]);
@@ -272,20 +271,20 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
   });
 
   it("旧名帧解析归一为新词（新对象，不突变入参；磁盘旧文件零改写）", () => {
-    const raw = { type: "record-round-idle", seq: 3, ts: 42, round: 2, turns: 4, totalTokens: 9 };
+    const raw = { type: "record-round-idle", seq: 3, ts: 42, turn: 2, turns: 4, totalTokens: 9 };
     const parsed = parseSubagentEventLine(raw);
     expect(parsed).not.toBeNull();
-    expect(parsed?.type).toBe("record-execution-idle");
+    expect(parsed?.type).toBe("record-turn-ended");
     // 入参对象不被突变（磁盘行字符串重解析恒等价，无隐藏状态）。
     expect((raw as { type: string }).type).toBe("record-round-idle");
-    expect(parseSubagentEventLine({ type: "record-round-started", seq: 2, ts: 41, round: 2, epoch: 0 })?.type).toBe(
-      "record-execution-started",
+    expect(parseSubagentEventLine({ type: "record-round-started", seq: 2, ts: 41, turn: 2, reopenGeneration: 0 })?.type).toBe(
+      "record-turn-started",
     );
   });
 
   it("旧名帧过解析门（文件行解析器与信封校验同门）", () => {
     expect(parseSubagentEventFileLine('{"type":"record-round-started","seq":2,"ts":41,"round":1,"epoch":0}')).toMatchObject({
-      type: "record-execution-started",
+      type: "record-turn-started",
       seq: 2,
     });
     // 旧名 + 坏信封仍是坏行（归一不放宽校验）。
@@ -306,22 +305,22 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
       .filter((e): e is SubagentEvent => e !== undefined);
     expect(legacy.map((e) => e.type)).toEqual([
       "record-created",
-      "record-execution-started",
-      "record-execution-idle",
+      "record-turn-started",
+      "record-turn-ended",
     ]);
     const folded = foldSubagentEvents(legacy);
     expect(folded.status).toBe("idle");
-    expect(folded.round).toBe(1);
-    expect(folded.roundIdle?.type).toBe("record-execution-idle");
-    expect(folded.roundIdle?.stopReason).toBe("completed");
-    expect(folded.lastEvent?.type).toBe("record-execution-idle");
+    expect(folded.turn).toBe(1);
+    expect(folded.turnReceipt?.type).toBe("record-turn-ended");
+    expect(folded.turnReceipt?.stopReason).toBe("completed");
+    expect(folded.lastEvent?.type).toBe("record-turn-ended");
   });
 
   it("新旧名混序文件：归一后 fold 幂等且序语义保持（旧帧在前新帧在后）", () => {
     const mixedLines = [
       '{"type":"record-created","seq":1,"ts":1,"id":"sa-1","agent":"a","task":"t","slug":"s","origin":"tool","mainSessionId":"r","depth":0,"mode":"background","startedAt":1}',
       '{"type":"record-round-started","seq":2,"ts":2,"round":1,"epoch":0}',
-      '{"type":"record-execution-idle","seq":3,"ts":3,"round":1,"stopReason":"completed","turns":1,"totalTokens":1}',
+      '{"type":"record-turn-ended","seq":3,"ts":3,"round":1,"stopReason":"completed","turns":1,"totalTokens":1}',
       '{"type":"record-round-started","seq":4,"ts":4,"round":2,"epoch":0}',
     ];
     const mixed = mixedLines
@@ -329,7 +328,7 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 帧解析层归一（
       .filter((e): e is SubagentEvent => e !== undefined);
     const folded = foldSubagentEvents(mixed);
     expect(folded.status).toBe("running");
-    expect(folded.round).toBe(2);
+    expect(folded.turn).toBe(2);
     expect(folded.settled).toBeUndefined();
     // 同序列重复 fold 逐字段相等（幂等，归一不破坏）。
     expect(foldSubagentEvents(mixed)).toEqual(folded);
@@ -355,14 +354,14 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
         ts: 1780000001000,
         sessionFile: "/tmp/sessions/sa-1.jsonl",
         engine: "pi",
-        engineHandle: { sessionRef: {}, poolKey: "shared" },
-        epoch: 0,
+        engineHandle: { sessionRef: {} },
+        reopenGeneration: 0,
       },
-      { type: "record-execution-started", seq: 3, ts: 1780000002000, round: 1, epoch: 0 },
-      { type: "record-execution-idle", seq: 4, ts: 1780000050000, round: 1, stopReason: "completed", turns: 1, totalTokens: 1000 },
+      { type: "record-turn-started", seq: 3, ts: 1780000002000, turn: 1, reopenGeneration: 0 },
+      { type: "record-turn-ended", seq: 4, ts: 1780000050000, turn: 1, stopReason: "completed", turns: 1, totalTokens: 1000 },
       { ...settledInput(), seq: 5 },
-      { type: "record-reopened", seq: 6, ts: 1780000200000, epoch: 1, round: 0 },
-      { type: "record-execution-started", seq: 7, ts: 1780000201000, round: 1, epoch: 1 },
+      { type: "record-reopened", seq: 6, ts: 1780000200000, reopenGeneration: 1, turn: 0 },
+      { type: "record-turn-started", seq: 7, ts: 1780000201000, turn: 1, reopenGeneration: 1 },
     ];
   }
 
@@ -370,11 +369,11 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
     const state = foldSubagentEvents(lifecycleEvents());
     expect(state.identity?.id).toBe("sa-test-1");
     expect(state.bound?.engine).toBe("pi");
-    expect(state.epoch).toBe(1);
-    expect(state.round).toBe(1);
-    expect(state.roundIdle?.stopReason).toBe("completed");
+    expect(state.reopenGeneration).toBe(1);
+    expect(state.turn).toBe(1);
+    expect(state.turnReceipt?.stopReason).toBe("completed");
     expect(state.lastSeq).toBe(7);
-    expect(state.lastEvent?.type).toBe("record-execution-started");
+    expect(state.lastEvent?.type).toBe("record-turn-started");
   });
 
   it("settled 非吸收：record-settled 落终态，reopened/round-started 清除（可续实体回边）", () => {
@@ -382,8 +381,8 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
     expect(throughSettle.settled?.stopReason).toBe("completed");
     const afterReopen = foldSubagentEvents(lifecycleEvents().slice(0, 6));
     expect(afterReopen.settled).toBeUndefined();
-    expect(afterReopen.epoch).toBe(1);
-    expect(afterReopen.round).toBe(0);
+    expect(afterReopen.reopenGeneration).toBe(1);
+    expect(afterReopen.turn).toBe(0);
   });
 
   it("fold 幂等：同一序列重放产出逐字段相等 state（验收①）", () => {
@@ -436,9 +435,9 @@ describe("fold 纯函数族（全量 / 增量 / 幂等）", () => {
 
   it("空序列 / 残文件（无 created 帧）宽容：identity 缺席不炸", () => {
     expect(foldSubagentEvents([])).toEqual(INITIAL_RECORD_EVENT_FOLD_STATE);
-    const orphan = foldSubagentEvents([{ type: "record-execution-idle", seq: 1, ts: 1, round: 1, stopReason: "completed", turns: 1, totalTokens: 1 }]);
+    const orphan = foldSubagentEvents([{ type: "record-turn-ended", seq: 1, ts: 1, turn: 1, stopReason: "completed", turns: 1, totalTokens: 1 }]);
     expect(orphan.identity).toBeUndefined();
-    expect(orphan.roundIdle?.turns).toBe(1);
+    expect(orphan.turnReceipt?.turns).toBe(1);
   });
 });
 
@@ -457,10 +456,10 @@ describe("journal 写读闭环（append → scan → fold）", () => {
     appended.push(await journal.append("sa-1", createdInput()));
     appended.push(
       await journal.append("sa-1", {
-        type: "record-execution-started",
+        type: "record-turn-started",
         ts: 1780000001000,
-        round: 1,
-        epoch: 0,
+        turn: 1,
+        reopenGeneration: 0,
       }),
     );
     appended.push(await journal.append("sa-1", settledInput()));
@@ -561,7 +560,6 @@ describe("readEventTail（offset 续读原语）", () => {
       origin: "tool",
       mainSessionId: "root",
       depth: 0,
-      mode: "background",
       startedAt: 1,
     });
     const filePath = path.join(workDir, "sa-1.events");
@@ -585,7 +583,6 @@ describe("readEventTail（offset 续读原语）", () => {
       origin: "tool",
       mainSessionId: "root",
       depth: 0,
-      mode: "background",
       startedAt: 1,
     });
     const filePath = path.join(workDir, "sa-2.events");
@@ -685,7 +682,6 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
         origin: "tool",
         mainSessionId: "root",
         depth: 0,
-        mode: "background",
         startedAt: 1,
       }),
     );
@@ -733,7 +729,7 @@ describe("验收⑤：续读拼接 ≡ 全量 fold（fixture 含中部坏行 + �
 // 背景（event-sourcing 收敛）：`.state` 落定与 `.record-binding` 读侧均已退场，
 // 事件流是身份域与统计域的唯一事实源（身份域 + model/thinkingLevel/worktree 在
 // record-created；sessionFile/engine/engineHandle 在 record-bound；落定与统计在
-// record-settled / record-execution-idle）。
+// record-settled / record-turn-ended）。
 //
 // 本套件锁定的关键难点 = **折叠的 id 入口**：折叠要 record id，而子文件没有 identity
 // entry 时 id 无从由身份来。结构性入口 = 事件目录本身（文件名主名即 id，文件内
@@ -794,7 +790,6 @@ async function seedCreatedFrame(recordsDir: string): Promise<void> {
     mainSessionId: "root-session",
     parentSubagentId: "sa-parent",
     depth: 1,
-    mode: "background",
     startedAt: STARTED_AT,
     model: "prov/model-fold",
     thinkingLevel: "high",
@@ -816,7 +811,6 @@ function seedCorruptCreatedFrame(recordsDir: string, sessionFile: string): void 
     origin: "tool",
     mainSessionId: "root-session",
     depth: 0,
-    mode: "background",
     startedAt: STARTED_AT,
   };
   const bound = {
@@ -825,8 +819,8 @@ function seedCorruptCreatedFrame(recordsDir: string, sessionFile: string): void 
     ts: STARTED_AT + 500,
     sessionFile,
     engine: "pi",
-    engineHandle: { sessionRef: { subagentId: RECORD_ID }, poolKey: "shared" },
-    epoch: 1,
+    engineHandle: { sessionRef: { subagentId: RECORD_ID } },
+    reopenGeneration: 1,
   };
   fs.writeFileSync(
     subagentEventsPath(recordsDir, RECORD_ID),
@@ -843,8 +837,8 @@ async function seedBoundFrame(recordsDir: string, sessionFile: string): Promise<
     ts: STARTED_AT + 500,
     sessionFile,
     engine: "pi",
-    engineHandle: { sessionRef: { subagentId: RECORD_ID }, poolKey: "shared" },
-    epoch: 1,
+    engineHandle: { sessionRef: { subagentId: RECORD_ID } },
+    reopenGeneration: 1,
   });
 }
 
@@ -855,7 +849,7 @@ async function seedSettledFrame(recordsDir: string): Promise<void> {
     type: "record-settled",
     ts: STARTED_AT + 2000,
     stopReason: "completed",
-    outcome: "completed",
+    turnOutcome: "completed",
     endedAt: STARTED_AT + 2000,
     turns: 1,
     totalTokens: 30,
@@ -1007,14 +1001,14 @@ const V2_SETTLED: SubagentSettledEntryData = {
   id: "sa-v2",
   status: "idle",
   stopReason: "completed",
-  outcome: "completed",
+  turnOutcome: "completed",
   endedAt: 1780000123000,
   turns: 3,
   totalTokens: 4500,
   model: "prov/m1",
   thinkingLevel: undefined,
   engine: "zcode",
-  engineHandle: { sessionRef: { sessionId: "s-1", dbPath: "/tmp/db.sqlite" }, poolKey: "shared" },
+  engineHandle: { sessionRef: { sessionId: "s-1", dbPath: "/tmp/db.sqlite" } },
   sessionFile: "/tmp/sessions/sa-v2.jsonl",
   result: "done: 3 tests fixed",
 };
@@ -1029,7 +1023,6 @@ function v1SnapshotLine(over: Record<string, unknown> = {}): string {
     slug: "worker",
     status: "idle",
     stopReason: "completed",
-    mode: "background",
     startedAt: 1000,
     mainSessionId: "root-A",
     parentSubagentId: undefined,
@@ -1051,8 +1044,8 @@ const BOUND_EVENT: SubagentBoundEvent = {
   ts: 1780000001000,
   sessionFile: "/tmp/sessions/sa-bound.jsonl",
   engine: "pi",
-  engineHandle: { sessionRef: { sessionId: "s-bound" }, poolKey: "shared" },
-  epoch: 0,
+  engineHandle: { sessionRef: { sessionId: "s-bound" } },
+  reopenGeneration: 0,
 };
 
 // ── 1. 版本门：非当前版本 / 未知 kind 跳过（零幻影）──────────────
@@ -1128,7 +1121,7 @@ describe("v2PairToRecord：v2 条目对 → record 派生视图", () => {
       startedAt: 1780000000000,
       status: "idle",
       stopReason: "completed",
-      outcome: "completed",
+      turnOutcome: "completed",
       endedAt: 1780000123000,
       turns: 3,
       totalTokens: 4500,
@@ -1136,7 +1129,6 @@ describe("v2PairToRecord：v2 条目对 → record 派生视图", () => {
       engine: "zcode",
       sessionFile: "/tmp/sessions/sa-v2.jsonl",
       result: "done: 3 tests fixed",
-      mode: "background",
     });
     expect(rec?.engineHandle).toEqual(V2_SETTLED.engineHandle);
   });
@@ -1147,7 +1139,7 @@ describe("v2PairToRecord：v2 条目对 → record 派生视图", () => {
     expect(rec?.displayItems).toEqual([]);
     expect(rec?.patchFile).toBeUndefined();
     expect(rec?.worktree).toBeUndefined();
-    expect(rec?.round).toBeUndefined();
+    expect(rec?.turnIndex).toBeUndefined();
     // [B4 已删除字段] batchFinalized 派生视图已删——v2 无载体语义不变（键不再存在于视图）。
     expect("batchFinalized" in (rec ?? {})).toBe(false);
     expect(rec?.closedReason).toBeUndefined();
@@ -1166,7 +1158,7 @@ describe("v2PairToRecord：v2 条目对 → record 派生视图", () => {
     });
     // 终局域缺席（键不落）而非 undefined 占位——与写侧派生视图同口径
     expect(rec?.stopReason).toBeUndefined();
-    expect(rec?.outcome).toBeUndefined();
+    expect(rec?.turnOutcome).toBeUndefined();
   });
 
   it("缺注册条目 → null（身份无所出不成实体：仅终态行 / 空对都不成行）", () => {
@@ -1278,24 +1270,24 @@ describe("buildRecord：lastError 透传（subagent-observability §3.3.5）", (
 
 describe("lastRoundFromFold：resultSummary 空串保真与旧帧缺席", () => {
   const idleBase = {
-    type: "record-execution-idle",
+    type: "record-turn-ended",
     ts: 900,
-    round: 1,
+    turn: 1,
     turns: 1,
     totalTokens: 10,
   } as const;
 
   it("落定帧 resultSummary 空串 → lastRound.result 空串（键在场，非异常不告警语义）", () => {
     const fold = foldSubagentEvents([{ ...idleBase, seq: 1, resultSummary: "" }]);
-    const lastRound = lastRoundFromFold(fold);
-    expect(lastRound).toBeDefined();
-    expect(lastRound).toHaveProperty("result", "");
+    const lastTurn = lastTurnFromFold(fold);
+    expect(lastTurn).toBeDefined();
+    expect(lastTurn).toHaveProperty("result", "");
   });
 
   it("落定帧无 resultSummary（旧帧形态）→ lastRound 无 result 键（缺席 = 未记录，不伪造空串）", () => {
     const fold = foldSubagentEvents([{ ...idleBase, seq: 1 }]);
-    const lastRound = lastRoundFromFold(fold);
-    expect(lastRound).toBeDefined();
-    expect(lastRound).not.toHaveProperty("result");
+    const lastTurn = lastTurnFromFold(fold);
+    expect(lastTurn).toBeDefined();
+    expect(lastTurn).not.toHaveProperty("result");
   });
 });

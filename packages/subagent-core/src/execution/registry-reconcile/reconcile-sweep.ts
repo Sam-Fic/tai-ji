@@ -66,7 +66,7 @@ const logger = getLogger("subagents");
  *  磁盘 findLightById 两级）。 */
 export type SupervisedRecordState =
   /** 活跃（真在跑 / [two-state-convergence U4] 轮终翻边 idle——sweep 只对账
-   *  pending-notifications registry，轮终 record 的注销已随 settleRound 簿记⑧
+   *  pending-notifications registry，轮终 record 的注销已随 settleTurn 簿记⑧
    *  发射、不在册，保守归 active 不动）——不动。 */
   | "active"
   /** 终态（closed / 失联结清），携 settlementReason——pending 注销 reason 的

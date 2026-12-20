@@ -252,7 +252,7 @@ describe("pi-engine", () => {
       expect(cap.params).toMatchObject({
         subagentId: "run-full",
         task: "full fields",
-        agentName: "desc-agent",
+        agent: "desc-agent",
         model: "prov/m1",
         thinkingLevel: "high",
         schema: fullFieldsSchema,
@@ -349,10 +349,10 @@ describe("pi-engine", () => {
       expect(outcome.error).toBeUndefined();
     });
 
-    it("agentName 回落链 description → agent → workflow-agent；失败结果分诊透传", async () => {
+    it("agent 回落链 description → agent → workflow-agent；失败结果分诊透传", async () => {
       const { engine, captured } = makeEngine();
       const runP = engine.run({ prompt: "x" }, { ...baseCtx, subagentId: "run-fb" });
-      expect(captured[0]!.params.agentName).toBe("workflow-agent");
+      expect(captured[0]!.params.agent).toBe("workflow-agent");
       // [F6] ctx.mainSessionId 缺省 → SpawnRunParams 不挂键（additive 语义，one-shot 形态）
       expect(captured[0]!.params).not.toHaveProperty("mainSessionId");
       await settleRun(
@@ -370,7 +370,7 @@ describe("pi-engine", () => {
 
       // agent 字段兜底（description 缺失）
       const runP2 = engine.run({ prompt: "y", agent: "/agents/a.md" }, { ...baseCtx, subagentId: "run-fb2" });
-      expect(captured[1]!.params.agentName).toBe("/agents/a.md");
+      expect(captured[1]!.params.agent).toBe("/agents/a.md");
       await settleRun(captured[1]!, spawnRunResult());
       await runP2;
     });
@@ -480,7 +480,7 @@ describe("pi-engine", () => {
         // [Option C] ctx.sessionDir 宿主注入值直通（引擎不自推导）
         sessionDir: HOST_SESSION_DIR,
       });
-      expect(cap.params.agentName).toBe("chat-agent");
+      expect(cap.params.agent).toBe("chat-agent");
 
       // 会话形态轮回调：onEvent / onChildSpawned / onChildStateChanged
       // 全走 ctx 直通（与 one-shot 共用 buildRunCallbacks）
@@ -2302,7 +2302,7 @@ describe("writePromptToTempFile", () => {
     expect(fs.existsSync(result.dir)).toBe(false);
   });
 
-  it("agentName 非法字符替换为下划线", async () => {
+  it("agent 非法字符替换为下划线", async () => {
     const result = await writePromptToTempFile("my agent/v2:spec", "prompt");
     expect(path.basename(result.filePath)).toBe("prompt-my_agent_v2_spec.md");
     await cleanupTempPrompt(result);

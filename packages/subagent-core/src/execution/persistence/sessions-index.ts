@@ -29,7 +29,7 @@ import { getLogger } from "../../core/logger.ts";
 import { writeAtomicFile } from "../../shared/atomic-write.ts";
 import { errorCodeOf } from "../../shared/fs-error.ts";
 
-import type { ExecutionMode, SubagentOrigin } from "../domain/subagent-types.ts";
+import type { SubagentOrigin } from "../domain/subagent-types.ts";
 
 const logger = getLogger("subagents");
 
@@ -65,8 +65,6 @@ export interface SessionsIndexEntry {
   size: number;
   id: string;
   agent: string;
-  /** 执行模式。运行时校验宽容历史 "sync" 值（白名单 sync|background，镜像 isIdentityData）；类型层由 ExecutionMode 收窄。 */
-  mode: ExecutionMode;
   task: string;
   slug: string;
   startedAt: number;
@@ -95,7 +93,7 @@ export interface SessionsIndexEntry {
   /**
    * [subagent-domain-redesign G1 / conformance MF-1] 所属组 id（undefined = 不成组）。
    * v5 升版理由与 origin v4 同构：v4 条目产自「探测侧不投影 groupId」的旧写侧，成员
-   * record 的组身份在索引命中路径恒缺席——重启后 list {group} 查空、冷复活成员退化为
+   * record 的组身份在索引命中路径恒缺席——重启后 list {group} 查空、冷 resume 成员退化为
    * 成员级通知（组身份不可变 G1 跨重启失守）。升版作废旧索引一次性重探（探测侧
    * probeAndCache 现从 fold 补齐 groupId，新条目维度在位）。
    */
@@ -113,7 +111,7 @@ export interface SessionsIndexEntry {
   receipt?: { stopReason: string; endedAt: number };
   /**
    * 落定统计域（v3 引入）：[② 读侧换源] 后 light 的 turns/totalTokens 来自折叠落定
-   * （record-settled / record-execution-idle 帧）——索引自承后快路径零内容读取即可回答
+   * （record-settled / record-turn-ended 帧）——索引自承后快路径零内容读取即可回答
    * 「停时多少量」，不必读事件文件。与 receipt 同生同灭（有落定才有统计）；缺席 =
    * 无落定（在途中断）或 v2 存量索引（消费侧 undefined 容忍，下回合戳变化重探补齐）。
    * round 不入索引（既有缺口，见 subagent-store.buildEntryFromIndex 消费侧登记）。
@@ -161,19 +159,13 @@ export interface LoadedSessionsIndex {
 // 以下字段组谓词按原 isPositiveIndexEntry 的检查顺序切分（stamp/identity → 会话描述
 // → 可选 string → depth/model/thinkingLevel），组内与组间短路求值顺序不变。
 
-/** 执行模式白名单：宽容历史 "sync" 值（ExecutionMode 现值仅 "background"，"sync" 是旧数据合法值，放行不丢弃）。 */
-function isKnownIndexMode(mode: unknown): boolean {
-  return mode === "sync" || mode === "background";
-}
-
-/** 戳 + 身份字段组（mtimeMs/size/id/agent/mode）。 */
+/** 戳 + 身份字段组（mtimeMs/size/id/agent）。[Batch B-4] mode 字段随 ExecutionMode 删除退出（存量索引条目的 mode 键读侧自然忽略）。 */
 function hasStampAndIdentityFields(v: Record<string, unknown>): boolean {
   return (
     typeof v.mtimeMs === "number" &&
     typeof v.size === "number" &&
     typeof v.id === "string" &&
-    typeof v.agent === "string" &&
-    isKnownIndexMode(v.mode)
+    typeof v.agent === "string"
   );
 }
 

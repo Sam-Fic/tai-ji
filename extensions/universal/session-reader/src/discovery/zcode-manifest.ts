@@ -32,7 +32,7 @@ import type { ZcodeFamilyNode } from '../core/family.js'
 /**
  * zcode manifest 的读取记录（枚举产出，family 消费）。
  *
- * 富字段（slug/task/model/status/agentName）从 manifest 顶层透传（旧 manifest 缺省
+ * 富字段（slug/task/model/status/agent[视图字段]；raw 键 agentName 为 zcode CLI 落盘词）从 manifest 顶层透传（旧 manifest 缺省
  * → undefined）；slug 的 `m.slug ?? m.agentName ?? ''` 兜底在枚举组装时完成（与 pi
  * 孤儿链 appendOrphanIdentities 同款，core 层直接透传）。
  */
@@ -156,7 +156,7 @@ function toZcodeManifestRecord(m: ManifestJson): ZcodeManifestRecord | undefined
     id: m.id,
     mainSessionId,
     slug,
-    agentName: rich.agentName,
+    agent: rich.agentName,
     task: rich.task,
     model: rich.model,
     status: rich.status,

@@ -78,7 +78,7 @@ vi.mock("@zhushanwen/subagent-core/workflow2", async (importOriginal) => {
 import { GLOBAL_SLOT_KEYS, setModelConfigService, setSubagentService, type AgentResult } from "@zhushanwen/subagent-core";
 import {
 	PENDING_REGISTER_ENTRY_TYPE,
-	PENDING_REVIVE_EPOCH_KEY,
+	PENDING_RESUMED_KEY,
 	PENDING_UNREGISTER_ENTRY_TYPE,
 } from "@zhushanwen/extension-protocol";
 import { Workflow2Error, type StepDispatchResult, type Workflow2EnginePorts } from "@zhushanwen/subagent-core/workflow2";
@@ -603,19 +603,19 @@ describe("assertModelAvailable — 模型目录校验", () => {
 });
 
 describe("registerPending / unregisterPending — pending 通知协议通道", () => {
-	it("register：events.emit + type workflow + reviveEpoch 标记条件展开", () => {
+	it("register：events.emit + type workflow + resumed 标记条件展开", () => {
 		const pi = fakePi();
 		const engine = assembleWorkflow2(pi);
 		bindWorkflow2Factory(pi, engine);
 		const ports = portsOf(engine);
-		ports.registerPending!({ id: RUN_ID, name: "demo", reviveEpoch: true });
+		ports.registerPending!({ id: RUN_ID, name: "demo", resumed: true });
 		ports.registerPending!({ id: "wf2-1797174960000-b2c3d4e5f6a1", name: "other" });
 		const emit = (pi.events as { emit: ReturnType<typeof vi.fn> }).emit;
 		expect(emit).toHaveBeenNthCalledWith(1, PENDING_REGISTER_ENTRY_TYPE, {
 			id: RUN_ID,
 			type: "workflow",
 			name: "demo",
-			[PENDING_REVIVE_EPOCH_KEY]: true,
+			[PENDING_RESUMED_KEY]: true,
 		});
 		expect(emit).toHaveBeenNthCalledWith(2, PENDING_REGISTER_ENTRY_TYPE, {
 			id: "wf2-1797174960000-b2c3d4e5f6a1",
@@ -984,15 +984,15 @@ describe("assertModelAvailable", () => {
 });
 
 describe("pending 登记边沿", () => {
-	it("registerPending / unregisterPending 经 pi.events.emit 发 pending:register（reviveEpoch 标记）/ pending:unregister", () => {
+	it("registerPending / unregisterPending 经 pi.events.emit 发 pending:register（resumed 标记）/ pending:unregister", () => {
 		const pi = closureFakePi();
 		const { ports } = assembleClosure(pi);
-		ports.registerPending({ id: CLOSURE_RUN_ID, name: "flow", reviveEpoch: false });
-		ports.registerPending({ id: CLOSURE_RUN_ID, name: "flow", reviveEpoch: true });
+		ports.registerPending({ id: CLOSURE_RUN_ID, name: "flow", resumed: false });
+		ports.registerPending({ id: CLOSURE_RUN_ID, name: "flow", resumed: true });
 		ports.unregisterPending(CLOSURE_RUN_ID, "completed");
 		expect(pi.emit).toHaveBeenCalledTimes(3);
 		expect(pi.emit).toHaveBeenNthCalledWith(1, PENDING_REGISTER_ENTRY_TYPE, { id: CLOSURE_RUN_ID, type: "workflow", name: "flow" });
-		expect(pi.emit).toHaveBeenNthCalledWith(2, PENDING_REGISTER_ENTRY_TYPE, { id: CLOSURE_RUN_ID, type: "workflow", name: "flow", reviveEpoch: true });
+		expect(pi.emit).toHaveBeenNthCalledWith(2, PENDING_REGISTER_ENTRY_TYPE, { id: CLOSURE_RUN_ID, type: "workflow", name: "flow", resumed: true });
 		expect(pi.emit).toHaveBeenNthCalledWith(3, PENDING_UNREGISTER_ENTRY_TYPE, { id: CLOSURE_RUN_ID, reason: "completed" });
 	});
 

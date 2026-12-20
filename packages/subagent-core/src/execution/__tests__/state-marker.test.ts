@@ -53,7 +53,6 @@ function makeBinding(model: string | undefined): Parameters<typeof writeRecordBi
     agent: "general-purpose",
     task: "t",
     slug: "bind",
-    mode: "background",
     startedAt: 1000,
     depth: 0,
     worktree: false,

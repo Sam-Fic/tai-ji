@@ -194,7 +194,7 @@ describe("subagent-actions", () => {
   		};
   		const item = parsed.listResponse.items[0]!;
   		expect(item.outcome).toBe("failed");
-  		// 旧字段保留（向后兼容）。[U2 两态] status 是 SubagentExecutionStatus（running|idle）。
+  		// 旧字段保留（向后兼容）。[U2 两态] status 是 SubagentStatus（running|idle）。
   		expect(item.status).toBe("idle");
   		expect(item.state).toBe("idle");
   		expect(item.mode).toBe("background");

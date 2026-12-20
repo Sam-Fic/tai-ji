@@ -1,10 +1,10 @@
-// src/execution/persistence/subagent-store-rounds.ts
+// src/execution/persistence/subagent-store-turns.ts
 //
 // [H4 三轴拆分 / 回合簿记轴] SubagentStore 回合过程原语的实现体：
 //   - appendEvent（事件追加，turns/eventLog/totalTokens 归约）；
-//   - startRound（回合开始重置——字段①②⑤ + [U6/D4] stopReason 清点）；
-//   - settleRound（回合末收尾簿记全集①-⑫——[two-state-convergence U4/D3] 回合结束翻边
-//     写 idle + A-lite 回合结束磁盘写点 binding 快照（回合结束停因由 record-execution-idle 事件
+//   - startTurn（回合开始重置——字段①②⑤ + [U6/D4] stopReason 清点）；
+//   - settleTurn（回合末收尾簿记全集①-⑫——[two-state-convergence U4/D3] 回合结束翻边
+//     写 idle + A-lite 回合结束磁盘写点 binding 快照（回合结束停因由 record-turn-ended 事件
 //     帧承载）+ pending 结清发射点②
 //     + [B2] 回合结束 manifest 派生视图——session-reader manifest 直读主路径的数据源）。
 //     [subagent-observability u3 §3.3.3] 回合落定事实化：停因存引擎原值（事实优先，
@@ -47,7 +47,7 @@ import { SUBAGENT_RECORD_CUSTOM_TYPE } from "./subagent-entry.ts";
 // reporter（select marker 通道带回执推送 runtime 派生视图）。
 import { notifyJournalAppended } from "./journal-notify.ts";
 import {
-  abandonedRoundMarkToDiskMark,
+  abandonedTurnMarkToDiskMark,
   INITIAL_RECORD_EVENT_FOLD_STATE,
   applySubagentEvent,
   createSubagentEventStream,
@@ -73,9 +73,9 @@ import {
 import type { SubagentStopReason } from "../domain/subagent-types.ts";
 import type { SettlementReason } from "../../shared/run-vocabulary.ts";
 import { permanentSessionStatusMachine } from "../domain/subagent-status-machine.ts";
-import type { SubagentState, SubagentRoundFacts } from "../domain/subagent-model.ts";
+import type { SubagentState, SubagentTurnFacts } from "../domain/subagent-model.ts";
 import type { AgentEvent } from "../assembly/types.ts";
-import type { SubagentRoundSettlementOutcome } from "./subagent-finalize.ts";
+import type { SubagentTurnSettlementOutcome } from "./subagent-finalize.ts";
 
 const logger = getLogger("subagents");
 
@@ -84,7 +84,7 @@ const logger = getLogger("subagents");
  * R1 七名）。records 传共享 Map 引用（与容器同一 Map，零拷贝——写入直达成
  * store 内存态，与原 this.records 访问同对象）。
  */
-export interface RoundsCtx {
+export interface TurnsCtx {
   /** 内存 record 表（SubagentStore.records 的共享引用）。 */
   records: Map<string, SubagentState>;
   /**
@@ -99,16 +99,16 @@ export interface RoundsCtx {
   /** pending-notifications 回合结束注销（发射点②；未注入时容器侧 no-op）。 */
   emitPendingUnregister: (id: string, status: string) => void;
   /**
-   * [复活登记] 回合开始 pending:register 补发（reviveEpoch 申报；未注入时容器侧 no-op）。
-   * 与 emitPendingUnregister 同点成对——回合开始在册、回合结束注销，复活续跑期间差集恒计入
+   * [resume 登记] 回合开始 pending:register 补发（resumed 申报；未注入时容器侧 no-op）。
+   * 与 emitPendingUnregister 同点成对——回合开始在册、回合结束注销，resume 续跑期间差集恒计入
    * 该 record（goal 防线判据）。首世登记已被 createRegisteredRecord 发射，listener 侧
-   * 对「id 仍活跃」的复活申报去重（同世重复广播），故首回合不产生第二条 entry。
+   * 对「id 仍活跃」的resume 申报去重（同世重复广播），故首回合不产生第二条 entry。
    */
-  emitPendingReviveRegister: (record: SubagentState) => void;
+  emitPendingResumeRegister: (record: SubagentState) => void;
   reportSessionTransition: (record: SubagentState) => void;
   /**
-   * [W1 / D3 表行 3/4] record 事件追加注入位（startRound 的
-   * record-execution-started 帧 / settleRound 的 record-execution-idle 帧——record 回合
+   * [W1 / D3 表行 3/4] record 事件追加注入位（startTurn 的
+   * record-turn-started 帧 / settleTurn 的 record-turn-ended 帧——record 回合
    * 粒度事件进 journal 是 D5 增量裁决：`.state` sidecar 已退场，回合结束终局只由
    * 事件帧承载，不进则事实源缺回合终局一档）。幂等/落盘收在被调侧（容器
    * appendJournal 单点）。
@@ -125,7 +125,7 @@ export interface RoundsCtx {
  *
  * @returns false = id 不在内存（未注册/已回收）——事件丢弃并 debug 留痕。
  */
-export function appendEventImpl(id: string, event: AgentEvent, ctx: RoundsCtx): boolean {
+export function appendEventImpl(id: string, event: AgentEvent, ctx: TurnsCtx): boolean {
   const rec = ctx.records.get(id);
   if (rec === undefined) {
     logger.debug("[subagents] appendEvent: record not in memory (not registered)", {
@@ -144,88 +144,88 @@ export function appendEventImpl(id: string, event: AgentEvent, ctx: RoundsCtx): 
  * status=running + result 清除 + stopReason 清除——§5.4 isStreaming 公式要求 result
  * undefined 才显示 streaming，不清则续轮流仍显示 waiting；[U6] isOccupied 终态判据
  * （`running && stopReason === undefined`）要求在途期 stopReason 必为空——回合结束写入
- * 的上回合停因（settleRoundImpl 簿记⑩）不清则第 2+ 回合在途 record 被确定性误排除
+ * 的上回合停因（settleTurnImpl 簿记⑩）不清则第 2+ 回合在途 record 被确定性误排除
  * （A2 第二回合 spinner+badge+1 必挂）。代价裁决（two-state-convergence §3.1）：在途期
- * 上回合停因不可见（与「stopReason=上回合停因」语义的显式冲突裁决）。revive 格同步清
- * （conversation-continuation reviveOrThrow）与本清点同族。统一写点：Continuation
- * 派发主干 dispatchRoundAsync（chat-rounds ContinuationHost 接线——含首回合 / 续回合 /
+ * 上回合停因不可见（与「stopReason=上回合停因」语义的显式冲突裁决）。resume 格同步清
+ * （conversation-continuation resumeOrThrow）与本清点同族。统一写点：Continuation
+ * 派发主干 dispatchTurnAsync（chat-turns ContinuationHost 接线——含首回合 / 续回合 /
  * 冷启动 resume 续回合，resume 编排已迁 Continuation）。
  *
  * [回合轴 CAS] 终态冻结门：endedAt 已设（真终态簿记已落——写点只有 markFinalized /
- * markCancelled / completeLegacyClosed 真终态族；settleRound 刻意不写本位，回合结束
- * 留内存 idle 可续聊）时回合开始 = 复活终态，fail-fast 抛错（对齐 settleRound A3
- * 断言）。全部合法解冻序列都在回合开始**前**清 endedAt——markResurrected →
- * resurrectClosed（idle→running 翻边并清终态位）、reviveOrThrow（tryEnterRunning
- * 后手动清 endedAt）——「先回合开始后解冻」的序列不存在，本门不拦 revive 链。
+ * markCancelled / completeLegacyClosed 真终态族；settleTurn 刻意不写本位，回合结束
+ * 留内存 idle 可续聊）时回合开始 = 翻活终态，fail-fast 抛错（对齐 settleTurn A3
+ * 断言）。全部合法解冻序列都在回合开始**前**清 endedAt——markResumed →
+ * resumeClosed（idle→running 翻边并清终态位）、resumeOrThrow（tryEnterRunning
+ * 后手动清 endedAt）——「先回合开始后解冻」的序列不存在，本门不拦 resume 链。
  *
- * [回合轴 CAS·无 running 在途门的判定依据] 与 settleRound 在途门（`status!==
+ * [回合轴 CAS·无 running 在途门的判定依据] 与 settleTurn 在途门（`status!==
  * running` 拒绝）的对偶差异：回合结束合法前提唯一（running），status 可作判据；回合开始
- * 合法前提横跨 running（首回合出生 / 续回合 tryEnterRunning 翻边后 / revive 清位后
+ * 合法前提横跨 running（首回合出生 / 续回合 tryEnterRunning 翻边后 / resume 清位后
  * ——三种来源与「在途双回合开始」的内存形态完全同形：running + stopReason/result/
  * endedAt 全 undefined）∪ idle（回合结束后直接回合开始 / reopen 后——markReopened 保持
  * idle 翻边归回合开始），且 onAbandoned→drain（acquire 被打断、无 run 产生、不终态化）
  * 的合法连续回合开始连事件流 fold 也同形（同 round 双 started 帧无 idle 帧）。原语层
- * 加「running 拒绝门」只能拒绝全部合法回合开始（误伤首回合/续回合/revive 主链）或写成
+ * 加「running 拒绝门」只能拒绝全部合法回合开始（误伤首回合/续回合/resume 主链）或写成
  * 永不触发的检查。双回合开始的生产防护在 Continuation 编排层构造性成立
- * （dispatchRoundGuarded 的 activeRunId 单飞窗 + 终态门 + 复查到回合开始之间无 await
+ * （dispatchTurnGuarded 的 activeRunId 单飞窗 + 终态门 + 复查到回合开始之间无 await
  * 的同步段），本原语不设不可判定的门。
  *
  * @returns false = id 不在内存（debug 留痕，无副作用）。
- * @throws Error record 终态簿记已冻结（endedAt 已设——复活终态的调用即 bug，
- *         fail-fast，对齐 settleRound A3 断言；生产链经 voidRoundFinalChain
+ * @throws Error record 终态簿记已冻结（endedAt 已设——翻活终态的调用即 bug，
+ *         fail-fast，对齐 settleTurn A3 断言；生产链经 voidTurnFinalChain
  *         承接为 error 留痕，不升格未处理拒绝）。
  */
-export function startRoundImpl(id: string, ctx: RoundsCtx): boolean {
+export function startTurnImpl(id: string, ctx: TurnsCtx): boolean {
   const rec = ctx.records.get(id);
   if (rec === undefined) {
-    logger.debug("[subagents] startRound: record not in memory", { detail: { id } });
+    logger.debug("[subagents] startTurn: record not in memory", { detail: { id } });
     return false;
   }
   // [回合轴 CAS] 终态冻结门（判定依据见方法头）：endedAt 已设 = 真终态簿记已落，
-  // 此刻回合开始即复活终态 = 调用方 bug。合法 revive 链经 resurrectClosed /
-  // reviveOrThrow 在回合开始前清本位，不会触达本门。
+  // 此刻回合开始即翻活终态 = 调用方 bug。合法 resume 链经 resumeClosed /
+  // resumeOrThrow 在回合开始前清本位，不会触达本门。
   // [state-machine-infrastructure M2 机器管辖外登记] 本门是 throw 语义、endedAt
-  // 不是 SubagentExecutionStatus 的函数（两态词表表达不了）——留原语层、先于机器判定执行
+  // 不是 SubagentStatus 的函数（两态词表表达不了）——留原语层、先于机器判定执行
   //（false 与 throw 是两种拒绝形态，不折算混同，D6-M2 边界声明）。
   if (rec.endedAt !== undefined) {
     throw new Error(
-      `startRound(${id}): terminal bookkeeping already frozen ` +
-        `(status: ${rec.executionPhase}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
-        `round-start would resurrect a finalized record. ` +
-        `Recovery: caller must gate on record.status before dispatching a round; revived records must clear endedAt via markResurrected/reviveOrThrow first.`,
+      `startTurn(${id}): terminal bookkeeping already frozen ` +
+        `(status: ${rec.status}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
+        `turn-start would re-enter a finalized record. ` +
+        `Recovery: caller must gate on record.status before dispatching a turn; resumed records must clear endedAt via markResumed/resumeOrThrow first.`,
     );
   }
-  // [state-machine-infrastructure M2 迁移] 翻边判定走机器（round-started 双态可达，
+  // [state-machine-infrastructure M2 迁移] 翻边判定走机器（turn-started 双态可达，
   // 机器两行承载：idle 源 = 翻边执行 / running 源 = 幂等重申自环——被机器表外拒绝
   // 即行为漂移，续回合/首回合主链的回合开始簿记会静默失败）。两态词表内本判定结构性恒
   // ok，拒绝分支是 result 判别联合的类型收窄位，行为零变化。
-  if (!permanentSessionStatusMachine.transition(rec.executionPhase, "round-started").ok) return false;
-  rec.executionPhase = "running";
+  if (!permanentSessionStatusMachine.transition(rec.status, "turn-started").ok) return false;
+  rec.status = "running";
   rec.result = undefined;
   // [U6/D4 回合开始清点族扩字段] 上回合停因随回合开始清点——isOccupied 的 stopReason 子句
   // 依赖本清点（W4 死亡纳管态已随 adoptEngineDeath 写点退役删除——[subagent-
-  // observability §3.3.3]，在途期 stopReason 恒 undefined）。rec.lastRound 事实快照
-  // 不清（「上一回合怎么收尾」跨回合可见——lastRound 语义即最近一回合落定）。
-  // [modeless 波1] 上回合失败 error 随回合开始清点（失败回合 settleRound 写入的镜像清除）。
+  // observability §3.3.3]，在途期 stopReason 恒 undefined）。rec.lastTurn 事实快照
+  // 不清（「上一回合怎么收尾」跨回合可见——lastTurn 语义即最近一回合落定）。
+  // [modeless 波1] 上回合失败 error 随回合开始清点（失败回合 settleTurn 写入的镜像清除）。
   rec.stopReason = undefined;
   rec.error = undefined;
-  // [W1 / D3 表行 3] record-execution-started 帧（resumeRound / reopen 后续回合——首回合经
+  // [W1 / D3 表行 3] record-turn-started 帧（resumeTurn / reopen 后续回合——首回合经
   // created→bound 隐含，续回合显式写入；round = 将要跑的回合计数）。
   ctx.appendJournalEvent(rec, {
-    type: "record-execution-started",
+    type: "record-turn-started",
     ts: Date.now(),
-    round: rec.roundIndex ?? 0,
-    epoch: rec.reopenGeneration ?? 0,
+    turn: rec.turnIndex ?? 0,
+    reopenGeneration: rec.reopenGeneration ?? 0,
   });
   // [subagent-observability §3.3.4] 回合开始 manifest 派生视图刷新——running 快照与在途
   // 回合一一对应（此前回合开始不写 manifest，续回合在途崩溃的快照停在上回合 idle，失联清点的
   // manifest 快照通道会漏判续回合在途形态）。写的是派生视图（缓存性质，幂等无害，
-  // 同⑫口径）。回合结束写点（settleRound）刷 idle 与本写点成对。
+  // 同⑫口径）。回合结束写点（settleTurn）刷 idle 与本写点成对。
   ctx.writeDerivedManifest(rec);
-  // [复活登记] 回合开始补发（reviveEpoch 申报）——续回合 / revive 回合 / reopen 后首回合都在
-  // 此进入「回合在飞」态，与簿记⑧的回合结束注销成对。listener 侧对「id 仍活跃」的复活
+  // [resume 登记] 回合开始补发（resumed 申报）——续回合 / resume 回合 / reopen 后首回合都在
+  // 此进入「回合在飞」态，与簿记⑧的回合结束注销成对。listener 侧对「id 仍活跃」的 resume
   // 申报去重（同世重复广播），首回合不产生第二条 entry。
-  ctx.emitPendingReviveRegister(rec);
+  ctx.emitPendingResumeRegister(rec);
   ctx.reportSessionTransition(rec);
   ctx.notifyChange();
   return true;
@@ -234,12 +234,12 @@ export function startRoundImpl(id: string, ctx: RoundsCtx): boolean {
 /**
  * 意图原语：回合末收尾——**写 idle**（[two-state-convergence U4/D3] A-lite 桥接退役：
  * 「回合已收尾」回归 §3.2.2 事件表 `running --settle--> idle` 的单字段编码，对齐
- * settleSession（回合落定由 record-execution-idle 事件帧承载，`.state` 落定已退场）
+ * settleSession（回合落定由 record-turn-ended 事件帧承载，`.state` 落定已退场）
  * /重建单规则。message 资资格核验已核验（设计 D3 + [modeless
  * 波1] SP-5 记录级升级门 canUpgradeToConversation 消亡）：资格 = 引擎能力轴
  * engineSupportsConversation（不查 status）；message 准入走 tryEnterRunning CAS
- * （idle→running）；onMessage 按 `status!=='running'` 分流进 revive 格——idle 形态
- * 本就是 revive 直通路径的设计输入）。簿记全集（①-⑫）：
+ * （idle→running）；onMessage 按 `status!=='running'` 分流进 resume 格——idle 形态
+ * 本就是 resume 直通路径的设计输入）。簿记全集（①-⑫）：
  *   ① status 写 idle；② result 按 outcome 写入（成功=content / 失败=前值??
  *      失败摘要 + lastError）；③ round+1；④ closedReason 清除（[S10]）；⑤ resumable
  *      字段已退役（[U5/D4] idle 即 resumable——字段从 record/entry 契约整体删除，
@@ -253,11 +253,11 @@ export function startRoundImpl(id: string, ctx: RoundsCtx): boolean {
  *      携带新 round 与本回合 result）；
  *      ⑩ [subagent-observability §3.3.3 停因事实化] 回合结束停因（事实优先——引擎原值
  *      经派生展示词进旧展示位 completed/failed，迁移期双写；被接管回合不写）+ 回合落定
- *      事实快照 rec.lastRound（failure/promptDisposition/usage 等内存读侧权威源）；
+ *      事实快照 rec.lastTurn（failure/promptDisposition/usage 等内存读侧权威源）；
  *      ⑪ [A-lite / U7] 回合结束磁盘写点（锚分派对齐 settleSession：
  *      pi 路径 sessionFile binding 快照 / zcode 路径锚键 binding 快照——`.state`
- *      落定已退场，回合结束停因由 record-execution-idle 事件帧承载；正常回合结束后宿主崩溃
- *      revive 水合 turns/tokens 不归零）；⑫ [B2] 回合结束 manifest 派生视图
+ *      落定已退场，回合结束停因由 record-turn-ended 事件帧承载；正常回合结束后宿主崩溃
+ *      resume 水合 turns/tokens 不归零）；⑫ [B2] 回合结束 manifest 派生视图
  *      （ctx.writeDerivedManifest——session-reader manifest 直读主路径的数据源，
  *      idle 派生视图 = legacy "running" + executionStatus "idle"；缓存性质重复写
  *      幂等无害）。
@@ -266,11 +266,11 @@ export function startRoundImpl(id: string, ctx: RoundsCtx): boolean {
  * @param outcome 回合结束结果（kind 判别：success=content / 失败=reason）
  * @returns false = id 不在内存（debug 留痕，无副作用）或**在途门拒绝**（状态已非
  *          running——warn 留痕，零副作用；见下方 CAS 段）。
- * @throws Error record 终态簿记已冻结（endedAt 已设——复活终态的调用即 bug，
- *         fail-fast，对齐 settleRoundToIdle A3 断言）。
+ * @throws Error record 终态簿记已冻结（endedAt 已设——翻活终态的调用即 bug，
+ *         fail-fast，对齐 settleTurnToIdle A3 断言）。
  */
 /**
- * ② result 写入规则（settleRoundImpl 拆出，D7）：成功回合 = content 原样
+ * ② result 写入规则（settleTurnImpl 拆出，D7）：成功回合 = content 原样
  * （[subagent-observability §3.3.3 空正文语义] 空串 = 无文本输出（纯工具调用
  * 收尾），非异常不告警——旧 "(no output this round)" 占位制造随本语义废除）；
  * 失败回合 = 前值保真 ?? 失败摘要 + 失败事实写入记录（[u3 收编 u2 移交] 经 SDK
@@ -278,7 +278,7 @@ export function startRoundImpl(id: string, ctx: RoundsCtx): boolean {
  * rec.lastError 绕过数组）。返回 nextResult（调用方写入 rec.result 并供 journal
  * 摘要锚消费）。
  */
-function settleRoundResult(rec: SubagentState, outcome: SubagentRoundSettlementOutcome): string | undefined {
+function settleTurnResult(rec: SubagentState, outcome: SubagentTurnSettlementOutcome): string | undefined {
   if (outcome.kind === "failed") {
     appendErrorFact(rec, outcome.reason);
     // [modeless 波1] 失败回合同步写 rec.error（供派生视图/通知消费 outcome——
@@ -293,49 +293,49 @@ function settleRoundResult(rec: SubagentState, outcome: SubagentRoundSettlementO
 }
 
 /**
- * ⑪ 回合结束磁盘写点（settleRoundImpl 拆出，[A-lite / U7 统计口径]）：锚分派对齐
+ * ⑪ 回合结束磁盘写点（settleTurnImpl 拆出，[A-lite / U7 统计口径]）：锚分派对齐
  * settleSession 写法——pi 路径 sessionFile 快照 / zcode 路径 transcriptRef 派生锚键 /
- * 无锚 warn 留痕。正常回合结束后宿主崩溃 → markResurrected 的 revive 水合需 binding
+ * 无锚 warn 留痕。正常回合结束后宿主崩溃 → markResumed 的 resume 水合需 binding
  * 快照在场（turns/tokens 不归零，U7 目标在最常见形态成立）。`.state` 落定已退场：
- * 回合落定由 record-execution-idle 事件帧承载，终态权威 = 事件流折叠
+ * 回合落定由 record-turn-ended 事件帧承载，终态权威 = 事件流折叠
  * （stateMarkerFromFold），本写点只写 binding 快照。U4 翻边后回合收尾形态内存侧与
  * 磁盘侧同词（重建单规则「一律 idle」不再有桥接例外）。
  * best-effort 语义同 settleSession（失败 warn 留痕不抛——内存态已收尾，磁盘侧滞后由
  * 下次收尾/接管补写）。
  */
-function persistRoundSettleDiskFace(rec: SubagentState, id: string): void {
+function persistTurnSettleDiskFace(rec: SubagentState, id: string): void {
   const zcodeAnchor = rec.sessionFile === undefined ? zcodeRefOf(rec) : undefined;
   if (rec.sessionFile !== undefined) {
-    // `.state` 回合落定已退场（③）：回合结束停因由 record-execution-idle 事件承载，读侧从折叠取。
+    // `.state` 回合落定已退场（③）：回合结束停因由 record-turn-ended 事件承载，读侧从折叠取。
     persistSettleSnapshot(rec.sessionFile, rec);
   } else if (zcodeAnchor !== undefined) {
     // zcode 路径（无 pi 文件锚是常态形态非异常，不 warn——对齐 settleSession）：
     // 快照/落定承载 = transcriptRef 派生锚键；`.state` 无文件锚不写。
     persistSettleSnapshot(zcodeAnchorBasePath(zcodeAnchor), rec, zcodeAnchor);
   } else {
-    logger.warn("[subagents] settleRound: no sessionFile anchor, binding snapshot skipped", {
+    logger.warn("[subagents] settleTurn: no sessionFile anchor, binding snapshot skipped", {
       detail: { id },
     });
   }
 }
 
 /** 失败分类读取（判别联合收窄——failure 只在 failed 成员上，in 守卫窄化）。 */
-function failureOf(outcome: SubagentRoundSettlementOutcome): FailureCause | undefined {
+function failureOf(outcome: SubagentTurnSettlementOutcome): FailureCause | undefined {
   return "failure" in outcome ? outcome.failure : undefined;
 }
 
 /**
  * [subagent-observability §3.3.3 停因事实化] 回合结束停因写入值（内存展示位 rec.stopReason
- * 与 record-execution-idle 帧 stopReason 同源）：
+ * 与 record-turn-ended 帧 stopReason 同源）：
  *   - 被接管回合（promptDisposition=handled）→ undefined（引擎未执行无停因，且
  *     「正常收尾」派生判据要求引擎停因 stop——本形态构造性不满足）；
  *   - 引擎停因事实在场 → 写引擎原值（stop/error/aborted——停因只存事实，
- *     ROUND_TERMINAL_STOP_REASONS 为回合结束写入值域）；
+ *     TURN_TERMINAL_STOP_REASONS 为回合结束写入值域）；
  *   - 事实缺席（旧引擎无停因上报）→ 回落旧推断值（failed 回合=failed / 其余=
  *     completed，LEGACY_INFERRED_STOP_REASONS）——迁移期回落，退役条件 =
  *     §3.4 迁移完删旧值（同批删 LEGACY_INFERRED_STOP_REASONS 成员与回落分支）。
  */
-function roundStopReasonOf(outcome: SubagentRoundSettlementOutcome): SubagentStopReason | undefined {
+function turnStopReasonOf(outcome: SubagentTurnSettlementOutcome): SubagentStopReason | undefined {
   if (outcome.promptDisposition === "handled") return undefined;
   if (outcome.engineStopReason !== undefined) return outcome.engineStopReason;
   return outcome.kind === "failed" ? "failed" : "completed";
@@ -348,7 +348,7 @@ function roundStopReasonOf(outcome: SubagentRoundSettlementOutcome): SubagentSto
  *   三源判别取消支）；其余 failure 在场 → failed；引擎停因 error/aborted（无失败
  *   分类的异常中止）→ failed；回落按 kind（failed 回合=failed / 成功=completed）。
  */
-function roundSettlementReasonOf(outcome: SubagentRoundSettlementOutcome): SettlementReason {
+function turnSettlementReasonOf(outcome: SubagentTurnSettlementOutcome): SettlementReason {
   if (outcome.promptDisposition === "handled") return "no_result";
   const failure = failureOf(outcome);
   if (failure?.class === "user") return "cancelled";
@@ -357,17 +357,17 @@ function roundSettlementReasonOf(outcome: SubagentRoundSettlementOutcome): Settl
   return outcome.kind === "failed" ? "failed" : "completed";
 }
 
-/** 回合落定事实快照组装（SubagentState.lastRound 载体——只收事实字段，缺省不落键）。
+/** 回合落定事实快照组装（SubagentState.lastTurn 载体——只收事实字段，缺省不落键）。
  *  turns = 落定时点的累计回合数（调用方传 rec.turnCount 定格——live 计数器在下一回合
- *  会推进，落定值只能随落定快照）；settledAt = 落定时点（settleRoundImpl 一次取值，
- *  与 record-execution-idle 帧 ts 同值单源）。 */
-function roundFactsOf(
-  outcome: SubagentRoundSettlementOutcome,
+ *  会推进，落定值只能随落定快照）；settledAt = 落定时点（settleTurnImpl 一次取值，
+ *  与 record-turn-ended 帧 ts 同值单源）。 */
+function turnFactsOf(
+  outcome: SubagentTurnSettlementOutcome,
   turns: number,
   settledAt: number,
-): SubagentRoundFacts | undefined {
+): SubagentTurnFacts | undefined {
   const failure = failureOf(outcome);
-  const facts: SubagentRoundFacts = {
+  const facts: SubagentTurnFacts = {
     ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
     ...(failure !== undefined ? { failure } : {}),
     ...(outcome.promptDisposition !== undefined ? { promptDisposition: outcome.promptDisposition } : {}),
@@ -382,34 +382,34 @@ function roundFactsOf(
 }
 
 /**
- * [W1 / D3 表行 4] record-execution-idle 帧载荷组装（settleRoundImpl 拆出）：回合落定
- * ——停因（引擎原值优先 + 迁移期回落，与内存展示位同源见 roundStopReasonOf；事实
+ * [W1 / D3 表行 4] record-turn-ended 帧载荷组装（settleTurnImpl 拆出）：回合落定
+ * ——停因（引擎原值优先 + 迁移期回落，与内存展示位同源见 turnStopReasonOf；事实
  * 字段 engineStopReason/failure/promptDisposition/usage/retryAttempts/observations
  * 并行产出，§3.4）+ 回合统计快照 + result 摘要锚 + 失败原因原文；`.state` sidecar 已
  * 退场，本事件帧是回合落定的唯一承载。
  * 摘要锚与 record-settled 同款截断（summarizeResultForJournal 单源）——承接 v1 回合结束
  * result 显示信号（U8b），本回合 rec.result 已在②定稿。error 原文锚（W1 终态同步
  * F2-2 裁决）：失败回合承载 outcome.reason——v1 rec.error 显示信号的 journal 承接；
- * 成功回合缺席。「回合开始清残留死因」的派生视图侧语义由供源分流保证（round-started 后
- * lastEvent 非 round-idle，本值不透传）。
+ * 成功回合缺席。「回合开始清残留死因」的派生视图侧语义由供源分流保证（turn-started 后
+ * lastEvent 非 turn-ended，本值不透传）。
  */
-function buildRoundIdleEvent(
+function buildTurnEndedEvent(
   rec: SubagentState,
   stopReason: SubagentStopReason | undefined,
   nextResult: string | undefined,
-  outcome: SubagentRoundSettlementOutcome,
+  outcome: SubagentTurnSettlementOutcome,
   settledAt: number,
-): Extract<SubagentEventInput, { type: "record-execution-idle" }> {
+): Extract<SubagentEventInput, { type: "record-turn-ended" }> {
   return {
-    type: "record-execution-idle",
-    // 落定时点（settleRoundImpl 一次取值，与内存 lastRound.settledAt 同值单源——
+    type: "record-turn-ended",
+    // 落定时点（settleTurnImpl 一次取值，与内存 lastTurn.settledAt 同值单源——
     // 同一落定事实不产两份时间）。
     ts: settledAt,
-    // 回合结束时点的累计回合数（[② 读侧换源] ——revive 水合 round 的折叠源，原 binding
+    // 回合结束时点的累计回合数（[② 读侧换源] ——resume 水合 round 的折叠源，原 binding
     // round 快照的承载接替；③ increment 已在上方法簿记③完成）。
-    round: rec.roundIndex ?? 0,
+    turn: rec.turnIndex ?? 0,
     // [u3 §3.3.3] 停因展示位（引擎原值优先 / 迁移期回落，被接管回合无停因不落键——
-    // 同 roundStopReasonOf）+ 事实字段并行产出。
+    // 同 turnStopReasonOf）+ 事实字段并行产出。
     ...(stopReason !== undefined ? { stopReason } : {}),
     ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
     ...(failureOf(outcome) !== undefined ? { failure: failureOf(outcome) } : {}),
@@ -425,79 +425,79 @@ function buildRoundIdleEvent(
     resultSummary: summarizeResultForJournal(nextResult),
     error: outcome.kind === "failed" ? outcome.reason : undefined,
     // 事件流自承载绑定侧独有字段（.record-binding 退场的前置）：回合被弃置的标记。
-    // [B5 泛词消歧 A7] 内存 mark（reopenGeneration）→ 事件帧磁盘形状（冻结键 epoch）。
-    ...(rec.lastAbandonedRound !== undefined
-      ? { lastAbandonedRound: abandonedRoundMarkToDiskMark(rec.lastAbandonedRound) }
+    // [Batch B/C 改名] 内存 mark → 事件帧磁盘形状（键 reopenGeneration/turn；旧形状读侧忽略）。
+    ...(rec.lastAbandonedTurn !== undefined
+      ? { lastAbandonedTurn: abandonedTurnMarkToDiskMark(rec.lastAbandonedTurn) }
       : {}),
   };
 }
 
-export function settleRoundImpl(id: string, outcome: SubagentRoundSettlementOutcome, ctx: RoundsCtx): boolean {
+export function settleTurnImpl(id: string, outcome: SubagentTurnSettlementOutcome, ctx: TurnsCtx): boolean {
   const rec = ctx.records.get(id);
   if (rec === undefined) {
-    logger.debug("[subagents] settleRound: record not in memory", { detail: { id } });
+    logger.debug("[subagents] settleTurn: record not in memory", { detail: { id } });
     return false;
   }
   if (rec.endedAt !== undefined) {
     // [state-machine-infrastructure M2 机器管辖外登记] 终态冻结门是 throw 语义、
-    // endedAt 不是 SubagentExecutionStatus 的函数——留原语层、先于机器判定执行（同
-    // startRoundImpl 门，D6-M2 边界声明）。
+    // endedAt 不是 SubagentStatus 的函数——留原语层、先于机器判定执行（同
+    // startTurnImpl 门，D6-M2 边界声明）。
     throw new Error(
-      `settleRound(${id}): terminal bookkeeping already frozen ` +
-        `(status: ${rec.executionPhase}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
-        `round-idle finalization would resurrect a finalized record. ` +
+      `settleTurn(${id}): terminal bookkeeping already frozen ` +
+        `(status: ${rec.status}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
+        `turn-ended finalization would re-enter a finalized record. ` +
         `Recovery: caller must gate on record.status === "running" before settling a round.`,
     );
   }
   // [回合轴 CAS] 在途门：只在「在途（running）」时允许回合结束。此前唯一保护是上面的
   // endedAt 终态冻结检查——cancel（settleSession 有意不写 endedAt）或迟到应答把 record
   // 收成 idle 后再回合结束，会静默多推一回合：round 二次递增 + binding 快照被覆写 +
-  // 多写一条 record-execution-idle 事件行（事件流事实源被污染）。三类生产调用链
-  // （settleOneShotRound / finalizeFailed / chat 域 onRunSettled）均在 running 门下，
+  // 多写一条 record-turn-ended 事件行（事件流事实源被污染）。三类生产调用链
+  // （settleOneShotTurn / finalizeFailed / chat 域 onRunSettled）均在 running 门下，
   // 本段为原语级兜底（chat 域的门与回合结束之间隔着 settleRoundXxx 的 await 边界）。
-  // [state-machine-infrastructure M2 迁移] 在途门判定走机器（round-idle：仅 running
+  // [state-machine-infrastructure M2 迁移] 在途门判定走机器（turn-ended：仅 running
   // 源合法）。拒绝语义对齐 markReopened / settleSession：warn 留痕 + 返回 false，不抛
   // 错——调用链是 `void settleRoundXxx(...)` 的断头 promise 形式，抛错会升级为无人接
   // 的 promise 拒绝（而不是被上层的 status 门接住）。
-  if (!permanentSessionStatusMachine.transition(rec.executionPhase, "round-idle").ok) {
-    logger.warn("[subagents] settleRound: CAS rejected (record not running)", {
-      detail: { id, status: rec.executionPhase, stopReason: rec.stopReason },
+  if (!permanentSessionStatusMachine.transition(rec.status, "turn-ended").ok) {
+    logger.warn("[subagents] settleTurn: CAS rejected (record not running)", {
+      detail: { id, status: rec.status, stopReason: rec.stopReason },
     });
     return false;
   }
-  rec.result = settleRoundResult(rec, outcome);
+  rec.result = settleTurnResult(rec, outcome);
   // ①③④：回合结束翻边 idle（[two-state-convergence U4/D3] 收尾权威词）+ 回合推进 +
   // 清残留死因；⑥ idleSince 已退役（30 天空闲回收判据锚，ADR-0081）。resumable 字段已
   // 退役（[U5/D4]，见方法头⑤）。
-  rec.executionPhase = "idle";
+  rec.status = "idle";
   rec.closedReason = undefined;
-  rec.roundIndex = (rec.roundIndex ?? 0) + 1;
+  rec.turnIndex = (rec.turnIndex ?? 0) + 1;
   // ⑩ [subagent-observability §3.3.3 停因事实化] 回合结束停因：停因只存事实——引擎原值
-  // 直接写入（见 roundStopReasonOf；被接管回合无停因不写；旧引擎无事实回落派生展示词，
+  // 直接写入（见 turnStopReasonOf；被接管回合无停因不写；旧引擎无事实回落派生展示词，
   // 迁移期回落）。status 已翻 idle（U4 翻边）；中断族走 settleSession interrupted 族不经
   // 本原语，值域无冲突。endedAt 内存位不写（终态冻结信号，写了会击穿方法头 A3 断言
   // ——同 record 跨回合结束第二次即抛错；对齐 settleSession「非终态不写 endedAt」先例），
-  // 落定时间戳进 lastRound.settledAt（与磁盘帧 ts 同值单源——不进 endedAt 终态语义）。
+  // 落定时间戳进 lastTurn.settledAt（与磁盘帧 ts 同值单源——不进 endedAt 终态语义）。
   // 回合落定事实快照随⑩同点写入（内存读侧权威源，下回合开始
   // 不清——「上一回合怎么收尾」跨回合可见）。
-  rec.stopReason = roundStopReasonOf(outcome);
+  rec.stopReason = turnStopReasonOf(outcome);
   const settledAt = Date.now();
-  rec.lastRound = roundFactsOf(outcome, rec.turnCount, settledAt);
-  persistRoundSettleDiskFace(rec, id);
+  rec.lastTurn = turnFactsOf(outcome, rec.turnCount, settledAt);
+  persistTurnSettleDiskFace(rec, id);
   // ⑦ `.alive` 保留——无删除动作（D3a 跨回合延续，见方法头）。
   // ⑧ pending 结清发射点②（已接线 SubagentService 装配点；未注入时跳过——纯内存
   // 测试形态 no-op）。[subagent-observability §3.3.6 结清枚举新写入方] 按回合结束事实产
-  // SettlementReason 字面量（事实优先级见 roundSettlementReasonOf）：failed = 回合失败
+  // SettlementReason 字面量（事实优先级见 turnSettlementReasonOf）：failed = 回合失败
   // 结清（含预算/超时回合失败）/ cancelled = 用户中止 / completed = 回合正常收尾兑现 /
   // no_result = 被接管（引擎未执行无果——细因经回合落定 promptDisposition 披露）。旧恒
   // 发字面量 "running"（词表外，mapReasonToStatus 历史直落 completed 的 fail-open 形态）
   // 随本写入方退役——映射侧显式映射兜底由 u1 落地（pending-entries REASON_STATUS_MAP
   // running → completed）。
-  ctx.emitPendingUnregister(id, roundSettlementReasonOf(outcome));
+  ctx.emitPendingUnregister(id, turnSettlementReasonOf(outcome));
   // ⑨ entry 上报（best-effort 过程面）→ [W1 / D2 停写写点] reportSessionTransition
   // 不再落 v1 快照 entry，只做引擎域回填感知（record-bound 帧）。
   ctx.reportSessionTransition(rec);
-  ctx.appendJournalEvent(rec, buildRoundIdleEvent(rec, rec.stopReason, rec.result, outcome, settledAt));
+  ctx.appendJournalEvent(rec, buildTurnEndedEvent(rec, rec.stopReason, rec.result, outcome, settledAt));
   // ⑫ [B2] 回合结束 manifest 派生视图（session-reader manifest 直读主路径的数据源）：
   // 回合结束 record 留内存 idle（U4 翻边），不经任何终态/回收写点——缺本写则 records/
   // 目录长期缺席该 record，外部直读只能落 entry 慢兜底。写的是派生视图（缓存性质，
@@ -522,7 +522,7 @@ export function settleRoundImpl(id: string, outcome: SubagentRoundSettlementOutc
 // [W1 / U2a] SubagentEventsWriteFace——record 事件文件写侧接线层
 // ============================================================
 //
-// 为什么在本文件：事件写入的调用点主体 = RoundsCtx/TerminalCtx 注入位（回合粒度
+// 为什么在本文件：事件写入的调用点主体 = TurnsCtx/TerminalCtx 注入位（回合粒度
 // 帧 / reopened / settled 均经轴文件 ctx 写入）——face 是这些注入位的共享写侧
 // 基础设施，与回合簿记同文件聚合（容器经薄转发消费，见 subagent-store.ts 各写点）。
 //
@@ -541,7 +541,7 @@ const faceLogger = getLogger("subagents");
 
 export class SubagentEventsWriteFace {
   private readonly journal: SubagentEventStream;
-  /** id → fold 当前态（写点幂等判定与 append 增量推进的单点状态；dispose/revive
+  /** id → fold 当前态（写点幂等判定与 append 增量推进的单点状态；dispose/resume
    *  由容器调 resetFoldCache 重置——事件文件可能已被外部/清理通道改变）。 */
   private readonly foldCache = new Map<string, SubagentEventFoldState>();
 
@@ -553,7 +553,7 @@ export class SubagentEventsWriteFace {
     private readonly appendEntry: (customType: string, data: unknown) => void,
     /** bound manifest 物化写侧（D2 决策 9）——subagent-store.ts 构造点绑定
      *  materializeBoundRecordManifest(recordsDir, derivedManifestRecord(recordToSubagent(rec)))。
-     *  经构造参数注入的理由同 RoundsCtx 的 writeDerivedManifest：manifest 写函数调用
+     *  经构造参数注入的理由同 TurnsCtx 的 writeDerivedManifest：manifest 写函数调用
      *  字面只留 subagent-store.ts（R1 豁免清单），本文件不 import 写函数。 */
     private readonly materializeBoundManifest: (record: SubagentState) => void,
   ) {
@@ -586,7 +586,7 @@ export class SubagentEventsWriteFace {
     return state;
   }
 
-  /** dispose / revive 后的缓存复位（事件文件可能已被改变，按需重装载）。 */
+  /** dispose / resume 后的缓存复位（事件文件可能已被改变，按需重装载）。 */
   resetFoldCache(): void {
     this.foldCache.clear();
   }
@@ -595,7 +595,7 @@ export class SubagentEventsWriteFace {
 
   /**
    * register 写点（D3 表行 1）：record-created 帧（唯一事实写）+ v2 注册条目
-   * （身份与锚点）。幂等：事件文件已有创建帧（revive / 重启后重注册）时跳过
+   * （身份与锚点）。幂等：事件文件已有创建帧（resume / 重启后重注册）时跳过
    * 两面——事件文件是「已注册」的判定权威。
    * [U5] 首帧 = 身份写入，不经 appendEvent（其 .catch 只 log 不 rethrow = 过程面
    * 「可丢」语义）——直写 journal，失败原样抛出：首帧落盘失败 = record 身份未立，
@@ -645,7 +645,7 @@ export class SubagentEventsWriteFace {
     this.appendEntry(SUBAGENT_RECORD_CUSTOM_TYPE, toSettledEntryData(settledEntrySourceOf(record), endedAt));
   }
 
-  /** 通用事件追加注入位（round-started / round-idle / reopened / 收编 settled——
+  /** 通用事件追加注入位（turn-started / turn-ended / reopened / 收编 settled——
    *  轴文件 ctx 注入与容器收编入口共用；幂等判定由调用方先行）。 */
   appendJournal(id: string, input: SubagentEventInput): void {
     this.appendEvent(id, input);
@@ -655,7 +655,7 @@ export class SubagentEventsWriteFace {
    * append 单点（同步预推进 + 落盘校验双层）：
    * - **同步预推进**：seq 预测 = 缓存水位 + 1，立即应用进缓存。必须同步：写点是
    *   同步方法，同一调用链中下一个写点的幂等判定（foldOf）在本调用返回前执行——
-   *   缓存等微任务推进会读到滞后态（实测：回合轴 startRound →
+   *   缓存等微任务推进会读到滞后态（实测：回合轴 startTurn →
    *   reportSessionTransition 链中 bound 帧被重复写入）。
    * - **then 校验**：断层（full.seq > 水位+1）= 外部写入，作废缓存重装载；恰落后
    *   一格 = 按落盘真值补齐；≤ 水位 = 缓存已含或已领先（同步段连续 append 正常态）。

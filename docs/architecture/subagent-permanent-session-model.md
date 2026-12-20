@@ -28,7 +28,7 @@
 | U8a 派生视图契约与 manifest 双写 | `0b1cd73f5` | 8 个 shared/runtime 文件被并行 docs 批次 `340ae8c1f` 捎带（同 U2 期先例，不 revert） |
 | U8b GUI 派生视图 | `c47871d05` | idle 归进行中桶 + 默认可见性翻转 + 已收起过滤器（该过滤器已随 2026-09-16 裁决随 intent 位删除退役）+ GUI 快修批次 #1#3#4 |
 | U9 文档同步 | 本 commit | 母设计 D5/D8 注记 / constraints 三条 / explainer / AGENTS.md 术语 |
-| 阶段 3 审查修复 | `3143447b5`..`2890700d0` | 检查补齐 / relay 收敛 / markRoundIdle 轮终写侧（A-lite）/ closeAfterRound 清除 / 注释与值比较 |
+| 阶段 3 审查修复 | `3143447b5`..`2890700d0` | 检查补齐 / relay 收敛 / finalizeTurnToIdle 轮终写侧（A-lite）/ closeAfterRound 清除 / 注释与值比较 |
 | 阶段 5 验收修复 | `d01f0f225` `5dcb99453` `8ea19681e` | cancel 收敛窗 30s+迟到轮检查（A1 22/22）/ engine 水合（A3 16/16）/ worktree 重建脱离注册表+keepBranch（A5 18/18，U5-D8 失效） |
 
 **上游跟踪项（U6 遗留）**：zcode -32031 `ZCODE_RUNTIME_MODEL_UNAVAILABLE`——resume 后原会话 send 被 restoreWarning 挂起卡死（provider 注入生产形态不解除；协议层 session/setModel 应答成功但不清除），本设计选型绕开（resume 读通道取历史 + `session/create` 新会话注入，§3.2.6 要点 3 / §3.5 P-1）；若 zcode 未来版本打通 restoreWarning 的协议层清除路径，可升级为原地 resume 续聊（机制不变，省 token）。探针存证为 zcode-resume-probe 探针脚本（gitignore，不进 git，已随 .tmp 清理）。
@@ -115,7 +115,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 ### 2.3 复活资格 gate 矩阵（现状全量）
 
-续聊链现状（message action）：`messageHandler → getRecordForAction({allowReconnect:true})`（唯一开 allowReconnect 的 action，subagent-access.ts:503-539）→ 冷查 `coldLookupForAction`（cold-lookup.ts:174-202）→ 四检查 → `markResurrected`（subagent-store.ts:908-943）→ `Continuation.reviveOrThrow`（conversation-continuation.ts:512-540）→ `dispatchRoundGuarded`（每轮 = 新 run + resume 锚，冷/热分流已在 H1 U6 消亡）。
+续聊链现状（message action）：`messageHandler → getRecordForAction({allowReconnect:true})`（唯一开 allowReconnect 的 action，subagent-access.ts:503-539）→ 冷查 `coldLookupForAction`（cold-lookup.ts:174-202）→ 四检查 → `markResumed`（subagent-store.ts:908-943）→ `Continuation.resumeOrThrow`（conversation-continuation.ts:512-540）→ `dispatchTurnGuarded`（每轮 = 新 run + resume 锚，冷/热分流已在 H1 U6 消亡）。
 
 | 场景 | 现状行为 | gate 位置 | 评价 |
 |---|---|---|---|
@@ -127,7 +127,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 | parent-shutdown / disconnected | 可（透明重生集） | — | — |
 | parent-fork / parent-new | **不可**：isReconnectableClosed 排除（cold-lookup.ts:87-89），fork-from 指引 | 可重连集 gate | 编排性关闭被视为告别 |
 | 用户 cancel / close 后 | **不可**：三通道全堵（message 硬拒文案 / fork-from 检查 4 / 磁盘终态重建 closed） | 可重连集 + 检查 4 + 磁盘权威 | 例 A 的根源 |
-| zcode（entry-born）任何重启后 | **结构性不可**：无 transcript 锚——fork-from 检查 6（actions-core.ts:752-759）+ markResurrected 无锚 throw（subagent-store.ts:910-914）+ dispatchRoundGuarded 锚点检查（conversation-continuation.ts:260-263）三处硬拒 | 锚缺失 | 例 C 的根源 |
+| zcode（entry-born）任何重启后 | **结构性不可**：无 transcript 锚——fork-from 检查 6（actions-core.ts:752-759）+ markResumed 无锚 throw（subagent-store.ts:910-914）+ dispatchTurnGuarded 锚点检查（conversation-continuation.ts:260-263）三处硬拒 | 锚缺失 | 例 C 的根源 |
 
 ### 2.4 主 agent 与 subagent 的 RPC 重复面
 
@@ -156,7 +156,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 ```
 内存 record (RecordStore)
-  │  意图原语: markSettled / markRoundIdle / markReopened / markSettledOut / markResurrected ...
+  │  意图原语: markSettled / finalizeTurnToIdle / markReopened / markSettledOut / markResumed ...
   │  （C-data-20：store 唯一写入口，eslint + pre-commit 检查）
   ▼
 磁盘                                                其他面
@@ -201,7 +201,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 │    ├─ status: running | idle          ← 占用维度（本轮是否有任务进行中）                             │
     │    ├─ stopReason?: StopReason         ← 展示维度（上一轮为什么停：旧 7 值沿用 + 新增                              │
     │    │        interrupted / interrupted-by-restart / interrupted-by-parent / reopened，仅展示+排障）      │
-    │    ├─ lastAbandonedRound?: {epoch, round} ← 放弃轮标记（通知 gate 判据，随 binding 持久化，见 §3.2.7） │
+    │    ├─ lastAbandonedTurn?: {epoch, round} ← 放弃轮标记（通知 gate 判据，随 binding 持久化，见 §3.2.7） │
 │    │                                                                                              │
 │    ├─ transcriptRef: TranscriptRef    ← 资源维度①：对话记录指针                                    │
 │    │     pi:    { engine:"pi",    sessionFile }                                                   │
@@ -252,7 +252,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
         ▲                                                     │
         └───── abort（用户 cancel / 宿主 shutdown / 引擎死亡）─┘
 
-（revive 不是状态迁移：idle record 的冷查重建 / 接管，发生在 message 进入时）
+（resume 不是状态迁移：idle record 的冷查重建 / 接管，发生在 message 进入时）
 ```
 
 事件表（全部经 store 意图原语，C-data-20 不变）：
@@ -262,11 +262,11 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
   running--settle(成功/失败)-->    idle      （stopReason=completed/failed；进程按 idle timer 回收）
       [实施形态 A-lite，阶段 3 裁决]：内存侧轮终保持 running-resumable + stopReason 展示位
       （completed/failed），状态机翻边不发生——派生视图桥接（isDoneProjection）与续聊判定等价，
-      统计承诺经轮终写侧兑现（binding 快照 + record-round-idle 收条帧随每轮终写入 journal 记录，markRoundIdle 簿记⑩⑪）。
+      统计承诺经轮终写侧兑现（binding 快照 + record-round-idle 收条帧随每轮终写入 journal 记录，finalizeTurnToIdle 簿记⑩⑪）。
       事件表行保留为领域语义（「轮终=会话回到可续聊」），中断族（abort/engine death/host
       shutdown）仍真实翻 idle。登记 impl-plan §5 S3-R1。
   running--abort(用户 cancel)-->   idle      （stopReason=interrupted；不写任何「终态」）
-  running--engine death-->         idle      （死亡即翻 idle：等 revive）
+  running--engine death-->         idle      （死亡即翻 idle：等 resume）
   running--host shutdown-->        idle      （stopReason=interrupted-by-restart；进程亡，锚在）
   idle--close-->                   idle（close 终态写点，无任何状态位翻转：worktree 回收+patch 落盘+注销 reason=completed，
                                           顺序约束见 §3.2.5；intent 意愿位已删——原「寻回翻回」行随之消亡，message 到任意
@@ -321,7 +321,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 重建矩阵从四分支收敛为一条规则：**重建一律得 idle，stopReason 取自折叠收条（`stateMarkerFromFold`；无收条则视为 interrupted-by-restart）**。这是本设计对崩溃恢复复杂度的最大削减——不再需要区分「终态不可逆 / 纳管可保留 / 直断 gc」，因为不存在不可逆终态。
 
-写时机：轮次 settle / abort / 引擎死亡 / 宿主 shutdown 时由对应意图原语写入 journal 记录（markRoundIdle 落 `record-round-idle` 帧，markSettled 落 `record-settled` 帧）；**不再是「死亡证明」，只是「上一轮收条」**。写序 = 事件 append 先、manifest 物化后——manifest 嵌事件文件 stat 戳水位（eventsStamp），读时对不上即派生视图过期回落重建，写序保证水位构造性新鲜；主 session v2 终态条目与事件同点双写（事件流是事实，条目是锚）。
+写时机：轮次 settle / abort / 引擎死亡 / 宿主 shutdown 时由对应意图原语写入 journal 记录（finalizeTurnToIdle 落 `record-round-idle` 帧，markSettled 落 `record-settled` 帧）；**不再是「死亡证明」，只是「上一轮收条」**。写序 = 事件 append 先、manifest 物化后——manifest 嵌事件文件 stat 戳水位（eventsStamp），读时对不上即派生视图过期回落重建，写序保证水位构造性新鲜；主 session v2 终态条目与事件同点双写（事件流是事实，条目是锚）。
 
 **`.alive` 写权声明生命周期（挂载点迁移，语义不变）**：跨轮保留策略不变（settle 不删——idle record 随时可能续写同一 transcript）。release 出口 = ①**close 终态写点（`markSettledOut`）**——放弃写权（worktree 同点回收；原 markArchived 原语已随 2026-09-16 裁决删除，资源收尾职责由 markSettledOut 承接）；②宿主进程退出（marker pid 失效，findForeignLiveInstance pid 单判据自愈）。下游消费方行为核对：worktree 孤儿 reaper / D5b 双向对账（worktree-manager.ts:139）——close 收敛后 marker 删除 → reaper 可回收 worktree；子代理 transcript 的清理归删主会话级联（ADR-0133，无独立 TTL GC），「close 即释放资源」语义不受影响，无回归。
 
@@ -329,7 +329,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 | 动作 | 旧语义（终态化） | 新语义 | 资源处置 | pending-notifications 注销 |
 |---|---|---|---|---|
-| **cancel**（取消） | CAS closed+cancelled + 磁盘收条 cancelled tombstone + worktree cleanup + manifest cancelled | abort 当前轮（轮级 signal，沿用 Continuation D2 打断编排）→ settle 为 idle，stopReason=interrupted；**置放弃轮标记**（lastAbandonedRound = 进行中轮，通知 gate 放弃轮标记判据，见 §3.2.7）；**同时废弃轮身份（activeRunId 置空）**——abortAndClearQueue 消费方废弃 + run 应答回调闭包按「`<id>#r<派发序号>`」全等校验拦截被取消轮的迟到 run 应答（pi 停轮收敛实测可达 15s，期间 message 已 revive 翻回 running，status 检查不拦；双闸堵 round 多跳/双通知/stopReason 串轮，commit `d01f0f225` 阶段 5 验收落地），见 §3.2.7 gate ② 注记 | 进程按 idle timer 回收；worktree 不动 | settle 簿记既有承接（markRoundIdle 轮次通知链，run-orchestration.ts:984 注释）——取消轮不产生完成通知，无需额外注销 |
+| **cancel**（取消） | CAS closed+cancelled + 磁盘收条 cancelled tombstone + worktree cleanup + manifest cancelled | abort 当前轮（轮级 signal，沿用 Continuation D2 打断编排）→ settle 为 idle，stopReason=interrupted；**置放弃轮标记**（lastAbandonedTurn = 进行中轮，通知 gate 放弃轮标记判据，见 §3.2.7）；**同时废弃轮身份（activeRunId 置空）**——abortAndClearQueue 消费方废弃 + run 应答回调闭包按「`<id>#r<派发序号>`」全等校验拦截被取消轮的迟到 run 应答（pi 停轮收敛实测可达 15s，期间 message 已 resume 翻回 running，status 检查不拦；双闸堵 round 多跳/双通知/stopReason 串轮，commit `d01f0f225` 阶段 5 验收落地），见 §3.2.7 gate ② 注记 | 进程按 idle timer 回收；worktree 不动 | settle 簿记既有承接（finalizeTurnToIdle 轮次通知链，run-orchestration.ts:984 注释）——取消轮不产生完成通知，无需额外注销 |
 | **close**（收尾） | doFinalizeRecord("user-close") 全套终态化 | `markSettledOut` 终态写点（幂等、worktreeHandle 清句、manifest 派生视图，**不写任何意愿字段**——2026-09-16 裁决：markArchived 删除，intent=archived 意愿位消亡）；进行中轮优雅收尾后登记（沿用 closeAfterRound 挂起消费机制）。**顺序约束 [写死]**：收尾轮 settle → 轮次通知送达 → 终态写点 + 注销——登记必须在通知链之后，否则吞掉收尾轮通知 | worktree 立即回收（patch 落盘进 `<sessionsDir>/<branch>.patch`，现状 collectPatch 机制前移到收敛点）；transcript 回收归删主会话级联（ADR-0133）；`.alive` release | **终态写点点补发注销**（reason 词 `completed`——原 `archived` 词已废；承接原 emitUnregister 语义，新挂载点 = markSettledOut 内——原主发射点 subagent-finalize.ts:222 随终态化退役；workflow 域与对账 sweep 的发射点不受影响） |
 | **编排性关闭**（宿主 session fork/new 时，原 disposeAllRecords parent-fork/parent-new） | CAS closed+parent-* 终态化 + error 合成 | stopReason=interrupted-by-parent（回 idle 不终态化）——**立即打断进行中轮（不挂起、不等待收敛**，进程随宿主回收；进行中轮置放弃轮标记，其迟到回注按放弃轮标记 gate 丢弃，不适用收尾轮豁免）——主 session 已分叉/新建，旧 record 不出现在新 session 活跃列表；原 gate ①（archived 静默检查）已随 2026-09-16 裁决删除——intent 字段消亡，静默检查无判据源；旧 session 树内仍可 message 续聊 | 进程回收；worktree 按 close 同款回收；transcript 回收归删主会话级联（ADR-0133） | 终态写点点补发注销（同 close） |
 | ~~寻回~~（机制已删，2026-09-16 裁决） | — | message 到「已结束」record 直接续聊（万物可续判据不变，见事件表 idle--message 行）——原「intent 翻回 active」随意愿位删除消亡，无列表翻位发生 | 无 | 无 |
@@ -349,7 +349,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 1. **锚的来源**：pi = 派发即生成的 record.sessionFile（run 应答 outcome.sessionFile 兜底）；zcode = run 应答 `handle.data.sessionRef.{sessionId, dbPath}`（原 onHandleReady 已退役——**数据已在，只是续聊链从不消费它**）。
 2. **锚的承载**：内存 record 的 `transcriptRef` 字段（替代裸 sessionFile 的引擎专属性）；磁盘 = `.record-binding` 增 `transcriptRef` 块 + 主 session entry 的 engineHandle.sessionRef（已有，subagent-entry.ts:99）。
-3. **锚的消费**：续聊链三处硬拒点（conversation-continuation.ts:260-263 锚点检查 / subagent-store.ts:910-914 markResurrected 无锚 throw / actions-core.ts:752-759 fork-from 检查 6）统一改为「按 transcriptRef.engine 分派」：
+3. **锚的消费**：续聊链三处硬拒点（conversation-continuation.ts:260-263 锚点检查 / subagent-store.ts:910-914 markResumed 无锚 throw / actions-core.ts:752-759 fork-from 检查 6）统一改为「按 transcriptRef.engine 分派」：
    - pi → 现状路径（`--session <file>` 续写原文件）；
    - zcode → **P-1 探针已测（2026-09-13，zcode 0.16.5 真机 6 轮）**：`session/resume {sessionId}` 原生存在（strict 键集）且**应答自带完整双向 messages 历史**（user/assistant 全量、tokens、parts、timeline 事件、会话快照）——读通道完全成立；但 **resume 后原会话 send 被 -32031 `ZCODE_RUNTIME_MODEL_UNAVAILABLE` 卡死**（restoreWarning 挂起；provider 注入生产形态不解除；协议层 session/setModel 应答成功但不清除——bundle 内部 setModel 路径有清除逻辑、协议 handler 未接通）；CLI `--resume` flag 对 app-server 子命令不生效（create 返回新 id 无预绑定）；`session/fork` 需 workspace checkpoint 非轻量通道。**选型结论：zcode 续聊 = resume 读通道取结构化历史 + `session/create` 新会话注入首轮**——与 §3.2.3 reopen 机制同构（每次续聊换新 sessionId，record.transcriptRef 更新新锚，旧 sessionId 历史仍可经读通道回溯，round/epoch 不变），零依赖 -32031 修复，token 成本经 resume 应答自带的 tokens 数据做裁剪预算。探针脚本：zcode-resume-probe*.mjs + fs-patch.cjs（探针产物已随 .tmp 清理，不入库；复刻 launcher 注入）。
 4. **zcode conversation 能力位**：`capabilities.conversation` 从 `unsupported` 升为 `cold`（新值：冷恢复会话——resume 读 + 新 session 注入，无热 steering）——capability-gate 的 message 升级 gate（run-orchestration canUpgradeToConversation :1394-1401）自动放行 zcode record 的 chat 升级。`steer` 维持 unsupported（interrupt=true 的 message 对 zcode 先做「等轮结束再投」降级，映射 followUp 语义，capabilities 声明如实）。
@@ -363,10 +363,10 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 | 副作用侧 | 现状 | 新模型 |
 |---|---|---|
-| 归档状态翻回 | 复活 closed record 需翻内存/entry/磁盘收条/.alive 等多面——旧 resurrectClosed 三件套只覆盖 `.alive` acquire + 删磁盘收条文件 + 内存翻回，worktree/patchFile/pending-register/manifest 面不补偿（旧 cold-lookup 实现可证） | 无翻回——从未终态化；原「intent 位翻转」已随 2026-09-16 裁决删除，message 直接续聊、无任何翻位发生 |
-| 通知 | notifyId=id:round 按轮次（notifier.ts:510）+ 终态通知 key 回退裸 id（notify-host.ts:186-198）+ 迟到回注 gate 三分支（notifyGateAllowsDelivery，notifier.ts:49-55：closed 终态放行 / cancelled 阻断防双发 / parent-new+parent-fork 阻断防僵尸回执——v4 A-6 事故防御） | 轮次通知不变（notifyId 扩 `id:epoch:round`，epoch=0 保持旧格式，见 §3.2.3）；**终态通知消亡**（close 收敛注销 reason=`completed`——原归档时「已收起」提示词已随 2026-09-16 裁决废弃）；迟到回注 gate 判据从 closedReason 集合改为放弃轮标记判据，**阻断分支逐一承接**：**放弃轮标记命中**（迟到回注的 per-round 判据）→ 阻断（承接原 cancelled 阻断防双发）；原三元组分支 ①`intent=archived` 静默已随 2026-09-16 裁决删除（intent 字段消亡，静默检查无判据源）。**机制**：record 持有放弃轮标记 `lastAbandonedRound: {epoch, round} | null`（单槽，随 binding 持久化）——abort（用户 cancel / 编排性关闭打断）时置为进行中轮 `{epoch, round}`；reopen（epoch+1）时标记不迁移、自然失效（reopen 只由 idle record 的 message 触发，reopen 前最后一轮必然已 settle 且通知已同步入账，其晚到回注必为重复帧——跨 epoch 丢弃是去重语义的正确执行而非误吞）。迟到回注（settle 流程之外到达的引擎帧/监督器回注）判定为**单步标记判定**：标记非空且回注轮 ≤ 标记轮 → 丢弃；否则放行（回注轮读 record 当前轮状态；跨 epoch 迟到帧由轮身份检查与 notifyId 去重承接，见后）。**为何单槽够**：早于标记轮的回注必然是过期轮（其正常通知在各自 settle 流程内已同步发过、不走本 gate，迟到的是重复帧，notifyId 去重兜底——晚到回注与 settle 通知须构造同一 dedupKey 走同一账本，ledger 的 record() 对同 key 在账/已逐条处理完毕均拒绝、账本跨重启 replay 幂等）。**[阶段 5 验收补充，commit `d01f0f225`] 上述「settle 流程内已同步发过」的前提不覆盖第二类迟到到达**：被放弃轮自身的 run 应答经正常 settle 回调路径迟到（abort 后引擎收敛实测可达 15s，期间 message revive 已把 status 翻回 running，status 检查失守）——该类不走本 gate，由**轮身份检查**承接（cancel 时 abortAndClearQueue 废弃 activeRunId + run 应答回调闭包按派发序号全等校验，丢弃迟到 outcome），与本 gate 正交的第二个拦断面；两闸合堵 round 多跳/双通知/stopReason 串轮（S1 主路径 8/8 复现齐全实证，剧本全量 22/22 两跑）。**为何不能只比轮号不记放弃**：正常轮 N settle 后用户立即续聊轮 N+1，轮 N 的异步回注排队晚到时轮号已落后——但它是正常通知路径，不该吞；只有「被显式放弃的轮」才进标记。stopReason 单值会被新轮覆盖，无法承载 per-round 终局——标记是 gate ②的最小持久化载体（r3 影响面审查反例：K10 打断轮 3 → 寻回 → 轮 4 settle 覆盖 stopReason → 轮 3 回注三支全漏 → 本机制堵死）；③**收尾轮豁免**：close 挂起等待的最后一轮（closeAfterRound 消费）通知正常送达——用户专门等的那轮不是打扰，gate 阻断只作用于收尾轮**之后**新产生的回注 |
-| 统计 | 内存增量（updateFromEvent 累加）vs 磁盘全量（reconstructFromFile）vs binding 快照三口径并存；冷复活丢前轮 | **统一口径：binding 快照为基准 + 内存增量覆盖**——settle 时把累计值落 binding（现状 markFinalized 已做，改为 markRoundIdle 也做）；revive/重开时从 binding 恢复基线，新轮增量继续累加。单一真相源 = binding，磁盘全量重建仅用于校验 |
-| round 基线 | roundBaseTurnIndex 冷复活丢失 | binding 增 roundBaseTurnIndex 字段，revive 恢复 |
+| 归档状态翻回 | 复活 closed record 需翻内存/entry/磁盘收条/.alive 等多面——旧 resumeClosed 三件套只覆盖 `.alive` acquire + 删磁盘收条文件 + 内存翻回，worktree/patchFile/pending-register/manifest 面不补偿（旧 cold-lookup 实现可证） | 无翻回——从未终态化；原「intent 位翻转」已随 2026-09-16 裁决删除，message 直接续聊、无任何翻位发生 |
+| 通知 | notifyId=id:round 按轮次（notifier.ts:510）+ 终态通知 key 回退裸 id（notify-host.ts:186-198）+ 迟到回注 gate 三分支（notifyGateAllowsDelivery，notifier.ts:49-55：closed 终态放行 / cancelled 阻断防双发 / parent-new+parent-fork 阻断防僵尸回执——v4 A-6 事故防御） | 轮次通知不变（notifyId 扩 `id:epoch:round`（数字段格式不变，[Batch B/C] 字段名 epoch/round → reopenGeneration/turn），epoch=0 保持旧格式，见 §3.2.3）；**终态通知消亡**（close 收敛注销 reason=`completed`——原归档时「已收起」提示词已随 2026-09-16 裁决废弃）；迟到回注 gate 判据从 closedReason 集合改为放弃轮标记判据，**阻断分支逐一承接**：**放弃轮标记命中**（迟到回注的 per-round 判据）→ 阻断（承接原 cancelled 阻断防双发）；原三元组分支 ①`intent=archived` 静默已随 2026-09-16 裁决删除（intent 字段消亡，静默检查无判据源）。**机制**：record 持有放弃轮标记 `lastAbandonedTurn: {reopenGeneration, turn} | null`（单槽，随 binding 持久化）——abort（用户 cancel / 编排性关闭打断）时置为进行中轮 `{reopenGeneration, turn}`；reopen（世代 +1）时标记不迁移、自然失效（reopen 只由 idle record 的 message 触发，reopen 前最后一轮必然已 settle 且通知已同步入账，其晚到回注必为重复帧——跨 epoch 丢弃是去重语义的正确执行而非误吞）。迟到回注（settle 流程之外到达的引擎帧/监督器回注）判定为**单步标记判定**：标记非空且回注轮 ≤ 标记轮 → 丢弃；否则放行（回注轮读 record 当前轮状态；跨 epoch 迟到帧由轮身份检查与 notifyId 去重承接，见后）。**为何单槽够**：早于标记轮的回注必然是过期轮（其正常通知在各自 settle 流程内已同步发过、不走本 gate，迟到的是重复帧，notifyId 去重兜底——晚到回注与 settle 通知须构造同一 dedupKey 走同一账本，ledger 的 record() 对同 key 在账/已逐条处理完毕均拒绝、账本跨重启 replay 幂等）。**[阶段 5 验收补充，commit `d01f0f225`] 上述「settle 流程内已同步发过」的前提不覆盖第二类迟到到达**：被放弃轮自身的 run 应答经正常 settle 回调路径迟到（abort 后引擎收敛实测可达 15s，期间 message resume 已把 status 翻回 running，status 检查失守）——该类不走本 gate，由**轮身份检查**承接（cancel 时 abortAndClearQueue 废弃 activeRunId + run 应答回调闭包按派发序号全等校验，丢弃迟到 outcome），与本 gate 正交的第二个拦断面；两闸合堵 round 多跳/双通知/stopReason 串轮（S1 主路径 8/8 复现齐全实证，剧本全量 22/22 两跑）。**为何不能只比轮号不记放弃**：正常轮 N settle 后用户立即续聊轮 N+1，轮 N 的异步回注排队晚到时轮号已落后——但它是正常通知路径，不该吞；只有「被显式放弃的轮」才进标记。stopReason 单值会被新轮覆盖，无法承载 per-round 终局——标记是 gate ②的最小持久化载体（r3 影响面审查反例：K10 打断轮 3 → 寻回 → 轮 4 settle 覆盖 stopReason → 轮 3 回注三支全漏 → 本机制堵死）；③**收尾轮豁免**：close 挂起等待的最后一轮（closeAfterRound 消费）通知正常送达——用户专门等的那轮不是打扰，gate 阻断只作用于收尾轮**之后**新产生的回注 |
+| 统计 | 内存增量（updateFromEvent 累加）vs 磁盘全量（reconstructFromFile）vs binding 快照三口径并存；冷复活丢前轮 | **统一口径：binding 快照为基准 + 内存增量覆盖**——settle 时把累计值落 binding（现状 markFinalized 已做，改为 finalizeTurnToIdle 也做）；resume/重开时从 binding 恢复基线，新轮增量继续累加。单一真相源 = binding，磁盘全量重建仅用于校验 |
+| round 基线 | turnIndex 冷复活丢失 | binding 增 turnIndex 字段，resume 恢复 |
 | manifest | 透明重生不写 manifest（陈旧） | 每次 settle/终态写点写（D8 写序不变），manifest 永远只是派生视图 |
 
 #### 3.2.8 三派生视图形态与对外契约
@@ -376,7 +376,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 | GUI（renderer） | `SubagentStatus` 六值（shared/subagent.ts:26）+ deriveClosedDisplay 三分色 + legacy 分支 | 契约改 `running \| idle` + `stopReason?`（intent 派生视图字段已随 2026-09-16 裁决删除）；用户可见状态**两桶**：进行中 = `isRunningProjection`（running 且无 stopReason）、已结束 = 取反（含 idle 与带停因的 running；原「死亡纳管态」措辞随 adoptEngineDeath 写点退役，登记见 subagent-store.ts:179）——「已收起」不以第三状态呈现（2026-09-16 用户裁决，原 U8b 三色/过滤器设计已废）；legacy done/failed/crashed/cancelled 状态值保留只读兼容（旧 session 显示）。**同步三处判据**（行为回归高发点，U8 逐一点名）：subagent-bucket.ts:41 反向白名单 `status !== 'running' → ended 桶`（idle 必须归「进行中类」桶）、SUBAGENT_STATUS_ALL 编译锁元组（shared/subagent.ts:44-62，扩值漏改 = tsc 红）、SubagentTab.vue:278 同判据 |
 | **默认列表可见性** | closed 默认隐藏（includeFinished:true 才显示）——终态化副产物 | **列表两桶：进行中 / 已结束**（判据 = `isRunningProjection` 及其取反，2026-09-16 用户裁决）。原「已收起」过滤器与默认可见性翻转设计（U8b）已随 intent 位删除退役——subagent 收起是执行层收敛而非用户状态，UI 无第三桶的必要性；close 后 record 归「已结束」桶，可续性不受影响（message 到「已结束」record 直接续聊并归「进行中」桶） |
 | runtime（session-records / subagent-extractor） | closedReason 参与 diff 基线（session-records.ts:553-569） | diff 基线改 {status, stopReason}（intent 已随 2026-09-16 裁决删除）；W18 entry_appended 失效链不变 |
-| TUI（subagent-workflow） | mapExternalState closed→ended（actions-core.ts:298-308）+ endedMessageGuard 形态文案 + bg-notify-render | mapExternalState：running→active / idle→idle；endedMessageGuard 缩为单形态（活实例占用）；bg-notify 渲染改 stopReason 派生词 |
+| TUI（subagent-workflow） | 对外两态映射（actions-core.ts，[Batch C-9] ExternalState 删除后只留 status）（actions-core.ts:298-308）+ endedMessageGuard 形态文案 + bg-notify-render | 对外只留 status 两态（running|idle）；endedMessageGuard 缩为单形态（活实例占用）；bg-notify 渲染改 stopReason 派生词 |
 | **session-reader（外部 npm 包）** | manifest.status 三态（running/closed/cancelled）+ executionStatus 永久双写是与仓外已发布包的兼容契约（manifest-store.ts:26-40，无版本磁盘 schema 不做破坏性变更） | **旧三态继续派生视图下行**（idle→running「活跃会话」）+ executionStatus 双写新词（idle）——沿用既有「永久双写」过渡契约，旧版 session-reader 读旧 status 字段照常工作、新词被忽略；原 archived→closed「已收起」下行派生分支已随 2026-09-16 裁决删除（manifest intent 派生视图字段删除，派生无判据源——close 收敛后的 record 下行亦为 running，呈现无第三态词汇可表达）；rebuildIndexes 重建路径（事件流折叠重建 record → derivedManifestRecord 状态派生视图）已接线。**行为变化声明**：idle→running 下行映射使 session-reader 家族视图把可续聊 record 视为活跃成员（符合新语义）——落在 session-reader 既有词汇的行为域内，无未知值、无缺员 |
 | 错误文案 | 七种拒绝文案 + 自相矛盾的 gc reconnectable | 一种占用拒绝 + 降级自动发生（无需用户理解） |
 
@@ -390,7 +390,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 | `RECONNECTABLE_FINAL_REASONS` / `isReconnectableFinalReason` | 唯一存活消费点 = subagent-access.ts `rematerializeReconnectableEntryManifests`（boot 自愈可见性 gate，注释已标注桥接残留） | 重物化 gate 改物理判据（entry 自描述完整 + 归属本 session 树，与 §3.2.3 复活资格判据同源）落地并全绿 | 删集合与判定函数；注释口径随改 |
 | `StopReason` 超集值空间 | 与 ClosedReason 的历史并集（types.ts），13 值中部分无展示侧消费 | 逐值 grep GUI/TUI/文案消费方：零消费值清单确认后一个批次收窄（收窄属 types 面破坏性改动，须与 closedReason 字段删除同批走） | 值空间收窄至实际消费集 |
 | manifest 旧三态 + executionStatus 双写 | manifest-store.ts:26-40「永久双写」——仓外已发布 session-reader 包的兼容契约 + 无版本磁盘 schema | session-reader 发布 next-major（README/CHANGELOG 声明新两态词汇）**且**全量存量用户数据经一次重建后无旧 status 读需求——两条件同时满足才评审下线；只满足前者不得动磁盘 schema | 双写降级为「派生视图函数保留、字段退役」评审（届时按 session-reader 实际安装面数据裁决，不预设结论） |
-| **内存侧轮终保持 running-resumable（A-lite 桥接，S3-R1）**（2026-09-14 补登记，登记依据 = [subagent-two-state-convergence.md](design/subagent-two-state-convergence.md)——本模型 §3.2.2「[实施形态 A-lite，阶段 3 裁决]」预告的 impl-plan §5 载体已悬空，按元规则补入本表） | subagent-store-rounds.ts markRoundIdleImpl 簿记①「status 保持 running」+ ⑤ resumable=true——「轮已收敛」被编码为 `running + result + resumable + chatMode` 四字段组合，写侧/协议范围/读侧各自重组；已发生事故 = sidebar badge 对 chat 轮终误判占用（session 01a09f83 实测 8 幽灵，止血批读侧谓词已对齐严格口径） | 两态收敛设计 Phase 2（U4 写侧翻边）落地后，markRoundIdle 生产路径零「status 保持 running」注释（grep 生产写点 + 同源注释归零；resumable 随 U5 退役） | markRoundIdleImpl 改写 idle + resumable 停写；renderer 判据（isRunningProjection / isDoneProjection）随翻边合并为 status 直读（U6 SSOT 谓词终态化） |
+| **内存侧轮终保持 running-resumable（A-lite 桥接，S3-R1）**（2026-09-14 补登记，登记依据 = [subagent-two-state-convergence.md](design/subagent-two-state-convergence.md)——本模型 §3.2.2「[实施形态 A-lite，阶段 3 裁决]」预告的 impl-plan §5 载体已悬空，按元规则补入本表） | subagent-store-rounds.ts finalizeTurnToIdleImpl 簿记①「status 保持 running」+ ⑤ resumable=true——「轮已收敛」被编码为 `running + result + resumable + chatMode` 四字段组合，写侧/协议范围/读侧各自重组；已发生事故 = sidebar badge 对 chat 轮终误判占用（session 01a09f83 实测 8 幽灵，止血批读侧谓词已对齐严格口径） | 两态收敛设计 Phase 2（U4 写侧翻边）落地后，finalizeTurnToIdle 生产路径零「status 保持 running」注释（grep 生产写点 + 同源注释归零；resumable 随 U5 退役） | finalizeTurnToIdleImpl 改写 idle + resumable 停写；renderer 判据（isRunningProjection / isDoneProjection）随翻边合并为 status 直读（U6 SSOT 谓词终态化） |
 
 > 登记维护规则：本表为桥接词汇唯一登记（SSOT）；每轮 design-code-sync 审查须核对本表条目的判据是否已触发，触发未执行 = must-fix。
 
@@ -438,10 +438,10 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 
 现状已收敛（H4 遗产，本设计沿用不重造）：
 - **写侧**：RecordStore 意图原语唯一入口（C-data-20）；
-- **轮编排**：Continuation（message → revive/dispatch/drain 单链）+ run-orchestration（每轮新 run + resume 锚）。
+- **轮编排**：Continuation（message → resume/dispatch/drain 单链）+ run-orchestration（每轮新 run + resume 锚）。
 
 本设计新增收敛：
-- **准入**：复活资格判据三件套（3.2.3）成为唯一 gate，删除全部形态枚举 gate——`coldLookupForAction` 检查段与 `Continuation.reviveOrThrow` 的非可重连硬拒分支（conversation-continuation.ts:514-521）合并为单点；
+- **准入**：复活资格判据三件套（3.2.3）成为唯一 gate，删除全部形态枚举 gate——`coldLookupForAction` 检查段与 `Continuation.resumeOrThrow` 的非可重连硬拒分支（conversation-continuation.ts:514-521）合并为单点；
 - **资源**：worktree 回收/重建归 worktree-manager 单点（归档回收 + 续聊重建对称）；pi transcript 回收归删主会话级联（runtime session-content-cascade，ADR-0133）；zcode 库条目 TTL 归引擎侧 sweep（C-data-22）；
 - **降级**：reopen（带历史重开）作为 store 意图原语（`markReopened`：新 transcriptRef + 摘要注入标记 + round 归零），所有锚失效场景共用。
 
@@ -515,12 +515,12 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 | 单元 | 内容 | justification | 验收挂钩 |
 |---|---|---|---|
 | U1 pi-rpc 公共包 | 新包 + runtime rpc-client 薄壳化 + pi-subagent-cli stdin-writer 归并（先并存后切换；旧路径保持单 commit 可恢复） | 独立于状态机改造，先行落地降后续风险；P0 主链路分步迁移 | S7 |
-| U2 领域词汇与状态机 | types.ts 两态 + stopReason/epoch/lastAbandonedRound + transcriptRef 类型（intent 字段后随 2026-09-16 裁决删除）；store 原语扩展（markRoundIdle 扩 stopReason、markReopened 新增、markFinalized/markCancelled 退役为 markSettled；markArchived 后随同裁决删除、由 markSettledOut 承接） | 类型先行，后续单元按图施工 | S8 |
-| U3 收条换源与重建矩阵 | 收条写/读换 record 事件流载体（`record-settled` / `record-round-idle` 帧写入 journal 记录 + 折叠读侧 `stateMarkerFromFold`）+ 旧终态值读侧上行映射（finalized/cancelled → idle）；buildRecord 收敛为单规则；孤儿恢复简化（删直断分支）；`.alive` release 出口迁移（close 收起点 + 内存回收点）；binding 增字段（transcriptRef / epoch / lastAbandonedRound） | 磁盘侧先稳，行为侧随后 | S2/S8 |
-| U4 准入判据切换 | cold-lookup 检查段 + reviveOrThrow 合并为锚判据单点；endedMessageGuard 缩型；fork-from 检查 4/6 调整 | 删 gate 是本设计核心交付 | S1/S2 |
+| U2 领域词汇与状态机 | types.ts 两态 + stopReason/epoch/lastAbandonedTurn + transcriptRef 类型（intent 字段后随 2026-09-16 裁决删除）；store 原语扩展（finalizeTurnToIdle 扩 stopReason、markReopened 新增、markFinalized/markCancelled 退役为 markSettled；markArchived 后随同裁决删除、由 markSettledOut 承接） | 类型先行，后续单元按图施工 | S8 |
+| U3 收条换源与重建矩阵 | 收条写/读换 record 事件流载体（`record-settled` / `record-round-idle` 帧写入 journal 记录 + 折叠读侧 `stateMarkerFromFold`）+ 旧终态值读侧上行映射（finalized/cancelled → idle）；buildRecord 收敛为单规则；孤儿恢复简化（删直断分支）；`.alive` release 出口迁移（close 收起点 + 内存回收点）；binding 增字段（transcriptRef / epoch / lastAbandonedTurn） | 磁盘侧先稳，行为侧随后 | S2/S8 |
+| U4 准入判据切换 | cold-lookup 检查段 + resumeOrThrow 合并为锚判据单点；endedMessageGuard 缩型；fork-from 检查 4/6 调整 | 删 gate 是本设计核心交付 | S1/S2 |
 | U5 动作语义 | cancel=abort+settle+置放弃轮标记、close=终态写点（markSettledOut：worktree 回收 + patch 前移 + `.alive` release + pending 注销补发（reason=completed）+ 顺序约束——原 intent 翻转与 markArchived 已随 2026-09-16 裁决删除）、编排性关闭（disposeAllRecords 改造：立即打断 + 置放弃轮标记）、message 寻回翻位已消亡（message 直接续聊）；worktree 重建链（含 apply 冲突三形态） | 用户可感知语义变化，独立可验 | S5/S9 |
 | U6 zcode transcript 锚 | binding/entry 承载 + interact(resume) 实现 + conversation=cold + entry-born 分支删除；**会话库 TTL 清理通道（§3.2.6 风险登记，通道未落地不发布）** | 依赖 U2 类型；zcode 协议探针（P-1）前置 | S3 |
-| U7 统计口径统一 | binding 基准 + settle 落快照 + revive 恢复（含 epoch / lastAbandonedRound / roundBaseTurnIndex 随 binding 恢复） | 依赖 U2/U3 | S1（统计连续）/ S9② |
+| U7 统计口径统一 | binding 基准 + settle 落快照 + resume 恢复（含 epoch / lastAbandonedTurn / turnIndex 随 binding 恢复） | 依赖 U2/U3 | S1（统计连续）/ S9② |
 | U8 派生视图形态与契约 | shared SubagentStatus 契约 + GUI 列表/详情/**subagent-bucket 反向白名单 + SUBAGENT_STATUS_ALL 元组 + SubagentTab 判据三处同步** + 列表两桶（isRunningProjection 判据；原「已收起」过滤器已随 2026-09-16 裁决退役）+ runtime diff 基线 + TUI 文案 + **session-reader manifest 双写映射（idle→running 下行 + executionStatus 新词上行；原 archived→closed 分支已随 intent 删除退役）+ mapReasonToStatus 词表对齐** + 通知简化 | 最后做，消费已稳定的领域面 | S1/S2/S7/S9 |
 | U9 文档同步 | 母设计 D5/D8 注记演进、constraints 更新（C-data-20 原语清单 + zcode 库 TTL 通道新条目——§3.2.6 执行锚）、explainer 更新、`check-doc-symbol-drift` 绿 | C-proc-10 设计文档同步纪律 | — |
 

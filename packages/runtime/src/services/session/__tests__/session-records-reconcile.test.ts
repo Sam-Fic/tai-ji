@@ -43,7 +43,7 @@ import type { ISessionStore } from '../../ports/session.js'
 import type { SessionRecordsDeps } from '../session-records.js'
 import {
   SessionRecords,
-  RECORD_RECONCILE_ROUND_BUDGET_MS,
+  RECORD_RECONCILE_SCAN_BUDGET_MS,
 } from '../session-records.js'
 import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
 // [event-push-channel] journal 推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
@@ -594,7 +594,7 @@ describe.skipIf(
 
     expect(client.getEntries).toHaveBeenCalledWith('e-plan') // 增量路径确认
     expect(publish.mock.calls.length).toBe(framesBefore) // 全量比对后 diff 空（零帧）
-    expect(elapsedMs).toBeLessThan(RECORD_RECONCILE_ROUND_BUDGET_MS)
+    expect(elapsedMs).toBeLessThan(RECORD_RECONCILE_SCAN_BUDGET_MS)
   })
 })
 

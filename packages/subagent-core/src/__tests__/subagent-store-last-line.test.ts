@@ -65,7 +65,7 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
       type: "custom",
       customType: "subagent-identity",
       data: {
-        id, agent: "worker", mode: "background", task: "t", slug: "s",
+        id, agent: "worker", task: "t", slug: "s",
         startedAt: 1000, mainSessionId: "session-main", depth: 0,
       },
     });
@@ -91,7 +91,7 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
         JSON.stringify({ type: "record-events", id }),
         JSON.stringify({
           type: "record-created", seq: 1, ts: 1000, id, agent: "worker", task: "t", slug: "s",
-          origin: "tool", mainSessionId: "session-main", depth: 0, mode: "background", startedAt: 1000,
+          origin: "tool", mainSessionId: "session-main", depth: 0, startedAt: 1000,
         }),
       ].join("\n") + "\n",
       "utf8",
@@ -154,7 +154,7 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
       type: "custom",
       customType: "subagent-identity",
       data: {
-        id: "orphan-empty", agent: "worker", mode: "background", task: "t", slug: "s",
+        id: "orphan-empty", agent: "worker", task: "t", slug: "s",
         startedAt: 1000, mainSessionId: "session-main", depth: 0,
       },
     });
@@ -177,7 +177,7 @@ describe("孤儿恢复与子文件末行内容解耦（超长末行 / 截断行�
         JSON.stringify({ type: "record-events", id: "orphan-empty" }),
         JSON.stringify({
           type: "record-created", seq: 1, ts: 1000, id: "orphan-empty", agent: "worker", task: "t",
-          slug: "s", origin: "tool", mainSessionId: "session-main", depth: 0, mode: "background", startedAt: 1000,
+          slug: "s", origin: "tool", mainSessionId: "session-main", depth: 0, startedAt: 1000,
         }),
       ].join("\n") + "\n",
       "utf8",
@@ -220,7 +220,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "orphan-1",
       mainSessionId: "session-main",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 1000,
       completedAt: 2000,
@@ -247,7 +247,6 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
       data: {
         id: "existing-1",
         agent: "explorer",
-        mode: "background",
         task: "explore codebase",
         slug: "explore",
         startedAt: 1000,
@@ -260,7 +259,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "existing-1",
       mainSessionId: "session-main",
-      agentName: "explorer",
+      agent: "explorer",
       status: "closed",
       createdAt: 1000,
       completedAt: 2000,
@@ -281,7 +280,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "orphan-session-a",
       mainSessionId: "session-a",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 1000,
     });
@@ -289,7 +288,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "orphan-session-b",
       mainSessionId: "session-b",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 2000,
     });
@@ -309,7 +308,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "status-completed",
       mainSessionId: "session-main",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 1000,
     });
@@ -317,7 +316,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "status-failed",
       mainSessionId: "session-main",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 2000,
     });
@@ -325,7 +324,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "status-cancelled",
       mainSessionId: "session-main",
-      agentName: "worker",
+      agent: "worker",
       status: "cancelled",
       createdAt: 3000,
     });
@@ -349,7 +348,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "good",
       mainSessionId: "session-main",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 1000,
     });
@@ -357,12 +356,12 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     // 直接写磁盘注入非法 status（绕过 writeManifest 的 TS 类型检查）。
     // crashed 不在 4 态枚举——它是重建派生态,意外出现在 manifest 应被跳过而非降级 failed。
     fs.writeFileSync(path.join(recordsDir, "bad-crashed.json"), JSON.stringify({
-      id: "bad-crashed", mainSessionId: "session-main", agentName: "worker",
+      id: "bad-crashed", mainSessionId: "session-main", agent: "worker",
       status: "crashed", createdAt: 2000,
     }));
     // 未知值同样跳过
     fs.writeFileSync(path.join(recordsDir, "bad-unknown.json"), JSON.stringify({
-      id: "bad-unknown", mainSessionId: "session-main", agentName: "worker",
+      id: "bad-unknown", mainSessionId: "session-main", agent: "worker",
       status: "totally-unknown", createdAt: 3000,
     }));
 
@@ -382,14 +381,13 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
       agent: "worker",
       model: "test/model",
       thinkingLevel: undefined,
-      mode: "background",
-      taskPrompt: "test task",
+      task: "test task",
       slug: "test",
       startedAt: 1000,
       mainSessionId: "session-main",
       parentSubagentId: undefined,
       depth: 0,
-      executionPhase: "running",
+      status: "running",
       turns: [],
       turnCount: 0,
       totalTokens: 0,
@@ -406,7 +404,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "memory-record",
       mainSessionId: "session-main",
-      agentName: "different-agent",
+      agent: "different-agent",
       status: "closed",
       createdAt: 500,
     });
@@ -432,7 +430,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     await manifestStore.writeManifest({
       id: "still-running",
       mainSessionId: "session-main",
-      agentName: "worker",
+      agent: "worker",
       status: "running",
       createdAt: Date.now(),
     });
@@ -482,7 +480,6 @@ function writeSessionJsonl(
   identity: {
     id: string;
     agent: string;
-    mode: "background";
     task: string;
     startedAt: number;
     mainSessionId?: string;
@@ -498,9 +495,7 @@ function writeSessionJsonl(
   });
   const identityData: Record<string, unknown> = {
     id: identity.id,
-    agent: identity.agent,
-    mode: identity.mode,
-    task: identity.task,
+    agent: identity.agent,    task: identity.task,
     startedAt: identity.startedAt,
   };
   if (identity.mainSessionId !== undefined) identityData.mainSessionId = identity.mainSessionId;
@@ -556,17 +551,17 @@ describe("TC-1: 嵌套 A→B→C 的 mainSessionId 全部指向 ROOT", () => {
 
     // A: depth=0, parent=undefined（顶层）
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
-      id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
+      id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: ROOT_SESSION, depth: 0,
     });
     // B: depth=1, parent=A（A 的子）
     writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
-      id: "sa-b", agent: "worker", mode: "background", task: "task B", startedAt: 2000,
+      id: "sa-b", agent: "worker", task: "task B", startedAt: 2000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-a", depth: 1,
     });
     // C: depth=2, parent=B（B 的子，最深层）
     writeSessionJsonl(path.join(tmpDir, "c.jsonl"), {
-      id: "sa-c", agent: "worker", mode: "background", task: "task C", startedAt: 3000,
+      id: "sa-c", agent: "worker", task: "task C", startedAt: 3000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-b", depth: 2,
     });
 
@@ -592,12 +587,12 @@ describe("TC-1: 嵌套 A→B→C 的 mainSessionId 全部指向 ROOT", () => {
 
     // A 归 ROOT
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
-      id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
+      id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: ROOT_SESSION, depth: 0,
     });
     // B 归 OTHER（不同 session 的 subagent）
     writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
-      id: "sa-b", agent: "worker", mode: "background", task: "task B", startedAt: 2000,
+      id: "sa-b", agent: "worker", task: "task B", startedAt: 2000,
       mainSessionId: OTHER_SESSION, depth: 1,
     });
 
@@ -635,21 +630,20 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
 
     // A: 磁盘终态（idle，无 sidecar → SP-2 兜底 idle）
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
-      id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
+      id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: ROOT_SESSION, depth: 0,
     });
     // B: 磁盘终态（idle，无 sidecar）
     writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
-      id: "sa-b", agent: "worker", mode: "background", task: "task B", startedAt: 2000,
+      id: "sa-b", agent: "worker", task: "task B", startedAt: 2000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-a", depth: 1,
     });
     // C: 内存 running（当前正在执行）
     const recordC = createSubagentState("sa-c", {
       agent: "worker",
       model: "test/model",
-      mode: "background",
       slug: "t",
-      taskPrompt: "task C",
+      task: "task C",
       startedAt: 3000,
       mainSessionId: ROOT_SESSION,
       parentSubagentId: "sa-b",
@@ -672,15 +666,15 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     const store = new SubagentStore(() => tmpDir);
 
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
-      id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
+      id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: ROOT_SESSION, depth: 0,
     });
     writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
-      id: "sa-b", agent: "worker", mode: "background", task: "task B", startedAt: 2000,
+      id: "sa-b", agent: "worker", task: "task B", startedAt: 2000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-a", depth: 1,
     });
     writeSessionJsonl(path.join(tmpDir, "c.jsonl"), {
-      id: "sa-c", agent: "worker", mode: "background", task: "task C", startedAt: 3000,
+      id: "sa-c", agent: "worker", task: "task C", startedAt: 3000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-b", depth: 2,
     });
 
@@ -697,15 +691,15 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     const store = new SubagentStore(() => tmpDir);
 
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
-      id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
+      id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: ROOT_SESSION, depth: 0,
     });
     writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
-      id: "sa-b", agent: "worker", mode: "background", task: "task B", startedAt: 2000,
+      id: "sa-b", agent: "worker", task: "task B", startedAt: 2000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-a", depth: 1,
     });
     writeSessionJsonl(path.join(tmpDir, "c.jsonl"), {
-      id: "sa-c", agent: "worker", mode: "background", task: "task C", startedAt: 3000,
+      id: "sa-c", agent: "worker", task: "task C", startedAt: 3000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-b", depth: 2,
     });
 
@@ -723,15 +717,15 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
 
     // 3 条磁盘 idle record（SP-2: 无 sidecar → 旧 idle，v4 B-1 重建为 running）
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
-      id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
+      id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: ROOT_SESSION, depth: 0,
     });
     writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
-      id: "sa-b", agent: "worker", mode: "background", task: "task B", startedAt: 2000,
+      id: "sa-b", agent: "worker", task: "task B", startedAt: 2000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-a", depth: 1,
     });
     writeSessionJsonl(path.join(tmpDir, "c.jsonl"), {
-      id: "sa-c", agent: "worker", mode: "background", task: "task C", startedAt: 3000,
+      id: "sa-c", agent: "worker", task: "task C", startedAt: 3000,
       mainSessionId: ROOT_SESSION, parentSubagentId: "sa-b", depth: 2,
     });
 
@@ -739,9 +733,8 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     const recordC = createSubagentState("sa-c", {
       agent: "worker",
       model: "test/model",
-      mode: "background",
       slug: "t",
-      taskPrompt: "task C",
+      task: "task C",
       startedAt: 3000,
       mainSessionId: ROOT_SESSION,
       parentSubagentId: "sa-b",
@@ -761,11 +754,11 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     const store = new SubagentStore(() => tmpDir);
 
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
-      id: "sa-a", agent: "worker", mode: "background", task: "task A", startedAt: 1000,
+      id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: "root-1", depth: 0,
     });
     writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
-      id: "sa-b", agent: "worker", mode: "background", task: "task B", startedAt: 2000,
+      id: "sa-b", agent: "worker", task: "task B", startedAt: 2000,
       mainSessionId: "root-2", depth: 0,
     });
 

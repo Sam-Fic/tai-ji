@@ -116,7 +116,6 @@ describe("sessions-index 模块（S1TC10-12）", () => {
       slug: "t",
       id: "sa-1",
       agent: "worker",
-      mode: "background",
       task: "test task",
       startedAt: 1000,
       mainSessionId: "root-1",
@@ -275,7 +274,6 @@ describe("SubagentStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
         data: {
           id: opts.id,
           agent: opts.agent ?? "worker",
-          mode: "background",
           task: "test task",
           startedAt: opts.startedAt ?? 1000,
           mainSessionId: opts.mainSessionId ?? "root-1",
@@ -310,7 +308,7 @@ describe("SubagentStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
       JSON.stringify({
         type: "custom",
         customType: "subagent-identity",
-        data: { id, agent: "worker", mode: "background", task, slug: "tail", startedAt: 1000, mainSessionId: "root-1", depth: 0 },
+        data: { id, agent: "worker", task, slug: "tail", startedAt: 1000, mainSessionId: "root-1", depth: 0 },
       }),
       JSON.stringify({
         type: "message",
@@ -437,7 +435,7 @@ describe("SubagentStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
       JSON.stringify({
         type: "custom",
         customType: "subagent-identity",
-        data: { id: "sa-1", agent: "worker", mode: "background", task: "resumed", slug: "tail", startedAt: 1000, mainSessionId: "root-1", depth: 0 },
+        data: { id: "sa-1", agent: "worker", task: "resumed", slug: "tail", startedAt: 1000, mainSessionId: "root-1", depth: 0 },
       }) + "\n",
     );
     // b.jsonl 戳未变 → 应索引命中零读取（退化回读则消失）
@@ -596,7 +594,7 @@ describe("SubagentStore 索引接入 [perf L-1]（S1TC1-9/13/15）", () => {
     expect(fs.existsSync(indexPath)).toBe(true);
 
     store.dispose(); // 清 fileCache/dirStamp/索引字段重置为初始值
-    store.revive(); // 不预载索引：revive 后 dirStamp===null 重扫时惰性加载
+    store.resume(); // 不预载索引：revive 后 dirStamp===null 重扫时惰性加载
 
     fs.chmodSync(fa, 0o000);
     fs.chmodSync(fb, 0o000);

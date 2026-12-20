@@ -62,7 +62,7 @@ function writeSubSessionJsonl(
       parentId: null,
       timestamp: "2026-01-01T00:00:01.000Z",
       customType: "subagent-identity",
-      data: { id: opts.id, agent: "worker", mode: "background", task: "t", slug: opts.id, startedAt: 1000, mainSessionId: ROOT_SESSION, depth: 0, origin: "tool" },
+      data: { id: opts.id, agent: "worker", task: "t", slug: opts.id, startedAt: 1000, mainSessionId: ROOT_SESSION, depth: 0, origin: "tool" },
     }));
   }
   lines.push(JSON.stringify({
@@ -87,8 +87,7 @@ async function registerGroupMember(store: SubagentStore, id: string, groupId: st
   const record = createSubagentState(id, {
     agent: "worker",
     model: "p/m",
-    mode: "background",
-    taskPrompt: "t",
+    task: "t",
     slug: id,
     startedAt: 1000,
     mainSessionId: ROOT_SESSION,
@@ -232,7 +231,7 @@ describe("G1 冷读路径③：冷复活续聊组身份保留", () => {
       collectRecords: (limit, statusFilter, rootFilter) => store.collectRecords(limit, statusFilter, rootFilter, true),
       register: (record) => store.register(record),
       reportSessionTransition: () => {},
-      markResurrected: (record, wasClosed) => store.markResurrected(record, wasClosed),
+      markResumed: (record, wasClosed) => store.markResumed(record, wasClosed),
       getMainSessionId: () => ROOT_SESSION,
       getBaselineSubagentId: () => undefined,
     };
@@ -278,12 +277,12 @@ describe("G1 冷读路径③：冷复活续聊组身份保留", () => {
             groupId: request.groupId,
             notifyId: request.notifyId,
             delivery: request.delivery,
-            members: request.members.map((m) => ({ subagentId: m.id, epoch: m.epoch, round: m.round })),
+            members: request.members.map((m) => ({ subagentId: m.id, reopenGeneration: m.reopenGeneration, turn: m.turn })),
           },
         });
       },
     });
-    tracker.onMemberEdge({ ...record, executionPhase: "idle" } as SubagentState, "round-idle");
+    tracker.onMemberEdge({ ...record, status: "idle" } as SubagentState, "turn-ended");
     expect(deliveries).toEqual(["g-resur"]);
   });
 

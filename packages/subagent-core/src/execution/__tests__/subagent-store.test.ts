@@ -67,8 +67,7 @@ function makeRecord(over: Partial<SubagentState> = {}): SubagentState {
   const base = createSubagentState("r1", {
     agent: "worker",
     model: "m",
-    mode: "background",
-    taskPrompt: "t",
+    task: "t",
     slug: "test",
     startedAt: 1000,
     mainSessionId: "sess-current",
@@ -88,7 +87,6 @@ function makeSubagent(over: Partial<SubagentView> = {}): SubagentView {
     task: "t",
     slug: "s",
     status: "running",
-    mode: "background",
     startedAt: 1000,
     mainSessionId: "sess-current",
     parentSubagentId: undefined,
@@ -110,7 +108,7 @@ function makeSubagent(over: Partial<SubagentView> = {}): SubagentView {
  */
 function writeSessionJsonl(
   filePath: string,
-  identity: { id: string; agent: string; mode: "background"; task: string; startedAt: number; mainSessionId?: string; parentSubagentId?: string; depth?: number; lastTs?: number; chatMode?: boolean },
+  identity: { id: string; agent: string; task: string; startedAt: number; mainSessionId?: string; parentSubagentId?: string; depth?: number; lastTs?: number; chatMode?: boolean },
   assistantText = "result text",
 ): void {
   const lastTs = identity.lastTs ?? identity.startedAt + 1000;
@@ -120,7 +118,6 @@ function writeSessionJsonl(
   const identityData: Record<string, unknown> = {
     id: identity.id,
     agent: identity.agent,
-    mode: identity.mode,
     task: identity.task,
     startedAt: identity.startedAt,
   };
@@ -180,7 +177,7 @@ describe("SubagentStore", () => {
   describe("archive 立即移除", () => {
     it("archive 后 record 立即从内存移除（不再 linger）", async () => {
       const store = new SubagentStore(() => tmpDir);
-      const r = makeRecord({ id: "sync-1", mode: "background", executionPhase: "idle" });
+      const r = makeRecord({ id: "sync-1", status: "idle" });
       await store.register(r);
       expect(store.getMutable("sync-1")).toBeDefined();
       store.archive(r);
@@ -189,7 +186,7 @@ describe("SubagentStore", () => {
 
     it("background record 同样立即移除（不再 FIFO）", async () => {
       const store = new SubagentStore(() => tmpDir);
-      const r = makeRecord({ id: "bg-1", mode: "background", executionPhase: "idle" });
+      const r = makeRecord({ id: "bg-1", status: "idle" });
       await store.register(r);
       store.archive(r);
       expect(store.getMutable("bg-1")).toBeUndefined();
@@ -202,7 +199,7 @@ describe("SubagentStore", () => {
   describe("collectRecords 合并", () => {
     it("内存 running record 出现在结果中", async () => {
       const store = new SubagentStore(() => tmpDir);
-      await store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "run-1", startedAt: 1000 }));
       const ids = store.collectRecords(100).map((r) => r.id);
       expect(ids).toContain("run-1");
     });
@@ -210,7 +207,7 @@ describe("SubagentStore", () => {
     it("磁盘 session.jsonl 重建的 record 出现在结果中（无 sidecar → idle + interrupted-by-restart，§3.2.4 单规则）", () => {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-a.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
+        id: "bg-1", agent: "worker", task: "do it", startedAt: 5000,
       });
       // 无 sidecar → 重建单规则兜底 idle + interrupted-by-restart（§3.2.4「文件不存在」行）
       const store = new SubagentStore(() => tmpDir);
@@ -232,10 +229,10 @@ describe("SubagentStore", () => {
     it("statusFilter='running' 只剩内存 running（§3.2.4：磁盘重建恒 idle，running 只在回合在飞时有意义）", async () => {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-a.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
+        id: "bg-1", agent: "worker", task: "do it", startedAt: 5000,
       });
       const store = new SubagentStore(() => tmpDir);
-      await store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "run-1", startedAt: 1000 }));
       const filter: StatusFilter = "running";
       const ids = store.collectRecords(100, filter).map((r) => r.id);
       // 磁盘 bg-1 重建为 idle（单规则），filter=running 只剩内存 run-1
@@ -245,10 +242,10 @@ describe("SubagentStore", () => {
     it("statusFilter='all'（默认）返回内存 + 磁盘", async () => {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-a.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "bg-1", agent: "worker", mode: "background", task: "do it", startedAt: 5000,
+        id: "bg-1", agent: "worker", task: "do it", startedAt: 5000,
       });
       const store = new SubagentStore(() => tmpDir);
-      await store.register(makeRecord({ id: "run-1", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "run-1", startedAt: 1000 }));
       const ids = store.collectRecords(100).map((r) => r.id);
       expect(ids).toContain("run-1");
       expect(ids).toContain("bg-1");
@@ -257,10 +254,10 @@ describe("SubagentStore", () => {
     it("内存 running 优先于磁盘同 id（内存覆盖）", async () => {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-a.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "dup-1", agent: "worker", mode: "background", task: "from disk", startedAt: 5000,
+        id: "dup-1", agent: "worker", task: "from disk", startedAt: 5000,
       });
       const store = new SubagentStore(() => tmpDir);
-      await store.register(makeRecord({ id: "dup-1", mode: "background", executionPhase: "running", startedAt: 5000 }));
+      await store.register(makeRecord({ id: "dup-1", status: "running", startedAt: 5000 }));
       const found = store.collectRecords(100).find((r) => r.id === "dup-1");
       expect(found?.status).toBe("running"); // 内存 running 覆盖磁盘 idle（SP-2）
     });
@@ -278,14 +275,14 @@ describe("SubagentStore", () => {
       // 同 mainSessionId、parentSubagentId=A、depth=2）+ 他树 record X（mainSessionId 不同）
       fs.mkdirSync(sessionsDir, { recursive: true });
       writeSessionJsonl(path.join(sessionsDir, "2026-01-01-uuid-a.jsonl"), {
-        id: "sa-A", agent: "worker", mode: "background", task: "level1", startedAt: 1000, mainSessionId: "root-main",
+        id: "sa-A", agent: "worker", task: "level1", startedAt: 1000, mainSessionId: "root-main",
       });
       writeSessionJsonl(path.join(sessionsDir, "2026-01-01-uuid-c.jsonl"), {
-        id: "sa-C", agent: "worker", mode: "background", task: "level3", startedAt: 3000,
+        id: "sa-C", agent: "worker", task: "level3", startedAt: 3000,
         mainSessionId: "root-main", parentSubagentId: "sa-A", depth: 2,
       });
       writeSessionJsonl(path.join(sessionsDir, "2026-01-01-uuid-x.jsonl"), {
-        id: "sa-X", agent: "worker", mode: "background", task: "other root", startedAt: 4000, mainSessionId: "root-other",
+        id: "sa-X", agent: "worker", task: "other root", startedAt: 4000, mainSessionId: "root-other",
       });
 
       // ROOT 进程的 store：sessionsDir/recordsDir 与子进程写盘目录同段（getSubagentSessionDir 同源）
@@ -317,7 +314,7 @@ describe("SubagentStore", () => {
       fs.mkdirSync(recordsDir, { recursive: true });
       const store = new SubagentStore(() => tmpDir, undefined, undefined, () => recordsDir);
       // register 写 record-created 事件（D3 表行 1）→ fold lastSeq ≥ 1
-      await store.register(makeRecord({ id: "ev-1", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "ev-1", startedAt: 1000 }));
       const found = store.collectRecords(100).find((r) => r.id === "ev-1");
       expect(found?.evidence).toBeDefined();
       expect(found?.evidence?.eventsFile).toBe(subagentEventsPath(recordsDir, "ev-1"));
@@ -326,7 +323,7 @@ describe("SubagentStore", () => {
 
     it("事件面未接线（无 manifestDir 纯内存形态）→ evidence 缺省（不产死指针）", async () => {
       const store = new SubagentStore(() => tmpDir);
-      await store.register(makeRecord({ id: "ev-2", mode: "background", startedAt: 1000 }));
+      await store.register(makeRecord({ id: "ev-2", startedAt: 1000 }));
       const found = store.collectRecords(100).find((r) => r.id === "ev-2");
       expect(found?.evidence).toBeUndefined();
     });
@@ -340,12 +337,11 @@ describe("SubagentStore", () => {
       const store = new SubagentStore(() => tmpDir);
       // 被测对象 = compareRecords 的状态优先级：两条内存记录即可表达（磁盘终态投影
       // 已由事件流承载，与本用例的比较逻辑无关——不再借 sidecar fixture 造形态）。
-      const running = makeRecord({ id: "run-1", mode: "background", startedAt: 3000, executionPhase: "running" });
+      const running = makeRecord({ id: "run-1", startedAt: 3000, status: "running" });
       const closed = makeRecord({
         id: "done-1",
-        mode: "background",
         startedAt: 5000,
-        executionPhase: "idle",
+        status: "idle",
         stopReason: "completed",
         closedReason: "gc",
       });
@@ -358,10 +354,10 @@ describe("SubagentStore", () => {
     it("同 status 时 startedAt desc（新→旧）", () => {
       const store = new SubagentStore(() => tmpDir);
       writeSessionJsonl(path.join(tmpDir, "old.jsonl"), {
-        id: "old", agent: "w", mode: "background", task: "t", startedAt: 1000,
+        id: "old", agent: "w", task: "t", startedAt: 1000,
       });
       writeSessionJsonl(path.join(tmpDir, "new.jsonl"), {
-        id: "new", agent: "w", mode: "background", task: "t", startedAt: 9000,
+        id: "new", agent: "w", task: "t", startedAt: 9000,
       });
       // 两个都是 running（磁盘重建，无 sidecar → SP-2 兜底 running，旧 idle 折入），按 startedAt desc
       const ids = store.collectRecords(100).map((r) => r.id);
@@ -375,7 +371,7 @@ describe("SubagentStore", () => {
   describe("running 态 record（旧 idle 折入，等待续聊）", () => {
     it("getMutable 能查到 running record（不筛 status，running record 留内存不 archive）", async () => {
       const store = new SubagentStore(() => tmpDir);
-      const r = makeRecord({ id: "idle-1", executionPhase: "running" });
+      const r = makeRecord({ id: "idle-1", status: "running" });
       await store.register(r);
       // running record 不 archive → getMutable 仍可查（续聊定位依赖此）
       expect(store.getMutable("idle-1")).toBe(r);
@@ -383,14 +379,14 @@ describe("SubagentStore", () => {
 
     it("running record 经 collectRecords(statusFilter=all) 可见", async () => {
       const store = new SubagentStore(() => tmpDir);
-      await store.register(makeRecord({ id: "idle-2", executionPhase: "running" }));
+      await store.register(makeRecord({ id: "idle-2", status: "running" }));
       const ids = store.collectRecords(100, "all").map((r) => r.id);
       expect(ids).toContain("idle-2");
     });
 
     it("running record 经 collectRecords(statusFilter=running) 可见（v4 B-1：旧 idle 折入 running）", async () => {
       const store = new SubagentStore(() => tmpDir);
-      await store.register(makeRecord({ id: "idle-3", executionPhase: "running" }));
+      await store.register(makeRecord({ id: "idle-3", status: "running" }));
       const ids = store.collectRecords(100, "running").map((r) => r.id);
       expect(ids).toContain("idle-3");
     });
@@ -407,7 +403,7 @@ describe("SubagentStore", () => {
       expect(store.collectRecords(100)).toHaveLength(0);
       // 写新 session.jsonl（模拟外部进程/子进程写入——不经本进程任何内存事件）
       writeSessionJsonl(path.join(tmpDir, "new.jsonl"), {
-        id: "bg-1", agent: "w", mode: "background", task: "t", startedAt: 1000,
+        id: "bg-1", agent: "w", task: "t", startedAt: 1000,
       });
       // [perf] 旧实现：reconCache 建立后只能靠 register/archive 触发 notifyChange 失效，
       // 否则永远 stale（外部进程写入的文件对本进程不可见）。新实现：每次 collectRecords
@@ -446,7 +442,7 @@ describe("SubagentStore", () => {
     function writeBaseSession(): string {
       const sessionFile = path.join(tmpDir, "2026-01-01-uuid-sidecar.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: SESSION_ID, agent: "worker", mode: "background", task: "do it", startedAt: STARTED_AT,
+        id: SESSION_ID, agent: "worker", task: "do it", startedAt: STARTED_AT,
       });
       return sessionFile;
     }
@@ -498,10 +494,10 @@ describe("SubagentStore", () => {
   describe("session 隔离（mainSessionId 过滤）", () => {
     it("磁盘源：只返回 mainSessionId 匹配的 record", () => {
       writeSessionJsonl(path.join(tmpDir, "mine.jsonl"), {
-        id: "mine", agent: "w", mode: "background", task: "t", startedAt: 1000, mainSessionId: "sess-A",
+        id: "mine", agent: "w", task: "t", startedAt: 1000, mainSessionId: "sess-A",
       });
       writeSessionJsonl(path.join(tmpDir, "other.jsonl"), {
-        id: "other", agent: "w", mode: "background", task: "t", startedAt: 2000, mainSessionId: "sess-B",
+        id: "other", agent: "w", task: "t", startedAt: 2000, mainSessionId: "sess-B",
       });
       const store = new SubagentStore(() => tmpDir);
       const ids = store.collectRecords(100, "all", "sess-A").map((r) => r.id);
@@ -510,7 +506,7 @@ describe("SubagentStore", () => {
 
     it("磁盘源：mainSessionId 缺失（旧文件）被排除（无法判定归属）", () => {
       writeSessionJsonl(path.join(tmpDir, "legacy.jsonl"), {
-        id: "legacy", agent: "w", mode: "background", task: "t", startedAt: 1000, // 无 mainSessionId
+        id: "legacy", agent: "w", task: "t", startedAt: 1000, // 无 mainSessionId
       });
       const store = new SubagentStore(() => tmpDir);
       const ids = store.collectRecords(100, "all", "sess-A").map((r) => r.id);
@@ -519,10 +515,10 @@ describe("SubagentStore", () => {
 
     it("磁盘源：不传 filter（undefined）不过滤（向后兼容）", () => {
       writeSessionJsonl(path.join(tmpDir, "legacy.jsonl"), {
-        id: "legacy", agent: "w", mode: "background", task: "t", startedAt: 1000,
+        id: "legacy", agent: "w", task: "t", startedAt: 1000,
       });
       writeSessionJsonl(path.join(tmpDir, "tagged.jsonl"), {
-        id: "tagged", agent: "w", mode: "background", task: "t", startedAt: 2000, mainSessionId: "sess-A",
+        id: "tagged", agent: "w", task: "t", startedAt: 2000, mainSessionId: "sess-A",
       });
       const store = new SubagentStore(() => tmpDir);
       const ids = store.collectRecords(100).map((r) => r.id);
@@ -539,10 +535,10 @@ describe("SubagentStore", () => {
 
     it("内存+磁盘混合：同时按 session 过滤", async () => {
       writeSessionJsonl(path.join(tmpDir, "disk-A.jsonl"), {
-        id: "disk-A", agent: "w", mode: "background", task: "t", startedAt: 1000, mainSessionId: "sess-A",
+        id: "disk-A", agent: "w", task: "t", startedAt: 1000, mainSessionId: "sess-A",
       });
       writeSessionJsonl(path.join(tmpDir, "disk-B.jsonl"), {
-        id: "disk-B", agent: "w", mode: "background", task: "t", startedAt: 2000, mainSessionId: "sess-B",
+        id: "disk-B", agent: "w", task: "t", startedAt: 2000, mainSessionId: "sess-B",
       });
       const store = new SubagentStore(() => tmpDir);
       await store.register(makeRecord({ id: "mem-A", startedAt: 3000, mainSessionId: "sess-A" }));
@@ -553,10 +549,10 @@ describe("SubagentStore", () => {
 
     it("重建缓存：不同 filter 共享缓存，不交叉污染", () => {
       writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
-        id: "a", agent: "w", mode: "background", task: "t", startedAt: 1000, mainSessionId: "sess-A",
+        id: "a", agent: "w", task: "t", startedAt: 1000, mainSessionId: "sess-A",
       });
       writeSessionJsonl(path.join(tmpDir, "b.jsonl"), {
-        id: "b", agent: "w", mode: "background", task: "t", startedAt: 2000, mainSessionId: "sess-B",
+        id: "b", agent: "w", task: "t", startedAt: 2000, mainSessionId: "sess-B",
       });
       const store = new SubagentStore(() => tmpDir);
       // 先查 sess-A（建缓存）
@@ -577,7 +573,7 @@ describe("SubagentStore", () => {
     it("无落定事件（在途中断）→ endedAt 保持 undefined（非终态，与内存 settle 形态一致）", () => {
       const sessionFile = path.join(tmpDir, "crash.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "bg-1", agent: "w", mode: "background", task: "t",
+        id: "bg-1", agent: "w", task: "t",
         startedAt: 5000, lastTs: 9000, mainSessionId: "sess-A",
       });
       const store = new SubagentStore(() => tmpDir);
@@ -590,7 +586,7 @@ describe("SubagentStore", () => {
     it(".alive 在持 → endedAt 保持 undefined（.alive 不参与 status 判定，耗时继续增长是正确的）", () => {
       const sessionFile = path.join(tmpDir, "alive.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "bg-1", agent: "w", mode: "background", task: "t",
+        id: "bg-1", agent: "w", task: "t",
         startedAt: Date.now() - 1000, lastTs: Date.now(), mainSessionId: "sess-A",
       });
       writeAliveMarker(sessionFile, { pid: process.pid, id: "bg-1", startedAt: Date.now() - 1000 });
@@ -604,7 +600,7 @@ describe("SubagentStore", () => {
       const sessionFile = path.join(tmpDir, "settled.jsonl");
       const recordsDir = path.join(tmpDir, "records");
       writeSessionJsonl(sessionFile, {
-        id: "bg-1", agent: "w", mode: "background", task: "t",
+        id: "bg-1", agent: "w", task: "t",
         startedAt: 5000, lastTs: 9000, mainSessionId: "sess-A",
       });
       seedTerminalRecordForSessionFile(sessionFile, recordsDir, {
@@ -626,12 +622,12 @@ describe("SubagentStore", () => {
       const sessionFile = path.join(tmpDir, "round-idle.jsonl");
       const recordsDir = path.join(tmpDir, "records");
       writeSessionJsonl(sessionFile, {
-        id: "bg-1", agent: "w", mode: "background", task: "t",
+        id: "bg-1", agent: "w", task: "t",
         startedAt: 5000, lastTs: 9000, mainSessionId: "sess-A",
       });
       seedTerminalRecordForSessionFile(sessionFile, recordsDir, {
         stopReason: "completed",
-        idleRound: { round: 2, ts: 8800, turns: 2, totalTokens: 300 },
+        idleTurn: { turn: 2, ts: 8800, turns: 2, totalTokens: 300 },
       });
       const store = new SubagentStore(() => tmpDir, undefined, undefined, () => recordsDir);
       const found = store.collectRecords(100, "all", "sess-A").find((r) => r.id === "bg-1");
@@ -639,22 +635,22 @@ describe("SubagentStore", () => {
       expect(found?.endedAt).toBe(8800);
       expect(found?.turns).toBe(2);
       expect(found?.totalTokens).toBe(300);
-      expect(found?.round).toBe(2);
+      expect(found?.turnIndex).toBe(2);
     });
 
     it("[② 读侧换源] 回合落定之后又回合开始（在途续回合）→ 统计不投影（0/undefined，round 取当前回合）", () => {
       const sessionFile = path.join(tmpDir, "round-idle-then-start.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "bg-1", agent: "w", mode: "background", task: "t",
+        id: "bg-1", agent: "w", task: "t",
         startedAt: 5000, lastTs: 9000, mainSessionId: "sess-A",
       });
       // 手写帧序：created → round-started(1) → round-idle → round-started(2)——在途续回合。
       const id = "bg-1";
       const frames = [
-        JSON.stringify({ type: "record-created", seq: 1, ts: 5000, id, agent: "w", task: "t", slug: "s", origin: "tool", mainSessionId: "sess-A", depth: 0, mode: "background", startedAt: 5000 }),
-        JSON.stringify({ type: "record-execution-started", seq: 2, ts: 5100, round: 1, epoch: 0 }),
-        JSON.stringify({ type: "record-execution-idle", seq: 3, ts: 5200, round: 1, stopReason: "completed", turns: 7, totalTokens: 999 }),
-        JSON.stringify({ type: "record-execution-started", seq: 4, ts: 5300, round: 2, epoch: 0 }),
+        JSON.stringify({ type: "record-created", seq: 1, ts: 5000, id, agent: "w", task: "t", slug: "s", origin: "tool", mainSessionId: "sess-A", depth: 0, startedAt: 5000 }),
+        JSON.stringify({ type: "record-turn-started", seq: 2, ts: 5100, turn: 1, reopenGeneration: 0 }),
+        JSON.stringify({ type: "record-turn-ended", seq: 3, ts: 5200, turn: 1, stopReason: "completed", turns: 7, totalTokens: 999 }),
+        JSON.stringify({ type: "record-turn-started", seq: 4, ts: 5300, turn: 2, reopenGeneration: 0 }),
       ];
       fs.mkdirSync(path.join(tmpDir, "records"), { recursive: true });
       fs.writeFileSync(
@@ -670,7 +666,7 @@ describe("SubagentStore", () => {
       expect(found?.endedAt).toBeUndefined();
       expect(found?.turns).toBe(0);
       expect(found?.totalTokens).toBe(0);
-      expect(found?.round).toBe(2);
+      expect(found?.turnIndex).toBe(2);
     });
   });
 
@@ -691,7 +687,7 @@ describe("SubagentStore", () => {
       return {
         id: "broken-1",
         mainSessionId: "sess-current",
-        agentName: "worker",
+        agent: "worker",
         status: "crashed", // 越界值（union 不含 "crashed"，SP-1 后 valid statuses = running/closed/cancelled）
         createdAt: 1000,
       } as unknown as SubagentManifest;
@@ -724,7 +720,7 @@ describe("SubagentStore", () => {
         id: "broken-1",
         status: "crashed",
         mainSessionId: "sess-current",
-        agentName: "worker",
+        agent: "worker",
       });
     });
 
@@ -765,7 +761,7 @@ describe("SubagentStore", () => {
     it("TC-1: 无 sidecar + 死 pid → reconstructAll 输出 idle + interrupted-by-restart（可冷路径续聊）", () => {
       const sessionFile = path.join(tmpDir, "sp2-tc1.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "sa-sp2-1", agent: "worker", mode: "background", task: "cross-restart task",
+        id: "sa-sp2-1", agent: "worker", task: "cross-restart task",
         startedAt: 1000, mainSessionId: "sess-sp2",
       });
       // 无任何 sidecar marker → 单规则兜底
@@ -832,7 +828,6 @@ describe("SubagentStore", () => {
         origin: "tool",
         mainSessionId: "sess-orphan",
         depth: 0,
-        mode: "background",
         startedAt: 1000,
         ...over,
       };
@@ -846,7 +841,7 @@ describe("SubagentStore", () => {
     it("in-flight 孤儿（注册条目残留 running + journal 在场）→ 收编 idle entry + interrupted-by-restart，无直断无 sidecar（[F3] 旧 closed+gc+error 直断退役）", () => {
       const sessionFile = path.join(tmpDir, "orphan-done.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "sa-orphan-1", agent: "worker", mode: "background", task: "orphan done",
+        id: "sa-orphan-1", agent: "worker", task: "orphan done",
         startedAt: 1000, mainSessionId: "sess-orphan",
       });
       seedRecordJournal("sa-orphan-1", { task: "orphan done" });
@@ -876,7 +871,7 @@ describe("SubagentStore", () => {
     it("SP-5 完成态残留（注册条目 + journal 在场）→ 同款 idle 收编；result 全文落点迁至子 session 文件（v1 快照 merge 已随兼容层删除）", () => {
       const sessionFile = path.join(tmpDir, "orphan-sp5.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "sa-orphan-sp5", agent: "worker", mode: "background", task: "sp5 done",
+        id: "sa-orphan-sp5", agent: "worker", task: "sp5 done",
         startedAt: 6000, mainSessionId: "sess-orphan",
       }, "final answer text");
       seedRecordJournal("sa-orphan-sp5", { task: "sp5 done", startedAt: 6000 });
@@ -899,7 +894,7 @@ describe("SubagentStore", () => {
     it("在飞残留 running（无产出）→ 收编 idle（[U5/D4] resumable 字段退役——可续聊资格由 idle 直读承载）", () => {
       const sessionFile = path.join(tmpDir, "orphan-resumable.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "sa-orphan-res", agent: "worker", mode: "background", task: "resumable orphan",
+        id: "sa-orphan-res", agent: "worker", task: "resumable orphan",
         startedAt: 7000, mainSessionId: "sess-orphan",
       });
       seedRecordJournal("sa-orphan-res", { task: "resumable orphan", startedAt: 7000 });
@@ -942,7 +937,7 @@ describe("SubagentStore", () => {
     it("子文件末行截断 → 收编与子文件正文解耦：照常 idle、无截断 error（末行判读路径已删）", () => {
       const sessionFile = path.join(tmpDir, "orphan-truncated.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "sa-orphan-2", agent: "worker", mode: "background", task: "orphan truncated",
+        id: "sa-orphan-2", agent: "worker", task: "orphan truncated",
         startedAt: 2000, mainSessionId: "sess-orphan",
       });
       // 制造截断：append 半行 JSON（无换行结尾）——旧实现判「truncated」落 error
@@ -963,7 +958,7 @@ describe("SubagentStore", () => {
     it("chatMode 孤儿 → 同款 idle 收编（无 running/chatMode 分流），entry 无 chatMode 残留键", () => {
       const sessionFile = path.join(tmpDir, "orphan-chat.jsonl");
       writeSessionJsonl(sessionFile, {
-        id: "sa-orphan-3", agent: "worker", mode: "background", task: "orphan chat",
+        id: "sa-orphan-3", agent: "worker", task: "orphan chat",
         startedAt: 3000, mainSessionId: "sess-orphan", chatMode: true,
       });
       seedRecordJournal("sa-orphan-3", { task: "orphan chat", startedAt: 3000 });
@@ -984,13 +979,13 @@ describe("SubagentStore", () => {
     it("entry 已收口（注册 + 非 interrupted 终态）/ 无 entry 残留 → 不进判定（零 append）", () => {
       const closedFile = path.join(tmpDir, "orphan-closed.jsonl");
       writeSessionJsonl(closedFile, {
-        id: "sa-orphan-4", agent: "worker", mode: "background", task: "already settled",
+        id: "sa-orphan-4", agent: "worker", task: "already settled",
         startedAt: 4000, mainSessionId: "sess-orphan",
       });
       seedTerminalRecord(path.join(rootDir, "records"), { id: "sa-orphan-4", startedAt: 4000, stopReason: "disconnected" });
       const noEntryFile = path.join(tmpDir, "orphan-noentry.jsonl");
       writeSessionJsonl(noEntryFile, {
-        id: "sa-orphan-6", agent: "worker", mode: "background", task: "no main entry",
+        id: "sa-orphan-6", agent: "worker", task: "no main entry",
         startedAt: 4500, mainSessionId: "sess-orphan",
       });
       // sa-orphan-6 的收口证据 = 注册 + 非 interrupted 终态条目；journal 也在场
@@ -1041,7 +1036,7 @@ describe("SubagentStore", () => {
     it("有子文件锚 / 末条已收口 / 他 session 的 entry-born id 不进判定", () => {
       const anchoredFile = path.join(tmpDir, "orphan-anchored.jsonl");
       writeSessionJsonl(anchoredFile, {
-        id: "sa-anchored", agent: "worker", mode: "background", task: "has file",
+        id: "sa-anchored", agent: "worker", task: "has file",
         startedAt: 8000, mainSessionId: "sess-orphan",
       });
       const mainFile = writeMainSession([
@@ -1186,7 +1181,7 @@ describe("SubagentStore", () => {
 
     it("reportSessionTransition：[W1/D2 停写写点] 零 entry 追加（过程面改走事件文件通道）", () => {
       const { store, appended } = makeStoreWithPi();
-      const r = makeRecord({ roundIndex: 1 });
+      const r = makeRecord({ turnIndex: 1 });
       store.reportSessionTransition(r);
 
       // v1 快照 entry（turns/engineHandle 过程投影）停写——可观测面移交事件文件
@@ -1215,7 +1210,6 @@ describe("SubagentStore", () => {
       writeSessionJsonl(path.join(tmpDir, "sa-ps14.jsonl"), {
         id: "ps14",
         agent: "worker",
-        mode: "background",
         task: "t",
         startedAt: 1000,
       });
@@ -1246,7 +1240,6 @@ describe("SubagentStore", () => {
       writeSessionJsonl(path.join(tmpDir, "sa-ps14-ok.jsonl"), {
         id: "ps14ok",
         agent: "worker",
-        mode: "background",
         task: "t",
         startedAt: 1000,
       });
@@ -1301,7 +1294,7 @@ describe("model 水合往返（subagent-store-rebuild 读侧归一）", () => {
     const base: SubagentManifest = {
       id: "sa-mani-m",
       mainSessionId: "sess-m",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 1000,
       completedAt: 2000,
@@ -1320,8 +1313,7 @@ function v2MakeRecord(over: Partial<SubagentState> = {}): SubagentState {
   const base = createSubagentState("bg-v2", {
     agent: "worker",
     model: "m",
-    mode: "background",
-    taskPrompt: "t",
+    task: "t",
     slug: "v2-journal",
     startedAt: 1000,
     mainSessionId: "sess-v2",
@@ -1391,7 +1383,6 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
       stepIndex: 2,
       mainSessionId: "sess-v2",
       depth: 0,
-      mode: "background",
       startedAt: 1000,
     });
 
@@ -1447,13 +1438,13 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     // 发射缝 = 回合开始写点（R2 裁决）：markResurrected 是 message / close / model-switch
     // 共用冷查原语，close/model-switch 不跑回合、无配对注销，发射即永久活跃幻影
     //（goal 永久 defer）。回合开始与簿记⑧回合结束注销同点成对——差集只在「回合在飞」期间计入。
-    store.startRound("sa-revive-round");
+    store.startTurn("sa-revive-round");
     expect(revived).toHaveLength(1);
     expect(revived[0]!.id).toBe("sa-revive-round");
 
     // 回合结束 → 下回合开始：同一 id 第二世再登记（世代推进，每次回合开始各一条）
-    store.settleRound("sa-revive-round", { kind: "success", content: "r0" });
-    store.startRound("sa-revive-round");
+    store.settleTurn("sa-revive-round", { kind: "success", content: "r0" });
+    store.startTurn("sa-revive-round");
     expect(revived).toHaveLength(2);
 
     // 未注入闭包时 no-op（纯内存测试形态），不抛错
@@ -1464,7 +1455,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     fs.writeFileSync(bareSession, '{"type":"session","version":3}\n', "utf8");
     await bareStore.register(bareRec);
     bareStore.reportSessionTransition(bareRec);
-    expect(() => bareStore.startRound("sa-revive-bare")).not.toThrow();
+    expect(() => bareStore.startTurn("sa-revive-bare")).not.toThrow();
   });
 
   it("spawn 回填（reportSessionTransition 引擎域感知）→ record-bound 帧 + bound manifest 物化", async () => {
@@ -1486,7 +1477,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
       type: "record-bound",
       sessionFile,
       engine: "pi",
-      epoch: 0,
+      reopenGeneration: 0,
     });
 
     // bound manifest 物化（D2 决策 9）：running 投影落 records/<id>.json。
@@ -1505,7 +1496,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(eventsAfter).toHaveLength(2);
   });
 
-  it("startRound → record-execution-started 帧；settleRound → record-execution-idle 帧（回合统计快照）", async () => {
+  it("startRound → record-turn-started 帧；settleRound → record-turn-ended 帧（回合统计快照）", async () => {
     const store = makeStore();
     const rec = v2MakeRecord({ id: "sa-v2-round" });
     await store.register(rec);
@@ -1514,29 +1505,29 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     rec.sessionFile = sessionFile;
     store.reportSessionTransition(rec);
 
-    store.startRound("sa-v2-round");
+    store.startTurn("sa-v2-round");
     // 回合内 usage 累积（updateFromEvent 归约的近似——直接写字段等价）。
     rec.turnCount = 3;
     rec.totalTokens = 4200;
-    store.settleRound("sa-v2-round", { kind: "success", content: "round output" });
+    store.settleTurn("sa-v2-round", { kind: "success", content: "round output" });
 
     const events = await v2ScanEvents(recordsDir, "sa-v2-round");
     expect(events.map((e) => e.type)).toEqual([
       "record-created",
       "record-bound",
-      "record-execution-started",
-      "record-execution-idle",
+      "record-turn-started",
+      "record-turn-ended",
     ]);
-    expect(events[2]).toMatchObject({ type: "record-execution-started", round: 0, epoch: 0 });
+    expect(events[2]).toMatchObject({ type: "record-turn-started", turn: 0, reopenGeneration: 0 });
     expect(events[3]).toMatchObject({
-      type: "record-execution-idle",
+      type: "record-turn-ended",
       stopReason: "completed",
       turns: 3,
       totalTokens: 4200,
     });
 
-    // 回合落定 = record-execution-idle 帧（③：`.state` 已退场，落定不再落 sidecar）。
-    expect(events[3]).toMatchObject({ type: "record-execution-idle", stopReason: "completed" });
+    // 回合落定 = record-turn-ended 帧（③：`.state` 已退场，落定不再落 sidecar）。
+    expect(events[3]).toMatchObject({ type: "record-turn-ended", stopReason: "completed" });
   });
 
   it("settleSession → record-settled 帧 + v2 终态条目；archive 真终局同款（endedAt 判定）", async () => {
@@ -1591,7 +1582,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const rec = v2MakeRecord({ id: "sa-v2-arch" });
     await store.register(rec);
     // completeLegacyClosed 桥接形态：冻结终局字段（含 endedAt）。
-    rec.executionPhase = "idle";
+    rec.status = "idle";
     rec.stopReason = "completed";
     rec.settlementOutcome = "completed";
     rec.endedAt = 12345;
@@ -1647,12 +1638,12 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
       "record-settled",
       "record-reopened",
     ]);
-    expect(events[3]).toMatchObject({ type: "record-reopened", epoch: 1, round: 0 });
+    expect(events[3]).toMatchObject({ type: "record-reopened", reopenGeneration: 1, turn: 0 });
 
     // 重开后的新回合：round-started 帧（fold 侧清除 settled——可续实体回边）。
-    store.startRound("sa-v2-reopen");
+    store.startTurn("sa-v2-reopen");
     events = await v2ScanEvents(recordsDir, "sa-v2-reopen");
-    expect(events.at(-1)).toMatchObject({ type: "record-execution-started", round: 0, epoch: 1 });
+    expect(events.at(-1)).toMatchObject({ type: "record-turn-started", turn: 0, reopenGeneration: 1 });
   });
 
   it("seq 单调递增（record 侧对称断言）：全部事件行 seq 严格递增且自 1 起", async () => {
@@ -1663,10 +1654,10 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     fs.writeFileSync(sessionFile, '{"type":"session","version":3}\n', "utf8");
     rec.sessionFile = sessionFile;
     store.reportSessionTransition(rec);
-    store.startRound("sa-v2-seq");
-    store.settleRound("sa-v2-seq", { kind: "failed", reason: "boom" });
+    store.startTurn("sa-v2-seq");
+    store.settleTurn("sa-v2-seq", { kind: "failed", reason: "boom" });
     // 下一回合在飞中断：round-started → settleSession（CAS 仅 running 可收口）。
-    store.startRound("sa-v2-seq");
+    store.startTurn("sa-v2-seq");
     store.settleSession(rec, "interrupted-by-parent");
 
     const events = v2ReadEventLines(recordsDir, "sa-v2-seq").filter(
@@ -1677,9 +1668,9 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     expect(events.map((e) => e.type)).toEqual([
       "record-created",
       "record-bound",
-      "record-execution-started",
-      "record-execution-idle",
-      "record-execution-started",
+      "record-turn-started",
+      "record-turn-ended",
+      "record-turn-started",
       "record-settled",
     ]);
   });
@@ -1689,7 +1680,7 @@ describe("record 写侧 v2：事件写点映射逐点（W1 D3 表对照）", () 
     const store = makeStore(captured);
     const rec = v2MakeRecord({ id: "sa-v2-bytes" });
     await store.register(rec);
-    store.settleRound("sa-v2-bytes", { kind: "success", content: "r" });
+    store.settleTurn("sa-v2-bytes", { kind: "success", content: "r" });
     rec.endedAt = Date.now();
     store.archive(rec);
 
@@ -1771,10 +1762,10 @@ describe("record-created 帧承载绑定侧独有字段（model / thinkingLevel 
 
 describe("stateMarkerFromFold（折叠状态 → 终态落定）", () => {
   const idleEvent = {
-    type: "record-execution-idle" as const,
+    type: "record-turn-ended" as const,
     seq: 2,
     ts: 2000,
-    round: 1,
+    turn: 1,
     stopReason: "completed" as const,
     turns: 1,
     totalTokens: 10,
@@ -1810,7 +1801,7 @@ describe("stateMarkerFromFold（折叠状态 → 终态落定）", () => {
   it("回合落定之后又有回合开始 → undefined（续回合记录不继承上一回合停因）", () => {
     const fold = foldSubagentEvents([
       idleEvent,
-      { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
+      { type: "record-turn-started", seq: 3, ts: 3000, turn: 2, reopenGeneration: 0 },
     ]);
     expect(stateMarkerFromFold(fold)).toBeUndefined();
   });
@@ -1836,11 +1827,11 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
     mode: "background" as const,
     startedAt: 1000,
   };
-  const roundIdle = {
-    type: "record-execution-idle" as const,
+  const turnReceipt = {
+    type: "record-turn-ended" as const,
     seq: 2,
     ts: 2000,
-    round: 1,
+    turn: 1,
     stopReason: "completed" as const,
     turns: 3,
     totalTokens: 450,
@@ -1856,32 +1847,32 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
   };
 
   it("落定形（receiptStatistics）：settled 在场 → 终值 turns/tokens + endedAt=settled.endedAt", () => {
-    const stats = receiptStatisticsFromFold(foldSubagentEvents([created, roundIdle, settled]));
+    const stats = receiptStatisticsFromFold(foldSubagentEvents([created, turnReceipt, settled]));
     // round 取 round-idle 帧自带的累计回合数（[② 读侧换源] 回合落定承载回合计数）。
-    expect(stats).toEqual({ round: 1, turns: 5, totalTokens: 900, endedAt: 3000 });
+    expect(stats).toEqual({ turn: 1, turns: 5, totalTokens: 900, endedAt: 3000 });
   });
 
   it("落定形：仅回合落定且是最后一条事件 → 回合结束快照（endedAt 取 round-idle ts）", () => {
-    const stats = receiptStatisticsFromFold(foldSubagentEvents([created, roundIdle]));
-    expect(stats).toEqual({ round: 1, turns: 3, totalTokens: 450, endedAt: 2000 });
+    const stats = receiptStatisticsFromFold(foldSubagentEvents([created, turnReceipt]));
+    expect(stats).toEqual({ turn: 1, turns: 3, totalTokens: 450, endedAt: 2000 });
   });
 
   it("落定形：回合落定之后又有回合开始（在途续回合）→ 统计不投影、round 仍携带", () => {
     const stats = receiptStatisticsFromFold(
-      foldSubagentEvents([created, roundIdle, { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 }]),
+      foldSubagentEvents([created, turnReceipt, { type: "record-turn-started", seq: 3, ts: 3000, turn: 2, reopenGeneration: 0 }]),
     );
-    expect(stats).toEqual({ round: 2, turns: undefined, totalTokens: undefined, endedAt: undefined });
+    expect(stats).toEqual({ turn: 2, turns: undefined, totalTokens: undefined, endedAt: undefined });
   });
 
   it("落定形：无落定 / 无折叠 → 全 undefined（在途中断不误投影）", () => {
     expect(receiptStatisticsFromFold(undefined)).toEqual({
-      round: undefined,
+      turn: undefined,
       turns: undefined,
       totalTokens: undefined,
       endedAt: undefined,
     });
     expect(receiptStatisticsFromFold(foldSubagentEvents([created]))).toEqual({
-      round: undefined,
+      turn: undefined,
       turns: undefined,
       totalTokens: undefined,
       endedAt: undefined,
@@ -1892,24 +1883,24 @@ describe("[② 读侧换源] receiptStatisticsFromFold / baselineStatisticsFromF
     // round-idle 之后又 round-started（回合中崩溃形态）：基线仍取上一条 round-idle。
     const inFlightCrash = foldSubagentEvents([
       created,
-      roundIdle,
-      { type: "record-execution-started", seq: 3, ts: 3000, round: 2, epoch: 0 },
+      turnReceipt,
+      { type: "record-turn-started", seq: 3, ts: 3000, turn: 2, reopenGeneration: 0 },
     ]);
     expect(baselineStatisticsFromFold(inFlightCrash)).toEqual({
-      round: 2,
+      turn: 2,
       turns: 3,
       totalTokens: 450,
       endedAt: 2000,
     });
     // settled 在场取终值。
     expect(baselineStatisticsFromFold(foldSubagentEvents([created, settled]))).toEqual({
-      round: undefined,
+      turn: undefined,
       turns: 5,
       totalTokens: 900,
       endedAt: 3000,
     });
     expect(baselineStatisticsFromFold(undefined)).toEqual({
-      round: undefined,
+      turn: undefined,
       turns: undefined,
       totalTokens: undefined,
       endedAt: undefined,
@@ -1983,7 +1974,7 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
     fs.writeFileSync(
       manifestPath("sa-wm-fresh"),
       JSON.stringify({
-        id: "sa-wm-fresh", mainSessionId: "sess-current", agentName: "worker",
+        id: "sa-wm-fresh", mainSessionId: "sess-current", agent: "worker",
         status: "running", createdAt: 1000,
         eventsStamp: { mtimeMs: events.mtimeMs, size: events.size },
       }),
@@ -1993,7 +1984,7 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
     fs.writeFileSync(
       manifestPath("sa-wm-stale"),
       JSON.stringify({
-        id: "sa-wm-stale", mainSessionId: "sess-current", agentName: "worker",
+        id: "sa-wm-stale", mainSessionId: "sess-current", agent: "worker",
         status: "running", createdAt: 1000,
         eventsStamp: { mtimeMs: 1, size: 1 },
       }),
@@ -2003,7 +1994,7 @@ describe("[④ 纯索引水位] manifest 水位（写侧嵌入 + 读侧校验）
     fs.writeFileSync(
       manifestPath("sa-wm-legacy"),
       JSON.stringify({
-        id: "sa-wm-legacy", mainSessionId: "sess-current", agentName: "worker",
+        id: "sa-wm-legacy", mainSessionId: "sess-current", agent: "worker",
         status: "running", createdAt: 1000,
       }),
       "utf-8",
@@ -2047,7 +2038,7 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
       JSON.stringify({
         type: "record-created", seq: 1, ts: 5000, id, agent: "w", task: "t", slug: "s",
         origin, ...(parentRunId !== undefined ? { parentRunId } : {}),
-        mainSessionId: "sess-A", depth: 0, mode: "background", startedAt: 5000,
+        mainSessionId: "sess-A", depth: 0, startedAt: 5000,
       }),
     ];
     fs.writeFileSync(
@@ -2061,7 +2052,7 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
     // getSessionsDir = rootDir 本身（既有测试同款：session 文件直接落 tmpDir 根）
     const sessionFile = path.join(tmpDir, "wf-member.jsonl");
     writeSessionJsonl(sessionFile, {
-      id: "sa-wf-1", agent: "w", mode: "background", task: "t",
+      id: "sa-wf-1", agent: "w", task: "t",
       startedAt: 5000, mainSessionId: "sess-A",
     });
     const recordsDir = path.join(rootDir, "records");
@@ -2085,7 +2076,7 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
   it("tool 来源（fold origin=tool）→ 补齐谓词收窄，origin 保持 undefined（零行为变化）", () => {
     const sessionFile = path.join(tmpDir, "tool-member.jsonl");
     writeSessionJsonl(sessionFile, {
-      id: "sa-tool-1", agent: "w", mode: "background", task: "t",
+      id: "sa-tool-1", agent: "w", task: "t",
       startedAt: 5000, mainSessionId: "sess-A",
     });
     const recordsDir = path.join(rootDir, "records");
@@ -2098,7 +2089,7 @@ describe("[S3b origin 补齐] identity entry 缺 origin 时从 fold 补齐", () 
   it("identity entry 与 fold 均无 origin（纯 identity entry 形态）→ undefined 维持（补齐无源不硬造）", () => {
     const sessionFile = path.join(tmpDir, "plain-member.jsonl");
     writeSessionJsonl(sessionFile, {
-      id: "sa-plain-1", agent: "w", mode: "background", task: "t",
+      id: "sa-plain-1", agent: "w", task: "t",
       startedAt: 5000, mainSessionId: "sess-A",
     });
     const store = new SubagentStore(() => rootDir, undefined, undefined, () => path.join(rootDir, "records"));

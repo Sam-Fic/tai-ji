@@ -26,7 +26,7 @@ export type { SpawnRunParams };
  * 但按「deny 终态之后显式写回」先例统一处理，防将来 deny 扩展时这些键被静默剥掉）。
  *
  * 值的来源分层（引擎只写它确实知道的；其余不写，读者各自回落）：
- *   - selfSubagentId / agent / task：本次 run 参数（subagentId / agentName / task 文本）；
+ *   - selfSubagentId / agent / task：本次 run 参数（subagentId / agent / task 文本）；
  *   - mainSessionId：run 参数优先，回落引擎自身 env（嵌套链贯穿）；
  *   - rootCwd：引擎自身 env（真 ROOT 的 cwd，worktree 场景下≠子进程 cwd）优先，
  *     回落本次 spawn cwd；
@@ -92,13 +92,13 @@ export function truncateTaskForEnv(task: string): string {
  * 继承/缺省语义回落。 */
 function applyContentIdentityKeys(
   childEnv: Record<string, string>,
-  params: Pick<SpawnRunParams, "agentName" | "task"> & {
+  params: Pick<SpawnRunParams, "agent" | "task"> & {
     identity?: { slug?: string; startedAt?: number; mode?: string };
   },
   parentEnv: NodeJS.ProcessEnv,
 ): void {
   const key = SUBAGENT_IDENTITY_ENV;
-  childEnv[key.agent] = params.agentName;
+  childEnv[key.agent] = params.agent;
   childEnv[key.task] = truncateTaskForEnv(params.task);
   // [D4] record 身份信封优先（宿主派发的权威值）；缺席时按既有继承/缺省语义回落。
   const identity = params.identity;
@@ -106,16 +106,15 @@ function applyContentIdentityKeys(
   if (slug !== undefined && slug !== "") childEnv[key.slug] = slug;
   const startedAt = identity?.startedAt ?? Number(parentEnv[key.startedAt]);
   if (Number.isFinite(startedAt) && startedAt > 0) childEnv[key.startedAt] = String(startedAt);
-  const mode = identity?.mode ?? parentEnv[key.mode];
-  childEnv[key.mode] = mode !== undefined && mode !== "" ? mode : "background";
+  // [Batch B-4] mode（PI_SUBAGENT_MODE）随 ExecutionMode 退役停写；存量环境的旧键读者侧忽略。
 }
 
 export function applyIdentityEnvToChildEnv(
   childEnv: Record<string, string>,
-  params: Pick<SpawnRunParams, "subagentId" | "agentName" | "task" | "cwd" | "mainSessionId"> & {
+  params: Pick<SpawnRunParams, "subagentId" | "agent" | "task" | "cwd" | "mainSessionId"> & {
     worktree?: boolean;
-    /** [D4] record 身份信封：在场时写 slug / startedAt / mode 三键（缺省不写）。 */
-    identity?: { slug?: string; startedAt?: number; mode?: string };
+    /** [D4] record 身份信封：在场时写 slug / startedAt 两键（缺省不写）。 */
+    identity?: { slug?: string; startedAt?: number };
   },
   parentEnv: NodeJS.ProcessEnv,
 ): void {

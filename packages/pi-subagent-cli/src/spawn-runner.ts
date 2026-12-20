@@ -118,7 +118,7 @@ export interface SpawnRunParams {
   /** 完整 task 文本（含 schema 指令——协议 task.prompt）。 */
   task: string;
   /** agent 名（slug 派生 + prompt 临时文件名）。 */
-  agentName: string;
+  agent: string;
   /** canonical "provider/id"（缺省回落 pi 自身解析）。 */
   model: string | undefined;
   /** thinking level 白名单字面量（协议 ctx 透传）。 */
@@ -457,7 +457,7 @@ async function writeAppendPromptFile(params: SpawnRunParams) {
   if (params.maxTurns && params.maxTurns > 0) appendParts.push(WRAP_UP_HINT);
   if (params.appendSystemPrompt) appendParts.push(...params.appendSystemPrompt);
   return appendParts.length > 0
-    ? await writePromptToTempFile(params.agentName, appendParts.join("\n\n"))
+    ? await writePromptToTempFile(params.agent, appendParts.join("\n\n"))
     : undefined;
 }
 

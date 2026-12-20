@@ -27,14 +27,14 @@ import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
 
 /** v2 注册条目 data（register 写点；undefined 身份域归一：origin → "tool"、mainSessionId → ""）。 */
 export function toRegisteredEntryData(
-  record: { id: string; agent: string; taskPrompt: string; slug: string; origin?: string; parentRunId?: string; stepIndex?: number; modelSource?: SubagentModelSource; mainSessionId?: string; parentSubagentId?: string; depth: number; startedAt: number },
+  record: { id: string; agent: string; task: string; slug: string; origin?: string; parentRunId?: string; stepIndex?: number; modelSource?: SubagentModelSource; mainSessionId?: string; parentSubagentId?: string; depth: number; startedAt: number },
 ): SubagentRegisteredEntryData {
   return {
     v: SUBAGENT_RECORD_ENTRY_VERSION,
     kind: "registered",
     id: record.id,
     agent: record.agent,
-    task: record.taskPrompt,
+    task: record.task,
     slug: record.slug,
     origin: record.origin === "workflow" ? "workflow" : "tool",
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
@@ -48,11 +48,11 @@ export function toRegisteredEntryData(
 }
 
 /** v2 终态条目构造载荷（终局写点共用输入范围——SubagentState 的统计/终局域字段子集）。 */
-export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态条目构造载荷契约——自 subagent-store-terminal 原样搬迁（拆文件非新抽象），读侧消费 = subagent-store-rounds
+export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态条目构造载荷契约——自 subagent-store-terminal 原样搬迁（拆文件非新抽象），读侧消费 = subagent-store-turns
   id: string;
   status: string;
   stopReason?: SubagentStopReason;
-  outcome?: SubagentView["outcome"];
+  turnOutcome?: SubagentView["turnOutcome"];
   error?: string;
   turnCount: number;
   totalTokens: number;
@@ -73,9 +73,9 @@ export interface SettledEntrySource { // oe-exempt:20261001:framework:v2 终态�
 export function settledEntrySourceOf(record: SubagentState): SettledEntrySource {
   return {
     id: record.id,
-    status: record.executionPhase,
+    status: record.status,
     stopReason: record.stopReason,
-    outcome: record.settlementOutcome,
+    turnOutcome: record.settlementOutcome,
     error: record.error !== undefined && record.error.length > 0 ? record.error : undefined,
     turnCount: record.turnCount,
     totalTokens: record.totalTokens,
@@ -97,7 +97,7 @@ export function toSettledEntryData(source: SettledEntrySource, endedAt: number):
     id: source.id,
     status: "idle",
     stopReason: source.stopReason ?? "interrupted-by-restart",
-    ...(source.outcome !== undefined ? { outcome: source.outcome } : {}),
+    ...(source.turnOutcome !== undefined ? { turnOutcome: source.turnOutcome } : {}),
     ...(source.error !== undefined ? { error: source.error } : {}),
     endedAt,
     turns: source.turnCount,
@@ -126,7 +126,7 @@ export function summarizeResultForJournal(result: string | undefined): string | 
 }
 
 /** v2 条目定界状态（registered 定界 + settled 幂等证据）。 */
-export interface V2EntryState { // oe-exempt:20261001:framework:v2 条目定界扫描产物契约——自 subagent-store-terminal 原样搬迁（拆文件非新抽象），消费方 = subagent-store / subagent-store-rounds
+export interface V2EntryState { // oe-exempt:20261001:framework:v2 条目定界扫描产物契约——自 subagent-store-terminal 原样搬迁（拆文件非新抽象），消费方 = subagent-store / subagent-store-turns
   registered: boolean;
   settled: boolean;
   /** 末条 settled 条目的停因（D4 双面证据第二条的判别输入——interrupted 族条目
@@ -209,8 +209,8 @@ export function buildAdoptedSettledEntry(
     status: "idle",
     stopReason,
     endedAt: now,
-    turns: fold.roundIdle?.turns ?? 0,
-    totalTokens: fold.roundIdle?.totalTokens ?? 0,
+    turns: fold.turnReceipt?.turns ?? 0,
+    totalTokens: fold.turnReceipt?.totalTokens ?? 0,
     model: undefined,
     thinkingLevel: undefined,
     ...(bound !== undefined ? { engine: bound.engine } : {}),
@@ -255,8 +255,8 @@ export function buildAdoptedSettledEvent(
     ts: now,
     stopReason,
     endedAt: now,
-    turns: fold.roundIdle?.turns ?? 0,
-    totalTokens: fold.roundIdle?.totalTokens ?? 0,
+    turns: fold.turnReceipt?.turns ?? 0,
+    totalTokens: fold.turnReceipt?.totalTokens ?? 0,
   };
 }
 
@@ -273,7 +273,7 @@ export function buildAdoptedManifestProjection(
   return {
     id,
     mainSessionId: identity.mainSessionId || "",
-    agentName: identity.agent,
+    agent: identity.agent,
     status: "running", // legacy 三态词形：无 closedReason → running（executionStatus 承载两态权威词）
     executionStatus: "idle",
     // [W4 收敛] 收编停因上派生视图：sweep 判据第三级（findAdoptedStopReasonSync）经它把
@@ -320,7 +320,7 @@ export function buildCreatedEventPayload(
     ts: record.startedAt,
     id: record.id,
     agent: record.agent,
-    task: record.taskPrompt,
+    task: record.task,
     slug: record.slug,
     origin: record.origin === "workflow" ? "workflow" : "tool",
     ...(record.parentRunId !== undefined ? { parentRunId: record.parentRunId } : {}),
@@ -330,7 +330,6 @@ export function buildCreatedEventPayload(
     mainSessionId: record.mainSessionId ?? "",
     ...(record.parentSubagentId !== undefined ? { parentSubagentId: record.parentSubagentId } : {}),
     depth: record.depth,
-    mode: record.mode,
     startedAt: record.startedAt,
     // 事件流自承载绑定侧的独有字段（.record-binding 退场的前置）：模型/档位/worktree
     // 在创建期已知，写入本事件；缺省不落键（undefined = 未指定语义）。
@@ -345,19 +344,21 @@ export function buildCreatedEventPayload(
  * 引擎域签名对比（reportSessionTransition 写点——D3 表行 2）。归一形态：pi record
  * 的 engineHandle 缺省 = 空 sessionRef 桶（写入与对比共用同一归一，避免「record
  * 缺省 undefined vs 写入归一值」的伪差异把每次过程 transition 都误判为引擎域变化，
- * 事件流随高频调用放大）。签名三元组 = sessionFile/engine/engineHandle；**epoch
- * 不参与签名**——epoch 递增由 record-reopened 帧单点承载（D3 表行 6），reopen 后
+ * 事件流随高频调用放大）。签名三元组 = sessionFile/engine/engineHandle；**世代
+ * 不参与签名**——世代递增由 record-reopened 帧单点承载（D3 表行 6），reopen 后
  * 的 transition 再落 bound 帧会重复表达同一迁移。
+ * [Batch C-8] engineHandle.poolKey 字段删除（恒 'shared'；旧 bound 帧的 poolKey 键
+ * 读侧忽略——签名对比只比新形状归一值）。
  */
 export function isBoundSignatureUnchanged(
-  bound: { sessionFile: string; engine: string; engineHandle: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string } } | undefined,
+  bound: { sessionFile: string; engine: string; engineHandle: { sessionRef: Record<string, string>; eventsPath?: string } } | undefined,
   sessionFile: string | undefined,
   engine: string | undefined,
   engineHandle: SubagentState["engineHandle"],
 ): boolean {
   if (bound === undefined) return false;
   const normEngine = engine ?? "pi";
-  const normHandle = engineHandle ?? { sessionRef: {}, poolKey: "shared" };
+  const normHandle = engineHandle ?? { sessionRef: {} };
   return (
     bound.sessionFile === (sessionFile ?? "") &&
     bound.engine === normEngine &&
@@ -376,8 +377,8 @@ export function buildBoundEventPayload(
     // 写侧同源裁决：损坏 record（有锚无 engine）不得被写成 engine='pi'——那是把
     // 读数损坏固化成合法词形；正常 pi record 仍按缺省写 pi。
     engine: resolveEngineRouteId(record, record.id),
-    engineHandle: record.engineHandle ?? { sessionRef: {}, poolKey: "shared" },
-    epoch: record.reopenGeneration ?? 0,
+    engineHandle: record.engineHandle ?? { sessionRef: {} },
+    reopenGeneration: record.reopenGeneration ?? 0,
   };
 }
 

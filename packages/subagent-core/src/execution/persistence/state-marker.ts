@@ -3,11 +3,11 @@
 // record 绑定 sidecar（`.record-binding`）单一入口 + 落定词汇类型。
 //
 // [身份换源第二步] 读侧现状：身份域与统计域的读源 = 事件流折叠（subagent-store.scanFile
-// 的 identityFromFoldByFile / receiptStatisticsFromFold / hydrateReviveBaseline）——
+// 的 identityFromFoldByFile / receiptStatisticsFromFold / hydrateResumeBaseline）——
 // 本文件的 readRecordBinding 只剩写侧 merge-or-create 消费（subagent-store-terminal 的
 // persistSettleSnapshot / updateRecordBinding）；binding 写点（spawn 回填 / settle 快照
 // / reopen）仍在，写点退场是后续批次。`.state`/`.finalized`/`.cancelled` 落定 sidecar
-// 全族已退场（③）——落定由 `record-settled` / `record-execution-idle` 事件帧承载，
+// 全族已退场（③）——落定由 `record-settled` / `record-turn-ended` 事件帧承载，
 // BindingMarker 只剩内存落定词汇（折叠派生视图 stateMarkerFromFold 的产物形态）。
 //
 // 清理：`.record-binding` 随子代理会话文件族归删主会话级联删除（runtime
@@ -19,8 +19,8 @@ import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
 
-import type { SubagentEpoch, SubagentOrigin, TranscriptRef } from "../domain/subagent-types.ts";
-import type { SubagentAbandonedRoundDiskMark } from "./subagent-events.ts";
+import type { SubagentReopenGeneration, SubagentOrigin, TranscriptRef } from "../domain/subagent-types.ts";
+import type { SubagentAbandonedTurnDiskMark } from "./subagent-events.ts";
 
 const logger = getLogger("subagents");
 
@@ -40,7 +40,7 @@ export type SettlementVocabulary = "idle" | "finalized" | "cancelled";
 
 /**
  * 内存落定词汇（折叠派生视图 {@link ../subagent-store-rebuild.stateMarkerFromFold} 的产物
- * 形态——`.state` sidecar 已退场，落定由 `record-settled` / `record-execution-idle`
+ * 形态——`.state` sidecar 已退场，落定由 `record-settled` / `record-turn-ended`
  * 事件帧承载，本类型不再是磁盘格式；现役产物只含 status:"idle" 形态）。
  */
 export interface BindingMarker {
@@ -58,7 +58,7 @@ export interface BindingMarker {
 
 /**
  * 绑定 sidecar 载荷（v1）。字段集 = subagent-store 磁盘重建 light record 所需的
- * 全部身份域（IdentityHeaderRecon 派生视图源）+ 对话形态域（round）。
+ * 全部身份域（IdentityHeaderRecon 派生视图源）+ 对话形态域（turn）。
  * undefined 字段经 JSON.stringify 自然缺省（读侧检查归一）。
  * [modeless 波1] chatMode 字段停写删除（legacy binding 残留键读侧自然忽略——
  * 万物可续语义与旧「缺省归 chat」天然一致，零迁移）。
@@ -76,11 +76,9 @@ export interface RecordBinding {
   agent: string;
   task: string;
   slug: string;
-  /** 执行模式（窄字面量跟随 types.ts ExecutionMode 现值；扩展时随 schema v2）。 */
-  mode: "background";
   startedAt: number;
   /** 已完成对话回合数（绑定写时点快照；回填点早于回合结束 +1，恢复值可滞后一拍）。 */
-  round?: number;
+  turn?: number;
   /**
    * 模型留痕（R4/D6-① 可选化）：undefined = 用户未指定模型（引擎自身缺省解析）。
    * 读侧检查（normalizeOptionalBindingFields）对存量 binding 的空串残留归一 undefined
@@ -123,10 +121,11 @@ export interface RecordBinding {
   /**
    * [永久会话模型 §3.2.3 / u-foundation 类型范围] 世代计数（reopen 防撞）：常态
    * undefined（与 0 同义），reopen 时 +1。**随 binding 持久化是硬要求**——防撞
-   * 依赖跨重启单调，丢 epoch 会被二次 reopen 击穿（notifyId `id:epoch:round`
-   * 防撞维度）。undefined（存量 binding）= epoch 0。
+   * 依赖跨重启单调，丢世代会被二次 reopen 击穿（notifyId `id:epoch:round`
+   * 防撞维度，数字段格式不变）。undefined（存量 binding）= 世代 0。
+   * [Batch C-5 改名] 旧冻结键 `epoch` 读侧忽略（不映射——存量 binding 归世代 0）。
    */
-  epoch?: SubagentEpoch;
+  reopenGeneration?: SubagentReopenGeneration;
   /**
    * [§3.2.6 / u-foundation 类型范围] 对话记录指针（引擎中立判别联合，pi=sessionFile /
    * zcode=sessionId+dbPath）——binding 是锚的持久化承载面之一（内存 record 同名
@@ -136,13 +135,14 @@ export interface RecordBinding {
   transcriptRef?: TranscriptRef;
   /**
    * [§3.2.7 / u-foundation 类型范围] 放弃回合标记（通知 gate ②判据，单槽，随 binding
-   * 持久化）：abort 时置在途回合 {epoch, round}；reopen（epoch+1）后残留自然失效。
-   * null 与 undefined 同义（无标记）。
-   * [B5 泛词消歧 A7] 磁盘形状（冻结键 `epoch` 字节不变）；内存源
-   * （SubagentAbandonedRoundMark.reopenGeneration）经 abandonedRoundMarkToDiskMark
-   * 写点映射（单源在 subagent-events.ts）。
+   * 持久化）：abort 时置在途回合 {reopenGeneration, turn}；reopen（世代 +1）后残留
+   * 自然失效。null 与 undefined 同义（无标记）。
+   * [Batch B/C 改名] 键名 `lastAbandonedTurn`（旧键 `lastAbandonedRound` 归一兼容读）；
+   * 磁盘形状键 `reopenGeneration`/`turn`（旧形状 `epoch`/`round` 读侧忽略，见
+   * SubagentAbandonedTurnDiskMark）；内存源经 abandonedTurnMarkToDiskMark 写点映射
+   * （单源在 subagent-events.ts）。
    */
-  lastAbandonedRound?: SubagentAbandonedRoundDiskMark | null;
+  lastAbandonedTurn?: SubagentAbandonedTurnDiskMark | null;
 }
 
 /**
@@ -210,23 +210,23 @@ function isTranscriptRefShape(v: unknown): v is TranscriptRef {
 }
 
 /**
- * [u-foundation] binding 载荷的 lastAbandonedRound 运行时检查（单槽标记：
- * {epoch: number, round: number}；null 视为合法「无标记」形态——与 undefined
- * 同义，见 RecordBinding.lastAbandonedRound 注释）。
+ * [u-foundation] binding 载荷的 lastAbandonedTurn 运行时检查（单槽标记：
+ * {reopenGeneration: number, turn: number}；null 视为合法「无标记」形态——与 undefined
+ * 同义，见 RecordBinding.lastAbandonedTurn 注释）。
  */
-function isAbandonedRoundMarkShape(v: unknown): v is SubagentAbandonedRoundDiskMark {
+function isAbandonedTurnMarkShape(v: unknown): v is SubagentAbandonedTurnDiskMark {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
   const r = v as Record<string, unknown>;
-  return typeof r.epoch === "number" && typeof r.round === "number";
+  return typeof r.reopenGeneration === "number" && typeof r.turn === "number";
 }
 
 /**
  * 读 record 绑定 sidecar。
  *
  * 返回 undefined：文件缺失 / JSON 损坏 / 版本不识别 / 关键身份域缺失或类型非法
- * （subagentId/agent/task/mode/startedAt 是重建 light record 的最低要求，残缺载荷
+ * （subagentId/agent/task/startedAt 是重建 light record 的最低要求，残缺载荷
  * 拒绝重建——与 rebuildEntryRecord 的损坏 entry 跳过语义同向，不把损坏残留误判成
- * 可恢复身份）。可选域（mainSessionId/parentSubagentId/round/thinkingLevel）类型非法
+ * 可恢复身份）。可选域（mainSessionId/parentSubagentId/turn/thinkingLevel）类型非法
  * 时归一 undefined，不影响整体判读。
  *
  * @param sessionFile 锚基底路径（pi = 子 session.jsonl；zcode = zcodeAnchorBasePath
@@ -257,7 +257,7 @@ export function readRecordBinding(sessionFile: string): RecordBinding | undefine
     parentSubagentId: optional.parentSubagentId,
     depth: optional.depth,
     slug: optional.slug,
-    round: optional.round,
+    turn: optional.turn,
     model: optional.model,
     thinkingLevel: optional.thinkingLevel,
     worktree: parsed.worktree === true,
@@ -267,46 +267,55 @@ export function readRecordBinding(sessionFile: string): RecordBinding | undefine
     totalTokens: optional.totalTokens,
     turns: optional.turns,
     endedAt: optional.endedAt,
-    epoch: optional.epoch,
+    reopenGeneration: optional.reopenGeneration,
     transcriptRef: optional.transcriptRef,
-    lastAbandonedRound: optional.lastAbandonedRound,
+    lastAbandonedTurn: optional.lastAbandonedTurn,
   };
 }
 
 /**
- * [Batch A 兼容读] 旧 `.record-binding` 载荷键名归一：recordId / rootSessionId /
- * parentRecordId → subagentId / mainSessionId / parentSubagentId（写侧只写新键，
- * 磁盘旧 binding 零改写）。
+ * [Batch A + Batch B/C 兼容读] 旧 `.record-binding` 载荷键名归一：recordId /
+ * rootSessionId / parentRecordId → subagentId / mainSessionId / parentSubagentId；
+ * round → turn、lastAbandonedRound → lastAbandonedTurn（Batch B「旧名读侧兼容」）。
+ * 旧 `epoch` 键按 Batch C-5 裁决**读侧忽略**（不映射，存量 binding 归世代 0）。
+ * 写侧只写新键，磁盘旧 binding 零改写。
  */
 function normalizeLegacyBindingKeys(raw: Record<string, unknown>): Record<string, unknown> {
-  if (raw.recordId === undefined && raw.rootSessionId === undefined && raw.parentRecordId === undefined) {
-    return raw;
+  const { recordId, rootSessionId, parentRecordId, round, epoch: _epoch, lastAbandonedRound, ...rest } = raw;
+  void _epoch;
+  if (
+    recordId === undefined && rootSessionId === undefined && parentRecordId === undefined &&
+    round === undefined && lastAbandonedRound === undefined
+  ) {
+    return rest;
   }
-  const { recordId, rootSessionId, parentRecordId, ...rest } = raw;
   return {
     ...rest,
     ...(rest.subagentId === undefined && recordId !== undefined ? { subagentId: recordId } : {}),
     ...(rest.mainSessionId === undefined && rootSessionId !== undefined ? { mainSessionId: rootSessionId } : {}),
     ...(rest.parentSubagentId === undefined && parentRecordId !== undefined ? { parentSubagentId: parentRecordId } : {}),
+    ...(rest.turn === undefined && round !== undefined ? { turn: round } : {}),
+    ...(rest.lastAbandonedTurn === undefined && lastAbandonedRound !== undefined ? { lastAbandonedTurn: lastAbandonedRound } : {}),
   };
 }
 
 /**
- * 身份必填域检查 + 映射（subagentId/agent/task/mode/startedAt 是重建 light record
- * 的最低要求，残缺载荷拒绝重建）。检查表达式自 readRecordBinding 原样搬移：短路
+ * 身份必填域检查 + 映射（subagentId/agent/task/startedAt 是重建 light record 的最低
+ * 要求，残缺载荷拒绝重建）。检查表达式自 readRecordBinding 原样搬移：短路
  * 求值顺序与判读结果逐字节等价（C-data-20 解析权威）；校验通过后在本函数内完成
  * 必填域收窄映射（抽成纯布尔检查会丢失调用方的 TS 属性收窄）。
+ * [Batch B-4] mode 必填域随 ExecutionMode 字段删除退出（存量 binding 的 mode 键
+ * 读侧自然忽略）。
  */
 function projectValidatedIdentityFields(
   parsed: Partial<RecordBinding>,
-): Pick<RecordBinding, "subagentId" | "agent" | "task" | "mode" | "startedAt"> | undefined {
+): Pick<RecordBinding, "subagentId" | "agent" | "task" | "startedAt"> | undefined {
   if (
     parsed.v !== 1 ||
     typeof parsed.subagentId !== "string" ||
     parsed.subagentId === "" ||
     typeof parsed.agent !== "string" ||
     typeof parsed.task !== "string" ||
-    (parsed.mode !== "background") ||
     typeof parsed.startedAt !== "number"
   ) {
     return undefined;
@@ -315,7 +324,6 @@ function projectValidatedIdentityFields(
     subagentId: parsed.subagentId,
     agent: parsed.agent,
     task: parsed.task,
-    mode: parsed.mode,
     startedAt: parsed.startedAt,
   };
 }
@@ -334,7 +342,7 @@ function normalizeOptionalBindingFields(
   | "parentSubagentId"
   | "depth"
   | "slug"
-  | "round"
+  | "turn"
   | "model"
   | "thinkingLevel"
   | "origin"
@@ -343,18 +351,18 @@ function normalizeOptionalBindingFields(
   | "totalTokens"
   | "turns"
   | "endedAt"
-  | "epoch"
+  | "reopenGeneration"
   | "transcriptRef"
-  | "lastAbandonedRound"
+  | "lastAbandonedTurn"
 > {
   return {
     mainSessionId: strOrUndefined(parsed.mainSessionId),
     parentSubagentId: strOrUndefined(parsed.parentSubagentId),
     depth: numOr(parsed.depth, 0),
     slug: strOr(parsed.slug, ""),
-    round: numOrUndefined(parsed.round),
+    turn: numOrUndefined(parsed.turn),
     // [R4/D6-③] model 空串归一缺席：undefined/缺省/""（存量 binding 空串残留）→
-    // undefined = 用户未指定——空串若复活进 record，「压掉 defaultModelSelection」
+    // undefined = 用户未指定——空串若回流进 record，「压掉 defaultModelSelection」
     // 经 taskSpec 空串带键路径静默回归（禁空串哨兵，持久化读写两侧纪律）。
     model: modelOrUndefined(parsed.model),
     thinkingLevel: strOrUndefined(parsed.thinkingLevel),
@@ -371,10 +379,10 @@ function normalizeOptionalBindingFields(
     turns: numOrUndefined(parsed.turns),
     endedAt: numOrUndefined(parsed.endedAt),
     // [u-foundation] 永久会话模型三字段：number / shape 检查（非法/缺省 → undefined
-    // = 不派生，存量 binding 零迁移；lastAbandonedRound 的 null 是合法「无标记」）。
-    epoch: numOrUndefined(parsed.epoch),
+    // = 不派生，存量 binding 零迁移；lastAbandonedTurn 的 null 是合法「无标记」）。
+    reopenGeneration: numOrUndefined(parsed.reopenGeneration),
     transcriptRef: transcriptRefOrUndefined(parsed.transcriptRef),
-    lastAbandonedRound: abandonedRoundOrUndefined(parsed.lastAbandonedRound),
+    lastAbandonedTurn: abandonedTurnOrUndefined(parsed.lastAbandonedTurn),
   };
 }
 
@@ -423,11 +431,11 @@ function transcriptRefOrUndefined(v: TranscriptRef | undefined): TranscriptRef |
 }
 
 /** 放弃回合标记检查（null 是合法「无标记」；非法/缺省 → undefined，§3.2.7 单槽）。 */
-function abandonedRoundOrUndefined(
-  v: SubagentAbandonedRoundDiskMark | null | undefined,
-): SubagentAbandonedRoundDiskMark | null | undefined {
+function abandonedTurnOrUndefined(
+  v: SubagentAbandonedTurnDiskMark | null | undefined,
+): SubagentAbandonedTurnDiskMark | null | undefined {
   if (v === null) return null;
-  return isAbandonedRoundMarkShape(v) ? v : undefined;
+  return isAbandonedTurnMarkShape(v) ? v : undefined;
 }
 
 /**

@@ -13,7 +13,7 @@ import {
   SUBAGENT_STATUS_ALL,
   deriveClosedDisplay,
   type FailureCause,
-  type SubagentLastRound,
+  type SubagentLastTurn,
   type Subagent,
   type SubagentStatus,
 } from '../subagent'
@@ -42,13 +42,13 @@ describe('deriveClosedDisplay（legacy 终态三分色，扩值不回归）', ()
   })
 })
 
-// ── [subagent-observability §3.3.3⑤(c) / plan-review F4] lastRound wire 契约 ──
+// ── [subagent-observability §3.3.3⑤(c) / plan-review F4] lastTurn wire 契约 ──
 
-describe('Subagent.lastRound wire 契约（u-foundation F4——字段存在性 + re-export 类型可达）', () => {
-  it('lastRound 字段在 shared 契约上可达（消费方数据自 shared 类型导出，防 mock 自造字段假绿）', () => {
-    // 类型层验证：lastRound?: SubagentLastRound 在 Subagent 上（编译期承载，
+describe('Subagent.lastTurn wire 契约（u-foundation F4——字段存在性 + re-export 类型可达）', () => {
+  it('lastTurn 字段在 shared 契约上可达（消费方数据自 shared 类型导出，防 mock 自造字段假绿）', () => {
+    // 类型层验证：lastTurn?: SubagentLastTurn 在 Subagent 上（编译期承载，
     // 运行时构造一次完整载荷证明形状可满足）。
-    const lastRound: SubagentLastRound = {
+    const lastTurn: SubagentLastTurn = {
       engineStopReason: 'error',
       failure: {
         class: 'provider',
@@ -71,17 +71,17 @@ describe('Subagent.lastRound wire 契约（u-foundation F4——字段存在性 
       slug: 'x',
       task: 't',
       status: 'idle',
-      lastRound,
+      lastTurn,
     }
     // wire 往返保真（跨进程载荷逐字序列化）。
     const wire = JSON.parse(JSON.stringify(record)) as Subagent
-    expect(wire.lastRound?.engineStopReason).toBe('error')
-    expect(wire.lastRound?.failure?.class).toBe('provider')
-    expect(wire.lastRound?.failure?.kind).toBe('rate_limited')
+    expect(wire.lastTurn?.engineStopReason).toBe('error')
+    expect(wire.lastTurn?.failure?.class).toBe('provider')
+    expect(wire.lastTurn?.failure?.kind).toBe('rate_limited')
   })
 
   it('FailureCause 类型自 shared re-export 可达（sdk 权威的 type-only 通道——renderer 红点判据数据源）', () => {
-    // 红点判据（红 = lastRound.failure 非空且非 user.cancelled）的判别输入形态：
+    // 红点判据（红 = lastTurn.failure 非空且非 user.cancelled）的判别输入形态：
     // failure 存在 + kind !== 'cancelled'。判据经函数形参表达——判据消费的 wire
     // 值是全类联合，字面常量会被 TS 按 class 判别立即收窄、对 provider 类产生
     // 无重叠误报。
@@ -99,7 +99,7 @@ describe('Subagent.lastRound wire 契约（u-foundation F4——字段存在性 
   })
 
   it('被接管轮形态：engineStopReason 无值 + promptDisposition=handled + 无 failure（§3.3.1 第三形态的契约承载）', () => {
-    const takenOver: SubagentLastRound = { promptDisposition: 'handled', result: '' }
+    const takenOver: SubagentLastTurn = { promptDisposition: 'handled', result: '' }
     expect(takenOver.engineStopReason).toBeUndefined()
     expect(takenOver.failure).toBeUndefined()
     expect(takenOver.promptDisposition).toBe('handled')

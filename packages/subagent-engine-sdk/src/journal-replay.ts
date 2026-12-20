@@ -299,8 +299,8 @@ function applyTurnEnd(record: ReplayRecordView): void {
  * （无 errors 字段，缺省 undefined 视为空）。lastError = 最后追加的非空 message
  * ——数组 append-only 且项非空，尾项即「最后一个非空轮失败」。
  *
- * [subagent-observability u3] 导出给 core 轮终写点（subagent-store-rounds 失败轮
- * settlement）复用——u2 移交的「settleRound 直写 rec.lastError 绕过 errors 数组」
+ * [subagent-observability u3] 导出给 core 轮终写点（subagent-store-turns 失败轮
+ * settlement）复用——u2 移交的「settleTurn 直写 rec.lastError 绕过 errors 数组」
  * 收编：轮终失败事实与流内 error 事件走同一入账通道，写点单点（双写漂移防线）。
  */
 export function appendErrorFact(record: ReplayRecordView, message: string | undefined | null): void {

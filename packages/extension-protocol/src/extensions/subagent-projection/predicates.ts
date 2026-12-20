@@ -29,12 +29,12 @@ export interface SubagentFailureLike { // oe-exempt:20261029:framework:SDK 判�
 export interface SubagentProjectionRecord { // oe-exempt:20261029:framework:SDK 判据入参契约——两侧 record 形状子集（零运行时依赖、不 import 两侧词表），消费方结构类型匹配、永不 implements
   status: string
   stopReason?: string
-  lastRound?: { failure?: SubagentFailureLike }
+  lastTurn?: { failure?: SubagentFailureLike }
 }
 
 /**
  * 占用谓词（「正在跑」严格口径）：running 且无轮收条停因（「轮收条已写 = 本轮不在途」
- * 的等价信号——轮始清点族在翻 running 时清 stopReason，settleRound 轮终写入停因，
+ * 的等价信号——轮始清点族在翻 running 时清 stopReason，settleTurn 轮终写入停因，
  * 信号由 stopReason 字段承载）。带停因的 running（轮收条残留）不算占用。
  */
 export function isRunningProjection(record: SubagentProjectionRecord): boolean {
@@ -42,15 +42,15 @@ export function isRunningProjection(record: SubagentProjectionRecord): boolean {
 }
 
 /**
- * 失败轮判据：lastRound.failure 存在且非 user.cancelled（FailureCause 存在即失败轮；
- * user.cancelled 是用户主动中止非失败）。返回该 lastRound 供展示消费（泛型保留两侧
- * 各自的 lastRound 载荷类型）；非失败轮返回 undefined。
+ * 失败轮判据：lastTurn.failure 存在且非 user.cancelled（FailureCause 存在即失败轮；
+ * user.cancelled 是用户主动中止非失败）。返回该 lastTurn 供展示消费（泛型保留两侧
+ * 各自的 lastTurn 载荷类型）；非失败轮返回 undefined。
  */
-export function failedRoundOf<T extends SubagentProjectionRecord>(record: T): T['lastRound'] | undefined {
-  const failure = record.lastRound?.failure
+export function failedTurnOf<T extends SubagentProjectionRecord>(record: T): T['lastTurn'] | undefined {
+  const failure = record.lastTurn?.failure
   if (failure === undefined) return undefined
   if (failure.class === 'user' && failure.kind === 'cancelled') return undefined
-  return record.lastRound
+  return record.lastTurn
 }
 
 /**

@@ -43,10 +43,10 @@ export interface MemberEdgeRecord { // oe-exempt:20261214:framework:store 边沿
   readonly id: string;
   readonly groupId?: string;
   readonly parentSubagentId?: string;
-  readonly executionPhase: "running" | "idle";
+  readonly status: "running" | "idle";
   readonly stopReason?: string;
   readonly reopenGeneration?: number;
-  readonly roundIndex?: number;
+  readonly turnIndex?: number;
 }
 
 /** 组成员的 tracker 表事实（GroupMemberFacts + 展示与交付面字段）。 */
@@ -152,9 +152,9 @@ function recordLedgerCovered(fold: GroupLedgerFold, groupId: string, members: un
   for (const m of members) {
     if (!m || typeof m !== "object") continue;
     const f = m as Record<string, unknown>;
-    if (typeof f.subagentId !== "string" || typeof f.epoch !== "number" || typeof f.round !== "number") continue;
+    if (typeof f.subagentId !== "string" || typeof f.reopenGeneration !== "number" || typeof f.turn !== "number") continue;
     const stopReason = typeof f.stopReason === "string" ? f.stopReason : undefined;
-    for (const key of coveredKeysOfMemberFact({ id: f.subagentId, epoch: f.epoch, round: f.round, stopReason })) {
+    for (const key of coveredKeysOfMemberFact({ id: f.subagentId, reopenGeneration: f.reopenGeneration, turn: f.turn, stopReason })) {
       set.add(key);
     }
   }
@@ -303,9 +303,9 @@ export class GroupTracker {
     const groupId = record.groupId;
     const member: TrackedGroupMember = {
       id: record.id,
-      epoch: record.reopenGeneration ?? 0,
-      round: record.roundIndex ?? 0,
-      status: record.executionPhase,
+      reopenGeneration: record.reopenGeneration ?? 0,
+      turn: record.turnIndex ?? 0,
+      status: record.status,
       ...(record.stopReason !== undefined ? { stopReason: record.stopReason } : {}),
       slug: this.slugOf(record),
       agent: this.agentOf(record),
@@ -318,10 +318,10 @@ export class GroupTracker {
     }
     table.set(member.id, member);
 
-    // [攻击轮 A4] register / round-started 时该成员必然 running（store 机器保证）→
+    // [攻击轮 A4] register / turn-started 时该成员必然 running（store 机器保证）→
     // 全 idle 判据恒 false → 不可能触发 due：零账本读（R4「每次交付读一次」——账本读
     // 收敛到可能落定的边沿与 session_start 对账时点，不在必然 running 的边沿付 O(账本)）。
-    if (edge === "register" || edge === "round-started") return;
+    if (edge === "register" || edge === "turn-started") return;
 
     // [攻击轮 A5] interrupted-by-parent（父 fork/new 拆树）的 skip 在 isGroupDue 内
     // 按成员豁免事实贡献，不在此提前 return——同组其余成员的未覆盖事实仍要在本边沿
@@ -459,12 +459,12 @@ function parseSubagentEventLines(content: string): SubagentEvent[] {
   return events;
 }
 
-/** [trackedMemberOf 拆分] 停因选择（攻击轮 A2）：settled（收终事实）优先于 roundIdle（过程事实）；
+/** [trackedMemberOf 拆分] 停因选择（攻击轮 A2）：settled（收终事实）优先于 turnReceipt（过程事实）；
  *  fold 仍 running = 本世代在途回合已死 → interrupted-by-restart。完成过回合后被中断的成员
  *  （fold 同持两帧）必须报中断停因，报成回合停因会把中断伪装成 ok。 */
 function memberStopReasonOf(foldState: SubagentEventFoldState): string | undefined {
   if (foldState.status === "running") return "interrupted-by-restart";
-  return foldState.settled?.stopReason ?? foldState.roundIdle?.stopReason;
+  return foldState.settled?.stopReason ?? foldState.turnReceipt?.stopReason;
 }
 
 /** [rebuildMembersFromRecordFile 拆分] fold → 组成员表条目（identity/parent 不符 → undefined）。 */
@@ -479,8 +479,8 @@ function trackedMemberOf(
   const stopReason = memberStopReasonOf(foldState);
   const member: TrackedGroupMember = {
     id,
-    epoch: foldState.epoch ?? 0,
-    round: foldState.round ?? 0,
+    reopenGeneration: foldState.reopenGeneration ?? 0,
+    turn: foldState.turn ?? 0,
     status: "idle",
     ...(stopReason !== undefined ? { stopReason } : {}),
     slug: identity.slug,

@@ -332,11 +332,11 @@ export class RemoteEngine implements EnginePort {
         // [时序窗登记（S1 验收实测修订）] 本合成 outcome 携 error + exitCode null，且
         // 其到达消费方的时间由 pi 停回合收敛链决定：SIGTERM → trap-flush → 退出实测
         // 可达 15s（收敛 30s 兜底窗内为**常态路径**，非窄窗）。原「CAS 恒先行、窗极窄」
-        // 断言在 cancel → 用户 message revive 场景不成立：cancelBackground 的 settle
-        // 不再终态化 record（idle + interrupted，可随时 revive），15s 窗口内 message
+        // 断言在 cancel → 用户 message resume 场景不成立：cancelBackground 的 settle
+        // 不再终态化 record（idle + interrupted，可随时 resume），15s 窗口内 message
         // 即把 status 翻回 running——本 outcome 到达时 status 检查失守，须由
         // Continuation 侧回合身份校验（activeRunId）丢弃迟到应答（S1 P1 修复②，
-        // conversation-continuation.ts dispatchRoundAsync handlers）。
+        // conversation-continuation.ts dispatchTurnAsync handlers）。
         return {
           handle: { data: this.synthesizeHandle(ctx) },
           outcome: abortedRunOutcome(this.id, subagentId, err),

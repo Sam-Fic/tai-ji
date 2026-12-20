@@ -440,10 +440,10 @@ export class SubagentsListComponent implements Component {
     return ` (${start + 1}-${end}/${len})`;
   }
 
-  /** footer 的取消提示（仅 running 时显示）。 */
+  /** footer 的取消提示（仅 running 时显示）。[Batch B-4] record.mode 判位随字段删除退役（唯一形态 background）。 */
   private cancelHint(record: SubagentView | null): string {
     if (!record || record.status !== "running") return "";
-    return record.mode === "background" ? " · x stop" : " · x stop (hint)";
+    return " · x stop";
   }
 
   /**
@@ -610,7 +610,8 @@ export class SubagentsListComponent implements Component {
       ? ` · stopped: ${record.stopReason}`
       : "";
     content.push(truncLine(
-      t.fg("dim", `${record.id} · ${record.mode} · ${record.status}${stopPart} · ${record.turns} turns · ${formatTokens(record.totalTokens)}`),
+      // [Batch B-4] record.mode 段随字段删除退役（唯一形态 background 无信息量）。
+      t.fg("dim", `${record.id} · ${record.status}${stopPart} · ${record.turns} turns · ${formatTokens(record.totalTokens)}`),
       width,
     ));
     // 元数据：第 2 行 model + thinking（括号分组）

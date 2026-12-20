@@ -943,7 +943,7 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
   const baseParams = (h: Harness, overrides: Partial<SpawnRunParams> = {}): SpawnRunParams => ({
     subagentId: "rec-ack-1",
     task: "integrate me",
-    agentName: "ack-agent",
+    agent: "ack-agent",
     model: "prov/model-1",
     sessionDir: h.sessionDir,
     cwd: h.rootDir,
@@ -1132,7 +1132,7 @@ if (mode === "silent") { setInterval(() => {}, 1000); } // 零输出形态：不
       const childEnv: Record<string, string> = {};
       applyIdentityEnvToChildEnv(
         childEnv,
-        { subagentId: "rec-1", agentName: "agent-a", task: "z".repeat(3000), cwd: "/w" },
+        { subagentId: "rec-1", agent: "agent-a", task: "z".repeat(3000), cwd: "/w" },
         {},
       );
       expect(childEnv.PI_SUBAGENT_TASK).toBe(`${"z".repeat(2000)}…[truncated 1000 chars]`);

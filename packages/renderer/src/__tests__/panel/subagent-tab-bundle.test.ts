@@ -455,13 +455,13 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  // ── 轮收条事实展示（subagent-observability §3.4 u8：lastRound.failure + 被接管标注）──
+  // ── 轮收条事实展示（subagent-observability §3.4 u8：lastTurn.failure + 被接管标注）──
 
-  it('轮收条失败分类：lastRound.failure 在场 → 标题栏渲染 class.kind 点拼（danger 色档）', async () => {
+  it('轮收条失败分类：lastTurn.failure 在场 → 标题栏渲染 class.kind 点拼（danger 色档）', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({
         status: 'idle',
-        lastRound: {
+        lastTurn: {
           engineStopReason: 'error',
           failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', raw: 'rpm 101/100' },
         },
@@ -482,7 +482,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({
         status: 'idle',
-        lastRound: {
+        lastTurn: {
           engineStopReason: 'aborted',
           failure: { class: 'user', kind: 'cancelled', retryable: false, raw: 'user aborted' },
         },
@@ -499,9 +499,9 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  it('被接管（promptDisposition=handled）→ handled 标注渲染；lastRound 缺省 → 两元素均不渲染', async () => {
+  it('被接管（promptDisposition=handled）→ handled 标注渲染；lastTurn 缺省 → 两元素均不渲染', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ status: 'idle', lastRound: { promptDisposition: 'handled' } }),
+      makeRecord({ status: 'idle', lastTurn: { promptDisposition: 'handled' } }),
     ])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
@@ -511,7 +511,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     expect(wrapper.find('[data-testid="subagent-lastround-failure"]').exists()).toBe(false)
     wrapper.unmount()
 
-    // lastRound 通道缺省（u3 runtime 产出前恒 undefined）→ 均不占位
+    // lastTurn 通道缺省（u3 runtime 产出前恒 undefined）→ 均不占位
     const wrapper2 = mountTab()
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'idle' })])
     await settle(wrapper2)

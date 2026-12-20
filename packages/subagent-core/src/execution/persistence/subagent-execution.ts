@@ -30,7 +30,7 @@
 import { addUsage as sdkAddUsage, emptyTurn as sdkEmptyTurn, updateFromEvent as foldAgentEvent } from "@zhushanwen/subagent-engine-sdk/journal-replay";
 
 import { permanentSessionStatusMachine } from "../domain/subagent-status-machine.ts";
-import type { SubagentClosedReason, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, SubagentProjectedOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
+import type { SubagentClosedReason, TurnOutcome, SubagentStatus, SubagentProjectedOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
 import type { SubagentResult, SubagentState, SubagentModelSource } from "../domain/subagent-model.ts";
 import type { AgentEvent, AgentEventLogEntry, AgentUsageTotal, DisplayItem, InternalToolCall, RecordSnapshot, SubagentToolDetails, ToolCall, Turn } from "../assembly/types.ts";
 
@@ -136,9 +136,8 @@ export function createSubagentState(
     /** 派发期模型来源（SubagentState.modelSource 同域；缺席 = 来源未知——存量调用方零迁移）。 */
     modelSource?: SubagentModelSource;
     thinkingLevel?: string;
-    mode: ExecutionMode;
     /** 派发 prompt 全文（B5 泛词消歧：原 `task`；与冻结持久化键 `task` 写点映射区隔）。 */
-    taskPrompt: string;
+    task: string;
     /** 短标签（≤SLUG_MAX_LENGTH=35 字符，与 subagent_start schema maxLength 同源）；必填。持久化兜底空串。 */
     slug: string;
     startedAt: number;
@@ -151,8 +150,8 @@ export function createSubagentState(
     /** [modeless 波1] chatMode 停写删除——「模式」不再是 record 状态（万物可续）。 */
     /** 实际执行引擎 id（P4 路由留痕，D9①）。缺省视为 pi（存量零迁移）。 */
     engine?: string;
-    /** [A3/S3 修复] 来源身份冷复活透传——origin/parentRunId 与 engine 同属 identity
-     *  域经 createSubagentState 重建：冷查链漏传会让 workflow 批成员复活后 origin=undefined，
+    /** [A3/S3 修复] 来源身份冷 resume透传——origin/parentRunId 与 engine 同属 identity
+     *  域经 createSubagentState 重建：冷查链漏传会让 workflow 批成员 resume 后 origin=undefined，
      *  绕过 messageHandler 的 one-shot 批成员检查。tool 来源两字段恒 undefined。 */
     origin?: SubagentOrigin;
     /** origin="workflow" 时所属 workflow run 的 id（W2 写入）。 */
@@ -168,15 +167,14 @@ export function createSubagentState(
     model: identity.model,
     modelSource: identity.modelSource,
     thinkingLevel: identity.thinkingLevel,
-    mode: identity.mode,
-    taskPrompt: identity.taskPrompt,
+    task: identity.task,
     slug: identity.slug,
     startedAt: identity.startedAt,
     mainSessionId: identity.mainSessionId,
     parentSubagentId: identity.parentSubagentId,
     depth: identity.depth ?? 0,
     engine: identity.engine,
-    // [A3/S3 修复] 冷复活透传——origin 属 identity 域（见 identity 签名注释）
+    // [A3/S3 修复] 冷 resume透传——origin 属 identity 域（见 identity 签名注释）
     origin: identity.origin,
     parentRunId: identity.parentRunId,
     // [M1] 组身份随 identity 域一次确定（创建期写点唯一；G1 不可变）
@@ -186,7 +184,7 @@ export function createSubagentState(
     // [state-machine-infrastructure M2 机器管辖外登记] 出生构造不经机器（initial/
     // 占位承载、非转移判定——对照归档单元 initial: 'staging' 同款表述，翻边判定
     // 归 subagent-status-machine）。
-    executionPhase: "running",
+    status: "running",
     // turns[] 初始化为 [空 turn]——第一个 turn 从创建即存在，
     // updateFromEvent 直接往 turns[last] 累积，无需「无 turn」分支判断。
     turns: [emptyTurn()],
@@ -196,9 +194,9 @@ export function createSubagentState(
     // 回合失败事实只追加数组（§3.3.5；lastError 由 appendErrorFact 派生刷新，
     // 不再被 turn_end 清空）。reducer 侧对缺省 undefined 另有 ??= 兜底。
     errors: [],
-    // 对话回合计数（首回合 = 0，每完成一回合 finalizeRoundToIdle +1）。modeless 波1 起
+    // 对话回合计数（首回合 = 0，每完成一回合 finalizeTurnToIdle +1）。modeless 波1 起
     // 全 record 自增（万物可续）。
-    roundIndex: 0,
+    turnIndex: 0,
 
     // 完成（completeLegacyClosed 唯一写点）
     endedAt: undefined,
@@ -345,7 +343,7 @@ export function getDisplayItems(record: { turns: readonly Turn[] }): DisplayItem
 export function getCurrentActivity(
   record: SubagentState,
 ): { type: "tool" | "text" | "thinking"; label: string } | undefined {
-  if (record.executionPhase !== "running") return undefined;
+  if (record.status !== "running") return undefined;
   const turn = record.turns[record.turns.length - 1];
   if (turn === undefined || turn.closed) return undefined;
 
@@ -406,7 +404,7 @@ export function joinTurnText(turns: readonly Turn[]): string {
 }
 
 // [H1 U6 / D7 ③] getFullTextFrom / nextRoundBaseTurnIndex（增量通知 base 死记录族）
-// 已退役删除：唯一调用点 onRoundSettled（inproc 时代）消亡后生产零调用，写点
+// 已退役删除：唯一调用点 onTurnSettled（inproc 时代）消亡后生产零调用，写点
 // settleChatRoundFromResponse 随载体删除；「notify 失败 base 不推进」防丢文本语义由
 // record.result 恒写承接（D7 ③ 退役不迁移）。getFullText 本体与既有调用方零改动。
 
@@ -487,8 +485,8 @@ export function trySettleLegacyClosed(
   record: SubagentState,
   closedReason?: SubagentClosedReason,
 ): boolean {
-  if (!permanentSessionStatusMachine.transition(record.executionPhase, "settle-legacy-closed").ok) return false;
-  record.executionPhase = "idle";
+  if (!permanentSessionStatusMachine.transition(record.status, "settle-legacy-closed").ok) return false;
+  record.status = "idle";
   record.closedReason = closedReason ?? "gc";
   record.stopReason = record.closedReason;
   return true;
@@ -506,12 +504,12 @@ export function trySettleLegacyClosed(
  * 经 result 策略返回 false 保形。
  *
  * 用途：message 链对 idle record 的接管（U4 准入单点接线）；不清收尾位——
- * stopReason/closedReason 的清除归接管编排（对齐 resurrectClosed 桥接语义），
+ * stopReason/closedReason 的清除归接管编排（对齐 resumeClosed 桥接语义），
  * 本原语只做占用位翻转。
  */
 export function tryEnterRunning(record: SubagentState): boolean {
-  if (!permanentSessionStatusMachine.transition(record.executionPhase, "enter-running").ok) return false;
-  record.executionPhase = "running";
+  if (!permanentSessionStatusMachine.transition(record.status, "enter-running").ok) return false;
+  record.status = "running";
   return true;
 }
 
@@ -521,24 +519,24 @@ export function tryEnterRunning(record: SubagentState): boolean {
  * 旧语义（closed → running 透明重生）随终态概念删除而迁移：磁盘重建/内存中的
  * 「已收尾」形态在两态下即 idle（桥接不变量，closedReason 有值为旧终态遗留），
  * message 链接管时经本函数翻回 running。running 入态防御性 no-op：接管是已收尾
- * record 的专属回边，不是万能改写器。U4 准入判据单点重写（reviveOrThrow 合并）
+ * record 的专属回边，不是万能改写器。U4 准入判据单点重写（resumeOrThrow 合并）
  * 后本函数由新接管原语承接。
  *
  * [state-machine-infrastructure M2 迁移] 抢锁前置判定走
- * permanentSessionStatusMachine（事件 resurrect：仅 idle 源合法——两个调用入口
- * markResurrected 内部与 subagent-service 复活成员直调均经此机器）——表外拒绝
+ * permanentSessionStatusMachine（事件 resume：仅 idle 源合法——两个调用入口
+ * markResumed 内部与 subagent-service resume 成员直调均经此机器）——表外拒绝
  * 经 result 策略返回 false 保形。
  */
-export function resurrectClosed(
+export function resumeClosed(
   record: {
-    executionPhase: SubagentExecutionStatus;
+    status: SubagentStatus;
     closedReason?: SubagentClosedReason;
     stopReason?: SubagentStopReason;
     endedAt?: number;
   },
 ): boolean {
-  if (!permanentSessionStatusMachine.transition(record.executionPhase, "resurrect").ok) return false;
-  record.executionPhase = "running";
+  if (!permanentSessionStatusMachine.transition(record.status, "resume").ok) return false;
+  record.status = "running";
   record.closedReason = undefined;
   record.stopReason = undefined;
   record.endedAt = undefined;
@@ -557,8 +555,8 @@ export function resurrectClosed(
  * 禁止在正常执行流程中使用此函数（应使用 trySettleLegacyClosed）。
  */
 export function markReconstructedStatus(
-  record: { status: SubagentExecutionStatus },
-  status: SubagentExecutionStatus,
+  record: { status: SubagentStatus },
+  status: SubagentStatus,
 ): void {
   record.status = status;
 }
@@ -566,7 +564,7 @@ export function markReconstructedStatus(
 /**
  * 意图原语：legacy closed 终态冻结（workflow D7 例外族的终态写点；旧监督器放弃
  * 支已随 924ace33f 清退）。
- * 冻结状态（写 endedAt/agentResult/result/error/outcome）。
+ * 冻结状态（写 endedAt/agentResult/result/error/turnOutcome）。
  * 不修改 turns/totalTokens——已由 updateFromEvent 累积，本函数只读不重置。
  *
  * ⚠ 前置条件：调用方必须先通过 trySettleLegacyClosed 抢到锁（status 已被 CAS 置 idle）。
@@ -578,7 +576,7 @@ export function markReconstructedStatus(
  * [W2/V3 说谎签名退役] 前身函数的 status 参数被 void 丢弃（说谎签名），本原语是
  * 同一行为的诚实命名——无目标
  * 参数：冻结目标恒为 legacy closed 形态（idle + closedReason/stopReason 双写，
- * 与 trySettleLegacyClosed 同构）。唯一 outcome 写入点（U3 C-outcome）。
+ * 与 trySettleLegacyClosed 同构）。唯一 turnOutcome 写入点（U3 C-outcome）。
  *
  * @param closedReason 旧终态 L2 关闭原因（同时镜像进 stopReason 展示位）。
  */
@@ -587,11 +585,11 @@ export function completeLegacyClosed(
   result: SubagentResult,
   closedReason?: SubagentClosedReason,
 ): void {
-  record.executionPhase = "idle";
+  record.status = "idle";
   record.closedReason = closedReason ?? "gc";
   record.stopReason = record.closedReason;
-  // U3 C-outcome：outcome 唯一写入点——终态语义在此一次定形（D6），下游消费方
-  // （project/list/notify 文案/渲染器）只读 record.outcome，不再各自推导。
+  // U3 C-outcome：turnOutcome 唯一写入点——终态语义在此一次定形（D6），下游消费方
+  // （project/list/notify 文案/渲染器）只读 record.turnOutcome，不再各自推导。
   record.settlementOutcome = deriveSettlementOutcome(record.closedReason, result.error);
   record.endedAt = Date.now();
   record.agentResult = result;
@@ -628,11 +626,11 @@ export async function settleWorkflowRecord(
 }
 
 // ============================================================
-// 终态 outcome（U3 C-outcome：单一权威派生）
+// 终态 turnOutcome（U3 C-outcome：单一权威派生）
 // ============================================================
 
 /**
- * closed 终态 → 三态 outcome 的唯一权威派生（D6 收敛：原 notifier/bg-notify-render/
+ * closed 终态 → 三态 turnOutcome 的唯一权威派生（D6 收敛：原 notifier/bg-notify-render/
  * shared deriveClosedDisplay 三处手写同构 switch 的单一实现）。
  *
  * 判定顺序（顺序敏感，勿回退成「error 有值即 failed」的无视取消规则）：
@@ -644,7 +642,7 @@ export async function settleWorkflowRecord(
  *
  * [D6 待核项保真] 「failed 优先于 patchFile 提示」：失败回合也会写 patchFile
  * （doFinalizeRecord Step 0 对 worktreeHandle 无条件 collectPatch），消费方必须先按
- * outcome 分流再渲染 patch 提示——failed 分支不展示 patch/result。历史 bug：notifier
+ * turnOutcome 分流再渲染 patch 提示——failed 分支不展示 patch/result。历史 bug：notifier
  * 的 patchFile 分支曾遮蔽 gc+error 判定，失败终态被 LLM 告知 completed（M1 修复存档）。
  *
  * [D6 显式取舍] parent-shutdown/parent-fork/parent-new 合成关闭（subagent-service
@@ -652,13 +650,13 @@ export async function settleWorkflowRecord(
  * "failed"——语义为「父进程关闭时子 agent 未完成即失败」，选定行为而非疏漏，
  * 勿当 bug 改回 cancelled 造成派生矛盾。
  *
- * 唯一写点 completeLegacyClosed 调用本函数冻结 record.outcome；通知 payload（notifier 派生视图
- * 边界）与无 outcome 字段的存量/重建 record 由 projectSettlementOutcome 兜底复用本函数。
+ * 唯一写点 completeLegacyClosed 调用本函数冻结 record.turnOutcome；通知 payload（notifier 派生视图
+ * 边界）与无 turnOutcome 字段的存量/重建 record 由 projectSettlementOutcome 兜底复用本函数。
  */
 export function deriveSettlementOutcome(
   closedReason: SubagentClosedReason | undefined,
   error: string | undefined | null,
-): SubagentOutcome {
+): TurnOutcome {
   if (closedReason === "cancelled") return "cancelled";
   if (error) return "failed";
   return "completed";
@@ -670,7 +668,7 @@ export function deriveSettlementOutcome(
  * 一字不变；新增读点禁止手抄，一律 import 本函数）。
  *
  * 桥接不变量（两态迁移，U2 起）：旧 closed 终态读形态 ⟺ idle ∧ closedReason 有值。
- * settleSession/settleRound 产出的回合之间 idle 不携带 closedReason（新侧语义——settle
+ * settleSession/settleTurn 产出的回合之间 idle 不携带 closedReason（新侧语义——settle
  * 不是终态），不命中本谓词；旧终态遗留（D7 例外族终态、v1 数据、manifest
  * 读侧）命中。
  *
@@ -681,43 +679,47 @@ export function deriveSettlementOutcome(
  *   谓词只消费两态状态位与 closedReason 遗留位，不要求完整 record。
  */
 export function isLegacyClosedSettled(record: {
-  /** 内存源两态位（B5 改名后的 SubagentState.executionPhase）。 */
-  executionPhase: SubagentExecutionStatus;
+  /** 内存源两态位（B5 改名后的 SubagentState.status）。 */
+  status: SubagentStatus;
   closedReason?: SubagentClosedReason;
 } | {
   /** 冻结键镜像两态位（SubagentView / notify 域投影——details/entry 词表）。 */
-  status: SubagentExecutionStatus;
+  status: SubagentStatus;
   closedReason?: SubagentClosedReason;
 }): boolean {
-  const phase = "executionPhase" in record ? record.executionPhase : record.status;
+  const phase = record.status;
   return phase === "idle" && record.closedReason !== undefined;
 }
 
 /**
- * 派生视图层 outcome 唯一出口：running / 回合之间 idle → undefined（outcome 语义只适用
- * 旧终态遗留形态）；旧终态（isLegacyClosedSettled 命中）→ 一等 outcome
- * 字段直读优先，字段缺失（存量/磁盘重建 record——outcome 持久化不在 U3 领地内）
+ * 派生视图层 turnOutcome 唯一出口：running / 回合之间 idle → undefined（turnOutcome 语义只适用
+ * 旧终态遗留形态）；旧终态（isLegacyClosedSettled 命中）→ 一等 turnOutcome
+ * 字段直读优先，字段缺失（存量/磁盘重建 record——turnOutcome 持久化不在 U3 领地内）
  * 时回退 deriveSettlementOutcome(closedReason, error) 兜底——单一权威函数，消费方零手写推导。
  * 返回值联合含 "closed-legacy" 预留态，消费方必须处理。
  */
 export function projectSettlementOutcome(record: {
-  /** 内存源两态位（SubagentState.executionPhase）。 */
-  executionPhase: SubagentExecutionStatus;
-  settlementOutcome?: SubagentOutcome;
+  /** 内存源两态位（SubagentState.status）。 */
+  status: SubagentStatus;
+  settlementOutcome?: TurnOutcome;
   closedReason?: SubagentClosedReason;
   error?: string;
 } | {
   /** 冻结键镜像（SubagentView / 测试子集——details 词表）。 */
-  status: SubagentExecutionStatus;
-  outcome?: SubagentOutcome;
+  status: SubagentStatus;
+  turnOutcome?: TurnOutcome;
   closedReason?: SubagentClosedReason;
   error?: string;
 }): SubagentProjectedOutcome | undefined {
   // [W2/V3 D5] 桥接判据收敛：旧「closed」读形态 ⟺ isLegacyClosedSettled（settleSession
   // 的回合之间 idle 无 closedReason，不派生 settlementOutcome——非终态语义）。
   if (!isLegacyClosedSettled(record)) return undefined;
-  const outcome = "executionPhase" in record ? record.settlementOutcome : record.outcome;
-  return outcome ?? deriveSettlementOutcome(record.closedReason, record.error);
+  // [Batch B-2 改名] 双字段兜底直读（内存源 settlementOutcome / 条目重建源 turnOutcome
+  // ——两分支同有 status 位，原 "status" in record 判别随字段统一退化；optional 字段
+  // 不参与 in 窄化，故按结构子集读双字段取先）。missing = 存量/重建无 turnOutcome。
+  const outcomeRecord = record as { settlementOutcome?: TurnOutcome; turnOutcome?: TurnOutcome };
+  const turnOutcome = outcomeRecord.settlementOutcome ?? outcomeRecord.turnOutcome;
+  return turnOutcome ?? deriveSettlementOutcome(record.closedReason, record.error);
 }
 
 // ============================================================
@@ -735,9 +737,8 @@ export function computeElapsedSeconds(record: { startedAt: number; endedAt?: num
  */
 export function project(record: SubagentState): SubagentToolDetails {
   return {
-    status: record.executionPhase,
-    outcome: projectSettlementOutcome(record),
-    mode: record.mode,
+    status: record.status,
+    turnOutcome: projectSettlementOutcome(record),
     agent: record.agent,
     model: record.model,
     thinkingLevel: record.thinkingLevel,
@@ -766,10 +767,9 @@ export function snapshot(record: SubagentState): RecordSnapshot {
     agent: record.agent,
     model: record.model,
     thinkingLevel: record.thinkingLevel,
-    mode: record.mode,
-    task: record.taskPrompt,
+    task: record.task,
     slug: record.slug,
-    status: record.executionPhase,
+    status: record.status,
     turns: record.turnCount,
     totalTokens: record.totalTokens,
     startedAt: record.startedAt,

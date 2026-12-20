@@ -105,7 +105,7 @@ describe("findRunSettlementEvidence(stateDir) × 真实 JsonlRunStore 布局（�
     try {
       const journal = createRunEventJournal(stateDir);
       await journal.append("wf-live", { type: "run-created", runId: "wf-live", workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
-      await journal.append("wf-live", { type: "agent-started", taskIndex: 1, agentName: "a", attempt: 1, ts: Date.now() });
+      await journal.append("wf-live", { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
       await journal.append("wf-done", { type: "run-created", runId: "wf-done", workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
       await journal.append("wf-done", { type: "run-settled", outcome: "done", artifactsDir: stateDir, ts: Date.now() });
 
@@ -144,10 +144,10 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     const journal = createRunEventJournal(dir);
     await journal.append(runId, { type: "run-created", runId, workflowName: "test-script", argsSummary: "{}", ts: Date.now() });
     if (settled !== undefined) {
-      await journal.append(runId, { type: "agent-started", taskIndex: 1, agentName: "a", attempt: 1, ts: Date.now() });
+      await journal.append(runId, { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
       await journal.append(runId, { type: "run-settled", outcome: settled.outcome, artifactsDir: dir, ts: Date.now() });
     } else {
-      await journal.append(runId, { type: "agent-started", taskIndex: 1, agentName: "a", attempt: 1, ts: Date.now() });
+      await journal.append(runId, { type: "agent-started", taskIndex: 1, agent: "a", attempt: 1, ts: Date.now() });
     }
   }
 

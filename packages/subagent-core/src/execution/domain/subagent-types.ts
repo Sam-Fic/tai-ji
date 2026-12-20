@@ -4,10 +4,13 @@
 // `execution/assembly/types.ts`，属「领域概念住在应用层目录」的错位）。
 //
 // 归位口径（登记 §2.4 已裁决）：类型若是「业务不变量与业务语言的载体、且不依赖任何
-// 外部系统形状」→ 领域层；本文件这批全部满足——状态词表（SubagentExecutionStatus /
-// SubagentStopReason / SubagentClosedReason / SubagentOutcome / SubagentProjectedOutcome / ExternalState /
-// ExecutionMode / SubagentOrigin）、身份与谱系值对象（SubagentEpoch / SubagentAbandonedRoundMark /
-// TranscriptRef 族 / AliveClaim）及其配套的判定常量与 `ResurrectDeniedError`。
+// 外部系统形状」→ 领域层；本文件这批全部满足——状态词表（SubagentStatus /
+// SubagentStopReason / SubagentClosedReason / TurnOutcome / SubagentProjectedOutcome /
+// SubagentOrigin）、身份与谱系值对象（SubagentReopenGeneration / SubagentAbandonedTurnMark /
+// TranscriptRef 族 / AliveClaim）及其配套的判定常量与 `ReopenDeniedError`。
+// [Batch B/C 改名 2026-12] SubagentExecutionStatus→SubagentStatus、SubagentOutcome→TurnOutcome、
+// SubagentEpoch→SubagentReopenGeneration；ExecutionMode/mode 与 ExternalState(state) 两套
+// 退役词表删除（字段删除 + 消费分支收编，见 subagent-actions-core mapExternalState 删除段）。
 //
 // 现状：`execution/assembly/types.ts` 不再 re-export 本文件——领域词汇的权威路径 =
 // execution/domain/，消费方 import 直达本文件；record 聚合（SubagentState）在同
@@ -39,7 +42,7 @@
  * ——running/idle 全部 status 翻边写点经机器判定；词表对齐由声明处 satisfies
  * 双向锁定（加态先改本词表，机器声明编译期报错跟投）。
  */
-export type SubagentExecutionStatus = "running" | "idle";
+export type SubagentStatus = "running" | "idle";
 
 /**
  * record 来源身份（H2 W1，设计 subagent-workflow-record-unification §3.3 D1 建议新增）：
@@ -54,7 +57,7 @@ export type SubagentOrigin = "tool" | "workflow";
 /**
  * 旧 closed 终态的 L2 关闭原因子枚举。
  *
- * [U2 桥接期地位 → W2/V3 后现状] 终态概念已删除（{@link SubagentExecutionStatus} 两态），
+ * [U2 桥接期地位 → W2/V3 后现状] 终态概念已删除（{@link SubagentStatus} 两态），
  * 本枚举退役为**读侧兼容位**：值域完整并入 {@link SubagentStopReason}（旧 7 值 = 旧 closed
  * 的展示迁移）。写侧遗留终态原语（trySettleLegacyClosed / completeLegacyClosed——
  * 均只服务 workflow D7 例外族：settleWorkflowRecord 收尾单点 / doFinalizeRecord
@@ -78,16 +81,17 @@ export type SubagentOrigin = "tool" | "workflow";
 export type SubagentClosedReason = 'parent-shutdown' | 'parent-fork' | 'parent-new' | 'user-close' | 'cancelled' | 'gc' | 'disconnected';
 
 /**
- * [v8.5 D] 透明重生检查拒绝专用错误：messageHandler 的 endedMessageGuard 必须原样
- * 透传本类错误（自带完整行动语言），不得按 A1 分流规则改写——否则 worktree/异进程
- * 占用文案会被「fork-from 指引」覆盖，误导 agent 走已被判死的通道。
+ * [v8.5 D] 冷查接管被拒（异进程占用）专用错误：messageHandler 的 endedMessageGuard
+ * 必须原样透传本类错误（自带完整行动语言），不得按 A1 分流规则改写——否则
+ * worktree/异进程占用文案会被「fork-from 指引」覆盖，误导 agent 走已被判死的通道。
+ * [Batch C-6 改名] 原名 ResurrectDeniedError。
  */
-export class ResurrectDeniedError extends Error {}
+export class ReopenDeniedError extends Error {}
 
 /**
  * SubagentClosedReason 中 6 个可写终态原因（运行时检查用——防御性解析外部输入时校验成员资格）。
  * disconnected 是历史数据读侧兜底、现行链路无写点（sidecar 读侧已退场），不在本清单；
- * SubagentStopReason 全枚举 = 本清单 + disconnected + NEW_STOP_REASONS + ROUND_TERMINAL_STOP_REASONS
+ * SubagentStopReason 全枚举 = 本清单 + disconnected + NEW_STOP_REASONS + TURN_TERMINAL_STOP_REASONS
  * + LEGACY_INFERRED_STOP_REASONS（2 迁移期旧值），共 16 值（见 STOP_REASONS 注释）。
  */
 export const CLOSED_REASONS: readonly SubagentClosedReason[] = [
@@ -118,7 +122,7 @@ export const CLOSED_REASONS: readonly SubagentClosedReason[] = [
  * disposeAllRecords 合成 result 恒写 error:"closed due to ..."）落 "failed"——语义为
  * 「父进程关闭时子 agent 未完成即失败」，选定行为而非疏漏，勿当 bug 改回 cancelled。
  */
-export type SubagentOutcome = "completed" | "failed" | "cancelled";
+export type TurnOutcome = "completed" | "failed" | "cancelled";
 
 /**
  * 对外派生视图的 outcome 联合：含历史 record（outcome 字段诞生前的存量数据）兼容态。
@@ -126,30 +130,20 @@ export type SubagentOutcome = "completed" | "failed" | "cancelled";
  * deriveSettlementOutcome(closedReason, error) 兜底派生；"closed-legacy" 预留给连派生输入都
  * 不足以判读的存量形态，消费方必须处理该成员（不得因未知值崩溃）。
  */
-export type SubagentProjectedOutcome = SubagentOutcome | "closed-legacy";
+export type SubagentProjectedOutcome = TurnOutcome | "closed-legacy";
 
-/**
- * 对外两态（永久会话模型 U2 迁移）：内部 SubagentExecutionStatus 两态收敛为 agent 可理解的
- * 状态语义。映射只有两条：
- *   running → active / idle → idle（永久会话无 ended 形态——空闲即可续聊，不再有
- *   「已结束」；旧 closed→ended 映射随终态概念删除，idle 的「上一回合为什么停」经
- *   stopReason 披露）。
- * mapExternalState 不消费 SubagentStopReason——状态映射与停因展示正交。
- *
- * 原始 SubagentExecutionStatus 进 list item 的 status 字段供调试；state 是对外主字段。
- * 映射实现见 subagent-actions-core.ts mapExternalState——未来内部加态必须扩展该处，
- * 漏加会在 default 分支编译报错，不影响对外契约。
- */
-export type ExternalState = "active" | "idle";
-
-/** 执行模式。background = 调用方立即拿 handle 返回，子 agent 在 detached promise 里跑。 */
-export type ExecutionMode = "background";
+// [Batch C-5/C-9 删除登记] ExternalState（active/idle 对外语义词表）已删除：对外只留
+// SubagentStatus 两态（running/idle）——同事实双词表（state=active 与 status=running 同义）
+// 的冗余映射随 mapExternalState 一并删除（C-9 裁决）。
+// [Batch B-4 删除登记] ExecutionMode（唯一值 "background"，modeless 波5 已删 chat 模式）
+// 已删除：record.mode 字段 / created 帧载荷 mode 键 / wire identity.mode / 身份 env
+// PI_SUBAGENT_MODE 同批退役；存量磁盘 mode 键读侧自然忽略（多余 JSON 键无害）。
 
 /**
  * 展示维度（§3.2.1）：上一回合为什么停。[subagent-observability §3.3.3] 回合落定
  * 事实化后的三层词表（停因只存事实，不存推断）：
- *   引擎原值（{@link ROUND_TERMINAL_STOP_REASONS}）
- *     stop / error / aborted       — 引擎停因事实（settleRound 存引擎原值；
+ *   引擎原值（{@link TURN_TERMINAL_STOP_REASONS}）
+ *     stop / error / aborted       — 引擎停因事实（settleTurn 存引擎原值；
  *                                    completed/failed 从「存储值 + 独立写入」降为
  *                                    派生展示词——引擎停因=stop 且无失败分类 → 展示
  *                                    「正常收尾」，写入判据「没报错 = completed」废除）
@@ -171,7 +165,7 @@ export type ExecutionMode = "background";
  * 展示 + 排障（列表主展示用派生 outcome）+ [U6] 占用资格判定（isOccupied =
  * `running && stopReason === undefined`——回合落定已写 = 本回合不在途的等价信号）；
  * 复活资格判据仍是物理三件套（§3.2.3）。在途期本字段被回合开始清点族清空
- *（startRound / revive 格，[U6/D4]）——「stopReason 不参与任何资格判定」的
+ *（startTurn / resume 格，[U6/D4]）——「stopReason 不参与任何资格判定」的
  * 旧裁决随 two-state-convergence U6 退役。
  */
 export type SubagentStopReason =
@@ -195,12 +189,12 @@ export const NEW_STOP_REASONS = [
 ] as const satisfies readonly SubagentStopReason[];
 
 /**
- * 回合结束停因写入值域（[subagent-observability §3.3.3] 引擎原值事实词——settleRound
+ * 回合结束停因写入值域（[subagent-observability §3.3.3] 引擎原值事实词——settleTurn
  * 停因存引擎事实：stop=正常收尾 / error=引擎报错 / aborted=引擎侧中止）。u3 判定链
  * 接线后为本词表的唯一回合结束写入方；旧推断值 completed/failed 的写入病句随接线废除，
  * 双写期两族并存（迁移期双写，§3.4）。
  */
-export const ROUND_TERMINAL_STOP_REASONS = ["stop", "error", "aborted"] as const satisfies readonly SubagentStopReason[];
+export const TURN_TERMINAL_STOP_REASONS = ["stop", "error", "aborted"] as const satisfies readonly SubagentStopReason[];
 
 /**
  * [迁移期] 旧推断值 completed/failed（原 ROUND_TERMINAL 成员，[A-lite] 独立写入位）：
@@ -212,7 +206,7 @@ export const LEGACY_INFERRED_STOP_REASONS = ["completed", "failed"] as const sat
 /**
  * SubagentStopReason 全枚举（运行时检查用——防御性解析外部输入时校验成员资格）。
  * = CLOSED_REASONS（6 个可写终态原因）+ disconnected（读侧兜底产出，不写入，
- * 见 CLOSED_REASONS 注释）+ NEW_STOP_REASONS（4 宿主中断/重开事实词）+ ROUND_TERMINAL_STOP_REASONS
+ * 见 CLOSED_REASONS 注释）+ NEW_STOP_REASONS（4 宿主中断/重开事实词）+ TURN_TERMINAL_STOP_REASONS
  * （3 引擎原值）+ LEGACY_INFERRED_STOP_REASONS（2 迁移期旧值，退役条件见注释），
  * 共 16 值。
  * 完整性由 execution/domain/__tests__/subagent-types.test.ts 断言（值数 + 成员逐一）。
@@ -221,30 +215,30 @@ export const STOP_REASONS: readonly SubagentStopReason[] = [
   ...CLOSED_REASONS,
   "disconnected",
   ...NEW_STOP_REASONS,
-  ...ROUND_TERMINAL_STOP_REASONS,
+  ...TURN_TERMINAL_STOP_REASONS,
   ...LEGACY_INFERRED_STOP_REASONS,
 ];
 
 /**
- * 世代计数（§3.2.3 epoch 防撞）：常态 0（undefined 同义），reopen（带历史重开）+1。
- * 单调递增依赖跨重启持久化（随 `.record-binding` 落盘，丢 epoch 会被二次 reopen
- * 击穿）。消费点：通知记录集 notifyId 从 `id:round` 扩为 `id:epoch:round`（epoch=0
+ * 世代计数（§3.2.3 reopen 防撞）：常态 0（undefined 同义），reopen（带历史重开）+1。
+ * 单调递增依赖跨重启持久化（随 `.record-binding` 落盘，丢世代会被二次 reopen 击穿）。
+ * 消费点：通知记录集 notifyId 的世代段（`id:epoch:round` 数字段格式不变——世代 0
  * 保持旧格式，磁盘记录集零迁移）；迟到回注 gate 第一步的世代比较基准。
+ * [Batch C-5 改名] 原名 SubagentEpoch；磁盘冻结键 `epoch` 读侧忽略（C-5 裁决）。
  */
-export type SubagentEpoch = number;
+export type SubagentReopenGeneration = number;
 
 /**
  * 放弃回合标记（§3.2.7 通知 gate ②判据，单槽）：abort（用户 cancel / 编排性关闭
- * 打断）时置为在途回合 {reopenGeneration, round}；reopen（世代 +1）后残留标记自然失效（跨
- * epoch 丢弃是去重语义的正确执行）。迟到回注判定**显式两步**（比较基准 =
- * record 当前世代 {@link SubagentEpoch}，非标记槽世代）：①回注世代 ≠ record 当前世代 → 丢弃；
+ * 打断）时置为在途回合 {reopenGeneration, turn}；reopen（世代 +1）后残留标记自然失效（跨
+ * 世代丢弃是去重语义的正确执行）。迟到回注判定**显式两步**（比较基准 =
+ * record 当前世代 {@link SubagentReopenGeneration}，非标记槽世代）：①回注世代 ≠ record 当前世代 → 丢弃；
  * ②同世代且回注回合 ≤ 标记回合 → 丢弃；否则放行。
- * [B5 泛词消歧] 世代字段内存名 reopenGeneration（与 {@link SubagentState.reopenGeneration}
- * 同词）；binding 载荷冻结键 `epoch` 写点映射。
+ * [Batch B-3 改名] 原名 SubagentAbandonedRoundMark（字段 round→turn）。
  */
-export interface SubagentAbandonedRoundMark { // oe-exempt:20260930:framework:领域值对象——record 回合弃置标记（§2.4 归位搬迁，非新增抽象）
-  readonly reopenGeneration: SubagentEpoch;
-  readonly round: number;
+export interface SubagentAbandonedTurnMark { // oe-exempt:20260930:framework:领域值对象——record 回合弃置标记（§2.4 归位搬迁，非新增抽象）
+  readonly reopenGeneration: SubagentReopenGeneration;
+  readonly turn: number;
 }
 
 /** pi 引擎锚：子 session jsonl 文件（口径与 SubagentState.sessionFile 一致）。 */

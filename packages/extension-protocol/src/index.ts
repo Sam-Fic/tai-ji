@@ -326,7 +326,7 @@ export { SUBAGENTS_ENGINES_FILENAME } from './extensions/subagent-engine/contrac
 export type { SubagentProjectionRecord, SubagentFailureLike } from './extensions/subagent-projection/predicates'
 export {
   isRunningProjection,
-  failedRoundOf,
+  failedTurnOf,
   failureCauseLabel,
 } from './extensions/subagent-projection/predicates'
 
@@ -454,7 +454,8 @@ export type {
 export {
   PENDING_REGISTER_ENTRY_TYPE,
   PENDING_UNREGISTER_ENTRY_TYPE,
-  PENDING_REVIVE_EPOCH_KEY,
+  PENDING_RESUMED_KEY,
+  PENDING_RESUMED_LEGACY_KEY,
   scanPendingEntries,
   scanPendingFields,
   applyPendingDiff,

@@ -33,12 +33,11 @@ import {
   setModelConfigService,
 } from "@zhushanwen/subagent-core";
 import { IDENTITY_CUSTOM_TYPE, type SubagentIdentityData } from "@zhushanwen/subagent-core";
-import type { ExecutionMode } from "@zhushanwen/subagent-core";
 import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core";
 // [W1 / D5] session_start 兜底触发点的统一保留维护回合：入口 + 目录锚——record 域 =
 // getSubagentRecordsDir（分区键 mainSessionId，布局单源在 core）；run 域清理随旧
 // record 形态退役（orphan-run-reap 对账段随 [cleanup-legacy] 一并拆除）。
-import { runRetentionMaintenanceRound } from "@zhushanwen/subagent-core";
+import { runRetentionMaintenanceSweep } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir } from "@zhushanwen/subagent-core";
 import { resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
 // [branch-sandbox-resume B7②] 树导航门的折叠事实单源（workflow2 barrel：
@@ -357,14 +356,11 @@ function appendSubagentIdentityEntry(pi: ExtensionAPI): void {
   const selfSubagentId = process.env.PI_SUBAGENT_SELF_SUBAGENT_ID;
   if (!selfSubagentId) return;
   try {
-    const modeEnv = process.env.PI_SUBAGENT_MODE;
-    // ExecutionMode 联合窄化：父进程经 env 注入（record.mode 恒为 "background"），
-    // 运行时校验合法值，非法兜底 background（避免裸 cast，符合 taste/no-unsafe-cast）。
-    const mode: ExecutionMode = modeEnv === "background" ? modeEnv : "background";
+    // [Batch B-4] mode（PI_SUBAGENT_MODE）随 ExecutionMode 退役停写：identity entry
+    // 不再携 mode 键（存量 identity entry 的 mode 键读侧自然忽略）。
     const identity: SubagentIdentityData = {
       id: selfSubagentId,
       agent: process.env.PI_SUBAGENT_AGENT ?? "",
-      mode,
       task: process.env.PI_SUBAGENT_TASK ?? "",
       slug: process.env.PI_SUBAGENT_SLUG,
       startedAt: Number(process.env.PI_SUBAGENT_STARTED_AT ?? Date.now()),
@@ -500,14 +496,14 @@ async function runProcessLevelMaintenance(
   try {
     await oncePerProcess("subagent-workflow:retention-maintenance-round", async () => {
       const mainSessionId = resolveMainSessionId(ctx);
-      await runRetentionMaintenanceRound(
+      await runRetentionMaintenanceSweep(
         {
           recordsDir: getSubagentRecordsDir(mainSessionId),
         },
         {},
         {
-          warn: (msg) => logger.warn(`[subagent-workflow] ${msg}`),
-          debug: (msg) => logger.debug(`[subagent-workflow] ${msg}`),
+          warn: (msg: string) => logger.warn(`[subagent-workflow] ${msg}`),
+          debug: (msg: string) => logger.debug(`[subagent-workflow] ${msg}`),
           toMsg: (err: unknown) => toErrorMessage(err),
         },
       );

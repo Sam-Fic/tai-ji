@@ -6,7 +6,7 @@
 //     协议字段承载——agent 名→label / slug→subLabel / 失败分类→subLabel，取消/重试挂行内
 //     actions 槽，不再推兄弟 action-bar 块）；
 //     树形对账用例锁定旧 label 拼接信息逐项映射到新字段不丢（RL5：§6.6 风险②
-//     「lastRound.failure 不得静默丢弃」——失败分类的原语承载位 = subLabel + status 圆点）；
+//     「lastTurn.failure 不得静默丢弃」——失败分类的原语承载位 = subLabel + status 圆点）；
 //     text 臂（TUI）自行组装完整拼接文本 `[state] agent · slug · 失败分类`——GUI 拆字段
 //     后 TUI 与 GUI 信息量等价（D8 TUI 文本臂语义）；
 //     badge/progress.label 条件 = running>0 才推（demo v3 角标规则——红色 0 根因即推送侧
@@ -99,7 +99,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         id: "r-fail",
         status: "idle",
         stopReason: "error",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
@@ -209,7 +209,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         id: "r2",
         status: "idle",
         stopReason: "error",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
@@ -226,7 +226,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         slug: "rev",
         status: "idle",
         stopReason: "aborted",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "aborted",
           failure: { class: "harness", kind: "turn_budget_exhausted", retryable: false, raw: "budget" },
         },
@@ -248,7 +248,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         slug: "wrk",
         status: "idle",
         stopReason: "aborted",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "aborted",
           failure: { class: "user", kind: "cancelled", retryable: false, raw: "user aborted" },
         },
@@ -279,7 +279,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         slug: "rev",
         status: "idle",
         stopReason: "error",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
@@ -312,7 +312,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         slug: "wrk",
         status: "idle",
         stopReason: "error",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },

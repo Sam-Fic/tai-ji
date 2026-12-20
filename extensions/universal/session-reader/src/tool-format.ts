@@ -69,7 +69,7 @@ export function formatSessionGc(record: RecordManifest): string {
   return (
     `subagent "${record.id}" 的 session 文件不存在（可能已被 GC 或未写入）：\n` +
     `  mainSessionId: ${record.mainSessionId}\n` +
-    `  agentName: ${record.agentName ?? '(未记录)'}\n` +
+    `  agent: ${record.agent ?? '(未记录)'}\n` +
     `  sessionFile: ${record.sessionFile}\n` +
     `👉 改用 session_read { action:"family" } 查该 subagent 的后代，或换一个 completed subagent 重试。`
   )
@@ -427,7 +427,7 @@ function formatSubagentLine(s: Family['subagents'][number]): string {
   if (s.cleanedUp) return `${base} [已清理]`
   const parts: string[] = []
   if (s.status) parts.push(`[${s.status}]`)
-  if (s.agentName) parts.push(s.agentName)
+  if (s.agent) parts.push(s.agent)
   if (s.task) parts.push(`· ${familyTaskSummary(s.task)}`)
   return parts.length > 0 ? `${base} ${parts.join(' ')}` : base
 }

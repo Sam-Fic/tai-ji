@@ -414,7 +414,7 @@ export interface ProbeReport {
  *
  * 由收尾边沿（判定链）一次产出并写入轮收条，下游只读不可替换（三硬规则①②——
  * 只有知道事实的层能填 class；写入后观察性事实降级 observations，不改写 cause）。
- * 跨进程 wire 载体 = shared `Subagent.lastRound.failure`（type-only re-export，
+ * 跨进程 wire 载体 = shared `Subagent.lastTurn.failure`（type-only re-export，
  * 判别联合逐字序列化）。消费锚：轮应答恢复指引（§3.3.7）、run 终局 failedMembers[].cause
  * （§3.3.8——序列化为 `"<class>.<kind>"` 点拼字符串，retryable/retryAfterMs 不进终局
  * 事件、由成员轮收条承载）。
@@ -582,7 +582,7 @@ export interface WorktreeHandle {
  * orchestration AgentResult 并追加引擎层字段（engineId / exitCode）。
  */
 /** [subagent-observability §3.3.3] 轮终停因引擎原值三态（引擎收尾边沿事实；宿主
- *  ROUND_TERMINAL_STOP_REASONS 词表的协议侧同源镜像）。 */
+ *  TURN_TERMINAL_STOP_REASONS 词表的协议侧同源镜像）。 */
 export type EngineStopReason = "stop" | "error" | "aborted";
 
 export interface AgentOutcome {
@@ -641,15 +641,15 @@ export interface AgentOutcome {
   stderrTeePath?: string;
   /**
    * [subagent-observability §3.3.3] 轮终停因引擎原值（收尾边沿事实一次产出，值域
-   * 三态与宿主 ROUND_TERMINAL_STOP_REASONS 同源）。宿主 one-shot 轮收条
-   * rec.lastRound.engineStopReason 的数据源——「正常收尾」派生判据（stop 且无失败
+   * 三态与宿主 TURN_TERMINAL_STOP_REASONS 同源）。宿主 one-shot 轮收条
+   * rec.lastTurn.engineStopReason 的数据源——「正常收尾」派生判据（stop 且无失败
    * 分类 = completed）依赖本事实。additive 可选（宪法判据③同 stderrTeePath 先例）：
    * 旧引擎缺省 = 宿主回落派生展示词，零行为差。
    */
   engineStopReason?: EngineStopReason;
   /**
    * [subagent-observability §3.3.3 P5] 本 run 内 pi 原生重试的失败尝试计数
-   * （auto_retry_start 帧数；引擎 >0 时上报）。宿主轮收条 lastRound.retryAttempts
+   * （auto_retry_start 帧数；引擎 >0 时上报）。宿主轮收条 lastTurn.retryAttempts
    * 的数据源——重试轨迹可观测（失败尝试不静默计入 turns/usage）。additive 可选：
    * 旧引擎/无重试缺省不落键。
    */
@@ -657,15 +657,15 @@ export interface AgentOutcome {
   /**
    * [subagent-observability §3.3.1/§3.3.3] 本轮被人类接管收尾的标注（引擎判定链
    * prompt-ack 命中 handled 时产出，值恒 "handled"）。宿主轮收条
-   * lastRound.promptDisposition 的数据源——被接管轮不产失败分类、结清走 no_result、
+   * lastTurn.promptDisposition 的数据源——被接管轮不产失败分类、结清走 no_result、
    * 通知走接管分支、run 聚合按未交付非失败计。additive 可选（宪法判据③同
    * engineStopReason 先例）：旧引擎缺省 = 无接管标注，零行为差。
    */
   promptDisposition?: "handled";
   /**
    * [subagent-observability §3.3.2/§3.3.10] 观察性事实数组（引擎产出侧摘要，如
-   * 「结构化输出未调用」）。宿主轮收条 lastRound.observations 的
-   * 数据源——查询出口 list lastRound.observations 直读。additive 可选：旧引擎
+   * 「结构化输出未调用」）。宿主轮收条 lastTurn.observations 的
+   * 数据源——查询出口 list lastTurn.observations 直读。additive 可选：旧引擎
    * 缺省不落键。注意承载分源：交付谓词缺项（deliverables 未满足）在 worker 脚本
    * 侧执行，不经本字段——落脚本结果 observations / run 终局帧 partialMembers /
    * workflow_control 成员行 missingDeliverables 三面（§3.3.10 分源表述）。

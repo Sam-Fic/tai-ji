@@ -166,7 +166,7 @@ describe('deriveNotifySummary · quota-watch:finished 分支', () => {
 describe('deriveNotifySummary · subagent-group-notify 分支（subagent-domain-redesign §6.2 M2）', () => {
   const member = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
-    epoch: 0, round: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
+    reopenGeneration: 0, turn: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
   })
   const groupMsg = (details: Record<string, unknown> | null, id = 'g1'): Message =>
     systemMsg({ id, customType: 'subagent-group-notify', content: '', ...(details !== null ? { details } : {}) })
@@ -408,7 +408,7 @@ describe('deriveFoldedNoticeRows · 收纳明细行', () => {
 describe('deriveFoldedNoticeRows · subagent-group-notify 明细行', () => {
   const member = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
-    epoch: 0, round: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
+    reopenGeneration: 0, turn: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
   })
   const details = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     groupId: 'grp-1', delivery: 3, dispatcher: '', resultFile: '/d/subagent-group-grp-1-3.md', notifyId: 'group-done:grp-1:abc',

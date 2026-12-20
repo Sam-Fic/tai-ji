@@ -294,7 +294,7 @@ export class ChatDeliveryQueue {
   }
 
   /**
-   * 回合落定边沿的 steer 消费裁决（onRunSettled / onRoundRejected 共用；宿主重启
+   * 回合落定边沿的 steer 消费裁决（onRunSettled / onTurnRejected 共用；宿主重启
    * 后的全新实例无 steered 表 = 本方法零操作，承诺走重放通道）。裁决只对「已
    * steer 且有锚」的承诺执行：tail（锚偏移量之后）含该文本 → 兑现；否则降级留守
    * （下一回合边界 / 启动重放补投）。无锚（record.sessionFile 缺席）→ 全部降级

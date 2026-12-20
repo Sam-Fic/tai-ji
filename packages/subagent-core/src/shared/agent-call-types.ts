@@ -250,7 +250,7 @@ export interface AgentResult { // oe-exempt:20261023:framework:执行结果载�
  /**
  * [subagent-observability §3.3.3] 回合结束停因引擎原值（AgentOutcome.engineStopReason
  * 协议透传，经 outcomeToWorkflowResult / outcomeToAgentResult 到本形态）。成员/one-shot
- * 回合落定 lastRound.engineStopReason 的数据源；缺省 = 事实缺席（旧格式放行）。
+ * 回合落定 lastTurn.engineStopReason 的数据源；缺省 = 事实缺席（旧格式放行）。
  */
   engineStopReason?: EngineStopReason;
  /** [subagent-observability §3.3.3 P5] 本 run 内重试失败尝试计数（同 subagent-model 字段）。 */

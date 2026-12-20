@@ -111,13 +111,13 @@ export interface EngineRunContext {
   extensionPaths?: string[];
   /**
    * [D4 record 身份信封] 协议 `run.params.ctx.identity` 的进程内还原——引擎把它整封
-   * 写进任务子进程的身份 env（`SUBAGENT_IDENTITY_ENV` 的 slug / startedAt / mode）。
-   * additive 可选：宿主缺省不传时引擎不写这三个键，读者按回落语义工作。
+   * 写进任务子进程的身份 env（`SUBAGENT_IDENTITY_ENV` 的 slug / startedAt）。
+   * additive 可选：宿主缺省不传时引擎不写这两个键，读者按回落语义工作。
+   * [Batch B-4 删除] mode 随 ExecutionMode 退役（wire identity.mode 同批删除）。
    */
   identity?: {
     slug?: string;
     startedAt?: number;
-    mode?: string;
   };
   /**
    * [no-ask 孙进程快照] 协议 `run.params.ctx.noAsk` 的进程内还原——引擎据此写

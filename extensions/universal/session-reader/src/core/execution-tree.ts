@@ -55,11 +55,11 @@ export interface ExecutionTreeNode {
   mainSessionId: string
   /** 精确直接父 record id（depth=0 顶层 subagent / main 为 undefined） */
   parentSubagentId?: string
-  /** subagent 专属（manifest.agentName / identity.data.agent） */
-  agentName?: string
+  /** subagent 专属（manifest.agent / identity.data.agent） */
+  agent?: string
   slug?: string
   task?: string
-  /** 仅 details 可见，不进文本渲染（formatExecutionTreeText 渲染 status/slug/agentName/task，与 SubagentRef.model 同口径） */
+  /** 仅 details 可见，不进文本渲染（formatExecutionTreeText 渲染 status/slug/agent/task，与 SubagentRef.model 同口径） */
   model?: string
   /** subagent 终态 completed/failed/running（manifest.status） */
   status?: string
@@ -235,7 +235,7 @@ async function attachSubagentChildren(
       depth: node.depth + 1,
       mainSessionId: ctx.mainSessionId,
       parentSubagentId: pid,
-      agentName: m.agentName,
+      agent: m.agent,
       slug: m.slug,
       task: m.task,
       model: m.model,
@@ -431,7 +431,7 @@ export async function buildExecutionTree(
       depth: 0,
       mainSessionId: ctxMainSessionId,
       parentSubagentId: parentOf.get(rootManifest.id),
-      agentName: rootManifest.agentName,
+      agent: rootManifest.agent,
       slug: rootManifest.slug,
       task: rootManifest.task,
       model: rootManifest.model,
@@ -509,7 +509,7 @@ export function formatExecutionTreeText(tree: ExecutionTree): string {
     }
     if (node.status) parts.push(`[${node.status}]`)
     if (node.slug) parts.push(`slug=${node.slug}`)
-    if (node.agentName) parts.push(`agent=${node.agentName}`)
+    if (node.agent) parts.push(`agent=${node.agent}`)
     if (node.task) parts.push(`· ${truncate(node.task, TASK_RENDER_LIMIT)}`)
     lines.push(parts.join(' '))
     const childIndent = indent + '  '

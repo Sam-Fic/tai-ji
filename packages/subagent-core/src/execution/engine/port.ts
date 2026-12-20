@@ -37,7 +37,6 @@ import type { ModelCatalogEntry, ResumeAnchor } from "@zhushanwen/subagent-engin
 
 import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import type { ModelInfo } from "../assembly/model-resolver.ts";
-import type { ExecutionMode } from "../domain/subagent-types.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 import type { AgentEvent } from "../assembly/types.ts";
 import type {
@@ -360,17 +359,15 @@ export function staticModelListOf(
  *
  * 三处 run 组装点（workflow 派发 / 会话回合 / chat 回合）共用本函数——身份字段的取值
  * 口径只有一处，避免「某条派发链漏填某个键 → 该链的子代理身份条目缺字段」。
- * `slug` 空串不上 wire（record 允许空 slug）；`startedAt` / `mode` 是 record 不变式
- * 字段，恒有值。
+ * `slug` 空串不上 wire（record 允许空 slug）；`startedAt` 是 record 不变式字段，恒有值。
+ * [Batch B-4] mode 段随 wire identity.mode 退役删除。
  */
 export function identityEnvelopeOf(record: {
   slug: string;
   startedAt: number;
-  mode: ExecutionMode;
 }): EngineRunContext["identity"] {
   return {
     ...(record.slug !== "" ? { slug: record.slug } : {}),
     startedAt: record.startedAt,
-    mode: record.mode,
   };
 }

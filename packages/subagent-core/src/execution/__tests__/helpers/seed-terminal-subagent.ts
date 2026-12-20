@@ -7,7 +7,7 @@
 // 终态的 record」，就得直接写事件文件。本 helper 是该形态的唯一 fixture 入口（格式
 // 细节单源，避免各测试散落 fs.writeFileSync 手写帧）。三种形态：
 //   - 终局落定：created → [bound →] settled（缺省）；
-//   - 回合落定：created → [bound →] round-started → round-idle（idleRound 入参）；
+//   - 回合落定：created → [bound →] round-started → round-idle（idleTurn 入参）；
 //   - 在途无落定：created → [bound]（inFlight 入参——统计/落定不派生的负向用例）。
 //
 // 关键约束（踩过的坑）：
@@ -22,12 +22,12 @@
 
 import * as fs from "node:fs";
 
-import type { SubagentAbandonedRoundMark, SubagentEpoch, ExecutionMode, SubagentOrigin, SubagentStopReason } from "../../domain/subagent-types.ts";
+import type { SubagentAbandonedTurnMark, SubagentReopenGeneration, SubagentOrigin, SubagentStopReason } from "../../domain/subagent-types.ts";
 import {
   subagentEventsPath,
   toSubagentEventHeader,
 } from "../../persistence/subagent-events.ts";
-import { abandonedRoundMarkToDiskMark } from "../../persistence/subagent-events.ts";
+import { abandonedTurnMarkToDiskMark } from "../../persistence/subagent-events.ts";
 import type { SubagentEventInput } from "../../persistence/subagent-events.ts";
 import { IDENTITY_CUSTOM_TYPE } from "../../persistence/session-reconstructor.ts";
 
@@ -50,7 +50,6 @@ type SeedTerminalRecordInput = {
   parentRunId?: string;
   stepIndex?: number;
   depth?: number;
-  mode?: ExecutionMode;
   origin?: SubagentOrigin;
   model?: string;
   thinkingLevel?: string;
@@ -69,30 +68,30 @@ type SeedTerminalRecordInput = {
    * 回合落定的停因与时间（receiptStatisticsFromFold 的回合落定语义：round-idle 是
    * 最后一条事件时 its ts 即落定时间）。
    */
-  idleRound?: {
+  idleTurn?: {
     /** 回合序号（round-started 携带）。 */
-    round: number;
+    turn: number;
     /** 回合落定时间（round-idle ts）。缺省 = startedAt + 1000。 */
     ts?: number;
     /** 回合统计快照（round-idle 载荷；缺省 0）。 */
     turns?: number;
     totalTokens?: number;
     /** 回合被弃置的标记（round-idle 可选载荷）。 */
-    lastAbandonedRound?: SubagentAbandonedRoundMark | null;
+    lastAbandonedTurn?: SubagentAbandonedTurnMark | null;
   };
   /**
    * 在途形态（无落定帧）：帧序 = created → [bound]，记录停在回合中/未收尾——
-   * 「无落定 → 统计不派生」负向用例的播种形态。与 idleRound 互斥（idleRound 优先）。
+   * 「无落定 → 统计不派生」负向用例的播种形态。与 idleTurn 互斥（idleTurn 优先）。
    */
   inFlight?: boolean;
-  /** bound / round-started 帧携带的写权世代（缺省 0）。 */
-  epoch?: SubagentEpoch;
+  /** bound / turn-started 帧携带的写权世代（缺省 0）。 */
+  reopenGeneration?: SubagentReopenGeneration;
 };
 
 /** 播种载荷 → 事件帧序列（seq 自动 1..n；created 恒首帧）。 */
 function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
   const endedAt = input.endedAt ?? input.startedAt + 1000;
-  const epoch = input.epoch ?? 0;
+  const reopenGeneration = input.reopenGeneration ?? 0;
   const stopReason = input.stopReason ?? "completed";
   const created: SubagentEventInput = {
     type: "record-created",
@@ -107,7 +106,6 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
     mainSessionId: input.mainSessionId ?? "",
     ...(input.parentSubagentId !== undefined ? { parentSubagentId: input.parentSubagentId } : {}),
     depth: input.depth ?? 0,
-    mode: input.mode ?? "background",
     startedAt: input.startedAt,
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
@@ -120,35 +118,35 @@ function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
           ts: input.startedAt,
           sessionFile: input.boundSessionFile,
           engine: "pi",
-          engineHandle: { sessionRef: { sessionFile: input.boundSessionFile }, poolKey: "shared" },
-          epoch,
+          engineHandle: { sessionRef: { sessionFile: input.boundSessionFile } },
+          reopenGeneration,
         }
       : undefined;
-  if (input.idleRound !== undefined) {
-    const idleRound: SubagentEventInput = {
-      type: "record-execution-idle",
-      ts: input.idleRound.ts ?? input.startedAt + 1000,
-      // 回合结束累计回合数（[② 读侧换源] ——fold.round 的回合结束推进帧）。
-      round: input.idleRound.round,
+  if (input.idleTurn !== undefined) {
+    const idleTurn: SubagentEventInput = {
+      type: "record-turn-ended",
+      ts: input.idleTurn.ts ?? input.startedAt + 1000,
+      // 回合结束累计回合数（[② 读侧换源] ——fold.turn 的回合结束推进帧）。
+      turn: input.idleTurn.turn,
       stopReason,
-      turns: input.idleRound.turns ?? 0,
-      totalTokens: input.idleRound.totalTokens ?? 0,
-      // [B5 泛词消歧 A7] 事件帧 mark = 磁盘形状（冻结键 epoch）；内存 mark 写点映射。
-      ...(input.idleRound.lastAbandonedRound !== undefined
-        ? { lastAbandonedRound: abandonedRoundMarkToDiskMark(input.idleRound.lastAbandonedRound) }
+      turns: input.idleTurn.turns ?? 0,
+      totalTokens: input.idleTurn.totalTokens ?? 0,
+      // [Batch B/C 改名] 事件帧 mark = 磁盘形状（键 reopenGeneration/turn）；内存 mark 写点映射。
+      ...(input.idleTurn.lastAbandonedTurn !== undefined
+        ? { lastAbandonedTurn: abandonedTurnMarkToDiskMark(input.idleTurn.lastAbandonedTurn) }
         : {}),
     };
     return [
       created,
       ...(bound !== undefined ? [bound] : []),
       {
-        type: "record-execution-started",
+        type: "record-turn-started",
         ts: input.startedAt,
-        // 回合开始回合数 = 回合结束累计 - 1（startRound 写「已收尾回合数」的生产行为对齐）。
-        round: Math.max(input.idleRound.round - 1, 0),
-        epoch,
+        // 回合开始回合数 = 回合结束累计 - 1（startTurn 写「已收尾回合数」的生产行为对齐）。
+        turn: Math.max(input.idleTurn.turn - 1, 0),
+        reopenGeneration,
       },
-      idleRound,
+      idleTurn,
     ];
   }
   if (input.inFlight === true) {
@@ -193,7 +191,6 @@ type SessionIdentity = {
   parentRunId?: string;
   stepIndex?: number;
   depth?: number;
-  mode?: ExecutionMode;
   origin?: SubagentOrigin;
   startedAt: number;
   model?: string;
@@ -231,7 +228,6 @@ function readSessionIdentity(sessionFile: string): SessionIdentity {
       parentRunId: typeof data.parentRunId === "string" ? data.parentRunId : undefined,
       stepIndex: typeof data.stepIndex === "number" ? data.stepIndex : undefined,
       depth: typeof data.depth === "number" ? data.depth : undefined,
-      mode: data.mode === "background" ? "background" : undefined,
       origin: data.origin === "workflow" || data.origin === "tool" ? data.origin : undefined,
       startedAt: data.startedAt,
       model: typeof data.model === "string" ? data.model : undefined,
@@ -253,7 +249,7 @@ function readSessionIdentity(sessionFile: string): SessionIdentity {
 export function seedTerminalRecordForSessionFile(
   sessionFile: string,
   recordsDir: string,
-  opts: Pick<SeedTerminalRecordInput, "stopReason" | "endedAt" | "turns" | "totalTokens" | "idleRound" | "epoch" | "boundSessionFile">,
+  opts: Pick<SeedTerminalRecordInput, "stopReason" | "endedAt" | "turns" | "totalTokens" | "idleTurn" | "reopenGeneration" | "boundSessionFile">,
 ): string {
   const identity = readSessionIdentity(sessionFile);
   return seedTerminalRecord(recordsDir, {
@@ -262,8 +258,8 @@ export function seedTerminalRecordForSessionFile(
     ...(opts.endedAt !== undefined ? { endedAt: opts.endedAt } : {}),
     ...(opts.turns !== undefined ? { turns: opts.turns } : {}),
     ...(opts.totalTokens !== undefined ? { totalTokens: opts.totalTokens } : {}),
-    ...(opts.idleRound !== undefined ? { idleRound: opts.idleRound } : {}),
-    ...(opts.epoch !== undefined ? { epoch: opts.epoch } : {}),
+    ...(opts.idleTurn !== undefined ? { idleTurn: opts.idleTurn } : {}),
+    ...(opts.reopenGeneration !== undefined ? { reopenGeneration: opts.reopenGeneration } : {}),
     ...(opts.boundSessionFile !== undefined ? { boundSessionFile: opts.boundSessionFile } : {}),
   });
 }

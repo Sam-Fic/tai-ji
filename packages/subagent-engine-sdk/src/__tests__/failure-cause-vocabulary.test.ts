@@ -9,7 +9,7 @@
 //   ② kind 闭合词表常量与联合同步（FAILURE_CAUSE_KIND_VOCAB_LOCK 编译锁的运行时
 //      消费点 + 逐成员断言——词表漂移静态防线）；
 //   ③ retryable 三态取值可表达 + retryAfterMs 缺省 undefined（不产假 0）；
-//   ④ wire 序列化往返保真（判别联合逐字序列化——shared lastRound.failure 载体）；
+//   ④ wire 序列化往返保真（判别联合逐字序列化——shared lastTurn.failure 载体）；
 //   ⑤ 边界用例：raw 空串合法（无文本错误形态）、engine 透传族开放前缀面、
 //      class 词表外值不满足判别联合（类型契约负向验证）。
 
@@ -112,7 +112,7 @@ describe("retryable 三态与 retryAfterMs 缺省语义", () => {
 
 // ── ④ wire 序列化往返 ────────────────────────────────────────────────────────
 
-describe("FailureCause wire 序列化往返（shared lastRound.failure 载体契约）", () => {
+describe("FailureCause wire 序列化往返（shared lastTurn.failure 载体契约）", () => {
   it("JSON 往返保真（判别联合逐字序列化，无运行时映射损失）", () => {
     const cause: FailureCause = {
       class: "provider",

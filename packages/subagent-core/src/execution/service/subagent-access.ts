@@ -54,7 +54,6 @@ import type { SubagentStore, StatusFilter } from "../persistence/subagent-store.
 // 合法边随之消除）——聚合→支撑文件方向（import 常量），检查允许。
 import { ENV_SELF_SUBAGENT_ID } from "./service-constants.ts";
 import { DEFAULT_AGENT_NAME } from "../domain/subagent-model.ts";
-import type { ExecutionMode } from "../domain/subagent-types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 import { type ExecuteOptions, type ExecutionHandle, type RecordSnapshot, type SubagentView } from "../assembly/types.ts";
 
@@ -291,10 +290,10 @@ export class SubagentAccess {
   async createRegisteredRecord(
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
-    mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
     groupId?: string,
   ): Promise<SubagentState> {
+    // [Batch B-4] mode 参数随 ExecutionMode 删除退役（唯一值 background）。
     // FR-1: record id 用全局 UUID，不依赖 transcript/PID
     const id = `sa-${crypto.randomUUID()}`;
     const controller = new AbortController();
@@ -335,8 +334,7 @@ export class SubagentAccess {
       // 未标注——存量调用方与 pi 路由未指定形态零迁移）。
       ...(opts.modelSource !== undefined ? { modelSource: opts.modelSource } : {}),
       thinkingLevel: identity.resolved.thinkingLevel,
-      mode,
-      taskPrompt: opts.taskPrompt,
+      task: opts.task,
       slug: opts.slug,
       startedAt: Date.now(),
       mainSessionId: this.deps.getMainSessionId() ?? undefined,
@@ -395,7 +393,7 @@ export class SubagentAccess {
    *  record 已被 finalizeFailed 收尾为 failed、detached promise 从未启动。 */
   buildEarlyFailedHandle(record: SubagentState): ExecutionHandle {
     const details = project(record);
-    return { mode: "background", subagentId: record.id, sessionFile: record.sessionFile, details };
+    return { subagentId: record.id, sessionFile: record.sessionFile, details };
   }
 
   // ── 域 #8 查询范围 ──
@@ -482,9 +480,9 @@ export class SubagentAccess {
       this.deps.getStore().collectRecords(limit, statusFilter, rootFilter, true),
     register: (record) => this.deps.getStore().register(record),
     reportSessionTransition: (record) => this.deps.getStore().reportSessionTransition(record),
-    // [U2a/B4] 透明重生回边原语（store.markResurrected）——ColdLookupDeps 新增字段的
+    // [U2a/B4] 透明重生回边原语（store.markResumed）——ColdLookupDeps 新增字段的
     // 机械装配行（接口装配点不在 U2a 领地清单内的连带接线）。
-    markResurrected: (record, wasClosed) => this.deps.getStore().markResurrected(record, wasClosed),
+    markResumed: (record, wasClosed) => this.deps.getStore().markResumed(record, wasClosed),
     getMainSessionId: () => this.deps.getMainSessionId(),
     getBaselineSubagentId: () => this.deps.getExecNesting().baseline()?.subagentId ?? undefined,
   };
@@ -510,7 +508,7 @@ export class SubagentAccess {
    *   不参与判定。
    * @returns 可变 SubagentState（message/close handler 直接操作）
    * @throws Error record 不存在 / 非本 session 所有（含恢复指引）
-   * @throws ResurrectDeniedError 命中可重连集但被 worktree/异进程活实例检查拦截（自带完整行动语言）
+   * @throws ReopenDeniedError 命中可重连集但被 worktree/异进程活实例检查拦截（自带完整行动语言）
    */
   getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): SubagentState {
     this.deps.assertReady();
@@ -548,7 +546,7 @@ export class SubagentAccess {
   }
 
   // [D4-③] 冷路径查询链（findColdLookupCandidate / assertReconnectAllowed /
-  // resurrectColdRecord / coldLookupForAction + isReconnectableClosed 判定）落位
+  // resumeColdRecord / coldLookupForAction + isReconnectableClosed 判定）落位
   // cold-lookup.ts（本聚合经 coldLookupDeps 注入）。
   // SP-2 冷路径 [perf] 语义不变：idToFile 索引直查 → collectRecords 全扫兜底。
 }

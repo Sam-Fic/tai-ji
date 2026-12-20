@@ -8,7 +8,7 @@ import type { BusClient } from '../../message-bus/types.js';
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js';
 import type { ISessionStore } from '../../ports/session.js';
 import { BtwService } from '../btw-service.js';
-import { resolveSubagentLastRound } from '../events-projection-last-round.js';
+import { resolveSubagentLastTurn } from '../events-projection-last-turn.js';
 import { SessionEventProjection, initialEventProjectionSources, mergeEventProjection, projectV2Subagent, scanV2RecordEntries } from '../events-projection.js';
 import { SessionHistoryReader } from '../history-reader.js';
 import { scanTurnBoundariesForward, verifyTurnBoundaries } from '../../../infra/pi/turn-index-scanner.js';
@@ -932,9 +932,9 @@ function emptyFold(): SubagentEventFoldState {
   return {
     identity: undefined,
     bound: undefined,
-    round: undefined,
-    epoch: undefined,
-    roundIdle: undefined,
+    turn: undefined,
+    reopenGeneration: undefined,
+    turnReceipt: undefined,
     settled: undefined,
     reopened: undefined,
     modelOverride: undefined,
@@ -958,7 +958,6 @@ function createdEvent(id: string, seq = 1, over: Partial<SubagentCreatedEvent> =
     stepIndex: 0,
     mainSessionId: 's1',
     depth: 0,
-    mode: 'background',
     startedAt: 1000,
     ...over,
   }
@@ -1446,11 +1445,11 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
         sessionFile: '/sub/sa-1.jsonl',
         engine: 'pi',
         engineHandle: { sessionRef: {}, poolKey: 'shared' },
-        epoch: 0,
+        reopenGeneration: 0,
       },
-      round: undefined,
-      epoch: 0,
-      roundIdle: undefined,
+      turn: undefined,
+      reopenGeneration: 0,
+      turnReceipt: undefined,
       settled: settledSubagentEvent(),
       reopened: undefined,
       modelOverride: undefined,
@@ -1466,7 +1465,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.model).toBe('p/m') // 条目独有字段仍填充
     expect(record.result).toBe('full result text')
     expect(record.sessionFile).toBe('/sub/sa-1.jsonl') // bound 事件
-    expect(record.engineHandle?.poolKey).toBe('shared')
+    expect("poolKey" in (record.engineHandle ?? {})).toBe(false) /* [Batch C-8] poolKey 删除 */
   })
 
   it('事件 fold 缺席（窗外终态实体）：终态条目兜底成派生视图', () => {
@@ -1514,9 +1513,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1', 1, { model: 'zai-coding-plan/GLM-5.3', modelSource: 'explicit' }),
       bound: undefined,
-      round: undefined,
-      epoch: 0,
-      roundIdle: undefined,
+      turn: undefined,
+      reopenGeneration: 0,
+      turnReceipt: undefined,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
@@ -1539,9 +1538,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       {
         identity: createdEvent('sa-1', 1, { model: 'p/m', modelSource: 'explicit' }),
         bound: undefined,
-        round: undefined,
-        epoch: 0,
-        roundIdle: undefined,
+        turn: undefined,
+        reopenGeneration: 0,
+        turnReceipt: undefined,
         settled: undefined,
         reopened: undefined,
         modelOverride: undefined,
@@ -1559,9 +1558,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       {
         identity: createdEvent('sa-1', 1, { modelSource: 'frontmatter' }),
         bound: undefined,
-        round: undefined,
-        epoch: 0,
-        roundIdle: undefined,
+        turn: undefined,
+        reopenGeneration: 0,
+        turnReceipt: undefined,
         settled: undefined,
         reopened: undefined,
         modelOverride: undefined,
@@ -1585,18 +1584,18 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(none.modelSource).toBeUndefined()
   })
 
-  // [F1-38 轮终形态] v1 语义：轮终翻边写 idle（写侧 settleRound 落 idle + v1
+  // [F1-38 轮终形态] v1 语义：轮终翻边写 idle（写侧 settleTurn 落 idle + v1
   // 权威词同源）——v2 派生视图须延续（轮终等待续聊的 record 不得显示 running，否则
   // running + stopReason 矛盾组合且可能被用户误 cancel）。
-  it('轮终形态：round-idle 在场、settled 缺席 → idle + roundIdle 统计透传', () => {
+  it('轮终形态：round-idle 在场、settled 缺席 → idle + turnReceipt 统计透传', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt: {
+        type: 'record-turn-ended' as const,
+        turn: 1,
         seq: 3,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1609,8 +1608,8 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       status: 'idle' as const,
       lastSeq: 3,
       lastEvent: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+        type: 'record-turn-ended' as const,
+        turn: 1,
         seq: 3,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1625,10 +1624,10 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.totalTokens).toBe(500)
   })
 
-  it('续跑第二轮：round-started 在 round-idle 后 → running（roundIdle 在场不作 idle 判据）', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 2,
+  it('续跑第二轮：round-started 在 round-idle 后 → running（turnReceipt 在场不作 idle 判据）', () => {
+    const turnReceipt = {
+      type: 'record-turn-ended' as const,
+      turn: 2,
       seq: 3,
       ts: 2500,
       stopReason: 'completed' as const,
@@ -1638,34 +1637,34 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 2,
-      epoch: 0,
-      roundIdle,
+     turn: 2,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
       status: 'running' as const,
       lastSeq: 4,
-      lastEvent: { type: 'record-execution-started' as const, seq: 4, ts: 3000, round: 2, epoch: 0 },
+      lastEvent: { type: 'record-turn-started' as const, seq: 4, ts: 3000, turn: 2, reopenGeneration: 0 },
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.status).toBe('running')
-    // [F2-1] 轮始清点：上轮停因不透传（v1 startRoundImpl 清点对齐——running +
+    // [F2-1] 轮始清点：上轮停因不透传（v1 startTurnImpl 清点对齐——running +
     // 「completed」停因矛盾组合不得出现）
     expect(record.stopReason).toBeUndefined()
   })
 
   it('在途 + 旧 v2 终态条目在场：stopReason 不透传条目停因（事件源胜出——窗外兜底仅限无 fold）', () => {
-    // 场景：已终态（v2 终态条目已写）→ reopened → round-started——在途期 roundIdle
+    // 场景：已终态（v2 终态条目已写）→ reopened → round-started——在途期 turnReceipt
     // 与条目停因都不得泄漏（v1 轮始清点后 stopReason=undefined）
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 1,
-      epoch: 1,
-      roundIdle: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+     turn: 1,
+      reopenGeneration: 1,
+      turnReceipt: {
+        type: 'record-turn-ended' as const,
+        turn: 1,
         seq: 3,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1677,7 +1676,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       status: 'running' as const,
       lastSeq: 5,
-      lastEvent: { type: 'record-execution-started' as const, seq: 5, ts: 3500, round: 1, epoch: 1 },
+      lastEvent: { type: 'record-turn-started' as const, seq: 5, ts: 3500, turn: 1, reopenGeneration: 1 },
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
     expect(record.status).toBe('running')
@@ -1688,11 +1687,11 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 0,
-      epoch: 1,
-      roundIdle: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+     turn: 0,
+      reopenGeneration: 1,
+      turnReceipt: {
+        type: 'record-turn-ended' as const,
+        turn: 1,
         seq: 3,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1700,11 +1699,11 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
         totalTokens: 500,
       },
       settled: undefined,
-      reopened: { type: 'record-reopened' as const, seq: 4, ts: 3000, epoch: 1, round: 0 },
+      reopened: { type: 'record-reopened' as const, seq: 4, ts: 3000, reopenGeneration: 1, turn: 0 },
       modelOverride: undefined,
       status: 'idle' as const,
       lastSeq: 4,
-      lastEvent: { type: 'record-reopened' as const, seq: 4, ts: 3000, epoch: 1, round: 0 },
+      lastEvent: { type: 'record-reopened' as const, seq: 4, ts: 3000, reopenGeneration: 1, turn: 0 },
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.status).toBe('idle')
@@ -1713,13 +1712,13 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.stopReason).toBe('reopened')
   })
 
-  // [W1 / F1-46 轮终 result] record-execution-idle 携带 result 摘要锚（D3 词表裁决①）：
+  // [W1 / F1-46 轮终 result] record-turn-ended 携带 result 摘要锚（D3 词表裁决①）：
   // 轮终粒度的 result 断供修复——承接 v1 U8b 轮终 result 显示信号（「轮终等待续聊」
   // 的展示侧），终局全文仍只在 v2 终态条目一次性写（D1）。
   it('轮终摘要透传：round-idle.resultSummary 在场（无终态条目）→ result 取轮终摘要', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 1,
+    const turnReceipt = {
+      type: 'record-turn-ended' as const,
+      turn: 1,
       seq: 3,
       ts: 2500,
       stopReason: 'completed' as const,
@@ -1730,24 +1729,24 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
       status: 'idle' as const,
       lastSeq: 3,
-      lastEvent: roundIdle,
+      lastEvent: turnReceipt,
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.result).toBe('本轮正文摘要')
   })
 
   it('reopened 续跑后的新轮终摘要胜过旧终局条目全文（fresh round-idle 胜出）', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 2,
+    const turnReceipt = {
+      type: 'record-turn-ended' as const,
+      turn: 2,
       seq: 6,
       ts: 6000,
       stopReason: 'completed' as const,
@@ -1758,14 +1757,14 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 2,
-      epoch: 1,
-      roundIdle,
+     turn: 2,
+      reopenGeneration: 1,
+      turnReceipt,
       settled: undefined, // reopened / round-started 已清除 settled
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 6,
-      lastEvent: roundIdle,
+      lastEvent: turnReceipt,
       status: 'idle' as const,
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
@@ -1776,11 +1775,11 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt: {
+        type: 'record-turn-ended' as const,
+        turn: 1,
         seq: 2,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1801,14 +1800,14 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(projectV2Subagent(registered, settledEntry, fold)!.result).toBe('full result text')
   })
 
-  // [W1 / F2-2 轮终 error] record-execution-idle.error 失败原因原文供源（词表裁决）：
+  // [W1 / F2-2 轮终 error] record-turn-ended.error 失败原因原文供源（词表裁决）：
   // 供源分流与 stopReason 同构——settled 终局优先 → 最新轮终失败收条 → 条目范围兜底；
-  // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 startRoundImpl
+  // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 startTurnImpl
   // 清残留死因，F2-1 同族红线）。
   it('轮终失败：round-idle.error 在场（无终局）→ error 取失败原因原文', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 1,
+    const turnReceipt = {
+      type: 'record-turn-ended' as const,
+      turn: 1,
       seq: 4,
       ts: 3000,
       stopReason: 'failed' as const,
@@ -1820,23 +1819,23 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 4,
-      lastEvent: roundIdle,
+      lastEvent: turnReceipt,
       status: 'idle' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBe('engine crashed')
   })
 
   it('第二轮在途：round-started 在 round-idle 后 → 上轮失败原文不透传（轮始清点语义）', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 2,
+    const turnReceipt = {
+      type: 'record-turn-ended' as const,
+      turn: 2,
       seq: 4,
       ts: 3000,
       stopReason: 'failed' as const,
@@ -1847,23 +1846,23 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 2,
-      epoch: 0,
-      roundIdle,
+     turn: 2,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 5,
-      lastEvent: { type: 'record-execution-started' as const, seq: 5, ts: 4000, round: 2, epoch: 0 },
+      lastEvent: { type: 'record-turn-started' as const, seq: 5, ts: 4000, turn: 2, reopenGeneration: 0 },
       status: 'running' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBeUndefined()
   })
 
-  it('终局优先：settled 在场 → error 取终局原文（晚于轮终收条时不受 roundIdle 影响）', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 1,
+  it('终局优先：settled 在场 → error 取终局原文（晚于轮终收条时不受 turnReceipt 影响）', () => {
+    const turnReceipt = {
+      type: 'record-turn-ended' as const,
+      turn: 1,
       seq: 2,
       ts: 2500,
       stopReason: 'failed' as const,
@@ -1874,9 +1873,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: settledSubagentEvent({ seq: 3, resultSummary: 'settled summary', error: 'settled failure' }),
       reopened: undefined,
       modelOverride: undefined,
@@ -1893,7 +1892,7 @@ describe('mergeEventProjection（单点合并）', () => {
     const sources = initialEventProjectionSources()
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined, round: undefined, epoch: undefined, roundIdle: undefined,
+      bound: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
       settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
       status: 'running' as const,
     }
@@ -1909,8 +1908,8 @@ describe('mergeEventProjection（单点合并）', () => {
     const foreign = createdEvent('sa-foreign')
     foreign.mainSessionId = 's-other'
     sources.recordFolds.set('sa-foreign', {
-      identity: foreign, bound: undefined, round: undefined, epoch: undefined,
-      roundIdle: undefined, settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
+      identity: foreign, bound: undefined, turn: undefined, reopenGeneration: undefined,
+      turnReceipt: undefined, settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
       status: 'running' as const,
     })
     const merged = mergeEventProjection(sources, 's1')
@@ -1928,7 +1927,7 @@ describe('mergeEventProjection（单点合并）', () => {
     )
     sources.recordFolds.set('sa-1', {
       identity: createdEvent('sa-1'),
-      bound: undefined, round: undefined, epoch: undefined, roundIdle: undefined,
+      bound: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
       settled: settledSubagentEvent(),
       reopened: undefined,
       modelOverride: undefined,
@@ -2376,21 +2375,21 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 })
-// ── [subagent-observability u3 F4] resolveSubagentLastRound 直测（wire 产出单点）──
-// 锚定 roundIdle 收条帧 → Subagent.lastRound 的 8 字段条件展开（投影输入含
-// lastRound 变化能否到达 wire 的第一环——展开漏字段/缺字段产键都是红点判据失真）。
+// ── [subagent-observability u3 F4] resolveSubagentLastTurn 直测（wire 产出单点）──
+// 锚定 turnReceipt 收条帧 → Subagent.lastTurn 的 8 字段条件展开（投影输入含
+// lastTurn 变化能否到达 wire 的第一环——展开漏字段/缺字段产键都是红点判据失真）。
 
-describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', () => {
-  it('roundIdle 缺席 → undefined（从未收尾/存量旧流——wire 不产空对象）', () => {
-    expect(resolveSubagentLastRound(undefined)).toBeUndefined()
+describe('resolveSubagentLastTurn（turnReceipt → lastTurn 条件展开）', () => {
+  it('turnReceipt 缺席 → undefined（从未收尾/存量旧流——wire 不产空对象）', () => {
+    expect(resolveSubagentLastTurn(undefined)).toBeUndefined()
   })
 
   it('8 字段条件展开：在场事实字段逐一透出（resultSummary 映射为 result）', () => {
-    const lastRound = resolveSubagentLastRound({
-      type: 'record-execution-idle',
+    const lastTurn = resolveSubagentLastTurn({
+      type: 'record-turn-ended',
       seq: 4,
       ts: 4000,
-      round: 2,
+      turn: 2,
       stopReason: 'stop',
       engineStopReason: 'stop',
       failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', retryAfterMs: 1200, raw: '429' },
@@ -2402,7 +2401,7 @@ describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', (
       retryAttempts: 2,
       observations: ['structured output was not invoked'],
     })
-    expect(lastRound).toEqual({
+    expect(lastTurn).toEqual({
       engineStopReason: 'stop',
       failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', retryAfterMs: 1200, raw: '429' },
       promptDisposition: 'handled',
@@ -2415,17 +2414,17 @@ describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', (
   })
 
   it('缺席字段不产键（条件展开——最小收条帧只透出在场事实，无 undefined 值键）', () => {
-    const lastRound = resolveSubagentLastRound({
-      type: 'record-execution-idle',
+    const lastTurn = resolveSubagentLastTurn({
+      type: 'record-turn-ended',
       seq: 1,
       ts: 1000,
-      round: 1,
+      turn: 1,
       turns: 1,
       totalTokens: 0,
     })
     // turns 是帧必填事实 → 透出；其余 7 字段缺席 → 不产键（含 undefined 值键）。
-    expect(lastRound).toEqual({ turns: 1 })
-    expect(Object.keys(lastRound!)).toEqual(['turns'])
+    expect(lastTurn).toEqual({ turns: 1 })
+    expect(Object.keys(lastTurn!)).toEqual(['turns'])
   })
 })
 // ════════════════ 来源: events-projection-push-equivalence.test.ts ════════════════
@@ -2471,8 +2470,8 @@ describe('events-projection-push-equivalence', () => {
   function recordSequence(id: string): SubagentJournalEvent[] {
     return [
       { type: 'record-created', seq: 1, ts: 1000, id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 },
-      { type: 'record-bound', seq: 2, ts: 1500, id, sessionFile: '/sub/sa-1.jsonl', epoch: 0 },
-      { type: 'record-execution-idle', seq: 3, ts: 2500, id, round: 1, epoch: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
+      { type: 'record-bound', seq: 2, ts: 1500, id, sessionFile: '/sub/sa-1.jsonl', reopenGeneration: 0 },
+      { type: 'record-turn-ended', seq: 3, ts: 2500, id, turn: 1, reopenGeneration: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
       { type: 'record-settled', seq: 4, ts: 3000, id, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 },
     ]
   }

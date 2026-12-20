@@ -49,8 +49,8 @@ describe("findRunningMembers（workflow2 resume 前置核实）", () => {
     const base = h.record;
     (h.deps as { peekMemberMemory: typeof h.deps.peekMemberMemory }).peekMemberMemory = vi.fn(
       (subagentId: string) => {
-        if (subagentId === "sa-running") return { ...base, id: "sa-running", executionPhase: "running" as const };
-        if (subagentId === "sa-idle") return { ...base, id: "sa-idle", executionPhase: "idle" as const };
+        if (subagentId === "sa-running") return { ...base, id: "sa-running", status: "running" as const };
+        if (subagentId === "sa-idle") return { ...base, id: "sa-idle", status: "idle" as const };
         return undefined;
       },
     );
@@ -73,7 +73,7 @@ describe("同名成员 inFlight fail-fast（文案改版：两种成因入指引
   it("revive 命中 inFlight → reject，恢复指引覆盖并行同名与 resume 重派，零引擎 spawn", async () => {
     const h = makeDispatchPendingHarness();
     await registerMemberRecord("run-inflight", "research-a", "sa-live", emptyScanIo);
-    (h.deps as { reviveMemberRecord: typeof h.deps.reviveMemberRecord }).reviveMemberRecord = vi.fn(() => ({
+    (h.deps as { resumeMemberRecord: typeof h.deps.resumeMemberRecord }).resumeMemberRecord = vi.fn(() => ({
       kind: "inFlight" as const,
       record: h.record,
     }));
@@ -94,7 +94,7 @@ describe("record id 透传（conformance MF-6）", () => {
     const h = makeDispatchPendingHarness();
     const result = await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), "run-mf6-ok");
     expect(result.subagentId).toBe(h.record.id);
-    expect(h.deps.settleOneShotRound).toHaveBeenCalledWith(h.record, expect.anything(), false);
+    expect(h.deps.settleOneShotTurn).toHaveBeenCalledWith(h.record, expect.anything(), false);
   });
 
   it("池获取失败早退：失败结果同样携带 record.id，引擎零 spawn", async () => {

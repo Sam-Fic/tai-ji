@@ -159,7 +159,7 @@ function manifestIdentityData(manifest: RecordManifest): Record<string, unknown>
     mainSessionId: manifest.mainSessionId,
     slug: manifest.slug ?? '', // slug 兼容旧 manifest（缺→空串兜底，m0 契约）
     task: manifest.task,
-    agent: manifest.agentName, // 同语义异名：manifest.agentName ↔ identity.data.agent
+    agent: manifest.agent, // 同语义异名：manifest.agent ↔ identity.data.agent
     model: manifest.model,
     status: manifest.status,
     sessionFile: manifest.sessionFile,
@@ -252,10 +252,10 @@ function appendOrphanIdentities(manifests: RecordManifest[], scan: FamilyFsScan)
       customType: 'subagent-identity',
       data: {
         mainSessionId: m.mainSessionId,
-        // 孤儿 slug 随文件 GC 丢失：优先 manifest.slug，回退 agentName（agent 类型名），再兜底空串
-        slug: m.slug ?? m.agentName ?? '',
+        // 孤儿 slug 随文件 GC 丢失：优先 manifest.slug，回退 agent（agent 类型名），再兜底空串
+        slug: m.slug ?? m.agent ?? '',
         task: m.task,
-        agent: m.agentName, // 同语义异名映射
+        agent: m.agent, // 同语义异名映射
         model: m.model,
         status: m.status,
         sessionFile: m.sessionFile,
@@ -387,7 +387,11 @@ function parseTailIdentityLine(line: string): TailIdentity | undefined {
 export interface RecordManifest {
   id: string
   mainSessionId: string
-  agentName?: string
+  /**
+   * agent 名。[Batch C-7 改名] manifest 磁盘键 agent → agent；normalizeManifestKeys
+   * 归一旧键（core 写侧只写新键）。
+   */
+  agent?: string
   /** subagent session.jsonl 绝对路径（manifest 写入时快照；文件 GC 后路径仍残留） */
   sessionFile: string
   /** subagent 任务文本（探针 20/20 全有；旧 manifest 缺→undefined） */
@@ -408,17 +412,21 @@ export interface RecordManifest {
   parentSubagentId?: string
 }
 
-/** [Batch A 兼容读] 旧 manifest 键 rootSessionId / parentRecordId 归一为新键。 */
+/** [Batch A + Batch C-7 兼容读] 旧 manifest 键 rootSessionId / parentRecordId /
+ * agent 归一为新键（mainSessionId / parentSubagentId / agent）。 */
 function normalizeManifestKeys(raw: unknown): unknown {
   if (typeof raw !== 'object' || raw === null) return raw
   const o = raw as Record<string, unknown>
-  const hasLegacy = o.rootSessionId !== undefined || o.parentRecordId !== undefined
-  if (!hasLegacy) return raw
-  const { rootSessionId, parentRecordId, ...rest } = o
+  const { rootSessionId, parentRecordId, agent, ...rest } = o
+  void agent
+  if (
+    rootSessionId === undefined && parentRecordId === undefined && agent === undefined
+  ) return rest
   return {
     ...rest,
     ...(rest.mainSessionId === undefined && rootSessionId !== undefined ? { mainSessionId: rootSessionId } : {}),
     ...(rest.parentSubagentId === undefined && parentRecordId !== undefined ? { parentSubagentId: parentRecordId } : {}),
+    ...(rest.agent === undefined && agent !== undefined ? { agent: agent } : {}),
   }
 }
 

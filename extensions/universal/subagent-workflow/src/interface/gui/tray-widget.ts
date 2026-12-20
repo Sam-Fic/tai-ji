@@ -18,7 +18,7 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
-  failedRoundOf,
+  failedTurnOf,
   failureCauseLabel,
   guiComponent,
   isRunningProjection,
@@ -62,7 +62,7 @@ type ActionBarItem = GuiComponentProps["action-bar"]["items"][number];
 const TRAY_RECORD_LIMIT = 50;
 
 // ── 判据（单点 = extension-protocol subagent-projection：isRunningProjection /
-//    failedRoundOf / failureCauseLabel 本模块 import 消费，与宿主 renderer 侧
+//    failedTurnOf / failureCauseLabel 本模块 import 消费，与宿主 renderer 侧
 //    lib/subagent-bucket 同源——判据本体与语义注释见协议包 predicates.ts，
 //    扩值评估两侧同批）──────────────────────────────────────────────
 
@@ -71,7 +71,7 @@ const TRAY_RECORD_LIMIT = 50;
 /** 行状态映射：running 在途 → running；失败轮 → failed（红点）；其余收尾 → done。 */
 function rowStatusOf(record: SubagentView): "running" | "done" | "failed" | undefined {
   if (isRunningProjection(record)) return "running";
-  if (failedRoundOf(record) !== undefined) return "failed";
+  if (failedTurnOf(record) !== undefined) return "failed";
   return "done";
 }
 
@@ -89,13 +89,13 @@ function rowFullLabelOf(record: SubagentView): string {
 }
 
 /** 行副文本（demo v3 .csub 规格）：slug · 失败分类。user.cancelled 是用户主动中止
- *  非失败（failedRoundOf 判据同源排除）：不拼失败词也不落 failed 点——拼上会与真
+ *  非失败（failedTurnOf 判据同源排除）：不拼失败词也不落 failed 点——拼上会与真
  *  失败同视觉，违反行的中性/危险二分（中止事实仍以「已结束」段行可见，非丢弃）。
  *  返回空串 = 无副文本（推送侧转字段缺省，ListTree 空串同「未声明」口径）。 */
 function rowSubLabelOf(record: SubagentView): string {
   const parts: string[] = [];
   if (record.slug) parts.push(record.slug);
-  const failure = failedRoundOf(record)?.failure;
+  const failure = failedTurnOf(record)?.failure;
   if (failure !== undefined) parts.push(failureCauseLabel(failure));
   return parts.join(" · ");
 }
@@ -131,7 +131,7 @@ function rowActionsOf(record: SubagentView, locale: UiLocale): ActionBarItem[] {
   // 空串」）。任一为空串 = 无原文可派（存量或异常构造路径）→ 按设计降级不渲染，防渲染出
   // 点击必错的按钮：retry args 原样携带 slug，宿主 hostStringArg 对空串 throw（数据缺失
   // 被误报成「按钮未提供 {param} 参数（扩展声明缺失）」——行级降级而非误导性报错）。
-  if (failedRoundOf(record) !== undefined && record.task && record.slug) {
+  if (failedTurnOf(record) !== undefined && record.task && record.slug) {
     return [
       {
         id: `retry-${record.id}`,
@@ -204,7 +204,7 @@ function rowTextOf(record: SubagentView): string {
 /** TUI 文本臂（pi 原生 widget 行——非 rpc/TUI 模式经 setWidgetDual 的 text 分支呈现）。 */
 function trayTextLines(records: readonly SubagentView[]): string[] {
   return records.map((record) => {
-    const state = isRunningProjection(record) ? "running" : failedRoundOf(record) ? "failed" : "done";
+    const state = isRunningProjection(record) ? "running" : failedTurnOf(record) ? "failed" : "done";
     return `[${state}] ${rowTextOf(record)}`;
   });
 }
@@ -229,7 +229,7 @@ export function buildSubagentTrayWidget(
   if (records.length === 0) return undefined;
   const running = records.filter((r) => isRunningProjection(r));
   const ended = records.filter((r) => !isRunningProjection(r));
-  const hasFailure = ended.some((r) => failedRoundOf(r) !== undefined);
+  const hasFailure = ended.some((r) => failedTurnOf(r) !== undefined);
   // 骨架（head 状态派生 / 角标规则 / tab-bar 双段 / meta head）在 tray-widget-dual-segment
   // 单点（workflow 件同构共用）；本件只注入数据源域差异（行构造 / text 臂 / title / icon）。
   return buildDualSegmentTrayWidget(

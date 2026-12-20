@@ -13,7 +13,7 @@
  *   ext-simplify-13 E6）；本文件在其上只保留 pending 产品语义：类型归一 /
  *   opts.types / currentSessionId 过滤与写侧判定
  * - 「活跃」= 该 id 的最新登记世代未被注销覆盖（复活登记——终态翻活续跑的 record /
- *   run id 不变——带 reviveEpoch 申报重新进入差集，见 protocol 文件头「复活」段）
+ *   run id 不变——带 resumed 申报重新进入差集，见 protocol 文件头「resume 登记」段）
  * - session entries 是唯一状态源，本文件无内存状态（历史的内存 registry、session_start
  *   重建、TTL 与 shutdown 机器已删除）——「落盘了什么」与「查询到什么」共用同一份扫描，
  *   结构上不可分歧
@@ -182,7 +182,7 @@ export function resolveCollectRootIds(
  * register listener 落盘前去重用（U6 重复注册忽略）。
  *
  * [复活申报例外] 本判断只拦「未申报的重复登记」——复活登记（终态翻活续跑的 record /
- * run id 不变，同一 id 的第二条 register）携带 reviveEpoch 申报时**必须放行**（见
+ * run id 不变，同一 id 的第二条 register）携带 resumed 申报时**必须放行**（见
  * index.ts listener 的申报守卫：id 仍活跃时申报视为同世重复广播丢弃、其余落盘），
  * 否则复活登记被吞、差集永久漏计运行中实体。
  */

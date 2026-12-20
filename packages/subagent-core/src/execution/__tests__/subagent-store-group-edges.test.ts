@@ -27,8 +27,7 @@ function makeRecord(id: string): SubagentState {
   return createSubagentState(id, {
     agent: "worker",
     model: "m",
-    mode: "background",
-    taskPrompt: "t",
+    task: "t",
     slug: "group-edges",
     startedAt: 1000,
     mainSessionId: "sess-current",
@@ -63,9 +62,9 @@ describe("store 六原语组边沿发射（MF-5：删任一 emit 行即红）", 
     const store = new SubagentStore(() => "/unused-sessions");
     const log = observe(store);
     await store.register(makeRecord("sa-sr"));
-    expect(store.startRound("sa-sr")).toBe(true);
-    expect(store.startRound("sa-unknown")).toBe(false);
-    expect(log.map((e) => e.kind)).toEqual(["register", "round-started"]);
+    expect(store.startTurn("sa-sr")).toBe(true);
+    expect(store.startTurn("sa-unknown")).toBe(false);
+    expect(log.map((e) => e.kind)).toEqual(["register", "turn-started"]);
     expect(log[1].inIndexAtEmit).toBe(true);
   });
 
@@ -74,12 +73,12 @@ describe("store 六原语组边沿发射（MF-5：删任一 emit 行即红）", 
     const log = observe(store);
     const rec = makeRecord("sa-idle");
     await store.register(rec);
-    expect(store.settleRound("sa-idle", { kind: "success", content: "round text" })).toBe(true);
-    expect(log.map((e) => e.kind)).toEqual(["register", "round-idle"]);
+    expect(store.settleTurn("sa-idle", { kind: "success", content: "round text" })).toBe(true);
+    expect(log.map((e) => e.kind)).toEqual(["register", "turn-ended"]);
     // 时序：观察者回调时点 result 已写（发射在 settleRoundImpl 之后）。
     expect((log[1].rec as SubagentState).result).toBe("round text");
     // 重复 settle（CAS false）不发射。
-    expect(store.settleRound("sa-idle", { kind: "failed", reason: "late" })).toBe(false);
+    expect(store.settleTurn("sa-idle", { kind: "failed", reason: "late" })).toBe(false);
     expect(log).toHaveLength(2);
   });
 
@@ -119,8 +118,8 @@ describe("store 六原语组边沿发射（MF-5：删任一 emit 行即红）", 
     const store = new SubagentStore(() => "/unused-sessions");
     const rec = makeRecord("sa-noop");
     await expect(store.register(rec)).resolves.toBeUndefined();
-    expect(store.startRound("sa-noop")).toBe(true);
-    expect(store.settleRound("sa-noop", { kind: "success", content: "x" })).toBe(true);
+    expect(store.startTurn("sa-noop")).toBe(true);
+    expect(store.settleTurn("sa-noop", { kind: "success", content: "x" })).toBe(true);
     expect(store.settleSession(rec, "interrupted")).toBe(false); // 回合已 idle，CAS 拒绝
     store.archive(rec);
     expect(store.getMutable("sa-noop")).toBeUndefined();
@@ -135,7 +134,7 @@ describe("register 首帧/冷路径边沿时序（事件面假体注入）", () 
   }): SubagentStore {
     const store = new SubagentStore(() => "/unused-sessions");
     const fakeFace = {
-      foldOf: () => ({ identity: behavior.identityAtFold, bound: undefined, round: undefined, epoch: undefined, roundIdle: undefined, settled: undefined, reopened: undefined }),
+      foldOf: () => ({ identity: behavior.identityAtFold, bound: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined, settled: undefined, reopened: undefined }),
       syncCreation: behavior.syncCreation ?? (() => Promise.resolve()),
       syncBoundEvent: vi.fn(),
       settleViaJournal: vi.fn(),

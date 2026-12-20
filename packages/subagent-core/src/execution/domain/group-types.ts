@@ -101,10 +101,10 @@ export function groupDoneKey(groupId: string, fingerprint: string): string {
  */
 export interface GroupMemberFacts { // oe-exempt:20261214:framework:G5 指纹输入值对象——tracker 表与 fold 重建共享同形（域契约单实现合法）
   readonly id: string;
-  /** 世代（reopenGeneration ?? 0）。 */
-  readonly epoch: number;
-  /** 已完成回合数（roundIndex ?? 0）。 */
-  readonly round: number;
+  /** 世代（reopenGeneration ?? 0）。[Batch C-5 改名] 原字段名 epoch。 */
+  readonly reopenGeneration: number;
+  /** 已完成回合数（turnIndex ?? 0）。[Batch B-3 改名] 原字段名 round。 */
+  readonly turn: number;
   /** 成员停因（展示值；仅终局族参与指纹与 covered 判据）。 */
   readonly stopReason?: string;
 }
@@ -117,8 +117,8 @@ export interface GroupMemberFacts { // oe-exempt:20261214:framework:G5 指纹输
  * 推进回合）必然改变指纹 = 新交付。排序保证成员集合同构时指纹稳定（成员表遍历序
  * 无关）。
  *
- * 终局维度（攻击轮 A3）：宿主中断/重开族停因（NEW_STOP_REASONS）不推进 round，
- * 是 round 之外的第二事实维度——进指纹（第 4 位）。不进则完成过回合的成员被
+ * 终局维度（攻击轮 A3）：宿主中断/重开族停因（NEW_STOP_REASONS）不推进 turn，
+ * 是 turn 之外的第二事实维度——进指纹（第 4 位）。不进则完成过回合的成员被
  * cancel / interrupted-by-restart 后指纹不变 → 同幂等键 → 本进程 deliveredKeys
  * 与 port 账本判重双双吞掉，终局事实永远无法交付（空转）。精确停因值入键：同成员
  * 先 cancel 后 restart 的两种终局是不同事实，各自交付一次，跨重启不重投。
@@ -128,8 +128,8 @@ export function groupFingerprint(members: readonly GroupMemberFacts[]): string {
     .map((m) => {
       const stop = m.stopReason;
       return stop !== undefined && isTerminalFactStopReason(stop)
-        ? [m.id, m.epoch, m.round, stop]
-        : [m.id, m.epoch, m.round];
+        ? [m.id, m.reopenGeneration, m.turn, stop]
+        : [m.id, m.reopenGeneration, m.turn];
     })
     .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   const canonical = JSON.stringify(triples);
@@ -138,7 +138,7 @@ export function groupFingerprint(members: readonly GroupMemberFacts[]): string {
 
 /**
  * 成员落定判据（纯函数）：两态模型下 idle ⟺ 无在途回合（subagent-status-machine
- * 机器保证——settleRound/settleSession/settleOut 全部翻 idle 才发射边沿）。
+ * 机器保证——settleTurn/settleSession/settleOut 全部翻 idle 才发射边沿）。
  */
 export function isMemberSettled(status: "running" | "idle"): boolean {
   return status === "idle";
@@ -159,17 +159,18 @@ export function isSkipStopReason(stopReason: string | undefined): boolean {
  *   due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: memberUncovered(m, covered)
  *
  * covered = 账本已交付成员事实集。成员事实两个维度：
- *   ① 回合维度 = "id:epoch:round" 三元组串（追加成员 / 续聊推进回合的新事实）；
+ *   ① 回合维度 = "id:epoch:round" 三元组串（追加成员 / 续聊推进回合的新事实；
+ *      数字段格式不变——字段改名不改变键）；
  *   ② 终局维度 = 宿主中断/重开族停因（NEW_STOP_REASONS）落定不推进回合，落定本身
  *      即新事实——键 = "id:epoch:round:<stopReason>"。没有 ② 时，有 ≥1 完成回合的
- *      成员被 cancel / interrupted-by-restart 后 (epoch, round) 无新事实 → 永不 due，
+ *      成员被 cancel / interrupted-by-restart 后 (generation, turn) 无新事实 → 永不 due，
  *      「restart 族不跳过」对这类形态失效（攻击轮 A3）。
  *
  * skip 豁免（攻击轮 A5）：interrupted-by-parent（父 fork/new 拆树）成员不贡献事实——
  * 只豁免该成员的 ∃ 判定贡献，不中断其余成员的 due 判定。
  */
 export function isGroupDue(
-  members: readonly { id: string; epoch: number; round: number; status: "running" | "idle"; stopReason?: string }[],
+  members: readonly { id: string; reopenGeneration: number; turn: number; status: "running" | "idle"; stopReason?: string }[],
   covered: ReadonlySet<string>,
 ): boolean {
   if (members.length === 0) return false;
@@ -183,19 +184,23 @@ export function isGroupDue(
  * 其余成员只看 plain 键。
  */
 export function memberHasUncoveredFact(
-  member: { id: string; epoch: number; round: number; stopReason?: string },
+  member: { id: string; reopenGeneration: number; turn: number; stopReason?: string },
   covered: ReadonlySet<string>,
 ): boolean {
   if (isSkipStopReason(member.stopReason)) return false;
-  const plain = memberFactKey(member.id, member.epoch, member.round);
+  const plain = memberFactKey(member.id, member.reopenGeneration, member.turn);
   const terminal = terminalFactKeyOf(member);
   if (terminal === undefined) return !covered.has(plain);
   return !covered.has(plain) || !covered.has(terminal);
 }
 
-/** 成员事实三元组键（账本覆盖集与指纹共享的 canonical 形态）。 */
-export function memberFactKey(id: string, epoch: number, round: number): string {
-  return `${id}:${epoch}:${round}`;
+/**
+ * 成员事实三元组键（账本覆盖集与指纹共享的 canonical 形态）。
+ * [Batch B/C 改名] 数字元组格式 `${id}:${epoch}:${round}` 字节不变——字段改名
+ * （epoch→reopenGeneration、round→turn）不改变键，账本判重跨改名边界稳定。
+ */
+export function memberFactKey(id: string, reopenGeneration: number, turn: number): string {
+  return `${id}:${reopenGeneration}:${turn}`;
 }
 
 /**
@@ -208,9 +213,9 @@ function isTerminalFactStopReason(stopReason: string | undefined): boolean {
 }
 
 /** 终局维度键（非终局停因 → undefined）。covered 写侧（账本行解析）与判侧共享。 */
-function terminalFactKeyOf(member: { id: string; epoch: number; round: number; stopReason?: string }): string | undefined {
+function terminalFactKeyOf(member: { id: string; reopenGeneration: number; turn: number; stopReason?: string }): string | undefined {
   if (!isTerminalFactStopReason(member.stopReason)) return undefined;
-  return `${memberFactKey(member.id, member.epoch, member.round)}:${member.stopReason}`;
+  return `${memberFactKey(member.id, member.reopenGeneration, member.turn)}:${member.stopReason}`;
 }
 
 /**
@@ -218,8 +223,8 @@ function terminalFactKeyOf(member: { id: string; epoch: number; round: number; s
  * 一次交付同时覆盖 plain 与 terminal 两键，防「terminal 键 covered 而 plain 未覆盖」
  * 的残余 due 空转）。
  */
-export function coveredKeysOfMemberFact(member: { id: string; epoch: number; round: number; stopReason?: string }): string[] {
-  const keys = [memberFactKey(member.id, member.epoch, member.round)];
+export function coveredKeysOfMemberFact(member: { id: string; reopenGeneration: number; turn: number; stopReason?: string }): string[] {
+  const keys = [memberFactKey(member.id, member.reopenGeneration, member.turn)];
   const terminal = terminalFactKeyOf(member);
   if (terminal !== undefined) keys.push(terminal);
   return keys;
@@ -229,14 +234,14 @@ export function coveredKeysOfMemberFact(member: { id: string; epoch: number; rou
  * 组边沿六原语词表（词汇归 domain 叶子——persistence 写面发射点引用它不产生
  * persistence → notify 依赖边；tracker 消费同词表）。
  *
- * 发射点 = subagent-store 六个原语各一行（register / startRound 回合重新在途 /
- * settleRound 回合落定 / settleSession 中断·收尾落定 / settleOut close 收尾 /
+ * 发射点 = subagent-store 六个原语各一行（register / startTurn 回合重新在途 /
+ * settleTurn 回合落定 / settleSession 中断·收尾落定 / settleOut close 收尾 /
  * archive 内存出册），装配见 subagent-service。
  */
 export type MemberEdgeKind =
   | "register"
-  | "round-started"
-  | "round-idle"
+  | "turn-started"
+  | "turn-ended"
   | "settled"
   | "settled-out"
   | "archived";

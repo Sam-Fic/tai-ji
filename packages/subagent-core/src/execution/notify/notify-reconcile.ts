@@ -13,18 +13,18 @@
 //   - 回合结束收尾 idle（永久会话两态模型的现行收尾位，canvas reviewer 等 one-shot 成员
 //     的完成形态）：idle ∧ closedReason 无值 ∧ 停因非宿主中断/重开族（NEW_STOP_
 //     REASONS 排除——取消回合不产生完成通知，重启打断/编排性关闭/reopen 同理，主路径
-//     不发者排除与 V10 成因位同原理）。settleRound 是该形态唯一写点（成功/失败回合
+//     不发者排除与 V10 成因位同原理）。settleTurn 是该形态唯一写点（成功/失败回合
 //     统一落 idle + 引擎停因），补投补的是该回合完成信号（payload 按终态形态构造、
 //     outcome 经 deriveSettlementOutcome 单一权威派生——失败回合如实落 failed 文案，不谎报）。
 //   送达痕迹判定分形态 + 世代匹配（F1-13 结论 A：epoch 透传后三通道全按世代判定，
 //   旧世代在册条目不阻断新世代查询）：
 //     - legacy closed 形态查裸键（notifyId/deliveryId——同 record 的回合条目不得
 //       阻断 close 归档提示补投；可达集内该形态恒世代 0，跨世代不适用）；
-//     - 回合结束收尾形态扩位到 record 级（details.id + details.epoch 世代匹配——主路径
+//     - 回合结束收尾形态扩位到 record 级（details.id + details.reopenGeneration 世代匹配——主路径
 //       回合应答已送达 = 完成信号已在会话；按裸 id 无世代查询会命中旧世代条目，
 //       reopen 后误阻断新世代完成信号）。键通道（notifyId/deliveryId）同样世代
 //       匹配：世代 0 回合键 `id:round` 与世代 e 终态键 `id:epoch` 存在字符串同形
-//       （`x:1` 双义），只有条目侧世代字段（payload.epoch 透传）能消歧。
+//       （`x:1` 双义），只有条目侧世代字段（payload.reopenGeneration 透传）能消歧。
 //   主路径 rejected 时条目未落盘、痕迹未命中，补投可达。跨边沿防重由投递日志幂等
 //   键判重承担（补投键 = `id[:epoch]` 终态键，首回合补投受理后 outbox 条目使后续
 //   边沿 journaled 按世代命中）。
@@ -47,7 +47,7 @@
 //   补投 closed 载荷 patchHint 唯一承载）——判定细节与双投机理见
 //   isExcludedReconcileRecord 注释（单一落点）。跨派发者组员不排除：它的组交付
 //   不存在（tracker G4 不跟踪），补投是完成信号的唯一恢复通道。
-//   回合级停因（lastRound stopReason aborted）是回合应答文案输入、非判据输入——判据只
+//   回合级停因（lastTurn stopReason aborted）是回合应答文案输入、非判据输入——判据只
 //   消费 record 终态；回合通知（round 键）有下一回合边沿自然重发，不属补投对象
 //   （设计范围外②）。
 //
@@ -57,12 +57,12 @@
 // 依赖方向 core ← extensions），物理 import 不可达——本文件的骨架与收集器按同构
 // 形态落位，真值组合与字段结构逐一锚定该单源；漂移防线 = 两域真值表测试
 // （u3/u1 各自）+ 全量测试门对账。口径差异显式登记：本域幂等键提取用宽容口径
-// （entry.data.id 直读 + payload.details.epoch 世代读取，见 collectJournaledDeliveryGenerations
+// （entry.data.id 直读 + payload.details.reopenGeneration 世代读取，见 collectJournaledDeliveryGenerations
 // 注释），方向保守（误判无条目
 // → 补投被 port 幂等吞并，无实害）。
 //
 // 入口形态（D5/D7② 三入口同构，编排互调本文件的唯一对账函数 runNotifyReconcileMaintenance）：
-//   ① session_start——notify-host revive()（SubagentService.initSession 链内无条件调用）；
+//   ① session_start——notify-host resume()（SubagentService.initSession 链内无条件调用）；
 //   ② agent_settled——notify-host 装配期经 pi.on 订阅（回合收尾兜底边沿）；
 //   ③ 切回补强（__taiji_bg_reconcile__）——pi 命令名全局唯一（base-tool-enhance 注册），
 //     core 包内无触发源，生产接线 = 扩展侧经 Service 单例转发（SubagentService.
@@ -81,7 +81,7 @@ import {
   subagentEventsPath,
   type SubagentEvent,
 } from "../persistence/subagent-events.ts";
-import type { SubagentClosedReason, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
+import type { SubagentClosedReason, SubagentStatus, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
 import { NEW_STOP_REASONS } from "../domain/subagent-types.ts";
 import { isGroupMemberOfOwnBaseline } from "../domain/group-types.ts";
 import { buildNotifyId, type BgNotifyRecord } from "./notifier.ts";
@@ -105,7 +105,7 @@ export const NOTIFY_RECONCILE_SCAN_LIMIT = 10_000;
  * 对账侧 record 事实的结构子集（queries.collectRecords 返回的 SubagentView 天然
  * 满足；deps 注入形态使编排与 store 形态解耦，单测可造轻量替身）。
  *
- * epoch 字段由生产装配点补齐（resolveReconcileRecordEpoch：内存源 getMutable 直读，
+ * 世代字段由生产装配点补齐（resolveReconcileRecordEpoch：内存源 getMutable 直读，
  * 磁盘重建源读 record 事件流 fold）——SubagentView 公开面不携带该字段（notify 域
  * 自有投影类型承载，不扩散到 list 读模型）。前版「无 epoch 字段、键恒裸 id」的边界
  * 论证（「epoch>0 的 legacy closed 被 workflow origin 排除位封住」）只覆盖 legacy
@@ -125,7 +125,7 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
   readonly sessionFile?: string;
   readonly patchFile?: string;
   /** 终态判定（isReconcileCandidateRecord 的状态位输入）。 */
-  readonly status: SubagentExecutionStatus;
+  readonly status: SubagentStatus;
   readonly closedReason?: SubagentClosedReason;
   /**
    * 回合收尾停因（isReconcileCandidateRecord 的中断/重开族排除位输入；queries.
@@ -135,14 +135,14 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
    */
   readonly stopReason?: SubagentStopReason;
   /**
-   * 回合落定事实快照（结构子集 = SubagentLastRoundView 的 result 位）。磁盘重建源
+   * 回合落定事实快照（结构子集 = SubagentLastTurnView 的 result 位）。磁盘重建源
    * （重启后对账的主形态）不恢复顶层 result（fold 投影把回合结束 result 放在落定帧
-   * lastRound.result——subagent-store-rebuild lastRoundFromFold），本位是其读侧通道。
+   * lastTurn.result——subagent-store-rebuild lastTurnFromFold），本位是其读侧通道。
    */
-  readonly lastRound?: { result?: string };
+  readonly lastTurn?: { result?: string };
   readonly origin?: SubagentOrigin;
-  /** 收尾通知的回合统计文案输入（notifyClosed 同款——round 置 undefined 后回合数改经此进文案）。 */
-  readonly round?: number;
+  /** 收尾通知的回合统计文案输入（notifyClosed 同款——turn 置 undefined 后回合数改经此进文案）。 */
+  readonly turn?: number;
   /**
    * [组交付覆盖位判据输入] 所属组 id（SubagentView.groupId 同名派生视图透传：
    * 内存 recordToSubagent / 磁盘重建 identityFromFold / manifest 反查三通道）。
@@ -157,15 +157,16 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
   /**
    * 世代（reopen 防撞维度，§3.2.3）：补投幂等键 `id[:epoch]` 构造与送达痕迹 /
    * 投递日志判据的世代匹配输入。undefined/0 = 世代 0（裸 id 旧格式，磁盘零迁移）。
+   * [Batch C-5 改名] 原字段名 epoch。
    *
    * 数据源（生产装配 resolveReconcileRecordEpoch 单点提取）：内存源 SubagentState.
-   * epoch 直读；磁盘重建源读 `.events` 事件流 fold（record-bound / record-execution-started
-   * / record-reopened 三类帧携带 epoch，事件流是唯一事实源）。主 session entry 源与
-   * manifest 源不携带该字段——两源只补「扫描缺员的 zcode record」与「重建失败
-   * orphan」，这些形态 epoch 缺省按世代 0 语义退化 = 旧格式裸 id 键，行为与透传前
-   * 一致（不引入新缺陷）。
+   * reopenGeneration 直读；磁盘重建源读 `.events` 事件流 fold（record-bound /
+   * record-turn-started / record-reopened 三类帧携带世代，事件流是唯一事实源；旧帧
+   * `epoch` 键读侧忽略 → 同义归 0）。主 session entry 源与 manifest 源不携带该字段
+   * ——两源只补「扫描缺员的 zcode record」与「重建失败 orphan」，这些形态缺省按
+   * 世代 0 语义退化 = 旧格式裸 id 键，行为与透传前一致（不引入新缺陷）。
    */
-  readonly epoch?: number;
+  readonly reopenGeneration?: number;
 }
 
 /**
@@ -228,7 +229,7 @@ export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean
  *   边沿 / toNotifyRecord 漏斗共用）→ 排除：其完成信号由组交付（subagent-group-notify
  *   + 组结果文件）承载，补投判据的送达痕迹三通道对组通知结构恒不命中（组通知幂等键
  *   是 group-done:<groupId>:<指纹>、details 无顶层 id/notifyId 匹配成员键），不排除则
- *   每个对账边沿把已由组交付覆盖的成员复活成第二条全文通知——组语义双投。
+ *   每个对账边沿把已由组交付覆盖的成员重放成第二条全文通知——组语义双投。
  *   patchFile 在场豁免：组结果文件成员行不含 patch 字段（SubagentGroupNotifyProducer
  *   成员行词表无 patchFile），worktree 组员的 `git apply` 回收指引唯一承载通道就是补投
  *   closed 载荷的 patchHint（主路径回合应答是 running 形态不带 patchHint——SP-5 注释）
@@ -275,7 +276,7 @@ export function isExcludedReconcileRecord(
  * 骨架消费方式一致。
  */
 export function isReconcileCandidateRecord(record: {
-  status: SubagentExecutionStatus;
+  status: SubagentStatus;
   closedReason?: SubagentClosedReason;
   stopReason?: SubagentStopReason;
 }): boolean {
@@ -295,10 +296,10 @@ export function isReconcileCandidateRecord(record: {
  */
 export type NotifyGenerationIndex = Map<string, Set<number>>;
 
-/** 条目世代读取（details.epoch 正数即世代；缺席/0/畸形归 0）。 */
+/** 条目世代读取（details.reopenGeneration 正数即世代；缺席/0/畸形归 0；旧 details 的 epoch 键读侧忽略，见 C-5 裁决）。 */
 function generationOf(fields: Record<string, unknown>): number {
-  const epoch = fields.epoch;
-  return typeof epoch === "number" && epoch > 0 ? epoch : 0;
+  const generation = fields.reopenGeneration;
+  return typeof generation === "number" && generation > 0 ? generation : 0;
 }
 
 /** 世代索引命中判定（key 在册且世代集合含查询世代）。 */
@@ -323,7 +324,7 @@ function indexGenerationKey(index: NotifyGenerationIndex, key: unknown, gen: num
  *
  * 判定通道两条，任一命中即收：details.notifyId（主路径 payload 携带，notifier notify
  * 物化）/ details.deliveryId（port 受理时统一写入 details 的送达凭据键——与
- * envelope.id 同值）。世代 = details.epoch（payload 透传）。刻意不用 content 文本
+ * envelope.id 同值）。世代 = details.reopenGeneration（payload 透传）。刻意不用 content 文本
  * 兜底、不收 details.id（record id）：
  * content 内的 record id 文本会让回合条目误命中终态键 → 漏补投。痕迹收集宁滥勿缺
  * （多收集 → 该键漏补投，方向保守——反向误判才产生双投）。
@@ -357,8 +358,8 @@ export function collectDeliveredNotifyGenerations(
  * 背景：主路径对回合结束收尾形态发的是回合应答（幂等键 `id[:epoch]:round`），补投键是
  * `id[:epoch]` 终态键——裸键痕迹/投递日志对「主路径已送达」结构性不命中，无本通道时
  * 每个已完成成员会在对账边沿被重复补投。回合应答条目的 details 携带一等 record id
- * （payload 展开，notifier notify 物化）+ 世代（payload.epoch 透传），按 (details.id,
- * details.epoch) 收集即按世代完整的痕迹——旧世代条目不阻断新世代查询（F1-13：reopen
+ * （payload 展开，notifier notify 物化）+ 世代（payload.reopenGeneration 透传），按 (details.id,
+ * details.reopenGeneration) 收集即按世代完整的痕迹——旧世代条目不阻断新世代查询（F1-13：reopen
  * 过的 record 世代 0 旧条目在册时，按裸 id 无世代查询会误阻断新世代完成信号）。
  *
  * 只对回合结束收尾形态消费（legacy closed 候选维持裸键判定——同 record 的历史回合条目
@@ -390,7 +391,7 @@ export function collectDeliveredRecordGenerations(
  * 终局条目结构上只有 id（无世代字段）——归 wildcard 兜底位。
  */
 export interface JournaledDeliveryGenerations {
-  /** outbox 条目的世代索引（payload.details.epoch 读取；details 缺席的非本域 payload 不入索引）。 */
+  /** outbox 条目的世代索引（payload.details.reopenGeneration 读取；details 缺席的非本域 payload 不入索引）。 */
   readonly generations: NotifyGenerationIndex;
   /**
    * 世代不可判定的条目 id（ack 终局 / outbox 载荷缺 details 的形态）。判定仅在
@@ -420,7 +421,7 @@ export function journaledGenerationHit(
  * 从会话 entries 提取投递日志已登记幂等键的世代索引（事实三的事实源）。
  *
  * 宽容口径（与 bash 域经 port 解析单点的实现存在形态分叉，登记见文件头）：outbox
- * 条目 data.id 直读 + payload.details.epoch 世代读取——受理成功必有 outbox 条目
+ * 条目 data.id 直读 + payload.details.reopenGeneration 世代读取——受理成功必有 outbox 条目
  * （受理前落盘，append-only 契约）。ack 并入 wildcard 兜底位（同次遍历的防御性
  * 冗余，判定语义见 journaledGenerationHit）。v2 data.id 即幂等键；v1 存量的 data
  * 形态可能解析不出（误判「无条目」→ 补投 → port 幂等预检吞并，无实害——方向
@@ -503,23 +504,24 @@ export function readSessionEntriesFromFile(sessionFile: string | undefined): unk
 }
 
 /**
- * 单 record 世代提取（生产装配点 listReconcileRecords 的逐条映射用——ReconcileNotifyRecord.
- * epoch 的唯一填充通道，F1-13 结论 A）。
+ * 单 record 世代提取（生产装配点 listReconcileRecords 的逐条映射用——
+ * ReconcileNotifyRecord.reopenGeneration 的唯一填充通道，F1-13 结论 A；
+ * [Batch C-5 改名] 原名 resolveReconcileRecordEpoch）。
  *
- * 提取序：内存源优先（store.getMutable 返回的 SubagentState.epoch 直读——运行时
+ * 提取序：内存源优先（store.getMutable 返回的 SubagentState.reopenGeneration 直读——运行时
  * 权威值，零 fs 成本）；磁盘重建源读 `.events` 事件流 fold（record-bound /
- * record-execution-started / record-reopened 三类帧携带 epoch，行解析与 fold 语义单源
+ * record-turn-started / record-reopened 三类帧携带世代，行解析与 fold 语义单源
  * 复用 record-events 导出原语——SubagentEventsWriteFace.foldOf 的同义装载组合）。
  *
  * 缺席语义（恒返回 undefined = 世代 0）：内存未命中且 recordsDir 缺席（纯内存测试
  * 形态）/ 事件文件不可读（ENOENT / 权限）——对齐 readSessionEntriesFromFile 的宽容
  * 读侧纪律，键退化为旧格式裸 id（透传前行为），不抛不阻塞对账。
  */
-export function resolveReconcileRecordEpoch(
+export function resolveReconcileRecordGeneration(
   id: string,
   deps: {
-    /** 内存源世代查询（store.getMutable(id)?.epoch 闭包——调用方装配）。 */
-    memoryEpochOf: (id: string) => number | undefined;
+    /** 内存源世代查询（store.getMutable(id)?.reopenGeneration 闭包——调用方装配）。 */
+    memoryEpochOf: (id: string) => number | undefined; // [Batch C-5 改名登记] 键名保留（注入闭包形参，语义 = 世代查询）
     /** recordsDir 晚绑定取值（`.events` 文件目录，与 manifest 同源）。 */
     recordsDir: () => string | undefined;
   },
@@ -539,7 +541,7 @@ export function resolveReconcileRecordEpoch(
     const event = parseSubagentEventFileLine(line);
     if (event !== undefined) events.push(event); // 空行/头行/坏行跳过（u0 行解析器内消化）
   }
-  return foldSubagentEvents(events).epoch;
+  return foldSubagentEvents(events).reopenGeneration;
 }
 
 /**
@@ -571,13 +573,13 @@ function buildReconcileFacts(
   journaled: JournaledDeliveryGenerations,
   baselineSubagentId: string | undefined,
 ): ReconcileNotifyFacts {
-  const roundSettledIdle = record.status === 'idle' && record.closedReason === undefined
+  const turnSettledIdle = record.status === 'idle' && record.closedReason === undefined
   return {
     isTerminal: isReconcileCandidateRecord(record),
     excludedByOrigin: isExcludedReconcileRecord(record, baselineSubagentId),
     delivered:
       generationHit(delivered, notifyId, recordEpoch) ||
-      (roundSettledIdle && generationHit(deliveredRecordGens, record.id, recordEpoch)),
+      (turnSettledIdle && generationHit(deliveredRecordGens, record.id, recordEpoch)),
     journaled: journaledGenerationHit(journaled, notifyId, recordEpoch),
   }
 }
@@ -587,7 +589,7 @@ function buildReconcileFacts(
  * closed 终态形态（D6①：补投的是该 record 的完成信号——legacy closed 形态即主路径
  * 本要发的那条通知；回合结束收尾形态为该回合完成信号的终态载体，outcome 经 deriveSettlementOutcome
  * 单一权威派生，失败回合如实落 failed 文案）：round 置 undefined（与回合通知键区分，
- * 终态不被判重吞）、回合数改经 totalRounds 进文案、epoch 透传（payload.epoch 经
+ * 终态不被判重吞）、回合数改经 totalTurns 进文案、世代透传（payload.reopenGeneration 经
  * notifier notify 再次构造 notifyId——与判据键同源，且送达条目 details 携带世代供
  * 后续对账边沿按世代判定；缺失会使本回合补投条目退化为裸 id 旧格式，下一边沿判据查
  * `id:epoch` 不命中 → 重复补投）；content 构造由主路径 notify() 内部完成
@@ -601,16 +603,16 @@ function buildReconcileRedeliverPayload(record: ReconcileNotifyRecord): BgNotify
     agent: record.agent,
     model: record.model,
     // 回合结束 result：内存源顶层直读；磁盘重建源顶层不恢复（fold 投影在落定帧）——
-    // lastRound.result 摘要锚回落（截断语义随落定帧，全文走 transcript 指针行）。
-    result: record.result ?? record.lastRound?.result,
+    // lastTurn.result 摘要锚回落（截断语义随落定帧，全文走 transcript 指针行）。
+    result: record.result ?? record.lastTurn?.result,
     error: record.error,
     startedAt: record.startedAt,
     endedAt: record.endedAt ?? undefined,
     patchFile: record.patchFile,
     sessionFile: record.sessionFile,
-    round: undefined,
-    ...(record.round != null ? { totalRounds: record.round } : {}),
-    ...(record.epoch != null ? { epoch: record.epoch } : {}),
+    turn: undefined,
+    ...(record.turn != null ? { totalTurns: record.turn } : {}),
+    ...(record.reopenGeneration != null ? { reopenGeneration: record.reopenGeneration } : {}),
   }
 }
 
@@ -625,7 +627,7 @@ export async function runNotifyReconcileMaintenance(deps: {
   submitNotify: (record: BgNotifyRecord) => void;
   /** 本进程派发者身份（组交付覆盖位的 G4 比对段，惰性闭包——可选；缺席 = undefined
    *  根层语义）。notify-host 生产透传 deps.getBaselineSubagentId，与 toNotifyRecord
-   *  漏斗同一来源——漏斗静默与候选排除判据单源，防「漏斗拦了、对账复活」的通道间
+   *  漏斗同一来源——漏斗静默与候选排除判据单源，防「漏斗拦了、对账重放」的通道间
    *  漂移（对账对称，subagent-notify-dedupe 修复）。 */
   baselineSubagentId?: () => string | undefined;
 }): Promise<NotifyReconcileResult> {
@@ -662,8 +664,8 @@ export async function runNotifyReconcileMaintenance(deps: {
       // epoch 透传 = record 当前世代，`id[:epoch]` 形态与主路径 notifyClosed 对同
       // record 的构造一致（RL8——F1-13 结论 A：裸 id 恒定构造在 reopen record 的
       // 回合结束收尾形态上与主路径漂移）。buildNotifyId 单一导出。
-      const recordEpoch = record.epoch ?? 0;
-      const notifyId = buildNotifyId({ id: record.id, epoch: record.epoch, round: undefined });
+      const recordEpoch = record.reopenGeneration ?? 0;
+      const notifyId = buildNotifyId({ id: record.id, reopenGeneration: record.reopenGeneration, turn: undefined });
       const facts = buildReconcileFacts(record, notifyId, recordEpoch, delivered, deliveredRecordGens, journaled, baselineSubagentId);
       if (!isReconcileNotifyCandidate(facts)) {
         if (facts.delivered) result.skippedDelivered.push(record.id);

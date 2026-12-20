@@ -183,7 +183,7 @@ export interface RecordEntriesCache {
    * [message-revoke U6d] 撤回失效标记：invalidateDerivedState 置位——在途增量轮的
    * cursor 回写不得复活增量通道（check-then-act 竞态：失效落在增量 getEntries 在途时，
    * 轮末 `cursor = fetched.leafId` 会把刚丢掉的 cursor 写回去，失效静默失效）。消费点
-   * 两处：fetchRecordEntriesRound 增量门（置位期间强制走全量）+ refreshRecordEntries
+   * 两处：fetchRecordEntriesTurn 增量门（置位期间强制走全量）+ refreshRecordEntries
    * 轮末复查（在途增量轮作废重跑全量）；全量轮入口清位（失效已兑现）。
    */
   forceFullRebuild: boolean
@@ -258,7 +258,7 @@ export interface PublishedWorkflowRunState {
   phasesFingerprint: string
 }
 
-/** get_entries RPC 响应的域内收窄（u-s4 EntriesSinceResult 同款先例，见 fetchRecordEntriesRound）。 */
+/** get_entries RPC 响应的域内收窄（u-s4 EntriesSinceResult 同款先例，见 fetchRecordEntriesTurn）。 */
 type EntriesSinceResult = { data?: { entries?: unknown[]; leafId?: string | null } }
 
 /**
@@ -474,7 +474,7 @@ function recordRecentEffectiveModel(record: Subagent): SessionModelChangeEntry |
  * （稳态单轮超线 → 重审该阈值定值，设计 D2；agent_settled 边沿单路径下该红线约束
  * 单轮耗时本身）。
  */
-export const RECORD_RECONCILE_ROUND_BUDGET_MS = 100
+export const RECORD_RECONCILE_SCAN_BUDGET_MS = 100
 
 /**
  * 定向消息文本的换行编码（composer 四符号 §3.3.3 / 探针 P3 转义协议）。
@@ -640,7 +640,7 @@ export class SessionRecords {
     if (!cache) return
     cache.cursor = null // 丢 cursor：下次拉取强制全量重建
     cache.forceFullRebuild = true
-    void this.refreshRecordEntries(sessionId, 'invalidate').catch((e) => this.warnReconcileRoundFailed(sessionId, e))
+    void this.refreshRecordEntries(sessionId, 'invalidate').catch((e) => this.warnReconcileScanFailed(sessionId, e))
   }
 
   /**
@@ -676,7 +676,7 @@ export class SessionRecords {
   reconcileRecordEntries(sessionId: string): void {
     const cache = this.recordEntriesCaches.get(sessionId)
     if (!cache || !isInReconcileDomain(cache)) return
-    void this.refreshRecordEntries(sessionId, 'reconcile-settled').catch((e) => this.warnReconcileRoundFailed(sessionId, e))
+    void this.refreshRecordEntries(sessionId, 'reconcile-settled').catch((e) => this.warnReconcileScanFailed(sessionId, e))
   }
 
   /**
@@ -706,7 +706,7 @@ export class SessionRecords {
    * 两路径恢复指引保持一致）。恢复指引（设计 §3.1 场景 B / §3.4 错误规格「日志含恢复指引」）：
    * 数据目录可读性是该路径失败的常见根因；W18 失效链全量重新拉取是既有兜底路径，指给排障者。
    */
-  private warnReconcileRoundFailed(sessionId: string, e: unknown): void {
+  private warnReconcileScanFailed(sessionId: string, e: unknown): void {
     console.warn(
       `[session-service] record reconcile round failed for ${sessionId}: ${toErrorMessage(e)}`
       + ` — recovery: check readability of the sessions/ directory under the session data dir;`
@@ -1150,11 +1150,11 @@ export class SessionRecords {
           return // session 已死：缓存冻结（onSessionDisposed 会清），冷启动走磁盘路径
         }
         // 两轮：第 1 轮按 cursor 增量；Entry not found 丢 cursor 后第 2 轮全量自愈
-        const MAX_REFRESH_ROUNDS = 2
-        for (let round = 0; round < MAX_REFRESH_ROUNDS; round++) {
+        const MAX_REFRESH_PASSES = 2
+        for (let round = 0; round < MAX_REFRESH_PASSES; round++) {
           let fetched: { entries: unknown[]; leafId: string | undefined; fullRebuild: boolean }
           try {
-            fetched = await this.fetchRecordEntriesRound(client, cache)
+            fetched = await this.fetchRecordEntriesTurn(client, cache)
           } catch (e) {
             if (cache.cursor !== null && isEntryNotFoundError(e)) {
               // 游标失效自愈：since 指向的 entry 不在 pi 当前集合 → 丢 cursor 全量重新拉取重建
@@ -1183,8 +1183,8 @@ export class SessionRecords {
         // [reload-closeout D2 实施期门①] 单轮红绿线观测：fetch→merge→publish 全程计时
         // （u0 基线 15ms），超线 warn = 重审触发线信号（单轮耗时阈值重审依据）。
         const elapsedMs = Date.now() - startedAt
-        if (elapsedMs > RECORD_RECONCILE_ROUND_BUDGET_MS) {
-          console.warn(`[session-service] record refresh round took ${elapsedMs}ms for ${sessionId} (budget ${RECORD_RECONCILE_ROUND_BUDGET_MS}ms) — profiling red line exceeded, recalibration trigger`)
+        if (elapsedMs > RECORD_RECONCILE_SCAN_BUDGET_MS) {
+          console.warn(`[session-service] record refresh round took ${elapsedMs}ms for ${sessionId} (budget ${RECORD_RECONCILE_SCAN_BUDGET_MS}ms) — profiling red line exceeded, recalibration trigger`)
         }
       }
     }
@@ -1207,7 +1207,7 @@ export class SessionRecords {
    * 响应收窄（u-s4 EntriesSinceResult 同款先例）：entries 零字段消费——整体透传
    * scanSubagentEntries / scanWorkflowEntries（unknown[] 形参）。
    */
-  private async fetchRecordEntriesRound(
+  private async fetchRecordEntriesTurn(
     client: IPiEngine,
     cache: RecordEntriesCache,
   ): Promise<{ entries: unknown[]; leafId: string | undefined; fullRebuild: boolean }> {
@@ -1247,7 +1247,7 @@ export class SessionRecords {
     isFullRebuild: boolean,
     leafId?: string,
     trigger: RecordRefreshTrigger = 'invalidate',
-    roundStartedAt?: number,
+    turnStartedAt?: number,
   ): string[] {
     // [W1 / D6] entry 批换派生视图入口：v1 快照扫描 + v2 条目分类 + 事件 fold 双源
     // 单点合并（事件源胜出仲裁）全在派生视图内完成；步骤视图合并的输入源也从本处的
@@ -1267,7 +1267,7 @@ export class SessionRecords {
     mergePlanState(cache, scanPlanStateEntries(entries, isFullRebuild ? leafId : undefined), isFullRebuild)
 
     if (!this.deps.hasSession(sessionId)) return [] // session 已销毁：不 publish（防 bus 重建已 clearSession 的 entry）
-    return this.publishRecordChanges(cache, sessionId, trigger, roundStartedAt)
+    return this.publishRecordChanges(cache, sessionId, trigger, turnStartedAt)
   }
 
   /**
@@ -1288,7 +1288,7 @@ export class SessionRecords {
     cache: RecordEntriesCache,
     sessionId: string,
     source: RecordPublishSource,
-    roundStartedAt?: number,
+    turnStartedAt?: number,
   ): string[] {
     const bus = this.deps.getMessageBus()
     if (!bus) {
@@ -1307,7 +1307,7 @@ export class SessionRecords {
       this.deps.notifyCountsChanged?.(sessionId)
     }
 
-    this.logRecordFramesPublished(cache, sessionId, source, frames, roundStartedAt, workflowSignalRunIds)
+    this.logRecordFramesPublished(cache, sessionId, source, frames, turnStartedAt, workflowSignalRunIds)
     return frames
   }
 
@@ -1408,7 +1408,7 @@ export class SessionRecords {
     sessionId: string,
     source: RecordPublishSource,
     frames: readonly string[],
-    roundStartedAt: number | undefined,
+    turnStartedAt: number | undefined,
     workflowSignalRunIds: readonly string[],
   ): void {
     if (frames.length === 0) return
@@ -1416,7 +1416,7 @@ export class SessionRecords {
       sessionId,
       trigger: source,
       frames: [...frames],
-      ...(roundStartedAt !== undefined ? { elapsedMs: Date.now() - roundStartedAt } : {}),
+      ...(turnStartedAt !== undefined ? { elapsedMs: Date.now() - turnStartedAt } : {}),
       ...(workflowSignalRunIds.length > 0
         ? { workflowFolds: this.workflowFoldEvidence(cache, workflowSignalRunIds) }
         : {}),
@@ -2422,12 +2422,12 @@ function recordStateEquals(a: Subagent, b: Subagent): boolean {
     && a.result === b.result
     && a.stopReason === b.stopReason
     && a.origin === b.origin
-    // [subagent-observability u3 F4] 轮收条事实进发布基线——lastRound 在 stopReason
+    // [subagent-observability u3 F4] 轮收条事实进发布基线——lastTurn 在 stopReason
     // 不翻的形态下也可能变化（被接管轮 promptDisposition 落帧：stopReason 两侧恒
     // undefined，漏比对则 wire 永不下发新轮收条）。引用快照对象整体替换（fold 派生
     // 每次重建新对象），引用不等即视为变化——语义正确性优先，多一次发布无害
     // （内容级 diff 的收益不抵双实现漂移成本）。
-    && a.lastRound === b.lastRound
+    && a.lastTurn === b.lastTurn
 }
 
 /**
@@ -2441,8 +2441,9 @@ function stringRecordEquals(a: Record<string, string>, b: Record<string, string>
 }
 
 /**
- * [engine 域浅比较] engineHandle 字段级：sessionRef 键值逐一比对 + eventsPath /
- * poolKey 标量比对（zcode 锚 = sessionRef.{sessionId,dbPath}，sessionId 换新即真变化）。
+ * [engine 域浅比较] engineHandle 字段级：sessionRef 键值逐一比对 + eventsPath 标量比对
+ *（zcode 锚 = sessionRef.{sessionId,dbPath}，sessionId 换新即真变化）。
+ * [Batch C-8] poolKey 比对删除（字段已退役；存量 handle 的 poolKey 键读侧忽略）。
  */
 function engineHandleEquals(
   a: Subagent['engineHandle'],
@@ -2452,7 +2453,6 @@ function engineHandleEquals(
   if (a === undefined || b === undefined) return false
   return stringRecordEquals(a.sessionRef, b.sessionRef)
     && a.eventsPath === b.eventsPath
-    && a.poolKey === b.poolKey
 }
 
 /**

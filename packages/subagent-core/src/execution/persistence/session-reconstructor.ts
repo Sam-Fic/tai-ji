@@ -7,10 +7,10 @@
 // collectRecords 读时用本模块从 session.jsonl 重建 turns[]，恢复 eventLog/result/error
 // 等富数据——session.jsonl 是唯一 source of truth（history.jsonl 已废弃）。
 //
-// 身份恢复：session.jsonl 的 header 不含 SubagentState.id / agent / mode，故
+// 身份恢复：session.jsonl 的 header 不含 SubagentState.id / agent，故
 // subagent 扩展（subagent-workflow session-lifecycle，pi.appendEntry 唯一写入点）在
 // 创建 session 后立即写一条 custom entry（customType:"subagent-identity"）
-// 携带 {id, agent, mode, task, startedAt}。本模块读这条 entry 恢复身份。
+// 携带 {id, agent, task, startedAt}。本模块读这条 entry 恢复身份。
 //
 // 纯函数 + 防御性 I/O：任何文件缺失/损坏/格式漂移/缺 identity entry 均返回 undefined
 // （不抛），消费方降级跳过该 record 而非崩溃。与 subagent-execution.ts 同层（Core 纯数据变换）。
@@ -20,7 +20,7 @@
 
 import * as fs from "node:fs";
 
-import type { ExecutionMode, SubagentExecutionStatus, SubagentOrigin } from "../domain/subagent-types.ts";
+import type { SubagentStatus, SubagentOrigin } from "../domain/subagent-types.ts";
 import type { AgentEventLogEntry, AgentUsage, InternalToolCall, Turn } from "../assembly/types.ts";
 import { addUsage, deriveEventLog, emptyTurn, joinTurnText } from "./subagent-execution.ts";
 
@@ -77,7 +77,6 @@ type JsonlMessage = JsonlUserMessage | JsonlAssistantMessage | JsonlToolResultMe
 export interface SubagentIdentityData {
   id: string;
   agent: string;
-  mode: ExecutionMode;
   task: string;
   /**
    * 短标签（≤20 字符）。旧文件缺失→读取兜底空串（见 reconstructFromFile）。
@@ -149,7 +148,6 @@ export const IDENTITY_CUSTOM_TYPE = "subagent-identity";
 interface SubagentIdentityFields {
   id: string;
   agent: string;
-  mode: ExecutionMode;
   task: string;
   /** 短标签（≤20 字符）。旧文件缺失→兜底空串。 */
   slug: string;
@@ -192,12 +190,12 @@ interface SubagentIdentityFields {
 export interface ReconstructedRecord extends SubagentIdentityFields {
   /**
    * 对话回合计数（非 identity entry 字段，reconstructFromFile 不填）。
-   * V2 idle record 的 round 只在内存维护（settleRoundToIdle 递增），磁盘重建不恢复。
+   * V2 idle record 的 round 只在内存维护（settleTurnToIdle 递增），磁盘重建不恢复。
    */
   round?: number;
   sessionFile: string;
   // ── 可变状态（来自 message entries）──
-  status: SubagentExecutionStatus;
+  status: SubagentStatus;
   /** L2 关闭原因子枚举（仅 status="closed" 时有意义）。SP-1 新增。
    *  从 stopReason 推导：error/aborted → gc；其余 → gc。 */
   closedReason?: import("../domain/subagent-types.ts").SubagentClosedReason;
@@ -249,7 +247,8 @@ function isIdentityData(data: unknown): data is SubagentIdentityData {
   return (
     typeof d.id === "string" &&
     typeof d.agent === "string" &&
-    (d.mode === "sync" || d.mode === "background") &&
+    // [Batch B-4] mode 键随 ExecutionMode 删除退出校验（存量 identity entry 的 mode
+    // 值读侧忽略——v1 时代 sync/background 双值键不再承载语义）。
     typeof d.task === "string" &&
     typeof d.startedAt === "number"
   );
@@ -484,7 +483,7 @@ function buildReconstructedRecord(
   // SP-1：done/failed 合并为统一收尾态，cancelled 由 tombstone override（subagent-store 层），本函数不感知。
   // [U2 两态] 内部词汇无 closed——重建基底 status 恒 idle（已收尾语义），终态遗留位
   // closedReason="gc" 保留（buildRecord sidecar 矩阵随后覆盖/校正）。
-  const status: SubagentExecutionStatus = "idle";
+  const status: SubagentStatus = "idle";
   // closedReason 统 gc（通用完成/失败）。error/aborted 的区分由 error 字段保留。
   const closedReason: import("../domain/subagent-types.ts").SubagentClosedReason = "gc";
 
@@ -775,7 +774,6 @@ function toIdentityRecon(
   return {
     id: identity.id,
     agent: identity.agent,
-    mode: identity.mode,
     task: identity.task,
     slug: identity.slug ?? "",
     startedAt: identity.startedAt,

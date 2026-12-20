@@ -23,7 +23,6 @@ function makeRec(over: Partial<SubagentView> = {}): SubagentView {
     task: "t",
     slug: "s",
     status: "running",
-    mode: "background",
     startedAt: 1000,
     mainSessionId: "root-A",
     parentSubagentId: undefined,

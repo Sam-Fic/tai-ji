@@ -54,17 +54,19 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-02",
-    name: "旧事件名 'record-round-started' / 'record-round-idle'（LEGACY 归一映射）",
-    why: "存量 .events 文件里的旧帧名，靠归一映射读入；历史 session 永久存在 → 映射实际永久保留",
-    migration: "映射表不可删；删除前必须确认全仓无旧帧（不可判定）——实际等于永久保留",
+    name: "旧事件名 'record-round-*' / 'record-execution-*'（LEGACY 归一映射，两代旧名 → record-turn-*）",
+    why: "存量 .events 文件里的两代旧帧名（波 7 record-round-*、[Batch B] record-execution-*），靠归一映射读入；历史 session 永久存在 → 映射实际永久保留",
+    migration: "映射表不可删；删除前必须确认全仓无旧帧（不可判定）——实际等于永久保留。[Batch B 2026-12] 映射扁平化到现行名 record-turn-*，锚点更新（映射语义不变：旧名读入归一）",
     anchors: [
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-started": "record-execution-started"' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-idle": "record-execution-idle"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-started": "record-turn-started"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-round-idle": "record-turn-ended"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-started": "record-turn-started"' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-idle": "record-turn-ended"' },
     ],
   },
   {
     id: "B0-03",
-    name: "事件族 9 名（7 个磁盘帧类型 + 2 个 runtime interpreter 事件 kind）",
+    name: "事件族 9 名（7 个磁盘帧类型 + 2 个 runtime interpreter 事件 kind；[Batch B] execution-* 两名改 turn-*，旧名经 B0-02 映射读入）",
     // DRIFT：清单源起时把 9 名全记在 subagent-events.ts SUBAGENT_EVENT_TYPES 一处；
     // 实测（含清单源起基线工作树）为 7+2 拆分——磁盘帧 7 类在 SUBAGENT_EVENT_TYPES，
     // record-entry-appended / record-reconcile-trigger 是 runtime 事件解释器词表
@@ -74,8 +76,8 @@ const FROZEN_ITEMS = [
     anchors: [
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-created",' },
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-bound",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-started",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-execution-idle",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-turn-started",' },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-turn-ended",' },
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-settled",' },
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-reopened",' },
       { file: "packages/subagent-core/src/execution/persistence/subagent-events.ts", contains: '"record-model-override",' },
@@ -145,7 +147,7 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-10",
-    name: "manifest 文件名 + 全部键名（21 键）",
+    name: "manifest 文件名 + 全部键名（21 键；[Batch C-7] agentName 磁盘键改 agent，旧键 parseManifest 归一读）",
     why: "外部 npm 包 session-reader 直读（m.status 等）；无版本磁盘 schema 不做破坏性变更，停写需其先切",
     migration: "先发 session-reader 新版本切新词汇，再停旧键；期间永久双写",
     anchors: [
@@ -153,7 +155,8 @@ const FROZEN_ITEMS = [
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*id: string;/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*mainSessionId:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*parentSubagentId\?:/m },
-      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*agentName:/m },
+      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*agent:/m },
+      { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", contains: "typeof v.agentName === \"string\" ? v.agentName : undefined" },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*status: "running" \| "closed" \| "cancelled";/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*executionStatus\?:/m },
       { file: "packages/subagent-core/src/execution/persistence/manifest-store.ts", pattern: /^\s*engine\?:/m },
@@ -301,7 +304,9 @@ const FROZEN_ITEMS = [
       // 磁盘键 `round` 字节不变；冻结名字的现行承载位 = binding 载荷（写读两侧唯一
       // 磁盘键位）+ idle/settled 帧的 round 值域（record-events）。锚点更新不改变
       // 「名字不得变」语义，冻结对象自始至终是磁盘键。
-      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", pattern: /^\s*round\?:/m },
+      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", pattern: /^\s*turn\?:/m },
+      // [Batch B/C] 旧键 round/epoch 读侧归一/忽略锚（normalizeLegacyBindingKeys）
+      { file: "packages/subagent-core/src/execution/persistence/state-marker.ts", contains: "rest.turn === undefined && round !== undefined ? { turn: round } : {}" },
       { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", pattern: /^\s*patchFile\?:/m },
       { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", pattern: /^\s*worktreeHandle\?:/m },
       { file: "packages/subagent-core/src/execution/domain/subagent-model.ts", contains: "已删除字段] chatMode" },
@@ -364,7 +369,7 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-21",
-    name: "B5 写点映射的磁盘键（.events 帧键 round/epoch · v2 entry task/status/outcome · bg-notify 载荷 epoch）",
+    name: "B5 写点映射的磁盘键（[Batch B/C 改名后键位：.events 帧 turn/reopenGeneration/turnOutcome · v2 entry task/status/turnOutcome · bg-notify 载荷 reopenGeneration；旧键经解析层归一/忽略）",
     // [F2b 补登记（攻击视角二 S1）] B5 泛词消歧只改内存字段名（taskPrompt /
     // executionPhase / settlementOutcome / roundIndex / reopenGeneration），磁盘键
     // 字节不变——写点映射行是磁盘键的现行承载位。锚点取映射行字面量：内存字段
@@ -374,24 +379,23 @@ const FROZEN_ITEMS = [
     why: "已落盘 .events 帧与 v2 entry / bg-notify 载荷的磁盘键名；无版本磁盘 schema，改名 = 历史 session 解析失联",
     migration: "读侧双识别 + 长期共存；新名只能追加（同 B0-01）",
     anchors: [
-      // .events 帧键 round/epoch：record-execution-started（rounds 217-218）/
-      // record-execution-idle（rounds 401）/ record-reopened（terminal 420-421）/
-      // record-bound（entry-write 380）/ settle 快照 binding patch（terminal 443-444）
-      { file: "packages/subagent-core/src/execution/persistence/subagent-store-rounds.ts", contains: "round: rec.roundIndex ?? 0," },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-store-rounds.ts", contains: "epoch: rec.reopenGeneration ?? 0," },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "epoch: record.reopenGeneration ?? 0," },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "round: record.roundIndex ?? 0," },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "round: 0," },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "epoch: record.reopenGeneration ?? 0," },
-      // v2 entry 磁盘键 task/status/outcome（registered entry task 映射行 + settled
-      // entry status 字面/outcome 条件键 + SettledEntrySource status 映射行）
-      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "task: record.taskPrompt," },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "status: record.executionPhase," },
+      // .events 帧键 turn/reopenGeneration：record-turn-started（store-turns 217-218）/
+      // record-turn-ended（store-turns 410）/ record-reopened（terminal 420-421）/
+      // record-bound（entry-write 381）/ settle 快照 binding patch（terminal 443-446）
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts", contains: "turn: rec.turnIndex ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts", contains: "reopenGeneration: rec.reopenGeneration ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "reopenGeneration: record.reopenGeneration ?? 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts", contains: "turn: 0," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "reopenGeneration: record.reopenGeneration ?? 0," },
+      // v2 entry 磁盘键 task/status/turnOutcome（registered entry task 映射行 + settled
+      // entry status 字面/turnOutcome 条件键 + SettledEntrySource status 映射行）
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "task: record.task," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "status: record.status," },
       { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: 'status: "idle",' },
-      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "{ outcome: source.outcome }" },
-      // bg-notify 载荷 epoch：wire 契约 schema 声明 + 内存映射写点
-      { file: "packages/extension-protocol/src/contracts/subagent-bg-notify.ts", contains: "epoch: Type.Optional(Type.Number())," },
-      { file: "packages/subagent-core/src/execution/notify/notify-host.ts", contains: "epoch: record.reopenGeneration," },
+      { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", contains: "{ turnOutcome: source.turnOutcome }" },
+      // bg-notify 载荷 reopenGeneration：wire 契约 schema 声明 + 内存映射写点
+      { file: "packages/extension-protocol/src/contracts/subagent-bg-notify.ts", contains: "reopenGeneration: Type.Optional(Type.Number())," },
+      { file: "packages/subagent-core/src/execution/notify/notify-host.ts", contains: "reopenGeneration: record.reopenGeneration," },
     ],
   },
 ];

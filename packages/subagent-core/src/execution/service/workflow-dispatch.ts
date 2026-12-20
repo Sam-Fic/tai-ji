@@ -8,8 +8,8 @@
 // ts（核心编排）。**实测与派发估算不符**：R0 重排后域段实测 1662 物理行 > 两文件容量
 // 上限（2×700），run-orchestration.ts 物理超限不可避免（偏差登记待主 agent 追认；
 // 备选方案 = 第三文件再拆 Continuation 协作范围）。两文件零互调零 import（G2 / R1 打样
-// 模式 3）：跨文件协作经壳 deps 回调编排（acquirePoolOrFinalize / settleOneShotRound
-// / outcomeToAgentResult / releaseRoundResources / resolveChatEnginePort——
+// 模式 3）：跨文件协作经壳 deps 回调编排（acquirePoolOrFinalize / settleOneShotTurn
+// / outcomeToAgentResult / releaseTurnResources / resolveChatEnginePort——
 // 壳装配闭包指 run-orchestration 实例方法）。
 //
 // 单一职责：workflow 脚本 agent() 派发链（H2 W2 八步迁移的 service 侧承接）——
@@ -89,7 +89,6 @@ import type { ResolvedIdentity } from "./subagent-access.ts";
 import { createBackgroundStream, type StreamSink } from "../assembly/stream-sink.ts";
 import type { UiRequestObservability } from "../ui/ui-request-observability.ts";
 import { DEFAULT_AGENT_NAME } from "../domain/subagent-model.ts";
-import type { ExecutionMode } from "../domain/subagent-types.ts";
 import type { SubagentResult, SubagentState } from "../domain/subagent-model.ts";
 import { type AgentEvent, type ExecuteOptions } from "../assembly/types.ts";
 // [R6/D-R4-4] 跨两聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
@@ -112,8 +111,8 @@ const logger = getLogger("subagents");
  *   对齐语义，同 record 并发第二写者 = session 文件双写，fail-fast）；
  * - missing：内存与磁盘均不可达（池命中但 record 消失）——调用方按未命中降级新建。
  */
-export type MemberReviveOutcome =
-  | { readonly kind: "revived"; readonly record: SubagentState }
+export type MemberResumeOutcome =
+  | { readonly kind: "resumed"; readonly record: SubagentState }
   | { readonly kind: "inFlight"; readonly record: SubagentState }
   | { readonly kind: "missing" };
 
@@ -129,7 +128,7 @@ export type MemberReviveOutcome =
  *   与 #1 留壳共享依赖（getModelService / getNotifyHost）。
  * - 同域跨文件协作回调（经壳编排指 run-orchestration 实例方法，零 import）：
  *   resolveChatEnginePort / acquirePoolOrFinalize / outcomeToAgentResult /
- *   settleOneShotRound / releaseRoundResources；finalizeFailed 指 SubagentLifecycle。
+ *   settleOneShotTurn / releaseTurnResources；finalizeFailed 指 SubagentLifecycle。
  */
 export interface WorkflowDispatchDeps {
   /** [D4 下沉] assertReady 断言（本体在 SessionBaselines，壳转发）。 */
@@ -158,7 +157,6 @@ export interface WorkflowDispatchDeps {
   readonly createRegisteredRecord: (
     identity: ResolvedIdentity,
     opts: ExecuteOptions,
-    mode: ExecutionMode,
     originFields?: { origin: "workflow"; parentRunId: string; stepIndex?: number },
     groupId?: string,
   ) => Promise<SubagentState>;
@@ -186,11 +184,11 @@ export interface WorkflowDispatchDeps {
   readonly outcomeToAgentResult: (record: SubagentState, outcome: AgentOutcome) => SubagentResult;
   /** [RunOrchestration 协作回调] one-shot 终态收尾（顶部 D7 origin==="workflow"
    *  CAS 抢锁分支 = 成功即终态化 closed/gc）。 */
-  readonly settleOneShotRound: (record: SubagentState, result: SubagentResult, aborted: boolean) => Promise<void>;
+  readonly settleOneShotTurn: (record: SubagentState, result: SubagentResult, aborted: boolean) => Promise<void>;
   /** [R3 SubagentLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
   readonly finalizeFailed: (record: SubagentState, err: unknown) => Promise<SubagentResult>;
   /** [RunOrchestration 协作回调] 回合资源回收（finally 语义，幂等）。 */
-  readonly releaseRoundResources: (
+  readonly releaseTurnResources: (
     record: SubagentState,
     holdSlot: boolean,
     stream: AgentStreamSink | undefined,
@@ -198,11 +196,11 @@ export interface WorkflowDispatchDeps {
   /**
    * [U4 pi-workflow-run-resource-model 决策 7/10] 成员 revive 通道（命中路径的
    * 「按 subagentId 取 record + revive 持久化」；壳 subagent-service 装配本体
-   * reviveWorkflowMemberRecord）：内存 getMutable → 冷查重建链（chat message 冷
+   * resumeWorkflowMemberRecord）：内存 getMutable → 冷查重建链（chat message 冷
    * 复活同源），idle → running 翻边 + 终态遗留位清除 + register/entry 上报持久化。
-   * 三分结果见 {@link MemberReviveOutcome}。
+   * 三分结果见 {@link MemberResumeOutcome}。
    */
-  readonly reviveMemberRecord: (subagentId: string) => MemberReviveOutcome;
+  readonly resumeMemberRecord: (subagentId: string) => MemberResumeOutcome;
   /**
    * [subagent-model-switch §6.6②] workflow 域用户覆盖记录读取（键 = parentRunId，
    * 覆盖作用域 = 一个 run 的剩余执行）。生产装配 = ModelConfigService.getModelOverride
@@ -317,7 +315,7 @@ export class WorkflowDispatch {
     //    未命中 → 现状新建路径 + 登记。
     const memberName = opts.description ?? opts.agent;
     if (memberName !== undefined) {
-      const revivedResult = await this.tryReviveWorkflowMember(
+      const revivedResult = await this.tryResumeWorkflowMember(
         parentRunId,
         memberName,
         opts,
@@ -333,7 +331,7 @@ export class WorkflowDispatch {
     // ── record 注册（origin:"workflow" + parentRunId + stepIndex；record 级
     //    pending:register 照旧——与既有派发路径同款）。[U5] await 首帧落盘：写失败
     //    = 本方法 reject——record 未入内存索引、pending 未登记、成员未登记、零 spawn。
-    const record = await this.deps.createRegisteredRecord(identity, execOpts, "background", {
+    const record = await this.deps.createRegisteredRecord(identity, execOpts, {
       origin: "workflow",
       parentRunId,
       stepIndex,
@@ -393,12 +391,12 @@ export class WorkflowDispatch {
       const subagentId = await lookupMemberSubagentId(parentRunId, name, this.memberReusePoolIo);
       if (subagentId === undefined) continue;
       const memory = this.deps.peekMemberMemory(subagentId);
-      if (memory !== undefined && memory.executionPhase === "running") running.push(name);
+      if (memory !== undefined && memory.status === "running") running.push(name);
     }
     return running;
   }
 
-  private async tryReviveWorkflowMember(
+  private async tryResumeWorkflowMember(
     parentRunId: string,
     memberName: string,
     opts: AgentCallOpts,
@@ -410,35 +408,35 @@ export class WorkflowDispatch {
   ): Promise<WorkflowAgentResult | undefined> {
     const memberSubagentId = await lookupMemberSubagentId(parentRunId, memberName, this.memberReusePoolIo);
     if (memberSubagentId === undefined) return undefined;
-    const revived = this.deps.reviveMemberRecord(memberSubagentId);
-    if (revived.kind === "revived") {
+    const resumed = this.deps.resumeMemberRecord(memberSubagentId);
+    if (resumed.kind === "resumed") {
       // [subagent-model-switch §6.6 复活重新盖章] 重派视作新一回合启动：复活命中
       // 后、引擎调用前，以最新解析产物（identity——派发侧覆写已把覆盖写进
       // 解析输入，含第 0 层短路语义）重新盖章 model / thinkingLevel。不变量 1
       // 的例外边界（重派 = 新一回合启动的盖章动作）；切换操作本身仍永不改写
       // record.model（不变量 5 不受影响）。interrupted 后 resume 的重派步骤恰是
       // 复活路径高发区——旧盖章值在此被最新解析产物替换，spawn argv 与盖章一致。
-      restampRecordModel(revived.record, identity.resolved);
+      restampRecordModel(resumed.record, identity.resolved);
       // [复活登记] 同名成员复用 = 同一 record 重新进入运行态：pending 注册必须补发
-      //（reviveEpoch 申报，差集按世代抵消重新计入；collectRootId 取 record 自带的
+      //（resumed 申报，差集按世代抵消重新计入；collectRootId 取 record 自带的
       // parentRunId，归并口径与首登一致）。发射缝 = 本汇合点（内存翻活与冷查重建
       // 两形态在此收敛，单发射点防双发）；配对注销 = 成员回合终局（settleWorkflowRecord
       // → finalizeRecord 的 emitUnregister）。经 NotifyHost 语义级方法装配载荷
       //（collectRootId 归并约定单点）。
-      this.deps.getNotifyHost().emitPendingReviveRegister(revived.record);
-      const effectiveSignal = signal ?? revived.record.controller?.signal;
+      this.deps.getNotifyHost().emitPendingResumeRegister(resumed.record);
+      const effectiveSignal = signal ?? resumed.record.controller?.signal;
       return this.runWorkflowEngineTask(
-        revived.record,
+        resumed.record,
         opts,
         identity,
         route.engine,
         effectiveSignal,
         onEvent,
         stream,
-        { subagentId: revived.record.id, resume: resumeAnchorOf(revived.record) },
+        { subagentId: resumed.record.id, resume: resumeAnchorOf(resumed.record) },
       );
     }
-    if (revived.kind === "inFlight") {
+    if (resumed.kind === "inFlight") {
       // run 内名唯一（zcode 对齐语义）——同名成员上一代尚未释放前不能开新写者（同一
       // session 文件双写），fail-fast 拒绝（脚本观察到本 call 失败，已飞成员不受影响）。
       // 两种真实成因都写进文案：脚本并行同名调用，或 resume 重派断点步时上一代成员
@@ -752,9 +750,9 @@ export class WorkflowDispatch {
    *   ⑥ spawned-children 注册（dispose killAll 收割兜底，键 = record.id——dispose
    *      通道按进程组终止整组的语义保留，宿主停机/引擎退役场景触发）。
    * 池 = DefaultConcurrencyPool 共享（acquirePoolOrFinalize 同链，D3）；成功收尾 =
-   * settleOneShotRound 顶部 D7 origin 分支（closed/gc 立即终态化）。stream 实参
+   * settleOneShotTurn 顶部 D7 origin 分支（closed/gc 立即终态化）。stream 实参
    * 缺省时自构 createBackgroundStream（设计 D2「streaming 由 service 派发路径既有
-   * 通道承载」——widget 通道收敛点，kickOffChatRound 同款策略，见函数体注释）。
+   * 通道承载」——widget 通道收敛点，kickOffChatTurn 同款策略，见函数体注释）。
    */
   async runWorkflowEngineTask(
     record: SubagentState,
@@ -776,14 +774,14 @@ export class WorkflowDispatch {
     // [H2 W3 must-fix] stream 实参缺省时自构 background stream——设计 D2「streaming
     // 由 service 派发路径既有通道承载」的实体落点：W3 切换后 pump 不再构造
     // SubagentStream（旁路 record 族退役），workflow agent 的 text_delta widget 通道
-    // 在 service 侧收敛，与 kickOffChatRound 的 createBackgroundStream 完全同款
+    // 在 service 侧收敛，与 kickOffChatTurn 的 createBackgroundStream 完全同款
     //（含 H1 widget 退役策略：GUI+control 激活停发私货 / TUI·未激活原样创建 / sink
     // 未注入降级 undefined——照单继承 chat 域现行策略，非行为变化）。显式传 stream
-    // 时用传入值（测试注入点保留）。创建先于池 acquire（kickOffChatRound 同序：
+    // 时用传入值（测试注入点保留）。创建先于池 acquire（kickOffChatTurn 同序：
     // acquire 失败早退时 stream 尚未 onDelta，无 widget/timer 副作用可泄漏）。
     const effectiveStream =
       stream ?? createBackgroundStream(record.id, this.deps.getStreamSink(), this.deps.getUiObservability().getMode(), process.env);
-    const pooled = record.mode === "background";
+    const pooled = true; // [Batch B-4] 原 record.mode === "background" 恒真（唯一形态），常量化。
     let acquired = false;
     if (pooled) {
       const acquireFailure = await this.deps.acquirePoolOrFinalize(record, signal, PRIORITY_BACKGROUND);
@@ -836,12 +834,12 @@ export class WorkflowDispatch {
         sessionRef: handle.data.sessionRef,
         // 持久化形状保留字段（subagent-store 读侧检查要求非空）；恒 'shared'——
         // [池抽象降级 2026-09-13] 协议范围 poolKey 已删，无引擎侧实际值。
-        poolKey: SHARED_POOL_KEY,
+        // [Batch C-8] poolKey 字段删除（恒 'shared'；wire/journal 旧键读侧忽略）。
         eventsPath: journal.path,
       };
       const result = this.deps.outcomeToAgentResult(record, outcome);
-      // D7 收尾（origin 分支在 settleOneShotRound 函数顶部；aborted 判外部 signal）。
-      await this.deps.settleOneShotRound(record, result, signal?.aborted === true);
+      // D7 收尾（origin 分支在 settleOneShotTurn 函数顶部；aborted 判外部 signal）。
+      await this.deps.settleOneShotTurn(record, result, signal?.aborted === true);
       // [conformance MF-6] record id 随结果透传（journal step 帧 memberSubagentId 的数据源）。
       const wfResult = outcomeToWorkflowResult(outcome, record.id);
       return wfResult;
@@ -857,8 +855,8 @@ export class WorkflowDispatch {
       return mapToWorkflowAgentResult(failed, record.id);
     } finally {
       // 归还池槽与 journal 收尾（SAR 同序）。内构 stream 的 widget
-      // 清除（dispose）同经 releaseRoundResources 回收。
-      this.deps.releaseRoundResources(record, pooled && acquired, effectiveStream);
+      // 清除（dispose）同经 releaseTurnResources 回收。
+      this.deps.releaseTurnResources(record, pooled && acquired, effectiveStream);
       await journal.close();
     }
   }
@@ -913,7 +911,7 @@ function outcomeToWorkflowResult(outcome: AgentOutcome, subagentId: string | und
     // → dispatchAgentSettled 载荷；上报判据见 AgentOutcome.stderrTeePath 注释）。
     ...(outcome.stderrTeePath !== undefined ? { stderrTeePath: outcome.stderrTeePath } : {}),
     // [subagent-observability §3.3.3] 回合结束停因引擎原值透传（call.result → 成员回合落定
-    // lastRound.engineStopReason 数据源，与 one-shot 域同源）。
+    // lastTurn.engineStopReason 数据源，与 one-shot 域同源）。
     ...(outcome.engineStopReason !== undefined ? { engineStopReason: outcome.engineStopReason } : {}),
     ...(outcome.retryAttempts !== undefined ? { retryAttempts: outcome.retryAttempts } : {}),
     // [subagent-observability §3.3.1/§3.3.8 P6] 接管三态透传（call.result → run 终局
@@ -958,7 +956,7 @@ function workflowCallToExecuteOptions(opts: AgentCallOpts): ExecuteOptions {
   const agentName = agentLabelOf(opts);
   const slug = agentName.length > SLUG_MAX_LENGTH ? agentName.slice(0, SLUG_MAX_LENGTH) : agentName;
   return {
-    taskPrompt: opts.prompt,
+    task: opts.prompt,
     slug,
     ...present(opts.agent, (agent) => ({ agent })),
     ...present(opts.model, (model) => ({ model })),

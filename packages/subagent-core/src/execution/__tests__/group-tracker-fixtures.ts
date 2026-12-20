@@ -10,8 +10,8 @@ import type { MemberEdgeRecord } from "../notify/group-tracker.ts";
 export function edgeRec(over: Partial<MemberEdgeRecord> & { id: string; groupId?: string }): MemberEdgeRecord {
   return {
     parentSubagentId: undefined,
-    executionPhase: "idle",
-    roundIndex: 0,
+    status: "idle",
+    turnIndex: 0,
     reopenGeneration: 0,
     ...over,
   } as MemberEdgeRecord;
@@ -40,8 +40,8 @@ export function makeTracker(entries: unknown[] = [], baseline: string | undefine
           delivery: request.delivery,
           members: request.members.map((m) => ({
             subagentId: m.id,
-            epoch: m.epoch,
-            round: m.round,
+            reopenGeneration: m.reopenGeneration,
+            turn: m.turn,
             ...(m.stopReason !== undefined ? { stopReason: m.stopReason } : {}),
           })),
         },

@@ -60,7 +60,6 @@ function createdEvent(id: string, seq = 1, over: Partial<SubagentCreatedEvent> =
     origin: 'tool',
     mainSessionId: SID,
     depth: 0,
-    mode: 'background',
     startedAt: 1000,
     ...over,
   }
@@ -202,7 +201,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
 
       // 落盘追加 seq 2、3，报告只带 seq 3（seq 2 缺口）→ 缺口补读从字节偏移读到尾
       appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(settledSubagentEvent(2))}\n`)
-      const ev3 = { type: 'record-execution-idle', seq: 3, ts: 3500, stopReason: 'completed', turns: 1 }
+      const ev3 = { type: 'record-turn-ended', seq: 3, ts: 3500, stopReason: 'completed', turns: 1 }
       appendFileSync(join(recordsDir, 'sa-c.events'), `${JSON.stringify(ev3)}\n`)
       const applied = projection.applyJournalReport(journalReport('sa-c', [ev3]))
       expect(applied).toBe(true)
@@ -230,8 +229,8 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
     const lines = [
       JSON.stringify({ type: 'record-events', id: 'sa-legacy' }),
       JSON.stringify({ type: 'record-created', seq: 1, ts: 1000, id: 'sa-legacy', agent: 'a', task: 't', slug: 's', origin: 'tool', mainSessionId: SID, depth: 0, mode: 'background', startedAt: 1000 }),
-      JSON.stringify({ type: 'record-round-started', seq: 2, ts: 2000, round: 1, epoch: 0 }),
-      JSON.stringify({ type: 'record-round-idle', seq: 3, ts: 3000, round: 1, stopReason: 'completed', turns: 1, totalTokens: 10 }),
+      JSON.stringify({ type: 'record-round-started', seq: 2, ts: 2000, turn: 1, reopenGeneration: 0 }),
+      JSON.stringify({ type: 'record-round-idle', seq: 3, ts: 3000, turn: 1, stopReason: 'completed', turns: 1, totalTokens: 10 }),
     ]
     writeFileSync(join(recordsDir, 'sa-legacy.events'), lines.join('\n') + '\n')
     const onChange = vi.fn()
@@ -241,7 +240,7 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
       projection.attach()
       const projected = projection.subagents.get('sa-legacy')
       expect(projected).toBeDefined()
-      // 旧名轮终帧归一为 record-execution-idle 后按 idle 判定（投影比较面只见新词）。
+      // 旧名轮终帧归一为 record-turn-ended 后按 idle 判定（投影比较面只见新词）。
       expect(projected?.status).toBe('idle')
       expect(projected?.stopReason).toBe('completed')
     } finally {

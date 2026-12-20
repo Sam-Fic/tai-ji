@@ -575,7 +575,7 @@ describe('extractSubagentsFromSessionFile', () => {
       {
         type: 'custom_message',
         customType: 'subagent-bg-notify',
-        details: { id: bgSubagentId, status: 'running', closedReason: 'gc', agent: 'worker', round: 2, startedAt: 1783751909029 },
+        details: { id: bgSubagentId, status: 'running', closedReason: 'gc', agent: 'worker', turn: 2, startedAt: 1783751909029 },
         timestamp: '2026-07-11T07:00:00Z',
       },
     ]
@@ -1360,7 +1360,7 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
       displayItems: ['x'],
       batchFinalized: true,
       worktree: true,
-      round: 2,
+      turn: 2,
       patchFile: '/tmp/x.patch',
       resumable: true,
       chatMode: 'chat',

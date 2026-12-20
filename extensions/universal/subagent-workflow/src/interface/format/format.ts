@@ -15,7 +15,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 import { firstContentText } from "@zhushanwen/extension-protocol";
 
-import type { AgentEventLogEntry, DisplayItem, SubagentExecutionStatus } from "@zhushanwen/subagent-core";
+import type { AgentEventLogEntry, DisplayItem, SubagentStatus } from "@zhushanwen/subagent-core";
 import { DEFAULT_AGENT_NAME } from "@zhushanwen/subagent-core";
 import type { ExecutionTraceNode, ToolCallEntry } from "@zhushanwen/subagent-core";
 import { displayAgentName } from "@zhushanwen/subagent-core";
@@ -135,10 +135,10 @@ export function shortId(id: string): string {
  * running | idle 两态，终态概念删除——旧 closed 分支（v4 B-1 统一终态 ✓ success 色）
  * 迁移为 idle（已收尾/等续聊，语义上「上一轮有产出」保留 ✓ success 色；stopReason
  * 派生词的渲染细化归 U8 派生视图范围）。签名兼容 BgNotifyRecord 的通知词汇 "closed"
- * （通知文案载体的本地类型不受 SubagentExecutionStatus 两态约束，桥接映射同 idle）。
+ * （通知文案载体的本地类型不受 SubagentStatus 两态约束，桥接映射同 idle）。
  */
 export function statusGlyph(
-  status: SubagentExecutionStatus | "closed",
+  status: SubagentStatus | "closed",
 ): { icon: string | undefined; color: string } {
   switch (status) {
     case "running":

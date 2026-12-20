@@ -31,12 +31,12 @@ import type {
   SubagentRegisteredEntryData,
   SubagentSettledEntryData,
 } from "./subagent-entry.ts";
-import { abandonedRoundMarkFromDiskMark } from "./subagent-events.ts";
+import { abandonedTurnMarkFromDiskMark } from "./subagent-events.ts";
 import type { SubagentBoundEvent, SubagentEventFoldState, SubagentModelOverrideEvent } from "./subagent-events.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
 // [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：record →
 // transcript 锚的派生单点（显式 transcriptRef 优先 / zcode engineHandle.sessionRef
-// 单源 / pi sessionFile 载体）——settleSession/markResurrected 的锚分派消费它，与
+// 单源 / pi sessionFile 载体）——settleSession/markResumed 的锚分派消费它，与
 // isAnchorResolvable / Continuation resumeAnchor 同源防三处判据漂移。cold-lookup 对
 // subagent-store 族是 type-only import 的部分照旧，此处运行时引用同源。
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
@@ -48,10 +48,10 @@ import {
   readIdentityTail,
   IDENTITY_HEAD_BYTES,
 } from "./session-reconstructor.ts";
-import type { SubagentClosedReason, ExecutionMode, SubagentExecutionStatus, SubagentOrigin, ZcodeTranscriptRef } from "../domain/subagent-types.ts";
-import type { SubagentState, SubagentRoundFacts } from "../domain/subagent-model.ts";
-import type { SubagentView, SubagentLastRoundView } from "../assembly/types.ts";
-import { CLOSED_REASONS as CLOSED_REASON_LIST, ROUND_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
+import type { SubagentClosedReason, SubagentStatus, SubagentOrigin, ZcodeTranscriptRef } from "../domain/subagent-types.ts";
+import type { SubagentState, SubagentTurnFacts } from "../domain/subagent-model.ts";
+import type { SubagentView, SubagentLastTurnView } from "../assembly/types.ts";
+import { CLOSED_REASONS as CLOSED_REASON_LIST, TURN_TERMINAL_STOP_REASONS } from "../domain/subagent-types.ts";
 import { isZcodeTranscriptRef, isValidStopReason } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
@@ -59,7 +59,7 @@ const logger = getLogger("subagents");
 /**
  * [R4/D6-③ 空串归一] 水合读侧的 model 空串 → 缺席归一（禁空串哨兵纪律覆盖持久化
  * 读写两侧）：写侧（R4 起）record.model 缺席恒为 undefined，但存量磁盘数据与新链
- * 的防御机制侧可能残留 ""（旧写侧「仅满足非可选类型」的 `?? ""` 产物）——空串若复活进
+ * 的防御机制侧可能残留 ""（旧写侧「仅满足非可选类型」的 `?? ""` 产物）——空串若回流进
  * record，taskSpecWithModel 对 `""` 仍带键，引擎侧「压掉 defaultModelSelection」
  * 会经空串路径静默回归。四处水合点（entry 派生视图 / manifest 派生视图 / 孤儿合并 / binding
  * 检查）统一归一。
@@ -148,7 +148,7 @@ export interface FileStamps {
 /** status → 排序优先级（值小排前）：running < idle。
  *  [U2 两态] 永久会话模型：running（在途）排前，idle（已收尾/等续聊）随后；
  *  旧 closed 终态排序位随终态概念删除折入 idle（closedReason 遗留位区分死因）。 */
-const STATUS_PRIORITY: Record<SubagentExecutionStatus, number> = {
+const STATUS_PRIORITY: Record<SubagentStatus, number> = {
   running: 0,
   idle: 1,
 };
@@ -161,7 +161,7 @@ export function compareRecords(a: SubagentView, b: SubagentView): number {
 }
 
 /**
- * [v13.1 波 7 收编登记] manifest status → SubagentExecutionStatus 读侧单点（兼容读，非派生）：
+ * [v13.1 波 7 收编登记] manifest status → SubagentStatus 读侧单点（兼容读，非派生）：
  *
  * 权威源链：活态/事件流域的 status 唯一派生点 = subagent-status-projection
  * （deriveSubagentStatusFromEvents，波 5）；本函数是 **受限遗留双写的兼容读面**——输入是
@@ -179,10 +179,10 @@ export function compareRecords(a: SubagentView, b: SubagentView): number {
  * closedReason 兼容位由 manifestToSubagent 映射（桥接不变量：idle ∧ closedReason
  * 有值 ⟺ 旧终态形态）。
  *
- * 提取为纯函数：同时解决 PR#85 反射问题（三元 + `as SubagentExecutionStatus` cast）。
+ * 提取为纯函数：同时解决 PR#85 反射问题（三元 + `as SubagentStatus` cast）。
  * [HISTORICAL] SP-1 重构：旧 "completed" → closed，旧 "failed" → closed（L1 统一终态）。
  */
-function mapManifestStatus(s: string): SubagentExecutionStatus | null {
+function mapManifestStatus(s: string): SubagentStatus | null {
   if (s === "closed") return "idle";
   if (s === "completed") return "idle"; // 向后兼容旧 manifest 数据
   if (s === "failed") return "idle";     // 向后兼容旧 manifest 数据
@@ -192,14 +192,14 @@ function mapManifestStatus(s: string): SubagentExecutionStatus | null {
 }
 
 /**
- * [U8 / §3.2.8 双写回读] manifest → SubagentExecutionStatus 的读侧单点：executionStatus
+ * [U8 / §3.2.8 双写回读] manifest → SubagentStatus 的读侧单点：executionStatus
  * （两态权威词）在场且合法时**优先**——旧三态 status 只是 session-reader 下行派生视图，
  * settle 产物（legacy running + executionStatus idle）按权威词读回 idle，闭环
  * 「写侧下行映射不污染读侧占用判定」。executionStatus 缺失/越界（旧 manifest /
  * 外部写入垃圾）回落 mapManifestStatus（legacy status 越界仍返回 null 跳过——
  * 双字段全坏 = 数据损坏，维持既有 skip 语义）。
  */
-function manifestStatusToExecution(m: SubagentManifest): SubagentExecutionStatus | null {
+function manifestStatusToExecution(m: SubagentManifest): SubagentStatus | null {
   if (m.executionStatus === "idle" || m.executionStatus === "running") return m.executionStatus;
   return mapManifestStatus(m.status);
 }
@@ -210,7 +210,7 @@ function manifestStatusToExecution(m: SubagentManifest): SubagentExecutionStatus
  * executionStatus 优先、越界/缺席回落 legacy status 映射（与 manifestStatusToExecution
  * 同一套读侧判据——本函数是其谓词形态，同文件同源防漂移）。
  * true = 快照停在回合在途形态（回合开始写点随 u3 落 manifest 派生视图——running 快照与
- * 在途回合一一对应；回合结束写点刷 idle）。候选仍须经落定未写确认（settleRound 的
+ * 在途回合一一对应；回合结束写点刷 idle）。候选仍须经落定未写确认（settleTurn 的
  * 事件先落、manifest 后刷的崩溃半更新窗），确认通道在 sweep 编排侧。
  */
 export function manifestSnapshotInFlight(m: SubagentManifest): boolean {
@@ -355,8 +355,7 @@ export function v2PairToRecord(
     // 的投影表达，非第二套独立推导。
     status: settled !== undefined ? "idle" : "running",
     ...(settled?.stopReason !== undefined ? { stopReason: settled.stopReason } : {}),
-    ...(settled?.outcome !== undefined ? { outcome: settled.outcome } : {}),
-    mode: "background",
+    ...(settled?.turnOutcome !== undefined ? { turnOutcome: settled.turnOutcome } : {}),
     startedAt: registered.startedAt,
     mainSessionId: registered.mainSessionId,
     parentSubagentId: registered.parentSubagentId,
@@ -390,13 +389,14 @@ function isPlainObjectShape(v: unknown): v is Record<string, unknown> {
 }
 
 /** engineHandle entry 值的运行时 guard（未知 JSON 不裸收；形状与 runtime 读侧
- *  subagent-engine-history 的 extractRecordEngineHandle 检查语义对齐：poolKey
- *  必有非空 string + sessionRef 值全 string 才收，eventsPath 可选 string）。 */
+ *  subagent-engine-history 的 extractRecordEngineHandle 检查语义对齐：sessionRef
+ *  值全 string 才收，eventsPath 可选 string；[Batch C-8] poolKey 判据删除）。 */
 export function isEngineHandleShape(
   v: unknown,
-): v is { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string } {
+): v is { sessionRef: Record<string, string>; eventsPath?: string } {
   if (!isPlainObjectShape(v)) return false;
-  if (typeof v.poolKey !== "string" || v.poolKey.length === 0) return false;
+  // [Batch C-8] poolKey 检查删除：池退役后恒 'shared'，存量磁盘 engineHandle 的
+  // poolKey 键读侧自然忽略（多余 JSON 键无害），不再是定位符完整性判据。
   if (!isPlainObjectShape(v.sessionRef)) {
     return false;
   }
@@ -501,12 +501,11 @@ export function detectIdentity(file: string, size: number): IdentityHeaderRecon 
  *
  * 产出形态 = { status: "idle", reason, endedAt }（`BindingMarker` 的现役 idle 形态）：
  *   - `record-settled` 在场 → 终局落定（endedAt 用事件自带时间）；
- *   - 否则 `record-execution-idle` **且它是最后一条事件** → 回合落定（endedAt 用该事件
+ *   - 否则 `record-turn-ended` **且它是最后一条事件** → 回合落定（endedAt 用该事件
  *     时间；记录停在回合结束未终局）；
  *   - 其余 → undefined（无落定 = 在途中断，与 sidecar 缺席同语义）。
  *
- * 「回合落定须是最后一条事件」不是细节而是必需：续回合记录（round-idle 之后又
- * round-started）若仍按上一条 round-idle 映射，会把上一回合的停因当成当前停因写进
+ * 「回合落定须是最后一条事件」不是细节而是必需：续回合记录（turn-ended 之后又 * turn-started）若仍按上一条 turn-ended 映射，会把上一回合的停因当成当前停因写进
  * 运行中的记录——与 journal 派生视图侧「回合开始清残留死因」同一条语义（`lastEvent` 判定）。
  *
  * 纯函数：不做旧格式上行映射（那是 sidecar 存量兼容范围，随 sidecar 一起退场）。
@@ -516,8 +515,8 @@ export function stateMarkerFromFold(fold: SubagentEventFoldState | undefined): B
   if (fold.settled !== undefined) {
     return { status: "idle", reason: fold.settled.stopReason, endedAt: fold.settled.endedAt };
   }
-  if (fold.roundIdle !== undefined && fold.lastEvent === fold.roundIdle) {
-    return { status: "idle", reason: fold.roundIdle.stopReason, endedAt: fold.roundIdle.ts };
+  if (fold.turnReceipt !== undefined && fold.lastEvent === fold.turnReceipt) {
+    return { status: "idle", reason: fold.turnReceipt.stopReason, endedAt: fold.turnReceipt.ts };
   }
   return undefined;
 }
@@ -528,8 +527,8 @@ export function stateMarkerFromFold(fold: SubagentEventFoldState | undefined): B
 
 /** fold 统计域派生视图（undefined = 该维无事件可派生，调用方保持缺省）。 */
 export type FoldStatistics = {
-  /** 当前回合计数（round-started / reopened 携带）。 */
-  round: number | undefined;
+  /** 当前回合计数（turn-started / reopened 携带）。 */
+  turn: number | undefined;
   /** 回合统计快照（settled 终值或回合结束过程快照）。 */
   turns: number | undefined;
   totalTokens: number | undefined;
@@ -538,14 +537,14 @@ export type FoldStatistics = {
 };
 
 const EMPTY_FOLD_STATISTICS: FoldStatistics = {
-  round: undefined,
+  turn: undefined,
   turns: undefined,
   totalTokens: undefined,
   endedAt: undefined,
 };
 
-const emptyStatsWithRound = (round: number | undefined): FoldStatistics =>
-  round === undefined ? { ...EMPTY_FOLD_STATISTICS } : { ...EMPTY_FOLD_STATISTICS, round };
+const emptyStatsWithTurn = (turn: number | undefined): FoldStatistics =>
+  turn === undefined ? { ...EMPTY_FOLD_STATISTICS } : { ...EMPTY_FOLD_STATISTICS, turn };
 
 /**
  * [② 读侧换源] 落定形统计（light 重建派生视图用）：`record-settled` 在场取终值
@@ -553,7 +552,7 @@ const emptyStatsWithRound = (round: number | undefined): FoldStatistics =>
  * 时取回合结束快照（endedAt 用该事件 ts）；其余（在途 / 回合中续跑）不派生。
  *
  * 「回合落定须是最后一条事件」与 {@link stateMarkerFromFold} 同一条 lastEvent
- * 语义：续回合记录若按上一条 round-idle 映射，会把上一回合的统计当成当前态写进
+ * 语义：续回合记录若按上一条 turn-ended 映射，会把上一回合的统计当成当前态写进
  * 运行中的记录。
  */
 export function receiptStatisticsFromFold(fold: SubagentEventFoldState | undefined): FoldStatistics {
@@ -562,14 +561,14 @@ export function receiptStatisticsFromFold(fold: SubagentEventFoldState | undefin
   const idleReceipt =
     settled !== undefined
       ? settled
-      : fold.roundIdle !== undefined && fold.lastEvent === fold.roundIdle
-        ? fold.roundIdle
+      : fold.turnReceipt !== undefined && fold.lastEvent === fold.turnReceipt
+        ? fold.turnReceipt
         : undefined;
   if (idleReceipt === undefined) {
-    return emptyStatsWithRound(fold.round);
+    return emptyStatsWithTurn(fold.turn);
   }
   return {
-    round: fold.round,
+    turn: fold.turn,
     turns: idleReceipt.turns,
     totalTokens: idleReceipt.totalTokens,
     endedAt: settled !== undefined ? settled.endedAt : idleReceipt.ts,
@@ -578,8 +577,8 @@ export function receiptStatisticsFromFold(fold: SubagentEventFoldState | undefin
 
 /**
  * [U7 / §3.2.7 统计口径单基准 + subagent-model-switch §6.2] fold → light 补派生视图
- * （store 扫描探测路径装配后调用）：统计域换源折叠（round/totalTokens/turns/endedAt
- * 在场即派生）+ 覆盖记录补派生视图（fold 有覆盖帧时 light 补带 modelOverride，冷复活
+ * （store 扫描探测路径装配后调用）：统计域换源折叠（turn/totalTokens/turns/endedAt
+ * 在场即派生）+ 覆盖记录补派生视图（fold 有覆盖帧时 light 补带 modelOverride，冷 resume
  * 水合与内存表重建据此恢复）。索引命中路径不派生——覆盖帧追加必改 events 戳（缓存键
  * 第四维）→ 索引条目过期 → 落回探测分支，构造性无丢失窗口。
  */
@@ -588,7 +587,7 @@ export function projectFoldToLight(
   fold: SubagentEventFoldState | undefined,
 ): void {
   const stats = receiptStatisticsFromFold(fold);
-  if (stats.round !== undefined) light.round = stats.round;
+  if (stats.turn !== undefined) light.turnIndex = stats.turn;
   if (stats.totalTokens !== undefined) light.totalTokens = stats.totalTokens;
   if (stats.turns !== undefined) light.turns = stats.turns;
   if (stats.endedAt !== undefined) light.endedAt = stats.endedAt;
@@ -596,23 +595,23 @@ export function projectFoldToLight(
     light.modelOverride = copyModelOverride(fold.modelOverride);
   }
   // [subagent-observability §3.3.3/§3.3.6] 回合落定事实快照派生视图（fold 的回合落定
-  // 帧 → lastRound）——重启后 fold 重建路径的内存读侧恢复源（与内存写点 rec.lastRound
+  // 帧 → lastTurn）——重启后 fold 重建路径的内存读侧恢复源（与内存写点 rec.lastTurn
   // 同形）。result/turns 事实在落定帧上（resultSummary 摘要锚 + turns 快照），随
-  // lastRound 事实字段一并派生（list 消费方零二次查询）。
-  const lastRound = lastRoundFromFold(fold);
-  if (lastRound !== undefined) light.lastRound = lastRound;
+  // lastTurn 事实字段一并派生（list 消费方零二次查询）。
+  const lastTurn = lastTurnFromFold(fold);
+  if (lastTurn !== undefined) light.lastTurn = lastTurn;
 }
 
 /**
- * [subagent-observability §3.3.6] 回合落定帧 → lastRound 读模型（fold 重建路径与
+ * [subagent-observability §3.3.6] 回合落定帧 → lastTurn 读模型（fold 重建路径与
  * fold 直查通道共用的纯派生单点）。result 取落定帧 resultSummary 摘要锚（空串 =
  * 无文本输出——§3.3.3 空正文语义）；turns 取帧累计回合数快照；事实字段（engineStopReason/failure/promptDisposition/usage/retryAttempts/observations/stderrTeePath）直读透传。
  * undefined = fold 缺席或无回合落定（从未收尾 / 存量旧帧）。
  */
-export function lastRoundFromFold(
+export function lastTurnFromFold(
   fold: SubagentEventFoldState | undefined,
-): SubagentLastRoundView | undefined {
-  const receipt = fold?.roundIdle;
+): SubagentLastTurnView | undefined {
+  const receipt = fold?.turnReceipt;
   if (receipt === undefined) return undefined;
   return {
     ...(receipt.engineStopReason !== undefined ? { engineStopReason: receipt.engineStopReason } : {}),
@@ -623,7 +622,7 @@ export function lastRoundFromFold(
     ...(receipt.usage !== undefined ? { usage: receipt.usage } : {}),
     ...(receipt.retryAttempts !== undefined ? { retryAttempts: receipt.retryAttempts } : {}),
     ...(receipt.observations !== undefined ? { observations: receipt.observations } : {}),
-    // 回合落定时点（帧 ts = settle 写点事实——与内存写点 lastRound.settledAt 同值单源）。
+    // 回合落定时点（帧 ts = settle 写点事实——与内存写点 lastTurn.settledAt 同值单源）。
     settledAt: receipt.ts,
     ...(receipt.stderrTeePath !== undefined ? { stderrTeePath: receipt.stderrTeePath } : {}), // [§3.3.6] 诊断引用透传（仅引用不假设永存）。
     // [B4 已删除字段] swept 派生视图透传随退役删除（同 assembly/types.ts 登记）。
@@ -631,18 +630,18 @@ export function lastRoundFromFold(
 }
 
 /**
- * [② 读侧换源] 基线形统计（revive 水合用）：settled ?? 最近回合结束快照——**无**
+ * [② 读侧换源] 基线形统计（resume 水合用）：settled ?? 最近回合结束快照——**无**
  * last-event 检查。对齐 binding settle 快照的原语义（settle 写点落终值，回合中崩溃
  * 时上一回合快照仍是有效基线）：max 合并语义下取最近快照比取空更接近真值。
  */
 export function baselineStatisticsFromFold(fold: SubagentEventFoldState | undefined): FoldStatistics {
   if (fold === undefined) return { ...EMPTY_FOLD_STATISTICS };
-  const snapshot = fold.settled ?? fold.roundIdle;
+  const snapshot = fold.settled ?? fold.turnReceipt;
   if (snapshot === undefined) {
-    return emptyStatsWithRound(fold.round);
+    return emptyStatsWithTurn(fold.turn);
   }
   return {
-    round: fold.round,
+    turn: fold.turn,
     turns: snapshot.turns,
     totalTokens: snapshot.totalTokens,
     endedAt: fold.settled !== undefined ? fold.settled.endedAt : snapshot.ts,
@@ -674,7 +673,6 @@ interface FoldIdentityFields {
   agent: string;
   task: string;
   slug: string;
-  mode: ExecutionMode;
   startedAt: number;
   mainSessionId: string | undefined;
   parentSubagentId: string | undefined;
@@ -702,8 +700,7 @@ export function identityFromFoldSource(fold: SubagentEventFoldState | undefined)
     typeof identity.task !== "string" ||
     typeof identity.slug !== "string" ||
     typeof identity.startedAt !== "number" ||
-    typeof identity.depth !== "number" ||
-    identity.mode !== "background"
+    typeof identity.depth !== "number"
   ) {
     logger.debug("[subagents] identity resolve: corrupt record-created identity, treating as absent", {
       id: identity.id,
@@ -715,7 +712,6 @@ export function identityFromFoldSource(fold: SubagentEventFoldState | undefined)
     agent: identity.agent,
     task: identity.task,
     slug: identity.slug,
-    mode: identity.mode,
     startedAt: identity.startedAt,
     // optional 身份域经安全读取（JSON 值不裸收）
     mainSessionId: optStr(identity.mainSessionId),
@@ -751,7 +747,6 @@ export function identityFromFold(
   return {
     id: resolved.id,
     agent: resolved.agent,
-    mode: resolved.mode,
     task: resolved.task,
     slug: resolved.slug,
     startedAt: resolved.startedAt,
@@ -826,7 +821,6 @@ export function buildRecord(
       agent: base.agent,
       slug: base.slug,
       status: "running", // 占位，下方矩阵覆盖
-      mode: base.mode,
       startedAt: base.startedAt,
       mainSessionId: base.mainSessionId,
       parentSubagentId: base.parentSubagentId,
@@ -874,7 +868,6 @@ export function buildRecord(
       agent: base.agent,
       slug: base.slug,
       status: "running", // 占位，下方矩阵覆盖
-      mode: base.mode,
       startedAt: base.startedAt,
       mainSessionId: base.mainSessionId,
       parentSubagentId: base.parentSubagentId,
@@ -907,7 +900,7 @@ export function buildRecord(
   //「终态不可逆 / 纳管可保留 / 直断 gc」——不存在不可逆终态；崩溃后 running 只在
   // 回合在途时有意义，必然空闲。
   // [v13.1 波 7 收编登记] 本行是 SM-2「崩溃即空闲」恢复规则（进程生死二态），
-  // **有意覆盖**事件流投影（fold.status 在崩溃后的 record-execution-started 尾帧上
+  // **有意覆盖**事件流投影（fold.status 在崩溃后的 record-turn-started 尾帧上
   // 恒 running——进程已死则事实为 idle）：恢复规则不是第二套派生，是投影结果上的
   // 生存态修正；登记处 = subagent-events.ts SubagentEventFoldState.status 注释（波 5）。
   markReconstructedStatus(rec, "idle");
@@ -937,7 +930,7 @@ export function buildRecord(
 
 /** 终态 manifest 派生视图（markFinalized/markCancelled 共用；对齐 writeManifestBestEffort
  *  现状派生视图——status 统一 closed，closedReason 随派生视图携带）。
- *  [U4c / G2 词汇双写] executionStatus（SubagentExecutionStatus 两态）随终态写侧双写——
+ *  [U4c / G2 词汇双写] executionStatus（SubagentStatus 两态）随终态写侧双写——
  *  旧 status 三态是 session-reader 直读的派生视图字段（永久保留），新字段是内部权威
  *  词汇的写侧过渡锚（D5 词汇全景①③并存）。[U2 两态] 内部权威词汇无 closed——
  *  终态化后的 executionStatus = idle（closedReason 遗留位区分死因）。
@@ -948,14 +941,14 @@ export function terminalManifestRecord(record: SubagentState): SubagentManifest 
     id: record.id,
     mainSessionId: record.mainSessionId ?? "",
     parentSubagentId: record.parentSubagentId,
-    agentName: record.agent,
+    agent: record.agent,
     status: "closed",
     executionStatus: "idle",
     closedReason: record.closedReason,
     createdAt: record.startedAt,
     completedAt: record.endedAt ?? Date.now(),
     sessionFile: record.sessionFile,
-    task: record.taskPrompt,
+    task: record.task,
     slug: record.slug,
     model: record.model,
     engine: record.engine,
@@ -985,7 +978,7 @@ export function terminalManifestRecord(record: SubagentState): SubagentManifest 
  *      也映射 running，
  *      「为什么停」经 executionStatus + 下游 stopReason 通道表达，不翻旧终态：
  *      settle 的 record 仍可 message 续聊，映射 closed 会让旧版把它当已完成分区成员，
- *      message 复活后再翻回 running = 状态反复横跳，比恒 running 更漂移）。
+ *      message resume 后再翻回 running = 状态反复横跳，比恒 running 更漂移）。
  *      [u-arch] 原收起位 → closed 第一分支随收起概念删除退役
  *      （close 收尾 record 映射 running——对外两态下旧 reader 的 closed 分区
  *      语义不再被本仓维护为 close 专属，§3.4 方案 A 裁决）。
@@ -1019,7 +1012,7 @@ export function derivedManifestRecord(rec: SubagentView): SubagentManifest {
     id: rec.id,
     mainSessionId: rec.mainSessionId ?? "",
     parentSubagentId: rec.parentSubagentId,
-    agentName: rec.agent,
+    agent: rec.agent,
     ...legacyManifestStatusFields(rec),
     executionStatus: rec.status,
     closedReason: rec.closedReason,
@@ -1061,12 +1054,11 @@ export function manifestToSubagent(m: SubagentManifest): SubagentView | null {
   if (status === null) return null;
   return {
     id: m.id,
-    agent: m.agentName,
+    agent: m.agent,
     task: m.task ?? "",
     slug: m.slug ?? "",
     status,
     closedReason: isValidClosedReason(m.closedReason) ? m.closedReason : undefined,
-    mode: "background" as const,
     startedAt: m.createdAt,
     mainSessionId: m.mainSessionId || undefined,
     parentSubagentId: undefined,
@@ -1074,7 +1066,7 @@ export function manifestToSubagent(m: SubagentManifest): SubagentView | null {
     endedAt: m.completedAt,
     turns: 0,
     totalTokens: 0,
-    // [R4/D6-③] 空串归一缺席（manifest 旧数据的 "" 兜底产物不再复活）。
+    // [R4/D6-③] 空串归一缺席（manifest 旧数据的 "" 兜底产物不再回流）。
     model: modelOrUndefined(m.model),
     thinkingLevel: undefined,
     eventLog: [],
@@ -1104,13 +1096,12 @@ export function recordToSubagent(r: SubagentState): SubagentView {
   return {
     id: r.id,
     agent: r.agent,
-    status: r.executionPhase,
+    status: r.status,
     closedReason: r.closedReason,
     // [U2 additive] 展示维度随本派生视图进读侧与 bound/settle manifest 物化；持久化路径
     // 已换源 = v2 条目构造器直取字段 + 事件流 fold 重建（v1 全量快照 entry 已停写，
     // 不再经本派生视图）；undefined 自然缺省，旧 entry 零迁移。
     stopReason: r.stopReason,
-    mode: r.mode,
     slug: r.slug,
     startedAt: r.startedAt,
     mainSessionId: r.mainSessionId,
@@ -1121,14 +1112,14 @@ export function recordToSubagent(r: SubagentState): SubagentView {
     totalTokens: r.totalTokens,
     model: r.model,
     thinkingLevel: r.thinkingLevel,
-    task: r.taskPrompt,
+    task: r.task,
     currentActivity: getCurrentActivity(r),
     eventLog: getEventLog(r),
     displayItems: getDisplayItems(r),
     result: r.result,
     error: r.error,
     sessionFile: r.sessionFile,
-    round: r.roundIndex,
+    turnIndex: r.turnIndex,
     // [modeless 波1] chatMode 派生视图随字段消亡删除（renderer isDone 判据改走
     // idle+result 形态，GUI 链波 4 处理）：
     // 完成态 one-shot 永远显示 waiting。单测 schema 断言曾因内存对象保留 undefined
@@ -1154,28 +1145,28 @@ export function recordToSubagent(r: SubagentState): SubagentView {
     // [M1] 组身份随内存源派生视图（持久化权威 = record-created 帧，本派生视图透传；
     // undefined 自然缺省——存量 record 序列化字节不变，零迁移）。
     groupId: r.groupId,
-    // [subagent-model-switch §6.2] 用户覆盖记录随内存源派生视图（读模型可见部分——冷复活
+    // [subagent-model-switch §6.2] 用户覆盖记录随内存源派生视图（读模型可见部分——冷 resume
     // 水合的候选数据源 + 覆盖状态查询通道）。持久化权威 = record-model-override 事件
     // 帧（写点 = store.markModelOverride），本派生视图只透传内存值；undefined 自然缺省。
     modelOverride: r.modelOverride,
-    // [subagent-observability §3.3.3/§3.3.6] 回合落定事实快照（settleRound 写点产出，
+    // [subagent-observability §3.3.3/§3.3.6] 回合落定事实快照（settleTurn 写点产出，
     // 直读透传——「上一回合怎么收尾」的内存读侧权威源）+ §3.3.5 派生 lastError（最后
     // 一个非空回合失败——u2 只追加语义后跨回合可见）。undefined 自然缺省（本进程内尚无
     // 回合结束 / 旧数据）。
-    lastRound: r.lastRound,
+    lastTurn: r.lastTurn,
     lastError: r.lastError,
   };
 }
 
 // ============================================================
-// revive 统计基线水合（读侧半边——事件流折叠 → 内存 record 基线）
+// resume 统计基线水合（读侧半边——事件流折叠 → 内存 record 基线）
 // ============================================================
 
 /**
- * [U7 / §3.2.7] revive 统计基线水合：事件流折叠（唯一事实源，[② 读侧换源] 后取代
+ * [U7 / §3.2.7] resume 统计基线水合：事件流折叠（唯一事实源，[② 读侧换源] 后取代
  * binding 快照读侧）→ 内存 record 基线。max 合并防御调用方传入已带统计的形态
  * （水合只增不减——防归零覆盖的语义本体）；epoch 同款 max（跨重启单调防撞）；
- * lastAbandonedRound / transcriptRef / lastRound / lastError 仅缺省回填（非空不
+ * lastAbandonedTurn / transcriptRef / lastTurn / lastError 仅缺省回填（非空不
  * 覆盖，调用方冷查水合值优先）。
  *
  * fold 来源 = TerminalCtx.foldOf 注入位（调用时读事件流——事件流未接线的纯内存
@@ -1184,7 +1175,7 @@ export function recordToSubagent(r: SubagentState): SubagentView {
 /**
  * [subagent-model-switch §6.2/P7] 用户覆盖记录水合（缺省回填，非空不覆盖——与
  * transcriptRef 同构）：事件流 record-model-override 帧的折叠产物是跨重启后解析
- * 第 0 层的恢复源（主 agent 重启 → 冷复活 → record.modelOverride 在场 → 续聊回合
+ * 第 0 层的恢复源（主 agent 重启 → 冷 resume → record.modelOverride 在场 → 续聊回合
  * 解析命中覆盖）。折叠缺席（从未覆盖）时保持 undefined 零影响。
  */
 function hydrateModelOverride(
@@ -1199,8 +1190,8 @@ function hydrateModelOverride(
 /**
  * [subagent-observability §3.3.6/§3.3.5] 回合落定事实与 lastError 水合（缺省回填，
  * 非空不覆盖——与 transcriptRef 同构）：
- *   - lastRound ← 最近回合落定帧（fold.roundIdle）的事实字段。组装独立于
- *     {@link lastRoundFromFold}：读模型字段集不同——record 内的 SubagentRoundFacts 只收
+ *   - lastTurn ← 最近回合落定帧（fold.turnReceipt）的事实字段。组装独立于
+ *     {@link lastTurnFromFold}：读模型字段集不同——record 内的 SubagentTurnFacts 只收
  *     「派生不出来的事实」（result 正文经读侧 summarize 从聚合字段派生，不重复
  *     存储；turns 收进快照——聚合字段 turnCount 是 live 计数器，落定值随落定定格）。
  *   - lastError ← 最新带失败原文的落定帧（新旧以 lastEvent 判定，另一帧作回落）
@@ -1210,27 +1201,27 @@ function hydrateModelOverride(
  * 回合的失败原文 fold 不保留（单槽落定），此形态 lastError 以最近落定为准——完整
  * 等价需事件流逐帧扫描或 fold 扩展失败事实槽。
  */
-/** 帧上停因值的引擎三态收窄（历史/异常宽词表值不入 SubagentRoundFacts——值域检查归一，
+/** 帧上停因值的引擎三态收窄（历史/异常宽词表值不入 SubagentTurnFacts——值域检查归一，
  *  isValidClosedReason 同款先例）。 */
-function isRoundTerminalStopReason(v: string | undefined): v is (typeof ROUND_TERMINAL_STOP_REASONS)[number] {
-  return v !== undefined && (ROUND_TERMINAL_STOP_REASONS as readonly string[]).includes(v);
+function isTurnTerminalStopReason(v: string | undefined): v is (typeof TURN_TERMINAL_STOP_REASONS)[number] {
+  return v !== undefined && (TURN_TERMINAL_STOP_REASONS as readonly string[]).includes(v);
 }
 
-function hydrateRoundFactsAndError(record: SubagentState, fold: SubagentEventFoldState): void {
-  const idle = fold.roundIdle;
-  if (record.lastRound === undefined && idle !== undefined) {
-    const facts = roundFactsFromIdle(idle);
-    if (Object.keys(facts).length > 0) record.lastRound = facts;
+function hydrateTurnFactsAndError(record: SubagentState, fold: SubagentEventFoldState): void {
+  const idle = fold.turnReceipt;
+  if (record.lastTurn === undefined && idle !== undefined) {
+    const facts = turnFactsFromReceipt(idle);
+    if (Object.keys(facts).length > 0) record.lastTurn = facts;
   }
   hydrateLastError(record, fold, idle);
 }
 
-/** fold.roundIdle 落定帧 → record 内 SubagentRoundFacts（只收「派生不出来的事实」字段集，见 hydrateRoundFactsAndError 头注）。 */
-function roundFactsFromIdle(
-  idle: NonNullable<SubagentEventFoldState["roundIdle"]>,
-): SubagentRoundFacts {
+/** fold.turnReceipt 落定帧 → record 内 SubagentTurnFacts（只收「派生不出来的事实」字段集，见 hydrateTurnFactsAndError 头注）。 */
+function turnFactsFromReceipt(
+  idle: NonNullable<SubagentEventFoldState["turnReceipt"]>,
+): SubagentTurnFacts {
   return {
-    ...(isRoundTerminalStopReason(idle.engineStopReason) ? { engineStopReason: idle.engineStopReason } : {}),
+    ...(isTurnTerminalStopReason(idle.engineStopReason) ? { engineStopReason: idle.engineStopReason } : {}),
     ...(idle.failure !== undefined ? { failure: idle.failure } : {}),
     ...(idle.promptDisposition !== undefined ? { promptDisposition: idle.promptDisposition } : {}),
     // [F1-46] 落定回合结束回合数随水合恢复（live 值下一回合会推进，回落会漂移上一回合落定）。
@@ -1248,7 +1239,7 @@ function roundFactsFromIdle(
 function hydrateLastError(
   record: SubagentState,
   fold: SubagentEventFoldState,
-  idle: SubagentEventFoldState["roundIdle"],
+  idle: SubagentEventFoldState["turnReceipt"],
 ): void {
   if (record.lastError !== undefined) return;
   const newestIsSettled = fold.lastEvent?.type === "record-settled";
@@ -1258,24 +1249,24 @@ function hydrateLastError(
   if (errorFact !== undefined) record.lastError = errorFact;
 }
 
-export function hydrateReviveBaseline(record: SubagentState, fold: SubagentEventFoldState | undefined): void {
+export function hydrateResumeBaseline(record: SubagentState, fold: SubagentEventFoldState | undefined): void {
   if (fold === undefined) return;
   const stats = baselineStatisticsFromFold(fold);
   if (stats.turns !== undefined) record.turnCount = Math.max(record.turnCount, stats.turns);
   if (stats.totalTokens !== undefined) record.totalTokens = Math.max(record.totalTokens, stats.totalTokens);
-  if (stats.round !== undefined) record.roundIndex = Math.max(record.roundIndex ?? 0, stats.round);
-  if (fold.epoch !== undefined) record.reopenGeneration = Math.max(record.reopenGeneration ?? 0, fold.epoch);
-  const abandoned = fold.roundIdle?.lastAbandonedRound;
-  if (record.lastAbandonedRound == null && abandoned != null) {
+  if (stats.turn !== undefined) record.turnIndex = Math.max(record.turnIndex ?? 0, stats.turn);
+  if (fold.reopenGeneration !== undefined) record.reopenGeneration = Math.max(record.reopenGeneration ?? 0, fold.reopenGeneration);
+  const abandoned = fold.turnReceipt?.lastAbandonedTurn;
+  if (record.lastAbandonedTurn == null && abandoned != null) {
     // [B5 泛词消歧 A7] fold 磁盘形状（冻结键 epoch）→ 内存 mark（reopenGeneration）。
-    record.lastAbandonedRound = abandonedRoundMarkFromDiskMark(abandoned);
+    record.lastAbandonedTurn = abandonedTurnMarkFromDiskMark(abandoned);
   }
   const reopenedRef = fold.reopened?.transcriptRef;
   if (record.transcriptRef === undefined && reopenedRef !== undefined) {
     record.transcriptRef = reopenedRef;
   }
   hydrateModelOverride(record, fold.modelOverride);
-  // [subagent-observability §3.3.6/§3.3.5] 回合落定事实与 lastError 随冷复活恢复
-  // （fold 是唯一事实源——重启后 record.lastRound/lastError 不再停在新进程缺省）。
-  hydrateRoundFactsAndError(record, fold);
+  // [subagent-observability §3.3.6/§3.3.5] 回合落定事实与 lastError 随冷 resume恢复
+  // （fold 是唯一事实源——重启后 record.lastTurn/lastError 不再停在新进程缺省）。
+  hydrateTurnFactsAndError(record, fold);
 }

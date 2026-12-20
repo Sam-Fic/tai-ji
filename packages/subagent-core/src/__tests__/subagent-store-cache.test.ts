@@ -64,7 +64,6 @@ describe("SubagentStore per-file cache + light scan [perf]", () => {
         data: {
           id: opts.id,
           agent: opts.agent ?? "worker",
-          mode: "background",
           task: "test task",
           startedAt: opts.startedAt ?? 1000,
           mainSessionId: opts.mainSessionId ?? "root-1",
@@ -188,7 +187,7 @@ describe("SubagentStore per-file cache + light scan [perf]", () => {
       {
         type: "custom",
         customType: "subagent-identity",
-        data: { id: "sa-tail", agent: "worker", mode: "background", task: "resumed", slug: "tail", startedAt: 1000, mainSessionId: "root-1", depth: 0 },
+        data: { id: "sa-tail", agent: "worker", task: "resumed", slug: "tail", startedAt: 1000, mainSessionId: "root-1", depth: 0 },
       },
       {
         type: "message",
@@ -220,8 +219,7 @@ describe("SubagentStore per-file cache + light scan [perf]", () => {
     const mem = {
       id: "sa-1",
       agent: "worker",
-      executionPhase: "running",
-      mode: "background",
+      status: "running",
       startedAt: 1000,
       mainSessionId: "root-1",
       parentSubagentId: undefined,
@@ -232,7 +230,7 @@ describe("SubagentStore per-file cache + light scan [perf]", () => {
       totalTokens: 42,
       model: "m/x",
       thinkingLevel: undefined,
-      taskPrompt: "test task",
+      task: "test task",
       eventLog: [],
       displayItems: [],
       result: "live result",

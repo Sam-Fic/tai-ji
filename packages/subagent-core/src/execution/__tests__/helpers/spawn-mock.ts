@@ -200,8 +200,7 @@ export function makeRecord(id = "run-1") {
   return createSubagentState(id, {
     agent: "general-purpose",
     model: "test-model",
-    mode: "background",
-    taskPrompt: "do something",
+    task: "do something",
     slug: "spawn-mock",
     startedAt: 1_000_000,
     mainSessionId: "root-session",
@@ -368,9 +367,8 @@ export function makeVisibilityRecord(overrides: { id?: string; depth?: number } 
   return createSubagentState(overrides.id ?? "sa-test-record", {
     agent: "general-purpose",
     model: "test/model",
-    mode: "background",
     slug: "t",
-    taskPrompt: "test task",
+    task: "test task",
     startedAt: Date.now(),
     mainSessionId: "should-be-overridden-by-mainSessionId-source",
     parentSubagentId: undefined,

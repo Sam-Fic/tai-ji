@@ -75,7 +75,7 @@ import {
 import { parseWorkflow2EventFileLine, isWorkflow2JournalFileName, runIdOfWorkflow2JournalFileName } from './events-projection-run2-line.js'
 
 import { mergeWorkflowStepRecords } from './workflow-step-merge.js'
-// [subagent-observability u3 F4] lastRound wire 产出单点（独立模块——本文件行数上限顶满）。
+// [subagent-observability u3 F4] lastTurn wire 产出单点（独立模块——本文件行数上限顶满）。
 import { projectWorkflow2Run } from "./workflow-record-projection.js"
 // [U3 异步整建通道] 分片扫描生成器（entry 源分片节奏单源，见 session-file-extraction.ts）
 import { scanRecordFamilyInSegments } from './session-file-extraction.js'

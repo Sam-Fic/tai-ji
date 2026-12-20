@@ -8,7 +8,7 @@ import { findByBasename, collectBasenames, collectFilePaths } from '@/lib/file-b
 import { createPartitionedLoadState, createPartitionedRecords } from '@/lib/partitioned-session-records';
 import { isRunningProjection, failureCauseLabel, failureCauseToneClass } from '@/lib/subagent-bucket';
 import { useChatStore } from '@/stores/chat';
-import { textToSegments, type FileNode, SUBAGENT_STATUS_ALL, type FailureCause, type SubagentLastRound, type Subagent, type SubagentStatus } from '@taiji/shared';
+import { textToSegments, type FileNode, SUBAGENT_STATUS_ALL, type FailureCause, type SubagentLastTurn, type Subagent, type SubagentStatus } from '@taiji/shared';
 import { isActiveBackgroundTaskState, isTerminalBackgroundTaskState } from '@zhushanwen/extension-protocol';
 import { createPinia, setActivePinia } from 'pinia';
 import { nextTick, watchEffect } from 'vue';
@@ -760,7 +760,7 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
       occupied: true,
     },
     {
-      // 形态 2：R4 MF-A 第 2+ 轮在途型（轮始清点扩字段后的应有形态——startRound
+      // 形态 2：R4 MF-A 第 2+ 轮在途型（轮始清点扩字段后的应有形态——startTurn
       // 已清上轮 stopReason，record 与首轮在途同形）。若清点失效（stale stopReason
       // 残留）本谓词将误排除——该失效由 subagent-core 轮始清点测试检查，
       // 本行钉住「扩字段后第 2+ 轮在途不误排除」的renderer侧终态。
@@ -857,21 +857,21 @@ describe('[P1 门] 01a09f83 fixture 回放（严格口径 badge 计数 = 0）', 
 
 // ── [subagent-observability u8] wire 契约字段存在性 + 失败红点判据四形态 ──────────
 //
-// 门语义（§3.3.3⑤）：红点判据消费的 lastRound 必须在 shared Subagent 契约上——
+// 门语义（§3.3.3⑤）：红点判据消费的 lastTurn 必须在 shared Subagent 契约上——
 // 缺登记则判据运行恒 undefined、红点恒绿（「失败显示成功绿」自警示形态）。编译期探针
 // 挡 shared 侧删字段/改形状；运行时断言是探针的消费点。红点判据测试的数据全部自 shared
 // 类型构造（makeRecord 的 Partial<Subagent> 上下文 + 判别联合检查）——mock 自造
 // 字段（拼错键名/词表外 kind）= 编译红，结构性排除「mock 假绿」。
 
-/** 编译期探针①：lastRound 字段在 shared 契约上且形状 ≡ SubagentLastRound（含 undefined 缺省） */
-type LastRoundWireProbe = Subagent['lastRound'] extends SubagentLastRound | undefined ? true : false
+/** 编译期探针①：lastTurn 字段在 shared 契约上且形状 ≡ SubagentLastTurn（含 undefined 缺省） */
+type LastRoundWireProbe = Subagent['lastTurn'] extends SubagentLastTurn | undefined ? true : false
 /** 编译期探针②：failure 字段形状 ≡ FailureCause（sdk 权威、shared type-only re-export） */
-type LastRoundFailureWireProbe = NonNullable<Subagent['lastRound']>['failure'] extends FailureCause | undefined ? true : false
+type LastRoundFailureWireProbe = NonNullable<Subagent['lastTurn']>['failure'] extends FailureCause | undefined ? true : false
 /** 探针消费点（导出以通过 noUnusedLocals；值恒 true 无运行期语义——类型才承重） */
 const LAST_ROUND_WIRE_CONTRACT: LastRoundWireProbe & LastRoundFailureWireProbe = true
 
 describe('[subagent-observability u8] wire 契约字段存在性（§3.3.3⑤）', () => {
-  it('Subagent.lastRound（及 lastRound.failure）在 shared 契约上——探针消费点恒 true', () => {
+  it('Subagent.lastTurn（及 lastTurn.failure）在 shared 契约上——探针消费点恒 true', () => {
     expect(LAST_ROUND_WIRE_CONTRACT).toBe(true)
   })
 })

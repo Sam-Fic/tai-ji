@@ -6,7 +6,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import {
-  failedRoundOf,
+  failedTurnOf,
   failureCauseLabel,
   isRunningProjection,
   type SubagentProjectionRecord,
@@ -17,7 +17,7 @@ function makeRecord(over: Partial<SubagentProjectionRecord> = {}): SubagentProje
   return {
     status: 'idle',
     stopReason: 'completed',
-    lastRound: undefined,
+    lastTurn: undefined,
     ...over,
   }
 }
@@ -37,30 +37,30 @@ describe('isRunningProjection 占用谓词', () => {
   })
 })
 
-describe('failedRoundOf 失败轮判据', () => {
+describe('failedTurnOf 失败轮判据', () => {
   const providerFailure = { class: 'provider', kind: 'rate_limited', retryable: 'conditional', raw: 'x' }
   const userCancel = { class: 'user', kind: 'cancelled', retryable: false, raw: 'user aborted' }
 
-  it('failure 在场且非 user.cancelled → 返回该 lastRound（失败轮）', () => {
-    const lastRound = { engineStopReason: 'error', failure: providerFailure }
-    const record = makeRecord({ status: 'idle', stopReason: 'error', lastRound })
-    expect(failedRoundOf(record)).toBe(lastRound)
+  it('failure 在场且非 user.cancelled → 返回该 lastTurn（失败轮）', () => {
+    const lastTurn = { engineStopReason: 'error', failure: providerFailure }
+    const record = makeRecord({ status: 'idle', stopReason: 'error', lastTurn })
+    expect(failedTurnOf(record)).toBe(lastTurn)
   })
 
   it('user.cancelled 是用户主动中止非失败 → undefined', () => {
-    // lastRound 经变量中转携带真实载荷的额外字段（两侧 lastRound 均有 engineStopReason
+    // lastTurn 经变量中转携带真实载荷的额外字段（两侧 lastTurn 均有 engineStopReason
     // 等 failure 外字段——结构兼容由本形态覆盖）
-    const lastRound = { engineStopReason: 'aborted', failure: userCancel }
-    const record = makeRecord({ status: 'idle', stopReason: 'aborted', lastRound })
-    expect(failedRoundOf(record)).toBeUndefined()
+    const lastTurn = { engineStopReason: 'aborted', failure: userCancel }
+    const record = makeRecord({ status: 'idle', stopReason: 'aborted', lastTurn })
+    expect(failedTurnOf(record)).toBeUndefined()
   })
 
-  it('无 lastRound / failure 缺席 → undefined', () => {
-    expect(failedRoundOf(makeRecord({ status: 'running', stopReason: undefined }))).toBeUndefined()
+  it('无 lastTurn / failure 缺席 → undefined', () => {
+    expect(failedTurnOf(makeRecord({ status: 'running', stopReason: undefined }))).toBeUndefined()
     // failure 显式 undefined（与属性缺席在 `failure === undefined` 判据下等价）
-    const lastRoundNoFailure = { failure: undefined }
+    const lastTurnNoFailure = { failure: undefined }
     expect(
-      failedRoundOf(makeRecord({ status: 'idle', stopReason: 'completed', lastRound: lastRoundNoFailure })),
+      failedTurnOf(makeRecord({ status: 'idle', stopReason: 'completed', lastTurn: lastTurnNoFailure })),
     ).toBeUndefined()
   })
 })

@@ -582,13 +582,16 @@ export interface BgNotifyRecord {
    *  packages/subagent-core/src/execution/assembly/types.ts 的 SubagentClosedReason。 */
   closedReason?: string
   /**
-   * 终态三态对外语义（仅 closed 通知携带；running 轮次通知语义上无 outcome，缺省）。
+   * 终态三态对外语义（仅 closed 通知携带；running 轮次通知语义上无终局，缺省）。
    * 写侧在 notify() 派生边界物化（closed 缺省时按 closedReason+error 派生）——消费侧
    * 读本字段即得一等成败判定，无需自行从 closedReason 派生。
+   * [Batch B-2 改名] wire 键 outcome → turnOutcome；旧 details 的 outcome 键由
+   * parseBgNotifyDetails 归一兼容读。
    */
-  outcome?: 'completed' | 'failed' | 'cancelled'
-  /** 对话轮次计数（仅 running 轮次通知有意义，非轮次通知恒定）。dedup key 按 id:round 去重。 */
-  round?: number
+  turnOutcome?: 'completed' | 'failed' | 'cancelled'
+  /** 对话轮次计数（仅 running 轮次通知有意义，非轮次通知恒定）。dedup key 按 id:round 去重。
+   * [Batch B-3 改名] wire 键 round → turn（旧键归一兼容读）。 */
+  turn?: number
   /**
    * 通知身份键（写侧 notify() 派生边界物化 = 去重/回执匹配键：`id` / `id:round`，
    * 世代 epoch>0 扩为 `id:epoch:round`）。凭此可跨进程识别「同一条通知的重复注入」；
@@ -597,10 +600,13 @@ export interface BgNotifyRecord {
   notifyId?: string
   /** 当前 producer 的会话指针、世代与轮收条事实；旧记录可缺省。 */
   sessionFile?: string
-  epoch?: number
+  /** [Batch C-5 改名] wire 键 epoch → reopenGeneration（旧 epoch 键读侧忽略）。 */
+  reopenGeneration?: number
   dedupKey?: string
-  totalRounds?: number
-  lastRoundFailure?: {
+  /** [Batch B-3 改名] wire 键 totalRounds → totalTurns（旧键归一兼容读）。 */
+  totalTurns?: number
+  /** [Batch B-3 改名] wire 键 lastRoundFailure → lastTurnFailure（旧键归一兼容读）。 */
+  lastTurnFailure?: {
     class: 'provider' | 'harness' | 'agent' | 'user' | 'engine'
     kind: string
     retryable: boolean | 'conditional'
@@ -608,8 +614,8 @@ export interface BgNotifyRecord {
     raw: string
     budget?: { used: number; limit: number }
   }
-  lastRoundStopReason?: 'stop' | 'error' | 'aborted'
-  lastRoundDisposition?: 'started' | 'queued' | 'handled'
+  lastTurnStopReason?: 'stop' | 'error' | 'aborted'
+  lastTurnDisposition?: 'started' | 'queued' | 'handled'
 }
 
 /**
@@ -712,22 +718,34 @@ function stringFieldWriter(field: 'model' | 'result' | 'error' | 'patchFile' | '
   }
 }
 
-function numberFieldWriter(field: 'endedAt' | 'round' | 'epoch' | 'totalRounds'): RecordFieldWriter {
+function numberFieldWriter(field: 'endedAt' | 'turn' | 'reopenGeneration' | 'totalTurns'): RecordFieldWriter {
   return (record, d) => {
     const value = asRecordNumber(d[field])
     if (value !== null) record[field] = value
   }
 }
 
-/** outcome 字面量校验：=== 链与 BgNotifyRecord.outcome 联合逐一对齐（终态三态），非法值 → null */
-function asBgNotifyOutcome(v: unknown): BgNotifyRecord['outcome'] | null {
+/** turnOutcome 字面量校验：=== 链与 BgNotifyRecord.turnOutcome 联合逐一对齐（终态三态），非法值 → null */
+function asBgNotifyTurnOutcome(v: unknown): BgNotifyRecord['turnOutcome'] | null {
   return v === 'completed' || v === 'failed' || v === 'cancelled' ? v : null
 }
 
-/** outcome 专用 writer：字面量联合不落宽 string（与 status 校验同款 === 链范式） */
-function outcomeFieldWriter(record: BgNotifyRecord, d: Record<string, unknown>): void {
-  const value = asBgNotifyOutcome(d.outcome)
-  if (value !== null) record.outcome = value
+/** turnOutcome 专用 writer（[Batch B-2] 旧键 outcome 归一兼容读 + 新键 turnOutcome）：
+ * 字面量联合不落宽 string（与 status 校验同款 === 链范式） */
+function turnOutcomeFieldWriter(record: BgNotifyRecord, d: Record<string, unknown>): void {
+  const value = asBgNotifyTurnOutcome(d.turnOutcome ?? d.outcome)
+  if (value !== null) record.turnOutcome = value
+}
+
+/** round 族改名字段的旧键归一 writer（[Batch B-3] turn/totalTurns 读旧键回落）。 */
+function renamedNumberFieldWriter(
+  field: 'turn' | 'totalTurns',
+  legacyField: 'round' | 'totalRounds',
+): RecordFieldWriter {
+  return (record, d) => {
+    const value = asRecordNumber(d[field] ?? d[legacyField])
+    if (value !== null) record[field] = value
+  }
 }
 
 /** 可选字段拷贝表：数组顺序 = record 属性写入顺序（JSON.stringify 序列化依赖属性序，重排即 WS 帧/落盘字节漂移） */
@@ -738,17 +756,23 @@ const OPTIONAL_RECORD_FIELD_WRITERS: ReadonlyArray<RecordFieldWriter> = [
   numberFieldWriter('endedAt'),
   stringFieldWriter('patchFile'),
   stringFieldWriter('closedReason'),
-  outcomeFieldWriter,
-  numberFieldWriter('round'),
+  turnOutcomeFieldWriter,
+  renamedNumberFieldWriter('turn', 'round'),
   stringFieldWriter('notifyId'),
   stringFieldWriter('sessionFile'),
-  numberFieldWriter('epoch'),
+  // 世代：[Batch C-5] 只读新键 reopenGeneration（旧 details 的 epoch 键读侧忽略——
+  // 世代归 0 语义，裁决登记见 subagent-domain-naming.md C-5）。
+  numberFieldWriter('reopenGeneration'),
   stringFieldWriter('dedupKey'),
-  numberFieldWriter('totalRounds'),
+  renamedNumberFieldWriter('totalTurns', 'totalRounds'),
   (record, d) => {
-    if (d.lastRoundFailure !== undefined) record.lastRoundFailure = d.lastRoundFailure as BgNotifyRecord['lastRoundFailure']
-    if (d.lastRoundStopReason !== undefined) record.lastRoundStopReason = d.lastRoundStopReason as BgNotifyRecord['lastRoundStopReason']
-    if (d.lastRoundDisposition !== undefined) record.lastRoundDisposition = d.lastRoundDisposition as BgNotifyRecord['lastRoundDisposition']
+    if (d.lastTurnFailure !== undefined) record.lastTurnFailure = d.lastTurnFailure as BgNotifyRecord['lastTurnFailure']
+    if (d.lastTurnStopReason !== undefined) record.lastTurnStopReason = d.lastTurnStopReason as BgNotifyRecord['lastTurnStopReason']
+    if (d.lastTurnDisposition !== undefined) record.lastTurnDisposition = d.lastTurnDisposition as BgNotifyRecord['lastTurnDisposition']
+    // [Batch B-3 改名兼容读] 旧键 lastRoundFailure/lastRoundStopReason/lastRoundDisposition 回落。
+    if (d.lastTurnFailure === undefined && d.lastRoundFailure !== undefined) record.lastTurnFailure = d.lastRoundFailure as BgNotifyRecord['lastTurnFailure']
+    if (d.lastTurnStopReason === undefined && d.lastRoundStopReason !== undefined) record.lastTurnStopReason = d.lastRoundStopReason as BgNotifyRecord['lastTurnStopReason']
+    if (d.lastTurnDisposition === undefined && d.lastRoundDisposition !== undefined) record.lastTurnDisposition = d.lastRoundDisposition as BgNotifyRecord['lastTurnDisposition']
   },
 ]
 
@@ -1005,8 +1029,9 @@ export interface SubagentGroupNotifyMember {
   agent: string
   status: 'ok' | 'failed' | 'cancelled'
   stopReason?: string
-  epoch: number
-  round: number
+  /** [Batch C-5/B-3 改名] 组交付成员世代 / 回合（契约 = subagent-group-notify 新键）。 */
+  reopenGeneration: number
+  turn: number
   chars: number
   lineStart: number
   lineEnd: number
@@ -1043,14 +1068,14 @@ function asGroupNotifyMemberStatus(v: unknown): SubagentGroupNotifyMember['statu
 
 /** 成员必需数值段（epoch/round/chars/lineStart/lineEnd/index）——任一缺失即 null。 */
 function groupNotifyMemberNumbers(m: Record<string, unknown>) {
-  const epoch = asRecordNumber(m.epoch)
-  const round = asRecordNumber(m.round)
+  const reopenGeneration = asRecordNumber(m.reopenGeneration)
+  const turn = asRecordNumber(m.turn)
   const chars = asRecordNumber(m.chars)
   const lineStart = asRecordNumber(m.lineStart)
   const lineEnd = asRecordNumber(m.lineEnd)
   const index = asRecordNumber(m.index)
-  if (epoch === null || round === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
-  return { epoch, round, chars, lineStart, lineEnd, index }
+  if (reopenGeneration === null || turn === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
+  return { reopenGeneration, turn, chars, lineStart, lineEnd, index }
 }
 
 /** 单成员防御解析（必需段缺失/类型异常 → null，整帧随之判 null）。 */
@@ -1072,8 +1097,8 @@ function parseSubagentGroupNotifyMember(raw: unknown): SubagentGroupNotifyMember
     slug,
     agent,
     status,
-    epoch: numbers.epoch,
-    round: numbers.round,
+    reopenGeneration: numbers.reopenGeneration,
+    turn: numbers.turn,
     chars: numbers.chars,
     lineStart: numbers.lineStart,
     lineEnd: numbers.lineEnd,

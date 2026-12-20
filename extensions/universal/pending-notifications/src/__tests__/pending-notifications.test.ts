@@ -387,17 +387,17 @@ describe("pendingNotificationsExtension factory", () => {
 			expect(registerCalls).toHaveLength(1);
 		});
 
-		// ── 复活登记（reviveEpoch 申报）─────────────────────────
+		// ── 复活登记（resumed 申报）─────────────────────────
 		// [事故回归 2026-12] 终态翻活续跑的 record / run 用同一 id 重新登记；写侧必须
 		// 放行并透传申报，否则差集对复活后的运行期结构性漏计（goal 防线放行 continuation）。
 
-		it("复活申报 register event → 落盘 reviveEpoch: true（不被重复注册门吞掉）", () => {
+		it("resume 申报 register event → 落盘 resumed: true（不被重复注册门吞掉）", () => {
 			fireSessionStart(setup);
 
-			setup.handlers.pendingRegister!({ id: "sa-1", type: "subagent", name: "worker", reviveEpoch: true });
+			setup.handlers.pendingRegister!({ id: "sa-1", type: "subagent", name: "worker", resumed: true });
 
 			const regCall = setup.appendEntryMock.mock.calls.find((c) => c[0] === "pending:register");
-			expect(regCall![1]).toMatchObject({ id: "sa-1", reviveEpoch: true });
+			expect(regCall![1]).toMatchObject({ id: "sa-1", resumed: true });
 		});
 
 		it("复活申报不被「已有同 id 登记」门拦住（这就是该 id 的第二世）", async () => {
@@ -405,7 +405,7 @@ describe("pendingNotificationsExtension factory", () => {
 			setup.handlers.pendingRegister!({ id: "sa-1", type: "subagent", name: "worker" });
 			setup.handlers.pendingUnregister!({ id: "sa-1", reason: "completed" });
 
-			setup.handlers.pendingRegister!({ id: "sa-1", type: "subagent", name: "worker", reviveEpoch: true });
+			setup.handlers.pendingRegister!({ id: "sa-1", type: "subagent", name: "worker", resumed: true });
 
 			// 两条 register + 一条 unregister；差集按世代抵消 → 复活世仍在册
 			const registerCalls = setup.appendEntryMock.mock.calls.filter((c) => c[0] === "pending:register");
@@ -413,14 +413,14 @@ describe("pendingNotificationsExtension factory", () => {
 			expect(await getCount(setup)).toBe(1);
 		});
 
-		it("未申报 reviveEpoch 的重复 register 仍被忽略（同世代重复广播）", async () => {
+		it("未申报 resumed 的重复 register 仍被忽略（同世代重复广播）", async () => {
 			fireSessionStart(setup);
 			setup.handlers.pendingRegister!({ id: "sa-2", type: "subagent", name: "worker" });
-			setup.handlers.pendingRegister!({ id: "sa-2", type: "subagent", name: "worker", reviveEpoch: false });
+			setup.handlers.pendingRegister!({ id: "sa-2", type: "subagent", name: "worker", resumed: false });
 
 			const registerCalls = setup.appendEntryMock.mock.calls.filter((c) => c[0] === "pending:register");
 			expect(registerCalls).toHaveLength(1);
-			expect("reviveEpoch" in registerCalls[0][1]).toBe(false);
+			expect("resumed" in registerCalls[0][1]).toBe(false);
 		});
 
 		it("id 仍活跃时的复活申报被丢弃（同世重复广播——合法复活前必然已注销）", async () => {
@@ -428,7 +428,7 @@ describe("pendingNotificationsExtension factory", () => {
 			setup.handlers.pendingRegister!({ id: "sa-4", type: "subagent", name: "worker" });
 			// 无注销：id 仍活跃 → 复活申报是冗余广播，丢弃（防世代无界膨胀）
 
-			setup.handlers.pendingRegister!({ id: "sa-4", type: "subagent", name: "worker", reviveEpoch: true });
+			setup.handlers.pendingRegister!({ id: "sa-4", type: "subagent", name: "worker", resumed: true });
 
 			const registerCalls = setup.appendEntryMock.mock.calls.filter((c) => c[0] === "pending:register");
 			expect(registerCalls).toHaveLength(1);
@@ -439,14 +439,14 @@ describe("pendingNotificationsExtension factory", () => {
 			fireSessionStart(setup);
 			setup.handlers.pendingRegister!({ id: "sa-3", type: "subagent", name: "worker" });
 			setup.handlers.pendingUnregister!({ id: "sa-3", reason: "completed" });
-			setup.handlers.pendingRegister!({ id: "sa-3", type: "subagent", name: "worker", reviveEpoch: true });
+			setup.handlers.pendingRegister!({ id: "sa-3", type: "subagent", name: "worker", resumed: true });
 
 			setup.handlers.pendingUnregister!({ id: "sa-3", reason: "completed" });
 
 			expect(await getCount(setup)).toBe(0);
 			const unregCalls = setup.appendEntryMock.mock.calls.filter((c) => c[0] === "pending:unregister");
 			expect(unregCalls).toHaveLength(2);
-			for (const call of unregCalls) expect("reviveEpoch" in call[1]).toBe(false);
+			for (const call of unregCalls) expect("resumed" in call[1]).toBe(false);
 		});
 	});
 

@@ -181,11 +181,11 @@ interface Matched extends Candidate {
 }
 
 // ============================================================
-// U5：subagent task/slug/agentName 匹配（manifest 索引 + P-fallback identity 回退）
+// U5：subagent task/slug/agent 匹配（manifest 索引 + P-fallback identity 回退）
 // ============================================================
 
 /**
- * 建 sessionId→RecordManifest 索引（U5：subagent task/slug/agentName 匹配用）。
+ * 建 sessionId→RecordManifest 索引（U5：subagent task/slug/agent 匹配用）。
  *
  * listRecordManifests 一次性读全部 manifest（json 小，几百字节），用 extractSessionIdFromFilename
  * 从 manifest.sessionFile 文件名提取 sessionId 作 key（与候选 header.id 同源真实 id）。无 subagent
@@ -206,10 +206,10 @@ async function buildManifestIndex(
 }
 
 /**
- * subagent 候选元数据匹配（U5）：manifest 命中走 task/slug/agentName 子串；索引未命中（P-fallback，
+ * subagent 候选元数据匹配（U5）：manifest 命中走 task/slug/agent 子串；索引未命中（P-fallback，
  * 场景 A）读尾行 identity 回退匹配 task/slug/agent。
  *
- * manifest 命中但不匹配时不再回退 identity——manifest 是权威主表，task/slug/agentName 即其提供，
+ * manifest 命中但不匹配时不再回退 identity——manifest 是权威主表，task/slug/agent 即其提供，
  * identity 同源数据回退无新信息（探针 manifest 20/20 全有 task/slug）。manifest 缺某字段（旧 manifest）
  * 时该字段 undefined，includes 自然 false，不影响其他字段。
  */
@@ -223,7 +223,7 @@ async function matchSubagentMetadata(
     return (
       (manifest.task?.includes(query) ?? false) ||
       (manifest.slug?.includes(query) ?? false) ||
-      (manifest.agentName?.includes(query) ?? false)
+      (manifest.agent?.includes(query) ?? false)
     )
   }
   // P-fallback：manifest 索引未命中 → 读尾行 identity 回退。E8（ext-simplify-04）：

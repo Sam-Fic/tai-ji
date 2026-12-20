@@ -77,7 +77,6 @@ export function applyFilter(records: SubagentView[], filterText: string): Subage
     return (
       r.agent.toLowerCase().includes(q) ||
       r.status.toLowerCase().includes(q) ||
-      r.mode.toLowerCase().includes(q) ||
       r.id.toLowerCase().includes(q)
     );
   });

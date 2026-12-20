@@ -853,7 +853,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const childEnv = buildChildEnv(
           {
             subagentId: 'sa-d7',
-            agentName: 'explore',
+            agent: 'explore',
             task: fullTask,
             model: undefined,
             sessionDir: join(dataRoot, 'child-sessions'),

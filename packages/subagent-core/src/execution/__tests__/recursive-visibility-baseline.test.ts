@@ -130,7 +130,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     registerHangingEngine();
 
     // 不在 execCtxAls.run 内调用（模拟 ALS 断裂：事件回调上下文读不到 store）
-    const handle = await service.execute({ taskPrompt: "child of parent", slug: "test", ctxModel });
+    const handle = await service.execute({ task: "child of parent", slug: "test", ctxModel });
 
     const rec = store.collectRecords(10, "all", "root-main").find((r) => r.id === handle.subagentId);
     expect(rec).toBeDefined();
@@ -151,7 +151,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     const { service, store } = setup({});
     registerHangingEngine();
 
-    const handle = await service.execute({ taskPrompt: "top level", slug: "test", ctxModel });
+    const handle = await service.execute({ task: "top level", slug: "test", ctxModel });
 
     const rec = store.collectRecords(10, "all", "baseline-it").find((r) => r.id === handle.subagentId);
     expect(rec).toBeDefined();
@@ -171,7 +171,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     const execNesting = (Reflect.get(service, "baselines") as { execNesting: ExecCtxAls }).execNesting;
 
     const handle = await execNesting.run({ subagentId: "sa-inline-parent", depth: 3 }, () =>
-      service.execute({ taskPrompt: "inline nested", slug: "test", ctxModel }),
+      service.execute({ task: "inline nested", slug: "test", ctxModel }),
     );
 
     const rec = store.collectRecords(10, "all", "root-main").find((r) => r.id === handle.subagentId);
@@ -196,7 +196,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     expect((Reflect.get(service, "baselines") as { forkDepthBaseline: number }).forkDepthBaseline).toBe(1);
 
     // fork 请求照常派发（引擎侧承载深度传递）——不因基线读取抛错
-    await expect(service.execute({ taskPrompt: "fork child", slug: "test", ctxModel, fork: true })).resolves.toBeDefined();
+    await expect(service.execute({ task: "fork child", slug: "test", ctxModel, fork: true })).resolves.toBeDefined();
   });
 
   it("[嵌套护栏] 基线 depth 参与 execute 入口嵌套护栏（depth>MAX 拒绝）", async () => {
@@ -209,7 +209,7 @@ describe("进程级基线兜底（ALS 断裂修复，pi 事件回调模型）", 
     // MAX_FORK_DEPTH 至少 > 5 才不会被误拒；这里验证基线参与计数的方式是
     // 用直接深度断言——execute 不抛错说明 nestingDepth=6 未超限，护栏不误伤。
     // （MAX_FORK_DEPTH 具体值由 session-context-resolver 定义，这里不硬编码。）
-    await expect(service.execute({ taskPrompt: "deep but allowed", slug: "test", ctxModel })).resolves.toBeDefined();
+    await expect(service.execute({ task: "deep but allowed", slug: "test", ctxModel })).resolves.toBeDefined();
   });
 
   it("[MF-3 回归] 有 ENV_MAIN_SESSION_ID（worktree 子进程）：sessions 与 records 两套目录统一分区在 ROOT sid 树", () => {
@@ -362,7 +362,7 @@ describe("TC-3: PI_SUBAGENT_MAIN_SESSION_ID env 贯穿正确", () => {
 
     // execute 创建 record（模拟 B 内创建 C）
     const handle = await service.execute({
-      taskPrompt: "nested task",
+      task: "nested task",
       slug: "test",
       ctxModel,
     });
@@ -390,9 +390,8 @@ describe("TC-3: PI_SUBAGENT_MAIN_SESSION_ID env 贯穿正确", () => {
     const recordC = createSubagentState("sa-c", {
       agent: "worker",
       model: "test/model",
-      mode: "background",
       slug: "t",
-      taskPrompt: "deep nested",
+      task: "deep nested",
       startedAt: Date.now(),
       mainSessionId: "root-main-session",
       parentSubagentId: "sa-parent",
@@ -488,7 +487,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
 
     await expect(
       service.executeAndAwait({
-        taskPrompt: "worktree create will fail",
+        task: "worktree create will fail",
         slug: "worktree-create-fail",
         worktree: true,
         fork: true,
@@ -505,7 +504,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
     const failed = store.getMutable(failedId!);
     expect(failed).toBeDefined();
     expect(failed!.lastError).toBe("worktree create boom");
-    expect(failed!.executionPhase).toBe("idle");
+    expect(failed!.status).toBe("idle");
   });
 
   // ============================================================
@@ -530,7 +529,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
     const cleanupSpy = vi.spyOn(worktreeManager, "cleanup").mockResolvedValue(undefined);
 
     const execP = service.executeAndAwait({
-      taskPrompt: "guard test",
+      task: "guard test",
       slug: "guard-test",
       worktree: true,
       fork: true,
@@ -571,7 +570,7 @@ describe("execute(worktree:true) 创建即置 hadWorktree", () => {
     vi.spyOn(worktreeManager, "create").mockResolvedValue(handle);
 
     const execHandle = await service.execute({
-      taskPrompt: "hadWorktree flag on create",
+      task: "hadWorktree flag on create",
       slug: "had-worktree",
       worktree: true,
       ctxModel,

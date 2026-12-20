@@ -1299,7 +1299,7 @@ function makeRecords() {
 }
 
 /** 订阅 + 首轮触发（attach 冷读 journal fold + 拉取面对账），返回 workflowUpdate 信号读取器。 */
-async function setupFirstRound(records: SessionRecords, client: ReturnType<typeof makeRecords>['client']) {
+async function setupFirstTurn(records: SessionRecords, client: ReturnType<typeof makeRecords>['client']) {
   const handlers: Array<(sessionId: string) => void> = []
   records.subscribe({ onSessionRegistered: (h) => { handlers.push(h) } })
   for (const h of handlers) h(SID)
@@ -1340,7 +1340,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
       `${JSON.stringify({ v: 1, type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'reviewer', inputHash: 'h0', reuse: false })}\n`,
     )
     const { records, publish, client } = makeRecords()
-    await setupFirstRound(records, client)
+    await setupFirstTurn(records, client)
     expect(workflowUpdates(publish)).toHaveLength(1) // 新 run 首发
 
     appendFrame({ v: 1, type: 'step.settled', seq: 3, ts: 1200, stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 100 })
@@ -1355,7 +1355,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
       `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
     const { records, publish, client } = makeRecords()
-    await setupFirstRound(records, client)
+    await setupFirstTurn(records, client)
     expect(workflowUpdates(publish)).toHaveLength(1)
 
     appendFrame({ v: 1, type: 'phase.entered', seq: 2, ts: 1050, occurrenceIndex: 0, phase: 'preflight' })
@@ -1370,7 +1370,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
       `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'const x = 1', args: {} })}\n`,
     )
     const { records, publish, client } = makeRecords()
-    await setupFirstRound(records, client)
+    await setupFirstTurn(records, client)
     expect(workflowUpdates(publish)).toHaveLength(1)
 
     appendFrame({ v: 1, type: 'run.logged', seq: 2, ts: 1060, message: 'noise' })

@@ -10,12 +10,12 @@
 // 纯类型/常量断言，零 fs / 零 timer——不触碰真实数据目录。
 import { describe, expect, it } from "vitest";
 
-import type { SubagentLastRound } from "@taiji/shared";
+import type { SubagentLastTurn } from "@taiji/shared";
 
-import type { SubagentLastRoundView } from "../assembly/types.ts";
+import type { SubagentLastTurnView } from "../assembly/types.ts";
 
 /** shared wire 契约键集样例（satisfies 编译锚——shared 侧收窄/改名即本文件编译红）。 */
-const SHARED_LAST_ROUND_SAMPLE = {
+const SHARED_LAST_TURN_SAMPLE = {
   engineStopReason: "stop",
   failure: { class: "provider", kind: "rate_limited", retryable: true, raw: "429" },
   promptDisposition: "handled",
@@ -24,10 +24,10 @@ const SHARED_LAST_ROUND_SAMPLE = {
   usage: { input: 3, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, total: 4 },
   retryAttempts: 0,
   observations: [],
-} as const satisfies SubagentLastRound;
+} as const satisfies SubagentLastTurn;
 
 /** core list 读模型键集样例（satisfies 编译锚——core 侧收窄/改名即本文件编译红）。 */
-const CORE_LAST_ROUND_SAMPLE = {
+const CORE_LAST_TURN_SAMPLE = {
   engineStopReason: "stop",
   failure: { class: "provider", kind: "rate_limited", retryable: true, raw: "429" },
   promptDisposition: "handled",
@@ -40,19 +40,19 @@ const CORE_LAST_ROUND_SAMPLE = {
   // [B4 已删除字段] swept（失联清点附注）派生视图随退役删除——读容忍位归
   // record-events 帧字段（B0 #19），core 侧样例同步移除。
   stderrTeePath: "/tmp/tee.log",
-} as const satisfies SubagentLastRoundView;
+} as const satisfies SubagentLastTurnView;
 
 describe("SubagentLastRoundView（core）↔ SubagentLastRound（shared）键集对拍", () => {
   it("shared wire 键集 ⊆ core list 键集（契约字段在读模型侧缺席即红）", () => {
-    const sharedKeys = Object.keys(SHARED_LAST_ROUND_SAMPLE);
+    const sharedKeys = Object.keys(SHARED_LAST_TURN_SAMPLE);
     for (const key of sharedKeys) {
-      expect(key in CORE_LAST_ROUND_SAMPLE).toBe(true);
+      expect(key in CORE_LAST_TURN_SAMPLE).toBe(true);
     }
   });
 
   it("core 独有键恰为已登记偏差清单（stderrTeePath；swept 已随 B4 退役删除——未登记加键即红）", () => {
-    const sharedKeys = new Set(Object.keys(SHARED_LAST_ROUND_SAMPLE));
-    const coreOnly = Object.keys(CORE_LAST_ROUND_SAMPLE).filter((key) => !sharedKeys.has(key));
+    const sharedKeys = new Set(Object.keys(SHARED_LAST_TURN_SAMPLE));
+    const coreOnly = Object.keys(CORE_LAST_TURN_SAMPLE).filter((key) => !sharedKeys.has(key));
     expect(coreOnly.sort()).toEqual(["stderrTeePath"]);
   });
 });

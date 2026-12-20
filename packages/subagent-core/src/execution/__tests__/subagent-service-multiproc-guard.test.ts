@@ -35,7 +35,7 @@ vi.mock("../persistence/alive-store.ts", () => ({
 import { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { SubagentStore } from "../persistence/subagent-store.ts";
 import { SubagentService } from "../subagent-service.ts";
-import { ResurrectDeniedError } from "../domain/subagent-types.ts";
+import { ReopenDeniedError } from "../domain/subagent-types.ts";
 import { makePi } from "./helpers/pi-mock.ts";
 
 function makeTmpAgentDir(): string {
@@ -144,7 +144,7 @@ describe("T5③ cold-lookup running candidate foreign-instance guard", () => {
     });
     foreignLiveSpy.mockReturnValue({ pid: 4242, id: "sa-foreign", startedAt: Date.now() });
 
-    expect(() => service["getRecordForAction"]("sa-foreign")).toThrow(ResurrectDeniedError);
+    expect(() => service["getRecordForAction"]("sa-foreign")).toThrow(ReopenDeniedError);
     try {
       service["getRecordForAction"]("sa-foreign");
     } catch (err) {

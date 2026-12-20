@@ -10,7 +10,7 @@
  *    过滤是 pending 产品语义，留在 pending 侧，不在本模块）
  *
  * 规则本体（单点）：register 首见去重 + unregister 抵消 + id 非法跳过。
- * 抵消口径按**登记方**申报的复活世代（register data 的可选布尔键 reviveEpoch）分两档：
+ * 抵消口径按**登记方**申报的 resume 世代（register data 的可选布尔键 resumed）分两档：
  *  - 未申报（普通条目，历史形态）：全局抵消——注销 entry 在 entries 任意位置均抵消
  *    同 id（含「register→unregister→register 同 id」复用序列，锁定为已注销）。
  *  - 已申报（实体自知「我这次是复活登记」）：世代匹配抵消——登记条目的世号 = 该 id
@@ -42,10 +42,14 @@ export const PENDING_REGISTER_ENTRY_TYPE = 'pending:register' as const
 /** pending unregister entry 的 customType 落盘字符串（协议 SSOT）。 */
 export const PENDING_UNREGISTER_ENTRY_TYPE = 'pending:unregister' as const
 
-/** pending register data 的复活登记申报键（协议 SSOT——emit 侧 / listener 透传 /
- * 差集判据共用同一字面量，改名只动此处；漏传 = 静默回落全局抵消语义，故键名
- * 必须单源不许各写各的字符串）。 */
-export const PENDING_REVIVE_EPOCH_KEY = 'reviveEpoch' as const
+/** pending register data 的 resume 登记（重新进入运行态）申报键（协议 SSOT——
+ * emit 侧 / listener 透传 / 差集判据共用同一字面量，改名只动此处；漏传 = 静默回落
+ * 全局抵消语义，故键名必须单源不许各写各的字符串）。
+ * [Batch C-6 改名] 原名 PENDING_REVIVE_EPOCH_KEY（键值 'reviveEpoch'）；读侧对旧
+ * 落盘 register 条目的旧键保一代回落（resumed 缺席时读 reviveEpoch）。 */
+export const PENDING_RESUMED_KEY = 'resumed' as const
+/** [Batch C-6 兼容读] 旧申报键（改名前的落盘 register data）。 */
+export const PENDING_RESUMED_LEGACY_KEY = 'reviveEpoch' as const
 
 /** collectActivePendingIds 的可选过滤（bte 对账便利入口用前缀过滤）。 */
 export interface CollectPendingIdsOptions {
@@ -206,9 +210,9 @@ export function scanPendingFields(entries: readonly unknown[]): PendingFieldsSca
  * 重复条目也不会顶上——与 pending 侧 filterActiveRegisters 的 seen 语义一致）。
  * 返回活跃 register 的原始 data 列表（按 entries 出现序）。
  *
- * 『活跃』粒度 = (id, 世代)：复活登记（reviveEpoch 申报）每出现一次推进世代，
+ * 『活跃』粒度 = (id, 世代)：resume 登记（resumed 申报）每出现一次推进世代，
  * 其前所有注销的上界都小于新世代 → 本条重新进入 active。同世代的重复登记仍被首见
- * 去重吸收（不重复计数）。未申报 reviveEpoch 的条目走全局抵消（历史零改动）；
+ * 去重吸收（不重复计数）。未申报 resumed 的条目走全局抵消（历史零改动）；
  * 申报条目按「注销上界 ≥ 本条世号」判定覆盖（上界 = 注销落盘时点已登记世数）。
  */
 export function applyPendingDiff(scan: PendingEntriesScan): Array<{ data: Record<string, unknown> }> {
@@ -220,7 +224,7 @@ export function applyPendingDiff(scan: PendingEntriesScan): Array<{ data: Record
   for (const { data, epoch } of scan.registerEntries) {
     const id = data.id
     if (typeof id !== 'string') continue
-    const revived = data[PENDING_REVIVE_EPOCH_KEY] === true
+    const revived = data[PENDING_RESUMED_KEY] === true || data[PENDING_RESUMED_LEGACY_KEY] === true
     // 抵消判据：未申报 → 注销集全局抵消（历史语义逐字不变）；申报 → 上界 ≥ 世号即被覆盖。
     if (scan.unregisteredIds.has(id)) {
       const covered = revived

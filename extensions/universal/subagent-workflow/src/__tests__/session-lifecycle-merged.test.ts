@@ -518,7 +518,7 @@ describe("streamSink ctx.mode 检查 — 运行时行为（FR-1/FR-2/AC-1/AC-2�
 // ── 组 4：session_start 兜底触发统一保留维护回合（[W1 / D5 触发点③]，组 2 移交项）──
 //
 // 原 retention grep 形态接线断言升级为行为断言：session_start 装配链内的兜底触发点
-// 以双域目录锚调 core runRetentionMaintenanceRound——[session-store-layout-inversion
+// 以双域目录锚调 core runRetentionMaintenanceSweep——[session-store-layout-inversion
 // D2/D3] 两域分区键同为 mainSessionId：run 域 = resolvePiWorkflowRunsDir(sid)
 // （`<root>/<sid>/workflow/runs/`）+ record 域 = getSubagentRecordsDir(sid)
 // （`<root>/<sid>/subagents/records/`）；oncePerProcess 守卫保证单进程只跑一回合。

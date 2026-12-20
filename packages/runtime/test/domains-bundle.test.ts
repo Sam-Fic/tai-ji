@@ -2670,7 +2670,7 @@ describe('ServerMessageBroker broadcast 哨兵豁免清单（AP-2）', () => {
     const msg = {
       type,
       id: 'push_exempt',
-      payload: { pluginId: 'p1', sessionId: 's1', state: 'open', epoch: 1 },
+      payload: { pluginId: 'p1', sessionId: 's1', state: 'open', reopenGeneration: 1 },
     } as unknown as Parameters<BrokerType['broadcast']>[0]
 
     expect(() => broker.broadcast(msg)).not.toThrow()
@@ -7630,7 +7630,7 @@ describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
       ts: 1002,
       seq: 3,
       taskIndex: 0,
-      agentName: 'a1',
+      agent: 'a1',
       attempt: 1,
       phase: 'p1',
       memberSubagentId: 'rec-1',

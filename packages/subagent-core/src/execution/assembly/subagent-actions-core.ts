@@ -19,7 +19,7 @@ import { findForeignLiveInstance } from "../persistence/alive-store.ts";
 // 检查 5 的「锚不可解析 → 引导 reopen」分流消费。
 import { isAnchorResolvable } from "./cold-lookup.ts";
 import { computeElapsedSeconds, projectSettlementOutcome } from "../persistence/subagent-execution.ts";
-// [subagent-observability §3.3.6] list lastRound.result 的摘要锚（journal 摘要同源
+// [subagent-observability §3.3.6] list lastTurn.result 的摘要锚（journal 摘要同源
 // 截断——与回合落定帧 resultSummary 同一单源）。
 import { summarizeResultForJournal } from "../persistence/subagent-entry-write.ts";
 import { SLUG_MAX_LENGTH, GROUP_MAX_MEMBERS } from "../../shared/run-vocabulary.ts";
@@ -28,14 +28,14 @@ import type { StartGroupReceipt } from "./types.ts";
 import type { ModelInfo } from "./model-resolver.ts";
 import type { SubagentService } from "../subagent-service.ts";
 import { displayAgentName } from "../../shared/agent-ref.ts";
-import type { SubagentExecutionStatus, ExternalState } from "../domain/subagent-types.ts";
+import type { SubagentStatus } from "../domain/subagent-types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
-import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentLastRoundView, SubagentView } from "./types.ts";
+import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentLastTurnView, SubagentView } from "./types.ts";
 import { CLOSE_BUSY_HINT } from "./types.ts";
 
-import { ResurrectDeniedError } from "../domain/subagent-types.ts";
+import { ReopenDeniedError } from "../domain/subagent-types.ts";
 // [modeless 波1] message 资格 gate 的错误构造（文案/错误码/恢复指引单一权威，与
-// Continuation revive 翻边格写点②共用）+ 引擎路由裁决单点（engine 留痕缺省 = pi；
+// Continuation resume 翻边格写点②共用）+ 引擎路由裁决单点（engine 留痕缺省 = pi；
 // 带原生引擎锚却无 engine 字段 = 身份域损坏，显式抛错）。
 import { engineConversationMessageUnsupportedError } from "../engine/common/capability-gate.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
@@ -259,7 +259,7 @@ export function foreignLiveInstanceMessage(id: string, pid: number, sessionFile:
  * 指引 / 异树 fork-from 指引）随「万物可续」删除——任何 idle record（无论旧终态
  * 遗留位 closedReason 为何值）都可同 id 续聊；锚失效不拒绝，走 markReopened 自动
  * 带历史重开（reopen 降级，§3.2.3——无需用户操作）。剩余可达拒绝情形收敛为：
- *   1. ResurrectDeniedError（worktree 绑定丢失 / 异进程活实例）→ 原样透传（自带
+ *   1. ReopenDeniedError（worktree 绑定丢失 / 异进程活实例）→ 原样透传（自带
  *      pid/恢复指引——占用拒绝即唯一真实拒绝形态）；
  *   2. 记录不存在（id 打错）→ 原样透传 not found；
  *   3. 归属不匹配（跨 session 树 / 跨层）→ 归属判据文案（§3.2.3 判据三，非形态枚举）。
@@ -268,7 +268,7 @@ export function foreignLiveInstanceMessage(id: string, pid: number, sessionFile:
  */
 export function endedMessageGuard(service: SubagentService, id: string, original: unknown): Error {
   // 透明重生检查拒绝（worktree/异进程占用）原样透传——错误自带完整行动语言。
-  if (original instanceof ResurrectDeniedError) return original;
+  if (original instanceof ReopenDeniedError) return original;
   let snap: SubagentView | undefined;
   try {
     snap = service.queries.lookupRecordAnyState(id);
@@ -319,86 +319,62 @@ function describeSessionTreeContext(r: SubagentView): string {
 // 终态映射 / list 派生视图
 // ============================================================
 
-/** exhaustiveness 兜底：default 分支把 status 收敛为 never，SubagentExecutionStatus 加态时 tsc 报错。 */
-function assertNever(value: never): string {
-  return String(value);
-}
+// [Batch C-9 删除] mapExternalState（SubagentStatus → ExternalState state 字段映射）
+// 已删除：对外只留 status 两态（running|idle），state=active/idle 冗余词表随
+// SubagentListItem.state 字段一并退役（ExternalState 类型同批删除）。
 
 /**
- * 内部 SubagentExecutionStatus → 对外 state 映射（永久会话模型两态，U2 迁移）。
- * 真实映射只有两条：
- *   running → active / idle → idle（永久会话无 ended 形态——空闲即可续聊；旧
- *   closed→ended 映射随终态概念删除，「上一回合为什么停」经 stopReason 披露，U8 派生视图侧）。
- * ExternalState 即两态联合。
- * 未来内部加态必须扩展此处，漏加会在 default 分支编译报错（而非静默返回 undefined
- * 让 state 字段以无主值进入 listResponse JSON）。
- */
-export function mapExternalState(status: SubagentExecutionStatus): ExternalState {
-  switch (status) {
-    case "running":
-      return "active";
-    case "idle":
-      // 已收尾/等续聊。对外映射为 idle（可续聊语义，替代旧 ended）。
-      return "idle";
-    default:
-      throw new Error(`mapExternalState: unhandled SubagentExecutionStatus ${assertNever(status)}`);
-  }
-}
-
-/**
- * [subagent-observability §3.3.6 查询入口补全] list 条目的 lastRound 载荷组装：
- * 事实快照（SubagentRoundFacts——settleRound 写点产出）直读透传 + 正文摘要从聚合字段
- * 派生（快照不重复存储——SubagentRoundFacts 语义）。turns 取落定自身快照（lastRound.turns
- * = settleRound 时点定格的累计回合数；live r.turns 是计数器、下一回合开始起继续
+ * [subagent-observability §3.3.6 查询入口补全] list 条目的 lastTurn 载荷组装：
+ * 事实快照（SubagentTurnFacts——settleTurn 写点产出）直读透传 + 正文摘要从聚合字段
+ * 派生（快照不重复存储——SubagentTurnFacts 语义）。turns 取落定自身快照（lastTurn.turns
+ * = settleTurn 时点定格的累计回合数；live r.turns 是计数器、下一回合开始起继续
  * 累加，会覆盖出「上一回合落定读到新回合数」的漂移——快照优先，live 值仅作旧快照
  * 无 turns 字段的兼容回落）。undefined = 尚无已完成的回合（首回合在途/存量）。
  */
-function listLastRoundOf(r: SubagentView): SubagentLastRoundView | undefined {
-  const lastRound = r.lastRound;
-  if (lastRound === undefined) return undefined;
+function listLastTurnOf(r: SubagentView): SubagentLastTurnView | undefined {
+  const lastTurn = r.lastTurn;
+  if (lastTurn === undefined) return undefined;
   return {
-    ...lastRound,
+    ...lastTurn,
     ...(r.result !== undefined ? { result: summarizeResultForJournal(r.result) } : {}),
     // 落定自身回合终值优先；live r.turns 仅作旧快照（无 turns 字段）的兼容回落。
-    ...(lastRound.turns === undefined && r.turns !== undefined ? { turns: r.turns } : {}),
+    ...(lastTurn.turns === undefined && r.turns !== undefined ? { turns: r.turns } : {}),
   };
 }
 
 /**
  * SubagentView → SubagentListItem（state 两态主字段 + status 调试字段，duration 实时计算）。
  *  parentSubagentId 从 record.parentSubagentId 派生（配合直接父检查）；[U5/D4] resumable 字段已
- *  退役（idle 即可续聊，state 主字段已并存表达）；outcome 一等终态语义（projectSettlementOutcome
+ *  退役（idle 即可续聊，state 主字段已并存表达）；turnOutcome 一等终态语义（projectSettlementOutcome
  *  唯一出口），closedReason 退出对外 JSON（保留为 record 内部诊断字段），对外成败判读
- *  收尾到 outcome。
+ *  收尾到 turnOutcome。
  *  agent 是 GUI/TUI list 共用的显示名——取 basename 短名（displayAgentName），
  *  完整路径保留在 record.agent（数据层）。
  *
- *  [subagent-observability §3.3.6 查询入口补全] 回合落定事实字段：lastRound（引擎停因
- *  原值/失败分类/接管三态/正文摘要/turns/usage——消费方先读事实，outcome 展示词保留
+ *  [subagent-observability §3.3.6 查询入口补全] 回合落定事实字段：lastTurn（引擎停因
+ *  原值/失败分类/接管三态/正文摘要/turns/usage——消费方先读事实，turnOutcome 展示词保留
  *  为兼容读侧）+ lastError（§3.3.5 派生——最后一个非空回合失败）；swept 失联标注已随
  *  B4 退役删除（标注不再上浮，读容忍位归 record-events 帧字段）。
- *  （§3.3.4 清点附注随 lastRound 走）。list 条目不落 budget 键（record 层为事实库、
+ *  （§3.3.4 清点附注随 lastTurn 走）。list 条目不落 budget 键（record 层为事实库、
  *  不存派发配置——键缺席 = 本读取侧不承载预算信息，不等于无界；预算触顶事实看
  *  回合落定停因 harness.turn_budget_exhausted，§3.3.6 读取侧分源）；evidence 取证指针
  *  随查询漏斗附加（subagent-store attachListEvidence：eventsFile + lastSeq + stderrTeePath
  *  ——引擎诊断 tee 路径仅诊断引用，文件受引擎侧轮转清理管辖，读侧不假设其永存）。
  */
 export function recordToListItem(r: SubagentView): SubagentListItem {
-  const lastRound = listLastRoundOf(r);
+  const lastTurn = listLastTurnOf(r);
   return {
     subagentId: r.id,
     agent: displayAgentName(r.agent),
     slug: r.slug,
-    state: mapExternalState(r.status),
     status: r.status,
-    mode: r.mode,
     duration: computeElapsedSeconds(r),
     model: r.model,
     totalTokens: r.totalTokens,
     sessionFile: r.sessionFile,
     parentSubagentId: r.parentSubagentId,
-    outcome: projectSettlementOutcome(r),
-    ...(lastRound !== undefined ? { lastRound } : {}),
+    turnOutcome: projectSettlementOutcome(r),
+    ...(lastTurn !== undefined ? { lastTurn } : {}),
     // [B4 已删除字段] swept 派生视图透传随退役删除（同 assembly/types.ts 登记）。
     ...(r.lastError !== undefined ? { lastError: r.lastError } : {}),
     // [§3.3.6] 取证指针（subagent-store attachListEvidence 查询漏斗附加——透传；
@@ -456,7 +432,7 @@ export async function startHandler(
   }
 
   const handle = await service.execute({
-    taskPrompt: task,
+    task: task,
     slug,
     ...(groupId !== undefined ? { groupId } : {}),
     agent: input.agent,
@@ -478,7 +454,6 @@ export async function startHandler(
 
   const response: BgResponse = {
     status: "running",
-    mode: "background",
     message: BG_MESSAGE,
     notifyContract: NOTIFY_CONTRACT,
   };
@@ -559,13 +534,13 @@ export function listHandler(
   // [F1-39 证据链] 富化替换不得丢查询漏斗产物：evidence 只附加在 collectRecords 的
   // mergedRecords 浅拷贝上（attachListEvidence 单点），getFullRecord（内存 recordToSubagent
   // / 磁盘 buildRecord 全量重建）不产 evidence；磁盘全量重建也不恢复回合落定快照
-  // lastRound（fold 派生视图只随扫描 light 恢复）。合并序 = full 优先、漏斗条目补缺。
+  // lastTurn（fold 派生视图只随扫描 light 恢复）。合并序 = full 优先、漏斗条目补缺。
   const items: SubagentListItem[] = filtered.map((r) => {
     const full = service.queries.getFullRecord(r.id) ?? r;
     const merged: SubagentView = {
       ...full,
       ...(r.evidence !== undefined ? { evidence: r.evidence } : {}),
-      ...(full.lastRound === undefined && r.lastRound !== undefined ? { lastRound: r.lastRound } : {}),
+      ...(full.lastTurn === undefined && r.lastTurn !== undefined ? { lastTurn: r.lastTurn } : {}),
     };
     return recordToListItem(merged);
   });
@@ -602,10 +577,8 @@ export async function cancelHandler(
     }
     throw new Error(`No subagent record with id "${id}". It may have finished — use action:'list' with includeFinished:true to verify (add includeWorkflow:true to also see workflow-dispatched subagents).`);
   }
-  // step 2: controller 检查（controller 为 undefined 表示 record 已终态或未启动）
-  if (rec.mode !== "background") {
-    throw new Error(`Cannot cancel subagent ${id} (unsupported mode: ${rec.mode})`);
-  }
+  // [Batch B-4] mode 消费分支删除：ExecutionMode 退役后唯一形态即 background——
+  // 原 rec.mode !== "background" 拒绝分支恒不触发，收编删除（controller 检查保留）。
   // [modeless 波1] cancel 语义统一：cancel = 打断在途回合 + settle interrupted（record
   // 留 idle 可续聊，不收尾——旧 chatMode record 的 close(force:true) 别名分支随
   // chatMode 消亡删除：cancel 不是收尾动作，收尾写入 journal 记录归 close action）。
@@ -619,7 +592,7 @@ export async function cancelHandler(
     const now = service.queries.findRecord(id);
     const statusDesc = now ? now.status : "unknown (evicted from memory)";
     throw new Error(
-      `Subagent ${id} could not be cancelled (it has no in-flight round; status: ${statusDesc}). ` +
+      `Subagent ${id} could not be cancelled (it has no in-flight turn; status: ${statusDesc}). ` +
       `For an idle record use action:'close' to archive it, or action:'message' to continue it.`,
     );
   }
@@ -636,7 +609,7 @@ export async function cancelHandler(
  * [U4 / §3.2.3 万物可续] 状态分流面收敛：任何非 workflow-origin record 的 message
  * 都放行——idle → Continuation 派发新回合（锚失效自动 markReopened 降级，同 id 带
  * 历史重开）；在途回合存在 → D2 打断（abort + 入队）。真实拒绝情形（三类）：异进程占用
- *（ResurrectDeniedError 含 pid）/ 归属不匹配 / workflow 域边界（results are collected
+ *（ReopenDeniedError 含 pid）/ 归属不匹配 / workflow 域边界（results are collected
  * by the workflow run——一次性成员不可续聊）。interrupt 输入字段
  * 保留（[A4] 工具 schema 兼容范围——extensions subagent-tool-schema 仍声明该字段）但
  * 不参与分派（D2 统一打断语义）。
@@ -644,7 +617,7 @@ export async function cancelHandler(
  * 归属检查：getRecordForAction 内部校验 mainSessionId + 直接父。
  *
  * @throws Error subagentId/text 缺失 / 不存在或非本 session 所有 / workflow 域边界
- * @throws ResurrectDeniedError 异进程占用（唯一占用拒绝形态，文案含 pid）
+ * @throws ReopenDeniedError 异进程占用（唯一占用拒绝形态，文案含 pid）
  */
 export async function messageHandler(
   service: SubagentService,
@@ -670,7 +643,7 @@ export async function messageHandler(
   }
 
   // [U4 / §1.4 D7 域边界] workflow-origin record 不进 message 通道：workflow agent
-  // 结果由脚本返回值承载、无 message 对端（run-orchestration settleOneShotRound
+  // 结果由脚本返回值承载、无 message 对端（run-orchestration settleOneShotTurn
   // D7 例外注释的四面连带——「被误升级为对话容器」正是本检查承接的面）。origin 是
   // 记录的真实身份维度（非「以什么方式结束」的形态枚举），此拒绝不属万物可续的
   // 形态 gate 残留。
@@ -686,7 +659,7 @@ export async function messageHandler(
   // [modeless 波1·升级路径删除] 「模式」不是 record 状态——message 对任何归属内
   // record 直接续聊（无 one-shot → chatMode 升级概念，Mutable<> 置位 hack 消亡）。
   // 引擎能力轴的 message 资格检查保留（与 record 无关：pi native / zcode cold 均
-  // 可续；unsupported 引擎硬拒 + fork/重派指引——与 Continuation revive 翻边格
+  // 可续；unsupported 引擎硬拒 + fork/重派指引——与 Continuation resume 翻边格
   // 写点②分工协同，改动这两处必须协同）。拒绝文案的引擎 id 经路由裁决单点解析：
   // engine 缺省 = pi；带原生引擎锚却无 engine 字段（身份域损坏）→ 显式抛
   // RecordEngineIdentityError，不按 pi 生成误导性拒绝文案。
@@ -701,15 +674,15 @@ export async function messageHandler(
   // 受理回执词 v13.1（design 用户可见结果清单 / api §2）：delivered → accepted；
   // [subagent-message-steer] R10 改裁决落地：回执新增 delivery 形态字段
   //（dispatched / steer / queued），busy 不再 throw。
-  const outcome = await service.chatActions.deliverChatMessage(record, text, input?.clientUuid);
+  const turnOutcome = await service.chatActions.deliverChatMessage(record, text, input?.clientUuid);
   return {
     kind: "message",
     subagentId: id,
     slug: record.slug,
     response: {
       accepted: true,
-      delivery: outcome.delivery,
-      ...(outcome.deduped ? { deduped: true } : {}),
+      delivery: turnOutcome.delivery,
+      ...(turnOutcome.deduped ? { deduped: true } : {}),
     },
   };
 }
@@ -740,14 +713,14 @@ export async function closeHandler(
 
   // 归属检查（决策 3）+ 行为分流（chatActions.closeSubagent）
   const record = service.chatActions.getRecordForAction(id);
-  const outcome = await service.chatActions.closeSubagent(record, force);
+  const turnOutcome = await service.chatActions.closeSubagent(record, force);
 
   return {
     kind: "close",
     subagentId: id,
-    response: outcome.closed
-      ? { closed: true, ...(outcome.pending !== undefined ? { pending: outcome.pending } : {}) }
-      : { closed: false, running: true, hint: outcome.hint ?? CLOSE_BUSY_HINT },
+    response: turnOutcome.closed
+      ? { closed: true, ...(turnOutcome.pending !== undefined ? { pending: turnOutcome.pending } : {}) }
+      : { closed: false, running: true, hint: turnOutcome.hint ?? CLOSE_BUSY_HINT },
   };
 }
 
@@ -795,7 +768,7 @@ export async function forkFromHandler(
   // slug 派生：源 slug + -resumed 后缀（截断到上限）。仅展示标签，不需唯一。
   const baseSlug = (source.slug || source.agent || "resumed").slice(0, SLUG_MAX_LENGTH - "-resumed".length);
   const handle = await service.execute({
-    taskPrompt: task,
+    task: task,
     slug: `${baseSlug}-resumed`,
     forkFromSessionFile: source.sessionFile,
   });

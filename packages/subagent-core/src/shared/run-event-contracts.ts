@@ -147,7 +147,7 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
 interface AgentIdentity { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   taskIndex: number;
   /** agent 身份名（ExecutionTraceNode.agent 同源）。 */
-  agentName: string;
+  agent: string;
   /** 尝试序号（1 起，与 AgentCall.attempts 同一计数链）。 */
   attempt: number;
 }

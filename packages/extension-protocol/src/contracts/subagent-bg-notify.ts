@@ -10,6 +10,13 @@ const FailureCause = Type.Union([
 ])
 
 function recordSchema(legacy: boolean) {
+  // [Batch B/C 改名] wire 键 outcome→turnOutcome / round→turn / epoch→reopenGeneration /
+  // totalRounds→totalTurns / lastRound*→lastTurn*。新旧键并存为 Optional（写侧只写
+  // 新键；旧键保一代读容忍——存量主 session details 条目的旧键经 shared
+  // parseBgNotifyDetails / stripUnknown 双层消化）。旧 epoch 键读侧忽略（C-5 裁决，
+  // 不入 schema——stripUnknown 剥离即归世代 0 语义）。legacy 参数只承载 status 词表
+  // 与 closedReason 值域的历史宽容（前代行为，零变化）；新旧键不做条件 spread——
+  // TypeBox Static 对条件 spread 的类型推断会产出 unknown 字段位，破坏 satisfies 面。
   return Type.Object({
     id: Type.String({ minLength: 1 }),
     status: Type.Union([Type.Literal('running'), Type.Literal('closed'), ...(legacy ? [Type.Literal('done'), Type.Literal('failed'), Type.Literal('cancelled')] : [])]),
@@ -21,13 +28,19 @@ function recordSchema(legacy: boolean) {
     endedAt: Type.Optional(Type.Number()),
     patchFile: Type.Optional(Type.String()),
     closedReason: legacy ? Type.Optional(Type.String()) : Type.Optional(Type.Union([Type.Literal('parent-shutdown'), Type.Literal('parent-fork'), Type.Literal('parent-new'), Type.Literal('user-close'), Type.Literal('cancelled'), Type.Literal('gc'), Type.Literal('disconnected')])),
+    turnOutcome: Type.Optional(Type.Union([Type.Literal('completed'), Type.Literal('failed'), Type.Literal('cancelled')])),
     outcome: Type.Optional(Type.Union([Type.Literal('completed'), Type.Literal('failed'), Type.Literal('cancelled')])),
+    turn: Type.Optional(Type.Number()),
     round: Type.Optional(Type.Number()),
     notifyId: Type.Optional(Type.String({ minLength: 1 })),
     sessionFile: Type.Optional(Type.String()),
-    epoch: Type.Optional(Type.Number()),
+    reopenGeneration: Type.Optional(Type.Number()),
     dedupKey: Type.Optional(Type.String()),
+    totalTurns: Type.Optional(Type.Number()),
     totalRounds: Type.Optional(Type.Number()),
+    lastTurnFailure: Type.Optional(FailureCause),
+    lastTurnStopReason: Type.Optional(Type.Union([Type.Literal('stop'), Type.Literal('error'), Type.Literal('aborted')])),
+    lastTurnDisposition: Type.Optional(Type.Union([Type.Literal('started'), Type.Literal('queued'), Type.Literal('handled')])),
     lastRoundFailure: Type.Optional(FailureCause),
     lastRoundStopReason: Type.Optional(Type.Union([Type.Literal('stop'), Type.Literal('error'), Type.Literal('aborted')])),
     lastRoundDisposition: Type.Optional(Type.Union([Type.Literal('started'), Type.Literal('queued'), Type.Literal('handled')])),

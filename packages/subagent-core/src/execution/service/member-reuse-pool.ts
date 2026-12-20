@@ -79,7 +79,7 @@ export function foldMemberBindings(events: readonly MemberReuseScanEvent[]): Map
   for (const event of events) {
     switch (event.type) {
       case "agent-started":
-        bind(event.agentName, event.memberSubagentId);
+        bind(event.agent, event.memberSubagentId);
         break;
       case "step.started":
         stepNames.set(event.stepIndex, event.name);

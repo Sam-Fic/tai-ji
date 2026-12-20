@@ -25,7 +25,7 @@
 //   R2 subagent-record custom entry 直写：append 条目调用（appendEntry /
 //      appendSettledEntry 等以 Entry 结尾的写通道名）与 customType 引用
 //      （SUBAGENT_RECORD_CUSTOM_TYPE 常量或 "subagent-record" 字面量）在调用窗口
-//      内同现，只许 store 家族（subagent-store.ts 本体 + subagent-store-rounds.ts 的
+//      内同现，只许 store 家族（subagent-store.ts 本体 + subagent-store-turns.ts 的
 //      SubagentEventsWriteFace 容器——W1 v2 两条款写点宿主）与常量定义所在文件
 //      （subagent-entry.ts）。appendEntry 是 pi 全局通路，全域禁不可行，按
 //      customType 限定到「写」形态（读侧失效回调/类型声明不拦）。
@@ -55,7 +55,7 @@
 //
 // 白名单逐域（D7 ③ + ADR-0078 写点清单）：
 //   - store 家族：subagent-store.ts（R1+R2 豁免，唯一写入口本体）+
-//     subagent-store-rounds.ts（R2 豁免——SubagentEventsWriteFace 容器，v2 两条款
+//     subagent-store-turns.ts（R2 豁免——SubagentEventsWriteFace 容器，v2 两条款
 //     写点 + 事件追加注入位的共享写点基础设施）
 //   - 写点载体定义文件：state-marker.ts / alive-store.ts / sessions-index.ts /
 //     manifest-store.ts（R1 定义行豁免：函数/类方法定义处，非调用方）
@@ -85,7 +85,7 @@ const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** R1 八名模式：真实导出名（D7 v2，含 .alive 写/删两名——轮 5 补；含 U2 轮收尾写点；
  *  manifest-store 的 bound 物化写点 materializeBoundRecordManifest——2026-09-29 补，
- *  此前它不在名单内，subagent-store-rounds.ts 直接 import 调用可整条绕过本检查）。 */
+ *  此前它不在名单内，subagent-store-turns.ts 直接 import 调用可整条绕过本检查）。 */
 export const WRITE_FN_RE = /\b(writeFinalizedState|writeCancelledState|writeSettledState|writeManifest|materializeBoundRecordManifest|saveIndex|writeAliveMarker|removeAliveMarker)\s*\(/;
 
 /** R2 subagent-record custom entry 写形态（单行双序，字面量形态——窗口判定的
@@ -145,8 +145,8 @@ function callWindow(lines, i) {
 const STORE_FILE = "packages/subagent-core/src/execution/persistence/subagent-store.ts";
 
 /** store 家族补充：SubagentEventsWriteFace 容器（R2 豁免——v2 两条款写点宿主，
- *  W1 写点接线层，见 subagent-store-rounds.ts 头注释）。 */
-const JOURNAL_FACE_FILE = "packages/subagent-core/src/execution/persistence/subagent-store-rounds.ts";
+ *  W1 写点接线层，见 subagent-store-turns.ts 头注释）。 */
+const JOURNAL_FACE_FILE = "packages/subagent-core/src/execution/persistence/subagent-store-turns.ts";
 
 /** R4 白名单：登记 §3.3 后清空——v1 全量快照的构造器定义与兼容层纠偏写点已整体删除
  *  （无 v1 数据、不迁移不兼容）；本规则转为回潮拦截：任何位置再出现该构造器调用即红。 */

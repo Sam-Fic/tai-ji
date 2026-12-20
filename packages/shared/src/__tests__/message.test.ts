@@ -349,12 +349,12 @@ const bg = { id: 'a', status: 'closed', agent: 'x', startedAt: 1, closedReason: 
 
 describe('schema-driven notification consumers', () => {
   it('keeps legacy enums, optional-field leniency and deterministic property order', () => {
-    const parsed = parseBgNotifyDetails({ notifyId: 'n', round: 1, outcome: 'completed', closedReason: 'gc', endedAt: 2, agent: 'x', status: 'done', id: 'a', startedAt: 1, unknown: true })
-    expect(parsed).toEqual({ id: 'a', status: 'done', agent: 'x', startedAt: 1, endedAt: 2, closedReason: 'gc', outcome: 'completed', round: 1, notifyId: 'n' })
-    expect(Object.keys(parsed!)).toEqual(['id', 'status', 'agent', 'startedAt', 'endedAt', 'closedReason', 'outcome', 'round', 'notifyId'])
+    const parsed = parseBgNotifyDetails({ notifyId: 'n', turn: 1, turnOutcome: 'completed', closedReason: 'gc', endedAt: 2, agent: 'x', status: 'closed', id: 'a', startedAt: 1, unknown: true })
+    expect(parsed).toEqual({ id: 'a', status: 'closed', agent: 'x', startedAt: 1, endedAt: 2, closedReason: 'gc', turnOutcome: 'completed', turn: 1, notifyId: 'n' })
+    expect(Object.keys(parsed!)).toEqual(['id', 'status', 'agent', 'startedAt', 'endedAt', 'closedReason', 'turnOutcome', 'turn', 'notifyId'])
     expect(parseBgNotifyDetails({ ...bg, endedAt: 'bad' })).toEqual(bg)
-    const current = parseBgNotifyDetails({ ...bg, sessionFile: '/tmp/session.jsonl', epoch: 2, totalRounds: 3, lastRoundStopReason: 'stop' })
-    expect(current).toMatchObject({ sessionFile: '/tmp/session.jsonl', epoch: 2, totalRounds: 3, lastRoundStopReason: 'stop' })
+    const current = parseBgNotifyDetails({ ...bg, sessionFile: '/tmp/session.jsonl', reopenGeneration: 2, totalTurns: 3, lastTurnStopReason: 'stop' })
+    expect(current).toMatchObject({ sessionFile: '/tmp/session.jsonl', reopenGeneration: 2, totalTurns: 3, lastTurnStopReason: 'stop' })
     expect(parseBgNotifyDetails({ ...bg, status: 'paused' })).toBeNull()
     expect(parseBgNotifyDetails({ ...bg, id: '' })).toBeNull()
   })
@@ -708,7 +708,7 @@ describe('parseCrossSessionSendDetails（跨会话 agent 文本 details 防御�
 describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 details 防御性解析，契约 = subagent-group-notify）', () => {
   const member = (over: Record<string, unknown> = {}) => ({
     index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
-    epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, ...over,
+    reopenGeneration: 0, turn: 1, chars: 120, lineStart: 3, lineEnd: 9, ...over,
   })
   const base = {
     groupId: 'grp-1', delivery: 2, dispatcher: '', resultFile: '/data/artifacts/subagent-group-grp-1-2.md',
@@ -727,9 +727,9 @@ describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 deta
     })).toEqual({
       groupId: 'grp-1', delivery: 2, dispatcher: 'root', resultFile: base.resultFile, notifyId: base.notifyId,
       members: [
-        { index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s1.jsonl' },
-        { index: 1, subagentId: 'sa-2', slug: 'worker', agent: 'worker', status: 'failed', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s2.jsonl', error: 'boom', stopReason: 'error' },
-        { index: 2, subagentId: 'sa-3', slug: 'worker', agent: 'worker', status: 'cancelled', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, stopReason: 'interrupted-by-parent' },
+        { index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok', reopenGeneration: 0, turn: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s1.jsonl' },
+        { index: 1, subagentId: 'sa-2', slug: 'worker', agent: 'worker', status: 'failed', reopenGeneration: 0, turn: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s2.jsonl', error: 'boom', stopReason: 'error' },
+        { index: 2, subagentId: 'sa-3', slug: 'worker', agent: 'worker', status: 'cancelled', reopenGeneration: 0, turn: 1, chars: 120, lineStart: 3, lineEnd: 9, stopReason: 'interrupted-by-parent' },
       ],
     })
     // 无可选段的成员不造键
@@ -760,7 +760,7 @@ describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 deta
   it('成员必需段缺失 / 类型异常 / status 词表外 → 整帧 null', () => {
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ status: 'done' })] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ subagentId: '' })] })).toBeNull()
-    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ epoch: undefined })] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ reopenGeneration: undefined })] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ chars: 'many' })] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ lineEnd: null })] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: ['nope'] })).toBeNull()

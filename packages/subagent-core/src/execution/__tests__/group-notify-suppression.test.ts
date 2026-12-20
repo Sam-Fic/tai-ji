@@ -88,7 +88,7 @@ async function runReconcile(
 describe("对账候选排除：本派发者组员（组交付覆盖位）", () => {
   it("ok 形态组员（回合结束收尾 idle）不补投——组交付承载完成信号", async () => {
     const { result, submits } = await runReconcile(
-      [ownGroupMember({ id: "sa-ok", round: 1 })],
+      [ownGroupMember({ id: "sa-ok", turn: 1 })],
       undefined,
     );
     // 候选状态位命中（idle 无 closedReason）但组交付覆盖位排除——不进补投。
@@ -99,7 +99,7 @@ describe("对账候选排除：本派发者组员（组交付覆盖位）", () =
 
   it("failed 形态组员（回合失败停因）不补投——组交付 failed 行已覆盖 error 事实", async () => {
     const { result, submits } = await runReconcile(
-      [ownGroupMember({ id: "sa-failed", stopReason: "error", lastRound: { result: "partial" } })],
+      [ownGroupMember({ id: "sa-failed", stopReason: "error", lastTurn: { result: "partial" } })],
       undefined,
     );
     expect(result.redelivered).toEqual([]);

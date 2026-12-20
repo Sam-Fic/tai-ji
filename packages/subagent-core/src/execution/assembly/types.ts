@@ -17,7 +17,7 @@ import type { ModelRef, SetModelErrorCode, WorktreeHandle } from "@zhushanwen/su
 import type { ModelInfo } from "./model-resolver.ts";
 
 // [§2.4/D2] 领域词汇与聚合的权威路径 = execution/domain/（本文件不再 re-export）
-import type { SubagentExecutionStatus, SubagentOrigin, SubagentClosedReason, SubagentOutcome, SubagentProjectedOutcome, ExternalState, ExecutionMode, SubagentStopReason } from "../domain/subagent-types.ts";
+import type { SubagentStatus, SubagentOrigin, SubagentClosedReason, TurnOutcome, SubagentProjectedOutcome, SubagentStopReason } from "../domain/subagent-types.ts";
 // [subagent-model-switch §6.2] SubagentView.modelOverride 的载荷类型（与
 // SubagentState.modelOverride 同源——领域词汇权威在 domain/subagent-model.ts）。
 import type { ModelOverride, SubagentModelSource } from "../domain/subagent-model.ts";
@@ -134,7 +134,7 @@ export interface DisplayItem {
 }
 
 // ============================================================
-// Agent 结果（一次执行的 outcome）
+// Agent 结果（一次执行的 turnOutcome）
 // ============================================================
 
 
@@ -293,19 +293,18 @@ export interface RunSwitchAggregateResult {
 /**
  * Tool 返回的 details（内层扁平结构）。
  * 由 project(record) 唯一产出——sync/bg 两路径字段一致。
- * 含 mode + sessionFile（供外层 SubagentToolResult 分组 + spinner 判断）。
+ * 含 sessionFile（供外层 SubagentToolResult 分组 + spinner 判断）。
  *
  * 分层（spec FR-3）：此为**内层**，不感知 action/外层分组。
  * 外层 SubagentToolResult 由 adapter 包裹产出（加 action/subagentId/sessionFile + 分组）。
  */
 export interface SubagentToolDetails {
-  status: SubagentExecutionStatus;
+  status: SubagentStatus;
   /**
    * 终态三态对外语义（U3 C-outcome，projectSettlementOutcome 唯一出口）。running → undefined；
-   * 历史数据无 outcome 字段时兜底派生（见 SubagentProjectedOutcome）。
+   * 历史数据无 turnOutcome 字段时兜底派生（见 SubagentProjectedOutcome）。
    */
-  outcome?: SubagentProjectedOutcome;
-  mode: ExecutionMode;
+  turnOutcome?: SubagentProjectedOutcome;
   agent: string;
   model: string | undefined;
   thinkingLevel: string | undefined;
@@ -336,7 +335,7 @@ export interface SubagentToolDetails {
 /** Hub.execute 的入参（sync/bg 共用）。mode 由 Hub 内部判定，不暴露给调用方。 */
 export interface ExecuteOptions {
   /** 派发 prompt 全文（B5 泛词消歧：原 `task`；与冻结持久化键 `task` 写点映射区隔）。 */
-  taskPrompt: string;
+  task: string;
   /**
    * 短标签（≤35 字符），简述本次执行用途，展示在 TUI。必填。
    * workflow 内 agent() 调用时从 AgentCallOpts.description 透传而来。
@@ -402,11 +401,11 @@ export interface ExecuteOptions {
 
 /**
  * execute 返回值。
- *   background: { mode:"background", subagentId, sessionFile, details } —— 立即返回。
+ *   background: { subagentId, sessionFile, details } —— 立即返回。
  *            subagentId 供后续 cancel/list 用；sessionFile 窗口期可能 undefined。
+ *            [Batch B-4] mode:"background" 字段随 ExecutionMode 删除退役。
  */
 export type ExecutionHandle = {
-  mode: "background";
   subagentId: string;
   sessionFile: string | undefined;
   details: SubagentToolDetails;
@@ -422,11 +421,8 @@ export interface SubagentListItem {
   agent: string;
   /** 短标签（≤35 字符），来自 record.slug。旧 record 反序列化时为空串。 */
   slug: string;
-  /** 对外四态（决策 10 细则 3，主字段）。由 mapExternalState(status) 派生。 */
-  state: ExternalState;
-  /** 原始内部状态（调试用，供 details 展示）。 */
-  status: SubagentExecutionStatus;
-  mode: ExecutionMode;
+  /** 原始内部状态（两态主字段，running|idle；对外只留 status）。 */
+  status: SubagentStatus;
   /** 运行秒数（running 态实时计算，终态 endedAt-startedAt）。 */
   duration: number;
   model: string | undefined;
@@ -438,17 +434,17 @@ export interface SubagentListItem {
   parentSubagentId?: string;
   /**
    * 终态三态对外语义（U3 C-outcome 一等披露，projectSettlementOutcome 唯一出口）：
-   * completed / failed / cancelled，历史 record 无 outcome 字段时兜底派生，
+   * completed / failed / cancelled，历史 record 无 turnOutcome 字段时兜底派生，
    * 不可判读的存量形态为 "closed-legacy"。GUI pane / agent 据此判读成败，
    * 无需翻 error 字段原文（S5）。
    */
-  outcome?: SubagentProjectedOutcome;
+  turnOutcome?: SubagentProjectedOutcome;
   /**
    * [subagent-observability §3.3.6 查询入口补全] 最近一回合的回合落定事实（引擎停因
    * 原值 / 失败分类 / 接管三态 / 结果正文摘要 / turns / usage——「上一回合怎么收尾」
    * 的查询侧真相通道）。undefined = 尚无已完成的回合（首回合在途 / 存量 record）。
    */
-  lastRound?: SubagentLastRoundView;
+  lastTurn?: SubagentLastTurnView;
   /**
    * [§3.3.6] 取证指针（回合落定附注载体）：事件文件定位 + fold 水位（journal seq 区间
    * 上界）+ 失联清点标注。undefined = 事件流未接线 / 存量形态。
@@ -456,7 +452,7 @@ export interface SubagentListItem {
   evidence?: SubagentListEvidence;
   /**
    * [§3.3.5 派生 lastError] 最后一个非空回合失败（errors 只追加数组尾项——失败事实
-   * 跨回合可见，复活/续聊后仍可查）。undefined = 无失败事实（成功回合 / 存量）。
+   * 跨回合可见，续聊后仍可查）。undefined = 无失败事实（成功回合 / 存量）。
    */
   lastError?: string;
   // [B4 已删除字段] swept（失联清点附注）派生视图消费随退役删除：清点写点不存在、
@@ -479,16 +475,16 @@ export interface SubagentListItem {
 }
 
 /**
- * [subagent-observability §3.3.6] list 条目的 lastRound 载荷形状——shared
- * SubagentLastRound 的结构镜像（wire 形状 SSOT = @taiji/shared；core 读模型按
+ * [subagent-observability §3.3.6] list 条目的 lastTurn 载荷形状——shared
+ * SubagentLastTurn 的结构镜像（wire 形状 SSOT = @taiji/shared；core 读模型按
  * 既有纪律不 import shared 主入口，跨包形状一致由对拍测试锚定：
  * src/execution/__tests__/subagent-list-last-round-parity.test.ts——shared 键集
  * ⊆ core 键集 + 已登记偏差清单）。停因是引擎/宿主原值（completed/failed 是派生
- * 展示词，不经本通道——list 的 outcome 字段承载展示词）。
+ * 展示词，不经本通道——list 的 turnOutcome 字段承载展示词）。
  * [有意偏差] stderrTeePath 为 core list 证据链字段（evidence 装配供源）——shared
- * 侧（renderer lastRound 展示通道）暂不承载，出现透传需求时 shared 同批加字段。
+ * 侧（renderer lastTurn 展示通道）暂不承载，出现透传需求时 shared 同批加字段。
  */
-export interface SubagentLastRoundView {
+export interface SubagentLastTurnView {
   /** 引擎停因原值（string 跨进程契约；undefined = 无停因——被接管回合）。 */
   engineStopReason?: string;
   /** 失败分类（收尾边沿一次产出）。undefined = 无失败发生。 */
@@ -500,8 +496,8 @@ export interface SubagentLastRoundView {
   /** 本回合结束时的累计回合数。 */
   turns?: number;
   /**
-   * 回合落定时点（帧 ts = settle 写点事实；与内存 lastRound.settledAt 同值单源）。
-   * core-only 证据链字段（组交付 durationMs 消费）——shared SubagentLastRound 暂不承载
+   * 回合落定时点（帧 ts = settle 写点事实；与内存 lastTurn.settledAt 同值单源）。
+   * core-only 证据链字段（组交付 durationMs 消费）——shared SubagentLastTurn 暂不承载
    * （同 stderrTeePath 的登记偏差先例，parity 测试方向 shared ⊆ core 不受影响）。
    */
   settledAt?: number;
@@ -559,15 +555,14 @@ export interface StartGroupReceipt {
 /** background 启动的内层响应（挂在 SubagentToolResult.bgResponse）。 */
 export interface BgResponse {
   status: "running";
-  mode: "background";
   /** 启动提示文案（"detached, will notify on completion"）。 */
   message: string;
   /**
    * 终态三态语义（U3 C-outcome 对外 JSON 契约完备位）。start 时点 record 尚未终态，
-   * 恒 undefined（JSON.stringify 落键省略）；终态成败语义经 list items[].outcome
+   * 恒 undefined（JSON.stringify 落键省略）；终态成败语义经 list items[].turnOutcome
    * 披露。旧字段 status/mode/message 原样保留（向后兼容）。
    */
-  outcome?: SubagentProjectedOutcome;
+  turnOutcome?: SubagentProjectedOutcome;
   /**
    * 通知投递契约回显位（U1 预置的契约声明）。恒值
    * "ledger+at-least-once"：主 agent 在当前 run 结束或有限延迟内收到完成通知，
@@ -691,7 +686,7 @@ export interface SubagentView {
   task: string;
   /** 短标签（≤35 字符）。磁盘重建源旧文件可能缺失→兜底空串。 */
   slug: string;
-  status: SubagentExecutionStatus;
+  status: SubagentStatus;
   /**
    * 旧 closed 终态的 L2 关闭原因（桥接期兼容位，与 {@link SubagentState.closedReason}
    * 同源派生视图/entry 重建；closed→idle 迁移映射后配合 status="idle" 判读终态遗留）。
@@ -708,11 +703,11 @@ export interface SubagentView {
    */
   stopReason?: SubagentStopReason;
   /**
-   * [subagent-observability §3.3.3] 最近一回合的回合落定事实快照（settleRound 写点
+   * [subagent-observability §3.3.3] 最近一回合的回合落定事实快照（settleTurn 写点
    * 产出 → recordToSubagent 直读 / fold 重建经 projectFoldToLight 恢复——「上一回合
    * 怎么收尾」的读模型权威源）。undefined = 尚无已完成的回合（首回合在途 / 存量）。
    */
-  lastRound?: SubagentLastRoundView;
+  lastTurn?: SubagentLastTurnView;
   /**
    * [subagent-observability §3.3.6] 取证指针（查询漏斗 mergedRecords 单点附加，
    * 见 subagent-store.attachListEvidence）：eventsFile（`<recordsDir>/<id>.events`，
@@ -728,8 +723,7 @@ export interface SubagentView {
    */
   lastError?: string;
   /** 终态三态对外语义（U3 C-outcome）。磁盘重建源一等直读；无字段的存量兜底走 projectSettlementOutcome。 */
-  outcome?: SubagentOutcome;
-  mode: ExecutionMode;
+  turnOutcome?: TurnOutcome;
   startedAt: number;
   /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层 record 同值。 */
   mainSessionId: string | undefined;
@@ -771,7 +765,7 @@ export interface SubagentView {
    * 用户覆盖记录（[subagent-model-switch §6.2]，与 {@link SubagentState.modelOverride}
    * 同源派生视图：内存源 recordToSubagent / 事件流折叠 scanFile 补充派生视图）。additive：
    * undefined（存量 / 从未覆盖）零迁移。持久化权威 = record-model-override 事件帧
-   * （写点 = store.markModelOverride），本字段是读模型可见部分（冷复活水合 + 覆盖
+   * （写点 = store.markModelOverride），本字段是读模型可见部分（冷 resume 水合 + 覆盖
    * 状态查询通道）。
    */
   modelOverride?: ModelOverride;
@@ -792,12 +786,12 @@ export interface SubagentView {
   worktree?: boolean;
   /**
    * 对话回合计数（modeless 波1 起全 record 语义）。随回合事件帧持久化
-   * （round-started 携带 / round-idle 推进 / reopened 归零），跨重启由
-   * projectFoldToLight（磁盘重建）/ hydrateReviveBaseline（冷复活水合）从事件流
+   * （turn-started 携带 / turn-ended 推进 / reopened 归零），跨重启由
+   * projectFoldToLight（磁盘重建）/ hydrateResumeBaseline（冷 resume 水合）从事件流
    * 折叠恢复。undefined = 尚无回合事件（新 record 首回合运行前）。内存源由
-   * recordToSubagent 从 SubagentState.round 派生视图。
+   * recordToSubagent 从 SubagentState.turnIndex 派生视图（[Batch B-3 改名] 原字段名 round）。
    */
-  round?: number;
+  turnIndex?: number;
   /**
    * [modeless 波1·已删除字段] chatMode 派生视图随 SubagentState.chatMode 消亡删除
    * （旧 entry/binding 残留键读侧忽略——万物可续后该区分无信息量）。
@@ -814,7 +808,7 @@ export interface SubagentView {
    * sessionRef 整体透传不枚举内部键）。read 降级链①②级的数据源（runtime
    * subagent-engine-history）；缺省 = pi（走 JSONL 直读链）。
    */
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string };
+  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
   // [modeless 波3·已删除字段] collectMode 快照派生视图随字段消亡删除（读侧丢弃，
   // 存量 entry 残留键零迁移）。
   // [B4 已删除字段] batchFinalized（离开批终局标记）派生视图随退役删除：无写点、
@@ -858,7 +852,7 @@ export interface SubagentsGlobalConfig {
  * Record 的只读视图。store.snapshot() 返回。
  * TUI 拿到此类型，保证不会回写 Core 状态。
  *
- * 不含 eventLog——snapshot 的消费点（cancel 判 mode/status、hasRunning 判 mode、
+ * 不含 eventLog——snapshot 的消费点（cancel 判 status、hasRunning 判 status、
  * toNotifyRecord 取 result/error）均不读 eventLog。需要 eventLog 的场景用 project()
  * 派生视图的 SubagentToolDetails。需要完整内容用 record.turns[]（Core 内部）。
  */
@@ -867,11 +861,10 @@ export interface RecordSnapshot {
   readonly agent: string;
   readonly model: string | undefined;
   readonly thinkingLevel: string | undefined;
-  readonly mode: ExecutionMode;
   readonly task: string;
   /** 短标签（≤35 字符）。来自 record.slug。 */
   readonly slug: string;
-  readonly status: SubagentExecutionStatus;
+  readonly status: SubagentStatus;
   readonly turns: number;
   readonly totalTokens: number;
   readonly startedAt: number;

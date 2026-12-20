@@ -50,8 +50,7 @@ function makeRecord(over: Partial<SubagentState> = {}, groupId?: string): Subage
   return createSubagentState("sa-group-test", {
     agent: "worker",
     model: "p/m",
-    mode: "background",
-    taskPrompt: "t",
+    task: "t",
     slug: "group-test",
     startedAt: 1000,
     mainSessionId: "sess-root",
@@ -73,7 +72,6 @@ function makeCreatedEvent(id: string, over: Partial<SubagentCreatedEvent> = {}):
     origin: "tool",
     mainSessionId: "sess-root",
     depth: 0,
-    mode: "background",
     startedAt: 1000,
     ...over,
   };
@@ -118,7 +116,6 @@ describe("M1 事件帧（record-created.groupId）", () => {
       origin: "tool",
       mainSessionId: "sess-root",
       depth: 0,
-      mode: "background",
       startedAt: 1000,
     });
     const parsed = parseSubagentEventFileLine(legacyLine);
@@ -185,7 +182,7 @@ describe("M1 manifest 派生索引（可丢可重建）", () => {
     const manifest: SubagentManifest = {
       id: "sa-1",
       mainSessionId: "sess-root",
-      agentName: "worker",
+      agent: "worker",
       status: "running",
       executionStatus: "running",
       createdAt: 1000,
@@ -250,15 +247,15 @@ describe("M1 创建参数面（createRegisteredRecord identity 参数）", () =>
     agentConfig: undefined,
     resolved: { model: undefined, thinkingLevel: undefined },
   };
-  const opts = { taskPrompt: "t", slug: "group-test", mode: "background" } as never;
+  const opts = { task: "t", slug: "group-test", mode: "background" } as never;
 
   it("groupId 形参 → 注册 record 带组身份；缺省 → undefined（旧语义零迁移）", async () => {
     const captured: SubagentState[] = [];
-    await makeRecordAccess(captured).createRegisteredRecord(identity, opts, "background", undefined, "g1");
+    await makeRecordAccess(captured).createRegisteredRecord(identity, opts, undefined, "g1");
     expect(captured[0]?.groupId).toBe("g1");
 
     const bare: SubagentState[] = [];
-    await makeRecordAccess(bare).createRegisteredRecord(identity, opts, "background");
+    await makeRecordAccess(bare).createRegisteredRecord(identity, opts);
     expect(bare[0]?.groupId).toBeUndefined();
     // 帧写点单源联动：无组 record → buildCreatedEventPayload 无键（G1 唯一写点的缺席半边）
     expect("groupId" in buildCreatedEventPayload(bare[0]!)).toBe(false);

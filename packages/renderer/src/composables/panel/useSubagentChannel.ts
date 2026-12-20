@@ -121,11 +121,11 @@ export function useSubagentChannel(
   const engine = computed(() => subagentMeta.value?.engine || DEFAULT_ENGINE_ID)
 
   const failure = computed<SubagentChannelDiagnostic | undefined>(() => {
-    const cause: FailureCause | undefined = switchRecord.value?.lastRound?.failure
+    const cause: FailureCause | undefined = switchRecord.value?.lastTurn?.failure
     if (!cause) return undefined
     return {
       text: failureCauseLabel(cause),
-      title: t('panel.sideDrawer.subagentLastRoundFailure', { cause: failureCauseLabel(cause) }),
+      title: t('panel.sideDrawer.subagentLastTurnFailure', { cause: failureCauseLabel(cause) }),
       toneClass: failureCauseToneClass(cause),
     }
   })
@@ -146,6 +146,6 @@ export function useSubagentChannel(
     stopped: computed(() => isSubagentStopped(switchRecord.value)),
     stopReason: computed(() => subagentMeta.value?.stopReason),
     failure,
-    handled: computed(() => switchRecord.value?.lastRound?.promptDisposition === 'handled'),
+    handled: computed(() => switchRecord.value?.lastTurn?.promptDisposition === 'handled'),
   }
 }

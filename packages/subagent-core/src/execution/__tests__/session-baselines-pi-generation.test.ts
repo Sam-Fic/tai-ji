@@ -29,11 +29,11 @@ import { makePi, type PiMock } from "./helpers/pi-mock.ts";
 function makeBaselines(): {
   baselines: SessionBaselines;
   deps: SessionBaselinesDeps;
-  store: { setPi: ReturnType<typeof vi.fn>; revive: ReturnType<typeof vi.fn> };
+  store: { setPi: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn> };
 } {
   let disposed = false;
   let baselinesRef: SessionBaselines | undefined;
-  const store = { setPi: vi.fn(), revive: vi.fn() };
+  const store = { setPi: vi.fn(), resume: vi.fn() };
   const deps: SessionBaselinesDeps = {
     // 生产形态镜像：pi 走代际校验后的 getter（作废 → null）。
     readAssertState: () => ({
@@ -41,11 +41,11 @@ function makeBaselines(): {
       disposed,
       piGeneration: baselinesRef?.piGeneration ?? 0,
     }),
-    reviveDisposed: () => {
+    resumeDisposed: () => {
       disposed = false;
     },
     getStore: () => store,
-    getNotifyHost: () => ({ revive: vi.fn() }),
+    getNotifyHost: () => ({ resume: vi.fn() }),
     recoverOrphans: vi.fn(),
     runPendingReconcileSweep: vi.fn(),
   };

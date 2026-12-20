@@ -354,10 +354,10 @@ function buildRunIdentityParams(
   task: AgentCallOpts,
   ctx: EngineRunContext,
   hasResume: boolean,
-): Pick<SpawnRunParams, "subagentId" | "agentName" | "model"> {
+): Pick<SpawnRunParams, "subagentId" | "agent" | "model"> {
   return {
     subagentId: ctx.resume?.subagentId ?? ctx.subagentId,
-    agentName: task.description ?? task.agent ?? (hasResume ? "chat-agent" : "workflow-agent"),
+    agent: task.description ?? task.agent ?? (hasResume ? "chat-agent" : "workflow-agent"),
     model: ctx.ctxModel !== undefined
       ? `${(ctx.ctxModel as EngineCtxModel).provider}/${(ctx.ctxModel as EngineCtxModel).id}`
       : task.model,

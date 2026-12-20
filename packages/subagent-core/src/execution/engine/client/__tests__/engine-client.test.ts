@@ -152,7 +152,6 @@ describe("engine-client", () => {
         v: 1,
         engineId: "fake",
         sessionRef: { sessionId: `fake-session-${runId}` },
-        poolKey: "shared",
         engineVersion: "fake-1.0.0",
         adapterVersion: "fake-adapter",
       },
@@ -1039,7 +1038,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     return {
       ctx: {
         subagentId: "run-1",
-        poolKey: "shared",
         onEvent: (e: unknown) => {
           events.push(e);
         },
@@ -3045,7 +3043,7 @@ describe("transport-local", () => {
           send({
             id: frame.id,
             result: {
-              handle: { v: 1, engineId: "fake", sessionRef: { sessionId: "fake-session-1" }, poolKey: "shared" },
+              handle: { v: 1, engineId: "fake", sessionRef: { sessionId: "fake-session-1" } },
               outcome: { content: "fake-content-run-1", engineId: "fake", exitCode: 0, durationMs: 1 },
             },
           });
@@ -3246,7 +3244,7 @@ describe("transport-local", () => {
           this.emit({
             id: frame.id,
             result: {
-              handle: { v: 1, engineId: "fake", sessionRef: { sessionId: "fake-session-1" }, poolKey: "shared" },
+              handle: { v: 1, engineId: "fake", sessionRef: { sessionId: "fake-session-1" } },
               outcome: { content: "fake-content-run-1", engineId: "fake", exitCode: 0, durationMs: 1 },
             },
           });

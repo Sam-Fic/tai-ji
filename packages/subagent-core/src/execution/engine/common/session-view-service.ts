@@ -286,8 +286,7 @@ function replayEventsToHistory(
   const replayRecord = createSubagentState("journal-replay", {
     agent: "journal-replay",
     model: "",
-    mode: "background",
-    taskPrompt: "",
+    task: "",
     slug: "",
     startedAt: 0,
   });

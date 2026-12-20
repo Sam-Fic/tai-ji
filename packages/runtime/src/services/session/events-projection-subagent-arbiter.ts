@@ -10,7 +10,7 @@ import {
   type SubagentRegisteredEntryData,
   type SubagentSettledEntryData,
 } from '@zhushanwen/subagent-core'
-import { resolveSubagentLastRound } from './events-projection-last-round.js'
+import { resolveSubagentLastTurn } from './events-projection-last-turn.js'
 
 // ── 合并仲裁纯函数（事件源胜出 / 窗外条目兜底）─────
 
@@ -30,9 +30,9 @@ function deriveElapsedSeconds(
 /**
  * [projectV2Subagent 拆分] status 两态判据（事件源胜出仲裁的字段级子函数）。
  *
- * status 是两态判据不是终局吸收位判据：轮终收条（record-execution-idle，v1 权威词
+ * status 是两态判据不是终局吸收位判据：轮终收条（record-turn-ended，v1 权威词
  * idle 同源）与 reopened（CAS 只接受 idle、不翻 running）都映射 idle；不能用
- * roundIdle 在场判 idle（round-started 不清 roundIdle），以 lastEvent.type 判。
+ * turnReceipt 在场判 idle（turn-started 不清 turnReceipt），以 lastEvent.type 判。
  * fold 在场（含事件文件）时由 fold 定态；窗外无 fold 时终态条目兜底。
  */
 function resolveSubagentStatus(
@@ -43,7 +43,7 @@ function resolveSubagentStatus(
     return settledEntry !== undefined ? 'idle' : 'running'
   }
   const lastType = fold.lastEvent?.type
-  if (fold.settled !== undefined || lastType === 'record-execution-idle' || lastType === 'record-reopened') {
+  if (fold.settled !== undefined || lastType === 'record-turn-ended' || lastType === 'record-reopened') {
     return 'idle'
   }
   return 'running'
@@ -51,75 +51,75 @@ function resolveSubagentStatus(
 
 /**
  * [projectV2Subagent 拆分] 停因供源（随 status 判据同构分流，v1 写侧语义延续）：
- * settled 终局停因 → 轮终收条停因（lastEvent 为 round-idle 时 roundIdle 即最新收条）
+ * settled 终局停因 → 轮终收条停因（lastEvent 为 turn-ended 时 turnReceipt 即最新收条）
  * → reopened 窗口展示词（事件词表 record-reopened 无停因载荷，由 lastEvent.type 映射
- * ——对齐 v1 markReopenedImpl 写 stopReason='reopened'）；在飞（round-started /
- * created / bound）轮始清点无停因——roundIdle/settledEntry 的旧值不得透传（v1
- * startRoundImpl 上轮停因随轮始清点 + isOccupied 的 stopReason 子句依赖；
+ * ——对齐 v1 markReopenedImpl 写 stopReason='reopened'）；在飞（turn-started /
+ * created / bound）轮始清点无停因——turnReceipt/settledEntry 的旧值不得透传（v1
+ * startTurnImpl 上轮停因随轮始清点 + isOccupied 的 stopReason 子句依赖；
  * F2-1：第二轮 running + 「completed」矛盾组合即旧值透传所致）。
  */
 function resolveSubagentStopReason(
   fold: SubagentEventFoldState | undefined,
   settled: SubagentEventFoldState['settled'],
-  roundIdle: SubagentEventFoldState['roundIdle'],
+  turnReceipt: SubagentEventFoldState['turnReceipt'],
   settledEntry: SubagentSettledEntryData | undefined,
 ): string | undefined {
   if (fold === undefined) return settledEntry?.stopReason
   if (settled !== undefined) return settled.stopReason
   const lastType = fold.lastEvent?.type
-  if (lastType === 'record-execution-idle') return roundIdle?.stopReason
+  if (lastType === 'record-turn-ended') return turnReceipt?.stopReason
   if (lastType === 'record-reopened') return 'reopened'
   return undefined
 }
 
 /**
  * [projectV2Subagent 拆分] error 供源（与 stopReason 分流同构，W1 终态同步 F2-2
- * 裁决）：settled 终局原文 → 轮终失败收条（round-started 后 lastEvent 非
- * round-idle，上轮失败原文随轮始清点语义不透传——对齐 v1 startRoundImpl
+ * 裁决）：settled 终局原文 → 轮终失败收条（turn-started 后 lastEvent 非
+ * turn-ended，上轮失败原文随轮始清点语义不透传——对齐 v1 startTurnImpl
  * 清残留死因）→ 条目面兜底（fold 缺席 = 事件流未接线的旧实体）。
  */
 function resolveSubagentError(
   fold: SubagentEventFoldState | undefined,
   settled: SubagentEventFoldState['settled'],
-  roundIdle: SubagentEventFoldState['roundIdle'],
+  turnReceipt: SubagentEventFoldState['turnReceipt'],
   settledEntry: SubagentSettledEntryData | undefined,
 ): string | undefined {
   if (fold === undefined) return settledEntry?.error
   if (settled !== undefined) return settled.error
-  if (fold.lastEvent?.type === 'record-execution-idle') return roundIdle?.error
+  if (fold.lastEvent?.type === 'record-turn-ended') return turnReceipt?.error
   return undefined
 }
 
 /**
- * [projectV2Subagent 拆分] result 供源（W1 轮终粒度裁决：record-execution-idle 携带
+ * [projectV2Subagent 拆分] result 供源（W1 轮终粒度裁决：record-turn-ended 携带
  * result 摘要锚，承接 v1 U8b 轮终 result 显示信号）：轮终收条晚于终局面（settled
- * 已被 reopened / round-started 清除，或 roundIdle.seq 更新）时轮终摘要胜出——
+ * 已被 reopened / turn-started 清除，或 turnReceipt.seq 更新）时轮终摘要胜出——
  * 否则终局面优先（v2 终态条目全文是 D1 唯一全文落点，摘要锚兜底）。
  */
 function resolveSubagentResult(
   settled: SubagentEventFoldState['settled'],
-  roundIdle: SubagentEventFoldState['roundIdle'],
+  turnReceipt: SubagentEventFoldState['turnReceipt'],
   settledEntry: SubagentSettledEntryData | undefined,
 ): string | undefined {
-  if (roundIdle !== undefined && (settled === undefined || roundIdle.seq > settled.seq)) {
-    return roundIdle.resultSummary ?? settledEntry?.result ?? settled?.resultSummary
+  if (turnReceipt !== undefined && (settled === undefined || turnReceipt.seq > settled.seq)) {
+    return turnReceipt.resultSummary ?? settledEntry?.result ?? settled?.resultSummary
   }
   return settledEntry?.result ?? settled?.resultSummary
 }
 
 /**
- * [projectV2Subagent 拆分] 统计字段归并：settled 终局 → 轮终收条（roundIdle）→
+ * [projectV2Subagent 拆分] 统计字段归并：settled 终局 → 轮终收条（turnReceipt）→
  * 条目面兜底（事件 fold 缺席 = 事件流未接线的旧实体）。
  */
 function resolveSubagentStats(
   settled: SubagentEventFoldState['settled'],
-  roundIdle: SubagentEventFoldState['roundIdle'],
+  turnReceipt: SubagentEventFoldState['turnReceipt'],
   settledEntry: SubagentSettledEntryData | undefined,
 ): { turns: number | undefined; totalTokens: number | undefined } {
   return {
-    turns: settled?.turns ?? roundIdle?.turns ?? settledEntry?.turns,
+    turns: settled?.turns ?? turnReceipt?.turns ?? settledEntry?.turns,
     totalTokens:
-      settled?.totalTokens ?? roundIdle?.totalTokens ?? settledEntry?.totalTokens,
+      settled?.totalTokens ?? turnReceipt?.totalTokens ?? settledEntry?.totalTokens,
   }
 }
 
@@ -179,10 +179,10 @@ export function projectV2Subagent(
     fold?.identity ?? registered
   if (identity === undefined) return null
   const settled = fold?.settled
-  const roundIdle = fold?.roundIdle
+  const turnReceipt = fold?.turnReceipt
   const startedAt = identity.startedAt
   const endedAt = settled?.endedAt ?? settledEntry?.endedAt
-  const stats = resolveSubagentStats(settled, roundIdle, settledEntry)
+  const stats = resolveSubagentStats(settled, turnReceipt, settledEntry)
   const binding = resolveSubagentBinding(fold?.bound, settledEntry)
   const modelFields = resolveSubagentModelFields(registered, settledEntry, fold)
   return {
@@ -192,7 +192,7 @@ export function projectV2Subagent(
     slug: identity.slug,
     task: identity.task,
     status: resolveSubagentStatus(fold, settledEntry),
-    stopReason: resolveSubagentStopReason(fold, settled, roundIdle, settledEntry),
+    stopReason: resolveSubagentStopReason(fold, settled, turnReceipt, settledEntry),
     turns: stats.turns,
     totalTokens: stats.totalTokens,
     model: modelFields.model,
@@ -201,7 +201,7 @@ export function projectV2Subagent(
     startedAt,
     endedAt,
     elapsedSeconds: deriveElapsedSeconds(startedAt, endedAt),
-    error: resolveSubagentError(fold, settled, roundIdle, settledEntry),
+    error: resolveSubagentError(fold, settled, turnReceipt, settledEntry),
     origin: identity.origin,
     parentRunId: identity.parentRunId,
     stepIndex: identity.stepIndex,
@@ -210,9 +210,9 @@ export function projectV2Subagent(
     groupId: fold?.identity?.groupId,
     engine: binding.engine,
     engineHandle: binding.engineHandle,
-    result: resolveSubagentResult(settled, roundIdle, settledEntry),
+    result: resolveSubagentResult(settled, turnReceipt, settledEntry),
     // [subagent-observability u3 F4] 轮收条事实 wire 透传（缺字段则红点判据走迁移期回落）。
-    lastRound: resolveSubagentLastRound(roundIdle),
+    lastTurn: resolveSubagentLastTurn(turnReceipt),
   }
 }
 

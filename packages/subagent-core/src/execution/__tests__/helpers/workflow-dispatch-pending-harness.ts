@@ -22,7 +22,7 @@ import type { NotifyHost } from "../../notify/notify-host.ts";
 import type { ResolvedIdentity } from "../../service/subagent-access.ts";
 import type { StreamSink } from "../../assembly/stream-sink.ts";
 import type { UiRequestObservability } from "../../ui/ui-request-observability.ts";
-import type { MemberReviveOutcome } from "../../service/workflow-dispatch.ts";
+import type { MemberResumeOutcome } from "../../service/workflow-dispatch.ts";
 import { WorkflowDispatch, type WorkflowDispatchDeps } from "../../service/workflow-dispatch.ts";
 import type { ModelConfigService } from "../../assembly/model-config-service.ts";
 import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
@@ -35,8 +35,7 @@ export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): Sub
   return {
     ...createSubagentState(id, {
       agent: "general-purpose",
-      mode: "background",
-      taskPrompt: "调研 A",
+      task: "调研 A",
       slug: "research-a",
       startedAt: 0,
     }),
@@ -64,8 +63,8 @@ export function makeDispatchPendingHarness() {
   const record = makeWorkflowRecord("sa-pending-it");
 
   const emitPendingRegister = vi.fn();
-  const emitPendingReviveRegister = vi.fn();
-  const notifyHost = { emitPendingRegister, emitPendingReviveRegister } as unknown as NotifyHost;
+  const emitPendingResumeRegister = vi.fn();
+  const notifyHost = { emitPendingRegister, emitPendingResumeRegister } as unknown as NotifyHost;
   const deps: WorkflowDispatchDeps = {
     assertReady: () => {},
     getExecNesting: () => ({ depth: 0 }) as unknown as ExecutionNestingContext,
@@ -83,10 +82,10 @@ export function makeDispatchPendingHarness() {
     getMainSessionId: () => null,
     acquirePoolOrFinalize: vi.fn(async () => undefined),
     outcomeToAgentResult: vi.fn((): SubagentResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
-    settleOneShotRound: vi.fn(async () => {}),
+    settleOneShotTurn: vi.fn(async () => {}),
     finalizeFailed: vi.fn(async (): Promise<SubagentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
-    releaseRoundResources: vi.fn(),
-    reviveMemberRecord: vi.fn((): MemberReviveOutcome => ({ kind: "missing" })),
+    releaseTurnResources: vi.fn(),
+    resumeMemberRecord: vi.fn((): MemberResumeOutcome => ({ kind: "missing" })),
     getModelOverride: vi.fn(() => undefined),
     rebuildRunOverride: vi.fn(async () => undefined),
   };
@@ -95,7 +94,7 @@ export function makeDispatchPendingHarness() {
     dispatch: new WorkflowDispatch(deps),
     record,
     emitPendingRegister,
-    emitPendingReviveRegister,
+    emitPendingResumeRegister,
   };
 }
 

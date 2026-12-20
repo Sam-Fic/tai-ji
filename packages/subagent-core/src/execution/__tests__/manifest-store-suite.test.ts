@@ -46,7 +46,7 @@ function makeBaseManifest(overrides: Partial<SubagentManifest> = {}): SubagentMa
   return {
     id: "rec-test",
     mainSessionId: "session-main",
-    agentName: "worker",
+    agent: "worker",
     status: "closed",
     createdAt: 1000,
     ...overrides,
@@ -95,7 +95,7 @@ describe("ManifestStore — parentSubagentId 落盘 (M3a)", () => {
     const oldManifest = {
       id: "rec-old",
       mainSessionId: "session-main",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 2000,
       // 无 parentSubagentId —— 旧版本写的
@@ -128,7 +128,7 @@ describe("ManifestStore — parentSubagentId 落盘 (M3a)", () => {
     const minimal = {
       id: "rec-minimal",
       mainSessionId: "session-main",
-      agentName: "worker",
+      agent: "worker",
       status: "closed",
       createdAt: 3000,
     };
@@ -162,7 +162,7 @@ describe("ManifestStore — parentSubagentId 落盘 (M3a)", () => {
 const VALID_MANIFEST = {
   id: "sa-good",
   mainSessionId: "root-1",
-  agentName: "general-purpose",
+  agent: "general-purpose",
   createdAt: 1,
   status: "running",
 };
@@ -315,7 +315,7 @@ function writeManifest(recordsDir: string, id: string): string {
   const rec: SubagentManifest = {
     id,
     mainSessionId: "sess-1",
-    agentName: "worker",
+    agent: "worker",
     status: "closed",
     createdAt: Date.now(),
   };

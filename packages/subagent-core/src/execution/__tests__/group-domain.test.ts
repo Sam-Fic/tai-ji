@@ -25,8 +25,8 @@ import { GROUP_NOTIFY_CONTENT_MAX_BYTES } from "../notify/group-delivery.ts";
 import { SLUG_MAX_LENGTH } from "../../shared/run-vocabulary.ts";
 
 /** 成员事实便捷构造（表驱动行）。 */
-function m(id: string, epoch = 0, round = 0, status: "running" | "idle" = "idle") {
-  return { id, epoch, round, status };
+function m(id: string, reopenGeneration = 0, turn = 0, status: "running" | "idle" = "idle") {
+  return { id, reopenGeneration, turn, status };
 }
 
 describe("due 判定（表驱动：§6.3 settled/due/skip）", () => {
@@ -70,17 +70,17 @@ describe("due 判定（表驱动：§6.3 settled/due/skip）", () => {
     // 族落定本身是新事实（键 a:0:1:interrupted）——没有这一维度 restart 族对这类
     // 形态永不 due（空转）。
     const c = new Set([memberFactKey("a", 0, 1)]);
-    expect(isGroupDue([{ id: "a", epoch: 0, round: 1, status: "idle", stopReason: "interrupted" }], c)).toBe(true);
+    expect(isGroupDue([{ id: "a", reopenGeneration: 0, turn: 1, status: "idle", stopReason: "interrupted" }], c)).toBe(true);
     // 终局键 covered 后静默（一次交付覆盖 plain + terminal 两键）。
-    const c2 = new Set(coveredKeysOfMemberFact({ id: "a", epoch: 0, round: 1, stopReason: "interrupted" }));
-    expect(isGroupDue([{ id: "a", epoch: 0, round: 1, status: "idle", stopReason: "interrupted" }], c2)).toBe(false);
+    const c2 = new Set(coveredKeysOfMemberFact({ id: "a", reopenGeneration: 0, turn: 1, stopReason: "interrupted" }));
+    expect(isGroupDue([{ id: "a", reopenGeneration: 0, turn: 1, status: "idle", stopReason: "interrupted" }], c2)).toBe(false);
     // interrupted-by-restart 与 interrupted 是不同终局事实（不同停因不同键）。
-    expect(isGroupDue([{ id: "a", epoch: 0, round: 1, status: "idle", stopReason: "interrupted-by-restart" }], c2)).toBe(true);
+    expect(isGroupDue([{ id: "a", reopenGeneration: 0, turn: 1, status: "idle", stopReason: "interrupted-by-restart" }], c2)).toBe(true);
   });
 
   it("回合停因（stop/error/aborted）不产生终局维度（round 推进已表达）", () => {
     const c = new Set([memberFactKey("a", 0, 1)]);
-    expect(isGroupDue([{ id: "a", epoch: 0, round: 1, status: "idle", stopReason: "stop" }], c)).toBe(false);
+    expect(isGroupDue([{ id: "a", reopenGeneration: 0, turn: 1, status: "idle", stopReason: "stop" }], c)).toBe(false);
   });
 });
 
@@ -106,8 +106,8 @@ describe("skip 判据（边沿停因）", () => {
     expect(
       isGroupDue(
         [
-          { id: "sa-skip", epoch: 0, round: 0, status: "idle", stopReason: "interrupted-by-parent" },
-          { id: "sa-b", epoch: 0, round: 1, status: "idle" },
+          { id: "sa-skip", reopenGeneration: 0, turn: 0, status: "idle", stopReason: "interrupted-by-parent" },
+          { id: "sa-b", reopenGeneration: 0, turn: 1, status: "idle" },
         ],
         covered,
       ),
@@ -116,8 +116,8 @@ describe("skip 判据（边沿停因）", () => {
     expect(
       isGroupDue(
         [
-          { id: "sa-s1", epoch: 0, round: 0, status: "idle", stopReason: "interrupted-by-parent" },
-          { id: "sa-s2", epoch: 0, round: 0, status: "idle", stopReason: "interrupted-by-parent" },
+          { id: "sa-s1", reopenGeneration: 0, turn: 0, status: "idle", stopReason: "interrupted-by-parent" },
+          { id: "sa-s2", reopenGeneration: 0, turn: 0, status: "idle", stopReason: "interrupted-by-parent" },
         ],
         covered,
       ),
@@ -127,8 +127,8 @@ describe("skip 判据（边沿停因）", () => {
     expect(
       isGroupDue(
         [
-          { id: "sa-skip", epoch: 0, round: 0, status: "idle", stopReason: "interrupted-by-parent" },
-          { id: "sa-b", epoch: 0, round: 1, status: "idle" },
+          { id: "sa-skip", reopenGeneration: 0, turn: 0, status: "idle", stopReason: "interrupted-by-parent" },
+          { id: "sa-b", reopenGeneration: 0, turn: 1, status: "idle" },
         ],
         c,
       ),
@@ -157,11 +157,11 @@ describe("G5 事实指纹与幂等键", () => {
     expect(groupFingerprint([m("sa-a", 0, 2)])).not.toBe(base);
     expect(groupFingerprint([m("sa-a", 1, 1)])).not.toBe(base);
     // 终局维度（攻击轮 A3）：宿主中断族停因进指纹；回合停因（stop）不进（round 已表达）。
-    expect(groupFingerprint([{ id: "sa-a", epoch: 0, round: 1, stopReason: "interrupted" }])).not.toBe(base);
-    expect(groupFingerprint([{ id: "sa-a", epoch: 0, round: 1, stopReason: "stop" }])).toBe(base);
+    expect(groupFingerprint([{ id: "sa-a", reopenGeneration: 0, turn: 1, stopReason: "interrupted" }])).not.toBe(base);
+    expect(groupFingerprint([{ id: "sa-a", reopenGeneration: 0, turn: 1, stopReason: "stop" }])).toBe(base);
     // 不同终局停因 = 不同事实 = 不同键（同键跨重启不重投）。
-    expect(groupFingerprint([{ id: "sa-a", epoch: 0, round: 1, stopReason: "interrupted-by-restart" }]))
-      .not.toBe(groupFingerprint([{ id: "sa-a", epoch: 0, round: 1, stopReason: "interrupted" }]));
+    expect(groupFingerprint([{ id: "sa-a", reopenGeneration: 0, turn: 1, stopReason: "interrupted-by-restart" }]))
+      .not.toBe(groupFingerprint([{ id: "sa-a", reopenGeneration: 0, turn: 1, stopReason: "interrupted" }]));
   });
 
   it("幂等键形态 group-done:<groupId>:<指纹>；collectId 前缀防 sa- 碰撞", () => {
@@ -186,7 +186,7 @@ describe("G5 事实指纹与幂等键", () => {
 describe("账本解析（readGroupLedger）", () => {
   const notifyEntry = (
     groupId: string,
-    members: Array<{ subagentId: string; epoch: number; round: number; stopReason?: string }>,
+    members: Array<{ subagentId: string; reopenGeneration: number; turn: number; stopReason?: string }>,
     id: string,
     delivery: number,
   ) => ({
@@ -201,9 +201,9 @@ describe("账本解析（readGroupLedger）", () => {
 
   it("已落账通知 → covered 键（plain + 终局维度）+ 交付计数", () => {
     const ledger = readGroupLedger([
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }], "group-done:g1:k1", 1),
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 2 }], "group-done:g1:k2", 2),
-      notifyEntry("g1", [{ subagentId: "sa-b", epoch: 0, round: 1, stopReason: "interrupted" }], "group-done:g1:k3", 3),
+      notifyEntry("g1", [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }], "group-done:g1:k1", 1),
+      notifyEntry("g1", [{ subagentId: "sa-a", reopenGeneration: 0, turn: 2 }], "group-done:g1:k2", 2),
+      notifyEntry("g1", [{ subagentId: "sa-b", reopenGeneration: 0, turn: 1, stopReason: "interrupted" }], "group-done:g1:k3", 3),
     ]);
     expect(ledger.deliveryCount("g1")).toBe(3);
     expect(ledger.covered("g1").has(memberFactKey("sa-a", 0, 1))).toBe(true);
@@ -222,7 +222,7 @@ describe("账本解析（readGroupLedger）", () => {
     // 双计会把下一交付序号推成 3（1,3,5… 跳号）。
     const ledger = readGroupLedger([
       outboxEntry("g1", "group-done:g1:k1", 1),
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }], "group-done:g1:k1", 1),
+      notifyEntry("g1", [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }], "group-done:g1:k1", 1),
     ]);
     expect(ledger.deliveryCount("g1")).toBe(1);
     expect(ledger.deliveryNumberOf("g1", "group-done:g1:k1")).toBe(1);
@@ -234,7 +234,7 @@ describe("账本解析（readGroupLedger）", () => {
   it("outbox 崩溃窗条目只计序号不进 covered（同键重放走 R2 同路径重写）", () => {
     const ledger = readGroupLedger([
       outboxEntry("g1", "group-done:g1:k1", 1),
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }], "group-done:g1:k1", 1),
+      notifyEntry("g1", [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }], "group-done:g1:k1", 1),
     ]);
     expect(ledger.deliveryCount("g1")).toBe(1);
     // 只有 outbox（notify 未落账）：covered 缺席 → 同键 due 重判 → deliveryNumberOf 命中既有 n。
@@ -251,7 +251,7 @@ describe("账本解析（readGroupLedger）", () => {
       { customType: "other", details: { groupId: "g9" } },
       null,
       "str",
-      notifyEntry("g1", [{ subagentId: "sa-a", epoch: 0, round: 1 }], "group-done:g1:k1", 1),
+      notifyEntry("g1", [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }], "group-done:g1:k1", 1),
     ]);
     expect(ledger.deliveryCount("g1")).toBe(1);
     expect(ledger.deliveryCount("g9")).toBe(0);

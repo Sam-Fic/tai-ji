@@ -109,7 +109,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     // 解耦后 worktree:true+fork:false 不再 throw requires fork（worktreeManager.create 只看 worktree）
     try {
       await service.execute({
-        taskPrompt: "worktree without fork (decoupled)",
+        task: "worktree without fork (decoupled)",
         slug: "test",
         worktree: true,
         fork: false,
@@ -126,7 +126,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     // 执行继续：先创建 record，然后 worktreeManager.create 调 git（测试环境无 repo → 抛与 fork 无关的错）
     try {
       await service.execute({
-        taskPrompt: "worktree with fork",
+        task: "worktree with fork",
         slug: "test",
         worktree: true,
         fork: true,
@@ -144,7 +144,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     // 默认路径：runSpawn 调 child_process.spawn（测试环境无真实 pi → 抛与 fork 无关的错）
     try {
       await service.execute({
-        taskPrompt: "default path",
+        task: "default path",
         slug: "test",
         worktree: false,
         fork: false,
@@ -179,7 +179,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     const cleanupSpy = vi.spyOn(wtm, "cleanup").mockResolvedValue(undefined);
 
     const execP = service.execute({
-      taskPrompt: "guard test",
+      task: "guard test",
       slug: "test",
       worktree: true,
       fork: false,
@@ -196,7 +196,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     // 检查生效：handle 被主动清理（不等 60s reaper）
     expect(cleanupSpy).toHaveBeenCalledWith(handle);
     // 返回 early-failed 形态（details.status 已 closed），而非 kickOff 的 running 形态
-    expect(ret.mode).toBe("background");
+    expect(ret.subagentId).toBe("background");
     expect(ret.details).toMatchObject({ status: "idle" });
   });
 });
@@ -250,18 +250,18 @@ describe("taskSpecWithModel（thinkingLevel 携带：解析产物进执行通道
   }
 
   it("解析档位在场 + 调用无显式档位 → taskSpec.thinkingLevel = 解析产物（record 盖章值进 argv）", () => {
-    const spec = specOf({ taskPrompt: "t", slug: "s" }, "p/m", "high");
+    const spec = specOf({ task: "t", slug: "s" }, "p/m", "high");
     expect(spec.model).toBe("p/m");
     expect(spec.thinkingLevel).toBe("high");
   });
 
   it("调用显式档位优先于解析产物（候选链最高层语义保持，不覆写）", () => {
-    const spec = specOf({ taskPrompt: "t", slug: "s", thinkingLevel: "low" }, "p/m", "high");
+    const spec = specOf({ task: "t", slug: "s", thinkingLevel: "low" }, "p/m", "high");
     expect(spec.thinkingLevel).toBe("low");
   });
 
   it("无解析档位 → 不携带键（不动原值——引擎走自身缺省解析）", () => {
-    const spec = specOf({ taskPrompt: "t", slug: "s" }, "p/m", undefined);
+    const spec = specOf({ task: "t", slug: "s" }, "p/m", undefined);
     expect("thinkingLevel" in spec).toBe(false);
   });
 });

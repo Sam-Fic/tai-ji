@@ -182,15 +182,15 @@ export { registerNativeSessionReader } from "./execution/engine/common/session-v
 // ── 执行域（execution/）──────────────────────────────────────
 // types.ts 领域类型族：record / 响应 / 列表项等 subagent 域公共契约（壳消费最高频面，
 // tool 面 / interface 渲染层 / bg-notify 共同消费）。CLOSED_REASONS / DEFAULT_AGENT_NAME
-// 为值常量，ResurrectDeniedError 为错误类（值 + 类型双形态）。
-// stopReason 词表族（NEW_STOP_REASONS 中断+重开 4 值 / ROUND_TERMINAL_STOP_REASONS
+// 为值常量，ReopenDeniedError 为错误类（值 + 类型双形态）。
+// stopReason 词表族（NEW_STOP_REASONS 中断+重开 4 值 / TURN_TERMINAL_STOP_REASONS
 // 引擎原值 3 值 / STOP_REASONS 16 值全集——另有 LEGACY_INFERRED_STOP_REASONS 迁移期
 // 旧值 2 值未导出）单源在 execution/domain/subagent-types.ts——runtime workflow-step-merge
 // 的步骤状态映射按词表判定（消费方引用常量，勿手抄字面量清单）。
-export { CLOSED_REASONS, NEW_STOP_REASONS, ROUND_TERMINAL_STOP_REASONS, STOP_REASONS, ResurrectDeniedError } from "./execution/domain/subagent-types.ts";
+export { CLOSED_REASONS, NEW_STOP_REASONS, TURN_TERMINAL_STOP_REASONS, STOP_REASONS, ReopenDeniedError } from "./execution/domain/subagent-types.ts";
 export { DEFAULT_AGENT_NAME } from "./execution/domain/subagent-model.ts";
 export type { AgentEventLogEntry, BgResponse, CancelResponse, CloseResponse, DisplayItem, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentView, SubagentToolResult } from "./execution/assembly/types.ts";
-export type { SubagentClosedReason, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, ExternalState } from "./execution/domain/subagent-types.ts";
+export type { SubagentClosedReason, TurnOutcome, SubagentStatus, SubagentProjectedOutcome, SubagentReopenGeneration } from "./execution/domain/subagent-types.ts";
 export type { SubagentState, ModelOverride } from "./execution/domain/subagent-model.ts";
 // [subagent-model-switch U6] setModel 编排应答契约 type-only 导出：/subagent-model 命令
 // handler（extension 壳）消费——壳生产消费纪律禁止深路径 import；type-only 编译期擦除，
@@ -413,7 +413,7 @@ export { AgentRegistry } from "./execution/assembly/agent-registry.ts";
 export { parseAgentProfile } from "./execution/assembly/agent-registry.ts";
 
 // 错误类型族（error-recovery.ts 计划路径实测不存在，实测散布于下列源文件）：
-// resurrect/fork-depth/dirty-worktree 为动作层检查抛出点（types.ts）。
+// fork-depth/dirty-worktree 为动作层检查抛出点（types.ts）。
 export { DirtyWorktreeError, ForkDepthExceededError } from "./execution/assembly/types.ts";
 
 // 动作层领域内核（@experimental U10 / D6）：六 handler 的校验/检查链/归属判定/
@@ -424,7 +424,6 @@ export {
   endedMessageGuard,
   forkFromHandler,
   listHandler,
-  mapExternalState,
   messageHandler,
   recordToListItem,
   startHandler,
@@ -538,7 +537,7 @@ export type {
 // 幂等扫描 + 判据②候选数日志。三触发点（新 run 首写 / 新 record 事件文件首写 /
 // session_start 兜底）都经此单入口消费——壳生产消费必须走 barrel（深路径仅
 // 测试侧 vitest alias 可解析，barrel 先例同上）。
-export { runRetentionMaintenanceRound } from "./execution/persistence/run-state-evidence.ts";
+export { runRetentionMaintenanceSweep } from "./execution/persistence/run-state-evidence.ts";
 
 // [W1 / D5] session_start 兜底触发点的 record 域目录锚（与 SubagentService 构造点
 // 同源同式推导）：getSubagentRecordsDir 给出 records 目录布局，ENV_ROOT_CWD 是

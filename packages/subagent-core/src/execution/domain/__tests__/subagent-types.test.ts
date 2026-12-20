@@ -23,7 +23,7 @@ import {
   CLOSED_REASONS,
   LEGACY_INFERRED_STOP_REASONS,
   NEW_STOP_REASONS,
-  ROUND_TERMINAL_STOP_REASONS,
+  TURN_TERMINAL_STOP_REASONS,
   STOP_REASONS,
 } from "../subagent-types.ts";
 import { isValidStopReason } from "../subagent-model.ts";
@@ -36,7 +36,7 @@ describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 �
       ...CLOSED_REASONS,
       "disconnected",
       ...NEW_STOP_REASONS,
-      ...ROUND_TERMINAL_STOP_REASONS,
+      ...TURN_TERMINAL_STOP_REASONS,
       ...LEGACY_INFERRED_STOP_REASONS,
     ] as const) {
       expect(STOP_REASONS).toContain(reason);
@@ -53,10 +53,10 @@ describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 �
   });
 
   it("ROUND_TERMINAL_STOP_REASONS = 引擎原值三态 stop/error/aborted（停因只存事实——推断值退出轮终写入值域）", () => {
-    expect([...ROUND_TERMINAL_STOP_REASONS]).toEqual(["stop", "error", "aborted"]);
+    expect([...TURN_TERMINAL_STOP_REASONS]).toEqual(["stop", "error", "aborted"]);
     // 引擎原值是 settleRound 的写入词表（u3 接线后唯一轮终写入方），推断值不在内。
-    expect(ROUND_TERMINAL_STOP_REASONS).not.toContain("completed");
-    expect(ROUND_TERMINAL_STOP_REASONS).not.toContain("failed");
+    expect(TURN_TERMINAL_STOP_REASONS).not.toContain("completed");
+    expect(TURN_TERMINAL_STOP_REASONS).not.toContain("failed");
   });
 
   it("迁移期旧值 completed/failed 仍在解析词表（历史帧解析放行 + 双写期兼容；迁移完删旧值时本用例随成员同批删除）", () => {
@@ -70,7 +70,7 @@ describe("SubagentStopReason 枚举完整性（subagent-observability §3.3.3 �
   it("无 cancelled 停因值（「cancelled 族」是 FailureCause 分型不是停因——防第二套中止词表）", () => {
     // CLOSED_REASONS 的 'cancelled' 是旧 closed 终态历史成员（归档族，历史帧解析
     // 放行）；引擎原值/中断族/轮终写入值域不新增任何 cancelled 形态停因。
-    expect(ROUND_TERMINAL_STOP_REASONS).not.toContain("cancelled");
+    expect(TURN_TERMINAL_STOP_REASONS).not.toContain("cancelled");
     expect(NEW_STOP_REASONS).not.toContain("cancelled");
   });
 });

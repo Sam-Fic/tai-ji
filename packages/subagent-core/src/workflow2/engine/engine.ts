@@ -484,7 +484,7 @@ export class Workflow2Engine {
     return { settledIndexes, envelopes };
   }
 
-  /** resume 事件写：model.overridden（显式传或 thinkingLevel 单独热切）+ run.resumed + revive pending。 */
+  /** resume 事件写：model.overridden（显式传或 thinkingLevel 单独热切）+ run.resumed + resume pending。 */
   private async appendResumeEvents(
     input: ResumeRunInput,
     live: WorkflowRun,
@@ -513,7 +513,7 @@ export class Workflow2Engine {
       });
     }
     await append({ type: "run.resumed", host: `pid-${process.pid}`, replayCount });
-    this.ports.registerPending({ id: input.runId, name: live.spec.workflowName, reviveEpoch: true });
+    this.ports.registerPending({ id: input.runId, name: live.spec.workflowName, resumed: true });
   }
 
   /**

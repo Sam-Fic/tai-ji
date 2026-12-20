@@ -32,7 +32,7 @@
 //      转发方法——天然兼容聚合化，壳装配零改动（清单①预判兑现）。
 //    - C-4（壳 dispose 直调 continuations.clear）：#14 Continuation 状态清理，壳 dispose
 //      编排消费——R4 领地，本单元留置不动（壳直调壳字段，非跨聚合写）。
-//    - close/cancel/dispose 对 Continuation 在途回合的打断（deps.abortContinuationRound
+//    - close/cancel/dispose 对 Continuation 在途回合的打断（deps.abortContinuationTurn
 //      回调，同 C-5 邻接面；v13.1 D1 后队列清空语义随内存队列删除退场）。
 //    - [collect 退役] 原 cancelBackground 的 collectCoordinator.route 协作（#5
 //      SyncCollect 显式 getter 派生视图）随批机制退役删除。
@@ -70,7 +70,7 @@ const logger = getLogger("subagents");
  *
  * 窄结构类型只声明聚合真实消费的通道（不整实例注入）。跨域边两类：
  * - 断言范围（assertReady）：close/cancel 入口的就绪门（本体在 SessionBaselines，壳转发）。
- * - 跨域汇聚回调（onRecordFinalizedCleanup / abortContinuationRound）：#14 Continuation
+ * - 跨域汇聚回调（onRecordFinalizedCleanup / abortContinuationTurn）：#14 Continuation
  *   协作范围的终态清理与在途回合打断（C-5），壳装配指向壳方法；R4 抽取后改指聚合显式接口。
  *   [collect 退役] 原显式接口协作 getCollectCoordinator（#5 SyncCollect route 投递）
  *   随批机制退役删除。
@@ -97,9 +97,9 @@ export interface RecordLifecycleDeps {
   readonly onRecordFinalizedCleanup: (subagentId: string) => void;
   /** [C-5 邻接回调] Continuation 在途回合打断（#14 continuations Map 消费——cancel/
    *  disposeAllRecords 的立即打断路径：中止回合级 signal + 废弃回合身份）。 */
-  readonly abortContinuationRound: (subagentId: string) => void;
+  readonly abortContinuationTurn: (subagentId: string) => void;
   /** [U5] 在途回合查询（close 忙时拒绝 vs 立即归档分流判据——activeRunId 权威）。 */
-  readonly hasActiveContinuationRound: (subagentId: string) => boolean;
+  readonly hasActiveContinuationTurn: (subagentId: string) => boolean;
   /**
    * [v13.1 D1a] 目标未结清投递承诺计数（close 回执 `pending:N` 的数据源）。
    * 返回 undefined = 本宿主未接承诺集（未知，不虚构 0——未知与确认为 0 语义不同）。
@@ -138,7 +138,7 @@ export class SubagentLifecycle {
    *
    *   - **立即打断**在途回合（不挂起、不等收尾——主 session 已 fork/new，进程随宿主
    *     回收）：record.controller.abort（级联回合级 signal）+ kill 链记录 + disarm +
-   *     Continuation 在途回合打断（deps.abortContinuationRound）；
+   *     Continuation 在途回合打断（deps.abortContinuationTurn）；
    *   - settle 回 idle：stopReason=interrupted-by-parent（parent-shutdown 走
    *     interrupted-by-restart——§3.2.2 host shutdown 行），**不终态化**（旧 CAS
    *     closed+parent-* 退役）；在途回合置放弃回合标记（gate ②判据——迟到回注按标记
@@ -167,7 +167,7 @@ export class SubagentLifecycle {
       // 嵌套载体实测：子 workflow 尚未跑完即被 parent-shutdown 关闭，父方对失败无感
       // ——sa-6619371b/sa-d0885b60 现场）。顶层 record 的连带关闭是编排常态不另作声
       // 张；嵌套子的连带关闭值得显式留痕供编排方排查。
-      if (record.executionPhase === "running" && record.depth > 0) {
+      if (record.status === "running" && record.depth > 0) {
         logger.warn(
           `[subagents] disposeAllRecords (${reason}): active nested subagent ${record.id} ` +
             `(depth=${record.depth}, parent=${record.parentSubagentId ?? "?"}) is being torn down with its parent — ` +
@@ -183,13 +183,13 @@ export class SubagentLifecycle {
       killRecordChildWithEscalation(record.id, `disposeAllRecords (${reason})`);
       // 在途回合打断（Continuation 打断编排的 dispose 侧触发——立即打断不挂起，
       // 在途执行随主 session 分叉作废）。
-      this.deps.abortContinuationRound(record.id);
+      this.deps.abortContinuationTurn(record.id);
       // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点。
       this.promoteSessionFileFromEngineHandle(record);
-      if (record.executionPhase === "running") {
+      if (record.status === "running") {
         // 放弃回合标记（通知 gate ②）：在途回合 {epoch, round}——迟到回注按两步判定
         // 丢弃；标记随 settle 的 binding 快照持久化（跨重启有效）。
-        record.lastAbandonedRound = { reopenGeneration: record.reopenGeneration ?? 0, round: record.roundIndex ?? 0 };
+        record.lastAbandonedTurn = { reopenGeneration: record.reopenGeneration ?? 0, turn: record.turnIndex ?? 0 };
         const settled = this.deps.getStore().settleSession(record, stopReason);
         if (!settled) {
           // CAS 拒绝 = 竞态抢先收尾（settle 已被其他路径执行）——不重复 settle，
@@ -273,11 +273,11 @@ export class SubagentLifecycle {
    */
   async closeSubagent(record: SubagentState, force: boolean): Promise<CloseSubagentResult> {
     this.deps.assertReady();
-    if (record.executionPhase === "running" && force) {
+    if (record.status === "running" && force) {
       // 立即终止 = cancel 语义（不终态化）+ 归档。cancelBackground 的返回值只反映
       // 「是否有在途执行被中断」，归档幂等恒执行。
       this.cancelBackground(record);
-    } else if (record.executionPhase === "running" && this.deps.hasActiveContinuationRound(record.id)) {
+    } else if (record.status === "running" && this.deps.hasActiveContinuationTurn(record.id)) {
       // D1b 忙时拒绝：零副作用（设计裁决“忙时拒绝 + 父重试”取代“记住意愿自动收”）。
       return { closed: false, running: true, hint: CLOSE_BUSY_HINT };
     }
@@ -387,7 +387,7 @@ export class SubagentLifecycle {
   /**
    * 取消 background record——[U5 / §3.2.5 cancel 行] 新语义：abort 当前回合（Continuation
    * D2 打断编排）→ settle 为 idle + stopReason=interrupted → **置放弃回合标记**
-   * lastAbandonedRound={epoch, round}（通知 gate ②判据，随 settle 的 binding 快照
+   * lastAbandonedTurn={reopenGeneration, turn}（通知 gate ②判据，随 settle 的 binding 快照
    * 持久化）。**不再终态化**（旧 CAS closed+cancelled + `.state` cancelled tombstone +
    * worktree cleanup + manifest cancelled 全部退役）——record 留内存 idle 随时可续聊
    * （G4：cancel 不是处决）；取消回合不产生完成通知（settle 簿记既有承接——旧
@@ -409,16 +409,16 @@ export class SubagentLifecycle {
     killRecordChildWithEscalation(record.id, "cancelBackground");
     // 在途回合打断（cancel 语义 = 停下这一回合；Continuation 实例保留：record 未消亡，
     // 续聊经 continuationFor 复用）。
-    this.deps.abortContinuationRound(record.id);
+    this.deps.abortContinuationTurn(record.id);
     // [M1 sessionFile 锚点提升] 先于 settle 原语——写侧随之携带锚点（spawn 窗口期
     // cancel 的 record 经 engineHandle 提升后落真实子文件）。
     this.promoteSessionFileFromEngineHandle(record);
-    if (record.executionPhase !== "running") {
+    if (record.status !== "running") {
       return false; // 无在途回合可中断（idle / 竞态已 settle）
     }
     // 置放弃回合标记（通知 gate ②判据）：在途回合 {epoch, round}。随 settleSession 的
     // binding 快照持久化（跨重启有效——丢标记 = 中断回合迟到回注防双发失效）。
-    record.lastAbandonedRound = { reopenGeneration: record.reopenGeneration ?? 0, round: record.roundIndex ?? 0 };
+    record.lastAbandonedTurn = { reopenGeneration: record.reopenGeneration ?? 0, turn: record.turnIndex ?? 0 };
     const persisted = this.deps.getStore().settleSession(record, "interrupted");
     if (!persisted) {
       // settleSession CAS 拒绝 = 竞态抢先收尾（同 [A2-1]——对方收尾语义优先，闭嘴
@@ -469,7 +469,7 @@ export class SubagentLifecycle {
    * swallow 策略）。
    *
    * [U5 / §3.2.2 事件表 settle 行] 失败回合**不终态化**（旧 closed+gc 一次性销毁退役）：
-   * settleRound failed（落 idle——与成功 SP-5 同形态 [two-state-convergence U4/D3]，
+   * settleTurn failed（落 idle——与成功 SP-5 同形态 [two-state-convergence U4/D3]，
    * 失败回合同样万物可续 G1；stopReason/批次派生视图归回合结束记录）。CAS 前置检查防
    * cancel/dispose 抢先 settle 后 double bookkeeping（与簿记之间无 await——单线程
    * 同步段原子）。
@@ -485,7 +485,7 @@ export class SubagentLifecycle {
     // 由脚本返回值承载，留内存 idle 会绑架 hasRunning / 被误升级 /
     // goal defer 恒挂，设计 D7 连带理由；§1.4 out-of-scope）。
     // [P1b-1] 直写通道删除：closed/gc 终态判定收敛至 worker-message-pump 的
-    // settleWorkflowRecord 单点（与 settleOneShotRound 同款；agent-settled/run-settled
+    // settleWorkflowRecord 单点（与 settleOneShotTurn 同款；agent-settled/run-settled
     // 事件流由 pump 状态机接线段承载——静默吞失败路径（workflow-dispatch catch 等
     // 多调用方）经本方法自动接入同一收尾）。
     if (record.origin === "workflow") {
@@ -495,8 +495,8 @@ export class SubagentLifecycle {
       return failedResult;
     }
     // CAS 前置：cancel/dispose 抢先 settle（status 已离 running）则跳过簿记。
-    if (record.executionPhase === "running") {
-      this.deps.getStore().settleRound(record.id, { kind: "failed", reason: errMsg });
+    if (record.status === "running") {
+      this.deps.getStore().settleTurn(record.id, { kind: "failed", reason: errMsg });
     }
     return failedResult;
   }

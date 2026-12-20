@@ -119,7 +119,7 @@ export interface SubagentServiceSessionInit {
  * - 断言状态 getter（readAssertState）：D4 形态 `() => ({pi, disposed})`——pi 在
  *   initSession 时点晚绑定注入、disposed 随壳 dispose/revive 翻转，构造期注值必持
  *   过期引用破 session 复活，必须断言时现读。
- * - 复活回调（reviveDisposed）：initSession 对壳旗标的写点显式化。
+ * - 复活回调（resumeDisposed）：initSession 对壳旗标的写点显式化。
  *   [modeless 波3] 旧 resetSettledRescan 回调（#5 SyncCollect 的 settledRescanState
  *   复活重置，清单① C-2）随 E1 恢复侧退役删除。
  * - 跨域编排回调（getStore/getNotifyHost/recoverOrphans/runPendingReconcileSweep）：
@@ -132,13 +132,13 @@ export interface SessionBaselinesDeps {
    *  断言状态携带代际，供消费方/测试核对读到的句柄属于当前代际。 */
   readonly readAssertState: () => { pi: PiLike | null; disposed: boolean; piGeneration: number };
   /** session 复活：壳 `_disposed` 置 false（dispose 的逆操作，/resume /fork /new 后）。 */
-  readonly reviveDisposed: () => void;
+  readonly resumeDisposed: () => void;
   /** SubagentStore 窄门面（setPi 同步注入 + revive；store 为 #1 留壳共享依赖）。
    *  [§1.4 (a)] setPi 参数含 null：invalidatePiBinding 作废时同步清空 store 的句柄快照
    *  （SubagentStore.setPi 本就接受 null——RecordStorePi 联合含 null）。 */
-  readonly getStore: () => { setPi(pi: PiLike | null): void; revive(): void };
-  /** NotifyHost 窄门面（revive；通知侧 #1 留壳）。 */
-  readonly getNotifyHost: () => { revive(): void };
+  readonly getStore: () => { setPi(pi: PiLike | null): void; resume(): void };
+  /** NotifyHost 窄门面（resume；通知侧 #1 留壳）。 */
+  readonly getNotifyHost: () => { resume(): void };
   /** [跨域编排回调] 孤儿终态恢复（#3 SubagentLifecycle 域方法；R3 改指聚合显式接口）。 */
   readonly recoverOrphans: () => void;
   /** [跨域编排回调] 注册对账 sweep（#14 registry-reconcile/sweep-binding 模块函数，壳装配）。 */
@@ -340,11 +340,11 @@ export class SessionBaselines {
     this.initExecContextBaseline(envRoot, init.sessionId);
     // revive（dispose 的逆操作：/resume /fork /new 后复活）——壳 _disposed 旗标经 deps
     // 回调复位（旗标所有权留壳：assertReady 断言范围 readAssertState 的写侧）。
-    this.deps.reviveDisposed();
+    this.deps.resumeDisposed();
     // [modeless 波3] 旧 settled 重扫状态复活重置（C-2 回调）随 E1 恢复侧退役——
     // 批协调状态为协调器内存登记态，随 dispose()/clear() 全量清空，无跨 session 残留。
-    this.deps.getStore().revive();
-    this.deps.getNotifyHost().revive();
+    this.deps.getStore().resume();
+    this.deps.getNotifyHost().resume();
     // 孤儿终态恢复（放 initSession 末尾：setPi 已注入（appendEntry 可用）、
     // mainSessionId 已建立（过滤当前根的 record）；单扫描者判据见 recoverOrphansIfRootProcess）
     this.deps.recoverOrphans();

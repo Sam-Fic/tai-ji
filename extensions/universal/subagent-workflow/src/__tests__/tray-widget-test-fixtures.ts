@@ -82,7 +82,7 @@ export function makeRecord(over: Partial<SubagentView> = {}): SubagentView {
   } as SubagentView;
 }
 
-/** failed record fixture：失败轮（failedRoundOf 命中——failure 存在且非 user.cancelled）。 */
+/** failed record fixture：失败轮（failedTurnOf 命中——failure 存在且非 user.cancelled）。 */
 export function makeFailedRecord(over: Partial<SubagentView> = {}): SubagentView {
   return makeRecord({
     id: "rec-fail",
@@ -91,7 +91,7 @@ export function makeFailedRecord(over: Partial<SubagentView> = {}): SubagentView
     task: "审一遍 PR #123",
     status: "idle",
     stopReason: "error",
-    lastRound: {
+    lastTurn: {
       engineStopReason: "error",
       failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
     },

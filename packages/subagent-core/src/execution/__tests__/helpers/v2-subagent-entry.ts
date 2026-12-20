@@ -42,7 +42,7 @@ export function v2SettledEntry(record: SubagentView): SubagentSettledEntryData {
     id: record.id,
     status: "idle",
     stopReason: record.stopReason ?? "interrupted-by-restart",
-    ...(record.outcome !== undefined ? { outcome: record.outcome } : {}),
+    ...(record.turnOutcome !== undefined ? { turnOutcome: record.turnOutcome } : {}),
     ...(record.error !== undefined ? { error: record.error } : {}),
     endedAt: record.endedAt ?? record.startedAt,
     turns: record.turns,

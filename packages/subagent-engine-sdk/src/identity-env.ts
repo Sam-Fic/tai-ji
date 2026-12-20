@@ -28,9 +28,11 @@
 //   - depth：执行嵌套深度（子进程 = 父进程 + 1）
 //   - forkDepth：fork 链深度（root 侧一次设定，链上不变）
 //   - parentSubagentId：父 record id（嵌套时 = 父进程自身的 selfSubagentId）
-//   - agent / task / mode / slug / startedAt / worktree：record 身份信息；引擎侧只能填
-//     它确实知道的（agent/task 来自 run 参数；mode 继承父进程判定、顶层缺省 background），
-//     其余缺席由壳读者回落（slug/parentSubagentId 可选；startedAt 缺席回落 Date.now()）。
+//   - agent / task / slug / startedAt / worktree：record 身份信息；引擎侧只能填
+//     它确实知道的（agent/task 来自 run 参数），其余缺席由壳读者回落
+//     （slug/parentSubagentId 可选；startedAt 缺席回落 Date.now()）。
+//   [Batch B-4 删除] mode（PI_SUBAGENT_MODE）随 ExecutionMode 退役：唯一值 background
+//   无信息量；存量子进程环境的该键读者侧自然忽略。
 export const SUBAGENT_IDENTITY_ENV = {
   /** 本次 run 的 record id（子进程自身身份；主/子进程判定的唯一标记）。 */
   selfSubagentId: "PI_SUBAGENT_SELF_SUBAGENT_ID",
@@ -48,8 +50,6 @@ export const SUBAGENT_IDENTITY_ENV = {
   agent: "PI_SUBAGENT_AGENT",
   /** 任务文本。 */
   task: "PI_SUBAGENT_TASK",
-  /** 执行形态（background / chat；壳读者非法值兜底 background）。 */
-  mode: "PI_SUBAGENT_MODE",
   /** 短标签（可选）。 */
   slug: "PI_SUBAGENT_SLUG",
   /** 起始时刻（epoch ms；缺席回落 Date.now()）。 */

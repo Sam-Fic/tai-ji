@@ -45,7 +45,7 @@
  *   UDS-R5 rewind 前置：目标在跑（occupancy dispatching）→ {revoked:false,
  *           error:"busy"}；零 nav 信令零树操作（不杀在途执行）
  *   UDS-C1 C 档拆解（波 7）：类型面解体（ExecutionRecord 退役不设别名；
- *           SubagentState 导出；SubagentExecutionStatus 值域 running|idle 保留）、
+ *           SubagentState 导出；SubagentStatus 值域 running|idle 保留）、
  *           角色标记跨包往返（core 写点 → runtime readAgentBinding 读回）、真
  *           SubagentStore transition 写点驱动（顶层/嵌套父会话供源）、rebuildResult
  *           旧名在场、tsc --noEmit 绿
@@ -855,7 +855,7 @@ function makeSubagent(id, over = {}) {
     totalTokens: 0,
     lastError: undefined,
     errors: [],
-    round: 0,
+    turn: 0,
     endedAt: undefined,
     result: undefined,
     error: undefined,
@@ -900,7 +900,7 @@ function readSubagentEvents(recordsDir, id) {
 /**
  * UDS-D2：status 是投影。
  *
- * ① 真实写点逐点核对：register / startRound / settleRound 每次落账后，
+ * ① 真实写点逐点核对：register / startTurn / settleTurn 每次落账后，
  *    record.status（缓存值）与事件流派生值相等（ok=true，lastEvent 对应生命周期帧）。
  * ② 构造不一致：events 与 record 两个方向各造一次——一致性检查必须报红
  *    （ok=false，派生值指向事件流真值），断言函数必须抛错（不静默通过）。
@@ -929,21 +929,21 @@ async function udsD2() {
   store.register(record)
   await verifyAtWritePoint('register')
 
-  store.startRound(id)
+  store.startTurn(id)
   await verifyAtWritePoint('round-started#1')
 
-  store.settleRound(id, { kind: 'success', content: 'round 1' })
+  store.settleTurn(id, { kind: 'success', content: 'round 1' })
   await verifyAtWritePoint('round-idle#1')
 
-  store.startRound(id)
+  store.startTurn(id)
   await verifyAtWritePoint('round-started#2')
 
-  store.settleRound(id, { kind: 'success', content: 'round 2' })
+  store.settleTurn(id, { kind: 'success', content: 'round 2' })
   await verifyAtWritePoint('round-idle#2')
 
   const events = readSubagentEvents(recordsDir, id)
   const lastLifecycle = events.filter((e) => e.type !== 'record-bound' && e.type !== 'record-model-override').at(-1)
-  assertEqual(lastLifecycle?.type, 'record-execution-idle', '最后一条状态承载帧 = record-execution-idle')
+  assertEqual(lastLifecycle?.type, 'record-turn-ended', '最后一条状态承载帧 = record-turn-ended')
   assertEqual(MOD.deriveSubagentStatusFromEvents(events), 'idle', '两轮结束后派生值 = idle')
 
   // 反例①：events 说 idle、record 缓存说 running（典型写点漂移）。
@@ -953,7 +953,7 @@ async function udsD2() {
   assertEqual(staleRunning.expected, 'idle', '报红：expected = 事件流派生值')
 
   // 反例②：events 说 running（去掉所有轮终帧）、record 缓存说 idle。
-  const startedOnly = events.filter((e) => e.type !== 'record-execution-idle')
+  const startedOnly = events.filter((e) => e.type !== 'record-turn-ended')
   const staleIdle = MOD.checkSubagentStatusProjection({ id, status: 'idle' }, startedOnly)
   assert(staleIdle.ok === false, 'D2 不一致（record=idle / events=running）必须报红')
   assertEqual(staleIdle.expected, 'running', '报红：派生值 = running（最后一条状态帧是 round-started）')
@@ -972,7 +972,7 @@ async function udsD2() {
   assert(threw, 'D2 断言不一致必须抛错（不静默通过）')
 
   // 剩余生命周期写点同样逐点核对（settled / reopened；status 与帧同点落账）。
-  store.startRound(id)
+  store.startTurn(id)
   await verifyAtWritePoint('round-started#3')
   store.settleSession(record, 'completed')
   await verifyAtWritePoint('settled')
@@ -992,7 +992,7 @@ async function udsD2() {
 /**
  * UDS-D5：结果可重建。
  *
- * 三轮执行走真实轮终物化（startRound / settleRound）：每轮 content 按
+ * 三轮执行走真实轮终物化（startTurn / settleTurn）：每轮 content 按
  * 生产规则产出（collectOutcome 的 content = getFullText(record)），轮终写入
  * record.result；最后 endedAt + archive → 真实 settleViaJournal 写出父会话
  * settled entry（result 全文唯一落点）。断言：
@@ -1015,10 +1015,10 @@ async function udsD5() {
   const resultAfterRound = []
   record.turns = []
   for (const texts of rounds) {
-    store.startRound(id)
+    store.startTurn(id)
     record.turns.push(...texts.map(makeTurn))
     const content = MOD.getFullText(record) // 生产规则：collectOutcome 的 content
-    store.settleRound(id, { kind: 'success', content })
+    store.settleTurn(id, { kind: 'success', content })
     resultAfterRound.push(record.result)
   }
   await flush(8)
@@ -1374,10 +1374,10 @@ async function udsR5() {
 
 /**
  * UDS-C1：C 档拆解（波 7）——v13.1 权威形态（api §3：ExecutionRecord 拆解退役不设
- * 别名；SubagentExecutionStatus 保留原名；列表/状态由 .agent.json 推导）。
+ * 别名；SubagentStatus 保留原名；列表/状态由 .agent.json 推导）。
  *
  * ① 类型面：barrel 导出 SubagentState（拆解后形态）、旧名零出现（无别名）；
- * ② SubagentExecutionStatus 值域保留：出生 running / 轮终 idle（唯一派生点同源验证）；
+ * ② SubagentStatus 值域保留：出生 running / 轮终 idle（唯一派生点同源验证）；
  * ③ 角色标记跨包往返：core 写点（真 SubagentStore transition 驱动 + 直调）写
  *    <sessionFile>.agent.json → runtime readAgentBinding 读回 spawnSource/parent；
  * ④ rebuildResult 旧签名在场（波 5 已落，拆解不搬不走）。
@@ -1395,7 +1395,7 @@ async function udsC1() {
   assert(recordModel.includes('export interface SubagentState'), '拆解后类型本体在 subagent-model.ts')
   assert(!/export (interface|type|const) ExecutionRecord/.test(recordModel), '旧名零声明（不设 @deprecated 别名，v13.1 裁决）')
 
-  // ② SubagentExecutionStatus 值域保留（两态词 running|idle，唯一派生点同源）。
+  // ② SubagentStatus 值域保留（两态词 running|idle，唯一派生点同源）。
   assertEqual(MOD.INITIAL_RECORD_EVENT_FOLD_STATE.status, 'running', '出生语义 = running')
   const createdEvent = {
     type: 'record-created', seq: 1, ts: 1, id: 'sa-c1', agent: 'a', task: 't', slug: 's',

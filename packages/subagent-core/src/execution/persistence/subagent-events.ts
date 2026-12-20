@@ -39,40 +39,42 @@ import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
 // [subagent-observability u3] 回合落定事实字段类型（FailureCause/AgentUsageTotal 权威
 // = SDK 协议词表家址——type-only 引用零运行时依赖）。
 import type { AgentUsageTotal, FailureCause } from "@zhushanwen/subagent-engine-sdk";
-import type { SubagentEpoch, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, SubagentOrigin, SubagentStopReason, TranscriptRef } from "../domain/subagent-types.ts";
+import type { SubagentReopenGeneration, TurnOutcome, SubagentStatus, SubagentOrigin, SubagentStopReason, TranscriptRef } from "../domain/subagent-types.ts";
 import type { SubagentModelSource } from "../domain/subagent-model.ts";
-import type { SubagentAbandonedRoundMark } from "../domain/subagent-types.ts";
+import type { SubagentAbandonedTurnMark } from "../domain/subagent-types.ts";
 
 // ── 放弃回合标记的磁盘形状（B5 泛词消歧 A7 单源）──────────────────
 
 /**
- * 放弃回合标记的磁盘形状（.events 帧内 lastAbandonedRound 键的值 + .record-binding
- * 载荷同款）：冻结键 `epoch` 字节不变（B0-06 绑定 sidecar 身份锚）。内存源
- * {@link SubagentAbandonedRoundMark}（reopenGeneration）与本形状的写读映射单源 =
- * {@link abandonedRoundMarkToDiskMark} / {@link abandonedRoundMarkFromDiskMark}——
+ * 放弃回合标记的磁盘形状（.events 帧内 lastAbandonedTurn 键的值 + .record-binding
+ * 载荷同款）：[Batch B/C 改名] 键名 `reopenGeneration`/`turn`；存量旧形状
+ *（冻结键 `epoch`/`round`，B0-06 绑定 sidecar 身份锚时代）按「旧 epoch 键读侧忽略」
+ * 裁决处理——本形状只认新键，旧形状（新键缺席）读点归无标记（不报错）。
+ * 内存源 {@link SubagentAbandonedTurnMark} 与本形状的写读映射单源 =
+ * {@link abandonedTurnMarkToDiskMark} / {@link abandonedTurnMarkFromDiskMark}——
  * 事件帧与 binding 载荷两个磁盘介质共用，禁散写。
  */
-export interface SubagentAbandonedRoundDiskMark {
-  epoch: number;
-  round: number;
+export interface SubagentAbandonedTurnDiskMark {
+  reopenGeneration: number;
+  turn: number;
 }
 
 /** 内存 mark → 磁盘形状（写点映射；null/undefined 透传保留「无标记」三态）。 */
-export function abandonedRoundMarkToDiskMark(
-  mark: SubagentAbandonedRoundMark | null | undefined,
-): SubagentAbandonedRoundDiskMark | null | undefined {
+export function abandonedTurnMarkToDiskMark(
+  mark: SubagentAbandonedTurnMark | null | undefined,
+): SubagentAbandonedTurnDiskMark | null | undefined {
   if (mark === undefined) return undefined;
   if (mark === null) return null;
-  return { epoch: mark.reopenGeneration, round: mark.round };
+  return { reopenGeneration: mark.reopenGeneration, turn: mark.turn };
 }
 
-/** 磁盘形状 → 内存 mark（读点映射；null/undefined 透传）。 */
-export function abandonedRoundMarkFromDiskMark(
-  mark: SubagentAbandonedRoundDiskMark | null | undefined,
-): SubagentAbandonedRoundMark | null | undefined {
+/** 磁盘形状 → 内存 mark（读点映射；null/undefined 透传；旧形状缺新键归无标记）。 */
+export function abandonedTurnMarkFromDiskMark(
+  mark: SubagentAbandonedTurnDiskMark | null | undefined,
+): SubagentAbandonedTurnMark | null | undefined {
   if (mark === undefined) return undefined;
   if (mark === null) return null;
-  return { reopenGeneration: mark.epoch, round: mark.round };
+  return { reopenGeneration: mark.reopenGeneration, turn: mark.turn };
 }
 
 const eventLogger = getLogger("record-event-journal");
@@ -167,8 +169,8 @@ export function isSubagentEventHeaderLine(line: string): boolean {
 export const SUBAGENT_EVENT_TYPES = [
   "record-created",
   "record-bound",
-  "record-execution-started",
-  "record-execution-idle",
+  "record-turn-started",
+  "record-turn-ended",
   "record-settled",
   "record-reopened",
   "record-model-override",
@@ -177,17 +179,21 @@ export const SUBAGENT_EVENT_TYPES = [
 export type SubagentEventType = (typeof SUBAGENT_EVENT_TYPES)[number];
 
 /**
- * 旧名兼容映射表（[unified-delivery-semantics v13.1 波 7] 事件改名 `record-round-*`
- * → `record-execution-*`：回合（round）词随领域术语表退役为执行（agent run））。模块
- * 私有——读侧唯一入口是下方同名归一函数（存量磁盘 events 文件的归一点在
- * **行解析层**（parseSubagentEventLine）：旧名帧读入时归一为新名词表（磁盘旧帧零改写，
- * fold/比较面只见新词）。写侧只写新名（subagent-store-rounds 两帧 + record-restart-sweep
- * 合成帧）。新名只能追加、不得再改（第三次改名须先补版本字段，对齐 B 档「格式演进」
- * 裁决）。
+ * 旧名兼容映射表（改名兼容读，写侧只写现行名）：
+ *   [unified-delivery-semantics v13.1 波 7] `record-round-*` → `record-execution-*`；
+ *   [Batch B 改名 2026-12] `record-execution-*` → `record-turn-*`（回合统一 turn，
+ *   execution 不再作为回合词）。
+ * 映射表扁平化到现行名（旧名 → 现行名直达），模块私有——读侧唯一入口是下方同名归一
+ * 函数（存量磁盘 events 文件的归一点在**行解析层**（parseSubagentEventLine）：旧名帧
+ * 读入时归一为新名词表（磁盘旧帧零改写，fold/比较面只见新词）。写侧只写新名
+ *（subagent-store-turns 两帧 + record-restart-sweep 合成帧）。新名只能追加、不得再改
+ *（第三次改名须先补版本字段，对齐 B 档「格式演进」裁决）。
  */
 const LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP = {
-  "record-round-started": "record-execution-started",
-  "record-round-idle": "record-execution-idle",
+  "record-round-started": "record-turn-started",
+  "record-round-idle": "record-turn-ended",
+  "record-execution-started": "record-turn-started",
+  "record-execution-idle": "record-turn-ended",
 } as const satisfies Record<string, SubagentEventType>;
 
 /**
@@ -244,7 +250,6 @@ export interface SubagentCreatedEvent extends SubagentEventEnvelope { // oe-exem
   parentSubagentId?: string;
   /** subagent 递归深度（顶层 = 0）。 */
   depth: number;
-  mode: ExecutionMode;
   startedAt: number;
   /**
    * 模型留痕（与 .record-binding 的 model 同源；undefined = 用户未指定模型，
@@ -275,49 +280,49 @@ export interface SubagentBoundEvent extends SubagentEventEnvelope { // oe-exempt
   /** 实际执行引擎 id（缺省语义 = pi 由写侧归一后写入）。 */
   engine: string;
   /** 引擎自描述定位符（与 manifest / entry 的 engineHandle 同形——sessionRef 整体透传）。 */
-  engineHandle: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string };
-  /** 绑定生效的 epoch（与 .record-binding 的 epoch 同源）。 */
-  epoch: SubagentEpoch;
+  engineHandle: { sessionRef: Record<string, string>; eventsPath?: string };
+  /** 绑定生效的世代（与 .record-binding 的 reopenGeneration 同源）。 */
+  reopenGeneration: SubagentReopenGeneration;
 }
 
 /**
- * `record-execution-started`——执行（agent run）开始。
+ * `record-turn-started`——执行（agent run）回合开始。
  *
- * [v13.1 波 7 改名] 旧名 `record-round-started`（解析层归一兼容，存量旧名帧读入
- * 即映射到本类型——磁盘零改写）。
+ * [Batch B 改名] 旧名 `record-execution-started`（波 7 前身 `record-round-started`）
+ * 解析层归一兼容，存量旧名帧读入即映射到本类型——磁盘零改写。
  *
- * 对应现状写点（D3 表行 3）：resumeRound / reopen 后续回合（首回合经 created→bound
+ * 对应现状写点（D3 表行 3）：resumeTurn / reopen 后续回合（首回合经 created→bound
  * 隐含，续回合显式写入——record 回合粒度事件进事件文件 是 D5 增量裁决：不进则
  * .state 仍是事实源，事实源介质数降不到 1）。
  */
-export interface SubagentExecutionStartedEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  type: "record-execution-started";
+export interface SubagentTurnStartedEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+  type: "record-turn-started";
   /** 回合序号（递增，写侧计数链）。 */
-  round: number;
-  epoch: SubagentEpoch;
+  turn: number;
+  reopenGeneration: SubagentReopenGeneration;
 }
 
 /**
- * `record-execution-idle`——执行（agent run）回合落定（为什么停 + 回合统计快照）。
+ * `record-turn-ended`——执行（agent run）回合落定（为什么停 + 回合统计快照）。
  *
- * [v13.1 波 7 改名] 旧名 `record-round-idle`（解析层归一兼容，存量旧名帧读入
- * 即映射到本类型——磁盘零改写）。
+ * [Batch B 改名] 旧名 `record-execution-idle`（波 7 前身 `record-round-idle`）解析层
+ * 归一兼容，存量旧名帧读入即映射到本类型——磁盘零改写。
  *
- * 对应现状写点（D3 表行 4）：settleRound（.state 写点）。.state 降级为本事件
+ * 对应现状写点（D3 表行 4）：settleTurn（.state 写点）。.state 降级为本事件
  * 的落盘物化派生视图（D2 sidecar 裁决表 .state 行）。
  *
  * [subagent-observability §3.3.3] 帧停因事实链：`engineStopReason`/`failure`/
  * `promptDisposition` 承载引擎原值 + 失败分类 + 接管三态；`stopReason` 与内存
- * rec.stopReason 同源（写点 = roundStopReasonOf——引擎原值优先，旧引擎无事实时
+ * rec.stopReason 同源（写点 = turnStopReasonOf——引擎原值优先，旧引擎无事实时
  * 回落 kind 派生展示词，被接管回合不写）。消费方先读事实字段、缺省回落本值；历史帧
  * 解析按解析词表纪律放行（旧帧只有 stopReason，事实字段缺席）。
  */
-export interface SubagentExecutionIdleEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  type: "record-execution-idle";
-  /** 回合结束时点的累计回合数（[② 读侧换源] ——回合计数进回合落定帧：revive 水合的折叠源，
-   *  原 `.record-binding` round 快照的承载接替；首回合结束（无 round-started 帧）也在此
+export interface SubagentTurnEndedEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+  type: "record-turn-ended";
+  /** 回合结束时点的累计回合数（[② 读侧换源] ——回合计数进回合落定帧：resume 水合的折叠源，
+   *  原 `.record-binding` round 快照的承载接替；首回合结束（无 turn-started 帧）也在此
    *  落盘回合计数）。 */
-  round: number;
+  turn: number;
   /**
    * 回合结束停因（与 rec.stopReason 同源——引擎原值 stop/error/aborted 优先，旧引擎
    * 无事实回落派生展示词；详见本帧头注）。
@@ -325,7 +330,7 @@ export interface SubagentExecutionIdleEvent extends SubagentEventEnvelope { // o
    */
   stopReason?: SubagentStopReason;
   /**
-   * [u3 事实字段] 引擎停因原值（值域 = ROUND_TERMINAL_STOP_REASONS 三态 stop/error/
+   * [u3 事实字段] 引擎停因原值（值域 = TURN_TERMINAL_STOP_REASONS 三态 stop/error/
    * aborted；产出方 = u1 判定链接线）。undefined = 引擎停因不可得（迁移期回落帧 /
    * 被接管回合——引擎未执行无停因）。
    */
@@ -356,19 +361,19 @@ export interface SubagentExecutionIdleEvent extends SubagentEventEnvelope { // o
   retryAttempts?: number;
   /**
    * [B4 退役读容忍位] 失联清点附注（swept 标记 + evidence）：生产写点不存在
-   * （历史清点链已退役），派生视图消费已删（SubagentListItem/lastRound 不再上浮，
+   * （历史清点链已退役），派生视图消费已删（SubagentListItem/lastTurn 不再上浮，
    * B4 同批）；本键仅为存量旧帧解析容忍（B0 #19——旧帧带键不报错不丢弃）。
    * undefined = 正常回合结束帧。
    */
   swept?: { at: number; evidence: string };
   /**
-   * 回合被弃置的标记（与 .record-binding 的 lastAbandonedRound 同源；undefined = 无此
+   * 回合被弃置的标记（与 .record-binding 的 lastAbandonedTurn 同源；undefined = 无此
    * 记录，null = 显式清空）。回合结束是它的天然写点。
-   * [B5 泛词消歧 A7] 磁盘形状 = {@link SubagentAbandonedRoundDiskMark}（冻结键 `epoch`
-   * 字节不变）；内存源（SubagentAbandonedRoundMark.reopenGeneration）经
-   * {@link abandonedRoundMarkToDiskMark} 写点映射，读写两侧零磁盘变更。
+   * [Batch B/C 改名] 磁盘形状 = {@link SubagentAbandonedTurnDiskMark}（键
+   * `reopenGeneration`/`turn`；旧形状 `epoch`/`round` 读侧忽略，见其注释）；
+   * 内存源（SubagentAbandonedTurnMark）经 {@link abandonedTurnMarkToDiskMark} 写点映射。
    */
-  lastAbandonedRound?: SubagentAbandonedRoundDiskMark | null;
+  lastAbandonedTurn?: SubagentAbandonedTurnDiskMark | null;
   /** 回合结束时点的累计回合数快照（统计终值以 record-settled 为准，本值是过程快照）。 */
   turns: number;
   /** 回合结束时点的累计 token 快照（同上）。 */
@@ -404,8 +409,8 @@ export interface SubagentExecutionIdleEvent extends SubagentEventEnvelope { // o
 export interface SubagentSettledEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "record-settled";
   stopReason: SubagentStopReason;
-  /** 终局展示形态（completed/failed/cancelled；终态条目 outcome 同源）。 */
-  outcome?: SubagentOutcome;
+  /** 终局展示形态（completed/failed/cancelled；终态条目 turnOutcome 同源）。 */
+  turnOutcome?: TurnOutcome;
   /** failed 终局的错误文本。 */
   error?: string;
   endedAt: number;
@@ -422,15 +427,16 @@ export interface SubagentSettledEvent extends SubagentEventEnvelope { // oe-exem
 /**
  * `record-reopened`——终态后重开（可续实体回边）。
  *
- * 对应现状写点（D3 表行 6）：markReopened。epoch 递增 + round 归零（与
- * .record-binding 的 epoch 持久化同源——notifyId `id:epoch:round` 防撞维度）。
+ * 对应现状写点（D3 表行 6）：markReopened。世代递增 + turn 归零（与
+ * .record-binding 的 reopenGeneration 持久化同源——notifyId `id:epoch:round` 防撞维度，
+ * 数字段格式不变）。
  */
 export interface SubagentReopenedEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "record-reopened";
-  /** 递增后的新 epoch。 */
-  epoch: SubagentEpoch;
-  /** 归零后的回合计数（恒 0——字段显式承载 D3「round 归零」载荷）。 */
-  round: number;
+  /** 递增后的新世代。 */
+  reopenGeneration: SubagentReopenGeneration;
+  /** 归零后的回合计数（恒 0——字段显式承载 D3「turn 归零」载荷）。 */
+  turn: number;
   /**
    * 谱系引用（与 .record-binding 的 transcriptRef 同源——markReopened 是它的写点；
    * undefined = 未落）。
@@ -446,7 +452,7 @@ export interface SubagentReopenedEvent extends SubagentEventEnvelope { // oe-exe
  * 生效值，§6.4 生效值不进记录）；`thinkingLevel` 仅用户显式选择档位时携带。
  * 不变量约束由形状构造性承载：帧后写覆盖 fold 槽位 → 至多一个生效覆盖（不变量 2）；
  * 切换操作不触碰 record-created 帧（`model` 盖章值不改写——不变量 5）。
- * 折叠消费：fold.modelOverride → revive 水合（hydrateReviveBaseline 缺省回填）+
+ * 折叠消费：fold.modelOverride → resume 水合（hydrateResumeBaseline 缺省回填）+
  * 扫描派生视图（scanFile light 补写）——重启后解析第 0 层从记录链恢复覆盖。
  */
 export interface SubagentModelOverrideEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
@@ -463,8 +469,8 @@ export interface SubagentModelOverrideEvent extends SubagentEventEnvelope { // o
 export type SubagentEvent =
   | SubagentCreatedEvent
   | SubagentBoundEvent
-  | SubagentExecutionStartedEvent
-  | SubagentExecutionIdleEvent
+  | SubagentTurnStartedEvent
+  | SubagentTurnEndedEvent
   | SubagentSettledEvent
   | SubagentReopenedEvent
   | SubagentModelOverrideEvent;
@@ -487,8 +493,10 @@ const RECORD_EVENT_TYPE_SET: ReadonlySet<string> = new Set(SUBAGENT_EVENT_TYPES)
  * isWorkflowRunEventLine 的最宽共同判定逻辑同哲学：词表外 type / 信封坏值 = 坏行，
  * 载荷形状损坏由 fold/消费方各自的检查承接）。
  *
- * [v13.1 波 7 改名兼容] 旧名 `record-round-*` 在本层归一为新名词表——磁盘旧帧
- * 零改写，下游（fold / 比较面）只见新词；归一产物是新对象（不突变入参）。
+ * [v13.1 波 7 + Batch B 改名兼容] 旧名 `record-round-*` / `record-execution-*` 在本层
+ * 归一为新名词表——磁盘旧帧零改写，下游（fold / 比较面）只见新词；归一产物是新对象
+ * （不突变入参）。载荷键旧名（`round`/`outcome`/`lastAbandonedRound`）同层归一为新键
+ * （Batch B「旧名读侧兼容」）；`epoch` 旧键按裁决读侧忽略（不映射，见 C-5 裁决登记）。
  */
 export function parseSubagentEventLine(value: unknown): SubagentEvent | null {
   if (typeof value !== "object" || value === null) return null;
@@ -499,9 +507,41 @@ export function parseSubagentEventLine(value: unknown): SubagentEvent | null {
   if (typeof rec.seq !== "number" || !Number.isSafeInteger(rec.seq) || rec.seq < 1) return null;
   if (typeof rec.ts !== "number" || !Number.isFinite(rec.ts)) return null;
   const normalized = legacyType === undefined
-    ? (value as SubagentEvent)
+    ? ({ ...(value as object) } as SubagentEvent)
     : ({ ...(value as object), type: legacyType } as SubagentEvent);
-  return normalizeLegacyCreatedEvent(normalized);
+  return normalizeLegacyCreatedEvent(normalizeLegacyPayloadKeys(normalized));
+}
+
+/**
+ * [Batch B/C 兼容读] 旧事件流帧载荷键归一：`round` → `turn`（回合序号）、
+ * `outcome` → `turnOutcome`（settled 终局形态）、`lastAbandonedRound` →
+ * `lastAbandonedTurn`（弃置回合标记——值形状由下游 abandonedTurnMarkFromDiskMark
+ * 读点兜底）。写侧只写新键；旧键（含旧标记形状 `epoch`/`round` 内键）随透传对象
+ * 原样保留、由消费方忽略（多余 JSON 键无害）。
+ */
+function normalizeLegacyPayloadKeys(event: SubagentEvent): SubagentEvent {
+  const raw = event as unknown as Record<string, unknown>;
+  const legacyRound = raw.round;
+  const legacyOutcome = raw.outcome;
+  const legacyAbandoned = raw.lastAbandonedRound;
+  if (legacyRound === undefined && legacyOutcome === undefined && legacyAbandoned === undefined) {
+    return event;
+  }
+  const { round: _r, turnOutcome: _o, lastAbandonedRound: _a, turn: _t, turnOutcome: _to, lastAbandonedTurn: _at, ...rest } = raw;
+  void _r;
+  void _o;
+  void _a;
+  void _t;
+  void _to;
+  void _at;
+  return {
+    ...rest,
+    ...(raw.turn !== undefined ? { turn: raw.turn } : legacyRound !== undefined ? { turn: legacyRound } : {}),
+    ...(raw.turnOutcome !== undefined ? { turnOutcome: raw.turnOutcome } : legacyOutcome !== undefined ? { turnOutcome: legacyOutcome } : {}),
+    ...(raw.lastAbandonedTurn !== undefined
+      ? { lastAbandonedTurn: raw.lastAbandonedTurn }
+      : legacyAbandoned !== undefined ? { lastAbandonedTurn: legacyAbandoned } : {}),
+  } as unknown as SubagentEvent;
 }
 
 /**
@@ -565,38 +605,38 @@ export interface SubagentEventFoldState { // oe-exempt:20260929:framework:workfl
   identity: SubagentCreatedEvent | undefined;
   /** 引擎绑定（record-bound 写入；zcode 运行窗口锚定的数据源）。 */
   bound: SubagentBoundEvent | undefined;
-  /** 当前回合计数（round-started 携带 / reopened 归零；undefined = 无回合事件）。 */
-  round: number | undefined;
-  /** 当前 epoch（bound / round-started / reopened 携带；undefined = 恒 0 语义）。 */
-  epoch: SubagentEpoch | undefined;
+  /** 当前回合计数（turn-started 携带 / reopened 归零；undefined = 无回合事件）。 */
+  turn: number | undefined;
+  /** 当前世代（bound / turn-started / reopened 携带；undefined = 恒 0 语义；旧帧 `epoch` 键读侧忽略 → 同义归 0）。 */
+  reopenGeneration: SubagentReopenGeneration | undefined;
   /** 最近一次回合落定（stopReason + 回合统计快照）。 */
-  roundIdle: SubagentExecutionIdleEvent | undefined;
+  turnReceipt: SubagentTurnEndedEvent | undefined;
   /** 当前终态（record-settled 写入、reopened/round-started 清除；undefined = 未终态）。 */
   settled: SubagentSettledEvent | undefined;
   /** 最近一次重开帧（record-reopened 写入；transcriptRef / epoch·round 归零的折叠载体）。 */
   reopened: SubagentReopenedEvent | undefined;
   /**
-   * [unified-delivery-semantics D2] status 缓存投影：事件流 → SubagentExecutionStatus 的
+   * [unified-delivery-semantics D2] status 缓存投影：事件流 → SubagentStatus 的
    * **唯一派生点**（本字段由 applySubagentEvent 随事件应用同步更新，增量 fold 以
    * 既有 state 为初值时天然续接）。
    *
-   * 语义：最后一条「状态承载帧」决定值——record-created / record-execution-started =
-   * running；record-execution-idle / record-settled / record-reopened = idle；记录帧
+   * 语义：最后一条「状态承载帧」决定值——record-created / record-turn-started =
+   * running；record-turn-ended / record-settled / record-reopened = idle；记录帧
    *（record-bound / record-model-override）不改状态；空流 = 出生 running
    *（createSubagentState 的 status:"running" 字面量同源）。
    *
    * 一致性契约（journal-aligned）：内存 record.status 与本字段只在「事件已写入记录的
-   * 写点」保证相等。tryEnterRunning / resurrectClosed 是尚未落帧的占用声明——
+   * 写点」保证相等。tryEnterRunning / resumeClosed 是尚未落帧的占用声明——
    * 该窗口内内存 running 与派生 idle 的差异是合法 claim window，不是漂移；
    * 核对调用点（subagent-status-projection.checkSubagentStatusProjection）必须避开该窗口。
    * 磁盘重建（markReconstructedStatus 的「崩溃即空闲」）不读本字段：那是恢复
    * 规则（进程生死二态），不是事件流推导。
    */
-  status: SubagentExecutionStatus;
+  status: SubagentStatus;
   /**
    * 当前用户覆盖记录（record-model-override 写入；undefined = 从未被覆盖）。
    * [subagent-model-switch] 后写覆盖语义（新帧整替旧值）——构造性满足「至多一个
-   * 用户覆盖值」（不变量 2）；跨重启经 revive 水合 / 扫描派生视图恢复（解析第 0 层）。
+   * 用户覆盖值」（不变量 2）；跨重启经 resume 水合 / 扫描派生视图恢复（解析第 0 层）。
    */
   modelOverride: SubagentModelOverrideEvent | undefined;
   /** fold 水位：已接受事件的最高 seq（增量续读/截断重读的去重依据）。 */
@@ -609,9 +649,9 @@ export interface SubagentEventFoldState { // oe-exempt:20260929:framework:workfl
 export const INITIAL_RECORD_EVENT_FOLD_STATE: SubagentEventFoldState = {
   identity: undefined,
   bound: undefined,
-  round: undefined,
-  epoch: undefined,
-  roundIdle: undefined,
+  turn: undefined,
+  reopenGeneration: undefined,
+  turnReceipt: undefined,
   settled: undefined,
   reopened: undefined,
   modelOverride: undefined,
@@ -635,24 +675,24 @@ export function applySubagentEvent(
     case "record-created":
       return { ...state, identity: event, status: "running", lastSeq: event.seq, lastEvent: event };
     case "record-bound":
-      return { ...state, bound: event, epoch: event.epoch, lastSeq: event.seq, lastEvent: event };
-    case "record-execution-started":
+      return { ...state, bound: event, reopenGeneration: event.reopenGeneration, lastSeq: event.seq, lastEvent: event };
+    case "record-turn-started":
       // 回合开始 = 离开终态（可续实体从终态回边续跑的时序锚）
       return {
         ...state,
-        round: event.round,
-        epoch: event.epoch,
+        turn: event.turn,
+        reopenGeneration: event.reopenGeneration,
         settled: undefined,
         status: "running",
         lastSeq: event.seq,
         lastEvent: event,
       };
-    case "record-execution-idle":
-      // 回合结束 = 回合计数推进（帧载荷自带累计回合数——[② 读侧换源] revive 水合的折叠源）。
+    case "record-turn-ended":
+      // 回合结束 = 回合计数推进（帧载荷自带累计回合数——[② 读侧换源] resume 水合的折叠源）。
       return {
         ...state,
-        roundIdle: event,
-        round: event.round,
+        turnReceipt: event,
+        turn: event.turn,
         status: "idle",
         lastSeq: event.seq,
         lastEvent: event,
@@ -663,8 +703,8 @@ export function applySubagentEvent(
       return {
         ...state,
         reopened: event,
-        epoch: event.epoch,
-        round: event.round,
+        reopenGeneration: event.reopenGeneration,
+        turn: event.turn,
         settled: undefined,
         status: "idle",
         lastSeq: event.seq,
@@ -672,7 +712,7 @@ export function applySubagentEvent(
       };
     case "record-model-override":
       // [subagent-model-switch] 后写覆盖（新帧整替旧值——覆盖替换幂等，不叠加）；
-      // 不清除 settled / 不动回合（记录帧与生命周期正交——终态 record 的续聊复活
+      // 不清除 settled / 不动回合（记录帧与生命周期正交——终态 record 的续聊重开
       // 前下达的切换意图同样要随链恢复）。
       return { ...state, modelOverride: event, lastSeq: event.seq, lastEvent: event };
   }

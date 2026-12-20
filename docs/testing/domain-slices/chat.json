@@ -48,7 +48,7 @@
       "packages/runtime/src/services/session/event-interpreter-settled-delay.ts",
       "packages/runtime/src/services/session/event-interpreter-turn-complete.ts",
       "packages/runtime/src/services/session/event-interpreter.ts",
-      "packages/runtime/src/services/session/events-projection-last-round.ts",
+      "packages/runtime/src/services/session/events-projection-last-turn.ts",
       "packages/runtime/src/services/session/events-projection.ts",
       "packages/runtime/src/services/session/events-projection-run2-line.ts",
       "packages/runtime/src/services/session/events-projection-subagent-arbiter.ts",

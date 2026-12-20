@@ -52,7 +52,7 @@ interface NotifyRecordEntry {
    *  quota-watch 终态消息 msg.id（dmg-r1-4）/ 组交付 `notifyId:subagentId`（按成员去重） */
   key: string
   /** 轮次排序键（round ?? -1；归档/提示类无 round 让位于轮终；workflow 无轮次概念恒 -1） */
-  round: number
+  turn: number
   outcome: NotifyOutcome
   /** 耗时聚合输入（workflow 无时间字段 → 缺席，不计入） */
   startedAt?: number
@@ -108,7 +108,7 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
       records: [
         {
           key: notify.runId,
-          round: -1,
+          turn: -1,
           outcome: notify.outcome === 'completed' ? 'success' : notify.outcome,
         },
       ],
@@ -119,7 +119,7 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
     const parsed = parseManagedSessionNotify(msg.details)
     if (!parsed) return { records: [], unparsed: 1 }
     return {
-      records: [{ key: parsed.notifyId, round: -1, outcome: parsed.outcome }],
+      records: [{ key: parsed.notifyId, turn: -1, outcome: parsed.outcome }],
       unparsed: 0,
     }
   }
@@ -130,7 +130,7 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
       // 去重键 = msg.id（dmg-r1-4）：details 无 per-watch 唯一位（startedAtMs 只进投递
       // 幂等键、deliveryId 契约可选但生产端不写入），而投递侧一次终态 = 一条消息，
       // msg.id 即 per-watch 唯一位；session 作键会把同窗第二次守望终态吞计。
-      records: [{ key: msg.id, round: -1, outcome: parsed.outcome }],
+      records: [{ key: msg.id, turn: -1, outcome: parsed.outcome }],
       unparsed: 0,
     }
   }
@@ -146,7 +146,7 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
     return {
       records: parsed.members.map((m) => ({
         key: `${parsed.notifyId}:${m.subagentId}`,
-        round: -1,
+        turn: -1,
         outcome: m.status === 'failed' ? 'failed' : m.status === 'cancelled' ? 'neutral' : 'success',
       })),
       unparsed: 0,
@@ -160,7 +160,7 @@ function extractNotifyRecords(msg: Message): NotifyExtraction {
   return {
     records: items.map((record) => ({
       key: record.id,
-      round: record.round ?? -1,
+      turn: record.turn ?? -1,
       outcome: judgeBgNotifyRecord(record),
       startedAt: record.startedAt,
       endedAt: record.endedAt,
@@ -175,7 +175,7 @@ function dedupeNotifyRecords(entries: NotifyRecordEntry[]): NotifyRecordEntry[] 
   const byKey = new Map<string, NotifyRecordEntry>()
   for (const entry of entries) {
     const prev = byKey.get(entry.key)
-    if (prev === undefined || entry.round > prev.round) byKey.set(entry.key, entry)
+    if (prev === undefined || entry.turn > prev.turn) byKey.set(entry.key, entry)
   }
   return [...byKey.values()]
 }

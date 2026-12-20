@@ -30,9 +30,8 @@ function makeRecord(worktreeHandle?: WorktreeHandle): SubagentState {
   const record = createSubagentState("sa-w3-cleanup", {
     agent: "tester",
     model: "prov/model",
-    taskPrompt: "t",
+    task: "t",
     slug: "w3-cleanup",
-    mode: "background",
     startedAt: Date.now(),
   });
   if (worktreeHandle !== undefined) record.worktreeHandle = worktreeHandle;

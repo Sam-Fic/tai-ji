@@ -8,7 +8,7 @@ import { bestEffort } from "../assembly/best-effort.ts";
 import { writeAtomicFile, writeAtomicFileSync } from "../../shared/atomic-write.ts";
 import { isMissingFsError } from "./fs-error.ts";
 import { subagentEventsPath } from "./subagent-events.ts";
-import type { SubagentClosedReason, SubagentExecutionStatus } from "../domain/subagent-types.ts";
+import type { SubagentClosedReason, SubagentStatus } from "../domain/subagent-types.ts";
 // 类型范围依赖（D5 终局派生视图词表单源）——纯 type import，无运行时循环
 //（run-events 只依赖 core/logger 与 orchestration/models，不回指 execution 层）。
 import { RunErrorCode, WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
@@ -21,7 +21,12 @@ export interface SubagentManifest {
   mainSessionId: string;
   /** 直接父 subagent record ID（层级树构建用）。顶层 record 缺失（undefined）。M3a 补字段。 */
   parentSubagentId?: string;
-  agentName: string;
+  /**
+   * agent 名。[Batch C-7 改名] 磁盘键 agentName → agent：写侧只写新键，旧 manifest
+   * 文件的 `agentName` 键由 parseManifest 归一兼容读（B0-10 冻结键承载位随改名更新
+   * ——session-reader 读侧同批切新键 + 保旧键回落）。
+   */
+  agent: string;
   /**
    * 终态枚举：finalizeRecord 写 running/closed/cancelled 三态。
    * SP-1 重构：旧 completed/failed 合并为 closed（L1 统一终态）。
@@ -34,16 +39,16 @@ export interface SubagentManifest {
    */
   status: "running" | "closed" | "cancelled";
   /**
-   * [U4c / D5 词汇双写过渡] 内部权威状态词汇（SubagentExecutionStatus 二态）。
+   * [U4c / D5 词汇双写过渡] 内部权威状态词汇（SubagentStatus 二态）。
    * 与上方旧 status 三态派生视图**永久双写**：双写的原因是外部 session-reader
    * （独立 npm 包、独立进程）直读旧 status 做 identity 富字段派生与孤儿判定，
    * 删字段 = 外部消费方富字段降级；无版本磁盘 schema 不做破坏性变更。
    * **停写需其先切**——session-reader 切到新词汇并发布后，宿主写侧才能停写旧
    * status；在此之前旧 status 只降权威地位不删字段。
    * 宿主内消费方不读本字段（终态判定走事件流折叠权威，D1）；本字段是词汇收敛
-   * （全景① SubagentExecutionStatus+SubagentClosedReason）在 manifest 写侧的过渡锚。
+   * （全景① SubagentStatus+SubagentClosedReason）在 manifest 写侧的过渡锚。
    */
-  executionStatus?: SubagentExecutionStatus;
+  executionStatus?: SubagentStatus;
   /**
    * [U8 / B-restart manifest 契约范围] 实际执行引擎 id（引擎域下行）。zcode record
    * 无子 session 文件（磁盘扫描缺员），manifest 是其重启可见性的兜底承载——
@@ -54,10 +59,11 @@ export interface SubagentManifest {
   /**
    * [U8 / B-restart] 引擎自描述定位符（与 SubagentView.engineHandle 同形）：
    * sessionRef 整体透传不枚举内部键（zcode = { sessionId, dbPath }）、eventsPath
-   * 绝对路径、poolKey 隔离池定位。zcode record 重启续聊的锚恢复数据源之一
+   * 绝对路径。zcode record 重启续聊的锚恢复数据源之一
    * （entry engineHandle.sessionRef 为主，本字段为 manifest 孤儿兜底）。
+   * [Batch C-8] poolKey 字段删除（恒 'shared'；存量 manifest 的 poolKey 键读侧忽略）。
    */
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string };
+  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string };
   /**
    * [H2 W1 / D3 缺陷五] 来源身份三字段（与 SubagentView 同名同形——origin/parentRunId/
    * stepIndex）。manifest 源派生视图（manifestToSubagent）缺 parentRunId 时，workflow 成员
@@ -176,10 +182,13 @@ function parseManifest(value: unknown): SubagentManifest | null {
   const mainSessionId = typeof v.mainSessionId === "string"
     ? v.mainSessionId
     : typeof v.rootSessionId === "string" ? v.rootSessionId : undefined;
+  const agent = typeof v.agent === "string"
+    ? v.agent
+    : typeof v.agentName === "string" ? v.agentName : undefined;
   if (
     typeof v.id !== "string" ||
     mainSessionId === undefined ||
-    typeof v.agentName !== "string" ||
+    agent === undefined ||
     typeof v.createdAt !== "number" ||
     typeof v.status !== "string" ||
     !VALID_MANIFEST_STATUSES.has(v.status)
@@ -189,12 +198,14 @@ function parseManifest(value: unknown): SubagentManifest | null {
   const parentSubagentId = typeof v.parentSubagentId === "string"
     ? v.parentSubagentId
     : typeof v.parentRecordId === "string" ? v.parentRecordId : undefined;
-  const { rootSessionId: _root, parentRecordId: _parent, ...rest } = v;
+  const { rootSessionId: _root, parentRecordId: _parent, agent: _agentName, ...rest } = v;
   void _root;
   void _parent;
+  void _agentName;
   return {
     ...rest,
     mainSessionId,
+    agent,
     ...(parentSubagentId !== undefined ? { parentSubagentId } : {}),
   } as unknown as SubagentManifest;
 }
@@ -350,7 +361,7 @@ export class ManifestStore {
    * 旧语义（ADR-035 三分支：manifest 已存在删 tmp / tmp 合法且 manifest 缺失
    * promote / tmp 非法删）已随缓存降级退役——manifest 现为可丢可重建的带水位
    * 纯索引（权威 = record 事件流折叠，重建 = SubagentStore.rebuildIndexes，
-   * [④ 裁决 A]），promote 半写 tmp 只会把陈旧快照复活成「看似权威」的索引，
+   * [④ 裁决 A]），promote 半写 tmp 只会把陈旧快照恢复成「看似权威」的索引，
    * 语义失效；统一**静默删除**全部 tmp（含 0 字节/半写形态——D8 停机窗残留由
    * 本清扫顺带清理）。
    *

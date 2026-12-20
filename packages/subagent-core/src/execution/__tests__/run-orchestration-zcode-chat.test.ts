@@ -226,7 +226,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
 
   it("[B-firstround] zcode 首回合经 startFirstRound：派发 zcode port、resume={subagentId} 无锚、settle 后 settleRound 收口（running-resumable + round+1），非 one-shot 终态化（idle+closedReason='gc'）", async () => {
     const handle = await service.execute({
-      taskPrompt: "zcode cold chat",
+      task: "zcode cold chat",
       slug: "u6b-first",
       engine: "zcode",
     });
@@ -243,20 +243,20 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     // （finalizeEngineOutcome（已删）：status='idle' + closedReason='gc' + round 不推进）
     // 的判别断言
     zcode.runs[0]!.settle("round one done", { sessionId: "sess_cold_1", dbPath: zcodeDb });
-    await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
-    expect(record.executionPhase).toBe("idle");
+    await vi.waitFor(() => expect(record.turnIndex).toBe(1), { interval: 1 });
+    expect(record.status).toBe("idle");
     expect(record.closedReason).toBeUndefined();
     expect(record.result).toBe("round one done");
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_1", dbPath: zcodeDb },
     });
-    expect(record.engineHandle?.poolKey).toBe("shared");
+    expect("poolKey" in (record.engineHandle ?? {})).toBe(false); /* [Batch C-8] poolKey 删除 */
   });
 
   it("[B-routing] 续回合 message 派发到 zcode port（非 pi）：resume 锚携带 engineHandle.sessionRef（cold 形态）", async () => {
     await seedZcodeSession("sess_cold_1");
     const handle = await service.execute({
-      taskPrompt: "zcode cold chat",
+      task: "zcode cold chat",
       slug: "u6b-second",
       engine: "zcode",
     });
@@ -265,11 +265,11 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     // 首回合 run 应答 → handle.data.sessionRef 回填锚（poolKey 恒 'shared' 为持久化
     // 形状成员——SubagentStore engineHandle 断言用 record.engineHandle 自身核对）
     zcode.runs[0]!.settle("round one done", { sessionId: "sess_cold_1", dbPath: zcodeDb });
-    await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
+    await vi.waitFor(() => expect(record.turnIndex).toBe(1), { interval: 1 });
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_1", dbPath: zcodeDb },
     });
-    expect(record.engineHandle?.poolKey).toBe("shared");
+    expect("poolKey" in (record.engineHandle ?? {})).toBe(false); /* [Batch C-8] poolKey 删除 */
 
     // 续回合：message → Continuation → kickOffChatRound 按 record.engine 路由
     await service.chatActions.deliverChatMessage(record, "second round");
@@ -287,21 +287,21 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
   it("[B-routing/回合锚回填] 续回合新 sessionRef 覆写旧锚（cold 每轮换锚）——engineHandle.sessionRef 更新为新一回合 session 且落 entry", async () => {
     await seedZcodeSession("sess_cold_1");
     const handle = await service.execute({
-      taskPrompt: "zcode cold chat",
+      task: "zcode cold chat",
       slug: "u6b-anchor",
       engine: "zcode",
     });
     await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
     const record = recordOf(handle.subagentId);
     zcode.runs[0]!.settle("round one done", { sessionId: "sess_cold_1", dbPath: zcodeDb });
-    await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
+    await vi.waitFor(() => expect(record.turnIndex).toBe(1), { interval: 1 });
 
     await service.chatActions.deliverChatMessage(record, "second round");
     await vi.waitFor(() => expect(zcode.runs.length).toBe(2), { interval: 1 });
     // 第二回合 run 应答 → 新 sessionRef 覆写（补缺语义会把 'sess_cold_1' 残留成锚，
     // 引擎侧下一回合注入的历史就缺最新一回合——本用例锁定覆写）
     zcode.runs[1]!.settle("round two done", { sessionId: "sess_cold_2", dbPath: zcodeDb });
-    await vi.waitFor(() => expect(record.roundIndex).toBe(2), { interval: 1 });
+    await vi.waitFor(() => expect(record.turnIndex).toBe(2), { interval: 1 });
     expect(record.engineHandle).toMatchObject({
       sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb },
     });
@@ -311,7 +311,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     const boundEvents = scanSubagentEvents(record.id).filter((e) => e.type === "record-bound");
     expect(boundEvents.at(-1)).toMatchObject({
       type: "record-bound",
-      engineHandle: { sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb }, poolKey: "shared" },
+      engineHandle: { sessionRef: { sessionId: "sess_cold_2", dbPath: zcodeDb } },
     });
     // 第三回合 resume 锚已推进到新 session（闭环：锚随回合自更新）——seed 新条目对齐
     // 真实形态（库条目在；zcode 锚预检查已退役，seed 与否不再影响派发分流）
@@ -327,14 +327,14 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
   it("[B-routing→modeless] 未注册引擎 id：message 资格引擎轴 fail-closed 拒绝（与 record 无关），不崩宿主", async () => {
     await seedZcodeSession("sess_cold_1");
     const handle = await service.execute({
-      taskPrompt: "zcode cold chat",
+      task: "zcode cold chat",
       slug: "u6b-unreg",
       engine: "zcode",
     });
     await vi.waitFor(() => expect(zcode.runs.length).toBe(1), { interval: 1 });
     const record = recordOf(handle.subagentId);
     zcode.runs[0]!.settle("round one done", { sessionId: "sess_cold_1", dbPath: zcodeDb });
-    await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
+    await vi.waitFor(() => expect(record.turnIndex).toBe(1), { interval: 1 });
 
     // 引擎从 registry 摘除（模拟宿主重启后引擎包不可达的续回合形态）
     clearEngines();
@@ -344,8 +344,8 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
       /cannot continue this subagent by message/,
     );
     // record 不受损（idle 可续，无回合推进）
-    expect(record.roundIndex).toBe(1);
-    expect(record.executionPhase).toBe("idle");
+    expect(record.turnIndex).toBe(1);
+    expect(record.status).toBe("idle");
   });
 
   // ============================================================
@@ -353,7 +353,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
   // ============================================================
 
   it("[防御] pi 缺省路由的会话回合：record.sessionFile 创建即生成并随 ctx.sessionFile 透传（发起即知，不依赖回合末回填）", async () => {
-    const handle = await service.execute({ taskPrompt: "pi chat", slug: "u6b-pi" });
+    const handle = await service.execute({ task: "pi chat", slug: "u6b-pi" });
     await vi.waitFor(() => expect(piEngine.runs.length).toBe(1), { interval: 1 });
     expect(zcode.runs.length).toBe(0);
     const record = recordOf(handle.subagentId);
@@ -363,7 +363,7 @@ describe("U6b：zcode chatMode 的 Continuation 接线（B-firstround + B-routin
     // pi 会话回合协议键形态保持（subagentId 关联键；首回合无锚——[modeless 波1] 恒传）
     expect(piEngine.runs[0]!.ctx.resume).toEqual({ subagentId: record.id });
     piEngine.runs[0]!.settle({ content: "pi round done" });
-    await vi.waitFor(() => expect(record.roundIndex).toBe(1), { interval: 1 });
-    expect(record.executionPhase).toBe("idle");
+    await vi.waitFor(() => expect(record.turnIndex).toBe(1), { interval: 1 });
+    expect(record.status).toBe("idle");
   });
 });

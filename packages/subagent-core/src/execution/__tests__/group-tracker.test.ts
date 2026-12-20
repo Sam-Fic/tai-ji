@@ -22,20 +22,20 @@ import { edgeRec, makeTracker } from "./group-tracker-fixtures.ts";
 describe("边沿 → due → 交付触发", () => {
   it("register（running）不交付；settleRound（idle）后全 idle → 交付一次；未全员落定的边沿零账本读", () => {
     const { tracker, deliveries, readsOf } = makeTracker();
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "running" }), "register");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "running" }), "register");
     expect(deliveries).toHaveLength(0);
-    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "running" }), "register");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", status: "running" }), "register");
     expect(deliveries).toHaveLength(0);
     // [攻击轮 A4] register / round-started 必然 running → 不可能 due → 零账本读（R4）。
     expect(readsOf()).toBe(0);
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "running", roundIndex: 2 }), "round-started");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "running", turnIndex: 2 }), "turn-started");
     expect(readsOf()).toBe(0);
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(0); // sa-b 仍 running
     // [conformance D18] 未全员落定 → 不可能 due：零账本读（廉价判定挡在读前，
     // 不再为注定 not-due 的边沿付全量主 session 文件读）。
     expect(readsOf()).toBe(0);
-    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0]).toMatchObject({ groupId: "g1", delivery: 1 });
     expect(deliveries[0].members.map((m) => m.id).sort()).toEqual(["sa-a", "sa-b"]);
@@ -44,10 +44,10 @@ describe("边沿 → due → 交付触发", () => {
 
   it("交付后同指纹重边沿不重投（本进程受理集 + 账本 covered 双保险）", () => {
     const { tracker, deliveries } = makeTracker();
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(1);
     // 同成员重复边沿（archive 等）→ 同指纹 → 不重投。
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "archived");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "archived");
     expect(deliveries).toHaveLength(1);
   });
 
@@ -55,21 +55,21 @@ describe("边沿 → due → 交付触发", () => {
     const ledger = [
       {
         customType: "subagent-group-notify",
-        details: { groupId: "g1", members: [{ subagentId: "sa-a", epoch: 0, round: 1 }] },
+        details: { groupId: "g1", members: [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }] },
       },
     ];
     const { tracker, deliveries } = makeTracker(ledger);
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(0);
   });
 
   it("续聊推进回合 → 下一次交付（deliver 二次调用，序号 +1）", () => {
     const { tracker, deliveries } = makeTracker();
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(1);
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "running", roundIndex: 1 }), "round-started");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "running", turnIndex: 1 }), "turn-started");
     expect(deliveries).toHaveLength(1); // 重新在途：非全 idle，不交付
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 2 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 2 }), "turn-ended");
     expect(deliveries).toHaveLength(2);
     expect(deliveries[1].delivery).toBe(2);
     expect(deliveries[1].notifyId).not.toBe(deliveries[0].notifyId);
@@ -80,11 +80,11 @@ describe("边沿 → due → 交付触发", () => {
     // 成员 b 先完成回合但交付失败形态未发生（账本空）：b 的 round-idle 已触发过交付？
     // 造形态：b 的 round-idle 在 a skip 边沿之后才来——先验证 skip 边沿不阻断 b。
     tracker.onMemberEdge(
-      edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", stopReason: "interrupted-by-parent" }),
+      edgeRec({ id: "sa-a", groupId: "g1", status: "idle", stopReason: "interrupted-by-parent" }),
       "settled",
     );
     expect(deliveries).toHaveLength(0); // a skip 豁免；b 尚未入表
-    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     // b 的事实未覆盖 → 组交付（a 的 skip 事实不阻断、也不触发）。
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0].groupId).toBe("g1");
@@ -93,12 +93,12 @@ describe("边沿 → due → 交付触发", () => {
   it("skip 边沿先于他员未覆盖事实到达：不提前 return，同边沿即判他员交付", () => {
     const { tracker, deliveries } = makeTracker();
     // b 先 idle 入表（事实未覆盖，但因 a running 不 due）……用两成员交錯构造：
-    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "running" }), "register");
-    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", status: "running" }), "register");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(1); // b 单员即全组 idle → 交付
     // 交付后账本 covered b → 同事实不再重投；a skip 边沿不产生新交付。
     tracker.onMemberEdge(
-      edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", stopReason: "interrupted-by-parent" }),
+      edgeRec({ id: "sa-a", groupId: "g1", status: "idle", stopReason: "interrupted-by-parent" }),
       "settled",
     );
     expect(deliveries).toHaveLength(1);
@@ -106,21 +106,21 @@ describe("边沿 → due → 交付触发", () => {
 
   it("完成回合后被中断（settled 边沿）→ 终局事实触发交付（攻击轮 A3）", () => {
     const { tracker, deliveries } = makeTracker();
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(1); // 回合事实交付，账本 covered a:0:1
     // 用户 cancel：round 无推进，但宿主中断族落定是新事实 → 必须交付（restart 族同理由）。
     tracker.onMemberEdge(
-      edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1, stopReason: "interrupted" }),
+      edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1, stopReason: "interrupted" }),
       "settled",
     );
     expect(deliveries).toHaveLength(2);
-    expect(deliveries[1].members[0]).toMatchObject({ id: "sa-a", round: 1, stopReason: "interrupted" });
+    expect(deliveries[1].members[0]).toMatchObject({ id: "sa-a", turn: 1, stopReason: "interrupted" });
   });
 
   it("崩溃窗对账重放（文件在、通知未投）→ 同幂等键复用既有序号（攻击轮 C / R2）", () => {
     // 账本已有 outbox 条目（受理已落投递日志、notify 未落账的崩溃窗）→ 重放键命中既有 n。
     // 幂等键与 tracker 同源推导（groupDoneKey × groupFingerprint）。
-    const notifyId = groupDoneKey("g1", groupFingerprint([{ id: "sa-a", epoch: 0, round: 1 }]));
+    const notifyId = groupDoneKey("g1", groupFingerprint([{ id: "sa-a", reopenGeneration: 0, turn: 1 }]));
     const entries = [
       {
         customType: "delivery-port-outbox",
@@ -128,7 +128,7 @@ describe("边沿 → due → 交付触发", () => {
       },
     ];
     const { tracker, deliveries } = makeTracker(entries);
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(1);
     expect(deliveries[0].delivery).toBe(1); // 复用账本既有 n，不产生新序号
     expect(deliveries[0].notifyId).toBe(notifyId);
@@ -137,13 +137,13 @@ describe("边沿 → due → 交付触发", () => {
   it("restart 族与用户 cancel 不跳（组仍交付）", () => {
     const { tracker, deliveries } = makeTracker();
     tracker.onMemberEdge(
-      edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", stopReason: "interrupted-by-restart", roundIndex: 0 }),
+      edgeRec({ id: "sa-a", groupId: "g1", status: "idle", stopReason: "interrupted-by-restart", turnIndex: 0 }),
       "settled",
     );
     expect(deliveries).toHaveLength(1);
     const t2 = makeTracker();
     t2.tracker.onMemberEdge(
-      edgeRec({ id: "sa-b", groupId: "g2", executionPhase: "idle", stopReason: "interrupted", roundIndex: 0 }),
+      edgeRec({ id: "sa-b", groupId: "g2", status: "idle", stopReason: "interrupted", turnIndex: 0 }),
       "settled",
     );
     expect(t2.deliveries).toHaveLength(1);
@@ -151,21 +151,21 @@ describe("边沿 → due → 交付触发", () => {
 
   it("归属判据（G4）：非本派发者（parentSubagentId ≠ baseline）不入表；本派发者成员正常入表", () => {
     const { tracker, deliveries } = makeTracker([
-      { customType: "subagent-group-notify", details: { groupId: "g1", members: [{ subagentId: "sa-b", epoch: 0, round: 1 }] } },
+      { customType: "subagent-group-notify", details: { groupId: "g1", members: [{ subagentId: "sa-b", reopenGeneration: 0, turn: 1 }] } },
     ], "sa-parent");
     // 顶层进程 baseline=sa-parent 形态下，无父 record 不属本派发者 → 不入表不交付。
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", parentSubagentId: undefined, executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", parentSubagentId: undefined, status: "idle", turnIndex: 1 }), "turn-ended");
     expect(tracker.memberCount("g1")).toBe(0);
     expect(deliveries).toHaveLength(0);
     // 本派发者成员（parent === baseline）入表；事实已 covered → 不交付（只验归属面）。
-    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", parentSubagentId: "sa-parent", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", parentSubagentId: "sa-parent", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(tracker.memberCount("g1")).toBe(1);
     expect(deliveries).toHaveLength(0);
   });
 
   it("无 groupId 的边沿直接忽略（无组路径零开销）", () => {
     const { tracker, deliveries } = makeTracker();
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(deliveries).toHaveLength(0);
   });
 
@@ -178,7 +178,7 @@ describe("边沿 → due → 交付触发", () => {
       },
     });
     expect(() =>
-      tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle"),
+      tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended"),
     ).not.toThrow();
     expect(loggerMock.error).toHaveBeenCalled();
   });
@@ -187,8 +187,8 @@ describe("边沿 → due → 交付触发", () => {
 describe("memberCount / groupStats（派发前上限校验读数）", () => {
   it("含已出册成员（组身份不随 archive 消失）；running 计数反映在途", () => {
     const { tracker } = makeTracker();
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "running" }), "register");
-    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "running" }), "register");
+    tracker.onMemberEdge(edgeRec({ id: "sa-b", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
     expect(tracker.memberCount("g1")).toBe(2);
     expect(tracker.groupStats("g1")).toEqual({ size: 2, running: 1 });
     expect(tracker.memberCount("g-none")).toBe(0);
@@ -199,16 +199,16 @@ describe("memberCount / groupStats（派发前上限校验读数）", () => {
 describe("session_start 对账（reconcileGroups 整表替换 + covered 判定）", () => {
   it("整表替换：旧表清空 + 重建事实进表 + due 即补投", () => {
     const ledger = [
-      { customType: "subagent-group-notify", details: { groupId: "g-old", members: [{ subagentId: "sa-stale", epoch: 0, round: 9 }] } },
+      { customType: "subagent-group-notify", details: { groupId: "g-old", members: [{ subagentId: "sa-stale", reopenGeneration: 0, turn: 9 }] } },
     ];
     const { tracker, deliveries } = makeTracker(ledger);
-    tracker.onMemberEdge(edgeRec({ id: "sa-stale", groupId: "g-old", executionPhase: "idle", roundIndex: 9 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-stale", groupId: "g-old", status: "idle", turnIndex: 9 }), "turn-ended");
     expect(tracker.memberCount("g-old")).toBe(1);
     expect(deliveries).toHaveLength(0); // 旧组事实已 covered
     tracker.reconcileGroups(
       new Map([["g1", [
-        { id: "sa-a", epoch: 0, round: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 },
-        { id: "sa-b", epoch: 0, round: 1, status: "idle", slug: "b", agent: "w", startedAt: 1 },
+        { id: "sa-a", reopenGeneration: 0, turn: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 },
+        { id: "sa-b", reopenGeneration: 0, turn: 1, status: "idle", slug: "b", agent: "w", startedAt: 1 },
       ]]]),
     );
     expect(tracker.memberCount("g-old")).toBe(0);
@@ -224,8 +224,8 @@ describe("session_start 对账（reconcileGroups 整表替换 + covered 判定�
         details: {
           groupId: "g1",
           members: [
-            { subagentId: "sa-a", epoch: 0, round: 1 },
-            { subagentId: "sa-b", epoch: 0, round: 1 },
+            { subagentId: "sa-a", reopenGeneration: 0, turn: 1 },
+            { subagentId: "sa-b", reopenGeneration: 0, turn: 1 },
           ],
         },
       },
@@ -233,8 +233,8 @@ describe("session_start 对账（reconcileGroups 整表替换 + covered 判定�
     const { tracker, deliveries } = makeTracker(ledger);
     tracker.reconcileGroups(
       new Map([["g1", [
-        { id: "sa-a", epoch: 0, round: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 },
-        { id: "sa-b", epoch: 0, round: 1, status: "idle", slug: "b", agent: "w", startedAt: 1 },
+        { id: "sa-a", reopenGeneration: 0, turn: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 },
+        { id: "sa-b", reopenGeneration: 0, turn: 1, status: "idle", slug: "b", agent: "w", startedAt: 1 },
       ]]]),
     );
     expect(deliveries).toHaveLength(0);
@@ -244,10 +244,10 @@ describe("session_start 对账（reconcileGroups 整表替换 + covered 判定�
     // collect_results 收取路径：通知不落账（不进 push 管线），账本 = 受理日志 + 收取终局。
     // covered 必须从 ack 回指 outbox 载荷补齐——缺席会让每次 session_start 对账重投
     // 并先写孤儿序号文件（port 侧判重只吞通知不回收文件）。
-    const notifyId = groupDoneKey("g1", groupFingerprint([{ id: "sa-a", epoch: 0, round: 1 }]));
+    const notifyId = groupDoneKey("g1", groupFingerprint([{ id: "sa-a", reopenGeneration: 0, turn: 1 }]));
     const outboxEntry = {
       customType: "delivery-port-outbox",
-      data: { v: 2, id: notifyId, payload: { kind: "custom", customType: "subagent-group-notify", content: "", display: true, details: { groupId: "g1", delivery: 1, members: [{ subagentId: "sa-a", epoch: 0, round: 1 }] } } },
+      data: { v: 2, id: notifyId, payload: { kind: "custom", customType: "subagent-group-notify", content: "", display: true, details: { groupId: "g1", delivery: 1, members: [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }] } } },
     };
     const withAck = makeTracker([
       outboxEntry,
@@ -256,7 +256,7 @@ describe("session_start 对账（reconcileGroups 整表替换 + covered 判定�
     withAck.tracker.reconcileGroups(
       new Map([[
         "g1",
-        [{ id: "sa-a", epoch: 0, round: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 }],
+        [{ id: "sa-a", reopenGeneration: 0, turn: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 }],
       ]]),
     );
     expect(withAck.deliveries).toHaveLength(0); // covered 补齐 → 不重投（文件写在 deliver 内，不投即不写）
@@ -266,7 +266,7 @@ describe("session_start 对账（reconcileGroups 整表替换 + covered 判定�
     withoutAck.tracker.reconcileGroups(
       new Map([[
         "g1",
-        [{ id: "sa-a", epoch: 0, round: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 }],
+        [{ id: "sa-a", reopenGeneration: 0, turn: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 }],
       ]]),
     );
     expect(withoutAck.deliveries).toHaveLength(1);
@@ -282,8 +282,8 @@ describe("session_start 对账（reconcileGroups 整表替换 + covered 判定�
       new Map([[
         "g1",
         [
-          { id: "sa-a", epoch: 0, round: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 },
-          { id: "sa-b", epoch: 0, round: 1, status: "idle", slug: "b", agent: "w", startedAt: 1 },
+          { id: "sa-a", reopenGeneration: 0, turn: 1, status: "idle", slug: "a", agent: "w", startedAt: 1 },
+          { id: "sa-b", reopenGeneration: 0, turn: 1, status: "idle", slug: "b", agent: "w", startedAt: 1 },
         ],
       ]]),
     );

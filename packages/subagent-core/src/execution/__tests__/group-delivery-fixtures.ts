@@ -28,13 +28,13 @@ export function makeFakePort() {
 
 /** 成员事实便捷构造。 */
 export function fact(over: Partial<TrackedGroupMember> & { id: string }): TrackedGroupMember {
-  return { epoch: 0, round: 1, status: "idle", slug: over.id, agent: "worker", startedAt: 1000, ...over };
+  return { reopenGeneration: 0, turn: 1, status: "idle", slug: over.id, agent: "worker", startedAt: 1000, ...over };
 }
 
 /** deps 假体（成员全文来自内存表；artifactsDir 由调用方注入）。 */
 /** deps 假体（成员全文来自内存表；artifactsDir 由调用方注入）。fulls 值类型 =
  *  GroupDeliveryDeps.fullRecordOf 的窄面（[conformance MF-2] lastRound 判据子集）。 */
-export function makeDeps(dir: string, fulls: Record<string, { result?: string; error?: string; lastRound?: { failure?: { raw?: string } | undefined }; sessionFile?: string; startedAt?: number; endedAt?: number; model?: string; slug?: string; agent?: string }> = {}): GroupDeliveryDeps {
+export function makeDeps(dir: string, fulls: Record<string, { result?: string; error?: string; lastTurn?: { failure?: { raw?: string } | undefined }; sessionFile?: string; startedAt?: number; endedAt?: number; model?: string; slug?: string; agent?: string }> = {}): GroupDeliveryDeps {
   return {
     fullRecordOf: (id) => fulls[id],
     artifactsDir: () => dir,
@@ -54,8 +54,8 @@ export function fileMember(over: Partial<GroupResultFileMember> & { index: numbe
     slug: over.subagentId,
     agent: "worker",
     status: "ok",
-    epoch: 0,
-    round: 1,
+    reopenGeneration: 0,
+    turn: 1,
     ...over,
   };
 }

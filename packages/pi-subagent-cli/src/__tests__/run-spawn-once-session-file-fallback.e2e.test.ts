@@ -109,7 +109,7 @@ function baseParams(): SpawnRunParams {
   return {
     subagentId: "rec-warn-e2e",
     task: "session file 全 miss 形态的任务 prompt",
-    agentName: "warn-agent",
+    agent: "warn-agent",
     model: "prov/model-1",
     sessionDir,
     cwd: rootDir,
