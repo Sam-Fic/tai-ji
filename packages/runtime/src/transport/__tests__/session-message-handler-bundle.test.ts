@@ -12,12 +12,11 @@ import type { IManagedSessionView } from '../../services/session/types.js'
 import type { IPiEngine } from '../../services/ports/pi-engine.js'
 import type { SkillInjector, SkillInjectionResult } from '../../services/session/skill-injector.js'
 import type { DeliveryHandleV2 } from '@zhushanwen/session-delivery'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
-import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 import type { EditResendOutcome } from '../../services/session/edit-resend-orchestrator.js'
 
 /** 有状态内存 outbox store 替身（裸 registry 装配用；save 后 load 必须回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -37,7 +36,7 @@ describe('session-message-handler-client-uuid', () => {
 /**
  * 签发入口 messageId 形态校验单测（[消息域重构] wire 字段收口：runtime WS handler 边界 fail-closed，
  * registry isDeliveryClientId 单点谓词——裸 uuid 新单形态 + legacy `u-<uuid>` 前缀只读
- * 兼容，i 旗标容忍历史大写 hex）。
+ * 兼容，严格小写（与 isMessageId 同口径，大写 hex 不接受）。
  *
  * 覆盖四入口的拒绝面与放行面：
  * - session.editAndResend：畸形 messageId → invalid_payload，编排零调用（树操作/受理之前）

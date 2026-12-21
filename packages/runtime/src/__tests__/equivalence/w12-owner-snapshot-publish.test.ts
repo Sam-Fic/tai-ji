@@ -484,7 +484,7 @@ describe('W12→W18 阶段 5：session.workflowUpdate 数据源 = entry 扫描�
 
     // 证伪影子路径：事件 payload 不再进任何数据缓存——无 session.workflowUpdate 帧产出
     expect(frames.filter((m) => m.type === 'session.workflowUpdate')).toHaveLength(0)
-    // [E28 收口] workflow-子代理条目失效信号退役：workflow 域边沿换运行日志收敛边沿
+    // [E28 收口] workflow-record 条目失效信号退役：workflow 域边沿换运行日志收敛边沿
     // （B11①：tool-call-end 与 workflow-result 都是「运行日志已有新帧」的确定性事实，
     // 触发一次事件源核对）；record-entry-appended 保持任意 customType 透传（消费方
     // invalidateRecordEntries 三族门内 no-op）。

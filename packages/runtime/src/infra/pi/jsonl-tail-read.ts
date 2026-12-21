@@ -16,10 +16,14 @@
 import { closeSync, openSync, readSync } from 'node:fs'
 import { toErrorMessage } from '../../utils/errors.js'
 
+const TAIL_WINDOW_KIB = 64
+const TAIL_WINDOW_UNIT_BYTES = 1024
 /** 尾窗初始大小（字节，64 KiB）：行首校验的常规 JSONL 行完全覆盖，不触扩窗。 */
-const DEFAULT_TAIL_WINDOW_BYTES = 64 * 1024
+const DEFAULT_TAIL_WINDOW_BYTES = TAIL_WINDOW_KIB * TAIL_WINDOW_UNIT_BYTES
 /** 行首越窗时的扩窗倍率（指数扩窗，8×）：窗口不足的文件几分钟内收敛到全文件覆盖。 */
 const DEFAULT_TAIL_WINDOW_GROWTH = 8
+/** 扩窗倍率下界：growthFactor <= 1 时 window 不推进（恒 'truncated' → 同步死循环）。 */
+const MIN_TAIL_WINDOW_GROWTH = 2
 
 /** 读取结果：ok（line=null = 空文件）/ unreadable（open 或 read 阶段失败）。 */
 export type JsonlTailReadResult =
@@ -54,7 +58,8 @@ export function readJsonlTailVerifiableLine(
   options?: { initialWindowBytes?: number; growthFactor?: number },
 ): JsonlTailReadResult {
   let window = options?.initialWindowBytes ?? DEFAULT_TAIL_WINDOW_BYTES
-  const growth = options?.growthFactor ?? DEFAULT_TAIL_WINDOW_GROWTH
+  // growthFactor <= 1 时扩窗不推进（window 恒定 + 恒 'truncated' → 同步死循环），归一为至少 2 倍。
+  const growth = Math.max(MIN_TAIL_WINDOW_GROWTH, options?.growthFactor ?? DEFAULT_TAIL_WINDOW_GROWTH)
   for (;;) {
     const start = Math.max(0, fileSize - window)
     let fd: number

@@ -645,6 +645,18 @@ describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 deta
     expect(plain).not.toHaveProperty('stopReason')
   })
 
+  it('[Batch C-5/B-3 兼容读] 旧落盘成员键 epoch/round 归一为 reopenGeneration/turn', () => {
+    const legacyMember = {
+      index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
+      epoch: 2, round: 3, chars: 120, lineStart: 3, lineEnd: 9,
+    }
+    const parsed = parseSubagentGroupNotifyDetails({ ...base, members: [legacyMember] })
+    expect(parsed?.members[0]).toEqual(expect.objectContaining({ reopenGeneration: 2, turn: 3 }))
+    // 新键优先：新旧键同在时取新键
+    const both = parseSubagentGroupNotifyDetails({ ...base, members: [member({ epoch: 9, round: 9 })] })
+    expect(both?.members[0]).toEqual(expect.objectContaining({ reopenGeneration: 0, turn: 1 }))
+  })
+
   it('顶层未知键投影时剥离不拒帧；成员内未知键（additionalProperties:false）→ 整帧 null', () => {
     const parsed = parseSubagentGroupNotifyDetails({ ...base, extra: 'x' })
     expect(parsed).toEqual(expect.objectContaining({ groupId: 'grp-1' }))

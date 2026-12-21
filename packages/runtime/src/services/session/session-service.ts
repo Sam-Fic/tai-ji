@@ -15,7 +15,7 @@
  * 打断模块环(子模块 → 窄接口 → Facade implements,单向)。launch 参数组装四方法
  * (getSkillPaths/getExtensionPaths/getReplaceSystemPrompt/getLaunchPresetOptions)S6 迁出
  * launch-params.ts 纯函数族,本 Facade 保留一行委托(窄接口声明不变)。
- * onSessionRegistered 订阅接线在构造器(组装根):S5/S6 后订阅者是 projection/子代理
+ * onSessionRegistered 订阅接线在构造器(组装根):S5/S6 后订阅者是 projection/records
  * 域模块自身(设计 D2③「换订阅者」),Facade 仅保留 reconciler 对账订阅;按迁移前
  * initializeManagedSession 体内顺序执行(播种 → 子代理注册 → reconciler)。
  *
@@ -464,7 +464,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    *   this.dispatcher，惰性求值（restore 发生在全部组装后，dispatcher 已就绪）；
    *   projection / 子代理实例必须先构造后 subscribe。
    * - onSessionRegistered 订阅顺序（组装根，S3 seam→S5/S6 换订阅者，设计 D2②）：
-   *   projection（W7 播种）→ 子代理（W18 缓存注册）→ reconciler（U6 对账，
+   *   projection（W7 播种）→ records（W18 缓存注册）→ reconciler（U6 对账，
    *   fire-and-forget）→ checkpoint（D3）旁路订阅（原 D5 mirror 订阅已随
    *   inflight-mirror 模块删除）——「播种 → 子代理注册 → 对账」顺序与迁移前
    *   Facade 订阅体内顺序逐一等价，不得重排。
@@ -669,7 +669,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     })
 
     // 消息撤回编排域（message-revoke D2，U4）：deps 窄注入——occupancy 经 lifecycle 只读侧、
-    // workflow 检查经子代理磁盘扫描（W17 workflow-子代理 entry，run 启动冷路径立即落盘）、
+    // workflow 检查经子代理磁盘扫描（W17 workflow-record entry，run 启动冷路径立即落盘）、
     // 信令经 dispatcher.sendSystemCommand 旁路。
     this.revokeOrchestrator = new RevokeOrchestrator({
       getSession: (sessionId) => this.lifecycle.get(sessionId),
@@ -1352,15 +1352,15 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.lastViewedAtBySession.delete(sessionId)
   }
 
-  // ── W18：子代理 entry 派生缓存（S6 迁出至 session-records.ts；interpreter 经组合根
+  // ── W18：record entry 派生缓存（S6 迁出至 session-records.ts；interpreter 经组合根
   // index.ts:406 经本委托到达——u-s5 同款形态）──
 
-  /** W18：子代理 entry 失效信号入口（实现迁 session-records.ts，防抖与 cursor 三路径详见该模块）。 */
+  /** W18：record entry 失效信号入口（实现迁 session-records.ts，防抖与 cursor 三路径详见该模块）。 */
   invalidateRecordEntries(sessionId: string, customType: string): void {
     return this.records.invalidateRecordEntries(sessionId, customType)
   }
 
-  /** [reload-closeout D2] 送达水位对账入口（实现与扫描域门见 session-子代理同名方法）。 */
+  /** [reload-closeout D2] 送达水位对账入口（实现与扫描域门见 session-records同名方法）。 */
   reconcileRecordEntries(sessionId: string): void {
     return this.records.reconcileRecordEntries(sessionId)
   }
@@ -1368,7 +1368,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   /** [B11① 尾帧收敛边沿] workflow 域运行日志事件源核对（实现迁 session-records.ts，语义见该模块）。 */
   reconcileWorkflowRunLog(sessionId: string): void { return this.records.reconcileWorkflowRunLog(sessionId) }
 
-  /** [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（实现见 session-子代理同名方法）。 */
+  /** [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（实现见 session-records同名方法）。 */
   invalidateProjectionAfterImport(sessionId: string): void { return this.records.invalidateProjectionAfterImport(sessionId) }
 
   /**

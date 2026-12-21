@@ -183,7 +183,7 @@ export class AttachmentStore {
    * attachSegmentsSidecar 受理直写入口）；旧 clientUuid/deferEntryId 键只读兼容——去重
    * 判定经 shared segmentsEntryMessageId 单点（先 messageId，后旧键剥前缀归一），读侧
    * 历史条目（renderer 旧通道写入）不迁移不重写。
-   * [prune RV-10] 返回 evicted（本次写入淘汰的最旧条目数，0 = 无淘汰）；写失败仍 throw。
+   * [prune RV-10] 返回 evicted（本次写入淘汰的最旧条目数，0 = 无淘汰；调用方 fire-and-forget，无 RPC 回执）；写失败仍 throw。
    * atomic 写（tmp + rename），Windows EPERM/ENOTEMPTY 兜底 unlink+retry（原样搬自 main，TC3 零削弱）。
    */
   async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }> {
@@ -219,7 +219,8 @@ async function writeSegmentsEntry(sessionId: string, entry: SegmentsMetadataEntr
     // [prune RV-10] 上界失败形态从「静默永久降级」改为 drop-oldest 淘汰：满 512 条 /
     // 4MB 后的新条目不再恒被拒绝（客户端 fire-and-forget，拒绝 = 用户零可见信号、此后
     // 全部结构化消息重载退化纯文本），而是从最旧条目起淘汰到新条目可写入，warn 一次
-    // （含淘汰原因与条数）；RPC 回执带 evicted 原因字段。badge 语义影响（最旧结构化段
+    // （含淘汰原因与条数，仅 warn 留痕）；fire-and-forget 直写，无 RPC 回执（原 evicted 回执
+    // 随 session.writeSegments RPC 退役）。badge 语义影响（最旧结构化段
     // 不再重放）在 api.md「配置」节 segments sidecar 行声明。
     const evicted = idx < 0 ? enforceSegmentsSidecarCaps(file, entryBytes, sessionId) : 0 // PRUNE4-RV10-SIDECAR-DROP-OLDEST
     if (idx >= 0) file.entries[idx] = entry
@@ -234,14 +235,12 @@ async function writeSegmentsEntry(sessionId: string, entry: SegmentsMetadataEntr
 
 /**
  * runtime 受理直写入口（消息域重构：segments sidecar 主键 messageId，写侧从 renderer
- * writeSegments 通道收敛到 runtime 受理链）：投递受理（session-delivery-registry.submit
+ * writeSegments 通道收敛到 runtime 受理链）：投递受理（session-delivery-registry.attachSegments
  * 受理路径）调用本函数，把原始 segments 快照按 messageId 落盘——重开/历史读链按同一
  * messageId 回填 badge（entry-tree-builder backfillSegments 单键链，旧键只读兼容）。
  *
- * 接线点报告（registry 文件不在本节点 writes）：registry 提交受理后、出站投递前，以
- * record.messageId + input.segments 调本入口（fire-and-forget，写失败 warn 不阻断投递——
- * badge 回填是增强面非投递正确性）；接线落地前旧 renderer writeSegments RPC 通道
- * （session-message-handler handleSessionWriteSegments → writeSegmentsMetadata）仍在役。
+ * 调用点 = registry attachSegments（fire-and-forget，写失败 warn 不阻断投递——badge 回填
+ * 是增强面非投递正确性）；旧 renderer writeSegments RPC 通道已随消息域重构退役。
  */
 export async function attachSegmentsSidecar(
   sessionId: string,

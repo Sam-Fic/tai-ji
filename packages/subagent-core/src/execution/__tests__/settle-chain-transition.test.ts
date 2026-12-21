@@ -10,7 +10,7 @@
 // 3. finalizeFailed / finalizeAborted（SubagentLifecycle）workflow origin 分支：失败/
 //    取消 → 同一收尾单点（静默吞失败路径的间接接入面）。
 // 4. 直写通道删除断言（机器检查）：读两个领地源文件断言 workflow origin 直写对
-//    （trySettleLegacyClosed(子代理 + 内联 finalizeRecord 对）不再存在于
+//    （trySettleLegacyClosed(record + 内联 finalizeRecord 对）不再存在于
 //    run-orchestration / subagent-lifecycle——收尾后唯一剩余点在持久化层 settle 原语。
 //
 // doFinalizeRecord 经 vi.mock 拦截（避免真实 manifest/archive 写侧）；运行日志面
@@ -74,7 +74,7 @@ import { clearEngines } from "../engine/registry.ts";
 
 // ── helpers ──────────────────────────────────────────────────
 
-/** workflow origin 的 running 子代理（真实两态机——CAS/终态断言全真）。 */
+/** workflow origin 的 running record（真实两态机——CAS/终态断言全真）。 */
 function makeWorkflowRecord(id: string): SubagentState {
   return createSubagentState(id, {
     agent: "reviewer",
@@ -141,7 +141,7 @@ describe("settleOneShotTurn 经收尾单点（workflow origin）", () => {
     return { orchestration, finalizeRecord };
   }
 
-  it("成功 → 子代理 idle + closedReason=gc + finalizeRecord('closed','gc')", async () => {
+  it("成功 → record idle + closedReason=gc + finalizeRecord('closed','gc')", async () => {
     const { orchestration, finalizeRecord } = makeOrchestration();
     const record = makeWorkflowRecord("sa-so-1");
 
@@ -195,7 +195,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     return lifecycle;
   }
 
-  it("finalizeFailed → 子代理 idle + closedReason=gc + 合成 failed result（不 re-throw）", async () => {
+  it("finalizeFailed → record idle + closedReason=gc + 合成 failed result（不 re-throw）", async () => {
     const lifecycle = makeLifecycle();
     const record = makeWorkflowRecord("sa-ff-1");
 
@@ -207,7 +207,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     expect(record.closedReason).toBe("gc");
   });
 
-  it("finalizeAborted → 子代理 idle + closedReason=cancelled", async () => {
+  it("finalizeAborted → record idle + closedReason=cancelled", async () => {
     const lifecycle = makeLifecycle();
     const record = makeWorkflowRecord("sa-fa-1");
 
@@ -261,7 +261,7 @@ describe("直写通道删除断言（grep 等价的机器检查）", () => {
     expect(source).toContain("settleWorkflowRecord(record, cancelledResult");
   });
 
-  it("收尾单点唯一性：trySettleLegacyClosed(子代理 + finalizeRecord 委托仅存在于持久化层 settle 原语", () => {
+  it("收尾单点唯一性：trySettleLegacyClosed(record + finalizeRecord 委托仅存在于持久化层 settle 原语", () => {
     // [D1 拆边 Class C] settleWorkflowRecord 下沉 execution/persistence/subagent-execution.ts
     // （记录级原语，零编排语义）——唯一剩余点在持久化层，编排层不再持有写侧。
     const record = fs.readFileSync(path.join(here, "../persistence/subagent-execution.ts"), "utf8");
@@ -821,6 +821,18 @@ describe("classifySubagentEntryData（v2-only）", () => {
     }
   });
 
+  it("[Batch B-2 兼容读] 旧终态条目 outcome 键归一为 turnOutcome 并剥离旧键", () => {
+    const { turnOutcome: _drop, ...rest } = V2_SETTLED;
+    void _drop;
+    const legacy = { ...rest, outcome: "cancelled" };
+    const result = classifySubagentEntryData(JSON.parse(JSON.stringify(legacy)) as unknown);
+    expect(result.ok).toBe(true);
+    if (result.ok && result.entry.kind === "settled") {
+      expect(result.entry.turnOutcome).toBe("cancelled");
+      expect("outcome" in (result.entry as unknown as Record<string, unknown>)).toBe(false);
+    }
+  });
+
   it("播种条目经 JSON round-trip 后仍判 ok（落盘形态 = 分类侧输入）", () => {
     const seeded = v2Entries(makeRecord({ status: "idle", stopReason: "completed", endedAt: 2000 }));
     expect(seeded).toHaveLength(2);
@@ -1226,7 +1238,7 @@ describe("checkSubagentStatusProjection / assertStatusProjection：正常相等�
     expect(verdict.expected).toBe("running");
   });
 
-  it("空事件流 + 子代理 idle → 报红（出生即 running）", () => {
+  it("空事件流 + record idle → 报红（出生即 running）", () => {
     expect(checkSubagentStatusProjection({ status: "idle" }, []).ok).toBe(false);
   });
 

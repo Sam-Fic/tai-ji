@@ -217,6 +217,20 @@ describe("账本解析（readGroupLedger）", () => {
     expect(ledger.deliveryNumberOf("g1", "missing")).toBeUndefined();
   });
 
+  it("[Batch C-5/B-3 兼容读] 旧落盘成员键 epoch/round 归一 → covered 键与新键同值", () => {
+    const ledger = readGroupLedger([
+      {
+        customType: "subagent-group-notify",
+        details: {
+          groupId: "g1", notifyId: "group-done:g1:k1", delivery: 1,
+          members: [{ subagentId: "sa-a", epoch: 1, round: 2, stopReason: "interrupted" }],
+        },
+      },
+    ]);
+    expect(ledger.covered("g1").has(memberFactKey("sa-a", 1, 2))).toBe(true);
+    expect(ledger.covered("g1").has(`${memberFactKey("sa-a", 1, 2)}:interrupted`)).toBe(true);
+  });
+
   it("同幂等键的 outbox + notify 双介质归并只计 1（攻击轮 A1：序号连续不跳号）", () => {
     // 真实落盘形态：一次交付先落 outbox（port.deliver 受理）再落 notify 条目；
     // 双计会把下一交付序号推成 3（1,3,5… 跳号）。

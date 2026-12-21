@@ -1035,7 +1035,7 @@ export function ensureStreamSubscription(
       }
       try {
         // [chat-log T-a1] message.* 帧统一经 store.applyRecord（记录顺序门控）——live push 与
-        // 订阅回放（subscribeSession 子代理 → routeInbound → 本 handler）同一入口；无 seq 帧
+        // 订阅回放（subscribeSession records → routeInbound → 本 handler）同一入口；无 seq 帧
         // 走兼容路径行为不变。applyMessageEvent 已内部委托 applyRecord（别名保留）。
         chat.applyRecord(sid, msg)
       } catch (e) {

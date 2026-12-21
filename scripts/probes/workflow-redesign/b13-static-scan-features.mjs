@@ -333,7 +333,7 @@ assertFilePresent("B13-P8", "packages/subagent-core/src/workflow2/engine/engine.
 assertFilePresent("B13-P9", "extensions/universal/subagent-workflow/src/workflow2/tools.ts");
 
 // [E28 收口] runtime 旧读臂 legacy_format_unsupported 在场断言（裁决 2=A 结构化
-// 拒读的真实落点——session-子代理路由层 + shared 协议闭集双锚）
+// 拒读的真实落点——session-records路由层 + shared 协议闭集双锚）
 {
   const routingSrc = readFileSync(join(repoRoot, "packages/runtime/src/services/session/session-records.ts"), "utf8");
   if (!routingSrc.includes("legacy_format_unsupported")) {

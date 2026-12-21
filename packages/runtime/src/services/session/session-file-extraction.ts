@@ -122,7 +122,7 @@ export interface RecordFamilyScanResult {
    * 扫描到达的字节偏移（下一轮续读起点，恒落在完整行边界——末段无尾随换行的残行
    * 不计入，等下次拼齐；恰无尾随换行的完整末行例外：可整体解析即消费，游标推进到
    * EOF）。append-only 前提下游标只经实际读取推进，size 与游标相等
-   * 即「已读到文件尾」（零重算核对判据，见 session-子代理续读核对）。
+   * 即「已读到文件尾」（零重算核对判据，见 session-records续读核对）。
    */
   nextOffset: number
   /** true = 文件 size 小于 startOffset（截断/重写形态——调用方唯一应整体重建的场景）。 */
@@ -142,7 +142,7 @@ export interface RecordFamilyScanResult {
  *
  * [U3 分片扫描] opts.maxBytes = 单片软预算：本片最多推进的字节量（到完整行边界即
  * 停，hasMore: true）。异步整建/续读任务按片调度（片间让出事件循环——单片同步块
- * 有界，预算语义见 session-子代理 QUERY_SYNC_BUDGET_BYTES）。软预算在行尾兑现：
+ * 有界，预算语义见 session-records QUERY_SYNC_BUDGET_BYTES）。软预算在行尾兑现：
  * 残行跨预算时本片推进到该行末尾（超支 ≤ 一行；会话行无 MB 级形态，登记为边界
  * 语义非风险）。缺省 = 单片读全程（既有语义不变）。
  *
@@ -299,10 +299,10 @@ function collectRecordFamilyLine(filePath: string, line: string, entries: unknow
  * 行边界停），片间经 setTimeout(0) 让出事件循环（macrotask 切片——后续片在下一次事件
  * 循环空闲时执行，查询应答与 /health 等请求可交错；vitest fake timers 可确定性驱动）。
  * 到文件尾（或 truncated / 超界 null）即止，不追任务执行期间的新追加——游标推进到
- * 扫描时点 EOF，剩余增量留给下一轮核对（收敛语义，见 session-子代理异步读入任务）。
+ * 扫描时点 EOF，剩余增量留给下一轮核对（收敛语义，见 session-records异步读入任务）。
  *
  * 单源义务：分片调度节奏（片大小与让出原语）只有这一份——异步整建（events-projection
- * buildInSegments）与超预算续读（session-子代理异步任务）两个消费方共用，防两处漂移。
+ * buildInSegments）与超预算续读（session-records异步任务）两个消费方共用，防两处漂移。
  */
 export async function* scanRecordFamilyInSegments(
   filePath: string,

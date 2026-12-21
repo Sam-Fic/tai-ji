@@ -1,6 +1,6 @@
 // src/execution/engine/common/session-view-service.ts
 //
-// 非 pi 引擎子代理的 GUI 历史详情读取链单一实现（dual-track-convergence D1：
+// 非 pi 引擎 record 的 GUI 历史详情读取链单一实现（dual-track-convergence D1：
 // 读取链收敛）。收敛三段：①两级降级链编排（引擎原生 reader → outcome-only）
 // ②SessionView → HistoryMessage[] 派生视图（原 runtime 手写版）③引擎分发（reader
 // registry 查表，取代引擎 id 硬编码分支——接入第三引擎 runtime 零改动）。
@@ -56,10 +56,10 @@ const DEFAULT_ENGINE_ID = "pi";
 const OUTCOME_PLACEHOLDER_TEXT = "(no outcome recorded)";
 
 // ============================================================
-// 引擎 id 提取（子代理路由段）
+// 引擎 id 提取（record 路由段）
 // ============================================================
 
-/** 引擎路由裁决的输入范围（子代理快照与 SubagentState 均结构满足）。 */
+/** 引擎路由裁决的输入范围（record 快照与 SubagentState 均结构满足）。 */
 export interface EngineRouteSource {
   /** record.engine（'pi' | 'zcode' | ...；缺席 = pi 缺省）。 */
   engine?: unknown;
@@ -67,19 +67,19 @@ export interface EngineRouteSource {
   engineHandle?: unknown;
 }
 
-/** 子代理引擎身份缺失（有原生锚、无 engine 字段）的机器可判别错误码。 */
+/** record 引擎身份缺失（有原生锚、无 engine 字段）的机器可判别错误码。 */
 export const RECORD_ENGINE_IDENTITY_MISSING_CODE = "record_engine_identity_missing";
 
 /**
- * 引擎路由段损坏错误：子代理带原生引擎锚却没有可用的 engine 字段（写侧身份域丢失）。
+ * 引擎路由段损坏错误：record 带原生引擎锚却没有可用的 engine 字段（写侧身份域丢失）。
  *
- * 抛出而非回落 pi：原生引擎子代理的历史/续聊面在引擎自有会话库，按 pi 链读取
- * 会把损坏子代理静默投给另一引擎的读取路径（跨引擎误读，A3/S3 形态）。结构化字段
+ * 抛出而非回落 pi：原生引擎 record 的历史/续聊面在引擎自有会话库，按 pi 链读取
+ * 会把损坏 record 静默投给另一引擎的读取路径（跨引擎误读，A3/S3 形态）。结构化字段
  * （code / subagentId / recovery）供宿主与 GUI 按 code 分流并给出可操作指引。
  */
 export class RecordEngineIdentityError extends Error {
   readonly code = RECORD_ENGINE_IDENTITY_MISSING_CODE;
-  /** 受损子代理的 id（错误定位）。 */
+  /** 受损 record 的 id（错误定位）。 */
   readonly subagentId: string;
   /** 恢复指引：指向具体下一步（非安慰性文案）。 */
   readonly recovery: string;
@@ -106,7 +106,7 @@ export class RecordEngineIdentityError extends Error {
  * 为什么不是「sessionRef 非空」：pi 与原生引擎的 run 都会回填 engineHandle.sessionRef
  * ——pi 的 ref 是 {subagentId, sessionId?, sessionFile?}（进程内会话锚），zcode 的 ref 是
  * {sessionId, dbPath}（隔离会话库锚，dbPath 是原生引擎独有的键）。判据取 dbPath 才与
- * transcriptAnchorOf 的 zcode 分支同源（assembly/cold-lookup.ts），否则每条 pi 子代理
+ * transcriptAnchorOf 的 zcode 分支同源（assembly/cold-lookup.ts），否则每条 pi record
  * 都会被误判成「原生锚 + 缺 engine」的损坏形态。
  */
 export function hasNativeEngineAnchor(engineHandle: unknown): boolean {
@@ -122,14 +122,14 @@ export function hasNativeEngineAnchor(engineHandle: unknown): boolean {
 }
 
 /**
- * 子代理 → 引擎路由 id（唯一裁决点：历史读取链 / 回合派发 / 资格 gate 共用）。
+ * record → 引擎路由 id（唯一裁决点：历史读取链 / 回合派发 / 资格 gate 共用）。
  *
  * 语义：
  *   - engine 为非空 string → 原样透传（非 trim——空白 id 由 reader registry miss
  *     落③级/registry 未注册抛错，与旧行为等价）；
- *   - engine 缺席（非 string / 空串）且无原生引擎锚 → 缺省 pi（存量 pi 子代理零迁移）；
+ *   - engine 缺席（非 string / 空串）且无原生引擎锚 → 缺省 pi（存量 pi record 零迁移）；
  *   - engine 缺席但带原生引擎锚 → 抛 {@link RecordEngineIdentityError}：锚在而身份域丢失
- *     = 子代理损坏，不允许静默换目标（禁投 pi 读链）。
+ *     = record 损坏，不允许静默换目标（禁投 pi 读链）。
  */
 export function resolveEngineRouteId(source: EngineRouteSource, subagentId?: string): string {
   const engine = source.engine;
@@ -141,9 +141,9 @@ export function resolveEngineRouteId(source: EngineRouteSource, subagentId?: str
 }
 
 /**
- * 子代理快照的引擎路由段（{@link resolveEngineRouteId} 的子代理形态入口）。
+ * record 快照的引擎路由段（{@link resolveEngineRouteId} 的 record 形态入口）。
  *
- * @throws RecordEngineIdentityError 子代理带原生引擎锚却无 engine 字段（身份域损坏）
+ * @throws RecordEngineIdentityError record 带原生引擎锚却无 engine 字段（身份域损坏）
  */
 export function extractEngineId(record: SubagentSnapshot): string {
   return resolveEngineRouteId(record, record.subagentId);
@@ -315,7 +315,7 @@ function extractTextFromContent(content: unknown[] | undefined): string | undefi
 // ============================================================
 
 /**
- * outcome-only 派生视图（子代理现有字段就够）。①级不可达时兜底，
+ * outcome-only 派生视图（record 现有字段就够）。①级不可达时兜底，
  * 永不返回空数组（详情页至少有 task/结果）。
  */
 function outcomeOnlyMessages(record: SubagentSnapshot): HistoryMessage[] {
@@ -348,20 +348,20 @@ function outcomeOnlyMessages(record: SubagentSnapshot): HistoryMessage[] {
 // ============================================================
 
 /**
- * 非 pi 子代理的历史详情读取（两级降级主入口，D1 收敛后的唯一生产实现）。
+ * 非 pi record 的历史详情读取（两级降级主入口，D1 收敛后的唯一生产实现）。
  *
  * 降级顺序 ①→outcome-only 逐级尝试，每级失败留 debug/warn 日志不抛崩溃（GUI 详情页
  * 永不白屏报错，设计 A8）。engineId='pi' 返回 []（pi 的①级 = 调用方现有 JSONL
  * 直读链，A1 守护）。未注册 reader 的引擎（宿主未接线协议 reader 的进程）跳过
- * ①级直接落 outcome-only——子代理字段就够，详情页至少有摘要卡。
+ * ①级直接落 outcome-only——record 字段就够，详情页至少有摘要卡。
  *
- * 唯一抛出面 = extractEngineId 的引擎身份检查：子代理带原生引擎锚却无 engine
+ * 唯一抛出面 = extractEngineId 的引擎身份检查：record 带原生引擎锚却无 engine
  * 字段（身份域损坏）时显式抛 RecordEngineIdentityError，不降级也不投 pi 读链——
  * 静默换读取目标会跨引擎误读历史。
  *
- * @param 子代理  子代理快照（engine/engineHandle 为不可信源，内部检查消费）
+ * @param record  record 快照（engine/engineHandle 为不可信源，内部检查消费）
  * @param dataDir taiji 数据根（引擎 dbPath 白名单经 paths.ts 布局 SSOT 推导）
- * @throws RecordEngineIdentityError 子代理引擎身份域损坏（有原生锚、无 engine 字段）
+ * @throws RecordEngineIdentityError record 引擎身份域损坏（有原生锚、无 engine 字段）
  */
 export async function readSubagentHistoryMessages(
   record: SubagentSnapshot,

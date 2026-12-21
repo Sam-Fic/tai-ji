@@ -2668,7 +2668,7 @@ const workspaceImpl = {
   },
   // 子代理不再依赖 this.listRecent（this 绑定陷阱，见 listRecentRecords 注释），直接调模块级函数
   async record(_cwd: string): Promise<import('@taiji/shared').RecentWorkspaceRecord[]> {
-    // Mock 子代理：模拟写入后返回最新列表（与 listRecent 一致，简化实现）
+    // Mock record：模拟写入后返回最新列表（与 listRecent 一致，简化实现）
     return listRecentRecords()
   },
   // detect：mock 恒返 not-repo（三态检测，真实进程层驱动）

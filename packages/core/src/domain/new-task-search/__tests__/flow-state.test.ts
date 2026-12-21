@@ -241,7 +241,7 @@ describe("dir-select", () => {
       expect(deps.workspaceState.record).not.toHaveBeenCalled()
     })
 
-    it('TC-10c: selectWorkspace cwd 变 → 记 pendingCwd + 子代理 + landing', async () => {
+    it('TC-10c: selectWorkspace cwd 变 → 记 pendingCwd + record + landing', async () => {
       const deps = makeDeps()
       const dirSelect = makeDirSelect(deps, () => '/old')
       transition('landing')
@@ -266,7 +266,7 @@ describe("dir-select", () => {
       expect(deps.workspaceState.record).not.toHaveBeenCalled()
     })
 
-    it('TC-10e: openDirDialog 选中 → 记 pendingCwd + 子代理 + landing', async () => {
+    it('TC-10e: openDirDialog 选中 → 记 pendingCwd + record + landing', async () => {
       const deps = makeDeps()
       const dirSelect = makeDirSelect(deps, () => '/cwd')
       ;(deps.directoryPicker.pickDirectory as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -2187,7 +2187,7 @@ describe("launch-config-equivalence", () => {
       expect(total).toBe(2)
     })
 
-    it('直接record( 写点唯一在 recordAuthoredThinking 体内；自动对齐路由 routeThinkingLevel 零记录', () => {
+    it('直接 record( 写点唯一在 recordAuthoredThinking 体内；自动对齐路由 routeThinkingLevel 零记录', () => {
       // record( 不匹配 recordLastUsed( / recordAuthoredThinking(（后随字符非 '('）
       const directCalls = [...code.matchAll(/(?<![A-Za-z0-9_$])record\s*\(/g)]
       // 非空检查：零命中 = 写点被移走/改名，结构锁需先更新
@@ -2269,7 +2269,7 @@ describe('confirmDirBrowser（F1 选中 = 当前所在目录）', () => {
     resetNewTaskFlow()
   })
 
-  it('确认 → 登记 remoteKnownCwd + 写 pendingCwd + 回 landing + 子代理', () => {
+  it('确认 → 登记 remoteKnownCwd + 写 pendingCwd + 回 landing + record', () => {
     const remote = makeRemoteFlag(true)
     const deps = makeDirSelectDeps(remote)
     const dirSelect = useNewTaskDirSelect(deps, () => null)
@@ -2293,7 +2293,7 @@ describe('confirmDirBrowser（F1 选中 = 当前所在目录）', () => {
   })
 })
 
-describe('workspace.record单一入口模式分流（F6，经 flow 装配）', () => {
+describe('workspace.record 单一入口模式分流（F6，经 flow 装配）', () => {
   beforeEach(() => {
     resetNewTaskFlow()
   })
@@ -2356,7 +2356,7 @@ describe('workspace.record单一入口模式分流（F6，经 flow 装配）', (
     expect(useNewTaskFlowState().pendingCwd.value).toBe('/client/stale-path')
   })
 
-  it('远程态：adoptWorktreeCwd（远程 worktree 回执）→ 子代理', async () => {
+  it('远程态：adoptWorktreeCwd（远程 worktree 回执）→ record', async () => {
     const remote = makeRemoteFlag(true)
     const { deps, record } = makeFlowDeps(remote)
     const flow = useNewTaskFlow(deps)
@@ -2367,7 +2367,7 @@ describe('workspace.record单一入口模式分流（F6，经 flow 装配）', (
     expect(record).toHaveBeenCalledWith('/remote/ws/new-worktree')
   })
 
-  it('本地模式：selectWorkspace → 子代理（行为不变，解除侧）', async () => {
+  it('本地模式：selectWorkspace → record（行为不变，解除侧）', async () => {
     const remote = makeRemoteFlag(false)
     const { deps, record } = makeFlowDeps(remote)
     const flow = useNewTaskFlow(deps)

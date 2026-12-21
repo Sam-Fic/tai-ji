@@ -234,7 +234,7 @@ describe('collectFilePaths', () => {
  * - 大小写不敏感（.MD/.TS）
  * - extToLang 映射 + fallback 'typescript'
  * - background-task-bucket 分桶 / 筛选 / 计数 / statusIcon SSOT
- * - partitioned-session-子代理共享分区工厂行为直测
+ * - partitioned-session-records共享分区工厂行为直测
  *
  * 运行：cd packages/renderer && npx vitest run src/__tests__/wave3/node-47-lib-use-chat-dispose.test.ts（file-type 节）
  */
@@ -733,7 +733,7 @@ describe('[B3] 全集覆盖矩阵（SUBAGENT_STATUS_ALL 每值都有显式占用
     expect(SUBAGENT_STATUS_ALL).toContain('running')
   })
 
-  it('[GUI 快修⑤ 派生视图范围] idle 子代理（含 turns/tokens 复活形态）落已结束桶（非 running）——冷重启后统计信号不丢展示位', () => {
+  it('[GUI 快修⑤ 派生视图范围] idle record（含 turns/tokens 复活形态）落已结束桶（非 running）——冷重启后统计信号不丢展示位', () => {
     const revived = makeRecord('idle', { stopReason: 'completed', turns: 4, totalTokens: 88000 })
     expect(isRunningProjection(revived)).toBe(false)
   })

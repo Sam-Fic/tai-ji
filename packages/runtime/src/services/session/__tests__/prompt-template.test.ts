@@ -7,12 +7,14 @@
  * 时若 substitution 语义漂移，本文件期望值须对照新版实装重新采样后更新（漂移不可静默）。
  *
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/prompt-template.test.ts
+ *
+ * 对拍实装函数的 golden（防镜像漂移）= infra/pi/__tests__/pi-semantics-prompt-template-golden.test.ts。
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parseCommandArgs, substituteArgs, expandPromptTemplateIfNeeded } from '../prompt-template.js'
+import { parseCommandArgs, substituteArgs, expandPromptTemplateIfNeeded } from '../../../infra/pi/prompt-template.js'
 
 describe('parseCommandArgs（bash 风格引号，pi 1.8.0 实装采样）', () => {
   it('空串 → 无参数', () => {

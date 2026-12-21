@@ -6,7 +6,7 @@
 //      running 子集（磁盘 stale-running 不在本查询裁决面，交派发链冷查探针）。
 //   2. 同名成员 inFlight fail-fast（文案改版）：并行同名派发与 resume 重派两种成因
 //      都写进恢复指引，零引擎 spawn。
-//   3. 子代理 id 透传（conformance MF-6）：成功 / 池获取失败早退 / 引擎死亡 swallow
+//   3. record id 透传（conformance MF-6）：成功 / 池获取失败早退 / 引擎死亡 swallow
 //      三条出口的结果都携带 record.id（运行日志 step 事件 memberSubagentId 数据源）。
 //
 // 夹具：复用 makeDispatchPendingHarness（mock 型 harness，全部依赖直构 mock，零真实
@@ -89,7 +89,7 @@ describe("同名成员 inFlight fail-fast（文案改版：两种成因入指引
   });
 });
 
-describe("子代理 id 透传（conformance MF-6）", () => {
+describe("record id 透传（conformance MF-6）", () => {
   it("成功出口：结果携带 record.id（outcomeToWorkflowResult subagentId 字段）", async () => {
     const h = makeDispatchPendingHarness();
     const result = await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), "run-mf6-ok");

@@ -89,7 +89,7 @@ function writeMainSessionFile(filePath: string, entries: SubagentEntryV2[]): voi
   fs.writeFileSync(filePath, `${lines.join("\n")}\n`, "utf-8");
 }
 
-describe("子代理 origin/parentRunId 持久化链（H2 W1）", () => {
+describe("record origin/parentRunId 持久化链（H2 W1）", () => {
   let rootDir: string;
   let tmpDir: string;
 

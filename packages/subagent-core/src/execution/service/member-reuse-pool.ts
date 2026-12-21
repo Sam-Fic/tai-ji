@@ -3,7 +3,7 @@
 // [D1 拆边 Class C 第 4 步] 自 `orchestration/member-reuse-pool.ts` 整体下沉（同一批
 // 消除 `service/workflow-dispatch` → 编排层的值反向边）。依赖范围核查结论 = 可下沉：
 // 值依赖只有 `core/logger`（叶子），类型依赖只有 shared/run-event-contracts 的
-// `WorkflowRunEvent`（事件载荷契约权威在 shared 层，按类型导入，类型边编译期擦除）；模块本体是子代理流的 fold + runId 分区内存表，零编排状态机
+// `WorkflowRunEvent`（事件载荷契约权威在 shared 层，按类型导入，类型边编译期擦除）；模块本体是 record 流的 fold + runId 分区内存表，零编排状态机
 // 语义、除 io 注入的子代理读外零 IO / 零时钟依赖，不把状态机语义带进下层。编排侧
 // 消费方（terminal-actions / worker-message-pump / 成员复用池测试）直连本模块——
 // 过渡期曾保留同名 re-export façade，收尾已删。
@@ -45,7 +45,7 @@ import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/doma
 
 const logger = getLogger("member-reuse-pool");
 
-/** 绑定折叠可消费的两种事件流形状（旧子代理流 ∪ wf2 运行日志流，type 词表不相交）。 */
+/** 绑定折叠可消费的两种事件流形状（旧 record 流 ∪ wf2 运行日志流，type 词表不相交）。 */
 export type MemberReuseScanEvent = WorkflowRunEvent | Workflow2RunEvent;
 
 /**
@@ -101,7 +101,7 @@ export function foldMemberBindings(events: readonly MemberReuseScanEvent[]): Map
 
 /** runId → 绑定映射（本进程活体缓存；clear 随 run 收尾删除条目）。 */
 const pools = new Map<string, Map<string, string>>();
-/** 已做过首载（fold 重建或空载登记）的 runId——每个 run 只扫一次子代理流，之后
+/** 已做过首载（fold 重建或空载登记）的 runId——每个 run 只扫一次 record 流，之后
  *  内存即权威快照（活体运行期 lookup/register 全走内存，无逐次 scan 开销）。 */
 const loadedRuns = new Set<string>();
 

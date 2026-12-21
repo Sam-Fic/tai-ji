@@ -361,7 +361,7 @@ export function staticModelListOf(
 }
 
 /**
- * [D4] 子代理 → 身份信封（宿主侧**唯一构造点**）：引擎把它整封写进任务子进程的
+ * [D4] record → 身份信封（宿主侧**唯一构造点**）：引擎把它整封写进任务子进程的
  * 身份 env（SDK `SUBAGENT_IDENTITY_ENV` 的 slug / startedAt / mode）。
  *
  * 三处 run 组装点（workflow 派发 / 会话回合 / chat 回合）共用本函数——身份字段的取值

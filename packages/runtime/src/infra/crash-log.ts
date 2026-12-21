@@ -1,5 +1,5 @@
 /**
- * 崩溃崩溃日志 runtime writer（crash-forensics-and-watchdog.md §3.3 D1，实施单元 u1b）。
+ * 崩溃日志 runtime writer（crash-forensics-and-watchdog.md §3.3 D1，实施单元 u1b）。
  *
  * 职责：runtime 进程侧死亡/自愈/条件信号事件的统一落盘——`<dataDir>/logs/crashes/runtime.jsonl`
  * （双文件形态的 runtime 半边：main 侧事件由 main 侧双胞胎 writer 写 main.jsonl，

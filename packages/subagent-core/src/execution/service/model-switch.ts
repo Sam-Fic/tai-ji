@@ -146,7 +146,7 @@ readonly markModelOverride: (record: SubagentState, override: ModelOverride) => 
   readonly runAggregate: (input: RunModelSwitchAggregateInput) => Promise<RunSwitchAggregateResult>;
   /**
    * workflow run 非终局检查（步骤①附加校验——终局 fail-fast，§7.5「run 已终局」
-   * 行）。生产实装 = run registry fold 终局判定（子代理 fold 唯一权威，无第二判据）；
+   * 行）。生产实装 = run registry fold 终局判定（record fold 唯一权威，无第二判据）；
    * `void | Promise<void>`：终局判定经 run 事件流扫描（磁盘 IO），编排 await 它——
    * 异步校验仍在全部写入前完成（步骤①语义不变），终局抛错走 catch 转 error 应答。
    */

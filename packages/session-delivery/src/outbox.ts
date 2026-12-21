@@ -19,13 +19,22 @@
  * 投递判定）。
  */
 
-/** 投递意图：turn 边界抢占 / run 结束后注入（与既有 DeliveryIntent 语义对应）。 */
+/**
+ * 投递意图（outbox 持久字段）：turn 边界抢占 / run 结束后注入。
+ *
+ * 零 pi 依赖纪律的登记例外（与 types.ts DeliveryIntent 是两套词表，词形取底层
+ * streaming-behavior 名）：outbox 记录是磁盘契约，词表已锁定；两套词表的唯一转换点 =
+ * runtime `session-delivery-registry.ts` 的 `toStreamingBehavior` / `deliveryIntentOf`
+ * （勿在别处再写第三套映射）。
+ */
 export type OutboxIntent = 'steer' | 'followUp'
 
 /** outbox 记录 = 一条未送达消息的完整持久形态（字段即最小集合，无终局行 / 无 rev / 无状态枚举）。 */
 export interface OutboxMessage { // oe-exempt:20261220:framework:outbox 持久契约类型（locked skeleton，接口先立单实现常态）
   messageId: string
   content: string
+  /** 图片附件（base64 data + mimeType）；显式契约字段（旧记录 meta.images 只读兼容回落）。 */
+  images?: ReadonlyArray<{ data: string; mimeType: string }>
   /** 展示数据（图片 / 文件 / 技能芯片段），runtime 原样透传、不参与送达判定。 */
   segments?: readonly unknown[]
   intent: OutboxIntent
@@ -45,10 +54,13 @@ export interface OutboxState { // oe-exempt:20261220:framework:outbox 持久契�
   lastDelivered: OutboxMessage | null
 }
 
-/** 磁盘 I/O 端口（实现归 runtime：每 session 一个 outbox.json，tmp+rename 原子写）。 */
-export interface OutboxStorage { // oe-exempt:20261220:framework:outbox 持久契约类型（locked skeleton，接口先立单实现常态）
-  load(sessionId: string): Promise<OutboxState>
-  save(sessionId: string, state: OutboxState): Promise<void>
+/**
+ * 磁盘 I/O 端口（同步形态；唯一实现 = runtime `outbox-store.ts` `createOutboxStore`：
+ * 每 session 一个 outbox.json，tmp+rename 原子写）。
+ */
+export interface OutboxStorage { // oe-exempt:20261220:framework:outbox 持久契约端口（契约包零实现，实现归 runtime outbox-store）
+  load(sessionId: string): OutboxState
+  save(sessionId: string, state: OutboxState): void
 }
 
 /** outbox 文件名（session 存储树内，随会话整树删除）。 */
@@ -75,7 +87,7 @@ export function removePending(state: OutboxState, messageId: string): OutboxStat
   return { pending, lastDelivered: state.lastDelivered }
 }
 
-/** 标记一条 pending 记录已交给 pi（attempted=true），可同时记录本次明确失败的错误文本。 */
+/** 标记一条 pending 记录已交给 pi（attempted=true）；重投受理成功时清除 lastError。 */
 export function markAttempted(state: OutboxState, messageId: string, lastError?: string): OutboxState {
   let changed = false
   const pending = state.pending.map((m) => {
@@ -85,6 +97,21 @@ export function markAttempted(state: OutboxState, messageId: string, lastError?:
     if (lastError !== undefined) next.lastError = lastError
     else delete next.lastError
     return next
+  })
+  if (!changed) return state
+  return { pending, lastDelivered: state.lastDelivered }
+}
+
+/**
+ * 记录一次明确失败（消息被 pi 拒绝、未进入通道）：只写 lastError，不改 attempted
+ * ——失败的消息从未交给 pi，attempted 保持原值（false），撤销/编辑/重试仍可走未入队分支。
+ */
+export function markLastError(state: OutboxState, messageId: string, lastError: string): OutboxState {
+  let changed = false
+  const pending = state.pending.map((m) => {
+    if (m.messageId !== messageId) return m
+    changed = true
+    return { ...m, lastError }
   })
   if (!changed) return state
   return { pending, lastDelivered: state.lastDelivered }

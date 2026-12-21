@@ -352,7 +352,7 @@ export interface SubagentState { // oe-exempt:20260930:framework:内存执行控
   readonly startedAt: number;
   /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层子代理同值。 */
   readonly mainSessionId: string | undefined;
-  /** 直接父 subagent 子代理 ID（层级树构建用）。顶层子代理为 undefined。 */
+  /** 直接父 subagent record ID（层级树构建用）。顶层子代理为 undefined。 */
   readonly parentSubagentId: string | undefined;
   /** subagent 递归深度。顶层（主 session 直接创建）=0，每层嵌套 +1。 */
   readonly depth: number;

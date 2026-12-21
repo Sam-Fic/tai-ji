@@ -55,7 +55,7 @@ const itemIds = (items: SubagentListItem[]) => items.map((i) => i.subagentId);
 
 describe("listHandler 组查询语义（MF-4）", () => {
   it("组含 running+delivered 成员 → 全返回（组查询绕过默认 running filter）", () => {
-    // store 侧形态：全子代理流含 running + idle（已交付落定）成员。
+    // store 侧形态：全 record 流含 running + idle（已交付落定）成员。
     const records = [
       makeRec({ id: "sa-run", groupId: "g1", status: "running", startedAt: 3 }),
       makeRec({ id: "sa-done", groupId: "g1", status: "idle", endedAt: 5, startedAt: 2 }),

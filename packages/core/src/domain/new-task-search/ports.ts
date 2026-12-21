@@ -140,7 +140,7 @@ export interface WorkspaceApiPort {
 
 /**
  * workspace store 状态端口（壳适配 useWorkspaceStore）。
- * 相对 IF4 字面签名扩展（clarify Q4）：子代理——源 selectWorkspace/openDirDialog 的
+ * 相对 IF4 字面签名扩展（clarify Q4）：record——源 selectWorkspace/openDirDialog 的
  * workspaceStore.record(cwd) 热更新最近工作区列表（fire-and-forget，失败静默降级）。
  */
 export interface WorkspaceStatePort {

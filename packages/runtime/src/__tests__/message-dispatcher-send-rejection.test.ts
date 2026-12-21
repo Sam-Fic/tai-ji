@@ -27,11 +27,10 @@
  * 运行：cd packages/runtime && npx vitest run src/__tests__/message-dispatcher-send-rejection.test.ts
  */
 
-import type { SyncOutboxStorage } from '../services/session/outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -259,10 +258,12 @@ describe('正常路径行为不变', () => {
     expect(findError(h.broadcasts)).toBeUndefined()
   })
 
-  it('registry 签发 uuid 身份（传入 clientUuid 仅协议形态校验），出站标记携带签发 id', async () => {
+  it('合法 clientUuid 沿用为领域 messageId（S-1-3），出站标记携带同一 id', async () => {
     const h = makeMocks()
-    const result = await h.dispatcher.sendMessage('s1', 'hello', undefined, '11111111-1111-4111-8111-111111111111')
+    const clientUuid = '11111111-1111-4111-8111-111111111111'
+    const result = await h.dispatcher.sendMessage('s1', 'hello', undefined, clientUuid)
     await h.flush()
+    expect(result.receipt?.messageId).toBe(clientUuid)
     expect(h.registry.entries('s1')?.active[0]?.id).toBe(result.receipt?.messageId)
     expect(h.promptCalls[0]?.[0] as string).toContain(`<!--taiji:msg:${result.receipt?.messageId}-->`)
   })

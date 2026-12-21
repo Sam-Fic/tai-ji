@@ -73,7 +73,7 @@ export type Step = {
 	/** 收敛时间（settled / 终局原子收敛补齐）。 */
 	settledAt?: number;
 	status: StepStatus;
-	/** 值 = subagent 记录 id（sa-<uuid>）；字段名冻结（持久化契约，B0 白名单）——实体义 = subagent，子代理/member 实体词族已退役。 */
+	/** 值 = subagent 记录 id（sa-<uuid>）；字段名冻结（持久化契约，B0 白名单）——实体义 = subagent，record/member 实体词族已退役。 */
 	memberSubagentId?: string;
 	model?: string;
 	thinkingLevel?: string;

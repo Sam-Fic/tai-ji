@@ -2,7 +2,7 @@
 //
 // 桌面 ChoiceQuestion 同语义：单选互斥（再点取消）、多选 toggle、选普通选项清 Other
 // 文本、选 Other 不自动前进（用户要输入文本）转聚焦卡内输入框、单选普通选项选中即
-// 上抛 advance（无人工延迟）。states 壳由 FormRequestSection 持有（reactive 子代理）
+// 上抛 advance（无人工延迟）。states 壳由 FormRequestSection 持有（reactive record）
 // 经参数注入，本模块只做交互编排，不持有答案状态。
 import { nextTick, ref } from 'vue'
 import type { FormQuestion } from '@zhushanwen/extension-protocol'

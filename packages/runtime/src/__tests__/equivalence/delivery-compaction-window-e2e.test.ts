@@ -35,12 +35,11 @@
  * 登记：docs/testing/e2e-map.json E2E-EQUIV-01（equivalence 目录族凭证无关子集）+ E2E-INTEG-06（本文件集成门控组，R2 按改动范围触发）；文件级集成组成员登记在 packages/runtime/vitest.config.ts 的 INTEGRATION_TESTS
  */
 
-import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),

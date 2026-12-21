@@ -94,6 +94,21 @@ describe('mirror 帧解析与 seq 判定（纯函数）', () => {
     expect(parseRawMirrorLine(JSON.stringify({ subagentId: 'r', seq: 0 }))).toBeNull()
   })
 
+  it('parseRawMirrorLine：旧引擎帧键名 recordId 兼容读（新键缺席时回落）；两键皆缺/空串仍 null', () => {
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, recordId: 'legacy-r', seq: 0, b64: 'YQ==' }))).toEqual({
+      subagentId: 'legacy-r',
+      seq: 0,
+      b64: 'YQ==',
+    })
+    expect(parseRawMirrorLine(JSON.stringify({ subagentId: 'r', recordId: 'legacy-r', seq: 0, b64: 'YQ==' }))).toEqual({
+      subagentId: 'r',
+      seq: 0,
+      b64: 'YQ==',
+    })
+    expect(parseRawMirrorLine(JSON.stringify({ recordId: '', seq: 0, b64: 'YQ==' }))).toBeNull()
+    expect(parseRawMirrorLine(JSON.stringify({ v: 1, seq: 0, b64: 'YQ==' }))).toBeNull()
+  })
+
   it('isMirrorSeqContinuous：首帧必须 seq=0（写侧从 0 起）；其后必须 +1（跳号/回退/重复均 false）', () => {
     expect(isMirrorSeqContinuous(undefined, 0)).toBe(true)
     expect(isMirrorSeqContinuous(undefined, 1)).toBe(false)

@@ -16,17 +16,17 @@
  * - D8-b 决策行 `[reload-orchestrator] sessionId=<sid> decision=immediate|queued|
  *   queued-consumed|skipped-deleted`：services/session/reload-orchestrator.ts:70/89/100/108/113。
  * - preserved 行 `[workflow-events] session_shutdown reason=reload preserved={runs:N,
- *   子代理:M, stores:K}`：extensions/universal/subagent-workflow/src/workflow2/tray-widget.ts（workflow2 边沿束），
+ *   records:M, stores:K}`：extensions/universal/subagent-workflow/src/workflow2/tray-widget.ts（workflow2 边沿束），
  *   走 extension-logger logger.debug——**仅在 TAIJI_AGENT_DEBUG=1 时落文件**
  *   （extensions/shared/extension-logger/src/index.ts:411-434：`<agentDir>/logs/<extName>-<date>.log`，
  *   extName="subagents"；agentDir = PI_CODING_AGENT_DIR = <dataDir>/agent，rpc-client.ts:283 注入）。
  *   因此消费本 helper 的 spec 必须在 launchRealApp 前设 process.env.TAIJI_AGENT_DEBUG='1'。
- * - preserved 计数语义：runs = workflow run 聚合根数；子代理 = Σ run.state.calls.size
- *   （每 call 对应一条 subagent 子代理）；stores = sessionState 条目数（workflow-events.ts:477-487）。
+ * - preserved 计数语义：runs = workflow run 聚合根数；records = Σ run.state.calls.size
+ *   （每 call 对应一条 subagent record）；stores = sessionState 条目数（workflow-events.ts:477-487）。
  * - run 存活反证串：`[subagent-control] kill decision action=terminate_channel channelId=...
  *   reason=...` 与 `[subagent-control] engine closed channelId=... code=... signal=...
  *   reason=...`（infra/subagent-control/control-server.ts）。
- * - workflow-子代理权威 entry：主 session JSONL `{"customType":"workflow-子代理","data":
+ * - workflow-record 权威 entry：主 session JSONL `{"customType":"workflow-record","data":
  *   {v:2,kind}}`（W1 子代理/运行日志媒体重定位起现行格式，schema SSOT =
  *   subagent-core orchestration/workflow-record-entry.ts）：kind=registered（起跑，无
  *   status 字段）与 kind=settled（终局，status ∈ 'done'|'interrupted'）两条小条目——
@@ -245,21 +245,21 @@ export function readJsonlEntries(file: string): unknown[] | null {
   }
 }
 
-/** workflow-子代理 entry 最小派生视图（只取断言消费的 runId/status 面） */
+/** workflow-record entry 最小派生视图（只取断言消费的 runId/status 面） */
 export interface WorkflowRecordView {
   runId: string
   status: string | undefined
 }
 
 /**
- * workflow-子代理 entry 的 data schema 版本（= subagent-core orchestration/
+ * workflow-record entry 的 data schema 版本（= subagent-core orchestration/
  * workflow-record-entry.ts 的 WORKFLOW_RECORD_ENTRY_VERSION，当前 2；e2e 侧
  * 数字字面量对齐，升级时随产品侧同步）。
  */
 const WORKFLOW_RECORD_ENTRY_V = 2
 
 /**
- * 提取主 session JSONL 内指定 runId 的最后一条 workflow-子代理（W17：last-wins 终态）。
+ * 提取主 session JSONL 内指定 runId 的最后一条 workflow-record（W17：last-wins 终态）。
  * v2 条目形态（W1 子代理/运行日志媒体重定位起，classifyWorkflowRecordEntryData 同款判别键）：
  * registered = run 起跑（无 status 字段，映射为 running）；settled = 终局（status ∈
  * 'done'|'interrupted'）。测试 session 全新创建只写 v2；v1 快照格式已随该重定位退役。
@@ -287,7 +287,7 @@ export function lastWorkflowRecordFor(file: string, runId: string): WorkflowReco
 
 /**
  * 双锚计时结果（reload-closeout-reliability 设计 §4 A1 新断言的观测范围）。
- * - tDoneRecord：主 session JSONL 末条 workflow-子代理落 done 的首见时刻——完成锚
+ * - tDoneRecord：主 session JSONL 末条 workflow-record 落 done 的首见时刻——完成锚
  *   （权威子代理落盘 = 系统语义上的「run 完成」，W17 last-wins 终态）。
  * - tFrameSeen：spec WS events 首见 status=done 增量信号帧的时刻——到达锚
  *   （含 ≤DONE_TIMING_POLL_MS 轮询观测粒度；帧到达更早时观测值只晚不早）。

@@ -382,7 +382,7 @@ describe('TC9: useSessionDerivations.derivedStatus working 态回归（useBackgr
   // [review findings-confirmation #8] TC9b：subagent 轮终（子代理有 result 仍 running，
   // v4 running-resumable 设计）→ derivedStatus 不再 working（回 done）→ sessionActive
   // false → isWorkingTurn false。这是「完成注入后末位 turn 永久工作中」的核心回归：
-  // live 期行为对齐重开后（子代理=closed → done）。
+  // live 期行为对齐重开后（record=closed → done）。
   it('[U6] subagent 轮终（idle + result + completed）→ derivedStatus = done（非 working）；真在跑（无 result）→ working', async () => {
     const { useSessionDerivations, invalidateStatusCache } = await import(
       '@/composables/features/chat/useSessionDerivations'

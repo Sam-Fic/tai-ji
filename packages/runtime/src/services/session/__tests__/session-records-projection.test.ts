@@ -4,17 +4,17 @@
  * 来源（各来源节以基名 describe 包裹，节内顶层 hook/helper/mock 随节下沉）：
  * - session-records.test.ts
  * - plan-state-first-entry-frame.test.ts
- * - session-子代理-w0-observe.test.ts
+ * - session-records-w0-observe.test.ts
  * - subagent-model-detail.test.ts
  * - workflow-viz-projection.test.ts
- * - session-子代理-workflow-signal-gate.test.ts
+ * - session-records-workflow-signal-gate.test.ts
  *
  * 覆盖族（projection-consistency 交付）：事件目录独立核对（[U1 RL2] readdir 逐文件
  * size/游标比对 + 读错分通道负判定）、同步预算与异步读入（[U3 D3] 快照应答 + 原子
  * 收敛 + 信号恰一次 + 失败显形 + RL10 观测字段）、scanRecordFamilyInSegments 分片
  * 节奏（[U3] 软预算行边界停 + 字节级行界）。
  *
- * 运行：cd packages/runtime && TAIJI_SKIP_REAL_PI=1 npx vitest run src/services/session/__tests__/session-子代理-projection.test.ts
+ * 运行：cd packages/runtime && TAIJI_SKIP_REAL_PI=1 npx vitest run src/services/session/__tests__/session-records-projection.test.ts
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -261,7 +261,7 @@ describe('全链：首个 plan-state entry → session.planState 帧及时发布
 })
 })
 
-describe('session-子代理-w0-observe', () => {
+describe('session-records-w0-observe', () => {
 /**
  * SessionRecords W0 观测范围 + R11/6c3 从根源修复回归（pull-push-architecture W0 / D7）。
  *
@@ -280,7 +280,7 @@ describe('session-子代理-w0-observe', () => {
  *   稳态零帧零日志（S5「无噪声」锚）。
  *
  * 分层：mock 层 = deps（与 session-records.test.ts 同形态）+ vi.mock logger；fixture
- * 复制自 session-子代理-reconcile.test.ts（测试文件间不互相 import）。fake timers。
+ * 复制自 session-records-reconcile.test.ts（测试文件间不互相 import）。fake timers。
  */
 vi.mock('../../../infra/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
 
@@ -435,7 +435,7 @@ describe('R11/6c3 从根源修复：首次拉取未决纳入对账域（awaiting
     const { records, client } = makeRecords()
     const fire = registerSession(records)
     fire('s1')
-    // 失效触发全量拉取：全集无子代理 entry（空轮成功，leafId 推进）
+    // 失效触发全量拉取：全集无 record entry（空轮成功，leafId 推进）
     client.getEntries.mockResolvedValue({ data: { entries: [], leafId: 'e1' } })
     records.invalidateRecordEntries('s1', 'plan-state')
     await flushDebounce()
@@ -647,7 +647,7 @@ describe('发布归因 + workflowFolds fold 证据（可观测性 2026-10-02，e
 })
 
 describe('workflow 派生视图 meta 可得性（[E28 收口] entry 通道退役后 fold 单源）', () => {
-  // [E28 收口] 原「entry-only 降级派生视图 + meta 可得升级」语义随 workflow-子代理条目
+  // [E28 收口] 原「entry-only 降级派生视图 + meta 可得升级」语义随 workflow-record 条目
   // 通道退役消失：meta 缺席 = 零派生视图（无列表）；meta 可得 = getWorkflows 直查建立
   // fold 派生视图（运行日志冷读，读活动事实 = 读写触点驱动，零定时器）。
   it('meta 缺席 → 零派生视图；meta 可得后 getWorkflows 触发 fold 冷读补齐 + event-projection 发布归因', async () => {
@@ -1249,7 +1249,7 @@ describe('workflow-viz-projection', () => {
  *   attempts / lastRetry / usage 分项 → inputTokens/outputTokens/turns（core
  *   AgentUsage = SDK AgentOutcomeUsage 别名含 turns，有供源故填）。W2 D7 单源红线：
  *   派生视图只读 fold 骨架字段。
- * - ② workflowUpdate 水位 diff 扩两维（session-子代理全链）：per-ask attempt
+ * - ② workflowUpdate 水位 diff 扩两维（session-records全链）：per-ask attempt
  *   计数（重试边沿发信号——坑③盲区②）+ phases 折叠（纯脚本 phase 转态发信号——
  *   盲区①）；worker-log 不纳入 diff 维度（D4 已接受代价的回归锚）。
  *
@@ -1261,7 +1261,7 @@ describe('workflow-viz-projection', () => {
 
 // ── ② 水位 diff 扩两维（全链：真实 run log + 运行日志推送喂入）──
 
-// [文件级并行防互踩] 分区键不用 's1'：同包 session-子代理-w0-observe.test.ts 的
+// [文件级并行防互踩] 分区键不用 's1'：同包 session-records-w0-observe.test.ts 的
 // 树内 fixture 同用该 sid，vitest 多文件并行下双方 finally/afterEach 的整树清理会删掉
 // 对方正在 append 的运行日志（ENOENT 偶发红）——本文件用独立 sid 分区，互不可见。
 const SID = 's-viz'
@@ -1381,7 +1381,7 @@ describe('workflowUpdate 水位 diff 扩两维（U3 坑③盲区修复）', () =
 })
 })
 
-describe('session-子代理-workflow-signal-gate', () => {
+describe('session-records-workflow-signal-gate', () => {
 /**
  * workflowUpdate 信号发射前可读性门（待裁决项 5 根治 2026-10-04）单测。
  *
@@ -1398,7 +1398,7 @@ describe('session-子代理-workflow-signal-gate', () => {
  * 依据 = 本构造性时序；登记见 stores/workflow.ts triggerWorkflowReload 的
  * [时间平抑红线登记] 与 session-records.ts filterReadableWorkflowSignals JSDoc。
  *
- * 运行：cd packages/runtime && npx vitest run test/session-子代理-workflow-signal-gate.test.ts
+ * 运行：cd packages/runtime && npx vitest run test/session-records-workflow-signal-gate.test.ts
  */
 // ── filterReadableWorkflowSignals 直测（发射前可读性门的纯函数契约）──
 

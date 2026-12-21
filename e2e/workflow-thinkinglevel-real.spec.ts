@@ -6,7 +6,7 @@
  * thinkingLevel 端到端真实生效。观测表面全部是 pi 自己写的文件（零 taiji
  * 代码介入，无日志钩子）：
  *
- * - TC1: 主 session JSONL 的 workflow-子代理 v2 条目（registered/settled 派生视图锚，
+ * - TC1: 主 session JSONL 的 workflow-record v2 条目（registered/settled 派生视图锚，
  *        runId 关联）+ 子代理事件流 agent-started 帧 input（规范化 opts 的
  *        canonical JSON 全文写入）——脚本请求值的现行持久化路径（[D1] 子代理单源，
  *        jsonl-run-store.ts 头注；旧 v1 全量快照条目已停写）
@@ -197,7 +197,7 @@ function readSessionEntries(file: string): any[] | null {
 }
 
 /**
- * 主 session JSONL 的 workflow-子代理 v2 条目提取（[D1] 子代理单源后的派生视图锚）。
+ * 主 session JSONL 的 workflow-record v2 条目提取（[D1] 子代理单源后的派生视图锚）。
  *
  * pi 侧落盘形状（workflow-record-entry.ts v2 schema）：主 session 每 run 两条小
  * 条目——registered（`{v:2, kind:"registered", runId, recordPath, ...}`，含 record
@@ -396,7 +396,7 @@ test('TC1: 子代理流 agent-started 帧 input 含 thinkingLevel/model（脚本
     expect(mainFile, '主 session JSONL 路径应存在（session.created reply）').toBeTruthy()
     expect(fs.existsSync(mainFile!), '主 session JSONL 文件应已写入').toBe(true)
 
-    // 断言 ①：主 session JSONL 含 workflow-子代理 v2 两条小条目（[D1] 派生视图锚）
+    // 断言 ①：主 session JSONL 含 workflow-record v2 两条小条目（[D1] 派生视图锚）
     const rec = findWorkflowRecordV2Entries(mainFile!)
     if (!rec || !rec.registered || !rec.settled) {
       writeDiag('tc1', ctx.dataDir, ctx.events, {

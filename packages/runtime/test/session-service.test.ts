@@ -20,11 +20,10 @@
  *           ensureActive / listPersistedSessions / getSummary / destroyAll / setSendMessageHook
  * - onSessionExit：构造函数注册的进程退出回调
  */
-import type { SyncOutboxStorage } from '../src/services/session/outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -134,7 +133,7 @@ vi.mock('../src/infra/pi/message-converter.js', () => ({ convertPiHistory: mocks
 // importOriginal 形态（非整模块替换）：history-reader 索引窗口编排消费 session-history 的
 // 转换复用出口（convertWindowEntries / filterObjectEntries / activePathEntriesOf）与尾读
 // 兼容链（tailReadHistory）——这些走实装（真转换 + 真文件读，与 history-bundle 索引用例
-// 同范式）；仅隔离 IO 包装（session-子代理的 fork 定位链消费 getHistoryFromFilePath）。
+// 同范式）；仅隔离 IO 包装（session-records的 fork 定位链消费 getHistoryFromFilePath）。
 // getHistoryFromFile / getHistoryTailFromFile 已随全量通路退役（session-history.ts 无此
 // 导出），不再提供。
 vi.mock('../src/infra/pi/entry-tree-builder.js', async (importOriginal) => {
@@ -374,7 +373,7 @@ function createSetup(opts?: { turnIndexScanner?: ITurnIndexScanner }): Setup {
     pruneStaleCache: vi.fn(),
   }
 
-  // WorkspaceService 桩：子代理 no-op，list 返空（W2 构造注入）。
+  // WorkspaceService 桩：record no-op，list 返空（W2 构造注入）。
   const workspaceService = {
     record: vi.fn(),
     list: vi.fn().mockReturnValue([]),
@@ -600,7 +599,7 @@ async function withTempSessionFile(
 /**
  * 双 createSetup 用例（adapter detach/attach 可观测断言）的第二套装置：在独立 setup 上
  * 手动装配 SessionService，adapter 工厂注入 spy（attach/detach 调用可断言），
- * workspace 桩与 createSetup 同形（子代理 no-op / list 空）。
+ * workspace 桩与 createSetup 同形（record no-op / list 空）。
  */
 function createServiceWithSpyAdapters(
   base: Setup,

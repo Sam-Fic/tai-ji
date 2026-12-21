@@ -65,7 +65,7 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
   type: "run-created";
   /**
    * run 唯一 id（record 流文件名同源：wf-<id>.record.jsonl）。全词表唯一携带
-   * runId 的事件——子代理流文件本身即 run 域，其余事件不重复携带。
+   * runId 的事件——record 流文件本身即 run 域，其余事件不重复携带。
    */
   runId: string;
   /**
@@ -96,8 +96,8 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
   /** run 级 model 引用（WorkflowRunSpec.model；缺省 = 继承主 agent 模型）。 */
   model?: string;
   /**
-   * 脚本源全文（WorkflowRunSpec.scriptSource 原文，[D1] 子代理单源存储收敛——设计
-   * workflow-run-resume-revision §3.1 载荷表）。子代理流是唯一事实源后，脚本
+   * 脚本源全文（WorkflowRunSpec.scriptSource 原文，[D1] record 单源存储收敛——设计
+   * workflow-run-resume-revision §3.1 载荷表）。record 流是唯一事实源后，脚本
    * 确定性重放（resume 的缓存回放）所需的 scriptSource 只能从本事件恢复——快照
    * 投影文件已删，无第二落点。可选 = 读取面对旧格式行放行（载荷缺失不拒绝），
    * 写侧契约由写入方承担（写入点 = terminal-actions dispatchRunCreated，worker-message-pump 派发链调用）。
@@ -114,7 +114,7 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
   scriptPath?: string;
   /**
    * run 级时间预算上界（ms，WorkflowRunSpec.budgetTimeMs 原文——run 创建时的墙钟预算）。
-   * 子代理单源后 resume 无法从别处恢复原预算约束，本字段是唯一数据面：resume
+   * record 单源后 resume 无法从别处恢复原预算约束，本字段是唯一数据面：resume
    * 重建 spec 时据此恢复（未显式传 time 即继承），复活 run 在错误重试重建时按
    * 「剩余活跃预算」（搁置时间不计）重排计时器；缺失 = 旧格式行（本载荷落地前的
    * 流）或创建时未设预算，两种形态一律回落不限时（旧格式行为不劣化）。可选 =
@@ -124,7 +124,7 @@ export interface RunCreatedEvent extends EventEnvelope { // oe-exempt:20260929:f
   budgetTimeMs?: number;
   /**
    * run 级 token 预算上界（WorkflowRunSpec.budgetTokens 原文——run 创建时的 token 消耗上限，
-   * Budget.isExceeded 的加权口径）。子代理单源后 resume 无法从别处恢复原预算约束，
+   * Budget.isExceeded 的加权口径）。record 单源后 resume 无法从别处恢复原预算约束，
    * 本字段是唯一数据面：resume 重建 spec 时据此恢复（未显式传 tokens 即继承），
    * 复活 run 的引擎侧 maxTokens 投影（lifecycle createRunningRun / worker-host budget
    * 注入）与 fresh run 同形；缺失 = 旧格式行（本载荷落地前的流）或创建时未设预算，
@@ -168,7 +168,7 @@ export interface AgentStartedEvent extends AgentIdentity, EventEnvelope { // oe-
    */
   phase?: string;
   /**
-   * [D6 绑定消解] 本 call 绑定的子代理子代理 id（成员复用池「name→subagentId」
+   * [D6 绑定消解] 本 call 绑定的子代理 record id（成员复用池「name→subagentId」
    * 路由绑定的字段化承载——同名续写路由按绑定字段查，跨崩溃恢复从子代理折叠
    * 重建；独立 member-pool 词表成员随 [D6] 删除）。首派（新建成员）缺省；
    * 续写（复用既有成员）携带。可选 = 读取面对旧格式行与首派事件放行。
@@ -229,13 +229,13 @@ export interface AgentSettledEvent extends EventEnvelope { // oe-exempt:20260929
    */
   stderrTeePath?: string;
   /**
-   * 结果全文（AgentResult 完整序列化形态，[D1] 子代理单源存储收敛——设计
-   * §3.1 载荷表）。子代理流是唯一事实源后，resume 的已完成调用缓存回放（零
+   * 结果全文（AgentResult 完整序列化形态，[D1] record 单源存储收敛——设计
+   * §3.1 载荷表）。record 流是唯一事实源后，resume 的已完成调用缓存回放（零
    * token）所需的 result 只能从本事件恢复——快照投影文件已删，无第二落点。
    * result.sessionFile 同时承载执行树家族链的 sessionFile 数据源（[D16 ③]
    * session-reader 发现链的提取面——无需载荷补字段）。
    *
-   * 完整性纪律：子代理流内携带本事件而 result 缺失是非法形态（= 流被外部篡改
+   * 完整性纪律：record 流内携带本事件而 result 缺失是非法形态（= 流被外部篡改
    * 或写入器 bug）——壳侧子代理 store 的 loadAll 读原语对该形态拒绝（场景 18；
    * core 子代理 scan 维持宽容跳过——活体投影不因单事件全停，拒绝语义归恢复读面）。
    * 可选 = 类型层对读取面放行（拒绝判定在消费方按载荷完整性执行），写侧填充

@@ -21,7 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 /** 泛型运行日志的域策略（各域唯一实装点提供）。 */
-export interface JsonlEventStreamStrategy<TInput, TEvent extends { seq?: number }> { // oe-exempt:20260930:framework:shared 泛型基座的策略注入契约——子代理 / run 两域各提供一份策略对象（两个真实变体），基座只此一个泛型实现属参数化 seam 常态，非单实现投机抽象
+export interface JsonlEventStreamStrategy<TInput, TEvent extends { seq?: number }> { // oe-exempt:20260930:framework:shared 泛型基座的策略注入契约——record / run 两域各提供一份策略对象（两个真实变体），基座只此一个泛型实现属参数化 seam 常态，非单实现投机抽象
   /** id → 文件绝对路径（须一并做该域的 id 白名单校验，非法即抛）。 */
   pathFor(id: string): string;
   /** 首行头行载荷（文件不存在时先落一行）；无头行契约的域返回 undefined。 */

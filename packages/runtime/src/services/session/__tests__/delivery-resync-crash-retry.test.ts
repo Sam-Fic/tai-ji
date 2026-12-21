@@ -11,20 +11,18 @@
  *    空（文本随进程蒸发）→ 同 id 重发（prompt 收到原文带标记）+ pending 保留；
  * 2. 崩溃后启动校验已送达条目（首败歧义：文本已进 transcript 未及回执）→ 零出站 + pending 清除；
  * 3. 查不到定论（pi 不可用）→ 原样保留 + 零出站（deferred，不设时间窗）；
- * 4. unknown 后 pi 可用 + settled 边沿 → 重查收敛（present 清除）；
- * 5. resync（消息域收敛 = pending 投影读法）冒烟：仍 pending 条目入 deduped。
+ * 4. unknown 后 pi 可用 + settled 边沿 → 重查收敛（present 清除）。
  */
 
 import { describe, expect, it } from 'vitest'
 import { createSessionDeliveryRegistry, type SessionDeliveryDeps } from '../session-delivery-registry.js'
-import type { SyncOutboxStorage } from '../outbox-store.js'
-import { createEmptyOutboxState, type OutboxMessage, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxMessage, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 import { markerLiteral } from '@taiji/shared'
 import type { IManagedSessionView } from '../types.js'
 import type { IPiEngine } from '../../ports/pi-engine.js'
 
 /** 有状态内存 outbox store 替身（跨 registry 实例共享 Map = 「磁盘留存」的崩溃语义）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -210,23 +208,4 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     void view
   })
 
-  it('场景 5 resync 投影读法：仍 pending 条目入 deduped（崩溃恢复后对账冒烟）', async () => {
-    const h = makeHarness()
-    h.viewOf('s1')
-    h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
-    const client2 = new MockPiClient()
-    h.clients.set('s1', client2)
-    const r1 = createSessionDeliveryRegistry(h.deps)
-    await r1.sendDirect('s1', 'warmup')
-    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
-
-    await r1.verifyOutboxOnStartup('s1')
-    await new Promise((resolve) => setTimeout(resolve, 20))
-
-    const deduped = await r1.resync('s1', [MESSAGE_ID])
-    // 在队条目（outbox pending）不入 deduped——队列状态由 session.delivery 帧承载；
-    // deduped 通道只收「transcript 已落盘且非在队」的 id 供 renderer 隐去
-    expect(deduped).toEqual([])
-    expect(client2.promptCalls.some((c) => c.text.includes(TEXT_A))).toBe(true)
-  })
 })

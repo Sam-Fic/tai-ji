@@ -548,7 +548,7 @@ export class SessionLifecycle implements ISessionRegistry {
     //      SESSION_NOT_FOUND → 台账噪音 + 无效恢复尝试。
     //      判别器 = registry 成员查询（W4a：btwCascadeOps.getLine，键 = 线 session id；
     //      旧 isBtwVirtualId 前缀判别随键切换同批替换，设计 §3.3.6 迁移表）。
-    //   ② projection / 子代理 / capability-reconciler → **保留**
+    //   ② projection / records / capability-reconciler → **保留**
     //      （D6：btw 线是一等会话，消息通路与状态投影白得）。
     //   ③ spawn marker（pi-spawn-markers.json）→ **不豁免**（非本点订阅者，结论一并登记）：
     //      reap 判据③按「任一 --extension/--skill 与清单精确相等」匹配，btw spawn 与主

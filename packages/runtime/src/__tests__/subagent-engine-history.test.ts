@@ -38,7 +38,7 @@ describe('subagent-engine-history', () => {
  *
  * 读取链本体（两级降级编排：①协议 read → outcome-only + 派生视图 + registry 分发）
  * 的守护测试在 core 侧 session-view-service.test.ts。本文件只断言 runtime 薄层的路由段契约：
- * - pi 子代理 → []（A1 守护：pi 历史走调用方 JSONL 直读链）
+ * - pi record → []（A1 守护：pi 历史走调用方 JSONL 直读链）
  * - 非 pi 子代理缺 handle → core 编排层防御式降级③级（结构兼容 shared Message）
  * - extractRecordEngine 路由判定（缺省 pi / 非空透传）
  */
@@ -92,7 +92,7 @@ describe('extractRecordEngine（子代理路由段）', () => {
 })
 
 describe('readEngineSubagentHistory（薄调用 core 单一实现）', () => {
-  it('pi 子代理 → []（pi 历史不走本链，调用方走 JSONL 直读）', async () => {
+  it('pi record → []（pi 历史不走本链，调用方走 JSONL 直读）', async () => {
     expect(await readEngineSubagentHistory(makeRecord(), '/tmp')).toEqual([])
   })
 
@@ -424,14 +424,14 @@ async function createPoolDb(sessionId: string, dbFile = join(poolDir(), DB_RELAT
 }
 
 describe('extractRecordEngine（子代理路由段）', () => {
-  it('routes 子代理 without engine field to pi (存量零迁移)', () => {
+  it('routes records without engine field to pi (存量零迁移)', () => {
     const record = zcodeRecord(undefined, undefined)
     delete (record as { engine?: string }).engine
     expect(extractRecordEngine(record)).toBe('pi')
     expect(DEFAULT_SUBAGENT_ENGINE).toBe('pi')
   })
 
-  it('routes zcode 子代理 by engine field', () => {
+  it('routes zcode records by engine field', () => {
     expect(extractRecordEngine(zcodeRecord(undefined))).toBe('zcode')
   })
 
@@ -594,7 +594,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 })
 
 describe('readEngineSubagentHistory（pi 契约）', () => {
-  it('returns empty array for pi 子代理 — caller keeps existing JSONL chain (A1)', async () => {
+  it('returns empty array for pi records — caller keeps existing JSONL chain (A1)', async () => {
     const record = zcodeRecord(undefined, 'pi')
     delete (record as { engineHandle?: unknown }).engineHandle
     await expect(readEngineSubagentHistory(record, dataDir)).resolves.toEqual([])

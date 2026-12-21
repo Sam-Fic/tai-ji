@@ -454,9 +454,9 @@ export type PiTranslatedEvent =
    */
   | { kind: 'subagent-stream'; sessionId: string; subagentId: string; lines: string[] | undefined }
   /**
-   * 自描述子代理 entry 到达的失效信号（W18，D4）——pi entry_appended（extension appendEntry
+   * 自描述 record entry 到达的失效信号（W18，D4）——pi entry_appended（extension appendEntry
    * 路径，message entry 不发射）。customType 历史上是三字面量 union（subagent-record /
-   * workflow-子代理 / plan-state，第三员为 plan 模式重设计 D1② 扩容）；已放宽为 string
+   * workflow-record / plan-state，第三员为 plan 模式重设计 D1② 扩容）；已放宽为 string
    * （D5「失效转发的三段链路」②）：任何 custom entry 均产出失效信号，「避免无关 entry
    * 触发拉取」由派发层订阅者存在性守住，子代理三族消费方 invalidateRecordEntries
    * 内部早退门保留、行为不变。interpreter 据此触发

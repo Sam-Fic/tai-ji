@@ -198,7 +198,7 @@ export class SubagentAccess {
    *  是 initSession，转 private）。判定语义见 store 侧注释。
    *  mainSessionFile 随调用透传（v2 D3 覆写 merge 数据源：主文件末条 entry 的批域
    *  标记与回合结束 result/model；initSession 先赋值后恢复，时序就绪）。
-   *  随后跑 entry-born 孤儿恢复（无子文件锚的 register-only 子代理，spawn 窗口期死亡，
+   *  随后跑 entry-born 孤儿恢复（无子文件锚的 register-only record，spawn 窗口期死亡，
    *  E2E 实测缺口）——主 session 文件经 getMainSessionFile 注入（构造期可空）。 */
   private recoverOrphanRecords(): void {
     try {
@@ -348,7 +348,7 @@ export class SubagentAccess {
     groupId?: string,
   ): Promise<SubagentState> {
     // [Batch B-4] mode 参数随 ExecutionMode 删除退役（唯一值 background）。
-    // FR-1: 子代理 id 用全局 UUID，不依赖 transcript/PID
+    // FR-1: record id 用全局 UUID，不依赖 transcript/PID
     const id = `sa-${crypto.randomUUID()}`;
     const controller = new AbortController();
 
@@ -438,7 +438,7 @@ export class SubagentAccess {
 
   /**
    * 按 id 查内存 running 子代理的只读快照（G3-002 修复）。
-   * 不从 session.jsonl 重建（cancel/list 单点查询只关心内存 running 子代理）。
+   * 不从 session.jsonl 重建（cancel/list 单点查询只关心内存 running record）。
    * 供 tool 层 cancelHandler 翻译 throw 用（id 不存在 / mode / 终态三种错误）。
    * 不存在返回 undefined。
    */
@@ -450,7 +450,7 @@ export class SubagentAccess {
 
   /**
    * [v8.5 A1/B] 全态查找：任意状态（running/closed）× 任意归属（含异 root session）的
-   * 子代理快照。供 message 拒绝文案分流（A1）与 fork-from 源解析（B）共用。
+   * record 快照。供 message 拒绝文案分流（A1）与 fork-from 源解析（B）共用。
    *
    * 与 getRecordForAction 的差异：不做归属/直接父校验、不重建可变子代理入内存，
    * 只读快照（light 形态可能缺详情重数据，身份/sidecar 状态字段齐全）。查询顺序与
@@ -468,7 +468,7 @@ export class SubagentAccess {
     const direct = this.deps.getStore().findLightById(id);
     if (direct) return direct;
     // [S2] 全扫兜底传 includeWorkflow:true：错误文案指引「add includeWorkflow:true」
-    // 意味着本查询必须能找到 workflow 子代理，否则文案与查询能力不一致（治理/全态语义）。
+    // 意味着本查询必须能找到 workflow record，否则文案与查询能力不一致（治理/全态语义）。
     return this.deps.getStore().collectRecords(COLD_LOOKUP_SCAN_LIMIT, "all", undefined, true).find((r) => r.id === id);
   }
 
@@ -480,7 +480,7 @@ export class SubagentAccess {
   // [D4] listRunning 已删除：零生产调用方（TUI 计数经 collectRecords / notify-host 的
   // piAdapter 直调 store.listRunning 覆盖），唯一消费是初始空态单测——保留 store 层方法。
 
-  /** 合并内存(running) + 磁盘(session.jsonl 重建) 子代理（/subagents list + tool list 消费）。
+  /** 合并内存(running) + 磁盘(session.jsonl 重建) record（/subagents list + tool list 消费）。
    *  按 mainSessionId 过滤：根进程=本 session（mainSessionId===sessionId）；
    *  子进程=env 贯穿的真 ROOT（mainSessionId≠sessionId）→ 看到整棵 ROOT 树（决策 3）。
    *  [perf] 磁盘源为 light（头部 identity + 状态，无 eventLog/result/turns 等重数据）
@@ -513,7 +513,7 @@ export class SubagentAccess {
       // 此生效，归档出内存的 workflow 子代理会被滤掉 → 候选 undefined → 上转
       // 「not found or not owned」→ endedMessageGuard 误分流为「different session
       // tree」（同树也误报，a3rv 重验实测）。messageHandler 的 D7 workflow-origin
-      // 域边界检查依赖冷查能定位到 workflow 子代理；与 lookupRecordAnyState 的 [S2]
+      // 域边界检查依赖冷查能定位到 workflow record；与 lookupRecordAnyState 的 [S2]
       // 「查询能力必须与文案指引一致」同款论证。
       this.deps.getStore().collectRecords(limit, statusFilter, rootFilter, true),
     register: (record) => this.deps.getStore().register(record),
@@ -540,7 +540,7 @@ export class SubagentAccess {
    * reconstructAll 已将跨重启子代理（无 sidecar marker + pid 死）标记为 running（v4 B-1 跨重启可续聊语义，subagent-store buildRecord 分支 4），
    * collectRecords 返回的 SubagentView 可直接转为可变 SubagentState 供续操作。
    *
-   * @param id subagent 子代理 id
+   * @param id subagent record id
    * @param opts.allowReconnect [U4 退役保留] 两态万物可续下 idle 全候选（冷查无把门
    *   语义，见 cold-lookup.coldLookupForAction 注）——参数只为调用方签名兼容保留，值
    *   不参与判定。
@@ -551,7 +551,7 @@ export class SubagentAccess {
   getRecordForAction(id: string, opts?: { allowReconnect?: boolean }): SubagentState {
     this.deps.assertReady();
     let record = this.deps.getStore().getMutable(id);
-    // SP-2 跨重启恢复：内存未命中时，从磁盘 collectRecords 重建 idle 子代理。
+    // SP-2 跨重启恢复：内存未命中时，从磁盘 collectRecords 重建 idle record。
     // reconstructAll 已将跨重启子代理（无 sidecar + pid 死）标记为 running（v4 B-1 可续聊语义，非 crashed），
     // 直接转为可变 SubagentState register 进内存，供 message/close action 续操作。
     if (!record) {

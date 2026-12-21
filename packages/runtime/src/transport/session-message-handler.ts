@@ -3,7 +3,7 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, Segment, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
 import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason, isMessageId } from '@taiji/shared'
 
 /**
@@ -89,7 +89,7 @@ import type { BusClient } from '../services/message-bus/types.js'
 // type-only：注册表由组合根经 server.setServices({ delivery }) 注入（与 SessionManagerHandler
 // 同一实例——sessionId 单例约束），transport 不构造它。
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
-import { SessionDeliveryTopic, frameLaneOf, stripDeliveryMarkers } from './session-delivery-topic.js'
+import { SessionDeliveryTopic, stripDeliveryMarkers } from './session-delivery-topic.js'
 import { submitReceiptOf } from '../services/session/message-dispatcher.js'
 // 权威拉取与冷读（W2，session.getState 后端）：按会话 id 的薄查询服务。实例由
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
@@ -1376,7 +1376,7 @@ export class SessionMessageHandler {
   }
 
   // engine-provider-unification D5：per-engine 默认模型偏好写入（写入校验 + 同锁 RMW 在
-  // session-子代理；reply 回显 engineId/modelRef——mutation 分支二原样存储）
+  // session-records；reply 回显 engineId/modelRef——mutation 分支二原样存储）
   private async handleSessionSetSubagentEngineDefaultModel(msg: Extract<ClientMessage, { type: 'session.setSubagentEngineDefaultModel' }>, ws: WsType): Promise<void> {
     const { engineId, modelRef } = msg.payload
     await this.ctx.sessionService.setSubagentEngineDefaultModel(engineId, modelRef)
@@ -1431,7 +1431,7 @@ export class SessionMessageHandler {
   }
 
   /** workflow 生命周期操作（tray-panel-interact §3.3 D4：abort 与 resume 同款转发通道——
-   *  action 经 payload 原样透传，runtime 侧零分支；差异全在 session-子代理的
+   *  action 经 payload 原样透传，runtime 侧零分支；差异全在 session-records的
    *  `/workflows <action> <runId>` 拼串（命令轮无模型调用，resume 资格归扩展侧）。 */
   private async handleSessionWorkflowAction(msg: Extract<ClientMessage, { type: 'session.workflowAction' }>, ws: WsType): Promise<void> {
     await this.ctx.sessionService.workflowAction(msg.payload.sessionId, msg.payload.action, msg.payload.runId)
@@ -2169,9 +2169,11 @@ export class SessionMessageHandler {
     // 权威源 = session.delivery 全量快照帧（last-value 单源，重连 session.subscribe 的
     // 首配快照 + onChange 增量帧）；同 id 重发幂等由 registry 按 messageId 在册判定
     // （新 id 即新消息），本 reply 只带当前仍 pending 的条目 id 供调用方对账本地残留。
-    const handle = registry.getDelivery(sessionId)
-    const deduped = handle
-      ? handle.projection().entries.filter((e) => e.state === 'pending').map((e) => e.id)
+    // 合并投影（outbox pending 全量 ∪ 内核 active 去重）：deferredVerify 窗内 outbox-only pending
+    // 也在队列区，只取内核 projection() 会漏报；无 runtime 时退内核 handle 快照。
+    const projection = registry.deliveryProjection(sessionId) ?? registry.getDelivery(sessionId)?.projection()
+    const deduped = projection
+      ? projection.entries.filter((e) => e.state === 'pending').map((e) => e.id)
       : []
     return this.ctx.reply(ws, msg.id, 'delivery.resync', { sessionId, deduped })
   }

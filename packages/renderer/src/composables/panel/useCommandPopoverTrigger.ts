@@ -398,7 +398,7 @@ export function useCommandPopoverTrigger(
         // 既有子代理引用（D3 顺带发现 2 收尾裁决：消费契约 = 按 subagentId 引用——
         // 与发送链分流判据同键）。显示名与候选行同口径 slug || subagentId；「新任务」
         // 占位文案仅属新建项，不再顶替缺 slug 子代理的 chip 显示（directive 派发
-        // 子代理 agent/slug 可缺省，顶占位会让用户看到「@新任务」却实际定向旧任务）。
+        // record agent/slug 可缺省，顶占位会让用户看到「@新任务」却实际定向旧任务）。
         inputRef.value?.insertSubagentChip(subagentId, slug || subagentId)
       } else {
         // 「新建 subagent」项（subagentId 空串）：插占位 slug chip（设计 3.1.3 场景 2，

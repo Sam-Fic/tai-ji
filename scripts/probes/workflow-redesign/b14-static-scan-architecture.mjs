@@ -3,7 +3,7 @@
 //
 // B14 静态扫描：真单文件持久化、闭包门禁与状态机单一化彻底（阴性约束，替代人工
 // 全仓核对）。扫描全仓确认已移除独立 <runId>.log 写路径、packages/subagent-core 对
-// proper-lockfile 的全部依赖、<runId>.json manifest 写点、主会话 workflow-子代理与
+// proper-lockfile 的全部依赖、<runId>.json manifest 写点、主会话 workflow-record 与
 // workflow-state-link 写点、orphan-run-reap.json、no-op
 // store.save()、settling/time_limited/DoneReason/agent-retrying 冗余词表及未接线
 // packages/shared/src/execution/*（含门禁配置同步清扫）；全仓仅存唯一
@@ -143,7 +143,7 @@ assertNoLiteral("B14-02 proper-lockfile import", [
 }
 
 // ══════════════════════════════════════════════════════════════
-// 4. 主会话 workflow-子代理 / workflow-state-link 写点
+// 4. 主会话 workflow-record / workflow-state-link 写点
 // ══════════════════════════════════════════════════════════════
 // [E28 收口] workflow-record-entry.ts 本体已拆除（runtime 旧读臂切 legacy_format_unsupported
 // 后整族退役）——写点断言零豁免面：runtime 消费已随条目扫描退役；session-reader

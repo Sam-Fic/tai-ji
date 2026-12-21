@@ -108,8 +108,11 @@ export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
   }
   if (typeof parsed !== 'object' || parsed === null) return null
   const raw = parsed as Record<string, unknown>
-  // [Batch A 兼容读] 旧引擎 fd3 帧键名 subagentId（新写侧只写 subagentId）。
-  const subagentId = typeof raw.subagentId === 'string' ? raw.subagentId : raw.subagentId
+  // [Batch A 兼容读] 旧引擎 fd3 帧键名 recordId（新写侧只写 subagentId）；新键非空串
+  // 优先，否则回落旧键，两键皆缺/空串即丢弃。
+  const subagentId = typeof raw.subagentId === 'string' && raw.subagentId.length > 0
+    ? raw.subagentId
+    : raw.recordId
   if (typeof subagentId !== 'string' || subagentId.length === 0) return null
   if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0) return null
   if (typeof raw.b64 !== 'string') return null
@@ -177,7 +180,7 @@ class ChannelMirrorReader {
 }
 
 /**
- * 镜像 hub：通道 → 行泵 + 子代理 → tee/日志 的双索引。组合根形态 = control server
+ * 镜像 hub：通道 → 行泵 + record → tee/日志 的双索引。组合根形态 = control server
  * 每实例一个（`SubagentControlServer` 私有字段）；查询入口
  * {@link getStreamStateByRecord} 供组合根 getSubagentStreamState 路由消费。
  */
@@ -233,7 +236,7 @@ export class SubagentMirrorHub {
   /**
    * RPC 路由：流状态查询（session.getSubagentStreamState 的 control 侧数据源）。
    * 跨 session 查询（无匹配）返回 undefined——组合根按缺省形态处理。
-   * [S-8] 键含 channelId 后同一 (session, 子代理) 可有多通道镜像（换代重连窗口）；
+   * [S-8] 键含 channelId 后同一 (session, record) 可有多通道镜像（换代重连窗口）；
    * 查询面无 channel 维度，取最近登记的一个（Map 迭代序 = 插入序，新 channel 的
    * 镜像后建 = 当前活跃流；旧 channel 的镜像随其关闭释放）。
    */

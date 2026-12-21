@@ -9,8 +9,8 @@
  *
  * workflow run 的唯一持久化 = 子代理事件流（`<sessionDir>/workflow-state/
  * <runId>.record.jsonl`，append-only——[D1] record 单源存储收敛，快照文件已删）。
- * 主 session JSONL 里每 run 写 `workflow-子代理` v2 注册/终态两条小条目（身份 +
- * 子代理流路径锚点 / 终局摘要，appendEntry 通路）；runtime 派生视图（run-log-projection）以注册条目定界、子代理流 fold 为骨架合成 WorkflowRunRecord。
+ * 主 session JSONL 里每 run 写 `workflow-record` v2 注册/终态两条小条目（身份 +
+ * record 流路径锚点 / 终局摘要，appendEntry 通路）；runtime 派生视图（run-log-projection）以注册条目定界、record 流 fold 为骨架合成 WorkflowRunRecord。
  * v1 全量快照条目与 `workflow-state-link` 指针条目仅作历史 run 的 v1 冻结兼容
  * 读（[D16②]：不再新增事件、不可 resume，跟随裁决点 7 清理消亡）。
  *
@@ -139,7 +139,7 @@ export interface WorkflowAgentCall {
    */
   lastRetry?: { attempt: number; backoffMs: number; reason: string }
   /**
-   * 成员 subagent 子代理 id（填充通道两条：① 详情载荷增强按 (parentRunId, stepIndex)
+   * 成员 subagent record id（填充通道两条：① 详情载荷增强按 (parentRunId, stepIndex)
    * 圈定权威成员后透出，源 = Subagent.id；② v2 投影自 fold 骨架行透传
    * agent-started.memberSubagentId（成员复用续写事件携带）——续写行 record.stepIndex
    * 恒首派步位，stepIndex 圈定对它永远 miss，该透传值是 workflow-step-merge
@@ -377,7 +377,7 @@ export const WORKFLOW_RUN_EVENT_TRUNCATED_FIELDS = [
 export type WorkflowRunEventTruncatedField = (typeof WORKFLOW_RUN_EVENT_TRUNCATED_FIELDS)[number]
 
 /**
- * 单字段截断阈值（字节，2KB——设计 §3.1-4）。截断实装（读子代理流后按字段
+ * 单字段截断阈值（字节，2KB——设计 §3.1-4）。截断实装（读 record 流后按字段
  * 序列化并按字节截断）归 U3 runtime 派生视图单元；实装侧消费本常量，禁止另立第二常量。
  * 消费方 = runtime workflow-run-events-reader 的 truncateUtf8ByBytes（U3 已实装）。
  */
@@ -472,7 +472,7 @@ export interface WorkflowRunAgentStartedEntry extends WorkflowRunEventEntryBase 
   attempt: number
   /** 剧本 phase 归属（call 归属快照；未标注剧本缺省——缺省即无归属，不造键）。 */
   phase?: string
-  /** 绑定的子代理子代理 id（成员复用续写携带；首派缺省）。 */
+  /** 绑定的子代理 record id（成员复用续写携带；首派缺省）。 */
   memberSubagentId?: string
   /** 入参全文的截断值（子代理原文本为 canonical JSON 文本——本值为其前缀；截断后禁止 parse 消费）。 */
   input?: string

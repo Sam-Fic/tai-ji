@@ -292,7 +292,7 @@ export interface RunSwitchAggregateResult {
 
 /**
  * Tool 返回的 details（内层扁平结构）。
- * 由 project(子代理) 唯一产出——sync/bg 两路径字段一致。
+ * 由 project(record) 唯一产出——sync/bg 两路径字段一致。
  * 含 sessionFile（供外层 SubagentToolResult 分组 + spinner 判断）。
  *
  * 分层（spec FR-3）：此为**内层**，不感知 action/外层分组。
@@ -429,7 +429,7 @@ export interface SubagentListItem {
   totalTokens: number;
   /** session jsonl 文件名（窗口期内可能 undefined）。 */
   sessionFile?: string;
-  /** 直接父 subagent 子代理 ID（顶层子代理为 undefined）。[v4 A-6] 从
+  /** 直接父 subagent record ID（顶层子代理为 undefined）。[v4 A-6] 从
    *  record.parentSubagentId 派生，配合 A-5 直接父检查（message/close 仅作用于直接子）。 */
   parentSubagentId?: string;
   /**
@@ -668,7 +668,7 @@ export type SubagentToolResult =
  *  [v8.5 B] 断联恢复通道——新 subagent 以 --fork 方式继承旧会话历史，源文件只读
  *  不续写（pi fork 建 branched session，copy-on-write）。 */
 export interface ForkFromResponse {
-  /** 新 subagent 子代理 id（接续对话用 action:'message'）。 */
+  /** 新 subagent record id（接续对话用 action:'message'）。 */
   newSubagentId: string;
   /** 作为继承源的旧 subagent session jsonl 绝对路径。 */
   sourceSessionFile: string;
@@ -727,7 +727,7 @@ export interface SubagentView {
   startedAt: number;
   /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层子代理同值。 */
   mainSessionId: string | undefined;
-  /** 直接父 subagent 子代理 ID（层级树构建用）。顶层子代理为 undefined。 */
+  /** 直接父 subagent record ID（层级树构建用）。顶层子代理为 undefined。 */
   parentSubagentId: string | undefined;
   /** subagent 递归深度。顶层 =0，每层嵌套 +1。 */
   depth: number;

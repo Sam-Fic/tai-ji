@@ -4,7 +4,7 @@
 // DeliveryPortHost，供 session_start 装配点传入 bindDeliveryPort。
 //
 // 接线纪律：
-// - 原样透传（appendEntry / getEntries / isIdle / sendMessage），不加工不缓存；
+// - 原样透传（appendEntry / getEntries / sendMessage），不加工不缓存（isIdle 已从端口移除）；
 // - 订阅类端口（message_end / agent_settled / session_before_compact / session_compact /
 //   session_compact_failed）透传 handler 并返回 pi 的退订函数（pi 1.0.0 起 on 返回
 //   unsubscribe，port dispose 时兑现——防 session_start 重绑累积死 handler）；

@@ -253,6 +253,16 @@ export const PSP_ASSERT_FN_ANCHOR = 'function assertPiSessionId'
 /** 镜像侧守望目录公式函数块锚点（树根段常量的消费点，防常量保留而公式重写字面量）。 */
 export const PSP_QUOTA_WATCH_DIR_FN_ANCHOR = 'export function getQuotaWatchDir'
 
+// ── 第十二组对拍（outbox 文件路径公式，MF-1-16）符号 ──────────────
+/** shared 侧 outbox 文件路径函数（域段对拍权威）。 */
+export const SHARED_OUTBOX_FN = 'getSessionOutboxPath'
+/** 磁盘契约常量源（outbox 文件名唯一契约声明）。 */
+export const OUTBOX_CONTRACT_SRC = join(ROOT, 'packages', 'session-delivery', 'src', 'outbox.ts')
+/** 契约包 outbox 文件名常量名。 */
+export const OUTBOX_FILE_CONST = 'OUTBOX_FILE_NAME'
+/** runtime outbox 存储源文件（消费方：必须经 shared 函数推导，禁内联公式）。 */
+export const RUNTIME_OUTBOX_STORE_SRC = join(ROOT, 'packages', 'runtime', 'src', 'services', 'session', 'outbox-store.ts')
+
 /** 函数体截取锚点（含 `export function` 前缀，避免匹配到调用点）。 */
 const SHARED_ANCHOR = `export function ${SHARED_FN}`
 const MIRROR_ANCHOR = `export function ${MIRROR_FN}`
@@ -1420,7 +1430,7 @@ function compareProviderStorePaths(storeText, pspText, sharedStoreSegment, share
 }
 
 function main() {
-  const [sharedText, storeText, mirrorText, runtimeText, registryText, handlerText, rootsText, ledgerText, runtimePathsText, sharedSchemaText, rendererText, retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText, providerStorePathsText, coreArtifactsText, coreSpillText] = readSourcesOrFail([
+  const [sharedText, storeText, mirrorText, runtimeText, registryText, handlerText, rootsText, ledgerText, runtimePathsText, sharedSchemaText, rendererText, retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText, providerStorePathsText, coreArtifactsText, coreSpillText, outboxContractText, runtimeOutboxStoreText] = readSourcesOrFail([
     [SHARED_PATHS_SRC, 'shared paths 源文件'],
     [SHARED_STORE_SRC, 'shared session-store-paths 源文件'],
     [SYSTEM_PROMPT_SRC, 'system-prompt 源文件'],
@@ -1439,6 +1449,8 @@ function main() {
     [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],
     [CORE_SESSION_ARTIFACTS_DIR_SRC, 'subagent-core session-artifacts-dir 源文件'],
     [CORE_SPILL_SRC, 'subagent-core workflow2 spill 源文件'],
+    [OUTBOX_CONTRACT_SRC, 'session-delivery outbox 契约源文件'],
+    [RUNTIME_OUTBOX_STORE_SRC, 'runtime outbox-store 源文件'],
   ])
 
   const { sharedBlock, mirrorBlock } = extractFormulaBlocksOrFail(sharedText, mirrorText)
@@ -1456,6 +1468,7 @@ function main() {
   compareRetryRulesConfigFormula(retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText)
   compareProviderStorePaths(storeText, providerStorePathsText, lits.sharedStoreSegment.value, lits.sharedRegex.value)
   compareSubagentCoreArtifactsFormula(lits.sharedSegment.value, coreArtifactsText, coreSpillText)
+  compareOutboxFormula(storeText, outboxContractText, runtimeOutboxStoreText)
 
   guardExit(
     '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕+ 域 2 subagent-core artifacts 公式〔段名/spill re-export 单源〕逐字一致）',
@@ -1489,6 +1502,46 @@ function compareSubagentCoreArtifactsFormula(sharedArtifactsSegment, coreText, s
     fail(
       `域 2 spill 薄壳漂移：${CORE_SPILL_SRC} 未保持 sessionArtifactsDir as runArtifactsDir re-export——恢复动作：spill 公式改经 re-export，禁第二份字面量实现`,
     )
+  }
+}
+
+/**
+ * ⑫ outbox 文件路径公式对拍（MF-1-16）：shared getSessionOutboxPath 的 join 末段 ↔
+ * session-delivery 磁盘契约常量 OUTBOX_FILE_NAME（文件名单源）↔ runtime outbox-store
+ * 经 shared 函数推导（不得再内联 join(getSessionStoreDir…, sessionId, OUTBOX_FILE_NAME)）。
+ */
+function compareOutboxFormula(storeText, outboxContractText, runtimeOutboxStoreText) {
+  const sharedBlock = extractFunctionBlock(storeText, `export function ${SHARED_OUTBOX_FN}`)
+  if (sharedBlock.error) fail(`shared ${SHARED_OUTBOX_FN} 函数块提取失败: ${sharedBlock.error}`)
+  exitIfFailed('outbox 路径公式对拍：shared 函数块提取失败，按上方 ✗ 修复后重跑')
+  const joinSeg = extractJoinSegment(sharedBlock.text)
+  const contractFile = extractConstLiteral(outboxContractText, OUTBOX_FILE_CONST)
+  if (joinSeg.error) fail(`shared ${SHARED_OUTBOX_FN} 域段提取失败: ${joinSeg.error}`)
+  if (contractFile.error) fail(`契约 ${OUTBOX_FILE_CONST} 提取失败: ${contractFile.error}`)
+  exitIfFailed('outbox 路径公式对拍：字面量提取失败，按上方 ✗ 修复后重跑')
+  if (joinSeg.value === contractFile.value) {
+    ok(`outbox 文件名一致（'${joinSeg.value}'，shared ${SHARED_OUTBOX_FN} ↔ 契约 ${OUTBOX_FILE_CONST}）`)
+  } else {
+    fail(
+      `outbox 文件名漂移: shared='${joinSeg.value}' vs 契约='${contractFile.value}'` +
+        `——恢复动作：人工核对 ${SHARED_STORE_SRC} 的 ${SHARED_OUTBOX_FN} 与 ${OUTBOX_CONTRACT_SRC} 的 ${OUTBOX_FILE_CONST}`,
+    )
+  }
+  if (runtimeOutboxStoreText.includes(`${SHARED_OUTBOX_FN}(`)) {
+    ok(`runtime outbox-store 经 shared ${SHARED_OUTBOX_FN} 推导（无旁路公式）`)
+  } else {
+    fail(
+      `runtime outbox-store 未经 shared ${SHARED_OUTBOX_FN} 推导` +
+        `——恢复动作：改为 getSessionOutboxPath(sessionId, dataDir)（${RUNTIME_OUTBOX_STORE_SRC}）`,
+    )
+  }
+  if (runtimeOutboxStoreText.includes('OUTBOX_FILE_NAME') || runtimeOutboxStoreText.includes('join(getSessionStoreDir')) {
+    fail(
+      `runtime outbox-store 仍含内联公式残留（OUTBOX_FILE_NAME / join(getSessionStoreDir…）` +
+        `——恢复动作：删内联 join，只留 shared ${SHARED_OUTBOX_FN} 调用（${RUNTIME_OUTBOX_STORE_SRC}）`,
+    )
+  } else {
+    ok('runtime outbox-store 零内联公式残留')
   }
 }
 

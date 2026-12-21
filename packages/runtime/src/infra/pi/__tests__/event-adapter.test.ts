@@ -276,7 +276,7 @@ function toolUpdate(partialResult: unknown): PiEvent {
 }
 
 
-/** 从 translate 产出中取出唯一 message（payload 收窄为子代理，运行时 guard）。 */
+/** 从 translate 产出中取出唯一 message（payload 收窄为 Record，运行时 guard）。 */
 function soleToolMessage(
   events: ReturnType<typeof translate>,
 ): { type: string; payload: Record<string, unknown> } {
@@ -834,7 +834,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
     expect(status.every((e) => e.kind !== 'trace-trigger')).toBe(true)
   })
 
-  it('entry_appended 对 workflow-子代理同样双产物（W18 两类派生缓存）', () => {
+  it('entry_appended 对 workflow-record 同样双产物（W18 两类派生缓存）', () => {
     const events = translate(
       { type: 'entry_appended', entry: { type: 'custom', customType: 'workflow-record' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,

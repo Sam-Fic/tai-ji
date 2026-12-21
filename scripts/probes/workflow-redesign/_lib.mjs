@@ -258,7 +258,7 @@ export async function waitForEvent(pi, runsDir, type, timeoutMs = 90000) {
   }, timeoutMs)
 }
 
-/** 主会话 session JSONL 全文（workflow-子代理 / workflow-result 通知检索用）。 */
+/** 主会话 session JSONL 全文（workflow-record / workflow-result 通知检索用）。 */
 export function sessionJsonlText(dirs) {
   const files = [];
   (function walk(dir) {

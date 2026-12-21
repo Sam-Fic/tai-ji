@@ -18,6 +18,7 @@ const OUTBOX_CUSTOM_TYPE = 'delivery-port-outbox'
 const ACK_CUSTOM_TYPE = 'delivery-port-ack'
 const V1_OUTBOX_CUSTOM_TYPE = 'subagent-bg-notify-ledger'
 const V1_ACK_CUSTOM_TYPE = 'subagent-bg-notify-ack'
+const V2_SCHEMA_VERSION = 2
 
 /** settled outcome → 协议 reason 词形（done→completed、error→failed、stopped→stopped；null 视同 done）。 */
 const SETTLED_REASON_BY_OUTCOME: Record<Exclude<SettleOutcome, null>, 'completed' | 'failed' | 'stopped'> = {
@@ -265,7 +266,7 @@ function scanOutboxV1Entry(d: Record<string, unknown>, scan: DeliveryLogScan): v
 
 /** ack 条目（v1/v2 同族）：id/notifyId 计入终结集合。 */
 function scanAckEntry(d: Record<string, unknown>, scan: DeliveryLogScan): void {
-  const id = d['v'] === 2 ? d['id'] : d['notifyId']
+  const id = d['v'] === V2_SCHEMA_VERSION ? d['id'] : d['notifyId']
   if (typeof id === 'string' && id !== '') scan.terminalIds.add(id)
 }
 
@@ -302,7 +303,7 @@ function scanDeliveryLogLine(line: string, targetSessionId: string | undefined, 
   const d = customDataOf(e)
   if (d === null) return
   const customType = e['customType']
-  if (customType === OUTBOX_CUSTOM_TYPE && d['v'] === 2) {
+  if (customType === OUTBOX_CUSTOM_TYPE && d['v'] === V2_SCHEMA_VERSION) {
     scanOutboxV2Entry(d, targetSessionId, scan)
   } else if (customType === V1_OUTBOX_CUSTOM_TYPE && d['v'] === 1) {
     scanOutboxV1Entry(d, scan)

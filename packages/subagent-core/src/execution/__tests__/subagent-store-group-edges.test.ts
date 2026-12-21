@@ -34,7 +34,7 @@ function makeRecord(id: string): SubagentState {
   });
 }
 
-/** 边沿记录假体面（子代理 + kind，观察者回调内可断言 store 现态）。 */
+/** 边沿记录假体面（record + kind，观察者回调内可断言 store 现态）。 */
 type EdgeLog = Array<{ rec: SubagentState; kind: MemberEdgeKind; inIndexAtEmit: boolean }>;
 
 function observe(store: SubagentStore): EdgeLog {

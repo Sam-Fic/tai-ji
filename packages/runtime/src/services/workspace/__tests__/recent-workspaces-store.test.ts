@@ -48,7 +48,7 @@ describe('RecentWorkspacesStore pin 语义', () => {
     expect(after.every((r) => !r.pinned)).toBe(true)
   })
 
-  it('pinned 条目豁免 LRU 淘汰：子代理 7 条后未 pinned 的最新 6 条保留，pinned 恒在', () => {
+  it('pinned 条目豁免 LRU 淘汰：record 7 条后未 pinned 的最新 6 条保留，pinned 恒在', () => {
     const store = makeStore()
     // pin 最旧的条目
     store.record('/pinned-old')
@@ -158,9 +158,9 @@ describe('recent-workspaces-store', () => {
       vi.useRealTimers()
     })
 
-    // ── T1.1: 子代理 3 个 cwd → list 返 3 条倒序 ──────────────────
+    // ── T1.1: record 3 个 cwd → list 返 3 条倒序 ──────────────────
 
-    it('T1.1: 子代理 3 cwd → list returns 3 子代理 in reverse order', () => {
+    it('T1.1: record 3 cwd → list returns 3 records in reverse order', () => {
       store.record('/project/a')
       vi.advanceTimersByTime(10)
       store.record('/project/b')
@@ -239,9 +239,9 @@ describe('recent-workspaces-store', () => {
       expect(corruptStore.list()).toEqual([])
     })
 
-    // ── T1.7: debounce：子代理 N 次 advance 500ms → atomicWrite 1 次 ─
+    // ── T1.7: debounce：record N 次 advance 500ms → atomicWrite 1 次 ─
 
-    it('T1.7: debounce: 子代理 N times + advance 500ms → atomicWrite called', () => {
+    it('T1.7: debounce: record N times + advance 500ms → atomicWrite called', () => {
       store.record('/project/a')
       store.record('/project/b')
       store.record('/project/c')

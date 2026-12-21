@@ -160,7 +160,7 @@ export const layers = [
       goal: "承接 l2-consumer-adapt 与 l2-session-delivery-kernel：message-dispatcher 命令短路/提示模板展开/segments 直写、session-message-handler 6 RPC 与 transport 帧映射（输入情况穷举与失败重试穷举以 lifecycle 穷举表为验收锚）",
       writes: [
         "packages/runtime/src/services/session/message-dispatcher.ts",
-        "packages/runtime/src/services/session/prompt-template*.ts",
+        "packages/runtime/src/infra/pi/prompt-template.ts",
         "packages/runtime/src/services/session/skill-injector.ts",
         "packages/runtime/src/transport/session-message-handler.ts",
         "packages/runtime/src/transport/session-delivery-topic.ts",

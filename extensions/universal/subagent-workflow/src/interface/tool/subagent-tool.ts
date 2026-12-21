@@ -312,7 +312,7 @@ CRITICAL — executionMode "sequential": multiple \`subagent_start\` calls in th
     // direct 常驻（2026-12 用户裁决）：“模型不对”是任务进行中的即时纠偏需求，
     // 检索一轮再激活等于中断任务；且新增能力模型不知道存在就不会去检索。
     promptSnippet: "Change a subagent's or workflow run's model and thinking depth",
-    description: `Change the model and thinking depth of a subagent record (subagentId) or a whole workflow run (runId).
+    description: `Change the model and thinking depth of a subagent (subagentId) or a whole workflow run (runId).
 
 Rules:\n- model is required; an unknown model fails before anything changes.\n- omit thinkingLevel → the model's highest available level.\n- a thinkingLevel the model does not support → that model's highest available level.\n\nEffect:\n- Running subagent: the model switches immediately. The thinking level is RECORDED and applies to the next run — the reply reports the live thinking level separately when it differs.\n- Idle/finished subagent: both are recorded and apply to the next run (send it a message to start one).\n- Workflow run: forwarded to every member; not-yet-dispatched steps inherit the run-level override. Terminal runs are rejected. Actively running workflow runs are rejected up front (no member forwarding, nothing written) — while a run is live its run log is owned by the engine writer; hot-switch it via the taiji model-switch channel (engine-side), or wait until the run is interrupted/finished. Interrupted runs are switchable here; a run still held by this process's engine (recently interrupted) is routed to the engine writer automatically.\n\n## Example\n{"subagentId":"sa-...","model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}\n{"runId":"wf-...","model":"anthropic/claude-sonnet-5"}`,
     promptGuidelines: [

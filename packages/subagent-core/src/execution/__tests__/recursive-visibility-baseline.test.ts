@@ -385,7 +385,7 @@ describe("TC-3: PI_SUBAGENT_MAIN_SESSION_ID env 贯穿正确", () => {
 
     const service = setupService("child-session");
 
-    // 手动注入一条 running 子代理（避免需要真正 spawn）
+    // 手动注入一条 running record（避免需要真正 spawn）
     const store = Reflect.get(service, "store") as SubagentStore;
     const recordC = createSubagentState("sa-c", {
       agent: "worker",
@@ -509,7 +509,7 @@ describe("executeAndAwait worktree 失败收尾", () => {
 
   // ============================================================
   // create-await 竞态检查（Phase 2）：create await 窗口内 dispose 抢先把
-  // 子代理 CAS 成 closed → 检查 cleanup + throw cancelled（失败 throw 语义，
+  // record CAS 成 closed → 检查 cleanup + throw cancelled（失败 throw 语义，
   // SAR.run 的 catch 会转 AgentResult.error）。检查 throw 不落在 try 内
   // （否则被上方 catch 当 create 失败再走 finalizeFailed，对已 closed 子代理语义未定义）。
   // ============================================================

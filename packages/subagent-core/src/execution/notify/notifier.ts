@@ -60,9 +60,9 @@ export const NOTIFY_CUSTOM_TYPE = SUBAGENT_BG_NOTIFY_CUSTOM_TYPE;
 
 /**
  * notify 门的子代理状态入参（永久会话模型 §3.2.7 通知 gate 的判据源，
- * 全部从 SubagentState 同名字段直传——调用点 `notifyGateAllowsDelivery(子代理)`）。
+ * 全部从 SubagentState 同名字段直传——调用点 `notifyGateAllowsDelivery(record)`）。
  * [B5 对齐] 字段名 = 子代理内存字段名（reopenGeneration / turnIndex）——gate 直传
- * 子代理（结构化类型无编译护栏），入参名漂移成死读点会让 currentEpoch/inboundTurn
+ * record（结构化类型无编译护栏），入参名漂移成死读点会让 currentEpoch/inboundTurn
  * 恒 `?? 0`，带放弃标记的子代理全部通知被吞（cancel 后续聊新回合成功通知静默丢失，
  * 攻击视角二 MF-5 根因）。
  */
@@ -127,7 +127,7 @@ const notifyLogger = getLogger("subagents");
  * （notify-reconcile）都满足）。
  */
 export interface NotifyIdParts {
-  /** 子代理 id（幂等键主干）。 */
+  /** record id（幂等键主干）。 */
   readonly id: string;
   /** 当前回合（!= null 时键带回合段）。 */
   readonly turn?: number;

@@ -1,4 +1,4 @@
-// src/delivery-子代理-count.ts
+// src/delivery-records-count.ts
 //
 // 宿主侧未结清投递承诺计数（v13.1 D1a：subagent_manage close 回执 `pending:N` 的
 // 扩展宿主数据源——SubagentServiceInit.countUnsettledDeliveries 注入端口的宿主实现，
@@ -60,10 +60,10 @@ const logger = getLogger("subagents");
 
 /**
  * 目标会话未结清投递承诺数（SubagentServiceInit.countUnsettledDeliveries 宿主实现）。
- * 口径 = session-delivery countUnsettledRecords（子代理 −（耐久终局 ∪ ok），C07-4
+ * 口径 = session-delivery countUnsettledRecords（records −（耐久终局 ∪ ok），C07-4
  * 修正口径单源）。[AB-01] 键 = 目标会话 id（投递记录文件按目标 sessionId 命名，与
  * runtime createDiskDeliveryStoreForSession 同键空间；record.id（sa-/bg-/run- 族）
- * 不是合法键——子代理键在磁盘上无文件，把「未知」谎报成 0）。返回 undefined =
+ * 不是合法键——record 键在磁盘上无文件，把「未知」谎报成 0）。返回 undefined =
  * 本宿主不可知（dataDir 缺席 / 记录读失败 / 非 pi 会话 id 键），close 回执省略
  * pending 字段，不虚构 0。
  */
@@ -121,7 +121,7 @@ function readUnsettled(
 	try {
 		// [DG-3] 损坏行只读评估（assess 与 archive 分离，零写副作用；本读点不跑隔离包装
 		//——隔离写归 runtime 装配点）：存在未被提取覆盖的损坏行 = 折叠视图可能永久漏计
-		// 子代理行——计数未知省略 pending（不谎报 0，与读失败同族 fail-visible）；
+		// record 行——计数未知省略 pending（不谎报 0，与读失败同族 fail-visible）；
 		// 已隔离文件（焊接行已在册）按覆盖放行。主文件与 legacyFile 同判。
 		const assess = assessCorruptLines({ existsSync, readFileSync }, file);
 		if (assess !== undefined && assess.uncoveredLines > 0) {

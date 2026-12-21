@@ -24,7 +24,7 @@ export const MAX_PORT = 65535 as const
  *  旧名 'subagent' 保留（tool-declaration-slimming §4 影响面修正声明：历史会话
  *  toolCall 渲染依赖旧名在集——拆分前落盘的会话按旧名渲染 agentgraph 块）。
  *  刻意不含 'subagents' / 'subagent_batch'（批量派发 tool 新旧名——它跑的是 workflow
- *  run 不是 subagent 子代理，见 WORKFLOW_TOOL_NAMES 注释）；两集合判定并存处
+ *  run 不是 subagent record，见 WORKFLOW_TOOL_NAMES 注释）；两集合判定并存处
  *  （Block.vue isSubagent 分支在前）双收录会把批量块误路由进 subagent 分支。 */
 export const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
   'subagent',
@@ -41,7 +41,7 @@ export const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
  *  子代理状态，触发子代理失效信号），故同集合。
  *  旧名 'workflow' 保留（同上：历史会话 toolCall 渲染依赖）。
  *  'subagent_batch' = 批量派发入口（N 个独立任务一次派发，handler 转译 runWorkflow("batch")）：
- *  执行的是一次性 workflow run（子代理快照为 workflow-子代理 entry），故与 'workflow'
+ *  执行的是一次性 workflow run（record 快照为 workflow-record entry），故与 'workflow'
  *  同集合——单收录是零 runtime 改动的唯一全对解（D1 裁决：进 SUBAGENT 集合会误触发
  *  subagent-record 失效分支，双收录则两分支双打）。旧名 'subagents' 保留（历史会话
  *  toolCall 渲染依赖——工具出生（2026-09-16）至改名日落盘的会话按旧名渲染）。 */

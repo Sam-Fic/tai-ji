@@ -6,8 +6,8 @@
  *
  * 哨兵（acceptance.md S1 哨兵表）：
  *   PI_UNTOUCHED                 改动集（git diff --name-only <base>...HEAD）不含 pi 包面：
- *                                pnpm-lock.yaml / 任何 package.json / patches/ /
- *                                node_modules/ / apps/electron/resources/pi/
+ *                                pnpm-lock.yaml / 触及 @earendil-works/ 依赖行的
+ *                                package.json / patches/ / node_modules/ / apps/electron/resources/pi/
  *   NO_SESSION_TREE_SUBSCRIPTION 改动集中 packages/runtime/src/** 文件非注释代码无
  *                                session_tree 字面量（树回退复用 navigateTree 机制，
  *                                runtime 侧不订阅 session_tree）
@@ -37,7 +37,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -257,10 +257,25 @@ function extractArrowProperties(stripped) {
 
 // ---------- 哨兵断言 ----------
 
+function packageJsonTouchesPi(rel) {
+  let diff
+  try {
+    diff = execFileSync('git', ['-c', 'core.quotePath=false', 'diff', `${BASE}...HEAD`, '--', rel], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+    })
+  } catch {
+    return true // 读不出 diff 时保守判为触碰（fail-closed）
+  }
+  return diff.split('\n').some((l) => /^[+-]/.test(l) && !/^(\+\+\+|---)/.test(l) && l.includes('@earendil-works/'))
+}
+
 function checkPiUntouched(changed) {
   const offenders = changed.filter((p) => {
     const base = p.split('/').pop()
-    if (base === 'pnpm-lock.yaml' || base === 'package.json') return true
+    if (base === 'pnpm-lock.yaml') return true
+    if (base === 'package.json') return packageJsonTouchesPi(p)
     if (p === 'patches' || p.startsWith('patches/')) return true
     if (p === 'node_modules' || p.startsWith('node_modules/') || p.includes('/node_modules/')) return true
     if (p.startsWith('apps/electron/resources/pi/')) return true
@@ -270,7 +285,7 @@ function checkPiUntouched(changed) {
     'PI_UNTOUCHED',
     offenders.length === 0,
     offenders.length === 0
-      ? `改动集 ${changed.length} 个文件，pi 包面（lockfile / package.json / patches / node_modules / resources/pi）零改动`
+      ? `改动集 ${changed.length} 个文件，pi 包面（lockfile / @earendil-works 依赖行 / patches / node_modules / resources/pi）零改动`
       : `pi 包面出现改动：${offenders.join(', ')}`,
   )
 }
@@ -279,6 +294,8 @@ function checkNoLiterals(changed, literal, sentinel) {
   const scope = changed.filter((p) => p.startsWith(RUNTIME_SRC_PREFIX))
   const hits = []
   for (const rel of scope) {
+    // 已删除/改名离场的旧路径（diff --name-only 含旧名）：不存在即无可扫源码，跳过
+    if (!existsSync(resolve(REPO_ROOT, rel))) continue
     let src
     try {
       src = readFileSync(resolve(REPO_ROOT, rel), 'utf8')

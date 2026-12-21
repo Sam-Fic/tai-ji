@@ -113,6 +113,16 @@ OUTPOST_CALLSITES = [
         "injected",
         "[A2 MF-B] subagentAction start：encode 之前对原始 task 注入（@ 定向首发）",
     ),
+    (
+        "services/session/session-delivery-registry.ts",
+        "await rt.client?.prompt(text, undefined, behavior)",
+        "injected",
+        "[消息域 review MF-1-2] cancelEntryOf 召回后非 outbox 归属文本的回注重投（reinjectClearedTexts）："
+        "text 来自 clearQueue 返回的 pi 队列文本——已在原出站链经 SkillInjector 注入后入队，"
+        "重投不再二次注入（避免重复 chip 块）；outbox 归属条目走内核同 id 重发不在此路，"
+        "behavior 保持原队列档位（steer/followUp）；与 sendDirect processing 拒绝重试腿同族"
+        "「文本不换不重复注入」形态",
+    ),
     # --- 内部命令 / 代理构造模板（豁免注入） ---
     (
         "services/session/session-records.ts",

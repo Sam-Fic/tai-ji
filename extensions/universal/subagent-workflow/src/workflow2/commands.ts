@@ -31,7 +31,7 @@ import type { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
 const logger = getLogger("workflow2-commands");
 
-/** requestId 文件名白名单（与 core 子代理 id 白名单同式）：非白名单值不落盘（防路径穿越）。 */
+/** requestId 文件名白名单（与 core record id 白名单同式）：非白名单值不落盘（防路径穿越）。 */
 const REQUEST_ID_PATTERN = /^[\w-]{1,128}$/;
 
 /** 补全列表的 lifecycle 分组序（api.md：running → interrupted → terminal）。 */

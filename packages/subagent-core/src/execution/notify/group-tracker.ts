@@ -152,9 +152,12 @@ function recordLedgerCovered(fold: GroupLedgerFold, groupId: string, members: un
   for (const m of members) {
     if (!m || typeof m !== "object") continue;
     const f = m as Record<string, unknown>;
-    if (typeof f.subagentId !== "string" || typeof f.reopenGeneration !== "number" || typeof f.turn !== "number") continue;
+    // [Batch C-5/B-3 兼容读] 旧落盘通知/outbox 的世代/回合键写作 epoch/round：新键优先、旧键回落。
+    const reopenGeneration = typeof f.reopenGeneration === "number" ? f.reopenGeneration : typeof f.epoch === "number" ? f.epoch : undefined;
+    const turn = typeof f.turn === "number" ? f.turn : typeof f.round === "number" ? f.round : undefined;
+    if (typeof f.subagentId !== "string" || reopenGeneration === undefined || turn === undefined) continue;
     const stopReason = typeof f.stopReason === "string" ? f.stopReason : undefined;
-    for (const key of coveredKeysOfMemberFact({ id: f.subagentId, reopenGeneration: f.reopenGeneration, turn: f.turn, stopReason })) {
+    for (const key of coveredKeysOfMemberFact({ id: f.subagentId, reopenGeneration, turn, stopReason })) {
       set.add(key);
     }
   }

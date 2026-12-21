@@ -214,7 +214,7 @@ describe("AskUserComponent — multi question tab nav", () => {
 
 // ── 5c. 单选选择（FR-6）────────────────────────────────
 describe("AskUserComponent — single-select", () => {
-	it("C-17: cursor movement does not 子代理 answer", () => {
+	it("C-17: cursor movement does not record answer", () => {
 		const { c } = make([singleQ]);
 		c.handleInput(DOWN);
 		c.render(60);

@@ -172,7 +172,7 @@ function subagentRecordEntry(
 }
 
 /**
- * 自描述 workflow-子代理 entry 族（W1 v2：注册条目恒有 + 非 running 时终态条目）。
+ * 自描述 workflow-record entry 族（W1 v2：注册条目恒有 + 非 running 时终态条目）。
  *
  * [E28 收口] 该 customType 条目已无任何读侧消费面（workflow 域持久化收敛 workflow2
  * 单文件运行日志，条目扫描随旧读臂拆除退役）——本 helper 现役用途 = 退役锁锚：
@@ -367,11 +367,11 @@ describe('refreshRecordEntries：拉取与发布', () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  // 「全量路径：有变化才发布」用例已并入 session-子代理-reconcile.test.ts「送达水位发布门」
+  // 「全量路径：有变化才发布」用例已并入 session-records-reconcile.test.ts「送达水位发布门」
   // （严格超集：三家族帧 + 内容等价），此处不重复。
 
   it('running 态仅步骤数变化也发布 workflowUpdate（GUI 步骤实时可见，[步骤可见性修复 2026-09-14]）', async () => {
-    // [E28 收口] workflow 状态单源 = workflow run log（workflow-子代理条目读臂已退役）：
+    // [E28 收口] workflow 状态单源 = workflow run log（workflow-record 条目读臂已退役）：
     // run 注册与步骤骨架都由运行日志 fold 供给——本用例用 v:1 信封运行日志事件驱动
     // 「run 注册首发 + 同 run 新增一个步骤也发布」。
     const dir = mkdtempSync(join(tmpdir(), 'session-records-wfsteps-'))
@@ -416,7 +416,7 @@ describe('refreshRecordEntries：拉取与发布', () => {
     }
   })
 
-  // 「同值重复 entry 不重复发布」用例与 session-子代理-reconcile.test.ts
+  // 「同值重复 entry 不重复发布」用例与 session-records-reconcile.test.ts
   // 「同值增量（新 entryId 同内容）不发布」场景相同，此处不重复。
 
   it('派生视图未就绪时报告到达 → 就地建派生视图后应用并发布（D3 顺带发现 5：不再丢报等待轮边界冷读）', async () => {
@@ -818,7 +818,7 @@ describe('磁盘读侧（scanSessions → extractor 真实执行）', () => {
 
   it('getSubagents：session 不在扫描结果返回 []', async () => {
     const { records } = makeRecords()
-    // [RT-4#8] 结构化返回（子代理 + oversize）：无扫描命中 = 空列表且非 oversize
+    // [RT-4#8] 结构化返回（records + oversize）：无扫描命中 = 空列表且非 oversize
     // [U1-lite D10] additive batchInProgress 字段进严格 toEqual 期望
     expect(await records.getSubagents('s-none')).toEqual({ records: [], oversize: false, found: false, batchInProgress: false })
   })
@@ -827,7 +827,7 @@ describe('磁盘读侧（scanSessions → extractor 真实执行）', () => {
     const dir = mkdtempSync(join(tmpdir(), 'session-records-test-'))
     try {
       const filePath = join(dir, 'session.jsonl')
-      // 退役锁锚：v2 workflow-子代理条目在场（E28 后无消费面）——runId 与运行日志错开，
+      // 退役锁锚：v2 workflow-record 条目在场（E28 后无消费面）——runId 与运行日志错开，
       // 列表恰一条且 runId 取运行日志即锁「旧条目不再被扫描」（旧 entry-only 降级已拆除）。
       writeFileSync(filePath, jsonlLines(workflowRecordEntry('run-legacy', 'done', 'e1')))
       // 磁盘事实源 = workflow/runs/<runId>.jsonl（v:1 信封 9 类事件；run.settled → done/completed）
@@ -1169,7 +1169,7 @@ describe('workflowAction / subagentAction：命令转发', () => {
 
 describe('引擎配置（getPiAgentDir 重定向临时目录，锁与原子写真实执行）', () => {
   beforeEach(() => {
-    piAgentDirRef.dir = mkdtempSync(join(tmpdir(), 'session-子代理-engines-'))
+    piAgentDirRef.dir = mkdtempSync(join(tmpdir(), 'session-records-engines-'))
     mkdirSync(join(piAgentDirRef.dir, 'subagents'), { recursive: true })
   })
   afterEach(() => { piAgentDirRef.dir = '' })
@@ -1808,7 +1808,7 @@ function subagentSettledV2(id: string): Record<string, unknown> {
   }
 }
 
-/** v2 workflow-子代理注册条目 entry。 */
+/** v2 workflow-record 注册条目 entry。 */
 function workflowRegisteredV2(runId: string, recordPath: string): Record<string, unknown> {
   return {
     type: 'custom', customType: 'workflow-record', id: 'e-w1', parentId: null,
@@ -1851,7 +1851,7 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
     piAgentDirRef.dir = ''
   })
 
-  it('磁盘 v2 会话：subagent 域 entry 驱动 + workflow 域运行日志 fold 驱动（workflow-子代理条目 entry-only 降级已退役，条目不产生 workflow 记录）', async () => {
+  it('磁盘 v2 会话：subagent 域 entry 驱动 + workflow 域运行日志 fold 驱动（workflow-record 条目 entry-only 降级已退役，条目不产生 workflow 记录）', async () => {
     const cwd = '/tmp/w1-v2disk'
     const world = makeV2World(cwd)
     piAgentDirRef.dir = world.worldDir
@@ -1877,11 +1877,11 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
         parentRunId: WF2_RUN_ID,
         stepIndex: 0,
       })
-      // [E28 收口] 退役锁：workflow-子代理条目（run-legacy）在场也不产生记录——
+      // [E28 收口] 退役锁：workflow-record 条目（run-legacy）在场也不产生记录——
       // workflow 列表单源 = run log fold，旧「entry-only 降级读条目」通道已拆除。
       expect(workflows.records).toHaveLength(1)
       expect(workflows.records[0]).toMatchObject({ runId: WF2_RUN_ID, status: 'running', scriptName: 'test-flow' })
-      // [W1 / D6] 步骤视图合并：运行日志 fold 骨架行 × subagent 子代理 overlay
+      // [W1 / D6] 步骤视图合并：运行日志 fold 骨架行 × subagent record overlay
       // （[W0 / D1] parentRunId + stepIndex 合并——运行日志供编排骨架，子代理供运行时状态）。
       expect(workflows.records[0]!.agentCalls[0]).toMatchObject({ id: 0, agent: 'worker', status: 'running', sessionId: 'sa-1' })
     } finally {
@@ -2016,7 +2016,7 @@ describe('[W1] 读侧换源：磁盘 entry-only 派生视图 / v2 读派生视�
       expect(subFrames).toHaveLength(1)
       expect((subFrames[0]![1] as { payload: { subagents: Array<{ status: string; stopReason: string }> } }).payload.subagents[0])
         .toMatchObject({ status: 'idle', stopReason: 'completed' })
-      // 转态信号（stepStatuses running→completed 维度）：子代理 overlay 翻步骤行 → workflowUpdate
+      // 转态信号（stepStatuses running→completed 维度）：record overlay 翻步骤行 → workflowUpdate
       const wfSignals = publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.workflowUpdate')
       expect(wfSignals).toHaveLength(1)
       expect((wfSignals[0]![1] as { payload: { update: { runId: string; status: string } } }).payload.update)

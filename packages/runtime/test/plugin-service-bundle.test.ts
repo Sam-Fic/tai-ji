@@ -1879,7 +1879,7 @@ describe('PluginMessageHandler — 查询/操作类 case', () => {
     expect(replies).toHaveLength(0)
   })
 
-  it('E6: args 数组形态同样拒绝（非 flat scalar 子代理）', async () => {
+  it('E6: args 数组形态同样拒绝（非 flat scalar record）', async () => {
     const { errors, handler, pluginService } = makeHandler()
     await handler.handlePluginMessage(buildMsg('plugin.executeCommand', { pluginId: 'p6', commandId: 'cmd1', args: ['a'] }), WS)
     expect(errors[0]?.code).toBe('INVALID_ARGS')
@@ -2122,7 +2122,7 @@ function createMockBroker_m2(): IMessageBroker {
 }
 
 /**
- * [W3] 子代理 = lifecycle 注册表记录最小形状（IManagedSessionView 的 modelId /
+ * [W3] records = lifecycle 注册表记录最小形状（IManagedSessionView 的 modelId /
  * thinkingLevel 双写缓存字段）——getModel / getThinkingLevel 的读点已从 SessionSummary
  * 改到注册表记录（SessionSummary 三状态字段删除），测试经本参数接线同值记录。
  */

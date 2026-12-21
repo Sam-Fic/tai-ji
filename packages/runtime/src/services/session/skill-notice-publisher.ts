@@ -44,7 +44,7 @@ export function publishSkillNotices(
       },
     })
     // [chat-log T-b2] skill 注入提示行记录化（api.md 登记表 notice 行 / 对账表
-    // SkillNoticeInline 行）：内联行渲染源 = 本条 notice 记录投影（core notice-子代理 →
+    // SkillNoticeInline 行）：内联行渲染源 = 本条 notice 记录投影（core notice-record →
     // skill-notice 系统消息，随快照收敛、key 幂等）；live session.skillNotice 帧保留只驱动
     // toast（失效类禁静默），不再承载内联行数据。
     bus?.publish(sessionId, buildNoticeFrame(sessionId, {

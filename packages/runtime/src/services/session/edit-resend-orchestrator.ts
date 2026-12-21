@@ -49,6 +49,9 @@ import {
 import type { DeliverySubmitResult, SessionDeliveryRegistry } from './session-delivery-registry.js'
 import type { SystemCommandOutcome } from './message-dispatcher.js'
 
+/** legacy wire targetId 的 `u-` 前缀（乐观气泡 id 词形）：剥除后按裸 uuid messageId 定位。 */
+const LEGACY_CLIENT_UUID_PREFIX = 'u-'
+
 /**
  * 编排依赖（窄注入，测试可 mock；组合根在 session-service 装配）。前七项与
  * RevokeOrchestratorDeps 同形同注释锚（同一组合根装配点同款七件），第八项 sendMessage
@@ -243,7 +246,7 @@ export class EditResendOrchestrator {
     // renderer 两空间——与 revoke-orchestrator 同款）：locateTarget 锚定面只认裸 uuid
     // messageId（isMessageId），u- 前缀在此剥除后进定位；非 uuid 形态（pi entryId 直用）
     // 不受影响。L4 协议 messageId 换源后随 wire 词形一并退役。
-    const locateId = targetId.startsWith('u-') ? targetId.slice(2) : targetId
+    const locateId = targetId.startsWith(LEGACY_CLIENT_UUID_PREFIX) ? targetId.slice(LEGACY_CLIENT_UUID_PREFIX.length) : targetId
     const located = locateTarget(before, locateId)
     if (!located) {
       return { ok: false, outcome: { ok: false, error: 'no-mapping', reason: 'target not found in session file' } }

@@ -186,7 +186,7 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
 
   // [chat-log T-b2] restored 横幅的本地 liveOnly 直插已删除：runtime 在恢复成功出口同发
   // session.restored 帧与 message.notice{kind:'pi-respawn'} 记录帧，投影归 core
-  // notice-子代理 handler（壳只传 notices 文案给 restoreFailed 形态，该形态无 runtime 生产点）。
+  // notice-record handler（壳只传 notices 文案给 restoreFailed 形态，该形态无 runtime 生产点）。
   it('onSessionRestored → 收尾过渡态（clearRespawnPending）+ core 序列经 factory（revive + 重订阅）', async () => {
     effects.onSessionRestored!('s1', { attempts: 2 })
 

@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import { identityEnvelopeOf } from "../port.ts";
 
-describe("identityEnvelopeOf（[D4] 子代理 → 身份信封）", () => {
+describe("identityEnvelopeOf（[D4] record → 身份信封）", () => {
   it("常规子代理：两键齐全（[Batch B-4] mode 段随 wire identity.mode 退役）", () => {
     expect(
       identityEnvelopeOf({ slug: "fix-bug-42", startedAt: 1_700_000_000_000 }),

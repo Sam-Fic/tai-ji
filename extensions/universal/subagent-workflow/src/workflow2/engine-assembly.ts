@@ -2,7 +2,7 @@
  * workflow2 引擎 pi 侧装配（workflow-redesign trunk）。
  *
  * Workflow2EnginePorts 的 pi 兑现：dispatchStep 委托 SubagentService.executeWorkflowAgent
- * （origin:"workflow" 成员走既有共享池 / 子代理 / 守护编排），pending 登记走
+ * （origin:"workflow" 成员走既有共享池 / record / 守护编排），pending 登记走
  * pending-notifications 协议（events.emit + 终局 appendEntry 权威直落），通知走
  * delivery-port（notifyId 幂等键 wf-done:<runId>，rejected 单次重提后移交对账）。
  *
@@ -67,7 +67,7 @@ export function toDispatchResult(result: AgentResult): StepDispatchResult {
 }
 
 /** [toDispatchResult 拆分] 回联可选段（sessionId / memberSubagentId / sessionFile / toolCallCount）。
- *  [conformance MF-6] 子代理 id 映射（宿主 AgentResult.subagentId → 域面 memberSubagentId）：下游
+ *  [conformance MF-6] record id 映射（宿主 AgentResult.subagentId → 域面 memberSubagentId）：下游
  *  运行日志 step 帧写点与 GUI 成员详情入口的消费链已在位，此前唯独本读取面缺席 → 写点恒
  *  undefined（RW §2.1 断链的最后一环）。 */
 function dispatchOptionalFieldsOf(result: AgentResult): Pick<

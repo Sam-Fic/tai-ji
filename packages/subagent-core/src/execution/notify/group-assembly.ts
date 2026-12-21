@@ -33,7 +33,7 @@ export interface GroupAssemblyDeps { // oe-exempt:20261214:framework:service 装
 }
 
 /** 构造组跟踪器（service 构造器消费；边沿入口由 service 接线
- * `store.setMemberEdgeObserver((子代理, edge) => tracker.onMemberEdge(子代理, edge))`）。 */
+ * `store.setMemberEdgeObserver((record, edge) => tracker.onMemberEdge(record, edge))`）。 */
 export function createGroupTracker(deps: GroupAssemblyDeps): GroupTracker {
   return new GroupTracker({
     // 归属判据（G4）：根层恒 undefined（嵌套结构性不可能），仍走同一判据不特判。

@@ -1,10 +1,9 @@
 
 
-import type { SyncOutboxStorage } from '../services/session/outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -552,8 +551,8 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
   // 热更新，无 reload 时序竞争）。degraded 是降级信封标记（入参非法 / 超 pin 上限拒绝），
   // optional 不入 effectiveFields（同 mcp ok:false 错误信封先例）。──
   {
-    // 子代理：使用记账写（lastUsedAt/label 刷新 + LRU 淘汰），请求 cwd 原样存储（分支二），
-    // reply 子代理 = 写入 + 淘汰后的落盘终态列表。
+    // record：使用记账写（lastUsedAt/label 刷新 + LRU 淘汰），请求 cwd 原样存储（分支二），
+    // reply records = 写入 + 淘汰后的落盘终态列表。
     type: 'workspace.record',
     branch: 'verbatim',
     contract: 'echo-value',
@@ -879,7 +878,7 @@ const SERVER_MESSAGE_MAP_BASE_BLOCK = extractBlock('export interface ServerMessa
  * subagent / workspace / project / aggregation 九域（mcp 为 pi-mcp-management 设计纳入——add/update/remove 是 mcp.json 配置
  * 状态 mutation；subagent 为 subagent-model-switch 设计纳入——setModel 是执行模型配置
  * mutation，renderer 持显示副本、回执含生效值字段；workspace 为最近工作区列表纳入——
- * 子代理/setPinned 改 recent-workspaces.json 持久化状态，renderer 持列表副本、reply
+ * record/setPinned 改 recent-workspaces.json 持久化状态，renderer 持列表副本、reply
  * 回写后终态列表；project 为 connection-datasync-ssot 写通道命令化纳入——四命令是
  * projects.json 持久化状态的 runtime 唯一写入口，renderer 持缓存视图副本、回执整表提交；
  * aggregation 为 provider-aggregation 设计纳入——saveRoute/deleteRoute 是 aggregation

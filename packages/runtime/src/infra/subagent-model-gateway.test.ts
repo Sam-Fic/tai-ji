@@ -150,7 +150,7 @@ function seedSubagentEvent(subagentId: string, ownerSessionId: string = SESSION_
 //（裁决 2=A 一刀切拒读）——run 域 fixture 恒用 v:1 信封 9 类事件 + wf2- 词表 runId。
 
 /** workflow run log 事件 fixture（v:1 信封——v!==1 被域行解析器拒；形态对齐
- *  session-子代理 / workflow-viz 同族迁移）。 */
+ *  session-records / workflow-viz 同族迁移）。 */
 function wf2Event(fields: Record<string, unknown>): Record<string, unknown> {
   return { v: 1, ts: 1, ...fields }
 }

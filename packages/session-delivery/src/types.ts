@@ -5,6 +5,9 @@
  * - 零 pi 依赖：不出现 steer/followUp/triggerTurn/streamingBehavior 等 pi 词汇。
  *   lane 字面量中的 'steer' 是投递路径语义名（非 pi API 词汇）——intent → 底层参数的
  *   翻译在适配器内部，本包零依赖纪律对 lane 不破例。
+ *   登记例外（S-1-6）：outbox.ts `OutboxIntent` 是锁定的磁盘持久词表（'steer' | 'followUp'），
+ *   与 `DeliveryIntent` 两套词表的唯一转换点 = runtime `session-delivery-registry.ts`
+ *   的 `toStreamingBehavior` / `deliveryIntentOf`；新代码不得再写第三套映射。
  * - 判别联合 payload：适配器声明 supportedPayloads 能力。
  * - 持久化两段（唯一权威源，见 outbox.ts 契约）：未送达 = taiji 侧 outbox 记录；
  *   已送达 = pi 会话文件 user entry（文本尾 shared marker），taiji 不留副本。内核

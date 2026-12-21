@@ -360,7 +360,7 @@ export function createUseSession(deps: UseSessionDeps) {
     // 更早历史保留，false 收敛顶部条）
     // [chat-log filelog] 快照元数据随 reply 透传 applySnapshot（规则 1 快照整体替换）——
     // [filelog M2-a] 逐字段展开收敛 snapshotMetaFromReply 单源（9 字段拣选一处维护）。
-    // notices = 提示记录段——替换后按序重投影（提示行不被快照替换抹掉，core notice-子代理
+    // notices = 提示记录段——替换后按序重投影（提示行不被快照替换抹掉，core notice-record
     // 单点，key 幂等）。
     const meta = snapshotMetaFromReply(reply)
     if (Object.keys(meta).length > 0) chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), meta)

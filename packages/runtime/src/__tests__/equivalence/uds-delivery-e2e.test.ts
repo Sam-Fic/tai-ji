@@ -37,12 +37,11 @@
  * 退出码：0 = 全部选中用例通过；非 0 = 有失败（或 -t 未命中时的零执行——靠 RAN 行自查）
  */
 
-import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -182,7 +181,7 @@ function makePiRegistry(opts: {
   sessionId: string
   store?: DeliveryStore
   /** 共享 outbox store（崩溃重启语义：跨 registry 实例同一「磁盘」态；缺省独立内存） */
-  outboxStore?: SyncOutboxStorage
+  outboxStore?: OutboxStorage
   cwd: string
   /** [v13.1 D1] 归档执行体注入（生产 = 组合根 archiveService.archive）。 */
   archiveTarget?: (sessionId: string) => Promise<void>

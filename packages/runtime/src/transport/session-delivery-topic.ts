@@ -4,10 +4,12 @@
  *
  * 职责两面：
  * 1. **帧 DTO 装配**：内核条目 → 协议帧条目 `{messageId, preview, state, lane, intent}`。
- *    数据来源**必须是 handle 的派生视图** `projection()`（pending 全量 + delivered 最近
- *    50 条完整条目，内核派生视图边界）——全量视图/内部结构不进帧。state 由内核两态 +
- *    attempted/lastError 派生 wire 四态（见 frameStateOfEntry，唯一状态源 = 内核条目
- *    字段，不引入第二状态源）；本文件只做形态转换，**不重实现窗口/过滤**（双定义即漂移源）。
+ *    数据来源 = registry `deliveryProjection(sessionId)`（outbox pending 全量 ∪ 内核 active
+ *    去重 + delivered 最近 50 条；outbox-only 记录的 attempted/lastError 取 outbox 记录）——flushOutbox
+ *    在 deferredVerify 窗跳过的已受理记录仍在帧内；registry 缺席时回落 handle
+ *    `projection()`。全量视图/内部结构不进帧。state 由两态 + attempted/lastError 派生
+ *    wire 四态（见 frameStateOfEntry，唯一状态源 = 条目字段，不引入第二状态源）；
+ *    本文件只做形态转换，**不重实现窗口/过滤**（双定义即漂移源）。
  * 2. **变更驱动发布**（D7/G3）：内核 `onChange` 订阅（条目创建/迁移/终态）→ 发布一帧全量快照。
  *    **禁止轮询**——帧是 last-value 语义，每次变更发一帧即收敛；稳态额外成本 = O(1)/变更。
  *
@@ -181,7 +183,8 @@ export class SessionDeliveryTopic {
   private publish(sessionId: string, handle: DeliveryHandleV2): void {
     const bus = this.deps.getBus()
     if (!bus) return
-    const entries = deliveryFrameEntries(handle.projection())
+    const projection = this.deps.getRegistry()?.deliveryProjection(sessionId) ?? handle.projection()
+    const entries = deliveryFrameEntries(projection)
     const frame: ServerMessage<'session.delivery'> = {
       type: 'session.delivery',
       id: this.deps.nextPushId(),

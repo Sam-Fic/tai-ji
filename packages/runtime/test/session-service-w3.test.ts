@@ -19,11 +19,10 @@
  *
  * Mock 边界与 session-service.test.ts 一致（pm/broker/extensionService 注入 mock，existsSync 真实）。
  */
-import type { SyncOutboxStorage } from '../src/services/session/outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -217,7 +216,7 @@ function createSetup() {
   )
 
   // [u2 投递所有权内核] 出站交接经内核适配层（dispatcher 只提交；交接异步在注册表适配层）——
-  // fixture 按真实组合根装配接内核（session 视图 / ensureActive / workspace.record同源）。
+  // fixture 按真实组合根装配接内核（session 视图 / ensureActive / workspace.record 同源）。
   const deliveryRegistry = createSessionDeliveryRegistry({
     getSession: (sid) => service.getSession(sid),
     ensureActive: (sid) => service.ensureActive(sid),

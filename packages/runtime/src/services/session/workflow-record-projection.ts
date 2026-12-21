@@ -43,7 +43,7 @@ function toIso(ms: number): string {
  * - **盖章模型**：成员 record.model 透传到 agentCall.model（v2 投影骨架行无 model
  *   域——RunAskStepFold 无此字段，本增强是 call.model 在现行投影链上的唯一填充点，
  *   前端展示链五级回退的兜底分支数据面）。透传经注入的显示词汇翻译（引擎原生 ref →
- *   pi 词汇，见 session-子代理注入侧注释；未注入 = 原样透传）。
+ *   pi 词汇，见 session-records注入侧注释；未注入 = 原样透传）。
  *
  * 纯函数（无 IO；显示词汇翻译由调用方注入）；输入 runs/subagents 均为已合并派生产物，
  * 无增强项时返回原引用（零拷贝快路径，调用方 getWorkflows 每次读 RPC 消费）。
@@ -90,8 +90,8 @@ export function projectSubagentModelDetailIntoRuns(
 
 /**
  * [projectSubagentModelDetailIntoRuns 拆分] 成员圈定索引：(parentRunId, stepIndex) →
- * 权威子代理（同判据 pickAuthoritativeRecord：running 优先，次取 startedAt 最新）+
- * 并行绑定索引 (parentRunId, 子代理 id) → 子代理——后者供成员复用续写行反查（续写
+ * 权威 record（同判据 pickAuthoritativeRecord：running 优先，次取 startedAt 最新）+
+ * 并行绑定索引 (parentRunId, record id) → record——后者供成员复用续写行反查（续写
  * call.id 与复用 record.stepIndex 错位，stepIndex 索引对复用行永远 miss，见
  * workflow-step-merge.buildMemberBindingIndex 同型注释）。独立小函数：嵌套循环与
  * undefined 长链是圈复杂度计数大户，主遍历函数保持平铺。

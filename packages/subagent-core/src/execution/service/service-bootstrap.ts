@@ -23,13 +23,13 @@ import type { SubagentState } from "../domain/subagent-model.ts";
 import type { CloseSubagentResult, RecordSnapshot, SubagentView } from "../assembly/types.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 
-/** [D4 查询范围聚合] 读模型轴（子代理快照读取 + store 订阅）——Service 上的
+/** [D4 查询范围聚合] 读模型轴（record 快照读取 + store 订阅）——Service 上的
  *  `service.queries` 消费方。变化原因：改查询派生视图 / 过滤 / 订阅语义，只动 queries 组；
  *  Service 本体保留编排核（execute/executeAndAwait/cancel）与生命周期侧。 */
 export interface SubagentQueries {
   /** 按 id 查内存 running 子代理的只读快照（G3-002 修复）。不存在返回 undefined。 */
   findRecord(id: string): RecordSnapshot | undefined;
-  /** [v8.5 A1/B] 全态查找：任意状态 × 任意归属的子代理快照（message 拒绝文案分流
+  /** [v8.5 A1/B] 全态查找：任意状态 × 任意归属的 record 快照（message 拒绝文案分流
    *  与 fork-from 源解析共用）。id 在内存与磁盘均不存在返回 undefined。 */
   lookupRecordAnyState(id: string): SubagentView | undefined;
   /** 合并内存 + 磁盘子代理（/subagents list + tool list 消费，按 mainSessionId 过滤）。
@@ -84,7 +84,7 @@ export interface SubagentServiceInit {
   /**
    * [subagent-message-steer] chat 域投递承诺存储端口工厂（busy 目标的 subagent_message
    * 受理入队承载；键 = record.id）。实现 = 宿主以 @zhushanwen/session-delivery
-   * createDiskDeliveryStore 装配（dir = <dataDir>/delivery-子代理，file =
+   * createDiskDeliveryStore 装配（dir = <dataDir>/delivery-records，file =
    * deliveryRecordsFileName(subagentId)）。缺席 = busy 回落 v13.1 D1 忙时拒绝（npm
    * 裸消费方语义不变；taiji 宿主恒注入）。
    */

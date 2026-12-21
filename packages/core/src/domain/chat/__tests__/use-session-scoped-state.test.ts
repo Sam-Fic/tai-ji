@@ -893,7 +893,7 @@ describe("message-turns.incremental [src/domain/chat/__tests__]", () => {
       expect(trigger.trigger).toBe('bg-notify')
       // 非边界 turn 不携带聚合值（undefined = 无边界语义）
       expect(turnOf(items[0]).notifySummary).toBeUndefined()
-      // 两条消息各 1 子代理：count 2；t2 无 endedAt 不贡献耗时 → maxEnd−minStart = 2000−1000
+      // 两条消息各 1 record：count 2；t2 无 endedAt 不贡献耗时 → maxEnd−minStart = 2000−1000
       expect(trigger.notifySummary).toEqual({
         count: 2,
         failedCount: 0,

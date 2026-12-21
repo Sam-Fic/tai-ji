@@ -58,7 +58,7 @@ describe('archiveConnectedState', () => {
     expect(new RemoteHostStore({ safeStorage: fakeSafeStorage, dataDir }).listViews()).toHaveLength(1)
   })
 
-  it('返回值 = 直连 save=true 新建的记录 id（调用方回写 activeRecordId）；子代理 / save=false 为 null', () => {
+  it('返回值 = 直连 save=true 新建的记录 id（调用方回写 activeRecordId）；record / save=false 为 null', () => {
     const store = makeStore()
     // direct+save：返回落档记录 id（与 listViews 同一条，重载后 id 持久一致）
     const newId = archiveConnectedState(store, () => 1, null, { kind: 'direct', host: 'a.local', port: 1, token: TOKEN, save: true }, 'a.local', 1, TOKEN, 'n')

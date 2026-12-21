@@ -281,7 +281,7 @@ export class SubagentService {
 
   /**
    * [T1/PS-9] subagent sessionDir（getSubagentSessionDir 晚绑定推导，与 store 同源
-   * 同一 mainSessionId）。传给 doFinalizeRecord 的 FinalizeDeps.sessionDir——子代理
+   * 同一 mainSessionId）。传给 doFinalizeRecord 的 FinalizeDeps.sessionDir——record
    * .sessionFile 缺失时 finalize 用它做磁盘 identity 反查（marker/alive 清理的依据）。
    */
   private readonly sessionsDir: () => string;
@@ -467,7 +467,7 @@ export class SubagentService {
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
       finalizeAborted: (record) => this.recordLifecycle.finalizeAborted(record),
       // [D3-A4 窗口键自管] executeAndAwait one-shot 窗口收尾（runAndFinalize 独占
-      // 路径的 dispose 配对方——子代理 origin=tool 不经 finalizeRun/ChatTurns 的
+      // 路径的 dispose 配对方——record origin=tool 不经 finalizeRun/ChatTurns 的
       // 窗口 dispose）。fire-and-forget：收尾释放是异步 best-effort（与 ChatTurns
       // 的 round idle dispose 同款 void 形态），失败留痕不阻塞子代理终态。
       disposeWindowEngine: (windowKey, reason, context) => {
@@ -862,7 +862,7 @@ export class SubagentService {
 
   // ── 域 #17 取消 聚合转发（R3 抽取；本体 execution/service/subagent-lifecycle.ts）──
 
-  /** 取消 background 子代理（[U5] cancel = 中断当前回合 settle，语义见 SubagentLifecycle）。
+  /** 取消 background record（[U5] cancel = 中断当前回合 settle，语义见 SubagentLifecycle）。
    *  本体已迁 SubagentLifecycle；壳纯转发，对外签名不变（D3 壳终态保留范围）。 */
   cancel(id: string): boolean {
     return this.recordLifecycle.cancel(id);
@@ -966,7 +966,7 @@ export class SubagentService {
    *     成员引擎解析（{@link resolveMemberEnginePortForSwitch}）。run 级意图写入由
    *     编排层在聚合返回后统一执行（步骤③——聚合层只做转发与分派）。
    *   - assertRunNotTerminal / listAcceptedMemberRunIds：run registry fold 终局判定
-   *     （子代理 fold 唯一权威）与已受理成员清单（{@link listAcceptedMemberRunIdsForSwitch}）。
+   *     （record fold 唯一权威）与已受理成员清单（{@link listAcceptedMemberRunIdsForSwitch}）。
    *
    * 覆盖表重建回调（进程内意图表 miss → 记录链重建）：chat 域 = store.getFullRecord
    * 的 modelOverride 字段（v2 fold 派生视图——scanFile 补派生 + 冷 resume 水合）；workflow

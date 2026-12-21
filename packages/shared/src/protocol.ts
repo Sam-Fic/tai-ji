@@ -1343,7 +1343,7 @@ export interface ClientMessageMap {
   // 转发通道，命令轮无模型调用）。resume 仅对 interrupted 形态（terminal 由扩展侧资格校验拒绝）。
   'session.workflowAction': { sessionId: string; action: 'abort' | 'resume'; runId: string }
   // workflow 可视化两条拉取 RPC（workflow-visualization 设计 §3.1-4/§3.1-5）：
-  // sessionId 定位 session 的 run log 目录（workflow/runs/，子代理流所在）+ 对齐 workflowAction
+  // sessionId 定位 session 的 run log 目录（workflow/runs/，record 流所在）+ 对齐 workflowAction
   // 的双参数先例；runId 为 run 级标识（wf- 前缀）。
   'session.getWorkflowRunEvents': { sessionId: string; runId: string }
   'session.getWorkflowDag': { sessionId: string; runId: string }
@@ -1905,7 +1905,7 @@ export interface ClientMessageMap {
   // （payload.sessionId 必填）、get/mutate 归属校验（非 owner → forbidden 结构化拒绝）；
   // mutate payload sessionId 必填（归属写面——create 落 owner，transform 校验归属；
   // 缺失 handler 拒绝）。marker 通道（agent 面）的 sessionId 由 dispatch 上下文注入
-  // （发起 pi 进程的会话），不进行 payload——list 的共享 params 为无参子代理。
+  // （发起 pi 进程的会话），不进行 payload——list 的共享 params 为无参 Record。
   'canvas.list': { sessionId: string }
   'canvas.get': { canvasId: string; sessionId: string }
   'canvas.mutate': { actor: CanvasActor; sessionId: string } & CanvasMutateRequest
@@ -2811,7 +2811,7 @@ export type WorkflowRunEventsErrorCode = 'record_not_found' | 'legacy_format_uns
  *
  * 成功形态：{ sessionId, runId, events }——单 run 事件流原文行（大字段截断形态见
  * WorkflowRunEventEntry：五字段 2KB 截断 + truncatedFields 逐行标注）。oversize
- * （[RT-4#8] 同款降级标志，与 session.workflows 形态一致）：子代理文件超
+ * （[RT-4#8] 同款降级标志，与 session.workflows 形态一致）：record 文件超
  * READ_PRECHECK_MAX_BYTES（32MB，D5 预检族）时 runtime 不全文读取（worker-log 行数
  * 无上界 + workflowUpdate 信号 force 重新拉取放大读侧），events 恒空数组 + oversize=true
  * ——「不可用」与「无数据」显式分形，renderer 面板按标志显示降级提示。
@@ -3012,7 +3012,7 @@ export interface ProviderInstancesCorruption {
 }
 
 // ── chat-log 方案 A：快照在飞块 / 拍批 delta 类型（docs/chat-log/api.md「命令」节）──
-// InflightBlock = W 时刻在飞块的全量体；块所属消息的 message_start 记录 seq ≤ W 或随子代理到达。
+// InflightBlock = W 时刻在飞块的全量体；块所属消息的 message_start 记录 seq ≤ W 或随 records 到达。
 export interface InflightBlock {
   /** 块所属消息的 live key（runtime 分配） */
   key: string
@@ -3222,7 +3222,7 @@ export interface ServerMessageMapBase {
   'config.plugins': { plugins: PluginInfo[] }
   // plugin:config：plugin.config.get / plugin.config.set 的 reply（plugin-message-handler.ts:56/61
   // reply { pluginId, config }）。config 是该插件全量配置对象（get 不带 key 时）或单 key 子树。
-  // 用Record<string, unknown> 保持 shared 依赖最小化（与 extension:widgetGui.gui:unknown 同先例）。
+  // 用 Record<string, unknown> 保持 shared 依赖最小化（与 extension:widgetGui.gui:unknown 同先例）。
   'plugin:config': { pluginId: string; config: Record<string, unknown> }
   // plugin:viewUpdate：plugin views.update 下行广播（plugin-rpc-setup.ts handleViewUpdate 生产）。
   // 载荷 = PluginViewPayloadBase（scope 二选一 + generation 全量替换代际，契约注释见该类型）。
@@ -3250,7 +3250,7 @@ export interface ServerMessageMapBase {
   // requestId 必带（前端 message-bus-bridge.parseUiRequest 缺失即丢弃整条）；method/title 等
   // dialog 字段（select/confirm/input 及各自扩展字段）由 plugin 侧透传，用索引签名保持形状开放
   //（消费端 parseUiRequest 对 method 超界兜底 'input'，未知字段原样保留），与 runtime
-  // UiBroadcastFn 的Record<string, unknown> 同形。
+  // UiBroadcastFn 的 Record<string, unknown> 同形。
   'plugin:uiRequest': { requestId: string; sessionId?: string } & Record<string, unknown>
   // plugin:permissionRequest：插件激活权限审批请求下行（runtime PluginActivator
   // gateOnPermissionApproval 生产，broadcastOrBroker 全连接广播）。pluginId /
@@ -3560,7 +3560,7 @@ export interface ServerMessageMapBase {
   'session.purgeArchiveBatch': SessionPurgeArchiveBatchReply
   'config.archives': ConfigArchivesReply
   // session.subagents：当前 session 派生的 subagent 列表。
-  // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + 子代理事件文件运行日志 tail
+  // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + record 事件文件运行日志 tail
   //   双增量源喂入，主 session JSONL 不再全文重读——v2 注册/终态条目稀疏化后 entry 通道只承载
   //   锚点与终态，运行态细粒度来自运行日志）。信号形态与字段不动（W3 领地）。
   // oversize（RT-4#8）：W1 起仅旧格式惰性兼容读路径可产生（v1 全量快照 entry 时代的 32MB 预检
@@ -3608,12 +3608,12 @@ export interface ServerMessageMapBase {
   // SubagentTee 翻译层产出的 subagent entry 增量帧——子进程 stdout 事件经 event-adapter 独立实例
   // 翻译 + entry 化（与主对话流 message.message_end / tool_call_* 帧的 entry 形态同构，
   // 但路由到虚拟分区）。sessionId 是主 session id（bus 路由键 + 帧归属），subagentId 是
-  // 子代理 id（虚拟分区第三段，subagentVirtualId(sessionId, subagentId)）。entries 元素：
+  // record id（虚拟分区第三段，subagentVirtualId(sessionId, subagentId)）。entries 元素：
   // message/自定义 entry（PiEntry，前端喂 applyEntry）与 toolCall overlay 形态
   // （PiToolCallEntryForm，前端挂 running toolCall，同 message.tool_call_start 载体）。
   // 帧间可能交错 stream_delta（中间态），reducer 按 entry 幂等去重（entry 帧是终态权威）。
   // [quota-call-refresh §G2] `model`（additive 可选）：孙进程自报的生效模型 canonical
-  // 词形 "provider/id"，由引擎侧每子代理 stamp 经 raw-mirror 帧 `m` → runtime mirror →
+  // 词形 "provider/id"，由引擎侧 per-record stamp 经 raw-mirror 帧 `m` → runtime mirror →
   // tee 透传。缺席 = 旧形态帧（stamp 未播种 / 非 pi 引擎），消费方按「无自归因数据」跳过
   // 计数（少计方向安全，10 分钟定时兜底）。归属语义 = 孙进程自身生效模型而非主 agent 当前
   // 模型（裁决③：用户切主 agent 模型后孙进程在跑模型不变）。
@@ -3632,7 +3632,7 @@ export interface ServerMessageMapBase {
   'session.subagentStreamDegraded': { sessionId: string; subagentId: string }
   // session.workflows：当前 session 派生的 workflow 列表。
   // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + run log（workflow/runs/
-  //   目录）tail 双增量源喂入）——主 session JSONL 全文重读退役；条目源自 workflow-子代理 v2
+  //   目录）tail 双增量源喂入）——主 session JSONL 全文重读退役；条目源自 workflow-record v2
   //   注册/终态两条小条目（W17 前旧指针 / W17~W1 v1 快照为兼容读层）。信号形态不动（W3 领地）。
   // oversize（RT-4#8）：与 session.subagents 同款降级标志——W1 起仅旧格式惰性兼容读路径可产生
   //   （32MB 预检保留在兼容层），恒空数组语义不变。
@@ -3714,7 +3714,7 @@ export interface ServerMessageMapBase {
   // 唯一的内容推送通道。transient 主题（与 subagent.stream_delta 同族：不分配 seq、不入 ring、
   // 不写快照，直传订阅者，断连即丢，无回放；topic 登记在 runtime message-bus TOPIC_TABLE）。
   // delta 是真增量片段（非累积全文），消费端按 (subagentId, msgSeq, deltaSeq) 双序号拼合：
-  // - msgSeq = 每个子代理独立的 assistant 消息序号（表达消息边界，现协议靠全量覆盖隐式表达）；
+  // - msgSeq = per-record assistant 消息序号（表达消息边界，现协议靠全量覆盖隐式表达）；
   //   产生端从 1 开始（首条 assistant 消息 = 1，message_start 递进），消费端状态机初始 0；
   // - deltaSeq = per-message 从 0 递增。
   // 失步（deltaSeq 跳号）与接入（晚订阅/刷新）恢复走 session.getSubagentStreamState 拉取；
@@ -3723,7 +3723,7 @@ export interface ServerMessageMapBase {
   // session.getSubagentStreamState：session.getSubagentStreamState RPC 的 reply（与 request
   // 同名——session.subscribe 模式）。运行中 subagent 流状态的只读快照（SubagentTee 既有内存
   // 状态的派生视图，不新增保留状态）：
-  // - found=false = 该子代理当前无进行中流（未开始或已定稿）；此时 msgSeq/lastDeltaSeq
+  // - found=false = 该 record 当前无进行中流（未开始或已定稿）；此时 msgSeq/lastDeltaSeq
   //   无流式语义（值 0），lines 为空数组——常态可达（drawer 关闭窗口内流已定稿）；
   // - found=true 时 lines = 当前消息累积全文（textAccumulated 的 split('\n') 形态，与旧
   //   stream_delta payload 的 lines 同形，消费端复用现有全量替换入口）；msgSeq = 该全文
@@ -3775,7 +3775,7 @@ export interface ServerMessageMapBase {
   }
   // session.thinkingLevelSet：pi thinking_level_changed → event-adapter 广播 + setThinkingLevel RPC
   // reply（settings-message-handler）双发送点，payload 形状一致（R1 type-safety S4 补登记——
-  // 此前 map 未登记条目落Record<string, unknown> 占位，消费侧被迫 as）。补 state_changed 的
+  // 此前 map 未登记条目落 Record<string, unknown> 占位，消费侧被迫 as）。补 state_changed 的
   // 时序缺口：switchModel 的 state_changed 在 set_model RPC resolve 后立即广播，而
   // thinking_level_changed 事件可能晚到，本帧独立更新 thinkingLevel。
   // [C-pi-14/ADR-0065] mutation reply（分支一后端可变换）：level = pi 生效档，必需不 optional。
@@ -3787,7 +3787,7 @@ export interface ServerMessageMapBase {
   'message.file_changes': {
     sessionId: string
     /** [chat-log filelog / dmg-r1-2] 记录键（= 宿主消息 live key，与 messageId 同值）：
-     *  filelog 折叠按该键 upsert 变更集记录；快照子代理段同键（tail-reader 读
+     *  filelog 折叠按该键 upsert 变更集记录；快照 records 段同键（tail-reader 读
      *  key ?? messageId）。缺省 = 旧 runtime 帧形态（消费者回退 messageId）。 */
     key?: string
     messageId: string
@@ -3827,7 +3827,7 @@ export interface ServerMessageMapBase {
   /** session.migrateImage:result：迁移后新路径（调用方据此更新 segment.path） */
   'session.migrateImage:result': { path: string }
   /** [消息域重构退役] session.writeSegments:result 已随 RPC 整体删除：segments.json sidecar 由 runtime 受理时直写，前端不再消费淘汰回执。 */  /**
-   * degraded=true：本次 reply 是降级形态（入参 cwd 无效等校验失败），子代理仍为当前
+   * degraded=true：本次 reply 是降级形态（入参 cwd 无效等校验失败），records 仍为当前
    * 已记录列表（RPC 契约要求 pending Promise 必然 resolve）。可选字段，正常路径缺省。
    */
   'workspace.recentList': { records: RecentWorkspaceRecord[]; degraded?: boolean }
@@ -3938,7 +3938,7 @@ export interface ServerMessageMapBase {
   // ── preset 域 reply（设计文档 pi-launch-presets.md，runtime PresetMessageHandler reply）──
   // 仅登记 payload 消费型 reply（domain 读 reply 字段）。
   // ack 型（setDefault/delete/recordUsage）刻意不登记——runtime 回 {} 空对象，
-  // 留作Record<string, unknown> 占位（与 ServerMessageMapBase 收录原则一致：「未消费/协议待定」走占位）。
+  // 留作 Record<string, unknown> 占位（与 ServerMessageMapBase 收录原则一致：「未消费/协议待定」走占位）。
   // preset.list：preset.list 的 reply（payload 消费型，domain 读 presets 列表）。
   'preset.list': { presets: PiLaunchPreset[] }
   // preset.getDefault：preset.getDefault 的 reply。presetId 始终是 string——
@@ -4061,7 +4061,7 @@ export interface ServerMessageMapBase {
     inflight?: InflightSnapshot
     pending?: Message[]
     // notices：提示记录段（按 afterOrdinal 升序）。notice 不产 entry，快照整体替换会抹掉
-    // 投影里的提示行——消费方在替换后按序应用（core applySnapshot 复用 notice-子代理单源
+    // 投影里的提示行——消费方在替换后按序应用（core applySnapshot 复用 notice-record 单源
     // 投影）。缺省 / 空数组 = 无提示记录。
     notices?: NoticeRecord[]
     // noticeDiagnostics：notice 段按累计字节预算裁剪的显式诊断（缺省 = 未裁剪）。
@@ -4341,7 +4341,7 @@ export interface ServerMessageMapBase {
   // timestamp = 出站盖章（见 message_start 处约定）。
   'message.tool_call_end': { sessionId: string; entry: PiMessageEntry; key?: string; hostKey?: string; timestamp?: number }
   // message.thinking_start / message.thinking_end：pi message_update 子事件直译帧（此前
-  // 无 payload 契约、走 ServerMessageMap 的子代理占位——加 timestamp 字段前先立契约）。
+  // 无 payload 契约、走 ServerMessageMap 的 Record 占位——加 timestamp 字段前先立契约）。
   // wire 双生产形态：event-adapter 直译带 contentIndex（pi thinking_start 自带）；mock 传输
   // 带 thinkingId（legacy registry 的块 id 幂等键，可选）。生产 filelog 路径 core 消费
   // thinking_start 登记建块起点（thinkingStartStamps，取用序 = 登记戳 → 建块帧戳），
@@ -4350,7 +4350,7 @@ export interface ServerMessageMapBase {
   'message.thinking_start': { sessionId: string; thinkingId?: string; contentIndex?: number; timestamp?: number }
   'message.thinking_end': { sessionId: string; timestamp?: number }
   // message.thinking_delta：pi message_update thinking_delta 子事件直译帧（同一族此前只给
-  // thinking_start / thinking_end 立了契约，本帧此前无条目、走 ServerMessageMap 的子代理
+  // thinking_start / thinking_end 立了契约，本帧此前无条目、走 ServerMessageMap 的 Record
   // 占位——runtime 词表盖章与 core 消费早已在 wire 上存在，契约补齐后 tsc 才能拦「加字
   // 段前漏登记」）。wire 生产形态：event-adapter 直译 { sessionId, delta, contentIndex? }
   //，interpreter 块簿记追加 key（live key，块归属锚）与 from（块内绝对偏移，偏移幂等门

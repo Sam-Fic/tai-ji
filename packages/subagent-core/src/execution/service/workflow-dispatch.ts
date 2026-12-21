@@ -793,7 +793,7 @@ export class WorkflowDispatch {
     try {
       const observedEvent = (event: AgentEvent): void => {
         // [H2 A3 修复] live reducer 喂入恢复：W3 删 inproc pi 引擎时，原
-        // engines/pi/session-runner.ts agentEvent 出口的 updateFromEvent(子代理, event)
+        // engines/pi/session-runner.ts agentEvent 出口的 updateFromEvent(record, event)
         // 一并消失，协议化 service 侧未重建——record.turns/totalTokens 在 live 通路
         // 零喂入，终态 entry 落盘同为 0（Gate B A3：workflow agent 实际消耗 LLM 而
         // 子代理恒 0）。此处恢复 workflow 域喂入：reducer 与 SDK agent-event-reducer 的
@@ -933,7 +933,7 @@ function isDegeneratePrompt(prompt: unknown): boolean {
   return typeof prompt !== "string" || prompt.trim() === "";
 }
 
-/** 调用方标签（子代理 slug / 报错归因同一口径：description ?? agent ?? unknown）。 */
+/** 调用方标签（record slug / 报错归因同一口径：description ?? agent ?? unknown）。 */
 function agentLabelOf(opts: AgentCallOpts): string {
   return opts.description ?? opts.agent ?? "unknown";
 }

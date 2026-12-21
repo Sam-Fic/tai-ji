@@ -4,7 +4,7 @@
  * 覆盖：submit 受理链（回执形态 + outbox pending + 出站标记）· message_end 确认
  * （pending 清空 + 单槽）· 压缩瞬态 deferred + compaction_end 边沿重发 · 失败留队
  * + settled 边沿重投 · 同 id 幂等（单槽投递）· 启动校验三态（present/absent/
- * unknown）与单槽校验 · cancel/peek/edit/attachSegments/drain/resync 投影读法 ·
+ * unknown）与单槽校验 · cancel/peek/edit/attachSegments/drain 与 deliveryProjection 投影读法 ·
  * sendDirect processing 重试 · onPiDisconnected 未知态广播 · countUnsettled。
  *
  * 材料：真实 createDelivery 内核 + 真实 registry + 内存 outbox store 替身 + mock
@@ -13,21 +13,24 @@
  * 运行：cd packages/runtime && npx vitest run src/__tests__/session-delivery-registry.test.ts
  */
 import { describe, it, expect, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { getAttachmentsDir } from '@taiji/shared/paths'
 import {
   createSessionDeliveryRegistry,
   type SessionDeliveryDeps,
 } from '../services/session/session-delivery-registry.js'
-import type { SyncOutboxStorage } from '../services/session/outbox-store.js'
 import type { IManagedSessionView } from '../services/session/types.js'
 import type { IPiEngine } from '../services/ports/pi-engine.js'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
-import type { ServerMessage } from '@taiji/shared'
+import type { Segment, ServerMessage } from '@taiji/shared'
 import { extractMessageId, markerLiteral } from '@taiji/shared'
 import type { SkillInjectionResult, SkillInjector, SkillNotice } from '../services/session/skill-injector.js'
 import {
   createEmptyOutboxState,
   type OutboxMessage,
   type OutboxState,
+  type OutboxStorage,
 } from '@zhushanwen/session-delivery'
 
 const PI_COMPACTING_MSG =
@@ -88,7 +91,7 @@ function makeHarness(opts: HarnessOptions = {}) {
   const onDispatchAcceptedCalls: Array<{ content: string; meta?: Record<string, unknown> }> = []
   const outboxStates = new Map<string, OutboxState>()
   let promptErrors = [...(opts.promptErrors ?? [])]
-  const outboxStore: SyncOutboxStorage = {
+  const outboxStore: OutboxStorage = {
     load: (sid) => outboxStates.get(sid) ?? createEmptyOutboxState(),
     save: (sid, state) => {
       outboxStates.set(sid, state)
@@ -235,13 +238,25 @@ describe('submit 受理链（outbox 主链）', () => {
     expect(h.pendingOf()[0]!.attempted).toBe(true)
   })
 
-  it('images 透传：出站 prompt 携带 images，outbox 记录 meta.images', async () => {
+  it('intent 词表转换单点：after-run 落盘 outbox intent=followUp，重投还原 behavior=followUp', async () => {
+    const h = makeHarness({ promptErrors: [new Error(PI_COMPACTING_MSG)] })
+    const r = h.registry.submit('s1', { content: '延后注入', intent: 'after-run' })
+    await h.flush()
+    expect(h.pendingOf()[0]!.intent).toBe('followUp')
+    h.emitPiEvent({ type: 'compaction_end' })
+    await h.flush()
+    expect(h.promptCalls[1]![2]).toBe('followUp')
+    expect(extractMessageId(h.promptCalls[1]![0] as string)).toBe(r.messageId)
+  })
+
+  it('images 透传：出站 prompt 携带 images，outbox 记录显式 images 字段', async () => {
     const h = makeHarness()
     const images = [{ data: 'Zm9v', mimeType: 'image/png' }]
     const result = h.registry.submit('s1', { content: '看图', images })
     await h.flush()
     expect(h.promptCalls[0]![1]).toEqual(images)
-    expect(h.pendingOf()[0]!.meta?.['images']).toEqual(images)
+    expect(h.pendingOf()[0]!.images).toEqual(images)
+    expect(h.pendingOf()[0]!.meta?.['images']).toBeUndefined()
     expect(result.state).toBe('pending')
   })
 })
@@ -285,13 +300,13 @@ describe('message_end 确认（两态收敛）', () => {
 })
 
 describe('瞬态拒绝与重发', () => {
-  it('压缩瞬态（TOCTOU）→ deferred 留守（pending 保留 + attempted 置真 + 无失败广播）；compaction_end 边沿同 id 重发', async () => {
+  it('压缩瞬态（TOCTOU）→ deferred 留守（pending 保留 + attempted 保持 false + 无失败广播）；compaction_end 边沿同 id 重发', async () => {
     const h = makeHarness({ promptErrors: [new Error(PI_COMPACTING_MSG)] })
     const r = h.registry.submit('s1', { content: '压缩期消息' })
     await h.flush()
     expect(h.promptCalls).toHaveLength(1)
     expect(h.pendingOf()).toHaveLength(1)
-    expect(h.pendingOf()[0]!.attempted).toBe(true)
+    expect(h.pendingOf()[0]!.attempted).toBe(false)
     expect(h.registry.entries('s1')?.active).toHaveLength(1)
     expect(errorPublishedOf(h)).toHaveLength(0)
 
@@ -313,6 +328,7 @@ describe('瞬态拒绝与重发', () => {
     expect(entry.state).toBe('pending')
     expect(entry.lastError).toContain('already processing')
     expect(h.pendingOf()[0]!.lastError).toContain('already processing')
+    expect(h.pendingOf()[0]!.attempted).toBe(false)
 
     h.emitSettled()
     await h.flush()
@@ -438,7 +454,7 @@ describe('启动校验（verifyOutboxOnStartup 三态 + 单槽）', () => {
 })
 
 describe('撤销与草稿回收', () => {
-  it('cancel 未交通道（未 attempted）：{cancelled, content} + outbox 删记录 + 无 message.error', async () => {
+  it('cancel 未交通道（未 attempted）：{cancelled, content} + outbox 删记录 + 无 message.error + 不碰 pi 队列', async () => {
     const h = makeHarness()
     const r = h.registry.submit('s1', { content: '撤回我' })
     const outcome = await h.registry.cancel('s1', `u-${r.messageId}`)
@@ -446,7 +462,19 @@ describe('撤销与草稿回收', () => {
     expect(outcome.content).toBe('撤回我')
     expect(h.pendingOf()).toHaveLength(0)
     expect(h.registry.entries('s1')?.active).toHaveLength(0)
+    expect(h.client.clearQueue).not.toHaveBeenCalled()
     expect(errorPublishedOf(h)).toHaveLength(0)
+  })
+
+  it('cancel 失败条目（lastError 在、未交 pi）：本地直删可撤（failed 可撤销/重试/编辑）', async () => {
+    const h = makeHarness({ promptErrors: [new Error(PI_PROCESSING_MSG)] })
+    const r = h.registry.submit('s1', { content: '失败条目' })
+    await h.flush()
+    expect(h.pendingOf()[0]!.lastError).toBeDefined()
+    const outcome = await h.registry.cancel('s1', r.messageId)
+    expect(outcome.cancelled).toBe(true)
+    expect(h.pendingOf()).toHaveLength(0)
+    expect(h.client.clearQueue).not.toHaveBeenCalled()
   })
 
   it('cancel 已交通道且收回命中（clearQueue 返回携带标记文本）→ cancelled:true', async () => {
@@ -470,6 +498,147 @@ describe('撤销与草稿回收', () => {
     expect(outcome.cancelled).toBe(false)
     expect(outcome.reason).toBeDefined()
     expect(h.pendingOf()).toHaveLength(1)
+    // 未命中不动内核条目（否则下轮 flushOutbox 会以同 id 重发 = 重复投递）
+    expect(h.registry.entries('s1')?.active.map((e) => e.id)).toEqual([r.messageId])
+  })
+
+  it('cancel 已交通道且收回命中 → 其余被全收文本重投（非目标条目不丢）', async () => {
+    const h = makeHarness()
+    const target = h.registry.submit('s1', { content: '目标' })
+    await h.flush()
+    const other = h.registry.submit('s1', { content: '其他' })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(2)
+    const otherText = h.promptCalls[1]![0] as string
+    h.client.clearQueue.mockResolvedValue({
+      steering: [`目标 ${markerLiteral(target.messageId)}`, otherText],
+      followUp: [],
+    })
+    const outcome = await h.registry.cancel('s1', target.messageId)
+    expect(outcome.cancelled).toBe(true)
+    expect(h.pendingOf().map((m) => m.messageId)).toEqual([other.messageId])
+    // 非目标文本经内核同 id 重投（第三次 prompt 携带其他条目的标记）
+    expect(h.promptCalls.length).toBeGreaterThanOrEqual(3)
+    expect(extractMessageId(h.promptCalls[h.promptCalls.length - 1]![0] as string)).toBe(other.messageId)
+  })
+
+  it('cancel 跨 await 不丢并发更新：clearQueue 在途期间 submit → 新 pending 保留', async () => {
+    const h = makeHarness()
+    const target = h.registry.submit('s1', { content: '目标' })
+    await h.flush()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    h.client.clearQueue.mockImplementation(async () => {
+      await gate
+      return { steering: [`目标 ${markerLiteral(target.messageId)}`], followUp: [] }
+    })
+    const cancelling = h.registry.cancel('s1', target.messageId)
+    // clearQueue 挂起期间并发 submit（新 pending 写入 outbox）
+    const added = h.registry.submit('s1', { content: '并发新增' })
+    await h.flush()
+    release()
+    const outcome = await cancelling
+    expect(outcome.cancelled).toBe(true)
+    const ids = h.pendingOf().map((m) => m.messageId)
+    expect(ids).toContain(added.messageId)
+    expect(ids).not.toContain(target.messageId)
+  })
+
+  it('cancel 召回判定用末标记身份：正文粘 marker 字面但末标记不属目标 → 不算命中', async () => {
+    const h = makeHarness()
+    const r = h.registry.submit('s1', { content: '带伪造标记正文' })
+    await h.flush()
+    const otherId = '12121212-1212-4212-8212-121212121212'
+    h.client.clearQueue.mockResolvedValue({
+      steering: [`伪造 ${markerLiteral(r.messageId)} 尾 ${markerLiteral(otherId)}`],
+      followUp: [],
+    })
+    const outcome = await h.registry.cancel('s1', r.messageId)
+    expect(outcome.cancelled).toBe(false)
+    expect(h.pendingOf()).toHaveLength(1)
+  })
+
+  it('pi 队列快照（queue_update）未含目标末标记 → 直接 notRecalled，不调 clearQueue', async () => {
+    const h = makeHarness()
+    const r = h.registry.submit('s1', { content: '不在队' })
+    await h.flush()
+    h.emitPiEvent({ type: 'queue_update', steering: ['其他消息'], followUp: [] })
+    const outcome = await h.registry.cancel('s1', r.messageId)
+    expect(outcome.cancelled).toBe(false)
+    expect(h.client.clearQueue).not.toHaveBeenCalled()
+    expect(h.pendingOf()).toHaveLength(1)
+  })
+
+  it('MF-3-2：cancel 在 ensureActive 在途窗口 → 返回 cancelled:true 且恢复后不再出站', async () => {
+    const h = makeHarness()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const originalEnsureActive = h.deps.ensureActive
+    h.deps.ensureActive = vi.fn(async (sid: string) => {
+      await gate
+      return originalEnsureActive(sid)
+    })
+    const r = h.registry.submit('s1', { content: '取消在途' })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+    const outcome = await h.registry.cancel('s1', r.messageId)
+    expect(outcome.cancelled).toBe(true)
+    release()
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+    expect(h.pendingOf()).toHaveLength(0)
+  })
+
+  it('MF-3-2：cancel 在 injector.inject 在途窗口 → 返回 cancelled:true 且不再 prompt', async () => {
+    const h = makeHarness()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    vi.mocked(h.injector.inject).mockImplementation(async (_client, text) => {
+      await gate
+      return { text, notices: [] as SkillNotice[] }
+    })
+    const r = h.registry.submit('s1', { content: '注入在途' })
+    await h.flush()
+    const outcome = await h.registry.cancel('s1', r.messageId)
+    expect(outcome.cancelled).toBe(true)
+    release()
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(0)
+    expect(h.pendingOf()).toHaveLength(0)
+  })
+
+  it('S-3-2：pi 句柄换代后 queueTexts 清空 → cancel 回落 clearQueue 分支', async () => {
+    const h = makeHarness()
+    const r = h.registry.submit('s1', { content: '队列中的消息' })
+    await h.flush()
+    h.emitPiEvent({ type: 'queue_update', steering: ['其他消息'], followUp: [] })
+    const client2 = {
+      prompt: vi.fn(async () => ({})),
+      getEntries: vi.fn(async () => ({ data: { entries: [] } })),
+      clearQueue: vi.fn(async () => ({ steering: [`队列中的消息 ${markerLiteral(r.messageId)}`], followUp: [] })),
+      onEvent: vi.fn(() => () => {}),
+    }
+    h.deps.ensureActive = vi.fn(async () => client2 as unknown as IPiEngine)
+    // sendDirect 触发 watchClient 换新 client（respawn 形态）→ 旧 queueTexts 快照作废
+    await h.registry.sendDirect('s1', 'warmup')
+    const outcome = await h.registry.cancel('s1', r.messageId)
+    expect(outcome.cancelled).toBe(true)
+    expect(client2.clearQueue).toHaveBeenCalled()
+  })
+
+  it('submit 不接受大写 clientUuid（严格小写同 isMessageId）→ 签发合法小写 uuid', async () => {
+    const h = makeHarness()
+    const upper = 'AAAAAAAA-1111-4111-8111-111111111111'
+    const r = h.registry.submit('s1', { content: '大写形态', clientUuid: upper })
+    expect(r.messageId).not.toBe(upper)
+    expect(r.messageId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(h.pendingOf()[0]!.messageId).toBe(r.messageId)
   })
 
   it('busy（occupancy generating）→ deferred：不探测不重发，settled 边沿恢复后重查收敛', async () => {
@@ -537,6 +706,20 @@ describe('pending 编辑与快照', () => {
     expect(extractMessageId(h.promptCalls[1]![0] as string)).toBe(r.messageId)
   })
 
+  it('edit 携带 segments → 同步刷新 segments.json sidecar（重开后徽标不旧）', async () => {
+    const h = makeHarness({ promptErrors: [new Error(PI_COMPACTING_MSG)] })
+    const r = h.registry.submit('s1', { content: '旧文本' })
+    await h.flush()
+    const segs: Segment[] = [{ type: 'text', text: '新段' }]
+    const outcome = await h.registry.edit('s1', r.messageId, { content: '新文本', segments: segs })
+    expect(outcome).toEqual({ edited: true })
+    await h.flush()
+    const raw = readFileSync(join(getAttachmentsDir('s1'), 'segments.json'), 'utf8')
+    const parsed = JSON.parse(raw) as { entries: Array<{ messageId?: string; segments?: unknown }> }
+    const entry = parsed.entries.find((e) => e.messageId === r.messageId)
+    expect(entry?.segments).toEqual(segs)
+  })
+
   it('edit 已交通道条目（attempted）→ busy', async () => {
     const h = makeHarness()
     const r = h.registry.submit('s1', { content: '已出站' })
@@ -557,24 +740,20 @@ describe('pending 编辑与快照', () => {
   })
 })
 
-describe('resync 投影读法', () => {
-  it('transcript present 且非 pending → deduped；pending 命中跳过；非法 id 跳过；u- 前缀剥除', async () => {
-    const landed = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
-    const queued = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
-    const h = makeHarness({
-      transcript: [
-        { type: 'message', id: 'e1', message: { role: 'user', content: [{ type: 'text', text: `落盘 ${markerLiteral(landed)}` }] } },
-      ],
-    })
-    h.registry.submit('s1', { content: '在队' })
-    await h.flush()
-    expect(extractMessageId(h.promptCalls[0]![0] as string)).toBeDefined()
+describe('deliveryProjection（帧数据源合并）', () => {
+  it('outbox pending 全量补入投影（deferredVerify 窗内核 active 不含的已受理记录仍在帧内）', async () => {
+    const id = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+    const h = makeHarness({ transcript: [] })
+    h.view.occupancy = { turn: 'generating', compacting: false, bash: false, handingOff: false }
+    h.registry.getOrCreateDelivery('s1')
     h.saveOutbox('s1', {
-      pending: [outboxMessage({ messageId: queued, content: '在队', createdAt: 1, attempted: false })],
+      pending: [outboxMessage({ messageId: id, content: '压缩窗消息', createdAt: 1, attempted: true })],
       lastDelivered: null,
     })
-    const deduped = await h.registry.resync('s1', [`u-${landed}`, queued, 'not-a-uuid'])
-    expect(deduped).toEqual([landed])
+    await h.registry.verifyOutboxOnStartup('s1')
+    expect(h.registry.entries('s1')?.active ?? []).toHaveLength(0)
+    const projection = h.registry.deliveryProjection('s1')
+    expect(projection?.entries.map((e) => [e.id, e.state, e.attempted])).toEqual([[id, 'pending', true]])
   })
 })
 
@@ -617,7 +796,7 @@ describe('杂项', () => {
   })
 
   it('hasDeliveryActivity / piQueueDepth 按 outbox + 内核条目派生', async () => {
-    const h = makeHarness({ promptErrors: [new Error(PI_COMPACTING_MSG)] })
+    const h = makeHarness()
     expect(h.registry.hasDeliveryActivity('s1')).toBe(false)
     h.registry.submit('s1', { content: 'a' })
     await h.flush()

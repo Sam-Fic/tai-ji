@@ -143,7 +143,7 @@ export function createSubagentState(
     startedAt: number;
     /** 根 Pi session ID（session 隔离过滤用）。递归链上所有层同值。 */
     mainSessionId?: string;
-    /** 直接父 subagent 子代理 ID。顶层为 undefined。 */
+    /** 直接父 subagent record ID。顶层为 undefined。 */
     parentSubagentId?: string;
     /** subagent 递归深度。顶层=0。 */
     depth?: number;
@@ -601,7 +601,7 @@ export function completeLegacyClosed(
  * settleWorkflowRecord 的写侧注入（finalizeRecord 归 SubagentLifecycle 显式接口，
  * 经调用方闭包回指）。
  */
-export interface WorkflowRecordSettleExec { // oe-exempt:20260929:framework:子代理 settle exec contract per design D15
+export interface WorkflowRecordSettleExec { // oe-exempt:20260929:framework:record settle exec contract per design D15
   finalizeRecord: (result: SubagentResult, closedReason: "gc" | "cancelled") => Promise<void>;
 }
 

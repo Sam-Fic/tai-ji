@@ -348,7 +348,7 @@ export class WorktreeManager {
    *      响亮上抛（不静默回落，调用方按工具错误范围重试）。
    *
    * repo 定位 [S5 修复：不依赖注册表]：repoPath 由调用方传入（run-orchestration
-   * 传进程 cwd——与 create() 的 mainCwd 同源：子代理/session/binding 全按
+   * 传进程 cwd——与 create() 的 mainCwd 同源：record/session/binding 全按
    * encodeCwd(cwd) 物理分区存储，能扫到该子代理的进程其 cwd 必与创建时一致）。
    * 旧实现按注册表 branch 反查——收尾 cleanup 已删注册表条目 → 反查恒落空 →
    * 恒 degrade-reopen（U5-D8 偏差根因，随本修复失效）。branchName / checkout
@@ -361,7 +361,7 @@ export class WorktreeManager {
    * 语义——回收责任在 core，宿主死才由 reaper 回收）。
    *
    * @param repoPath 主仓库根目录（create 时的 mainCwd 同源值）
-   * @param subagentId 子代理 id（分支名推导键，必须匹配 `^[\w-]+$`）
+   * @param subagentId record id（分支名推导键，必须匹配 `^[\w-]+$`）
    * @param patchFile 收尾时落盘的 patch 备份路径（record.patchFile；undefined = 无
    *        备份——干净基线重建）
    */

@@ -32,7 +32,8 @@
  *         btw/<ts>_<线sid>.jsonl(.meta.json)
  *         logs/{pi-<date>.jsonl(.N.gz), pi-crash-<date>.log, signal-forensics-<date>.jsonl}
  *         subagents/{sessions/, records/, model-switch/}
- *         workflow/runs/<runId>.record.jsonl
+ *         workflow/runs/<runId>.jsonl
+ *         outbox.json
  *
  * 注意：extensions/npm/tmp 原在旧布局 agent/ 子树下，已迁出到 dataDir 根层（与 skills/agents 对齐）。
  *
@@ -62,6 +63,7 @@ import {
   getSessionBtwDir as pureGetSessionBtwDir,
   getSessionCanvasesDir as pureGetSessionCanvasesDir,
   getSessionLogsDir as pureGetSessionLogsDir,
+  getSessionOutboxPath as pureGetSessionOutboxPath,
   getSessionPluginDataPath as pureGetSessionPluginDataPath,
   getSessionStoreDir as pureGetSessionStoreDir,
   getSessionSubagentMessageDir as pureGetSessionSubagentMessageDir,
@@ -266,7 +268,8 @@ export const PI_SESSION_TREE_SEGMENTS = ['sessions', 'subagents', 'btw', 'archiv
 //     btw/<ts>_<线sid>.jsonl(.meta.json)
 //     logs/{pi-<date>.jsonl(.N.gz), pi-crash-<date>.log, signal-forensics-<date>.jsonl}
 //     subagents/{sessions/, records/, model-switch/}
-//     workflow/runs/<runId>.record.jsonl
+//     workflow/runs/<runId>.jsonl
+//     outbox.json
 //     history-index/turns.json
 //
 // 新域接入规约（两步）：① 树内新增 domain 目录；② session-store-paths.ts 新增一个
@@ -357,6 +360,16 @@ export function getSessionBtwDir(sessionId: string, dataDir?: string): string {
  */
 export function getSessionLogsDir(sessionId: string, dataDir?: string): string {
   return pureGetSessionLogsDir(sessionId, dataDir ?? getDataDir())
+}
+
+/**
+ * 消息 outbox 文件（`<root>/<sessionId>/outbox.json`，域 13）。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   可选数据根目录（缺省读 getDataDir()，仅 runtime/main 合法）
+ */
+export function getSessionOutboxPath(sessionId: string, dataDir?: string): string {
+  return pureGetSessionOutboxPath(sessionId, dataDir ?? getDataDir())
 }
 
 /**
@@ -486,7 +499,7 @@ export function getTtsCacheDir(dataDir?: string): string {
  * 随手可开的常驻会话落点。全局目录（不属于任何 session，不入 ext-sessions 存储树）。
  *
  * runtime 启动时确保存在（用户裁决：与 `<dataDir>` 配置目录同一保障时机）；选择该目录
- * 不计入最近工作区（固定入口恒显，子代理进 LRU 反而占名额）。
+ * 不计入最近工作区（固定入口恒显，record 进 LRU 反而占名额）。
  *
  * @param dataDir 可选数据根目录（测试注入）；缺省读 getDataDir()
  */

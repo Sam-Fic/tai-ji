@@ -21,12 +21,10 @@
  * 并截断，帧契约测试断言无标记——显示层不再二次剥除（单点剥离，防双规则漂移）。
  * 队列区堆叠序（failed 置顶 / 全量卡片 +N 角标计数）见 `stackRows`（显示序，不改帧序语义）。
  *
- * × 撤销（V9/V10）：queued 态立即移除；投递中（pi 槽位）走内核 clear_queue 全收 → 标记识别
- * → 其余条目保持相对序重投（收回-重投复用对账器路径）。reply.cancelled=false = 不可撤
- * （已 delivered 或收回失败），提示「已投递不可撤」（§3.4）。撤销成功的全文 + segments
- * 快照交 `deps.restoreDraft` 回输入框草稿（ADR-0043 Segment[] 模型）。并发撤销（双行连点 /
- * 与对账器同帧）由 runtime 兑现移交表闭环（chat-flow-consistency Q1：他径兑现的 cancel 应答
- * 同样返回 cancelled:true 携带全文）。
+ * × 撤销（V9/V10）：queued / failed 态本地直删（不触碰 pi 队列）；投递中（已交 pi）走
+ * clear_queue 全收 → 裸标记识别 → 其余文本重投（同 id 重发），未命中 = 不可撤
+ * （cancelled=false → 提示「已投递不可撤」§3.4）。撤销成功的全文 + segments
+ * 快照交 `deps.restoreDraft` 回输入框草稿（ADR-0043 Segment[] 模型）。
  *
  * 重试（§3.4 失败行；消息域收敛后口径）：重试钮入口按 failed 态派生（wire `failed` = runtime
  * 侧帧装配按条目 `lastError` 在场派生，见 session-delivery-topic `frameStateOfEntry`——前端
@@ -181,7 +179,7 @@ export function useQueueRows(
         return
       }
       if (!reply.cancelled) {
-        // 不可撤（已 delivered / 收回失败）：明确反馈而非静默——条目由对账器下轮兜底（§3.4）
+        // 不可撤（已 delivered / 收回未命中）：明确反馈而非静默（§3.4）
         toast.error(reply.reason ? t('panel.queueBubble.cancelUnavailableWithReason', { reason: reply.reason }) : t('panel.queueBubble.cancelUnavailable'))
         return
       }

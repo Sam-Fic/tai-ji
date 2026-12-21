@@ -339,14 +339,13 @@ function parseAnchorLine(
   headBytes: number,
   createdType: string,
   eventsFile: string,
-  legacyCreatedType?: string,
 ): unknown {
   const line = lines[index] ?? ''
   if (line.trim() === '') return undefined
   try {
     return JSON.parse(line)
   } catch {
-    return parseTruncatedAnchorLine(fd, line, index === lines.length - 1, headBytes, createdType, eventsFile, legacyCreatedType)
+    return parseTruncatedAnchorLine(fd, line, index === lines.length - 1, headBytes, createdType, eventsFile)
   }
 }
 
@@ -363,7 +362,6 @@ function parseTruncatedAnchorLine(
   headBytes: number,
   createdType: string,
   eventsFile: string,
-  legacyCreatedType?: string,
 ): unknown {
   const tail = isLastSegment && headBytes === HEAD_BYTES
     ? readLineTail(fd, headBytes, ANCHOR_LINE_MAX_BYTES - HEAD_BYTES)
@@ -443,7 +441,7 @@ function readEventsMainSessionId(eventsFile: string, createdType: string, legacy
     const head = readHeadWindowLines(fd)
     if (head === undefined) return undefined
     for (let i = 0; i < head.lines.length; i++) {
-      const parsed = parseAnchorLine(fd, head.lines, i, head.headBytes, createdType, eventsFile, legacyCreatedType)
+      const parsed = parseAnchorLine(fd, head.lines, i, head.headBytes, createdType, eventsFile)
       if (parsed !== undefined && isCreatedFrame(parsed, createdType, legacyCreatedType)) {
         return anchorMainSessionId(parsed)
       }

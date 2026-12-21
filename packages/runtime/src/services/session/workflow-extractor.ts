@@ -2,8 +2,8 @@
  * Workflow 提取器 —— 主 session 文件的 workflow 子代理读取骨架（冷启动 / getWorkflows RPC 路径）。
  *
  * [ADR-0095] run 侧 v1 读侧已删除：本文件不再从 entry 派生 WorkflowRunRecord——
- * runtime workflow 列表唯一数据源 = events-projection 的子代理流 fold + v2 注册/
- * 终态条目（实时与重开同源，D5 冷热同代码）；历史格式（workflow-子代理 v1 快照条目 /
+ * runtime workflow 列表唯一数据源 = events-projection 的 record 流 fold + v2 注册/
+ * 终态条目（实时与重开同源，D5 冷热同代码）；历史格式（workflow-record v1 快照条目 /
  * workflow-state-link 指针 + state 文件）不再识别，历史 run 从本提取器数据范围退空即
  * 预期行为（项目未上线无历史数据，不迁移不兼容，同子代理侧裁决）。
  *

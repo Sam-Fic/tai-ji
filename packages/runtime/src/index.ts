@@ -1164,8 +1164,8 @@ async function main(): Promise<void> {
       onTraceSync: (sid, trigger) => {
         sessionService.syncTraceEntries(sid, trigger)
       },
-      // W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
-      // workflow-子代理）到达 → 派生缓存失效。sessionService 同
+      // W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
+      // workflow-record）到达 → 派生缓存失效。sessionService 同
       // thinkingLevelState 的延迟解析模式（createAdapter 闭包先于 sessionService 构造，
       // 调用发生在 session 创建后，引用恒就绪）。
       onRecordEntriesInvalidated: (sid, customType) => {

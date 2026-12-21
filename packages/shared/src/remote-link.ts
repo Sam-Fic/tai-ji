@@ -283,7 +283,7 @@ export function parseConnectionString(s: string): RemoteConnectParts | null {
 
 /**
  * 部件 → 连接串（parseConnectionString 的逆运算）。纯拼接不做校验：合法性裁判归
- * parse（计算器/裁判分层——子代理在保存侧已验证，format 的输入不可能非法，校验
+ * parse（计算器/裁判分层——records 在保存侧已验证，format 的输入不可能非法，校验
  * 只会制造永远走不到的错误分支）。
  */
 export function formatConnectionString(p: RemoteConnectParts): string {

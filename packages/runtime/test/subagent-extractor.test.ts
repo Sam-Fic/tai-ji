@@ -1755,12 +1755,12 @@ const BG_START_RESULT = JSON.stringify({
 })
 
 describe('scanSubagentEntries · legacy 路径畸形输入（R2-TC S4）', () => {
-  it('toolCall block action!==start（list）→ 跳过该块，不产出子代理；同批合法 start 块正常配对', () => {
+  it('toolCall block action!==start（list）→ 跳过该块，不产出 record；同批合法 start 块正常配对', () => {
     const records = scanSubagentEntries([
       assistantEntry([
         // action: 'list' 的 subagent toolCall——非 start，须被 projectSubagentStartArgs 丢弃。
         // 故意带合法 startParam + bgResponse toolResult：若 action 检查缺失，该块会通过
-        // startParam 形状检查（重叠防护穿透）凭空产出 ghost 子代理——此构造使 action 检查独立可观测。
+        // startParam 形状检查（重叠防护穿透）凭空产出 ghost record——此构造使 action 检查独立可观测。
         {
           type: 'toolCall',
           name: 'subagent',
@@ -1798,7 +1798,7 @@ describe('scanSubagentEntries · legacy 路径畸形输入（R2-TC S4）', () =>
     expect(records).toEqual([])
   })
 
-  it('toolResult text 合法 JSON 但非 object（string/array）→ 整条丢弃；不产出子代理', () => {
+  it('toolResult text 合法 JSON 但非 object（string/array）→ 整条丢弃；不产出 record', () => {
     // JSON.parse 成功 ≠ 形状正确：'"just a string"' / '[1,2]' 都是合法 JSON
     const records = scanSubagentEntries([
       assistantEntry([startBlock('tc-s', { task: 'S' })]),

@@ -6,12 +6,12 @@
  * CONNECT 命令桥接。构造属测试工具实现，非待验证机制。
  *
  * 用法：
- *   node scripts/network-proxy-mocks/socks5-server.mjs [--port <n>] [--子代理 <file>]
+ *   node scripts/network-proxy-mocks/socks5-server.mjs [--port <n>] [--record <file>]
  *        [--auth <user:pass>] [--with-mock-endpoint] [--san <host>]... [--cert-dir <dir>]
  *
  *   --port <n>            监听端口（默认 0 = 临时端口；只绑 127.0.0.1）
  *   --auth <user:pass>    开启 RFC 1929 用户名密码认证（缺省 = 无需认证方法 0x00 形态）
- *   --子代理 <file>       连接记录落 JSON：{ targets: [{host, port, ts}] }（每次 CONNECT 原子重写；启动即重建为空）
+ *   --record <file>       连接记录落 JSON：{ targets: [{host, port, ts}] }（每次 CONNECT 原子重写；启动即重建为空）
  *   --with-mock-endpoint  同时启动 mock LLM HTTPS 端点（mock-proxy.mjs 同款）；CONNECT 目标一律桥接该端点
  *                         （场景 9 口径：CONNECT 目标一律桥接场景 1 同款本地 mock LLM 端点）
  *   --san <host>          追加证书 SAN 条目（可重复）
@@ -120,7 +120,7 @@ function bytesToIpv6(buf) {
 
 /**
  * 启动 SOCKS5 服务。返回 { server, endpoint, port, endpointPort, caFile, recordFile, recordState, close() }。
- * opts: { port, auth: {username,password}|null, 子代理, withMockEndpoint, sans, certDir }
+ * opts: { port, auth: {username,password}|null, record, withMockEndpoint, sans, certDir }
  */
 export function startSocks5Server(opts = {}) {
   const state = { targets: [] };

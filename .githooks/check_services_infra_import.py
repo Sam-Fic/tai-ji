@@ -94,6 +94,12 @@ DOCUMENTED_MODULES = {
     # 不属本豁免，走 ITurnIndexScanner port（services/ports/turn-index-scanner.ts）注入。
     # 登记同步见 docs/architecture/runtime-layering.md §3 ③i
     "turn-index-types",
+    # prompt-template（2026-12-21，消息域收敛 review 修复 S-1-8 下沉 infra/pi）：pi 镜像
+    # kernel 族（parseCommandArgs / substituteArgs 逐字窄镜像 pi dist/core/prompt-templates.js）
+    # + 只读模板文件读取（readFileSync，③d git-repo-resolver 同族只读形态）——pi 词汇合法
+    # 持有点须居 infra/pi（AGENTS.md 规则 5），services 消费方仅 message-dispatcher（受理段
+    # 模板展开）。登记同步见 docs/architecture/runtime-layering.md §3 ③j
+    "prompt-template",
 
 }
 

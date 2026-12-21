@@ -1,6 +1,6 @@
 // src/core/path-encoding.ts
 //
-// subagent 文件族（sessions / 子代理 / model-switch / message）的目录推导。
+// subagent 文件族（sessions / records / model-switch / message）的目录推导。
 //
 // [session-store-layout-inversion D2/D3] 分区键 = mainSessionId（SubagentState 自带
 // 字段，subagent-model.ts；嵌套派发全层同值——子进程经 PI_SUBAGENT_MAIN_SESSION_ID env
@@ -47,7 +47,7 @@ export function getSubagentSessionDir(mainSessionId: string, dataDir?: string): 
 }
 
 /**
- * 获取 subagent 子代理（manifest）持久化目录路径。
+ * 获取 subagent records（manifest）持久化目录路径。
  *
  * 与 getSubagentSessionDir 同分区键（mainSessionId），保证子代理与 sessions 在
  * 同一棵会话树内物理相邻（随整树同生共死）。
@@ -86,7 +86,7 @@ export function getSubagentModelSwitchResultsDir(mainSessionId: string, dataDir?
  * 与 getSubagentRecordsDir 同分区键（mainSessionId），保证 message 回执与子代理在
  * 同一棵会话树内物理相邻（随整树同生共死——旧 (agentDir, mainCwd) 键随 D3 消除，
  * 回执文件落 agentDir 会成为树删后的孤儿）。extension（/subagents message 写入侧）
- * 与 runtime（session-子代理读取侧）两侧 import 本单源，路径同源性由结构保证。
+ * 与 runtime（session-records读取侧）两侧 import 本单源，路径同源性由结构保证。
  * 文件形态 = `<requestId>.json`，请求作用域生命周期（写后读、读后即删）。
  *
  * @param mainSessionId 根会话 id（写侧 = 宿主进程 resolveMainSessionId；读侧 = 当前会话 id）

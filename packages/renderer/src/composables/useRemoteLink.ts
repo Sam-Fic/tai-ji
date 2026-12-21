@@ -32,7 +32,7 @@ export function useRemoteLink() {
     store.ensureSubscribed()
   }
 
-  /** 发起连接（表单直连 / 存档 subagentId 直连，payload 透传 main） */
+  /** 发起连接（表单直连 / 存档 recordId 直连，payload 透传 main） */
   function connect(payload: RemoteLinkConnectPayload): Promise<RemoteLinkConnectResult> {
     return rlConnect(payload)
   }

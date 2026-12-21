@@ -4,7 +4,7 @@
 //
 // 四层解析产物（显式/偏好）经引擎翻译侧（EnginePort.translateModelRef，可选成员）
 // 改写为引擎原生 ref（zcode 实装：zai-coding-cn/* → account:bigmodel-individual-*，
-// 其余 provider 两世界 1:1 原样、不在表内透传）。子代理/上报侧呈现实际发给引擎的
+// 其余 provider 两世界 1:1 原样、不在表内透传）。record/上报侧呈现实际发给引擎的
 // ref（UI 跟随事实）。两层失败语义分立：
 //   - 显式层（task / frontmatter——作者/用户显式意图）：翻译失败 = 显式抛错
 //     （首败即停——引擎确实供不了该模型，错误自带恢复指引；由编排层既有错误包装

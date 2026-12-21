@@ -519,7 +519,7 @@ describe('EventAdapter RT-2 加固：translate 隔离显形（#3a）', () => {
     // MF-1-13 锁定：非终结 stream_warn（不是 stream_error——registry 对后者无条件
     // finalizeSession，会把 pi 实际成功的 turn 收成 error 终态），payload 无 kind 字段。
     // [chat-log T-b2] 双发：stream_warn 帧 + notice{stream-warn} 记录帧（投影归 core
-    // notice-子代理；同原因去重语义不变——两帧同批产出/同批静默）。
+    // notice-record；同原因去重语义不变——两帧同批产出/同批静默）。
     const batch = interpret.mock.calls[0][0] as PiTranslatedEvent[]
     expect(batch).toHaveLength(2)
     const msg = soleMessage([batch[0]!])

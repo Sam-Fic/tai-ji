@@ -1,6 +1,6 @@
 // src/execution/persistence/subagent-entry.ts
 //
-// subagent 子代理自描述持久化 entry 的形态权威（v2 单形态）。
+// subagent record 自描述持久化 entry 的形态权威（v2 单形态）。
 //
 // v2（W1 [D1]，当前且唯一版本）：主 session 条目 = 「注册 + 终态两条小条目」——
 // 运行态数据移出主 session JSONL（eventLog/displayItems 端到端死字节停写），事实源 =
@@ -16,7 +16,7 @@
 import type { TurnOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
 import type { SubagentModelSource } from "../domain/subagent-model.ts";
 
-/** 自描述子代理 entry 的 customType。写点字面量与本常量的等值由
+/** 自描述 record entry 的 customType。写点字面量与本常量的等值由
  *  __tests__/subagent-store.test.ts 断言钉住（消费方引用本常量，勿用裸字符串）。
  *
  * @experimental execution 运行时侧（U10① D6）：一个 minor 周期内允许签名微调。 */
@@ -32,7 +32,7 @@ export const SUBAGENT_RECORD_CUSTOM_TYPE = "subagent-record";
  */
 export const SUBAGENT_RECORD_ENTRY_VERSION = 2;
 
-/** v2 条目判别键词表（两族同构：workflow-子代理 v2 同款 registered/settled）。 */
+/** v2 条目判别键词表（两族同构：workflow-record v2 同款 registered/settled）。 */
 export const SUBAGENT_RECORD_ENTRY_KINDS = ["registered", "settled"] as const;
 
 export type SubagentEntryKind = (typeof SUBAGENT_RECORD_ENTRY_KINDS)[number];
@@ -145,7 +145,7 @@ export function classifySubagentEntryData(data: unknown): SubagentEntryClassific
       return { ok: true, entry: normalizeLegacyRegisteredEntry(data as SubagentEntryV2) };
     }
     if (record.kind === "settled") {
-      return { ok: true, entry: data as SubagentEntryV2 };
+      return { ok: true, entry: normalizeLegacySettledEntry(data as SubagentEntryV2) };
     }
     return { ok: false, reason: "unknown-kind" };
   }
@@ -176,5 +176,25 @@ function normalizeLegacyRegisteredEntry(entry: SubagentEntryV2): SubagentEntryV2
     ...rest,
     mainSessionId,
     ...(parentSubagentId !== undefined ? { parentSubagentId } : {}),
+  } as unknown as SubagentEntryV2;
+}
+
+/**
+ * [Batch B-2 兼容读] 旧 v2 终态条目键名兼容：turnOutcome 在旧落盘条目中写作
+ * outcome。写侧只写新键；读侧在分类层归一（磁盘旧条目零改写，下游消费方只见新键）。
+ */
+function normalizeLegacySettledEntry(entry: SubagentEntryV2): SubagentEntryV2 {
+  if (entry.kind !== "settled") return entry;
+  const raw = entry as unknown as Record<string, unknown>;
+  const legacyOutcome = raw.outcome;
+  if (legacyOutcome === undefined) return entry;
+  const { outcome: _outcome, ...rest } = raw;
+  void _outcome;
+  const turnOutcome = typeof raw.turnOutcome === "string"
+    ? raw.turnOutcome
+    : typeof legacyOutcome === "string" ? legacyOutcome : undefined;
+  return {
+    ...rest,
+    ...(turnOutcome !== undefined ? { turnOutcome } : {}),
   } as unknown as SubagentEntryV2;
 }

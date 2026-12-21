@@ -51,6 +51,9 @@ import type { SystemCommandOutcome } from './message-dispatcher.js'
  */
 export const REVOKED_SIGNAL_CUSTOM_TYPE = 'taiji:revoked'
 
+/** legacy wire targetId 的 `u-` 前缀（乐观气泡 id 词形）：剥除后按裸 uuid messageId 定位。 */
+const LEGACY_CLIENT_UUID_PREFIX = 'u-'
+
 /** 编排依赖（窄注入，测试可 mock；组合根在 session-service 装配）。 */
 export interface RevokeOrchestratorDeps {
   /** occupancy 空闲检查数据源（①——四维 turn/compacting/bash/handingOff 的权威派生视图）。 */
@@ -59,7 +62,7 @@ export interface RevokeOrchestratorDeps {
   ensureActive(sessionId: string): Promise<IPiEngine>
   /**
    * workflow running 检查（①——D2 待验证② 落点核实结论：subagent-workflow 内存态在
-   * pi 进程内不可同步达，runtime 侧唯一权威通道 = 磁盘 JSONL 扫描（W17 workflow-子代理
+   * pi 进程内不可同步达，runtime 侧唯一权威通道 = 磁盘 JSONL 扫描（W17 workflow-record
    * entry，run 启动冷路径立即落盘）。异步通道 → 临界区后第一个 await；安全性不依赖
    * 归属——置位先行已封 check-then-act 缝隙，「无 await」只是 occupancy 检查与置位
    * 同段的二层加固（设计 D2 ①原文）。
@@ -198,7 +201,7 @@ export class RevokeOrchestrator {
     // [身份换源 mid-state] wire targetId 兼容 legacy `u-<uuid>` 词形（renderer 乐观气泡 id）：
     // locateTarget 锚定面只认裸 uuid messageId（isMessageId），u- 前缀在此剥除后进定位；
     // 非 uuid 形态（pi entryId 直用）不受影响。L4 协议 messageId 换源后随 wire 词形一并退役。
-    const locateId = targetId.startsWith('u-') ? targetId.slice(2) : targetId
+    const locateId = targetId.startsWith(LEGACY_CLIENT_UUID_PREFIX) ? targetId.slice(LEGACY_CLIENT_UUID_PREFIX.length) : targetId
     const located = locateTarget(before, locateId)
     if (!located) return { sessionId, revoked: false, error: 'no-mapping' }
 

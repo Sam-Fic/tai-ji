@@ -1,3 +1,22 @@
+/**
+ * ClaimLedger —— session-manager 通知债权的传输映射（message-domain L5）。
+ *
+ * 状态由 `pendingRespond` 素材派生（无迁移机；旧 armed/injected/fulfilled/orphaned/
+ * aborted 五态机与 undelivered 内存计数桶已退役）：
+ * - `armed`（无素材）→ `settled`（settle 登记 settled 素材）/ `aborted`（abortClaims
+ *   登记 aborted 素材）；lifetime 豁免 settle 与 abort，只随 session 死亡终结。
+ * - 记录离场仅四路：respond 成功回执 / 投递失败回滚 / clearSession / 父死亡摘除。
+ * - settle 只兑现 dispatched 的 claim（markInjected 置位的执行派发事实位）；respond 失败
+ *   的记录留在映射上，后续 settle 边沿重登记素材重试；无 watch 的 settled 记录保留素材
+ *   待迟到 watch（openWatch 即答），不再参与后续 settle 批次。
+ *
+ * 边界：零 I/O（不发日志、不 respond、不碰 fs，组装归 bridge）；禁 import 扩展协议包
+ *（内部态与 payload 素材 runtime 自持，state→协议 reason/payload 词形映射归 bridge）。
+ *
+ * 调用序约定：session 死亡汇聚点先 `onSessionDeath(...)` 取 respond 素材、后
+ * `clearSession(sessionId)`（唯一实装 = settleClaimsOnDeath）；shutdown warn 在 `dispose()`
+ * 前读 `count()`。
+ */
 
 // ─── 词表（runtime 自持，非协议词形）────────────────────────────────────────
 
@@ -183,6 +202,21 @@ function recordsOfSession(s: LedgerState, sessionId: string): ClaimRecord[] {
   return out
 }
 
+/**
+ * settle 候选判据（settle 与 hasClaimsOf 共用单点，防两处谓词漂移）：
+ * 已派发的 claim 且（无素材待登记 或 已登记 settled 素材且 watch 已挂）。
+ * 后者 = respond 失败留册待重试的 settle 边沿（无 watch 的 settled 记录保留素材待
+ * 迟到 watch，不再参与 settle 批次）。
+ */
+function isSettleCandidate(r: ClaimRecord): boolean {
+  return (
+    r.kind === 'claim' &&
+    r.dispatched &&
+    (r.pendingRespond === undefined ||
+      (r.pendingRespond.type === 'settled' && r.watchId !== undefined))
+  )
+}
+
 function reclaimDeathCatchUpForParent(s: LedgerState, sessionId: string): void {
   const parentPrefix = `${sessionId}\u0000`
   for (const key of [...s.deathCatchUp.keys()]) {
@@ -264,10 +298,7 @@ export function createClaimLedger(): ClaimLedger {
   }
 
   function settle(sessionId: string, outcome: SettleOutcome): SettleBatch {
-    const candidates = recordsOfSession(state, sessionId).filter(
-      (r) => r.kind === 'claim' && r.dispatched &&
-        (r.pendingRespond === undefined || r.pendingRespond.type === 'settled'),
-    )
+    const candidates = recordsOfSession(state, sessionId).filter(isSettleCandidate)
     const current = state.settleSeqBySession.get(sessionId) ?? 0
     if (candidates.length === 0) {
       return { settleSeq: current, fulfilled: [], targets: [] }
@@ -399,7 +430,7 @@ export function createClaimLedger(): ClaimLedger {
       if (!keys) return false
       for (const key of keys) {
         const r = state.records.get(key)
-        if (r && r.kind === 'claim' && r.dispatched && r.pendingRespond === undefined) return true
+        if (r && isSettleCandidate(r)) return true
       }
       return false
     },

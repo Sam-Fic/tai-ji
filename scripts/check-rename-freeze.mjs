@@ -78,7 +78,7 @@ const FROZEN_ITEMS = [
     // 实测（含清单源起基线工作树）为 7+2 拆分——磁盘事件 7 类在 SUBAGENT_EVENT_TYPES，
     // record-entry-appended / record-reconcile-trigger 是 runtime 事件解释器词表
     // （event-adapter → event-interpreter → renderer 消费链），两处均为冻结锚。
-    // [Batch D 2026-12] 磁盘事件 7 名词根子代理-* → subagent-*（写侧只写新名，三代旧名
+    // [Batch D 2026-12] 磁盘事件 7 名词根 record-* → subagent-*（写侧只写新名，三代旧名
     // 经 B0-02 映射读，锚点随词表更新）；interpreter kind 是 runtime→renderer 通道
     // 自有词（不在磁盘事件词表），名不变。
     why: "磁盘事件已落盘 <id>.events；interpreter kind 在 renderer 消费链判定——磁盘事件名不得再改（新名只追加，旧名归映射读 B0-02）；interpreter kind 改名 = 老 renderer 分支失联",
@@ -266,7 +266,7 @@ const FROZEN_ITEMS = [
     // DRIFT：subagent-notify 扩展已解散，workflow-result / subagent-bg-notify 两 customType
     // 的声明 SSOT 现在位于 extension-protocol（原扩展目录已不存在）。
     // [E28 收口] workflow-record-entry.ts 已拆除（runtime 旧读臂切 legacy_format_unsupported
-    // 后整族退役）——workflow-子代理锚点迁至 extension-protocol contracts 注册表；
+    // 后整族退役）——workflow-record 锚点迁至 extension-protocol contracts 注册表；
     // workflow-state-link 生产面归零（读侧不再识别旧指针条目），契约登记项随 C-ext-33
     // 双门同步移除。
     // [B0-14 显式接受（攻击视角二 S2，恢复动作 3）] workflow-state-link 读侧已退役：
@@ -303,7 +303,7 @@ const FROZEN_ITEMS = [
     name: "存量字段读容忍（closedReason / round / worktree / patchFile / resumable / chatMode / displayItems / eventLog）",
     // DRIFT（登记时点实测，语义未失守）：① v1 全量快照 entry 形态已随「项目未上线、
     // 无 v1 数据」整体删除（subagent-entry.ts 头注），本条现行语义 = 存量字段读容忍
-    // 不撤——旧 entry 仍可解析。② resumable / chatMode 已从子代理契约删除字段本体，
+    // 不撤——旧 entry 仍可解析。② resumable / chatMode 已从 record 契约删除字段本体，
     // 容忍语义文档化（「读侧自然忽略 / 宽容形状」注释）——锚点 = 该文档注释仍在；
     // 注释消失 = 容忍依据失登记，红。③ displayItems / eventLog 现役载体 = 读模型
     // （assembly/types.ts）+ 写面死字节守卫（check-record-write-surface R6）。

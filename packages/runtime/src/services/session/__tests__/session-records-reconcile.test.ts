@@ -25,7 +25,7 @@
  *
  * 数据目录隔离：SessionEventProjection 首建会 attach() 冷读 getSubagentRecordsDir(sid,
  * getConfigDir()) 真实目录（事件源缺省语义）。globalSetup 钉扎的 tmp 数据目录是全部
- * worker 共享的——fs-pool 在册文件（session-子代理-projection.test.ts 等）并行运行
+ * worker 共享的——fs-pool 在册文件（session-records-projection.test.ts 等）并行运行
  * 期间会在共享目录写 sid='s1' 的真实事件 fixture，本文件的投影冷读若撞上该窗口，
  * attach 折叠出事件源派生记录 → endBatch 补发先于 entry 批发布 → 基线帧数断言假红
  * （2026-12-10 dev-merge-gates coverage 轮实测）。修法与 session-records.test.ts 同款

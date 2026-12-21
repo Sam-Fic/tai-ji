@@ -145,7 +145,7 @@ async function listLegacySubagentFiles(): Promise<Array<{ path: string; kind: 'j
 /** pi 引擎 subagent 会话现役布局（存储树）：`ext-sessions/<mainSessionId>/subagents/sessions/*.jsonl`。
  *
  * 树内一级目录名非合法 sessionId 形态一律跳过（ADR-0141 树内遍历纪律）；子代理归属
- * 与旧布局同构（`sessions/../子代理`），workflowRunOf 无需分叉。 */
+ * 与旧布局同构（`sessions/../records`），workflowRunOf 无需分叉。 */
 async function listSubagentTreeFiles(): Promise<Array<{ path: string; kind: 'jsonl' }>> {
   const root = getSessionStoreDir()
   const out: Array<{ path: string; kind: 'jsonl' }> = []

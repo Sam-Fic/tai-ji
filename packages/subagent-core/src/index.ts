@@ -180,7 +180,7 @@ export {
 export { registerNativeSessionReader } from "./execution/engine/common/session-view-service.ts";
 
 // ── 执行域（execution/）──────────────────────────────────────
-// types.ts 领域类型族：子代理 / 响应 / 列表项等 subagent 域公共契约（壳消费最高频面，
+// types.ts 领域类型族：record / 响应 / 列表项等 subagent 域公共契约（壳消费最高频面，
 // tool 面 / interface 渲染层 / bg-notify 共同消费）。CLOSED_REASONS / DEFAULT_AGENT_NAME
 // 为值常量，ReopenDeniedError 为错误类（值 + 类型双形态）。
 // stopReason 词表族（NEW_STOP_REASONS 中断+重开 4 值 / TURN_TERMINAL_STOP_REASONS
@@ -212,7 +212,7 @@ export type {
   RunSwitchMemberState,
 } from "./execution/assembly/types.ts";
 
-// subagent-execution 派生视图函数族：子代理 → 渲染态派生视图（outcome / elapsed / tool
+// subagent-execution 派生视图函数族：record → 渲染态派生视图（outcome / elapsed / tool
 // calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentView 派生视图族）。
 // rebuildResult = 结果重建单点（D5：全部执行文本按序拼接，settled entry result 同源）。
 export {

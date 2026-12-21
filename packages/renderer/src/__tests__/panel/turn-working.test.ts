@@ -771,7 +771,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
     } as import('@taiji/shared').Subagent
   }
 
-  it('子代理 running + result（轮终回写）→ sessionActive false → 末位 turn「已工作」+ trace 收起', async () => {
+  it('record running + result（轮终回写）→ sessionActive false → 末位 turn「已工作」+ trace 收起', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore } = await import('@/stores/subagent')
@@ -815,7 +815,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
     expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(false)
   })
 
-  it('子代理 closed（重开后形态）与 running + result（live 轮终）派生一致（live ≡ reload 语义）', async () => {
+  it('record closed（重开后形态）与 running + result（live 轮终）派生一致（live ≡ reload 语义）', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore } = await import('@/stores/subagent')
@@ -835,7 +835,7 @@ describe('Turn · subagent 轮终 running-resumable → isWorkingTurn false（re
     expect(reloadFinal).toBe(false)
   })
 
-  it('子代理 running + result 占位形态「(empty)」（one-shot 空文本轮终，R2-1）→ sessionActive false', async () => {
+  it('record running + result 占位形态「(empty)」（one-shot 空文本轮终，R2-1）→ sessionActive false', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore } = await import('@/stores/subagent')
@@ -926,7 +926,7 @@ describe('Turn · subagent 虚拟 session 轮终 running-resumable 不再卡 str
     expect(wrapper.find('[data-testid="agg-summary-row"]').exists()).toBe(false)
   })
 
-  it('虚拟 session 真 running 子代理（无 result）→ forceWorking true、末位 turn「工作中」+ spinner', async () => {
+  it('虚拟 session 真 running record（无 result）→ forceWorking true、末位 turn「工作中」+ spinner', async () => {
     const { computed, ref } = await import('vue')
     const { useSessionActive } = await import('@/composables/panel/useSessionActive')
     const { useSubagentStore, subagentVirtualId } = await import('@/stores/subagent')

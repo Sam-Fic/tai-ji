@@ -59,7 +59,7 @@ describe('T1.10 (integration real): 数据目录与 pi 隔离 + 真实落盘', (
     expect(dir).not.toContain('pi/agent')
   })
 
-  it('真实文件系统：子代理 + flushAll → recent-workspaces.json 落盘且内容正确', () => {
+  it('真实文件系统：record + flushAll → recent-workspaces.json 落盘且内容正确', () => {
     tmpConfigDir = fs.mkdtempSync(join(os.tmpdir(), 'rws-real-t110-'))
     const cwd = join(tmpConfigDir, 'project-alpha')
 
@@ -121,7 +121,7 @@ describe('E1/E2 (W0/W1 integration real): persist 失败不 crash + dirname 落�
   })
 
   // E2: W1 端到端 — dirname 路径推导在真实文件系统正常落盘（回归保护）
-  it('E2: 子代理 + flushAll 落盘到 configDir/recent-workspaces.json（dirname 路径推导验证）', () => {
+  it('E2: record + flushAll 落盘到 configDir/recent-workspaces.json（dirname 路径推导验证）', () => {
     tmpDir = fs.mkdtempSync(join(os.tmpdir(), 'rws-real-e2-'))
     const cwd = join(tmpDir, 'project-dn')
 

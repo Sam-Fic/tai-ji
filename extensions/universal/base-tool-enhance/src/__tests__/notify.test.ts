@@ -727,7 +727,7 @@ describe("process-exit reap: best-effort unregister emit, ZERO notification (rec
 		resetProcessExitGuardForTest();
 	});
 
-	it("reap with port present: no outbox 子代理 either (terminated notify is reconcile-only, D3 adjudication 1)", async () => {
+	it("reap with port present: no outbox record either (terminated notify is reconcile-only, D3 adjudication 1)", async () => {
 		const { reapBackgroundTasksNow, resetProcessExitGuardForTest } = await import(
 			"../background/process-exit-guard.ts"
 		);

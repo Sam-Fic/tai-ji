@@ -29,7 +29,7 @@ import {
 } from '../workflow-step-merge.js'
 import { SessionRecords } from '../session-records.js'
 // [event-push-channel] 运行日志推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
-// workflow run 域派生信号唯一喂入源（E28 后 workflow-子代理条目不再被扫描）
+// workflow run 域派生信号唯一喂入源（E28 后 workflow-record 条目不再被扫描）
 import { routeLogReport } from '../log-report-router.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
@@ -171,7 +171,7 @@ function wf2Event(runId: string, seq: number, fields: Record<string, unknown>): 
 }
 
 /** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——运行日志推送用例的投影会 attach
- * 事件源目录，void 路径防共享数据目录交叉污染（形态对齐 session-子代理-reconcile 文件头）。 */
+ * 事件源目录，void 路径防共享数据目录交叉污染（形态对齐 session-records-reconcile 文件头）。 */
 const dataDirRef = vi.hoisted(() => ({ dir: '' }))
 
 vi.mock('../../../infra/pi/pi-paths.js', async (importOriginal) => {
@@ -216,7 +216,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     const row = merged.agentCalls[1]!
     expect(row.phase).toBeUndefined() // 不出「Other」分组头（已知取舍 2）
     expect(row.status).toBe('running')
-    expect(row.sessionId).toBe('sa-a') // sessionId = 子代理 id（点击对话流契约）
+    expect(row.sessionId).toBe('sa-a') // sessionId = record id（点击对话流契约）
     expect(row.agent).toBe('dep-review') // agent ref 路径短名化（与 trace 短名形态一致）
     expect(row.startedAt).toBe(new Date(1000).toISOString())
   })
@@ -258,7 +258,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     const row = merged.agentCalls[0]!
     expect(row.status).toBe('done')
     expect(row.phase).toBe('R1') // 编排结构来自 trace（P7）
-    expect(row.model).toBe('xiaomi-token-plan-cn/mimo-v2.6-flash') // 执行模型权威 = 子代理（trace 骨架 v2 恒无值）
+    expect(row.model).toBe('xiaomi-token-plan-cn/mimo-v2.6-flash') // 执行模型权威 = record（trace 骨架 v2 恒无值）
     expect(row.sessionId).toBe('sa-1')
     expect(row.startedAt).toBe(new Date(1000).toISOString())
     expect(row.completedAt).toBe(new Date(61000).toISOString())
@@ -538,7 +538,7 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
   it('V10 信号量上界：4-agent run 全迁移序列的 workflowUpdate 信号条数 ≤ 迁移波次数（无风暴退化）', async () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
-    // 波0：run 注册走运行日志推送（E28 后 workflow-子代理条目退役）
+    // 波0：run 注册走运行日志推送（E28 后 workflow-record 条目退役）
     h.pushRunEvents('run-v10', [wf2Event('run-v10', 1, { type: 'run.created' })])
     const entryWaves: unknown[][] = [
       ...[1, 2, 3, 4].map((n) => [

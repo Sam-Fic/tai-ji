@@ -15,7 +15,7 @@ import {
   type SubagentSettledEntryData,
 } from "../../persistence/subagent-entry.ts";
 
-/** 子代理 → v2 注册条目（身份域：id/agent/task/slug/家族链/起点）。 */
+/** record → v2 注册条目（身份域：id/agent/task/slug/家族链/起点）。 */
 export function v2RegisteredEntry(record: SubagentView): SubagentRegisteredEntryData {
   return {
     v: SUBAGENT_RECORD_ENTRY_VERSION,
@@ -34,7 +34,7 @@ export function v2RegisteredEntry(record: SubagentView): SubagentRegisteredEntry
   };
 }
 
-/** 子代理 → v2 终态条目（终局域：停因/统计/引擎锚/结果全文）。 */
+/** record → v2 终态条目（终局域：停因/统计/引擎锚/结果全文）。 */
 export function v2SettledEntry(record: SubagentView): SubagentSettledEntryData {
   return {
     v: SUBAGENT_RECORD_ENTRY_VERSION,
@@ -57,7 +57,7 @@ export function v2SettledEntry(record: SubagentView): SubagentSettledEntryData {
 }
 
 /**
- * 子代理 → 现行主 session 条目族：注册条目恒在场；非 running（= 已收尾）再补终态条目。
+ * record → 现行主 session 条目族：注册条目恒在场；非 running（= 已收尾）再补终态条目。
  * 播种顺序与生产写点一致（注册先行）。
  */
 export function v2Entries(record: SubagentView): Array<

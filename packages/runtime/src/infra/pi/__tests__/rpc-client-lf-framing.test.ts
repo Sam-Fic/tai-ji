@@ -77,7 +77,7 @@ describe('holder process frame adapter', () => {
     child.disconnect()
   })
 
-  it('reassembles a batch cut mid-line instead of emitting a false 子代理', () => {
+  it('reassembles a batch cut mid-line instead of emitting a false record', () => {
     const sent: Array<Record<string, unknown>> = []
     const holder = { send: (frame: Record<string, unknown>) => sent.push(frame), close: () => {}, onFrame: (_frame: unknown) => {}, onFatal: (_error: Error) => {} } as unknown as HolderSocket
     const child = new HolderChildProcess(holder, 9, 900, () => {}, () => {})

@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SAMPLE_PROJECT = path.join(REPO_ROOT, 'e2e', 'fixtures', 'sample-project')
 
-test('T4.6 (e2e real): 子代理 → 重启 → list 一致（跨进程持久化 AC-7.1）', async () => {
+test('T4.6 (e2e real): record → 重启 → list 一致（跨进程持久化 AC-7.1）', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-t46-'))
 
   // ── app A：create session → 子代理落盘 ──────────────────────

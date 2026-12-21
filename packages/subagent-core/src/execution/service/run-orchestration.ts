@@ -24,7 +24,7 @@
 //     / writeBindingForRecord / effectiveMaxConcurrentFor / resolveChatEnginePort 六项
 //     编排原语（壳装配闭包指本聚合实例方法）。
 //
-// 单一职责：run 域执行编排——execute/executeAndAwait 入口（路由 → identity → 子代理
+// 单一职责：run 域执行编排——execute/executeAndAwait 入口（路由 → identity → record
 // 创建 → worktree → detached 引擎 run）、引擎死亡分诊（adopt）、终态收尾
 //（settleOneShotTurn 含 D7 workflow origin 分支）、pool/worktree 资源装配与回收。
 //
@@ -333,7 +333,7 @@ export class RunOrchestration {
    *   2. 不经 chat 回合 kick-off（detached 回注）→ 不注入 followUp 完成通知（BC-11，结果直接返回 workflow）
    *   3. T2 删 sync 时 executeAndAwait 不受牵连（独立方法）
    *
-   * 共享：runSpawn + ConcurrencyPool + 子代理 + pending emit（D-A4）。
+   * 共享：runSpawn + ConcurrencyPool + record + pending emit（D-A4）。
    */
   async executeAndAwait(
     opts: ExecuteOptions,
@@ -357,7 +357,7 @@ export class RunOrchestration {
     // Workflow path receives boolean only (AgentCallOpts.worktree: boolean) — WorktreeHandle is a
     // main-thread non-serializable object that cannot cross worker postMessage, so no object branch
     // here (unlike execute() :445-447 which serves the subagent-tool path).
-    // On create failure, finalizeFailed cleans up the 子代理, then
+    // On create failure, finalizeFailed cleans up the record, then
     // throw lets SAR.run() convert it to an SubagentResult.error (not return-handle like execute()).
     let worktreeHandle: WorktreeHandle | undefined;
     if (opts.worktree === true) {
@@ -382,7 +382,7 @@ export class RunOrchestration {
           cancelledDuringCreate = true;
         }
       } catch (err) {
-        // finalizeFailed: CAS→finalizeRecord→emitUnregister (子代理 already registered above).
+        // finalizeFailed: CAS→finalizeRecord→emitUnregister (record already registered above).
         // throw (not return-handle): executeAndAwait's caller SAR.run() catches and wraps into
         // SubagentResult.error. Diverges from execute() which returns buildEarlyFailedHandle
         // because the two methods have different return types.
@@ -429,7 +429,7 @@ export class RunOrchestration {
     //   - worktreePath 仅供日志/trace 关联（如定位某条 session jsonl 的 worktree 来源），无运行时语义。
     //   - **不可作为后续 agent 的 cwd**——目录已删，复用会 ENOENT。
     //   - wave 内 worktree 复用（spec-w §2 "wave 内 8 action 共享 worktree"）在 pi 当前架构下
-    //     不可行：worktree 绑定单次 agent() 子代理，每次 executeAndAwait 结束 finalizeRecord
+    //     不可行：worktree 绑定单次 agent() record，每次 executeAndAwait 结束 finalizeRecord
     //     无条件 cleanup，worktree 无法跨 action 存活。wave 改用主 cwd。
     wfResult.worktreePath = record.worktreeHandle?.path;
     return wfResult;
@@ -479,7 +479,7 @@ export class RunOrchestration {
     // [Batch B-4] mode 形参随 ExecutionMode 删除退役。
     const engine = route.engine;
     // [D3-④ 预检 capabilities 化] 唯一实现 = common/capability-gate（capabilities
-    // 驱动，含 maxTurns 扩位）。检查点固定为：execute/executeViaEngine 同步段、子代理
+    // 驱动，含 maxTurns 扩位）。检查点固定为：execute/executeViaEngine 同步段、record
     // 创建前（engine.capabilities() 同步可得）——承接「全部同步拒绝发生在子代理
     // 创建前、不产生孤儿子代理」不变量（其后的 startFirstChatTurn 派发链是
     // fire-and-forget，检查若只落在 engine.run 内则拒绝异步化为「派发成功 +
@@ -626,7 +626,7 @@ export class RunOrchestration {
   /**
    * [metrics-gate cyclo 偿还·第二回合 / 行为保持] executeViaEngine 的子代理盖章路由
    * 结果提取（D5 字节级守护的执行侧落点；嵌套三元改早返回，判据与产物逐字节等价）：
-   *   - pi 纯缺省/显式 pi：不盖 engine 键（pi 子代理 entry 序列化产物不得新增 engine
+   *   - pi 纯缺省/显式 pi：不盖 engine 键（pi record entry 序列化产物不得新增 engine
    *     键，undefined 经 JSON 省略）——与旧 pi 主路径 piOpts 剥离语义逐字节一致；
    *   - 非 pi：engine=route.engineId 显式盖章 + model 覆写（frontmatter 声明透传，
    *     u-h2 D2-1③）。路由不换引擎，故 route.engineId 恒等于三层指定的那个 id。
@@ -742,7 +742,7 @@ export class RunOrchestration {
   }
 
   /** engine.run taskSpec 装配单一来源（runAndFinalize 与 kickOffChatTurn 共用）：
-   *  executeOptions 协议映射 + worktree 隔离合流（withWorktreeCwd）+ model = 子代理
+   *  executeOptions 协议映射 + worktree 隔离合流（withWorktreeCwd）+ model = record
    *  留痕词形（resolved 解析产物，joinEngineModelRef 规范形）覆盖——原 identity.resolved
    *  经 runSpawn --model 兜底的协议等价承载。[F1-17] thinkingLevel 同形携带解析链
    *  最终产物（= 子代理盖章值；§6.2「跨回合档位以解析链为准」的执行通道落地）——

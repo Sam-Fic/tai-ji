@@ -59,7 +59,7 @@ const BYTES_PER_KB = 1024
 const OVERRIDE_TAIL_WINDOW_BYTES = OVERRIDE_TAIL_WINDOW_KB * BYTES_PER_KB
 
 /**
- * run id 白名单：`[\w-]{1,128}`（与 core 子代理 id 白名单 SUBAGENT_ID_PATTERN /
+ * run id 白名单：`[\w-]{1,128}`（与 core record id 白名单 SUBAGENT_ID_PATTERN /
  * gateway TARGET_ID_PATTERN 同式，同式漂移由各处注释锚定）。workflow run log 文件名
  * = runId + '.jsonl' 直拼，防穿越校验归本查询读入口，与 getRecordOverride 经
  * subagentEventsPath 白名单防御对称；runId 生产源 = 投影内 core 生成 runId，字符集 ⊆ 白名单。
@@ -82,7 +82,7 @@ export interface SessionMetaRef {
  *  覆盖状态查询的唯一入口——切换网关不承载查询，M1-3 收敛）。resolved 仅为透传链
  *  契约稳定保留（additive 可选参）：两域目录均由 sessionId 直接派生（布局反转终态），
  *  实装不消费该锚——getRecordOverride 形参忽略（_resolved）、getRunOverride 无第三参。
- *  退役时点（过渡设计须有时点）：随透传链消费点（session-子代理增强链 /
+ *  退役时点（过渡设计须有时点）：随透传链消费点（session-records增强链 /
  *  workflow-record-projection 入参的 resolved 形参与锚构造）同步退役的波次删除——
  *  届时先删透传链侧形参与锚构造，TS 编译器按实装签名不匹配揪出本接口两方法第三参
  *  及 SessionMetaRef 残留 import，同波次编译器驱动一并清删；不单侧先行删参

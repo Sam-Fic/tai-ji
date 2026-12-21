@@ -152,7 +152,7 @@ export function selectToolCall(toolCallId: string, siblingIds?: readonly string[
 /** overlay 打开回调（renderer 注入）：收 nameOrRunId（双语义，同 openWorkflow 形参约定）+ 可选 slug/sessionId */
 export type WorkflowOverlayOpener = (nameOrRunId: string, slug?: string, sessionId?: string) => void
 
-/** workflow run 反查回调（renderer 注入）：从 workflowStore 分区读，(scriptName, slug) → 子代理 */
+/** workflow run 反查回调（renderer 注入）：从 workflowStore 分区读，(scriptName, slug) → record */
 export type WorkflowRunLookup = (sessionId: string, scriptName: string, slug?: string) => WorkflowRunRecord | undefined
 
 /** subagent 记录存在性反查回调（renderer 注入，D3）：从 subagentStore 分区读，

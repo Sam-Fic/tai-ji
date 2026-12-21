@@ -15,7 +15,7 @@
  * 经 live 帧达成，本 spec 以托盘终态断言锚定用户可见结果。
  *
  * 通过标准（设计 A2）：
- * - 断连窗口真实：spec WS 关闭时 run 仍在途（JSONL 末条 workflow-子代理非 done）；
+ * - 断连窗口真实：spec WS 关闭时 run 仍在途（JSONL 末条 workflow-record 非 done）；
  * - 断连期间 run 完成：主 session JSONL 终态 done 落盘（权威子代理，无需任何 WS 观察者）；
  * - 恢复来源①（stateSnapshot 回放帧）：重连 re-subscribe 的 reply.stateSnapshot 携带
  *   该 run 的 session.workflowUpdate done last-value 帧（message-bus 既有机制：
@@ -26,7 +26,7 @@
  * - 重连稳态：不出现重复的 done workflowUpdate live 帧（断连期消息丢弃下 publish 已完成、
  *   重连后 diff 恒空——A3 单测锁定结构属性的 e2e 面防回归）。
  *
- * 断言样本来源见 e2e/fixtures/skill-reload-real-helpers.ts 文件头（workflow-子代理读取
+ * 断言样本来源见 e2e/fixtures/skill-reload-real-helpers.ts 文件头（workflow-record 读取
  * 形态 / 托盘 testid）；subscribe reply 形状 = transport/session-message-handler.ts
  * handleSessionSubscribe（payload { snapshot, stateSnapshot, lastSeq, gap }）。
  */

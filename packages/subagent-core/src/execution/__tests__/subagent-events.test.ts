@@ -231,7 +231,7 @@ describe("运行日志读写原语（seq 单调分配 / scan 宽容解析）", (
     expect(events.map((e) => e.type)).toEqual(["subagent-created", "subagent-settled"]);
   });
 
-  it("子代理 id 白名单：路径穿越形态拒绝（防 ../ 注入）", () => {
+  it("record id 白名单：路径穿越形态拒绝（防 ../ 注入）", () => {
     expect(() => subagentEventsPath(runLogDir, "../evil")).toThrow(/非法 subagent id/);
     expect(() => subagentEventsPath(runLogDir, ".hidden")).toThrow(/非法 subagent id/);
     expect(subagentEventsPath(runLogDir, "sa-1").endsWith(`sa-1${SUBAGENT_EVENTS_SUFFIX}`)).toBe(true);
@@ -309,8 +309,8 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 事件解析层归一
     expect(parseSubagentEventLine({ type: "record-round-unknown", seq: 1, ts: 1 })).toBeNull();
   });
 
-  it("[Batch D] 第三代旧名（子代理-* 本体）解析层归一为 subagent-*（三代旧名逐键映射，不通配）", () => {
-    // 子代理-* 本体七类逐一归一（键逐一列举，无通配——词表外子代理-* 形态仍拒）。
+  it("[Batch D] 第三代旧名（record-* 本体）解析层归一为 subagent-*（三代旧名逐键映射，不通配）", () => {
+    // record-* 本体七类逐一归一（键逐一列举，无通配——词表外 record-* 形态仍拒）。
     const legacyCases = [
       ["record-created", "subagent-created"],
       ["record-bound", "subagent-bound"],
@@ -323,7 +323,7 @@ describe("[v13.1 波 7 改名兼容] 旧名 record-round-* 事件解析层归一
     for (const [legacyType, newType] of legacyCases) {
       expect(parseSubagentEventLine({ type: legacyType, seq: 1, ts: 1 })?.type).toBe(newType);
     }
-    // 词表外子代理-* 形态仍拒（映射表逐键、不通配的结构性边界）。
+    // 词表外 record-* 形态仍拒（映射表逐键、不通配的结构性边界）。
     expect(parseSubagentEventLine({ type: "record-unknown", seq: 1, ts: 1 })).toBeNull();
     // 入参不被突变（磁盘旧事件零改写）。
     const raw = { type: "record-settled", seq: 2, ts: 2, stopReason: "completed", endedAt: 3, turns: 1, totalTokens: 0 };

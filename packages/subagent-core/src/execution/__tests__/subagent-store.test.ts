@@ -332,7 +332,7 @@ describe("SubagentStore", () => {
   });
 
   // ============================================================
-  // compareRecords 排序稳定性（内存 running 子代理）
+  // compareRecords 排序稳定性（内存 running record）
   // ============================================================
   describe("compareRecords 排序", () => {
     it("status priority（running < closed）", async () => {
@@ -527,7 +527,7 @@ describe("SubagentStore", () => {
       expect(ids.sort()).toEqual(["legacy", "tagged"]); // 全返回，不过滤
     });
 
-    it("内存源：只返回 mainSessionId 匹配的 running 子代理", async () => {
+    it("内存源：只返回 mainSessionId 匹配的 running record", async () => {
       const store = new SubagentStore(() => tmpDir);
       await store.register(makeRecord({ id: "mine", startedAt: 1000, mainSessionId: "sess-A" }));
       await store.register(makeRecord({ id: "other", startedAt: 2000, mainSessionId: "sess-B" }));

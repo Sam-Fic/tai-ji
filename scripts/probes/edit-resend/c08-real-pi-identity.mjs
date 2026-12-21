@@ -215,7 +215,7 @@ try {
   check('S2-FINDING remaining chain untouched (identical to pre-S2 chain)', JSON.stringify(chain2) === JSON.stringify(chainOf(before2.entries, before2.leafId)), { chain: chain2 })
   const snapBefore2 = { byId: new Map(before2.entries.map((e) => [e.id, { ...e, parentId: typeof e.parentId === 'string' ? e.parentId : null }])), leafId: before2.leafId }
   check('S2-FINDING locateTarget direct channel still returns non-user entry (guard lifted to orchestrator pre-signal check)', (() => { const l = locateTarget(snapBefore2, A1.id); return l?.entryId === A1.id && l?.content === '' })())
-  // invalidated 计数 = invalidateDerived ×2 push（子代理 + signal 恒配对）；S1 成功臂恰一次
+  // invalidated 计数 = invalidateDerived ×2 push（records + signal 恒配对）；S1 成功臂恰一次
   // invalidateDerived（= 2），S2/S3 拒绝路径零失效
   check('S2 hold released + zero derived invalidation on rejection path (tree untouched)', stepLog.filter((s) => s === 'hold-release').length >= 2 && invalidated.length === 2, { holds: stepLog.filter((s) => s === 'hold-release').length, invalidated: invalidated.length })
   info('tree after S2', summarize(data.entries, data.leafId))

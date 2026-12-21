@@ -504,7 +504,7 @@ export function identityBindingPayload(record: SubagentState): BindingIdentityPa
 }
 
 /**
- * [U7] 子代理 → 完整 binding 载荷（merge-or-create 的 create 路径与 markReopened
+ * [U7] record → 完整 binding 载荷（merge-or-create 的 create 路径与 markReopened
  * 新锚旁落盘共用——身份域取 settle/reopen 时点的内存子代理（齐全非残缺），对齐
  * 「binding 缺失不造残缺身份」原则的合法例外：调用时点子代理身份已定型）。
  *

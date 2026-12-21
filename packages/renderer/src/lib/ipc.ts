@@ -717,9 +717,9 @@ export function refreshQuotaCookie(payload: QuotaRefreshCookiePayload): Promise<
 // 降级口径对齐远程访问段：读降级是合法空态（idle / 空清单），写降级一律拒绝（写操作
 // 假成功会让用户以为已连接/已保存，红线②）。
 
-/** rl:connect 入参（subagentId 或 host/port/token 二选一；save/name 请求 main 落存档） */
+/** rl:connect 入参（recordId 或 host/port/token 二选一；save/name 请求 main 落存档） */
 export interface RemoteLinkConnectPayload {
-  subagentId?: string
+  recordId?: string
   host?: string
   port?: number
   token?: string

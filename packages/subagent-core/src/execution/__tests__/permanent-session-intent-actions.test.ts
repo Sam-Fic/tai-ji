@@ -348,7 +348,7 @@ describe("[U5 / §3.2.5 close 行] 收尾写入运行日志记录编排：worktr
     expect(calls.unregistered).toEqual([{ id: "sa-archive-1", reason: "completed" }]);
   });
 
-  it("archiveIdleRecord（idle 子代理 close）：kill 链记录 + settleOut（不终态化——status 保持）", async () => {
+  it("archiveIdleRecord（idle record close）：kill 链记录 + settleOut（不终态化——status 保持）", async () => {
     killChildSpy.mockClear();
     const { deps } = makeLifecycleDeps();
     const lifecycle = new SubagentLifecycle(deps);
@@ -504,7 +504,7 @@ describe("[U5 / §3.2.2 事件表] 已收尾会话 + message → revive 翻 runn
     // 幂等：重复收尾（handle 已清）零影响
     expect(store.settleOut(record)).toBe(true);
     expect(record.hadWorktree).toBe(true);
-    // 无 worktree 子代理：零影响（hadWorktree 不被误置）
+    // 无 worktree record：零影响（hadWorktree 不被误置）
     const bare = makeIntentRecord("sa-markarch-bare");
     await store.register(bare);
     store.settleOut(bare);

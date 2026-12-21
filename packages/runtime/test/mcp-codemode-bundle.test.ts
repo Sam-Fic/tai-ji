@@ -1,8 +1,7 @@
-import type { SyncOutboxStorage } from '../src/services/session/outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -992,7 +991,7 @@ function registerHandlers(svc: SessionService): { plugin: ReturnType<typeof vi.f
 
 /**
  * [u2 投递所有权内核] 装配投递内核（dispatcher 只提交，出站交接在适配层）。
- * fixture 的 getSession/ensureActive/workspace.record与真实装配同源。
+ * fixture 的 getSession/ensureActive/workspace.record 与真实装配同源。
  */
 function wireDeliveryKernel(deps: {
   getSession: (sid: string) => unknown
@@ -2765,7 +2764,7 @@ describe('workspace-message-handler', () => {
 // ── T1.9: WorkspaceMessageHandler RPC 贯穿 ─────────────────────
 
 describe('WorkspaceMessageHandler — T1.9 RPC 贯穿', () => {
-  it('workspace.listRecent → reply workspace.recentList with 子代理', async () => {
+  it('workspace.listRecent → reply workspace.recentList with records', async () => {
     const { WorkspaceMessageHandler } = await import('../src/transport/workspace-message-handler.js')
     const mockRecords = [
       { cwd: '/a', lastUsedAt: 1000, label: 'a' },
@@ -2814,7 +2813,7 @@ describe('WorkspaceMessageHandler — T1.9 RPC 贯穿', () => {
     expect(cap.replies[0].payload).toMatchObject({ records: [] })
   })
 
-  it('workspace.record → record(cwd) 被调并 reply 最新records（热更新）', async () => {
+  it('workspace.record → record(cwd) 被调并 reply 最新 records（热更新）', async () => {
     const { WorkspaceMessageHandler } = await import('../src/transport/workspace-message-handler.js')
     const mockRecords = [
       { cwd: '/new', lastUsedAt: 3000, label: 'new' },
@@ -2851,7 +2850,7 @@ describe('WorkspaceMessageHandler — T1.9 RPC 贯穿', () => {
     })
   })
 
-  it('workspace.record空 cwd → 仍 reply workspace.recentList（W6：校验失败不破坏 RPC 契约）', async () => {
+  it('workspace.record 空 cwd → 仍 reply workspace.recentList（W6：校验失败不破坏 RPC 契约）', async () => {
     const { WorkspaceMessageHandler } = await import('../src/transport/workspace-message-handler.js')
     const mockRecords = [{ cwd: '/a', lastUsedAt: 1000, label: 'a' }]
     const cap = { replies: [] as Array<{ id: string | undefined; type: string; payload: Record<string, unknown> }> }
@@ -2890,7 +2889,7 @@ describe('WorkspaceMessageHandler — T1.9 RPC 贯穿', () => {
 // pi-engine.js 仅剩类型导出，无需 vi.mock 运行时值。
 
 describe('SessionLifecycle — 写入时机子代理', () => {
-  it('T2.1: create 成功后record(sessionCwd) 被调', async () => {
+  it('T2.1: create 成功后 record(sessionCwd) 被调', async () => {
     // client.getState() 返回 pi session 状态（sessionId/sessionFile）
     const { SessionLifecycle } = await import('../src/services/session/session-lifecycle.js')
     const workspaceRecord = vi.fn()
@@ -2980,7 +2979,7 @@ describe('SessionLifecycle — 写入时机子代理', () => {
   })
 })
 describe('MessageDispatcher — 写入时机子代理', () => {
-  it('T2.2: sendPrompt 成功后record(activeSession.cwd) 被调', async () => {
+  it('T2.2: sendPrompt 成功后 record(activeSession.cwd) 被调', async () => {
     const { MessageDispatcher } = await import('../src/services/session/message-dispatcher.js')
     const workspaceRecord = vi.fn()
     const workspaceService = { record: workspaceRecord, list: vi.fn().mockReturnValue([]) }

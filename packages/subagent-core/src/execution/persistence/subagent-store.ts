@@ -33,7 +33,7 @@
 //
 // | 意图原语 | 语义 | 内部写面 |
 // |---------|------|---------|
-// | register(子代理) | 创建入册（既有方法，意图语义补齐） | entry（best-effort）+ 缓存一致性（stat 戳自校验承接） |
+// | register(record) | 创建入册（既有方法，意图语义补齐） | entry（best-effort）+ 缓存一致性（stat 戳自校验承接） |
 // | appendEvent(id, event) | 事件追加（过程；turns 归约） | entry 变迁（best-effort） |
 // | startTurn(id) | 回合开始重置（status=running + result 清除） | entry（best-effort） |
 // | settleTurn(id, outcome) | 回合末收口（[two-state-convergence U4/D3] 回合结束翻边写 idle；簿记全集①-⑫见方法注释；簿记⑦ `.alive` 保留——写权声明跨回合延续，D3a；⑩⑪ [subagent-observability §3.3.3] 回合结束停因事实化（引擎原值经派生展示词进旧展示位，迁移期双写）+ rec.lastTurn 事实快照 + binding 快照（回合结束停因由 subagent-turn-ended 事件承载）；⑫ [B2] 回合结束派生 manifest 投影） | binding 快照（A-lite）+ 派生 manifest 投影（[B2]，session-reader 直读主路径数据源）+ entry + 结清发射点②（[§3.3.6] completed/failed/no_result 按回合结束事实） |
@@ -44,13 +44,13 @@
 //
 // ── legacy 例外原语（workflow D7 例外族专用；新调用面禁用）──
 // | markFinalized(子代理, reason) | closed 终态化（仅 workflow D7 例外族消费——引擎死亡走正常回合结束 error 停因，无独立死亡写点；副作用编排 abort/kill/disarm/CAS/promote 留调用方） | binding 快照（updateBinding，best-effort）→ entry/archive → 终态 manifest writeSync → `.alive` 删（`.state` 落定已退场——磁盘终态由事件流 subagent-settled 事件判定） |
-// | markCancelled(子代理) | cancelled 终态化（仅 workflow D7 例外族 abort 路径；tombstone endedAt） | 同 markFinalized 写序（legacyTerminalWrite 共用编排，恒返回 true） |
+// | markCancelled(record) | cancelled 终态化（仅 workflow D7 例外族 abort 路径；tombstone endedAt） | 同 markFinalized 写序（legacyTerminalWrite 共用编排，恒返回 true） |
 //
 // ── [永久会话模型 / u-foundation 骨架] 新意图原语（设计 subagent-permanent-session-model.md
 //    §3.2.2 事件表 / §3.2.3 reopen / §3.2.5 收口动作表；签名已定，实现 U2 填肉）──
-// | settleSession(子代理, stopReason) | 回合收口（settle：成功/失败/中断统一落 idle + stopReason；替代 markFinalized/markCancelled 的回合收口角色） | U2 定（usage 快照落 binding + manifest 投影；`.alive` 跨回合保留） |
-// | markReopened(子代理, transcriptRef) | 带历史重开（新 transcriptRef + round 归零 + epoch+1 + stopReason=reopened，§3.2.3） | U2 定（binding 持久化 epoch/锚） |
-// | settleOut(子代理) | close 收口写入记录（worktreeHandle 清句 + `.alive` release，§3.2.4 release 出口①） | U2 定（worktree/patch/注销编排留调用方） |
+// | settleSession(record, stopReason) | 回合收口（settle：成功/失败/中断统一落 idle + stopReason；替代 markFinalized/markCancelled 的回合收口角色） | U2 定（usage 快照落 binding + manifest 投影；`.alive` 跨回合保留） |
+// | markReopened(record, transcriptRef) | 带历史重开（新 transcriptRef + round 归零 + epoch+1 + stopReason=reopened，§3.2.3） | U2 定（binding 持久化 epoch/锚） |
+// | settleOut(record) | close 收口写入记录（worktreeHandle 清句 + `.alive` release，§3.2.4 release 出口①） | U2 定（worktree/patch/注销编排留调用方） |
 //
 // ── 字段级写点全集 → 操作映射（设计 §3.1 v4 十字段逐一归口）──
 //   ① status      —— 回合开始重置→startTurn；回合结束翻边 idle（U4/D3）→settleTurn；
@@ -297,10 +297,10 @@ export class SubagentStore {
   /** [perf] per-file 缓存（key = sessionFile 绝对路径）。不再整体失效——stat 戳精准校验。
    *  值含负缓存（确认无 identity 的文件），防每回合全文 fallback 重读。 */
   private readonly fileCache = new Map<string, FileCacheValue>();
-  /** 子代理 id → sessionFile 索引（getFullRecord 按 id 定位文件）。随 fileCache 同步维护。 */
+  /** record id → sessionFile 索引（getFullRecord 按 id 定位文件）。随 fileCache 同步维护。 */
   private readonly idToFile = new Map<string, string>();
   /**
-   * [身份换源第一步] 事件文件面「sessionFile → 子代理 id」反查索引（fold 身份腿的
+   * [身份换源第一步] 事件文件面「sessionFile → record id」反查索引（fold 身份腿的
    * id 入口——折叠需要子代理 id，而子文件无 identity entry 时 id 不能从身份来）。
    *
    * 结构性入口 = 事件目录本身：文件名主名即 id，文件内锚字段（`subagent-created`
@@ -1400,12 +1400,12 @@ export class SubagentStore {
   /** mergedRecords 源 1.7（主 session entry 源，[U7 / B-restart store 面]）。行为保持：
    *  自 mergedRecords 原样提取，判据与投影零变化。 */
   private mergeEntrySourceRecords(byId: Map<string, SubagentView>, mainSessionFilter: string | undefined): void {
-    // 主 session entry 源：补「磁盘扫描缺员」的 **zcode 子代理**（无子 session 文件
+    // 主 session entry 源：补「磁盘扫描缺员」的 **zcode record**（无子 session 文件
     // 不在扫描集，重启后唯一 store 侧可见面）。锚恢复 = entry 的
     // engineHandle.sessionRef（zcode 锚单源，冷查链 resumeColdRecord 经
     // transcriptAnchorOf 派生消费）；统计/round 随 entry 投影（best-effort 过程面，
     // settle 权威值在 binding——markResumed 水合覆盖）。刻意收窄到
-    // engine==='zcode'：pi entry-only 子代理（spawn 窗口 entry-born / 旧终态 entry）
+    // engine==='zcode'：pi entry-only record（spawn 窗口 entry-born / 旧终态 entry）
     // 的 store 可见性语义是 U8 投影面决策域（H4 M1「不重落盘」守护），不随 zcode
     // 锚恢复顺带变更。manifest 投影契约扩展（engineHandle 下行）归 U8。
     for (const rec of this.entrySourceRecords()) {
@@ -2258,7 +2258,7 @@ export class SubagentStore {
   }
 
   /**
-   * [perf] byId 索引直查 light 子代理（单文件 stat 校验，不触发 getFullRecord 的
+   * [perf] byId 索引直查 light record（单文件 stat 校验，不触发 getFullRecord 的
    * 全量重建）。idToFile 未热（进程重启后尚未扫描过）时返回 undefined，调用方
    * 自行兜底全目录扫描——用于把「跨重启后每条 message 一次 collectRecords 全扫」
    * 降为 O(1) 索引命中。（反查 miss 的索引自愈不在此层——miss 契约被 cold-lookup

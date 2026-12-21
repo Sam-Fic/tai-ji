@@ -51,7 +51,7 @@ export interface KVSlotOptions<V> {
 }
 
 /**
- * KV 单键槽位实例（loadOnce/子代理/onLoaded 与两既有模块签名对齐；__reset 供模块 reset 组合）。
+ * KV 单键槽位实例（loadOnce/record/onLoaded 与两既有模块签名对齐；__reset 供模块 reset 组合）。
  * 泛型 V 只进配置钩子（KVSlotOptions<V>）——槽位方法侧与 V 无关（write 闭包已捕获容器）。
  */
 export interface KVSlot {

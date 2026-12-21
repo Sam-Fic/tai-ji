@@ -38,7 +38,7 @@ afterEach(() => {
   resetNativeSessionReaders();
 });
 
-/** 最小子代理快照（默认 zcode + 池内相对 dbPath）。 */
+/** 最小 record 快照（默认 zcode + 池内相对 dbPath）。 */
 function makeRecord(overrides: Partial<SubagentSnapshot> = {}): SubagentSnapshot {
   return {
     subagentId: "sub-1",
