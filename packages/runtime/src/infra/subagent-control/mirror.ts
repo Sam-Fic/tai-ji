@@ -100,6 +100,15 @@ export function isMirrorSeqContinuous(previous: number | undefined, next: number
  * 跳过计数（少计方向安全）。不得因 `m` 畸形丢弃整帧（entries 仍要送达）。
  */
 export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
+  const frame = parseRawMirrorLineFields(line)
+  return frame === null ? null : frame
+}
+
+/**
+ * 帧字段解析体（parseRawMirrorLine 的拆分）：分支抽取辅助降圈复杂度（metrics-gate
+ * maxCyclomatic=15 门），逻辑与拆分前逐句等价，行为不变。
+ */
+function parseRawMirrorLineFields(line: string): RawMirrorWireFrame | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(line)

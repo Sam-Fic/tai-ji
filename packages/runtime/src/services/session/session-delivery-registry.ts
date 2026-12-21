@@ -591,35 +591,58 @@ export function createSessionDeliveryRegistry(
     if (!isLiveDeliveryEntry(sessionId, messageId)) return { accepted: true }
     const outboundText = messageId !== undefined ? appendMessageMarker(injection.text, messageId) : injection.text
     markDispatchingIfIdle(sessionId)
-    let disposition: InputDisposition | undefined
+    const disposition = await promptOutboundWithCancelGate(sessionId, client, outboundText, payload, behavior, messageId)
+    if (disposition.cancelledWindow) return { accepted: true }
+    if (disposition.deferred) return { accepted: false, deferred: 'compaction-wait' }
+    if (disposition.threw) throw disposition.threw
+    anchorDispatchAccepted(sessionId, msg)
+    if (messageId !== undefined) {
+      markOutboxAttempted(sessionId, messageId)
+      if (disposition.disposition === 'handled') confirmHandledOf(sessionId, messageId)
+    }
+    publishSkillNotices(deps.getMessageBus(), sessionId, outboundText, injection.notices, deps.getWatermark?.(sessionId), messageId ?? undefined)
+    markSessionActive(sessionId)
+    notifySummaryUpsertSafe(sessionId)
+    return { accepted: true }
+  }
+
+  /**
+   * prompt 段拆出（sendTextOutbound 圈复杂度达标，metrics-gate maxCyclomatic=15）：
+   * ①prompt 在途 ②busy 拒绝分流 ③失败留痕三支的判定封装；行为与拆分前逐句等价
+   * （含每个 await 后的取消在途窗口重查）。
+   */
+  async function promptOutboundWithCancelGate(
+    sessionId: string,
+    client: ReturnType<typeof deps.ensureActive> extends Promise<infer T> ? T : never,
+    outboundText: string,
+    payload: { content: string; images?: Array<{ data: string; mimeType: string }> },
+    behavior: ReturnType<typeof toStreamingBehavior>,
+    messageId: string | undefined,
+  ): Promise<
+    | { cancelledWindow: true; deferred?: false; threw?: undefined; disposition?: undefined }
+    | { cancelledWindow?: false; deferred: true; threw?: undefined; disposition?: undefined }
+    | { cancelledWindow?: false; deferred?: false; threw: unknown; disposition?: undefined }
+    | { cancelledWindow?: false; deferred?: false; threw?: undefined; disposition: InputDisposition | undefined }
+  > {
     try {
       const res = (await client.prompt(outboundText, payload.images, behavior)) as { disposition?: InputDisposition } | undefined
-      disposition = res?.disposition
+      if (!isLiveDeliveryEntry(sessionId, messageId)) return { cancelledWindow: true }
+      return { disposition: res?.disposition }
     } catch (e) {
       settleDispatching(sessionId, 'reject-other')
-      if (!isLiveDeliveryEntry(sessionId, messageId)) return { accepted: true }
+      if (!isLiveDeliveryEntry(sessionId, messageId)) return { cancelledWindow: true }
       if (messageId !== undefined && classifyBusyRejection(e) === 'compacting') {
         warn('prompt rejected (compaction in progress) — retained pending, resend same id at compaction_end edge, sid=', sessionId, 'id=', messageId)
         // 未交 pi（deferred）: attempted 保持 false（拒绝不算已交）
-        return { accepted: false, deferred: 'compaction-wait' }
+        return { deferred: true }
       }
       if (messageId !== undefined) {
         const lastError = errorMessageOf(e)
         markOutboxFailed(sessionId, messageId, lastError)
         warn('delivery failed (retained pending, retry same id), sid=', sessionId, 'id=', messageId, lastError)
       }
-      throw e
+      return { threw: e }
     }
-    if (!isLiveDeliveryEntry(sessionId, messageId)) return { accepted: true }
-    anchorDispatchAccepted(sessionId, msg)
-    if (messageId !== undefined) {
-      markOutboxAttempted(sessionId, messageId)
-      if (disposition === 'handled') confirmHandledOf(sessionId, messageId)
-    }
-    publishSkillNotices(deps.getMessageBus(), sessionId, outboundText, injection.notices, deps.getWatermark?.(sessionId), messageId ?? undefined)
-    markSessionActive(sessionId)
-    notifySummaryUpsertSafe(sessionId)
-    return { accepted: true }
   }
 
   async function sendCustomOutbound(
