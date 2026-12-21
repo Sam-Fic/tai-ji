@@ -54,8 +54,19 @@ describe("导出契约：ruleId 词表与 facade 允许名单", () => {
     expect(new Set(SCRIPT_STATIC_RULE_IDS).size).toBe(SCRIPT_STATIC_RULE_IDS.length);
   });
 
-  it("WORKFLOW_FACADE_NAMES 是脚本顶层可见的七个宿主注入名", () => {
-    expect([...WORKFLOW_FACADE_NAMES]).toEqual(["$ARGS", "$CTX", "agent", "effect", "phase", "log", "signal"]);
+  it("WORKFLOW_FACADE_NAMES 是脚本顶层可见的宿主注入名（含只读 fs/os/path 读通道）", () => {
+    expect([...WORKFLOW_FACADE_NAMES]).toEqual([
+      "$ARGS",
+      "$CTX",
+      "agent",
+      "effect",
+      "phase",
+      "log",
+      "signal",
+      "fs",
+      "os",
+      "path",
+    ]);
   });
 });
 
@@ -222,7 +233,7 @@ describe("effect_required（写/执行类 API 必须经 effect）", () => {
 });
 
 describe("facade 合法调用", () => {
-  it("七个 facade 标识符全部放行的完整脚本", () => {
+  it("全部 facade 标识符放行的完整脚本（含只读 fs/os/path 读通道）", () => {
     const source = [
       "const runId = $CTX.runId;",
       "const createdAt = $CTX.createdAt;",
@@ -231,7 +242,8 @@ describe("facade 合法调用", () => {
       'const res = await agent({ prompt: "summarize", name: "summarizer" });',
       "if (signal.aborted) throw new Error(\"aborted\");",
       'const out = await effect("fs.write", { path: $ARGS.path, data: res });',
-      "return { runId, out };",
+      'const raw = fs.readFileSync(path.join(os.tmpdir(), "x.json"), "utf8");',
+      "return { runId, out, raw };",
     ].join("\n");
     expect(checkScriptStatic(source)).toEqual([]);
   });

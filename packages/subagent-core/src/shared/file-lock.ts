@@ -156,7 +156,7 @@ export function isPidAlive(pid: number): boolean {
 }
 
 /** 读进程 start time（epoch 秒；undefined = 进程不存在 / ps 不可用 / 输出不可解析）。 */
-function readPidStartTimeSec(pid: number): number | undefined {
+export function readPidStartTimeSec(pid: number): number | undefined {
   let result;
   try {
     result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });

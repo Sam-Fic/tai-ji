@@ -41,9 +41,22 @@ type ScriptViolationRuleId = Exclude<ScriptStaticRuleId, "parse_error">;
 
 /**
  * 沙箱 facade 允许名单（脚本顶层可见的宿主注入标识符唯一权威清单）。
- * 静态检查不因这些名字报违规；B3 的 worker 形参表与 B4 的文档对账以此为锚。
+ * 静态检查不因这些名字报违规；worker 形参表与文档对账以此为锚。
+ * 读通道（fs/os/path）是 worker 注入的只读冻结 facade——不存在 Node `require`
+ * 与 `process` 通道；读类允许（设计 §6.4），写/执行仍被 effect_required 拦。
  */
-export const WORKFLOW_FACADE_NAMES = ["$ARGS", "$CTX", "agent", "effect", "phase", "log", "signal"] as const;
+export const WORKFLOW_FACADE_NAMES = [
+  "$ARGS",
+  "$CTX",
+  "agent",
+  "effect",
+  "phase",
+  "log",
+  "signal",
+  "fs",
+  "os",
+  "path",
+] as const;
 
 /** 单条违规项。 */
 export type ScriptStaticViolation = {
