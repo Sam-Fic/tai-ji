@@ -71,7 +71,6 @@ const PROBE_MARK = 'PROBE-SD1:'
 const ACK_MARK = 'SD1-ACK'
 /** PROBE 的 clientUuid（真 uuid 形态：出站裸标记身份判据只认 uuid 段，registry 侧
  * message_end 回执命中通道依赖它；compaction e2e 同款约束） */
-const PROBE_UUID = 'u-2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e'
 /** 长任务的 faux 节流（tokens/s）：1..40 数字串 ≈ 28 tokens → 28/20 ≈ 1.4s 流式窗口（窗口
  *  宽度 ≈ token/TPS，对「get_state 结构化断言 + submit + pendingMessageCount 复查 + 队列快照
  *  观察」的测试侧动作保持 >10x 余量）——busy 前提（isStreaming）与 steer 入队断言要求这些
@@ -229,18 +228,19 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       // 出站入 pi 队列（agent-session.js:1515-1524 忙时不拒）。
       const submitReply = registry.submit(targetSessionId!, {
         content: `${PROBE_MARK} The counting task is over now. Reply with exactly: ${ACK_MARK} and nothing else.`,
-        clientUuid: PROBE_UUID,
       })
+      // 消息域收敛：消息身份（messageId）= runtime 签发随回执返回（入参 clientUuid 已退役）；
+      // 受理态 = outbox pending（lane = steer 语义不变）
+      const probeId = submitReply.messageId
       expect(submitReply, `受理回执应落 steer 投递路径（受理即出站，不排队）：${JSON.stringify(submitReply)}`).toMatchObject({
-        clientUuid: PROBE_UUID,
         lane: 'steer',
-        state: 'queued',
+        state: 'pending',
       })
       const handle = registry.getOrCreateDelivery(targetSessionId!)
       // 在途登记表（A8 功能等价·受理登记）：提交后条目在册，port 链 prompt 受理后转
       // in-flight（confirmAccepted，dmg-r1-4）——受理登记状态源断言
       await waitUntil(
-        () => handle.entriesFull().active.some((e) => e.id === PROBE_UUID && e.attempted === true),
+        () => handle.entriesFull().active.some((e) => e.id === probeId && e.attempted === true),
         STEP_TIMEOUT_MS,
         () => `内核 active = ${JSON.stringify(handle.entriesFull().active)}`,
       )
@@ -277,7 +277,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       // ── 8. 在途登记回执关闭（A8 功能等价·回执关闭/终局判重）：message_end(user) 裸标记
       //    命中 → 条目 delivered 终局（两阶段回执第二阶段，D2）──
       await waitUntil(
-        () => !handle.entriesFull().active.some((e) => e.id === PROBE_UUID),
+        () => !handle.entriesFull().active.some((e) => e.id === probeId),
         STEP_TIMEOUT_MS,
         () => `内核 full = ${JSON.stringify(handle.entriesFull())}`,
       )

@@ -115,8 +115,10 @@ describe('W8 usage / queue / commands 失效接线（mock RPC 层）', () => {
     expect(usageState.get()).toEqual({ inputTokens: 1000, contextLimit: 20000, usagePercent: 5 }) // 失效瞬间不直写
 
     await vi.advanceTimersByTimeAsync(1)
-    // 收敛：唯一数据写路径 = get_session_stats 快照（风暴 20 次失效防抖聚合为 1 次拉取）
-    expect(fetchStats).toHaveBeenCalledTimes(2) // 播种 1 + 风暴聚合 1
+    // 收敛：唯一数据写路径 = get_session_stats 快照（消息域收敛后失效聚合 = 立即拉取 +
+    // 链式补拉，无定时器——风暴 20 次失效 = 首 markDirty 立即拉取 1 次 + 在途失效聚合
+    // 补拉 1 次，与播种共 3 次；确定性两波，不依赖时序窗）
+    expect(fetchStats).toHaveBeenCalledTimes(3) // 播种 1 + 立即 1 + 链式补拉 1
     expect(usageState.get()).toEqual({ inputTokens: 3000, contextLimit: 20000, usagePercent: 15 })
     expect(usageState.isDirty()).toBe(false)
 

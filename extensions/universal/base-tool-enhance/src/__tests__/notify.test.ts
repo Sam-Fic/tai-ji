@@ -87,6 +87,7 @@ function createPortHost(overrides: Partial<DeliveryPortHost> = {}): DeliveryPort
 	return {
 		appendEntry: vi.fn(),
 		readSessionEntries: () => [],
+		sessionId: () => SESSION_ID,
 		isIdle: () => true,
 		sendMessage: vi.fn(),
 		onMessageEnd: vi.fn(() => () => {}),

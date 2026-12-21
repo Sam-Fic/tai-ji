@@ -421,3 +421,91 @@ describe('QueueSheet 行内编辑（chat-flow-consistency D6：锚定 + peek 预
     wrapper.unmount()
   })
 })
+
+// 重试编排分支补全（消息域收敛口径）：cancel 拒绝 / 全文缺失 / 重投失败 / 错误清场 /
+// 键盘路径。行级错误就近条目（§9.2.6），Sheet 级 notice 仅条目已离场契约违规可达。
+describe('QueueSheet 重试编排分支（cancel + submitDelivery 两步）', () => {
+  it('重试 cancel 拒绝（cancelled=false 带 reason）→ 行级错误 cancelUnavailableWithReason，零重投', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'x1', cancelled: false, reason: 'busy' })
+    setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
+    const wrapper = await mountSheet()
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(submitDeliveryMock).not.toHaveBeenCalled()
+    expect(rowsOf()[0]!.get('[data-testid="mobile-queue-row-error"]').text()).toBe(
+      tOf('mobile.queueStrip.cancelUnavailableWithReason', { reason: 'busy' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('重试撤销成功但全文取回为空 → Sheet 级 notice restoreContentMissing（契约违规不静默），零重投', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'x1', cancelled: true, content: '   ' })
+    setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
+    const wrapper = await mountSheet()
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(submitDeliveryMock).not.toHaveBeenCalled()
+    expect(bodyEl('mobile-queue-sheet-notice')!.textContent).toBe(tOf('mobile.queueStrip.restoreContentMissing'))
+    wrapper.unmount()
+  })
+
+  it('重试重投失败 → 失败条目已移除、全文回草稿兜底（内容不丢）+ 行级错误 retryFailed', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'x1', cancelled: true, content: '要保住的内容' })
+    submitDeliveryMock.mockRejectedValue(new Error('ws down'))
+    setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
+    const wrapper = await mountSheet()
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(submitDeliveryMock).toHaveBeenCalledWith(SID, '要保住的内容', undefined, undefined)
+    // 全文回草稿兜底（composerInjection 通道）
+    expect(composerInjectionStore.pendingInjection.value?.text).toBe('要保住的内容')
+    expect(rowsOf()[0]!.get('[data-testid="mobile-queue-row-error"]').text()).toBe(
+      tOf('mobile.queueStrip.retryFailed', { msg: 'ws down' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('行级错误清场：失败残留 → 再次重试成功清除（错误键不跨重试残留）', async () => {
+    cancelDeliveryMock
+      .mockResolvedValueOnce({ messageId: 'x1', cancelled: false, reason: 'busy' })
+      .mockResolvedValueOnce({ messageId: 'x1', cancelled: true, content: '全文' })
+    setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
+    const wrapper = await mountSheet()
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+    expect(rowsOf()[0]!.find('[data-testid="mobile-queue-row-error"]').exists()).toBe(true)
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+    expect(rowsOf()[0]!.find('[data-testid="mobile-queue-row-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('键盘路径：retry / cancel / edit 的 keydown.enter 与 click 同编排', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'id-in', cancelled: true, content: '全文' })
+    peekDeliveryMock.mockResolvedValue({ messageId: 'q1', found: true, content: '条目全文' })
+    setProjection(SID, [entry('q1', 'queued', 'queued', '排队甲'), entry('x1', 'failed', 'queued', '失败乙')])
+    const wrapper = await mountSheet()
+
+    const rows = rowsOf()
+    await rows[1]!.get('[data-testid="mobile-queue-retry"]').trigger('keydown.enter')
+    await flushPromises()
+    expect(cancelDeliveryMock).toHaveBeenCalledWith(SID, 'x1')
+
+    await rows[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('keydown.enter')
+    await flushPromises()
+    expect(cancelDeliveryMock).toHaveBeenCalledWith(SID, 'q1')
+
+    await rows[0]!.get('[data-testid="mobile-queue-edit"]').trigger('keydown.enter')
+    await flushPromises()
+    expect(peekDeliveryMock).toHaveBeenCalledWith(SID, 'q1')
+    wrapper.unmount()
+  })
+})

@@ -3731,7 +3731,9 @@ function makeMocks_m3_m3_m3_m3(opts: {
     getSessionByClient: vi.fn(() => session),
     persistSessionOutcome: vi.fn(),
     clearSessionOutcome: vi.fn(),
-    getSession: vi.fn(),
+    // 内核 submit 受理门（消息域收敛）：viewOf(sid) 缺席即拒（session not registered）——
+    // registry 的 getSession 与本字段同源，须返回在册 view（镜像真实链路的注册先行语义）
+    getSession: vi.fn((sid: string) => ({ ...session, id: sid })),
     removeSessionEntry: vi.fn(),
     detachSession: vi.fn(),
   }
@@ -3746,20 +3748,21 @@ function makeMocks_m3_m3_m3_m3(opts: {
 
   // [u2 投递所有权内核] 出站交接经内核适配层（dispatcher 只提交；交接异步）——fixture 按真实
   // 装配接内核（recordWorkspace 走 workspace.record，消息总线走同一 messageBus）
+  const outbox = memOutboxStore()
   const registry = createSessionDeliveryRegistry({
     getSession: (sid) => svc.getSession(sid),
     ensureActive: svc.ensureActive,
     subscribeAgentSettled: () => () => {},
     recordWorkspace: (cwd) => workspace.record(cwd),
     getMessageBus: () => messageBus as unknown as IMessageBus,
-    outboxStore: memOutboxStore(),
+    outboxStore: outbox,
   })
 
   // wave:perf-w09（D1-2）：broker 双写路径已删，dispatcher 只依赖 publish 抽象（4 参构造）；
   // [MF-1-7] 注册表经 setDeliveryRegistry 后置注入（审计候选 12：构造期注入参已删）
   const dispatcher = new MessageDispatcher(svc, pm, workspace, messageBus as unknown as IMessageBus)
   dispatcher.setDeliveryRegistry(registry)
-  return { dispatcher, session, promptFn, bashFn, abortFn, abortBashFn, svc, pm, messageBus }
+  return { dispatcher, session, promptFn, bashFn, abortFn, abortBashFn, svc, pm, messageBus, outbox }
 }
 
 describe('message-dispatcher bus integration', () => {
@@ -3767,17 +3770,19 @@ describe('message-dispatcher bus integration', () => {
 
   // ── sendMessage paths ──
 
-  it('sendMessage error path → bus.publish(message.error)', async () => {
-    const { dispatcher, messageBus } = makeMocks_m3_m3_m3_m3({
+  it('sendMessage 出站首败 → 承诺保留 outbox（lastError 落档）+ 零 message.error 广播（首败上报改道 send envelope）', async () => {
+    const { dispatcher, messageBus, outbox } = makeMocks_m3_m3_m3_m3({
       promptError: new Error('pi crashed'),
     })
     await dispatcher.sendMessage('s1', 'hello')
     await flushDelivery(30)
-    expect(messageBus.publish).toHaveBeenCalledWith('s1', expect.objectContaining({ type: 'message.error' }))
-    // occupancy 帧（u5a-p3）先于 message.error 入列，按 type 定位（原 calls[0] 断言失真同步）
-    const errCall = messageBus.publish.mock.calls.map((c: any[]) => c[1]).find((m: ServerMessage) => m.type === 'message.error')
-    expect(errCall).toBeDefined()
-    expect(errCall!.payload.message).toContain('pi crashed')
+    // 消息域收敛：受理成功后的出站失败 = 承诺保留（lastError 落档）+ 同 id 启动校验重投；
+    // 失败上报面 = send RPC envelope（formatSendDispatchFailure），不再走 message.error 广播
+    const pending = outbox.load('s1').pending
+    expect(pending).toHaveLength(1)
+    expect(pending[0]!.lastError).toContain('pi crashed')
+    const errCalls = messageBus.publish.mock.calls.filter((c: any[]) => c[1].type === 'message.error')
+    expect(errCalls).toHaveLength(0)
   })
 
   it('sendMessage busy → 零 send.rejected（u2 退役：排队取代拒绝，改由内核按 steer 承接）', async () => {
@@ -3999,19 +4004,19 @@ describe('message-dispatcher bus integration', () => {
 
   // ── 单通道语义（wave:perf-w09 D1-2）──
 
-  it('sendMessage error path → messageBus.publish 恰好 1 次（单通道，无双发）', async () => {
+  it('sendMessage 出站首败 → 零 message.error（单通道退役；occupancy 帧照常）', async () => {
     const { dispatcher, messageBus } = makeMocks_m3_m3_m3_m3({
       promptError: new Error('test'),
     })
     await dispatcher.sendMessage('s1', 'hello')
     await flushDelivery(30)
-    // occupancy 帧（u5a-p3：dispatching + catch 复位 idle）与 message.error 并存，
-    // 本用例锁的是 message.error 单通道无双发——按 type 过滤后计数（原全量计数失真同步）。
+    // 消息域收敛：出站失败的 message.error 通道退役（失败上报 = send envelope + outbox
+    // lastError + 启动校验同 id 重投）；bus 上只剩受理侧 occupancy 帧
     const errCalls = messageBus.publish.mock.calls.filter(
       (c: any[]) => c[1].type === 'message.error',
     )
-    expect(errCalls).toHaveLength(1)
-    expect(errCalls[0][1].type).toBe('message.error')
+    expect(errCalls).toHaveLength(0)
+    expect(messageBus.publish).toHaveBeenCalledWith('s1', expect.objectContaining({ type: 'session.occupancy' }))
   })
 
   // ── sessionId passes through correctly ──

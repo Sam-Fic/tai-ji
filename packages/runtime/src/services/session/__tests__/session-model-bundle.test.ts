@@ -58,8 +58,9 @@ function makeFixture(optsOrGetState: FixtureOptions | (() => Promise<unknown>) =
     ? { getStateImpl: optsOrGetState }
     : optsOrGetState
   const session = opts.noSession ? undefined : (opts.session ?? makeSession())
-  const markDirty = { modelId: vi.fn(), usage: vi.fn(), thinkingLevel: vi.fn() }
-  const states = { modelId: { markDirty: markDirty.modelId }, usage: { markDirty: markDirty.usage }, thinkingLevel: { markDirty: markDirty.thinkingLevel } } as unknown as SessionReplicatedStates
+  // message-domain 单快照改造：modelId + thinkingLevel 合并 scalars 单快照实例（stub 形态对齐 session-model-virtual.test.ts）
+  const markDirty = { scalars: vi.fn(), usage: vi.fn() }
+  const states = { scalars: { markDirty: markDirty.scalars }, usage: { markDirty: markDirty.usage } } as unknown as SessionReplicatedStates
   const client = {
     setModel: vi.fn(async () => undefined),
     setThinkingLevel: vi.fn(async () => undefined),
@@ -97,7 +98,7 @@ describe('switchModel — 激活前置（U2/D5）', () => {
     expect(ensureActive.mock.invocationCallOrder[0]).toBeLessThan(client.setModel.mock.invocationCallOrder[0])
     expect(result).toBe('p2/effective-m')
     expect(session.modelId).toBe('p2/effective-m')
-    expect(markDirty.modelId).toHaveBeenCalledTimes(1)
+    expect(markDirty.scalars).toHaveBeenCalledTimes(1)
   })
 
   it('ensureActive 无码失败 → 包 SESSION_ACTIVATE_FAILED，零 set RPC 零失效', async () => {
@@ -109,7 +110,7 @@ describe('switchModel — 激活前置（U2/D5）', () => {
       await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm'))
         .rejects.toMatchObject({ code: SESSION_ACTIVATE_FAILED })
       expect(fixture.client.setModel).not.toHaveBeenCalled()
-      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+      expect(fixture.markDirty.scalars).not.toHaveBeenCalled()
       expect(fixture.session.modelId).toBe('old/provider-old')
     } finally {
       errors.mockRestore()
@@ -167,7 +168,7 @@ describe('switchModel — Model not found 三型分型（U2/§3.4）', () => {
       const fixture = makeFixture(opts)
       ;(fixture.client.setModel as ReturnType<typeof vi.fn>).mockRejectedValue(piError())
       await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toMatchObject({ code })
-      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+      expect(fixture.markDirty.scalars).not.toHaveBeenCalled()
     } finally {
       errors.mockRestore()
     }
@@ -227,8 +228,8 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
 
     expect(setModel).toHaveBeenCalledTimes(2)
     expect(fixture.refreshModelSnapshot).toHaveBeenCalledTimes(1)
-    // 自愈成功 = 正常收尾（三实例失效 + 直写生效值）
-    expect(fixture.markDirty.modelId).toHaveBeenCalledTimes(1)
+    // 自愈成功 = 正常收尾（scalars/usage 失效 + 直写生效值）
+    expect(fixture.markDirty.scalars).toHaveBeenCalledTimes(1)
     expect(fixture.session.modelId).toBe('p2/effective-m')
     expect(logs).toEqual([])
   })
@@ -247,7 +248,7 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
       expect(setModel).toHaveBeenCalledTimes(2)
       expect(fixture.refreshModelSnapshot).toHaveBeenCalledTimes(1)
       // 失败路径不失效（pi 侧未生效，实例保持旧快照）
-      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+      expect(fixture.markDirty.scalars).not.toHaveBeenCalled()
     } finally {
       errors.mockRestore()
     }
@@ -371,7 +372,7 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
 
     expect(fixture.syncTraceEntries).toHaveBeenCalledWith('s1', 'set_model')
     expect(fixture.markDirty.usage).toHaveBeenCalledTimes(1)
-    expect(fixture.markDirty.thinkingLevel).toHaveBeenCalledTimes(1)
+    expect(fixture.markDirty.scalars).toHaveBeenCalledTimes(1)
   })
 
   it('同 session 并发切换串行化（刷新副作用不交错，各自拿到自己的结果）', async () => {
@@ -445,15 +446,14 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
 })
 
 describe('switchModel — 回执与失效（既有语义）', () => {
-  it('回执普查：pattern 换模时返回/直写 get_state 生效值（≠ 请求值）+ 三实例失效 + trace 补充拉取', async () => {
+  it('回执普查：pattern 换模时返回/直写 get_state 生效值（≠ 请求值）+ scalars/usage 失效 + trace 补充拉取', async () => {
     const { control, session, markDirty, syncTraceEntries, client } = makeFixture()
     const result = await control.switchModel('s1', 'p1' as ProviderId, 'requested-m')
     expect(client.setModel).toHaveBeenCalledWith('p1', 'requested-m')
     expect(result).toBe('p2/effective-m')
     expect(session.modelId).toBe('p2/effective-m')
-    expect(markDirty.modelId).toHaveBeenCalledTimes(1)
+    expect(markDirty.scalars).toHaveBeenCalledTimes(1)
     expect(markDirty.usage).toHaveBeenCalledTimes(1)
-    expect(markDirty.thinkingLevel).toHaveBeenCalledTimes(1)
     expect(syncTraceEntries).toHaveBeenCalledWith('s1', 'set_model')
   })
 
@@ -464,7 +464,7 @@ describe('switchModel — 回执与失效（既有语义）', () => {
       const result = await control.switchModel('s1', 'p1' as ProviderId, 'requested-m')
       expect(result).toBe('p1/requested-m')
       expect(session.modelId).toBe('p1/requested-m')
-      expect(markDirty.modelId).toHaveBeenCalledTimes(1)
+      expect(markDirty.scalars).toHaveBeenCalledTimes(1)
       expect(warn.mock.calls.some((c) => String(c[0]).includes('switchModel get_state read-back failed'))).toBe(true)
     } finally {
       warn.mockRestore()
@@ -477,9 +477,8 @@ describe('switchModel — 回执与失效（既有语义）', () => {
       const fixture = makeFixture()
       ;(fixture.client.setModel as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('rpc fail'))
       await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toThrow('rpc fail')
-      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+      expect(fixture.markDirty.scalars).not.toHaveBeenCalled()
       expect(fixture.markDirty.usage).not.toHaveBeenCalled()
-      expect(fixture.markDirty.thinkingLevel).not.toHaveBeenCalled()
       expect(fixture.syncTraceEntries).not.toHaveBeenCalled()
       expect(fixture.session.modelId).toBe('old/provider-old')
     } finally {

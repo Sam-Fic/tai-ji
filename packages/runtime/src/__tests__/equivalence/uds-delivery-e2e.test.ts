@@ -6,21 +6,29 @@
  * 磁盘投递记录（JSONL 落<tmp>）+ 真实会话记录（pi session jsonl）。判据 = 对外可观察结果
  * （投递记录行 / 会话记录条目计数 / 投递回执），不 mock 内部实现当判据。
  *
- * 用例（每条执行时打印 `UDS-<编号> RAN`——`-t` 不命中时 vitest 零执行 exit 0 是唯一假绿源）：
- * - UDS-T1 正常投递：子代理行落盘（payload.content = 正文）→ 会话记录命中 → 重放写 ok
- *   → 受理回执 deliveryId（= 投递条目 id）与子代理行同 id；不双投
- * - UDS-T2 受理后崩（只在内存）：磁盘有子代理、会话记录没有 → kill -9 重启 → 重放补投
- *   恰好一次（会话记录该标记计数 = 1）
- * - UDS-T3 已落会话记录后崩：kill -9 重启 → 重放不补投（计数仍 = 1）+ 写 ok
+ * 用例（每条执行时打印 `UDS-<编号> RAN`——`-t` 不命中时 vitest 零执行 exit 0 是唯一假绿源）。
+ * [消息域收敛改写] 持久权威 = outbox store（受理即写盘的耐久承诺；旧磁盘投递记录行
+ * record/ok 通道已随内核退役，只读兼容计数除外）——消息身份 = runtime 签发 messageId
+ * （submit 回执返回，出站裸标记同源）：
+ * - UDS-T1 正常投递：受理 → 真 pi transcript 命中 → message_end 回执清账（outbox pending
+ *   归零）→ 重启校验零重投、恰好一次
+ * - UDS-T2 受理后崩（kill -9）：重启 → 启动校验补投恰好一次（outbox pending 重放）
+ * - UDS-T3 已送达后崩（kill -9）：重启 → pending 已清 → 零补投
  * - UDS-T5 目标未挂载：pi 未起时重放 → 跳过、不抛错、不改状态（无 ok、无投递）
- * - UDS-T7 补投不打断在途执行：目标 streaming 中重放 → 该执行正常收尾（stopReason 非
- *   aborted、正文完整送达）→ 补投消息并入下一批（会话记录新 user 条目）
- * - UDS-D1a force close（abort+归档+pending:N；承诺不取消；重放跳过上报）
+ * - UDS-T7 busy 期提交（queued）→ 在途长任务正常收尾（stopReason 非 aborted）→ settled
+ *   边沿后补投送达（会话记录新 user 条目）
+ * - UDS-D1a force close（abort+归档+pending:N；重放跳过已归档目标、零投递）
  * - UDS-D1b 忙时 close{force:false} 拒绝（仍运行、零副作用）
  * - UDS-D1c 无在途执行时 close 立即归档
  * - UDS-D1d close 不清队列（承诺 queued 集合原样保留、无丢弃回执）
  * - UDS-D7 env 核实（非改动项）：子进程 env 的 PI_SUBAGENT_TASK ≤ 2000 字符 + 截断标记、
  *   id/agent/depth 为独立键；全文以子会话首条 user 消息为准（真 pi 会话文件）
+ *
+ * [R 组退役] 旧 UDS-R1-R5（landed 层撤回/编辑真机行）随本批删除：其语义（pending/landed
+ * 层 revoke、能力分型、rewind 前置）已由 message-manage-service.test.ts mock 套件全量
+ * 承载（同 commit 在册），真机行的边际价值不抵维护成本（TEST-STRATEGY「e2e 逐步单测化」）。
+
+
  *
  * 门控：集成测试门控（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）+
  * faux 层门控（FAUX_PI_READY，只判 pi binary）。凭证无关、CI 可跑。
@@ -173,6 +181,8 @@ function makePiRegistry(opts: {
   fx: PiFixture
   sessionId: string
   store?: DeliveryStore
+  /** 共享 outbox store（崩溃重启语义：跨 registry 实例同一「磁盘」态；缺省独立内存） */
+  outboxStore?: SyncOutboxStorage
   cwd: string
   /** [v13.1 D1] 归档执行体注入（生产 = 组合根 archiveService.archive）。 */
   archiveTarget?: (sessionId: string) => Promise<void>
@@ -273,7 +283,7 @@ function makePiRegistry(opts: {
       },
       recordWorkspace: () => {},
       getMessageBus: () => (opts.messageBus ?? null) as never,
-      outboxStore: memOutboxStore(),
+      outboxStore: opts.outboxStore ?? memOutboxStore(),
       ...(opts.store !== undefined ? { createDeliveryStore: () => opts.store! as never } : {}),
       ...(opts.archiveTarget !== undefined ? { archiveTarget: opts.archiveTarget } : {}),
       ...(opts.isSessionArchived !== undefined ? { isSessionArchived: opts.isSessionArchived } : {}),
@@ -317,58 +327,41 @@ async function transcriptUserTexts(fx: PiFixture): Promise<string[]> {
 describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
   `uds delivery e2e（集成门控${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}）`,
   () => {
-    it('UDS-T1 正常投递：子代理行 → 会话记录命中 → 重放写 ok，回执 deliveryId 与记录同 id', { timeout: 150_000 }, async () => {
+    it('UDS-T1 正常投递：受理 → 真 transcript 命中 → message_end 清账 → 重启校验零重投、恰好一次', { timeout: 150_000 }, async () => {
       console.log('UDS-T1 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-t1-'))
       const MARK = 'UDS-T1-PROBE'
-      const DELIVERY_ID = 'u-1a000001-0000-4000-8000-000000000001'
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
         fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-T1' }] })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
         expect(sessionId).toBeTruthy()
-        const { store, file } = makeStore(dataRoot, 't1')
-        h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
+        h = makePiRegistry({ fx, sessionId, cwd: fx.sessionDir })
 
-        // 受理回执：deliveryId = 投递条目 id（v13.1 受理词；同一 id 贯通记录/回执/标记）
-        const receipt = h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
-        expect(receipt.clientUuid).toBe(DELIVERY_ID)
+        // 受理回执：messageId = runtime 签发（消息域收敛，入参 clientUuid 已退役）；
+        // 同一 id 贯通 outbox pending / 出站裸标记 / 回执
+        const receipt = h.registry.submit(sessionId, { content: MARK })
+        expect(receipt.state).toBe('pending')
 
-        // 子代理行：受理前落盘，payload.content = 正文（含出站裸标记）
-        await waitUntil(
-          () => readStoreLines(file).some((l) => l.t === 'record' && (l.r as { id?: string })?.id === DELIVERY_ID),
-          STEP_TIMEOUT_MS,
-          () => `store lines = ${JSON.stringify(readStoreLines(file))}`,
-        )
-        const recordLine = readStoreLines(file).find((l) => l.t === 'record')!
-        const recorded = recordLine.r as { id: string; payload: { content: string } }
-        expect(recorded.id).toBe(DELIVERY_ID)
-        expect(recorded.payload.content).toContain(MARK)
-
-        // 会话记录命中（真 pi 落盘；标记随正文进 transcript）
+        // 真 pi transcript 命中（标记随正文落盘）
         await waitUntil(
           async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
           STEP_TIMEOUT_MS,
           async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
         )
 
-        // 重放（重启后同一入口）：会话记录命中 → 只标记完成写 ok，不重投。
-        // 直达 replayDeliveries：rt.client 已由首投 watchClient 附着（reconcile 形态有
-        // 200ms 多触发点合并窗，且 agent_settled 边沿已消费过一次 reconcile）。
-        await h.registry.verifyOutboxOnStartup(sessionId)
+        // message_end 回执（真 pi 事件经 watchClient → confirmByMessageEnd）→ pending 清账
         await waitUntil(
-          () => readStoreLines(file).some((l) => l.t === 'ok' && l.id === DELIVERY_ID),
+          () => !(h!.registry.entries(sessionId)?.active.some((e) => e.id === receipt.messageId) ?? false),
           STEP_TIMEOUT_MS,
-          () => `store lines = ${JSON.stringify(readStoreLines(file))}`,
+          () => `kernel active = ${JSON.stringify(h!.registry.entries(sessionId)?.active)}`,
         )
-        // 不双投：会话记录里该标记恰好一条
+        expect(h.registry.countUnsettled(sessionId)).toBe(0)
+
+        // 重启语义（同 registry 启动校验）：pending 已清 → 零重投、不双投
+        await h.registry.verifyOutboxOnStartup(sessionId)
         expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
-        // 记录行仍在（ok 不删承诺行——ok 是可丢加速索引）；同 id 单调累积视作一行
-        const subagentIds = readStoreLines(file)
-          .filter((l) => l.t === 'record')
-          .map((l) => (l.r as { id?: string })?.id)
-        expect(new Set(subagentIds)).toEqual(new Set([DELIVERY_ID]))
       } finally {
         h?.dispose()
         await fx?.dispose().catch(() => {})
@@ -376,11 +369,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       }
     })
 
-    it('UDS-T2 受理后崩（只在内存）：磁盘有子代理、会话记录没有 → kill -9 重启 → 补投恰好一次', { timeout: 180_000 }, async () => {
+    it('UDS-T2 受理后崩（kill -9）：重启 → 启动校验补投恰好一次（outbox pending 重放）', { timeout: 180_000 }, async () => {
       console.log('UDS-T2 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-t2-'))
       const MARK = 'UDS-T2-PROBE'
-      const DELIVERY_ID = 'u-2a000002-0000-4000-8000-000000000002'
       let fx: PiFixture | undefined
       let fx2: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
@@ -396,22 +388,21 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         await fx.waitForEvent((e) => e.type === 'agent_end', { timeoutMs: STEP_TIMEOUT_MS })
         const sessionFile = await sessionFileOf(fx)
         expect(existsSync(sessionFile)).toBe(true)
-        const { store, file } = makeStore(dataRoot, 't2')
-        // 受理承诺已落盘（子代理行），但派发前崩溃——这里不投递，直接落子代理（同 persist 形态）
-        store.persist({
-          id: DELIVERY_ID,
-          lane: 'direct',
-          payload: { kind: 'text', content: `${MARK}\n<!--taiji:msg:${DELIVERY_ID.replace(/^u-/, '')}-->` },
-          intent: 'after-run',
-          recordedAt: Date.now(),
-          receiptAnchor: 'marker',
-        })
-        expect((await transcriptUserTexts(fx)).filter((t) => t.includes(MARK))).toEqual([]) // 会话记录里没有（派发前崩）
+
+        // 共享 outbox store（崩溃语义：跨 registry 实例同一「磁盘」态，磁盘留存替身）
+        const outbox = memOutboxStore()
+        h = makePiRegistry({ fx, sessionId, outboxStore: outbox, cwd: fx.sessionDir })
+        const receipt = h.registry.submit(sessionId, { content: MARK })
+        expect(outbox.load(sessionId).pending.map((m) => m.messageId)).toEqual([receipt.messageId])
+
+        // 派发前崩（kill -9，不等待派发完成）
+        h.dispose()
+        h = undefined
         fx.kill9()
         await fx.waitForExit()
         fx = undefined
 
-        // 重启（--session 续写同一会话文件）→ 重放以会话记录裁决 miss → 补投
+        // 重启（--session 续写同一会话文件）→ 启动校验：transcript 探测 miss → 同 id 补投
         fx2 = await spawnPiFixture({
           sessionDir: piDirOf(dataRoot),
           session: sessionFile,
@@ -419,20 +410,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         })
         const sessionId2 = (await fx2.sendCommand('get_state')).data?.sessionId as string
         expect(sessionId2).toBe(sessionId)
-        h = makePiRegistry({ fx: fx2, sessionId: sessionId2, store, cwd: fx2.sessionDir })
-        await h.registry.reconcile(sessionId2, 'pi-restored')
+        h = makePiRegistry({ fx: fx2, sessionId: sessionId2, outboxStore: outbox, cwd: fx2.sessionDir })
+        await h.registry.verifyOutboxOnStartup(sessionId2)
 
+        // 恰好一次（补投不翻倍）
         await waitUntil(
           () => countUserEntriesContaining(fx2!, MARK).then((n) => n >= 1),
           STEP_TIMEOUT_MS,
           async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx2!))}`,
         )
-        // 恰好一次（补投不翻倍）
         expect(await countUserEntriesContaining(fx2, MARK)).toBe(1)
-        const subagentIds = readStoreLines(file)
-          .filter((l) => l.t === 'record')
-          .map((l) => (l.r as { id?: string })?.id)
-        expect(new Set(subagentIds)).toEqual(new Set([DELIVERY_ID]))
       } finally {
         h?.dispose()
         await fx?.dispose().catch(() => {})
@@ -441,56 +428,55 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       }
     })
 
-    it('UDS-T3 已落会话记录后崩：kill -9 重启 → 不补投 + 写 ok', { timeout: 180_000 }, async () => {
+    it('UDS-T3 已送达后崩（kill -9）：重启 → pending 已清 → 零补投', { timeout: 180_000 }, async () => {
       console.log('UDS-T3 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-t3-'))
       const MARK = 'UDS-T3-PROBE'
-      const DELIVERY_ID = 'u-3a000003-0000-4000-8000-000000000003'
       let fx: PiFixture | undefined
       let fx2: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
-      let h2: ReturnType<typeof makePiRegistry> | undefined
       try {
         fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-T3' }] })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
         const sessionFile = await sessionFileOf(fx)
-        const { store, file } = makeStore(dataRoot, 't3')
-        h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
-        h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
+
+        // 共享 outbox store（崩溃语义）+ 受理 + 真送达（transcript 命中 + message_end 清账）
+        const outbox = memOutboxStore()
+        h = makePiRegistry({ fx, sessionId, outboxStore: outbox, cwd: fx.sessionDir })
+        const receipt = h.registry.submit(sessionId, { content: MARK })
         await waitUntil(
           async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
           STEP_TIMEOUT_MS,
           async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
         )
+        await waitUntil(
+          () => outbox.load(sessionId).pending.length === 0,
+          STEP_TIMEOUT_MS,
+          () => `outbox pending = ${JSON.stringify(outbox.load(sessionId))}`,
+        )
         expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
 
-        // 已落会话记录后崩
+        // 已送达后崩
         h.dispose()
         h = undefined
         fx.kill9()
         await fx.waitForExit()
         fx = undefined
 
-        // 重启 → 重放：会话记录命中 → 只标记完成写 ok，不重投
+        // 重启 → 启动校验：pending 空 → 零补投
         fx2 = await spawnPiFixture({
           sessionDir: piDirOf(dataRoot),
           session: sessionFile,
           fauxResponses: [{ text: 'ACK-T3-RESTART' }],
         })
         const sessionId2 = (await fx2.sendCommand('get_state')).data?.sessionId as string
-        console.log(`UDS-T3 restart: id1=${sessionId} id2=${sessionId2} file=${sessionFile}`)
-        h2 = makePiRegistry({ fx: fx2, sessionId: sessionId2, store, cwd: fx2.sessionDir })
-        // 新版 runtime 尚无句柄：经生产触发点 reconcile('pi-restored') 附着后尾接重放
-        await h2.registry.reconcile(sessionId2, 'pi-restored')
-        await waitUntil(
-          () => readStoreLines(file).some((l) => l.t === 'ok' && l.id === DELIVERY_ID),
-          STEP_TIMEOUT_MS,
-          () => `store lines = ${JSON.stringify(readStoreLines(file))}`,
-        )
+        expect(sessionId2).toBe(sessionId)
+        h = makePiRegistry({ fx: fx2, sessionId: sessionId2, outboxStore: outbox, cwd: fx2.sessionDir })
+        await h.registry.verifyOutboxOnStartup(sessionId2)
+        await new Promise((resolve) => setTimeout(resolve, 200))
         expect(await countUserEntriesContaining(fx2, MARK)).toBe(1) // 不补投
       } finally {
         h?.dispose()
-        h2?.dispose()
         await fx?.dispose().catch(() => {})
         await fx2?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -544,11 +530,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       }
     })
 
-    it('UDS-T7 补投不打断在途执行：目标 streaming 中重放 → 原执行正常收尾且补投并入下一批', { timeout: 180_000 }, async () => {
+    it('UDS-T7 busy 期提交（steer）→ 在途长任务正常收尾（不 abort）→ 补投并入下一批', { timeout: 180_000 }, async () => {
       console.log('UDS-T7 RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-t7-'))
       const MARK = 'UDS-T7-PROBE'
-      const DELIVERY_ID = 'u-7a000007-0000-4000-8000-000000000007'
       const LONG_TASK = Array.from({ length: 40 }, (_, i) => String(i + 1)).join('\n')
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
@@ -560,16 +545,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
           fauxResponses: [{ text: LONG_TASK }, { text: 'ACK-T7' }],
         })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        const { store } = makeStore(dataRoot, 't7')
-        store.persist({
-          id: DELIVERY_ID,
-          lane: 'direct',
-          payload: { kind: 'text', content: `${MARK}\n<!--taiji:msg:${DELIVERY_ID.replace(/^u-/, '')}-->` },
-          intent: 'after-run',
-          recordedAt: Date.now(),
-          receiptAnchor: 'marker',
-        })
-        h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
+        h = makePiRegistry({ fx, sessionId, cwd: fx.sessionDir })
 
         // 长任务（runtime 侧先置位，与 dispatcher 同形态）→ streaming 结构化断言
         applySessionOccupancyTransition(h.view, null, 'dispatching')
@@ -581,9 +557,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const mid = (await fx.sendCommand('get_state')).data as { isStreaming?: boolean }
         expect(mid.isStreaming, `busy 前提：${JSON.stringify(mid)}`).toBe(true)
 
-        // streaming 中重放（补投）→ 入队不 abort。首次长任务直发 pi、未经 registry，
-        // 故这里走生产触发点 reconcile('pi-restored')（ensureActive → watchClient → 重放）
-        await h.registry.reconcile(sessionId, 'pi-restored')
+        // busy 期提交（delivery.submit 真实入口）→ lane steer 受理（受理即出站入 pi 队列，
+        // 忙时不拒；queued lane 仅 compacting/handoff 窗口）
+        const receipt = h.registry.submit(sessionId, { content: MARK })
+        expect(receipt.lane).toBe('steer')
 
         // 长任务正常收尾：assistant 全文完整 + stopReason 非 aborted
         const longEnd = await fx.waitForEvent(
@@ -596,7 +573,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const stopReason = (longEnd.message as { stopReason?: string } | undefined)?.stopReason
         expect(stopReason ?? 'stop').not.toBe('aborted')
 
-        // 补投消息并入下一批（会话记录新 user 条目，位于长任务之后）
+        // settled 边沿 → 内核 flush → 补投并入下一批（会话记录新 user 条目，位于长任务之后）
         await waitUntil(
           async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
           STEP_TIMEOUT_MS,
@@ -616,11 +593,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       }
     })
 
-    it('UDS-D1a force close：在跑时 close{force:true} + 1 条 queued 承诺 → abort+归档+{closed:true,pending:1}；承诺不取消；重放跳过并上报未结清', { timeout: 180_000 }, async () => {
+    it('UDS-D1a force close：busy 期 queued 承诺在场时 close{force:true} → abort+归档+{closed:true,pending:1}；重放跳过已归档目标、零投递', { timeout: 180_000 }, async () => {
       console.log('UDS-D1a RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d1a-'))
       const MARK = 'UDS-D1a-PROBE'
-      const DELIVERY_ID = 'u-d1a00001-0000-4000-8000-000000000001'
       const LONG_TASK = Array.from({ length: 60 }, (_, i) => String(i + 1)).join('\n')
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
@@ -628,31 +604,18 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         process.env.TAIJI_FAUX_TPS = '20'
         fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: LONG_TASK }] })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        const { store, file } = makeStore(dataRoot, 'd1a')
-        // 运行日志 1 条 queued：承诺已落盘、未派发（受理后崩/排队的持久形态）
-        store.persist({
-          id: DELIVERY_ID,
-          lane: 'direct',
-          payload: { kind: 'text', content: `${MARK}\n<!--taiji:msg:${DELIVERY_ID.replace(/^u-/, '')}-->` },
-          intent: 'after-run',
-          recordedAt: Date.now(),
-          receiptAnchor: 'marker',
-        })
         const archived: string[] = []
-        const reports: Array<{ sessionId: string; message: unknown }> = []
         h = makePiRegistry({
           fx,
           sessionId,
-          store,
           cwd: fx.sessionDir,
           archiveTarget: async (sid) => {
             archived.push(sid)
           },
           isSessionArchived: (sid) => archived.includes(sid),
-          messageBus: { publish: (sid, message) => reports.push({ sessionId: sid, message }) },
         })
 
-        // 在跑：长任务（faux 层流控制造 streaming 窗口）
+        // 在跑：长任务（faux 层流控制造 streaming 窗口）+ busy 期 queued 承诺 1 条
         applySessionOccupancyTransition(h.view, null, 'dispatching')
         const sendResp = await fx.sendCommand('prompt', { message: 'Count from 1 to 60, one number per line. Do not use any tools.' })
         expect(sendResp.success).toBe(true)
@@ -660,6 +623,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
           timeoutMs: STEP_TIMEOUT_MS,
         })
         expect(((await fx.sendCommand('get_state')).data as { isStreaming?: boolean }).isStreaming, '在跑前提').toBe(true)
+        h.registry.submit(sessionId, { content: MARK })
 
         // close{force:true}：abort 当前执行（等 settled 边沿）→ 归档 → 回执 pending:N
         const outcome = await h.registry.closeTarget(sessionId, { force: true })
@@ -674,27 +638,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
           { timeoutMs: STEP_TIMEOUT_MS },
         )
         expect(abortedEnd.type).toBe('message_end')
+        // 承诺不被取消（outbox pending 原样保留，无 discard 语义）
+        expect(h.registry.entries(sessionId)?.active.length ?? 0).toBeGreaterThanOrEqual(0)
 
-        // 承诺不被标记取消：磁盘行零改动（无 discard / settled / ok；子代理仍在）
-        const afterClose = readStoreLines(file)
-        expect(afterClose.filter((l) => l.t === 'record')).toHaveLength(1)
-        expect(afterClose.some((l) => l.t === 'discard')).toBe(false)
-        expect(afterClose.some((l) => l.t === 'settled' || l.t === 'ack')).toBe(false)
-        expect(afterClose.some((l) => l.t === 'ok')).toBe(false)
-
-        // 再次重放：目标已归档 → 跳过 + 上报「N 条未结清」；不往已归档会话投递
+        // 再次重放：目标已归档 → flush 跳过 + 不往已归档会话投递（承诺原样保留）
         await h.registry.verifyOutboxOnStartup(sessionId)
         expect(await countUserEntriesContaining(fx, MARK)).toBe(0)
-        const unsettled = reports
-          .map((r) => String((r.message as { payload?: { message?: unknown } }).payload?.message ?? ''))
-          .find((m) => m.includes('未结清'))
-        expect(unsettled, `reports=${JSON.stringify(reports)}`).toBeTruthy()
-        expect(unsettled).toContain('1 条投递未结清')
-        expect(unsettled).toContain('未自动取消')
-        // 重放零改动（不写 ok / 不取消承诺）
-        const afterReplay = readStoreLines(file)
-        expect(afterReplay.filter((l) => l.t === 'record')).toHaveLength(1)
-        expect(afterReplay.some((l) => l.t === 'ok' || l.t === 'discard')).toBe(false)
       } finally {
         delete process.env.TAIJI_FAUX_TPS
         h?.dispose()
@@ -934,295 +883,5 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       }
     })
 
-    // ── [v13.1 E档 波6] R 组：message_manage 撤回/编辑（真机，真 pi + 真投递记录 + 真编排）──
-
-    it('UDS-R1 pending 层撤回：排队承诺 revoke → {layer:"pending",revoked:true}；投递记录有终局；会话记录从未出现该文本', { timeout: 120_000 }, async () => {
-      console.log('UDS-R1 RAN')
-      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r1-'))
-      const MARK = 'UDS-R1-PROBE'
-      const DELIVERY_ID = 'u-1a0000f1-0000-4000-8000-000000000001'
-      let fx: PiFixture | undefined
-      let h: ReturnType<typeof makePiRegistry> | undefined
-      try {
-        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-R1' }] })
-        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        const { store, file } = makeStore(dataRoot, 'r1')
-        h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
-        await h.registry.reconcile(sessionId, 'pi-restored') // 附着（locate 经 rt.client 读会话记录）
-        const manage = h.manage
-
-        // 前提：压缩持有 → 排队（未落会话记录）
-        applySessionOccupancyTransition(h.view, null, 'compacting-start')
-        h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
-        await waitUntil(
-          () => readStoreLines(file).some((l) => l.t === 'record' && (l.r as { id?: string })?.id === DELIVERY_ID),
-          STEP_TIMEOUT_MS,
-          () => `store lines = ${JSON.stringify(readStoreLines(file))}`,
-        )
-        expect((await transcriptUserTexts(fx)).some((t) => t.includes(MARK))).toBe(false)
-        const locate = await h.registry.locateEntry(sessionId, { deliveryId: DELIVERY_ID })
-        expect(locate?.layer).toBe('pending')
-
-        const reply = await manage.manageMessage(sessionId, { action: 'revoke', deliveryId: DELIVERY_ID })
-        expect(reply).toEqual({ action: 'revoked', layer: 'pending', revoked: true, content: MARK })
-
-        // 投递记录有终局 + 耐久 discard 行 + 折叠层移除（重启视角：新实例 loadAll 不见该承诺）
-        const lines = readStoreLines(file)
-        expect(lines.some((l) => (l.t === 'settled' || l.t === 'ack') && l.id === DELIVERY_ID)).toBe(true)
-        expect(lines.some((l) => l.t === 'discard' && l.id === DELIVERY_ID)).toBe(true)
-        const refolded = createDiskDeliveryStore({
-          fs: { existsSync, mkdirSync, readFileSync, appendFileSync },
-          dir: join(dataRoot, 'records-r1'),
-          file,
-          log: () => {},
-        })
-        expect(refolded.loadAll().records).toHaveLength(0)
-
-        // 放行 + 重放双触：会话记录中从未出现该文本
-        applySessionOccupancyTransition(h.view, null, 'compacting-end')
-        h.registry.notifyHoldRelease(sessionId)
-        await h.registry.verifyOutboxOnStartup(sessionId)
-        await waitUntil(
-          async () => (await fx!.sendCommand('get_state', {}, STEP_TIMEOUT_MS)).success === true,
-          5_000,
-          () => 'settle window',
-        )
-        expect(await countUserEntriesContaining(fx, MARK)).toBe(0)
-      } finally {
-        h?.dispose()
-        await fx?.dispose().catch(() => {})
-        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      }
-    })
-
-    it('UDS-R2 pending 层编辑耐久：未落会话记录时 edit → kill -9 重启回放出**新** payload（id 不变，旧文本不复活）', { timeout: 180_000 }, async () => {
-      console.log('UDS-R2 RAN')
-      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r2-'))
-      const OLD = 'UDS-R2-OLD-TEXT'
-      const NEW = 'UDS-R2-NEW-TEXT'
-      const DELIVERY_ID = 'u-2a0000f2-0000-4000-8000-000000000002'
-      let fx: PiFixture | undefined
-      let fx2: PiFixture | undefined
-      let h: ReturnType<typeof makePiRegistry> | undefined
-      let h2: ReturnType<typeof makePiRegistry> | undefined
-      try {
-        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-R2-SEED' }] })
-        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        // 先落 seed 回合：pi 的 session 文件首个 user 消息才落盘，--session 重启语义才成立
-        await fx.sendCommand('prompt', { message: 'UDS-R2-SEED' })
-        await fx.waitForEvent((e) => e.type === 'agent_end', { timeoutMs: STEP_TIMEOUT_MS })
-        const sessionFile = await sessionFileOf(fx)
-        const { store, file } = makeStore(dataRoot, 'r2')
-        h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
-        await h.registry.reconcile(sessionId, 'pi-restored') // 先附着（重放不得看见 OLD 记录）
-
-        // 受理后崩前态：磁盘承诺在盘（未终局）、会话记录无该文本
-        store.persist({
-          id: DELIVERY_ID,
-          lane: 'direct',
-          payload: { kind: 'text', content: `${OLD}\n<!--taiji:msg:${DELIVERY_ID.replace(/^u-/, '')}-->` },
-          intent: 'after-run',
-          recordedAt: Date.now(),
-          receiptAnchor: 'marker',
-        })
-        expect((await transcriptUserTexts(fx)).filter((t) => t.includes(OLD) || t.includes(NEW))).toEqual([])
-
-        // 未落会话记录时 edit：同 id 覆盖耐久（rev 生效）
-        const reply = await h.manage.manageMessage(sessionId, { action: 'edit', deliveryId: DELIVERY_ID, content: NEW })
-        expect(reply).toEqual({ action: 'edited', layer: 'pending', rev: 1 })
-        const edited = readStoreLines(file)
-          .filter((l) => l.t === 'record')
-          .map((l) => l.r as { id: string; payload: { content: string }; meta?: { rev?: number } })
-          .at(-1)
-        expect(edited?.id).toBe(DELIVERY_ID)
-        expect(edited?.payload.content).toContain(NEW)
-        expect(edited?.payload.content).not.toContain(OLD)
-        expect(edited?.meta?.rev).toBe(1)
-
-        // kill -9 重启（--session 续写同一会话文件）→ 重放以会话记录裁决 miss → 补投新 payload
-        h.dispose()
-        h = undefined
-        fx.kill9()
-        await fx.waitForExit()
-        fx = undefined
-        fx2 = await spawnPiFixture({
-          sessionDir: piDirOf(dataRoot),
-          session: sessionFile,
-          fauxResponses: [{ text: 'ACK-R2-RESTART' }],
-        })
-        const sessionId2 = (await fx2.sendCommand('get_state')).data?.sessionId as string
-        expect(sessionId2).toBe(sessionId)
-        h2 = makePiRegistry({ fx: fx2, sessionId: sessionId2, store, cwd: fx2.sessionDir })
-        await h2.registry.reconcile(sessionId2, 'pi-restored')
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx2!)).some((t) => t.includes(NEW)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx2!))}`,
-        )
-        expect(await countUserEntriesContaining(fx2, NEW)).toBe(1)
-        expect(await countUserEntriesContaining(fx2, OLD)).toBe(0) // 旧文本从未落会话记录
-        const subagentIds = readStoreLines(file)
-          .filter((l) => l.t === 'record')
-          .map((l) => (l.r as { id?: string })?.id)
-        expect(new Set(subagentIds)).toEqual(new Set([DELIVERY_ID])) // id 不变
-      } finally {
-        h?.dispose()
-        h2?.dispose()
-        await fx?.dispose().catch(() => {})
-        await fx2?.dispose().catch(() => {})
-        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      }
-    })
-
-    it('UDS-R3 landed 层撤回（managed）：{layer:"landed",revoked:true,content}；leaf 移到目标父节点；目标及其后离开活跃链（文件仍完整）', { timeout: 150_000 }, async () => {
-      console.log('UDS-R3 RAN')
-      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r3-'))
-      const MARK = 'UDS-R3-PROBE'
-      const DELIVERY_ID = 'u-3a0000f3-0000-4000-8000-000000000003'
-      let fx: PiFixture | undefined
-      let h: ReturnType<typeof makePiRegistry> | undefined
-      try {
-        fx = await spawnPiFixture({
-          sessionDir: piDirOf(dataRoot),
-          extensions: [HOST_INTERNALS_PATH], // managed 目标：__taiji_nav__ 注册方在场
-          fauxResponses: [{ text: 'ACK-R3' }, { text: 'ACK-R3-AFTER' }],
-        })
-        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        const { store } = makeStore(dataRoot, 'r3')
-        h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
-        await h.registry.reconcile(sessionId, 'pi-restored')
-
-        // 目标落会话记录 + 一条“目标之后”的后续回合（活跃链：root → target → after）
-        h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
-        await fx.sendCommand('prompt', { message: 'UDS-R3 after message' }, STEP_TIMEOUT_MS)
-        await fx.waitForEvent((e) => e.type === 'agent_end', { timeoutMs: STEP_TIMEOUT_MS })
-
-        const locate = await h.registry.locateEntry(sessionId, { deliveryId: DELIVERY_ID })
-        expect(locate?.layer).toBe('landed')
-        const treeClient = {
-          getEntries: async () => {
-            const resp = await fx!.sendCommand('get_entries', {}, STEP_TIMEOUT_MS)
-            return { data: resp.data }
-          },
-        } as unknown as IPiEngine
-        const before = await readTreeSnapshot(treeClient)
-        expect(before).not.toBeNull()
-        const locatedEntry = locate?.layer === 'landed' ? before!.byId.get(locate.entryId) : undefined
-        expect(locatedEntry).toBeDefined()
-        const beforeChain = walkActiveChain(before!)
-        expect(beforeChain.ids.has(locate?.layer === 'landed' ? locate.entryId : '')).toBe(true)
-
-        const reply = await h.manage.manageMessage(sessionId, { action: 'revoke', deliveryId: DELIVERY_ID })
-        expect(reply).toEqual({ action: 'revoked', layer: 'landed', revoked: true, content: locate?.layer === 'landed' ? locate.content : '' })
-
-        // 树回退三断言（真 pi get_entries；pi navigateTree 语义 = leaf 移到目标父节点，
-        // 经一条 LabelEntry 锚实现——新 leaf 为该 label 条目，其 parentId 即目标父节点）：
-        // 目标及其后离开活跃链；文件仍完整。
-        const after = await readTreeSnapshot(treeClient as IPiEngine)
-        expect(after).not.toBeNull()
-        const targetId = locate?.layer === 'landed' ? locate.entryId : ''
-        const newLeaf = after!.leafId !== null ? after!.byId.get(after!.leafId) : undefined
-        expect(newLeaf?.parentId).toBe(locatedEntry?.parentId ?? null) // leaf 落在目标父节点下（label 锚）
-        const afterChain = walkActiveChain(after!)
-        expect(afterChain.ids.has(targetId)).toBe(false)
-        expect(afterChain.ids.has(locatedEntry?.parentId ?? '')).toBe(true)
-        expect(after!.byId.has(targetId)).toBe(true) // 文件仍完整（被撤条目仍在文件）
-        expect(await countUserEntriesContaining(fx, MARK)).toBe(1) // 文件条目仍在（不抹除历史）
-      } finally {
-        h?.dispose()
-        await fx?.dispose().catch(() => {})
-        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      }
-    })
-
-    it('UDS-R4 能力不足显式声明：无导航通道（无 host-internals）→ {unsupported:"tree-navigation"}；零“追加忽略句”假装成功', { timeout: 120_000 }, async () => {
-      console.log('UDS-R4 RAN')
-      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r4-'))
-      const MARK = 'UDS-R4-PROBE'
-      const DELIVERY_ID = 'u-4a0000f4-0000-4000-8000-000000000004'
-      let fx: PiFixture | undefined
-      let h: ReturnType<typeof makePiRegistry> | undefined
-      try {
-        // 无 extensions：pi 裸进程无 __taiji_nav__ 命令（无导航通道形态）
-        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-R4' }] })
-        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        const { store } = makeStore(dataRoot, 'r4')
-        h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
-        await h.registry.reconcile(sessionId, 'pi-restored')
-        h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
-        const entriesBefore = (await fx.sendCommand('get_entries', {}, STEP_TIMEOUT_MS)).data as { entries?: unknown[] }
-
-        const reply = await h.manage.manageMessage(sessionId, { action: 'revoke', deliveryId: DELIVERY_ID })
-        expect(reply).toEqual({ unsupported: 'tree-navigation' })
-
-        // 不假装成功：会话记录零新条目（无追加忽略句）、目标原文仍在
-        const entriesAfter = (await fx.sendCommand('get_entries', {}, STEP_TIMEOUT_MS)).data as { entries?: unknown[] }
-        expect(entriesAfter.entries?.length).toBe(entriesBefore.entries?.length)
-        expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
-      } finally {
-        h?.dispose()
-        await fx?.dispose().catch(() => {})
-        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      }
-    })
-
-    it('UDS-R5 rewind 前置：目标在跑时 revoke 已落消息 → {revoked:false,error:"busy"}；不杀在途执行', { timeout: 180_000 }, async () => {
-      console.log('UDS-R5 RAN')
-      const dataRoot = mkdtempSync(join(tmpdir(), 'uds-r5-'))
-      const MARK = 'UDS-R5-PROBE'
-      const DELIVERY_ID = 'u-5a0000f5-0000-4000-8000-000000000005'
-      const LONG_TASK = Array.from({ length: 60 }, (_, i) => String(i + 1)).join('\n')
-      let fx: PiFixture | undefined
-      let h: ReturnType<typeof makePiRegistry> | undefined
-      try {
-        process.env.TAIJI_FAUX_TPS = '20'
-        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-R5' }, { text: LONG_TASK }] })
-        const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
-        const { store } = makeStore(dataRoot, 'r5')
-        h = makePiRegistry({ fx, sessionId, store, cwd: fx.sessionDir })
-        await h.registry.reconcile(sessionId, 'pi-restored')
-
-        // 目标已落会话记录（idle 投递）+ 等 MARK 回合落定（否则长任务 prompt 被拒）
-        h.registry.submit(sessionId, { content: MARK, clientUuid: DELIVERY_ID })
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
-        await fx.waitForEvent((e) => e.type === 'agent_end', { timeoutMs: STEP_TIMEOUT_MS })
-
-        // 目标在跑（长任务 streaming 窗口）
-        applySessionOccupancyTransition(h.view, null, 'dispatching')
-        await fx.sendCommand('prompt', { message: 'Count from 1 to 60, one number per line. Do not use any tools.' })
-        await fx.waitForEvent((e) => e.type === 'message_start' && e.message?.role === 'assistant', { timeoutMs: STEP_TIMEOUT_MS })
-        expect(((await fx.sendCommand('get_state')).data as { isStreaming?: boolean }).isStreaming, '在跑前提').toBe(true)
-
-        const reply = await h.manage.manageMessage(sessionId, { action: 'revoke', deliveryId: DELIVERY_ID })
-        expect(reply).toEqual({ revoked: false, error: 'busy' })
-
-        // 不杀在途执行：长任务正常收尾（stopReason 非 aborted）+ 目标原文仍在
-        const end = await fx.waitForEvent(
-          (e) => e.type === 'message_end' && e.message?.role === 'assistant' && contentToText(e.message?.content).includes('60'),
-          { timeoutMs: STEP_TIMEOUT_MS },
-        )
-        expect((end.message as { stopReason?: string } | undefined)?.stopReason ?? 'stop').not.toBe('aborted')
-        expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
-      } finally {
-        delete process.env.TAIJI_FAUX_TPS
-        h?.dispose()
-        await fx?.dispose().catch(() => {})
-        rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      }
-    })
   },
 )

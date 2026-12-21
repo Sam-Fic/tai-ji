@@ -761,11 +761,16 @@ describe('SessionHistoryReader —— 验收② fixture 对拍（索引窗口 vs
       // parentId 链 = 线性 append 链（pi 真实树形：每条 entry 的 parent = 前一条，
       // custom entry 嵌在链中间）——活跃路径单链回溯（computeActivePathEntries）才能
       // 保住 custom entry（clientUuid 映射源）；分叉形态会被裁剪滤掉致回填失效。
+      // 消息域收敛：出站文本尾附单形态裸标记（<!--taiji:msg:<uuid>-->，空格分隔）——
+      // segments 回填键 = 文本标记提取的 messageId（sidecar 新键同源）；旧 client-msg-id
+      // custom entry 映射已退役（mkCustom 行保留 = 活跃路径裁剪链覆盖的惰性遗留行）
+      const MARK_A = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
+      const MARK_B = '9a8b7c6d-5e4f-4a3b-8c9d-0e1f2a3b4c5d'
       const entries: PiSessionEntry[] = [
-        mkEntry('e1', null, userMsg('hello with image')),
+        mkEntry('e1', null, userMsg(`hello with image <!--taiji:msg:${MARK_A}-->`)),
         mkCustom('c1', 'e1', 'u-fix-1', 'e1'),
         mkEntry('e2', 'c1', assistantMsg('reply one')),
-        mkEntry('e3', 'e2', userMsg('second with skill')),
+        mkEntry('e3', 'e2', userMsg(`second with skill <!--taiji:msg:${MARK_B}-->`)),
         mkCustom('c2', 'e3', 'u-fix-2', 'e3'),
         mkEntry('e4', 'c2', { role: 'assistant', content: [{ type: 'toolCall', id: 't1', name: 'bash', arguments: { command: 'ls' } }], timestamp: 3 }),
         mkEntry('e5', 'e4', { role: 'toolResult', toolCallId: 't1', toolName: 'bash', content: [{ type: 'text', text: 'OUT' }], timestamp: 4 }),
@@ -780,8 +785,8 @@ describe('SessionHistoryReader —— 验收② fixture 对拍（索引窗口 vs
       const segments = {
         version: 1,
         entries: [
-          { clientUuid: 'u-fix-1', segments: [{ type: 'text', text: 'hello ' }, { type: 'image', id: 'img-1', path: '/tmp/shot.png', fileName: 'shot.png', displayName: '截图.png' }], timestamp: 1 },
-          { clientUuid: 'u-fix-2', segments: [{ type: 'text', text: 'second ' }, { type: 'skill', name: 'review' }], timestamp: 2 },
+          { messageId: MARK_A, segments: [{ type: 'text', text: 'hello ' }, { type: 'image', id: 'img-1', path: '/tmp/shot.png', fileName: 'shot.png', displayName: '截图.png' }], timestamp: 1 },
+          { messageId: MARK_B, segments: [{ type: 'text', text: 'second ' }, { type: 'skill', name: 'review' }], timestamp: 2 },
         ],
       }
       fs4.mkdirSync(getAttachmentsDir4(sessionId), { recursive: true })

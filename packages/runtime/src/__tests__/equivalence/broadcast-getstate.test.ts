@@ -343,12 +343,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 本用例事件起点（fixture 复用——it 1 的事件不进本次 live 侧）
       const startIdx = fx.collectEvents().length
 
-      // 一轮带工具调用的 turn；[消息域重构] 生产 useChat 发送语义：pendingSend + 乐观
-      // appendUser（overlay 路径，气泡 id = 受理回执 messageId）；inflight 手工挂账已退役
-      //（确认收口 = message_end 按 messageId 查气泡消费——缺 id 则帧落外来入流，ref 双计 user）
+      // 一轮带工具调用的 turn；本 fixture 直连 pi（不经 runtime 内核），无受理回执面——
+      // 乐观 appendUser（气泡 id = 受理 messageId）在直连链结构性不可复刻（帧 id 与任意
+      // 预置 id 永不匹配 → ref 双计 user），frame 链等价断言只喂真实帧（乐观叠加归
+      // core useChat 提交链与 mobile composer 测试覆盖）
       const text = 'Use the bash tool to run the command `echo w22-store` and reply with its exact output.'
-      store.addPendingSend(sid)
-      store.appendUser(sid, textToSegments(text), '60000000-0000-4000-8000-000000000001')
       // runTurn 原语取代手工计数基线：空闲起步 prompt → 只等本轮 agent_end
       await fx.runTurn({ message: text }, TURN_TIMEOUT_MS)
 
@@ -423,9 +422,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(reopenMsgs.map((m) => m.role)).toEqual(refMsgs.map((m) => m.role))
       reopenScope.stop()
 
-      // 探针有效性检查（防 0==0 空转）：overlay 路径确已产出实体（乐观 user + assistant 气泡）
+      // 探针有效性检查（防 0==0 空转）：帧链确已产出实体（帧派生 user + assistant 气泡；
+      // reducer 派生 id = e<N> 形态，无乐观 u- 气泡）
       expect(refMsgs.length).toBeGreaterThanOrEqual(2)
-      expect(refMsgs.some((m) => m.role === 'user' && m.id.startsWith('u-'))).toBe(true)
+      expect(refMsgs.some((m) => m.role === 'user')).toBe(true)
 
       scope.stop()
     },

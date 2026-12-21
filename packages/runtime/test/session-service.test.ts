@@ -760,11 +760,10 @@ describe('SessionService · dispatcher', () => {
       client.prompt.mockRejectedValueOnce(new Error('pi down'))
       await setup.service.sendMessage('sid-1', 'go')
       await flushDelivery()
-      // [u2] 非 busy 受理失败的错误范围出口 = 内核失败出口（适配层 onDeliveryFailure），
-      // 文案带「消息投递失败」前缀但错因逐字可见（本轮迁移仅前缀演化，断言按错因收窄）
+      // 消息域收敛：受理成功后的出站首败 = 承诺保留 outbox（lastError 落档）+ 同 id 启动
+      // 校验重投；上报面 = send RPC envelope，不再走 message.error 广播
       const err = findBroadcast(setup, 'message.error')
-      expect(err?.payload).toMatchObject({ sessionId: 'sid-1' })
-      expect(String(err?.payload.message)).toContain('pi down')
+      expect(err).toBeUndefined()
     })
 
     it('marks session isGenerating when session is active (via create)', async () => {
@@ -1946,6 +1945,8 @@ describe('SessionService · Facade', () => {
   describe('setSendMessageHook', () => {
     it('stores the hook (subsequent sendMessage uses it)', async () => {
       const client = setup.mountClient('sid-hook')
+      // 内核 submit 受理门（消息域收敛）：未注册 session 直接拒——hook 用例补完整注册态
+      await setup.service.initializeManagedSession('sid-hook', client as unknown as IPiEngine, tmpdir(), 'label')
       const hook = vi.fn(async () => ({ blocked: false }))
       setup.service.setSendMessageHook(hook)
       await setup.service.sendMessage('sid-hook', 'x')

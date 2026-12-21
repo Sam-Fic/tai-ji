@@ -20,12 +20,13 @@
 // timing-menu.test.ts / input-overlay.test.ts 已并入本文件（均在文件尾部并簇段）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { computed, nextTick } from 'vue'
 import { resetChatModuleStateForTest } from '@taiji/core'
 import InputOverlay from '../InputOverlay.vue'
 import CandidatePanel from '../CandidatePanel.vue'
 import TimingMenu from '../TimingMenu.vue'
 import Composer from '../Composer.vue'
+import { useDeliveryTiming } from '../delivery-timing'
 import { ComposerInput } from '@taiji/ui/features/composer'
 import type { Segment } from '@taiji/shared'
 import { i18n } from '../../i18n'
@@ -41,8 +42,9 @@ import {
   queueEditAnchorOf,
 } from '../../shell/app-runtime'
 
-const { sendMock, abortMock, editDeliveryMock, appendNoticeMock, chatIsActiveRef, fetchCommandsMock, sessionListRef, subagentRecordsValue, closeSheetMock, getGlobalSkillsMock, getProjectSkillsMock } = vi.hoisted(() => ({
+const { sendMock, followUpMock, abortMock, editDeliveryMock, appendNoticeMock, chatIsActiveRef, fetchCommandsMock, sessionListRef, subagentRecordsValue, closeSheetMock, getGlobalSkillsMock, getProjectSkillsMock } = vi.hoisted(() => ({
   sendMock: vi.fn<(sid: string, segments: unknown[]) => Promise<boolean>>(),
+  followUpMock: vi.fn<(sid: string, segments: unknown[]) => Promise<boolean>>(),
   abortMock: vi.fn<(sid: string) => Promise<void>>(),
   // 候选数据源（G5 枝 3）：命令清单拉取 / 会话清单投影 / 子代理分区——可控注入
   fetchCommandsMock: vi.fn<(sid: string) => Promise<Array<{ name: string; description?: string; source: string }>>>(),
@@ -81,6 +83,7 @@ vi.mock('../../shell/app-runtime', async (importOriginal) => {
     useChatInstance: {
       ...actual.useChatInstance,
       send: sendMock,
+      followUp: followUpMock,
       abort: abortMock,
     },
     // 锚定编辑分流（D6）RPC 出口：降级路径（edited=false）测试驱动点
@@ -169,6 +172,10 @@ beforeEach(() => {
   chatStore.disposeSession(SID)
   sendMock.mockReset()
   sendMock.mockResolvedValue(true)
+  followUpMock.mockReset()
+  followUpMock.mockResolvedValue(true)
+  // G6 timing 分区（模块级 Map）跨用例复位：上一用例的 followUp 意图不串入下一用例发送路径
+  useDeliveryTiming(computed(() => SID)).setTiming('steer')
   abortMock.mockReset()
   abortMock.mockResolvedValue(undefined)
   editDeliveryMock.mockReset()
@@ -2102,5 +2109,30 @@ describe('TimingMenu 投递时机菜单（G6 §10.12：本地弹出 / 单选 / �
     expect(caret.classes()).toContain('h-9')
     expect(caret.classes()).not.toContain('size-11')
     compactMount.unmount()
+  })
+})
+
+// G6 timing 分流补全（消息域收敛两参形态）：followUp 意图 + 活跃回合 → followUp 通路
+//（本轮停处延展，core submitNewMessage 下一轮语义）；send 不走。非活跃的 followUp 意图
+// 按 core followUp 契约退化为普通发送（avoid 死键）——该退化形态走 send 两参通路，
+// 由上方发送用例群覆盖（timing 复位后 activeTurn=false）。
+describe('G6 timing 分流：followUp 意图 + 活跃回合', () => {
+  it('timing=followUp 且回合进行中 → useChat.followUp 两参形态（本轮停处延展），send 不走', async () => {
+    useDeliveryTiming(computed(() => SID)).setTiming('followUp')
+    // isActive=true → effectivePhase turn 强制 dispatching → activeTurn（timing 分流的活跃判据）
+    chatIsActiveRef.value = true
+    const wrapper = mountComposer()
+
+    writeDraft(wrapper, '本轮停处追加')
+    await flushPromises()
+    await sendButton(wrapper).trigger('click')
+    await flushPromises()
+
+    expect(followUpMock).toHaveBeenCalledTimes(1)
+    // 两参形态（sid, segments）——消息域收敛后无 clientUuid 键位
+    expect(followUpMock.mock.calls[0]!.length).toBe(2)
+    expect(followUpMock.mock.calls[0]![0]).toBe(SID)
+    expect(sendMock).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 })

@@ -3027,7 +3027,14 @@ describe('MessageDispatcher — 写入时机子代理', () => {
     const pm = { getClient: vi.fn(() => undefined) }
     // wave:perf-w09（D1-2）：dispatcher 4 参（svc/pm/workspace/bus），broker 依赖已删
     const bus = { publish: vi.fn() } as unknown as ConstructorParameters<typeof MessageDispatcher>[3]
-    const registry = wireDeliveryKernel({ getSession: () => undefined, ensureActive: svc.ensureActive, record: workspaceRecord, bus })
+    // 内核 submit 受理门（消息域收敛）：viewOf(sid) 缺席即拒——补最小在册 view（本用例
+    // 断言的是 ensureActive 失败后的副作用面，非受理拒绝面）
+    const registry = wireDeliveryKernel({
+      getSession: (sid: string) => ({ id: sid, cwd: '/tmp/fake-cwd', label: sid }),
+      ensureActive: svc.ensureActive,
+      record: workspaceRecord,
+      bus,
+    })
     const dispatcher = new MessageDispatcher(
       svc as unknown as ConstructorParameters<typeof MessageDispatcher>[0],
       pm as unknown as ConstructorParameters<typeof MessageDispatcher>[1],
@@ -3060,7 +3067,14 @@ describe('MessageDispatcher — 写入时机子代理', () => {
     const pm = { getClient: vi.fn(() => undefined) }
     // wave:perf-w09（D1-2）：dispatcher 4 参（svc/pm/workspace/bus），broker 依赖已删
     const bus = { publish: vi.fn() } as unknown as ConstructorParameters<typeof MessageDispatcher>[3]
-    const registry = wireDeliveryKernel({ getSession: () => undefined, ensureActive: svc.ensureActive, record: workspaceRecord, bus })
+    // 内核 submit 受理门（消息域收敛）：viewOf(sid) 缺席即拒——补最小在册 view（本用例
+    // 断言的是 ensureActive 失败后的副作用面，非受理拒绝面）
+    const registry = wireDeliveryKernel({
+      getSession: (sid: string) => ({ id: sid, cwd: '/tmp/fake-cwd', label: sid }),
+      ensureActive: svc.ensureActive,
+      record: workspaceRecord,
+      bus,
+    })
     const dispatcher = new MessageDispatcher(
       svc as unknown as ConstructorParameters<typeof MessageDispatcher>[0],
       pm as unknown as ConstructorParameters<typeof MessageDispatcher>[1],
@@ -3069,15 +3083,16 @@ describe('MessageDispatcher — 写入时机子代理', () => {
     )
     dispatcher.setDeliveryRegistry(registry)
 
-    // [u2 受理口径 D9⑤] ensureActive 失败不再同步 reject：消息已受理入内核，
-    // 失败经 message.error 广播可见（投递终态失败路径），子代理（三副作用）不执行
+    // [u2 受理口径 D9⑤] ensureActive 失败不再同步 reject：消息已受理入内核；消息域收敛
+    // 后出站首败 = 承诺保留 outbox（lastError 落档）+ 启动校验同 id 重投，上报面 =
+    // send RPC envelope，不走 message.error 广播——子代理（三副作用）不执行
     const result = await dispatcher.sendMessage('s1', 'hello')
     await flushDelivery(30)
     expect(result.blocked).toBe(false)
     expect(workspaceRecord).not.toHaveBeenCalled()
     const types = (bus as unknown as { publish: { mock: { calls: unknown[][] } } }).publish.mock.calls
       .map((c) => (c[1] as { type: string }).type)
-    expect(types).toContain('message.error')
+    expect(types).not.toContain('message.error')
   })
 })
 });

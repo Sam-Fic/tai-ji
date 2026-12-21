@@ -1,5 +1,5 @@
 
-import type { SyncOutboxStorage } from '../outbox-store.js'
+import { createOutboxStore, type SyncOutboxStorage } from '../outbox-store.js'
 import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
@@ -46,10 +46,9 @@ import { createSetup } from './helpers/session-service-setup.js';
 import { markerLiteral, type Message, type ServerMessage } from '@taiji/shared';
 import { getAttachmentsDir } from '@taiji/shared/paths';
 import { SubagentRunLogEvent, type SubagentLogReport } from '@zhushanwen/extension-protocol';
-import { createDiskDeliveryStore, type DeliveryStore } from '@zhushanwen/session-delivery';
 import { type SubagentCreatedEvent, type SubagentEvent, type SubagentEventFoldState, type SubagentSettledEvent } from '@zhushanwen/subagent-core';
 import { reduce as reduceWf2, type WorkflowRunEvent as Workflow2RunEvent, type WorkflowRun as Workflow2RunView } from '@zhushanwen/subagent-core/workflow2';
-import { appendFileSync, appendFileSync as fsAppend, chmodSync, existsSync, existsSync as fsExists, mkdirSync, mkdirSync as fsMkdir, mkdtempSync, readFileSync, readFileSync as fsRead, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -251,34 +250,8 @@ async function until<T>(predicate: () => T | undefined | null, label: string): P
 }
 
 
-/** 固定 uuid（裸标记判据只认 `u-<uuid>` 形态）；出站文本尾附标记由 registry 构造。 */
-const UUID_A = 'u-aaaaaaa1-0000-4000-8000-000000000001'
-
-
-const UUID_B = 'u-bbbbbbb2-0000-4000-8000-000000000002'
-
-
-const UUID_C = 'u-ccccccc3-0000-4000-8000-000000000003'
-
-
-const UUID_D = 'u-ddddddd4-0000-4000-8000-000000000004'
-
-
-const BARE_A = UUID_A.slice(2)
-
-
-const BARE_B = UUID_B.slice(2)
-
-
-const BARE_C = UUID_C.slice(2)
-
-
 const TEXT_A = 'undelivered crash msg'
-
-
 const TEXT_B = 'already delivered msg'
-
-
 const TEXT_C = 'revoke after restart msg'
 
 
@@ -339,7 +312,8 @@ function makeView(id: string): IManagedSessionView {
 
 /** 装配套件：mkdtemp 投递记录目录 + 可换装的 client 表 + 真 store 工厂。 */
 function makeHarness() {
-  const dir = mkdtempSync(join(tmpdir(), 'delivery-records-crash-'))
+  const outboxStore = memOutboxStore()
+  const dir = mkdtempSync(join(tmpdir(), 'delivery-crash-outbox-'))
   const clients = new Map<string, MockPiClient>()
   const views = new Map<string, IManagedSessionView>()
   const deps: SessionDeliveryDeps = {
@@ -352,13 +326,7 @@ function makeHarness() {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: () => {},
     getMessageBus: () => null,
-    outboxStore: memOutboxStore(),
-    createDeliveryStore: (sid) =>
-      createDiskDeliveryStore({
-        fs: { existsSync: fsExists, mkdirSync: fsMkdir, readFileSync: fsRead, appendFileSync: fsAppend },
-        dir,
-        file: join(dir, `${sid}.jsonl`),
-      }),
+    outboxStore,
   }
   const viewOf = (sid: string): IManagedSessionView => {
     let view = views.get(sid)
@@ -371,28 +339,18 @@ function makeHarness() {
   return {
     dir,
     deps,
+    outboxStore,
     clients,
     viewOf,
     /** transcript user entry 构造（已送达证据：文本 + 尾附裸标记，与出站形态同构）。 */
     userEntry(text: string): unknown {
       return { type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } }
     },
-    readFile(): string {
-      return fsRead(join(dir, 's1.jsonl'), 'utf8')
-    },
-    /** 独立 store 实例直读磁盘（重启语义：不经 registry）。 */
   }
 }
 
 
 type Harness = ReturnType<typeof makeHarness>
-
-
-/** 便捷断言：磁盘文件含指定行型 + id。 */
-function expectLine(file: string, lineType: string, id: string): void {
-  expect(file).toContain(`"t":"${lineType}"`)
-  expect(file).toContain(id)
-}
 
 
 // ======================================================================
@@ -647,7 +605,11 @@ describe('③ purge 重试中间态：幂等零报错 + keep-all 对已删残树
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('delivery-子代理-crash-recovery', () => {
-describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
+describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）', () => {
+  // 持久权威 = outbox store（submit 受理即写盘的耐久承诺；内存 Map 跨 registry 实例共享 =
+  // 「磁盘留存」崩溃语义，对齐 delivery-resync-crash-retry.test.ts 同款替身）。消息身份
+  // （messageId）= runtime 签发、submit 返回值捕获（前端不再持 clientUuid 发号）；已送达
+  // 证据 = transcript 尾附裸标记（message_end 回执与启动校验探测同一判据）。
   const harnesses: Harness[] = []
   function harness(): Harness {
     const h = makeHarness()
@@ -658,18 +620,17 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     for (const h of harnesses.splice(0)) rmSync(h.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
 
-  it('场景 1 崩溃恢复：受理落盘 → 重启 → 未送达重新入队、已送达只记账不重投', async () => {
+  it('场景 1 崩溃恢复：受理即写 outbox → 重启 → 未送达重新入队、已送达只清账不重投', async () => {
     const h = harness()
     h.viewOf('s1')
     const client1 = new MockPiClient()
     h.clients.set('s1', client1)
     const r1 = createSessionDeliveryRegistry(h.deps)
 
-    // 受理即落盘（内核 persistBeforeAccept 在 sendChecked 同步段）
-    r1.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
-    r1.submit('s1', { content: TEXT_B, clientUuid: UUID_B })
-    const persisted = until(() => (h.readFile().match(/"t":"record"/g) ?? []).length >= 2 ? h.readFile() : undefined, 'two record lines')
-    await persisted
+    // 受理即落盘（耐久承诺在 submit 同步段，非异步 flush 后才可见）
+    const a = r1.submit('s1', { content: TEXT_A })
+    const b = r1.submit('s1', { content: TEXT_B })
+    expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([a.messageId, b.messageId])
     // 两条都受理出站（on-accept：mock prompt 立即受理 → in-flight，未送达即「崩溃」）
     // 谓词内每次重取 entries（视图为调用时点快照，闭包持有会冻结旧态）
     await until(
@@ -679,151 +640,130 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     expect(client1.promptCalls.length).toBe(2)
     r1.disposeAll()
 
-    // 「重启」：新 registry + 新 pi 进程；transcript：A 未进（未送达）、B 已进（已送达）
+    // 「重启」：新 registry + 新 pi 进程（outbox store 共享 = 磁盘留存）；transcript：A 未进（未送达）、B 已进（已送达）
     const client2 = new MockPiClient()
-    client2.transcriptEntries = [h.userEntry(`${TEXT_B}\n${markerLiteral(BARE_B)}`)]
+    client2.transcriptEntries = [h.userEntry(`${TEXT_B}\n${markerLiteral(b.messageId)}`)]
     h.clients.set('s1', client2)
     const r2 = createSessionDeliveryRegistry(h.deps)
     r2.getOrCreateDelivery('s1') // = reattach 包装的 ensureDeliveryRuntime
-    await r2.reconcile('s1', 'pi-restored') // restore 后对账 → outbox 重放
-
+    // r1 派发期 markDispatchingIfIdle 留下的 turn='dispatching' 会让启动校验走 busy deferred
+    // 早退（无 agent_settled 边沿的 mock 链永不复位）——崩溃恢复语义 = 回到 idle 再对账
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
+    await r2.verifyOutboxOnStartup('s1') // restore 后启动校验对账 → 同 id 重发计划落盘 + 重发
     // A：未送达 → 重新入队（on-accept 立即出站 → in-flight）
     await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_A && e.attempted === true) ? true : undefined),
+      () => (r2.entries('s1')?.active.some((e) => e.id === a.messageId && e.attempted === true) ? true : undefined),
       'A requeued',
     )
-    // B：已送达 → 不重投（active 无 B、tombstones delivered）
-    const r2Full = r2.entries('s1')
-    expect(r2Full?.active.some((e) => e.id === UUID_B)).toBe(false)
+    // B：已送达 → 清账不重投（kernel active 无 B、outbox pending 只剩 A）
+    expect(r2.entries('s1')?.active.some((e) => e.id === b.messageId)).toBe(false)
+    expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([a.messageId])
     // 重投证据：重启后 prompt 恰 1 次且为 A 文本（B 零投递）
     expect(client2.promptCalls.length).toBe(1)
     expect(client2.promptCalls[0]?.text).toContain(TEXT_A)
   })
 
-  it('场景 2 settled 终局行：message_end 送达回执写磁盘终局行（行型 settled），重启后不复活', async () => {
+  it('场景 2 message_end 送达回执 → delivered 清账（pending 移除），重启不复活', async () => {
     const h = harness()
     h.viewOf('s1')
     const client1 = new MockPiClient()
     h.clients.set('s1', client1)
     const r1 = createSessionDeliveryRegistry(h.deps)
-    r1.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
+    const a = r1.submit('s1', { content: TEXT_A })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.attempted === true) ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === a.messageId && e.attempted === true) ? true : undefined),
       'A in-flight',
     )
 
-    // 送达回执：message_end(user) 命中裸标记 → delivered 终局 → store.ack
-    client1.emitMessageEnd(`${TEXT_A}\n${markerLiteral(BARE_A)}`)
+    // 送达回执：message_end(user) 命中裸标记 → delivered 清账（outbox pending 移除 + kernel 确认）
+    client1.emitMessageEnd(`${TEXT_A}\n${markerLiteral(a.messageId)}`)
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A) ? undefined : true),
+      () => (r1.entries('s1')?.active.some((e) => e.id === a.messageId) ? undefined : true),
       'A delivered (left active set)',
     )
+    expect(h.outboxStore.load('s1').pending).toEqual([])
 
-    // 重启语义：独立 store 实例读同一文件——终局行挡复活
-    const revived = createDiskDeliveryStore({
-      fs: { existsSync: fsExists, mkdirSync: fsMkdir, readFileSync: fsRead, appendFileSync: fsAppend },
-      dir: h.dir,
-      file: join(h.dir, 's1.jsonl'),
-    })
-    expect(revived.loadUndelivered().map((r) => r.id)).toEqual([])
-    expect(revived.hasTerminal(UUID_A)).toBe(true)
-  })
-
-  it('场景 3 撤销 cancelled 终局 + segments 回填：重启后撤销返回磁盘回填的原始 segments', async () => {
-    const h = harness()
-    h.viewOf('s1')
-    const client1 = new MockPiClient()
-    h.clients.set('s1', client1)
-    const r1 = createSessionDeliveryRegistry(h.deps)
-    r1.submit('s1', { content: TEXT_C, clientUuid: UUID_C })
-    await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_C && e.attempted === true) ? true : undefined),
-      'C in-flight',
-    )
-    // segments 快照补记（meta 行跨重启存活）
-    r1.attachSegments('s1', UUID_C, [
-      { type: 'text', text: 'seg-alpha' },
-      { type: 'image', id: 'img-1', path: '/tmp/seg.png', fileName: 'seg.png', displayName: 'seg' },
-    ])
-    expectLine(h.readFile(), 'meta', UUID_C)
-    // 不撤销直接「崩溃」（in-flight 留磁盘）
-    r1.disposeAll()
-
-    // 重启：transcript 空（未送达）→ 重放重入队
+    // 重启语义：共享 outbox store 读同一「磁盘」态——已清账条目不复活、零重投
     const client2 = new MockPiClient()
     h.clients.set('s1', client2)
     const r2 = createSessionDeliveryRegistry(h.deps)
     r2.getOrCreateDelivery('s1')
-    await r2.reconcile('s1', 'pi-restored')
-    await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_C && e.attempted === true) ? true : undefined),
-      'C requeued',
-    )
-
-    // 重启后撤销：clear_queue 收回路径 → cancelled 终局 + 磁盘回填的 segments 随全文返回
-    const outboundText = `${TEXT_C}\n${markerLiteral(BARE_C)}`
-    client2.cleared = { steering: [outboundText], followUp: [] }
-    const outcome = await r2.cancel('s1', UUID_C)
-    expect(outcome.cancelled).toBe(true)
-    expect(outcome.content).toBe(outboundText)
-    expect(outcome.segments).toEqual([
-      { type: 'text', text: 'seg-alpha' },
-      { type: 'image', id: 'img-1', path: '/tmp/seg.png', fileName: 'seg.png', displayName: 'seg' },
-    ])
-    expectLine(h.readFile(), 'settled', UUID_C)
-
-    // 再次重启：重放后 active 无 C（本次重投为直投通道，不在内核活跃集）
-    const client3 = new MockPiClient()
-    h.clients.set('s1', client3)
-    const r3 = createSessionDeliveryRegistry(h.deps)
-    r3.getOrCreateDelivery('s1')
-    await r3.reconcile('s1', 'pi-restored')
-    expect(r3.entries('s1')?.active.some((e) => e.id === UUID_C)).toBe(false)
-    // 撤销折叠跨重启承载（v13.1 现行语义）：cancel 落 discard 行 → disk-store 折叠移除
-    // 该 id 记录（records.delete + discardedIds），重放 pending 不含已撤销 id——不复活
-    // 已撤销承诺，撤销意图经磁盘行持久化（强于内存意图集，[C03-2] 同族语义）。
-    // [历史] 「终局行不蒙住裁决 → at-least-once 重投」是撤销折叠落地前的中间版设计。
-    expect(client3.promptCalls.some((c) => c.text.includes(TEXT_C))).toBe(false)
+    await r2.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client2.promptCalls.some((c) => c.text.includes(TEXT_A))).toBe(false)
   })
 
-  it('场景 4 文件损坏容错：损坏行跳过，不炸内核判重播种；D4 政策 = 只上报不补投', async () => {
+  it('场景 3 撤销跨重启 + segments 回填：outbox 留存的 segments 随撤销全文返回', async () => {
     const h = harness()
-    // 手写损坏文件：合法子代理行 + 坏 JSON 半行 + 纯垃圾行
-    fsAppend(
-      join(h.dir, 's1.jsonl'),
-      [
-        JSON.stringify({
-          t: 'record',
-          r: {
-            id: UUID_D,
-            lane: 'direct',
-            payload: { kind: 'text', content: `${TEXT_A}\n${markerLiteral(UUID_D.slice(2))}` },
-            intent: 'interrupt-at-turn-boundary',
-            recordedAt: 1,
-            receiptAnchor: 'marker',
-          },
-        }),
-        '{"t":"record","r":{"id":"trunca', // 崩溃写入的中途半行
-        'garbage-not-json',
-      ].join('\n') + '\n',
-    )
     h.viewOf('s1')
     const client1 = new MockPiClient()
     h.clients.set('s1', client1)
     const r1 = createSessionDeliveryRegistry(h.deps)
-    // 内核构造（loadTerminalIds 播种）不炸
-    expect(() => r1.getOrCreateDelivery('s1')).not.toThrow()
-    // D4 v2（[C02-1/C05-1] 隔离装配）：坏行归档 <file>.corrupt 后完好部分照常补投——
-    // UUID_D 合法承诺行重放接管（非终局 → 保真重报入队），不再整文件停摆；重放链遇坏行
-    // 不抛（坏行由 store 计数跳过）
-    await expect(r1.reconcile('s1', 'pi-restored')).resolves.toBeUndefined()
+    const c = r1.submit('s1', { content: TEXT_C })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_D && e.attempted === true) ? true : undefined),
-      'D redelivered',
+      () => (r1.entries('s1')?.active.some((e) => e.id === c.messageId && e.attempted === true) ? true : undefined),
+      'C in-flight',
     )
-    // 坏行承诺不可信不补投：prompt 只含完好承诺 UUID_D；坏行原文已归档取证
-    expect(client1.promptCalls.length).toBe(1)
-    expect(fsExists(join(h.dir, 's1.jsonl.corrupt'))).toBe(true)
+    // segments 快照补记（outbox record meta 跨重启存活）
+    const segments = [
+      { type: 'text', text: 'seg-alpha' },
+      { type: 'image', id: 'img-1', path: '/tmp/seg.png', fileName: 'seg.png', displayName: 'seg' },
+    ] as const
+    r1.attachSegments('s1', c.messageId, segments)
+    expect(h.outboxStore.load('s1').pending.find((m) => m.messageId === c.messageId)?.segments).toEqual([...segments])
+    // 不撤销直接「崩溃」（in-flight 留 outbox）
+    r1.disposeAll()
+
+    // 重启：transcript 空（未送达）→ 启动校验同 id 重发重入队
+    const client2 = new MockPiClient()
+    h.clients.set('s1', client2)
+    const r2 = createSessionDeliveryRegistry(h.deps)
+    r2.getOrCreateDelivery('s1')
+    // 同场景 1：清掉 r1 派发期遗留的 dispatching 占用（mock 链无 settled 边沿复位）
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
+    await r2.verifyOutboxOnStartup('s1')
+    await until(
+      () => (r2.entries('s1')?.active.some((e) => e.id === c.messageId && e.attempted === true) ? true : undefined),
+      'C requeued',
+    )
+
+    // 重启后撤销：clear_queue 收回路径（steering 命中标记）→ cancelled + segments 回填
+    client2.cleared = { steering: [`${TEXT_C}\n${markerLiteral(c.messageId)}`], followUp: [] }
+    const outcome = await r2.cancel('s1', c.messageId)
+    expect(outcome.cancelled).toBe(true)
+    // 消息域收敛：回执 content = 原文（裸标记只在出站段附加，不入库）；segments 从 outbox 记录回填
+    expect(outcome.content).toBe(TEXT_C)
+    expect(outcome.segments).toEqual([...segments])
+    // 撤销折叠：pending 移除——再次重启零重投（撤销意图随 outbox 终态持久化）
+    expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([])
+    const client3 = new MockPiClient()
+    h.clients.set('s1', client3)
+    const r3 = createSessionDeliveryRegistry(h.deps)
+    r3.getOrCreateDelivery('s1')
+    await r3.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client3.promptCalls.some((c2) => c2.text.includes(TEXT_C))).toBe(false)
+  })
+
+  it('场景 4 outbox 持久层损坏容错：损坏文件 → 空态隔离，内核构造/启动校验不炸零补投', async () => {
+    // 真磁盘 store 集成缝（内核 × 损坏持久层）；存储层逐形态健壮性归 outbox-store.test.ts，
+    // 本场景锁「损坏态下内核照常装配、零出站」的组合行为。旧 disk delivery store 的逐行
+    // 挽救 + .corrupt 归档语义已随该通道退役——新契约 = 整文件隔离 + 空态（fail-safe）。
+    const h = harness()
+    mkdirSync(join(h.dir, 'ext-sessions', 'sid-1'), { recursive: true })
+    writeFileSync(join(h.dir, 'ext-sessions', 'sid-1', 'outbox.json'), '{"pending":[{"messageId":"trunca')
+    const realStore = createOutboxStore({ dataDir: h.dir })
+    expect(realStore.load('sid-1').pending).toEqual([])
+
+    const deps: SessionDeliveryDeps = { ...h.deps, outboxStore: realStore }
+    const client = new MockPiClient()
+    h.clients.set('sid-1', client)
+    const r1 = createSessionDeliveryRegistry(deps)
+    // 内核构造（outbox 播种）不炸
+    expect(() => r1.getOrCreateDelivery('sid-1')).not.toThrow()
+    await expect(r1.verifyOutboxOnStartup('sid-1')).resolves.toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client.promptCalls).toEqual([])
   })
 })
 });

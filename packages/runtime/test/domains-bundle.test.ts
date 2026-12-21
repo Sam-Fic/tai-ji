@@ -90,6 +90,19 @@ import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, realpathSync
 import { createRequire } from 'node:module';
 import net, { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
+
+// skill-dir 测试的家目录隔离通道：本 vitest 环境里 `process.env.HOME = x` 赋值**不回写
+// native environ**（实测：赋值后 os.homedir() 仍返回真实家目录，node -e 同赋值则生效）——
+// env-stub 方案结构性失效。改走可包装 homedir（vi.mock 文件级，其余 os 成员原样透传；
+// current=undefined 时回落真实值，模块顶层求值与其他域测试零波及）。
+const homedirOverride = vi.hoisted(() => ({ current: undefined as string | undefined }))
+vi.mock('node:os', async (importActual) => {
+  const actual = await importActual<typeof import('node:os')>()
+  return {
+    ...actual,
+    homedir: () => homedirOverride.current ?? actual.homedir(),
+  }
+})
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -5950,11 +5963,10 @@ describe('skill-dir-config buildDirConfigs', () => {
   })
 
   it('~ 路径展开后存在则保留为 enabled（确定性，不依赖测试机环境）', () => {
-    // fs-guard：家目录在白名单外不可写。HOME 临时指向 tmp——expandHome 经 os.homedir()
-    // 动态读 $HOME，`~` 展开语义原样保留（展开结果落在 fakeHome 下）。
-    const realHome = process.env.HOME
+    // 家目录隔离走 homedirOverride（env-stub 在本 vitest 环境不回写 native environ，
+    // 见文件头 mock 注释）；fakeHome 落 tmpdir = fs-guard 白名单内可写。
     const fakeHome = mkdtempSync(join(tmpdir(), 'skill-home-'))
-    process.env.HOME = fakeHome
+    homedirOverride.current = fakeHome
     try {
       const tmpHomeSubdir = mkdtempSync(join(fakeHome, '.skill-test-'))
       const tildePath = '~/' + basename(tmpHomeSubdir)
@@ -5963,7 +5975,7 @@ describe('skill-dir-config buildDirConfigs', () => {
       expect(enabled.map(c => c.path)).toContain(tildePath)
       expect(enabled.map(c => c.path)).not.toContain('/path/a')
     } finally {
-      process.env.HOME = realHome
+      homedirOverride.current = undefined
       // fakeHome 递归删除已覆盖其下 fixture，无需单独清理 tmpHomeSubdir
       rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
@@ -6081,16 +6093,16 @@ describe('discovery-store setSkillDirs 脏数据写入过滤（v2 SkillDirConfig
   })
 
   it('preset 成员即使不存在也保留（推荐候选语义，豁免 existsSync）；已移出预设的路径按普通绝对路径过滤', () => {
-    // HOME 隔离：本机真实 ~/.pi/agent/skills 若存在，pi 路径会因「存在」而保留，测不出
-    // 「非成员被过滤」语义（2026-10-29 CI 实发）——pi 路径已移出预设（taiji/pi 数据隔离）
-    const realHome = process.env.HOME
+    // 家目录隔离走 homedirOverride（env-stub 在本 vitest 环境不回写 native environ）：
+    // 本机真实 ~/.pi/agent/skills 若在，pi 路径会因「存在」而保留，测不出「非成员被
+    // 过滤」语义（2026-10-29 CI 实发）——pi 路径已移出预设（taiji/pi 数据隔离）
     const fakeHome = mkdtempSync(join(tmpdir(), 'skill-home-preset-'))
-    process.env.HOME = fakeHome
+    homedirOverride.current = fakeHome
     try {
       setSkillDirs([glob_m2('~/.agents/skills'), glob_m2('~/.pi/agent/skills'), glob_m2('/path/a')])
       expect(getSkillDirs()).toEqual(['~/.agents/skills'])
     } finally {
-      process.env.HOME = realHome
+      homedirOverride.current = undefined
       rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
@@ -6101,17 +6113,16 @@ describe('discovery-store setSkillDirs 脏数据写入过滤（v2 SkillDirConfig
   })
 
   it('~ 展开后存在的路径保留（确定性，不依赖测试机）', () => {
-    // 同上：HOME 临时指向 tmp（fs-guard 白名单），~ 展开语义保留
-    const realHome = process.env.HOME
+    // 同上：家目录隔离走 homedirOverride，fakeHome 落 tmpdir（fs-guard 白名单），~ 展开语义保留
     const fakeHome = mkdtempSync(join(tmpdir(), 'skill-home-set-'))
-    process.env.HOME = fakeHome
+    homedirOverride.current = fakeHome
     try {
       const tmpHomeSubdir = mkdtempSync(join(fakeHome, '.skill-settest-'))
       const tildePath = '~/' + basename(tmpHomeSubdir)
       setSkillDirs([glob_m2(tildePath), glob_m2('/path/a')])
       expect(getSkillDirs()).toEqual([tildePath])
     } finally {
-      process.env.HOME = realHome
+      homedirOverride.current = undefined
       // fakeHome 递归删除已覆盖其下 fixture，无需单独清理 tmpHomeSubdir
       rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
@@ -7644,7 +7655,7 @@ describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
       ts: 1002,
       seq: 3,
       taskIndex: 0,
-      agent: 'a1',
+      agentName: 'a1',
       attempt: 1,
       phase: 'p1',
       memberSubagentId: 'rec-1',
@@ -11106,9 +11117,10 @@ describe('MessageDispatcher occupancy 挂点', () => {
     // 退役路径：send.rejected 广播（排队取代拒绝，D5）
     expect(frameTypes(publish)).not.toContain('send.rejected')
     expect(frameTypes(publish)).not.toContain('message.error') // busy 类拒绝不进错误气泡
-    // 迁移侧（§3.4 错误规格表「压缩中 direct 投递撞 Cannot submit...」行）：条目回 queued，
-    // compaction_end 后再投——持有而非失败/丢弃（D6 适配器 catch 面处置）
-    expect(registry.entries('s1')?.active[0]).toMatchObject({ state: 'queued' })
+    // 迁移侧（§3.4 错误规格表「压缩中 direct 投递撞 Cannot submit...」行）：条目留守
+    // （compaction_end 后再投——持有而非失败/丢弃，D6 适配器 catch 面处置）；条目状态
+    // 词表 = outbox pending（消息域收敛口径）
+    expect(registry.entries('s1')?.active[0]).toMatchObject({ state: 'pending' })
     // 帧序（[RT-4#10] 合并收尾）：投递路径起始写 dispatching → busy 类拒绝在 registry
     // promptAwaitingCompaction（classifyBusyRejection 分型）内复位 idle + 置
     // piCompactingBlocked（持有等 compaction_end）——显式收尾帧序列，而非旧的「零帧」
@@ -11120,14 +11132,14 @@ describe('MessageDispatcher occupancy 挂点', () => {
     expect(session.occupancy?.turn ?? 'idle').not.toBe('dispatching')
   })
 
-  it('#8b prompt 抛非 busy 错（auth 失败）→ message.error 保留（受理失败出口）+ 零 dispatching 置位（D-18）', async () => {
+  it('#8b prompt 抛非 busy 错（auth 失败）→ 零 message.error（首败上报改道 send envelope）+ 零 dispatching 置位（D-18）', async () => {
     const { dispatcher, publish, session } = makeDispatcher({ promptError: new Error('auth failed') })
     const result = await dispatcher.sendMessage('s1', 'hello')
     await flushDelivery()
-    // 受理口径（D9⑤）：提交成功返回；失败经内核失败出口异步广播（原 result.blocked=true 失真）
+    // 受理口径（D9⑤）：提交成功返回；消息域收敛后出站首败 = 承诺保留 outbox（lastError
+    // 落档）+ 启动校验同 id 重投，上报面 = send RPC envelope，不走 message.error 广播
     expect(result.blocked).toBe(false)
-    expect(frameTypes(publish)).toContain('message.error')
-    expect(String(publishedByType(publish, 'message.error')?.payload.message)).toContain('auth failed')
+    expect(frameTypes(publish)).not.toContain('message.error')
     // 帧序（[RT-4#10] 合并收尾）：投递路径起始写 dispatching → 非 busy 真失败由投递路径 catch 面
     // 收敛回 idle（不卡 dispatching）；原断言意图保留：终态不得停留 dispatching
     expect(occupancyFrames(publish)).toEqual([
