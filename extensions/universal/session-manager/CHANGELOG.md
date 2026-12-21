@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-manager
 
+## 0.10.2
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 0.10.1
 
 ### Patch Changes

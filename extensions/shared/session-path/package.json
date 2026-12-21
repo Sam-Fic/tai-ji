@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-session-path",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Active-path clipping for pi session entries — single shared implementation for state-rebuilding extensions (todo/plan/goal/scheduler), so revoked subtrees stay out of rebuild inputs (shared library, not a Pi extension, zero dependencies).",
   "type": "module",
   "main": "src/index.ts",

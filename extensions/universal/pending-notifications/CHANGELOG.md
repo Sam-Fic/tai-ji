@@ -1,5 +1,11 @@
 # @zhushanwen/pi-pending-notifications
 
+## 0.12.9
+
+### Patch Changes
+
+- da666f63d7: chore: republish under npm trusted publisher (OIDC provenance verification)
+
 ## 0.12.8
 
 ### Patch Changes
