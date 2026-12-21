@@ -14,8 +14,9 @@ const bundleOnly = process.env.npm_lifecycle_event === 'build:bundle'
 // （src/ 前缀替换为 dist/），package.json exports 的语义子入口按同形路径映射
 // （./execution/engine/paths -> dist/execution/engine/paths.cjs 等）。
 // [W11/H3] 引擎子入口（./engines/zcode/{reader,constants}）已随内建引擎删除。
-// 主入口 index 之外的 2 个 entry 即 exports 的两个语义子入口（D5 公共部分），
-// 连同主入口共 3 个 entry：
+// 主入口 index 之外的 entry 即 exports 的语义子入口（D5 公共部分）——现为 4 个
+// 语义子入口（./engine/paths、./engine/engine-discovery-scan、./workflow2、./workflow），
+// 连同主入口共 5 个 entry：
 // runtime 复用链（D8）与 zsw 复用链（D6）只允许经语义子入口消费这些模块，
 // 语义子入口因此必须各自成为 bundle 入口——否则它们只存在于主入口 bundle 内部，
 // 无法被独立加载（单一 bundle 不做 chunk 拆分，模块实例也会分裂成两份）。
@@ -29,6 +30,10 @@ const mainConfig = defineConfig({
     // [workflow-redesign] workflow2 语义子入口（extension workflow2 域 / 第三宿主
     // 探针消费 @zhushanwen/subagent-core/workflow2——exports 子路径的 bundle 对应物）
     'workflow2/index': 'src/workflow2/index.ts',
+    // [workflow-domain-redesign B1] workflow 域（重做 next）语义子入口——契约骨架
+    // 阶段只导出 domain/types、domain/events、application/errors（沙箱静态检查不
+    // 进 barrel）；acorn 保持 external，无需追加 noExternal。
+    'workflow/index': 'src/workflow/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,

@@ -139,6 +139,8 @@ const EXEMPT = {
   'packages/runtime/test/test-extra1.test.ts': 'X2 误报：10_000 是断言的 openUrlInSystemBrowser 生产 execFile timeout 选项值（出站契约锁），非测试预算；execFile 全 mock',
   // —— ④ performance.now 非断言性消费：确定性时钟 mock（X4 假阳性：performance.now 被 vi.spyOn 全控，非真实计时断言） ——
   'packages/ui/src/primitives/__tests__/sheet.test.ts': 'Sheet 拖拽手势测试的时钟全控 mock——happy-dom 的 PointerEvent 构造函数自身消费 performance.now() 做 timeStamp，须 spyOn mock 后事件构造与 handler 共享同一时钟源，速度 = dy/durationMs 断言才确定性成立；是确定性化手段，非性能水位断言',
+  // 静态检查规则单测的夹具字符串（被测输入文本不是可执行代码，亦无 timing 断言）
+  'packages/subagent-core/src/workflow/__tests__/static-check.test.ts': 'X4 误报：performance.now() 是静态检查规则 clock_access 的夹具源码字符串（被测输入文本，不执行、无计时断言）',
   // transport-local.test.ts 已删（382c73f6f 用例合并入 engine-client.test.ts，该文件挂
   // 集成门控后 scanFile 直接跳过）——原豁免键随之移除，无承接豁免义务。
   // model-switch-history 的 FIFO 占位用例（G2-1 防御回归）：spawnSync('mkfifo') 只为构造
