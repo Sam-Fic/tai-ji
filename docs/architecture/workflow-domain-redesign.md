@@ -298,7 +298,7 @@ completed / failed / cancelled --任意事件--> 表外拒绝（already_terminal
 
 | 层 | 目标落点 |
 |---|---|
-| 领域（纯函数） | `packages/subagent-core/src/workflow/domain/{types,machine,ops,model-resolve,resumability,replay-order,ids}.ts` |
+| 领域（纯函数） | `packages/subagent-core/src/workflow/domain/{types,events,machine,apply,ops,model-resolve,input-hash,resumability,replay-order,derive,ids}.ts` |
 | 应用 + 引擎 | `packages/subagent-core/src/workflow/{application,engine,persistence,sandbox}/**`（`WorkflowService`、`mutateRun`、`RunActor`、`RunLog` 存储、`effect()` 沙箱 facade 与宿主 effect 注册表）；现状目录为 `workflow2/{domain,engine,storage,sandbox}`（`storage` → `persistence`，`replay-order` 由 `engine/` 挪到 `domain/`） |
 | 宿主适配（pi extension） | `extensions/universal/subagent-workflow/src/workflow/{assembly,ports,tools,commands,tray,lifecycle,model-params}.ts` |
 | 派发侧 | `packages/subagent-core/src/execution/service/workflow-dispatch.ts` 只消费引擎算好的生效模型；删除 runId 模型覆盖 / 重建 / 负缓存 / run 级成员转发 / `subagent_set_model(runId)` / `/subagent-model` runId 分支 |

@@ -39,11 +39,14 @@
 
 ### B2 纯函数领域规则
 
-| 组 | 职责 | 写面（新建） | 验收 |
+> 批次级写面（主会话收口，各组不得触碰）：`workflow/index.ts` barrel（统一追加具名导出；不导出内部错误 / static-check）。三组互不 import，只共享 B1 只读契约与下述冻结签名。
+> 内部错误约定：状态机表外转移 → `IllegalTransitionError`（`@zhushanwen/state-machine` 单源）；日志/重放不变量（I2/I5/I6/I7）→ domain 内部 `RunInvariantError`（声明在 `domain/apply.ts`）；应用边界 B4 统一映射为 `WorkflowOpError`。
+
+| 组 | 职责（含冻结签名要点） | 写面（新建） | 验收 |
 |---|---|---|---|
-| G2-1 状态机与应用 | `machine`（状态五值 + init 瞬态、转移表、表外拒绝）、`apply`（事件→状态；含 interrupted/terminal 收敛）、`ids`（`wf-<uuid>`） | `workflow/domain/{machine,apply,ids}.ts` + 单测 | 转移表/表外拒绝/I1–I9 表驱动单测绿 |
-| G2-2 操作与可续判定 | `ops`（四 op + 拒绝码；死主 running/unknown 分支）、`resumability`（4 步判定，含 detail.reason） | `workflow/domain/{ops,resumability}.ts` + 单测 | 状态×ops 矩阵、可续判定表、错误码/原因映射全绿 |
-| G2-3 模型与回放规则 | `model-resolve`（覆盖>step>initial>host 缺省）、`input-hash`（agent/effect 两口径，canonicalJson 键排序/缺省省略/不含 model/thinkingLevel）、`replay-order`（按首次落定序释放）、`derive`（`workflowName`/`usageTotal`/`step.totalTokens`/`cost`/`durationMs`/`elapsed`/`terminal` 派生纯函数） | `workflow/domain/{model-resolve,input-hash,replay-order,derive}.ts` + 单测 | 优先级矩阵、哈希稳定性、顺序闸、派生公式单测绿；无 IO |
+| G2-1 状态机与应用 | `machine`: `defineStateMachine`（states=init\|running\|interrupted\|completed\|failed\|cancelled，三终态 terminal:true；events 从 `WORKFLOW_EVENT_TYPES` 派生；`run.settled` 按 outcome 分派：running 三条 → 三终态，interrupted 仅 cancelled 一条）；`apply`: 纯不可变 `applyEvent(prev, ev)` / `replayRun(events)` + `RunInvariantError{invariant}`（首帧先于状态机判 `seq===1 && run.created`；seq 严格 +1；I5 attempt/inputHash；I6 匹配与 running；`run.interrupted` 把 running 步→interrupted；`run.settled` 把 running\|interrupted 步→cancelled 且补 `settledAt=ev.ts`；step.started attempt>1 清空旧 attempt 的 settledAt/result/spill/usage/subagentId）；`ids`: `generateWorkflowRunId()`=`wf-<uuid v4>`、`isWorkflowRunId(runId)` | `workflow/domain/{machine,apply,ids}.ts`、`workflow/__tests__/{machine,apply,ids}.test.ts` | 表驱动单测（转移表、表外拒绝、I1–I7、§10 纯函数级序列）；typecheck/lint 绿 |
+| G2-2 操作与可续判定 | `resumability`: `ResumabilityFacts{status, ownerLiveness?, settledReplayable, frontierReleased, modelAvailable}`（无 frontier 时后两者传 true）→ `inspectResumability(facts)` 严格 1→4 步返回 `ResumabilityResult`；`ops`: `DeriveOpsInput{status, ownerLiveness?, ownerIsSelf, resumability}` → `deriveOps(input): RunOps`（终态全 `already_terminal`；interrupted：`stop=not_interrupted`、`discard/setModel=allowed`、`resume` 按 resumability；running+alive：`ownerIsSelf ? stop/discard/setModel allowed : run_already_running(owner_alive)`、`resume=run_already_running(owner_alive)`；running+dead：四 op allowed（resume 按 resumability）；running+unknown 或缺 owner：全 `run_already_running(owner_unknown)`） | `workflow/domain/{ops,resumability}.ts`、`workflow/__tests__/{ops,resumability}.test.ts` | 状态×ops 矩阵、可续判定表、拒绝码/原因单测绿 |
+| G2-3 模型/回放/派生规则 | `model-resolve`: `resolveStepModel({override?, declared?, initialModel?, hostDefault})` 四层优先级整条取用不合并字段（`declared` 必须是完整 `ModelSelection`）；`input-hash`: `agentInputHash({prompt,name,agent?,schema?})` / `effectInputHash({name,input})`，复用既有 `canonicalJsonHash`（精确取键，禁丢整个 opts 对象）；`replay-order`: `replaySettleOrder(events)`（首次 step.settled 的 stepIndex 序）+ 纯 reducer `ReplayReleaseState`/`releaseReplayPrefix`（无 class）；`derive`: `deriveWorkflowName(scriptSource, runId)`（复用 `parseResourceMeta`，失败回落 runId）、`deriveTerminal`、`createdAtOf(events)`（首事件 ts）、`deriveElapsed(run, createdAt)`、`deriveStepDurationMs`、`deriveStepTotalTokens`、`deriveStepCost(usage, pricing?)`（`ModelPricing` 每 1M token 单价，无 usage/pricing 返 undefined）、`sumSettledUsage(events)`（Σ 全部 step.settled.usage 含历史 attempt）、`addTokenCounters` | `workflow/domain/{model-resolve,input-hash,replay-order,derive}.ts`、`workflow/__tests__/{model-resolve,input-hash,replay-order,derive}.test.ts` | 优先级矩阵、哈希稳定性、顺序闸、派生公式单测绿；无 IO |
 
 ### B3 持久化基础与测试基建
 
