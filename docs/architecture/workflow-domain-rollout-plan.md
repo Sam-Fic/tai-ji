@@ -1,0 +1,91 @@
+# workflow 域重做 · 分批实施计划
+
+> 配套设计： [`workflow-domain-redesign.md`](workflow-domain-redesign.md)（终态设计 SSOT，下称「设计文档」）。
+> 本文件定义**实施分批与派发方式**：批次串行、批内分组并行、每组一个 subagent；每批开始前先派一个只读审阅 subagent 校验拆分覆盖度，允许在该阶段调整分批分组。
+
+## 1. 执行规则
+
+1. **批次串行**：上一批验收通过并提交后，才开始下一批。
+2. **批前审阅（每批必做，串行前置）**：派一个独立 subagent（只读）读设计文档 + 本计划 + 上一批结果，回答：
+   - 本批各组的写面是否覆盖完本批对应的设计条目（给「设计 §/条目 → 组」对照矩阵）？
+   - 本批与下一批的边界是否重叠或遗漏（本批不做、下一批也没做的项）？
+   - 组间写面是否互斥（并行安全）、组间接口是否一致？
+   - 需要调整分组（拆/并/挪）时直接给出调整后的分组表；有阻断缺口先改本计划再开跑。
+3. **批内并行**：每组派一个 subagent，写面严格限定在该组列出的路径；**不得触碰其他组的文件**；组内不提交，批次结束由主会话统一验证并提交。
+4. **批次验收**：typecheck / lint / 该批定向单测 / 该批新增门禁；写清「本批新增/残留问题」。不通过不进下一批。
+5. **旧代码不动**：切流前不修改旧 `workflow2/**`、旧 runtime workflow 投影、旧 renderer 接线（唯一例外：B5 给 extension/runtime 装配入口加开关分支那一行）。旧实现默认保持生效。
+6. **测试数据**：只用 `mkdtemp` / test-guard；不写真实数据目录。E2E 只在 B7 跑一次（遵守每会话 ≤3 次纪律）。
+
+## 2. 批次总览
+
+| 批 | 主题 | 组（并行） | 主要产物 | 依赖 |
+|---|---|---|---|---|
+| B1 | 契约骨架与静态检查 | G1-1 core 契约与打包；G1-2 沙箱静态检查 | `workflow/domain/{types,events}`、`application/errors`、`index.ts`、package export/tsup、`shared/workflow-next.ts`；`sandbox/static-check.ts` | 无 |
+| B2 | 纯函数领域规则 | G2-1 machine + apply + ids；G2-2 ops + resumability；G2-3 model-resolve + inputHash + replay-order | 状态机、事件应用、ops、可续判定、模型解析、回放顺序（纯函数 + 表驱动单测） | B1 |
+| B3 | 持久化基础与测试基建 | G3-1 run-log 存储 + spill；G3-2 ownership + 锁适配；G3-3 sandbox worker/facade + fake driver 测试基建 | 持久化读写与完整性、owner 三态、worker 沙箱壳、测试驱动桩 | B1 |
+| B4 | 写事务与引擎核心 | G4-1 mutateRun + RunActor + engine + ports；G4-2 effect 宿主注册表 + 内置脚本迁移；G4-3 序列矩阵集成测试 | `persistence/run-repository`、`engine/*`、`application/workflow-service`；effect 注册表与迁移后的内置脚本；全序列测试 | B2, B3 |
+| B5 | 宿主装配与外围 | G5-1 extension assembly/ports/lifecycle；G5-2 extension tools/commands/tray + 开关分支；G5-3 runtime 投影与薄转发；G5-4 renderer 新 store/overlay | 新工具/命令面（flag 下）、runtime 读面与控制、renderer ops 驱动视图 | B4 |
+| B6 | 切流与删旧 | G6-1 core/extension 旧实现删除 + 默认切 next；G6-2 runtime/renderer/shared 旧接线删除；G6-3 文档/约束/登记同步 | 仅保留新实现；全仓引用清理；登记补齐 | B5 |
+| B7 | 终局验证 | G7-1 全量验证与验收报告 | 全量单测、门禁脚本、按范围一次 E2E、验收结论 | B6 |
+
+## 3. 各批分组与写面
+
+### B1 契约骨架与静态检查
+
+| 组 | 职责 | 写面（新建） | 验收 |
+|---|---|---|---|
+| G1-1 core 契约与打包 | domain 类型/事件、错误码枚举、模块 index、`./workflow` export、tsup 入口、shared 新 DTO 子路径 | `packages/subagent-core/src/workflow/{index.ts,domain/types.ts,domain/events.ts,application/errors.ts}`、`packages/subagent-core/package.json`、`packages/subagent-core/tsup.config.ts`、`packages/shared/src/workflow-next.ts`、`packages/shared/package.json` | typecheck 绿；导出可 import；无旧模块 import |
+| G1-2 沙箱静态检查 | 扫描规则：禁时钟/随机/动态 import/process 通道；写/执行类 API 必须经 `effect()`（读类允许）；结果结构化可操作 | `packages/subagent-core/src/workflow/sandbox/static-check.ts` + 其单测 | 规则正反例单测绿；无 domain 依赖 |
+
+### B2 纯函数领域规则
+
+| 组 | 职责 | 写面（新建） | 验收 |
+|---|---|---|---|
+| G2-1 状态机与应用 | `machine`（状态五值 + init 瞬态、转移表、表外拒绝）、`apply`（事件→状态；含 interrupted/terminal 收敛）、`ids`（`wf-<uuid>`） | `workflow/domain/{machine,apply,ids}.ts` + 单测 | 转移表/表外拒绝/I1–I9 表驱动单测绿 |
+| G2-2 操作与可续判定 | `ops`（四 op + 拒绝码；死主 running/unknown 分支）、`resumability`（4 步判定，含 detail.reason） | `workflow/domain/{ops,resumability}.ts` + 单测 | 状态×ops 矩阵、可续判定表、错误码/原因映射全绿 |
+| G2-3 模型与回放规则 | `model-resolve`（覆盖>step>initial>host 缺省）、`input-hash`（agent/effect 两口径）、`replay-order`（按首次落定序释放） | `workflow/domain/{model-resolve,input-hash,replay-order}.ts` + 单测 | 优先级矩阵、哈希稳定性、顺序闸单测绿；无 IO |
+
+### B3 持久化基础与测试基建
+
+| 组 | 职责 | 写面（新建） | 验收 |
+|---|---|---|---|
+| G3-1 run-log 存储 + spill | append-only 一行一事件、严格读/seq 校验、EOF 残余半行仅持锁丢弃、常规文件前置；spill 完整信封/相对 ref/内联 sha256/part 续号 | `workflow/persistence/{run-log-store,spill,paths}.ts` + 单测 | 故障注入（半行/中段损坏/断档/摘要不符）与续号不覆盖测试绿；无硬截断 |
+| G3-2 ownership + 锁适配 | `isOwnerAlive` 三态（复用 `shared/file-lock` 事实）、跨进程锁封装（`ELOCKED`→`lock_held`，不等待/不重试/不 stale 夺取） | `workflow/engine/ownership.ts` + 锁封装新文件 + 单测 | 三态判定单测、锁占用测试绿 |
+| G3-3 worker 沙箱壳 + fake driver | worker 线程 host、脚本 facade（`$ARGS/$CTX(冻结)/agent/effect/phase/log/signal`）、与静态检查对账、fake subagent driver 测试桩 | `workflow/sandbox/{worker-host,worker-script-builder}.ts`、`workflow/__tests__/helpers/**` + 单测 | 沙箱契约测试（facade 形状/冻结 `$CTX`）绿；worker dispose 幂等 |
+
+### B4 写事务与引擎核心
+
+| 组 | 职责 | 写面（新建） | 验收 |
+|---|---|---|---|
+| G4-1 写事务 + 引擎 | `mutateRun` 单事务（队列/锁/锁内重读+apply/克隆试应用/追加/死主收编）、`RunActor`（仅 running）、engine 五个命令 + 内部 interrupt/settle/recoverOwner/deliver、`WorkflowService` 单入口 | `workflow/persistence/run-repository.ts`、`workflow/engine/{run-actor,engine,ports}.ts`、`workflow/application/workflow-service.ts` + 单测 | 并发/崩溃收编/stop→setModel→resume→attempt+1 流程；错误码映射一致 |
+| G4-2 effect 注册表 + 内置脚本迁移 | 宿主 effect 注册表（name→handler(input,{idempotencyKey})；未知 effect 前置拒绝）、内置脚本（`packages/subagent-core/workflows/review-fix-loop*`）的 fs/exec/git 写调用迁移为 effect；未迁移脚本静态拒绝 | `extensions/universal/subagent-workflow/src/workflow/effect-registry.ts`、`packages/subagent-core/workflows/**`（迁移） + 单测 | 注册表契约测试；内置脚本离线重放不重复执行已落定 effect；静态检查正反例 |
+| G4-3 序列矩阵集成测试 | 把设计 §10 全部操作序列 + 生命周期（含崩溃收编、replay mismatch、spill、effect、key）做成集成测试，驱动 G4-1 引擎与 fake driver | `workflow/__tests__/sequences*.test.ts` + 夹具 | 设计 §10 全序列通过；失败路径零写入断言 |
+
+### B5 宿主装配与外围
+
+| 组 | 职责 | 写面（新建/唯一开关） | 验收 |
+|---|---|---|---|
+| G5-1 extension assembly + ports + lifecycle | 新进程级 slot、端口兑现（SubagentService 派发、resolveModel 档位展开+canonical+目录/凭据校验、pending、delivery、hasLiveSubagents、owner 事实）、lifecycle（session_start 校验 / shutdown/tree interrupt / reload 保留 running actor） | `extensions/universal/subagent-workflow/src/workflow/{index.ts,assembly.ts,assembly-slot.ts,ports.ts,lifecycle.ts,model-params.ts}` + 单测 | 端口注入测试、生命周期边沿测试 |
+| G5-2 工具/命令/托盘 + 开关分支 | `workflow_run` / `workflow_control`（status/stop/discard/resume/setModel）、`/workflows`、托盘按 `ops`、`src/index.ts` 开关分支（唯一改旧文件的一行） | `extensions/universal/subagent-workflow/src/workflow/{tools.ts,commands.ts,tray.ts}`、`extensions/universal/subagent-workflow/src/index.ts`（仅加分支） | flag=next 下同输入同 code/事件；flag 关旧行为不变 |
+| G5-3 runtime 投影与薄转发 | 只读投影（复用 domain apply，不另写 fold/projector）、`session.workflowAction` 薄转发到该会话 extension 的 `WorkflowService`、新 RPC 在 flag 下二选一 | `packages/runtime/src/services/workflow-next/{run-projection,run-queries,control}.ts`、`packages/runtime/src/index.ts`（仅加装配分支） + 单测 | live ≡ 冷读重放；丢帧 seq 补读；flag 切换不串 |
+| G5-4 renderer 新 store/overlay | 新 store + overlay 壳：按 `resumable`/`ops` 渲染（interrupted 给 resume/discard/setModel；terminal 无操作） | `packages/renderer/src/stores/workflow-next.ts` + 新 overlay 目录 + 组件测试 | 按钮集由 ops 决定的 DOM 断言；无状态自推导 |
+
+### B6 切流与删旧
+
+| 组 | 职责 | 写面 | 验收 |
+|---|---|---|---|
+| G6-1 core/extension 切流 | 开关默认切 next；删 `packages/subagent-core/src/workflow2/**` 与 `extensions/universal/subagent-workflow/src/workflow2/**`；exports/tsup 清理；旧测试清理 | `packages/subagent-core/**`、`extensions/universal/subagent-workflow/**` | 目录删除完成；grep 无 `workflow2` 残留；core/extension typecheck + 单测绿 |
+| G6-2 runtime/renderer/shared 清理 | 删 runId 模型覆盖/负缓存/成员转发/`/subagent-model` runId 分支/`subagent_set_model(runId)`；删旧 runtime 投影与旧 renderer 接线/旧 shared workflow 类型；import 迁移到新 DTO | `packages/subagent-core/src/execution/**`、`extensions/universal/subagent-workflow/src/interface/**`、`packages/runtime/**`、`packages/renderer/**`、`packages/shared/**` | grep 无 runId 模型覆盖/负缓存/成员转发残留；typecheck + 定向单测绿 |
+| G6-3 文档/约束/登记 | constraints.json、data-source-registry、e2e-map、AGENTS.md 文档索引/相关条目、TROUBLESHOOTING、测试登记 | 对应 docs/scripts 登记文件 | `node scripts/validate-constraints.mjs`、e2e-map 校验、doc-symbol-drift 绿 |
+
+### B7 终局验证
+
+| 组 | 职责 | 写面 | 验收 |
+|---|---|---|---|
+| G7-1 全量验证 | 全量单测（`scripts/run-unit-tests.mjs`）、相关 `check_*` 门禁、`bash scripts/validate-runtime-bundle.sh`（若构建触达）、按改动范围一次 E2E/真机验收 | 只读验证；发现缺陷按批次归属修复或新开修复 | 全绿并输出验收报告；无跳过项 |
+
+## 4. 派发模板（每组）
+
+- 给出：设计文档路径、本计划路径、本组职责与写面清单、禁止项（不动其他组文件/不提交/旧代码不动）、验收命令、回报格式（改动文件、测试结果、残留风险）。
+- 实现类组用 coder 角色；批前审阅用只读 review 角色。
+- 组完成后主会话汇总 diff、跑批次验收、提交；再进入下一批的批前审阅。
