@@ -30,7 +30,7 @@ import { createUseChat, resetChatModuleStateForTest } from '@taiji/core'
 import type { ChatStoreInstance, UseChatDeps } from '@taiji/core'
 import { bashEffects } from '@taiji/core'
 import type { MessageEffectContext } from '@taiji/core'
-import type { ServerMessage, Segment, Message, SubagentRecord } from '@taiji/shared'
+import type { ServerMessage, Segment, Message, Subagent } from '@taiji/shared'
 import { SUBAGENT_OUTCOME_PLACEHOLDER } from '@taiji/shared'
 import { useChatStore } from '@/stores/chat'
 import { useSubagentStore, subagentVirtualId } from '@/stores/subagent'
@@ -444,7 +444,7 @@ function virtualHistory(): Message[] {
   ]
 }
 
-function makeSubagentRecord(overrides: Partial<SubagentRecord>): SubagentRecord {
+function makeSubagent(overrides: Partial<Subagent>): Subagent {
   return {
     subagentId: SUB_ID,
     sessionFile: null,
@@ -482,23 +482,23 @@ describe('MessageStream 虚拟 session forceWorking 接线（R1-遗留-1）', ()
     useChatStore().hydrate(VIRTUAL_ID, virtualHistory())
   })
 
-  it('轮终 record（running + result，running-resumable）→ 末位 turn.isStreaming=false（不卡 streaming）', async () => {
+  it('轮终子代理（running + result，running-resumable）→ 末位 turn.isStreaming=false（不卡 streaming）', async () => {
     const sub = useSubagentStore()
-    sub.applyRecords(MAIN_SID, [makeSubagentRecord({ status: 'idle', result: '本轮产出正文', stopReason: 'completed' })])
+    sub.applyRecords(MAIN_SID, [makeSubagent({ status: 'idle', result: '本轮产出正文', stopReason: 'completed' })])
     expect(await mountAndReadStreaming()).toBe('false')
   })
 
-  it('真 running record（无 result）→ 末位 turn.isStreaming=true（仍显示 working）', async () => {
+  it('真 running 子代理（无 result）→ 末位 turn.isStreaming=true（仍显示 working）', async () => {
     const sub = useSubagentStore()
-    sub.applyRecords(MAIN_SID, [makeSubagentRecord({ status: 'running' })])
+    sub.applyRecords(MAIN_SID, [makeSubagent({ status: 'running' })])
     expect(await mountAndReadStreaming()).toBe('true')
   })
 
-  it('主 session id（非虚拟）不受 subagent record 影响 → 末位 turn.isStreaming=false', async () => {
-    // 主 session 分区注入同一形态消息；record 存在真 running 也不该经 forceWorking 传导
+  it('主 session id（非虚拟）不受 subagent 子代理影响 → 末位 turn.isStreaming=false', async () => {
+    // 主 session 分区注入同一形态消息；子代理存在真 running 也不该经 forceWorking 传导
     useChatStore().hydrate(MAIN_SID, virtualHistory())
     const sub = useSubagentStore()
-    sub.applyRecords(MAIN_SID, [makeSubagentRecord({ status: 'running' })])
+    sub.applyRecords(MAIN_SID, [makeSubagent({ status: 'running' })])
 
     const wrapper = mountStreamFw(MAIN_SID)
     await wrapper.vm.$nextTick()
@@ -525,7 +525,7 @@ describe('MessageStream → ActivityStrip subagentThinking 接线（u3-thinking 
     const sidB = subagentVirtualId(MAIN_SID, 'sub-fw-2')
     useChatStore().hydrate(sidB, [makeMsg({ id: 'u1', role: 'user', content: '任务' })])
     const sub = useSubagentStore()
-    sub.applyRecords(MAIN_SID, [makeSubagentRecord({ subagentId: 'sub-fw-2', status: 'running' })])
+    sub.applyRecords(MAIN_SID, [makeSubagent({ subagentId: 'sub-fw-2', status: 'running' })])
 
     const wrapper = mountStreamFw(sidB)
     await wrapper.vm.$nextTick()
@@ -537,7 +537,7 @@ describe('MessageStream → ActivityStrip subagentThinking 接线（u3-thinking 
   it('forceWorking=true + 末位 turn 有 assistant 消息 → 无 thinking 行', async () => {
     // outer beforeEach 已给 VIRTUAL_ID 注入 user + assistant 历史（末位 turn 有产出）
     const sub = useSubagentStore()
-    sub.applyRecords(MAIN_SID, [makeSubagentRecord({ status: 'running' })])
+    sub.applyRecords(MAIN_SID, [makeSubagent({ status: 'running' })])
 
     const wrapper = mountStreamFw(VIRTUAL_ID)
     await wrapper.vm.$nextTick()
@@ -549,7 +549,7 @@ describe('MessageStream → ActivityStrip subagentThinking 接线（u3-thinking 
   it('非 virtual session id → forceWorking 恒 false → 无 thinking 行（主会话零回归）', async () => {
     useChatStore().hydrate(MAIN_SID, virtualHistory())
     const sub = useSubagentStore()
-    sub.applyRecords(MAIN_SID, [makeSubagentRecord({ status: 'running' })])
+    sub.applyRecords(MAIN_SID, [makeSubagent({ status: 'running' })])
 
     const wrapper = mountStreamFw(MAIN_SID)
     await wrapper.vm.$nextTick()
@@ -575,7 +575,7 @@ describe('MessageStream subagentThinking 占位反例（D6）', () => {
       makeMsg({ id: 'a1', role: 'assistant', content: SUBAGENT_OUTCOME_PLACEHOLDER }),
     ])
     const sub = useSubagentStore()
-    sub.applyRecords(MAIN_SID, [makeSubagentRecord({ subagentId: 'sub-fw-ph', status: 'running' })])
+    sub.applyRecords(MAIN_SID, [makeSubagent({ subagentId: 'sub-fw-ph', status: 'running' })])
 
     const wrapper = mountStreamFw(sidP)
     await wrapper.vm.$nextTick()
@@ -591,7 +591,7 @@ describe('MessageStream subagentThinking 占位反例（D6）', () => {
       makeMsg({ id: 'a1', role: 'assistant', content: '错误：模型不可用' }),
     ])
     const sub = useSubagentStore()
-    sub.applyRecords(MAIN_SID, [makeSubagentRecord({ subagentId: 'sub-fw-real', status: 'running' })])
+    sub.applyRecords(MAIN_SID, [makeSubagent({ subagentId: 'sub-fw-real', status: 'running' })])
 
     const wrapper = mountStreamFw(sidR)
     await wrapper.vm.$nextTick()
@@ -654,7 +654,6 @@ function makeFixture(sid: string): Fixture {
   }
   const deps: UseChatDeps = {
     chatApi,
-    writeSegments: vi.fn().mockResolvedValue(undefined),
     // pinia store → core ChatStoreInstance 的类型鸿沟 cast（renderer useChat.ts 同款，运行时等价）
     getChatStore: () => chatStore as unknown as ChatStoreInstance,
     getSessionStore: () => ({ applySnapshot: vi.fn() }),

@@ -1,18 +1,18 @@
 // src/execution/__tests__/reducer-parity.test.ts
 //
-// [subagent-observability §3.3.5] reducer 合一后的等价断言：「record 事件流 fold ≡
-// 内存单源」。前身是双实现对拍（core execution-record.updateFromEvent vs SDK
-// journal-replay.updateFromEvent 两份逐字副本互为基准）——合一后 updateFromEvent 的
-// 唯一实现在 SDK journal-replay.ts（core 薄委托），「两实现漂移」这一失效模式已构造性
+// [subagent-observability §3.3.5] reducer 合一后的等价断言：「子代理事件流 fold ≡
+// 内存单源」。前身是双实现对拍（core subagent-execution.updateFromEvent vs SDK
+// agent-event-reducer.updateFromEvent 两份逐字副本互为基准）——合一后 updateFromEvent 的
+// 唯一实现在 SDK agent-event-reducer.ts（core 薄委托），「两实现漂移」这一失效模式已构造性
 // 消除，对拍对象随之转为两条调用路径的等价性：
 //
-//   ① live 路径   = createSubagentSession（core 活体容器）+ updateFromEvent 逐事件累积
+//   ① live 路径   = createSubagentState（core 活体容器）+ updateFromEvent 逐事件累积
 //   ② fold 路径   = createReplayRecord（SDK 重放容器）+ SDK updateFromEvent 逐事件 fold
-//   ③ 端到端投影  = eventsToSessionView（journal 重放出口）≡ live record 经
-//                   toReplayedTurn / aggregateUsage 的同一投影
 //
-// ①② 逐字段等价锁「容器形状无关」（SubagentSession ⊇ ReplayRecordView 可互换）；
-// ③ 锁 journal 重放出口与内存单源的派生一致（rebuild/冷读链的行为前提）。
+// ①② 逐字段等价锁「容器形状无关」（SubagentState ⊇ ReplayRecordView 可互换）。
+// [引擎运行日志退役] 原③端到端投影断言（eventsToSessionView ≡ live 投影）随②级
+// 重放链删除；live ≡ reload 的等价保障由 record 域事件流 fold 链（本文件①②）与
+// apply-entry-equivalence 族继续承载。
 //
 // 覆盖口径：文本/思考增量、toolCall 配对（含 tool_end 无 start 的幽灵兜底）、isError
 // 状态位、turn_end 结束与计数、message_end 的 usage 归一与 totalTokens、error 只追加
@@ -21,18 +21,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  aggregateUsage,
   createReplayRecord,
-  eventsToSessionView,
-  toReplayedTurn,
   updateFromEvent as sdkUpdateFromEvent,
 } from "@zhushanwen/subagent-engine-sdk";
 import type { ReplayRecordView } from "@zhushanwen/subagent-engine-sdk";
 
-import type { SubagentSession } from "../domain/record-model.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 import type { AgentEvent, AgentUsage, Turn } from "../assembly/types.ts";
-import { createSubagentSession, getFullText, rebuildResult, updateFromEvent } from "../persistence/execution-record.ts";
-import { settledEntrySourceOf, toSettledEntryData } from "../persistence/record-entry-write.ts";
+import { createSubagentState, getFullText, rebuildResult, updateFromEvent } from "../persistence/subagent-execution.ts";
+import { settledEntrySourceOf, toSettledEntryData } from "../persistence/subagent-entry-write.ts";
 
 // 两侧 reducer 都以 Date.now() 给 toolCall / ErrorFact 打墙钟戳（事件载荷不带 ts）——
 // 真实时钟下同一事件喂两侧跨毫秒边界时戳差 1ms，toEqual 断言假红（负载下偶发）。
@@ -46,12 +43,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function makeCore(): SubagentSession {
-  return createSubagentSession("sa-parity", {
+function makeCore(): SubagentState {
+  return createSubagentState("sa-parity", {
     agent: "reviewer",
-    mode: "background",
     slug: "parity",
-    taskPrompt: "parity check",
+    task: "parity check",
     startedAt: 1000,
   });
 }
@@ -61,7 +57,7 @@ function makeFoldView(): ReplayRecordView {
 }
 
 /** 双跑同一事件序列（live 容器 × fold 容器），返回两侧实例供逐字段比对。 */
-function runBoth(events: readonly AgentEvent[]): { core: SubagentSession; fold: ReplayRecordView } {
+function runBoth(events: readonly AgentEvent[]): { core: SubagentState; fold: ReplayRecordView } {
   const core = makeCore();
   const fold = makeFoldView();
   for (const event of events) {
@@ -72,20 +68,12 @@ function runBoth(events: readonly AgentEvent[]): { core: SubagentSession; fold: 
 }
 
 /** 断言 live 与 fold 的状态侧等价（turns 全文 + 计数 + usage + 失败事实族）。 */
-function expectSameState(core: SubagentSession, fold: ReplayRecordView): void {
+function expectSameState(core: SubagentState, fold: ReplayRecordView): void {
   expect(fold.turns).toEqual(core.turns);
   expect(fold.turnCount).toBe(core.turnCount);
   expect(fold.totalTokens).toBe(core.totalTokens);
   expect(fold.lastError).toBe(core.lastError);
   expect(fold.errors).toEqual(core.errors);
-}
-
-/** 端到端：eventsToSessionView（journal fold 出口）≡ live record 的同一投影。 */
-function expectFoldProjectionParity(events: readonly AgentEvent[], core: SubagentSession): void {
-  const view = eventsToSessionView(events, "pi", "sess-parity");
-  expect(view.source).toBe("journal");
-  expect(view.turns).toEqual(core.turns.map(toReplayedTurn));
-  expect(view.usage).toEqual(aggregateUsage(core.turns));
 }
 
 const FULL_SEQUENCE: AgentEvent[] = [
@@ -106,10 +94,9 @@ const FULL_SEQUENCE: AgentEvent[] = [
 ];
 
 describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
-  it("完整事件序列 live 与 fold 逐字段等价 + journal 投影等价", () => {
+  it("完整事件序列 live 与 fold 逐字段等价", () => {
     const { core, fold } = runBoth(FULL_SEQUENCE);
     expectSameState(core, fold);
-    expectFoldProjectionParity(FULL_SEQUENCE, core);
   });
 
   it("分段断言：文本与思考增量累积等价", () => {
@@ -126,7 +113,7 @@ describe("reducer 合一等价（事件流 fold ≡ 内存单源）", () => {
   it("分段断言：toolCall 配对与幽灵兜底等价（tool_end 无 start / 跨回合滞后 tool_end）", () => {
     const events: AgentEvent[] = [
       { type: "tool_start", toolName: "grep", args: { pattern: "x" } },
-      // 无配对的 tool_end（外部注入工具 / 丢帧）→ 两侧都应 push 已完成项
+      // 无配对的 tool_end（外部注入工具 / 丢事件）→ 两侧都应 push 已完成项
       { type: "tool_end", toolName: "orphan", args: { q: 1 }, result: { details: "r" } },
       { type: "turn_end" },
       // turn_end 之后的滞后 tool_end → 跨回合倒序配对兜底
@@ -212,10 +199,9 @@ function turn(text: string): Turn {
 }
 
 function makeRebuildRecord(turns: Turn[]) {
-  const record = createSubagentSession("sa-d5", {
+  const record = createSubagentState("sa-d5", {
     agent: "worker",
-    mode: "background",
-    taskPrompt: "multi round result",
+    task: "multi round result",
     slug: "worker",
     startedAt: 1_780_000_000_000,
   });
@@ -250,10 +236,10 @@ describe("rebuildResult：全部执行文本按序拼接", () => {
 });
 
 describe("D5 断言：重建值与父会话 settled entry 的 result 逐字相等", () => {
-  it("多回合执行后：终态条目 result（写侧构造器） === rebuildResult(record)", () => {
+  it("多回合执行后：终态条目 result（写侧构造器） === rebuildResult(子代理)", () => {
     const record = makeRebuildRecord([turn("round 1 answer"), turn("round 2 answer"), turn("round 3 answer")]);
-    // 回合结束物化规则（settleRound）：rec.result = outcome.content，其中
-    // outcome.content = getFullText(record)（pi-subagent-cli collectOutcome）。
+    // 回合结束落盘规则（settleTurn）：rec.result = outcome.content，其中
+    // outcome.content = getFullText(子代理)（pi-subagent-cli collectOutcome）。
     record.result = getFullText(record);
 
     const entry = toSettledEntryData(settledEntrySourceOf(record), 1_780_000_123_456);

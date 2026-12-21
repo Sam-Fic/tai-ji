@@ -179,7 +179,7 @@ function injectRestored(sessionId = 's-respawn', attempts = 1): void {
   })
   // [chat-log T-b2] 恢复横幅记录化：runtime 在恢复成功出口同发 session.restored 帧与
   // message.notice{kind:'pi-respawn', variant:'restored'} 记录帧——投影归 core
-  // notice-record handler（本处模拟 runtime 的双发，与生产同构）
+  // notice-子代理 handler（本处模拟 runtime 的双发，与生产同构）
   mockHolder.routeHandler!({
     type: 'message.notice',
     payload: { sessionId, key: 'n-respawn-test', kind: 'pi-respawn', variant: 'restored' },

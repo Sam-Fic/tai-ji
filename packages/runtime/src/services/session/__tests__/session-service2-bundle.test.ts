@@ -16,7 +16,7 @@ import { SessionLifecycle } from '../session-lifecycle.js';
 import { SessionService } from '../session-service.js';
 import type { ScannedSession } from '../types.js';
 import {createSetup as createSetup_z2} from './helpers/session-service-setup.js';
-import { CrashJournalWriter, READ_PRECHECK_MAX_BYTES, type CrashJournalEvent, type SessionSummary } from '@taiji/shared';
+import { CrashLogWriter, READ_PRECHECK_MAX_BYTES, type CrashRunLogEvent, type SessionSummary } from '@taiji/shared';
 import { RUN_CHECKPOINT_FAILED_PREFIX as CHECKPOINT_FAILED_PREFIX, RUN_CHECKPOINT_FAILED_RETENTION as DEFAULT_FAILED_SNAPSHOT_RETENTION, RUN_CHECKPOINT_FILENAME as CHECKPOINT_FILENAME, getDataDir, getSessionPluginDataPath } from '@taiji/shared/paths';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -851,16 +851,16 @@ const T0 = 1_700_000_000_000
 
 interface Harness {
   store: RuntimeCheckpointStore
-  events: CrashJournalEvent[]
+  events: CrashRunLogEvent[]
   setNow: (ms: number) => void
 }
 
 
 function makeHarness(dir: string): Harness {
-  const events: CrashJournalEvent[] = []
-  const journal: CrashJournalWriter = { append: (e) => { events.push(e) } }
+  const events: CrashRunLogEvent[] = []
+  const runLog: CrashLogWriter = { append: (e) => { events.push(e) } }
   let nowMs = T0
-  const store = new RuntimeCheckpointStore({ dir, now: () => nowMs, journal })
+  const store = new RuntimeCheckpointStore({ dir, now: () => nowMs, runLog })
   return { store, events, setNow: (ms) => { nowMs = ms } }
 }
 
@@ -1005,12 +1005,12 @@ describe('runtime checkpoint 解析失败降级 + 失败现场（D3 契约 3/4�
   })
 
   it('保留份数可注入（构造参数）', () => {
-    const events: CrashJournalEvent[] = []
+    const events: CrashRunLogEvent[] = []
     let nowMs = T0
     const store = new RuntimeCheckpointStore({
       dir: runDir_m2,
       now: () => nowMs,
-      journal: { append: (e) => { events.push(e) } },
+      runLog: { append: (e) => { events.push(e) } },
       failedSnapshotRetention: 1,
     })
     for (let i = 0; i < 3; i++) {
@@ -1178,7 +1178,7 @@ describe('runtime checkpoint 写失败可见性（code-harden RT-4#6）', () => 
     }
   })
 
-  it.skipIf(isRoot)('连续失败达阈值落 journal 事件（每轮连续失败期一次）；成功写盘复位后新一轮再落', () => {
+  it.skipIf(isRoot)('连续失败达阈值落运行日志事件（每轮连续失败期一次）；成功写盘复位后新一轮再落', () => {
     const h = makeHarness(runDir_m2)
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     try {
@@ -1196,11 +1196,11 @@ describe('runtime checkpoint 写失败可见性（code-harden RT-4#6）', () => 
         detailPath: join(runDir_m2, CHECKPOINT_FILENAME),
       })
 
-      // 同一轮连续失败期内继续失败：不重复 journal
+      // 同一轮连续失败期内继续失败：不重复运行日志
       h.store.upsertSession({ sessionId: 's-extra', activityAt: T0 })
       expect(ledgerAt('checkpoint-write-failed')).toHaveLength(1)
 
-      // 成功写盘：清 stale、复位计数（新一轮失败可再落 journal）
+      // 成功写盘：清 stale、复位计数（新一轮失败可再落运行日志）
       chmodSync(runDir_m2, 0o700)
       h.setNow(T0 + 10)
       h.store.upsertSession({ sessionId: 's-ok', activityAt: T0 + 10 })

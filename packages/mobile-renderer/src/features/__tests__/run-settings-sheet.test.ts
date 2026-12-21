@@ -19,7 +19,7 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed, defineComponent, h, nextTick } from 'vue'
-import type { Message, SubagentRecord, ToolCall } from '@taiji/shared'
+import type { Message, Subagent, ToolCall } from '@taiji/shared'
 import RunSettingsSheet from '../RunSettingsSheet.vue'
 import { useTurnObservation, turnObservationOf, __testing as turnObservationTesting } from '../turn-observation'
 import { resetSheetManagerForTesting } from '../../shell/sheet-manager'
@@ -30,7 +30,7 @@ import { i18n } from '../../i18n'
 const holder = vi.hoisted(() => ({
   activeRef: undefined as unknown as { value: Record<string, boolean> },
   messagesRef: undefined as unknown as { value: Message[] },
-  subagentsRef: undefined as unknown as { value: SubagentRecord[] },
+  subagentsRef: undefined as unknown as { value: Subagent[] },
 }))
 
 vi.mock('../../shell/app-runtime', async () => {
@@ -52,7 +52,7 @@ vi.mock('../../shell/app-runtime', async () => {
 
 vi.mock('../../shell/subagent-records', async () => {
   const { ref } = await import('vue')
-  const subagentsRef = ref<SubagentRecord[]>([])
+  const subagentsRef = ref<Subagent[]>([])
   holder.subagentsRef = subagentsRef
   return { runningSubagentRecordsOf: () => subagentsRef.value }
 })

@@ -1,7 +1,7 @@
 /**
  * scripts/zcode-session-db-cleanup.mjs fixture 级验证（impl-plan §2.5 W5a / 设计 A11）。
  *
- * 全部宿主库 / 索引库 / records JSONL 用 mkdtempSync 假库构造，禁触真实
+ * 全部宿主库 / 索引库 / 子代理 JSONL 用 mkdtempSync 假库构造，禁触真实
  * ~/.zcode 与 ~/.taiji。索引删除失败用 BEFORE DELETE 触发器 RAISE(ABORT) 模拟
  * （索引库零 FK，无其他可控失败注入点）。
  */
@@ -66,7 +66,7 @@ function insertSession(db, { id, parent = null, type = 'interactive', title = 'g
   db.prepare('INSERT INTO input_history(session_id, text) VALUES (?,?)').run(id, 'x')
 }
 
-/** 写 record JSONL：含 zsw 侧样本（另一文件、同 schema）+ 噪音行（非 record entry / 坏 JSON / 未知版本）。 */
+/** 写子代理 JSONL：含 zsw 侧样本（另一文件、同 schema）+ 噪音行（非子代理 entry / 坏 JSON / 未知版本）。 */
 function writeRecords(dir, rows, { extraFile } = {}) {
   const entry = (sid, startedAt, extra = {}) =>
     JSON.stringify({ type: 'custom', customType: 'subagent-record', data: { v: 1, id: `rec_${sid}`, engine: 'zcode', startedAt, engineHandle: { sessionRef: { sessionId: sid, dbPath: '/x/db.sqlite' }, poolKey: 'shared' }, ...extra } })

@@ -5,7 +5,7 @@
 //
 // 规则本体（代码单源）：
 //   packages/shared/src/session-list-predicates.ts —— isSessionListRunning /
-//   hasPendingUiAsk / isSubagentRecordRunning（本体 = @zhushanwen/extension-protocol
+//   hasPendingUiAsk / isSubagentRunning（本体 = @zhushanwen/extension-protocol
 //   subagent-projection/predicates.ts isRunningProjection，经 shared re-export 供
 //   runtime/core/双壳消费）+ isWorkflowRecordRunning + deriveSessionListStatus。
 //
@@ -22,7 +22,7 @@
 //     extension-protocol 禁依赖 private 包 @taiji/shared，方向取 shared re-export）。
 //   - packages/shared/src/session-list-predicates.ts：re-export + 列表谓词定义点。
 //   （packages/mobile-renderer/src/shell/subagent-records.ts 存量双副本白名单行已随
-//   Phase 2 branch-client 落地退役——内联判据删除改引 shared isSubagentRecordRunning，
+//   Phase 2 branch-client 落地退役——内联判据删除改引 shared isSubagentRunning，
 //   全仓 P1 判据字面仅剩定义点与 shared re-export。）
 //
 // 运行：node scripts/check-session-predicate-single-source.mjs
@@ -88,7 +88,7 @@ for (const root of SCAN_ROOTS) {
       const n = i + 1
       // P1：subagent 运行判据字面（同行双条件）
       if (line.includes(`status === 'running'`) && line.includes('stopReason === undefined') && !P1_WHITELIST.has(rel)) {
-        errors.push(`[P1 subagent 运行判据副本] ${rel}:${n} —— 判据本体单点 = extension-protocol isRunningProjection（taiji 侧经 @taiji/shared isSubagentRecordRunning 消费）`)
+        errors.push(`[P1 subagent 运行判据副本] ${rel}:${n} —— 判据本体单点 = extension-protocol isRunningProjection（taiji 侧经 @taiji/shared isSubagentRunning 消费）`)
       }
       // P2：列表行计数判据拆字
       for (const field of ['runningSubagents', 'runningWorkflows', 'pendingUiRequests']) {

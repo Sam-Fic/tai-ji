@@ -52,8 +52,8 @@ const wf2 = join(repo, 'packages', 'subagent-core', 'src', 'workflow2')
 const { transitionLifecycle } = await import(join(wf2, 'domain', 'machine.ts'))
 const { reduce, applyEvent } = await import(join(wf2, 'domain', 'reduce.ts'))
 const { generateWorkflowRunId } = await import(join(wf2, 'domain', 'ids.ts'))
-const { IllegalTransitionError, JournalCorruptedError } = await import(join(wf2, 'domain', 'types.ts'))
-const { JournalWriter, readJournalEvents, workflowRunJournalPath } = await import(join(wf2, 'storage', 'journal-store.ts'))
+const { IllegalTransitionError, RunLogCorruptedError } = await import(join(wf2, 'domain', 'types.ts'))
+const { RunLogWriter, readRunLogEvents, workflowRunLogPath } = await import(join(wf2, 'storage', 'run-log-store.ts'))
 const { Workflow2Engine, Workflow2Error } = await import(join(wf2, 'engine', 'engine.ts'))
 
 // ── 断言记账（含失败结构化诊断）──────────────────────────────────────────────
@@ -90,7 +90,7 @@ function makeFactory() {
 
 function createdPayload(runId) {
   return {
-    type: 'run.created', runId, rootSessionId: 'probe-b1-session', workflowName: 'b1-demo',
+    type: 'run.created', runId, mainSessionId: 'probe-b1-session', workflowName: 'b1-demo',
     displayScriptPath: '/display-only/b1-demo.js', scriptSource: 'log("b1");', args: { topic: 'x' },
   }
 }
@@ -304,8 +304,8 @@ function makeFactoryAt(startSeq) {
     next2({ type: 'phase.entered', occurrenceIndex: 0, phase: 'b' }),
   ]
   let monotonicRejected = false
-  try { fold(drift) } catch (err) { monotonicRejected = err instanceof JournalCorruptedError }
-  obs('b1.phase.occurrence-monotonic', monotonicRejected, 'non-monotonic occurrenceIndex → JournalCorruptedError')
+  try { fold(drift) } catch (err) { monotonicRejected = err instanceof RunLogCorruptedError }
+  obs('b1.phase.occurrence-monotonic', monotonicRejected, 'non-monotonic occurrenceIndex → RunLogCorruptedError')
 }
 
 // ═══ 6. step.started.phaseOccurrenceIndex 强归属 ═════════════════════════════
@@ -333,8 +333,8 @@ function makeFactoryAt(startSeq) {
       next2(createdPayload(generateWorkflowRunId())),
       next2({ type: 'step.started', stepIndex: 0, attempt: 1, name: 's0', phaseOccurrenceIndex: 7, reuse: false }),
     ])
-  } catch (err) { unknownRejected = err instanceof JournalCorruptedError }
-  obs('b1.step.attribution.unknown-index', unknownRejected, 'binding unknown occurrenceIndex → JournalCorruptedError')
+  } catch (err) { unknownRejected = err instanceof RunLogCorruptedError }
+  obs('b1.step.attribution.unknown-index', unknownRejected, 'binding unknown occurrenceIndex → RunLogCorruptedError')
 
   // phase 矛盾（step.phase 与归属实例 phase 不一致）→ 硬拒
   const next3 = makeFactory()
@@ -345,8 +345,8 @@ function makeFactoryAt(startSeq) {
       next3({ type: 'phase.entered', occurrenceIndex: 0, phase: 'review' }),
       next3({ type: 'step.started', stepIndex: 0, attempt: 1, name: 's0', phaseOccurrenceIndex: 0, phase: 'fix', reuse: false }),
     ])
-  } catch (err) { contradictionRejected = err instanceof JournalCorruptedError }
-  obs('b1.step.attribution.phase-contradiction', contradictionRejected, 'contradictory step phase vs bound occurrence → JournalCorruptedError')
+  } catch (err) { contradictionRejected = err instanceof RunLogCorruptedError }
+  obs('b1.step.attribution.phase-contradiction', contradictionRejected, 'contradictory step phase vs bound occurrence → RunLogCorruptedError')
 }
 
 // ═══ 7. 累计计数：steps.size 与 usageTotal.input 前后增长（后 > 前）═══════════
@@ -405,25 +405,25 @@ function makeFactoryAt(startSeq) {
     workspace: rig,
   }
   // 路径护栏：env 通道与显式 dataDir 公式同目录，且整个落点在临时隔离区内
-  const explicitPath = workflowRunJournalPath(sid, generateWorkflowRunId(), dataDir)
+  const explicitPath = workflowRunLogPath(sid, generateWorkflowRunId(), dataDir)
   obs('b1.rig.path-guard', explicitPath.startsWith(rig) && explicitPath.startsWith(runsDir) && existsSync(dataDir),
-    `journal path formula inside rig: ${explicitPath}`)
+    `run log path formula inside rig: ${explicitPath}`)
 
   const engine = new Workflow2Engine(stubPorts)
   obs('b1.engine.setModel.signature', typeof engine.setModel === 'function' && engine.setModel.length === 5,
-    `setModel type=${typeof engine.setModel} arity=${engine.setModel.length} (rootSessionId, runId, provider, modelId, thinkingLevel?)`)
+    `setModel type=${typeof engine.setModel} arity=${engine.setModel.length} (mainSessionId, runId, provider, modelId, thinkingLevel?)`)
 
   // interrupted 态磁盘 run → setModel 落 model.overridden 并进折叠
   {
     const runId = generateWorkflowRunId()
-    const path = workflowRunJournalPath(sid, runId, dataDir)
-    const writer = new JournalWriter(path, 1)
-    await writer.append({ type: 'run.created', runId, rootSessionId: sid, workflowName: 'b1-model', displayScriptPath: '/d/m.js', scriptSource: 'log(1);', args: {} })
+    const path = workflowRunLogPath(sid, runId, dataDir)
+    const writer = new RunLogWriter(path, 1)
+    await writer.append({ type: 'run.created', runId, mainSessionId: sid, workflowName: 'b1-model', displayScriptPath: '/d/m.js', scriptSource: 'log(1);', args: {} })
     await writer.append({ type: 'step.started', stepIndex: 0, attempt: 1, name: 's0', inputHash: 'h', reuse: false })
     await writer.append({ type: 'run.interrupted', cause: 'shutdown', reason: 'paused' })
     await writer.flush()
     await engine.setModel(sid, runId, 'mockprov', 'mock-model-b', 'high')
-    const events = readJournalEvents(path)
+    const events = readRunLogEvents(path)
     const view = reduce(events)
     const last = events[events.length - 1]
     obs('b1.engine.setModel.interrupted',
@@ -433,12 +433,12 @@ function makeFactoryAt(startSeq) {
       `last event=${last.type}#${last.seq} modelOverride=${JSON.stringify(view.modelOverride)} lifecycle=${view.lifecycle}`)
   }
   // running 态磁盘 run → M6 稳态单写者归属后 fail-fast（running = 活宿主 worker 推进中，
-  // 外部进程 editJournal 就是第二写者）；探针直写 settler 收终后 terminal → 拒且零写入。
+  // 外部进程 editRunLog 就是第二写者）；探针直写 settler 收终后 terminal → 拒且零写入。
   {
     const runId = generateWorkflowRunId()
-    const path = workflowRunJournalPath(sid, runId, dataDir)
-    const writer = new JournalWriter(path, 1)
-    await writer.append({ type: 'run.created', runId, rootSessionId: sid, workflowName: 'b1-model-run', displayScriptPath: '/d/m2.js', scriptSource: 'log(1);', args: {} })
+    const path = workflowRunLogPath(sid, runId, dataDir)
+    const writer = new RunLogWriter(path, 1)
+    await writer.append({ type: 'run.created', runId, mainSessionId: sid, workflowName: 'b1-model-run', displayScriptPath: '/d/m2.js', scriptSource: 'log(1);', args: {} })
     await writer.flush()
     const bytesBeforeRunning = readFileSync(path)
     let runningRejected = false
@@ -450,10 +450,10 @@ function makeFactoryAt(startSeq) {
       runningCode = err instanceof Workflow2Error ? err.code : err?.message
     }
     obs('b1.engine.setModel.running', runningRejected && bytesBeforeRunning.equals(readFileSync(path)),
-      `running disk setModel → ${runningRejected ? `rejected (${runningCode})` : 'NOT rejected'}; journal bytes unchanged=${bytesBeforeRunning.equals(readFileSync(path))}`)
+      `running disk setModel → ${runningRejected ? `rejected (${runningCode})` : 'NOT rejected'}; run log bytes unchanged=${bytesBeforeRunning.equals(readFileSync(path))}`)
     // 外部追加后 seq 计数与旧 writer 脱钩：按当前事件数重建 settler（生产同式）——探针直写等价
     // 「属主宿主自己收终」，绕开磁盘写门归属判定（第二写者禁令针对的是外部进程写活 run）。
-    const settler = new JournalWriter(path, readJournalEvents(path).length + 1)
+    const settler = new RunLogWriter(path, readRunLogEvents(path).length + 1)
     await settler.append({ type: 'run.settled', outcome: 'done' })
     await settler.flush()
     const bytesBefore = readFileSync(path)
@@ -467,7 +467,7 @@ function makeFactoryAt(startSeq) {
     }
     const bytesAfter = readFileSync(path)
     obs('b1.engine.setModel.terminal-reject', terminalRejected && bytesBefore.equals(bytesAfter),
-      `terminal setModel → ${terminalRejected ? `rejected (${code})` : 'NOT rejected'}; journal bytes unchanged=${bytesBefore.equals(bytesAfter)}`)
+      `terminal setModel → ${terminalRejected ? `rejected (${code})` : 'NOT rejected'}; run log bytes unchanged=${bytesBefore.equals(bytesAfter)}`)
   }
 }
 

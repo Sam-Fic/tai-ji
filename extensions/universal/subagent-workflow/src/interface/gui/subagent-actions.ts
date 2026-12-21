@@ -187,7 +187,7 @@ export function buildGuiComponent(
     });
   }
   // cancel（fall-through：前四分支已 return）。
-  // 穷尽检查（同 mapExternalState 的 assertNever 先例）：AdapterInput 未来新增
+  // 穷尽检查（assertNever 先例）：AdapterInput 未来新增
   // action 时，action 在此不再收窄为 "cancel"，assertNever 的 never 参数处编译
   // 报错——防止新分支静默落入 cancelled 渲染。
   if (action !== "cancel") {

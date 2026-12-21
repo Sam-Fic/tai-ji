@@ -71,11 +71,10 @@ export interface ChatDeliveryStoreRecord {  // oe-exempt:20261212:framework:sess
   meta?: { clientUuid?: string; [key: string]: unknown };
 }
 
-/** loadAll 返回形态（DiskStoreLoadAllResult 结构镜像，具名化供测试替身消费）。 */
+/** loadAll 返回形态（内核 DiskStoreLoadAllResult 收敛后结构镜像：{records} 单字段
+ *  ——okIds/corruptLines 已随内核 loadAll 形状收敛删除；具名化供测试替身消费）。 */
 export interface ChatDeliveryStoreLoadAll {  // oe-exempt:20261212:framework:DiskStoreLoadAllResult 结构镜像（端口返回契约）
   readonly records: readonly ChatDeliveryStoreRecord[];
-  readonly okIds: readonly string[];
-  readonly corruptLines: number;
 }
 
 /**
@@ -93,11 +92,7 @@ export interface ChatDeliveryStorePort {  // oe-exempt:20261212:framework:宿主
   /** 未终局承诺集（verdict / 补投 / 计数的数据源；只读投影）。 */
   loadUndelivered(): readonly ChatDeliveryStoreRecord[];
   /** 全量读（clientUuid 幂等扫描的数据源——含已终局项：终局承诺的同键重发同样判重）。 */
-  loadAll(): {
-    readonly records: readonly ChatDeliveryStoreRecord[];
-    readonly okIds: readonly string[];
-    readonly corruptLines: number;
-  };
+  loadAll(): ChatDeliveryStoreLoadAll;
 }
 
 /** 受理回执的送达形态词表（MessageResponse.delivery 值域）。 */
@@ -197,8 +192,8 @@ export interface ChatDeliveryQueueDeps {  // oe-exempt:20261212:framework:注入
 }
 
 /**
- * 一个 chat record 一个实例（生命周期 = Continuation 实例——跨重启冷查重建新
- * record 对象时随之重建，内存 steered 偏移表丢弃属安全方向：无偏移 = verdict
+ * 一个 chat 子代理一个实例（生命周期 = Continuation 实例——跨重启冷查重建新
+ * 子代理对象时随之重建，内存 steered 偏移表丢弃属安全方向：无偏移 = verdict
  * 无法裁决 = 承诺留守重投，不产生吞消息）。宿主未注入承诺存储端口
  * （SubagentServiceInit.createChatDeliveryStore 缺席，如 npm 裸消费方）时
  * Continuation 侧不建队列，busy 行为回落 v13.1 D1 忙时拒绝（见 conversation-continuation）。
@@ -294,7 +289,7 @@ export class ChatDeliveryQueue {
   }
 
   /**
-   * 回合落定边沿的 steer 消费裁决（onRunSettled / onRoundRejected 共用；宿主重启
+   * 回合落定边沿的 steer 消费裁决（onRunSettled / onTurnRejected 共用；宿主重启
    * 后的全新实例无 steered 表 = 本方法零操作，承诺走重放通道）。裁决只对「已
    * steer 且有锚」的承诺执行：tail（锚偏移量之后）含该文本 → 兑现；否则降级留守
    * （下一回合边界 / 启动重放补投）。无锚（record.sessionFile 缺席）→ 全部降级

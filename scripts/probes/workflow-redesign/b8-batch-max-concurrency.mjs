@@ -9,7 +9,7 @@
  *   前置拒绝、6 任务 peak ≤ 2 限流、不传参 peak = 6 全并行）描述的是该工具的参数
  *   语义，已无被测对象。
  * - 替代面：并发度改由 workflow 脚本自身结构表达（`Promise.all` 扇出 / 脚本侧节流），
- *   在途并发观测走 journal `step.started` / `step.settled` 计水（现行承接：并发 batch
+ *   在途并发观测走运行日志 `step.started` / `step.settled` 计水（现行承接：并发 batch
  *   见 t2-trunk-batch-abort-e2e.mjs，单点扇出绑定见 b16-real-binder-and-naming.mjs，
  *   扇出组并发数断言见 b12-overlay-viz-tokens.mjs）；运行级 / 成员级 model·thinkingLevel
  *   覆盖走 `workflow_run` 的 model/thinkingLevel 参数与脚本内 `agent({ model })`。

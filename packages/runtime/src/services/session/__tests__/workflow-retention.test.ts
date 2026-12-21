@@ -1,4 +1,4 @@
-// workflow-retention.test.ts — 终局 run 30 天留存清扫：journal 与其溢出产物同批回收。
+// workflow-retention.test.ts — 终局 run 30 天留存清扫：运行日志与其溢出产物同批回收。
 //
 // 真文件系统协作测试（mkdtemp 自建自清）→ 集成池
 // （TAIJI_TEST_INTEGRATION=1 真跑；登记表 test-guard/integration-fs-pool.json）。
@@ -38,12 +38,12 @@ afterEach(() => {
 })
 
 /** 写一条可折叠到 terminal 的最小事件流（run.created + run.settled）。 */
-function writeTerminalJournal(runId: string, settledAt: number): string {
+function writeTerminalRunLog(runId: string, settledAt: number): string {
   const path = join(runsDir, `${runId}.jsonl`)
   const lines = [
     {
       v: 1, seq: 1, ts: settledAt - 1_000, type: 'run.created',
-      runId, rootSessionId: ROOT_SID, workflowName: 'demo',
+      runId, mainSessionId: ROOT_SID, workflowName: 'demo',
       displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
     },
     { v: 1, seq: 2, ts: settledAt, type: 'run.settled', outcome: 'done' },
@@ -61,9 +61,9 @@ function writeRealSpill(runId: string): { spillRef: string; digestPath: string }
 }
 
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带回收溢出产物${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
-  it('过期 terminal run：journal + 溢出产物 + 完整性判据一并删除', () => {
+  it('过期 terminal run：运行日志 + 溢出产物 + 完整性判据一并删除', () => {
     const settledAt = NOW - TERMINAL_RUN_RETENTION_MS - 1
-    const journal = writeTerminalJournal(OLD_RUN, settledAt)
+    const runLog = writeTerminalRunLog(OLD_RUN, settledAt)
     const { spillRef, digestPath } = writeRealSpill(OLD_RUN)
     expect(existsSync(spillRef)).toBe(true)
     expect(existsSync(digestPath)).toBe(true)
@@ -71,30 +71,30 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带�
     const result = sweepWorkflowRunRetention(dir, NOW)
 
     expect(result.deleted).toEqual([OLD_RUN])
-    expect(existsSync(journal)).toBe(false)
+    expect(existsSync(runLog)).toBe(false)
     expect(existsSync(spillRef)).toBe(false)
     expect(existsSync(digestPath)).toBe(false)
     expect(result.deletedArtifacts.sort()).toEqual([spillRef.split('/').at(-1), digestPath.split('/').at(-1)].sort())
   })
 
-  it('未到期 terminal run：journal 与溢出产物都不动（留存窗口按 settledAt 判，不按 mtime）', () => {
+  it('未到期 terminal run：运行日志与溢出产物都不动（留存窗口按 settledAt 判，不按 mtime）', () => {
     const settledAt = NOW - TERMINAL_RUN_RETENTION_MS + 60_000
-    const journal = writeTerminalJournal(KEPT_RUN, settledAt)
+    const runLog = writeTerminalRunLog(KEPT_RUN, settledAt)
     const { spillRef, digestPath } = writeRealSpill(KEPT_RUN)
 
     const result = sweepWorkflowRunRetention(dir, NOW)
 
     expect(result.deleted).toEqual([])
-    expect(existsSync(journal)).toBe(true)
+    expect(existsSync(runLog)).toBe(true)
     expect(existsSync(spillRef)).toBe(true)
     expect(existsSync(digestPath)).toBe(true)
   })
 
   it('同名前缀不越界：只回收本 runId 的产物（同目录其他 run 的产物不受伤）', () => {
     const settledAt = NOW - TERMINAL_RUN_RETENTION_MS - 1
-    writeTerminalJournal(OLD_RUN, settledAt)
+    writeTerminalRunLog(OLD_RUN, settledAt)
     const old = writeRealSpill(OLD_RUN)
-    writeTerminalJournal(KEPT_RUN, NOW)
+    writeTerminalRunLog(KEPT_RUN, NOW)
     const kept = writeRealSpill(KEPT_RUN)
 
     sweepWorkflowRunRetention(dir, NOW)
@@ -105,12 +105,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带�
   })
 
   it('running / interrupted run 永不按龄清理（溢出产物同样保留）', () => {
-    const journal = join(runsDir, `${OLD_RUN}.jsonl`)
+    const runLog = join(runsDir, `${OLD_RUN}.jsonl`)
     writeFileSync(
-      journal,
+      runLog,
       `${JSON.stringify({
         v: 1, seq: 1, ts: 0, type: 'run.created',
-        runId: OLD_RUN, rootSessionId: ROOT_SID, workflowName: 'demo',
+        runId: OLD_RUN, mainSessionId: ROOT_SID, workflowName: 'demo',
         displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
       })}\n`,
       'utf8',
@@ -120,14 +120,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带�
     const result = sweepWorkflowRunRetention(dir, NOW)
 
     expect(result.deleted).toEqual([])
-    expect(result.journalsScanned).toBe(1)
-    expect(existsSync(journal)).toBe(true)
+    expect(result.runLogsScanned).toBe(1)
+    expect(existsSync(runLog)).toBe(true)
     expect(existsSync(spillRef)).toBe(true)
   })
 
   it('wp 断言：清扫后 artifacts 目录不残留任何本 run 前缀文件', () => {
     const settledAt = NOW - TERMINAL_RUN_RETENTION_MS - 1
-    writeTerminalJournal(OLD_RUN, settledAt)
+    writeTerminalRunLog(OLD_RUN, settledAt)
     writeRealSpill(OLD_RUN)
     writeRealSpill(OLD_RUN)
 
@@ -139,18 +139,18 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`records：过期终局 run 连带�
 
   it('非 sessionId 形态一级目录被跳过（ADR-0141 遍历点纪律：不进路径拼接不误扫）', () => {
     const expired = NOW - TERMINAL_RUN_RETENTION_MS - 1
-    writeTerminalJournal(OLD_RUN, expired) // 合法树：过期 terminal → 应被清扫
+    writeTerminalRunLog(OLD_RUN, expired) // 合法树：过期 terminal → 应被清扫
     const invalidNames = ['bad:sid', '.hidden', 'space id']
     for (const name of invalidNames) {
       const invalidRunsDir = join(dir, 'ext-sessions', name, 'workflow', 'runs')
       mkdirSync(invalidRunsDir, { recursive: true })
-      // 与合法树同形的过期 terminal journal——旧行为会被误扫误删，新行为必须整树跳过
+      // 与合法树同形的过期 terminal 运行日志——旧行为会被误扫误删，新行为必须整树跳过
       writeFileSync(
         join(invalidRunsDir, `${OLD_RUN}.jsonl`),
         [
           {
             v: 1, seq: 1, ts: expired - 1_000, type: 'run.created',
-            runId: OLD_RUN, rootSessionId: name, workflowName: 'demo',
+            runId: OLD_RUN, mainSessionId: name, workflowName: 'demo',
             displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
           },
           { v: 1, seq: 2, ts: expired, type: 'run.settled', outcome: 'done' },

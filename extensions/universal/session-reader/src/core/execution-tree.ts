@@ -2,12 +2,12 @@
  * [M3b U7] 嵌套执行树构建（design m3 slice DM1/DM2/DM4 + IF3/IF5 + ES1-5）。
  *
  * 与 resolveFamily（core/family.ts，flat 家族）互补：buildExecutionTree 构建任意深度
- * subagent↔workflow-call 相互嵌套的执行树，精确父子链基于 parentRecordId（M3a 落盘镜像）。
+ * subagent↔workflow-call 相互嵌套的执行树，精确父子链基于 parentSubagentId（M3a 落盘镜像）。
  *
  * 核心思路：
- * - **subagent 后代**：parentRecordId 精确链挂载（undefined→顶层 main，==父.id→挂父下）。
- *   三级数据源优先级（DM4）：① manifest.parentRecordId ② identity.data.parentRecordId
- *   ③ 都缺→undefined（顶层/flat 回退）。旧机制 record 全 undefined→全挂 main（flat-fallback）。
+ * - **subagent 后代**：parentSubagentId 精确链挂载（undefined→顶层 main，==父.id→挂父下）。
+ *   三级数据源优先级（DM4）：① manifest.parentSubagentId ② identity.data.parentSubagentId
+ *   ③ 都缺→undefined（顶层/flat 回退）。旧机制子代理全 undefined→全挂 main（flat-fallback）。
  * - **workflow-call 后代**：指针递归——读 subagent node 的 sessionFile 的 workflow-state-link
  *   → calls[].sessionFile（每个 call 作子 node）→ 递归读 call session 的 workflow-state-link
  *   （嵌套 workflow）。复用 M2 resolveWorkflows/readRunSnapshot 容错（ES4）。
@@ -36,8 +36,8 @@ import type { SessionRef, WorkflowRef } from './family.js'
 /**
  * 执行树节点（DM1）。
  *
- * children 可同时含 subagent 后代（parentRecordId 链）与 workflow-call 后代（指针递归），
- * 任意深度相互嵌套。workflow-call 节点无 record manifest（call 复用 subagent session，P-wfreuse）。
+ * children 可同时含 subagent 后代（parentSubagentId 链）与 workflow-call 后代（指针递归），
+ * 任意深度相互嵌套。workflow-call 节点无子代理 manifest（call 复用 subagent session，P-wfreuse）。
  */
 export interface ExecutionTreeNode {
   type: 'main' | 'subagent' | 'workflow-call'
@@ -52,14 +52,14 @@ export interface ExecutionTreeNode {
   /** 0=main，1=直接 subagent/直接 workflow call，2+=嵌套后代 */
   depth: number
   /** 全树共享的顶层 main session id（旧机制=直接父，版本探测区分） */
-  rootSessionId: string
-  /** 精确直接父 record id（depth=0 顶层 subagent / main 为 undefined） */
-  parentRecordId?: string
-  /** subagent 专属（manifest.agentName / identity.data.agent） */
-  agentName?: string
+  mainSessionId: string
+  /** 精确直接父子代理 id（depth=0 顶层 subagent / main 为 undefined） */
+  parentSubagentId?: string
+  /** subagent 专属（manifest.agent / identity.data.agent） */
+  agent?: string
   slug?: string
   task?: string
-  /** 仅 details 可见，不进文本渲染（formatExecutionTreeText 渲染 status/slug/agentName/task，与 SubagentRef.model 同口径） */
+  /** 仅 details 可见，不进文本渲染（formatExecutionTreeText 渲染 status/slug/agent/task，与 SubagentRef.model 同口径） */
   model?: string
   /** subagent 终态 completed/failed/running（manifest.status） */
   status?: string
@@ -97,69 +97,69 @@ const RUNID_RENDER_LIMIT = 16
 const SESSION_ID_SLICE = 8
 
 // ============================================================
-// parentRecordId 三级数据源（DM4）
+// parentSubagentId 三级数据源（DM4）
 // ============================================================
 
 /**
- * 解析单个 record 的 parentRecordId（DM4 优先级）。
+ * 解析单个子代理的 parentSubagentId（DM4 优先级）。
  *
- * ① manifest.parentRecordId（M3a 落盘后新 record，最高优先级）
- * ② identity.data.parentRecordId（session jsonl 尾行，新版本 session-runner 才写）
+ * ① manifest.parentSubagentId（M3a 落盘后新子代理，最高优先级）
+ * ② identity.data.parentSubagentId（session jsonl 尾行，新版本 session-runner 才写）
  * ③ 都缺→undefined（顶层 subagent / flat 回退）
  *
  * ② 需读 sessionFile 尾行（IO），仅在 ① 缺时触发；当前本机旧数据 ① 全缺、② 采样也全缺，
- * 绝大多数走 ③（flat 回退），M3a 落地后新 record 走 ①。
+ * 绝大多数走 ③（flat 回退），M3a 落地后新子代理走 ①。
  */
-async function resolveParentRecordId(
+async function resolveParentSubagentId(
   manifest: RecordManifest,
-): Promise<{ parentRecordId: string | undefined }> {
-  // ① manifest.parentRecordId
-  if (manifest.parentRecordId !== undefined) {
-    return { parentRecordId: manifest.parentRecordId }
+): Promise<{ parentSubagentId: string | undefined }> {
+  // ① manifest.parentSubagentId
+  if (manifest.parentSubagentId !== undefined) {
+    return { parentSubagentId: manifest.parentSubagentId }
   }
-  // ② identity.data.parentRecordId（读 sessionFile 尾行；readTailIdentity 容错返 undefined）
+  // ② identity.data.parentSubagentId（读 sessionFile 尾行；readTailIdentity 容错返 undefined）
   if (manifest.sessionFile) {
     const ident = await readTailIdentity(manifest.sessionFile)
     if (ident !== undefined) {
-      return { parentRecordId: ident.parentRecordId }
+      return { parentSubagentId: ident.parentSubagentId }
     }
   }
   // ③ 都缺
-  return { parentRecordId: undefined }
+  return { parentSubagentId: undefined }
 }
 
 // ============================================================
-// 版本探测 + 相关 record 收集（旧机制 rootSessionId 链）
+// 版本探测 + 相关子代理收集（旧机制 mainSessionId 链）
 // ============================================================
 
 /**
- * 收集属于 rootSessionId 树的所有 record（ES3 旧机制兼容）。
+ * 收集属于 mainSessionId 树的所有子代理（ES3 旧机制兼容）。
  *
- * 新机制：所有同树 record 的 rootSessionId === 顶层 main（全树共享）。
- * 旧机制：record 的 rootSessionId === 直接父 subagent 的 session id（非 main）。
+ * 新机制：所有同树子代理的 mainSessionId === 顶层 main（全树共享）。
+ * 旧机制：子代理的 mainSessionId === 直接父 subagent 的 session id（非 main）。
  *
- * BFS 从 rootSessionId 出发：每轮收 rootSessionId===当前节点 的 record，并把该 record 的
- * session id 入队（旧机制下，嵌套后代的 rootSessionId===父 session id）。新机制下 record 的
- * session id 不会是其他 record 的 rootSessionId（全=main），BFS 不扩散——兼容两种机制。
+ * BFS 从 mainSessionId 出发：每轮收 mainSessionId===当前节点 的子代理，并把该子代理的
+ * session id 入队（旧机制下，嵌套后代的 mainSessionId===父 session id）。新机制下子代理的
+ * session id 不会是其他子代理的 mainSessionId（全=main），BFS 不扩散——兼容两种机制。
  *
- * 不丢弃任何相关 record（ES3 准则：旧数据必须兼容回退）。
+ * 不丢弃任何相关子代理（ES3 准则：旧数据必须兼容回退）。
  */
 function collectRelatedRecords(
-  rootSessionId: string,
+  mainSessionId: string,
   manifests: RecordManifest[],
 ): RecordManifest[] {
   const related: RecordManifest[] = []
-  const visitedSid = new Set<string>([rootSessionId])
-  const queue: string[] = [rootSessionId]
+  const visitedSid = new Set<string>([mainSessionId])
+  const queue: string[] = [mainSessionId]
 
   while (queue.length > 0) {
     const cur = queue.shift() as string
     for (const m of manifests) {
-      if (m.rootSessionId !== cur) continue
+      if (m.mainSessionId !== cur) continue
       if (visitedSid.has(m.id)) continue
       visitedSid.add(m.id)
       related.push(m)
-      // 旧机制：m 的 session id 可能是其后代的 rootSessionId，入队继续 BFS
+      // 旧机制：m 的 session id 可能是其后代的 mainSessionId，入队继续 BFS
       const mSid = extractSessionIdFromFilename(basename(m.sessionFile))
       if (mSid !== '' && !visitedSid.has(mSid)) {
         visitedSid.add(mSid)
@@ -176,7 +176,7 @@ function collectRelatedRecords(
 
 /** 建树过程的共享可变状态（避免递归函数参数爆炸，封装为 context）。 */
 interface BuildContext {
-  rootSessionId: string
+  mainSessionId: string
   related: RecordManifest[]
   parentOf: Map<string, string | undefined>
   visitedRecord: Set<string>
@@ -196,26 +196,26 @@ interface BuildContext {
 }
 
 /**
- * 挂载 subagent 后代（parentRecordId 精确链 + flat 回退）。
+ * 挂载 subagent 后代（parentSubagentId 精确链 + flat 回退）。
  *
  * 挂载条件（任一）：
- * - parentRecordId === nodeRecordId（精确链：node 是父 subagent record）
- * - node.type==='main' && parentRecordId===undefined（顶层 subagent：父是 main；含 flat 回退）
+ * - parentSubagentId === nodeSubagentId（精确链：node 是父 subagent 子代理）
+ * - node.type==='main' && parentSubagentId===undefined（顶层 subagent：父是 main；含 flat 回退）
  *
- * 旧机制 record 全 parentRecordId===undefined → 全挂 main（flat-fallback 的体现）。
+ * 旧机制子代理全 parentSubagentId===undefined → 全挂 main（flat-fallback 的体现）。
  * 递归挂载嵌套后代（visitedRecord 防环 ES1，MAX_DEPTH 截断 ES2）。
  */
 async function attachSubagentChildren(
   ctx: BuildContext,
   node: ExecutionTreeNode,
-  nodeRecordId: string | undefined,
+  nodeSubagentId: string | undefined,
 ): Promise<void> {
   for (const m of ctx.related) {
     const pid = ctx.parentOf.get(m.id)
-    const isPreciseChild = pid !== undefined && pid === nodeRecordId
+    const isPreciseChild = pid !== undefined && pid === nodeSubagentId
     const isTopLevel = node.type === 'main' && pid === undefined
     if (!isPreciseChild && !isTopLevel) continue
-    // 环检测（ES1）：m 应挂此节点但已挂他处（坏数据多父/parentRecordId 环）→ 标 truncated 跳过
+    // 环检测（ES1）：m 应挂此节点但已挂他处（坏数据多父/parentSubagentId 环）→ 标 truncated 跳过
     if (ctx.visitedRecord.has(m.id)) {
       ctx.truncated = true
       continue
@@ -233,9 +233,9 @@ async function attachSubagentChildren(
       sessionId: sid,
       sessionFile: m.sessionFile,
       depth: node.depth + 1,
-      rootSessionId: ctx.rootSessionId,
-      parentRecordId: pid,
-      agentName: m.agentName,
+      mainSessionId: ctx.mainSessionId,
+      parentSubagentId: pid,
+      agent: m.agent,
       slug: m.slug,
       task: m.task,
       model: m.model,
@@ -245,7 +245,7 @@ async function attachSubagentChildren(
     node.children.push(child)
     ctx.totalNodes++
     if (child.depth > ctx.maxDepth) ctx.maxDepth = child.depth
-    // 递归挂该 subagent 的后代（parentRecordId 链）
+    // 递归挂该 subagent 的后代（parentSubagentId 链）
     await attachSubagentChildren(ctx, child, m.id)
   }
 }
@@ -256,7 +256,7 @@ async function attachSubagentChildren(
  * 读 node.sessionFile 的 workflow-state-link（resolveWorkflows）→ 每个 call 作 workflow-call
  * 子 node → 递归读 call session 的 workflow-state-link（嵌套 workflow）。
  *
- * workflow-call 不挂 subagent 后代（parentRecordId 总指向 subagent 链，TC-m3b-nested-tree
+ * workflow-call 不挂 subagent 后代（parentSubagentId 总指向 subagent 链，TC-m3b-nested-tree
  * 确认 C 挂 A 不挂 B）。复用 resolveWorkflows/readRunSnapshot 容错（ES4，wf-state GC→calls=[]）。
  * expandedSessions 在 call 循环检测环（call.sessionFile 已是某祖先 node 的 session→指针成环，ES1）。
  */
@@ -269,7 +269,7 @@ async function attachWorkflowChildren(ctx: BuildContext, node: ExecutionTreeNode
   }
 
   // resolveWorkflows 需 sessionIdToPath（node.sessionId → sessionFile）；[B11④] workflow2
-  // journal 直扫发现并联（runId 去重，workflow2 优先——调用链入边同源合并）。
+  // 运行日志直扫发现并联（runId 去重，workflow2 优先——调用链入边同源合并）。
   const sessionIdToPath = new Map<string, string>([[node.sessionId, node.sessionFile]])
   const pathToRef = new Map<string, SessionRef>()
   const runsDir = workflow2RunsDirOf(ctx.agentDir, node.sessionId)
@@ -284,8 +284,8 @@ async function attachWorkflowChildren(ctx: BuildContext, node: ExecutionTreeNode
   }
 
   // MF-1 跨集合去重：收集本节点已有的 subagent 直接子节点 sessionFile。call session 在新机制下
-  // 同时被 parentRecordId 链（作 subagent 子节点）与 workflow 指针（作 workflow-call 子节点）命中，
-  // 两套去重集合（visitedRecord record id 维度 / expandedSessions sessionFile 维度）键空间不同会双重挂载。
+  // 同时被 parentSubagentId 链（作 subagent 子节点）与 workflow 指针（作 workflow-call 子节点）命中，
+  // 两套去重集合（visitedRecord 子代理 id 维度 / expandedSessions sessionFile 维度）键空间不同会双重挂载。
   // 仅对「同一父节点」去重——目标已是本节点 subagent 子节点时跳过 wf-call（非环，不标 truncated）；
   // 不同父节点的交叉引用（如环 A→B→A）不受影响，保留以触发环检测（设计 §4.1 场景 3「每个 call session 只出现一次」）。
   const subagentChildFiles = new Set<string>()
@@ -317,7 +317,7 @@ async function attachWorkflowChildren(ctx: BuildContext, node: ExecutionTreeNode
         stateFile: wf.stateFile,
         sessionFile: call.fileName,
         depth: node.depth + 1,
-        rootSessionId: ctx.rootSessionId,
+        mainSessionId: ctx.mainSessionId,
         children: [],
       }
       node.children.push(child)
@@ -353,60 +353,60 @@ async function attachWorkflowChildrenOfTree(
  * 从任意节点（main 或 subagent）构建嵌套执行树（IF3 + 设计 §5.5「任意节点子树可切」）。
  *
  * 两种 root 形态：
- * - **main root**（无 manifest 匹配 sessionFile）：按 rootSessionId 链收全树（版本探测 +
+ * - **main root**（无 manifest 匹配 sessionFile）：按 mainSessionId 链收全树（版本探测 +
  *   旧机制兼容），root 节点 type='main'，attachSubagentChildren 从 undefined 挂顶层 subagent。
  *   mainSessionFile 参数（MF-1）：main session 自身发起的 workflow run 也要进树——main root
  *   节点填 sessionFile 后 attachWorkflowChildren 才能读到其 workflow-state-link（否则
  *   workflow-call 分支对无 sessionFile 节点直接 return，main 的 workflow run 永不入树）。
- * - **subagent root**（有 manifest 且 sessionFile 含 rootSessionId，MF-2）：root 节点 type='subagent'
- *   携带 manifest 元数据；复用其 rootSessionId（新机制=顶层 main）拉全树记录，再由
- *   attachSubagentChildren 按 parentRecordId 链只挂该 subagent 的后代（§5.5 决策五）。
+ * - **subagent root**（有 manifest 且 sessionFile 含 mainSessionId，MF-2）：root 节点 type='subagent'
+ *   携带 manifest 元数据；复用其 mainSessionId（新机制=顶层 main）拉全树记录，再由
+ *   attachSubagentChildren 按 parentSubagentId 链只挂该 subagent 的后代（§5.5 决策五）。
  *
- * 流程：① listRecordManifests 扫所有 record；② 探测 root 形态 + collectRelatedRecords 收集；
- * ③ resolveParentRecordId 解析每节点 parentRecordId（DM4 三级）；④ subagent 后代按 parentRecordId
+ * 流程：① listRecordManifests 扫所有子代理；② 探测 root 形态 + collectRelatedRecords 收集；
+ * ③ resolveParentSubagentId 解析每节点 parentSubagentId（DM4 三级）；④ subagent 后代按 parentSubagentId
  * 精确链挂载；⑤ workflow-call 后代指针递归（resolveWorkflows）；⑥ visited Set 防环 + MAX_DEPTH 截断。
  *
  * 错误契约（ES1-5）全容错：环/深度超限截断标 truncated 不抛错；wf-state GC→children=[]；
- * 无后代→单节点树（totalNodes=1）。绝不丢弃 record。
+ * 无后代→单节点树（totalNodes=1）。绝不丢弃子代理。
  */
 export async function buildExecutionTree(
-  rootSessionId: string,
+  mainSessionId: string,
   agentDir: string,
   /** main session .jsonl 绝对路径（MF-1：main root 填 sessionFile 使 main 的 workflow run 可读）。 */
   mainSessionFile?: string,
 ): Promise<ExecutionTree> {
   const manifests = await listRecordManifests(agentDir)
 
-  // MF-2：探测 root 是否为 subagent（有 manifest 且 sessionFile 文件名含 rootSessionId）。
-  // subagent root 时按 parentRecordId 链切子树；main root 时按 rootSessionId 链收全树。
+  // MF-2：探测 root 是否为 subagent（有 manifest 且 sessionFile 文件名含 mainSessionId）。
+  // subagent root 时按 parentSubagentId 链切子树；main root 时按 mainSessionId 链收全树。
   const rootManifest = manifests.find(
-    (m) => extractSessionIdFromFilename(basename(m.sessionFile)) === rootSessionId,
+    (m) => extractSessionIdFromFilename(basename(m.sessionFile)) === mainSessionId,
   )
 
-  // ①② 收集相关 record：subagent root 复用其 rootSessionId（新机制=顶层 main）拉全树记录，
-  // 再由 attachSubagentChildren 按 parentRecordId 链只挂该 subagent 的后代（§5.5）；
-  // main root 直接用 rootSessionId 收全树。旧机制 subagent root 无精确链 → 单节点（已知局限，§10）。
-  const collectRoot = rootManifest?.rootSessionId || rootSessionId
+  // ①② 收集相关子代理：subagent root 复用其 mainSessionId（新机制=顶层 main）拉全树记录，
+  // 再由 attachSubagentChildren 按 parentSubagentId 链只挂该 subagent 的后代（§5.5）；
+  // main root 直接用 mainSessionId 收全树。旧机制 subagent root 无精确链 → 单节点（已知局限，§10）。
+  const collectRoot = rootManifest?.mainSessionId || mainSessionId
   const related = collectRelatedRecords(collectRoot, manifests)
 
-  // ③ 解析每节点 parentRecordId（三级数据源）+ 探测 sourceMode
+  // ③ 解析每节点 parentSubagentId（三级数据源）+ 探测 sourceMode
   const parentOf = new Map<string, string | undefined>()
   let hasPreciseLink = false
   for (const m of related) {
-    const { parentRecordId } = await resolveParentRecordId(m)
-    parentOf.set(m.id, parentRecordId)
-    if (parentRecordId !== undefined) hasPreciseLink = true
+    const { parentSubagentId } = await resolveParentSubagentId(m)
+    parentOf.set(m.id, parentSubagentId)
+    if (parentSubagentId !== undefined) hasPreciseLink = true
   }
-  // sourceMode（ES5）：无 record → precise（确定无后代）；有 record 但全无 parentRecordId →
+  // sourceMode（ES5）：无子代理 → precise（确定无后代）；有子代理但全无 parentSubagentId →
   // flat-fallback（旧机制回退）；有任何精确链 → precise。
   const sourceMode: 'precise' | 'flat-fallback' =
     related.length > 0 && !hasPreciseLink ? 'flat-fallback' : 'precise'
 
-  // ctx.rootSessionId：subagent root 用其 manifest.rootSessionId（顶层 main），使后代节点的
-  // rootSessionId 字段仍指向全树共享的顶层 main（字段语义不变）。
-  const ctxRootSessionId = rootManifest?.rootSessionId || rootSessionId
+  // ctx.mainSessionId：subagent root 用其 manifest.mainSessionId（顶层 main），使后代节点的
+  // mainSessionId 字段仍指向全树共享的顶层 main（字段语义不变）。
+  const ctxMainSessionId = rootManifest?.mainSessionId || mainSessionId
   const ctx: BuildContext = {
-    rootSessionId: ctxRootSessionId,
+    mainSessionId: ctxMainSessionId,
     related,
     parentOf,
     visitedRecord: new Set<string>(),
@@ -419,19 +419,19 @@ export async function buildExecutionTree(
 
   // root 节点：subagent root → 携带 manifest 元数据的 subagent 节点（MF-2）；否则 main 节点
   let root: ExecutionTreeNode
-  let rootRecordId: string | undefined
+  let rootSubagentId: string | undefined
   if (rootManifest) {
-    rootRecordId = rootManifest.id
+    rootSubagentId = rootManifest.id
     // 防 root 自身被当后代重挂（环/坏数据多父）
     ctx.visitedRecord.add(rootManifest.id)
     root = {
       type: 'subagent',
-      sessionId: rootSessionId,
+      sessionId: mainSessionId,
       sessionFile: rootManifest.sessionFile,
       depth: 0,
-      rootSessionId: ctxRootSessionId,
-      parentRecordId: parentOf.get(rootManifest.id),
-      agentName: rootManifest.agentName,
+      mainSessionId: ctxMainSessionId,
+      parentSubagentId: parentOf.get(rootManifest.id),
+      agent: rootManifest.agent,
       slug: rootManifest.slug,
       task: rootManifest.task,
       model: rootManifest.model,
@@ -441,21 +441,21 @@ export async function buildExecutionTree(
   } else {
     root = {
       type: 'main',
-      sessionId: rootSessionId,
+      sessionId: mainSessionId,
       // MF-1：main root 携带 sessionFile（调用方传入），否则 attachWorkflowChildren 对无
       // sessionFile 节点直接 return，main 自身发起的 workflow run 永远进不了执行树。
       // falsy 归一为 undefined：调用方的「路径不可得」哨兵是空串（zcode family 路由
       // 反查未命中），root 节点 details 不携带 sessionFile:"" 这类非路径占位值。
       sessionFile: mainSessionFile || undefined,
       depth: 0,
-      rootSessionId,
+      mainSessionId,
       children: [],
     }
   }
 
-  // 主流程：先挂 subagent 后代（parentRecordId 链，subagent root 从 rootRecordId 挂其后代），
+  // 主流程：先挂 subagent 后代（parentSubagentId 链，subagent root 从 rootSubagentId 挂其后代），
   // 再遍历整树挂 workflow 后代
-  await attachSubagentChildren(ctx, root, rootRecordId)
+  await attachSubagentChildren(ctx, root, rootSubagentId)
   await attachWorkflowChildrenOfTree(ctx, root)
 
   return {
@@ -488,7 +488,7 @@ export function formatExecutionTreeText(tree: ExecutionTree): string {
   // 头部摘要
   const modeLabel =
     tree.sourceMode === 'precise'
-      ? 'precise（parentRecordId 精确链）'
+      ? 'precise（parentSubagentId 精确链）'
       : 'flat-fallback（旧机制扁平回退）'
   lines.push(
     `execution tree: ${tree.totalNodes} node(s) · maxDepth ${tree.maxDepth} · ${modeLabel}${
@@ -509,7 +509,7 @@ export function formatExecutionTreeText(tree: ExecutionTree): string {
     }
     if (node.status) parts.push(`[${node.status}]`)
     if (node.slug) parts.push(`slug=${node.slug}`)
-    if (node.agentName) parts.push(`agent=${node.agentName}`)
+    if (node.agent) parts.push(`agent=${node.agent}`)
     if (node.task) parts.push(`· ${truncate(node.task, TASK_RENDER_LIMIT)}`)
     lines.push(parts.join(' '))
     const childIndent = indent + '  '

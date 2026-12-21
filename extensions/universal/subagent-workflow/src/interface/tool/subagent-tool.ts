@@ -314,7 +314,7 @@ CRITICAL — executionMode "sequential": multiple \`subagent_start\` calls in th
     promptSnippet: "Change a subagent's or workflow run's model and thinking depth",
     description: `Change the model and thinking depth of a subagent record (subagentId) or a whole workflow run (runId).
 
-Rules:\n- model is required; an unknown model fails before anything changes.\n- omit thinkingLevel → the model's highest available level.\n- a thinkingLevel the model does not support → that model's highest available level.\n\nEffect:\n- Running subagent: the model switches immediately. The thinking level is RECORDED and applies to the next run — the reply reports the live thinking level separately when it differs.\n- Idle/finished subagent: both are recorded and apply to the next run (send it a message to start one).\n- Workflow run: forwarded to every member; not-yet-dispatched steps inherit the run-level override. Terminal runs are rejected. Actively running workflow runs are rejected up front (no member forwarding, nothing written) — while a run is live its journal is owned by the engine writer; hot-switch it via the taiji model-switch channel (engine-side), or wait until the run is interrupted/finished. Interrupted runs are switchable here; a run still held by this process's engine (recently interrupted) is routed to the engine writer automatically.\n\n## Example\n{"subagentId":"sa-...","model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}\n{"runId":"wf-...","model":"anthropic/claude-sonnet-5"}`,
+Rules:\n- model is required; an unknown model fails before anything changes.\n- omit thinkingLevel → the model's highest available level.\n- a thinkingLevel the model does not support → that model's highest available level.\n\nEffect:\n- Running subagent: the model switches immediately. The thinking level is RECORDED and applies to the next run — the reply reports the live thinking level separately when it differs.\n- Idle/finished subagent: both are recorded and apply to the next run (send it a message to start one).\n- Workflow run: forwarded to every member; not-yet-dispatched steps inherit the run-level override. Terminal runs are rejected. Actively running workflow runs are rejected up front (no member forwarding, nothing written) — while a run is live its run log is owned by the engine writer; hot-switch it via the taiji model-switch channel (engine-side), or wait until the run is interrupted/finished. Interrupted runs are switchable here; a run still held by this process's engine (recently interrupted) is routed to the engine writer automatically.\n\n## Example\n{"subagentId":"sa-...","model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}\n{"runId":"wf-...","model":"anthropic/claude-sonnet-5"}`,
     promptGuidelines: [
       "Exactly one of subagentId or runId is required — get ids from subagent_start / subagent_manage list / workflow_control status, never guess them.",
       "A recorded (not yet effective) switch is not a failure — the reply says which case applies; do not re-issue the call.",
@@ -417,7 +417,7 @@ const executeSubagentStart: SubagentStartExecuteCb = async (
   const service = assertServiceAvailable();
 
   // 路径类参数检查（三通道对称审查 + MF-13）：skillPath/cwd 在进入 handler 前
-  // immediate throw，不产生半启动 record（与 action 枚举检查同风格）。
+  // immediate throw，不产生半启动子代理（与 action 枚举检查同风格）。
   if (params.skillPath !== undefined) assertSafeStartPath(params.skillPath, "skillPath");
   if (params.cwd !== undefined) assertSafeStartPath(params.cwd, "cwd");
 
@@ -503,7 +503,7 @@ const executeSubagentMessage: SubagentMessageExecuteCb = async (
  */
 const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, params) => {
   const service = assertServiceAvailable();
-  const { recordId, runId } = resolveSetModelTargetIds(params);
+  const { subagentId, runId } = resolveSetModelTargetIds(params);
   const modelService = requireModelConfigService();
   // 四象限前置裁决：模型必填（变量名即约束——档位单给无意义）；档位缺省或不可用 →
   // 该模型最高可用档。模型不存在 / 无凭据在此抛出（不产生任何写入）；core setModel
@@ -515,7 +515,7 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
   const modelRef = `${resolved.model.provider}/${resolved.model.id}`;
   const thinkingLevel = resolved.thinkingLevel;
 
-  const { target, idLabel } = resolveSetModelTarget(service, recordId, runId);
+  const { target, idLabel } = resolveSetModelTarget(service, subagentId, runId);
   const reply = await service.setModel(
     target,
     { provider: resolved.model.provider, modelId: resolved.model.id },
@@ -538,7 +538,7 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
     throw new Error(`subagent_set_model: ${chat.message}`);
   }
   if (chat.kind === "recorded") {
-    return renderRecordedSetModelReply(idLabel, modelRef, thinkingSeg, thinkingLevel, chat.notice, recordId);
+    return renderRecordedSetModelReply(idLabel, modelRef, thinkingSeg, thinkingLevel, chat.notice, subagentId);
   }
 
   // effective：模型已热切（读回值，pi 可能替换同族条目）；档位由 pi 切模型时联动重设，
@@ -549,25 +549,25 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
     thinkingLevel,
     effectiveRef,
     chat.effectiveThinkingLevel,
-    recordId,
+    subagentId,
   );
 };
 
 /** subagent_set_model 目标 id 提取 + 恰好一个互斥裁决（空串视为缺省）。 */
 function resolveSetModelTargetIds(params: Static<typeof SubagentSetModelParams>): {
-  recordId: string | undefined;
+  subagentId: string | undefined;
   runId: string | undefined;
 } {
-  const recordId =
+  const subagentId =
     typeof params.subagentId === "string" && params.subagentId !== "" ? params.subagentId : undefined;
   const runId = typeof params.runId === "string" && params.runId !== "" ? params.runId : undefined;
-  if ((recordId === undefined) === (runId === undefined)) {
+  if ((subagentId === undefined) === (runId === undefined)) {
     throw new Error(
       "subagent_set_model: exactly one of subagentId (chat subagent) or runId (workflow run) is required. " +
         "Get ids from subagent_start / subagent_manage {\"action\":\"list\"} / workflow_control status.",
     );
   }
-  return { recordId, runId };
+  return { subagentId, runId };
 }
 
 /** modelService 缺席 fail-fast（root cause = session_start assembly 失败）。 */
@@ -585,13 +585,13 @@ function requireModelConfigService(): NonNullable<ReturnType<typeof getModelConf
 /** 域分流目标构造：chat 记录（经 chatActions 校验可达）或 workflow-run id。 */
 function resolveSetModelTarget(
   service: SubagentService,
-  recordId: string | undefined,
+  subagentId: string | undefined,
   runId: string | undefined,
 ): { target: ModelSwitchTarget; idLabel: string } {
-  const target: ModelSwitchTarget = recordId !== undefined
-    ? { domain: "chat", record: service.chatActions.getRecordForAction(recordId) }
+  const target: ModelSwitchTarget = subagentId !== undefined
+    ? { domain: "chat", record: service.chatActions.getRecordForAction(subagentId) }
     : { domain: "workflow-run", runId: runId as string };
-  const idLabel = recordId ?? (runId as string);
+  const idLabel = subagentId ?? (runId as string);
   return { target, idLabel };
 }
 
@@ -628,7 +628,7 @@ function renderRecordedSetModelReply(
   thinkingSeg: string,
   thinkingLevel: string | undefined,
   notice: string,
-  recordId: string | undefined,
+  subagentId: string | undefined,
 ): AgentToolResult<SubagentSetModelDetails> {
   const summary = `${idLabel} model → ${modelRef}${thinkingSeg} (recorded, applies next run)`;
   return {
@@ -637,7 +637,7 @@ function renderRecordedSetModelReply(
       action: "set-model" as const,
       summary,
       scope: "recorded" as const,
-      ...(recordId !== undefined ? { subagentId: recordId } : {}),
+      ...(subagentId !== undefined ? { subagentId: subagentId } : {}),
       model: modelRef,
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     },
@@ -650,7 +650,7 @@ function renderEffectiveSetModelReply(
   thinkingLevel: string | undefined,
   effectiveRef: string,
   liveThinking: string,
-  recordId: string | undefined,
+  subagentId: string | undefined,
 ): AgentToolResult<SubagentSetModelDetails> {
   const sameThinking = thinkingLevel === undefined || thinkingLevel === liveThinking;
   const summary = sameThinking
@@ -662,7 +662,7 @@ function renderEffectiveSetModelReply(
       action: "set-model" as const,
       summary,
       scope: "effective" as const,
-      ...(recordId !== undefined ? { subagentId: recordId } : {}),
+      ...(subagentId !== undefined ? { subagentId: subagentId } : {}),
       model: effectiveRef,
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     },

@@ -41,10 +41,9 @@ import { unbindCanvasOnSessionDeleted } from './services/canvas/canvas-service.j
 import { findPiExecutable } from './infra/pi/find-pi-executable.js'
 import { GenStatsService } from './services/session/gen-stats-service.js'
 import { createSessionDeliveryRegistry, createDiskDeliveryStoreForSession } from './services/session/session-delivery-registry.js'
+import { createOutboxStore } from './services/session/outbox-store.js'
 import { createMessageManageService } from './services/session/message-manage-service.js'
 // u4（delivery-ownership-kernel D4②）：compaction 掐断 turn 的续跑判定（新模块，无状态单例）。
-// u4 追加项（A5/V5）：reattach restore 包装——先建投递运行时再触发对账（reconcile 无运行时即 no-op）。
-import { createReattachRestore } from './services/session/reattach-delivery-trigger.js'
 // notify-once U3（组合根接线，实施计划偏差 D-1）：ClaimLedger 构造 + settle/死亡路径；
 // 词形映射、respond 回执与死亡收尾序列助手自 session-manager-handler 模块复用（各自单点）。
 // 债权账本（v13.1 D3：markInjected 锚 = registry onDispatchAccepted 桥接，组合根只透传 meta；
@@ -84,11 +83,11 @@ import { getDataDir, getDefaultSessionDir } from '@taiji/shared/paths'
 import { sweepWorkflowRunRetention } from './services/session/workflow-retention.js'
 import { initLogger, closeLogger, logger } from './infra/logger.js'
 import { probeSingleInstance, registerRuntimeInstance } from './infra/single-instance-guard.js'
-// u1b（crash-forensics-and-watchdog D1）runtime journal 单例。初始化是组合根职责（与
-// initLogger 同形态：模块级单例 + 未初始化 no-op）——不初始化则 getCrashJournal()
+// u1b（crash-forensics-and-watchdog D1）runtime 运行日志单例。初始化是组合根职责（与
+// initLogger 同形态：模块级单例 + 未初始化 no-op）——不初始化则 getCrashLog()
 // 恒返回 no-op，pi-respawn / message-bus 检查 / session 生命周期的全部 runtime 侧
 // 事件静默丢弃（crashes/runtime.jsonl 永不创建）。close 挂点属 shutdown 链（u7c）。
-import { initCrashJournal, closeCrashJournal } from './infra/crash-journal.js'
+import { initCrashLog, closeCrashLog } from './infra/crash-log.js'
 import { appendProcessEscapeLog, isContainedStreamError } from './infra/system/uncaught-policy.js'
 // B5（memory-leak-remediation §3.2-B5）：sessionData 软删除实现——经 ITrash port
 // （services/ports/trash.ts）由组合根注入 SessionDataStore（三层约束 C-comm-03：
@@ -123,7 +122,7 @@ import * as fs from 'node:fs'
 import { ExtensionService } from './services/extension-service.js'
 import { SkillRegistry } from './services/skill-registry.js'
 // [A1 接线] skill 注入映射源（D7 切源）：delivery registry 的 SkillInjector 与
-// dispatcher/records 共用 sessionService 的晚绑定源（见下方 bindSkillMappingSource）。
+// dispatcher/子代理共用 sessionService 的晚绑定源（见下方 bindSkillMappingSource）。
 import { SkillInjector } from './services/session/skill-injector.js'
 import { PluginRegistry } from './services/plugin-service/plugin-registry.js'
 import { PluginService } from './services/plugin-service/plugin-service.js'
@@ -491,8 +490,8 @@ async function main(): Promise<void> {
   // 非权威，supervisor runtime.port 通道并行）。
   registerRuntimeInstance(getDataDir(), port)
 
-  // 旧域 startup sweep（record 域孤儿 run 收编）随 workflow 终态重写退役：run 域
-  // 持久化收敛到 workflow2 单文件 journal，启动收编由下方 retention 清扫与 extension
+  // 旧域 startup sweep（子代理域孤儿 run 收编）随 workflow 终态重写退役：run 域
+  // 持久化收敛到 workflow2 单文件运行日志，启动收编由下方 retention 清扫与 extension
   // 侧 session-lifecycle 的 startupSweep 承接（同一 ADR-0122 判定层语义）。
 
   // [B11⑤] workflow run 终局留存清扫（30 天过期 terminal 删除；running/interrupted 永
@@ -503,22 +502,22 @@ async function main(): Promise<void> {
     const retention = sweepWorkflowRunRetention(getDataDir())
     if (retention.deleted.length > 0 || retention.keptUnreadable > 0) {
       logger.info(
-        `[workflow-retention] swept ${retention.journalsScanned} journals across ${retention.sessionTrees} session trees; deleted=${retention.deleted.length} expired-terminal, kept-unreadable=${retention.keptUnreadable}`,
+        `[workflow-retention] swept ${retention.runLogsScanned} runLogs across ${retention.sessionTrees} session trees; deleted=${retention.deleted.length} expired-terminal, kept-unreadable=${retention.keptUnreadable}`,
       )
     }
   } catch (err) {
     logger.warn(`[workflow-retention] sweep failed (non-blocking): ${err instanceof Error ? err.message : String(err)}`)
   }
 
-  // u1b（crash-forensics-and-watchdog D1）：runtime journal 单例初始化。位置与时序对齐上方
+  // u1b（crash-forensics-and-watchdog D1）：runtime 运行日志单例初始化。位置与时序对齐上方
   // initLogger（同处于组合根最早期、数据目录 getDataDir() 可用性已由 initLogger 验证）；
   // 必须在任何 service 可能 append 之前——pi-respawn 的 auto-respawn 四态、message-bus
-  // 检查的 frame-truncated/registry-miss、session 生命周期事件全部经 getCrashJournal()
+  // 检查的 frame-truncated/registry-miss、session 生命周期事件全部经 getCrashLog()
   // 单例落 `<dataDir>/logs/crashes/runtime.jsonl`。幂等；目录创建失败降级 no-op
-  // （旁路设施故障不放大为调用链故障，见 crash-journal.ts 契约）。第二参注入 logger
-  // 单例作留痕出口（write 失败 / endAndAwait 超时 warn/error）——crash-journal 不
-  // import logger，logger → crash-journal 单向（循环依赖零容忍，C-comm-01）。
-  initCrashJournal(getDataDir(), logger)
+  // （旁路设施故障不放大为调用链故障，见 crash-log.ts 契约）。第二参注入 logger
+  // 单例作留痕出口（write 失败 / endAndAwait 超时 warn/error）——crash-log 不
+  // import logger，logger → crash-log 单向（循环依赖零容忍，C-comm-01）。
+  initCrashLog(getDataDir(), logger)
 
   // S1-W1：token 解析在 initLogger 之后（fail-closed warning 落盘）、server 构造之前。
   const runtimeToken = resolveRuntimeToken()
@@ -972,7 +971,7 @@ async function main(): Promise<void> {
   const suppressedDeaths = new Set<string>()
 
   // @data-owner #45（data-source-registry.md）：session-manager 通知债权账本（notify-once
-  // U2）——内部 Map 族（records 主账 + bySession/byParent 索引 + settle/death/undelivered
+  // U2）——内部 Map 族（子代理主账 + bySession/byParent 索引 + settle/death/undelivered
   // 计数器）为 runtime 内存态，唯一写入口 = ClaimLedger 方法族，空值语义与已知代价见主表 #45。
   const claimLedger = createClaimLedger()
 
@@ -1157,7 +1156,8 @@ async function main(): Promise<void> {
         notifySummaryUpsert: (sid) => summaryPublisherRef.current?.notifySessionChanged(sid, 'structural'),
       }),
       // W7：标量实例失效接线（延迟解析——interpreter 构造时实例尚未注册，见 opts 类型注释）。
-      thinkingLevelState: () => sessionService.getScalarReplicatedStates(sessionId)?.thinkingLevel,
+      // message-domain 单快照改造：thinking_level_changed 事件失效 scalars 单快照实例。
+      thinkingLevelState: () => sessionService.getScalarReplicatedStates(sessionId)?.scalars,
       executeHooks: (hookType, context) => pluginService.executeHooks(hookType, {
         pluginId: '',
         hookType: hookType as import('./services/plugin-service/plugin-types.js').HookType,
@@ -1188,28 +1188,28 @@ async function main(): Promise<void> {
       onTraceSync: (sid, trigger) => {
         sessionService.syncTraceEntries(sid, trigger)
       },
-      // W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
-      // workflow-record）到达 → 派生缓存失效。sessionService 同
+      // W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
+      // workflow-子代理）到达 → 派生缓存失效。sessionService 同
       // thinkingLevelState 的延迟解析模式（createAdapter 闭包先于 sessionService 构造，
       // 调用发生在 session 创建后，引用恒就绪）。
       onRecordEntriesInvalidated: (sid, customType) => {
         sessionService.invalidateRecordEntries(sid, customType)
         // AP-4（U2）：plugin 订阅路径——custom entry 失效信号按 (sessionId, customType)
         // 双匹配订阅注册表，命中者定向 notify 对应 Worker；无订阅者零开销。
-        // record 三族早退门在 invalidateRecordEntries 内部保留，本路径不受扰。
+        // 子代理三族早退门在 invalidateRecordEntries 内部保留，本路径不受扰。
         pluginService.notifyEntryInvalidation(sid, customType)
       },
-      // [reload-closeout D2] 送达水位对账路径（agent_settled，fire-and-forget）：重跑 record
+      // [reload-closeout D2] 送达水位对账路径（agent_settled，fire-and-forget）：重跑子代理
       // 派生管线，发布门 = 已发布快照水位——检查/发布门处丢的帧下轮触发必补发（回调
       // 内部自带扫描域门与 inflight 合并，不阻塞 interpret 批次；agent_settled 边沿单路径，
       // 15s 定时兜底已随 ADR-0122 退役，见 session-records.ts 退役登记）。
       onRecordReconcile: (sid) => {
         sessionService.reconcileRecordEntries(sid)
       },
-      // [B11① 尾帧收敛边沿] workflow-result 通知 / workflow 工具结束边沿 → run 域 journal
-      // 事件源核对（推送尾帧丢失后的确定性收敛点；实现见 session-records.reconcileWorkflowJournal）。
-      onWorkflowJournalReconcile: (sid) => {
-        sessionService.reconcileWorkflowJournal(sid)
+      // [B11① 尾帧收敛边沿] workflow-result 通知 / workflow 工具结束边沿 → run 域运行日志
+      // 事件源核对（推送尾帧丢失后的确定性收敛点；实现见 session-records.reconcileWorkflowRunLog）。
+      onWorkflowRunLogReconcile: (sid) => {
+        sessionService.reconcileWorkflowRunLog(sid)
       },
       // W1（fix-chat-flow-order 探针 ②）：agent_settled（run 级联结束，晚于 pi finally 的
       // bash 落盘 flush）→ dispatcher 按序发布 per-session bash 待落列（D2 双分支延迟）。
@@ -1321,6 +1321,8 @@ async function main(): Promise<void> {
     recordWorkspace: (cwd) => workspaceService.record(cwd),
     // 磁盘投递记录装配（统一投递波 4，§3.8 文本行）：每 session 一个磁盘 DeliveryStore
     //（受理前 persist / 终局 ack / reattach 重放），路径经 getDataDir() 动态推导。
+    // [消息域 L3] 保留：旧磁盘记录只读兼容层（close 回执 countUnsettledOf 计数与子代理
+    // chat promise 域读侧），与 outbox 两态持久层并存，不承载未送达语义。
     createDeliveryStore: (sid) => createDiskDeliveryStoreForSession(sid),
     // artifact 评论投递回执桥：delivered/非 checked rejected 按评论块裸标记回查 deliveryId；
     // checked 路径 rejected 经 registry onDeliveryRejected 直接带 id 桥入。
@@ -1332,6 +1334,12 @@ async function main(): Promise<void> {
     onDeliveryRejected: (sid, deliveryId, reason) => {
       void commentService.onDeliveryRejected(sid, deliveryId, reason)
     },
+    // [消息域 L3] outbox 存储装配：未送达消息的唯一持久形态（每 session 一个 outbox.json，
+    // pending 数组 + lastDelivered 单槽）。单实例注入（load/save 自带 sessionId 参数）；
+    // registry 侧 verifyOutboxOnStartup 内部消费（takeStartupPlan 单槽校验 +
+    // createOutboxPresenceProbe pi entries 存在性探测），restore 完成边沿触发（session-service
+    // respawn restore 内核尾部）。
+    outboxStore: createOutboxStore(),
     // [A2 D-A2-2] skillNotice 广播通道（deliverText 注入的 notice 发布用）；组合根
     // messageBus 恒就绪，getter 形态与 SessionRecordsDeps 装配同款。
     getMessageBus: () => messageBus,
@@ -1365,7 +1373,7 @@ async function main(): Promise<void> {
       await service.archive(sid)
     },
   },
-  // [A1 接线] skill 注入映射源与 dispatcher/records 共源（sessionService.skillSource
+  // [A1 接线] skill 注入映射源与 dispatcher/子代理共源（sessionService.skillSource
   // 晚绑定占位——下方 SkillRegistry 构造后 bind，三个注入挂点一份映射源，D7 单权威）。
   new SkillInjector(sessionService.skillMappingSource))
   // [MF-1-7 装配收编] 投递注册表后置注入 SessionService（转发给 dispatcher 受理路径 + revoke
@@ -1456,7 +1464,7 @@ async function main(): Promise<void> {
   pluginService.setSessionService(sessionService)
   // [U7 插件镜像重建 + MF-1-7 装配收编] 撤回信号广播路径后置注入（原
   // setActiveRevocationSignalNotifier 活动槽已删除，经 SessionService setter 显式流转给
-  // revoke 编排）：RevokeOrchestrator 派生态失效时点（树回退确认后，与 records 失效路径恒配对）
+  // revoke 编排）：RevokeOrchestrator 派生态失效时点（树回退确认后，与子代理失效路径恒配对）
   // 按 (sessionId, 'taiji:revoked') 双匹配命中插件订阅注册表定向 notify（scheduler-manager
   // 据此丢弃累计镜像全量重建）。
   sessionService.setRevocationSignalNotifier((sessionId) => {
@@ -2022,7 +2030,7 @@ async function main(): Promise<void> {
       const unsettledClaims = claimLedger.count()
       if (unsettledClaims > 0) {
         console.warn(
-          `[notify-claims] runtime shutdown with ${unsettledClaims} claim record(s) still on the in-memory ledger — pending notifications lost this boot (D7b; persistent claim journal is phase 2)`,
+          `[notify-claims] runtime shutdown with ${unsettledClaims} claim record(s) still on the in-memory ledger — pending notifications lost this boot (D7b; persistent claim run log is phase 2)`,
         )
       }
       claimLedger.dispose()
@@ -2063,12 +2071,12 @@ async function main(): Promise<void> {
     } catch (e) {
       console.error('[runtime] error during shutdown:', e)
     }
-    // D1 journal flush（crash-forensics §3.3 D1）：closeCrashJournal 等 runtime.jsonl 的
+    // D1 运行日志 flush（crash-forensics §3.3 D1）：closeCrashLog 等 runtime.jsonl 的
     // 在途轮转与 WriteStream 缓冲落盘——server.stop→destroyAll 触发的 pi 层 shutdown/
     // deleted 行（#16 计划内排除归因依赖的行）经异步缓冲写入，process.exit 不等待即丢
-    // 尾部。挂点在 closeLogger 之前：journal close 自身的降级日志（轮转失败 warn 等）仍能
+    // 尾部。挂点在 closeLogger 之前：运行日志 close 自身的降级日志（轮转失败 warn 等）仍能
     // 经 logger 落盘。幂等（重复 close no-op），未初始化时直接 resolve。
-    await closeCrashJournal()
+    await closeCrashLog()
     // D10-1（perf W30）：退出 flush——closeLogger 现在需要 await（end 主日志 + 全部 pi
     // session 写流并等待落盘）。process.exit 立即终止进程不等待异步 IO，必须在 flush
     // 完成后才退出，否则缓冲窗口内尾部日志丢失（pi 卡死诊断证据，见 logger.ts 头部）。
@@ -2165,8 +2173,8 @@ async function main(): Promise<void> {
   //  供数面，degraded 标注随 tee 状态）。句柄归 index.ts（services 层不 value import
   //  有状态 IO infra）；闭包按调用时刻解析——未启用/测试形态为 undefined，service 侧
   //  归一 found:false 缺省形态。
-  sessionService.setSubagentStreamStateSource((sessionId, recordId) =>
-    getActiveControlServer()?.getStreamStateByRecord(sessionId, recordId))
+  sessionService.setSubagentStreamStateSource((sessionId, subagentId) =>
+    getActiveControlServer()?.getStreamStateByRecord(sessionId, subagentId))
 
   // 启动耗时分解探针（06 §5 m-7）：listen-ready 各段耗时（baseline 对比见汇报——
   // 改造前 getPiVersion 占 listen 延迟 1.1-1.3s，重排后该段归零）。
@@ -2256,17 +2264,9 @@ async function main(): Promise<void> {
   // （A3b 冷启动维持 lazy）。restore 走 lifecycle registerSession 汇聚点（onSessionRegistered
   // 挂点随附触发）。内部全容错不抛；外层 .catch 是防御兜底（对齐上方 fire-and-forget 形态）。
   void runStartupReattach({
-    // u4 追加项（A5/V5 缺口）：restore 包装 = 恢复成功后**先建投递内核运行时再触发对账**
-    //（reconcile 无运行时即 no-op → runtime 重启后无提交活动时槽位滞留永不收养）。实现与
-    // 顺序论证见 services/session/reattach-delivery-trigger.ts。
-    restore: createReattachRestore({
-      // [chat-log filelog] runtime 重启后 reattach：无纪元信令——新进程 instance 必变，
-      // 消费方按快照规则 1（instance ≠ 本地）整体替换，路径信息由 pathVersion 承载。
-      restore: (sessionId) => sessionService.restoreSession(sessionId),
-      ensureDeliveryRuntime: (sessionId) => { sessionDelivery.getOrCreateDelivery(sessionId) },
-      reconcile: (sessionId) => sessionDelivery.reconcile(sessionId, 'pi-restored'),
-      log: (message) => console.warn('[reattach]', message),
-    }),
+    // [chat-log filelog] runtime 重启后 reattach：无纪元信令——新进程 instance 必变，
+    // 消费方按快照规则 1（instance ≠ 本地）整体替换，路径信息由 pathVersion 承载。
+    restore: (sessionId) => sessionService.restoreSession(sessionId),
     waitForOrphanReap: () => orphanReapChain,
     // E 程序 N4：reattach-skip 边沿终态编排（两个 skip 点 + 收割链 reject 防御分支）。
     onSessionSkipped: (sessionId, filePath, _reason) => {

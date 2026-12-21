@@ -29,10 +29,8 @@ import { ExtensionLogPiArtifactContract as Contract100 } from "./pi-artifact__lo
 import { ExtensionLogPiDeliveryPortContract as Contract28 } from "./pi-delivery-port__log"
 import { ExtensionLogPiEngineCliContract as Contract29 } from "./pi-engine-cli__log"
 import { ExtensionLogPiEngineQueryContract as Contract30 } from "./pi-engine-query__log"
-import { ExtensionLogPiEngineReadFallbackContract as Contract31 } from "./pi-engine/read-fallback__log"
 import { ExtensionLogPiEngineContract as Contract32 } from "./pi-engine__log"
 import { ExtensionLogPiExecSkillsContract as Contract33 } from "./pi-exec-skills__log"
-import { ExtensionLogPiHostRunStoreContract as Contract34 } from "./pi-host-run-store__log"
 import { ExtensionLogPiHostContract as Contract35 } from "./pi-host__log"
 import { ExtensionLogPiPermissionAstContract as Contract36 } from "./pi-permission/ast__log"
 import { ExtensionLogPiPermissionContract as Contract37 } from "./pi-permission__log"
@@ -46,12 +44,11 @@ import { ExtensionLogProviderAggregationContract as Contract45 } from "./provide
 import { ExtensionLogProviderLiveSyncContract as Contract46 } from "./provider-live-sync__log"
 import { QuotaWatchFinishedContract as Contract93 } from "./quota-watch__finished"
 import { ExtensionLogRawMirrorContract as Contract47 } from "./raw-mirror__log"
-import { ExtensionLogRecordEventJournalContract as Contract48 } from "./record-event-journal__log"
+import { ExtensionLogRecordEventsContract as Contract48 } from "./record-events__log"
 import { RenameSessionContract as Contract49 } from "./rename-session"
 import { ExtensionLogRenameSessionContract as Contract50 } from "./rename-session__log"
 import { ExtensionLogRetryRulesContract as Contract51 } from "./retry-rules__log"
-import { ExtensionLogRunEventDispatchContract as Contract52 } from "./run-event-dispatch__log"
-import { ExtensionLogRunEventJournalContract as Contract53 } from "./run-event-journal__log"
+import { ExtensionLogRunEventLogContract as Contract53 } from "./run-event-log__log"
 import { ExtensionLogRunStateEvidenceContract as Contract55 } from "./run-state-evidence__log"
 import { ExtensionLogSchedulerContract as Contract56 } from "./scheduler__log"
 import { ExtensionLogSessionManagerContract as Contract57 } from "./session-manager__log"
@@ -70,16 +67,14 @@ import { SubagentForkNoticeContract as Contract99 } from "./subagent-fork-notice
 import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
 import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
-import { SubagentRecordEntryContract as Contract71 } from "./subagent-record"
+import { SubagentEntryContract as Contract71 } from "./subagent-record"
 import { ExtensionLogWorkflow2TrayContract as Contract97 } from "./workflow2-tray__log"
 import { SubagentManifestInvalidStatusContract as Contract73 } from "./subagent__manifest-invalid-status"
 import { SubagentManifestWriteFailedContract as Contract74 } from "./subagent__manifest-write-failed"
 import { SubagentStateWriteFailedContract as Contract75 } from "./subagent__state-write-failed"
 import { SubagentWorktreeRebuildConflictContract as Contract76 } from "./subagent__worktree-rebuild-conflict"
 import { ExtensionLogSubagentsContract as Contract77 } from "./subagents__log"
-import { ExtensionLogTaijiClientMsgIdMapperContract as Contract78 } from "./taiji-client-msg-id-mapper__log"
 import { ExtensionLogTaijiSystemPromptExtensionContract as Contract79 } from "./taiji-system-prompt-extension__log"
-import { TaijiClientMsgIdContract as Contract80 } from "./taiji.client-msg-id"
 import { TaijiCurrentSystemPromptContract as Contract81 } from "./taiji__current-system-prompt"
 import { TaijiSystemPromptContract as Contract83 } from "./taiji__system-prompt"
 import { TodoContextContract as Contract84 } from "./todo-context"
@@ -129,10 +124,8 @@ export const CONTRACTS = {
   'pi-delivery-port:log': { ...Contract28, id: 'pi-delivery-port:log' },
   'pi-engine-cli:log': { ...Contract29, id: 'pi-engine-cli:log' },
   'pi-engine-query:log': { ...Contract30, id: 'pi-engine-query:log' },
-  'pi-engine/read-fallback:log': { ...Contract31, id: 'pi-engine/read-fallback:log' },
   'pi-engine:log': { ...Contract32, id: 'pi-engine:log' },
   'pi-exec-skills:log': { ...Contract33, id: 'pi-exec-skills:log' },
-  'pi-host-run-store:log': { ...Contract34, id: 'pi-host-run-store:log' },
   'pi-host:log': { ...Contract35, id: 'pi-host:log' },
   'pi-permission/ast:log': { ...Contract36, id: 'pi-permission/ast:log' },
   'pi-permission:log': { ...Contract37, id: 'pi-permission:log' },
@@ -148,12 +141,11 @@ export const CONTRACTS = {
   'skill-notice': { ...Contract96, id: 'skill-notice' },
   'quota-watch:hint': { ...Contract94, id: 'quota-watch:hint' },
   'raw-mirror:log': { ...Contract47, id: 'raw-mirror:log' },
-  'record-event-journal:log': { ...Contract48, id: 'record-event-journal:log' },
+  'record-events:log': { ...Contract48, id: 'record-events:log' },
   'rename-session': { ...Contract49, id: 'rename-session' },
   'rename-session:log': { ...Contract50, id: 'rename-session:log' },
   'retry-rules:log': { ...Contract51, id: 'retry-rules:log' },
-  'run-event-dispatch:log': { ...Contract52, id: 'run-event-dispatch:log' },
-  'run-event-journal:log': { ...Contract53, id: 'run-event-journal:log' },
+  'run-event-log:log': { ...Contract53, id: 'run-event-log:log' },
   'run-state-evidence:log': { ...Contract55, id: 'run-state-evidence:log' },
   'scheduler:log': { ...Contract56, id: 'scheduler:log' },
   'session-manager:log': { ...Contract57, id: 'session-manager:log' },
@@ -178,9 +170,7 @@ export const CONTRACTS = {
   'subagent:state-write-failed': { ...Contract75, id: 'subagent:state-write-failed' },
   'subagent:worktree-rebuild-conflict': { ...Contract76, id: 'subagent:worktree-rebuild-conflict' },
   'subagents:log': { ...Contract77, id: 'subagents:log' },
-  'taiji-client-msg-id-mapper:log': { ...Contract78, id: 'taiji-client-msg-id-mapper:log' },
   'taiji-system-prompt-extension:log': { ...Contract79, id: 'taiji-system-prompt-extension:log' },
-  'taiji.client-msg-id': { ...Contract80, id: 'taiji.client-msg-id' },
   'taiji:current-system-prompt': { ...Contract81, id: 'taiji:current-system-prompt' },
   'taiji:system-prompt': { ...Contract83, id: 'taiji:system-prompt' },
   'todo-context': { ...Contract84, id: 'todo-context' },

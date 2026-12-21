@@ -45,8 +45,7 @@ import { MessageBus } from '../../services/message-bus/message-bus.js'
 import type { BusClient } from '../../services/message-bus/types.js'
 import { ReplicatedState } from '../../services/session/replicated-state.js'
 import {
-  createThinkingLevelStateConfig,
-  createModelIdStateConfig,
+  createSessionScalarsStateConfig,
   createUsageStateConfig,
   createCommandsStateConfig,
 } from '../../services/session/replicated-states.config.js'
@@ -152,14 +151,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         return Array.isArray(data.commands) ? (data.commands as PiCommandInfo[]) : []
       }
 
-      const thinkingLevelState = new ReplicatedState(createThinkingLevelStateConfig(fetchState))
-      const modelIdState = new ReplicatedState(createModelIdStateConfig(fetchState))
+      const scalarsState = new ReplicatedState(createSessionScalarsStateConfig(fetchState))
       const usageState = new ReplicatedState(createUsageStateConfig(fetchStats))
       const commandsState = new ReplicatedState(createCommandsStateConfig(fetchCommands))
-      // 四实例（label / queue 深度实例已撤销，PR #185 MF1/MF2：.get() 生产零消费——
+      // 三实例（message-domain 单快照改造：modelId + thinkingLevel 合并 scalars 单快照；
+      // label / queue 深度实例已撤销，PR #185 MF1/MF2：.get() 生产零消费——
       // label 真值 = session.renamed 帧事件 payload + setLabelCache 直写；深度真值 =
       // queue_update 帧内 pendingMessageCount 推送派生视图，两者均不经实例快照）
-      const states = [thinkingLevelState, modelIdState, usageState, commandsState]
+      const states = [scalarsState, usageState, commandsState]
       const bus = new MessageBus()
 
       // 播种（生产：registerReplicatedStates 的 refetch）
@@ -221,15 +220,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(provider).toBeTruthy()
       expect(modelIdRaw).toBeTruthy()
       await fx.sendCommand('set_model', { provider, modelId: modelIdRaw })
-      modelIdState.markDirty()
+      scalarsState.markDirty()
 
       // commands 查询即失效（生产接线：getCommands 全部调用路径 = 失效源）
       await fetchCommands()
       commandsState.markDirty()
 
-      // 事件驱动失效（生产接线：interpreter 的 thinkingLevelState 解析器；
+      // 事件驱动失效（生产接线：interpreter 的 thinkingLevelState 解析器 → scalars 单快照；
       // session_info_changed 不再触发实例失效——label 实例已撤销，PR #185 MF1）
-      if (countOf('thinking_level_changed') > thinkingLevelChangedBefore) thinkingLevelState.markDirty()
+      if (countOf('thinking_level_changed') > thinkingLevelChangedBefore) scalarsState.markDirty()
 
       // ── 风暴期生产发布点：state topic 三类消息按 session-service 既有派生视图口径 publish ──
       const publishStats = await fetchStats()
@@ -286,8 +285,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const authPercent = typeof authCu.percent === 'number' ? authCu.percent : 0
 
       // ── 实例快照逐字段 == 权威派生视图 ──
-      expect(modelIdState.get()).toEqual({ modelId: authModelId })
-      expect(thinkingLevelState.get()).toEqual({
+      expect(scalarsState.get()).toEqual({
+        modelId: authModelId,
         thinkingLevel: typeof authState.thinkingLevel === 'string' ? authState.thinkingLevel : undefined,
       })
       // usage 派生视图口径 = 实例配置（min(round, 100) clamp，对齐 MAX_USAGE_PERCENT）
@@ -344,13 +343,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 本用例事件起点（fixture 复用——it 1 的事件不进本次 live 侧）
       const startIdx = fx.collectEvents().length
 
-      // 一轮带工具调用的 turn；生产 useChat 发送语义：pendingSend + 乐观 appendUser（overlay 路径）
-      // + inflight 挂账（submit 同轮；user 回执帧落 ② 计数抵消——缺挂账则帧落 ③ 外来入流，
-      // ref 双计 user。2026-10-15 A3 外来入流修复后该场景缺省首次显形）
+      // 一轮带工具调用的 turn；本 fixture 直连 pi（不经 runtime 内核），无受理回执面——
+      // 乐观 appendUser（气泡 id = 受理 messageId）在直连链结构性不可复刻（帧 id 与任意
+      // 预置 id 永不匹配 → ref 双计 user），frame 链等价断言只喂真实帧（乐观叠加归
+      // core useChat 提交链与 mobile composer 测试覆盖）
       const text = 'Use the bash tool to run the command `echo w22-store` and reply with its exact output.'
-      store.addPendingSend(sid)
-      store.appendUser(sid, textToSegments(text))
-      store.incrementInflight(sid, 1)
       // runTurn 原语取代手工计数基线：空闲起步 prompt → 只等本轮 agent_end
       await fx.runTurn({ message: text }, TURN_TIMEOUT_MS)
 
@@ -425,9 +422,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(reopenMsgs.map((m) => m.role)).toEqual(refMsgs.map((m) => m.role))
       reopenScope.stop()
 
-      // 探针有效性检查（防 0==0 空转）：overlay 路径确已产出实体（乐观 user + assistant 气泡）
+      // 探针有效性检查（防 0==0 空转）：帧链确已产出实体（帧派生 user + assistant 气泡；
+      // reducer 派生 id = e<N> 形态，无乐观 u- 气泡）
       expect(refMsgs.length).toBeGreaterThanOrEqual(2)
-      expect(refMsgs.some((m) => m.role === 'user' && m.id.startsWith('u-'))).toBe(true)
+      expect(refMsgs.some((m) => m.role === 'user')).toBe(true)
 
       scope.stop()
     },

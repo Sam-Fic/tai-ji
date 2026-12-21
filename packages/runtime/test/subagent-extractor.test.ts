@@ -15,7 +15,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
 import { encodeCwd } from '../src/infra/pi/pi-paths.js'
@@ -296,7 +296,7 @@ describe('extractSubagentsFromSessionFile', () => {
         task: 'huge',
         slug: 'huge',
         origin: 'tool',
-        rootSessionId: 's1',
+        mainSessionId: 's1',
         depth: 0,
         startedAt: 1000,
       },
@@ -330,7 +330,7 @@ describe('extractSubagentsFromSessionFile', () => {
           task: 't',
           slug: 't',
           origin: 'tool',
-          rootSessionId: 's1',
+          mainSessionId: 's1',
           depth: 0,
           startedAt: 1000,
         },
@@ -418,7 +418,7 @@ describe('extractSubagentsFromSessionFile', () => {
     expect(records[0].slug).toBe('review-code')
   })
 
-  // v4 B-1：closed 统一终态携带 closedReason，extractor 映射到 SubagentRecord 供 renderer 派生展示
+  // v4 B-1：closed 统一终态携带 closedReason，extractor 映射到 Subagent 供 renderer 派生展示
   it('v4 closed 终态 bg-notify（closedReason=gc + error）→ 映射出 status=closed + closedReason + error', () => {
     const sessionFile = join(tempDir, 'closed-bg.jsonl')
     const bgSubagentId = 'bg-closed-1-8888888888'
@@ -575,7 +575,7 @@ describe('extractSubagentsFromSessionFile', () => {
       {
         type: 'custom_message',
         customType: 'subagent-bg-notify',
-        details: { id: bgSubagentId, status: 'running', closedReason: 'gc', agent: 'worker', round: 2, startedAt: 1783751909029 },
+        details: { id: bgSubagentId, status: 'running', closedReason: 'gc', agent: 'worker', turn: 2, startedAt: 1783751909029 },
         timestamp: '2026-07-11T07:00:00Z',
       },
     ]
@@ -905,11 +905,11 @@ describe('extractSubagentsFromSessionFile — background sessionFile 回退查�
     expect(records[0].slug).toBe('scan-dir')
   })
 
-  // [W1 / D3] record 事件文件族（<sa-id>.events，无 .jsonl 后缀）结构性忽略断言：
+  // [W1 / D3] 子代理事件文件族（<sa-id>.events，无 .jsonl 后缀）结构性忽略断言：
   // 后缀白名单天然排除；显式断言防未来通配规则回归把事件行当 session 行误读。
   it('[W1] 目录内 *.events 文件族被结构性忽略（匹配不命中事件文件；纯 .events 目录 → null）', () => {
-    // 共存形态：jsonl 与 .events 同目录（records 目录与本目录同 cwd 树相邻）——匹配只落 jsonl
-    writeFileSync(join(mockSubagentDir.dir, 'sa-9.events'), '{"type":"record-journal","id":"sa-9"}\n')
+    // 共存形态：jsonl 与 .events 同目录（子代理目录与本目录同 cwd 树相邻）——匹配只落 jsonl
+    writeFileSync(join(mockSubagentDir.dir, 'sa-9.events'), '{"type":"record-run-log","id":"sa-9"}\n')
     const subagentJsonl = join(mockSubagentDir.dir, '2026-07-12T17-09-01-293Z_019f574d-c0ed.jsonl')
     writeFileSync(subagentJsonl, JSON.stringify({ type: 'session', id: 'sub-1', cwd: '/proj', timestamp: '2026-07-12T17:09:01Z' }) + '\n')
     const sessionFile = join(tempDir, 'events-coexist.jsonl')
@@ -1000,7 +1000,7 @@ describe('scanSubagentEntries（entry 扫描器：v2 自描述优先 + legacy �
         task: 'Do work',
         slug: 'work',
         origin: 'tool',
-        rootSessionId: 's1',
+        mainSessionId: 's1',
         depth: 0,
         startedAt: 1000,
         ...overrides,
@@ -1034,7 +1034,7 @@ describe('scanSubagentEntries（entry 扫描器：v2 自描述优先 + legacy �
     }
   }
 
-  it('自描述命中：v2 条目对 → SubagentRecord 全字段派生视图（身份 / 终局 / 统计 / 引擎锚）', () => {
+  it('自描述命中：v2 条目对 → Subagent 全字段派生视图（身份 / 终局 / 统计 / 引擎锚）', () => {
     const engineHandle = { sessionRef: { sessionId: 'z-1', dbPath: '/db/z.sqlite' }, poolKey: 'shared' }
     const records = scanSubagentEntries([
       { type: 'session', id: 's', cwd: '/proj', timestamp: '2026-08-19T00:00:00Z' },
@@ -1215,10 +1215,10 @@ describe('scanSubagentEntries（entry 扫描器：v2 自描述优先 + legacy �
 describe('subagent-extractor-guards', () => {
 /**
  * subagent-extractor 畸形输入 / 派生视图检查定向测试（CRAP 检查清单：collectV2SubagentPair /
- * projectV2SubagentRecord / parseLegacyToolCallBlock / projectSubagentStartArgs /
- * projectLegacyToolResultData / buildLegacySubagentRecord）。
+ * projectV2Subagent / parseLegacyToolCallBlock / projectSubagentStartArgs /
+ * projectLegacyToolResultData / buildLegacySubagent）。
  *
- * [登记 §3.3] v1 全量快照派生视图（projectSelfDescribedSubagentRecord）与 v1 entry 扫描已随
+ * [登记 §3.3] v1 全量快照派生视图（projectSelfDescribedSubagent）与 v1 entry 扫描已随
  * 兼容层整体删除（项目未上线、无 v1 数据）——自描述派生视图用例改用现行 v2「注册 + 终态」
  * 条目对播种，断言收敛到幸存派生视图：身份域透传（origin 字面量检查 / parentRunId /
  * stepIndex）、缺省可选字段 → undefined / null（不发明默认值）、elapsedSeconds 派生、
@@ -1227,7 +1227,7 @@ describe('subagent-extractor-guards', () => {
  * 已有 subagent-extractor.test.ts 覆盖正常路径（条目对派生视图 / bg-notify 终态 /
  * sessionFile 回退扫描）；本文件专测形状检查族——输入源是 LLM 生成的 toolCall
  * arguments / toolResult 文本 JSON.parse 产物 / extension 写入的 entry data（全部
- * 不可信），畸形值不得以谎报类型直达 SubagentRecord（下游 readFileSync 对非 string
+ * 不可信），畸形值不得以谎报类型直达 Subagent（下游 readFileSync 对非 string
  * sessionFile 会 throw）。
  *
  * 运行：cd packages/runtime && npx vitest run test/subagent-extractor-guards.test.ts
@@ -1248,7 +1248,7 @@ function registeredEntry(overrides: Record<string, unknown> = {}): Record<string
       task: 'do',
       slug: 'w1',
       origin: 'tool',
-      rootSessionId: 's1',
+      mainSessionId: 's1',
       depth: 0,
       startedAt: 1000,
       ...overrides,
@@ -1281,7 +1281,7 @@ function settledEntry(overrides: Record<string, unknown> = {}): Record<string, u
 }
 
 /** v1 专有字段在 v2 派生视图上无载体：键不出现（不是「键在场值为 undefined」）。 */
-function expectAbsentKey(record: SubagentRecord, key: string): void {
+function expectAbsentKey(record: Subagent, key: string): void {
   expect(Object.prototype.hasOwnProperty.call(record, key)).toBe(false)
 }
 
@@ -1298,7 +1298,7 @@ function toolResultEntry(toolCallId: string, text: string): Record<string, unkno
   }
 }
 
-const find = (records: SubagentRecord[], id: string): SubagentRecord | undefined =>
+const find = (records: Subagent[], id: string): Subagent | undefined =>
   records.find((r) => r.subagentId === id)
 
 /** [legacy] assistant start toolCall block（module 级共享 fixture）。 */
@@ -1312,7 +1312,7 @@ function pair(toolResultText: string, block: Record<string, unknown> = startBloc
   ]
 }
 
-describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / projectV2SubagentRecord）', () => {
+describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / projectV2Subagent）', () => {
   it('注册条目 id 非字符串 → 该条目跳过，同批其余合法注册条目照常产出（在途态）', () => {
     const records = scanSubagentEntries([
       registeredEntry({ id: 123 }), // id 畸形：number
@@ -1356,11 +1356,11 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
   it('v1 专有字段无 v2 载体：closedReason/eventLog/displayItems/batchFinalized/worktree/round/patchFile/resumable/chatMode 键不出现', () => {
     const v1OnlyFields = {
       closedReason: 'gc',
-      eventLog: [{ type: 'record-created' }],
+      eventLog: [{ type: 'subagent-created' }],
       displayItems: ['x'],
       batchFinalized: true,
       worktree: true,
-      round: 2,
+      turn: 2,
       patchFile: '/tmp/x.patch',
       resumable: true,
       chatMode: 'chat',
@@ -1397,8 +1397,8 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
 
   // R3-1（H2 阶段 3 一致性审查修复）：origin 透传断言——此前派生视图白名单漏 origin，
   // renderer 过滤面（badge 计数 / hasRunning / 列表桶）origin 恒 undefined，workflow
-  // record 运行期虚亮。检查语义对齐 core readEntryOriginFields：仅认 'tool'|'workflow'
-  // 字面量，非法值/缺省 → undefined（= tool 语义，存量 record 零迁移）。
+  // 子代理运行期虚亮。检查语义对齐 core readEntryOriginFields：仅认 'tool'|'workflow'
+  // 字面量，非法值/缺省 → undefined（= tool 语义，存量子代理零迁移）。
   it('身份域透传：origin 字面量检查 + parentRunId/stepIndex 透传（renderer 过滤面 / run 视图数据源契约）', () => {
     const projected = scanSubagentEntries([
       registeredEntry({ id: 'sub-wf', origin: 'workflow', parentRunId: 'run-1', stepIndex: 2 }),
@@ -1406,7 +1406,7 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
       registeredEntry({ id: 'sub-bogus', origin: 'bogus' }), // 非法字面量
       registeredEntry({ id: 'sub-absent', origin: undefined }), // 缺省（契约外存量）
     ])
-    const byId = (id: string): SubagentRecord | undefined => projected.find((r) => r.subagentId === id)
+    const byId = (id: string): Subagent | undefined => projected.find((r) => r.subagentId === id)
     expect(byId('sub-wf')?.origin).toBe('workflow')
     expect(byId('sub-wf')?.parentRunId).toBe('run-1')
     expect(byId('sub-wf')?.stepIndex).toBe(2)
@@ -1420,7 +1420,6 @@ describe('v2 subagent-record 条目派生视图检查（collectV2SubagentPair / 
   it('engine/engineHandle 透传：终态条目携带则原样派生视图，缺省则键不出现（不填默认值）', () => {
     const engineHandle = {
       sessionRef: { sessionId: 'z-1', dbPath: '/db/z.sqlite' },
-      eventsPath: '/journal/z.jsonl',
       poolKey: 'shared',
     }
     const withEngine = scanSubagentEntries([
@@ -1544,7 +1543,7 @@ describe('legacy toolResult 文本 JSON 检查（projectLegacyToolResultData）'
   })
 })
 
-describe('legacy record 构造检查（buildLegacySubagentRecord：sessionFile 三级回退链）', () => {
+describe('legacy 子代理构造检查（buildLegacySubagent：sessionFile 三级回退链）', () => {
   it('sessionFile 回退链：listItem.sessionFile 优先于 toolResult.sessionFile', () => {
     const records = scanSubagentEntries(pair(JSON.stringify({
       action: 'start',
@@ -1585,12 +1584,11 @@ describe('subagent-extractor-engine', () => {
  *
  * 背景（v1 全量快照条目兼容层已随「项目未上线、无 v1 数据」删除）：scanSubagentEntries
  * 只认 v2 条目对——每个 id = 一条 registered（身份）+ 可选一条 settled（终局）。
- * engine / engineHandle 是终态条目的字段（v2 schema 见 core record-entry.ts），派生视图层
+ * engine / engineHandle 是终态条目的字段（v2 schema 见 core subagent-entry.ts），派生视图层
  * 逐字透传（不做形状/值检查）。缺省=pi 由读侧 extractRecordEngine 映射，派生视图层不填默认值。
  *
  * 锁定：
  * - 终态条目 engine/engineHandle 逐项映射（sessionRef 键不枚举整体透传）
- * - engineHandle 无 eventsPath → 该键缺席（可选字段）
  * - 仅注册条目（未终态）→ engine/engineHandle 均 undefined，status=running
  * - 派生视图产物喂读侧 extractRecordEngine：缺省/空串 → 'pi'，非空透传（读写两侧对齐）
  *
@@ -1612,7 +1610,7 @@ function registeredEntry(id: string, data: Record<string, unknown> = {}): Record
       task: 'Do work',
       slug: 'work',
       origin: 'tool',
-      rootSessionId: 'root-1',
+      mainSessionId: 'root-1',
       depth: 0,
       startedAt: 1000,
       ...data,
@@ -1652,7 +1650,6 @@ describe('scanSubagentEntries · engine/engineHandle 派生视图（v2：终态�
         engine: 'zcode',
         engineHandle: {
           sessionRef: { sessionId: 's-1', dbPath: 'pool/zcode.db' },
-          eventsPath: '/abs/engines/zcode/p1/journal.jsonl',
           poolKey: 'p1',
         },
       }),
@@ -1661,12 +1658,11 @@ describe('scanSubagentEntries · engine/engineHandle 派生视图（v2：终态�
     expect(records[0].engine).toBe('zcode')
     expect(records[0].engineHandle).toEqual({
       sessionRef: { sessionId: 's-1', dbPath: 'pool/zcode.db' },
-      eventsPath: '/abs/engines/zcode/p1/journal.jsonl',
       poolKey: 'p1',
     })
   })
 
-  it('终态条目 engineHandle 无 eventsPath → 映射省略该键（可选字段）', () => {
+  it('终态条目 engineHandle 仅 sessionRef → 映射逐字透传', () => {
     const records = scanSubagentEntries([
       registeredEntry('sa-2'),
       settledEntry('sa-2', {
@@ -1675,7 +1671,6 @@ describe('scanSubagentEntries · engine/engineHandle 派生视图（v2：终态�
       }),
     ])
     expect(records[0].engineHandle).toEqual({ sessionRef: { sessionId: 's-2' }, poolKey: 'p2' })
-    expect(records[0].engineHandle?.eventsPath).toBeUndefined()
   })
 
   it('仅注册条目（未终态）→ engine/engineHandle 均 undefined（绑定只随终态条目落盘）', () => {
@@ -1760,12 +1755,12 @@ const BG_START_RESULT = JSON.stringify({
 })
 
 describe('scanSubagentEntries · legacy 路径畸形输入（R2-TC S4）', () => {
-  it('toolCall block action!==start（list）→ 跳过该块，不产出 record；同批合法 start 块正常配对', () => {
+  it('toolCall block action!==start（list）→ 跳过该块，不产出子代理；同批合法 start 块正常配对', () => {
     const records = scanSubagentEntries([
       assistantEntry([
         // action: 'list' 的 subagent toolCall——非 start，须被 projectSubagentStartArgs 丢弃。
         // 故意带合法 startParam + bgResponse toolResult：若 action 检查缺失，该块会通过
-        // startParam 形状检查（重叠防护穿透）凭空产出 ghost record——此构造使 action 检查独立可观测。
+        // startParam 形状检查（重叠防护穿透）凭空产出 ghost 子代理——此构造使 action 检查独立可观测。
         {
           type: 'toolCall',
           name: 'subagent',
@@ -1774,7 +1769,7 @@ describe('scanSubagentEntries · legacy 路径畸形输入（R2-TC S4）', () =>
         },
         startBlock('tc-ok', { agent: 'worker', task: 'Do work', slug: 'work' }),
       ]),
-      // tc-list 的 toolResult 带 bgResponse（若 toolCall 未被丢弃即可配对成 record）
+      // tc-list 的 toolResult 带 bgResponse（若 toolCall 未被丢弃即可配对成子代理）
       toolResultEntry('tc-list', JSON.stringify({ action: 'list', subagentId: 'bg-ghost', sessionFile: null, bgResponse: { status: 'running', message: 'detached' } })),
       toolResultEntry('tc-ok', BG_START_RESULT),
     ])
@@ -1803,7 +1798,7 @@ describe('scanSubagentEntries · legacy 路径畸形输入（R2-TC S4）', () =>
     expect(records).toEqual([])
   })
 
-  it('toolResult text 合法 JSON 但非 object（string/array）→ 整条丢弃；不产出 record', () => {
+  it('toolResult text 合法 JSON 但非 object（string/array）→ 整条丢弃；不产出子代理', () => {
     // JSON.parse 成功 ≠ 形状正确：'"just a string"' / '[1,2]' 都是合法 JSON
     const records = scanSubagentEntries([
       assistantEntry([startBlock('tc-s', { task: 'S' })]),
@@ -1842,8 +1837,8 @@ describe('subagent-extractor-result', () => {
  * subagent-extractor 终局 result 派生视图（v2 条目对）。
  *
  * 锁定：result 是 v2 终态条目（settled）的字段——终局结果全文一次性写（事件文件只存
- * 摘要锚，本条目是全文唯一落点），派生视图层逐字透传（subagent-core record-entry.ts
- * SubagentRecordSettledEntryData.result）。终态条目在场即 status 归一 idle（两态词表：
+ * 摘要锚，本条目是全文唯一落点），派生视图层逐字透传（subagent-core subagent-entry.ts
+ * SubagentSettledEntryData.result）。终态条目在场即 status 归一 idle（两态词表：
  * 终局收敛 idle + stopReason 表达「为什么停」）；无 result 字段 → undefined
  * （settled 条目未携带 / 未终态）。
  *
@@ -1865,7 +1860,7 @@ function registeredEntry(id: string): Record<string, unknown> {
       task: 'Do work',
       slug: 'work',
       origin: 'tool',
-      rootSessionId: 'root-1',
+      mainSessionId: 'root-1',
       depth: 0,
       startedAt: 1000,
     },
@@ -1897,7 +1892,7 @@ function settledEntry(id: string, data: Record<string, unknown> = {}): Record<st
 }
 
 describe('scanSubagentEntries · 终局 result 派生视图（v2 终态条目）', () => {
-  it('终态条目 result 有值 → SubagentRecord.result 派生视图（status 归一 idle）', () => {
+  it('终态条目 result 有值 → Subagent.result 派生视图（status 归一 idle）', () => {
     const records = scanSubagentEntries([
       registeredEntry('bg-1'),
       settledEntry('bg-1', { result: '本轮产出正文' }),

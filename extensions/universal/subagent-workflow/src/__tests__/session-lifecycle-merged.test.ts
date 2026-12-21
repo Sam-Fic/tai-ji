@@ -3,16 +3,16 @@
 //
 // 覆盖面（现行契约）：deps 注入直测（worktreeManager / createServices）、默认装配 new
 // 分支、identity custom entry 子进程注入、维护步骤抛错不阻断 session_start、mainSessionFile
-// 直传、streamSink 按 ctx.mode 注入、session_start 兜底触发的统一保留维护回合（record 域）。
+// 直传、streamSink 按 ctx.mode 注入、session_start 兜底触发的统一保留维护回合（子代理域）。
 //
 // [B13/B14 legacy surface removal] 旧 workflow 域随本分支退役，其生命周期用例随退役面删除：
 //   - run store（JsonlRunStore.loadAll / storeHealthy 回传 / crash recovery / kill-9 中断
-//     收编）：新格式 workflow2 journal 的启动收编（startup_sweep）与回放归
+//     收编）：新格式 workflow run log 的启动收编（startup_sweep）与回放归
 //     subagent-core workflow2 引擎测试（engine-resume / reduce），壳层不再装配 run store；
 //   - registerWorkflowTool 的 lazyDeps 检查出口（store unavailable / Session not initialized）：
 //     工具随旧域退役；
 //   - 孤儿 run 对账清理场景层（orphan-run-reap：终局化移除 + 引用解析 + 宽限窗删五件）：
-//     对账链已删，workflow2 run journal 落 session 存储树（ADR-0141），回收 = 删会话整树。
+//     对账链已删，workflow2 run log 落 session 存储树（ADR-0141），回收 = 删会话整树。
 //
 // fs-pool / e2e-map 登记同步由集成池合并批次统一收口。
 
@@ -41,8 +41,8 @@ vi.mock("@zhushanwen/subagent-core/execution/worktree/worktree-manager.ts", () =
     registerPid = vi.fn();
   },
 }));
-vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts", () => ({
-  startEngineJournalGcTimer: vi.fn(),
+vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-artifact-gc.ts", () => ({
+  startEngineArtifactGcTimer: vi.fn(),
 }));
 
 // seam 组（第 1 组 describe）直接 import session-lifecycle——它消费的默认实现走
@@ -86,9 +86,9 @@ import { IDENTITY_CUSTOM_TYPE } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir, resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
 // 保留窗口 env 通道仅测试消费，深路径直取（对齐 retention 测试先例）
 import { STATE_TTL_MS_ENV } from "@zhushanwen/subagent-core/execution/persistence/run-state-evidence.ts";
-// engine journal gc 抛错条的观测点：深路径直取 mock 实例（文件顶部 vi.mock 同路径——
+// engine event log gc 抛错条的观测点：深路径直取 mock 实例（文件顶部 vi.mock 同路径——
 // 同一 mock 实例，被测 barrel import 归一到同一物理模块）
-import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts";
+import { startEngineArtifactGcTimer } from "@zhushanwen/subagent-core/execution/persistence/engine-artifact-gc.ts";
 import type { SessionLifecycleDeps } from "../session-lifecycle.ts";
 import { setupSessionLifecycle } from "../session-lifecycle.ts";
 // 组 1「new 分支」/ 组 3 观测点：单例访问器 + 双 Service 假类（mock 实例，与被测
@@ -255,14 +255,14 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
 
   it("子进程 env 注入：identity custom entry 落 appendEntry，11 字段与 env 全量映射（唯一子进程正例；不含 chatMode——modeless 波5 停写）", async () => {
     // 吸收自 index-session-start-identity.test.ts（11 字段全量映射为其唯一子进程正例）
-    vi.stubEnv("PI_SUBAGENT_SELF_RECORD_ID", "rec-seam-1");
+    vi.stubEnv("PI_SUBAGENT_SELF_SUBAGENT_ID", "rec-seam-1");
     vi.stubEnv("PI_SUBAGENT_AGENT", "worker");
     vi.stubEnv("PI_SUBAGENT_MODE", "background");
     vi.stubEnv("PI_SUBAGENT_TASK", "fix the bug");
     vi.stubEnv("PI_SUBAGENT_SLUG", "fix-bug");
     vi.stubEnv("PI_SUBAGENT_STARTED_AT", "1700000000000");
-    vi.stubEnv("PI_SUBAGENT_ROOT_SESSION_ID", "root-session-9");
-    vi.stubEnv("PI_SUBAGENT_PARENT_RECORD_ID", "rec-parent-0");
+    vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", "root-session-9");
+    vi.stubEnv("PI_SUBAGENT_PARENT_SUBAGENT_ID", "rec-parent-0");
     vi.stubEnv("PI_SUBAGENT_DEPTH", "2");
     vi.stubEnv("PI_SUBAGENT_FORK_DEPTH", "1");
     vi.stubEnv("PI_SUBAGENT_WORKTREE", "true");
@@ -275,33 +275,67 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(identityEntry!.data).toMatchObject({
       id: "rec-seam-1",
       agent: "worker",
-      mode: "background",
       task: "fix the bug",
       slug: "fix-bug",
       startedAt: 1700000000000,
-      rootSessionId: "root-session-9",
-      parentRecordId: "rec-parent-0",
+      mainSessionId: "root-session-9",
+      parentSubagentId: "rec-parent-0",
       depth: 2,
       forkDepth: 1,
       // [review round2] worktree 隔离标志经 env 贯穿写入 identity entry（跨重启重建
       // 拒绝续聊的数据源）
       worktree: true,
     });
+    // [Batch B/C 改名] ExecutionMode/mode 字段已删除（modeless 后唯一值 background
+ // 无信息量）——identity entry 不再携 mode 键（旧存量条目残留键读侧自然忽略）。
     expect(Object.keys(identityEntry!.data as object)).not.toContain("chatMode");
+    expect(Object.keys(identityEntry!.data as object)).not.toContain("mode");
   });
 
-  it("可选字段缺失（slug/parentRecordId/forkDepth/worktree 未注入）：identity 仍写入，可选字段为默认", async () => {
+  it("fork 派发形态：fork 链 env 注入 → identity entry 照常写入（子代理 id 匹配键完整——宿主 B2 identity 反查回填的命中依据）", async () => {
+    // [B2 identity 反查回填] fork 派发不预写 record.sessionFile（pi fork 分支忽略
+    // --session），宿主读取链按 identity custom entry 的子代理 id 反查闭合空窗——
+    // 本用例锁定 fork 派发与普通派发同走 appendSubagentIdentityEntry 写入链（判据
+    // isDispatchedChildProcess 只看 SELF_SUBAGENT_ID 非空，fork 派发同链注入），
+    // forkDepth 越链贯穿（record.id 匹配键 = PI_SUBAGENT_SELF_SUBAGENT_ID）。
+    vi.stubEnv("PI_SUBAGENT_SELF_SUBAGENT_ID", "rec-fork-child-1");
+    vi.stubEnv("PI_SUBAGENT_AGENT", "explorer");
+    vi.stubEnv("PI_SUBAGENT_TASK", "forked continuation");
+    vi.stubEnv("PI_SUBAGENT_SLUG", "fork-cont");
+    vi.stubEnv("PI_SUBAGENT_STARTED_AT", "1700000000003");
+    vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", "root-fork-1");
+    vi.stubEnv("PI_SUBAGENT_DEPTH", "1");
+    vi.stubEnv("PI_SUBAGENT_FORK_DEPTH", "1");
+    const { pi, entries } = createFakePi();
+
+    await setupSessionLifecycle(pi, createFakeCtx(), {});
+
+    const identityEntry = entries.find((e) => e.customType === IDENTITY_CUSTOM_TYPE);
+    expect(identityEntry).toBeDefined();
+    // 子代理 id 匹配键（宿主反查 data.id === record.id 的命中依据）
+    expect((identityEntry!.data as Record<string, unknown>).id).toBe("rec-fork-child-1");
+    expect(identityEntry!.data).toMatchObject({
+      agent: "explorer",
+      task: "forked continuation",
+      slug: "fork-cont",
+      mainSessionId: "root-fork-1",
+      depth: 1,
+      forkDepth: 1, // fork 链深度随 env 贯穿（session-runner 注入 parentForkDepth+1）
+    });
+  });
+
+  it("可选字段缺失（slug/parentSubagentId/forkDepth/worktree 未注入）：identity 仍写入，可选字段为默认", async () => {
     // 吸收自 index-session-start-identity.test.ts；stubEnv(key, undefined) = 删除
     // 语义（vitest 4 实装核实），显式保证可选键缺席，不依赖外层环境。
-    vi.stubEnv("PI_SUBAGENT_SELF_RECORD_ID", "rec-seam-2");
+    vi.stubEnv("PI_SUBAGENT_SELF_SUBAGENT_ID", "rec-seam-2");
     vi.stubEnv("PI_SUBAGENT_AGENT", "explorer");
     vi.stubEnv("PI_SUBAGENT_MODE", "background");
     vi.stubEnv("PI_SUBAGENT_TASK", "scan code");
     vi.stubEnv("PI_SUBAGENT_STARTED_AT", "1700000000002");
-    vi.stubEnv("PI_SUBAGENT_ROOT_SESSION_ID", "root-9");
+    vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", "root-9");
     vi.stubEnv("PI_SUBAGENT_DEPTH", "1");
     vi.stubEnv("PI_SUBAGENT_SLUG", undefined);
-    vi.stubEnv("PI_SUBAGENT_PARENT_RECORD_ID", undefined);
+    vi.stubEnv("PI_SUBAGENT_PARENT_SUBAGENT_ID", undefined);
     vi.stubEnv("PI_SUBAGENT_FORK_DEPTH", undefined);
     vi.stubEnv("PI_SUBAGENT_WORKTREE", undefined);
     const { pi, entries } = createFakePi();
@@ -314,12 +348,13 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     // 必填字段正常
     expect(data.id).toBe("rec-seam-2");
     expect(data.agent).toBe("explorer");
-    expect(data.mode).toBe("background");
     expect(data.startedAt).toBe(1700000000002);
-    // 可选字段缺失 → undefined / false（chatMode 已随 modeless 波1 停写，键不存在）
+    // 可选字段缺失 → undefined / false（chatMode 已随 modeless 波1 停写；[Batch B/C]
+    // mode/ExecutionMode 字段删除——env PI_SUBAGENT_MODE 不再映射进 entry，键不存在）
     expect(Object.keys(data)).not.toContain("chatMode");
+    expect(Object.keys(data)).not.toContain("mode");
     expect(data.slug).toBeUndefined();
-    expect(data.parentRecordId).toBeUndefined();
+    expect(data.parentSubagentId).toBeUndefined();
     expect(data.forkDepth).toBeUndefined();
     expect(data.worktree).toBe(false);
   });
@@ -377,11 +412,11 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(initArg.mainSessionFile).toBe("/home/user/.pi/agent/sessions/seam.jsonl");
   });
 
-  it("engine journal gc 抛错不阻断 session_start（catch 记日志，manifest tmp sweep 等后续维护仍执行）", async () => {
-    // 进程级维护首段（engine journal gc 接线）的失败语义侧：startEngineJournalGcTimer
+  it("engine event log gc 抛错不阻断 session_start（catch 记日志，manifest tmp sweep 等后续维护仍执行）", async () => {
+    // 进程级维护首段（engine event log gc 接线）的失败语义侧：startEngineArtifactGcTimer
     // 同步抛错 → runProcessLevelMaintenance 首段 catch 吞掉（失败记日志不阻断），
     // 后续维护（manifest tmp sweep / rebuildIndexes / worktree scan）与装配回传照常。
-    const gcMock = vi.mocked(startEngineJournalGcTimer);
+    const gcMock = vi.mocked(startEngineArtifactGcTimer);
     gcMock.mockImplementation(() => {
       throw new Error("gc timer boom");
     });
@@ -446,10 +481,10 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     }
   });
 
-  it("主进程（无 PI_SUBAGENT_SELF_RECORD_ID）不写 identity custom entry", async () => {
-    // [S5] 用例隐含依赖「测试进程 env 无 PI_SUBAGENT_SELF_RECORD_ID」——在 pi subagent
+  it("主进程（无 PI_SUBAGENT_SELF_SUBAGENT_ID）不写 identity custom entry", async () => {
+    // [S5] 用例隐含依赖「测试进程 env 无 PI_SUBAGENT_SELF_SUBAGENT_ID」——在 pi subagent
     // 进程内跑测试（该 env 已注入）必红。显式 stub 隔离，不依赖外层环境。
-    vi.stubEnv("PI_SUBAGENT_SELF_RECORD_ID", "");
+    vi.stubEnv("PI_SUBAGENT_SELF_SUBAGENT_ID", "");
     const { pi, entries } = createFakePi();
 
     await setupSessionLifecycle(pi, createFakeCtx(), {});
@@ -518,17 +553,17 @@ describe("streamSink ctx.mode 检查 — 运行时行为（FR-1/FR-2/AC-1/AC-2�
 // ── 组 4：session_start 兜底触发统一保留维护回合（[W1 / D5 触发点③]，组 2 移交项）──
 //
 // 原 retention grep 形态接线断言升级为行为断言：session_start 装配链内的兜底触发点
-// 以双域目录锚调 core runRetentionMaintenanceRound——[session-store-layout-inversion
-// D2/D3] 两域分区键同为 rootSessionId：run 域 = resolvePiWorkflowRunsDir(sid)
-// （`<root>/<sid>/workflow/runs/`）+ record 域 = getSubagentRecordsDir(sid)
+// 以双域目录锚调 core runRetentionMaintenanceSweep——[session-store-layout-inversion
+// D2/D3] 两域分区键同为 mainSessionId：run 域 = resolvePiWorkflowRunsDir(sid)
+// （`<root>/<sid>/workflow/runs/`）+ 子代理域 = getSubagentRecordsDir(sid)
 // （`<root>/<sid>/subagents/records/`）；oncePerProcess 守卫保证单进程只跑一回合。
 
-/** 「N 天前」的 epoch ms（维护回合资格判据锚 = journal 帧 ts）。 */
+/** 「N 天前」的 epoch ms（维护回合资格判据锚 = 运行日志帧 ts）。 */
 function daysAgoMs(days: number): number {
   return Date.now() - days * 86_400_000;
 }
 
-/** 预置 run 域终态磁盘足迹（journal 帧 + state 文件 + 终局 manifest；帧格式与
+/** 预置 run 域终态磁盘足迹（运行日志帧 + state 文件 + 终局 manifest；帧格式与
  *  retention 测试 seedTerminalRun 同源）。 */
 function seedTerminalRunFootprint(
   stateDir: string,
@@ -546,7 +581,7 @@ function seedTerminalRunFootprint(
   fs.writeFileSync(path.join(stateDir, `${runId}.json`), JSON.stringify({ runId, outcome: "completed" }), "utf8");
 }
 
-/** 预置 record 域终态事件文件（头行 + created + settled 帧；帧格式与 record-events
+/** 预置子代理域终态事件文件（头行 + created + settled 帧；帧格式与 subagent-events
  *  词表同源）+ manifest（<sa-id>.json 不触碰——清理归删主会话级联）。 */
 function seedTerminalRecordFootprint(
   recordsDir: string,
@@ -556,9 +591,9 @@ function seedTerminalRecordFootprint(
 ): void {
   fs.mkdirSync(recordsDir, { recursive: true });
   fs.writeFileSync(path.join(recordsDir, `${id}.events`), [
-    JSON.stringify({ type: "record-journal", id }),
-    JSON.stringify({ type: "record-created", seq: 1, ts: daysAgoMs(createdDaysAgo), id, agent: "worker", task: "t", slug: "s", origin: "tool", rootSessionId: "root-1", depth: 0, mode: "background", startedAt: daysAgoMs(createdDaysAgo) }),
-    JSON.stringify({ type: "record-settled", seq: 2, ts: daysAgoMs(settledDaysAgo), stopReason: "completed", outcome: "completed", endedAt: daysAgoMs(settledDaysAgo), turns: 1, totalTokens: 0 }),
+    JSON.stringify({ type: "record-run-log", id }),
+    JSON.stringify({ type: "subagent-created", seq: 1, ts: daysAgoMs(createdDaysAgo), id, agent: "worker", task: "t", slug: "s", origin: "tool", mainSessionId: "root-1", depth: 0, mode: "background", startedAt: daysAgoMs(createdDaysAgo) }),
+    JSON.stringify({ type: "subagent-settled", seq: 2, ts: daysAgoMs(settledDaysAgo), stopReason: "completed", outcome: "completed", endedAt: daysAgoMs(settledDaysAgo), turns: 1, totalTokens: 0 }),
   ].join("\n") + "\n", "utf8");
   fs.writeFileSync(path.join(recordsDir, `${id}.json`), JSON.stringify({ runId: id, outcome: "completed" }), "utf8");
 }
@@ -593,7 +628,7 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
     };
   }
 
-  it("session_start 装配触发维护回合：record 域窗外终态裁剪；run 域不接线（足迹不动），窗内与 manifest 保护", async () => {
+  it("session_start 装配触发维护回合：子代理域窗外终态裁剪；run 域不接线（足迹不动），窗内与 manifest 保护", async () => {
     process.env[STATE_TTL_MS_ENV] = String(30 * 86_400_000);
     const { stateDir, recordsDir } = resolveDomainAnchors("session-maint-1");
 
@@ -605,14 +640,14 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
     const { pi } = createFakePi();
     await setupSessionLifecycle(pi, createFakeCtx("session-maint-1"), {});
 
-    // run 域：壳层维护回合不再接线 run 域（workflow2 journal 落 session 存储树，回收 =
+    // run 域：壳层维护回合不再接线 run 域（workflow run log 落 session 存储树，回收 =
     // 删会话整树，ADR-0141）——盘上旧 run 足迹在本回合「不读不写不主动删」。
     expect(fs.existsSync(path.join(stateDir, "wf-maint-expired.jsonl"))).toBe(true);
     expect(fs.existsSync(path.join(stateDir, "wf-maint-expired.events.jsonl"))).toBe(true);
     expect(fs.existsSync(path.join(stateDir, "wf-maint-expired.json"))).toBe(true);
     expect(fs.existsSync(path.join(stateDir, "wf-maint-inwindow.jsonl"))).toBe(true);
     expect(fs.existsSync(path.join(stateDir, "wf-maint-inwindow.events.jsonl"))).toBe(true);
-    // record 域：窗外终态事件文件裁；窗内保留；manifest 不触碰
+    // 子代理域：窗外终态事件文件裁；窗内保留；manifest 不触碰
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-expired.events"))).toBe(false);
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-expired.json"))).toBe(true);
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-inwindow.events"))).toBe(true);
@@ -627,7 +662,7 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
 
     const { pi } = createFakePi();
 
-    // 第一派发：兜底触发点执行首回合（record 域足迹被裁 = 触发真实发生；run 域
+    // 第一派发：兜底触发点执行首回合（子代理域足迹被裁 = 触发真实发生；run 域
     // 不接线——见上一用例）
     await setupSessionLifecycle(pi, createFakeCtx("session-maint-2"), {});
     expect(fs.existsSync(path.join(recordsDir, "sa-maint-first.events"))).toBe(false);
@@ -645,7 +680,7 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
 // ── 组 7：session_before_tree 运行态门（branch-sandbox-resume B7②）────────────────
 //
 // 断言面 = 门的对外行为：本会话存在 running run 时树导航被取消（{ cancel: true }）；
-// 无 run / 全部非 running / journal 不可读 → 放行（undefined）。运行态判定锚 = 磁盘折叠
+// 无 run / 全部非 running / 运行日志不可读 → 放行（undefined）。运行态判定锚 = 磁盘折叠
 // 事实（workflow/runs/*.jsonl → reduce → lifecycle），不读内存。注册幂等（模块级标志），
 // 本组经 vi.resetModules + 动态 import 取新世代的 session-lifecycle 模块（放在文件末尾：
 // resetModules 后 mock 工厂重跑，文件顶部静态绑定仍是旧实例，不影响前面各组）。
@@ -657,8 +692,8 @@ describe("session_before_tree 运行态门（B7②）", () => {
   let dataDir: string;
   let runsDir: string;
 
-  function journal(runId: string, frames: Array<Record<string, unknown>>): string {
-    const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, rootSessionId: TREE_SID, workflowName: "gate", displayScriptPath: "/g.js", scriptSource: 'await agent({ description: "a" })', args: {} };
+  function runLog(runId: string, frames: Array<Record<string, unknown>>): string {
+    const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, mainSessionId: TREE_SID, workflowName: "gate", displayScriptPath: "/g.js", scriptSource: 'await agent({ description: "a" })', args: {} };
     return [created, ...frames.map((f, i) => ({ v: 1, seq: i + 2, ts: 1010 + i, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
   }
 
@@ -721,11 +756,11 @@ describe("session_before_tree 运行态门（B7②）", () => {
     expect(await gate({}, treeCtx("../../escape"))).toBeUndefined();
   });
 
-  it("running run 在场 → 取消树导航（cancel:true）；全部非 running / 损坏 journal 跳过 → 放行", async () => {
+  it("running run 在场 → 取消树导航（cancel:true）；全部非 running / 损坏运行日志跳过 → 放行", async () => {
     fs.mkdirSync(runsDir, { recursive: true });
     const { gate } = await mountGate();
-    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), journal(RUNNING_ID, [{ type: "step.started", stepIndex: 0, attempt: 1, name: "a", inputHash: "h", reuse: false }]));
-    fs.writeFileSync(path.join(runsDir, `${SETTLED_ID}.jsonl`), journal(SETTLED_ID, [{ type: "run.settled", outcome: "done" }]));
+    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), runLog(RUNNING_ID, [{ type: "step.started", stepIndex: 0, attempt: 1, name: "a", inputHash: "h", reuse: false }]));
+    fs.writeFileSync(path.join(runsDir, `${SETTLED_ID}.jsonl`), runLog(SETTLED_ID, [{ type: "run.settled", outcome: "done" }]));
     fs.writeFileSync(path.join(runsDir, "wf2-1797174963000-cccccccccccc.jsonl"), "not-json\n");
     expect(await gate({}, treeCtx())).toEqual({ cancel: true });
 
@@ -737,7 +772,7 @@ describe("session_before_tree 运行态门（B7②）", () => {
   it("旧格式 .record.jsonl 不计入运行态（裁决 2=A 列表不混入旧格式）", async () => {
     fs.mkdirSync(runsDir, { recursive: true });
     const { gate } = await mountGate();
-    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.record.jsonl`), journal(RUNNING_ID, []));
+    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.record.jsonl`), runLog(RUNNING_ID, []));
     expect(await gate({}, treeCtx())).toBeUndefined();
   });
 });

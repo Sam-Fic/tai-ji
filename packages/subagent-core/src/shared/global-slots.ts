@@ -66,7 +66,7 @@ export const GLOBAL_SLOT_KEYS = {
    * 为什么必须进程级：pi 的 extension loader 用 `moduleCache:false` 且 reload 前
    * `clearExtensionCache()`，模块级变量 reload 后归零会 new 出第二个引擎——旧引擎的在途
    * run 只在新世代看不见的旧内存表里，新控制面 abort 报 run_already_running、磁盘出现
-   * 第二个写者与旧 seq 相撞（journal 永久损坏）。引擎与 journal 单写者一一对应，故装配态
+   * 第二个写者与旧 seq 相撞（运行日志永久损坏）。引擎与运行日志单写者一一对应，故装配态
    * 必须跨模块世代存活。
    */
   workflow2Assembly: "@zhushanwen/subagent-core.workflow2Assembly",
@@ -76,7 +76,7 @@ export const GLOBAL_SLOT_KEYS = {
    * 为什么必须进程级：引擎实例（与其内存 seq 游标）跨 jiti 模块世代存活
    * （workflow2Assembly 槽同款纪律）——宿主写门写入链的持有者路由（dmg-r2-1）经
    * 本表判定「runId 是否由本进程引擎驻留持有」，模块级 Set 归零会让 reload 后的
-   * 判定漏掉旧世代引擎的驻留 run，路由退化回写门第二写者（同 seq 双写 → journal
+   * 判定漏掉旧世代引擎的驻留 run，路由退化回写门第二写者（同 seq 双写 → 运行日志
    * 永久 stream_corrupted）。
    */
   workflow2ResidentEngines: "@zhushanwen/subagent-core.workflow2ResidentEngines",

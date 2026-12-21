@@ -30,15 +30,15 @@ export interface SessionRef {
 }
 
 export interface SubagentRef extends SessionRef {
-  rootSessionId: string
+  mainSessionId: string
   slug: string
   /** identity 在但文件已被 30 天 TTL GC（design §3.3 D-7 边界 / 失败路径 F3） */
   cleanedUp?: boolean
   /** subagent 任务文本（manifest.task，P-fallback 时 identity.data.task；两者都无则 undefined） */
   task?: string
-  /** agent 类型名（manifest.agentName，P-fallback 时 identity.data.agent；同语义异名） */
-  agentName?: string
-  /** 模型 id（仅 manifest 有；P-fallback 时 undefined）。仅 details 可见，不进文本渲染（D2②：展示侧只取 status/agentName/task） */
+  /** agent 类型名（manifest.agent，P-fallback 时 identity.data.agent；同语义异名） */
+  agent?: string
+  /** 模型 id（仅 manifest 有；P-fallback 时 undefined）。仅 details 可见，不进文本渲染（D2②：展示侧只取 status/agent/task） */
   model?: string
   /** 终态 completed/failed/running（仅 manifest 有；P-fallback 时 undefined） */
   status?: string
@@ -72,7 +72,7 @@ export interface FamilyIndex {
    * 反查映射回父 sessionId 后建此表，供 resolveFamily 用 root.sessionId 直接查。
    */
   childrenOf: Map<string, SessionRef[]>
-  /** rootSessionId → 该 root 直接发起的 subagent（隔代合并在 resolveFamily 跨链节点做） */
+  /** mainSessionId → 该 root 直接发起的 subagent（隔代合并在 resolveFamily 跨链节点做） */
   subagentsByRoot: Map<string, SubagentRef[]>
   /** 建索引时的文件元信息快照，供 cleanedUp 判断（subagent 文件 GC 检测，design §3.3 D-7） */
   fileStats: Map<string, { mtime: number; size: number }>
@@ -89,14 +89,14 @@ export interface FamilyIndex {
  * 权威承接，列表视图保持廉价是本判据的设计核心）。
  */
 export interface ZcodeFamilyNode {
-  /** record id（= sa-id，manifest 文件名 stem）。作 SubagentRef.sessionId（pi 孤儿链同款：entry.id = manifest.id） */
+  /** 子代理 id（= sa-id，manifest 文件名 stem）。作 SubagentRef.sessionId（pi 孤儿链同款：entry.id = manifest.id） */
   id: string
-  /** subagent 的发起 session id（subagentsByRoot 挂载键，与 pi identity.data.rootSessionId 同语义） */
-  rootSessionId: string
-  /** slug 标签（discovery 组装时已兜底 m.slug ?? m.agentName ?? ''，与 pi 孤儿链同款） */
+  /** subagent 的发起 session id（subagentsByRoot 挂载键，与 pi identity.data.mainSessionId 同语义） */
+  mainSessionId: string
+  /** slug 标签（discovery 组装时已兜底 m.slug ?? m.agent ?? ''，与 pi 孤儿链同款） */
   slug: string
   /** agent 类型名 */
-  agentName?: string
+  agent?: string
   task?: string
   model?: string
   status?: string
@@ -123,9 +123,9 @@ export function buildZcodeSubagentsByRoot(
   const byRoot = new Map<string, SubagentRef[]>()
   for (const n of nodes) {
     const ref: SubagentRef = {
-      // zcode 节点无 subagent session 文件，sessionId 用 record id（pi 孤儿链同款占位）
+      // zcode 节点无 subagent session 文件，sessionId 用子代理 id（pi 孤儿链同款占位）
       sessionId: n.id,
-      rootSessionId: n.rootSessionId,
+      mainSessionId: n.mainSessionId,
       slug: n.slug,
       fileName: '', // 占位空串（family 路径不回填，与 pi 一致）
       mtime: 0, // 无 JSONL 文件可 stat，恒 0（占位约定，见文件头注释）
@@ -134,14 +134,14 @@ export function buildZcodeSubagentsByRoot(
       // D5-1：锚可解析（枚举谓词已过）∧ 库文件存在 → false；缺一 → true（GC 语义）
       cleanedUp: !n.dbFileExists,
       task: n.task,
-      agentName: n.agentName,
+      agent: n.agent,
       model: n.model,
       status: n.status,
       // sessionFile 不设：zcode 无 session.jsonl（pi 孤儿保留 GC 路径，zcode 无路径可保留）
     }
-    const list = byRoot.get(n.rootSessionId)
+    const list = byRoot.get(n.mainSessionId)
     if (list) list.push(ref)
-    else byRoot.set(n.rootSessionId, [ref])
+    else byRoot.set(n.mainSessionId, [ref])
   }
   return byRoot
 }
@@ -151,20 +151,22 @@ export function buildZcodeSubagentsByRoot(
 /**
  * identity 尾行 data 结构（读取视图，DM-IdentityData）。
  *
- * 检查只强制 rootSessionId+slug（m0 契约），其余富字段全 optional——由 buildFamilyFromFs
+ * 检查只强制 mainSessionId+slug（m0 契约），其余富字段全 optional——由 buildFamilyFromFs
  * 按 manifest 主/P-fallback 回退路径组装时决定是否填入（manifest 主填全，P-fallback
  * 只填 task/agent/sessionFile，model/status 缺）。
  */
 interface SubagentIdentityData {
-  rootSessionId: string
+  mainSessionId: string
+  /** @deprecated [Batch A 兼容读] 旧 identity entry 键（新键 mainSessionId）。 */
+  rootSessionId?: string
   slug: string
   /** 任务文本（manifest.task 或 identity.data.task） */
   task?: string
   /**
    * agent 类型名（identity.data.agent）。
-   * 同语义异名：manifest.agentName ↔ identity.data.agent。buildFamilyFromFs 组装
-   * identity entry 时把 manifest.agentName 映射到 data.agent，此处统一读 data.agent
-   * 填 SubagentRef.agentName，消费方无需感知来源差异。
+   * 同语义异名：manifest.agent ↔ identity.data.agent。buildFamilyFromFs 组装
+   * identity entry 时把 manifest.agent 映射到 data.agent，此处统一读 data.agent
+   * 填 SubagentRef.agent，消费方无需感知来源差异。
    */
   agent?: string
   /** 模型 id（仅 manifest 主路径写入；P-fallback 无） */
@@ -178,8 +180,13 @@ interface SubagentIdentityData {
 function isSubagentIdentityData(v: unknown): v is SubagentIdentityData {
   if (typeof v !== 'object' || v === null) return false
   const obj = v as Record<string, unknown>
-	// 检查放宽：只校验 rootSessionId+slug 必填（m0 契约），task/agent/model/status/sessionFile optional
-  return typeof obj.rootSessionId === 'string' && typeof obj.slug === 'string'
+	// 检查放宽：只校验 mainSessionId（或旧键 rootSessionId）+slug 必填（m0 契约），其余 optional
+  return (typeof obj.mainSessionId === 'string' || typeof obj.rootSessionId === 'string') && typeof obj.slug === 'string'
+}
+
+/** [Batch A 兼容读] identity data 的 mainSessionId（新键优先，旧键 rootSessionId 兜底）。 */
+function identityMainSessionId(data: SubagentIdentityData): string {
+  return typeof data.mainSessionId === 'string' ? data.mainSessionId : (data.rootSessionId as string)
 }
 
 /**
@@ -250,7 +257,7 @@ function buildChildrenOf(
 
 /**
  * 阶段 3：subagentIdentities → subagentsByRoot。
- * 坏数据（缺 rootSessionId/slug）跳过，不报错（design §2 容错）。
+ * 坏数据（缺 mainSessionId/slug）跳过，不报错（design §2 容错）。
  */
 function buildSubagentsByRoot(
   subagentIdentities: Entry[],
@@ -258,13 +265,14 @@ function buildSubagentsByRoot(
 ): Map<string, SubagentRef[]> {
   const subagentsByRoot = new Map<string, SubagentRef[]>()
   for (const ident of subagentIdentities) {
-    if (!isSubagentIdentityData(ident.data)) continue // 坏数据（缺 rootSessionId/slug）跳过
+    if (!isSubagentIdentityData(ident.data)) continue // 坏数据（缺 mainSessionId/slug）跳过
     const stat = fileStats.get(ident.id)
+    const mainSessionId = identityMainSessionId(ident.data)
     const ref: SubagentRef = {
       // M1 占位：identity entry 不含 subagent session 的 id，用 entry.id 顶替；
       // M2 discovery 读 subagent 文件首行 header.id 得到真实 subagent sessionId
       sessionId: ident.id,
-      rootSessionId: ident.data.rootSessionId,
+      mainSessionId,
       slug: ident.data.slug,
       fileName: '', // M1 占位
       mtime: stat?.mtime ?? 0,
@@ -274,15 +282,15 @@ function buildSubagentsByRoot(
       cleanedUp: !fileStats.has(ident.id),
       // U4 富字段：从 identity data 读（manifest 主/P-fallback 由 buildFamilyFromFs 组装时决定）
       task: ident.data.task,
-      // 异名映射：identity.data.agent ↔ manifest.agentName（buildFamilyFromFs 组装时统一到 data.agent）
-      agentName: ident.data.agent,
+      // 异名映射：identity.data.agent ↔ manifest.agent（buildFamilyFromFs 组装时统一到 data.agent）
+      agent: ident.data.agent,
       model: ident.data.model,
       status: ident.data.status,
       sessionFile: ident.data.sessionFile,
     }
-    const list = subagentsByRoot.get(ident.data.rootSessionId) ?? []
+    const list = subagentsByRoot.get(mainSessionId) ?? []
     list.push(ref)
-    subagentsByRoot.set(ident.data.rootSessionId, list)
+    subagentsByRoot.set(mainSessionId, list)
   }
   return subagentsByRoot
 }
@@ -296,7 +304,7 @@ function buildSubagentsByRoot(
  * - zcodeNodes（可选，U6）→ zcode subagent 节点并入 subagentsByRoot（D5-1 判据，
  *   与 pi 判据不同构；不传 = pi 行为逐字节不变——零涟漪）
  *
- * 坏数据容错：identity 缺 rootSessionId/slug 跳过；parentSession 反查不到父（父文件
+ * 坏数据容错：identity 缺 mainSessionId/slug 跳过；parentSession 反查不到父（父文件
  * 未被扫描到）该 entry 不进 childrenOf——均不报错，符合 pi 坏 session 容错（design §2）。
  */
 export function buildFamilyIndex(
@@ -322,7 +330,7 @@ export function buildFamilyIndex(
 /**
  * 解析某 session 的家族。
  *
- * 隔代关联规则（design §3.3 D-7 Q1，核心）：subagent 的 rootSessionId 指向其**直接
+ * 隔代关联规则（design §3.3 D-7 Q1，核心）：subagent 的 mainSessionId 指向其**直接
  * 发起 session**，可能是 fork 链中间节点而非家族根。故不能只查 root 的 subagentsByRoot——
  * 会漏隔代 subagent（从家族根出发会漏掉挂在 fork 子代下的 subagent）。
  *

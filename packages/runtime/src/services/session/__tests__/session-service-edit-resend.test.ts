@@ -6,10 +6,10 @@
  * 装配 = 真实 SessionService（makeSessionService 最小构造，同 scalar-state-invalidation
  * 形态）+ 真实 MessageDispatcher + 真实 SessionDeliveryRegistry（post-inject）+ mock pi
  * client。用例锁定：
- * - 成功臂：svc.editAndResend → 编排全链（定位 → 清扫 → 受理 → 信令 → 复核 → 失效）→
+ * - 成功臂：svc.editAndResend → 编排全链（定位 → 清扫 → 信令 → 复核 → 失效 → 受理）→
  *   ok 回执（编辑稿本体出站 = 占用态事件边沿的内核投递语义，编排面断言到受理回执）；
  * - 复核拒绝臂：nav 命令无树回退副作用（替身 prompt 不 mutate 树）→ verify target-on-chain
- *   → nav-failed + 受理条目经 finally 撤销（编辑稿零出站）；
+ *   → nav-failed + 编辑稿零受理（受理后置于复核，结构性零出站）；
  * - 入口 busy 臂：occupancy 生成中置位 → 零受理零信令。
  */
 import { describe, it, expect, vi } from 'vitest'
@@ -18,6 +18,7 @@ import type { ServerMessage } from '@taiji/shared'
 import { SessionService } from '../session-service.js'
 import { createSessionDeliveryRegistry } from '../session-delivery-registry.js'
 import type { SessionDeliveryDeps } from '../session-delivery-registry.js'
+import type { OutboxState } from '@zhushanwen/session-delivery'
 import { applySessionOccupancyTransition } from '../event-interpreter.js'
 import type { IManagedSessionView } from '../types.js'
 import type { IMessageBroker } from '../../../interfaces.js'
@@ -110,6 +111,14 @@ async function makeHarness(opts: { rewind?: { target: string; parent: string | n
     subscribeAgentSettled: () => () => {},
     recordWorkspace: vi.fn(),
     getMessageBus: () => bus as never,
+    // 新 registry 必需的 outbox 存储（内存替身：本测试只断言编排面，不验磁盘持久化）
+    outboxStore: (() => {
+      const states = new Map<string, OutboxState>()
+      return {
+        load: (sid: string) => states.get(sid) ?? { pending: [], lastDelivered: null },
+        save: (sid: string, state: OutboxState) => { states.set(sid, state) },
+      }
+    })(),
   }
   svc.setDeliveryRegistry(createSessionDeliveryRegistry(deliveryDeps, injector))
 
@@ -122,11 +131,13 @@ async function makeHarness(opts: { rewind?: { target: string; parent: string | n
 }
 
 describe('SessionService.editAndResend 装配集成（真实编排 + 真实投递内核）', () => {
-  it('成功臂：树回退复核通过 → ok 回执（携带受理 clientUuid）+ 信令进 prompt（dispatcher 旁路）', async () => {
+  it('成功臂：树回退复核通过 → ok 回执（携带内核签发 messageId 镜像的 clientUuid）+ 信令进 prompt（dispatcher 旁路）', async () => {
     const h = await makeHarness({ rewind: { target: 'e2', parent: 'e1' } })
     const outcome = await h.svc.editAndResend(SID, 'e2', '编辑后的文本', EDIT_UUID)
     expect(outcome.ok).toBe(true)
-    if (outcome.ok) expect(outcome.receipt.clientUuid).toBe(EDIT_UUID)
+    // 消息身份换源后内核回执 clientUuid = 镜像 messageId（裸 uuid，runtime 生成）；传入的
+    // u- 词形是 legacy wire 形态，不再作回执 id（L4 协议换源后随 wire 词形退役）
+    if (outcome.ok) expect(outcome.receipt.clientUuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
     // 信令进 prompt（经 dispatcher.sendSystemCommand 旁路：requireCommand 探测 + 直发）。
     // 编辑稿本体出站 = hold 释放后按占用态事件边沿的内核投递语义（direct 提交落 queued，
     // 由 turn-end 边沿驱动；mock client 无 pi 事件不出站），编排面断言到受理回执为止。
@@ -137,7 +148,7 @@ describe('SessionService.editAndResend 装配集成（真实编排 + 真实投�
     const h = await makeHarness() // 无 rewind = nav prompt 不 mutate 树
     const outcome = await h.svc.editAndResend(SID, 'e2', '编辑后的文本', EDIT_UUID)
     expect(outcome).toMatchObject({ ok: false, error: 'nav-failed', reason: 'verify: target still on active chain' })
-    // 信令已发（复核前），编辑稿被 finally 撤销（零出站——cancel reclaim 落日志不出错误气泡）
+    // 信令已发（复核前），受理后置未到达（编辑稿零受理结构性零出站）
     expect(h.promptCalls.some((t) => String(t).startsWith(`/${TAIJI_NAV_COMMAND}`))).toBe(true)
     await h.flush()
     expect(h.promptCalls.some((t) => t.includes('编辑后的文本'))).toBe(false)

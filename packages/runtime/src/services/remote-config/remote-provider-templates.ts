@@ -53,8 +53,8 @@ function isOptionalModelInputValid(v: unknown): boolean {
   return v === undefined || (Array.isArray(v) && v.every((s: unknown) => s === 'text' || s === 'image'))
 }
 
-/** thinkingLevelMap：可选 Record<string, string|null>（排 null/数组，口径对齐写盘链
- * isValidThinkingLevelMap——typeof [] === 'object'，数组当 Record 放行会直写盘）。 */
+/** thinkingLevelMap：可选Record<string, string|null>（排 null/数组，口径对齐写盘链
+ * isValidThinkingLevelMap——typeof [] === 'object'，数组当子代理放行会直写盘）。 */
 function isOptionalThinkingLevelMapValid(v: unknown): boolean {
   if (v === undefined) return true
   if (!isRecord(v) || Array.isArray(v)) return false

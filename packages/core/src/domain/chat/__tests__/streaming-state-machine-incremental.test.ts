@@ -3,12 +3,12 @@
  * （frontend-incremental-impl Stage 3，G4/T15 锚；契约权威 = streaming-state-machine.ts §4.3）。
  *
  * 覆盖三件事：
- * 1. chunk 连续追加等价：正常路径（== expected 逐条即时物化）对外可见性契约不变——
+ * 1. chunk 连续追加等价：正常路径（== expected 逐条即时合并）对外可见性契约不变——
  *    applySubagentStreamChunk 同步返回后 messages ref 已含本条增量（store-merged.test.ts
  *    同步断言锁的契约，本文件复锁）。
- * 2. [F17] 回放批尾单次物化：buffer 回放批内 K 条 == expected chunk 攒批（O(1) 入
+ * 2. [F17] 回放批尾单次合并：buffer 回放批内 K 条 == expected chunk 攒批（O(1) 入
  *    pendingTextChunks 链表），循环尾单次 join + 单次数组浅拷 + 单次分区 ref 提交；
- *    最终内容与逐条物化等价。
+ *    最终内容与逐条合并等价。
  * 3. [F17/E5] LRU 驱逐清理接线：createStreamingStateMachine 注册 foundation
  *    registerSessionEviction —— triggerSessionEvictions(mainSid) 清除归属该主会话的
  *    全部 subagent chunk 分区（幂等，其他会话分区不受影响）。
@@ -70,15 +70,15 @@ describe('H7 — chunk 连续追加等价（同步可见性契约不变）', () 
     expect(partition.current()[0]?.content).toBe('abc')
     expect(partition.current()).toHaveLength(1)
     expect(partition.current()[0]?.status).toBe('streaming')
-    // 首条 chunk = 边界开新消息提交 + 追加提交 2 次；后续每 chunk 追加提交 1 次（逐条即时物化契约不变）
+    // 首条 chunk = 边界开新消息提交 + 追加提交 2 次；后续每 chunk 追加提交 1 次（逐条即时合并契约不变）
     expect(partition.commitCount()).toBe(4)
     expect(sm._chunkPartitionsForTest.get(VID)?.get('r1')?.expectedDeltaSeq).toBe(3)
-    // 攒批链表在非批路径恒空（物化点不在本次调用之外）
+    // 攒批链表在非批路径恒空（合并点不在本次调用之外）
     expect(sm._chunkPartitionsForTest.get(VID)?.get('r1')?.pendingTextChunks).toBeUndefined()
   })
 })
 
-describe('H7 — [F17] 回放批尾单次物化（攒批等价 + 提交次数收敛）', () => {
+describe('H7 — [F17] 回放批尾单次合并（攒批等价 + 提交次数收敛）', () => {
   it('失步回放 2 条 chunk：批尾 1 次提交（非逐条 2 次），最终内容与逐条等价', async () => {
     const VID = subagentVirtualId('s1', 'r1')
     const partition = makeCountingPartitionRef([])
@@ -107,10 +107,10 @@ describe('H7 — [F17] 回放批尾单次物化（攒批等价 + 提交次数收
     await Promise.resolve()
     await Promise.resolve()
 
-    // 最终内容与逐条物化等价：权威全文 + 回放增量按序拼接
+    // 最终内容与逐条合并等价：权威全文 + 回放增量按序拼接
     expect(partition.current()[0]?.content).toBe('a\nmidxy')
     expect(sm._chunkPartitionsForTest.get(VID)?.get('r1')?.expectedDeltaSeq).toBe(4)
-    // 提交次数 = 权威全文替换 1 次 + 回放批尾物化 1 次（逐条物化路径会是 1 + 2 = 3 次）
+    // 提交次数 = 权威全文替换 1 次 + 回放批尾合并 1 次（逐条合并路径会是 1 + 2 = 3 次）
     expect(partition.commitCount()).toBe(commitsBeforeReplay + 2)
     // 批尾已清（链表非空窗口只在回放同步续体内）
     expect(sm._chunkPartitionsForTest.get(VID)?.get('r1')?.pendingTextChunks).toBeUndefined()
@@ -166,7 +166,7 @@ describe('H7 — [F17/E5] LRU 驱逐清理接线（registerSessionEviction）', 
       clearOccupancy: () => {},
     })
 
-    // s1 名下两个 record 分区 + s2 名下一个（含降级位，验证清理后读口回落）
+    // s1 名下两个子代理分区 + s2 名下一个（含降级位，验证清理后读口回落）
     sm.applySubagentStreamChunk(vidS1, 'r1', 1, 0, 'a')
     sm.applySubagentStreamChunk(vidS1b, 'r2', 1, 0, 'b')
     sm.applySubagentStreamChunk(vidS2, 'r9', 1, 0, 'c')
@@ -185,9 +185,9 @@ describe('H7 — [F17/E5] LRU 驱逐清理接线（registerSessionEviction）', 
     // 幂等：重复驱逐与无分区会话 no-op 不抛错
     expect(() => triggerSessionEvictions('s1')).not.toThrow()
     expect(() => triggerSessionEvictions('ghost')).not.toThrow()
-    // 非三段式键（agentcall 等双段键）不归属任何 main session，驱逐后保留
-    sm.applySubagentStreamChunk('agentcall:x', 'k', 1, 0, 'z')
+    // 非三段式键不归属任何 main session，驱逐后保留
+    sm.applySubagentStreamChunk('other:x', 'k', 1, 0, 'z')
     triggerSessionEvictions('x')
-    expect(sm._chunkPartitionsForTest.has('agentcall:x')).toBe(true)
+    expect(sm._chunkPartitionsForTest.has('other:x')).toBe(true)
   })
 })

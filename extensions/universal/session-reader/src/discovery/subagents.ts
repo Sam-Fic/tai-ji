@@ -20,7 +20,7 @@ import { resolveWorkflows, resolveWorkflow2Runs, workflow2RunsDirOf } from './wo
  *   的 identity 在 71/71 行）。故 header 读首行、identity 读尾行，两次定长读。
  * - identity id 修正：M1 用 identity entry.id（=data.id 的 sa-xxx 占位）作 SubagentRef.sessionId。
  *   M2 用 subagent 文件首行 header.id（真实 session id）替换之，使 SubagentRef.sessionId
- *   是真实 id，Q1 隔代关联仍用 data.rootSessionId（不变）。
+ *   是真实 id，Q1 隔代关联仍用 data.mainSessionId（不变）。
  * - cleanedUp：subagent 文件被 30 天 TTL GC 后，identity（在文件尾）一并消失。唯一残留痕迹
  *   是 records/<sa-id>.json manifest（终态 finalize 或 sync 批落标出口写入——subagent
  *   创建时不写，两写点均先于 30 天 GC 落盘，故 GC 后必残留）。manifest 是孤儿/
@@ -32,7 +32,7 @@ import { resolveWorkflows, resolveWorkflow2Runs, workflow2RunsDirOf } from './wo
  * @throws sessionId 不在任意 main session header → Error（M3 tool-adapter 层转 F1 恢复指引）
  */
 export async function buildFamilyFromFs(sessionId: string, agentDir: string): Promise<Family> {
-  // ---- 0. record manifest 索引（U4：sessionFile → manifest，供 alive 扫描查富字段）----
+  // ---- 0. 子代理 manifest 索引（U4：sessionFile → manifest，供 alive 扫描查富字段）----
   // manifest 主路径：alive 文件的 meta.path 命中索引 → 透 task/slug/model/status/sessionFile 全字段。
   // 索引未命中（场景 A：嵌套 subagent 的 manifest 不在当前 agentDir，11.5%）走 P-fallback 回退 identity。
   const manifests = await listRecordManifests(agentDir)
@@ -66,7 +66,7 @@ export async function buildFamilyFromFs(sessionId: string, agentDir: string): Pr
 
   // ---- 6. workflows（enrichRefs 回填已删除，ext-simplify-04 U4/E2：fileName/cwd 占位
   //      零文本读者，family 路径维持 core 层占位空串；富字段的消费者 = formatFamilyText 展示）----
-  // [B11④] workflow2 journal 发现 ∪ 旧注册条目通道，runId 去重（workflow2 优先）。
+  // [B11④] workflow run log 发现 ∪ 旧注册条目通道，runId 去重（workflow2 优先）。
   const wf2Runs = await resolveWorkflow2Runs(workflow2RunsDirOf(agentDir, sessionId), scan.pathToRef)
   const legacyWfRuns = await resolveWorkflows(sessionId, scan.sessionIdToPath, scan.pathToRef)
   const seenWfIds = new Set(wf2Runs.map((w) => w.runId))
@@ -156,10 +156,10 @@ async function collectMainSessions(agentDir: string, scan: FamilyFsScan): Promis
 /** identity data 组装（manifest 主，TC-u4-manifest-enrich）：透 task/slug/model/status/sessionFile 全字段 */
 function manifestIdentityData(manifest: RecordManifest): Record<string, unknown> {
   return {
-    rootSessionId: manifest.rootSessionId,
+    mainSessionId: manifest.mainSessionId,
     slug: manifest.slug ?? '', // slug 兼容旧 manifest（缺→空串兜底，m0 契约）
     task: manifest.task,
-    agent: manifest.agentName, // 同语义异名：manifest.agentName ↔ identity.data.agent
+    agent: manifest.agent, // 同语义异名：manifest.agent ↔ identity.data.agent
     model: manifest.model,
     status: manifest.status,
     sessionFile: manifest.sessionFile,
@@ -172,7 +172,7 @@ function fallbackIdentityData(
   ident: TailIdentity,
 ): Record<string, unknown> {
   return {
-    rootSessionId: ident.rootSessionId,
+    mainSessionId: ident.mainSessionId,
     slug: ident.slug,
     task: ident.task,
     agent: ident.agent,
@@ -235,7 +235,7 @@ async function collectSubagentIdentities(
 }
 
 /**
- * 步骤 3：records manifest → 孤儿（cleanedUp，ES-orphan-manifest）。
+ * 步骤 3：子代理 manifest → 孤儿（cleanedUp，ES-orphan-manifest）。
  * manifest 由终态 finalize / sync 批落标出口写入（创建时不写），.jsonl 被 GC 后仍
  * 残留。alive 的（sessionFile 已在步骤 2
  * 扫到）跳过；未扫到的 = 文件已 GC → 孤儿。用 manifest 完整富字段填 SubagentRef，
@@ -251,11 +251,11 @@ function appendOrphanIdentities(manifests: RecordManifest[], scan: FamilyFsScan)
       parentId: null,
       customType: 'subagent-identity',
       data: {
-        rootSessionId: m.rootSessionId,
-        // 孤儿 slug 随文件 GC 丢失：优先 manifest.slug，回退 agentName（agent 类型名），再兜底空串
-        slug: m.slug ?? m.agentName ?? '',
+        mainSessionId: m.mainSessionId,
+        // 孤儿 slug 随文件 GC 丢失：优先 manifest.slug，回退 agent（agent 类型名），再兜底空串
+        slug: m.slug ?? m.agent ?? '',
         task: m.task,
-        agent: m.agentName, // 同语义异名映射
+        agent: m.agent, // 同语义异名映射
         model: m.model,
         status: m.status,
         sessionFile: m.sessionFile,
@@ -272,17 +272,17 @@ function appendOrphanIdentities(manifests: RecordManifest[], scan: FamilyFsScan)
 /** 尾行 identity 读取 buffer 上限。identity 含完整 task 文本可达数 KB；实测 64KB 覆盖 3203/3430。 */
 const TAIL_READ_BYTES = 65536
 
-/** readTailIdentity 的成功返回形状（rootSessionId 必有，其余存在才带） */
+/** readTailIdentity 的成功返回形状（mainSessionId 必有，其余存在才带） */
 type TailIdentity = {
-  rootSessionId: string
+  mainSessionId: string
   slug: string
   task?: string
   agent?: string
-  parentRecordId?: string
+  parentSubagentId?: string
 }
 
 /**
- * 读 subagent 文件尾部（最后 64KB）找 subagent-identity entry，返回 rootSessionId + slug + task + agent。
+ * 读 subagent 文件尾部（最后 64KB）找 subagent-identity entry，返回 mainSessionId + slug + task + agent。
  *
  * identity 在文件尾行（探查确认；design §3.3 D-7 "尾部"）。用 lastIndexOf 定位最后一个
  * subagent-identity 标记（多次重写时取最新），提取该行边界内的 JSON 解析。identity 行
@@ -291,7 +291,7 @@ type TailIdentity = {
  * U4 扩展返回 task/agent（P-fallback 富化用）：从 identity.data.task / data.agent 提取，
  * 存在则带。model/status 在 identity 不存在（探针 15/15 无），P-fallback 时由调用方留 undefined。
  *
- * M3b 扩展（IF3 三级数据源 ②）：返回 parentRecordId（identity.data.parentRecordId，新版本
+ * M3b 扩展（IF3 三级数据源 ②）：返回 parentSubagentId（identity.data.parentSubagentId，新版本
  * session-runner 才写；当前本机旧数据无此字段→undefined）。size 改 optional——buildFamilyFromFs
  * 传 size（已有 meta.size 省一次 stat），buildExecutionTree 不传 size（内部 stat 获取）。
  */
@@ -352,7 +352,7 @@ function extractTailIdentityLine(text: string, resolvedSize: number): string | u
   return text.slice(start, end)
 }
 
-/** identity 行 → 富字段结果；JSON 损坏 / 缺 rootSessionId → undefined */
+/** identity 行 → 富字段结果；JSON 损坏 / 缺 mainSessionId → undefined */
 function parseTailIdentityLine(line: string): TailIdentity | undefined {
   let raw: unknown
   try {
@@ -363,25 +363,35 @@ function parseTailIdentityLine(line: string): TailIdentity | undefined {
   const data = (raw as Record<string, unknown> | undefined)?.data as
     | Record<string, unknown>
     | undefined
-  if (!data || typeof data.rootSessionId !== 'string') return undefined
+  // [Batch A 兼容读] 旧 identity entry 键 mainSessionId 旧名 rootSessionId、parentSubagentId 旧名 parentRecordId
+  const mainSessionId = typeof data?.mainSessionId === 'string'
+    ? data.mainSessionId
+    : typeof data?.rootSessionId === 'string' ? data.rootSessionId : undefined
+  if (!data || mainSessionId === undefined) return undefined
+  const parentSubagentId = typeof data.parentSubagentId === 'string'
+    ? data.parentSubagentId
+    : typeof data.parentRecordId === 'string' ? data.parentRecordId : undefined
   return {
-    rootSessionId: data.rootSessionId,
+    mainSessionId,
     slug: typeof data.slug === 'string' ? data.slug : '',
     task: typeof data.task === 'string' ? data.task : undefined,
     agent: typeof data.agent === 'string' ? data.agent : undefined,
-    parentRecordId:
-      typeof data.parentRecordId === 'string' ? data.parentRecordId : undefined,
+    parentSubagentId,
   }
 }
 
 // ============================================================
-// records manifest（孤儿 / cleanedUp 来源）
+// 子代理 manifest（孤儿 / cleanedUp 来源）
 // ============================================================
 
 export interface RecordManifest {
   id: string
-  rootSessionId: string
-  agentName?: string
+  mainSessionId: string
+  /**
+   * agent 名。[Batch C-7 改名] manifest 磁盘键 agentName → agent；normalizeManifestKeys
+   * 归一旧键（core 写侧只写新键）。
+   */
+  agent?: string
   /** subagent session.jsonl 绝对路径（manifest 写入时快照；文件 GC 后路径仍残留） */
   sessionFile: string
   /** subagent 任务文本（探针 20/20 全有；旧 manifest 缺→undefined） */
@@ -393,13 +403,31 @@ export interface RecordManifest {
   /** 终态 completed/failed/running（探针 20/20 全有；旧 manifest 缺→undefined） */
   status?: string
   /**
-   * 直接父 subagent 的 record id（M3a 落盘镜像；depth=0 顶层 subagent 为 undefined）。
+   * 直接父 subagent 的子代理 id（M3a 落盘镜像；depth=0 顶层 subagent 为 undefined）。
    *
    * session-reader 读侧镜像（IF2）：manifest 主路径透出，旧 manifest 缺此字段（undefined）。
    * isRecordManifest 校验不改（3 必填不变）。buildExecutionTree（core/execution-tree.ts）
    * 据此建精确父子链，三级数据源优先级 ①（DM4）。
    */
-  parentRecordId?: string
+  parentSubagentId?: string
+}
+
+/** [Batch A + Batch C-7 兼容读] 旧 manifest 键 rootSessionId / parentRecordId /
+ * agentName 归一为新键（mainSessionId / parentSubagentId / agent）。 */
+function normalizeManifestKeys(raw: unknown): unknown {
+  if (typeof raw !== 'object' || raw === null) return raw
+  const o = raw as Record<string, unknown>
+  const { rootSessionId, parentRecordId, agentName, ...rest } = o
+  void agentName
+  if (
+    rootSessionId === undefined && parentRecordId === undefined && agentName === undefined
+  ) return rest
+  return {
+    ...rest,
+    ...(rest.mainSessionId === undefined && rootSessionId !== undefined ? { mainSessionId: rootSessionId } : {}),
+    ...(rest.parentSubagentId === undefined && parentRecordId !== undefined ? { parentSubagentId: parentRecordId } : {}),
+    ...(rest.agent === undefined && agentName !== undefined ? { agent: agentName } : {}),
+  }
 }
 
 function isRecordManifest(v: unknown): v is RecordManifest {
@@ -407,7 +435,7 @@ function isRecordManifest(v: unknown): v is RecordManifest {
   const o = v as Record<string, unknown>
   return (
     typeof o.id === 'string' &&
-    typeof o.rootSessionId === 'string' &&
+    typeof o.mainSessionId === 'string' &&
     typeof o.sessionFile === 'string'
   )
 }
@@ -415,7 +443,7 @@ function isRecordManifest(v: unknown): v is RecordManifest {
 /** 读单个 manifest 文件并校验；坏 manifest（JSON 损坏/缺必填字段）返回 undefined。 */
 async function tryReadManifest(path: string): Promise<RecordManifest | undefined> {
   try {
-    const raw: unknown = JSON.parse(await readFile(path, 'utf8'))
+    const raw: unknown = normalizeManifestKeys(JSON.parse(await readFile(path, 'utf8')))
     return isRecordManifest(raw) ? raw : undefined
   } catch {
     return undefined // 坏 manifest 跳过，不中断整体扫描
@@ -424,15 +452,15 @@ async function tryReadManifest(path: string): Promise<RecordManifest | undefined
 
 /**
  * 扫描 records/*.json —— subagent 注册清单（读侧单新根，[session-store-layout-inversion]
- * D6 裁决：旧布局存量原位保留、不再读写——旧 record 从 agent 面 result/find 消失是该
+ * D6 裁决：旧布局存量原位保留、不再读写——旧子代理从 agent 面 result/find 消失是该
  * 裁决取舍清单明示项，不做旧根兼容扫描）。
  * 每个 manifest 由终态 finalize 或 rebuildIndexes 投影写入（创建时不写），持久存在即使
  * .jsonl 被 GC。坏 manifest（缺必填字段/JSON 损坏）跳过，不中断扫描。
  *
  * 单新根：`<dataDir>/ext-sessions`（dataDir = dirname(agentDir)，布局 B agentDir =
  * `<dataDir>/agent`；树根段镜像 shared SESSION_STORE_DIR_SEGMENT，对拍机检锚点 =
- * scripts/check-artifact-dir-formula-sync.mjs 域 9）。新布局 records 在
- * `<root>/<sid>/subagents/records/`（分区键 = rootSessionId，嵌套派发全层同值——
+ * scripts/check-artifact-dir-formula-sync.mjs 域 9）。新布局子代理在
+ * `<root>/<sid>/subagents/records/`（分区键 = mainSessionId，嵌套派发全层同值——
  * 嵌套 subagent 的 manifest 同落根会话分区，固定位置扫描完整覆盖）。扫描剪枝：
  * `<root>/` 一级只进 isPiSessionId 形态目录（不进 logs/attachments 等大目录），每个
  * sid 分区内只探 subagents/records/ 固定位置，不整树递归。根不存在时静默空读。

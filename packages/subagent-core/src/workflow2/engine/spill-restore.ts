@@ -5,11 +5,11 @@
  * domain 类型与 storage 读取，无引擎运行时状态（RunRuntime 留在 engine.ts）。
  */
 import type { StepOutcomeEnvelope, WorkflowRunEvent } from "../domain/types.ts";
-import { readSpillResult } from "../storage/journal-store.ts";
+import { readSpillResult } from "../storage/run-log-store.ts";
 
 /** 已落定步骤的回放信封（内联结果优先；spillRef 走文件还原；均缺 → 显式原因）。 */
 export function restoreSettledEnvelope(
-  step: { result?: StepOutcomeEnvelope; spillRef?: string; spillSha256?: string; durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number },
+  step: { result?: StepOutcomeEnvelope; spillRef?: string; spillSha256?: string; durationMs?: number; memberSubagentId?: string; sessionFile?: string; toolCallCount?: number },
   artifactsDir: string,
 ): SpillEnvelopeRestore {
   if (step.result !== undefined) return { envelope: step.result };
@@ -19,9 +19,9 @@ export function restoreSettledEnvelope(
 
 /** 补投时结果载荷不可还原的显式披露（不伪造裸 outcome 首行；保持防偷懒语义）。 */
 export const RESULT_UNAVAILABLE_NOTE =
-	"Note: the script result payload could not be reloaded from its spill artifact — the business outcome tag is unverifiable; read the journal before reporting this run as a success.";
+	"Note: the script result payload could not be reloaded from its spill artifact — the business outcome tag is unverifiable; read the run log before reporting this run as a success.";
 
-/** journal 内全部 spillRef（步骤落定 + 终局结果；续跑 part 派生输入）。 */
+/** 运行日志内全部 spillRef（步骤落定 + 终局结果；续跑 part 派生输入）。 */
 export function spillRefsOf(events: readonly WorkflowRunEvent[]): string[] {
   const refs: string[] = [];
   for (const event of events) {
@@ -54,7 +54,7 @@ type SpillEnvelopeRestore = { envelope: StepOutcomeEnvelope } | { reason: string
 function restoreSpilledEnvelope(
   spillRef: string,
   expectedSha256: string | undefined,
-  step: { durationMs?: number; memberRecordId?: string; sessionFile?: string; toolCallCount?: number },
+  step: { durationMs?: number; memberSubagentId?: string; sessionFile?: string; toolCallCount?: number },
   artifactsDir: string,
 ): SpillEnvelopeRestore {
   try {
@@ -64,7 +64,7 @@ function restoreSpilledEnvelope(
         ok: true,
         value,
         rawText: "",
-        ...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
+        ...(step.memberSubagentId !== undefined ? { memberSubagentId: step.memberSubagentId } : {}),
         ...(step.sessionFile !== undefined ? { sessionFile: step.sessionFile } : {}),
         ...(step.toolCallCount !== undefined ? { toolCallCount: step.toolCallCount } : {}),
         durationMs: step.durationMs ?? 0,

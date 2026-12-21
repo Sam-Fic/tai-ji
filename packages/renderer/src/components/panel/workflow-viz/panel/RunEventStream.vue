@@ -1,9 +1,9 @@
 <template>
   <!--
-  RunEventStream —— workflow tab 事件流子页（设计 §3.1-2：journal 事件原文，类型着色，
+  RunEventStream —— workflow tab 事件流子页（设计 §3.1-2：runLog 事件原文，类型着色，
   大字段按 D4 截断规则显示 + truncatedFields 标注；错误二分 = 结构化领域回执
   （record_not_found / legacy_format_unsupported）静态指引无重试 vs 暂时错误重试按钮；
-  oversize 降级 = journal 文件超 32MB 读取上限、events 恒空 + oversize 标志的第三态，
+  oversize 降级 = runLog 文件超 32MB 读取上限、events 恒空 + oversize 标志的第三态，
   RT-4#8「不可用 ≠ 无数据」同款分形）。数据源 = workflowStore 事件流缓存（与 Gantt
   子页共享同一份拉取，§3.1-2）；刷新链 = workflowUpdate 信号（store 内聚合 force
   重新拉取），本组件零订阅。
@@ -54,7 +54,7 @@
       variant="page"
       test-id="wf-viz-events-oversize"
     />
-    <!-- 空事件流（ready + 零行：record 未落首帧窗口） -->
+    <!-- 空事件流（ready + 零行：record 未落首事件窗口） -->
     <EmptyState
       v-else-if="!entry || !entry.events || entry.events.length === 0"
       :icon="ListX"
@@ -133,7 +133,7 @@ interface EventRowView {
   truncatedKeys: string[]
 }
 
-/** 类型着色：转移帧 accent / agent 帧 neutral / 故障与重试 danger / 诊断 log faint。 */
+/** 类型着色：转移事件 accent / agent 事件 neutral / 故障与重试 danger / 诊断 log faint。 */
 function typeClassOf(type: WorkflowRunEventEntry['type']): string {
   switch (type) {
     case 'run-created':

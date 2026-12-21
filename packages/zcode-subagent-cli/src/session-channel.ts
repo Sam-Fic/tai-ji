@@ -279,7 +279,7 @@ function accumulateTokenFields(
 
 /**
  * [行为保持] 单条 assistant 消息 parts 内全部 step-finish tokens 的累加（原内层
- * parts 循环提取）：input/output 直取，cache 是 record 时再累加 read/write——
+ * parts 循环提取）：input/output 直取，cache 是子代理时再累加 read/write——
  * 判定与累加顺序与原实现逐条一致。
  */
 function accumulateStepFinishTokens(parts: unknown[], acc: TokenTotalAcc): void {
@@ -358,7 +358,7 @@ export interface SessionTurnCallbacks {
   onThinkingDelta?: (delta: string) => void;
   /**
    * [R4] create 应答后立即回调（sessionId 已知、早于 subscribe/send/终态）。引擎
-   * 编排层的 onHandleReady 回填（§3.4 不变量 3）与 abort 链的 session/stop 目标
+   * 编排层的回合锚回填（handle.data.sessionRef，run 应答承载）与 abort 链的 session/stop 目标
    * 都挂在这个时点——runTurn 的 resolve 形态在终态前拿不到 sessionId。
    */
   onSessionCreated?: (sessionId: string) => void;
@@ -601,7 +601,7 @@ export class SessionChannel {
       throw new Error("runTurn: content 必填（session/send 空投递无意义）");
     const sessionId = await this.createSession(params);
     // create 应答后立即回调（§3.4 不变量 3 的 sessionRef 时点；引擎的
-    // onHandleReady 回填与 abort 链 stop 目标都从这里取 sessionId）
+    // 回合锚回填与 abort 链 stop 目标都从这里取 sessionId）
     opts.onSessionCreated?.(sessionId);
     const opened = this.openTurn(sessionId, opts);
     try {

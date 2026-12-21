@@ -4,8 +4,8 @@
 // （机制登记 docs/CONTEXT.md「fork 一次性提示（fork-notice）」词条 + registry.ts
 // subagent-fork-notice 行）。
 //
-// 问题：taiji 的 fork 是两个 pi 进程，主会话在跑的 subagent record 归主进程所有，
-// fork 侧永远收不到它们的完成通知（跳交付只管 record 拆树，不告诉 fork 侧模型
+// 问题：taiji 的 fork 是两个 pi 进程，主会话在跑的 subagent 子代理归主进程所有，
+// fork 侧永远收不到它们的完成通知（跳交付只管子代理拆树，不告诉 fork 侧模型
 // 「别等了」）。本 injector 在 fork 会话的每个 run 起手检查一次：是 fork 且还没注入过
 // → 经 before_agent_start 返回 message 注入一条 display:false 上下文提示。
 //
@@ -48,8 +48,8 @@ type ForkAwareHeader = SessionHeader & { forkEntryId?: string };
 
 /** 提示正文四要素（设计裁决原文，缺一不可）：你是 fork / 任务在主会话 / 收不到结果 /
  *  不用关心（末句把「不要等、不要找」写实——否则模型会去 list 或 session_read 里找）。
- *  语言用英文（与工具描述、注入段一致）；不提主会话 record 目录（record 树按
- *  rootSessionId 分区，fork 读不到，写了只会诱导一次必败读取）。 */
+ *  语言用英文（与工具描述、注入段一致）；不提主会话子代理目录（子代理树按
+ *  mainSessionId 分区，fork 读不到，写了只会诱导一次必败读取）。 */
 export const FORK_NOTICE_CONTENT = [
   "[fork] You are a forked session. Subagent tasks dispatched earlier run in the main session, which owns them.",
   "This fork will never receive their completions or results, and it does not need them — do not wait for,",

@@ -1,6 +1,6 @@
-// delivery-records-count.test.ts — 宿主侧未结清投递承诺计数行为锁（v13.1 D1a 波 2）。
+// delivery-子代理-count.test.ts — 宿主侧未结清投递承诺计数行为锁（v13.1 D1a 波 2）。
 //
-// 覆盖：磁盘投递记录折叠计数（records −（耐久终局 ∪ ok）口径，实现单源
+// 覆盖：磁盘投递记录折叠计数（子代理 −（耐久终局 ∪ ok）口径，实现单源
 // session-delivery countUnsettledRecords）+ 旧布局 legacyFile 只读兼容层 + 空目录
 // 真实 0（非虚构）+ 读失败/缺 dataDir 的 undefined（未知不虚构 0——close 回执省略
 // pending 的契约）+ [AB-01] 键空间契约（键 = 目标会话 id；record.id 形态键读到的是
@@ -21,7 +21,7 @@ import { countUnsettledDeliveriesFor } from "../delivery-records-count.ts";
 import { createChatDeliveryStoreFor } from "../chat-delivery-store.ts";
 
 // [AB-01] 键 = 目标会话 id（pi 会话 id 形态；runtime createDiskDeliveryStoreForSession
-// 同键空间——跨包契约对拍见 packages/runtime/src/__tests__/delivery-records-count-contract.test.ts）。
+// 同键空间——跨包契约对拍见 packages/runtime/src/__tests__/delivery-子代理-count-contract.test.ts）。
 const SESSION_ID = "01a25fa9-8940-7783-9ad1-a3ca4dd4decc";
 // record.id 形态键（sa- 族）：与 SESSION_ID 在 isPiSessionId 宽松同域下形状不可分，
 // 本文件用它证明「键空间分离」——record.id 键解析到另一个文件，读不到 sessionId 名下记录。
@@ -33,7 +33,7 @@ function recordsFile(key: string): string {
 	return join(dataDir, DELIVERY_RECORDS_DIRNAME, deliveryRecordsFileName(key));
 }
 
-/** 最小 record 行（payload 形状对折叠无影响——计数只读 id 集）。 */
+/** 最小子代理行（payload 形状对折叠无影响——计数只读 id 集）。 */
 function recordLine(id: string): string {
 	return `${JSON.stringify({ t: "record", r: { id, lane: "notify", payload: { kind: "text", content: id }, intent: "interrupt-at-turn-boundary", recordedAt: 1 } })}\n`;
 }
@@ -49,7 +49,7 @@ afterAll(() => {
 });
 
 describe("countUnsettledDeliveriesFor", () => {
-	it("折叠口径：records −（settled 终局 ∪ ok）——未结清只计 1", () => {
+	it("折叠口径：子代理 −（settled 终局 ∪ ok）——未结清只计 1", () => {
 		mkdirSync(join(dataDir, DELIVERY_RECORDS_DIRNAME), { recursive: true });
 		writeFileSync(
 			recordsFile(SESSION_ID),
@@ -118,7 +118,7 @@ describe("countUnsettledDeliveriesFor", () => {
 // undefined / [DR-2] 非常规文件前置门 / persist-ack 落盘往返（磁盘契约同源）。
 // ============================================================
 describe("createChatDeliveryStoreFor", () => {
-	it("dataDir 在册 → store 可 persist/ack 往返（落盘路径 = delivery-records/<recordId 转义>.jsonl）", () => {
+	it("dataDir 在册 → store 可 persist/ack 往返（落盘路径 = delivery-records/<subagentId 转义>.jsonl）", () => {
 		// dataDir 由 beforeEach 注入（tmp）。
 		const store = createChatDeliveryStoreFor(RECORD_ID);
 		expect(store).toBeDefined();

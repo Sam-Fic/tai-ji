@@ -45,15 +45,15 @@ import i18n from '@/i18n'
  * 方法引用稳定（模块级函数），组装一次复用。
  */
 const chatApiPort: ChatApiPort = {
-  // 端口适配：ChatApiPort.send 无 images 概念，发送编排链路仅需 options.clientUuid 透传。
+  // 端口适配：ChatApiPort.send 无 images 概念，发送编排链路不透传 options（消息域收敛：
+  // message.send 不再携 clientUuid，端口成员为协议镜像保留）。
   // [u5a 保留裁决] wiring 保留——协议条目 message.send 是设计显式保留项（runtime 适配器
   // 承接 plugin-service 存量调用方，A6 测试锁），本行是它在端口的镜像；core 编排侧已零调用。
   send: (sid, text, options) => chatApi.send(sid, text, undefined, options),
   // [u3c/D1] 统一提交入口：乐观气泡后一律走 delivery.submit，lane 由 runtime 内核判定
-  // （renderer 只提交不判定）。clientUuid = 乐观气泡 id（appendUser 产物），内核条目 id /
-  // 出站标记身份源 / resync 判重锚。
-  submitDelivery: (sid, content, clientUuid, images, segments) =>
-    chatApi.submitDelivery(sid, content, clientUuid, images, segments),
+  // （renderer 只提交不判定）。消息身份（messageId）由 runtime 生成并随回执返回。
+  submitDelivery: (sid, content, images, segments, intent) =>
+    chatApi.submitDelivery(sid, content, images, segments, intent),
   // `@` 定向消息分流（U2b）：实现在 session 域（session.subagentAction RPC），经端口
   // 暴露给 core useChat 发送链路（ChatApiPort 注释）；mock 层 stub 已随 U5 就位。
   // 懒解引用（调用时才读 sessionApi.subagentAction）：部分测试 vi.mock session 域时
@@ -74,9 +74,10 @@ const chatApiPort: ChatApiPort = {
   // 部分 mock 测试 vi.mock session 域时未导出新方法，调用时才读）。
   revokeMessage: (sid, targetId) => sessionApi.revokeMessage(sid, targetId),
   // [edit-resend] 树回退路径 RPC（实现同在 chat 域；懒解引用同 revokeMessage 理由——部分
-  // 测试 vi.mock chat 域时未导出新方法，调用时才读）。
-  editAndResend: (sid, targetId, content, clientUuid, segments) =>
-    chatApi.editAndResend(sid, targetId, content, clientUuid, segments),
+  // 测试 vi.mock chat 域时未导出新方法，调用时才读）。新条目身份由 runtime 生成（回执
+  // submit.messageId）。
+  editAndResend: (sid, targetId, content, segments) =>
+    chatApi.editAndResend(sid, targetId, content, segments),
   cancelDelivery: chatApi.cancelDelivery,
 }
 
@@ -126,7 +127,6 @@ function restoreRevokedDraftToComposer(sessionId: string, payload: { text: strin
 export function useChat() {
   return createUseChat({
     chatApi: chatApiPort,
-    writeSegments: sessionApi.writeSegments,
     restoreDraft: restoreRevokedDraftToComposer,
     // [w5 类型鸿沟] useChatStore() 返回 pinia Store（defineStore 包装后 state ref 被解包 + 多 $state/
     // $patch 等），与 core ChatStoreInstance（createChatStore factory 产物 plain object）类型不兼容。

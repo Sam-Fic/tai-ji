@@ -138,7 +138,7 @@ export type PortDeliverResult =
 export interface PortDeliverEnvelope {
   /** custom 载荷（原样透传；deliveryId 由端口在注入前统一写入 details）。 */
   payload: DeliveryCustomPayload;
-  /** 幂等键（提交方提供即参与判重：notifyId / taskId 等）。缺省内部生成。 */
+  /** 幂等键（提交方提供即参与判重：notifyId / subagentId 等）。缺省内部生成。 */
   id?: string;
 }
 

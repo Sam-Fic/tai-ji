@@ -76,7 +76,7 @@
     "packages/renderer/src/composables/__tests__/composables-host-bundle.test.ts",
     "packages/renderer/src/composables/shell/__tests__/shell-host-bundle.test.ts",
     "packages/renderer/src/i18n/__tests__/i18n.test.ts",
-    "packages/runtime/src/__tests__/crash-journal-session-lifecycle-events.test.ts",
+    "packages/runtime/src/__tests__/crash-log-session-lifecycle-events.test.ts",
     "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
     "packages/runtime/src/__tests__/equivalence/broadcast-getstate.test.ts",
     "packages/runtime/src/__tests__/equivalence/chaos.test.ts",
@@ -90,7 +90,7 @@
     "packages/runtime/src/__tests__/equivalence/usage-queue-commands-invalidation.test.ts",
     "packages/runtime/src/__tests__/equivalence/w10-usage-switchmodel-race.test.ts",
     "packages/runtime/src/__tests__/equivalence/w12-owner-snapshot-publish.test.ts",
-    "packages/runtime/src/__tests__/equivalence/w18-record-entry-chaos.test.ts",
+    "packages/runtime/src/__tests__/equivalence/w18-subagent-entry-chaos.test.ts",
     "packages/runtime/src/__tests__/services/services-bundle.test.ts",
     "packages/runtime/src/__tests__/src-__tests__-extra1.test.ts",
     "packages/runtime/src/__tests__/wiring-bundle.test.ts",
@@ -392,7 +392,7 @@
       "import",
       "chat"
     ],
-    "packages/runtime/src/__tests__/crash-journal-session-lifecycle-events.test.ts": [
+    "packages/runtime/src/__tests__/crash-log-session-lifecycle-events.test.ts": [
       "chat"
     ],
     "packages/runtime/test/test-extra1.test.ts": [

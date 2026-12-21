@@ -54,11 +54,12 @@ const { sessionApiMock, submitDeliveryMock, useChatAbortMock } = vi.hoisted(() =
     // W4b：useBtwTabData badge 数据源（session.list {surface:'btw'}，btw 线进通用列表）
     listSessions: vi.fn().mockResolvedValue([]),
   },
-  // [u3c/D1] fork 首发走统一提交（clientUuid = appendUser 产物 → 与内核条目 id 同源，D-10）；
-  // spy 基础清单在 @/api factory 内经 composerChatApiSpy 单例展开（vi.hoisted 早于 import
-  // 初始化，此处不能引用 import 绑定，只有 vi 可用）
-  submitDeliveryMock: vi.fn((sessionId: string, _content: string, clientUuid: string) =>
-    Promise.resolve({ clientUuid, state: 'delivering' as const, lane: 'direct' as const, sessionId }),
+  // [u3c/D1；消息域收敛] fork 首发走统一提交（messageId = runtime 回执签发 → appendUser
+  // 以回执 id 上屏，与内核条目 id 同源，D-10）；spy 基础清单在 @/api factory 内经
+  // composerChatApiSpy 单例展开（vi.hoisted 早于 import 初始化，此处不能引用 import 绑定，
+  // 只有 vi 可用）
+  submitDeliveryMock: vi.fn((sessionId: string, _content: string) =>
+    Promise.resolve({ messageId: 'm-fork-1', state: 'delivering' as const, lane: 'direct' as const, sessionId }),
   ),
   // 软停止上层联动断言锚点（useSidebarSessionActions.onAbortSession → useChat().abort）
   useChatAbortMock: vi.fn(() => Promise.resolve()),
@@ -308,11 +309,11 @@ describe('E2E-L1-1: fork-ask 完整旅程（Turn → channel → Composer → fo
     // fork RPC 被调 1 次，第 1 参 = 's-src'
     expect(sessionApiMock.fork).toHaveBeenCalledTimes(1)
     expect(sessionApiMock.fork.mock.calls[0][0]).toBe('s-src')
-    // [u3c/D-10] 统一提交被调，第 1 参 = 新 session id（'s-forked'，非主线 's-src'）；
-    // 第 3 参 clientUuid = 本地乐观气泡 id（消除 fork 首发与内核条目 id 异源窗口）
+    // [u3c/D-10；消息域收敛] 统一提交被调，第 1 参 = 新 session id（'s-forked'，非主线
+    // 's-src'）；气泡 id = 回执 messageId（appendUser 在回执后上屏，前端不发号）
     expect(submitDeliveryMock).toHaveBeenCalledTimes(1)
     expect(submitDeliveryMock.mock.calls[0][0]).toBe('s-forked')
-    expect(submitDeliveryMock.mock.calls[0][2]).toMatch(/^u-[0-9a-fA-F-]{36}$/)
+    expect(submitDeliveryMock.mock.calls[0].length).toBe(2)
     expect(chatApiMock.send).not.toHaveBeenCalled()
     // forkMode 自动复位 false（发送后退出 fork 模式）：staging banner 消失 + fork-mode class 退场
     expect(wrapper.find('[data-testid="composer-mode-banner"]').exists()).toBe(false)

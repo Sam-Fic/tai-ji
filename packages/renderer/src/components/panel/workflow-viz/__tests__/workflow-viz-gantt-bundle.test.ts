@@ -67,14 +67,14 @@ function readSample(name: string): WorkflowRunEventEntry[] {
 const rebuildSample = readSample('rebuild-generation.record.jsonl')
 const resumeSample = readSample('resume-generation.record.jsonl')
 
-// rebuild 样本关键帧 ts（来自实采 record，断言写死期望值对账）
+// rebuild 样本关键事件 ts（来自实采子代理，断言写死期望值对账）
 const RB = {
   alphaBand1Start: 1790879967259, // seq 2 phase-started alpha
   ti0Start: 1790879967260, // seq 3
   ti0Settled: 1790879967261, // seq 4
   alphaBand1End: 1790879967261, // seq 5 phase-settled alpha
   ti1Gen1Start: 1790879967261, // seq 6 —— 崩溃代际（第一代际）
-  alphaReplayStart: 1790879967474, // seq 7 —— rebuild 重落 phase-started（无 run 级转移帧夹其间）
+  alphaReplayStart: 1790879967474, // seq 7 —— rebuild 重落 phase-started（无 run 级转移事件夹其间）
   ti1Gen2Start: 1790879967475, // seq 8 —— 隐式边界（新代际）
   ti1Gen2Settled: 1790879967476, // seq 9
   betaStart: 1790879967476, // seq 10 phase-started beta
@@ -95,7 +95,7 @@ const RS = {
   alphaBand2End: 1790879968677,
 }
 
-// ── 手工 fixture 工厂（内联事件帧；字段形态跟随 shared WorkflowRunEventEntry）──────
+// ── 手工 fixture 工厂（内联事件事件；字段形态跟随 shared WorkflowRunEventEntry）──────
 
 let seqCounter = 0
 function resetSeq(): void {
@@ -118,11 +118,11 @@ describe('gantt-segments：call 级 attempt 分段（规则①，rebuild 真实�
     expect(ti1[0].endTs).toBeLessThan(ti1[1].startTs)
   })
 
-  it('旧代际段终点 = 该代际最后一个自有 agent-* 帧 ts；重落 phase-started 行不参与锚定', () => {
+  it('旧代际段终点 = 该代际最后一个自有 agent-* 事件 ts；重落 phase-started 行不参与锚定', () => {
     const gen1 = attemptSegments.find((s) => s.taskIndex === 1 && s.generation === 1)
     expect(gen1).toBeDefined()
-    // 该代际（seq 6 started）之后唯一的帧是 seq 7 重落 phase-started（非 agent-* 帧）——
-    // 段终点锚 started.ts 自身，不得锚到重落 phase-started.ts（7474）或新代际帧
+    // 该代际（seq 6 started）之后唯一的事件是 seq 7 重落 phase-started（非 agent-* 事件）——
+    // 段终点锚 started.ts 自身，不得锚到重落 phase-started.ts（7474）或新代际事件
     expect(gen1?.startTs).toBe(RB.ti1Gen1Start)
     expect(gen1?.endTs).toBe(RB.ti1Gen1Start)
     expect(gen1?.endTs).not.toBe(RB.alphaReplayStart)
@@ -178,11 +178,11 @@ describe('gantt-segments：call 级 attempt 分段（规则①，rebuild 真实�
 describe('gantt-segments：call 级 attempt 分段（规则①，resume 真实样本——显式中断边界）', () => {
   const { attemptSegments } = deriveWorkflowGanttSegments(resumeSample)
 
-  it('中断前在途 call 旧代际段终点 = run-interrupted.ts，重派新段起点 = 本代际首帧 started.ts', () => {
+  it('中断前在途 call 旧代际段终点 = run-interrupted.ts，重派新段起点 = 本代际首事件 started.ts', () => {
     const ti1 = attemptSegments.filter((s) => s.taskIndex === 1)
     expect(ti1).toHaveLength(2)
     expect(ti1[0].startTs).toBe(RS.ti1Gen1Start)
-    expect(ti1[0].endTs).toBe(RS.interruptedTs) // 显式边界锚 run-interrupted 帧
+    expect(ti1[0].endTs).toBe(RS.interruptedTs) // 显式边界锚 run-interrupted 事件
     expect(ti1[0].state).toBe('running')
     expect(ti1[1].startTs).toBe(RS.ti1Gen2Start)
     expect(ti1[1].endTs).toBe(RS.ti1Gen2Start) // settled 同 ts
@@ -193,14 +193,14 @@ describe('gantt-segments：call 级 attempt 分段（规则①，resume 真实�
 })
 
 describe('gantt-segments：call 级 attempt 分段（手工 fixture——断言清单剩余项）', () => {
-  it('retrying 变体：崩溃旧代际末帧为 agent-retrying 帧时段终点 = retrying.ts', () => {
+  it('retrying 变体：崩溃旧代际末事件为 agent-retrying 事件时段终点 = retrying.ts', () => {
     resetSeq()
     const events: WorkflowRunEventEntry[] = [
       frame('run-created', { runId: 'wf-t', workflowName: 't', argsSummary: '{}', ts: 1000 }),
       frame('phase-started', { phase: 'p', ts: 1010 }),
       frame('agent-started', { taskIndex: 0, agentName: 'a', attempt: 1, phase: 'p', ts: 1020 }),
       frame('agent-retrying', { taskIndex: 0, attempt: 1, backoffMs: 300, reason: 'boom', ts: 1050 }),
-      // worker 在退避中崩溃 → rebuild 重派（隐式边界，无 run 级转移帧）
+      // worker 在退避中崩溃 → rebuild 重派（隐式边界，无 run 级转移事件）
       frame('agent-started', { taskIndex: 0, agentName: 'a', attempt: 1, phase: 'p', ts: 2000 }),
       frame('agent-settled', { taskIndex: 0, attempt: 1, outcome: 'done', durationMs: 5, ts: 2010 }),
       frame('phase-settled', { phase: 'p', ts: 2010 }),
@@ -208,7 +208,7 @@ describe('gantt-segments：call 级 attempt 分段（手工 fixture——断言�
     ]
     const { attemptSegments } = deriveWorkflowGanttSegments(events)
     expect(attemptSegments).toHaveLength(2)
-    // 旧代际：窗口（started → 下一 started）内无 run 转移帧 → 锚最后自有 agent-* 帧 = retrying.ts
+    // 旧代际：窗口（started → 下一 started）内无 run 转移事件 → 锚最后自有 agent-* 事件 = retrying.ts
     expect(attemptSegments[0]).toMatchObject({ generation: 1, startTs: 1020, endTs: 1050, state: 'running' })
     expect(attemptSegments[1]).toMatchObject({ generation: 2, startTs: 2000, endTs: 2010, state: 'done' })
   })
@@ -219,7 +219,7 @@ describe('gantt-segments：call 级 attempt 分段（手工 fixture——断言�
       frame('run-created', { runId: 'wf-t', workflowName: 't', argsSummary: '{}', ts: 1000 }),
       frame('phase-started', { phase: 'p', ts: 1010 }),
       frame('agent-started', { taskIndex: 0, agentName: 'a', attempt: 1, phase: 'p', ts: 1020 }),
-      // abort 终局：closeOutInFlightCalls 只写内存不落帧 → 无 settled 帧
+      // abort 终局：closeOutInFlightCalls 只写内存不落事件 → 无 settled 事件
       frame('run-settled', { outcome: 'cancelled', reason: 'aborted', artifactsDir: '/tmp/x', ts: 1100 }),
     ]
     const { attemptSegments } = deriveWorkflowGanttSegments(events)
@@ -227,7 +227,7 @@ describe('gantt-segments：call 级 attempt 分段（手工 fixture——断言�
     expect(attemptSegments[0]).toMatchObject({ startTs: 1020, endTs: 1100, state: 'running' })
   })
 
-  it('started 帧缺行 → 该 call 降级零分段、不判损坏（其余 call 正常分段）', () => {
+  it('started 事件缺行 → 该 call 降级零分段、不判损坏（其余 call 正常分段）', () => {
     resetSeq()
     const events: WorkflowRunEventEntry[] = [
       frame('run-created', { runId: 'wf-t', workflowName: 't', argsSummary: '{}', ts: 1000 }),
@@ -237,7 +237,7 @@ describe('gantt-segments：call 级 attempt 分段（手工 fixture——断言�
       frame('agent-settled', { taskIndex: 8, attempt: 1, outcome: 'done', durationMs: 5, ts: 1030 }),
     ]
     const { attemptSegments } = deriveWorkflowGanttSegments(events)
-    // taskIndex 7 无 started 帧 → 零产出；taskIndex 8 正常
+    // taskIndex 7 无 started 事件 → 零产出；taskIndex 8 正常
     expect(attemptSegments.filter((s) => s.taskIndex === 7)).toHaveLength(0)
     expect(attemptSegments.filter((s) => s.taskIndex === 8)).toHaveLength(1)
   })
@@ -314,7 +314,7 @@ describe('gantt-segments：phase 级色带（规则②，rebuild/resume 真实�
     expect(alpha[0]).toMatchObject({
       startTs: RB.alphaBand1Start, endTs: RB.alphaBand1End, emptyReplay: false, state: 'settled',
     })
-    // 重落段：终点 = 本段之后第一个 phase 级转移帧（beta phase-started），非空（新代际帧 seq 8/9 在区间内）
+    // 重落段：终点 = 本段之后第一个 phase 级转移事件（beta phase-started），非空（新代际事件 seq 8/9 在区间内）
     expect(alpha[1]).toMatchObject({
       startTs: RB.alphaReplayStart, endTs: RB.betaStart, emptyReplay: false, state: 'settled',
     })
@@ -346,7 +346,7 @@ describe('gantt-segments：phase 级色带（规则②，rebuild/resume 真实�
   })
 })
 
-describe('gantt-segments：phase 级色带（手工 fixture——空段判据/纯脚本/转移帧终点）', () => {
+describe('gantt-segments：phase 级色带（手工 fixture——空段判据/纯脚本/转移事件终点）', () => {
   it('重放空段：phase 历史有 agent 事件 ∧ 本段区间零 agent 事件 → emptyReplay、不计轮次', () => {
     resetSeq()
     const events: WorkflowRunEventEntry[] = [
@@ -356,7 +356,7 @@ describe('gantt-segments：phase 级色带（手工 fixture——空段判据/�
       frame('agent-started', { taskIndex: 0, agentName: 'rev', attempt: 1, phase: 'review', ts: 1020 }),
       frame('agent-settled', { taskIndex: 0, attempt: 1, outcome: 'done', durationMs: 5, ts: 1030 }),
       frame('phase-settled', { phase: 'review', ts: 1030 }),
-      // 重放轮：worker 重跑途经已完成 phase，重落 phase-started 但 call 经 replay 回话零新帧
+      // 重放轮：worker 重跑途经已完成 phase，重落 phase-started 但 call 经 replay 回话零新事件
       frame('phase-started', { phase: 'review', ts: 2000 }),
       frame('phase-started', { phase: 'next', ts: 2100 }),
       frame('phase-settled', { phase: 'next', ts: 2110 }),
@@ -366,7 +366,7 @@ describe('gantt-segments：phase 级色带（手工 fixture——空段判据/�
     const review = phaseBands.filter((b) => b.phase === 'review')
     expect(review).toHaveLength(2)
     expect(review[0]).toMatchObject({ emptyReplay: false, state: 'settled' })
-    // 重放段终点 = 本段之后第一个 phase 级转移帧（next phase-started ts 2100）
+    // 重放段终点 = 本段之后第一个 phase 级转移事件（next phase-started ts 2100）
     expect(review[1]).toMatchObject({ startTs: 2000, endTs: 2100, emptyReplay: true, state: 'settled' })
 
     const card = phaseCards.find((c) => c.phase === 'review')
@@ -391,12 +391,12 @@ describe('gantt-segments：phase 级色带（手工 fixture——空段判据/�
     expect(phaseCards[0]).toMatchObject({ phase: 'gate', startTs: 1010, endTs: 2050, turnCount: 2, state: 'settled', scriptOnly: true })
   })
 
-  it('运行中无锚段：无 settled 且无转移帧 → state running、终点 = 最后已知帧、区间判定含末帧 agent 事件', () => {
+  it('运行中无锚段：无 settled 且无转移事件 → state running、终点 = 最后已知事件、区间判定含末事件 agent 事件', () => {
     resetSeq()
     const events: WorkflowRunEventEntry[] = [
       frame('run-created', { runId: 'wf-t', workflowName: 't', argsSummary: '{}', ts: 1000 }),
       frame('phase-started', { phase: 'run', ts: 1010 }),
-      frame('agent-started', { taskIndex: 0, agentName: 'w', attempt: 1, phase: 'run', ts: 1020 }), // 恰为事件流末帧
+      frame('agent-started', { taskIndex: 0, agentName: 'w', attempt: 1, phase: 'run', ts: 1020 }), // 恰为事件流末事件
     ]
     const { phaseBands, phaseCards } = deriveWorkflowGanttSegments(events)
     expect(phaseBands).toHaveLength(1)
@@ -404,13 +404,13 @@ describe('gantt-segments：phase 级色带（手工 fixture——空段判据/�
     expect(phaseCards[0]).toMatchObject({ turnCount: 1, state: 'running', scriptOnly: false })
   })
 
-  it('中断+resume 形态：本轮无 settled 的段终点 = run-interrupted.ts，不越过中断帧采重放轮 settled', () => {
+  it('中断+resume 形态：本轮无 settled 的段终点 = run-interrupted.ts，不越过中断事件采重放轮 settled', () => {
     resetSeq()
     const events: WorkflowRunEventEntry[] = [
       frame('run-created', { runId: 'wf-t', workflowName: 't', argsSummary: '{}', ts: 1000 }),
       frame('phase-started', { phase: 'fix', ts: 1010 }),
       frame('agent-started', { taskIndex: 0, agentName: 'a', attempt: 1, phase: 'fix', ts: 1015 }),
-      // agent 在途时中断——本轮 phase 无 settled 帧（resume 样本不含的形态）
+      // agent 在途时中断——本轮 phase 无 settled 事件（resume 样本不含的形态）
       frame('run-interrupted', { errorCode: 'user', reason: 'stop', ts: 1100 }),
       frame('run-resumed', { reason: 'resume plan', host: 'h', ts: 1200 }),
       frame('phase-started', { phase: 'fix', ts: 1210 }),
@@ -422,7 +422,7 @@ describe('gantt-segments：phase 级色带（手工 fixture——空段判据/�
     const { phaseBands, phaseCards } = deriveWorkflowGanttSegments(events)
     const fix = phaseBands.filter((b) => b.phase === 'fix')
     expect(fix).toHaveLength(2)
-    // 段 1 终点 = run-interrupted.ts（同名 settled 搜索以转移帧为上界），非空（agent 帧 1015 在区间内）
+    // 段 1 终点 = run-interrupted.ts（同名 settled 搜索以转移事件为上界），非空（agent 事件 1015 在区间内）
     expect(fix[0]).toMatchObject({ startTs: 1010, endTs: 1100, emptyReplay: false, state: 'settled' })
     // 段 2 正常收束于本轮 settled
     expect(fix[1]).toMatchObject({ startTs: 1210, endTs: 1310, emptyReplay: false, state: 'settled' })
@@ -431,20 +431,20 @@ describe('gantt-segments：phase 级色带（手工 fixture——空段判据/�
     expect(phaseCards.find((c) => c.phase === 'fix')).toMatchObject({ turnCount: 2, state: 'settled' })
   })
 
-  it('缺 seq 旧格式行：区间判定降级 ts 半开区间（起点帧自身不计入本段区间）', () => {
-    // 手工构造无 seq 的事件（W1 前旧格式）——ts 相邻帧用半开区间归属
+  it('缺 seq 旧格式行：区间判定降级 ts 半开区间（起点事件自身不计入本段区间）', () => {
+    // 手工构造无 seq 的事件（W1 前旧格式）——ts 相邻事件用半开区间归属
     const events: WorkflowRunEventEntry[] = [
       { type: 'phase-started', phase: 'p', ts: 1000 },
       { type: 'agent-started', taskIndex: 0, agentName: 'a', attempt: 1, phase: 'p', ts: 1000 }, // 与 started 同 ts
       { type: 'phase-settled', phase: 'p', ts: 1100 },
     ]
     const { phaseBands } = deriveWorkflowGanttSegments(events)
-    expect(phaseBands[0].emptyReplay).toBe(false) // agent 帧 ts ∈ [1000, 1100) → 非空
+    expect(phaseBands[0].emptyReplay).toBe(false) // agent 事件 ts ∈ [1000, 1100) → 非空
   })
 
-  it('混合形态（区间中部缺 seq、边界帧有 seq）：整体降级 ts 半开区间，中部帧不丢', () => {
-    // 只查边界帧会把中部缺 seq 的旧格式 agent 帧留在 seq 模式下——frameInInterval
-    // 对无 seq 帧恒 false → 本段误判重放空段（隐藏、不计轮次）
+  it('混合形态（区间中部缺 seq、边界事件有 seq）：整体降级 ts 半开区间，中部事件不丢', () => {
+    // 只查边界事件会把中部缺 seq 的旧格式 agent 事件留在 seq 模式下——eventInInterval
+    // 对无 seq 事件恒 false → 本段误判重放空段（隐藏、不计轮次）
     const events: WorkflowRunEventEntry[] = [
       { type: 'phase-started', phase: 'p', ts: 1000, seq: 1 },
       { type: 'agent-started', taskIndex: 0, agentName: 'a', attempt: 1, phase: 'p', ts: 1020 }, // 中部缺 seq
@@ -458,11 +458,11 @@ describe('gantt-segments：phase 级色带（手工 fixture——空段判据/�
 // ── §3.3-D9：渲染层状态派生（trace 表与 DAG 共用）────────────────────────────
 
 describe('gantt-segments：D9 call 级派生（deriveCallView）', () => {
-  it('retrying = attempts 有值（fold 仅由 agent-retrying 帧写入）且派生视图 running；首败重试窗口（attempts=1）覆盖；无 attempts running 不判 retrying；终局态优先', () => {
+  it('retrying = attempts 有值（fold 仅由 agent-retrying 事件写入）且派生视图 running；首败重试窗口（attempts=1）覆盖；无 attempts running 不判 retrying；终局态优先', () => {
     expect(deriveCallView({ status: 'running', attempts: 2 }, 'running').status).toBe('retrying')
-    // 首败重试窗口（S2 构造场景：mock 首败后成，retrying 帧已落 settled 未落）——attempts 峰值 = 1
+    // 首败重试窗口（S2 构造场景：mock 首败后成，retrying 事件已落 settled 未落）——attempts 峰值 = 1
     expect(deriveCallView({ status: 'running', attempts: 1 }, 'running').status).toBe('retrying')
-    expect(deriveCallView({ status: 'running' }, 'running').status).toBe('running') // 缺省 = 无 retrying 帧
+    expect(deriveCallView({ status: 'running' }, 'running').status).toBe('running') // 缺省 = 无 retrying 事件
     expect(deriveCallView({ status: 'done', attempts: 3 }, 'running').status).toBe('done')
     expect(deriveCallView({ status: 'failed', attempts: 3 }, 'done').status).toBe('failed')
   })

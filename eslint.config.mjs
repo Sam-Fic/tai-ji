@@ -325,7 +325,7 @@ export default [
       'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
     },
   },
-// events-projection：session/workflow 事件派生视图聚合点（entry 批 + journal 推送双源
+// events-projection：session/workflow 事件派生视图聚合点（entry 批 + 运行日志推送双源
   // 单点合并）。降级派生视图升级路径恢复（W-P2 重构回归修复）净增 9 行代码，509 > 500 微超
   // 即提额（先例 pi-provider-store / server.ts「微超即提额，保留软上限告警」同型）——
   // 再拆属独立重构任务。
@@ -333,7 +333,7 @@ export default [
   // 615 > 520 同型提额至 620（异步整建与投影实例生命周期同链内聚；静默门依赖实例
   // 私有喂入门状态，拆出需公开内部门语义，不拆）。
   // [U5 plan 冷路径归一 D6] buildInSegments planEntries 收集上浮（截断整建场景 plan
-  // 派生的喂数：收集在扫描产出消费点、派生在 session-records 切换点——实例本体不持
+  // 派生的喂数：收集在扫描产出消费点、派生在 session-子代理切换点——实例本体不持
   // plan，上浮是唯一不出实例边界的形态）净增 ~13 行代码，624 > 620 微超即提额至 640。
   {
     files: ['packages/runtime/src/services/session/events-projection.ts'],
@@ -442,7 +442,7 @@ export default [
       'max-lines': 'off',
     },
   },
-  // [HISTORICAL] session-records.ts 是 record 域唯一聚合中心（W18 派生缓存族 + 磁盘读侧/
+  // [HISTORICAL] session-records.ts 是子代理域唯一聚合中心（W18 派生缓存族 + 磁盘读侧/
   // 动作/引擎配置，冷热同源共用同一份 scan 派生代码——拆开会造成派生逻辑双份）。
   // 2026-09-19 reload-closeout D2 送达水位机制入列（发布门换基线 + 对账两条路径 + 定时器）
   // 时代码行越过 500。与 event-adapter 等 override 同型，拆分属独立重构任务。
@@ -481,19 +481,19 @@ export default [
       'max-lines': 'off',
     },
   },
-  // [H4 record 持久化收敛 / D7 检查分级] store 外禁 import record 写点函数——
+  // [H4 子代理持久化收敛 / D7 检查分级] store 外禁 import 子代理写点函数——
   // eslint no-restricted-imports 是模块边界一级拦截（新增写者在 import 面即报错），
   // grep 门（scripts/check-record-write-surface.mjs）降为文本级兜底（拦类方法调用
   // 与字面量写形态）。写点唯一入口 = RecordStore（packages/subagent-core/src/
-  // execution/persistence/record-store.ts，豁免）；测试文件豁免（mock/替身形态非生产写点）。
+  // execution/persistence/subagent-store.ts，豁免）；测试文件豁免（mock/替身形态非生产写点）。
   // 边界登记：manifest 写点是 ManifestStore 实例方法（writeManifest）——import 层
-  // 拦不住（装配点构造合法），该面由 grep 门 R1 兜底；writeRecordBinding /
-  // updateRecordBinding（UF-1 绑定 sidecar）不在 record 终态写点收敛范围，不拦。
+  // 拦不住（装配点构造合法），该面由 grep 门 R1 兜底；writeBinding /
+  // updateBinding（UF-1 绑定 sidecar）不在子代理终态写点收敛范围，不拦。
   // barrel（packages/subagent-core/src/index.ts）零导出本组写函数，对外公开的符号不外泄。
   {
     files: ['packages/subagent-core/src/**/*.ts'],
     ignores: [
-      'packages/subagent-core/src/execution/persistence/record-store.ts',
+      'packages/subagent-core/src/execution/persistence/subagent-store.ts',
       'packages/subagent-core/src/**/__tests__/**',
       'packages/subagent-core/src/**/*.test.ts',
     ],
@@ -860,7 +860,7 @@ export default [
   // [lint 清零 2026-08-30] subagent-core 迁移过渡 max-lines：下列文件随 u1-move 从
   // extensions 域（上限 1000）迁入 packages 域（上限 500），迁移本身不改内容——
   // 在原域合规（≤1000）的文件不应因路径迁移即触发拆分。抽离已显著瘦身（旧位行数：
-  // subagent-service 2141→1245、session-runner 1781→844、record-store 1234→800），
+  // subagent-service 2141→1245、session-runner 1781→844、subagent-store 1234→800），
   // 进一步拆分属独立重构任务，长期方向登记于 subagent-core 抽离 impl-plan 残留风险。
   //
   // [u-2a] session-runner.ts 再从 execution/ 根物理迁入 engines/pi/（pi 执行轨道下沉，
@@ -868,20 +868,20 @@ export default [
   // 先例同型）。长期拆分方向：interact 交接 / stdin 写入等可按轴再拆，待独立重构。
   {
     files: [
-      'packages/subagent-core/src/execution/persistence/execution-record.ts',
+      'packages/subagent-core/src/execution/persistence/subagent-execution.ts',
       'packages/subagent-core/src/shared/resource-discovery.ts',
     ],
     rules: {
       'max-lines': ['warn', { max: 1000, skipBlankLines: true, skipComments: true }],
     },
   },
-  // [H4 record 持久化收敛] record-store 三轴拆分（2026-09-13 落地）：store 保留容器 +
+  // [H4 子代理持久化收敛] subagent-store 三轴拆分（2026-09-13 落地）：store 保留容器 +
   // 意图原语的对外接口 + 有状态扫描（原 1450 提额过渡废止，现折算 677 → max 800 余量）；
-  // 终态原语轴（record-store-terminal.ts，折算 275）与轮次簿记轴
-  // （record-store-rounds.ts，折算 101）在 500 基线内不设 override；重建与派生视图轴
-  // （record-store-rebuild.ts，折算 539）超 500 基线——纯派生视图/重建规则聚合（buildRecord
+  // 终态原语轴（subagent-store-terminal.ts，折算 275）与轮次簿记轴
+  // （subagent-store-rounds.ts，折算 101）在 500 基线内不设 override；重建与派生视图轴
+  // （subagent-store-rebuild.ts，折算 539）超 500 基线——纯派生视图/重建规则聚合（buildRecord
   // 单规则 + entry 重建族 + manifest 读写派生视图 + 缓存戳类型），按 u-2a 同款过渡设
-  // max 700。D7 写点约束不变：七名写函数调用字面只留在 record-store.ts（轴文件经
+  // max 700。D7 写点约束不变：七名写函数调用字面只留在 subagent-store.ts（轴文件经
   // ctx 注入），check-record-write-surface 白名单零改动。
   // [W1 介质归位 2026-09-26] 写点改事件文件 + 收编入口 + Atomics.wait 退役（u2a/u7）
   // 后折算 805 微超 5 行——按「微超即提额」（pi-provider-store 508>500→520 同型）
@@ -893,7 +893,7 @@ export default [
   // 类方法经 this 强耦合，再拆 = 方法族去 this 化重组（独立重构任务）——改 'off'，
   // 归 event-adapter「聚合中心职责内聚」同款，行数检查由各轴文件承担。
   {
-    files: ['packages/subagent-core/src/execution/persistence/record-store.ts'],
+    files: ['packages/subagent-core/src/execution/persistence/subagent-store.ts'],
     rules: {
       'max-lines': 'off',
     },
@@ -903,7 +903,7 @@ export default [
   // （pi-provider-store 508→520 同型）提额 740 保留软上限告警；重建/派生视图轴再拆属
   // 独立重构任务。
   {
-    files: ['packages/subagent-core/src/execution/persistence/record-store-rebuild.ts'],
+    files: ['packages/subagent-core/src/execution/persistence/subagent-store-rebuild.ts'],
     rules: {
       'max-lines': ['warn', { max: 740, skipBlankLines: true, skipComments: true }],
     },
@@ -919,23 +919,23 @@ export default [
       'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
     },
   },
-  // [W1 D4 双面证据判别 2026-09-26] record-store-terminal.ts：终局调和面增补收编
+  // [W1 D4 双面证据判别 2026-09-26] subagent-store-terminal.ts：终局调和面增补收编
   // 判据（isNonInterruptedSettledEvidence + interrupted 族词表——F1-34 stopReason
   // 判别落地）后折算 510 微超 10 行——按「微超即提额」（pi-provider-store
   // 508>500→520 同型）提额 520 保留软上限告警；terminal 轴再拆属独立重构任务。
   {
-    files: ['packages/subagent-core/src/execution/persistence/record-store-terminal.ts'],
+    files: ['packages/subagent-core/src/execution/persistence/subagent-store-terminal.ts'],
     rules: {
       'max-lines': ['warn', { max: 520, skipBlankLines: true, skipComments: true }],
     },
   },
-  // [W1 终态同步 2026-09-26] journal-projection.ts：v2 派生视图轮终 status 判据（F1-38
+  // [W1 终态同步 2026-09-26] run-log-projection.ts：v2 派生视图轮终 status 判据（F1-38
   // 两态派据 + 注释）与轮终 result 仲裁（roundIdle.resultSummary 透传，contested
   // 裁决①）合并落地后折算 520 微超 20 行——按「微超即提额」提额 540 保留软上限
   // 告警；派生视图合并单点再拆属独立重构任务。
   // [2026-09-29 gate 复测] 折算 545 再超 5——同型提额 560，「增长即告警」语义维持。
   {
-    files: ['packages/runtime/src/services/session/journal-projection.ts'],
+    files: ['packages/runtime/src/services/session/run-log-projection.ts'],
     rules: {
       'max-lines': ['warn', { max: 560, skipBlankLines: true, skipComments: true }],
     },
@@ -1062,7 +1062,7 @@ export default [
   // [HISTORICAL] session-dead u2/u3b 转移原语+收敛环落地致超限（962→1380），拆分（原语/转移表/收敛环/UserStoppedGate 分域）登记为后续重构项，勿再增行。
   // 提额而非 off：保留软上限告警，超限即再暴露（与 session-runner/zcode-engine 提额先例同型）。
   // [2026-11-02 gate static-gate 复测] dev-0.12.2 集成线（compaction live boundary 等）合并后折算 705 > 700
-  // 微超——按「微超即提额，保留软上限告警」先例（pi-provider-store 508→520 / record-store-rebuild 713→740
+  // 微超——按「微超即提额，保留软上限告警」先例（pi-provider-store 508→520 / subagent-store-rebuild 713→740
   // 同型）提额 720；分域拆分属独立重构任务。
   {
     files: ['packages/runtime/src/services/session/event-interpreter.ts'],
@@ -1100,7 +1100,7 @@ export default [
     },
   },
   // [gate lint 2026-12-11] per-session 文件尾读器核心（TailReader 类：游标/待确认/未配对行
-  // /别名/在途状态的 tick 泵与确认对账单点）。同族已拆出 tail-reader-file / -scan / -records
+  // /别名/在途状态的 tick 泵与确认对账单点）。同族已拆出 tail-reader-file / -scan / -子代理
   // / -frame / -snapshot / -file-index / -types 七个兄弟模块，本文件是泵循环本体，职责内聚；
   // 再拆属独立重构任务。折算 750 行 > 500 默认软上限，按 control-server 提额先例设 760，
   // 软上限保留，超限即再暴露，勿再增行。
@@ -1192,7 +1192,7 @@ export default [
     },
   },
 
-  // run-state-evidence.ts：run 终局证据判定核 + 磁盘保留期维护（journal 与
+  // run-state-evidence.ts：run 终局证据判定核 + 磁盘保留期维护（运行日志与
   // manifest 是判定与清理的事实源，两职责共享同一事实源枚举）。
   {
     files: ['packages/subagent-core/src/execution/persistence/run-state-evidence.ts'],

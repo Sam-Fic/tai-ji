@@ -202,26 +202,26 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
  * provider 调用（与主路径「一条 assistant message_end = 一次调用」同口径）。
  *
  * 归属 = 帧 `model` 字段（孙进程自报生效模型 canonical "provider/id"，由引擎侧
- * per-record stamp 经 raw-mirror 帧 `m` → runtime mirror → tee 透传）——**不**是主 agent
+ * 每子代理 stamp 经 raw-mirror 帧 `m` → runtime mirror → tee 透传）——**不**是主 agent
  * 当前模型（裁决③：孙进程生效模型在 spawn 时冻结，用户事后切主 agent 即错配）。
  * `model` 缺席（stamp 未播种 / 旧形态帧）或形态非法（无 `/` 段）→ 整帧跳过：少计方向
  * 安全，10 分钟定时兜底。
  *
  * 无需去重：该帧是 state-no-key topic（不入 ring、无回放，A4 已核实）。
  *
- * @param rootSessionId 帧归属主会话（仅调试留痕，不参与归属判定）
- * @param subagentId record id（仅调试留痕）
+ * @param mainSessionId 帧归属主会话（仅调试留痕，不参与归属判定）
+ * @param subagentId 子代理 id（仅调试留痕）
  * @param model 帧 model 字段（可缺席）
  * @param entries 帧 entries
  */
 export function recordEngineCall(
-  rootSessionId: string,
+  mainSessionId: string,
   subagentId: string,
   model: string | undefined,
   entries: Array<PiEntry | PiToolCallEntryForm>,
 ): void {
   const dbg = (reason: string): void => {
-    console.debug('[quota-call-monitor] engine skip', { rootSessionId, subagentId, reason })
+    console.debug('[quota-call-monitor] engine skip', { mainSessionId, subagentId, reason })
   }
 
   // ① 批量计数：一帧 N 条 assistant message entry = N 次 provider 调用。非 assistant
@@ -275,7 +275,7 @@ export function recordEngineCall(
     return
   }
   callCounts.delete(providerId)
-  console.debug('[quota-call-monitor] engine trigger', { rootSessionId, subagentId, providerId, calls, threshold })
+  console.debug('[quota-call-monitor] engine trigger', { mainSessionId, subagentId, providerId, calls, threshold })
   void fetchProviderQuota(providerId, true).catch((e) => {
     console.debug('[quota-call-monitor] fetch rejected:', e instanceof Error ? e.message : e)
   })

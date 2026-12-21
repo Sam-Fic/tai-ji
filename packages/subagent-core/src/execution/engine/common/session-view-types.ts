@@ -9,32 +9,30 @@
 // （设计 §3.3.7——taiji runtime 可直接 import，不连带 core 内部 .ts 后缀 import 链
 // 进 runtime tsc 编译图）。改动本文件时保持该约束。
 //
-// 为什么不 import @taiji/shared 的 Message/SubagentRecord：shared 是 workspace
+// 为什么不 import @taiji/shared 的 Message/Subagent：shared 是 workspace
 // private 包（不发 npm），而本包是 dual-form 发布包（npm 消费方见 package.json
 // publishConfig）——import shared 会把 private 依赖拖进发布闭包。输出类型采用
 // 结构兼容形状（HistoryMessage 是 shared Message 的结构子集），runtime 侧靠 TS
 // 结构类型直接赋值，兼容性由 runtime 消费点类型检查 + 本包派生视图测试双重守护。
 
 /**
- * record 携带的引擎 handle 消费方（EngineHandleData 的结构子集，双端契约不变）：
- * eventsPath 绝对路径；sessionRef 内 dbPath 相对池目录 / 绝对路径均可。
+ * 子代理携带的引擎 handle 消费方（EngineHandleData 的结构子集，双端契约不变）：
+ * sessionRef 内 dbPath 相对池目录 / 绝对路径均可。
+ * [Batch C-8] poolKey 字段删除（恒 'shared'；旧 handle 的 poolKey 键读侧忽略）。
+ * [引擎运行日志退役] eventsPath 字段删除（旧 handle 的 eventsPath 键读侧忽略）。
  */
 export interface EngineHandleView {
   /** 引擎自定义定位符（zcode = { sessionId, dbPath }）。 */
   sessionRef: Record<string, string>;
-  /** journal 绝对路径（②级数据源；读前校验 engines 根前缀白名单）。 */
-  eventsPath?: string;
-  /** 隔离池定位（路径布局 SSOT：resolvePoolDir 消费）。 */
-  poolKey: string;
 }
 
 /**
- * 历史读取输入的 record 快照（消费字段级子集，不绑定 runtime 的完整
- * SubagentRecord 形状——core 不 import workspace private 类型）。
+ * 历史读取输入的子代理快照（消费字段级子集，不绑定 runtime 的完整
+ * Subagent 形状——core 不 import workspace private 类型）。
  * engine / engineHandle 是不可信源（JSONL 文本派生），由 extractEngineId /
  * parseEngineHandle 检查式消费。
  */
-export interface SubagentRecordSnapshot {
+export interface SubagentSnapshot {
   subagentId: string;
   task: string;
   result?: string;
@@ -101,25 +99,18 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
  * engineHandle 唯一检查（D1 双检查收敛点）。
  * 语义取收敛前 extractor 侧的严格版（两份 guard 此前已在「sessionRef 含非 string 值」
  * 维度分叉：extractor 整体拒绝、history 侧逐键过滤——收敛选整体拒绝，坏形状不进
- * record，读侧按缺 handle 降级 outcome-only，两侧行为范围等价落点都是降级）：
- * - poolKey 缺失 / 非 string / 空串 → undefined（定位符不完整，读侧降③级）
+ * 子代理，读侧按缺 handle 降级 outcome-only，两侧行为范围等价落点都是降级）：
  * - sessionRef 非 plain object 或含非 string 值 → undefined（整体拒绝）
- * - eventsPath 可选 string（空串视为缺省）
+ * [Batch C-8] poolKey 检查删除（恒 'shared'；旧 handle 的 poolKey 键读侧忽略）。
+ * [引擎运行日志退役] eventsPath 解析删除（旧 handle 的多余键结构化忽略）。
  */
 export function parseEngineHandle(raw: unknown): EngineHandleView | undefined {
   if (!isPlainRecord(raw)) return undefined;
-  if (typeof raw.poolKey !== "string" || raw.poolKey.length === 0) return undefined;
   if (!isPlainRecord(raw.sessionRef)) return undefined;
   const sessionRef: Record<string, string> = {};
   for (const [key, value] of Object.entries(raw.sessionRef)) {
     if (typeof value !== "string") return undefined;
     sessionRef[key] = value;
   }
-  const eventsPath =
-    typeof raw.eventsPath === "string" && raw.eventsPath.length > 0 ? raw.eventsPath : undefined;
-  return {
-    sessionRef,
-    ...(eventsPath !== undefined ? { eventsPath } : {}),
-    poolKey: raw.poolKey,
-  };
+  return { sessionRef };
 }

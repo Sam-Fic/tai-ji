@@ -326,7 +326,7 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
     const MAIN_SID = 'session-main'
 
     // 主 session 与 subagent 虚拟 session 各写各的，互不干扰
-    store.appendUser(MAIN_SID, '主会话消息')
+    store.appendUser(MAIN_SID, '主会话消息', 'm-main-1')
     store.applySubagentStreamDelta(VIRTUAL_ID, ['subagent 流式'])
 
     expect(store.getMessages(MAIN_SID)).toHaveLength(1)
@@ -438,7 +438,7 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
     // 无状态机 + deltaSeq=5 > 0：新建分区后边界推进 → expected=0 必失步入缓冲并触发拉取
     store.applySubagentStreamChunk(THREE_SEG_VID, RECORD_ID, 1, 5, '晚到片段')
     expect(pullMock()).toHaveBeenCalledTimes(1)
-    // 执行器入参 = 解析后的主 session + recordId（virtualId 三段式经 extractMainSessionId）
+    // 执行器入参 = 解析后的主 session + subagentId（virtualId 三段式经 extractMainSessionId）
     expect(pullMock()).toHaveBeenCalledWith(MAIN_SID, RECORD_ID)
 
     await flushPull()
@@ -467,7 +467,7 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
       .mockResolvedValueOnce({ found: true, msgSeq: 1, lastDeltaSeq: 2, lines: ['a', 'b', 'c'] })
       .mockResolvedValueOnce({ found: true, msgSeq: 1, lastDeltaSeq: 4, lines: ['a', 'b', 'c', 'd', 'e'] })
 
-    // 跳过 deltaSeq=1,2：失步入缓冲 + 拉取（同 record 首个在途）
+    // 跳过 deltaSeq=1,2：失步入缓冲 + 拉取（同子代理首个在途）
     store.applySubagentStreamChunk(THREE_SEG_VID, RECORD_ID, 1, 4, 'e')
     expect(pullMock()).toHaveBeenCalledTimes(1)
 
@@ -539,7 +539,7 @@ describe('W4 chat store — subagent streaming 收尾（U8/U9）', () => {
     expect(store.getMessages(THREE_SEG_VID)).toHaveLength(0)
   })
 
-  it('清除挂点·record 级：evictVirtualKey 清该虚拟键名下 chunk 分区 + 登记 evicted（chunk 不复活分区）', () => {
+  it('清除挂点·子代理级：evictVirtualKey 清该虚拟键名下 chunk 分区 + 登记 evicted（chunk 不复活分区）', () => {
     const store = useChatStore()
     seedStreamingChunk(store)
 

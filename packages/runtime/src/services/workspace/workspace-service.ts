@@ -1,7 +1,7 @@
 /**
  * WorkspaceService — 写入时机编排 + INV-1 主检查
  *
- * 最近工作区的业务入口。封装 record（写入时机）和 list（查询），
+ * 最近工作区的业务入口。封装子代理（写入时机）和 list（查询），
  * 在 service 层做 INV-1 主检查（空串/undefined 静默跳过），透传到 RecentWorkspacesStore。
  *
  * AC-2.4: 本文件零 setTimeout/setInterval（timer 仅在 store 层）

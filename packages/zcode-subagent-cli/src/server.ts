@@ -6,7 +6,7 @@
 //   core EngineClient（spawn+握手+请求关联+反向路由） ←NDJSON stdio→ 本服务器
 //
 // 9 正向方法逐个映射到 EnginePort（本地 port-types 镜像）成员；run 期间事件经
-// `event` 通知（runId + 单调 seq）外发，onHandleReady/stream 经 host/* 反向请求上抛
+// `event` 通知（runId + 单调 seq）外发，stream 经 host/* 反向请求上抛
 //（[池抽象降级] host/poolResolved 通道已随 poolKey 协议范围退役删除）。run.params.task 是 SDK AgentCallOpts 引擎侧子集——model/
 // cwd/model 从 run.params.ctx 还原进本地 AgentCallOpts/EngineRunContext
 // （与 core RemoteEngine.toSdkTaskSubset 的映射互为镜像）。
@@ -72,6 +72,30 @@ export interface EngineProtocolServerOptions {
  * core EngineClient：杀进程再 spawn）。dispose 方法释放引擎常驻资源但进程不退出
  * （后续请求仍可服务——引擎进程退出归宿主 / 自灭检查）。
  */
+
+/**
+ * [Batch A 兼容读] 旧宿主 wire 帧键兼容：`run.params.resume.recordId` → `subagentId`、
+ * `run.params.ctx.sessionRootId` → `mainSessionId`。写侧只写新键；读侧归一后进入
+ * EngineRunContext（与 SDK `RunResumeParams` / `RunContextParams` 新键同形）。
+ */
+function normalizeLegacyRunParams(params: EngineRunParams): EngineRunParams {
+  const rawResume = params.resume as unknown as { subagentId?: unknown; recordId?: unknown } | undefined;
+  const rawCtx = params.ctx as unknown as { mainSessionId?: unknown; sessionRootId?: unknown };
+  let resume = params.resume;
+  if (
+    resume !== undefined &&
+    typeof rawResume?.subagentId !== "string" &&
+    typeof rawResume?.recordId === "string"
+  ) {
+    resume = { ...resume, subagentId: rawResume.recordId };
+  }
+  const ctx = typeof rawCtx.mainSessionId !== "string" && typeof rawCtx.sessionRootId === "string"
+    ? { ...params.ctx, mainSessionId: rawCtx.sessionRootId }
+    : params.ctx;
+  if (resume === params.resume && ctx === params.ctx) return params;
+  return { ...params, resume, ctx };
+}
+
 export class EngineProtocolServer {
   private readonly write: FrameWriter;
   private readonly engine: EnginePort;
@@ -138,8 +162,9 @@ export class EngineProtocolServer {
 
   // ── run：协议载荷 → 本地 AgentCallOpts/EngineRunContext；事件 → 通知/host 通道 ──
 
-  private async run(params: EngineRunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
+  private async run(rawParams: EngineRunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
     if (!this.initialized) throw notInitializedError();
+    const params = normalizeLegacyRunParams(rawParams);
     const { runId, task, ctx } = params;
     const controller = new AbortController();
     const active: ActiveRun = { controller, seq: 0 };
@@ -159,7 +184,7 @@ export class EngineProtocolServer {
       : undefined;
 
     const runCtx: EngineRunContext = {
-      taskId: runId,
+      subagentId: runId,
       signal: controller.signal,
       onEvent: (event: AgentEvent) => this.emitEvent(runId, event),
       ...(ctxModel !== undefined ? { ctxModel } : {}),
@@ -167,10 +192,6 @@ export class EngineProtocolServer {
       // [U6 / §3.2.6 要点 3] resume 锚点透传（宿主 → 引擎的续聊通道：zcode 锚
       // sessionRef {sessionId, dbPath}，引擎侧 resume 读 + 新 session 注入消费）。
       ...(params.resume !== undefined ? { resume: params.resume } : {}),
-      onHandleReady: (partial) => {
-        void this.reverseRequestInternal("host/handleReady", { runId, sessionRef: partial.sessionRef })
-          .catch(this.warnReverseFailure("host/handleReady", `run ${runId}`));
-      },
     };
 
     try {

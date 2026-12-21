@@ -96,9 +96,7 @@ export interface BtwTabState {
 }
 
 // ── 线 key 清理登记（M3-b 只建登记结构；deleteSession 级联消费方归 M4-a）────────────
-// 形态对齐 workflowStore 的 registerAgentCall / getAgentCallVirtualIdsByMain /
-// clearAgentCallMapping 先例（agentcall 两段式无 mainSid 前缀、LRU 前缀清理覆盖不到，
-// 映射是该族虚拟 key 清理唯一通路；btw 线分区键 W4a 起 = pi 真实会话 id，清理经本映射枚举）。
+// btw 线分区键 W4a 起 = pi 真实会话 id（无前缀形态，LRU 前缀清理覆盖不到，清理经本映射枚举）。
 // 登记来源 = 本 composable 每次线列表拉取成功后的全量 reconcile（set 替换式，
 // 关线/级联移除随下一次拉取自然出册）；registry 模块级存活（不随组件卸载消失），
 // 保证 deleteSession 任意时刻消费都能取到当时的全线 id。
@@ -125,11 +123,9 @@ export function clearBtwVirtualKeyMapping(mainSid: string): void {
  * [M4-a 消费方] 线终结分区处置（D9③④「清派生键」单入口，幂等）：
  * ① 派生 subagent 键（`subagent:<owner>:*`——owner = 线 session id，D9③ 键中段位约定；
  *    W4a 后线 id 即 pi 真实会话 id，无前缀翻译层；前缀匹配与 core lru isVirtualKeyOf 同式）；
- * ② 派生 agentcall 键（两段式无 owner 命名空间，经 workflow 映射按**线 session id** 挂名
- *    枚举——D9「清理两半边」，与 m7 先例同构）+ 同点清映射；
- * ③ 两 store 的线记录分区（tray/面板读源随线终结释放）；
- * ④ 线分区本体 + 时序记录（disposeLruEntry，防 sessionLastAccessed 慢增长）。
- * 删除语义**无豁免门**（与 hooks.evictVirtualKeys 的 m7/agentcall 先例同构——线已终结，
+ * ② 两 store 的线记录分区（tray/面板读源随线终结释放）；
+ * ③ 线分区本体 + 时序记录（disposeLruEntry，防 sessionLastAccessed 慢增长）。
+ * 删除语义**无豁免门**（与 hooks.evictVirtualKeys 的 btw 先例同构——线已终结，
  * 不看 streaming/查看态）；重复调用幂等（evictVirtualKey 有 has 检查、Map.delete 幂等）。
  * **失效路径（闲置回收/进程亡）不调本函数**——线可重开，分区保留待重载链回填（D9④）。
  */
@@ -142,13 +138,7 @@ export function disposeBtwLinePartitions(sessionId: string): void {
       disposeLruEntry(key)
     }
   }
-  const workflow = useWorkflowStore()
-  for (const acs of workflow.getAgentCallVirtualIdsByMain(sessionId)) {
-    chat.evictVirtualKey(acs)
-    disposeLruEntry(acs)
-  }
-  workflow.clearAgentCallMapping(sessionId)
-  workflow.clearSession(sessionId)
+  useWorkflowStore().clearSession(sessionId)
   useSubagentStore().clearSession(sessionId)
   chat.evictVirtualKey(sessionId)
   disposeLruEntry(sessionId)

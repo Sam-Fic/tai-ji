@@ -24,12 +24,12 @@
  */
 import type { ServerMessage, ServerMessageType, ExtensionInteractMethod, PiMessageEntry, PiToolCallEntryForm } from '@taiji/shared'
 import { EXTENSION_EVENTS, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, formatTurnErrorPresentation, TRUNCATED_STOP_REASONS, buildNoticeFrame } from '@taiji/shared'
-import { GUI_WIDGET_MARKER, ASK_USER_MARKER, SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS, SCHEDULE_CREATE_MARKER, PLAN_REVIEW_MARKER, UI_FORM_MARKER, SUBAGENT_JOURNAL_MARKER, JOURNAL_REPORT_ACK, CANVAS_MARKER, ARTIFACT_MARKER, isArtifactMarkerPayload, PERMISSION_APPROVAL_TITLE, isCanvasMarkerRequest, isGuiComponent, isGuiRenderResult, isScheduleDraft, isFormQuestion, isSubagentJournalReport } from '@zhushanwen/extension-protocol'
+import { GUI_WIDGET_MARKER, ASK_USER_MARKER, SESSION_MANAGER_MARKER, SESSION_MANAGER_ACTIONS, SCHEDULE_CREATE_MARKER, PLAN_REVIEW_MARKER, UI_FORM_MARKER, SUBAGENT_LOG_MARKER, LOG_REPORT_ACK, CANVAS_MARKER, ARTIFACT_MARKER, isArtifactMarkerPayload, PERMISSION_APPROVAL_TITLE, isCanvasMarkerRequest, isGuiComponent, isGuiRenderResult, isScheduleDraft, isFormQuestion, isSubagentLogReport } from '@zhushanwen/extension-protocol'
 import type { SessionManagerAction } from '@zhushanwen/extension-protocol'
 import type { PiEventListener } from '../../services/ports/pi-engine.js'
 import type { PiTranslatedEvent } from '../../services/session/types.js'
-// [event-push-channel] journal 事件报告路由单例：marker 旁路送达派生视图（同款 module 单例形态）
-import { routeJournalReport } from '../../services/session/journal-report-router.js'
+// [event-push-channel] 运行日志事件报告路由单例：marker 旁路送达派生视图（同款 module 单例形态）
+import { routeLogReport } from '../../services/session/log-report-router.js'
 import { randomUUID } from 'node:crypto'
 import { stripAnsi, normalizePiToolResult } from './normalize-tool-result.js'
 import { INTERACTIVE_UI_METHOD_SET } from './pi-protocol.js'
@@ -90,10 +90,10 @@ const STOP_REASON_MAP: Record<string, string> = {
 
 /**
  * 扩展交互表面 kind 词表（pi1-disposition-chat-flow D6①，三值）：dialog / notify / widget——
- * 每值物化于一族 WS 消息并驱动前端路由（值值有消费点，无死值；set_editor_text 是
+ * 每值承载于一族 WS 消息并驱动前端路由（值值有消费点，无死值；set_editor_text 是
  * runtime/前端内部状态上报，不进本词表、出口与载荷维持现状——见映射表各行归类）。
  * 词表止点：本类型是 kind 词表在仓内的唯一驻留点（合法持有点），taiji 协议侧（WS 载荷、
- * 前端路由）不出现 kind 字段——kind 经下方帧类型映射物化为消息类型本身。
+ * 前端路由）不出现 kind 字段——kind 经下方帧类型映射承载为消息类型本身。
  * 以类型联合驻留而非值常量 + typeof 派生：三出口按 pi method 分发、帧类型经
  * EXTENSION_UI_KIND_FRAME 静态映射，词表无运行时值消费点（type-only 值常量是 lint 红形态）。
  * [HISTORICAL] bridge 通道分支（bridgeEvent/bridgeIntercept 候选值）随 plugin-bridge 整体
@@ -105,7 +105,7 @@ type ExtensionUiKind = 'dialog' | 'notify' | 'widget'
  * kind → WS 消息族主帧类型（D6②：三值各对应一族 WS 消息；消费点 = 下方三个翻译出口经本表
  * 取帧类型——dialog 出口 extensionDialogBroadcast / notify 出口 translateNotifyRequest /
  * widget 出口 translateSetWidgetRequest 纯文本分支。widget 族的 widgetGui 分支与 subagent-stream
- * 内部事件是同族细化帧，不占词表值）。Record 键集穷尽：词表新值缺帧类型即编译红。
+ * 内部事件是同族细化帧，不占词表值）。子代理键集穷尽：词表新值缺帧类型即编译红。
  */
 const EXTENSION_UI_KIND_FRAME: Record<ExtensionUiKind, ServerMessageType> = {
   dialog: EXTENSION_EVENTS.DIALOG as ServerMessageType,
@@ -397,7 +397,7 @@ function emptyMessagesDegradedTurnEnd(sid: string, willRetry: boolean): PiTransl
 /**
  * agent_end 的回合级提示 notice 记录帧（T-b2，api.md 登记表 notice 行 / 对账表
  * 「停止 / 截断提示行」行）：原 core `complete-streaming.ts` 的本地派生插入点
- * （appendTurnNoticeLine）迁为 runtime 产记录——随快照与 records 回放，切回 / 重连可得。
+ * （appendTurnNoticeLine）迁为 runtime 产记录——随快照与子代理回放，切回 / 重连可得。
  *
  * - `turn-truncated`：stopReason ∈ {max_tokens, content_filter}（长度上限 / 内容过滤）。
  *   runtime 是 stopReason 的唯一权威源（pi agent_end 帧直传），无条件产。
@@ -638,15 +638,15 @@ function dialogRequestEvents(
 }
 
 /**
- * journal 事件报告帧形状判定（select + title = SUBAGENT_JOURNAL_MARKER，event-push-channel）。
+ * 运行日志事件报告帧形状判定（select + title = SUBAGENT_LOG_MARKER，event-push-channel）。
  *
- * translate() 的检查分支与 EventAdapter 监听器旁路（consumeJournalReport）共用本判定，
+ * translate() 的检查分支与 EventAdapter 监听器旁路（consumeLogReport）共用本判定，
  * 防「两处标记判定漂移」：translate 侧只保证不广播，旁路侧负责
  * 路由派生视图 + ack。
  */
-function isJournalReportFrame(event: PiEvent): boolean {
+function isLogReportFrame(event: PiEvent): boolean {
   const e = event as unknown as { type?: unknown; method?: unknown; title?: unknown }
-  return e.type === 'extension_ui_request' && e.method === 'select' && e.title === SUBAGENT_JOURNAL_MARKER
+  return e.type === 'extension_ui_request' && e.method === 'select' && e.title === SUBAGENT_LOG_MARKER
 }
 
 /**
@@ -712,13 +712,13 @@ function translateSetWidgetRequest(event: PiExtensionUiRequestEvent, sid: string
   const widgetKey = String(event.widgetKey ?? '')
   const rawLines = Array.isArray(event.widgetLines) ? event.widgetLines as unknown[] : []
 
-  // subagent streaming（路径 A-1）：widgetKey 匹配 subagent-stream-<recordId> 前缀。
+  // subagent streaming（路径 A-1）：widgetKey 匹配 subagent-stream-<subagentId> 前缀。
   // pi 扩展层合并 text_delta 后用此 key 转发累积全文。短路——不走后续 widget 逻辑。
   const streamMatch = widgetKey.match(/^subagent-stream-(.+)$/)
   if (streamMatch) {
-    const recordId = streamMatch[1]
+    const subagentId = streamMatch[1]
     const lines = rawLines.length > 0 ? rawLines.map((l) => String(l)) : undefined
-    return [{ kind: 'subagent-stream', sessionId: sid, recordId, lines }]
+    return [{ kind: 'subagent-stream', sessionId: sid, subagentId, lines }]
   }
 
   // 清除语义：widgetLines 缺失或空数组 → extension 清除此 widget（guiSetWidget(key, undefined)）。
@@ -825,7 +825,7 @@ function translateCanvasSelect(
   const payload = parseSelectOptionsPayload(event)
   // 契约总守卫一次收窄 action + params；params 侧的断言同 session-manager 分支
   // （translateSessionManagerSelect 的 `as Record<string, unknown>`）——中间事件的
-  // params 槽是宽 Record，契约 interface 无 index signature，结构守卫后放宽传值。
+  // params 槽是宽子代理，契约 interface 无 index signature，结构守卫后放宽传值。
   if (isCanvasMarkerRequest(payload)) {
     return [{ kind: 'canvas-ui', requestId, sessionId: sid, action: payload.action, params: payload.params as Record<string, unknown> }]
   }
@@ -933,7 +933,7 @@ function tryTranslateScheduleCreateSelect(
  * 检测成功广播 extension.ui_request 带 planReview: true 标记（与 form: true 同构分流——
  * 前端 C4 过滤器识别后路由审批条三键 + 行内评论，不得落入 CompanionBand 渲染 marker
  * 控制符 title）；挂起请求由前端 respond 回传（select 挂起不超时语义同 ask-user 分支注释）。
- * subagent-journal marker 帧经上方检查分支不广播（旁路消费），plan-review 走
+ * subagent-log marker 帧经上方检查分支不广播（旁路消费），plan-review 走
  * ask-user 广播家族。检测失败（非合法 JSON / docs 缺失）返回 undefined 降级普通 select，
  * 与 ask-user 降级边界同构；docs 检查只判数组不判非空（extension 侧 E6 检查保证非空才发
  * select，空数组仍可路由审批条——比降级乱码 title 好）。
@@ -1167,7 +1167,7 @@ function assistantTurnStart(sid: string): PiTranslatedEvent[] {
 function handleMessageStart(event: PiMessageStartEvent, sid: string): PiTranslatedEvent[] {
   // pi 事件是强类型契约（ADR-0037），但 message_start.message 含 pi 声明之外的运行时字段
   // （summary / tokensBefore / fromId / customType / details / display），且 assistant turn 开始时
-  // message 缺省。此处局部放宽为 Record 提取这些超范围字段。
+  // message 缺省。此处局部放宽为子代理提取这些超范围字段。
   const msg = event.message as unknown as Record<string, unknown> | undefined
   if (!msg) {
     // assistant turn 开始（无 role）。
@@ -1615,10 +1615,10 @@ function handleCompactionEnd(event: PiCompactionEndEvent, _sid: string): PiTrans
  *
  * pi 只对 extension appendEntry 发射本事件（agent-session.ts appendEntry 回调唯一发射点，
  * message entry 不发射——W25 契约测试固化）。历史形态只对 subagent-record /
- * workflow-record / plan-state 三族产出失效信号；放宽（D5「失效转发的三段链路」①）后
+ * workflow-子代理 / plan-state 三族产出失效信号；放宽（D5「失效转发的三段链路」①）后
  * 任何 type==='custom' 且 customType 为 string 的 entry 一律产出失效信号（customType
  * 透传）——「避免无关 entry 触发拉取」的既有约束改由派发层订阅者存在性守住（无订阅者
- * no-op）；record 三族消费方 invalidateRecordEntries 的内部 customType 早退门保留，
+ * no-op）；子代理三族消费方 invalidateRecordEntries 的内部 customType 早退门保留，
  * 非三族 customType 到达即早退，三族既有行为不变（每加一个镜像消费者不再改适配点）。
  *
  * 事件 payload（entry 对象）不进任何数据缓存：失效信号只携带 customType，数据本体由
@@ -1659,10 +1659,10 @@ function handleAgentSettled(_event: PiAgentSettledEvent, _sid: string): PiTransl
 // compaction_start/compaction_end 在 M4 移出此列（改事件驱动，interpreter 唯一编排 compaction 生命周期）。
 // agent_start 在 M5 移出此列——其 hook 分支在 translate() 内单独消费（onPiEvent/agent_start hook，
 // 消费方是插件 executeHooks，S1）。若放回 NULL_EVENTS 会被此处 short-circuit，hook 分支不可达。
-// [W18] entry_appended 移出此列——产出失效信号（handleEntryAppended：record 三族派生缓存
+// [W18] entry_appended 移出此列——产出失效信号（handleEntryAppended：子代理三族派生缓存
 // markDirty → 防抖 get_entries 增量重新拉取；customType 已从三字面量放宽为任意 string——D5
 // 「失效转发的三段链路」①，「避免无关 entry 触发拉取」由派发层订阅者存在性守住，
-// record 三族消费方 invalidateRecordEntries 内部早退门保留）。
+// 子代理三族消费方 invalidateRecordEntries 内部早退门保留）。
 // （W21 TODO(W18) 锚点在此兑现；message entry 不发射本事件，W25 契约）。
 // [W21] message_end 移出此列——重构 message entry 喂前端 reducer（handleMessageEnd，实时 feed
 // 权威载体）。pi 上游未来若为常规 message append 补发射 entry_appended：只换喂入源头
@@ -1820,9 +1820,9 @@ export function translate(event: PiEvent, sessionId: string): PiTranslatedEvent[
     console.log(`[PiEvent:raw] type=${eventType} sid=${sessionId} ${serialized}`, serialized === '(JSON.stringify failed)' ? event : '')
   }
 
-  // journal 事件报告帧检查（event-push-channel）：marker 帧恒被
+  // 运行日志事件报告帧检查（event-push-channel）：marker 帧恒被
   // 旁路消费，直调 translate 路径零产出。
-  if (isJournalReportFrame(event)) return []
+  if (isLogReportFrame(event)) return []
 
   // Lifecycle events that produce no output
   if (NULL_EVENTS.has(eventType)) return []
@@ -1985,9 +1985,9 @@ export class EventAdapter {
       this.notifyBackgroundTaskActivity(event)
       this.notifyArtifactActivity(event)
       if (this.consumeArtifactMarker(event)) return
-      // [event-push-channel] journal 事件报告旁路：marker 帧就地消费（路由派生视图 +
+      // [event-push-channel] 运行日志事件报告旁路：marker 帧就地消费（路由派生视图 +
       // ack），识别即吞掉（同款不进翻译；translate 的检查分支为第二道防线）。
-      if (this.consumeJournalReport(event, client)) return
+      if (this.consumeLogReport(event, client)) return
       // RT-2#3：translate 与 interpret 同处隔离边界。此前 translate 在 try 外——pi 字段
       // 漂移致 handler 直读炸掉（如 tool_execution_update
       // partialResult.content 数组形态缺位）时异常逃逸进 rpc-client 的 stdout parse catch，
@@ -2013,7 +2013,7 @@ export class EventAdapter {
           // [chat-log T-b2] stream_warn 的 notice 记录化双发（api.md 登记表 notice 行）：
           // 原 message.stream_warn 帧（core liveOnly system 直插）与 message.notice{stream-warn}
           // 记录帧同发——前者随 perf-batch / 后续枝退役，后者是提示行的持久载体（随快照与
-          // records 回放，切回 / 重连可得）。同 seq 段、同一失败原因只提示一次（去重不变）。
+          // 子代理回放，切回 / 重连可得）。同 seq 段、同一失败原因只提示一次（去重不变）。
           events = [
             {
               kind: 'message',
@@ -2033,7 +2033,7 @@ export class EventAdapter {
         }
       }
       // 空产出也可能是尾读触发点（例如 bash_execution_update/end）：仍进入 interpret，
-      // 让 EventInterpreter 在批次末尾执行 afterChatTick。journal 旁路已在上面提前返回。
+      // 让 EventInterpreter 在批次末尾执行 afterChatTick。运行日志旁路已在上面提前返回。
       // interpret 同步执行（message/status WS 帧即时送出）；
       // 仅 tool-call-* 的 hook 改写异步（handler 内部 await），不阻塞本回调。
       try {
@@ -2067,25 +2067,25 @@ export class EventAdapter {
   }
 
   /**
-   * journal 事件报告旁路（event-push-channel，设计 §3.2/§3.3）：识别 select +
-   * SUBAGENT_JOURNAL_MARKER → 解析 → 经 journal-report-router 送达该 session 的
-   * 事件派生视图（同步应用 = fold + 缺口补读）→ 应用成功回 JOURNAL_REPORT_ACK
+   * 运行日志事件报告旁路（event-push-channel，设计 §3.2/§3.3）：识别 select +
+   * SUBAGENT_LOG_MARKER → 解析 → 经 log-report-router 送达该 session 的
+   * 事件派生视图（同步应用 = fold + 缺口补读）→ 应用成功回 LOG_REPORT_ACK
    * （生效回执，D7）。返回 true = 本帧已消费（调用方跳过翻译）。
    *
    * 坏帧 / 未知 schema → 静默丢弃（仍返回 true，不抛不 ack）：不 ack 使写侧按 D5
    * 首败 warn 折叠，问题可感知。路由无消费方（sink 未注册 / 派生视图未就绪）→ 不 ack
    * （同上折叠），事件不丢——派生视图创建时 attach() 冷读从磁盘收敛。永不向调用方抛错。
    */
-  private consumeJournalReport(event: unknown, client: PiEventClient): boolean {
-    if (!isJournalReportFrame(event as PiEvent)) return false
+  private consumeLogReport(event: unknown, client: PiEventClient): boolean {
+    if (!isLogReportFrame(event as PiEvent)) return false
     try {
       const report = parseSelectOptionsPayload(event as PiExtensionUiRequestEvent)
-      if (!isSubagentJournalReport(report)) {
-        console.warn('[EventAdapter] subagent-journal frame dropped: malformed payload')
+      if (!isSubagentLogReport(report)) {
+        console.warn('[EventAdapter] subagent-log frame dropped: malformed payload')
         return true
       }
       if (typeof report.sessionId !== 'string' || report.sessionId === '') {
-        // 契约（extension-protocol subagent-journal/types.ts）：sessionId 缺席 =
+        // 契约（extension-protocol subagent-log/types.ts）：sessionId 缺席 =
         // 无法归属 → 丢弃整帧（不 fold 不 ack；pi 延迟写入窗口过后 reporter 后续
         // 帧自然归属）。不视为协议错误。
         return true
@@ -2093,16 +2093,16 @@ export class EventAdapter {
       // 归属用 adapter 的 sessionId（帧来自本 pi 进程，与 session-manager
       // 同口径）；report.sessionId 只作在场性判据，不比对——pi session id 与 runtime
       // 会话键是两个 id 空间。
-      const applied = routeJournalReport(this.sessionId, report)
+      const applied = routeLogReport(this.sessionId, report)
       if (!applied) return true // 无消费方：不 ack（写侧失败折叠），冷读兜底收敛
       const requestId = String((event as PiExtensionUiRequestEvent).id ?? '')
-      // 生效回执（D7）：routeJournalReport 内同步完成 fold 应用（含缺口补读的同步
+      // 生效回执（D7）：routeLogReport 内同步完成 fold 应用（含缺口补读的同步
       // 文件读），resolve 即「已应用」。
-      if (requestId !== '') client.sendExtensionUiResponse?.(requestId, JOURNAL_REPORT_ACK, 'select')
+      if (requestId !== '') client.sendExtensionUiResponse?.(requestId, LOG_REPORT_ACK, 'select')
     } catch (err) {
       // 旁路永不干扰翻译/事件流（畸形帧形态 / ack 通道异常仅留诊断）。warn 起步：
       // prod info 级过滤下 debug 不落盘，推送链故障必须可直接排障。
-      console.warn('[EventAdapter] subagent-journal bypass failed:', err instanceof Error ? err.message : err)
+      console.warn('[EventAdapter] subagent-log bypass failed:', err instanceof Error ? err.message : err)
     }
     return true
   }

@@ -30,13 +30,13 @@
          若此区域缺 drop handler，释放文件走浏览器默认导航（file://），被主进程
          will-navigate 白名单 preventDefault 拦下成静默无动作，故两区域落点须同步挂。
          [u3c/D7 单源化] 行数据 = session.delivery 状态帧派生视图（useQueueRows），
-         × 撤销 → delivery.cancel、failed 行重试 → delivery.resync、
+         × 撤销 → delivery.cancel、failed 行重试 → cancel 取回 + delivery.submit 同内容重投、
          重试全部 → 同一 useQueueRows 编排（Q5）；展开态为组件内瞬态（Q2 复裁：+N
          点击开关已随堆叠形态退役，hover/focus 展开即全量浏览） -->
     <QueueBubble
       :rows="queueRows"
       :hint="queueHint"
-      :editing-client-uuid="editingQueueClientUuid"
+      :editing-message-id="editingQueueMessageId"
       @dragover.prevent="onDragOver"
       @drop.prevent="onDrop"
       @cancel="onCancelQueueEntry"
@@ -524,7 +524,7 @@ const {
   // [D6] 队列编辑锚定：编辑入口 / 放弃编辑 / 编辑态（提示条显隐，chat-flow-consistency）
   beginQueueEntryEdit,
   abandonQueueEdit,
-  editingQueueClientUuid,
+  editingQueueMessageId,
   isActiveTurn,
   sendButtonState,
   sendButtonBadge,

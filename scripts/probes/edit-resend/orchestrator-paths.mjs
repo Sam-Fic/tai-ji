@@ -266,7 +266,7 @@ function verifyFailedAcceptedCancelled(h) {
     && String(h.promptCalls[0]).startsWith('/__taiji_nav__')
 }
 
-/** B5 谓词二（cyc 拆分）：防御性失效两路恒配对（invalidate-records 与 invalidate-signal 相邻）。 */
+/** B5 谓词二（cyc 拆分）：防御性失效两路恒配对（invalidate-子代理与 invalidate-signal 相邻）。 */
 function verifyFailedInvalidationPaired(h) {
   const invIdx = h.stepLog.indexOf('invalidate-records')
   return h.stepLog.includes('invalidate-records') && h.stepLog.includes('invalidate-signal')

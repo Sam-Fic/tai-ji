@@ -10,7 +10,7 @@
 // 内部语义转换。
 //
 // 用法：
-//   pnpm --filter @zhushanwen/subagent-core record:engine-fixtures \
+//   pnpm --filter @zhushanwen/subagent-core 子代理:engine-fixtures \
 //     -- --command <node> --args <engine-entry.mjs> --task "smoke task" \
 //     [--out <fixture.json>] [--engine-id fake] [--cwd <dir>] [--keep-deltas]
 //

@@ -30,7 +30,7 @@ export function matchCatalogEntry(
  *
  * 与 in-process 引擎类实装（如 zcode translatePiModelRefToZcode）的语义差：
  * 代理侧纯查表不触目录（无 model_not_available 抛错面）——目录校验失败在引擎
- * 侧 prepare 期显式报错承接（首败即停语义不变，仅失败时点后移到 record 创建后
+ * 侧 prepare 期显式报错承接（首败即停语义不变，仅失败时点后移到子代理创建后
  * ——cli 形态的既有取舍）。声明表缺席时本成员已在 RemoteEngine 构造器摘除。
  *
  * 自有属性判定（Object.hasOwn）：table 来自 manifest JSON，原型链键（toString /
@@ -49,7 +49,7 @@ export function translateByTable(
 
 /**
  * 反向查表改写（translateByTable 的逆半边）：声明表值域（引擎原生 provider 段）→
- * 键域（pi 词汇 provider 段）。消费方 = 宿主显示侧——record 盖章值是派发期正向翻译
+ * 键域（pi 词汇 provider 段）。消费方 = 宿主显示侧——子代理盖章值是派发期正向翻译
  * 后的引擎原生 ref，而展示链（下拉候选 / 覆盖意图 / 目录校验）全程 pi 词汇，显示前
  * 需翻回。provider 段按值反查（Object.entries 只遍历自有键，原型链值不入表）；未
  * 命中 / 裸 id 不分段恒等透传（1:1 provider 的 ref 本就是 pi 词汇；反向幂等——

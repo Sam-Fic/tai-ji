@@ -18,7 +18,7 @@
   内容 v-if 卸载，同一构造性。
 
   复用边界（design E28 硬约束）：tab 内容直接复用 AgentTabContent（meta 条 +
-  MessageStream `subagent:<mainSid>:<memberRecordId>` 三段式管线 + 错误态/重试），
+  MessageStream `subagent:<mainSid>:<memberSubagentId>` 三段式管线 + 错误态/重试），
   本组件零对话流渲染、零拉取编排，只承担 tab 集/激活展示与转移调用。
   字号口径：chrome 元数据 12px（--text-xs）（tab 条随 ItabStrip mono 12px 统一档）。
 -->
@@ -114,13 +114,13 @@ const open = computed(() => entry.value?.open === true)
 const tabs = computed(() => entry.value?.tabs ?? [])
 const activeId = computed(() => entry.value?.activeId ?? null)
 
-// ── tab ↔ call 反查（tabId = subagent:<mainSid>:<memberRecordId> 三段式虚拟 id）────
+// ── tab ↔ call 反查（tabId = subagent:<mainSid>:<memberSubagentId> 三段式虚拟 id）────
 
-/** tabId → call（memberRecordId 反查；记录更新后 call 换引用，每次现查保持最新投影）。 */
+/** tabId → call（memberSubagentId 反查；记录更新后 call 换引用，每次现查保持最新投影）。 */
 function callOfTab(tabId: string): WorkflowAgentCall | undefined {
   const run = props.run
   if (run === null) return undefined
-  return run.agentCalls.find((c) => c.memberRecordId !== undefined && subagentVirtualId(props.sessionId, c.memberRecordId) === tabId)
+  return run.agentCalls.find((c) => c.memberSubagentId !== undefined && subagentVirtualId(props.sessionId, c.memberSubagentId) === tabId)
 }
 
 const activeCall = computed<WorkflowAgentCall | undefined>(() => (activeId.value === null ? undefined : callOfTab(activeId.value)))

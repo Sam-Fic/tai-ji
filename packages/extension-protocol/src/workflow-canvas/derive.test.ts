@@ -1,5 +1,5 @@
 // workflow-canvas 纯派生单测（共享包内直测中立输入路径——renderer 既有单测经适配层
-// 覆盖时间窗/坐标兜底，本文件覆盖 journal 折叠产物的强归属键路径：phaseOccurrenceIndex
+// 覆盖时间窗/坐标兜底，本文件覆盖运行日志折叠产物的强归属键路径：phaseOccurrenceIndex
 // 直配、callerPhases 开跑前归列、同列同名塌缩消除、I10 callSiteId 挂卡与未归属分组）。
 //
 // branch.test.ts 已并入本文件（test-growth files 门并簇，2026-12）：branch region 视图

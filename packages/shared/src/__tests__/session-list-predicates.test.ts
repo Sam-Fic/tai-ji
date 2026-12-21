@@ -9,7 +9,7 @@ import {
   hasPendingUiAsk,
   hasSessionBackgroundWork,
   isSessionListRunning,
-  isSubagentRecordRunning,
+  isSubagentRunning,
   isWorkflowRecordRunning,
   sessionSummaryEquals,
 } from '../session-list-predicates'
@@ -58,7 +58,7 @@ describe('isSessionListRunning（列表行三段谓词）', () => {
   })
 })
 
-describe('hasPendingUiAsk / isWorkflowRecordRunning / isSubagentRecordRunning', () => {
+describe('hasPendingUiAsk / isWorkflowRecordRunning / isSubagentRunning', () => {
   it('pendingUiRequests > 0 即待回答；缺省/0 非待回答', () => {
     expect(hasPendingUiAsk({ pendingUiRequests: 1 })).toBe(true)
     expect(hasPendingUiAsk({ pendingUiRequests: 0 })).toBe(false)
@@ -88,9 +88,9 @@ describe('hasPendingUiAsk / isWorkflowRecordRunning / isSubagentRecordRunning', 
   })
 
   it('subagent 运行判据单源（re-export extension-protocol isRunningProjection）：running 且无 stopReason', () => {
-    expect(isSubagentRecordRunning({ status: 'running', stopReason: undefined })).toBe(true)
-    expect(isSubagentRecordRunning({ status: 'running', stopReason: 'turnEnd' })).toBe(false)
-    expect(isSubagentRecordRunning({ status: 'idle' })).toBe(false)
+    expect(isSubagentRunning({ status: 'running', stopReason: undefined })).toBe(true)
+    expect(isSubagentRunning({ status: 'running', stopReason: 'turnEnd' })).toBe(false)
+    expect(isSubagentRunning({ status: 'idle' })).toBe(false)
   })
 })
 

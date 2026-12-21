@@ -40,8 +40,8 @@ import { openSubagent, clearSubagentSelection } from '@taiji/core/domain/drawer'
 // ── 共享 fixture（三节各按 beforeEach 重播）──
 /** 降级位 fixture（chat store 读口闭包在测试内改值，computed 追踪） */
 const degradedRef = ref(false)
-/** 读口查询记录：断言组件传对了 (virtualId, recordId) */
-const degradedQueries: Array<{ virtualId: string; recordId: string }> = []
+/** 读口查询记录：断言组件传对了 (virtualId, subagentId) */
+const degradedQueries: Array<{ virtualId: string; subagentId: string }> = []
 const drawerState = {
   selectedSubagentId: ref<string | null>('subagent:main-1:sa-1'),
 }
@@ -102,8 +102,8 @@ vi.mock('@/stores/panel', () => ({
 // ── chat store readers 面（core 流状态机的 degraded 位；记录版共享）──
 vi.mock('@/stores/chat', () => ({
   useChatStore: () => ({
-    isSubagentStreamDegraded: (virtualId: string, recordId: string) => {
-      degradedQueries.push({ virtualId, recordId })
+    isSubagentStreamDegraded: (virtualId: string, subagentId: string) => {
+      degradedQueries.push({ virtualId, subagentId })
       return degradedRef.value
     },
   }),
@@ -237,7 +237,7 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
     expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
   })
 
-  it('降级：提示条可见（i18n 文案锚 + role=status），读口查询键 = (虚拟 id, record id)', async () => {
+  it('降级：提示条可见（i18n 文案锚 + role=status），读口查询键 = (虚拟 id, 子代理 id)', async () => {
     degradedRef.value = true
     const wrapper = mountTab()
     await nextTick()
@@ -247,7 +247,7 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
     expect(bar.text()).toContain('panel.sideDrawer.subagentStreamDegraded')
     expect(bar.attributes('role')).toBe('status')
 
-    expect(degradedQueries.at(-1)).toEqual({ virtualId: VIDEO_ID, recordId: 'sa-1' })
+    expect(degradedQueries.at(-1)).toEqual({ virtualId: VIDEO_ID, subagentId: 'sa-1' })
   })
 
   it('降级恢复：读口回落 false → 提示条消失（响应式重算，非首帧快照）', async () => {
@@ -261,15 +261,6 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
     expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(false)
   })
 
-  it('agentcall 快照视图无 live 流：降级位为真也不显示提示条', async () => {
-    degradedRef.value = true
-    drawerState.selectedSubagentId.value = 'agentcall:acs-1'
-    const wrapper = mountTab()
-    await nextTick()
-
-    expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(false)
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
-  })
 })
 })
 
@@ -526,32 +517,6 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     expect(wrapper.findComponent({ name: 'HoverCopy' }).props('text')).toBe(agentRef)
     // 长路径不进行内 DOM（窄 tab 不被挤爆）
     expect(tabName.text()).not.toContain('/Applications')
-  })
-
-  it('agentcall 域同款短名化：call.agent 为路径时 tab 显示 basename', async () => {
-    workflowRecordsFixture = [
-      {
-        runId: 'wf-1',
-        scriptName: 'flow',
-        status: 'running',
-        startedAt: '2026-10-06T00:00:00Z',
-        agentCalls: [
-          {
-            id: 0,
-            agent: '/abs/agents/reviewer.md',
-            status: 'running',
-            sessionId: 'sa-wf-1',
-            memberRecordId: 'sa-wf-1',
-          },
-        ],
-      },
-    ]
-    drawerState.selectedSubagentId.value = 'agentcall:sa-wf-1'
-    const wrapper = mountTab()
-    await nextTick()
-    await nextTick()
-    await nextTick()
-    expect(wrapper.find('[data-testid="drawer-subagent-tab-label-0"]').text()).toBe('reviewer')
   })
 
   it('F19 最近关闭恢复：关闭最后一个 tab 后空态出现「重新打开 <最近关闭的>」，点击恢复并激活', async () => {

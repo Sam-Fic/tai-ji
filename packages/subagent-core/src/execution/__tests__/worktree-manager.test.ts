@@ -112,8 +112,8 @@ const BASE_COMMIT = "abc123def456";
 const PATCH_FILE = "/tmp/wt-patch/backup.patch";
 
 /** create 路径期望（tmpdir/pi-subagents/<enc(mainCwd)> 下） */
-function expectedCreatePath(recordId: string): string {
-  return path.join(os.tmpdir(), "pi-subagents", encodeCwd(MAIN_CWD), `pi-sub-${recordId}`);
+function expectedCreatePath(subagentId: string): string {
+  return path.join(os.tmpdir(), "pi-subagents", encodeCwd(MAIN_CWD), `pi-sub-${subagentId}`);
 }
 
 /** 构造完整 handle（含 mainCwd，供 cleanup/collectPatch 测试用） */
@@ -201,14 +201,14 @@ describe("WorktreeManager", () => {
       expect(cmds).toContain("rev-parse HEAD");
     });
 
-    it("recordId 含特殊字符抛 DirtyWorktreeError", async () => {
+    it("subagentId 含特殊字符抛 DirtyWorktreeError", async () => {
       await expect(mgr.create(MAIN_CWD, "../evil-path")).rejects.toThrow(DirtyWorktreeError);
       await expect(mgr.create(MAIN_CWD, "hello world")).rejects.toThrow(DirtyWorktreeError);
       await expect(mgr.create(MAIN_CWD, "")).rejects.toThrow(DirtyWorktreeError);
       await expect(mgr.create(MAIN_CWD, "a;b")).rejects.toThrow(DirtyWorktreeError);
     });
 
-    it("recordId 单字符 / 连续短横线合法", async () => {
+    it("subagentId 单字符 / 连续短横线合法", async () => {
       setupCleanTree();
       expect((await mgr.create(MAIN_CWD, "a")).branch).toBe("pi-sub-a");
       expect((await mgr.create(MAIN_CWD, "--test--")).branch).toBe("pi-sub---test--");
@@ -399,7 +399,7 @@ describe("WorktreeManager", () => {
         expect.objectContaining({ cwd: MAIN_CWD }),
         expect.anything(),
       );
-      // 分支保留（reconstruct 按 `pi-sub-<recordId>` 命名约定重建的依据）
+      // 分支保留（reconstruct 按 `pi-sub-<subagentId>` 命名约定重建的依据）
       const branchDeletes = mockExecFile.mock.calls.filter(
         (c) => (c[1] as readonly string[])[0] === "branch" && (c[1] as readonly string[])[1] === "-D",
       );

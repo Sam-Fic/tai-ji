@@ -34,9 +34,9 @@
 //      - 壳→支撑：允许（装配），不检查
 //
 // [HISTORICAL] 2026-09-12 建立时现状三条合法边（D-R3-2 / D-R4-8 登记）；R6 已兑现
-// 预告——①号边（ENV_SELF_RECORD_ID）随常量归位 service-constants.ts 从登记清单删除：
-//   ② run-orchestration.ts → record-access.ts  : ResolvedIdentity（type-only 单向）
-//   ③ workflow-dispatch.ts → record-access.ts  : ResolvedIdentity（type-only 单向）
+// 预告——①号边（ENV_SELF_SUBAGENT_ID）随常量归位 service-constants.ts 从登记清单删除：
+//   ② run-orchestration.ts → subagent-access.ts  : ResolvedIdentity（type-only 单向）
+//   ③ workflow-dispatch.ts → subagent-access.ts  : ResolvedIdentity（type-only 单向）
 //
 // [阶段3 P3-3 已知盲区登记] 静态 `import/export … from` 之外的模块引用通道不检测：
 //   动态 `import()` / `require()` / `createRequire` / 指向包 barrel（../../index.ts）
@@ -59,12 +59,12 @@ const SERVICE_DIR = join(EXECUTION_DIR, "service");
  *  新增边须在此登记并注明依据（设计决策/偏差编号），未登记即红。 */
 const ALLOWED_EDGES = new Map([
   // ② D-R4-8：ResolvedIdentity type-only 单向
-  ["run-orchestration.ts|ResolvedIdentity", "record-access.ts"],
+  ["run-orchestration.ts|ResolvedIdentity", "subagent-access.ts"],
   // ③ D-R4-8：ResolvedIdentity type-only 单向
-  ["workflow-dispatch.ts|ResolvedIdentity", "record-access.ts"],
-  // ④ D-R4-8：ResolvedIdentity type-only 单向（chat-rounds 为第三消费方，
+  ["workflow-dispatch.ts|ResolvedIdentity", "subagent-access.ts"],
+  // ④ D-R4-8：ResolvedIdentity type-only 单向（chat-turns 为第三消费方，
   //   2026-09-13 补登——源码注释声称已登记但登记清单漏登，聚合边界检查显形）
-  ["chat-rounds.ts|ResolvedIdentity", "record-access.ts"],
+  ["chat-turns.ts|ResolvedIdentity", "subagent-access.ts"],
   // ⑤ subagent-model-switch D2 修复组：SetModelCapableEnginePort type-only 单向
   //   （wiring 聚合复用 U5 聚合导出的引擎端口契约类型，零运行时依赖、无环；
   //   2026-10-06 登记依据 = 一致性修复 R1 packages-subagent-core-wiring 组）

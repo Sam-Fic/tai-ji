@@ -1,16 +1,16 @@
 /**
  * workflow 可视化 U3 两 RPC 契约测试（workflow-visualization 设计 §3.1-4 / §3.1-5，
- * SessionRecords 服务级——经真实 workflow2 journal fixture 驱动；B11① 换源后拉取
- * 单源 = workflow2 journal 磁盘冷读 `<dataDir>/ext-sessions/<rootSessionId>/workflow/runs/<runId>.jsonl`）：
+ * SessionRecords 服务级——经真实 workflow run log fixture 驱动；B11① 换源后拉取
+ * 单源 = workflow run log 磁盘冷读 `<dataDir>/ext-sessions/<mainSessionId>/workflow/runs/<runId>.jsonl`）：
  *
- * - session.getWorkflowRunEvents：journal 全量读 + 大字段 2KB 截断（shared
+ * - session.getWorkflowRunEvents：运行日志全量读 + 大字段 2KB 截断（shared
  *   WORKFLOW_RUN_EVENT_TRUNCATE_BYTES 白名单；现行投影可触发面 = args / scriptSource /
  *   result / entryMessage——worker-log.message 按 entryMessage 键标注；step.started 不再
  *   透传 input 全文，只带 inputHash）+ truncatedFields 逐行标注 + 骨架字段透传；
- *   record_not_found（runId 不在本会话 runs 目录 / journal 已清理 / 白名单拒绝归并单码 /
+ *   record_not_found（runId 不在本会话 runs 目录 / 运行日志已清理 / 白名单拒绝归并单码 /
  *   runId 词表防穿越）+ legacy_format_unsupported（仅存旧 `.record.jsonl` 一刀切拒读，
- *   裁决 2=A，journal 在场时新格式优先）；RPC 通道错误（非 ENOENT fs 错误）上抛；
- *   oversize 降级（journal 超 READ_PRECHECK_MAX_BYTES——不全文读取，events 恒空 +
+ *   裁决 2=A，运行日志在场时新格式优先）；RPC 通道错误（非 ENOENT fs 错误）上抛；
+ *   oversize 降级（运行日志超 READ_PRECHECK_MAX_BYTES——不全文读取，events 恒空 +
  *   oversize 标志，RT-4#8「不可用 ≠ 无数据」分形）。
  * - session.getWorkflowDag：错误码四形态全枚举（no_script_source / record_not_found /
  *   path_rejected / legacy_format_unsupported）+ 解析零否决权（坏源码不产 parse_failed
@@ -19,7 +19,7 @@
  *   拉取读盘、最近者仍缓存命中）。
  *
  * 测试写删目标 = mkdtemp tmp 自建自删（红线：vitest guard）；getConfigDir（路由派生域）/
- * getPiAgentDir + getSessionStoreDir（读侧白名单双锚）经 vi.mock 指向 tmp。journalPath 是
+ * getPiAgentDir + getSessionStoreDir（读侧白名单双锚）经 vi.mock 指向 tmp。runLogPath 是
  * 路由层派生物（无旧 recordPath 注入面），白名单拒绝用例经锚点改指构造。
  *
  * 运行：cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/services/session/__tests__/workflow-viz-run-events-rpc.test.ts --project=main
@@ -59,7 +59,7 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
 
 let dir: string
 let runsDir: string
-let journalPath: string
+let runLogPath: string
 let legacyRecordPath: string
 
 /** 可解析骨架脚本（2 节点、phase review——调用点坐标 L3C9 / L4C9，与 step.started.callSiteId 查表对账）。 */
@@ -88,7 +88,7 @@ function runCreatedFrame(overrides: Record<string, unknown> = {}): Record<string
     seq: 1,
     ts: 1000,
     runId: RUN_ID,
-    rootSessionId: SID,
+    mainSessionId: SID,
     workflowName: 'flow',
     displayScriptPath: '/tmp/scripts',
     scriptSource: SOLO_SCRIPT,
@@ -97,9 +97,9 @@ function runCreatedFrame(overrides: Record<string, unknown> = {}): Record<string
   }
 }
 
-/** 写 run journal fixture（覆盖式；行 = workflow2 事件 v:1 信封 JSONL，seq 从 1 连续）。 */
-function writeJournal(frames: Array<Record<string, unknown>>): void {
-  writeFileSync(journalPath, frames.map((f) => JSON.stringify(f)).join('\n') + '\n', 'utf8')
+/** 写 run log fixture（覆盖式；行 = workflow2 事件 v:1 信封 JSONL，seq 从 1 连续）。 */
+function writeRunLog(frames: Array<Record<string, unknown>>): void {
+  writeFileSync(runLogPath, frames.map((f) => JSON.stringify(f)).join('\n') + '\n', 'utf8')
 }
 
 /** 超过 2KB 截断阈值的文本。 */
@@ -137,10 +137,10 @@ beforeEach(() => {
   // 现行布局：runsDir = 路由层按 sessionId 派生（resolvePiWorkflowRunsDir 同式）；
   // 旧 .record.jsonl 与新 .jsonl 同目录按后缀隔离（裁决 2=A）
   runsDir = join(dir, 'ext-sessions', SID, 'workflow', 'runs')
-  journalPath = join(runsDir, `${RUN_ID}.jsonl`)
+  runLogPath = join(runsDir, `${RUN_ID}.jsonl`)
   legacyRecordPath = join(runsDir, `${RUN_ID}.record.jsonl`)
   mkdirSync(runsDir, { recursive: true })
-  writeJournal([runCreatedFrame()])
+  writeRunLog([runCreatedFrame()])
   mockedDirs.configDir = dir
   mockedDirs.piAgentDir = join(dir, 'agent')
   mockedDirs.storeDir = join(dir, 'ext-sessions')
@@ -156,7 +156,7 @@ afterEach(() => {
 describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
   it('成功形态：骨架字段透传 + 大字段 2KB 截断 + truncatedFields 逐行标注', async () => {
     const ARGS_VALUE = { prompt: overThresholdText('a') }
-    writeJournal([
+    writeRunLog([
       runCreatedFrame({ args: ARGS_VALUE, scriptSource: overThresholdText('s') }),
       { v: 1, type: 'phase.entered', seq: 2, ts: 1050, occurrenceIndex: 0, phase: 'review' },
       {
@@ -201,7 +201,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
   })
 
   it('worker-log：超长 message 按 entryMessage 键 2KB 截断 + truncatedFields 标注；短行不造键', async () => {
-    writeJournal([
+    writeRunLog([
       runCreatedFrame(),
       { v: 1, type: 'run.logged', seq: 2, ts: 1100, level: 'warn', message: overThresholdText('w') },
       { v: 1, type: 'run.logged', seq: 3, ts: 1200, level: 'log', message: 'hi' },
@@ -221,7 +221,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
   })
 
   it('run-created 帧缺 args：argsSummary 派生回退（JSON.stringify({})，键恒在不透传 undefined）', async () => {
-    writeJournal([runCreatedFrame({ args: undefined })])
+    writeRunLog([runCreatedFrame({ args: undefined })])
     const records = makeRecords()
     const reply: WorkflowRunEventsReply = await records.getWorkflowRunEvents(SID, RUN_ID)
     if (!('events' in reply)) throw new Error('expected success arm')
@@ -236,11 +236,11 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
   })
 
   it('agent-started 调用点坐标经 callSiteId→骨架查表解析透传：不截断、不进 truncatedFields；无 callSiteId 不造键', async () => {
-    writeJournal([
+    writeRunLog([
       runCreatedFrame({ scriptSource: DAG_SCRIPT }),
       {
         v: 1, type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'reviewer',
-        phase: 'review', callSiteId: 1, memberRecordId: 'rec-review-1', inputHash: 'h0', reuse: false,
+        phase: 'review', callSiteId: 1, memberSubagentId: 'rec-review-1', inputHash: 'h0', reuse: false,
       },
       // 无 callSiteId（未归属实例）：坐标不造键
       { v: 1, type: 'step.started', seq: 3, ts: 1200, stepIndex: 1, attempt: 1, name: 'fixer', inputHash: 'h1', reuse: false },
@@ -254,7 +254,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
     )
     expect(started).toHaveLength(3)
     // callSiteId=1 → 骨架查表坐标（callSiteId 数字本身不透传——坐标是首帧源码骨架的解析产物）
-    expect(started[0]).toMatchObject({ taskIndex: 0, attempt: 1, phase: 'review', memberRecordId: 'rec-review-1', callSite: SITE1_COORD })
+    expect(started[0]).toMatchObject({ taskIndex: 0, attempt: 1, phase: 'review', memberSubagentId: 'rec-review-1', callSite: SITE1_COORD })
     expect(started[0]).not.toHaveProperty('callSiteId')
     expect(started[1]).toEqual({ type: 'agent-started', ts: 1200, seq: 3, taskIndex: 1, agentName: 'fixer', attempt: 1 })
     expect(started[2]).toMatchObject({ taskIndex: 2, callSite: SITE2_COORD })
@@ -263,7 +263,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
   })
 
   it('agent-started 调用点坐标经 RPC JSON 往返无损（renderer 侧拿到的与骨架查表坐标逐字段相等）', async () => {
-    writeJournal([
+    writeRunLog([
       runCreatedFrame({ scriptSource: DAG_SCRIPT }),
       {
         v: 1, type: 'step.started', seq: 2, ts: 1100, stepIndex: 0, attempt: 1, name: 'reviewer',
@@ -280,19 +280,19 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
     })
   })
 
-  it('record_not_found：runId 不在本会话 runs 目录与 journal 已清理（ENOENT）', async () => {
-    const noJournal = makeRecords()
-    const reply1 = await noJournal.getWorkflowRunEvents(SID, 'wf2-1765500000001-111111111111')
+  it('record_not_found：runId 不在本会话 runs 目录与运行日志已清理（ENOENT）', async () => {
+    const noRunLog = makeRecords()
+    const reply1 = await noRunLog.getWorkflowRunEvents(SID, 'wf2-1765500000001-111111111111')
     expect(reply1).toEqual({ sessionId: SID, runId: 'wf2-1765500000001-111111111111', code: 'record_not_found', message: expect.any(String) })
 
-    rmSync(journalPath)
-    const reply2 = await noJournal.getWorkflowRunEvents(SID, RUN_ID)
+    rmSync(runLogPath)
+    const reply2 = await noRunLog.getWorkflowRunEvents(SID, RUN_ID)
     expect(reply2).toEqual({ sessionId: SID, runId: RUN_ID, code: 'record_not_found', message: expect.any(String) })
   })
 
   it('路径白名单拒绝归并 record_not_found（事件流结构化闭集单码；留痕文案）', async () => {
-    // journal 在场（路由可定位），读侧白名单双锚改指他处 = 防御形态
-    // （journalPath 是路由派生物，无旧 recordPath 注入面——拒绝经锚点改指构造）
+    // 运行日志在场（路由可定位），读侧白名单双锚改指他处 = 防御形态
+    // （runLogPath 是路由派生物，无旧 recordPath 注入面——拒绝经锚点改指构造）
     mockedDirs.piAgentDir = join(dir, 'elsewhere-agent')
     mockedDirs.storeDir = join(dir, 'elsewhere-store')
     const records = makeRecords()
@@ -301,8 +301,8 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
   })
 
   it('非常规文件（目录）→ 结构化 record_not_found（读侧 fail-closed：常规文件前置拦截，不区分缺失形态）', async () => {
-    rmSync(journalPath)
-    mkdirSync(journalPath, { recursive: true }) // 目录：openRegularFileSync 前置判非常规
+    rmSync(runLogPath)
+    mkdirSync(runLogPath, { recursive: true }) // 目录：openRegularFileSync 前置判非常规
     const records = makeRecords()
     const reply = await records.getWorkflowRunEvents(SID, RUN_ID)
     expect(reply).toEqual({ sessionId: SID, runId: RUN_ID, code: 'record_not_found', message: expect.any(String) })
@@ -317,9 +317,9 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
     expect(scanSessions).not.toHaveBeenCalled()
   })
 
-  it('oversize：journal 超 READ_PRECHECK_MAX_BYTES 不全文读取——events 恒空 + oversize 标志（RT-4#8 分形）', async () => {
+  it('oversize：运行日志超 READ_PRECHECK_MAX_BYTES 不全文读取——events 恒空 + oversize 标志（RT-4#8 分形）', async () => {
     // 稀疏文件撑过阈值（ftruncate 不写真实数据，磁盘占用近零）
-    const fd = openSync(journalPath, 'r+')
+    const fd = openSync(runLogPath, 'r+')
     ftruncateSync(fd, READ_PRECHECK_MAX_BYTES + 1)
     closeSync(fd)
     const records = makeRecords()
@@ -327,22 +327,22 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
     expect(reply).toEqual({ sessionId: SID, runId: RUN_ID, events: [], oversize: true })
   })
 
-  it('legacy_format_unsupported：仅存旧 .record.jsonl 一刀切拒读（裁决 2=A）；journal 在场时新格式优先', async () => {
-    rmSync(journalPath)
+  it('legacy_format_unsupported：仅存旧 .record.jsonl 一刀切拒读（裁决 2=A）；运行日志在场时新格式优先', async () => {
+    rmSync(runLogPath)
     writeFileSync(
       legacyRecordPath,
       `${JSON.stringify({ type: 'run-created', seq: 1, ts: 1000, runId: RUN_ID, workflowName: 'flow' })}\n`,
       'utf8',
     )
     const records = makeRecords()
-    // 两通道同码：按 ID 触达仅存旧 record 的 run 显式拒读（静态指引，无重试按钮语义）
+    // 两通道同码：按 ID 触达仅存旧子代理的 run 显式拒读（静态指引，无重试按钮语义）
     const eventsReply = await records.getWorkflowRunEvents(SID, RUN_ID)
     expect(eventsReply).toEqual({ sessionId: SID, runId: RUN_ID, code: 'legacy_format_unsupported', message: expect.any(String) })
     const dagReply = await records.getWorkflowDag(SID, RUN_ID)
     expect(dagReply).toEqual({ sessionId: SID, runId: RUN_ID, code: 'legacy_format_unsupported', message: expect.any(String) })
 
     // 新旧并存：`<runId>.jsonl` 在场即新格式源（拒读臂不再触发，旧文件不参与）
-    writeJournal([runCreatedFrame()])
+    writeRunLog([runCreatedFrame()])
     const reply = await records.getWorkflowRunEvents(SID, RUN_ID)
     if (!('events' in reply)) throw new Error('expected success arm')
     expect(reply.events).toHaveLength(1)
@@ -351,7 +351,7 @@ describe('session.getWorkflowRunEvents（§3.1-4 事件流拉取）', () => {
 
 describe('session.getWorkflowDag（§3.1-5 DAG 透出通道）', () => {
   it('成功形态：共享解析器产出 DAG JSON；runId 内存缓存命中后不再读盘', async () => {
-    writeJournal([runCreatedFrame({ scriptSource: DAG_SCRIPT })])
+    writeRunLog([runCreatedFrame({ scriptSource: DAG_SCRIPT })])
     const records = makeRecords()
     const reply1: WorkflowDagReply = await records.getWorkflowDag(SID, RUN_ID)
     expect(reply1).toHaveProperty('dag')
@@ -360,21 +360,21 @@ describe('session.getWorkflowDag（§3.1-5 DAG 透出通道）', () => {
     expect(reply1.dag.nodes).toHaveLength(2) // 探针核实：fixture 脚本 → 2 个 agent 调用点节点
     expect(reply1.dag.phases).toEqual([{ name: 'review', order: 0 }])
 
-    // 缓存命中证据：改写 journal（换脚本）后仍返回首次结果——成功缓存不再读盘
-    writeJournal([runCreatedFrame({ scriptSource: 'phase("other")' })])
+    // 缓存命中证据：改写运行日志（换脚本）后仍返回首次结果——成功缓存不再读盘
+    writeRunLog([runCreatedFrame({ scriptSource: 'phase("other")' })])
     const reply2 = await records.getWorkflowDag(SID, RUN_ID)
     expect(reply2).toEqual(reply1)
   })
 
   it('坏源码零否决权：不产 parse_failed 错误臂——parsed:false 随骨架透出 + dag 降级空节点，解析结果确定性缓存', async () => {
-    writeJournal([runCreatedFrame({ scriptSource: 'const = (' })])
+    writeRunLog([runCreatedFrame({ scriptSource: 'const = (' })])
     const records = makeRecords()
     const reply1 = await records.getWorkflowDag(SID, RUN_ID)
     if (!('dag' in reply1)) throw new Error(`expected success arm, got ${JSON.stringify(reply1)}`)
     expect(reply1.dag.nodes).toEqual([])
     expect(skeletonOf(reply1)?.parsed).toBe(false)
     // 解析结果确定性缓存（含 parsed:false）：重拉命中缓存不再读盘
-    writeJournal([runCreatedFrame({ scriptSource: DAG_SCRIPT })])
+    writeRunLog([runCreatedFrame({ scriptSource: DAG_SCRIPT })])
     const reply2 = await records.getWorkflowDag(SID, RUN_ID)
     expect(reply2).toEqual(reply1)
   })
@@ -388,13 +388,13 @@ describe('session.getWorkflowDag（§3.1-5 DAG 透出通道）', () => {
       'wf2-1765500000005-eeeeeeeeeeee',
       'wf2-1765500000006-ffffffffffff',
     ]
-    const journalOf = (rid: string): string => join(runsDir, `${rid}.jsonl`)
-    const writeSoloJournal = (rid: string): void => {
-      writeFileSync(journalOf(rid), `${JSON.stringify(runCreatedFrame({ runId: rid, scriptSource: SOLO_SCRIPT }))}\n`, 'utf8')
+    const runLogOf = (rid: string): string => join(runsDir, `${rid}.jsonl`)
+    const writeSoloRunLog = (rid: string): void => {
+      writeFileSync(runLogOf(rid), `${JSON.stringify(runCreatedFrame({ runId: rid, scriptSource: SOLO_SCRIPT }))}\n`, 'utf8')
     }
-    // 6 个 run journal（首帧 DAG_SCRIPT = 2 节点）
+    // 6 个 run log（首帧 DAG_SCRIPT = 2 节点）
     for (const rid of RUNS) {
-      writeFileSync(journalOf(rid), `${JSON.stringify(runCreatedFrame({ runId: rid, scriptSource: DAG_SCRIPT }))}\n`, 'utf8')
+      writeFileSync(runLogOf(rid), `${JSON.stringify(runCreatedFrame({ runId: rid, scriptSource: DAG_SCRIPT }))}\n`, 'utf8')
     }
     const records = makeRecords()
     for (const rid of RUNS) {
@@ -402,32 +402,32 @@ describe('session.getWorkflowDag（§3.1-5 DAG 透出通道）', () => {
       expect(reply).toHaveProperty('dag')
     }
     // run-6（最近使用）仍缓存命中：改盘换脚本后重新拉取返回旧缓存（2 节点，不读盘）
-    writeSoloJournal('wf2-1765500000006-ffffffffffff')
+    writeSoloRunLog('wf2-1765500000006-ffffffffffff')
     const hitReply = await records.getWorkflowDag(SID, 'wf2-1765500000006-ffffffffffff')
     if (!('dag' in hitReply)) throw new Error('expected success arm')
     expect(hitReply.dag.nodes).toHaveLength(2)
     // run-1（最旧、已被 run-6 挤出上界）重新拉取重新读盘解析：新脚本 1 节点生效
-    writeSoloJournal('wf2-1765500000001-aaaaaaaaaaaa')
+    writeSoloRunLog('wf2-1765500000001-aaaaaaaaaaaa')
     const evictedReply = await records.getWorkflowDag(SID, 'wf2-1765500000001-aaaaaaaaaaaa')
     if (!('dag' in evictedReply)) throw new Error('expected success arm')
     expect(evictedReply.dag.nodes).toHaveLength(1)
   })
 
   it('no_script_source：首帧 run.created 缺冻结 scriptSource（写侧契约违规形态）', async () => {
-    writeJournal([runCreatedFrame({ scriptSource: undefined })])
+    writeRunLog([runCreatedFrame({ scriptSource: undefined })])
     const records = makeRecords()
     const reply = await records.getWorkflowDag(SID, RUN_ID)
     expect(reply).toEqual({ sessionId: SID, runId: RUN_ID, code: 'no_script_source', message: expect.any(String) })
   })
 
-  it('record_not_found：journal 文件不存在', async () => {
-    rmSync(journalPath)
+  it('record_not_found：运行日志文件不存在', async () => {
+    rmSync(runLogPath)
     const records = makeRecords()
     const reply = await records.getWorkflowDag(SID, RUN_ID)
     expect(reply).toEqual({ sessionId: SID, runId: RUN_ID, code: 'record_not_found', message: expect.any(String) })
   })
 
-  it('path_rejected：journal 路径落白名单双域外（防御性返回）', async () => {
+  it('path_rejected：运行日志路径落白名单双域外（防御性返回）', async () => {
     mockedDirs.piAgentDir = join(dir, 'elsewhere-agent')
     mockedDirs.storeDir = join(dir, 'elsewhere-store')
     const records = makeRecords()

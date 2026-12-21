@@ -22,7 +22,7 @@
       "purpose": "Shared constants used by both runtime (Node.js) and renderer (Electron)."
     },
     {
-      "file": "crash-journal-schema.ts",
+      "file": "crash-log-schema.ts",
       "purpose": "崩溃条目清单事件 Schema SSOT（docs/architecture/crash-forensics-and-watchdog.md §3.3 D1）。"
     },
     {
@@ -247,7 +247,7 @@
     },
     {
       "file": "session-list-predicates.ts",
-      "purpose": "会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus（registry/scanner 双路径同源合成 + M2 dead 分支）/ isSessionListRunning / hasPendingUiAsk / isWorkflowRecordRunning 为本体，isSubagentRecordRunning 经 re-export extension-protocol isRunningProjection 承接（M3 方向修正：extension-protocol 禁依赖 private 包 @taiji/shared）。runtime publisher、core、双壳共同 import 防副本漂移；副本拦截 = scripts/check-session-predicate-single-source.mjs。"
+      "purpose": "会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus（registry/scanner 双路径同源合成 + M2 dead 分支）/ isSessionListRunning / hasPendingUiAsk / isWorkflowRecordRunning 为本体，isSubagentRunning 经 re-export extension-protocol isRunningProjection 承接（M3 方向修正：extension-protocol 禁依赖 private 包 @taiji/shared）。runtime publisher、core、双壳共同 import 防副本漂移；副本拦截 = scripts/check-session-predicate-single-source.mjs。"
     },
     {
       "file": "session-occupancy.ts",
@@ -328,6 +328,14 @@
     {
       "file": "workspace.ts",
       "purpose": "RecentWorkspaceRecord — 最近工作区记录 DTO"
+    },
+    {
+      "file": "message-identity.ts",
+      "purpose": "消息身份契约（设计锁定）：单形态 marker 构造/提取/剥离（含 legacy 只读）与 isMessageId 形态校验的单一权威源，跨 shared/runtime/core/renderer 共用。"
+    },
+    {
+      "file": "message-identity-last.ts",
+      "purpose": "投递身份末标记提取消费契约（message-identity 伴生，产生面文件保持锁定）：确认/定位读链统一取出站文本最后一个标记（权威标记恒末附），用户正文内嵌伪造标记字面恒在真标记之前，末命中构造性防遮蔽（prune G2-P1/G3-P2）。"
     }
   ]
 }

@@ -305,7 +305,7 @@ export function deriveRuntimeCanvas(runView: CanvasRunView, skeleton?: VizSkelet
       ...(call.phase !== undefined ? { phase: call.phase } : {}),
       callSiteId: callSiteIdOf(call),
       tokens: (call.inputTokens ?? 0) + (call.outputTokens ?? 0),
-      ...(call.memberRecordId !== undefined ? { memberRecordId: call.memberRecordId } : {}),
+      ...(call.memberSubagentId !== undefined ? { memberSubagentId: call.memberSubagentId } : {}),
       startedAtMs: epochMsOf(call.startedAt),
       ...(call.completedAt !== undefined ? { settledAtMs: epochMsOf(call.completedAt) } : {}),
     })),

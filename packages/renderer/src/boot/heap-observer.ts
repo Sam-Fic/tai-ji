@@ -90,7 +90,7 @@ function sampleAtBoundary(trigger: RendererHeapSampleTrigger): void {
 
 /**
  * 组装一拍采样（导出供测试直测组装契约）。字段全部可选省略——performance.memory
- * 缺失 / pinia 未激活时各自缺省（「不知道 ≠ 没打点」，与 crash journal 字段原则同源）。
+ * 缺失 / pinia 未激活时各自缺省（「不知道 ≠ 没打点」，与 crash log 字段原则同源）。
  */
 export function buildHeapSample(trigger: RendererHeapSampleTrigger): RendererHeapSample {
   return {
@@ -188,7 +188,7 @@ function readFallbackDiagnosticsFields(chat: ReturnType<typeof useChatStore>): H
   let virtualPartitionCount = 0
   let totalMessages = 0
   for (const sid of chat.messages.keys()) {
-    if (sid.startsWith('subagent:') || sid.startsWith('agentcall:')) {
+    if (sid.startsWith('subagent:')) {
       virtualPartitionCount += 1
     } else {
       mainPartitionCount += 1

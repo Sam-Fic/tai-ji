@@ -167,8 +167,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const eventsA: AgentEvent[] = [];
     const eventsB: AgentEvent[] = [];
     const [a, b] = await Promise.all([
-      engine.run(makeTask({ cwd: workspace }), makeCtx({ taskId: "sa-a", onEvent: (e) => eventsA.push(e) })),
-      engine.run(makeTask({ cwd: workspace }), makeCtx({ taskId: "sa-b", onEvent: (e) => eventsB.push(e) })),
+      engine.run(makeTask({ cwd: workspace }), makeCtx({ subagentId: "sa-a", onEvent: (e) => eventsA.push(e) })),
+      engine.run(makeTask({ cwd: workspace }), makeCtx({ subagentId: "sa-b", onEvent: (e) => eventsB.push(e) })),
     ]);
     expect(a.outcome.error).toBeUndefined();
     expect(b.outcome.error).toBeUndefined();
@@ -250,7 +250,7 @@ function recvFrames(stateFile: string, method: string): Array<{ id: number; para
 }
 
 function makeDegradeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
-  return { taskId: "sa-degrade", ...overrides };
+  return { subagentId: "sa-degrade", ...overrides };
 }
 
 // ============================================================

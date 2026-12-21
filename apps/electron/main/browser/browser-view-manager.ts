@@ -78,7 +78,7 @@ import {
   type ShieldFace,
 } from './gateway/display-gate.js'
 import { attachForwardKeyBridge } from './gateway/forward-keys.js'
-import { crashJournal } from '../logs/crash-journal.js'
+import { crashLog } from '../logs/crash-log.js'
 
 /** 隐藏占位 rect（0,0,0,0） */
 const HIDDEN_RECT: Rectangle = { x: 0, y: 0, width: 0, height: 0 }
@@ -725,7 +725,7 @@ export class BrowserViewManager {
       // renderer 崩溃同登记进 main.jsonl（此前只有 console.warn 一行，重启即丢）。clean-exit
       // 是正常退出路径不登记（对齐 window-factory 同名早退）。
       if (state.processGone.reason !== 'clean-exit') {
-        crashJournal.append({ layer: 'renderer', event: 'crash', sessionId, reason: state.processGone.reason })
+        crashLog.append({ layer: 'renderer', event: 'crash', sessionId, reason: state.processGone.reason })
       }
       notify()
       this.applyDisplay()

@@ -83,12 +83,12 @@ const slot = createKVSlot<number>(BOTTOM_DRAWER_HEIGHT_KEY, {
     typeof parsed === 'number' && Number.isFinite(parsed)
       ? clampBottomDrawerHeightPct(parsed)
       : undefined,
-  // 窗口检查（createKVSlot 契约）：加载窗口内已 record 的新值比在途 KV 快照新，不被覆写
+  // 窗口检查（createKVSlot 契约）：加载窗口内已子代理的新值比在途 KV 快照新，不被覆写
   mergeSnapshot: (value) => {
     if (!wroteInLoadWindow) heightPct.value = value
   },
   serialize: () => JSON.stringify(heightPct.value),
-  // record 侧值域防线（E6 形态）：非有限数/越界值不写（写侧 API 已 clamp，此为最后一道）
+  // 子代理侧值域防线（E6 形态）：非有限数/越界值不写（写侧 API 已 clamp，此为最后一道）
   validate: (value) =>
     typeof value === 'number' &&
     Number.isFinite(value) &&

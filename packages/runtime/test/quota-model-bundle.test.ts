@@ -9,7 +9,7 @@ import { ModelDiscoveryError, ModelService, type ModelDiscoveryErrorCode } from 
 import type { IModelSource } from '../src/services/ports/model.js';
 import { QuotaCache } from '../src/services/quota-cache.js';
 import { WireSnapshotSchemaError, normalizeWireSnapshot } from '../src/services/session/replicated-state.js';
-import { createCommandsStateConfig, createModelIdStateConfig, createThinkingLevelStateConfig, createUsageStateConfig } from '../src/services/session/replicated-states.config.js';
+import { createCommandsStateConfig, createSessionScalarsStateConfig, createUsageStateConfig } from '../src/services/session/replicated-states.config.js';
 import { ProviderInfo, ServerMessage, type NormalizedQuotaRow, type ProviderId } from '@taiji/shared';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -732,9 +732,11 @@ describe('A4: provider disabled 优先压过 scoped', () => {
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('replicated-states-config', () => {
-describe('projectSessionScalars（get_state wire 派生视图，经 thinkingLevel/modelId 条目）', () => {
+describe('projectSessionScalars（get_state wire 派生视图，经 scalars 单快照条目）', () => {
+  // message-domain 单快照改造：fetchSnapshot = projectSessionScalars 全字段（两 describe 的
+  // 字段级断言对同一工厂，形态不变——单字段过滤随双实例退场）
   const cfg = (state: unknown) =>
-    createThinkingLevelStateConfig(() => Promise.resolve(state as Record<string, unknown> | undefined))
+    createSessionScalarsStateConfig(() => Promise.resolve(state as Record<string, unknown> | undefined))
 
   it('state 非对象（undefined / null / string / number）→ 抛 WireSnapshotSchemaError（协议异常→退避）', async () => {
     for (const bad of [undefined, null, 'oops', 42]) {
@@ -754,9 +756,9 @@ describe('projectSessionScalars（get_state wire 派生视图，经 thinkingLeve
     await expect(cfg({ thinkingLevel: 'high' }).fetchSnapshot()).resolves.toEqual({ thinkingLevel: 'high' })
   })
 })
-describe('projectSessionScalars：model 组合派生视图（modelId 条目）', () => {
+describe('projectSessionScalars：model 组合派生视图（scalars 单快照 modelId 字段）', () => {
   const cfg = (state: unknown) =>
-    createModelIdStateConfig(() => Promise.resolve(state as Record<string, unknown> | undefined))
+    createSessionScalarsStateConfig(() => Promise.resolve(state as Record<string, unknown> | undefined))
 
   it('model 对象 provider/id 均非空 string → 组合 provider/id', async () => {
     await expect(cfg({ model: { provider: 'test-provider', id: 'mimo' } }).fetchSnapshot())

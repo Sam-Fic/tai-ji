@@ -146,7 +146,7 @@ const anchorEntryId = firstMessageAnchorId(foldSeedEntries(scan.entries))
 
 ### Q3 `messages=2` 与 DOM 只有 1 个 trace 块
 
-**结论：fold 出的 2 条 = user（`message_end` 记录的 entry）+ 物化在飞的 TEXT-1（`inflight ⊕`），是该时刻的正确值；TEXT-2/3/4 当时在磁盘和日志里都不存在。后续 `message_end` 记录全都到了前端并被应用（4 条 D3 rebuild 警告为证），屏上没有是因为折叠，不是记录丢失。**
+**结论：fold 出的 2 条 = user（`message_end` 记录的 entry）+ 合成在飞的 TEXT-1（`inflight ⊕`），是该时刻的正确值；TEXT-2/3/4 当时在磁盘和日志里都不存在。后续 `message_end` 记录全都到了前端并被应用（4 条 D3 rebuild 警告为证），屏上没有是因为折叠，不是记录丢失。**
 
 fold 侧：
 
@@ -162,7 +162,7 @@ export function foldLogRecords(records: readonly FoldableRecord[], watermark: nu
   return replayEntries(entries as never[]).messages
 ```
 
-2 条 `entry` 记录不产消息（custom 与 system 都是 reducer no-op），唯一的 `message_end` 记录携 user entry → base = `[user]`；在飞 TEXT-1 由 `materializeInflightMessages` 物化（`fold.ts:75-105`，id = live key `a-<uuid>`）→ `messages=2`。`inflightBlocks=2` 对应 TEXT-1 的 thinking + text 两个开块（`InflightTracker`，`session-log.ts:180-230`）。
+2 条 `entry` 记录不产消息（custom 与 system 都是 reducer no-op），唯一的 `message_end` 记录携 user entry → base = `[user]`；在飞 TEXT-1 由 `materializeInflightMessages` 落盘（`fold.ts:75-105`，id = live key `a-<uuid>`）→ `messages=2`。`inflightBlocks=2` 对应 TEXT-1 的 thinking + text 两个开块（`InflightTracker`，`session-log.ts:180-230`）。
 
 快照应用走哪条分支：
 
@@ -186,7 +186,7 @@ const next = [...prefix, ...fresh]
 3. 分区数据完备：轮头 `113 tokens · 思考 ×4 · 工具 ×4`（`deriveTurnAggregates` 逐条求和，`turn-aggregates.ts:63-73`）证明 turn 内 5 条 assistant 全在分区里；
 4. 屏上只有末位正文：回合落成后 `isWorkingTurn = sessionActive ∧ (isLastTurn ∨ isStreaming)` 翻 false（`Turn.vue:498-500`，`sessionActive` 由 `derive-status` 的终态 done 供值，`useSessionActive.ts:44-52`），`folded = !isWorkingTurn() && !turnExpanded()` 为真（`use-turn-trace.ts:192`），`foldToLastText` 只留末位 text 单元（`use-turn-trace.ts:95-104`）；`dom-shape.txt` 的 `units` 恰为 1 个 `.trace-blk`（文本 = SWB-FINAL）、`agg-summary-row` 计 0，与折叠态推导逐字一致。
 
-`applyRecord` 的 no-op 门（`store.ts:679-680`）没有误杀：这些记录的 seq 均 > 22（W）且 > `appliedSeq`，且 epoch 一致（`store.ts:653`）。`chatLogRecordKey` 对 assistant 取 `payload.key`（live key `a-<uuid>`，`chat-log-frames.ts:87-95`），与 `message_start` 占位同 key、与物化在飞消息同 id，因此既没有双气泡也没有定位失败。
+`applyRecord` 的 no-op 门（`store.ts:679-680`）没有误杀：这些记录的 seq 均 > 22（W）且 > `appliedSeq`，且 epoch 一致（`store.ts:653`）。`chatLogRecordKey` 对 assistant 取 `payload.key`（live key `a-<uuid>`，`chat-log-frames.ts:87-95`），与 `message_start` 占位同 key、与合成在飞消息同 id，因此既没有双气泡也没有定位失败。
 
 ### Q4 bash 行为何 2 份
 
@@ -368,7 +368,7 @@ switch (kind) {
 - 单测 = `packages/core/src/domain/chat/__tests__/chat-log-record-gate.test.ts` 新增 describe（快照 notices 按序投影 / 快照 + records 各一次不产生两条 / seq 计入基线 / 未登记投影 kind 只记录不投影 / 旧 reply 无 notices 向后兼容）。
 - **2026-11-30 复跑补漏（F-2026-11-30-9）**：两壳 `ChatHydratePort.reconcileHistory` 适配层（`useSidebar.ts` / `app-runtime.ts`）漏转第 4 参 `meta`，notices 段到不了 `applySnapshot`——T2 横幅断言恒红的最后一跳。两壳已签全四参原样转发；core 侧回归测试 = `domain/session/__tests__/store.test.ts`（refreshHistory 带 notices → 端口透传 → store 投影）。
 
-不新增折叠入口、不复制投影实现、不动 entry fold（任务书约束）；方案 B（notice 物化为 system 消息进 fold）未采用——会绕过 core 投影单源且分裂 message 身份与 notice key 语义。
+不新增折叠入口、不复制投影实现、不动 entry fold（任务书约束）；方案 B（notice 落盘为 system 消息进 fold）未采用——会绕过 core 投影单源且分裂 message 身份与 notice key 语义。
 
 根因两处（纯函数级证据，本轮探针实测，探针已删）：
 
@@ -433,12 +433,12 @@ T2 续跑实测（`failure-launch-log-tail`）：SIGKILL runtime 后 supervisor 
 - **根因**：design.md 契约要点 5 的偏移门控（`block.len === from` 才追加）依赖 `delta_batch` 的 `from` 字段（perf-batch 枝），legacy 帧没有该字段可门控；单 WS 有序投递使「切前发布、切后送达」在正常路径不出现，故缺口窄但真实存在（切快照与 delta 交付竞态即复现）。
 - **探针处置**：C3 不断言瞬态错落（实现现状下会红），改断言持久不变式——陈旧 delta 不复制到原消息自身、收敛投影不被污染（`A204 权威正文恒等`），并在输出打印 NOTE 说明瞬态形态与偏移门控的落地枝。
 
-### F-2026-11-30-2（C4 范围声明）runtime 快照对「零块在飞消息」不物化
+### F-2026-11-30-2（C4 范围声明）runtime 快照对「零块在飞消息」不落盘
 
 - **现象**：`message_start` 已入日志但首个 delta 尚未到达（或纯工具回合的生成窗）时切快照，在飞气泡不出现在快照 messages 里；消费方投影丢失该气泡（其 message_start 记录 seq ≤ W 又被 no-op 门拒收），直到 `message_end` 到来自愈。
 - **证据**：`packages/runtime/src/services/session-log/fold.ts:88-105`（`blocks === undefined → continue`）；`packages/runtime/src/services/session-log/session-log.ts:262-278`（`InflightTracker.snapshot()` 只产非空槽位）。
-- **根因**：物化条件只认「有累积块」的在飞消息；零块窗口（TTFT 窗 / 纯工具回合）内气泡无内容可展示，实现选择丢弃。
-- **探针处置**：C4 生成器只在「每个在飞消息都已累积 ≥1 个块」时切快照（core 探针的性质范围 = runtime 物化完整的契约）；该窗口的投影缺口属 runtime fold.ts 侧，不在本 core 探针判据内。
+- **根因**：合成条件只认「有累积块」的在飞消息；零块窗口（TTFT 窗 / 纯工具回合）内气泡无内容可展示，实现选择丢弃。
+- **探针处置**：C4 生成器只在「每个在飞消息都已累积 ≥1 个块」时切快照（core 探针的性质范围 = runtime 落盘完整的契约）；该窗口的投影缺口属 runtime fold.ts 侧，不在本 core 探针判据内。
 
 ### F-2026-11-30-3（C4 witness）notice 记录 seq ≤ W 时，快照后从投影消失
 
@@ -553,9 +553,9 @@ R3 / S1 两剧本首次真机暴露的缺口（机制侧均已修，T1/T2/R3/S1 
 - **效果**：陈旧 delta（快照已含某条已定稿 assistant 后属于它的迟到 delta）不再错落到末位 assistant，而是被门丢弃、等权威全量体。C3 探针对该形态的 NOTE 与绕开断言随之失效——本条登记为已闭合，探针侧的范围声明保留作历史记录。
 - **连带**：`both` 双发期两条通道（批 + 逐条）携带同一串 (from, text)，先到者推进 `block.len`、后到者被门丢弃，同一条 delta 恒只落地一次——不需要「已见 batch 就抑制 legacy」的标志位。
 
-### F-2026-11-30-2（C4）runtime 快照对「零块在飞消息」不物化 —— **已修复（perf-batch，2026-11-30）**
+### F-2026-11-30-2（C4）runtime 快照对「零块在飞消息」不落盘 —— **已修复（perf-batch，2026-11-30）**
 
-- **修复落点**：`packages/runtime/src/services/session-log/fold.ts` `materializeInflightMessages` 的去向判断从「有累积块才物化」改为「有 open message_start 就物化」——零块在飞消息（TTFT 窗 / 纯工具回合）落 `content: ''` + `status: 'streaming'` 的流式占位。
+- **修复落点**：`packages/runtime/src/services/session-log/fold.ts` `materializeInflightMessages` 的去向判断从「有累积块才落盘」改为「有 open message_start 就落盘」——零块在飞消息（TTFT 窗 / 纯工具回合）落 `content: ''` + `status: 'streaming'` 的流式占位。
 - **效果**：切快照后该气泡不再消失（此前其 message_start 记录 seq ≤ W 又被 no-op 门拒收，直到 message_end 才自愈）。单测 `session-log-service.test.ts` 对应例的期望值由「0 条消息」改为「1 条占位」。
 
 ### F-2026-11-30-4（C4）`tool_call_end` 前切快照丢在飞工具行 —— **已修复（perf-batch，2026-11-30）**
@@ -565,8 +565,8 @@ R3 / S1 两剧本首次真机暴露的缺口（机制侧均已修，T1/T2/R3/S1 
 
 ### F-2026-11-30-15（P4 / 回归）assistant `message_end` 帧把 durableKey 写进 `key`，日志记录键与 message_start 对不上
 
-- **现象**：P4 剧本收尾读 `session.history` 快照，发现同一条 assistant 出现两份——`e1`（entry 折叠，status complete、思考 1210 字）与 `a-<live-uuid>`（物化占位，status streaming、思考同样 1210 字）；`inflight.blocks` 恒非空；UI 侧该回合的 TurnMeta 恒显「工作中」、chevron 按钮 `disabled`（`isWorkingTurn` 真），过程卡点不开。
-- **根因**：identity-bind 枝在 `event-adapter.ts` 的 `handleMessageEnd` 把 host-internals 写进消息体的 `taijiMsgId` 同时塞进了帧的 `key` 字段（`{key: durableKey, durableKey}`）。assistant 的 live key（runtime `a-<uuid>`）与 durableKey（扩展生成的另一个 `a-<uuid>`）是**不同 uuid**，于是日志里 `message_end` 记录的 key 与 `message_start` 记录的 key 永不相等：`fold.ts openStartOrder` 与 `SessionLog` 的 `InflightTracker` 都看不到该消息闭合 → 每张落成后的快照都多物化一条 streaming 占位 + inflight 恒非空（回合被判永久在途）。core 侧 `rebuildAssistantOnFinalize` 的锚点也因此落到 durableKey 上（与 live 气泡 id 不相交），只靠位置兜底没暴露。
+- **现象**：P4 剧本收尾读 `session.history` 快照，发现同一条 assistant 出现两份——`e1`（entry 折叠，status complete、思考 1210 字）与 `a-<live-uuid>`（落盘占位，status streaming、思考同样 1210 字）；`inflight.blocks` 恒非空；UI 侧该回合的 TurnMeta 恒显「工作中」、chevron 按钮 `disabled`（`isWorkingTurn` 真），过程卡点不开。
+- **根因**：identity-bind 枝在 `event-adapter.ts` 的 `handleMessageEnd` 把 host-internals 写进消息体的 `taijiMsgId` 同时塞进了帧的 `key` 字段（`{key: durableKey, durableKey}`）。assistant 的 live key（runtime `a-<uuid>`）与 durableKey（扩展生成的另一个 `a-<uuid>`）是**不同 uuid**，于是日志里 `message_end` 记录的 key 与 `message_start` 记录的 key 永不相等：`fold.ts openStartOrder` 与 `SessionLog` 的 `InflightTracker` 都看不到该消息闭合 → 每张落成后的快照都多合成一条 streaming 占位 + inflight 恒非空（回合被判永久在途）。core 侧 `rebuildAssistantOnFinalize` 的锚点也因此落到 durableKey 上（与 live 气泡 id 不相交），只靠位置兜底没暴露。
 - **修复落点**：`event-interpreter.ts` 的 message_end 分支按 api.md「协议帧」表把 `key` 复位为 live key（`currentMessageId`），`durableKey` 字段原样保留（bind 记录的锚）。一行改动，恢复「key = live key」的契约。
 - **影响面**：identity-bind 枝合入后**未经真机复跑**的四条（T1/T2/R3/S1）本都可能红；perf-batch 轮复跑四条的结论是全绿（T1 40/40、T2 36/36、R3 42/42、S1 22/22），即该破除被 P4 的快照断言抓到外没有其他可观测症状。
 - **教训登记**：记录帧的 `key` 是跨记录闭合的簿记键（message_start ↔ message_end ↔ block_end ↔ InflightTracker 四方共用），任何「往 key 里塞另一个身份字段」的改动都会静默打破闭合簿记；新身份字段必须另起字段名（本条即 `durableKey`）。

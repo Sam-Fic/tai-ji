@@ -2109,10 +2109,10 @@ describe('[轮 3-4 · RC-A-2] 正文含 chip 同形文本：正文不被删、�
   })
 })
 
-// ── [轮 3 第 4 轮 · RC-A-6] 剥离后残留的纯空白文本不得物化成段 ──
+// ── [轮 3 第 4 轮 · RC-A-6] 剥离后残留的纯空白文本不得合并成段 ──
 // `if (text && !textPlaced)` 只判真值、空白串为真值：剥离后若剩余文本只剩空白（典型：
-// 两段 chip 之间的分隔空格），会被物化为 text 段并 unshift 到段首，prompt 以空格开头。
-describe('[轮 3-4 · RC-A-6] 剥离后只剩空白 → 不物化 text 段（prompt 不以空格开头）', () => {
+// 两段 chip 之间的分隔空格），会被合并为 text 段并 unshift 到段首，prompt 以空格开头。
+describe('[轮 3-4 · RC-A-6] 剥离后只剩空白 → 不合并 text 段（prompt 不以空格开头）', () => {
   it('两个 chip 相邻（中间只有边界空格）→ 无 text 段、prompt 与草稿逐字相同', () => {
     const live: Segment[] = [{ type: 'file', path: 'a.ts' }, { type: 'file', path: 'b.ts' }]
     const draft = normalizeContent(live)

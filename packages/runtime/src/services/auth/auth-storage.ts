@@ -59,7 +59,7 @@ export interface CredentialWriter {
  * utils/file-lock.ts 的 withFileLockAsync，与 pi FileAuthStorageBackend.withLockAsync
  * 互斥同一把锁（<auth.json>.lock）；旧版锁的 onCompromised 保活检测已随锁统一移除
  * （无 compromise 检测，行为变化声明见 file-lock.ts 模块头）。
- * ensure 钩子按 pi 同款 ensureFileExists 惯例在建锁前物化空文件（0600）——统一锁
+ * ensure 钩子按 pi 同款 ensureFileExists 惯例在建锁前落盘空文件（0600）——统一锁
  * realpath:false、锁的是 <auth.json>.lock 目录，加锁不依赖目标文件存在，此处为
  * 对齐 pi 侧惯例而非加锁前置条件。
  */
@@ -147,9 +147,9 @@ export class AuthStorage {
   }
 
   /** 幂等：provider 不存在时跳过写（避免无谓的磁盘 IO）。文件不存在时直接返回——
-   * 没有可读可删的内容，且避免 withFileLock 的 ensureFileExists 在 remove 路径物化空
+   * 没有可读可删的内容，且避免 withFileLock 的 ensureFileExists 在 remove 路径落盘空
    * auth.json（从未使用过 OAuth 的用户目录每次保存 API Key 都会走 remove，不该产生文件）。
-   * 注意：set() 等其余走锁路径仍会经 ensureFileExists 物化文件（对齐 pi 侧惯例，
+   * 注意：set() 等其余走锁路径仍会经 ensureFileExists 落盘文件（对齐 pi 侧惯例，
    * get/getAll 纯读不持锁不经 ensure）。 */
   async remove(providerId: string): Promise<void> {
     if (!existsSync(this.filePath)) return

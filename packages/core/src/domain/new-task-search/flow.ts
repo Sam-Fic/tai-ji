@@ -146,7 +146,7 @@ export type NewTaskFlowDepsWithLaunch = NewTaskFlowDeps & {
 }
 
 /**
- * workspace.record 单一入口模式分流工厂（remote-host-parity F6/E17，T002 配套必改 1）。
+ * workspace.record单一入口模式分流工厂（remote-host-parity F6/E17，T002 配套必改 1）。
  *
  * 三个记录调用点（dir-select.selectWorkspace / dir-select.confirmDirBrowser（远程浏览器确认）/
  * flow.adoptWorktreeCwd）全部经返回的 recordPort 收口，分流在本层单点实现：
@@ -180,7 +180,7 @@ function createRecordModeSplit(
 }
 
 /**
- * 选目录子模块装配（F6/E17：workspaceState 经 record 模式分流包装后下发——三个记录调用点
+ * 选目录子模块装配（F6/E17：workspaceState 经子代理模式分流包装后下发——三个记录调用点
  * selectWorkspace / confirmDirBrowser（远程浏览器确认）/ adoptWorktreeCwd 全部收口于分流
  * 单一入口；connectionMode 为 F5 模式分流判据源）。抽离目的 = useNewTaskFlow 主编排减行
  * （max-lines-per-function），语义无拆分。
@@ -301,7 +301,7 @@ export function useNewTaskFlow(deps: NewTaskFlowDepsWithLaunch) {
   )
 
   // 选目录子模块（需在 gitInfo 前创建：gitInfo landing 态 fallback 读 dirSelect.mode/worktreeItems；
-  // workspaceState 经 F6 record 模式分流包装，装配细节见 createDirSelectModule）
+  // workspaceState 经 F6 子代理模式分流包装，装配细节见 createDirSelectModule）
   const { dirSelect, workspaceStateSplit, markRemoteKnownCwd } = createDirSelectModule(deps, () => currentCwd.value)
 
   /**
@@ -744,9 +744,9 @@ export function useNewTaskFlow(deps: NewTaskFlowDepsWithLaunch) {
     if (state.value !== 'worktree-modal') return
     if (cwd === currentCwd.value) return
     pendingCwd.value = cwd
-    // 热更新最近工作区列表（对齐 selectWorkspace：record 写 runtime，刷新回补 store）。
+    // 热更新最近工作区列表（对齐 selectWorkspace：子代理写 runtime，刷新回补 store）。
     // F6 分流：路径来自远程 worktree.create 成功回执 = 主机已建，先登记再经单一入口
-    // record（远程态必记录）。
+    // 子代理（远程态必记录）。
     markRemoteKnownCwd(cwd)
     void workspaceStateSplit.record(cwd)
   }

@@ -380,7 +380,7 @@ const notifyIconClass = computed(() => NOTIFY_TONE_CLASS[notifyTone.value])
 
 const notifyCount = computed(() => props.turn.notifySummary?.count ?? 0)
 
-/** 状态点列（去重后逐 record；>8 只显计数不渲染点列） */
+/** 状态点列（去重后逐子代理；>8 只显计数不渲染点列） */
 const notifyDots = computed<NotifyOutcome[]>(() => {
   const outcomes = props.turn.notifySummary?.outcomes ?? []
   return outcomes.length > MAX_NOTIFY_DOTS ? [] : outcomes

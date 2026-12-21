@@ -30,7 +30,7 @@ import {
 const SET_MODEL_TIERS_FAILED = 'set_model_tiers_failed'
 
 /**
- * bus 缺席显形已警告的 sessionId 集合（warn-once 去重，模块级 Set——run-event-journal
+ * bus 缺席显形已警告的 sessionId 集合（warn-once 去重，模块级 Set——run-event-log
  * warnWf2ReadOnce 同款先例）：同一会话在无 bus 装配下多次 set/clear 只打一条警告，
  * 对齐 publishModelTiers 头注释声明的 warn-once 契约；不同 sessionId 各自首见仍告
  * （定位信息不丢）。仅去重日志，reply / 数据面零影响。

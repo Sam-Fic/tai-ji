@@ -192,7 +192,7 @@ function createSendPhaseDerived(deps: {
     const sid = deps.sessionIdRef.value
     if (!sid) return IDLE_SESSION_PHASE // landing（无 session）无 occupancy 记录 → 全 idle
     // subagent 通道：占用只有「轮在飞 = generating」一态（无 bash/compacting/settling
-    // 维度；occupancy 帧对虚拟 id 无投影，事实源 = subagent record 流状态）。
+    // 维度；occupancy 帧对虚拟 id 无投影，事实源 = subagent 子代理流状态）。
     if (deps.isSubagentLane.value) {
       return deps.laneStreaming.value ? { ...IDLE_SESSION_PHASE, turn: 'generating' as const } : IDLE_SESSION_PHASE
     }
@@ -434,7 +434,7 @@ export function useComposerShell(params: ComposerShellParams) {
   })
 
   // ── 队列编辑锚定（chat-flow-consistency D6；实现拆 useQueueEditAnchor——script 行数上限）──
-  const { editingQueueClientUuid, beginQueueEntryEdit, abandonQueueEdit, sendWithQueueEdit } = useQueueEditAnchor({
+  const { editingQueueMessageId, beginQueueEntryEdit, abandonQueueEdit, sendWithQueueEdit } = useQueueEditAnchor({
     sessionIdRef,
     draft,
     attachedItems,
@@ -732,11 +732,11 @@ export function useComposerShell(params: ComposerShellParams) {
     // [u3c] 队列条目撤销回草稿（useQueueRows 的行撤销 handler 注入本回调）
     restoreToDraft,
     // [D6] 队列编辑锚定：beginQueueEntryEdit = ✎ 入口（单锚定判定 + peek 预填）；
-    // abandonQueueEdit = 放弃编辑（解除锚定草稿保留）；editingQueueClientUuid = 编辑态
+    // abandonQueueEdit = 放弃编辑（解除锚定草稿保留）；editingQueueMessageId = 编辑态
     // （提示条显隐，帧驱动活性 watch 单写点维护）
     beginQueueEntryEdit,
     abandonQueueEdit,
-    editingQueueClientUuid,
+    editingQueueMessageId,
     // composer 命令动作表（composer-pi-shortcuts：分发链「动作表」分支消费）
     shortcutActions,
     // 发送位形态（chat-flow-consistency D5 内容驱动双形态）：

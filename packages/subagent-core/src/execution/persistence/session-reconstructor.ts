@@ -1,28 +1,28 @@
 // src/execution/persistence/session-reconstructor.ts
 //
-// 从 subagent 的 session.jsonl 重建完整的 SubagentRecordView 数据。
+// 从 subagent 的 session.jsonl 重建完整的 SubagentView 数据。
 //
 // 背景：subagent 执行时 SDK 把完整对话（assistant text/thinking/toolCall + usage +
-// toolResult）实时 flush 进 session.jsonl。终态后内存 record 被立即淘汰（archive），
+// toolResult）实时 flush 进 session.jsonl。终态后内存子代理被立即淘汰（archive），
 // collectRecords 读时用本模块从 session.jsonl 重建 turns[]，恢复 eventLog/result/error
 // 等富数据——session.jsonl 是唯一 source of truth（history.jsonl 已废弃）。
 //
-// 身份恢复：session.jsonl 的 header 不含 SubagentSession.id / agent / mode，故
+// 身份恢复：session.jsonl 的 header 不含 SubagentState.id / agent，故
 // subagent 扩展（subagent-workflow session-lifecycle，pi.appendEntry 唯一写入点）在
 // 创建 session 后立即写一条 custom entry（customType:"subagent-identity"）
-// 携带 {id, agent, mode, task, startedAt}。本模块读这条 entry 恢复身份。
+// 携带 {id, agent, task, startedAt}。本模块读这条 entry 恢复身份。
 //
 // 纯函数 + 防御性 I/O：任何文件缺失/损坏/格式漂移/缺 identity entry 均返回 undefined
-// （不抛），消费方降级跳过该 record 而非崩溃。与 execution-record.ts 同层（Core 纯数据变换）。
+// （不抛），消费方降级跳过该子代理而非崩溃。与 subagent-execution.ts 同层（Core 纯数据变换）。
 //
 // 直接读文件 + 逐行 JSON.parse（session.jsonl = newline-delimited JSON），不依赖 SDK
 // SessionManager 类——避免 tsconfig paths fallback 把 class 降级为 interface 的坑。
 
 import * as fs from "node:fs";
 
-import type { ExecutionMode, SubagentExecutionStatus, SubagentOrigin } from "../domain/record-types.ts";
+import type { SubagentStatus, SubagentOrigin } from "../domain/subagent-types.ts";
 import type { AgentEventLogEntry, AgentUsage, InternalToolCall, Turn } from "../assembly/types.ts";
-import { addUsage, deriveEventLog, emptyTurn, joinTurnText } from "./execution-record.ts";
+import { addUsage, deriveEventLog, emptyTurn, joinTurnText } from "./subagent-execution.ts";
 
 // ============================================================
 // 类型（SDK jsonl 结构的最小子集——窄化为重建所需字段）
@@ -77,7 +77,6 @@ type JsonlMessage = JsonlUserMessage | JsonlAssistantMessage | JsonlToolResultMe
 export interface SubagentIdentityData {
   id: string;
   agent: string;
-  mode: ExecutionMode;
   task: string;
   /**
    * 短标签（≤20 字符）。旧文件缺失→读取兜底空串（见 reconstructFromFile）。
@@ -86,8 +85,12 @@ export interface SubagentIdentityData {
   slug?: string;
   startedAt: number;
   /** 根 Pi session ID（session 隔离过滤用）。旧文件可能缺失。 */
+  mainSessionId?: string;
+  /** 直接父 subagent 的 subagentId。旧文件缺失 → undefined（顶层）。 */
+  parentSubagentId?: string;
+  /** @deprecated [Batch A 兼容读] 旧 identity entry 键名（新写侧只写 mainSessionId）。 */
   rootSessionId?: string;
-  /** 直接父 subagent record ID。旧文件缺失 → undefined（顶层）。 */
+  /** @deprecated [Batch A 兼容读] 旧 identity entry 键名（新写侧只写 parentSubagentId）。 */
   parentRecordId?: string;
   /** subagent 递归深度。旧文件缺失 → 0（顶层）。 */
   depth?: number;
@@ -103,11 +106,11 @@ export interface SubagentIdentityData {
    * 序列化，跨重启后无法 reattach，续聊须拒绝（防 resume cwd 静默回落主 repo 破坏隔离）。
    */
   worktree?: boolean;
-  /** @deprecated 兼容旧文件：旧 identity entry 写的是 parentSessionId，读取时 fallback 到 rootSessionId。 */
+  /** @deprecated 兼容旧文件：旧 identity entry 写的是 parentSessionId，读取时 fallback 到 mainSessionId。 */
   parentSessionId?: string;
   /**
    * 来源身份（H2 S3 修复）。旧文件缺失 → undefined（= "tool" 语义，缺省零迁移）。
-   * standalone 形态（identity entry 链）的 workflow record 经本字段在重建侧保留
+   * standalone 形态（identity entry 链）的 workflow 子代理经本字段在重建侧保留
    * origin 过滤语义；读取侧经 normalizeReconOrigin 检查归一（非法值 → undefined）。
    */
   origin?: SubagentOrigin;
@@ -142,18 +145,17 @@ export const IDENTITY_CUSTOM_TYPE = "subagent-identity";
  * （ReconstructedRecord）与轻量头部读取（IdentityHeaderRecon）共用——字段清单
  * 与检查归一语义以此为准，两派生视图的差异只在可变状态/详情域。
  */
-interface RecordIdentityFields {
+interface SubagentIdentityFields {
   id: string;
   agent: string;
-  mode: ExecutionMode;
   task: string;
   /** 短标签（≤20 字符）。旧文件缺失→兜底空串。 */
   slug: string;
   startedAt: number;
   /** 根 Pi session ID（session 隔离过滤用）。旧文件可能缺失。 */
-  rootSessionId: string | undefined;
-  /** 直接父 subagent record ID。旧文件缺失 → undefined（顶层）。 */
-  parentRecordId: string | undefined;
+  mainSessionId: string | undefined;
+  /** 直接父 subagent 子代理 ID。旧文件缺失 → undefined（顶层）。 */
+  parentSubagentId: string | undefined;
   /** subagent 递归深度。旧文件缺失 → 0（顶层）。 */
   depth: number;
   /** [MF#4] 本 session 的 fork 深度（来自 identity custom entry；旧文件为 undefined）。 */
@@ -163,7 +165,7 @@ interface RecordIdentityFields {
   /**
    * 来源身份（H2 S3 修复，来自 identity custom entry 经检查归一；旧文件 undefined =
    * "tool" 语义）。漏本字段则全量重建侧（getFullRecord → reconstructFromFile）丢
-   * origin，workflow record 逃过 D1 派生视图过滤。
+   * origin，workflow 子代理逃过 D1 派生视图过滤。
    */
   origin: SubagentOrigin | undefined;
   /** origin="workflow" 时所属 workflow run id（检查归一后；缺省 undefined）。 */
@@ -176,34 +178,34 @@ interface RecordIdentityFields {
    */
   stepIndex: number | undefined;
   /**
-   * [M1] 组身份（组身份权威 = record-created 帧，identity custom entry 本体不承载本字段
+   * [M1] 组身份（组身份权威 = subagent-created 事件，identity custom entry 本体不承载本字段
    * ——同 stepIndex 形态，此处声明是 fold 重建通道的类型载体：identityFromFold 折叠
-   * record-created.groupId 时经 IdentityHeaderRecon 进 buildRecord 落位；子文件
+   * subagent-created.groupId 时经 IdentityHeaderRecon 进 buildRecord 落位；子文件
    * identity entry / 索引命中路径不产出，缺省 undefined = 不成组零迁移）。
    */
   groupId?: string;
 }
 
-/** 重建产出的完整 SubagentRecordView 数据（身份 + 可变状态 + 派生 eventLog）。 */
-export interface ReconstructedRecord extends RecordIdentityFields {
+/** 重建产出的完整 SubagentView 数据（身份 + 可变状态 + 派生 eventLog）。 */
+export interface ReconstructedRecord extends SubagentIdentityFields {
   /**
    * 对话回合计数（非 identity entry 字段，reconstructFromFile 不填）。
-   * V2 idle record 的 round 只在内存维护（settleRoundToIdle 递增），磁盘重建不恢复。
+   * V2 idle 子代理的 round 只在内存维护（settleTurnToIdle 递增），磁盘重建不恢复。
    */
   round?: number;
   sessionFile: string;
   // ── 可变状态（来自 message entries）──
-  status: SubagentExecutionStatus;
+  status: SubagentStatus;
   /** L2 关闭原因子枚举（仅 status="closed" 时有意义）。SP-1 新增。
    *  从 stopReason 推导：error/aborted → gc；其余 → gc。 */
-  closedReason?: import("../domain/record-types.ts").SubagentClosedReason;
+  closedReason?: import("../domain/subagent-types.ts").SubagentClosedReason;
   turns: Turn[];
   turnCount: number;
   totalTokens: number;
   lastError: string | undefined;
   /**
    * [R4/D6-① 连带] undefined = 扫描未途经 model_change entry（用户未指定模型）。
-   * 旧实现以 "" 表达「探测不到」——空串哨兵随 R4 禁空串纪律退役（record 链缺席
+   * 旧实现以 "" 表达「探测不到」——空串哨兵随 R4 禁空串纪律退役（子代理链缺席
    * 恒为 undefined）。
    */
   model: string | undefined;
@@ -214,7 +216,7 @@ export interface ReconstructedRecord extends RecordIdentityFields {
   result: string | undefined;
   /** 来自最后一条 error/aborted assistant message（无则 undefined）。 */
   error: string | undefined;
-  /** 从 turns[] 派生的离散语义事件序列（与活态 record 同形）。 */
+  /** 从 turns[] 派生的离散语义事件序列（与活态子代理同形）。 */
   eventLog: AgentEventLogEntry[];
 }
 
@@ -223,9 +225,9 @@ export interface ReconstructedRecord extends RecordIdentityFields {
 // ============================================================
 
 // [派生规则单源] eventLog / 空 turn / usage 累加 / 正文拼接四个派生 helper 已收敛到
-// execution-record.ts（deriveEventLog / emptyTurn / addUsage / joinTurnText，经 import
+// subagent-execution.ts（deriveEventLog / emptyTurn / addUsage / joinTurnText，经 import
 // 消费）。此前本模块各持副本并注释互指「镜像」——反向 import 无环（本模块已 import
-// execution-record），「避免循环依赖」的理由不成立（2026-09-29 核实）。
+// subagent-execution），「避免循环依赖」的理由不成立（2026-09-29 核实）。
 
 /** JsonlUsage → AgentUsage（cost 取 cost.total，与 session-runner 扁平化一致）。 */
 function toAgentUsage(u: JsonlUsage): AgentUsage {
@@ -245,7 +247,8 @@ function isIdentityData(data: unknown): data is SubagentIdentityData {
   return (
     typeof d.id === "string" &&
     typeof d.agent === "string" &&
-    (d.mode === "sync" || d.mode === "background") &&
+    // [Batch B-4] mode 键随 ExecutionMode 删除退出校验（存量 identity entry 的 mode
+    // 值读侧忽略——v1 时代 sync/background 双值键不再承载语义）。
     typeof d.task === "string" &&
     typeof d.startedAt === "number"
   );
@@ -253,7 +256,7 @@ function isIdentityData(data: unknown): data is SubagentIdentityData {
 
 /**
  * 来源域检查归一（H2 S3 修复）：origin 非法值/缺省 → undefined（= "tool" 语义）。
- * 字面量检查与 record-store.readEntryOriginFields（主 entry 重建侧）逐字对齐——
+ * 字面量检查与 subagent-store.readEntryOriginFields（主 entry 重建侧）逐字对齐——
  * identity entry 的 data 经 JSON.parse 后 origin 运行时值不可信，TS 类型只是断言，
  * 消费派生点必须检查。
  */
@@ -331,7 +334,7 @@ interface IdentityScan {
   thinkingLevel: string | undefined;
 }
 
-/** 扫 identity custom entry（必须存在，否则无法构造 record）+ 途经 model/thinking_level。 */
+/** 扫 identity custom entry（必须存在，否则无法构造子代理）+ 途经 model/thinking_level。 */
 function scanIdentityAndModel(entries: JsonlEntry[]): IdentityScan {
   let identity: SubagentIdentityData | undefined;
   let model: string | undefined;
@@ -356,7 +359,7 @@ interface RebuiltTurns {
   turns: Turn[];
   lastError: string | undefined;
   totalTokens: number;
-  /** 最后一条 entry 的时间戳（ms），推导 endedAt（避免重建 record 耗时随墙钟无限增长）。 */
+  /** 最后一条 entry 的时间戳（ms），推导 endedAt（避免重建子代理耗时随墙钟无限增长）。 */
   lastEntryTsMs: number | undefined;
 }
 
@@ -477,29 +480,40 @@ function buildReconstructedRecord(
   thinkingLevel: string | undefined,
 ): ReconstructedRecord {
   // 终态 status：最后一条 assistant message 的 stopReason 推导（与 finalizeRecord 的判定一致）。
-  // SP-1：done/failed 合并为统一收尾态，cancelled 由 tombstone override（record-store 层），本函数不感知。
+  // SP-1：done/failed 合并为统一收尾态，cancelled 由 tombstone override（subagent-store 层），本函数不感知。
   // [U2 两态] 内部词汇无 closed——重建基底 status 恒 idle（已收尾语义），终态遗留位
   // closedReason="gc" 保留（buildRecord sidecar 矩阵随后覆盖/校正）。
-  const status: SubagentExecutionStatus = "idle";
+  const status: SubagentStatus = "idle";
   // closedReason 统 gc（通用完成/失败）。error/aborted 的区分由 error 字段保留。
-  const closedReason: import("../domain/record-types.ts").SubagentClosedReason = "gc";
+  const closedReason: import("../domain/subagent-types.ts").SubagentClosedReason = "gc";
 
   const turnCount = rebuilt.turns.length;
-  // 正文拼接经单源 helper（execution-record.joinTurnText——与活态 getFullText 同规则）。
+  // 正文拼接经单源 helper（subagent-execution.joinTurnText——与活态 getFullText 同规则）。
   const resultText = joinTurnText(rebuilt.turns);
 
-  // rootSessionId 归一化：新文件读 rootSessionId，旧文件 fallback parentSessionId。
-  const rootSessionId = identity.rootSessionId ?? identity.parentSessionId;
-  // slug 兜底：旧 identity entry 无 slug 字段 → 空串（与 SubagentRecordView.slug: string 契约一致）。
+  // mainSessionId 归一化：新文件读 mainSessionId；旧文件 fallback rootSessionId / parentSessionId。
+  const mainSessionId = identity.mainSessionId ?? identity.rootSessionId ?? identity.parentSessionId;
+  // slug 兜底：旧 identity entry 无 slug 字段 → 空串（与 SubagentView.slug: string 契约一致）。
   const slug = identity.slug ?? "";
   // 来源域归一（H2 S3）：非法值/缺省 → undefined = "tool" 语义（检查见 normalizeReconOrigin）。
   const origin = normalizeReconOrigin(identity.origin);
   const parentRunId = normalizeReconParentRunId(identity.parentRunId);
+  // [Batch A] 旧 identity entry 键（rootSessionId / parentRecordId / parentSessionId）不
+  // 随 spread 继续外泄——归一后的新键是唯一对外形态。
+  const {
+    rootSessionId: _legacyRoot,
+    parentRecordId: _legacyParent,
+    parentSessionId: _legacyParentSession,
+    ...identityRest
+  } = identity;
+  void _legacyRoot;
+  void _legacyParent;
+  void _legacyParentSession;
   return {
-    ...identity,
+    ...identityRest,
     slug,
-    rootSessionId,
-    parentRecordId: identity.parentRecordId,
+    mainSessionId,
+    parentSubagentId: identity.parentSubagentId ?? identity.parentRecordId,
     depth: identity.depth ?? 0,
     forkDepth: identity.forkDepth,
     origin,
@@ -531,13 +545,13 @@ function buildReconstructedRecord(
 // ============================================================
 
 /**
- * 从 session.jsonl 重建完整 SubagentRecordView 数据。
+ * 从 session.jsonl 重建完整 SubagentView 数据。
  *
  *   ╔══════════════════════════════════════════════════════════════════╗
  *   ║  1. readFileSync(sessionFile) + 逐行 JSON.parse（跳 header）       ║
  *   ║     （损坏行静默跳过；失败 → undefined）                           ║
  *   ║  2. 扫 custom entry（customType:"subagent-identity"）→ 身份        ║
- *   ║     缺 identity → undefined（无法构造 record）                     ║
+ *   ║     缺 identity → undefined（无法构造子代理）                     ║
  *   ║  3. 顺序遍历 message entries：                                    ║
  *   ║     - role:"assistant" → 开新 Turn                                ║
  *   ║       text/thinking 累积；usage → usageDelta                      ║
@@ -548,22 +562,22 @@ function buildReconstructedRecord(
  *   ╚══════════════════════════════════════════════════════════════════╝
  *
  * 返回 undefined：文件缺失/空/损坏/缺 identity entry/无 assistant message。
- * 不抛——消费方（collectRecords）降级跳过该 record。
+ * 不抛——消费方（collectRecords）降级跳过该子代理。
  *
  * status 由最后一条 assistant message 的 stopReason 推导（error/aborted → failed，
- * 其余 → done）。cancelled 由 tombstone override（record-store 层），本函数不感知。
+ * 其余 → done）。cancelled 由 tombstone override（subagent-store 层），本函数不感知。
  *
  * [perf] 本函数是重路径（全文读 + 全 entry 解析）。列表扫描用 readIdentityHeader
- * （只读头部 identity），详情才走本函数（SubagentRecordStore.getFullRecord 懒加载）。
+ * （只读头部 identity），详情才走本函数（SubagentStore.getFullRecord 懒加载）。
  */
 export function reconstructFromFile(sessionFile: string): ReconstructedRecord | undefined {
   // 1. 读文件 + 逐行 JSON.parse（readJsonlEntries：损坏行静默跳过；文件缺失 → undefined）。
   const entries = readJsonlEntries(sessionFile);
   if (!entries || entries.length === 0) return undefined;
 
-  // 2. 扫身份 custom entry（scanIdentityAndModel：identity 缺失 → 无法构造 record）。
+  // 2. 扫身份 custom entry（scanIdentityAndModel：identity 缺失 → 无法构造子代理）。
   const { identity, model, thinkingLevel } = scanIdentityAndModel(entries);
-  if (!identity) return undefined; // 缺身份 → 无法构造 record。
+  if (!identity) return undefined; // 缺身份 → 无法构造子代理。
 
   // 3. 重建 turns[]（rebuildTurns：assistant 开 turn / toolResult 配对回填）。
   const rebuilt = rebuildTurns(entries);
@@ -574,7 +588,7 @@ export function reconstructFromFile(sessionFile: string): ReconstructedRecord | 
     turn.closed = true;
   }
 
-  // eventLog 从 turns[] 派生（与活态 record 的 getEventLog 同形，消费方无感知差异）。
+  // eventLog 从 turns[] 派生（与活态子代理的 getEventLog 同形，消费方无感知差异）。
   // 必须在结束 turn 之后派生（deriveEventLog 读 turn.closed）。
   const eventLog = deriveEventLog(rebuilt.turns, rebuilt.lastError, identity.startedAt);
 
@@ -587,11 +601,11 @@ export function reconstructFromFile(sessionFile: string): ReconstructedRecord | 
 
 /** 头部读取字节数。首回合会话 identity 在第 2-3 行；但续聊（resume）场景 session_start
  *  再次触发，identity append 到文件尾部附近（实测真实目录 1186/1744 文件的 identity
- *  不在头 64KB）。头部 miss 时由 SubagentRecordStore.scanFile 调 readIdentityAnywhere 全文 fallback。 */
+ *  不在头 64KB）。头部 miss 时由 SubagentStore.scanFile 调 readIdentityAnywhere 全文 fallback。 */
 export const IDENTITY_HEAD_BYTES = 65536;
 
 /** 轻量重建产出：仅身份字段 + 头部可见的 model/thinkingLevel（详情字段一律缺省）。 */
-export interface IdentityHeaderRecon extends RecordIdentityFields {
+export interface IdentityHeaderRecon extends SubagentIdentityFields {
   /** [R4/D6-① 连带] undefined = 头部未途经 model_change（用户未指定模型，禁空串哨兵）。 */
   model: string | undefined;
   thinkingLevel: string | undefined;
@@ -603,7 +617,7 @@ export interface IdentityHeaderRecon extends RecordIdentityFields {
  *
  * 列表扫描专用：单次 readSync 读头部 IDENTITY_HEAD_BYTES 字节，逐行解析到 identity
  * 即停。不解析 message entries（turns/eventLog/result 等重数据由
- * SubagentRecordStore.getFullRecord 懒加载 reconstructFromFile 补齐）。
+ * SubagentStore.getFullRecord 懒加载 reconstructFromFile 补齐）。
  *
  * 与 reconstructFromFile 的行为差异（有意）：本函数只要头部有 identity 就返回，
  * 不要求存在 assistant message——pi 延迟写入策略下无 assistant 的文件几乎不存在，
@@ -641,7 +655,7 @@ export function readIdentityHeader(sessionFile: string): IdentityHeaderRecon | u
  *
  * 全量 readFileSync + indexOf 预筛（只有含特征串的行才 JSON.parse），从后往前找
  * （续聊回合的 identity 靠尾部，最后一次的 identity 最新鲜）。读全文是成本主体
- * （预筛/parse 可忽略）——调用方（SubagentRecordStore）应缓存结果避免重复读。
+ * （预筛/parse 可忽略）——调用方（SubagentStore）应缓存结果避免重复读。
  */
 export function readIdentityAnywhere(sessionFile: string): IdentityHeaderRecon | undefined {
   let text: string;
@@ -750,22 +764,21 @@ function absorbScannedEntry(state: LightIdentityScan, entry: JsonlEntry): boolea
   return false;
 }
 
-/** 扫描态 → IdentityHeaderRecon（归一化与全量 recon 同源：rootSessionId fallback 旧字段、slug 兜底空串、origin/parentRunId 检查归一）。 */
+/** 扫描态 → IdentityHeaderRecon（归一化与全量 recon 同源：mainSessionId fallback 旧字段、slug 兜底空串、origin/parentRunId 检查归一）。 */
 function toIdentityRecon(
   state: LightIdentityScan,
   identity: SubagentIdentityData,
   sessionFile: string,
 ): IdentityHeaderRecon {
-  const rootSessionId = identity.rootSessionId ?? identity.parentSessionId;
+  const mainSessionId = identity.mainSessionId ?? identity.rootSessionId ?? identity.parentSessionId;
   return {
     id: identity.id,
     agent: identity.agent,
-    mode: identity.mode,
     task: identity.task,
     slug: identity.slug ?? "",
     startedAt: identity.startedAt,
-    rootSessionId,
-    parentRecordId: identity.parentRecordId,
+    mainSessionId,
+    parentSubagentId: identity.parentSubagentId ?? identity.parentRecordId,
     depth: identity.depth ?? 0,
     forkDepth: identity.forkDepth,
     worktree: identity.worktree,

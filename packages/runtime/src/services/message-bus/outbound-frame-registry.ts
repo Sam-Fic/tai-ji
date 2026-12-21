@@ -7,7 +7,7 @@
  * - **契约保持式截断**：超截断档（OUTBOUND_FRAME_TRUNCATE_BYTES，默认 32MB）的 session 级
  *   push 帧，消息类型不变，按「帧内字段路径注册表」把大字段原地替换为占位载荷（content 类
  *   整字段替换为 text block 数组——对齐 event-interpreter.ts:1054 hook 改写分支「保持 pi 持久化
- *   形态」权威先例；record 类类型保持替换；数组类单元素占位（元素形态与原数组元素同型：
+ *   形态」权威先例；子代理类类型保持替换；数组类单元素占位（元素形态与原数组元素同型：
  *   pi entry / shared Message / NoticeRecord / FileChangeRecord）；字符串类占位文案），然后正常
  *   分配 seq、按 topic 三分类流转、广播——客户端收到截断版，ring 存截断版，断连回放与重
  *   订阅拉到的都是同一份截断版，seq 连续性 / gap 检测 / live≡reload 语义全部不被破坏。
@@ -25,7 +25,7 @@
  */
 import type { FileChangeRecord, Message, NoticeRecord, ServerMessage } from '@taiji/shared'
 import { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES } from '@taiji/shared'
-import { getCrashJournal } from '../../infra/crash-journal.js'
+import { getCrashLog } from '../../infra/crash-log.js'
 
 // ── 检查阈值契约 ────────────────────────────────────────────────────
 
@@ -66,7 +66,7 @@ export const DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS: OutboundFrameGuardOptions = {
 // |------------------------------------|-----------------------------------------|----------|----------------|
 // | message.message_end                | payload.entry.message.content           | content  | infra/pi/event-adapter.ts:948（全部持久化 entry 的实时权威载体，live≡reload 协议层依据；图片 = content 数组内 Image block，entry 无独立 images 字段） |
 // | message.tool_call_end              | payload.entry.message.content           | content  | services/session/event-interpreter.ts:1089（工具结果文本；与 message_end 双路下发，两帧都注册保帧间一致） |
-// | message.tool_call_start            | payload.entry.arguments                 | record   | services/session/event-interpreter.ts:1032（write 类工具写入全文在 arguments，toolResult 只回小确认） |
+// | message.tool_call_start            | payload.entry.arguments                 | 子代理   | services/session/event-interpreter.ts:1032（write 类工具写入全文在 arguments，toolResult 只回小确认） |
 // | session.traceEntryAppended         | payload.entries                         | array-entry | services/session/trace-sync.ts:363 / :434（pi entry JSON 逐条增量） |
 // | session.subagentEntriesAppended    | payload.entries                         | array-entry | infra/subagent-control/subagent-tee.ts（subagent entry 增量帧，与 traceEntryAppended 同构；subagent 历史是巨型 JSONL 高发源，设计 D5① 自证） |
 // | subagent.stream_delta              | payload.lines                           | array-string | services/session/event-interpreter.ts:780（W 路径全量形态，lines = 累积全文 split('\n')；B2 后 R 路径 subagent-tee 仅余清除帧 lines undefined 小帧不触发检查） |
@@ -250,7 +250,7 @@ function snapshotAnchorOrdinal(frame: ServerMessage): number {
  * 按字段形态构造占位载荷（类型保持）：
  * - content：整字段替换为 [{type:'text', text: 占位}]——block 数组结构合法，对齐
  *   event-interpreter.ts:1054 hook 改写先例（保持 pi 持久化形态，reducer 对 content 形态既有兼容）。
- * - record：{truncated, reason, originalBytes}——arguments 契约是 Record，谎报类型禁止。
+ * - 子代理：{truncated, reason, originalBytes}——arguments 契约是子代理，谎报类型禁止。
  * - array-string：单元素占位字符串（lines 的元素是 string）。
  * - array-entry：单元素最小 PiMessageEntry（traceEntryAppended / subagentEntriesAppended 的
  *   entries 是 pi entry；带 entry.id 作幂等消化锚点：reducer 按 entry.id 派生 Message.id /
@@ -297,7 +297,7 @@ function buildPlaceholder(kind: LargeFieldSpec['kind'], originalBytes: number, s
       const placeholder: NoticeRecord = {
         key: `truncated-${nextPlaceholderSeq()}-array-notice`,
         // 专用 kind：不在 message.notice 帧种类闭集内，只为快照记录段提供形态合法的占位——
-        // core notice-record 对未登记投影的 kind 静默 no-op，不冒用 stream-warn 等既有语义。
+        // core notice-子代理对未登记投影的 kind 静默 no-op，不冒用 stream-warn 等既有语义。
         kind: 'outbound-truncated',
         text: note,
         afterOrdinal: snapshotAnchorOrdinal(frame),
@@ -464,7 +464,7 @@ export function guardOutboundPushFrame(
 /**
  * 已序列化帧的出站双档字节判定（delta 合并批出站通路；C-comm-14 双档检查的等价入口）。
  *
- * 为什么需要：`message.delta_batch` 由同拍合并器在拍尾物化后直接序列化并逐连接 send
+ * 为什么需要：`message.delta_batch` 由同拍合并器在拍尾合并后直接序列化并逐连接 send
  * （delta-batch-bus.sendTo / broadcastSelective、chat-log-record-sink.broadcastLoggedRecord），
  * 不经 MessageBus.publish 的检查段——publish 对逐条 `message.text_delta` /
  * `message.thinking_delta` 在折算进批时提前 return。一拍的 delta 累积没有尺寸上界，若不给
@@ -499,7 +499,7 @@ export function guardSerializedOutboundFrame(
 // ── reply 通路检查辅助（message-broker.reply 消费） ─────────────────
 
 /**
- * reply 通路条件信号事件 → 崩溃 journal（crash-forensics-and-watchdog §3.3 D1 写入点矩阵
+ * reply 通路条件信号事件 → 崩溃运行日志（crash-forensics-and-watchdog §3.3 D1 写入点矩阵
  * 「message-broker reply 超限分支」，u1e）：告警档 → frame-truncated(warn-tier)、整帧
  * 替换 error envelope → frame-truncated(trunc-tier)。与既有日志/替换行为同点双写，
  * append 为 fire-and-forget（writer 未初始化 no-op 单例、内部自吞异常），不改变 reply
@@ -507,10 +507,10 @@ export function guardSerializedOutboundFrame(
  *
  * 归属注：本函数原在 transport/message-broker.ts，为避免 transport→infra 首条反向
  * import（三层方向 transport→services←infra）下移到本模块（services 引 infra 合法，
- * 与 message-bus.ts 同款 getCrashJournal import）。
+ * 与 message-bus.ts 同款 getCrashLog import）。
  */
-export function appendReplyFrameJournal(reason: 'warn-tier' | 'trunc-tier', type: string, sid: string | undefined, bytes: number): void {
-  getCrashJournal().append({
+export function appendReplyFrameRunLog(reason: 'warn-tier' | 'trunc-tier', type: string, sid: string | undefined, bytes: number): void {
+  getCrashLog().append({
     layer: 'runtime',
     event: 'frame-truncated',
     reason,

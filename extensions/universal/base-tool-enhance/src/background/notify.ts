@@ -375,7 +375,7 @@ export interface BackgroundBashDetails {
 
 /**
  * 完成通知 details（D1）：终态字段与 buildNotificationContent 同源——durationMs
- * 同用 `?? 0` 归一（终态条目必已物化，缺省仅防御）。
+ * 同用 `?? 0` 归一（终态条目必已落盘，缺省仅防御）。
  *
  * command 取原始终态值不截断：截断（COMMAND_DISPLAY_LIMIT）是 content 行宽约束，结构化
  * 消费方的行宽由渲染层自己决定（旧数据无 details 时仍走 content 原文兜底）。

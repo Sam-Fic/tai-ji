@@ -15,7 +15,7 @@
 // [cleanup-legacy] DoneReason 三词表对拍段与 RunDoneReason 镜像锚随 DoneReason
 // 权威词表退役（agent-call-types）删除；time_limited 成员（run 级超时终局）随
 // 墙钟判死机制全仓退役（ADR-0190）从 WorkflowSettlementOutcome / RunErrorCode / RunDoneReason
-// 三处一并收窄——历史帧解析按 ADR-0141 旧格式一刀切口径处置（legacy_format_
+// 三处一并收窄——历史事件解析按 ADR-0141 旧格式一刀切口径处置（legacy_format_
 // unsupported），不再为已无写入方的成员保留解析词表。
 //
 // 纯常量/纯函数断言，零 fs / 零 timer——不触碰真实数据目录。

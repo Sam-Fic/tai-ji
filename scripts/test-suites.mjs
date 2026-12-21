@@ -107,6 +107,9 @@ const SCRIPTS_GUARD_FILES = [
   // test-related 派发脚本纯函数单测（realtime-file-refresh 线交付：路径→包归属/分组/fs-pool 读取/输出摘要；
   // ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/test-related.test.mjs',
+  // artifact 契约静态扫描单测（artifact 评审台基建交付：injection-sites/回执桥接面全仓扫描；
+  // 合并收编补登记；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/check-artifact-contract.test.mjs',
 ]
 
 /**

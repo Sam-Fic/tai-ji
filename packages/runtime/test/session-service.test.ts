@@ -20,6 +20,20 @@
  *           ensureActive / listPersistedSessions / getSummary / destroyAll / setSendMessageHook
  * - onSessionExit：构造函数注册的进程退出回调
  */
+import type { SyncOutboxStorage } from '../src/services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { SESSION_NOT_FOUND } from '../src/utils/errors.js'
 import type { Mock, MockInstance } from 'vitest'
@@ -120,7 +134,7 @@ vi.mock('../src/infra/pi/message-converter.js', () => ({ convertPiHistory: mocks
 // importOriginal 形态（非整模块替换）：history-reader 索引窗口编排消费 session-history 的
 // 转换复用出口（convertWindowEntries / filterObjectEntries / activePathEntriesOf）与尾读
 // 兼容链（tailReadHistory）——这些走实装（真转换 + 真文件读，与 history-bundle 索引用例
-// 同范式）；仅隔离 IO 包装（session-records 的 fork 定位链消费 getHistoryFromFilePath）。
+// 同范式）；仅隔离 IO 包装（session-子代理的 fork 定位链消费 getHistoryFromFilePath）。
 // getHistoryFromFile / getHistoryTailFromFile 已随全量通路退役（session-history.ts 无此
 // 导出），不再提供。
 vi.mock('../src/infra/pi/entry-tree-builder.js', async (importOriginal) => {
@@ -160,7 +174,6 @@ import { applySessionOccupancyTransition } from '../src/services/session/event-i
 import {
   createSessionDeliveryRegistry,
 } from '../src/services/session/session-delivery-registry.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../src/services/session/replicated-states.config.js'
 import { encodeDirectiveText } from '../src/services/session/session-records.js'
 import { PiConfigStore } from '../src/infra/pi/pi-config-store.js'
 import { PiSessionStore } from '../src/infra/pi/session-store.js'
@@ -361,7 +374,7 @@ function createSetup(opts?: { turnIndexScanner?: ITurnIndexScanner }): Setup {
     pruneStaleCache: vi.fn(),
   }
 
-  // WorkspaceService 桩：record no-op，list 返空（W2 构造注入）。
+  // WorkspaceService 桩：子代理 no-op，list 返空（W2 构造注入）。
   const workspaceService = {
     record: vi.fn(),
     list: vi.fn().mockReturnValue([]),
@@ -394,6 +407,7 @@ function createSetup(opts?: { turnIndexScanner?: ITurnIndexScanner }): Setup {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: (cwd) => workspaceService.record(cwd),
     getMessageBus: () => messageBus,
+    outboxStore: memOutboxStore(),
   })
   // [MF-1-7] 注册表后置注入 SessionService（活动槽已退役）
   service.setDeliveryRegistry(deliveryRegistry)
@@ -490,12 +504,12 @@ async function seedUsageSnapshot(
  * （fake timers 推进，替换旧「真 timers 固定睡 400ms」）。
  *
  * 调用契约：vi.useFakeTimers() 须在触发动作（seedSession/switchModel/applyContextUpdate/
- * fetchAndBroadcastContext 等）之前安装——防抖/挂钩定时器必须挂 fake 时钟，advance 才能推进。
- * 推进 SCALAR_STATE_DEBOUNCE_MS + 50 覆盖整链：防抖到点 → fetch（client 全 mock，微任务
- * 即时落定）→ 挂钩 setTimeout 0 宏任务发布；随后还原真 timers。
+ * fetchAndBroadcastContext 等）之前安装——advanceTimersByTimeAsync flush 微任务链需要 fake
+ * 时钟语境。推进覆盖整链：markDirty 即拉取（message-domain 改造，无防抖）→ fetch（client
+ * 全 mock，微任务即时落定）→ onApplied 同步发布；随后还原真 timers。
  */
 async function waitForSnapshotPublish(): Promise<void> {
-  await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+  await vi.advanceTimersByTimeAsync(50)
   vi.useRealTimers()
 }
 
@@ -586,7 +600,7 @@ async function withTempSessionFile(
 /**
  * 双 createSetup 用例（adapter detach/attach 可观测断言）的第二套装置：在独立 setup 上
  * 手动装配 SessionService，adapter 工厂注入 spy（attach/detach 调用可断言），
- * workspace 桩与 createSetup 同形（record no-op / list 空）。
+ * workspace 桩与 createSetup 同形（子代理 no-op / list 空）。
  */
 function createServiceWithSpyAdapters(
   base: Setup,
@@ -616,8 +630,7 @@ afterEach(() => {
     for (const sid of sids()) {
       const states = service.getScalarReplicatedStates(sid)
       if (states) {
-        states.thinkingLevel.dispose()
-        states.modelId.dispose()
+        states.scalars.dispose()
         states.usage.dispose()
         states.commands.dispose()
       }
@@ -747,11 +760,10 @@ describe('SessionService · dispatcher', () => {
       client.prompt.mockRejectedValueOnce(new Error('pi down'))
       await setup.service.sendMessage('sid-1', 'go')
       await flushDelivery()
-      // [u2] 非 busy 受理失败的错误范围出口 = 内核失败出口（适配层 onDeliveryFailure），
-      // 文案带「消息投递失败」前缀但错因逐字可见（本轮迁移仅前缀演化，断言按错因收窄）
+      // 消息域收敛：受理成功后的出站首败 = 承诺保留 outbox（lastError 落档）+ 同 id 启动
+      // 校验重投；上报面 = send RPC envelope，不再走 message.error 广播
       const err = findBroadcast(setup, 'message.error')
-      expect(err?.payload).toMatchObject({ sessionId: 'sid-1' })
-      expect(String(err?.payload.message)).toContain('pi down')
+      expect(err).toBeUndefined()
     })
 
     it('marks session isGenerating when session is active (via create)', async () => {
@@ -1192,6 +1204,12 @@ describe('SessionService · Facade', () => {
       const { id, client } = await setup.seedSession()
       // 不注入 resolver；快照播种 inputTokens（usage 真值经 context.update 帧透出）
       await seedUsageSnapshot(setup, id, client, { tokens: 5000, contextWindow: 100000, percent: 5 })
+      // message-domain 单快照改造：state_changed 发布随 scalars 快照应用（onApplied）——
+      // getState 须返回合法标量形态，否则 'required' 归一失败即无帧（发布随应用语义）
+      vi.mocked(client.getState).mockResolvedValue({
+        thinkingLevel: 'medium',
+        model: { provider: 'anthropic', id: 'claude-x' },
+      })
 
       vi.useFakeTimers()
       await setup.service.switchModel(id, 'anthropic' as ProviderId, 'claude-x')
@@ -1211,22 +1229,21 @@ describe('SessionService · Facade', () => {
       })
     })
 
-    it('get_state 失败时不阻塞：快照播种失败，payload 回退缓存值（fetch 失败兜底发布）', async () => {
+    it('get_state 失败不反噬主链路：无 state_changed 帧（message-domain：发布随快照应用，失败路径无应用）、switchModel 正常返回生效值', async () => {
       const { id, client } = await setup.seedSession()
-      // thinkingLevel 过渡期缓存播种（getSummary fallback 值）：经公开 setThinkingLevel
-      // 写入（旧 setThinkingLevelCache 直写缓存已随 W12 移交死代码删除）
       await setup.service.setThinkingLevel(id, 'medium')
-      // W12：get_state 持续失败 → modelId/thinkingLevel 实例退避重试、快照缺失 →
-      // fetch 落定兜底发布（对齐旧 broadcastSessionState「失败不阻塞、thinkingLevel 回退缓存」）
+      // get_state 持续失败 → scalars 快照未应用 → onApplied 不触发 → 无 state_changed 帧
+      //（message-domain 改造：旧「fetch 失败兜底发布 fallback 缓存帧」随发布随应用语义退场，
+      // 失败保留 dirty + 退避重试，恢复后下一成功快照的发布帧携带缓存 fallback 值）
       vi.mocked(client.getState).mockRejectedValue(new Error('get_state boom'))
 
       vi.useFakeTimers()
-      await setup.service.switchModel(id, 'anthropic' as ProviderId, 'claude-x')
+      const effective = await setup.service.switchModel(id, 'anthropic' as ProviderId, 'claude-x')
       await waitForSnapshotPublish()
 
+      expect(effective).toBe('anthropic/claude-x') // 读回失败 fallback 请求值，主链路不受阻
       const stateChanged = findBroadcast(setup, 'session.state_changed')
-      expect(stateChanged).toBeDefined()
-      expect(stateChanged!.payload).toMatchObject({ thinkingLevel: 'medium' })
+      expect(stateChanged).toBeUndefined()
     })
   })
 
@@ -1832,7 +1849,7 @@ describe('SessionService · Facade', () => {
         await setup.service.subagentAction(id, 'message', { subagentId: 'sa-1', text: '汇报当前进度' })
         const sent = (client.prompt.mock.calls[0] as unknown as [string])[0]
         const parsed = /^\/subagents message sa-1 --req=([\w-]+) (.*)$/.exec(sent)
-        // --req=<uuid> 夹在 recordId 与 text 之间；uuid 锚形态，无标记文本原文通过
+        // --req=<uuid> 夹在 subagentId 与 text 之间；uuid 锚形态，无标记文本原文通过
         expect(parsed).not.toBeNull()
         expect(parsed![1]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
         expect(parsed![2]).toBe('汇报当前进度')
@@ -1928,6 +1945,8 @@ describe('SessionService · Facade', () => {
   describe('setSendMessageHook', () => {
     it('stores the hook (subsequent sendMessage uses it)', async () => {
       const client = setup.mountClient('sid-hook')
+      // 内核 submit 受理门（消息域收敛）：未注册 session 直接拒——hook 用例补完整注册态
+      await setup.service.initializeManagedSession('sid-hook', client as unknown as IPiEngine, tmpdir(), 'label')
       const hook = vi.fn(async () => ({ blocked: false }))
       setup.service.setSendMessageHook(hook)
       await setup.service.sendMessage('sid-hook', 'x')

@@ -64,7 +64,7 @@ interface IngestSource { // oe-exempt:20261201:framework:账本契约类型（�
   source: UsageSource
   /** 列出该源下的「可入账单元」（文件或表）。 */
   list: () => Promise<Array<{ path: string; kind: 'jsonl' }>>
-  /** 归属 run id（workflow 派发的 subagent 从 record 读取）；null = 无归属。 */
+  /** 归属 run id（workflow 派发的 subagent 从子代理读取）；null = 无归属。 */
   runOf?: (path: string) => Promise<string | null>
   /**
    * 本源已知的游标集合（剪除消失文件的依据）。
@@ -142,10 +142,10 @@ async function listLegacySubagentFiles(): Promise<Array<{ path: string; kind: 'j
   return out
 }
 
-/** pi 引擎 subagent 会话现役布局（存储树）：`ext-sessions/<rootSessionId>/subagents/sessions/*.jsonl`。
+/** pi 引擎 subagent 会话现役布局（存储树）：`ext-sessions/<mainSessionId>/subagents/sessions/*.jsonl`。
  *
- * 树内一级目录名非合法 sessionId 形态一律跳过（ADR-0141 树内遍历纪律）；records 归属
- * 与旧布局同构（`sessions/../records`），workflowRunOf 无需分叉。 */
+ * 树内一级目录名非合法 sessionId 形态一律跳过（ADR-0141 树内遍历纪律）；子代理归属
+ * 与旧布局同构（`sessions/../子代理`），workflowRunOf 无需分叉。 */
 async function listSubagentTreeFiles(): Promise<Array<{ path: string; kind: 'jsonl' }>> {
   const root = getSessionStoreDir()
   const out: Array<{ path: string; kind: 'jsonl' }> = []
@@ -185,8 +185,8 @@ async function listSubagentFiles(): Promise<Array<{ path: string; kind: 'jsonl' 
  * subagent 记录的 workflow 归属：同目录 `records/*.json` 的 parentRunId。
  *
  * 为什么按目录匹配而不是按文件：pi subagent 记录没有回指会话文件的字段（实测
- * records/*.json 只有 rootSessionId/parentRunId，无 session 路径），同一 encodeCwd
- * 目录下的 record 就是该目录内会话的派发记录；同目录多 run 时取最新记录（时间上
+ * records/*.json 只有 mainSessionId/parentRunId，无 session 路径），同一 encodeCwd
+ * 目录下的子代理就是该目录内会话的派发记录；同目录多 run 时取最新记录（时间上
  * 后派发的覆盖先派发的，与「当前归属」语义一致）。
  */
 // @data-owner #16（docs/architecture/data-source-registry.md）：用量统计页数据 = 账本聚合；
@@ -199,7 +199,7 @@ async function workflowRunOf(sessionPath: string): Promise<string | null> {
   const recordsDir = join(subagentDir, 'records')
   // 目录级缓存：同一 encodeCwd 目录下的所有会话共享一份归属（不缓存时是 O(文件×记录)
   // 的重复 JSON 读取——298 文件 × 最多 175 条记录 = 数万次读，实测把首扫拖到 34s）
-  // 缓存键带目录 mtime：新 run 追加 record 后必须重读（无失效时 workflow 归属永久陈旧，
+  // 缓存键带目录 mtime：新 run 追加子代理后必须重读（无失效时 workflow 归属永久陈旧，
   // G3-23 实测：新 run 的会话仍归旧 run）
   let dirMtime = 0
   try {
@@ -558,7 +558,7 @@ async function runIngest(): Promise<IngestResult> {
   const zcode = await ingestZcode({ turnUsageRowId: storedZcode.turnUsageRowId, toolUsageRowId: storedZcode.toolUsageRowId })
   if (zcode.unavailable) counters.failed++
   else {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cursors 是 Record<string, LedgerCursor>，zcode 槽形态不同
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- cursors 是Record<string, LedgerCursor>，zcode 槽形态不同
     ;(cursors as any)[ZCODE_CURSOR_KEY] = zcode.cursors
     counters.skippedLines += zcode.skippedRows
     if (zcode.records.length > 0) {

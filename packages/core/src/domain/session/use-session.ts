@@ -129,8 +129,7 @@ export interface ChatHydratePort {
  *   而该事件零生产者（M1-03）：必须由本编排点经 hook 显式触发
  * - evictChat → chatStore.evictSessionWithVirtual（须先于 disposeChat，D5 时序）
  * - [U7 已删] clearSubagentTombstones（overlay tombstone，随 overlay 移除）
- * - evictVirtualKeys → workflowStore.getAgentCallVirtualIdsByMain + chatStore.evictVirtualKey
- * - clearAgentCallMapping → workflowStore.clearAgentCallMapping
+ * - evictVirtualKeys → 壳层按主会话名下的派生键（btw 线分区 + 派生子分区）清理
  * - disposeChat → useChat().disposeSession；invalidateStatus → invalidateStatusCache
  * - browserDestroy → 壳层 lib/ipc browserDestroy(sid)（.catch 消化 rejection；B4，2026-09-14 内存审计）
  * - clearTerminalQueue → 壳层 useTerminalWriteQueueStore().removeSession（G1，可选）
@@ -147,9 +146,8 @@ export interface SessionCleanupHooks {
   clearExtensionHost(sid: string): void
   /** chat.evictSessionWithVirtual：先按 mainSid 前缀扫 subagent 虚拟 key，再 dispose 主 session */
   evictChat(sid: string): void
-  /** agentcall 两段式无 mainSid 前缀，经 workflow 映射清全部 agentcall virtualId */
+  /** 清理非 subagent:<mainSid>: 前缀可枚举的派生虚拟键（btw 线名下挂名的派生分区） */
   evictVirtualKeys(sid: string): void
-  clearAgentCallMapping(sid: string): void
   disposeChat(sid: string): void
   invalidateStatus(sid: string): void
   /**
@@ -362,7 +360,7 @@ export function createUseSession(deps: UseSessionDeps) {
     // 更早历史保留，false 收敛顶部条）
     // [chat-log filelog] 快照元数据随 reply 透传 applySnapshot（规则 1 快照整体替换）——
     // [filelog M2-a] 逐字段展开收敛 snapshotMetaFromReply 单源（9 字段拣选一处维护）。
-    // notices = 提示记录段——替换后按序重投影（提示行不被快照替换抹掉，core notice-record
+    // notices = 提示记录段——替换后按序重投影（提示行不被快照替换抹掉，core notice-子代理
     // 单点，key 幂等）。
     const meta = snapshotMetaFromReply(reply)
     if (Object.keys(meta).length > 0) chat.reconcileHistory(sessionId, reply.messages, historyWindowFromReply(reply), meta)
@@ -597,11 +595,11 @@ export function createUseSession(deps: UseSessionDeps) {
     if (boundPanel) {
       panel.loadSession(boundPanel.id, null)
       // [U7] overlay viewing 状态机已移除，clearBoundPanelOverlays 兜底清理随之删除。
-      // 虚拟 key 清理走下面 evictChat（subagent: 前缀）+ evictVirtualKeys（agentcall 映射）两条独立路径。
+      // 虚拟 key 清理走下面 evictChat（subagent: 前缀）+ evictVirtualKeys（btw 名下派生键）两条独立路径。
     }
     store.removeFromList(id)
     // 跨 store 清理（S3）：fileTree + subagent + workflow + extensionUI + chat evict
-    // + tombstones + agentcall virtuals + dispose + 派生状态缓存（[P4 s5 w2] tasks 已删）
+    // + btw 派生键 + dispose + 派生状态缓存（[P4 s5 w2] tasks 已删）
     hooks.clearFileTree(id)
     // ADR-0049 Map 分区派：释放 subagent/workflow/extensionUI 的 per-session 分区（防泄漏，AC-8）
     hooks.clearSubagent(id)
@@ -613,9 +611,8 @@ export function createUseSession(deps: UseSessionDeps) {
     // evictSessionWithVirtual 在 disposeSession 之前：先按 mainSid 前缀扫 subagent 虚拟 key，
     // 再 dispose 主 session（dispose 后主记录已删，evict 无法反查）。D5 时序。
     hooks.evictChat(id)
-    // agentcall 两段式无 mainSid 前缀，经 workflow 映射清全部 agentcall virtualId
+    // btw 线名下派生键（非 subagent:<mainSid>: 前缀可枚举）经壳层映射清理
     hooks.evictVirtualKeys(id)
-    hooks.clearAgentCallMapping(id)
     hooks.disposeChat(id)
     // 清除该 session 的 derivedStatus 缓存，避免已删 session 的 computed 残留
     hooks.invalidateStatus(id)

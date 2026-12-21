@@ -10,8 +10,8 @@
  *   ④ runtime 对 `agent/sessions` 零写点（改动文件内的 fs 写调用 ∩ pi 会话树引用；
  *      sidecar / `.tmp-migrate-` 两种登记合法形态豁免）；
  *   ⑤ pi 词汇持有点检查通过（委托 .githooks/check_pi_type_leak.py，cwd = 仓库根）；
- *   ⑥ 写入侧单一通道：msg-id-mapper 仅允许 `taiji.client-msg-id` 一种 customType 写入
- *      （identity-bind 文件已随 filelog-retire 删除，`taiji:assistant-entry-id` 零命中）；
+ *   ⑥ identity 写入侧零 custom entry 身份通道（marker 随文本落盘单载体；
+ *      identity-bind 文件已随 filelog-retire 删除，`taiji:assistant-entry-id` 零命中）；
  *   ⑦ `MESSAGE_END_SILENT_SKIP_ROLES` 不含 `system`（该常量已退役 → 替代断言：常量零命中
  *      且 `MESSAGE_END_ALLOWED_ROLES` 含 system，即 system 不被静默跳过）。
  *
@@ -251,21 +251,15 @@ function check(label, ok, detail) {
   check('pi vocabulary hold-point check (check_pi_type_leak.py)', ok, detail)
 }
 
-// ── ⑥ identity 写入侧：仅 U1 custom entry 合法（identity-bind 文件已删除）──────
+// ── ⑥ identity 写入侧：custom entry 身份通道零命中（marker 随文本落盘单载体）──────
 {
-  const mapperRel = 'extensions/taiji/host-internals/src/msg-id-mapper.ts'
-  const mapperCode = readFileSync(path.join(REPO_ROOT, mapperRel), 'utf8')
-  const mapperCalls = findAppendEntryCalls(mapperCode, mapperRel)
-  const mapperOffenders = mapperCalls.filter((call) => call.value !== 'taiji.client-msg-id')
-  check('msg-id-mapper appendEntry only writes taiji.client-msg-id',
-    mapperCalls.length > 0 && mapperOffenders.length === 0,
-    mapperOffenders.map((call) => `${mapperRel}:${call.line} -> ${call.value}`).join('; '))
-
   // identity-bind 文件已随 filelog-retire 删除；路径字面量经分段构造（本探针是退役
   // 检查器自身，完整字面量会触发 path-ref-drift 的残留引用拦截）
   const bindPath = [REPO_ROOT, 'extensions', 'taiji', 'host-internals', 'src', ['identity-bind', 'ts'].join('.')].join('/')
   check('identity-bind file retired (absent)', !existsSync(bindPath), 'identity-bind.ts 已随 filelog-retire 删除，禁止回流')
 
+  // 身份唯一载体 = 出站文本尾 marker（消息域收敛）；taiji.client-msg-id /
+  // taiji:assistant-entry-id 历史写入通道零命中
   const channels = ['taiji.client-msg-id', 'taiji:assistant-entry-id']
   const writeHits = []
   const skipDirs = new Set([
@@ -287,7 +281,6 @@ function check(label, ok, detail) {
     }
     for (const call of findAppendEntryCalls(code, rel, resolveImport)) {
       if (!channels.includes(call.value)) continue
-      if (rel === mapperRel && call.value === 'taiji.client-msg-id') continue
       writeHits.push(`${rel}:${call.line} -> ${call.value}`)
     }
   }
@@ -311,7 +304,7 @@ function check(label, ok, detail) {
     }
   }
   for (const sourceRoot of ['extensions', 'packages', 'apps']) scan(path.join(REPO_ROOT, sourceRoot), sourceRoot)
-  check('identity write-side only U1 custom entry (assistant-entry-id zero)', writeHits.length === 0, writeHits.slice(0, 5).join('; '))
+  check('identity write-side marker-only (legacy custom entry channels zero)', writeHits.length === 0, writeHits.slice(0, 5).join('; '))
 }
 
 // ── ⑦ MESSAGE_END_SILENT_SKIP_ROLES 不含 system（替代断言） ────────────────

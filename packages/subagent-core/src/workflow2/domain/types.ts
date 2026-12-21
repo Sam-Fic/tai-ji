@@ -14,7 +14,7 @@
 export const RUN_OUTCOMES = ["done", "partially_succeeded", "failed", "cancelled"] as const;
 export type WorkflowSettlementOutcome = (typeof RUN_OUTCOMES)[number];
 
-/** 持久生命周期三态（WORKFLOW_RUN_MACHINE 状态词表持久子集；init 是首帧前的瞬态）。 */
+/** 持久生命周期三态（WORKFLOW_RUN_MACHINE 状态词表持久子集；init 是首事件前的瞬态）。 */
 export const LIFECYCLE_STATES = ["running", "interrupted", "terminal"] as const;
 export type LifecycleState = (typeof LIFECYCLE_STATES)[number];
 
@@ -73,8 +73,8 @@ export type Step = {
 	/** 收敛时间（settled / 终局原子收敛补齐）。 */
 	settledAt?: number;
 	status: StepStatus;
-	/** 值 = subagent 记录 id（sa-<uuid>）；字段名冻结（持久化契约，B0 白名单）——实体义 = subagent，record/member 实体词族已退役。 */
-	memberRecordId?: string;
+	/** 值 = subagent 记录 id（sa-<uuid>）；字段名冻结（持久化契约，B0 白名单）——实体义 = subagent，子代理/member 实体词族已退役。 */
+	memberSubagentId?: string;
 	model?: string;
 	thinkingLevel?: string;
 	/** 落定结果（去 toolCalls 大数组；>128KB 走 spill，事件流只留 spillRef）。 */
@@ -85,7 +85,7 @@ export type Step = {
 	usage?: UsageSummary;
 	durationMs?: number;
 	error?: string;
-	/** 溢出结果完整性摘要（写侧随 spillRef 同帧落 journal；回放校验的权威判据）。 */
+	/** 溢出结果完整性摘要（写侧随 spillRef 同事件落运行日志；回放校验的权威判据）。 */
 	spillSha256?: string;
 }
 
@@ -98,15 +98,15 @@ export type PhaseOccurrence = {
 	stepIndices: number[];
 }
 
-/** run.created 载荷（首帧冻结的运行规格）。 */
+/** run.created 载荷（首事件冻结的运行规格）。 */
 export type WorkflowRunSpec = {
 	runId: string;
-	rootSessionId: string;
+	mainSessionId: string;
 	workflowName: string;
 	slug?: string;
-	/** 纯展示路径，绝不作加载锚（I3：加载只认首帧 scriptSource）。 */
+	/** 纯展示路径，绝不作加载锚（I3：加载只认首事件 scriptSource）。 */
 	displayScriptPath: string;
-	/** 完整单文件可执行源码快照（首帧冻结，不可变）。 */
+	/** 完整单文件可执行源码快照（首事件冻结，不可变）。 */
 	scriptSource: string;
 	/** @pi-meta phases（浮层待进入阶段占位）。 */
 	declaredPhases?: string[];
@@ -122,7 +122,7 @@ export type StepOutcomeEnvelope<T = unknown> =
 			value: T;
 			rawText: string;
 			sessionId?: string;
-			memberRecordId?: string;
+			memberSubagentId?: string;
 			sessionFile?: string;
 			toolCallCount?: number;
 			usage?: UsageSummary;
@@ -132,7 +132,7 @@ export type StepOutcomeEnvelope<T = unknown> =
 			ok: false;
 			error: { code: string; message: string };
 			sessionId?: string;
-			memberRecordId?: string;
+			memberSubagentId?: string;
 			sessionFile?: string;
 			toolCallCount?: number;
 			usage?: UsageSummary;
@@ -176,7 +176,7 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				callSiteId?: number;
 				inputHash: string;
 				reuse: boolean;
-				memberRecordId?: string;
+				memberSubagentId?: string;
 				model?: string;
 				thinkingLevel?: string;
 		  }
@@ -188,9 +188,9 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				/** 严禁含 toolCalls 大数组（I8；>128KB 溢出 artifacts/ 留 spillRef）。 */
 				result?: StepOutcomeEnvelope;
 				spillRef?: string;
-				/** spillRef 指向内容的 sha256（journal 内摘要 = 回放校验权威判据）。 */
+				/** spillRef 指向内容的 sha256（运行日志内摘要 = 回放校验权威判据）。 */
 				spillSha256?: string;
-				memberRecordId?: string;
+				memberSubagentId?: string;
 				sessionFile?: string;
 				toolCallCount?: number;
 				usage?: UsageSummary;
@@ -213,7 +213,7 @@ export type WorkflowRunEvent = WorkflowEventBase &
 				outcome: WorkflowSettlementOutcome;
 				result?: unknown;
 				spillRef?: string;
-				/** spillRef 指向内容的 sha256（journal 内摘要 = 回放校验权威判据）。 */
+				/** spillRef 指向内容的 sha256（运行日志内摘要 = 回放校验权威判据）。 */
 				spillSha256?: string;
 				error?: string;
 				/** 失败步骤明细（partially_succeeded / failed 附）。 */
@@ -227,7 +227,7 @@ export type WorkflowRunSettlement = {
 	settledAt: number;
 	result?: unknown;
 	spillRef?: string;
-	/** journal 内摘要（回放校验权威判据；旁文件 .sha256 降级为诊断）。 */
+	/** 运行日志内摘要（回放校验权威判据；旁文件 .sha256 降级为诊断）。 */
 	spillSha256?: string;
 	error?: string;
 	failedSteps?: Array<{ stepIndex: number; name: string; error?: string }>;
@@ -258,21 +258,12 @@ export type WorkflowRun = {
 	lastEventTs: number;
 }
 
-/** 事件流损坏错误（中段损坏 / seq 断档 / 首帧缺失；code 恒 stream_corrupted）。 */
-export class JournalCorruptedError extends Error {
+/** 事件流损坏错误（中段损坏 / seq 断档 / 首事件缺失；code 恒 stream_corrupted）。 */
+export class RunLogCorruptedError extends Error {
   readonly code = "stream_corrupted";
   constructor(message: string) {
     super(`stream_corrupted: ${message}`);
-    this.name = "JournalCorruptedError";
-  }
-}
-
-/** 旧格式拒读错误（仅存 .record.jsonl 的旧 run；一刀切不兼容，裁决 2=A）。 */
-export class LegacyFormatError extends Error {
-  readonly code = "legacy_format_unsupported";
-  constructor(message: string) {
-    super(`legacy_format_unsupported: ${message}`);
-    this.name = "LegacyFormatError";
+    this.name = "RunLogCorruptedError";
   }
 }
 

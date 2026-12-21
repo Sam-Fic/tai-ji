@@ -301,7 +301,7 @@ const probes = {
     let current = await bootRuntime(cleanup)
     const remote = current
     const view = store.save({ name: 'probe', host: '127.0.0.1', port: remote.port, token: remote.remoteToken })
-    const outcome = await controller.connect({ kind: 'record', recordId: view.id })
+    const outcome = await controller.connect({ kind: 'record', subagentId: view.id })
     assertEqual(outcome.ok, true, '按存档连')
     assertEqual(controller.getStatus().hostInfo.runtimeId, 'remote-rt-A', '按存档连 hostInfo')
     assert(typeof store.get(view.id).lastConnectedAt === 'number', '连上后回写 lastConnectedAt')

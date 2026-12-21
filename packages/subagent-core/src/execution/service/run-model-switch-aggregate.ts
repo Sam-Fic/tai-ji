@@ -6,7 +6,7 @@
 // 实装签名 = RunModelSwitchAggregateCall，本文件）。
 //
 // 职责边界（§7.4）：对已受理成员 runId 全量逐个经引擎 setModel 转发——
-//   - **不做宿主侧存活预判**：进程存活事实的权威在引擎侧，宿主 record 状态只是派生视图
+//   - **不做宿主侧存活预判**：进程存活事实的权威在引擎侧，宿主子代理状态只是派生视图
 //     （简洁审裁决，review-simplicity#1）；已退出成员由引擎 not-active 应答承接。
 //   - **capability 预检门控先于调用**（§8 场景 7 步骤④）：成员引擎 setModel 位非
 //     native → not-applicable，引擎调用与目标模型校验均不发生（zcode 成员即使目标
@@ -56,9 +56,9 @@ export type SetModelCapableEnginePort = EnginePort & {
 /**
  * 成员到引擎的转发：成员 runId → 该成员引擎的 setModel 通道（per-member 解析——混合
  * 引擎 run 的成员经 per-agent engine 字段路由到不同引擎，§8 场景 7）。宿主侧解析
- * 归调用方（U2 编排：成员 record 的 engine 留痕 + 窗口实例解析单点
- * resolveWorkflowWindowEnginePort(runId, engineId)），聚合函数不触 record 存储。
- * 解析失败（成员 record 缺失 / 引擎未注册 EngineNotFoundError 等）按转发失败归类
+ * 归调用方（U2 编排：成员子代理的 engine 留痕 + 窗口实例解析单点
+ * resolveWorkflowWindowEnginePort(runId, engineId)），聚合函数不触子代理存储。
+ * 解析失败（成员子代理缺失 / 引擎未注册 EngineNotFoundError 等）按转发失败归类
  * 进失败名单，不中断其余成员。
  */
 export type ResolveMemberEnginePort = (memberRunId: string) => SetModelCapableEnginePort;

@@ -476,7 +476,7 @@ export class PluginService implements IPluginService {
 
   /**
    * Entry 失效信号派发（AP-4，U2）：组合根 onRecordEntriesInvalidated 两路注入的 plugin 路径
-   * （session 路径 = invalidateRecordEntries，record 三族早退门保留）。按 (sessionId,
+   * （session 路径 = invalidateRecordEntries，子代理三族早退门保留）。按 (sessionId,
    * customType) 双匹配命中订阅注册表，命中者经 rpcServer.notify 定向投递（server→Worker
    * notify 非 WS 帧，与 didCreate/didDestroy 同族；Worker 已死时静默 no-op 既有口径）；
    * 无订阅者零开销（零 notify）。
@@ -1024,14 +1024,14 @@ export class PluginService implements IPluginService {
    * handleBridgeEvent「分发键 = 原始事件名」的注册/分发键错位断链。
    *
    * context 形态与 event-interpreter 的既有调用完全同构：平铺 { event: <事件名>,
-   * ...payload }（ExecuteHookFn 的 context 参数是宽松 Record）——hook-api onPiEvent
+   * ...payload }（ExecuteHookFn 的 context 参数是宽松子代理）——hook-api onPiEvent
    * 适配层走「event-interpreter 平铺」分支：payload = 剥离 event 元字段后的剩余字段，
    * 插件侧 handler 收到的第二参即业务载荷本身（平铺形状，hook-api 解包）。
    *
    * fire-and-forget：observe 快捷路径（executeHooks → notifyObservers），不等待不回包。
    */
   notifyPiEvent(eventName: string, payload: Record<string, unknown>, _sessionId: string): void {
-    // 平铺形态经 ExecuteHookFn（宽松 Record）注入时已是设计内输入；直调本类方法时对齐
+    // 平铺形态经 ExecuteHookFn（宽松子代理）注入时已是设计内输入；直调本类方法时对齐
     // event-interpreter 生产形态（HookContext 严格注解为历史形态，cast 与组合根注入同口径）。
     this.executeHooks('onPiEvent', { event: eventName, ...payload } as unknown as HookContext).catch((err: unknown) => {
       console.error('[plugin-service] notifyPiEvent error:', err)

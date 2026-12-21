@@ -104,7 +104,7 @@ type DeliverCall = {
 function plantPort(acceptAll = true): Array<DeliverCall> {
 	const calls: Array<DeliverCall> = [];
 	Reflect.set(globalThis, PORT_SLOT_KEY, {
-		current: {
+		proxy: {
 			deliver: (
 				envelope: {
 					id?: string;
@@ -285,9 +285,9 @@ describe("arm（send/create → pending:register + watch 开表）", () => {
 	});
 });
 
-// ── 默认 record + 即时 flush（settle 路径） ──────────────────────
+// ── 默认子代理 + 即时 flush（settle 路径） ──────────────────────
 
-describe("watch 应答 → 即时 record（settle 路径）", () => {
+describe("watch 应答 → 即时子代理（settle 路径）", () => {
 	async function armTwoSends(h: Harness): Promise<{ id1: string; id2: string }> {
 		h.actionResults.send = () => SEND_OK;
 		await runToolCall(h, "send_to_session", { sessionId: "child-1", prompt: "a" });
@@ -299,7 +299,7 @@ describe("watch 应答 → 即时 record（settle 路径）", () => {
 		return { id1: ids[0], id2: ids[1] };
 	}
 
-	it("逐笔即时 flush：每笔应答一条 record（fulfills 随载荷）+ 逐笔 unregister（攒批窗已删）", async () => {
+	it("逐笔即时 flush：每笔应答一条子代理（fulfills 随载荷）+ 逐笔 unregister（攒批窗已删）", async () => {
 		const delivered = deliverSpy();
 		const h = createHarness();
 		const { id1, id2 } = await armTwoSends(h);
@@ -315,7 +315,7 @@ describe("watch 应答 → 即时 record（settle 路径）", () => {
 		// 即时 flush：首笔应答立即投递（无攒批窗延迟）
 		expect(delivered).toHaveLength(1);
 		const call = delivered[0]!;
-		expect(call.id).toBe(id1); // record 幂等键 = 本笔 notifyId（port.deliver 的 id）
+		expect(call.id).toBe(id1); // 子代理幂等键 = 本笔 notifyId（port.deliver 的 id）
 		expect(call.content).toBe(
 			'Managed session "child-1" (child-1) finished with status "completed". (fulfills 2 requests)',
 		);
@@ -340,7 +340,7 @@ describe("watch 应答 → 即时 record（settle 路径）", () => {
 		).toEqual(["completed", "completed"]);
 	});
 
-	it("不同 settleSeq → 两条 record（A7：每回合一次，seq 边界排除跨回合合流）", async () => {
+	it("不同 settleSeq → 两条子代理（A7：每回合一次，seq 边界排除跨回合合流）", async () => {
 		const delivered = deliverSpy();
 		const h = createHarness();
 		const { id1, id2 } = await armTwoSends(h);
@@ -377,7 +377,7 @@ describe("watch 应答 → 即时 record（settle 路径）", () => {
 		expect(byId.get(id2)).toContain('status "stopped"');
 	});
 
-	it("跨 session 不合批（分拣键 sessionId 路径）：同 settleSeq 不同 session → 两条 record", async () => {
+	it("跨 session 不合批（分拣键 sessionId 路径）：同 settleSeq 不同 session → 两条子代理", async () => {
 		const delivered = deliverSpy();
 		const h = createHarness();
 		h.actionResults.send = () => SEND_OK;
@@ -401,7 +401,7 @@ describe("watch 应答 → 即时 record（settle 路径）", () => {
 
 	it("port rejected（persist-failed）/槽空降级 → false 不改 unregister 语义", async () => {
 		Reflect.set(globalThis, PORT_SLOT_KEY, {
-			current: {
+			proxy: {
 				deliver: () => ({ kind: "rejected", reason: "persist-failed (fake)" }),
 				flush: () => {},
 			},
@@ -445,7 +445,7 @@ describe("两例外（cancelled·orphaned 静默 / 死亡新闻槽）", () => {
 		}
 	});
 
-	it("例外2：同 (sessionId, deathSeq) 首条死亡新闻 record + fulfills N，同键后续仅 unregister；新 deathSeq 自然发声", async () => {
+	it("例外2：同 (sessionId, deathSeq) 首条死亡新闻子代理 + fulfills N，同键后续仅 unregister；新 deathSeq 自然发声", async () => {
 		const delivered = deliverSpy();
 		const h = createHarness();
 		const lifetime = "sm-11111111-2222-3333-4444-555555555555";
@@ -551,7 +551,7 @@ describe("两例外（cancelled·orphaned 静默 / 死亡新闻槽）", () => {
 // ── 兼容与防御（D6 象限 / 形状检查）─────────────────────────────────────────────
 
 describe("兼容与防御", () => {
-	it("旧 runtime 象限：respond 'null' → 折叠 cancelled 静默 unregister，零 record", async () => {
+	it("旧 runtime 象限：respond 'null' → 折叠 cancelled 静默 unregister，零子代理", async () => {
 		const { delivered, h } = await armSendAndRespondWatch("null");
 		expect(delivered).toHaveLength(0);
 		expect(emittedIds(h, "pending:unregister")).toHaveLength(1);

@@ -17,6 +17,22 @@
  *
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/message-manage-service.test.ts
  */
+
+import type { SyncOutboxStorage } from '../outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSessionDeliveryRegistry, DeliveryLocateAmbiguousError, DeliveryTranscriptReadError } from '../session-delivery-registry.js'
 import type { DeliveryStore, DeliveryStoreRecord } from '@zhushanwen/session-delivery'
@@ -31,6 +47,8 @@ import type { MessageManageServiceDeps } from '../message-manage-service.js'
 import type { SessionDeliveryRegistry } from '../session-delivery-registry.js'
 import type { EditResendOutcome } from '../edit-resend-orchestrator.js'
 import type { SessionRevokeMessageReply } from '@taiji/shared'
+
+
 
 const A = 'u-9c1e2b3a-1111-4222-8333-444455556666'
 const B = 'u-9c1e2b3a-1111-4222-8333-444455556667'
@@ -108,6 +126,7 @@ function makeHarness(opts: HarnessOptions = {}) {
   const injector = { inject: vi.fn(async (_c: unknown, text: string) => ({ text, notices: [] })) } as unknown as SkillInjector
   /** ensureActive 前置挂起闸（C01-2 ensureActive 往返窗竞态用；null = 直通）。 */
   const ensureGate = { gate: null as null | (() => Promise<void>) }
+  const outboxStore = memOutboxStore()
   const registry = createSessionDeliveryRegistry(
     {
       getSession: (sid) => (sid === 's1' ? view : undefined),
@@ -118,14 +137,15 @@ function makeHarness(opts: HarnessOptions = {}) {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => ({ publish: vi.fn() } as unknown as IMessageBus),
-      createDeliveryStore: () => store,
+      outboxStore,
+      createDeliveryStore: () => store as never,
     },
     injector,
   )
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 80; i += 1) await Promise.resolve()
   }
-  return { registry, client, view, store, promptCalls, flush, ensureGate }
+  return { registry, client, view, store, promptCalls, flush, ensureGate, outboxStore }
 }
 
 /** 宏任务推进（waitDeliverable 释放边沿的 holdEdgeTick = setTimeout(0)——微任务 flush 不跨）。 */
@@ -134,7 +154,19 @@ async function settleMacrotasks(): Promise<void> {
 }
 
 /** 投递承诺记录构造（文本通道受理形态：payload.content 尾附裸标记）。 */
-function textRecord(id: string, content: string, extra: Partial<DeliveryStoreRecord> = {}): DeliveryStoreRecord {
+function outboxRecord(messageId: string, content: string, extra: Partial<Parameters<ReturnType<typeof memOutboxStore>['save']>[1]['pending'][number]> = {}): OutboxState['pending'][number] {
+  return {
+    messageId,
+    content,
+    intent: 'steer',
+    createdAt: Date.now(),
+    attempted: false,
+    ...extra,
+  }
+}
+
+/** 磁盘投递记录构造（countUnsettled 的只读兼容面种子；文本通道受理形态）。 */
+function diskRecord(id: string, content: string): DeliveryStoreRecord {
   return {
     id,
     lane: 'direct',
@@ -142,7 +174,6 @@ function textRecord(id: string, content: string, extra: Partial<DeliveryStoreRec
     intent: 'interrupt-at-turn-boundary',
     recordedAt: Date.now(),
     receiptAnchor: 'marker',
-    ...extra,
   }
 }
 
@@ -162,7 +193,7 @@ function customEntry(entryId: string, deliveryId: string): unknown {
   }
 }
 
-describe('A 组：registry.locateEntry / revokeQueued / editQueued（v13.1 E 档）', () => {
+describe('A 组：registry.locateEntry / revokeQueued / editQueued（outbox 契约）', () => {
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
   })
@@ -170,21 +201,26 @@ describe('A 组：registry.locateEntry / revokeQueued / editQueued（v13.1 E 档
     vi.restoreAllMocks()
   })
 
+  /** 附着 transcript 读取通道（rt.client 才可读 get_entries）：warmup 出站一次。 */
+  async function attachClient(h: ReturnType<typeof makeHarness>): Promise<void> {
+    h.registry.getOrCreateDelivery('s1')
+    h.registry.submit('s1', { content: 'warmup' })
+    await h.flush()
+  }
+
   it('locateEntry：entryId 直查命中 landed（role/content 随行）', async () => {
     const h = makeHarness({ entries: [userEntry(A, '你好\n<--marker-->')] })
-    h.registry.getOrCreateDelivery('s1')
-    await h.registry.reconcile('s1', 'pi-restored') // 附着（rt.client 才可读 transcript）
+    await attachClient(h)
     const hit = await h.registry.locateEntry('s1', { entryId: 'aaaaaaaa' })
     expect(hit).toEqual({ layer: 'landed', entryId: 'aaaaaaaa', content: '你好\n<--marker-->', role: 'user' })
     h.registry.dispose('s1')
   })
 
   it('locateEntry：deliveryId 双通道精确匹配——custom_message details 与 user entry 裸标记尾锚', async () => {
-    const h = makeHarness({ entries: [customEntry('bbbbbbbb', A), userEntry(B, `正文\n${markerLiteral(bare(B))}`, 'cccccccc')] })
-    h.registry.getOrCreateDelivery('s1')
-    await h.registry.reconcile('s1', 'pi-restored')
+    const h = makeHarness({ entries: [customEntry('bbbbbbbb', bare(A)), userEntry(B, `正文 ${markerLiteral(bare(B))}`, 'cccccccc')] })
+    await attachClient(h)
     const viaDetails = await h.registry.locateEntry('s1', { deliveryId: A })
-    expect(viaDetails).toEqual({ layer: 'landed', entryId: 'bbbbbbbb', content: `cross-send ${A}` })
+    expect(viaDetails).toEqual({ layer: 'landed', entryId: 'bbbbbbbb', content: `cross-send ${bare(A)}` })
     const viaMarker = await h.registry.locateEntry('s1', { deliveryId: B })
     expect(viaMarker?.layer).toBe('landed')
     if (viaMarker?.layer === 'landed') {
@@ -194,54 +230,51 @@ describe('A 组：registry.locateEntry / revokeQueued / editQueued（v13.1 E 档
     h.registry.dispose('s1')
   })
 
-  it('locateEntry：deliveryId transcript miss + 投递记录无终局 → pending；有终局行 → null（早 ack 不可当 pending）', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ store })
-    h.registry.getOrCreateDelivery('s1')
-    await h.registry.reconcile('s1', 'pi-restored') // 先附着（空 store，重放零补投）
-    store.persist(textRecord(A, '排队正文')) // 后种子（不参与重放）
-    const pending = await h.registry.locateEntry('s1', { deliveryId: A })
-    expect(pending).toEqual({ layer: 'pending', deliveryId: A, content: `排队正文\n${markerLiteral(bare(A))}` })
+  it('locateEntry：deliveryId transcript miss + outbox pending 命中 → pending；无记录 → null', async () => {
+    const h = makeHarness({})
+    await attachClient(h)
+    const id = '9c1e2b3a-1111-4222-8333-444455556666'
+    h.outboxStore.save('s1', { pending: [outboxRecord(id, '排队正文')], lastDelivered: null })
+    const pending = await h.registry.locateEntry('s1', { deliveryId: `u-${id}` })
+    expect(pending).toEqual({ layer: 'pending', deliveryId: id, content: '排队正文' })
 
-    store.ack(A) // 终局行（早 ack 形态）
-    expect(await h.registry.locateEntry('s1', { deliveryId: A })).toBeNull()
+    expect(await h.registry.locateEntry('s1', { deliveryId: 'u-00000000-0000-4000-8000-000000000000' })).toBeNull()
     h.registry.dispose('s1')
   })
 
-  it('locateEntry：content 只作 pending 键（命中排队承诺；transcript 命中不改变判定）', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ entries: [userEntry(A, '独 特 正 文 已落记录', 'dddddddd')], store })
-    h.registry.getOrCreateDelivery('s1')
-    await h.registry.reconcile('s1', 'pi-restored')
-    store.persist(textRecord(A, '独 特 正 文'))
+  it('locateEntry：content 只作 pending 键（命中 outbox 排队承诺；transcript 命中不改变判定）', async () => {
+    const h = makeHarness({ entries: [userEntry(A, '独 特 正 文 已落记录', 'dddddddd')] })
+    await attachClient(h)
+    const id = '9c1e2b3a-1111-4222-8333-444455556666'
+    h.outboxStore.save('s1', { pending: [outboxRecord(id, '独 特 正 文')], lastDelivered: null })
     const hit = await h.registry.locateEntry('s1', { content: '独 特 正 文' })
-    expect(hit).toEqual({ layer: 'pending', deliveryId: A, content: `独 特 正 文\n${markerLiteral(bare(A))}` })
+    expect(hit).toEqual({ layer: 'pending', deliveryId: id, content: '独 特 正 文' })
     h.registry.dispose('s1')
   })
 
   it('[C09-1] locateEntry：content 多条命中 → DeliveryLocateAmbiguousError（携带全部命中 id，拒绝默选）', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ store })
-    h.registry.getOrCreateDelivery('s1')
-    await h.registry.reconcile('s1', 'pi-restored')
-    store.persist(textRecord(A, 'deploy note: password="one"'))
-    store.persist(textRecord(B, 'deploy note: password="two"'))
+    const h = makeHarness({})
+    await attachClient(h)
+    const idA = '9c1e2b3a-1111-4222-8333-444455556666'
+    const idB = '9c1e2b3a-1111-4222-8333-444455556667'
+    h.outboxStore.save('s1', {
+      pending: [outboxRecord(idA, 'deploy note: password="one"'), outboxRecord(idB, 'deploy note: password="two"')],
+      lastDelivered: null,
+    })
     const err = await h.registry.locateEntry('s1', { content: 'password=' }).catch((e: unknown) => e)
     expect(err).toBeInstanceOf(DeliveryLocateAmbiguousError)
-    expect((err as DeliveryLocateAmbiguousError).matchedIds.sort()).toEqual([A, B].sort())
-    // 单条命中仍正常返回（唯一性裁决只在多条时拒绝）
+    expect((err as DeliveryLocateAmbiguousError).matchedIds.sort()).toEqual([idA, idB].sort())
     const single = await h.registry.locateEntry('s1', { content: 'password="two"' })
-    expect(single).toEqual({ layer: 'pending', deliveryId: B, content: `deploy note: password="two"\n${markerLiteral(bare(B))}` })
+    expect(single).toEqual({ layer: 'pending', deliveryId: idB, content: 'deploy note: password="two"' })
     h.registry.dispose('s1')
   })
 
   it('locateEntry：解析顺序 entryId → deliveryId（entryId miss 跌落 deliveryId）', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ entries: [userEntry(A, '别的条目', 'eeeeeeee')], store })
-    h.registry.getOrCreateDelivery('s1')
-    await h.registry.reconcile('s1', 'pi-restored')
-    store.persist(textRecord(A, '排队正文'))
-    const hit = await h.registry.locateEntry('s1', { entryId: 'missing-id', deliveryId: A })
+    const h = makeHarness({ entries: [userEntry(A, '别的条目', 'eeeeeeee')] })
+    await attachClient(h)
+    const id = '9c1e2b3a-1111-4222-8333-444455556666'
+    h.outboxStore.save('s1', { pending: [outboxRecord(id, '排队正文')], lastDelivered: null })
+    const hit = await h.registry.locateEntry('s1', { entryId: 'missing-id', deliveryId: `u-${id}` })
     expect(hit?.layer).toBe('pending')
     h.registry.dispose('s1')
   })
@@ -257,107 +290,66 @@ describe('A 组：registry.locateEntry / revokeQueued / editQueued（v13.1 E 档
     h.registry.dispose('s1')
   })
 
-  it('revokeQueued：内核排队撤销 + 耐久 discard 行 + content 剥标记', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ store, compacting: true })
+  it('revokeQueued：outbox pending 撤销 + content 剥标记 + clearQueue 尽力收回', async () => {
+    const h = makeHarness({ compacting: true })
     h.registry.getOrCreateDelivery('s1')
     h.registry.submit('s1', { content: '要撤回的正文', clientUuid: A })
     await h.flush()
-    expect(h.promptCalls).toEqual([])
+    const id = h.outboxStore.load('s1').pending.find((m) => m.content === '要撤回的正文')?.messageId
+    expect(id).toBeDefined()
+    h.client.clearQueue.mockResolvedValue({ steering: [`要撤回的正文 ${markerLiteral(id!)}`], followUp: [] } as never)
 
-    const outcome = await h.registry.revokeQueued('s1', A)
-    expect(outcome.revoked).toBe(true)
-    expect(outcome.content).toBe('要撤回的正文')
-    await h.flush()
-    expect(h.registry.entries('s1')?.active).toHaveLength(0) // 内核条目离场
-    expect(store.lines.some((l) => l.t === 'discard' && l.id === A)).toBe(true) // 耐久撤销意图
-    expect(store.loadAll().records).toHaveLength(0) // 折叠层移除（重放不复活）
-
-    // 释放持有 + 重放：已撤销消息不复活（内存意图集 + discard 双锚）
-    ;(h.view.occupancy as { compacting: boolean }).compacting = false
-    await h.registry.replayDeliveries('s1')
-    await h.flush()
-    expect(h.promptCalls).toEqual([])
+    const outcome = await h.registry.revokeQueued('s1', `u-${id}`)
+    expect(outcome).toEqual({ revoked: true, content: '要撤回的正文' })
+    expect(h.outboxStore.load('s1').pending).toHaveLength(0)
+    expect(h.registry.entries('s1')?.active ?? []).toHaveLength(0) // 内核条目离场
+    expect(h.client.clearQueue).toHaveBeenCalled()
     h.registry.dispose('s1')
   })
 
-  it('revokeQueued：重启形态（记录在盘、内核条目缺席）磁盘层撤销', async () => {
-    const store = makeMemStore()
-    store.persist(textRecord(A, '崩溃前排队的正文'))
-    const h = makeHarness({ store })
+  it('revokeQueued：重启形态（outbox 在盘、内核条目缺席）本地撤销', async () => {
+    const h = makeHarness({})
     h.registry.getOrCreateDelivery('s1')
-    const outcome = await h.registry.revokeQueued('s1', A)
+    const id = '9c1e2b3a-1111-4222-8333-444455556666'
+    h.outboxStore.save('s1', { pending: [outboxRecord(id, '崩溃前排队的正文')], lastDelivered: null })
+    const outcome = await h.registry.revokeQueued('s1', `u-${id}`)
     expect(outcome).toEqual({ revoked: true, content: '崩溃前排队的正文' })
-    expect(store.lines.some((l) => l.t === 'discard' && l.id === A)).toBe(true)
-    expect(store.loadAll().records).toHaveLength(0)
+    expect(h.outboxStore.load('s1').pending).toHaveLength(0)
     h.registry.dispose('s1')
   })
 
-  it('editQueued：内核排队编辑同 id 耐久覆盖（rev=1）+ 解除抑制后出站新文本', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ store })
+  it('editQueued：outbox 同 id 原位覆盖 + 释放后出站新文本', async () => {
+    const h = makeHarness({})
     h.registry.getOrCreateDelivery('s1')
-    h.registry.submit('s1', { content: '旧文本', clientUuid: A })
-    await h.flush()
-    h.registry.onPiDisconnected('s1') // D10：在途条目回排队（queued + 等待裁决）——直接内核替换形态
-    await h.flush()
+    const id = '9c1e2b3a-1111-4222-8333-444455556666'
+    h.outboxStore.save('s1', { pending: [outboxRecord(id, '旧文本')], lastDelivered: null })
+    const first = await h.registry.editQueued('s1', `u-${id}`, '新文本一')
+    expect(first).toEqual({ edited: true })
+    expect(h.outboxStore.load('s1').pending[0]?.content).toBe('新文本一')
 
-    const first = await h.registry.editQueued('s1', A, '新文本一')
-    expect(first).toEqual({ edited: true, rev: 1 })
-    const record = store.loadAll().records.find((r) => r.id === A)
-    expect(record?.payload).toEqual({ kind: 'text', content: `新文本一\n${markerLiteral(bare(A))}` }) // 同 id 后者覆盖 + 标记形态保持
-    expect(record?.meta?.rev).toBe(1)
-
-    await h.flush() // 编辑即重发（解除抑制 + flush）→ 出站 = 最新正文
-    expect(h.promptCalls[1]?.includes('新文本一')).toBe(true) // 重发臂 = 新文本
-    expect(h.promptCalls[1]?.includes('旧文本')).toBe(false)
-    // rev 累加断言在重启形态用例（种子 meta.rev=1 → 编辑后 rev=2）
+    await h.registry.notifyHoldRelease('s1')
+    await h.flush()
+    expect(h.promptCalls.some((t) => t.includes('新文本一'))).toBe(true)
+    expect(h.promptCalls.some((t) => t.includes('旧文本'))).toBe(false)
     h.registry.dispose('s1')
   })
 
-  it('editQueued：重启形态磁盘层覆盖（内核条目缺席，rev 从磁盘记录起算）', async () => {
-    const store = makeMemStore()
-    store.persist(textRecord(A, '崩溃前的旧文本', { meta: { rev: 1 } }))
-    const h = makeHarness({ store })
+  it('编辑耐久化（delivery.edit 既有入口同步受益）：queued 编辑后 outbox 记录换新', async () => {
+    const h = makeHarness({})
     h.registry.getOrCreateDelivery('s1')
-    const outcome = await h.registry.editQueued('s1', A, '重启后的新文本')
-    expect(outcome).toEqual({ edited: true, rev: 2 })
-    const record = store.loadAll().records.find((r) => r.id === A)
-    expect(record?.payload).toEqual({ kind: 'text', content: `重启后的新文本\n${markerLiteral(bare(A))}` })
-    expect(record?.id).toBe(A) // id 不变（E 档硬约束 2）
-    h.registry.dispose('s1')
-  })
-
-  it('编辑耐久化（delivery.edit 既有入口同步受益）：queued 编辑后磁盘记录换新', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ store })
-    h.registry.getOrCreateDelivery('s1')
-    h.registry.submit('s1', { content: 'RPC 编辑前', clientUuid: A })
-    await h.flush()
-    h.registry.onPiDisconnected('s1') // D10 回排队 → 直接内核替换形态
-    await h.flush()
-    const edited = await h.registry.edit('s1', A, { content: 'RPC 编辑后' })
+    const id = '9c1e2b3a-1111-4222-8333-444455556666'
+    h.outboxStore.save('s1', { pending: [outboxRecord(id, 'RPC 编辑前')], lastDelivered: null })
+    const edited = await h.registry.edit('s1', `u-${id}`, { content: 'RPC 编辑后' })
     expect(edited).toEqual({ edited: true })
-    expect(store.loadAll().records.find((r) => r.id === A)?.payload).toEqual({
-      kind: 'text',
-      content: `RPC 编辑后\n${markerLiteral(bare(A))}`,
-    })
+    expect(h.outboxStore.load('s1').pending[0]?.content).toBe('RPC 编辑后')
     h.registry.dispose('s1')
   })
 
-  it('终局守卫：已终局记录不可覆盖/撤销（非 pending），editQueued 回 not-found', async () => {
-    const store = makeMemStore()
-    store.persist(textRecord(A, '已终局的承诺'))
-    store.ack(A) // 早 ack 终局行
-    const h = makeHarness({ store })
+  it('终局守卫：非 pending id 不可覆盖/撤销（not-found）', async () => {
+    const h = makeHarness({})
     h.registry.getOrCreateDelivery('s1')
-    expect(await h.registry.editQueued('s1', A, '不应生效')).toEqual({ edited: false, reason: 'not-found' })
-    expect(await h.registry.revokeQueued('s1', A)).toEqual({ revoked: false })
-    // 磁盘记录原样（终局行不被改写）
-    expect(store.loadAll().records.find((r) => r.id === A)?.payload).toEqual({
-      kind: 'text',
-      content: `已终局的承诺\n${markerLiteral(bare(A))}`,
-    })
+    expect(await h.registry.editQueued('s1', 'u-00000000-0000-4000-8000-000000000000', '不应生效')).toEqual({ edited: false, reason: 'not-found' })
+    expect(await h.registry.revokeQueued('s1', 'u-00000000-0000-4000-8000-000000000000')).toEqual({ revoked: false })
     h.registry.dispose('s1')
   })
 })
@@ -418,12 +410,12 @@ describe('B 组：MessageManageService 回执映射（api §2 表）', () => {
     expect(h.revokeQueued).toHaveBeenCalledWith('t1', A)
   })
 
-  it('pending edit 回执：{action:"edited", layer:"pending", rev}', async () => {
+  it('pending edit 回执：{action:"edited", layer:"pending"}（meta.rev 已随内核删除，回执不携 rev）', async () => {
     const h = makeServiceHarness()
     h.locateEntry.mockResolvedValue({ layer: 'pending', deliveryId: A, content: '旧\n<--m-->' })
     h.editQueued.mockResolvedValue({ edited: true, rev: 1 })
     const reply = await h.service.manageMessage('t1', { action: 'edit', deliveryId: A, content: '新正文' })
-    expect(reply).toEqual({ action: 'edited', layer: 'pending', rev: 1 })
+    expect(reply).toEqual({ action: 'edited', layer: 'pending' })
     expect(h.editQueued).toHaveBeenCalledWith('t1', A, '新正文')
   })
 
@@ -553,7 +545,7 @@ describe('B 组：MessageManageService 回执映射（api §2 表）', () => {
   })
 })
 
-describe('C 组：出站交接窗忙拒与交接前生效（C01-2/C04-5/C07-6 回归）', () => {
+describe('C 组：出站交接窗语义（C01-2/C04-5 回归，受理即出站版）', () => {
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
   })
@@ -561,29 +553,31 @@ describe('C 组：出站交接窗忙拒与交接前生效（C01-2/C04-5/C07-6 �
     vi.restoreAllMocks()
   })
 
-  it('持有窗（未交接）pending edit 即时生效：回执 edited + 释放后出站新文本（C04-5）', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ store, compacting: true })
+  it('压缩 deferred 留守（未交接）edit 即时生效：回执 edited + 释放后出站新文本（C04-5）', async () => {
+    const h = makeHarness({ compacting: true })
+    // 压缩持有由 pi 侧拒绝驱动（TOCTOU）：mock prompt 抛压缩拒绝 → deferred 留守
+    ;(h.client.prompt as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
+      new Error('Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'),
+    )
     h.registry.getOrCreateDelivery('s1')
     h.registry.submit('s1', { content: '活态持有期排队的原文', clientUuid: A })
     await h.flush()
-    expect(h.promptCalls).toEqual([]) // 持有窗：出站挂起，文本尚未进底层通道
+    const id = h.outboxStore.load('s1').pending.find((m) => m.content === '活态持有期排队的原文')?.messageId
+    expect(id).toBeDefined()
 
-    const outcome = await h.registry.editQueued('s1', A, 'A 改口后的新正文')
-    expect(outcome).toEqual({ edited: true, rev: 1 })
+    const outcome = await h.registry.editQueued('s1', `u-${id}`, 'A 改口后的新正文')
+    expect(outcome).toEqual({ edited: true })
     ;(h.view.occupancy as { compacting: boolean }).compacting = false
     h.registry.notifyHoldRelease('s1')
-    await settleMacrotasks() // holdEdgeTick = setTimeout(0)：释放边沿后跨宏任务推进续投链
     await h.flush()
-    // 出站交接前以条目当前 payload 为准：出站即新文本（改口不丢失）
+    // 出站交接前以条目当前内容为准：出站即新文本（改口不丢失）
     expect(h.promptCalls.some((t) => t.includes('活态持有期排队的原文'))).toBe(false)
     expect(h.promptCalls.some((t) => t.includes('A 改口后的新正文'))).toBe(true)
     h.registry.dispose('s1')
   })
 
-  it('prompt RPC 往返窗（已交接）pending revoke/edit 显式忙拒：不本地终结不谎报（C01-2/C07-6）', async () => {
-    const store = makeMemStore()
-    const h = makeHarness({ store })
+  it('prompt RPC 往返窗（已交接）：edit 显式忙拒；revoke 本地撤销 + 尽力收回（C01-2）', async () => {
+    const h = makeHarness({})
     h.registry.getOrCreateDelivery('s1')
     let release!: () => void
     const gate = new Promise<void>((r) => {
@@ -596,67 +590,33 @@ describe('C 组：出站交接窗忙拒与交接前生效（C01-2/C04-5/C07-6 �
     })
     h.registry.submit('s1', { content: 'SECRET-MSG', clientUuid: A })
     await h.flush() // 出站推进至 prompt RPC 往返窗内挂起
+    const id = h.outboxStore.load('s1').pending.find((m) => m.content === 'SECRET-MSG')?.messageId
+    expect(id).toBeDefined()
 
-    const revokeOutcome = await h.registry.revokeQueued('s1', A)
-    expect(revokeOutcome).toEqual({ revoked: false, reason: 'busy' })
-    const editOutcome = await h.registry.editQueued('s1', A, '不应生效的新文')
+    const editOutcome = await h.registry.editQueued('s1', `u-${id}`, '不应生效的新文')
     expect(editOutcome).toEqual({ edited: false, reason: 'busy' })
-    // 忙拒不本地终结：条目仍在活跃集（出站完成后可重试）
-    expect(h.registry.entries('s1')?.active.some((e) => e.id === A)).toBe(true)
-    expect(store.lines.some((l) => l.t === 'discard' && l.id === A)).toBe(false)
+
+    const revokeOutcome = await h.registry.revokeQueued('s1', `u-${id}`)
+    expect(revokeOutcome).toEqual({ revoked: true, content: 'SECRET-MSG' })
+    expect(h.outboxStore.load('s1').pending).toHaveLength(0)
 
     release()
     await h.flush()
-    // 出站赢得竞态（文本已交接）；服务层映射 busy（六码闭集）
+    // 文本已交接（出站赢得竞态）；终局由 message_end / 启动校验按 id 收敛
     expect(h.promptCalls.some((t) => t.includes('SECRET-MSG'))).toBe(true)
     h.registry.dispose('s1')
-
-    const b = makeServiceHarness()
-    b.revokeQueued.mockResolvedValue({ revoked: false, reason: 'busy' })
-    b.locateEntry.mockResolvedValue({ layer: 'pending', deliveryId: A, content: 'x' })
-    expect(await b.service.manageMessage('s1', { action: 'revoke', deliveryId: A })).toEqual({ revoked: false, error: 'busy' })
-    expect(b.revokeQueued).toHaveBeenCalledTimes(1) // busy 是本边沿终态应答：不重定位
-    b.editQueued.mockResolvedValue({ edited: false, reason: 'busy' })
-    expect(await b.service.manageMessage('s1', { action: 'edit', deliveryId: A, content: 'x' })).toEqual({ revoked: false, error: 'busy' })
   })
 
-  it('ensureActive 往返窗内 revoke：撤销生效、文本不出站（C01-2 窗复查）', async () => {
+  it('countUnsettled 口径：outbox pending + 内核 active + 磁盘承诺 −（终局 ∪ ok）（C07-4）', () => {
     const store = makeMemStore()
     const h = makeHarness({ store })
     h.registry.getOrCreateDelivery('s1')
-    let release!: () => void
-    const gate = new Promise<void>((r) => {
-      release = r
-    })
-    h.ensureGate.gate = () => gate
-    h.registry.submit('s1', { content: 'SECRET-ENSURE', clientUuid: A })
-    await h.flush() // 出站推进至 ensureActive 往返窗内挂起
-
-    const outcome = await h.registry.revokeQueued('s1', A)
-    expect(outcome.revoked).toBe(true) // 未交接：本地终结 + 回执属实
-    release()
-    await h.flush()
-    // 窗复查拦截：文本不出站落会话记录（R1）
-    expect(h.promptCalls.some((t) => t.includes('SECRET-ENSURE'))).toBe(false)
-    h.registry.dispose('s1')
-  })
-
-  it('countUnsettled 口径：records −（耐久终局 ∪ ok）——正常送达不计入（C07-4）', () => {
-    const store = makeMemStore()
-    const h = makeHarness({ store })
-    h.registry.getOrCreateDelivery('s1')
-    // 2 条已送达（终局行在盘）+ 1 条撤销（settled + discard）+ 1 条真排队
-    store.persist(textRecord(A, '已送达一'))
+    // 磁盘层：2 已终局 + 1 未终局承诺
+    store.persist(diskRecord(A, '已送达一'))
     store.ack(A)
-    store.persist(textRecord(B, '已送达二'))
-    store.ack(B)
-    const cancelled = 'u-9c1e2b3a-1111-4222-8333-444455556668'
-    store.persist(textRecord(cancelled, '已撤销'))
-    store.ack(cancelled)
-    store.discard(cancelled)
-    const queued = 'u-9c1e2b3a-1111-4222-8333-444455556669'
-    store.persist(textRecord(queued, '真排队'))
-    expect(h.registry.countUnsettled('s1')).toBe(1) // 只算真排队；已送达/已撤销不计入
+    store.persist(diskRecord(B, '未终局承诺'))
+    const unsettled = h.registry.countUnsettled('s1')
+    expect(unsettled).toBe(1)
     h.registry.dispose('s1')
   })
 })

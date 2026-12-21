@@ -11,7 +11,7 @@ Accepted
 
 ### 背景：三主题拆分合并
 
-原 `@zhushanwen/pi-subagents`（进程内 subagent 执行运行时）与 `@zhushanwen/pi-workflow`（通用 DAG 执行引擎）是两个独立 npm 包，共享约 1200 行重复代码（pi-runner、agent-discovery、concurrency-gate、execution-record、jsonl-to-agent-event、extractYamlField），各自走独立的 Pi 子进程 spawn 路径。
+原 `@zhushanwen/pi-subagents`（进程内 subagent 执行运行时）与 `@zhushanwen/pi-workflow`（通用 DAG 执行引擎）是两个独立 npm 包，共享约 1200 行重复代码（pi-runner、agent-discovery、concurrency-gate、subagent-execution、jsonl-to-agent-event、extractYamlField），各自走独立的 Pi 子进程 spawn 路径。
 
 合并工作按三个 topic 拆分渐进推进：
 

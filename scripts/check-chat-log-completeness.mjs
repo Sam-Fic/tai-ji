@@ -8,7 +8,7 @@
  *     case 全集（apply-entry.ts dispatchEntry / dispatchMessageEntry）↔ 确认路径（尾读直通
  *     分类 tail-reader-scan.ts + 配对谓词 tail-reader-frame.ts）——未映射即红；
  *  ② 提示/失效帧类型集合：notice kind 值域（shared protocol message.notice 行，wire SSOT）
- *     ↔ core notice-record 投影词表；构造侧 ChatNoticeRecordPayload 从 protocol 派生（不手抄
+ *     ↔ core notice-子代理投影词表；构造侧 ChatNoticeRecordPayload 从 protocol 派生（不手抄
  *     词表，漂移由 shared typecheck 拦截），机检断言该派生关系在场；失效帧（file_changes /
  *     changeSetInvalidated）在场；
  *  ③ 对话流可显示内容（`--display-surface`）：docs/chat-log-filelog/api.md 对账表 32 行逐行
@@ -216,7 +216,7 @@ function checkEntryTypeCompleteness() {
 }
 
 // ── ② 提示/失效帧类型集合 ────────────────────────────────────────────────────
-// notice kind 值域：shared protocol（wire SSOT）↔ core notice-record 投影词表。构造侧
+// notice kind 值域：shared protocol（wire SSOT）↔ core notice-子代理投影词表。构造侧
 // ChatNoticeRecordPayload 不再手抄词表——类型从 protocol 的 ServerMessageMap['message.notice']
 // 派生（Omit 掉帧级 sessionId / key），kind 值域与 wire SSOT 同源；手抄副本回流即红，
 // 类型层漂移由 shared tsc --noEmit 拦截。失效帧 = file_changes + changeSetInvalidated
@@ -397,7 +397,7 @@ const SINGLE_SINK_SESSION_DOMAIN = ['packages/runtime/src/services/session', 'pa
 const SINGLE_SINK_ROSTER = new Map([
   // 运维与诊断文件
   ['packages/runtime/src/infra/logger.ts', '运行日志与 pi stdout tee（诊断副本）'],
-  ['packages/runtime/src/infra/crash-journal.ts', '崩溃 journal（进程诊断行）'],
+  ['packages/runtime/src/infra/crash-log.ts', '崩溃运行日志（进程诊断行）'],
   ['packages/runtime/src/infra/system/uncaught-policy.ts', 'uncaught 兜底日志'],
   ['packages/runtime/src/infra/subagent-control/pid-file.ts', '子代理 pid 文件'],
   ['packages/runtime/src/infra/single-instance-guard.ts', '单实例锁记录'],

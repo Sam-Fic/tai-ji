@@ -20,6 +20,11 @@ export interface SegmentsMetadataFile {
 
 export interface SegmentsMetadataEntry {
   /**
+   * 消息身份主键（runtime 生成的裸 uuid messageId）。写入只写本键；旧 clientUuid /
+   * deferEntryId 键只读兼容，读侧经 segmentsEntryMessageId 按「先 messageId 后旧键」解析。
+   */
+  messageId?: string
+  /**
    * 客户端 user message UUID（chat store appendUser 生成的 u-<uuid>），直发链主键。
    * [defer segments 化] 改可选：defer flush 提交的条目无 appendUser 乐观气泡（入流由
    * pending 气泡承担），没有 u-uuid——只写 deferEntryId。两条 key 空间互斥：
@@ -37,4 +42,16 @@ export interface SegmentsMetadataEntry {
   segments: Segment[]
   /** 发送时间戳（Date.now()，审计/兜底匹配用）。 */
   timestamp: number
+}
+
+/**
+ * 条目身份解析（读侧单点）：先 messageId，后旧键只读回落——deferEntryId 本就是裸 uuid
+ * 直通；旧 clientUuid 为 `u-<uuid>` 形态，剥前缀归一到 messageId 同一裸 uuid 空间。
+ */
+export function segmentsEntryMessageId(entry: SegmentsMetadataEntry): string | null {
+  if (entry.messageId) return entry.messageId
+  if (entry.deferEntryId) return entry.deferEntryId
+  const clientUuid = entry.clientUuid
+  if (!clientUuid) return null
+  return clientUuid.startsWith('u-') ? clientUuid.slice(2) : clientUuid
 }

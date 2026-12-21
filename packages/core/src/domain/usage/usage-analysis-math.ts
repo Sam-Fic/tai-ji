@@ -206,7 +206,7 @@ function toSourceTotals(metrics: MetricsLike): UsageAnalysisSourceTotals {
 /**
  * 聚合入口。
  *
- * @param records 账本全部记录（含归属元数据 g 型）
+ * @param 子代理账本全部记录（含归属元数据 g 型）
  * @param filter 筛选条件
  * @param now 参照「今天」（注入便于测试）
  */

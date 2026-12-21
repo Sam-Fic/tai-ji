@@ -111,7 +111,7 @@ function priv(engine: ZcodeEngine): AbortChainPrivates {
 }
 
 function makeCtx(signal?: AbortSignal): EngineRunContext {
-  return { taskId: "sa-mock", ...(signal ? { signal } : {}) } as EngineRunContext;
+  return { subagentId: "sa-mock", ...(signal ? { signal } : {}) } as EngineRunContext;
 }
 
 // ── 用例 ──────────────────────────────────────────────────────────────────
@@ -281,7 +281,7 @@ describe("zcode-engine abort 链 mock 双轨（默认档）", () => {
   it("finalizeOutcome：aborted 分支 → applyAbortedOutcome（exitCode=null + error 事件 + 中止合成文案）", () => {
     const engine = makeEngine();
     const events: AgentEvent[] = [];
-    const ctx = { taskId: "sa-mock", onEvent: (e: AgentEvent) => events.push(e) } as EngineRunContext;
+    const ctx = { subagentId: "sa-mock", onEvent: (e: AgentEvent) => events.push(e) } as EngineRunContext;
     const outcome = priv(engine).finalizeOutcome(
       {},
       ctx,
@@ -299,7 +299,7 @@ describe("zcode-engine abort 链 mock 双轨（默认档）", () => {
   it("finalizeOutcome：aborted 携 abortMessage → 透传原样（不拼 stdout 尾）", () => {
     const engine = makeEngine();
     const events: AgentEvent[] = [];
-    const ctx = { taskId: "sa-mock", onEvent: (e: AgentEvent) => events.push(e) } as EngineRunContext;
+    const ctx = { subagentId: "sa-mock", onEvent: (e: AgentEvent) => events.push(e) } as EngineRunContext;
     const outcome = priv(engine).finalizeOutcome(
       {},
       ctx,

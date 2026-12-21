@@ -342,7 +342,7 @@
     ],
     "guard": {
       "type": "observe",
-      "note": "扩展侧磁盘保留的承重依据（W1 介质归位后口径，ADR-0094）：pi 不清理则 taiji 自担——journal/record 事件文件经统一保留维护轮清理（fold 终态资格判据 + 默认 30 天保留窗口，state 快照成对删、manifest 永不随裁；cap=50 计数裁剪已废除）。pi 升级时重验：SessionManager 是否新增自动清理/retention"
+      "note": "扩展侧磁盘保留的承重依据（W1 介质归位后口径，ADR-0094）：pi 不清理则 taiji 自担——运行日志/record 事件文件经统一保留维护轮清理（fold 终态资格判据 + 默认 30 天保留窗口，state 快照成对删、manifest 永不随裁；cap=50 计数裁剪已废除）。pi 升级时重验：SessionManager 是否新增自动清理/retention"
     },
     "verifiedWith": "1.8.0"
   },
@@ -522,13 +522,13 @@
   },
   {
     "id": "PS-26",
-    "claim": "消息文本 transform 面唯一性：pi 对 user 消息文本的改写只发生在 prompt() 通路的 extension input hook（hasHandlers(\"input\")/emitInput 全文仅此一处，hook 返回 transform 才替换 currentText）；steer()/followUp()/_queueSteer/_queueFollowUp 全程无 input hook，消息对象从 _queueSteer 原文本构造 → agent.steer 入队（steeringQueue.enqueue）→ drain（getSteeringMessages 原样返回）→ 直接 emit message_start/message_end 并 push 进 LLM 上下文，零改写；user 消息落盘与事件同源（_handleAgentEvent 对 message_end 的 event.message 原样 sessionManager.appendMessage，runAgentLoop 对初始 prompt 同款 emit）。推论（core defer 投递确认协议承重，data-governance round2 MF-1）：不匹配 msg-id-mapper TAG_STRIP（仅 u- 前缀形态，uuid hex 字符集不含 u，与裸 uuid 结构互斥）的裸标记 <!--taiji:msg:<uuid>-->（DEFER_FLUSH_MARKER_RE，SSOT apply-entry-convert.ts）在 send 通路（input hook 不命中即 transform 不发生）与 steer 通路（无 hook）均全程存活——pi 落盘文本与 message_end(user) 回流文本都携带标记，core user-delivery ①a 按标记 id 确认出队的可达性锚点；裸标记随消息文本进入 LLM 上下文（prompt 尾部一行 HTML 注释，已知权衡登记 registry #6 修订注记）。pi 1.0.0 附带变化：hook 拦截段抽为独立方法 _runInputHandlers（检查反转早退，handled → undefined 终止 prompt）；初始 prompt 与 steering 注入循环经 declareToolChanges 包裹——工具装载有增量时插入/改写 system 消息（toolsAdded/toolsRemoved），无增量时消息原样直通，user prompt 文本零改写，transform 面唯一性不变",
+    "claim": "消息文本 transform 面唯一性 + 投递标记生存域：pi 对 user 消息文本的改写只发生在 prompt() 通路的 extension input hook（hasHandlers(\"input\")/emitInput 全文仅此一处，hook 返回 transform 才替换 currentText）；steer()/followUp()/_queueSteer/_queueFollowUp 全程无 input hook，消息对象从 _queueSteer 原文本构造 → agent.steer 入队（steeringQueue.enqueue）→ drain（getSteeringMessages 原样返回）→ 直接 emit message_start/message_end 并 push 进 LLM 上下文，零改写；user 消息落盘与事件同源（_handleAgentEvent 对 message_end 的 event.message 原样 sessionManager.appendMessage，runAgentLoop 对初始 prompt 同款 emit）。推论（消息域身份契约承重）：runtime 出站尾附的裸标记 <!--taiji:msg:<uuid>-->（shared message-identity 单源，空格分隔）在 send 通路（input hook 不命中即 transform 不发生）与 steer 通路（无 hook）均全程存活——pi 落盘文本与 message_end(user) 回流文本都携带标记，live key / 重载身份按 marker 提取（event-interpreter / entry-tree-builder 消费 shared extractMessageId 单点）；LLM 视野不携带 = host-internals marker-context-filter 的 context 过滤钩子（transformContext 面，窄镜像常量，PS-118），pi 落盘面不剥。pi 1.0.0 附带变化：hook 拦截段抽为独立方法 _runInputHandlers（检查反转早退，handled → undefined 终止 prompt）；初始 prompt 与 steering 注入循环经 declareToolChanges 包裹——工具装载有增量时插入/改写 system 消息（toolsAdded/toolsRemoved），无增量时消息原样直通，user prompt 文本零改写，transform 面唯一性不变",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
         "distPath": "dist/core/agent-session.js",
         "symbol": "prompt(text, options) 的 input hook 拦截段",
-        "note": ":842-850 —— hasHandlers(\"input\") :842 / emitInput :843（全文唯一）/ if (inputResult.action === \"transform\") :848 才 currentText = inputResult.text；msg-id-mapper 对裸标记返回 continue（TAG_MATCH 仅 u- 前缀）→ transform 不发生【行号锚基于 pi@0.84.4；1.0.0 复核按符号名定位】"
+        "note": ":842-850 —— hasHandlers(\"input\") :842 / emitInput :843（全文唯一）/ if (inputResult.action === \"transform\") :848 才 currentText = inputResult.text；裸标记在 prompt 通路不被改写（input hook 只有 taiji context 过滤不注册 input）【行号锚基于 pi@0.84.4；1.8.0 复核按符号名定位】"
       },
       {
         "pkg": "pi-coding-agent",
@@ -2390,7 +2390,7 @@
   },
   {
     "id": "PS-109",
-    "claim": "pi 1.8.0 图片归一化提示的两条追加路径：① 非流式 prompt 的起始 user 消息——prompt() 经 _preparePrompt（_runInputHandlers 输入钩子 + skill/模板展开）→ _startRun → _prepareRun 在 before_agent_start 之后调用 _normalizePromptImages(trigger.images)，hints 以空行分隔尾附 trigger.prompt 再构造 user message（1.0.0 时归一化在 prompt() 内联，1.8.0 移入 _prepareRun，次序不变：input 钩子 → before_agent_start → 归一化尾附）；② 排队（steer/followUp）带图消息在投递点原地归一化：_handleAgentEvent 在扩展事件分发与持久化之前对 _queuedMessagesWithImages 命中的 message 调 _normalizeQueuedMessageImages，hints 尾附首文本块并替换 content 图块（#11738）——1.0.0 的「排队路径不调用归一化」在 1.8.0 不再成立，排队消息正文同样可能被追加提示。taiji 消费：msg-id-mapper 的顺序捕获兜底（摘要只作幽灵证据）与 user-key-registry 的前缀兜底都把该提示追加视为提交摘要失配的合法来源，两条路径的追加形态一致（空行 + [Image: …] 行）",
+    "claim": "pi 1.8.0 图片归一化提示的两条追加路径：① 非流式 prompt 的起始 user 消息——prompt() 经 _preparePrompt（_runInputHandlers 输入钩子 + skill/模板展开）→ _startRun → _prepareRun 在 before_agent_start 之后调用 _normalizePromptImages(trigger.images)，hints 以空行分隔尾附 trigger.prompt 再构造 user message（1.0.0 时归一化在 prompt() 内联，1.8.0 移入 _prepareRun，次序不变：input 钩子 → before_agent_start → 归一化尾附）；② 排队（steer/followUp）带图消息在投递点原地归一化：_handleAgentEvent 在扩展事件分发与持久化之前对 _queuedMessagesWithImages 命中的 message 调 _normalizeQueuedMessageImages，hints 尾附首文本块并替换 content 图块（#11738）——1.0.0 的「排队路径不调用归一化」在 1.8.0 不再成立，排队消息正文同样可能被追加提示。taiji 消费：live key = marker 提取（event-interpreter extractMessageId 按 MESSAGE_MARKER 全文提取消息 id，不依赖全文/尾部形态比对）——图片归一化提示以空行分隔追加在文本尾部，marker 是全文搜索正则、追加段不破坏提取；显示剥离 stripMarkers 单源同样全文剥除，归一化提示照常显示",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2408,7 +2408,7 @@
         "pkg": "pi-coding-agent",
         "distPath": "dist/utils/image-resize.js",
         "symbol": "formatDimensionNote（缩放提示文案）",
-        "note": "pi@1.8.0：:91-96 —— wasResized 时返回 `[Image: original ${result.originalWidth}x${result.originalHeight}, displayed at ${result.width}x${result.height}. Multiply coordinates by ${scale.toFixed(2)} to map to original image.]`；user-key-registry 前缀兜底用例按该文案的前缀形态构造"
+        "note": "pi@1.8.0：:91-96 —— wasResized 时返回 `[Image: original ${result.originalWidth}x${result.originalHeight}, displayed at ${result.width}x${result.height}. Multiply coordinates by ${scale.toFixed(2)} to map to original image.]`；归一化文案仅展示面消费（无身份判定读点）"
       }
     ],
     "guard": {
@@ -2546,6 +2546,81 @@
     "guard": {
       "type": "probe",
       "test": "extensions/universal/provider-live-sync/src/__tests__/pi-semantics-builtin-catalog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-117",
+    "claim": "--session <绝对路径 .jsonl> 且路径不存在时：resolveSessionPath 按路径形态直通 resolvePath → createSessionManager 走 openSessionOrExit → SessionManager.open → _setSessionFile 的 else 分支在 newSession() 后回填 sessionFile = explicitPath（保留显式路径，不采用 newSession 的 timestamp_sessionId 文件名）；首条 user/assistant 消息前文件仍不落盘（_persist 的 !flushed ∧ !_hasConversation 早退门控，PS-38）。故宿主可派发即生成 <sessionsDir>/<subagentId>.jsonl 经 --session 指定，路径不存在时 pi 新建并写入该路径；--session-id 仅定 id、文件名仍带子进程时间戳，路径不可预知。读侧须继续容忍「首条消息前文件不存在」",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/main.js",
+        "symbol": "resolveSessionPath / openSessionOrExit / createSessionManager(parsed.session)",
+        "note": "resolveSessionPath :232 起（路径形态判定 sessionArg.includes('/') || sessionArg.includes('\\\\') || sessionArg.endsWith('.jsonl') → { type: 'path', path: resolvePath(sessionArg, cwd) }）；openSessionOrExit :305-314 → SessionManager.open(path, sessionDir)；createSessionManager :349-361 parsed.session 分支 case path/local/global → openSessionOrExit(resolved.path, sessionDir)【行号锚基于 pi@1.8.0 实装实测（node_modules dist 亲读，npm ls 核对）】"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/session-manager.js",
+        "symbol": "_setSessionFile / newSession / _persist",
+        "note": "_setSessionFile else 分支（existsSync false）：const explicitPath = this.sessionFile; this.newSession(); this.sessionFile = explicitPath;（保留 --session 显式路径）；newSession 的 persist 分支仍以 join(getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`) 命名（--session-id 路径不可预知）；_persist !flushed 分支 !_hasConversation() 早退（首条 user/assistant 消息前不落盘，openSync 'wx' 首写）【行号锚基于 pi@1.8.0 实装实测】"
+      }
+    ],
+    "guard": {
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-118",
+    "claim": "pi context 过滤钩子（transformContext 面）：每次 LLM 请求前 agent-loop 的 streamAssistantResponse 应用 config.transformContext（AgentMessage[] → AgentMessage[]），pi-coding-agent 装配侧把它接到扩展事件 runner 的 emitContext——两阶段 transform，「context」handler 只见剥掉 system 消息后的对话（system 在 handler 间快照/还原），handler 返回 {messages} 即整体替换、原地编辑 event.messages 同样生效、无变更（undefined 且无原地改动）则跳过；handler 抛错被逐 handler 捕获上报 emitError 后继续（过滤失败不阻断请求，退化 = 不过滤）。system prompt 投影层（hidden declarations / forced prompt）以装饰器链包裹在扩展 context transform 外层。taiji 消费：host-internals marker-context-filter 注册「context」钩子在 LLM 视野剥投递标记（会话文件不剥），剥体 = 窄镜像 shared message-identity 常量（MESSAGE_MARKER_PREFIX/SUFFIX + 宽松 [^>]* 标记体 + 紧邻单前导分隔符），登记 scripts/check-cross-process-literals.mjs；无标记消息零成本直通（不产出新数组）",
+    "piAnchor": [
+      {
+        "pkg": "pi-agent-core",
+        "distPath": "dist/agent-loop.js",
+        "symbol": "streamAssistantResponse 的 transformContext 应用点",
+        "note": "pi@1.8.0（node_modules 实装亲读）：:265-270 —— let messages = context.messages :267 / if (config.transformContext) :268 / messages = await config.transformContext(messages, signal) :269，在 convertToLlm 之前"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/sdk.js",
+        "symbol": "agent 装配的 transformContext → 扩展 runner emitContext",
+        "note": "pi@1.8.0：:277-282 —— transformContext: async (messages) => { const runner = extensionRunnerRef.current; if (!runner) return messages; return runner.emitContext(messages); }"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/extensions/runner.js",
+        "symbol": "emitContext 两阶段 transform（context → context_with_system）",
+        "note": "pi@1.8.0：:1021-1049 —— structuredClone 快照 :1023；context handler 只见 role !== \"system\" 过滤视图 :1027-1029；返回面 = handlerResult?.messages ??（sameMessages 原地改动检测）:1031-1033；无变更 continue :1034-1035；restoreSystemMessages 还原 :1036；逐 handler try/catch → emitError 后继续 :1038-1047；context_with_system 段 :1050 起。agent-session.js :1428-1467 hidden declarations / forced prompt 投影以 previousTransformContext 装饰器链包裹（forced prompt 注释声明 runs after the context extension handlers）"
+      }
+    ],
+    "guard": {
+      "type": "observe",
+      "note": "taiji 侧剥体行为由 pi-semantics-bundle-1.test.ts「taiji 标记身份面单源对齐」用例锁定（marker-context-filter 窄镜像源码重建剥除正则 + 行为断言）；pi 侧 invoke 面（emitContext 两阶段/错误继续）无静态探针——pi 升级时人工复核 runner.js emitContext 与 agent-loop transformContext 接线，探针断言归 l7-tests-and-probes 补"
+    },
+    "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-119",
+    "claim": "pi prompt 模板展开吞参语义：_preparePrompt 在 input 钩子之后展开 /template（expandPromptTemplate：文本 / 开头 + 名称匹配 → substituteArgs(template.content, args)）；substituteArgs 只替换占位符形态（$1/$2…、$@、$ARGUMENTS、${N:-default}、${@:N}、${@:N:L}）——模板体无任何占位符时 replace 零命中原样返回，命令参数被静默吞掉（不追加、不报错）。taiji 消费：runtime 侧提示模板展开在出站前完成且展开后再尾附投递标记（消息域模板链，marker 不经模板替换面）；手打 /skill: 由 pi 展开（模板体含 $ARGUMENTS 时参数以空格拼接保 marker 存活，PS-26 生存域推论），无占位符模板的参数吞没 = pi 上游语义，taiji 不补偿",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/agent-session.js",
+        "symbol": "_preparePrompt 的模板展开步",
+        "note": "pi@1.8.0（node_modules 实装亲读）：:1770-1787 —— _runInputHandlers :1774 → expandPromptTemplates 门 :1782 → expandPromptTemplate(expandedText, [...this.promptTemplates]) :1784"
+      },
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/core/prompt-templates.js",
+        "symbol": "expandPromptTemplate / substituteArgs",
+        "note": "pi@1.8.0：expandPromptTemplate :268-282（/ 开头 :269、名称匹配 :271-276、substituteArgs(template.content, args) :279）；substituteArgs :77-100（占位符正则 replace :79，无命中 = content 原样返回——吞参形态本体）"
+      }
+    ],
+    "guard": {
+      "type": "observe",
+      "note": "静态语义登记（无探针）：展开格式 golden 探针既有形态 = pi-semantics-skill-expansion-golden.test.ts（/skill: 展开格式，PS-24）；模板吞参为源码可读纯函数语义，pi 升级时人工复核 prompt-templates.js substituteArgs 占位符词表，探针断言归 l7-tests-and-probes 补"
     },
     "verifiedWith": "1.8.0"
   }

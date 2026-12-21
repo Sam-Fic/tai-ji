@@ -29,7 +29,7 @@ import type {
   DirListResult,
   FileReadBinaryIfChangedResult,
   FileReadBinaryResult,
-  SubagentRecord,
+  Subagent,
   SubagentSetModelReply,
   WorkflowRunRecord,
   PlanStateView,
@@ -257,24 +257,24 @@ export interface ISessionService {
   /**
    * 获取 session 派生的 subagent 列表（从主 session JSONL 的 subagent toolCall/toolResult 提取）。
    * 纯磁盘读取，不依赖 pi 进程活跃。文件不存在或无 subagent 调用时返回空数组。
-   * [RT-4#8] 返回结构化结果：oversize=true（文件 >32MB 预检阈值）时 records 恒空——
+   * [RT-4#8] 返回结构化结果：oversize=true（文件 >32MB 预检阈值）时子代理恒空——
    * 「列表不可用」与「无 subagent」显式分形（reply 透传 oversize 供面板降级提示）。
    */
-  getSubagents(sessionId: string): Promise<OversizeAwareResult<SubagentRecord>>
+  getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>>
   /**
    * 获取 subagent 的对话流历史（直读 subagent JSONL，复用 convertPiHistory 转换）。
-   * subagentId 对应 SubagentRecord.subagentId，从 getSubagents 结果中查找 sessionFile 路径。
+   * subagentId 对应 Subagent.subagentId，从 getSubagents 结果中查找 sessionFile 路径。
    * 文件超 READ_PRECHECK_MAX_BYTES 预检（crash-resilience §3.3 D5①）时返回最近
    * 预算窗口 + truncated 标记（不拒绝）。
    */
   getSubagentHistory(sessionId: string, subagentId: string): Promise<{ messages: Message[]; truncated: boolean }>
   /**
    * 运行中 subagent 流状态只读快照（B2 subagent-stream-chunk §4.1，session.getSubagentStreamState
-   * RPC 后端）。found=false = 该 record 当前无进行中流（未开始 / 已定稿 / 无在管 tee），
+   * RPC 后端）。found=false = 该子代理当前无进行中流（未开始 / 已定稿 / 无在管 tee），
    * 此时 msgSeq/lastDeltaSeq 恒 0、lines 恒空数组——协议合法回执，非错误（无独立错误码
    * 词表）。同步内存读（SubagentTee 三元组单次读出，构造性一致无锁）。
    */
-  getSubagentStreamState(sessionId: string, recordId: string): ServerMessageMap['session.getSubagentStreamState']
+  getSubagentStreamState(sessionId: string, subagentId: string): ServerMessageMap['session.getSubagentStreamState']
   /**
    * [U7] 子代理引擎配置视图（engines.json 动态引擎列表 + config.json defaultEngine 合成）。
    * 纯磁盘读取，不依赖 pi 进程活跃；engines.json 缺失/损坏时 engines 兜底 ['pi']。
@@ -306,21 +306,10 @@ export interface ISessionService {
    * 「未激活」缺省 View（reply 契约 planState 无 null 域）。
    */
   getPlanState(sessionId: string): Promise<PlanStateView>
-  /**
-   * 获取 workflow 内 agent call 的对话流历史。
-   * agentCallSessionId 是 trace[].sessionId（pi session ID），按 sessionId 全局查找 JSONL。
-   */
-  getAgentCallHistory(sessionId: string, agentCallSessionId: string): Promise<{ messages: Message[]; truncated: boolean }>
-  /**
-   * 解析 agent call 对话流 JSONL 绝对路径（与 getAgentCallHistory 共用 record 查找路径
-   * ——subagentId → record.sessionFile，见 session-records.ts）。
-   * 找不到返回空串（展示型功能，不 throw）。
-   */
-  getAgentCallFilePath(sessionId: string, agentCallSessionId: string): Promise<string>
   /** 触发 workflow 生命周期操作（abort / resume，经扩展 slash command，不经 LLM） */
   workflowAction(sessionId: string, action: 'abort' | 'resume', runId: string): Promise<void>
   /**
-   * 拉取 session trace journal 快照（session-trace design D4 数据通路 A1）。
+   * 拉取 session trace 运行日志快照（session-trace design D4 数据通路 A1）。
    *
    * 路由：活跃 session 走 pi get_entries RPC（权威解析）+ 文件首行补 header；非活跃/
    * RPC 失败降级走 JSONL+sidecar 文件直读（core parse-jsonl 容错）；未落盘返回
@@ -405,18 +394,18 @@ export interface ISessionService {
   getInputTokens(sessionId: string): number | null
   /**
    * 处理 context.update（pi agent_end/turn_end 推 inputTokens + totalTokens）。session 级状态单一 owner：
-   * W12 起事件只做 usage 实例失效（markDirty + 防抖重新拉取 get_session_stats），发布归
+   * W12 起事件只做 usage 实例失效（markDirty + 重新拉取 get_session_stats），发布归
    * 快照应用后的挂钩（payload 全字段来自实例快照；W18 起 resolver 窗口重算链已删）。
    * index.ts onContextUpdate 仅调本方法。W10：事件参数不再直写 session 缓存
    * （totalTokens 与 inputTokens 同值，tokenCount 由 usage 实例快照派生）。
    */
   applyContextUpdate(sessionId: string, inputTokens: number, totalTokens?: number): void
   /**
-   * W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
-   * workflow-record）失效信号唯一入口（interpreter 经组合根注入；entry_appended 主信号
+   * W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
+   * workflow-子代理）失效信号唯一入口（interpreter 经组合根注入；entry_appended 主信号
    * + subagent/workflow 事件兜底信号汇于此）。只做失效（防抖调度），事件 payload 不进
-   * 数据缓存——数据写路径唯一 = journal 派生视图重算（applyEntryBatch 双源单点合并，
-   * session-records 同口径）。
+   * 数据缓存——数据写路径唯一 = 运行日志派生视图重算（applyEntryBatch 双源单点合并，
+   * session-子代理同口径）。
    */
   invalidateRecordEntries(sessionId: string, customType: string): void
   /**
@@ -914,7 +903,7 @@ export interface SubagentModelSwitchGateway {
    * 以分型错误 reject（§5.2），由 transport handler 转错误信封。
    */
   setModel(params: {
-    recordId?: string
+    subagentId?: string
     runId?: string
     provider: string
     modelId: string
@@ -924,7 +913,7 @@ export interface SubagentModelSwitchGateway {
    * 目标 → 所属 session 解析（错误信封 sessionId 用，会话隔离红线：subagent.setModel
    * payload 无 sessionId 字段，错误应答必须补齐）。解析不到返回 undefined（信封缺省）。
    */
-  resolveSessionId(target: { recordId?: string; runId?: string }): string | undefined
+  resolveSessionId(target: { subagentId?: string; runId?: string }): string | undefined
 }
 
 // ── IPluginService ────────────────────────────────────────────────

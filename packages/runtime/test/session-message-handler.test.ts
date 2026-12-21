@@ -592,10 +592,6 @@ describe('SessionMessageHandler —— session.abortHandoff 路由', () => {
 // ════════════════ 来源: session-message-handler-image-routes.test.ts ════════════════
 // ---- 原文件头注释 ----
 // SessionMessageHandler 业务持久化写 WS 路由测试（ipc-converge-a3 W2）。
-// 锁定 session.writeImage / session.migrateImage / session.writeSegments 的 ack 路由：
-// - 正常 → 调 sessionService.writeImage/migrateImage/writeSegmentsMetadata → reply
-// session.writeImage:result / session.migrateImage:result / session.writeSegments:result
-// - 失败 → sendError（write_image_failed / migrate_image_failed / write_segments_failed）
 // 带 msg.id + payload.sessionId（缺失 sessionId 的消息前端忽略，见 AGENTS.md 规则 7）
 // 安全检查本身（20MB 上限 / mimeType image/* / name sanitize 防目录穿越 / fromPath 白名单 /
 // segments.json 原子写）在 test/session-service.test.ts「业务持久化写安全检查」覆盖，
@@ -608,7 +604,6 @@ function makeImageHandler(sessionOverrides: Record<string, ReturnType<typeof vi.
   const sessionService = {
     writeImage: vi.fn().mockResolvedValue({ path: '/att/x.png', persisted: true }),
     migrateImage: vi.fn().mockResolvedValue({ path: '/att/y.png' }),
-    writeSegmentsMetadata: vi.fn().mockResolvedValue({ evicted: 0 }),
     // 其他方法 stub（handler 构造可能引用，保留最小实现避免 NPE）
     sendMessage: vi.fn().mockResolvedValue({ blocked: false }),
     ensureActive: vi.fn().mockResolvedValue(undefined),
@@ -706,37 +701,6 @@ describe('SessionMessageHandler —— session.migrateImage 路由', () => {
       code: 'migrate_image_failed',
       message: 'migrate-session-image failed',
       details: { sessionId: 's1' },
-    })
-    expect(cap.replies).toHaveLength(0)
-  })
-})
-
-describe('SessionMessageHandler —— session.writeSegments 路由', () => {
-  it('正常 → 调 writeSegmentsMetadata(sessionId, entry) + reply session.writeSegments:result {}', async () => {
-    const { ctx, cap, handler } = makeImageHandler()
-    // clientUuid 形态须过 wire 层 isMessageClientUuid fail-closed 校验（u-<uuid> 严格小写）
-    const entry = { clientUuid: 'u-44444444-4444-4444-8444-444444444444', segments: [{ type: 'text', text: 'hi' }], timestamp: 123 }
-    await handler.handleSessionMessage(msg('session.writeSegments', { sessionId: 's1', entry }), WS)
-
-    // 参数透传（entry 原样）
-    expect(ctx.sessionService.writeSegmentsMetadata).toHaveBeenCalledWith('s1', entry)
-    expect(cap.replies).toHaveLength(1)
-    expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.writeSegments:result', payload: {} })
-    expect(cap.errors).toHaveLength(0)
-  })
-
-  it('失败（sessionId 为空）→ sendError(write_segments_failed) 带 msg.id + sessionId', async () => {
-    const { cap, handler } = makeImageHandler({
-      writeSegmentsMetadata: vi.fn().mockRejectedValue(new Error('write-segments-metadata requires non-empty sessionId')),
-    })
-    await handler.handleSessionMessage(msg('session.writeSegments', { sessionId: '', entry: {} }), WS)
-
-    expect(cap.errors).toHaveLength(1)
-    expect(cap.errors[0]).toMatchObject({
-      id: 'm1',
-      code: 'write_segments_failed',
-      message: 'write-segments-metadata requires non-empty sessionId',
-      details: { sessionId: '' },
     })
     expect(cap.replies).toHaveLength(0)
   })
@@ -886,7 +850,7 @@ describe('fetchCurrentSystemPrompt（常驻扩展现取通道）', () => {
     await expect(svc.fetchCurrentSystemPrompt(SID)).rejects.toMatchObject({ code: 'session_busy' })
   })
 
-  it('成功路径：发命令 → 轮询 since 命中 custom entry → 返回值 + 基线滚动 + journal 增量广播', async () => {
+  it('成功路径：发命令 → 轮询 since 命中 custom entry → 返回值 + 基线滚动 + 运行日志增量广播', async () => {
     const { svc, client, publishSpy, promptCalls, sinceBaselineRef } = makeSessionServiceEnv({ active: true, sid: SID })
     const result = await svc.fetchCurrentSystemPrompt(SID)
     // 命令发出（双下划线内部命令，不经 LLM）
@@ -900,7 +864,7 @@ describe('fetchCurrentSystemPrompt（常驻扩展现取通道）', () => {
       charCount: 11,
       fetchedAt: '2026-08-20T10:00:00.000Z',
     })
-    // journal 增量：traceEntryAppended 广播（含 sessionId，规则 7）带现取 entry
+    // 运行日志增量：traceEntryAppended 广播（含 sessionId，规则 7）带现取 entry
     const push = publishSpy.mock.calls.find(([, m]) => (m as ServerMessage).type === 'session.traceEntryAppended')
     expect(push).toBeDefined()
     const payload = (push?.[1] as { payload: { sessionId: string; entries: unknown[]; leafId: string | null } }).payload
@@ -1440,28 +1404,16 @@ describe('SessionMessageHandler —— chat-log 三入口路由', () => {
   })
 })
 
-// ══════════ B4 wire recordId→subagentId 双键过渡：读侧兼容（旧载荷只带 recordId）══════════
-describe('session.getSubagentStreamState — wire 双键读兼容（B4）', () => {
+// ══════════ session.getSubagentStreamState：单键 subagentId 读取 ══════════
+describe('session.getSubagentStreamState — payload { sessionId, subagentId }', () => {
   function makeStreamStateHandler() {
     const getSubagentStreamState = vi.fn().mockReturnValue({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] })
     return { ...makeHandler({ getSubagentStreamState }), getSubagentStreamState }
   }
 
-  it('旧载荷只带 recordId → 读侧兼容（旧 renderer 版本错配窗口内可读，§3.3 wire 历史回归）', async () => {
-    const { handler, getSubagentStreamState } = makeStreamStateHandler()
-    await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', recordId: 'sa-old' }), WS)
-    expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-old')
-  })
-
-  it('新载荷只带 subagentId → 新键权威直读', async () => {
+  it('payload 携带 subagentId → 直传 sessionService', async () => {
     const { handler, getSubagentStreamState } = makeStreamStateHandler()
     await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', subagentId: 'sa-new' }), WS)
     expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-new')
-  })
-
-  it('过渡期双键同值 → 取合后同值透传', async () => {
-    const { handler, getSubagentStreamState } = makeStreamStateHandler()
-    await handler.handleSessionMessage(msg('session.getSubagentStreamState', { sessionId: 's1', subagentId: 'sa-both', recordId: 'sa-both' }), WS)
-    expect(getSubagentStreamState).toHaveBeenCalledWith('s1', 'sa-both')
   })
 })

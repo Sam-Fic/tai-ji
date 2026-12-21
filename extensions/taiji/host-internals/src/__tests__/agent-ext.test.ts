@@ -27,7 +27,7 @@
  * （2026-09-25，消费端已 D7 切源 taiji SkillRegistry，pi 侧列表滞后归 ADR-0050 降级）。
  *
  * 运行：cd extensions/taiji/host-internals && npx vitest run
- * （走 src/index.ts 装配入口——default 注册命令 + msg-id-mapper hooks；Proxy 假体对
+ * （走 src/index.ts 装配入口——default 注册命令 + marker context 过滤钩子；Proxy 假体对
  * 未知成员返回 no-op 函数，hook 注册调用天然兼容，命令断言不受影响。）
  */
 import { describe, it, expect, vi } from "vitest";

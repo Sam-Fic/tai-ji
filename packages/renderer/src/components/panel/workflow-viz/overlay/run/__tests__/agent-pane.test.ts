@@ -42,9 +42,9 @@ vi.mock('../../../panel/AgentTabContent.vue', () => ({
   }),
 }))
 
-const vid = (recordId: string) => subagentVirtualId(SID, recordId)
+const vid = (subagentId: string) => subagentVirtualId(SID, subagentId)
 
-function mountPane(calls = [makeCall({ id: 0, memberRecordId: 'rec-0', sessionId: undefined })]) {
+function mountPane(calls = [makeCall({ id: 0, memberSubagentId: 'rec-0', sessionId: undefined })]) {
   return mount(AgentPane, {
     props: { sessionId: SID, runId: RUN_ID, run: makeRun({ agentCalls: calls }) },
   })
@@ -85,7 +85,7 @@ describe('AgentPane', () => {
 
   it('tab 标题 = agent 引用 basename（路径短名）', () => {
     openAgentTab(RUN_ID, vid('rec-0'))
-    const wrapper = mountPane([makeCall({ id: 0, memberRecordId: 'rec-0', sessionId: undefined, agent: '/team/agents/reviewer-7.md' })])
+    const wrapper = mountPane([makeCall({ id: 0, memberSubagentId: 'rec-0', sessionId: undefined, agent: '/team/agents/reviewer-7.md' })])
     expect(wrapper.find(`[data-testid="agent-tab-${vid('rec-0')}"]`).text()).toContain('reviewer-7')
   })
 
@@ -93,8 +93,8 @@ describe('AgentPane', () => {
     openAgentTab(RUN_ID, vid('rec-0'))
     openAgentTab(RUN_ID, vid('rec-1'))
     const wrapper = mountPane([
-      makeCall({ id: 0, memberRecordId: 'rec-0', sessionId: undefined }),
-      makeCall({ id: 1, memberRecordId: 'rec-1', sessionId: `acs-1` }),
+      makeCall({ id: 0, memberSubagentId: 'rec-0', sessionId: undefined }),
+      makeCall({ id: 1, memberSubagentId: 'rec-1', sessionId: `acs-1` }),
     ])
     await wrapper.find(`[data-testid="agent-tab-${vid('rec-0')}"]`).trigger('click')
     expect(wrapper.find(`[data-testid="agent-tab-${vid('rec-0')}"]`).attributes('aria-selected')).toBe('true')
@@ -105,8 +105,8 @@ describe('AgentPane', () => {
     openAgentTab(RUN_ID, vid('rec-0'))
     openAgentTab(RUN_ID, vid('rec-1'))
     const calls = [
-      makeCall({ id: 0, memberRecordId: 'rec-0', sessionId: undefined }),
-      makeCall({ id: 1, memberRecordId: 'rec-1', sessionId: `acs-1` }),
+      makeCall({ id: 0, memberSubagentId: 'rec-0', sessionId: undefined }),
+      makeCall({ id: 1, memberSubagentId: 'rec-1', sessionId: `acs-1` }),
     ]
     const wrapper = mountPane(calls)
     await wrapper.find(`[data-testid="agent-tab-close-${vid('rec-1')}"]`).trigger('click')

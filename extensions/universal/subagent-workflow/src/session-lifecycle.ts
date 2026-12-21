@@ -33,19 +33,18 @@ import {
   setModelConfigService,
 } from "@zhushanwen/subagent-core";
 import { IDENTITY_CUSTOM_TYPE, type SubagentIdentityData } from "@zhushanwen/subagent-core";
-import type { ExecutionMode } from "@zhushanwen/subagent-core";
-import { startEngineJournalGcTimer } from "@zhushanwen/subagent-core";
-// [W1 / D5] session_start 兜底触发点的统一保留维护回合：入口 + 目录锚——record 域 =
-// getSubagentRecordsDir（分区键 rootSessionId，布局单源在 core）；run 域清理随旧
-// record 形态退役（orphan-run-reap 对账段随 [cleanup-legacy] 一并拆除）。
-import { runRetentionMaintenanceRound } from "@zhushanwen/subagent-core";
+import { startEngineArtifactGcTimer } from "@zhushanwen/subagent-core";
+// [W1 / D5] session_start 兜底触发点的统一保留维护回合：入口 + 目录锚——子代理域 =
+// getSubagentRecordsDir（分区键 mainSessionId，布局单源在 core）；run 域清理随旧
+// 子代理形态退役（orphan-run-reap 对账段随 [cleanup-legacy] 一并拆除）。
+import { runRetentionMaintenanceSweep } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir } from "@zhushanwen/subagent-core";
 import { resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
 // [branch-sandbox-resume B7②] 树导航门的折叠事实单源（workflow2 barrel：
-// listNewFormatRunIds 只认新格式且排除 .record.jsonl；readJournalEvents+reduce
+// listNewFormatRunIds 只认新格式且排除 .record.jsonl；readRunLogEvents+reduce
 // 与引擎/读侧同一折叠）。
-import { listNewFormatRunIds, readJournalEvents, reduce } from "@zhushanwen/subagent-core/workflow2";
-import { ENV_ROOT_SESSION_ID } from "@zhushanwen/subagent-core";
+import { listNewFormatRunIds, readRunLogEvents, reduce } from "@zhushanwen/subagent-core/workflow2";
+import { ENV_MAIN_SESSION_ID } from "@zhushanwen/subagent-core";
 import {
   getSubagentService,
   setSubagentService,
@@ -134,18 +133,18 @@ function resolveMainSessionFileById(sessionId: string): string | undefined {
 
 /**
  * [session-store-layout-inversion D2/D3] workflow 域 run 状态目录（session 存储树内
- * `<root>/<rootSessionId>/workflow/runs/`）——分区键 = rootSessionId，目录绑定 session
- * 生命周期（/new /resume 换 sid 须跟切，record 随整树回收）。
+ * `<root>/<mainSessionId>/workflow/runs/`）——分区键 = mainSessionId，目录绑定 session
+ * 生命周期（/new /resume 换 sid 须跟切，子代理随整树回收）。
  *
  * 旧形态（slug 探测 `<agentDir>/sessions/<cwd-slug>/workflow-state/`，已知限制 =
  * slug 锚 process.cwd() 而非 session cwd）随布局反转退役——cwd 分区键消除后
  * 「跨目录 resume 读写错位」的限制一并消失，登记的限制无需再保留。
  *
  * 分区键取值与 core SessionBaselines.initSession 同式（env 贯穿优先 → 本 session id
- * 兜底）：子进程经 PI_SUBAGENT_ROOT_SESSION_ID 落到 ROOT 树，根进程 = 自己的 sid。
+ * 兜底）：子进程经 PI_SUBAGENT_MAIN_SESSION_ID 落到 ROOT 树，根进程 = 自己的 sid。
  */
-export function resolveRootSessionId(ctx: ExtensionContext): string {
-  const envRoot = process.env[ENV_ROOT_SESSION_ID];
+export function resolveMainSessionId(ctx: ExtensionContext): string {
+  const envRoot = process.env[ENV_MAIN_SESSION_ID];
   return envRoot !== undefined && envRoot !== "" ? envRoot : ctx.sessionManager.getSessionId();
 }
 
@@ -161,7 +160,7 @@ export function resolveRootSessionId(ctx: ExtensionContext): string {
 // ── [裁决点 7] 存活 session 引用集采集（壳侧注入点，core 不 import pi SDK）──────
 //
 // 全池 session 文件流式扫描（sessions 根 + 全 slug 子目录的 *.jsonl），逐文件
-// 提 workflow run 的注册引用并集——v2-only：只认 v2 注册条目（workflow-record
+// 提 workflow run 的注册引用并集——v2-only：只认 v2 注册条目（workflow-子代理
 // custom entry，data.kind === "registered" → data.runId）。v1 全量快照条目 /
 // pre-W17 link 指针条目不再解析（用户 2026-10-30 裁决：无 v1/link 存量数据，
 // 旧格式条目按不存在处理——两侧读侧语义一致，均与 jsonl-run-store loadAll
@@ -211,7 +210,7 @@ export interface SessionLifecycleDeps {
    * existing-??-new + 仅 !existing 时 set 的单例语义（D8——jiti 多实例分裂靠
    * globalThis Symbol 单例防护，/resume /fork 复用既有实例）。裸 new 禁止绕过
    * 单例检查出现在默认实现里（否则每个 session_start 新建实例，GC timer 翻倍、
-   * record store 状态分裂）。
+   * 子代理 store 状态分裂）。
    */
   createServices?: (pi: ExtensionAPI, ctx: ExtensionContext) => ServicesBundle;
   /**
@@ -261,9 +260,9 @@ function createOrReuseServices(pi: ExtensionAPI, ctx: ExtensionContext): Service
   const existingModelService = getModelConfigService();
   const modelService = existingModelService ?? new ModelConfigService({ agentDir, cwd });
   // [v13.1 D1a] countUnsettledDeliveries 宿主注入（波 3 报告 §3.2 登记的接线项）：
-  // close 回执 pending:N 的数据源 = 磁盘投递记录（delivery-records/<recordId>.jsonl，
+  // close 回执 pending:N 的数据源 = 磁盘投递记录（delivery-records/<subagentId>.jsonl，
   // 口径/路径单源在 session-delivery；读失败/裸 pi 缺 dataDir → undefined = 回执省略
-  // pending 字段不虚构 0）。实现见 ./delivery-records-count.ts。
+  // pending 字段不虚构 0）。实现见 ./delivery-子代理-count.ts。
   // [subagent-message-steer] busy 受理承诺存储端口同批注入（同目录不同键族：本工厂
   // 键 = record.id；实现 ./chat-delivery-store.ts）。缺席端口 = 裸 pi 宿主 → busy
   // 回落忙时拒绝（core 侧语义，不静默丢）。
@@ -350,26 +349,23 @@ function createOrReuseServices(pi: ExtensionAPI, ctx: ExtensionContext): Service
  * 写 subagent-identity custom entry。pi 自动生成 id/parentId → message tree 连续。
  * 旧实现父进程 fs.appendFileSync 补写的 custom entry 缺 id/parentId → 污染 _buildIndex
  * leafId 指针 → message tree 断成两棵 → 多回合对话丢上下文（bug 根因）。
- * 主/子进程判定：PI_SUBAGENT_SELF_RECORD_ID 仅 session-runner spawn 子进程时注入，
+ * 主/子进程判定：PI_SUBAGENT_SELF_SUBAGENT_ID 仅 session-runner spawn 子进程时注入，
  * 主进程无此 env → 跳过（identity 只在子进程写一次）。失败记日志不阻断（设计 §3.4）。
  */
 function appendSubagentIdentityEntry(pi: ExtensionAPI): void {
-  const selfRecordId = process.env.PI_SUBAGENT_SELF_RECORD_ID;
-  if (!selfRecordId) return;
+  const selfSubagentId = process.env.PI_SUBAGENT_SELF_SUBAGENT_ID;
+  if (!selfSubagentId) return;
   try {
-    const modeEnv = process.env.PI_SUBAGENT_MODE;
-    // ExecutionMode 联合窄化：父进程经 env 注入（record.mode 恒为 "background"），
-    // 运行时校验合法值，非法兜底 background（避免裸 cast，符合 taste/no-unsafe-cast）。
-    const mode: ExecutionMode = modeEnv === "background" ? modeEnv : "background";
+    // [Batch B-4] mode（PI_SUBAGENT_MODE）随 ExecutionMode 退役停写：identity entry
+    // 不再携 mode 键（存量 identity entry 的 mode 键读侧自然忽略）。
     const identity: SubagentIdentityData = {
-      id: selfRecordId,
+      id: selfSubagentId,
       agent: process.env.PI_SUBAGENT_AGENT ?? "",
-      mode,
       task: process.env.PI_SUBAGENT_TASK ?? "",
       slug: process.env.PI_SUBAGENT_SLUG,
       startedAt: Number(process.env.PI_SUBAGENT_STARTED_AT ?? Date.now()),
-      rootSessionId: process.env.PI_SUBAGENT_ROOT_SESSION_ID,
-      parentRecordId: process.env.PI_SUBAGENT_PARENT_RECORD_ID,
+      mainSessionId: process.env.PI_SUBAGENT_MAIN_SESSION_ID,
+      parentSubagentId: process.env.PI_SUBAGENT_PARENT_SUBAGENT_ID,
       depth:
         process.env.PI_SUBAGENT_DEPTH !== undefined
           ? Number(process.env.PI_SUBAGENT_DEPTH)
@@ -393,15 +389,15 @@ function appendSubagentIdentityEntry(pi: ExtensionAPI): void {
 /**
  * 当前进程是否「被派发的 subagent 子进程」。
  *
- * 判据 = PI_SUBAGENT_SELF_RECORD_ID 非空（引擎 spawn 链 child-env 的
- * applyLinkageIdentityKeys 每次派发注入的自身 record id；主进程与人工 export
+ * 判据 = PI_SUBAGENT_SELF_SUBAGENT_ID 非空（引擎 spawn 链 child-env 的
+ * applyLinkageIdentityKeys 每次派发注入的自身子代理 id；主进程与人工 export
  * 空值均不命中）——与 appendSubagentIdentityEntry 的身份写入判据同一 env 键。
  * 显式传 env 供测试注入。
  */
 export function isDispatchedChildProcess(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  return Boolean(env.PI_SUBAGENT_SELF_RECORD_ID);
+  return Boolean(env.PI_SUBAGENT_SELF_SUBAGENT_ID);
 }
 
 /**
@@ -420,7 +416,7 @@ export function setupChildProcessLifecycle(pi: ExtensionAPI): void {
 
 /**
  * 随迁块 4 的进程级维护三连（各 try-catch「失败记日志不阻断」，设计 §3.4）：
- * 引擎 journal TTL 回收 / ADR-035 manifest tmp 恢复 / ADR-035 worktree reaper 扫描。
+ * 引擎运行日志 TTL 回收 / ADR-035 manifest tmp 恢复 / ADR-035 worktree reaper 扫描。
  * （[modeless 波5] 原 [E1] sync 批崩溃恢复接线已摘除；[collect 退役] core 侧
  * recoverSyncCollectBatch 方法本体已删——sync 批机制不存在，无恢复侧可接线。）
  */
@@ -431,16 +427,16 @@ async function runProcessLevelMaintenance(
   deps: SessionLifecycleDeps,
 ): Promise<void> {
   try {
-    // 引擎 journal TTL 回收（30 天 mtime）+ worktree .patch 孤儿清扫（同 TTL，仅
+    // 引擎运行日志 TTL 回收（30 天 mtime）+ worktree .patch 孤儿清扫（同 TTL，仅
     // *.patch 两层枚举——按 branch 命名无会话锚，级联引用并集无锚可达，唯一 mtime
     // 兜底通道）属进程级维护——oncePerProcess 检查防双跑（u-audit-fix）。接线即扫
     // 一次 + 24h 定时复扫（unref 不 hold 进程退出，对齐 main 侧 log-retention 形态）。
     // 子代理会话文件（*.jsonl / sidecar / manifest / *.events）不在本维护面——回收归
     // 删主会话级联（runtime session-content-cascade，2026-10-12 裁决）。
-    oncePerProcess("subagent-workflow:engine-journal-gc", () =>
-      startEngineJournalGcTimer());
+    oncePerProcess("subagent-workflow:engine-artifact-gc", () =>
+      startEngineArtifactGcTimer());
   } catch (err) {
-    logger.warn("[subagents] engine journal gc failed", {
+    logger.warn("[subagents] engine event log gc failed", {
       reason: toErrorMessage(err),
     });
   }
@@ -463,7 +459,7 @@ async function runProcessLevelMaintenance(
   }
 
   // [U4c / G1] 缓存降级重建（boot 全量路径）：boot revive 已完成（createOrReuseServices
-  // 内 initSession 的孤儿恢复/可重连 entry 重物化先于本 helper），此处全量重建可丢
+  // 内 initSession 的孤儿恢复/可重连 entry 重建落盘先于本 helper），此处全量重建可丢
   // 缓存——manifest 幂等补缺 + sessions-index 经首扫自愈重写。进程级维护（磁盘域
   // 全量），oncePerProcess 检查防双跑；/resume /fork 同进程复用实例时跳过（惰性查询
   // 兜底，且终态写点本身维持 manifest 就位）。
@@ -492,22 +488,22 @@ async function runProcessLevelMaintenance(
 
   // [W1 / D5] session_start 兜底触发：统一保留维护回合（冷启动即清——进程首启
   // 无任何新写时的清理机会，覆盖「崩溃后重开的会话」历史遗留）。目录锚 =
-  // rootSessionId 分区（[session-store-layout-inversion D2/D3]）：
+  // mainSessionId 分区（[session-store-layout-inversion D2/D3]）：
   // getSubagentRecordsDir(rootSid)（`<root>/<rootSid>/subagents/records/`）；
   // 旧 run 域锚（.record.jsonl 形态）随 [cleanup-legacy] 退役。
   // 进程级维护幂等，oncePerProcess 检查防双跑；/resume /fork 同进程复用时跳过
-  // （record-only 会话的持续累积由 record 首写触发点 SubagentRecordStore.register 覆盖）。
+  // （record-only 会话的持续累积由 record 首写触发点 SubagentStore.register 覆盖）。
   try {
     await oncePerProcess("subagent-workflow:retention-maintenance-round", async () => {
-      const rootSessionId = resolveRootSessionId(ctx);
-      await runRetentionMaintenanceRound(
+      const mainSessionId = resolveMainSessionId(ctx);
+      await runRetentionMaintenanceSweep(
         {
-          recordsDir: getSubagentRecordsDir(rootSessionId),
+          recordsDir: getSubagentRecordsDir(mainSessionId),
         },
         {},
         {
-          warn: (msg) => logger.warn(`[subagent-workflow] ${msg}`),
-          debug: (msg) => logger.debug(`[subagent-workflow] ${msg}`),
+          warn: (msg: string) => logger.warn(`[subagent-workflow] ${msg}`),
+          debug: (msg: string) => logger.debug(`[subagent-workflow] ${msg}`),
           toMsg: (err: unknown) => toErrorMessage(err),
         },
       );
@@ -542,20 +538,20 @@ type TreeGateCtx = { sessionManager: { getSessionId(): string } };
  * 折叠 lifecycle === running）。读错单文件保守跳过（门是撤回背壑不是恢复侧，
  * 不可读 ≠ 在途，不阻断导航）。
  */
-async function collectRunningWorkflowRunIds(rootSessionId: string): Promise<string[]> {
+async function collectRunningWorkflowRunIds(mainSessionId: string): Promise<string[]> {
   let runsDir: string;
   try {
-    runsDir = resolvePiWorkflowRunsDir(rootSessionId);
+    runsDir = resolvePiWorkflowRunsDir(mainSessionId);
   } catch {
     return [];
   }
   const running: string[] = [];
   for (const runId of listNewFormatRunIds(runsDir)) {
     try {
-      const view = reduce(readJournalEvents(path.join(runsDir, `${runId}.jsonl`)));
+      const view = reduce(readRunLogEvents(path.join(runsDir, `${runId}.jsonl`)));
       if (view.lifecycle === "running") running.push(runId);
     } catch (err) {
-      logger.warn("[subagent-workflow] tree gate skipped unreadable workflow journal", {
+      logger.warn("[subagent-workflow] tree gate skipped unreadable workflow run log", {
         detail: { runId, reason: err instanceof Error ? err.message : String(err) },
       });
     }

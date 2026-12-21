@@ -10,7 +10,7 @@
 //    差集重放重投（delivery-port 包测试锁定）；
 //  - 「受理后未落盘即崩溃」→ 受理即已落盘（outbox appendEntry 先于受理；persist 失败
 //    = rejected 未受理）——落盘后的崩溃由 outbox 差集重放覆盖（delivery-port 的
-//    journal.test / delivery-port.test 重启用例锁定）；
+//    delivery-log.test / delivery-port.test 重启用例锁定）；
 //  - 「进程死亡收殓终态（process-exit / orphaned）」→ 无 outbox 条目，重放无从覆盖，
 //    由对账路径补投（pending-reconcile.test.ts 锁定）；
 //  - rejected（本文件「rejected by delivery port」用例组）= 幂等键未登记、无 outbox
@@ -87,6 +87,7 @@ function createPortHost(overrides: Partial<DeliveryPortHost> = {}): DeliveryPort
 	return {
 		appendEntry: vi.fn(),
 		readSessionEntries: () => [],
+		sessionId: () => SESSION_ID,
 		isIdle: () => true,
 		sendMessage: vi.fn(),
 		onMessageEnd: vi.fn(() => () => {}),
@@ -726,7 +727,7 @@ describe("process-exit reap: best-effort unregister emit, ZERO notification (rec
 		resetProcessExitGuardForTest();
 	});
 
-	it("reap with port present: no outbox record either (terminated notify is reconcile-only, D3 adjudication 1)", async () => {
+	it("reap with port present: no outbox 子代理 either (terminated notify is reconcile-only, D3 adjudication 1)", async () => {
 		const { reapBackgroundTasksNow, resetProcessExitGuardForTest } = await import(
 			"../background/process-exit-guard.ts"
 		);

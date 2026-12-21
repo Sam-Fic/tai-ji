@@ -3,7 +3,7 @@
  *
  * 数据目录全部落在 mkdtempSync 临时目录（PI_CODING_AGENT_DIR / --session-dir /
  * TAIJI_AGENT_DATA_DIR），不触真实 ~/.pi 与 ~/.taiji；零真实 LLM 调用（mock LLM
- * 是 HTTP 外部边界，引擎内部全真：worker 沙箱 / journal 落盘 / 子代理派发 /
+ * 是 HTTP 外部边界，引擎内部全真：worker 沙箱 / 运行日志落盘 / 子代理派发 /
  * delivery-port 投递）。事件等待一律条件轮询（禁盲 sleep）。
  */
 import { spawn } from 'node:child_process'
@@ -90,7 +90,7 @@ function label(dirs) {
 /**
  * 宿主身份 env 消毒（探针自身运行在 subagent 进程内时必需）：剥掉全部跨进程身份
  * 贯穿键（PI_SUBAGENT_* / TAIJI_SUBAGENT_* / PI_SESSION_FILE / TAIJI_AGENT_*），
- * 防被测 pi 把自己当成派发子进程、record/journal 落进宿主会话树。
+ * 防被测 pi 把自己当成派发子进程、子代理/运行日志落进宿主会话树。
  */
 function sanitizedEnv() {
   const env = {}
@@ -225,7 +225,7 @@ export async function waitReady(pi) {
 }
 
 /** 当前 root session id（session 文件名末段 uuid）。 */
-export function rootSessionId(pi) {
+export function mainSessionId(pi) {
   const state = pi.lines.filter((l) => l.type === 'response' && l.success && l.data?.sessionId).pop()
   return state?.data?.sessionId
 }
@@ -235,8 +235,8 @@ export function runsDirOf(dirs, rootSid) {
   return join(dirs.taijiDataDir, 'ext-sessions', rootSid, 'workflow', 'runs')
 }
 
-/** 读 run journal（严格逐行 JSON parse；文件不存在返回 undefined）。 */
-export function readJournal(runsDir) {
+/** 读 run log（严格逐行 JSON parse；文件不存在返回 undefined）。 */
+export function readRunLog(runsDir) {
   if (!existsSync(runsDir)) return undefined
   const files = readdirSync(runsDir).filter((f) => f.endsWith('.jsonl') && !f.endsWith('.record.jsonl'))
   if (files.length === 0) return undefined
@@ -248,17 +248,17 @@ export function readJournal(runsDir) {
   }
 }
 
-/** 条件等待 journal 出现指定 type 的事件（条件轮询）。 */
+/** 条件等待运行日志出现指定 type 的事件（条件轮询）。 */
 export async function waitForEvent(pi, runsDir, type, timeoutMs = 90000) {
   return pi.waitFor(() => {
-    const journal = readJournal(runsDir)
-    if (journal === undefined) return undefined
-    const event = journal.events.find((e) => e.type === type)
-    return event === undefined ? undefined : journal
+    const runLog = readRunLog(runsDir)
+    if (runLog === undefined) return undefined
+    const event = runLog.events.find((e) => e.type === type)
+    return event === undefined ? undefined : runLog
   }, timeoutMs)
 }
 
-/** 主会话 session JSONL 全文（workflow-record / workflow-result 通知检索用）。 */
+/** 主会话 session JSONL 全文（workflow-子代理 / workflow-result 通知检索用）。 */
 export function sessionJsonlText(dirs) {
   const files = [];
   (function walk(dir) {

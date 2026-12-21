@@ -2439,7 +2439,7 @@ fi
 #   方向门（service-bootstrap/service-constants，H3/R6 扩）。
 #   合法边清单（ALLOWED_EDGES）以符号级精确登记在检查脚本内（现状两条：
 #   ResolvedIdentity type-only ×2，依据 D-R4-8；[HISTORICAL] 建立时第三条
-#   ENV_SELF_RECORD_ID 常量单向 D-R3-2 已随 R6 常量归位删除）。
+#   ENV_SELF_SUBAGENT_ID 常量单向 D-R3-2 已随 R6 常量归位删除）。
 #   触发范围并入本路径范围的 staged 删除（pathspec 清单天然含 D）：单独 staged 删除
 #   检查脚本也必须触发——下方 [ ! -f ] 存在性检查正是删除场景的防线。
 #   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
@@ -2465,7 +2465,7 @@ fi
 # ============================================================================
 # ============================================================================
 # record 持久化写点检查（H4/S4/D7，subagent-record-persistence-consolidation）
-#   staged 命中 record 写点载体（packages/subagent-core/src/）、extensions 扫描根
+#   staged 命中子代理写点载体（packages/subagent-core/src/）、extensions 扫描根
 #   全域（extensions/**/src，与检查脚本扫描根对齐）或检查脚本自身时触发：
 #   [HISTORICAL] 原触发范围仅 extensions/universal/subagent-workflow/src 一包，触发
 #   面外的包（如 session-reader）违规只能延迟暴露（阶段 3 一致性审查 P2）——扩为
@@ -2484,19 +2484,19 @@ fi
 
 RECORD_WRITE_SURFACE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ ':(glob)extensions/**/src/**' scripts/check-record-write-surface.mjs)
 if echo "$RECORD_WRITE_SURFACE_STAGED" | grep -qE "^packages/subagent-core/src/|^extensions/.*/src/|^scripts/check-record-write-surface\.mjs$"; then
-    print_section "[record 持久化写点检查]"
+    print_section "[子代理持久化写点检查]"
     if [ ! -f "scripts/check-record-write-surface.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-record-write-surface.mjs（H4/U5 检查交付物缺失）${NC}"
         exit 1
     fi
     if ! node scripts/check-record-write-surface.mjs; then
-        echo -e "${RED}[ERROR] record 持久化写点检查未通过——store 外 record 写点直写，按上方 ✗ 明细与 Recovery 指引改调 SubagentRecordStore 意图原语${NC}"
+        echo -e "${RED}[ERROR] 子代理持久化写点检查未通过——store 外子代理写点直写，按上方 ✗ 明细与 Recovery 指引改调 SubagentStore 意图原语${NC}"
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
-    echo -e "${GREEN}[OK] record 持久化写点检查通过${NC}"
+    echo -e "${GREEN}[OK] 子代理持久化写点检查通过${NC}"
 else
-    echo -e "${GREEN}[OK] 无 record 写点载体变更，跳过 record 持久化写点检查${NC}"
+    echo -e "${GREEN}[OK] 无子代理写点载体变更，跳过子代理持久化写点检查${NC}"
 fi
 
 # ============================================================================
@@ -2533,7 +2533,7 @@ fi
 # subagent 组身份契约检查（scripts/check-subagent-group-contract.mjs，M1）
 #   groupId 登记表机器检查：字段只允许出现在四处声明域（identity / 事件 / manifest /
 #   读模型，DECLARATION_SITES）及单源管线透传位（PLUMBING_SITES）；声明形态锁定 G2
-#   单值可选 string；record-created 帧写入唯一宿主锁定 G1（创建期一次写入）。
+#   单值可选 string；subagent-created 事件写入唯一宿主锁定 G1（创建期一次写入）。
 #   登记表即文档（每条携带承载语义），M2 接行为时必须显式扩表——把「M1 无行为」
 #   从口头承诺变成机器判定。规则本体 = 脚本头注释 + 登记表字段，无平行规约文档。
 #   触发范围：登记表锚点所在包目录 staged 变更（subagent-core / shared / runtime
@@ -2640,7 +2640,7 @@ fi
 #      探针资产不入射程）；
 #   ② holder「不解析 pi 协议 / 无墙钟判死」：apps/electron/main/holder/** 生产 .ts
 #      （排除 __tests__）+ runtime holder-socket.ts / holder-process.ts；登记型
-#      时间戳（record / pid 文件元数据）经脚本内 HOLDER_DATE_NOW_ALLOW 逐行锚定豁免，
+#      时间戳（子代理 / pid 文件元数据）经脚本内 HOLDER_DATE_NOW_ALLOW 逐行锚定豁免，
 #      锚漂移即红强制重审。rpc-client.ts 是 pi 协议合法消费方，不入②。
 #   未挂执行点时该登记形同虚设（prune P14 实测），故按改动路径触发：
 #   scripts/compat/** 或 holder / pi 边界源码变更时跑一次静态扫描。
@@ -3351,10 +3351,10 @@ fi
 # 跨进程契约字面量多侧对账检查
 #   staged 命中任一登记定义文件或检查脚本自身时触发：
 #   scripts/check-cross-process-literals.mjs —— 断言六组跨进程契约串的全部
-#   生产定义点同串：'taiji.client-msg-id'（runtime entry-tree-builder /
-#   session-tree-snapshot / tail-reader-file × host-internals 扩展的
-#   msg-id-mapper 模块）与 'taiji:revoked' / 'taiji:edited'（revoke-orchestrator
-#   或 shared/protocol.ts × host-internals 扩展的 host-commands 模块）；
+#   生产定义点同串：'<!--taiji:msg:'（shared message-identity 单源 ×
+#   host-internals 扩展 marker-context-filter 窄镜像）与 'taiji:revoked' /
+#   'taiji:edited'（revoke-orchestrator 或 shared/protocol.ts × host-internals 扩展的
+#   host-commands 模块）；
 #   'taiji' / 'in-flight' / 'reverted-to:'（remote-access /health 自报 app 标识
 #   与换绑 ack detail 机器标记）值已收 shared/remote-link.ts 常量，按定义点
 #   绑定断言（export const 初始化式逐字比对，排除同文件类型字面量假绿）。定义点
@@ -3368,9 +3368,9 @@ fi
 #   总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-CROSS_PROC_LIT_PATHS="packages/runtime/src/infra/pi/entry-tree-builder.ts packages/runtime/src/services/session/session-tree-snapshot.ts packages/runtime/src/services/session/tail-reader-file.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/msg-id-mapper.ts extensions/taiji/host-internals/src/host-commands.ts scripts/check-cross-process-literals.mjs"
+CROSS_PROC_LIT_PATHS="packages/shared/src/message-identity.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/host-commands.ts extensions/taiji/host-internals/src/marker-context-filter.ts scripts/check-cross-process-literals.mjs"
 CROSS_PROC_LIT_STAGED=$(git diff --cached --name-only -- $CROSS_PROC_LIT_PATHS)
-if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/runtime/src/infra/pi/entry-tree-builder\.ts$|^packages/runtime/src/services/session/session-tree-snapshot\.ts$|^packages/runtime/src/services/session/tail-reader-file\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/msg-id-mapper\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
+if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/shared/src/message-identity\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^extensions/taiji/host-internals/src/marker-context-filter\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
     print_section "[跨进程契约字面量对账]"
     if [ ! -f "scripts/check-cross-process-literals.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-cross-process-literals.mjs（检查脚本被删除）${NC}"
@@ -3635,7 +3635,7 @@ echo -e "  ${GREEN}[+]${NC} pi 资产模型引用漂移检查（extensions .md /
 echo -e "  ${GREEN}[+]${NC} oe-assert 过度设计自动初筛（code-overdesign-audit 三断言：no-reference / single-impl / pass-through，oe-exempt 豁免标记）"
 echo -e "  ${GREEN}[+]${NC} chat store facet 双清单对账（E2E-CHATOPS-01：store.ts ChatStoreOps × taste-lint OPS_FIELDS 双向差集，载体变更时触发）"
 echo -e "  ${GREEN}[+]${NC} useSessionScopedState 调用点 census 静态锁（E2E-CENSUS-01：ADR-0049 入口边界快照对账，.ts/.tsx/.vue 变更时触发）"
-echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（taiji.client-msg-id / taiji:revoked 登记侧变更时触发：AST 字面量同串断言）"
+echo -e "  ${GREEN}[+]${NC} 跨进程契约字面量多侧对账（<!--taiji:msg: / taiji:revoked / taiji:edited 登记侧变更时触发：AST 字面量同串断言）"
 echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（三包测试/config/登记表变更时触发：G1-G7，池内文件引入 mock/门控特征即红）"
 echo -e "  ${GREEN}[+]${NC} 摘要通道静态防线（E 程序：bus 误入 + config.sessions 广播面白名单，runtime/shared 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 列表行谓词单源防线（E 程序 G8/M3：判据字面跨包副本拦截，TS 源码变更时触发）"

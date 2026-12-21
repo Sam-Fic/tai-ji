@@ -85,7 +85,7 @@ describe('parseWorkflowResultNotify reason 缺失/词表外 → 记录级 neutra
 })
 
 describe('parseWorkflowResultNotify runId 缺失/类型异常 → null（消息级中性）', () => {
-  it('runId 缺失 → null（去重键不可得，不产出 record）', () => {
+  it('runId 缺失 → null（去重键不可得，不产出子代理）', () => {
     const { runId: _drop, ...noRunId } = doneDetails
     expect(parseWorkflowResultNotify(noRunId)).toBeNull()
   })

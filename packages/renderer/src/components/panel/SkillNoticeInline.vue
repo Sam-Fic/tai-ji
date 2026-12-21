@@ -1,7 +1,7 @@
 <template>
   <!--
     展示组件 · skill 注入提示行（composer-multi-skill-injection u5，场景 2③/2b②/3②）。
-    渲染在锚点 turn 之后（消息内联，按 clientUuid 定位），单行轻量形态：
+    渲染在锚点 turn 之后（消息内联，按 messageId 定位），单行轻量形态：
     - 降级类（variant=degrade，D6 标记模式注入）：中性色 Info 图标——信息性提示非告警
     - 失效类（variant=invalid，D8 透传+可见）：warn 色 AlertTriangle——需用户行动的信号
     宽度对齐对话流内容列（content-col 原语，ForkNotice/SystemNotice 同体系）；

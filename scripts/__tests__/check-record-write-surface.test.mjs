@@ -8,10 +8,10 @@
  *   - R1 命中：store 外 import writeFinalizedState 直调 / 类方法形态直写
  *   - R1 豁免：载体定义文件的 export function / async function 定义行、注释行
  *   - R2 命中：appendEntry + customType "subagent-record" 同行写形态（store 外）
- *   - R2 豁免：record-entry.ts 常量定义所在文件
- *   - R3 命中：白名单外 workflow-record entry 写（字面量 + 常量双形态）
+ *   - R2 豁免：subagent-entry.ts 常量定义所在文件
+ *   - R3 命中：白名单外 workflow-子代理 entry 写（字面量 + 常量双形态）
  *   - R4 命中：白名单外 toSubagentRecordEntry 调用（v1 快照派生视图构造器）
- *   - R5 命中：workflow-record 写点窗口内 v:1 / snapshot 载荷形态；
+ *   - R5 命中：workflow-子代理写点窗口内 v:1 / snapshot 载荷形态；
  *     豁免：窗口内注释行提及触发词
  *   - R6 命中：entry 载荷 eventLog:/displayItems: 死字节字段写形态；
  *     豁免：窗口内注释行提及触发词
@@ -75,7 +75,7 @@ describe('collectTsFiles 遍历边界', () => {
 // ── 正则/判定原语 ──────────────────────────────────────────────────────
 
 describe('规则原语', () => {
-  it('WRITE_FN_RE 命中八名真实导出（含 .alive 写/删两名 + U2 轮收尾写点 + bound 物化写点）', () => {
+  it('WRITE_FN_RE 命中八名真实导出（含 .alive 写/删两名 + U2 轮收尾写点 + bound 落盘写点）', () => {
     for (const name of ['writeFinalizedState', 'writeCancelledState', 'writeSettledState', 'writeManifest', 'materializeBoundRecordManifest', 'saveIndex', 'writeAliveMarker', 'removeAliveMarker']) {
       expect(WRITE_FN_RE.test(`${name}(f)`)).toBe(true)
     }
@@ -170,10 +170,10 @@ describe('scanRecordWriteSurface R2', () => {
   })
 })
 
-// ── R3：workflow-record entry 写点白名单（三写点宿主外违规）──────────
+// ── R3：workflow-子代理 entry 写点白名单（三写点宿主外违规）──────────
 
 describe('scanRecordWriteSurface R3', () => {
-  it('白名单外宿主 appendEntry + customType "workflow-record" → 违规', () => {
+  it('白名单外宿主 appendEntry + customType "workflow-子代理" → 违规', () => {
     const root = makeFixture({
       'pkg/src/other/emitter.ts': 'export function emit(pi: unknown, data: unknown) {\n  pi.appendEntry({ customType: "workflow-record", data });\n}',
     })
@@ -215,7 +215,7 @@ describe('scanRecordWriteSurface R4', () => {
   })
 })
 
-// ── R5：workflow-record v1 快照载荷形态（全域拒绝，含窗口形态）────────
+// ── R5：workflow-子代理 v1 快照载荷形态（全域拒绝，含窗口形态）────────
 
 describe('scanRecordWriteSurface R5', () => {
   it('写点窗口内 v:1 / snapshot 载荷形态 → R5 红（R3 同报）', () => {

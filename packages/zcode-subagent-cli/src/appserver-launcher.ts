@@ -92,7 +92,7 @@ const CONFIG_PATH = path.join(os.homedir(), '.zcode', 'cli', 'config.json');
 // model.main 缺失时只从 v2 透传（v2 也没有则不伪造——CLI 缺省解析自会落到注册表
 // 可用模型；plan 家族 id 已不可用，不再兜底伪造）。
 // [D3 顺带发现 6] provider_config.json（引擎侧模型校验源）补注入：仅存在于
-// providerRules 的个人 provider（v2 字典未物化）不在注入集 → app-server 注册表
+// providerRules 的个人 provider（v2 字典未注入）不在注入集 → app-server 注册表
 // 缺条目，显式模型首派即报「Provider Registry 中不存在 Model」。为带 apiKey+baseUrl
 // 且 v2/real 均缺失的 rule 合成 cli-config 条目（形状照抄现网个人条目）。
 // 返回 null = 无可注入凭据（v2 无 provider 条目）——不 patch，让原生报错透出。

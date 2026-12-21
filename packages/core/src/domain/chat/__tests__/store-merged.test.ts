@@ -579,7 +579,7 @@ describe("lifecycle-effects", () => {
     // [chat-log T-b2] restored 横幅的本地 liveOnly 直插已删除：runtime 在恢复成功出口
     // （pi-respawn onRestoreSuccess）同时发 session.restored 帧与
     // message.notice{kind:'pi-respawn', variant:'restored'} 记录帧，投影归
-    // effects/notice-record.ts（随 records 回放可达，切回 / 重连后仍在）。
+    // effects/notice-record.ts（随子代理回放可达，切回 / 重连后仍在）。
     it('revive 复位 dead 态 + 重订阅（恢复横幅由 runtime notice 记录承载）', () => {
       f.session.markDead('s1')
       expect(f.session.getList().find((s) => s.id === 's1')?.status).toBe('dead')
@@ -907,7 +907,7 @@ describe("streaming-state-machine", () => {
     return { id, toolName: 'read', input: {}, status: 'running' as const, startTime: 1 }
   }
 
-  function makeMachine(opts: { subagentStreamPull?: (virtualId: string, recordId: string) => Promise<SubagentStreamStateSnapshot> } = {}) {
+  function makeMachine(opts: { subagentStreamPull?: (virtualId: string, subagentId: string) => Promise<SubagentStreamStateSnapshot> } = {}) {
     // W10 D-1 容器范式：外层 Map 恒等稳定，每 sid 分区是独立 ShallowRef
     const messages = shallowRef<Map<string, ShallowRef<Message[]>>>(new Map())
     const occupancies = ref<Map<string, SessionOccupancyState>>(new Map())
@@ -1218,16 +1218,16 @@ describe("streaming-state-machine", () => {
 
   /** chunk 状态机测试夹具：注入受控拉取执行器（deferred 手动 resolve/reject 控制时序） */
   function makeChunkMachine() {
-    const pullCalls: Array<{ virtualId: string; recordId: string; response: Promise<SubagentStreamStateSnapshot> }> = []
+    const pullCalls: Array<{ virtualId: string; subagentId: string; response: Promise<SubagentStreamStateSnapshot> }> = []
     let resolvePull: ((response: SubagentStreamStateSnapshot) => void) | undefined
     let rejectPull: ((reason: unknown) => void) | undefined
     const { sm, messages } = makeMachine({
-      subagentStreamPull: (virtualId: string, recordId: string) => {
+      subagentStreamPull: (virtualId: string, subagentId: string) => {
         const response = new Promise<SubagentStreamStateSnapshot>((resolve, reject) => {
           resolvePull = resolve
           rejectPull = reject
         })
-        pullCalls.push({ virtualId, recordId, response })
+        pullCalls.push({ virtualId, subagentId, response })
         return response
       },
     })
@@ -1267,7 +1267,7 @@ describe("streaming-state-machine", () => {
       expect(partition().buffer).toHaveLength(0)
     })
 
-    it('TC-C3+4 失步（> expected）入 buffer 并触发拉取；在途去重（同 record 至多一个在途拉取）', () => {
+    it('TC-C3+4 失步（> expected）入 buffer 并触发拉取；在途去重（同子代理至多一个在途拉取）', () => {
       const { sm, messages, VID, RID, partition, pullInFlight, pullCalls } = makeChunkMachine()
 
       sm.applySubagentStreamChunk(VID, RID, 1, 0, 'a')
@@ -1275,7 +1275,7 @@ describe("streaming-state-machine", () => {
       expect(partition().buffer).toEqual([{ msgSeq: 1, deltaSeq: 2, delta: 'x' }])
       expect(pullInFlight()).toBe(true)
       expect(pullCalls).toHaveLength(1)
-      expect(pullCalls[0]).toMatchObject({ virtualId: VID, recordId: RID })
+      expect(pullCalls[0]).toMatchObject({ virtualId: VID, subagentId: RID })
 
       sm.applySubagentStreamChunk(VID, RID, 1, 3, 'y') // 在途拉取未归：只入 buffer 不再拉
       expect(partition().buffer).toHaveLength(2)
@@ -1527,7 +1527,7 @@ describe("streaming-state-machine", () => {
     it('TC-P2b 回放中再遇跳号 → 再次拉取（在途槽已随响应 settle 清，再触发 run 新槽）', async () => {
       const { sm, messages, VID, RID, partition, pullInFlight, pullCalls, resolvePull, flush } = makeChunkMachine()
       sm.applySubagentStreamChunk(VID, RID, 1, 2, 'c2') // 失步（跳过 0/1）
-      sm.applySubagentStreamChunk(VID, RID, 1, 5, 'f5') // 继续失步（同 record 单在途）
+      sm.applySubagentStreamChunk(VID, RID, 1, 5, 'f5') // 继续失步（同子代理单在途）
       expect(pullCalls).toHaveLength(1)
 
       resolvePull()!({ found: true, msgSeq: 1, lastDeltaSeq: 1, lines: ['a', 'mid'] })
@@ -1590,7 +1590,7 @@ describe("streaming-state-machine", () => {
       sm.applySubagentStreamChunk(VID2, RID, 1, 0, 'a')
       sm.applySubagentStreamChunk(VID_OTHER, RID, 1, 0, 'a')
 
-      sm.clearSubagentChunkState(VID) // record/分区级：整 vid 名下
+      sm.clearSubagentChunkState(VID) // 子代理/分区级：整 vid 名下
       expect(sm._chunkPartitionsForTest.has(VID)).toBe(false)
 
       sm.clearSubagentChunkStateForSession('s1') // session 级：按三段式中段归属
@@ -1858,6 +1858,52 @@ describe("subagent-entries", () => {
       // 空帧（无 entry 无 toolCall form）= 纯重派生视图：输出 deep equal，历史值不漂移
       sut.store.applySubagentEntries(VIRTUAL_ID, [])
       expect(sut.store.getMessages(VIRTUAL_ID)).toEqual(afterEntries)
+    })
+
+    it('先 fetch 历史（seedSubagentHistory）→ 再到达 live entry：历史不被空 reducer 缓冲整体覆盖，live 追加在后', () => {
+      sut.store.seedSubagentHistory(VIRTUAL_ID, [
+        { id: 'h-u1', role: 'user', content: [{ type: 'text', text: '历史任务' }], status: 'complete', timestamp: 1000 },
+        { id: 'h-a1', role: 'assistant', content: '历史产出', status: 'complete', timestamp: 2000 },
+      ])
+      expect(sut.store.getMessages(VIRTUAL_ID)).toHaveLength(2)
+
+      // live entry 到达：reducer 从 seed 的历史基线继续累积（不再从空缓冲派生并覆盖历史）
+      sut.store.applySubagentEntries(VIRTUAL_ID, [
+        messageEntry({ role: 'assistant', content: [{ type: 'text', text: '新产出' }], timestamp: 3000 }),
+      ])
+
+      const messages = sut.store.getMessages(VIRTUAL_ID)
+      expect(messages).toHaveLength(3)
+      expect(messages[0]).toMatchObject({ id: 'h-u1', role: 'user' })
+      expect(messages[1]).toMatchObject({ id: 'h-a1', role: 'assistant', content: '历史产出' })
+      expect(messages[2]).toMatchObject({ role: 'assistant', content: '新产出' })
+    })
+
+    it('seed 历史中未完成 toolCall + 后续 live toolResult：回填命中历史末位 assistant（基线簿记接线）', () => {
+      sut.store.seedSubagentHistory(VIRTUAL_ID, [
+        {
+          id: 'h-a-tool',
+          role: 'assistant',
+          content: '',
+          status: 'complete',
+          timestamp: 1000,
+          toolCalls: [{ id: 'tc-h1', toolName: 'read', input: { path: '/x' }, status: 'completed', startTime: 1000 }],
+        },
+      ])
+
+      sut.store.applySubagentEntries(VIRTUAL_ID, [
+        messageEntry({
+          role: 'toolResult',
+          toolCallId: 'tc-h1',
+          toolName: 'read',
+          content: [{ type: 'text', text: '历史工具输出' }],
+          timestamp: 2000,
+        }),
+      ])
+
+      const messages = sut.store.getMessages(VIRTUAL_ID)
+      expect(messages).toHaveLength(1)
+      expect(messages[0]?.toolCalls?.[0]).toMatchObject({ id: 'tc-h1', status: 'completed', output: '历史工具输出' })
     })
 
     it('disposeSession 清理 reducer 累积态：后续帧从空分区重新累积', () => {

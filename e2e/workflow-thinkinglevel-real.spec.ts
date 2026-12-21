@@ -6,9 +6,9 @@
  * thinkingLevel 端到端真实生效。观测表面全部是 pi 自己写的文件（零 taiji
  * 代码介入，无日志钩子）：
  *
- * - TC1: 主 session JSONL 的 workflow-record v2 条目（registered/settled 派生视图锚，
- *        runId 关联）+ record 事件流 agent-started 帧 input（规范化 opts 的
- *        canonical JSON 全文写入）——脚本请求值的现行持久化路径（[D1] record 单源，
+ * - TC1: 主 session JSONL 的 workflow-子代理 v2 条目（registered/settled 派生视图锚，
+ *        runId 关联）+ 子代理事件流 agent-started 帧 input（规范化 opts 的
+ *        canonical JSON 全文写入）——脚本请求值的现行持久化路径（[D1] 子代理单源，
  *        jsonl-run-store.ts 头注；旧 v1 全量快照条目已停写）
  * - TC2: 子进程 session JSONL 的 thinking_level_change / model_change entry ——
  *        pi 收到 --model provider/id:high 后真实落盘的状态（核心，确定性）
@@ -29,13 +29,13 @@
  * 拆成独立字段落盘（session-manager.ts appendModelChange/appendThinkingLevelChange）
  * —— 断言必须查独立字段 thinkingLevel:"high"，禁止 grep ":high" 后缀。
  *
- * 文件定位链（[D1] record 单源后）：
+ * 文件定位链（[D1] 子代理单源后）：
  * 主 session JSONL（session.create reply 的 sessionFile）
  *   → workflow-record v2 registered 条目的 data.recordPath → record 事件流
  *     （<dataDir>/ext-sessions/<sid>/workflow/runs/<runId>.record.jsonl，ADR-0141 树）
  *   → agent-settled 帧 result.sessionFile → 子进程 session 文件
  *     （缺失时全量扫描 dataDir 下 sessions/*.jsonl 按首行 session.id 匹配，
- *     session-service.ts findAgentCallFile 同策略，更健壮）
+ *     更健壮）
  */
 import { test, expect } from '@playwright/test'
 import {
@@ -158,11 +158,11 @@ function findSubagentSessionFiles(dataDir: string): string[] {
 }
 
 /**
- * 定位子进程 session 文件。优先用 record 流 agent-settled 帧的 result.sessionFile
+ * 定位子进程 session 文件。优先用子代理流 agent-settled 帧的 result.sessionFile
  * （精确绝对路径，[D1] result 全文写入承载）；缺失时 fallback 全量扫描：排除主
  * session 文件 + cwd 为 sample-project + mtime 最新。
  *
- * 注意：不能用 recordId（sa-<uuid> 是 subagent-workflow 扩展的 record id，
+ * 注意：不能用 subagentId（sa-<uuid> 是 subagent-workflow 扩展的子代理 id，
  * 非 pi session id——pi 的 session id 是 uuidv7，JSONL 首行 session.id），两者不同源。
  */
 function locateSubagentSessionFile(
@@ -197,7 +197,7 @@ function readSessionEntries(file: string): any[] | null {
 }
 
 /**
- * 主 session JSONL 的 workflow-record v2 条目提取（[D1] record 单源后的派生视图锚）。
+ * 主 session JSONL 的 workflow-子代理 v2 条目提取（[D1] 子代理单源后的派生视图锚）。
  *
  * pi 侧落盘形状（workflow-record-entry.ts v2 schema）：主 session 每 run 两条小
  * 条目——registered（`{v:2, kind:"registered", runId, recordPath, ...}`，含 record
@@ -236,11 +236,11 @@ function findWorkflowRecordV2Entries(mainSessionFile: string): {
 }
 
 /**
- * record 事件流读取（recordPath 指向的 `<runId>.record.jsonl`，每行一个事件帧
- * JSON.parse）。不可读/缺失返回 null——record 流是 [D1] 后唯一事实源，缺失即
+ * record 事件流读取（recordPath 指向的 `<runId>.record.jsonl`，每行一个事件
+ * JSON.parse）。不可读/缺失返回 null——子代理流是 [D1] 后唯一事实源，缺失即
  * workflow 数据链断裂（fail，不静默）。
  */
-function readRecordEvents(recordPath: string): any[] | null {
+function readSubagentEvents(recordPath: string): any[] | null {
   try {
     return fs.readFileSync(recordPath, 'utf-8')
       .trim().split('\n')
@@ -252,7 +252,7 @@ function readRecordEvents(recordPath: string): any[] | null {
 }
 
 /**
- * record 流 agent-started 帧的入参全文解析（`input` 字段 = resolveAgentOpts
+ * 子代理流 agent-started 帧的入参全文解析（`input` 字段 = resolveAgentOpts
  * 规范化后 opts 的 canonical JSON——terminal-actions dispatchAgentStarted 写入；
  * 脚本 agent() 的 model/thinkingLevel 请求值在此可观测）。无 agent-started 帧
  * 返回 null。
@@ -268,7 +268,7 @@ function agentStartedInputOf(recordEvents: any[]): any | null {
 }
 
 /**
- * record 流 agent-settled 帧的子进程 session 文件路径（`result.sessionFile`——
+ * 子代理流 agent-settled 帧的子进程 session 文件路径（`result.sessionFile`——
  * [D1] result 全文写入后兼承载执行树家族链数据源，run-events.ts AgentSettledEvent
  * 注释）。旧 v1 snapshot 的 calls[0].sessionFile 通道随快照删除退役，本字段是
  * 现行唯一精确锚。无携带帧返回 undefined（fallback 全量扫描由调用方承接）。
@@ -305,7 +305,7 @@ function writeDiag(tc: string, dataDir: string, events: any[], extra: Record<str
  * workflow run 完成时 pi-subagent-workflow 发 workflow-result customStart，
  * runtime event-interpreter handleWorkflowResult 广播 session.workflowUpdate
  * {status:'done', runId, reason}（event-interpreter.ts:514-530）。
- * done 到达 = workflow 完整跑完（v2 settled 条目与 record 终局帧已落盘）——TC1/TC2/TC3 都以
+ * done 到达 = workflow 完整跑完（v2 settled 条目与子代理终局帧已落盘）——TC1/TC2/TC3 都以
  * 它为文件读取触发点。
  *
  * @returns ctx：doneUpdate 为空 = workflow 链路断裂（fail，faux 下无 flaky 容忍）
@@ -376,7 +376,7 @@ async function runProbeWorkflow(tc: string): Promise<{
 
 // ── TC1: 脚本请求值持久化（确定性） ───────────────────────────────
 
-test('TC1: record 流 agent-started 帧 input 含 thinkingLevel/model（脚本请求值 → record 单源写入）', async () => {
+test('TC1: 子代理流 agent-started 帧 input 含 thinkingLevel/model（脚本请求值 → 子代理单源写入）', async () => {
   test.setTimeout(150_000)
   const ctx = await runProbeWorkflow('tc1')
   try {
@@ -396,7 +396,7 @@ test('TC1: record 流 agent-started 帧 input 含 thinkingLevel/model（脚本�
     expect(mainFile, '主 session JSONL 路径应存在（session.created reply）').toBeTruthy()
     expect(fs.existsSync(mainFile!), '主 session JSONL 文件应已写入').toBe(true)
 
-    // 断言 ①：主 session JSONL 含 workflow-record v2 两条小条目（[D1] 派生视图锚）
+    // 断言 ①：主 session JSONL 含 workflow-子代理 v2 两条小条目（[D1] 派生视图锚）
     const rec = findWorkflowRecordV2Entries(mainFile!)
     if (!rec || !rec.registered || !rec.settled) {
       writeDiag('tc1', ctx.dataDir, ctx.events, {
@@ -411,10 +411,10 @@ test('TC1: record 流 agent-started 帧 input 含 thinkingLevel/model（脚本�
     expect(rec!.settled!.runId, 'settled.runId 应与 registered 同 run（runId 关联）').toBe(rec!.registered!.runId)
     expect(rec!.settled!.status, 'settled.status 应为 done（终局收敛词）').toBe('done')
 
-    // 断言 ②：record 事件流（唯一事实源）的 agent-started 帧 input 含脚本请求值。
+    // 断言 ②：子代理事件流（唯一事实源）的 agent-started 帧 input 含脚本请求值。
     // input = resolveAgentOpts 规范化后 opts 的 canonical JSON（dispatchAgentStarted
     // 全文写入）——脚本 agent({model, thinkingLevel}) 的请求值在此可观测。
-    const recordEvents = readRecordEvents(rec!.registered!.recordPath)
+    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
     if (!recordEvents) {
       writeDiag('tc1', ctx.dataDir, ctx.events, { recordPath: rec!.registered!.recordPath })
     }
@@ -425,7 +425,7 @@ test('TC1: record 流 agent-started 帧 input 含 thinkingLevel/model（脚本�
     if (!startedInput) {
       writeDiag('tc1', ctx.dataDir, ctx.events, {
         recordPath: rec!.registered!.recordPath,
-        recordEventTypes: recordEvents!.map((e) => e.type),
+        subagentEventTypes: recordEvents!.map((e) => e.type),
       })
     }
     expect(startedInput, 'record 流应含 agent-started 帧且 input 可解析').toBeTruthy()
@@ -451,7 +451,7 @@ test('TC2: 子进程 JSONL 含 thinking_level_change high + model_change（pi �
     expect(ctx.doneUpdate, 'workflow 应跑完（faux 队列预设）——未 done 见 /tmp/tc2-diag.json').toBeDefined()
 
     // 定位链 1+2（[D1]）：主 session JSONL → v2 registered 条目 → recordPath
-    // → record 流 → agent-settled 帧 result.sessionFile
+    // → 子代理流 → agent-settled 帧 result.sessionFile
     let mainFile = ctx.mainSessionFile
     const fileDeadline = Date.now() + 15_000
     while ((!mainFile || !fs.existsSync(mainFile)) && Date.now() < fileDeadline) {
@@ -462,7 +462,7 @@ test('TC2: 子进程 JSONL 含 thinking_level_change high + model_change（pi �
 
     const rec = findWorkflowRecordV2Entries(mainFile!)
     expect(rec?.registered, '主 session JSONL 应含 workflow-record v2 registered 条目（recordPath 锚点）').toBeTruthy()
-    const recordEvents = readRecordEvents(rec!.registered!.recordPath)
+    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
     expect(recordEvents, `record 事件流应可读（${rec!.registered!.recordPath}）`).toBeTruthy()
     const settledSessionFile = settledSessionFileOf(recordEvents!)
 
@@ -569,7 +569,7 @@ test('TC3: workflowUpdate done + 子进程 JSONL 有 assistant 消息（完整�
     const rec = findWorkflowRecordV2Entries(mainFile!)
     expect(rec?.registered, '主 session JSONL 应含 workflow-record v2 registered 条目').toBeTruthy()
     const runId = rec!.registered!.runId
-    const recordEvents = readRecordEvents(rec!.registered!.recordPath)
+    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
     expect(recordEvents, `record 事件流应可读（${rec!.registered!.recordPath}）`).toBeTruthy()
     const settledSessionFile = settledSessionFileOf(recordEvents!)
 

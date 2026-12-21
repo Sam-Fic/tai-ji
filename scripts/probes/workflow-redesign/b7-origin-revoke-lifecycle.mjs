@@ -8,13 +8,13 @@
  *   wf-done）。经真实 SubagentService + 真实 core handler（b7-probe-ext 采集）。
  * ② running 态树导航（桌面撤回/编辑信令同路）被 session_before_tree 门取消；
  *   中止（转 terminal）后放行 —— session_tree 静默打断被结构性阻断。
- * ③ 停写 workflow-record 后通知对账边沿补投漏发通知：
+ * ③ 停写 workflow-子代理后通知对账边沿补投漏发通知：
  *   delivery-port 未绑定的实例跑出的终局 run（通知缺失）→ 换完整实例 resume 会话
  *   → 对账边沿（session_start / agent_settled / 切回）补投（恰一条、契约字段齐）；
  *   probe_reload 驱动 session_start(reload) 边沿验证补投 + 幂等（已补投不再重投）。
  * ④ session_shutdown(reload) 保活（run 不中断、最终完成且恰一条通知）；非 reload
  *   关闭（new_session）转 interrupted 不发完成通知。
- * ⑤ 强杀（SIGKILL）残留 running journal → 下次会话 startupSweep 幂等补写
+ * ⑤ 强杀（SIGKILL）残留 running 运行日志 → 下次会话 startupSweep 幂等补写
  *   run.interrupted(startup_sweep)（第三次进入不重复）。
  *
  * 运行：node scripts/probes/workflow-redesign/b7-origin-revoke-lifecycle.mjs
@@ -24,7 +24,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  createRigDirs, startRig, waitReady, rootSessionId, waitIdle,
+  createRigDirs, startRig, waitReady, mainSessionId, waitIdle,
   cleanup, sessionJsonlText, waitFor, obs, fact, finish,
   WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PI_BIN,
 } from './b37-lib.mjs'
@@ -170,9 +170,9 @@ async function originGate() {
     mock = rig
     pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
     if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(pi)
+    const sid = mainSessionId(pi)
     const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
-    fact('gate-rootSessionId', sid)
+    fact('gate-mainSessionId', sid)
 
     const mark = pi.mark()
     await waitIdle(pi)
@@ -270,7 +270,7 @@ async function reloadKeepAlive() {
     mock = rig
     pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
     if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(pi)
+    const sid = mainSessionId(pi)
     const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
     const { jp } = await startLooperRun(pi, runsDir, 'reload-runId', 'looper never started a step')
 
@@ -284,14 +284,14 @@ async function reloadKeepAlive() {
   }
 }
 
-/** 发起 looper workflow 并等首步在途；返回 runId 与 journal 路径。 */
+/** 发起 looper workflow 并等首步在途；返回 runId 与运行日志路径。 */
 async function startLooperRun(pi, runsDir, factLabel, notStartedError) {
   const mark = pi.mark()
   await waitIdle(pi)
   await pi.call('prompt', { message: 'Start the looper workflow.' })
   if (!(await pi.waitSettled(mark, 60000))) throw new Error('turn not settled')
   const runId = await pi.waitFor(() => listRunIds(runsDir)[0], 30000, 50)
-  if (runId === undefined) throw new Error('no journal appeared')
+  if (runId === undefined) throw new Error('no run log appeared')
   fact(factLabel, runId)
   const jp = join(runsDir, `${runId}.jsonl`)
   const started = await pi.waitFor(() => readJsonlSafe(jp)?.some((e) => e.type === 'step.started'), 30000, 50)
@@ -299,7 +299,7 @@ async function startLooperRun(pi, runsDir, factLabel, notStartedError) {
   return { runId, jp }
 }
 
-/** reload（session_shutdown(reload) + session_start(reload)）：新 runtime 探活 + journal 无 interrupted。 */
+/** reload（session_shutdown(reload) + session_start(reload)）：新 runtime 探活 + 运行日志无 interrupted。 */
 async function reloadRuntimeAndAssertAlive(pi, jp) {
   const reloadBeginMark = notifyEvents(pi, 'PROBE_RELOAD').length
   const reloadResp = await pi.call('prompt', { message: '/probe_reload' }, 60000)
@@ -308,7 +308,7 @@ async function reloadRuntimeAndAssertAlive(pi, jp) {
   // 完成信号 = 新 runtime 上的探活 ping（旧实例 ctx 在 reload 后失效，直接 ack 不可达）
   const pinged = await pingNewRuntime(pi)
   obs('b7_reload_completed_runtime_alive', reloadBegan && pinged, `began=${reloadBegan} ping=${pinged}`)
-  // reload 后 journal 不得出现 interrupted（保活）
+  // reload 后运行日志不得出现 interrupted（保活）
   const noInterrupt = await pi.waitFor(() => {
     const events = readJsonlSafe(jp) ?? []
     return events.some((e) => e.type === 'run.interrupted') ? false : true
@@ -365,7 +365,7 @@ async function revokeGateAndShutdown() {
     mock = rig
     pi = spawnCustom(dirs, [WORKFLOW2_EXT, BASE_TOOL_ENHANCE_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT, PROBE_EXT])
     if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrText().slice(0, 500)}`)
-    const sid = rootSessionId(pi)
+    const sid = mainSessionId(pi)
     const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
     const { runId, jp } = await startLooperRun(pi, runsDir, 'nav-runId', 'looper never started')
 
@@ -399,7 +399,7 @@ async function navTargetOrThrow(pi) {
   return firstEntryId
 }
 
-/** ② running 态导航被门取消断言 + 被阻断导航不打断 run（journal 无 interrupted）。 */
+/** ② running 态导航被门取消断言 + 被阻断导航不打断 run（运行日志无 interrupted）。 */
 async function assertNavBlockedWhileRunning(pi, jp, firstEntryId) {
   const noticesBefore = notifyEvents(pi, 'PROBE_NAV').length
   await pi.call('prompt', { message: `/probe_nav ${firstEntryId}` })
@@ -408,7 +408,7 @@ async function assertNavBlockedWhileRunning(pi, jp, firstEntryId) {
     return hits.length > 0 ? JSON.parse(hits[hits.length - 1].message.slice('PROBE_NAV '.length)) : undefined
   }, 30000)
   obs('B7_nav_blocked_while_running', blocked?.cancelled === true, JSON.stringify(blocked))
-  // 被阻断的导航没有打断 run：journal 仍 running（无 interrupted）
+  // 被阻断的导航没有打断 run：运行日志仍 running（无 interrupted）
   const stillRunning = await pi.waitFor(() => {
     const events = readJsonlSafe(jp) ?? []
     return events.some((e) => e.type === 'run.interrupted') ? false : true
@@ -539,7 +539,7 @@ async function setupD1MissedNotice(dirs) {
   })
   const d1 = spawnCustom(dirs, [WORKFLOW2_EXT, PENDING_EXT, STRUCTURED_OUTPUT_EXT])
   if (!(await waitReady(d1))) throw new Error(`D1 not ready; stderr=${d1.stderrText().slice(0, 500)}`)
-  const sid = rootSessionId(d1)
+  const sid = mainSessionId(d1)
   const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
   const fastRunId = await runTwoWorkflowsViaExplicitPrompts(d1, dirs, runsDir)
   const loopRunId = await sigkillInFlightLooper(d1, runsDir, fastRunId)
@@ -573,7 +573,7 @@ async function runTwoWorkflowsViaExplicitPrompts(d1, dirs, runsDir) {
   return fastRunId
 }
 
-/** looper 在途 → SIGKILL（残留 running journal 断言）；返回 loopRunId。 */
+/** looper 在途 → SIGKILL（残留 running 运行日志断言）；返回 loopRunId。 */
 async function sigkillInFlightLooper(d1, runsDir, fastRunId) {
   const loopRunId = await d1.waitFor(() => {
     const ids = listRunIds(runsDir).filter((id) => id !== fastRunId)

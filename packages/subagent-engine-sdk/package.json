@@ -1,7 +1,7 @@
 {
   "name": "@zhushanwen/subagent-engine-sdk",
   "version": "0.16.2",
-  "description": "Engine-side SDK for the subagent engine protocol: NDJSON stdio contract types, engine primitives (schema emulation, nesting guard, kill chain, journal replay projection, data-dir/paths resolution) — the shared contract root between subagent-core and engine CLI packages (engines import SDK only, never core)",
+  "description": "Engine-side SDK for the subagent engine protocol: NDJSON stdio contract types, engine primitives (schema emulation, nesting guard, kill chain, run log replay projection, data-dir/paths resolution) — the shared contract root between subagent-core and engine CLI packages (engines import SDK only, never core)",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -38,16 +38,16 @@
       },
       "default": "./src/protocol/index.ts"
     },
-    "./journal-replay": {
+    "./agent-event-reducer": {
       "import": {
-        "types": "./src/journal-replay.ts",
-        "default": "./src/journal-replay.ts"
+        "types": "./src/agent-event-reducer.ts",
+        "default": "./src/agent-event-reducer.ts"
       },
       "require": {
-        "types": "./dist/journal-replay.d.cts",
-        "default": "./dist/journal-replay.cjs"
+        "types": "./dist/agent-event-reducer.d.cts",
+        "default": "./dist/agent-event-reducer.cjs"
       },
-      "default": "./src/journal-replay.ts"
+      "default": "./src/agent-event-reducer.ts"
     },
     "./server": {
       "import": {
@@ -88,16 +88,16 @@
         },
         "default": "./dist/protocol/index.js"
       },
-      "./journal-replay": {
+      "./agent-event-reducer": {
         "import": {
-          "types": "./dist/journal-replay.d.ts",
-          "default": "./dist/journal-replay.js"
+          "types": "./dist/agent-event-reducer.d.ts",
+          "default": "./dist/agent-event-reducer.js"
         },
         "require": {
-          "types": "./dist/journal-replay.d.cts",
-          "default": "./dist/journal-replay.cjs"
+          "types": "./dist/agent-event-reducer.d.cts",
+          "default": "./dist/agent-event-reducer.cjs"
         },
-        "default": "./dist/journal-replay.js"
+        "default": "./dist/agent-event-reducer.js"
       },
       "./server": {
         "import": {
@@ -112,7 +112,7 @@
       }
     }
   },
-  "$comment": "W1 骨架（docs/design/subagent-engine-protocolization.impl-plan.md §2.1）。双形态同 subagent-core 先例（D4）：workspace 消费走 import 条件 -> src；npm 消费走 publishConfig -> dist。exports 面 = ./ 与 ./protocol、./server、./journal-replay（exports = semver 契约，收窄不放宽；引擎包 W5/W7 消费经主 barrel；./journal-replay 是 reducer 单源的 deep import 通道——core 持久化层经它引用避免拖 barrel 的 spawn/env/child_process 图，见 journal-replay.ts 头注）。协议版本独立于包版本：ENGINE_PROTOCOL_VERSION = 1（src/protocol/engine-protocol.ts）。不变量：本包禁止 import @zhushanwen/subagent-core（检查 .githooks/check-engine-sdk-boundary.mjs）。src/env.ts 与 src/spawn.ts 是 W12 领地（impl-plan §2.12），本单元仅空骨架占位。tsup entry 逐模块具名登记（§2.1 末行），新增模块必须同步登记。files 不含 src/（对齐 subagent-core 2026-09-16 同型收敛）：npm 消费方经 publishConfig 整体替换后全指 dist，TS 源仅服务 workspace（node_modules symlink 直读磁盘源文件，不经 tarball）；dist 产物无 sourcemap/sourceMappingURL，移除 src 零断链。已知残留：顶层 main（src/index.ts，workspace 形态载体）被 npm files 规则强制隐含打进 tarball，对 npm 消费者不可达，纯体积噪声。",
+  "$comment": "W1 骨架（docs/design/subagent-engine-protocolization.impl-plan.md §2.1）。双形态同 subagent-core 先例（D4）：workspace 消费走 import 条件 -> src；npm 消费走 publishConfig -> dist。exports 面 = ./ 与 ./protocol、./server、./agent-event-reducer（exports = semver 契约，收窄不放宽；引擎包 W5/W7 消费经主 barrel；./agent-event-reducer 是 reducer 单源的 deep import 通道——core 持久化层经它引用避免拖 barrel 的 spawn/env/child_process 图，见 agent-event-reducer.ts 头注）。协议版本独立于包版本：ENGINE_PROTOCOL_VERSION = 1（src/protocol/engine-protocol.ts）。不变量：本包禁止 import @zhushanwen/subagent-core（检查 .githooks/check-engine-sdk-boundary.mjs）。src/env.ts 与 src/spawn.ts 是 W12 领地（impl-plan §2.12），本单元仅空骨架占位。tsup entry 逐模块具名登记（§2.1 末行），新增模块必须同步登记。files 不含 src/（对齐 subagent-core 2026-09-16 同型收敛）：npm 消费方经 publishConfig 整体替换后全指 dist，TS 源仅服务 workspace（node_modules symlink 直读磁盘源文件，不经 tarball）；dist 产物无 sourcemap/sourceMappingURL，移除 src 零断链。已知残留：顶层 main（src/index.ts，workspace 形态载体）被 npm files 规则强制隐含打进 tarball，对 npm 消费者不可达，纯体积噪声。",
   "files": [
     "dist/"
   ],

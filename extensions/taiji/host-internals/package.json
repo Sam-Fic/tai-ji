@@ -1,7 +1,7 @@
 {
   "name": "@zhushanwen/pi-host-internals",
   "version": "1.7.3",
-  "description": "taiji extension for Pi — internal host protocol facilities: host commands (system prompt fetch, session tree nav) and client UUID ↔ user entry ID mapping",
+  "description": "taiji extension for Pi — internal host protocol facilities: host commands (system prompt fetch, session tree nav, cross-session send bridge) and LLM context filtering of delivery markers",
   "type": "module",
   "main": "src/index.ts",
   "taiji": {
@@ -17,9 +17,7 @@
     "extension",
     "host",
     "internal",
-    "msg-id",
-    "client-uuid",
-    "mapping"
+    "marker-context-filter"
   ],
   "license": "MIT",
   "repository": {

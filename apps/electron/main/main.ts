@@ -67,7 +67,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, wri
 import { homedir } from 'node:os'
 import { app, protocol, net, BrowserWindow, crashReporter, safeStorage } from 'electron'
 import { DEV_PORT_OFFSET, BROWSER_STATE, PI_HOLDER_SOCKET_ENV, PI_VERSION, UPDATE_ERROR } from '@taiji/shared'
-import type { CrashJournalWriter, LaunchResult, UpdateErrorPayload } from '@taiji/shared'
+import type { CrashLogWriter, LaunchResult, UpdateErrorPayload } from '@taiji/shared'
 import { RUN_CHECKPOINT_FAILED_PREFIX, RUN_CHECKPOINT_FAILED_RETENTION, getRunStatePaths, getDataDir, DATA_DIR_ROOT_NAMES } from '@taiji/shared/paths'
 import { createMainContext } from './context.js'
 import type { MainContext } from './interfaces.js'
@@ -97,7 +97,7 @@ import {
 import { fixPathEnv } from './supervisor/shell-env.js'
 import { flushStderrSink } from './supervisor/process-control.js'
 import { initMainLogger, closeMainLogger, mainLogger } from './logs/main-logger.js'
-import { initCrashJournal, crashJournal, getCrashJournalDir } from './logs/crash-journal.js'
+import { initCrashLog, crashLog, getCrashLogDir } from './logs/crash-log.js'
 import { backfillMinidumpSummaries } from './diagnostics/minidump-backfill.js'
 import { RemoteLinkController } from './remote-link/controller.js'
 import { RemoteHostStore } from './remote-link/host-store.js'
@@ -195,7 +195,7 @@ if (isDev) {
   // 打包态：数据目录固定 ~/.taiji（外部注入值仅当 resolve 后位于 ~/.taiji 树内才
   // 采信——与 dev 侧 resolveDevDataDir 树检查镜像对称，防宿主 shell 残留的 dev 值
   // 使打包版写 dev 目录）。缺省反转（getDataDir 缺省已改 ~/.taiji-dev）后，这里是
-  // prod 数据目录的唯一权威固定点；本赋值早于下方 initMainLogger / initCrashJournal
+  // prod 数据目录的唯一权威固定点；本赋值早于下方 initMainLogger / initCrashLog
   // 等一切 getDataDir() 消费者，并经 process-control spawn 显式透传给 runtime
   // （TAIJI_AGENT_PACKAGED 与 TAIJI_AGENT_DATA_DIR 成对注入，runtime 入口有交叉断言）。
   process.env.TAIJI_AGENT_DATA_DIR = resolvePackagedDataDir(process.env, homedir())
@@ -236,7 +236,7 @@ initMainLogger({ isPackaged: app.isPackaged })
 // 事件也经本文件写入——main 侧事件接线单元 u1f 的挂点在 supervisor/window-factory）。
 // initMainLogger 之后（同读 getDataDir() 动态推导）+ 早于一切业务挂接；纯惰性 IO
 // 零副作用，未 init 时各挂点 append 为 no-op（writer 契约）。
-initCrashJournal()
+initCrashLog()
 
 // ── 单实例锁（integrity-hardening §3.2 D2d）───────────────────────
 // 双开 = 两个实例并发 spawn runtime、并发读写同一数据目录，会命中「pi session 文件
@@ -273,7 +273,7 @@ let staleCheckpointReported = false
 const runStatePaths = resolveRunStatePaths()
 if (gotSingleInstanceLock) {
   // ① 上次残留一次性消费：unclean = 上次 main 未走完退出链（kill -9 / 崩溃 / 断电）
-  const unclean = consumeResidualRunMarker(runStatePaths, crashJournal)
+  const unclean = consumeResidualRunMarker(runStatePaths, crashLog)
   // ② checkpoint 可信度判定（D3 真值表）：clean exit 但 checkpoint 残留（删除被 killed
   //    短路跳过 / 删除失败）→ 忽略 + 隔离残留（重命名进失败现场家族）+ 记 reattach-skipped，
   //    冷启动维持 lazy（不 eager spawn，A3b 反向验收语义）。unclean → 可信，留给随后启动的
@@ -282,28 +282,28 @@ if (gotSingleInstanceLock) {
     unclean,
     checkpointExists: existsSync(runStatePaths.checkpointPath),
   }) === 'stale-residual') {
-    isolateStaleCheckpoint(runStatePaths, crashJournal)
+    isolateStaleCheckpoint(runStatePaths, crashLog)
   }
   // ③ 写本实例存活 marker（覆盖式：本实例是唯一主实例，旧残留已在 ① 消费）
   writeRunningMarker(runStatePaths)
   // ④ minidump 自动归因回填（frontend-incremental F11/Stage 3）：上次运行崩溃留下的
-  //    .dmp 解析 Crashpad 注解回填 crashes/main.jsonl（幂等：已回填文件名从 journal
+  //    .dmp 解析 Crashpad 注解回填 crashes/main.jsonl（幂等：已回填文件名从崩溃日志
   //    读集合跳过）。单次启动扫描，零重试零定时器（ADR-0190）；回填是崩溃取证旁路，
   //    任何失败只 warn 不阻断启动。目录从 getDataDir() 动态推导（dev 多实例天然隔离）。
   try {
-    const journalPath = path.join(getCrashJournalDir(), 'main.jsonl')
+    const crashLogPath = path.join(getCrashLogDir(), 'main.jsonl')
     const backfill = backfillMinidumpSummaries({
       pendingDir: path.join(getDataDir(), 'crash-dumps', 'pending'),
-      journalPath,
-      journal: crashJournal,
+      crashLogPath,
+      crashLog: crashLog,
       logger: mainLogger,
     })
     if (backfill.failed > 0) {
-      // 回读校验未命中 = append 静默吞错（journal 不可写 / crashes 目录被同名文件占位 /
+      // 回读校验未命中 = append 静默吞错（崩溃日志不可写 / crashes 目录被同名文件占位 /
       // 磁盘故障）。回执必须与落盘事实一致：现象（N 条未落盘）→ 原因 → 下一步（查权限重启）。
       console.error(
         `[main] minidump backfill: ${backfill.failed} crash entries NOT persisted `
-          + `(${journalPath} not writable or disk error); `
+          + `(${crashLogPath} not writable or disk error); `
           + 'check the crashes directory permissions and restart',
       )
     }
@@ -659,7 +659,7 @@ app.on('before-quit', (event) => {
   // runtime 并未发生「关闭」，写行即假事件。
   runtime.markAppQuitting()
   if (runtime.isRunning) {
-    crashJournal.append({ layer: 'runtime', event: 'shutdown', reason: 'planned' })
+    crashLog.append({ layer: 'runtime', event: 'shutdown', reason: 'planned' })
   }
   // checkpoint 删除属主（D3 契约 1「删除属主双轨」的 main 侧）：**必须挂在本 handler 的
   // 专属 await 链成功段**，不得挂 stop() 内部——stop() 是共享清理入口（window-all-closed
@@ -757,9 +757,9 @@ export function clearRunningMarker(paths: RunStatePaths): void {
  *
  * @returns true = 上次 unclean（checkpoint 因此可信，D3 冷启动判定输入）
  */
-export function consumeResidualRunMarker(paths: RunStatePaths, journal: CrashJournalWriter): boolean {
+export function consumeResidualRunMarker(paths: RunStatePaths, crashLog: CrashLogWriter): boolean {
   if (!existsSync(paths.markerPath)) return false
-  journal.append({ layer: 'main', event: 'crash', reason: 'unclean-exit' })
+  crashLog.append({ layer: 'main', event: 'crash', reason: 'unclean-exit' })
   clearRunningMarker(paths)
   return true
 }
@@ -797,7 +797,7 @@ export type CheckpointIsolationOutcome = 'isolated' | 'already-absent' | 'residu
  */
 export function isolateStaleCheckpoint(
   paths: RunStatePaths,
-  journal: CrashJournalWriter,
+  crashLog: CrashLogWriter,
   now: number = Date.now(),
 ): CheckpointIsolationOutcome {
   const target = path.join(paths.runDir, `${RUN_CHECKPOINT_FAILED_PREFIX}${formatRunTimestamp(now)}.json`)
@@ -811,7 +811,7 @@ export function isolateStaleCheckpoint(
   if (outcome === 'isolated') pruneFailedCheckpoints(paths.runDir)
   if (!staleCheckpointReported) {
     staleCheckpointReported = true
-    journal.append({
+    crashLog.append({
       layer: 'main',
       event: 'reattach-skipped',
       reason: 'stale-checkpoint-after-clean-exit',

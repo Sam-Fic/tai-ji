@@ -1451,8 +1451,8 @@ describe('session.thinkingLevelSet 事件 → 状态层 thinkingLevel 同步', (
  *
  * 覆盖：
  * - T3.1: defaultCwd = records[0]?.cwd
- * - T3.2: records 空 → defaultCwd undefined
- * - T3.4: RPC reject 降级（保留旧 records 不抛；§6.4 降级型显式行为改进——原置空口径已废）
+ * - T3.2: 子代理空 → defaultCwd undefined
+ * - T3.4: RPC reject 降级（保留旧子代理不抛；§6.4 降级型显式行为改进——原置空口径已废）
  *
  * mock 策略：mock workspaceApi.listRecent 返回值。
  *
@@ -1529,7 +1529,7 @@ describe('workspaceStore.load（T3.1 / T3.2）', () => {
     expect(store.records).toHaveLength(2)
   })
 
-  it('T3.2: records 空 → defaultCwd undefined', async () => {
+  it('T3.2: 子代理空 → defaultCwd undefined', async () => {
     mockListRecent.mockResolvedValue([])
     const store = useWorkspaceStore()
     await store.load()
@@ -1539,7 +1539,7 @@ describe('workspaceStore.load（T3.1 / T3.2）', () => {
 })
 
 describe('workspaceStore.load 降级（T3.4）', () => {
-  it('RPC reject → 保留旧 records 不抛（§6.4 降级型显式行为改进：断连重拉失败不闪空列表）', async () => {
+  it('RPC reject → 保留旧子代理不抛（§6.4 降级型显式行为改进：断连重拉失败不闪空列表）', async () => {
     mockListRecent.mockResolvedValueOnce([mkRecord('/repo-a', 300)])
     const store = useWorkspaceStore()
     await store.load()
@@ -1586,7 +1586,7 @@ describe('workspaceStore.load 降级（T3.4）', () => {
 })
 
 describe('workspaceStore.record（热更新）', () => {
-  it('record(cwd) → 调 api.record 并用返回的最新 records 覆盖 store', async () => {
+  it('record(cwd) → 调 api.record并用返回的最新records覆盖 store', async () => {
     const fresh = [mkRecord('/new', 400), mkRecord('/repo-a', 300)]
     mockRecord.mockResolvedValue(fresh)
     const store = useWorkspaceStore()
@@ -1596,14 +1596,14 @@ describe('workspaceStore.record（热更新）', () => {
     expect(store.defaultCwd).toBe('/new')
   })
 
-  it('record RPC reject → 静默降级不抛（不阻断选目录流程）', async () => {
+  it('子代理 RPC reject → 静默降级不抛（不阻断选目录流程）', async () => {
     mockRecord.mockRejectedValue(new Error('RPC timeout'))
     const store = useWorkspaceStore()
     // 不抛
     await store.record('/new')
   })
 
-  it('record 空串 → noop 不调 api', async () => {
+  it('子代理空串 → noop 不调 api', async () => {
     const store = useWorkspaceStore()
     await store.record('')
     expect(mockRecord).not.toHaveBeenCalled()
@@ -1654,7 +1654,7 @@ describe('workspaceStore.loadDefaultSessionDir（默认会话目录）', () => {
 })
 
 describe('workspaceStore.setPinned（pin/unpin）', () => {
-  it('成功且未降级 → records 用回传列表热更新，返回 true', async () => {
+  it('成功且未降级 → 子代理用回传列表热更新，返回 true', async () => {
     const fresh = [{ ...mkRecord('/pinned-a', 500), pinned: true }, mkRecord('/repo-a', 300)]
     mockSetPinned.mockResolvedValue({ records: fresh, degraded: false })
     const store = useWorkspaceStore()
@@ -1673,7 +1673,7 @@ describe('workspaceStore.setPinned（pin/unpin）', () => {
     expect(store.records).toEqual(unchanged)
   })
 
-  it('RPC reject → 返回 false 且保留旧 records（stale 降级，与 record 同款不抛）', async () => {
+  it('RPC reject → 返回 false 且保留旧子代理（stale 降级，与子代理同款不抛）', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const stale = [mkRecord('/repo-a', 300)]

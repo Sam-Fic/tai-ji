@@ -258,7 +258,7 @@ describe("mock-domains", () => {
       // [待裁决项 4] found: true = mock 的 session 恒在册（「不在册」形态无 mock 数据源）
       expect(await session.getSubagents('other')).toEqual({ subagents: [], oversize: undefined, found: true })
       expect(await session.getSubagentHistory('s1', 'a1')).toEqual([])
-      expect(await session.getAgentCallHistory('s1', 'ac1')).toEqual([])
+
       expect((await session.getWorkflows('s3')).workflows.length).toBeGreaterThan(0)
       expect(await session.getWorkflows('other')).toEqual({ workflows: [], oversize: undefined, found: true })
       // workflow 可视化拉取（G4 锚定补齐成员）：两通道按 runId 查预置表分发（[D8]
@@ -287,13 +287,12 @@ describe("mock-domains", () => {
         const dag = await session.getWorkflowDag('s3', actorId)
         expect('dag' in dag || dag.code === 'legacy_format_unsupported', `${actorId} DAG 回执可达（成功臂或 dag-error 错误臂）`).toBe(true)
       }
-      // [G4 锚定补齐] 缺失成员 stub：引擎配置视图 / 默认引擎回执回显 / agent call 路径恒空串
+      // [G4 锚定补齐] 缺失成员 stub：引擎配置视图 / 默认引擎回执回显
       //（engineModels/engineDefaults = engine-provider-unification D5 扩展键，mock 层空表/空偏好）
       expect(await session.getSubagentEngineConfig()).toEqual({ engines: [], defaultEngine: '', engineModels: {}, engineDefaults: {} })
       expect(await session.setSubagentDefaultEngine('eng-x')).toEqual({ engineId: 'eng-x' })
       // D5 per-engine 默认模型写入：回执 = 请求值回显（setSubagentDefaultEngine mock 同模式）
       expect(await session.setSubagentEngineDefaultModel('eng-x', 'prov-a/m-1')).toEqual({ engineId: 'eng-x', modelRef: 'prov-a/m-1' })
-      expect(await session.getAgentCallFilePath('s1', 'ac1')).toBe('')
       // workflowAction action 为 'abort' | 'resume'（resume 与 abort 同款 stub resolve——tray-panel-interact §3.3 D4；本用例以 'abort' 字面量调用）
       await expect(session.workflowAction('s3', 'abort', 'r1')).resolves.toBeUndefined()
       await expect(session.subagentAction('s3', 'message', { text: 'hi' })).resolves.toBeUndefined()
@@ -318,7 +317,6 @@ describe("mock-domains", () => {
       const img = await session.writeImage({ sessionId: 's1', base64: 'x', mimeType: 'image/png', name: 'n.png' })
       expect(img.persisted).toBe(true)
       expect((await session.migrateImage({ fromPath: '/a', sessionId: 's1', fileName: 'a' })).path).toBe('/a')
-      await expect(session.writeSegments({ sessionId: 's1', entry: {} as never })).resolves.toEqual({})
       const cand = await session.importCandidates({} as never)
       expect(cand.total).toBe(0)
       await expect(session.importSession({} as never)).rejects.toMatchObject({ code: 'import_source_missing' })
@@ -396,7 +394,7 @@ describe("mock-domains", () => {
     it('submitDelivery：完整流式闭环（message_start → … → complete(usage)）', async () => {
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-send', (m) => frames.push(m))
-      await chat.submitDelivery('s-send', 'hello', 'u-send-1')
+      await chat.submitDelivery('s-send', 'hello')
       await waitFor(() => frames.some((m) => m.type === 'message.complete'))
       un()
       const types = frames.filter((m) => m.type !== 'session.delivery').map((m) => m.type)
@@ -438,13 +436,15 @@ describe("mock-domains", () => {
     it('submitDelivery：提交 → session.delivery 快照帧（delivering/direct）+ 流式闭环；受理回执 state=queued（P-07-8 门面对齐）', async () => {
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-queue', (m) => frames.push(m))
-      const reply = await chat.submitDelivery('s-queue', 'queue-text', 'u-queue-1')
+      const reply = await chat.submitDelivery('s-queue', 'queue-text')
       // 受理回执 = 真.runtime 同款 queued（受理时刻条目未出站）；快照帧仍 delivering 供演示
-      expect(reply).toEqual({ clientUuid: 'u-queue-1', state: 'queued', lane: 'direct' })
+      expect(reply.state).toBe('queued')
+      expect(reply.lane).toBe('direct')
+      expect(typeof reply.messageId).toBe('string')
       const snapshot = frames.find((m) => m.type === 'session.delivery')
       expect(snapshot, 'submitDelivery 应广播 session.delivery 快照帧').toBeTruthy()
-      const entries = (snapshot!.payload as { entries: Array<{ clientUuid: string; preview: string; state: string; lane: string }> }).entries
-      expect(entries).toEqual([{ clientUuid: 'u-queue-1', preview: 'queue-text', state: 'delivering', lane: 'direct' }])
+      const entries = (snapshot!.payload as { entries: Array<{ messageId: string; preview: string; state: string; lane: string }> }).entries
+      expect(entries).toEqual([{ messageId: reply.messageId, preview: 'queue-text', state: 'delivering', lane: 'direct' }])
       await waitFor(() => frames.some((m) => m.type === 'message.complete'))
       un()
     })
@@ -453,11 +453,9 @@ describe("mock-domains", () => {
     // core mock 补齐后回归门面范式）——断言「协议合法最小响应，不伪造投递事实」。
     it('cancelDelivery/drainDelivery/resyncDelivery：协议合法最小响应（不伪造投递事实）', async () => {
       const cancelled = await chat.cancelDelivery('s-del', 'u-del-1')
-      expect(cancelled).toEqual({
-        clientUuid: 'u-del-1',
-        cancelled: false,
-        reason: 'mock: no kernel backing for s-del',
-      })
+      expect(cancelled.cancelled).toBe(false)
+      expect(cancelled.reason).toBe('mock: no kernel backing for s-del')
+      expect(typeof cancelled.messageId).toBe('string')
       expect(await chat.drainDelivery('s-del')).toEqual({ sessionId: 's-del', entries: [] })
       expect(await chat.resyncDelivery('s-del', [])).toEqual({ sessionId: 's-del', deduped: [] })
     })
@@ -470,9 +468,10 @@ describe("mock-domains", () => {
       setMockTiming({ ...FAST_TIMING, startGap: 20 })
       const frames: ServerMessageUnion[] = []
       const un = chat.streamSubscribe('s-cancel', (m) => frames.push(m))
-      await chat.submitDelivery('s-cancel', 'CANCEL-ME-FULL-TEXT', 'u-cancel-1')
-      const reply = await chat.cancelDelivery('s-cancel', 'u-cancel-1')
-      expect(reply).toEqual({ clientUuid: 'u-cancel-1', cancelled: true, content: 'CANCEL-ME-FULL-TEXT' })
+      const submitted = await chat.submitDelivery('s-cancel', 'CANCEL-ME-FULL-TEXT')
+      const submittedId = submitted.messageId
+      const reply = await chat.cancelDelivery('s-cancel', submittedId)
+      expect(reply).toEqual({ messageId: submittedId, cancelled: true, content: 'CANCEL-ME-FULL-TEXT' })
       // 派生视图清条目（真实内核收回后条目离开 active 集 → 帧不含它）
       const lastDelivery = [...frames].reverse().find((m) => m.type === 'session.delivery')
       expect((lastDelivery!.payload as { entries: unknown[] }).entries).toEqual([])
@@ -804,14 +803,14 @@ describe("mock-domains", () => {
 
   // ── mock workspace / quota / project / preset ───────────────────────────────
   describe('mock workspace / quota / project / preset domain', () => {
-    it('workspace：listRecent/record 同源 + detect not-repo', async () => {
+    it('workspace：listRecent/子代理同源 + detect not-repo', async () => {
       const recent = await workspace.listRecent()
       expect(recent).toHaveLength(3)
       // lastUsedAt 按调用时刻取 Date.now()（ms 级漂移），比对 cwd 序列而非全等
       expect((await workspace.record('/any')).map((r) => r.cwd)).toEqual(recent.map((r) => r.cwd))
       expect(await workspace.detect('/any')).toMatchObject({ mode: 'not-repo' })
       // pin（mock 无持久化，恒 applied）/ 默认会话目录（固定演示路径，真实路径 runtime 动态推导）
-      // setPinned 返回的 records 同样按调用时刻取 Date.now()（同上行 lastUsedAt 漂移口径），比对 cwd 序列而非全等
+      // setPinned 返回的子代理同样按调用时刻取 Date.now()（同上行 lastUsedAt 漂移口径），比对 cwd 序列而非全等
       expect((await workspace.setPinned('/any', true)).records.map((r) => r.cwd)).toEqual(recent.map((r) => r.cwd))
       expect(await workspace.defaultSessionDir()).toBe('/tmp/taiji-mock/defaultSession')
     })
@@ -1057,7 +1056,7 @@ describe("mock-domains", () => {
   describe('mock subagent 域', () => {
     it('setModel：恒回已记账型应答（mock 无宿主编排/活进程链，不虚构生效值）', async () => {
       await expect(
-        mock.subagent.setModel({ recordId: 'rec-1', provider: 'prov' as ProviderId, modelId: 'm1' }),
+        mock.subagent.setModel({ subagentId: 'rec-1', provider: 'prov' as ProviderId, modelId: 'm1' }),
       ).resolves.toEqual({ kind: 'recorded', note: '已记录，下次执行生效（mock）' })
       await expect(
         mock.subagent.setModel({ runId: 'run-1', provider: 'prov' as ProviderId, modelId: 'm1', thinkingLevel: 'high' }),

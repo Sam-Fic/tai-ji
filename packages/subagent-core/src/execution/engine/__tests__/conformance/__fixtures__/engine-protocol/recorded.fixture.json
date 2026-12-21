@@ -51,12 +51,6 @@
         }
       },
       {
-        "id": "rev-ready-102",
-        "result": {
-          "ok": true
-        }
-      },
-      {
         "id": "rev-child-103",
         "result": {
           "ok": true
@@ -144,21 +138,11 @@
         }
       },
       {
-        "id": "rev-ready-102",
-        "method": "host/handleReady",
-        "params": {
-          "runId": "run-fake-record",
-          "sessionRef": {
-            "sessionId": "sess-fixture"
-          }
-        }
-      },
-      {
         "id": "rev-child-103",
         "method": "host/childSpawned",
         "params": {
           "pid": 43751,
-          "recordId": "run-smoke-1"
+          "subagentId": "run-smoke-1"
         }
       },
       {
@@ -241,7 +225,7 @@
         "method": "host/childStateChanged",
         "params": {
           "pid": 43751,
-          "recordId": "run-smoke-1",
+          "subagentId": "run-smoke-1",
           "state": "exited",
           "killed": false,
           "exitCode": 0

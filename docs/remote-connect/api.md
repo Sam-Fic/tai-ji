@@ -10,14 +10,14 @@
 |---|---|---|---|
 | RL_GET_STATUS | rl:get-status | renderer → main（invoke） | 无入参；返回 RemoteLinkStatus（与推送同形） |
 | RL_STATUS_UPDATED | rl:status-updated | main → renderer（推送） | RemoteLinkStatus；相位变化与重试次数变化即时推，纯 RTT 变化按约 5 秒节流 |
-| RL_CONNECT | rl:connect | renderer → main（invoke） | 入参二选一：`{ recordId }`（按存档连，token 由 main 从存档取）或 `{ host, port, token, name?, save? }`（直连；save 缺省 false，为 true 时连接成功落存档，name 缺省取 hostInfo.hostname、截到 100 字符上界；落档成功时新建记录回写为当前连接记录（rl:hosts:list 据此标「已连接」，重连热取同源）；存档落盘失败降级为响亮告警，不影响已建立的连接语义）。返回 `{ ok: true }` 或 `{ ok: false, failure: RemoteLinkFailureKind, detail: string }`；Promise 在首连终态（connected 或 failed）resolve，进度经 rl:status-updated 推送。两种形态都先清当前远程态再发起 |
+| RL_CONNECT | rl:connect | renderer → main（invoke） | 入参二选一：`{ subagentId }`（按存档连，token 由 main 从存档取）或 `{ host, port, token, name?, save? }`（直连；save 缺省 false，为 true 时连接成功落存档，name 缺省取 hostInfo.hostname、截到 100 字符上界；落档成功时新建记录回写为当前连接记录（rl:hosts:list 据此标「已连接」，重连热取同源）；存档落盘失败降级为响亮告警，不影响已建立的连接语义）。返回 `{ ok: true }` 或 `{ ok: false, failure: RemoteLinkFailureKind, detail: string }`；Promise 在首连终态（connected 或 failed）resolve，进度经 rl:status-updated 推送。两种形态都先清当前远程态再发起 |
 | RL_DISCONNECT | rl:disconnect | renderer → main（invoke） | 无入参；本端主动断开，不产生 failed 态；idle 态幂等。取消立即生效：连接进行中发起断开（或改连）时，在途握手 socket 被同步终止，不等连接 / 握手超时（各 10s）收敛 |
 | RL_RESTART_RUNTIME | rl:restart-runtime | renderer → main（invoke） | 无入参；返回 `{ ok: true }` 或 `{ ok: false, detail }`。路由：remote 活跃且上游就绪 → 发 runtime.restart 帧等 ack；remote 活跃但上游未就绪 → `ok:false`，不回落本机；非 remote 活跃 → 委托本机 supervisor 既有 restartRuntime 语义（本机 runtime 存活且已就绪时只广播当前目标快照、不重启进程），失败透传真因 |
 | RL_HOSTS_LIST | rl:hosts:list | renderer → main（invoke） | 无入参；返回 RemoteHostView[]（已剥离 token）。`connected` 布尔标记由 main 在 list 时刻按当前连接记录计算：按存档连、或直连 save=true 落档成功时，当前所连记录在连接期（connected / reconnecting）标 true；直连未保存或落档失败时全部记录不标 |
 | RL_HOSTS_SAVE | rl:hosts:save | renderer → main（invoke） | 入参 `{ id?, name, host, port, token? }`：无 id 为新建（token 必填，id 由 main 生成）；有 id 为编辑（name / host / port 替换，token 缺省保留原值；id 不存在抛错，不静默转新建）。返回更新后的 RemoteHostView |
 | RL_HOSTS_REMOVE | rl:hosts:remove | renderer → main（invoke） | 入参 `{ id }`；删除幂等（id 不存在为空操作）。不触碰已建立的连接；但按存档连的会话在下次重连时因凭据缺失进 failed 终态（detail 指向主机记录已删除） |
 
-入参判据（apps/electron/main/remote-link/validators.ts）：host 为非空字符串且不含空白、冒号、斜杠，另有 253 字符长度上界（RFC 1035 域名最大表示长度）；name / recordId / id 非空且 ≤100 字符；port 为 1 到 65535 的整数；token 匹配 `/^[0-9a-f]{64}$/`（与 server 侧 remote token 生成判据同源）。
+入参判据（apps/electron/main/remote-link/validators.ts）：host 为非空字符串且不含空白、冒号、斜杠，另有 253 字符长度上界（RFC 1035 域名最大表示长度）；name / subagentId / id 非空且 ≤100 字符；port 为 1 到 65535 的整数；token 匹配 `/^[0-9a-f]{64}$/`（与 server 侧 remote token 生成判据同源）。
 
 ## 2. preload 桥（ apps/electron/preload/preload.ts，electronAPI 新增 8 个方法）
 
@@ -25,7 +25,7 @@
 |---|---|
 | rlGetStatus | `() => Promise<RemoteLinkStatus>` |
 | rlOnStatusUpdated | `(callback: (status: RemoteLinkStatus) => void) => () => void`（返回取消订阅函数） |
-| rlConnect | `(payload: { recordId?: string; host?: string; port?: number; token?: string; name?: string; save?: boolean }) => Promise<{ ok: true } \| { ok: false; failure: RemoteLinkFailureKind; detail: string }>` |
+| rlConnect | `(payload: { subagentId?: string; host?: string; port?: number; token?: string; name?: string; save?: boolean }) => Promise<{ ok: true } \| { ok: false; failure: RemoteLinkFailureKind; detail: string }>` |
 | rlDisconnect | `() => Promise<void>` |
 | rlRestartRuntime | `() => Promise<{ ok: true } \| { ok: false; detail: string }>` |
 | rlHostsList | `() => Promise<RemoteHostView[]>` |
@@ -42,7 +42,7 @@ renderer 侧统一经 packages/renderer/src/lib/ipc.ts 的同名封装调用（�
 - `RemoteLinkStatus`：`phase` 必有；`target`（resolving 起有）、`hostInfo`（握手成功后有）、`rttMs`（有样本后有）、`reconnectAttempt`（仅 reconnecting 态）、`failure`（仅 failed 态）按相位可选；进 failed 时清 `target` / `hostInfo`（远端重启终局路径同清 `rttMs`）——推送与 rl:get-status 拉取同口径（契约：idle / failed 无连接目标）。
 - `RemoteHostRecord`：`id`、`name`、`host`、`port`、`token`、`lastConnectedAt?`、`createdAt`；`RemoteHostView = Omit<RemoteHostRecord, 'token'> & { connected?: boolean }`（renderer 可见面的唯一形态；`connected` 语义见 rl:hosts:list 行）。
 - `RuntimeTargetSnapshot` 新增三个可选字段：`mode?: 'local' \| 'remote-proxy'`、`hostInfo?`、`linkStatus?`。本机目标恒缺省（存量产出与消费零改动）；remote 活跃期由 main 装饰：`port` 换为本地代理端口，`seq`、`runtimeId`、`token` 原样透传。
-- `CRASH_JOURNAL_KNOWN_REASONS` 新增 `requested-restart`。
+- `CRASH_LOG_KNOWN_REASONS` 新增 `requested-restart`。
 
 ## 4. WS 协议增量
 

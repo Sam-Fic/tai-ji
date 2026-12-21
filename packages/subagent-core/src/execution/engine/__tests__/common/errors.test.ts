@@ -222,7 +222,7 @@ describe("capability-gate（D3-④ 拦截矩阵）", () => {
     // message 门消费。
     // fork 通道族（OR 对偶）：conversation cold 可用 → fork/fork-from 不在 gate 拦
     //（zcode 的 fork-from「继承历史」语义空洞由 actions-core 检查 5 的锚判据承接
-    //——zcode record 无 pi sessionFile 锚，检查按锚缺失给 message/reopen 指引）。
+    //——zcode 子代理无 pi sessionFile 锚，检查按锚缺失给 message/reopen 指引）。
     expect(() => gate(ZCODE_CAPS, { fork: true })).not.toThrow();
     expect(() => gate(ZCODE_CAPS, { forkFromSessionFile: "/tmp/sess.jsonl" })).not.toThrow();
     // 能力位未变的拦截范围（maxTurns）不随 conversation/sandbox 升级回退
@@ -247,7 +247,7 @@ describe("capability-gate（D3-④ 拦截矩阵）", () => {
 
   it("sandbox 判据防线保留：sandbox='none' 引擎带 worktree 仍同步拒（升位不放松判据本体）", () => {
     // gate 判据本体不变——未来引擎若真不接 cwd 消费（声明 none），worktree 任务
-    // 仍在 record 创建前被同步拒（防线语义，R2 升位只改声明不改判据）。
+    // 仍在子代理创建前被同步拒（防线语义，R2 升位只改声明不改判据）。
     const noneCaps: EngineCapabilities = { ...ZCODE_CAPS, sandbox: "none" };
     for (const task of [{ worktree: true }, { worktree: { path: "/tmp/wt" } }]) {
       const err = gateError(noneCaps, task);

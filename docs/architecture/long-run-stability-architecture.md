@@ -21,7 +21,7 @@
 
 | # | 决策 | 裁决要点 | 不采用方案（要点） |
 |---|------|---------|----------------|
-| D1 | **统一崩溃登记（crash journal）** | `<dataDir>/logs/crashes/` 双 JSONL（main.jsonl / runtime.jsonl，10MB 轮转），全层崩溃/自愈事件单一出口；防漏三设计：detailDigest 内嵌、main unclean-exit marker、renderer 错误上报节流 | 复用日志 grep（人工三处拼时间线 = G4 不成立） |
+| D1 | **统一崩溃登记（crash log）** | `<dataDir>/logs/crashes/` 双 JSONL（main.jsonl / runtime.jsonl，10MB 轮转），全层崩溃/自愈事件单一出口；防漏三设计：detailDigest 内嵌、main unclean-exit marker、renderer 错误上报节流 | 复用日志 grep（人工三处拼时间线 = G4 不成立） |
 | D2 | **pi 崩溃 bounded proactive respawn**——对原 pi-exit-notification-and-respawn.md §6.2「lazy respawn」裁决（已删，git 可追溯）的显式修订，修订记录落原详述（git 可追溯） | 复用 `restoreSession` 自动 respawn：连续失败计数（成功 60s 清零）+ 熔断死态；崩溃分类差异化（OOM 类延迟）；intentional-kill 抑制集合（先登记后终止 / 消费即删 / TTL / 取消 pending respawn）；仅用户可见 session；在途 turn 重发提示 | 保持 lazy（每次崩溃都是手动恢复，G2 不成立——新证据使原裁决三论据全部失效） |
 | D3 | **runtime 内存看门狗 + 优雅滚动重启** | 水位采样 → 告警降级（清缓存）→ 临界优雅滚动重启（专用退出码 + supervisor 跳过退避）；持续 checkpoint 交接统一计划内/崩溃恢复路径（clean shutdown 删除、staleness guard、完整性降级、风暴防护）；在途引擎通道 / extension 聚合上报活跃推迟（30min 上限 + heap 92% 或系统压力双维硬升级）；**默认不武装**（C-proc-19，Gate W 数据门） | 只重启不降级；固定 RSS 阈值；永不重启只靠 GC |
 | D4 | **renderer 自愈闭环** | 全局错误捕获（节流去重）+ 面板级错误边界 + render-process-gone 自动 reload（per-window 循环保护）+ 草稿 localStorage 持久化 + 内存压力联动收紧 LRU | 白屏后用户手动 Cmd+R（G2/G4 同时不成立） |
@@ -33,7 +33,7 @@
 
 实施顺序「根治 > 取证 > 自愈」（防掩盖原则）：阶段一 E2（extension 遏制）+ E6（资源治理）→ 阶段二 E1（登记基建）+ E7（诊断导出）→ 阶段三 E3（pi respawn）+ E4（renderer 自愈）+ E5（看门狗滚动重启）。
 
-**交付状态（2026-09-13 核实）**：E1-E7 全部已交付——机制锚点：`packages/runtime/src/infra/crash-journal.ts` + `packages/shared/src/crash-journal-schema.ts`（E1）、ext-guards 检查原语（E2）、`packages/runtime/src/services/session/pi-respawn.ts`（E3）、main 进程 render-process-gone 崩溃恢复（E4，`window-factory-crash-recovery.test.ts`）、`packages/runtime/src/infra/watchdog.ts` + `services/session/rolling-restart.ts` + `runtime-checkpoint.ts`（E5）、tee 轮转 + `infra/mem-pressure.ts`（E6）、诊断导出（E7）。技术方案细节与武装门控（C-proc-19）见 [crash-forensics-and-watchdog.md](crash-forensics-and-watchdog.md)。
+**交付状态（2026-09-13 核实）**：E1-E7 全部已交付——机制锚点：`packages/runtime/src/infra/crash-log.ts` + `packages/shared/src/crash-log-schema.ts`（E1）、ext-guards 检查原语（E2）、`packages/runtime/src/services/session/pi-respawn.ts`（E3）、main 进程 render-process-gone 崩溃恢复（E4，`window-factory-crash-recovery.test.ts`）、`packages/runtime/src/infra/watchdog.ts` + `services/session/rolling-restart.ts` + `runtime-checkpoint.ts`（E5）、tee 轮转 + `infra/mem-pressure.ts`（E6）、诊断导出（E7）。技术方案细节与武装门控（C-proc-19）见 [crash-forensics-and-watchdog.md](crash-forensics-and-watchdog.md)。
 
 ## 附录：与既有文档的关系
 

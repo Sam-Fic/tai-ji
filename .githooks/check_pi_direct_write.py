@@ -283,7 +283,7 @@ ALLOWLIST_STMT_PATTERNS: dict[str, tuple[re.Pattern, ...]] = {
     # 与 writeFileSync(path.join(subDir, 'records', …), …)（workflow 归属记录），均落自建实例目录
     "scripts/probes/statistic-page/real-stats-page.mjs": (
         re.compile(r"\bwriteFileSync\s*\(\s*filePath"),
-        re.compile(r"\bwriteFileSync\s*\(\s*path\.join\s*\(\s*subDir\s*,\s*['\"]records['\"]"),
+        re.compile(r"\bwriteFileSync\s*\(\s*path\.join\s*\(\s*subDir\s*,\s*['\"]子代理['\"]"),
     ),
 }
 

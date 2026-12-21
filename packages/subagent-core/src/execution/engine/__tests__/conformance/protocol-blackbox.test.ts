@@ -3,16 +3,17 @@
 // 覆盖（impl-plan §2.10 / 设计 §4 探针挂钩①）：
 //   - 9 正向方法（initialize/probe/run/cancel/read/listModels/
 //     validateModel/dispose/ping）× fake 引擎 CLI 往返；
-//   - 6 反向通道（host/log、host/askUser、host/streamDelta、
-//     host/handleReady、host/childSpawned、host/childStateChanged——[池抽象降级]
+//   - 5 反向通道（host/log、host/askUser、host/streamDelta、
+//     host/childSpawned、host/childStateChanged——[池抽象降级]
 //     原 host/poolResolved 通道已随 poolKey 协议范围退役删除；[permission 退役]
-//     host/permission 已删——两引擎 permissionMode=native 零 emit）
+//     host/permission 已删——两引擎 permissionMode=native 零 emit；[handleReady 退役]
+//     host/handleReady 已删——pi 派发即知 sessionFile / zcode 锚走 run 应答 handle）
 //     的 core 侧到达断言；
 //   - 错误帧：run 失败帧 / 未知方法帧（码原样透传）/ initialize 版本越界
 //     （engine_protocol_mismatch → 客户端直接不可用，不重建）；
 //   - fixture 回放结构等价：事件类型序列 / 顺序 / seq 单调 / 字段白名单逐字段比对
-//     （排除 text_delta 文本内容等不可复现字段——设计 §4 基线三层①）+ journal 往返
-//     保真 + assertAgentEventInvariants；
+//     （排除 text_delta 文本内容等不可复现字段——设计 §4 基线三层①）+
+//     assertAgentEventInvariants；
 //   - POSIX 组探测（R9-4/A3 前提）：childSpawned 上报的 pid 做 kill(-pid, 0)，
 //     不在同组即告警——本套件验证探测通路；Windows 无外部判据，仅 SDK 层保证
 //     （显式登记，见文件末 describe 与 deviations）。
@@ -34,7 +35,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { EngineClient } from "../../client/engine-client.ts";
 import { localSpawnEnv } from "../local-spawn-env.ts";
-import { JournalWriter, replayJournal } from "../../common/event-journal.ts";
 import type { AgentEvent } from "../../../assembly/types.ts";
 import { assertAgentEventInvariants, checkAgentEventInvariants } from "./agent-event-invariants.ts";
 import {
@@ -47,7 +47,7 @@ const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__"
 const FAKE_ENGINE = join(FIXTURE_DIR, "fake-engine-protocol.mjs");
 const FIXTURE = join(FIXTURE_DIR, "smoke-run.fixture.json");
 
-/** fixture 的白名单可比形态（record:engine-fixtures 产物 schema v1）。 */
+/** fixture 的白名单可比形态（子代理:engine-fixtures 产物 schema v1）。 */
 interface EngineProtocolFixture {
   schemaVersion: number;
   engineId: string;
@@ -91,8 +91,6 @@ interface Harness {
   events: AgentEvent[];
   askUserRequests: unknown[];
   streamDeltas: string[];
-
-  handleReady: Array<{ sessionRef: Record<string, string> }>;
 }
 
 function makeHarness(extraEnv: Record<string, string> = {}, routeRunId = fixture.run.params.runId): Harness {
@@ -101,7 +99,6 @@ function makeHarness(extraEnv: Record<string, string> = {}, routeRunId = fixture
     events: [],
     askUserRequests: [],
     streamDeltas: [],
-    handleReady: [],
   };
   h.client = new EngineClient({
     engineId: fixture.engineId,
@@ -127,9 +124,6 @@ function makeHarness(extraEnv: Record<string, string> = {}, routeRunId = fixture
     },
     onStreamDelta: (delta) => {
       h.streamDeltas.push(delta);
-    },
-    onHandleReady: (partial) => {
-      h.handleReady.push(partial);
     },
   });
   void unregister;
@@ -206,8 +200,8 @@ describe("协议黑盒：9 正向方法 × fake 引擎回放", () => {
   });
 });
 
-describe("协议黑盒：6 反向通道 core 侧到达", () => {
-  it("run 期间全部 6 通道到达并被正确路由", async () => {
+describe("协议黑盒：5 反向通道 core 侧到达", () => {
+  it("run 期间全部 5 通道到达并被正确路由", async () => {
     const h = makeHarness();
     try {
       await h.client.ensureConnected();
@@ -217,14 +211,12 @@ describe("协议黑盒：6 反向通道 core 侧到达", () => {
       // logger facade），到达面由 engine-client.test 的 host/log 数据范围用例覆盖。
       // host/streamDelta
       expect(h.streamDeltas).toEqual(["Hello", " world"]);
-      // host/handleReady
-      expect(h.handleReady).toEqual([{ sessionRef: { sessionId: "sess-fixture" } }]);
       // host/childSpawned + host/childStateChanged（镜像落项 + 状态更新——
       // onMirrorChanged 注入点已删，经 client.mirror 快照观测）
       const entries = h.client.mirror.snapshot();
       expect(entries).toHaveLength(1);
       expect(typeof entries[0]?.pid).toBe("number");
-      expect(entries[0]?.recordId).toBe(fixture.run.params.runId);
+      expect(entries[0]?.subagentId).toBe(fixture.run.params.runId);
       expect(entries[0]?.state).toBe("exited");
       // host/askUser（交互侧 ack 两阶段）
       expect(h.askUserRequests).toHaveLength(1);
@@ -298,25 +290,12 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
       // ④ 排除项自证：text_delta 文本内容参与流式拼接不变量（3a），但内容本身
       //    不做逐字段 diff（不可复现字段——设计 §4）
       assertAgentEventInvariants(h.events, { granularity: "stream", content: result.outcome.content });
-
-      // ⑤ journal 往返保真（回放层事件落 journal 后重读等价）
-      const eventsPath = join(dataDir, "blackbox-journal.jsonl");
-      const writer = new JournalWriter({
-        path: eventsPath,
-        taskId: "w10-blackbox",
-        engineId: fixture.engineId,
-      });
-      for (const event of h.events) writer.append(event);
-      await writer.close();
-      const replayed = replayJournal(eventsPath) as AgentEvent[];
-      expect(replayed.map((e) => e.type)).toEqual(h.events.map((e) => e.type));
-      expect(JSON.stringify(replayed)).toBe(JSON.stringify(h.events));
     } finally {
       await h.client.dispose();
     }
   });
 
-  it("录制产物回放校验：recorded.fixture.json（record:engine-fixtures 产物）结构不变量", async () => {
+  it("录制产物回放校验：recorded.fixture.json（子代理:engine-fixtures 产物）结构不变量", async () => {
     // 录制/复跑闭环（设计 §4）：录制脚本产物 schemaVersion 1 + 脱敏不变量 +
     // 事件通知 seq 单调 + 反向通道覆盖。真机引擎录制时产物替换本文件即可把同一
     // 套结构断言升格为该引擎的协议层基线（不逐字段 diff 正文）。
@@ -338,7 +317,7 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
       .map((f) => f.params!.seq!);
     expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
 
-    // 反向通道覆盖（[池抽象降级] 后 6 通道；录制样本同批去 poolResolved / permission 帧）
+    // 反向通道覆盖（[池抽象降级] 后 6 通道 → [handleReady 退役] 后 5 通道；录制样本同批去 poolResolved / permission / handleReady 帧）
     const reverse = new Set(
       recorded.wire.engineToHost
         .filter((f) => typeof (f as { id?: string }).id === "string")
@@ -346,7 +325,7 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
     );
     for (const ch of [
       "host/log", "host/askUser", "host/streamDelta",
-      "host/handleReady", "host/childSpawned", "host/childStateChanged",
+      "host/childSpawned", "host/childStateChanged",
     ]) {
       expect(reverse.has(ch)).toBe(true);
     }
@@ -366,7 +345,7 @@ describe("协议黑盒：fixture 回放结构等价（基线三层①）", () =>
       await h.client.ensureConnected();
       await h.client.request("run", fixture.run.params);
       // onMirrorChanged 注入点已删——经 client.mirror 快照取 childSpawned 落项 pid。
-      const spawned = h.client.mirror.snapshot().find((e) => e.recordId === fixture.run.params.runId);
+      const spawned = h.client.mirror.snapshot().find((e) => e.subagentId === fixture.run.params.runId);
       expect(spawned?.pid).toBeDefined();
       // 预期形态（reverse-router 组探测同款语义）：任务子进程与引擎同组（收割 =
       // 引擎组级 kill(-enginePid)）→ 该 pid 非组长 → kill(-pid,0) ESRCH。
@@ -459,7 +438,7 @@ describe("contract.agent-events", () => {
 
 });
 
-// ── 来源区块：golden-replay.pi.test.ts（pi golden 回放 + journal 往返 + parseSpawnLine）──
+// ── 来源区块：golden-replay.pi.test.ts（pi golden 回放 + parseSpawnLine）──
 describe("golden-replay.pi", () => {
   interface PiGoldenFile {
     events: AgentEvent[];
@@ -474,27 +453,9 @@ describe("golden-replay.pi", () => {
   );
   const golden = JSON.parse(readFileSync(fixturePath, "utf8")) as PiGoldenFile;
 
-  describe("pi golden 回放（conformance C3/C5-journal，免 LLM）", () => {
+  describe("pi golden 回放（conformance C3，免 LLM）", () => {
     it("golden 事件序列满足全部产出不变量（流式口径：text_delta 拼接 === content）", () => {
       assertAgentEventInvariants(golden.events, { granularity: "stream", content: golden.content });
-    });
-
-    it("journal 往返保真：golden 序列经 JournalWriter 落盘后 replayJournal 逐事件相等", async () => {
-      const dir = mkdtempSync(join(tmpdir(), "pi-golden-journal-"));
-      const writer = new JournalWriter({
-        path: join(dir, "journal-sa-pi-golden.jsonl"),
-        taskId: "sa-pi-golden",
-        engineId: "pi",
-      });
-      try {
-        for (const ev of golden.events) writer.append(ev);
-        await writer.close();
-        const replayed = replayJournal(writer.path);
-        // 深比较（含 undefined 键缺省语义——JSON 序列化后 undefined 字段自然消失，两侧同构）
-        expect(replayed).toEqual(golden.events);
-      } finally {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-      }
     });
 
     it("parseSpawnLine 回归：实录行形态（header/事件行）识别不漂移", () => {

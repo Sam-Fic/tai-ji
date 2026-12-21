@@ -8,7 +8,7 @@ import {
 import { __testing } from '../../bootstrap'
 import { createLifecycleEffects } from '@taiji/core'
 import { chatStore, sessionStore } from '../app-runtime'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { activeSheet, resetSheetManagerForTesting } from '../sheet-manager'
@@ -16,7 +16,7 @@ import { i18n } from '../../i18n'
 import RunBand from '../../features/RunBand.vue'
 
 
-function record(overrides: Partial<SubagentRecord> & { subagentId: string }): SubagentRecord {
+function record(overrides: Partial<Subagent> & { subagentId: string }): Subagent {
   return {
     sessionFile: null,
     agent: 'general-purpose',
@@ -66,7 +66,7 @@ describe('subagent 记录分区（A9/U15）', () => {
     expect(running.map((r) => r.slug)).not.toContain('finished')
   })
 
-  it('轮收条已写（stopReason 在场）不算在跑（[subagent-observability §3.3.3⑦] 占用信号语义）；空数组推送同样非运行', () => {
+  it('轮回执已写（stopReason 在场）不算在跑（[subagent-observability §3.3.3⑦] 占用信号语义）；空数组推送同样非运行', () => {
     applySubagentRecords('sid-dead-running', [
       record({ subagentId: 'bg-1', slug: 'adopted', status: 'running', stopReason: 'failed' }),
     ])
@@ -106,7 +106,7 @@ describe('subagent 记录分区（A9/U15）', () => {
 
 // ══════════════════════════════ run-band.test.ts 并入区（2026-12-16 fold）══════════════════════════════
 //
-// RunBand 呈现测试（taiji mobile v3 spec §9.3.2/§9.3.3 run-in-chat 枚）——本文件头注释原载「分区写读逻辑在 shell/__tests__/subagent-records.test.ts」，呈现面与分区域并入同一宿主，用例逐字保留（record fixture 复用宿主逐字同形实现）。
+// RunBand 呈现测试（taiji mobile v3 spec §9.3.2/§9.3.3 run-in-chat 枚）——本文件头注释原载「分区写读逻辑在 shell/__tests__/subagent-records.test.ts」，呈现面与分区域并入同一宿主，用例逐字保留（子代理 fixture 复用宿主逐字同形实现）。
 
 
 

@@ -50,7 +50,7 @@ import {
 } from "../assembly/types.ts";
 import type { EnginePort } from "../engine/port.ts";
 import { hasLiveProcessHandle } from "../lifecycle/lifecycle-predicates.ts";
-import type { SubagentSession, ModelOverride } from "../domain/record-model.ts";
+import type { SubagentState, ModelOverride } from "../domain/subagent-model.ts";
 
 // ============================================================
 // 应答契约（§7.1 两型 + 错误应答 / run 级聚合）
@@ -84,7 +84,7 @@ export type SetModelReply =
 
 /** setModel 目标（作用域分流判据，§6.1 决策一的作用域分流）。 */
 export type ModelSwitchTarget =
-  | { domain: "chat"; record: SubagentSession }
+  | { domain: "chat"; record: SubagentState }
   | { domain: "workflow-run"; runId: string };
 
 // ============================================================
@@ -116,14 +116,14 @@ export interface ModelSwitchDeps { // oe-exempt:20261006:framework:setModel 编�
   /** 模型服务（步骤①校验 + 步骤③内存记录表写入）。 */
   readonly getModelService: () => ModelSwitchModelService;
 /**
- * chat 域覆盖写入原语（store.markModelOverride——内存 record 字段 + record 事件
- * 文件帧，持久化权威）。返回 false = record 非内存实例（未注册 / 已回收 / 重建
+ * chat 域覆盖写入原语（store.markModelOverride——内存子代理字段 + 子代理事件
+ * 事件文件，持久化权威）。返回 false = 子代理非内存实例（未注册 / 已回收 / 重建
  * 对象），两面都未写——调用方（writeChatOverride）必须同步跳过内存记录表，禁止
  * 「持久化缺失而内存生效」的双介质状态（dmg-r1-10）。
  */
-readonly markModelOverride: (record: SubagentSession, override: ModelOverride) => boolean;
+readonly markModelOverride: (record: SubagentState, override: ModelOverride) => boolean;
   /** chat 域目标引擎解析（与派发链同一路由裁决——resolveRoundEnginePort 同款形态）。 */
-  readonly resolveEnginePort: (record: Pick<SubagentSession, "engine" | "engineHandle" | "id">) => EnginePort;
+  readonly resolveEnginePort: (record: Pick<SubagentState, "engine" | "engineHandle" | "id">) => EnginePort;
   /**
    * 引擎 setModel 转发通道（签名 = SDK SetModelParams→SetModelResult）。生产实装 =
    * EnginePort.setModel 协议转发（U3 实装的可选能力部分——manifest capabilities.setModel
@@ -146,7 +146,7 @@ readonly markModelOverride: (record: SubagentSession, override: ModelOverride) =
   readonly runAggregate: (input: RunModelSwitchAggregateInput) => Promise<RunSwitchAggregateResult>;
   /**
    * workflow run 非终局检查（步骤①附加校验——终局 fail-fast，§7.5「run 已终局」
-   * 行）。生产实装 = run registry fold 终局判定（record fold 唯一权威，无第二判据）；
+   * 行）。生产实装 = run registry fold 终局判定（子代理 fold 唯一权威，无第二判据）；
    * `void | Promise<void>`：终局判定经 run 事件流扫描（磁盘 IO），编排 await 它——
    * 异步校验仍在全部写入前完成（步骤①语义不变），终局抛错走 catch 转 error 应答。
    */
@@ -155,7 +155,7 @@ readonly markModelOverride: (record: SubagentSession, override: ModelOverride) =
    * workflow run 活跃检查（步骤①附加校验——running fail-fast，dmg-r2-2）：running
    * 是确定性可判条件，必须在零转发零写的本步骤拒绝——写门 run_already_running 只作
    * ①③ 间竞态兜底（拖到步骤③报 rejected 时成员已转发、内存覆盖已写，应答与副作用
-   * 矛盾且 journal 未写、重启后覆盖丢失）。生产实装 = run 事件流 fold running 判定
+   * 矛盾且运行日志未写、重启后覆盖丢失）。生产实装 = run 事件流 fold running 判定
    * （与 assertRunNotTerminal 同源同点）；`void | Promise<void>`：判定经 run 事件流
    * 扫描（磁盘 IO），编排 await 它——异步校验仍在全部写入前完成（步骤①语义不变），
    * 抛错走 catch 转 error 应答。
@@ -164,8 +164,8 @@ readonly markModelOverride: (record: SubagentSession, override: ModelOverride) =
   /** run 级已受理成员 runId 全量清单（全量切走的转发，§7.4——不做宿主侧存活预判）。 */
   readonly listAcceptedMemberRunIds: (runId: string) => string[];
   /**
-   * run 级覆盖意图持久化（U4a journal 覆盖事件——run 事件流是唯一合法持久化写入
-   * 形态）。U4b 接线为真实通道（journal append）。`void | Promise<void>`：编排
+   * run 级覆盖意图持久化（U4a 运行日志覆盖事件——run 事件流是唯一合法持久化写入
+   * 形态）。U4b 接线为真实通道（运行日志 append）。`void | Promise<void>`：编排
    * await 该结果——持久化失败 reject 上抛转报错应答（§7.5 覆盖持久化行「报错应答；
    * 内存覆盖仍生效」——内存写先于本调用，reject 不回滚内存表）。
    */
@@ -176,7 +176,7 @@ readonly markModelOverride: (record: SubagentSession, override: ModelOverride) =
 // 编排实现
 // ============================================================
 
-/** ModelRef 结构 → canonical ref 词形（组帧单点——结构化形状的拆装收在宿主编排层，
+/** ModelRef 结构 → canonical ref 词形（组装事件载荷单点——结构化形状的拆装收在宿主编排层，
  *  SDK contract-types ModelRef 注释的语义）。模块内私有——词形只服务本编排层的
  *  预检与记录，无外部消费方。 */
 function canonicalRefOf(modelRef: ModelRef): string {
@@ -393,17 +393,17 @@ async function switchChatModel(
 
 const logger = getLogger("subagents");
 
-/** chat 域覆盖写入（步骤③写侧）：持久化（store 原语——record 字段 + 事件帧）+
+/** chat 域覆盖写入（步骤③写侧）：持久化（store 原语——子代理字段 + 事件）+
  *  内存记录表。切换不改写 record.model 盖章值（不变量 5 由 store 原语保证）。
  *
- *  写入返回值门（dmg-r1-10）：false = record 非内存实例，持久化两面（事件帧 +
- *  record 字段）都未写——内存记录表同步跳过，只 warn 上浮（消除「内存覆盖生效 /
- *  重启丢失、详情载荷查询无覆盖」的双介质劈叉）；该形态 = 调用方传入重建 record
- *  的集成缺陷信号（正常链 record 来自内存表），warn 后应答形态不变（引擎已实际
+ *  写入返回值门（dmg-r1-10）：false = 子代理非内存实例，持久化两面（事件 +
+ *  子代理字段）都未写——内存记录表同步跳过，只 warn 上浮（消除「内存覆盖生效 /
+ *  重启丢失、详情载荷查询无覆盖」的双介质劈叉）；该形态 = 调用方传入重建子代理
+ *  的集成缺陷信号（正常链子代理来自内存表），warn 后应答形态不变（引擎已实际
  *  切换的行 1 场景转报失败反而虚构），缺陷由 warn 日志暴露给排障链。 */
 function writeChatOverride(
   deps: ModelSwitchDeps,
-  record: SubagentSession,
+  record: SubagentState,
   override: ModelOverride,
 ): void {
   if (!deps.markModelOverride(record, override)) {
@@ -420,7 +420,7 @@ function writeChatOverride(
 /** 写 + 提示性应答（处置表行 5/6——已记录型，不携带档位值）。 */
 function recordChatOverride(
   deps: ModelSwitchDeps,
-  record: SubagentSession,
+  record: SubagentState,
   override: ModelOverride,
   notice: string,
 ): SetModelReply {

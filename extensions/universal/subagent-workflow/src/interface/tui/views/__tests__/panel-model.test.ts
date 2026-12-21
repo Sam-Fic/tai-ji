@@ -9,7 +9,7 @@
  *   · 同名主调/重试不窜列（异 callSiteId 各自一卡一实例）
  *   · helper 转发点跨 caller phase 列各一张卡（E25；实例按 I10 强归属落列）
  *   · 未归属实例显式虚拟分组（零伪造静态卡）
- *   · JournalViewBuffer：订阅先于读的 seq 去重（api.md 数据通道第 1-3 条）
+ *   · RunLogViewBuffer：订阅先于读的 seq 去重（api.md 数据通道第 1-3 条）
  * - renderPanelFrame 渲染冒烟（真视图渲染链：模型+导航态+主题桩 → 终端行）：
  *   断言框线/卡概览/零 * 零 L:col（B19③ 的 TUI 侧预演断言）。
  * - panel-nav：三级导航按键裁决、clamp（伪节点消除）与 L2 滚动收敛。matchesKey 以
@@ -19,7 +19,7 @@ import { describe, expect, it } from "vitest";
 
 import { reduce, type WorkflowRunEvent } from "@zhushanwen/subagent-core/workflow2";
 
-import { buildPanelModel, JournalViewBuffer, parsePanelSkeleton, seqOrderedLogs } from "../panel-model.ts";
+import { buildPanelModel, RunLogViewBuffer, parsePanelSkeleton, seqOrderedLogs } from "../panel-model.ts";
 import { renderPanelFrame } from "../panel-render.ts";
 import {
 	applyPanelScroll,
@@ -56,7 +56,7 @@ function fixtureEvents(): WorkflowRunEvent[] {
 			seq: 1,
 			type: "run.created",
 			runId: "wf2-1000-abc",
-			rootSessionId: "root-1",
+			mainSessionId: "root-1",
 			workflowName: "panel-fixture",
 			displayScriptPath: "/display-only/panel-fixture.js",
 			scriptSource: SCRIPT_SOURCE,
@@ -136,11 +136,11 @@ describe("buildPanelModel", () => {
 	});
 });
 
-describe("JournalViewBuffer（订阅先于读的 seq 去重）", () => {
+describe("RunLogViewBuffer（订阅先于读的 seq 去重）", () => {
 	const viewOf = (seq: number) => reduce(fixtureEvents().filter((event) => event.seq <= seq));
 
 	it("订阅与读取之间到达的事件：seq 较新的视图胜出", () => {
-		const buffer = new JournalViewBuffer();
+		const buffer = new RunLogViewBuffer();
 		buffer.offer({ event: { seq: 6, type: "step.settled" } as never, view: viewOf(6) });
 		const baseline = buffer.takeBaseline(viewOf(4));
 		expect(baseline.seq).toBe(6);
@@ -148,7 +148,7 @@ describe("JournalViewBuffer（订阅先于读的 seq 去重）", () => {
 	});
 
 	it("基线更新时缓冲中旧事件不回灌", () => {
-		const buffer = new JournalViewBuffer();
+		const buffer = new RunLogViewBuffer();
 		buffer.offer({ event: { seq: 3, type: "step.started" } as never, view: viewOf(3) });
 		const baseline = buffer.takeBaseline(viewOf(5));
 		expect(baseline.seq).toBe(5);
@@ -156,7 +156,7 @@ describe("JournalViewBuffer（订阅先于读的 seq 去重）", () => {
 	});
 
 	it("后续提交取最新；重复/陈旧 seq 去重", () => {
-		const buffer = new JournalViewBuffer();
+		const buffer = new RunLogViewBuffer();
 		const baseline = buffer.takeBaseline(viewOf(4));
 		expect(baseline.seq).toBe(4);
 		buffer.offer({ event: { seq: 5, type: "step.settled" } as never, view: viewOf(5) });
@@ -203,7 +203,7 @@ const h = await forwardOnce();
 function renderEvents(): WorkflowRunEvent[] {
 	const base = { v: 1 as const, ts: 1000 };
 	return [
-		{ ...base, seq: 1, type: "run.created", runId: "wf2-1-1", rootSessionId: "root", workflowName: "render-fx", displayScriptPath: "/x.js", scriptSource: RENDER_SCRIPT, args: {} },
+		{ ...base, seq: 1, type: "run.created", runId: "wf2-1-1", mainSessionId: "root", workflowName: "render-fx", displayScriptPath: "/x.js", scriptSource: RENDER_SCRIPT, args: {} },
 		{ ...base, seq: 2, type: "phase.entered", occurrenceIndex: 0, phase: "Review" },
 		{ ...base, seq: 3, type: "step.started", stepIndex: 0, attempt: 1, name: "aggregate", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 2, inputHash: "h", reuse: false },
 		{ ...base, seq: 4, type: "step.started", stepIndex: 1, attempt: 1, name: "forward-step", phaseOccurrenceIndex: 0, phase: "Review", callSiteId: 1, inputHash: "h2", reuse: false },

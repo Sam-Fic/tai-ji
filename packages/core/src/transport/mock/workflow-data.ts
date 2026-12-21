@@ -26,7 +26,7 @@
  * 边 edge-<i> / matchPattern ^字面$ 或 ^字面.*$，runtime workflow2-events-entry
  * workflow2SkeletonToDag——解析器方言族已随 E28 拆除）。
  */
-import type { SubagentRecord, WorkflowDag, WorkflowDagErrorCode, WorkflowDagNode, WorkflowRunEventEntry, WorkflowRunRecord } from '@taiji/shared'
+import type { Subagent, WorkflowDag, WorkflowDagErrorCode, WorkflowDagNode, WorkflowRunEventEntry, WorkflowRunRecord } from '@taiji/shared'
 
 /** Mock workflow fixture（11 条：wf-mock-001 既有 done + D8 十演员，全量入 's3' 托盘列表） */
 export const fixtureWorkflows: WorkflowRunRecord[] = [
@@ -202,7 +202,7 @@ export const fixtureWorkflows: WorkflowRunRecord[] = [
 ]
 
 /** Mock subagent fixture（E2E 验证托盘 subagent 面板渲染）[U6] legacy done 收窄出类型，用归一后两态词 */
-export const fixtureSubagents: SubagentRecord[] = [
+export const fixtureSubagents: Subagent[] = [
   {
     subagentId: 'sub-mock-001',
     sessionFile: null,
@@ -222,7 +222,7 @@ export const fixtureSubagents: SubagentRecord[] = [
 // completedAt（10:00 → 10:30），帧序与 agentCalls 逐 call 对得上。D8 起扩为
 // fixtureRunEventsByRun（runId → 行集），十演员各有最小事件行集。
 
-/** 事件行 timestamp 便捷锚（epoch ms，ISO 直读保持与 record 字段同源换算）。 */
+/** 事件行 timestamp 便捷锚（epoch ms，ISO 直读保持与子代理字段同源换算）。 */
 const at = (iso: string): number => Date.parse(iso)
 
 /** 相对偏移便捷（秒；行内 ts = 基准 + offset 秒 × 1000，避免散落四则运算）。 */

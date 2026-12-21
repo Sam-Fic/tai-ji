@@ -1,5 +1,6 @@
 /**
- * useQueueRows —— composer 队列区（QueueBubble）数据源与撤销/重试编排（投递所有权内核 u3c / D7）。
+ * useQueueRows —— composer 队列区（QueueBubble）数据源与撤销/重试编排（投递所有权内核 u3c / D7；
+ * 消息域收敛：字段 messageId + 失败重试 = 同内容重新提交）。
  *
  * **单一数据源**：队列条目 = `session.delivery` 状态帧派生视图（core `getDeliveryProjectionRef()`，
  * state topic last-value 全量快照）。随报文更新的旧通路已随内核迁移退役：
@@ -22,15 +23,18 @@
  *
  * × 撤销（V9/V10）：queued 态立即移除；投递中（pi 槽位）走内核 clear_queue 全收 → 标记识别
  * → 其余条目保持相对序重投（收回-重投复用对账器路径）。reply.cancelled=false = 不可撤
- * （已 delivered 或收回失败），提示「已投递不可撤」（§3.4），条目由对账器下轮兜底。
- * 撤销成功的全文 + segments 快照交 `deps.restoreDraft` 回输入框草稿（ADR-0043 Segment[] 模型）。
- * 并发撤销（双行连点 / 与对账器同帧）由 runtime 兑现移交表闭环（chat-flow-consistency Q1：
- * 他径兑现的 cancel 应答同样返回 cancelled:true 携带全文）。
+ * （已 delivered 或收回失败），提示「已投递不可撤」（§3.4）。撤销成功的全文 + segments
+ * 快照交 `deps.restoreDraft` 回输入框草稿（ADR-0043 Segment[] 模型）。并发撤销（双行连点 /
+ * 与对账器同帧）由 runtime 兑现移交表闭环（chat-flow-consistency Q1：他径兑现的 cancel 应答
+ * 同样返回 cancelled:true 携带全文）。
  *
- * 重试（§3.4 失败行）：failed 条目（两成因：受理失败 / 断连未确认）红色标识 + 重试钮 →
- * `delivery.resync` 单条重报；failed ≥2 时「重试全部」一次 resync 按显示序传全部 failedIds
- * （runtime 侧 requeue 保传入相对序，出站序 = 传入序；去重锚在 runtime，命中终态判重记录
- * 或 transcript 已送达的条目自动隐去）。
+ * 重试（§3.4 失败行；消息域收敛后口径）：重试钮入口按 failed 态派生（wire `failed` = runtime
+ * 侧帧装配按条目 `lastError` 在场派生，见 session-delivery-topic `frameStateOfEntry`——前端
+ * 读派生态即读 lastError 事实，不持第二状态源）。点击 = 先 `delivery.cancel` 取回失败条目
+ * 全文 + segments 快照（同时移除失败条目，防旧条目留队双投），再 `delivery.submit` 以同内容
+ * 重新提交（runtime 生成新 messageId = 新消息，幂等不由前端承诺）；submit 失败时全文回草稿
+ * （内容不丢）。前身 `delivery.resync` 重报链已退役——resync 收敛为「返回当前 pending 投影」
+ * 的对账只读通道，不再承担重试语义。
  *
  * ✎ 编辑（chat-flow-consistency D6）：行入口直通 deps.beginEdit（composer-shell 实现）——
  * 单锚定判定 → delivery.peek 取全文预填 + 锚定来源条目 id；发送时经 shell 分流通
@@ -52,11 +56,13 @@ import { useToast } from '@/composables/useToast'
 
 /** 队列区一行（展示侧所需最小字段；lane 只参与过滤不掉进行数据）。 */
 export interface QueueRow {
-  /** 内核条目 id = 乐观气泡 id（`u-<uuid>`），撤销/重试的对账锚 */
-  clientUuid: string
+  /** 内核条目 id = runtime messageId，撤销/重试/编辑的对账锚 */
+  messageId: string
   /** 文本预览（runtime 侧可能截断——**禁止当全文消费**；草稿恢复走 cancel reply 全文，D7） */
   preview: string
-  /** 内核条目态：queued（排队中）/ in-flight（投递中）/ failed（发送未确认，可重试） */
+  /** wire 四态：queued（排队中）/ delivering（投递中）/ failed（发送未确认，可重试）/
+   *  delivered（帧内窗口态，被谓词滤除）。failed = runtime 帧装配按条目 lastError 在场派生，
+   *  本态即失败事实的唯一可见载体（前端不持第二状态源）。 */
   state: DeliveryFrameEntry['state']
 }
 
@@ -91,6 +97,7 @@ export interface QueueRowsDeps {
   /**
    * 撤销（×）成功后把消息送回输入框草稿。空输入 → 按 segments 整段恢复（text + chips）；
    * 已有输入 → 追加不覆盖（用户正在输入的内容不丢）。实现见 composer-shell。
+   * 重试路径 submit 失败时同样经本注入兜底回草稿（内容不丢）。
    */
   restoreDraft: (payload: { text: string; segments?: Segment[] }) => void
   /**
@@ -100,12 +107,12 @@ export interface QueueRowsDeps {
    * 判定逻辑下沉 core queue-edit-anchor 双壳同源）。反馈（conflict toast / peek 失败提示）
    * 由实现方承担。
    */
-  beginEdit: (clientUuid: string) => void
+  beginEdit: (messageId: string) => void
 }
 
 /** per-session 展示态分区（ADR-0049 工厂分区；数据态不在此）。 */
 interface QueueUiPartition {
-  /** 会话级撤销单飞（Q10）：在途取消的 clientUuid；null = 无在途取消 */
+  /** 会话级撤销单飞（Q10）：在途取消/重试的条目 id；null = 无在途操作 */
   cancelling: string | null
 }
 
@@ -115,11 +122,11 @@ export function useQueueRows(
 ): {
   rows: ComputedRef<QueueRow[]>
   hint: ComputedRef<string>
-  onCancelEntry: (clientUuid: string) => Promise<void>
+  onCancelEntry: (messageId: string) => Promise<void>
   /** ✎ 编辑（chat-flow-consistency D6）：单锚定判定 + peek 预填 + 锚定登记（编排见 deps.beginEdit） */
-  onEditEntry: (clientUuid: string) => void
-  onRetryEntry: (clientUuid: string) => Promise<void>
-  /** 「重试全部失败项」（Q5）：failed ≥2 时由组件显示入口，一次 resync 按显示序传全部 ids */
+  onEditEntry: (messageId: string) => void
+  onRetryEntry: (messageId: string) => Promise<void>
+  /** 「重试全部失败项」（Q5）：failed ≥2 时由组件显示入口，按显示序逐条重试 */
   onRetryAllFailed: () => Promise<void>
 } {
   const { t } = useI18n()
@@ -133,7 +140,7 @@ export function useQueueRows(
     if (!sid) return []
     // preview 直用帧值（runtime 装配已剥标记截断，见文件头）——本层不做二次文本加工
     return deliveryQueueEntries(projection.value.get(sid) ?? []).map((e) => ({
-      clientUuid: e.clientUuid,
+      messageId: e.messageId,
       preview: e.preview,
       state: e.state,
     }))
@@ -151,23 +158,23 @@ export function useQueueRows(
     return t('panel.queueBubble.pendingHint')
   })
 
-  async function onCancelEntry(clientUuid: string): Promise<void> {
+  async function onCancelEntry(messageId: string): Promise<void> {
     const sid = sessionId.value
     if (!sid) return
     // 会话级撤销单飞（Q10，UX 防抖定位——正确性不依赖它，Q1 移交表已闭环并发撤销）：
-    // 本会话已有在途取消则忽略本次点击（防误触双击发两条 cancel RPC）；分区隔离 =
+    // 本会话已有在途取消/重试则忽略本次点击（防误触双击发两条 cancel RPC）；分区隔离 =
     // 不同会话的队列区互不阻塞。RPC 有界（delivery.cancel 挂 RPC 兜底超时），单飞不会
     // 永久卡死；忽略静默（防抖静默惯例，与移动壳 aria-disabled 同款）。复位锚定进入时
     // 捕获的分区引用（中途切 session 不误复位新分区，旧分区随 RPC 完成复位）。
     const partition = ui.current.value
     if (partition.cancelling !== null) return
-    partition.cancelling = clientUuid
+    partition.cancelling = messageId
     try {
       // 失败域拆分：cancelDelivery RPC / restoreDraft 回草稿是两个独立失败情形——混在一个 try
       // 会把「回草稿失败」误标成「撤销失败」（撤销已成功、行随 state 帧消失，文案与事实相反）。
       let reply: Awaited<ReturnType<typeof delivery.cancelDelivery>>
       try {
-        reply = await delivery.cancelDelivery(sid, clientUuid)
+        reply = await delivery.cancelDelivery(sid, messageId)
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
         toast.error(t('panel.queueBubble.cancelFailed', { msg }))
@@ -197,35 +204,61 @@ export function useQueueRows(
   }
 
   /** ✎ 编辑入口编排（D6）：行级入口直通壳层 beginEdit（单锚定/peek/预填全在壳层实现）。 */
-  function onEditEntry(clientUuid: string): void {
-    deps.beginEdit(clientUuid)
+  function onEditEntry(messageId: string): void {
+    deps.beginEdit(messageId)
   }
 
-  /** 批量重报（单条 / 全部失败两入口共用：sid 守卫 + RPC + 失败 toast 三件套）。 */
-  async function resyncDeliveryIds(ids: string[]): Promise<void> {
+  /**
+   * 失败行重试（消息域收敛口径）：两步编排——
+   * ① `delivery.cancel` 移除失败条目并取回全文 + segments 快照（失败条目仍是 pending，
+   *    cancel 恒可撤；先移除防旧条目留队与重投双投）；
+   * ② `delivery.submit` 同内容重新提交（runtime 生成新 messageId = 新消息，幂等不由前端
+   *    承诺）。② 失败时全文 + segments 回草稿兜底（内容不丢，用户可直接重发）。
+   */
+  async function onRetryEntry(messageId: string): Promise<void> {
     const sid = sessionId.value
     if (!sid) return
+    const partition = ui.current.value
+    if (partition.cancelling !== null) return
+    partition.cancelling = messageId
     try {
-      await delivery.resyncDelivery(sid, ids)
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      toast.error(t('panel.queueBubble.retryFailed', { msg }))
+      let reply: Awaited<ReturnType<typeof delivery.cancelDelivery>>
+      try {
+        reply = await delivery.cancelDelivery(sid, messageId)
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        toast.error(t('panel.queueBubble.retryFailed', { msg }))
+        return
+      }
+      if (!reply.cancelled) {
+        toast.error(reply.reason ? t('panel.queueBubble.cancelUnavailableWithReason', { reason: reply.reason }) : t('panel.queueBubble.cancelUnavailable'))
+        return
+      }
+      const content = reply.content ?? ''
+      if (!content.trim()) {
+        toast.error(t('panel.queueBubble.restoreContentMissing'))
+        return
+      }
+      try {
+        await delivery.submitDelivery(sid, content, undefined, reply.segments)
+      } catch (e) {
+        // 重新提交失败：条目已撤、新条目未受理——全文回草稿兜底（内容不丢）
+        deps.restoreDraft({ text: content, segments: reply.segments })
+        const msg = e instanceof Error ? e.message : String(e)
+        toast.error(t('panel.queueBubble.retryFailed', { msg }))
+      }
+    } finally {
+      partition.cancelling = null
     }
   }
 
-  async function onRetryEntry(clientUuid: string): Promise<void> {
-    // 单条重报：去重 anchor 在 runtime（终态判重记录 + transcript 预检），已投递的条目
-    // 在 reply.deduped 命中并经随后到达的 session.delivery 快照帧从队列区隐去——renderer
-    // 不本地改派生视图（单源）。
-    await resyncDeliveryIds([clientUuid])
-  }
-
+  /** 「重试全部失败项」（Q5）：按显示序（failed 置顶序）逐条走单条重试编排（顺序即提交序）。 */
   async function onRetryAllFailed(): Promise<void> {
-    const failedIds = rows.value.filter((r) => r.state === 'failed').map((r) => r.clientUuid)
+    const failedIds = rows.value.filter((r) => r.state === 'failed').map((r) => r.messageId)
     if (failedIds.length === 0) return
-    // 批量重报一次 RPC（Q5）：ids 按显示序传入（= failed 组内帧序），runtime requeue
-    // 按传入相对序插队首 → 出站序 = 传入序（消除逐条重试在同出站窗口积压时的倒排）。
-    await resyncDeliveryIds(failedIds)
+    for (const id of failedIds) {
+      await onRetryEntry(id)
+    }
   }
 
   return {

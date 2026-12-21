@@ -4,9 +4,9 @@
  *   oversize 分流（v1 巨文件时代会话，>32MB）——32MB 预检与 oversize 语义退役至
  *   此专属。行为冻结：预检/降级/错误分级语义保持改造前逐字不变；
  * - 新路径冷启动流式扫描 scanRecordFamilyEntriesFromSessionFile：按块读 + 行预过滤
- *   + 仅 record 族与 plan-state 条目进结果（[U5 plan 冷路径归一 D6] 起 plan-state 条目
- *   同批进产出——getPlanState 冷启动派生的喂数通道；不整串物化、不解析全部对话行），
- *   journal 派生视图的 entry 源冷启动专用（events-projection.ts 消费）。
+ *   + 仅子代理族与 plan-state 条目进结果（[U5 plan 冷路径归一 D6] 起 plan-state 条目
+ *   同批进产出——getPlanState 冷启动派生的喂数通道；不整串落盘、不解析全部对话行），
+ *   运行日志派生视图的 entry 源冷启动专用（events-projection.ts 消费）。
  *
  * subagent-extractor 与 workflow-extractor 的文件读取骨架此前逐字复制（statSync 预检 →
  * oversize 降级 warn → readFileSync → parseJsonl → entry 扫描），两份漂移即行为分叉；
@@ -29,14 +29,14 @@ import {
 } from '@zhushanwen/subagent-core'
 import { PLAN_STATE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
-/** extract*FromSessionFile 的结果形状：records + oversize 正交降级标志（不往 records
+/** extract*FromSessionFile 的结果形状：子代理 + oversize 正交降级标志（不往子代理
  * 里塞哨兵记录；正交字段先例 = HistoryFileReadResult {messages, truncated} /
  * traceEntries source:'oversize'）。 */
 export interface SessionFileExtraction<T> {
   /** 派生记录列表；oversize 时恒空数组（不做尾读部分提取——extractor 是全文扫描
    * 语义，部分提取的记录缺失面难界定，memory-leak-remediation 三审 INFO-3） */
   records: T[]
-  /** 主 session JSONL 超预检阈值的降级标记（true = 未读文件，records 为降级空列表） */
+  /** 主 session JSONL 超预检阈值的降级标记（true = 未读文件，子代理为降级空列表） */
   oversize: boolean
 }
 
@@ -93,7 +93,7 @@ export function extractRecordsFromSessionFile<T>(
 
 /**
  * 行预过滤线索（substring 先行，命中才 JSON.parse——会话文件主体是对话 entry，
- * record 族条目是稀疏少数；线索取宽：误命中无害，解析后由扫描器形状过滤；
+ * 子代理族条目是稀疏少数；线索取宽：误命中无害，解析后由扫描器形状过滤；
  * 漏命中有害：记录消失）。覆盖 v1/v2 条目族 + legacy 解析所需的 message/
  * session/bg-notify 形态。
  */
@@ -115,14 +115,14 @@ const LINE_FEED_BYTE = 0x0a
 /** 残行缓冲的容量倍增系数（逐块追加 O(1) 摊销——超长行不产生逐块全量拷贝）。 */
 const PENDING_GROWTH_FACTOR = 2
 
-/** 流式扫描结果：record 族 entry 列表 + 续读游标（[U1 续读化] 游标登记点）。 */
+/** 流式扫描结果：子代理族 entry 列表 + 续读游标（[U1 续读化] 游标登记点）。 */
 export interface RecordFamilyScanResult {
   entries: unknown[]
   /**
    * 扫描到达的字节偏移（下一轮续读起点，恒落在完整行边界——末段无尾随换行的残行
    * 不计入，等下次拼齐；恰无尾随换行的完整末行例外：可整体解析即消费，游标推进到
    * EOF）。append-only 前提下游标只经实际读取推进，size 与游标相等
-   * 即「已读到文件尾」（零重算核对判据，见 session-records 续读核对）。
+   * 即「已读到文件尾」（零重算核对判据，见 session-子代理续读核对）。
    */
   nextOffset: number
   /** true = 文件 size 小于 startOffset（截断/重写形态——调用方唯一应整体重建的场景）。 */
@@ -135,23 +135,23 @@ export interface RecordFamilyScanResult {
 }
 
 /**
- * 主 session 文件的 record 族条目流式扫描（journal 派生视图的 entry 源喂入面；
+ * 主 session 文件的子代理族条目流式扫描（运行日志派生视图的 entry 源喂入面；
  * [U1 续读化] 起点参数化——startOffset 缺省 0 = 冷启动全量，>0 = 从已读游标续读
  * 增量段）。append-only 前提（AS1）下 startOffset 处恒为行边界（游标只在读完
  * 文件时登记），续读段首行即完整行。
  *
  * [U3 分片扫描] opts.maxBytes = 单片软预算：本片最多推进的字节量（到完整行边界即
  * 停，hasMore: true）。异步整建/续读任务按片调度（片间让出事件循环——单片同步块
- * 有界，预算语义见 session-records QUERY_SYNC_BUDGET_BYTES）。软预算在行尾兑现：
+ * 有界，预算语义见 session-子代理 QUERY_SYNC_BUDGET_BYTES）。软预算在行尾兑现：
  * 残行跨预算时本片推进到该行末尾（超支 ≤ 一行；会话行无 MB 级形态，登记为边界
  * 语义非风险）。缺省 = 单片读全程（既有语义不变）。
  *
- * 与上方全文兼容路径的区别：按块读 + 行预过滤 + 仅 record 族 entry 进结果。
+ * 与上方全文兼容路径的区别：按块读 + 行预过滤 + 仅子代理族 entry 进结果。
  * 返回 null = 扫描字节上界外（v1 巨文件时代会话 / stat 与读之间增长超界的竞态
  * 防御）——调用方回落旧格式惰性兼容读路径，游标不得登记。
  *
  * ENOENT / 打开失败 → 空条目、游标原地不动（pi session 文件延迟写入的合法窗口，
- * 与既有骨架分级一致：缺文件必然无 record；归零会诱导上层把重写后的文件当增量续读）。
+ * 与既有骨架分级一致：缺文件必然无子代理；归零会诱导上层把重写后的文件当增量续读）。
  *
  * 实现注：残行按字节（Buffer）拼接、完整行区按 0x0A 切分后逐行 utf8 解码——
  * 分片中途退出需要字节级行边界定位（nextOffset 恒行边界的载体）；UTF-8 多字节
@@ -295,14 +295,14 @@ function collectRecordFamilyLine(filePath: string, line: string, entries: unknow
 }
 
 /**
- * [U3 异步读入通道] record 族条目分片扫描生成器：每片 ≤ segmentBudgetBytes（软预算，
+ * [U3 异步读入通道] 子代理族条目分片扫描生成器：每片 ≤ segmentBudgetBytes（软预算，
  * 行边界停），片间经 setTimeout(0) 让出事件循环（macrotask 切片——后续片在下一次事件
  * 循环空闲时执行，查询应答与 /health 等请求可交错；vitest fake timers 可确定性驱动）。
  * 到文件尾（或 truncated / 超界 null）即止，不追任务执行期间的新追加——游标推进到
- * 扫描时点 EOF，剩余增量留给下一轮核对（收敛语义，见 session-records 异步读入任务）。
+ * 扫描时点 EOF，剩余增量留给下一轮核对（收敛语义，见 session-子代理异步读入任务）。
  *
  * 单源义务：分片调度节奏（片大小与让出原语）只有这一份——异步整建（events-projection
- * buildInSegments）与超预算续读（session-records 异步任务）两个消费方共用，防两处漂移。
+ * buildInSegments）与超预算续读（session-子代理异步任务）两个消费方共用，防两处漂移。
  */
 export async function* scanRecordFamilyInSegments(
   filePath: string,

@@ -51,7 +51,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   getCommands: vi.fn().mockResolvedValue({ commands: [] }),
   getSubagents: vi.fn().mockResolvedValue([]),
   getWorkflows: vi.fn().mockResolvedValue([]),
-  getAgentCallHistory: vi.fn().mockResolvedValue([]),
 }))
 vi.mock('@taiji/core/transport/api/domains/file', () => ({ tree: vi.fn().mockResolvedValue({}) }))
 vi.mock('@taiji/core/transport/api/domains/git', () => ({ status: vi.fn().mockResolvedValue({}) }))

@@ -44,7 +44,7 @@ describe("killAllActiveChildren 三分类记账", () => {
 
     expect(tally.killed).toEqual(["rec-killed"]);
     expect(tally.finished).toEqual(["rec-exited"]);
-    expect(tally.leaked).toEqual([{ recordId: "rec-leaked", pid: 7777, reason: "permission-denied" }]);
+    expect(tally.leaked).toEqual([{ subagentId: "rec-leaked", pid: 7777, reason: "permission-denied" }]);
   });
 
   it("kill 返回 false + 探针复核确证已死（ESRCH）→ already-dead 落 finished 分类（等价成功）", async () => {
@@ -72,7 +72,7 @@ describe("killAllActiveChildren 三分类记账", () => {
     try {
       registerActiveChild("rec-undet", fakeChild({ killImpl: () => false }));
       const tally = await killAllActiveChildren();
-      expect(tally.leaked).toEqual([{ recordId: "rec-undet", pid: 7777, reason: "undetermined" }]);
+      expect(tally.leaked).toEqual([{ subagentId: "rec-undet", pid: 7777, reason: "undetermined" }]);
     } finally {
       probe.mockRestore();
     }
@@ -90,7 +90,7 @@ describe("killAllActiveChildren 三分类记账", () => {
     registerActiveChild("rec-killed-after", fakeChild());
 
     const tally = await killAllActiveChildren();
-    expect(tally.leaked.map((l) => l.recordId)).toEqual(["rec-leak-first"]);
+    expect(tally.leaked.map((l) => l.subagentId)).toEqual(["rec-leak-first"]);
     expect(tally.killed).toEqual(["rec-killed-after"]);
   });
 });

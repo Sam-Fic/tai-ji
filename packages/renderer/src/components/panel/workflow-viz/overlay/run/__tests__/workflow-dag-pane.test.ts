@@ -121,8 +121,8 @@ describe('WorkflowDagPane', () => {
   it('未归属实例行点击（事件委托）→ 上抛对应 call；非行点击不上抛', async () => {
     const unattributed = makeRun({
       agentCalls: [
-        { id: 2, agent: 'ghost-a', status: 'done', memberRecordId: 'rec-2' },
-        { id: 5, agent: 'ghost-b', status: 'done', memberRecordId: 'rec-5' },
+        { id: 2, agent: 'ghost-a', status: 'done', memberSubagentId: 'rec-2' },
+        { id: 5, agent: 'ghost-b', status: 'done', memberSubagentId: 'rec-5' },
       ],
     })
     const wrapper = mount(WorkflowDagPane, {

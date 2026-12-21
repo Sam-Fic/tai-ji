@@ -36,7 +36,7 @@ export function createPiDeliveryPortHost(
 			pi.appendEntry(customType, data);
 		},
 		readSessionEntries: () => ctx.sessionManager.getEntries(),
-		isIdle: () => ctx.isIdle(),
+		sessionId: () => ctx.sessionManager.getSessionId(),
 		sendMessage: (message, portOptions) => {
 			pi.sendMessage(message, { triggerTurn: true, deliverAs: portOptions.deliverAs });
 		},

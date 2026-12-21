@@ -144,7 +144,7 @@ export function extractImpls(path, src) {
   }
   for (const m of code.matchAll(new RegExp(`:data-testid="([^"]*)"`, "g"))) {
     for (const lit of m[1].matchAll(new RegExp(`'(${TESTID_CHARS}+)'`, "g"))) record(exact, lit[1]);
-    // 与规则 2 形态重叠时重复记录同一文件（record 无去重）——只影响 files 清单展示，不影响判定
+    // 与规则 2 形态重叠时重复记录同一文件（子代理无去重）——只影响 files 清单展示，不影响判定
     for (const tpl of m[1].matchAll(new RegExp("`(" + TESTID_CHARS + "+)\\$\\{", "g"))) record(prefix, tpl[1]);
   }
   // 规则 4：逐项属性回调对象字面量（'data-testid': ... 形态，itemAttrs / optionAttrs 消费方）

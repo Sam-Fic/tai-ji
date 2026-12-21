@@ -36,7 +36,7 @@ const STREAM_FLUSH_MS = 100;
  *
  * flush 把 buffer 累积全文 split 后经 setWidget RPC 通道整包发送——长输出 subagent
  * （数百 KB）下每 100ms 一次 O(当前总量) 的序列化+传输，累计 O(n²)。widget 是实时
- * 预览（完整输出在 record/eventLog 与 session 文件），只保留尾部行即可；超限时以
+ * 预览（完整输出在子代理/eventLog 与 session 文件），只保留尾部行即可；超限时以
  * 一行 truncated 提示替代被裁掉的头部。 */
 const MAX_WIDGET_LINES = 200;
 
@@ -118,7 +118,7 @@ export class SubagentStream {
  * 表达「runtime transport 生效」与「runtime tee 可用」（D6：托管态 spawn 必开
  * fd3 mirror）。
  *
- * env/mode 显式入参而非内部读 process.env：调用方语义（本 record 的宿主形态）一次
+ * env/mode 显式入参而非内部读 process.env：调用方语义（本子代理的宿主形态）一次
  * 确定，测试可注入，函数保持纯判定。
  */
 export function createBackgroundStream(

@@ -4,9 +4,10 @@
  * 可观察输出同为「session 级状态向 renderer 发布」）。
  *
  * 上半（快照派生视图族，原 Facade 方法族逐字随迁）：per-session ReplicatedState 实例组
- * （四实例：thinkingLevel / modelId / usage / commands）的注册与播种、三条 fetch 窄访问器
- * （get_state / get_session_stats / get_commands，fetch 成功后挂钩发布
- * context.update / session.commands / session.state_changed——「派生一次」，W12/D7）。
+ * （三实例：scalars 单快照 / usage / commands；message-domain 改造）的注册与播种、三条 fetch 窄访问器
+ * （get_state / get_session_stats / get_commands，快照应用后经 onApplied 同步发布
+ * context.update / session.commands / session.state_changed——「派生一次」，W12/D7；
+ * 发布与快照应用同拍，无定时器垫拍、无 diff 基线）。
  *
  * 下半（context/usage 副作用域，原 Facade 方法逐字随迁）：事件链路副作用
  * （applyContextUpdate 事件只失效 / handleTurnUsageSideEffects turn_end 兜底 /
@@ -17,7 +18,7 @@
  *
  * 订阅接线（S5 核心，设计 D2②「换订阅者」）：onSessionRegistered 订阅者从 Facade
  * 换为本模块自身——组装根（Facade 构造器）先调 subscribe(lifecycle)，播种先于
- * record 注册与 reconciler 对账（lifecycle 按订阅顺序同步直发，扇出不设异常隔离）。
+ * 子代理注册与 reconciler 对账（lifecycle 按订阅顺序同步直发，扇出不设异常隔离）。
  * 销毁侧无事件——onSessionDisposed 由 Facade removeSessionEntry 第 12 步直调
  * （与 TraceSync.onSessionDisposed 并列）。
  *
@@ -32,12 +33,10 @@ import type { IManagedSessionView } from './types.js'
 import { applySessionOccupancyTransition } from './event-interpreter.js'
 import { ReplicatedState } from './replicated-state.js'
 import {
-  createThinkingLevelStateConfig,
-  createModelIdStateConfig,
+  createSessionScalarsStateConfig,
   createUsageStateConfig,
   createCommandsStateConfig,
-  type ThinkingLevelSnapshot,
-  type ModelIdSnapshot,
+  type SessionScalarsSnapshot,
   type UsageSnapshot,
   type CommandsSnapshot,
 } from './replicated-states.config.js'
@@ -66,10 +65,13 @@ const PERCENT_MULTIPLIER = 100
 const PERCENT_CAP = 100
 
 /**
- * per-session ReplicatedState 实例组（W7 + W8 data-source-governance，四实例）。
+ * per-session ReplicatedState 实例组（W7 + W8 data-source-governance + message-domain
+ * 单快照改造，三实例）。
  *
- * thinkingLevel / modelId（W7）：快照唯一来源 get_state，失效源分别是
- * thinking_level_changed / switchModel RPC 响应。
+ * scalars（message-domain 改造，原 W7 thinkingLevel / modelId 双实例退场）：单快照实例，
+ * 快照唯一来源 get_state（一次拉取同时覆盖 modelId + thinkingLevel 两字段），失效源 =
+ * thinking_level_changed 事件 + setThinkingLevel / switchModel RPC 响应（任一字段失效拉
+ * 整快照，另一字段经 ownerSnapshotMerge spread 保持当前值）。
  * usage（W8 + W10 收编）：快照唯一来源 get_session_stats().contextUsage，失效源 = context
  * 相关事件 turn_end / agent_end / compaction（汇聚于 applyContextUpdate）+ restore 拉取
  * （fetchContext）+ switchModel RPC（contextWindow 随模型变化）。W10 起五写点全部收编：
@@ -80,19 +82,17 @@ const PERCENT_CAP = 100
  * （激活发布 + renderer 主动查询，查询即失效）。
  * 事件与 RPC 响应永不直接写实例数据（只 markDirty）。session.thinkingLevel /
  * modelId 会话字段缓存是登记的永久双写形态（PR #185 S2 裁决，2026-08-20，登记表
- * #4/#5 修订）：播种 refetch 三实例异步竞速 + get_state 失败退避（1s/5s/15s）窗口内
- * 快照未就绪，state_changed 组合派生视图 fallback 读该缓存；toSummary（session 列表）
- * 亦消费该字段。usage 双写已终结（W10）。
+ * #4/#5 修订）：播种 refetch 异步拉取 + get_state 失败退避窗口内快照未就绪，
+ * state_changed 组合派生视图 fallback 读该缓存；toSummary（session 列表）亦消费该字段。
+ * usage 双写已终结（W10）。
  *
  * [HISTORICAL] label / queue 深度两实例已撤销（PR #185 data-governance review MF1/MF2，
- * 2026-08-20）：两实例 .get() 生产零消费，markDirty 触发的防抖 get_state 拉取纯浪费 RPC，
+ * 2026-08-20）：两实例 .get() 生产零消费，markDirty 触发的拉取纯浪费 RPC，
  * 真值路径分别是 session_info_changed 事件直写 setLabelCache（label 唯一真值源）与
  * queue_update 帧内 pendingMessageCount（= pi 队列深度推送派生视图，renderer 对账直读帧值）。
- * 「完成 W7/W8 发布通道」属新功能开发，不在 review 修复范畴，按登记表 #1/#6 修订记录在案。
  */
 export interface SessionReplicatedStates {
-  thinkingLevel: ReplicatedState<ThinkingLevelSnapshot>
-  modelId: ReplicatedState<ModelIdSnapshot>
+  scalars: ReplicatedState<SessionScalarsSnapshot>
   usage: ReplicatedState<UsageSnapshot>
   commands: ReplicatedState<CommandsSnapshot>
 }
@@ -135,21 +135,6 @@ export interface SessionStateProjectionDeps {
 }
 
 /**
- * D1（context-consistency Phase 1）：get_session_stats 响应是否为「合法无值」派生视图。
- * 与 createUsageStateConfig.fetchSnapshot 的派生视图口径镜像对齐：
- * - stats / stats.contextUsage 非对象 = 协议异常（fetchSnapshot 会 throw WireSnapshotSchemaError，
- *   实例退避重试）——fetch 未成功，不发占位帧，返回 false；
- * - contextUsage.tokens 非 number（pi tokens=null，compact 后无新 turn）= 空快照 {}——
- *   合法无值，返回 true。
- */
-function isUsageNoValueProjection(stats: Record<string, unknown> | undefined): boolean {
-  if (typeof stats !== 'object' || stats === null) return false
-  const cu = stats.contextUsage
-  if (typeof cu !== 'object' || cu === null) return false
-  return typeof (cu as Record<string, unknown>).tokens !== 'number'
-}
-
-/**
  * cu.tokens 的窄读：number → 真值；其余（null / 缺失 / cu 非对象）→ undefined。
  * fetch 挂钩与 fetchContext 共用的「pi 真值到达」判定基准（真值到达即清压缩估算）。
  */
@@ -173,9 +158,9 @@ function readContextUsageWindow(stats: Record<string, unknown> | undefined): num
 }
 
 /**
- * W12：state_changed 组合派生视图的 diff 基线形状（2 字段；sessionId 是 map key 恒同值，不参与 diff）。
- * buildStateChangedPayload 产出的 payload 含 sessionId 字段，结构上是本形状的超集，可直接入基线。
- * D1：usage 三字段已从基线删除（协议收敛，payload 不再携带 usage）。
+ * W12：session.state_changed 组合派生视图 payload 的字段域（modelId + thinkingLevel；
+ * sessionId 是 map key 恒同值，不属派生字段）。buildStateChangedPayload 产出的 payload 含
+ * sessionId 字段，结构上是本形状的超集。D1：usage 三字段已从基线删除（协议收敛，payload 不再携带 usage）。
  */
 interface SessionStateChangedBaseline {
   modelId: string
@@ -183,7 +168,7 @@ interface SessionStateChangedBaseline {
 }
 
 /**
- * W12：modelId / thinkingLevel 两实例快照 → session.state_changed 组合派生视图 payload。
+ * W12：标量快照（scalars 单快照，message-domain 改造）→ session.state_changed 组合派生视图 payload。
  * 快照缺失字段 fallback 双写缓存（session.modelId / thinkingLevel）——登记的永久形态
  * （PR #185 S2 裁决，2026-08-20）：播种 refetch 异步竞速 + 失败退避窗口内 .get() 为
  * undefined，缓存兜底（写方 = switchModel / setThinkingLevel RPC 成功后直写）。
@@ -197,30 +182,19 @@ function buildStateChangedPayload(
 ): SessionStateChangedBaseline & { sessionId: string } {
   return {
     sessionId,
-    modelId: states.modelId.get()?.modelId ?? session.modelId,
-    thinkingLevel: states.thinkingLevel.get()?.thinkingLevel ?? session.thinkingLevel,
+    modelId: states.scalars.get()?.modelId ?? session.modelId,
+    thinkingLevel: states.scalars.get()?.thinkingLevel ?? session.thinkingLevel,
   }
-}
-
-/**
- * W12：state_changed 组合派生视图的 diff 判定（2 字段全等 → 同值组合不重复发帧）。
- * thinkingLevel 的 30s 周期兜底重新拉取会高频触发发布挂钩，靠本判定抑制重复帧。
- */
-function stateChangedPayloadEquals(a: SessionStateChangedBaseline, b: SessionStateChangedBaseline): boolean {
-  return a.modelId === b.modelId
-    && a.thinkingLevel === b.thinkingLevel
 }
 
 export class SessionStateProjection {
   /**
-   * W7/W8：per-session ReplicatedState 实例组（四实例：thinkingLevel / modelId /
-   * usage / commands）。Map 分区（ADR-0049）：注册点 onSessionRegistered（S5 起本模块
+   * W7/W8 + message-domain 单快照改造：per-session ReplicatedState 实例组（三实例：
+   * scalars / usage / commands）。Map 分区（ADR-0049）：注册点 onSessionRegistered（S5 起本模块
    * 订阅接线，create/restore/fork 三入口汇聚），销毁点 onSessionDisposed（主动删 +
-   * 进程退出汇聚，dispose 停防抖/退避/周期兜底全部定时器）。
+   * 进程退出汇聚，dispose 即停拉取语义）。
    */
   private readonly replicatedStates = new Map<string, SessionReplicatedStates>()
-  /** W12：state_changed 组合派生视图的 diff 基线（per-session，onSessionDisposed 一并清除）。 */
-  private readonly lastPublishedStateChanged = new Map<string, SessionStateChangedBaseline>()
   /**
    * 压缩后上下文用量估算（per-session，tokens）。压缩落盘后、压缩后首个 assistant 响应前，
    * pi get_session_stats.contextUsage.tokens 返回 null（pi 实装锚点：dist/core/agent-session.js
@@ -238,7 +212,7 @@ export class SessionStateProjection {
   /**
    * W2：按会话 id 的权威状态查询薄服务（session.getState 后端）。构造期固定（deps 全部
    * 只读、无状态），并绑定为进程实例供 transport 读（模块槽 getSessionStateQuery）。
-   * 与 replicatedStates 的分工：实例组是**活会话**的模型/档位事实源（含失效与防抖），
+   * 与 replicatedStates 的分工：实例组是**活会话**的模型/档位事实源（含失效与拉取），
    * 本查询服务只做「活读快照 / 冷读文件」的分派，自身无定时器、无 dirty、不 spawn。
    */
   readonly stateQuery: SessionStateQuery
@@ -283,12 +257,12 @@ export class SessionStateProjection {
 
   /**
    * 组装期订阅接线（S5/D2②「换订阅者」）：向 lifecycle 注册本模块的播种 handler。
-   * 必须先于其余订阅者（record 注册 / reconciler）注册——lifecycle 按订阅顺序同步
+   * 必须先于其余订阅者（子代理注册 / reconciler）注册——lifecycle 按订阅顺序同步
    * 直发，播种先于对账 = 迁移前 Facade 订阅体内顺序逐一等价。
    */
   subscribe(source: SessionRegisteredSource): void {
     source.onSessionRegistered((sessionId) => {
-      // W7：注册 per-session 标量实例并播种首份快照（create/restore/fork 三入口的汇聚点）。
+      // W7：注册 per-session 实例组并播种首份快照（create/restore/fork 三入口的汇聚点）。
       // 播种走 refetch 立即拉取——session 激活后 renderer 要消费的 session 级状态必须主动拉取
       //（Runtime broadcast 时序竞争 [HISTORICAL]，架构约定）。
       // W12：session.commands 的激活发布不再单独直连 RPC（旧 fetchAndBroadcastCommands 已删），
@@ -314,11 +288,12 @@ export class SessionStateProjection {
    * 处理 context.update（pi agent_end/turn_end 推送 inputTokens + totalTokens）。session 级状态单一 owner。
    * index.ts onContextUpdate 经 Facade 一行委托仅调本方法。
    *
-   * W12（data-source-governance P1.5）：事件只做失效——usage markDirty 后防抖重新拉取
-   * get_session_stats，快照应用后经 fetchSessionStatsSnapshot 的挂钩发布 context.update
+   * W12（data-source-governance P1.5）：事件只做失效——usage markDirty 重新拉取
+   * get_session_stats，快照应用后经 onApplied 挂钩发布 context.update
    * （payload 全字段来自 usage 实例快照），旧「事件即时值 + resolver 窗口重算再转发」的
    * 事件直写中间层已删（plan W12 步骤 3）。事件参数不再进任何 payload；发布延迟 =
-   * 防抖窗口 + 快照 RPC（毫秒级），防抖到点收敛的 pi 权威 percent 与事件即时值同源同值
+   * 快照 RPC（毫秒级；message-domain 改造后无防抖窗口，在途失效由实例合并），收敛的
+   * pi 权威 percent 与事件即时值同源同值
    * （event-adapter 翻译层同源直出，W10 论证），last-value 不因切换漂移。
    *
    * W10 owner 结构（五写点全部只做 usage 实例 markDirty，实例 fetch get_session_stats 是
@@ -327,7 +302,7 @@ export class SessionStateProjection {
    * 权威值（结构自愈，见 switchModel 注释的 W10 段）。
    */
   applyContextUpdate(sessionId: string, _inputTokens: number, _totalTokens?: number): void {
-    // usage 失效（事件只做失效——markDirty 置 dirty + 防抖重新拉取 get_session_stats 快照，
+    // usage 失效（事件只做失效——markDirty 置 dirty + 重新拉取 get_session_stats 快照，
     // usage 实例唯一数据写路径）。0 值事件同样失效（与 W10 行为一致：失效在旧 0 值门控之前）。
     this.replicatedStates.get(sessionId)?.usage.markDirty()
   }
@@ -337,7 +312,7 @@ export class SessionStateProjection {
    * compaction_end 的 result.estimatedTokensAfter（pi 自算）与 smart-context 后台落盘信号的
    * tokensAfter（扩展按 pi 同款公式在落盘现场估算，分量 = system 上下文 + 压缩摘要 + 保留段）。
    *
-   * 登记后 markDirty usage：防抖到点重新拉取 get_session_stats，pi 仍无值（tokens=null，
+   * 登记后 markDirty usage：重新拉取 get_session_stats，pi 仍无值（tokens=null，
    * 压缩后首个 assistant 响应前的窗口）时发布挂钩改发估算帧（见 fetchSessionStatsSnapshot），
    * 替代无值占位帧（前端把无值渲染成「已用 0」）。非正数 / 非有限值不登记（无意义估算，
    * 维持占位帧语义）。新压缩覆盖旧估算（最新压缩的投影才是当前上下文的推算基准）。
@@ -452,8 +427,8 @@ export class SessionStateProjection {
   /**
    * 拉取上下文用量并触发广播（restoreSession / forkSession 兜底用）。
    *
-   * W12：广播职责归 usage fetch 挂钩（publishContextFromSnapshot）——本方法只做「查询即
-   * 失效」（fetchContext 内 markDirty → 防抖重新拉取 → 快照应用后挂钩发布）。fetchContext 返回
+   * W12：广播职责归 usage fetch 挂钩（usage onApplied → publishContextOnApplied）——本方法只做「查询即
+   * 失效」（fetchContext 内 markDirty → 重新拉取 → 快照应用后挂钩发布）。fetchContext 返回
    * null（compact 后无值）时不失效，快照保持旧值——对齐旧「null 不广播」语义。
    * 注意：挂钩发布的广播可能早于前端订阅新 sessionId 通道（时序竞争，见架构约定 #7），
    * 前端 useContextUsage composable 的恢复路径（每次切入视图拉 session.getContext）保证到达。
@@ -471,53 +446,52 @@ export class SessionStateProjection {
   // ── 快照派生视图族（原 Facade 私有方法族逐字随迁）──
 
   /**
-   * W7/W8：注册 per-session 实例组（四实例）并 refetch 播种。
+   * W7/W8 + message-domain 单快照改造：注册 per-session 实例组（三实例）并 refetch 播种。
    * 配置即登记表条目（replicated-states.config.ts）；fetch 统一走窄访问器（fetchStateSnapshot /
    * fetchSessionStatsSnapshot / fetchCommandsSnapshot，复用 rpc-client 对应方法）。
-   * 幂等注册（同 id 重复注册先 dispose 旧实例，防定时器泄漏）。
+   * 发布挂 onApplied（快照应用后同步执行，无定时器垫拍、无 diff 基线）：scalars →
+   * state_changed、usage → context.update（无值态占位/估算帧）、commands → session.commands。
+   * 幂等注册（同 id 重复注册先 dispose 旧实例）。
    */
   registerReplicatedStates(sessionId: string): SessionReplicatedStates {
     const existing = this.replicatedStates.get(sessionId)
     if (existing) {
-      existing.thinkingLevel.dispose()
-      existing.modelId.dispose()
+      existing.scalars.dispose()
       existing.usage.dispose()
       existing.commands.dispose()
     }
-    // W12：modelId / thinkingLevel 的 fetch 走带 state_changed 发布挂钩的包装（快照应用后
-    // 组合派生视图）；usage / commands 的 fetch 各自带发布挂钩（fetchSessionStatsSnapshot /
-    // fetchCommandsSnapshot），无需裸 fetchState。
     // [code-harden RT-4#3] diagnosticLabel：实例身份进失败 warn 日志（字段域 + sessionId），
     // 快照退避/耗尽不再零线索。
-    const fetchStateForStateChanged = () => this.fetchStateSnapshotWithStatePublish(sessionId)
+    // usage 无值窗口中转：fetchSessionStatsSnapshot 每次成功 fetch 更新（pi 随附
+    // contextWindow），usage 的 onApplied 在无值态发估算/占位帧时读它——真值帧不消费。
+    // 生命周期 = 本次注册的闭包（幂等注册换新实例时随旧闭包一起废弃）。
+    const usageWindowRef: { window: number | undefined } = { window: undefined }
     const states: SessionReplicatedStates = {
-      thinkingLevel: new ReplicatedState({
-        ...createThinkingLevelStateConfig(fetchStateForStateChanged),
-        diagnosticLabel: `thinkingLevel(${sessionId})`,
-      }),
-      modelId: new ReplicatedState({
-        ...createModelIdStateConfig(fetchStateForStateChanged),
-        diagnosticLabel: `modelId(${sessionId})`,
+      scalars: new ReplicatedState({
+        ...createSessionScalarsStateConfig(() => this.fetchStateSnapshot(sessionId)),
+        onApplied: () => this.publishStateChangedFromSnapshot(sessionId),
+        diagnosticLabel: `scalars(${sessionId})`,
       }),
       usage: new ReplicatedState({
-        ...createUsageStateConfig(() => this.fetchSessionStatsSnapshot(sessionId)),
+        ...createUsageStateConfig(() => this.fetchSessionStatsSnapshot(sessionId, usageWindowRef)),
+        onApplied: (applied) => this.publishContextOnApplied(sessionId, applied, usageWindowRef.window),
         diagnosticLabel: `usage(${sessionId})`,
       }),
       commands: new ReplicatedState({
         ...createCommandsStateConfig(() => this.fetchCommandsSnapshot(sessionId)),
+        onApplied: () => this.publishCommandsSnapshot(sessionId),
         diagnosticLabel: `commands(${sessionId})`,
       }),
     }
     this.replicatedStates.set(sessionId, states)
-    states.thinkingLevel.refetch()
-    states.modelId.refetch()
+    states.scalars.refetch()
     states.usage.refetch()
     states.commands.refetch()
     return states
   }
 
   /**
-   * W7：get_state 快照拉取——thinkingLevel / modelId 实例的唯一 fetch 入口
+   * W7：get_state 快照拉取——scalars 单快照实例的唯一 fetch 入口
    * （复用 rpc-client getState）。无活跃 client 时抛错 → 实例按快照失败处理（退避重试 +
    * 保留旧值，W6 核心不变量 2）。
    */
@@ -533,11 +507,11 @@ export class SessionStateProjection {
    * W8：get_session_stats 快照拉取——usage 实例的唯一 fetch 入口（复用 rpc-client
    * getSessionStats）。无活跃 client 抛错 → 实例按快照失败退避重试 + 保留旧值。
    *
-   * W12：fetch 成功后排一次 context.update 发布（setTimeout 0 宏任务——fetch promise
-   * resolve 后 doFetch 的 applySnapshot 在微任务链上先于宏任务执行，发布读到的必是已应用
-   * 快照）。播种 refetch / context 事件失效（applyContextUpdate）/ fetchContext 查询失效 /
-   * switchModel 失效的每次 fetch 都经本入口 ⇒ stateSnapshot 的 context last-value 恒 ==
-   * owner 快照（「派生一次」，D7）。fetch 失败（throw）不发布——快照未变。
+   * W12：发布归 usage 实例的 onApplied（快照应用后同步执行 publishContextOnApplied，
+   * message-domain 改造：无定时器垫拍）。播种 refetch / context 事件失效（applyContextUpdate）/
+   * fetchContext 查询失效 / switchModel 失效的每次 fetch 都经本入口 ⇒ stateSnapshot 的
+   * context last-value 恒 == owner 快照（「派生一次」，D7）。fetch 失败（throw）不发布
+   * ——快照未变。
    *
    * D1（context-consistency Phase 1）：fetch 成功且派生视图为空快照（pi tokens=null 合法无值）
    * 时挂钩改发「无值占位帧」（仅含 sessionId，typeKey='context' last-value 显式登记无值态，
@@ -546,34 +520,45 @@ export class SessionStateProjection {
    * 是旧值不是「空」；.get() 为 undefined（从未 fetch 成功 / 退避窗口）时值可能马上就来，
    * 不发占位帧防消费方误写 no-value。
    */
-  private async fetchSessionStatsSnapshot(sessionId: string): Promise<Record<string, unknown> | undefined> {
+  private async fetchSessionStatsSnapshot(
+    sessionId: string,
+    windowRef: { window: number | undefined },
+  ): Promise<Record<string, unknown> | undefined> {
     const client = this.deps.pm.getClient(sessionId)
     if (!client) {
       throw new Error(`[session-service] get_session_stats unavailable: no active pi client for session ${sessionId}`)
     }
     const stats = await client.getSessionStats() as Record<string, unknown> | undefined
-    const noValue = isUsageNoValueProjection(stats)
+    // pi 随附窗口随本次 fetch 传递（无值态的估算/占位帧发布需要；真值帧不消费）。
+    windowRef.window = readContextUsageWindow(stats)
     // pi 真值到达（tokens 为 number）即清压缩估算——服务序「pi 真值 > 压缩估算 > 占位」。
     // cu 非对象的协议异常形态不清（fetchSnapshot 将 throw，估算保持兑底语义）。
     if (readContextUsageTokens(stats) !== undefined) this.compactionContextEstimates.delete(sessionId)
-    setTimeout(() => {
-      if (noValue) {
-        // 压缩估算在场（pi 随附窗口已知）→ 发「估算帧」而非无值占位帧：压缩后无新 turn
-        // 窗口内前端「已用」显示压缩后推算值而非 0。窗口缺失（模型未配 contextWindow 等）
-        // 无从算 percent，退回占位帧（renderer 三字段全定义才算合法帧）。
-        const estimate = this.compactionContextEstimates.get(sessionId)
-        const contextWindow = readContextUsageWindow(stats)
-        if (estimate !== undefined && contextWindow !== undefined) {
-          this.publishContextEstimateFrame(sessionId, estimate, contextWindow)
-        } else {
-          this.publishContextNoValuePlaceholder(sessionId)
-        }
-      } else {
-        this.publishContextFromSnapshot(sessionId)
-      }
-      this.publishStateChangedFromSnapshot(sessionId)
-    }, 0)
     return stats
+  }
+
+  /**
+   * usage onApplied 发布分流（快照应用后同步执行，message-domain 改造）：本次应用的快照为
+   * 空形态（pi tokens=null 合法无值）→ 压缩估算在场且窗口已知发估算帧，否则无值占位帧；
+   * 真值形态 → context.update 快照发布（publishContextFromSnapshot）。参数 applied = 本次
+   * 应用的快照（非 .get() 的合并视图——空快照 merge 后旧值仍在，无法从 .get() 判「本次无值」；
+   * .get() 为 undefined（从未 fetch 成功）时 onApplied 根本不触发——发布随应用发生）。
+   */
+  private publishContextOnApplied(sessionId: string, applied: UsageSnapshot, noValueWindow: number | undefined): void {
+    if (!this.deps.hasSession(sessionId)) return
+    if (applied.inputTokens === undefined) {
+      // 压缩估算在场（pi 随附窗口已知）→ 发「估算帧」而非无值占位帧：压缩后无新 turn
+      // 窗口内前端「已用」显示压缩后推算值而非 0。窗口缺失（模型未配 contextWindow 等）
+      // 无从算 percent，退回占位帧（renderer 三字段全定义才算合法帧）。
+      const estimate = this.compactionContextEstimates.get(sessionId)
+      if (estimate !== undefined && noValueWindow !== undefined) {
+        this.publishContextEstimateFrame(sessionId, estimate, noValueWindow)
+      } else {
+        this.publishContextNoValuePlaceholder(sessionId)
+      }
+      return
+    }
+    this.publishContextFromSnapshot(sessionId)
   }
 
   /**
@@ -656,20 +641,17 @@ export class SessionStateProjection {
    * W8：get_commands 快照拉取——commands 实例的唯一 fetch 入口（复用 rpc-client getCommands）。
    * 无活跃 client 抛错 → 实例按快照失败退避重试 + 保留旧值。
    *
-   * W12：fetch 成功后排一次 session.commands 发布（setTimeout 0 宏任务——fetch promise
-   * resolve 后 doFetch 的 applySnapshot 在微任务链上先于宏任务执行，发布读到的必是已应用
-   * 快照）。播种 refetch / 查询即失效（getCommands）/ 防抖重新拉取的每次 fetch 都经本入口 ⇒
-   * stateSnapshot 的 commands last-value 恒 == owner 快照（「派生一次」，D7）。fetch 失败
-   * （throw）不发布——快照未变，无需刷新 last-value。
+   * W12：发布归 commands 实例的 onApplied（快照应用后同步执行 publishCommandsSnapshot，
+   * message-domain 改造：无定时器垫拍）。播种 refetch / 查询即失效（getCommands）的每次
+   * fetch 都经本入口 ⇒ stateSnapshot 的 commands last-value 恒 == owner 快照（「派生一次」，
+   * D7）。fetch 失败（throw）不发布——快照未变，无需刷新 last-value。
    */
   private async fetchCommandsSnapshot(sessionId: string): Promise<unknown> {
     const client = this.deps.pm.getClient(sessionId)
     if (!client) {
       throw new Error(`[session-service] get_commands unavailable: no active pi client for session ${sessionId}`)
     }
-    const result = await client.getCommands()
-    setTimeout(() => this.publishCommandsSnapshot(sessionId), 0)
-    return result
+    return client.getCommands()
   }
 
   /** W12：读 commands 实例快照发布 session.commands（state topic，last-value == owner 快照）。 */
@@ -682,19 +664,19 @@ export class SessionStateProjection {
   }
 
   /**
-   * W12：读 modelId / thinkingLevel 两实例快照组合发布 session.state_changed
-   *（state topic，payload 全字段来自实例快照）。
+   * W12：读 scalars 单快照发布 session.state_changed（state topic，payload 全字段来自实例
+   * 快照；message-domain 改造后本方法即 scalars 的 onApplied 回调）。
    *
-   * 触发点 = 各实例的 fetch 成功挂钩（fetchStateSnapshotWithStatePublish /
-   * fetchSessionStatsSnapshot）——任一实例快照应用后刷新组合，全部收敛后 last-value 为
-   * 终态组合（中间态帧由下方 diff 抑制去重，renderer 幂等覆盖）。
+   * 触发点 = scalars 实例的 onApplied（快照应用后同步执行）——快照应用是唯一发布触发点；
+   * 无 diff 基线（message-domain 改造：接受同值重复帧，renderer 幂等覆盖；帧频 = 快照
+   * 应用频度，失效风暴已被实例的在途合并聚合，原 diff 抑制补偿的「高频重复拉取」已随
+   * 定时器机制一并退场）。
    * 快照缺失字段 fallback 双写缓存（session.modelId / thinkingLevel）——登记的永久形态
-   * （PR #185 S2 裁决，2026-08-20）：播种 refetch 实例异步竞速，先落定者即触发本发布，
-   * 未落定实例 .get() 为 undefined；get_state 失败退避（1s/5s/15s）窗口同理。缓存由
-   * switchModel / setThinkingLevel RPC 成功后直写保持最新，兜底值即 pi 生效值。
+   * （PR #185 S2 裁决，2026-08-20）：播种 refetch 异步竞速 + get_state 失败退避窗口内
+   * .get() 为 undefined。缓存由 switchModel / setThinkingLevel RPC 成功后直写保持最新，
+   * 兜底值即 pi 生效值。
    * D1（context-consistency Phase 1）：usage 三字段已从本帧删除——usage 只经 context.update
    * 一条帧贯穿，本方法不再派生 usage（旧「无快照 ?? 0 基线」随协议删除）。
-   * diff 抑制：thinkingLevel 的 30s 周期兜底重新拉取会高频触发挂钩，同值组合不重复发帧。
    */
   private publishStateChangedFromSnapshot(sessionId: string): void {
     if (!this.deps.hasSession(sessionId)) return // session 已销毁：不 publish（防 bus 重建已 clearSession 的 entry）
@@ -702,9 +684,6 @@ export class SessionStateProjection {
     const states = this.replicatedStates.get(sessionId)
     if (!session || !states) return
     const payload = buildStateChangedPayload(sessionId, session, states)
-    const last = this.lastPublishedStateChanged.get(sessionId)
-    if (last && stateChangedPayloadEquals(last, payload)) return
-    this.lastPublishedStateChanged.set(sessionId, payload)
     // wave:perf-w09（D1-2）：session.state_changed 单通道走 bus publish
     //（wave:perf-w06：state_changed 已入 bus 的 STATE_TYPE_KEY_MAP——publish 分配 seq 写
     // stateSnapshot、不入 streamRing，重连由 stateSnapshot 恢复。）
@@ -716,40 +695,20 @@ export class SessionStateProjection {
     this.deps.getMessageBus()?.publish(sessionId, stateMsg)
   }
 
-  /**
-   * W12：modelId / thinkingLevel 实例的 fetch 包装——get_state 快照应用后挂钩发布
-   * session.state_changed（组合派生视图）。与 fetchStateSnapshot 的关系：多一层「fetch 落定
-   * （成功或失败）→ setTimeout 0 宏任务发布」（宏任务晚于 doFetch 的 applySnapshot 微任务
-   * 链，成功路径发布读到的必是已应用快照）。失败路径同样排发布：payload 走快照缺失的
-   * fallback 双写缓存（永久形态，见 publishStateChangedFromSnapshot 注释）——对齐旧
-   * broadcastSessionState「get_state 失败不阻塞、thinkingLevel 回退缓存值」语义；
-   * rethrow 由 finally 透传，实例退避重试语义不变。
-   */
-  private async fetchStateSnapshotWithStatePublish(sessionId: string): Promise<Record<string, unknown> | undefined> {
-    try {
-      return await this.fetchStateSnapshot(sessionId)
-    } finally {
-      setTimeout(() => this.publishStateChangedFromSnapshot(sessionId), 0)
-    }
-  }
-
   // ── 销毁清理（Facade removeSessionEntry 第 12 步直调，与 TraceSync.onSessionDisposed 并列）──
 
   /**
-   * W7/W8 + W12：销毁 per-session 实例组与 state_changed diff 基线（主动删 + 进程退出
-   * 汇聚点）。dispose 停防抖/退避/周期兜底全部定时器；基线随 session 销毁清除（防同 id
-   * 重建后误判同值）。幂等（无实例组时 no-op）。
+   * W7/W8：销毁 per-session 实例组（主动删 + 进程退出汇聚点）。dispose 即停拉取语义；
+   * 压缩估算随 session 销毁清除。幂等（无实例组时 no-op）。
    */
   onSessionDisposed(sessionId: string): void {
     const replicated = this.replicatedStates.get(sessionId)
     if (replicated) {
-      replicated.thinkingLevel.dispose()
-      replicated.modelId.dispose()
+      replicated.scalars.dispose()
       replicated.usage.dispose()
       replicated.commands.dispose()
       this.replicatedStates.delete(sessionId)
     }
-    this.lastPublishedStateChanged.delete(sessionId)
     this.compactionContextEstimates.delete(sessionId)
   }
 }

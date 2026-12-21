@@ -6,14 +6,14 @@
 
 - **现状**：runtime `markDegraded()` 只改 tee/查询态，不发布推送帧；`degraded` 只在 `session.getSubagentStreamState` 拉取响应中返回。`useSubagentTabData` 仅在订阅建立与 chunk 失步时拉取。
 - **后果**：drawer 已打开、之后无 chunk 时，用户看到 live 流停止但无提示条，直到重开/刷新。
-- **候选修法**：runtime 在 markDegraded 时发布 `session.subagentStreamDegraded {sessionId, recordId}`，renderer 经 event-bus 应用到同一 per-(virtualId,recordId) 位（单一事实源不变）。
+- **候选修法**：runtime 在 markDegraded 时发布 `session.subagentStreamDegraded {sessionId, subagentId}`，renderer 经 event-bus 应用到同一 per-(virtualId,subagentId) 位（单一事实源不变）。
 - **权威登记**：relay-spawn-transport impl-plan §5 DC-8（工作流过程产物，已随 .tmp 清理，git 外；登记内容以本文件与 ADR 登记为准）。
 
 ## 2 非缺省引擎首轮 probe→run 双 spawn（DC-12）
 
 状态：已修复（2026-10-23，just-do-it 批次 3 T12c）
 
-- **修法（选项 a，数据正确性优先）**：`EnginePort.probe` 契约扩展 `opts.rootSessionId`，两个生产调用点（`run-orchestration.ts` chat 域 / `workflow-dispatch.ts` workflow 域）注入 service 层权威根（`this.sessionRootId`，与 runCtx.sessionRootId 同源 = `envRoot ?? init.sessionId`）——probe 与 run 命中同一 `(socket, root)` 共享连接，单 open 零 rebind。read/setModel 作用于 run 已锚定权威根的连接（`requestedRootSessionId` 持久），无参 `ensureConnected` 恒安全，不受双连接窗口影响（remote-engine.ts 成员注释登记）。验证：transport-runtime.test.ts `[DC-12]` 用例（单 open / 单连接 / 无 engine_close）。
+- **修法（选项 a，数据正确性优先）**：`EnginePort.probe` 契约扩展 `opts.mainSessionId`，两个生产调用点（`run-orchestration.ts` chat 域 / `workflow-dispatch.ts` workflow 域）注入 service 层权威根（`this.mainSessionId`，与 runCtx.mainSessionId 同源 = `envRoot ?? init.sessionId`）——probe 与 run 命中同一 `(socket, root)` 共享连接，单 open 零 rebind。read/setModel 作用于 run 已锚定权威根的连接（`requestedMainSessionId` 持久），无参 `ensureConnected` 恒安全，不受双连接窗口影响（remote-engine.ts 成员注释登记）。验证：transport-runtime.test.ts `[DC-12]` 用例（单 open / 单连接 / 无 engine_close）。
 - **权威登记**：impl-plan §5 DC-12。
 
 ## 3 真机/混合版本验收窗口（A5 / A11 / A13）

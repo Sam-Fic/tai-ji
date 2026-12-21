@@ -7,8 +7,8 @@ import { getLogger } from "../../core/logger.ts";
 import { bestEffort } from "../assembly/best-effort.ts";
 import { writeAtomicFile, writeAtomicFileSync } from "../../shared/atomic-write.ts";
 import { isMissingFsError } from "./fs-error.ts";
-import { recordEventsPath } from "./record-events.ts";
-import type { SubagentClosedReason, SubagentExecutionStatus } from "../domain/record-types.ts";
+import { subagentEventsPath } from "./subagent-events.ts";
+import type { SubagentClosedReason, SubagentStatus } from "../domain/subagent-types.ts";
 // 类型范围依赖（D5 终局派生视图词表单源）——纯 type import，无运行时循环
 //（run-events 只依赖 core/logger 与 orchestration/models，不回指 execution 层）。
 import { RunErrorCode, WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
@@ -18,10 +18,15 @@ const logger = getLogger("subagents");
 
 export interface SubagentManifest {
   id: string;
-  rootSessionId: string;
-  /** 直接父 subagent record ID（层级树构建用）。顶层 record 缺失（undefined）。M3a 补字段。 */
-  parentRecordId?: string;
-  agentName: string;
+  mainSessionId: string;
+  /** 直接父 subagent 子代理 ID（层级树构建用）。顶层子代理缺失（undefined）。M3a 补字段。 */
+  parentSubagentId?: string;
+  /**
+   * agent 名。[Batch C-7 改名] 磁盘键 agentName → agent：写侧只写新键，旧 manifest
+   * 文件的 `agentName` 键由 parseManifest 归一兼容读（B0-10 冻结键承载位随改名更新
+   * ——session-reader 读侧同批切新键 + 保旧键回落）。
+   */
+  agent: string;
   /**
    * 终态枚举：finalizeRecord 写 running/closed/cancelled 三态。
    * SP-1 重构：旧 completed/failed 合并为 closed（L1 统一终态）。
@@ -30,39 +35,40 @@ export interface SubagentManifest {
    *（磁盘重建恒 idle，无派生终态）。
    * 历史 "completed"/"failed" 由读侧 mapManifestStatus 映射 idle；历史 "error" 不兼容——
    * isValidManifest 守卫即拒收（VALID_MANIFEST_STATUSES 不含 error），即使到达读侧
-   * mapManifestStatus 亦返回 null 跳过（按数据损坏处理，见 record-store-rebuild.ts）。
+   * mapManifestStatus 亦返回 null 跳过（按数据损坏处理，见 subagent-store-rebuild.ts）。
    */
   status: "running" | "closed" | "cancelled";
   /**
-   * [U4c / D5 词汇双写过渡] 内部权威状态词汇（SubagentExecutionStatus 二态）。
+   * [U4c / D5 词汇双写过渡] 内部权威状态词汇（SubagentStatus 二态）。
    * 与上方旧 status 三态派生视图**永久双写**：双写的原因是外部 session-reader
    * （独立 npm 包、独立进程）直读旧 status 做 identity 富字段派生与孤儿判定，
    * 删字段 = 外部消费方富字段降级；无版本磁盘 schema 不做破坏性变更。
    * **停写需其先切**——session-reader 切到新词汇并发布后，宿主写侧才能停写旧
    * status；在此之前旧 status 只降权威地位不删字段。
    * 宿主内消费方不读本字段（终态判定走事件流折叠权威，D1）；本字段是词汇收敛
-   * （全景① SubagentExecutionStatus+SubagentClosedReason）在 manifest 写侧的过渡锚。
+   * （全景① SubagentStatus+SubagentClosedReason）在 manifest 写侧的过渡锚。
    */
-  executionStatus?: SubagentExecutionStatus;
+  executionStatus?: SubagentStatus;
   /**
-   * [U8 / B-restart manifest 契约范围] 实际执行引擎 id（引擎域下行）。zcode record
+   * [U8 / B-restart manifest 契约范围] 实际执行引擎 id（引擎域下行）。zcode 子代理
    * 无子 session 文件（磁盘扫描缺员），manifest 是其重启可见性的兜底承载——
    * 缺 engine 域则 manifest 源派生视图丢引擎身份，U8b 与重启恢复无法路由读链。
    * 缺省 = pi。旧版 session-reader 未知字段跳过，无破坏。
    */
   engine?: string;
   /**
-   * [U8 / B-restart] 引擎自描述定位符（与 SubagentRecordView.engineHandle 同形）：
-   * sessionRef 整体透传不枚举内部键（zcode = { sessionId, dbPath }）、eventsPath
-   * 绝对路径、poolKey 隔离池定位。zcode record 重启续聊的锚恢复数据源之一
+   * [U8 / B-restart] 引擎自描述定位符（与 SubagentView.engineHandle 同形）：
+   * sessionRef 整体透传不枚举内部键（zcode = { sessionId, dbPath }）。
+   * zcode 子代理重启续聊的锚恢复数据源之一
    * （entry engineHandle.sessionRef 为主，本字段为 manifest 孤儿兜底）。
+   * [引擎运行日志退役] eventsPath 字段删除。
    */
-  engineHandle?: { sessionRef: Record<string, string>; eventsPath?: string; poolKey: string };
+  engineHandle?: { sessionRef: Record<string, string> };
   /**
-   * [H2 W1 / D3 缺陷五] 来源身份三字段（与 SubagentRecordView 同名同形——origin/parentRunId/
+   * [H2 W1 / D3 缺陷五] 来源身份三字段（与 SubagentView 同名同形——origin/parentRunId/
    * stepIndex）。manifest 源派生视图（manifestToSubagent）缺 parentRunId 时，workflow 成员
    * 对 run 级查询（collectRecordsByParentRunId）不可见——zcode 成员无子 session 文件
-   * （磁盘扫描缺员），bound 物化的 manifest 是其 spawn 后唯一的磁盘兜底载体，派生视图缺
+   * （磁盘扫描缺员），bound 落盘的 manifest 是其 spawn 后唯一的磁盘兜底载体，派生视图缺
    * 字段 = run 级全切成员清单漏成员（聚合 members=[] 静默漏切面）。旧 manifest 无此
    * 字段（undefined = tool 语义），读侧检查归一，零迁移。
    */
@@ -70,16 +76,16 @@ export interface SubagentManifest {
   parentRunId?: string;
   stepIndex?: number;
   /**
-   * [subagent-domain-redesign M1] 组身份派生索引（record-created 帧的物化；可丢可重建
+   * [subagent-domain-redesign M1] 组身份派生索引（subagent-created 事件的落盘；可丢可重建
    * ——重建 = rebuildIndexes 经 derivedManifestRecord/recordToSubagent 投影链自动带上，
    * `eventsStamp` 水位机制不动）。undefined = 不成组（旧 manifest 零迁移，读侧检查归一）。
    */
   groupId?: string;
   /**
    * [subagent-model-switch §6.2 / 顺带发现 4] 用户覆盖记录快照（与
-   * SubagentRecordView.modelOverride 同形）。markModelOverride 写点同步刷新派生 manifest
-   * ——磁盘快照在该写点不再停留在陈旧值（快照语义 = 各意图写点的物化派生视图，权威 =
-   * record-model-override 事件帧）。读侧检查同 engineHandle（未知 JSON 不裸收）。
+   * SubagentView.modelOverride 同形）。markModelOverride 写点同步刷新派生 manifest
+   * ——磁盘快照在该写点不再停留在陈旧值（快照语义 = 各意图写点的落盘派生视图，权威 =
+   * subagent-model-override 事件）。读侧检查同 engineHandle（未知 JSON 不裸收）。
    */
   modelOverride?: { ref: { provider: string; modelId: string }; thinkingLevel?: string; setAt: number };
   /**
@@ -91,12 +97,12 @@ export interface SubagentManifest {
    */
   closedReason?: SubagentClosedReason;
   /**
-   * [W4 收敛] v2 收编 record 的被动终局停因（record-settled 帧 stopReason 同名同值
+   * [W4 收敛] v2 收编子代理的被动终局停因（subagent-settled 事件 stopReason 同名同值
    * ——interrupted-by-restart 族）。唯一写入方 = 收编动作链（adoptInterruptedRecord →
-   * buildAdoptedManifestProjection；历史「record 侧失联清点」写点已随清点链退役，
+   * buildAdoptedManifestProjection；历史「子代理侧失联清点」写点已随清点链退役，
    * 停因写入并入收编单点）；回合结束/终态原语派生视图不写——本字段是 sweep 判据
    * 第三级（findAdoptedStopReasonSync）区分「收编终局」与「回合结束 idle」的唯一依据：
-   * v2 收编产物不在 findLightById 读侧，判据缺席时收编 record 落 missing 分支被误
+   * v2 收编产物不在 findLightById 读侧，判据缺席时收编子代理落 missing 分支被误
    * 注销为 expired（注销词统一手术的修复点）。不并入 closedReason：那是 close/cancel
    * 意愿动作词族，被动收编停因不进该词表。
    */
@@ -104,7 +110,7 @@ export interface SubagentManifest {
   createdAt: number;
   completedAt?: number;
   sessionFile?: string;
-  /** FR-7 补字段：manifest 写入时从 SubagentSession 抓取，供 manifestToSubagent 映射真实值。 */
+  /** FR-7 补字段：manifest 写入时从 SubagentState 抓取，供 manifestToSubagent 映射真实值。 */
   task?: string;
   slug?: string;
   model?: string;
@@ -120,25 +126,25 @@ export interface SubagentManifest {
 
 /** manifest JSON.stringify 缩进空格数（no-magic-numbers 合规）。
  *  **唯一权威源**：manifest 字节形态由本模块定义，全部生产侧（本文件、
- *  record-store-terminal.ts 的 binding 快照族、record-store.ts 的同步物化点）
+ *  subagent-store-terminal.ts 的 binding 快照族、subagent-store.ts 的同步落盘点）
  *  经 import 消费——读写两侧格式互认靠单一定义，不靠两处巧合同值。 */
 export const MANIFEST_INDENT_SPACES = 2;
 
 /**
  * [④ 纯索引水位] manifest 写点统一嵌事件文件水位（`<id>.events` 的 stat 戳）。
  *
- * manifest 三性质收敛的「带水位」维度的写入半边：全部 record 侧 manifest 写点
+ * manifest 三性质收敛的「带水位」维度的写入半边：全部子代理侧 manifest 写点
  * （writeManifestPersisted / materializeBoundRecordManifest / rebuildManifestIfMissing）
  * 落盘前经本函数嵌入当前事件文件戳——写序保证（各原语先追加事件后写 manifest）
  * 使水位在写点处构造性新鲜；读侧（mergeManifestRecords）对不上即跳过该条回落
  * 重建。事件文件不在场（纯内存/未写入）→ 原样返回（无水位 = 存量宽容形态）。
  */
 export function withEventsWatermark(manifestDir: string, manifest: SubagentManifest): SubagentManifest {
-  const stamp = statStamp(recordEventsPath(manifestDir, manifest.id));
+  const stamp = statStamp(subagentEventsPath(manifestDir, manifest.id));
   return stamp === null ? manifest : { ...manifest, eventsStamp: stamp };
 }
 
-/** [perf] 缓存校验戳（与 record-store.ts Stamp 同构；manifest 是小文件，mtime+size 足够）。 */
+/** [perf] 缓存校验戳（与 subagent-store.ts Stamp 同构；manifest 是小文件，mtime+size 足够）。 */
 interface Stamp {
   mtimeMs: number;
   size: number;
@@ -164,31 +170,57 @@ const VALID_MANIFEST_STATUSES: ReadonlySet<string> = new Set([
   "failed",     // 向后兼容旧 manifest 数据
 ]);
 
+/** 字符串字段读取（[Batch A 兼容读]）：新键优先，缺席回退旧 manifest 键名（磁盘旧文件
+ * 零改写，写侧只写新键）。两键均非 string → undefined（调用方按必填/可选分派）。 */
+function stringFieldOf(v: Record<string, unknown>, key: string, legacyKey: string): string | undefined {
+  const direct = v[key];
+  if (typeof direct === "string") return direct;
+  const legacy = v[legacyKey];
+  return typeof legacy === "string" ? legacy : undefined;
+}
+
 /**
- * 校验 JSON.parse 产物是否为合法 SubagentManifest。
- * 关键字段类型检查——不合法返回 false，调用方据此过滤（防损坏/陈旧文件污染派生视图）。
+ * 校验并归一 JSON.parse 产物为 SubagentManifest。
+ * 关键字段类型检查——不合法返回 null，调用方据此过滤（防损坏/陈旧文件污染派生视图）。
+ * [Batch A 兼容读] 旧 manifest 键名 rootSessionId / parentRecordId / agentName 归一为
+ * mainSessionId / parentSubagentId / agent（写侧只写新键，磁盘旧文件零改写）。
  */
-function isValidManifest(value: unknown): value is SubagentManifest {
-  if (typeof value !== "object" || value === null) return false;
+function parseManifest(value: unknown): SubagentManifest | null {
+  if (typeof value !== "object" || value === null) return null;
   const v = value as Record<string, unknown>;
-  return (
-    typeof v.id === "string" &&
-    typeof v.rootSessionId === "string" &&
-    typeof v.agentName === "string" &&
-    typeof v.createdAt === "number" &&
-    typeof v.status === "string" &&
-    VALID_MANIFEST_STATUSES.has(v.status)
-  );
+  const mainSessionId = stringFieldOf(v, "mainSessionId", "rootSessionId");
+  const agent = stringFieldOf(v, "agent", "agentName");
+  const parentSubagentId = stringFieldOf(v, "parentSubagentId", "parentRecordId");
+  if (
+    typeof v.id !== "string" ||
+    mainSessionId === undefined ||
+    agent === undefined ||
+    typeof v.createdAt !== "number" ||
+    typeof v.status !== "string" ||
+    !VALID_MANIFEST_STATUSES.has(v.status)
+  ) {
+    return null;
+  }
+  const { rootSessionId: _root, parentRecordId: _parent, agent: _agentName, ...rest } = v;
+  void _root;
+  void _parent;
+  void _agentName;
+  return {
+    ...rest,
+    mainSessionId,
+    agent,
+    ...(parentSubagentId !== undefined ? { parentSubagentId } : {}),
+  } as unknown as SubagentManifest;
 }
 
 export class ManifestStore {
   /**
-   * manifest 目录晚绑定取值（rootSessionId 树内分区——目录绑定 session 生命周期，
+   * manifest 目录晚绑定取值（mainSessionId 树内分区——目录绑定 session 生命周期，
    * 宿主进程 initSession 后才定位；/new /resume 换 session 后 getter 现取新目录）。
    */
   private readonly getDir: () => string;
 
-  /** [perf] per-file 缓存：file → { stamp, record }。record=null 表示「已解析但非法」（缓存
+  /** [perf] per-file 缓存：file → { stamp, 子代理 }。子代理=null 表示「已解析但非法」（缓存
    *  负结果避免反复 parse 损坏文件）。stat 戳变化（writeManifest tmp→rename 后 mtime/size 变）
    *  自动失效；删除的文件在下次扫描时修剪。 */
   private readonly cache = new Map<string, { stamp: Stamp; record: SubagentManifest | null }>();
@@ -221,7 +253,7 @@ export class ManifestStore {
    * 不阻塞 event loop）。
    *
    * 失败时原语尽力清理残留 tmp（debug 记录，不掩盖原错误）并原样上抛——
-   * 调用方（SubagentRecordStore 写侧：writeManifestPersisted 缺省异步分支 / rebuildIndexes
+   * 调用方（SubagentStore 写侧：writeManifestPersisted 缺省异步分支 / rebuildIndexes
    * 重建降级（debug 留痕））决定降级策略——各面降级策略分化见各调用点。
    */
   async writeManifest(record: SubagentManifest): Promise<void> {
@@ -256,9 +288,9 @@ export class ManifestStore {
     }
     try {
       const parsed: unknown = JSON.parse(content);
-      return isValidManifest(parsed) ? parsed : null;
+      return parseManifest(parsed);
     } catch (err) {
-      // JSON 损坏（SyntaxError）：该派生视图按「不存在」消费（下个物化点重建），但损坏
+      // JSON 损坏（SyntaxError）：该派生视图按「不存在」消费（下个落盘点重建），但损坏
       // 必须留 warn（含路径与原因）——静默返回 null 与「本来就没有 manifest」不可区分。
       logger.warn(
         `[subagents] readManifest: corrupted JSON, treated as absent (projection awaits rebuild): ${filePath}`,
@@ -270,7 +302,7 @@ export class ManifestStore {
 
   /**
    * 同步读取所有 manifest 记录（best-effort，损坏/非法文件跳过）。
-   * 供 SubagentRecordStore.collectRecords 映射 orphan 记录使用——替代对私有 dir 的反射访问。
+   * 供 SubagentStore.collectRecords 映射 orphan 记录使用——替代对私有 dir 的反射访问。
    * 仅返回通过 isValidManifest 校验的记录。
    *
    * [perf] per-file 缓存 + stat 戳校验：collectRecords 每次渲染都调本方法，旧实现每次
@@ -313,7 +345,7 @@ export class ManifestStore {
       try {
         const content = fs.readFileSync(filePath, "utf-8");
         const parsed: unknown = JSON.parse(content);
-        const record = isValidManifest(parsed) ? parsed : null;
+        const record = parseManifest(parsed);
         this.cache.set(file, { stamp, record });
         if (record) results.push(record);
       } catch (fileErr) {
@@ -331,8 +363,8 @@ export class ManifestStore {
    *
    * 旧语义（ADR-035 三分支：manifest 已存在删 tmp / tmp 合法且 manifest 缺失
    * promote / tmp 非法删）已随缓存降级退役——manifest 现为可丢可重建的带水位
-   * 纯索引（权威 = record 事件流折叠，重建 = SubagentRecordStore.rebuildIndexes，
-   * [④ 裁决 A]），promote 半写 tmp 只会把陈旧快照复活成「看似权威」的索引，
+   * 纯索引（权威 = 子代理事件流折叠，重建 = SubagentStore.rebuildIndexes，
+   * [④ 裁决 A]），promote 半写 tmp 只会把陈旧快照恢复成「看似权威」的索引，
    * 语义失效；统一**静默删除**全部 tmp（含 0 字节/半写形态——D8 停机窗残留由
    * 本清扫顺带清理）。
    *
@@ -375,51 +407,52 @@ export class ManifestStore {
 }
 
 // ============================================================
-// [W1 / D2 决策 9] record-bound 物化写侧（record 域）
+// [W1 / D2 决策 9] 锚定 manifest 落盘写侧（子代理域）
 // ============================================================
 
 /**
- * record-bound 时物化一次 running manifest（spawn 回填点，引擎身份已知）。
+ * 锚定就绪时落盘一次 running manifest（锚回填点，引擎身份已知）。
  *
- * 为什么需要：运行中 zcode record 的 sa-id 读取锚定（session-reader 第一层
+ * 为什么需要：运行中 zcode 子代理的 sa-id 读取锚定（session-reader 第一层
  * zcode manifest 定点直读需要 engine + sessionRef 双键）在 v1 时代完全依赖过程
  * entry 快照（回合结束 reportSessionTransition 携带 engineHandle）——W1 停写过程
- * entry 后该窗口无锚。修复 = record-bound（spawn 回填）物化一次 status=running
+ * entry 后该窗口无锚。修复 = 锚回填（reportSessionTransition）落盘一次 status=running
  * 的 manifest，zcode 运行窗口锚定经既有第一层直读命中（零新增介质、「两条条目」
- * 口径保持——manifest 是物化派生视图不是条目）。
+ * 口径保持——manifest 是落盘派生视图不是条目）。[bound 事件退役 2026-12-20]
+ * 事件面的锚字段改由 created / turn-ended / settled 携带；本落盘面不变。
  *
  * 锚定就绪检查（session-reader 孤儿判定的前提不变量「manifest 写点时
- * sessionFile 必已在盘」，discovery/subagents.ts 头注）：无检查的 bound 物化会把
- * spawn 窗口（bound 早于子 session 首笔写入）内的 running record 被家族扫描误标
+ * sessionFile 必已在盘」，discovery/subagents.ts 头注）：无检查的 bound 落盘会把
+ * spawn 窗口（bound 早于子 session 首笔写入）内的 running 子代理被家族扫描误标
  * 已清理。检查下的空窗 = spawn → 锚定就绪之间（秒级），该空窗内 v1 路径同样无
  * 可靠锚（行为对齐非回归）。两分支：
  *   - pi 分支（sessionFile 有值）：fs 探查文件存在性（零新依赖）——未就绪本回合
- *     跳过，由下一物化点（回合结束/终态）自愈；
+ *     跳过，由下一落盘点（回合结束/终态）自愈；
  *   - zcode 分支（无 sessionFile、engineHandle 在场）：**零探查**——bound 的产生
  *     点就是 spawn 回填，晚于引擎会话建立（sessionRef 双键来自引擎握手，
  *     getSessionRow 会话行级判读，非 dbPath 文件存在级——core 不新增 zcode 会话
  *     库依赖边）。
  *
  * 写失败降级（D2）：manifest 是派生视图不是事实源——写失败记日志跳过（不重试阻塞），
- * 锚定空窗延长但不消失（回合结束/终态物化点与终态条目兜底）。区别于终态写侧
- * writeManifestPersisted 的响亮语义：被接管的 v1 路径逐事件自愈，此处物化点稀疏，
+ * 锚定空窗延长但不消失（回合结束/终态落盘点与终态条目兜底）。区别于终态写侧
+ * writeManifestPersisted 的响亮语义：被接管的 v1 路径逐事件自愈，此处落盘点稀疏，
  * 降级语义显式声明。
  *
- * @returns true = 已物化；false = 检查跳过（锚定未就绪/无锚）或写失败降级。
+ * @returns true = 已落盘；false = 检查跳过（锚定未就绪/无锚）或写失败降级。
  */
 export function materializeBoundRecordManifest(
   dir: string,
   manifest: SubagentManifest,
 ): boolean {
   if (manifest.sessionFile !== undefined) {
-    // pi 分支检查：子 session 文件已在盘才物化（家族扫描孤儿判定的前提不变量）。
+    // pi 分支检查：子 session 文件已在盘才落盘（家族扫描孤儿判定的前提不变量）。
     if (!fs.existsSync(manifest.sessionFile)) return false;
   } else if (manifest.engineHandle === undefined) {
-    // 双缺（spawn 窗口期未确立任何锚）：无锚可物化——静默跳过（非降级，正常空窗）。
+    // 双缺（spawn 窗口期未确立任何锚）：无锚可落盘——静默跳过（非降级，正常空窗）。
     return false;
   }
   try {
-    // [④ 纯索引水位] bound 物化与事件追加的写序（先 append 后物化）保证水位新鲜。
+    // [④ 纯索引水位] bound 落盘与事件追加的写序（先 append 后落盘）保证水位新鲜。
     const stamped = withEventsWatermark(dir, manifest);
     writeAtomicFileSync(path.join(dir, `${manifest.id}.json`), JSON.stringify(stamped, null, MANIFEST_INDENT_SPACES));
     return true;
@@ -438,11 +471,11 @@ export function materializeBoundRecordManifest(
 // run 级终局派生视图（[P1b-2 / D5-④] manifest-write 输出动作的落点）
 // ============================================================
 //
-// SubagentManifest 是 record（ask）域持久化侧——一个 workflow run 对应多条 record
-//（每 ask 一条，origin="workflow" + parentRunId），run 自身无 record。run 级
-// outcome 硬套 SubagentManifest 全形会把 record 必填身份字段（rootSessionId 等）
+// SubagentManifest 是子代理（ask）域持久化侧——一个 workflow run 对应多条子代理
+//（每 ask 一条，origin="workflow" + parentRunId），run 自身无子代理。run 级
+// outcome 硬套 SubagentManifest 全形会把子代理必填身份字段（mainSessionId 等）
 // 填成假数据，故 run 终局派生视图用同族轻量载体 RunTerminalManifest，落点与 run
-// store / journal 同目录（<workflow-state>/<runId>.json）：
+// store / 运行日志同目录（<workflow-state>/<runId>.json）：
 // - 文件名 = <runId>.json（不命中 run state 保留清理的 wf-*.jsonl glob——终局
 //   持久权威永不随缓存裁剪）；
 // - 「已终局」单源锚定 = 本文件的 outcome 非空（D5 清理规则①）：保留清理的
@@ -462,7 +495,7 @@ export interface RunTerminalManifest {
   errorCode?: RunErrorCode;
   /**
    * [D5 诊断引用登记] 失败终局的子进程 stderr tee 文件绝对路径（成功/cancelled
-   * 缺省）。取值 = 事件 journal 中最后一帧带 stderrTeePath 的 agent-settled（事件流
+   * 缺省）。取值 = 事件运行日志中最后一事件带 stderrTeePath 的 agent-settled（事件流
    * 派生视图，D6「权威在事件流」同款推导纪律——写侧在 persistTerminalProjection，
    * 本类型只定磁盘形状）。旧 manifest 无此字段（undefined = 无取证指针，读侧
    * 检查归一，不炸）；仅诊断引用——文件受引擎侧轮转/过期清理管辖，读侧不得假设
@@ -474,7 +507,7 @@ export interface RunTerminalManifest {
 }
 
 /**
- * runId 白名单：与 run-events.ts journal 写读的 RUN_ID_PATTERN 同源同值（该侧
+ * runId 白名单：与 run-events.ts 运行日志写读的 RUN_ID_PATTERN 同源同值（该侧
  * 未导出——manifest 文件名同样由 runId 直接拼出，路径穿越防线必须两处各自在位；
  * 漂移信号 = 任一侧收紧/放宽未同步，两处测试各自锁定）。
  */

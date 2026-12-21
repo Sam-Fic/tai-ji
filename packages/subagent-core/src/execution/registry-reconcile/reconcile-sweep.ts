@@ -12,9 +12,9 @@
 // 2. 直落失败窄竞态：finalizeRun 的 appendEntry 撞 reload 转换窗 assertActive
 //    抛错（OR-4 围栏留痕后放行），差集残留到本 sweep 收尾。
 //
-// 补发机制：对「本 session 的 register entry × 对应 record 状态 ∈ 终态集 ∪ record
+// 补发机制：对「本 session 的 register entry × 对应子代理状态 ∈ 终态集 ∪ 子代理
 // 已离场/不存在」的差集补发 unregister。**已离场**（archive 从内存移除、磁盘有
-// finalized sidecar → 读侧重建 closed）与**不存在**（畸形条目对不上任何 record）
+// finalized sidecar → 读侧重建 closed）与**不存在**（畸形条目对不上任何子代理）
 // 同视同终态——「查不到即补注销」判据兜底链才补全。与 finalizeRun 直落互斥幂等：
 // 直落后 id 不再 active，本 sweep 差集为空；直落失败时差集仍在，本 sweep 收尾。
 //
@@ -31,14 +31,14 @@
 // 残余窗口由下次 session_start 收尾（设计明示容忍）。
 //
 // 判据保守性（[F2] 按类型分流收尾）：
-//  - type=subagent → record 差集对账（lookupRecordState）；
+//  - type=subagent → 子代理差集对账（lookupRecordState）；
 //  - type=workflow 及缺失/未知的畸形条目（normalizePendingType 归 workflow 的偏好）
 //    → workflow run 判据（lookupWorkflowRunState，生产装配经共享判定核
-//    findRunSettlementEvidence——journal run-settled 帧 ∨ manifest 终局条目）：
+//    findRunSettlementEvidence——运行日志 run-settled 事件 ∨ manifest 终局条目）：
 //    终局证据 ∪ 证据缺席（视同不存在）→ 补注销；非终态/坏链/IO 故障由判定核
 //    保守侧按活跃处理跳过（宁挂着不处理不失明——误注销活跃 workflow run 是事故
 //    方向）。deps 未注入该判据时维持保守跳过（向后兼容）。
-//  - type=bash → 无 record/store 可查（bash 注册随进程退出注销，进程死亡窗口的
+//  - type=bash → 无子代理/store 可查（bash 注册随进程退出注销，进程死亡窗口的
 //    丢失无补发通道）→ 保守跳过，显式偏差登记（impl-plan §5 #5）：挂着不处理的方向代价 =
 //    每孤儿 bash 注册 1 条静态虚报，无空转驱动源（goal 检查读侧过滤已使子 session
 //    不受污染，本 session 虚报 defer 由熔断限损）。
@@ -62,11 +62,11 @@ import { getLogger } from "../../core/logger.ts";
 
 const logger = getLogger("subagents");
 
-/** sweep 的 record 状态判据（subagent-service 供 store 读侧：内存 getMutable ∪
+/** sweep 的子代理状态判据（subagent-service 供 store 读侧：内存 getMutable ∪
  *  磁盘 findLightById 两级）。 */
 export type SupervisedRecordState =
   /** 活跃（真在跑 / [two-state-convergence U4] 轮终翻边 idle——sweep 只对账
-   *  pending-notifications registry，轮终 record 的注销已随 settleRound 簿记⑧
+   *  pending-notifications registry，轮终子代理的注销已随 settleTurn 簿记⑧
    *  发射、不在册，保守归 active 不动）——不动。 */
   | "active"
   /** 终态（closed / 失联结清），携 settlementReason——pending 注销 reason 的
@@ -84,7 +84,7 @@ export type SupervisedRecordState =
 export interface ReconcileSweepDeps {
   /** 主 session 文件（差集输入源）。undefined = 无法读取，本轮空跑。 */
   sessionFile: string | undefined;
-  /** record 状态判据（见 SupervisedRecordState）。 */
+  /** 子代理状态判据（见 SupervisedRecordState）。 */
   lookupRecordState: (id: string) => SupervisedRecordState;
   /**
    * [F2] workflow run 状态判据（type=workflow 及畸形条目的收尾依据）。生产装配查
@@ -101,7 +101,7 @@ export interface ReconcileSweepDeps {
 export interface ReconcileSweepResult {
   /** 补发 unregister 的注册 id。 */
   reconciled: string[];
-  /** 差集内但判据为活跃（record/run running）而保守跳过的注册 id。 */
+  /** 差集内但判据为活跃（子代理/run running）而保守跳过的注册 id。 */
   skippedActive: string[];
   /** 差集内无收尾通道而保守跳过的注册 id（bash；或 deps 未注入 workflow 判据时
    *  的 workflow/未知类型——显式偏差面，见文件头注 bash 段）。 */
@@ -139,9 +139,9 @@ export function runReconcileSweep(deps: ReconcileSweepDeps): ReconcileSweepResul
 }
 
 /**
- * 差集单条对账（保守性分流 [F2]）：按注册类型选收尾判据——subagent 走 record 差集；
+ * 差集单条对账（保守性分流 [F2]）：按注册类型选收尾判据——subagent 走子代理差集；
  * workflow/畸形（normalizePendingType 归 workflow 偏好）走 workflow run 判据；bash 无
- * record/store 可查，保守跳过（显式偏差，头注 bash 段）。
+ * 子代理/store 可查，保守跳过（显式偏差，头注 bash 段）。
  */
 function sweepSingleRegister(
   deps: ReconcileSweepDeps,

@@ -26,6 +26,23 @@
  * （projection 直测 env）。真实进程层回归归 e2e-map E2E-DELIVERY-01/02。
  * 运行：cd packages/runtime && npx vitest run broadcast-session-list-fanout
  */
+
+
+import type { SyncOutboxStorage } from '../outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { describe, expect, it, vi } from 'vitest'
 import { createSessionDeliveryRegistry, type SessionDeliveryDeps } from '../session-delivery-registry.js'
 import { SessionStateProjection, type SessionStateProjectionDeps } from '../session-state-projection.js'
@@ -150,6 +167,7 @@ function makeDeliveryEnv(harness: PublisherHarness) {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: () => {},
     getMessageBus: () => null,
+    outboxStore: memOutboxStore(),
     notifySummaryUpsert: (sid) => harness.publisher.notifySessionChanged(sid, 'delivery-accepted'),
   }
   const registry = createSessionDeliveryRegistry(deps)
@@ -197,10 +215,11 @@ describe('§6.3 fallback 写点①（契约平移）：prompt 受理每边沿一
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => null,
+      outboxStore: memOutboxStore(),
     }
     const registry = createSessionDeliveryRegistry(deps)
     registry.submit('s1', { content: 'legacy assembly' })
-    await until(() => registry.entries('s1')?.active.every((e) => e.state === 'delivering') ?? false, 'delivering')
+    await until(() => registry.entries('s1')?.active.every((e) => e.attempted === true) ?? false, 'attempted in-flight')
     registry.disposeAll()
   })
 })
@@ -248,6 +267,8 @@ describe('§6.3 fallback 写点②（契约平移）：回合终态每边沿一�
   })
 
   it('deps 缺席 notifyTurnEndUpsert = no-op（既有装配零变化）', () => {
+
+
     const sessions = new Map<string, IManagedSessionView>([['s1', makeView('s1')]])
     const deps: SessionStateProjectionDeps = {
       pm: { getClient: vi.fn(() => undefined) } as unknown as IProcessManager,

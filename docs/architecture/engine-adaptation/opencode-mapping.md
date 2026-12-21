@@ -47,16 +47,16 @@ prompt 入口 schema = `SessionPrompt.PromptInput`（`packages/opencode/src/sess
 | schemaEnv | 无对应 | — | 不可达（schema 主通道走 format） |
 | ctxModel | 无对应 | — | 丢弃 |
 | streamMode | 无参数（SSE 恒流式，delta 粒度固定） | §3 | 引擎按能力执行，参数无意义 |
-| sessionRootId | 无对应（嵌套关系由 session.parentID 表达，fork 时建立） | `packages/core/src/session/sql.ts:31` | 丢弃 |
+| mainSessionId | 无对应（嵌套关系由 session.parentID 表达，fork 时建立） | `packages/core/src/session/sql.ts:31` | 丢弃 |
 | sessionDir | 无对应（数据目录由 serve 进程启动环境决定，无法 per-run 指定） | — | 不可达；数据目录隔离靠多 serve 实例 |
 
 ### resume（RunResumeParams）
 
 | taiji 字段 | 源对应 | 证据 | 缺省/不可达备注 |
 |---|---|---|---|
-| recordId | 无 wire 对应（适配器内部关联键自持） | — | 不上 HTTP |
+| subagentId | 无 wire 对应（适配器内部关联键自持） | — | 不上 HTTP |
 | resume.sessionRef | `sessionId`（ses_ 前缀）：对已存在 session 直接再 POST prompt 即续聊 | §6 sessionRef 构成 | 无 resume 专用 API——续聊就是同 sessionID 再 prompt（消息追加、历史在库） |
-| resume.journalPath | 无对应（无 journal 概念） | — | 缺省不携 |
+| resume.runLogPath | 无对应（无 运行日志 概念） | — | 缺省不携 |
 
 ## 3. 事件映射表
 
@@ -71,7 +71,7 @@ SSE 帧通用形状 `{id, type, properties}`。**双轨以 v1 族为锚**（§0 
 | `message.updated` | {sessionID, info: User\|Assistant} | `turn_end`（assistant 完成时） | 合成：assistant message 出现 `time.completed` 且 `finish` 落定 → 一个 taiji turn 完成；最后一个 turn 完成即 `message_end` | v1/session.ts:596-603；发射 session.ts:631、processor.ts:470,610 |
 | `message.removed` | {sessionID, messageID} | — | 丢弃（revert/delete 面适配不用） | v1/session.ts:604-611 |
 | `message.part.removed` | {sessionID, messageID, partID} | — | 丢弃 | v1/session.ts:621-629 |
-| `session.created` / `session.updated` / `session.deleted` | {sessionID, info: SessionInfo} | —（handleReady 数据源，§7） | 直接（不进事件流；session.created 用于 handle 回填） | v1/session.ts:572-595；发射 session.ts:535,622,746 |
+| `session.created` / `session.updated` / `session.deleted` | {sessionID, info: SessionInfo} | —（run 应答 handle.sessionRef 数据源，§7） | 直接（不进事件流；session.created 用于 handle 回填） | v1/session.ts:572-595；发射 session.ts:535,622,746 |
 | `session.diff` | {sessionID, diff: FileDiff[]} | — | 丢弃 | v1/session.ts:643-649 |
 | `session.error` | {sessionID?, error: NamedError 8 变体} | `error` | 直接：error.message = 命名错误序列化（name+message）；Assistant error 同帧到达 | v1/session.ts:651-657,385-394；发射 processor.ts:625-638、prompt.ts:318 等 |
 
@@ -156,7 +156,7 @@ opencode 两层 message/part（user message → N 个 assistant message，各含
 - `usage`：各 turn 的 assistant.tokens（或其 step-finish parts）聚合为 AgentUsageTotal（total = 四项和；cost 累加）。
 - `source`：native（sqlite + GET messages 可达）。
 
-**ResumeAnchor.sessionRef 构成建议**：`{ sessionId: "<ses_...>", directory: "<创建时 instance 目录>" }`——sessionId 定 session 行，directory 定 serve 实例（session.directory 列 + per-directory 路由，sql.ts:33；跨目录访问必须带 `?directory=`，否则路由不到实例）。journalPath 缺省（无 journal）。
+**ResumeAnchor.sessionRef 构成建议**：`{ sessionId: "<ses_...>", directory: "<创建时 instance 目录>" }`——sessionId 定 session 行，directory 定 serve 实例（session.directory 列 + per-directory 路由，sql.ts:33；跨目录访问必须带 `?directory=`，否则路由不到实例）。runLogPath 缺省（无 运行日志）。
 
 **session 与目录绑定语义**：session 创建即绑定 project/directory/path（CreateInput + ctx）；目录是实例路由键也是 worktree 锚。taiji ctx.sessionDir（宿主权威目录）不可达——数据目录归属 serve 进程（§9）。
 
@@ -167,7 +167,7 @@ opencode 两层 message/part（user message → N 个 assistant message，各含
 | host/log | 无事件对应（Effect.log 走 server stdout/stderr） | 适配器捕获子进程 stdout/stderr 转译 level/component；非必须 | `packages/opencode/src/cli/cmd/serve.ts:17-19` |
 | host/askUser | **permission.asked** + **question.v2.asked** 两路（SSE） | 见下表 UiRequest 对齐 | permission/index.ts:100；question/index.ts |
 | host/streamDelta | 无独立通道（SSE delta 即渲染流） | 不需要；如宿主要双通道，从 message.part.delta 转发即可 | §3.1 |
-| host/handleReady | `POST /session` 同步应答（SessionInfo 含 id） | 创建即得 sessionId → 立即回填 sessionRef={sessionId, directory}（等价 handleReady 语义） | groups/session.ts:203-214；handlers/session.ts:155-176 |
+| host/handleReady（已退役） | `POST /session` 同步应答（SessionInfo 含 id） | 通道已删：创建即得的 sessionId 进 run 应答 handle.data.sessionRef={sessionId, directory} | groups/session.ts:203-214；handlers/session.ts:155-176 |
 | host/childSpawned | 无对应（opencode 无子进程任务模型；BackgroundJob 无 pid 上报 API） | 不发（宿主 isResumable 镜像退化由 dispose/abort 驱动） | run-state.ts:111-143（仅 cancel 面） |
 | host/childStateChanged | 无对应；abort/进程退出时由适配器合成 `exited`（killed=true） | 合成 | handlers/session.ts:232-235 |
 
@@ -194,7 +194,7 @@ opencode 两层 message/part（user message → N 个 assistant message，各含
 | eventGranularity | `stream` | SSE message.part.delta 流式（§3.1） |
 | sandbox | `emulated` | 引擎无 OS sandbox；隔离 = 宿主 worktree（WorktreeHandle）+ ctx.cwd/directory 路由；引擎侧 /experimental/worktree 仅可选辅助（§2） |
 | sessionRead | `full` | GET /session/{id}/message 全量 WithParts（delta 全量校正事件齐备，§6） |
-| resume | `native` | sessionId 锚点直接续聊（§2/§6）；无需 journal |
+| resume | `native` | sessionId 锚点直接续聊（§2/§6）；无需 运行日志 |
 | interrupt | `native` | POST /session/{id}/abort → runner.cancel → Effect interrupt；未决 tool 强转 error+interrupted（handlers/session.ts:232-235；processor.ts:591-607） |
 | permissionMode | `native` | ruleset allow/ask/deny 评估 + asked/replied 双向（permission/index.ts:28-167）；fixed/ignored 由适配器预置 ruleset 模拟 |
 | maxTurns | `true` | 机制存在但为 agent 级 steps（prompt.ts:1178）；per-run 达成须适配器为每次 run 生成临时 agent 定义（.md steps=N）——有并发命名/清理成本，若放弃则声明 false 并宿主自管 limiter |
@@ -207,7 +207,7 @@ opencode 两层 message/part（user message → N 个 assistant message，各含
 - 入口变体：`POST /session/{id}/command`（斜杠命令模板）、`/shell`（直跑 shell）、`/init`、`/summarize`（手动压缩）、`prompt_async` 之外的 share/init 面（groups/session.ts:343-315）。
 - provider OAuth（/provider/auth/authorize|callback）、LSP/MCP/PTY 事件族、/experimental/worktree 创建 API（§2）。
 
-**靶有源无**（taiji 要、opencode 无，不可达项）：`scene`、`ctxModel`、`schemaEnv`、`sessionRootId`、`sessionDir`（per-run 数据目录）、`idleTimeoutMs`（引擎侧无空闲回收）、`graceTurns`、`thinkingLevel` 独立词表（仅 variant 部分承载）、`host/log` 事件化、`childSpawned/childStateChanged`、UiRequest 的 input/editor/notify/setStatus/setWidget/setTitle/set_editor_text、`forkSource` 的「session 文件路径」形态（改 sessionId+fork 实现）。
+**靶有源无**（taiji 要、opencode 无，不可达项）：`scene`、`ctxModel`、`schemaEnv`、`mainSessionId`、`sessionDir`（per-run 数据目录）、`idleTimeoutMs`（引擎侧无空闲回收）、`graceTurns`、`thinkingLevel` 独立词表（仅 variant 部分承载）、`host/log` 事件化、`childSpawned/childStateChanged`、UiRequest 的 input/editor/notify/setStatus/setWidget/setTitle/set_editor_text、`forkSource` 的「session 文件路径」形态（改 sessionId+fork 实现）。
 
 **语义错配**（可达但需适配裁决）：
 1. **层级**：run→turn 对 message→part 两层（§4.3）；turn_end 与 message_end 都源自 message.updated，末端 turn 判定需「无后续 tool-calls + finish ∉ {tool-calls,unknown}」（prompt.ts:1111-1130 同判据）或 session.status=idle 兜底。

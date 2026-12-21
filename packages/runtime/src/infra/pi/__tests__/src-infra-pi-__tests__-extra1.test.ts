@@ -4,7 +4,7 @@ import { rebuildHistoryFromEntries } from '../entry-tree-builder.js';
 import { applyEntry, createInitialChatViewState } from '../../../../../core/src/domain/chat/apply-entry.js';
 import { EventAdapter, translate } from '../event-adapter.js';
 import { PiExtensionUiRequestEvent, PiMessageEndEvent, PiMessageStartEvent, PiSessionCustomMessageEntry, PiSessionEntry, PiToolExecutionUpdateEvent, type PiEvent } from '../pi-protocol.js';
-import { CrashJournalWriter, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, type CrashJournalEvent, type PiEntry, type ServerMessage } from '@taiji/shared';
+import { CrashLogWriter, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, type CrashRunLogEvent, type PiEntry, type ServerMessage } from '@taiji/shared';
 import { ASK_USER_MARKER, GUI_WIDGET_MARKER, PERMISSION_APPROVAL_TITLE, PLAN_REVIEW_MARKER, PLAN_SELF_REVIEW_MAX_BYTES, SCHEDULE_CREATE_MARKER, SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, UI_FORM_MARKER, type ScheduleDraft } from '@zhushanwen/extension-protocol';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -519,7 +519,7 @@ describe('EventAdapter RT-2 加固：translate 隔离显形（#3a）', () => {
     // MF-1-13 锁定：非终结 stream_warn（不是 stream_error——registry 对后者无条件
     // finalizeSession，会把 pi 实际成功的 turn 收成 error 终态），payload 无 kind 字段。
     // [chat-log T-b2] 双发：stream_warn 帧 + notice{stream-warn} 记录帧（投影归 core
-    // notice-record；同原因去重语义不变——两帧同批产出/同批静默）。
+    // notice-子代理；同原因去重语义不变——两帧同批产出/同批静默）。
     const batch = interpret.mock.calls[0][0] as PiTranslatedEvent[]
     expect(batch).toHaveLength(2)
     const msg = soleMessage([batch[0]!])
@@ -1324,7 +1324,7 @@ describe('event-adapter: ask-user ASK_USER_MARKER 检测 (U6-U8)', () => {
   })
 })
 describe('event-adapter: setWidget subagent-stream 前缀短路（路径 A-1）', () => {
-  it('widgetKey=subagent-stream-<recordId> → kind:subagent-stream + lines 全 String 化', () => {
+  it('widgetKey=subagent-stream-<subagentId> → kind:subagent-stream + lines 全 String 化', () => {
     const event = makeUiRequest({
       method: 'setWidget',
       widgetKey: 'subagent-stream-rec-42',
@@ -1337,7 +1337,7 @@ describe('event-adapter: setWidget subagent-stream 前缀短路（路径 A-1）'
     const stream = results[0] as Extract<PiTranslatedEvent, { kind: 'subagent-stream' }>
     expect(stream.kind).toBe('subagent-stream')
     expect(stream.sessionId).toBe('sess-1')
-    expect(stream.recordId).toBe('rec-42')
+    expect(stream.subagentId).toBe('rec-42')
     expect(stream.lines).toEqual(['line one', '2'])
   })
 
@@ -1352,7 +1352,7 @@ describe('event-adapter: setWidget subagent-stream 前缀短路（路径 A-1）'
 
     expect(results).toHaveLength(1)
     const stream = results[0] as Extract<PiTranslatedEvent, { kind: 'subagent-stream' }>
-    expect(stream.recordId).toBe('rec-7')
+    expect(stream.subagentId).toBe('rec-7')
     expect(stream.lines).toBeUndefined()
   })
 })

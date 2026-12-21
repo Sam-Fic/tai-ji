@@ -168,7 +168,7 @@ function assertNotLeakedProdDataDir(env: NodeJS.ProcessEnv): void {
  * [HISTORICAL] 缺省反转（2026-09-23）：原缺省 `~/.taiji`（prod），裸跑 runtime
  * （`scripts/validate-runtime-bundle.sh` 与手动 `tsx packages/runtime/src/index.ts`）
  * 在 env 未设时整个进程跑在 prod 数据目录上——validate-runtime-bundle 每次深度
- * 验证都向 `~/.taiji` 写日志/runtime.port/crash journal。反转后 prod 只能被
+ * 验证都向 `~/.taiji` 写日志/runtime.port/crash log。反转后 prod 只能被
  * 「打包 main 显式固定」触达，缺省即安全。
  * [HISTORICAL] 准入检查（2026-09-23 第二批）：2026-09-22 bun test 事故（dev-0.10.4
  * 线，TROUBLESHOOTING #22）——bun test 把 vitest import 映射到 bun:test、不加载
@@ -508,7 +508,7 @@ export function getTtsCacheDir(dataDir?: string): string {
  * 随手可开的常驻会话落点。全局目录（不属于任何 session，不入 ext-sessions 存储树）。
  *
  * runtime 启动时确保存在（用户裁决：与 `<dataDir>` 配置目录同一保障时机）；选择该目录
- * 不计入最近工作区（固定入口恒显，record 进 LRU 反而占名额）。
+ * 不计入最近工作区（固定入口恒显，子代理进 LRU 反而占名额）。
  *
  * @param dataDir 可选数据根目录（测试注入）；缺省读 getDataDir()
  */
@@ -545,7 +545,7 @@ export function getImageCacheDir(sessionId: string, dataDir?: string): string {
  *
  * **路径穿越防护**：sessionId 统一过 assertPiSessionId（与 `isPiSessionId` 同域：
  * 首尾字母数字、中间允许 `[A-Za-z0-9._-]`、禁 `:`），非法 id throw——带冒号的虚拟
- * id（旧 btw 两段式 / subagent 三段式 / agentcall 两段式）必拒。
+ * id（subagent 三段式）必拒。
  *
  * 跨包边界：extensions 侧不 import shared，以同公式镜像推导（system-prompt 包内
  * `SESSION_STORE_DIR_SEGMENT` + `SESSION_ARTIFACTS_DIR_SEGMENT` 与同域正则），两侧

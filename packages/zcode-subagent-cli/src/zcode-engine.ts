@@ -19,15 +19,15 @@
 //     隔离库绝对路径，读侧（本文件 read + session-view-service）按
 //     zcodeDbPathAllowlist 封闭白名单放行（宿主路径仅存量兼容）。原「GUI 会话列表
 //     可见 headless 会话」已接受代价随之撤销。
-//   - journal 分组 key 固定 'shared'（SDK SHARED_POOL_KEY——[池抽象降级 2026-09-13]
-//     poolKey 协议范围已删，值仅承载 journal 落盘路径与存量 record 兼容）：journal 落
-//     engineDataDir/engines/zcode/shared/journal-<taskId>.jsonl。
+//   - 存量池时代分组 key 固定 'shared'（SDK SHARED_POOL_KEY——[池抽象降级 2026-09-13]
+//     poolKey 协议范围已删）：[引擎运行日志退役] 写侧已停，仅剩 read 旧相对 dbPath
+//     的锚定分支（池时代存量子代理兼容）。
 //
 // run 错误语义（设计 §3.3.5）：
 //   ① prepare 期错误（credential_missing / model_not_available）在进程创建前
 //      reject，不产生 handle；
 //   ② 运行中失败不 reject——合成 engine_run_failed outcome + 正常 handle 返回
-//      （record 必须收尾）；
+//      （子代理必须收尾）；
 //   ③ abort：D3 链（尽力发 session/stop → 直接落 killChain 连坐共享进程——无等待
 //      升级窗）——终态 exitCode=null + 杀链标记。
 //   [D3-④] capability 拒绝（fork/maxTurns/worktree）不再在本引擎：
@@ -38,7 +38,7 @@
 //
 // schema 仿真接线（D4 emulated 侧）：common/schema-emulation.ts——prompt 拼仿真段、
 // 终态后三级容错提取 + ajv 校验、失败强化重试一次、仍失败报 schema_emulation_failed。
-// read 第②级 journal 降级已接线（common/journal-replay 复用 live reducer）。
+// read 降级链：①sqlite 原生读取 → outcome-only（②级运行日志重放已随引擎运行日志退役删除）。
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -51,7 +51,6 @@ import {
   resolvePoolDir,
   SHARED_POOL_KEY,
 } from "@zhushanwen/subagent-engine-sdk";
-import { replayJournalToSessionView } from "./journal-io.ts";
 import type {
   AgentEvent,
   AgentOutcome,
@@ -127,7 +126,7 @@ const OFF_FAMILY_THINKING_LEVELS: ReadonlySet<string> = new Set(["off", "minimal
 /** ZcodeEngine 构造依赖（全部可注入——测试不依赖真机 CLI/真凭据）。 */
 export interface ZcodeEngineDeps {
   /**
-   * 引擎数据目录（journal 分组根 <dir>/engines/zcode/shared/ 与 stderr 日志落点）。
+   * 引擎数据目录（<dir>/engines/zcode 数据根与 stderr 日志落点）。
    * 来源通道（宿主 dataDir）见 registration.ts 缺省解析。
    */
   engineDataDir: () => string;
@@ -263,8 +262,8 @@ export class ZcodeEngine implements EnginePort {
   /**
    * 常驻路径主编排：模型解析（v2 单源校验）→ 惰性连接 + runTurn（事件时序前移：
    * text_delta 流式、终态后 message_end/turn_end）→ schema 仿真重试 → outcome/handle。
-   * onHandleReady 在 create 应答后（§3.4 不变量 3；原 onPoolResolved prepare 期
-   * 声明已随 [池抽象降级 2026-09-13] poolKey 协议范围退役删除）。
+   * 新回合 sessionRef（{sessionId, dbPath}）经 outcome.sessionId → handle.data.sessionRef
+   * 随 run 应答回传宿主（原 onHandleReady 反向通道已随协议收敛删除）。
    */
   private async runViaAppServer(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
     const startedAt = Date.now();
@@ -295,8 +294,9 @@ export class ZcodeEngine implements EnginePort {
     //（sessionRef {sessionId, dbPath}）→ session/resume 读通道取结构化历史 → token
     // 预算裁剪 → prompt 前缀注入。执行仍走**新 session**（attemptAppServerTurn 每次
     // create 新会话——原地 resume 续写被 -32031 卡死，P-1 探针；与 §3.2.3 reopen
-    // 机制同构，round/epoch 不变），新 sessionRef 经 onHandleReady 回传宿主回填
-    // transcriptRef。无锚（首轮 / fresh session 轮）prefix 为 undefined，行为不变。
+    // 机制同构，round/epoch 不变），新 sessionRef 经 handle.data.sessionRef 随 run
+    // 应答回传宿主回填 transcriptRef。无锚（首轮 / fresh session 轮）prefix 为
+    // undefined，行为不变。
     const resumePrefix = await this.buildResumeHistoryPrefix(ctx);
     const basePrompt =
       resumePrefix === undefined ? this.buildPrompt(task, schema) : resumePrefix + this.buildPrompt(task, schema);
@@ -335,7 +335,7 @@ export class ZcodeEngine implements EnginePort {
    * 校验失败时仍进 schema 重试（末次 attempt 语义，schema 重试编排保持现状不动）。
    *
    * 重试轮是独立会话的独立 LLM 调用：token 计入 outcome.usage 总量；事件范围
-   * text_delta 按实际流出（含失败轮——journal 记录真实流水），message_end/turn_end
+   * text_delta 按实际流出（含失败轮——事件流水如实反映失败尝试），message_end/turn_end
    * 只在最终轮终态后合成（不变量 2/5）。
    */
   private async runAppServerAttemptsWithRetry(
@@ -438,7 +438,7 @@ export class ZcodeEngine implements EnginePort {
       onThinkingDelta: (delta) => ctx.onEvent?.({ type: "thinking_delta", delta }),
       // [PR3] 工具执行期活性：非终态非增量的 session/event 帧（tool.updated progress
       // 等，真机探针实证每 ~1s 一帧）→ activity 事件（零载荷纯活性信号——宿主无进展
-      // 守护对任何事件类型刷新；reducer no-op、不落 journal）。zcode 引擎声明
+      // 守护对任何事件类型刷新；reducer no-op）。zcode 引擎声明
       // conversation:"cold"（续聊 = session-store 冷恢复重建 + 新 run + resume 锚点，
       // 无热 steering/chat 域接线），run 域是唯一发射点。
       onActivity: () => ctx.onEvent?.({ type: "activity" }),
@@ -446,11 +446,6 @@ export class ZcodeEngine implements EnginePort {
         currentSessionId = sessionId;
         rt.activeSessions.add(sessionId);
         signalSessionCreated?.();
-        // §3.4 不变量 3：create 应答后立即回填（早于 subscribe/send/终态/run resolve）；
-        // dbPath 与终态 handle 同源 zcodeSessionDbPath(engineDataDir)（设计 D1）
-        ctx.onHandleReady?.({
-          sessionRef: { dbPath: zcodeSessionDbPath(this.deps.engineDataDir()), sessionId },
-        });
       },
     });
 
@@ -469,7 +464,7 @@ export class ZcodeEngine implements EnginePort {
     try {
       const r = await turn;
       // stop 生效（turn 在 abort 后仍正常返回终态）：宿主已取消——按中止终态收尾
-      // （record 终态迁移由编排层 CAS 决定）
+      // （子代理终态迁移由编排层 CAS 决定）
       if (ctx.signal?.aborted === true) return abortedAppServerAttempt(ctx);
       return parsedAppServerAttempt(task, r);
     } catch (err) {
@@ -733,7 +728,7 @@ export class ZcodeEngine implements EnginePort {
     return outcome;
   }
 
-  /** abort 合成终态：exitCode=null（record 正常收尾，不留僵尸）。 */
+  /** abort 合成终态：exitCode=null（子代理正常收尾，不留僵尸）。 */
   private applyAbortedOutcome(
     outcome: AgentOutcome,
     final: Extract<AttemptResult, { kind: "aborted" }>,
@@ -803,7 +798,7 @@ export class ZcodeEngine implements EnginePort {
         emit({ type: "error", message: outcome.error });
       }
     }
-    // coarse 事件（不变量 5：事件 emit 完成先于 run resolve——journal 完整性）
+    // coarse 事件（不变量 5：事件 emit 完成先于 run resolve——live 转发时序）
     for (const ev of synthesizeCoarseEvents(payload.response, payload.usage)) emit(ev);
   }
 
@@ -815,8 +810,8 @@ export class ZcodeEngine implements EnginePort {
   /**
    * [engine-ref-translation D1] 派发期模型 ref 翻译（EnginePort 可选成员实装）：
    * pi 词汇 ref → zcode 原生 ref（zai-coding-cn/* → account:bigmodel-individual-*
-   * 大小写归一，2026-10-16 用户裁决（证据驱动修正目标家族）），其余透传。编排层在 record stamp 前调用——
-   * record/上报侧呈现实际发给引擎的 ref；翻译失败抛错 = 显式失败（不静默回落）。
+   * 大小写归一，2026-10-16 用户裁决（证据驱动修正目标家族）），其余透传。编排层在子代理 stamp 前调用——
+   * 子代理/上报侧呈现实际发给引擎的 ref；翻译失败抛错 = 显式失败（不静默回落）。
    * 幂等：翻译产物（account:/个人 id）再入恒等，引擎内 resolveZcodeModelRef 的
    * 同名翻译分支零冲突。
    */
@@ -864,7 +859,7 @@ export class ZcodeEngine implements EnginePort {
    * RemoteEngine 的 manifest 本地判定，不经本方法——SDK protocol methods.ts 明示
    * validateModel 为诊断范围）。缺席 modelRef 时返回空串 canonical（= create 帧省略
    * model 键、CLI 自身缺省解析——2026-09-29 account 体系迁移后 plan 家族兜底 id
-   * 已不可用；record 留痕侧按 R4/D6-② 空串归一为「用户未指定」条件留空）。帧应答
+   * 已不可用；子代理留痕侧按 R4/D6-② 空串归一为「用户未指定」条件留空）。帧应答
    * 形态维持 {canonicalRef: string}（SDK port-contract 契约必填——「帧字段缺席」
    * 的 optional 对齐需放宽 SDK 契约与 server handler 签名，非本包单方面可完成）。
    */
@@ -873,17 +868,15 @@ export class ZcodeEngine implements EnginePort {
   }
 
   /**
-   * D6 read 三级降级：①sqlite 原生读取 → ②宿主 event journal 重放（对齐点①接线：
-   * replayJournalToSessionView 复用 live reducer，重放等价性见 §3.3.6）→ ③outcome-only。
-   * sessionId 缺失（解析失败的 run 无法定位 session）跳过①级；②级依赖
-   * handle.eventsPath（宿主 run 后回填）。dbPath：新 handle 恒为隔离库绝对路径
+   * read 两级降级：①sqlite 原生读取 → outcome-only（②级宿主 event 运行日志重放
+   * 已随引擎运行日志退役删除）。sessionId 缺失（解析失败的 run 无法定位 session）
+   * 跳过①级直接落 outcome-only。dbPath：新 handle 恒为隔离库绝对路径
    * （zcodeSessionDbPath(engineDataDir)，tier1 白名单集合见方法体——宿主路径仅
-   * 「共享 HOME 时代」存量兼容）；旧 records（池时代）的相对路径仍按池目录锚定
-   * 解析（read 兼容旧数据，池目录不存在时自然落②级 journal 降级）。[池抽象降级
+   * 「共享 HOME 时代」存量兼容）；旧子代理（池时代）的相对路径仍按池目录锚定
+   * 解析（read 兼容旧数据，池目录不存在时自然落 outcome-only）。[池抽象降级
    * 2026-09-13] 锚定 key 用常量 SHARED_POOL_KEY 承载——协议范围 poolKey 已删，池
-   * 时代真实池 key 不再随 handle 传输；若旧 record 的池目录恰为 shared 布局则①级
-   * 仍可达，其余池 key 的旧 record 直接走②级 journal 降级（30 天 TTL 同尺度衰减，
-   * 行为安全）。
+   * 时代真实池 key 不再随 handle 传输；若旧子代理的池目录恰为 shared 布局则①级
+   * 仍可达，其余池 key 的旧子代理直接落 outcome-only。
    */
   async read(handle: EngineHandle): Promise<SessionView> {
     if (handle.data.engineId !== ZCODE_ENGINE_ID) {
@@ -894,24 +887,24 @@ export class ZcodeEngine implements EnginePort {
     if (typeof sessionId === "string" && typeof dbPathRaw === "string") {
       // 绝对路径 tier1 白名单（判定内聚本引擎包——runtime 侧经 registerNativeSessionReader
       // 协议 read 复用本方法同一判定结果，W11 后唯①级放行点）：handle/
-      // record 来自 append-only JSONL（不可信来源），仅放行 zcodeDbPathAllowlist
+      // 子代理来自 append-only JSONL（不可信来源），仅放行 zcodeDbPathAllowlist
       // 集合内精确匹配（隔离库现役 + 宿主库存量兼容；dataDir 与写侧 handle 回填
-      // 同源 deps.engineDataDir），其余绝对路径拒绝 ①级 sqlite 读取、降 journal
-      // 重放——防任意文件读
+      // 同源 deps.engineDataDir），其余绝对路径拒绝 ①级 sqlite 读取（落 outcome-only）
+      // ——防任意文件读
       let dbPath: string | undefined;
       if (path.isAbsolute(dbPathRaw)) {
         if (zcodeDbPathAllowlist(this.deps.engineDataDir()).includes(dbPathRaw)) {
           dbPath = dbPathRaw;
         } else {
-          logger.warn("[zcode-engine] record dbPath 非白名单 db 绝对路径，拒绝 ①级读取降 journal", {
+          logger.warn("[zcode-engine] record dbPath 非白名单 db 绝对路径，拒绝 ①级读取（落 outcome-only）", {
             dbPath: dbPathRaw,
           });
         }
       } else {
-        // 相对路径（池时代旧 record）分支：dbPathRaw 同样来自 append-only JSONL
+        // 相对路径（池时代旧子代理）分支：dbPathRaw 同样来自 append-only JSONL
         // （不可信来源），含 `..` 段可经 join 归一化逃逸池目录、绕过绝对路径分支的
         // 封闭白名单——join 后 resolve 归一化并做池目录前缀包含性校验，越界按非
-        // 白名单同款 warn + 拒绝 ①级、降 journal（防任意文件读的检查缺口补齐）。
+        // 白名单同款 warn + 拒绝 ①级（防任意文件读的检查缺口补齐）。
         const poolDir = path.resolve(
           resolvePoolDir(this.deps.engineDataDir(), ZCODE_ENGINE_ID, SHARED_POOL_KEY),
         );
@@ -919,7 +912,7 @@ export class ZcodeEngine implements EnginePort {
         if (resolved.startsWith(poolDir + path.sep)) {
           dbPath = resolved;
         } else {
-          logger.warn("[zcode-engine] record dbPath 相对路径逃逸池目录，拒绝 ①级读取降 journal", {
+          logger.warn("[zcode-engine] record dbPath 相对路径逃逸池目录，拒绝 ①级读取（落 outcome-only）", {
             dbPath: dbPathRaw,
           });
         }
@@ -928,7 +921,7 @@ export class ZcodeEngine implements EnginePort {
         try {
           return await readZcodeSessionView(dbPath, sessionId);
         } catch (err) {
-          logger.warn("[zcode-engine] native session read failed, degrade to journal replay", {
+          logger.warn("[zcode-engine] native session read failed, degrade to outcome-only", {
             dbPath,
             sessionId,
             reason: toErrorMessage(err),
@@ -936,9 +929,6 @@ export class ZcodeEngine implements EnginePort {
         }
       }
     }
-    // ②级：journal 重放（eventsPath 缺省 / 文件不存在 / 无事件 → undefined 落③级）
-    const journaled = replayJournalToSessionView(handle, ZCODE_ENGINE_ID);
-    if (journaled !== undefined) return journaled;
     return { engineId: ZCODE_ENGINE_ID, turns: [], source: "outcome-only" };
   }
 
@@ -963,7 +953,7 @@ export class ZcodeEngine implements EnginePort {
     if (COMMON_THOUGHT_LEVELS.includes(thoughtLevel)) return;
     logger.warn(
       `[zcode-engine] thinkingLevel=${thoughtLevel}（非常见档位）→ 按模型 reasoning 值域解析后下发 thoughtLevel（无值域时恒等透传；off/minimal 归一最小档，非命中档取非最小档末值；若目标模型不支持将被忽略/回落到模型缺省推理档位，常见档位：${COMMON_THOUGHT_LEVELS.join("/")}）`,
-      { taskId: ctx.taskId },
+      { subagentId: ctx.subagentId },
     );
   }
 
@@ -985,7 +975,7 @@ export class ZcodeEngine implements EnginePort {
     logger.warn(
       `[zcode-engine] ctx.ctxModel（${ctx.ctxModel.id}）被忽略——ctxModel 是 pi 链路兜底，zcode 不消费；` +
         `task.model 未显式指定，create 不携带 model 键，缺省模型由 zcode 自身解析（用户 defaultModelSelection 优先）`,
-      { taskId: ctx.taskId },
+      { subagentId: ctx.subagentId },
     );
   }
 
@@ -1012,7 +1002,7 @@ export class ZcodeEngine implements EnginePort {
     } catch (err) {
       logger.warn(
         `[zcode-engine] session/resume 读历史失败（锚 ${anchor.sessionId}）——判定锚真失效，注入锚失效声明段继续执行: ${errMessage(err)}`,
-        { taskId: ctx.taskId },
+        { subagentId: ctx.subagentId },
       );
       return buildResumeUnavailableNoticeSegment();
     }
@@ -1039,10 +1029,10 @@ export class ZcodeEngine implements EnginePort {
 /**
  * [U6 / §3.2.6 要点 3] run ctx 的 resume 锚 zcode 形态判别（sessionRef 双键
  * {sessionId, dbPath}——宿主 transcriptAnchorOf 派生的 zcode 锚经协议 ResumeAnchor
- * 弱类型 Record 透传，此处形状收窄）。pi 锚（sessionFile）对 zcode 引擎无意义，
+ * 弱类型子代理透传，此处形状收窄）。pi 锚（sessionFile）对 zcode 引擎无意义，
  * 返回 undefined 走无前缀路径。
  *
- * dbPath 检查与 read() ①级同字段同构：锚 sessionRef 与 handle/record 同源
+ * dbPath 检查与 read() ①级同字段同构：锚 sessionRef 与 handle/子代理同源
  * append-only JSONL（不可信来源），仅放行 zcodeDbPathAllowlist 封闭集合内精确匹配
  * （隔离库现役 + 宿主库「共享 HOME 时代」存量兼容锚点）。非集合内路径（含池时代
  * 相对路径——resume 锚场景读通道本就该走白名单库）→ 非法 zcode 锚，undefined 走
@@ -1066,7 +1056,7 @@ function zcodeResumeAnchorOf(
  * [U6 / §3.2.6 要点 3] resume 历史 → 注入前缀（纯函数，单测锁定裁剪契约）。
  *
  * 形态：新会话对 prior session 零记忆——前缀显式框定「这是同一对话的延续」并
- * 给出 prior sessionId（宿主 record 锚已换新，旧 id 仅作溯源提示），历史按
+ * 给出 prior sessionId（宿主子代理锚已换新，旧 id 仅作溯源提示），历史按
  * user/assistant 双向行铺陈。裁剪：恒按字符 4:1 近似（token 预算 ×
  * ZCODE_RESUME_CHARS_PER_TOKEN）执行，超限时从最旧条目起丢弃并显式标注省略（保尾
  * ——最近上下文对续聊最重要）；resume 应答 tokens 数据（totalTokens 形参）不参与
@@ -1162,7 +1152,7 @@ type AttemptResult =
  */
 type JsonSchemaObject = Readonly<Record<string, unknown>>
 
-/** Record 形状 guard（task.schema 的运行时窄化——JsonSchemaObject 不满足 ajv 的 object 入参）。 */
+/** 子代理形状 guard（task.schema 的运行时窄化——JsonSchemaObject 不满足 ajv 的 object 入参）。 */
 function isPlainObject(v: unknown): v is JsonSchemaObject {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }

@@ -332,25 +332,25 @@ describe('[chat-log] block tracker / file index / binding 装配分支', () => {
     expect(tracker.accumulate('text', 0, 'cd')).toEqual({ key: 'm-anchor', from: 2, bytes: 4 })
   })
 
-  it('TailReaderFileIndex.note：taiji.client-msg-id 映射入表并推进 revision', () => {
+  it('TailReaderFileIndex.note：entryId → ordinal / parentId 入表（clientUuid 映射面已随身份换源退役）', () => {
     const index = new TailReaderFileIndex()
     index.note({
       ordinal: 1,
       entryId: 'e-line',
-      type: 'custom',
+      parentId: 'p-line',
+      type: 'message',
       entry: {
-        type: 'custom',
+        type: 'message',
         id: 'e-line',
-        parentId: null,
+        parentId: 'p-line',
         timestamp: '2026-01-01T00:00:00Z',
-        customType: 'taiji.client-msg-id',
-        data: { userEntryId: 'u-1', clientUuid: 'c-1' },
+        message: { role: 'user', content: 'hi', timestamp: 0 },
       },
       bytes: 1,
       oversize: false,
     })
-    expect(index.clientUuids().get('u-1')).toBe('c-1')
-    expect(index.clientUuidRevision).toBe(1)
+    expect(index.readOrdinals(undefined, new Map()).get('e-line')).toBe(1)
+    expect(index.parentOf('e-line')).toBe('p-line')
   })
 
   it('SessionChatLogBinding：未绑定 port = undefined，bind 后暴露可消费的日志端口', () => {

@@ -40,7 +40,7 @@ export interface ReviewerDispatchPort { // oe-exempt:20261015:framework:画布�
   }): Promise<{ content?: string; parsedOutput?: unknown; error?: string }>;
 }
 
-/** record 收窄守卫（槽值 / LLM 产出等不信任来源的对象访问统一入口）。 */
+/** 子代理收窄守卫（槽值 / LLM 产出等不信任来源的对象访问统一入口）。 */
 function recordOf(v: unknown): Record<string, unknown> | undefined {
   return typeof v === "object" && v !== null && !Array.isArray(v)
     ? (v as Record<string, unknown>)

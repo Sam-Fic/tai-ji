@@ -1,3 +1,19 @@
+
+import { createOutboxStore, type SyncOutboxStorage } from '../outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { logger } from '../../../infra/logger.js';
 import { getPiAgentDir } from '../../../infra/pi/pi-paths.js';
 import { findBtwLineFileByLayout, findBtwLineFileByPiSessionId, findCachedSessionFileById, findScannedSessionFileById, type MainSessionScanLocateResult } from '../../../infra/pi/session-file-locator.js';
@@ -8,13 +24,13 @@ import type { BusClient } from '../../message-bus/types.js';
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js';
 import type { ISessionStore } from '../../ports/session.js';
 import { BtwService } from '../btw-service.js';
-import { resolveSubagentLastRound } from '../events-projection-last-round.js';
+import { resolveSubagentLastTurn } from '../events-projection-last-turn.js';
 import { SessionEventProjection, initialEventProjectionSources, mergeEventProjection, projectV2Subagent, scanV2RecordEntries } from '../events-projection.js';
 import { SessionHistoryReader } from '../history-reader.js';
 import { scanTurnBoundariesForward, verifyTurnBoundaries } from '../../../infra/pi/turn-index-scanner.js';
 import { createProjectionBusView } from '../projection-bus-view.js';
 import type { ReplicatedState } from '../replicated-state.js';
-import { ThinkingLevelSnapshot, type ModelIdSnapshot } from '../replicated-states.config.js';
+import type { SessionScalarsSnapshot } from '../replicated-states.config.js';
 import { getRuntimeCheckpointStore, initRuntimeCheckpointStore } from '../runtime-checkpoint.js';
 import { cascadeDeleteSessionContent, type SessionContentCascadeDeps } from '../session-content-cascade.js';
 import { createSessionDeliveryRegistry, type SessionDeliveryDeps } from '../session-delivery-registry.js';
@@ -29,11 +45,10 @@ import { cleanupDir, makeHarness as makeHarness_z2, makeTmpDir, type BtwHarness,
 import { createSetup } from './helpers/session-service-setup.js';
 import { markerLiteral, type Message, type ServerMessage } from '@taiji/shared';
 import { getAttachmentsDir } from '@taiji/shared/paths';
-import { SubagentJournalEvent, type SubagentJournalReport } from '@zhushanwen/extension-protocol';
-import { createDiskDeliveryStore, type DeliveryStore } from '@zhushanwen/session-delivery';
-import { type RecordCreatedEvent, type RecordEvent, type RecordEventFoldState, type RecordSettledEvent } from '@zhushanwen/subagent-core';
+import { SubagentRunLogEvent, type SubagentLogReport } from '@zhushanwen/extension-protocol';
+import { type SubagentCreatedEvent, type SubagentEvent, type SubagentEventFoldState, type SubagentSettledEvent } from '@zhushanwen/subagent-core';
 import { reduce as reduceWf2, type WorkflowRunEvent as Workflow2RunEvent, type WorkflowRun as Workflow2RunView } from '@zhushanwen/subagent-core/workflow2';
-import { appendFileSync, appendFileSync as fsAppend, chmodSync, existsSync, existsSync as fsExists, mkdirSync, mkdirSync as fsMkdir, mkdtempSync, readFileSync, readFileSync as fsRead, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +59,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, type 
 // ======================================================================
 // ← src-services-session-__tests__-extra1.test.ts
 // ======================================================================
+
+
 
 const CWD = '/Users/x/proj'
 
@@ -135,7 +152,7 @@ const SA_ID = 'sa-ref1'
 
 
 const registeredLine = (id: string): string =>
-  JSON.stringify({ type: 'custom', customType: 'subagent-record', data: { v: 2, kind: 'registered', id, rootSessionId: 'root-x', depth: 0, startedAt: 1 } })
+  JSON.stringify({ type: 'custom', customType: 'subagent-record', data: { v: 2, kind: 'registered', id, mainSessionId: 'root-x', depth: 0, startedAt: 1 } })
 
 
 const settledLine = (id: string, sessionFile: string): string =>
@@ -233,34 +250,8 @@ async function until<T>(predicate: () => T | undefined | null, label: string): P
 }
 
 
-/** 固定 uuid（裸标记判据只认 `u-<uuid>` 形态）；出站文本尾附标记由 registry 构造。 */
-const UUID_A = 'u-aaaaaaa1-0000-4000-8000-000000000001'
-
-
-const UUID_B = 'u-bbbbbbb2-0000-4000-8000-000000000002'
-
-
-const UUID_C = 'u-ccccccc3-0000-4000-8000-000000000003'
-
-
-const UUID_D = 'u-ddddddd4-0000-4000-8000-000000000004'
-
-
-const BARE_A = UUID_A.slice(2)
-
-
-const BARE_B = UUID_B.slice(2)
-
-
-const BARE_C = UUID_C.slice(2)
-
-
 const TEXT_A = 'undelivered crash msg'
-
-
 const TEXT_B = 'already delivered msg'
-
-
 const TEXT_C = 'revoke after restart msg'
 
 
@@ -321,7 +312,8 @@ function makeView(id: string): IManagedSessionView {
 
 /** 装配套件：mkdtemp 投递记录目录 + 可换装的 client 表 + 真 store 工厂。 */
 function makeHarness() {
-  const dir = mkdtempSync(join(tmpdir(), 'delivery-records-crash-'))
+  const outboxStore = memOutboxStore()
+  const dir = mkdtempSync(join(tmpdir(), 'delivery-crash-outbox-'))
   const clients = new Map<string, MockPiClient>()
   const views = new Map<string, IManagedSessionView>()
   const deps: SessionDeliveryDeps = {
@@ -334,12 +326,7 @@ function makeHarness() {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: () => {},
     getMessageBus: () => null,
-    createDeliveryStore: (sid) =>
-      createDiskDeliveryStore({
-        fs: { existsSync: fsExists, mkdirSync: fsMkdir, readFileSync: fsRead, appendFileSync: fsAppend },
-        dir,
-        file: join(dir, `${sid}.jsonl`),
-      }),
+    outboxStore,
   }
   const viewOf = (sid: string): IManagedSessionView => {
     let view = views.get(sid)
@@ -352,28 +339,18 @@ function makeHarness() {
   return {
     dir,
     deps,
+    outboxStore,
     clients,
     viewOf,
     /** transcript user entry 构造（已送达证据：文本 + 尾附裸标记，与出站形态同构）。 */
     userEntry(text: string): unknown {
       return { type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } }
     },
-    readFile(): string {
-      return fsRead(join(dir, 's1.jsonl'), 'utf8')
-    },
-    /** 独立 store 实例直读磁盘（重启语义：不经 registry）。 */
   }
 }
 
 
 type Harness = ReturnType<typeof makeHarness>
-
-
-/** 便捷断言：磁盘文件含指定行型 + id。 */
-function expectLine(file: string, lineType: string, id: string): void {
-  expect(file).toContain(`"t":"${lineType}"`)
-  expect(file).toContain(id)
-}
 
 
 // ======================================================================
@@ -627,8 +604,12 @@ describe('③ purge 重试中间态：幂等零报错 + keep-all 对已删残树
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('delivery-records-crash-recovery', () => {
-describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
+describe('delivery-子代理-crash-recovery', () => {
+describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）', () => {
+  // 持久权威 = outbox store（submit 受理即写盘的耐久承诺；内存 Map 跨 registry 实例共享 =
+  // 「磁盘留存」崩溃语义，对齐 delivery-resync-crash-retry.test.ts 同款替身）。消息身份
+  // （messageId）= runtime 签发、submit 返回值捕获（前端不再持 clientUuid 发号）；已送达
+  // 证据 = transcript 尾附裸标记（message_end 回执与启动校验探测同一判据）。
   const harnesses: Harness[] = []
   function harness(): Harness {
     const h = makeHarness()
@@ -639,174 +620,150 @@ describe('磁盘投递记录崩溃恢复（波 4，mock 全链）', () => {
     for (const h of harnesses.splice(0)) rmSync(h.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
 
-  it('场景 1 崩溃恢复：受理落盘 → 重启 → 未送达重新入队、已送达只记账不重投', async () => {
+  it('场景 1 崩溃恢复：受理即写 outbox → 重启 → 未送达重新入队、已送达只清账不重投', async () => {
     const h = harness()
     h.viewOf('s1')
     const client1 = new MockPiClient()
     h.clients.set('s1', client1)
     const r1 = createSessionDeliveryRegistry(h.deps)
 
-    // 受理即落盘（内核 persistBeforeAccept 在 sendChecked 同步段）
-    r1.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
-    r1.submit('s1', { content: TEXT_B, clientUuid: UUID_B })
-    const persisted = until(() => (h.readFile().match(/"t":"record"/g) ?? []).length >= 2 ? h.readFile() : undefined, 'two record lines')
-    await persisted
+    // 受理即落盘（耐久承诺在 submit 同步段，非异步 flush 后才可见）
+    const a = r1.submit('s1', { content: TEXT_A })
+    const b = r1.submit('s1', { content: TEXT_B })
+    expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([a.messageId, b.messageId])
     // 两条都受理出站（on-accept：mock prompt 立即受理 → in-flight，未送达即「崩溃」）
     // 谓词内每次重取 entries（视图为调用时点快照，闭包持有会冻结旧态）
     await until(
-      () => ((r1.entries('s1')?.active.filter((e) => e.state === 'delivering').length ?? 0) === 2 ? true : undefined),
+      () => ((r1.entries('s1')?.active.filter((e) => e.attempted === true).length ?? 0) === 2 ? true : undefined),
       'both in-flight',
     )
     expect(client1.promptCalls.length).toBe(2)
     r1.disposeAll()
 
-    // 「重启」：新 registry + 新 pi 进程；transcript：A 未进（未送达）、B 已进（已送达）
+    // 「重启」：新 registry + 新 pi 进程（outbox store 共享 = 磁盘留存）；transcript：A 未进（未送达）、B 已进（已送达）
     const client2 = new MockPiClient()
-    client2.transcriptEntries = [h.userEntry(`${TEXT_B}\n${markerLiteral(BARE_B)}`)]
+    client2.transcriptEntries = [h.userEntry(`${TEXT_B}\n${markerLiteral(b.messageId)}`)]
     h.clients.set('s1', client2)
     const r2 = createSessionDeliveryRegistry(h.deps)
     r2.getOrCreateDelivery('s1') // = reattach 包装的 ensureDeliveryRuntime
-    await r2.reconcile('s1', 'pi-restored') // restore 后对账 → outbox 重放
-
+    // r1 派发期 markDispatchingIfIdle 留下的 turn='dispatching' 会让启动校验走 busy deferred
+    // 早退（无 agent_settled 边沿的 mock 链永不复位）——崩溃恢复语义 = 回到 idle 再对账
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
+    await r2.verifyOutboxOnStartup('s1') // restore 后启动校验对账 → 同 id 重发计划落盘 + 重发
     // A：未送达 → 重新入队（on-accept 立即出站 → in-flight）
     await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
+      () => (r2.entries('s1')?.active.some((e) => e.id === a.messageId && e.attempted === true) ? true : undefined),
       'A requeued',
     )
-    // B：已送达 → 不重投（active 无 B、tombstones delivered）
-    const r2Full = r2.entries('s1')
-    expect(r2Full?.active.some((e) => e.id === UUID_B)).toBe(false)
-    expect(r2Full?.tombstones.some((t) => t.id === UUID_B && t.state === 'delivered')).toBe(true)
+    // B：已送达 → 清账不重投（kernel active 无 B、outbox pending 只剩 A）
+    expect(r2.entries('s1')?.active.some((e) => e.id === b.messageId)).toBe(false)
+    expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([a.messageId])
     // 重投证据：重启后 prompt 恰 1 次且为 A 文本（B 零投递）
     expect(client2.promptCalls.length).toBe(1)
     expect(client2.promptCalls[0]?.text).toContain(TEXT_A)
   })
 
-  it('场景 2 settled 终局行：message_end 送达回执写磁盘终局行（行型 settled），重启后不复活', async () => {
+  it('场景 2 message_end 送达回执 → delivered 清账（pending 移除），重启不复活', async () => {
     const h = harness()
     h.viewOf('s1')
     const client1 = new MockPiClient()
     h.clients.set('s1', client1)
     const r1 = createSessionDeliveryRegistry(h.deps)
-    r1.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
+    const a = r1.submit('s1', { content: TEXT_A })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
+      () => (r1.entries('s1')?.active.some((e) => e.id === a.messageId && e.attempted === true) ? true : undefined),
       'A in-flight',
     )
 
-    // 送达回执：message_end(user) 命中裸标记 → delivered 终局 → store.ack
-    client1.emitMessageEnd(`${TEXT_A}\n${markerLiteral(BARE_A)}`)
+    // 送达回执：message_end(user) 命中裸标记 → delivered 清账（outbox pending 移除 + kernel 确认）
+    client1.emitMessageEnd(`${TEXT_A}\n${markerLiteral(a.messageId)}`)
     await until(
-      () => (r1.entries('s1')?.tombstones.some((t) => t.id === UUID_A && t.state === 'delivered') ? true : undefined),
-      'A delivered',
+      () => (r1.entries('s1')?.active.some((e) => e.id === a.messageId) ? undefined : true),
+      'A delivered (left active set)',
     )
-    expectLine(h.readFile(), 'settled', UUID_A)
+    expect(h.outboxStore.load('s1').pending).toEqual([])
 
-    // 重启语义：独立 store 实例读同一文件——终局行挡复活
-    const revived: DeliveryStore = createDiskDeliveryStore({
-      fs: { existsSync: fsExists, mkdirSync: fsMkdir, readFileSync: fsRead, appendFileSync: fsAppend },
-      dir: h.dir,
-      file: join(h.dir, 's1.jsonl'),
-    })
-    expect(revived.loadUndelivered().map((r) => r.id)).toEqual([])
-    expect(revived.hasTerminal(UUID_A)).toBe(true)
-  })
-
-  it('场景 3 撤销 cancelled 终局 + segments 回填：重启后撤销返回磁盘回填的原始 segments', async () => {
-    const h = harness()
-    h.viewOf('s1')
-    const client1 = new MockPiClient()
-    h.clients.set('s1', client1)
-    const r1 = createSessionDeliveryRegistry(h.deps)
-    r1.submit('s1', { content: TEXT_C, clientUuid: UUID_C })
-    await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'delivering') ? true : undefined),
-      'C in-flight',
-    )
-    // segments 快照补记（meta 行跨重启存活）
-    r1.attachSegments('s1', UUID_C, [
-      { type: 'text', text: 'seg-alpha' },
-      { type: 'image', id: 'img-1', path: '/tmp/seg.png', fileName: 'seg.png', displayName: 'seg' },
-    ])
-    expectLine(h.readFile(), 'meta', UUID_C)
-    // 不撤销直接「崩溃」（in-flight 留磁盘）
-    r1.disposeAll()
-
-    // 重启：transcript 空（未送达）→ 重放重入队
+    // 重启语义：共享 outbox store 读同一「磁盘」态——已清账条目不复活、零重投
     const client2 = new MockPiClient()
     h.clients.set('s1', client2)
     const r2 = createSessionDeliveryRegistry(h.deps)
     r2.getOrCreateDelivery('s1')
-    await r2.reconcile('s1', 'pi-restored')
-    await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === UUID_C && e.state === 'delivering') ? true : undefined),
-      'C requeued',
-    )
-
-    // 重启后撤销：clear_queue 收回路径 → cancelled 终局 + 磁盘回填的 segments 随全文返回
-    const outboundText = `${TEXT_C}\n${markerLiteral(BARE_C)}`
-    client2.cleared = { steering: [outboundText], followUp: [] }
-    const outcome = await r2.cancel('s1', UUID_C)
-    expect(outcome.cancelled).toBe(true)
-    expect(outcome.content).toBe(outboundText)
-    expect(outcome.segments).toEqual([
-      { type: 'text', text: 'seg-alpha' },
-      { type: 'image', id: 'img-1', path: '/tmp/seg.png', fileName: 'seg.png', displayName: 'seg' },
-    ])
-    expectLine(h.readFile(), 'settled', UUID_C)
-
-    // 再次重启：重放后 active 无 C（本次重投为直投通道，不在内核活跃集）
-    const client3 = new MockPiClient()
-    h.clients.set('s1', client3)
-    const r3 = createSessionDeliveryRegistry(h.deps)
-    r3.getOrCreateDelivery('s1')
-    await r3.reconcile('s1', 'pi-restored')
-    expect(r3.entries('s1')?.active.some((e) => e.id === UUID_C)).toBe(false)
-    // 撤销折叠跨重启承载（v13.1 现行语义）：cancel 落 discard 行 → disk-store 折叠移除
-    // 该 id 记录（records.delete + discardedIds），重放 pending 不含已撤销 id——不复活
-    // 已撤销承诺，撤销意图经磁盘行持久化（强于内存意图集，[C03-2] 同族语义）。
-    // [历史] 「终局行不蒙住裁决 → at-least-once 重投」是撤销折叠落地前的中间版设计。
-    expect(client3.promptCalls.some((c) => c.text.includes(TEXT_C))).toBe(false)
+    await r2.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client2.promptCalls.some((c) => c.text.includes(TEXT_A))).toBe(false)
   })
 
-  it('场景 4 文件损坏容错：损坏行跳过，不炸内核判重播种；D4 政策 = 只上报不补投', async () => {
+  it('场景 3 撤销跨重启 + segments 回填：outbox 留存的 segments 随撤销全文返回', async () => {
     const h = harness()
-    // 手写损坏文件：合法 record 行 + 坏 JSON 半行 + 纯垃圾行
-    fsAppend(
-      join(h.dir, 's1.jsonl'),
-      [
-        JSON.stringify({
-          t: 'record',
-          r: {
-            id: UUID_D,
-            lane: 'direct',
-            payload: { kind: 'text', content: `${TEXT_A}\n${markerLiteral(UUID_D.slice(2))}` },
-            intent: 'interrupt-at-turn-boundary',
-            recordedAt: 1,
-            receiptAnchor: 'marker',
-          },
-        }),
-        '{"t":"record","r":{"id":"trunca', // 崩溃写入的中途半行
-        'garbage-not-json',
-      ].join('\n') + '\n',
-    )
     h.viewOf('s1')
     const client1 = new MockPiClient()
     h.clients.set('s1', client1)
     const r1 = createSessionDeliveryRegistry(h.deps)
-    // 内核构造（loadTerminalIds 播种）不炸
-    expect(() => r1.getOrCreateDelivery('s1')).not.toThrow()
-    // D4 v2（[C02-1/C05-1] 隔离装配）：坏行归档 <file>.corrupt 后完好部分照常补投——
-    // UUID_D 合法承诺行重放接管（非终局 → 保真重报入队），不再整文件停摆；重放链遇坏行
-    // 不抛（坏行由 store 计数跳过）
-    await expect(r1.reconcile('s1', 'pi-restored')).resolves.toBeUndefined()
+    const c = r1.submit('s1', { content: TEXT_C })
     await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_D && e.state === 'delivering') ? true : undefined),
-      'D redelivered',
+      () => (r1.entries('s1')?.active.some((e) => e.id === c.messageId && e.attempted === true) ? true : undefined),
+      'C in-flight',
     )
-    // 坏行承诺不可信不补投：prompt 只含完好承诺 UUID_D；坏行原文已归档取证
-    expect(client1.promptCalls.length).toBe(1)
-    expect(fsExists(join(h.dir, 's1.jsonl.corrupt'))).toBe(true)
+    // segments 快照补记（outbox record meta 跨重启存活）
+    const segments = [
+      { type: 'text', text: 'seg-alpha' },
+      { type: 'image', id: 'img-1', path: '/tmp/seg.png', fileName: 'seg.png', displayName: 'seg' },
+    ] as const
+    r1.attachSegments('s1', c.messageId, segments)
+    expect(h.outboxStore.load('s1').pending.find((m) => m.messageId === c.messageId)?.segments).toEqual([...segments])
+    // 不撤销直接「崩溃」（in-flight 留 outbox）
+    r1.disposeAll()
+
+    // 重启：transcript 空（未送达）→ 启动校验同 id 重发重入队
+    const client2 = new MockPiClient()
+    h.clients.set('s1', client2)
+    const r2 = createSessionDeliveryRegistry(h.deps)
+    r2.getOrCreateDelivery('s1')
+    // 同场景 1：清掉 r1 派发期遗留的 dispatching 占用（mock 链无 settled 边沿复位）
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
+    await r2.verifyOutboxOnStartup('s1')
+    await until(
+      () => (r2.entries('s1')?.active.some((e) => e.id === c.messageId && e.attempted === true) ? true : undefined),
+      'C requeued',
+    )
+
+    // 重启后撤销：clear_queue 收回路径（steering 命中标记）→ cancelled + segments 回填
+    client2.cleared = { steering: [`${TEXT_C}\n${markerLiteral(c.messageId)}`], followUp: [] }
+    const outcome = await r2.cancel('s1', c.messageId)
+    expect(outcome.cancelled).toBe(true)
+    // 消息域收敛：回执 content = 原文（裸标记只在出站段附加，不入库）；segments 从 outbox 记录回填
+    expect(outcome.content).toBe(TEXT_C)
+    expect(outcome.segments).toEqual([...segments])
+    // 撤销折叠：pending 移除——再次重启零重投（撤销意图随 outbox 终态持久化）
+    expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([])
+    const client3 = new MockPiClient()
+    h.clients.set('s1', client3)
+    const r3 = createSessionDeliveryRegistry(h.deps)
+    r3.getOrCreateDelivery('s1')
+    await r3.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client3.promptCalls.some((c2) => c2.text.includes(TEXT_C))).toBe(false)
+  })
+
+  it('场景 4 outbox 持久层损坏容错：损坏文件 → 空态隔离，内核构造/启动校验不炸零补投', async () => {
+    // 真磁盘 store 集成缝（内核 × 损坏持久层）；存储层逐形态健壮性归 outbox-store.test.ts，
+    // 本场景锁「损坏态下内核照常装配、零出站」的组合行为。旧 disk delivery store 的逐行
+    // 挽救 + .corrupt 归档语义已随该通道退役——新契约 = 整文件隔离 + 空态（fail-safe）。
+    const h = harness()
+    mkdirSync(join(h.dir, 'ext-sessions', 'sid-1'), { recursive: true })
+    writeFileSync(join(h.dir, 'ext-sessions', 'sid-1', 'outbox.json'), '{"pending":[{"messageId":"trunca')
+    const realStore = createOutboxStore({ dataDir: h.dir })
+    expect(realStore.load('sid-1').pending).toEqual([])
+
+    const deps: SessionDeliveryDeps = { ...h.deps, outboxStore: realStore }
+    const client = new MockPiClient()
+    h.clients.set('sid-1', client)
+    const r1 = createSessionDeliveryRegistry(deps)
+    // 内核构造（outbox 播种）不炸
+    expect(() => r1.getOrCreateDelivery('sid-1')).not.toThrow()
+    await expect(r1.verifyOutboxOnStartup('sid-1')).resolves.toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(client.promptCalls).toEqual([])
   })
 })
 });
@@ -908,7 +865,7 @@ describe('subagent-extractor：session 目录读失败 warn（RT-5#6）', () => 
  * （tail 目录 watcher 冷启动/增量/dispose）。
  *
  * fixture 全部落 mkdtemp 临时目录（mkdtempSync 自建自删，rmSync 全参数）；
- * record 事件文件/run journal 形态对齐 u0 契约（record-events.ts 六类词表 +
+ * 子代理事件文件/run log 形态对齐 u0 契约（subagent-events.ts 六类词表 +
  * 首行头行 / run-events.ts 七类词表）。测试框架：vitest + fake timers（tailer
  * 周期复查注入短值驱动确定性增量）。
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/events-projection.test.ts
@@ -917,24 +874,24 @@ describe('subagent-extractor：session 目录读失败 warn（RT-5#6）', () => 
 
 // ── fixture 构造（u0 契约形态）────────────────────────────────
 
-function recordEventLine(event: RecordEvent): string {
+function recordEventLine(event: SubagentEvent): string {
   return JSON.stringify(event)
 }
 
 
-function recordJournalLines(id: string, events: RecordEvent[]): string[] {
-  return [JSON.stringify({ type: 'record-events', id }), ...events.map(recordEventLine)]
+function recordRunLogLines(id: string, events: SubagentEvent[]): string[] {
+  return [JSON.stringify({ type: 'subagent-events', id }), ...events.map(recordEventLine)]
 }
 
 
 /** 空 fold 基座（M1 组身份用例用：identity 单帧替换，其余域空态；initial fold 同形）。 */
-function emptyFold(): RecordEventFoldState {
+function emptyFold(): SubagentEventFoldState {
   return {
     identity: undefined,
-    bound: undefined,
-    round: undefined,
-    epoch: undefined,
-    roundIdle: undefined,
+    anchor: undefined,
+    turn: undefined,
+    reopenGeneration: undefined,
+    turnReceipt: undefined,
     settled: undefined,
     reopened: undefined,
     modelOverride: undefined,
@@ -944,9 +901,9 @@ function emptyFold(): RecordEventFoldState {
   }
 }
 
-function createdEvent(id: string, seq = 1, over: Partial<RecordCreatedEvent> = {}): RecordCreatedEvent {
+function createdEvent(id: string, seq = 1, over: Partial<SubagentCreatedEvent> = {}): SubagentCreatedEvent {
   return {
-    type: 'record-created',
+    type: 'subagent-created',
     seq,
     ts: 1000 + seq,
     id,
@@ -956,18 +913,17 @@ function createdEvent(id: string, seq = 1, over: Partial<RecordCreatedEvent> = {
     origin: 'workflow',
     parentRunId: 'wf-1',
     stepIndex: 0,
-    rootSessionId: 's1',
+    mainSessionId: 's1',
     depth: 0,
-    mode: 'background',
     startedAt: 1000,
     ...over,
   }
 }
 
 
-function settledRecordEvent(over: Partial<RecordSettledEvent> = {}): RecordSettledEvent {
+function settledSubagentEvent(over: Partial<SubagentSettledEvent> = {}): SubagentSettledEvent {
   return {
-    type: 'record-settled',
+    type: 'subagent-settled',
     seq: 3,
     ts: 3000,
     stopReason: 'completed',
@@ -1008,7 +964,7 @@ function subagentRegisteredEntry(id: string, over: Record<string, unknown> = {})
       origin: 'workflow',
       parentRunId: 'wf-1',
       stepIndex: 0,
-      rootSessionId: 's1',
+      mainSessionId: 's1',
       depth: 0,
       startedAt: 1000,
       ...over,
@@ -1049,13 +1005,13 @@ function subagentSettledEntry(id: string, over: Record<string, unknown> = {}): R
 
 // ── 有状态派生视图（推送喂入 + 冷读集成）─────────────────────────
 
-/** journal 推送报告构造（event-push-channel 契约形态；emittedAt 诊断范围固定值）。 */
-function journalReport(
+/** 运行日志推送报告构造（event-push-channel 契约形态；emittedAt 诊断范围固定值）。 */
+function runLogReport(
   domain: 'run' | 'record',
   fileKey: string,
-  events: ReadonlyArray<RecordCreatedEvent | RecordEvent | RecordSettledEvent | Record<string, unknown>>,
-): { domain: 'run' | 'record'; fileKey: string; events: SubagentJournalEvent[]; sessionId: string; emittedAt: number } {
-  return { domain, fileKey, events: events as SubagentJournalEvent[], sessionId: 's1', emittedAt: 42 }
+  events: ReadonlyArray<SubagentCreatedEvent | SubagentEvent | SubagentSettledEvent | Record<string, unknown>>,
+): { domain: 'run' | 'record'; fileKey: string; events: SubagentRunLogEvent[]; sessionId: string; emittedAt: number } {
+  return { domain, fileKey, events: events as SubagentRunLogEvent[], sessionId: 's1', emittedAt: 42 }
 }
 
 
@@ -1276,10 +1232,14 @@ function scalarStub<T>(value: T | undefined): ReplicatedState<T> {
 
 
 function liveStatesStub(modelId: string | undefined, thinkingLevel: string | undefined): SessionStateLiveStates {
-  return {
-    modelId: scalarStub<ModelIdSnapshot>(modelId === undefined ? undefined : { modelId }),
-    thinkingLevel: scalarStub<ThinkingLevelSnapshot>(thinkingLevel === undefined ? undefined : { thinkingLevel }),
-  }
+  // message-domain 单快照改造：两标量合成一个 scalars 快照（undefined = 快照未就绪）
+  const snapshot = modelId === undefined && thinkingLevel === undefined
+    ? undefined
+    : {
+        ...(modelId === undefined ? {} : { modelId }),
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+      }
+  return { scalars: scalarStub(snapshot) }
 }
 
 
@@ -1385,10 +1345,10 @@ function diffEntries(rpcEntries: unknown[], fileEntries: unknown[]): string[] {
 describe('projection-bundle', () => {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('events-projection', () => {
-// ── run journal 行解析与 fold ─────────────────────────────────
+// ── run log 行解析与 fold ─────────────────────────────────
 
 describe('scanV2RecordEntries', () => {
-  it('registered/settled 分类收集；v1 与 future-v 跳过；workflow-record 条目不再扫描（[E28 收口] 条目通道消费面退役）', () => {
+  it('registered/settled 分类收集；v1 与 future-v 跳过；workflow-子代理条目不再扫描（[E28 收口] 条目通道消费面退役）', () => {
     const scan = scanV2RecordEntries([
       subagentRegisteredEntry('sa-1'),
       subagentSettledEntry('sa-1'),
@@ -1414,7 +1374,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     origin: 'workflow' as const,
     parentRunId: 'wf-1',
     stepIndex: 0,
-    rootSessionId: 's1',
+    mainSessionId: 's1',
     depth: 0,
     startedAt: 1000,
   }
@@ -1439,19 +1399,15 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     // 事件源：created + bound + settled(completed)；条目：settled(interrupted)——冲突下 事件源胜出
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: {
-        type: 'record-bound' as const,
-        seq: 2,
-        ts: 1500,
+      anchor: {
         sessionFile: '/sub/sa-1.jsonl',
         engine: 'pi',
-        engineHandle: { sessionRef: {}, poolKey: 'shared' },
-        epoch: 0,
+        engineHandle: { sessionRef: {} },
       },
-      round: undefined,
-      epoch: 0,
-      roundIdle: undefined,
-      settled: settledRecordEvent(),
+      turn: undefined,
+      reopenGeneration: 0,
+      turnReceipt: undefined,
+      settled: settledSubagentEvent(),
       reopened: undefined,
       modelOverride: undefined,
       status: 'idle' as const,
@@ -1466,7 +1422,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.model).toBe('p/m') // 条目独有字段仍填充
     expect(record.result).toBe('full result text')
     expect(record.sessionFile).toBe('/sub/sa-1.jsonl') // bound 事件
-    expect(record.engineHandle?.poolKey).toBe('shared')
+    expect("poolKey" in (record.engineHandle ?? {})).toBe(false) /* [Batch C-8] poolKey 删除 */
   })
 
   it('事件 fold 缺席（窗外终态实体）：终态条目兜底成派生视图', () => {
@@ -1513,10 +1469,10 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
   it('running 期模型回落 created 帧留痕（settled 条目缺席）+ modelSource 随身份域映射', () => {
     const fold = {
       identity: createdEvent('sa-1', 1, { model: 'zai-coding-plan/GLM-5.3', modelSource: 'explicit' }),
-      bound: undefined,
-      round: undefined,
-      epoch: 0,
-      roundIdle: undefined,
+      anchor: undefined,
+      turn: undefined,
+      reopenGeneration: 0,
+      turnReceipt: undefined,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
@@ -1538,10 +1494,10 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       { ...settledEntry, modelSource: 'preference' },
       {
         identity: createdEvent('sa-1', 1, { model: 'p/m', modelSource: 'explicit' }),
-        bound: undefined,
-        round: undefined,
-        epoch: 0,
-        roundIdle: undefined,
+        anchor: undefined,
+        turn: undefined,
+        reopenGeneration: 0,
+        turnReceipt: undefined,
         settled: undefined,
         reopened: undefined,
         modelOverride: undefined,
@@ -1558,10 +1514,10 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       undefined,
       {
         identity: createdEvent('sa-1', 1, { modelSource: 'frontmatter' }),
-        bound: undefined,
-        round: undefined,
-        epoch: 0,
-        roundIdle: undefined,
+        anchor: undefined,
+        turn: undefined,
+        reopenGeneration: 0,
+        turnReceipt: undefined,
         settled: undefined,
         reopened: undefined,
         modelOverride: undefined,
@@ -1580,23 +1536,23 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     )!
     expect(registeredWins.modelSource).toBe('preference')
 
-    // 全缺（存量 record 形态）→ undefined
+    // 全缺（存量子代理形态）→ undefined
     const none = projectV2Subagent(registered, settledEntry, undefined)!
     expect(none.modelSource).toBeUndefined()
   })
 
-  // [F1-38 轮终形态] v1 语义：轮终翻边写 idle（写侧 settleRound 落 idle + v1
-  // 权威词同源）——v2 派生视图须延续（轮终等待续聊的 record 不得显示 running，否则
+  // [F1-38 轮终形态] v1 语义：轮终翻边写 idle（写侧 settleTurn 落 idle + v1
+  // 权威词同源）——v2 派生视图须延续（轮终等待续聊的子代理不得显示 running，否则
   // running + stopReason 矛盾组合且可能被用户误 cancel）。
-  it('轮终形态：round-idle 在场、settled 缺席 → idle + roundIdle 统计透传', () => {
+  it('轮终形态：round-idle 在场、settled 缺席 → idle + turnReceipt 统计透传', () => {
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+      anchor: undefined,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt: {
+        type: 'subagent-turn-ended' as const,
+        turn: 1,
         seq: 3,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1609,8 +1565,8 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       status: 'idle' as const,
       lastSeq: 3,
       lastEvent: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+        type: 'subagent-turn-ended' as const,
+        turn: 1,
         seq: 3,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1625,10 +1581,10 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.totalTokens).toBe(500)
   })
 
-  it('续跑第二轮：round-started 在 round-idle 后 → running（roundIdle 在场不作 idle 判据）', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 2,
+  it('续跑第二轮：round-started 在 round-idle 后 → running（turnReceipt 在场不作 idle 判据）', () => {
+    const turnReceipt = {
+      type: 'subagent-turn-ended' as const,
+      turn: 2,
       seq: 3,
       ts: 2500,
       stopReason: 'completed' as const,
@@ -1637,35 +1593,35 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 2,
-      epoch: 0,
-      roundIdle,
+      anchor: undefined,
+     turn: 2,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
       status: 'running' as const,
       lastSeq: 4,
-      lastEvent: { type: 'record-execution-started' as const, seq: 4, ts: 3000, round: 2, epoch: 0 },
+      lastEvent: { type: 'subagent-turn-started' as const, seq: 4, ts: 3000, turn: 2, reopenGeneration: 0 },
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.status).toBe('running')
-    // [F2-1] 轮始清点：上轮停因不透传（v1 startRoundImpl 清点对齐——running +
+    // [F2-1] 轮始清点：上轮停因不透传（v1 startTurnImpl 清点对齐——running +
     // 「completed」停因矛盾组合不得出现）
     expect(record.stopReason).toBeUndefined()
   })
 
   it('在途 + 旧 v2 终态条目在场：stopReason 不透传条目停因（事件源胜出——窗外兜底仅限无 fold）', () => {
-    // 场景：已终态（v2 终态条目已写）→ reopened → round-started——在途期 roundIdle
+    // 场景：已终态（v2 终态条目已写）→ reopened → round-started——在途期 turnReceipt
     // 与条目停因都不得泄漏（v1 轮始清点后 stopReason=undefined）
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 1,
-      epoch: 1,
-      roundIdle: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+      anchor: undefined,
+     turn: 1,
+      reopenGeneration: 1,
+      turnReceipt: {
+        type: 'subagent-turn-ended' as const,
+        turn: 1,
         seq: 3,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1677,7 +1633,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       modelOverride: undefined,
       status: 'running' as const,
       lastSeq: 5,
-      lastEvent: { type: 'record-execution-started' as const, seq: 5, ts: 3500, round: 1, epoch: 1 },
+      lastEvent: { type: 'subagent-turn-started' as const, seq: 5, ts: 3500, turn: 1, reopenGeneration: 1 },
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
     expect(record.status).toBe('running')
@@ -1687,12 +1643,12 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
   it('reopened 窗口（重开完成、新轮未始）→ idle（markReopened CAS 只接受 idle、不翻 running）', () => {
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 0,
-      epoch: 1,
-      roundIdle: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+      anchor: undefined,
+     turn: 0,
+      reopenGeneration: 1,
+      turnReceipt: {
+        type: 'subagent-turn-ended' as const,
+        turn: 1,
         seq: 3,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1700,11 +1656,11 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
         totalTokens: 500,
       },
       settled: undefined,
-      reopened: { type: 'record-reopened' as const, seq: 4, ts: 3000, epoch: 1, round: 0 },
+      reopened: { type: 'subagent-reopened' as const, seq: 4, ts: 3000, reopenGeneration: 1, turn: 0 },
       modelOverride: undefined,
       status: 'idle' as const,
       lastSeq: 4,
-      lastEvent: { type: 'record-reopened' as const, seq: 4, ts: 3000, epoch: 1, round: 0 },
+      lastEvent: { type: 'subagent-reopened' as const, seq: 4, ts: 3000, reopenGeneration: 1, turn: 0 },
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.status).toBe('idle')
@@ -1713,13 +1669,13 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.stopReason).toBe('reopened')
   })
 
-  // [W1 / F1-46 轮终 result] record-execution-idle 携带 result 摘要锚（D3 词表裁决①）：
+  // [W1 / F1-46 轮终 result] subagent-turn-ended 携带 result 摘要锚（D3 词表裁决①）：
   // 轮终粒度的 result 断供修复——承接 v1 U8b 轮终 result 显示信号（「轮终等待续聊」
   // 的展示侧），终局全文仍只在 v2 终态条目一次性写（D1）。
   it('轮终摘要透传：round-idle.resultSummary 在场（无终态条目）→ result 取轮终摘要', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 1,
+    const turnReceipt = {
+      type: 'subagent-turn-ended' as const,
+      turn: 1,
       seq: 3,
       ts: 2500,
       stopReason: 'completed' as const,
@@ -1729,25 +1685,25 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle,
+      anchor: undefined,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
       status: 'idle' as const,
       lastSeq: 3,
-      lastEvent: roundIdle,
+      lastEvent: turnReceipt,
     }
     const record = projectV2Subagent(registered, undefined, fold)!
     expect(record.result).toBe('本轮正文摘要')
   })
 
   it('reopened 续跑后的新轮终摘要胜过旧终局条目全文（fresh round-idle 胜出）', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 2,
+    const turnReceipt = {
+      type: 'subagent-turn-ended' as const,
+      turn: 2,
       seq: 6,
       ts: 6000,
       stopReason: 'completed' as const,
@@ -1757,15 +1713,15 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 2,
-      epoch: 1,
-      roundIdle,
+      anchor: undefined,
+     turn: 2,
+      reopenGeneration: 1,
+      turnReceipt,
       settled: undefined, // reopened / round-started 已清除 settled
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 6,
-      lastEvent: roundIdle,
+      lastEvent: turnReceipt,
       status: 'idle' as const,
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
@@ -1775,12 +1731,12 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
   it('终局条目优先：settled 在场（晚于 round-idle）→ 条目全文 / 终局摘要锚', () => {
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle: {
-        type: 'record-execution-idle' as const,
-        round: 1,
+      anchor: undefined,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt: {
+        type: 'subagent-turn-ended' as const,
+        turn: 1,
         seq: 2,
         ts: 2500,
         stopReason: 'completed' as const,
@@ -1788,7 +1744,7 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
         totalTokens: 500,
         resultSummary: 'stale round summary',
       },
-      settled: settledRecordEvent({ seq: 3, resultSummary: 'settled summary' }),
+      settled: settledSubagentEvent({ seq: 3, resultSummary: 'settled summary' }),
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 3,
@@ -1801,14 +1757,14 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(projectV2Subagent(registered, settledEntry, fold)!.result).toBe('full result text')
   })
 
-  // [W1 / F2-2 轮终 error] record-execution-idle.error 失败原因原文供源（词表裁决）：
-  // 供源分流与 stopReason 同构——settled 终局优先 → 最新轮终失败收条 → 条目范围兜底；
-  // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 startRoundImpl
+  // [W1 / F2-2 轮终 error] subagent-turn-ended.error 失败原因原文供源（词表裁决）：
+  // 供源分流与 stopReason 同构——settled 终局优先 → 最新轮终失败回执 → 条目范围兜底；
+  // round-started 后旧失败原文随轮始清点语义不透传（对齐 v1 startTurnImpl
   // 清残留死因，F2-1 同族红线）。
   it('轮终失败：round-idle.error 在场（无终局）→ error 取失败原因原文', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 1,
+    const turnReceipt = {
+      type: 'subagent-turn-ended' as const,
+      turn: 1,
       seq: 4,
       ts: 3000,
       stopReason: 'failed' as const,
@@ -1819,24 +1775,24 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle,
+      anchor: undefined,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 4,
-      lastEvent: roundIdle,
+      lastEvent: turnReceipt,
       status: 'idle' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBe('engine crashed')
   })
 
   it('第二轮在途：round-started 在 round-idle 后 → 上轮失败原文不透传（轮始清点语义）', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 2,
+    const turnReceipt = {
+      type: 'subagent-turn-ended' as const,
+      turn: 2,
       seq: 4,
       ts: 3000,
       stopReason: 'failed' as const,
@@ -1846,24 +1802,24 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 2,
-      epoch: 0,
-      roundIdle,
+      anchor: undefined,
+     turn: 2,
+      reopenGeneration: 0,
+      turnReceipt,
       settled: undefined,
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 5,
-      lastEvent: { type: 'record-execution-started' as const, seq: 5, ts: 4000, round: 2, epoch: 0 },
+      lastEvent: { type: 'subagent-turn-started' as const, seq: 5, ts: 4000, turn: 2, reopenGeneration: 0 },
       status: 'running' as const,
     }
     expect(projectV2Subagent(registered, undefined, fold)!.error).toBeUndefined()
   })
 
-  it('终局优先：settled 在场 → error 取终局原文（晚于轮终收条时不受 roundIdle 影响）', () => {
-    const roundIdle = {
-      type: 'record-execution-idle' as const,
-      round: 1,
+  it('终局优先：settled 在场 → error 取终局原文（晚于轮终回执时不受 turnReceipt 影响）', () => {
+    const turnReceipt = {
+      type: 'subagent-turn-ended' as const,
+      turn: 1,
       seq: 2,
       ts: 2500,
       stopReason: 'failed' as const,
@@ -1873,11 +1829,11 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     }
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined,
-     round: 1,
-      epoch: 0,
-      roundIdle,
-      settled: settledRecordEvent({ seq: 3, resultSummary: 'settled summary', error: 'settled failure' }),
+      anchor: undefined,
+     turn: 1,
+      reopenGeneration: 0,
+      turnReceipt,
+      settled: settledSubagentEvent({ seq: 3, resultSummary: 'settled summary', error: 'settled failure' }),
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 3,
@@ -1893,50 +1849,50 @@ describe('mergeEventProjection（单点合并）', () => {
     const sources = initialEventProjectionSources()
     const fold = {
       identity: createdEvent('sa-1'),
-      bound: undefined, round: undefined, epoch: undefined, roundIdle: undefined,
+      anchor: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
       settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
       status: 'running' as const,
     }
     sources.recordFolds.set('sa-1', fold)
     const merged = mergeEventProjection(sources, 's1')
-    // fold 的 record-created 身份（agent=worker）直接进派生视图——v1 冻结层删除后不存在
+    // fold 的 subagent-created 身份（agent=worker）直接进派生视图——v1 冻结层删除后不存在
     // 「同 id 快照遮蔽事件流」的方向性缺陷。
     expect(merged.subagents.get('sa-1')?.agent).toBe('worker')
   })
 
-  it('rootSessionId 非本会话的 record fold 被排除（records 目录按 cwd 共享）', () => {
+  it('mainSessionId 非本会话的子代理 fold 被排除（子代理目录按 cwd 共享）', () => {
     const sources = initialEventProjectionSources()
     const foreign = createdEvent('sa-foreign')
-    foreign.rootSessionId = 's-other'
+    foreign.mainSessionId = 's-other'
     sources.recordFolds.set('sa-foreign', {
-      identity: foreign, bound: undefined, round: undefined, epoch: undefined,
-      roundIdle: undefined, settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
+      identity: foreign, anchor: undefined, turn: undefined, reopenGeneration: undefined,
+      turnReceipt: undefined, settled: undefined, reopened: undefined, modelOverride: undefined, lastSeq: 1, lastEvent: undefined,
       status: 'running' as const,
     })
     const merged = mergeEventProjection(sources, 's1')
     expect(merged.subagents.has('sa-foreign')).toBe(false)
   })
 
-  it('步骤视图合并（W0 输入换源）：record 派生视图按 (parentRunId, stepIndex) 覆盖 run 骨架行状态', () => {
+  it('步骤视图合并（W0 输入换源）：子代理派生视图按 (parentRunId, stepIndex) 覆盖 run 骨架行状态', () => {
     const sources = initialEventProjectionSources()
     sources.runFolds.set(
       'wf-1',
       reduceWorkflow2([
-        wf2SeqEvent(1, { type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
+        wf2SeqEvent(1, { type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
         wf2SeqEvent(2, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100 }),
       ]),
     )
     sources.recordFolds.set('sa-1', {
       identity: createdEvent('sa-1'),
-      bound: undefined, round: undefined, epoch: undefined, roundIdle: undefined,
-      settled: settledRecordEvent(),
+      anchor: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
+      settled: settledSubagentEvent(),
       reopened: undefined,
       modelOverride: undefined,
       lastSeq: 3, lastEvent: undefined,
       status: 'idle' as const,
     })
     const merged = mergeEventProjection(sources, 's1')
-    // run 骨架行 running 被 record 终态 overlay 为 completed（mergeWorkflowStepRecords 同一纯函数）
+    // run 骨架行 running 被子代理终态 overlay 为 completed（mergeWorkflowStepRecords 同一纯函数）
     expect(merged.workflows.get('wf-1')?.agentCalls[0]).toMatchObject({ status: 'done', sessionId: 'sa-1' })
   })
 })
@@ -1963,8 +1919,8 @@ describe('scanRecordFamilyEntriesFromSessionFile（冷启动流式 entry 源）'
     const scan = scanRecordFamilyEntriesFromSessionFile(filePath)!
     const entries = scan.entries
     const types = entries.map((e) => (e as { type?: string }).type)
-    // 命中：session + 2 个 record 族条目（对话行 m0 不含线索被排除；m1 填充行同；
-    // workflow-record 行不再收集——[E28 收口] 行预过滤 hints 摘除该族）
+    // 命中：session + 2 个子代理族条目（对话行 m0 不含线索被排除；m1 填充行同；
+    // workflow-子代理行不再收集——[E28 收口] 行预过滤 hints 摘除该族）
     expect(types.filter((t) => t === 'message')).toHaveLength(1)
     expect(types.filter((t) => t === 'session')).toHaveLength(1)
     expect(types.filter((t) => t === 'custom')).toHaveLength(2)
@@ -1997,7 +1953,7 @@ describe('scanRecordFamilyEntriesFromSessionFile 续读（startOffset 参数化�
     return JSON.stringify(payload) + '\n'
   }
 
-  it('从游标续读只收集增量段；无关对话行追加后增量段无 record 族行（零重算形态）', async () => {
+  it('从游标续读只收集增量段；无关对话行追加后增量段无子代理族行（零重算形态）', async () => {
     const { statSync } = await import('node:fs')
     const filePath = join(dir, 'session.jsonl')
     const first = [
@@ -2019,7 +1975,7 @@ describe('scanRecordFamilyEntriesFromSessionFile 续读（startOffset 参数化�
     // 游标是字节偏移：以 stat size 为准（中文内容 UTF-8 字节数 ≠ 字符串 length）
     expect(resume.nextOffset).toBe(statSync(filePath).size)
 
-    // 增量段 = record 族条目 → 续读收集
+    // 增量段 = 子代理族条目 → 续读收集
     appendFileSync(filePath, sessionLine(subagentSettledEntry('sa-1')))
     const resume2 = scanRecordFamilyEntriesFromSessionFile(filePath, resume.nextOffset)!
     expect(resume2.entries).toHaveLength(1)
@@ -2100,11 +2056,11 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
 
 
   it('冷启动：attach 全量读两域事件流 → 合并快照（entry 批先行喂 v2 条目）', () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     writeFileSync(
       join(runDir, 'wf-1.jsonl'),
       [
-        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
+        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
         JSON.stringify({ v: 1, type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050, seq: 2 }),
         JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100, seq: 3 }),
       ].join('\n') + '\n',
@@ -2112,7 +2068,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2126,18 +2082,18 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 
-  it('run journal 推送增量：applyJournalReport 喂入追加帧 → 共享 reduce() 推进 → run 派生视图到终局', async () => {
+  it('run log 推送增量：applyLogReport 喂入追加帧 → 共享 reduce() 推进 → run 派生视图到终局', async () => {
     writeFileSync(
       join(runDir, 'wf-1.jsonl'),
       [
-        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
+        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
         JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100, seq: 2 }),
       ].join('\n') + '\n',
     )
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2152,7 +2108,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
         join(runDir, 'wf-1.jsonl'),
         [JSON.stringify(settledFrame), JSON.stringify(runSettledFrame)].join('\n') + '\n',
       )
-      expect(projection.applyJournalReport(journalReport('run', 'wf-1', [settledFrame, runSettledFrame]))).toBe(true)
+      expect(projection.applyLogReport(runLogReport('run', 'wf-1', [settledFrame, runSettledFrame]))).toBe(true)
       const record = projection.workflows.get('wf-1')!
       expect(record.status).toBe('done')
       expect(record.outcome).toBe('done')
@@ -2162,13 +2118,13 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 
-  it('推送增量：applyJournalReport 喂入追加事件 → fold 推进 → onChange 驱动（派生视图变更即信号源）', async () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+  it('推送增量：applyLogReport 喂入追加事件 → fold 推进 → onChange 驱动（派生视图变更即信号源）', async () => {
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const onChange = vi.fn()
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: onChange,
     })
     try {
@@ -2178,8 +2134,8 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
       onChange.mockClear()
 
       // 写侧落盘追加终态事件 + 推送报告喂入
-      appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledRecordEvent())}\n`)
-      expect(projection.applyJournalReport(journalReport('record', 'sa-1', [settledRecordEvent()]))).toBe(true)
+      appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledSubagentEvent())}\n`)
+      expect(projection.applyLogReport(runLogReport('record', 'sa-1', [settledSubagentEvent()]))).toBe(true)
       expect(projection.subagents.get('sa-1')?.status).toBe('idle')
       expect(projection.subagents.get('sa-1')?.stopReason).toBe('completed')
       expect(onChange).toHaveBeenCalled()
@@ -2191,12 +2147,12 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   it('坏行宽容 + v2 事件重放幂等（seq 检查）', async () => {
     writeFileSync(
       join(recordsDir, 'sa-1.events'),
-      [...recordJournalLines('sa-1', [createdEvent('sa-1')]), '{broken-line', ''].join('\n') + '\n',
+      [...recordRunLogLines('sa-1', [createdEvent('sa-1')]), '{broken-line', ''].join('\n') + '\n',
     )
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2204,7 +2160,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
       expect(projection.subagents.get('sa-1')).toBeDefined() // 坏行跳过不炸派生视图
       // 重放同 seq 事件（重复投递形态）：状态不回退
       appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(createdEvent('sa-1'))}\n`)
-      expect(projection.applyJournalReport(journalReport('record', 'sa-1', [createdEvent('sa-1')]))).toBe(true)
+      expect(projection.applyLogReport(runLogReport('record', 'sa-1', [createdEvent('sa-1')]))).toBe(true)
       const record = projection.subagents.get('sa-1')!
       expect(record.status).toBe('running')
       expect(record.subagentId).toBe('sa-1')
@@ -2214,17 +2170,17 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   })
 
   it('dispose 后停增量（推送喂入不复活派生视图）', async () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     projection.attach()
     projection.dispose()
-    appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledRecordEvent())}\n`)
-    expect(projection.applyJournalReport(journalReport('record', 'sa-1', [settledRecordEvent()]))).toBe(false)
+    appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledSubagentEvent())}\n`)
+    expect(projection.applyLogReport(runLogReport('record', 'sa-1', [settledSubagentEvent()]))).toBe(false)
     expect(projection.subagents.get('sa-1')?.status).toBe('running')
   })
 
@@ -2234,12 +2190,12 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   // readdir EIO 不判删档、目录级 ENOENT 按全部缺席落降级分支）。
 
   it('核对正向：size 不变零读零重算（文件内容探针零调用）；追加行后续读捕获（只动事件目录形态）', async () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const onChange = vi.fn()
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: onChange,
     })
     try {
@@ -2257,7 +2213,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
       readSpy.mockRestore()
 
       // 只动事件目录不动主文件：既有事件文件行追加被逐文件 size/游标比对捕获（RL2）
-      appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledRecordEvent())}\n`)
+      appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledSubagentEvent())}\n`)
       projection.reconcileEventSources()
       expect(projection.subagents.get('sa-1')).toMatchObject({ status: 'idle', stopReason: 'completed' })
       expect(onChange).toHaveBeenCalled()
@@ -2269,12 +2225,12 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   it('核对反向（删档降级）：事件文件被删除 → 记录保留按 entry 末态呈现，fold/游标失效清理无滞留', () => {
     writeFileSync(
       join(recordsDir, 'sa-1.events'),
-      [...recordJournalLines('sa-1', [createdEvent('sa-1')]), recordEventLine(settledRecordEvent())].join('\n') + '\n',
+      [...recordRunLogLines('sa-1', [createdEvent('sa-1')]), recordEventLine(settledSubagentEvent())].join('\n') + '\n',
     )
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2294,11 +2250,11 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
   })
 
   it('核对反向（目录级 ENOENT ∧ 派生态在册）：按全部在册事件文件缺席落降级分支（级联崩溃窗口承接）', () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2317,11 +2273,11 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
 
   it('核对反向（readdir EIO 分通道负判定）：IO 真故障不判删档（fold 保留）+ warn 留痕，下轮收敛', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runJournalDir: runDir,
+      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
@@ -2359,14 +2315,14 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir: undefined,
-      runJournalDir: undefined,
+      runLogDir: undefined,
       onProjectionChange: () => {},
     })
     try {
       projection.applyEntryBatch([subagentRegisteredEntry('sa-1')])
       expect(projection.hasEventSources()).toBe(false)
-      writeFileSync(join(recordsDir, 'sa-1.events'), recordJournalLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
-      projection.attachEventSources({ recordsDir, runJournalDir: runDir })
+      writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
+      projection.attachEventSources({ recordsDir, runLogDir: runDir })
       // 同实例升级（entry 批与 fold 状态原位保留）+ 事件 fold 接管
       expect(projection.hasEventSources()).toBe(true)
       expect(projection.subagents.get('sa-1')).toMatchObject({ subagentId: 'sa-1', status: 'running' })
@@ -2376,21 +2332,21 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 })
-// ── [subagent-observability u3 F4] resolveSubagentLastRound 直测（wire 产出单点）──
-// 锚定 roundIdle 收条帧 → SubagentRecord.lastRound 的 8 字段条件展开（投影输入含
-// lastRound 变化能否到达 wire 的第一环——展开漏字段/缺字段产键都是红点判据失真）。
+// ── [subagent-observability u3 F4] resolveSubagentLastTurn 直测（wire 产出单点）──
+// 锚定 turnReceipt 回执帧 → Subagent.lastTurn 的 8 字段条件展开（投影输入含
+// lastTurn 变化能否到达 wire 的第一环——展开漏字段/缺字段产键都是红点判据失真）。
 
-describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', () => {
-  it('roundIdle 缺席 → undefined（从未收尾/存量旧流——wire 不产空对象）', () => {
-    expect(resolveSubagentLastRound(undefined)).toBeUndefined()
+describe('resolveSubagentLastTurn（turnReceipt → lastTurn 条件展开）', () => {
+  it('turnReceipt 缺席 → undefined（从未收尾/存量旧流——wire 不产空对象）', () => {
+    expect(resolveSubagentLastTurn(undefined)).toBeUndefined()
   })
 
   it('8 字段条件展开：在场事实字段逐一透出（resultSummary 映射为 result）', () => {
-    const lastRound = resolveSubagentLastRound({
-      type: 'record-execution-idle',
+    const lastTurn = resolveSubagentLastTurn({
+      type: 'subagent-turn-ended',
       seq: 4,
       ts: 4000,
-      round: 2,
+      turn: 2,
       stopReason: 'stop',
       engineStopReason: 'stop',
       failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', retryAfterMs: 1200, raw: '429' },
@@ -2402,7 +2358,7 @@ describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', (
       retryAttempts: 2,
       observations: ['structured output was not invoked'],
     })
-    expect(lastRound).toEqual({
+    expect(lastTurn).toEqual({
       engineStopReason: 'stop',
       failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', retryAfterMs: 1200, raw: '429' },
       promptDisposition: 'handled',
@@ -2414,18 +2370,18 @@ describe('resolveSubagentLastRound（roundIdle → lastRound 条件展开）', (
     })
   })
 
-  it('缺席字段不产键（条件展开——最小收条帧只透出在场事实，无 undefined 值键）', () => {
-    const lastRound = resolveSubagentLastRound({
-      type: 'record-execution-idle',
+  it('缺席字段不产键（条件展开——最小回执帧只透出在场事实，无 undefined 值键）', () => {
+    const lastTurn = resolveSubagentLastTurn({
+      type: 'subagent-turn-ended',
       seq: 1,
       ts: 1000,
-      round: 1,
+      turn: 1,
       turns: 1,
       totalTokens: 0,
     })
     // turns 是帧必填事实 → 透出；其余 7 字段缺席 → 不产键（含 undefined 值键）。
-    expect(lastRound).toEqual({ turns: 1 })
-    expect(Object.keys(lastRound!)).toEqual(['turns'])
+    expect(lastTurn).toEqual({ turns: 1 })
+    expect(Object.keys(lastTurn!)).toEqual(['turns'])
   })
 })
 // ════════════════ 来源: events-projection-push-equivalence.test.ts ════════════════
@@ -2449,31 +2405,31 @@ describe('events-projection-push-equivalence', () => {
   }
 
   /** run 域合法事件序列（写入序，seq 单调；[B11①] workflow2 9 类事件词表）：created → phase → 步骤派发/落定 → run settled。 */
-  function runSequence(): SubagentJournalEvent[] {
+  function runSequence(): SubagentRunLogEvent[] {
     return [
-      wf2Journal(1, { type: 'run.created', runId: 'wf-1', rootSessionId: 's1', workflowName: 'flow', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
-      wf2Journal(2, { type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050 }),
-      wf2Journal(3, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100 }),
-      wf2Journal(4, { type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900 }),
-      wf2Journal(5, { type: 'run.settled', outcome: 'done', ts: 2000 }),
+      wf2RunLog(1, { type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'flow', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
+      wf2RunLog(2, { type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050 }),
+      wf2RunLog(3, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100 }),
+      wf2RunLog(4, { type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900 }),
+      wf2RunLog(5, { type: 'run.settled', outcome: 'done', ts: 2000 }),
     ]
   }
 
   /** workflow2 事件信封（[B11①] v1 信封 + seq + ts（缺省 = 1000 + seq*100，同 runSeqEvent 惯例））。 */
-  function wf2Journal(seq: number, over: Record<string, unknown>): SubagentJournalEvent {
-    return { v: 1, seq, ts: 1000 + seq * 100, ...(over as object) } as unknown as SubagentJournalEvent
+  function wf2RunLog(seq: number, over: Record<string, unknown>): SubagentRunLogEvent {
+    return { v: 1, seq, ts: 1000 + seq * 100, ...(over as object) } as unknown as SubagentRunLogEvent
   }
 
-  /** workflow2 journal 文件名（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 被投影排除）。 */
-  const WF2_JOURNAL_NAME = 'wf-1.jsonl'
+  /** workflow run log 文件名（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 被投影排除）。 */
+  const WF2_RUN_LOG_NAME = 'wf-1.jsonl'
 
-  /** record 域合法事件序列（写入序）：created → bound → round-idle → settled。 */
-  function recordSequence(id: string): SubagentJournalEvent[] {
+  /** 子代理域合法事件序列（写入序）：created → bound → round-idle → settled。 */
+  function recordSequence(id: string): SubagentRunLogEvent[] {
     return [
-      { type: 'record-created', seq: 1, ts: 1000, id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, rootSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 },
-      { type: 'record-bound', seq: 2, ts: 1500, id, sessionFile: '/sub/sa-1.jsonl', epoch: 0 },
-      { type: 'record-execution-idle', seq: 3, ts: 2500, id, round: 1, epoch: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
-      { type: 'record-settled', seq: 4, ts: 3000, id, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 },
+      { type: 'subagent-created', seq: 1, ts: 1000, id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 },
+      { type: 'subagent-bound', seq: 2, ts: 1500, id, sessionFile: '/sub/sa-1.jsonl', reopenGeneration: 0 },
+      { type: 'subagent-turn-ended', seq: 3, ts: 2500, id, turn: 1, reopenGeneration: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
+      { type: 'subagent-settled', seq: 4, ts: 3000, id, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 },
     ]
   }
 
@@ -2482,7 +2438,7 @@ describe('events-projection-push-equivalence', () => {
     customType: 'subagent-record',
     data: {
       v: 2, kind: 'registered', id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work',
-      origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, rootSessionId: 's1', depth: 0, startedAt: 1000,
+      origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, startedAt: 1000,
     },
   }
 
@@ -2495,7 +2451,7 @@ describe('events-projection-push-equivalence', () => {
     },
   }
 
-  function report(domain: 'run' | 'record', fileKey: string, events: readonly SubagentJournalEvent[]): SubagentJournalReport {
+  function report(domain: 'run' | 'record', fileKey: string, events: readonly SubagentRunLogEvent[]): SubagentLogReport {
     return { domain, fileKey, events: [...events], sessionId: 's1', emittedAt: 42 }
   }
 
@@ -2503,7 +2459,7 @@ describe('events-projection-push-equivalence', () => {
     return new SessionEventProjection({
       sessionId: 's1',
       recordsDir: world.recordsDir,
-      runJournalDir: world.runDir,
+      runLogDir: world.runDir,
       onProjectionChange: onChange,
     })
   }
@@ -2520,31 +2476,31 @@ describe('events-projection-push-equivalence', () => {
       const worldCold = makeWorld('run-cold')
       try {
         // a. 纯推送：先落盘（写侧纪律 = 先写后推），再逐帧推送
-        writeFileSync(join(worldPure.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldPure.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const projection = makeProjection(worldPure)
         for (const event of events) {
-          expect(projection.applyJournalReport(report('run', 'wf-1', [event]))).toBe(true)
+          expect(projection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
         }
         const pure = projection.workflows.get('wf-1')
         projection.dispose()
 
-        writeFileSync(join(worldGap.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldGap.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const gapProjection = makeProjection(worldGap)
         // 冷读 1 条（帧 1 推送成功并推进偏移）后通道断：帧 2-4 丢失
-        expect(gapProjection.applyJournalReport(report('run', 'wf-1', [events[0]!]))).toBe(true)
+        expect(gapProjection.applyLogReport(report('run', 'wf-1', [events[0]!]))).toBe(true)
         // 通道恢复：帧 5（seq 5 > 水位 1+1）触发缺口补读——从偏移读到文件尾，覆盖 2-5
-        expect(gapProjection.applyJournalReport(report('run', 'wf-1', [events[4]!]))).toBe(true)
+        expect(gapProjection.applyLogReport(report('run', 'wf-1', [events[4]!]))).toBe(true)
         const gapMixed = gapProjection.workflows.get('wf-1')
         gapProjection.dispose()
 
-        writeFileSync(join(worldCold.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(worldCold.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const coldProjection = makeProjection(worldCold)
         coldProjection.attach()
         const cold = coldProjection.workflows.get('wf-1')
         coldProjection.dispose()
 
         expect(pure).not.toBeNull()
-        // [B11①] stateFilePath = 投影实例的 runJournalDir 真实路径（每个 world 实例各异）
+        // [B11①] stateFilePath = 投影实例的 runLogDir 真实路径（每个 world 实例各异）
         // ——等价性比较剥离该易变字段，其余逐字段一致。
         const stripVolatile = (r: typeof pure): Record<string, unknown> | null | undefined => {
           if (r === undefined || r === null) return r
@@ -2562,38 +2518,38 @@ describe('events-projection-push-equivalence', () => {
       }
     })
 
-    it('record 域：纯推送 ≡ 推送+缺口补读混合 ≡ 纯文件冷读（合并快照逐字段一致）', () => {
+    it('子代理域：纯推送 ≡ 推送+缺口补读混合 ≡ 纯文件冷读（合并快照逐字段一致）', () => {
       const events = recordSequence('sa-1')
       const worldPure = makeWorld('rec-pure')
       const worldGap = makeWorld('rec-gap')
       const worldCold = makeWorld('rec-cold')
       try {
         writeFileSync(join(worldPure.recordsDir, 'sa-1.events'), [
-          JSON.stringify({ type: 'record-events', id: 'sa-1' }),
+          JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
           ...events.map((e) => JSON.stringify(e)),
         ].join('\n') + '\n')
         const projection = makeProjection(worldPure)
         projection.applyEntryBatch([subagentRegisteredEntry])
         for (const event of events) {
-          expect(projection.applyJournalReport(report('record', 'sa-1', [event]))).toBe(true)
+          expect(projection.applyLogReport(report('record', 'sa-1', [event]))).toBe(true)
         }
         const pure = projection.subagents.get('sa-1')
         projection.dispose()
 
         // 混合：帧 2-3 丢失 → 帧 4 报告（seq 4 > 水位 1+1）触发补读覆盖 2-4
         writeFileSync(join(worldGap.recordsDir, 'sa-1.events'), [
-          JSON.stringify({ type: 'record-events', id: 'sa-1' }),
+          JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
           ...events.map((e) => JSON.stringify(e)),
         ].join('\n') + '\n')
         const gapProjection = makeProjection(worldGap)
         gapProjection.applyEntryBatch([subagentRegisteredEntry])
-        expect(gapProjection.applyJournalReport(report('record', 'sa-1', [events[0]!]))).toBe(true)
-        expect(gapProjection.applyJournalReport(report('record', 'sa-1', [events[3]!]))).toBe(true)
+        expect(gapProjection.applyLogReport(report('record', 'sa-1', [events[0]!]))).toBe(true)
+        expect(gapProjection.applyLogReport(report('record', 'sa-1', [events[3]!]))).toBe(true)
         const gapMixed = gapProjection.subagents.get('sa-1')
         gapProjection.dispose()
 
         writeFileSync(join(worldCold.recordsDir, 'sa-1.events'), [
-          JSON.stringify({ type: 'record-events', id: 'sa-1' }),
+          JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
           ...events.map((e) => JSON.stringify(e)),
         ].join('\n') + '\n')
         const coldProjection = makeProjection(worldCold)
@@ -2622,10 +2578,10 @@ describe('events-projection-push-equivalence', () => {
       const world = makeWorld('reconnect')
       try {
         // 活体期：推送喂入前 3 帧，pi 进程死亡（后 2 帧已落盘但推送丢失——写侧缓冲即弃）
-        writeFileSync(join(world.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(world.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const liveProjection = makeProjection(world)
         for (const event of events.slice(0, 3)) {
-          expect(liveProjection.applyJournalReport(report('run', 'wf-1', [event]))).toBe(true)
+          expect(liveProjection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
         }
         const liveAtDeath = liveProjection.workflows.get('wf-1')
         expect(liveAtDeath).toMatchObject({ status: 'running' }) // 中断窗口：步骤 1 在途
@@ -2637,7 +2593,7 @@ describe('events-projection-push-equivalence', () => {
         const recovered = reopened.workflows.get('wf-1')
         reopened.dispose()
 
-        // 收敛终态 = 纯冷读终态（journal 是事实源；推送丢失风险被恢复读覆盖）
+        // 收敛终态 = 纯冷读终态（运行日志是事实源；推送丢失风险被恢复读覆盖）
         const cold = makeProjection(world)
         cold.attach()
         const coldState = cold.workflows.get('wf-1')
@@ -2653,18 +2609,18 @@ describe('events-projection-push-equivalence', () => {
   // ── ③ 终局条目补读触发 ────────────────────────────────────────
 
   describe('终局条目补读触发（D6：entry 通道晚于 fold → 一次补读收敛）', () => {
-    it('record 域：record-settled 推送丢失 → 终态条目到达触发补读，subagent 派生视图翻 idle', () => {
+    it('子代理域：subagent-settled 推送丢失 → 终态条目到达触发补读，subagent 派生视图翻 idle', () => {
       const events = recordSequence('sa-1')
       const world = makeWorld('final-record')
       try {
         writeFileSync(join(world.recordsDir, 'sa-1.events'), [
-          JSON.stringify({ type: 'record-events', id: 'sa-1' }),
+          JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
           ...events.map((e) => JSON.stringify(e)),
         ].join('\n') + '\n')
         const projection = makeProjection(world)
         projection.applyEntryBatch([subagentRegisteredEntry])
         for (const event of events.slice(0, 2)) {
-          expect(projection.applyJournalReport(report('record', 'sa-1', [event]))).toBe(true)
+          expect(projection.applyLogReport(report('record', 'sa-1', [event]))).toBe(true)
         }
         expect(projection.subagents.get('sa-1')).toMatchObject({ status: 'running' })
 
@@ -2681,10 +2637,10 @@ describe('events-projection-push-equivalence', () => {
       const events = runSequence()
       const world = makeWorld('final-converged')
       try {
-        writeFileSync(join(world.runDir, WF2_JOURNAL_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+        writeFileSync(join(world.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
         const projection = makeProjection(world)
         for (const event of events) {
-          expect(projection.applyJournalReport(report('run', 'wf-1', [event]))).toBe(true)
+          expect(projection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
         }
         expect(projection.workflows.get('wf-1')).toMatchObject({ status: 'done', outcome: 'done' })
         projection.dispose()

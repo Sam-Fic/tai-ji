@@ -2,18 +2,18 @@
  * Workspace E2E —— 最近工作区记录 popover（DirSelectPopover）渲染 + 空态 + 搜索过滤。
  *
  * 数据流（MOCK 层）：VITE_MOCK=true → stores/workspace 走 @/api 门面 → mockApi.workspace，
- * listRecent 返回 3 条固定 records（project-a / project-b / another-foo）。
+ * listRecent 返回 3 条固定子代理（project-a / project-b / another-foo）。
  * DirSelectPopover 读 workspaceStore.records（computed）即时渲染 + 搜索过滤。
  *
  * 覆盖用例（execution-plan T4.1-T4.3）：
- * - T4.1: 打开 popover 展示 mock 的 3 条 records（DOM 可见断言）
+ * - T4.1: 打开 popover 展示 mock 的 3 条子代理（DOM 可见断言）
  * - T4.2: 搜索无命中 → 列表清零、空态不渲染（defaultSessionDir 恒在）、尾部动作项仍在
  *   （AC-5.4：empty-state 仅两区全空且无 defaultSessionDir 才出，mock 下发固定演示路径）
  * - T4.3: 搜索 'foo' → 仅 another-foo 命中（project-a/b 被过滤）
  *
  * UI 结构约束（坑）：
  * - PopoverContent 经 PopoverPortal 渲染到 body（脱离 Landing 组件树）→ 用全局 getByTestId
- * - 列表项共用 testid 'workspace-item'（DirSelectPopover 给每条 record 传同一 test-id）→ 用 .count() / .filter({ hasText })
+ * - 列表项共用 testid 'workspace-item'（DirSelectPopover 给每条子代理传同一 test-id）→ 用 .count() / .filter({ hasText })
  * - 搜索框为普通 <input>（@taiji/ui Input），用 placeholder '搜索工作区' 精确定位（避开 landing composer 的 textarea）
  * - popover 有 fade/zoom 入场动画（reka-ui data-[state=open]:animate-in），点击后用 toBeVisible(timeout) 等挂载稳定
  */
@@ -34,7 +34,7 @@ async function openPopover(page: Page): Promise<void> {
 }
 
 test.describe('最近工作区 popover E2E（T4.1-T4.3）', () => {
-  test('T4.1: 打开 popover 展示 mock 的 3 条 records', async ({ page }) => {
+  test('T4.1: 打开 popover 展示 mock 的 3 条子代理', async ({ page }) => {
     await openPopover(page)
     // 列表项：PopoverListItem 共用 test-id 'workspace-item'（v-for 渲染 3 个同 testid 节点）
     const items = page.getByTestId('workspace-item')

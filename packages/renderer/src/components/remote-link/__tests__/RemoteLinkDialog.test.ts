@@ -3,7 +3,7 @@
  *
  * 覆盖：表单校验（失败即时提示且保留输入）、粘贴连接串一键填（合法/非法）、
  * 四步进度相位驱动、主机身份卡、失败三类主文案与恢复动作（version-incompatible
- * 无重试入口）、回执失败与推送失败两路进错误面板、存档直连预填 recordId、关闭即清空
+ * 无重试入口）、回执失败与推送失败两路进错误面板、存档直连预填 subagentId、关闭即清空
  * 表单与连接态（token 不跨会话回显）、连接在途收起对话框即断开（迟到回执不落新会话）。
  * Dialog 经 reka DialogPortal teleport 到 body：DOM 断言统一走 body 查询。
  *
@@ -283,10 +283,10 @@ describe('错误面板（failure.kind 分类）', () => {
 })
 
 describe('存档直连（preset.record）', () => {
-  it('打开即按 recordId 直连（不经表单面板）；失败给管理入口', async () => {
+  it('打开即按 subagentId 直连（不经表单面板）；失败给管理入口', async () => {
     ipc.rlConnect.mockResolvedValue({ ok: false, failure: 'timeout', detail: '' })
     await mountOpened({ record: makeHost() })
-    expect(ipc.rlConnect).toHaveBeenCalledWith({ recordId: 'host-1' })
+    expect(ipc.rlConnect).toHaveBeenCalledWith({ subagentId: 'host-1' })
     // 直连路径没有表单可回，返回修改收对话框；管理入口并列
     expect(byTestId('remote-link-addr-input')).toBeNull()
     expect(byTestId('remote-link-manage')).not.toBeNull()
@@ -412,7 +412,7 @@ describe('连接在途时收起对话框即断开', () => {
   it("管理远程主机深链：openSettings 注入 remote-access（E5 后唯一存活分区 id，DR-7/DR-8 变异锚）", async () => {
     const openSettingsSpy = vi.fn()
     provideOverrides.openSettings = openSettingsSpy
-    // manage 按钮的渲染条件 = presetRecord !== null 且 panel==='error'（record 直连失败后
+    // manage 按钮的渲染条件 = presetRecord !== null 且 panel==='error'（子代理直连失败后
     // 的错误面板 footer：retry + manage）。ipc.rlConnect mock 挂起后回失败回执驱动 error 态。
     const handle = hangConnect()
     const record = {

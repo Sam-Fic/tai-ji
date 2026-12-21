@@ -5,8 +5,7 @@
  * - INVAR-1.1 强制化：isSubagentVirtualId 结构校验恰好 2 冒号 3 段非空；
  *   负例 `subagent:btw:<y>:<s>`（3 冒号 4 段）必拒（S-R4-2 生产方误接线形态）
  * - 生产方值域断言：subagentVirtualId 中段禁冒号 / 各段非空（fail-fast throw）
- * - agent call 两段式回归（既有消费契约不破坏）+ 两家族构造性互斥
- * - W4a：btw 两段式第三家族已退役（工厂删除，`btw:` 形态按未知冒号形态拒收）
+ * - W4a：btw 两段式已退役（工厂删除，`btw:` 形态按未知冒号形态拒收）
  *
  * 运行：cd packages/shared && npx tsc --noEmit && npx vitest run
  */
@@ -17,10 +16,6 @@ import {
   isSubagentVirtualId,
   extractSubagentId,
   extractMainSessionId,
-  AGENTCALL_PREFIX,
-  agentCallVirtualId,
-  isAgentCallVirtualId,
-  extractAgentCallSessionId,
 } from '../src/virtual-session-id'
 
 describe('subagent 三段式：工厂正向契约（INVAR-1.1 正面）', () => {
@@ -76,22 +71,19 @@ describe('subagent 三段式：结构校验强制化（恰好 2 冒号 3 段，�
     expect(isSubagentVirtualId('')).toBe(false)
     expect(isSubagentVirtualId('sess-1')).toBe(false)
     expect(isSubagentVirtualId('subagent')).toBe(false) // 无冒号
-    expect(isSubagentVirtualId('agentcall:x')).toBe(false)
     expect(isSubagentVirtualId('btw:line-1')).toBe(false)
   })
 })
 
 describe('subagent 三段式：生产方值域断言（fail-fast，S-R4-2 防误接线）', () => {
-  it('中段传含冒号键（旧 btw vid 形态 / agentcall 键）必 throw（禁冒号）', () => {
+  it('中段传含冒号键（旧 btw vid 形态等冒号键）必 throw（禁冒号）', () => {
     expect(() => subagentVirtualId('btw:20260922120000_ab12', 'sa-1')).toThrow(/禁冒号/)
-    expect(() => subagentVirtualId('agentcall:acs-1', 'sa-1')).toThrow(/禁冒号/)
     // 结构性拦截兜底：即便有人绕过工厂手拼，键也必被结构校验拒收（双重防线）
     expect(isSubagentVirtualId('subagent:btw:20260922120000_ab12:sa-1')).toBe(false)
   })
 
   it('中段含冒号（其余误传形态）必 throw', () => {
     expect(() => subagentVirtualId('a:b', 's')).toThrow(/中段/)
-    expect(() => subagentVirtualId('agentcall:acs-1', 's')).toThrow(/中段/)
   })
 
   it('中段为空必 throw', () => {
@@ -109,24 +101,8 @@ describe('subagent 三段式：生产方值域断言（fail-fast，S-R4-2 防误
   })
 })
 
-describe('W4a：btw 两段式第三家族退役（工厂删除，btw: 形态不再被解析）', () => {
-  it('btw: 键不是合法 subagent/agentcall 虚拟键（按普通带冒号字符串拒收）', () => {
+describe('W4a：btw 两段式退役（工厂删除，btw: 形态不再被解析）', () => {
+  it('btw: 键不是合法 subagent 虚拟键（按普通带冒号字符串拒收）', () => {
     expect(isSubagentVirtualId('btw:line-1')).toBe(false)
-    expect(isAgentCallVirtualId('btw:line-1')).toBe(false)
-    // 两家族构造性互斥（命名空间分离零冲突）
-    const subVid = subagentVirtualId('s1', 'c1')
-    const acVid = agentCallVirtualId('acs-1')
-    expect(isAgentCallVirtualId(subVid)).toBe(false)
-    expect(isSubagentVirtualId(acVid)).toBe(false)
-  })
-})
-
-describe('agent call 两段式：回归（既有消费契约不变）', () => {
-  it('前缀常量 / 工厂形态 / 结构判定 / 提取', () => {
-    expect(AGENTCALL_PREFIX).toBe('agentcall:')
-    expect(agentCallVirtualId('acs-1')).toBe('agentcall:acs-1')
-    expect(isAgentCallVirtualId('agentcall:acs-1')).toBe(true)
-    expect(extractAgentCallSessionId('agentcall:acs-1')).toBe('acs-1')
-    expect(isAgentCallVirtualId('sess-1')).toBe(false)
   })
 })

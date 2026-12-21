@@ -55,7 +55,7 @@ import { getSessionStoreDir } from '@taiji/shared/paths'
 //   agent/                            # agentDir（pi 宿主树）
 //     sessions/<slug>/<name>.jsonl    # sessionsRoot 全池（主会话文件，布局不动）
 
-const SUBAGENT_SIDECAR_EXTS = ['.record-binding', '.agent.json', '.alive', '.state', '.cancelled', '.finalized'] as const
+const SUBAGENT_SIDECAR_EXTS = ['.binding', '.record-binding', '.agent.json', '.alive', '.state', '.cancelled', '.finalized'] as const
 
 // 测试内 fixture 形状载体，非契约接口——类型别名（interface 会被 oe-assert 单实现初筛误拦，
 // 同 terminal-lifecycle-cascade.test.ts 先例）。
@@ -120,7 +120,7 @@ function makePool(): Pool {
       const manifest = join(recordsDir, `${saId}.json`)
       const events = join(recordsDir, `${saId}.events`)
       writeFileSync(manifest, '{}', 'utf8')
-      writeFileSync(events, '{"type":"record-events"}\n', 'utf8')
+      writeFileSync(events, '{"type":"subagent-events"}\n', 'utf8')
       return { sessionFile, sidecars: [...sidecars], manifest, events }
     },
     seedTreeFile: (sid, relPath, content = 'x') => {
@@ -145,7 +145,7 @@ function makePool(): Pool {
 
 /** subagent-record v2 条目行（classify 只判 v/kind；id/sessionFile 照实写）。 */
 function registeredLine(id: string): string {
-  return JSON.stringify({ type: 'custom', customType: 'subagent-record', data: { v: 2, kind: 'registered', id, rootSessionId: 'root-x', depth: 0, startedAt: 1 } })
+  return JSON.stringify({ type: 'custom', customType: 'subagent-record', data: { v: 2, kind: 'registered', id, mainSessionId: 'root-x', depth: 0, startedAt: 1 } })
 }
 
 function settledLine(id: string, sessionFile: string): string {
@@ -336,7 +336,7 @@ describe('cascadeDeleteSessionContent fork 共享回退（验收②）', () => {
     const p = makePool()
     const h = makeDeps()
     const family = p.seedSubagentFamily('main-cccc', 'sa-fork')
-    // fork 产物 = 原样复制 record entries（settled.sessionFile 指向不变——session-fork.ts
+    // fork 产物 = 原样复制子代理 entries（settled.sessionFile 指向不变——session-fork.ts
     // createForkedSessionFile 逐条 JSON.stringify 复制的真实语义；形态 = 绝对路径）。
     const entryLines = [registeredLine('sa-fork'), settledLine('sa-fork', family.sessionFile)]
     const fileA = p.addMainSession('slug-a', '2026T_a', ['{"type":"session","id":"a"}', ...entryLines])
@@ -831,7 +831,7 @@ function seedPinnedFamily(sid: string, saId: string): { sessionFile: string; sid
   const manifest = join(recordsDir, `${saId}.json`)
   const events = join(recordsDir, `${saId}.events`)
   writeFileSync(manifest, '{}', 'utf8')
-  writeFileSync(events, '{"type":"record-events"}\n', 'utf8')
+  writeFileSync(events, '{"type":"subagent-events"}\n', 'utf8')
   return { sessionFile, sidecars: [...sidecars], manifest, events }
 }
 

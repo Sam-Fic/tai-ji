@@ -76,10 +76,10 @@ export function authoritativeCallOf(run: WorkflowRunRecord): WorkflowAgentCall |
 
 /**
  * 成员回执显示态键的成员标识半边（useSubagentModel.memberDisplayOf 同源推导，优先序
- * memberRecordId > sessionId > call 序号串——与旧 Host 内联推导逐字对齐）。
+ * memberSubagentId > sessionId > call 序号串——与旧 Host 内联推导逐字对齐）。
  */
 export function memberRunIdOf(call: WorkflowAgentCall): string {
-  return call.memberRecordId ?? call.sessionId ?? String(call.id)
+  return call.memberSubagentId ?? call.sessionId ?? String(call.id)
 }
 
 /** run 级模型显示态（触发器标签 + 覆盖 badge）。 */

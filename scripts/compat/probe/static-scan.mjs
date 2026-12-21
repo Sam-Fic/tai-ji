@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 //    生产 .ts（排除 __tests__——测试合法持有定时器与事件名，与①探针资产同哲学）+
 //    packages/runtime holder-socket.ts / holder-process.ts。rpc-client.ts 同在
 //    C-proc-33 scope，但它是 pi 协议合法消费方，词汇扫描对它恒红，不入本段，其侧
-//    约束靠 review 维度承接。holder 源码允许「登记型时间戳」（写入 record / pid 文件
+//    约束靠 review 维度承接。holder 源码允许「登记型时间戳」（写入子代理 / pid 文件
 //    的元数据，不参与判死/自动恢复），逐行锚定豁免见 HOLDER_DATE_NOW_ALLOW，锚漂移
 //    即红强制重审。
 const root = fileURLToPath(new URL('../../../', import.meta.url))
@@ -56,7 +56,7 @@ const HOLDER_DATE_NOW_ALLOW = [
   {
     file: 'apps/electron/main/holder/instance.ts',
     line: 'readonly spawnedAt = Date.now()',
-    reason: '实例 record 登记字段（随 _spawn_boundary 与状态快照落盘），无时钟比较',
+    reason: '实例子代理登记字段（随 _spawn_boundary 与状态快照落盘），无时钟比较',
   },
   {
     file: 'apps/electron/main/holder/pid-file.ts',

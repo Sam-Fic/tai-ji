@@ -8,7 +8,7 @@ import { findByBasename, collectBasenames, collectFilePaths } from '@/lib/file-b
 import { createPartitionedLoadState, createPartitionedRecords } from '@/lib/partitioned-session-records';
 import { isRunningProjection, failureCauseLabel, failureCauseToneClass } from '@/lib/subagent-bucket';
 import { useChatStore } from '@/stores/chat';
-import { textToSegments, type FileNode, SUBAGENT_STATUS_ALL, type FailureCause, type SubagentLastRound, type SubagentRecord, type SubagentStatus } from '@taiji/shared';
+import { textToSegments, type FileNode, SUBAGENT_STATUS_ALL, type FailureCause, type SubagentLastTurn, type Subagent, type SubagentStatus } from '@taiji/shared';
 import { isActiveBackgroundTaskState, isTerminalBackgroundTaskState } from '@zhushanwen/extension-protocol';
 import { createPinia, setActivePinia } from 'pinia';
 import { nextTick, watchEffect } from 'vue';
@@ -38,10 +38,7 @@ vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects:
     send: sendMock,
     getHistory: vi.fn(() => Promise.resolve([])),
   },
-  // w5：useChat 薄包装 import session.writeSegments（写 segments sidecar），mock 补全
-  session: {
-    writeSegments: vi.fn(() => Promise.resolve()),
-  },
+  // 消息域收敛：writeSegments 注入面已删（sidecar 归 runtime 受理直写），session 域 mock 不再需要
 }))
 
 describe('useChat disposeSession（W1：取消 streamSubscriptions + 清 chat store）', () => {
@@ -237,7 +234,7 @@ describe('collectFilePaths', () => {
  * - 大小写不敏感（.MD/.TS）
  * - extToLang 映射 + fallback 'typescript'
  * - background-task-bucket 分桶 / 筛选 / 计数 / statusIcon SSOT
- * - partitioned-session-records 共享分区工厂行为直测
+ * - partitioned-session-子代理共享分区工厂行为直测
  *
  * 运行：cd packages/renderer && npx vitest run src/__tests__/wave3/node-47-lib-use-chat-dispose.test.ts（file-type 节）
  */
@@ -461,7 +458,7 @@ describe('backgroundTaskStatusIcon 判定顺序（D10⑤，顺序即语义）', 
 // 源: partitioned-session-records.test.ts —— 共享分区工厂行为直测
 //（不 import 任何 store，无环）。
 //
-// - createPartitionedRecords：record 表四件套（state ref + 响应式视图 + 非响应式读 +
+// - createPartitionedRecords：子代理表四件套（state ref + 响应式视图 + 非响应式读 +
 //   不可变写/清）——apply 触发响应性 / 空数组兜底 / clear 幂等 / 多 sid 独立。
 // - createPartitionedLoadState：加载态三件套（loading / loadError / oversize，待裁决项 1
 //   收敛 2026-10-04）——缺省读取 / beginLoad 清错误 / endLoad 删条目不重生 / facet 独立 /
@@ -471,7 +468,7 @@ describe('backgroundTaskStatusIcon 判定顺序（D10⑤，顺序即语义）', 
 // 本节锁工厂自身的分区范式（与 createPartitionedRecords 同风格的行为范围）。
 // ═══════════════════════════════════════════════════════════════════
 
-describe('createPartitionedRecords — record 表四件套', () => {
+describe('createPartitionedRecords — 子代理表四件套', () => {
   it('get / recordsOf 缺省空数组（无条目不写 Map）', () => {
     const p = createPartitionedRecords<{ id: string }>()
     expect(p.get('s1')).toEqual([])
@@ -643,8 +640,8 @@ describe('createPartitionedLoadState — 加载态三件套（待裁决项 1 收
  */
 const ALL_STATUSES: readonly SubagentStatus[] = SUBAGENT_STATUS_ALL
 
-/** 构造最小合法 SubagentRecord（仅必填字段 + 形态字段注入） */
-function makeRecord(status: SubagentStatus, extra: Partial<SubagentRecord> = {}): SubagentRecord {
+/** 构造最小合法 Subagent（仅必填字段 + 形态字段注入） */
+function makeRecord(status: SubagentStatus, extra: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: `bg-test-${status}-${Math.random().toString(36).slice(2, 8)}`,
     sessionFile: null,
@@ -668,7 +665,7 @@ describe('isRunningProjection 占用谓词（白盒：G2「正在跑」严格口
     expect(isRunningProjection(makeRecord('running'))).toBe(true)
   })
 
-  it('[U6 终态判据] running + stopReason 在场（轮收条已写：legacy failed 值 / A-lite 轮终 completed）→ false（stopReason 子句排除）', () => {
+  it('[U6 终态判据] running + stopReason 在场（轮回执已写：legacy failed 值 / A-lite 轮终 completed）→ false（stopReason 子句排除）', () => {
     expect(isRunningProjection(makeRecord('running', { stopReason: 'failed' }))).toBe(false)
     expect(isRunningProjection(makeRecord('running', { stopReason: 'completed' }))).toBe(false)
   })
@@ -736,7 +733,7 @@ describe('[B3] 全集覆盖矩阵（SUBAGENT_STATUS_ALL 每值都有显式占用
     expect(SUBAGENT_STATUS_ALL).toContain('running')
   })
 
-  it('[GUI 快修⑤ 派生视图范围] idle record（含 turns/tokens 复活形态）落已结束桶（非 running）——冷重启后统计信号不丢展示位', () => {
+  it('[GUI 快修⑤ 派生视图范围] idle 子代理（含 turns/tokens 复活形态）落已结束桶（非 running）——冷重启后统计信号不丢展示位', () => {
     const revived = makeRecord('idle', { stopReason: 'completed', turns: 4, totalTokens: 88000 })
     expect(isRunningProjection(revived)).toBe(false)
   })
@@ -744,15 +741,15 @@ describe('[B3] 全集覆盖矩阵（SUBAGENT_STATUS_ALL 每值都有显式占用
 
 // ── [P1 ⛔实施期门] 形态 × 判据矩阵全量（two-state-convergence D7，[modeless 波4] 收敛 8 形态）──
 //
-// 门语义：8 现实形态 × SSOT 谓词本体（isRunningProjection），全矩阵钉住「同 record
+// 门语义：8 现实形态 × SSOT 谓词本体（isRunningProjection），全矩阵钉住「同子代理
 // 同答案」。失败处置 = 判据矩阵有形态遗漏，补形态后重跑，禁止放宽断言（D7 门探针
-// 降级路径）。形态视角 = renderer 收到的 record（legacy 值已经 runtime 归一层映射）。
+// 降级路径）。形态视角 = renderer 收到的子代理（legacy 值已经 runtime 归一层映射）。
 // [modeless 波4] 旧 5/6/7 三行按 chatMode 区分的轮终形态（chat / one-shot / legacy
 // 缺省）合并退化为单一「轮终完成」形态——字段消亡后三者在 renderer 侧不可区分（亦无需区分）。
 
 describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-convergence D7/U6）', () => {
-  /** 形态表：现实形态描述 + record 构造 + 占用期望（显式决策记录，缺行即遗漏） */
-  const MATRIX: Array<{ name: string; rec: SubagentRecord; occupied: boolean }> = [
+  /** 形态表：现实形态描述 + 子代理构造 + 占用期望（显式决策记录，缺行即遗漏） */
+  const MATRIX: Array<{ name: string; rec: Subagent; occupied: boolean }> = [
     {
       // 形态 1：§2.1 表「真在跑（观察时点）」
       name: '1 真在跑（首轮在途：running + result=∅ + stopReason=∅）',
@@ -760,8 +757,8 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
       occupied: true,
     },
     {
-      // 形态 2：R4 MF-A 第 2+ 轮在途型（轮始清点扩字段后的应有形态——startRound
-      // 已清上轮 stopReason，record 与首轮在途同形）。若清点失效（stale stopReason
+      // 形态 2：R4 MF-A 第 2+ 轮在途型（轮始清点扩字段后的应有形态——startTurn
+      // 已清上轮 stopReason，子代理与首轮在途同形）。若清点失效（stale stopReason
       // 残留）本谓词将误排除——该失效由 subagent-core 轮始清点测试检查，
       // 本行钉住「扩字段后第 2+ 轮在途不误排除」的renderer侧终态。
       name: '2 第 2+ 轮在途（轮始清点后：running + result=∅ + stopReason 已清）',
@@ -769,10 +766,10 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
       occupied: true,
     },
     {
-      // 形态 3：轮收条已写在途残留（running + error + stopReason='failed' + result=∅）。
+      // 形态 3：轮回执已写在途残留（running + error + stopReason='failed' + result=∅）。
       // 「failed」为 legacy 停因值：引擎死亡走正常轮终 error 停因 + 失败事实入账，
-      // 无独立死亡纳管写点；stopReason 子句按「轮收条已写 = 本轮不在途」排除。
-      name: "3 轮收条已写残留（running + result=∅ + stopReason='failed'）",
+      // 无独立死亡纳管写点；stopReason 子句按「轮回执已写 = 本轮不在途」排除。
+      name: "3 轮回执已写残留（running + result=∅ + stopReason='failed'）",
       rec: makeRecord('running', { stopReason: 'failed', error: 'engine died' }),
       occupied: false,
     },
@@ -810,7 +807,7 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
     },
   ]
 
-  it('⛔门：全矩阵钉住「同 record 同答案」（8 形态 × isOccupied 判据本体）', () => {
+  it('⛔门：全矩阵钉住「同子代理同答案」（8 形态 × isOccupied 判据本体）', () => {
     for (const { name, rec, occupied } of MATRIX) {
       expect(isRunningProjection(rec), name).toBe(occupied)
     }
@@ -823,15 +820,15 @@ describe('[P1 门] 形态 × 判据矩阵全量（8 现实形态，two-state-con
 
 // ── [P1 ⛔实施期门] session 01a09f83 形态 fixture 回放（two-state-convergence U1/D1/D7）──
 //
-// 门语义：39 条真实 record 形态按修复后严格口径回放 badge 计数 = 0（D1「幽灵 8→0」）。
+// 门语义：39 条真实子代理形态按修复后严格口径回放 badge 计数 = 0（D1「幽灵 8→0」）。
 // 失败处置 = 判据矩阵有形态遗漏，补形态后重跑，禁止放宽断言（D7 门探针降级路径）。
 // [modeless 波4] 历史判据对照断言（旧组合判据回放 = 8）随 chatMode 比对维度消亡删除
 // ——旧判据含 `chatMode === false` 子句已不可复刻；幽灵根因面（running + result 桥接
 // 形态误计入）已被第五归一 + status 子句结构性消灭，对照使命终止。
 
 describe('[P1 门] 01a09f83 fixture 回放（严格口径 badge 计数 = 0）', () => {
-  /** 脱敏形态规格 → 最小合法 SubagentRecord（只注形态字段，无任何正文内容） */
-  function recordFromSpec(spec: GhostFixtureSpec): SubagentRecord {
+  /** 脱敏形态规格 → 最小合法 Subagent（只注形态字段，无任何正文内容） */
+  function recordFromSpec(spec: GhostFixtureSpec): Subagent {
     return makeRecord(spec.status, {
       subagentId: spec.aliasId,
       ...(spec.hasResult ? { result: '(redacted)' } : {}),
@@ -839,9 +836,9 @@ describe('[P1 门] 01a09f83 fixture 回放（严格口径 badge 计数 = 0）', 
     })
   }
 
-  const fixtureRecords: SubagentRecord[] = SESSION_01A09F83_GHOST_FIXTURE.map(recordFromSpec)
+  const fixtureRecords: Subagent[] = SESSION_01A09F83_GHOST_FIXTURE.map(recordFromSpec)
 
-  it('fixture 完整性：39 个 record id（8 幽灵 + 29 one-shot 轮终 + 2 中断收尾，与 §2.1 实测分布一致；[modeless 波4] 幽灵/one-shot 区分退化为 aliasId 前缀）', () => {
+  it('fixture 完整性：39 个子代理 id（8 幽灵 + 29 one-shot 轮终 + 2 中断收尾，与 §2.1 实测分布一致；[modeless 波4] 幽灵/one-shot 区分退化为 aliasId 前缀）', () => {
     expect(SESSION_01A09F83_GHOST_FIXTURE).toHaveLength(39)
     // 37 条轮终（idle + result 在场）+ 2 条中断收尾（无 result）
     expect(SESSION_01A09F83_GHOST_FIXTURE.filter((s) => s.hasResult)).toHaveLength(37)
@@ -857,21 +854,21 @@ describe('[P1 门] 01a09f83 fixture 回放（严格口径 badge 计数 = 0）', 
 
 // ── [subagent-observability u8] wire 契约字段存在性 + 失败红点判据四形态 ──────────
 //
-// 门语义（§3.3.3⑤）：红点判据消费的 lastRound 必须在 shared SubagentRecord 契约上——
+// 门语义（§3.3.3⑤）：红点判据消费的 lastTurn 必须在 shared Subagent 契约上——
 // 缺登记则判据运行恒 undefined、红点恒绿（「失败显示成功绿」自警示形态）。编译期探针
 // 挡 shared 侧删字段/改形状；运行时断言是探针的消费点。红点判据测试的数据全部自 shared
-// 类型构造（makeRecord 的 Partial<SubagentRecord> 上下文 + 判别联合检查）——mock 自造
+// 类型构造（makeRecord 的 Partial<Subagent> 上下文 + 判别联合检查）——mock 自造
 // 字段（拼错键名/词表外 kind）= 编译红，结构性排除「mock 假绿」。
 
-/** 编译期探针①：lastRound 字段在 shared 契约上且形状 ≡ SubagentLastRound（含 undefined 缺省） */
-type LastRoundWireProbe = SubagentRecord['lastRound'] extends SubagentLastRound | undefined ? true : false
+/** 编译期探针①：lastTurn 字段在 shared 契约上且形状 ≡ SubagentLastTurn（含 undefined 缺省） */
+type LastRoundWireProbe = Subagent['lastTurn'] extends SubagentLastTurn | undefined ? true : false
 /** 编译期探针②：failure 字段形状 ≡ FailureCause（sdk 权威、shared type-only re-export） */
-type LastRoundFailureWireProbe = NonNullable<SubagentRecord['lastRound']>['failure'] extends FailureCause | undefined ? true : false
+type LastRoundFailureWireProbe = NonNullable<Subagent['lastTurn']>['failure'] extends FailureCause | undefined ? true : false
 /** 探针消费点（导出以通过 noUnusedLocals；值恒 true 无运行期语义——类型才承重） */
 const LAST_ROUND_WIRE_CONTRACT: LastRoundWireProbe & LastRoundFailureWireProbe = true
 
 describe('[subagent-observability u8] wire 契约字段存在性（§3.3.3⑤）', () => {
-  it('SubagentRecord.lastRound（及 lastRound.failure）在 shared 契约上——探针消费点恒 true', () => {
+  it('Subagent.lastTurn（及 lastTurn.failure）在 shared 契约上——探针消费点恒 true', () => {
     expect(LAST_ROUND_WIRE_CONTRACT).toBe(true)
   })
 })
@@ -880,7 +877,7 @@ describe('[subagent-observability u8] wire 契约字段存在性（§3.3.3⑤）
 // 托盘 subagent 件迁移退役（宿主托盘行删，状态点规则表删除）——四形态 fixture 迁插件
 // 侧 interface/gui/tray-widget.ts 单测承载。
 
-// ── 轮收条失败分类展示 helper（SubagentTab 标题栏与任务托盘共用，§3.4 u8）────────
+// ── 轮回执失败分类展示 helper（SubagentTab 标题栏与任务托盘共用，§3.4 u8）────────
 
 describe('failureCauseLabel / failureCauseToneClass（展示判据 SSOT）', () => {
   it('label = class.kind 点拼（与 run 终局 failedMembers[].cause 序列化同形）', () => {

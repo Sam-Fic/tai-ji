@@ -627,7 +627,7 @@ describe("contribution-registry", () => {
       const builtinHa = builtinContributions[1].contributes.headerActions?.[0]
       expect(builtinHa?.activation).toBe('scheduler-overlay')
       expect(builtinHa?.commandId).toBeUndefined()
-      // registerBuiltin 解析后 record 侧同键（renderer 声明镜像消费的就是 record）
+      // registerBuiltin 解析后子代理侧同键（renderer 声明镜像消费的就是子代理）
       const { registry } = setup()
       registry.registerBuiltin()
       const rec = registry.getContributions({ pluginId: 'scheduler-manager', type: 'headerAction' })[0]

@@ -106,7 +106,7 @@ export interface RunContextParams {
    * ①本字段 ②宿主 env ③根进程 env 中，宿主派发恒走①）。additive 可选：旧引擎忽略
    * 未知字段，undefined 不上 wire。
    */
-  sessionRootId?: string;
+  mainSessionId?: string;
   /**
    * [Option C 协议化] 权威 subagent session 目录——宿主以 getSubagentSessionDir
    * (agentDir, rootCwd) 推导（宿主单一权威，Fix Gate B S6：引擎本地推导与宿主布局
@@ -116,6 +116,14 @@ export interface RunContextParams {
    */
   sessionDir?: string;
   /**
+   * 宿主派发时已确定的 subagent session 文件绝对路径（fresh run 用）：pi 引擎在无
+   * resume 锚时以 `--session <path>` 指定该路径（不存在时 pi 新建并保留显式路径），
+   * 使 sessionFile 发起即已知（不依赖回合末 outcome 回填）。resume 回合仍以
+   * resume 锚的 sessionRef.sessionFile 为准。additive 可选：undefined 不上 wire，
+   * 旧引擎忽略未知字段（退回仅 `--session-dir` 自生成）。
+   */
+  sessionFile?: string;
+  /**
    * [D2 扩展加载显式化] 孙进程显式加载的扩展路径集（pi 引擎侧逐项拼
    * `--extension` argv）。per-host 常量而非 per-run 变量，故落 ctx。宿主侧来源
    * 双形态：taiji 宿主 = extension-service 下发的白名单收窄集（经 pi-host 注入）；
@@ -124,18 +132,18 @@ export interface RunContextParams {
    */
   extensionPaths?: string[];
   /**
-   * [D4 record 身份信封] 本次 run 的 **record 级身份**（引擎把它整封写进任务子进程的
+   * [D4 子代理身份信封] 本次 run 的 **子代理级身份**（引擎把它整封写进任务子进程的
    * 身份 env；见 SDK `identity-env.ts` 的 `SUBAGENT_IDENTITY_ENV`）。
    *
    * 为什么是信封而不是三个平铺键：`slug` 与 task 侧 `description` 是同一语义的两种写法，
    * 平铺进 ctx 会撞 wire 层绝对条款「同一语义不得 task/ctx 双写」（src/protocol/wire-field-locks.ts
-   * 的 `keyof AgentCallOpts & keyof RunContextParams = never`）；信封把「record 身份」立成
+   * 的 `keyof AgentCallOpts & keyof RunContextParams = never`）；信封把「子代理身份」立成
    * 一个独立概念（与「怎么执行这次调用」的 task 面正交），也给后续身份字段一个归处。
    *
    * 字段语义（缺省即不写该键，读者按各自回落语义工作）：
-   *   - `slug`：record 短标签（宿主侧由 record 的 description 派生的展示标签）；
-   *   - `startedAt`：record 起始时刻（epoch ms；宿主派发时刻即权威值，引擎不得改写）；
-   *   - `mode`：执行形态（`background` / `chat`，record 级事实）。
+   *   - `slug`：子代理短标签（宿主侧由子代理的 description 派生的展示标签）；
+   *   - `startedAt`：子代理起始时刻（epoch ms；宿主派发时刻即权威值，引擎不得改写）；
+   *   - `mode`：执行形态（`background` / `chat`，子代理级事实）。
    *
    * additive 可选：旧引擎忽略未知字段，undefined 不上 wire。
    */
@@ -162,10 +170,10 @@ export interface RunContextParams {
 /**
  * [H1] run 的 resume 会话形态参数（设计 docs/architecture/subagent-chat-run-unification.md
  * §3.3 D3 + §5 U1/U6 行）：原 RunChatParams（v1.x chat 会话形态参数）的泛化改名终态，
- * 载荷同形（recordId + resume 锚点，ResumeAnchor 不变），仅键名从「chat 会话形态」
+ * 载荷同形（subagentId + resume 锚点，ResumeAnchor 不变），仅键名从「chat 会话形态」
  * 泛化为「resume 续聊」。
- *   - recordId：core 预建 record 的关联键（引擎据此回填 handle.sessionRef、上报
- *     host/childSpawned|childStateChanged 的 record 键形态）；
+ *   - subagentId：core 预建子代理的关联键（引擎据此回填 handle.sessionRef、上报
+ *     host/childSpawned|childStateChanged 的子代理键形态）；
  *   - resume：冷续锚点（重开已 idle 的 session 续聊；缺省 = 新 session）。对照
  *     core SpawnResumeOpts——sessionFile 经 anchor.sessionRef 携带，model/
  *     thinkingLevel 防漂移覆盖走既有 task/ctx 字段，不双写。
@@ -173,7 +181,7 @@ export interface RunContextParams {
  * 唯一会话形态参数。载荷 schema 权威 = runSessionParamsSchema（schema.ts）。
  */
 export interface RunResumeParams {
-  recordId: string;
+  subagentId: string;
   resume?: ResumeAnchor;
 }
 
@@ -248,7 +256,7 @@ export interface EngineReadParams {
   handle: EngineHandleData;
   /** 数据根（core 每次 read 都发送——remote-engine 构造注入的数据目录）。两引擎
    *  server 现行均不消费该字段：定位走 handle.data（recordPath 等）或引擎自身
-   *  数据目录。保留为协议帧字段（历史：存量池时代引擎自算池/journal 相对 dbPath
+   *  数据目录。保留为协议帧字段（历史：存量池时代引擎自算池/运行日志相对 dbPath
    *  的定位需要它）。 */
   dataDir: string;
 }

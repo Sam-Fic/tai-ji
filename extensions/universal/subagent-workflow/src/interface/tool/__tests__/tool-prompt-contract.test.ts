@@ -194,7 +194,7 @@ describe("subagent-actions", () => {
   		};
   		const item = parsed.listResponse.items[0]!;
   		expect(item.outcome).toBe("failed");
-  		// 旧字段保留（向后兼容）。[U2 两态] status 是 SubagentExecutionStatus（running|idle）。
+  		// 旧字段保留（向后兼容）。[U2 两态] status 是 SubagentStatus（running|idle）。
   		expect(item.status).toBe("idle");
   		expect(item.state).toBe("idle");
   		expect(item.mode).toBe("background");
@@ -203,7 +203,7 @@ describe("subagent-actions", () => {
   	});
 
   	// [U3 C-outcome] start bgResponse：旧字段保留；outcome 为契约完备位，start 时点
-  	// record 未终态恒 undefined（JSON.stringify 落键省略），终态成败经 list items 披露。
+  	// 子代理未终态恒 undefined（JSON.stringify 落键省略），终态成败经 list items 披露。
   	it("[U3] start bgResponse JSON：status/mode/message 旧字段保留，outcome 起点为 undefined", () => {
   		const r = adapter({
   			action: "start",
@@ -536,7 +536,7 @@ describe("tool-prompt-contract", () => {
  *      落位点，"subagentId":"sa- id 格式锚随之迁移）
  *  B2  manage/message promptGuidelines 使用纪律锚：manage 含 "Never guess" + list 先行
  *      调用形状（subagent_start 侧 A6 的本工具落点）；message 含 session tree 归属
- *      纪律（nested 经其 parent——归属检查 record-access 直接父校验的模型可见范围）
+ *      纪律（nested 经其 parent——归属检查 subagent-access 直接父校验的模型可见范围）
  *  B3  schema subagentId 说明含忙时受理/复活副作用（"accepted and queued" /
  *      "delivered as a steer" / "starts a new round"）——必填字段说明是模型填参必读
  *      内容，[subagent-message-steer] R10 改裁决起在途执行 = 受理入队 + steer 送达
@@ -644,7 +644,7 @@ describe("tool-prompt-contract", () => {
       expect(description).toContain('{"action":"list"');
       expect(description).toContain('{"action":"cancel","cancelParam":{"subagentId":"sa-');
       expect(description).toContain('{"action":"close","closeParam":{"subagentId":"sa-');
-      // A6 id 格式锚落位：sa-<uuid> 连字符（弱模型照抄示例，sa_ 下划线永远匹配不到真实 record）
+      // A6 id 格式锚落位：sa-<uuid> 连字符（弱模型照抄示例，sa_ 下划线永远匹配不到真实子代理）
       expect(description).toContain('"subagentId":"sa-');
       expect(description).not.toContain('"sa_');
     });

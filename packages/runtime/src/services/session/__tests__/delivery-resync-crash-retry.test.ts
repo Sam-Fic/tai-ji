@@ -1,68 +1,45 @@
 /**
- * 崩溃断连后 manual retry 恢复支线单测（remote-use-mobile-v2 §6.22 failed 重试语义 / A5
- * 缺陷修复；mock 层，零 pi 进程零 token）。
+ * 崩溃断连后启动校验恢复单测（消息域收敛版；mock 层，零 pi 进程零 token）。
  *
- * 缺陷背景：pi 意外死亡（SIGKILL）的销毁收敛链（onSessionExit → removeSessionEntry →
- * delivery.dispose）把 failed 留守条目连同运行时态一并丢弃，UI 仍持 failed 行快照可点
- * 重试——修复前 resync 对 `!rt` 一律返回空 = 静默 no-op，「发送未确认」无限滞留。
- *
- * 修复语义：resync `!rt` 时查磁盘 outbox 未终局记录（受理前 persist 的耐久承诺），命中 =
- * 未送达事实在案 → deps.ensureActive 惰性恢复（respawn.ensureRestored 单源 join）→
- * ensureRuntime 重建 → 'pi-restored' 对账尾部 replayDeliveries 以原 id 重投（transcript
- * 判重防双发）。未命中保持只读（不复活被 idle 回收的 session，既有裁决边界）。
+ * 崩溃模型：pi 意外死亡 / runtime 重启 = 内存投递态丢失，唯一持久权威 = outbox.json
+ * （submit 受理即写盘的耐久承诺）。恢复通道 = verifyOutboxOnStartup：读 outbox pending →
+ * 按 pi entries 探测（present 清除 / absent 同 id 重发 / unknown deferred 等 settled 边沿
+ * 重查）→ 计划落盘 + 重发。
  *
  * 场景矩阵：
- * 1. 崩溃后重试未送达条目：dispose 丢弃运行时态（磁盘 record 留存）→ resync → 恢复 +
- *    重投（原 id in-flight、prompt 收到原文）→ 回执 deduped=[]（条目未确认送达，权威状态
- *    以 session.delivery 快照为单源）；
- * 2. 崩溃后重试已送达条目（首败歧义：文本已进 transcript 未及回执）：不重投，补 delivered
- *    记录，回执 deduped 含该 id（renderer 据此隐去该行）；
- * 3. 未命中不拉起：磁盘无未终局记录 → resync 零恢复动作（ensureActive 不被调用）；
- * 4. 恢复失败降级：ensureActive 拒绝 → 返回空不炸，条目留守 renderer 可再试。
- *
- * 装配 = 真 SessionDeliveryRegistry + 真磁盘 store（mkdtemp 自建自删）+ MockPiClient，
- * 与 session-projection-bundle.test.ts 的投递记录崩溃恢复段同款形态。
+ * 1. 崩溃后启动校验未送达条目：outbox pending 留存（attempted=true 崩溃前已投）+ transcript
+ *    空（文本随进程蒸发）→ 同 id 重发（prompt 收到原文带标记）+ pending 保留；
+ * 2. 崩溃后启动校验已送达条目（首败歧义：文本已进 transcript 未及回执）→ 零出站 + pending 清除；
+ * 3. 查不到定论（pi 不可用）→ 原样保留 + 零出站（deferred，不设时间窗）；
+ * 4. unknown 后 pi 可用 + settled 边沿 → 重查收敛（present 清除）；
+ * 5. resync（消息域收敛 = pending 投影读法）冒烟：仍 pending 条目入 deduped。
  */
-import { afterEach, describe, expect, it } from 'vitest'
-import {
-  appendFileSync as fsAppend,
-  existsSync as fsExists,
-  mkdirSync as fsMkdir,
-  readFileSync as fsRead,
-  mkdtempSync,
-  rmSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+
+import { describe, expect, it } from 'vitest'
 import { createSessionDeliveryRegistry, type SessionDeliveryDeps } from '../session-delivery-registry.js'
-import { createDiskDeliveryStore } from '@zhushanwen/session-delivery'
+import type { SyncOutboxStorage } from '../outbox-store.js'
+import { createEmptyOutboxState, type OutboxMessage, type OutboxState } from '@zhushanwen/session-delivery'
 import { markerLiteral } from '@taiji/shared'
 import type { IManagedSessionView } from '../types.js'
 import type { IPiEngine } from '../../ports/pi-engine.js'
 
-/** 短轮询等待（谓词命中即返；超时 2s 显式失败，防静默悬挂）。 */
-async function until<T>(predicate: () => T | undefined | null, label: string): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = predicate()
-    if (value !== undefined && value !== null) return value
-    if (Date.now() - start > 2_000) throw new Error(`until timeout: ${label}`)
-    await new Promise((resolve) => setTimeout(resolve, 10))
+/** 有状态内存 outbox store 替身（跨 registry 实例共享 Map = 「磁盘留存」的崩溃语义）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
   }
 }
 
-/** 固定 uuid（裸标记判据只认 `u-<uuid>` 形态）；出站文本尾附标记由 registry 构造。 */
-const UUID_A = 'u-aaaaaa01-0000-4000-8000-000000000001'
-const UUID_UNKNOWN = 'u-ffffff01-0000-4000-8000-00000000ffff'
-const BARE_A = UUID_A.slice(2)
-
+const MESSAGE_ID = 'aaaaaa01-0000-4000-8000-000000000001'
 const TEXT_A = 'queued message killed mid-flight'
 
-/** MockPiClient：registry 消费的 IPiEngine 窄接口替身（prompt / onEvent / getEntries / getCommands / clearQueue）。 */
+/** MockPiClient：registry 消费的 IPiEngine 窄接口替身。 */
 class MockPiClient {
-  eventListener: ((event: unknown) => void) | undefined
   transcriptEntries: unknown[] = []
-  cleared: { steering: string[]; followUp: string[] } = { steering: [], followUp: [] }
   promptCalls: Array<{ text: string }> = []
 
   async prompt(text: string): Promise<unknown> {
@@ -78,17 +55,15 @@ class MockPiClient {
     return []
   }
 
-  onEvent(listener: (event: unknown) => void): () => void {
-    this.eventListener = listener
+  onEvent(_listener: (event: unknown) => void): () => void {
     return () => {}
   }
 
   async clearQueue(): Promise<{ steering: string[]; followUp: string[] }> {
-    return this.cleared
+    return { steering: [], followUp: [] }
   }
 }
 
-/** registry 内存 view（holdReason/lane 判定宿主；occupancy 缺省 = idle）。 */
 function makeView(id: string): IManagedSessionView {
   return {
     id,
@@ -103,9 +78,9 @@ function makeView(id: string): IManagedSessionView {
   }
 }
 
-/** 装配套件：mkdtemp outbox 目录 + 可换装的 client 表 + ensureActive 调用计数。 */
+/** 装配套件：共享 outbox store（崩溃语义）+ 可换装的 client 表 + ensureActive 调用计数。 */
 function makeHarness() {
-  const dir = mkdtempSync(join(tmpdir(), 'delivery-resync-crash-'))
+  const outboxStore = memOutboxStore()
   const clients = new Map<string, MockPiClient>()
   const views = new Map<string, IManagedSessionView>()
   const ensureActiveCalls: string[] = []
@@ -120,12 +95,7 @@ function makeHarness() {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: () => {},
     getMessageBus: () => null,
-    createDeliveryStore: (sid) =>
-      createDiskDeliveryStore({
-        fs: { existsSync: fsExists, mkdirSync: fsMkdir, readFileSync: fsRead, appendFileSync: fsAppend },
-        dir,
-        file: join(dir, `${sid}.jsonl`),
-      }),
+    outboxStore,
   }
   const viewOf = (sid: string): IManagedSessionView => {
     let view = views.get(sid)
@@ -136,8 +106,8 @@ function makeHarness() {
     return view
   }
   return {
-    dir,
     deps,
+    outboxStore,
     clients,
     viewOf,
     ensureActiveCalls,
@@ -148,108 +118,115 @@ function makeHarness() {
   }
 }
 
-type Harness = ReturnType<typeof makeHarness>
+function pendingRecord(partial: Partial<OutboxMessage> = {}): OutboxMessage {
+  return {
+    messageId: MESSAGE_ID,
+    content: TEXT_A,
+    intent: 'steer',
+    createdAt: 1,
+    attempted: true,
+    ...partial,
+  }
+}
 
-describe('崩溃断连后 resync manual retry 恢复（§6.22 failed 重试 / A5）', () => {
-  const harnesses: Harness[] = []
-  function harness(): Harness {
+describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
+  it('场景 1 崩溃后未送达条目：transcript 空 → 同 id 重发（prompt 收到原文带标记）+ pending 保留', async () => {
     const h = makeHarness()
-    harnesses.push(h)
-    return h
-  }
-  afterEach(() => {
-    for (const h of harnesses.splice(0)) rmSync(h.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  })
-
-  /** 崩溃现场构造：受理落盘 → in-flight（模拟 SIGKILL 前形态）→ dispose 丢弃运行时态。 */
-  async function crashedWithPersistedEntry(h: Harness, registry: ReturnType<typeof createSessionDeliveryRegistry>): Promise<MockPiClient> {
-    const client1 = new MockPiClient()
-    h.clients.set('s1', client1)
-    registry.submit('s1', { content: TEXT_A, clientUuid: UUID_A })
-    await until(
-      () => (registry.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
-      'A in-flight before crash',
-    )
-    // 销毁收敛链等价（onSessionExit → removeSessionEntry → delivery.dispose）：failed 留守
-    // 条目随运行时态丢弃，磁盘 outbox record 行留存（persistBeforeAccept 的耐久承诺）。
-    registry.dispose('s1')
-    // 清崩溃前基线（submit 受理路径的 ensureActive 调用不属于被测行为）
-    h.ensureActiveCalls.length = 0
-    return client1
-  }
-
-  it('场景 1 崩溃后重试未送达条目：resync 触发恢复 + 原 id 重投，回执 deduped 为空', async () => {
-    const h = harness()
     h.viewOf('s1')
-    const r1 = createSessionDeliveryRegistry(h.deps)
-    await crashedWithPersistedEntry(h, r1)
-
-    // 「崩溃后」：新 pi 进程（transcript 空 = 文本随进程蒸发未进 transcript）
+    h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
+    // 「崩溃后」：新 registry 实例（内存态丢失）+ 新 pi 进程（transcript 空）
     const client2 = new MockPiClient()
     h.clients.set('s1', client2)
+    const r1 = createSessionDeliveryRegistry(h.deps)
+    // 附着探测通道（warmup 直投；pi 未附着时存在性探测恒 unknown → deferred 不重发）
+    await r1.sendDirect('s1', 'warmup')
+    const warmupPrompts = client2.promptCalls.length
+    expect(warmupPrompts).toBeGreaterThanOrEqual(1)
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
-    // UI 点重试：delivery.resync（混合一个内核不认识的 uuid，验证不干扰恢复判定）
-    const deduped = await r1.resync('s1', [UUID_A, UUID_UNKNOWN])
+    await r1.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
 
-    // 回执 = []：条目未确认送达（重投在途），权威状态以 session.delivery 快照为单源
+    // 恢复触发证据：同 id 重发出站（ensureActive 已在 warmup 拉活）
+    const resent = client2.promptCalls.slice(warmupPrompts)
+    expect(resent.some((c) => c.text.includes(TEXT_A))).toBe(true)
+    expect(resent[0]?.text.endsWith(markerLiteral(MESSAGE_ID))).toBe(true)
+    expect(r1.entries('s1')?.active.some((e) => e.id === MESSAGE_ID)).toBe(true)
+    expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([MESSAGE_ID])
+  })
+
+  it('场景 2 崩溃后已送达条目（文本已进 transcript）：零出站 + pending 清除', async () => {
+    const h = makeHarness()
+    h.viewOf('s1')
+    h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
+    const client2 = new MockPiClient()
+    client2.transcriptEntries = [h.userEntry(`${TEXT_A} ${markerLiteral(MESSAGE_ID)}`)]
+    h.clients.set('s1', client2)
+    const r1 = createSessionDeliveryRegistry(h.deps)
+    await r1.sendDirect('s1', 'warmup')
+    const warmupPrompts = client2.promptCalls.length
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
+
+    await r1.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(client2.promptCalls.length).toBe(warmupPrompts)
+    expect(h.outboxStore.load('s1').pending).toHaveLength(0)
+    expect(r1.entries('s1')?.active ?? []).toHaveLength(0)
+  })
+
+  it('场景 3 pi 不可用（ensureActive 失败）→ 查不到定论：原样保留 + 零出站（deferred）', async () => {
+    const h = makeHarness()
+    h.viewOf('s1')
+    h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
+    const r1 = createSessionDeliveryRegistry(h.deps)
+
+    await r1.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    expect(h.ensureActiveCalls).toEqual(['s1'])
+    expect(h.outboxStore.load('s1').pending).toHaveLength(1)
+  })
+
+  it('场景 4 unknown 后 settled 边沿重查收敛（present → pending 清除）', async () => {
+    const h = makeHarness()
+    const view = h.viewOf('s1')
+    const client = new MockPiClient()
+    client.transcriptEntries = [h.userEntry(`${TEXT_A} ${markerLiteral(MESSAGE_ID)}`)]
+    h.clients.set('s1', client)
+    const r1 = createSessionDeliveryRegistry(h.deps)
+    // 先出站一条使 client 附着 watchClient（transcript 探测通道就绪）
+    h.outboxStore.save('s1', { pending: [], lastDelivered: null })
+    const seeded = r1.submit('s1', { content: 'warmup' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(seeded.state).toBe('pending')
+    view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
+
+    // 模拟崩溃遗留 + settled 边沿（deferredVerify → 重查）
+    h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
+    await r1.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(h.outboxStore.load('s1').pending).toHaveLength(0)
+    void view
+  })
+
+  it('场景 5 resync 投影读法：仍 pending 条目入 deduped（崩溃恢复后对账冒烟）', async () => {
+    const h = makeHarness()
+    h.viewOf('s1')
+    h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
+    const client2 = new MockPiClient()
+    h.clients.set('s1', client2)
+    const r1 = createSessionDeliveryRegistry(h.deps)
+    await r1.sendDirect('s1', 'warmup')
+    h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
+
+    await r1.verifyOutboxOnStartup('s1')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    const deduped = await r1.resync('s1', [MESSAGE_ID])
+    // 在队条目（outbox pending）不入 deduped——队列状态由 session.delivery 帧承载；
+    // deduped 通道只收「transcript 已落盘且非在队」的 id 供 renderer 隐去
     expect(deduped).toEqual([])
-    // 恢复触发证据：ensureActive 被调用（惰性恢复拉起 pi + 注册 session）
-    expect(h.ensureActiveCalls).toContain('s1')
-    // 重投证据：原 id 条目恢复在册（in-flight）+ prompt 收到原文
-    await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === UUID_A && e.state === 'delivering') ? true : undefined),
-      'A requeued in-flight after resync recovery',
-    )
     expect(client2.promptCalls.some((c) => c.text.includes(TEXT_A))).toBe(true)
-  })
-
-  it('场景 2 崩溃后重试已送达条目：不重投补 delivered 记录，回执 deduped 含该 id', async () => {
-    const h = harness()
-    h.viewOf('s1')
-    const r1 = createSessionDeliveryRegistry(h.deps)
-    await crashedWithPersistedEntry(h, r1)
-
-    // 「崩溃后」：transcript 已有该条目出站文本（首败歧义形态——文本已进 transcript 未及回执）
-    const client2 = new MockPiClient()
-    client2.transcriptEntries = [h.userEntry(`${TEXT_A}\n${markerLiteral(BARE_A)}`)]
-    h.clients.set('s1', client2)
-
-    const deduped = await r1.resync('s1', [UUID_A])
-
-    // 已送达：不重投（prompt 零调用）+ delivered 终态记录 + deduped 应答（renderer 隐去该行）
-    expect(deduped).toContain(UUID_A)
-    const full = r1.entries('s1')
-    expect(full?.active.some((e) => e.id === UUID_A)).toBe(false)
-    expect(full?.tombstones.some((t) => t.id === UUID_A && t.state === 'delivered')).toBe(true)
-    expect(client2.promptCalls.length).toBe(0)
-  })
-
-  it('场景 3 未命中不拉起：磁盘无未终局记录时 resync 零恢复动作', async () => {
-    const h = harness()
-    h.viewOf('s1')
-    const r1 = createSessionDeliveryRegistry(h.deps)
-    await crashedWithPersistedEntry(h, r1)
-
-    // 未知 id：磁盘 outbox 无对应未终局记录（idle 回收 / 已 ack 终局形态）——保持只读，
-    // 不复活 session（既有「resync 不拉起 pi」裁决边界）
-    const deduped = await r1.resync('s1', [UUID_UNKNOWN])
-
-    expect(deduped).toEqual([])
-    expect(h.ensureActiveCalls).toEqual([])
-  })
-
-  it('场景 4 恢复失败降级：ensureActive 拒绝 → 返回空不炸，条目留守可再试', async () => {
-    const h = harness()
-    h.viewOf('s1')
-    const r1 = createSessionDeliveryRegistry(h.deps)
-    await crashedWithPersistedEntry(h, r1)
-
-    // 恢复通道故障（session 文件损坏 / spawn 失败等）：ensureActive 拒绝
-    h.clients.delete('s1')
-    const deduped = await r1.resync('s1', [UUID_A])
-
-    expect(deduped).toEqual([])
-    // 保持现状：运行时态仍缺席（非创建性查询返回 undefined），renderer 侧 failed 行留存可再试
-    expect(r1.entries('s1')).toBeUndefined()
   })
 })

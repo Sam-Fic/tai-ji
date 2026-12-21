@@ -42,7 +42,7 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
 
   // 锚定 = composer 草稿记住来源条目 id（per-session 分区，与草稿同区——切走留在分区、
   // 切回随草稿一并恢复，Q4 裁决 1）。
-  const anchorState = useSessionScopedState(sessionIdRef, () => reactive<QueueEditAnchorPartition>({ clientUuid: null }))
+  const anchorState = useSessionScopedState(sessionIdRef, () => reactive<QueueEditAnchorPartition>({ messageId: null }))
   const deliveryProjection = getDeliveryProjectionRef()
   /** 锚定活性数据源：当前会话的队列派生行（core deliveryQueueEntries 谓词——queued/in-flight/failed）。 */
   const anchorQueueRows = computed(() => {
@@ -51,10 +51,10 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
     return deliveryQueueEntries(deliveryProjection.value.get(sid) ?? [])
   })
   /** 编辑态（提示条显隐）：锚定在册即编辑态——失效锚定由下方 watch 帧驱动自动解除（单写点）。 */
-  const editingQueueClientUuid = computed(() => anchorState.current.value.clientUuid)
+  const editingQueueMessageId = computed(() => anchorState.current.value.messageId)
   watch(
     () => {
-      const uuid = anchorState.current.value.clientUuid
+      const uuid = anchorState.current.value.messageId
       if (uuid === null) return null
       return isQueueEditAlive(anchorQueueRows.value, uuid) ? uuid : null
     },
@@ -62,7 +62,7 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
       // 条目离场自动解除（Q3 帧驱动信号）：静默清锚定 + 提示条消失，草稿文本保留（下次
       // 发送自然降级普通新消息）；不发 toast——发送时 edit 回执分类兜底，帧驱动解除只负责
       // 提示条不撒谎。切走期间帧仍更新，切回瞬间本 watch 即时反映离场（Q4 穷举 3 口径）。
-      if (alive === null && anchorState.current.value.clientUuid !== null) {
+      if (alive === null && anchorState.current.value.messageId !== null) {
         clearQueueEdit(anchorState.current.value)
       }
     },
@@ -82,21 +82,21 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
    * 点击已被 conflict 拦），peek 返回后校验锚定仍在本条目（往返期间用户可能已放弃）再预填。
    * 预填二分与撤销回填同语义（restoreToDraft：空输入整段恢复含 chips / 非空追加不覆盖）。
    */
-  function beginQueueEntryEdit(clientUuid: string): void {
+  function beginQueueEntryEdit(messageId: string): void {
     const sid = sessionIdRef.value
     if (!sid) return
     const partition = anchorState.current.value
-    const outcome = startQueueEdit(partition, clientUuid)
+    const outcome = startQueueEdit(partition, messageId)
     if (outcome === 'already-editing-same') return
     if (outcome === 'conflict') {
       toastInfo(t('panel.composer.queueEditConflict'))
       return
     }
     void delivery
-      .peekDelivery(sid, clientUuid)
+      .peekDelivery(sid, messageId)
       .then((reply) => {
         // 往返期间锚定已被放弃/切换（再点他行等）：放弃预填，锚定以现值为准
-        if (anchorState.current.value.clientUuid !== clientUuid) return
+        if (anchorState.current.value.messageId !== messageId) return
         if (!reply.found || !reply.content || !reply.content.trim()) {
           clearQueueEdit(anchorState.current.value)
           toastInfo(t('panel.composer.queueEditGone'))
@@ -105,7 +105,7 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
         restoreToDraft({ text: reply.content, segments: reply.segments })
       })
       .catch((e: unknown) => {
-        if (anchorState.current.value.clientUuid !== clientUuid) return
+        if (anchorState.current.value.messageId !== messageId) return
         clearQueueEdit(anchorState.current.value)
         const msg = e instanceof Error ? e.message : String(e)
         toastError(t('panel.composer.queueEditPeekFailed', { msg }))
@@ -129,14 +129,14 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
   function sendWithQueueEdit(sid: string, segments: Segment[]): Promise<boolean> {
     // 无锚定路径同步透传 laneSend 的 promise（非 async 直返——零额外微任务，调用方的
     // isSending 复位时序与无包装形态完全一致；锚定分支才进 async 流程）
-    const anchorUuid = anchorState.current.value.clientUuid
-    if (isSubagentLane.value || anchorUuid === null) return laneSend(sid, segments)
-    if (!isQueueEditAlive(anchorQueueRows.value, anchorUuid)) {
+    const anchorMessageId = anchorState.current.value.messageId
+    if (isSubagentLane.value || anchorMessageId === null) return laneSend(sid, segments)
+    if (!isQueueEditAlive(anchorQueueRows.value, anchorMessageId)) {
       clearQueueEdit(anchorState.current.value)
       return laneSend(sid, segments)
     }
     return (async (): Promise<boolean> => {
-      const reply = await delivery.editDelivery(sid, anchorUuid, segmentsToPrompt(segments), segments)
+      const reply = await delivery.editDelivery(sid, anchorMessageId, segmentsToPrompt(segments), segments)
       clearQueueEdit(anchorState.current.value)
       if (reply.edited) return true
       // 失败五值降级：内容按普通新消息发出（不丢）+ toast 分型（Q3 处置同构不变式 + C07-6 busy）
@@ -161,5 +161,5 @@ export function useQueueEditAnchor(deps: QueueEditAnchorDeps) {
     }
   }
 
-  return { editingQueueClientUuid, beginQueueEntryEdit, abandonQueueEdit, sendWithQueueEdit }
+  return { editingQueueMessageId, beginQueueEntryEdit, abandonQueueEdit, sendWithQueueEdit }
 }

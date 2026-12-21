@@ -212,7 +212,7 @@ describe("renderBgNotifyMessage", () => {
 
   // ── model 显示 ──
 
-  it("record 带 model → 内容含 model 字符串（agent 后、状态描述前）", () => {
+  it("子代理带 model → 内容含 model 字符串（agent 后、状态描述前）", () => {
     const { theme } = makeTheme();
     const comp = renderBgNotifyMessage(
       { details: { status: "closed", agent: "general-purpose", model: "anthropic/sonnet-4-5", id: "bg-1", result: "ok" } },
@@ -226,7 +226,7 @@ describe("renderBgNotifyMessage", () => {
     expect(joined).toContain("finished");
   });
 
-  it("record 无 model → 向后兼容，不渲染 model 段不崩", () => {
+  it("子代理无 model → 向后兼容，不渲染 model 段不崩", () => {
     const { theme } = makeTheme();
     const comp = renderBgNotifyMessage(
       { details: { status: "closed", agent: "worker", id: "bg-2", result: "r" } },
@@ -291,7 +291,7 @@ describe("renderBgNotifyMessage", () => {
 
   it("[collect 退役] 多行单条（result + patch + error 分行）边框完整：所有中间行含 │", () => {
     // 原批量形态 { batch: true, items }（sync 批通知产物）随 notifyBatch 删除——
-    // 边框回归测试改用单条 record 的多行渲染载荷驱动。
+    // 边框回归测试改用单条子代理的多行渲染载荷驱动。
     const { theme } = makeTheme();
     const comp = renderBgNotifyMessage(
       {
@@ -323,7 +323,7 @@ describe("renderBgNotifyMessage", () => {
 
 // ── 同构 switch 残留检查（收敛删除后不得写回）——迁自 derive-closed-display-parity-interface.test.ts ──
 //
-// 同构成败推导收敛到 core execution-record.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），
+// 同构成败推导收敛到 core subagent-execution.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），
 // 本检查锚定壳侧消费方源码不得写回手写同构 switch。（原文件的 fail-loud 前置条
 // 「消费方源码可读」属 D 裁决删除项：readFileSync 失败时下方检查自身即红，前置条冗余。）
 describe("同构 switch 残留检查（收敛删除后不得写回）— 壳侧消费方", () => {
@@ -333,7 +333,7 @@ describe("同构 switch 残留检查（收敛删除后不得写回）— 壳侧�
       expect(
         token.test(src),
         `[render] 检出旧同构推导特征 /${token.source}/——成败判定应只读 outcome 或调用 ` +
-          `execution-record.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），禁止手写 switch 写回。` +
+          `subagent-execution.ts 的 deriveSettlementOutcome/projectSettlementOutcome（单一权威），禁止手写 switch 写回。` +
           `若确属新增合法用法，请同步更新本护栏的特征提取。`,
       ).toBe(false);
     }

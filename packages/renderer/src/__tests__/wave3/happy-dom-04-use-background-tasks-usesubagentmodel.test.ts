@@ -1132,7 +1132,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     )
     const { setSubagentModel, displayOf } = useSubagentModel()
 
-    const pending = setSubagentModel({ recordId: 'sa-1', provider: 'p', modelId: 'm' })
+    const pending = setSubagentModel({ subagentId: 'sa-1', provider: 'p', modelId: 'm' })
     // 请求已发出、应答未到：显示态必须为零写入（乐观写禁令）
     expect(displayOf('sa-1')).toBeUndefined()
 
@@ -1150,9 +1150,9 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     })
     const { setSubagentModel, displayOf } = useSubagentModel()
 
-    await setSubagentModel({ recordId: 'sa-1', provider: 'p', modelId: 'requested' })
+    await setSubagentModel({ subagentId: 'sa-1', provider: 'p', modelId: 'requested' })
 
-    expect(apiMocks.setModel).toHaveBeenCalledWith({ recordId: 'sa-1', provider: 'p', modelId: 'requested' })
+    expect(apiMocks.setModel).toHaveBeenCalledWith({ subagentId: 'sa-1', provider: 'p', modelId: 'requested' })
     expect(displayOf('sa-1')?.effectiveModel).toBe('p/sibling-model')
     // F1-31 裁决候选 A：回执即意图受理凭证——同族替换（生效值 ≠ 目标）时意图 ref
     // 仍是本次请求目标，badge 事实依据 = 意图已受理（D3 缺陷四轮内空窗修复）
@@ -1163,7 +1163,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     apiMocks.setModel.mockResolvedValue({ kind: 'recorded', note: '已记录，下次执行生效' })
     const { setSubagentModel, displayOf } = useSubagentModel()
 
-    await setSubagentModel({ recordId: 'sa-1', provider: 'p', modelId: 'next-run-model' })
+    await setSubagentModel({ subagentId: 'sa-1', provider: 'p', modelId: 'next-run-model' })
 
     expect(displayOf('sa-1')).toEqual({ overrideIntent: 'p/next-run-model' })
   })
@@ -1172,7 +1172,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     apiMocks.setModel.mockRejectedValue(new Error('模型 X 缺少 API key，切换未生效，当前执行未受影响'))
     const { setSubagentModel, displayOf } = useSubagentModel()
 
-    const result = await setSubagentModel({ recordId: 'sa-1', provider: 'p', modelId: 'm' })
+    const result = await setSubagentModel({ subagentId: 'sa-1', provider: 'p', modelId: 'm' })
 
     expect(result).toBeUndefined()
     expect(displayOf('sa-1')).toBeUndefined()
@@ -1186,7 +1186,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     )
     const { setSubagentModel, displayOf } = useSubagentModel()
 
-    const result = await setSubagentModel({ recordId: 'sa-1', provider: 'p', modelId: 'next-run-model' })
+    const result = await setSubagentModel({ subagentId: 'sa-1', provider: 'p', modelId: 'next-run-model' })
 
     expect(result).toBeUndefined()
     expect(displayOf('sa-1')).toEqual({ overrideIntent: 'p/next-run-model' })
@@ -1199,13 +1199,13 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     apiMocks.setModel.mockRejectedValueOnce(
       Object.assign(new Error('切换命令已送达但状态回读失败'), { code: 'engine_state_readback_failed' }),
     )
-    await setSubagentModel({ recordId: 'sa-1', provider: 'p', modelId: 'm1' })
+    await setSubagentModel({ subagentId: 'sa-1', provider: 'p', modelId: 'm1' })
     expect(displayOf('sa-1')).toEqual({ overrideIntent: 'p/m1' })
 
     apiMocks.setModel.mockRejectedValueOnce(
       Object.assign(new Error('模型 X 缺少 API key'), { code: 'engine_credential_missing' }),
     )
-    await setSubagentModel({ recordId: 'sa-2', provider: 'p', modelId: 'm2' })
+    await setSubagentModel({ subagentId: 'sa-2', provider: 'p', modelId: 'm2' })
     // 切换整体未生效（不写）——badge 不得亮（正确行为，非空窗）
     expect(displayOf('sa-2')).toBeUndefined()
   })
@@ -1231,7 +1231,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     // switched：成员生效值（引擎回读）+ 生效档位（成员携带时随行）+ overrideIntent
     // （意图受理凭证，dmg-r3-4：宿主 run 级意图恒写——聚合返回后不分成败码统一
     // setModelOverride + persistRunOverride，switched 成员后续重派同样吃 run 级覆盖，
-    // badge 与同批失败成员同屏一致，不等 model-override 帧落 journal 后的载荷重推）
+    // badge 与同批失败成员同屏一致，不等 model-override 帧落运行日志后的载荷重推）
     expect(memberDisplayOf('wf-1', 'sa-a')).toEqual({
       effectiveModel: 'p/m-a',
       overrideIntent: 'p/target',
@@ -1253,7 +1253,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
     expect(toastMocks.error.mock.calls[0]?.[0]).toContain('engine_state_readback_failed')
   })
 
-  it('跨端键对齐：成员显示键域 = 成员 record id（聚合应答 member.runId ≡ 面板 agentCall.memberRecordId），session id / taskIndex 不在键域', async () => {
+  it('跨端键对齐：成员显示键域 = 成员子代理 id（聚合应答 member.runId ≡ 面板 agentCall.memberSubagentId），session id / taskIndex 不在键域', async () => {
     apiMocks.setModel.mockResolvedValue({
       members: [
         { runId: 'rec-member-1', state: 'switched', effectiveModel: { provider: 'p', modelId: 'm-a' } },
@@ -1265,7 +1265,7 @@ describe('useSubagentModel — 回执写状态（禁乐观写）', () => {
 
     await setSubagentModel({ runId: 'wf-1', provider: 'p', modelId: 'target' })
 
-    // 面板读取键构造（WorkflowVizOverlayHost runModelDisplay 同款）：agentCall.memberRecordId =
+    // 面板读取键构造（WorkflowVizOverlayHost runModelDisplay 同款）：agentCall.memberSubagentId =
     // 详情载荷透出的成员 record id（workflow-record-projection 圈定权威成员透出），与
     // 聚合应答 member.runId 同值域——同键命中即两端口径对齐（switched 成员写侧含
     // overrideIntent，dmg-r3-4 同上）
@@ -1288,7 +1288,7 @@ describe('useSubagentModel — thinking 档位同步（§6.4）', () => {
     })
     const { setSubagentModel, displayOf } = useSubagentModel()
 
-    await setSubagentModel({ recordId: 'sa-1', provider: 'p', modelId: 'm' })
+    await setSubagentModel({ subagentId: 'sa-1', provider: 'p', modelId: 'm' })
 
     expect(displayOf('sa-1')?.thinkingLevel).toBe('low')
     // 面板 thinking 槽取值（SubagentTab 消费同源纯函数）：展示态档位优先于盖章值
@@ -1316,7 +1316,7 @@ describe('useSubagentModel — thinking 档位同步（§6.4）', () => {
     expect(resolveSubagentThinkingLevel({ effectiveModel: 'p/m', thinkingLevel: 'low' }, 'high')).toBe('low')
     expect(resolveSubagentThinkingLevel({ effectiveModel: 'p/m' }, 'high')).toBe('high')
     expect(resolveSubagentThinkingLevel(undefined, 'high')).toBe('high')
-    // 盖章值也缺省（record 无 thinkingLevel）：槽位整体缺省（面板隐藏 thinking 槽）
+    // 盖章值也缺省（子代理无 thinkingLevel）：槽位整体缺省（面板隐藏 thinking 槽）
     expect(resolveSubagentThinkingLevel(undefined, undefined)).toBeUndefined()
   })
 })

@@ -102,7 +102,6 @@
     "src/__tests__/sidebar/session-item-quote.test.ts",
     "src/__tests__/sidebar/session-list-bundle.test.ts",
     "src/__tests__/sidebar/sidebar-misc-bundle.test.ts",
-    "src/__tests__/stores/chat-lru-agentcall.test.ts",
     "src/__tests__/stores/chat-send-occupancy-bundle.test.ts",
     "src/__tests__/stores/chat-shell-bundle.test.ts",
     "src/__tests__/stores/chat-store-bundle.test.ts",

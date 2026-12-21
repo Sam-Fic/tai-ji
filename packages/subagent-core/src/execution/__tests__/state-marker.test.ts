@@ -16,7 +16,7 @@ import * as path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// [U1 A3] 响亮重试断言需要 error 级日志可观察（对齐 record-store.test.ts mock 模式）。
+// [U1 A3] 响亮重试断言需要 error 级日志可观察（对齐 subagent-store.test.ts mock 模式）。
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -43,17 +43,16 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
-import { readRecordBinding, writeRecordBinding } from "../persistence/state-marker.ts";
+import { readBinding, writeBinding } from "../persistence/state-marker.ts";
 
-/** binding 往返用例的最小合法身份基底（readRecordBinding 的重建最低要求）。 */
-function makeBinding(model: string | undefined): Parameters<typeof writeRecordBinding>[1] {
+/** binding 往返用例的最小合法身份基底（readBinding 的重建最低要求）。 */
+function makeBinding(model: string | undefined): Parameters<typeof writeBinding>[1] {
   return {
     v: 1,
-    recordId: "sa-bind",
+    subagentId: "sa-bind",
     agent: "general-purpose",
     task: "t",
     slug: "bind",
-    mode: "background",
     startedAt: 1000,
     depth: 0,
     worktree: false,
@@ -86,32 +85,71 @@ describe("state-marker", () => {
   // ============================================================
 
   // ============================================================
-  // [U4/R4-D6③] record binding 的 model 水合往返（空串归一缺席）
+  // [U4/R4-D6③] 子代理 binding 的 model 水合往返（空串归一缺席）
   // ============================================================
-  describe("record binding model 水合往返", () => {
+  describe("子代理 binding model 水合往返", () => {
     it("model 有值 → 往返原样（显式留痕）", () => {
-      expect(writeRecordBinding(sessionFile, makeBinding("prov/model-1"))).toBe(true);
-      expect(readRecordBinding(sessionFile)?.model).toBe("prov/model-1");
+      expect(writeBinding(sessionFile, makeBinding("prov/model-1"))).toBe(true);
+      expect(readBinding(sessionFile)?.model).toBe("prov/model-1");
     });
 
     it("model undefined（用户未指定）→ 落盘经 JSON 缺省 + 重启水合仍 undefined（U4 跨重启往返）", () => {
-      expect(writeRecordBinding(sessionFile, makeBinding(undefined))).toBe(true);
+      expect(writeBinding(sessionFile, makeBinding(undefined))).toBe(true);
       // 磁盘字节形态：undefined 经 JSON.stringify 自然缺省（无 model 键，非空串）
       const raw = JSON.parse(
-        fs.readFileSync(`${sessionFile}.record-binding`, "utf-8"),
+        fs.readFileSync(`${sessionFile}.binding`, "utf-8"),
       ) as Record<string, unknown>;
       expect("model" in raw).toBe(false);
-      expect(readRecordBinding(sessionFile)?.model).toBeUndefined();
+      expect(readBinding(sessionFile)?.model).toBeUndefined();
     });
 
-    it("存量 binding 残留 model=\"\" → 读侧归一 undefined（D6-③：空串不再复活进 record）", () => {
-      expect(writeRecordBinding(sessionFile, makeBinding(undefined))).toBe(true);
+    it("存量 binding 残留 model=\"\" → 读侧归一 undefined（D6-③：空串不再复活进子代理）", () => {
+      expect(writeBinding(sessionFile, makeBinding(undefined))).toBe(true);
       fs.writeFileSync(
-        `${sessionFile}.record-binding`,
+        `${sessionFile}.binding`,
         JSON.stringify({ ...makeBinding(undefined), model: "" }),
         "utf-8",
       );
-      expect(readRecordBinding(sessionFile)?.model).toBeUndefined();
+      expect(readBinding(sessionFile)?.model).toBeUndefined();
+    });
+  });
+
+  // ============================================================
+  // [Batch D] sidecar 扩展名改名（.record-binding → .binding）：写新读回落
+  // ============================================================
+  describe("binding sidecar 文件名兼容读", () => {
+    it("写侧只落新名 .binding（不产生 .record-binding）", () => {
+      expect(writeBinding(sessionFile, makeBinding("prov/model-1"))).toBe(true);
+      expect(fs.existsSync(`${sessionFile}.binding`)).toBe(true);
+      expect(fs.existsSync(`${sessionFile}.record-binding`)).toBe(false);
+      expect(readBinding(sessionFile)?.model).toBe("prov/model-1");
+    });
+
+    it("仅旧名 .record-binding 在场（改名前存量）→ readBinding 回落读旧名，不迁移不改写", () => {
+      fs.writeFileSync(
+        `${sessionFile}.record-binding`,
+        JSON.stringify(makeBinding("prov/legacy-1")),
+        "utf-8",
+      );
+      expect(fs.existsSync(`${sessionFile}.binding`)).toBe(false);
+      expect(readBinding(sessionFile)?.model).toBe("prov/legacy-1");
+      // 兼容读不迁移：旧文件原样保留
+      expect(fs.existsSync(`${sessionFile}.record-binding`)).toBe(true);
+    });
+
+    it("新旓名同在 → 新名优先（新名在场即使损坏也不静默换源旧名）", () => {
+      fs.writeFileSync(`${sessionFile}.record-binding`, JSON.stringify(makeBinding("prov/legacy-2")), "utf-8");
+      fs.writeFileSync(`${sessionFile}.binding`, "{not json", "utf-8");
+      expect(readBinding(sessionFile)).toBeUndefined();
+    });
+
+    it("新名读取非 ENOENT 失败（EACCES）→ 不回落旧名：warn + undefined（损坏即无绑定，不静默换源）", () => {
+      // 模拟形态：新名以目录形态存在（readFileSync 读目录 = EISDIR，非 ENOENT）——
+      // 旧名在场且完好也不得换源（陈旧身份顶替比无绑定更难排查）。
+      fs.mkdirSync(`${sessionFile}.binding`);
+      fs.writeFileSync(`${sessionFile}.record-binding`, JSON.stringify(makeBinding("prov/legacy-3")), "utf-8");
+      expect(readBinding(sessionFile)).toBeUndefined();
+      expect(fs.existsSync(`${sessionFile}.record-binding`)).toBe(true);
     });
   });
 });

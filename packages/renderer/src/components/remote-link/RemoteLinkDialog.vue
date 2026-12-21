@@ -309,7 +309,7 @@ function resetDialogState(): void {
   connectSettled = false
 }
 
-/** 对话框开合：关闭 = 清空全部表单态；打开 = record 预填直连即开 / parts 预填表单带值 */
+/** 对话框开合：关闭 = 清空全部表单态；打开 = 子代理预填直连即开 / parts 预填表单带值 */
 watch(dialogOpen, (open) => {
   dialogSession += 1
   if (!open) {
@@ -325,7 +325,7 @@ watch(dialogOpen, (open) => {
   const record = dialogPreset.value?.record
   if (record) {
     connectingTarget.value = `${record.name} (${record.host}:${record.port})`
-    void startConnect({ recordId: record.id })
+    void startConnect({ subagentId: record.id })
   }
 })
 
@@ -437,7 +437,7 @@ async function startConnect(payload: Parameters<typeof connect>[0]): Promise<voi
 function onRetry(): void {
   if (failureKind.value === 'version-incompatible') return // 重连不可能收敛，不给重试
   if (presetRecord.value !== null) {
-    void startConnect({ recordId: presetRecord.value.id })
+    void startConnect({ subagentId: presetRecord.value.id })
     return
   }
   void onSubmitForm()

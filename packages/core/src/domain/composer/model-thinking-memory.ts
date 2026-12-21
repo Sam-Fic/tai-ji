@@ -9,13 +9,13 @@
  * 持久化生命周期（三态预载 / 加载完成回调 / 加载窗口检查 / deferred 补写 / 写穿串行链）
  * 由 foundation createKVSlot 收编（state-truth-sync §3.3 D9 KV 单键族）；本模块保留：
  * - 内存容器（reactive Map，reactive 使下游 watch 记忆变化成为可能）
- * - 值域差异钩子：record 侧 E6 枚举校验（validate）/ 加载侧 isPlainObject 形状门
+ * - 值域差异钩子：子代理侧 E6 枚举校验（validate）/ 加载侧 isPlainObject 形状门
  *   （parseSnapshot）+ 逐条 E6 过滤与「内存已有值优先」窗口检查（mergeSnapshot）
  *
  * 错误规格（设计 §3.4 错误规格表）：
  * - E1  KV 读失败 / JSON 损坏 → 空表启动（factory catch 回退，不抛不吞，对齐 system-storage ES2 范式）
  * - E2  KV 写失败 → console.warn，内存表不回滚（本次运行内记忆仍生效，重启后丢）
- * - E6  非法档位值（非 ThinkingLevel 枚举）→ 丢弃该条（record 拦截 + 加载时过滤）
+ * - E6  非法档位值（非 ThinkingLevel 枚举）→ 丢弃该条（子代理拦截 + 加载时过滤）
  * - E7② onLoaded：加载完成回调（完成后注册立即同步触发），供下游在加载完成时补一次重设
  *
  * KV 经 getPlatform().storage（KVStorage 接口，platform/port），core 零 localStorage 直连
@@ -45,7 +45,7 @@ const slot = createKVSlot<Record<string, unknown>>(MODEL_THINKING_MEMORY_KEY, {
   parseSnapshot: (parsed) => (isPlainObject(parsed) ? parsed : undefined),
   mergeSnapshot: (table) => {
     for (const [modelId, level] of Object.entries(table)) {
-      // E6：非法档位条目丢弃；内存已有值优先（加载窗口内的 record 比在途 KV 快照新，不被覆写）
+      // E6：非法档位条目丢弃；内存已有值优先（加载窗口内的子代理比在途 KV 快照新，不被覆写）
       if (typeof level === 'string' && isThinkingLevel(level) && !memory.has(modelId)) {
         memory.set(modelId, level)
       }
@@ -56,7 +56,7 @@ const slot = createKVSlot<Record<string, unknown>>(MODEL_THINKING_MEMORY_KEY, {
     for (const [modelId, level] of memory.entries()) table[modelId] = level
     return JSON.stringify(table)
   },
-  // E6 record 侧：存储层最后一道值域防线（非法档位内存与 KV 均不写）
+  // E6 子代理侧：存储层最后一道值域防线（非法档位内存与 KV 均不写）
   validate: (level) => typeof level === 'string' && isThinkingLevel(level),
 })
 

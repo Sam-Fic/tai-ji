@@ -17,7 +17,7 @@
  * 最近区，两区独立上限由 runtime 保证）+ deps.defaultSessionDir（「默认会话」固定入口）。
  * 动作（presentational for actions，emit 单 payload 对象）：
  * - 选列表项 → emit('select', { cwd })（父接 flow.selectWorkspace）
- * - 选「默认会话」→ emit('select-default')（父接 flow.selectWorkspace(dir, {record:false})——
+ * - 选「默认会话」→ emit('select-default')（父接 flow.selectWorkspace(dir, {子代理:false})——
  *   固定入口不进最近工作区 LRU，用户裁决 2026-10-22）
  * - pin/unpin → 组件内闭环调 deps.setPinned（不涉及 flow；超上限 deps 返回 false → toast）
  * - 「打开文件夹」→ emit('open-dir-dialog')（父接 flow.openDirDialog → OS 原生 dialog）
@@ -162,7 +162,7 @@ function openFolder(): void {
 
 /**
  * pin/unpin（组件内闭环，不涉及 flow）：调 deps.setPinned（壳适配 store，内部已热更新
- * records）。超上限被拒（false）→ toast 提示上限（用户裁决 2026-10-22：上限 5 个）。
+ * 子代理）。超上限被拒（false）→ toast 提示上限（用户裁决 2026-10-22：上限 5 个）。
  */
 async function onTogglePin(ws: RecentWorkspaceRecord): Promise<void> {
   const next = !ws.pinned

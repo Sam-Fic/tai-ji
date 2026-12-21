@@ -7,16 +7,15 @@
  * `workflow` 的 action=run 调用形态，解析侧按旧形态兼容读（WORKFLOW_TOOL_NAMES 保留
  * 旧名键控，见 constants.ts）。
  *
- * workflow run 的唯一持久化 = record 事件流（`<sessionDir>/workflow-state/
+ * workflow run 的唯一持久化 = 子代理事件流（`<sessionDir>/workflow-state/
  * <runId>.record.jsonl`，append-only——[D1] record 单源存储收敛，快照文件已删）。
- * 主 session JSONL 里每 run 写 `workflow-record` v2 注册/终态两条小条目（身份 +
- * record 流路径锚点 / 终局摘要，appendEntry 通路）；runtime 派生视图（journal-
- * projection）以注册条目定界、record 流 fold 为骨架合成 WorkflowRunRecord。
+ * 主 session JSONL 里每 run 写 `workflow-子代理` v2 注册/终态两条小条目（身份 +
+ * 子代理流路径锚点 / 终局摘要，appendEntry 通路）；runtime 派生视图（run-log-projection）以注册条目定界、子代理流 fold 为骨架合成 WorkflowRunRecord。
  * v1 全量快照条目与 `workflow-state-link` 指针条目仅作历史 run 的 v1 冻结兼容
  * 读（[D16②]：不再新增事件、不可 resume，跟随裁决点 7 清理消亡）。
  *
- * 扩展源码：workflow2 journal 单文件存储（packages/subagent-core/src/workflow2/
- * storage/journal-store.ts；run 域唯一持久化形态）。
+ * 扩展源码：workflow run log 单文件存储（packages/subagent-core/src/workflow2/
+ * storage/run-log-store.ts；run 域唯一持久化形态）。
  */
 
 // SubagentModelOverrideStatus / SubagentRecentEffectiveModel：wire 详情载荷字段形状
@@ -79,7 +78,7 @@ type _WorkflowDoneReasonCoversAll = [WorkflowDoneReason] extends [
 export const WORKFLOW_DONE_REASON_COVERAGE_LOCK: _WorkflowDoneReasonCoversAll = true
 
 /**
- * workflow 内的单个 agent call（从 record 事件流 fold 的 ask 步骤行映射，
+ * workflow 内的单个 agent call（从子代理事件流 fold 的 ask 步骤行映射，
  * taskIndex 升序——runtime workflow-record-projection）。
  *
  * ask 步骤行是 workflow run 的执行追踪——每个节点代表一次 agent 调用，
@@ -95,7 +94,7 @@ export interface WorkflowAgentCall {
   agent: string
   /** phase 分组名（trace.phase，如 "Dev-w0(W1)"） */
   phase?: string
-  /** call 状态（trace.status；cancelled = run 终局收尾的在途成员——journal 侧 agent-settled 帧 outcome 同值） */
+  /** call 状态（trace.status；cancelled = run 终局收尾的在途成员——运行日志侧 agent-settled 事件 outcome 同值） */
   status: 'pending' | 'running' | 'done' | 'failed' | 'cancelled'
   /**
    * 执行所用 model（run 详情增强透传成员 record.model——v2 fold 骨架行无此域，
@@ -122,42 +121,42 @@ export interface WorkflowAgentCall {
   error?: string
   /**
    * [P3/D6] 该 ask 最近一次事件边沿的墙钟时间（epoch ms；fold ask 步骤行透出，
-   * 事件 journal fold 派生视图）。可缺省——旧派生视图无此字段，消费侧缺省渲染
+   * 事件运行日志 fold 派生视图）。可缺省——旧派生视图无此字段，消费侧缺省渲染
    * （时长槽/停滞判定省略）。
    */
   lastProgressAt?: number
   /**
    * [可视化 U2] 重试计数（fold 透出，runtime 派生视图消费 fold 行 attempts——该 call
    * 至今的失败尝试次数，无重试 undefined，值域与 core fold 对齐——fold attempts 仅
-   * 由 agent-retrying 帧写入）。供 retrying 派生态与 trace attempt 列；缺省 = 旧
+   * 由 agent-retrying 事件写入）。供 retrying 派生态与 trace attempt 列；缺省 = 旧
    * 派生视图无此字段（消费侧展示按 1 处理，判定语义按无重试）。
    */
   attempts?: number
   /**
    * [可视化 U2] 最近一次重试信息（fold 透出单值——只够最近一次，多轮 attempt
-   * 起止只有事件流各帧可重构，workflow-visualization 设计 §3.1-2）。供 retrying
+   * 起止只有事件流各事件可重构，workflow-visualization 设计 §3.1-2）。供 retrying
    * 派生态展示；缺省 = 无重试记录。
    */
   lastRetry?: { attempt: number; backoffMs: number; reason: string }
   /**
-   * 成员 subagent record id（填充通道两条：① 详情载荷增强按 (parentRunId, stepIndex)
-   * 圈定权威成员后透出，源 = SubagentRecord.id；② v2 投影自 fold 骨架行透传
-   * agent-started.memberRecordId（成员复用续写帧携带）——续写行 record.stepIndex
+   * 成员 subagent 子代理 id（填充通道两条：① 详情载荷增强按 (parentRunId, stepIndex)
+   * 圈定权威成员后透出，源 = Subagent.id；② v2 投影自 fold 骨架行透传
+   * agent-started.memberSubagentId（成员复用续写事件携带）——续写行 record.stepIndex
    * 恒首派步位，stepIndex 圈定对它永远 miss，该透传值是 workflow-step-merge
-   * 复用行反查被复用 record 填 sessionId 的关联键。两通道值同源（同一 record id）。
+   * 复用行反查被复用子代理填 sessionId 的关联键。两通道值同源（同一子代理 id）。
    * run 级模型切换聚合应答的成员标识与其同源：前端成员回执显示态键 =
-   * subagentMemberDisplayKey(runId, memberRecordId)，写端聚合应答 member.runId 与读端
-   * 本字段对齐（两值域都是成员 record id）。缺席 = 该 call 无已创建成员 record 且
-   * 无绑定帧（首派行旧 journal）。
+   * subagentMemberDisplayKey(runId, memberSubagentId)，写端聚合应答 member.runId 与读端
+   * 本字段对齐（两值域都是成员子代理 id）。缺席 = 该 call 无已创建成员子代理且
+   * 无绑定事件（首派行旧运行日志）。
    */
-  memberRecordId?: string
+  memberSubagentId?: string
   /**
    * [运行时事实字段] 调用点坐标：worker 栈帧归一到脚本文本的最内层脚本帧（1-based 行列；
    * 列与 acorn CallExpression.callee 起始列 0-based + 1 同基）。为什么需要：运行实例 ↔
    * 静态调用点的身份挂接键（DAG 节点 id = agent-L<line>-C<col>）+ 诊断直指脚本行——
    * description 名字是脚本作者起的名，不是身份，不能当匹配键。数据通道：core
    * agent-started.callSite → fold 骨架行 → 本字段（原值透传，短结构化数据不截断）。
-   * 缺席 = 旧 record / 未捕获到脚本帧 / 纯 prompt 调用环境不支持（不造键）。
+   * 缺席 = 旧子代理 / 未捕获到脚本帧 / 纯 prompt 调用环境不支持（不造键）。
    */
   callSite?: { line: number; column: number }
   /**
@@ -170,30 +169,30 @@ export interface WorkflowAgentCall {
    * [运行时事实字段] agent 模板绝对路径（agent `.md` 文件；= core AgentCallOpts.agent）。
    * 为什么需要：它是「agent 模板」的唯一事实源——input 是 canonical JSON 全文（事件流
    * RPC 2KB 截断、契约禁止 parse 消费），从 input 捞 agent 键等于把事实源藏在展示禁区内。
-   * 缺席 = 未指定 agent 模板的调用（纯 prompt）或旧 record（不造键）。
+   * 缺席 = 未指定 agent 模板的调用（纯 prompt）或旧子代理（不造键）。
    */
   agentRef?: string
   /**
    * 用户覆盖状态（subagent-model-switch §9 transport 行，run 详情侧按成员标识逐成员
    * 携带——run 级覆盖意图经 runtime 详情载荷组装分发到各成员条目；缺席 = 该 run 无
-   * 用户覆盖。与 SubagentRecord.modelOverride 同构，语义见该字段注释）。
+   * 用户覆盖。与 Subagent.modelOverride 同构，语义见该字段注释）。
    */
   modelOverride?: SubagentModelOverrideStatus
   /**
    * 最近生效值（subagent-model-switch §6.4 分叉态重载承接字段，run 详情侧逐成员携带、
    * 聚合范围不取单一值——同族替换可只发生在部分成员）。仅 pi 引擎成员派生（源 = 该成员
-   * pi session 文件 model_change 尾条目）；与 SubagentRecord.recentEffectiveModel 同构，
+   * pi session 文件 model_change 尾条目）；与 Subagent.recentEffectiveModel 同构，
    * 语义见该字段注释。
    */
   recentEffectiveModel?: SubagentRecentEffectiveModel
 }
 
 /**
- * [P3/D6] run 终局形态（record 事件流 run-settled 终帧 outcome，事件 journal fold 派生视图）。
+ * [P3/D6] run 终局形态（子代理事件流 run-settled 终事件 outcome，事件运行日志 fold 派生视图）。
  * 与 status/reason（DoneReason）正交——「run 自身怎么死的」维度（harness 系统层）。
  *
  * 值域跟随：core ALL_RUN_OUTCOMES 值级等价（time_limited 已随 ADR-0190 墙钟判死
- * 退役 + workflow2 单文件 journal 收敛同步收口——历史帧解析词表归 core RunErrorCode
+ * 退役 + workflow2 单文件运行日志收敛同步收口——历史事件解析词表归 core RunErrorCode
  * 注释登记，协议面不再携带）；runtime 值级等价断言（core ALL_RUN_OUTCOMES ≡ 本词表
  * 成员）。
  *
@@ -242,7 +241,7 @@ export const WORKFLOW_RUN_OUTCOME_COVERAGE_LOCK: _WorkflowRunOutcomeCoversAll = 
  * 中文词表）。
  *
  * 消费方 = 通知渲染与 tray 文案（显示接线归 UI 单元）；「已取消」（用户主动）
- * 与「已中断」（被动终局）禁混用。Record 键型 = 词表全集——词表扩值漏配显示名
+ * 与「已中断」（被动终局）禁混用。子代理键型 = 词表全集——词表扩值漏配显示名
  * 即编译红（编译期穷尽锁）。
  */
 export const WORKFLOW_RUN_OUTCOME_LABELS: Record<WorkflowRunOutcome, string> = {
@@ -255,18 +254,18 @@ export const WORKFLOW_RUN_OUTCOME_LABELS: Record<WorkflowRunOutcome, string> = {
 /**
  * 单条 workflow run 记录（列表项 + 详情数据）。
  *
- * 字段来源对应关系（v2 双源派生视图：注册/终态条目 + record 事件流 fold——runtime
+ * 字段来源对应关系（v2 双源派生视图：注册/终态条目 + 子代理事件流 fold——runtime
  * events-projection / workflow-record-projection）：
  * - runId：注册条目 runId（缺注册时终态条目兜底；如 "wf-1783679279983-hlpc46"）
- * - scriptName/slug/startedAt：注册条目（缺注册时 fold created 帧兜底）
+ * - scriptName/slug/startedAt：注册条目（缺注册时 fold created 事件兜底）
  * - description：派生视图不产出，恒缺省
- * - status：fold 三态（run-settled 终帧 → done / 状态机 interrupted →
+ * - status：fold 三态（run-settled 终事件 → done / 状态机 interrupted →
  *   interrupted / 其余 running）；fold 缺席时终态条目三态自描述
  * - reason：终态条目（core DoneReason 收窄到本词表，词表外归一缺省）
  * - completedAt/usedTokens/totalCallCount：终态条目统计摘要
- * - outcome/errorCode：fold run-settled 终帧优先，终态条目兜底
+ * - outcome/errorCode：fold run-settled 终事件优先，终态条目兜底
  * - agentCalls：fold ask 步骤行逐项映射（[P3/D6] lastProgressAt 等派生视图字段随行透出）
- * - stateFilePath：注册条目 recordPath（run 事件 journal 锚——详情面板「run
+ * - stateFilePath：注册条目 recordPath（run 事件运行日志锚——详情面板「run
  *   关联持久化文件」展示位）；缺注册时 ''，消费侧对空串隐藏
  */
 export interface WorkflowRunRecord {
@@ -378,16 +377,16 @@ export const WORKFLOW_RUN_EVENT_TRUNCATED_FIELDS = [
 export type WorkflowRunEventTruncatedField = (typeof WORKFLOW_RUN_EVENT_TRUNCATED_FIELDS)[number]
 
 /**
- * 单字段截断阈值（字节，2KB——设计 §3.1-4）。截断实装（读 record 流后按字段
+ * 单字段截断阈值（字节，2KB——设计 §3.1-4）。截断实装（读子代理流后按字段
  * 序列化并按字节截断）归 U3 runtime 派生视图单元；实装侧消费本常量，禁止另立第二常量。
  * 消费方 = runtime workflow-run-events-reader 的 truncateUtf8ByBytes（U3 已实装）。
  */
 export const WORKFLOW_RUN_EVENT_TRUNCATE_BYTES = 2048
 
-// ── record 事件条目（事件流 RPC 行形态）────────────────────────
+// ── 子代理事件条目（事件流 RPC 行形态）────────────────────────
 
 /**
- * record 事件类型全集（判别键，跟随 core WorkflowRunEvent 联合成员——权威源见
+ * 子代理事件类型全集（判别键，跟随 core WorkflowRunEvent 联合成员——权威源见
  * 本段头注释）。扩值同步链：core 词表 → 本元组 → WorkflowRunEventEntry 联合新
  * 成员。正向（元组含联合外值）由 satisfies 拦截；反向（联合加成员漏改元组）由
  * 下方覆盖编译锁拦截——同 WORKFLOW_RUN_OUTCOME_ALL 先例。
@@ -406,18 +405,18 @@ export const WORKFLOW_RUN_EVENT_TYPES_ALL = [
   'worker-log',
 ] as const satisfies readonly string[]
 
-/** record 事件类型联合（WorkflowRunEventEntry['type'] 的值域）。 */
+/** 子代理事件类型联合（WorkflowRunEventEntry['type'] 的值域）。 */
 export type WorkflowRunEventType = (typeof WORKFLOW_RUN_EVENT_TYPES_ALL)[number]
 
 /**
  * 事件流条目公共信封（映射 core EventEnvelope）。
  *
  * ts = epoch ms（core 事件信封原样；注意与 WorkflowAgentCall 的 ISO 字符串不同源
- * ——事件流各帧 ts 是 Gantt 反推公式的输入，单位恒 epoch ms）。seq = 行级单调
+ * ——事件流各事件 ts 是 Gantt 反推公式的输入，单位恒 epoch ms）。seq = 行级单调
  * 序号（可选 = W1 前旧格式行无 seq，core 读侧对缺失放行；消费方不得以 seq 存在
  * 性判数据新旧）。truncatedFields = 本行被截断的大字段名清单（缺省 = 无截断）；
  * 截断值仅供展示——任何恢复/重放/对账读侧不得以截断载荷为数据源（设计 §3.1-4
- * D12 防误用边界：resume 的 $ARGS 恢复与 args 一致性校验在引擎侧读 record 原文
+ * D12 防误用边界：resume 的 $ARGS 恢复与 args 一致性校验在引擎侧读子代理原文
  * 全文字段，不经本通道）。
  */
 export interface WorkflowRunEventEntryBase { // oe-exempt:20261002:framework:workflow-viz 协议契约类型——类型契约先行、单实现常态（shared 跨包消费，同 run-events.ts 先例）
@@ -431,7 +430,7 @@ export interface WorkflowRunEventEntryBase { // oe-exempt:20261002:framework:wor
 
 /**
  * `run-created` 条目（载荷跟随 core RunCreatedEvent；scriptSource/args 两字段为
- * 截断形态）。DAG 解析不经本通道（runtime 直读 record 首帧原文，不受截断影响）。
+ * 截断形态）。DAG 解析不经本通道（runtime 直读子代理首事件原文，不受截断影响）。
  */
 export interface WorkflowRunCreatedEntry extends WorkflowRunEventEntryBase {
   type: 'run-created'
@@ -441,7 +440,7 @@ export interface WorkflowRunCreatedEntry extends WorkflowRunEventEntryBase {
   workflowName: string
   /** 调用参数摘要（引擎写侧恒写的行内小摘要，原文透传不截断）。 */
   argsSummary: string
-  /** 调用参数全文的截断值（record 原文为对象——本值 = JSON 序列化文本的前缀；截断后不完整，禁止 parse 消费）。 */
+  /** 调用参数全文的截断值（子代理原文为对象——本值 = JSON 序列化文本的前缀；截断后不完整，禁止 parse 消费）。 */
   args?: string
   /** run 级 model 引用（缺省 = 继承主 agent 模型）。 */
   model?: string
@@ -473,9 +472,9 @@ export interface WorkflowRunAgentStartedEntry extends WorkflowRunEventEntryBase 
   attempt: number
   /** 剧本 phase 归属（call 归属快照；未标注剧本缺省——缺省即无归属，不造键）。 */
   phase?: string
-  /** 绑定的子代理 record id（成员复用续写携带；首派缺省）。 */
-  memberRecordId?: string
-  /** 入参全文的截断值（record 原文本为 canonical JSON 文本——本值为其前缀；截断后禁止 parse 消费）。 */
+  /** 绑定的子代理子代理 id（成员复用续写携带；首派缺省）。 */
+  memberSubagentId?: string
+  /** 入参全文的截断值（子代理原文本为 canonical JSON 文本——本值为其前缀；截断后禁止 parse 消费）。 */
   input?: string
   /**
    * [运行时事实字段] 调用点坐标（core agent-started.callSite 原值透传——最内层脚本帧，
@@ -515,9 +514,9 @@ export interface WorkflowRunAgentSettledEntry extends WorkflowRunEventEntryBase 
   errorCode?: string
   /** 终局尝试的墙钟耗时毫秒。 */
   durationMs: number
-  /** 失败时子进程 stderr tee 文件路径（诊断引用，与 errorCode 一起写入 journal 记录）。 */
+  /** 失败时子进程 stderr tee 文件路径（诊断引用，与 errorCode 一起写入运行日志记录）。 */
   stderrTeePath?: string
-  /** 结果全文的截断值（record 原文为结果对象——本值 = JSON 序列化文本的前缀；截断后禁止 parse 消费）。 */
+  /** 结果全文的截断值（子代理原文为结果对象——本值 = JSON 序列化文本的前缀；截断后禁止 parse 消费）。 */
   result?: string
 }
 
@@ -544,9 +543,9 @@ export interface WorkflowRunResumedEntry extends WorkflowRunEventEntryBase {
   reason?: string
   /** 宿主标识（跨进程锁胜出方语境，可缺省）。 */
   host?: string
-  /** 本次复活实际生效的时间预算上界 ms（可缺省 = 不限时或旧格式帧）。 */
+  /** 本次复活实际生效的时间预算上界 ms（可缺省 = 不限时或旧格式事件）。 */
   budgetTimeMs?: number
-  /** 本次复活实际生效的 token 预算上界（可缺省 = 不限制或旧格式帧）。 */
+  /** 本次复活实际生效的 token 预算上界（可缺省 = 不限制或旧格式事件）。 */
   budgetTokens?: number
   /** 本次复活实际生效的模型 canonical ref（`provider/modelId`，与 run-created.model 同构；可缺省 = 未指定且无覆盖记账）。 */
   model?: string
@@ -555,7 +554,7 @@ export interface WorkflowRunResumedEntry extends WorkflowRunEventEntryBase {
 /**
  * 失败成员明细（[subagent-observability §3.3.8] run-settled 条目载荷，成员交付债
  * 结算集合的明细面）：cause = `"<class>.<kind>"` 点拼字符串（如
- * `provider.rate_limited`）；retryable/retryAfterMs 不进终局事件、由成员轮收条承载。
+ * `provider.rate_limited`）；retryable/retryAfterMs 不进终局事件、由成员轮回执承载。
  */
 export interface WorkflowFailedMemberEntry {
   /** 成员 call 关联键（对齐 WorkflowAgentCall.id）。 */
@@ -572,7 +571,7 @@ export interface WorkflowPartialMemberEntry {
   missing: string[]
 }
 
-/** `run-settled` 条目（run 终局，一个 run 恰好一帧）。 */
+/** `run-settled` 条目（run 终局，一个 run 恰好一事件）。 */
 export interface WorkflowRunSettledEntry extends WorkflowRunEventEntryBase {
   type: 'run-settled'
   /** 终局形态（五值词表 = WorkflowRunOutcome）。 */
@@ -601,19 +600,19 @@ export interface WorkflowRunModelOverrideEntry extends WorkflowRunEventEntryBase
   thinkingLevel?: string
 }
 
-/** `worker-log` 条目（worker 诊断日志帧——不参与生命周期状态机的诊断范围）。 */
+/** `worker-log` 条目（worker 诊断日志事件——不参与生命周期状态机的诊断范围）。 */
 export interface WorkflowRunWorkerLogEntry extends WorkflowRunEventEntryBase {
   type: 'worker-log'
   /**
    * 诊断条目（与 core WorkerLogEntry 同形：level 词表 log/warn/error/info）。
    * message 为截断值（白名单键 entryMessage——超 2KB 按字节截断，被截断时经
-   * truncatedFields 标注；截断载荷仅供展示，排障全文读 record 原文）。
+   * truncatedFields 标注；截断载荷仅供展示，排障全文读子代理原文）。
    */
   entry: { level: 'log' | 'warn' | 'error' | 'info'; message: string }
 }
 
 /**
- * record 事件流条目判别联合（事件流 RPC 的行形态；判别键 = type，11 成员跟随
+ * 子代理事件流条目判别联合（事件流 RPC 的行形态；判别键 = type，11 成员跟随
  * core WorkflowRunEvent 词表）。大字段截断语义见各成员注释与信封
  * truncatedFields——五个全文载荷字段（input/result/scriptSource/args 与
  * worker-log 的 entry.message，后者按白名单键 entryMessage 标注）在本协议
@@ -668,22 +667,22 @@ export type WorkflowGanttSegmentState = 'running' | 'done' | 'failed' | 'cancell
 
 /**
  * call 级 attempt 分段（规则①输出形态）：失败 attempt 红段 → 退避空档（相邻段
- * 间隙，数据层不表达）→ 新 attempt 段。同 taskIndex 多帧 agent-started = 多执行
- * 代际（resume 重派以 run 级转移帧为显式边界；worker 崩溃重建重派无转移帧、新
- * started 帧即隐式边界），每代际独立分段、各代际段独立保留不相连（中断/崩溃
+ * 间隙，数据层不表达）→ 新 attempt 段。同 taskIndex 多事件 agent-started = 多执行
+ * 代际（resume 重派以 run 级转移事件为显式边界；worker 崩溃重建重派无转移事件、新
+ * started 事件即隐式边界），每代际独立分段、各代际段独立保留不相连（中断/崩溃
  * 空隙可见）。
  *
- * 起止反推（帧序级口径以实装采集 fixture 为准，设计 §3.1-2①）：首段起点 =
+ * 起止反推（事件序级口径以实装采集 fixture 为准，设计 §3.1-2①）：首段起点 =
  * agent-started.ts；attempt N 失败终点 = retrying_N.ts − backoffMs、attempt N+1
- * 起点 = retrying_N.ts；终局段终点 = settled.ts；未收束段终点 = run 级转移帧 ts
+ * 起点 = retrying_N.ts；终局段终点 = settled.ts；未收束段终点 = run 级转移事件 ts
  * （中断 = run-interrupted.ts、终局 = run-settled.ts）或崩溃旧代际 = 该代际最后
- * 一个该 taskIndex 自有的 agent-* 执行事实帧 ts（不锚到其他 call 的帧、不虚构
- * 精确值）。started 帧行缺失的 call 降级为不分段形态（本类型零产出，不判损坏）。
+ * 一个该 taskIndex 自有的 agent-* 执行事实事件 ts（不锚到其他 call 的事件、不虚构
+ * 精确值）。started 事件行缺失的 call 降级为不分段形态（本类型零产出，不判损坏）。
  */
 export interface WorkflowGanttAttemptSegment {
   /** call 关联键（agent 事件载荷 taskIndex，全链共享）。 */
   taskIndex: number
-  /** 执行代际（同 taskIndex 的第 N 帧 agent-started，1 起）。 */
+  /** 执行代际（同 taskIndex 的第 N 事件 agent-started，1 起）。 */
   generation: number
   /** 尝试序号（段对应尝试的 attempt 载荷值，1 起）。 */
   attempt: number
@@ -696,15 +695,15 @@ export interface WorkflowGanttAttemptSegment {
 }
 
 /**
- * phase 级色带段（规则②输出形态）：每帧 phase-started 各开一段区间、各段独立
- * 绘制不相连。段终点 = 本轮 phase-settled.ts；无 settled 帧 = 本段之后第一个
- * phase 级或 run 级转移帧 ts（含重落 phase-started / run-interrupted /
+ * phase 级色带段（规则②输出形态）：每事件 phase-started 各开一段区间、各段独立
+ * 绘制不相连。段终点 = 本轮 phase-settled.ts；无 settled 事件 = 本段之后第一个
+ * phase 级或 run 级转移事件 ts（含重落 phase-started / run-interrupted /
  * run-settled；run 未终局如实显示进行中）。
  */
 export interface WorkflowGanttPhaseBand {
   /** phase 名。 */
   phase: string
-  /** 段起点（本段 phase-started 帧 ts）。 */
+  /** 段起点（本段 phase-started 事件 ts）。 */
   startTs: number
   /** 段终点（收束锚定规则见类型注释）。 */
   endTs: number
@@ -716,7 +715,7 @@ export interface WorkflowGanttPhaseBand {
    * 统一按空段处理（零派发的用户可见表达由 DAG 节点 skipped 态承载）。
    */
   emptyReplay: boolean
-  /** 段收束态（'running' = 无 settled 帧且无转移帧锚定收束；run 未终局如实进行中）。 */
+  /** 段收束态（'running' = 无 settled 事件且无转移事件锚定收束；run 未终局如实进行中）。 */
   state: 'running' | 'settled'
 }
 
@@ -731,7 +730,7 @@ export interface WorkflowGanttPhaseCard {
   startTs: number
   /** 跨轮聚合区间终点（末轮收束 ts）。 */
   endTs: number
-  /** 轮次计数 = 该 phase 的非空段段数（phase-started 帧数 ≠ 轮次数；纯脚本 phase 段数即轮数）。 */
+  /** 轮次计数 = 该 phase 的非空段段数（phase-started 事件数 ≠ 轮次数；纯脚本 phase 段数即轮数）。 */
   turnCount: number
   /** 状态（推导源 = ② 的最新非空段收束态：未收束 = 'running'、收束 = 'settled'，不另设推导）。 */
   state: 'running' | 'settled'

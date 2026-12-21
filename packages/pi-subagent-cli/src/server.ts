@@ -7,7 +7,7 @@
 //   core EngineClient（spawn+握手+请求关联+反向路由） ←NDJSON stdio→ 本服务器
 //
 // 10 正向方法逐个映射到 EnginePort（本地 port-types 镜像）成员；run 期间事件经
-// `event` 通知（runId + 单调 seq）外发，onHandleReady/onChildSpawned/stream 经
+// `event` 通知（runId + 单调 seq）外发，onChildSpawned/stream 经
 // host/* 反向请求上抛（[池抽象降级] host/poolResolved 通道已随 poolKey 协议范围退役删除）。
 // 查询范围两方法（listModels/validateModel）不映射 EnginePort——PiEngine 未实装该
 // 可选能力，分发位直接路由 engine-query（读 pi 数据目录 json，pi-workflow-run-resource-model
@@ -20,7 +20,7 @@
 //   - host/childSpawned / host/childStateChanged：spawn-runner 镜像回调 → 协议帧。
 //
 // [H1 U5] chat 会话反向通道面（bindHostChannels：回合相位帧/active 心跳/
-// recordId 键 streamDelta/会话级 askUser）已随 chat-session.ts 删除——chat 回合 =
+// subagentId 键 streamDelta/会话级 askUser）已随 chat-session.ts 删除——chat 回合 =
 // run 派发形态（每回合一进程），askUser 与镜像帧同走 per-run 绑定（run ctx 还原面）。
 //
 // 反向请求客户端：帧④ {id:"rev-N", method:"host/*", params} 必须应答；每个请求
@@ -100,6 +100,30 @@ export function createDefaultPiEngine(): PiEngine {
  * 引擎协议服务器。生命周期 = 进程生命周期（单引擎实例，无重建逻辑——崩溃重建归
  * core EngineClient：杀进程再 spawn）。dispose 方法释放引擎常驻资源但进程不退出。
  */
+
+/**
+ * [Batch A 兼容读] 旧宿主 wire 帧键兼容：`run.params.resume.recordId` → `subagentId`、
+ * `run.params.ctx.sessionRootId` → `mainSessionId`。写侧只写新键；读侧归一后进入
+ * EngineRunContext（与 SDK `RunResumeParams` / `RunContextParams` 新键同形）。
+ */
+function normalizeLegacyRunParams(params: EngineRunParams): EngineRunParams {
+  const rawResume = params.resume as unknown as { subagentId?: unknown; recordId?: unknown } | undefined;
+  const rawCtx = params.ctx as unknown as { mainSessionId?: unknown; sessionRootId?: unknown };
+  let resume = params.resume;
+  if (
+    resume !== undefined &&
+    typeof rawResume?.subagentId !== "string" &&
+    typeof rawResume?.recordId === "string"
+  ) {
+    resume = { ...resume, subagentId: rawResume.recordId };
+  }
+  const ctx = typeof rawCtx.mainSessionId !== "string" && typeof rawCtx.sessionRootId === "string"
+    ? { ...params.ctx, mainSessionId: rawCtx.sessionRootId }
+    : params.ctx;
+  if (resume === params.resume && ctx === params.ctx) return params;
+  return { ...params, resume, ctx };
+}
+
 export class EngineProtocolServer {
   private readonly write: FrameWriter;
   private readonly engine: NonNullable<EngineProtocolServerOptions["engine"]>;
@@ -178,8 +202,9 @@ export class EngineProtocolServer {
 
   // ── run：协议载荷 → 本地 AgentCallOpts/EngineRunContext；事件 → 通知/host 通道 ──
 
-  private async run(params: EngineRunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
+  private async run(rawParams: EngineRunParams): Promise<{ handle: EngineHandleData; outcome: unknown }> {
     if (!this.initialized) throw notInitializedError();
+    const params = normalizeLegacyRunParams(rawParams);
     if (params.resume !== undefined) this.assertResumeRunFrame(params.resume);
     const { runId, task, ctx } = params;
     const controller = new AbortController();
@@ -203,7 +228,7 @@ export class EngineProtocolServer {
     try {
       const r = await this.engine.run(
         fullTask,
-        this.buildRunContext(params, controller, params.resume?.recordId),
+        this.buildRunContext(params, controller, params.resume?.subagentId),
       );
       return { handle: r.handle.data, outcome: r.outcome };
     } finally {
@@ -212,16 +237,16 @@ export class EngineProtocolServer {
     }
   }
 
-  /** run.resume 帧校验 + conversation 能力位 gate（A6 方向防御）：recordId 非空 +
+  /** run.resume 帧校验 + conversation 能力位 gate（A6 方向防御）：subagentId 非空 +
    *  conversation 位 unsupported 同步拒——判据单源 = SDK assertChatConversationSupported
    *  （与 core capability-gate 同一能力位，防两侧判据漂移；[H1 D5] 位语义已收窄为
    *  resume 能力位，判据与消费方不变）。本引擎 manifest 声明 native，此处仅防御
    *  manifest/实装漂移。[H1 U6] 协议键已切 `resume`（唯一会话形态键）。 */
-  private assertResumeRunFrame(resumeParams: { recordId: unknown }): void {
-    if (typeof resumeParams.recordId !== "string" || resumeParams.recordId === "") {
+  private assertResumeRunFrame(resumeParams: { subagentId: unknown }): void {
+    if (typeof resumeParams.subagentId !== "string" || resumeParams.subagentId === "") {
       throw new EngineSdkError(
         "engine_protocol_bad_frame",
-        `run.resume requires a non-empty recordId (got: ${JSON.stringify(resumeParams.recordId)})`,
+        `run.resume requires a non-empty subagentId (got: ${JSON.stringify(resumeParams.subagentId)})`,
         "The host must mint a record id before dispatching a session-form run; it keys the record-anchored handle and child mirror frames.",
       );
     }
@@ -232,7 +257,7 @@ export class EngineProtocolServer {
   private buildRunContext(
     params: EngineRunParams,
     controller: AbortController,
-    chatRecordId: string | undefined,
+    chatSubagentId: string | undefined,
   ): EngineRunContext {
     const { runId, ctx } = params;
     const ctxModel: EngineCtxModel | undefined = parseCtxModel(ctx.ctxModel);
@@ -246,31 +271,30 @@ export class EngineProtocolServer {
       : undefined;
 
     return {
-      taskId: runId,
+      subagentId: runId,
       signal: controller.signal,
       onEvent: (event: AgentEvent) => this.emitEvent(runId, event),
       ...(ctxModel !== undefined ? { ctxModel } : {}),
       ...(stream !== undefined ? { stream } : {}),
       // [F6] 根 session id 还原（嵌套引擎 engine_open 归属键；undefined 不挂键）
-      ...(ctx.sessionRootId !== undefined ? { sessionRootId: ctx.sessionRootId } : {}),
+      ...(ctx.mainSessionId !== undefined ? { mainSessionId: ctx.mainSessionId } : {}),
       // [Option C 协议化] 权威 subagent session 目录还原（宿主 getSubagentSessionDir
       // 推导值透传引擎消费——undefined 不挂键，引擎走 [LEGACY] fallback）
       ...(ctx.sessionDir !== undefined ? { sessionDir: ctx.sessionDir } : {}),
+      // 宿主派发时已确定的 session 文件绝对路径（fresh run --session 显式路径；
+      // undefined 不挂键，引擎退回仅 --session-dir 自生成）
+      ...(ctx.sessionFile !== undefined ? { sessionFile: ctx.sessionFile } : {}),
       // [D2 扩展加载显式化] 孙进程扩展路径集还原（undefined 不挂键 = 不拼
       // --extension，协议 additive 语义）
       ...(ctx.extensionPaths !== undefined ? { extensionPaths: ctx.extensionPaths } : {}),
-      // [D4] record 身份信封还原（引擎把它整封写进任务子进程身份 env；undefined 不挂键）
+      // [D4] 子代理身份信封还原（引擎把它整封写进任务子进程身份 env；undefined 不挂键）
       ...(ctx.identity !== undefined ? { identity: ctx.identity } : {}),
       // [no-ask 孙进程快照] 还原（引擎写任务子进程 env；undefined 不挂键，协议 additive）
       ...(ctx.noAsk !== undefined ? { noAsk: ctx.noAsk } : {}),
       ...(params.resume !== undefined ? { resume: params.resume } : {}),
-      onHandleReady: (partial) => {
-        void this.reverseRequestInternal("host/handleReady", { runId, sessionRef: partial.sessionRef })
-          .catch(this.warnReverseFailure("host/handleReady", `run ${runId}`));
-      },
       onChildSpawned: (child) => {
         if (child.pid === undefined) return;
-        void this.reverseRequestInternal("host/childSpawned", { pid: child.pid, recordId: chatRecordId ?? runId })
+        void this.reverseRequestInternal("host/childSpawned", { pid: child.pid, subagentId: chatSubagentId ?? runId })
           .catch(this.warnReverseFailure("host/childSpawned", `run ${runId}`));
       },
       // [SR-4 接线] 子进程退出态上报（宿主镜像据此取消该 pid 的挂起 dialog）。
@@ -279,7 +303,7 @@ export class EngineProtocolServer {
         if (p.state !== "exited") return;
         void this.reverseRequestInternal("host/childStateChanged", {
           pid: p.pid,
-          recordId: chatRecordId ?? runId,
+          subagentId: chatSubagentId ?? runId,
           state: p.state,
           killed: p.killed,
           ...(p.exitCode !== undefined ? { exitCode: p.exitCode } : {}),

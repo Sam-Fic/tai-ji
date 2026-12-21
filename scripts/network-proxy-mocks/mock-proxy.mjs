@@ -6,11 +6,11 @@
  * mock 代理因此只监听 'connect' 事件即可承接全部代理流量。
  *
  * 用法：
- *   node scripts/network-proxy-mocks/mock-proxy.mjs [--port <n>] [--record <file>]
+ *   node scripts/network-proxy-mocks/mock-proxy.mjs [--port <n>] [--子代理 <file>]
  *        [--with-mock-endpoint] [--block-upstream] [--san <host>]... [--cert-dir <dir>]
  *
  *   --port <n>            监听端口（默认 0 = 临时端口；只绑 127.0.0.1）
- *   --record <file>       CONNECT 记录落 JSON：{ targets: [{host, port, ts}] }（每次 CONNECT 原子重写；启动即重建为空）
+ *   --子代理 <file>       CONNECT 记录落 JSON：{ targets: [{host, port, ts}] }（每次 CONNECT 原子重写；启动即重建为空）
  *   --with-mock-endpoint  同时启动 mock LLM HTTPS 端点；CONNECT 目标一律桥接该端点
  *                         （设计 §4 场景 1/9 口径——回复数据来源走 mock，无真实 key 依赖）
  *   --block-upstream      接受 CONNECT（回 200）但不桥接、随即断开——验收场景 3 第三形态
@@ -62,7 +62,7 @@ function parseHostPort(url) {
 
 /**
  * 启动 mock 代理。返回 { server, endpoint, port, endpointPort, caFile, recordFile, recordState, close() }。
- * opts: { port, record, withMockEndpoint, blockUpstream, sans, certDir }
+ * opts: { port, 子代理, withMockEndpoint, blockUpstream, sans, certDir }
  */
 export async function startMockProxy(opts = {}) {
   const state = { targets: [] };

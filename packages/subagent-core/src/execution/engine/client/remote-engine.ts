@@ -1,7 +1,7 @@
 // src/execution/engine/client/remote-engine.ts
 //
 // RemoteEngine：cli 形态 EnginePort 适配（W2，impl-plan §2.2「RemoteEngine 同步成员
-// 形态映射」必写死；[H1 U6] 交互控制范围与 recordId 键路由面已随 chat 域退役删除）。
+// 形态映射」必写死；[H1 U6] 交互控制范围与 subagentId 键路由面已随 chat 域退役删除）。
 // 把 core EnginePort 的成员映射到 EngineClient 协议请求；
 // 同步成员（capabilities / listModelsFromManifest / validateModel）**只读 manifest
 // 注册期快照**——单源化原则（设计 §3.3「同步成员清单」v6 减法）：无握手缓存、
@@ -179,7 +179,7 @@ export class RemoteEngine implements EnginePort {
   /**
    * validateModel 同源 manifest 判定（成员在 catalog 省略时已被构造器摘除）：
    *   命中（id/canonicalRef/alias 全等）→ {canonicalRef: entry.canonicalRef ?? entry.id}；
-   *   未命中且 dynamic:false → throw engine_model_unknown（同步拒，record 不创建）；
+   *   未命中且 dynamic:false → throw engine_model_unknown（同步拒，子代理不创建）；
    *   未命中且 dynamic:true → 放行，返回原样 ref（运行期以引擎为权威
    *   engine_model_mismatch；无斜杠 ref 的 core 侧拆分 = 契约变更④，归 W3）。
    * modelRef（未裁决词形，EngineModelSelectorInput——字符串边界入口的裁决见
@@ -217,15 +217,15 @@ export class RemoteEngine implements EnginePort {
   }
 
   /**
-   * 协议 probe。probeOpts.rootSessionId（DC-12）：service 层注入的权威根——probe 与
+   * 协议 probe。probeOpts.mainSessionId（DC-12）：service 层注入的权威根——probe 与
    * 后续 run 命中同一 (socket, root) 共享连接（双连接 = runtime 双 spawn + rebind 的
    * 3s close grace 等待）；缺席时由 runtime transport 以 control env 的 spawn 期值
    * 回落（嵌套宿主 env 已是真根，首层 create 路径可能是 temp id）。
    */
-  async probe(probeOpts?: { force?: boolean; rootSessionId?: string }): Promise<ProbeReport> {
+  async probe(probeOpts?: { force?: boolean; mainSessionId?: string }): Promise<ProbeReport> {
     await this.opts.client.ensureConnected(
-      probeOpts?.rootSessionId !== undefined && probeOpts.rootSessionId.length > 0
-        ? { rootSessionId: probeOpts.rootSessionId }
+      probeOpts?.mainSessionId !== undefined && probeOpts.mainSessionId.length > 0
+        ? { mainSessionId: probeOpts.mainSessionId }
         : undefined,
     );
     const report = (await this.opts.client.request("probe", {
@@ -267,25 +267,25 @@ export class RemoteEngine implements EnginePort {
    * 单列——SDK AgentCallOpts 注释的字段裁决；schema 本体经
    * wire task.schema 单字段承载，PI_WORKFLOW_SCHEMA env 由引擎侧派生——H1 schema
    * 传输归位）；事件经 run 作用域
-   * 路由分发（event 通知 / streamDelta / poolResolved / handleReady）；abort → cancel
+   * 路由分发（event 通知 / streamDelta）；abort → cancel
    * 帧（收敛由 run 应答/引擎死亡退出链两路事件承载——见 wireAbortSignal 注释）。
    * 运行中失败
    * 不 reject——合成 error outcome + 正常
-   * handle 返回（EnginePort 契约：record 必须收尾）；run 帧发出前的失败（连接/握手）
+   * handle 返回（EnginePort 契约：子代理必须收尾）；run 帧发出前的失败（连接/握手）
    * reject。childSpawned/childStateChanged 镜像归 EngineClient（协议形态无
    * ChildProcess 实例，ctx.onChildSpawned 不调用——W6 起生命周期谓词读镜像）。
    */
   async run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> {
-    // [B-U-1] 根会话权威 = per-run ctx（EngineRunContext.sessionRootId）→ engine_open
+    // [B-U-1] 根会话权威 = per-run ctx（EngineRunContext.mainSessionId）→ engine_open
     // 归属键；不能依赖 control env 的 spawn 期 temp id（create 路径 rekey 不更新
     // 已 spawn 的 pi env，会致 live 流/流状态拉取双失效，且遮蔽嵌套身份根）。
-    // [S-10] recordId = record 锚（续聊回合沿用原 record）→ launch.recordId（channel
+    // [S-10] subagentId = 子代理锚（续聊回合沿用原子代理）→ launch.subagentId（channel
     // 树父链挂点），与引擎侧 buildRunIdentityParams 同源。
     await this.opts.client.ensureConnected({
-      ...(ctx.sessionRootId !== undefined && ctx.sessionRootId.length > 0
-        ? { rootSessionId: ctx.sessionRootId }
+      ...(ctx.mainSessionId !== undefined && ctx.mainSessionId.length > 0
+        ? { mainSessionId: ctx.mainSessionId }
         : {}),
-      recordId: ctx.resume?.recordId ?? ctx.taskId,
+      subagentId: ctx.resume?.subagentId ?? ctx.subagentId,
     });
 
     // [W3 契约⑤ run 期接线] gate 位方向判定②：同步部分 assertTaskShapeSupported 读
@@ -301,9 +301,9 @@ export class RemoteEngine implements EnginePort {
       assertGateCapabilitiesMatched(this.id, this.opts.manifest.capabilities, answeredCaps);
     }
 
-    // [B5 泛词消歧 A8] wire 寻址键 = record id（sa-*）：局部名 subagentId 与
+    // [B5 泛词消歧 A8] wire 寻址键 = 子代理 id（sa-*）：局部名 subagentId 与
     // wire 字面量 runId 区隔（键位镜像一致性——wire 帧键冻结 B0-13b）。
-    const subagentId = ctx.taskId;
+    const subagentId = ctx.subagentId;
     const runParams = buildRunParams(task, ctx, subagentId);
 
     const route = buildRunRouteHandlers(ctx);
@@ -332,20 +332,20 @@ export class RemoteEngine implements EnginePort {
         // [时序窗登记（S1 验收实测修订）] 本合成 outcome 携 error + exitCode null，且
         // 其到达消费方的时间由 pi 停回合收敛链决定：SIGTERM → trap-flush → 退出实测
         // 可达 15s（收敛 30s 兜底窗内为**常态路径**，非窄窗）。原「CAS 恒先行、窗极窄」
-        // 断言在 cancel → 用户 message revive 场景不成立：cancelBackground 的 settle
-        // 不再终态化 record（idle + interrupted，可随时 revive），15s 窗口内 message
+        // 断言在 cancel → 用户 message resume 场景不成立：cancelBackground 的 settle
+        // 不再终态化子代理（idle + interrupted，可随时 resume），15s 窗口内 message
         // 即把 status 翻回 running——本 outcome 到达时 status 检查失守，须由
         // Continuation 侧回合身份校验（activeRunId）丢弃迟到应答（S1 P1 修复②，
-        // conversation-continuation.ts dispatchRoundAsync handlers）。
+        // conversation-continuation.ts dispatchTurnAsync handlers）。
         return {
-          handle: { data: this.synthesizeHandle() },
+          handle: { data: this.synthesizeHandle(ctx) },
           outcome: abortedRunOutcome(this.id, subagentId, err),
         };
       }
       if (isTransientRunFailure(err)) {
         // 运行中失败（引擎崩溃 / 数据范围故障）：合成 error outcome + 正常 handle。
         return {
-          handle: { data: this.synthesizeHandle() },
+          handle: { data: this.synthesizeHandle(ctx) },
           outcome: transientRunOutcome(this.id, err),
         };
       }
@@ -358,7 +358,7 @@ export class RemoteEngine implements EnginePort {
 
   /**
    * 协议 read（dataDir 必填——引擎数据根，构造注入）。无参 ensureConnected：连接
-   * 归属键沿用 run 锚定的权威值（requestedRootSessionId——run 后调用恒安全；DC-12
+   * 归属键沿用 run 锚定的权威值（requestedMainSessionId——run 后调用恒安全；DC-12
    * 的双连接只发生在「probe 以 env temp 根先建连」的首回合窗口）。
    */
   async read(handle: EngineHandle): Promise<SessionView> {
@@ -375,14 +375,13 @@ export class RemoteEngine implements EnginePort {
     await this.opts.client.dispose();
   }
 
-  /** 运行中失败的合成 handle：handleReady 回填优先，缺省空 sessionRef。 */
-  private synthesizeHandle(): EngineHandleData {
-    const partial = this.opts.client.getPartialHandle();
+  /** 运行中失败的合成 handle：优先携带宿主已确定的 sessionFile（ctx.sessionFile），缺省空 sessionRef。 */
+  private synthesizeHandle(ctx: EngineRunContext): EngineHandleData {
     const diag = this.opts.client.getInitializeDiagnostics();
     return {
       v: 1,
       engineId: this.id,
-      sessionRef: partial?.sessionRef ?? {},
+      sessionRef: ctx.sessionFile !== undefined ? { sessionFile: ctx.sessionFile } : {},
       engineVersion: diag?.engineVersion,
       adapterVersion: diag?.adapterVersion ?? `remote-engine/${this.id}`,
     };
@@ -420,7 +419,7 @@ function isTransientRunFailure(err: unknown): boolean {
 
 /** run 帧 wire 载荷（EngineClient.request("run") 入参形态）。 */
 interface WireRunParams {
-  /** wire 帧键 runId 冻结（B0-13b）；值 = record id。 */
+  /** wire 帧键 runId 冻结（B0-13b）；值 = 子代理 id。 */
   runId: string;
   task: SdkAgentCallOpts;
   ctx: {
@@ -428,10 +427,13 @@ interface WireRunParams {
     model: string | undefined;
     ctxModel: string | undefined;
     streamMode: "stream" | undefined;
-    sessionRootId?: string;
-    /** [Option C] 恒有值（宿主注入 ?? 同源 env 推导）——与 sessionRootId 的
+    mainSessionId?: string;
+    /** [Option C] 恒有值（宿主注入 ?? 同源 env 推导）——与 mainSessionId 的
      * "undefined 不上 wire" 不同，本字段派生恒产出字符串。 */
     sessionDir: string;
+    /** 宿主派发时已确定的 subagent session 文件绝对路径（fresh run --session 显式路径；
+     * undefined 不上 wire，协议 additive）。 */
+    sessionFile?: string;
     /** [D2 扩展加载显式化] 孙进程显式加载的扩展路径集（HostServices 端口取值；
      * 宿主未实现端口 = undefined 不上 wire）。 */
     extensionPaths?: string[];
@@ -440,15 +442,15 @@ interface WireRunParams {
 }
 
 // pi 壳宿主进程内贯穿的 env（子进程身份贯穿，session-baselines 同 env 同值）：
-// PI_SUBAGENT_ROOT_SESSION_ID——真 ROOT 的 session id（嵌套 subagent 场景宿主 spawn
+// PI_SUBAGENT_MAIN_SESSION_ID——真 ROOT 的 session id（嵌套 subagent 场景宿主 spawn
 // 子进程时注入）。[session-store-layout-inversion D2/D3] session 目录分区键 =
-// rootSessionId，deriveHostSubagentSessionDir 缺省推导从它取分区键（主路径 =
-// run ctx.sessionRootId 编排层注入，见 buildRunParams）。
-const PI_ROOT_SESSION_ID_ENV = "PI_SUBAGENT_ROOT_SESSION_ID";
+// mainSessionId，deriveHostSubagentSessionDir 缺省推导从它取分区键（主路径 =
+// run ctx.mainSessionId 编排层注入，见 buildRunParams）。
+const PI_ROOT_SESSION_ID_ENV = "PI_SUBAGENT_MAIN_SESSION_ID";
 
 /**
  * [Option C 协议化] 宿主权威 subagent session 目录（Gate B S6 修复）：env 通道缺省
- * 推导——嵌套派发（子进程内再派发）时 ctx.sessionRootId 缺席的 fallback，从贯穿 env
+ * 推导——嵌套派发（子进程内再派发）时 ctx.mainSessionId 缺席的 fallback，从贯穿 env
  * 取分区键（session-store-layout-inversion 后布局 = `<root>/<rootSid>/subagents/
  * sessions/`，path-encoding.ts 宿主单一权威推导）。每次调用重新解析（env 读取零
  * 成本，不缓存防测试/宿主切换读旧值，对齐 common/data-dir.ts getEngineDataDir 惯例）。
@@ -459,9 +461,9 @@ function deriveHostSubagentSessionDir(): string {
   const envRoot = process.env[PI_ROOT_SESSION_ID_ENV];
   if (envRoot === undefined || envRoot === "") {
     throw new Error(
-      "[remote-engine] subagent sessionDir derivation failed: no PI_SUBAGENT_ROOT_SESSION_ID env " +
-        "(host process without session binding) and run ctx.sessionRootId absent. " +
-        "Recovery: the dispatcher injects ctx.sessionRootId after session_start — check the run is dispatched inside an active session.",
+      "[remote-engine] subagent sessionDir derivation failed: no PI_SUBAGENT_MAIN_SESSION_ID env " +
+        "(host process without session binding) and run ctx.mainSessionId absent. " +
+        "Recovery: the dispatcher injects ctx.mainSessionId after session_start — check the run is dispatched inside an active session.",
     );
   }
   return getSubagentSessionDir(envRoot);
@@ -492,7 +494,7 @@ function buildRunParams(task: AgentCallOpts, ctx: EngineRunContext, subagentId: 
     runId: subagentId,
     task: toSdkTaskSubset(task),
     ctx: {
-      // cwd 有值才上 wire（additive，与 sessionRootId 同写法）——引擎侧 task.cwd
+      // cwd 有值才上 wire（additive，与 mainSessionId 同写法）——引擎侧 task.cwd
       // undefined 时回退进程 cwd，与「core 进程 cwd 兜底上 wire」的旧行为相比不
       // 改变无 worktree/无显式 cwd 任务的落点。
       ...(task.cwd !== undefined ? { cwd: task.cwd } : {}),
@@ -501,7 +503,7 @@ function buildRunParams(task: AgentCallOpts, ctx: EngineRunContext, subagentId: 
       streamMode: ctx.stream !== undefined ? ("stream" as const) : undefined,
       // [F6] 根 session id（engine_open 归属键权威源）——undefined 不上 wire
       //（additive 语义，与顶层 chat 参数同写法）。
-      ...(ctx.sessionRootId !== undefined ? { sessionRootId: ctx.sessionRootId } : {}),
+      ...(ctx.mainSessionId !== undefined ? { mainSessionId: ctx.mainSessionId } : {}),
       // [no-ask 孙进程快照] 全托管派发时刻快照上行（引擎写任务子进程 env
       // TAIJI_AGENT_NO_ASK=1；undefined/false 不上 wire，协议 additive）。
       ...(ctx.noAsk !== undefined ? { noAsk: ctx.noAsk } : {}),
@@ -510,9 +512,12 @@ function buildRunParams(task: AgentCallOpts, ctx: EngineRunContext, subagentId: 
       // 据此组装 --session-dir 不自推导（引擎本地推导降级 [LEGACY] fallback）。
       sessionDir:
         ctx.sessionDir ??
-        (ctx.sessionRootId !== undefined && ctx.sessionRootId !== ""
-          ? getSubagentSessionDir(ctx.sessionRootId)
+        (ctx.mainSessionId !== undefined && ctx.mainSessionId !== ""
+          ? getSubagentSessionDir(ctx.mainSessionId)
           : deriveHostSubagentSessionDir()),
+      // 宿主派发时已确定的 session 文件绝对路径（record.sessionFile）：pi 引擎 fresh run
+      // 据此组装 --session <path>，发起即知 sessionFile；undefined 不上 wire。
+      ...(ctx.sessionFile !== undefined ? { sessionFile: ctx.sessionFile } : {}),
       // [D2 扩展加载显式化] 孙进程扩展路径集走 HostServices 端口（per-host 常量，
       // 不经 per-run 载荷）：pi 壳双形态注入（taiji 宿主 argv 白名单 / 独立 peerDep
       // 回退）。端口缺席（zsw 壳 / 未配置）= undefined 不上 wire（协议 additive）；
@@ -523,12 +528,11 @@ function buildRunParams(task: AgentCallOpts, ctx: EngineRunContext, subagentId: 
   };
 }
 
-/** run 作用域事件路由（event / streamDelta / handleReady）。 */
+/** run 作用域事件路由（event / streamDelta）。 */
 function buildRunRouteHandlers(ctx: EngineRunContext): RunRoute {
   return {
     onEvent: (event) => ctx.onEvent?.(event as Parameters<NonNullable<EngineRunContext["onEvent"]>>[0]),
     onStreamDelta: (delta) => ctx.stream?.onDelta(delta),
-    onHandleReady: (partial) => ctx.onHandleReady?.(partial),
   };
 }
 
@@ -538,11 +542,11 @@ function buildRunRouteHandlers(ctx: EngineRunContext): RunRoute {
 
 /**
  * [裁决登记（ADR-0079 决策 6 D1/D3/D8）] abort 路径的回收形态——「合成终态 + 按载体
- * 回收」，定点杀链（镜像 recordId 过滤逐 pid 杀）随共享薄壳形态一并退役：
+ * 回收」，定点杀链（镜像 subagentId 过滤逐 pid 杀）随共享薄壳形态一并退役：
  *
  * | # | 触发范围 | 行为 |
  * |---|--------|------|
- * | ① | cancel 帧受理后 run 未收敛（wireAbortSignal） | 引擎停回合应答 / 引擎死亡退出链（engine_crashed reject）两路事件驱动收敛；捕获路径合成 abort 终态（record 必须收尾）；进程回收归资源归属链——per-window 引擎随窗口收尾 dispose（finalizeRun / 回合 idle 收尾 / cancel 打断面补释；薄壳死 = 孙进程同进程组连带收割），shared-service 引擎 stall 出声不回收 |
+ * | ① | cancel 帧受理后 run 未收敛（wireAbortSignal） | 引擎停回合应答 / 引擎死亡退出链（engine_crashed reject）两路事件驱动收敛；捕获路径合成 abort 终态（子代理必须收尾）；进程回收归资源归属链——per-window 引擎随窗口收尾 dispose（finalizeRun / 回合 idle 收尾 / cancel 打断面补释；薄壳死 = 孙进程同进程组连带收割），shared-service 引擎 stall 出声不回收 |
  * | — | dispose 通道（宿主停机 / 引擎退役语义） | engine-client.ts dispose（dispose 帧 → 按进程组终止兜底）——窗口收尾与引擎退役的共用回收通道，按进程组终止语义保留（停机时引擎本就该全灭） |
  *
  * shared-service 降级出口（①的 zcode 分支）：不杀任何进程、不触发任何 dispose

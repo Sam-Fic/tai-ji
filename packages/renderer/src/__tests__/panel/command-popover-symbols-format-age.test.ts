@@ -35,7 +35,7 @@ import { Turn } from '@taiji/ui'
 import type {
   FileNode,
   SessionSummary,
-  SubagentRecord,
+  Subagent,
   ServerMessage,
   SkillInfo,
   Message,
@@ -198,7 +198,7 @@ describe('buildSessionCandidates 删 hasSessionId 参（D1/D7）', () => {
 
 // ─────────── buildSubagentCandidates hasSessionId 保留（G3：@ landing 空语义，A5 护栏） ───────────
 
-const RECORDS: SubagentRecord[] = [
+const RECORDS: Subagent[] = [
   { subagentId: 'bg-1', sessionFile: null, agent: 'worker', slug: 'build-api', task: 't', status: 'running' },
 ]
 

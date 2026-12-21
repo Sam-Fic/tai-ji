@@ -1,5 +1,5 @@
 /**
- * [B9 agentcall LRU 联动] panel 枚举豁免查询源（memory-leak-remediation §3.3-B9）。
+ * [B9] panel 枚举豁免查询源（memory-leak-remediation §3.3-B9）。
  *
  * 从 control.ts 迁入（display-containers §6.6① 五字段迁出后本查询改读复合谓词单一源
  * selection/predicates.ts，不再持有控制态拼装逻辑）。导出名与语义不变：
@@ -15,7 +15,7 @@ type ViewedPanelsSource = Ref<readonly (string | null)[]>
 /**
  * panel 枚举绑定（headless 模式，对齐 bindDrawerSessionId）：panel 枚举是 renderer
  * 数据（panel store），core 不 import renderer——renderer 装配模块（composables/
- * features/chat/agentcall-lru-linkage.ts）注册 computed(() => usePanelStore().panels
+ * features/chat/viewed-vids-linkage.ts）注册 computed(() => usePanelStore().panels
  * .map(p => p.sessionId))。惰性求值（首次读发生在 LRU 驱逐时，pinia 已 active）。
  * 幂等：同 ref 重复绑定无副作用；新 ref 覆盖（测试隔离重绑定用）。
  * 未绑定时 getViewedVids 返回空集（驱逐无豁免，安全默认）。
@@ -29,7 +29,7 @@ export function bindViewedVidPanels(source: ViewedPanelsSource): void {
 }
 
 /**
- * [B9] 当前正在查看的 subagent/agentcall 虚拟 id 集（LRU 联动驱逐的豁免源）。
+ * [B9] 当前正在查看的 subagent 虚拟 id 集（LRU 驱逐的豁免源）。
  * [D5 btw-question M3-a] 同源扩含 btw 线：drawer 开在 btw tab 且正在查看某线时，
  * 该线 session id（W4a 后 = pi 真实 id）同样计入豁免（查看中不驱逐；btw 分区被驱逐时
  * 的派生键同驱归 M2-c）。
@@ -39,7 +39,7 @@ export function bindViewedVidPanels(source: ViewedPanelsSource): void {
  * selection/predicates.ts，与 btw-replay 触发范围 / useBtwTabData 视口命中同源）。
  *
  * [禁止] drawer 分区全枚举：曾开过 drawer 的 session 焦点切走后分区保留，全枚举会把
- * 全部历史 agentcall 分区永久豁免，B9 对重度用户静默失效。分区读取经 updateFor
+ * 全部历史 subagent 分区永久豁免，B9 对重度用户静默失效。分区读取经 updateFor
  * （updater 零写入，纯读；分区不存在时惰性建默认空分区，量级 = panel 数 × 几十字节，接受）。
  */
 export function getViewedVids(): Set<string> {

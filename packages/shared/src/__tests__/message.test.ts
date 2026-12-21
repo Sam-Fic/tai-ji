@@ -16,8 +16,6 @@
  */
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import {
-  MSG_ID_TAG_RE,
-  isMessageClientUuid,
   COMPLETE_NOTIFY_CUSTOM_TYPES,
   PI_RESPAWN_NOTICE_CUSTOM_TYPE,
   SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE,
@@ -165,51 +163,6 @@ describe('parseSubagentDirective content 非 string → text 归空串', () => {
   })
 })
 
-describe('MSG_ID_TAG_RE 双形态匹配（投递身份标记 SSOT）', () => {
-  const bare = '0a1b2c3d-11e2-42f3-8a44-556677889900'
-
-  it('裸 uuid 形态：命中且捕获组 1 缺省、组 2 = 裸 uuid', () => {
-    const m = MSG_ID_TAG_RE.exec(`prefix <!--taiji:msg:${bare}--> suffix`)
-    expect(m).not.toBeNull()
-    expect(m![1]).toBeUndefined()
-    expect(m![2]).toBe(bare)
-  })
-
-  it('u- 前缀形态：捕获组 1 = u-、组 2 = 裸 uuid（同 clientUuid 双形态收尾）', () => {
-    const m = MSG_ID_TAG_RE.exec(`<!--taiji:msg:u-${bare}-->`)
-    expect(m![1]).toBe('u-')
-    expect(m![2]).toBe(bare)
-  })
-
-  it('大写十六进制命中（i 旗标等价覆盖，消费方 toLowerCase 归一）', () => {
-    expect(MSG_ID_TAG_RE.test(`<!--taiji:msg:${bare.toUpperCase()}-->`)).toBe(true)
-  })
-
-  it('内核收养条目 m- 形态：命中且组 2 = 完整收养 id（2026-10-03 D3 A8 归因补齐——外部 message.send 无 clientUuid 提交的回执标记，消费端此前构造性 miss 致观看端 live 不入流）', () => {
-    const adopted = 'm-mustgqln-3'
-    const m = MSG_ID_TAG_RE.exec(`text\n<!--taiji:msg:${adopted}-->`)
-    expect(m).not.toBeNull()
-    expect(m![1]).toBeUndefined()
-    expect(m![2]).toBe(adopted)
-  })
-
-  it('m- 形态结构性不与 u- 前缀分支混淆（收养 id 无 u- 前缀，组 1 恒缺省）', () => {
-    expect(MSG_ID_TAG_RE.exec('<!--taiji:msg:m-musrei5r-1-->')?.[1]).toBeUndefined()
-  })
-
-  it('非标记文本 / 非 uuid 形状 → 不命中', () => {
-    expect(MSG_ID_TAG_RE.test('plain text without marker')).toBe(false)
-    expect(MSG_ID_TAG_RE.test('<!--taiji:msg:not-a-uuid-->')).toBe(false)
-    expect(MSG_ID_TAG_RE.test('<!--taiji:msg:0a1b2c3d-11e2-42f3-8a44-55667788990-->')).toBe(false)
-  })
-
-  it('/i 无 lastIndex 状态：模块级单例连续 exec 同输入结果恒定', () => {
-    const text = `<!--taiji:msg:${bare}-->`
-    expect(MSG_ID_TAG_RE.exec(text)?.[2]).toBe(bare)
-    expect(MSG_ID_TAG_RE.exec(text)?.[2]).toBe(bare)
-  })
-})
-
 describe('decodeNewlineEscapes（与 runtime encodeDirectiveText 互逆）', () => {
   // 与 runtime session-records.ts encodeDirectiveText 逐字同型的镜像（shared 不依赖 runtime），
   // 互逆性以此为往返基准。
@@ -296,43 +249,18 @@ describe('resolveNoticeDisplay（系统消息可见性唯一判别点）', () =>
   })
 })
 
-describe('isMessageClientUuid（消息身份谓词，P-06-03 wave-2.5）', () => {
-  const GOOD = 'u-aaaaaaa1-1111-4111-8111-111111111111'
-  it('合法集 = u- + 小写规范 8-4-4-4-12（文法与 MSG_ID_UUID_SEGMENT 单点同源）', () => {
-    expect(isMessageClientUuid(GOOD)).toBe(true)
-    expect(isMessageClientUuid(`u-${'0123456789abcdef'.repeat(2).slice(0, 32)}`)).toBe(false)
-  })
-  it('非法形态全闭集拒绝（非 string / 空段 / 大写 hex / 缺前缀 / 裸 uuid / 超长 / 收养 id）', () => {
-    const bad: unknown[] = [
-      undefined, null, 42, {},
-      '', 'u-', 'u-AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA',
-      'aaaaaaa1-1111-4111-8111-111111111111',
-      'u-aaaaaaa1-1111-4111-8111-1111111111',
-      'u-aaaaaaa1-1111-4111-8111-1111111111111',
-      'u-zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz',
-      'm-abc123-1',
-    ]
-    for (const v of bad) expect(isMessageClientUuid(v), String(v)).toBe(false)
-  })
-  it('正则全串锚定（^…$，无旗标——部分匹配与隐式转换不误放行；经导出谓词验证，正则本体不导出）', () => {
-    expect(isMessageClientUuid(`x${GOOD}`)).toBe(false)
-    expect(isMessageClientUuid(`${GOOD}x`)).toBe(false)
-    expect(isMessageClientUuid(` ${GOOD} `)).toBe(false)
-  })
-})
-
 // ── schema 驱动通知消费器（并入自 contract-consumers.test.ts）──────────────
 
 const bg = { id: 'a', status: 'closed', agent: 'x', startedAt: 1, closedReason: 'gc' }
 
 describe('schema-driven notification consumers', () => {
   it('keeps legacy enums, optional-field leniency and deterministic property order', () => {
-    const parsed = parseBgNotifyDetails({ notifyId: 'n', round: 1, outcome: 'completed', closedReason: 'gc', endedAt: 2, agent: 'x', status: 'done', id: 'a', startedAt: 1, unknown: true })
-    expect(parsed).toEqual({ id: 'a', status: 'done', agent: 'x', startedAt: 1, endedAt: 2, closedReason: 'gc', outcome: 'completed', round: 1, notifyId: 'n' })
-    expect(Object.keys(parsed!)).toEqual(['id', 'status', 'agent', 'startedAt', 'endedAt', 'closedReason', 'outcome', 'round', 'notifyId'])
+    const parsed = parseBgNotifyDetails({ notifyId: 'n', turn: 1, turnOutcome: 'completed', closedReason: 'gc', endedAt: 2, agent: 'x', status: 'closed', id: 'a', startedAt: 1, unknown: true })
+    expect(parsed).toEqual({ id: 'a', status: 'closed', agent: 'x', startedAt: 1, endedAt: 2, closedReason: 'gc', turnOutcome: 'completed', turn: 1, notifyId: 'n' })
+    expect(Object.keys(parsed!)).toEqual(['id', 'status', 'agent', 'startedAt', 'endedAt', 'closedReason', 'turnOutcome', 'turn', 'notifyId'])
     expect(parseBgNotifyDetails({ ...bg, endedAt: 'bad' })).toEqual(bg)
-    const current = parseBgNotifyDetails({ ...bg, sessionFile: '/tmp/session.jsonl', epoch: 2, totalRounds: 3, lastRoundStopReason: 'stop' })
-    expect(current).toMatchObject({ sessionFile: '/tmp/session.jsonl', epoch: 2, totalRounds: 3, lastRoundStopReason: 'stop' })
+    const current = parseBgNotifyDetails({ ...bg, sessionFile: '/tmp/session.jsonl', reopenGeneration: 2, totalTurns: 3, lastTurnStopReason: 'stop' })
+    expect(current).toMatchObject({ sessionFile: '/tmp/session.jsonl', reopenGeneration: 2, totalTurns: 3, lastTurnStopReason: 'stop' })
     expect(parseBgNotifyDetails({ ...bg, status: 'paused' })).toBeNull()
     expect(parseBgNotifyDetails({ ...bg, id: '' })).toBeNull()
   })
@@ -451,7 +379,7 @@ describe('parseQuotaWatchFinishedNotify（quota-watch:finished 三态解析，�
     expect(parseQuotaWatchFinishedNotify({ ...base, providerId: '' })).toBeNull()
   })
 
-  it('details 非 record（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
+  it('details 非子代理（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
     expect(parseQuotaWatchFinishedNotify(null)).toBeNull()
     expect(parseQuotaWatchFinishedNotify('nope')).toBeNull()
     expect(parseQuotaWatchFinishedNotify(42)).toBeNull()
@@ -686,7 +614,7 @@ describe('parseCrossSessionSendDetails（跨会话 agent 文本 details 防御�
 describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 details 防御性解析，契约 = subagent-group-notify）', () => {
   const member = (over: Record<string, unknown> = {}) => ({
     index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
-    epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, ...over,
+    reopenGeneration: 0, turn: 1, chars: 120, lineStart: 3, lineEnd: 9, ...over,
   })
   const base = {
     groupId: 'grp-1', delivery: 2, dispatcher: '', resultFile: '/data/artifacts/subagent-group-grp-1-2.md',
@@ -705,9 +633,9 @@ describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 deta
     })).toEqual({
       groupId: 'grp-1', delivery: 2, dispatcher: 'root', resultFile: base.resultFile, notifyId: base.notifyId,
       members: [
-        { index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s1.jsonl' },
-        { index: 1, subagentId: 'sa-2', slug: 'worker', agent: 'worker', status: 'failed', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s2.jsonl', error: 'boom', stopReason: 'error' },
-        { index: 2, subagentId: 'sa-3', slug: 'worker', agent: 'worker', status: 'cancelled', epoch: 0, round: 1, chars: 120, lineStart: 3, lineEnd: 9, stopReason: 'interrupted-by-parent' },
+        { index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok', reopenGeneration: 0, turn: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s1.jsonl' },
+        { index: 1, subagentId: 'sa-2', slug: 'worker', agent: 'worker', status: 'failed', reopenGeneration: 0, turn: 1, chars: 120, lineStart: 3, lineEnd: 9, sessionFile: '/data/s2.jsonl', error: 'boom', stopReason: 'error' },
+        { index: 2, subagentId: 'sa-3', slug: 'worker', agent: 'worker', status: 'cancelled', reopenGeneration: 0, turn: 1, chars: 120, lineStart: 3, lineEnd: 9, stopReason: 'interrupted-by-parent' },
       ],
     })
     // 无可选段的成员不造键
@@ -738,14 +666,14 @@ describe('parseSubagentGroupNotifyDetails（subagent-group-notify 组交付 deta
   it('成员必需段缺失 / 类型异常 / status 词表外 → 整帧 null', () => {
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ status: 'done' })] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ subagentId: '' })] })).toBeNull()
-    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ epoch: undefined })] })).toBeNull()
+    expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ reopenGeneration: undefined })] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ chars: 'many' })] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [member({ lineEnd: null })] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: ['nope'] })).toBeNull()
     expect(parseSubagentGroupNotifyDetails({ ...base, members: [[member()]] })).toBeNull()
   })
 
-  it('details 非 record（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
+  it('details 非子代理（null / 原始类型 / 数组）→ null（契约 accept 拒收，防御不崩溃）', () => {
     expect(parseSubagentGroupNotifyDetails(null)).toBeNull()
     expect(parseSubagentGroupNotifyDetails('nope')).toBeNull()
     expect(parseSubagentGroupNotifyDetails(42)).toBeNull()

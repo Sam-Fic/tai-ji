@@ -4,7 +4,7 @@
  * [HISTORICAL] 迁移说明：CompletionBackflow（settled → 纯文本回流注入父会话）已随
  * notify-once 废弃删除（设计 U3）。原 e2e 守护的「子会话完成 → runtime 侧检测 → 父会话
  * 收到通知」链路，终态形态 = 子会话完成 → ClaimLedger 兑现（settle）→ watch respond
- * payload（extension 侧据此 record 进 B-ledger 送达父会话——文案构造/投递归
+ * payload（extension 侧据此子代理进 B-ledger 送达父会话——文案构造/投递归
  * extensions/universal/session-manager 的 notify-content/watch-orchestration 测试族）。
  * 本资产保留的 e2e 价值 = **真实 pi settle 边沿驱动真实状态机与桥接助手**：真 spawn 子 pi、
  * 真 sendDirect 投递（受理回执 arm→inject）、真 agent_settled 兑现、respond payload 携
@@ -22,6 +22,21 @@
  * 运行：TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/__tests__/equivalence/completion-backflow-e2e.test.ts（不设 env 时本地默认跳过）
  * 登记：docs/testing/e2e-map.json E2E-INTEG-07（集成门控组，R2 按改动范围触发）；文件级集成组成员登记在 packages/runtime/vitest.config.ts 的 INTEGRATION_TESTS
  */
+
+import type { SyncOutboxStorage } from '../../services/session/outbox-store.js'
+import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): SyncOutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
 
 import { describe, it, expect } from 'vitest'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
@@ -103,6 +118,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`notify-once settle 链 e2e faux pi$
         subscribeAgentSettled: () => () => {},
         recordWorkspace: () => {},
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
       })
       const responds: Array<{ watchId: string; payload: SessionManagerWatchRespondPayload }> = []
       const respond = (parentSid: string, watchId: string, payload: SessionManagerWatchRespondPayload): boolean => {

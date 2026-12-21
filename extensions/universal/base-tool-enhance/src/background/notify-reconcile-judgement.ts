@@ -3,9 +3,9 @@
  *
  * 本文件原是三重事实判据骨架的「跨域共享语义落点」（u1 抽出：骨架
  * isReconcileNotifyCandidate / ReconcileNotifyFacts / 投递日志幂等键提取
- * collectJournaledDeliveryIds 曾在此单源登记，session-manager / subagent-workflow
+ * collectDeliveryLoggedIds 曾在此单源登记，session-manager / subagent-workflow
  * 两域按同构落位持物理副本、真值表测试逐行对拍锁定）。判据链已收编
- * @zhushanwen/pi-delivery-port（reconcile-judgement.ts / session-journal-read.ts
+ * @zhushanwen/pi-delivery-port（reconcile-judgement.ts / delivery-log-read.ts
  * 单源，真值表测试随迁该包、域侧对拍的人工同步义务退役），骨架三件随迁，本文件
  * 只留 bash 域专属的送达痕迹提取——补投候选 = 任务已终态 ∧ 送达痕迹未命中 ∧
  * 投递日志无该幂等键条目，其中后两事实的事实源函数（痕迹提取在此、日志键提取在
