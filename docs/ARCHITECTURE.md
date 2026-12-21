@@ -155,6 +155,7 @@ pi 子进程事件 → infra/pi/event-adapter(翻译) → ServerMessage(WS)
 
 - [内置插件开发指南](plugins/built-in-plugin-guide.md) — plugin 系统使用指南（trusted Worker / sandbox fork 双轨）；架构与协议权威见 [renderer-package-topology.md](architecture/renderer-package-topology.md) §4 与 [extension-gui-protocol.md](architecture/extension-gui-protocol.md)
 - [Subagent 子系统](extensions/subagents/architecture.md) — 5 类包拓扑（subagent-workflow extension / subagent-core / subagent-engine-sdk / pi-subagent-cli / zcode-subagent-cli）+ engine-protocol v1（NDJSON stdio，引擎外移独立 CLI 包）
+- [workflow 域终态设计](architecture/workflow-domain-redesign.md) — workflow run 模型 / 状态机（status 五值）/ 7 类事件 / 操作面（stop · discard · resume · setModel）/ 归属与回放
 - **文件树子系统**（FileService + fileTreeStore）— 三层架构（[ADR-0027](adr/decisions.md)）+ 懒加载（[ADR-0026](adr/decisions.md)）。runtime FileService 编排（cwd 守门/越界校验/ignore 双模式）→ 前端 fileTreeStore（D-021 per-session 4 facet + setNodeState 原子入口）→ FileView/FileTreeRow 渲染 + DetailPane 预览（禁 v-html）。工程约束见 [constraints.json](constraints.json) `[from: 2026-06-28-sidebar-project-file-tree §子系统]`
 
 ## 演进 / 调研 / 历史
