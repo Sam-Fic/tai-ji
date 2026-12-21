@@ -94,3 +94,37 @@ export {
   sumSettledUsage,
 } from "./domain/derive.ts";
 export type { ModelPricing } from "./domain/derive.ts";
+
+// ── B3 持久化 / ownership / 锁（工作线程沙箱原语留内部，不经 barrel 对外） ──
+
+export {
+  workflowRunLockPath,
+  workflowRunLogPath,
+  workflowRunsDir,
+  workflowRunSpillDir,
+} from "./persistence/paths.ts";
+export {
+  RunLogStoreError,
+  RunLogWriter,
+  appendRunLogEvent,
+  readRunLogEvents,
+  repairRunLogTail,
+} from "./persistence/run-log-store.ts";
+export type { PendingRunLogEvent, RunLogStoreErrorKind } from "./persistence/run-log-store.ts";
+export {
+  SPILL_THRESHOLD_BYTES,
+  maxSpillPart,
+  parseSpillPart,
+  readSpillEnvelope,
+  resolveSpillRef,
+  spillFileName,
+  spillOutcomeEnvelope,
+} from "./persistence/spill.ts";
+export {
+  classifyOwnerLiveness,
+  currentExecutionOwner,
+  isOwnerAlive,
+  toOwnerAlive,
+} from "./engine/ownership.ts";
+export type { OwnerProbes } from "./engine/ownership.ts";
+export { withRunLogLock } from "./engine/run-lock.ts";

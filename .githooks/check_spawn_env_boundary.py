@@ -316,6 +316,12 @@ EXEMPT_CALLSITES = [
         "边界（与 orchestration/worker-host.ts new Worker 先例同构）",
     ),
     (
+        "workflow/sandbox/worker-host.ts",
+        "new Worker(this.source",
+        "node:worker_threads 的 Worker 是同进程线程而非 OS 子进程，不存在 env 出站"
+        "边界（workflow 域重做 next 沙箱壳；与 workflow2/sandbox/worker-host.ts 先例同构）",
+    ),
+    (
         "engine/client/pid-file.ts",
         'spawnSync("ps"',
         "引擎 pidfile 清扫的 pid cmdline/start time 只读探测（R9-3/R9-3b：pid 复用"

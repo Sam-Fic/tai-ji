@@ -303,25 +303,33 @@ for (const root of workerRoots) {
 //     不区分模板字面量区段与主线程代码，worker-script-builder.ts 主线程侧未来
 //     若合法 import core/host-services 会误报。修复方向（模板字面量区段提取 +
 //     node 内置放行后的裸名 fail-closed）留待真实用例出现时实施。
-const WSB_REL = 'src/workflow2/sandbox/worker-script-builder.ts'
-const wsbFile = join(CORE_DIR, WSB_REL)
-if (existsSync(wsbFile)) {
-  const text = readFileSync(wsbFile, 'utf-8')
+// workflow2 = 旧实现（B6 切流删除前保留）；workflow = 重做 next。两者都扫，至少一个存在。
+const WSB_RELS = [
+  'src/workflow2/sandbox/worker-script-builder.ts',
+  'src/workflow/sandbox/worker-script-builder.ts',
+]
+let wsbFound = false
+for (const rel of WSB_RELS) {
+  const file = join(CORE_DIR, rel)
+  if (!existsSync(file)) continue
+  wsbFound = true
+  const text = readFileSync(file, 'utf-8')
   for (const spec of extractSpecs(text, [REQUIRE_SPEC_RE, DYNAMIC_SPEC_RE])) {
     const low = spec.toLowerCase()
     if (isNodeBuiltin(spec)) continue
     if (isBanned(spec) || low.includes('host-services') || low.includes('notify-ports')) {
-      fail(`检查点 5 违规: ${WSB_REL} 内联 worker 模板引用 "${spec}"（模板字符串在 worker 线程执行，零宿主服务）`)
+      fail(`检查点 5 违规: ${rel} 内联 worker 模板引用 "${spec}"（模板字符串在 worker 线程执行，零宿主服务）`)
     } else {
-      fail(`检查点 5 违规: ${WSB_REL} 内联 worker 模板 require "${spec}"（模板只能用 node 内置）`)
+      fail(`检查点 5 违规: ${rel} 内联 worker 模板 require "${spec}"（模板只能用 node 内置）`)
     }
   }
   const FROM_HOST_RE = /\bfrom\s*["'][^"']*(?:host-services|notify-ports)/gi
   if (FROM_HOST_RE.test(text)) {
-    fail(`检查点 5 违规: ${WSB_REL} 出现指向 host-services/notify-ports 的 import（内联模板零宿主服务）`)
+    fail(`检查点 5 违规: ${rel} 出现指向 host-services/notify-ports 的 import（内联模板零宿主服务）`)
   }
-} else {
-  fail(`找不到 ${WSB_REL}（worker 模板承载文件被移动？请同步本检查的检查点 5 路径）`)
+}
+if (!wsbFound) {
+  fail(`找不到任何 worker 模板承载文件（${WSB_RELS.join(' / ')}；请同步本检查的检查点 5 路径）`)
 }
 
 // ── 汇总 ────────────────────────────────────────────────────────────
