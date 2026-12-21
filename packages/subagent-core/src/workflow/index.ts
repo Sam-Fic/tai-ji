@@ -62,3 +62,35 @@ export type {
   WorkflowOpErrorReason,
   WorkflowOpErrorDetail,
 } from "./application/errors.ts";
+
+// ── B2 纯函数领域规则（machine / apply / ids / ops / resumability / model / hash / replay / derive） ──
+
+export { WORKFLOW_RUN_MACHINE, transitionRunStatus } from "./domain/machine.ts";
+export type { WorkflowRunMachineState } from "./domain/machine.ts";
+export { applyEvent, replayRun } from "./domain/apply.ts";
+export { generateWorkflowRunId, isWorkflowRunId } from "./domain/ids.ts";
+export { deriveOps } from "./domain/ops.ts";
+export type { DeriveOpsInput } from "./domain/ops.ts";
+export { inspectResumability } from "./domain/resumability.ts";
+export type { ResumabilityFacts } from "./domain/resumability.ts";
+export { effectiveModelForFrontier, resolveStepModel } from "./domain/model-resolve.ts";
+export type { StepModelInput } from "./domain/model-resolve.ts";
+export { agentInputHash, effectInputHash } from "./domain/input-hash.ts";
+export {
+  createReplayReleaseState,
+  releaseReplayPrefix,
+  replaySettleOrder,
+} from "./domain/replay-order.ts";
+export type { ReplayReleaseState } from "./domain/replay-order.ts";
+export {
+  addTokenCounters,
+  createdAtOf,
+  deriveElapsed,
+  deriveStepCost,
+  deriveStepDurationMs,
+  deriveStepTotalTokens,
+  deriveTerminal,
+  deriveWorkflowName,
+  sumSettledUsage,
+} from "./domain/derive.ts";
+export type { ModelPricing } from "./domain/derive.ts";
