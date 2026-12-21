@@ -221,6 +221,108 @@ export function settleClaimsOnDeath(
   claims.clearSession(sessionId)
 }
 
+// ── 投递日志单行扫描（按条目类型分组的纯函数族；主函数只做读文件 + 逐行分派 + 计数）──
+// 拆分动线：单函数圈复杂度 40 超 metrics 门（≤15）——行为不变，各条目类型（outbox
+// v1/v2 / ack / custom_message 终态凭据）一个纯函数，主函数组合。
+
+/** 单行扫描累积桶：outbox 待终结 id / 终结 id / 目标会话过滤命中 id。 */
+type DeliveryLogScan = {
+  outboxIds: Set<string>
+  targetIds: Set<string>
+  terminalIds: Set<string>
+}
+
+/** custom_message 终态条目：details.deliveryId 计入终结集合（collect 送达凭据）。 */
+function scanCustomMessageEntry(e: Record<string, unknown>, scan: DeliveryLogScan): void {
+  const details = e['details']
+  if (details !== null && typeof details === 'object') {
+    const deliveryId = (details as Record<string, unknown>)['deliveryId']
+    if (typeof deliveryId === 'string' && deliveryId !== '') scan.terminalIds.add(deliveryId)
+  }
+}
+
+/** v2 outbox 条目：登记待终结 id；指定 targetSessionId 时按 payload.details.sessionId 过滤。 */
+function scanOutboxV2Entry(d: Record<string, unknown>, targetSessionId: string | undefined, scan: DeliveryLogScan): void {
+  const id = d['id']
+  if (typeof id !== 'string' || id === '') return
+  scan.outboxIds.add(id)
+  if (targetSessionId === undefined) return
+  const payload = d['payload']
+  const details = payload !== null && typeof payload === 'object'
+    ? (payload as Record<string, unknown>)['details']
+    : undefined
+  if (details !== null && typeof details === 'object' &&
+    (details as Record<string, unknown>)['sessionId'] === targetSessionId) {
+    scan.targetIds.add(id)
+  }
+}
+
+/** v1 outbox 条目（subagent-bg-notify-ledger 遗留形态）：notifyId 计入待终结。 */
+function scanOutboxV1Entry(d: Record<string, unknown>, scan: DeliveryLogScan): void {
+  const notifyId = d['notifyId']
+  if (typeof notifyId === 'string' && notifyId !== '') scan.outboxIds.add(notifyId)
+}
+
+/** ack 条目（v1/v2 同族）：id/notifyId 计入终结集合。 */
+function scanAckEntry(d: Record<string, unknown>, scan: DeliveryLogScan): void {
+  const id = d['v'] === 2 ? d['id'] : d['notifyId']
+  if (typeof id === 'string' && id !== '') scan.terminalIds.add(id)
+}
+
+/** 单行 → 投递域条目对象；空行 / 解析失败 / 非对象 / 非投递域条目 → null（伴生噪音不放大）。 */
+function parseDeliveryLogEntry(line: string): Record<string, unknown> | null {
+  if (line.trim() === '') return null
+  let entry: unknown
+  try {
+    entry = JSON.parse(line)
+  } catch {
+    return null
+  }
+  if (entry === null || typeof entry !== 'object') return null
+  const e = entry as Record<string, unknown>
+  if (e['type'] !== 'custom' && e['type'] !== 'custom_message') return null
+  return e
+}
+
+/** custom 条目 → data 对象（缺失 / 非对象 → null）。 */
+function customDataOf(e: Record<string, unknown>): Record<string, unknown> | null {
+  const data = e['data']
+  if (data === null || typeof data !== 'object') return null
+  return data as Record<string, unknown>
+}
+
+/** 单行分类：解析 + 按条目类型分派到各 scan* 纯函数（分派顺序 = 原实现，行为不变）。 */
+function scanDeliveryLogLine(line: string, targetSessionId: string | undefined, scan: DeliveryLogScan): void {
+  const e = parseDeliveryLogEntry(line)
+  if (e === null) return
+  if (e['type'] === 'custom_message') {
+    scanCustomMessageEntry(e, scan)
+    return
+  }
+  const d = customDataOf(e)
+  if (d === null) return
+  const customType = e['customType']
+  if (customType === OUTBOX_CUSTOM_TYPE && d['v'] === 2) {
+    scanOutboxV2Entry(d, targetSessionId, scan)
+  } else if (customType === V1_OUTBOX_CUSTOM_TYPE && d['v'] === 1) {
+    scanOutboxV1Entry(d, scan)
+  } else if (customType === ACK_CUSTOM_TYPE || customType === V1_ACK_CUSTOM_TYPE) {
+    scanAckEntry(d, scan)
+  }
+}
+
+/** 未送达计数：outbox 中未终结、且（指定目标会话时）属于该会话的 id 数。 */
+function countUndelivered(scan: DeliveryLogScan, targetSessionId: string | undefined): number {
+  let count = 0
+  for (const id of scan.outboxIds) {
+    if (scan.terminalIds.has(id)) continue
+    if (targetSessionId !== undefined && !scan.targetIds.has(id)) continue
+    count += 1
+  }
+  return count
+}
+
+/** 投递日志（session JSONL）中未送达通知计数（L5 ClaimLedger 缩为传输映射后从日志读）。 */
 export function countUndeliveredFromDeliveryLog(
   sessionFile: string | undefined,
   targetSessionId?: string,
@@ -232,59 +334,13 @@ export function countUndeliveredFromDeliveryLog(
   } catch {
     return 0
   }
-  const outboxIds = new Set<string>()
-  const targetIds = new Set<string>()
-  const terminalIds = new Set<string>()
+  const scan: DeliveryLogScan = {
+    outboxIds: new Set<string>(),
+    targetIds: new Set<string>(),
+    terminalIds: new Set<string>(),
+  }
   for (const line of text.split('\n')) {
-    if (line.trim() === '') continue
-    let entry: unknown
-    try {
-      entry = JSON.parse(line)
-    } catch {
-      continue
-    }
-    if (entry === null || typeof entry !== 'object') continue
-    const e = entry as Record<string, unknown>
-    if (e['type'] !== 'custom' && e['type'] !== 'custom_message') continue
-    if (e['type'] === 'custom_message') {
-      const details = e['details']
-      if (details !== null && typeof details === 'object') {
-        const deliveryId = (details as Record<string, unknown>)['deliveryId']
-        if (typeof deliveryId === 'string' && deliveryId !== '') terminalIds.add(deliveryId)
-      }
-      continue
-    }
-    const customType = e['customType']
-    const data = e['data']
-    if (data === null || typeof data !== 'object') continue
-    const d = data as Record<string, unknown>
-    if (customType === OUTBOX_CUSTOM_TYPE && d['v'] === 2) {
-      const id = d['id']
-      if (typeof id !== 'string' || id === '') continue
-      outboxIds.add(id)
-      if (targetSessionId !== undefined) {
-        const payload = d['payload']
-        const details = payload !== null && typeof payload === 'object'
-          ? (payload as Record<string, unknown>)['details']
-          : undefined
-        if (details !== null && typeof details === 'object' &&
-          (details as Record<string, unknown>)['sessionId'] === targetSessionId) {
-          targetIds.add(id)
-        }
-      }
-    } else if (customType === V1_OUTBOX_CUSTOM_TYPE && d['v'] === 1) {
-      const notifyId = d['notifyId']
-      if (typeof notifyId === 'string' && notifyId !== '') outboxIds.add(notifyId)
-    } else if (customType === ACK_CUSTOM_TYPE || customType === V1_ACK_CUSTOM_TYPE) {
-      const id = d['v'] === 2 ? d['id'] : d['notifyId']
-      if (typeof id === 'string' && id !== '') terminalIds.add(id)
-    }
+    scanDeliveryLogLine(line, targetSessionId, scan)
   }
-  let count = 0
-  for (const id of outboxIds) {
-    if (terminalIds.has(id)) continue
-    if (targetSessionId !== undefined && !targetIds.has(id)) continue
-    count += 1
-  }
-  return count
+  return countUndelivered(scan, targetSessionId)
 }

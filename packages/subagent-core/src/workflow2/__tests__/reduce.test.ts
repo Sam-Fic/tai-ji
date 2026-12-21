@@ -228,3 +228,33 @@ describe("reduce 折叠不变量", () => {
 		expect(view.phaseOccurrences.map((o) => o.stepIndices)).toEqual([[0], [1], [2, 3]]);
 	});
 });
+
+describe("reduce 错误分支锚（fold/apply 各 apply* 的拒绝路径）", () => {
+	it("I5：phase.entered occurrenceIndex 非单调（跳号/回退）拒", () => {
+		const f = new EventFactory();
+		const view = reduce([firstFrame(f)]);
+		// 当前实例数 0，合法 occurrenceIndex 只能等长；直接发 3 → 拒
+		expect(() =>
+			applyEvent(view, f.next({ type: "phase.entered", occurrenceIndex: 3, phase: "p" })),
+		).toThrow(RunLogCorruptedError);
+	});
+
+	it("I5：step.settled 引用未知 stepIndex 拒", () => {
+		const f = new EventFactory();
+		const view = reduce([firstFrame(f)]);
+		expect(() => applyEvent(view, stepSettled(f, 0))).toThrow(RunLogCorruptedError);
+	});
+
+	it("I5：已落定步骤重复 settle 拒（status ≠ running）", () => {
+		const f = new EventFactory();
+		const view = reduce([firstFrame(f), stepStarted(f, 0), stepSettled(f, 0)]);
+		expect(() => applyEvent(view, stepSettled(f, 0))).toThrow(RunLogCorruptedError);
+	});
+
+	it("I5：settle attempt 与 start 不一致拒", () => {
+		const f = new EventFactory();
+		const view = reduce([firstFrame(f), stepStarted(f, 0)]);
+		const mismatched = { ...stepSettled(f, 0), attempt: 2 };
+		expect(() => applyEvent(view, mismatched)).toThrow(RunLogCorruptedError);
+	});
+});

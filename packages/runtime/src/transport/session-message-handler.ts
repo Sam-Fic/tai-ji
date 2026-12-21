@@ -23,6 +23,26 @@ function attachSegmentsIfSupported(
   if (typeof fn !== 'function') return
   fn.call(registry, sessionId, messageId, segments)
 }
+
+/**
+ * delivery.submit 载荷校验（协议范围防御，纯函数）：合法返回 null；非法返回 error
+ * envelope message。sessionId/content 必填非空 + intent 词表外 fail-closed（B1：畸形
+ * intent 不静默当缺省）。[消息域重构] 请求载荷不再携带 clientUuid——消息身份由
+ * registry 签发，回执返回 messageId；畸形串不可能再从 wire 进入出站标记。
+ */
+function deliverySubmitPayloadError(
+  sessionId: unknown,
+  content: unknown,
+  intent: unknown,
+): { message: string } | null {
+  if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || content === '') {
+    return { message: 'delivery.submit requires non-empty sessionId and content' }
+  }
+  if (intent !== undefined && intent !== 'interrupt-at-turn-boundary' && intent !== 'after-run') {
+    return { message: "delivery.submit intent must be 'interrupt-at-turn-boundary' | 'after-run'" }
+  }
+  return null
+}
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
@@ -2052,12 +2072,10 @@ export class SessionMessageHandler {
     if (!registry) return
     // 字段校验（协议范围防御；[消息域重构] 请求载荷不再携带 clientUuid——消息身份由
     // registry 签发，回执返回 messageId；畸形串不可能再从 wire 进入出站标记）。
-    if (typeof sessionId !== 'string' || sessionId === '' || typeof content !== 'string' || content === '') {
-      return this.ctx.sendError(ws, 'invalid_payload', 'delivery.submit requires non-empty sessionId and content', msg.id, { sessionId })
-    }
-    // intent 词表校验（B1：可选字段，词表外 fail-closed——畸形 intent 不静默当缺省）
-    if (intent !== undefined && intent !== 'interrupt-at-turn-boundary' && intent !== 'after-run') {
-      return this.ctx.sendError(ws, 'invalid_payload', "delivery.submit intent must be 'interrupt-at-turn-boundary' | 'after-run'", msg.id, { sessionId })
+    // 校验段纯函数化（metrics 门：单函数圈复杂度 ≤15）；行为不变。
+    const payloadError = deliverySubmitPayloadError(sessionId, content, intent)
+    if (payloadError) {
+      return this.ctx.sendError(ws, 'invalid_payload', payloadError.message, msg.id, { sessionId })
     }
     // 受理入口经 sessionService.sendMessage（「入口 touch + BeforeSend hook + 命令短路 /
     // 模板展开 + 内核提交」的唯一组合点）——hook 与 `/` 分型属受理阶段（hook 是用户意图
