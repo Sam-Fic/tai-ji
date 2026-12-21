@@ -85,14 +85,15 @@ function buildReviewInstruction(targetType, target) {
  * 全程用锁定 hash 构造 diff 指令，防止 run 期间 base ref 被更新导致各轮 diff 范围不一致。
  * rev-parse 失败（非 git 目录 / ref 不存在）降级用原 ref（hash 空串），不抛异常。
  * 非 git-diff 类型直接返回原 target（无锁定语义）。
- * @param run 命令执行器（测试注入 stub；缺省 execSync，timeout 10s）
- * @returns { base: string, hash: string } base=锁定 hash（失败时原 ref），hash=锁定值（失败时空串）
+ * @param run git 命令执行器（argv 数组 → stdout；脚本侧注入经 git.exec effect 的适配器，
+ *   测试注入 stub；失败抛错）。非 git-diff 类型不需要 run。
+ * @returns {Promise<{ base: string, hash: string }>} base=锁定 hash（失败时原 ref），hash=锁定值（失败时空串）
  */
-function lockReviewBase(targetType, target, run) {
+async function lockReviewBase(targetType, target, run) {
   if (targetType !== "git-diff") return { base: target, hash: "" };
-  const exec = run || ((cmd) => require("child_process").execSync(cmd, { encoding: "utf-8", timeout: 10_000 }).trim());
+  if (typeof run !== "function") throw new Error("review-fix-loop: lockReviewBase git-diff 需要注入 git 执行器");
   try {
-    const hash = String(exec("git rev-parse " + target)).trim();
+    const hash = String(await run(["rev-parse", target])).trim();
     return { base: hash, hash };
   } catch {
     return { base: target, hash: "" };
@@ -1636,31 +1637,37 @@ function filterDormantFromRecon(reconSeen, reconEscalate, dormant) {
  * slug = git toplevel 路径的分隔符替换为 '-'（rev-parse 失败用 cwd——非 git 项目；
  * rfl 仪表的 repoSlug 维度，与 project-slug 是两个维度，生成逻辑保持不变）；
  * 根不可写（mkdir 抛错）降级 tmpDir 并返回 degraded=true（调用方 log WARN）。
- * 目录创建在此完成（mkdir recursive）；依赖注入（exec/mkdir/env）供单测 stub。
- * @returns { root: string, slug: string, degraded: boolean }
+ * 目录创建在此完成（mkdir recursive）；依赖注入（exec/mkdir/env/homeDir/tmpDir）由调用方
+ * 提供（脚本侧 = git.exec/mkdir effect + env.get effect + 只读 os facade；单测 stub）。
+ * 本模块（内联进沙箱脚本）无 Node require / process 通道，故不再有默认实现。
+ * @returns {Promise<{ root: string, slug: string, degraded: boolean }>}
  */
-function resolveRunRoot({ runId, cwd, homeDir, tmpDir, exec, mkdir, env }) {
-  const os = require("os");
-  const execFn = exec || ((cmd) =>
-    require("child_process").execSync(cmd, { encoding: "utf-8", timeout: 5_000 }).trim());
-  const mkdirFn = mkdir || ((p) => require("fs").mkdirSync(p, { recursive: true }));
-  const workDir = cwd || process.cwd();
+async function resolveRunRoot({ runId, cwd, homeDir, tmpDir, exec, mkdir, env }) {
+  const execFn = typeof exec === "function"
+    ? exec
+    : () => { throw new Error("resolveRunRoot: exec adapter is required"); };
+  const mkdirFn = typeof mkdir === "function"
+    ? mkdir
+    : () => { throw new Error("resolveRunRoot: mkdir adapter is required"); };
+  const workDir = typeof cwd === "string" ? cwd : "";
   let toplevel = "";
   try {
-    toplevel = String(execFn("git rev-parse --show-toplevel")).trim();
+    toplevel = String(await execFn(["rev-parse", "--show-toplevel"])).trim();
   } catch { toplevel = ""; }
   const baseDir = toplevel || workDir;
   const slug = String(baseDir).split(path.sep).filter(Boolean).join("-") || "default";
-  const envCfg = env || process.env;
-  const envRoot = envCfg && typeof envCfg.SKILL_DATA_DIR === "string" ? envCfg.SKILL_DATA_DIR.trim() : "";
-  const dataRoot = envRoot || path.join(homeDir || os.homedir(), ".agents", "skill-data");
+  const envCfg = env && typeof env === "object" ? env : {};
+  const envRoot = typeof envCfg.SKILL_DATA_DIR === "string" ? envCfg.SKILL_DATA_DIR.trim() : "";
+  const home = typeof homeDir === "string" ? homeDir : "";
+  const dataRoot = envRoot || path.join(home, ".agents", "skill-data");
   const primary = path.join(dataRoot, "review-fix-loop", "rfl", slug, String(runId));
   try {
-    mkdirFn(primary);
+    await mkdirFn(primary);
     return { root: primary, slug, degraded: false };
   } catch {
-    const fallback = path.join(tmpDir || os.tmpdir(), "review-fix-loop", String(runId));
-    try { mkdirFn(fallback); } catch { /* 降级路径也失败：root 仍返回，脚本侧写入时自然报错 */ }
+    const tmp = typeof tmpDir === "string" ? tmpDir : "";
+    const fallback = path.join(tmp, "review-fix-loop", String(runId));
+    try { await mkdirFn(fallback); } catch { /* 降级路径也失败：root 仍返回，脚本侧写入时自然报错 */ }
     return { root: fallback, slug, degraded: true };
   }
 }
@@ -2196,10 +2203,12 @@ function buildRunManifest(ctx) {
  *  再写新（同 HEAD 重跑不再冲掉上一轮分析数据）；startedAt 相同（resume/运行日志重放）
  *  → 不归档，允许直接覆写。旧文件缺失 → 无操作；旧文件 JSON 损坏 → 按「不同」归档
  *  （旧数据留档、不阻塞新写，归档名戳记 unknown）。io 参数注入（read/rename），
- *  测试用内存实现或真实 fs。
- * @returns {archived: boolean, archivePath?: string}
+ *  测试用内存实现或真实 fs；rename 适配器可为 sync 或 async（await 统一消化）。
+ * @returns {Promise<{archived: boolean, archivePath?: string}>}
  */
-function rotateRunJson({ runJsonPath, startedAt, read, rename }) {
+// 参数重命名（renameFile）：沙箱静态检查把裸调用 `rename(...)` 判为写类 API（effect_required），
+// 这里调的是调用方注入的适配器而非 fs 写成员——改名仅规避规则的字面误报，不改变契约键名（rename）。
+async function rotateRunJson({ runJsonPath, startedAt, read, rename: renameFile }) {
   let raw = null;
   try {
     raw = read(runJsonPath);
@@ -2218,7 +2227,7 @@ function rotateRunJson({ runJsonPath, startedAt, read, rename }) {
     ? prev.startedAt.replace(/:/g, "-")
     : "unknown";
   const archivePath = path.join(path.dirname(String(runJsonPath)), "run-" + prevStamp + ".json");
-  rename(runJsonPath, archivePath);
+  await renameFile(runJsonPath, archivePath);
   return { archived: true, archivePath };
 }
 

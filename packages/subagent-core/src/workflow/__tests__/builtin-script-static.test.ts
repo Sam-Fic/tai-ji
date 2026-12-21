@@ -1,0 +1,24 @@
+// 内置 workflow 脚本静态检查门禁（workflow-redesign B4 G4-2b）。
+//
+// review-fix-loop.js 是 pi worker 沙箱脚本（单文件 AsyncFunction 体）：确定性约束
+// （禁时钟 / 随机 / 动态 import / process / require；写与执行只能经 effect()）由
+// checkScriptStatic 静态把关。本用例把「迁移后的内置产物 0 违规」固化为常驻断言——
+// 任何把 Date.now / process.cwd / fs.writeFileSync / require 重新引入脚本的改动即红。
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+import { checkScriptStatic } from "../sandbox/static-check.ts";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const WORKFLOWS_DIR = join(__dirname, "..", "..", "..", "workflows");
+
+describe("内置 workflow 脚本静态检查", () => {
+  it("review-fix-loop.js 通过 checkScriptStatic（空违规列表）", () => {
+    const source = readFileSync(join(WORKFLOWS_DIR, "review-fix-loop.js"), "utf8");
+    expect(checkScriptStatic(source)).toEqual([]);
+  });
+});

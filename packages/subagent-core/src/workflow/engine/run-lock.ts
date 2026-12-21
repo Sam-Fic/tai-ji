@@ -75,3 +75,29 @@ export function withRunLogLock<T>(runLogPath: string, fn: () => T): T {
   if (!outcome.ok) throw outcome.error;
   return outcome.value;
 }
+
+/**
+ * 在 run log 跨进程锁内异步执行 fn（冷事务 resume 需持锁 await 事实查询）。
+ *
+ * 与同步版共用同一把锁与同一 ELOCKED→WorkflowOpError("lock_held") 映射（不复制锁协议）；
+ * 拿不到锁立即失败、不等待不重试；fn 的返回值 / 错误原样透传，释放失败不掩盖主错误。
+ */
+export async function withRunLogLockAsync<T>(runLogPath: string, fn: () => Promise<T>): Promise<T> {
+  const release = acquireRunLogLock(runLogPath);
+  let outcome: FnOutcome<T>;
+  try {
+    outcome = { ok: true, value: await fn() };
+  } catch (error) {
+    outcome = { ok: false, error };
+  }
+  try {
+    release();
+  } catch (releaseError) {
+    if (outcome.ok) throw releaseError;
+    process.stderr.write(
+      `[workflow/run-lock] release failed for ${runLogPath}: ${releaseError instanceof Error ? releaseError.message : String(releaseError)}\n`,
+    );
+  }
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
+}

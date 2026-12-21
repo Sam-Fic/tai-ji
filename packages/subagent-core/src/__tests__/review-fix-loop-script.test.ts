@@ -61,12 +61,15 @@ function extractConst(name: string): string {
  *  函数体起点必须从参数列表的结束括号之后找，不能直接 indexOf("{")。 */
 function extractFn(name: string): string {
   const marker = "function " + name + "(";
-  const start = WORKFLOW_SOURCE.indexOf(marker);
-  if (start < 0) {
+  const declStart = WORKFLOW_SOURCE.indexOf(marker);
+  if (declStart < 0) {
     throw new Error("extraction guard failed: " + marker + " not found — function renamed/moved?");
   }
+  // async 函数声明带上 async 前缀求值（缺 async 时 await 为 SyntaxError）
+  const isAsync = declStart >= 6 && WORKFLOW_SOURCE.slice(declStart - 6, declStart) === "async ";
+  const start = isAsync ? declStart - 6 : declStart;
   // 参数列表括号配平（解构参数内嵌的 () {} 不影响外层括号深度）
-  const paramOpen = start + marker.length - 1;
+  const paramOpen = declStart + marker.length - 1;
   let parenDepth = 0;
   let paramClose = -1;
   for (let i = paramOpen; i < WORKFLOW_SOURCE.length; i++) {
@@ -480,48 +483,11 @@ describe("review-fix-loop.js fixAgent=fallow-scan 显式拒收（RX2-F2）", () 
   });
 });
 
-// ── MF-1-15：fixer 文件总线两段闭包补测（fixerDocPath 渲染 + groupCalls 派发组装）──
-// 两段都是 fix 轮内 const 声明的闭包（非 `function name(` 形态），上方 extractFn
-// 覆盖不到；改用 extractStatement 按「depth-0 `;`」语句边界截取——(g, k) 参数括号
-// 会在语句中途回到 depth 0，不能按「首次回到 0」截断，字符串/注释内的括号分号
-// 也必须跳过。渲染错位的后果是直接误导 fixer 派发（组号/条目/文档路径任一错位 =
-// fixer 修错文件或读不到任务文档），因此逐字节锁定文档内容与组/条目的严格一致，
-// 以及组 → 文档 → 调用的一一对应。
-describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲染与派发组装）", () => {
-  /** 从 marker 起截取完整语句（跳过字符串/模板串/行注释/块注释，depth-0 `;` 收尾）。 */
-  function extractStatement(marker: string): string {
-    const start = WORKFLOW_SOURCE.indexOf(marker);
-    if (start < 0) {
-      throw new Error("extraction guard failed: " + marker + " not found — statement renamed/moved?");
-    }
-    let quote: string | null = null;
-    let depth = 0;
-    for (let i = start; i < WORKFLOW_SOURCE.length; i++) {
-      const c = WORKFLOW_SOURCE.charAt(i);
-      const next = WORKFLOW_SOURCE.charAt(i + 1);
-      if (quote !== null) {
-        if (c === "\\") { i++; continue; }
-        if (c === quote) quote = null;
-        continue;
-      }
-      if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
-      if (c === "/" && next === "/") {
-        while (i < WORKFLOW_SOURCE.length && WORKFLOW_SOURCE.charAt(i) !== "\n") i++;
-        continue;
-      }
-      if (c === "/" && next === "*") {
-        i += 2;
-        while (i < WORKFLOW_SOURCE.length
-          && !(WORKFLOW_SOURCE.charAt(i) === "*" && WORKFLOW_SOURCE.charAt(i + 1) === "/")) i++;
-        i++;
-        continue;
-      }
-      if (c === "(" || c === "[" || c === "{") { depth++; continue; }
-      if (c === ")" || c === "]" || c === "}") { depth--; continue; }
-      if (c === ";" && depth === 0) return WORKFLOW_SOURCE.slice(start, i + 1);
-    }
-    throw new Error("extraction guard failed: no depth-0 ';' for " + marker);
-  }
+// ── MF-1-15：fixer 文件总线两段补测（fixerDocPath 渲染 + buildGroupCalls 派发组装）──
+// B4 迁移：写盘走 effect（mustEffect("fs.writeFile", {path, content})）——两函数
+// 均为 async 函数声明（可被 extractFn 截取）；沙箱注入 mustEffect stub 把写入
+// 落到真实临时目录，保留「逐字节锁定文档内容 + 组 → 文档 → 调用一一对应」断言面。
+describe("review-fix-loop.js fixerDocPath + buildGroupCalls（fixer 文件总线渲染与派发组装）", () => {
 
   /** fixerDocPath 消费的条目形状（agg.must_fix_ids schema 数据的渲染相关字段）。 */
   interface FixerDocEntry {
@@ -556,26 +522,39 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
     rmSync(roundDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  function loadFns(sandbox: Record<string, unknown>): {
-    fixerDocPath: (g: FixGroupLike, k: number) => string;
-    groupCalls: Array<Record<string, unknown>>;
-  } {
+  interface FixerDocFns {
+    fixerDocPath: (g: FixGroupLike, k: number) => Promise<string>;
+    buildGroupCalls: (
+      callRound: number,
+      callBatchIndex: number,
+      callAgg: { report_file?: unknown; fixes_caution?: unknown },
+      callFixGroups: FixGroupLike[],
+    ) => Promise<Array<Record<string, unknown>>>;
+  }
+
+  function loadFns(sandbox: Record<string, unknown>): FixerDocFns {
     return vm.runInNewContext(
       [
-        extractStatement("const fixerDocPath = "),
-        extractStatement("const groupCalls = "),
-        "({ fixerDocPath, groupCalls })",
+        extractFn("fixerDocPath"),
+        extractFn("buildGroupCalls"),
+        "({ fixerDocPath, buildGroupCalls })",
       ].join("\n"),
       sandbox,
-    ) as { fixerDocPath: (g: FixGroupLike, k: number) => string; groupCalls: Array<Record<string, unknown>> };
+    ) as FixerDocFns;
   }
 
   /** fixerDocPath 沙箱：真实 fs + 临时 roundDir（产物落盘后 readFileSync 回读断言）。
-   *  groupCalls 语句与 fixerDocPath 一同求值（const 声明即执行 map）——文档渲染
-   *  用例注入空组 + 哨兵 buildFixPrompt（误派发即红），不静默。 */
+   *  写盘经 mustEffect("fs.writeFile", {path, content}) 通道——stub 直接落临时目录。
+   *  文档渲染用例注入空组 + 哨兵 buildFixPrompt（误派发即红），不静默。 */
   function docSandbox(entries: readonly unknown[]): Record<string, unknown> {
     return {
-      fs: { writeFileSync },
+      mustEffect: async (name: string, input: { path?: string; content?: string }) => {
+        if (name !== "fs.writeFile" || typeof input.path !== "string" || typeof input.content !== "string") {
+          throw new Error("unexpected effect in doc sandbox: " + name);
+        }
+        writeFileSync(input.path, input.content, "utf-8");
+        return { path: input.path };
+      },
       roundDir,
       activeEntriesForFix: entries,
       fixGroups: [],
@@ -584,9 +563,9 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
   }
 
   describe("fixerDocPath（fixer 任务文档渲染）", () => {
-    it("路径格式 roundDir/aggregate-4-fixer-<k>.md + 内容与组/条目逐字节一致", () => {
+    it("路径格式 roundDir/aggregate-4-fixer-<k>.md + 内容与组/条目逐字节一致", async () => {
       const { fixerDocPath } = loadFns(docSandbox([ENTRY_FULL]));
-      const p = fixerDocPath({ id: "G8", issueIds: ["MF-1-15"], note: "单条独立：补测" }, 3);
+      const p = await fixerDocPath({ id: "G8", issueIds: ["MF-1-15"], note: "单条独立：补测" }, 3);
       expect(p).toBe(roundDir + "/aggregate-4-fixer-3.md");
       expect(readFileSync(p, "utf-8")).toBe(
         [
@@ -610,49 +589,49 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
       );
     });
 
-    it("note 缺失 → 标题裸组号；severity/title 缺省 → major + 空标题占位", () => {
+    it("note 缺失 → 标题裸组号；severity/title 缺省 → major + 空标题占位", async () => {
       const { fixerDocPath } = loadFns(docSandbox([{ id: "E-1" }]));
-      const body = readFileSync(fixerDocPath({ id: "G1", issueIds: ["E-1"] }, 1), "utf-8");
+      const body = readFileSync(await fixerDocPath({ id: "G1", issueIds: ["E-1"] }, 1), "utf-8");
       expect(body).toContain("# Fixer task G1\n");
       // title 缺省渲染为空串占位（"] " 后跟空标题，e.severity || "major" 兜底）
       expect(body).toContain("- E-1 [major] ");
       expect(body).not.toContain("files:");
     });
 
-    it("files 非数组/空数组省略；evidence/guidance 非字符串或空串省略", () => {
+    it("files 非数组/空数组省略；evidence/guidance 非字符串或空串省略", async () => {
       const { fixerDocPath } = loadFns(docSandbox([
         { id: "E-1", severity: "critical", title: "t", files: [], evidence: "", guidance: 42 },
       ]));
-      const body = readFileSync(fixerDocPath({ id: "G1", issueIds: ["E-1"] }, 1), "utf-8");
+      const body = readFileSync(await fixerDocPath({ id: "G1", issueIds: ["E-1"] }, 1), "utf-8");
       expect(body).toContain("- E-1 [critical] t");
       expect(body).not.toContain("files:");
       expect(body).not.toContain("evidence:");
       expect(body).not.toContain("guidance:");
     });
 
-    it("未知 issueId（activeEntriesForFix 查无）整条过滤；多条目按 issueIds 顺序渲染", () => {
+    it("未知 issueId（activeEntriesForFix 查无）整条过滤；多条目按 issueIds 顺序渲染", async () => {
       const a: FixerDocEntry = { id: "A-1", severity: "major", title: "alpha" };
       const b: FixerDocEntry = { id: "B-2", severity: "minor", title: "beta" };
       const { fixerDocPath } = loadFns(docSandbox([a, b]));
-      const body = readFileSync(fixerDocPath({ id: "G2", issueIds: ["B-2", "GHOST", "A-1"] }, 1), "utf-8");
+      const body = readFileSync(await fixerDocPath({ id: "G2", issueIds: ["B-2", "GHOST", "A-1"] }, 1), "utf-8");
       expect(body).not.toContain("GHOST");
       expect(body.indexOf("- B-2 [minor] beta")).toBeGreaterThan(-1);
       expect(body.indexOf("- B-2 [minor] beta")).toBeLessThan(body.indexOf("- A-1 [major] alpha"));
     });
 
-    it("覆盖写：同 k 重复渲染同路径、以最后一次为准（确定性渲染覆盖陈旧文档）", () => {
+    it("覆盖写：同 k 重复渲染同路径、以最后一次为准（确定性渲染覆盖陈旧文档）", async () => {
       const sandbox = docSandbox([{ id: "OLD-1", severity: "major", title: "stale" }]);
       const { fixerDocPath } = loadFns(sandbox);
-      const p = fixerDocPath({ id: "G1", issueIds: ["OLD-1"] }, 1);
+      const p = await fixerDocPath({ id: "G1", issueIds: ["OLD-1"] }, 1);
       expect(readFileSync(p, "utf-8")).toContain("- OLD-1 [major] stale");
       sandbox.activeEntriesForFix = [{ id: "NEW-1", severity: "major", title: "fresh" }];
-      expect(fixerDocPath({ id: "G1", issueIds: ["NEW-1"] }, 1)).toBe(p);
+      expect(await fixerDocPath({ id: "G1", issueIds: ["NEW-1"] }, 1)).toBe(p);
       expect(readFileSync(p, "utf-8")).toContain("- NEW-1 [major] fresh");
       expect(readFileSync(p, "utf-8")).not.toContain("OLD-1");
     });
   });
 
-  describe("groupCalls（fixer 派发调用组装）", () => {
+  describe("buildGroupCalls（fixer 派发调用组装）", () => {
     const FIX_SCHEMA = { type: "object", marker: "fix-schema" };
 
     function callsSandbox(opts: {
@@ -672,7 +651,6 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
         fixPrompt: "FIX-INSTRUCTIONS",
         commitInstr: "COMMIT-INSTR",
         fixSchema: FIX_SCHEMA,
-        MODEL: "model/x",
         FIX_DEF: opts.fixDef,
         buildFixPrompt: (args: Record<string, unknown>) => {
           captured.push(args);
@@ -682,7 +660,17 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
       return { sandbox, captured };
     }
 
-    it("组→文档→调用一一对应：k 从 1 起、header 含 round/batch/组序、prompt 保序", () => {
+    async function loadGroupCalls(sandbox: Record<string, unknown>): Promise<Array<Record<string, unknown>>> {
+      const { buildGroupCalls } = loadFns(sandbox);
+      return buildGroupCalls(
+        sandbox.round as number,
+        sandbox.batchIndex as number,
+        sandbox.agg as { report_file?: unknown; fixes_caution?: unknown },
+        sandbox.fixGroups as FixGroupLike[],
+      );
+    }
+
+    it("组→文档→调用一一对应：k 从 1 起、header 含 round/batch/组序、prompt 保序", async () => {
       const { sandbox, captured } = callsSandbox({
         fixGroups: [
           { id: "G1", issueIds: ["A-1"], note: "n1" },
@@ -696,7 +684,7 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
         reportFile: "agg.md",
         fixesCaution: ["caution-1"],
       });
-      const { groupCalls } = loadFns(sandbox);
+      const groupCalls = await loadGroupCalls(sandbox);
       expect(groupCalls).toHaveLength(2);
       // map 保序：第 i 个调用的 prompt 来自第 i 次 buildFixPrompt
       expect(groupCalls[0].prompt).toBe("PROMPT-1");
@@ -720,33 +708,34 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
       expect(captured[0].commitInstr).toBe("COMMIT-INSTR");
     });
 
-    it("调用字段：schema 恒等 fixSchema、model=MODEL、name=FIX_DEF.name-<gid>（旧 returnMeta 契约随物种退役）、agent=FIX_DEF.path", () => {
+    it("调用字段：schema 恒等 fixSchema、无 model 声明（引擎 I8 解析）、name=FIX_DEF.name-<gid>（旧 returnMeta 契约随物种退役）、agent=FIX_DEF.path", async () => {
       const { sandbox, captured } = callsSandbox({
         fixGroups: [{ id: "G7", issueIds: ["A-1"] }],
         entries: [{ id: "A-1", severity: "major", title: "alpha" }],
         fixDef: { name: "fxagent", path: "/agents/fx.md" },
       });
-      const { groupCalls } = loadFns(sandbox);
+      const groupCalls = await loadGroupCalls(sandbox);
       expect(groupCalls[0].schema).toBe(FIX_SCHEMA);
-      expect(groupCalls[0].model).toBe("model/x");
+      // B4：$CTX.model 已删，脚本不再向 agent opts 传 DEFAULT 模型（引擎按 I8 四级解析）
+      expect(groupCalls[0].model).toBeUndefined();
       expect(groupCalls[0].returnMeta).toBeUndefined();
       expect(groupCalls[0].agent).toBe("/agents/fx.md");
       expect(groupCalls[0].name).toBe("fxagent-G7");
       expect(captured).toHaveLength(1);
     });
 
-    it("FIX_DEF=null → name 兜底 fix-<gid>，无 agent 键（通用 subagent 路径）", () => {
+    it("FIX_DEF=null → name 兜底 fix-<gid>，无 agent 键（通用 subagent 路径）", async () => {
       const { sandbox } = callsSandbox({
         fixGroups: [{ id: "G1", issueIds: ["A-1"] }],
         entries: [{ id: "A-1", severity: "major", title: "alpha" }],
         fixDef: null,
       });
-      const { groupCalls } = loadFns(sandbox);
+      const groupCalls = await loadGroupCalls(sandbox);
       expect(groupCalls[0].name).toBe("fix-G1");
       expect(Object.prototype.hasOwnProperty.call(groupCalls[0], "agent")).toBe(false);
     });
 
-    it("FIX_DEF 有 name 无 path → 无 agent 键；report_file 非字符串 → reportPath 空串；caution 空/缺失 → []", () => {
+    it("FIX_DEF 有 name 无 path → 无 agent 键；report_file 非字符串 → reportPath 空串；caution 空/缺失 → []", async () => {
       const { sandbox, captured } = callsSandbox({
         fixGroups: [{ id: "G3", issueIds: ["A-1"] }],
         entries: [{ id: "A-1", severity: "major", title: "alpha" }],
@@ -754,7 +743,7 @@ describe("review-fix-loop.js fixerDocPath + groupCalls（fixer 文件总线渲�
         reportFile: 42,
         fixesCaution: [],
       });
-      const { groupCalls } = loadFns(sandbox);
+      const groupCalls = await loadGroupCalls(sandbox);
       expect(groupCalls[0].name).toBe("named-only-G3");
       expect(Object.prototype.hasOwnProperty.call(groupCalls[0], "agent")).toBe(false);
       expect(captured[0].reportPath).toBe("");
@@ -858,8 +847,8 @@ describe("review-fix-loop.js W2 落盘写盘点锚点", () => {
     expect(manifestCall).toContain("mustFixTrajectory");
     // attempt 恒 1（本循环族无 attempt 机制，防覆盖由轮转归档承担——与 zcode 镜像同口径）
     expect(WORKFLOW_SOURCE).toContain("attempt: 1,");
-    // model 取不到 → null（分析侧按模型分层的字段，缺席显式可见）
-    expect(manifestCall).toContain("model: MODEL || null");
+    // model 取不到 → null（脚本无模型通道，$CTX.model 已删；模型事实见引擎 step.started.model）
+    expect(manifestCall).toContain("model: null");
     // baseCommit 用启动期锁定的 base hash（RC-6）
     expect(manifestCall).toContain("baseCommit: lockedBase.hash || \"\"");
     // startedAt 轮转命名规则在 utils 侧（rotateRunJson 用例覆盖冒号换连字符），此处锁

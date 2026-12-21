@@ -1,0 +1,477 @@
+/**
+ * running actor 的 worker 驱动与步骤执行编排（B4 G4-1）。
+ *
+ * 职责：
+ * - 创建并启动 WorkflowWorkerHost（onMessage / onExit 回调交本驱动）；
+ * - worker call 帧处理：opts / effect 校验 → 分配 stepIndex（仅成功形成 step 递增）
+ *   → 回放匹配（已落定步按历史首次落定序释放；frontier attempt+1 重派；新步 attempt=1）
+ *   → 写 step.started → 派发 agent / effect → spill 判定 → 写 step.settled → 回发结果；
+ * - worker return / error / exit 一次性结算（同步闸门 claimSettlement）→ 清理 + 终局通知；
+ * - 迟到帧（closed 后）与在途派发回执一律忽略。
+ *
+ * 不设任何时间窗 / 判死（ADR-0190）；全部推进由 worker 帧、Promise 落定与显式操作驱动。
+ */
+
+import { agentInputHash, effectInputHash } from "../domain/input-hash.ts";
+import { effectiveModelForFrontier } from "../domain/model-resolve.ts";
+import { releaseReplayPrefix } from "../domain/replay-order.ts";
+import type {
+  ModelSelection,
+  SpillRef,
+  Step,
+  StepOutcomeEnvelope,
+  TokenCounters,
+  WorkflowRun,
+} from "../domain/types.ts";
+import { maxSpillPart, spillOutcomeEnvelope } from "../persistence/spill.ts";
+import type { RunMutationContext, RunMutationResult, RunRepository } from "../persistence/run-repository.ts";
+import type { WorkerExitInfo, WorkflowWorkerHostDeps } from "../sandbox/worker-host.ts";
+import type { WorkflowWorkerHost } from "../sandbox/worker-host.ts";
+import type { WorkerOutbound } from "../sandbox/worker-protocol.ts";
+import type { WorkerPayload } from "../sandbox/worker-script-builder.ts";
+import type { WorkflowPorts } from "./ports.ts";
+import type { RunActor } from "./run-actor.ts";
+import {
+  collectSpillRefs,
+  describeError,
+  errorCodeOf,
+  failureEnvelope,
+  normalizeStepEnvelope,
+  parseAgentOpts,
+  type CallPreparation,
+} from "./run-driver-support.ts";
+import {
+  closeAndCleanupActor,
+  finalizeTerminal,
+  settleCompleted,
+  settleFailedWithError,
+} from "./run-settlement.ts";
+
+/** RunDriver 构造依赖。 */
+export interface RunDriverDeps { // oe-exempt:20261221:framework:B4 驱动构造契约（跨层消费类型，单实现常态）
+  repo: RunRepository;
+  ports: WorkflowPorts;
+  actor: RunActor;
+  createWorker: (deps: WorkflowWorkerHostDeps) => WorkflowWorkerHost;
+}
+
+type CallFrame = Extract<WorkerOutbound, { type: "call" }>;
+
+type Allocation =
+  | { type: "noop" }
+  | { type: "dispatch"; stepIndex: number; attempt: number; model: ModelSelection }
+  | { type: "failure_envelope"; envelope: StepOutcomeEnvelope }
+  | { type: "run_failed" };
+
+export class RunDriver {
+  private readonly repo: RunRepository;
+  private readonly ports: WorkflowPorts;
+  private readonly actor: RunActor;
+  private readonly createWorker: (deps: WorkflowWorkerHostDeps) => WorkflowWorkerHost;
+
+  constructor(deps: RunDriverDeps) {
+    this.repo = deps.repo;
+    this.ports = deps.ports;
+    this.actor = deps.actor;
+    this.createWorker = deps.createWorker;
+  }
+
+  /** 创建 worker host 并启动（抛错由调用方按 worker 启动失败结算）。 */
+  startWorker(payload: WorkerPayload): void {
+    const worker = this.createWorker({
+      payload,
+      onMessage: (message) => this.handleMessage(message),
+      onExit: (info) => this.handleExit(info),
+    });
+    this.actor.attachWorker(worker);
+    worker.start();
+  }
+
+  /** 引擎侧 worker 启动失败 / 内部异常时的一次性失败结算（claim 闸门保护）。 */
+  async failRun(error: string): Promise<void> {
+    if (this.actor.closed) return;
+    if (!this.actor.claimSettlement()) return;
+    await settleFailedWithError(this.repo, this.ports, this.actor, error);
+  }
+
+  /** 关闭 actor 并清理资源（幂等；pendingReason 缺省 = 不注销 pending）。 */
+  async closeAndCleanup(pendingReason?: string): Promise<void> {
+    await closeAndCleanupActor(this.repo, this.ports, this.actor, pendingReason);
+  }
+
+  // ── worker 帧处理 ────────────────────────────────────────────────────────
+
+  private handleMessage(message: WorkerOutbound): void {
+    if (this.actor.closed) return;
+    switch (message.type) {
+      case "call":
+        void this.processCall(message);
+        return;
+      case "phase":
+        return;
+      case "log":
+        this.ports.log?.(message.level === "log" ? "info" : message.level, message.message, {
+          runId: this.actor.runId,
+        });
+        return;
+      case "return":
+        this.handleReturn(message.value);
+        return;
+      case "error":
+        this.handleScriptError(message.code, message.message);
+        return;
+      case "call-aborted":
+        this.actor.untrackCall(message.callId);
+        return;
+    }
+  }
+
+  private handleExit(info: WorkerExitInfo): void {
+    const actor = this.actor;
+    if (actor.closed) return;
+    if (!actor.claimSettlement()) return;
+    const error = info.error !== undefined
+      ? `worker_exit: ${info.error}`
+      : `worker_exit: exit code ${info.exitCode}`;
+    void settleFailedWithError(this.repo, this.ports, this.actor, error);
+  }
+
+  private handleReturn(value: unknown): void {
+    const actor = this.actor;
+    if (actor.closed) return;
+    if (!actor.claimSettlement()) return;
+    void settleCompleted(this.repo, this.ports, this.actor, value);
+  }
+
+  private handleScriptError(code: string, message: string): void {
+    const actor = this.actor;
+    if (actor.closed) return;
+    if (!actor.claimSettlement()) return;
+    const error = code === "script_threw" ? message : `${code}: ${message}`;
+    void settleFailedWithError(this.repo, this.ports, this.actor, error);
+  }
+
+  // ── call 帧处理 ──────────────────────────────────────────────────────────
+
+  private postEnvelope(callId: number, envelope: StepOutcomeEnvelope): void {
+    if (this.actor.closed) return;
+    this.actor.workerHost?.postCallResult(callId, envelope);
+  }
+
+  private postFailure(callId: number, code: string, message: string): void {
+    this.postEnvelope(callId, failureEnvelope(code, message));
+  }
+
+  private async processCall(frame: CallFrame): Promise<void> {
+    const actor = this.actor;
+    if (actor.closed) return;
+    const callId = frame.callId;
+    const preparation = this.prepareCall(frame, callId);
+    if (preparation === undefined) return;
+
+    const state: { allocation: Allocation } = { allocation: { type: "noop" } };
+    let result: RunMutationResult | undefined;
+    try {
+      result = await this.repo.mutateActor(actor, (ctx) => {
+        if (actor.closed) return;
+        const stepIndex = actor.callOrdinal;
+        const history = actor.replay?.steps[stepIndex];
+        if (actor.replay !== undefined && history !== undefined) {
+          this.allocateFromHistory(ctx, actor, history, preparation, callId, frame.phase, state);
+          return;
+        }
+        this.allocateNewStep(ctx, actor, stepIndex, preparation, frame.phase, state);
+      });
+    } catch (err) {
+      this.ports.log?.("error", "workflow call allocation failed", {
+        runId: actor.runId,
+        callId,
+        error: describeError(err),
+      });
+      if (!actor.closed) {
+        await this.failRun(`internal_error: ${describeError(err)}`).catch(() => undefined);
+      }
+      return;
+    }
+    if (result === undefined) return;
+    const allocation = state.allocation;
+    if (allocation.type === "failure_envelope") {
+      this.postEnvelope(callId, allocation.envelope);
+      return;
+    }
+    if (allocation.type === "run_failed") {
+      await finalizeTerminal(this.repo, this.ports, actor, result.run, "failed");
+      return;
+    }
+    if (allocation.type === "dispatch") {
+      await this.dispatchAndSettle(callId, preparation, allocation);
+    }
+  }
+
+  private prepareCall(frame: CallFrame, callId: number): CallPreparation | undefined {
+    if (frame.kind === "agent") {
+      const parsed = parseAgentOpts(frame.opts);
+      if (!parsed.ok) {
+        this.postFailure(callId, "invalid_step_opts", parsed.message);
+        return undefined;
+      }
+      try {
+        const hash = agentInputHash({
+          prompt: parsed.opts.prompt,
+          name: parsed.opts.name,
+          ...(parsed.opts.agent !== undefined ? { agent: parsed.opts.agent } : {}),
+          ...(parsed.opts.schema !== undefined ? { schema: parsed.opts.schema } : {}),
+        });
+        return {
+          kind: "agent",
+          opts: parsed.opts,
+          ...(parsed.declared !== undefined ? { declared: parsed.declared } : {}),
+          hash,
+          name: parsed.opts.name,
+        };
+      } catch (err) {
+        this.postFailure(callId, "invalid_step_opts", `agent opts not hashable: ${describeError(err)}`);
+        return undefined;
+      }
+    }
+    if (typeof frame.name !== "string") {
+      this.postFailure(callId, "invalid_step_opts", "effect name must be a string");
+      return undefined;
+    }
+    if (!this.ports.hasEffect(frame.name)) {
+      this.postFailure(callId, "unknown_effect", `unknown effect: ${frame.name}`);
+      return undefined;
+    }
+    try {
+      const hash = effectInputHash({ name: frame.name, input: frame.input });
+      return { kind: "effect", name: frame.name, input: frame.input, hash };
+    } catch (err) {
+      this.postFailure(callId, "invalid_step_opts", `effect input not hashable: ${describeError(err)}`);
+      return undefined;
+    }
+  }
+
+  private allocateFromHistory(
+    ctx: RunMutationContext,
+    actor: RunActor,
+    history: Step,
+    preparation: CallPreparation,
+    callId: number,
+    phase: string | undefined,
+    state: { allocation: Allocation },
+  ): void {
+    const stepIndex = history.stepIndex;
+    const mismatch = this.replayMismatchReason(history, preparation);
+    if (mismatch !== undefined) {
+      ctx.stage({ type: "run.settled", outcome: "failed", error: `replay_mismatch: ${mismatch}` });
+      ctx.commit();
+      state.allocation = { type: "run_failed" };
+      return;
+    }
+    if (history.status === "done" || history.status === "failed") {
+      const replay = actor.replay;
+      const envelope = replay?.envelopes.get(stepIndex);
+      if (replay === undefined || envelope === undefined) {
+        ctx.stage({
+          type: "run.settled",
+          outcome: "failed",
+          error: `replay_unavailable: missing replay envelope for settled step ${stepIndex}`,
+        });
+        ctx.commit();
+        state.allocation = { type: "run_failed" };
+        return;
+      }
+      actor.callOrdinal += 1;
+      replay.callIds.set(stepIndex, callId);
+      const released = releaseReplayPrefix(replay.releaseState, stepIndex);
+      replay.releaseState = released.next;
+      for (const releasedIndex of released.released) {
+        const releasedCallId = replay.callIds.get(releasedIndex);
+        const releasedEnvelope = replay.envelopes.get(releasedIndex);
+        if (releasedCallId === undefined || releasedEnvelope === undefined) continue;
+        replay.callIds.delete(releasedIndex);
+        actor.workerHost?.postCallResult(releasedCallId, releasedEnvelope);
+      }
+      state.allocation = { type: "noop" };
+      return;
+    }
+    if (history.status !== "interrupted") {
+      ctx.stage({
+        type: "run.settled",
+        outcome: "failed",
+        error: `replay_mismatch: historical step ${stepIndex} has unexpected status ${history.status}`,
+      });
+      ctx.commit();
+      state.allocation = { type: "run_failed" };
+      return;
+    }
+    const declared = preparation.kind === "agent" ? preparation.declared : undefined;
+    const model = this.resolveEffectiveModel(ctx.currentRun(), declared);
+    if (!model.ok) {
+      state.allocation = { type: "failure_envelope", envelope: model.envelope };
+      return;
+    }
+    const attempt = history.attempt + 1;
+    ctx.stage({
+      type: "step.started",
+      stepIndex,
+      kind: preparation.kind,
+      attempt,
+      name: preparation.name,
+      ...(phase !== undefined ? { phase } : {}),
+      inputHash: preparation.hash,
+      model: model.model,
+    });
+    ctx.commit();
+    actor.callOrdinal += 1;
+    state.allocation = { type: "dispatch", stepIndex, attempt, model: model.model };
+  }
+
+  private allocateNewStep(
+    ctx: RunMutationContext,
+    actor: RunActor,
+    stepIndex: number,
+    preparation: CallPreparation,
+    phase: string | undefined,
+    state: { allocation: Allocation },
+  ): void {
+    const declared = preparation.kind === "agent" ? preparation.declared : undefined;
+    const model = this.resolveEffectiveModel(ctx.currentRun(), declared);
+    if (!model.ok) {
+      state.allocation = { type: "failure_envelope", envelope: model.envelope };
+      return;
+    }
+    ctx.stage({
+      type: "step.started",
+      stepIndex,
+      kind: preparation.kind,
+      attempt: 1,
+      name: preparation.name,
+      ...(phase !== undefined ? { phase } : {}),
+      inputHash: preparation.hash,
+      model: model.model,
+    });
+    ctx.commit();
+    actor.callOrdinal += 1;
+    state.allocation = { type: "dispatch", stepIndex, attempt: 1, model: model.model };
+  }
+
+  private replayMismatchReason(history: Step, preparation: CallPreparation): string | undefined {
+    if (history.kind !== preparation.kind) {
+      return `step ${history.stepIndex} kind changed: history=${history.kind}, replay=${preparation.kind}`;
+    }
+    if (history.name !== preparation.name) {
+      return `step ${history.stepIndex} name changed: history=${JSON.stringify(history.name)}, replay=${JSON.stringify(preparation.name)}`;
+    }
+    if (history.inputHash !== preparation.hash) {
+      return `step ${history.stepIndex} inputHash changed: history=${history.inputHash}, replay=${preparation.hash}`;
+    }
+    return undefined;
+  }
+
+  private resolveEffectiveModel(
+    run: WorkflowRun,
+    declared: ModelSelection | undefined,
+  ): { ok: true; model: ModelSelection } | { ok: false; envelope: StepOutcomeEnvelope } {
+    let hostDefault: ModelSelection;
+    try {
+      hostDefault = this.ports.resolveModel({ selection: undefined });
+    } catch (err) {
+      return { ok: false, envelope: failureEnvelope("model_unavailable", describeError(err)) };
+    }
+    try {
+      return { ok: true, model: effectiveModelForFrontier(run, declared, hostDefault) };
+    } catch (err) {
+      return { ok: false, envelope: failureEnvelope("model_unavailable", describeError(err)) };
+    }
+  }
+
+  private async dispatchAndSettle(
+    callId: number,
+    preparation: CallPreparation,
+    allocation: Extract<Allocation, { type: "dispatch" }>,
+  ): Promise<void> {
+    const actor = this.actor;
+    if (actor.closed) return;
+    const { stepIndex, attempt, model } = allocation;
+    actor.trackCall({
+      callId,
+      stepIndex,
+      attempt,
+      kind: preparation.kind,
+      name: preparation.name,
+      inputHash: preparation.hash,
+    });
+    const signal = actor.signal;
+    let envelope: StepOutcomeEnvelope;
+    let subagentId: string | undefined;
+    let usage: TokenCounters | undefined;
+    if (preparation.kind === "agent") {
+      try {
+        const dispatched = await this.ports.dispatchAgent({
+          runId: actor.runId,
+          stepIndex,
+          attempt,
+          opts: preparation.opts,
+          model,
+          signal,
+        });
+        envelope = dispatched.envelope;
+        subagentId = dispatched.subagentId;
+        usage = dispatched.usage;
+      } catch (err) {
+        envelope = failureEnvelope(errorCodeOf(err) ?? "dispatch_failed", describeError(err));
+      }
+    } else {
+      try {
+        envelope = await this.ports.runEffect({
+          name: preparation.name,
+          input: preparation.input,
+          idempotencyKey: `${actor.runId}:${stepIndex}`,
+          runId: actor.runId,
+          stepIndex,
+          attempt,
+          workspace: actor.run.spec.workspace,
+          signal,
+        });
+      } catch (err) {
+        envelope = failureEnvelope(errorCodeOf(err) ?? "effect_failed", describeError(err));
+      }
+    }
+    actor.untrackCall(callId);
+    if (actor.closed) return;
+    const normalized = normalizeStepEnvelope(envelope);
+    const outcome = normalized.ok ? "done" : "failed";
+    const holder: { spillFailed: boolean } = { spillFailed: false };
+    const settled = await this.repo.mutateActor(actor, (ctx) => {
+      if (actor.closed) return;
+      let spill: SpillRef | undefined;
+      try {
+        const part = maxSpillPart(actor.runId, collectSpillRefs(actor.events)) + 1;
+        spill = spillOutcomeEnvelope(normalized, { artifactsDir: actor.artifactsDir, runId: actor.runId, part });
+      } catch (err) {
+        ctx.stage({ type: "run.settled", outcome: "failed", error: `spill_write_failed: ${describeError(err)}` });
+        ctx.commit();
+        holder.spillFailed = true;
+        return;
+      }
+      ctx.stage({
+        type: "step.settled",
+        stepIndex,
+        attempt,
+        outcome,
+        ...(spill !== undefined ? { spill } : { result: normalized }),
+        ...(subagentId !== undefined ? { subagentId } : {}),
+        ...(usage !== undefined ? { usage } : {}),
+      });
+      ctx.commit();
+    });
+    if (settled === undefined) return;
+    if (holder.spillFailed) {
+      await finalizeTerminal(this.repo, this.ports, actor, settled.run, "failed");
+      return;
+    }
+    this.postEnvelope(callId, normalized);
+  }
+
+}

@@ -53,7 +53,7 @@
 // ⚠️ workflow2 物种（workflow-redesign F2/F7）：新沙箱单文件契约——零本地 require
 //    （utils 经构建器 @@UTILS@@ 拼缝内联）、恒信封 agent()（{ok, value, error}，
 //    旧 returnMeta/{value,error} 信封契约退役）、7 字段 AgentStepOpts（name 身份键，
-//    旧 description/timeoutMs 退役）、$CTX 承接 runId/model/workspace。
+//    旧 description/timeoutMs 退役）、$CTX 承接 runId/createdAt/workspace（无 model）。
 //
 // ⚠️ 与 main 的 4.0.0 版分叉（merge 时 add/add 冲突，刻意决策记录）：
 //    本版（feat-recursive-optimize）保留——纯函数拆到 review-fix-loop-utils.cjs（vitest 覆盖）、
@@ -108,6 +108,104 @@ function fail(msg) {
   throw new Error("review-fix-loop: " + msg);
 }
 
+// ── 沙箱通道适配（workflow-redesign B4 迁移）───────────────────────────
+// 读类走 worker 注入的只读 facade fs/os/path；写/执行（fs.writeFile/fs.mkdir/
+// fs.rename/git.exec/env.get）必须经 effect(name, input)——宿主 effect 注册表执行并
+// 与会话步检查点共用（同名输入恒等 → 回放 exactly-once）。无时钟/随机/process/require。
+// effect 恒 resolve StepOutcomeEnvelope（{ok:true,value,rawText} | {ok:false,error}）；
+// 失败在 mustEffect 转 throw（调用点语义与旧同步 API 的异常处理一致）。
+async function mustEffect(name, input) {
+  const env = await effect(name, input);
+  if (!env || env.ok !== true) {
+    const err = env && env.error && typeof env.error === "object" ? env.error : undefined;
+    const code = err && typeof err.code === "string" && err.code !== "" ? err.code : "effect_failed";
+    const msg = err && typeof err.message === "string" && err.message !== "" ? err.message : "effect failed";
+    throw new Error(name + " " + code + ": " + msg);
+  }
+  return env.value;
+}
+
+// git 命令统一走 git.exec（argv 数组，无 shell）；非零 exitCode 转带 status/stderr 的
+// Error（带 status/stderr，消费侧形态与旧同步异常一致）。gitQuery 吞错返回空串（分析侧降级）。
+async function gitCmd(args) {
+  const res = await mustEffect("git.exec", { args });
+  const exitCode = res && typeof res.exitCode === "number" ? res.exitCode : 1;
+  const stdout = res && typeof res.stdout === "string" ? res.stdout : "";
+  const stderr = res && typeof res.stderr === "string" ? res.stderr : "";
+  if (exitCode !== 0) {
+    const err = new Error("git " + args.join(" ") + " failed (exit " + exitCode + ")" + (stderr ? ": " + stderr : ""));
+    err.status = exitCode;
+    err.exitCode = exitCode;
+    err.stdout = stdout;
+    err.stderr = stderr;
+    throw err;
+  }
+  return { exitCode, stdout, stderr };
+}
+async function gitStdout(args) {
+  return (await gitCmd(args)).stdout;
+}
+async function gitQuery(args) {
+  try {
+    return (await gitStdout(args)).trim();
+  } catch {
+    return "";
+  }
+}
+
+/** 非抛形态的 git 调用（CmdResult 形状）：失败也返回 exitCode/stdout/stderr。 */
+async function gitCmdSafe(args) {
+  try {
+    return await gitCmd(args);
+  } catch (err) {
+    return {
+      exitCode: typeof err.status === "number" ? err.status : 1,
+      stdout: err.stdout ? String(err.stdout) : "",
+      stderr: err.stderr ? String(err.stderr) : (err.message ? String(err.message) : ""),
+    };
+  }
+}
+
+/** step 显式模型声明只在脚本真的给了模型时进 agent opts（缺省让引擎走 I8 四级解析）。 */
+function withDeclaredModel(opts, model) {
+  return model === undefined ? opts : { ...opts, model };
+}
+
+// ── 确定性时间（静态检查禁时钟：Date.now / new Date / performance.now）──────
+// 唯一时间事实 = 首帧冻结的 $CTX.createdAt（epoch ms）；ISO 串由纯算术生成。
+// 阶段耗时没有脚本侧测量通道：phaseTimings 用确定性占位（起止均取冻结时刻），
+// 真实耗时由引擎步级 startedAt/settledAt 落定。
+const CTX_CREATED_AT = (typeof $CTX.createdAt === "number" && Number.isFinite($CTX.createdAt))
+  ? Math.floor($CTX.createdAt) : 0;
+function isoOf(ms) {
+  const total = typeof ms === "number" && Number.isFinite(ms) ? Math.floor(ms) : 0;
+  const days = Math.floor(total / 86400000);
+  let rem = total - days * 86400000;
+  const hh = Math.floor(rem / 3600000); rem -= hh * 3600000;
+  const mm = Math.floor(rem / 60000); rem -= mm * 60000;
+  const ss = Math.floor(rem / 1000);
+  const milli = rem - ss * 1000;
+  // civil_from_days（Howard Hinnant）：epoch days → proleptic Gregorian y/m/d
+  const z = days + 719468;
+  const era = Math.floor(z / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const y0 = yoe + era * 400;
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const dd = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const mo = mp + (mp < 10 ? 3 : -9);
+  const yy = y0 + (mo <= 2 ? 1 : 0);
+  const p2 = (n) => (n < 10 ? "0" + n : String(n));
+  const p3 = (n) => (n < 10 ? "00" + n : n < 100 ? "0" + n : String(n));
+  const p4 = (n) => (n < 10 ? "000" + n : n < 100 ? "00" + n : n < 1000 ? "0" + n : String(n));
+  return p4(yy) + "-" + p2(mo) + "-" + p2(dd) + "T" + p2(hh) + ":" + p2(mm) + ":" + p2(ss) + "." + p3(milli) + "Z";
+}
+const RUN_CREATED_ISO = isoOf(CTX_CREATED_AT);
+function phaseStamp() {
+  return [CTX_CREATED_AT, CTX_CREATED_AT];
+}
+
 // ── 可测纯函数模块（@@UTILS@@ 内联）───────────────────────
 // 参数校验（白名单，类型校验由 m3 args-validator schema 接管）/批次解析/聚合结果解析/审查指令构建
 // 的纯函数在 review-fix-loop-utils.cjs，
@@ -115,7 +213,8 @@ function fail(msg) {
 // workflow2 新沙箱（workflow-redesign F2 单文件契约）：本地 require 被静态检查拒绝——
 // 纯函数模块经构建器 @@UTILS@@ 拼缝内联进产物（build-review-fix-loop.mjs 读同一
 // utils.cjs，vitest 直载同一实现，双消费零漂移）；模块作用域与脚本顶层合一，
-// 解构加载步骤消失。runId/model/workspace 改由沙箱只读 $CTX 承接（$ARGS 是
+// 解构加载步骤消失。runId/workspace 改由沙箱只读 $CTX 承接（$CTX 形状冻结为
+// {runId, createdAt, workspace}，无 model 字段；$ARGS 是
 // 纯业务入参，引擎不再注入 _runId 内部字段）。
 @@UTILS@@
 
@@ -249,17 +348,16 @@ const FIX_DEF = FIX_AGENT_RAW ? resolveAgentDefs([FIX_AGENT_RAW])[0] : null;
 const maxFixAttempts = coerceInt($ARGS.maxFixAttempts, 2);
 const convergeNewIssues = coerceInt($ARGS.convergeNewIssues, 1);
 const convergeRounds = coerceInt($ARGS.convergeRounds, 2);
-const MODEL = $CTX.model;
-// rfl aggregator 降档（tier-1 6.4，T8）：聚合是机械去重/格式化工作，可降档到便宜
-// 模型。模型路由参考全局/项目 AGENTS.md（当前用户全局有条目：
-// xiaomi-token-plan-cn/mimo-v2.6-flash，thinking 开非 max）；无条目请先与主人确认
-// 并写入 AGENTS.md。缺省回退主模型（行为与现状一致）。
-const AGG_MODEL = resolveAggregatorModel($ARGS.aggregatorModel, MODEL);
+// 模型通道清理：$CTX 形状冻结为 {runId, createdAt, workspace}（旧 $CTX.model 已删）。
+// 缺省不声明 step 模型——引擎按 I8 四级解析（model.overridden > step 显式声明 >
+// spec.initialModel > 宿主缺省）固化到 step.started.model；aggregatorModel 字符串仅在
+// 显式传参时作为 aggregate step 的显式声明（经引擎规范化成 ModelSelection）。
+const AGG_MODEL = resolveAggregatorModel($ARGS.aggregatorModel, undefined);
 
 // base 锁定（RC-6，5.6）：git-diff 场景 run 启动时锁定 base commit，全程用锁定 hash 构造
 // diff 指令，防止 run 期间 base ref 被更新导致各轮 diff 范围不一致。rev-parse 失败（非 git
 // 目录 / ref 不存在）降级用原 ref 并 warn，锁定结果随 state.meta.baseHash 记录。
-const lockedBase = lockReviewBase(targetType, target);
+const lockedBase = await lockReviewBase(targetType, target, gitStdout);
 if (targetType === "git-diff") {
   if (lockedBase.hash) {
     log("Locked review base: " + target + " -> " + lockedBase.hash);
@@ -535,17 +633,26 @@ const fixSchema = {
 
 // ── Per-run isolation: runId-scoped directories ─────────────────────
 
-const fs = require("fs");
-const path = require("path");
-const os = require("os");
-
-const RUN_ID = (typeof $CTX.runId === "string" && $CTX.runId !== "") ? $CTX.runId : "run-" + Date.now();
+// 读通道直接用 worker 注入的只读 facade fs/os/path（无写/执行成员）；写/执行经 effect。
+const RUN_ID = (typeof $CTX.runId === "string" && $CTX.runId !== "") ? $CTX.runId : "run-" + CTX_CREATED_AT;
 // rfl 仪表（tier-1 §6.8/§7.5）：state 持久化迁出 $TMPDIR（系统清理即丢失）——
 // <skill-data>/review-fix-loop/rfl/<repo-slug>/<runId>/（skill-data 根 = ~/.agents/skill-data，
 // SKILL_DATA_DIR env 非空时作根替代）；$TMPDIR 仅作该根不可写时的降级。
 // 旧落点（legacy：$TMPDIR 与 ~/.review-fix-loop/）run 不迁移（易失数据不抢救），
 // loadState 只从新位置读。
-const { root: RUN_ROOT, degraded: RUN_ROOT_DEGRADED } = resolveRunRoot({ runId: RUN_ID, cwd: process.cwd() });
+// env 读取经 env.get effect（脚本无 process.env）；homeDir/tmpDir 来自只读 os facade。
+const SKILL_DATA_DIR_ENV = await mustEffect("env.get", { name: "SKILL_DATA_DIR" });
+const SKILL_DATA_DIR_VALUE = SKILL_DATA_DIR_ENV && typeof SKILL_DATA_DIR_ENV.value === "string"
+  ? SKILL_DATA_DIR_ENV.value : "";
+const { root: RUN_ROOT, degraded: RUN_ROOT_DEGRADED } = await resolveRunRoot({
+  runId: RUN_ID,
+  cwd: $CTX.workspace,
+  homeDir: os.homedir(),
+  tmpDir: os.tmpdir(),
+  exec: gitStdout,
+  mkdir: async (dirPath) => { await mustEffect("fs.mkdir", { path: dirPath, recursive: true }); },
+  env: { SKILL_DATA_DIR: SKILL_DATA_DIR_VALUE },
+});
 if (RUN_ROOT_DEGRADED) {
   log("WARN: skill-data review-fix-loop root not writable, falling back to $TMPDIR: " + RUN_ROOT);
 }
@@ -556,28 +663,21 @@ log("Run directory: " + RUN_ROOT);
 // ── W2 分析产物落盘（skill-data-redesign 设计 §5.1-§5.4）────────────
 // 分析数据是辅助面：写失败 WARN 不终止修复循环（降级 ≠ 吞错，日志照记）；主契约
 // （state.json / return）的写入不在此列，照旧直写。
-function writeAnalysisJson(filePath, value) {
+async function writeAnalysisJson(filePath, value) {
   try {
-    fs.writeFileSync(filePath, JSON.stringify(value, null, 2), "utf-8");
+    await mustEffect("fs.writeFile", { path: filePath, content: JSON.stringify(value, null, 2) });
   } catch (e) {
     log("WARN: failed to write analysis artifact " + filePath + " — " + (e && e.message ? e.message : String(e)));
   }
 }
 
-// run.json（§5.1）git 元数据一次性采集：非 git 目录 / 命令失败 → 空串降级（run 照常，
-// 分析侧按空值过滤）。projectRoot 取 git toplevel（失败回退 cwd）；worktreePath 记
-// 实际工作目录（R4：同项目多 worktree 并行撞名时按它区分 run）。
-function gitQuery(args) {
-  try {
-    return require("child_process").execFileSync("git", args, { encoding: "utf-8", timeout: 10_000 }).trim();
-  } catch {
-    return "";
-  }
-}
-const RUN_WORKTREE_PATH = process.cwd();
-const RUN_PROJECT_ROOT = gitQuery(["rev-parse", "--show-toplevel"]) || RUN_WORKTREE_PATH;
-const RUN_BRANCH = gitQuery(["rev-parse", "--abbrev-ref", "HEAD"]);
-const RUN_HEAD_COMMIT = gitQuery(["rev-parse", "HEAD"]);
+// run.json（§5.1）git 元数据一次性采集（gitQuery 定义在顶部 helper 段）：非 git 目录 /
+// 命令失败 → 空串降级（run 照常，分析侧按空值过滤）。projectRoot 取 git toplevel
+// （失败回退工作目录）；worktreePath 记实际工作目录（$CTX.workspace）。
+const RUN_WORKTREE_PATH = typeof $CTX.workspace === "string" ? $CTX.workspace : "";
+const RUN_PROJECT_ROOT = (await gitQuery(["rev-parse", "--show-toplevel"])) || RUN_WORKTREE_PATH;
+const RUN_BRANCH = await gitQuery(["rev-parse", "--abbrev-ref", "HEAD"]);
+const RUN_HEAD_COMMIT = await gitQuery(["rev-parse", "HEAD"]);
 
 // ── Startup fail-fast: validate agent ref paths exist (ADR-0003 D6) ─
 // 启动期校验所有 batchN/fixAgent 路径存在，不存在立即报错（带 location 恢复指引），
@@ -613,8 +713,9 @@ validateAgentPaths(startupDefs);
 function freshState() {
   return {
     meta: {
-      runId: RUN_ID, workspace: $CTX.workspace || "", model: MODEL || "(default)",
-      targetType, target, batches: BATCHES, startedAt: new Date().toISOString(),
+      // 脚本无模型通道：run 级模型事实由引擎 step.started.model 承载（旧 $CTX.model 已删）
+      runId: RUN_ID, workspace: $CTX.workspace || "", model: "(default)",
+      targetType, target, batches: BATCHES, startedAt: RUN_CREATED_ISO,
     },
     agentStatus: {},
     fixCount: 0,
@@ -654,18 +755,18 @@ function loadState() {
 // 主循环初始化后，TDZ 不触发）。CLI list/stats 的终止原因数据源。
 let terminated = "clean";
 
-function saveState(state) {
+async function saveState(state) {
   // rfl 仪表：terminated 随每次落盘快照（结构化终止路径设值后即 saveState）
   if (state.meta) state.meta.terminated = terminated;
   const tmp = STATE_FILE + ".tmp";
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-  fs.renameSync(tmp, STATE_FILE);
+  await mustEffect("fs.writeFile", { path: tmp, content: JSON.stringify(state, null, 2) });
+  await mustEffect("fs.rename", { from: tmp, to: STATE_FILE });
 }
 
 // ── rfl 仪表（tier-1 §7.3）：calls[] 采集 + phaseTimings ───────────
 // 每次 agent() 调用记录资源与耗时；数据源 = 恒信封（StepOutcomeEnvelope）的 usage/durationMs/
 // sessionId（引擎透传；缺字段时 usage 键省略（undefined）、durationMs
-// 落 null——phase 级耗时由 phaseTimings 覆盖）。
+// 落 null——phase 级耗时由 phaseTimings 占位（真实耗时见引擎步级 startedAt/settledAt））。
 function recordCall(entry) {
   if (!Array.isArray(state.calls)) state.calls = [];
   state.calls.push(entry);
@@ -833,13 +934,10 @@ function buildScopedReviewCall(base, def, header, round, max, roundDir, batchInd
 
 // git diff --numstat → diff 形态（planReviewerOrder 漂移者打分数据源）。探测失败
 // 返回 null 降级默认池序——调度优化不携带终止语义，探测本身也不该炸 run。
-function probeDiffStats(baseRef) {
+async function probeDiffStats(baseRef) {
   try {
-    const out = require("child_process").execSync(
-      "git diff --numstat " + baseRef + "...HEAD",
-      { encoding: "utf-8", timeout: 10_000 },
-    );
-    return parseDiffStats(out);
+    const res = await gitCmd(["diff", "--numstat", baseRef + "...HEAD"]);
+    return parseDiffStats(res.stdout);
   } catch {
     return null;
   }
@@ -851,11 +949,11 @@ function buildReviewCall(def, round, max, batchIndex, roundDir, scoped) {
     ? "\nPrior batch reports (optional context): " + RUN_ROOT + "/batch-*/  (use read)"
     : "";
   const base = {
-    model: MODEL,
     schema: reviewerSchema,
     // 新沙箱 7 字段 AgentStepOpts：name 是成员身份键（同 run 同名在途互斥）——
     // 旧引擎的 description/timeoutMs/returnMeta 契约已随物种迁移退役（信封恒返，
-    // 失败以 ok:false 表达；任务级墙钟违 ADR-0190 已废除）。
+    // 失败以 ok:false 表达；任务级墙钟违 ADR-0190 已废除）。model 不再由脚本声明，
+    // 由引擎按 I8 解析（$CTX.model 已删）。
     name: def.name,
   };
 
@@ -941,7 +1039,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
 
     phase("Review");
     const roundDir = RUN_ROOT + "/batch-" + batchIndex + "/round-" + round;
-    fs.mkdirSync(roundDir, { recursive: true });
+    await mustEffect("fs.mkdir", { path: roundDir, recursive: true });
 
     let active = defs.filter((def) => !(skipCleanAgents && cleanNames.has(def.name)));
     let scopedClean = new Set(); // recheckAfterFix 重派时：上一轮 clean 的 agent 本轮走限定 prompt
@@ -976,7 +1074,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     if (targetType === "git-diff") {
       // 变量名避开 plan/analysis 等 agent()-返回值检查模式（builtin-workflows-structure
       // U2 按变量名文本扫描 null-guard）——本返回值来自纯函数恒非 null
-      const dispatchPlan = planReviewerOrder(active, probeDiffStats(lockedBase.base));
+      const dispatchPlan = planReviewerOrder(active, await probeDiffStats(lockedBase.base));
       active = dispatchPlan.order;
       log("  dispatch plan: slow=[" + dispatchPlan.slowBatch.map((d) => d.name).join(", ")
         + "] fast=[" + dispatchPlan.fastBatch.map((d) => d.name).join(", ") + "] (" + dispatchPlan.note + ")");
@@ -988,8 +1086,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     // W2 §5.1 mustFixTrajectory 数据源：本轮 critical 计数（聚合成功后更新；未聚合轮
     // 保持 null = 未知非 0，与 batchRounds 的 mustFix: null 同一诚实口径）
     let roundCritical = null;
-    const reviewT0 = Date.now();
-    // 轮级结果容器声明前置：fail-fast catch（结构化终判）在消费循环之前执行，
+        // 轮级结果容器声明前置：fail-fast catch（结构化终判）在消费循环之前执行，
     // 引用 agentRoundResults 不能落在声明之后（TDZ → 脚本错误 → 重试矩阵）。
     const reviewResults = [];
     const agentRoundResults = [];
@@ -1011,10 +1108,10 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         // 未知而非 0（null，消费侧 ?? "-" 兜底）；agents 为已收敛 chunk 的空集（消费循环
         // 未进入），aggregate/fix 相位 null 是如实采集（未到达）。同 chunk 已成功的调用
         // 结果随收敛丢弃（在跑的跑完丢弃是 fail-fast 已接受取舍）。
-        phaseTimings.review = [reviewT0, Date.now()];
+        phaseTimings.review = phaseStamp();
         batchRounds.push({ round, mustFix: null, suggestion: null, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-        saveState(state);
+        await saveState(state);
         terminated = "review-failure";
         finalMessage = "Batch " + batchIndex + " round " + round + ": 审查 agent 调用失败 " + (e && e.failedLabel ? e.failedLabel : "")
           + " — " + (e && e.message ? e.message : String(e)) + REVIEWER_RECOVERY_HINT;
@@ -1023,12 +1120,12 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       }
     }
     if (terminated === "review-failure") break; // 已结构化终止，退出 round 循环（MF-3）
-    phaseTimings.review = [reviewT0, Date.now()];
+    phaseTimings.review = phaseStamp();
     // rfl 仪表：本轮全部 reviewer 调用落 calls[]（allRaw 与 calls 一一对应，Promise.all 保序语义）
     for (let i = 0; i < allRaw.length; i++) {
       recordCall(buildCallRecord({
         batch: batchIndex, round, role: "reviewer",
-        name: active[i].name, model: calls[i].model,
+        name: active[i].name,
         prompt: calls[i].prompt,
         promptMode: scopedClean.has(active[i].name) ? "scoped" : "full",
         meta: allRaw[i],
@@ -1057,7 +1154,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
           const retryRaw = await failFastAgent(retryCall, active[i].name + "-retry");
           recordCall(buildCallRecord({
             batch: batchIndex, round, role: "reviewer",
-            name: active[i].name, model: calls[i].model,
+            name: active[i].name,
             prompt: retryCall.prompt,
             promptMode: scopedClean.has(active[i].name) ? "scoped" : "full",
             meta: retryRaw,
@@ -1074,7 +1171,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         const reportPath = resolveReviewReportPath(parsed, roundDir, active[i].report);
         if (reportPath && !(parsed.report_file && parsed.report_file.trim())) {
           try {
-            fs.writeFileSync(reportPath, parsed.report_content || "", "utf-8");
+            await mustEffect("fs.writeFile", { path: reportPath, content: parsed.report_content || "" });
             parsed.report_file = reportPath;
           } catch (e) {
             log("WARN: failed to write report_content to " + reportPath + " — " + e.message);
@@ -1114,7 +1211,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         // F3：聚合未发生，mustFix/suggestion 未知非 0（null，消费侧 ?? "-" 兜底）。
         batchRounds.push({ round, mustFix: null, suggestion: null, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-        saveState(state);
+        await saveState(state);
         terminated = "review-failure";
         finalMessage = "Batch " + batchIndex + " round " + round + ": 审查 agent 结果无效（缺 must_fix） " + active[i].name + " raw=" + JSON.stringify(envValue(raw)).slice(0, 400) + REVIEWER_RECOVERY_HINT;
         batchIndex = BATCHES.length + 1; // 终止外层循环
@@ -1128,7 +1225,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     // 落盘（外层 {round, problems}、元素 {ref, level, title}，与 tech-review-loop 既有
     // 形同构；level 词表随族 = critical|major|minor）。申报可选项，缺失 → []（产出量
     // 0 也是合法分析数据）；多 reviewer 扁平合并，全部 clean 轮照写。
-    writeAnalysisJson(
+    await writeAnalysisJson(
       roundDir + "/problems.json",
       buildProblemsDoc(round, reviewResults.flatMap((r) => (Array.isArray(r.problems) ? r.problems : []))),
     );
@@ -1156,7 +1253,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       if (cleanStuck.stuck) {
         batchRounds.push({ round, mustFix: 0, suggestion: reviewResults.reduce((a, r) => a + (r.suggestion ?? 0), 0), agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-        saveState(state);
+        await saveState(state);
         terminated = "stuck";
         finalMessage = "Batch " + batchIndex + " round " + round + ": 全员 clean 但清单问题 " + cleanStuck.stuckIds.join(", ")
           + " 连续 " + stuckThreshold + " 轮未收敛（clean 轮对账判定）。残留: "
@@ -1174,22 +1271,22 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
           .map(([id]) => id).join(", ");
         log("All agents reported clean but ledger has unresolved issue(s): " + residueIds + " — continuing to reconcile.");
         batchRounds.push({ round, mustFix: 0, suggestion: reviewResults.reduce((a, r) => a + (r.suggestion ?? 0), 0), agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
-        saveState(state);
+        await saveState(state);
         cleanNames.clear();
         continue;
       }
       batchRounds.push({ round, mustFix: 0, suggestion: reviewResults.reduce((a, r) => a + (r.suggestion ?? 0), 0), agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
-      saveState(state);
+      await saveState(state);
       batchClean = true;
       break;
     }
 
     // ── Aggregate（内置 prompt，不依赖任何 agent.md） ─────────
     // rfl T7/T8：prevFixResult 作打分材料（R2+ 聚合给上轮 fix 打 LLM 三维度分）；
-    // model 用 AGG_MODEL（可降档参数，缺省 = 主模型，行为与现状一致）。
+    // model 只在 aggregatorModel 显式传参时作为 aggregate step 声明（引擎规范化）；缺省不声明，
+    // 由引擎按 I8 四级解析（与 reviewer/fixer 同口径）。
     phase("Aggregate");
-    const aggT0 = Date.now();
-    const aggPrompt = buildAggregatorPrompt({
+        const aggPrompt = buildAggregatorPrompt({
       header: "Batch " + batchIndex + "/" + BATCHES.length + " Round " + round + "/" + maxRounds + " — AGGREGATE REVIEWS",
       round, max: maxRounds, roundDir,
       reviewResults,
@@ -1206,13 +1303,12 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
           ].filter(Boolean).slice(-50)
         : [],
     });
-    let aggRaw = await agent({
+    let aggRaw = await agent(withDeclaredModel({
       prompt: aggPrompt,
-      model: AGG_MODEL,
       schema: aggregatorSchema,
       name: "aggregate",
-    });
-    phaseTimings.aggregate = [aggT0, Date.now()];
+    }, AGG_MODEL));
+    phaseTimings.aggregate = phaseStamp();
     recordCall(buildCallRecord({
       batch: batchIndex, round, role: "aggregator", name: "aggregate",
       model: AGG_MODEL, prompt: aggPrompt, promptMode: null, meta: aggRaw,
@@ -1248,12 +1344,11 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
           + "\n\n[RETRY] Your previous response was judged invalid (reason: " + retryReason
           + "). Re-output ONLY a valid response matching the required schema. If your aggregated report is already written, keep it unchanged and just return the valid structured response.";
       }
-      aggRaw = await agent({
+      aggRaw = await agent(withDeclaredModel({
         prompt: retryPrompt,
-        model: AGG_MODEL,
         schema: aggregatorSchema,
         name: "aggregate",
-      });
+      }, AGG_MODEL));
       recordCall(buildCallRecord({
         batch: batchIndex, round, role: "aggregator", name: "aggregate",
         model: AGG_MODEL, prompt: retryPrompt, promptMode: null, meta: aggRaw,
@@ -1275,7 +1370,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       // 非 0（null，消费侧 ?? "-" 兜底，不误读为 clean 轮）。
       batchRounds.push({ round, mustFix: null, suggestion: null, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
       state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-      saveState(state);
+      await saveState(state);
       terminated = "aggregator-failure";
       if (ledgerDefect) {
         finalMessage = "Batch " + batchIndex + " round " + round + ": aggregator " + ledgerDefect.channel
@@ -1304,7 +1399,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     // W2 §5.3：聚合产物结构化落盘——从聚合 agent 的既有结构化返回确定性序列化
     //（非 agent 手写第二产物；issues 含 sourceRefs 申报（缺省 []，元素 {round, ref}），
     // verdict 沿用 adjudication 词表；aggregated.md 保留人读，两者同源不做互校）。
-    writeAnalysisJson(roundDir + "/aggregated.json", buildAggregatedDoc(agg, { round, batch: batchIndex }));
+    await writeAnalysisJson(roundDir + "/aggregated.json", buildAggregatedDoc(agg, { round, batch: batchIndex }));
     // 最近一次聚合报告路径：all-clean 轮不聚合（round-1
     // 目录无 aggregated.md），残留 continue 后下轮对账段需回溯到最近存在的报告。
     state.lastAggPath = (typeof agg?.report_file === "string" && agg.report_file.trim()) || (roundDir + "/aggregated.md");
@@ -1545,7 +1640,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       log("Stuck: issue(s) not converging for " + stuckThreshold + " rounds: " + stuckIds + ". Stopping.");
       batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
       state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-      saveState(state);
+      await saveState(state);
       terminated = "stuck";
       finalMessage = "Batch " + batchIndex + " round " + round + ": 问题 " + stuckIds + " 连续 " + stuckThreshold + " 轮未收敛。残留: "
         + (state.knownRemaining && state.knownRemaining.length ? state.knownRemaining.join("; ") : "无 deferred");
@@ -1567,7 +1662,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         log("Needs redesign: " + ids + " not converging after " + maxFixAttempts + " fix attempts. Stopping.");
         batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-        saveState(state);
+        await saveState(state);
         terminated = "needs-redesign";
         finalMessage = "Batch " + batchIndex + " round " + round + ": 问题 " + historySummary + " 经 " + maxFixAttempts
           + " 次修复仍未收敛，属于需要重新设计而非继续补丁的结构性问题，请人工介入。残留: "
@@ -1602,7 +1697,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
           .map(([id]) => id);
         log("Converged: new findings <= " + convergeNewIssues + " for " + convergeRounds + " rounds. Batch " + batchIndex + " done, proceeding to next batch.");
         batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
-        saveState(state);
+        await saveState(state);
         terminated = "converged";
         finalMessage = "Batch " + batchIndex + " round " + round + ": 新发现率收敛（连续 " + convergeRounds
           + " 轮新问题 ≤" + convergeNewIssues + "）。残留: "
@@ -1633,7 +1728,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
           .map(([id]) => id).join(", ");
         log("All downgraded this round but ledger has unresolved issue(s): " + residueIds + " — skipping fix stage, continuing to reconcile.");
         batchRounds.push({ round, mustFix: 0, suggestion: reviewResults.reduce((a, r) => a + (r.suggestion ?? 0), 0), agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
-        saveState(state);
+        await saveState(state);
         continue;
       }
       log("All reviewer must-fix entries adjudicated down this round — no active fix queue, skipping fix stage.");
@@ -1658,7 +1753,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         if (agg.must_fix_ids && a.must_fix > 0) recordAgentClean(state, a.name, batchIndex);
       }
       batchRounds.push({ round, mustFix: 0, suggestion: reviewResults.reduce((a, r) => a + (r.suggestion ?? 0), 0), agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
-      saveState(state);
+      await saveState(state);
       batchClean = true;
       break;
     }
@@ -1667,9 +1762,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     phase("Fix");
     let prevHead = "";
     try {
-      prevHead = require("child_process").execSync(
-        "git rev-parse HEAD", { encoding: "utf-8", timeout: 10_000 }
-      ).trim();
+      prevHead = (await gitStdout(["rev-parse", "HEAD"])).trim();
     } catch {
       // 非 git 项目（如纯文档目录）：prevHead 为空，跳过 modifiedFiles 统计
     }
@@ -1709,7 +1802,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     // must_fix_ids schema 数据确定性渲染（覆盖写）——aggregator 的 groups 可能经
     // reconcileGroups 合并/补漏（组号与 LLM 自写的文档会错位），脚本渲染保证文档与
     // 派发组严格一致；合并后的 guidance 随文档直达 fixer。
-    const fixerDocPath = (g, k) => {
+    async function fixerDocPath(g, k) {
       const docPath = roundDir + "/aggregate-4-fixer-" + k + ".md";
       const issueObjs = g.issueIds
         .map((id) => activeEntriesForFix.find((e) => e.id === id))
@@ -1736,28 +1829,38 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         "All severity levels in scope; only minor may be deferred (with a concrete reason).",
         "self_check per fix: one grep command + the expected result.",
       );
-      fs.writeFileSync(docPath, body.join("\n"), "utf-8");
+      // 写盘走 effect（fs.writeFile 恒幂等覆盖，确定性输入 = docPath + 正文）
+      await mustEffect("fs.writeFile", { path: docPath, content: body.join("\n") });
       return docPath;
-    };
+    }
 
-    const fixT0 = Date.now();
-    const groupCalls = fixGroups.map((g, gi) => ({
-      prompt: buildFixPrompt({
-        header: "Fix round " + round + " (batch " + batchIndex + ", group " + g.id + "/" + fixGroups.length + ")",
-        groupDocPath: fixerDocPath(g, gi + 1),
-        reportPath: typeof agg?.report_file === "string" ? agg.report_file : "",
-        fixPrompt,
-        commitInstr,
-        caution: agg.fixes_caution && agg.fixes_caution.length ? agg.fixes_caution : [],
-      }),
-      schema: fixSchema,
-      // S4：fixAgent = agentRef 路径（主线程按路径加载 + frontmatter model 传播）；
-      // 未传保持现状（通用 subagent + 内联 fixPrompt）。
-      model: MODEL,
-      name: ((FIX_DEF && FIX_DEF.name) || "fix") + "-" + g.id,
-      // 不限时（ADR-0190：任务级墙钟已废除；带写操作可能很久，挂死由用户手动停止收终）。
-      ...(FIX_DEF && FIX_DEF.path ? { agent: FIX_DEF.path } : {}),
-    }));
+    async function buildGroupCalls(callRound, callBatchIndex, callAgg, callFixGroups) {
+      const calls = [];
+      // 串行渲染文档（每次 fs.writeFile 一个 effect step，顺序确定 = 组序）
+      for (let gi = 0; gi < callFixGroups.length; gi++) {
+        const g = callFixGroups[gi];
+        const groupDocPath = await fixerDocPath(g, gi + 1);
+        calls.push({
+          prompt: buildFixPrompt({
+            header: "Fix round " + callRound + " (batch " + callBatchIndex + ", group " + g.id + "/" + callFixGroups.length + ")",
+            groupDocPath,
+            reportPath: typeof callAgg?.report_file === "string" ? callAgg.report_file : "",
+            fixPrompt,
+            commitInstr,
+            caution: callAgg.fixes_caution && callAgg.fixes_caution.length ? callAgg.fixes_caution : [],
+          }),
+          schema: fixSchema,
+          // S4：fixAgent = agentRef 路径（主线程按路径加载 + frontmatter model 传播）；
+          // 未传保持现状（通用 subagent + 内联 fixPrompt）。模型不声明（引擎 I8 解析）。
+          name: ((FIX_DEF && FIX_DEF.name) || "fix") + "-" + g.id,
+          // 不限时（ADR-0190：任务级墙钟已废除；带写操作可能很久，挂死由用户手动停止收终）。
+          ...(FIX_DEF && FIX_DEF.path ? { agent: FIX_DEF.path } : {}),
+        });
+      }
+      return calls;
+    }
+
+    const groupCalls = await buildGroupCalls(round, batchIndex, agg, fixGroups);
     // 分批并行（FIXER_CONCURRENCY 组一批，批间串行）；fixRaws 与 groupCalls 一一对应。
     // fail-fast（B2）：Promise.all + failFastAgent——第一个结构化失败立即收敛进 catch
     // 落 fix-failure 终判，后续批不再派发（不等全批跑完）。
@@ -1773,10 +1876,10 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         // 结构化终止（MF-3）：与 review 路径同语义——结构化返回是必须满足的前提，
         // 不再按 F-1 前缀分诊降级（弱格式降级通道已整体拆除）。改动在工作区的组
         //（已跑完/在跑的组）如实提示接管动作。
-        phaseTimings.fix = [fixT0, Date.now()];
+        phaseTimings.fix = phaseStamp();
         batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-        saveState(state);
+        await saveState(state);
         terminated = "fix-failure";
         finalMessage = "Batch " + batchIndex + " round " + round + ": fix agent 调用失败 (" + (e && e.failedLabel ? e.failedLabel : "") + ") — " + (e && e.message ? e.message : String(e))
           + "；部分组改动可能已留在工作区（未提交），恢复动作：git status 检查后手动 add+commit 或重跑 workflow";
@@ -1785,11 +1888,11 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       }
     }
     if (terminated === "fix-failure") break; // 已结构化终止，退出 round 循环（MF-3）
-    phaseTimings.fix = [fixT0, Date.now()];
+    phaseTimings.fix = phaseStamp();
     for (let i = 0; i < fixRaws.length; i++) {
       recordCall(buildCallRecord({
         batch: batchIndex, round, role: "fixer",
-        name: groupCalls[i].name, model: MODEL, prompt: groupCalls[i].prompt, promptMode: null, meta: fixRaws[i],
+        name: groupCalls[i].name, prompt: groupCalls[i].prompt, promptMode: null, meta: fixRaws[i],
       }));
     }
 
@@ -1806,7 +1909,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         log("Fix agent result invalid (" + groupCalls[gi].name + "), stopping.");
         batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-        saveState(state);
+        await saveState(state);
         terminated = "fix-failure";
         finalMessage = "Batch " + batchIndex + " round " + round + ": fix agent 结果无效 (" + groupCalls[gi].name + ")"
           + "；部分组改动可能已留在工作区（未提交），恢复动作：git status 检查后手动 add+commit 或重跑 workflow";
@@ -1856,7 +1959,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       log("ES3 violation: " + JSON.stringify(es3Violations));
       batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
       state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-      saveState(state);
+      await saveState(state);
       terminated = "fix-failure";
       finalMessage = "Batch " + batchIndex + " round " + round + ": " + parts.join("; ")
         + "（本轮各组在途编辑已留在工作区未提交，接管前先 git status 盘点）";
@@ -1874,7 +1977,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
 
     // 统一 commit（并行 fixer 不各自 commit——争 git index 锁 + 显式路径互相污染）：
     // 全部组完成后，收集 fixes 的 affected_files 汇总去重，显式路径 add + 单次 commit。
-    // execFileSync 数组参数（路径是 LLM 产出，禁拼 shell 字符串防注入）；计划构造
+    // git.exec 只收 argv 数组（路径是 LLM 产出，禁拼 shell 字符串防注入）；计划构造
     //（trim/去重/空串过滤/存在性过滤/"--" 分隔符 argv/失败外的 message 格式）在
     // planUnifiedCommit 可测纯函数（MF-1-1 抽测——本块曾零测试覆盖且真实运行失败过）。
     if (autoCommit) {
@@ -1888,8 +1991,8 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         }
       } else {
         try {
-          require("child_process").execFileSync("git", commitPlan.addArgs, { stdio: "pipe", timeout: 30_000 });
-          require("child_process").execFileSync("git", commitPlan.commitArgs, { encoding: "utf-8", timeout: 60_000 });
+          await gitCmd(commitPlan.addArgs);
+          await gitCmd(commitPlan.commitArgs);
           log("Unified commit (" + commitPlan.stagePaths.length + " files): " + commitPlan.commitMsg);
         } catch (e) {
           // 提交前自动检查（pre-commit hook）拦截 → 环境恢复 agent 读报错、执行报错写明的
@@ -1912,7 +2015,6 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
                 "报错输出：" + errMsg.slice(0, 4000),
               ].join("\n"),
               name: "commit-env-fix-b" + batchIndex + "-r" + round,
-              model: MODEL,
             });
             const envText = envValue(envRaw);
             envNote = typeof envText === "string" ? envText : "";
@@ -1922,8 +2024,8 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
             log(envNote);
           }
           try {
-            require("child_process").execFileSync("git", commitPlan.addArgs, { stdio: "pipe", timeout: 30_000 });
-            require("child_process").execFileSync("git", commitPlan.commitArgs, { encoding: "utf-8", timeout: 60_000 });
+            await gitCmd(commitPlan.addArgs);
+            await gitCmd(commitPlan.commitArgs);
             log("Unified commit succeeded after env fix (" + commitPlan.stagePaths.length + " files): " + commitPlan.commitMsg);
           } catch (e2) {
             const stderrText2 = e2 && e2.stderr ? String(e2.stderr).trim() : "";
@@ -1933,8 +2035,8 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
             //    路线 B 的 pi 形态适配）：env 恢复重跑仍败 = 恢复需改仓库内文件——派补修 agent
             //    按报错原文补全 → git status 快照差集对账 → 显式路径 add → 重跑同一 commit 计划，
             //    上限 MAX_COMMIT_REPAIRS 次；终态信息全集（buildRepairFailureMessage）。
-            //    execFileSync 异常统一包 CmdResult（exitCode 取 e.status，非零缺失按 1——
-            //    spawn 类异常无 status）。补修 agent 走 ajv schema（平台校验+parse），
+            //    git.exec 非零 exitCode / 启动失败统一包 CmdResult（gitCmdSafe：exitCode 取 exit 码，
+            //    缺失按 1）。补修 agent 走 ajv schema（平台校验+parse），
             //    失败信封转 undefined 统一进 isValidRepairReport 校验路径。
             const MAX_COMMIT_REPAIRS = 2;
             const commitRepairSchema = {
@@ -1946,27 +2048,16 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
               required: ["repairedFiles", "note"],
               additionalProperties: false,
             };
-            const runGit = (args, timeoutMs) => {
-              try {
-                const out = require("child_process").execFileSync("git", args, { stdio: "pipe", encoding: "utf-8", timeout: timeoutMs });
-                return { exitCode: 0, stdout: typeof out === "string" ? out : String(out ?? ""), stderr: "" };
-              } catch (err) {
-                return {
-                  exitCode: typeof err.status === "number" ? err.status : 1,
-                  stdout: err.stdout ? String(err.stdout) : "",
-                  stderr: err.stderr ? String(err.stderr) : (err.message ? String(err.message) : ""),
-                };
-              }
-            };
+            const runGit = (args) => gitCmdSafe(args);
             const repairOutcome = await contentRepairLoop({
               roundLabel: "Batch " + batchIndex + " round " + round,
               maxRepairs: MAX_COMMIT_REPAIRS,
               initialErr: errMsg2.slice(0, 4000),
               initialExitCode: typeof e2.status === "number" ? e2.status : 1,
-              retryCommit: () => runGit(commitPlan.commitArgs, 7_200_000), // 2026-10-26 用户裁决：commit 带 pre-commit 钩子，原 60s 必炸
-              stageFiles: (ps) => runGit(["add", "--", ...ps], 7_200_000),
-              dirtyPaths: () => {
-                const st = runGit(["status", "--porcelain"], 7_200_000);
+              retryCommit: () => runGit(commitPlan.commitArgs),
+              stageFiles: (ps) => runGit(["add", "--", ...ps]),
+              dirtyPaths: async () => {
+                const st = await runGit(["status", "--porcelain"]);
                 if (st.exitCode !== 0) {
                   throw new Error("git status --porcelain 失败（exit " + st.exitCode + "）: " + st.stderr);
                 }
@@ -1976,7 +2067,6 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
                 agent({
                   prompt,
                   name: "commit-content-fix-b" + batchIndex + "-r" + round + "-a" + attemptNo,
-                  model: MODEL,
                   schema: commitRepairSchema,
                 }).then((raw) => {
                   const v = envValue(raw);
@@ -1987,7 +2077,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
             if (repairOutcome.outcome !== "repaired") {
               batchRounds.push({ round, mustFix, suggestion, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
               state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
-              saveState(state);
+              await saveState(state);
               terminated = "fix-failure";
               finalMessage = "Batch " + batchIndex + " round " + round + ": " + buildRepairFailureMessage(repairOutcome, envNote.slice(-200));
               batchIndex = BATCHES.length + 1;
@@ -2080,7 +2170,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     // fixed|not-fixed|disputed|regressed，由 fix 完成后的清单态映射（全量快照，
     // 与 zcode 镜像同构）；issueId = 清单键（跨轮稳定身份）。
     // 写盘点在清单状态写入（fix-attempted/deferred/disputed）全部完成后。
-    writeAnalysisJson(
+    await writeAnalysisJson(
       roundDir + "/result.json",
       buildRoundReconciliation(fixResult, state.issues, fixIdMap),
     );
@@ -2097,9 +2187,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     let modifiedFiles = [];
     if (prevHead) {
       try {
-        const out = require("child_process").execSync(
-          "git diff --name-only " + prevHead, { encoding: "utf-8", timeout: 10_000 }
-        ).trim();
+        const out = (await gitStdout(["diff", "--name-only", prevHead])).trim();
         modifiedFiles = out ? out.split("\n") : [];
       } catch { /* empty */ }
     }
@@ -2107,7 +2195,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     // M4: 批内即时字段——下轮 scoped 分支（recheckAfterFix=true）从
     // state.lastModifiedFiles 读本批 fix 的真实改动文件（git 实测兜底）
     state.lastModifiedFiles = modifiedFiles;
-    saveState(state);
+    await saveState(state);
 
     log("Fixed " + fixedCount + " issue(s). Total: " + totalFixed + ". Modified " + modifiedFiles.length + " file(s). Continuing...");
   }
@@ -2130,11 +2218,11 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       + (remainingIds.length ? remainingIds.join(", ") : "(issues 未追踪)")
       + (state.knownRemaining && state.knownRemaining.length ? "；deferred: " + state.knownRemaining.join("; ") : "");
     log(finalMessage);
-    saveState(state);
+    await saveState(state);
     batchIndex = BATCHES.length + 1;
     break;
   }
-  saveState(state);
+  await saveState(state);
   log("=== Batch " + batchIndex + " (" + BATCH_NAMES[batchIndex - 1] + ") CLEAN ===");
 }
 
@@ -2152,7 +2240,7 @@ function buildRemaining(issues) {
 }
 
 log("\n=== Loop Complete ===");
-saveState(state);
+await saveState(state);
 
 // B2（2026-09-20 与 zcode 原生版对齐）：终态残留问题的**结构化**清单——此前只把残留 ID
 // 拼进 message 字符串，调用方（主 agent / pr-lifecycle 的 consumeNestedResult）只能正则
@@ -2210,14 +2298,14 @@ try {
   // startedAt 的旧 run.json 先归档为 run-<旧startedAt 冒号换连字符>.json——该族同
   // topic 重跑覆盖 round 产物是既有语义，run 级分析终态不随之冲掉。
   const runJsonPath = RUN_ROOT + "/run.json";
-  const runRotation = rotateRunJson({
+  const runRotation = await rotateRunJson({
     runJsonPath,
     startedAt: state.meta.startedAt,
     read: (p) => fs.readFileSync(p, "utf-8"),
-    rename: (src, dst) => fs.renameSync(src, dst),
+    rename: async (src, dst) => { await mustEffect("fs.rename", { from: src, to: dst }); },
   });
   if (runRotation.archived) log("Archived previous run.json -> " + runRotation.archivePath);
-  writeAnalysisJson(runJsonPath, buildRunManifest({
+  await writeAnalysisJson(runJsonPath, buildRunManifest({
     projectRoot: RUN_PROJECT_ROOT,
     worktreePath: RUN_WORKTREE_PATH,
     branch: RUN_BRANCH,
@@ -2226,16 +2314,18 @@ try {
     // attempt 恒 1——本循环族无 attempt 机制（同 HEAD 重跑覆盖写 round 产物属既有
     // 预期语义），run.json 防覆盖由上方轮转归档承担（与 zcode 镜像同口径）
     attempt: 1,
-    model: MODEL || null,
+    // 脚本无模型通道（$CTX.model 已删）：模型事实由引擎 step.started.model 承载
+    model: null,
     startedAt: state.meta.startedAt,
-    endedAt: new Date().toISOString(),
+    // 脚本无时钟（禁 Date）：endedAt 镜像首帧冻结的 $CTX.createdAt（与 startedAt 同源）
+    endedAt: RUN_CREATED_ISO,
     terminated,
     rounds: totalRounds,
     mustFixTrajectory,
   }));
   // final.json（§5.2）：return 契约全集直写 + 计算字段二分（fixAttemptsMax /
   // mustFixTrajectory）——return 有的盘上必须有，字段集由 buildFinalDoc 锁定。
-  writeAnalysisJson(RUN_ROOT + "/final.json", buildFinalDoc(result, {
+  await writeAnalysisJson(RUN_ROOT + "/final.json", buildFinalDoc(result, {
     issues: state.issues,
     mustFixTrajectory,
   }));

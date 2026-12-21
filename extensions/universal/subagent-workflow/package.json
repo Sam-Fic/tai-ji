@@ -36,6 +36,7 @@
     "src/host/",
     "src/injectors/",
     "src/interface/",
+    "src/workflow/",
     "src/workflow2/"
   ],
   "taiji": {

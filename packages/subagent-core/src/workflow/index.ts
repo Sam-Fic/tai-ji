@@ -128,3 +128,36 @@ export {
 } from "./engine/ownership.ts";
 export type { OwnerProbes } from "./engine/ownership.ts";
 export { withRunLogLock } from "./engine/run-lock.ts";
+
+// ── B4 写事务 / 引擎 / 服务 / effect 注册表 ──
+
+export { RunRepository } from "./persistence/run-repository.ts";
+export type {
+  ReadRunResult,
+  RegisteredRunActor,
+  RunEventPublisherInput,
+  RunMutationContext,
+  RunMutationResult,
+  RunRepositoryOptions,
+} from "./persistence/run-repository.ts";
+export { RunActor } from "./engine/run-actor.ts";
+export type { ReplayContext, RunActorInit, TrackedCall } from "./engine/run-actor.ts";
+export { WorkflowEngine } from "./engine/engine.ts";
+export type { StartRunInput, WorkflowEngineOptions } from "./engine/engine.ts";
+export type {
+  AgentDispatchInput,
+  AgentDispatchResult,
+  AgentStepOpts,
+  SettlementDeliveryInput,
+  WorkflowPorts,
+} from "./engine/ports.ts";
+export { withRunLogLockAsync } from "./engine/run-lock.ts";
+export { WorkflowService, mapWorkflowError } from "./application/workflow-service.ts";
+export { deriveRunView } from "./application/run-view.ts";
+export type { ModelPricingLookup, RunViewInput } from "./application/run-view.ts";
+export {
+  EffectHandlerError,
+  createEffectRegistry,
+  effectEnvelopeOfResult,
+} from "./application/effect-registry.ts";
+export type { EffectContext, EffectHandler, WorkflowEffectRegistry } from "./application/effect-registry.ts";
