@@ -34,8 +34,8 @@
 
 | 组 | 职责 | 写面（新建） | 验收 |
 |---|---|---|---|
-| G1-1 core 契约与打包 | domain 类型/事件、错误码枚举、模块 index、`./workflow` export、tsup 入口、shared 新 DTO 子路径 | `packages/subagent-core/src/workflow/{index.ts,domain/types.ts,domain/events.ts,application/errors.ts}`、`packages/subagent-core/package.json`、`packages/subagent-core/tsup.config.ts`、`packages/shared/src/workflow-next.ts`、`packages/shared/package.json` | typecheck 绿；导出可 import；无旧模块 import |
-| G1-2 沙箱静态检查 | 扫描规则：禁时钟/随机/动态 import/process 通道；写/执行类 API 必须经 `effect()`（读类允许）；结果结构化可操作 | `packages/subagent-core/src/workflow/sandbox/static-check.ts` + 其单测 | 规则正反例单测绿；无 domain 依赖 |
+| G1-1 core 契约与打包 | ① domain 类型（`WorkflowRun`/`WorkflowRunSpec`/`ModelSelection`/`ExecutionOwner`/`Step`/`StepOutcomeEnvelope`/`SpillRef`/`TokenCounters`/`RunStatus`/`StepKind`/`StepStatus`/`InterruptReason`）；② 7 类事件信封与载荷类型（无 `v`）；③ `WorkflowOpError` + 10 码闭集 + `detail.reason` 词表 + 内部 `IllegalTransitionError`；④ `workflow/index.ts` barrel（**只导出 types/events/errors**，不导出 static-check，保证与 G1-2 并行安全）；⑤ `./workflow` export（顶层 + publishConfig 两处）+ tsup entry `workflow/index`；⑥ shared `workflow-next.ts`（`WorkflowRunView` 含 `resumable`/`ops`/`ownerAlive` 派生形状、命令/事件 DTO、错误码词表单源）+ `./workflow-next` 子路径 + `scripts/shared-module-registry.json` 登记 | `packages/subagent-core/src/workflow/{index.ts,domain/types.ts,domain/events.ts,application/errors.ts}`、`packages/subagent-core/package.json`、`packages/subagent-core/tsup.config.ts`、`packages/shared/src/workflow-next.ts`、`packages/shared/package.json`、`scripts/shared-module-registry.json` | core + shared typecheck；`node scripts/check-shared-module-admission.mjs`；`node scripts/check-publish-surface.mjs`；`pnpm --filter @zhushanwen/subagent-core build && node scripts/check-core-dist-gate.mjs`；`grep -rn "workflow2" packages/subagent-core/src/workflow` 空；新子路径可 import |
+| G1-2 沙箱静态检查 | 规则：禁时钟（`Date.now`/`new Date`/`performance.now`）、禁随机（`Math.random`/`crypto.random*`）、禁动态 import、禁 process 通道、写/执行类 API 必须经 `effect()`（读类允许）、禁本地 require；结构化违规项（`ruleId`/`line`/`message` 可操作）+ 导出 ruleId 词表与 facade 允许名单（`$ARGS/$CTX/agent/effect/phase/log/signal`）供 B3/B4 对账；基于 acorn AST，不 import workflow2 | `packages/subagent-core/src/workflow/sandbox/static-check.ts`、`packages/subagent-core/src/workflow/__tests__/static-check.test.ts` | 规则正反例单测绿（含结构化违规与行号）；无 domain / 旧模块 import；不依赖 IO |
 
 ### B2 纯函数领域规则
 
@@ -43,7 +43,7 @@
 |---|---|---|---|
 | G2-1 状态机与应用 | `machine`（状态五值 + init 瞬态、转移表、表外拒绝）、`apply`（事件→状态；含 interrupted/terminal 收敛）、`ids`（`wf-<uuid>`） | `workflow/domain/{machine,apply,ids}.ts` + 单测 | 转移表/表外拒绝/I1–I9 表驱动单测绿 |
 | G2-2 操作与可续判定 | `ops`（四 op + 拒绝码；死主 running/unknown 分支）、`resumability`（4 步判定，含 detail.reason） | `workflow/domain/{ops,resumability}.ts` + 单测 | 状态×ops 矩阵、可续判定表、错误码/原因映射全绿 |
-| G2-3 模型与回放规则 | `model-resolve`（覆盖>step>initial>host 缺省）、`input-hash`（agent/effect 两口径）、`replay-order`（按首次落定序释放） | `workflow/domain/{model-resolve,input-hash,replay-order}.ts` + 单测 | 优先级矩阵、哈希稳定性、顺序闸单测绿；无 IO |
+| G2-3 模型与回放规则 | `model-resolve`（覆盖>step>initial>host 缺省）、`input-hash`（agent/effect 两口径，canonicalJson 键排序/缺省省略/不含 model/thinkingLevel）、`replay-order`（按首次落定序释放）、`derive`（`workflowName`/`usageTotal`/`step.totalTokens`/`cost`/`durationMs`/`elapsed`/`terminal` 派生纯函数） | `workflow/domain/{model-resolve,input-hash,replay-order,derive}.ts` + 单测 | 优先级矩阵、哈希稳定性、顺序闸、派生公式单测绿；无 IO |
 
 ### B3 持久化基础与测试基建
 
