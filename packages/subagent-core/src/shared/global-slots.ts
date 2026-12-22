@@ -71,6 +71,11 @@ export const GLOBAL_SLOT_KEYS = {
    */
   workflow2Assembly: "@zhushanwen/subagent-core.workflow2Assembly",
   /**
+   * workflowNextAssembly：workflow 域重做（next）装配态槽（extension `workflow/assembly-slot.ts`）。
+   * （workflow2Assembly 槽同款纪律；reload 保活 = 槽内 engine/actor 存续，同进程 reload 不产生生命周期事件。）
+   */
+  workflowNextAssembly: "@zhushanwen/subagent-core.workflowNextAssembly",
+  /**
    * workflow2ResidentEngines：workflow2 驻留引擎登记（workflow2/engine/engine.ts）。
    *
    * 为什么必须进程级：引擎实例（与其内存 seq 游标）跨 jiti 模块世代存活
