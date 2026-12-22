@@ -58,7 +58,6 @@
     "src/__tests__/new-task/flow-integration.test.ts",
     "src/__tests__/new-task/landing.test.ts",
     "src/__tests__/panel/command-popover-landing.test.ts",
-    "src/__tests__/panel/command-popover-symbols-format-age.test.ts",
     "src/__tests__/panel/composer-band-alignment.test.ts",
     "src/__tests__/panel/composer-bar-density-wiring.test.ts",
     "src/__tests__/panel/composer-btw-button.test.ts",
