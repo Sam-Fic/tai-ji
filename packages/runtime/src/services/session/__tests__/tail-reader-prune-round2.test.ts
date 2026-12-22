@@ -19,6 +19,15 @@ import { verifySessionLeafAfterReply } from '../session-leaf-verify.js'
 import { AttachmentStore } from '../attachment-store.js'
 import { SEGMENTS_SIDECAR_MAX_ENTRIES } from '../chat-log-budgets.js'
 import { readSegmentsSidecarSync } from '../tail-reader-snapshot.js'
+
+// RV-10 drop-oldest 语义与上限数值无关（触顶判定→淘汰最旧→写入恒成功→条数守恒）：测试用小
+// 上限等价触发，避免 512 条 × 全文件重写（每条写入 O(n) 全量序列化）把用例推过慢用例门禁线。
+// 仅覆写本常量，其余 budgets 导出保留实值；消费方（attachment-store / file-log-service）经
+// 模块解析拿到同一覆写值。
+vi.mock('../chat-log-budgets.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../chat-log-budgets.js')>()
+  return { ...actual, SEGMENTS_SIDECAR_MAX_ENTRIES: 50 }
+})
 import { initializeTailFile, readTailFileIdentityInfo, selectWindowEntries, TAIL_READ_INLINE_MAX_BYTES } from '../tail-reader-file.js'
 import { selectIndexWindow } from '../history-reader.js'
 import type { TailReaderDeps, TailReaderSnapshot } from '../tail-reader.js'
@@ -279,7 +288,7 @@ describe('prune round2 · RV-9 logDump 读失败回错误形态', () => {
 })
 
 describe('prune round2 · RV-10 sidecar 累计触顶 drop-oldest', () => {
-  it('超过登记上限（512 条）后新条目淘汰最旧写入：写入恒成功，条数守恒，淘汰 warn 落日志且回执带 evicted', async () => {
+  it('超过登记上限后新条目淘汰最旧写入：写入恒成功，条数守恒，淘汰 warn 落日志且回执带 evicted', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
     const sid = '66666666-6666-4666-8666-666666666610'
     const store = new AttachmentStore({ trashFile: async () => {} })
