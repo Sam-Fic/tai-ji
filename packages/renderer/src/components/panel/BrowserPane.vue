@@ -187,6 +187,7 @@ import {
   X,
 } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { EmptyState } from '@taiji/ui'
 import { Input } from '@/components/ui/input'
 import {
   browserCreate,
