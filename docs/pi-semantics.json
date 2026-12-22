@@ -2620,7 +2620,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-prompt-template-golden.test.ts",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts",
       "note": "镜像对拍探针：infra/pi/prompt-template.ts 的 parseCommandArgs / substituteArgs 逐输入对拍 node_modules 实装 dist/core/prompt-templates.js（pi 升级改占位符词表或引号解析即红）；/skill: 展开格式 golden 另见 pi-semantics-skill-expansion-golden.test.ts（PS-24）"
     },
     "verifiedWith": "1.8.0"

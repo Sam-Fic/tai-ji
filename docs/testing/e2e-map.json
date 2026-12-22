@@ -3819,7 +3819,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/extension-protocol/src/extensions/session-manager/validation.test.ts"
+          "ref": "packages/extension-protocol/src/extensions/session-manager/session-manager.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -7772,7 +7772,7 @@
         "packages/runtime/test/artifact-http.test.ts",
         "packages/runtime/test/artifact-ownership-fs.test.ts",
         "packages/runtime/test/artifact-message-handler.test.ts",
-        "packages/runtime/test/server-artifact-wiring.test.ts"
+        "packages/runtime/test/artifact-message-handler.test.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -7798,7 +7798,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/server-artifact-wiring.test.ts"
+          "ref": "packages/runtime/test/artifact-message-handler.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -7814,14 +7814,14 @@
       "scope": [
         "packages/runtime/src/services/file-service.ts",
         "packages/runtime/src/transport/file-message-handler.ts",
-        "packages/runtime/test/file-readbinary.test.ts",
+        "packages/runtime/test/file-listdir.test.ts",
         "packages/runtime/test/file-readbinary-real-io.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/file-readbinary.test.ts"
+          "ref": "packages/runtime/test/file-listdir.test.ts"
         },
         {
           "kind": "spec",
@@ -8355,7 +8355,7 @@
         "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue",
         "packages/renderer/src/composables/features/sidebar/**",
         "packages/runtime/src/infra/system/output-file-watcher.ts",
-        "packages/runtime/test/background-task-output-watch.test.ts",
+        "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts",
         "packages/runtime/src/infra/system/file-watchers.test.ts",
         "packages/runtime/src/services/background-task/**",
         "packages/runtime/src/transport/session-message-handler.ts",
@@ -8473,7 +8473,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/background-task-output-watch.test.ts"
+          "ref": "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts"
         },
         {
           "kind": "spec",
@@ -8546,21 +8546,27 @@
     },
     {
       "id": "E2E-BATCH-16",
-      "summary": "workflow 派发成员事实单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集；idle / record 不可达 / 未命中排除）+ 同名成员 inFlight fail-fast（并行同名 / resume 重派双成因恢复指引）+ MF-6 record id 三出口透传（成功 / 池获取失败早退 / 引擎死亡 swallow）——L1 单测资产登记防漏",
+      "summary": "workflow 派发成员事实单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集；idle / record 不可达 / 未命中排除）+ 同名成员 inFlight fail-fast（并行同名 / resume 重派双成因恢复指引）+ MF-6 record id 三出口透传（成功 / 池获取失败早退 / 引擎死亡 swallow）——L1 单测资产登记防漏；helpers 纯映射单测（restampRecordModel / outcomeToWorkflowResult / present / isDegeneratePrompt / agentLabelOf / workflowCallToExecuteOptions）同域并登记",
       "scope": [
         "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
-        "packages/subagent-core/src/execution/service/member-reuse-pool.ts"
+        "packages/subagent-core/src/execution/service/member-reuse-pool.ts",
+        "packages/subagent-core/src/execution/service/workflow-dispatch-helpers.ts",
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-helpers.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
           "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-member-facts.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-helpers.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts",
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts src/execution/__tests__/workflow-dispatch-helpers.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。mock 型 harness（workflow-dispatch-pending-harness + registerMemberRecord 注入式 io），零 mkdtemp 零门控——纯单测池资产。触发条件 = workflow-dispatch 派发链 / 成员复用绑定池任一 diff。断言本质 = resume 前置核实只判内存存活态（磁盘 stale-running 不越权猜测）+ inFlight 同名唯一 fail-fast 零 spawn + record.id 随结果透传（运行日志 step 帧 memberSubagentId 数据源）。"

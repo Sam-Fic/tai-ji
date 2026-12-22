@@ -114,7 +114,7 @@ describe("execute catch 前置溯源行（C-P1：下游失败钉回档位名）"
 					throw new Error("engine rejected: startRun");
 				},
 			} as never,
-			rootSessionId: WF_SID,
+			mainSessionId: WF_SID,
 		};
 		registerModelTierResolver((raw) => expandTierRef(okRead(), raw));
 		const execute = captureTools().get("workflow_run")!.execute!;
@@ -130,7 +130,7 @@ describe("execute catch 前置溯源行（C-P1：下游失败钉回档位名）"
 					throw new Error("engine rejected: resumeRun");
 				},
 			} as never,
-			rootSessionId: WF_SID,
+			mainSessionId: WF_SID,
 		};
 		registerModelTierResolver((raw) => expandTierRef(okRead(), raw));
 		const execute = captureTools().get("workflow_control")!.execute!;

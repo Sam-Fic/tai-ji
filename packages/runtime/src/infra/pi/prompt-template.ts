@@ -10,7 +10,7 @@
  * dist/core/prompt-templates.js）：parseCommandArgs / substituteArgs 逐字窄镜像。
  * 镜像而非 import 的原因与 skill-injector 的 pi 镜像同款：pi 包 exports 白名单不放出
  * 深路径，包根 import 会把 TUI 全量依赖拖进 tsup bundle。golden 探针（对拍 node_modules
- * 实装 dist/core/prompt-templates.js）= pi-semantics-prompt-template-golden.test.ts。
+ * 实装 dist/core/prompt-templates.js）= pi-semantics-bundle-3.test.ts（PS-119 段）。
  *
  * 模板清单/路径 = client.getCommands() 的 source:'prompt' 条目（sourceInfo?.path 指向
  * .md 模板文件，正文 = stripFrontmatter 后的 body）。展开时机 = dispatcher 受理段
