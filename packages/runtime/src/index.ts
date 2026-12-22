@@ -166,6 +166,12 @@ import { HandoffService } from './services/handoff-service.js'
 // bus.publish——wave:perf-w09 D1-2 删双写后唯一通道）+
 // RuntimeServer（subscribe/unsubscribe RPC handler + ConnectionManager.onClose → unsubscribeAll）。
 import { MessageBus, DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS } from './services/message-bus/message-bus.js'
+// workflow-next 域（B5/G5-3）：flag 下装配只读投影 + 推送 ingestion + 控制面薄转发；
+// 旧 workflow2 装配不动（切流前双轨并存，B6 收敛）。分支见下方 sessionService 装配尾。
+import { WorkflowNextProjection } from './services/workflow-next/run-projection.js'
+import { WorkflowNextQueries } from './services/workflow-next/run-queries.js'
+import { WorkflowNextControl, isWorkflowNextEngine } from './services/workflow-next/control.js'
+import { setWorkflowNextServices } from './services/workflow-next/event-ingestion.js'
 import { getAppVersion } from './services/plugin-service/plugin-version-checker.js'
 import { FsExecutor } from './infra/fs-executor.js'
 import { RecentWorkspacesStore } from './services/workspace/recent-workspaces-store.js'
@@ -1608,6 +1614,23 @@ async function main(): Promise<void> {
     artifactFileProvider.releaseSession(summary.id)
     designCommentAdapter.forgetSession(summary.id)
   })
+
+  // ── workflow-next 域装配（B5/G5-3）：flag（TAIJI_WORKFLOW_ENGINE=next）下注册只读投影、
+  // 推送 ingestion（log-report-router 分支的消费方）与控制面薄转发；旧 workflow2 投影/装配
+  // 不动（rollout §1.5 旧行不动；双轨并存，B6 删旧收敛）。会话销毁经 setOnSessionDestroyed
+  // 增量挂载 dropSession（列表语义，不挤占上方既有 handler）。拉取 RPC 路由与
+  // session.workflowAction next 动词分流的 transport 接线归批次收口（transport 分发表不在
+  // G5-3 写面）：收口侧经 getWorkflowNextServices() 取 queries/control 接 routes。
+  if (isWorkflowNextEngine()) {
+    const workflowNextProjection = new WorkflowNextProjection()
+    setWorkflowNextServices({
+      projection: workflowNextProjection,
+      queries: new WorkflowNextQueries({ projection: workflowNextProjection }),
+      control: new WorkflowNextControl({ getClient: (sessionId) => pm.getClient(sessionId) }),
+      publish: (sessionId, message) => messageBus.publish(sessionId, message),
+    })
+    sessionService.setOnSessionDestroyed((summary) => workflowNextProjection.dropSession(summary.id))
+  }
 
   // ── SkillRegistry（W1）：全局 + 项目级 skill 缓存 + chokidar 文件监听 ──
   // 构造在 sessionService 之后（依赖其 getActiveSessionIds/getSessionCwd 窄接口）。

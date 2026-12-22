@@ -91,6 +91,8 @@ import type { BusClient } from '../services/message-bus/types.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import { SessionDeliveryTopic, frameLaneOf, stripDeliveryMarkers } from './session-delivery-topic.js'
 import { ModelTiersSessionMessageHandler } from './model-tiers-message-handler.js'
+import { getWorkflowNextServices } from '../services/workflow-next/event-ingestion.js'
+import { isWorkflowNextEngine, WORKFLOW_NEXT_CONTROL_ACTIONS, type WorkflowNextControlAction } from '../services/workflow-next/control.js'
 import { submitReceiptOf } from '../services/session/message-dispatcher.js'
 // 权威拉取与冷读（W2，session.getState 后端）：按会话 id 的薄查询服务。实例由
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
@@ -638,6 +640,8 @@ export class SessionMessageHandler {
     'session.getWorkflowRunEvents': (msg, ws) => this.handleSessionGetWorkflowRunEvents(msg, ws),
     'session.getWorkflowDag': (msg, ws) => this.handleSessionGetWorkflowDag(msg, ws),
     'session.workflowAction': (msg, ws) => this.handleSessionWorkflowAction(msg, ws),
+    'session.workflowNextList': (msg, ws) => this.handleSessionWorkflowNextList(msg, ws),
+    'session.workflowNextEvents': (msg, ws) => this.handleSessionWorkflowNextEvents(msg, ws),
     'session.subagentAction': (msg, ws) => this.handleSessionSubagentAction(msg, ws),
     'session.writeImage': (msg, ws) => this.handleSessionWriteImage(msg, ws),
     'session.migrateImage': (msg, ws) => this.handleSessionMigrateImage(msg, ws),
@@ -1443,8 +1447,43 @@ export class SessionMessageHandler {
    *  action 经 payload 原样透传，runtime 侧零分支；差异全在 session-子代理的
    *  `/workflows <action> <runId>` 拼串（命令轮无模型调用，resume 资格归扩展侧）。 */
   private async handleSessionWorkflowAction(msg: Extract<ClientMessage, { type: 'session.workflowAction' }>, ws: WsType): Promise<void> {
-    await this.ctx.sessionService.workflowAction(msg.payload.sessionId, msg.payload.action, msg.payload.runId)
-    return this.ctx.reply(ws, msg.id, 'session.workflowActionDone', { sessionId: msg.payload.sessionId, action: msg.payload.action, runId: msg.payload.runId })
+    const { sessionId, action, runId, model } = msg.payload
+    if (isWorkflowNextEngine() && (WORKFLOW_NEXT_CONTROL_ACTIONS as readonly string[]).includes(action)) {
+      // B5/G5-3 flag 分流：next 域三动词（stop/discard/setModel）→ 薄转发到该会话 pi 的
+      // /workflows 命令（control.action）；runtime 零领域语义，拒绝在扩展侧 notify 上报。
+      const services = getWorkflowNextServices()
+      if (services === null) {
+        return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
+      }
+      await services.control.action(sessionId, action as WorkflowNextControlAction, runId, model)
+      return this.ctx.reply(ws, msg.id, 'session.workflowActionDone', { sessionId, action, runId })
+    }
+    if (action !== 'abort' && action !== 'resume') {
+      // flag 关时 next 动词无消费方（旧域只有 abort/resume 两动词）——显式拒绝不静默。
+      return this.ctx.sendError(ws, 'workflow_action_unsupported', `workflow action "${action}" requires TAIJI_WORKFLOW_ENGINE=next`, msg.id, { sessionId })
+    }
+    await this.ctx.sessionService.workflowAction(sessionId, action, runId)
+    return this.ctx.reply(ws, msg.id, 'session.workflowActionDone', { sessionId, action, runId })
+  }
+
+  /** workflow-next 域列表拉取（B5/G5-3）：runtime 只读投影的全量视图（含 ops/resumable 派生）。 */
+  private async handleSessionWorkflowNextList(msg: Extract<ClientMessage, { type: 'session.workflowNextList' }>, ws: WsType): Promise<void> {
+    const { sessionId } = msg.payload
+    const services = getWorkflowNextServices()
+    if (services === null) {
+      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (TAIJI_WORKFLOW_ENGINE=next required)', msg.id, { sessionId })
+    }
+    return this.ctx.reply(ws, msg.id, 'session.workflowNextList', services.queries.list(sessionId))
+  }
+
+  /** workflow-next 域事件流拉取（B5/G5-3）：seq 缺口补齐的「拉全量重放」通道。 */
+  private async handleSessionWorkflowNextEvents(msg: Extract<ClientMessage, { type: 'session.workflowNextEvents' }>, ws: WsType): Promise<void> {
+    const { sessionId, runId } = msg.payload
+    const services = getWorkflowNextServices()
+    if (services === null) {
+      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (TAIJI_WORKFLOW_ENGINE=next required)', msg.id, { sessionId })
+    }
+    return this.ctx.reply(ws, msg.id, 'session.workflowNextEvents', services.queries.events(sessionId, runId))
   }
 
   // ── plan 模式重设计（D1⑥ 冷启动首次拉取 + D5/E9 PlanModeBar 退出命令）──

@@ -66,6 +66,29 @@ import { registerSubagentsCommand } from "./interface/command/subagents.ts";
 // 双注册会让 subagentId 分支（聊天域热切）静默失效。
 // ═══ workflow2 域（合入——引擎装配 + 注册面 + 生命周期挂点） ═══
 import { mountWorkflow2Domain } from "./workflow2/index.ts";
+// ═══ workflow next 域（B5/G5-2 开关分支）：TAIJI_WORKFLOW_ENGINE==="next" 时替代
+// workflow2 挂载——G5-1 装配槽（assembly/bind/lifecycle/model-params）+ 本组
+// tools/commands/tray。判定纯函数 shouldMountWorkflowNextDomain 在 workflow/tools.ts。
+// G5-1 barrel 冻结签名：assembleWorkflowNext(deps?) → WorkflowEngine（幂等经槽）·
+// bindWorkflowNextFactory(pi, engine) · getWorkflowNextAssembly(): { engine, mainSessionId? } ·
+// requireMainSessionId() · resolveWorkflowModelParams(params) → WorkflowModelParams ·
+// setupWorkflowNextLifecycle(pi, deps?)（deps.hooks = 托盘边沿束 scheduleTrayPush——
+// G5-1 端口包装层在 dispatch/pending/deliver/publishEvent 边沿经槽调用）。
+import {
+  assembleWorkflowNext,
+  bindWorkflowNextFactory,
+  getWorkflowNextAssembly,
+  requireMainSessionId,
+  resolveWorkflowModelParams,
+  setupWorkflowNextLifecycle,
+} from "./workflow/index.ts";
+import { registerWorkflowNextCommands } from "./workflow/commands.ts";
+import {
+  registerWorkflowNextTools,
+  shouldMountWorkflowNextDomain,
+  type WorkflowNextDomainDeps,
+} from "./workflow/tools.ts";
+import { attachWorkflowNextTrayLifecycle, scheduleWorkflowNextTrayPush } from "./workflow/tray.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══
 import { isDispatchedChildProcess, setupChildProcessLifecycle } from "./session-lifecycle.ts";
 import { getLastEngineBaseline, setLastEngineBaseline } from "./workflow2/engine-baseline-state.ts";
@@ -147,7 +170,14 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   //  （session_start / session_shutdown / session_tree / agent_settled /
   //  before_agent_start——session_start 内部经 session-lifecycle.ts 双 Service 装配）。
   // ════════════════════════════════════════════════════════════
-  mountWorkflow2Domain(pi);
+  //  workflow 域（B5 开关分支）：TAIJI_WORKFLOW_ENGINE==="next" → next 域，
+  //  其余一切值（含未设）保持 workflow2 既有装配——flag 关闭行为不变。
+  // ════════════════════════════════════════════════════════════
+  if (shouldMountWorkflowNextDomain(process.env.TAIJI_WORKFLOW_ENGINE)) {
+    mountWorkflowNextDomain(pi);
+  } else {
+    mountWorkflow2Domain(pi);
+  }
 
   // ════════════════════════════════════════════════════════════
   //  [U7 + engine-awareness U3] before_agent_start：引擎感知注入（链尾注册，D7——
@@ -161,6 +191,33 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
       setLastEngineBaseline(sid, engine);
     },
   });
+}
+
+// ============================================================
+// workflow next 域挂载（B5/G5-2）：G5-1 装配槽 + 本组 tools/commands/tray/lifecycle
+// ============================================================
+
+/**
+ * 挂载 workflow next 域（TAIJI_WORKFLOW_ENGINE==="next" 分支）。注册面：2 工具
+ * （workflow_run / workflow_control）+ 2 命令（/workflows / /subagent-model）+ 托盘
+ * attach/detach 挂点 + G5-1 生命周期（session_start 探活/补投；shutdown/tree 中断）。
+ * 宿主访问（装配槽 / model-params）经 WorkflowNextDomainDeps 注入，工具/命令/托盘
+ * 面不直接依赖 G5-1 模块（单测可 fake）。
+ */
+function mountWorkflowNextDomain(pi: ExtensionAPI): void {
+  const engine = assembleWorkflowNext();
+  bindWorkflowNextFactory(pi, engine);
+  const deps: WorkflowNextDomainDeps = {
+    getService: () => getWorkflowNextAssembly().engine,
+    getMainSessionId: requireMainSessionId,
+    resolveModel: resolveWorkflowModelParams,
+  };
+  registerWorkflowNextTools(pi, deps);
+  registerWorkflowNextCommands(pi, deps);
+  attachWorkflowNextTrayLifecycle(pi, deps);
+  // G5-1 lifecycle：session_start 探活/补投对账 + shutdown/tree 中断；hooks = 托盘
+  // 边沿束（G5-1 端口包装层经槽调 scheduleTrayPush → 本组托盘微任务合并重推）。
+  setupWorkflowNextLifecycle(pi, { hooks: { scheduleTrayPush: scheduleWorkflowNextTrayPush } });
 }
 
 // ============================================================

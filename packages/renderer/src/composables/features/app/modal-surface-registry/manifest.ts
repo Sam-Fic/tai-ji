@@ -203,8 +203,9 @@ export const MODAL_SURFACE_MANIFEST = [
     zAnchors: [
       { file: 'packages/renderer/src/components/panel/workflow-viz/overlay/OverlayShell.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
       { file: 'packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizOverlay.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
+      { file: 'packages/renderer/src/components/panel/workflow-next/WorkflowNextOverlay.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
     ],
-    basis: '§6.7 末段：浮层壳自身不入聚合——它是容器不是模态，Esc 由编排器层级序管理，view 可见性受浮层内容切换/错误态支配（§7.4）。workspace 壳（WorkflowVizOverlay，testid overlay-root）与 plugin 内容载体壳（OverlayShell）同档 --z-dialog，内容 kind 互斥不叠显',
+    basis: '§6.7 末段：浮层壳自身不入聚合——它是容器不是模态，Esc 由编排器层级序管理，view 可见性受浮层内容切换/错误态支配（§7.4）。workspace 壳（WorkflowVizOverlay，testid overlay-root）与 plugin 内容载体壳（OverlayShell）同档 --z-dialog，内容 kind 互斥不叠显；workflow-next 新域浮层壳（WorkflowNextOverlay，B5 并行件，B6 接线裁决统一壳归属）同档 --z-dialog、同为容器非模态',
   },
   {
     id: 'agent-stream-drawer',

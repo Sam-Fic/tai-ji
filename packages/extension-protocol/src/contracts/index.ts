@@ -189,6 +189,12 @@ export const CONTRACTS = {
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
   'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
   'workflow2-tray:log': { ...Contract97, id: 'workflow2-tray:log' },
+  'workflow-next:log': { ...ContractWorkflowNext, id: 'workflow-next:log' },
+  'workflow-next-commands:log': { ...ContractWorkflowNextCommands, id: 'workflow-next-commands:log' },
+  'workflow-next-event-publisher:log': { ...ContractWorkflowNextEventPublisher, id: 'workflow-next-event-publisher:log' },
+  'workflow-next-lifecycle:log': { ...ContractWorkflowNextLifecycle, id: 'workflow-next-lifecycle:log' },
+  'workflow-next-tools:log': { ...ContractWorkflowNextTools, id: 'workflow-next-tools:log' },
+  'workflow-next-tray:log': { ...ContractWorkflowNextTray, id: 'workflow-next-tray:log' },
 } as const
 
 export type ContractCustomType = keyof typeof CONTRACTS
@@ -207,6 +213,12 @@ import { ExtensionLogWorkflow2CommandsContract as ContractW2_Workflow2Commands }
 import { ExtensionLogWorkflow2TuiContract as ContractW2_Workflow2Tui } from "./workflow2_tui__log"
 import { ExtensionLogWorkflow2LifecycleContract as ContractW2_Workflow2Lifecycle } from "./workflow2_lifecycle__log"
 import { ExtensionLogWorkflow2ToolsContract as ContractW2_Workflow2Tools } from "./workflow2_tools__log"
+import { ExtensionLogWorkflowNextContract as ContractWorkflowNext } from "./workflow-next__log"
+import { ExtensionLogWorkflowNextCommandsContract as ContractWorkflowNextCommands } from "./workflow-next_commands__log"
+import { ExtensionLogWorkflowNextEventPublisherContract as ContractWorkflowNextEventPublisher } from "./workflow-next_event_publisher__log"
+import { ExtensionLogWorkflowNextLifecycleContract as ContractWorkflowNextLifecycle } from "./workflow-next_lifecycle__log"
+import { ExtensionLogWorkflowNextToolsContract as ContractWorkflowNextTools } from "./workflow-next_tools__log"
+import { ExtensionLogWorkflowNextTrayContract as ContractWorkflowNextTray } from "./workflow-next_tray__log"
 export { CompatContractViolation, assertDetails, COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES }
 export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from './session-manager-cross-send'
 export type { CompleteNotifyContract }

@@ -43,7 +43,8 @@
       "packages/runtime/src/services/session/workflow-run-events-reader.ts",
       "packages/runtime/src/services/session/workflow-step-merge.ts",
       "packages/runtime/src/services/session/skill-injector.ts",
-      "packages/runtime/src/services/session/trace-sync.ts"
+      "packages/runtime/src/services/session/trace-sync.ts",
+      "packages/runtime/src/services/workflow-next/**"
     ],
     "renderer": [
       "packages/renderer/src/stores/subagent.ts",
@@ -51,7 +52,12 @@
       "packages/renderer/src/composables/features/subagent/**",
       "packages/renderer/src/composables/shell/host-thin-commands.ts",
       "packages/renderer/src/components/panel/SubagentTab.vue",
-      "packages/renderer/src/components/panel/workflow-viz/**"
+      "packages/renderer/src/components/panel/workflow-viz/**",
+      "packages/renderer/src/stores/workflow-next.ts",
+      "packages/renderer/src/stores/workflow-next.test.ts",
+      "packages/renderer/src/components/panel/workflow-next/**",
+      "packages/renderer/src/i18n/locales/en-US/workflow-next.ts",
+      "packages/renderer/src/i18n/locales/zh-CN/workflow-next.ts"
     ],
     "shared": [
       "packages/shared/src/subagent.ts",
@@ -113,7 +119,13 @@
     "packages/extension-protocol/src/model-tiers.test.ts",
     "packages/subagent-core/src/execution/__tests__/model-tiers.test.ts",
     "packages/runtime/src/__tests__/model-tiers-store.test.ts",
-    "packages/runtime/src/__tests__/model-tiers-store-behavior.test.ts"
+    "packages/runtime/src/__tests__/model-tiers-store-behavior.test.ts",
+    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-overlay.test.ts",
+    "packages/renderer/src/stores/workflow-next.test.ts",
+    "packages/runtime/src/services/workflow-next/__tests__/control.test.ts",
+    "packages/runtime/src/services/workflow-next/__tests__/event-ingestion.test.ts",
+    "packages/runtime/src/services/workflow-next/__tests__/run-projection.test.ts",
+    "packages/runtime/src/services/workflow-next/__tests__/run-queries.test.ts"
   ],
   "sharedBy": {},
   "contracts": [

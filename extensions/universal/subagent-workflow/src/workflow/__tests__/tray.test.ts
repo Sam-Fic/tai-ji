@@ -1,0 +1,255 @@
+// tray.test.ts —— workflow next 域托盘 widget（B5/G5-2）。
+//
+// 三视角：
+//   ①使用者（宿主 widget 区视角）——行内操作按钮完全由 view.ops.*.allowed 驱动：
+//     stop/resume 沿用既有薄命令 id（taiji.workflowAbort / taiji.workflowResume），
+//     discard/setModel 引用 G5-4 冻结新 id（taiji.workflowDiscard / taiji.workflowSetModel）；
+//     按钮声明形状（danger/confirm/args.runId 标量）；行点击 hostAction 开 overlay；
+//   ②构建者——buildWorkflowNextTrayContent 纯函数（真 extension-protocol 树构造，
+//     仅 setWidgetDual 推送点 mock）；生命周期挂点注入 fake deps 推送真实投影；
+//   ③观察者——段结构（双段 tab-bar 纯 list-tree）；i18n 新键在册（zh/en 双侧）。
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+// ── 共用 fixture 单点（mock 注册置顶：logger 防落盘 / setWidgetDual 推送点 mock；
+// guiComponent/guiResult 走真实现——树形状断言消费真实产物）。 */
+import {
+	expectSegmentsAllListTree,
+	rowHostAction,
+	segmentActionItems,
+	segmentItems,
+	TRAY_TEST_LOCALE,
+	trayWidgetMocks,
+} from "../../__tests__/tray-widget-test-fixtures.ts";
+
+import { dictionaryKeys, t } from "../../i18n.ts";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
+import {
+	attachWorkflowNextTrayLifecycle,
+	buildWorkflowNextTrayContent,
+	rowActionsOf,
+	WORKFLOW_NEXT_TRAY_VIEW_ID,
+} from "../tray.ts";
+import type { WorkflowNextDomainDeps, WorkflowRunView } from "../tools.ts";
+
+// ── fixture ──────────────────────────────────────────────────────────────────
+
+const RUN_ID = "wf-1b8d9c62-3f4e-4a5b-8c9d-0e1f2a3b4c5d";
+const RUN_ID_2 = "wf-2c9e0d73-4a5f-4b6c-9d0e-1f2a3b4c5d6e";
+
+function makeView(over: Partial<WorkflowRunView> = {}): WorkflowRunView {
+	return {
+		runId: RUN_ID,
+		mainSessionId: "root-sess",
+		workflowName: "review-loop",
+		spec: { scriptSource: "x", args: {}, workspace: "/tmp/ws" },
+		status: "running",
+		owner: { pid: 1 },
+		ownerAlive: true,
+		steps: [
+			{ stepIndex: 0, kind: "agent", attempt: 1, name: "a", inputHash: "h", status: "done", startedAt: 1, model: { provider: "p", modelId: "m" } },
+			{ stepIndex: 1, kind: "agent", attempt: 1, name: "b", inputHash: "h", status: "running", startedAt: 2, model: { provider: "p", modelId: "m" } },
+		],
+		seq: 1,
+		createdAt: 1000,
+		lastEventTs: 1000,
+		elapsed: 0,
+		terminal: false,
+		resumable: { resumable: false, code: "run_already_running", reason: "owner_alive" },
+		ops: {
+			stop: { allowed: true },
+			discard: { allowed: true },
+			resume: { allowed: false },
+			setModel: { allowed: true },
+		},
+		usageTotal: { input: 5, output: 7 },
+		...over,
+	};
+}
+
+function makeDeps(views: WorkflowRunView[]): WorkflowNextDomainDeps {
+	const list = vi.fn(async () => views);
+	return { getService: () => ({ list } as unknown as WorkflowEngine), getMainSessionId: () => "root-sess", resolveModel: () => ({ model: undefined, tierTrail: undefined }) };
+}
+
+function fakePi() {
+	const handlers = new Map<string, Array<(event: unknown, ctx: unknown) => Promise<void>>>();
+	const api = {
+		on: vi.fn((event: string, handler: (event: unknown, ctx: unknown) => Promise<void>) => {
+			const list = handlers.get(event) ?? [];
+			list.push(handler);
+			handlers.set(event, list);
+		}),
+		registerTool: vi.fn(),
+		registerCommand: vi.fn(),
+	};
+	return { api: api as unknown as ExtensionAPI, handlers };
+}
+
+const fakeTrayCtx = { sessionManager: { getSessionId: () => "root-sess" } } as unknown as ExtensionContext;
+
+/** 微任务 flush（scheduleWorkflowNextTrayPush 的 queueMicrotask 合并边界）。 */
+async function flushMicrotasks(): Promise<void> {
+	await new Promise<void>((resolve) => queueMicrotask(resolve));
+	await new Promise<void>((resolve) => queueMicrotask(resolve));
+}
+
+beforeEach(() => {
+	trayWidgetMocks.setWidgetDual.mockReset();
+});
+
+// ── 按钮面 = ops.allowed（使用者视角核心判据）───────────────────────────────
+
+describe("rowActionsOf：按钮集 = view.ops.*.allowed", () => {
+	it("running 行：stop(danger+confirm, taiji.workflowAbort) + discard(danger+confirm, taiji.workflowDiscard) + setModel(taiji.workflowSetModel)；resume.allowed=false 无 resume", () => {
+		const actions = rowActionsOf(makeView(), TRAY_TEST_LOCALE);
+		expect(actions.map((a) => a.commandId)).toEqual(["taiji.workflowAbort", "taiji.workflowDiscard", "taiji.workflowSetModel"]);
+		expect(actions[0]).toMatchObject({ id: `stop-${RUN_ID}`, label: "中止", kind: "danger", args: { runId: RUN_ID }, confirm: "确认中止？" });
+		expect(actions[1]).toMatchObject({
+			id: `discard-${RUN_ID}`,
+			label: "放弃",
+			kind: "danger",
+			commandId: "taiji.workflowDiscard",
+			args: { runId: RUN_ID },
+			confirm: "确认放弃？运行将终态取消，不可续跑",
+		});
+		expect(actions[2]).toMatchObject({ id: `setmodel-${RUN_ID}`, label: "改模型", commandId: "taiji.workflowSetModel", args: { runId: RUN_ID } });
+	});
+
+	it("interrupted 行：resume(taiji.workflowResume) + discard + setModel；stop.allowed=false 无 stop", () => {
+		const view = makeView({
+			status: "interrupted",
+			interruptedReason: "user_stop",
+			ops: {
+				stop: { allowed: false, code: "not_interrupted", reason: "wrong_status" },
+				discard: { allowed: true },
+				resume: { allowed: true },
+				setModel: { allowed: true },
+			},
+		});
+		const actions = rowActionsOf(view, TRAY_TEST_LOCALE);
+		expect(actions.map((a) => a.commandId)).toEqual(["taiji.workflowDiscard", "taiji.workflowResume", "taiji.workflowSetModel"]);
+		expect(actions.some((a) => a.commandId === "taiji.workflowAbort")).toBe(false);
+	});
+
+	it("terminal 行（ops 全 false）→ 零按钮", () => {
+		const view = makeView({
+			status: "cancelled",
+			terminal: true,
+			ops: {
+				stop: { allowed: false, code: "already_terminal" },
+				discard: { allowed: false, code: "already_terminal" },
+				resume: { allowed: false, code: "already_terminal" },
+				setModel: { allowed: false, code: "already_terminal" },
+			},
+		});
+		expect(rowActionsOf(view, TRAY_TEST_LOCALE)).toEqual([]);
+	});
+});
+
+// ── 树形状（观察者：双段纯 list-tree + 行点击导航）──────────────────────────
+
+describe("buildWorkflowNextTrayContent", () => {
+	it("空集 → undefined（清屏）", () => {
+		expect(buildWorkflowNextTrayContent([], TRAY_TEST_LOCALE)).toBeUndefined();
+	});
+
+	it("段分组：running 段 / ended 段；行 label=workflowName + N/M + tokens 副文本；interrupted 行 statusLabel", () => {
+		const widget = buildWorkflowNextTrayContent(
+			[
+				makeView(),
+				makeView({
+					runId: RUN_ID_2,
+					workflowName: "old-run",
+					status: "interrupted",
+					interruptedReason: "user_stop",
+					usageTotal: { input: 0, output: 0 },
+					steps: [
+						{ stepIndex: 0, kind: "agent", attempt: 1, name: "a", inputHash: "h", status: "done", startedAt: 1, model: { provider: "p", modelId: "m" } },
+						{ stepIndex: 1, kind: "agent", attempt: 1, name: "b", inputHash: "h", status: "interrupted", startedAt: 2, model: { provider: "p", modelId: "m" } },
+					],
+				}),
+			],
+			TRAY_TEST_LOCALE,
+		);
+		expect(widget).toBeDefined();
+		const component = widget!.gui.component;
+		const runningItems = segmentItems(component, 0);
+		const endedItems = segmentItems(component, 1);
+		expect(runningItems).toHaveLength(1);
+		expect(endedItems).toHaveLength(1);
+		expect(runningItems[0]!.label).toBe("review-loop");
+		expect(runningItems[0]!.subLabel).toBe("1/2 · tokens=12");
+		expect(endedItems[0]!.label).toBe("old-run");
+		expect(endedItems[0]!.statusLabel).toBe("已中断（可续跑）");
+		expect(endedItems[0]!.subLabel).toBe("2/2");
+		expectSegmentsAllListTree(component);
+	});
+
+	it("行点击 hostAction：overlay ui.workflow + params.runId（导航声明不随按钮增删变化）", () => {
+		const widget = buildWorkflowNextTrayContent([makeView()], TRAY_TEST_LOCALE)!;
+		const item = segmentItems(widget.gui.component, 0)[0]!;
+		expect(rowHostAction(item)).toEqual({
+			kind: "overlay",
+			tabId: "ui.workflow",
+			params: { runId: RUN_ID },
+		});
+		expect(segmentActionItems(widget.gui.component, 0)).toHaveLength(3);
+	});
+});
+
+// ── 生命周期挂点：attach 推真实投影 / detach 防推 ────────────────────────────
+
+describe("attachWorkflowNextTrayLifecycle", () => {
+	it("session_start：attach + 推送 viewId=workflow 的投影；session_shutdown 后不再推", async () => {
+		const deps = makeDeps([makeView()]);
+		const { api, handlers } = fakePi();
+		attachWorkflowNextTrayLifecycle(api, deps);
+		expect(handlers.get("session_start")).toHaveLength(1);
+		expect(handlers.get("session_shutdown")).toHaveLength(1);
+
+		await handlers.get("session_start")![0]!({}, fakeTrayCtx);
+		await flushMicrotasks();
+		expect(trayWidgetMocks.setWidgetDual).toHaveBeenCalledTimes(1);
+		const call = trayWidgetMocks.setWidgetDual.mock.calls[0]!;
+		expect(call[1]).toBe(WORKFLOW_NEXT_TRAY_VIEW_ID);
+		expect(call[2]).toBeDefined();
+
+		handlers.get("session_shutdown")![0]!({}, fakeTrayCtx);
+		await flushMicrotasks();
+		expect(trayWidgetMocks.setWidgetDual).toHaveBeenCalledTimes(1);
+	});
+
+	it("投影读失败（未装配）→ 空集留痕不反噬推送链（setWidgetDual 不抛）", async () => {
+		const deps: WorkflowNextDomainDeps = {
+			getService: () => {
+				throw new Error("[workflow-next] engine not assembled yet");
+			},
+			getMainSessionId: () => "root-sess",
+			resolveModel: () => undefined,
+		};
+		const { api, handlers } = fakePi();
+		attachWorkflowNextTrayLifecycle(api, deps);
+		await handlers.get("session_start")![0]!({}, fakeTrayCtx);
+		await flushMicrotasks();
+		expect(trayWidgetMocks.setWidgetDual).toHaveBeenCalledTimes(1);
+		expect(trayWidgetMocks.setWidgetDual.mock.calls[0]![2]).toBeUndefined();
+		expect(trayWidgetMocks.instance.warn).toHaveBeenCalled();
+	});
+});
+
+// ── i18n 键在册（zh/en 双侧；dictionaryKeys 回落链单源）─────────────────────
+
+describe("i18n 新文案键", () => {
+	it("discard/setModel 键在册且中文文案正确（stop/resume 复用既有 abort/resume 键）", () => {
+		const keys = dictionaryKeys(TRAY_TEST_LOCALE);
+		expect(keys).toContain("tray.workflow.action.discard");
+		expect(keys).toContain("tray.workflow.action.discardConfirm");
+		expect(keys).toContain("tray.workflow.action.setModel");
+		expect(keys).toContain("tray.action.abort");
+		expect(keys).toContain("tray.action.resume");
+		expect(t("tray.workflow.action.discard", undefined, TRAY_TEST_LOCALE)).toBe("放弃");
+		expect(t("tray.workflow.action.setModel", undefined, TRAY_TEST_LOCALE)).toBe("改模型");
+	});
+});

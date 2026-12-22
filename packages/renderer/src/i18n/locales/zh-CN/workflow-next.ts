@@ -1,0 +1,75 @@
+/**
+ * workflow-next overlay 自有文案（B5 G5-4）。
+ *
+ * 命名空间形态：本模块 default export 只含 workflowNext 子树，由 aggregator
+ * （locales/zh-CN.ts）展开并入 panel 命名空间——运行时 key = panel.workflowNext.*。
+ * 落本壳而非 @taiji/ui locale：消费方是 renderer 组件（workflow-next overlay 组件族），
+ * 无 ui 组件消费。en-US/workflow-next.ts 必须键集合完全一致（守卫 =
+ * .githooks/check_i18n_locale_sync.py + __tests__/i18n/locale-sync-check.test.ts）。
+ */
+export default {
+  workflowNext: {
+    /** 浮层标题 */
+    title: '工作流（新版）',
+    /** PaneHead meta 运行数 */
+    runCount: '{n} 个运行',
+    /** 关闭按钮 aria-label */
+    close: '关闭',
+    /** 列表空态 */
+    listEmpty: '暂无工作流运行',
+    /** 列表加载失败 */
+    listError: '工作流列表加载失败',
+    /** 失败重试按钮 */
+    retry: '重试',
+    /** 行内步骤计数 */
+    stepsCount: '{n} 步',
+    /** run 状态词（StatusPill 文案；词表 = RUN_STATUSES 五值） */
+    status: {
+      running: '运行中',
+      interrupted: '已中断',
+      completed: '已完成',
+      failed: '已失败',
+      cancelled: '已取消',
+    },
+    /** 详情返回列表按钮 aria-label */
+    backToList: '返回列表',
+    /** owner 活性事实行标签 */
+    ownerAliveLabel: 'owner 活性',
+    /** owner 活性三态（true / false / 'unknown'；unknown = 无法证明已退出，fail-closed） */
+    ownerAlive: {
+      true: '存活',
+      false: '已退出',
+      unknown: '未知',
+    },
+    /** ownerAlive unknown 显式标注（操作将被 owner_unknown 拒绝的原因说明） */
+    ownerAliveUnknownHint: 'owner 活性未知（无法证明已退出），变更操作将被拒绝',
+    /** 中断原因事实行标签 */
+    interruptedReasonLabel: '中断原因',
+    /** 中断原因稳定 token 文案（词表 = INTERRUPT_REASONS 四值） */
+    reason: {
+      user_stop: '用户停止',
+      shutdown: '宿主关闭',
+      tree: '会话树收拢',
+      owner_process_exited: 'owner 进程已退出',
+    },
+    /** 已改模型事实行标签 */
+    modelOverrideLabel: '已改模型',
+    /** 操作按钮文案（词表 = WORKFLOW_RUN_ACTIONS 四值） */
+    op: {
+      stop: '停止',
+      discard: '废弃',
+      resume: '续跑',
+      setModel: '改模型',
+    },
+    /** 操作失败 inline 留痕 */
+    opFailed: '操作失败：{error}',
+    /** setModel 选择器占位 */
+    setModelPlaceholder: '选择模型',
+    /** setModel 无可用模型占位 */
+    setModelUnavailable: '暂无可用模型',
+    /** 步骤列表空态 */
+    emptySteps: '暂无步骤',
+    /** 结果溢出指针文案 */
+    resultSpillNote: '结果已无损外置：{ref}',
+  },
+}

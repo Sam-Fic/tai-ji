@@ -18,6 +18,10 @@
  */
 
 import type { SubagentLogReport } from '@zhushanwen/extension-protocol'
+// workflow-next 域 ingestion 分支（B5/G5-3）：domain='workflow-next' 的同族 marker 帧在本
+// 函数入口短路（帧所有权判据 = domain），旧 run/record 域帧照旧原路。wire 对齐状态（
+// event-adapter 前置放行）见 event-ingestion.ts 头注释——marker 未到时本分支不触发。
+import { routeWorkflowNextReport } from '../workflow-next/event-ingestion.js'
 
 export interface RunLogReportSink { // oe-exempt:20261003:framework:消费方注册的 sink 端口契约（SessionRecords 实现，路由与派生视图解耦的依赖倒置缝）
   /**
@@ -41,6 +45,9 @@ export function setLogReportSink(next: RunLogReportSink | null): void {
  * marker 帧恒不进翻译/广播）。
  */
 export function routeLogReport(sessionId: string, report: SubagentLogReport): boolean {
+  // workflow-next 域帧（B5/G5-3）：命中即整帧归新域 ingestion（不落入旧域 sink——跨域污染
+  // 防线）；非本域帧返回 false 照旧下沉。
+  if (routeWorkflowNextReport(sessionId, report)) return true
   if (sink === null) return false
   return sink.applyLogReport(sessionId, report)
 }

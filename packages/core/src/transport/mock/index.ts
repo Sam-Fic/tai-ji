@@ -38,6 +38,7 @@ import type {
   RetryableErrorRule,
   WorkflowRunEventsReply,
   WorkflowDagReply,
+  WorkflowActionVerb,
   TerminalConfig,
   BatchDeleteResult,
   NetworkProxyConfig,
@@ -77,6 +78,7 @@ import { fixtureProviders, fixtureSkills, fixtureAgents, fixtureExtensions, toCa
 import { MOCK_MODELS, mockModelToInfo, FILE_CANDIDATES } from './composer-data'
 import { SEARCH_MOCK, SEARCH_RECENTS, SEARCH_SUGGESTED_COUNT, type SearchItem } from './search-data'
 // 相对路径直达定义处（new-task-search/types.ts）：经 '@taiji/core' barrel 回引会成环，ESM 序隐患
+import type { ModelSelection } from '@taiji/shared/workflow-next'
 import type { Section } from '../../domain/new-task-search/types'
 import { runSendStream, type Timing } from './run-send-stream'
 // mock 自生成 messageId（[消息域重构] 消息身份由服务端签发——mock 无 runtime，同形态自签发；
@@ -951,9 +953,24 @@ const sessionImpl = {
     return { engineId, modelRef }
   },
 
-  /** Mock workflow 操作（abort / resume；pause 已随扩展 D-2 移除。E2E 不断言此路径，stub resolve 即可） */
-  async workflowAction(_sessionId: string, _action: 'abort' | 'resume', _runId: string): Promise<void> {
+  /** Mock workflow 操作（动作词表随 B5/G5-3 扩展：abort/resume + next 域 stop/discard/setModel；stub resolve 即可） */
+  async workflowAction(_sessionId: string, _action: WorkflowActionVerb, _runId: string, _model?: ModelSelection): Promise<void> {
     await sleep(TIMING.ack)
+  },
+
+  /**
+   * Mock workflow 域重做（next）run 列表拉取（B5/G5-3）：mock 无投影/run log 基建，恒空列表
+   *（与协议缺省语义等价——next 域 UI 在 mock 展示空态；不伪造 fixture run，避免假派生字段）。
+   */
+  async workflowNextList(sessionId: string): Promise<ServerMessageMap['session.workflowNextList']> {
+    await sleep(TIMING.ack)
+    return { sessionId, runs: [] }
+  },
+
+  /** Mock 单 run 事件流拉取（B5/G5-3）：mock 无 run log，恒空事件数组（错误臂归 runtime 真路径） */
+  async workflowNextEvents(sessionId: string, runId: string): Promise<ServerMessageMap['session.workflowNextEvents']> {
+    await sleep(TIMING.ack)
+    return { sessionId, runId, events: [] }
   },
 
   /** Mock subagent 生命周期/定向消息操作（对称 workflowAction，stub resolve 即可） */

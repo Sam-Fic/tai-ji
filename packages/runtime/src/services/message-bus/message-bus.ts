@@ -212,6 +212,11 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   // 经回放补见），stream 入 ring——与 terminal.alive/exit 同类，刻意不与 terminal.data 同为
   // transient（transient 不入 ring，断连窗口内发出的失败信号会丢）。
   'terminal.writeFailed': 'stream',
+  // workflow-next 事件增量帧（B5/G5-3，帧形状 = shared protocol 'workflowNext:event'）：
+  // 低频 run 生命周期事件 + 需可靠送达（断连重连/切回 session 经回放补见）——stream 入 ring。
+  // 消费端按 (sessionId, runId) 持水位、seq 单调幂等去重；丢帧 seq 缺口 → 拉
+  // session.workflowNextEvents 全量重放补齐（redesign §3.1，非回放依赖）。
+  'workflowNext:event': 'stream',
   'plugin:uiRequest': 'stream',
   // extension.dialog（pi1-disposition-chat-flow D6 起 dialog 族 wire 类型，SSOT = shared/protocol.ts
   // 'extension.dialog' 类型行 + payload 定义）：挂起 UI 请求帧需断连重连/切回 session 经回放补见

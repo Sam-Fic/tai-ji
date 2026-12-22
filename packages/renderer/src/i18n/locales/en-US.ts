@@ -20,6 +20,7 @@ import canvas from './en-US/canvas'
 import modelTiers from './en-US/modelTiers'
 import find from './en-US/find'
 import subagent from './en-US/subagent'
+import workflowNext from './en-US/workflow-next'
 import archive from './en-US/archive'
 import piSetup from './en-US/piSetup'
 import dirBrowser from './en-US/dirBrowser'
@@ -46,6 +47,8 @@ export default {
     ...canvas,
     // modelTiers.ts 并入同 zh-CN（运行时 key = panel.modelTiers.*）
     ...modelTiers,
+    // workflow-next 并入同 zh-CN（运行时 key = panel.workflowNext.*）
+    ...workflowNext,
     sideDrawer: { ...panel.sideDrawer, ...subagent.sideDrawer },
   },
   workspace,

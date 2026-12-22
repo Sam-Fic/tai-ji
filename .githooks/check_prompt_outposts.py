@@ -127,6 +127,15 @@ OUTPOST_CALLSITES = [
         "workflowAction 生命周期命令（action/runId 均 runtime 域枚举与 id）",
     ),
     (
+        "services/workflow-next/control.ts",
+        "await client.prompt(commandText)",
+        "exempt",
+        "workflow-next 控制面薄转发（B5/G5-3）：commandText = `/workflows <stop|discard|model> <runId>`"
+        " 内部 slash 命令（runId 过 isWorkflowRunId 白名单前置、model 为 canonical ref token），"
+        "与 session-records.ts workflowAction 同族豁免——非用户内容，命令轮无模型调用，"
+        "SkillInjector 注入语义不适用",
+    ),
+    (
         "index.ts",
         "await client.prompt(reasonText, undefined, 'steer')",
         "exempt",

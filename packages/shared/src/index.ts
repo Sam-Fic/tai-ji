@@ -51,6 +51,10 @@ export type {
   // workflow 可视化（workflow-visualization U2 协议冻结）：两条拉取 RPC 的错误码
   // 闭集 + reply 判别 union（runtime handler 落码 + renderer 错误归一跨包消费）
   WorkflowDagErrorCode, WorkflowDagReply, WorkflowRunEventsErrorCode, WorkflowRunEventsReply,
+  // workflow 域重做（next，B5/G5-3）：session.workflowAction 动作词表 + 两条拉取 RPC 的
+  // reply 具名类型（G5-4 renderer store / runtime queries 跨包消费；DTO 本体 SSOT =
+  // workflow-next.ts，本行只登记 protocol 侧增量）
+  WorkflowActionVerb, WorkflowNextListReply, WorkflowNextEventsReply,
   // subagent.setModel 应答族（subagent-model-switch u-foundation 定形 → U1 前端域消费）：
   // chat 两型判别 union + run 级聚合三组件（形状 SSOT = protocol.ts 具名类型段）
   SubagentSetModelReply, SubagentChatSetModelReply,

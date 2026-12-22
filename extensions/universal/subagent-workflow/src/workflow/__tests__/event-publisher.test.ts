@@ -1,0 +1,226 @@
+/**
+ * event-publisher.test.ts —— workflow-next 运行事件推送（B5 收口接线）。
+ *
+ * 三视角：
+ *   ①使用者（runtime event-adapter 视角）——帧形状：title=SUBAGENT_LOG_MARKER、
+ *     options=[JSON 报告]（domain='workflow-next' / fileKey=runId / events /
+ *     sessionId=mainSessionId / emittedAt）、控制通道 timeout=2000；
+ *   ②构建者——同 run 批次合并单帧；一次推送在途时新事件入待推缓冲，ack 后继续；
+ *     无 ack（或非 ack 回包）→ 待推缓冲整体丢弃不重推（D5 折叠：消费方 seq 缺口冷读收敛）；
+ *   ③观察者——publish 同步返回（不阻塞落盘提交点）；非 rpc 模式不挂 ctx（零帧）；
+ *     detach 后通道静默且缓冲清空。
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const extensionLoggerMock = vi.hoisted(() => ({
+  getLogger: vi.fn(() => ({
+    debug: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+  })),
+}));
+
+vi.mock("@zhushanwen/pi-extension-logger", () => extensionLoggerMock);
+
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { LOG_REPORT_ACK, SUBAGENT_LOG_MARKER } from "@zhushanwen/extension-protocol";
+import type { RunEventPublisherInput } from "@zhushanwen/subagent-core/workflow";
+
+import {
+  WORKFLOW_NEXT_EVENT_DOMAIN,
+  attachWorkflowNextEventPublisher,
+  detachWorkflowNextEventPublisher,
+  publishWorkflowNextEvent,
+} from "../event-publisher.ts";
+
+type SelectCall = { title: string; payload: string; timeout: number | undefined };
+
+function makeSelectChannel() {
+  const calls: SelectCall[] = [];
+  const pending: Array<(v: unknown) => void> = [];
+  const select = vi.fn(
+    (title: string, options: string[], opts?: { timeout?: number }): Promise<unknown> => {
+      calls.push({ title, payload: options[0] ?? "", timeout: opts?.timeout });
+      return new Promise((resolve) => pending.push(resolve));
+    },
+  );
+  const channel = {
+    select,
+    calls,
+    settleAll(value: unknown): void {
+      while (pending.length > 0) pending.shift()?.(value);
+    },
+  };
+  lastChannel = channel;
+  return channel;
+}
+
+function makeCtx(channel: ReturnType<typeof makeSelectChannel>, mode: "rpc" | "tui" = "rpc"): ExtensionContext {
+  return {
+    cwd: "/w",
+    mode,
+    hasUI: true,
+    sessionManager: { getSessionId: () => "sess-main-1" },
+    ui: { select: channel.select },
+  } as unknown as ExtensionContext;
+}
+
+function makeInput(over: Partial<RunEventPublisherInput> = {}): RunEventPublisherInput {
+  const event = { seq: 1, ts: 1000, type: "run.created", runId: "wf-1", mainSessionId: "sess-main-1" } as unknown as RunEventPublisherInput["event"];
+  return {
+    mainSessionId: "sess-main-1",
+    runId: "wf-1",
+    runLogPath: "/tmp/wf-1.jsonl",
+    event,
+    run: { runId: "wf-1", mainSessionId: "sess-main-1", seq: 1 } as unknown as RunEventPublisherInput["run"],
+    ...over,
+  };
+}
+
+function parseFrame(call: SelectCall): Record<string, unknown> {
+  return JSON.parse(call.payload) as Record<string, unknown>;
+}
+
+async function advance(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+let lastChannel: ReturnType<typeof makeSelectChannel> | null = null;
+
+/** 结算当前所有在途 select 调用并排空微任务链（flush 循环的后续 await 需要多轮排空）。 */
+async function settleAllAndDrain(channel: ReturnType<typeof makeSelectChannel>, value: unknown): Promise<void> {
+  for (let i = 0; i < 4; i += 1) {
+    channel.settleAll(value);
+    await advance(0);
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  detachWorkflowNextEventPublisher();
+});
+
+afterEach(async () => {
+  if (lastChannel !== null) {
+    lastChannel.settleAll(undefined);
+    await advance(0);
+  }
+  lastChannel = null;
+  detachWorkflowNextEventPublisher();
+  vi.useRealTimers();
+});
+
+describe("帧形状（使用者契约）", () => {
+  it("publish → domain=workflow-next / fileKey=runId / events / sessionId / emittedAt / timeout", async () => {
+    const channel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(channel));
+
+    publishWorkflowNextEvent(makeInput());
+    await advance(0);
+
+    expect(channel.calls).toHaveLength(1);
+    expect(channel.calls[0]?.title).toBe(SUBAGENT_LOG_MARKER);
+    expect(channel.calls[0]?.timeout).toBe(2_000);
+    const frame = parseFrame(channel.calls[0] as SelectCall);
+    expect(frame.domain).toBe(WORKFLOW_NEXT_EVENT_DOMAIN);
+    expect(frame.domain).toBe("workflow-next");
+    expect(frame.fileKey).toBe("wf-1");
+    expect(frame.sessionId).toBe("sess-main-1");
+    expect(Array.isArray(frame.events)).toBe(true);
+    expect((frame.events as unknown[]).length).toBe(1);
+    expect(typeof frame.emittedAt).toBe("number");
+
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+  });
+});
+
+describe("构建者语义（合并 / 在途缓冲 / 失败即弃）", () => {
+  it("在途期间同 run 的后续事件并入缓冲，ack 后按 run 分组合并一帧发出", async () => {
+    const channel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(channel));
+
+    publishWorkflowNextEvent(makeInput());
+    publishWorkflowNextEvent(makeInput({ runId: "wf-2", runLogPath: "/tmp/wf-2.jsonl" }));
+    publishWorkflowNextEvent(makeInput());
+    await advance(0);
+
+    // 首个 flush 取走当时缓冲的 2 条（含首条）；在途期间新到达的留在缓冲。
+    expect(channel.calls.length).toBeGreaterThanOrEqual(1);
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+    // 全部 ack 后：所有调用都是合法帧（domain/fileKey 正确），且总事件数覆盖 3 条。
+    const totalEvents = channel.calls.reduce((acc, call) => {
+      const frame = parseFrame(call);
+      return acc + (frame.events as unknown[]).length;
+    }, 0);
+    expect(totalEvents).toBe(3);
+    for (const call of channel.calls) {
+      expect(parseFrame(call).domain).toBe("workflow-next");
+    }
+  });
+
+  it("无 ack：待推批次整体丢弃不重推；后续新事件仍可再发起推送（新尝试）", async () => {
+    const channel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(channel));
+
+    publishWorkflowNextEvent(makeInput());
+    await advance(0);
+    expect(channel.calls).toHaveLength(1);
+
+    // 无 ack（undefined）→ 缓冲丢弃，不重试。
+    await settleAllAndDrain(channel, undefined);
+    expect(channel.calls).toHaveLength(1);
+
+    // 后续新事件 → 新的一帧。
+    publishWorkflowNextEvent(makeInput({ event: { seq: 2, ts: 2000, type: "run.settled" } as unknown as RunEventPublisherInput["event"] }));
+    await advance(0);
+    expect(channel.calls).toHaveLength(2);
+    const frame = parseFrame(channel.calls[1] as SelectCall);
+    expect((frame.events as Array<{ seq: number }>)[0]?.seq).toBe(2);
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+  });
+
+  it("非 ack 回包按失败折叠（同样丢弃缓冲）", async () => {
+    const channel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(channel));
+
+    publishWorkflowNextEvent(makeInput());
+    await advance(0);
+    await settleAllAndDrain(channel, '{"ack":false}');
+    expect(channel.calls).toHaveLength(1);
+  });
+});
+
+describe("观察者行为（非 rpc / detach / 同步返回）", () => {
+  it("非 rpc ctx：attach no-op，publish 不产生帧", async () => {
+    const channel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(channel, "tui"));
+
+    publishWorkflowNextEvent(makeInput());
+    await advance(0);
+    expect(channel.calls).toHaveLength(0);
+  });
+
+  it("未 attach：publish 不抛不产生帧", async () => {
+    const channel = makeSelectChannel();
+    expect(() => publishWorkflowNextEvent(makeInput())).not.toThrow();
+    await advance(0);
+    expect(channel.calls).toHaveLength(0);
+  });
+
+  it("detach 清空待推缓冲：在途 ack 后不再发后续帧", async () => {
+    const channel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(channel));
+
+    publishWorkflowNextEvent(makeInput());
+    publishWorkflowNextEvent(makeInput());
+    await advance(0);
+    expect(channel.calls).toHaveLength(1);
+
+    detachWorkflowNextEventPublisher();
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+    // 在途帧结束后不再继续推（缓冲已清空 + ctx 已摘）。
+    expect(channel.calls).toHaveLength(1);
+  });
+});

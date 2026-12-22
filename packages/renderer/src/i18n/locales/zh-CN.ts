@@ -20,6 +20,7 @@ import canvas from './zh-CN/canvas'
 import modelTiers from './zh-CN/modelTiers'
 import find from './zh-CN/find'
 import subagent from './zh-CN/subagent'
+import workflowNext from './zh-CN/workflow-next'
 import archive from './zh-CN/archive'
 import piSetup from './zh-CN/piSetup'
 import dirBrowser from './zh-CN/dirBrowser'
@@ -48,6 +49,9 @@ export default {
     // modelTiers.ts 只含 modelTiers 子树，展开并入 panel 命名空间（运行时 key =
     // panel.modelTiers.*——model-tiers wave-2 composer 档位入口文案，workflow-viz 同款）
     ...modelTiers,
+    // workflow-next.ts 同款并入（运行时 key = panel.workflowNext.*——workflow 域重做
+    // B5 G5-4 新 overlay 组件族文案）
+    ...workflowNext,
     sideDrawer: { ...panel.sideDrawer, ...subagent.sideDrawer },
   },
   workspace,

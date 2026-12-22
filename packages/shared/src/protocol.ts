@@ -49,6 +49,9 @@ import type {
 import type { QuotaCallRefreshConfig } from './quota-call-refresh'
 import type { Subagent } from './subagent'
 import type { WorkflowDag, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
+// workflow 域重做（next）DTO（B1 契约骨架；B5/G5-3 协议面消费）：run 派生视图 / 7 类事件 wire 形状 /
+// 操作错误 wire 形状。同族旧域类型（WorkflowRunRecord 等）仍自 './workflow'——两域共存期各自 import。
+import type { ModelSelection, WorkflowEvent, WorkflowOpErrorPayload, WorkflowRunView } from './workflow-next'
 import type { PiLaunchPreset, PresetUsageEntry, ThinkingLevel } from './pi-preset'
 import type { SourceDetectResult } from './migration'
 import type {
@@ -251,6 +254,11 @@ export type ClientMessageType =
   //（runtime 按 runId 内存缓存、仅缓存成功结果、失败不缓存），reply session.workflowDag。错误形态为设计内
   // 领域回执（结构化 code），与 error envelope 的 renderer 归一见各自 reply 类型注释。
   | 'session.getWorkflowRunEvents' | 'session.getWorkflowDag'
+  // workflow 域重做（next）两条拉取 RPC（B5/G5-3 定义、G5-4 消费）：request/reply 同名
+  //（session.list / session.import 同款 payload 消费型先例）。与旧域 getWorkflowRunEvents /
+  // getWorkflowDag 的区别：next 域读面 = 只读投影 + run log 冷读（redesign §3.1），无 DAG /
+  // 无事件字段截断通道。runtime 路由接线归 B5 批次收口（transport 分发表不在 G5-3 写面）。
+  | 'session.workflowNextList' | 'session.workflowNextEvents'
   // session.forceQuit：强制退出卡死 session（杀 pi 子进程 + stopped 收敛，区别于 message.abort 的协作式中止）。
   | 'session.forceQuit'
   // session.revokeMessage（消息撤回设计 D2）：已送达消息的 session 树内回退撤回（S8 已消费层）。
@@ -639,6 +647,7 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
   'session.getWorkflowRunEvents', 'session.getWorkflows', 'session.handoff', 'session.history', 'session.import',
   'session.importCandidates',
+  'session.workflowNextEvents', 'session.workflowNextList',
   'session.list',
   'session.logDump',
   'session.migrateImage',
@@ -1218,6 +1227,14 @@ export interface PluginListVersionsReply {
 // ── ClientMessage discriminated union ───────────────────────────
 
 /** 每个 type 对应的 payload 类型映射 */
+/**
+ * session.workflowAction 的动作词表（B5/G5-3 扩展）：abort / resume 是旧域（workflow2）
+ * 两动词（B6 删旧时收敛移除）；stop / discard / setModel 是 next 域 ops 三动词（值域与
+ * shared WORKFLOW_RUN_ACTIONS 对齐，runtime control 薄转发 /workflows <verb> <runId>）。
+ * 扩展与消费分离：G5-3 定义协议面与 runtime control，G5-4 renderer store 消费。
+ */
+export type WorkflowActionVerb = 'abort' | 'resume' | 'stop' | 'discard' | 'setModel'
+
 export interface ClientMessageMap {
   'ping': Record<string, never>
   // auth：WS 传输层握手凭据（S1-W1）。token = Electron 主进程 spawn runtime 时生成的
@@ -1391,13 +1408,25 @@ export interface ClientMessageMap {
   'session.getWorkflows': { sessionId: string }
   // workflow 生命周期操作（tray-panel-interact §3.3 D4：abort 与 resume 同款 slash command
   // 转发通道，命令轮无模型调用）。resume 仅对 interrupted 形态（terminal 由扩展侧资格校验拒绝）。
-  'session.workflowAction': { sessionId: string; action: 'abort' | 'resume'; runId: string }
+  // B5/G5-3 动词扩展：flag（TAIJI_WORKFLOW_ENGINE=next）下新增 stop / discard / setModel 三动词
+  //（runtime control 薄转发 /workflows <verb> <runId> 到该会话 pi；abort/resume 旧动词走旧路径不动）。
+  // model：setModel 必填的模型选择（G5-4 冻结契约窄口传 ModelSelection；runtime control
+  // 序列化为 canonical ref 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令——
+  // 词形展开 / canonical / 目录凭据校验归扩展侧 resolveModel 单源，runtime 不解析，
+  // 不可解析由扩展 notify 显式上报）。
+  // 旧域两动词对应旧 wire 形态（B6 删旧时收敛 union）；动作词表完整形状见 WorkflowActionVerb。
+  'session.workflowAction': { sessionId: string; action: WorkflowActionVerb; runId: string; model?: ModelSelection }
   // workflow 可视化两条拉取 RPC（workflow-visualization 设计 §3.1-4/§3.1-5）：
   // sessionId 定位 session 的 run log 目录（workflow/runs/，子代理流所在）+ 对齐 workflowAction
   // 的双参数先例；runId 为 run 级标识（wf- 前缀）。
   'session.getWorkflowRunEvents': { sessionId: string; runId: string }
   'session.getWorkflowDag': { sessionId: string; runId: string }
-  // session.subagentAction：subagent 生命周期/定向消息操作（cancel/message/start，对称 workflowAction
+  // workflow 域重做（next）两条拉取 RPC（B5/G5-3）：request/reply 同名 payload 消费型
+  //（session.list / session.import 先例）；reply 形状见 ServerMessageMapBase 的
+  // WorkflowNextListReply / WorkflowNextEventsReply 与 'workflowNext:event' 增量帧。
+  'session.workflowNextList': { sessionId: string }
+  'session.workflowNextEvents': { sessionId: string; runId: string }
+  // session.workflowAction：subagent 生命周期/定向消息操作（cancel/message/start，对称 workflowAction
   // 的扩展 slash command 转发）。runtime 经 client.prompt("/subagents <action> ...") 调扩展（不经 LLM）。
   // 字段按 action 取用：cancel 用 subagentId，message 用 subagentId+text，start 用 slug+task
   // （composer 四符号设计 §3.3.4——@ 定向消息直达 subagent，不走主 agent prompt 通道）。
@@ -2116,6 +2145,12 @@ export type ServerMessageType =
   // session.workflows 先例；payload 形状见 ServerMessageMapBase 对应条目）。
   | 'session.workflowRunEvents' | 'session.workflowDag'
   | 'session.workflowUpdate' | 'session.workflowActionDone' | 'session.subagentActionDone'
+  // workflow 域重做（next）：两条拉取 RPC 的同名 reply（payload 消费型，B5/G5-3）+ 事件
+  // 增量推送帧（TOPIC_TABLE 登记为 stream，runtime message-bus；ingestion =
+  // services/workflow-next/event-ingestion.ts）。帧 { sessionId, runId, seq, event }——
+  // 消费端按 seq 单调幂等去重，丢帧按 seq 缺口拉全量重放补齐（redesign §3.1）。
+  | 'session.workflowNextList' | 'session.workflowNextEvents'
+  | 'workflowNext:event'
   // session-trace（design D4）：getTraceEntries 的 reply（全量条目清单）+ 增量路径推送（since 增量 entries）。
   | 'session.traceEntries' | 'session.traceEntryAppended'
   // session-trace（design §3.1 失败路径）：现取当前 system prompt 的 reply（当前值非历史）。
@@ -2894,6 +2929,33 @@ export type WorkflowRunEventsErrorCode = 'record_not_found' | 'legacy_format_uns
 export type WorkflowRunEventsReply =
   | { sessionId: string; runId: string; events: WorkflowRunEventEntry[]; oversize?: boolean }
   | { sessionId: string; runId: string; code: WorkflowRunEventsErrorCode; message: string }
+
+/**
+ * session.workflowNextList 的 reply（workflow 域重做 next，B5/G5-3）。
+ *
+ * 恒成功单臂（空会话 = 空列表，无结构化错误形态——列表查询不因单 run 损坏失败，
+ * 损坏 run 由 runtime 投影侧 warn 跳过，fail-visible 归 runtime 日志）。runs 为该会话
+ * 全部 next 域 run 的派生视图（WorkflowRunView，含 resumable / ops / ownerAlive 派生，
+ * 形状单源 shared/workflow-next）。恒带 sessionId——C-comm-05 会话隔离。
+ */
+export interface WorkflowNextListReply { // oe-exempt:20261222:framework:跨层 wire 契约类型（单实现常态）
+  sessionId: string
+  runs: WorkflowRunView[]
+}
+
+/**
+ * session.workflowNextEvents 的 reply（workflow 域重做 next，B5/G5-3）。
+ *
+ * 成功臂：单 run 事件流原样回（冷读 run log 全文事件，无截断——D10/I9；消费方 = 缺口
+ * 补齐「拉全量重放」通道与详情面板）。错误臂：code 闭集取 WorkflowOpErrorCode 子集
+ * （invalid_params = runId 非法形态（含 wf2- 旧格式，白名单 isWorkflowRunId 拒入）/
+ * not_found = run log 不在场 / corrupt_run_log = 事件流完整性校验失败）；暂时性 fs
+ * 失败走 RPC 通道 error envelope（throw → 重试形态，同族先例 WorkflowRunEventsReply）。
+ * 两臂恒带 sessionId——C-comm-05 会话隔离。
+ */
+export type WorkflowNextEventsReply =
+  | { sessionId: string; runId: string; events: WorkflowEvent[] }
+  | { sessionId: string; runId: string; error: WorkflowOpErrorPayload }
 
 // ── delivery 域具名 DTO（投递所有权内核 D5/D7，u-contracts 契约先行）────────────
 
@@ -3769,8 +3831,9 @@ export interface ServerMessageMapBase {
     charCount: number
     fetchedAt: string
   }
-  // session.workflowActionDone：workflow 操作完成确认（session.workflowAction RPC reply）
-  'session.workflowActionDone': { sessionId: string; action: 'abort' | 'resume'; runId: string }
+  // session.workflowActionDone：workflow 操作完成确认（session.workflowAction RPC reply）。
+  // action 词表随 request 扩展（WorkflowActionVerb，B5/G5-3）——回显动作，消费方按词分流。
+  'session.workflowActionDone': { sessionId: string; action: WorkflowActionVerb; runId: string }
   // session.workflowRunEvents：session.getWorkflowRunEvents 的 reply（workflow-visualization
   // 设计 §3.1-4 D4 事件流拉模式）。成功/结构化错误两形态见 WorkflowRunEventsReply——
   // 大字段截断与 truncatedFields 标注的行形态 = WorkflowRunEventEntry（shared/workflow.ts）；
@@ -3780,6 +3843,19 @@ export interface ServerMessageMapBase {
   // §3.1-5 DAG 透出通道）。成功/结构化错误两形态见 WorkflowDagReply——错误码四枚举
   // 闭集 = WorkflowDagErrorCode（parse_failed 可重试——runtime 仅缓存成功结果）。
   'session.workflowDag': WorkflowDagReply
+  // workflow 域重做（next）两条拉取 RPC 的同名 reply（B5/G5-3）。list 恒成功（空会话 =
+  // 空列表，结构对称旧域 session.workflows 的全量快照语义）；events 双臂：成功臂原样回
+  // run log 事件流（无截断——D10/I9），错误臂闭集错误码（invalid_params / not_found /
+  // corrupt_run_log，词表单源 WorkflowOpErrorCode），与统一 error envelope 分离
+  //（结构化领域回执先例 = WorkflowRunEventsReply）。
+  'session.workflowNextList': WorkflowNextListReply
+  'session.workflowNextEvents': WorkflowNextEventsReply
+  // workflowNext:event：next 域 run 事件增量推送帧（session 级 push 型，bus.publish 定向
+  // 通道；TOPIC_TABLE 登记 stream）。seq = 事件信封 seq（per-run 从 1 严格 +1）——消费端
+  // 按 (sessionId, runId) 持水位、seq 单调幂等去重；缺口（seq > 已知+1）→ 拉
+  // session.workflowNextEvents 全量重放补齐。event 为 7 类事件 wire 形状（shared
+  // workflow-next WorkflowEvent，无格式版本 v）。
+  'workflowNext:event': { sessionId: string; runId: string; seq: number; event: WorkflowEvent }
   // session.subagentActionDone：subagent 操作完成确认（session.subagentAction RPC reply）。
   // 字段按 action 回显目标标识：cancel/message 回 subagentId，start 回 slug（text/task 不回显——
   // ack 型 payload，回显长文本无消费方）。
@@ -4783,6 +4859,9 @@ export interface ReplyPayloadMap {
   // 成功/结构化错误判别 union（见 WorkflowRunEventsReply / WorkflowDagReply 注释）。
   'session.getWorkflowRunEvents': ServerMessageMap['session.workflowRunEvents']
   'session.getWorkflowDag': ServerMessageMap['session.workflowDag']
+  // workflow 域重做（next）两条拉取 RPC（B5/G5-3）：reply 与 request 同名（payload 消费型）。
+  'session.workflowNextList': ServerMessageMap['session.workflowNextList']
+  'session.workflowNextEvents': ServerMessageMap['session.workflowNextEvents']
   'session.history': ServerMessageMap['session.history']
   // session.revokeMessage（消息撤回设计 D2/D3）：payload 消费型——renderer 读 revoked/content
   //（成功 → 重新拉取 session.history + 草稿回填，reply 即成功信号）与 error 六码（按 D8 呈现列分流）。
