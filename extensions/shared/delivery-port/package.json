@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/pi-delivery-port",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "In-process delivery port for the pi half of the unified delivery service (design .tmp/tech-design/unified-delivery.md §3.7): binds pi appendEntry / sessionManager.getEntries+getSessionId / sendMessage / message_end / session_compact as the sole executor of the custom notification lane — the session entry delivery log IS the state machine (entry schema v2 + v1 notify-ledger compat read, no generic kernel adapter): details-id delivery proof, session_start difference-set replay, edge-immediate per-record dispatch, compaction-wait degradation, idempotent same-session rebind with a stable proxy handle (shared library, not a Pi extension).",
   "type": "module",
   "main": "src/index.ts",
