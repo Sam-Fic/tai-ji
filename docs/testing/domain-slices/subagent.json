@@ -51,6 +51,7 @@
       "packages/renderer/src/components/panel/workflow-viz/**",
       "packages/renderer/src/stores/workflow-next.ts",
       "packages/renderer/src/stores/workflow-next.test.ts",
+      "packages/renderer/src/stores/workflow-set-model.ts",
       "packages/renderer/src/components/panel/workflow-next/**",
       "packages/renderer/src/i18n/locales/en-US/workflow-next.ts",
       "packages/renderer/src/i18n/locales/zh-CN/workflow-next.ts"
@@ -105,7 +106,8 @@
     "packages/runtime/src/services/workflow-next/__tests__/event-ingestion.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/run-projection.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/run-queries.test.ts",
-    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts"
+    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts",
+    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-set-model-popover.test.ts"
   ],
   "sharedBy": {},
   "contracts": [

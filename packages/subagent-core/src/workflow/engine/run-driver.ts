@@ -13,7 +13,6 @@
  */
 
 import { agentInputHash, effectInputHash } from "../domain/input-hash.ts";
-import { effectiveModelForFrontier } from "../domain/model-resolve.ts";
 import { releaseReplayPrefix } from "../domain/replay-order.ts";
 import type {
   ModelSelection,
@@ -29,6 +28,7 @@ import type { WorkerExitInfo, WorkflowWorkerHostDeps } from "../sandbox/worker-h
 import type { WorkflowWorkerHost } from "../sandbox/worker-host.ts";
 import type { WorkerOutbound } from "../sandbox/worker-protocol.ts";
 import type { WorkerPayload } from "../sandbox/worker-script-builder.ts";
+import { resolveStepModelWithPorts } from "./engine-support.ts";
 import type { WorkflowPorts } from "./ports.ts";
 import type { RunActor } from "./run-actor.ts";
 import {
@@ -57,11 +57,17 @@ export interface RunDriverDeps { // oe-exempt:20261221:framework:B4 驱动构造
 
 type CallFrame = Extract<WorkerOutbound, { type: "call" }>;
 
+// InterruptReason 闭集（INTERRUPT_REASONS）只有 user_stop / shutdown / tree / owner_process_exited，
+// 无模型错误专属 token：取「主动停下待人工恢复」的 user_stop（与 stop 后 interrupted 可续语义一致；
+// owner_process_exited 会谎称进程已死）。具体模型失败原因经 ports.log(warn) 与 resumability.model_unavailable 透出。
+const INTERRUPT_REASON_FOR_MODEL_FAILURE = "user_stop" as const;
+
 type Allocation =
   | { type: "noop" }
   | { type: "dispatch"; stepIndex: number; attempt: number; model: ModelSelection }
   | { type: "failure_envelope"; envelope: StepOutcomeEnvelope }
-  | { type: "run_failed" };
+  | { type: "run_failed" }
+  | { type: "run_interrupted"; message: string };
 
 export class RunDriver {
   private readonly repo: RunRepository;
@@ -203,6 +209,18 @@ export class RunDriver {
       await finalizeTerminal(this.repo, this.ports, actor, result.run, "failed");
       return;
     }
+    if (allocation.type === "run_interrupted") {
+      // frontier 模型解析失败不是脚本 agent() 业务失败：不塞失败信封让脚本继续跑（后续不同调用会
+      // 拿未推进的 ordinal 撞旧 frontier 触发 replay_mismatch 永久 failed）。改写 run.interrupted
+      // 保持可恢复中断（用户修好模型/配额或 setModel 后可 resume），清理 worker 且不写 run.settled。
+      this.ports.log?.(
+        "warn",
+        "workflow run interrupted before step dispatch: model unavailable (fix model/quota or workflow_control setModel, then resume)",
+        { runId: actor.runId, error: allocation.message },
+      );
+      await this.closeAndCleanup("interrupted");
+      return;
+    }
     if (allocation.type === "dispatch") {
       await this.dispatchAndSettle(callId, preparation, allocation);
     }
@@ -308,7 +326,9 @@ export class RunDriver {
     const declared = preparation.kind === "agent" ? preparation.declared : undefined;
     const model = this.resolveEffectiveModel(ctx.currentRun(), declared);
     if (!model.ok) {
-      state.allocation = { type: "failure_envelope", envelope: model.envelope };
+      ctx.stage({ type: "run.interrupted", reason: INTERRUPT_REASON_FOR_MODEL_FAILURE });
+      ctx.commit();
+      state.allocation = { type: "run_interrupted", message: model.message };
       return;
     }
     const attempt = history.attempt + 1;
@@ -338,7 +358,9 @@ export class RunDriver {
     const declared = preparation.kind === "agent" ? preparation.declared : undefined;
     const model = this.resolveEffectiveModel(ctx.currentRun(), declared);
     if (!model.ok) {
-      state.allocation = { type: "failure_envelope", envelope: model.envelope };
+      ctx.stage({ type: "run.interrupted", reason: INTERRUPT_REASON_FOR_MODEL_FAILURE });
+      ctx.commit();
+      state.allocation = { type: "run_interrupted", message: model.message };
       return;
     }
     ctx.stage({
@@ -372,17 +394,11 @@ export class RunDriver {
   private resolveEffectiveModel(
     run: WorkflowRun,
     declared: ModelSelection | undefined,
-  ): { ok: true; model: ModelSelection } | { ok: false; envelope: StepOutcomeEnvelope } {
-    let hostDefault: ModelSelection;
+  ): { ok: true; model: ModelSelection } | { ok: false; message: string } {
     try {
-      hostDefault = this.ports.resolveModel({ selection: undefined });
+      return { ok: true, model: resolveStepModelWithPorts(this.ports, run, declared) };
     } catch (err) {
-      return { ok: false, envelope: failureEnvelope("model_unavailable", describeError(err)) };
-    }
-    try {
-      return { ok: true, model: effectiveModelForFrontier(run, declared, hostDefault) };
-    } catch (err) {
-      return { ok: false, envelope: failureEnvelope("model_unavailable", describeError(err)) };
+      return { ok: false, message: describeError(err) };
     }
   }
 

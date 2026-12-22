@@ -8,7 +8,7 @@ import Ajv, { type ValidateFunction } from "ajv";
 import { canonicalJsonHash } from "../../shared/canonical-json.ts";
 import { isPidAlive, readPidStartTimeSec } from "../../shared/file-lock.ts";
 import { WorkflowOpError } from "../application/errors.ts";
-import type { ModelSelection, RunStatus } from "../domain/types.ts";
+import type { ModelSelection, RunStatus, WorkflowRun } from "../domain/types.ts";
 import type { OwnerProbes } from "./ownership.ts";
 import type { WorkflowPorts } from "./ports.ts";
 
@@ -91,4 +91,31 @@ export function resolveModelOrThrow(ports: WorkflowPorts, selection: ModelSelect
     if (err instanceof WorkflowOpError) throw err;
     throw new WorkflowOpError("model_unavailable", `Model unavailable: ${describeError(err)}`);
   }
+}
+
+/**
+ * 步骤模型候选选择（唯一候选优先级公式：run.modelOverride > step 显式声明 > spec.initialModel > 宿主缺省）。
+ * 整条取用、不跨层合并 thinkingLevel（见 domain/model-resolve.ts 纪律）；undefined = 无候选走宿主缺省。
+ */
+export function selectStepModelCandidate(
+  run: Pick<WorkflowRun, "modelOverride" | "spec">,
+  declared: ModelSelection | undefined,
+): ModelSelection | undefined {
+  return run.modelOverride ?? declared ?? run.spec.initialModel;
+}
+
+/**
+ * 步骤生效模型解析（step.started 写入前与 resume 模型预检共用同一入口，保证预检与执行同公式）：
+ * - 有候选（override / declared / initialModel）时只把候选交 ports.resolveModel 规范化（目录/凭据/别名/档位），
+ *   不预先解析宿主缺省——避免宿主缺省不可用误伤显式指定了可用模型的步骤；
+ * - 无候选才经 resolveModelOrThrow(ports, undefined) 解析宿主缺省；
+ * - 返回规范化后的完整 ModelSelection（含 thinkingLevel），直接作为 step.started.model；
+ * - 不可用抛 WorkflowOpError("model_unavailable")，由调用方按场景转可恢复中断或预检拒绝。
+ */
+export function resolveStepModelWithPorts(
+  ports: WorkflowPorts,
+  run: Pick<WorkflowRun, "modelOverride" | "spec">,
+  declared: ModelSelection | undefined,
+): ModelSelection {
+  return resolveModelOrThrow(ports, selectStepModelCandidate(run, declared));
 }

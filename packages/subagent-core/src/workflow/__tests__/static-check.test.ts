@@ -1,8 +1,8 @@
 // static-check 单测——workflow 脚本沙箱静态检查（纯函数，acorn AST）的规则正反例。
 //
 // 断言面 = checkScriptStatic 的对外行为：
-// - 六条禁令规则（clock_access / random_access / dynamic_import / process_access /
-//   require_access / effect_required）逐条正反例 + 1-based 行号/列号；
+// - 禁令规则（clock_access / random_access / dynamic_import / import_export / process_access /
+//   require_access / facade_shadow / effect_required）逐条正反例 + 1-based 行号/列号；
 // - facade 允许名单内的合法调用全部放行；
 // - 写/执行类 API 违规、读类 API 放行；
 // - 多条违规混合时的聚合顺序与行号；
@@ -41,13 +41,15 @@ function expectClean(sources: readonly string[]): void {
 }
 
 describe("导出契约：ruleId 词表与 facade 允许名单", () => {
-  it("SCRIPT_STATIC_RULE_IDS 覆盖七条规则且无重复", () => {
+  it("SCRIPT_STATIC_RULE_IDS 覆盖九条规则且无重复", () => {
     expect([...SCRIPT_STATIC_RULE_IDS]).toEqual([
       "clock_access",
       "random_access",
       "dynamic_import",
+      "import_export",
       "process_access",
       "require_access",
+      "facade_shadow",
       "effect_required",
       "parse_error",
     ]);
@@ -140,6 +142,99 @@ describe("dynamic_import（禁动态 import）", () => {
   );
 });
 
+describe("import_export（禁静态 import/export 模块语法）", () => {
+  it.each([
+    'import x from "node:fs";',
+    'import { readFileSync } from "node:fs";',
+    'import * as pathMod from "node:path";',
+    'import "./side-effect";',
+    'export const x = 1;',
+    'export { a } from "./mod";',
+    'export { a as b } from "./mod";',
+    'export default function () {};',
+    'export default 42;',
+    'export * from "./other";',
+    'export { readFile } from "node:fs";',
+  ])("命中：%s", (source) => {
+    expectViolationAtLineOne([source], "import_export");
+  });
+
+  it("文案说明 AsyncFunction 单文件边界并指向内联 / effect 替代", () => {
+    const [violation] = checkScriptStatic('import x from "node:fs";');
+    expect(violation?.message).toContain("single-file");
+    expect(violation?.message).toContain("effect(name, input)");
+  });
+
+  it("顶层 import 绑定或 export 声明同名 facade 时只报 import_export（不重复报 facade_shadow）", () => {
+    expect(checkScriptStatic('import fs from "node:fs";').map((v) => v.ruleId)).toEqual(["import_export"]);
+    expect(checkScriptStatic("export const path = 1;").map((v) => v.ruleId)).toEqual(["import_export"]);
+  });
+
+  it("本地声明后 export { a } 位于第 2 行报 import_export", () => {
+    const violations = checkScriptStatic("const a = 1;\nexport { a };");
+    expect(violations.map((v) => [v.ruleId, v.line])).toEqual([["import_export", 2]]);
+  });
+});
+
+describe("facade_shadow（禁顶层声明覆盖沙箱 facade 形参）", () => {
+  it.each([
+    "const fs = 1;",
+    "let path = 1;",
+    "var log = 1;",
+    "const $ARGS = {};",
+    "const $CTX = {};",
+    "let [os, ...rest] = [1];",
+    "const { path } = obj;",
+    "const { fs: fs } = obj;",
+    "const { a: effect } = obj;",
+    "const { phase = 1 } = obj;",
+    "const a = 1, agent = 2;",
+    "function agent() {}",
+    "class path {}",
+    "function effect() { const fs = 2; return fs; }",
+  ])("命中：%s", (source) => {
+    expectViolationAtLineOne([source], "facade_shadow");
+  });
+
+  it("单个声明同时绑定多个 facade 名时按绑定逐个报 facade_shadow", () => {
+    const violations = checkScriptStatic("let [os, ...signal] = [1];");
+    expect(violations.map((v) => v.ruleId)).toEqual(["facade_shadow", "facade_shadow"]);
+    expect(violations[0]?.message).toContain('"os"');
+    expect(violations[1]?.message).toContain('"signal"');
+  });
+
+  it("文案指向改名或移入嵌套作用域", () => {
+    const [violation] = checkScriptStatic("const fs = 1;");
+    expect(violation?.message).toContain("fs");
+    expect(violation?.message).toContain("rename");
+  });
+
+  it("解构属性键同名但绑定标识符不同名不误拦（const { path: x } 绑定的是 x）", () => {
+    expectClean([
+      "const { path: x } = obj; log(x);",
+      "const { fs: localFs, os: localOs } = obj; log(localFs, localOs);",
+    ]);
+  });
+
+  it("嵌套函数 / 块 / 循环头 / catch 参数等子作用域同名放行（不覆盖 AsyncFunction 形参）", () => {
+    expectClean([
+      "function inner() { const fs = 1; return fs; } log(inner());",
+      "const fn = () => { const agent = () => 1; return agent(); }; log(fn());",
+      "{ const path = 'p'; log(path); }",
+      "for (const fs of [1]) { log(fs); }",
+      "try { log(1); } catch (fs) { log(fs); }",
+      "function outer(path) { return path; } log(outer('x'));",
+    ]);
+  });
+
+  it("同时违反多条规则时按源码节点序聚合（如 const fs = require(...)）", () => {
+    expect(pairsOf('const fs = require("node:fs");')).toEqual([
+      ["facade_shadow", 1],
+      ["require_access", 1],
+    ]);
+  });
+});
+
 describe("process_access（禁 process 通道）", () => {
   it.each([
     "const env = process.env;",
@@ -169,7 +264,7 @@ describe("process_access（禁 process 通道）", () => {
 
 describe("require_access（禁本地 require）", () => {
   it.each([
-    'const fs = require("node:fs");',
+    'const nodeFs = require("node:fs");',
     'const h = require("./helper");',
     'const m = module.require("fs");',
     'const r = createRequire(import.meta.url);',

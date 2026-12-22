@@ -18,6 +18,7 @@ export {
 export {
   _resetWorkflowNextAssemblyForTest,
   getWorkflowNextAssembly,
+  getWorkflowNextService,
   processSlot,
   requireMainSessionId,
   unbindMainSessionId,

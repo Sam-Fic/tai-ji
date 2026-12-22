@@ -696,7 +696,9 @@ describe("session_before_tree 运行态门（B7②）", () => {
   function runLog(runId: string, frames: Array<Record<string, unknown>>): string {
     const created = {
       type: "run.created", seq: 1, ts: 1000, runId, mainSessionId: TREE_SID,
-      owner: { pid: 1, pidStartTimeSec: 1 },
+      // owner 用本进程存活 pid（无 pidStartTimeSec → isOwnerAlive 判 unknown ≠ dead，仍阻断）；
+      // 勿写 pid:1 + pidStartTimeSec:1（startTime 不符会被判 dead 而放行）。
+      owner: { pid: process.pid },
       spec: { scriptSource: 'await agent({ prompt: "x", name: "a" })', args: {}, workspace: "/p" },
     };
     return [created, ...frames.map((f, i) => ({ seq: i + 2, ts: 1010 + i, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
@@ -741,7 +743,10 @@ describe("session_before_tree 运行态门（B7②）", () => {
     return { gate, registered };
   }
 
-  const treeCtx = (sid: string = TREE_SID) => ({ sessionManager: { getSessionId: () => sid } });
+  const treeCtx = (sid: string = TREE_SID, notify?: ReturnType<typeof vi.fn>) => ({
+    sessionManager: { getSessionId: () => sid },
+    ...(notify !== undefined ? { ui: { notify } } : {}),
+  });
 
   beforeEach(() => {
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-tree-gate-"));
@@ -773,16 +778,38 @@ describe("session_before_tree 运行态门（B7②）", () => {
     fs.writeFileSync(path.join(runsDir, `${SETTLED_ID}.jsonl`), runLog(SETTLED_ID, [{ type: "run.settled", outcome: "completed" }]));
     fs.writeFileSync(path.join(runsDir, `${OLD_WF2_ID}.jsonl`), runLog(OLD_WF2_ID, []));
     fs.writeFileSync(path.join(runsDir, "wf-17971749-6300-4a00-8000-000000000003.jsonl"), "not-json\n");
-    expect(await gate({}, treeCtx())).toEqual({ cancel: true });
+    const notify = vi.fn();
+    expect(await gate({}, treeCtx(TREE_SID, notify))).toEqual({ cancel: true });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(String(notify.mock.calls[0]?.[0])).toContain(RUNNING_ID);
 
     const logPath = path.join(runsDir, `${RUNNING_ID}.jsonl`);
     // stop（interrupted）→ 放行；resume → 再次拦截；discard（cancelled）→ 放行
     fs.appendFileSync(logPath, `${JSON.stringify({ type: "run.interrupted", seq: 3, ts: 2000, reason: "user_stop" })}\n`);
     expect(await gate({}, treeCtx())).toBeUndefined();
-    fs.appendFileSync(logPath, `${JSON.stringify({ type: "run.resumed", seq: 4, ts: 2100, owner: { pid: 1, pidStartTimeSec: 1 } })}\n`);
+    fs.appendFileSync(logPath, `${JSON.stringify({ type: "run.resumed", seq: 4, ts: 2100, owner: { pid: process.pid } })}\n`);
     expect(await gate({}, treeCtx())).toEqual({ cancel: true });
     fs.appendFileSync(logPath, `${JSON.stringify({ type: "run.settled", seq: 5, ts: 2200, outcome: "cancelled" })}\n`);
     expect(await gate({}, treeCtx())).toBeUndefined();
+  });
+
+  it("owner 已死的残留 running run 不拦截（与删除门 ownerAlive !== dead 口径一致）；ctx.ui 缺席时拦截也不抛", async () => {
+    fs.mkdirSync(runsDir, { recursive: true });
+    const deadOwnerId = "wf-17971749-6400-4a00-8000-000000000004";
+    const orphanLog = [
+      JSON.stringify({
+        type: "run.created", seq: 1, ts: 1000, runId: deadOwnerId, mainSessionId: TREE_SID,
+        owner: { pid: 999_999_999, pidStartTimeSec: 1 },
+        spec: { scriptSource: "log(1);", args: {}, workspace: "/p" },
+      }),
+    ].join("\n") + "\n";
+    fs.writeFileSync(path.join(runsDir, `${deadOwnerId}.jsonl`), orphanLog);
+    const { gate } = await mountGate();
+    expect(await gate({}, treeCtx())).toBeUndefined();
+
+    // 再加入一个存活 running run 且 ctx.ui 缺席 → 仍 cancel:true 且不抛 notify 错。
+    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), runLog(RUNNING_ID, []));
+    expect(await gate({}, treeCtx())).toEqual({ cancel: true });
   });
 
   it("旧格式 .record.jsonl 不计入运行态（裁决 2=A 列表不混入旧格式）", async () => {

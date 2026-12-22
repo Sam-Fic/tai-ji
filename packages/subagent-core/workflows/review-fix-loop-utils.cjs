@@ -17,7 +17,7 @@ const VALID_ARG_KEYS = new Set([
   "targetType", "target", "agents", "batchNames", "reviewPrompt", "fixPrompt",
   "autoCommit", "maxRounds", "stuckThreshold", "skipCleanAgents",
   "recheckAfterFix", "fixAgent", "maxFixAttempts", "convergeNewIssues", "convergeRounds",
-  "fallowScan", "_runId", "aggregatorModel",
+  "fallowScan", "aggregatorModel",
 ]);
 
 /**
@@ -1899,11 +1899,24 @@ function applyCleanRoundBackfill(state, { reconSeen, reconEscalate, reconFixed, 
 
 /**
  * rfl aggregator 降档（tier-1 6.4，T8）：aggregatorModel 参数解析。非空字符串
- * trim 后返回（聚合是机械去重/格式化工作，可降档到便宜模型）；缺省回退主模型。
- * 模型路由条目在用户全局/项目 AGENTS.md（usage 提示文本见 pi-meta parameters）。
+ * 必须是 provider/modelId 格式（可选 :thinkingLevel 后缀；与引擎 model 串解析口径一致）——
+ * 无 "/" 等裸模型名会让引擎 step 声明校验判 invalid_step_opts，这里提前给出清晰恢复指引；
+ * 缺省/空串回退 fallback（沿用 run 模型）。模型路由条目在用户全局/项目 AGENTS.md。
  */
 function resolveAggregatorModel(raw, fallback) {
-  if (typeof raw === "string" && raw.trim()) return raw.trim();
+  if (typeof raw === "string" && raw.trim()) {
+    const trimmed = raw.trim();
+    const slash = trimmed.indexOf("/");
+    const provider = slash > 0 ? trimmed.slice(0, slash) : "";
+    const rest = slash > 0 ? trimmed.slice(slash + 1) : "";
+    const colon = rest.indexOf(":");
+    const id = colon >= 0 ? rest.slice(0, colon) : rest;
+    if (provider.length > 0 && id.length > 0 && !/\s/.test(trimmed)) return trimmed;
+    throw new Error(
+      "review-fix-loop: aggregatorModel 必须是 provider/modelId 格式（可选 :thinkingLevel 后缀），收到 " +
+      JSON.stringify(raw) + "；恢复动作：传 provider/modelId（如 cheap/model-x），或不传 aggregatorModel 沿用 run 模型",
+    );
+  }
   return fallback;
 }
 

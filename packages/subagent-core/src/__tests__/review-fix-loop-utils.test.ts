@@ -103,7 +103,7 @@ function fail(msg: string): never {
 describe("VALID_ARG_KEYS（未知参数 fail-fast 白名单）", () => {
   it("覆盖全部合法参数键（与 review-fix-loop.js 头部 fail 消息列出的合法参数一一对应）", () => {
     expect([...VALID_ARG_KEYS].sort()).toEqual([
-      "_runId", "agents", "aggregatorModel", "autoCommit", "batchNames", "convergeNewIssues",
+      "agents", "aggregatorModel", "autoCommit", "batchNames", "convergeNewIssues",
       "convergeRounds", "fallowScan", "fixAgent", "fixPrompt", "maxFixAttempts", "maxRounds",
       "recheckAfterFix", "reviewPrompt", "skipCleanAgents",
       "stuckThreshold", "target", "targetType",
@@ -2036,11 +2036,24 @@ describe("C4 aggregatorModel 参数（T8 降档）", () => {
     expect(VALID_ARG_KEYS.has("aggregatorModel")).toBe(true);
   });
 
-  it("C4 resolveAggregatorModel：非空字符串 trim 返回；空/缺省回退 fallback", () => {
+  it("C4 resolveAggregatorModel：provider/modelId（可带 :level）trim 返回；空/缺省回退 fallback", () => {
     expect(resolveAggregatorModel("  cheap/model-x  ", "main/model")).toBe("cheap/model-x");
+    expect(resolveAggregatorModel("cheap/model-x:low", "main/model")).toBe("cheap/model-x:low");
     expect(resolveAggregatorModel("", "main/model")).toBe("main/model");
+    expect(resolveAggregatorModel("   ", "main/model")).toBe("main/model");
     expect(resolveAggregatorModel(undefined, "main/model")).toBe("main/model");
     expect(resolveAggregatorModel(undefined, undefined)).toBeUndefined();
+  });
+
+  it("aggregatorModel 无 / 或 provider/id 段缺失 → 抛清晰 provider/modelId 格式与恢复指引", () => {
+    for (const bad of ["bare-model-name", "/model-only", "provider/", "p /m"]) {
+      expect(() => resolveAggregatorModel(bad, "main/model")).toThrow(/provider\/modelId/);
+      expect(() => resolveAggregatorModel(bad, "main/model")).toThrow(/恢复动作/);
+    }
+  });
+
+  it("VALID_ARG_KEYS 不再含内部字段 _runId（引擎只透传纯业务 $ARGS）", () => {
+    expect(VALID_ARG_KEYS.has("_runId")).toBe(false);
   });
 });
 

@@ -16,7 +16,7 @@
 
 import { join } from "node:path";
 
-import { getSessionWorkflowRunsDir } from "@taiji/shared/session-store-paths";
+import { getSessionWorkflowDir, getSessionWorkflowRunsDir } from "@taiji/shared/session-store-paths";
 
 import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts";
 import { isWorkflowRunId } from "../domain/ids.ts";
@@ -49,4 +49,24 @@ export function workflowRunLogPath(mainSessionId: string, runId: string, dataDir
 /** run log 跨进程锁路径（`<runLogPath>.lock`；锁协议本体归 workflow/engine/run-lock.ts）。 */
 export function workflowRunLockPath(runLogPath: string): string {
   return `${runLogPath}.lock`;
+}
+/**
+ * 操作结果回执目录（`<sessionDir>/workflow/action-replies/`）。
+ *
+ * 用途：session.workflowAction 经 /workflows 命令注入 pi 后的执行结果回执（P1-1 接线），
+ * 归属 `workflow` 域子目录，随 session 存储树整树回收（ADR-0141）。
+ */
+export function workflowActionRepliesDir(mainSessionId: string, dataDir?: string): string {
+  return join(getSessionWorkflowDir(mainSessionId, resolveSessionStoreBase(dataDir)), "action-replies");
+}
+
+/**
+ * 单次操作请求的回执文件路径（`<repliesDir>/<requestId>.json`）。
+ * requestId 由 runtime 生成（crypto.randomUUID()）；此处做白名单校验防路径穿越。
+ */
+export function workflowActionReplyPath(mainSessionId: string, requestId: string, dataDir?: string): string {
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(requestId)) {
+    throw new Error(`invalid workflow action requestId: ${JSON.stringify(requestId)}`);
+  }
+  return join(workflowActionRepliesDir(mainSessionId, dataDir), `${requestId}.json`);
 }

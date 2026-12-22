@@ -133,6 +133,28 @@ describe('workflow-next 列表 pane：四态 + 行点击走 workspace 锚', () =
     expect(row.text()).toContain('run-i1')
   })
 
+  it('展示顺序：进行中（running）在前，组内按 createdAt 降序（新在前），非 running 同序在后', async () => {
+    await seed(SID, [
+      makeRunView({ runId: 'r-term', status: 'completed', createdAt: 4000 }),
+      makeRunView({ runId: 'r-int', status: 'interrupted', createdAt: 3000 }),
+      makeRunView({ runId: 'r-run-old', status: 'running', createdAt: 1000 }),
+      makeRunView({ runId: 'r-run-new', status: 'running', createdAt: 2000 }),
+      makeRunView({ runId: 'r-term2', status: 'failed', createdAt: 5000 }),
+    ])
+    const wrapper = await mountList()
+    const rowsBox = testEl(wrapper, 'wf-next-list-rows')
+    const order = rowsBox.findAll('[data-testid]')
+      .filter((node) => node.attributes('data-status') !== undefined)
+      .map((node) => node.attributes('data-testid'))
+    expect(order).toEqual([
+      'wf-next-row-r-run-new',
+      'wf-next-row-r-run-old',
+      'wf-next-row-r-term2',
+      'wf-next-row-r-term',
+      'wf-next-row-r-int',
+    ])
+  })
+
   it('空态：已加载且分区空 → listEmpty（empty ≠ 未加载）', async () => {
     await seed(SID, [])
     const wrapper = await mountList()
@@ -193,6 +215,64 @@ describe('workflow-next 详情 pane：视图事实 + 返回 + ops 按钮集', ()
     expect(testEl(wrapper, 'wf-next-model-override').text()).toContain('acme/m9 (high)')
     expect(testEl(wrapper, 'wf-next-owner-alive').text()).toContain('已退出')
     expect(testEl(wrapper, 'wf-next-step-0').text()).toContain('reviewer')
+  })
+
+  it('步骤状态文本与失败步骤错误信息（StepOutcomeEnvelope error）展示', async () => {
+    const view = makeRunView({
+      runId: 'run-steps',
+      status: 'failed',
+      steps: [
+        {
+          stepIndex: 0, kind: 'agent', attempt: 1, name: 'reviewer', inputHash: 'h0',
+          status: 'done', startedAt: 1, settledAt: 2,
+          model: { provider: 'acme', modelId: 'm1' },
+        },
+        {
+          stepIndex: 1, kind: 'agent', attempt: 1, name: 'coder', inputHash: 'h1',
+          status: 'failed', startedAt: 3, settledAt: 4,
+          model: { provider: 'acme', modelId: 'm1' },
+          result: { ok: false, error: { code: 'step_failed', message: '子代理异常退出' } },
+        },
+      ],
+    })
+    await seed(SID, [view])
+    const wrapper = await mountDetail('run-steps')
+
+    expect(testEl(wrapper, 'wf-next-step-status-0').text()).toBe('已完成')
+    expect(testEl(wrapper, 'wf-next-step-status-1').text()).toBe('已失败')
+    expect(testEl(wrapper, 'wf-next-step-error-1').text()).toContain('step_failed')
+    expect(testEl(wrapper, 'wf-next-step-error-1').text()).toContain('子代理异常退出')
+    expect(testEl(wrapper, 'wf-next-step-0').text()).not.toContain('子代理异常退出')
+  })
+
+  it('view.result：字符串直显且不解析 HTML；envelope 解包 value / error；resultSpill 提示保留', async () => {
+    await seed(SID, [
+      makeRunView({
+        runId: 'run-res-str',
+        result: '纯文本结果 <b>不应成标签</b>',
+        resultSpill: { ref: 'artifacts/big.txt', sha256: 'abc' },
+      }),
+      makeRunView({
+        runId: 'run-res-env',
+        result: { ok: true, value: { verdict: 'pass' }, rawText: '{"verdict":"pass"}' },
+      }),
+      makeRunView({
+        runId: 'run-res-err',
+        result: { ok: false, error: { code: 'failed', message: '执行失败原因' } },
+      }),
+    ])
+
+    const strWrapper = await mountDetail('run-res-str')
+    const strResult = testEl(strWrapper, 'wf-next-detail-result')
+    expect(strResult.text()).toContain('纯文本结果 <b>不应成标签</b>')
+    expect(strResult.find('b').exists()).toBe(false)
+    expect(testEl(strWrapper, 'wf-next-detail-spill').text()).toContain('artifacts/big.txt')
+
+    const envWrapper = await mountDetail('run-res-env')
+    expect(testEl(envWrapper, 'wf-next-detail-result').text()).toContain('"verdict": "pass"')
+
+    const errWrapper = await mountDetail('run-res-err')
+    expect(testEl(errWrapper, 'wf-next-detail-result').text()).toContain('执行失败原因')
   })
 
   it('view 未拉到 → 加载态（不猜测状态）', async () => {

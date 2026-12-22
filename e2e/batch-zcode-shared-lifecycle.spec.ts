@@ -3,7 +3,8 @@
  * A4/A7，场景 V4/V7）。
  *
  * 单场景两断言范围（一条 run 承载）：
- *  - A4/V4 zcode 懒加载单例不变：自定义模板两条 agent()（engine:"zcode"，不同名，
+ *  - A4/V4 zcode 懒加载单例不变：自定义模板两条 agent()（opts.agent 指向 fixture 经 effect
+ *    写入临时目录、frontmatter 声明 engine: zcode 的 agent .md，name 不同，
  *    各跑一段 bash sleep）顺序执行——两任务在途期的 zcode 引擎进程（wrapper 落盘
  *    `<engineDataDir>/engines/zcode/` 特征）pid 恒同（双任务同 pid + 任务间不退）。
  *    「现状行为即通过标准」：改造未动 zcode spawn 形态（shared-service 透传 registry
@@ -117,7 +118,7 @@ test('ZSL (batch real): zcode 双任务同 pid（V4 懒加载单例回归）+ ta
 
     const zcBase = zcodeProcessSnapshot()
 
-    // 派发（主 LLM 调 workflow_run 工具；zcode 引擎任务经模板 agent engine 显式指定）
+    // 派发（主 LLM 调 workflow_run 工具；zcode 引擎任务经 fixture 临时 agent .md 的 engine: zcode frontmatter 选择）
     const argsJson = JSON.stringify({ firstTask: FIRST_TASK, secondTask: SECOND_TASK })
     const prompt =
       `Use the \`workflow_run\` tool with name "${ZC_TEMPLATE}", args ${argsJson}. ` +

@@ -64,14 +64,14 @@ import { registerSubagentsCommand } from "./interface/command/subagents.ts";
 // 双注册会让 subagentId 分支（聊天域热切）静默失效。
 // ═══ workflow 域（引擎装配 + 注册面 + 生命周期挂点） ═══
 // G5-1 barrel 签名：assembleWorkflowNext(deps?) → WorkflowEngine（幂等经槽）·
-// bindWorkflowNextFactory(pi, engine) · getWorkflowNextAssembly(): { engine, mainSessionId? } ·
+// bindWorkflowNextFactory(pi, engine) · getWorkflowNextService(): WorkflowService ·
 // requireMainSessionId() · resolveWorkflowModelParams(params) → WorkflowModelParams ·
 // setupWorkflowNextLifecycle(pi, deps?)（deps.hooks = 托盘边沿束 scheduleTrayPush——
 // G5-1 端口包装层在 dispatch/pending/deliver/publishEvent 边沿经槽调用）。
 import {
   assembleWorkflowNext,
   bindWorkflowNextFactory,
-  getWorkflowNextAssembly,
+  getWorkflowNextService,
   requireMainSessionId,
   resolveWorkflowModelParams,
   setupWorkflowNextLifecycle,
@@ -186,7 +186,7 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
 /**
  * 挂载 workflow 域。注册面：2 工具
  * （workflow_run / workflow_control）+ 2 命令（/workflows / /subagent-model）+ 托盘
- * attach/detach 挂点 + G5-1 生命周期（session_start 探活/补投；shutdown/tree 中断）。
+ * attach/detach 挂点 + G5-1 生命周期（session_start 探活/补投；shutdown 中断）。
  * 宿主访问（装配槽 / model-params）经 WorkflowNextDomainDeps 注入，工具/命令/托盘
  * 面不直接依赖 G5-1 模块（单测可 fake）。
  */
@@ -194,14 +194,14 @@ function mountWorkflowNextDomain(pi: ExtensionAPI): void {
   const engine = assembleWorkflowNext();
   bindWorkflowNextFactory(pi, engine);
   const deps: WorkflowNextDomainDeps = {
-    getService: () => getWorkflowNextAssembly().engine,
+    getService: () => getWorkflowNextService(),
     getMainSessionId: requireMainSessionId,
     resolveModel: resolveWorkflowModelParams,
   };
   registerWorkflowNextTools(pi, deps);
   registerWorkflowNextCommands(pi, deps);
   attachWorkflowNextTrayLifecycle(pi, deps);
-  // G5-1 lifecycle：session_start 探活/补投对账 + shutdown/tree 中断；hooks = 托盘
+  // G5-1 lifecycle：session_start 探活/补投对账 + shutdown 中断；hooks = 托盘
   // 边沿束（G5-1 端口包装层经槽调 scheduleTrayPush → 本组托盘微任务合并重推）。
   setupWorkflowNextLifecycle(pi, { hooks: { scheduleTrayPush: scheduleWorkflowNextTrayPush } });
 }

@@ -91,6 +91,9 @@ export function failureEnvelope(code: string, message: string): StepOutcomeEnvel
 export class FakeWorkflowPorts implements WorkflowPorts {
   workspacePath: string;
   hostDefault: ModelSelection = HOST_DEFAULT;
+  hostDefaultUnavailable = false;
+  /** 可选解析变换钩子（测试宿主规范化/条件失败注入用；未设走默认 unavailableProviders 规则）。 */
+  resolveModelTransform?: (input: { selection?: ModelSelection }) => ModelSelection;
   unavailableProviders = new Set<string>(["unavailable"]);
   frontierRelease: boolean | ((input: {
     runId: string;
@@ -139,7 +142,11 @@ export class FakeWorkflowPorts implements WorkflowPorts {
   }
 
   resolveModel(input: { selection?: ModelSelection }): ModelSelection {
-    if (input.selection === undefined) return { ...this.hostDefault };
+    if (this.resolveModelTransform !== undefined) return this.resolveModelTransform(input);
+    if (input.selection === undefined) {
+      if (this.hostDefaultUnavailable) throw new WorkflowOpError("model_unavailable", "host default model unavailable");
+      return { ...this.hostDefault };
+    }
     if (this.unavailableProviders.has(input.selection.provider)) {
       throw new WorkflowOpError("model_unavailable", `model ${input.selection.provider}/${input.selection.modelId} unavailable`);
     }

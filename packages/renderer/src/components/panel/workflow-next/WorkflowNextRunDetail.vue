@@ -68,16 +68,28 @@
         <div
           v-for="step in view.steps"
           :key="`${step.stepIndex}-${step.attempt}`"
-          class="flex items-center gap-2 border-b border-hairline px-2 py-2 text-[length:var(--text-xs)]"
+          class="flex flex-col gap-1 border-b border-hairline px-2 py-2 text-[length:var(--text-xs)]"
           :data-testid="`wf-next-step-${step.stepIndex}`"
         >
-          <StatusDot :tone="workflowNextStatusTone(stepStatusTone(step.status))" size="sm" />
-          <span class="font-mono text-neutral-dim">{{ step.stepIndex }}</span>
-          <span class="min-w-0 flex-1 truncate text-neutral-fg">
-            {{ step.name }}
-            <span class="ml-1 text-[length:var(--text-xs)] text-neutral-dim">{{ step.kind }} · a{{ step.attempt }}</span>
-          </span>
-          <span class="flex-none font-mono text-neutral-mid">{{ modelText(step.model) }}</span>
+          <div class="flex items-center gap-2">
+            <StatusDot :tone="workflowNextStatusTone(stepStatusTone(step.status))" size="sm" />
+            <span class="font-mono text-neutral-dim">{{ step.stepIndex }}</span>
+            <span class="min-w-0 flex-1 truncate text-neutral-fg">
+              {{ step.name }}
+              <span class="ml-1 text-[length:var(--text-xs)] text-neutral-dim">{{ step.kind }} · a{{ step.attempt }}</span>
+            </span>
+            <span class="flex-none text-neutral-mid" :data-testid="`wf-next-step-status-${step.stepIndex}`">
+              {{ t(`panel.workflowNext.stepStatus.${step.status}`) }}
+            </span>
+            <span class="flex-none font-mono text-neutral-mid">{{ modelText(step.model) }}</span>
+          </div>
+          <p
+            v-if="stepErrorText(step) !== null"
+            class="break-words text-danger"
+            :data-testid="`wf-next-step-error-${step.stepIndex}`"
+          >
+            {{ stepErrorText(step) }}
+          </p>
         </div>
         <EmptyState
           v-if="view.steps.length === 0"
@@ -88,11 +100,15 @@
         />
       </div>
 
-      <!-- 终局信息：error / 结果溢出指针 -->
-      <div v-if="view.error !== undefined || view.resultSpill !== undefined" class="flex flex-col gap-1 border-t border-hairline px-2 py-2 text-[length:var(--text-xs)]">
+      <!-- 终局信息：error / 结果（纯文本插值禁 v-html）/ 结果溢出指针 -->
+      <div v-if="view.error !== undefined || view.result !== undefined || view.resultSpill !== undefined" class="flex flex-col gap-1 border-t border-hairline px-2 py-2 text-[length:var(--text-xs)]">
         <p v-if="view.error !== undefined" class="break-words text-danger" data-testid="wf-next-detail-error">
           {{ view.error }}
         </p>
+        <div v-if="view.result !== undefined" class="flex flex-col gap-1">
+          <span class="text-neutral-mid">{{ t('panel.workflowNext.resultLabel') }}</span>
+          <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg-input p-2 font-mono text-neutral-fg" data-testid="wf-next-detail-result">{{ formattedResult }}</pre>
+        </div>
         <p v-if="view.resultSpill !== undefined" class="break-words font-mono text-neutral-mid" data-testid="wf-next-detail-spill">
           {{ t('panel.workflowNext.resultSpillNote', { ref: view.resultSpill.ref }) }}
         </p>
@@ -114,7 +130,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeft, ListChecks, Loader2 } from '@lucide/vue'
-import type { ModelSelection, RunStatus, StepStatus } from '@taiji/shared/workflow-next'
+import type { ModelSelection, RunStatus, StepStatus, WorkflowStepView } from '@taiji/shared/workflow-next'
 import { Button } from '@/components/ui/button'
 import { EmptyState, StatusDot, StatusPill } from '@taiji/ui'
 import WorkflowNextActionBar from './WorkflowNextActionBar.vue'
@@ -146,6 +162,38 @@ const ownerAliveClass = computed(() =>
 function stepStatusTone(status: StepStatus): RunStatus {
   return status === 'done' ? 'completed' : status
 }
+
+/** 失败步骤错误信息：StepOutcomeEnvelope 失败分支的 error.code + error.message（视图无 step.error 字段）。 */
+function stepErrorText(step: WorkflowStepView): string | null {
+  if (step.result && !step.result.ok) return `${step.result.error.code}: ${step.result.error.message}`
+  return null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+const JSON_INDENT_SPACES = 2
+
+function formatResultValue(value: unknown): string {
+  if (typeof value === 'string') return value
+  const serialized = JSON.stringify(value, null, JSON_INDENT_SPACES)
+  return serialized ?? String(value)
+}
+
+/** run result：{ ok:true, value } / { ok:false, error } 信封解包，字符串直显、其余对象 pretty JSON。 */
+function formatRunResult(result: unknown): string {
+  if (isRecord(result) && typeof result['ok'] === 'boolean') {
+    if (result['ok'] && 'value' in result) return formatResultValue(result['value'])
+    if (!result['ok'] && 'error' in result) return formatResultValue(result['error'])
+  }
+  return formatResultValue(result)
+}
+
+const formattedResult = computed(() => {
+  const current = view.value
+  return current && current.result !== undefined ? formatRunResult(current.result) : ''
+})
 
 function elapsedText(elapsedMs: number): string {
   return formatCompactDuration(Math.floor(elapsedMs / MS_PER_SECOND), { hours: true })

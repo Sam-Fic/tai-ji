@@ -263,6 +263,7 @@ export const SURFACE_SAME_NAME_EXCLUDE = new Map([
   ['packages/renderer/src/App.vue', '界面 surface id（memory-pressure-bar，modal-surface-registry 族）'],
   ['packages/renderer/src/components/extension/form/FormOverlay.vue', '界面 surface id（form-overlay）'],
   ['packages/renderer/src/components/panel/ModeDeclarationRow.vue', 'i18n 参数名 surface（toolChip 文案插值）'],
+  ['packages/renderer/src/components/panel/workflow-next/WorkflowSetModelPopover.vue', '界面 surface id（popover-content，modal-surface-registry 族）'],
   ['packages/renderer/src/components/settings/SettingsModal.vue', '界面 surface id（settings-modal）'],
   ['packages/renderer/src/components/sidebar/SessionList.vue', '界面 surface id（session-delete-confirm）'],
   ['packages/renderer/src/components/sidebar/session-item/SessionItemContextMenu.vue', '界面 surface id（session-item-context-menu）'],

@@ -30,7 +30,7 @@ vi.mock("@zhushanwen/pi-extension-logger", () => ({
 }));
 
 const coreState = vi.hoisted(() => ({
-  service: null as Record<string, ReturnType<typeof vi.fn>> | null,
+  service: null as Record<string, unknown> | null,
   modelService: null as { resolveModel: ReturnType<typeof vi.fn> } | null,
 }));
 
@@ -292,6 +292,21 @@ describe("pending register / unregister", () => {
     expect(emit.mock.calls.every((call) => call[0] === PENDING_UNREGISTER_ENTRY_TYPE)).toBe(true);
   });
 
+  it("unregisterPending → 同步释放该 run 的成员复用内存缓存（service 缺席不抛）", () => {
+    const { pi } = makePi();
+    processSlot().pi = pi;
+    const clearWorkflowMemberReusePool = vi.fn();
+    coreState.service = { clearWorkflowMemberReusePool };
+    const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
+
+    ports.unregisterPending(RUN_ID, "completed");
+    expect(clearWorkflowMemberReusePool).toHaveBeenCalledTimes(1);
+    expect(clearWorkflowMemberReusePool).toHaveBeenCalledWith(RUN_ID);
+
+    coreState.service = null;
+    expect(() => ports.unregisterPending(RUN_ID, "interrupted")).not.toThrow();
+  });
+
   it("pi 句柄未绑定 → best-effort 留痕不抛（reload 窗口的端口边沿安全）", () => {
     const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
     expect(() => ports.registerPending({ id: RUN_ID, name: "n" })).not.toThrow();
@@ -369,32 +384,96 @@ describe("deliverSettlement", () => {
   });
 });
 
-describe("areFrontierStepsReleased（fail-closed，与旧域先例相反）", () => {
-  it("service 缺席 → false（查询失败按未释放 fail-closed）", async () => {
+describe("areFrontierStepsReleased（按 (runId, stepIndex) 最近一次 attempt 子代理记录判定）", () => {
+  function makeRecord(over: Record<string, unknown>): Record<string, unknown> {
+    return {
+      id: "sa-1",
+      parentRunId: RUN_ID,
+      stepIndex: 0,
+      origin: "workflow",
+      status: "running",
+      startedAt: 100,
+      ...over,
+    };
+  }
+
+  function setRecords(records: Array<Record<string, unknown>>): ReturnType<typeof vi.fn> {
+    const collect = vi.fn(() => records);
+    coreState.service = { queries: { collectRecordsByParentRunId: collect } };
+    return collect;
+  }
+
+  it("service 缺席：有 agent frontier → false；纯 effect frontier → true 且不查子代理表", async () => {
     const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
     await expect(
       ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 0, kind: "agent", name: "reviewer", attempt: 1 }] }),
     ).resolves.toBe(false);
+    await expect(
+      ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 1, kind: "effect", name: "git.exec", attempt: 1 }] }),
+    ).resolves.toBe(true);
   });
 
-  it("仍在收敛（非空集）→ false；已释放（空集）→ true", async () => {
-    coreState.service = { findRunningWorkflowMembers: vi.fn(async () => ["sa-1"]) };
+  it("effect frontier 即使 service 在场也不查子代理表（混放 effect 名不触发查询）", async () => {
+    const collect = setRecords([]);
     const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
     await expect(
-      ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 0, kind: "agent", name: "reviewer", attempt: 1 }] }),
+      ports.areFrontierStepsReleased({
+        runId: RUN_ID,
+        steps: [
+          { stepIndex: 0, kind: "effect", name: "git.exec", attempt: 1 },
+          { stepIndex: 1, kind: "effect", name: "fs.rename", attempt: 1 },
+        ],
+      }),
+    ).resolves.toBe(true);
+    expect(collect).not.toHaveBeenCalled();
+  });
+
+  it("(runId, stepIndex) 最近一次 attempt 记录仍在途（running 且无 stopReason）→ false；无记录 → true", async () => {
+    setRecords([makeRecord({ status: "running", startedAt: 100 })]);
+    const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
+    await expect(
+      ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 0, kind: "agent", name: "other-name", attempt: 1 }] }),
     ).resolves.toBe(false);
 
-    coreState.service = { findRunningWorkflowMembers: vi.fn(async () => []) };
+    setRecords([makeRecord({ stepIndex: 7 })]);
+    await expect(
+      ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 0, kind: "agent", name: "reviewer", attempt: 1 }] }),
+    ).resolves.toBe(true);
+
+    setRecords([makeRecord({ parentRunId: "wf-other-run" })]);
+    await expect(
+      ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 0, kind: "agent", name: "reviewer", attempt: 1 }] }),
+    ).resolves.toBe(true);
+  });
+
+  it("取最近一次 attempt（startedAt 最大）：旧 attempt running + 最新 attempt idle → true；带 stopReason 的 running → true；已落定 → true", async () => {
+    const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
+    setRecords([
+      makeRecord({ id: "sa-old", startedAt: 100, status: "running" }),
+      makeRecord({ id: "sa-new", startedAt: 200, status: "idle" }),
+    ]);
     await expect(
       ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 0, kind: "agent", name: "reviewer", attempt: 2 }] }),
+    ).resolves.toBe(true);
+
+    setRecords([makeRecord({ status: "running", stopReason: "completed" })]);
+    await expect(
+      ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 0, kind: "agent", name: "reviewer", attempt: 1 }] }),
+    ).resolves.toBe(true);
+
+    setRecords([makeRecord({ status: "idle" })]);
+    await expect(
+      ports.areFrontierStepsReleased({ runId: RUN_ID, steps: [{ stepIndex: 0, kind: "agent", name: "reviewer", attempt: 1 }] }),
     ).resolves.toBe(true);
   });
 
   it("查询异常 → false（warn 留痕，resume 零写入拒绝）", async () => {
     coreState.service = {
-      findRunningWorkflowMembers: vi.fn(async () => {
-        throw new Error("query exploded");
-      }),
+      queries: {
+        collectRecordsByParentRunId: vi.fn(() => {
+          throw new Error("query exploded");
+        }),
+      },
     };
     const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
     await expect(

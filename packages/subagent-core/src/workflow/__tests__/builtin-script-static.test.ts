@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { parseResourceMeta } from "../../shared/meta-parser.ts";
 import { checkScriptStatic } from "../sandbox/static-check.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -20,5 +21,12 @@ describe("内置 workflow 脚本静态检查", () => {
   it("review-fix-loop.js 通过 checkScriptStatic（空违规列表）", () => {
     const source = readFileSync(join(WORKFLOWS_DIR, "review-fix-loop.js"), "utf8");
     expect(checkScriptStatic(source)).toEqual([]);
+  });
+
+  it("review-fix-loop.js @pi-meta 可被 parseResourceMeta 解析为非 null 的 workflow meta", () => {
+    const source = readFileSync(join(WORKFLOWS_DIR, "review-fix-loop.js"), "utf8");
+    const meta = parseResourceMeta(source, "workflow");
+    expect(meta).not.toBeNull();
+    expect(meta?.name).toBe("review-fix-loop");
   });
 });

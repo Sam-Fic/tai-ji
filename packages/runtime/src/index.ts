@@ -16,6 +16,7 @@ import { CommentService } from './services/comment/comment-service.js'
 import { DesignCommentAdapter } from './services/comment/adapters/design/adapter.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
 import { SessionService } from './services/session/session-service.js'
+import { isModelInRegistry, providerHasCredential } from './services/session/session-model-guards.js'
 // chat-log 文件即日志：尾读器快照装配（session.history / session.subscribe / 推送共用）。
 import { buildFileLogSnapshotView } from './services/session/file-log-service.js'
 import { buildSessionSnapshotReply } from './services/session/session-snapshot.js'
@@ -1592,19 +1593,54 @@ async function main(): Promise<void> {
     designCommentAdapter.forgetSession(summary.id)
   })
 
-  // ── workflow-next 域装配（B6 切流终态）：恒注册只读投影、推送 ingestion（log-report-router
-  // 分支的消费方）与控制面薄转发（session.workflowAction 四动词 / session.workflowNextList /
-  // session.workflowNextEvents 经 getWorkflowNextServices() 取用）。会话销毁经
-  // setOnSessionDestroyed 增量挂载 dropSession（列表语义，不挤占既有 handler）。
+  // ── workflow-next 域装配（B6 切流终态 + P0-2/P1-8/P1-10 接线）：恒注册只读投影、推送
+  // ingestion 与控制面。全部显式传 getDataDir()（裸跑无 TAIJI_AGENT_DATA_DIR 也不回落宿主
+  // core_host_not_configured）；ops 非活跃门控 = pm.getClient(sessionId) !== undefined。
   {
-    const workflowNextProjection = new WorkflowNextProjection()
+    const dataDir = getDataDir()
+    // control 等待回执期间的会话终止通知（主动删除/销毁 + 非预期退出两路事件汇聚，零定时器；
+    // 按订阅返回 unsubscribe，不泄漏 setOnSessionDestroyed 无退订槽）。
+    const controlExitListeners = new Map<string, Set<() => void>>()
+    const notifyControlExit = (sessionId: string): void => {
+      const set = controlExitListeners.get(sessionId)
+      if (set === undefined) return
+      for (const listener of [...set]) listener()
+    }
+    // runtime 进程生命周期与 pm 一致（同 pm 内既有订阅，无需退订）。
+    pm.onSessionExit((sessionId) => notifyControlExit(sessionId))
+    const workflowNextProjection = new WorkflowNextProjection({
+      dataDir,
+      isSessionActive: (sessionId) => pm.getClient(sessionId) !== undefined,
+      frontierStepActive: (sessionId, runId, stepIndex) => sessionService.hasRunningWorkflowMemberAtStep(sessionId, runId, stepIndex),
+      isModelAvailable: (model) =>
+        isModelInRegistry(configService, model.provider, model.modelId) &&
+        providerHasCredential(configService, model.provider),
+    })
     setWorkflowNextServices({
       projection: workflowNextProjection,
-      queries: new WorkflowNextQueries({ projection: workflowNextProjection }),
-      control: new WorkflowNextControl({ getClient: (sessionId) => pm.getClient(sessionId) }),
+      queries: new WorkflowNextQueries({ projection: workflowNextProjection, dataDir }),
+      control: new WorkflowNextControl({
+        getClient: (sessionId) => pm.getClient(sessionId),
+        dataDir,
+        onSessionExit: (sessionId, listener) => {
+          let set = controlExitListeners.get(sessionId)
+          if (set === undefined) {
+            set = new Set()
+            controlExitListeners.set(sessionId, set)
+          }
+          set.add(listener)
+          return () => {
+            set.delete(listener)
+            if (set.size === 0) controlExitListeners.delete(sessionId)
+          }
+        },
+      }),
       publish: (sessionId, message) => messageBus.publish(sessionId, message),
     })
-    sessionService.setOnSessionDestroyed((summary) => workflowNextProjection.dropSession(summary.id))
+    sessionService.setOnSessionDestroyed((summary) => {
+      workflowNextProjection.dropSession(summary.id)
+      notifyControlExit(summary.id)
+    })
   }
 
   // ── SkillRegistry（W1）：全局 + 项目级 skill 缓存 + chokidar 文件监听 ──

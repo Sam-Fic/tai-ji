@@ -1,8 +1,7 @@
 // U2 + E1: 内置 workflow 脚本 null guard 覆盖 + 文件结构一致性
 //
-// E1: workflows/ 目录含新 workflow 域唯一内置模板（review-fix-loop.js；
-// batch.js 已随 subagent_batch 工具退役，M3），
-// 每个 meta.name 与文件名 stem 一致。
+// E1: workflows/ 目录含全部内置脚本（review-fix-loop.js + 4 个内置项目 workflow；
+// batch.js 已随 subagent_batch 工具退役，M3），每个 meta.name 与文件名 stem 一致。
 //
 // U2: agent() 失败时 resolve 成空字符串/undefined（设计行为），脚本直接访问
 // 返回值属性会 TypeError。验证内置模板的 agent() 返回值属性访问均含
@@ -22,6 +21,16 @@ import { describe, expect, it } from "vitest";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WORKFLOWS_DIR = join(__dirname, "../../workflows");
 
+const ALL_BUILTIN_SCRIPTS = [
+  "dev-merge-gates.js",
+  "merge.js",
+  "pr-lifecycle.js",
+  "review-fix-loop.js",
+  "wait-until.js",
+] as const;
+
+// U2/W4 启发式锚定 review-fix-loop（按 envelope 提取与特定变量命名约定编写）；
+// 4 个内置项目脚本在 E1 做目录文件集 / meta.name / 自包含单文件契约检查。
 const SCRIPTS = ["review-fix-loop.js"] as const;
 
 function readScript(name: string): string {
@@ -35,21 +44,21 @@ function extractMetaName(src: string): string | null {
 }
 
 describe("E1: 内置 workflow 文件结构一致性", () => {
-  it("workflows/ 目录含新 workflow 域唯一内置模板（零旧方言模板与 _shared 内核）", () => {
+  it("workflows/ 目录含全部 5 个内置脚本（零旧方言模板与 _shared 内核）", () => {
     const files = readdirSync(WORKFLOWS_DIR).filter((f) => f.endsWith(".js"));
-    expect(files.sort()).toEqual([...SCRIPTS].sort());
+    expect(files.sort()).toEqual([...ALL_BUILTIN_SCRIPTS].sort());
     // 旧方言模板与 _shared 辅助 .cjs 零残留（B13 阴性约束）
     expect(readdirSync(WORKFLOWS_DIR)).not.toContain("_shared");
   });
 
-  it.each(SCRIPTS)("meta.name 与文件名 stem 一致：%s", (filename) => {
+  it.each(ALL_BUILTIN_SCRIPTS)("meta.name 与文件名 stem 一致：%s", (filename) => {
     const src = readScript(filename);
     const metaName = extractMetaName(src);
     const stem = filename.replace(/\.js$/, "");
     expect(metaName).toBe(stem);
   });
 
-  it.each(SCRIPTS)("%s 是自包含单文件（零本地 require——单文件闭包契约）", (filename) => {
+  it.each(ALL_BUILTIN_SCRIPTS)("%s 是自包含单文件（零本地 require——单文件闭包契约）", (filename) => {
     const src = readScript(filename);
     expect(src).not.toMatch(/require\(\s*["']\.\.?\/(?!\/)/);
     expect(src).not.toContain("_shared/");

@@ -41,6 +41,7 @@ const ZH_CN: Dictionary = {
   // interrupted 行状态覆盖字（composer-tray-protocol D3/D8：三值枚举装不下的特殊语义
   // 经 TreeItem.statusLabel 表达——渲染序 = statusLabel ?? 宿主按 status 枚举映射）
   'tray.workflow.interruptedLabel': '已中断（可续跑）',
+  'tray.workflow.cancelledLabel': '已取消',
   // next 域托盘新增操作（workflow-domain-redesign B5/G5-2：ops 四操作中 stop/resume
   // 语义同旧 abort/resume 复用上键；discard/setModel 是 next 新增语义）
   'tray.workflow.action.discard': '放弃',
@@ -66,6 +67,7 @@ const EN_US: Dictionary = {
   // closed three-value enum go through TreeItem.statusLabel — render order =
   // statusLabel ?? host enum mapping)
   'tray.workflow.interruptedLabel': 'Interrupted (resumable)',
+  'tray.workflow.cancelledLabel': 'Cancelled',
   // next-domain tray actions (workflow-domain-redesign B5/G5-2: stop/resume reuse the
   // abort/resume keys above — same semantics; discard/setModel are new next ops)
   'tray.workflow.action.discard': 'Discard',

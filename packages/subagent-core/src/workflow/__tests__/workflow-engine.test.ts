@@ -13,6 +13,7 @@ import {
   INTEGRATION_TESTS_SKIP_REASON,
 } from "../../../../../test-guard/integration-gate.ts";
 import { WorkflowOpError } from "../application/errors.ts";
+import { agentInputHash } from "../domain/input-hash.ts";
 import type { ModelSelection, StepOutcomeEnvelope } from "../domain/types.ts";
 import { WorkflowEngine, type WorkflowEngineOptions } from "../engine/engine.ts";
 import type { AgentDispatchResult } from "../engine/ports.ts";
@@ -129,6 +130,29 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         }),
         "model_unavailable",
       );
+      // P2-1：静态 import/export 与顶层 facade 同名声明预检即拒（不在 worker AsyncFunction 构造时才炸）
+      await expectOpError(
+        engine.start({ mainSessionId: SESSION, scriptSource: workflowScript("imp", 'import x from "node:fs";\nreturn 1;') }),
+        "invalid_script",
+        "static_check_failed",
+      );
+      await expectOpError(
+        engine.start({ mainSessionId: SESSION, scriptSource: workflowScript("exp", "export const x = 1;\nreturn 1;") }),
+        "invalid_script",
+        "static_check_failed",
+      );
+      await expectOpError(
+        engine.start({ mainSessionId: SESSION, scriptSource: workflowScript("shadow", "const fs = 1;\nreturn fs;") }),
+        "invalid_script",
+        "static_check_failed",
+      );
+      // meta 文案补全 phases 必填说明
+      const metaErr = await expectOpError(
+        engine.start({ mainSessionId: SESSION, scriptSource: "/* @pi-meta\nname: x\n*/\nreturn 1;" }),
+        "invalid_script",
+        "meta_invalid",
+      );
+      expect(metaErr.message).toContain("phases");
       expect(await engine.list(SESSION)).toEqual([]);
       expect(ports.pendingRegistrations).toEqual([]);
       expect(ports.deliveries).toEqual([]);
@@ -218,9 +242,11 @@ return { a: a.value, b: b.value, c: c.value };`,
         "opts-flow",
         `const bad = await agent({ name: "bad", prompt: 123 });
 const tl = await agent({ name: "tl", prompt: "p", thinkingLevel: "high" });
+const emptyName = await agent({ name: "  ", prompt: "p" });
+const blankPrompt = await agent({ name: "bp", prompt: "" });
 const unknown = await effect("missing", { x: 1 });
 const ok = await agent({ name: "ok", prompt: "fine" });
-return { bad, tl, unknown, ok };`,
+return { bad, tl, emptyName, blankPrompt, unknown, ok };`,
       );
       const started = await engine.start({ mainSessionId: SESSION, scriptSource: script });
       await ports.waitFor(() => ports.deliveries.length >= 1);
@@ -233,14 +259,44 @@ return { bad, tl, unknown, ok };`,
       const result = view.result as {
         bad: StepOutcomeEnvelope;
         tl: StepOutcomeEnvelope;
+        emptyName: StepOutcomeEnvelope;
+        blankPrompt: StepOutcomeEnvelope;
         unknown: StepOutcomeEnvelope;
       };
       expect(result.bad.ok).toBe(false);
       expect(result.bad.ok === false ? result.bad.error.code : "").toBe("invalid_step_opts");
       expect(result.tl.ok).toBe(false);
       expect(result.tl.ok === false ? result.tl.error.code : "").toBe("invalid_step_opts");
+      expect(result.emptyName.ok === false ? result.emptyName.error.code : "").toBe("invalid_step_opts");
+      expect(result.blankPrompt.ok === false ? result.blankPrompt.error.code : "").toBe("invalid_step_opts");
       expect(result.unknown.ok).toBe(false);
       expect(result.unknown.ok === false ? result.unknown.error.code : "").toBe("unknown_effect");
+      // 空 name/prompt 拒收发生在 step.started 前：事件流无半截 step.started，合法步 ordinal 不错位
+      const events = readRunLogEvents(workflowRunLogPath(SESSION, started.runId, dir));
+      expect(events.filter((e) => e.type === "step.started")).toHaveLength(1);
+    });
+
+    it("(b3) model 串 :level 后缀端到端拆入 thinkingLevel 并写 step.started.model；坏 model 串零 step.started", async () => {
+      const dir = makeTempDir();
+      const ports = new FakeWorkflowPorts(dir);
+      const engine = makeEngine(dir, ports);
+      const script = workflowScript(
+        "model-colon-flow",
+        `const bad = await agent({ name: "bad", prompt: "p", model: "no-slash-model" });
+const ok = await agent({ name: "colon", prompt: "q", model: "prov/model-c:low" });
+return { badCode: bad.error && bad.error.code, model: ok.ok ? ok.value : null };`,
+      );
+      ports.setAgentHandler(async (input) => okResult({ model: input.model }));
+      const started = await engine.start({ mainSessionId: SESSION, scriptSource: script });
+      await ports.waitFor(() => ports.deliveries.length >= 1);
+      const view = await engine.status(SESSION, started.runId);
+      expect(view.status).toBe("completed");
+      expect(view.steps).toHaveLength(1);
+      expect(view.steps[0]?.model).toEqual({ provider: "prov", modelId: "model-c", thinkingLevel: "low" });
+      expect(view.result).toEqual({
+        badCode: "invalid_step_opts",
+        model: { model: { provider: "prov", modelId: "model-c", thinkingLevel: "low" } },
+      });
     });
 
     it("(c) stop→interrupted→setModel→resume：frontier attempt+1 model=M，已落定步回放不回改 → completed", async () => {
@@ -506,20 +562,43 @@ return { a: a.value, b: b.value };`,
       expect(readRunLogEvents(missingLog.runLogPath)).toEqual(missingEvents);
 
       ports.frontierRelease = true;
-      const modelPending = deferred<AgentDispatchResult>();
-      ports.setAgentHandler(async () => modelPending.promise);
+      // 不可用模型在 step.started 前模型解析即失败：不再派发 agent 也不返回失败信封给脚本，
+      // 而是直接写 run.interrupted 保持可恢复中断（0 次 agent 派发、0 个 step.started）。
       const badModelScript = workflowScript(
         "bad-model-flow",
         `const a = await agent({ name: "a", prompt: "p", model: "unavailable/x" }); return a.value;`,
       );
       const modelRun = await engine.start({ mainSessionId: SESSION, scriptSource: badModelScript });
-      await ports.waitFor(() => ports.agentCalls.length === 3);
-      await engine.stop(SESSION, modelRun.runId);
+      await ports.waitFor(() => ports.unregisterCalls.some((u) => u.id === modelRun.runId));
       const modelLogPath = workflowRunLogPath(SESSION, modelRun.runId, dir);
       const modelEvents = readRunLogEvents(modelLogPath);
-      await expectOpError(engine.resume(SESSION, modelRun.runId), "model_unavailable");
-      expect(readRunLogEvents(modelLogPath)).toEqual(modelEvents);
-      modelPending.resolve(okResult("late"));
+      expect(modelEvents.map((e) => e.type)).toEqual(["run.created", "run.interrupted"]);
+      expect(ports.agentCalls).toHaveLength(2); // 仍只有本用例前段 frontier-flow 的 2 次派发
+      const interruptedView = await engine.status(SESSION, modelRun.runId);
+      expect(interruptedView.status).toBe("interrupted");
+      expect(interruptedView.steps).toEqual([]);
+      // 新步在首个 step.started 前失败，run.steps 无该步 frontier 可供预检预知其脚本内 model：
+      // 未修模型直接 resume 会重跑并在同一调用点再次干净中断（仍非 failed、无错位 step.settled、不烧 ordinal）。
+      const reInterruptUnregister = ports.unregisterCalls.filter((u) => u.id === modelRun.runId).length + 1;
+      const reAttempt = await engine.resume(SESSION, modelRun.runId);
+      expect(reAttempt.status).toBe("running");
+      await ports.waitFor(() => ports.unregisterCalls.filter((u) => u.id === modelRun.runId).length >= reInterruptUnregister);
+      const stillInterrupted = await engine.status(SESSION, modelRun.runId);
+      expect(stillInterrupted.status).toBe("interrupted");
+      expect(stillInterrupted.steps).toEqual([]);
+      expect(ports.agentCalls).toHaveLength(2);
+
+      // 用户修好模型后 resume：frontier 新步重新解析模型成功，run 正常跑完
+      ports.unavailableProviders.delete("unavailable");
+      ports.setAgentHandler(async () => okResult("model-fixed-out"));
+      await engine.resume(SESSION, modelRun.runId);
+      await ports.waitFor(() => ports.deliveries.length >= 1);
+      const fixedView = await engine.status(SESSION, modelRun.runId);
+      expect(fixedView.status).toBe("completed");
+      expect(fixedView.result).toBe("model-fixed-out");
+      expect(fixedView.steps).toHaveLength(1);
+      expect(fixedView.steps[0]?.attempt).toBe(1);
+      expect(fixedView.steps[0]?.model).toEqual({ provider: "unavailable", modelId: "x" });
     });
 
     it("(g) replay mismatch → run failed error 含 replay_mismatch + delivery failed", async () => {
@@ -660,6 +739,155 @@ return { a: a.value.length, b: b.value.length };`,
       expect((await engine.status(SESSION, run2.runId)).interruptedReason).toBe("tree");
       expect(engine.hasLiveWriter("other-session", run1.runId)).toBe(false);
       expect(existsSync(join(dir, "ext-sessions", SESSION, "workflow", "runs"))).toBe(true);
+    });
+
+    it("(m) declared 模型不依赖宿主缺省且经 ports.resolveModel 规范化后写入 step.started.model", async () => {
+      const dir = makeTempDir();
+      const ports = new FakeWorkflowPorts(dir);
+      const resolveSelections: Array<ModelSelection | undefined> = [];
+      ports.resolveModelTransform = (input) => {
+        resolveSelections.push(input.selection);
+        if (input.selection === undefined) throw new WorkflowOpError("model_unavailable", "host default down");
+        // 宿主规范化：档位缺省补 medium，别名 alias-x 归一到真实 model-x
+        return {
+          provider: input.selection.provider,
+          modelId: input.selection.modelId === "alias-x" ? "model-x" : input.selection.modelId,
+          thinkingLevel: input.selection.thinkingLevel ?? "medium",
+        };
+      };
+      ports.setAgentHandler(async (input) => okResult({ model: input.model }));
+      const engine = makeEngine(dir, ports);
+      // 显式 initialModel 供 start 预检；步骤 0 显式 declared（:low），步骤 1 用 spec.initialModel——都不走宿主缺省
+      const script = workflowScript(
+        "declared-model-flow",
+        `const a = await agent({ name: "a", prompt: "p", model: "prov/alias-x:low" });
+const b = await agent({ name: "b", prompt: "q" });
+return { a: a.value, b: b.value };`,
+      );
+      const started = await engine.start({
+        mainSessionId: SESSION,
+        scriptSource: script,
+        initialModel: { provider: "init", modelId: "m0" },
+      });
+      await ports.waitFor(() => ports.deliveries.length >= 1);
+      const view = await engine.status(SESSION, started.runId);
+      expect(view.status).toBe("completed");
+      expect(view.steps[0]?.model).toEqual({ provider: "prov", modelId: "model-x", thinkingLevel: "low" });
+      expect(view.steps[1]?.model).toEqual({ provider: "init", modelId: "m0", thinkingLevel: "medium" });
+      // 派发参数携带规范化后的模型；除 start 预检外，运行期步骤解析从不触碰 selection: undefined
+      expect(ports.agentCalls[0]?.model).toEqual({ provider: "prov", modelId: "model-x", thinkingLevel: "low" });
+      expect(resolveSelections).toEqual([
+        { provider: "init", modelId: "m0" },
+        { provider: "prov", modelId: "alias-x", thinkingLevel: "low" },
+        // spec.initialModel 在 start 预检时已规范化补了 medium
+        { provider: "init", modelId: "m0", thinkingLevel: "medium" },
+      ]);
+    });
+
+    it("(n) 新步运行中宿主缺省不可用 → run.interrupted 可恢复中断（非 failed / 无错位 settled），修好后 resume 完成", async () => {
+      const dir = makeTempDir();
+      const ports = new FakeWorkflowPorts(dir);
+      ports.setAgentHandler(async (input) => {
+        if (input.stepIndex === 0) {
+          // step0 派发落定后宿主缺省失效——确定性触发下一新步模型解析失败，零时序猜测
+          ports.hostDefaultUnavailable = true;
+          return okResult("first-out");
+        }
+        return okResult("second-out");
+      });
+      const engine = makeEngine(dir, ports);
+      const script = workflowScript(
+        "frontier-host-down",
+        `const a = await agent({ name: "first", prompt: "one" });
+const b = await agent({ name: "second", prompt: "two" });
+return { a: a.value, b: b.value };`,
+      );
+      const started = await engine.start({ mainSessionId: SESSION, scriptSource: script });
+      await ports.waitFor(() => ports.unregisterCalls.some((u) => u.id === started.runId && u.reason === "interrupted"));
+      const interrupted = await engine.status(SESSION, started.runId);
+      expect(interrupted.status).toBe("interrupted");
+      expect(interrupted.error).toBeUndefined();
+      expect(interrupted.steps).toHaveLength(1); // 失败的新步未写半截 step.started
+      expect(interrupted.steps[0]?.status).toBe("done");
+      expect(ports.deliveries).toEqual([]); // 不发终局 failed 通知
+      expect(ports.agentCalls).toHaveLength(1); // step1 未派发
+      const logPath = workflowRunLogPath(SESSION, started.runId, dir);
+      expect(readRunLogEvents(logPath).map((e) => e.type)).toEqual([
+        "run.created",
+        "step.started",
+        "step.settled",
+        "run.interrupted",
+      ]);
+
+      // 宿主缺省恢复 → resume：step0 回放不重派，step1 以 attempt=1 正常执行并 completed
+      ports.hostDefaultUnavailable = false;
+      const resumed = await engine.resume(SESSION, started.runId);
+      expect(resumed.status).toBe("running");
+      await ports.waitFor(() => ports.deliveries.length >= 1);
+      const done = await engine.status(SESSION, started.runId);
+      expect(done.status).toBe("completed");
+      expect(done.result).toEqual({ a: "first-out", b: "second-out" });
+      expect(ports.agentCalls.map((c) => [c.stepIndex, c.attempt])).toEqual([
+        [0, 1],
+        [1, 1],
+      ]);
+      expect(ports.deliveries.map((d) => d.outcome)).toEqual(["completed"]);
+    });
+
+    it("(o) frontier attempt+1 模型解析失败 → run.interrupted 不撞 replay_mismatch、不写 attempt 2 半截记录，恢复后 resume 完成", async () => {
+      const dir = makeTempDir();
+      const ports = new FakeWorkflowPorts(dir);
+      const runId = "wf-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+      const script = workflowScript(
+        "frontier-replay-model",
+        `const a = await agent({ name: "first", prompt: "one" });
+const b = await agent({ name: "second", prompt: "two" });
+return { a: a.value, b: b.value };`,
+      );
+      writeManualRun({
+        dataDir: dir,
+        mainSessionId: SESSION,
+        runId,
+        scriptSource: script,
+        owner: { pid: 999_996, pidStartTimeSec: 1 },
+        extraEvents: [
+          { type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "first", inputHash: agentInputHash({ prompt: "one", name: "first" }), model: HOST_DEFAULT },
+          { type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", result: okEnvelope("first-out") },
+          { type: "step.started", stepIndex: 1, kind: "agent", attempt: 1, name: "second", inputHash: agentInputHash({ prompt: "two", name: "second" }), model: HOST_DEFAULT },
+          { type: "run.interrupted", reason: "user_stop" },
+        ],
+      });
+      // 预检以 step.model（selection 非空）评估通过；执行时脚本未声明 model → 解析宿主缺省（selection: undefined）抛 model_unavailable
+      ports.resolveModelTransform = (input) => {
+        if (input.selection === undefined) throw new WorkflowOpError("model_unavailable", "host default down at dispatch");
+        return { ...input.selection };
+      };
+      ports.setAgentHandler(async () => okResult("second-out"));
+      const engine = makeEngine(dir, ports);
+      const resumed1 = await engine.resume(SESSION, runId);
+      expect(resumed1.status).toBe("running");
+      await ports.waitFor(() => ports.unregisterCalls.some((u) => u.id === runId && u.reason === "interrupted"));
+
+      const after = await engine.status(SESSION, runId);
+      expect(after.status).toBe("interrupted");
+      expect(after.error).toBeUndefined();
+      expect(ports.deliveries).toEqual([]);
+      expect(ports.agentCalls).toEqual([]); // frontier attempt 2 未派发
+      const logPath = workflowRunLogPath(SESSION, runId, dir);
+      const midEvents = readRunLogEvents(logPath);
+      expect(midEvents.some((e) => e.type === "step.started" && e.attempt === 2)).toBe(false);
+      expect(midEvents.some((e) => e.type === "step.settled" && e.stepIndex === 1)).toBe(false);
+      expect(midEvents.some((e) => e.type === "run.settled")).toBe(false);
+
+      // 恢复宿主缺省后再 resume：同一 frontier 以 attempt=2 正常派发完成
+      delete ports.resolveModelTransform;
+      await engine.resume(SESSION, runId);
+      await ports.waitFor(() => ports.deliveries.length >= 1);
+      const done = await engine.status(SESSION, runId);
+      expect(done.status).toBe("completed");
+      expect(done.result).toEqual({ a: "first-out", b: "second-out" });
+      expect(done.steps[1]?.attempt).toBe(2);
+      expect(ports.agentCalls.map((c) => [c.stepIndex, c.attempt])).toEqual([[1, 2]]);
     });
   },
 );

@@ -24,10 +24,11 @@ import {
 
 import { dictionaryKeys, t } from "../../i18n.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
+import type { WorkflowService } from "@zhushanwen/subagent-core/workflow";
 import {
 	attachWorkflowNextTrayLifecycle,
 	buildWorkflowNextTrayContent,
+	detachWorkflowNextTray,
 	rowActionsOf,
 	WORKFLOW_NEXT_TRAY_VIEW_ID,
 } from "../tray.ts";
@@ -70,7 +71,7 @@ function makeView(over: Partial<WorkflowRunView> = {}): WorkflowRunView {
 
 function makeDeps(views: WorkflowRunView[]): WorkflowNextDomainDeps {
 	const list = vi.fn(async () => views);
-	return { getService: () => ({ list } as unknown as WorkflowEngine), getMainSessionId: () => "root-sess", resolveModel: () => ({ model: undefined, tierTrail: undefined }) };
+	return { getService: () => ({ list } as unknown as WorkflowService), getMainSessionId: () => "root-sess", resolveModel: () => ({ model: undefined, tierTrail: undefined }) };
 }
 
 function fakePi() {
@@ -96,7 +97,9 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 beforeEach(() => {
+	detachWorkflowNextTray();
 	trayWidgetMocks.setWidgetDual.mockReset();
+	trayWidgetMocks.instance.warn.mockReset();
 });
 
 // ── 按钮面 = ops.allowed（使用者视角核心判据）───────────────────────────────
@@ -155,20 +158,58 @@ describe("buildWorkflowNextTrayContent", () => {
 		expect(buildWorkflowNextTrayContent([], TRAY_TEST_LOCALE)).toBeUndefined();
 	});
 
-	it("段分组：running 段 / ended 段；行 label=workflowName + N/M + tokens 副文本；interrupted 行 statusLabel", () => {
+	it("段分组：仅 running 进「进行中」段，interrupted 与三终态进「已结束」段（中断带专属标签与图标）；行 label=N/M + tokens；五态图标与 statusLabel", () => {
+		const step = (i: number, status: "done" | "failed" | "running" | "interrupted" | "cancelled") => ({
+			stepIndex: i,
+			kind: "agent" as const,
+			attempt: 1,
+			name: `s${i}`,
+			inputHash: "h",
+			status,
+			startedAt: i + 1,
+			model: { provider: "p", modelId: "m" },
+		});
+		const terminalOps = {
+			stop: { allowed: false, code: "already_terminal" as const },
+			discard: { allowed: false, code: "already_terminal" as const },
+			resume: { allowed: false, code: "already_terminal" as const },
+			setModel: { allowed: false, code: "already_terminal" as const },
+		};
 		const widget = buildWorkflowNextTrayContent(
 			[
 				makeView(),
 				makeView({
 					runId: RUN_ID_2,
-					workflowName: "old-run",
+					workflowName: "interrupted-run",
 					status: "interrupted",
 					interruptedReason: "user_stop",
 					usageTotal: { input: 0, output: 0 },
-					steps: [
-						{ stepIndex: 0, kind: "agent", attempt: 1, name: "a", inputHash: "h", status: "done", startedAt: 1, model: { provider: "p", modelId: "m" } },
-						{ stepIndex: 1, kind: "agent", attempt: 1, name: "b", inputHash: "h", status: "interrupted", startedAt: 2, model: { provider: "p", modelId: "m" } },
-					],
+					steps: [step(0, "done"), step(1, "interrupted")],
+				}),
+				makeView({
+					runId: "wf-3d0f1e84-5b6a-4c7d-8e9f-0a1b2c3d4e5f",
+					workflowName: "done-run",
+					status: "completed",
+					terminal: true,
+					ops: terminalOps,
+					steps: [step(0, "done")],
+				}),
+				makeView({
+					runId: "wf-4e1a2f95-6c7b-4d8e-9f0a-1b2c3d4e5f60",
+					workflowName: "failed-run",
+					status: "failed",
+					terminal: true,
+					ops: terminalOps,
+					steps: [step(0, "failed")],
+				}),
+				makeView({
+					runId: "wf-5f2b3a06-7d8c-4e9f-a0b1-2c3d4e5f6071",
+					workflowName: "cancelled-run",
+					status: "cancelled",
+					terminal: true,
+					ops: terminalOps,
+					usageTotal: { input: 0, output: 0 },
+					steps: [step(0, "done"), step(1, "cancelled")],
 				}),
 			],
 			TRAY_TEST_LOCALE,
@@ -177,13 +218,26 @@ describe("buildWorkflowNextTrayContent", () => {
 		const component = widget!.gui.component;
 		const runningItems = segmentItems(component, 0);
 		const endedItems = segmentItems(component, 1);
-		expect(runningItems).toHaveLength(1);
-		expect(endedItems).toHaveLength(1);
-		expect(runningItems[0]!.label).toBe("review-loop");
+		expect(runningItems.map((it) => it.label)).toEqual(["review-loop"]);
+		expect(endedItems.map((it) => it.label)).toEqual([
+			"interrupted-run",
+			"done-run",
+			"failed-run",
+			"cancelled-run",
+		]);
 		expect(runningItems[0]!.subLabel).toBe("1/2 · tokens=12");
-		expect(endedItems[0]!.label).toBe("old-run");
+		expect(endedItems[0]!.icon).toBe("pause");
+		expect(endedItems[0]!.status).toBeUndefined();
 		expect(endedItems[0]!.statusLabel).toBe("已中断（可续跑）");
-		expect(endedItems[0]!.subLabel).toBe("2/2");
+		expect(endedItems[0]!.subLabel).toBe("1/2");
+		expect(endedItems[1]!.status).toBe("done");
+		expect(endedItems[1]!.icon).toBe("check");
+		expect(endedItems[2]!.status).toBe("failed");
+		expect(endedItems[2]!.icon).toBe("cross");
+		expect(endedItems[3]!.status).toBeUndefined();
+		expect(endedItems[3]!.icon).toBe("circle");
+		expect(endedItems[3]!.statusLabel).toBe("已取消");
+		expect(endedItems[3]!.subLabel).toBe("1/2");
 		expectSegmentsAllListTree(component);
 	});
 
@@ -221,13 +275,13 @@ describe("attachWorkflowNextTrayLifecycle", () => {
 		expect(trayWidgetMocks.setWidgetDual).toHaveBeenCalledTimes(1);
 	});
 
-	it("投影读失败（未装配）→ 空集留痕不反噬推送链（setWidgetDual 不抛）", async () => {
+	it("首次投影读失败（无快照）→ 空集留痕不反噬推送链（setWidgetDual 不抛）", async () => {
 		const deps: WorkflowNextDomainDeps = {
 			getService: () => {
 				throw new Error("[workflow-next] engine not assembled yet");
 			},
 			getMainSessionId: () => "root-sess",
-			resolveModel: () => undefined,
+			resolveModel: () => ({ model: undefined }),
 		};
 		const { api, handlers } = fakePi();
 		attachWorkflowNextTrayLifecycle(api, deps);
@@ -237,16 +291,49 @@ describe("attachWorkflowNextTrayLifecycle", () => {
 		expect(trayWidgetMocks.setWidgetDual.mock.calls[0]![2]).toBeUndefined();
 		expect(trayWidgetMocks.instance.warn).toHaveBeenCalled();
 	});
+
+	it("已有成功快照后投影读失败 → 保留上次成功快照不推空清屏；shutdown 清理快照后再次失败回空", async () => {
+		const list = vi.fn(async () => [makeView()]);
+		const deps: WorkflowNextDomainDeps = {
+			getService: () => ({ list }) as unknown as WorkflowService,
+			getMainSessionId: () => "root-sess",
+			resolveModel: () => ({ model: undefined }),
+		};
+		const { api, handlers } = fakePi();
+		attachWorkflowNextTrayLifecycle(api, deps);
+		await handlers.get("session_start")![0]!({}, fakeTrayCtx);
+		await flushMicrotasks();
+		expect(trayWidgetMocks.setWidgetDual).toHaveBeenCalledTimes(1);
+		const goodContent = trayWidgetMocks.setWidgetDual.mock.calls[0]![2];
+		expect(goodContent).toBeDefined();
+
+		// list 失败 → 推上次快照（非 undefined 清屏）。
+		list.mockRejectedValueOnce(new Error("corrupt run log"));
+		const { scheduleWorkflowNextTrayPush } = await import("../tray.ts");
+		scheduleWorkflowNextTrayPush();
+		await flushMicrotasks();
+		expect(trayWidgetMocks.setWidgetDual).toHaveBeenCalledTimes(2);
+		expect(trayWidgetMocks.setWidgetDual.mock.calls[1]![2]).toEqual(goodContent);
+
+		// shutdown 清理缓存 → 重 attach 后再失败 → 无快照回落空集。
+		await handlers.get("session_shutdown")![0]!({}, fakeTrayCtx);
+		list.mockRejectedValue(new Error("still failing"));
+		await handlers.get("session_start")![0]!({}, fakeTrayCtx);
+		await flushMicrotasks();
+		expect(trayWidgetMocks.setWidgetDual).toHaveBeenLastCalledWith(expect.anything(), WORKFLOW_NEXT_TRAY_VIEW_ID, undefined);
+	});
 });
 
 // ── i18n 键在册（zh/en 双侧；dictionaryKeys 回落链单源）─────────────────────
 
 describe("i18n 新文案键", () => {
-	it("discard/setModel 键在册且中文文案正确（stop/resume 复用既有 abort/resume 键）", () => {
+	it("discard/setModel/cancelledLabel 键在册且中文文案正确（stop/resume 复用既有 abort/resume 键）", () => {
 		const keys = dictionaryKeys(TRAY_TEST_LOCALE);
 		expect(keys).toContain("tray.workflow.action.discard");
 		expect(keys).toContain("tray.workflow.action.discardConfirm");
 		expect(keys).toContain("tray.workflow.action.setModel");
+		expect(t("tray.workflow.cancelledLabel", undefined, "zh-CN")).toBe("已取消");
+		expect(t("tray.workflow.cancelledLabel", undefined, "en-US")).toBe("Cancelled");
 		expect(keys).toContain("tray.action.abort");
 		expect(keys).toContain("tray.action.resume");
 		expect(t("tray.workflow.action.discard", undefined, TRAY_TEST_LOCALE)).toBe("放弃");

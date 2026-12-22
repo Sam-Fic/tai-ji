@@ -6,8 +6,10 @@
  *   spill 严格读回）；缺失/损坏 → false。同时产出回放信封表供 resume 复用。
  * - frontierReleased：frontier（未落定步骤：interrupted / running）对应的前一代子代理 /
  *   effect 已释放；无 frontier 恒 true。
- * - modelAvailable：frontier 每步将使用的生效模型（run.modelOverride ?? step.model）在
- *   当前目录/凭据下可用；无 frontier 恒 true。
+ * - modelAvailable：frontier 每步将使用的生效模型（与执行 step.started 共用
+ *   resolveStepModelWithPorts 公式：run.modelOverride > step 声明/上次固化模型 >
+ *   spec.initialModel > 宿主缺省，统一经 ports.resolveModel 规范化）在当前目录/凭据下可用；
+ *   无 frontier 恒 true。
  *
  * 只读：读 spill 文件与端口查询，不写盘、不改 run log。
  */
@@ -16,6 +18,7 @@ import { readSpillEnvelope } from "../persistence/spill.ts";
 import type { StepOutcomeEnvelope, Step, WorkflowRun } from "../domain/types.ts";
 import type { ResumabilityFacts } from "../domain/resumability.ts";
 import type { WorkflowPorts } from "./ports.ts";
+import { resolveStepModelWithPorts } from "./engine-support.ts";
 
 /** 已落定步骤回放信封采集结果（失败带可操作原因，供 replay_unavailable 文案）。 */
 export type ReplayEnvelopeCollection =
@@ -91,9 +94,10 @@ export async function evaluateResumabilityFacts(input: {
 
   let modelAvailable = true;
   for (const step of frontier) {
-    const selection = input.run.modelOverride ?? step.model;
     try {
-      input.ports.resolveModel({ selection });
+      // 预检时脚本尚未重放，step 显式声明以该 frontier 上次 step.started 固化的 step.model 为代理；
+      // 候选优先级与规范化仍走与执行共用的 resolveStepModelWithPorts（override 恒优先）。
+      resolveStepModelWithPorts(input.ports, input.run, step.model);
     } catch {
       modelAvailable = false;
       break;

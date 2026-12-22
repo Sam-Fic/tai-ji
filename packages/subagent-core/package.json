@@ -126,6 +126,7 @@
   "files": [
     "workflows/",
     "!workflows/src",
+    "!workflows/project-src",
     "agents/",
     "dist/",
     "dist.bundle/"
@@ -133,7 +134,7 @@
   "scripts": {
     "build": "tsup",
     "build:bundle": "tsup",
-    "build:workflows": "node scripts/build-review-fix-loop.mjs",
+    "build:workflows": "node scripts/build-review-fix-loop.mjs && node scripts/build-project-workflows.mjs",
     "test": "vitest run --pool=threads",
     "typecheck": "tsc --noEmit",
     "record:engine-fixtures": "node scripts/record-engine-fixtures.mjs",

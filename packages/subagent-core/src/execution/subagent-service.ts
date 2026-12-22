@@ -976,6 +976,11 @@ export class SubagentService {
     return this.workflowDispatch.findRunningMembers(parentRunId, names);
   }
 
+  /** run 终态 / 中断 / shutdown 统一清理边沿释放该 run 的成员复用内存表（后续 resume 按需 fold 重建）。 */
+  clearWorkflowMemberReusePool(runId: string): void {
+    this.workflowDispatch.clearMemberReusePoolForRun(runId);
+  }
+
   /**
    * [modeless 波1] message 资格的引擎能力轴检查（conversation 位——与子代理无关）。
    *  本体在 ChatTurns；壳纯转发（subagent-actions-core 消费）。

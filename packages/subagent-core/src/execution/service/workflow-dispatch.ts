@@ -59,6 +59,7 @@ import { scanRunLog } from "../persistence/run-event-log.ts";
 // 消费方直连本模块（过渡期同名 re-export façade 收尾已删）。
 // 池的子代理读经 io 注入（读侧单源），无环。
 import {
+  clearMemberReusePool,
   lookupMemberSubagentId,
   registerMemberRecord,
   type MemberReusePoolIo,
@@ -365,6 +366,14 @@ export class WorkflowDispatch {
       if (memory !== undefined && memory.status === "running") running.push(name);
     }
     return running;
+  }
+
+  /**
+   * run 非 running 边沿释放成员复用内存缓存（纯内存释放；权威绑定在 run log 事件流，
+   * 后续 resume 首次 lookup 会经 ensureLoaded fold 重建，不丢续写绑定）。
+   */
+  clearMemberReusePoolForRun(parentRunId: string): void {
+    void clearMemberReusePool(parentRunId, this.memberReusePoolIo);
   }
 
   private async tryResumeWorkflowMember(

@@ -104,7 +104,7 @@ export class WorkflowEngine {
     if (meta === null) {
       throw new WorkflowOpError(
         "invalid_script",
-        "workflow script has no valid /* @pi-meta ... */ block (requires non-empty name and description); nothing was written",
+        "workflow script has no valid /* @pi-meta ... */ block (requires non-empty name, description and a valid phases array); nothing was written",
         { reason: "meta_invalid" },
       );
     }
@@ -179,8 +179,18 @@ export class WorkflowEngine {
   async list(mainSessionId: string): Promise<WorkflowRunView[]> {
     const views: WorkflowRunView[] = [];
     for (const runId of this.repo.listRunIds(mainSessionId)) {
-      const read = this.repo.readRun(mainSessionId, runId);
-      views.push(await this.buildView(mainSessionId, read.run, read.events));
+      // 逐 run 容错：单个损坏/不可读 run log 不能拖垮整表（否则托盘 catch 推空会把健康 run 全清掉）。
+      // 坏 run 跳过并 warn 留痕——走 engine 现有日志端口 ports.log（宿主侧接 logger.warn，不裸 console）。
+      try {
+        const read = this.repo.readRun(mainSessionId, runId);
+        views.push(await this.buildView(mainSessionId, read.run, read.events));
+      } catch (err) {
+        this.ports.log?.("warn", "workflow list skipped unreadable run log", {
+          mainSessionId,
+          runId,
+          error: describeError(err),
+        });
+      }
     }
     return views;
   }

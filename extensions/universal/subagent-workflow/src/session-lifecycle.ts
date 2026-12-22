@@ -42,7 +42,7 @@ import { getSubagentRecordsDir } from "@zhushanwen/subagent-core";
 // [branch-sandbox-resume B7②] 树导航门的折叠事实单源（workflow 域 barrel：
 // isWorkflowRunId 只认 wf-<uuid> 新格式；readRunLogEvents + replayRun 与引擎/读侧
 // 同一折叠；目录经 workflowRunsDir 推导）。
-import { isWorkflowRunId, readRunLogEvents, replayRun, workflowRunsDir } from "@zhushanwen/subagent-core/workflow";
+import { deriveWorkflowName, isOwnerAlive, isWorkflowRunId, readRunLogEvents, replayRun, workflowRunsDir } from "@zhushanwen/subagent-core/workflow";
 import { ENV_MAIN_SESSION_ID } from "@zhushanwen/subagent-core";
 import {
   getSubagentService,
@@ -529,15 +529,22 @@ async function runProcessLevelMaintenance(
 /** session_before_tree 门是否已在本 extension runner 上注册（module 级；jiti reload 后归零 → 新 runner 重注册）。 */
 let treeGateRegistered = false;
 
-/** 树导航事件的 pi handler 签名（只消费 ctx；事件载荷含 preparation/signal 不需）。 */
-type TreeGateCtx = { sessionManager: { getSessionId(): string } };
+/** 树导航事件的 pi handler 签名（只消费 ctx；事件载荷含 preparation/signal 不需；ui 可选防非 GUI 上下文缺席）。 */
+type TreeGateCtx = {
+  sessionManager: { getSessionId(): string };
+  ui?: { notify?: (message: string, level?: "info" | "warning" | "error") => void };
+};
+
+type BlockingWorkflowRun = { runId: string; workflowName: string };
 
 /**
- * 本会话运行中 workflow run 集合（磁盘折叠事实单源：扫描 workflow/runs/*.jsonl，
- * 折叠 status === running）。读错单文件保守跳过（门是撤回背壑不是恢复侧，
- * 不可读 ≠ 在途，不阻断导航）。
+ * 本会话阻断树导航的运行中 workflow run 集合（磁盘折叠事实单源：扫描 workflow/runs/*.jsonl，
+ * 折叠 status === running）。排除 owner 已死的残留 run（`isOwnerAlive(run.owner) === "dead"`，
+ * 无 owner 按 unknown 保守阻断）——与删除门 `listBlockingWorkflowRuns` 的 `ownerAlive !== 'dead'`
+ * 排除判据一致，避免进程崩溃留下的 stale running 记录永久卡死撤回/回退。
+ * 读错单文件保守跳过（门是撤回背壑不是恢复侧，不可读 ≠ 在途，不阻断导航）。
  */
-async function collectRunningWorkflowRunIds(mainSessionId: string): Promise<string[]> {
+async function collectBlockingWorkflowRuns(mainSessionId: string): Promise<BlockingWorkflowRun[]> {
   let runsDir: string;
   try {
     runsDir = workflowRunsDir(mainSessionId);
@@ -550,14 +557,17 @@ async function collectRunningWorkflowRunIds(mainSessionId: string): Promise<stri
   } catch {
     return [];
   }
-  const running: string[] = [];
+  const running: BlockingWorkflowRun[] = [];
   for (const entry of entries) {
     if (!entry.endsWith(".jsonl")) continue;
     const runId = entry.slice(0, -".jsonl".length);
     if (!isWorkflowRunId(runId)) continue;
     try {
       const run = replayRun(readRunLogEvents(path.join(runsDir, entry)));
-      if (run.status === "running") running.push(runId);
+      if (run.status !== "running") continue;
+      const ownerAlive = run.owner === undefined ? "unknown" : isOwnerAlive(run.owner);
+      if (ownerAlive === "dead") continue;
+      running.push({ runId: run.runId, workflowName: deriveWorkflowName(run.spec.scriptSource, run.runId) });
     } catch (err) {
       logger.warn("[subagent-workflow] tree gate skipped unreadable workflow run log", {
         detail: { runId, reason: err instanceof Error ? err.message : String(err) },
@@ -570,10 +580,10 @@ async function collectRunningWorkflowRunIds(mainSessionId: string): Promise<stri
 /**
  * 注册 session_before_tree 门（幂等：同一 runner 只注册一次）。
  *
- * 拦截面：本会话存在 running workflow run 时，树导航（桌面撤回/编辑信令与裸 pi
- * 侧 navigateTree 同路）被取消——防 session_tree 静默打断后台运行（UC-24）；
- * 桌面侧的 workflow-running 错误码由 runtime 撤回编排器的同名前置检查返回，
- * 本门是 pi 侧背壑（检查与信令之间的竞态窗 + 裸 pi 无 runtime 形态）。
+ * 拦截面：本会话存在仍在运行（owner 非 dead）的 workflow run 时，树导航被取消并弹通知——
+ * 与桌面撤回/编辑重发的前置门「有活 run 禁撤回/回退，先完成或停止再操作」口径一致；
+ * 对应地 `workflow/lifecycle.ts` 不再挂 session_tree 中断（导航被拦在 before 门，
+ * 不存在导航成功后静默打断在途 run 的路径）。owner 已死残留 run 不拦截。
  * 中止/中断后磁盘折叠非 running → 放行（确定性事实，无时间窗）。
  */
 function registerTreeNavigationGate(pi: ExtensionAPI): void {
@@ -581,11 +591,20 @@ function registerTreeNavigationGate(pi: ExtensionAPI): void {
   treeGateRegistered = true;
   pi.on("session_before_tree", async (_event: unknown, ctx: TreeGateCtx) => {
     const sid = ctx.sessionManager.getSessionId();
-    const running = await collectRunningWorkflowRunIds(sid);
+    const running = await collectBlockingWorkflowRuns(sid);
     if (running.length === 0) return undefined;
-    logger.warn(`[subagent-workflow] tree navigation blocked (workflow-running): ${running.length} running run(s); abort or wait for settlement before rewinding`, {
-      detail: { sessionId: sid, runningRuns: running },
+    logger.warn(`[subagent-workflow] tree navigation blocked (workflow-running): ${running.length} running run(s); finish or stop them before rewinding`, {
+      detail: { sessionId: sid, runningRuns: running.map((item) => item.runId) },
     });
+    const runList = running.map((item) => `${item.workflowName} (${item.runId})`).join(", ");
+    try {
+      ctx.ui?.notify?.(
+        `Cannot rewind or edit while workflow runs are still running: ${runList}. Wait for them to complete or stop them first, then retry.`,
+        "warning",
+      );
+    } catch (err) {
+      logger.warn("[subagent-workflow] tree gate notify failed", { detail: { reason: toErrorMessage(err) } });
+    }
     return { cancel: true };
   });
 }

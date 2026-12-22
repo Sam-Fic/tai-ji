@@ -1,0 +1,212 @@
+// 项目内置 workflow（dev-merge-gates / merge / pr-lifecycle / wait-until）沙箱契约与产物同步门禁。
+// 纯静态解析 + 纯内存重生成比对 + mock facade 驱动公共 shim；不启动 worker / 引擎 / 子进程，不写仓库文件。
+
+import { readFileSync } from "node:fs";
+import nodeOs from "node:os";
+import nodePath from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { describe, expect, it } from "vitest";
+
+import { parseResourceMeta } from "../shared/meta-parser.ts";
+import { checkScriptStatic, WORKFLOW_FACADE_NAMES } from "../workflow/sandbox/static-check.ts";
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url));
+const PKG_ROOT = resolve(TEST_DIR, "..", "..");
+const WORKFLOWS_DIR = join(PKG_ROOT, "workflows");
+const PROJECT_SRC_DIR = join(WORKFLOWS_DIR, "project-src");
+const BUILDER_PATH = join(PKG_ROOT, "scripts", "build-project-workflows.mjs");
+
+const NAMES = ["dev-merge-gates", "merge", "pr-lifecycle", "wait-until"] as const;
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
+  ...args: string[]
+) => (...facades: unknown[]) => unknown;
+
+type BuiltProducts = {
+  pi: Record<string, string>;
+  zcode: Record<string, string>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function loadBuiltProducts(): Promise<BuiltProducts> {
+  const mod: unknown = await import(pathToFileURL(BUILDER_PATH).href);
+  if (!isRecord(mod) || typeof mod.buildProjectWorkflows !== "function") {
+    throw new Error("build-project-workflows.mjs 未导出 buildProjectWorkflows");
+  }
+  const build = mod.buildProjectWorkflows as () => unknown;
+  const products: unknown = build();
+  if (!isRecord(products) || !isRecord(products.pi) || !isRecord(products.zcode)) {
+    throw new Error("buildProjectWorkflows 返回值形状非法");
+  }
+  const pi: Record<string, string> = {};
+  const zcode: Record<string, string> = {};
+  for (const name of NAMES) {
+    if (typeof products.pi[name] !== "string" || typeof products.zcode[name] !== "string") {
+      throw new Error(`buildProjectWorkflows 缺 ${name} 产物字符串`);
+    }
+    pi[name] = products.pi[name] as string;
+    zcode[name] = products.zcode[name] as string;
+  }
+  return { pi, zcode };
+}
+
+describe("项目内置 workflow 产物", () => {
+  it("4 个产物 @pi-meta 合法且 usage 使用 workflow_run", () => {
+    for (const name of NAMES) {
+      const source = readFileSync(join(WORKFLOWS_DIR, `${name}.js`), "utf8");
+      const meta = parseResourceMeta(source, "workflow");
+      if (meta === null || meta.kind !== "workflow") throw new Error(`${name}: parseResourceMeta 返回 null`);
+      expect(meta.name).toBe(name);
+      expect(meta.description.length > 0).toBe(true);
+      expect(Array.isArray(meta.phases)).toBe(true);
+      expect(meta.phases.length > 0).toBe(true);
+      expect(typeof meta.parameters).toBe("object");
+      expect(meta.usage ?? "").toContain("workflow_run");
+      expect(meta.usage ?? "").not.toContain("action=run");
+    }
+  });
+
+  it("4 个产物 checkScriptStatic 零违规、AsyncFunction 构造通过、无拼接标记与 model 透传", () => {
+    for (const name of NAMES) {
+      const source = readFileSync(join(WORKFLOWS_DIR, `${name}.js`), "utf8");
+      expect(checkScriptStatic(source)).toEqual([]);
+      expect(() => new AsyncFunction(...WORKFLOW_FACADE_NAMES, source)).not.toThrow();
+      expect(source).not.toContain("@@STITCH@@");
+      expect(source).not.toContain("@@PI_SHIM@@");
+      expect(source).not.toContain("model: $CTX.model");
+      expect(source).not.toContain("DEFAULT_RUN_TIMEOUT_MS");
+      expect(source).not.toContain(nodeOs.homedir() + "/");
+      expect(source).toContain('effect("proc.exec"');
+      expect(source).toContain('effect("time.now"');
+      expect(source).toContain('effect("fs.appendFile"');
+    }
+  });
+
+  it("仓内重生成结果与磁盘 4 个 pi 产物字节一致（测试只读，不写文件）", async () => {
+    const { pi } = await loadBuiltProducts();
+    for (const name of NAMES) {
+      const onDisk = readFileSync(join(WORKFLOWS_DIR, `${name}.js`), "utf8");
+      expect(pi[name]).toBe(onDisk);
+    }
+  });
+});
+
+type TestEnvelope = { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } };
+type EffectCall = { name: string; input: Record<string, unknown> };
+type RunResult = { exitCode: number; stdout: string; stderr: string };
+
+type ShimApi = {
+  runCmd: (cmd: string, argsArr: string[], timeoutMs?: number, cwd?: string) => Promise<RunResult>;
+  world: { run: (cmd: string, argsArr: string[], opts?: Record<string, unknown>) => Promise<RunResult> };
+  files: { read: (p: string) => Promise<string> };
+  obsNow: () => Promise<string>;
+  obsAppend: (filePath: string, line: string) => Promise<string | null>;
+  branch: (label: string, fn: () => unknown) => unknown;
+}
+
+function isShimApi(value: unknown): value is ShimApi {
+  if (!isRecord(value)) return false;
+  const world = value.world;
+  const files = value.files;
+  return (
+    typeof value.runCmd === "function" &&
+    isRecord(world) && typeof world.run === "function" &&
+    isRecord(files) && typeof files.read === "function" &&
+    typeof value.obsNow === "function" &&
+    typeof value.obsAppend === "function" &&
+    typeof value.branch === "function"
+  );
+}
+
+async function loadShim(
+  handler: (call: EffectCall) => TestEnvelope,
+  calls: EffectCall[],
+  readFile: (p: string) => string = () => "file-content",
+): Promise<ShimApi> {
+  const shimSource = readFileSync(join(PROJECT_SRC_DIR, "pi-sandbox-shim.jsfrag"), "utf8");
+  const make = new AsyncFunction(...WORKFLOW_FACADE_NAMES, `${shimSource}\nreturn { runCmd, world, files, obsNow, obsAppend, branch };`);
+  const effectMock = async (name: string, input: unknown): Promise<TestEnvelope> => {
+    const record = isRecord(input) ? input : {};
+    calls.push({ name, input: record });
+    return handler({ name, input: record });
+  };
+  const values: Record<(typeof WORKFLOW_FACADE_NAMES)[number], unknown> = {
+    $ARGS: {},
+    $CTX: { runId: "wf-test", createdAt: "2026-01-01T00:00:00.000Z", workspace: "/tmp" },
+    agent: async () => ({ ok: true, value: "unused" }),
+    effect: effectMock,
+    phase: () => undefined,
+    log: () => undefined,
+    signal: new AbortController().signal,
+    fs: { readFileSync: (p: string) => readFile(p), existsSync: () => true },
+    os: nodeOs,
+    path: nodePath,
+  };
+  const produced: unknown = await make(...WORKFLOW_FACADE_NAMES.map((n) => values[n]));
+  if (!isShimApi(produced)) throw new Error("shim 导出接口形状非法");
+  return produced;
+}
+
+describe("pi-sandbox-shim 与 effect 契约（mock effect/fs，纯逻辑）", () => {
+  it("world.run 透传 cwd/env/显式 timeoutMs 并映射 timedOut，未传 timeoutMs 时不注入默认墙钟", async () => {
+    const calls: EffectCall[] = [];
+    const shim = await loadShim(({ name }) => {
+      if (name !== "proc.exec") throw new Error(`意外 effect：${name}`);
+      return { ok: true, value: { exitCode: 0, stdout: "ok-out", stderr: "", timedOut: false } };
+    }, calls);
+
+    const r1 = await shim.world.run("git", ["status"], { cwd: "/tmp/w", timeoutMs: 1234, env: { FOO: "1" } });
+    expect(r1).toEqual({ exitCode: 0, stdout: "ok-out", stderr: "" });
+    expect(calls[0]).toEqual({
+      name: "proc.exec",
+      input: { cmd: "git", args: ["status"], cwd: "/tmp/w", timeoutMs: 1234, env: { FOO: "1" } },
+    });
+
+    const r2 = await shim.runCmd("pnpm", ["test"]);
+    expect(r2.exitCode).toBe(0);
+    expect(calls[1]?.input).toEqual({ cmd: "pnpm", args: ["test"] });
+  });
+
+  it("proc.exec 超时值映射 exitCode=124 + [timeout] 标记，effect 失败信封映射非零 exitCode", async () => {
+    const calls: EffectCall[] = [];
+    let mode: "timeout" | "fail" = "timeout";
+    const shim = await loadShim(() => mode === "timeout"
+      ? { ok: true, value: { exitCode: 0, stdout: "", stderr: "partial", timedOut: true } }
+      : { ok: false, error: { code: "proc_failed", message: "boom" } }, calls);
+
+    const timedOut = await shim.world.run("sleep", ["1"], { timeoutMs: 50 });
+    expect(timedOut.exitCode).toBe(124);
+    expect(timedOut.stderr).toContain("partial");
+    expect(timedOut.stderr).toContain("[timeout]");
+
+    mode = "fail";
+    const failed = await shim.world.run("missing-cmd", []);
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stderr).toContain("proc_failed");
+    expect(failed.stderr).toContain("boom");
+  });
+
+  it("obsNow 取 time.now 的 iso（失败回固定 epoch 字符串），obsAppend 走 fs.appendFile 并回 null/错误串", async () => {
+    const calls: EffectCall[] = [];
+    let appendOk = true;
+    const shim = await loadShim(({ name }) => {
+      if (name === "time.now") return { ok: true, value: { nowMs: 123, iso: "2026-02-03T04:05:06.000Z" } };
+      if (name === "fs.appendFile") {
+        return appendOk ? { ok: true, value: { path: "/tmp/o.jsonl" } } : { ok: false, error: { code: "EACCES", message: "denied" } };
+      }
+      throw new Error(`意外 effect：${name}`);
+    }, calls);
+
+    expect(await shim.obsNow()).toBe("2026-02-03T04:05:06.000Z");
+    expect(await shim.obsAppend("/tmp/o.jsonl", '{"a":1}')).toBeNull();
+    expect(calls[1]).toEqual({ name: "fs.appendFile", input: { path: "/tmp/o.jsonl", content: '{"a":1}\n' } });
+
+    appendOk = false;
+    expect(await shim.obsAppend("/tmp/o.jsonl", "line2")).toBe("denied");
+    expect(await shim.branch("b", () => 42)).toBe(42);
+  });
+});

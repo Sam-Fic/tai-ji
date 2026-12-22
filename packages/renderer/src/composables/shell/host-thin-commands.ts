@@ -12,12 +12,14 @@
  * workflowAction 是 runtime 拼 /workflows 命令注入、命令轮无模型调用。
  *
  * workflow-next 域新增两条（B5 G5-4 冻结契约，供 G5-2 托盘引用）：taiji.workflowDiscard /
- * taiji.workflowSetModel——执行体与 renderer 新 overlay 操作条共用 stores/workflow-next
- * 的 sendWorkflowNextAction 单源 seam（同一 wire 契约 session.workflowAction
- * stop/discard/resume/setModel 动词，随 G5-3 落盘）；载荷 {sessionId?, runId, model?}：
- * args.sessionId 缺席时回退 drawer 绑定焦点会话（托盘形态），overlay 形态显式传
- * args.sessionId 对齐浮层归属会话。setModel 的 model 形状 = ModelSelection
- * {provider, modelId, thinkingLevel?}（选档缺省由派发侧四象限「仅模型 → 最高档」承接）。
+ * taiji.workflowSetModel。discard 与 stop/resume 一样直发 RPC（共用 stores/workflow-next
+ * 的 sendWorkflowNextAction 单源 seam）；载荷 {sessionId?, runId}：args.sessionId 缺席时
+ * 回退 drawer 绑定焦点会话（托盘形态）。
+ *
+ * taiji.workflowSetModel 是本地交互命令（opensPopover: true）：不在薄命令层发 RPC，
+ * 而是打开全局单例 WorkflowSetModelPopover（stores/workflow-set-model.ts）并立即 resolve
+ * （本层不弹成功 toast，避免「尚未确认就提示成功」的假回执）；真正的 setModel RPC、
+ * pending 门禁、内联失败与成功后的唯一一次 info toast 全部由浮卡确认路径承担。
  *
  * 回执契约（AX4 / tray-panel-interact §3.1 终态交互样例与 V3/V4 通过标准：成功路径也要求
  * 「toast 回执出现」，与行状态翻转并存）：RPC 成功 → info toast 回执（useToast 词表
@@ -28,10 +30,10 @@
  */
 import { HOST_PLUGIN_ID, toErrorMessage, type CommandRegistry } from '@taiji/core'
 import { getBoundSessionId } from '@taiji/core/domain/drawer'
-import type { ModelSelection } from '@taiji/shared/workflow-next'
 import i18n from '@/i18n'
 import { useToast } from '@/composables/useToast'
 import { sendWorkflowNextAction } from '@/stores/workflow-next'
+import { resolveSetModelAnchor, useWorkflowSetModelStore } from '@/stores/workflow-set-model'
 import { session as sessionApi } from '@/api'
 
 /** 非 setup 上下文可用的翻译窄口（subagent-composer-lane 同款：vue-i18n 复杂重载 cast 成单签名）。 */
@@ -50,8 +52,10 @@ type HostThinCommand = {
   /** 成功回执的目标参数键（args 内承载用户可辨识 id 的键；宿主拿不到显示名——扩展
    *  按钮声明只承载标量 id，回执回显该 id 供用户对回记录）。 */
   targetArg: string
+  /** true = 本地打开受控浮层（回执由浮层确认后自出），薄命令层不发成功 toast。 */
+  opensPopover?: boolean
   /** 执行体；sessionId 由调用方传入（drawer 域绑定的焦点会话）。 */
-  run: (sessionId: string, args: Record<string, unknown>) => Promise<void>
+  run: (sessionId: string, args: Record<string, unknown>) => void | Promise<void>
 }
 
 /** 协议 args 归一（action-bar args 只许标量）：非对象 → 空对象（参数缺失由 hostStringArg fail-fast 出声）。 */
@@ -76,40 +80,14 @@ function hostOptionalStringArg(args: Record<string, unknown>, key: string): stri
 }
 
 /**
- * model 参数读取（taiji.workflowSetModel）：{provider, modelId(, thinkingLevel)} 形状运行时
- * 护栏——形状不符 → throw（坏载荷不出空 RPC），相符 → ModelSelection（thinkingLevel 仅在
- * 非空字符串时携带，undefined 经 JSON 序列化自然丢弃）。
- */
-function hostModelArg(args: Record<string, unknown>): ModelSelection | undefined {
-  const value = args['model']
-  if (value === undefined || value === null) return undefined
-  if (typeof value !== 'object') {
-    throw new Error(tFn('shell.hostCommand.missingArg', { param: 'model' }))
-  }
-  const shape = value as Record<string, unknown>
-  if (typeof shape['provider'] !== 'string' || shape['provider'] === '') {
-    throw new Error(tFn('shell.hostCommand.missingArg', { param: 'model.provider' }))
-  }
-  if (typeof shape['modelId'] !== 'string' || shape['modelId'] === '') {
-    throw new Error(tFn('shell.hostCommand.missingArg', { param: 'model.modelId' }))
-  }
-  const thinkingLevel = shape['thinkingLevel']
-  return {
-    provider: shape['provider'],
-    modelId: shape['modelId'],
-    ...(typeof thinkingLevel === 'string' && thinkingLevel !== '' ? { thinkingLevel } : {}),
-  }
-}
-
-/**
  * 宿主薄命令表（D4）：id → 记录。参数映射（按钮 args → transport 词表）：
  * - subagentCancel：args.subagentId → subagentAction('cancel', { subagentId })——record.id
  *   即 subagentId，值同一仅键名映射（设计 D4 实读依据）；
  * - subagentRetry：args.slug + args.task → subagentAction('start', ...)（同任务重派发新记录）；
  * - workflowAbort / workflowResume：args.runId → workflowAction('stop' | 'resume', runId)
  *   （B6 G6-2b：abort 旧动词已收敛为 stop；命令 id 保留避免协议声明改动）。
- * - workflowDiscard / workflowSetModel：args.{sessionId?, runId, model?} →
- *   sendWorkflowNextAction（stores/workflow-next 单源 seam；args.sessionId 缺席回落绑定会话）。
+ * - workflowDiscard：args.{sessionId?, runId} → sendWorkflowNextAction（discard 单源 seam）。
+ * - workflowSetModel：args.{sessionId?, runId} → 打开 WorkflowSetModelPopover 浮卡（opensPopover）。
  */
 const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
   [
@@ -182,13 +160,12 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
       failureKey: 'shell.hostCommand.wfSetModelFailed',
       successKey: 'shell.hostCommand.wfSetModelDone',
       targetArg: 'runId',
-      run: (sessionId, args) =>
-        sendWorkflowNextAction(
-          hostOptionalStringArg(args, 'sessionId') ?? sessionId,
-          'setModel',
-          hostStringArg(args, 'runId'),
-          hostModelArg(args),
-        ),
+      opensPopover: true,
+      run: (sessionId, args) => {
+        const targetSessionId = hostOptionalStringArg(args, 'sessionId') ?? sessionId
+        const runId = hostStringArg(args, 'runId')
+        useWorkflowSetModelStore().openForRun(targetSessionId, runId, resolveSetModelAnchor())
+      },
     },
   ],
 ])
@@ -212,15 +189,19 @@ export async function executeHostThinCommand(id: string, args: unknown): Promise
   if (!id.startsWith(HOST_COMMAND_PREFIX)) return false
   const cmd = HOST_THIN_COMMANDS.get(id)
   if (cmd === undefined) return false
-  const sessionId = getBoundSessionId()
+  const scalarArgs = toScalarArgs(args)
+  const boundSessionId = getBoundSessionId()
+  // 浮层形态显式 args.sessionId 时即使抽屉未绑定焦点会话也可定位目标；其余命令保持原绑定门禁
+  const sessionId = boundSessionId
+    ?? (cmd.opensPopover ? hostOptionalStringArg(scalarArgs, 'sessionId') ?? null : null)
   if (sessionId === null) {
     // 结构态失败（托盘面板未挂载到会话）：文案自带恢复指引，不套命令专属失败键
     useToast().error(tFn('shell.hostCommand.noTargetSession'))
     return true
   }
-  const scalarArgs = toScalarArgs(args)
   try {
     await cmd.run(sessionId, scalarArgs)
+    if (cmd.opensPopover) return true
     // 成功回执（终态交互样例 / V3/V4「toast 回执出现」）：目标 id 回显供用户对回记录；
     // targetArg 在成功路径必为非空串（缺失已被 hostStringArg fail-fast 走 catch），无
     // undefined 字面风险。行状态翻转仍由扩展 SubagentStore 重推承担（宿主只读）。

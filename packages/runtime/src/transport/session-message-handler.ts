@@ -1388,9 +1388,11 @@ export class SessionMessageHandler {
     return this.ctx.reply(ws, msg.id, 'session.subagentEngineDefaultModelSet', { engineId, modelRef })
   }
 
-  /** workflow 生命周期操作（next 域四动词 stop / discard / resume / setModel）：恒薄转发
-   *  到该会话 pi 的 /workflows 命令（control.action）；runtime 零领域语义，拒绝在扩展侧
-   *  notify 上报。services 缺失（装配异常）走 workflow_next_unsupported 防御分支。 */
+  /** workflow 生命周期操作（next 域四动词 stop / discard / resume / setModel）：薄转发到
+   *  该会话 pi 的 /workflows 命令（control.action 带 --__req 结果文件回执）。成功回执 ok:true
+   *  才回 session.workflowActionDone；回执 ok:false / prompt 失败 / 会话断连由 control.action
+   *  抛带 code 的 Error，冒泡 server.ts 中央 catch 转 error envelope（前端 pending reject）。
+   *  services 缺失（装配异常）走 workflow_next_unsupported 防御分支。 */
   private async handleSessionWorkflowAction(msg: Extract<ClientMessage, { type: 'session.workflowAction' }>, ws: WsType): Promise<void> {
     const { sessionId, action, runId, model } = msg.payload
     if (!(WORKFLOW_NEXT_CONTROL_ACTIONS as readonly string[]).includes(action)) {

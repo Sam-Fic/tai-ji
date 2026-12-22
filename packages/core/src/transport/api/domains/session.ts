@@ -354,20 +354,21 @@ export function setSubagentEngineDefaultModel(
 }
 
 /**
- * 触发 workflow 生命周期操作（stop / discard / resume / setModel，词表 WorkflowActionVerb）。
- * runtime control 薄转发 /workflows <verb> <runId> 到该会话 pi 扩展 slash command（不经 LLM）。
- * 语义权威在扩展侧 WorkflowService（非 owner / 状态不允许在扩展侧拒绝并 notify 显式上报）。
+ * 触发 workflow 生命周期操作（stop / discard / resume / setModel，词表 WorkflowActionVerb =
+ * WorkflowRunAction）。runtime control 薄转发 /workflows <verb> <runId> --__req <uuid> 到该
+ * 会话 pi 扩展 slash command（不经 LLM），并等 action-replies/<uuid>.json 执行结果回执。
+ * 语义权威在扩展侧 WorkflowService；扩展回执 ok:false（或 prompt 拒绝 / 会话断连）→ runtime
+ * 回 error envelope（透传回执 code/message）→ 本 Promise reject（Error 带 code/message）。
  * model 仅 setModel 必填：ModelSelection（runtime control 序列化为 canonical ref
- * 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令），词形展开 / canonical /
- * 目录凭据校验归扩展侧 resolveModel 单源，不可解析由扩展 notify 显式上报。
+ * 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令）。
  */
-export function workflowAction(
+export async function workflowAction(
   sessionId: string,
   action: WorkflowActionVerb,
   runId: string,
   model?: ModelSelection,
 ): Promise<void> {
-  return command('session.workflowAction', { sessionId, action, runId, ...(model !== undefined ? { model } : {}) })
+  await command('session.workflowAction', { sessionId, action, runId, ...(model !== undefined ? { model } : {}) })
 }
 
 /**
@@ -381,7 +382,8 @@ export function workflowNextList(sessionId: string): Promise<ServerMessageMap['s
 
 /**
  * workflow 域重做（next）单 run 事件流拉取（B5/G5-3）：冷读 run log 原样回（无截断——D10/I9），
- * 消费端按 seq 单调去重后重放；也是推送帧丢帧（seq 缺口）时的全量补齐通道。
+ * 消费端按 seq 单调去重后重放；现行 renderer 推送帧失效后重拉 workflowNextList（服务端投影
+ * 磁盘 diff 收敛），本接口保留给需要原始事件流的消费方。
  * 错误双臂：结构化领域回执（invalid_params / not_found / corrupt_run_log）与 RPC 通道
  * error envelope（暂时性 fs 失败，renderer 给重试），renderer 侧归一（同族先例
  * session.workflowNextEvents）。

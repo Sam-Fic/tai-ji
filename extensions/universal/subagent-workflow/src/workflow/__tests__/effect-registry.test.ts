@@ -14,7 +14,7 @@
 //   信封与 ctx（idempotencyKey / attempt / workspace / signal）。
 
 import { afterEach, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -64,9 +64,9 @@ afterEach(() => {
 
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`内置 effect 注册表（${INTEGRATION_TESTS_SKIP_REASON || "集成门控开启"}）`, () => {
   describe("createBuiltinEffectRegistry · 注册面", () => {
-    it("5 个内置 effect 全部 has 命中；未知名为 false", () => {
+    it("10 个内置 effect 全部 has 命中；未知名为 false", () => {
       const registry = createBuiltinEffectRegistry();
-      for (const name of ["fs.writeFile", "fs.mkdir", "fs.rename", "git.exec", "env.get"]) {
+      for (const name of ["fs.writeFile", "fs.writeFileAtomic", "fs.appendFile", "fs.mkdir", "fs.rename", "git.exec", "proc.exec", "env.get", "time.sleep", "time.now"]) {
         expect(registry.has(name)).toBe(true);
       }
       expect(registry.has("fs.readFile")).toBe(false);
@@ -177,11 +177,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`内置 effect 注册表（${INTEGRA
       expect(readFileSync(to, "utf-8")).toBe("payload");
     });
 
-    it("源文件不存在 → 失败信封（Node fs 错误带 string code → 注册表采信该 code：ENOENT）", async () => {
+    it("源与目标均不存在 → 失败信封（ENOENT）；源缺失但目标已在 → 幂等兜底成功", async () => {
       const registry = createBuiltinEffectRegistry();
       const ws = makeTempDir();
       const env = await registry.run("fs.rename", { from: "missing.txt", to: "x.txt" }, makeCtx(ws));
       expect(expectErr(env).code).toBe("ENOENT");
+
+      writeFileSync(path.join(ws, "x.txt"), "already-moved", "utf-8");
+      const idem = await registry.run("fs.rename", { from: "missing.txt", to: "x.txt" }, makeCtx(ws));
+      expect(expectOk(idem).value).toEqual({ from: path.join(ws, "missing.txt"), to: path.join(ws, "x.txt") });
+      expect(readFileSync(path.join(ws, "x.txt"), "utf-8")).toBe("already-moved");
     });
 
     it("非法输入（缺 from / to 非 string / 空 to）→ invalid_effect_input", async () => {
@@ -243,6 +248,41 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`内置 effect 注册表（${INTEGRA
         const error = expectErr(await registry.run("git.exec", input, ctx));
         expect(error.code).toBe("invalid_effect_input");
       }
+    });
+  });
+
+  describe("新增内置 effects（真 fs / 真进程，集成门控）", () => {
+    it("fs.writeFileAtomic：写入可读回、覆盖幂等、目录内不残留 .tmp 文件", async () => {
+      const registry = createBuiltinEffectRegistry();
+      const ws = makeTempDir();
+      const ctx = makeCtx(ws);
+      await registry.run("fs.writeFileAtomic", { path: "sub/state.json", content: "v1" }, ctx);
+      const env = await registry.run("fs.writeFileAtomic", { path: "sub/state.json", content: "v2" }, ctx);
+      expect(expectOk(env).value).toEqual({ path: path.join(ws, "sub", "state.json") });
+      expect(readFileSync(path.join(ws, "sub", "state.json"), "utf-8")).toBe("v2");
+      expect(readdirSync(path.join(ws, "sub"))).toEqual(["state.json"]);
+    });
+
+    it("fs.appendFile：建父目录并追加内容", async () => {
+      const registry = createBuiltinEffectRegistry();
+      const ws = makeTempDir();
+      const ctx = makeCtx(ws);
+      await registry.run("fs.appendFile", { path: "logs/a.txt", content: "hello" }, ctx);
+      await registry.run("fs.appendFile", { path: "logs/a.txt", content: " world" }, ctx);
+      expect(readFileSync(path.join(ws, "logs", "a.txt"), "utf-8")).toBe("hello world");
+    });
+
+    it("proc.exec：node -e 输出 stdout exit 0；不存在命令返回 exitCode 2 [cmd-missing]", async () => {
+      const registry = createBuiltinEffectRegistry();
+      const ws = makeTempDir();
+      const ctx = makeCtx(ws);
+      const okRun = expectOk(await registry.run("proc.exec", { cmd: process.execPath, args: ["-e", "process.stdout.write('proc-ok')"] }, ctx)).value as { exitCode: number; stdout: string; timedOut: boolean };
+      expect(okRun).toEqual({ exitCode: 0, stdout: "proc-ok", stderr: "", timedOut: false });
+
+      const missing = expectOk(await registry.run("proc.exec", { cmd: "wf-effect-definitely-missing-cmd-xyz" }, ctx)).value as { exitCode: number; stderr: string; timedOut: boolean };
+      expect(missing.exitCode).toBe(2);
+      expect(missing.stderr).toContain("[cmd-missing]");
+      expect(missing.timedOut).toBe(false);
     });
   });
 

@@ -5,10 +5,11 @@
  *   （槽内有 live writer）→ 绑定恢复（重绑 mainSessionId 即接管，零写盘）；owner alive
  *   非本进程 → 提示由持有进程管理；dead → 提示可收编操作（首个变更 op 事务内收编）；
  *   unknown → 提示 fail-closed 拒绝。任何分支都不改盘（§6.2：崩溃残留查询只读）。
- * - session_shutdown：reload 分支只作废 pi 绑定（活体接管语义）；非 reload 分支
- *   service.dispose → dialogQueue.rejectAll → engine.interruptRunningRuns("shutdown")
- *   → 解绑 mainSessionId（各步独立围栏）。
- * - session_tree → engine.interruptRunningRuns(mainSessionId, "tree")。
+ * - session_shutdown：reload 分支只作废 pi 绑定 + 摘 publisher（活体接管语义，不中断）；
+ *   非 reload 分支 service.dispose → dialogQueue.rejectAll → engine.interruptRunningRuns("shutdown")
+ *   → detach publisher（中断事件发布完成后再拆通道）→ 解绑 mainSessionId（各步独立围栏）。
+ * - 树导航（/tree / 撤回 / 编辑重发）不在此中断 run：session_before_tree 门（session-lifecycle.ts）
+ *   对已存活 owner 的 running run 直接拦截放行前取消，owner 已死残留 run 不拦截也不发 session_tree 中断。
  * - session_start / agent_settled / 切回边沿 → engine.redeliverSettlement 幂等补投
  *   （notifyId 幂等键判重：已送达吞掉、未送达补投——delivery-port 对账先例同型）。
  * - hasLiveWriter 薄查询暴露（runtime delete 链接线归 B6；本批只暴露）。
@@ -88,10 +89,10 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
   });
 
   pi.on("session_shutdown", async (event, ctx) => {
-    detachWorkflowNextEventPublisher();
     if (event.reason === "reload") {
       // reload 保活：跳过破坏性清理（引擎与在途 run 交给 reload 后 session_start 接管），
-      // 只作废 SubagentService 的 pi 绑定（initSession 在新 session_start 重注入）。
+      // 只作废 SubagentService 的 pi 绑定（initSession 在新 session_start 重注入）并摘旧 ctx。
+      detachWorkflowNextEventPublisher();
       try {
         getSubagentService()?.invalidatePiBinding("session replacement (reload)");
       } catch (err) {
@@ -100,6 +101,7 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
       return;
     }
     // 非 reload：会话真离开。各步独立围栏（失败留痕不跳过后续清理）。
+    // publisher 保持挂载直到 interruptRunningRuns 完成，确保 run.interrupted 事件先发出再拆通道。
     const sessionId = sessionIdOf(ctx);
     try {
       getSubagentService()?.dispose();
@@ -121,17 +123,8 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
     } catch (err) {
       logger.warn("[workflow-next] shutdown interrupt failed", { reason: toErrorMessage(err) });
     } finally {
+      detachWorkflowNextEventPublisher();
       unbindMainSessionId();
-    }
-  });
-
-  pi.on("session_tree", async () => {
-    try {
-      const assembly = processSlot().assembly;
-      if (assembly === undefined || assembly.mainSessionId === undefined) return;
-      await assembly.engine.interruptRunningRuns(assembly.mainSessionId, "tree");
-    } catch (err) {
-      logger.warn("[workflow-next] tree interrupt failed", { reason: toErrorMessage(err) });
     }
   });
 

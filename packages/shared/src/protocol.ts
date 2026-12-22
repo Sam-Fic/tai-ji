@@ -50,7 +50,7 @@ import type { QuotaCallRefreshConfig } from './quota-call-refresh'
 import type { Subagent } from './subagent'
 // workflow 域重做（next）DTO（B1 契约骨架；B5/G5-3 协议面消费）：run 派生视图 / 7 类事件 wire 形状 /
 // 操作错误 wire 形状。
-import type { ModelSelection, WorkflowEvent, WorkflowOpErrorPayload, WorkflowRunView } from './workflow-next'
+import type { ModelSelection, WorkflowEvent, WorkflowOpErrorPayload, WorkflowRunAction, WorkflowRunView } from './workflow-next'
 import type { PiLaunchPreset, PresetUsageEntry, ThinkingLevel } from './pi-preset'
 import type { SourceDetectResult } from './migration'
 import type {
@@ -1219,11 +1219,12 @@ export interface PluginListVersionsReply {
 
 /** 每个 type 对应的 payload 类型映射 */
 /**
- * session.workflowAction 的动作词表（next 域四动词，值域与 shared WORKFLOW_RUN_ACTIONS
- * 对齐）：stop / discard / resume / setModel。runtime control 薄转发
- * /workflows <verb> <runId>；语义权威在扩展侧 WorkflowService。
+ * session.workflowAction 的动作词表（next 域四动词）：直接复用 workflow-next.ts 的
+ * WorkflowRunAction（值域 = WORKFLOW_RUN_ACTIONS：stop / discard / resume / setModel），
+ * 不另抄字面量联合。runtime control 薄转发 /workflows <verb> <runId>；语义权威在扩展侧
+ * WorkflowService。
  */
-export type WorkflowActionVerb = 'stop' | 'discard' | 'resume' | 'setModel'
+export type WorkflowActionVerb = WorkflowRunAction
 
 export interface ClientMessageMap {
   'ping': Record<string, never>
@@ -1393,11 +1394,13 @@ export interface ClientMessageMap {
   // 键，写入前校验 modelRef ∈ 该引擎模型清单；engineId/modelRef 回显见 mutation reply）。
   'session.setSubagentEngineDefaultModel': { engineId: string; modelRef: string }
   // workflow 生命周期操作（stop / discard / resume / setModel）：runtime control 薄转发
-  // /workflows <verb> <runId> 到该会话 pi 扩展 slash command（命令轮无模型调用）。
+  // /workflows <verb> <runId> --__req <uuid> 到该会话 pi 扩展 slash command（命令轮无模型
+  // 调用），经 action-replies/<uuid>.json 结果文件回执等待真实执行结果。
   // model：setModel 必填的模型选择（ModelSelection；runtime control 序列化为 canonical
   // ref 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令——词形展开 /
-  // canonical / 目录凭据校验归扩展侧 resolveModel 单源，runtime 不解析，不可解析由扩展
-  // notify 显式上报）。动作词表完整形状见 WorkflowActionVerb。
+  // canonical / 目录凭据校验归扩展侧 resolveModel 单源）。执行失败（扩展回执 ok:false /
+  // prompt reject / pi 断连退出）→ RPC error envelope（code 透传回执 error.code）→ core
+  // reject；成功 → session.workflowActionDone。动作词表见 WorkflowActionVerb。
   'session.workflowAction': { sessionId: string; action: WorkflowActionVerb; runId: string; model?: ModelSelection }
   // workflow 域重做（next）两条拉取 RPC（B5/G5-3）：request/reply 同名 payload 消费型
   //（session.list / session.import 先例）；reply 形状见 ServerMessageMapBase 的
@@ -3683,8 +3686,9 @@ export interface ServerMessageMapBase {
     charCount: number
     fetchedAt: string
   }
-  // session.workflowActionDone：workflow 操作完成确认（session.workflowAction RPC reply）。
-  // action 词表随 request 扩展（WorkflowActionVerb，B5/G5-3）——回显动作，消费方按词分流。
+  // session.workflowActionDone：workflow 操作成功确认（session.workflowAction RPC reply，
+  // 仅在扩展回执 ok:true 后发出；失败走统一 error envelope 不回本帧）。
+  // action 词表随 request（WorkflowActionVerb）——回显动作，消费方按词分流。
   'session.workflowActionDone': { sessionId: string; action: WorkflowActionVerb; runId: string }
   // workflow 域重做（next）两条拉取 RPC 的同名 reply（B5/G5-3）。list 恒成功（空会话 =
   // 空列表）；events 双臂：成功臂原样回 run log 事件流（无截断——D10/I9），错误臂闭集
@@ -3693,10 +3697,11 @@ export interface ServerMessageMapBase {
   'session.workflowNextList': WorkflowNextListReply
   'session.workflowNextEvents': WorkflowNextEventsReply
   // workflowNext:event：next 域 run 事件增量推送帧（session 级 push 型，bus.publish 定向
-  // 通道；TOPIC_TABLE 登记 stream）。seq = 事件信封 seq（per-run 从 1 严格 +1）——消费端
-  // 按 (sessionId, runId) 持水位、seq 单调幂等去重；缺口（seq > 已知+1）→ 拉
-  // session.workflowNextEvents 全量重放补齐。event 为 7 类事件 wire 形状（shared
-  // workflow-next WorkflowEvent，无格式版本 v）。
+  // 通道；TOPIC_TABLE 登记 stream）。外层 bus seq 是 per-session 全局流序号（供 WS 断连
+  // ring 重放），payload.seq = 事件信封 seq（per-run 从 1 严格 +1）。现行 renderer 把帧
+  // 作失效提示按 sessionId 重拉 session.workflowNextList（runtime 投影 listViews 每次做
+  // 磁盘目录 diff 冷读兜底收敛），不消费 payload.seq 水位；session.workflowNextEvents
+  // 为需要全量事件流的消费方保留。event 为 7 类事件 wire 形状（无格式版本 v）。
   'workflowNext:event': { sessionId: string; runId: string; seq: number; event: WorkflowEvent }
   // session.subagentActionDone：subagent 操作完成确认（session.subagentAction RPC reply）。
   // 字段按 action 回显目标标识：cancel/message 回 subagentId，start 回 slug（text/task 不回显——
@@ -4967,7 +4972,7 @@ export interface ReplyPayloadMap {
   'session.setThinkingLevel': ServerMessageMap['session.thinkingLevelSet']
   'session.subagentAction': void  // reply session.subagentActionDone
   'session.switch': ServerMessageMap['session.switched'] // reply session.switched（R-11 瘦身：无 messages；前端 register<void> 不读 payload）
-  'session.workflowAction': void  // reply session.workflowActionDone
+  'session.workflowAction': ServerMessageMap['session.workflowActionDone']  // reply session.workflowActionDone（失败走 error envelope reject）
   // ── scoped model 域──
   'config.setScopedModels': ServerMessageMap['config.scopedModels']  // reply config.scopedModels（去重保序后结果）
   // ── aggregation 域（模型路由页，provider-aggregation F2 契约前移）：reply 异名配对（payload 消费型）──

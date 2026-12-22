@@ -14,10 +14,14 @@
  * pi 工具名引用一律下划线（workflow_run / workflow_control）。
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { getSubagentService } from "@zhushanwen/subagent-core";
-import { WorkflowOpError, isWorkflowRunId } from "@zhushanwen/subagent-core/workflow";
+import { WorkflowOpError, isWorkflowRunId, workflowActionReplyPath } from "@zhushanwen/subagent-core/workflow";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { runSubagentModelRpc } from "../interface/command/subagent-model.ts";
@@ -55,6 +59,152 @@ function runRowText(view: WorkflowRunView): string {
 /** runId 预校验（命令侧早失败给 usage 文案；返回 undefined = 不合法）。 */
 function parseRunId(runId: string | undefined): string | undefined {
 	return runId !== undefined && runId !== "" && isWorkflowRunId(runId) ? runId : undefined;
+}
+
+// ── /workflows 执行结果回执（session.workflowAction --__req 通道，P1-1）──────────────
+
+type CommandReceipt = { ok: true } | { ok: false; error: { code: string; message: string } };
+type NoticeLevel = "info" | "warning" | "error";
+type WorkflowsCommandOutcome = {
+	receipt: CommandReceipt;
+	notice: { text: string; level: NoticeLevel };
+};
+
+/** runtime 注入的回执请求 id 白名单（与 workflowActionReplyPath 内校验同式）。 */
+const ACTION_REQUEST_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
+
+/** 内部失败码：非 WorkflowOpError 的未预期异常统一映射码（不污染 §7 闭集码语义）。 */
+const INTERNAL_ERROR_CODE = "internal_error";
+
+/**
+ * 剥除命令末尾 `--__req <requestId>`（仅当 requestId 过白名单才剥除并返回 id）。
+ * 无 `--__req` 或 id 非法 → 原 args 原样返回、requestId=undefined（人手敲命令行为照旧）。
+ */
+function extractActionRequestId(args: string): { args: string; requestId: string | undefined } {
+	const match = /(?:^|\s)--__req\s+(\S+)\s*$/.exec(args);
+	if (match === null) return { args, requestId: undefined };
+	const candidate = match[1] ?? "";
+	if (!ACTION_REQUEST_ID_PATTERN.test(candidate)) return { args, requestId: undefined };
+	return { args: args.slice(0, match.index).trim(), requestId: candidate };
+}
+
+function okOutcome(text: string): WorkflowsCommandOutcome {
+	return { receipt: { ok: true }, notice: { text, level: "info" } };
+}
+
+function failOutcome(code: string, message: string, level: NoticeLevel = "error"): WorkflowsCommandOutcome {
+	return { receipt: { ok: false, error: { code, message } }, notice: { text: message, level } };
+}
+
+/** 回执文件原子写（mkdir 父目录 + 同目录唯一 .tmp 写入 + rename 覆盖）；失败只 warn 不反噬 notify。 */
+function writeActionReplyReceipt(sessionId: string, requestId: string, receipt: CommandReceipt): void {
+	let tmpPath: string | undefined;
+	try {
+		const envDataDir = process.env.TAIJI_AGENT_DATA_DIR;
+		const replyPath = workflowActionReplyPath(
+			sessionId,
+			requestId,
+			envDataDir !== undefined && envDataDir !== "" ? envDataDir : undefined,
+		);
+		mkdirSync(dirname(replyPath), { recursive: true });
+		tmpPath = `${replyPath}.${process.pid}.${randomUUID()}.tmp`;
+		writeFileSync(tmpPath, JSON.stringify(receipt), "utf-8");
+		renameSync(tmpPath, replyPath);
+	} catch (err) {
+		if (tmpPath !== undefined) {
+			try {
+				rmSync(tmpPath, { force: true });
+			} catch (cleanupErr) {
+				logger.debug("[workflow-next] /workflows reply tmp cleanup failed (best-effort)", {
+					reason: commandErrorText(cleanupErr),
+				});
+			}
+		}
+		logger.warn("[workflow-next] /workflows action reply write failed", {
+			requestId,
+			reason: commandErrorText(err),
+		});
+	}
+}
+
+/** 回执归属 sessionId（优先装配 mainSessionId，缺席回落 ctx.sessionManager）。 */
+function resolveReplySessionId(deps: WorkflowNextDomainDeps, ctx: ExtensionCommandContext): string | undefined {
+	try {
+		return deps.getMainSessionId();
+	} catch {
+		try {
+			return ctx.sessionManager.getSessionId();
+		} catch {
+			return undefined;
+		}
+	}
+}
+
+/** /workflows 执行体（返回回执 + 原 notify 文案；本函数内部捕获全部执行异常）。 */
+async function executeWorkflowsCommand(cleanArgs: string, deps: WorkflowNextDomainDeps): Promise<WorkflowsCommandOutcome> {
+	const trimmed = cleanArgs.trim();
+	const parts = trimmed === "" ? [] : trimmed.split(/\s+/);
+	const verb = parts[0];
+	if (verb === undefined || verb === "list") {
+		try {
+			const views = await deps.getService().list(deps.getMainSessionId());
+			if (views.length === 0) {
+				return okOutcome("No workflow runs in this session yet. Start one with workflow_run.");
+			}
+			return okOutcome(
+				`Workflow runs (${views.length}):\n${views.map(runRowText).join("\n")}\n\nUse /workflows stop|discard|resume <runId>, or /workflows model <runId> <provider/modelId>.`,
+			);
+		} catch (err) {
+			logger.warn("[workflow-next] /workflows list failed", { reason: commandErrorText(err) });
+			return failOutcome(
+				err instanceof WorkflowOpError ? err.code : INTERNAL_ERROR_CODE,
+				commandErrorText(err),
+			);
+		}
+	}
+	const usage = `Usage: /workflows [list | stop <runId> | discard <runId> | resume <runId> | model <runId> <provider/modelId>] (got "${trimmed}")`;
+	const runId = parseRunId(parts[1]);
+	if (runId === undefined) {
+		return failOutcome("invalid_params", `${usage} — run ids look like wf-<uuid>.`, "warning");
+	}
+	try {
+		const service = deps.getService();
+		const mainSessionId = deps.getMainSessionId();
+		if (verb === "stop") {
+			const view = await service.stop(mainSessionId, runId);
+			return okOutcome(`Run ${runId} stopped (status: ${view.status}; resumable).`);
+		}
+		if (verb === "discard") {
+			const view = await service.discard(mainSessionId, runId);
+			return okOutcome(`Run ${runId} discarded (status: ${view.status}).`);
+		}
+		if (verb === "resume") {
+			const view = await service.resume(mainSessionId, runId);
+			return okOutcome(`Run ${runId} resumed (settled steps replay, the frontier re-dispatches; status: ${view.status}).`);
+		}
+		if (verb === "model") {
+			const model = parts[2];
+			if (model === undefined) {
+				return failOutcome("invalid_params", `${usage} — setModel requires a target model (provider/modelId or tier id).`, "warning");
+			}
+			const selection = deps.resolveModel({ model }).model;
+			if (selection === undefined) {
+				return failOutcome("model_unavailable", `No model resolved for "${model}".`, "warning");
+			}
+			const view = await service.setModel(mainSessionId, runId, selection);
+			return okOutcome(
+				`Run ${runId} model set to ${selection.provider}/${selection.modelId}${selection.thinkingLevel !== undefined ? ` (thinking: ${selection.thinkingLevel})` : ""} (status: ${view.status}).`,
+			);
+		}
+		return failOutcome("invalid_params", `Unknown subcommand "${verb}". ${usage}`, "warning");
+	} catch (err) {
+		if (err instanceof WorkflowOpError) {
+			logger.warn("[workflow-next] /workflows op rejected", { verb, runId, code: err.code });
+		} else {
+			logger.warn("[workflow-next] /workflows failed", { verb, runId, reason: commandErrorText(err) });
+		}
+		return failOutcome(err instanceof WorkflowOpError ? err.code : INTERNAL_ERROR_CODE, commandErrorText(err));
+	}
 }
 
 /** /subagent-model 载荷的 runId 域分流（本文件独立实现）：
@@ -111,77 +261,27 @@ function registerWorkflowsCommand(pi: ExtensionAPI, deps: WorkflowNextDomainDeps
 			return null;
 		},
 		handler: async (args, ctx) => {
-			const notify = (text: string, level: "info" | "warning" | "error" = "info"): void => {
-				ctx.ui.notify(text, level);
-			};
-			const trimmed = args.trim();
-			const parts = trimmed === "" ? [] : trimmed.split(/\s+/);
-			const verb = parts[0];
-			if (verb === undefined || verb === "list") {
-				try {
-					const views = await deps.getService().list(deps.getMainSessionId());
-					if (views.length === 0) {
-						notify("No workflow runs in this session yet. Start one with workflow_run.");
-						return;
-					}
-					notify(
-						`Workflow runs (${views.length}):\n${views.map(runRowText).join("\n")}\n\nUse /workflows stop|discard|resume <runId>, or /workflows model <runId> <provider/modelId>.`,
-					);
-				} catch (err) {
-					notify(commandErrorText(err), "error");
-				}
-				return;
-			}
-			const usage = `Usage: /workflows [list | stop <runId> | discard <runId> | resume <runId> | model <runId> <provider/modelId>] (got "${trimmed}")`;
-			const runId = parseRunId(parts[1]);
-			if (runId === undefined) {
-				notify(`${usage} — run ids look like wf-<uuid>.`, "warning");
-				return;
-			}
+			const extracted = extractActionRequestId(args);
+			let outcome: WorkflowsCommandOutcome;
 			try {
-				const service = deps.getService();
-				const mainSessionId = deps.getMainSessionId();
-				if (verb === "stop") {
-					const view = await service.stop(mainSessionId, runId);
-					notify(`Run ${runId} stopped (status: ${view.status}; resumable).`);
-					return;
-				}
-				if (verb === "discard") {
-					const view = await service.discard(mainSessionId, runId);
-					notify(`Run ${runId} discarded (status: ${view.status}).`);
-					return;
-				}
-				if (verb === "resume") {
-					const view = await service.resume(mainSessionId, runId);
-					notify(`Run ${runId} resumed (settled steps replay, the frontier re-dispatches; status: ${view.status}).`);
-					return;
-				}
-				if (verb === "model") {
-					const model = parts[2];
-					if (model === undefined) {
-						notify(`${usage} — setModel requires a target model (provider/modelId or tier id).`, "warning");
-						return;
-					}
-					const selection = deps.resolveModel({ model }).model;
-					if (selection === undefined) {
-						notify(`No model resolved for "${model}".`, "warning");
-						return;
-					}
-					const view = await service.setModel(mainSessionId, runId, selection);
-					notify(
-						`Run ${runId} model set to ${selection.provider}/${selection.modelId}${selection.thinkingLevel !== undefined ? ` (thinking: ${selection.thinkingLevel})` : ""} (status: ${view.status}).`,
-					);
-					return;
-				}
-				notify(`Unknown subcommand "${verb}". ${usage}`, "warning");
+				outcome = await executeWorkflowsCommand(extracted.args, deps);
 			} catch (err) {
-				if (err instanceof WorkflowOpError) {
-					logger.warn("[workflow-next] /workflows op rejected", { verb, runId, code: err.code });
-				} else {
-					logger.warn("[workflow-next] /workflows failed", { verb, runId, reason: commandErrorText(err) });
-				}
-				notify(commandErrorText(err), "error");
+				const message = commandErrorText(err);
+				logger.warn("[workflow-next] /workflows unexpected failure", { reason: message });
+				outcome = failOutcome(INTERNAL_ERROR_CODE, message);
 			}
+			// 先落回执再 notify：runtime 可能在命令 ack 后立即查回执文件。
+			if (extracted.requestId !== undefined) {
+				const sessionId = resolveReplySessionId(deps, ctx);
+				if (sessionId !== undefined) {
+					writeActionReplyReceipt(sessionId, extracted.requestId, outcome.receipt);
+				} else {
+					logger.warn("[workflow-next] /workflows action reply skipped: main session id unavailable", {
+						requestId: extracted.requestId,
+					});
+				}
+			}
+			ctx.ui.notify(outcome.notice.text, outcome.notice.level);
 		},
 	});
 }

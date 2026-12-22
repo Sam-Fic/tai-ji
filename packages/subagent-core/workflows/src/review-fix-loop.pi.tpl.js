@@ -37,11 +37,10 @@
 // state.idMap（本轮表格号→清单键），fix 写入与下轮对账经 translateId 翻译
 // （ES3 集合比较双侧保持表格号空间不翻译）。title 随条目落 issues/dormant。
 //
-// 用法：
-//   workflow run review-fix-loop --args targetType=git-diff target=main \
-//     batch1="/path/reviewer-a.md,/path/reviewer-b.md" autoCommit=true（pi 宿主语法）
-//   workflow run review-fix-loop --args targetType=file target=/path/to/doc.md \
-//     batch1="/path/doc-reviewer.md" autoCommit=false（pi 宿主语法）
+// 用法（pi 工具调用）：
+//   workflow_run(name="<review-fix-loop.js 绝对路径>", args={ targetType: "git-diff", target: "main", batch1: "/path/reviewer-a.md,/path/reviewer-b.md", autoCommit: true })
+//   workflow_run(name="<review-fix-loop.js 绝对路径>", args={ targetType: "file", target: "/path/to/doc.md", batch1: "/path/doc-reviewer.md", autoCommit: false })
+//   运行状态与控制用 workflow_control(action=..., runId=...)：action 取 status / list / stop / discard / resume / setModel（setModel 另传 model）。
 //   zsw workflow --workflow review-fix-loop --task "<任务书>" --workdir <绝对路径>（zsw 宿主直参语法；`zsw` 为 CLI 简写，实际执行以 SessionStart 注入段的 node "<绝对路径>/bin/zsw.js" 形态为准；per-workflow 参数用 zsw 专属 flag --target-type/--target/--batch1 等，语义见 @pi-meta parameters）
 //
 // S4 路径统一：batch1..batchN/fixAgent 值 = agentRef（.md 绝对路径，<available_subagents> 的
@@ -82,7 +81,7 @@ parameters:
     maxFixAttempts: { type: integer, default: 2, minimum: 1 }
     convergeNewIssues: { type: integer, default: 1, minimum: 1 }
     convergeRounds: { type: integer, default: 2, minimum: 1 }
-    aggregatorModel: { type: string, description: "cheaper model for the aggregate step (mechanical dedup/format work); route per global/project AGENTS.md, confirm with the owner before adding a new entry; defaults to the run model" }
+    aggregatorModel: { type: string, description: "cheaper model for the aggregate step in provider/modelId format (optional :thinkingLevel suffix); defaults to the run model" }
     reviewPrompt: { type: string }
     fixPrompt: { type: string }
     fallowScan: { type: boolean, default: false }
@@ -98,7 +97,8 @@ usage: |
   - batch1..batchN 与 agents 互斥（至少传一个 batchN）；值 = agentRef（.md 绝对路径，<available_subagents> 的 <location>）
   - fixAgent：fix 阶段执行者（agentRef），缺省用通用 subagent + 内联 fixPrompt
   - fallowScan=true 仅 targetType=git-diff 合法（前置静态分析批次，不占 batchN）
-  - 示例（pi 宿主语法）：workflow run review-fix-loop --args targetType=git-diff target=main batch1="/path/fallow-agent.md,/path/reviewer.md" autoCommit=true
+  - 示例（pi 工具调用）：workflow_run(name="<review-fix-loop.js 绝对路径>", args={ targetType: "git-diff", target: "main", batch1: "/path/fallow-agent.md,/path/reviewer.md", autoCommit: true })
+  - 运行中查询/控制：workflow_control(action="status", runId=...)；六动词 status / list / stop / discard / resume / setModel
   - 示例（zsw 宿主直参语法；`zsw` 为 CLI 简写，实际以注入段 node "<绝对路径>/bin/zsw.js" 形态为准）：zsw workflow --workflow review-fix-loop --task "<任务书>" --workdir <绝对路径>（per-workflow 参数用 zsw 专属 flag --target-type/--target/--batch1 等，语义见 @pi-meta parameters）
 */
 
@@ -173,8 +173,9 @@ function withDeclaredModel(opts, model) {
 
 // ── 确定性时间（静态检查禁时钟：Date.now / new Date / performance.now）──────
 // 唯一时间事实 = 首帧冻结的 $CTX.createdAt（epoch ms）；ISO 串由纯算术生成。
-// 阶段耗时没有脚本侧测量通道：phaseTimings 用确定性占位（起止均取冻结时刻），
-// 真实耗时由引擎步级 startedAt/settledAt 落定。
+// 沙箱无运行内墙钟（Date.now 禁），phaseTimings 各相位键保留但值恒 null（如实声明未测，
+// 不写 [createdAt, createdAt] 假零耗时误导 wall/相位统计；rfl 消费侧对 null 显式显示 "-"），
+// 真实耗时由引擎步级 startedAt/settledAt（WorkflowStepView.durationMs）落定。
 const CTX_CREATED_AT = (typeof $CTX.createdAt === "number" && Number.isFinite($CTX.createdAt))
   ? Math.floor($CTX.createdAt) : 0;
 function isoOf(ms) {
@@ -203,7 +204,7 @@ function isoOf(ms) {
 }
 const RUN_CREATED_ISO = isoOf(CTX_CREATED_AT);
 function phaseStamp() {
-  return [CTX_CREATED_AT, CTX_CREATED_AT];
+  return null;
 }
 
 // ── 可测纯函数模块（@@UTILS@@ 内联）───────────────────────
@@ -268,7 +269,7 @@ const MUST_FIX_LEDGER_RETRY_SUFFIX = "\n\n[RETRY] Your previous response failed 
 // 重放），确定性失败会重复烧 token 且最终 failed 终态丢失 review-failure/fix-failure
 // 结构化语义；Promise.all 收敛 + 结构化终判保「终态语义清晰 + 不污染状态」（在跑的跑完
 // 丢弃是已接受取舍）。failedLabel 供 catch 终判 message 定位失败 agent（reviewer=agent 名 /
-// fixer=组名）。成功返回整信封（recordCall 消费 usage/durationMs/sessionId）。
+// fixer=组名）。成功返回整信封（调用方经 envValue 取 .value）。
 function envValue(raw) {
   return raw && typeof raw === "object" && raw.ok === true ? raw.value : undefined;
 }
@@ -756,63 +757,34 @@ function loadState() {
 let terminated = "clean";
 
 async function saveState(state) {
-  // rfl 仪表：terminated 随每次落盘快照（结构化终止路径设值后即 saveState）
+  // rfl 仪表：terminated 随每次落盘快照（结构化终止路径设值后即 saveState）。
+  // 单次原子写 effect（fs.writeFileAtomic 内一步 tmp+rename）：替代旧「写 .tmp 步 + rename 步」
+  // 两步配对——旧形态若 rename 已执行而 step.settled 未落盘，resume 回放重跑 rename 会撞 ENOENT
+  // 永久 failed；单 effect 自身可幂等重入，中断后 resume 重跑本步安全。
   if (state.meta) state.meta.terminated = terminated;
-  const tmp = STATE_FILE + ".tmp";
-  await mustEffect("fs.writeFile", { path: tmp, content: JSON.stringify(state, null, 2) });
-  await mustEffect("fs.rename", { from: tmp, to: STATE_FILE });
+  await mustEffect("fs.writeFileAtomic", { path: STATE_FILE, content: JSON.stringify(state, null, 2) });
 }
 
 // ── rfl 仪表（tier-1 §7.3）：calls[] 采集 + phaseTimings ───────────
-// 每次 agent() 调用记录资源与耗时；数据源 = 恒信封（StepOutcomeEnvelope）的 usage/durationMs/
-// sessionId（引擎透传；缺字段时 usage 键省略（undefined）、durationMs
-// 落 null——phase 级耗时由 phaseTimings 占位（真实耗时见引擎步级 startedAt/settledAt））。
+// StepOutcomeEnvelope 只有 { ok:true, value, rawText } | { ok:false, error:{code,message} }——
+// 不携带 usage / durationMs / sessionId（token 计数在引擎 step.settled.usage，耗时在 step.started/
+// step.settled 派生的 WorkflowStepView.durationMs）。因此 calls[] 只记录脚本侧真实拥有的调用
+// 参数面字段（不写假 usage / durationMs:null / sessionId:undefined 占位，也不发「透传未上线」假告警）。
 function recordCall(entry) {
   if (!Array.isArray(state.calls)) state.calls = [];
   state.calls.push(entry);
 }
-function normUsage(meta) {
-  const u = meta && typeof meta === "object" ? meta.usage : undefined;
-  if (!u || typeof u !== "object") return undefined;
-  return {
-    input: u.input ?? 0, output: u.output ?? 0,
-    cacheRead: u.cacheRead ?? 0, cacheWrite: u.cacheWrite ?? 0, cost: u.cost ?? 0,
-  };
-}
-// A10：引擎透传缺位（ok:true 信封缺 usage / durationMs 非数）只 WARN 一次
-//（逐调用都打会淹没日志）——提示引擎版本或透传链路问题，calls[] usage 已降级。
-let warnedTelemetryMissing = false;
-function warnTelemetryMissingOnce() {
-  if (warnedTelemetryMissing) return;
-  warnedTelemetryMissing = true;
-  log("WARN: envelope usage/durationMs missing — engine telemetry passthrough not active? calls[] usage degraded");
-}
-// 恒信封对象 → calls[] 条目（十字段，设计 §7.3）。
-// A11（model 字段语义）：model = 请求时参数。agent-ref 调用的实际模型由主线程按
-// .md frontmatter 解析（resolveAgentOpts），此处可能记 "(default)" 而实际跑 frontmatter
-// 模型——引擎侧透传实际 model 是后续工作，消费侧（§6.4 降档归因）需知此局限。
+// A11（model 字段语义）：model = 请求时参数（脚本显式声明的模型），缺省记 "(default)"。
 // A12（promptMode 语义）：该字段 = review prompt 模式（"full" | "scoped"），对非
 // reviewer 角色（aggregator/fixer）无意义、显式传 null；仅缺省（undefined）回退
 // "full"——空串/null 不再被 || 误转 "full"。
-function buildCallRecord({ batch, round, role, name, model, prompt, promptMode, meta }) {
+function buildCallRecord({ batch, round, role, name, model, prompt, promptMode }) {
   const promptStr = typeof prompt === "string" ? prompt : "";
-  const metaObj = meta && typeof meta === "object" ? meta : undefined;
-  // W1：失败调用（ok:false 信封）天然无 usage/durationMs——排除
-  // 失败分支，否则 agent 调用失败被误诊为「引擎透传未上线」并烧掉 once 名额。
-  // 三个 recordCall 调用点（review/aggregator/fixer）共用本函数，一处修复全覆盖。
-  if (metaObj && metaObj.ok === true && (normUsage(metaObj) === undefined || typeof metaObj.durationMs !== "number")) {
-    warnTelemetryMissingOnce();
-  }
   return {
     batch, round, role, name: name || role,
     model: model || "(default)",
-    durationMs: (metaObj && typeof metaObj.durationMs === "number")
-      ? metaObj.durationMs
-      : null,
-    usage: normUsage(metaObj),
     promptMode: promptMode === undefined ? "full" : promptMode,
     promptBytes: Buffer.byteLength(promptStr, "utf8"),
-    sessionId: (metaObj && typeof metaObj.sessionId === "string") ? metaObj.sessionId : undefined,
   };
 }
 
@@ -1128,7 +1100,6 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         name: active[i].name,
         prompt: calls[i].prompt,
         promptMode: scopedClean.has(active[i].name) ? "scoped" : "full",
-        meta: allRaw[i],
       }));
     }
 
@@ -1157,7 +1128,6 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
             name: active[i].name,
             prompt: retryCall.prompt,
             promptMode: scopedClean.has(active[i].name) ? "scoped" : "full",
-            meta: retryRaw,
           }));
           parsed = normalizeReviewResult(envValue(retryRaw));
           if (parsed) log("retry succeeded for " + active[i].name);
@@ -1207,7 +1177,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
         // (b) 无 error + 值解析失败 → 直接终判（弱格式恢复已拆除）：tools 受限的 agent
         //（如 tools: read）会过滤掉 structured_output → schema 失效，结果缺 must_fix；
         // 或旧引擎信封丢失形态（value 为多轮拼接文本）。结构化终止（MF-3），raw 完整
-        // dump 便于定位。W8：当前轮条目落 batchRounds（phase 时长保留在时间线）；
+        // dump 便于定位。W8：当前轮条目落 batchRounds（phaseTimings 键保留在时间线，值 null 表未测）；
         // F3：聚合未发生，mustFix/suggestion 未知非 0（null，消费侧 ?? "-" 兜底）。
         batchRounds.push({ round, mustFix: null, suggestion: null, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
         state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
@@ -1311,7 +1281,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     phaseTimings.aggregate = phaseStamp();
     recordCall(buildCallRecord({
       batch: batchIndex, round, role: "aggregator", name: "aggregate",
-      model: AGG_MODEL, prompt: aggPrompt, promptMode: null, meta: aggRaw,
+      model: AGG_MODEL, prompt: aggPrompt, promptMode: null,
     }));
 
     // 恒信封契约：失败时 envValue 为 undefined（error 在信封 .error.message，finalMessage 透出 MF-1）
@@ -1351,7 +1321,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       }, AGG_MODEL));
       recordCall(buildCallRecord({
         batch: batchIndex, round, role: "aggregator", name: "aggregate",
-        model: AGG_MODEL, prompt: retryPrompt, promptMode: null, meta: aggRaw,
+        model: AGG_MODEL, prompt: retryPrompt, promptMode: null,
       }));
       aggValue = envValue(aggRaw);
       agg = normalizeAggregatorResult(aggValue);
@@ -1365,8 +1335,8 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
       // 不从报告 md 猜计数（numeric-only 丢失 must_fix_ids/suggestion_ids 整条数据链：
       // merge 跳过 / fixed 重报转 regressed 链断 / dormant 不落 / W5 门控退化 /
       // suggestion 无 owner 静默遗留，代价高于终止重跑）。
-      // W8：aggregator-failure 轮的当前轮条目落 batchRounds——review/aggregate 相位
-      // 时长已实测（fix 相位 null 如实采集）；F3：聚合失败，mustFix/suggestion 未知
+      // W8：aggregator-failure 轮的当前轮条目落 batchRounds——phaseTimings 相位键保留、
+      // 值 null 如实表示无运行内墙钟未测（真实耗时见引擎步级 durationMs）；F3：聚合失败，mustFix/suggestion 未知
       // 非 0（null，消费侧 ?? "-" 兜底，不误读为 clean 轮）。
       batchRounds.push({ round, mustFix: null, suggestion: null, agents: agentRoundResults, modifiedFiles: [], phaseTimings, critical: roundCritical });
       state.batches.push({ index: batchIndex, name: BATCH_NAMES[batchIndex - 1], rounds: batchRounds });
@@ -1892,7 +1862,7 @@ for (let batchIndex = 1; batchIndex <= BATCHES.length; batchIndex++) {
     for (let i = 0; i < fixRaws.length; i++) {
       recordCall(buildCallRecord({
         batch: batchIndex, round, role: "fixer",
-        name: groupCalls[i].name, prompt: groupCalls[i].prompt, promptMode: null, meta: fixRaws[i],
+        name: groupCalls[i].name, prompt: groupCalls[i].prompt, promptMode: null,
       }));
     }
 

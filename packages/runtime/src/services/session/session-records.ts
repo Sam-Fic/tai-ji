@@ -1447,6 +1447,20 @@ export class SessionRecords {
     return { runningSubagents }
   }
 
+  /**
+   * 指定 workflow frontier 步骤是否仍有运行中子代理（内存派生视图只读快照；判据 =
+   * parentRunId + stepIndex 匹配且 isSubagentRunning——与 getRunningCounts 同源缓存，
+   * 无缓存条目 = 本进程未跟踪到运行中子代理，返回 false，不触发扫描不拉取）。
+   */
+  hasRunningWorkflowMemberAtStep(sessionId: string, runId: string, stepIndex: number): boolean {
+    const cache = this.recordEntriesCaches.get(sessionId)
+    if (!cache) return false
+    for (const r of cache.subagents.values()) {
+      if (r.parentRunId === runId && r.stepIndex === stepIndex && isSubagentRunning(r)) return true
+    }
+    return false
+  }
+
   async getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>> {
     // 找主 session 文件路径（[U2 D5] 查询定位走直查单点，扫描仅 miss 回退）。
     const target = this.resolveQuerySessionRef(sessionId)

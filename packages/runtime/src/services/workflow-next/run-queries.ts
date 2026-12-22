@@ -3,11 +3,10 @@
  * （session.workflowNextList / session.workflowNextEvents；G5-4 renderer store 消费）。
  *
  * 读面分工（redesign §3.1 拉为主、ADR-0097 缓存优先磁盘兜底）：
- * - list：投影 live 视图优先（分区缺席 = 冷会话首拉，自动冷读重建）——投影由推送帧增量
- *   维护（run-projection seq 缺口补读），拉取是重连/首开/失效帧后的收敛通道。
+ * - list：投影每次 listViews 先列磁盘 runId 做目录 diff 补缺冷读（推送帧增量作加速），
+ *   拉取是重连/首开/失效帧/推送丢失后的「拉为主」收敛通道。
  * - events：run log 磁盘真相原样回（readRunLogEvents 全量事件流，无截断——D10/I9）；
- *   它同时是推送帧丢帧（seq 缺口）时 renderer「拉全量重放补齐」的数据通道，也是详情
- *   面板的精确事实源。
+ *   保留给需要全量事件流重放与详情精确事实的消费方（现行 renderer 帧失效后重拉 list）。
  *
  * 错误形态（同族先例 = workflow-run-events-reader 的两通道二分）：
  * - 结构化领域回执（reply 正常携带 error 臂，不走 error envelope）：invalid_params
@@ -20,6 +19,7 @@
  * 路径构造只走 barrel workflowRunLogPath / isWorkflowRunId（禁手拼，路径穿越防线单点）。
  * IO 经缝注入（与 run-projection 同款），测试免真文件系统。
  */
+import { getDataDir } from '@taiji/shared/paths'
 import type { WorkflowEvent } from '@taiji/shared/workflow-next'
 import type { WorkflowNextEventsReply, WorkflowNextListReply } from '@taiji/shared'
 import {
@@ -47,7 +47,7 @@ export class WorkflowNextQueries {
 
   constructor(deps: WorkflowNextQueriesDeps) {
     this.projection = deps.projection
-    this.dataDir = deps.dataDir
+    this.dataDir = deps.dataDir ?? getDataDir()
     this.readEvents =
       deps.readEvents ??
       ((sessionId, runId) => readRunLogEvents(workflowRunLogPath(sessionId, runId, this.dataDir)))

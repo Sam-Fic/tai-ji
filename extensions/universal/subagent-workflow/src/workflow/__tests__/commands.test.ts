@@ -10,13 +10,25 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { WorkflowOpError } from "@zhushanwen/subagent-core/workflow";
-import type { WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { WorkflowOpError, workflowActionReplyPath } from "@zhushanwen/subagent-core/workflow";
+import type { WorkflowService } from "@zhushanwen/subagent-core/workflow";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 vi.mock("../../interface/command/subagent-model.ts", () => ({
 	runSubagentModelRpc: vi.fn(async () => {}),
 }));
+
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	return {
+		...actual,
+		mkdirSync: vi.fn(),
+		writeFileSync: vi.fn(),
+		renameSync: vi.fn(),
+		rmSync: vi.fn(),
+	};
+});
 
 import { runSubagentModelRpc } from "../../interface/command/subagent-model.ts";
 import { registerWorkflowNextCommands, type WorkflowNextDomainDeps, type WorkflowRunView } from "../commands.ts";
@@ -52,9 +64,9 @@ function makeView(over: Partial<WorkflowRunView> = {}): WorkflowRunView {
 	};
 }
 
-type ServiceFake = { [K in keyof WorkflowEngine]: ReturnType<typeof vi.fn> };
+type ServiceFake = { [K in keyof WorkflowService]: ReturnType<typeof vi.fn> };
 
-function makeService(over: Partial<ServiceFake> = {}): WorkflowEngine {
+function makeService(over: Partial<ServiceFake> = {}): WorkflowService {
 	const base: ServiceFake = {
 		start: vi.fn(async () => makeView()),
 		status: vi.fn(async () => makeView()),
@@ -67,7 +79,7 @@ function makeService(over: Partial<ServiceFake> = {}): WorkflowEngine {
 		redeliverSettlement: vi.fn(async () => true),
 		hasLiveWriter: vi.fn(() => false),
 	};
-	return Object.assign(base, over) as unknown as WorkflowEngine;
+	return Object.assign(base, over) as unknown as WorkflowService;
 }
 
 interface RegisteredCommand { // oe-exempt:20261222:test:测试夹具接口（单文件局部 mock 形状契约）
@@ -100,7 +112,7 @@ function notifyTexts(ctx: ExtensionCommandContext): string[] {
 	return (ctx.ui.notify as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0]));
 }
 
-function makeDeps(service: WorkflowEngine): WorkflowNextDomainDeps {
+function makeDeps(service: WorkflowService): WorkflowNextDomainDeps {
 	return {
 		getService: () => service,
 		getMainSessionId: () => "root-sess",
@@ -110,6 +122,10 @@ function makeDeps(service: WorkflowEngine): WorkflowNextDomainDeps {
 
 beforeEach(() => {
 	vi.mocked(runSubagentModelRpc).mockClear();
+	vi.mocked(mkdirSync).mockReset();
+	vi.mocked(writeFileSync).mockReset();
+	vi.mocked(renameSync).mockReset();
+	vi.mocked(rmSync).mockReset();
 });
 
 // ── 注册面（冻结裁决①：/subagent-model 在 flag=next 下继续存在）──────────────
@@ -223,6 +239,104 @@ describe("/workflows handler", () => {
 		const completions = commands.get("workflows")!.getArgumentCompletions?.("") as Array<{ label: string }>;
 		expect(completions.map((c) => c.label)).toEqual(["list", "stop", "discard", "resume", "model"]);
 		expect(commands.get("workflows")!.getArgumentCompletions?.("stop ")).toBeNull();
+	});
+});
+
+// ── /workflows --__req 结果回执（P1-1）─────────────────────────────────────────
+
+describe("/workflows --__req 结果回执", () => {
+	const REQ_ID = "12345678-abcd-4ef0-9876-0123456789ab";
+
+	function writtenReceipt(): { path: string; tmpPath: string; body: unknown } {
+		const writeCalls = vi.mocked(writeFileSync).mock.calls;
+		expect(writeCalls).toHaveLength(1);
+		const tmpPath = String(writeCalls[0]![0]);
+		const body = JSON.parse(String(writeCalls[0]![1])) as unknown;
+		const renameCalls = vi.mocked(renameSync).mock.calls;
+		expect(renameCalls).toHaveLength(1);
+		expect(renameCalls[0]![0]).toBe(tmpPath);
+		return { path: String(renameCalls[0]![1]), tmpPath, body };
+	}
+
+	it("stop 成功带合法 --__req → 原子写 { ok: true } 到 workflowActionReplyPath 后照常 notify", async () => {
+		const service = makeService();
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(service));
+		const ctx = fakeCtx();
+		await commands.get("workflows")!.handler(`stop ${RUN_ID} --__req ${REQ_ID}`, ctx);
+		expect(service.stop).toHaveBeenCalledWith("root-sess", RUN_ID);
+		expect(mkdirSync).toHaveBeenCalled();
+		const receipt = writtenReceipt();
+		expect(receipt.path).toBe(workflowActionReplyPath("root-sess", REQ_ID));
+		expect(receipt.tmpPath.endsWith(".tmp")).toBe(true);
+		expect(receipt.tmpPath).not.toBe(receipt.path);
+		expect(receipt.body).toEqual({ ok: true });
+		expect(notifyTexts(ctx).some((t) => t.includes("stopped"))).toBe(true);
+	});
+
+	it("service 拒绝（WorkflowOpError）→ 回执写 { ok: false, error: { code, message } } 且 notify error", async () => {
+		const service = makeService({
+			stop: vi.fn(async () => {
+				throw new WorkflowOpError("already_terminal", "Run is terminal (cancelled)");
+			}),
+		});
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(service));
+		const ctx = fakeCtx();
+		await commands.get("workflows")!.handler(`stop ${RUN_ID} --__req ${REQ_ID}`, ctx);
+		expect(writtenReceipt().body).toEqual({
+			ok: false,
+			error: { code: "already_terminal", message: "Run is terminal (cancelled)" },
+		});
+		expect(notifyTexts(ctx)).toContain("Run is terminal (cancelled)");
+	});
+
+	it("model ref 带 :level 后缀解析保留；回执 { ok: true }", async () => {
+		const service = makeService();
+		const deps = makeDeps(service);
+		const resolveModel = vi.fn(deps.resolveModel);
+		deps.resolveModel = resolveModel;
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, deps);
+		const ctx = fakeCtx();
+		await commands.get("workflows")!.handler(`model ${RUN_ID} p/m:high --__req ${REQ_ID}`, ctx);
+		expect(resolveModel).toHaveBeenCalledWith({ model: "p/m:high" });
+		expect(service.setModel).toHaveBeenCalledWith("root-sess", RUN_ID, { provider: "p", modelId: "p/m:high" });
+		expect(writtenReceipt().body).toEqual({ ok: true });
+	});
+
+	it("参数校验失败（runId 非法）也写 ok:false invalid_params 回执（不让 runtime 干等）", async () => {
+		const service = makeService();
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(service));
+		const ctx = fakeCtx();
+		await commands.get("workflows")!.handler(`stop bad-id --__req ${REQ_ID}`, ctx);
+		const body = writtenReceipt().body as { ok: boolean; error: { code: string } };
+		expect(body.ok).toBe(false);
+		expect(body.error.code).toBe("invalid_params");
+		expect(service.stop).not.toHaveBeenCalled();
+	});
+
+	it("无 --__req 或 requestId 非法 → 不写回执文件（人手敲命令行为照旧）", async () => {
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(makeService()));
+		await commands.get("workflows")!.handler(`stop ${RUN_ID}`, fakeCtx());
+		await commands.get("workflows")!.handler(`stop ${RUN_ID} --__req short`, fakeCtx());
+		expect(writeFileSync).not.toHaveBeenCalled();
+		expect(renameSync).not.toHaveBeenCalled();
+	});
+
+	it("回执写盘失败（writeFileSync 抛错）→ warn 留痕并清理 tmp，仍照常 notify", async () => {
+		vi.mocked(writeFileSync).mockImplementationOnce(() => {
+			throw new Error("disk full");
+		});
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(makeService()));
+		const ctx = fakeCtx();
+		await expect(commands.get("workflows")!.handler(`stop ${RUN_ID} --__req ${REQ_ID}`, ctx)).resolves.toBeUndefined();
+		expect(renameSync).not.toHaveBeenCalled();
+		expect(rmSync).toHaveBeenCalled();
+		expect(notifyTexts(ctx).some((t) => t.includes("stopped"))).toBe(true);
 	});
 });
 

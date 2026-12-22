@@ -674,6 +674,18 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1', action: 'message', subagentId: 'sa', text: 'hi' })
     })
 
+    it('workflowAction 执行侧回执失败（error envelope reject）→ core API Promise reject 带 code/message 原样透传', async () => {
+      const failure = Object.assign(new Error('run is not interrupted'), { code: 'not_interrupted' })
+      mockCommand.mockRejectedValueOnce(failure)
+      await expect(session.workflowAction('s1', 'resume', 'r1')).rejects.toMatchObject({
+        message: 'run is not interrupted',
+        code: 'not_interrupted',
+      })
+      // setModel 携带 model 参数形状不变
+      mockCommand.mockResolvedValueOnce({ sessionId: 's1', action: 'setModel', runId: 'r1' })
+      await expect(session.workflowAction('s1', 'setModel', 'r1', { provider: 'p', modelId: 'm' })).resolves.toBeUndefined()
+    })
+
     it('handoff / abortHandoff 走对应 type + payload 形状', async () => {
       await session.handoff('s1', 'reply-1', { modelOverride: 'p/m' })
       expect(mockCommand.mock.calls[0]).toEqual(['session.handoff', {

@@ -3,6 +3,7 @@
  * 零 IO、无状态；仅被 run-driver 消费。
  */
 
+import { parseModelSelector } from "../../shared/model-ref.ts";
 import type { WorkflowRunEvent } from "../domain/events.ts";
 import type {
   ModelSelection,
@@ -97,15 +98,26 @@ function parseDeclaredModel(
     return { ok: true };
   }
   if (typeof rawModel === "string") {
-    const slash = rawModel.indexOf("/");
-    if (slash <= 0 || slash === rawModel.length - 1) {
-      return { ok: false, message: `model string must be "provider/modelId", got ${JSON.stringify(rawModel)}` };
+    // 复用 model-ref 的 parseModelSelector 拆 provider / modelId / :thinkingLevel（白名单档位后缀才剥离）。
+    // thinkingLevel 优先级：显式 opts.thinkingLevel 字段 > model 串内 :level 后缀（与下方对象分支
+    // rawThinkingLevel > model.thinkingLevel 同序），不跨层回落其它字段。
+    const parsed = parseModelSelector(rawModel);
+    if (parsed.provider.length === 0 || parsed.id.length === 0 || /\s/.test(rawModel)) {
+      return {
+        ok: false,
+        message:
+          `model string must be "provider/modelId" (optionally "provider/modelId:thinkingLevel"), got ${JSON.stringify(rawModel)}; ` +
+          "recovery: pass an exact registry provider/modelId ref or omit model to inherit the run model",
+      };
     }
-    const provider = rawModel.slice(0, slash);
-    const modelId = rawModel.slice(slash + 1);
+    const thinkingLevel = rawThinkingLevel !== undefined ? rawThinkingLevel : parsed.thinkingLevel;
     return {
       ok: true,
-      declared: { provider, modelId, ...(rawThinkingLevel !== undefined ? { thinkingLevel: rawThinkingLevel } : {}) },
+      declared: {
+        provider: parsed.provider,
+        modelId: parsed.id,
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+      },
     };
   }
   if (!isRecord(rawModel)) {
@@ -131,13 +143,17 @@ function parseDeclaredModel(
   };
 }
 
-/** 校验并清理 agent opts（prompt/name 字符串；model 可对象或 provider/modelId 字符串）。 */
+/** 校验并清理 agent opts（prompt/name 非空非纯空白字符串；model 可对象或 provider/modelId[:level] 字符串）。 */
 export function parseAgentOpts(
   rawOpts: unknown,
 ): { ok: true; opts: AgentStepOpts; declared?: ModelSelection } | { ok: false; message: string } {
   if (!isRecord(rawOpts)) return { ok: false, message: "agent opts must be an object" };
-  if (typeof rawOpts.prompt !== "string") return { ok: false, message: "agent opts.prompt must be a string" };
-  if (typeof rawOpts.name !== "string") return { ok: false, message: "agent opts.name must be a string" };
+  if (typeof rawOpts.prompt !== "string" || rawOpts.prompt.trim().length === 0) {
+    return { ok: false, message: "agent opts.prompt must be a non-empty, non-whitespace string" };
+  }
+  if (typeof rawOpts.name !== "string" || rawOpts.name.trim().length === 0) {
+    return { ok: false, message: "agent opts.name must be a non-empty, non-whitespace string" };
+  }
   if (rawOpts.agent !== undefined && typeof rawOpts.agent !== "string") {
     return { ok: false, message: "agent opts.agent must be a string when present" };
   }

@@ -344,7 +344,7 @@ const FROZEN_ITEMS = [
     anchors: [
       { file: "packages/subagent-core/src/workflow/domain/ids.ts", contains: "export function isWorkflowRunId(" },
       { file: "packages/subagent-core/src/workflow/domain/ids.ts", contains: 'const WORKFLOW_RUN_ID_PREFIX = "wf-";' },
-      { file: "packages/runtime/src/services/workflow-next/run-projection.ts", contains: "entries.filter((name) => name.endsWith('.jsonl') && isWorkflowRunId(name.slice(0, -'.jsonl'.length)))" },
+      { file: "packages/runtime/src/services/workflow-next/run-projection.ts", contains: ".filter((name) => name.endsWith('.jsonl') && isWorkflowRunId(name.slice(0, -'.jsonl'.length)))" },
       { file: "packages/runtime/src/services/workflow-next/event-ingestion.ts", contains: "!isWorkflowRunId(runId)" },
     ],
   },

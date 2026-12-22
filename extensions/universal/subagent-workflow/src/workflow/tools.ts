@@ -27,7 +27,7 @@ import { Text } from "@earendil-works/pi-tui";
 
 import { THINKING_ORDER } from "@zhushanwen/subagent-core";
 import { WorkflowOpError, isWorkflowRunId } from "@zhushanwen/subagent-core/workflow";
-import type { WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
+import type { WorkflowService } from "@zhushanwen/subagent-core/workflow";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import type { WorkflowModelParams } from "./model-params.ts";
@@ -45,17 +45,17 @@ type ControlAction = (typeof CONTROL_ACTIONS)[number];
  * start 返回表面提取——extensions 包未声明 @taiji/shared dep 且类型面随引擎契约走，
  * 不手抄第二份）。
  */
-export type WorkflowRunView = Awaited<ReturnType<WorkflowEngine["start"]>>; // oe-exempt:20261222:framework:视图类型单源别名（引擎表面提取，无双份）
+export type WorkflowRunView = Awaited<ReturnType<WorkflowService["start"]>>; // oe-exempt:20261222:framework:视图类型单源别名（服务表面提取，无双份）
 
 /**
  * workflow 域（next）宿主访问注入点：G5-1 装配槽（WorkflowEngine / mainSessionId）
  * 与 G5-1 model-params（model/thinkingLevel 参数 → WorkflowModelParams，含档位展开）
  * 的单一注入面。生产实现 = 组合根 mountWorkflowNextDomain 从 G5-1 barrel 取；单测
- * 注入 fake（引擎面方法 = WorkflowService 同名同签名，service 是它的校验薄壳）。
+ * 注入 fake（引擎面方法与 WorkflowService 同名同签名；生产装配 WorkflowService）。
  */
 export interface WorkflowNextDomainDeps { // oe-exempt:20261222:framework:B5 跨组注入点（G5-1 装配槽消费，单实现常态）
-	/** 当前装配的引擎（未装配 = G5-1 槽侧可操作错误，工具透传）。 */
-	getService: () => WorkflowEngine;
+	/** 当前装配的 WorkflowService（未装配 = G5-1 槽侧可操作错误，工具透传）。 */
+	getService: () => WorkflowService;
 	/** 当前 mainSessionId（未绑定 = G5-1 槽侧 fail-fast，工具透传）。 */
 	getMainSessionId: () => string;
 	/**
@@ -96,10 +96,10 @@ export function runTotalTokens(view: WorkflowRunView): number {
 	return u.input + u.output + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
 }
 
-/** 已落定步骤数 / 总步骤数（status !== "running" 视为已落定）。 */
+/** 已落定步骤数 / 总步骤数（仅 done / failed 算已落定；running / interrupted / cancelled 不算）。 */
 export function settledStepCount(view: WorkflowRunView): { settled: number; total: number } {
 	return {
-		settled: view.steps.filter((s) => s.status !== "running").length,
+		settled: view.steps.filter((s) => s.status === "done" || s.status === "failed").length,
 		total: view.steps.length,
 	};
 }

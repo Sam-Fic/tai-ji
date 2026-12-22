@@ -4,9 +4,9 @@
 // - session_start：服务装配 → 绑定 mainSessionId → 目录探活（missing 零动作 /
 //   unreadable fail-visible error / running+dead orphan warning / running+alive
 //   本进程绑定恢复零通知 / alive 无本进程 writer 提示由持有方管理），全分支零写盘；
-// - session_shutdown：reload 只作废 pi 绑定；非 reload = dispose → rejectAll →
-//   interruptRunningRuns("shutdown") → 解绑（各步围栏）；
-// - session_tree → interruptRunningRuns("tree")；
+// - session_shutdown：reload 只作废 pi 绑定 + 摘 publisher（不中断）；非 reload = dispose →
+//   rejectAll → interruptRunningRuns("shutdown") → detach publisher → 解绑（各步围栏）；
+// - 不注册 session_tree 中断（有活 run 的导航由 session_before_tree 门拦截）；
 // - agent_settled → 终局 run 幂等补投（进程内去重窗：受理成功才标记）；
 // - hasWorkflowNextLiveWriter 薄查询；hooks 经 deps 注册进槽并在边沿调度。
 
@@ -43,6 +43,13 @@ vi.mock("@zhushanwen/subagent-core", async (importOriginal) => {
 });
 
 const dialogState = vi.hoisted(() => ({ rejectAll: vi.fn() }));
+
+const publisherSpies = vi.hoisted(() => ({ attach: vi.fn(), detach: vi.fn() }));
+
+vi.mock("../event-publisher.ts", () => ({
+  attachWorkflowNextEventPublisher: publisherSpies.attach,
+  detachWorkflowNextEventPublisher: publisherSpies.detach,
+}));
 
 vi.mock("../../session-lifecycle.ts", () => ({
   // 默认装配链从不被本测试触达（deps.assembleSession 恒注入）；仅提供 shutdown 消费的
@@ -158,6 +165,8 @@ beforeEach(() => {
   tempDir = mkdtempSync(path.join(tmpdir(), "wf-lifecycle-"));
   process.env.TAIJI_AGENT_DATA_DIR = tempDir;
   dialogState.rejectAll.mockClear();
+  publisherSpies.attach.mockClear();
+  publisherSpies.detach.mockClear();
 });
 
 afterEach(() => {
@@ -249,18 +258,23 @@ describe("session_start（装配 + 绑定 + 目录探活）", () => {
 });
 
 describe("session_shutdown / session_tree", () => {
-  it("非 reload：dispose → rejectAll → interruptRunningRuns(shutdown) → 解绑", async () => {
+  it("非 reload：dispose → rejectAll → interruptRunningRuns(shutdown) → detach publisher → 解绑（中断先于拆通道）", async () => {
     const { handlers, engine } = setupHarness();
     const { ctx } = makeCtx();
     await fire(handlers, "session_start", { reason: "start" }, ctx);
+    expect(publisherSpies.attach).toHaveBeenCalledTimes(1);
     await fire(handlers, "session_shutdown", { reason: "exit" }, ctx);
     expect(coreState.service?.dispose).toHaveBeenCalledTimes(1);
     expect(dialogState.rejectAll).toHaveBeenCalledTimes(1);
     expect(engine.interruptRunningRuns).toHaveBeenCalledWith(SID, "shutdown");
+    expect(publisherSpies.detach).toHaveBeenCalledTimes(1);
+    const interruptOrder = engine.interruptRunningRuns.mock.invocationCallOrder[0] as number;
+    const detachOrder = publisherSpies.detach.mock.invocationCallOrder[0] as number;
+    expect(interruptOrder).toBeLessThan(detachOrder);
     expect(() => requireMainSessionId()).toThrow(/root session id not bound/);
   });
 
-  it("reload：只作废 pi 绑定（不 dispose / 不 rejectAll / 不中断 / 解绑不动）", async () => {
+  it("reload：只作废 pi 绑定 + 摘 publisher（不 dispose / 不 rejectAll / 不中断 / 解绑不动）", async () => {
     const { handlers, engine } = setupHarness();
     const { ctx } = makeCtx();
     await fire(handlers, "session_start", { reason: "start" }, ctx);
@@ -269,15 +283,17 @@ describe("session_shutdown / session_tree", () => {
     expect(coreState.service?.dispose).not.toHaveBeenCalled();
     expect(dialogState.rejectAll).not.toHaveBeenCalled();
     expect(engine.interruptRunningRuns).not.toHaveBeenCalled();
+    expect(publisherSpies.detach).toHaveBeenCalledTimes(1);
     expect(requireMainSessionId()).toBe(SID);
   });
 
-  it("session_tree → interruptRunningRuns(mainSessionId, 'tree')", async () => {
+  it("session_tree 死代码已删：不注册 session_tree handler，触发树事件也不中断 run", async () => {
     const { handlers, engine } = setupHarness();
     const { ctx } = makeCtx();
     await fire(handlers, "session_start", { reason: "start" }, ctx);
+    expect(handlers.get("session_tree")).toBeUndefined();
     await fire(handlers, "session_tree", {});
-    expect(engine.interruptRunningRuns).toHaveBeenCalledWith(SID, "tree");
+    expect(engine.interruptRunningRuns).not.toHaveBeenCalled();
   });
 
   it("清理链各步围栏：dispose 抛错不跳过后续中断与解绑", async () => {

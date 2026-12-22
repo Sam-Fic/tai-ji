@@ -49,20 +49,22 @@ const WORKFLOW_NEXT_SET_MODEL_COMMAND_ID = "taiji.workflowSetModel";
 
 type ActionBarItem = GuiComponentProps["action-bar"]["items"][number];
 
-/** 行状态映射（旧域同口径：running 亮运行；interrupted 暂停；终局按 status 分档）。 */
+/** 行状态映射（五态显式穷举：running 亮运行；interrupted 暂停；failed 叉；completed 勾；cancelled 中性）。 */
 function rowPresentationOf(view: WorkflowRunView): {
-	status?: "running" | "done" | "failed";
+	status: "running" | "done" | "failed" | undefined;
 	icon: "circle" | "pause" | "cross" | "check";
 } {
 	switch (view.status) {
 		case "running":
 			return { status: "running", icon: "circle" };
 		case "interrupted":
-			return { icon: "pause" };
+			return { status: undefined, icon: "pause" };
 		case "failed":
 			return { status: "failed", icon: "cross" };
-		default:
+		case "completed":
 			return { status: "done", icon: "check" };
+		case "cancelled":
+			return { status: undefined, icon: "circle" };
 	}
 }
 
@@ -131,7 +133,9 @@ function traySegment(rows: readonly WorkflowRunView[], locale: UiLocale): GuiCom
 						depth: 0,
 						...(view.status === "interrupted"
 							? { statusLabel: t("tray.workflow.interruptedLabel", undefined, locale) }
-							: {}),
+							: view.status === "cancelled"
+								? { statusLabel: t("tray.workflow.cancelledLabel", undefined, locale) }
+								: {}),
 						...(subLabel !== "" ? { subLabel } : {}),
 						...(rowActionsOf(view, locale).length > 0 ? { actions: rowActionsOf(view, locale) } : {}),
 						action: {
@@ -168,6 +172,8 @@ export function buildWorkflowNextTrayContent(
 	locale: UiLocale,
 ): DualWidgetContent | undefined {
 	if (views.length === 0) return undefined;
+	// running 段只含真运行行：段计数 / badge / 呼吸点与「正在运行」语义一致（停跑即归零）；
+	// interrupted 入 ended 段并以「已中断（可续跑）」标签与 resume 按钮显式区分。
 	const running = views.filter((v) => v.status === "running");
 	const ended = views.filter((v) => v.status !== "running");
 	const hasFailure = views.some((v) => rowPresentationOf(v).status === "failed");
@@ -192,6 +198,8 @@ let trayCtx: ExtensionContext | null = null;
 let trayDeps: WorkflowNextDomainDeps | null = null;
 let flushScheduled = false;
 let firstFailureLogged = false;
+/** 按 session 缓存上次成功读取的视图（读失败时保留上次快照，不推空清屏；shutdown 清理）。 */
+const lastGoodViewsBySession = new Map<string, WorkflowRunView[]>();
 
 /** 单次推送（绝对投影——service.list 即当前真值）。 */
 export async function pushWorkflowNextTray(): Promise<void> {
@@ -209,12 +217,23 @@ export async function pushWorkflowNextTray(): Promise<void> {
 	}
 }
 
-/** 投影读取（装配/绑定缺失 → 空集留痕；读失败不反噬推送链）。 */
+/** 投影读取（装配/绑定缺失或 list 失败 → 有快照保留快照，无快照空集留痕；不反噬推送链）。 */
 async function readViewsSafe(deps: WorkflowNextDomainDeps): Promise<WorkflowRunView[]> {
+	let sessionId: string | undefined;
 	try {
-		return await deps.getService().list(deps.getMainSessionId());
+		sessionId = deps.getMainSessionId();
+		const views = await deps.getService().list(sessionId);
+		lastGoodViewsBySession.set(sessionId, views);
+		return views;
 	} catch (err) {
-		logger.warn(`[workflow-next-tray] projection read failed; projecting empty: ${toErrorMessage(err)}`);
+		const cached = sessionId !== undefined ? lastGoodViewsBySession.get(sessionId) : undefined;
+		if (cached !== undefined) {
+			logger.warn(
+				`[workflow-next-tray] projection read failed; retaining last good snapshot (${cached.length} runs): ${toErrorMessage(err)}`,
+			);
+			return cached;
+		}
+		logger.warn(`[workflow-next-tray] projection read failed; projecting empty (no snapshot cached): ${toErrorMessage(err)}`);
 		return [];
 	}
 }
@@ -236,8 +255,9 @@ export function attachWorkflowNextTray(ctx: ExtensionContext, deps: WorkflowNext
 	scheduleWorkflowNextTrayPush();
 }
 
-/** session_shutdown 边沿解绑（stale ctx 防推）。 */
+/** session_shutdown 边沿解绑（stale ctx 防推）并清理快照缓存。 */
 export function detachWorkflowNextTray(): void {
+	lastGoodViewsBySession.clear();
 	trayCtx = null;
 	trayDeps = null;
 }

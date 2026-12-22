@@ -216,6 +216,9 @@ export function createWorkflowNextPorts(deps: {
       });
     },
     unregisterPending(id, reason) {
+      // 本钩子是 run 终态 / 中断 / shutdown 统一清理边沿（id = runId）：同步释放该 run 的
+      // 成员复用内存缓存（纯内存 Map 删除不抛；resume 时 lookup 会从 run log 自动 fold 重建）。
+      getSubagentService()?.clearWorkflowMemberReusePool(id);
       // 单写者：与 registerPending 对称，本端口只发事件，落盘归 pending-notifications
       // 的 PENDING_UNREGISTER 监听器（id 活跃性判重 + REASON_STATUS_MAP 映射——四词表
       // interrupted/completed/failed/cancelled 已登记，reason 直传）。
@@ -230,19 +233,37 @@ export function createWorkflowNextPorts(deps: {
       // [B5 冻结裁决③] 与旧域先例（空集放行）相反：service 缺席 / 查询异常按
       // 「未释放」fail-closed 返回 false——resume 的 frontier 事实查询失败不得放行重派
       //（重派撞派发链会把断点步打永久 failed；零写入拒绝后，释放完成重发 resume 即可）。
+      //
+      // [P1-5] 只对 kind === "agent" 的 frontier 查子代理表（effect frontier 无子代理直接放行）；
+      // 不再按 name 经复用池猜绑定（step.started 不带 subagentId，旧名绑定会误绑更早 attempt）。
+      // 子代理记录真实字段（SubagentView / SubagentState，非 origin.parentRunId——origin 是字符串
+      // "workflow" | "tool"）：parentRunId 与 stepIndex 均为顶层字段；记录本身无 attempt 字段，
+      // 故按 (parentRunId, stepIndex) 归组后取 startedAt 最大（turnIndex 次之）的记录代表最近一次
+      // attempt（新建 attempt 产生新记录；同记录 revive 续写时其 status 即最新回合态）。
+      // 存活判据 = 域占用谓词 `status === "running" && stopReason === undefined`（带停因的 running
+      // 为已落定展示态，不算在途）。记录缺 stepIndex（存量/tool 来源）不与 frontier 步关联。
+      const agentSteps = input.steps.filter((step) => step.kind === "agent");
+      if (agentSteps.length === 0) return true;
       const service = getSubagentService();
       if (service === null) return false;
-      const names = input.steps.map((step) => step.name);
-      return service
-        .findRunningWorkflowMembers(input.runId, names)
-        .then((running) => running.length === 0)
-        .catch((err: unknown) => {
-          logger.warn("[workflow-next] frontier release query failed — treated as NOT released (fail-closed)", {
-            runId: input.runId,
-            reason: err instanceof Error ? err.message : String(err),
-          });
-          return false;
+      try {
+        const records = service.queries.collectRecordsByParentRunId(input.runId, Number.MAX_SAFE_INTEGER);
+        for (const step of agentSteps) {
+          const candidates = records
+            .filter((rec) => rec.parentRunId === input.runId && rec.stepIndex === step.stepIndex)
+            .sort((a, b) => (b.startedAt - a.startedAt) || ((b.turnIndex ?? 0) - (a.turnIndex ?? 0)));
+          const latest = candidates[0];
+          if (latest === undefined) continue;
+          if (latest.status === "running" && latest.stopReason === undefined) return false;
+        }
+        return true;
+      } catch (err) {
+        logger.warn("[workflow-next] frontier release query failed — treated as NOT released (fail-closed)", {
+          runId: input.runId,
+          reason: err instanceof Error ? err.message : String(err),
         });
+        return false;
+      }
     },
   };
   return ports;

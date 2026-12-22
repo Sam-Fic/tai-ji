@@ -6,7 +6,8 @@
  *     options=[JSON 报告]（domain='workflow-next' / fileKey=runId / events /
  *     sessionId=mainSessionId / emittedAt）、控制通道 timeout=2000；
  *   ②构建者——同 run 批次合并单帧；一次推送在途时新事件入待推缓冲，ack 后继续；
- *     无 ack（或非 ack 回包）→ 待推缓冲整体丢弃不重推（D5 折叠：消费方 seq 缺口冷读收敛）；
+ *     无 ack（或非 ack 回包）→ 未确认事件保留在缓冲、不原地循环重试，下一事件边沿重发；
+ *     已成功 ACK 的分组不重发；
  *   ③观察者——publish 同步返回（不阻塞落盘提交点）；非 rpc 模式不挂 ctx（零帧）；
  *     detach 后通道静默且缓冲清空。
  */
@@ -136,7 +137,7 @@ describe("帧形状（使用者契约）", () => {
   });
 });
 
-describe("构建者语义（合并 / 在途缓冲 / 失败即弃）", () => {
+describe("构建者语义（合并 / 在途缓冲 / 失败保留未 ACK 项）", () => {
   it("在途期间同 run 的后续事件并入缓冲，ack 后按 run 分组合并一帧发出", async () => {
     const channel = makeSelectChannel();
     attachWorkflowNextEventPublisher(makeCtx(channel));
@@ -160,7 +161,7 @@ describe("构建者语义（合并 / 在途缓冲 / 失败即弃）", () => {
     }
   });
 
-  it("无 ack：待推批次整体丢弃不重推；后续新事件仍可再发起推送（新尝试）", async () => {
+  it("无 ack：未确认事件保留缓冲且不原地重试；后续新事件边沿触发重发（含留存 seq 1 + 新 seq 2）", async () => {
     const channel = makeSelectChannel();
     attachWorkflowNextEventPublisher(makeCtx(channel));
 
@@ -168,27 +169,69 @@ describe("构建者语义（合并 / 在途缓冲 / 失败即弃）", () => {
     await advance(0);
     expect(channel.calls).toHaveLength(1);
 
-    // 无 ack（undefined）→ 缓冲丢弃，不重试。
+    // 无 ack（undefined）→ 保留缓冲；原地不循环重试（calls 不增长）。
     await settleAllAndDrain(channel, undefined);
     expect(channel.calls).toHaveLength(1);
 
-    // 后续新事件 → 新的一帧。
+    // 后续新事件 → 触发 flush 把留存 seq 1 与新 seq 2 一起重发。
     publishWorkflowNextEvent(makeInput({ event: { seq: 2, ts: 2000, type: "run.settled" } as unknown as RunEventPublisherInput["event"] }));
     await advance(0);
     expect(channel.calls).toHaveLength(2);
     const frame = parseFrame(channel.calls[1] as SelectCall);
-    expect((frame.events as Array<{ seq: number }>)[0]?.seq).toBe(2);
+    expect((frame.events as Array<{ seq: number }>).map((e) => e.seq)).toEqual([1, 2]);
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+
+    // ACK 成功清除缓冲：再发 seq 3 时不再携带 seq 1/2。
+    publishWorkflowNextEvent(makeInput({ event: { seq: 3, ts: 3000, type: "run.settled" } as unknown as RunEventPublisherInput["event"] }));
+    await advance(0);
+    expect(channel.calls).toHaveLength(3);
+    expect((parseFrame(channel.calls[2] as SelectCall).events as Array<{ seq: number }>).map((e) => e.seq)).toEqual([3]);
     await settleAllAndDrain(channel, LOG_REPORT_ACK);
   });
 
-  it("非 ack 回包按失败折叠（同样丢弃缓冲）", async () => {
+  it("非 ack 回包（{ack:false}）→ 保留缓冲不原地重试；重新 attach 边沿触发补推", async () => {
     const channel = makeSelectChannel();
-    attachWorkflowNextEventPublisher(makeCtx(channel));
+    const ctx = makeCtx(channel);
+    attachWorkflowNextEventPublisher(ctx);
 
     publishWorkflowNextEvent(makeInput());
     await advance(0);
     await settleAllAndDrain(channel, '{"ack":false}');
     expect(channel.calls).toHaveLength(1);
+
+    // attach 边沿（事件驱动，非定时器）触发留存事件补推。
+    attachWorkflowNextEventPublisher(ctx);
+    await advance(0);
+    expect(channel.calls).toHaveLength(2);
+    expect((parseFrame(channel.calls[1] as SelectCall).events as Array<{ seq: number }>).map((e) => e.seq)).toEqual([1]);
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+  });
+
+  it("多 run 分组：已收成功 ACK 的 run 不重发，未 ACK 的 run 保留待下一边沿重发", async () => {
+    const channel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(channel));
+
+    publishWorkflowNextEvent(makeInput({ runId: "wf-a" }));
+    publishWorkflowNextEvent(makeInput({ runId: "wf-b", runLogPath: "/tmp/wf-b.jsonl" }));
+    await advance(0);
+    expect(channel.calls).toHaveLength(1);
+    expect(parseFrame(channel.calls[0] as SelectCall).fileKey).toBe("wf-a");
+
+    // wf-a ACK 成功 → flush 继续发 wf-b；wf-b 回非 ack → 仅 wf-b 留存。
+    channel.settleAll(LOG_REPORT_ACK);
+    await advance(0);
+    expect(channel.calls).toHaveLength(2);
+    expect(parseFrame(channel.calls[1] as SelectCall).fileKey).toBe("wf-b");
+    await settleAllAndDrain(channel, '{"ack":false}');
+    expect(channel.calls).toHaveLength(2);
+
+    // 触发新边沿：只重发 wf-b，不重发已确认的 wf-a。
+    publishWorkflowNextEvent(makeInput({ runId: "wf-c", runLogPath: "/tmp/wf-c.jsonl" }));
+    await advance(0);
+    const resentKeys = channel.calls.slice(2).map((c) => parseFrame(c).fileKey);
+    expect(resentKeys).not.toContain("wf-a");
+    expect(resentKeys).toContain("wf-b");
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
   });
 });
 

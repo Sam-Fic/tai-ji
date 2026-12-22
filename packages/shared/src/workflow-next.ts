@@ -273,24 +273,15 @@ export type WorkflowEvent =
 
 // ── 命令 DTO（控制面变更操作；status / list 为只读查询） ─────────────────────
 
-/** 变更操作词表（ops 四操作；与 WorkflowRunOps 的键集一一对应）。 */
-export const WORKFLOW_RUN_ACTIONS = ['stop', 'discard', 'resume', 'setModel'] as const // oe-exempt:20261221:wip:B1 契约先行，B5 命令 DTO 消费
+/** 变更操作词表（ops 四操作；与 WorkflowRunOps 的键集一一对应；protocol WorkflowActionVerb 复用本类型）。 */
+export const WORKFLOW_RUN_ACTIONS = ['stop', 'discard', 'resume', 'setModel'] as const // oe-exempt:20261221:framework:变更操作词表单源（protocol WorkflowActionVerb / runtime control 消费）
 export type WorkflowRunAction = (typeof WORKFLOW_RUN_ACTIONS)[number]
 
-/** 控制面变更命令请求（resume 只接 runId；setModel 携带 model，其余 action 缺省 model）。 */
-export interface WorkflowRunActionRequest { // oe-exempt:20261221:framework:B1 跨层契约类型（单实现常态）
-  action: WorkflowRunAction
-  runId: string
-  /** 仅 setModel 必填（resolveModel 展开 / 校验在服务侧）。 */
-  model?: ModelSelection
-}
-
-/** 控制面变更命令回执：成功带最新 run 视图，失败带闭集错误码（不泄漏内部状态机错误）。 */
+/**
+ * 控制面变更命令结果回执（/workflows --__req 结果文件回执与 runtime control.action 同形）：
+ * 成功 `{ ok: true }`（扩展侧文件回执可附带 view 字段，runtime 只消费 ok 判别）；失败带
+ * `{ code, message }`，由 runtime 抛带 code 的 Error 经 WS error envelope 让 core API reject。
+ */
 export type WorkflowRunActionReply =
-  | { ok: true; run: WorkflowRunView }
-  | { ok: false; error: WorkflowOpErrorPayload }
-
-/** run 列表查询回执（只读投影）。 */
-export interface WorkflowRunListView { // oe-exempt:20261221:framework:B1 跨层契约类型（单实现常态）
-  runs: WorkflowRunView[]
-}
+  | { ok: true }
+  | { ok: false; error: { code: string; message: string } }

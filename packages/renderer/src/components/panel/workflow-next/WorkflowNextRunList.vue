@@ -1,8 +1,9 @@
 <!--
   WorkflowNextRunList —— workflow-next run 列表（B5 G5-4）。
 
-  数据 = store.runsOf(sessionId)（workflowNextList 拉取 + workflowNext 帧失效重取；
-  视图为 runtime 投影原样整表，本组件零状态自推导）。行字段全部来自视图：
+  数据 = store.runsOf(sessionId)（workflowNextList 拉取 + workflowNext 帧失效重取）。
+  展示排序（纯展示层顺序，不改写 store 整表）：进行中（status === 'running'）在前，组内
+  按 createdAt 降序（新在前）；其余 run 在后，同样按 createdAt 降序。行字段全部来自视图：
   workflowName / status（StatusPill）/ elapsed / steps.length；行点击 → core overlay
   workspace 的 openRunTab（run 详情锚单一事实源 = workspace L2 run tab；本组件不持本地锚）。
 
@@ -93,7 +94,14 @@ const props = defineProps<{
 const { t } = useI18n()
 const store = useWorkflowNextStore()
 
-const runs = computed(() => store.runsOf(props.sessionId).value)
+const runs = computed(() =>
+  [...store.runsOf(props.sessionId).value].sort((a, b) => {
+    const aRunning = a.status === 'running'
+    const bRunning = b.status === 'running'
+    if (aRunning !== bRunning) return aRunning ? -1 : 1
+    return b.createdAt - a.createdAt
+  }),
+)
 const loading = computed(() => store.isLoadingOf(props.sessionId).value)
 const loadError = computed(() => store.loadErrorOf(props.sessionId).value)
 const loaded = computed(() => store.isLoadedOf(props.sessionId).value)

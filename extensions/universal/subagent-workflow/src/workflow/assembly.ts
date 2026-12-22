@@ -40,7 +40,7 @@ export interface WorkflowNextAssemblyDeps { // oe-exempt:20261221:framework:域�
    * seq 缺口从 run log 补读收敛，本回调故障不反噬落盘主链。
    */
   publishEvent?: (input: RunEventPublisherInput) => void;
-  /** effect 注册表（缺省 = 内置 5 handler；测试注入 fake registry 用）。 */
+  /** effect 注册表（缺省 = 内置 handler 注册表；测试注入 fake registry 用）。 */
   effectRegistry?: WorkflowEffectRegistry;
 }
 

@@ -1,24 +1,18 @@
 #!/usr/bin/env node
-// Workflow 脚本门禁（workflow 域重做 next 口径）：静态契约检查，单一规则权威 =
-// packages/subagent-core/src/workflow/sandbox/static-check.ts 的 checkScriptStatic。
+// Workflow 脚本门禁：内置 pi 沙箱脚本契约检查。
 //
-// 扫描范围（按脚本物种分流）：
-//   ① packages/subagent-core/workflows/*.js —— 沙箱脚本（单文件确定性脚本，worker
-//      沙箱执行）：全量 checkScriptStatic 规则断言零违规（禁时钟 / 禁随机 / 禁动态
-//      import / 禁 process 通道 / 禁本地 require / 写执行类 API 必须经 effect()）。
-//   ② .agents/workflows/*.js —— pi 平台 workflow 产物（仓外构建器产出，需 node 内建
-//      通道，非沙箱脚本物种）：只查「零本地相对 require」（单文件自包含契约）。
-//
-// 检查项：
-//   1. 沙箱脚本：checkScriptStatic 返回空数组（违规即红，携带 ruleId / 行号 / 文案；
-//      源码不可解析产出 parse_error 违规，同样红）。
-//   2. pi 平台产物：不得出现 `require("./…")` / `require("../…")`（相对路径加载会破坏
-//      构建期自包含单文件契约；node 内建与绝对路径归运行时白名单）。
+// 扫描范围：packages/subagent-core/workflows/ 顶层 *.js（排除 *.bak*，不递归子目录）。
+// 所有内置沙箱脚本同一标准，无第二物种豁免：
+//   1. parseResourceMeta(source, "workflow") 返回合法 workflow meta（name/description/phases 齐全）；
+//   2. checkScriptStatic 零违规（禁时钟 / 禁随机 / 禁动态 import / 禁 process / 禁 require /
+//      写执行类 API 必须经 effect()；规则权威 = workflow/sandbox/static-check.ts）；
+//   3. new AsyncFunction(...WORKFLOW_FACADE_NAMES, source) 构造不抛 SyntaxError
+//      （拦截顶层声明撞沙箱 facade 形参导致的重声明 SyntaxError）。
 //
 // 运行形态：node .githooks/check-workflow-scripts.mjs [--root <dir>]（缺省 cwd）。
-// .agents/ 实体不入 git（ADR-0086）：目录不存在时跳过该源并计入 SKIPPED 输出。
-//
-// 无独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
+// 检查器与 TS 源锚定脚本自身所在仓（import.meta.dirname/..），--root 只提供被扫目录。
+// 无独立 SKIP_* 开关（总开关 SKIP_ALL_CHECKS 兜底）。
+
 import { readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,16 +30,15 @@ function parseRootArg(argv) {
 }
 
 const root = parseRootArg(process.argv);
-
-// TS 源锚定本脚本自身位置（import.meta.dirname/../ = 仓库根），扫描根（--root）
-// 独立注入——检查本体与 acorn/tsx 依赖永远从真实仓库 node_modules 解析，fixture
-// 树（tmp mirror / --root 注入）只提供被扫脚本，不复制 TS 源与依赖。
 const REPO_ROOT = resolve(import.meta.dirname, "..");
+const subagentSrc = (rel) => pathToFileURL(join(REPO_ROOT, "packages/subagent-core/src", rel)).href;
 
-const { checkScriptStatic } = await tsImport(
-  pathToFileURL(join(REPO_ROOT, "packages/subagent-core/src/workflow/sandbox/static-check.ts")).href,
-  import.meta.url,
-);
+const [{ checkScriptStatic, WORKFLOW_FACADE_NAMES }, { parseResourceMeta }] = await Promise.all([
+  tsImport(subagentSrc("workflow/sandbox/static-check.ts"), import.meta.url),
+  tsImport(subagentSrc("shared/meta-parser.ts"), import.meta.url),
+]);
+
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 /** 违规规则 → 恢复动作（与 static-check 的 message 互补：message 说为什么禁，本表说改成什么）。 */
 const RULE_SUGGESTIONS = {
@@ -56,36 +49,43 @@ const RULE_SUGGESTIONS = {
   require_access: "内联被引代码或改为构建期拼接，禁止运行时加载模块；写/执行移入 effect(name, input)",
   effect_required: '改写为 await effect("<name>", { ... })（外部副作用必须落 step 检查点）',
   parse_error: "修复脚本语法错误（沙箱脚本必须是可解析的单文件脚本体）",
+  import_export: "沙箱脚本为单文件内联代码，禁止静态 import/export 语句；请内联或经构建器拼接",
+  facade_shadow: "顶层声明与沙箱形参 facade 同名会 SyntaxError，删除该声明或改名",
+  meta_invalid: "补齐合法的 /* @pi-meta */ YAML 块（kind=workflow 所需 name/description/phases 字段齐全）",
 };
 
-function listScripts(dir, exts) {
+function listScripts(dir) {
   try {
-    return readdirSync(dir)
-      .filter((name) => exts.some((ext) => name.endsWith(ext)) && !name.includes(".bak"))
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => !e.isDirectory() && e.name.endsWith(".js") && !e.name.includes(".bak"))
+      .map((e) => e.name)
       .sort()
       .map((name) => ({ label: `${dir.replace(/\\/g, "/")}/${name}`, path: join(dir, name) }));
   } catch {
-    return null; // 目录不存在（.agents 未还原）→ 调用方计 SKIPPED
+    return [];
   }
 }
 
 const sandboxDir = join(root, "packages/subagent-core/workflows");
-const piPlatformDir = join(root, ".agents/workflows");
-const sandboxScripts = listScripts(sandboxDir, [".js"]) ?? [];
-const piPlatformScripts = listScripts(piPlatformDir, [".js"]) ?? [];
-const skippedSources = [];
-if (listScripts(piPlatformDir, [".js"]) === null) {
-  skippedSources.push(".agents/workflows（目录不存在——worktree 未还原或 CI 未拉 skills snapshot）");
-}
+const scripts = listScripts(sandboxDir);
 
 const errors = [];
 const checked = [];
 
-/** ① 沙箱脚本：checkScriptStatic 全量规则（空违规 = 通过）。 */
-function checkSandboxScript(target) {
+function checkBuiltinScript(target) {
   const source = readFileSync(target.path, "utf8");
-  const violations = checkScriptStatic(source);
-  for (const v of violations) {
+  const meta = parseResourceMeta(source, "workflow");
+  if (meta === null || meta.kind !== "workflow" || !Array.isArray(meta.phases)) {
+    errors.push({
+      label: target.label,
+      ruleId: "meta_invalid",
+      line: 1,
+      message: "缺少合法的 @pi-meta workflow 元数据（parseResourceMeta 返回 null 或 phases 非法）",
+      suggestion: RULE_SUGGESTIONS.meta_invalid,
+    });
+  }
+
+  for (const v of checkScriptStatic(source)) {
     errors.push({
       label: target.label,
       ruleId: v.ruleId,
@@ -94,32 +94,24 @@ function checkSandboxScript(target) {
       suggestion: RULE_SUGGESTIONS[v.ruleId] ?? "按 static-check 规则表修复",
     });
   }
-  checked.push(target.label);
-}
 
-/** ② pi 平台产物：零本地相对 require（构建期自包含单文件契约）。 */
-function checkPiPlatformScript(target) {
-  const source = readFileSync(target.path, "utf8");
-  const localRequire = source.match(/require\(\s*["']\.{1,2}\//);
-  if (localRequire) {
+  try {
+    new AsyncFunction(...WORKFLOW_FACADE_NAMES, source);
+  } catch (err) {
     errors.push({
       label: target.label,
-      ruleId: "local-require",
-      line: source.slice(0, localRequire.index).split("\n").length,
-      message: "pi 平台 workflow 产物含本地相对 require——产物是构建期自包含单文件（零本地 require）",
-      suggestion: "内联被引代码或改为构建期拼接（.agents/workflows/src 构建器），禁止运行时本地加载",
+      ruleId: "facade_shadow",
+      line: 1,
+      message: `AsyncFunction(...WORKFLOW_FACADE_NAMES, source) 构造抛 SyntaxError：${err instanceof Error ? err.message : String(err)}`,
+      suggestion: RULE_SUGGESTIONS.facade_shadow,
     });
   }
   checked.push(target.label);
 }
 
-for (const target of sandboxScripts) checkSandboxScript(target);
-for (const target of piPlatformScripts) checkPiPlatformScript(target);
+for (const target of scripts) checkBuiltinScript(target);
 
-console.log(
-  `[check-workflow-scripts] 扫描 ${checked.length} 个脚本（沙箱脚本静态检查 ${sandboxScripts.length} + pi 平台产物本地 require 闭包 ${piPlatformScripts.length}）`,
-);
-for (const note of skippedSources) console.log(`[check-workflow-scripts] SKIPPED ${note}`);
+console.log(`[check-workflow-scripts] 扫描 ${checked.length} 个脚本（packages/subagent-core/workflows 顶层 .js：meta + 静态检查 + 沙箱形参构造）`);
 
 if (errors.length > 0) {
   console.error(`[check-workflow-scripts] FAIL：${errors.length} 条违规`);
@@ -128,7 +120,7 @@ if (errors.length > 0) {
     console.error(`    [${f.ruleId}] L${f.line}: ${f.message}`);
     console.error(`    Suggestion: ${f.suggestion}`);
   }
-  console.error("[FIX] 按上方 ruleId + 行号修复脚本后重试；规则误报登记到报告不得绕过本检查。");
+  console.error("[FIX] 按上方 ruleId + 行号修复脚本或重建产物后重试；规则误报修正检查本体，不得绕过。");
   process.exit(1);
 }
 console.log("[check-workflow-scripts] OK：零违规");

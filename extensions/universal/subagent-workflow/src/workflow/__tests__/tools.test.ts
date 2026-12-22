@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { WorkflowOpError } from "@zhushanwen/subagent-core/workflow";
-import type { ModelSelection, WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
+import type { ModelSelection, WorkflowService } from "@zhushanwen/subagent-core/workflow";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { WorkflowModelParams } from "../model-params.ts";
 
@@ -63,9 +63,9 @@ function makeView(over: Partial<WorkflowRunView> = {}): WorkflowRunView {
 	};
 }
 
-type ServiceFake = { [K in keyof WorkflowEngine]: ReturnType<typeof vi.fn> };
+type ServiceFake = { [K in keyof WorkflowService]: ReturnType<typeof vi.fn> };
 
-function makeService(over: Partial<ServiceFake> = {}): WorkflowEngine {
+function makeService(over: Partial<ServiceFake> = {}): WorkflowService {
 	const base: ServiceFake = {
 		start: vi.fn(async () => makeView()),
 		status: vi.fn(async () => makeView()),
@@ -78,7 +78,7 @@ function makeService(over: Partial<ServiceFake> = {}): WorkflowEngine {
 		redeliverSettlement: vi.fn(async () => true),
 		hasLiveWriter: vi.fn(() => false),
 	};
-	return Object.assign(base, over) as unknown as WorkflowEngine;
+	return Object.assign(base, over) as unknown as WorkflowService;
 }
 
 interface RegisteredTool { // oe-exempt:20261222:test:测试夹具接口（单文件局部 mock 形状契约）
@@ -104,7 +104,7 @@ function resolved(model: ModelSelection | undefined, tierTrail?: string): Workfl
 	return { model, tierTrail };
 }
 
-function makeDeps(service: WorkflowEngine, resolveModel?: (p: { model?: string; thinkingLevel?: string }) => WorkflowModelParams): WorkflowNextDomainDeps {
+function makeDeps(service: WorkflowService, resolveModel?: (p: { model?: string; thinkingLevel?: string }) => WorkflowModelParams): WorkflowNextDomainDeps {
 	return {
 		getService: () => service,
 		getMainSessionId: () => "root-sess",
@@ -327,16 +327,19 @@ describe("workflow_control execute", () => {
 // ── view 级小派生 + 开关判定 ─────────────────────────────────────────────────
 
 describe("runTotalTokens / settledStepCount", () => {
-	it("tokens = input+output+cacheRead+cacheWrite；settled = 非 running 步数", () => {
+	it("tokens = input+output+cacheRead+cacheWrite；settled 只计 done/failed（interrupted/cancelled/running 不算）", () => {
 		const view = makeView({
 			usageTotal: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
 			steps: [
 				{ stepIndex: 0, kind: "agent", attempt: 1, name: "a", inputHash: "h", status: "done", startedAt: 1, model: { provider: "p", modelId: "m" } },
 				{ stepIndex: 1, kind: "agent", attempt: 1, name: "b", inputHash: "h", status: "running", startedAt: 2, model: { provider: "p", modelId: "m" } },
+				{ stepIndex: 2, kind: "agent", attempt: 1, name: "c", inputHash: "h", status: "interrupted", startedAt: 3, model: { provider: "p", modelId: "m" } },
+				{ stepIndex: 3, kind: "agent", attempt: 1, name: "d", inputHash: "h", status: "cancelled", startedAt: 4, model: { provider: "p", modelId: "m" } },
+				{ stepIndex: 4, kind: "agent", attempt: 1, name: "e", inputHash: "h", status: "failed", startedAt: 5, model: { provider: "p", modelId: "m" } },
 			],
 		});
 		expect(runTotalTokens(view)).toBe(10);
-		expect(settledStepCount(view)).toEqual({ settled: 1, total: 2 });
+		expect(settledStepCount(view)).toEqual({ settled: 2, total: 5 });
 	});
 });
 

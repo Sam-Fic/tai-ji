@@ -175,6 +175,7 @@ export const CONTRACTS = {
   'todo-context': { ...Contract84, id: 'todo-context' },
   'todo:log': { ...Contract85, id: 'todo:log' },
   'unified-hooks:tool-error': { ...Contract87, id: 'unified-hooks:tool-error' },
+  'workflow-next-effects:log': { ...Contract101, id: 'workflow-next-effects:log' },
   'workflow-record': { ...Contract88, id: 'workflow-record' },
   'workflow-result': { ...Contract89, id: 'workflow-result' },
   // [E28 收口] 'workflow-state-link' 契约项已随生产面归零移除（workflow-record-entry
@@ -207,6 +208,7 @@ import { ExtensionLogWorkflowNextEventPublisherContract as ContractWorkflowNextE
 import { ExtensionLogWorkflowNextLifecycleContract as ContractWorkflowNextLifecycle } from "./workflow-next_lifecycle__log"
 import { ExtensionLogWorkflowNextToolsContract as ContractWorkflowNextTools } from "./workflow-next_tools__log"
 import { ExtensionLogWorkflowNextTrayContract as ContractWorkflowNextTray } from "./workflow-next_tray__log"
+import { ExtensionLogWorkflowNextEffectsContract as Contract101 } from "./workflow-next-effects__log"
 export { CompatContractViolation, assertDetails, COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES }
 export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from './session-manager-cross-send'
 export type { CompleteNotifyContract }

@@ -6,9 +6,11 @@
  * ADR-0122 / ADR-0190（无超时 / 无等待判死 / 无自动重试）。
  *
  * 机制在 core（`workflow/application/effect-registry.ts`，host 中立），本文件只做
- * 内置 handler（fs / git / env）+ 端口兑现（createEffectPort → WorkflowPorts 的
- * hasEffect / runEffect 两方法）。禁通用 shell：git 只收 argv 字符串数组（不经
- * shell 拼串），无任何 timeout / 重试 / 等待。
+ * 内置 handler（fs / git / proc / env / time）+ 端口兑现（createEffectPort → WorkflowPorts
+ * 的 hasEffect / runEffect 两方法）。禁通用 shell 字符串拼接：git.exec / proc.exec 只收
+ * argv 字符串数组（不经 shell 拼串）；除 proc.exec 显式传入正有限 `timeoutMs`（仅 SIGTERM
+ * 终止、无延迟 SIGKILL 升级窗）外无任何 timeout / 重试 / 等待判死。中止（ctx.signal abort）
+ * 统一只向进程组发 SIGTERM 并等 `close` 结算。
  *
  * 路径安全边界：相对路径以 ctx.workspace 为基 resolve，绝对路径原样采信（规范化后）。
  * 不做 workspace 越界硬拒——内置脚本（review-fix-loop 等）按设计要写 skill-data 根
@@ -16,10 +18,12 @@
  * 的 effect 输入（纯 JSON），非用户任意输入通道。
  */
 
-import { spawnSync } from "node:child_process";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { EffectHandlerError, createEffectRegistry } from "@zhushanwen/subagent-core/workflow";
 import type {
   EffectContext,
@@ -40,6 +44,11 @@ type EffectCallRequest = {
   signal: AbortSignal;
 };
 
+const logger = getLogger("workflow-next-effects");
+
+/** timeout 命令约定的超时退出码（proc.exec 显式 timeoutMs 到点杀进程后回填）。 */
+const PROC_TIMEOUT_EXIT_CODE = 124;
+
 function describeValue(value: unknown): string {
   if (value === null) return "null";
   if (Array.isArray(value)) return "array";
@@ -56,6 +65,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isNodeErrorCode(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
 }
 
 function requireRecordInput(input: unknown, effectName: string): Record<string, unknown> {
@@ -97,6 +110,45 @@ function fsWriteFile(input: unknown, ctx: EffectContext): { path: string } {
   return { path: resolved };
 }
 
+/**
+ * fs.writeFileAtomic：{ path, content } → { path }（单 effect 内完成 写同目录唯一 tmp + rename 覆盖，
+ * 避免「writeFile 与 rename 两个 step 之间中断后 tmp 未落盘 / rename 重复执行」的非原子配对窗口）。
+ */
+function fsWriteFileAtomic(input: unknown, ctx: EffectContext): { path: string } {
+  const record = requireRecordInput(input, "fs.writeFileAtomic");
+  const target = requireNonEmptyStringField(record, "path", "fs.writeFileAtomic");
+  const content = requireStringField(record, "content", "fs.writeFileAtomic");
+  const resolved = resolveEffectPath(ctx.workspace, target);
+  const dir = path.dirname(resolved);
+  mkdirSync(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.${path.basename(resolved)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmpPath, content, "utf-8");
+    renameSync(tmpPath, resolved);
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch (cleanupErr) {
+      logger.debug("[workflow-next-effects] writeFileAtomic tmp cleanup failed (best-effort)", {
+        reason: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+      });
+    }
+    throw err;
+  }
+  return { path: resolved };
+}
+
+/** fs.appendFile：{ path, content } → { path }（UTF-8 追加，父目录自动 recursive 建齐）。 */
+function fsAppendFile(input: unknown, ctx: EffectContext): { path: string } {
+  const record = requireRecordInput(input, "fs.appendFile");
+  const target = requireNonEmptyStringField(record, "path", "fs.appendFile");
+  const content = requireStringField(record, "content", "fs.appendFile");
+  const resolved = resolveEffectPath(ctx.workspace, target);
+  mkdirSync(path.dirname(resolved), { recursive: true });
+  appendFileSync(resolved, content, "utf-8");
+  return { path: resolved };
+}
+
 /** fs.mkdir：{ path, recursive? } → { path }（recursive 缺省 true；返回规范化后的实际路径）。 */
 function fsMkdir(input: unknown, ctx: EffectContext): { path: string } {
   const record = requireRecordInput(input, "fs.mkdir");
@@ -113,7 +165,8 @@ function fsMkdir(input: unknown, ctx: EffectContext): { path: string } {
 
 /**
  * fs.rename：{ from, to } → { from, to }。
- * fs 抛出的 Node 错误带 string `code`（ENOENT / EXDEV 等），注册表采信该 code 进失败信封。
+ * 幂等兜底：from 不存在且 to 已存在时视作上次已完成 rename，返回成功（resume 重放不炸）；
+ * 其余 fs 错误（带 string `code` 如 ENOENT / EXDEV）原样上抛，注册表采信该 code 进失败信封。
  */
 function fsRename(input: unknown, ctx: EffectContext): { from: string; to: string } {
   const record = requireRecordInput(input, "fs.rename");
@@ -121,36 +174,238 @@ function fsRename(input: unknown, ctx: EffectContext): { from: string; to: strin
   const toRaw = requireNonEmptyStringField(record, "to", "fs.rename");
   const from = resolveEffectPath(ctx.workspace, fromRaw);
   const to = resolveEffectPath(ctx.workspace, toRaw);
-  renameSync(from, to);
+  try {
+    renameSync(from, to);
+  } catch (err) {
+    if (isNodeErrorCode(err, "ENOENT") && !existsSync(from) && existsSync(to)) {
+      return { from, to };
+    }
+    throw err;
+  }
   return { from, to };
 }
 
-/** git.exec：{ args: string[] } → { exitCode, stdout, stderr }（无 shell、无 timeout、输出不截断）。 */
-function gitExec(input: unknown, ctx: EffectContext): { exitCode: number; stdout: string; stderr: string } {
+// ── 子进程执行共用原语（异步 spawn / 无输出截断 / abort 仅 SIGTERM 进程组等 close）──────
+
+/** 给子进程所在进程组发信号（POSIX 负 pid 组信号优先，失败回退 child.kill；绝不发 SIGKILL 定时器）。 */
+function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (pid !== undefined && pid > 0 && process.platform !== "win32") {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch (groupErr) {
+      logger.debug("[workflow-next-effects] process group signal failed, falling back to child.kill", {
+        signal,
+        reason: groupErr instanceof Error ? groupErr.message : String(groupErr),
+      });
+    }
+  }
+  try {
+    child.kill(signal);
+  } catch (killErr) {
+    logger.debug("[workflow-next-effects] child.kill signal failed (process may have exited)", {
+      signal,
+      reason: killErr instanceof Error ? killErr.message : String(killErr),
+    });
+  }
+}
+
+type SpawnCollectResult =
+  | { kind: "close"; code: number | null; stdout: string; stderr: string; timedOut: boolean }
+  | { kind: "spawn-error"; error: Error };
+
+/**
+ * 异步 spawn 并收集完整 UTF-8 stdout/stderr（不截断、默认无墙钟 timeout）。
+ * - `signal` abort：向进程组发 SIGTERM，等 `close` 结算；
+ * - 显式 `timeoutMs`（仅正有限数由调用方传入）到点：标 `timedOut=true` 并发进程组 SIGTERM，等 `close`；
+ * - 启动 `error`：立即以 `{ kind: "spawn-error" }` 结算（清 timeout 与 abort 监听，迟到 close 忽略）。
+ */
+function spawnAndCollect(params: {
+  command: string;
+  args: readonly string[];
+  options: SpawnOptions;
+  signal: AbortSignal;
+  timeoutMs?: number;
+}): Promise<SpawnCollectResult> {
+  const { command, args, options, signal, timeoutMs } = params;
+  return new Promise<SpawnCollectResult>((resolve) => {
+    let child: ChildProcess;
+    try {
+      child = spawn(command, args, options);
+    } catch (err) {
+      resolve({ kind: "spawn-error", error: err instanceof Error ? err : new Error(String(err)) });
+      return;
+    }
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let settled = false;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      signal.removeEventListener("abort", onAbort);
+    };
+    const onAbort = (): void => {
+      if (settled) return;
+      signalProcessGroup(child, "SIGTERM");
+    };
+
+    child.stdout?.on("data", (chunk: Buffer | string) => {
+      stdoutChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderrChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    child.once("error", (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ kind: "spawn-error", error: err });
+    });
+    child.once("close", (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({
+        kind: "close",
+        code,
+        stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf8"),
+        timedOut,
+      });
+    });
+
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        signalProcessGroup(child, "SIGTERM");
+      }, timeoutMs);
+    }
+  });
+}
+
+/** git.exec：{ args: string[] } → { exitCode, stdout, stderr }（无 shell、无 timeout、输出不截断、消费 ctx.signal）。 */
+async function gitExec(
+  input: unknown,
+  ctx: EffectContext,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const record = requireRecordInput(input, "git.exec");
   const rawArgs = record.args;
   if (!isStringArray(rawArgs)) {
     throw invalidInput("git.exec", `字段 "args" 必须是字符串数组（禁 shell 字符串），实际收到 ${describeValue(rawArgs)}`);
   }
-  const result = spawnSync("git", rawArgs, {
-    cwd: ctx.workspace,
-    encoding: "utf-8",
-    // stdin 关闭：git 需要交互输入（凭据 / 编辑器）时立即失败而不是挂起等终端。
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-    // 不传 timeout：ADR-0190 禁任务级墙钟超时（挂死由用户手动停止收终）。
-    // maxBuffer 拉到 MAX_SAFE_INTEGER：spawnSync 默认 1MiB 会截断输出并杀进程，
-    // 违反 D10/I9 不设硬截断。
-    maxBuffer: Number.MAX_SAFE_INTEGER,
+  if (ctx.signal.aborted) {
+    throw new EffectHandlerError("aborted", "git.exec 在中止状态下拒绝启动（ctx.signal 已 aborted）");
+  }
+  const result = await spawnAndCollect({
+    command: "git",
+    args: rawArgs,
+    options: {
+      cwd: ctx.workspace,
+      // stdin 关闭：git 需要交互输入（凭据 / 编辑器）时立即失败而不是挂起等终端。
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      detached: process.platform !== "win32",
+    },
+    signal: ctx.signal,
   });
-  if (result.error !== undefined) {
+  if (result.kind === "spawn-error") {
     throw new EffectHandlerError("git_unavailable", `git.exec 无法启动 git 进程：${result.error.message}`);
   }
   return {
-    // status === null 表示被信号终止（非零退出码语义由调用方按 exitCode 判定）。
-    exitCode: result.status ?? -1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
+    // code === null 表示被信号终止（非零退出码语义由调用方按 exitCode 判定）。
+    exitCode: result.code ?? -1,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
+}
+
+function requireOptionalEnv(value: unknown): Record<string, string> | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) {
+    throw invalidInput("proc.exec", `字段 "env" 必须是 Record<string, string>，实际收到 ${describeValue(value)}`);
+  }
+  const env: Record<string, string> = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (typeof val !== "string") {
+      throw invalidInput("proc.exec", `字段 "env.${key}" 的值必须是 string，实际收到 ${describeValue(val)}`);
+    }
+    env[key] = val;
+  }
+  return env;
+}
+
+type ProcExecResult = { exitCode: number; stdout: string; stderr: string; timedOut: boolean };
+
+/**
+ * proc.exec：{ cmd, args?, cwd?, timeoutMs?, env? } → { exitCode, stdout, stderr, timedOut }。
+ * 纯 argv 无 shell；仅正有限 timeoutMs 生效（到点 SIGTERM 进程组，不延迟 SIGKILL）；启动失败
+ * 返回 exitCode 2（ENOENT）/ 1（其它 spawn 错误）结果对象而非 throw，供脚本 world.run 同构消费。
+ */
+async function procExec(input: unknown, ctx: EffectContext): Promise<ProcExecResult> {
+  const record = requireRecordInput(input, "proc.exec");
+  const cmd = requireNonEmptyStringField(record, "cmd", "proc.exec");
+  const argsRaw = record.args;
+  if (argsRaw !== undefined && !isStringArray(argsRaw)) {
+    throw invalidInput("proc.exec", `字段 "args" 必须是字符串数组，实际收到 ${describeValue(argsRaw)}`);
+  }
+  const args = argsRaw ?? [];
+  const cwdRaw = record.cwd;
+  if (cwdRaw !== undefined && typeof cwdRaw !== "string") {
+    throw invalidInput("proc.exec", `字段 "cwd" 必须是 string，实际收到 ${describeValue(cwdRaw)}`);
+  }
+  const timeoutRaw = record.timeoutMs;
+  if (timeoutRaw !== undefined && typeof timeoutRaw !== "number") {
+    throw invalidInput("proc.exec", `字段 "timeoutMs" 必须是 number，实际收到 ${describeValue(timeoutRaw)}`);
+  }
+  const timeoutMs =
+    typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : undefined;
+  const extraEnv = requireOptionalEnv(record.env);
+  if (ctx.signal.aborted) {
+    throw new EffectHandlerError("aborted", "proc.exec 在中止状态下拒绝启动（ctx.signal 已 aborted）");
+  }
+  const result = await spawnAndCollect({
+    command: cmd,
+    args,
+    options: {
+      cwd: cwdRaw ?? ctx.workspace,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      detached: process.platform !== "win32",
+      env: extraEnv !== undefined ? { ...process.env, ...extraEnv } : process.env,
+    },
+    signal: ctx.signal,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
+  if (result.kind === "spawn-error") {
+    if (isNodeErrorCode(result.error, "ENOENT")) {
+      return {
+        exitCode: 2,
+        stdout: "",
+        stderr: `[cmd-missing] 命令不存在: ${cmd}（不在 PATH）\n`,
+        timedOut: false,
+      };
+    }
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: `[spawn-error] ${result.error.message}\n`,
+      timedOut: false,
+    };
+  }
+  return {
+    exitCode: result.timedOut ? PROC_TIMEOUT_EXIT_CODE : (result.code ?? -1),
+    stdout: result.stdout,
+    stderr: result.stderr + (result.timedOut ? "\n[timeout] 子进程超时被终止\n" : ""),
+    timedOut: result.timedOut,
   };
 }
 
@@ -162,14 +417,52 @@ function envGet(input: unknown): { value: string | null } {
   return { value: value ?? null };
 }
 
-/** 内置 effect 注册表（5 个：fs.writeFile / fs.mkdir / fs.rename / git.exec / env.get）。 */
+/** time.sleep：{ ms: number }（有限 >=0）→ { ms }；ctx.signal abort 清 timer 并 reject `aborted`。 */
+function timeSleep(input: unknown, ctx: EffectContext): Promise<{ ms: number }> {
+  const record = requireRecordInput(input, "time.sleep");
+  const ms = record.ms;
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) {
+    throw invalidInput("time.sleep", `字段 "ms" 必须是有限且 >= 0 的 number，实际收到 ${describeValue(ms)}`);
+  }
+  if (ctx.signal.aborted) {
+    return Promise.reject(new EffectHandlerError("aborted", "sleep aborted"));
+  }
+  return new Promise<{ ms: number }>((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      ctx.signal.removeEventListener("abort", onAbort);
+      reject(new EffectHandlerError("aborted", "sleep aborted"));
+    };
+    const timer = setTimeout(() => {
+      ctx.signal.removeEventListener("abort", onAbort);
+      resolve({ ms });
+    }, ms);
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/**
+ * time.now：{} → { nowMs, iso }（脚本沙箱禁时钟，墙钟读取收敛为单一 effect step；结果落 step.settled，
+ * resume 回放直接消费已 settled 值不重复执行，故回放确定性成立）。
+ */
+function timeNow(): { nowMs: number; iso: string } {
+  const nowMs = Date.now();
+  return { nowMs, iso: new Date(nowMs).toISOString() };
+}
+
+/** 内置 effect 注册表（10 个：fs×5 / git.exec / proc.exec / env.get / time×2）。 */
 export function createBuiltinEffectRegistry(): WorkflowEffectRegistry {
   const registry = createEffectRegistry();
   registry.register("fs.writeFile", fsWriteFile);
+  registry.register("fs.writeFileAtomic", fsWriteFileAtomic);
+  registry.register("fs.appendFile", fsAppendFile);
   registry.register("fs.mkdir", fsMkdir);
   registry.register("fs.rename", fsRename);
   registry.register("git.exec", gitExec);
+  registry.register("proc.exec", procExec);
   registry.register("env.get", envGet);
+  registry.register("time.sleep", timeSleep);
+  registry.register("time.now", timeNow);
   return registry;
 }
 

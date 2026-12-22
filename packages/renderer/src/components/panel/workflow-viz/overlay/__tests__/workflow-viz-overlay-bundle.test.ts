@@ -498,8 +498,9 @@ describe('工作区壳 workflow 视图（新域 pane：列表 / 详情分派 + L
     // 行 testid 前缀同时命中状态/耗时子锚；按行容器筛选
     const runRows = rows.filter((r) => r.attributes('data-status') !== undefined)
     expect(runRows).toHaveLength(2)
-    expect(runRows[0].text()).toContain('flow-a')
-    expect(runRows[1].text()).toContain('flow-b')
+    // 列表排序契约：running 在前（flow-b），非 running 在后（flow-a）
+    expect(runRows[0].text()).toContain('flow-b')
+    expect(runRows[1].text()).toContain('flow-a')
   })
 
   it('列表页四态：空态 / 错误态（loadError 分区）互斥分形', async () => {
@@ -786,10 +787,10 @@ describe('opener 反查（D1 调用点：托盘 runId 直开 + block name 反查
     expect(currentRun()).toEqual({ sessionId: SID, runId: 'wf-2' })
   })
 
-  it('block 路径：name 为路径/带扩展名形态时 basename 归一命中（spec.scriptSource 同域比较）', async () => {
+  it('block 路径：name 为路径/带扩展名形态时 basename 归一 workflowName 命中（不依赖 scriptSource）', async () => {
     await seedRecords([
-      makeRunView({ runId: 'wf-1', workflowName: 'flow-a', spec: { scriptSource: '/workflows/flow-a.js', args: {}, workspace: '/tmp' } }),
-      makeRunView({ runId: 'wf-2', workflowName: 'flow-b', spec: { scriptSource: '/workflows/flow-b.mjs', args: {}, workspace: '/tmp' } }),
+      makeRunView({ runId: 'wf-1', workflowName: 'flow-a', spec: { scriptSource: 'const x = 1\nexport default x', args: {}, workspace: '/tmp' } }),
+      makeRunView({ runId: 'wf-2', workflowName: 'flow-b', spec: { scriptSource: 'export const y = 2', args: {}, workspace: '/tmp' } }),
     ])
 
     openWorkflow('/Users/agent/workflows/flow-a.js', { sessionId: SID })
@@ -800,6 +801,34 @@ describe('opener 反查（D1 调用点：托盘 runId 直开 + block name 反查
     openWorkflow('flow-b.mjs', { sessionId: SID })
     await flushPromises()
     expect(currentRun()?.runId).toBe('wf-2')
+  })
+
+  it('spec.scriptSource 为含 / 的代码正文：不误匹配源码片段，也不误拒按 workflowName 打开', async () => {
+    // scriptSource 含多行代码与路径片段（若按 basename 归一源码，末行 /src/flow-a.ts → flow-a 会误命中 wf-decoy）
+    const codeSource = [
+      'import { helper } from "./utils/helper.js"',
+      'const doc = "https://example.com/flow-a"',
+      '// /src/flow-a.ts',
+    ].join('\n')
+    await seedRecords([
+      makeRunView({
+        runId: 'wf-decoy',
+        workflowName: 'actual-decoy-name',
+        spec: { scriptSource: codeSource, args: {}, workspace: '/tmp' },
+      }),
+    ])
+
+    // 1) 源码片段能拼出的 basename 'flow-a' 不得误命中（miss → 补拉后仍 miss → 不开 overlay + toast）
+    openWorkflow('flow-a', { sessionId: SID })
+    await flushPromises()
+    expect(isOverlayOpen()).toBe(false)
+    expect(currentRun()).toBeNull()
+
+    // 2) 同一条 run 按真实 workflowName（bare 或带路径形态）照常打开，不被 scriptSource 正文干扰
+    openWorkflow('actual-decoy-name', { sessionId: SID })
+    await flushPromises()
+    expect(isOverlayOpen()).toBe(true)
+    expect(currentRun()).toEqual({ sessionId: SID, runId: 'wf-decoy' })
   })
 
   it('反查未命中 → 补拉一次后仍 miss → 兜底 toast（点击不丢反馈）', async () => {

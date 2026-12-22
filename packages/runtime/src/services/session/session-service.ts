@@ -29,6 +29,7 @@
  * 文件头**;本文件保留公开 wrapper（调用点与测试锁定侧不变）。
  */
 import { existsSync, unlinkSync } from 'node:fs'
+import { getDataDir } from '@taiji/shared/paths'
 import { countRunningWorkflowRuns, hasRunningWorkflowRun } from './workflow-run-facts.js'
 import type {
   SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, Subagent, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, SessionSurface } from '@taiji/shared'
@@ -675,7 +676,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.revokeOrchestrator = new RevokeOrchestrator({
       getSession: (sessionId) => this.lifecycle.get(sessionId),
       ensureActive: (sessionId) => this.ensureActive(sessionId),
-      hasRunningWorkflow: async (sessionId) => hasRunningWorkflowRun(sessionId),
+      hasRunningWorkflow: async (sessionId) => hasRunningWorkflowRun(sessionId, getDataDir()),
       // [message-revoke U6d] 撤回派生态失效：SessionRecords 丢 cursor + forceFullRebuild
       // 强制全量重建（plan 路径接 leafId 裁剪、subagent/workflow 照实保留）——复审 F2 拆边
       // 窄接口已接线（U4 曾以 no-op 占位，U6d 交付后核销；session 无激活缓存条目时
@@ -695,7 +696,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.editResendOrchestrator = new EditResendOrchestrator({
       getSession: (sessionId) => this.lifecycle.get(sessionId),
       ensureActive: (sessionId) => this.ensureActive(sessionId),
-      hasRunningWorkflow: async (sessionId) => hasRunningWorkflowRun(sessionId),
+      hasRunningWorkflow: async (sessionId) => hasRunningWorkflowRun(sessionId, getDataDir()),
       invalidateDerivedState: (sessionId) => this.records.invalidateDerivedState(sessionId),
       notifyEntryInvalidation: (sessionId) => this.revocationSignalNotifier?.(sessionId),
       registry: () => this.deliveryRegistry,
@@ -1313,6 +1314,14 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    */
   getRpcClient(sessionId: string): IPiEngine | undefined { return this.pm.getClient(sessionId) }
 
+  /**
+   * 指定 workflow frontier 步骤是否仍有运行中子代理（内存子代理派生视图 isSubagentRunning
+   * 事实——供 workflow-next 投影 frontierReleased 事实查询；纯内存读，不触发扫描）。
+   */
+  hasRunningWorkflowMemberAtStep(sessionId: string, runId: string, stepIndex: number): boolean {
+    return this.records.hasRunningWorkflowMemberAtStep(sessionId, runId, stepIndex)
+  }
+
   getPiEntries(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined> { return readActivePiEntries(this.pm, sessionId, since) }
 
   /**
@@ -1759,7 +1768,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       outcome: s.sessionFilePath ? this.sessionStore.extractSessionOutcome(s.sessionFilePath) ?? undefined : undefined,
       exited: this.exitedSessionIds.has(s.id),
       runningSubagents: counts.runningSubagents,
-      runningWorkflows: countRunningWorkflowRuns(s.id),
+      runningWorkflows: countRunningWorkflowRuns(s.id, getDataDir()),
       ...(this.pendingUiCountSource !== undefined ? { pendingUiRequests: this.pendingUiCountSource(s.id) } : {}),
     }
     return buildSessionSummary(s, this.gitInfoReader, extras)

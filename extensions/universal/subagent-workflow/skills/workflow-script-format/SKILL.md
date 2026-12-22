@@ -14,7 +14,7 @@ description: >-
 - `start` 前置校验（任一失败即拒，零落盘、无 `runId`）：`parseResourceMeta` 解析 meta → `checkScriptStatic` 静态检查 → `$ARGS` 纯 JSON 对象与 `parameters` JSON Schema 校验（AJV）→ 初始模型可用性校验。
 - 顶部必须声明 `/* @pi-meta ... */` 块注释（YAML，不接受 `const meta`）：YAML 从下一行开始，结束符 `*/` 独占一行且位于列 0。
   - 必填：`name`（非空字符串，决定 run 展示名 `workflowName`）、`description`（字符串）、`phases`（数组，元素为字符串或 `{ title, detail? }`，可为 `[]`）。
-  - 可选：`parameters`（JSON Schema 对象，校验 `workflow_run.args` 并塑形 `$ARGS`）、`when`、`notFor`、`usage`（字符串）。**不可混入 agent 专属键**（如 `tools`、`model`、`skills`），否则 meta 解析直接失败。
+  - 可选：`parameters`（JSON Schema 对象，仅按 JSON Schema 校验 `$ARGS`，不填默认值、不转换类型）、`when`、`notFor`、`usage`（字符串）。**不可混入 agent 专属键**（如 `tools`、`model`、`skills`），否则 meta 解析直接失败。
   - 双引号 YAML 字符串里的正则反斜杠要写双份（如 `"^batch\\d+$"`，或改用单引号 `'^batch\d+$'`）。文件名 `<stem>.js` 用于资源发现与去重。
 
 ## 沙箱：允许的 facade 与禁令
@@ -54,15 +54,20 @@ Worker 只向脚本注入以下 **10 个 facade 形参**（`$ARGS`/`$CTX` 深冻
 
 ### `effect(name, input)` 与内置 effect
 
-`name` 必须已注册（内置 5 个如下，也可由宿主扩展注册更多），`input` 必须是可哈希的纯 JSON 值。effect 的宿主幂等键固定为 `runId:stepIndex`（跨 attempt 不变）。
+`name` 必须已注册（内置 10 个如下，也可由宿主扩展注册更多），`input` 必须是可哈希的纯 JSON 值。effect 的宿主幂等键固定为 `runId:stepIndex`（跨 attempt 不变）。
 
 | effect 名 | `input` | 成功信封 `value` | 说明 |
 |---|---|---|---|
 | `fs.writeFile` | `{ path: string, content: string }` | `{ path }`（解析后绝对路径） | UTF-8 覆盖写（天然幂等），自动递归建父目录 |
+| `fs.writeFileAtomic` | `{ path: string, content: string }` | `{ path }` | 单 effect 内写临时文件再原子 rename 覆盖，优先于「writeFile + rename 两步」配对 |
+| `fs.appendFile` | `{ path: string, content: string }` | `{ path }` | UTF-8 追加写，自动递归建父目录 |
 | `fs.mkdir` | `{ path: string, recursive?: boolean }` | `{ path }` | `recursive` 缺省 `true` |
-| `fs.rename` | `{ from: string, to: string }` | `{ from, to }`（解析后路径） | 源不存在等 fs 错误进 `ok:false`（`error.code` 如 `ENOENT`） |
-| `git.exec` | `{ args: string[] }` | `{ exitCode, stdout, stderr }` | 在 workspace 下无 shell 执行 argv（传 `['status', '--short']`，禁拼 shell 串），无 timeout、输出不截断；**非零退出码仍是 `ok:true`**，须自判 `value.exitCode === 0`；启动失败为 `ok:false`（`git_unavailable`） |
+| `fs.rename` | `{ from: string, to: string }` | `{ from, to }`（解析后路径） | 幂等兜底：`from` 不存在且 `to` 已存在时视为已完成返回成功；其它 fs 错误进 `ok:false` |
+| `git.exec` | `{ args: string[] }` | `{ exitCode, stdout, stderr }` | 在 workspace 下无 shell 异步执行 argv（传 `['status', '--short']`，禁拼 shell 串），无 timeout、输出不截断，run 停止时 SIGTERM 中止；**非零退出码仍是 `ok:true`**，须自判 `value.exitCode === 0`；启动失败为 `ok:false`（`git_unavailable`） |
+| `proc.exec` | `{ cmd: string, args?: string[], cwd?: string, timeoutMs?: number, env?: Record<string, string> }` | `{ exitCode, stdout, stderr, timedOut }` | 纯 argv 无 shell 执行任意命令；仅正有限 `timeoutMs` 生效（到点 SIGTERM，返回 `exitCode: 124`、`timedOut: true`）；未传 `timeoutMs` 绝不超时；`cmd` 不在 PATH 返回 `exitCode: 2`，其它启动失败 `exitCode: 1`（均 `ok:true`，消费 `value.exitCode`） |
 | `env.get` | `{ name: string }` | `{ value: string \| null }` | 读环境变量，缺失为 `null`（脚本内无 `process.env`） |
+| `time.sleep` | `{ ms: number }` | `{ ms }` | 脚本内显式等待指定毫秒（`ms` 有限且 `>=0`）；run 中止时提前以 `ok:false`（`aborted`）结束 |
+| `time.now` | `{}` | `{ nowMs, iso }` | 读取当前墙钟时间（epoch 毫秒与 ISO 字符串）；结果随 `step.settled` 落盘，replay 回放原值 |
 
 参数不合法返回 `ok:false`（`invalid_effect_input`）。写盘 / git 等外部副作用一律走 `effect`，不要试图在脚本里绕过。
 
@@ -71,7 +76,7 @@ Worker 只向脚本注入以下 **10 个 facade 形参**（`$ARGS`/`$CTX` 深冻
 - `inputHash` 口径：`agent` = `{ prompt, name, agent, schema }`；`effect` = `{ name, input }`（`model`、`thinkingLevel`、`phase` 均不参与哈希）。
 - `resume` 使用 run 首帧冻结的 `scriptSource + args + workspace` 从头重跑脚本，按调用先后顺序把第 N 次 `agent`/`effect` 调用对到历史 `stepIndex`：
   - 已落定（`done`/`failed`，含失败信封）步骤**不重派、不重执行副作用**，按历史首次 `step.settled` 顺序释放原信封（并发 `Promise.all` 分支可乱序完成，回放仍按历史首次落定序发放结果）；
-  - `interrupted` frontier 以同 `stepIndex`、`attempt+1` 重派（effect 收到相同 `idempotencyKey`，属 at-least-once 重执行；`fs.rename` 等非幂等操作重试可能返回 `ENOENT`，须妥善处理）。
+  - `interrupted` frontier 以同 `stepIndex`、`attempt+1` 重派（effect 收到相同 `idempotencyKey`，属 at-least-once 重执行；原子落盘优先用 `fs.writeFileAtomic` 单步代替「writeFile + rename」，非幂等副作用须先查询外部状态保证可重入）。
 - 遇 `kind`/`name`/`inputHash` 与历史不一致（`replay_mismatch`）或回放信封缺失（`replay_unavailable`）→ 终态 `failed`，**不可再 resume**。故流程控制必须确定：只按 `$ARGS`、`$CTX` 与前序步骤信封分支，**禁止用时间、随机或易变外部读取结果决定调用序列**；改脚本或 `args` 须新起 run。
 - run 无自动重试与墙钟超时判死。状态词表：`running / interrupted / completed / failed / cancelled`（后三者终态吸收，不可 resume）。
 

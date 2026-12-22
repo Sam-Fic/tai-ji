@@ -157,6 +157,25 @@ describe('SessionMessageHandler — error envelope 回归', () => {
       }
     })
 
+    it('workflowAction 回执拒绝（control.action 抛带 code Error）→ handler 原样上抛由 server 中央 catch 转 error envelope（不回成功 reply）', async () => {
+      const failure = Object.assign(new Error('run already settled'), { code: 'already_terminal' })
+      const action = vi.fn().mockRejectedValue(failure)
+      setWorkflowNextServices({
+        projection: {} as never,
+        queries: {} as never,
+        control: { action } as never,
+        publish: vi.fn(),
+      })
+      try {
+        const { cap, handler } = makeHandler({})
+        await expect(handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'stop', runId: RUN }), WS)).rejects.toBe(failure)
+        expect(cap.replies).toHaveLength(0)
+        expect(cap.errors).toHaveLength(0) // handler 内不直发，统一交 server.ts 中央 catch 透传 code
+      } finally {
+        setWorkflowNextServices(null)
+      }
+    })
+
     it('workflowAction services 未装配 → workflow_next_unsupported error envelope', async () => {
       setWorkflowNextServices(null)
       const { cap, handler } = makeHandler({})

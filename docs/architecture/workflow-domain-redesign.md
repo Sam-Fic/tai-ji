@@ -199,7 +199,7 @@ completed / failed / cancelled --任意事件--> 表外拒绝（already_terminal
 
 - 模型优先级：`最新 model.overridden > step 声明的 model/thinkingLevel > spec.initialModel > 宿主缺省（resolveModel 端口给出确定值）`。解析只发生在引擎（纯函数 `resolveStepModel`），写进该 attempt 的 `step.started.model`（必填）；宿主派发链不再读任何 run 级覆盖。
 - 回放：冻结 `scriptSource + args + workspace`；`inputHash` 漂移硬失败（终态 failed，`run.settled.error` 含 `replay_mismatch`；未终态步收敛 cancelled）；已落定步骤按首次落定顺序回放完整 `StepOutcomeEnvelope`（spill 也存完整信封，相对指针 + 内联 sha256）；frontier 以 `attempt+1` 重派并写新的 `step.started`。
-- 副作用与确定性：外部写/执行副作用必须经 `effect(name, input)`（宿主 effect 注册表执行，与 `agent()` 共用 step 检查点；只禁写/执行类 API 绕过 effect，读类允许）；禁用时钟 / 随机 / 动态 import / process 通道（需要时间与 id 时用首帧冻结的 `$CTX.createdAt/runId`），静态检查在 start 前置拦截；`idempotencyKey = runId:stepIndex`。
+- 副作用与确定性：外部写/执行副作用必须经 `effect(name, input)`（宿主 effect 注册表执行，与 `agent()` 共用 step 检查点；只禁写/执行类 API 绕过 effect，读类允许）；禁用时钟 / 随机 / 动态 import / 静态 import·export / process·require 通道 / 顶层 facade 同名声明（需要时间与 id 时用首帧冻结的 `$CTX.createdAt/runId`），静态检查在 start 前置与 pre-commit（内置产物）拦截；`idempotencyKey = runId:stepIndex`。
 - 语义：settled 步骤 exactly-once 回放 + frontier at-least-once 执行。
 
 ### 6.5 时间纪律

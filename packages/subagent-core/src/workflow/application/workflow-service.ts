@@ -9,12 +9,18 @@
  *     run_already_running / corrupt_run_log；
  *   RunInvariantError → corrupt_run_log；
  *   RunLogStoreError missing → not_found，其余 → corrupt_run_log；
- *   WorkflowOpError 原样透传；非法枚举 → invalid_params。
+ *   裸文件系统 ENOENT → not_found；跨包实例 WorkflowOpError（code 在闭集内）归一为本模块实例；
+ *   WorkflowOpError 原样透传；非法枚举 → invalid_params。其余未识别错误兜底 corrupt_run_log（闭集内）。
  */
 
 import type { WorkflowRunView } from "@taiji/shared/workflow-next";
 
-import { IllegalTransitionError, WorkflowOpError } from "./errors.ts";
+import {
+  IllegalTransitionError,
+  WORKFLOW_OP_ERROR_CODES,
+  WORKFLOW_OP_ERROR_REASONS,
+  WorkflowOpError,
+} from "./errors.ts";
 import { RunInvariantError } from "../domain/apply.ts";
 import { isWorkflowRunId } from "../domain/ids.ts";
 import type { ModelSelection } from "../domain/types.ts";
@@ -27,6 +33,12 @@ function describeError(err: unknown): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errCodeOf(err: unknown): string | undefined {
+  if (err === null || typeof err !== "object" || !("code" in err)) return undefined;
+  const code: unknown = err.code;
+  return typeof code === "string" ? code : undefined;
 }
 
 function mapIllegalTransition(err: IllegalTransitionError): WorkflowOpError {
@@ -56,6 +68,22 @@ function mapIllegalTransition(err: IllegalTransitionError): WorkflowOpError {
 /** 领域 / 存储 / 状态机错误 → 对外 WorkflowOpError（WorkflowOpError 原样透传）。 */
 export function mapWorkflowError(err: unknown): WorkflowOpError {
   if (err instanceof WorkflowOpError) return err;
+  // 跨 bundle/实例边界（如双形态 dist ESM/CJS 并存）的 WorkflowOpError instanceof 会失手：
+  // 只要 code 在闭集内、message 是字符串，就重建为本模块的 WorkflowOpError 实例，保证 tools.ts
+  // 的 err instanceof WorkflowOpError 判定成立、能序列化为 { code, message, detail } JSON。
+  const rawCode = errCodeOf(err);
+  if (isRecord(err) && typeof err.message === "string" && rawCode !== undefined) {
+    const code = WORKFLOW_OP_ERROR_CODES.find((item) => item === rawCode);
+    if (code !== undefined) {
+      const rawReason = isRecord(err.detail) && typeof err.detail.reason === "string"
+        ? err.detail.reason
+        : undefined;
+      const reason = rawReason !== undefined
+        ? WORKFLOW_OP_ERROR_REASONS.find((item) => item === rawReason)
+        : undefined;
+      return new WorkflowOpError(code, err.message, reason !== undefined ? { reason } : undefined);
+    }
+  }
   if (err instanceof IllegalTransitionError) return mapIllegalTransition(err);
   if (err instanceof RunInvariantError) {
     return new WorkflowOpError("corrupt_run_log", `Run log invariant ${err.invariant} violated: ${err.message}`);
@@ -63,6 +91,9 @@ export function mapWorkflowError(err: unknown): WorkflowOpError {
   if (err instanceof RunLogStoreError) {
     if (err.kind === "missing") return new WorkflowOpError("not_found", err.message);
     return new WorkflowOpError("corrupt_run_log", err.message);
+  }
+  if (errCodeOf(err) === "ENOENT") {
+    return new WorkflowOpError("not_found", `Workflow resource not found (ENOENT): ${describeError(err)}`);
   }
   return new WorkflowOpError("corrupt_run_log", `Unexpected workflow error: ${describeError(err)}`);
 }

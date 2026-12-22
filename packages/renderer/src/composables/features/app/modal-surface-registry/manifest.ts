@@ -168,6 +168,8 @@ export const MODAL_SURFACE_MANIFEST = [
     kind: 'member',
     zAnchors: [
       { file: 'packages/ui/src/primitives/popover/PopoverContent.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
+      // 托盘改模型浮卡：calc(--z-dialog + 1) 压过同层托盘 PopoverContent（后挂载 DOM 序亦在其后）
+      { file: 'packages/renderer/src/components/panel/workflow-next/WorkflowSetModelPopover.vue', form: 'class-token-calc', literal: 'calc(var(--z-dialog)+1)', count: 1 },
     ],
     basis: '§6.7 表：弹出层族（reka DismissableLayer——Esc 让位、⌘W 不让位；已收敛至 ui 包单一实现并令牌化 --z-dialog）',
   },

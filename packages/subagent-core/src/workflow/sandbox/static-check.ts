@@ -8,10 +8,12 @@
  * 1. clock_access     禁时钟：Date.now / new Date / Date() / performance.now / performance.timeOrigin
  * 2. random_access    禁随机：Math.random / crypto.random* / crypto.getRandomValues
  * 3. dynamic_import   禁动态 import()（ImportExpression）
- * 4. process_access   禁 process 通道（process.* 及裸 process 引用）
- * 5. require_access   禁本地 require（require / module.require / createRequire）
- * 6. effect_required  写/执行类 API 必须经 effect(name, input)（读类如 fs.readFile/readdir/stat 允许）
- * 7. parse_error      源码不可解析——同样产出结构化违规，绝不向调用方抛异常
+ * 4. import_export    禁静态 import / export 语句（ImportDeclaration / Export*Declaration）
+ * 5. process_access   禁 process 通道（process.* 及裸 process 引用）
+ * 6. require_access   禁本地 require（require / module.require / createRequire）
+ * 7. facade_shadow    禁顶层 Program.body 声明与沙箱 facade 形参同名
+ * 8. effect_required  写/执行类 API 必须经 effect(name, input)（读类如 fs.readFile/readdir/stat 允许）
+ * 9. parse_error      源码不可解析——同样产出结构化违规，绝不向调用方抛异常
  *
  * 确定性理由（为什么是这些规则）：脚本首帧冻结后回放重跑，时间 / 随机 / 运行时加载会让同一
  * 输入的两次执行分叉；外部写/执行副作用必须经 effect() 落 step 检查点才能 exactly-once 回放；
@@ -28,8 +30,10 @@ export const SCRIPT_STATIC_RULE_IDS = [
   "clock_access",
   "random_access",
   "dynamic_import",
+  "import_export",
   "process_access",
   "require_access",
+  "facade_shadow",
   "effect_required",
   "parse_error",
 ] as const;
@@ -82,6 +86,10 @@ const RULE_MESSAGE_BUILDERS: Record<ScriptViolationRuleId, (api: string) => stri
     `${api} is not allowed: workflow scripts have no Node host channel; use the facade (${WORKFLOW_FACADE_NAMES.join(" / ")}) instead`,
   require_access: (api) =>
     `${api} is not allowed: workflow scripts are single-file and cannot load modules; inline the code or move the work into a host effect (await effect(name, input))`,
+  import_export: (api) =>
+    `${api} is not allowed in workflow scripts: static import/export is module syntax and fails inside the sandbox async function body (scripts are single-file); inline the code or move the module work into a host effect (await effect(name, input))`,
+  facade_shadow: (api) =>
+    `top-level declaration "${api}" is not allowed in workflow scripts: it shadows or rebinds the injected sandbox facade parameter "${api}" (later agent()/effect()/fs calls would hit the local binding instead of the facade); rename the variable or move it inside a nested function or block scope`,
   effect_required: (api) =>
     `${api} is a write/exec side effect and must go through effect(name, input): replace the direct call with await effect("<name>", { ... }) so the host runs it once and records a replayable step`,
 };
@@ -240,6 +248,78 @@ export function checkScriptStatic(source: string): ScriptStaticViolation[] {
   return violations;
 }
 
+const FACADE_NAME_SET: ReadonlySet<string> = new Set(WORKFLOW_FACADE_NAMES);
+
+/**
+ * 收集模式绑定标识符（ObjectPattern / ArrayPattern / RestElement / AssignmentPattern 递归展开）。
+ * 只用于顶层 VariableDeclaration 的绑定名核对。
+ */
+function collectPatternIdentifiers(pattern: acorn.Pattern | null | undefined, out: acorn.Identifier[]): void {
+  if (pattern === null || pattern === undefined) return;
+  switch (pattern.type) {
+    case "Identifier":
+      out.push(pattern);
+      return;
+    case "ObjectPattern":
+      for (const prop of pattern.properties) {
+        if (prop.type === "Property") {
+          if (prop.value.type !== "MemberExpression") {
+            collectPatternIdentifiers(prop.value as acorn.Pattern, out);
+          }
+        } else if (prop.type === "RestElement") {
+          collectPatternIdentifiers(prop.argument, out);
+        }
+      }
+      return;
+    case "ArrayPattern":
+      for (const element of pattern.elements) {
+        if (element !== null && element.type !== "MemberExpression") collectPatternIdentifiers(element, out);
+      }
+      return;
+    case "AssignmentPattern":
+      if (pattern.left.type !== "MemberExpression") collectPatternIdentifiers(pattern.left, out);
+      return;
+    case "RestElement":
+      if (pattern.argument.type !== "MemberExpression") collectPatternIdentifiers(pattern.argument, out);
+      return;
+    default:
+      return;
+  }
+}
+
+/**
+ * 顶层 facade 同名声明判定（facade_shadow）：
+ * 边界严格限定为 `Program.body` 直接子级（parent.type === "Program"）的
+ * VariableDeclaration（const/let/var，含解构绑定）/ FunctionDeclaration / ClassDeclaration——
+ * 它们与 `new AsyncFunction(...WORKFLOW_FACADE_NAMES, body)` 的形参同处一个函数作用域，
+ * const/let/class 直接抛 SyntaxError（预检放行后 worker 构造才炸），var/function 则重绑定覆盖形参。
+ * 不拦的边界：
+ * - 嵌套函数体、普通块 `{ ... }`、`for (const fs of ...)` 循环头、`catch (fs)` 参数都在子块作用域内，
+ *   不覆盖外层形参（函数外不可见），放行；
+ * - `ImportDeclaration` 绑定与 `export const fs = ...` 包装声明分别由 import_export 统一拦截，
+ *   不重复产出 facade_shadow。
+ */
+function collectTopLevelFacadeShadow(
+  node: acorn.VariableDeclaration | acorn.FunctionDeclaration | acorn.ClassDeclaration,
+  source: string,
+  out: ScriptStaticViolation[],
+): void {
+  if (node.type === "VariableDeclaration") {
+    const ids: acorn.Identifier[] = [];
+    for (const declarator of (node as acorn.VariableDeclaration).declarations) {
+      collectPatternIdentifiers(declarator.id, ids);
+    }
+    for (const id of ids) {
+      if (FACADE_NAME_SET.has(id.name)) out.push(violationAt("facade_shadow", id.name, id.start, source));
+    }
+    return;
+  }
+  const id = node.id;
+  if (id !== null && id !== undefined && FACADE_NAME_SET.has(id.name)) {
+    out.push(violationAt("facade_shadow", id.name, id.start, source));
+  }
+}
+
 // ── 节点级判定 ───────────────────────────────────────────────────────────────
 
 function collectNodeViolations(
@@ -252,6 +332,27 @@ function collectNodeViolations(
   switch (node.type) {
     case "ImportExpression":
       out.push(violationAt("dynamic_import", "import()", node.start, source));
+      break;
+    case "ImportDeclaration":
+      out.push(violationAt("import_export", `import from ${JSON.stringify((node as acorn.ImportDeclaration).source.value)}`, node.start, source));
+      break;
+    case "ExportNamedDeclaration":
+    case "ExportDefaultDeclaration":
+    case "ExportAllDeclaration": {
+      const label = node.type === "ExportDefaultDeclaration" ? "export default" : "export";
+      out.push(violationAt("import_export", label, node.start, source));
+      break;
+    }
+    case "VariableDeclaration":
+      if (parent?.type === "Program") {
+        collectTopLevelFacadeShadow(node as acorn.VariableDeclaration, source, out);
+      }
+      break;
+    case "FunctionDeclaration":
+    case "ClassDeclaration":
+      if (parent?.type === "Program") {
+        collectTopLevelFacadeShadow(node as acorn.FunctionDeclaration | acorn.ClassDeclaration, source, out);
+      }
       break;
     case "NewExpression":
       collectNewExpressionViolations(node as acorn.NewExpression, source, out);

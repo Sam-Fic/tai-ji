@@ -7570,13 +7570,16 @@
     },
     {
       "id": "E2E-WFDIALECT-01",
-      "summary": "workflow 脚本静态契约门禁（域重做 next）：pre-commit 检查（.githooks/check-workflow-scripts.mjs，install-hooks 2g+ 段 staged 触发）+ CI invariants + checker 黑盒单测——规则单源 = workflow/sandbox/static-check.ts 的 checkScriptStatic（acorn AST 结构化违规：禁时钟 / 禁随机 / 禁动态 import / 禁 process 通道 / 禁 require / 写执行类 API 必须经 effect()，parse 失败产 parse_error 违规）；沙箱脚本产物（packages/subagent-core/workflows/*.js）断言零违规，pi 平台 workflow 产物（.agents/workflows/*.js）只查零本地相对 require（构建期自包含单文件契约）",
+      "summary": "workflow 脚本静态契约门禁（域重做）：pre-commit 检查（.githooks/check-workflow-scripts.mjs，install-hooks 2g+ 段 staged 触发）+ CI invariants + checker 黑盒单测 + 内置项目脚本构建/沙箱契约一致性测试——规则单源 = workflow/sandbox/static-check.ts 的 checkScriptStatic（禁时钟 / 禁随机 / 禁动态 import / 禁静态 import/export / 禁 process 通道 / 禁 require / 禁顶层 facade 同名声明 / 写执行类 API 必须经 effect()，parse 失败产 parse_error）；内置沙箱脚本产物（packages/subagent-core/workflows/*.js）统一断言 checkScriptStatic 零违规 + parseResourceMeta 元数据合法 + AsyncFunction 可构造；.agents 不存放 pi 产物",
       "scope": [
         ".githooks/check-workflow-scripts.mjs",
         ".githooks/install-hooks.sh",
         "scripts/__tests__/check-workflow-scripts.test.mjs",
         "packages/subagent-core/workflows/**",
-        "packages/subagent-core/src/workflow/sandbox/static-check.ts"
+        "packages/subagent-core/scripts/build-project-workflows.mjs",
+        "packages/subagent-core/src/__tests__/project-builtin-workflows.test.ts",
+        "packages/subagent-core/src/workflow/sandbox/static-check.ts",
+        "packages/subagent-core/src/shared/meta-parser.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -7587,14 +7590,18 @@
         {
           "kind": "spec",
           "ref": "scripts/__tests__/check-workflow-scripts.test.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/__tests__/project-builtin-workflows.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node .githooks/check-workflow-scripts.mjs",
+      "run": "node .githooks/check-workflow-scripts.mjs && pnpm --filter @zhushanwen/subagent-core exec vitest run src/__tests__/project-builtin-workflows.test.ts",
       "owner": "workflow-dag-redesign",
       "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（静态契约本体代码单源 = packages/subagent-core/src/workflow/sandbox/static-check.ts 的 checkScriptStatic）",
-      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（沙箱脚本产物全量 checkScriptStatic 零违规 + pi 平台产物零相对路径 require）；进程内同族门禁 = workflow 域 start 前置 / 回放校验的 checkScriptStatic（红灯用例在 core 包 workflow/__tests__/static-check.test.ts 与 builtin-script-static.test.ts，不经本对账）"
+      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（内置沙箱脚本产物全量 checkScriptStatic 零违规 + parseResourceMeta 元数据合法 + AsyncFunction 构造通过）；进程内同族门禁 = workflow 域 start 前置 / 回放校验的 checkScriptStatic（红灯用例在 core 包 workflow/__tests__/static-check.test.ts 与 builtin-script-static.test.ts，不经本对账）"
     },
     {
       "id": "E2E-INTEG-97",

@@ -28,7 +28,7 @@ import { BUILTIN_PRESET_IDS } from '@taiji/shared'
 // 缺省 clientUuid 生成走 core 唯一入口（禁直调 crypto.randomUUID，secure context/Node 版本防御）
 import { randomUuid } from '@taiji/core/utils/random-uuid'
 // session 存储树根（`<dataDir>/ext-sessions`，D5 整树软删的目标树父目录）
-import { getSessionStoreDir } from '@taiji/shared/paths'
+import { getDataDir, getSessionStoreDir } from '@taiji/shared/paths'
 import type { IProcessManager, IPiEngine } from '../ports/pi-engine.js'
 import type { ILifecycleSessionOps, ISessionRegistry, ISessionRegisterDeps, IManagedSessionRecord, ManagedSession } from './session-internal.js'
 import type { IManagedSessionView, ScannedSession } from './types.js'
@@ -1116,7 +1116,7 @@ export class SessionLifecycle implements ISessionRegistry {
     // [workflow 域重做 B6] 运行中 workflow run 拒绝门（设计 §10「删除会话（存在 live writer）
     // → 拒绝并提示（先停 run）」）：新域 run log 磁盘事实源（status==='running' 且 owner
     // 非 dead）。与生成中门同位（先于一切删除副作用）。
-    const blockingRuns = listBlockingWorkflowRuns(sessionId)
+    const blockingRuns = listBlockingWorkflowRuns(sessionId, getDataDir())
     if (blockingRuns.length > 0) {
       const runIds = blockingRuns.map((r) => r.runId).join(', ')
       throw errorWithCode(

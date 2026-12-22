@@ -29,16 +29,8 @@ import type {
 } from "./types.ts";
 
 /** 7 类领域事件词表（判别联合的 type 值域单源）。 */
-export const WORKFLOW_EVENT_TYPES = [
-  "run.created",
-  "step.started",
-  "step.settled",
-  "model.overridden",
-  "run.interrupted",
-  "run.resumed",
-  "run.settled",
-] as const;
-export type WorkflowEventType = (typeof WORKFLOW_EVENT_TYPES)[number];
+export { WORKFLOW_EVENT_TYPES } from "@taiji/shared/workflow-next";
+export type { WorkflowEventType } from "@taiji/shared/workflow-next";
 
 /** 事件信封公共头（无 v；seq 从 1 严格 +1）。 */
 export interface WorkflowEventEnvelope { // oe-exempt:20261221:framework:B1 跨层契约类型（单实现常态）

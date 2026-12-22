@@ -3,13 +3,14 @@
 // 测试方法（限制见文末 import 用例）：review-fix-loop.js 是 pi worker 模板脚本——
 // 顶层执行 + 顶层 return，不可作为 ES module import（vite/esbuild 直接 SyntaxError）。
 // 因此用 vm.Script 对源码文本做「函数段抽取求值」：从源文件按函数名定位 + brace
-// 配平截取 normUsage / warnTelemetryMissingOnce / buildCallRecord 三段（loadScriptFns
-// 集中求值），在注入 log/Buffer 的沙箱里求值后取回引用。抽取定位
-// 失败（函数改名/移动）会显式 throw，不会静默测到旧副本。
+// 配平截取 buildCallRecord / saveState 等函数段（loadScriptFns 集中求值），在注入
+// log/Buffer 的沙箱里求值后取回引用。抽取定位失败（函数改名/移动）会显式 throw，
+// 不会静默测到旧副本。
 //
 // 回归锚点（对照修复史，断言在旧实现上会红）：
-//   - W1：失败调用（returnMeta={value,error}）不得触发 telemetry-missing WARN
-//         （旧实现不排除 error 分支，agent 失败被误诊为引擎透传未上线并烧掉 once 名额）
+//   - P2-3：StepOutcomeEnvelope 无 usage/durationMs/sessionId——buildCallRecord 只记真实
+//           参数面字段（不写假 null/undefined 遥测列、不发 telemetry-missing 假 WARN）；
+//   - P1-6：saveState 走单次 fs.writeFileAtomic effect（不再拆 writeFile tmp + rename 两步）；
 //   - A11：model 缺省回退 "(default)"（请求时参数语义）
 //   - A12：promptMode=null（aggregator/fixer）必须保持 null，不被 || 误转 "full"
 //
@@ -93,224 +94,119 @@ function extractFn(name: string): string {
   throw new Error("extraction guard failed: unbalanced braces for " + name);
 }
 
-interface NormUsage {
-  input: number; output: number;
-  cacheRead: number; cacheWrite: number; cost: number;
-}
-
 interface CallRecord {
   batch: number; round: number; role: string; name: string;
   model: string;
-  durationMs: number | null;
-  usage: NormUsage | undefined;
   promptMode: string | null;
   promptBytes: number;
-  sessionId: string | undefined;
 }
 
 interface ScriptFns {
-  normUsage: (meta: unknown) => NormUsage | undefined;
   buildCallRecord: (args: {
     batch: number; round: number; role: string; name?: string;
     model?: string; prompt: unknown; promptMode?: string | null;
-    meta?: unknown;
   }) => CallRecord;
-  /** 重置 once-WARN 名额（模块级 warnedTelemetryMissing 是闭包状态，逐用例归零） */
-  resetWarnFlag: () => void;
 }
 
-/** 求值抽取段：注入 log（数组记录）与 Buffer（buildCallRecord 的 promptBytes 依赖）。 */
-function loadScriptFns(logs: string[]): ScriptFns {
-  const src = [
-    "let warnedTelemetryMissing = false;",
-    extractFn("normUsage"),
-    extractFn("warnTelemetryMissingOnce"),
-    extractFn("buildCallRecord"),
-    "({ normUsage, buildCallRecord, resetWarnFlag: () => { warnedTelemetryMissing = false; } })",
-  ].join("\n");
-  const sandbox: vm.Context = {
-    Buffer,
-    log: (msg: string) => { logs.push(String(msg)); },
-  };
+/** 求值抽取段：注入 Buffer（buildCallRecord 的 promptBytes 依赖）。 */
+function loadScriptFns(_logs: string[]): ScriptFns {
+  const src = [extractFn("buildCallRecord"), "({ buildCallRecord })"].join("\n");
+  const sandbox: vm.Context = { Buffer };
   return vm.runInNewContext(src, sandbox) as ScriptFns;
 }
 
-const FULL_USAGE: NormUsage = { input: 1200, output: 340, cacheRead: 5600, cacheWrite: 800, cost: 0.042 };
-
-describe("review-fix-loop.js normUsage（usage 归一）", () => {
-  it("meta 缺失/非对象 → undefined", () => {
-    const { normUsage } = loadScriptFns([]);
-    expect(normUsage(undefined)).toBeUndefined();
-    expect(normUsage(null)).toBeUndefined();
-    expect(normUsage("string")).toBeUndefined();
-    expect(normUsage(42)).toBeUndefined();
-  });
-
-  it("meta.usage 缺失/非对象 → undefined（旧引擎无 usage 键）", () => {
-    const { normUsage } = loadScriptFns([]);
-    expect(normUsage({})).toBeUndefined();
-    expect(normUsage({ durationMs: 100 })).toBeUndefined();
-    expect(normUsage({ usage: null })).toBeUndefined();
-    expect(normUsage({ usage: "1200" })).toBeUndefined();
-  });
-
-  it("usage 空对象（字段全缺）→ 五分量全部补 0，不产生 undefined 字段", () => {
-    const { normUsage } = loadScriptFns([]);
-    expect(normUsage({ usage: {} })).toEqual({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 });
-  });
-
-  it("usage 分量缺失 → 缺省分量 0，给定分量原值（部分维度）", () => {
-    const { normUsage } = loadScriptFns([]);
-    expect(normUsage({ usage: { input: 500, output: 20 } })).toEqual({
-      input: 500, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0,
-    });
-  });
-
-  it("usage 分量为 null → ?? 0 兜底（null 维度不计 NaN）", () => {
-    const { normUsage } = loadScriptFns([]);
-    expect(normUsage({ usage: { input: null, output: 10, cacheRead: null, cacheWrite: null, cost: null } })).toEqual({
-      input: 0, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0,
-    });
-  });
-
-  it("usage 完整 → 五分量精确透传", () => {
-    const { normUsage } = loadScriptFns([]);
-    expect(normUsage({ usage: { ...FULL_USAGE } })).toEqual(FULL_USAGE);
-  });
-});
-
-describe("review-fix-loop.js buildCallRecord（calls[] 十字段条目）", () => {
-  it("完整 returnMeta → 十字段精确形状（promptBytes 按 utf8 字节计）", () => {
+describe("review-fix-loop.js buildCallRecord（calls[] 真实参数字段条目）", () => {
+  it("输出精确字段集（batch/round/role/name/model/promptMode/promptBytes），无 usage/durationMs/sessionId 假占位", () => {
     const { buildCallRecord } = loadScriptFns([]);
     const rec = buildCallRecord({
       batch: 2, round: 3, role: "reviewer", name: "code-reviewer",
       model: "x/y", prompt: "审查 a√", promptMode: "scoped",
-      meta: { durationMs: 12345, usage: { ...FULL_USAGE }, sessionId: "sess-1" },
     });
     // "审查 a√" = 审(3B)+查(3B)+空格(1B)+a(1B)+√(3B) = 11 字节（utf8 多字节验证）
     expect(rec).toEqual({
       batch: 2, round: 3, role: "reviewer", name: "code-reviewer",
-      model: "x/y", durationMs: 12345, usage: FULL_USAGE,
-      promptMode: "scoped", promptBytes: 11, sessionId: "sess-1",
+      model: "x/y", promptMode: "scoped", promptBytes: 11,
     });
+    expect(Object.keys(rec).sort()).toEqual(["batch", "model", "name", "promptBytes", "promptMode", "role", "round"].sort());
   });
 
-  it("多批多角色连续构造 → 各条目独立（批/角色/usage 互不污染）", () => {
+  it("源码不读取信封上已删的 meta.usage / meta.durationMs / meta.sessionId，且无 telemetry-missing 告警函数", () => {
+    const fnSrc = extractFn("buildCallRecord");
+    expect(fnSrc).not.toContain("metaObj");
+    expect(fnSrc).not.toContain(".usage");
+    expect(fnSrc).not.toContain("durationMs");
+    expect(fnSrc).not.toContain("sessionId");
+    expect(WORKFLOW_SOURCE).not.toContain("warnTelemetryMissingOnce");
+    expect(WORKFLOW_SOURCE).not.toContain("engine telemetry passthrough not active");
+    expect(WORKFLOW_SOURCE).not.toContain("function normUsage(");
+  });
+
+  it("A11 回归：model 空/缺省 → \"(default)\"（请求时参数语义）", () => {
     const { buildCallRecord } = loadScriptFns([]);
-    const r1 = buildCallRecord({
-      batch: 1, round: 1, role: "reviewer", name: "a", model: "m",
-      prompt: "p1", meta: { durationMs: 1, usage: { input: 10 }, sessionId: "s1" },
-    });
-    const r2 = buildCallRecord({
-      batch: 2, round: 1, role: "aggregator", model: "m2",
-      prompt: "p2", promptMode: null, meta: { durationMs: 2, usage: { input: 20 } },
-    });
-    expect(r1.batch).toBe(1);
-    expect(r1.usage?.input).toBe(10);
-    expect(r2.batch).toBe(2);
-    expect(r2.usage?.input).toBe(20);
-    expect(r1.promptMode).toBe("full"); // 缺省回退（reviewer 全量模式）
-  });
-
-  it("W1 回归：失败调用（returnMeta={value,error}）不触发 telemetry-missing WARN", () => {
-    const logs: string[] = [];
-    const { buildCallRecord } = loadScriptFns(logs);
-    const rec = buildCallRecord({
-      batch: 1, round: 1, role: "reviewer", name: "a", model: "m",
-      prompt: "p", meta: { value: "", error: "agent timeout" },
-    });
-    // 旧实现不排除 error 分支：失败调用被误诊「透传未上线」并 WARN（本断言会红）
-    expect(logs).toEqual([]);
-    // 失败调用天然无 usage/durationMs——降级形态如实记录
-    expect(rec.usage).toBeUndefined();
-    expect(rec.durationMs).toBeNull();
-  });
-
-  it("W1 之后真正缺 usage 的成功调用仍能 WARN（once 名额未被失败调用烧掉）", () => {
-    const logs: string[] = [];
-    const { buildCallRecord } = loadScriptFns(logs);
-    buildCallRecord({
-      batch: 1, round: 1, role: "reviewer", name: "a", model: "m",
-      prompt: "p", meta: { ok: false, value: "ok", error: { code: "x", message: "agent timeout" } }, // ok:false 失败信封
-    });
-    buildCallRecord({
-      batch: 1, round: 1, role: "reviewer", name: "a", model: "m",
-      prompt: "p", meta: { ok: true, value: {}, durationMs: 5 }, // 成功信封但 usage 缺失（透传降级）
-    });
-    expect(logs).toHaveLength(1);
-    expect(logs[0]).toContain("envelope usage/durationMs missing");
-  });
-
-  it("A10 回归：多次降级调用只 WARN 一次（不逐调用刷屏）", () => {
-    const logs: string[] = [];
-    const { buildCallRecord } = loadScriptFns(logs);
-    for (let i = 0; i < 3; i++) {
-      buildCallRecord({
-        batch: 1, round: 1, role: "reviewer", name: "a", model: "m",
-        prompt: "p", meta: { ok: true, value: {}, durationMs: 5 }, // 成功信封但 usage 缺失
-      });
-    }
-    expect(logs).toHaveLength(1);
-  });
-
-  it("A11 回归：model 空/缺省 → \"(default)\"（请求时参数语义，非实际运行模型）", () => {
-    const { buildCallRecord } = loadScriptFns([]);
-    const rec = buildCallRecord({
-      batch: 1, round: 1, role: "fixer", model: undefined, prompt: "p",
-      meta: { durationMs: 1 },
-    });
+    const rec = buildCallRecord({ batch: 1, round: 1, role: "fixer", model: undefined, prompt: "p" });
     expect(rec.model).toBe("(default)");
-    expect(buildCallRecord({ batch: 1, round: 1, role: "fixer", model: "", prompt: "p", meta: {} }).model).toBe("(default)");
+    expect(buildCallRecord({ batch: 1, round: 1, role: "fixer", model: "", prompt: "p" }).model).toBe("(default)");
   });
 
   it("A12 回归：promptMode=null（aggregator/fixer）保持 null，不被误转 \"full\"", () => {
     const { buildCallRecord } = loadScriptFns([]);
-    // 旧实现 `promptMode || \"full\"` 会把 null 转成 "full"（本断言会红）
-    expect(buildCallRecord({ batch: 1, round: 1, role: "aggregator", prompt: "p", promptMode: null, meta: {} }).promptMode).toBeNull();
+    expect(buildCallRecord({ batch: 1, round: 1, role: "aggregator", prompt: "p", promptMode: null }).promptMode).toBeNull();
   });
 
   it("A12 边界：promptMode 空串保持空串（空串 ≠ 缺省，不回退 full）", () => {
     const { buildCallRecord } = loadScriptFns([]);
-    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", promptMode: "", meta: {} }).promptMode).toBe("");
+    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", promptMode: "" }).promptMode).toBe("");
   });
 
   it("promptMode 缺省（undefined）→ \"full\"（reviewer 默认全量模式）", () => {
     const { buildCallRecord } = loadScriptFns([]);
-    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", meta: {} }).promptMode).toBe("full");
+    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p" }).promptMode).toBe("full");
   });
 
-  it("name 缺省/空 → role 兜底", () => {
+  it("name 缺省/空 → role 兜底；prompt 非字符串 → promptBytes 0", () => {
     const { buildCallRecord } = loadScriptFns([]);
-    expect(buildCallRecord({ batch: 1, round: 1, role: "fixer", name: undefined, prompt: "p", meta: {} }).name).toBe("fixer");
-    expect(buildCallRecord({ batch: 1, round: 1, role: "fixer", name: "", prompt: "p", meta: {} }).name).toBe("fixer");
+    expect(buildCallRecord({ batch: 1, round: 1, role: "fixer", name: undefined, prompt: "p" }).name).toBe("fixer");
+    expect(buildCallRecord({ batch: 1, round: 1, role: "fixer", name: "", prompt: "p" }).name).toBe("fixer");
+    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: undefined }).promptBytes).toBe(0);
+  });
+});
+
+describe("review-fix-loop.js saveState（P1-6 单次原子写 effect）与 phaseStamp（P2-3 无假耗时）", () => {
+  it("saveState 只发起一次 fs.writeFileAtomic（path=最终 STATE_FILE），不再拆 writeFile .tmp + rename", async () => {
+    const calls: Array<{ name: string; input: { path?: string; content?: string } }> = [];
+    const src = [
+      extractFn("saveState"),
+      "({ saveState })",
+    ].join("\n");
+    const sandbox: Record<string, unknown> = {
+      STATE_FILE: "/tmp/fake-state-dir/state.json",
+      terminated: "clean",
+      mustEffect: async (name: string, input: { path?: string; content?: string }) => {
+        calls.push({ name, input });
+        return { path: input.path };
+      },
+    };
+    const { saveState } = vm.runInNewContext(src, sandbox) as {
+      saveState: (state: Record<string, unknown>) => Promise<void>;
+    };
+    const state = { meta: { runId: "wf-x" } };
+    await saveState(state);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.name).toBe("fs.writeFileAtomic");
+    expect(calls[0]?.input.path).toBe("/tmp/fake-state-dir/state.json");
+    expect(calls[0]?.input.content).toBe(JSON.stringify(state, null, 2));
+    expect(state.meta).toEqual({ runId: "wf-x", terminated: "clean" });
+    expect(calls.some((c) => c.name === "fs.rename" || c.name === "fs.writeFile")).toBe(false);
   });
 
-  it("durationMs 非数（字符串/null）→ 条目记 null + WARN", () => {
-    const logs: string[] = [];
-    const { buildCallRecord } = loadScriptFns(logs);
-    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", meta: { ok: true, value: {}, durationMs: "1200", usage: {} } }).durationMs).toBeNull();
-    expect(buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", meta: { durationMs: null, usage: {} } }).durationMs).toBeNull();
-    expect(logs).toHaveLength(1);
-  });
-
-  it("meta 缺失（旧引擎无 returnMeta）→ 降级条目且不触发 WARN（判定前提是 metaObj 存在）", () => {
-    const logs: string[] = [];
-    const { buildCallRecord } = loadScriptFns(logs);
-    const rec = buildCallRecord({ batch: 1, round: 1, role: "reviewer", prompt: "p", meta: undefined });
-    expect(rec.durationMs).toBeNull();
-    expect(rec.usage).toBeUndefined();
-    expect(rec.sessionId).toBeUndefined();
-    expect(logs).toEqual([]);
-  });
-
-  it("prompt 非字符串 → promptBytes 0；sessionId 非字符串 → undefined", () => {
-    const { buildCallRecord } = loadScriptFns([]);
-    const rec = buildCallRecord({
-      batch: 1, round: 1, role: "reviewer", prompt: undefined,
-      meta: { durationMs: 1, sessionId: 12345 },
-    });
-    expect(rec.promptBytes).toBe(0);
-    expect(rec.sessionId).toBeUndefined();
+  it("saveState 源码无 .tmp 拼接；phaseStamp 返回 null 而非伪造零耗时区间", () => {
+    const saveSrc = extractFn("saveState");
+    expect(saveSrc).not.toContain("STATE_FILE + ");
+    expect(saveSrc).not.toContain('mustEffect("fs.rename"');
+    const phaseStamp = vm.runInNewContext([extractFn("phaseStamp"), "phaseStamp"].join("\n"), {
+      CTX_CREATED_AT: 1700000000000,
+    }) as () => unknown;
+    expect(phaseStamp()).toBeNull();
   });
 });
 
@@ -480,6 +376,17 @@ describe("review-fix-loop.js fixAgent=fallow-scan 显式拒收（RX2-F2）", () 
     // 推进到批次解析才失败（缺批次参数）——证明拒收只对字面值 fallow-scan 触发
     expect(message).toContain("缺少批次参数");
     expect(message).not.toContain("内部保留字");
+  });
+
+  it("aggregatorModel 无 / → 在批次解析与 git/effect 副作用前抛 provider/modelId 格式恢复指引", async () => {
+    const message = await runTopLevelExpectThrow({
+      targetType: "file",
+      target: "probe",
+      batch1: "/tmp/rx2-f2-fake-agent.md",
+      aggregatorModel: "bare-model-name",
+    });
+    expect(message).toContain("provider/modelId");
+    expect(message).toContain("恢复动作");
   });
 });
 

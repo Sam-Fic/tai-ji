@@ -12,7 +12,7 @@ import type { WorkflowNextProjectionIo } from '../../run-projection.js'
 
 /** 合法 wf-<uuid v4> 形态的确定性 runId（isWorkflowRunId 可过的字面量，非 randomUUID——断言可复现）。 */
 export const RUN_ID_A = 'wf-1b3dfa01-9c31-4e5f-8e6b-6a2f4d5c7a01'
-export const RUN_ID_B = 'wf-2c4efa12-ad42-5f60-9f7c-7b3a5e6d8b12'
+export const RUN_ID_B = 'wf-2c4efa12-ad42-4f60-9f7c-7b3a5e6d8b12'
 /** wf2- 旧格式字面量（裁决④：共存期合法存在，新投影拒入）。 */
 export const LEGACY_WF2_RUN_ID = 'wf2-legacy-format-id'
 

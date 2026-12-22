@@ -132,6 +132,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         // 设置懒加载错误占位态的自关兜底（宿主 AppShell 装配）：占位表面
         // async-error-fallback-overlay 让位后的消费通道，与 SettingsModal window 兜底同档
         'packages/renderer/src/composables/shell/useSettingsErrorEsc.ts': '未收编模态族（错误占位态自关兜底 + 聚合让位）',
+        // 托盘改模型浮卡（popover-content 成员，挂载即开态）：window bubble 自消费 + otherSurfaceYieldsEsc
+        // 让位给上层弹层，pending 中只 preventDefault 不关闭——与 useSettingsErrorEsc 同档
+        'packages/renderer/src/components/panel/workflow-next/WorkflowSetModelPopover.vue': '未收编模态族（浮卡自消费 + popover-content 聚合让位）',
         // 移动壳浮层（独立壳无 key-orchestrator 聚合；Esc 浮层自关语义，不参与桌面编排器聚合）：
         // sheet 收起（含候选 open 态优先关候选的分支）
         'packages/mobile-renderer/src/features/InputOverlay.vue': '移动壳浮层自消费（Esc 收起 sheet，无桌面聚合）',

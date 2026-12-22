@@ -9,12 +9,6 @@
  */
 export default {
   workflowNext: {
-    /** 浮层标题 */
-    title: '工作流（新版）',
-    /** PaneHead meta 运行数 */
-    runCount: '{n} 个运行',
-    /** 关闭按钮 aria-label */
-    close: '关闭',
     /** 列表空态 */
     listEmpty: '暂无工作流运行',
     /** 列表加载失败 */
@@ -67,9 +61,39 @@ export default {
     setModelPlaceholder: '选择模型',
     /** setModel 无可用模型占位 */
     setModelUnavailable: '暂无可用模型',
+    /** 步骤状态词（词表 = STEP_STATUSES 五值） */
+    stepStatus: {
+      running: '运行中',
+      interrupted: '已中断',
+      done: '已完成',
+      failed: '已失败',
+      cancelled: '已取消',
+    },
     /** 步骤列表空态 */
     emptySteps: '暂无步骤',
+    /** run 结果区标签 */
+    resultLabel: '运行结果',
     /** 结果溢出指针文案 */
     resultSpillNote: '结果已无损外置：{ref}',
+    /** 托盘「改模型」双下拉浮卡 */
+    setModelDialog: {
+      title: '切换模型与思考等级',
+      currentModel: '当前生效模型',
+      noModel: '未指定',
+      modelLabel: '模型',
+      levelLabel: '思考等级',
+      modelPlaceholder: '选择模型',
+      searchPlaceholder: '搜索 provider/modelId',
+      levelDefault: '默认',
+      levelDefaultOption: '默认（跟随模型最高可用档）',
+      levelUnsupported: '该模型不支持',
+      levelResetWarn: '新模型不支持「{level}」思考等级，已自动切回默认',
+      modelEmpty: '无匹配模型',
+      hintUnchanged: '尚未改动选择',
+      hintChanged: '确认后立即生效',
+      cancel: '取消',
+      confirm: '确认修改',
+      confirming: '正在修改...',
+    },
   },
 }

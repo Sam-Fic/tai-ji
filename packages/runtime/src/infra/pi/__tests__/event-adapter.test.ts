@@ -1,4 +1,5 @@
-import { setLogReportSink } from '../../../services/session/log-report-router.js';
+import { setLogReportSink, LOG_REPORT_NACK } from '../../../services/session/log-report-router.js';
+import { setWorkflowNextServices } from '../../../services/workflow-next/event-ingestion.js';
 import { EventAdapter, translate, type PiEventClient } from '../event-adapter.js';
 import { stripAnsi } from '../normalize-tool-result.js';
 import { PiAgentEndEvent, PiAgentSettledEvent, PiEntryAppendedEvent, PiHistoryMessage, PiMessageEndEvent, PiMessageUpdateEvent, PiSessionBranchSummaryEntry, PiSessionCompactionEntry, PiSessionCustomEntry, PiSessionCustomMessageEntry, PiSessionLabelEntry, PiSessionMessageEntry, PiTurnStartEvent, type PiEvent, type PiExtensionUiRequestEvent, type PiSessionEntry } from '../pi-protocol.js';
@@ -444,6 +445,42 @@ describe('attach 旁路（路由 + 生效回执）', () => {
     expect(() => emit(reportFrame(validReport()))).not.toThrow()
     expect(responses).toHaveLength(0)
     expect(interpret).not.toHaveBeenCalled()
+  })
+
+  it('workflow-next 域：应用成功回 LOG_REPORT_ACK，丢弃/未应用（services 缺失）回非成功 LOG_REPORT_NACK 且不悬挂', () => {
+    const oldDomainCalls = makeSink(true)
+    const { responses, emit } = makeAdapter()
+    const wfRunId = 'wf-1b3dfa01-9c31-4e5f-8e6b-6a2f4d5c7a01'
+    const wfFrame = (id: string) => reportFrame({
+      domain: 'workflow-next',
+      fileKey: wfRunId,
+      events: [],
+      sessionId: SID_RUN_LOG,
+      emittedAt: 42,
+    }, id)
+
+    try {
+      // 1. services 未装配 → routeLogReport false → 回 LOG_REPORT_NACK（非 LOG_REPORT_ACK）
+      setWorkflowNextServices(null)
+      emit(wfFrame('req-nack'))
+      expect(responses).toHaveLength(1)
+      expect(responses[0]).toEqual({ id: 'req-nack', response: LOG_REPORT_NACK })
+      expect(responses[0]!.response).not.toBe(LOG_REPORT_ACK)
+
+      // 2. 装配后（events 空批次合法 → 应用成功）→ 回 LOG_REPORT_ACK
+      setWorkflowNextServices({
+        projection: { applyEvent: () => true } as never,
+        queries: {} as never,
+        control: {} as never,
+        publish: vi.fn(),
+      })
+      emit(wfFrame('req-ack'))
+      expect(responses[1]).toEqual({ id: 'req-ack', response: LOG_REPORT_ACK })
+      expect(oldDomainCalls).toHaveLength(0) // workflow-next 域未应用也不落旧域 sink
+    } finally {
+      setWorkflowNextServices(null)
+      setLogReportSink(null)
+    }
   })
 })
 describe('坏载荷防御（不抛不 ack 不进翻译）', () => {

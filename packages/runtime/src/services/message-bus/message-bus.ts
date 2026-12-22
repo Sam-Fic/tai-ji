@@ -212,9 +212,11 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   // transient（transient 不入 ring，断连窗口内发出的失败信号会丢）。
   'terminal.writeFailed': 'stream',
   // workflow-next 事件增量帧（B5/G5-3，帧形状 = shared protocol 'workflowNext:event'）：
-  // 低频 run 生命周期事件 + 需可靠送达（断连重连/切回 session 经回放补见）——stream 入 ring。
-  // 消费端按 (sessionId, runId) 持水位、seq 单调幂等去重；丢帧 seq 缺口 → 拉
-  // session.workflowNextEvents 全量重放补齐（redesign §3.1，非回放依赖）。
+  // 低频 run 生命周期事件 + 需可靠送达（断连重连/切回 session 经回放补见）——stream 入 ring
+  //（ring 重放按顶层 message.seq 即 per-session 全局 bus 序号；payload.seq 是 per-run 事件号）。
+  // 现行 renderer 把帧作失效提示按 sessionId 重拉 workflowNextList（服务端 listViews 每次做
+  // 磁盘目录 diff 冷读补缺收敛），不消费 payload.seq 水位；session.workflowNextEvents 保留给
+  // 需要全量原始事件流的消费方。
   'workflowNext:event': 'stream',
   'plugin:uiRequest': 'stream',
   // extension.dialog（pi1-disposition-chat-flow D6 起 dialog 族 wire 类型，SSOT = shared/protocol.ts

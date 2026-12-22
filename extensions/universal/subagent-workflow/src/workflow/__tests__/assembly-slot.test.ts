@@ -12,12 +12,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   _resetWorkflowNextAssemblyForTest,
   getWorkflowNextAssembly,
+  getWorkflowNextService,
   processSlot,
   requireMainSessionId,
   unbindMainSessionId,
 } from "../assembly-slot.ts";
 import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
-import type { WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
+import { WorkflowOpError, type WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
 
 afterEach(() => {
   _resetWorkflowNextAssemblyForTest();
@@ -78,6 +79,29 @@ describe("getWorkflowNextAssembly / requireMainSessionId / unbindMainSessionId",
     expect(() => requireMainSessionId()).toThrow(/root session id not bound/);
     processSlot().assembly = { engine: fakeEngine(), mainSessionId: "sess-2" };
     expect(requireMainSessionId()).toBe("sess-2");
+  });
+
+  it("getWorkflowNextService：缓存同一 WorkflowService 单实例，并把引擎内部错误映射为 WorkflowOpError", async () => {
+    const list = vi.fn(async () => {
+      throw new Error("raw run log store failure");
+    });
+    const engine = { list } as unknown as WorkflowEngine;
+    processSlot().assembly = { engine, mainSessionId: "sess-1" };
+    const first = getWorkflowNextService();
+    const second = getWorkflowNextService();
+    expect(second).toBe(first);
+
+    let thrown: unknown;
+    try {
+      await first.list("sess-1");
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(WorkflowOpError);
+    expect(thrown instanceof Error && "code" in thrown ? String(thrown.code) : "").toBe("corrupt_run_log");
+
+    // engine 引用不变时缓存单实例；显式替换 assembly.engine 后仍返回已缓存 service（随槽生命周期）。
+    expect(getWorkflowNextService()).toBe(first);
   });
 
   it("unbindMainSessionId：解绑后 stale 绑定不可读；未装配时 no-op 不抛", () => {

@@ -15,11 +15,13 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
-import type { WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
+import { WorkflowService, type WorkflowEngine } from "@zhushanwen/subagent-core/workflow";
 
 /** workflow-next 会话装配态（引擎单例 + session_start 绑定的主会话 id）。 */
 export type WorkflowNextAssembly = { // oe-exempt:20261221:framework:域装配态槽形状（单实现常态，reload 保活契约）
   engine: WorkflowEngine;
+  /** 应用层 WorkflowService 缓存（懒建单实例，随 assembly 跨 reload 存活）。 */
+  service?: WorkflowService;
   /** session_start 绑定（requireMainSessionId 用；未绑定 fail-fast）。 */
   mainSessionId: string | undefined;
 };
@@ -82,6 +84,16 @@ export function getWorkflowNextAssembly(): WorkflowNextAssembly {
     );
   }
   return assembly;
+}
+
+/**
+ * 取当前装配的 WorkflowService（懒建并缓存在 assembly 槽内，同引擎恒同一实例）。
+ * 入口统一经 WorkflowService 做参数校验与 mapWorkflowError 错误映射（P1-3）。
+ */
+export function getWorkflowNextService(): WorkflowService {
+  const assembly = getWorkflowNextAssembly();
+  assembly.service ??= new WorkflowService(assembly.engine);
+  return assembly.service;
 }
 
 /** session_shutdown 解绑 mainSessionId：shutdown 后 stale 绑定不得可读（新 session_start 重绑）。 */

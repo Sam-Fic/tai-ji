@@ -10,12 +10,6 @@
  */
 export default {
   workflowNext: {
-    /** Overlay title */
-    title: 'Workflows (next)',
-    /** PaneHead meta run count */
-    runCount: '{n} runs',
-    /** Close button aria-label */
-    close: 'Close',
     /** List empty state */
     listEmpty: 'No workflow runs',
     /** List load failure */
@@ -68,9 +62,39 @@ export default {
     setModelPlaceholder: 'Select a model',
     /** setModel no-available-model placeholder */
     setModelUnavailable: 'No models available',
+    /** Step status labels (vocabulary = STEP_STATUSES five values) */
+    stepStatus: {
+      running: 'Running',
+      interrupted: 'Interrupted',
+      done: 'Done',
+      failed: 'Failed',
+      cancelled: 'Canceled',
+    },
     /** Steps empty state */
     emptySteps: 'No steps',
+    /** Run result section label */
+    resultLabel: 'Result',
     /** Result spill pointer copy */
     resultSpillNote: 'Result spilled losslessly to: {ref}',
+    /** Tray set-model dual-select popover */
+    setModelDialog: {
+      title: 'Switch model and thinking level',
+      currentModel: 'Current model',
+      noModel: 'Not set',
+      modelLabel: 'Model',
+      levelLabel: 'Thinking level',
+      modelPlaceholder: 'Select a model',
+      searchPlaceholder: 'Search provider/modelId',
+      levelDefault: 'Default',
+      levelDefaultOption: 'Default (highest available level for model)',
+      levelUnsupported: 'Not supported by this model',
+      levelResetWarn: 'New model does not support "{level}" thinking level; switched back to default',
+      modelEmpty: 'No matching models',
+      hintUnchanged: 'Selection unchanged',
+      hintChanged: 'Applies immediately on confirm',
+      cancel: 'Cancel',
+      confirm: 'Apply changes',
+      confirming: 'Applying...',
+    },
   },
 }

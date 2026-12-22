@@ -9,7 +9,7 @@
  * - 入口改向桥接（D1）：core coordination.openWorkflow 改向为开 overlay——core headless
  *   不感知 renderer，经 bindWorkflowOverlayOpener 注入（本模块顶层装配；绑定动作在模块
  *   加载时执行，函数体首次执行在用户交互时刻，pinia 已 active）。反查动作（先 runId
- *   精确匹配、后 workflowName / 脚本路径归一匹配取最新）在 findRun 单处执行，数据源 =
+ *   精确匹配、后 workflowName 归一匹配取最新）在 findRun 单处执行，数据源 =
  *   workflow-next store 分区（runsOf(sessionId)）。
  * - session 删除关 overlay（D11⑤）：closeWorkflowVizOverlayForSession 供
  *   useSidebar.deleteSession 编排链经 SessionCleanupHooks.closeWorkflowOverlay 调用
@@ -37,16 +37,13 @@ import { normalizeWorkflowScriptName } from '../run-name'
 
 // ── run 反查（opener 共用的单处实现）──────────────────────────────────────────
 
-/** 脚本路径归一（basename 去扩展名）——spec.scriptSource 为绝对路径，与 name 形参同域比较。 */
-function scriptSourceNameOf(scriptSource: string): string {
-  return normalizeWorkflowScriptName(scriptSource)
-}
-
 /**
  * run 反查（D1 配套小改的执行体）：
  * ① nameOrRunId 先按 runId 精确匹配（托盘行路径，零改动直开）；
- * ② 否则按 workflowName 或 spec.scriptSource 文件名归一匹配——命中多条取末条（= 最新），
- *    照常打开不阻塞。新域视图无 slug 字段（旧域概念），slug 形参保留签名兼容但不再参与判据。
+ * ② 否则按 workflowName 归一匹配——命中多条取末条（= 最新），照常打开不阻塞。
+ *    spec.scriptSource 是脚本源码正文而非文件路径，不做 basename 匹配（代码内 import 路径
+ *    会被 basename 截出任意片段造成误命中/误拒）。新域视图无 slug 字段（旧域概念），slug
+ *    形参保留签名兼容但不再参与判据。
  */
 function findRun(sessionId: string, nameOrRunId: string, slug?: string): WorkflowRunView | undefined {
   void slug
@@ -54,14 +51,11 @@ function findRun(sessionId: string, nameOrRunId: string, slug?: string): Workflo
   const views = useWorkflowNextStore().runsOf(sessionId).value
   const byRunId = views.find((v) => v.runId === nameOrRunId)
   if (byRunId) return byRunId
-  // 名字形态归一（L4 走查发现）：主 agent 调 workflow 工具常传脚本路径（/abs/path/x.js），
-  // workflowName 是 @pi-meta 解析名（可能与文件名不同），spec.scriptSource 是绝对路径——
-  // 两者都经 run-name 归一后比较，路径 / 带扩展名 / bare 三形态互通。
+  // 名字形态归一：nameOrRunId 允许路径 / 带扩展名 / bare 三形态（basename 去扩展名），
+  // 只与 workflowName（@pi-meta 解析名）归一比较，绝不读 scriptSource 源码正文。
   const want = normalizeWorkflowScriptName(nameOrRunId)
   const byName = views.filter(
-    (v) =>
-      normalizeWorkflowScriptName(v.workflowName) === want ||
-      scriptSourceNameOf(v.spec.scriptSource) === want,
+    (v) => normalizeWorkflowScriptName(v.workflowName) === want,
   )
   return byName.length > 0 ? byName[byName.length - 1] : undefined
 }
