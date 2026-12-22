@@ -60,10 +60,10 @@ import { registerMessageManageTool } from "./interface/tool/message-manage-tool.
 // ═══ interface/ 层（tools/commands/tui 合并） ═══
 import { registerSubagentsCommand } from "./interface/command/subagents.ts";
 // [subagent-model-switch U6] /subagent-model 的 RPC 通道消费实现在
-// workflow2/commands.ts 注册（runId 与 recordId 两分支同一 handler，见该文件）；
-// interface/command/subagent-model.ts 的 runSubagentModelRpc 是其 recordId 域单实现。
+// workflow2/commands.ts 注册（runId 与 subagentId 两分支同一 handler，见该文件）；
+// interface/command/subagent-model.ts 的 runSubagentModelRpc 是其 subagentId 域单实现。
 // 此处不得再 registerSubagentModelCommand——pi loader 的 commands.set 是后写覆盖，
-// 双注册会让 recordId 分支（聊天域热切）静默失效。
+// 双注册会让 subagentId 分支（聊天域热切）静默失效。
 // ═══ workflow2 域（合入——引擎装配 + 注册面 + 生命周期挂点） ═══
 import { mountWorkflow2Domain } from "./workflow2/index.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══
@@ -114,9 +114,9 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   // action 转发 runtime MessageManageService）。
   registerMessageManageTool(pi);
   registerSubagentsCommand(pi);
-  // /fork 与 /new 的父级联关闭 handler（record 池 CAS 转终态 + archive + worktree
+  // /fork 与 /new 的父级联关闭 handler（子代理池 CAS 转终态 + archive + worktree
   // 清理）。历史：旧装配点 setupWorkflowDomain 随旧 workflow 域退役后本挂点一度零
-  // importer（/new、/fork 后旧 record 与子进程不再级联关闭），生产入口在此显式接回；
+  // importer（/new、/fork 后旧子代理与子进程不再级联关闭），生产入口在此显式接回；
   // 与 setupModelEvents 同理——事件 handler 必须在 factory 期一次性注册，不要挪进按
   // session 装配的模块。
   setupSubagentsCascadeEvents(pi);

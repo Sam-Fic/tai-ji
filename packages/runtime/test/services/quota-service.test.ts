@@ -291,8 +291,8 @@ describe('QuotaService — configure 持久化（任务 4，A1-5 写侧切换：
 
     expect(result.ok).toBe(false)
     expect(upsertProvider).not.toHaveBeenCalled()
-    // §7.3 改动 2：存在性检查移进 modify 回调后，modify 的锁前 ensureFileExists 会物化
-    // 空的 providers.json（原检查在 modify 之前完全不触文件）——文件被物化但**无该
+    // §7.3 改动 2：存在性检查移进 modify 回调后，modify 的锁前 ensureFileExists 会落盘
+    // 空的 providers.json（原检查在 modify 之前完全不触文件）——文件被落盘但**无该
     // provider 条目**（回调抛 ProviderGoneError → 写入被跳过，僵尸条目未产生）
     expect(existsSync(extrasPath)).toBe(true)
     expect(readExtras('nonexistent')).toBeUndefined()
@@ -317,7 +317,7 @@ describe('QuotaService — configure 持久化（任务 4，A1-5 写侧切换：
     // 在 persist 之后，persist 失败 → cookie 文件与 secrets 目录均不被创建——凭证不再
     // 先于配置落盘，也就不存在「文件不可回滚」的坏状态
     expect(existsSync(join(tmpDir, 'secrets', 'mimo-id-cookie.txt'))).toBe(false)
-    // providers.json 未物化（modify 被 spy 替换，锁前 ensureFileExists 未执行），
+    // providers.json 未落盘（modify 被 spy 替换，锁前 ensureFileExists 未执行），
     // models.json 也不写（寄生字段禁复活）
     expect(existsSync(extrasPath)).toBe(false)
     expect(upsertProvider).not.toHaveBeenCalled()
@@ -904,7 +904,7 @@ describe('QuotaService — U2①: no-credential 显式失败（§7.5 清单 / �
 
 describe('QuotaService — U2②: cookie 空串 = 清除（§7.5 清单 / 改动 2）', () => {
   it('cookie 空串：目标文件存在则删除 + cookieSet=false；文件不存在时幂等成功', async () => {
-    // 防的回归：旧实现 writeCookieSecret(pid, '') 会物化一个空文件且置 cookieSet=true，
+    // 防的回归：旧实现 writeCookieSecret(pid, '') 会落盘一个空文件且置 cookieSet=true，
     // 而读取端 readSecret 把空内容当 null → 「标记说已配置、实际没有」的幽灵态。
     vi.mocked(getProviderConfig).mockImplementation(() => ({
       name: 'test',
@@ -1275,16 +1275,16 @@ describe('QuotaService — U2⑤: credentialSource 落盘继承链（§7.5 分�
     expect(quota?.enabled).toBe(true)
   })
 
-  it('setEnabled 式 payload（其余键缺省）：既存显式 credentialSource 不被覆盖、未设置值不被物化成推断值（继承链）', async () => {
+  it('setEnabled 式 payload（其余键缺省）：既存显式 credentialSource 不被覆盖、未设置值不被固化成推断值（继承链）', async () => {
     // 这里防两个不同的 mutation，各有自己的可证伪基线（不可互相替代）：
     // ① 丢继承链——persist 写成 `credentialSource: payload.credentialSource`：setEnabled 式
     //    payload 的 payload.credentialSource 是 undefined，JSON.stringify 丢键，拨一次开关
     //    就把既存显式值抹掉。场景 A/B 拦截。
-    // ② 写侧推断物化——persist 写成 `payload.credentialSource ?? resolveQuotaCredentialSource(...)`。
+    // ② 写侧推断固化——persist 写成 `payload.credentialSource ?? resolveQuotaCredentialSource(...)`。
     //    注意 resolveQuotaCredentialSource 是**显式值优先**（`quota?.credentialSource ?? …`），
     //    而 `incoming ?? …` 只在 incoming 为 undefined 时触发：因此它**不会覆盖显式值**，
     //    「把显式 'exclusive' 覆盖成推断值」的反例不可达（场景 B 对 ② 不会变红）。真实危害是
-    //    把未设置的字段物化成推断值——setEnabled 式缺省 payload 静默在磁盘写入用户从未选择过
+    //    把未设置的字段固化成推断值——setEnabled 式缺省 payload 静默在磁盘写入用户从未选择过
     //    的来源（违反 D4「开关只写 enabled」与「键缺省 = 继承既存」），且此后该 provider 不再
     //    跟随推断：专属 Key 被清后 apiKeySet 变 false，读侧本应回落 provider，冻结的显式值会
     //    让查询走向 no-credential。场景 C 拦截。
@@ -1321,9 +1321,9 @@ describe('QuotaService — U2⑤: credentialSource 落盘继承链（§7.5 分�
     expect(quotaB?.enabled).toBe(false)
 
     // 场景 C（拦截 ②，唯一可证伪基线）：磁盘未设置 credentialSource + apiKeySet=true →
-    // setEnabled 后仍**不含** credentialSource 键（保持「未设置」= 继承既存，而非物化成
+    // setEnabled 后仍**不含** credentialSource 键（保持「未设置」= 继承既存，而非落盘成
     // 用户没选过的 'exclusive'）。写侧若调 resolveQuotaCredentialSource(current) 补默认：
-    // apiKeySet=true → 物化成 'exclusive' → 键出现 → 本条红。
+    // apiKeySet=true → 落盘成 'exclusive' → 键出现 → 本条红。
     // 前置态直接经 extrasStore.modify 落盘（不经 configure）：让「初始即未设置」这一前提
     // 独立于被测 persist 逻辑——否则 mutation 会先在种子步骤写坏前提，证伪落在前置断言上而
     // 非本条真正要守的 setEnabled 断言（种子的 apiKeySet 值语义同 configure 落盘结果）。
@@ -1464,7 +1464,7 @@ describe('QuotaService — D12: clearProviderState 直调（provider 删除链 q
     const keyPath = join(tmpDir, 'secrets', 'glm-del-apikey.txt')
     mockFetchQuota.mockResolvedValue({ ok: true, data: { label: 'zhipu', wins: [] as never } })
 
-    // ① 经 configure 物化两个 secrets 文件（credentialSource=provider：api-key 形态走
+    // ① 经 configure 落盘两个 secrets 文件（credentialSource=provider：api-key 形态走
     //    resolver 而非专属 key 文件，下一步才能制造 no-credential 失败标记）
     await svc.configure({
       providerId: 'glm-del',
@@ -1507,7 +1507,7 @@ describe('QuotaService — D12: clearProviderState 直调（provider 删除链 q
     expect(mockFetchQuota).toHaveBeenCalledTimes(1)
   })
 
-  it('幂等：provider 无 secrets 文件 / 无内存条目时调用不抛错，且不物化缓存文件', async () => {
+  it('幂等：provider 无 secrets 文件 / 无内存条目时调用不抛错，且不落盘缓存文件', async () => {
     // 防的回归：组合根回填漏挂 / clearProviderState 静默失效（只有 S14 能发现）
     const svc = new QuotaService({
       providerCredentialResolver: makeResolver(),
@@ -1515,7 +1515,7 @@ describe('QuotaService — D12: clearProviderState 直调（provider 删除链 q
       providerExists: () => true,
     })
 
-    // 连调两次：ENOENT 视为成功、removeEntry 无条目跳过写盘（不物化 quota-cache.json）
+    // 连调两次：ENOENT 视为成功、removeEntry 无条目跳过写盘（不落盘 quota-cache.json）
     await expect(svc.clearProviderState('ghost')).resolves.toBeUndefined()
     await expect(svc.clearProviderState('ghost')).resolves.toBeUndefined()
     await new Promise((r) => setImmediate(r))

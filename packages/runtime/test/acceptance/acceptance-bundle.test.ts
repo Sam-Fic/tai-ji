@@ -10,7 +10,7 @@ import type { IProcessManager, IPiEngine } from '../../src/services/ports/pi-eng
 import type { ISessionStore } from '../../src/services/ports/session.js';
 import { type BtwLineRecord, BtwService } from '../../src/services/session/btw-service.js';
 import type { ReplicatedState } from '../../src/services/session/replicated-state.js';
-import type { ModelIdSnapshot, ThinkingLevelSnapshot } from '../../src/services/session/replicated-states.config.js';
+import type { SessionScalarsSnapshot } from '../../src/services/session/replicated-states.config.js';
 import type { ILifecycleSessionOps, ISessionRegisterDeps, IScannerSessionOps } from '../../src/services/session/session-internal.js';
 import { SessionLifecycle } from '../../src/services/session/session-lifecycle.js';
 import { SessionListQueryService } from '../../src/services/session/session-list-query.js';
@@ -387,10 +387,14 @@ function scalarStub<T>(value: T | undefined): ReplicatedState<T> {
 
 
 function liveStatesStub(modelId: string | undefined, thinkingLevel: string | undefined): SessionStateLiveStates {
-  return {
-    modelId: scalarStub<ModelIdSnapshot>(modelId === undefined ? undefined : { modelId }),
-    thinkingLevel: scalarStub<ThinkingLevelSnapshot>(thinkingLevel === undefined ? undefined : { thinkingLevel }),
-  }
+  // message-domain 单快照改造：两标量合成一个 scalars 快照（undefined = 快照未就绪）
+  const snapshot = modelId === undefined && thinkingLevel === undefined
+    ? undefined
+    : {
+        ...(modelId === undefined ? {} : { modelId }),
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+      }
+  return { scalars: scalarStub(snapshot) }
 }
 
 

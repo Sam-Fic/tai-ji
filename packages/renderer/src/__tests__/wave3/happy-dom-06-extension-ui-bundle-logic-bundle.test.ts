@@ -401,15 +401,13 @@ describe('useBtwTabData（use-btw-tab-data 合并节）', () => {
       expect(chat.getMessages(subagentVirtualId('line-alive', 's1'))).toHaveLength(1)
     })
 
-    it('disposeBtwLinePartitions 单入口：agentcall（按线 session id 挂名）+ 两 store 记录分区 + 二次调用幂等', () => {
+    it('disposeBtwLinePartitions 单入口：派生 subagent 键 + 两 store 记录分区 + 二次调用幂等', () => {
       const chat = useChatStore()
       const workflow = useWorkflowStore()
       const subagent = useSubagentStore()
       const vid = 'line-y' // 线 session id（W4a 后 = pi 真实 id）
       chat.setMessages(vid, [msg('l')])
       chat.setMessages(subagentVirtualId('line-y', 's2'), [msg('d')])
-      chat.setMessages('agentcall:acs-y', [msg('ac')])
-      workflow.registerAgentCall(vid, 'agentcall:acs-y')
       subagent.applyRecords(vid, [{
         sessionFile: null, agent: 'a', slug: 's', task: 't', status: 'idle', subagentId: 's2',
       }])
@@ -421,14 +419,11 @@ describe('useBtwTabData（use-btw-tab-data 合并节）', () => {
       // 前置：seed 生效（防假绿）
       expect(subagent.recordsOf(vid).value).toHaveLength(1)
       expect(workflow.recordsOf(vid).value).toHaveLength(1)
-      expect(workflow.getAgentCallVirtualIdsByMain(vid)).toEqual(['agentcall:acs-y'])
 
       disposeBtwLinePartitions(vid)
 
       expect(chat.getMessages(vid)).toHaveLength(0)
       expect(chat.getMessages(subagentVirtualId('line-y', 's2'))).toHaveLength(0)
-      expect(chat.getMessages('agentcall:acs-y')).toHaveLength(0) // D9 清理两半边·agentcall
-      expect(workflow.getAgentCallVirtualIdsByMain(vid)).toEqual([])
       expect(subagent.recordsOf(vid).value).toHaveLength(0)
       expect(workflow.recordsOf(vid).value).toHaveLength(0)
 

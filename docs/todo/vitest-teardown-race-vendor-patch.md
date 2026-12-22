@@ -4,7 +4,7 @@
 
 ## 症状
 
-全仓 `pnpm test` 间歇出现「**全绿 + exit 1**」：每个包 Test Files / Tests 全 passed，机器判读却拿到非零退出码。2026-10-03 实测约 12%／轮（20 轮验证期间命中多次），归属文件每轮漂移（`record-store-cache.test.ts`、其他文件轮转），排查时极易误判为「某用例坏了」。
+全仓 `pnpm test` 间歇出现「**全绿 + exit 1**」：每个包 Test Files / Tests 全 passed，机器判读却拿到非零退出码。2026-10-03 实测约 12%／轮（20 轮验证期间命中多次），归属文件每轮漂移（`subagent-store-cache.test.ts`、其他文件轮转），排查时极易误判为「某用例坏了」。
 
 ## 根因
 

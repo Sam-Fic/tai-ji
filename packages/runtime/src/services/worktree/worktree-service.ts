@@ -106,7 +106,7 @@ const HOME_PREFIX_SLICE_START = 2
 const DIR_HASH_SUFFIX_LENGTH = 6
 /**
  * 失败日志里 stderr 的落盘长度帽（保留**尾部**——错误原因在输出末尾，如 pnpm 的
- * Failure reason 块）。对齐 crash-journal detailDigest 的 2KB 帽；完整 stderr 已随
+ * Failure reason 块）。对齐 crash-log detailDigest 的 2KB 帽；完整 stderr 已随
  * error envelope 进前端 error 态，日志只需可 grep 的根因尾部。
  */
 const STDERR_LOG_TAIL_LENGTH = 2048

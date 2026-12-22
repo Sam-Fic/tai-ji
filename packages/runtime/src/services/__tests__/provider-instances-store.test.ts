@@ -55,7 +55,7 @@ afterEach(() => {
 })
 
 describe('ProviderInstancesStore', () => {
-  it('空文件（不存在）读为空 + 非损坏 + 不物化文件', () => {
+  it('空文件（不存在）读为空 + 非损坏 + 不落盘文件', () => {
     expect(store.listSync()).toEqual([])
     expect(store.isCorruptedSync()).toBe(false)
     expect(existsSync(filePath)).toBe(false)
@@ -101,7 +101,7 @@ describe('ProviderInstancesStore', () => {
 
   it('文件权限 0600（写路径 ensure + 原子写双施）', async () => {
     await store.add({ ...baseInstance, apiKey: 'sk-test' })
-    // ensureFileExists 物化（锁前）与 writeFileAtomic（rename + chmod）后均应 0600
+    // ensureFileExists 落盘（锁前）与 writeFileAtomic（rename + chmod）后均应 0600
     expect(statSync(filePath).mode & 0o777).toBe(0o600)
     const store2 = new ProviderInstancesStore(join(dir, 'nested', 'pinst.json'))
     await store2.add({ ...baseInstance })
@@ -362,7 +362,7 @@ describe('ProviderInstancesStore', () => {
     )
   })
 
-  it('构造时目录尚不存在：无残留可回收，不物化任何文件', () => {
+  it('构造时目录尚不存在：无残留可回收，不落盘任何文件', () => {
     const nested = join(dir, 'nested', 'provider-instances.json')
     const { lines } = captureWarn(() => new ProviderInstancesStore(nested).listSync())
     expect(lines).toEqual([])
@@ -426,7 +426,7 @@ describe('ProviderInstancesStore runIfIdNotInstance（通用写通道占用裁�
     expect(existsSync(`${filePath}.lock`)).toBe(false)
   })
 
-  it('id 未被实例占用 → write 执行并透传结果；不物化实例文件，锁目录用后即删', async () => {
+  it('id 未被实例占用 → write 执行并透传结果；不落盘实例文件，锁目录用后即删', async () => {
     const write = vi.fn(async () => 'written')
     await expect(store.runIfIdNotInstance('openai', write)).resolves.toBe('written')
     expect(write).toHaveBeenCalledTimes(1)
@@ -798,16 +798,16 @@ describe('ProviderInstancesStore 锁冲突回执', () => {
 // ── 删除中断登记（恢复记录）：实例文件同目录的旁挂文件，记「清理步还欠哪些」 ──
 
 describe('ProviderInstancesStore 删除中断登记（恢复记录）', () => {
-  const journalPath = (): string => `${filePath}.delete-pending.json`
-  const modeOf = (): string => (statSync(journalPath()).mode & 0o777).toString(8)
+  const runLogPath = (): string => `${filePath}.delete-pending.json`
+  const modeOf = (): string => (statSync(runLogPath()).mode & 0o777).toString(8)
   const firstInstanceRecord = { id: 'anthropic', firstInstance: true, oldDefault: { provider: 'anthropic', modelId: 'claude-sonnet-4-5' } }
 
-  it('无登记：读为空数组、零告警、不物化文件；清除不存在的登记同样不物化', () => {
+  it('无登记：读为空数组、零告警、不落盘文件；清除不存在的登记同样不落盘', () => {
     const { result, lines } = captureWarn(() => store.listInterruptedDeletes())
     expect(result).toEqual([])
     expect(lines).toEqual([])
     store.clearInterruptedDelete('anthropic-2')
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
   })
 
   it('登记落盘 → 回读同值（同目录旁挂文件、0600、只含 id 与 default 基准不含凭据）；同 id 覆盖、多 id 并存；清除末条即删文件', () => {
@@ -817,10 +817,10 @@ describe('ProviderInstancesStore 删除中断登记（恢复记录）', () => {
       store.recordInterruptedDelete(secondRecord)
     })
     expect(lines).toEqual([])
-    expect(journalPath()).toBe(join(dir, 'provider-instances.json.delete-pending.json'))
+    expect(runLogPath()).toBe(join(dir, 'provider-instances.json.delete-pending.json'))
     expect(modeOf()).toBe('600')
-    expect(JSON.parse(readFileSync(journalPath(), 'utf-8'))).toEqual({ version: 1, deletes: [firstInstanceRecord, secondRecord] })
-    expect(readFileSync(journalPath(), 'utf-8')).not.toContain('apiKey')
+    expect(JSON.parse(readFileSync(runLogPath(), 'utf-8'))).toEqual({ version: 1, deletes: [firstInstanceRecord, secondRecord] })
+    expect(readFileSync(runLogPath(), 'utf-8')).not.toContain('apiKey')
 
     // 同 id 覆盖（首删与续删失败登记的是同一条删除）
     const secondResumed = { ...secondRecord, oldDefault: { provider: 'anthropic-2', modelId: 'claude-fable-5' } }
@@ -830,21 +830,21 @@ describe('ProviderInstancesStore 删除中断登记（恢复记录）', () => {
     store.clearInterruptedDelete('anthropic')
     expect(store.listInterruptedDeletes()).toEqual([secondResumed])
     store.clearInterruptedDelete('anthropic-2')
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
     expect(tmpLeftovers()).toEqual([])
   })
 
   it('损坏（非法 JSON / 形态不符）→ 按无登记处理 + 告警带路径、原因与恢复动作；之后的新登记可落盘（恢复记录可用）', () => {
-    writePrivate(journalPath(), '{"version":1,"deletes":[{"id":"anthropic-2","firstInstance":"yes","oldDefault":null}]}')
+    writePrivate(runLogPath(), '{"version":1,"deletes":[{"id":"anthropic-2","firstInstance":"yes","oldDefault":null}]}')
     const shape = captureWarn(() => store.listInterruptedDeletes())
     expect(shape.result).toEqual([])
     expect(shape.lines).toHaveLength(1)
     expect(shape.lines[0]).toContain('删除中断登记损坏')
     expect(shape.lines[0]).toContain('deletes[0] firstInstance must be a boolean')
     expect(shape.lines[0]).toContain('不会自动续删')
-    expect(shape.lines[0]).toContain(journalPath())
+    expect(shape.lines[0]).toContain(runLogPath())
 
-    writePrivate(journalPath(), '{"version":1,"deletes":[{')
+    writePrivate(runLogPath(), '{"version":1,"deletes":[{')
     const illegal = captureWarn(() => store.listInterruptedDeletes())
     expect(illegal.result).toEqual([])
     expect(illegal.lines[0]).toContain('非法 JSON')
@@ -859,16 +859,16 @@ describe('ProviderInstancesStore 删除中断登记（恢复记录）', () => {
   })
 
   it('路径被目录占位 → 读侧按无登记处理 + 告警；登记写不下即上抛（登记先于删除链 ① 写就，写不下登记删除不得开始）；清除仍只告警（登记留在盘上只会多跑一遍幂等清理）', () => {
-    mkdirSync(journalPath())
+    mkdirSync(runLogPath())
     const read = captureWarn(() => store.listInterruptedDeletes())
     expect(read.result).toEqual([])
-    expect(read.lines.some(line => line.includes('删除中断登记不可读') && line.includes('目录') && line.includes(journalPath()))).toBe(true)
+    expect(read.lines.some(line => line.includes('删除中断登记不可读') && line.includes('目录') && line.includes(runLogPath()))).toBe(true)
     expect(() => store.recordInterruptedDelete(firstInstanceRecord)).toThrow(
       /删除中断登记落盘失败（EISDIR（目标是目录）），删除未开始。恢复：/,
     )
-    expect(statSync(journalPath()).isDirectory()).toBe(true)
+    expect(statSync(runLogPath()).isDirectory()).toBe(true)
     const clear = captureWarn(() => store.clearInterruptedDelete('anthropic'))
-    expect(statSync(journalPath()).isDirectory()).toBe(true)
+    expect(statSync(runLogPath()).isDirectory()).toBe(true)
     expect(clear.lines.filter(line => line.includes('删除中断登记清除失败'))).toHaveLength(1)
     expect(tmpLeftovers()).toEqual([])
   })
@@ -884,13 +884,13 @@ describe('ProviderInstancesStore 删除中断登记（恢复记录）', () => {
       rename.mockRestore()
     }
     expect(originalRename).toBeInstanceOf(Function)
-    expect(existsSync(journalPath())).toBe(false)
+    expect(existsSync(runLogPath())).toBe(false)
     expect(tmpLeftovers()).toEqual([])
   })
 
   it('构造时回收登记文件 tmp 家族的崩溃残留（不含凭据：告警文案不提明文凭据）；写方仍活的在途 tmp 不动', () => {
-    const staleDeadWriter = `${journalPath()}.tmp-${NO_SUCH_PID}-0123456789ab`
-    const inFlightOwnProcess = `${journalPath()}.tmp-${process.pid}-0123456789ab`
+    const staleDeadWriter = `${runLogPath()}.tmp-${NO_SUCH_PID}-0123456789ab`
+    const inFlightOwnProcess = `${runLogPath()}.tmp-${process.pid}-0123456789ab`
     writeFileSync(staleDeadWriter, '{}')
     writeFileSync(inFlightOwnProcess, '{}')
 

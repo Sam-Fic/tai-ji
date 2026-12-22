@@ -16,7 +16,7 @@ import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
 /** 每节固定开销行数（标题 1 + 节前空行 1 + 节尾空行 1——meta 行数另计）。 */
 const SECTION_FIXED_LINES = 3;
 
-/** 交付文件权限（0o600：会话树内容不跟 umask 放宽，与 spill/journal-store 同款）。 */
+/** 交付文件权限（0o600：会话树内容不跟 umask 放宽，与 spill/run-log-store 同款）。 */
 const RESULT_FILE_MODE = 0o600;
 
 /** 交付文件名形态（唯一命名点）：`subagent-group-<groupId>-<n>.md`。
@@ -25,7 +25,7 @@ export function groupResultFileName(groupId: string, delivery: number): string {
   return `subagent-group-${groupId}-${delivery}.md`;
 }
 
-/** 交付文件绝对路径。artifactsDir = sessionArtifactsDir(rootSessionId)。 */
+/** 交付文件绝对路径。artifactsDir = sessionArtifactsDir(mainSessionId)。 */
 export function groupResultFilePath(artifactsDir: string, groupId: string, delivery: number): string {
   return join(artifactsDir, groupResultFileName(groupId, delivery));
 }
@@ -40,12 +40,12 @@ export interface GroupResultFileMember { // oe-exempt:20261214:framework:交付�
   /** 成员三态（ok / failed / cancelled——与通知 details.members[].status 同源同值）。 */
   status: "ok" | "failed" | "cancelled";
   stopReason?: string;
-  epoch: number;
-  round: number;
+  reopenGeneration: number;
+  turn: number;
   startedAt?: number;
   endedAt?: number;
   /**
-   * 回合落定时点（record.lastRound.settledAt 透传——两态模型的收终事实，D17）。
+   * 回合落定时点（record.lastTurn.settledAt 透传——两态模型的收终事实，D17）。
    * undefined = 无已落定回合（零回合成员被中断）/ 旧数据。
    */
   settledAt?: number;
@@ -60,7 +60,7 @@ export interface GroupResultFileInput { // oe-exempt:20261214:framework:文件�
   groupId: string;
   /** 交付序号（账本条数派生，1 起）。 */
   delivery: number;
-  /** 派发者身份（根层 "root"，否则派发 record id）。 */
+  /** 派发者身份（根层 "root"，否则派发子代理 id）。 */
   dispatcher: string;
   members: GroupResultFileMember[];
 }
@@ -105,7 +105,7 @@ export function buildGroupResultFile(input: GroupResultFileInput): GroupResultFi
     const chars = member.body.length;
     // durationMs 两态语义（conformance D17）：有收终事实（legacy 终态 endedAt 或
     // 回合落定 settledAt）且 ≥ startedAt 才出数字——不产估算；否则输出 open（两态
-    // 模型无终态冻结、duration 语义保持 running 起算——settleRound「endedAt 不写」
+    // 模型无终态冻结、duration 语义保持 running 起算——settleTurn「endedAt 不写」
     // 同款口径；此前恒 ? 的死字段由此变回真事实字段）。
     const endAt = member.endedAt ?? member.settledAt;
     const durationMs =
@@ -114,7 +114,7 @@ export function buildGroupResultFile(input: GroupResultFileInput): GroupResultFi
         : "open";
     const title = `## [${member.index}] ${member.slug} — ${member.agent} — ${memberStatusWord(member)} — ${chars} chars — lines 0-0`;
     const meta: string[] = [
-      `- subagentId: ${member.subagentId}   epoch/round: ${member.epoch}/${member.round}`,
+      `- subagentId: ${member.subagentId}   generation/turn: ${member.reopenGeneration}/${member.turn}`,
       `- model: ${member.model ?? "(none)"}   durationMs: ${durationMs}   status: ${member.status}${member.sessionFile ? `   sessionFile: ${member.sessionFile}` : ""}`,
     ];
     if (member.error !== undefined) meta.push(`- error: ${escapeMetaLine(member.error)}`);

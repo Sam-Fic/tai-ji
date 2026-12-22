@@ -242,96 +242,6 @@ export function parseRespawnNoticeVariant(details: unknown): PiRespawnNoticeVari
 }
 
 /**
- * uuid 字符结构单点（8-4-4-4-12 hex）：下方三个标记正则形态（MSG_ID_TAG_RE /
- * MSG_ID_TAG_BARE_RE / BARE_UUID_RE）的 uuid 段全部由本串构造——uuid 模式段禁止在
- * 本仓他处手写（[MF-1-11]；PS-26 探针锁定全仓单处手写体，msg-id-mapper extension
- * 的同构正则属「extension 独立发布不依赖 shared」登记豁免，不在收敛面）。
- *
- * 导出给「只认 renderer 气泡 id（uuid 形态）、不认内核收养 id」的提取方组合
- * （skill-notice-publisher 的气泡锚定 clientUuid——收养 id 无本地气泡，锚定无意义），
- * 段本体仍单点。
- */
-export const MSG_ID_UUID_SEGMENT = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-
-/**
- * 消息身份 clientUuid 全串锚定正则（`u-<uuid>` 严格小写 8-4-4-4-12，不带 i 旗标）。
- * 合法集 = core 发号器输出集（produce = judge 契约对）：uuid 段与 MSG_ID_UUID_SEGMENT
- * 单点同源；大写 hex 不是任何产生方的输出，接受它等于给同一身份开第二种拼写。
- * 不导出（R1-14 wave-3 卫生，对齐 P-07-5「全仓零外部引用不导出」同一标准）：生产消费面
- * 全部经下方谓词 isMessageClientUuid（导出单点），正则是谓词私有实现细节。
- */
-const MESSAGE_CLIENT_UUID_RE = new RegExp(`^u-${MSG_ID_UUID_SEGMENT}$`)
-
-/**
- * 消息身份 clientUuid 谓词（P-06-03 wave-2.5）：`u-<uuid>` 形态判定单点。消费方 =
- * runtime WS handler 三个签发入口（message.send / delivery.submit / session.editAndResend
- * 的 clientUuid）与 session.writeSegments 的 entry.clientUuid（sidecar 主键，同域）——
- * wire 层 fail-closed 校验，把「任意串成为内核条目 id 与出站标记身份」的边界关死；
- * 不套用到查找入口（delivery.cancel/peek/edit/resync）与定位入参 targetId（内核收养 id
- * `m-` 形态与 pi entryId 两空间是 ADR-0076 的设计前提，形态分派归 locateTarget）。
- */
-export function isMessageClientUuid(value: unknown): value is string {
-  return typeof value === 'string' && MESSAGE_CLIENT_UUID_RE.test(value)
-}
-
-/**
- * 内核收养条目 id 段（`m-<token>-<n>`，runtime registry 对无 clientUuid 提交生成的
- * 收养形态；与 session-delivery-registry DELIVERY_MARKER_ID_RE 的 `m-` 分支同构）。
- * 两个标记正则的身份段 = uuid 段 | 收养段——缺收养段时（2026-10-03 D3 验收 A8 归因，
- * 探针实证）外部 message.send 无 clientUuid 提交的回执标记在消费端构造性 miss：
- * runtime 侧派生视图正常转 delivered，前端 user-delivery ① 命中不了条目 → 观看端 live
- * 无人入流（live ≠ reload）。ADR-0077 严格/宽松二分在消费端补齐宽松半边。
- */
-export const MSG_ID_ADOPTED_SEGMENT = 'm-[0-9a-z]+-[0-9a-z]+'
-
-/** 标记身份段（uuid 形态 | 内核收养形态），MSG_ID_TAG_RE / MSG_ID_TAG_BARE_RE 共用。 */
-const MSG_ID_IDENTITY_SEGMENT = `(${MSG_ID_UUID_SEGMENT}|${MSG_ID_ADOPTED_SEGMENT})`
-
-/**
- * 投递身份标记正则（`<!--taiji:msg:<uuid>-->` 全文匹配 SSOT，双形态）：
- * `u-<uuid>`（renderer 气泡 id 写侧，msg-id-mapper TAG_MATCH 同构）与裸 `<uuid>`
- * （内核出站标记形态，刻意不被 msg-id-mapper 剥离——出站身份必须存活进 transcript
- * 供送达回执匹配）。两形态指向同一 clientUuid，回归期（renderer 拼 u- 形态 + 内核
- * 追加裸形态）首个命中即正确值。
- *
- * 捕获组：1 = 可选 `u-` 前缀；2 = 身份段（uuid 或内核收养 `m-` 形态，见
- * MSG_ID_ADOPTED_SEGMENT）。i 旗标 + 小写字符类等价覆盖大写十六进制，消费方统一
- * toLowerCase 归一。无 /g 无 lastIndex 状态，模块级单例可安全跨消费方共享。
- * （收敛自 core user-delivery.ts 与 runtime skill-notice-publisher.ts 两份已漂移手写体。）
- */
-export const MSG_ID_TAG_RE = new RegExp(`<!--taiji:msg:(u-)?${MSG_ID_IDENTITY_SEGMENT}-->`, 'i')
-
-/**
- * 裸形态标记正则（双形态中只认裸身份段，DEFER 判定专用——**不是投递身份判定
- * 正则**，后者 = runtime session-delivery-registry 的 DELIVERY_MARKER_ID_RE，其
- * `m-` 收养分支与本正则的身份段同源同构）。捕获组 1 = 裸身份段。
- *
- * 消费方（core apply-entry-convert 的 DEFER_FLUSH_MARKER_RE 面 / runtime
- * entry-tree-builder 的 deferId 提取）一律 import 本常量：身份段与 MSG_ID_TAG_RE
- * 同源（MSG_ID_IDENTITY_SEGMENT 单点），无独立派生器、无双侧同步纪律。
- * id 空间互斥语义：uuid 字符集不含字母 u，结构上不命中 `u-` 前缀标记（反之 TAG_MATCH
- * 的 u- 分支不命中裸标记）——锚定 PS-26 探针行为断言。
- */
-export const MSG_ID_TAG_BARE_RE = new RegExp(`<!--taiji:msg:${MSG_ID_IDENTITY_SEGMENT}-->`, 'i')
-
-/**
- * 裸 uuid 全串锚定正则（8-4-4-4-12 hex，i 旗标）。消费方 = runtime revoke-orchestrator
- * 的 targetId 形态分派（撤回 U8 保留原 id 子形态锚）：与 pi entryId 的 8 位 hex 形态构造性
- * 区分（无连字符不匹配）。uuid 结构与 MSG_ID_TAG_RE 同源（MSG_ID_UUID_SEGMENT 单点），
- * 禁单侧漂移。
- */
-export const BARE_UUID_RE = new RegExp(`^${MSG_ID_UUID_SEGMENT}$`, 'i')
-
-/**
- * 出站投递标记字面量唯一构造点（`<!--taiji:msg:<裸 id>-->`，msg-pipeline-debloat D5-6）。
- * 内核尾附（withDeliveryMarker）、对账 needle、尾附锚文末判定等消费方统一经本函数构造，
- * 禁手拼字面量。入参 = 裸 id 形态（`u-` 前缀由调用方先剥——runtime bareMarkerId）。
- */
-export function markerLiteral(bareId: string): string {
-  return `<!--taiji:msg:${bareId}-->`
-}
-
-/**
  * sendMessage 回执 reason 词表单点（msg-pipeline-debloat D4-6：原 runtime
  * message-dispatcher / interfaces / session-api / session-service 与 plugin-sdk 五处
  * 手写词表收敛至此，消费方一律 import 本类型）。
@@ -564,25 +474,31 @@ export interface BgNotifyRecord {
    *  packages/subagent-core/src/execution/assembly/types.ts 的 SubagentClosedReason。 */
   closedReason?: string
   /**
-   * 终态三态对外语义（仅 closed 通知携带；running 轮次通知语义上无 outcome，缺省）。
-   * 写侧在 notify() 派生边界物化（closed 缺省时按 closedReason+error 派生）——消费侧
+   * 终态三态对外语义（仅 closed 通知携带；running 轮次通知语义上无终局，缺省）。
+   * 写侧在 notify() 派生边界定值（closed 缺省时按 closedReason+error 派生）——消费侧
    * 读本字段即得一等成败判定，无需自行从 closedReason 派生。
+   * [Batch B-2 改名] wire 键 outcome → turnOutcome；旧 details 的 outcome 键由
+   * parseBgNotifyDetails 归一兼容读。
    */
-  outcome?: 'completed' | 'failed' | 'cancelled'
-  /** 对话轮次计数（仅 running 轮次通知有意义，非轮次通知恒定）。dedup key 按 id:round 去重。 */
-  round?: number
+  turnOutcome?: 'completed' | 'failed' | 'cancelled'
+  /** 对话轮次计数（仅 running 轮次通知有意义，非轮次通知恒定）。dedup key 按 id:round 去重。
+   * [Batch B-3 改名] wire 键 round → turn（旧键归一兼容读）。 */
+  turn?: number
   /**
-   * 通知身份键（写侧 notify() 派生边界物化 = 去重/回执匹配键：`id` / `id:round`，
+   * 通知身份键（写侧 notify() 派生边界定值 = 去重/回执匹配键：`id` / `id:round`，
    * 世代 epoch>0 扩为 `id:epoch:round`）。凭此可跨进程识别「同一条通知的重复注入」；
    * 只进 details 不进 LLM 文案。
    */
   notifyId?: string
-  /** 当前 producer 的会话指针、世代与轮收条事实；旧记录可缺省。 */
+  /** 当前 producer 的会话指针、世代与轮回执事实；旧记录可缺省。 */
   sessionFile?: string
-  epoch?: number
+  /** [Batch C-5 改名] wire 键 epoch → reopenGeneration（旧 epoch 键读侧忽略）。 */
+  reopenGeneration?: number
   dedupKey?: string
-  totalRounds?: number
-  lastRoundFailure?: {
+  /** [Batch B-3 改名] wire 键 totalRounds → totalTurns（旧键归一兼容读）。 */
+  totalTurns?: number
+  /** [Batch B-3 改名] wire 键 lastRoundFailure → lastTurnFailure（旧键归一兼容读）。 */
+  lastTurnFailure?: {
     class: 'provider' | 'harness' | 'agent' | 'user' | 'engine'
     kind: string
     retryable: boolean | 'conditional'
@@ -590,8 +506,8 @@ export interface BgNotifyRecord {
     raw: string
     budget?: { used: number; limit: number }
   }
-  lastRoundStopReason?: 'stop' | 'error' | 'aborted'
-  lastRoundDisposition?: 'started' | 'queued' | 'handled'
+  lastTurnStopReason?: 'stop' | 'error' | 'aborted'
+  lastTurnDisposition?: 'started' | 'queued' | 'handled'
 }
 
 /**
@@ -694,22 +610,34 @@ function stringFieldWriter(field: 'model' | 'result' | 'error' | 'patchFile' | '
   }
 }
 
-function numberFieldWriter(field: 'endedAt' | 'round' | 'epoch' | 'totalRounds'): RecordFieldWriter {
+function numberFieldWriter(field: 'endedAt' | 'turn' | 'reopenGeneration' | 'totalTurns'): RecordFieldWriter {
   return (record, d) => {
     const value = asRecordNumber(d[field])
     if (value !== null) record[field] = value
   }
 }
 
-/** outcome 字面量校验：=== 链与 BgNotifyRecord.outcome 联合逐一对齐（终态三态），非法值 → null */
-function asBgNotifyOutcome(v: unknown): BgNotifyRecord['outcome'] | null {
+/** turnOutcome 字面量校验：=== 链与 BgNotifyRecord.turnOutcome 联合逐一对齐（终态三态），非法值 → null */
+function asBgNotifyTurnOutcome(v: unknown): BgNotifyRecord['turnOutcome'] | null {
   return v === 'completed' || v === 'failed' || v === 'cancelled' ? v : null
 }
 
-/** outcome 专用 writer：字面量联合不落宽 string（与 status 校验同款 === 链范式） */
-function outcomeFieldWriter(record: BgNotifyRecord, d: Record<string, unknown>): void {
-  const value = asBgNotifyOutcome(d.outcome)
-  if (value !== null) record.outcome = value
+/** turnOutcome 专用 writer（[Batch B-2] 旧键 outcome 归一兼容读 + 新键 turnOutcome）：
+ * 字面量联合不落宽 string（与 status 校验同款 === 链范式） */
+function turnOutcomeFieldWriter(record: BgNotifyRecord, d: Record<string, unknown>): void {
+  const value = asBgNotifyTurnOutcome(d.turnOutcome ?? d.outcome)
+  if (value !== null) record.turnOutcome = value
+}
+
+/** round 族改名字段的旧键归一 writer（[Batch B-3] turn/totalTurns 读旧键回落）。 */
+function renamedNumberFieldWriter(
+  field: 'turn' | 'totalTurns',
+  legacyField: 'round' | 'totalRounds',
+): RecordFieldWriter {
+  return (record, d) => {
+    const value = asRecordNumber(d[field] ?? d[legacyField])
+    if (value !== null) record[field] = value
+  }
 }
 
 /** 可选字段拷贝表：数组顺序 = record 属性写入顺序（JSON.stringify 序列化依赖属性序，重排即 WS 帧/落盘字节漂移） */
@@ -720,17 +648,23 @@ const OPTIONAL_RECORD_FIELD_WRITERS: ReadonlyArray<RecordFieldWriter> = [
   numberFieldWriter('endedAt'),
   stringFieldWriter('patchFile'),
   stringFieldWriter('closedReason'),
-  outcomeFieldWriter,
-  numberFieldWriter('round'),
+  turnOutcomeFieldWriter,
+  renamedNumberFieldWriter('turn', 'round'),
   stringFieldWriter('notifyId'),
   stringFieldWriter('sessionFile'),
-  numberFieldWriter('epoch'),
+  // 世代：[Batch C-5] 只读新键 reopenGeneration（旧 details 的 epoch 键读侧忽略——
+  // 世代归 0 语义，裁决登记见 subagent-domain-naming.md C-5）。
+  numberFieldWriter('reopenGeneration'),
   stringFieldWriter('dedupKey'),
-  numberFieldWriter('totalRounds'),
+  renamedNumberFieldWriter('totalTurns', 'totalRounds'),
   (record, d) => {
-    if (d.lastRoundFailure !== undefined) record.lastRoundFailure = d.lastRoundFailure as BgNotifyRecord['lastRoundFailure']
-    if (d.lastRoundStopReason !== undefined) record.lastRoundStopReason = d.lastRoundStopReason as BgNotifyRecord['lastRoundStopReason']
-    if (d.lastRoundDisposition !== undefined) record.lastRoundDisposition = d.lastRoundDisposition as BgNotifyRecord['lastRoundDisposition']
+    if (d.lastTurnFailure !== undefined) record.lastTurnFailure = d.lastTurnFailure as BgNotifyRecord['lastTurnFailure']
+    if (d.lastTurnStopReason !== undefined) record.lastTurnStopReason = d.lastTurnStopReason as BgNotifyRecord['lastTurnStopReason']
+    if (d.lastTurnDisposition !== undefined) record.lastTurnDisposition = d.lastTurnDisposition as BgNotifyRecord['lastTurnDisposition']
+    // [Batch B-3 改名兼容读] 旧键 lastRoundFailure/lastRoundStopReason/lastRoundDisposition 回落。
+    if (d.lastTurnFailure === undefined && d.lastRoundFailure !== undefined) record.lastTurnFailure = d.lastRoundFailure as BgNotifyRecord['lastTurnFailure']
+    if (d.lastTurnStopReason === undefined && d.lastRoundStopReason !== undefined) record.lastTurnStopReason = d.lastRoundStopReason as BgNotifyRecord['lastTurnStopReason']
+    if (d.lastTurnDisposition === undefined && d.lastRoundDisposition !== undefined) record.lastTurnDisposition = d.lastRoundDisposition as BgNotifyRecord['lastTurnDisposition']
   },
 ]
 
@@ -987,8 +921,9 @@ export interface SubagentGroupNotifyMember {
   agent: string
   status: 'ok' | 'failed' | 'cancelled'
   stopReason?: string
-  epoch: number
-  round: number
+  /** [Batch C-5/B-3 改名] 组交付成员世代 / 回合（契约 = subagent-group-notify 新键）。 */
+  reopenGeneration: number
+  turn: number
   chars: number
   lineStart: number
   lineEnd: number
@@ -1023,16 +958,17 @@ function asGroupNotifyMemberStatus(v: unknown): SubagentGroupNotifyMember['statu
   return v === 'ok' || v === 'failed' || v === 'cancelled' ? v : null
 }
 
-/** 成员必需数值段（epoch/round/chars/lineStart/lineEnd/index）——任一缺失即 null。 */
+/** 成员必需数值段（世代/回合/chars/lineStart/lineEnd/index）——任一缺失即 null。 */
 function groupNotifyMemberNumbers(m: Record<string, unknown>) {
-  const epoch = asRecordNumber(m.epoch)
-  const round = asRecordNumber(m.round)
+  // [Batch C-5/B-3 兼容读] 旧落盘通知的世代/回合键写作 epoch/round：新键优先、旧键回落。
+  const reopenGeneration = asRecordNumber(m.reopenGeneration) ?? asRecordNumber(m.epoch)
+  const turn = asRecordNumber(m.turn) ?? asRecordNumber(m.round)
   const chars = asRecordNumber(m.chars)
   const lineStart = asRecordNumber(m.lineStart)
   const lineEnd = asRecordNumber(m.lineEnd)
   const index = asRecordNumber(m.index)
-  if (epoch === null || round === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
-  return { epoch, round, chars, lineStart, lineEnd, index }
+  if (reopenGeneration === null || turn === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
+  return { reopenGeneration, turn, chars, lineStart, lineEnd, index }
 }
 
 /** 单成员防御解析（必需段缺失/类型异常 → null，整帧随之判 null）。 */
@@ -1054,8 +990,8 @@ function parseSubagentGroupNotifyMember(raw: unknown): SubagentGroupNotifyMember
     slug,
     agent,
     status,
-    epoch: numbers.epoch,
-    round: numbers.round,
+    reopenGeneration: numbers.reopenGeneration,
+    turn: numbers.turn,
     chars: numbers.chars,
     lineStart: numbers.lineStart,
     lineEnd: numbers.lineEnd,

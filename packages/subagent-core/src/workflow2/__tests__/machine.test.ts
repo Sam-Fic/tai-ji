@@ -11,7 +11,7 @@ import { transitionLifecycle } from "../domain/machine.ts";
 describe("WORKFLOW_RUN_MACHINE 转移表（design.md 8 条）", () => {
 	// ── 合法转移（正例，8 条逐条）───────────────────────────────────────────
 
-	it("1. init + run.created → running（首帧创建）", () => {
+	it("1. init + run.created → running（首事件创建）", () => {
 		expect(transitionLifecycle("init", { type: "run.created" })).toBe("running");
 	});
 
@@ -57,7 +57,7 @@ describe("WORKFLOW_RUN_MACHINE 转移表（design.md 8 条）", () => {
 		expect(() => transitionLifecycle("interrupted", { type: "run.logged", level: "log", message: "m" })).toThrow(IllegalTransitionError);
 	});
 
-	it("running 拒重复首帧（run.created 表外）", () => {
+	it("running 拒重复首事件（run.created 表外）", () => {
 		expect(() => transitionLifecycle("running", { type: "run.created" })).toThrow(IllegalTransitionError);
 	});
 

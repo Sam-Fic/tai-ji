@@ -21,9 +21,9 @@ import type { GuiComponent, GuiComponentProps } from '@zhushanwen/extension-prot
 import { ACTION_EXECUTOR_KEY, CONTAINER_NAVIGATION_KEY, GuiComponentRenderer, type ActionExecutor } from '@taiji/ui/rendering-protocol'
 import { ViewHost, VIEW_HOST_SOURCE_KEY, type ViewHostSource } from '@taiji/ui/extension-host'
 import { ContainerNavigationExecutor } from '@taiji/core'
-import { bindDrawerSessionId, bindSubagentRecordLookup, getDrawerControlState, _resetDrawerForTest } from '@taiji/core/domain/drawer'
+import { bindDrawerSessionId, bindSubagentLookup, getDrawerControlState, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import { getOverlayControlState, getWorkspaceState, _resetOverlayForTest } from '@taiji/core/domain/overlay'
-import type { SubagentRecord, WorkflowRunRecord } from '@taiji/shared'
+import type { Subagent, WorkflowRunRecord } from '@taiji/shared'
 import { getExtensionBus, initExtensionHostBridge, HEADER_ACTIONS_SOURCE_KEY, __testing } from '@/composables/shell/useExtensionHostBridge'
 import { useToast } from '@/composables/useToast'
 import { useSubagentStore } from '@/stores/subagent'
@@ -79,9 +79,9 @@ describe('useExtensionHostBridge-container-navigation', () => {
  *   浮层内置 OVERLAY_REGISTRY 投影补解析 / 双未命中 → []（unknown-target）；
  * - lookup.hasData：workflow 唯一 openableWithoutData=false 成员的数据事实判据
  *   （焦点会话 workflow runs 分区非空才放行）；
- * - sink.openDrawerTab：剥内置前缀 + params 透传（recordId → subagent 记录反查）；
+ * - sink.openDrawerTab：剥内置前缀 + params 透传（subagentId → subagent 记录反查）；
  * - sink.openOverlayContent：scheduler 直开 / workflow 凭 runId 参数化通道；
- * - bindSubagentRecordLookup：openDrawerTab('subagent') 的 recordId 反查读 renderer
+ * - bindSubagentLookup：openDrawerTab('subagent') 的 subagentId 反查读 renderer
  *   subagent store 分区。
  *
  * 校验逻辑本体（全局 id 解析/族匹配/会话优先级）归 core 执行器，container-navigation.test.ts
@@ -115,7 +115,7 @@ function initBridgeNavigator(): InstanceType<typeof ContainerNavigationExecutor>
 
 /** running 态 subagent 记录种子（记录反查判据：subagentId 命中分区）。 */
 function seedRunningRecord(subagentId: string): void {
-  const record: SubagentRecord = {
+  const record: Subagent = {
     subagentId,
     sessionFile: null,
     agent: 'reviewer',
@@ -153,7 +153,7 @@ afterEach(() => {
   __testing.lastInitHandles?.dispose()
   __testing.lastInitHandles = null
   // 解绑 subagent 记录反查（core 域模块级绑定，防跨用例残留——测试隔离用）
-  bindSubagentRecordLookup(null)
+  bindSubagentLookup(null)
   bindDrawerSessionId(ref<string | null>(null))
   getWorkflowsMock.mockReset()
   vi.restoreAllMocks()
@@ -169,11 +169,11 @@ describe('lookup.resolveTargets：内置抽屉声明 → 浮层注册表投影 �
     const result = navigator.navigate({
       kind: 'drawer',
       tabId: 'ui.subagent',
-      params: { recordId: 'sub-42' },
+      params: { subagentId: 'sub-42' },
     })
 
     expect(result.ok).toBe(true)
-    // sink.openDrawerTab → core openDrawerTab('subagent', {recordId}) → 反查命中 →
+    // sink.openDrawerTab → core openDrawerTab('subagent', {subagentId}) → 反查命中 →
     // openSubagent 编排写选中态 + 开抽屉（core 控制态真值断言）
     const drawer = getDrawerControlState()
     expect(drawer.isOpen).toBe(true)
@@ -270,7 +270,7 @@ describe('useExtensionHostBridge-host-commands', () => {
  *
  * 被测行为（commandExecutor 分叉 + 四条 taiji.* 薄命令登记）：
  * - RL6-A（四条逐一）：action-bar commandId 命中薄命令表 → 直调 session 域 RPC
- *   （session.subagentAction / session.workflowAction），参数映射 recordId→subagentId /
+ *   （session.subagentAction / session.workflowAction），参数映射 subagentId→subagentId /
  *   slug+task / runId；不经 plugin.executeCommand（provider 链零帧）；成功后 info toast
  *   回执（目标 id 回显——终态交互样例 / V3/V4「toast 回执出现」）；
  * - 未命中：provider 插件命令照旧发 plugin.executeCommand 帧（scheduler-manager 形态，
@@ -358,8 +358,8 @@ function lastToast(): { type: string; message: string; sessionId?: string } {
 }
 
 /** running 态 subagent 记录种子（断言失败路径不乐观翻转）。 */
-function seedRunningRecord(subagentId: string): SubagentRecord {
-  const record: SubagentRecord = {
+function seedRunningRecord(subagentId: string): Subagent {
+  const record: Subagent = {
     subagentId,
     sessionFile: null,
     agent: 'reviewer',
@@ -392,10 +392,10 @@ afterEach(() => {
 // ── RL6-A：taiji.* 命中直转 session 域 RPC（四条逐一）────────────────────
 
 describe('RL6-A 宿主薄命令分叉：taiji.* 命中直转 session 域 RPC（四条逐一）', () => {
-  it('taiji.subagentCancel：args.recordId → subagentId 映射，cancel RPC 直达、provider 链零帧', async () => {
+  it('taiji.subagentCancel：args.subagentId → subagentId 映射，cancel RPC 直达、provider 链零帧', async () => {
     const executor = initBridge()
     const wrapper = mountActionBar(
-      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { recordId: 'sub-42' } }],
+      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { subagentId: 'sub-42' } }],
       executor,
     )
     // 用户可见 DOM：按钮在、可点（无 disabled 属性）、文案可见
@@ -748,7 +748,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     subagentActionSpy.mockRejectedValue(new Error('runtime unavailable (ws not open)'))
 
     const wrapper = mountActionBar(
-      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { recordId: 'sub-42' } }],
+      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { subagentId: 'sub-42' } }],
       executor,
     )
     await wrapper.find('[data-testid="gui-action-bar-item-cancel-1"]').trigger('click')
@@ -760,7 +760,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
       message: '取消失败：runtime unavailable (ws not open)。请在该子代理所属的会话中重试',
       sessionId: FOCUS_SESSION,
     })
-    // 无行状态写入：种子记录原样保持（不乐观翻转——事实源是扩展 SubagentRecordStore 重推）
+    // 无行状态写入：种子记录原样保持（不乐观翻转——事实源是扩展 SubagentStore 重推）
     const records = useSubagentStore().getRecordsBySession(FOCUS_SESSION)
     expect(records).toHaveLength(1)
     expect(records[0].status).toBe('running')
@@ -801,7 +801,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     await flush()
 
     expect(subagentActionSpy).not.toHaveBeenCalled()
-    expect(lastToast().message).toContain('按钮未提供 recordId 参数（扩展声明缺失）')
+    expect(lastToast().message).toContain('按钮未提供 subagentId 参数（扩展声明缺失）')
     expect(lastToast().type).toBe('error')
     wrapper.unmount()
   })
@@ -810,7 +810,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     bindDrawerSessionId(ref<string | null>(null))
     const executor = initBridge()
     const wrapper = mountActionBar(
-      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { recordId: 'sub-42' } }],
+      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { subagentId: 'sub-42' } }],
       executor,
     )
     await wrapper.find('[data-testid="gui-action-bar-item-cancel-1"]').trigger('click')
@@ -837,7 +837,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
         id: 'cancel-1',
         label: '取消',
         commandId: 'taiji.subagentCancel',
-        args: { recordId: 'sub-42' },
+        args: { subagentId: 'sub-42' },
         confirm: '确认取消？',
       }],
       executor,

@@ -125,7 +125,7 @@ describe("runForkNoticeTurn（注入矩阵）", () => {
     expect(FORK_NOTICE_CONTENT).toContain("run in the main session");
     expect(FORK_NOTICE_CONTENT).toContain("will never receive their completions or results");
     expect(FORK_NOTICE_CONTENT).toContain("do not wait for");
-    // 不诱导必败读取：不提 record 目录 / subagent_manage / session_read
+    // 不诱导必败读取：不提子代理目录 / subagent_manage / session_read
     expect(FORK_NOTICE_CONTENT).not.toMatch(/records?\b|subagent_manage|session_read/);
     // 禁 systemPrompt（整段替换语义，C-pi-09）：返回值形态上无该字段
     expect("systemPrompt" in result.message).toBe(false);

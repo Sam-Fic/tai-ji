@@ -397,7 +397,7 @@ const SINGLE_SINK_SESSION_DOMAIN = ['packages/runtime/src/services/session', 'pa
 const SINGLE_SINK_ROSTER = new Map([
   // 运维与诊断文件
   ['packages/runtime/src/infra/logger.ts', '运行日志与 pi stdout tee（诊断副本）'],
-  ['packages/runtime/src/infra/crash-journal.ts', '崩溃 journal（进程诊断行）'],
+  ['packages/runtime/src/infra/crash-log.ts', '崩溃运行日志（进程诊断行）'],
   ['packages/runtime/src/infra/system/uncaught-policy.ts', 'uncaught 兜底日志'],
   ['packages/runtime/src/infra/subagent-control/pid-file.ts', '子代理 pid 文件'],
   ['packages/runtime/src/infra/single-instance-guard.ts', '单实例锁记录'],

@@ -19,7 +19,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ServerMessage, ProviderId } from '@taiji/shared'
 import { SessionService } from '../../services/session/session-service.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../../services/session/replicated-states.config.js'
 import type { IMessageBus } from '../../services/message-bus/message-bus.js'
 import type { IMessageBroker } from '../../interfaces.js'
 import type { IPiEngine, IProcessManager } from '../../services/ports/pi-engine.js'
@@ -157,7 +156,7 @@ describe('W10 竞态回归：switchModel 与 context.update 乱序到达（结�
     //（context-consistency Phase 1）后 usage 只在 context.update 帧：mock 权威按当前
     // 模型 B 的窗口 100k / percent 20 派生视图（与旧「快照 tokens × resolver 新窗口重算」的
     // 20 同值——切换前后等价）；state_changed 帧不再携带 usage（协议层已删三字段）。
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
     const contextUpdate = lastPublished(fx, 'context.update')
     expect(contextUpdate?.payload).toMatchObject({
       sessionId: sid,
@@ -172,7 +171,7 @@ describe('W10 竞态回归：switchModel 与 context.update 乱序到达（结�
     })
 
     // 快照收敛断言（两次失效聚合一次拉取，不依赖两个信号的先后顺序）
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
+    await vi.advanceTimersByTimeAsync(1)
     const expected = await authoritativeProjection(fx)
     expect(fx.svc.getScalarReplicatedStates(sid)?.usage.get()).toEqual(expected)
     expect(fx.svc.getUsagePercent(sid)).toBe(expected.usagePercent)
@@ -193,7 +192,7 @@ describe('W10 竞态回归：switchModel 与 context.update 乱序到达（结�
     await fx.svc.switchModel(sid, 'p' as ProviderId, 'model-b')
 
     // 防抖到点：收敛与乱序 1 完全一致（单一数据写路径 = fetch，顺序无关）
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
+    await vi.advanceTimersByTimeAsync(1)
     const expected = await authoritativeProjection(fx)
     expect(fx.svc.getScalarReplicatedStates(sid)?.usage.get()).toEqual({
       inputTokens: TOKENS, contextLimit: MODEL_WINDOWS['model-b'] ?? 0, usagePercent: 20,
@@ -209,19 +208,19 @@ describe('W10 竞态回归：switchModel 与 context.update 乱序到达（结�
 
     // 快速连切 B → C → B(每步间隔 < 防抖窗口,中间值只出现在即时广播,不落快照)
     await fx.svc.switchModel(sid, 'p' as ProviderId, 'model-b')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS / 2)
+    await vi.advanceTimersByTimeAsync(0)
     await fx.svc.switchModel(sid, 'p' as ProviderId, 'model-c')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS / 2)
+    await vi.advanceTimersByTimeAsync(0)
     await fx.svc.switchModel(sid, 'p' as ProviderId, 'model-b')
 
-    // 防抖到点:防抖窗口被连续 markDirty 重置,最终一次拉取收敛「此刻」pi 权威(= model B)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
+    // markDirty 即拉取(在途合并聚合连续失效),最终一次拉取收敛「此刻」pi 权威(= model B)
+    await vi.advanceTimersByTimeAsync(1)
     const usage = fx.svc.getScalarReplicatedStates(sid)?.usage.get()
     expect(usage).toEqual({
       inputTokens: TOKENS, contextLimit: MODEL_WINDOWS['model-b'] ?? 0, usagePercent: 20,
     })
     expect(fx.svc.getScalarReplicatedStates(sid)?.usage.isDirty()).toBe(false)
-    // modelId 实例同收敛(最后切换的模型)
-    expect(fx.svc.getScalarReplicatedStates(sid)?.modelId.get()).toEqual({ modelId: 'p/model-b' })
+    // scalars 单快照同收敛(最后切换的模型；单快照含 thinkingLevel 字段)
+    expect(fx.svc.getScalarReplicatedStates(sid)?.scalars.get()).toEqual({ modelId: 'p/model-b', thinkingLevel: 'low' })
   })
 })

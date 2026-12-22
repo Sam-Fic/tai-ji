@@ -2,7 +2,7 @@
  * TUI 面板纯模型（workflow-redesign branch-tui-panel，E30/E31 消费侧）。
  *
  * 数据链（api.md「TUI 全屏面板契约」构造性消除断旧 bug）：
- *   journal（E30 onJournalEvent 提交事件）→ 共享 reduce() 折叠视图（引擎已折叠，
+ *   运行日志（E30 onRunLogEvent 提交事件）→ 共享 reduce() 折叠视图（引擎已折叠，
  *   本模块不再重放）→ `@zhushanwen/extension-protocol/workflow-canvas` 共享派生
  *   （列/Cycle/卡/扇出/未归属——与 GUI 浮层同一实现，无双卡/窜列/`*` 命名的第二套
  *   解析器）→ 面板文本渲染输入（PanelModel）。
@@ -10,7 +10,7 @@
  * 本文件全部纯函数/纯类：零 IO、零定时器、零 pi 依赖，可单测。
  * 脱敏分治：事件携带的视图是引擎内存折叠产物（未脱敏），订阅方必须在 offer 前
  * 过 redactRunViewEcho；statusView 基线本身已是脱敏投影。本模块不重复脱敏，
- * 只约定「进入 JournalViewBuffer 的 view 必须已脱敏」。
+ * 只约定「进入 RunLogViewBuffer 的 view 必须已脱敏」。
  */
 
 import {
@@ -46,7 +46,7 @@ export interface PanelOccurrence { // oe-exempt:20261214:framework:类型契约�
 	branchLabels: string[];
 }
 
-/** 面板模型（单次渲染的完整输入；journal 事件到达后整体重建——无增量脏状态）。 */
+/** 面板模型（单次渲染的完整输入；运行日志事件到达后整体重建——无增量脏状态）。 */
 export interface PanelModel { // oe-exempt:20261214:framework:类型契约先行（ports/wire 形状接口，单实现常态——面板组件/纯模型/命令解析的单一定义面）
 	/** 已脱敏折叠视图（事实源；导出/渲染同源）。 */
 	view: WorkflowRun;
@@ -210,7 +210,7 @@ function canvasStepInputOf(step: Step): WorkflowCanvasStepInput {
 		...(step.phaseOccurrenceIndex !== undefined ? { phaseOccurrenceIndex: step.phaseOccurrenceIndex } : {}),
 		...(step.callSiteId !== undefined ? { callSiteId: step.callSiteId } : {}),
 		tokens: step.usage?.totalTokens ?? 0,
-		...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
+		...(step.memberSubagentId !== undefined ? { memberSubagentId: step.memberSubagentId } : {}),
 		...(step.sessionFile !== undefined ? { sessionFile: step.sessionFile } : {}),
 		startedAtMs: step.startedAt,
 		...(step.settledAt !== undefined ? { settledAtMs: step.settledAt } : {}),
@@ -220,7 +220,7 @@ function canvasStepInputOf(step: Step): WorkflowCanvasStepInput {
 // ── 订阅先于读：seq 去重缓冲（api.md 数据通道第 1-3 条的机械承载）────────────
 
 /** 单条提交事件（订阅方已按 runId 过滤、view 已过 redactRunViewEcho）。 */
-export interface BufferedJournalEvent { // oe-exempt:20261214:framework:类型契约先行（ports/wire 形状接口，单实现常态——面板组件/纯模型/命令解析的单一定义面）
+export interface BufferedRunLogEvent { // oe-exempt:20261214:framework:类型契约先行（ports/wire 形状接口，单实现常态——面板组件/纯模型/命令解析的单一定义面）
 	event: WorkflowRunEvent;
 	view: WorkflowRun;
 }
@@ -230,12 +230,12 @@ export interface BufferedJournalEvent { // oe-exempt:20261214:framework:类型�
  * 折叠视图胜出；此后每次提交 drain 取最新。语义与 api.md「订阅与读取之间到达的
  * 事件按 event.seq 排队去重，采用 seq 较新的 view」逐条对应。
  */
-export class JournalViewBuffer {
+export class RunLogViewBuffer {
 	private appliedSeq = 0;
-	private readonly pending = new Map<number, BufferedJournalEvent>();
+	private readonly pending = new Map<number, BufferedRunLogEvent>();
 
 	/** 入队（按 seq 去重：同 seq 后到覆盖先到；已应用 seq 的迟到事件丢弃）。 */
-	offer(buffered: BufferedJournalEvent): void {
+	offer(buffered: BufferedRunLogEvent): void {
 		if (buffered.event.seq <= this.appliedSeq) return;
 		this.pending.set(buffered.event.seq, buffered);
 	}

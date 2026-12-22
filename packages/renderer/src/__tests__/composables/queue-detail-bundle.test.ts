@@ -45,7 +45,7 @@ vi.mock('@/api', () => ({
 // ── use-queue-rows 节的 mock ──
 const deliveryMock = vi.hoisted(() => ({
   cancelDelivery: vi.fn(),
-  resyncDelivery: vi.fn(),
+  submitDelivery: vi.fn(),
   drainDelivery: vi.fn(),
 }))
 const toastMock = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), warning: vi.fn() }))
@@ -653,12 +653,12 @@ describe('useDetailPane（useDetailPane 合并节）', () => {
 
 describe('useQueueRows（use-queue-rows 合并节）', () => {
   function entry(
-    clientUuid: string,
+    messageId: string,
     state: DeliveryFrameEntry['state'],
     lane: DeliveryFrameEntry['lane'],
-    preview = clientUuid,
+    preview = messageId,
   ): DeliveryFrameEntry {
-    return { clientUuid, preview, state, lane }
+    return { messageId, preview, state, lane }
   }
 
   /** 写 core 派生视图（帧消费链路由 core useChat handler 承担，本层只读派生视图） */
@@ -677,8 +677,8 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
     vi.clearAllMocks()
     getDeliveryProjectionRef().value.clear()
     phaseMock.mockReturnValue({ compacting: false, bash: false, turn: 'idle' })
-    deliveryMock.cancelDelivery.mockResolvedValue({ clientUuid: 'u-1', cancelled: true, content: '被撤销的文本' })
-    deliveryMock.resyncDelivery.mockResolvedValue({ sessionId: 's1', deduped: [] })
+    deliveryMock.cancelDelivery.mockResolvedValue({ messageId: 'u-1', cancelled: true, content: '被撤销的文本' })
+    deliveryMock.submitDelivery.mockResolvedValue({ messageId: 'm-new', state: 'queued', lane: 'queued' })
   })
 
   describe('useQueueRows · 单源派生视图过滤（D7）', () => {
@@ -691,7 +691,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
         entry('q2', 'failed', 'queued', '失败消息'),
       ])
       const { rows } = setup('s1')
-      expect(rows.value.map((r) => r.clientUuid)).toEqual(['q1', 'f1', 'q2'])
+      expect(rows.value.map((r) => r.messageId)).toEqual(['q1', 'f1', 'q2'])
       expect(rows.value.map((r) => r.state)).toEqual(['queued', 'delivering', 'failed'])
       expect(rows.value[0]!.preview).toBe('排队消息')
     })
@@ -710,7 +710,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
         entry('q1', 'queued', 'queued'),
         entry('x1', 'delivered', 'queued'),
       ]
-      expect(deliveryQueueEntries(entries).map((e) => e.clientUuid)).toEqual(['q1'])
+      expect(deliveryQueueEntries(entries).map((e) => e.messageId)).toEqual(['q1'])
     })
 
     it('sessionId 为 null → 空行 + hint 走默认档（不触 store）', () => {
@@ -738,66 +738,66 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
   describe('stackRows · 堆叠序口径唯一定义点（failed 置顶 + 全量不裁剪，QueueBubble 消费）', () => {
     it('failed 行置顶（组内保持帧序），其余行保持帧序跟随', () => {
       const rows = [
-        { clientUuid: 'q1', preview: 'm1', state: 'queued' as const },
-        { clientUuid: 'f1', preview: 'm2', state: 'failed' as const },
-        { clientUuid: 'i1', preview: 'm3', state: 'delivering' as const },
+        { messageId: 'q1', preview: 'm1', state: 'queued' as const },
+        { messageId: 'f1', preview: 'm2', state: 'failed' as const },
+        { messageId: 'i1', preview: 'm3', state: 'delivering' as const },
       ]
       const { ordered, overflowCount } = stackRows(rows)
-      expect(ordered.map((r) => r.clientUuid)).toEqual(['f1', 'q1', 'i1'])
+      expect(ordered.map((r) => r.messageId)).toEqual(['f1', 'q1', 'i1'])
       expect(overflowCount).toBe(0)
     })
 
     it('不裁剪行：全部行进 ordered（收起态 depth>2 层由 CSS 隐藏，DOM 保留——离场/入场动画跨可见窗连续）', () => {
       const rows = [
-        { clientUuid: 'f1', preview: 'm1', state: 'failed' as const },
-        { clientUuid: 'q1', preview: 'm2', state: 'queued' as const },
-        { clientUuid: 'q2', preview: 'm3', state: 'queued' as const },
-        { clientUuid: 'q3', preview: 'm4', state: 'queued' as const },
-        { clientUuid: 'i1', preview: 'm5', state: 'delivering' as const },
+        { messageId: 'f1', preview: 'm1', state: 'failed' as const },
+        { messageId: 'q1', preview: 'm2', state: 'queued' as const },
+        { messageId: 'q2', preview: 'm3', state: 'queued' as const },
+        { messageId: 'q3', preview: 'm4', state: 'queued' as const },
+        { messageId: 'i1', preview: 'm5', state: 'delivering' as const },
       ]
       const { ordered, overflowCount } = stackRows(rows)
-      expect(ordered.map((r) => r.clientUuid)).toEqual(['f1', 'q1', 'q2', 'q3', 'i1'])
+      expect(ordered.map((r) => r.messageId)).toEqual(['f1', 'q1', 'q2', 'q3', 'i1'])
       // +N 角标计数 = 总数 − 可见层数（堆叠裁剪按显示序，failed 置顶占浅层）
       expect(overflowCount).toBe(2)
     })
 
     it('无 failed → 帧序原样（depth 0 = 队首 = 下一条发送），+N 计 3 层外的溢出（QUEUE_VISIBLE_MAX 锁定）', () => {
       const rows = [
-        { clientUuid: 'q1', preview: 'm1', state: 'queued' as const },
-        { clientUuid: 'q2', preview: 'm2', state: 'queued' as const },
-        { clientUuid: 'q3', preview: 'm3', state: 'queued' as const },
-        { clientUuid: 'q4', preview: 'm4', state: 'queued' as const },
+        { messageId: 'q1', preview: 'm1', state: 'queued' as const },
+        { messageId: 'q2', preview: 'm2', state: 'queued' as const },
+        { messageId: 'q3', preview: 'm3', state: 'queued' as const },
+        { messageId: 'q4', preview: 'm4', state: 'queued' as const },
       ]
       const { ordered, overflowCount } = stackRows(rows)
-      expect(ordered.map((r) => r.clientUuid)).toEqual(['q1', 'q2', 'q3', 'q4'])
+      expect(ordered.map((r) => r.messageId)).toEqual(['q1', 'q2', 'q3', 'q4'])
       expect(overflowCount).toBe(1)
       expect(QUEUE_VISIBLE_MAX).toBe(3)
     })
 
     it('failed≥4：失败行恒不裁剪（第 4+ 条收起态仍可见恒可交互），+N 角标不因失败行计数（§3.4 恒可见）', () => {
       const rows = [
-        { clientUuid: 'f1', preview: 'm1', state: 'failed' as const },
-        { clientUuid: 'f2', preview: 'm2', state: 'failed' as const },
-        { clientUuid: 'f3', preview: 'm3', state: 'failed' as const },
-        { clientUuid: 'f4', preview: 'm4', state: 'failed' as const },
+        { messageId: 'f1', preview: 'm1', state: 'failed' as const },
+        { messageId: 'f2', preview: 'm2', state: 'failed' as const },
+        { messageId: 'f3', preview: 'm3', state: 'failed' as const },
+        { messageId: 'f4', preview: 'm4', state: 'failed' as const },
       ]
       const { ordered, overflowCount } = stackRows(rows)
       // 全部行进 ordered（含挤出可见窗 depth 3 的第 4 条——QueueBubble 收起态豁免其裁剪）
-      expect(ordered.map((r) => r.clientUuid)).toEqual(['f1', 'f2', 'f3', 'f4'])
+      expect(ordered.map((r) => r.messageId)).toEqual(['f1', 'f2', 'f3', 'f4'])
       expect(overflowCount).toBe(0)
     })
 
     it('failed≥4 挤占可见窗：非 failed 行照常裁剪计数（窗内 3 层全被 failed 占 → 非 failed 全溢出）', () => {
       const rows = [
-        { clientUuid: 'f1', preview: 'm1', state: 'failed' as const },
-        { clientUuid: 'f2', preview: 'm2', state: 'failed' as const },
-        { clientUuid: 'f3', preview: 'm3', state: 'failed' as const },
-        { clientUuid: 'f4', preview: 'm4', state: 'failed' as const },
-        { clientUuid: 'q1', preview: 'm5', state: 'queued' as const },
-        { clientUuid: 'q2', preview: 'm6', state: 'queued' as const },
+        { messageId: 'f1', preview: 'm1', state: 'failed' as const },
+        { messageId: 'f2', preview: 'm2', state: 'failed' as const },
+        { messageId: 'f3', preview: 'm3', state: 'failed' as const },
+        { messageId: 'f4', preview: 'm4', state: 'failed' as const },
+        { messageId: 'q1', preview: 'm5', state: 'queued' as const },
+        { messageId: 'q2', preview: 'm6', state: 'queued' as const },
       ]
       const { ordered, overflowCount } = stackRows(rows)
-      expect(ordered.map((r) => r.clientUuid)).toEqual(['f1', 'f2', 'f3', 'f4', 'q1', 'q2'])
+      expect(ordered.map((r) => r.messageId)).toEqual(['f1', 'f2', 'f3', 'f4', 'q1', 'q2'])
       expect(overflowCount).toBe(2)
     })
 
@@ -807,10 +807,10 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
   })
 
   describe('useQueueRows · × 撤销（V9/V10：delivery.cancel）', () => {
-    it('撤销成功 → cancelDelivery(sid, clientUuid) + 全文/segments 交 restoreDraft 回草稿', async () => {
+    it('撤销成功 → cancelDelivery(sid, messageId) + 全文/segments 交 restoreDraft 回草稿', async () => {
       const segments = [{ type: 'text' as const, text: '被撤销的文本' }]
       deliveryMock.cancelDelivery.mockResolvedValueOnce({
-        clientUuid: 'u-1',
+        messageId: 'u-1',
         cancelled: true,
         content: '被撤销的文本',
         segments,
@@ -825,7 +825,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
     })
 
     it('不可撤（cancelled=false）→ toast 明确反馈（含 runtime 给出的原因），不回草稿', async () => {
-      deliveryMock.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-2', cancelled: false, reason: 'already delivered' })
+      deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-2', cancelled: false, reason: 'already delivered' })
       const { onCancelEntry, restoreDraft } = setup('s1')
 
       await onCancelEntry('u-2')
@@ -835,7 +835,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
     })
 
     it('不可撤且无原因 → 兜底文案「消息已投递，无法撤销」', async () => {
-      deliveryMock.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-3', cancelled: false })
+      deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-3', cancelled: false })
       const { onCancelEntry } = setup('s1')
       await onCancelEntry('u-3')
       expect(toastMock.error).toHaveBeenCalledWith('消息已投递，无法撤销')
@@ -865,7 +865,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
     })
 
     it('cancelled=true 但 content 缺失（runtime 契约违规）→ 出声「原文未能取回」，不静默回空草稿', async () => {
-      deliveryMock.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-10', cancelled: true })
+      deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-10', cancelled: true })
       const { onCancelEntry, restoreDraft } = setup('s1')
 
       await onCancelEntry('u-10')
@@ -875,7 +875,7 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
     })
 
     it('cancelled=true 但 content 空串/空白 → 同样出声（不把空文本当合法草稿恢复）', async () => {
-      deliveryMock.cancelDelivery.mockResolvedValueOnce({ clientUuid: 'u-11', cancelled: true, content: '   ' })
+      deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-11', cancelled: true, content: '   ' })
       const { onCancelEntry, restoreDraft } = setup('s1')
 
       await onCancelEntry('u-11')
@@ -918,42 +918,74 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
     })
   })
 
-  describe('useQueueRows · failed 行重试（delivery.resync 单条重报，§3.4）', () => {
-    it('重试 → resyncDelivery(sid, [clientUuid])，成功静默（权威状态经帧收敛）', async () => {
+  describe('useQueueRows · failed 行重试（消息域收敛：cancel 取回全文 + submit 同内容重投，§3.4）', () => {
+    it('重试 → cancelDelivery(sid, messageId) 取回全文后 submitDelivery(sid, 全文, segments)，成功静默', async () => {
+      const segments = [{ type: 'text' as const, text: '失败消息原文' }]
+      deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-6', cancelled: true, content: '失败消息原文', segments })
       const { onRetryEntry } = setup('s1')
 
       await onRetryEntry('u-6')
 
-      expect(deliveryMock.resyncDelivery).toHaveBeenCalledWith('s1', ['u-6'])
+      expect(deliveryMock.cancelDelivery).toHaveBeenCalledWith('s1', 'u-6')
+      expect(deliveryMock.submitDelivery).toHaveBeenCalledWith('s1', '失败消息原文', undefined, segments)
       expect(toastMock.error).not.toHaveBeenCalled()
     })
 
-    it('重试 RPC 失败 → toast「重试失败：{原因}」', async () => {
-      deliveryMock.resyncDelivery.mockRejectedValueOnce(new Error('rpc timeout'))
+    it('cancel RPC 失败 → toast「重试失败：{原因}」（不触 submit）', async () => {
+      deliveryMock.cancelDelivery.mockRejectedValueOnce(new Error('rpc timeout'))
       const { onRetryEntry } = setup('s1')
 
       await onRetryEntry('u-7')
 
+      expect(deliveryMock.submitDelivery).not.toHaveBeenCalled()
       expect(toastMock.error).toHaveBeenCalledWith('重试失败：rpc timeout')
+    })
+
+    it('不可撤（cancelled=false）→ toast「无法撤销：{原因}」，不触 submit', async () => {
+      deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-12', cancelled: false, reason: 'already delivered' })
+      const { onRetryEntry } = setup('s1')
+
+      await onRetryEntry('u-12')
+
+      expect(deliveryMock.submitDelivery).not.toHaveBeenCalled()
+      expect(toastMock.error).toHaveBeenCalledWith('无法撤销：already delivered')
+    })
+
+    it('submit 失败 → 全文 + segments 回草稿兜底（内容不丢）+ toast「重试失败：{原因}」', async () => {
+      deliveryMock.cancelDelivery.mockResolvedValueOnce({ messageId: 'u-13', cancelled: true, content: '原文' })
+      deliveryMock.submitDelivery.mockRejectedValueOnce(new Error('rpc down'))
+      const { onRetryEntry, restoreDraft } = setup('s1')
+
+      await onRetryEntry('u-13')
+
+      expect(restoreDraft).toHaveBeenCalledWith({ text: '原文', segments: undefined })
+      expect(toastMock.error).toHaveBeenCalledWith('重试失败：rpc down')
     })
 
     it('null session → no-op', async () => {
       const { onRetryEntry } = setup(null)
       await onRetryEntry('u-8')
-      expect(deliveryMock.resyncDelivery).not.toHaveBeenCalled()
+      expect(deliveryMock.cancelDelivery).not.toHaveBeenCalled()
+      expect(deliveryMock.submitDelivery).not.toHaveBeenCalled()
     })
   })
 
-  describe('useQueueRows · 重试全部失败项（Q5：一次 resync 按显示序传全部 failedIds）', () => {
-    it('failed ≥2 → resyncDelivery(sid, failedIds)（failed 组内保持帧序），成功静默', async () => {
+  describe('useQueueRows · 重试全部失败项（Q5：按显示序逐条重试）', () => {
+    it('failed ≥2 → 按显示序逐条 cancel+submit（每条全文重投），成功静默', async () => {
       setProjection('s1', [
         entry('q1', 'queued', 'queued'),
         entry('f2', 'failed', 'queued', '失败二'),
         entry('f1', 'failed', 'queued', '失败一'),
       ])
+      deliveryMock.cancelDelivery
+        .mockResolvedValueOnce({ messageId: 'f2', cancelled: true, content: '失败二' })
+        .mockResolvedValueOnce({ messageId: 'f1', cancelled: true, content: '失败一' })
       const { onRetryAllFailed } = setup('s1')
       await onRetryAllFailed()
-      expect(deliveryMock.resyncDelivery).toHaveBeenCalledWith('s1', ['f2', 'f1'])
+      expect(deliveryMock.cancelDelivery).toHaveBeenCalledTimes(2)
+      expect(deliveryMock.submitDelivery).toHaveBeenCalledTimes(2)
+      expect(deliveryMock.submitDelivery).toHaveBeenNthCalledWith(1, 's1', '失败二', undefined, undefined)
+      expect(deliveryMock.submitDelivery).toHaveBeenNthCalledWith(2, 's1', '失败一', undefined, undefined)
       expect(toastMock.error).not.toHaveBeenCalled()
     })
 
@@ -961,14 +993,23 @@ describe('useQueueRows（use-queue-rows 合并节）', () => {
       setProjection('s1', [entry('q1', 'queued', 'queued')])
       const { onRetryAllFailed } = setup('s1')
       await onRetryAllFailed()
-      expect(deliveryMock.resyncDelivery).not.toHaveBeenCalled()
+      expect(deliveryMock.cancelDelivery).not.toHaveBeenCalled()
+      expect(deliveryMock.submitDelivery).not.toHaveBeenCalled()
     })
 
-    it('重试全部 RPC 失败 → toast「重试失败：{原因}」', async () => {
-      setProjection('s1', [entry('f1', 'failed', 'queued')])
-      deliveryMock.resyncDelivery.mockRejectedValueOnce(new Error('rpc down'))
-      const { onRetryAllFailed } = setup('s1')
+    it('重试全部中途失败 → 当条 toast「重试失败：{原因}」+ 草稿兜底，后续条目继续', async () => {
+      setProjection('s1', [
+        entry('f2', 'failed', 'queued', '失败二'),
+        entry('f1', 'failed', 'queued', '失败一'),
+      ])
+      deliveryMock.cancelDelivery
+        .mockResolvedValueOnce({ messageId: 'f2', cancelled: true, content: '失败二' })
+        .mockResolvedValueOnce({ messageId: 'f1', cancelled: true, content: '失败一' })
+      deliveryMock.submitDelivery.mockRejectedValueOnce(new Error('rpc down'))
+      const { onRetryAllFailed, restoreDraft } = setup('s1')
       await onRetryAllFailed()
+      expect(deliveryMock.submitDelivery).toHaveBeenCalledTimes(2)
+      expect(restoreDraft).toHaveBeenCalledWith({ text: '失败二', segments: undefined })
       expect(toastMock.error).toHaveBeenCalledWith('重试失败：rpc down')
     })
   })

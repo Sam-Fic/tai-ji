@@ -53,11 +53,11 @@ function makeVirtualFixture(opts: VirtualFixtureOptions = {}) {
     listProviders: () => providers,
   } as unknown as IConfigService
   const session = makeSession()
-  const markDirty = { modelId: vi.fn(), usage: vi.fn(), thinkingLevel: vi.fn() }
+  // message-domain 单快照改造：modelId + thinkingLevel 合并 scalars 单快照实例
+  const markDirty = { scalars: vi.fn(), usage: vi.fn() }
   const states = {
-    modelId: { markDirty: markDirty.modelId },
+    scalars: { markDirty: markDirty.scalars },
     usage: { markDirty: markDirty.usage },
-    thinkingLevel: { markDirty: markDirty.thinkingLevel },
   } as unknown as SessionReplicatedStates
   const client = {
     setModel: vi.fn(opts.setModelImpl ?? (async () => undefined)),
@@ -92,7 +92,7 @@ describe('session-model-virtual（A5/RL5 切换链适配）', () => {
     expect(client.setModel).toHaveBeenCalledWith(AGGREGATION_PROVIDER_ID, 'route-a')
     expect(result).toBe(`${AGGREGATION_PROVIDER_ID}/route-a`)
     expect(session.modelId).toBe(`${AGGREGATION_PROVIDER_ID}/route-a`)
-    expect(markDirty.modelId).toHaveBeenCalledTimes(1)
+    expect(markDirty.scalars).toHaveBeenCalledTimes(1)
   })
 
   it('② 凭据豁免（AS9）：聚合 provider apiKeySet=false 不误报 PROVIDER_CREDENTIAL_MISSING（三分型不落凭据码）', async () => {

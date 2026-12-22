@@ -4,7 +4,7 @@
  * 吸收 model-thinking-memory / last-used-model 两模块逐字节镜像的持久化生命周期骨架：
  * - 惰性 loadOnce（idle → loading → loaded 三态，幂等——重复调用不重复读 KV）
  * - loadedCallbacks 队列（加载完成后清空，之后注册立即同步触发）
- * - **加载窗口检查**：KV 未加载完成前 record 只写内存 + 挂起写穿（deferredPersist），
+ * - **加载窗口检查**：KV 未加载完成前子代理只写内存 + 挂起写穿（deferredPersist），
  *   加载完成后补一次完整写收敛——防止拿局部内存快照覆写 KV 整键未知数据
  * - **persistChain 写串行链**：写穿排队执行，前一次 set 未完成时后一次不交错
  *   （内存快照在链上实际执行时读取，链序保证最终落盘为最新全量）
@@ -13,9 +13,9 @@
  * 职责边界：本工厂只管「KV 持久化生命周期」，**不拥有内存容器**——响应式容器
  * （ref / reactive Map 等）与容器形态（单值 / 整表 Map）由调用侧持有，经钩子接入：
  * - parseSnapshot：加载侧形状门（JSON.parse 产物 → 领域快照；形状不符返回 undefined = 按空启动）
- * - mergeSnapshot：快照并入内存。**实现必须内建窗口检查**（不覆写加载窗口内已 record 的内存新值）
+ * - mergeSnapshot：快照并入内存。**实现必须内建窗口检查**（不覆写加载窗口内已子代理的内存新值）
  * - serialize：写侧快照（链执行时调用，读调用侧容器当前态）
- * - validate（可选）：record 值域钩子（E6 形态枚举校验）；缺省全收
+ * - validate（可选）：子代理值域钩子（E6 形态枚举校验）；缺省全收
  *
  * KV 经 getPlatform().storage（platform/port），本模块零 localStorage 直连、零 vue 依赖。
  */
@@ -37,14 +37,14 @@ export interface KVSlotOptions<V> {
   parseSnapshot: (parsed: unknown) => V | undefined
   /**
    * 快照并入内存（仅在 parseSnapshot 返回非 undefined 时调用一次）。
-   * 实现必须内建加载窗口检查：不覆写加载窗口内已 record 的内存新值
+   * 实现必须内建加载窗口检查：不覆写加载窗口内已子代理的内存新值
    * （在途 KV 旧快照晚到，覆写后 deferred 补写会把旧值落盘——双丢）。
    */
   mergeSnapshot: (value: V) => void
   /** 写侧快照：序列化当前内存态为 KV 字符串。在写穿链上实际执行时调用（晚快照）。 */
   serialize: () => string
   /**
-   * record 值域校验钩子（E6 形态）：拒绝则内存与 KV 均不写（record 全程 no-op）。
+   * 子代理值域校验钩子（E6 形态）：拒绝则内存与 KV 均不写（子代理全程 no-op）。
    * 缺省 = 不校验（last-used-model 形态）。
    */
   validate?: (value: unknown) => boolean
@@ -103,7 +103,7 @@ export function createKVSlot<V>(key: string, options: KVSlotOptions<V>): KVSlot 
         snapshot = parseSnapshot(parsed)
       }
     } catch {
-      // D10-E1：KV 读失败 / JSON 损坏 → 空启动（不抛不吞）。加载窗口内已 record 的
+      // D10-E1：KV 读失败 / JSON 损坏 → 空启动（不抛不吞）。加载窗口内已子代理的
       // 内存新值保留（mergeSnapshot 不被调用，无从覆写），由 deferred 补写收敛
       snapshot = undefined
     }

@@ -90,7 +90,7 @@ interface SourceConfig {
   order: string[];
 }
 
-/** unknown 的 Record 窄化 guard（替代 as 全可选断言——taste/no-unsafe-cast）。 */
+/** unknown 的子代理窄化 guard（替代 as 全可选断言——taste/no-unsafe-cast）。 */
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -596,7 +596,7 @@ export const PI_TO_ZCODE_PROVIDER_MAP: Readonly<Record<string, string>> = {
  * 显式失败语义（首败即停）：目录定位失败 / 目标规则缺失 / 模型无等价 → 抛
  * model_not_available（自带恢复指引），不静默回落、不伪造兜底。调用方：
  * resolveZcodeModelRef（引擎内，翻译后即走 account 直通校验）与 EnginePort
- * translateModelRef（编排层 stamp 前调用，record 上报 zcode 原生 ref）。
+ * translateModelRef（编排层 stamp 前调用，子代理上报 zcode 原生 ref）。
  *
  * 分段语义：本函数 provider 段取**最后一个** `/` 之前（providerOf/modelShort 同源
  * ——模型段因此可含 `/`，但 provider 段会吞入中间段）；而 manifest 翻译面

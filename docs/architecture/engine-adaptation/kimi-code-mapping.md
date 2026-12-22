@@ -7,7 +7,7 @@
 
 推荐 zcode 式常驻接入：spawn `kimi acp`（apps/kimi-code/src/cli/sub/acp-native.ts:30-66，默认路由到 agent-core-v2 引擎；`KIMI_CODE_LEGACY_FLAG` 为真才回 legacy acp-adapter 实现 apps/kimi-code/src/cli/experimental-v2.ts:24-27 与 apps/kimi-code/src/cli/sub/acp.ts:40-44），由 `runAcpServer` 驱动 ACP stdio server（packages/acp-server/src/start.ts:236-239），JSON-RPC over stdio，一个常驻引擎进程承载多个 session。会话生命周期：`session/new`（cwd + mcpServers）→ `session/prompt`（一次一个 turn，streaming `session/update` 通知）→ `session/cancel`；冷续 `session/resume`（不回放）或 `session/load`（先 replayHistory 回放再应答，server.ts:289-303 vs :305-314）。
 
-数据根隔离：`KIMI_CODE_HOME` env 重定向引擎数据根（packages/agent-core-v2/src/app/bootstrap/bootstrap.ts:162-165，`homeDir ?? KIMI_CODE_HOME ?? ~/.kimi-code`）；`kimi acp` 会把该值转发进 `authMethods[0].env`（acp-native.ts:51-56）保证 login 子进程落同一根。会话持久化布局 = `<数据根>/sessions/<workspaceId>/`（bootstrapService.ts:45 + workspaceInstanceManagerService.ts:201），workspaceId 形如 `wd_<slug>_<hash12>` 由 cwd 派生（packages/protocol/src/workspace.ts:5-10）；每 agent journal = `<sessionDir>/agents/<agentId>/wire.jsonl`（packages/node-sdk/src/v2/resume-replay.ts:5-7）。
+数据根隔离：`KIMI_CODE_HOME` env 重定向引擎数据根（packages/agent-core-v2/src/app/bootstrap/bootstrap.ts:162-165，`homeDir ?? KIMI_CODE_HOME ?? ~/.kimi-code`）；`kimi acp` 会把该值转发进 `authMethods[0].env`（acp-native.ts:51-56）保证 login 子进程落同一根。会话持久化布局 = `<数据根>/sessions/<workspaceId>/`（bootstrapService.ts:45 + workspaceInstanceManagerService.ts:201），workspaceId 形如 `wd_<slug>_<hash12>` 由 cwd 派生（packages/protocol/src/workspace.ts:5-10）；每 agent 运行日志 = `<sessionDir>/agents/<agentId>/wire.jsonl`（packages/node-sdk/src/v2/resume-replay.ts:5-7）。
 
 模型凭据注入：`KIMI_MODEL_NAME`（合成 env provider，别名 `__kimi_env_model__`）+ `KIMI_MODEL_TEMPERATURE` / `TOP_P` / `THINKING_KEEP` / `MAX_COMPLETION_TOKENS`（或 `MAX_TOKENS`）/ `MAX_CONTEXT_SIZE` 等 env overlay（packages/agent-core-v2/src/app/kosongConfig/envOverlay.ts:75-120），spawn 时经 env 传入即可，无需写 config.toml。
 
@@ -42,9 +42,9 @@ CLI `-p` 降级路径：`kimi -p "<prompt>" --output-format stream-json`（apps/
 | ctx.schemaEnv | 无对应 | — | 不可达（kimi env overlay 只承载模型配置，无 schema 通道） |
 | ctx.ctxModel | 无独立通道 | — | kimi 无 ctx 模型分离概念；不可达 |
 | ctx.streamMode | 恒 stream | events-map.ts:31-42 等 delta 映射 | 引擎恒流式；coarse 请求被忽略 |
-| ctx.sessionRootId | 无对应 | — | kimi 无 relay 归属概念；忽略 |
+| ctx.mainSessionId | 无对应 | — | kimi 无 relay 归属概念；忽略 |
 | ctx.sessionDir | `KIMI_CODE_HOME`（引擎数据根粒度，非 per-session） | bootstrap.ts:162-165 | 映射到 spawn env，粒度粗于 taiji 语义 |
-| resume.recordId | 无对应 | — | core 预建 record 关联键，适配层自持 |
+| resume.subagentId | 无对应 | — | core 预建 record 关联键，适配层自持 |
 | resume.resume.sessionRef | `session/resume` / `session/load` params.sessionId | server.ts:305-314,289-303 | 见 §6 sessionRef 构成建议 |
 
 ## 3. 事件映射表
@@ -77,7 +77,7 @@ CLI `-p` 降级路径：`kimi -p "<prompt>" --output-format stream-json`（apps/
 | event.session.created / event.workspace.* / event.session.work_changed / event.session.status_changed / event.config.changed / event.model_catalog.changed / event.plugin.changed / event.capability.changed / session.meta.updated | （无） | 丢弃；metadata.changed(title) acp-server 转 session_info_update | 部分 | events.ts:557-649,1006-1059 |
 | tool.list.updated / mcp.server.status | （无） | 丢弃 | 否 | events.ts:985-1004 |
 
-Volatile（不落 journal）事件类别：assistant.delta / thinking.delta / tool.call.delta / tool.progress / shell.* / agent.status.updated / event.capability.changed（events.ts:2026-2039）——journal 重放拿不到这些，read 重建走 durable 消息记录（§6）。
+Volatile（不落运行日志）事件类别：assistant.delta / thinking.delta / tool.call.delta / tool.progress / shell.* / agent.status.updated / event.capability.changed（events.ts:2026-2039）——运行日志重放拿不到这些，read 重建走 durable 消息记录（§6）。
 
 **第②层：ACP `session/update` update variant 全集**（ACP 1.3.0 schema 共 13 variant；kimi 生产点标注）：
 
@@ -126,7 +126,7 @@ ToolCallResult.content 装载口径：ToolResultEvent.output 为 unknown（event
 | AgentOutcomeUsage.contextTokens | agent.status.updated.contextTokens / getContext().tokenCount | events.ts:542-555；session.ts:936-937 | 上下文占用水位 |
 | AgentOutcomeUsage.turns | 无 per-run 计数 | — | 适配层自计（收到的 turn_end 数或 prompt 次数） |
 
-「turn 后一次非逐消息」语义差异（必须在适配层显式处理）：ACP `usage_update` 是 turn settle 后推送的**上下文水位快照**（used = 当前 context tokenCount，size = 模型 max_context_size，events-map.ts:499-518 + session.ts:930-944），不是本 turn 的 token 消耗增量；且 acp-server 不向 ACP 面转发 turn.step.completed.usage 与 usage.record。**结论：走纯 ACP client 面只能拿到水位，四项细分（input/output/cacheRead/cacheWrite）不可达。** 补齐路径二选一：①适配器直接订阅 klient 事件层（node-sdk `Session.events` / in-memory transport，acp-server 自身即此形态，session.ts:275-330）；②扩展 acp-server 增加转发。usage.record 是 durable wire record（per-model + scope session|turn，agent-core-v2/src/agent/usage/usageOps.ts:11-32），journal 重放可得累计值。
+「turn 后一次非逐消息」语义差异（必须在适配层显式处理）：ACP `usage_update` 是 turn settle 后推送的**上下文水位快照**（used = 当前 context tokenCount，size = 模型 max_context_size，events-map.ts:499-518 + session.ts:930-944），不是本 turn 的 token 消耗增量；且 acp-server 不向 ACP 面转发 turn.step.completed.usage 与 usage.record。**结论：走纯 ACP client 面只能拿到水位，四项细分（input/output/cacheRead/cacheWrite）不可达。** 补齐路径二选一：①适配器直接订阅 klient 事件层（node-sdk `Session.events` / in-memory transport，acp-server 自身即此形态，session.ts:275-330）；②扩展 acp-server 增加转发。usage.record 是 durable wire record（per-model + scope session|turn，agent-core-v2/src/agent/usage/usageOps.ts:11-32），运行日志重放可得累计值。
 
 ## 6. session 记录与 read 重建
 
@@ -144,22 +144,22 @@ ToolCallResult.content 装载口径：ToolResultEvent.output 为 unknown（event
 
 官方 fold 语义（read 重建权威）：resume-replay.ts:20-46 给出 record→replay 映射——`context.append_message`→message（含由 loop event 拼装的 assistant/tool 消息：step.begin 开 assistant 消息、content.part/tool.call 原地变更、tool.result 完成、中断的 tool 交换合成 interrupted 结果）；`full_compaction.begin`→compaction 记录、`context.apply_compaction` 回填 result；`goal.*`→goal_updated；`plan_mode.*`→plan_updated；`config.update`→config_updated；`permission.set_mode`→permission_updated；`tools.update_store`→工具库 last-wins；`turn.*`/`usage.record` 等只重建状态。
 
-**session/load replayHistory 语义**（ACP 面重建第②通路）：`agent.getContext().history`（ContextMessage[]，role ∈ user/assistant/tool）映射为有序 `session/update` 批（packages/acp-server/src/replay.ts:36-76）——user 文本→user_message_chunk；assistant text/think part→agent_message_chunk/agent_thought_chunk（重放 turnId 合成自增）；assistant.toolCalls→tool_call CREATE（arguments JSON 解析，replay.ts:112-124）；tool 角色消息按 toolCallId 关联→tool_call_update 终态（isError→failed，replay.ts:126-155）；system 等无对应角色跳过。**适配层 read 通路建议**：对已有 sessionId 发 `session/load`，收集重放流聚合出 ReplayedTurn[]（text/thinking/toolCalls/closed=true），source 标 `native`；usage 不随重放供给（delta 类是 volatile，不入 journal 也不入 history），SessionView.usage 缺省或由 journal 的 usage.record 聚合补齐（source 仍标 native/journal 按数据源）。
+**session/load replayHistory 语义**（ACP 面重建第②通路）：`agent.getContext().history`（ContextMessage[]，role ∈ user/assistant/tool）映射为有序 `session/update` 批（packages/acp-server/src/replay.ts:36-76）——user 文本→user_message_chunk；assistant text/think part→agent_message_chunk/agent_thought_chunk（重放 turnId 合成自增）；assistant.toolCalls→tool_call CREATE（arguments JSON 解析，replay.ts:112-124）；tool 角色消息按 toolCallId 关联→tool_call_update 终态（isError→failed，replay.ts:126-155）；system 等无对应角色跳过。**适配层 read 通路建议**：对已有 sessionId 发 `session/load`，收集重放流聚合出 ReplayedTurn[]（text/thinking/toolCalls/closed=true），source 标 `native`；usage 不随重放供给（delta 类是 volatile，不入运行日志也不入 history），SessionView.usage 缺省或由运行日志的 usage.record 聚合补齐（source 仍标 native/运行日志按数据源）。
 
-**ResumeAnchor.sessionRef 构成建议**：`{ sessionId, home }`——sessionId 是引擎 mint 的全局会话 id（session/new 应答，server.ts:252）；home 记录该 session 所属数据根的 KIMI_CODE_HOME 值（数据根隔离部署下同一 sessionId 在不同 home 下不互通，bootstrap.ts:162-165）。resume 执行序列：确保引擎进程以正确 `KIMI_CODE_HOME` 启动 → `session/resume`（冷续，不回放）或 `session/load`（需重建 UI 时）。journalPath 可选填宿主可定位的 `<数据根>/sessions/<workspaceId>/` 下 wire journal 路径，作 read 降级链第②级。
+**ResumeAnchor.sessionRef 构成建议**：`{ sessionId, home }`——sessionId 是引擎 mint 的全局会话 id（session/new 应答，server.ts:252）；home 记录该 session 所属数据根的 KIMI_CODE_HOME 值（数据根隔离部署下同一 sessionId 在不同 home 下不互通，bootstrap.ts:162-165）。resume 执行序列：确保引擎进程以正确 `KIMI_CODE_HOME` 启动 → `session/resume`（冷续，不回放）或 `session/load`（需重建 UI 时）。runLogPath 可选填宿主可定位的 `<数据根>/sessions/<workspaceId>/` 下 wire 运行日志路径，作 read 降级链第②级。
 
 ## 7. 反向通道映射
 
-协议 6 反向通道（reverse-channels.ts:24-55）逐条：
+协议 5 反向通道（reverse-channels.ts:24-55）逐条（host/handleReady 已退役——会话锚走 run 应答 handle.data.sessionRef）：
 
 | taiji 通道 | 源对应 | 映射方式 | 证据 |
 |---|---|---|---|
 | host/askUser{runId,request:UiRequest} | `session/request_permission`（RequestPermissionRequest={sessionId, options:PermissionOption[], toolCall?}）+ `elicitation/create`（form 模式） | 引擎 approval 交互→request_permission（options 三档 approve_once/approve_always/reject，kind allow_once/allow_always/reject_once；plan_review 扩展 plan_opt_* 族）→ UiRequest.method=`select`（options=name 列表，title=toolName）；引擎 question 交互→form 能力时 elicitation/create（多问题原生，question.ts:128-162）→ method=`select`/`input` 兜底；响应 outcome{cancelled}/{selected{optionId}}→UiResponse{cancelled:true}/{value:label}。notify/setStatus/setWidget/setTitle/set_editor_text 5 个 method 无 ACP 对应 → {unsupported:true} 降级 | interaction-bridge.ts:95-231；approval.ts:34-73,133-188；question.ts:30-93；acp-client.ts:38-54 |
 | host/log{level,component,message,data?} | 无 ACP 标准日志反向通道 | 合成：引擎进程 stderr 排空按行转 host/log（level=warn/error 按内容判别，缺省 debug）；acp-server 自身日志落本地 stderr（log.ts） | start.ts:236-239 |
 | host/streamDelta{runId,delta} | 无独立加速通道（agent_message_chunk 即流式主通道） | 合成：text_delta 转 event 通知的同时双发 host/streamDelta | events-map.ts:31-42 |
-| host/handleReady{runId,sessionRef} | session id 在 `session/new` 应答即返回 | 合成：session/new/resume 应答落地后立即回填（早于首个事件） | server.ts:252,302,313 |
-| host/childSpawned{pid,recordId} | 无 per-task 子进程面（引擎 in-process；Bash 经 client terminal reverse-RPC 时 terminalId 非进程 pid） | 合成：引擎常驻进程 spawn 时上报一次（pid=引擎进程）；不供杀链 | session.ts:858-874 |
-| host/childStateChanged{pid,recordId,state,killed,exitCode?} | 无对应 | 合成：宿主进程管理器感知引擎进程退出（exitCode/signal 由 wait 取得）；run 级粒度由 runId 收敛推导 | — |
+| host/handleReady{runId,sessionRef}（已退役） | session id 在 `session/new` 应答即返回 | 通道已删：会话锚经 run 应答 handle.data.sessionRef 回传（合成：应答落地时取 session id） | server.ts:252,302,313 |
+| host/childSpawned{pid,subagentId} | 无 per-task 子进程面（引擎 in-process；Bash 经 client terminal reverse-RPC 时 terminalId 非进程 pid） | 合成：引擎常驻进程 spawn 时上报一次（pid=引擎进程）；不供杀链 | session.ts:858-874 |
+| host/childStateChanged{pid,subagentId,state,killed,exitCode?} | 无对应 | 合成：宿主进程管理器感知引擎进程退出（exitCode/signal 由 wait 取得）；run 级粒度由 runId 收敛推导 | — |
 
 session/cancel 与 ping 对应物：`session/cancel` 通知（server.ts:430-445）→ 协议 cancel 正向方法（适配层发出后等待该 run 的终态应答）；ACP `session/prompt` 请求级取消走 JSON-RPC `$/cancel_request`（server.ts:402-428 与 session/cancel 汇入同一路径 session.ts:980-1010 `agent.cancel({turnId})`）。**ping 无对应**：ACP 方法集无 ping（server.ts:694-715 全集），健康检查替代 = initialize/version 应答往返或 JSON-RPC 层空请求；静默 ≠ 卡死判据按 ADR-0047 用事件流活性（activity 合成信号）。
 
@@ -174,7 +174,7 @@ session/cancel 与 ping 对应物：`session/cancel` 通知（server.ts:430-445�
 | eventGranularity | stream | assistant.delta/thinking.delta/tool.call.delta/tool.progress 全流式转发（session.ts:275-330） |
 | sandbox | none | 引擎无 OS 沙箱概念；worktree 文件隔离由宿主 emulated（ctx.cwd 注入 worktree 路径） |
 | sessionRead | full | 双通路：①session/load 重放流重建 turns（replay.ts:36-76，text/thinking/toolCalls 全量）；②wire.jsonl 事件溯源 fold（resume-replay.ts:20-46）；usage 不随重放供给（§5） |
-| resume | cold | session/resume/load + 进程重启后 klient.restore 可续（server.ts:533-547）；journal 持久于 KIMI_CODE_HOME 树 |
+| resume | cold | session/resume/load + 进程重启后 klient.restore 可续（server.ts:533-547）；运行日志持久于 KIMI_CODE_HOME 树 |
 | interrupt | native | session/cancel → agent.cancel({turnId}) 优雅中断（session.ts:980-1010），turn.ended reason=cancelled 收敛；非 kill-only |
 | permissionMode | native | session/set_mode 四档 default/plan/auto/yolo，manual/auto/yolo 与 taiji 中立词表直映（modes.ts:72-87）；注意 headless CLI 路径固定 auto（run-v2-print.ts:337-342），常驻 ACP 路径不受此限 |
 | maxTurns | false | ACP 常驻部分无 per-run 轮数参数；引擎 step 预算不可经 ACP 配置（§2 maxTurns 行） |
@@ -198,7 +198,7 @@ session/cancel 与 ping 对应物：`session/cancel` 通知（server.ts:430-445�
 - 四项细分 usage 的 ACP 通路 → 不可达（§5，需 klient 直连或 acp-server 扩展）。
 - host/askUser 的 notify/setStatus/setWidget/setTitle/set_editor_text 五 method → {unsupported:true}。
 - ping / host/childSpawned / host/childStateChanged 原生形态 → 合成（§7）。
-- ctx.ctxModel / ctx.sessionRootId / task.idleTimeoutMs / task.scene / task.description → 无对应，忽略或宿主自持。
+- ctx.ctxModel / ctx.mainSessionId / task.idleTimeoutMs / task.scene / task.description → 无对应，忽略或宿主自持。
 
 **语义错配**（两侧词表/生命周期不同构，映射时须显式折算）：
 

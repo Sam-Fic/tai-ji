@@ -27,7 +27,7 @@
  *   reason=...` 与 `[subagent-control] engine closed channelId=... code=... signal=...
  *   reason=...`（infra/subagent-control/control-server.ts）。
  * - workflow-record 权威 entry：主 session JSONL `{"customType":"workflow-record","data":
- *   {v:2,kind}}`（W1 record/journal 媒体重定位起现行格式，schema SSOT =
+ *   {v:2,kind}}`（W1 子代理/运行日志媒体重定位起现行格式，schema SSOT =
  *   subagent-core orchestration/workflow-record-entry.ts）：kind=registered（起跑，无
  *   status 字段）与 kind=settled（终局，status ∈ 'done'|'interrupted'）两条小条目——
  *   读取形态同 lastWorkflowRecordFor（registered 映射为 running，settled 取 status）。
@@ -260,7 +260,7 @@ const WORKFLOW_RECORD_ENTRY_V = 2
 
 /**
  * 提取主 session JSONL 内指定 runId 的最后一条 workflow-record（W17：last-wins 终态）。
- * v2 条目形态（W1 record/journal 媒体重定位起，classifyWorkflowRecordEntryData 同款判别键）：
+ * v2 条目形态（W1 子代理/运行日志媒体重定位起，classifyWorkflowRecordEntryData 同款判别键）：
  * registered = run 起跑（无 status 字段，映射为 running）；settled = 终局（status ∈
  * 'done'|'interrupted'）。测试 session 全新创建只写 v2；v1 快照格式已随该重定位退役。
  */
@@ -288,7 +288,7 @@ export function lastWorkflowRecordFor(file: string, runId: string): WorkflowReco
 /**
  * 双锚计时结果（reload-closeout-reliability 设计 §4 A1 新断言的观测范围）。
  * - tDoneRecord：主 session JSONL 末条 workflow-record 落 done 的首见时刻——完成锚
- *   （权威 record 落盘 = 系统语义上的「run 完成」，W17 last-wins 终态）。
+ *   （权威子代理落盘 = 系统语义上的「run 完成」，W17 last-wins 终态）。
  * - tFrameSeen：spec WS events 首见 status=done 增量信号帧的时刻——到达锚
  *   （含 ≤DONE_TIMING_POLL_MS 轮询观测粒度；帧到达更早时观测值只晚不早）。
  * 负时差（帧先于文件 flush 被观测到）由调用方钳 0——收敛更早同样满足必达语义，
@@ -329,7 +329,7 @@ function scanWorkflowUpdateEvents(
 }
 
 /**
- * JSONL 权威 record 是否已落 done：是 → 首见时刻 Date.now()，否 → 0。
+ * JSONL 权威子代理是否已落 done：是 → 首见时刻 Date.now()，否 → 0。
  * （调用方以 runId 已定 + 未计时为前置——保持 lastWorkflowRecordFor 的原短路语义。）
  */
 function doneRecordSeenAt(sessionFile: string | null, runId: string): number {

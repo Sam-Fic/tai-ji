@@ -1,5 +1,5 @@
 /**
- * markdown-export 单测：`s` 导出契约（api.md 面板节——仅 journal 可证明内容）。
+ * markdown-export 单测：`s` 导出契约（api.md 面板节——仅运行日志可证明内容）。
  * 断言面：身份/lifecycle/outcome/起止/usage、逐 phase/step、seq 混排日志、
  * 脱敏（secret → ***REDACTED***）、无 Budget / 无 Prompt 段 / 无 toolCalls 虚构。
  */
@@ -20,7 +20,7 @@ function fixtureEvents(): WorkflowRunEvent[] {
 			seq: 1,
 			type: "run.created",
 			runId: "wf2-1000-export",
-			rootSessionId: "root-1",
+			mainSessionId: "root-1",
 			workflowName: "export-fixture",
 			slug: "exp",
 			displayScriptPath: "/display-only/export-fixture.js",
@@ -53,7 +53,7 @@ function fixtureEvents(): WorkflowRunEvent[] {
 			durationMs: 1500,
 			usage: { input: 20, output: 10, totalTokens: 30 },
 			sessionFile: "/sessions/member-0.jsonl",
-			memberRecordId: "rec-0",
+			memberSubagentId: "rec-0",
 			result: { ok: true, value: "report with github_pat_0123456789abcdef token inside", rawText: "report with github_pat_0123456789abcdef token inside", durationMs: 1500 },
 		},
 		{ ...base, seq: 6, type: "run.settled", outcome: "partially_succeeded", failedSteps: [] },
@@ -78,7 +78,7 @@ describe("buildTraceMarkdown", () => {
 		expect(markdown).toContain("#### [#0] n1 — done");
 		expect(markdown).toContain("- Duration: ");
 		expect(markdown).toContain("- Tokens: 30 (input 20 / output 10)");
-		expect(markdown).toContain("- memberRecordId: rec-0");
+		expect(markdown).toContain("- memberSubagentId: rec-0");
 		expect(markdown).toContain("- sessionFile: /sessions/member-0.jsonl");
 		expect(markdown).toContain("**Result (redacted, truncated):**");
 		expect(markdown).toContain("report with");
@@ -98,7 +98,7 @@ describe("buildTraceMarkdown", () => {
 		expect(markdown).not.toContain("sk-probe12345678");
 		expect(markdown).toContain("***REDACTED***");
 		expect(markdown).not.toContain("github_pat_0123456789abcdef");
-		// args 不进导出（非 journal 可证回显面内容）。
+		// args 不进导出（非运行日志可证回显面内容）。
 		expect(markdown).not.toContain("should-not-leak-args");
 	});
 

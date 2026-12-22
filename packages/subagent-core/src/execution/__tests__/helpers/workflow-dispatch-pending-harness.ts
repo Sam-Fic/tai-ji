@@ -7,7 +7,7 @@
 // 24×2 的来源），单点后各自只保留 vi.mock 注册与用例本体。
 //
 // 替形约束（「单测只留 mock 型」红线）：全部依赖直构 mock，零真实引擎零落盘——
-// wireEventJournal / run-event-journal 的 vi.mock 注册留在各测试文件内（vitest
+// run-event-log 的 vi.mock 注册留在各测试文件内（vitest
 // mock 提升语义限定在单文件注册表，无法跨文件共享）。
 
 import { vi } from "vitest";
@@ -15,14 +15,14 @@ import { vi } from "vitest";
 import { DEFAULT_ENGINE_ID } from "../../engine/registry.ts";
 import type { EnginePort, EngineRunResult } from "../../engine/port.ts";
 import type { AgentOutcome } from "../../engine/types.ts";
-import { createSubagentSession } from "../../persistence/execution-record.ts";
-import type { SubagentSessionResult, SubagentSession } from "../../domain/record-model.ts";
+import { createSubagentState } from "../../persistence/subagent-execution.ts";
+import type { SubagentResult, SubagentState } from "../../domain/subagent-model.ts";
 import type { ExecutionNestingContext } from "../../engine/common/nesting-guard.ts";
 import type { NotifyHost } from "../../notify/notify-host.ts";
-import type { ResolvedIdentity } from "../../service/record-access.ts";
+import type { ResolvedIdentity } from "../../service/subagent-access.ts";
 import type { StreamSink } from "../../assembly/stream-sink.ts";
 import type { UiRequestObservability } from "../../ui/ui-request-observability.ts";
-import type { MemberReviveOutcome } from "../../service/workflow-dispatch.ts";
+import type { MemberResumeOutcome } from "../../service/workflow-dispatch.ts";
 import { WorkflowDispatch, type WorkflowDispatchDeps } from "../../service/workflow-dispatch.ts";
 import type { ModelConfigService } from "../../assembly/model-config-service.ts";
 import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
@@ -30,13 +30,12 @@ import type { AgentCallOpts } from "../../../shared/agent-call-types.ts";
 /** 派发登记用例共用的 run 键（collectRootId 断言锚）。 */
 export const PARENT_RUN_ID = "run-pending-reg";
 
-/** workflow 形态 record（origin + parentRunId 注入；id 前缀由调用方给）。 */
-export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): SubagentSession {
+/** workflow 形态子代理（origin + parentRunId 注入；id 前缀由调用方给）。 */
+export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): SubagentState {
   return {
-    ...createSubagentSession(id, {
+    ...createSubagentState(id, {
       agent: "general-purpose",
-      mode: "background",
-      taskPrompt: "调研 A",
+      task: "调研 A",
       slug: "research-a",
       startedAt: 0,
     }),
@@ -64,8 +63,8 @@ export function makeDispatchPendingHarness() {
   const record = makeWorkflowRecord("sa-pending-it");
 
   const emitPendingRegister = vi.fn();
-  const emitPendingReviveRegister = vi.fn();
-  const notifyHost = { emitPendingRegister, emitPendingReviveRegister } as unknown as NotifyHost;
+  const emitPendingResumeRegister = vi.fn();
+  const notifyHost = { emitPendingRegister, emitPendingResumeRegister } as unknown as NotifyHost;
   const deps: WorkflowDispatchDeps = {
     assertReady: () => {},
     getExecNesting: () => ({ depth: 0 }) as unknown as ExecutionNestingContext,
@@ -74,19 +73,19 @@ export function makeDispatchPendingHarness() {
     resolveChatEnginePort: () => engine,
     resolveIdentity: vi.fn(async () => identity),
     resolveIdentityForEngine: vi.fn(() => identity),
-    // [U5] async：await 首帧落盘 promise（真实链 register 落盘完成后才返 record）。
+    // [U5] async：await 首条事件落盘 promise（真实链 register 落盘完成后才返子代理）。
     createRegisteredRecord: async () => record,
     peekMemberMemory: () => undefined,
     getNotifyHost: () => notifyHost,
     getStreamSink: () => null,
     getUiObservability: () => ({ getMode: () => "tui" }) as UiRequestObservability,
-    getSessionRootId: () => null,
+    getMainSessionId: () => null,
     acquirePoolOrFinalize: vi.fn(async () => undefined),
-    outcomeToAgentResult: vi.fn((): SubagentSessionResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
-    settleOneShotRound: vi.fn(async () => {}),
-    finalizeFailed: vi.fn(async (): Promise<SubagentSessionResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
-    releaseRoundResources: vi.fn(),
-    reviveMemberRecord: vi.fn((): MemberReviveOutcome => ({ kind: "missing" })),
+    outcomeToAgentResult: vi.fn((): SubagentResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
+    settleOneShotTurn: vi.fn(async () => {}),
+    finalizeFailed: vi.fn(async (): Promise<SubagentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
+    releaseTurnResources: vi.fn(),
+    resumeMemberRecord: vi.fn((): MemberResumeOutcome => ({ kind: "missing" })),
     getModelOverride: vi.fn(() => undefined),
     rebuildRunOverride: vi.fn(async () => undefined),
     // [C-P8 成员派发锚定] 机械同步：deps 新增必填通道的 fixture 缺省（归属不可知 →
@@ -98,7 +97,7 @@ export function makeDispatchPendingHarness() {
     dispatch: new WorkflowDispatch(deps),
     record,
     emitPendingRegister,
-    emitPendingReviveRegister,
+    emitPendingResumeRegister,
   };
 }
 

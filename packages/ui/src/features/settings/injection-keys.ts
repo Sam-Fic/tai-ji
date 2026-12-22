@@ -52,7 +52,7 @@ export function useSettingsToast(): SettingsToast {
  * seam 两段（typed InjectionKey，零 renderer import）：
  * - renderer 壳（ProviderPage / useSettingsShell）provide `QuotaConfigureFactory`
  *   （module 实现工厂，入参见 core QuotaConfigureInputs）
- * - ProviderEditBody 按当前编辑体物化实例并 provide `QUOTA_CONFIGURE_MODULE_KEY`，
+ * - ProviderEditBody 按当前编辑体落盘实例并 provide `QUOTA_CONFIGURE_MODULE_KEY`，
  *   CodingPlanSection 跨过该 seam 直接持有实例（原 23 props / 7 emits / 28 名解构管道已删）
  *
  * DI 失败语义（与 ①③ 的 noop fallback 刻意不同——额度配置没有「无状态可用」的降级形态）：

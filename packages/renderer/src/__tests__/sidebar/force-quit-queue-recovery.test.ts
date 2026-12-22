@@ -106,11 +106,11 @@ const wrappers: Array<{ unmount: () => void }> = []
 /** drain reply 工厂（发送序条目） */
 function drainReply(sessionId: string, contents: string[]): {
   sessionId: string
-  entries: Array<{ clientUuid: string; content: string }>
+  entries: Array<{ messageId: string; content: string }>
 } {
   return {
     sessionId,
-    entries: contents.map((content, i) => ({ clientUuid: `u-${i}`, content })),
+    entries: contents.map((content, i) => ({ messageId: `u-${i}`, content })),
   }
 }
 

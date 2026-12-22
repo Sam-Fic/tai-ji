@@ -179,7 +179,7 @@ const check = (id, name, cond, detail) => {
   check('F-01b', '同键两条记录只算一次调用（calls=1）', r.totals.calls === 1, `got ${r.totals.calls}`)
 }
 
-// ── F-08 / G3-23：runCache 必须随 records 目录变化失效 ──
+// ── F-08 / G3-23：runCache 必须随子代理目录变化失效 ──
 {
   const base = join(dir, 'agent', 'subagents', 'runcache-probe')
   mkdirSync(join(base, 'sessions'), { recursive: true })

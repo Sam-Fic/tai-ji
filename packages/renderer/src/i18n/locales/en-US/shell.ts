@@ -13,7 +13,7 @@ export default {
   // info toast echoes the target id on success (terminal interaction sample / V3/V4
   // "toast receipt appears"); a rejection surfaces via useToast (reason + recovery
   // guidance). Neither path writes row state or flips optimistically (source of
-  // truth = extension SubagentRecordStore re-push).
+  // truth = extension SubagentStore re-push).
   hostCommand: {
     cancelDone: 'Canceled {target}',
     retryDone: 'Redispatched {target}',

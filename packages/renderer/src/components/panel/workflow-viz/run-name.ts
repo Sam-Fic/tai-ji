@@ -1,7 +1,7 @@
 /**
  * run-name.ts —— workflow 脚本名归一纯函数（run 名定位判据单源）。
  *
- * 「按 run 名定位 record」的唯一入口 overlay 反查（workflow-viz-overlay.ts
+ * 「按 run 名定位子代理」的唯一入口 overlay 反查（workflow-viz-overlay.ts
  * findRun——chips lookup / opener 注入）消费本归一。主 agent 调
  * workflow 工具常传脚本路径（/abs/path/x.js）而 record.scriptName 存 basename（x）——
  * 严格等值恒 miss（L4 真机发现）；basename 化 + 去脚本扩展名后比较，路径 / 带扩展名 /

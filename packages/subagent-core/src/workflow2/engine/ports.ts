@@ -17,7 +17,7 @@ export interface AgentStepOpts { // oe-exempt:20261212:framework:沙箱↔宿主
 	model?: string;
 	thinkingLevel?: string;
 	schema?: Record<string, unknown>;
-	/** 显式同名成员复用（仅 reuse: true 按 name 续接同 run 历史 memberRecordId）。 */
+	/** 显式同名成员复用（仅 reuse: true 按 name 续接同 run 历史 memberSubagentId）。 */
 	reuse?: boolean;
 }
 
@@ -28,7 +28,7 @@ export type StepDispatchResult = {
 	rawText?: string;
 	error?: { code: string; message: string };
 	sessionId?: string;
-	memberRecordId?: string;
+	memberSubagentId?: string;
 	sessionFile?: string;
 	toolCallCount?: number;
 	usage?: UsageSummary;
@@ -60,8 +60,8 @@ export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎�
 	/** 模型目录校验（run 级初始模型 / resume 显式模型；非法 throw 含恢复指引）。 */
 	assertModelAvailable(model: string | undefined): void;
 
-	/** pending 登记（type: "workflow"；reviveEpoch 申报复活登记）。 */
-	registerPending(input: { id: string; name: string; reviveEpoch?: boolean }): void;
+	/** pending 登记（type: "workflow"；resumed 申报 resume 登记，[Batch C-6] 原键 reviveEpoch）。 */
+	registerPending(input: { id: string; name: string; resumed?: boolean }): void;
 
 	/** pending 注销（终局配对；进程内 emit + 权威 appendEntry 由 adapter 内聚）。 */
 	unregisterPending(id: string, reason: string): void;
@@ -88,16 +88,16 @@ export interface Workflow2EnginePorts { // oe-exempt:20261212:framework:引擎�
 	findRunningMembers?(input: { runId: string; members: string[] }): Promise<string[]>;
 
 	/**
-	 * journal 提交事件端口（E30 唯一提交事件口，无轮询/无文件 watcher 的数据通道）：
+	 * 运行日志提交事件端口（E30 唯一提交事件口，无轮询/无文件 watcher 的数据通道）：
 	 * 引擎只在 writer.append 成功且 applyEvent 更新内存视图后调用，覆盖首帧 run.created、
-	 * 活跃 appendAndSync 与非活跃 editJournal（resume 临界区同形提交点一并覆盖）；订阅方
+	 * 活跃 appendAndSync 与非活跃 editRunLog（resume 临界区同形提交点一并覆盖）；订阅方
 	 * 时序 = 先订阅目标 run → 再 engine.statusView 事实读 → 订阅与读取之间到达的事件按
 	 * event.seq 排队去重（取 seq 较新的 view）。订阅器异常仅记日志，不反向改变执行。
 	 */
-	onJournalEvent?(input: {
-		rootSessionId: string;
+	onRunLogEvent?(input: {
+		mainSessionId: string;
 		runId: string;
-		journalPath: string;
+		runLogPath: string;
 		event: WorkflowRunEvent;
 		view: WorkflowRunViewAlias;
 	}): void;
@@ -118,7 +118,7 @@ export type RunSummaryRow = {
 	scriptOutcomeTag?: string;
 	elapsedMs: number;
 	usage: { input: number; output: number; totalTokens: number };
-	journalPath: string;
+	runLogPath: string;
 }
 
 /** status（带 runId）的步骤明细行（api.md：stepIndex / status / name / model / duration / tokens / error）。 */
@@ -139,7 +139,7 @@ export type WorkflowRunViewAlias = import("../domain/types.ts").WorkflowRun;
 export function envelopeOfDispatch(result: StepDispatchResult): StepOutcomeEnvelope {
   const shared = {
     ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
-    ...(result.memberRecordId !== undefined ? { memberRecordId: result.memberRecordId } : {}),
+    ...(result.memberSubagentId !== undefined ? { memberSubagentId: result.memberSubagentId } : {}),
     ...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
     ...(result.toolCallCount !== undefined ? { toolCallCount: result.toolCallCount } : {}),
     ...(result.usage !== undefined ? { usage: result.usage } : {}),

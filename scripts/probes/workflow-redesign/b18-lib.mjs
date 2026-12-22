@@ -1,7 +1,7 @@
 /**
  * b18-lib.mjs — B18 branch 声明探针共用装配（仅 b18-* 探针消费）。
  *
- * 复用 b37-lib 的引擎真机台架（real Worker + 真单文件 journal + mkdtemp 隔离；只读消费，
+ * 复用 b37-lib 的引擎真机台架（real Worker + 真单文件运行日志 + mkdtemp 隔离；只读消费，
  * 不改动它）与 extension-protocol workflow-canvas 源码派生（共享包唯一实现）。
  * 纪律：mkdtempSync 自建自清、绝不触碰 ~/.taiji；等待一律条件轮询（禁盲 sleep）。
  */
@@ -43,7 +43,7 @@ export async function importProbeModules() {
   const engine = await import(join(WF2, 'engine', 'engine.ts'))
   const skeleton = await import(join(WF2, 'domain', 'skeleton.ts'))
   const reduce = await import(join(WF2, 'domain', 'reduce.ts'))
-  const store = await import(join(WF2, 'storage', 'journal-store.ts'))
+  const store = await import(join(WF2, 'storage', 'run-log-store.ts'))
   const canvasDir = join(repo, 'packages', 'extension-protocol', 'src', 'workflow-canvas')
   const derive = await import(join(canvasDir, 'derive.ts'))
   const edges = await import(join(canvasDir, 'edges.ts'))
@@ -51,14 +51,14 @@ export async function importProbeModules() {
     Workflow2Engine: engine.Workflow2Engine,
     parseCallSiteSkeleton: skeleton.parseCallSiteSkeleton,
     reduce: reduce.reduce,
-    readJournalEvents: store.readJournalEvents,
+    readRunLogEvents: store.readRunLogEvents,
     deriveWorkflowCanvas: derive.deriveWorkflowCanvas,
     deriveCanvasEdges: edges.deriveCanvasEdges,
   }
 }
 
-/** journal 9 类事件词表（api.md 裁决 ①：锁定零新增——region 提取零 journal 事件的机验锚）。 */
-export const JOURNAL_EVENT_TYPES = Object.freeze([
+/** 运行日志 9 类事件词表（api.md 裁决 ①：锁定零新增——region 提取零运行日志事件的机验锚）。 */
+export const RUN_LOG_EVENT_TYPES = Object.freeze([
   'run.created',
   'phase.entered',
   'step.started',
@@ -71,11 +71,11 @@ export const JOURNAL_EVENT_TYPES = Object.freeze([
 ])
 
 /**
- * journal 事件 → 画布派生输入（探针侧最小 adapter；occurrence 归属用 journal phase.entered
+ * 运行日志事件 → 画布派生输入（探针侧最小 adapter；occurrence 归属用运行日志 phase.entered
  * 的 index 强归属——phase.entered 事件携带 occurrenceIndex，step.started 的 phaseOccurrenceIndex
  * 由 reduce 折叠产物承载）。
  */
-export function canvasInputOfJournal({ deriveWorkflowCanvas }, events, skeleton) {
+export function canvasInputOfRunLog({ deriveWorkflowCanvas }, events, skeleton) {
   const phaseOccurrences = events
     .filter((e) => e.type === 'phase.entered')
     .map((e, i) => ({

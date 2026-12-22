@@ -9,7 +9,9 @@
 //   - [R4 已实施 2026-08-30] EngineRunContext.onHandleReady——运行中句柄回填通道
 //     （同设计 §3.4 不变量 3：sessionRef 在 create 应答后经本回调送达编排层）。
 //     [池抽象降级 2026-09-13] 原 EngineRunContext.poolKey 字段与 onPoolResolved 回调已删
-//     （两引擎无池化实现，journal 固定落 engines/<id>/shared/，历史头部叙述见 git）。
+//     （两引擎无池化实现，运行日志固定落 engines/<id>/shared/，历史头部叙述见 git）。
+//     [handleReady 退役] onHandleReady 已删除：pi 由宿主派发即生成 sessionFile（ctx.sessionFile
+//     → --session 显式路径）；zcode 锚经 run 应答 handle.data.sessionRef 在回合末回填。
 //   - [u-h2 已实施 2026-09-05] EnginePort.validateModel?()——派发同步期 model 校验侧
 //     （设计定案 D2-2）。
 //   - [u7a 已删除 2026-09-13 oe-audit] EnginePort.inFlightSnapshot?()——引擎在途只读
@@ -35,14 +37,12 @@ import type { ModelCatalogEntry, ResumeAnchor } from "@zhushanwen/subagent-engin
 
 import type { AgentCallOpts } from "../../shared/agent-call-types.ts";
 import type { ModelInfo } from "../assembly/model-resolver.ts";
-import type { ExecutionMode } from "../domain/record-types.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 import type { AgentEvent } from "../assembly/types.ts";
 import type {
   AgentOutcome,
   EngineCapabilities,
   EngineHandle,
-  EngineHandleData,
   ProbeReport,
   SessionView,
   SetModelParams,
@@ -64,11 +64,11 @@ import type {
  * server 实现（未来 driver host）时接口不动。
  */
 export interface EngineRunContext {
-  /** = record.id（`sa-<uuid>`，生产源 record-access.ts 的 sa-${crypto.randomUUID()}）——journal 文件名。 */
-  taskId: string;
+  /** = record.id（`sa-<uuid>`，生产源 subagent-access.ts 的 sa-${crypto.randomUUID()}）——运行日志文件名。 */
+  subagentId: string;
   /** abort 分级入口（D1：引擎原生中断 → 公共杀链兜底）。 */
   signal?: AbortSignal;
-  /** 事件流出口（host 消费后统一落 journal，D6 第②级）。 */
+  /** 事件流出口（host 消费后统一落运行日志，D6 第②级）。 */
   onEvent?: (event: AgentEvent) => void;
   /**
    * model 解析第三层兜底（现有 D-008 语义不变）——**pi 链路专属兜底**：经
@@ -86,14 +86,14 @@ export interface EngineRunContext {
    */
   stream?: AgentStreamSink;
   /**
-   * [F6] 根 session id（SubagentService.sessionRootId 注入）——pi 引擎 engine_open 归属键
-   * SESSION_ID 的权威来源（经 wire ctx.sessionRootId → server 还原 → SpawnRunParams
+   * [F6] 根 session id（SubagentService.mainSessionId 注入）——pi 引擎 engine_open 归属键
+   * SESSION_ID 的权威来源（经 wire ctx.mainSessionId → server 还原 → SpawnRunParams
    * → buildChildEnv）。刻意走 per-run ctx 而非 EngineClient 的进程级 env：客户端按
    * 引擎缓存为惰性单例，进程级 env 在 pi fork 换 sessionId 后会陈旧；per-run ctx 恒
    * 新鲜，且与 RECORD_ID 已有的 per-run 形态一致。additive：undefined/null/空串不
    * 上 wire，zcode 等引擎忽略。
    */
-  sessionRootId?: string;
+  mainSessionId?: string;
   /**
    * [Option C 协议化] 权威 subagent session 目录（getSubagentSessionDir(agentDir,
    * rootCwd) 宿主推导值）——经 wire ctx.sessionDir 送达 pi 引擎组装 `--session-dir`。
@@ -105,13 +105,20 @@ export interface EngineRunContext {
    */
   sessionDir?: string;
   /**
-   * [D4 record 身份信封] 协议 `run.params.ctx.identity` 的宿主侧值（唯一构造点 =
-   * `identityEnvelopeOf`）——引擎据此写任务子进程身份 env 的 slug / startedAt / mode。
+   * 宿主派发时已确定的 subagent session 文件绝对路径（record.sessionFile，pi 子代理
+   * 创建时即生成）——经 wire ctx.sessionFile 送达 pi 引擎：fresh run（无 resume 锚）
+   * 组装 `--session <path>`，使 sessionFile 发起即已知（运行中读取历史可用）。
+   * resume 回合仍以 resume 锚的 sessionFile 为准。zcode 等不消费该字段的引擎忽略。
+   * additive 可选：undefined 不上 wire。
+   */
+  sessionFile?: string;
+  /**
+   * [D4 子代理身份信封] 协议 `run.params.ctx.identity` 的宿主侧值（唯一构造点 =
+   * `identityEnvelopeOf`）——引擎据此写任务子进程身份 env 的 slug / startedAt。
    */
   identity?: {
     slug?: string;
     startedAt?: number;
-    mode?: string;
   };
   /**
    * [no-ask 孙进程快照] 全托管模式的派发时刻快照——构造点现读（extension-protocol
@@ -122,28 +129,17 @@ export interface EngineRunContext {
    */
   noAsk?: boolean;
   /**
-   * [R4 §3.4 不变量 3] 运行中句柄回填通道：引擎在「session/create 应答到达后」
-   * 立即回调（早于 run resolve——stream 引擎的 run 生命周期远长于会话建立）。
-   * 编排层收到后立即回填 record.engineHandle 并落 entry——运行中的 GUI 经 entry
-   * 重建 record 即拿到①②级读取钥匙，不再等 run resolve 后的终态回填。可选回调：
-   * 不支持运行中回填的引擎（spawn 单回合、终态即回填）不调用，宿主语义不受影响。
-   * [池抽象降级 2026-09-13] 原 poolKey 成员与 onPoolResolved 回调（引擎声明隔离池
-   * key、retarget journal 路径）已随 poolKey 协议范围退役删除——两引擎 poolKey 恒
-   * 'shared'（journal 固定落 engines/<id>/shared/），回调零信息量。
-   */
-  onHandleReady?: (partial: Pick<EngineHandleData, "sessionRef">) => void;
-  /**
    * [W3 v1.x → H1 U6 终态] 会话形态参数（协议 run.params.resume 的 EngineRunContext
    * 承载位，键已随 U6 键切换从 `chat` 泛化为 `resume`）：
-   *   - recordId：core 预建 record 的关联键（引擎据此上报 childSpawned/childStateChanged
-   *     的 record 键形态与 handle 锚定）——会话形态回合（message 续聊回合，task.conversation
+   *   - subagentId：core 预建子代理的关联键（引擎据此上报 childSpawned/childStateChanged
+   *     的子代理键形态与 handle 锚定）——会话形态回合（message 续聊回合，task.conversation
    *     协议键已随 modeless 波2 删除）必传；
    *   - resume：续聊锚点（record.sessionFile 续写原文件；pi 消费
    *     sessionRef.sessionFile——对照协议化设计前 SpawnResumeOpts.sessionFile 的锚点面）。
    * 类型权威 = SDK RunResumeParams（remote-engine 直传，结构互证由 implements 关系
    * 在 typecheck 期承载）。一次性回合不传，wire 上不出现该键。
    */
-  resume?: { recordId: string; resume?: ResumeAnchor };
+  resume?: { subagentId: string; resume?: ResumeAnchor };
 }
 
 // ============================================================
@@ -155,7 +151,7 @@ export interface EngineRunContext {
  *
  * handle 语义（设计 §3.3.5 run 错误语义三条）：prepare 期错误（credential_missing /
  * model_not_available / prompt_too_large）在进程创建前 reject、不产生 handle；运行中
- * 失败不 reject——合成 error outcome + 正常 handle 返回（record 必须收尾）；abort 走
+ * 失败不 reject——合成 error outcome + 正常 handle 返回（子代理必须收尾）；abort 走
  * 完杀链后同前（exitCode=null + error 含杀链标记）。
  */
 export interface EngineRunResult {
@@ -186,18 +182,18 @@ export interface EnginePort {
 
   /**
    * D7（factory 初始化 + 版本变化检测触发；opts.force 跳过缓存强探）。
-   * opts.rootSessionId（DC-12）：调用方注入的权威根——probe 与后续 run 命中同一
+   * opts.mainSessionId（DC-12）：调用方注入的权威根——probe 与后续 run 命中同一
    * (socket, root) 共享连接（双连接 = runtime 双 spawn 引擎 + rebind 的 3s close
    * grace 等待）；缺席时 runtime transport 以 control env 的 spawn 期值回落。
    */
-  probe(opts?: { force?: boolean; rootSessionId?: string }): Promise<ProbeReport>;
+  probe(opts?: { force?: boolean; mainSessionId?: string }): Promise<ProbeReport>;
 
   /** D1 主语义：fire-to-completion。[D6 合流] task = AgentCallOpts（单一任务形状，
    *  原 AgentTaskSpec 已并入——字段裁定见 orchestration/models/types.ts）。会话形态
    *  续聊回合同走本方法（resume 锚点经 ctx.resume 携带，[H1 U6] interact 面退役）。 */
   run(task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult>;
 
-  /** D6 三级降级链：①引擎原生读取 → ②宿主 event journal（P2）→ ③outcome-only。 */
+  /** D6 三级降级链：①引擎原生读取 → ②宿主 event 运行日志（P2）→ ③outcome-only。 */
   read(handle: EngineHandle): Promise<SessionView>;
 
   /**
@@ -265,7 +261,7 @@ export interface EnginePort {
    *
    * 错误语义：翻译不可达（目标通道缺失 / 模型无等价）同步 throw = 显式失败
    * （首败即停，错误自带恢复指引），禁静默回落、禁伪造兜底。消费点：
-   * resolveIdentityForRoute 四层解析后、validateModel 与 record stamp 前——record/
+   * resolveIdentityForRoute 四层解析后、validateModel 与子代理 stamp 前——子代理/
    * 上报侧呈现实际发给引擎的 ref（UI 跟随事实）。
    */
   translateModelRef?(modelRef: string): string;
@@ -332,9 +328,17 @@ export type EngineModelList = Array<{ id: string; name?: string }> | null;
  * 在同步上下文不可达，按 null 降级——与 manifest 快照 null 同形态（无静态枚举语义，
  * prompt 注入落「与主 agent 模型体系一致」段、错误文案省略清单行），不是错误。
  * 消费方：model-prompt（system prompt 注入）/ model-validation（错误文案清单）。
+ *
+ * Promise 侧降级时必须同时挂 reject 处理器：syncEngineModelList 是「同步消费方放弃
+ * 异步结果」的唯一放弃点，被放弃的 Promise 若无处理器，其后续失败（如 dynamic 引擎
+ * RPC 连接失败 engine_transport_unavailable）会成为 unhandled rejection 炸掉进程
+ * （vitest 记 Unhandled Errors 判红）。异步面的失败呈现归 await 消费方（偏好层
+ * 放行 + per-engine 一次性 warn），同步窄化路径显式不关心——no-op catch 即该契约。
  */
 export function syncEngineModelList(list: EngineModelList | Promise<EngineModelList>): EngineModelList {
-  return list instanceof Promise ? null : list;
+  if (!(list instanceof Promise)) return list;
+  list.catch(() => {});
+  return null;
 }
 
 /**
@@ -362,17 +366,15 @@ export function staticModelListOf(
  *
  * 三处 run 组装点（workflow 派发 / 会话回合 / chat 回合）共用本函数——身份字段的取值
  * 口径只有一处，避免「某条派发链漏填某个键 → 该链的子代理身份条目缺字段」。
- * `slug` 空串不上 wire（record 允许空 slug）；`startedAt` / `mode` 是 record 不变式
- * 字段，恒有值。
+ * `slug` 空串不上 wire（子代理允许空 slug）；`startedAt` 是子代理不变式字段，恒有值。
+ * [Batch B-4] mode 段随 wire identity.mode 退役删除。
  */
 export function identityEnvelopeOf(record: {
   slug: string;
   startedAt: number;
-  mode: ExecutionMode;
 }): EngineRunContext["identity"] {
   return {
     ...(record.slug !== "" ? { slug: record.slug } : {}),
     startedAt: record.startedAt,
-    mode: record.mode,
   };
 }

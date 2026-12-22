@@ -24,7 +24,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import type { DeriveStatusChat } from '@taiji/core'
 import { triggerSessionEvictions } from '@taiji/core/foundation/use-session-scoped-state'
-import type { Message, SessionSummary, SubagentRecord, ToolCall } from '@taiji/shared'
+import type { Message, SessionSummary, Subagent, ToolCall } from '@taiji/shared'
 import { i18n } from '../i18n'
 import ChatScreen from '../screens/ChatScreen.vue'
 import MobileMessageStream from '../views/MobileMessageStream.vue'
@@ -192,7 +192,7 @@ function summary(id: string, label: string): SessionSummary {
   return { id, label, cwd: '/tmp', status: 'idle', lastActiveAt: T0 }
 }
 
-function subagentRecord(overrides: Partial<SubagentRecord> & { subagentId: string }): SubagentRecord {
+function subagentRecord(overrides: Partial<Subagent> & { subagentId: string }): Subagent {
   return {
     sessionFile: null,
     agent: 'general-purpose',

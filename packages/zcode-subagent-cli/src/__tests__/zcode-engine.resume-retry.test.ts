@@ -132,9 +132,9 @@ function makeResumeTask(): AgentCallOpts {
 
 function resumeCtx(): EngineRunContext {
   return {
-    taskId: "sa-resume",
+    subagentId: "sa-resume",
     resume: {
-      recordId: "sa-resume",
+      subagentId: "sa-resume",
       resume: {
         sessionRef: { sessionId: OLD_SESSION_ID, dbPath: path.join(dataDirPath(), "engines", "zcode", "session-db", "db.sqlite") },
       },
@@ -145,9 +145,9 @@ function resumeCtx(): EngineRunContext {
 /** 指定 dbPath 的锚（白名单检查用例：非集合内路径 → 非法 zcode 锚）。 */
 function resumeCtxWithDbPath(dbPath: string): EngineRunContext {
   return {
-    taskId: "sa-resume",
+    subagentId: "sa-resume",
     resume: {
-      recordId: "sa-resume",
+      subagentId: "sa-resume",
       resume: {
         sessionRef: { sessionId: OLD_SESSION_ID, dbPath },
       },
@@ -161,11 +161,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it("resume 锚 → 先 session/resume 读历史 → 前缀注入新会话首轮 → 只向新会话 send（旧会话 send 恒 -32031 不回退）", async () => {
     const { engine, stateFile } = makeResumeEngine({ resumeResult: syntheticResumeResult() });
 
-    const handleReady: Array<Record<string, string>> = [];
-    const { handle, outcome } = await engine.run(makeResumeTask(), {
-      ...resumeCtx(),
-      onHandleReady: (partial) => handleReady.push(partial.sessionRef),
-    });
+    const { handle, outcome } = await engine.run(makeResumeTask(), resumeCtx());
 
     // ① resume 读帧先于 create（历史注入需要历史先到手）
     const resumeFrames = sentFrames(stateFile, "session/resume");
@@ -174,13 +170,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const createFrames = sentFrames(stateFile, "session/create");
     expect(createFrames).toHaveLength(1);
 
-    // ② 新会话执行成功（golden 终态流）+ 锚换新（onHandleReady 的 sessionId ≠ 旧会话）
+    // ② 新会话执行成功（golden 终态流）+ 锚换新（run 应答 handle.data.sessionRef ≠ 旧会话）
     expect(outcome.error).toBeUndefined();
     expect(outcome.content).toBe("你好，任务完成");
     const newSessionId = createFrames[0] ? `sess_${createFrames[0].id}` : undefined;
     expect(outcome.sessionId).toBe(newSessionId);
     expect(handle.data.sessionRef["sessionId"]).toBe(newSessionId);
-    expect(handleReady[0]?.["sessionId"]).toBe(newSessionId);
 
     // ③ 首轮 prompt = 历史前缀 + 用户新消息（暗号上下文 + 续聊框架 + 原文）
     const sendFrames = sentFrames(stateFile, "session/send");
@@ -226,7 +221,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
   it("无锚（首轮/one-shot）→ 不发 session/resume，行为不变", async () => {
     const { engine, stateFile } = makeResumeEngine();
-    const { outcome } = await engine.run(makeResumeTask(), { taskId: "sa-fresh"});
+    const { outcome } = await engine.run(makeResumeTask(), { subagentId: "sa-fresh"});
     expect(outcome.error).toBeUndefined();
     expect(sentFrames(stateFile, "session/resume")).toHaveLength(0);
   });
@@ -384,7 +379,7 @@ function createCount(stateFile: string): number {
 }
 
 function makeRetryCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
-  return { taskId: "sa-retry", ...overrides };
+  return { subagentId: "sa-retry", ...overrides };
 }
 
 // ============================================================

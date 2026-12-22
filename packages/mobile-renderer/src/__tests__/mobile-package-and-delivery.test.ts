@@ -420,9 +420,9 @@ describe('LocalStorageKV 读降级（受限环境 localStorage.getItem 抛错）
 // ======================================================================
 
 const chatApiMock = vi.hoisted(() => ({
-  peekDelivery: vi.fn<(sid: string, clientUuid: string) => Promise<unknown>>(),
+  peekDelivery: vi.fn<(sid: string, messageId: string) => Promise<unknown>>(),
   editDelivery: vi.fn<
-    (sid: string, clientUuid: string, content: string, segments?: unknown[]) => Promise<unknown>
+    (sid: string, messageId: string, content: string, segments?: unknown[]) => Promise<unknown>
   >(),
 }))
 // app-runtime 顶层消费 chat 域多成员（abort/send/...），部分展开只覆写 peek/edit 两个透传点
@@ -441,9 +441,9 @@ beforeEach(() => {
 
 describe('app-runtime 投递域透传出口（D6）', () => {
   it('peekDelivery 参数原样透传 core chat 域，回执直返', async () => {
-    chatApiMock.peekDelivery.mockResolvedValue({ clientUuid: 'u-1', found: true, content: 'x' })
+    chatApiMock.peekDelivery.mockResolvedValue({ messageId: 'u-1', found: true, content: 'x' })
     await expect(peekDelivery('sid-passthrough', 'u-1')).resolves.toEqual({
-      clientUuid: 'u-1',
+      messageId: 'u-1',
       found: true,
       content: 'x',
     })
@@ -451,10 +451,10 @@ describe('app-runtime 投递域透传出口（D6）', () => {
   })
 
   it('editDelivery 参数原样透传 core chat 域（含 segments 快照）', async () => {
-    chatApiMock.editDelivery.mockResolvedValue({ clientUuid: 'u-1', edited: true })
+    chatApiMock.editDelivery.mockResolvedValue({ messageId: 'u-1', edited: true })
     const segments: Segment[] = [{ type: 'text', text: 'edited' }]
     await expect(editDelivery('sid-passthrough', 'u-1', 'edited', segments)).resolves.toEqual({
-      clientUuid: 'u-1',
+      messageId: 'u-1',
       edited: true,
     })
     expect(chatApiMock.editDelivery).toHaveBeenCalledWith('sid-passthrough', 'u-1', 'edited', segments)

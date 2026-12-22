@@ -84,7 +84,7 @@ function setupWithFakeEngine(): SetupResult & { fake: FakePiEnginePort } {
 /** [D3-⑤] execNesting（公共层 ExecutionNestingContext）.run 的 duck-type（绕过
  * import AsyncLocalStorage，足够本组用例——私字段经 Reflect 取，机制与旧 execCtxAls 同构）。 */
 interface ExecCtxAls {
-  run: <T>(store: { recordId: string | undefined; depth: number }, cb: () => T) => T;
+  run: <T>(store: { subagentId: string | undefined; depth: number }, cb: () => T) => T;
 }
 
 describe("并发池（D-030~D-032 回归锁）", () => {
@@ -102,7 +102,7 @@ describe("并发池（D-030~D-032 回归锁）", () => {
     const pool = Reflect.get(service, "pool") as { acquire: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn> };
     const acquireSpy = vi.spyOn(pool, "acquire");
 
-    const execPromise = service.execute({ taskPrompt: "bg in pool", slug: "test", ctxModel });
+    const execPromise = service.execute({ task: "bg in pool", slug: "test", ctxModel });
     // detached kickOffChatRound → acquire。等替身 run 到位再驱动应答。
     await vi.waitFor(() => expect(fake.runs.length).toBe(1), { interval: 1 });
     fake.runs[0]!.settle({ content: "ok" });
@@ -113,7 +113,7 @@ describe("并发池（D-030~D-032 回归锁）", () => {
     expect(acquireSpy).toHaveBeenCalled();
     // background execute 立即返回 handle（不等完成）
     const handle = await execPromise;
-    expect(handle.mode).toBe("background");
+    expect(handle.subagentId).toMatch(/^sa-/);
     clearEngines();
   });
 

@@ -293,7 +293,11 @@ try {
     await sleep(100)
     const extErr5c = pi.lines.slice(m5c).filter((l) => l.type === 'extension_error')
     const data5c = await getEntries(pi)
-    check('P6c current single-arg handler + two-token command → whole args used as entryId → throws, tree unchanged (fail-safe before N1)', r5c.success === true && extErr5c.length === 1 && data5c.entries.length === data4.entries.length, { extErr: extErr5c.map((l) => l.error), count: data5c.entries.length })
+    const labels5c = data5c.entries.filter((e) => e.type === 'label')
+    const newest = labels5c[labels5c.length - 1]
+    check('P6c 现行两参 handler + taiji:edited 透传：信令成功、零 extension_error、新增 taiji:edited 锚',
+      r5c.success === true && extErr5c.length === 0 && labels5c.length === 2 && newest?.label === 'taiji:edited' && newest?.targetId === U2.id,
+      { extErr: extErr5c.map((l) => l.error), labels: labels5c.map((l) => `${l.label}→${l.targetId}`), leaf: data5c.leafId })
   }
   if (mode === 'synthetic') {
     const m5b = pi.mark()
@@ -312,10 +316,11 @@ try {
   data = await getEntries(pi)
   const U3 = data.entries.find((e) => e.type === 'message' && e.message.role === 'user' && textOf(e).includes('EDITED-TEXT'))
   const A3 = data.entries.find((e) => e.type === 'message' && e.message.role === 'assistant' && textOf(e).includes('REPLY-EDITED'))
-  check('P7 E-23/G04 new user parentId === label anchor id', !!U3 && U3.parentId === L.id, { U3: U3?.id, parentId: U3?.parentId, labelId: L.id })
+  const latestLabel = data.entries.filter((e) => e.type === 'label').at(-1) ?? L
+  check('P7 E-23/G04 new user parentId === label anchor id', !!U3 && U3.parentId === latestLabel.id, { U3: U3?.id, parentId: U3?.parentId, labelId: latestLabel.id })
   const chain7 = activeChain(data.entries, data.leafId)
   check('P7/G04 active chain excludes old user U2 and old assistant A2', !chain7.includes(U2.id) && !chain7.includes(byText('REPLY-TWO')?.id), chain7)
-  check('P7/G04 active chain includes U1, A1, label, U3, A3', [U1.id, byText('REPLY-ONE')?.id, L.id, U3?.id, A3?.id].every((id) => chain7.includes(id)), chain7)
+  check('P7/G04 active chain includes U1, A1, label, U3, A3', [U1.id, byText('REPLY-ONE')?.id, latestLabel.id, U3?.id, A3?.id].every((id) => chain7.includes(id)), chain7)
   info('P7 tree after resend', summarize(data.entries, data.leafId))
 
   // ⑦ 模型请求体（E-25 观测面，G01 机制面）

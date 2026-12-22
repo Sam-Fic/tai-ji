@@ -15,7 +15,7 @@
  *
  * 显示态（回执态）的归属与生命周期：renderer 会话期内存（模块级 reactive Map，跨组件
  * 实例共享——SubagentTab / WorkflowVizOverlayHost 各自调本 composable 读同一份）；**不写
- * SubagentRecord.model 等详情载荷字段**（那是 runtime 详情载荷组装的域，前端写它会
+ * Subagent.model 等详情载荷字段**（那是 runtime 详情载荷组装的域，前端写它会
  * 被下一帧 runtime 推送冲掉）。重载后回执态随组件生命周期丢失，标签由详情载荷字段
  * 承接（分支④「最近生效值」——仅活进程在场 / 覆盖状态），见 resolveSubagentModelDisplay。
  */
@@ -25,7 +25,7 @@ import { useI18n } from 'vue-i18n'
 import { toErrorMessage } from '@taiji/core'
 import { subagent as subagentApi } from '@/api'
 import { useToast } from '@/composables/useToast'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import type {
   ProviderId,
   SubagentChatSetModelReply,
@@ -62,7 +62,7 @@ export interface SubagentModelDisplay {
   overridden: boolean
 }
 
-/** 显示态键：chat 域 = recordId；workflow 域 = `${runId}:${memberRunId}`（成员标识 = 聚合应答与成员态数组的同维成员 runId，§7.1）。 */
+/** 显示态键：chat 域 = subagentId；workflow 域 = `${runId}:${memberRunId}`（成员标识 = 聚合应答与成员态数组的同维成员 runId，§7.1）。 */
 type DisplayKey = string
 
 /** workflow 成员显示键（runId + 聚合成员标识；模块私有——runtime/shared 侧仅注释对齐锚，无代码消费方）。 */
@@ -121,7 +121,7 @@ function toModelRef(provider: string, modelId: string): string {
   return `${provider}/${modelId}`
 }
 
-/** chat 域两型回执 → 显示态写入（recordId 键）：effective 写生效值 + 意图凭证 + 生效档位，
+/** chat 域两型回执 → 显示态写入（subagentId 键）：effective 写生效值 + 意图凭证 + 生效档位，
  *  recorded 只写覆盖意图（本次目标——「已记录，下次执行生效」的标签承接）。 */
 function applyChatModelReply(key: string, reply: SubagentChatSetModelReply, intentRef: string): void {
   if (reply.kind !== 'effective') {
@@ -158,7 +158,7 @@ function applyAggregateModelReply(
         // 意图受理凭证（chat 域 effective 分支 F1-31 同款；dmg-r3-4）：宿主 run 级意图
         // 恒写（model-switch workflow-run 分支聚合返回后不分成败码 setModelOverride +
         // persistRunOverride），switched 成员后续重派同样吃 run 级覆盖——badge 事实依据
-        // = 意图已受理，补写意图 ref 不等 model-override 帧落 journal 后的下次载荷重推
+        // = 意图已受理，补写意图 ref 不等 model-override 帧落运行日志后的下次载荷重推
         // （消除与同批失败成员 badge 同屏不一致的窗口内空窗）
         overrideIntent: intentRef,
         // 成员生效档位为 optional（wire 契约：仅回读成功成员携带）：缺省不写，
@@ -261,9 +261,9 @@ export function resolveSubagentThinkingLevel(
   return display?.thinkingLevel ?? stampedLevel
 }
 
-/** setSubagentModel 的目标参数（wire 契约：recordId 与 runId 二选一；provider 品牌类型随 wire 契约）。 */
+/** setSubagentModel 的目标参数（wire 契约：subagentId 与 runId 二选一；provider 品牌类型随 wire 契约）。 */
 export interface SubagentSetModelTarget { // oe-exempt:20261006:framework:wire 切换目标契约形状（u-foundation 定形，单实现常态）
-  recordId?: string
+  subagentId?: string
   runId?: string
   provider: ProviderId
   modelId: string
@@ -279,8 +279,8 @@ export function useSubagentModel() {
   const { error: toastError } = useToast()
 
   /** chat 域目标的显示态读取（响应式——Map 项变化触发重算）。 */
-  function displayOf(recordId: string): SubagentModelDisplayState | undefined {
-    return displayStates.get(recordId)
+  function displayOf(subagentId: string): SubagentModelDisplayState | undefined {
+    return displayStates.get(subagentId)
   }
 
   /** workflow run 成员目标的显示态读取（响应式；成员标识 = 聚合成员 runId）。 */
@@ -314,11 +314,11 @@ export function useSubagentModel() {
       // 词表外错误（credential_missing 未写 / 校验型未写 / 通道型未知）一律不写。
       const code = (e as { code?: unknown }).code
       if (
-        target.recordId !== undefined &&
+        target.subagentId !== undefined &&
         typeof code === 'string' &&
         (SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES as readonly string[]).includes(code)
       ) {
-        displayStates.set(target.recordId, { overrideIntent: toModelRef(target.provider, target.modelId) })
+        displayStates.set(target.subagentId, { overrideIntent: toModelRef(target.provider, target.modelId) })
       }
       toastError(t('panel.sideDrawer.modelSwitchFailed', { msg: toErrorMessage(e) }))
       return undefined
@@ -331,8 +331,8 @@ export function useSubagentModel() {
   function applyReplyToDisplay(target: SubagentSetModelTarget, reply: SubagentSetModelReply): void {
     const intentRef = toModelRef(target.provider, target.modelId)
     if ('kind' in reply) {
-      // chat 域两型（recordId 目标）
-      const key = target.recordId
+      // chat 域两型（subagentId 目标）
+      const key = target.subagentId
       if (key === undefined) return
       applyChatModelReply(key, reply, intentRef)
       return
@@ -355,11 +355,11 @@ export function useSubagentModel() {
  * 派发期模型来源展示三元组（SubagentTab header 消费）：触发器 title（切换指引 +
  * 当前实际盖章 ref 全值——标签可能被截断）、来源标注文案、来源完整语义 title。
  * 来源字段 = record.modelSource（spawn 时点标注，与 modelOverride/热切正交；
- * undefined = 存量 record 无字段，三元组全 undefined，消费方不展示）。
+ * undefined = 存量子代理无字段，三元组全 undefined，消费方不展示）。
  */
 export function useSubagentModelSourceBadge(
-  record: ComputedRef<SubagentRecord | null>,
-  displayOf: (recordId: string) => SubagentModelDisplayState | undefined,
+  record: ComputedRef<Subagent | null>,
+  displayOf: (subagentId: string) => SubagentModelDisplayState | undefined,
   t: (key: string, params?: Record<string, unknown>) => string,
 ): {
   modelDisplay: ComputedRef<SubagentModelDisplay>

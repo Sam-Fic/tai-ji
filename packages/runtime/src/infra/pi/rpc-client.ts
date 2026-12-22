@@ -1057,11 +1057,11 @@ export class RpcClient implements IPiEngine {
    * 清空 pi 的两个内存待注入队列（steer / followUp）并取回全文（PS-65）。
    *
    * 投递所有权内核的收回原语：pi 只有队列级 clear_queue（无条目级收回——出队判定按
-   * 全文 indexOf 匹配无 id，PS-64），上层（delivery registry 对账器）据此完成「全收 → 按裸标记
-   * 识别 → 自有条目重投 / 外来文本收养」（§3.1 场景 D / D3）。
+   * 全文 indexOf 匹配无 id，PS-64），上层（delivery registry 撤销链）据此完成「全收 → 按裸标记
+   * 识别 → 非目标文本重投 / 目标删记录」（主表 #6 两态 outbox 内核）。
    *
-   * 形状检查：响应非对象或缺数组字段时归一为空数组（协议异常不炸对账主链——对账器把
-   * 「空」解释为「无滞留」，最坏形态是滞留留到下一触发点，而非对账链路抛错）。
+   * 形状检查：响应非对象或缺数组字段时归一为空数组（协议异常不炸撤销主链——把
+   * 「空」解释为「无滞留」，最坏形态是滞留留到下一触发点，而非撤销链路抛错）。
    */
   async clearQueue(): Promise<PiQueueSnapshot> {
     const msg = await this.sendCommand('clear_queue')

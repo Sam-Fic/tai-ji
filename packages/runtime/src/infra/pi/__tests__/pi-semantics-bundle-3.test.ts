@@ -58,6 +58,10 @@ const INJECTOR_PATH = locateWorkspaceFile('packages/runtime/src/services/session
 
 const INJECTOR_SRC = INJECTOR_PATH ? readFileSync(INJECTOR_PATH, 'utf-8') : ''
 
+const FRONTMATTER_MIRROR_PATH = locateWorkspaceFile('packages/runtime/src/utils/pi-frontmatter.ts')
+
+const FRONTMATTER_MIRROR_SRC = FRONTMATTER_MIRROR_PATH ? readFileSync(FRONTMATTER_MIRROR_PATH, 'utf-8') : ''
+
 
 const count = (text: string, needle: string): number => text.split(needle).length - 1
 
@@ -195,13 +199,15 @@ describe.skipIf(!PI_DIST || !INJECTOR_SRC)(
     })
 
     it('taiji stripFrontmatterPi 关键行与 pi frontmatter.js 行为镜像（闭界搜索偏移 + body trim）', () => {
+      // 镜像本体在 utils/pi-frontmatter.ts（services/infra 双消费方共享纯原语）；
+      // skill-injector 处只保留具名 re-export 与展开处调用形态。
       expect(
-        INJECTOR_SRC.includes("const endIndex = normalized.indexOf('\\n---', FRONTMATTER_DELIM_LEN)"),
-        'PS-27 漂移：taiji 镜像闭界搜索改形——复核 stripFrontmatterPi 与 pi extractFrontmatter 的一致性',
+        FRONTMATTER_MIRROR_SRC.includes("const endIndex = normalized.indexOf('\\n---', FRONTMATTER_DELIM_LEN)"),
+        'PS-27 漂移：taiji 镜像闭界搜索改形——复核 utils/pi-frontmatter.ts stripFrontmatterPi 与 pi extractFrontmatter 的一致性',
       ).toBe(true)
       expect(
-        INJECTOR_SRC.includes('return normalized.slice(endIndex + FRONTMATTER_CLOSED_DELIM_LEN).trim()'),
-        'PS-27 漂移：taiji 镜像 body 切片/trim 改形——复核 stripFrontmatterPi 与 pi extractFrontmatter 的一致性',
+        FRONTMATTER_MIRROR_SRC.includes('return normalized.slice(endIndex + FRONTMATTER_CLOSED_DELIM_LEN).trim()'),
+        'PS-27 漂移：taiji 镜像 body 切片/trim 改形——复核 utils/pi-frontmatter.ts stripFrontmatterPi 与 pi extractFrontmatter 的一致性',
       ).toBe(true)
       expect(
         INJECTOR_SRC.includes('const body = stripFrontmatterPi(readFileSync(path, \'utf-8\')).trim()'),

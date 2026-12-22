@@ -92,7 +92,7 @@ export function useSettingsShell(): void {
     warning: (m: string) => toast.warning(m),
   })
   // quota 工厂包装注入 t（i18n 与 provider-edit 五模块 deps.t 同范式；业务输入仍归
-  // ProviderEditBody 物化点装配）。vue-i18n global.t 是宽重载签名，窄化到 Translate
+  // ProviderEditBody 落盘点装配）。vue-i18n global.t 是宽重载签名，窄化到 Translate
   // 最小结构类型（cast 语义同原 useQuotaConfigure 模块级窄化，落点移到壳侧装配）。
   provide(QUOTA_CONFIGURE_FACTORY_KEY, (inputs) => useQuotaConfigure({ ...inputs, t: i18n.global.t as Translate }))
 

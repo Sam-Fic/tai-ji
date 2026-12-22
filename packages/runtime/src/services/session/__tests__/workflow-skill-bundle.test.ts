@@ -6,7 +6,7 @@ import { encodeDirectiveText } from '../session-records.js';
 import { LateBoundSkillSource, SkillInjector, type SkillMappingSource } from '../skill-injector.js';
 import { projectSubagentModelDetailIntoRuns } from '../workflow-record-projection.js';
 import { WorkflowRunEventsReader } from '../workflow-run-events-reader.js';
-import { CODE_DENSE_NON_CJK_CHARS_PER_TOKEN, SKILL_DATA_BLOCK_TAG, SKILL_FALLBACK_GUIDANCE, WorkflowRunRecord, buildSkillMarker, type SkillInfo, type SubagentRecord } from '@taiji/shared';
+import { CODE_DENSE_NON_CJK_CHARS_PER_TOKEN, SKILL_DATA_BLOCK_TAG, SKILL_FALLBACK_GUIDANCE, WorkflowRunRecord, buildSkillMarker, type SkillInfo, type Subagent } from '@taiji/shared';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -30,7 +30,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // ← src/services/session/__tests__/workflow-agent-call-member-key.test.ts
 // ======================================================================
 
-function memberRecord(over: Partial<SubagentRecord> & Pick<SubagentRecord, 'subagentId' | 'parentRunId' | 'stepIndex'>): SubagentRecord {
+function memberRecord(over: Partial<Subagent> & Pick<Subagent, 'subagentId' | 'parentRunId' | 'stepIndex'>): Subagent {
   return {
     sessionFile: null,
     agent: 'dev-W1',
@@ -56,8 +56,8 @@ function runRecord(agentCalls: WorkflowRunRecord['agentCalls']): WorkflowRunReco
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('workflow-agent-call-member-key', () => {
-describe('projectSubagentModelDetailIntoRuns — agentCall.memberRecordId 透出（成员键单源）', () => {
-  it('权威成员在场 → agentCall.memberRecordId = 成员 record id（无覆盖/生效值也透出——回执态读取键在首次切换前就位）', () => {
+describe('projectSubagentModelDetailIntoRuns — agentCall.memberSubagentId 透出（成员键单源）', () => {
+  it('权威成员在场 → agentCall.memberSubagentId = 成员子代理 id（无覆盖/生效值也透出——回执态读取键在首次切换前就位）', () => {
     const runs = [runRecord([{ id: 0, agent: 'dev-W1', status: 'running' }])]
     const subagents = [
       memberRecord({ subagentId: 'rec-member-1', parentRunId: 'wf-1', stepIndex: 0 }),
@@ -65,13 +65,13 @@ describe('projectSubagentModelDetailIntoRuns — agentCall.memberRecordId 透出
 
     const [projected] = projectSubagentModelDetailIntoRuns('main-1', runs, subagents, undefined)
 
-    expect(projected?.agentCalls[0]?.memberRecordId).toBe('rec-member-1')
+    expect(projected?.agentCalls[0]?.memberSubagentId).toBe('rec-member-1')
     // 覆盖/生效值缺席时不造这两键（成员标识是唯一恒透出字段）
     expect(projected?.agentCalls[0]?.modelOverride).toBeUndefined()
     expect(projected?.agentCalls[0]?.recentEffectiveModel).toBeUndefined()
   })
 
-  it('成员圈定全 miss（无成员 record / parentRunId·stepIndex 缺席）→ 不造键（原引用返回）', () => {
+  it('成员圈定全 miss（无成员子代理 / parentRunId·stepIndex 缺席）→ 不造键（原引用返回）', () => {
     const run = runRecord([{ id: 0, agent: 'dev-W1', status: 'running' }])
     const runs = [run]
 
@@ -84,10 +84,10 @@ describe('projectSubagentModelDetailIntoRuns — agentCall.memberRecordId 透出
         undefined,
       ),
     ).toBe(runs)
-    expect(run.agentCalls[0]?.memberRecordId).toBeUndefined()
+    expect(run.agentCalls[0]?.memberSubagentId).toBeUndefined()
   })
 
-  it('一键多 attempt：权威成员（running 优先）的 record id 透出——显示权威与步骤行一致', () => {
+  it('一键多 attempt：权威成员（running 优先）的子代理 id 透出——显示权威与步骤行一致', () => {
     const runs = [runRecord([{ id: 0, agent: 'dev-W1', status: 'running' }])]
     const subagents = [
       memberRecord({ subagentId: 'rec-attempt-1', parentRunId: 'wf-1', stepIndex: 0, status: 'idle', startedAt: 900 }),
@@ -96,7 +96,7 @@ describe('projectSubagentModelDetailIntoRuns — agentCall.memberRecordId 透出
 
     const [projected] = projectSubagentModelDetailIntoRuns('main-1', runs, subagents, undefined)
 
-    expect(projected?.agentCalls[0]?.memberRecordId).toBe('rec-attempt-2')
+    expect(projected?.agentCalls[0]?.memberSubagentId).toBe('rec-attempt-2')
   })
 })
 });
@@ -127,12 +127,12 @@ let storeDir: string
 const SID = '0aaaaaaa-bbbb-7ccc-dddd-000000000001'
 
 
-/** 写一个最小 workflow2 journal（单 run.created 帧——v:1 信封，`<runId>.jsonl`）。 */
-function writeJournal(path: string): void {
+/** 写一个最小 workflow run log（单 run.created 帧——v:1 信封，`<runId>.jsonl`）。 */
+function writeRunLog(path: string): void {
   mkdirSync(join(path, '..'), { recursive: true })
   writeFileSync(
     path,
-    `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
+    `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-1', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
     'utf8',
   )
 }
@@ -149,20 +149,20 @@ afterEach(() => {
 })
 describe('WorkflowRunEventsReader 路径白名单双域', () => {
   it('新树路径（存储树 workflow/runs/）放行：events 正常读出', () => {
-    const journalPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-1.jsonl')
-    writeJournal(journalPath)
+    const runLogPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-1.jsonl')
+    writeRunLog(runLogPath)
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readRunEvents(SID, 'run-1', journalPath)
+    const reply = reader.readRunEvents(SID, 'run-1', runLogPath)
     if (!('events' in reply)) throw new Error(`expected events arm, got ${JSON.stringify(reply)}`)
     expect(reply.events).toHaveLength(1)
     expect(reply.events[0]?.type).toBe('run-created')
   })
 
   it('piAgentDir 路径放行：pi 宿主树域保持放行', () => {
-    const journalPath = join(allowDirs.piAgentDir, 'sessions', '--demo--', 'workflow', 'runs', 'run-1.jsonl')
-    writeJournal(journalPath)
+    const runLogPath = join(allowDirs.piAgentDir, 'sessions', '--demo--', 'workflow', 'runs', 'run-1.jsonl')
+    writeRunLog(runLogPath)
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readRunEvents(SID, 'run-1', journalPath)
+    const reply = reader.readRunEvents(SID, 'run-1', runLogPath)
     if (!('events' in reply)) throw new Error(`expected events arm, got ${JSON.stringify(reply)}`)
     expect(reply.events).toHaveLength(1)
   })
@@ -171,7 +171,7 @@ describe('WorkflowRunEventsReader 路径白名单双域', () => {
     const outside = mkdtempSync(join(tmpdir(), 'wf-events-reader-outside-'))
     try {
       const recordPath = join(outside, 'run-1.jsonl')
-      writeJournal(recordPath)
+      writeRunLog(recordPath)
       const reader = new WorkflowRunEventsReader()
       const reply = reader.readRunEvents(SID, 'run-1', recordPath)
       if ('events' in reply) throw new Error(`expected error arm, got ${JSON.stringify(reply)}`)
@@ -204,15 +204,15 @@ describe('WorkflowRunEventsReader 路径白名单双域', () => {
 
 describe('WorkflowRunEventsReader.readDag（骨架派生，零否决权）', () => {
   it('首帧 scriptSource 在场 → dag + additive skeleton 成功臂（骨架零否决权，语法错也随 parsed:false 透出）', () => {
-    const journalPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-ok.jsonl')
-    mkdirSync(join(journalPath, '..'), { recursive: true })
+    const runLogPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-ok.jsonl')
+    mkdirSync(join(runLogPath, '..'), { recursive: true })
     writeFileSync(
-      journalPath,
-      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-dag-ok', rootSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
+      runLogPath,
+      `${JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1000, runId: 'run-dag-ok', mainSessionId: SID, workflowName: 'flow', displayScriptPath: '/flow.js', scriptSource: 'await agent({ description: "a" })', args: {} })}\n`,
       'utf8',
     )
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readDag(SID, 'run-dag-ok', journalPath)
+    const reply = reader.readDag(SID, 'run-dag-ok', runLogPath)
     if (!('dag' in reply)) throw new Error(`expected success arm, got ${JSON.stringify(reply)}`)
     expect(reply.dag.nodes.length).toBeGreaterThan(0)
     const raw: unknown = reply
@@ -220,24 +220,24 @@ describe('WorkflowRunEventsReader.readDag（骨架派生，零否决权）', () 
   })
 
   it('首帧无 scriptSource → no_script_source 错误臂', () => {
-    const journalPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-nosrc.jsonl')
-    mkdirSync(join(journalPath, '..'), { recursive: true })
+    const runLogPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-nosrc.jsonl')
+    mkdirSync(join(runLogPath, '..'), { recursive: true })
     // 仅 run.logged 帧：无 run.created 首帧 → 源不可得
     writeFileSync(
-      journalPath,
+      runLogPath,
       `${JSON.stringify({ v: 1, type: 'run.logged', seq: 1, ts: 1000, message: 'no source frame' })}\n`,
       'utf8',
     )
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readDag(SID, 'run-dag-nosrc', journalPath)
+    const reply = reader.readDag(SID, 'run-dag-nosrc', runLogPath)
     if ('dag' in reply) throw new Error(`expected error arm, got ${JSON.stringify(reply)}`)
     expect(reply.code).toBe('no_script_source')
   })
 
-  it('journal 不存在 → record_not_found 错误臂', () => {
-    const journalPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-404.jsonl')
+  it('运行日志不存在 → record_not_found 错误臂', () => {
+    const runLogPath = join(allowDirs.storeDir, SID, 'workflow', 'runs', 'run-dag-404.jsonl')
     const reader = new WorkflowRunEventsReader()
-    const reply = reader.readDag(SID, 'run-dag-404', journalPath)
+    const reply = reader.readDag(SID, 'run-dag-404', runLogPath)
     if ('dag' in reply) throw new Error(`expected error arm, got ${JSON.stringify(reply)}`)
     expect(reply.code).toBe('record_not_found')
   })

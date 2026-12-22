@@ -1,5 +1,5 @@
 /**
- * endAndAwaitStream——写流 end + 等待真正关闭的共享原语（u9/logger 与 u1b/crash-journal
+ * endAndAwaitStream——写流 end + 等待真正关闭的共享原语（u9/logger 与 u1b/crash-log
  * 的单一实现；impl-plan §5 偏差 #32①：两处模块私有复刻的控制流逐行同构，属假差异，
  * 收敛为本模块）。
  *

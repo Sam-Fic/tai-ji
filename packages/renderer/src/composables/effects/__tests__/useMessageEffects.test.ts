@@ -18,7 +18,7 @@
  * 运行：cd packages/renderer && npx vitest run src/composables/effects/__tests__/useMessageEffects.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import type { PiEntry, ServerMessageMap, SubagentRecord } from '@taiji/shared'
+import type { PiEntry, ServerMessageMap, Subagent } from '@taiji/shared'
 import { isSubagentVirtualId, extractMainSessionId } from '@taiji/shared'
 import { isVirtualKeyOf, setSubscriptionPorts, resetSubscriptionStates, resetChatModuleStateForTest } from '@taiji/core'
 
@@ -66,7 +66,7 @@ vi.mock('@/stores/chat', () => ({
 }))
 // [F9/缺陷 B 懒建门] drawer 查看态豁免源替身：本文件 node 环境无 panel/drawer 装配链，
  // 真实 getViewedVids 恒空集——用替身分别驱动「未查看」与「查看中」两分支（装配体归
- // agentcall-lru-linkage / chat store 注入链测）。
+ // viewed-vids-linkage / chat store 注入链测）。
 vi.mock('@taiji/core/domain/drawer', () => ({
   getViewedVids: () => storeMocks.viewedVids,
 }))
@@ -241,7 +241,7 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
   })
 
   it('onSubagents → applyRecords(sid, list)', () => {
-    const records: SubagentRecord[] = [{ id: 'sa-1', status: 'done' }] as SubagentRecord[]
+    const records: Subagent[] = [{ id: 'sa-1', status: 'done' }] as Subagent[]
 
     effects.onSubagents!('s1', records)
 

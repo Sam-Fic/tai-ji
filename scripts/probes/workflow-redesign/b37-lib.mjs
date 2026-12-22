@@ -2,9 +2,9 @@
  * b37-lib.mjs — B3..B7 探针共用装配（b3..b7 与 b18-* 探针消费；禁动 t1/t2、b1、b2 与 _lib.mjs）。
  *
  * 两类真机形态：
- * - 引擎真机台架（real Worker + 真单文件 journal + mkdtemp 隔离）：Node 24 strip-only
+ * - 引擎真机台架（real Worker + 真单文件运行日志 + mkdtemp 隔离）：Node 24 strip-only
  *   直接 import workflow2 引擎/存储 TS；dispatchStep 走探针编排的 fake 端口（真机形态
- *   的真 = worker 线程 / journal 落盘 / 状态机 / 文件锁全真，fake 只在宿主端口边界）。
+ *   的真 = worker 线程 / 运行日志落盘 / 状态机 / 文件锁全真，fake 只在宿主端口边界）。
  * - pi-rpc 真机（B7）：复用 _lib.mjs 的 spawnPi/mock LLM rig（只读消费，不改动它），
  *   另提供探针 mini 扩展生成器（gate/nav/reload 驱动命令，运行时写进 mkdtemp tmp）。
  *
@@ -78,8 +78,8 @@ export function createEngineRig(label) {
   mkdirSync(dataDir, { recursive: true })
   mkdirSync(projectDir, { recursive: true })
   process.env.TAIJI_AGENT_DATA_DIR = dataDir
-  const rootSessionId = 'wf2-probe-root-session'
-  return { tmp, dataDir, projectDir, rootSessionId, cleanup: () => rmSync(tmp, { recursive: true, force: true }) }
+  const mainSessionId = 'wf2-probe-root-session'
+  return { tmp, dataDir, projectDir, mainSessionId, cleanup: () => rmSync(tmp, { recursive: true, force: true }) }
 }
 
 export const WF2 = join(repo, 'packages', 'subagent-core', 'src', 'workflow2')
@@ -89,9 +89,9 @@ export async function importEngine() {
   const { Workflow2Engine, Workflow2Error, isWorkflow2Error } = await import(join(WF2, 'engine', 'engine.ts'))
   const { generateWorkflowRunId, isWorkflowRunId } = await import(join(WF2, 'domain', 'ids.ts'))
   const { reduce, applyEvent } = await import(join(WF2, 'domain', 'reduce.ts'))
-  const { JournalWriter, readJournalEvents } = await import(join(WF2, 'storage', 'journal-store.ts'))
+  const { RunLogWriter, readRunLogEvents } = await import(join(WF2, 'storage', 'run-log-store.ts'))
   const { acquireLock, acquireLockSync } = await import(join(repo, 'packages', 'subagent-core', 'src', 'shared', 'file-lock.ts'))
-  return { Workflow2Engine, Workflow2Error, isWorkflow2Error, generateWorkflowRunId, isWorkflowRunId, reduce, applyEvent, JournalWriter, readJournalEvents, acquireLock, acquireLockSync }
+  return { Workflow2Engine, Workflow2Error, isWorkflow2Error, generateWorkflowRunId, isWorkflowRunId, reduce, applyEvent, RunLogWriter, readRunLogEvents, acquireLock, acquireLockSync }
 }
 
 /**
@@ -148,22 +148,22 @@ export function deferred() {
   return { promise, resolve: resolveFn, reject: rejectFn }
 }
 
-/** journal 绝对路径（rig + runId）。 */
-export function journalPathOf(rig, runId) {
-  return join(rig.dataDir, 'ext-sessions', rig.rootSessionId, 'workflow', 'runs', `${runId}.jsonl`)
+/** 运行日志绝对路径（rig + runId）。 */
+export function runLogPathOf(rig, runId) {
+  return join(rig.dataDir, 'ext-sessions', rig.mainSessionId, 'workflow', 'runs', `${runId}.jsonl`)
 }
 
 export function runsDirOf(rig) {
-  return join(rig.dataDir, 'ext-sessions', rig.rootSessionId, 'workflow', 'runs')
+  return join(rig.dataDir, 'ext-sessions', rig.mainSessionId, 'workflow', 'runs')
 }
 
-/** 严格读 journal 事件（文件不存在返回 undefined）。 */
+/** 严格读运行日志事件（文件不存在返回 undefined）。 */
 export function readEvents(path) {
   if (!existsSync(path)) return undefined
   return readFileSync(path, 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l))
 }
 
-/** 条件等待 journal 出现谓词命中的事件，返回命中事件。 */
+/** 条件等待运行日志出现谓词命中的事件，返回命中事件。 */
 export function waitForEvent(path, predicate, timeoutMs = 30000) {
   return waitFor(() => {
     const events = readEvents(path)
@@ -172,7 +172,7 @@ export function waitForEvent(path, predicate, timeoutMs = 30000) {
   }, timeoutMs)
 }
 
-/** 条件等待 journal 折叠视图满足谓词（reduce 单源折叠）。 */
+/** 条件等待运行日志折叠视图满足谓词（reduce 单源折叠）。 */
 export function waitForView(path, reduce, predicate, timeoutMs = 30000) {
   return waitFor(() => {
     const events = readEvents(path)
@@ -235,7 +235,7 @@ if (spec.mode === 'lock-only') {
   // gate file only when it sees double READY -- the two child processes then enter resumeRun nearly simultaneously, and the lock race window
   // overlaps deterministically (file existence polling = conditional waiting, not blind sleep).
   const { Workflow2Engine } = await import(REPO + '/packages/subagent-core/src/workflow2/engine/engine.ts')
-  const { readJournalEvents } = await import(REPO + '/packages/subagent-core/src/workflow2/storage/journal-store.ts')
+  const { readRunLogEvents } = await import(REPO + '/packages/subagent-core/src/workflow2/storage/run-log-store.ts')
   // READY 门（stdin 事件驱动）：引擎 import 完成后上报 READY；父进程见双 READY 才
   // 向两子进程 stdin 写 'go'——pipe data 事件亚毫秒级同时唤醒双子进程，锁竞争窗口
   // 确定性覆盖临界区。（文件轮询门的 5ms 粒度 ≈ 临界区长度，竞争偶发名存实亡；
@@ -262,7 +262,7 @@ if (spec.mode === 'lock-only') {
   const engine = new Workflow2Engine(ports)
   try {
     await engine.resumeRun({
-      rootSessionId: spec.rootSessionId,
+      mainSessionId: spec.mainSessionId,
       runId: spec.runId,
       ...(spec.model !== undefined ? { model: spec.model } : {}),
     })
@@ -270,7 +270,7 @@ if (spec.mode === 'lock-only') {
     const deadline = Date.now() + 30000
     while (Date.now() < deadline) {
       try {
-        const events = readJournalEvents(spec.journalPath)
+        const events = readRunLogEvents(spec.runLogPath)
         if (events.some((e) => e.type === 'run.settled')) {
           process.stdout.write('SETTLED\\n')
           process.exit(0)
@@ -321,10 +321,10 @@ export {
   startRig,
   spawnPi as spawnPiBase,
   waitReady,
-  rootSessionId,
+  mainSessionId,
   runsDirOf as piRunsDirOf,
   waitIdle,
   cleanup,
-  readJournal as readPiJournal,
+  readRunLog as readPiRunLog,
   sessionJsonlText,
 } from './_lib.mjs'

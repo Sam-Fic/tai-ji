@@ -6,7 +6,7 @@
  * 通过标准（设计 S7 原文口径）：主 turn 全程无 abort / 无 steer 注入；主流历史不含 btw 内容（滚动检查）。
  *
  * 执行侧六要素（与 e2e-map E2E-BTW-01.note 同步维护，改其一须同 commit 改另一）：
- * - 触发：scope diff 命中（btw 会话生命周期 / 消息路由 / 协议帧 / 虚拟 id 工厂（subagent/agentcall）
+ * - 触发：scope diff 命中（btw 会话生命周期 / 消息路由 / 协议帧 / 虚拟 id 工厂（subagent）
  *   + spec 自身）时开发期按改动范围执行；双凭证门 = env TAIJI_PI_LIVE=1 + 本机 provider 凭证（缺一 skip 不 fail——防
  *   `--project=electron` 全量扫跑烧 token，CI/PR/merge 门禁不跑本组，AGENTS.md e2e 执行准则）。
  *   前置：real renderer bundle（`VITE_E2E=true pnpm run build:e2e`，不带 VITE_MOCK；mock 层跑过

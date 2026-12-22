@@ -147,7 +147,7 @@ check('coordination openDrawerTab / setDrawerTab 复用 content-slots 归一化�
   const openFn = src.match(/export function openDrawerTab[\s\S]*?\n\}/)
   assert(openFn, 'openDrawerTab 未找到')
   assert(openFn[0].includes('normalizeLegacyDrawerTab('), 'openDrawerTab 未使用归一化')
-  assert(openFn[0].includes("tab === 'subagent'") && openFn[0].includes('locateSubagentByRecordId'), 'openDrawerTab 缺 subagent 早返回分支')
+  assert(openFn[0].includes("tab === 'subagent'") && openFn[0].includes('locateSubagentBySubagentId'), 'openDrawerTab 缺 subagent 早返回分支')
   assert(openFn[0].includes("tab === 'toolCall'") && openFn[0].includes('selectToolCall'), 'openDrawerTab 缺 toolCall 早返回分支')
   assert(openFn[0].includes('selectedCommandName.value') && openFn[0].includes('detailFilePath.value'), 'openDrawerTab 未写瞬时参数')
   const setFn = src.match(/export function setDrawerTab[\s\S]*?\n\}/)

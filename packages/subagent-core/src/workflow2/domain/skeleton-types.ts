@@ -43,7 +43,7 @@ export type CallSite = {
 	dynamicName: boolean;
 }
 
-// ── branch 声明直通（api.md §4.A E32 方案 iii：首帧 AST 声明提取，零运行时事件）──────
+// ── branch 声明直通（api.md §4.A E32 方案 iii：首帧 AST 声明提取，零运行时帧）──────
 
 /**
  * 臂 id 词表：then/else/bypass = 独占分支（if/else、无 else 独占路径）；arm-N = 并行第 N

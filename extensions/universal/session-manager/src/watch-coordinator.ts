@@ -5,24 +5,26 @@
 //      P4 既有 emit 写侧零改动）+ 开表（watch fire-and-forget，不传 timeout——D2/P1）
 //   2. watch 应答处理：unregister（reason 原词 emit——pending-notifications 写侧经
 //      mapReasonToStatus 族映射落 status，4 个新 reason 的 default 误标防线就在那一跳，
-//      本侧不再预映射）+ 默认 record + 两例外（D3）：
-//        例外1 cancelled/orphaned → 静默（逐笔即时 unregister，不 record、不动死亡槽）；
-//        例外2 死亡新闻槽 (sessionId, deathSeq) 键去重 → 同键首条 record 死亡新闻 + fulfills N，
+//      本侧不再预映射）+ 默认子代理 + 两例外（D3）：
+//        例外1 cancelled/orphaned → 静默（逐笔即时 unregister，不子代理、不动死亡槽）；
 //             同键后续仅 unregister；
 //   3. 逐笔即时 flush（攒批窗已删）：单次 flush 内多笔仍按分拣键 (sessionId, reason)
-//      归类、批身份 settleSeq/deathSeq 定 record 边界——跨 session 不合批由分组键自然
-//      排除；cancelled/orphaned 逐笔即时（不 record）；
+//      归类、批身份 settleSeq/deathSeq 定子代理边界——跨 session 不合批由分组键自然
+//      排除；cancelled/orphaned 逐笔即时（不子代理）；
 //   4. session_start 重启收尾路径（D7③）：活跃 type 'session' register 重开 watch
 //      （入参 = entry id 即 notifyId，P4 三键零改动），每 entry 独立 handler 禁串行 await。
 //
-// 合批的 record 幂等键 = 批内首个响应的 notifyId（A6 口径：每 notifyId 至多一条、
+// 合批的子代理幂等键 = 批内首个响应的 notifyId（A6 口径：每 notifyId 至多一条、
 // fulfills 总数守恒；death 槽同语义——同槽只出一条）。fulfillsN = runtime 直供本批
 // 兑现总笔数（同批应答同值，设计 D3 合批段；缺席回退批内应答笔数）。
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
+	PENDING_REGISTER_ENTRY_TYPE,
+	PENDING_UNREGISTER_ENTRY_TYPE,
 	applyPendingDiff,
 	isSessionManagerWatchRespondPayload,
+	mapReasonToStatus,
 	scanPendingEntries,
 	type MarkerRpcResult,
 	type SessionManagerWatchRespondPayload,
@@ -37,10 +39,8 @@ import { recordManagedNotify } from "./notify-delivery.ts";
 
 const logger = getLogger("session-manager");
 
-/** 已占的死亡新闻槽（例外2）：键 = (sessionId, deathSeq)。factory 闭包状态
- *  （extension 进程内 session 隔离约定——槽键含 sessionId，跨子会话不串）。 */
-function deathSlotKey(sessionId: string, deathSeq: number): string {
-	return `${sessionId} ${deathSeq}`;
+function deathSlotEntryId(sessionId: string, deathSeq: number): string {
+	return `sm-death-${sessionId}-${deathSeq}`;
 }
 
 /** 畸形/词表外应答的漂移形态摘要里键清单的截断上限（防大 payload 刷屏留痕） */
@@ -94,11 +94,6 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 	 *  权威源仍是 pi sessionName（登记表主表 #1），本缓存无回写；写方 = noteLabel 单点
 	 *  回填（create 入参 / list 结果），生命周期随 coordinator 实例（pi 进程级）。 */
 	const labels = new Map<string, string>();
-	/** 死亡新闻槽 (sessionId, deathSeq) 去重集合（ADR-0087 关键不采用④的槽键消解机制）：
-	 *  技术簿记 W24-EX-C（data-source-registry.md §4⑧），非 GUI 数据——键单调不重放、
-	 *  槽位消费一次即终局，无消费点清理（集合容量 = 进程生命周期内死亡事件数），生命周期
-	 *  随 coordinator 实例（pi 进程级）。 */
-	const deathSlots = new Set<string>();
 	let queue: QueuedRespond[] = [];
 
 	function noteLabel(sessionId: string, label: string): void {
@@ -155,7 +150,7 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 		void deps.callWatch(ctx, notifyId).then(
 			(result) => {
 				try {
-					handleRespond(notifyId, label, result);
+					handleRespond(ctx, notifyId, label, result);
 				} catch (err) {
 					logger.error("[session-manager] watch respond handling failed", {
 						notifyId,
@@ -172,7 +167,7 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 		);
 	}
 
-	function handleRespond(notifyId: string, label: string, result: MarkerRpcResult): void {
+	function handleRespond(ctx: ExtensionContext, notifyId: string, label: string, result: MarkerRpcResult): void {
 		if (!result.ok) {
 			// cancelled/timeout = 应答未达（session 销毁等 select 侧折叠）——不动 pending，
 			// 残留由下次 session_start 收尾路径清（D7③ / 附录 C-9 的清理通道）。
@@ -211,22 +206,22 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 		const reason = parsed.reason;
 		if (reason === "cancelled" || reason === "orphaned") {
 			// 例外1：静默（主 abort 处理完毕 / 归属失效 / fail-closed / orphan 吸收态）——
-			// 逐笔即时 unregister，不入攒批窗、不 record、不动死亡槽。
+			// 逐笔即时 unregister，不入攒批窗、不子代理、不动死亡槽。
 			unregisterPending(notifyId, reason);
 			return;
 		}
 		// completed/failed/stopped（结果新闻）与 exited/deleted（死亡新闻）入队后即时 flush
 		//（攒批时间窗已删——时间阈值决策退役；同批合并仅在单次 flush 已收多笔时发生）
 		queue.push({ notifyId, label, reason, payload: parsed });
-		flush();
+		flush(ctx);
 	}
 
-	function flush(): void {
+	function flush(ctx: ExtensionContext): void {
 		const items = queue;
 		queue = [];
 		if (items.length === 0) return;
 		// 两层模型（D3）：① 分拣键 (sessionId, reason) 定处理类别；② 批身份 settleSeq/
-		// deathSeq 定 record 边界（同批身份才合一条 record——跨轮同 status 合流由 seq
+		// deathSeq 定子代理边界（同批身份才合一条子代理——跨轮同 status 合流由 seq
 		// 边界排除，防违背 A7）。Map 保序：先到的分拣组先占死亡槽（例外2 的「首条」语义）。
 		const sortGroups = new Map<string, QueuedRespond[]>();
 		for (const item of items) {
@@ -246,36 +241,60 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 				else batchGroups.set(seq, [item]);
 			}
 			for (const batch of batchGroups.values()) {
-				flushBatch(batch, isDeath);
+				flushBatch(ctx, batch, isDeath);
 			}
 		}
 	}
 
-	function flushBatch(batch: QueuedRespond[], isDeath: boolean): void {
+	function deathSlotClaimed(ctx: ExtensionContext, sessionId: string, deathSeq: number): boolean {
+		const slotId = deathSlotEntryId(sessionId, deathSeq);
+		let entries: readonly unknown[];
+		try {
+			entries = ctx.sessionManager.getEntries();
+		} catch {
+			return false;
+		}
+		return scanPendingEntries([...entries]).registerEntries.some(({ data }) => data["id"] === slotId);
+	}
+
+	function claimDeathSlot(sessionId: string, deathSeq: number, label: string, reason: string): void {
+		const slotId = deathSlotEntryId(sessionId, deathSeq);
+		try {
+			pi.appendEntry(PENDING_REGISTER_ENTRY_TYPE, {
+				id: slotId,
+				type: "session",
+				name: label,
+				deathSeq,
+			});
+			pi.appendEntry(PENDING_UNREGISTER_ENTRY_TYPE, {
+				id: slotId,
+				reason,
+				status: mapReasonToStatus(reason),
+			});
+		} catch (err) {
+			logger.warn("[session-manager] death slot entry append failed (stale ctx?)", {
+				slotId,
+				error: toErrorMessage(err),
+			});
+		}
+	}
+
+	function flushBatch(ctx: ExtensionContext, batch: QueuedRespond[], isDeath: boolean): void {
 		const first = batch[0];
 		const reason = first.reason;
-		if (isDeath) {
-			// 例外2：死亡新闻槽 (sessionId, deathSeq) 键去重——同键首条 record 死亡新闻，
-			// 后续仅 unregister（content 确定性：kind 不再决定文案，消除到达序 nondeterminism；
-			// arm→watch 微窗竞态下迟到 watch 不二次发声）。
-			const slot = deathSlotKey(
-				first.payload.sessionId ?? "",
-				first.payload.deathSeq ?? -1,
-			);
-			if (deathSlots.has(slot)) {
-				for (const item of batch) unregisterPending(item.notifyId, reason);
-				return;
-			}
-			deathSlots.add(slot);
-		}
 		const sessionId = first.payload.sessionId;
 		if (sessionId === undefined) {
 			// 协议不变量（D-4：非 cancelled 应答恒带 sessionId）的防御分支——违反即降级
-			// unregister-only + warn，不产出 (undefined) 文案。
 			logger.warn("[session-manager] watch respond missing sessionId — record skipped", {
 				notifyId: first.notifyId,
 				reason,
 			});
+			for (const item of batch) unregisterPending(item.notifyId, reason);
+			return;
+		}
+		const deathSeq = first.payload.deathSeq ?? -1;
+		if (isDeath && deathSlotClaimed(ctx, sessionId, deathSeq)) {
+			// 后续仅 unregister（content 确定性：kind 不再决定文案，消除到达序 nondeterminism；
 			for (const item of batch) unregisterPending(item.notifyId, reason);
 			return;
 		}
@@ -296,21 +315,13 @@ export function createWatchCoordinator(deps: WatchCoordinatorDeps): WatchCoordin
 			fulfills,
 			label: first.label,
 		} satisfies ManagedNotifyDetails & ManagedSessionNotifyProducer;
-		// 默认投递（unified-delivery 波 2：port.deliver）；false（port 缺席 / rejected
-		// 含单次重提链失败——幂等命中 swallowed 按已投递返回 true，不产 false）不改
-		// unregister 语义。collectKeys = 批内全部债权键（result-collect
-		// 设计 §3.4 managed 行）：合批条目载荷幂等键 = 批首债权键，collect 按键集逐键
-		// 展开定位——键集申报经 recordManagedNotify 必传参数构造性防漏。三类「注销
-		// pending 而无投递日志条目」分支不经此申报点——成员键不入任何条目键集，collect
-		// 侧按第四态收取：死亡槽去重跨批与 sessionId 缺失防御在本函数早退（上方两个
-		// return 分支）；例外1 cancelled/orphaned 在上游 handleRespond 应答分流、不入
-		// 攒批窗不进本函数。
-		recordManagedNotify(
+		const delivered = recordManagedNotify(
 			first.notifyId,
 			content,
 			details,
 			batch.map((item) => item.notifyId),
 		);
+		if (isDeath && delivered) claimDeathSlot(sessionId, deathSeq, first.label, reason);
 		for (const item of batch) unregisterPending(item.notifyId, reason);
 	}
 

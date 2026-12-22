@@ -40,7 +40,7 @@ const OPS_FIELDS = new Set([
   // 写操作
   'setChangeSetStatus', 'markChangeSetsSuperseded', 'markHistoryFailed',
   'clearHistoryError',
-  'hydrate', 'setMessages', 'reconcileHistory',
+  'hydrate', 'setMessages', 'seedSubagentHistory', 'reconcileHistory',
   // [chat-log T-a1] 会话日志折叠入口（快照五规则 + 记录顺序门控；applyMessageEvent 已委托 applyRecord）
   'applySnapshot', 'applyRecord',
   // [chat-log perf-batch P4] body.subscribe reply 的投影入口（按需拉取的块正文）
@@ -60,8 +60,7 @@ const OPS_FIELDS = new Set([
   'applyFileChanges', 'disposeSession', 'markStreamingBashError',
   // LRU（组 5a sessionEntry 端口吸收后的显式驱逐/触达动作）
   'touchLru', 'evictIfNeeded', 'evictSessionWithVirtual', 'evictVirtualKey',
-  // inflight 投递确认计数（steer-bubble u0/D2，main 合并带入）
-  'incrementInflight', 'decrementInflight', 'clearInflight',
+  // [消息域重构] inflight 投递确认计数三方法已随投递计数族退役（ChatStoreOps 不再含此三项）
   // 截断历史窗口写口（u4d truncated-window；写方 hydrate/reconcileHistory/loadMoreHistory，
   // 清理随 disposeSession/LRU 驱逐同点）
   'setHistoryWindow', 'clearHistoryWindow',

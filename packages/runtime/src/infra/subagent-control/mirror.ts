@@ -1,22 +1,22 @@
 /**
  * subagent raw mirror 读取侧（M3 relay-spawn-transport §3.3 D6 / §3.4.4）。
  *
- * 引擎进程 stdout 的原始字节经 fd3 pipe 以 NDJSON 帧 `{v, recordId, seq, b64}` 到达
+ * 引擎进程 stdout 的原始字节经 fd3 pipe 以 NDJSON 帧 `{v, subagentId, seq, b64}` 到达
  * （引擎侧 writer = pi-subagent-cli/src/raw-mirror.ts）。本模块把镜像帧还原为字节行，
- * 按 `(rootSessionId, recordId, channelId)` 找/建 SubagentTee（首个 mirror 帧登记；
- * engine_closed / control close → dispose 该通道全部 record），并同步落盘磁盘镜像
- * `pi-subagent-<date>-<recordId>.jsonl`。
+ * 按 `(mainSessionId, subagentId, channelId)` 找/建 SubagentTee（首个 mirror 帧登记；
+ * engine_closed / control close → dispose 该通道全部子代理），并同步落盘磁盘镜像
+ * `pi-subagent-<date>-<subagentId>.jsonl`。
  *
- * seq 连续性检查（D6）：写侧 seq **per recordId** 单调递增（引擎进程级计数器，跨 run
- * 接续、丢弃也递增），读取侧 record 生命周期 = 通道（= 引擎进程），两侧口径一致——
- * workflow 成员复用使同 recordId 第二轮 run 继续沿用同一 RecordMirror。因此首帧
- * `seq === 0`（该 record 在本引擎进程的首次镜像）、其后严格 `last+1`；任一不满足即判定
- * 该 record 的 live 派生视图出现空洞，`markDegraded()` 停止发布 live entries/chunks 并让
+ * seq 连续性检查（D6）：写侧 seq **per subagentId** 单调递增（引擎进程级计数器，跨 run
+ * 接续、丢弃也递增），读取侧子代理生命周期 = 通道（= 引擎进程），两侧口径一致——
+ * workflow 成员复用使同 subagentId 第二轮 run 继续沿用同一 RecordMirror。因此首帧
+ * `seq === 0`（该子代理在本引擎进程的首次镜像）、其后严格 `last+1`；任一不满足即判定
+ * 该子代理的 live 派生视图出现空洞，`markDegraded()` 停止发布 live entries/chunks 并让
  * 状态查询带 `degraded: true`（显式标注，不静默）。磁盘镜像与 reload 腿不受影响：tee
- * 只是可由权威数据（pi session 文件 + journal）重建的派生视图。
+ * 只是可由权威数据（pi session 文件 + 运行日志）重建的派生视图。
  *
  * 帧解析容错：畸形行（非 JSON/字段缺失）丢弃 + 计数，不抛出不升连——单个坏帧不影响
- * 其他 record/channel；attributable 的空洞语义仍由 seq 检查承担（坏帧同样消耗写侧 seq，
+ * 其他子代理/channel；attributable 的空洞语义仍由 seq 检查承担（坏帧同样消耗写侧 seq，
  * 其后的首个完整帧自然触发 degraded）。
  *
  * 隔离边界：本模块不做 WS 帧内容翻译（SubagentTee 负责）；control server 只在
@@ -43,7 +43,7 @@ export type MirrorLogSink = {
 const RAW_MIRROR_MODEL_MAX_LEN = 256
 
 export type RawMirrorWireFrame = {
-  recordId: string
+  subagentId: string
   seq: number
   b64: string
   /**
@@ -58,23 +58,23 @@ export type SubagentMirrorHubOptions = {
   /** WS 帧发布（缺省 no-op——单测形态：状态可查询、无帧副作用）。 */
   publish?: MirrorPublish
   /** 磁盘镜像工厂（缺省 createPiSubagentLog；测试注入）。 */
-  createLog?: (recordId: string) => MirrorLogSink
+  createLog?: (subagentId: string) => MirrorLogSink
   /** 降级/畸形帧告警出口（缺省 logger.warn；测试注入）。 */
   warn?: (message: string) => void
 }
 
-/** 单 record 的镜像状态（tee + 磁盘日志 + seq 水位；数据形状用 type 别名）。 */
+/** 单子代理的镜像状态（tee + 磁盘日志 + seq 水位；数据形状用 type 别名）。 */
 type RecordMirror = {
-  rootSessionId: string
-  recordId: string
+  mainSessionId: string
+  subagentId: string
   channelId: string
   tee: SubagentTee
   log: MirrorLogSink
   /** 已处理帧的最大 seq（首个帧登记；其后必须 +1 连续）。跨 run 保留：写侧 seq 按
-   * recordId 进程级单调，record 复用（workflow 成员第二轮）时必须接续而非重置。 */
+   * subagentId 进程级单调，子代理复用（workflow 成员第二轮）时必须接续而非重置。 */
   lastSeq: number | undefined
   /**
-   * [quota-call-refresh §G2] per-record last-seen 生效模型（引擎侧 per-record stamp 的
+   * [quota-call-refresh §G2] 每子代理 last-seen 生效模型（引擎侧每子代理 stamp 的
    * 读取侧镜像）：每个带 `m` 的帧刷新，tees 组帧时经 getModel thunk 现读。无 `m` 帧
    * 保持 last-known（不因缺字段回退）。
    */
@@ -83,8 +83,8 @@ type RecordMirror = {
 }
 
 /**
- * seq 连续性判定（纯函数，单测直构）：写侧 seq 按 recordId 在引擎进程内单调递增
- *（per-record 计数器，跨 run 不重置）、丢弃也递增，因此该 record 在本引擎进程的
+ * seq 连续性判定（纯函数，单测直构）：写侧 seq 按 subagentId 在引擎进程内单调递增
+ *（每子代理计数器，跨 run 不重置）、丢弃也递增，因此该子代理在本引擎进程的
  * 首帧必为 seq 0（首帧被写侧丢弃时，读取侧首个到达帧 seq>0 = 空洞，必须显式降级）；
  * 其后必须严格 last+1。
  */
@@ -100,6 +100,15 @@ export function isMirrorSeqContinuous(previous: number | undefined, next: number
  * 跳过计数（少计方向安全）。不得因 `m` 畸形丢弃整帧（entries 仍要送达）。
  */
 export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
+  const frame = parseRawMirrorLineFields(line)
+  return frame === null ? null : frame
+}
+
+/**
+ * 帧字段解析体（parseRawMirrorLine 的拆分）：分支抽取辅助降圈复杂度（metrics-gate
+ * maxCyclomatic=15 门），逻辑与拆分前逐句等价，行为不变。
+ */
+function parseRawMirrorLineFields(line: string): RawMirrorWireFrame | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(line)
@@ -107,31 +116,43 @@ export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
     return null
   }
   if (typeof parsed !== 'object' || parsed === null) return null
-  const raw = parsed as Record<string, unknown>
-  if (typeof raw.recordId !== 'string' || raw.recordId.length === 0) return null
-  if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0) return null
-  if (typeof raw.b64 !== 'string') return null
-  const frame: RawMirrorWireFrame = { recordId: raw.recordId, seq: raw.seq, b64: raw.b64 }
-  // m（孙进程自报生效模型）= 不可信输入：字符串 + 非空 + 含 provider/id 两段 + 长度上界。
-  // 上界防的是无界字符串随每帧透传放大出站体量（F04-2）；合法 model ref 远小于此。
-  if (typeof raw.m === 'string'
-    && raw.m.length > 0
-    && raw.m.length <= RAW_MIRROR_MODEL_MAX_LEN
-    && raw.m.indexOf('/') > 0) {
-    frame.m = raw.m
-  }
-  return frame
+  return rawMirrorFrameOf(parsed as Record<string, unknown>)
 }
 
 /**
- * record 身份键（含 channelId，S-8）：同一 (rootSessionId, recordId) 在多 channel 场景
- * （换代重连窗口内新旧引擎进程并存、record 复用）必须各持独立镜像——写侧 seq 是
- * per-recordId **进程级**计数器，两个引擎进程各自从 0 递增，若共身份键会把两路帧序
- * 混进同一 record（seq 断裂误降级 + record 生命周期绑定首个 channel、释放延后到
+ * 字段抽取体（parseRawMirrorLineFields 的拆分）：逐字段校验与装配辅助降圈复杂度
+ * （metrics-gate maxCyclomatic=15 门），逻辑与拆分前逐句等价，行为不变。
+ */
+function rawMirrorFrameOf(raw: Record<string, unknown>): RawMirrorWireFrame | null {
+  // [Batch A 兼容读] 旧引擎 fd3 帧键名 recordId（新写侧只写 subagentId）；新键非空串
+  // 优先，否则回落旧键，两键皆缺/空串即丢弃。
+  const subagentId = typeof raw.subagentId === 'string' && raw.subagentId.length > 0
+    ? raw.subagentId
+    : raw.recordId
+  if (typeof subagentId !== 'string' || subagentId.length === 0) return null
+  if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0) return null
+  if (typeof raw.b64 !== 'string') return null
+  const frame: RawMirrorWireFrame = { subagentId, seq: raw.seq, b64: raw.b64 }
+  const modelStamp = rawMirrorModelStampOf(raw.m)
+  if (modelStamp !== undefined) frame.m = modelStamp
+  return frame
+}
+
+/** m 字段校验装配（合法返回字符串，畸形返回 undefined 省略字段）。 */
+function rawMirrorModelStampOf(m: unknown): string | undefined {
+  if (typeof m !== 'string' || m.length === 0 || m.length > RAW_MIRROR_MODEL_MAX_LEN || m.indexOf('/') <= 0) return undefined
+  return m
+}
+
+/**
+ * 子代理身份键（含 channelId，S-8）：同一 (mainSessionId, subagentId) 在多 channel 场景
+ * （换代重连窗口内新旧引擎进程并存、子代理复用）必须各持独立镜像——写侧 seq 是
+ * per-subagentId **进程级**计数器，两个引擎进程各自从 0 递增，若共身份键会把两路帧序
+ * 混进同一子代理（seq 断裂误降级 + 子代理生命周期绑定首个 channel、释放延后到
  * owner channel 关闭）。channel 入键后每通道一个镜像、随本通道关闭释放。
  */
-function mirrorKey(rootSessionId: string, recordId: string, channelId: string): string {
-  return `${rootSessionId}\u0000${recordId}\u0000${channelId}`
+function mirrorKey(mainSessionId: string, subagentId: string, channelId: string): string {
+  return `${mainSessionId}\u0000${subagentId}\u0000${channelId}`
 }
 
 /** 换行帧界（镜像行载荷是 b64+JSON，全 ASCII；string 缓冲安全）。 */
@@ -145,7 +166,7 @@ class ChannelMirrorReader {
 
   constructor(
     private readonly channelId: string,
-    private readonly rootSessionId: string,
+    private readonly mainSessionId: string,
     private readonly hub: SubagentMirrorHub,
   ) {}
 
@@ -164,7 +185,7 @@ class ChannelMirrorReader {
         this.hub.noteMalformedFrame(this.channelId, this.malformed)
         continue
       }
-      this.hub.routeFrame(this.channelId, this.rootSessionId, frame)
+      this.hub.routeFrame(this.channelId, this.mainSessionId, frame)
     }
   }
 
@@ -184,19 +205,19 @@ export class SubagentMirrorHub {
   private readonly channelRecords = new Map<string, Set<string>>()
   private readonly readers = new Map<string, ChannelMirrorReader>()
   private readonly publish: MirrorPublish
-  private readonly createLog: (recordId: string) => MirrorLogSink
+  private readonly createLog: (subagentId: string) => MirrorLogSink
   private readonly warn: (message: string) => void
 
   constructor(opts: SubagentMirrorHubOptions = {}) {
     this.publish = opts.publish ?? (() => {})
-    this.createLog = opts.createLog ?? ((recordId) => createPiSubagentLog(recordId))
+    this.createLog = opts.createLog ?? ((subagentId) => createPiSubagentLog(subagentId))
     this.warn = opts.warn ?? ((message) => logger.warn(message))
   }
 
   /** 打开通道行泵（engine spawn 成功、wiring 挂载时；重复调用幂等）。 */
-  openChannel(channelId: string, rootSessionId: string): void {
+  openChannel(channelId: string, mainSessionId: string): void {
     if (this.readers.has(channelId)) return
-    this.readers.set(channelId, new ChannelMirrorReader(channelId, rootSessionId, this))
+    this.readers.set(channelId, new ChannelMirrorReader(channelId, mainSessionId, this))
   }
 
   /** fd3 原始字节入口（NDJSON 行；无该通道 = no-op——spawn 失败/未宣告形态）。 */
@@ -204,13 +225,13 @@ export class SubagentMirrorHub {
     this.readers.get(channelId)?.ingest(chunk)
   }
 
-  /** 通道关闭（engine_closed / control close / server destroy）：行泵 + 该通道 record 全释放。 */
+  /** 通道关闭（engine_closed / control close / server destroy）：行泵 + 该通道子代理全释放。 */
   disposeChannel(channelId: string): void {
     this.readers.get(channelId)?.dispose()
     this.readers.delete(channelId)
     const keys = this.channelRecords.get(channelId)
     if (keys !== undefined) {
-      // [S-8] 身份键含 channelId：keys 集合内的 record 全归本通道，逐一释放即可。
+      // [S-8] 身份键含 channelId：keys 集合内的子代理全归本通道，逐一释放即可。
       for (const key of keys) {
         this.disposeRecord(key)
       }
@@ -235,15 +256,15 @@ export class SubagentMirrorHub {
    * 查询面无 channel 维度，取最近登记的一个（Map 迭代序 = 插入序，新 channel 的
    * 镜像后建 = 当前活跃流；旧 channel 的镜像随其关闭释放）。
    */
-  getStreamStateByRecord(sessionId: string, recordId: string): SubagentTeeStreamState | undefined {
+  getStreamStateByRecord(sessionId: string, subagentId: string): SubagentTeeStreamState | undefined {
     let latest: RecordMirror | undefined
     for (const rec of this.records.values()) {
-      if (rec.rootSessionId === sessionId && rec.recordId === recordId) latest = rec
+      if (rec.mainSessionId === sessionId && rec.subagentId === subagentId) latest = rec
     }
     return latest?.tee.getStreamState()
   }
 
-  /** 在册 record 数（仅测试/诊断消费）。 */
+  /** 在册子代理数（仅测试/诊断消费）。 */
   get recordCount(): number {
     return this.records.size
   }
@@ -260,24 +281,24 @@ export class SubagentMirrorHub {
     }
   }
 
-  /** 已解析帧路由（record 查找/登记 + seq 检查 + 落盘 + live feed）。 */
-  routeFrame(channelId: string, rootSessionId: string, frame: RawMirrorWireFrame): void {
-    const key = mirrorKey(rootSessionId, frame.recordId, channelId)
+  /** 已解析帧路由（子代理查找/登记 + seq 检查 + 落盘 + live feed）。 */
+  routeFrame(channelId: string, mainSessionId: string, frame: RawMirrorWireFrame): void {
+    const key = mirrorKey(mainSessionId, frame.subagentId, channelId)
     let rec = this.records.get(key)
     if (rec === undefined) {
       rec = {
-        rootSessionId,
-        recordId: frame.recordId,
+        mainSessionId,
+        subagentId: frame.subagentId,
         channelId,
         tee: new SubagentTee({
-          mainSessionId: rootSessionId,
-          recordId: frame.recordId,
+          mainSessionId: mainSessionId,
+          subagentId: frame.subagentId,
           publish: this.publish,
-          // [quota-call-refresh §G2] 帧 model 来源 = per-record last-seen thunk（每帧现读，
+          // [quota-call-refresh §G2] 帧 model 来源 = 每子代理 last-seen thunk（每帧现读，
           // 热切后下一帧即带新生效模型）。
           getModel: () => rec?.lastModel,
         }),
-        log: this.createLog(frame.recordId),
+        log: this.createLog(frame.subagentId),
         lastSeq: undefined,
         lastModel: frame.m,
         degraded: false,
@@ -301,7 +322,7 @@ export class SubagentMirrorHub {
       rec.log.write(Buffer.concat([bytes, Buffer.from(NEWLINE, 'utf8')]))
     } catch (err) {
       this.warn(
-        `[subagent-mirror] disk mirror write failed recordId=${frame.recordId}: ${err instanceof Error ? err.message : String(err)}`,
+        `[subagent-mirror] disk mirror write failed subagentId=${frame.subagentId}: ${err instanceof Error ? err.message : String(err)}`,
       )
     }
     if (!continuous) {
@@ -324,15 +345,14 @@ export class SubagentMirrorHub {
     rec.tee.markDegraded()
     // DC-8：降级即时广播——降级后 tee feed 变 no-op、不再有 chunk，drawer 已打开且无
     // 失步拉取时用户得不到任何信号。payload 与 session.subagentEntriesAppended 同约定
-    //（sessionId = 主 session id，subagentId 即 subagent record 键；[B4 wire recordId→subagentId
-    // 过渡] recordId = 旧键同写，读侧 subagentId ?? recordId）；消费端写到与拉取响应
+    //（sessionId = 主 session id，subagentId 即 subagent 实例键）；消费端写到与拉取响应
     // degraded 字段同一位（拉取快照仍是权威来源）。
-    this.publish(rec.rootSessionId, {
+    this.publish(rec.mainSessionId, {
       type: 'session.subagentStreamDegraded',
-      payload: { sessionId: rec.rootSessionId, subagentId: rec.recordId, recordId: rec.recordId },
+      payload: { sessionId: rec.mainSessionId, subagentId: rec.subagentId },
     })
     this.warn(
-      `[subagent-mirror] degraded rootSessionId=${rec.rootSessionId} recordId=${rec.recordId} `
+      `[subagent-mirror] degraded mainSessionId=${rec.mainSessionId} subagentId=${rec.subagentId} `
         + `channelId=${rec.channelId} seq=${seq}: ${reason}; live stream stopped, reload shows full history`,
     )
   }

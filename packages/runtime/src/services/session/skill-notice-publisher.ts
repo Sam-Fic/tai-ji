@@ -10,23 +10,13 @@
  * 之后才调用——提示描述的注入形态此时才成立；发送失败路径不发（用户可见错误已由
  * 各自的错误通路覆盖）。
  */
-import { MSG_ID_UUID_SEGMENT, buildNoticeFrame } from '@taiji/shared'
+import { buildNoticeFrame, extractLastMessageId } from '@taiji/shared'
 import type { SkillNotice } from './skill-injector.js'
 import type { IMessageBus } from '../message-bus/message-bus.js'
 
-/**
- * clientUuid 从发送文本提取：正则由 shared MSG_ID_UUID_SEGMENT 构造（uuid 段单点，
- * [MF-1-11]），**只认 renderer 气泡 id 形态**（`u-<uuid>` / 裸 `<uuid>`）——刻意不含
- * MSG_ID_TAG_RE 的 `m-` 收养分支（2026-10-04 收编）：notice 的 clientUuid 用于气泡
- * 锚定，收养条目无本地气泡、锚定无意义，误提取会把收养 id 误装成 `u-` 气泡 id 形态。
- * payload 的 clientUuid 恒出 `u-<uuid>` 形态，与既有消费方（notice → 气泡锚定）契约
- * 逐字一致；无 uuid 标记（收养 id / steer 通路）→ 字段缺省（类型可空，u5 按可空消费）。
- *
- * [双侧同构字面量] 发送侧把权威标记尾附在文本末尾，正文可能粘贴字面标记——取**末个**
- * 匹配，与 host-internals msg-id-mapper 的 extractClientUuid 同口径（两侧正则字面量
- * 禁单侧修改；extension 独立发布不依赖 @taiji/shared，无法收敛到单点提取函数）。
- */
-const BUBBLE_ANCHOR_MARKER_RE = new RegExp(`<!--taiji:msg:(u-)?(${MSG_ID_UUID_SEGMENT})-->`, 'gi')
+function lastMarkerMessageId(text: string): string | null {
+  return extractLastMessageId(text)
+}
 
 /**
  * 逐条定向发布 skill 注入提示（session.skillNotice，payload 契约见 protocol.ts）。
@@ -42,12 +32,7 @@ export function publishSkillNotices(
   anchorClientUuid?: string,
 ): void {
   if (notices.length === 0) return
-  // 取末个匹配：发送侧把权威标记追加在文本末尾，正文粘贴的字面标记在前。
-  const matches = [...sentText.matchAll(BUBBLE_ANCHOR_MARKER_RE)]
-  const matched = matches[matches.length - 1]?.[2]
-  const clientUuid = matched !== undefined
-    ? `u-${matched.toLowerCase()}`
-    : anchorClientUuid?.startsWith('u-') ? anchorClientUuid : undefined
+  const clientUuid = lastMarkerMessageId(sentText) ?? anchorClientUuid
   for (const notice of notices) {
     bus?.publish(sessionId, {
       type: 'session.skillNotice',

@@ -215,7 +215,7 @@ describe('转移词表派发点静态审计（design-turn-statemachine 缺陷 6 
     // 'generating') → 组合根 applySessionOccupancyTransition 接线，字面量不在接线行）。词表
     // 定义行不含调用括号形态，结构性不构成证据（无需文件黑名单）。跨行调用的字面量行不计
     // （保守方向：宁可误报逼人工核对，不漏报死行）；新增中转函数形态时把中转调用名加进本正则。
-    const dispatchRe = /applySessionOccupancyTransition\s*\(|onOccupancyTransition\s*\?\.\s*\(/
+    const dispatchRe = /applySessionOccupancyTransition\s*\(|onOccupancyTransition\s*\?\.\s*\(|settleDispatching\s*\(/
     const dispatchLines = sourceFiles.flatMap((f) =>
       readFileSync(f, 'utf8')
         .split('\n')

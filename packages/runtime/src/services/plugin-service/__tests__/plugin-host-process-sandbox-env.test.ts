@@ -12,7 +12,7 @@
  * TAIJI_PLUGIN_SANDBOX_DIR = 插件包根（含 package.json 的祖先），并显式排除
  * dirname 回退形态。改回 dirname(pluginPath) → 本用例红且错误信息指向 ⑤ 包根修正。
  *
- * 形态：与 plugin-host-process-journal.test.ts 同款 fork 桩（零真进程，桩只替换
+ * 形态：与 plugin-host-process-crash-log.test.ts 同款 fork 桩（零真进程，桩只替换
  * 进程边界，被测物是宿主 env 装配——纯代码路径，默认单测层）。
  *
  * 运行：cd packages/runtime && npx vitest run src/services/plugin-service/__tests__/plugin-host-process-sandbox-env.test.ts

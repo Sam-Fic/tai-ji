@@ -9,7 +9,7 @@
  * 布局（§3.4.5 状态写入点表）：
  * - `<dataDir>/run/subagent-control.sock`  control socket（win32 为 named pipe，无文件残留）
  * - `<dataDir>/run/subagent-engines/*.pid`  引擎通道 pid 文件
- * - `<dataDir>/run/relay-<pid>.sock` + `<dataDir>/run/relay-children/<recordId>.pid`
+ * - `<dataDir>/run/relay-<pid>.sock` + `<dataDir>/run/relay-children/<subagentId>.pid`
  *   旧 relay 时代残片（只读收割面，见 getLegacyRelayChildrenDir 注释）
  */
 import { join } from 'node:path'
@@ -63,7 +63,7 @@ export function assertSocketPathLength(socketPath: string): void {
 }
 
 /**
- * 引擎通道 pid 文件路径：<enginesDir>/<rootSessionId>-<engineId>-<channelId>.pid（D7）。
+ * 引擎通道 pid 文件路径：<enginesDir>/<mainSessionId>-<engineId>-<channelId>.pid（D7）。
  * 三段组件经 sanitize（防路径穿越/异常字符撑爆文件名）——组件来源是帧字段（外部输入），
  * 不做语义校验但做文件名安全收窄；channelId 是 runtime 自生成（天然安全），双保险仍过
  * 同一清洗。
@@ -77,13 +77,13 @@ function sanitizeComponent(raw: string): string {
 }
 
 export function getEnginePidFilePath(
-  rootSessionId: string,
+  mainSessionId: string,
   engineId: string,
   channelId: string,
   dataDir: string = getDataDir(),
 ): string {
   return join(
     getControlEnginesDir(dataDir),
-    `${sanitizeComponent(rootSessionId)}-${sanitizeComponent(engineId)}-${sanitizeComponent(channelId)}.pid`,
+    `${sanitizeComponent(mainSessionId)}-${sanitizeComponent(engineId)}-${sanitizeComponent(channelId)}.pid`,
   )
 }

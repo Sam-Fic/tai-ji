@@ -36,7 +36,6 @@ import {
   isReverseRequestFrame,
   STDERR_TAIL_CHARS,
   engineProtocolMismatchError,
-  type EngineHandleData,
   type InitializeResult,
   type RequestFrame,
   type SetModelParams,
@@ -64,7 +63,7 @@ import type {
   EngineTransportExitInfo,
 } from "./transport/types.ts";
 // [W3] 反向通道镜像 → core 侧镜像桥接：生命周期谓词（hasLiveProcessHandle /
-// isResumable）读 core 全局镜像（recordId 键），而引擎侧子进程上报只落 EngineClient
+// isResumable）读 core 全局镜像（subagentId 键），而引擎侧子进程上报只落 EngineClient
 // 镜像——本桥接实现 spawned-children.ts 头注「数据源①：反向通道上报落本镜像」的
 // 既登记契约（W3 协议化后 ctx.onChildSpawned 不被调用，该数据范围悬空致谓词失真）。
 import { coreSpawnedChildrenMirror } from "../host/spawned-children.ts";
@@ -79,7 +78,7 @@ export { SUBAGENT_TRANSPORT_ENV };
 
 /**
  * 单条镜像事件 → core 镜像映射（生命周期谓词数据源桥接）：置死**或已退出** →
- * markKilled，running → register（同 recordId 重 spawn 覆盖，与引擎侧 Map 同语义）。
+ * markKilled，running → register（同 subagentId 重 spawn 覆盖，与引擎侧 Map 同语义）。
  * 判据必须是 `state === "exited" || entry.killed` 而非只看 killed：pi 子进程自行
  * 退出/崩溃时引擎侧上报 `state:"exited", killed:false`（child.killed 只在我方 kill
  * 过才为 true），且引擎侧镜像对已退出子进程只改 state 不删项——只看 killed 会把
@@ -88,14 +87,14 @@ export { SUBAGENT_TRANSPORT_ENV };
  * 为 no-op。
  */
 function bridgeMirrorEventToCoreMirror(event: MirrorChangeEvent, mirror: SpawnedChildrenMirror): void {
-  if (event.recordId === undefined || event.pid === undefined) return;
+  if (event.subagentId === undefined || event.pid === undefined) return;
   const entry = mirror.getEntry(event.pid);
   if (entry === undefined) return;
   const core = coreSpawnedChildrenMirror();
   if (entry.state === "exited" || entry.killed) {
-    core.markKilled(event.recordId);
+    core.markKilled(event.subagentId);
   } else {
-    core.register(event.recordId, { pid: entry.pid, killed: false });
+    core.register(event.subagentId, { pid: entry.pid, killed: false });
   }
 }
 
@@ -146,9 +145,6 @@ export type EngineClientState =
 export interface RunRoute {
   onEvent?: (event: unknown) => void | Promise<void>;
   onStreamDelta?: (delta: string) => void | Promise<void>;
-  onHandleReady?: (
-    partial: Pick<EngineHandleData, "sessionRef">,
-  ) => void | Promise<void>;
 }
 
 interface PendingRequest {
@@ -182,18 +178,18 @@ export class EngineClient {
   /** 引擎通道（每代引擎连接一份实例；open/close 生命周期 = 单通道，u-m3-local）。 */
   private transport: EngineTransport | undefined;
   /**
-   * 本次连接绑定的根 session id（run 路径 = EngineRunContext.sessionRootId 权威值；
+   * 本次连接绑定的根 session id（run 路径 = EngineRunContext.mainSessionId 权威值；
    * 未注入 = undefined，由 runtime transport 以 control env 回落）。启动期连接前
-   * 由 ensureConnected({rootSessionId}) 写入，engine_open 据此携带归属键。
+   * 由 ensureConnected({mainSessionId}) 写入，engine_open 据此携带归属键。
    */
-  private requestedRootSessionId: string | undefined;
+  private requestedMainSessionId: string | undefined;
   /**
-   * [S-10] 本次通道的自申报 record id（launch.recordId wire 扩展，channel 树父链
-   * 挂点）。值源 = run 的 record 锚（ctx.resume?.recordId ?? ctx.taskId，RemoteEngine
+   * [S-10] 本次通道的自申报子代理 id（launch.subagentId wire 扩展，channel 树父链
+   * 挂点）。值源 = run 的子代理锚（ctx.resume?.subagentId ?? ctx.subagentId，RemoteEngine
    * 注入）；仅在 open 消费（通道生命周期内不可变——同通道后续 run 复用首挂点，
    * 该 run 的子孙收割依赖进程组 + 连接 fan-out 结构性兜底，与 probe 先行通道同形态）。
    */
-  private requestedRecordId: string | undefined;
+  private requestedSubagentId: string | undefined;
   private nextRequestId = 1;
   private readonly pending = new Map<number, PendingRequest>();
   private readonly runRoutes = new Map<string, RunRoute>();
@@ -224,8 +220,6 @@ export class EngineClient {
    * 的同名门在 transport 内部（收割跳过/去重），两侧在同一点位同步置位。
    */
   private intentionalKill = false;
-  /** run 期 host/handleReady 的最近回填（崩溃时在途 run 的合成 handle 数据源）。 */
-  private lastPartialHandle: { sessionRef: Record<string, string> } | undefined;
   private initializeDiagnostics: InitializeResult | undefined;
 
   constructor(opts: EngineClientOptions) {
@@ -235,9 +229,6 @@ export class EngineClient {
       engineId: opts.engineId,
       runRoutes: this.runRoutes,
       mirror: this.mirror,
-      setPartialHandle: (partial) => {
-        this.lastPartialHandle = partial;
-      },
       sendResponse: (id, result) => this.sendResponse(id, result),
       isDisposed: () => this.disposed,
     };
@@ -335,21 +326,21 @@ export class EngineClient {
    * 单 pi 进程生命周期内根会话不应变化，命中该分支即宿主误用信号。
    * 返回 true = 已换绑（调用方需重连）；false = 无需换绑或保持现状。
    */
-  private async rebindRootSessionIfNeeded(): Promise<boolean> {
-    const requested = this.requestedRootSessionId;
+  private async rebindMainSessionIfNeeded(): Promise<boolean> {
+    const requested = this.requestedMainSessionId;
     const transport = this.transport;
     if (requested === undefined || !(transport instanceof RuntimeEngineTransport)) return false;
-    if (transport.rootSessionId === requested) return false;
+    if (transport.mainSessionId === requested) return false;
     if (this.pending.size > 0 || this.runRoutes.size > 0) {
       logger.warn(
         `[engine-client:${this.engineId}] root session "${requested}" differs from the open channel `
-          + `("${transport.rootSessionId ?? "unknown"}") but requests/runs are in flight — keeping the current channel`,
+          + `("${transport.mainSessionId ?? "unknown"}") but requests/runs are in flight — keeping the current channel`,
       );
       return false;
     }
     logger.debug(
       `[engine-client:${this.engineId}] rebinding engine channel root session `
-        + `"${transport.rootSessionId ?? "unknown"}" -> "${requested}"`,
+        + `"${transport.mainSessionId ?? "unknown"}" -> "${requested}"`,
     );
     await transport.close("root session rebind");
     // [R2A-N2] await 后复检（单飞锁外的旁路）：
@@ -385,11 +376,6 @@ export class EngineClient {
     return this.stderrTail;
   }
 
-  /** 最近一次 host/handleReady 回填（RemoteEngine 崩溃合成 handle 用）。 */
-  getPartialHandle(): { sessionRef: Record<string, string> } | undefined {
-    return this.lastPartialHandle;
-  }
-
   /** initialize 应答（诊断范围；RemoteEngine 诊断留痕用）。 */
   getInitializeDiagnostics(): InitializeResult | undefined {
     return this.initializeDiagnostics;
@@ -401,15 +387,15 @@ export class EngineClient {
    * 排查后重启宿主承接。[HISTORICAL] 原退避 1s/2s/4s × 3 次自动重建已删。
    * 版本协商越界 → engine_protocol_mismatch + 直接标记不可用。
    *
-   * [B-U-1 根会话权威] bind.rootSessionId 可选：run 路径传 EngineRunContext.sessionRootId
+   * [B-U-1 根会话权威] bind.mainSessionId 可选：run 路径传 EngineRunContext.mainSessionId
    * （engine_open 归属键权威源；probe 路径传 service 层权威根——DC-12：probe 与
    * run 命中同一 (socket, root) 共享连接，消双连接 + 3s close grace）。连接已按
    * env 回落的旧根打开（如探针先于 run）且当前无在途 run 时，换代重连让新的权威根
    * 生效；有在途 run 时保持旧连接并 warn（根会话在单 pi 进程生命周期内不变，跨根
    * 切换只可能来自宿主误用）。
    *
-   * [S-10] bind.recordId 可选：run 路径的 record 锚（ctx.resume?.recordId ??
-   * ctx.taskId），open 时随 launch 上 wire（channel 树父链挂点）；probe 路径无值。
+   * [S-10] bind.subagentId 可选：run 路径的子代理锚（ctx.resume?.subagentId ??
+   * ctx.subagentId），open 时随 launch 上 wire（channel 树父链挂点）；probe 路径无值。
    *
    * [R2A-N2 单飞] 连接与根换绑是同一个串行状态迁移：所有调用方在这里统一排队到
    * 一个 connectOrRebind promise（不区分「首连/换代」）。这样探针后并行两个 run
@@ -417,12 +403,12 @@ export class EngineClient {
    * transport）。排队返回后按最新权威根再判一次：根是在等待期间才到的（探针先到）
    * 就在本调用里补一次换代，而不是把旧根交给 run。
    */
-  async ensureConnected(bind?: { rootSessionId?: string; recordId?: string }): Promise<void> {
-    if (bind?.rootSessionId !== undefined && bind.rootSessionId.length > 0) {
-      this.requestedRootSessionId = bind.rootSessionId;
+  async ensureConnected(bind?: { mainSessionId?: string; subagentId?: string }): Promise<void> {
+    if (bind?.mainSessionId !== undefined && bind.mainSessionId.length > 0) {
+      this.requestedMainSessionId = bind.mainSessionId;
     }
-    if (bind?.recordId !== undefined && bind.recordId.length > 0) {
-      this.requestedRecordId = bind.recordId;
+    if (bind?.subagentId !== undefined && bind.subagentId.length > 0) {
+      this.requestedSubagentId = bind.subagentId;
     }
     for (;;) {
       this.assertConnectable();
@@ -459,18 +445,18 @@ export class EngineClient {
     }
   }
 
-  /** 权威根是否需要换代（只读判定；副作用在 rebindRootSessionIfNeeded）。 */
+  /** 权威根是否需要换代（只读判定；副作用在 rebindMainSessionIfNeeded）。 */
   private needsRootRebind(): boolean {
-    const requested = this.requestedRootSessionId;
+    const requested = this.requestedMainSessionId;
     const transport = this.transport;
     if (requested === undefined || !(transport instanceof RuntimeEngineTransport)) return false;
-    return transport.rootSessionId !== requested;
+    return transport.mainSessionId !== requested;
   }
 
   /** 单飞段：要么换代重连（ready + 根不一致），要么首连。 */
   private async connectOrRebind(): Promise<void> {
     if (this.state === "ready") {
-      const rebound = await this.rebindRootSessionIfNeeded();
+      const rebound = await this.rebindMainSessionIfNeeded();
       if (!rebound) return;
     }
     await this.connectOnce();
@@ -549,13 +535,13 @@ export class EngineClient {
       args: [...this.opts.args],
       cwd: this.opts.cwd ?? process.cwd(),
       envPrefixes: [...(this.opts.envPrefixes ?? [])],
-      // runtime 归属键：run 路径传 EngineRunContext.sessionRootId（权威源）；未注入
+      // runtime 归属键：run 路径传 EngineRunContext.mainSessionId（权威源）；未注入
       // （探针 / standalone）传空串占位，由 runtime transport 以 control env 回落。
-      // local 实现忽略（types.ts rootSessionId 注）。
-      rootSessionId: this.requestedRootSessionId ?? "",
-      // [S-10] record 锚（launch.recordId，channel 树父链挂点）：run 触发的 open
+      // local 实现忽略（types.ts mainSessionId 注）。
+      mainSessionId: this.requestedMainSessionId ?? "",
+      // [S-10] 子代理锚（launch.subagentId，channel 树父链挂点）：run 触发的 open
       // 携带；probe 先行 / 无 run 上下文的 open 缺席（undefined 不上 wire）。
-      ...(this.requestedRecordId !== undefined ? { recordId: this.requestedRecordId } : {}),
+      ...(this.requestedSubagentId !== undefined ? { subagentId: this.requestedSubagentId } : {}),
     });
 
     // initialize 握手（无时间上界——收敛事实源 = initialize 应答 / 进程死亡退出链；
@@ -789,7 +775,6 @@ export class EngineClient {
     }
     this.pending.clear();
     this.runRoutes.clear();
-    this.lastPartialHandle = undefined;
     this.mirror.killAll();
     if (err.code === "unknown_channel") {
       // [m-core-3] unknown_channel 是通道终局、control 连接仍活（runtime 该路径只发
@@ -828,7 +813,6 @@ export class EngineClient {
     }
     this.pending.clear();
     this.runRoutes.clear();
-    this.lastPartialHandle = undefined;
     local?.killLeakedChild(detail);
     if (local === undefined) {
       void this.transport?.close(detail);

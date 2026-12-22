@@ -35,6 +35,20 @@
  * 登记：docs/testing/e2e-map.json E2E-EQUIV-01（equivalence 目录族凭证无关子集）+ E2E-INTEG-06（本文件集成门控组，R2 按改动范围触发）；文件级集成组成员登记在 packages/runtime/vitest.config.ts 的 INTEGRATION_TESTS
  */
 
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -54,10 +68,6 @@ const MARK_B = 'COMPACT-WINDOW-B:'
 // shared MSG_ID_TAG_RE 派生）只认 uuid 段 + m-<base36>-<seq> 双形态——非 uuid 字面量的
 // 出站标记被 extractMarkerIds 判 0，message_end 回执命中通道失明，条目永挂 in-flight
 //（断言第 7 步 tombstone 恒空）。
-const CLIENT_UUID_A = 'u-1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
-const CLIENT_UUID_B = 'u-9a8b7c6d-5e4f-4a3b-8c9d-0e1f2a3b4c5d'
-const BARE_MARKER_A = '1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f'
-const BARE_MARKER_B = '9a8b7c6d-5e4f-4a3b-8c9d-0e1f2a3b4c5d'
 /** turn 1 的 faux 节流（tokens/s）：计数序列 ≈ 25 tokens → 25/18 ≈ 1.4s 流式窗口，覆盖
  *  flush 两次出站的间隔（第二条出站时 pi 大概率仍在 turn 1 → 走 D6 steer 重试分支；
  *  断言只锚终态，窗口时长不参与断言） */
@@ -188,22 +198,27 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
         },
         recordWorkspace: () => {},
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
       })
 
       // ── 3. 压缩中提交两条（= delivery.submit 真实入口；renderer 统一提交语义）──
-      const replyA = registry.submit(targetSessionId!, { content: `${MARK_A} 第一条`, clientUuid: CLIENT_UUID_A })
-      const replyB = registry.submit(targetSessionId!, { content: `${MARK_B} 第二条`, clientUuid: CLIENT_UUID_B })
+      const replyA = registry.submit(targetSessionId!, { content: `${MARK_A} 第一条` })
+      const replyB = registry.submit(targetSessionId!, { content: `${MARK_B} 第二条` })
+      // 消息域收敛：条目身份 = runtime 签发 messageId（入参 clientUuid 已退役）
+      const idA = replyA.messageId
+      const idB = replyB.messageId
 
-      // 压缩窗口 = 不可投 → lane/state 双 queued（唯一判定源读 runtime 权威派生视图）
-      expect(replyA, `压缩中提交应落 queued 投递路径：${JSON.stringify(replyA)}`).toMatchObject({ clientUuid: CLIENT_UUID_A, lane: 'queued', state: 'queued' })
-      expect(replyB, `压缩中提交应落 queued 投递路径：${JSON.stringify(replyB)}`).toMatchObject({ clientUuid: CLIENT_UUID_B, lane: 'queued', state: 'queued' })
+      // 压缩窗口 = 不可投 → lane queued（唯一判定源读 runtime 权威派生视图）；受理态 =
+      // outbox pending（消息域收敛口径）
+      expect(replyA, `压缩中提交应落 queued 投递路径：${JSON.stringify(replyA)}`).toMatchObject({ lane: 'queued', state: 'pending' })
+      expect(replyB, `压缩中提交应落 queued 投递路径：${JSON.stringify(replyB)}`).toMatchObject({ lane: 'queued', state: 'pending' })
       const handle = registry.getOrCreateDelivery(targetSessionId!)
       expect(handle.depth(), '压缩中两条应全部持有在内核队列（depth = queued 计数）').toBe(2)
       // 在途登记表（A8 功能等价·受理登记）：压缩中提交的两条以 queued 态在册（GUI 状态帧
       // 的状态源——v3 在途登记表功能等价替换 v2 队列状态）
-      const activeIds = handle.entriesFull().active.filter((e) => e.state === 'queued').map((e) => e.id)
+      const activeIds = handle.entriesFull().active.filter((e) => e.attempted !== true).map((e) => e.id)
       expect(activeIds, `压缩中两条应以 queued 态在途在册：${JSON.stringify(handle.entriesFull().active)}`).toEqual(
-        expect.arrayContaining([CLIENT_UUID_A, CLIENT_UUID_B]),
+        expect.arrayContaining([idA, idB]),
       )
 
       // ── 4. 压缩窗口零投递结构化断言（防「抢跑投递」假通过）──
@@ -260,29 +275,21 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
         `第二条应恰好到达一次（无重复）：${JSON.stringify(texts)}`,
       ).toBe(1)
       // 标记确认（D2）：两条出站文本各带自己的裸标记（逐消息身份，非计数/文本匹配）
-      expect(texts[idxA], '第一条应带自己的出站裸标记').toContain(`<!--taiji:msg:${BARE_MARKER_A}-->`)
-      expect(texts[idxB], '第二条应带自己的出站裸标记').toContain(`<!--taiji:msg:${BARE_MARKER_B}-->`)
+      expect(texts[idxA], '第一条应带自己的出站裸标记').toContain(`<!--taiji:msg:${idA}-->`)
+      expect(texts[idxB], '第二条应带自己的出站裸标记').toContain(`<!--taiji:msg:${idB}-->`)
 
       // ── 7. 内核条目终态 delivered（送达回执 message_end(user) 标记命中，D2 第二阶段）──
       await waitUntil(
         () => {
           const full = handle.entriesFull()
-          return [CLIENT_UUID_A, CLIENT_UUID_B].every((id) =>
-            full.tombstones.some((t) => t.id === id && t.state === 'delivered'),
-          )
+          return [idA, idB].every((id) => !full.active.some((e) => e.id === id))
         },
         STEP_TIMEOUT_MS,
-        () => `内核 tombstone = ${JSON.stringify(handle.entriesFull().tombstones)}`,
+        () => `内核条目未离场：${JSON.stringify(handle.entriesFull().active)}`,
       )
       const full = handle.entriesFull()
       expect(full.active, '两条送达后不留活跃条目').toHaveLength(0)
       expect(handle.depth(), '投递完成后内核队列清空').toBe(0)
-      for (const id of [CLIENT_UUID_A, CLIENT_UUID_B]) {
-        expect(
-          full.tombstones.find((t) => t.id === id)?.state,
-          `${id} 应经送达回执转 delivered`,
-        ).toBe('delivered')
-      }
     } finally {
       if (pump !== undefined) clearInterval(pump)
       registry?.disposeAll()

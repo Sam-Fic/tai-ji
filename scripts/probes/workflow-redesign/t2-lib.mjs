@@ -4,7 +4,7 @@
  * - startRigWithTps：_lib.startRig 的 tps 节流变体——mock-llm 实例级 content 帧按
  *   字符节流（perCharMs = 1000/(tps*4)），用于制造「成员长时间在途」窗口供 abort
  *   场景命中 running 态。短文本队列（mock-1 / mock-sub）的节流开销为毫秒级。
- * - readJournalById：多 run 并存时按 runId 精读单文件 journal（_lib.readJournal
+ * - readRunLogById：多 run 并存时按 runId 精读单文件运行日志（_lib.readRunLog
  *   只取目录第一个文件，两 run 并存后不可用）。
  * - reduceRun / readWorkflowNotifies：断言用途的最小折叠器与通知读取器。
  */
@@ -34,7 +34,7 @@ export async function startRigWithTps(dirs, script, tps = 0) {
 }
 
 /** 按 runId 精读 <runId>.jsonl（严格逐行 parse；文件不存在返回 undefined）。 */
-export function readJournalById(runsDir, runId) {
+export function readRunLogById(runsDir, runId) {
   const path = join(runsDir, `${runId}.jsonl`)
   if (!existsSync(path)) return undefined
   return {

@@ -270,7 +270,7 @@ export function applyPlanEvent(state: PlanState, event: PlanLifecycleEvent): Pla
  * 读侧双点）。截断只影响 state/entry/帧；进入提示词仍携带全文直达模型（message content 通路
  * 有既有注册表登记兜底）。
  */
-// eslint-disable-next-line no-magic-numbers -- 64KB = 64 * 1024 字节换算常数（同 event-journal.ts 32KB 先例）
+// eslint-disable-next-line no-magic-numbers -- 64KB = 64 * 1024 字节换算常数
 export const MAX_PLAN_REQUIREMENT_LENGTH = 64 * 1024;
 
 /** requirement 封顶：超长截断 + 省略标记（含被省略字符数），短文本原样返回 */

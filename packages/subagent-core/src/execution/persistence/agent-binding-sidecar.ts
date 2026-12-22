@@ -6,7 +6,7 @@
 // `.agent.json`（spawnSource + parentAgentSessionId）此前唯一生产写点在 runtime
 // managed session 创建路径（packages/runtime session-file-utils.persistAgentBinding），
 // subagent spawn 链产出的子会话零写点——「角色推导视图」对子代理会话不成立。
-// 本模块补齐：pi record 在事件流 record-bound 记录写入点（sessionFile 已知）同步补写
+// 本模块补齐：pi 子代理在锚回填写点（reportSessionTransition，sessionFile 已知）同步补写
 // 角色标记，磁盘形态与 runtime 读侧（readAgentBinding）契约一致。
 //
 // 格式 SSOT = runtime session-file-utils 的 persistAgentBinding
@@ -15,10 +15,10 @@
 //
 // 守则（与 runtime persistBindingSidecar 同款）：
 //   - [规则 #6] session JSONL 不存在时绝不创建 sidecar（pi 延迟写入窗口内
-//     existsSync=false → 静默跳过；回合结束 outcome 回填会再次触发 bound 签名变化
+//     existsSync=false → 静默跳过；回合结束 outcome 回填会再次触发 transition
 //     时的同点重试——写侧幂等，重复调用无害）。
 //   - 幂等：sidecar 已在且内容一致 → 零写入；已在不一致 → 不覆盖（写点只服务
-//     本 record 的首次绑定，异内容意味着另一写者已介入，覆盖 = 越权）。
+//     本子代理的首次绑定，异内容意味着另一写者已介入，覆盖 = 越权）。
 //   - 失败不反噬主链：角色标记是推导辅助事实，不是投递/生命周期事实——写失败
 //     debug 留痕，不抛错。
 //
@@ -26,25 +26,32 @@
 // session-content-cascade 的 sidecar 名单含本扩展名；外部删除主文件场景接受残留，
 // 2026-10-12 裁决——无孤儿 TTL 清理通道）。
 
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { basename } from "node:path";
 
 import { getLogger, toErrorMessage } from "@zhushanwen/subagent-engine-sdk";
 
 import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
+
+/** session JSONL 首行 header 只读窗口（16 KiB）。 */
+// eslint-disable-next-line no-magic-numbers -- 16KB = 16 * 1024 bytes 只读窗口换算常数
+const SESSION_HEADER_READ_BYTES = 16 * 1024;
 
 /**
  * 从 pi 子会话文件名解析 session id（`<时间戳>_<sessionId>.jsonl` → sessionId）。
  *
- * 命名规则锚 = pi-subagent-cli deriveSessionFilePath / findSessionFileByHeaderId
- * （`_${sessionId}.jsonl` 后缀匹配同款）。时间戳段含 `_` 的可能性不存在（pi 头
- * 时间戳 `:` 与 `.` 被替换为 `-`）；解析以最后一个 `_` 分段，非匹配形态（含
- * .jsonl 后缀缺失）→ undefined（诚实未知，不猜测）。
+ * 权威来源 = session JSONL 头行的 `id`（pi 首条消息落盘即写 header）——宿主以
+ * `--session <显式路径>` 派发后文件名不再携带 pi 生成的 session id（路径由宿主
+ * 生成，如 `<subagentId>.jsonl`），必须读 header 才能拿到真实会话 id。文件尚未
+ * 落盘 / 非普通文件 / header 不可解析时回退文件名解析（`<时间戳>_<sessionId>.jsonl`
+ * → sessionId；兼容存量数据与单测纯路径断言）；两者皆无 → undefined（诚实未知）。
  */
 export function sessionIdOfPiSessionFile(sessionFile: string): string | undefined {
+  const headerId = readSessionHeaderId(sessionFile);
+  if (headerId !== undefined) return headerId;
   const name = basename(sessionFile);
   if (!name.endsWith(".jsonl")) return undefined;
   const stem = name.slice(0, -".jsonl".length);
@@ -54,19 +61,45 @@ export function sessionIdOfPiSessionFile(sessionFile: string): string | undefine
   return sessionId.length > 0 ? sessionId : undefined;
 }
 
+/** 读 session JSONL 首行 header 的 id（只读头部 16KB，不整文件读；失败/缺席 → undefined）。 */
+function readSessionHeaderId(sessionFile: string): string | undefined {
+  try {
+    if (!existsSync(sessionFile)) return undefined;
+    // 非常规文件（FIFO/socket/device）前置 lstat：open 会永久挂起，不碰。
+    if (!lstatSync(sessionFile).isFile()) return undefined;
+    const fd = openSync(sessionFile, "r");
+    try {
+      const buf = Buffer.alloc(SESSION_HEADER_READ_BYTES);
+      const bytes = readSync(fd, buf, 0, buf.length, 0);
+      if (bytes <= 0) return undefined;
+      const line = buf.subarray(0, bytes).toString("utf8").split("\n", 1)[0];
+      if (line === undefined || line === "") return undefined;
+      const parsed: unknown = JSON.parse(line);
+      if (typeof parsed !== "object" || parsed === null) return undefined;
+      const header = parsed as { type?: unknown; id?: unknown };
+      if (header.type !== "session") return undefined;
+      return typeof header.id === "string" && header.id.length > 0 ? header.id : undefined;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * subagent record 的角色标记 sidecar 写点（spawn 链补齐，runtime managed 路径之外的
  * 唯一生产写点）。
  *
- * @param record 已回填 sessionFile 的 pi record（zcode record 无 sessionFile，天然跳过）
- * @param parentSessionId 父 agent session id（顶层 = rootSessionId；嵌套 = 父 record 的
+ * @param 子代理已回填 sessionFile 的 pi 子代理（zcode 子代理无 sessionFile，天然跳过）
+ * @param parentSessionId 父 agent session id（顶层 = mainSessionId；嵌套 = 父子代理的
  *        session id——解析由调用方完成，undefined = 不可解析，跳过不写）
  * @returns true = 已落盘或已确认在场（调用方可停试）；false = 本次跳过（JSONL 延迟
  *          写入窗口 / 父 session id 未回填——调用方在后续 transition 重试）
  */
-export function writeSubagentRoleBinding(record: SubagentSession, parentSessionId: string | undefined): boolean {
+export function writeSubagentRoleBinding(record: SubagentState, parentSessionId: string | undefined): boolean {
   const sessionFile = record.sessionFile;
-  // zcode record 无 sessionFile（隔离库锚）；pi spawn 窗口 sessionFile 未回填同样跳过。
+  // zcode 子代理无 sessionFile（隔离库锚）；pi spawn 窗口 sessionFile 未回填同样跳过。
   if (sessionFile === undefined || parentSessionId === undefined || parentSessionId === "") return false;
   const sidecarPath = `${sessionFile}.agent.json`;
   try {
@@ -79,7 +112,7 @@ export function writeSubagentRoleBinding(record: SubagentSession, parentSessionI
     });
     if (existsSync(sidecarPath)) {
       // [C05-3 2b] 非常规文件（FIFO/socket/device）前置 lstat：不打开不挂起（readFileSync
-      // 打开 FIFO 会永久阻塞且 record transition 同步链上无墙钟可依，ADR-0190）——按
+      // 打开 FIFO 会永久阻塞且子代理 transition 同步链上无墙钟可依，ADR-0190）——按
       // 「本跳过、后续 transition 重试」同态 fail-visible 降级（debug 含形态与恢复动作；
       // 本文件日志口径 = debug，与既有 sidecar 读写点一致），不读取、不覆盖、不反噬主链。
       // [DR-9] 形态名词与 isFile 判别的全仓单源 = @zhushanwen/extension-protocol fs-guard
@@ -128,23 +161,23 @@ export function writeSubagentRoleBinding(record: SubagentSession, parentSessionI
 }
 
 /**
- * record 的父 agent session id 解析（角色标记的 parentAgentSessionId 供源）。
+ * 子代理的父 agent session id 解析（角色标记的 parentAgentSessionId 供源）。
  *
- * 嵌套（parentRecordId 在册且父 record 已回填 pi sessionFile）→ 父 record 的
- * session id（直属父会话）；否则 → rootSessionId（顶层子代理的父会话 = 根会话）。
+ * 嵌套（parentSubagentId 在册且父子代理已回填 pi sessionFile）→ 父子代理的
+ * session id（直属父会话）；否则 → mainSessionId（顶层子代理的父会话 = 根会话）。
  * 双缺（zcode 根树等无 pi 根会话形态）→ undefined（调用方跳过，角色标记缺席 =
  * 推导视图诚实未知）。
  */
 export function parentAgentSessionIdOf(
-  record: SubagentSession,
+  record: SubagentState,
   resolveRecordSessionFile: (id: string) => string | undefined,
 ): string | undefined {
-  if (record.parentRecordId !== undefined) {
-    const parentSessionFile = resolveRecordSessionFile(record.parentRecordId);
+  if (record.parentSubagentId !== undefined) {
+    const parentSessionFile = resolveRecordSessionFile(record.parentSubagentId);
     if (parentSessionFile !== undefined) {
       const parentSessionId = sessionIdOfPiSessionFile(parentSessionFile);
       if (parentSessionId !== undefined) return parentSessionId;
     }
   }
-  return record.rootSessionId ?? undefined;
+  return record.mainSessionId ?? undefined;
 }

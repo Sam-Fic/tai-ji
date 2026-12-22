@@ -59,7 +59,7 @@ describe('deriveNotifySummary · managed-session-notify 分支', () => {
     expect(summary).toMatchObject({ count: 1, outcomes: ['success'] })
   })
 
-  it('details.notifyId 缺失 / 空串 / reason 与 status 双缺席 → unparsed 降级（neutralCount+1，零 record）', () => {
+  it('details.notifyId 缺失 / 空串 / reason 与 status 双缺席 → unparsed 降级（neutralCount+1，零子代理）', () => {
     const summary = deriveNotifySummary([
       managedMsg({ reason: 'completed' }, 'm-a'), // 无 notifyId
       managedMsg({ notifyId: '', reason: 'completed' }, 'm-b'), // 空串
@@ -153,7 +153,7 @@ describe('deriveNotifySummary · quota-watch:finished 分支', () => {
     expect(summary).toMatchObject({ count: 1, outcomes: ['success'] })
   })
 
-  it('sessionId / providerId 缺失或 details 非对象 → unparsed 降级（neutralCount+1，零 record）', () => {
+  it('sessionId / providerId 缺失或 details 非对象 → unparsed 降级（neutralCount+1，零子代理）', () => {
     const summary = deriveNotifySummary([
       quotaWatchMsg({ providerId: 'p-A', reason: 'recovered' }, 'qw-a'), // 无 sessionId
       quotaWatchMsg({ sessionId: 's-1', reason: 'recovered' }, 'qw-b'), // 无 providerId
@@ -166,7 +166,7 @@ describe('deriveNotifySummary · quota-watch:finished 分支', () => {
 describe('deriveNotifySummary · subagent-group-notify 分支（subagent-domain-redesign §6.2 M2）', () => {
   const member = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
-    epoch: 0, round: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
+    reopenGeneration: 0, turn: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
   })
   const groupMsg = (details: Record<string, unknown> | null, id = 'g1'): Message =>
     systemMsg({ id, customType: 'subagent-group-notify', content: '', ...(details !== null ? { details } : {}) })
@@ -199,7 +199,7 @@ describe('deriveNotifySummary · subagent-group-notify 分支（subagent-domain-
     expect(summary).toMatchObject({ count: 2, failedCount: 0, neutralCount: 0 })
   })
 
-  it('details 解析失败（非对象 / notifyId 空串 / 成员为空 / 成员必需段缺失）→ unparsed 降级（neutralCount+1，零 record）', () => {
+  it('details 解析失败（非对象 / notifyId 空串 / 成员为空 / 成员必需段缺失）→ unparsed 降级（neutralCount+1，零子代理）', () => {
     const summary = deriveNotifySummary([
       groupMsg(null, 'g-a'),
       groupMsg(details({ notifyId: '' }), 'g-b'),
@@ -408,7 +408,7 @@ describe('deriveFoldedNoticeRows · 收纳明细行', () => {
 describe('deriveFoldedNoticeRows · subagent-group-notify 明细行', () => {
   const member = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
-    epoch: 0, round: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
+    reopenGeneration: 0, turn: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
   })
   const details = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     groupId: 'grp-1', delivery: 3, dispatcher: '', resultFile: '/d/subagent-group-grp-1-3.md', notifyId: 'group-done:grp-1:abc',

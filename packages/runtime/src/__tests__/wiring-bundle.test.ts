@@ -1,6 +1,22 @@
+
+
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { SNAPSHOT_TMP_PREFIX } from '../../../zcode-session-source/src/recovery.ts';
 import { flushDelivery } from '../../test/helpers/flush-delivery.js';
-import { closeCrashJournal, getCrashJournal, initCrashJournal } from '../infra/crash-journal.js';
+import { closeCrashLog, getCrashLog, initCrashLog } from '../infra/crash-log.js';
 import { closeLogger, createPiSessionLog, initLogger } from '../infra/logger.js';
 import { getPiGlobalAgentDir } from '../infra/pi/pi-maintenance.js';
 import { encodeCwd, getSessionsDir } from '../infra/pi/pi-paths.js';
@@ -71,14 +87,16 @@ const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
 
 
 // ======================================================================
-// ← src/__tests__/crash-journal-composition-root-wiring.test.ts
+// ← src/__tests__/crash-log-composition-root-wiring.test.ts
 // ======================================================================
 
 const createdDirs: string[] = []
 
 
 function makeDataDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'crash-journal-root-wiring-'))
+
+
+  const dir = mkdtempSync(join(tmpdir(), 'crash-log-root-wiring-'))
   createdDirs.push(dir)
   return dir
 }
@@ -528,7 +546,7 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
     effectiveFields: ['providerId'],
   },
   // ── 分支二（workspace 域）：最近工作区列表 mutation——两条共用 reply
-  // 'workspace.recentList' { records, degraded? }，写入 recent-workspaces.json 后回读
+  // 'workspace.recentList' { records , degraded? }，写入 recent-workspaces.json 后回读
   // list() 终态列表，前端据 reply 直接更新 store（workspace-message-handler 一次往返
   // 热更新，无 reload 时序竞争）。degraded 是降级信封标记（入参非法 / 超 pin 上限拒绝），
   // optional 不入 effectiveFields（同 mcp ok:false 错误信封先例）。──
@@ -1246,63 +1264,63 @@ async function catchCode_z3(work: () => Promise<unknown>): Promise<string> {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('wiring-bundle', () => {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('crash-journal-composition-root-wiring', () => {
+describe('crash-log-composition-root-wiring', () => {
 afterEach(async () => {
-  await closeCrashJournal() // 单例复位（??= 幂等语义；下个用例可指向新 tmpdir）
+  await closeCrashLog() // 单例复位（??= 幂等语义；下个用例可指向新 tmpdir）
 })
 afterAll(() => {
-  // maxRetries+retryDelay（crash-journal.test.ts 同款）：teardown 与在途异步写竞争吞瞬态
+  // maxRetries+retryDelay（crash-log.test.ts 同款）：teardown 与在途异步写竞争吞瞬态
   for (const dir of createdDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
-describe('runtime 组合根初始化 journal 单例（u-init）', () => {
-  it('index.ts import 并在 main() 内调用 initCrashJournal(getDataDir(), logger)（对齐 initLogger 时序 + 留痕出口注入）', () => {
+describe('runtime 组合根初始化运行日志单例（u-init）', () => {
+  it('index.ts import 并在 main() 内调用 initCrashLog(getDataDir(), logger)（对齐 initLogger 时序 + 留痕出口注入）', () => {
     const source = readFileSync(new URL('../index.ts', import.meta.url), 'utf8')
 
     // 接线存在性：import 单例 init + 在组合根调用（唯一生产调用点；main 侧另有双胞胎）。
-    // import 行随 #31 扩为多导出（closeCrashJournal 进 shutdown 序）——断言改为对 init
+    // import 行随 #31 扩为多导出（closeCrashLog 进 shutdown 序）——断言改为对 init
     // 符号的 import 存在性（防字面量与导出清单耦合），close 接线由 shutdown 序测试检查。
-    expect(source).toMatch(/import\s*\{[^}]*initCrashJournal[^}]*\}\s*from\s*'\.\/infra\/crash-journal\.js'/)
-    expect(source).toContain('initCrashJournal(getDataDir(), logger)')
+    expect(source).toMatch(/import\s*\{[^}]*initCrashLog[^}]*\}\s*from\s*'\.\/infra\/crash-log\.js'/)
+    expect(source).toContain('initCrashLog(getDataDir(), logger)')
 
     // 时序：initLogger 之后（initLogger 已验证 getDataDir() 可用）、token 解析 / service
-    // 构造之前（任何一个 service 都可能 append journal，晚于其构造 = 早期事件静默丢）
+    // 构造之前（任何一个 service 都可能 append 运行日志，晚于其构造 = 早期事件静默丢）
     const initLoggerIdx = source.indexOf('initLogger(getDataDir())')
-    const initJournalIdx = source.indexOf('initCrashJournal(getDataDir(), logger)')
+    const initRunLogIdx = source.indexOf('initCrashLog(getDataDir(), logger)')
     const tokenIdx = source.indexOf('const runtimeToken = resolveRuntimeToken()')
     const serviceIdx = source.indexOf('const pm = new ProcessManager(')
     expect(initLoggerIdx).toBeGreaterThan(-1)
     expect(tokenIdx).toBeGreaterThan(-1)
     expect(serviceIdx).toBeGreaterThan(-1)
-    expect(initJournalIdx).toBeGreaterThan(initLoggerIdx)
-    expect(initJournalIdx).toBeLessThan(tokenIdx)
-    expect(initJournalIdx).toBeLessThan(serviceIdx)
+    expect(initRunLogIdx).toBeGreaterThan(initLoggerIdx)
+    expect(initRunLogIdx).toBeLessThan(tokenIdx)
+    expect(initRunLogIdx).toBeLessThan(serviceIdx)
   })
 
-  it('init 前 getCrashJournal() 为 no-op：append 不落盘、crashes 目录不创建（未初始化契约）', () => {
+  it('init 前 getCrashLog() 为 no-op：append 不落盘、crashes 目录不创建（未初始化契约）', () => {
     const dir = makeDataDir()
     expect(() =>
-      getCrashJournal().append({ layer: 'runtime', event: 'crash', detailDigest: 'pre-init' }),
+      getCrashLog().append({ layer: 'runtime', event: 'crash', detailDigest: 'pre-init' }),
     ).not.toThrow()
     expect(existsSync(join(dir, 'logs', 'crashes'))).toBe(false)
   })
 
-  it('init 后 getCrashJournal() 非 no-op：事件真实落 <dataDir>/logs/crashes/runtime.jsonl（生产链路接通）', async () => {
+  it('init 后 getCrashLog() 非 no-op：事件真实落 <dataDir>/logs/crashes/runtime.jsonl（生产链路接通）', async () => {
     const dir = makeDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
 
     // 组合根初始化后，runtime 侧事件经同一单例可见（pi-respawn / 生命周期事件共用）
-    getCrashJournal().append({
+    getCrashLog().append({
       layer: 'pi',
       event: 'auto-respawn',
       reason: 'scheduled',
       sessionId: 's1',
       detailDigest: 'attempt=1 delayMs=5000',
     })
-    await closeCrashJournal()
+    await closeCrashLog()
 
-    const journal = join(dir, 'logs', 'crashes', 'runtime.jsonl')
-    expect(existsSync(journal)).toBe(true)
-    const rows = readFileSync(journal, 'utf8').split('\n').filter((l) => l !== '')
+    const runLog = join(dir, 'logs', 'crashes', 'runtime.jsonl')
+    expect(existsSync(runLog)).toBe(true)
+    const rows = readFileSync(runLog, 'utf8').split('\n').filter((l) => l !== '')
     expect(rows).toHaveLength(1)
     expect(JSON.parse(rows[0]!)).toMatchObject({
       layer: 'pi',
@@ -1804,7 +1822,7 @@ describe('MUTATION_RPC_REGISTRY 清单检查（ADR-0065 / C-pi-14，D8 机器强
     // 设计内合法产出，同 mcp ok:false 错误信封不在断言范围）
     const subagentSetModelEffectiveModel: HasRequiredField<Extract<ServerMessageMap['subagent.modelSet'], { kind: 'effective' }>, 'effectiveModel'> = true
     const subagentSetModelEffectiveThinking: HasRequiredField<Extract<ServerMessageMap['subagent.modelSet'], { kind: 'effective' }>, 'effectiveThinkingLevel'> = true
-    // workspace 域（最近工作区列表）：echo-value 的 records 必需回显（degraded optional
+    // workspace 域（最近工作区列表）：echo-value 的子代理必需回显（degraded optional
     // 是降级信封标记，不入契约）
     const workspaceRecentListRecords: HasRequiredField<ServerMessageMap['workspace.recentList'], 'records'> = true
     // project 域（connection-datasync-ssot 写通道命令化）：ProjectCommandReply 的完整新
@@ -3743,7 +3761,9 @@ function makeMocks_m3_m3_m3_m3(opts: {
     getSessionByClient: vi.fn(() => session),
     persistSessionOutcome: vi.fn(),
     clearSessionOutcome: vi.fn(),
-    getSession: vi.fn(),
+    // 内核 submit 受理门（消息域收敛）：viewOf(sid) 缺席即拒（session not registered）——
+    // registry 的 getSession 与本字段同源，须返回在册 view（镜像真实链路的注册先行语义）
+    getSession: vi.fn((sid: string) => ({ ...session, id: sid })),
     removeSessionEntry: vi.fn(),
     detachSession: vi.fn(),
   }
@@ -3758,19 +3778,21 @@ function makeMocks_m3_m3_m3_m3(opts: {
 
   // [u2 投递所有权内核] 出站交接经内核适配层（dispatcher 只提交；交接异步）——fixture 按真实
   // 装配接内核（recordWorkspace 走 workspace.record，消息总线走同一 messageBus）
+  const outbox = memOutboxStore()
   const registry = createSessionDeliveryRegistry({
     getSession: (sid) => svc.getSession(sid),
     ensureActive: svc.ensureActive,
     subscribeAgentSettled: () => () => {},
     recordWorkspace: (cwd) => workspace.record(cwd),
     getMessageBus: () => messageBus as unknown as IMessageBus,
+    outboxStore: outbox,
   })
 
   // wave:perf-w09（D1-2）：broker 双写路径已删，dispatcher 只依赖 publish 抽象（4 参构造）；
   // [MF-1-7] 注册表经 setDeliveryRegistry 后置注入（审计候选 12：构造期注入参已删）
   const dispatcher = new MessageDispatcher(svc, pm, workspace, messageBus as unknown as IMessageBus)
   dispatcher.setDeliveryRegistry(registry)
-  return { dispatcher, session, promptFn, bashFn, abortFn, abortBashFn, svc, pm, messageBus }
+  return { dispatcher, session, promptFn, bashFn, abortFn, abortBashFn, svc, pm, messageBus, outbox }
 }
 
 describe('message-dispatcher bus integration', () => {
@@ -3778,17 +3800,19 @@ describe('message-dispatcher bus integration', () => {
 
   // ── sendMessage paths ──
 
-  it('sendMessage error path → bus.publish(message.error)', async () => {
-    const { dispatcher, messageBus } = makeMocks_m3_m3_m3_m3({
+  it('sendMessage 出站首败 → 承诺保留 outbox（lastError 落档）+ 零 message.error 广播（首败上报改道 send envelope）', async () => {
+    const { dispatcher, messageBus, outbox } = makeMocks_m3_m3_m3_m3({
       promptError: new Error('pi crashed'),
     })
     await dispatcher.sendMessage('s1', 'hello')
     await flushDelivery(30)
-    expect(messageBus.publish).toHaveBeenCalledWith('s1', expect.objectContaining({ type: 'message.error' }))
-    // occupancy 帧（u5a-p3）先于 message.error 入列，按 type 定位（原 calls[0] 断言失真同步）
-    const errCall = messageBus.publish.mock.calls.map((c: any[]) => c[1]).find((m: ServerMessage) => m.type === 'message.error')
-    expect(errCall).toBeDefined()
-    expect(errCall!.payload.message).toContain('pi crashed')
+    // 消息域收敛：受理成功后的出站失败 = 承诺保留（lastError 落档）+ 同 id 启动校验重投；
+    // 失败上报面 = send RPC envelope（formatSendDispatchFailure），不再走 message.error 广播
+    const pending = outbox.load('s1').pending
+    expect(pending).toHaveLength(1)
+    expect(pending[0]!.lastError).toContain('pi crashed')
+    const errCalls = messageBus.publish.mock.calls.filter((c: any[]) => c[1].type === 'message.error')
+    expect(errCalls).toHaveLength(0)
   })
 
   it('sendMessage busy → 零 send.rejected（u2 退役：排队取代拒绝，改由内核按 steer 承接）', async () => {
@@ -4010,19 +4034,19 @@ describe('message-dispatcher bus integration', () => {
 
   // ── 单通道语义（wave:perf-w09 D1-2）──
 
-  it('sendMessage error path → messageBus.publish 恰好 1 次（单通道，无双发）', async () => {
+  it('sendMessage 出站首败 → 零 message.error（单通道退役；occupancy 帧照常）', async () => {
     const { dispatcher, messageBus } = makeMocks_m3_m3_m3_m3({
       promptError: new Error('test'),
     })
     await dispatcher.sendMessage('s1', 'hello')
     await flushDelivery(30)
-    // occupancy 帧（u5a-p3：dispatching + catch 复位 idle）与 message.error 并存，
-    // 本用例锁的是 message.error 单通道无双发——按 type 过滤后计数（原全量计数失真同步）。
+    // 消息域收敛：出站失败的 message.error 通道退役（失败上报 = send envelope + outbox
+    // lastError + 启动校验同 id 重投）；bus 上只剩受理侧 occupancy 帧
     const errCalls = messageBus.publish.mock.calls.filter(
       (c: any[]) => c[1].type === 'message.error',
     )
-    expect(errCalls).toHaveLength(1)
-    expect(errCalls[0][1].type).toBe('message.error')
+    expect(errCalls).toHaveLength(0)
+    expect(messageBus.publish).toHaveBeenCalledWith('s1', expect.objectContaining({ type: 'session.occupancy' }))
   })
 
   // ── sessionId passes through correctly ──

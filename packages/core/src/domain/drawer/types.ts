@@ -15,12 +15,12 @@
 /** 右抽屉 tab 位（容器扩展点统一设计 §7.2「容器类型去枚举」）：从编译期联合降为开放字符串。
  * 去枚举原因：tab 位是 ContentSlotRegistry 的开放容器位（插件声明 drawer.tab 后派生出新成员，
  * 封闭联合无法表达）；终态成员集合由运行时已知值常量 + 注册表派生视图承接，内置 8 员 =
- * RIGHT_DRAWER_TAB_IDS（git 变更集 / files 文件 / subagent 子代理只读对话流 / bashTask 后台命令详情
+ * RIGHT_DRAWER_TAB_IDS（git 变更集 / files 文件 / subagent record 只读对话流 / bashTask 后台命令详情
  * / plan 计划文档 / btw 旁路线 / trace session-trace 条目详情 / toolCall 工具调用）。
  * 旧 doc/detail 入口与 activeTab 由 coordination / content-slots 归一为 files（不保留独立 tab 位）。
  * workflow 不入右抽屉（[2026-10-19 用户裁决] drawer workflow tab 删除，workflow 唯一入口 =
  * 浮层，见 OVERLAY_REGISTRY）；terminal 迁底抽屉、browser 走浮层（§7.6）。
- * 打开参数（OpenDrawerOptions）= 定位参数三键（commandName / filePath / recordId，均为可选，
+ * 打开参数（OpenDrawerOptions）= 定位参数三键（commandName / filePath / subagentId，均为可选，
  * 与内容 tab 先例同构扩展）；自动打开经 ADR-0053 per-session pendingOpen
  * 语义（renderer 接线，core 只持 tab 位标识）。 */
 export type RightDrawerTab = string
@@ -51,10 +51,10 @@ export interface OpenDrawerOptions { // oe-exempt:20261003:framework:类型契�
   commandName?: string
   /** files tab 打开后立即展示的文件路径（变更集卡点击文件行时传入，强制 diff 模式） */
   filePath?: string
-  /** subagent tab 定位键（D3）：打开时经 openSubagent 编排选中该 record 的对话流
-   *  （virtualId = subagent:<mainSid>:<recordId>，mainSid = drawer 域绑定的焦点会话）；
+  /** subagent tab 定位键（D3）：打开时经 openSubagent 编排选中该子代理的对话流
+   *  （virtualId = subagent:<mainSid>:<subagentId>，mainSid = drawer 域绑定的焦点会话）；
    *  无对应记录时落 subagent 默认标签页 + 一行 warning（不弹错不打断） */
-  recordId?: string
+  subagentId?: string
   /** toolCall tab 定位键（2026-11-28 过程卡单步详情进右抽屉）：打开时经 selectToolCall 编排写
    *  选中态（面板按 id 从 chat store 现查）；缺省 = 仅切 tab（未选中走空态） */
   toolCallId?: string
@@ -73,6 +73,6 @@ export interface DrawerControlState { // oe-exempt:20261003:framework:类型契�
 
 /** openSubagent 的参数（D3/D4：drawer SubagentTab 复用 MessageStream，virtualId 由调用方算好传入） */
 export interface OpenSubagentOptions { // oe-exempt:20261003:framework:类型契约先行——容器契约层声明，D1 下游单元即为消费方
-  /** subagent 虚拟 id（subagentVirtualId/agentCallVirtualId 算好的字符串），core 不感知 id 结构，原样存为 selectedSubagentId */
+  /** subagent 虚拟 id（subagentVirtualId 算好的字符串），core 不感知 id 结构，原样存为 selectedSubagentId */
   virtualId: string
 }

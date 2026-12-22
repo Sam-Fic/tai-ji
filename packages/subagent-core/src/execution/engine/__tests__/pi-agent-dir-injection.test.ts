@@ -112,7 +112,7 @@ function makeSpec(cwd: string): EngineLaunchSpec {
     args: [],
     cwd,
     envPrefixes: [],
-    rootSessionId: "",
+    mainSessionId: "",
   };
 }
 

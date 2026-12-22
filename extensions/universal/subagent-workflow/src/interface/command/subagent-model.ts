@@ -6,7 +6,7 @@
 // pi _tryExecuteExtensionCommand 主路径对 / 前缀先行执行）。
 //
 // 通道契约（§7.1.1 四要素）：
-// - 载荷 = 单行 JSON {requestId, recordId?|runId?, provider, modelId, thinkingLevel?}；
+// - 载荷 = 单行 JSON {requestId, subagentId?|runId?, provider, modelId, thinkingLevel?}；
 // - 执行 = 本进程直调宿主 setModel 编排（service.setModel，§7.2 单一三步）；
 // - 回执 = 一切结果（SetModelReply 三 scope / 错误 envelope）写结果文件
 //   `<root>/<rootSid>/subagents/model-switch/<requestId>.json` 后正常返回——**全程不抛**；
@@ -55,7 +55,7 @@ export interface SubagentModelCommandDeps { // oe-exempt:20261006:framework:命�
    * `<root>/<rootSid>/subagents/model-switch/`——宿主进程当前 session id
    * （pi SDK ctx.sessionManager.getSessionId()），与 records/sessions 同树。
    */
-  resolveRootSessionId: () => string;
+  resolveMainSessionId: () => string;
 }
 
 /** 载荷解析三态（显式判别：无 requestId = 无法命名结果文件，与字段校验失败分流）。 */
@@ -64,11 +64,11 @@ type ParsedPayload =
   | { ok: false; requestIdMissing: true }
   | { ok: false; requestIdMissing: false; requestId: string; validationMessage: string };
 
-/** 载荷结构（wire 契约 §7.1.1：recordId/runId 二选一，provider/modelId 必填）。
+/** 载荷结构（wire 契约 §7.1.1：subagentId/runId 二选一，provider/modelId 必填）。
  *  字段经逐项 typeof 抽取组装（JSON 边界不落地 unknown 断言）。 */
 interface SubagentModelPayload { // oe-exempt:20261006:framework:通道载荷契约形状（单命令单载体，单实现常态）
   requestId: string;
-  recordId?: string;
+  subagentId?: string;
   runId?: string;
   provider?: string;
   modelId?: string;
@@ -100,7 +100,8 @@ function parsePayload(argsStr: string): ParsedPayload {
   }
   const payload: SubagentModelPayload = {
     requestId,
-    recordId: nonEmptyString(obj.recordId),
+    // [Batch A 兼容读] 旧 runtime 载荷键 recordId（新键 subagentId；写侧只写新键）
+    subagentId: nonEmptyString(obj.subagentId) ?? nonEmptyString(obj.recordId),
     runId: nonEmptyString(obj.runId),
     provider: nonEmptyString(obj.provider),
     modelId: nonEmptyString(obj.modelId),
@@ -115,8 +116,8 @@ function parsePayload(argsStr: string): ParsedPayload {
 
 /** 载荷字段校验（requestId 之外的域内畸形 → envelope invalid_payload 的 message 文案）。 */
 function validatePayload(payload: SubagentModelPayload): string | undefined {
-  if ((payload.recordId !== undefined) === (payload.runId !== undefined)) {
-    return "payload 需要 recordId（chat 域）或 runId（workflow run 级）二选一";
+  if ((payload.subagentId !== undefined) === (payload.runId !== undefined)) {
+    return "payload 需要 subagentId（chat 域）或 runId（workflow run 级）二选一";
   }
   if (payload.provider === undefined) {
     return "payload 缺 provider（canonical ref 的 provider 段）";
@@ -169,7 +170,7 @@ export async function runSubagentModelRpc(
     }
     // requestId 在场 + 字段校验失败：envelope 落盘（invalid_payload 分型）。
     const invalidFile = path.join(
-      getSubagentModelSwitchResultsDir(deps.resolveRootSessionId()),
+      getSubagentModelSwitchResultsDir(deps.resolveMainSessionId()),
       `${parsed.requestId}.json`,
     );
     writeResultFile(
@@ -187,7 +188,7 @@ export async function runSubagentModelRpc(
   }
   const { requestId, payload } = parsed;
   const resultsFile = path.join(
-    getSubagentModelSwitchResultsDir(deps.resolveRootSessionId()),
+    getSubagentModelSwitchResultsDir(deps.resolveMainSessionId()),
     `${requestId}.json`,
   );
 
@@ -208,11 +209,11 @@ export async function runSubagentModelRpc(
       return;
     }
 
-    // 目标组装（§6.1 作用域分流）：recordId → chat 域（getRecordForAction 同 message/close
+    // 目标组装（§6.1 作用域分流）：subagentId → chat 域（getRecordForAction 同 message/close
     // 的统一入口——含归属校验与冷查）；runId → run 级（终局/成员清单校验在编排步骤①）。
     let target: ModelSwitchTarget;
-    if (typeof payload.recordId === "string") {
-      target = { domain: "chat", record: service.chatActions.getRecordForAction(payload.recordId) };
+    if (typeof payload.subagentId === "string") {
+      target = { domain: "chat", record: service.chatActions.getRecordForAction(payload.subagentId) };
     } else {
       target = { domain: "workflow-run", runId: payload.runId as string };
     }
@@ -257,7 +258,7 @@ export function registerSubagentModelCommand(pi: ExtensionAPI): void {
       await runSubagentModelRpc(
         {
           getService: getSubagentService,
-          resolveRootSessionId: () => ctx.sessionManager.getSessionId(),
+          resolveMainSessionId: () => ctx.sessionManager.getSessionId(),
         },
         argsStr,
         ctx,

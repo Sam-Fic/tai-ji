@@ -9,15 +9,14 @@
  * 均为 runtime TS 源码经 tsx 直 import（E-26）。判定读 reply 对象、替身收到的
  * prompt() 调用序、真实内核条目状态、hold 释放后的出站事实。
  *
- * 场景与哨兵（acceptance case 表为准；c2 outbox 先行重排 wave-2.5 同步——受理先于信令，
- * nav/复核失败撤销已受理条目，hook 否决在受理阶段短路）：
+ * 场景与哨兵（acceptance case 表为准；受理后置——受理是编排最后一步，在树回退确认与派生态失效之后）：
  *   read-failure      B3  NAV_FAILED_NO_SIGNAL / NO_SUBMIT / HOLD_RELEASED
  *   target-off-chain  B4  NO_MAPPING_NO_SIGNAL / NO_SUBMIT / HOLD_RELEASED
- *   verify-failed     B5  NAV_FAILED_ACCEPTED_CANCELLED / DERIVED_INVALIDATED_DEFENSIVELY / HOLD_RELEASED
+ *   verify-failed     B5  NAV_FAILED_NO_ACCEPT_ZERO_OUTBOUND / DERIVED_INVALIDATED_DEFENSIVELY / HOLD_RELEASED
  *   workflow-running  B6  WORKFLOW_RUNNING_NO_SIGNAL / NO_SUBMIT / HOLD_RELEASED
- *   hook-veto         B7  HOOK_VETO_BEFORE_NAV_TREE_UNTOUCHED / HOOK_VETO_NO_KERNEL_ENTRY / HOOK_VETO_NO_DERIVED_INVALIDATION / HOLD_RELEASED
+ *   hook-veto         B7  HOOK_VETO_AFTER_TREE_REWOUND / HOOK_VETO_NO_KERNEL_ENTRY / HOOK_VETO_DERIVED_INVALIDATED / HOLD_RELEASED
  *   concurrent-second B8  SECOND_REFUSED_BUSY / FIRST_COMPLETED / HOLD_RELEASED
- *   happy-order       B9  ORDER_LOCATE_SUBMIT_NAV_VERIFY / SUBMIT_HELD_UNTIL_HOLD_RELEASE /
+ *   happy-order       B9  ORDER_LOCATE_NAV_VERIFY_SUBMIT / SUBMIT_HELD_UNTIL_HOLD_RELEASE /
  *                         DERIVED_INVALIDATED_AFTER_VERIFY / LABEL_EDIT_SENT / REPLY_CARRIES_SUBMIT_RECEIPT
  *
  * 运行（acceptance case 表命令，cwd = packages/runtime）：
@@ -164,6 +163,11 @@ function buildHarness(opts = {}) {
   }
 
   const messageBus = { publish: (sid, msg) => published.push(msg) }
+  const outboxMem = new Map()
+  const outboxStore = {
+    load: (sid) => outboxMem.get(sid) ?? { pending: [], lastDelivered: null },
+    save: (sid, state) => { outboxMem.set(sid, state) },
+  }
   const svc = {
     ensureActive,
     getSessionByClient: () => view,
@@ -182,6 +186,7 @@ function buildHarness(opts = {}) {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => messageBus,
+      outboxStore,
     },
     { inject: async (_client, text) => ({ text, notices: [] }) },
   )
@@ -256,17 +261,16 @@ function noSubmitObservation(h) {
   return { ok: noSubmitStep && noKernelEntry && noOutbound, detail: `submit=${!noSubmitStep} kernelActive=${full?.active?.length ?? 'n/a'} outbound=${!noOutbound}` }
 }
 
-/** B5 谓词一（cyc 拆分）：受理条目撤销面——submit 已发生、active 归零、cancel 已执行、零出站（仅 nav 信令）。 */
-function verifyFailedAcceptedCancelled(h) {
+/** B5 谓词一（cyc 拆分）：复核不过零受理面——未到受理步（受理后置）、active 归零、零出站（仅 nav 信令）。 */
+function verifyFailedNoAccept(h) {
   const full = h.registry.entries(SID)
-  return h.stepLog.includes('submit')
+  return !h.stepLog.includes('submit')
     && (full?.active ?? []).length === 0
-    && h.stepLog.includes(`cancel:${EDIT_CLIENT_UUID}`)
     && h.promptCalls.length === 1
     && String(h.promptCalls[0]).startsWith('/__taiji_nav__')
 }
 
-/** B5 谓词二（cyc 拆分）：防御性失效两路恒配对（invalidate-records 与 invalidate-signal 相邻）。 */
+/** B5 谓词二（cyc 拆分）：防御性失效两路恒配对（invalidate-record 与 invalidate-signal 相邻）。 */
 function verifyFailedInvalidationPaired(h) {
   const invIdx = h.stepLog.indexOf('invalidate-records')
   return h.stepLog.includes('invalidate-records') && h.stepLog.includes('invalidate-signal')
@@ -276,10 +280,9 @@ function verifyFailedInvalidationPaired(h) {
 /** B5 断言编排（cyc 拆分：判定表达式在 verifyFailedAcceptedCancelled / verifyFailedInvalidationPaired）。 */
 function assertVerifyFailed(h, reply) {
   const navOk = reply && reply.ok === false && reply.error === 'nav-failed'
-  // c2 受理撤销面：submit 已发生（受理先于信令）、受理条目被真实内核 cancel 撤销
-  //（active 归零）、零出站（promptCalls 只含 nav 信令）
+  // 受理后置：复核在受理之前，失败臂零受理零出站（promptCalls 只含 nav 信令）
   const full = h.registry.entries(SID)
-  check('NAV_FAILED_ACCEPTED_CANCELLED', navOk && verifyFailedAcceptedCancelled(h), `reply=${JSON.stringify(reply)} active=${(full?.active ?? []).length} log=${JSON.stringify(h.stepLog)}`)
+  check('NAV_FAILED_NO_ACCEPT_ZERO_OUTBOUND', navOk && verifyFailedNoAccept(h), `reply=${JSON.stringify(reply)} active=${(full?.active ?? []).length} log=${JSON.stringify(h.stepLog)}`)
   // 防御性失效：两路恒配对且发生在 nav 信令之后（post-signal 不确定态防御）
   const navIdx = h.stepLog.indexOf('nav-signal')
   const invIdx = h.stepLog.indexOf('invalidate-records')
@@ -312,8 +315,8 @@ const scenarios = {
     check('HOLD_RELEASED', holdReleaseObservation(h))
   },
 
-  // ── B5：复核不过（信令 resolve 但目标仍在活跃链）→ nav-failed、受理条目撤销（c2：受理
-  // 先于信令，失败分支经 finally 撤销已受理条目——零出站）、防御性派生态失效 ──
+  // ── B5：复核不过（信令 resolve 但目标仍在活跃链）→ nav-failed、零受理零出站（受理后置：
+  // 复核在受理之前）、防御性派生态失效、hold 释放 ──
   async 'verify-failed'() {
     const h = buildHarness({ rewindOnNav: null }) // prompt resolve 但树不变 = navigateTree 静默无效
     const reply = await h.submitEdit()
@@ -331,21 +334,22 @@ const scenarios = {
     check('HOLD_RELEASED', holdReleaseObservation(h))
   },
 
-  // ── B7：BeforeSend hook 否决（c2：受理阶段短路——零信令、树未动、内核零条目、无派生态失效）──
+  // ── B7：BeforeSend hook 否决（受理后置：发生在树回退确认之后——树已回退、内核零条目、
+  // 派生态已失效、错误气泡已广播）──
   async 'hook-veto'() {
     const h = buildHarness({ rewindOnNav: { target: 'e2', parent: 'e1' }, hookBlocked: true })
     const reply = await h.submitEdit()
     const navSent = h.promptCalls.some((t) => String(t).startsWith('/__taiji_nav__'))
     const vetoBubble = h.published.some((m) => m?.type === 'message.error')
-    // c2 时序：hook 否决在受理阶段（信令之前）短路——树未动（信令未发）、零内核条目
-    check('HOOK_VETO_BEFORE_NAV_TREE_UNTOUCHED', reply && reply.ok === false && reply.error === 'blocked'
-      && !navSent && h.tree.leafId === 'e3' && vetoBubble, `reply=${JSON.stringify(reply)} navSent=${navSent} leaf=${h.tree.leafId} bubble=${vetoBubble}`)
+    // 受理后置：hook 否决发生在回退确认后（树已回退、内核零条目、错误气泡已广播）
+    check('HOOK_VETO_AFTER_TREE_REWOUND', reply && reply.ok === false && reply.error === 'blocked'
+      && navSent && h.tree.leafId === 'L-e2' && vetoBubble, `reply=${JSON.stringify(reply)} navSent=${navSent} leaf=${h.tree.leafId} bubble=${vetoBubble}`)
     const full = h.registry.entries(SID)
     const noEntry = (full?.active ?? []).every((e) => e.id !== EDIT_CLIENT_UUID) && (full?.active ?? []).length === 0
     check('HOOK_VETO_NO_KERNEL_ENTRY', noEntry, `active=${JSON.stringify(full?.active ?? [])}`)
-    // 树未动 → 无防御性失效面（受理发生在信令之前，失败不触碰派生态）
-    const noInvalidation = !h.stepLog.includes('invalidate-records') && !h.stepLog.includes('invalidate-signal')
-    check('HOOK_VETO_NO_DERIVED_INVALIDATION', noInvalidation, `log=${JSON.stringify(h.stepLog)}`)
+    // 树已回退（复核通过）→ 派生态失效已发生
+    const invalidated = h.stepLog.includes('invalidate-records') && h.stepLog.includes('invalidate-signal')
+    check('HOOK_VETO_DERIVED_INVALIDATED', invalidated, `log=${JSON.stringify(h.stepLog)}`)
     check('HOLD_RELEASED', holdReleaseObservation(h))
   },
 
@@ -368,15 +372,15 @@ const scenarios = {
     check('HOLD_RELEASED', holdReleaseObservation(h))
   },
 
-  // ── B9：快乐路径调用序与契约（定位 → 受理 → 信令 → 复核 + 失效时序 + label + 回执；c2 时序）──
+  // ── B9：快乐路径调用序与契约（定位 → 信令 → 复核 + 失效时序 → 受理 → hold 释放 → 出站；受理后置）──
   async 'happy-order'() {
     const h = buildHarness({ rewindOnNav: { target: 'e2', parent: 'e1' } })
     const reply = await h.submitEdit()
     await waitFor(() => h.promptCalls.length >= 2) // 等内核出站（hold 释放边沿后）
     const steps = h.stepLog.filter((s) => ['get_entries', 'nav-signal', 'submit'].includes(s))
-    // c2 调用序：定位（get_entries#1）→ 受理（submit，出站被 hold 挂起）→ 信令 → 复核（get_entries#2）
-    check('ORDER_LOCATE_SUBMIT_NAV_VERIFY',
-      JSON.stringify(steps) === JSON.stringify(['get_entries', 'submit', 'nav-signal', 'get_entries']),
+    // 受理后置调用序：定位（get_entries#1）→ 信令 → 复核（get_entries#2）→ 受理（submit，最后一步）
+    check('ORDER_LOCATE_NAV_VERIFY_SUBMIT',
+      JSON.stringify(steps) === JSON.stringify(['get_entries', 'nav-signal', 'get_entries', 'submit']),
       `steps=${JSON.stringify(steps)} full=${JSON.stringify(h.stepLog)}`)
     // 出站在 hold 释放边沿之前不出站：submit → hold-release → outbound-prompt 严格序
     const submitIdx = h.stepLog.indexOf('submit')
@@ -394,7 +398,7 @@ const scenarios = {
     const navText = String(h.promptCalls.find((t) => String(t).startsWith('/__taiji_nav__')) ?? '')
     check('LABEL_EDIT_SENT', navText === '/__taiji_nav__ e2 taiji:edited', `nav=${navText}`)
     check('REPLY_CARRIES_SUBMIT_RECEIPT',
-      reply && reply.ok === true && reply.receipt && reply.receipt.clientUuid === EDIT_CLIENT_UUID
+      reply && reply.ok === true && reply.receipt && reply.receipt.messageId === EDIT_CLIENT_UUID.slice(2)
       && typeof reply.receipt.state === 'string' && reply.receipt.lane === 'direct',
       `reply=${JSON.stringify(reply)}`)
     info('outbound-text', String(h.promptCalls[h.promptCalls.length - 1] ?? ''))

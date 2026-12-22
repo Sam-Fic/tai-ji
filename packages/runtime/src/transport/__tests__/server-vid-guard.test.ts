@@ -1,7 +1,7 @@
 /**
  * server.ts handleMessage 的 vid 兜底守卫 —— renderer 侧 vid 门被绕过时的 runtime 侧防线。
  *
- * 契约（shared vid-rpc-gate 模块头）：vid（subagent:/agentcall:）只做前端路由 key，
+ * 契约（shared vid-rpc-gate 模块头）：vid（subagent:）只做前端路由 key，
  * runtime 全部 RPC 零方法认 vid。renderer 门（core command 入口）正常时 vid 不会到达
  * runtime；本守卫覆盖旁路（直连 ws send 等）——vid 到达即返回专用错误码
  * （与 renderer 门同 code，session_vid_rejected），替代模糊的 session_not_found。
@@ -13,7 +13,7 @@ import type { IProviderCredentialResolver } from '../../services/ports/provider-
 import type { SkillRegistry } from '../../services/skill-registry.js'
 import { RuntimeServer } from '../server.js'
 import type { ClientMessage } from '@taiji/shared'
-import { agentCallVirtualId, subagentVirtualId, VID_RPC_REJECTED_CODE } from '@taiji/shared'
+import { subagentVirtualId, VID_RPC_REJECTED_CODE } from '@taiji/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket } from 'ws'
 
@@ -103,21 +103,6 @@ describe('server.handleMessage — vid 兜底守卫（runtime 侧防线）', () 
     expect(String(frames[0].payload.message)).toContain('file.search')
     expect(String(frames[0].payload.message)).toContain(vid)
     expect(String(frames[0].payload.message)).toContain('renderer 侧 vid 门')
-  })
-
-  it('agentcall 两段式 vid 同样被拒（两家族前缀全覆盖）', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const server = makeServer()
-    const ws = makeWs()
-    const vid = agentCallVirtualId('acs-9')
-
-    await handleMessageOf(server)(rpcMsg('session.getCommands', { sessionId: vid }), ws)
-
-    const frames = sentFrames(ws)
-    expect(frames).toHaveLength(1)
-    expect(frames[0].type).toBe('error')
-    expect(frames[0].payload.code).toBe(VID_RPC_REJECTED_CODE)
-    expect(frames[0].payload.sessionId).toBe(vid)
   })
 
   it('内联路由（ping，不经 handler handles 清单）同样被守卫覆盖', async () => {

@@ -36,7 +36,7 @@ import {
 import type { ParsedProvider } from '../provider-parser.js'
 
 // 模板 fixture：只有 id（无 name/api/baseUrl/models）——applyProviderWritePolicy 八字段
-// 全缺 → skipUpsert →「不物化空壳也不谎报 imported」分支（provider-importer.ts nothing to import）
+// 全缺 → skipUpsert →「不写入空壳也不谎报 imported」分支（provider-importer.ts nothing to import）
 vi.mock('../../../generated/builtin-providers.json', () => ({
   default: { providers: [{ id: 'ghost-provider', models: [] }] },
 }))
@@ -133,7 +133,7 @@ describe('applyImport 孤儿凭据模板全缺（nothing to import failed 分支
     vi.mocked(getProviderNames).mockReturnValue([])
   })
 
-  it('模板只有 id + env-bundle 态无可写 apiKey → failed reason=nothing to import，不物化空壳不调 upsertProvider', async () => {
+  it('模板只有 id + env-bundle 态无可写 apiKey → failed reason=nothing to import，不写入空壳不调 upsertProvider', async () => {
     vi.mocked(parseProviders).mockReturnValue({
       providers: [],
       orphanCredentials: [

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // zcode 引擎存量宿主行清理工具（设计 D7 / impl-plan §2.5 W5a）。
 //
-// 用途：以自身 record 存储（type='custom' && customType='subagent-record' entry 的
+// 用途：以自身子代理存储（type='custom' && customType='subagent-record' entry 的
 // engineHandle.sessionRef.sessionId）为白名单，清理改造前写进宿主库
 // ~/.zcode/cli/db/db.sqlite 的存量会话行 + GUI 索引库 ~/.zcode/v2/tasks-index.sqlite
 // 的对应行。破坏性操作：必须先 --plan 确认备份与停机窗口，再交互确认或
@@ -28,7 +28,7 @@ import * as os from "node:os";
 /** I2 时间戳容差（ms）。权威值：impl-plan §2.5 I2；counts.sql ④⑤ 的 10000 字面量指向此处。 */
 export const I2_TOLERANCE_MS = 10_000;
 
-/** record entry 的 customType（与 subagent-core record-entry.ts SUBAGENT_RECORD_CUSTOM_TYPE 同值）。 */
+/** record entry 的 customType（与 subagent-core subagent-entry.ts SUBAGENT_RECORD_CUSTOM_TYPE 同值）。 */
 export const SUBAGENT_RECORD_CUSTOM_TYPE = "subagent-record";
 
 /**
@@ -62,10 +62,10 @@ export function indexDbPathJs(homeDir = os.homedir()) {
 // ── 白名单解析（识别基准） ─────────────────────────────────────────────────
 
 /**
- * 解析 record 存储 JSONL → 白名单行 [{sessionId, startedAt}]。
+ * 解析子代理存储 JSONL → 白名单行 [{sessionId, startedAt}]。
  * 只解析 type='custom' && customType='subagent-record' 的结构化 entry（data.v !== 1 的
- * 未知 schema 版本按 record-entry 契约跳过不猜）；同 id 多 entry 取 last-writer-wins
- * （running 态追加更新，startedAt 恒定）。pi 引擎 record 无 engineHandle.sessionRef，
+ * 未知 schema 版本按 subagent-entry 契约跳过不猜）；同 id 多 entry 取 last-writer-wins
+ * （running 态追加更新，startedAt 恒定）。pi 引擎子代理无 engineHandle.sessionRef，
  * 自然被过滤。不做任何文本/正则提取。
  */
 export function parseRecordWhitelist(recordsDir, fsMod = fs) {

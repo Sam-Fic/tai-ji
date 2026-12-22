@@ -5,7 +5,7 @@
  *  - SC1: ServerMessageMap 含 'subagent.stream_chunk'（transient 语义，唯一内容推送通道）
  *  - SC2: ClientMessageType / ClientMessageMap 含 'session.getSubagentStreamState'
  *  - SC3: ServerMessageMap / ReplyPayloadMap 含同名 reply，形状 { found, msgSeq, lastDeltaSeq, lines }
- *  - SC4: found:false 边界形态可构造（该 record 无进行中流 = 合法回执，非错误）
+ *  - SC4: found:false 边界形态可构造（该子代理无进行中流 = 合法回执，非错误）
  *  - SC5: 失败走既有统一 error envelope（'error' 条目原样承载，无新增错误帧/错误码）
  *
  * 模式与 protocol-seq.test.ts 一致。编译期防线的实际生效范围（探针实证）：AssertHasKey
@@ -40,7 +40,7 @@ type AssertExtends<A, B> = A extends B ? true : ['ERROR: A does not extend B', A
 type _Assert_Chunk = AssertHasKey<ServerMessageMapBase, 'subagent.stream_chunk'>
 type _Assert_Chunk_shape = AssertExtends<
   ServerMessageMapBase['subagent.stream_chunk'],
-  { sessionId: string; recordId: string; msgSeq: number; deltaSeq: number; delta: string }
+  { sessionId: string; subagentId: string; msgSeq: number; deltaSeq: number; delta: string }
 >
 
 // SC2: getSubagentStreamState 请求登记（type 联合 + payload map）
@@ -48,7 +48,7 @@ type _Assert_StateReq_type = AssertExtends<'session.getSubagentStreamState', Cli
 type _Assert_StateReq_map = AssertHasKey<ClientMessageMap, 'session.getSubagentStreamState'>
 type _Assert_StateReq_shape = AssertExtends<
   ClientMessageMap['session.getSubagentStreamState'],
-  { sessionId: string; recordId: string }
+  { sessionId: string; subagentId: string }
 >
 
 // SC3: 同名 reply 登记于 ServerMessageMapBase 与 ReplyPayloadMap，形状逐字锚定
@@ -75,11 +75,10 @@ const PROTOCOL_SOURCE = readFileSync(PROTOCOL_TS, 'utf8')
 // ── 运行期测试 ─────────────────────────────────────────────────
 
 describe('SC1: subagent.stream_chunk 消息型（transient）', () => {
-  it('payload 形状：sessionId + subagentId（新键，双键过渡期同写 recordId 旧键）+ msgSeq + deltaSeq + delta 可构造', () => {
+  it('payload 形状：sessionId + subagentId + msgSeq + deltaSeq + delta 可构造', () => {
     const payload: ServerMessageMapBase['subagent.stream_chunk'] = {
       sessionId: 'subagent:main-1:sa-1',
       subagentId: 'rec-1',
-      recordId: 'rec-1',
       msgSeq: 1,
       deltaSeq: 0,
       delta: 'hello ',
@@ -91,7 +90,7 @@ describe('SC1: subagent.stream_chunk 消息型（transient）', () => {
 
   it('delta 为真增量片段（可空串，非累积全文形态——lines 数组不在此消息上）', () => {
     const payload: ServerMessageMapBase['subagent.stream_chunk'] = {
-      sessionId: 's', subagentId: 'r', recordId: 'r', msgSeq: 1, deltaSeq: 7, delta: '',
+      sessionId: 's', subagentId: 'r', msgSeq: 1, deltaSeq: 7, delta: '',
     }
     expect(payload.delta).toBe('')
     expect('lines' in payload).toBe(false)
@@ -120,13 +119,12 @@ describe('SC2: session.getSubagentStreamState 请求', () => {
     expect(t).toBe('session.getSubagentStreamState')
   })
 
-  it('入参形状：sessionId + subagentId（B4 双键过渡：recordId 旧键读兼容，双写同值）', () => {
+  it('入参形状：sessionId + subagentId', () => {
     const payload: ClientMessageMap['session.getSubagentStreamState'] = {
       sessionId: 'main-1',
       subagentId: 'rec-1',
-      recordId: 'rec-1',
     }
-    expect(Object.keys(payload).sort()).toEqual(['recordId', 'sessionId', 'subagentId'])
+    expect(Object.keys(payload).sort()).toEqual(['sessionId', 'subagentId'])
   })
 })
 

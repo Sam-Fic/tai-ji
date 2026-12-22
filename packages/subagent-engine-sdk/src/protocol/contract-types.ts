@@ -138,16 +138,16 @@ export interface Turn {
  * 引擎事件（10 种，协议 event.params.event 逐字序列化——「事件与 handle 序列化逐字
  * 兼容」不变量 3 的类型范围）。语义锚点 = pi（ACP 词汇对照见 core execution/assembly/types.ts 注释）。
  *
- * activity = 纯活性信号：双侧 reducer no-op、不开 turn、不写状态、不落 journal
- * （core event-journal-wiring 对其豁免 append），只承诺「引擎活跃时周期性出现」——供宿主
- * 无进展守护刷新判活（长工具执行期）。节流属生产者实现细节，不进协议承诺。
+ * activity = 纯活性信号：双侧 reducer no-op、不开 turn、不写状态、不落盘，
+ * 只承诺「引擎活跃时周期性出现」——宿主现行无判活消费方（无进展自动回收守护已删；
+ * 引擎照常发射，no-op 语义不变）。节流属生产者实现细节，不进协议承诺。
  *
  * armed = [D3 协议版 P6] schema 强制武装确认回执：引擎在启动期武装断言通过 +
  * 孙进程 spawn 成功后上报一次（仅 native 引擎、仅 schema 任务；emulated 引擎无
  * 孙进程 env/扩展依赖，「武装」概念不适用，恒不上报）。宿主是独立信号源（引擎
  * 自查断言之外的第二道防线——监控信号不与施控同源）：native schema 任务的 run
  * 在等待窗（宿主侧常量）内未收到本事件即 fail-fast。载荷 = 已核验的武装事实
- * （env 变量名 + 必备扩展包名），经宿主落 run 事件 journal（RunArmedEvent.frame）。
+ * （env 变量名 + 必备扩展包名），经宿主落 run 事件运行日志（RunArmedEvent.frame）。
  *
  * 每个成员的 type 经 `EventName<"…">` 受词表约束（编译锁①，见下方词表节）。
  */
@@ -200,7 +200,7 @@ export type AgentEvent =
  *   ③ 兜底——成员绕过 EventName 约束裸加字面量 → _EventVocabSyncLock 爆红。
  * 新增事件变体的同步点分两层，漏改任一处 typecheck 均红且精确指路（验收 A1 演练
  * 实证）：协议范围两笔（词表 + union）即协议范围全同步——schema enum 与遍历型测试断言
- * 自动跟随；同仓消费方另有两处编译期同步点——journal-replay reducer case（穷尽
+ * 自动跟随；同仓消费方另有两处编译期同步点——agent-event-reducer reducer case（穷尽
  * switch never 检查）与 contract-closure 构造冒烟（Record<AgentEventTypeName,…>
  * 漏键爆红）。不 bump 版本、不改任何引擎（演进政策 additive 面，判据全文见头注）。
  */
@@ -209,13 +209,13 @@ export const AGENT_EVENT_TYPE_NAMES = [
   "tool_end", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺 result，turn 收尾由 turn_end/message_end 承担
   "text_delta", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺正文增量，不产生半解析状态
   "thinking_delta", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺推理增量，不产生半解析状态
-  "turn_end", // noop-safe: 旧宿主 default 分支零写入——丢弃则该 turn 滞留进行态，journal 重放仍按序重建
+  "turn_end", // noop-safe: 旧宿主 default 分支零写入——丢弃则该 turn 滞留进行态，运行日志重放仍按序重建
   "message_end", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺 usage 聚合与结束计量，已累积内容不回滚
   "compaction", // noop-safe: 事件无载荷且现行 reducer 即直接 return——丢弃与处理零差异
   "activity", // noop-safe: 纯活性信号，双侧 reducer 恒 no-op（协议语义见 AgentEvent 头注），丢弃零差异
   "error", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺 lastError 诊断留痕，已写状态不回滚
   "armed", // noop-safe: 旧宿主无武装等待窗消费点（fail-fast 属宿主新增逻辑），丢弃仅缺武装留痕，schema 强制第一道防线（引擎自查断言）不受损
-  "auto_retry", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺重试边界留痕（journal 不可查失败尝试轨迹），轮成败判定与 turns/usage 计账不受损（P5 计账锚在引擎侧收尾快照，不依赖宿主消费本帧）
+  "auto_retry", // noop-safe: 旧宿主 default 分支零写入——丢弃仅缺重试边界留痕（运行日志不可查失败尝试轨迹），轮成败判定与 turns/usage 计账不受损（P5 计账锚在引擎侧收尾快照，不依赖宿主消费本帧）
 ] as const satisfies readonly AgentEvent["type"][];
 
 /** 词表派生的事件名联合（编译锁②/③的词表侧源；schema enum 与测试取值同源）。 */
@@ -247,14 +247,8 @@ export interface EngineHandleData {
   v: 1;
   /** 引擎 id（'pi' | 'zcode' | ...）。 */
   engineId: string;
-  /** 引擎自定义定位键值。pi = { recordId?, sessionFile? }；zcode = { sessionId, dbPath }。 */
+  /** 引擎自定义定位键值。pi = { subagentId?, sessionFile? }；zcode = { sessionId, dbPath }。 */
   sessionRef: Record<string, string>;
-  /**
-   * journal 绝对路径（read 第②级数据源；宿主读前校验前缀白名单）。缺省 = 无 journal。
-   * [池抽象降级 2026-09-13] 原 poolKey 字段已删除——两引擎 poolKey 恒 'shared'
-   * （SDK SHARED_POOL_KEY），journal 固定落 engines/<engineId>/shared/，字段零信息量。
-   */
-  eventsPath?: string;
   /** probe 实测版本（漂移排查锚点）。 */
   engineVersion?: string;
   /** 适配器版本（golden 样本对齐排查）。 */
@@ -270,10 +264,8 @@ export interface EngineHandleData {
  * 类型层与 EngineHandleData 定位形态的对照由测试断言（Pick 可赋值闭包）锁定。
  */
 export interface ResumeAnchor {
-  /** 引擎定位键（pi = { recordId?, sessionFile? }；zcode = { sessionId, dbPath }）。 */
+  /** 引擎定位键（pi = { subagentId?, sessionFile? }；zcode = { sessionId, dbPath }）。 */
   sessionRef: Record<string, string>;
-  /** journal 绝对路径（read 降级链第②级数据源；无 journal 缺省）。 */
-  eventsPath?: string;
 }
 
 /** Turn → ReplayedTurn：剥离内部态（closed 恒 true——重放物无进行时语义）。 */
@@ -286,17 +278,17 @@ export interface ReplayedTurn {
 }
 
 /**
- * session 历史的引擎中立视图（协议 read 应答）。降级链三级：①引擎原生读取 →
- * ②宿主 event journal 重放 → ③outcome-only。source 字段是 GUI 降级标记数据源。
+ * session 历史的引擎中立视图（协议 read 应答）。降级链两级：①引擎原生读取 →
+ * ②outcome-only。source 字段是 GUI 降级标记数据源。
  */
 export interface SessionView {
   engineId: string;
   sessionId?: string;
-  /** turns[] 派生数据（重放/重建产物）。 */
+  /** turns[] 派生数据（重建产物）。 */
   turns: ReplayedTurn[];
   /** 各 turn usageDelta 聚合。 */
   usage?: AgentUsageTotal;
-  source: "native" | "journal" | "outcome-only";
+  source: "native" | "outcome-only";
 }
 
 // ============================================================
@@ -327,7 +319,7 @@ export interface ModelRef {
  * 引擎进程形态（manifest `taiji.subagentEngine.processModel` 声明字面量；设计
  * pi-workflow-run-resource-model §3.3 决策 3）。语义：
  *   - 'per-window'：窗口作用域实例——引擎薄壳进程随派发窗口（workflow run /
- *     chat record 轮次）生灭，窗口内复用、窗口收尾 dispose；
+ *     chat 子代理轮次）生灭，窗口内复用、窗口收尾 dispose；
  *   - 'shared-service'：进程级懒加载单例——薄壳（及所辖重服务）随宿主（taiji）
  *     存活，跨一切窗口共享。
  * **不是任务能力字段**——能力字段服务 run 前资格判定，本字段服务宿主的实例
@@ -412,12 +404,12 @@ export interface ProbeReport {
  * [subagent-observability §3.3.2] 失败分类权威契约（五维正交，原位替换
  * AgentFailureKind 三值词表——本文件是引擎协议词表家址）。
  *
- * 由收尾边沿（判定链）一次产出并写入轮收条，下游只读不可替换（三硬规则①②——
+ * 由收尾边沿（判定链）一次产出并写入轮回执，下游只读不可替换（三硬规则①②——
  * 只有知道事实的层能填 class；写入后观察性事实降级 observations，不改写 cause）。
- * 跨进程 wire 载体 = shared `SubagentRecord.lastRound.failure`（type-only re-export，
+ * 跨进程 wire 载体 = shared `Subagent.lastTurn.failure`（type-only re-export，
  * 判别联合逐字序列化）。消费锚：轮应答恢复指引（§3.3.7）、run 终局 failedMembers[].cause
  * （§3.3.8——序列化为 `"<class>.<kind>"` 点拼字符串，retryable/retryAfterMs 不进终局
- * 事件、由成员轮收条承载）。
+ * 事件、由成员轮回执承载）。
  *
  * cause 优先级（分类边沿裁决序，严格递减）：provider 事实 > harness 预算/契约 >
  * agent 行为 > engine 崩溃 > unknown（未分类形态不产 FailureCause，落引擎停因原值）。
@@ -539,7 +531,7 @@ export const FAILURE_CAUSE_KINDS_BY_CLASS_LOCK: AssertMutuallyAssignable<
 /**
  * @deprecated [subagent-observability §3.3.2，ADR-0158 终态] 三值分诊词表已由
  * {@link FailureCause} 取代（class×kind 封闭矩阵 + retryable 三态）。本类型保留为
- * 历史解析兼容、不删——旧 record 帧与历史 journal 的 failureKind 解析仍依赖该
+ * 历史解析兼容、不删——旧子代理帧与历史运行日志的 failureKind 解析仍依赖该
  * 通道（设计 §3.4「历史解析兼容保留项」）；新写入方失败分类一律产 FailureCause，
  * 产出侧分类器 classifyFailureKind 已退役。
  */
@@ -582,7 +574,7 @@ export interface WorktreeHandle {
  * orchestration AgentResult 并追加引擎层字段（engineId / exitCode）。
  */
 /** [subagent-observability §3.3.3] 轮终停因引擎原值三态（引擎收尾边沿事实；宿主
- *  ROUND_TERMINAL_STOP_REASONS 词表的协议侧同源镜像）。 */
+ *  TURN_TERMINAL_STOP_REASONS 词表的协议侧同源镜像）。 */
 export type EngineStopReason = "stop" | "error" | "aborted";
 
 export interface AgentOutcome {
@@ -591,7 +583,7 @@ export interface AgentOutcome {
    * 失败分诊标签（历史解析兼容残留）。
    * @deprecated [subagent-observability §3.4，ADR-0158] 新写入方失败分类一律产
    * {@link FailureCause}（下方 failure 字段）；本字段随 {@link AgentFailureKind} 保留为
-   * 旧 record 帧与历史 journal 的解析兼容。产出侧残留仅引擎送达错误码前缀确定性分诊
+   * 旧子代理帧与历史运行日志的解析兼容。产出侧残留仅引擎送达错误码前缀确定性分诊
    * （pi 引擎 output-collector，[D5-③ 改轨]）；缺省 = undefined（字段缺位），
    * 不承载重试判定（重试判定在 FailureCause.retryable 三态）。
    */
@@ -631,7 +623,7 @@ export interface AgentOutcome {
    *    进程异常退出路径才上报；成功不报）；
    * ② 一 run 一应答，宿主按构造与 ask 一一对应——事件通道虽经 runId 路由具备
    *    run 级归属面（2026-09-22 定向复审更正：event 通知帧 params required
-   *    ["runId","seq","event"]，runId=taskId 即 ask 粒度），但终态诊断引用与终态
+   *    ["runId","seq","event"]，runId=subagentId 即 ask 粒度），但终态诊断引用与终态
    *    应答同帧单源直达（outcome → outcomeToWorkflowResult → call.result →
    *    agent-settled 载荷），经事件通道中转反而多一跳；
    * ③ additive 可选字段向后兼容（不支持的引擎不设值 = 零行为差；旧宿主未知字段
@@ -641,31 +633,31 @@ export interface AgentOutcome {
   stderrTeePath?: string;
   /**
    * [subagent-observability §3.3.3] 轮终停因引擎原值（收尾边沿事实一次产出，值域
-   * 三态与宿主 ROUND_TERMINAL_STOP_REASONS 同源）。宿主 one-shot 轮收条
-   * rec.lastRound.engineStopReason 的数据源——「正常收尾」派生判据（stop 且无失败
+   * 三态与宿主 TURN_TERMINAL_STOP_REASONS 同源）。宿主 one-shot 轮回执
+   * rec.lastTurn.engineStopReason 的数据源——「正常收尾」派生判据（stop 且无失败
    * 分类 = completed）依赖本事实。additive 可选（宪法判据③同 stderrTeePath 先例）：
    * 旧引擎缺省 = 宿主回落派生展示词，零行为差。
    */
   engineStopReason?: EngineStopReason;
   /**
    * [subagent-observability §3.3.3 P5] 本 run 内 pi 原生重试的失败尝试计数
-   * （auto_retry_start 帧数；引擎 >0 时上报）。宿主轮收条 lastRound.retryAttempts
+   * （auto_retry_start 帧数；引擎 >0 时上报）。宿主轮回执 lastTurn.retryAttempts
    * 的数据源——重试轨迹可观测（失败尝试不静默计入 turns/usage）。additive 可选：
    * 旧引擎/无重试缺省不落键。
    */
   retryAttempts?: number;
   /**
    * [subagent-observability §3.3.1/§3.3.3] 本轮被人类接管收尾的标注（引擎判定链
-   * prompt-ack 命中 handled 时产出，值恒 "handled"）。宿主轮收条
-   * lastRound.promptDisposition 的数据源——被接管轮不产失败分类、结清走 no_result、
+   * prompt-ack 命中 handled 时产出，值恒 "handled"）。宿主轮回执
+   * lastTurn.promptDisposition 的数据源——被接管轮不产失败分类、结清走 no_result、
    * 通知走接管分支、run 聚合按未交付非失败计。additive 可选（宪法判据③同
    * engineStopReason 先例）：旧引擎缺省 = 无接管标注，零行为差。
    */
   promptDisposition?: "handled";
   /**
    * [subagent-observability §3.3.2/§3.3.10] 观察性事实数组（引擎产出侧摘要，如
-   * 「结构化输出未调用」）。宿主轮收条 lastRound.observations 的
-   * 数据源——查询出口 list lastRound.observations 直读。additive 可选：旧引擎
+   * 「结构化输出未调用」）。宿主轮回执 lastTurn.observations 的
+   * 数据源——查询出口 list lastTurn.observations 直读。additive 可选：旧引擎
    * 缺省不落键。注意承载分源：交付谓词缺项（deliverables 未满足）在 worker 脚本
    * 侧执行，不经本字段——落脚本结果 observations / run 终局帧 partialMembers /
    * workflow_control 成员行 missingDeliverables 三面（§3.3.10 分源表述）。
@@ -682,7 +674,7 @@ export interface AgentOutcome {
  * 协议范围 = initialize 应答 models? 与 listModels 应答 models 的元素型；
  * manifest 解析与生成（gen:model-catalog）归 W4/W5 实装。
  */
-export interface ModelCatalogEntry { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface ModelCatalogEntry { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   id: string;
   aliases?: string[];
   canonicalRef?: string;

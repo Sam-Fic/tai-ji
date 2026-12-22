@@ -5,7 +5,7 @@
  * MinidumpBackfillFsOps 四方法内），无 mkdtemp / 无磁盘写入——不触发
  * test-guard/integration-fs-pool.json 登记义务。仅有的真实 fs 触点是两处只读路径：
  * ① F-04-1 真实 dump 对拍（crash-dumps/pending 只读枚举 + 读头，目录缺席整段 skip，
- *   真实数据目录零写入零修改；journal 走内存 fake）；
+ *   真实数据目录零写入零修改；崩溃日志走内存 fake）；
  * ② F-05-1 realFs 拒读验证（对 os.tmpdir() 只读 lstat）。
  *
  * 覆盖：parseMinidumpAnnotations（F-04-1 Crashpad SimpleStringDictionary 4 字节对齐
@@ -29,7 +29,7 @@ import { closeSync, constants as fsConstants, existsSync, openSync, readdirSync,
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
-import type { CrashJournalEvent, CrashJournalWriter } from '@taiji/shared'
+import type { CrashRunLogEvent, CrashLogWriter } from '@taiji/shared'
 import {
   PTYPE_MAX_CHARS,
   V8_OOM_LOCATION_MAX_CHARS,
@@ -143,19 +143,19 @@ function expectedFingerprint(buf: Buffer, mtimeMs: number = FAKE_MTIME_MS): stri
   return `${buf.length}:${mtimeMs}`
 }
 
-function createFakeJournal(
+function createFakeCrashLog(
   files: Record<string, Buffer>,
-  journalPath: string = JOURNAL_PATH,
-): { journal: CrashJournalWriter; events: CrashJournalEvent[] } {
-  const events: CrashJournalEvent[] = []
+  crashLogPath: string = CRASH_LOG_PATH,
+): { crashLog: CrashLogWriter; events: CrashRunLogEvent[] } {
+  const events: CrashRunLogEvent[] = []
   return {
-    journal: {
-      append: (event: CrashJournalEvent) => {
+    crashLog: {
+      append: (event: CrashRunLogEvent) => {
         events.push(event)
-        // 与生产 CrashJournalFileWriter 同形：append 落单行 JSON（回填的写后回读校验
+        // 与生产 CrashLogFileWriter 同形：append 落单行 JSON（回填的写后回读校验
         // 才有落盘事实可查）
         const line = Buffer.from(JSON.stringify(event) + '\n')
-        files[journalPath] = Buffer.concat([files[journalPath] ?? Buffer.alloc(0), line])
+        files[crashLogPath] = Buffer.concat([files[crashLogPath] ?? Buffer.alloc(0), line])
       },
     },
     events,
@@ -163,14 +163,14 @@ function createFakeJournal(
 }
 
 /**
- * 不可写 journal：append 接受调用但零落盘（对齐生产 writer 的 best-effort 吞错形态：
+ * 不可写崩溃日志：append 接受调用但零落盘（对齐生产 writer 的 best-effort 吞错形态：
  * chmod 400 / crashes 目录被同名文件占位 / 磁盘故障），用于断言回执与落盘事实一致。
  */
-function createUnwritableJournal(): { journal: CrashJournalWriter; events: CrashJournalEvent[] } {
-  const events: CrashJournalEvent[] = []
+function createUnwritableCrashLog(): { crashLog: CrashLogWriter; events: CrashRunLogEvent[] } {
+  const events: CrashRunLogEvent[] = []
   return {
-    journal: {
-      append: (event: CrashJournalEvent) => {
+    crashLog: {
+      append: (event: CrashRunLogEvent) => {
         events.push(event)
       },
     },
@@ -178,23 +178,23 @@ function createUnwritableJournal(): { journal: CrashJournalWriter; events: Crash
   }
 }
 
-/** 已写入 journal 的全文（写后回读断言的读取口）。 */
-function writtenJournalText(files: Record<string, Buffer>, journalPath: string = JOURNAL_PATH): string {
-  const buf = files[journalPath]
-  if (buf === undefined) throw new Error(`journal not written: ${journalPath}`)
+/** 已写入崩溃日志的全文（写后回读断言的读取口）。 */
+function writtenCrashLogText(files: Record<string, Buffer>, crashLogPath: string = CRASH_LOG_PATH): string {
+  const buf = files[crashLogPath]
+  if (buf === undefined) throw new Error(`crash log not written: ${crashLogPath}`)
   return buf.toString('utf8')
 }
 
 const PENDING_DIR = 'pending'
-const JOURNAL_PATH = 'journal/main.jsonl'
+const CRASH_LOG_PATH = 'crash-log/main.jsonl'
 /** 回填行 JSON 外壳余量（字段名 + 定长值 + 转义）；只用于「超长注解不撑巨行」断言。 */
 const LINE_ENVELOPE_MAX_CHARS = 256
 
 /**
- * 已完整回填的 journal 行（带 ptype——P-02-1 完整性判据下 file-only 行不进幂等集，
+ * 已完整回填的崩溃日志行（带 ptype——P-02-1 完整性判据下 file-only 行不进幂等集，
  * 本 helper 表达的是「该 dump 已注解读全地回填过」的幂等依据行）。
  */
-function journalTextWith(fileNames: string[]): Buffer {
+function crashLogTextWith(fileNames: string[]): Buffer {
   const lines = fileNames.map((file) =>
     JSON.stringify({ layer: 'renderer', event: 'crash', minidumpSummary: { file, ptype: 'renderer' } }),
   )
@@ -331,17 +331,17 @@ describe('parseMinidumpAnnotations', () => {
 
 describe('backfillMinidumpSummaries', () => {
   it('目录不存在 / 目录无 .dmp：零回执且零 append', () => {
-    const { journal, events } = createFakeJournal({})
+    const { crashLog, events } = createFakeCrashLog({})
     const emptyResult = { appended: 0, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 }
     expect(
-      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs: fakeFs([], {}) }),
+      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs: fakeFs([], {}) }),
     ).toEqual(emptyResult)
     expect(events).toHaveLength(0)
     expect(
       backfillMinidumpSummaries({
         pendingDir: PENDING_DIR,
-        journalPath: JOURNAL_PATH,
-        journal,
+        crashLogPath: CRASH_LOG_PATH,
+        crashLog,
         fs: fakeFs([PENDING_DIR], { [`${PENDING_DIR}/readme.txt`]: Buffer.from('not a dump') }),
       }),
     ).toEqual(emptyResult)
@@ -356,8 +356,8 @@ describe('backfillMinidumpSummaries', () => {
     ])
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/402dabb0.dmp`]: dump }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
-    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+    const { crashLog, events } = createFakeCrashLog(files)
+    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     expect(events).toHaveLength(1)
     expect(events[0]).toEqual({
@@ -382,8 +382,8 @@ describe('backfillMinidumpSummaries', () => {
       ]),
     }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
-    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+    const { crashLog, events } = createFakeCrashLog(files)
+    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     expect(result).toEqual({ appended: 2, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     const byFile = new Map(events.map((e) => [(e.minidumpSummary as { file: string }).file, e]))
     // F-04-2：ptype 是进程类型维度（只进 minidumpSummary，layer 由其派生）；reason 只允许
@@ -407,11 +407,11 @@ describe('backfillMinidumpSummaries', () => {
     const warn = vi.fn()
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/opaque.dmp`]: Buffer.from('\x4d\x44\x4d\x50\x00\x00') }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       logger: { warn },
       fs,
     })
@@ -426,7 +426,7 @@ describe('backfillMinidumpSummaries', () => {
       failed: 0,
     })
     expect(events).toHaveLength(0)
-    expect(files[JOURNAL_PATH]).toBeUndefined() // 零落盘
+    expect(files[CRASH_LOG_PATH]).toBeUndefined() // 零落盘
     // 可观测：warn 标注 layerBasis unknown（R5 归属词表登记，见 shared MinidumpSummary 注）
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0][0]).toContain('opaque.dmp')
@@ -442,11 +442,11 @@ describe('backfillMinidumpSummaries', () => {
     // RVA 字段在 44+8=52
     dump.writeUInt32LE(3 * 1024 * 1024, 52)
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/big-foreign.dmp`]: dump }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       logger: { warn },
       fs: fakeFs([PENDING_DIR], files),
     })
@@ -463,35 +463,35 @@ describe('backfillMinidumpSummaries', () => {
     expect(warn.mock.calls[0][0]).toContain('big-foreign.dmp')
   })
 
-  it('幂等：journal 已完整回填的 file 跳过，新 file 回填；回执数 = 新回填数', () => {
+  it('幂等：崩溃日志已完整回填的 file 跳过，新 file 回填；回执数 = 新回填数', () => {
     const files: Record<string, Buffer> = {
       [`${PENDING_DIR}/old.dmp`]: annotation('ptype', 'renderer'),
       [`${PENDING_DIR}/new.dmp`]: annotation('ptype', 'renderer'),
-      [JOURNAL_PATH]: journalTextWith(['old.dmp']),
+      [CRASH_LOG_PATH]: crashLogTextWith(['old.dmp']),
     }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
-    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+    const { crashLog, events } = createFakeCrashLog(files)
+    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     expect(events).toHaveLength(1)
     expect((events[0].minidumpSummary as { file: string }).file).toBe('new.dmp')
   })
 
   it('F-04-3 幂等依据读全轮转三段：main.jsonl / .jsonl.1 / .jsonl.2 内的 file 全部跳过', () => {
-    // crash-journal 是 10MB×3 段级联轮转（crash-journal.ts rotate）：只读主文件时，轮转
+    // crash-log 是 10MB×3 段级联轮转（crash-log.ts rotate）：只读主文件时，轮转
     // 把旧段记录搬出读面 → pending 存量 dump 每轮重放。三段任意段命中都算已回填。
     const files: Record<string, Buffer> = {
       [`${PENDING_DIR}/seg0.dmp`]: annotation('ptype', 'renderer'),
       [`${PENDING_DIR}/seg1.dmp`]: annotation('ptype', 'renderer'),
       [`${PENDING_DIR}/seg2.dmp`]: annotation('ptype', 'renderer'),
       [`${PENDING_DIR}/fresh.dmp`]: annotation('ptype', 'renderer'),
-      [JOURNAL_PATH]: journalTextWith(['seg0.dmp']),
-      [`${JOURNAL_PATH}.1`]: journalTextWith(['seg1.dmp']),
-      [`${JOURNAL_PATH}.2`]: journalTextWith(['seg2.dmp']),
+      [CRASH_LOG_PATH]: crashLogTextWith(['seg0.dmp']),
+      [`${CRASH_LOG_PATH}.1`]: crashLogTextWith(['seg1.dmp']),
+      [`${CRASH_LOG_PATH}.2`]: crashLogTextWith(['seg2.dmp']),
     }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
-    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+    const { crashLog, events } = createFakeCrashLog(files)
+    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     expect(events).toHaveLength(1)
     expect((events[0].minidumpSummary as { file: string }).file).toBe('fresh.dmp')
@@ -502,7 +502,7 @@ describe('backfillMinidumpSummaries', () => {
       [`${PENDING_DIR}/retry.dmp`]: annotation('ptype', 'renderer'),
       [`${PENDING_DIR}/done-ptype.dmp`]: annotation('ptype', 'renderer'),
       [`${PENDING_DIR}/done-loc.dmp`]: annotation('v8-oom-location', 'Reached heap limit'),
-      [JOURNAL_PATH]: Buffer.from(
+      [CRASH_LOG_PATH]: Buffer.from(
         [
           // retry.dmp 只登记过 file-only 行（半成品期写的登记行）→ 不进幂等集 → 本次重试
           JSON.stringify({ layer: 'renderer', event: 'crash', minidumpSummary: { file: 'retry.dmp' } }),
@@ -513,8 +513,8 @@ describe('backfillMinidumpSummaries', () => {
       ),
     }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
-    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+    const { crashLog, events } = createFakeCrashLog(files)
+    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     expect(events).toHaveLength(1)
     expect((events[0].minidumpSummary as { file: string }).file).toBe('retry.dmp')
@@ -528,9 +528,9 @@ describe('backfillMinidumpSummaries', () => {
     const half = minidumpHeaderWith({ processId: 77, firstModule: TAIJI_RENDERER_PRIMARY_MODULE })
     const files: Record<string, Buffer> = { [dumpPath]: half }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const run = () =>
-      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     // 首轮：file-only 行照写（登记文件名，「不知道 ≠ 没打点」）；归属走判据②（本应用
     // 主模块在场，layer=renderer 有据），行携带 dumpFingerprint（R3 重试门的事实源）
     expect(run()).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
@@ -560,9 +560,9 @@ describe('backfillMinidumpSummaries', () => {
     const opaque = minidumpHeaderWith({ processId: 42, firstModule: TAIJI_RENDERER_PRIMARY_MODULE })
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/opaque-own.dmp`]: opaque }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const run = () =>
-      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     const noAppend = { appended: 0, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 }
     expect(run()).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     expect(events[0]?.minidumpSummary).toEqual({
@@ -578,15 +578,15 @@ describe('backfillMinidumpSummaries', () => {
     const dump = minidumpHeaderWith({ processId: 42, firstModule: TAIJI_RENDERER_PRIMARY_MODULE })
     const files: Record<string, Buffer> = {
       [`${PENDING_DIR}/legacy.dmp`]: dump,
-      [JOURNAL_PATH]: Buffer.from(
+      [CRASH_LOG_PATH]: Buffer.from(
         // 修复前写的 file-only 行无 dumpFingerprint → 无法证明文件未变 → 允许重试一次
         JSON.stringify({ layer: 'renderer', event: 'crash', minidumpSummary: { file: 'legacy.dmp' } }) + '\n',
       ),
     }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const run = () =>
-      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     expect(run()).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     // 重写行携带当前指纹 → 下次启动指纹命中 → 跳过（收敛，不再每启动 +1）
     expect(events[0]?.minidumpSummary).toEqual({
@@ -594,7 +594,7 @@ describe('backfillMinidumpSummaries', () => {
       dumpFingerprint: expectedFingerprint(dump),
     })
     expect(run()).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
-    // 旧行（journal 文件内）+ 重写行 = 同 dump 共 2 行，此后恒定（收敛）
+    // 旧行（崩溃日志文件内）+ 重写行 = 同 dump 共 2 行，此后恒定（收敛）
     expect(events).toHaveLength(1)
   })
 
@@ -603,12 +603,12 @@ describe('backfillMinidumpSummaries', () => {
     const dumpPath = `${PENDING_DIR}/touched.dmp`
     const files: Record<string, Buffer> = { [dumpPath]: dump }
     const mtimeOverrides: Record<string, number> = {}
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const run = () =>
       backfillMinidumpSummaries({
         pendingDir: PENDING_DIR,
-        journalPath: JOURNAL_PATH,
-        journal,
+        crashLogPath: CRASH_LOG_PATH,
+        crashLog,
         fs: fakeFs([PENDING_DIR], files, mtimeOverrides),
       })
     const noAppend = { appended: 0, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 }
@@ -627,15 +627,15 @@ describe('backfillMinidumpSummaries', () => {
     expect(events).toHaveLength(2)
   })
 
-  it('journal 缺失视为空集（首启全量回填）；坏行容忍（跳过继续解析）', () => {
-    // journal 缺失（files 无该键）：existsSync false → 空集 → 全量回填
+  it('崩溃日志缺失视为空集（首启全量回填）；坏行容忍（跳过继续解析）', () => {
+    // 崩溃日志缺失（files 无该键）：existsSync false → 空集 → 全量回填
     const missingFiles: Record<string, Buffer> = { [`${PENDING_DIR}/a.dmp`]: annotation('ptype', 'renderer') }
-    const { journal, events } = createFakeJournal(missingFiles)
+    const { crashLog, events } = createFakeCrashLog(missingFiles)
     expect(
       backfillMinidumpSummaries({
         pendingDir: PENDING_DIR,
-        journalPath: JOURNAL_PATH,
-        journal,
+        crashLogPath: CRASH_LOG_PATH,
+        crashLog,
         fs: fakeFs([PENDING_DIR], missingFiles),
       }),
     ).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
@@ -643,18 +643,18 @@ describe('backfillMinidumpSummaries', () => {
     // 坏行 + 好 file 混合：坏行跳过，好 file 幂等生效
     const badFiles: Record<string, Buffer> = {
       [`${PENDING_DIR}/a.dmp`]: annotation('ptype', 'renderer'),
-      [JOURNAL_PATH]: Buffer.from(
+      [CRASH_LOG_PATH]: Buffer.from(
         'not-json-at-all\n' +
           JSON.stringify({ minidumpSummary: { file: 'a.dmp', ptype: 'renderer' } }) +
           '\n',
       ),
     }
-    const { journal: journal2, events: events2 } = createFakeJournal(badFiles)
+    const { crashLog: crashLog2, events: events2 } = createFakeCrashLog(badFiles)
     expect(
       backfillMinidumpSummaries({
         pendingDir: PENDING_DIR,
-        journalPath: JOURNAL_PATH,
-        journal: journal2,
+        crashLogPath: CRASH_LOG_PATH,
+        crashLog: crashLog2,
         fs: fakeFs([PENDING_DIR], badFiles),
       }),
     ).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
@@ -675,11 +675,11 @@ describe('backfillMinidumpSummaries', () => {
         return base.readHead(p, maxBytes)
       },
     }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       logger: { warn },
       fs,
     })
@@ -692,20 +692,20 @@ describe('backfillMinidumpSummaries', () => {
     expect(warn.mock.calls[0][0]).toContain('skipped')
   })
 
-  it('F-05-3 写失败回执：journal 不可写（append 静默吞错零落盘）→ appended=0 / failed=N', () => {
+  it('F-05-3 写失败回执：崩溃日志不可写（append 静默吞错零落盘）→ appended=0 / failed=N', () => {
     const files: Record<string, Buffer> = {
       [`${PENDING_DIR}/a.dmp`]: annotation('ptype', 'renderer'),
       [`${PENDING_DIR}/b.dmp`]: annotation('ptype', 'renderer'),
     }
-    const { journal, events } = createUnwritableJournal()
+    const { crashLog, events } = createUnwritableCrashLog()
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       fs: fakeFs([PENDING_DIR], files),
     })
     expect(events).toHaveLength(2) // append 确实被调用了两次（writer 内部吞掉写失败）
-    expect(files[JOURNAL_PATH]).toBeUndefined() // 零落盘
+    expect(files[CRASH_LOG_PATH]).toBeUndefined() // 零落盘
     // 回执必须与磁盘事实一致，不能把 append 次数当写成功次数（假成功回执）
     expect(result).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 2 })
   })
@@ -715,20 +715,20 @@ describe('backfillMinidumpSummaries', () => {
       [`${PENDING_DIR}/ok.dmp`]: annotation('ptype', 'renderer'),
       [`${PENDING_DIR}/lost.dmp`]: annotation('ptype', 'renderer'),
     }
-    const events: CrashJournalEvent[] = []
+    const events: CrashRunLogEvent[] = []
     let attempted = 0
-    const journal: CrashJournalWriter = {
-      append: (event: CrashJournalEvent) => {
+    const crashLog: CrashLogWriter = {
+      append: (event: CrashRunLogEvent) => {
         events.push(event)
         attempted += 1
         if (attempted > 1) return // 第二条静默丢失（磁盘满 / 轮转中途失败形态）
-        files[JOURNAL_PATH] = Buffer.from(JSON.stringify(event) + '\n')
+        files[CRASH_LOG_PATH] = Buffer.from(JSON.stringify(event) + '\n')
       },
     }
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       fs: fakeFs([PENDING_DIR], files),
     })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 1 })
@@ -744,11 +744,11 @@ describe('backfillMinidumpSummaries', () => {
         throw new Error('EIO: dump read failed')
       },
     }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       logger: { warn },
       fs: failingReadHead,
     })
@@ -759,7 +759,7 @@ describe('backfillMinidumpSummaries', () => {
 
     // 扫描级失败（readdirSync 抛）：warn + 零回执
     warn.mockClear()
-    const { journal: journal2, events: events2 } = createFakeJournal({})
+    const { crashLog: crashLog2, events: events2 } = createFakeCrashLog({})
     const failingScan: MinidumpBackfillFsOps = {
       ...fs,
       readdirSync: () => {
@@ -769,8 +769,8 @@ describe('backfillMinidumpSummaries', () => {
     expect(
       backfillMinidumpSummaries({
         pendingDir: PENDING_DIR,
-        journalPath: JOURNAL_PATH,
-        journal: journal2,
+        crashLogPath: CRASH_LOG_PATH,
+        crashLog: crashLog2,
         logger: { warn },
         fs: failingScan,
       }),
@@ -789,18 +789,18 @@ describe('backfillMinidumpSummaries', () => {
         annotation('v8-oom-location', 'L'.repeat(60_000)),
       ]),
     }
-    const { journal } = createFakeJournal(files)
+    const { crashLog } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       fs: fakeFs([PENDING_DIR], files),
     })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
-    const line = writtenJournalText(files).trim()
+    const line = writtenCrashLogText(files).trim()
     // 行 = JSON 外壳 + 截断后的 location：60000 字节注解不得原样落成单行
     expect(line.length).toBeLessThanOrEqual(V8_OOM_LOCATION_MAX_CHARS + LINE_ENVELOPE_MAX_CHARS)
-    const parsed = JSON.parse(line) as CrashJournalEvent
+    const parsed = JSON.parse(line) as CrashRunLogEvent
     expect(parsed.minidumpSummary?.v8OomLocation).toHaveLength(V8_OOM_LOCATION_MAX_CHARS)
     expect(parsed.reason).toBe('oom')
   })
@@ -816,9 +816,9 @@ describe('backfillMinidumpSummaries', () => {
         return base.readHead(p, maxBytes)
       },
     }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     expect(
-      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs }),
+      backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs }),
     ).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     expect(events).toHaveLength(1)
     expect(readHeadCalls[0].maxBytes).toBe(2 * 1024 * 1024)
@@ -919,7 +919,7 @@ describe('F-05-1 / R4 非常规文件拒读（O_NONBLOCK open + fstat 复核，�
     }
     const base = fakeFs([PENDING_DIR], files)
     // fake 侧复现真实守卫链：readHead 委托 readRegularFileHead 注入假原语——open 返回
-    // fd、fstat 报 FIFO（置换发生在 lstat 后）→ ENOTREG 按读失败走。journal 读取走
+    // fd、fstat 报 FIFO（置换发生在 lstat 后）→ ENOTREG 按读失败走。崩溃日志读取走
     // base 正常路径（FIFO 只发生在 dump 上）
     const fifoPrimitives = fifoPrimitivesFor(fifoPath)
     const fs: MinidumpBackfillFsOps = {
@@ -927,11 +927,11 @@ describe('F-05-1 / R4 非常规文件拒读（O_NONBLOCK open + fstat 复核，�
       readHead: (p, maxBytes) =>
         p === fifoPath ? readRegularFileHead(p, maxBytes, fifoPrimitives) : base.readHead(p, maxBytes),
     }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       logger: { warn },
       fs,
     })
@@ -943,18 +943,18 @@ describe('F-05-1 / R4 非常规文件拒读（O_NONBLOCK open + fstat 复核，�
     expect(warn.mock.calls[0][0]).toContain('skipped')
   })
 
-  it('R4 journal 为 FIFO 形态：幂等集读空 + 回读命中不到 → failed 三段式回执（不阻塞）', () => {
+  it('R4 崩溃日志为 FIFO 形态：幂等集读空 + 回读命中不到 → failed 三段式回执（不阻塞）', () => {
     const files: Record<string, Buffer> = {
       [`${PENDING_DIR}/a.dmp`]: annotation('ptype', 'renderer'),
-      [JOURNAL_PATH]: Buffer.alloc(0), // existsSync true → readText 触达真实守卫链
+      [CRASH_LOG_PATH]: Buffer.alloc(0), // existsSync true → readText 触达真实守卫链
     }
     const base = fakeFs([PENDING_DIR], files)
     const fs: MinidumpBackfillFsOps = {
       ...base,
-      readText: (p) => readRegularFileText(p, fifoPrimitivesFor(JOURNAL_PATH)),
+      readText: (p) => readRegularFileText(p, fifoPrimitivesFor(CRASH_LOG_PATH)),
     }
-    const { journal, events } = createFakeJournal(files)
-    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, journalPath: JOURNAL_PATH, journal, fs })
+    const { crashLog, events } = createFakeCrashLog(files)
+    const result = backfillMinidumpSummaries({ pendingDir: PENDING_DIR, crashLogPath: CRASH_LOG_PATH, crashLog, fs })
     // append 照常被调（幂等集为空），但回读拒读 → 无法证明落盘 → failed=N（回执三段式）
     expect(events).toHaveLength(1)
     expect(result).toEqual({ appended: 0, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 1 })
@@ -1048,27 +1048,27 @@ describe('P-08-1 minidump 头部 facts 与 layer 判据（R7 五值映射 / R5 �
       Buffer.from('binary memory without annotations'),
     ])
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/node.dmp`]: dump }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       fs: fakeFs([PENDING_DIR], files),
     })
     // P-08-1 核心：此前该形态 11/11 被伪记成 Taiji renderer 崩溃行；现在不入账 + 独立计数
     expect(result).toEqual({ appended: 0, skipped: 0, skippedForeign: 1, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
     expect(events).toHaveLength(0)
-    expect(files[JOURNAL_PATH]).toBeUndefined() // 连 file-only 登记行也不写（非本应用不入账）
+    expect(files[CRASH_LOG_PATH]).toBeUndefined() // 连 file-only 登记行也不写（非本应用不入账）
   })
 
   it('主模块太极 Helper（本应用 renderer，无 ptype）→ 入账归 renderer，行携指纹、无降级标注', () => {
     const dump = minidumpHeaderWith({ processId: 57901, firstModule: TAIJI_RENDERER_PRIMARY_MODULE })
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/helper.dmp`]: dump }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       fs: fakeFs([PENDING_DIR], files),
     })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
@@ -1091,11 +1091,11 @@ describe('P-08-1 minidump 头部 facts 与 layer 判据（R7 五值映射 / R5 �
       annotation('pid', '57901'),
     ])
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/ptype-first.dmp`]: dump }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       fs: fakeFs([PENDING_DIR], files),
     })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
@@ -1108,11 +1108,11 @@ describe('P-08-1 minidump 头部 facts 与 layer 判据（R7 五值映射 / R5 �
       annotation('ptype', 'browser'),
     ])
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/browser-hdr.dmp`]: dump }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       fs: fakeFs([PENDING_DIR], files),
     })
     expect(result).toEqual({ appended: 1, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
@@ -1135,11 +1135,11 @@ describe('P-08-1 minidump 头部 facts 与 layer 判据（R7 五值映射 / R5 �
       ])
     }
     const fs = fakeFs([PENDING_DIR], files)
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       fs,
     })
     expect(result).toEqual({ appended: 4, skipped: 0, skippedForeign: 0, skippedUnresolved: 0, unresolvedFiles: [], failed: 0 })
@@ -1161,7 +1161,7 @@ describe('P-08-1 minidump 头部 facts 与 layer 判据（R7 五值映射 / R5 �
 
 // ── P-09-1 形态 B 值白名单 + P-07-9 解析回退可观测 ────────────────────────
 
-describe('P-09-1 形态 B 值白名单（0600 dump 用户文本不得流入 0644 journal）', () => {
+describe('P-09-1 形态 B 值白名单（0600 dump 用户文本不得流入 0644 崩溃日志）', () => {
   it('行首注入 v8-oom-location=sk-live-…：值按缺席（不产 reason=oom），回退可观测', () => {
     // 合成攻击形态：dump 内存区任意行首 v8-oom-location=<秘密>（此前原样落值）
     const dump = Buffer.concat([
@@ -1216,11 +1216,11 @@ describe('P-09-1 形态 B 值白名单（0600 dump 用户文本不得流入 0644
       Buffer.from('\n\nv8-oom-location=sk-live-abc123XYZdef456GHI789jkl012\n'),
     ])
     const files: Record<string, Buffer> = { [`${PENDING_DIR}/injected.dmp`]: dump }
-    const { journal, events } = createFakeJournal(files)
+    const { crashLog, events } = createFakeCrashLog(files)
     const result = backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       logger: { warn },
       fs: fakeFs([PENDING_DIR], files),
     })
@@ -1229,8 +1229,8 @@ describe('P-09-1 形态 B 值白名单（0600 dump 用户文本不得流入 0644
     expect(warn).toHaveBeenCalledTimes(1) // 每文件汇总一条（不逐键刷屏）
     expect(warn.mock.calls[0][0]).toContain('injected.dmp')
     expect(warn.mock.calls[0][0]).toContain('注解解析回退')
-    // 注入值原文不得落 journal（P-09-1 安全断言：0600 dump 用户文本不进 0644 面）
-    expect(writtenJournalText(files)).not.toContain('sk-live-abc123')
+    // 注入值原文不得落崩溃日志（P-09-1 安全断言：0600 dump 用户文本不进 0644 面）
+    expect(writtenCrashLogText(files)).not.toContain('sk-live-abc123')
   })
 
   it('正常 dump 零回退 warn（回退出口只在异常/拒绝时触发，不刷屏）', () => {
@@ -1238,11 +1238,11 @@ describe('P-09-1 形态 B 值白名单（0600 dump 用户文本不得流入 0644
     const files: Record<string, Buffer> = {
       [`${PENDING_DIR}/clean.dmp`]: Buffer.concat([annotation('ptype', 'renderer'), annotation('pid', '9')]),
     }
-    const { journal } = createFakeJournal(files)
+    const { crashLog } = createFakeCrashLog(files)
     backfillMinidumpSummaries({
       pendingDir: PENDING_DIR,
-      journalPath: JOURNAL_PATH,
-      journal,
+      crashLogPath: CRASH_LOG_PATH,
+      crashLog,
       logger: { warn },
       fs: fakeFs([PENDING_DIR], files),
     })
@@ -1305,19 +1305,19 @@ const itRealDumps = it.skipIf(REAL_DUMP_NAMES.length === 0)
 
 describe('F-04-1 + P-08-1 真实 dump 对拍（只读扫 crash-dumps/pending，零写入）', () => {
   itRealDumps('foreign 判定（node/fallow 主模块不入账）+ 本应用 dump 注解与 layer 逐项对拍真值', () => {
-    // 回填走内存 fake journal（零写入）：对拍只读触点 = pending 目录枚举 + dump 读头
-    const events: CrashJournalEvent[] = []
-    const journal: CrashJournalWriter = {
-      append: (event: CrashJournalEvent) => {
+    // 回填走内存 fake 崩溃日志（零写入）：对拍只读触点 = pending 目录枚举 + dump 读头
+    const events: CrashRunLogEvent[] = []
+    const crashLog: CrashLogWriter = {
+      append: (event: CrashRunLogEvent) => {
         events.push(event)
       },
     }
     backfillMinidumpSummaries({
       pendingDir: REAL_PENDING_DIR,
-      journalPath: join(tmpdir(), 'minidump-backfill-diff-test-no-such-journal.jsonl'),
-      journal,
+      crashLogPath: join(tmpdir(), 'minidump-backfill-diff-test-no-such-crash-log.jsonl'),
+      crashLog,
     })
-    const rows = new Map<string, CrashJournalEvent>()
+    const rows = new Map<string, CrashRunLogEvent>()
     for (const event of events) {
       const file = event.minidumpSummary?.file
       if (typeof file === 'string' && file.length > 0) rows.set(file, event)

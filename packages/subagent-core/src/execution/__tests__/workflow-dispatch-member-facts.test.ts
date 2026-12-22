@@ -2,12 +2,12 @@
 //
 // workflow-dispatch 本分支新增行为的三面回归锚：
 //   1. findRunningMembers（workflow2 resume 前置核实）：按成员绑定池 + **内存存活态**
-//      判「仍在收敛」——绑定未命中 / record 不可达 / 已 idle 的名字恒排除，只收内存
+//      判「仍在收敛」——绑定未命中 / 子代理不可达 / 已 idle 的名字恒排除，只收内存
 //      running 子集（磁盘 stale-running 不在本查询裁决面，交派发链冷查探针）。
 //   2. 同名成员 inFlight fail-fast（文案改版）：并行同名派发与 resume 重派两种成因
 //      都写进恢复指引，零引擎 spawn。
 //   3. record id 透传（conformance MF-6）：成功 / 池获取失败早退 / 引擎死亡 swallow
-//      三条出口的结果都携带 record.id（journal step 帧 memberRecordId 数据源）。
+//      三条出口的结果都携带 record.id（运行日志 step 事件 memberSubagentId 数据源）。
 //
 // 夹具：复用 makeDispatchPendingHarness（mock 型 harness，全部依赖直构 mock，零真实
 // 引擎；vi.mock 注册约束见 harness 头注——本文件无需 vi.mock，绑定表经
@@ -23,13 +23,13 @@ import {
 } from "../service/member-reuse-pool.ts";
 import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/domain/types.ts";
 import { makeDispatchPendingHarness, pendingRegisterOpts } from "./helpers/workflow-dispatch-pending-harness.ts";
-import type { SubagentSessionResult } from "../domain/record-model.ts";
+import type { SubagentResult } from "../domain/subagent-model.ts";
 
 /** 注入式空事件流（绑定表经 registerMemberRecord 直写内存表，scan 仅走首载惰性路径）。 */
 const emptyScanIo: MemberReusePoolIo = { scanEvents: async () => [] };
 
-/** 失败形态的 SubagentSessionResult 基线（S1 cancelled 早退同款形状）。 */
-function failedResult(text: string): SubagentSessionResult {
+/** 失败形态的 SubagentResult 基线（S1 cancelled 早退同款形状）。 */
+function failedResult(text: string): SubagentResult {
   return { text, turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] };
 }
 
@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 describe("findRunningMembers（workflow2 resume 前置核实）", () => {
-  it("只收「绑定命中 + 内存 running」子集：idle / record 不可达 / 绑定未命中恒排除", async () => {
+  it("只收「绑定命中 + 内存 running」子集：idle / 子代理不可达 / 绑定未命中恒排除", async () => {
     const h = makeDispatchPendingHarness();
     const runId = "run-find-running";
     await registerMemberRecord(runId, "running-member", "sa-running", emptyScanIo);
@@ -48,9 +48,9 @@ describe("findRunningMembers（workflow2 resume 前置核实）", () => {
 
     const base = h.record;
     (h.deps as { peekMemberMemory: typeof h.deps.peekMemberMemory }).peekMemberMemory = vi.fn(
-      (recordId: string) => {
-        if (recordId === "sa-running") return { ...base, id: "sa-running", executionPhase: "running" as const };
-        if (recordId === "sa-idle") return { ...base, id: "sa-idle", executionPhase: "idle" as const };
+      (subagentId: string) => {
+        if (subagentId === "sa-running") return { ...base, id: "sa-running", status: "running" as const };
+        if (subagentId === "sa-idle") return { ...base, id: "sa-idle", status: "idle" as const };
         return undefined;
       },
     );
@@ -73,7 +73,7 @@ describe("同名成员 inFlight fail-fast（文案改版：两种成因入指引
   it("revive 命中 inFlight → reject，恢复指引覆盖并行同名与 resume 重派，零引擎 spawn", async () => {
     const h = makeDispatchPendingHarness();
     await registerMemberRecord("run-inflight", "research-a", "sa-live", emptyScanIo);
-    (h.deps as { reviveMemberRecord: typeof h.deps.reviveMemberRecord }).reviveMemberRecord = vi.fn(() => ({
+    (h.deps as { resumeMemberRecord: typeof h.deps.resumeMemberRecord }).resumeMemberRecord = vi.fn(() => ({
       kind: "inFlight" as const,
       record: h.record,
     }));
@@ -94,7 +94,7 @@ describe("record id 透传（conformance MF-6）", () => {
     const h = makeDispatchPendingHarness();
     const result = await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), "run-mf6-ok");
     expect(result.subagentId).toBe(h.record.id);
-    expect(h.deps.settleOneShotRound).toHaveBeenCalledWith(h.record, expect.anything(), false);
+    expect(h.deps.settleOneShotTurn).toHaveBeenCalledWith(h.record, expect.anything(), false);
   });
 
   it("池获取失败早退：失败结果同样携带 record.id，引擎零 spawn", async () => {
@@ -123,11 +123,11 @@ describe("record id 透传（conformance MF-6）", () => {
 describe("foldMemberBindings wf2 事件形状兼容（step.started / step.settled 关联重建）", () => {
   const base = { v: 1 as const, ts: 1 };
 
-  it("wf2：step.settled 的 memberRecordId 经对应 step.started 的 stepIndex 关联回 name；started 自带 memberRecordId 直接建绑", () => {
+  it("wf2：step.settled 的 memberSubagentId 经对应 step.started 的 stepIndex 关联回 name；started 自带 memberSubagentId 直接建绑", () => {
     const events: Workflow2RunEvent[] = [
       { ...base, seq: 1, type: "step.started", stepIndex: 0, attempt: 1, name: "research", inputHash: "h0", reuse: false },
-      { ...base, seq: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", memberRecordId: "sa-research", durationMs: 1 },
-      { ...base, seq: 3, type: "step.started", stepIndex: 1, attempt: 1, name: "verify", inputHash: "h1", reuse: false, memberRecordId: "sa-verify" },
+      { ...base, seq: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", memberSubagentId: "sa-research", durationMs: 1 },
+      { ...base, seq: 3, type: "step.started", stepIndex: 1, attempt: 1, name: "verify", inputHash: "h1", reuse: false, memberSubagentId: "sa-verify" },
     ];
     expect([...foldMemberBindings(events)]).toEqual([
       ["research", "sa-research"],
@@ -138,9 +138,9 @@ describe("foldMemberBindings wf2 事件形状兼容（step.started / step.settle
   it("wf2：同名多次落定保持首绑不换绑（与旧 agent-started 首派建绑语义一致）", () => {
     const events: Workflow2RunEvent[] = [
       { ...base, seq: 1, type: "step.started", stepIndex: 0, attempt: 1, name: "research", inputHash: "h0", reuse: false },
-      { ...base, seq: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", memberRecordId: "sa-first", durationMs: 1 },
+      { ...base, seq: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", memberSubagentId: "sa-first", durationMs: 1 },
       { ...base, seq: 3, type: "step.started", stepIndex: 1, attempt: 1, name: "research", inputHash: "h1", reuse: true },
-      { ...base, seq: 4, type: "step.settled", stepIndex: 1, attempt: 1, outcome: "done", memberRecordId: "sa-second", durationMs: 1 },
+      { ...base, seq: 4, type: "step.settled", stepIndex: 1, attempt: 1, outcome: "done", memberSubagentId: "sa-second", durationMs: 1 },
     ];
     expect(foldMemberBindings(events).get("research")).toBe("sa-first");
   });

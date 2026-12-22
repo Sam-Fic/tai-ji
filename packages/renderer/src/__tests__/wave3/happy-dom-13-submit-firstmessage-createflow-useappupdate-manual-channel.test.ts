@@ -39,7 +39,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   getCommands: vi.fn().mockResolvedValue({ commands: [] }),
   getSubagents: vi.fn().mockResolvedValue([]),
   getWorkflows: vi.fn().mockResolvedValue([]),
-  getAgentCallHistory: vi.fn().mockResolvedValue([]),
 }))
 vi.mock('@/api', async (importActual) => {
   const actual = await importActual<typeof import('@/api')>()

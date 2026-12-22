@@ -136,7 +136,7 @@ export type {
 export { parseSmartContextNoticeDetails, SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 export type { SmartContextNoticeDetails, SmartContextUserNoticeSource } from '@zhushanwen/extension-protocol'
 export type { SkillNoticeReasonKind } from './message'
-export { parseBgNotifyDetails, parseCrossSessionSendDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, subagentDirectiveRowVisible, overrideSubagentDirectiveDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_REASONS, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, parseQuotaWatchFinishedNotify, parseSubagentGroupNotifyDetails, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT, joinBlockChunks, isMessageClientUuid, parseManagedSessionNotify } from './message'
+export { parseBgNotifyDetails, parseCrossSessionSendDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, subagentDirectiveRowVisible, overrideSubagentDirectiveDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_REASONS, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, parseQuotaWatchFinishedNotify, parseSubagentGroupNotifyDetails, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT, joinBlockChunks, parseManagedSessionNotify } from './message'
 // w21 pi-entry：pi session entry wire 类型（runtime 实时重构 ↔ core reducer ↔ protocol payload 三方共用）
 export type {
   PiEntry, PiEntryBase, PiMessageEntry, PiMessageBody,
@@ -146,17 +146,20 @@ export type {
 export type { Segment } from './segments'
 export { segmentsToText, textToSegments, segmentsToPrompt, normalizeContent, normalizeSegmentOrder, needsBoundarySpace } from './segments'
 export type { SegmentsMetadataFile, SegmentsMetadataEntry } from './message-metadata'
+// [消息域重构] sidecar 条目身份解析单点（先 messageId 后旧键只读回落）——runtime
+// attachment-store 去重判定消费（L1 落地时补 barrel 导出）
+export { segmentsEntryMessageId } from './message-metadata'
 export type {
   SessionStatus, SessionSummary, SessionGroup, SessionSurface,
 } from './session'
 // 会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus / isSessionListRunning /
-// hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRecordRunning /
+// hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRunning /
 // isWorkflowRecordRunning / sessionSummaryEquals —— runtime
 // publisher、core、双壳共同 import 防副本漂移；规则本体见模块头注释，副本拦截 =
 // scripts/check-session-predicate-single-source.mjs。
 export {
   deriveSessionListStatus, isSessionListRunning, hasSessionBackgroundWork, hasPendingUiAsk,
-  isSubagentRecordRunning, isWorkflowRecordRunning, sessionSummaryEquals,
+  isSubagentRunning, isWorkflowRecordRunning, sessionSummaryEquals,
 } from './session-list-predicates'
 export type { SessionListOutcome } from './session-list-predicates'
 // session 归档域共享契约（session-archive 设计 §7 D3 簿记 schema + D5 RPC 消息，
@@ -478,19 +481,19 @@ export type { RendererHeapSample, RendererHeapSampleTrigger } from './ipc-payloa
 // 实施计划 u1a：layer/event/reason 枚举 + 字段集 + writer 接口——u1b runtime 与
 // u1c main 两 writer 共用，禁止复制定义；纯类型/常量无 node 依赖，barrel 安全）。
 export type {
-  CrashJournalLayer,
+  CrashLogLayer,
   MinidumpLayer,
-  CrashJournalEventName,
-  CrashJournalReason,
-  CrashJournalMemPressure,
-  CrashJournalSystemReport,
+  CrashRunLogEventName,
+  CrashLogReason,
+  CrashLogMemPressure,
+  CrashLogSystemReport,
   MinidumpSummary,
-  CrashJournalEvent,
-  CrashJournalFileRole,
-  CrashJournalWriterOptions,
-  CrashJournalWriter,
-} from './crash-journal-schema'
-export { CRASH_JOURNAL_LAYERS, CRASH_JOURNAL_EVENTS, CRASH_JOURNAL_KNOWN_REASONS, MINIDUMP_LAYERS } from './crash-journal-schema'
+  CrashRunLogEvent,
+  CrashLogFileRole,
+  CrashLogWriterOptions,
+  CrashLogWriter,
+} from './crash-log-schema'
+export { CRASH_LOG_LAYERS, CRASH_LOG_EVENTS, CRASH_LOG_KNOWN_REASONS, MINIDUMP_LAYERS } from './crash-log-schema'
 // 出站 env 契约 SSOT + 子进程 env 构建器（纯常量/纯函数无 node 依赖，renderer barrel 安全）。
 // main 进程 safe-env 薄封装与 runtime infra/spawn-env.ts 门面均经此消费。
 export type { BuildOutboundChildEnvOptions, SpawnEnvForwardEntry } from './spawn-env-contract'
@@ -538,16 +541,16 @@ export {
   normalizeProjectState,
 } from './project'
 // [subagent-observability §3.3.3⑤] FailureCause 族 = sdk 权威的 type-only re-export
-// （subagent.ts 内转出口；wire 载体 = SubagentRecord.lastRound.failure，renderer 红点
-// 判据与 u8 测试的数据源）。SubagentLastRound = 轮收条事实快照契约（F4）。
+// （subagent.ts 内转出口；wire 载体 = Subagent.lastTurn.failure，renderer 红点
+// 判据与 u8 测试的数据源）。SubagentLastTurn = 轮回执事实快照契约（F4）。
 export type {
-  SubagentRecord,
+  Subagent,
   SubagentStatus,
   SubagentModelSource,
   ClosedDisplayStatus,
   SubagentModelOverrideStatus,
   SubagentRecentEffectiveModel,
-  SubagentLastRound,
+  SubagentLastTurn,
   FailureCause,
   FailureCauseClass,
   FailureRetryability,
@@ -569,20 +572,13 @@ export type {
   ImportCandidatesRequest, ImportCandidatesReply, ImportCandidate, ImportCandidateDir,
   ImportRequest, ImportReply,
 } from './import-session'
-// 虚拟 session ID 工厂（subagent 三段式 / agent call 两段式）——跨层协议级 key 约定 SSOT
+// 虚拟 session ID 工厂（subagent 三段式）——跨层协议级 key 约定 SSOT
 export {
   SUBAGENT_PREFIX,
   subagentVirtualId,
   isSubagentVirtualId,
   extractSubagentId,
   extractMainSessionId,
-  // [cleanup-legacy] agentcall: 通道出口保留（runtime vid 守卫测试与 renderer 兼容
-  // 分支经 barrel 消费——通道构造点已清零，零活跃入口构造 agentcall:，本出口仅为
-  // 存量消费面的导入兼容；E23 全量联动拆除随 renderer 禁触面另行收口）
-  AGENTCALL_PREFIX,
-  agentCallVirtualId,
-  isAgentCallVirtualId,
-  extractAgentCallSessionId,
   resolveVirtualSessionId,
 } from './virtual-session-id'
 // vid RPC 门（RPC command 入口统一拦截虚拟会话 id）——core transport request / renderer boot 共用
@@ -590,8 +586,6 @@ export {
   VID_RESOLVABLE_RPC,
   VID_RPC_REJECTED_CODE,
   VidRpcRejectedError,
-  registerVidOwnerResolver,
-  __clearVidOwnerResolverForTest,
   gateVidRpcSessionId,
 } from './vid-rpc-gate'
 // 终端实例编号格式谓词（`term:<sid>:<seq>`，terminal-multi-instance §0.5 P7 精确前缀口径）——
@@ -650,7 +644,7 @@ export { cleanTextForSpeech } from './speech-text'
 // SUBAGENT_OUTCOME_PLACEHOLDER：③级占位文案（D6 三端锚点 SSOT 值，core 同值字面量 /
 // runtime 钉子断言 / renderer 思考行判据的消费入口）。
 // SUBAGENT_MODEL_SOURCE_ALL：SubagentModelSource 值全集（S-9 双侧对拍锚点——与
-// subagent-core record-model.ts 的 SUBAGENT_MODEL_SOURCES 对拍，消费方 = core 对拍单测）。
+// subagent-core subagent-model.ts 的 SUBAGENT_MODEL_SOURCES 对拍，消费方 = core 对拍单测）。
 // SUBAGENT_STOPPED_STOP_REASONS：「已停族」停因词表（G9/F21 composer 停发门单一源，
 // 值域对齐 subagent-core SubagentStopReason 全枚举，消费方 = renderer isSubagentStopped）。
 export { deriveClosedDisplay, SUBAGENT_STATUS_ALL, SUBAGENT_OUTCOME_PLACEHOLDER, SUBAGENT_MODEL_SOURCE_ALL, SUBAGENT_STOPPED_STOP_REASONS } from './subagent'
@@ -846,3 +840,5 @@ export { sanitizeLogValue } from './log-sanitize'
 
 // artifact 桥 / 发现 / 摘要（browser-safe 纯函数）
 export * from './artifact-bridge'
+export { MESSAGE_ID_UUID_SEGMENT, MESSAGE_ID_UUID_RE, MESSAGE_MARKER_PREFIX, MESSAGE_MARKER_SUFFIX, MESSAGE_MARKER_SEPARATOR, markerLiteral, appendMessageMarker, extractMessageId, stripMarkers, isMessageId } from './message-identity'
+export { extractLastMessageId } from './message-identity-last'

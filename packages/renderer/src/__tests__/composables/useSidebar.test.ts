@@ -14,7 +14,7 @@ import { createPinia, setActivePinia } from 'pinia'
 // u3（connection-datasync-ssot）起重连数据刷新由连接边沿域同步器承载（watch ws-client
 // connected 迁移驱动），测试按其文件头约定编程直驱同一入口（app-bootstrap.test.ts 同款）
 import { notifyConnectedEdge } from '@taiji/core'
-import type { SessionGroup, SessionSummary, SubagentRecord } from '@taiji/shared'
+import type { SessionGroup, SessionSummary, Subagent } from '@taiji/shared'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useSessionStore } from '@/stores/session'
 import { useSubagentStore } from '@/stores/subagent'
@@ -46,12 +46,10 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   rename: vi.fn(),
   removeByCwd: vi.fn(),
   migrateImage: vi.fn(),
-  writeSegments: vi.fn(),
   getCommands: vi.fn().mockResolvedValue({ commands: [] }),
   // RT-4#8 起 API 返结构化形状 { subagents, oversize }（store 按此解构）
   getSubagents: vi.fn().mockResolvedValue({ subagents: [], oversize: false }),
   getWorkflows: vi.fn().mockResolvedValue({ workflows: [], oversize: false }),
-  getAgentCallHistory: vi.fn().mockResolvedValue([]),
 }))
 vi.mock('@taiji/core/transport/api/domains/chat', () => ({
   getHistory: mocks.getHistory,
@@ -283,7 +281,7 @@ describe('useSidebar 接缝（TC-1..TC-4）', () => {
     const sessionDomain = await import('@taiji/core/transport/api/domains/session')
     const getSubagentsMock = sessionDomain.getSubagents as ReturnType<typeof vi.fn>
     const getWorkflowsMock = sessionDomain.getWorkflows as ReturnType<typeof vi.fn>
-    const record: SubagentRecord = {
+    const record: Subagent = {
       subagentId: 'sa-1',
       sessionFile: null,
       agent: 'worker',

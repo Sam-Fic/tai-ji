@@ -1,7 +1,7 @@
 /**
  * 结果溢出（spill）专用面（workflow-redesign trunk）。
  *
- * journal-store.maybeSpill 的薄封装：注入 writeAtomicFileSync（subagent-core 既有
+ * run-log-store.maybeSpill 的薄封装：注入 writeAtomicFileSync（subagent-core 既有
  * tmp+rename 原子写原语）并维护 run 内 part 计数。api.md：单条结果 >131072 字节 →
  * 原子写 `ext-sessions/<rootSid>/artifacts/wf-<runId>-<part>.json`，事件留 spillRef
  * + ≤200 字预览。
@@ -11,7 +11,7 @@ import { basename } from "node:path";
 
 import { sessionArtifactsDir } from "../../execution/assembly/session-artifacts-dir.ts";
 import { writeAtomicFileSync } from "../../shared/atomic-write.ts";
-import { maybeSpill, spillFilePath } from "./journal-store.ts";
+import { maybeSpill, spillFilePath } from "./run-log-store.ts";
 
 /** run 的溢出产物目录（`<dataDir>/ext-sessions/<rootSid>/artifacts/`）。
  *
@@ -28,8 +28,8 @@ const spillFilePrefix = (runId: string): string => `wf-${runId}-`;
 /**
  * 单 run 溢出计数器（part 严格递增；文件名 `wf-<runId>-<part>.json`）。
  *
- * `writtenPart` = 该 run 已落盘的最高 part（续跑从 journal 既有 spillRef 推导后传入）：
- * resume 若把计数重置为 0，续跑期的结果会覆盖中断前同名文件，journal 里两个步骤指向
+ * `writtenPart` = 该 run 已落盘的最高 part（续跑从运行日志既有 spillRef 推导后传入）：
+ * resume 若把计数重置为 0，续跑期的结果会覆盖中断前同名文件，运行日志里两个步骤指向
  * 同一 spillRef（步骤 0 的持久化结果被静默换成步骤 2 的内容）。
  */
 export class SpillWriter {
@@ -47,7 +47,7 @@ export class SpillWriter {
 
   /**
 	 * 超阈值则溢出落盘并返回 { spillRef, preview, sha256 }；未超阈值返回 undefined（结果内联）。
-	 * sha256 必须随同一事件落 journal（回放校验权威判据；旁文件 .sha256 降级为诊断）。
+	 * sha256 必须随同一事件落运行日志（回放校验权威判据；旁文件 .sha256 降级为诊断）。
 	 */
   spillIfLarge(value: unknown): { spillRef: string; preview: string; sha256: string } | undefined {
     this.part += 1;
@@ -71,7 +71,7 @@ export function spilledPartOf(spillRef: string, runId: string): number | undefin
 
 /**
  * run 内已落盘的最高 spill part（续跑续写锚）。
- * 单一事实源 = 权威 journal 里既有的 spillRef（步骤落定 + 终局结果两处），
+ * 单一事实源 = 权威运行日志里既有的 spillRef（步骤落定 + 终局结果两处），
  * 续跑据此从 max+1 续写，绝不从 1 重开。
  */
 export function maxSpilledPart(runId: string, spillRefs: Iterable<string>): number {

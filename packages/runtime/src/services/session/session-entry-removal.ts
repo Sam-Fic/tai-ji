@@ -8,7 +8,7 @@
  * ③ dispatcher.forceQuit 用户强杀；④ restoreSession 清场（clearExistingSessionForRestore）。
  * 「销毁完成」的步骤序列即约束本体，体内顺序是行为等价的一部分（勿调换）：
  *
- *   1. crash journal `deleted` 登记行（D1：唯一挂点，不能挂 onSessionExit 链——主动删
+ *   1. crash log `deleted` 登记行（D1：唯一挂点，不能挂 onSessionExit 链——主动删
  *      先删进程表，exit handler 反查无条目静默返回，挂错点事件永不产生）
  *   2. checkpoint 摘条目（D3 detach；destroyAll/shutdown 刻意不经本链，checkpoint 原样
  *      保留 = 下次 unclean 启动的恢复依据）
@@ -34,15 +34,15 @@
  * forceQuit restore 重开 / restore 清场摘碑复活），无条件清理插件数据会把存活 session
  * 的数据 tombstone+trash——插件数据清理只属 lifecycle.delete 真删除路径，禁止挂回本链。
  *
- * 组装形态（T8 有限拆分，行为保持抽取）：deps 窄注入与 traceSync/records 同款——session
+ * 组装形态（T8 有限拆分，行为保持抽取）：deps 窄注入与 traceSync/子代理同款——session
  * 定位/条目删除经 lifecycle（Map 所有者）、晚期注入状态（messageBus / onSessionDelete /
  * onSessionDestroyedHandlers）经闭包每次调用动态读（setter 注入语义与原 Facade 字段直读
- * 逐字等价）；crash journal / checkpoint / userStopped gate / 后台任务
+ * 逐字等价）；crash log / checkpoint / userStopped gate / 后台任务
  * reaper 为模块单例，直接 import（测试 vi.mock 按模块路径拦截，与消费方所在文件无关）。
  */
 import type { SessionSummary } from '@taiji/shared'
-// D1 journal 登记（crash-forensics §3.3 D1）：deleted 事件唯一挂点 = 本链第 1 步。
-import { getCrashJournal } from '../../infra/crash-journal.js'
+// D1 运行日志登记（crash-forensics §3.3 D1）：deleted 事件唯一挂点 = 本链第 1 步。
+import { getCrashLog } from '../../infra/crash-log.js'
 import { toErrorMessage } from '../../utils/errors.js'
 // D3 checkpoint（crash-forensics §3.3 D3，u4）：detach 挂点 = 本链第 2 步。
 import { getRuntimeCheckpointStore } from './runtime-checkpoint.js'
@@ -88,14 +88,14 @@ export interface SessionEntryRemovalDeps {
   disposeFileLogState?: (sessionId: string) => void
 }
 
-/** journal 登记 detailDigest 上限（设计 D1 防漏设计①：内嵌摘要 ≤2KB，与 pi-respawn 同口径）。 */
+/** 运行日志登记 detailDigest 上限（设计 D1 防漏设计①：内嵌摘要 ≤2KB，与 pi-respawn 同口径）。 */
 const CRASH_DIGEST_MAX_CHARS = 2048
 
 /**
  * 销毁收敛单步异常隔离（code-harden RT-4#1）：销毁链任一步抛错不得打断后续步骤——
  * 销毁已完成的事实不变，其余旁路设施摘除 / 扇出 / 清理必须继续收敛（终态必达）。
- * 失败逐步落 console.error + crash journal 登记（reason=destroy-chain-step-failed）供事后归因。
- * journal 登记 append 自身 fire-and-forget（writer 契约不抛，crash-journal.ts），无需二次防护。
+ * 失败逐步落 console.error + crash log 登记（reason=destroy-chain-step-failed）供事后归因。
+ * 运行日志登记 append 自身 fire-and-forget（writer 契约不抛，crash-log.ts），无需二次防护。
  * 模块级函数形态：removeSessionEntry 编排链与 SessionService.onSessionExit 收敛链共用
  * 同一隔离范式（两链是同一「销毁收敛」语义的两个入口，不各留一份实现）。
  */
@@ -104,7 +104,7 @@ export function runDestroyStepIsolated(step: string, sessionId: string, fn: () =
     fn()
   } catch (e: unknown) {
     console.error(`[session-service] destroy chain step failed (sessionId=${sessionId}, step=${step}):`, e)
-    getCrashJournal().append({
+    getCrashLog().append({
       layer: 'runtime',
       event: 'crash',
       reason: 'destroy-chain-step-failed',
@@ -120,17 +120,17 @@ export class SessionEntryRemovalOrchestrator {
   /**
    * 销毁收敛链本体：四路删除路径的唯一完成入口（覆盖范围与顺序约束见文件头 SSOT 段）。
    * 步骤序列 = 迁移前 SessionService.removeSessionEntry 体内顺序逐字保持。
-   * 每步经 runDestroyStepIsolated 隔离（code-harden RT-4#1）：单步故障降级为日志 + journal 登记行，
+   * 每步经 runDestroyStepIsolated 隔离（code-harden RT-4#1）：单步故障降级为日志 + 运行日志登记行，
    * 不再让 toSummary / dispose 扇出等任一步的异常打断收敛或上抛成 uncaughtException。
    */
   remove(sessionId: string): void {
-    // ── 第 1-3 步：「该 session 已不存在」的旁路设施摘除（journal 登记/checkpoint/收敛环）──
-    // D1 journal 登记（crash-forensics §3.3 D1 写入点矩阵 deleted 行）：deleted 事件唯一挂点 = 本
+    // ── 第 1-3 步：「该 session 已不存在」的旁路设施摘除（运行日志登记/checkpoint/收敛环）──
+    // D1 运行日志登记（crash-forensics §3.3 D1 写入点矩阵 deleted 行）：deleted 事件唯一挂点 = 本
     // 汇聚链（lifecycle.delete 主动删与 onSessionExit 异常退收殓的公共收尾，注释自述即此
     // 语义）。不能挂 onSessionExit 链：用户主动删走 destroySession 先删进程表 → exit handler
     // 反查无条目静默返回，不经该链，挂错点事件永不产生（抑制语义，设计 D1 deleted 行）。
-    runDestroyStepIsolated('crash-journal.deleted', sessionId, () => {
-      getCrashJournal().append({ layer: 'pi', event: 'deleted', sessionId })
+    runDestroyStepIsolated('crash-log.deleted', sessionId, () => {
+      getCrashLog().append({ layer: 'pi', event: 'deleted', sessionId })
     })
     // D3 checkpoint（u4）detach 挂点（紧接上条登记行）：本汇聚链是「该 session 已不存在」
     // 的精确时点（主动删 / 进程退出 / forceQuit / restore 清场全覆盖），从活跃清单摘除
@@ -245,7 +245,7 @@ export class SessionEntryRemovalOrchestrator {
     })
     // W18：销毁 record entry 派生缓存（同汇聚点）。停防抖定时器（在途 inflight 的拉取
     // 完成后 applyRecordEntries 的 hasSession 检查拦住发布，不复活已清 bus 条目）。S6 起
-    // 清理随域迁入 records（onSessionDisposed 直调形态，traceSync/projection 同款）。
+    // 清理随域迁入子代理（onSessionDisposed 直调形态，traceSync/projection 同款）。
     runDestroyStepIsolated('records.onSessionDisposed', sessionId, () => {
       this.deps.disposeRecords(sessionId)
     })

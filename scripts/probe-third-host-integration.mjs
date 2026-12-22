@@ -12,9 +12,9 @@
 //   S5① 列 agents        —— discoverAgents（tmp fixture agentDir）
 //   S5② run workflow      —— normalizeWorkflowRef + loadWorkflowScriptByPath
 //                             （内置 review-fix-loop.js，断言 @pi-meta parameters 参数解析）
-//   S5③ 崩溃恢复          —— recoverCrashedRuns（kill -9 模拟：createRunEventJournal
+//   S5③ 崩溃恢复          —— recoverCrashedRuns（kill -9 模拟：wf2 run log 落盘
 //                             落 run-created + agent-started 帧构造 running 残留 →
-//                             宿主 record fold loadAll → recover 中断收编，断言
+//                             宿主子代理 fold loadAll → recover 中断收编，断言
 //                             interrupted 暂停态 + run-interrupted 帧 + hooks 回调
 //                             + 幂等重跑）
 //   S1  资产一致性        —— t-sink.md（block-scalar description + maxTurns: 2 +
@@ -65,7 +65,7 @@ const core = coreRequire(CORE_ENTRY);
 // 责任就是一次 configureCore（错误规格：core_host_not_configured 指向恢复动作）。
 // log 端口把 warn/error 引到 stderr（出声，不参与断言）。
 const fixtureRoot = join(tmpdir(), `sink-probe-third-host-${process.pid}-${Date.now()}`);
-// journal 模块锚重定向（Part C 前置，全进程生效）：recoverCrashedRuns → interruptRun
+// 运行日志模块锚重定向（Part C 前置，全进程生效）：recoverCrashedRuns → interruptRun
 // 的 run-interrupted 帧落盘目录走模块锚生产推导（PI_CODING_AGENT_DIR env 指向目录
 // 下的 workflow-state 后缀），探针指进 fixture——收编链写盘不触真实 ~/.pi 数据目录。
 process.env.PI_CODING_AGENT_DIR = join(fixtureRoot, "pi-agent");
@@ -297,8 +297,8 @@ async function partB() {
 // 词表保持两态）──────────────────────────────────────────────
 
 /* [cleanup-legacy] Part C 改写：S5③ 崩溃恢复面从旧引擎 recoverCrashedRuns /
- * WorkflowRun 聚合（已退役）改写为 workflow2 单文件 journal 语义——崩溃残留
- * （running journal 无 settled 尾）经 readJournalEvents + reduce 折叠为 running，
+ * WorkflowRun 聚合（已退役）改写为 workflow2 单文件运行日志语义——崩溃残留
+ * （running 运行日志无 settled 尾）经 readRunLogEvents + reduce 折叠为 running，
  * 中断收编（run.interrupted 帧）后折叠收敛 terminal(cancelled)。fold 判定语义
  * （running ≠ 终局、中断 ≠ 失败可 resume）与磁盘证据（追加语义、零覆盖）保持
  * 同一断言面。消费面 = @zhushanwen/subagent-core/workflow2 子出口（barrel 纪律
@@ -314,11 +314,11 @@ const wf2 = coreRequire(WF2_ENTRY);
 /** [partC 拆分] kill -9 崩溃残留落盘：run.created + step.started 两帧、无 settled 尾
  * （fold 停 running 的残留形态）。帧载荷对照 workflow2 barrel WorkflowRunEvent。 */
 async function seedPartCCrashFixture(runsDir, runId) {
-  const writer = new wf2.JournalWriter(workflow2JournalPath(runsDir, runId), 1);
+  const writer = new wf2.RunLogWriter(workflow2RunLogPath(runsDir, runId), 1);
   await writer.append({
     type: "run.created",
     runId,
-    rootSessionId: "probe-root",
+    mainSessionId: "probe-root",
     workflowName: "probe-crash",
     displayScriptPath: join(runsDir, `${runId}.js`),
     scriptSource: "log('probe: crashed');",
@@ -332,39 +332,39 @@ async function seedPartCCrashFixture(runsDir, runId) {
     inputHash: "probe-seed",
     reuse: false,
   });
-  return workflow2JournalPath(runsDir, runId);
+  return workflow2RunLogPath(runsDir, runId);
 }
 
-/** journal 绝对路径（workflow2 布局：workflow/runs/<runId>.jsonl）。 */
-function workflow2JournalPath(runsDir, runId) {
+/** 运行日志绝对路径（workflow2 布局：workflow/runs/<runId>.jsonl）。 */
+function workflow2RunLogPath(runsDir, runId) {
   return join(runsDir, `${runId}.jsonl`);
 }
 
-/** journal 折叠（读侧共用 engine 严格读；corrupted 即探针自身写面 bug，显式失败）。 */
-function foldJournal(journalPath) {
+/** 运行日志折叠（读侧共用 engine 严格读；corrupted 即探针自身写面 bug，显式失败）。 */
+function foldRunLog(runLogPath) {
   try {
-    return wf2.reduce(wf2.readJournalEvents(journalPath));
+    return wf2.reduce(wf2.readRunLogEvents(runLogPath));
   } catch (err) {
-    throw new Error(`probe journal fold failed (writer side bug): ${err.message ?? err}`);
+    throw new Error(`probe run log fold failed (writer side bug): ${err.message ?? err}`);
   }
 }
 
 async function partC() {
-  section("Part C · S5③ workflow2 journal 崩溃收敛（kill -9 残留 running → 中断收编 terminal(cancelled)）");
+  section("Part C · S5③ workflow run log 崩溃收敛（kill -9 残留 running → 中断收编 terminal(cancelled)）");
 
   const runsDir = join(fixtureRoot, "pi-agent", "workflow", "runs");
   mkdirSync(runsDir, { recursive: true });
 
   const runId = "wf2-probe-crash-run-1";
-  const journalPath = await seedPartCCrashFixture(runsDir, runId);
+  const runLogPath = await seedPartCCrashFixture(runsDir, runId);
   check(
-    "S5③ 前置: journal 已落盘恰 2 帧（run.created + agent.started，模拟 kill -9 残留）",
-    existsSync(journalPath) && readFileSync(journalPath, "utf8").trim().split("\n").length === 2,
-    journalPath,
+    "S5③ 前置: 运行日志已落盘恰 2 帧（run.created + agent.started，模拟 kill -9 残留）",
+    existsSync(runLogPath) && readFileSync(runLogPath, "utf8").trim().split("\n").length === 2,
+    runLogPath,
   );
 
   // 崩溃残留折叠：无 settled 尾 → running（非终局——崩溃 ≠ 失败，可 resume）。
-  const crashedView = foldJournal(journalPath);
+  const crashedView = foldRunLog(runLogPath);
   check(
     "S5③ fold 崩溃残留 → lifecycle=running（无 settled 尾保守活跃）",
     crashedView.lifecycle === "running",
@@ -372,33 +372,33 @@ async function partC() {
   );
 
   // 中断收编：startup sweep 语义（run.interrupted(startup_sweep)）幂等补写后收敛。
-  const writer = new wf2.JournalWriter(journalPath, 3);
+  const writer = new wf2.RunLogWriter(runLogPath, 3);
   await writer.append({
     type: "run.interrupted",
     cause: "startup_sweep",
     reason: "probe: process killed by SIGKILL (kill -9)",
   });
-  const interruptedView = foldJournal(journalPath);
+  const interruptedView = foldRunLog(runLogPath);
   check(
     "S5③ run.interrupted 收编后 fold → interrupted 暂停态（崩溃 ≠ 失败——非终局，可 resume）",
     interruptedView.lifecycle === "interrupted",
     JSON.stringify({ lifecycle: interruptedView.lifecycle }),
   );
 
-  // 磁盘证据：追加语义、零覆盖——runsDir 恰 1 个文件（单文件 journal）。
+  // 磁盘证据：追加语义、零覆盖——runsDir 恰 1 个文件（单文件运行日志）。
   check(
-    "S5③ 收编零文件覆盖: runsDir 恰 1 个文件（真单文件 journal——无快照/manifest/.log 派生落盘）",
+    "S5③ 收编零文件覆盖: runsDir 恰 1 个文件（真单文件运行日志——无快照/manifest/.log 派生落盘）",
     readdirSync(runsDir).length === 1 && readdirSync(runsDir)[0] === `${runId}.jsonl`,
     JSON.stringify(readdirSync(runsDir)),
   );
 
   // 幂等（结构性保证 = 状态机拒止）：重复收编帧落盘后，fold 在 interrupted 态拒
   // 二次 run.interrupted（表外转移 fail-fast）——重复收编不可能二次改写状态。
-  const secondWriter = new wf2.JournalWriter(journalPath, 4);
+  const secondWriter = new wf2.RunLogWriter(runLogPath, 4);
   await secondWriter.append({ type: "run.interrupted", cause: "startup_sweep", reason: "probe: idempotent rerun" });
   let rejected = false;
   try {
-    foldJournal(journalPath);
+    foldRunLog(runLogPath);
   } catch (err) {
     rejected = String(err?.message ?? err).includes("非法状态转移");
   }

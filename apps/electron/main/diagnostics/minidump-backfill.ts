@@ -24,12 +24,12 @@
  *   withRegularFileFd）：FIFO 的阻塞点在 open 本身（POSIX：O_RDONLY 打开无写端 FIFO
  *   直到写端出现才返回），「lstat 前置」对 lstat→open 窗口内被置换成无写端 FIFO 的
  *   路径不设防——正确形态是 O_RDONLY|O_NONBLOCK 打开（该 open 立即返回）后 fstat
- *   复核文件类型，非常规关 fd 按读失败走（dump → skipped / journal 段 → 该段丢弃），
+ *   复核文件类型，非常规关 fd 按读失败走（dump → skipped / 崩溃日志段 → 该段丢弃），
  *   常规文件从已验证的 fd 读（后续 read 钉定在该 inode 上，路径级置换不再可达）。
  *   Windows 无 O_NONBLOCK 语义，回退 lstat 前置守卫（平台分支；Crashpad 在 Windows
  *   侧不产 FIFO 形态 pending 文件）。任何路径绝不阻塞启动同步段（窗口创建前）；
- * - 回执与落盘事实对齐：journal writer 的 append 是 fire-and-forget void，写失败内部
- *   best-effort 吞掉，故「写成功」以写后回读（minidumpSummary.file 在 journal 任一段
+ * - 回执与落盘事实对齐：崩溃日志 writer 的 append 是 fire-and-forget void，写失败内部
+ *   best-effort 吞掉，故「写成功」以写后回读（minidumpSummary.file 在崩溃日志任一段
  *   在场）为准，不在调用侧数 append 次数（见 MinidumpBackfillResult）；
  * - 单文件只扫头 SCAN_WINDOW_BYTES（2MB）：Crashpad info stream 位于文件头部区，
  *   防 MB 级 dump 整文件读入内存（fs ops readHead 语义）。值撞窗口边界无法区分
@@ -41,12 +41,12 @@
  *   权威）；读失败（非常规文件拒读 / 目录占位 / 权限 / IO）与归属未判（判据③，R5）
  *   的条目直接跳过不产行——伪造崩溃记录比漏记更有害；
  * - 权限位事实与写入边界（P-09-2）：pending dump 是 0600（仅本用户可读），回填
- *   journal crashes/main.jsonl 是 0644 且诊断导出整文件外发。注解值写入 journal 前
+ *   崩溃日志 crashes/main.jsonl 是 0644 且诊断导出整文件外发。注解值写入崩溃日志前
  *   经两道收缩（本模块的权限位取舍）：① 键 = ANNOTATION_TARGETS 已知 Crashpad
  *   注解键白名单（prod 真实 dump 键表枚举见该常量注），dump 内存区的环境变量 /
  *   会话文本（PI_TASK 等，实测真实 dump 大量存在）永不进 0644 面；② 值 =
  *   v8-oom-location 文本通道字符集白名单（排 sk-/Bearer/长 base64 秘密形态，见
- *   isAllowlistedV8OomLocationText）。因此 0644 journal 中的 minidumpSummary 注解
+ *   isAllowlistedV8OomLocationText）。因此 0644 崩溃日志中的 minidumpSummary 注解
  *   仅 Crashpad 结构化注解、不含用户内容；设计 D6「不脱敏」只覆盖路径与会话标识，
  *   上述白名单收缩是注解值的独立写入边界。
  * - layer 判据（P-08-1 / R7 词表 / R5 保守降级删除）：① ptype 注解在场 → 按
@@ -75,7 +75,7 @@ import {
   readSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import type { CrashJournalWriter, MinidumpLayer, MinidumpSummary } from '@taiji/shared'
+import type { CrashLogWriter, MinidumpLayer, MinidumpSummary } from '@taiji/shared'
 
 /** 字节换算与二进制布局常量（命名化供 no-magic-numbers 与读侧对齐）。 */
 const BYTES_PER_KB = 1024
@@ -144,17 +144,17 @@ export const V8_OOM_LOCATION_MAX_CHARS = 512
 export const PTYPE_MAX_CHARS = 64
 
 /**
- * journal 轮转段后缀（顺序 = 从新到旧）：与 crash-journal.ts rotate 的级联段位
+ * 崩溃日志轮转段后缀（顺序 = 从新到旧）：与 crash-log.ts rotate 的级联段位
  * （主文件 + `.1` + `.2`）一一对应，任一侧增删段位须同步本常量。
  */
-const JOURNAL_SEGMENT_SUFFIXES = ['', '.1', '.2'] as const
+const CRASH_LOG_SEGMENT_SUFFIXES = ['', '.1', '.2'] as const
 
-/** journal fd 读的块大小（readText 逐块读至 EOF；块大小对行为无影响，取 IO 友好量级）。 */
-const JOURNAL_READ_CHUNK_MB = 1
-const JOURNAL_READ_CHUNK_BYTES = JOURNAL_READ_CHUNK_MB * BYTES_PER_MB
-/** journal 单段读取上界（轮转帽 10MB 的 6× 余量；防御性封顶，防病态持续增长文件把启动同步段变成无限读）。 */
-const JOURNAL_READ_CAP_MB = 64
-const JOURNAL_MAX_READ_BYTES = JOURNAL_READ_CAP_MB * BYTES_PER_MB
+/** 崩溃日志 fd 读的块大小（readText 逐块读至 EOF；块大小对行为无影响，取 IO 友好量级）。 */
+const CRASH_LOG_READ_CHUNK_MB = 1
+const CRASH_LOG_READ_CHUNK_BYTES = CRASH_LOG_READ_CHUNK_MB * BYTES_PER_MB
+/** 崩溃日志单段读取上界（轮转帽 10MB 的 6× 余量；防御性封顶，防病态持续增长文件把启动同步段变成无限读）。 */
+const CRASH_LOG_READ_CAP_MB = 64
+const CRASH_LOG_MAX_READ_BYTES = CRASH_LOG_READ_CAP_MB * BYTES_PER_MB
 
 /**
  * 非常规文件拒读的错误面（F-05-1）：无写端 FIFO（及 socket 等非常规文件）的 open/read
@@ -243,7 +243,7 @@ export function readRegularFileHead(
 }
 
 /**
- * 读小文本文件（journal JSONL，≤10MB 轮转帽内）逐块读至 EOF；超过 JOURNAL_MAX_READ_BYTES
+ * 读小文本文件（崩溃日志 JSONL，≤10MB 轮转帽内）逐块读至 EOF；超过 CRASH_LOG_MAX_READ_BYTES
  * 抛错（防御性封顶：病态持续增长文件不得把启动同步段变成无限读）。原语形参化供测试注入。
  */
 export function readRegularFileText(
@@ -254,13 +254,13 @@ export function readRegularFileText(
   try {
     const chunks: Buffer[] = []
     let total = 0
-    const chunk = Buffer.alloc(JOURNAL_READ_CHUNK_BYTES)
+    const chunk = Buffer.alloc(CRASH_LOG_READ_CHUNK_BYTES)
     for (;;) {
       const read = primitives.readSync(fd, chunk, 0, chunk.length, null)
       if (read <= 0) break
       total += read
-      if (total > JOURNAL_MAX_READ_BYTES) {
-        throw new Error(`E2BIG: journal read exceeded ${JOURNAL_MAX_READ_BYTES} bytes: ${path}`)
+      if (total > CRASH_LOG_MAX_READ_BYTES) {
+        throw new Error(`E2BIG: crash log read exceeded ${CRASH_LOG_MAX_READ_BYTES} bytes: ${path}`)
       }
       chunks.push(Buffer.from(chunk.subarray(0, read)))
     }
@@ -276,7 +276,7 @@ export interface MinidumpBackfillFsOps { // oe-exempt:20261213:framework:fs 注�
   readdirSync(path: string): string[]
   /** 只读文件头 maxBytes 字节（扫描窗口语义，不整文件读入）。 */
   readHead(path: string, maxBytes: number): Buffer
-  /** 读小文本文件（journal JSONL，≤10MB 轮转帽内）。 */
+  /** 读小文本文件（崩溃日志 JSONL，≤10MB 轮转帽内）。 */
   readText(path: string): string
   /**
    * dump 文件 stat（R3 指纹源：size+mtimeMs）；缺席/失败返回 undefined——指纹不可得
@@ -315,9 +315,9 @@ export type MinidumpBackfillOptions = {
   /** minidump 待处理目录（crash-dumps/pending；不存在视为零待回填）。 */
   pendingDir: string
   /** 崩溃条目清单路径（crashes/main.jsonl；缺失视为空集——无历史回填即全量待回填）。 */
-  journalPath: string
+  crashLogPath: string
   /** 条目清单 writer（回填行经 append 落盘；fire-and-forget 契约见 shared 接口）。 */
-  journal: CrashJournalWriter
+  crashLog: CrashLogWriter
   /** warn 出口（main-logger；缺席 = 静默降级，诊断旁路不放大）。 */
   logger?: { warn(message: string): void }
   /** fs 操作（缺省 node:fs；测试注入内存 fake）。 */
@@ -326,7 +326,7 @@ export type MinidumpBackfillOptions = {
 
 /**
  * v8-oom-location 形态 B（文本回退）值白名单（P-09-1 / P-09-2）：文本通道的值无结构
- * 守卫（任一行首 k=v 都命中），是 0600 dump 内用户文本流入 0644 journal 的唯一通道，
+ * 守卫（任一行首 k=v 都命中），是 0600 dump 内用户文本流入 0644 崩溃日志的唯一通道，
  * 因此收紧到「已知崩点描述形态」：① 字符集（V8 OOM handler 输出实测 = 含空格的
  * 短描述如 'Reached heap limit' / 'Ineffective mark-compacts near heap limit'，
  * 预期 file:line:col / 函数名形态同在集内）；② 排除 sk-/pk- 秘密键前缀、Bearer
@@ -482,7 +482,7 @@ function readFirstModuleName(buf: Buffer, listRva: number): null | string {
 }
 
 /**
- * 字符串注解逐字段字符帽（所有进条目清单的注解值都有上界：journal 单行是摘要形态，
+ * 字符串注解逐字段字符帽（所有进条目清单的注解值都有上界：崩溃日志单行是摘要形态，
  * 完整取证在 dump 本体——字段间策略不对称会让超长值原样落成巨行）。
  */
 function truncateAnnotationValue(
@@ -601,7 +601,7 @@ function extractTextKeyValue(window: Buffer, key: string): string | undefined {
  * 非导出：仅本文件消费（backfillMinidumpSummaries 返回值经结构推断对外可见，全仓无直接引用）。
  */
 type MinidumpBackfillResult = {
-  /** 已 append 且写后回读在 journal 任一段命中 minidumpSummary.file 的条数（真落盘；不限注解完整性）。 */
+  /** 已 append 且写后回读在崩溃日志任一段命中 minidumpSummary.file 的条数（真落盘；不限注解完整性）。 */
   appended: number
   /** 读取失败被跳过的条目数（非常规文件拒读 / EISDIR 目录 / EACCES / IO——不产伪造崩溃行）。 */
   skipped: number
@@ -615,7 +615,7 @@ type MinidumpBackfillResult = {
   skippedUnresolved: number
   /** skippedUnresolved 对应的 .dmp 文件名（与计数同源：长度恒相等；供人工核查 dump 本体）。 */
   unresolvedFiles: string[]
-  /** 已调用 append 但回读命中不到的条数（journal 不可写 / crashes 目录被占位 / 磁盘故障）。 */
+  /** 已调用 append 但回读命中不到的条数（崩溃日志不可写 / crashes 目录被占位 / 磁盘故障）。 */
   failed: number
 }
 
@@ -647,7 +647,7 @@ export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): Minidu
   const logger = opts.logger
   const dumpNames = scanPendingDumpNames(fs, opts.pendingDir, logger)
   if (dumpNames.length === 0) return zeroBackfillResult()
-  const registry = readJournalDumpRegistry(fs, opts.journalPath)
+  const registry = readCrashLogDumpRegistry(fs, opts.crashLogPath)
   let skipped = 0
   let skippedForeign = 0
   const unresolvedFiles: string[] = []
@@ -685,7 +685,7 @@ export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): Minidu
       unresolvedFiles.push(name)
       continue
     }
-    appendCrashSummaryRow(opts.journal, name, resolved.layer, annotations, fingerprint)
+    appendCrashSummaryRow(opts.crashLog, name, resolved.layer, annotations, fingerprint)
     appendAttempts.push(name)
   }
   const baseResult = {
@@ -696,9 +696,9 @@ export function backfillMinidumpSummaries(opts: MinidumpBackfillOptions): Minidu
   }
   if (appendAttempts.length === 0) return { appended: 0, ...baseResult, failed: 0 }
   // 写后回读校验（ADR-0097 拉为主）：append 无返回值，写失败被 writer best-effort 吞掉；
-  // 只有「file 在 journal 任一段在场」才算真落盘，回执不得与磁盘事实相反（集合不限
+  // 只有「file 在崩溃日志任一段在场」才算真落盘，回执不得与磁盘事实相反（集合不限
   // 注解完整性——file-only 行落盘也算写成功，与幂等判据是两个问题）。
-  const persisted = readJournalDumpFiles(fs, opts.journalPath)
+  const persisted = readCrashLogDumpFiles(fs, opts.crashLogPath)
   const appended = appendAttempts.filter((name) => persisted.has(name)).length
   return { appended, ...baseResult, failed: appendAttempts.length - appended }
 }
@@ -726,7 +726,7 @@ function scanPendingDumpNames(
  */
 function isFingerprintUnchangedEntry(
   name: string,
-  registry: JournalDumpRegistry,
+  registry: CrashLogDumpRegistry,
   fingerprint: string | undefined,
 ): boolean {
   return (
@@ -775,20 +775,20 @@ function resolveDumpLayer(
 
 /** `event=crash` 摘要行 append（reason 归因闭集 + R3 file-only 行指纹携带）。 */
 function appendCrashSummaryRow(
-  journal: CrashJournalWriter,
+  crashLog: CrashLogWriter,
   name: string,
   layer: MinidumpLayer,
   annotations: Omit<MinidumpSummary, 'file'>,
   fingerprint: string | undefined,
 ): void {
-  // reason 是归因原因闭集（登记 CRASH_JOURNAL_KNOWN_REASONS）：oom = V8 OOM 崩点注解
+  // reason 是归因原因闭集（登记 CRASH_LOG_KNOWN_REASONS）：oom = V8 OOM 崩点注解
   // 在场，minidump = 其余二进制崩溃。ptype 是进程类型维度，原值只进
   // minidumpSummary.ptype（layer 已由其派生），不塞进 reason 污染归因统计。
   const reason = annotations.v8OomLocation ? 'oom' : 'minidump'
   // R3：file-only 摘要行携带 dump 指纹（重试门的事实源）；完整行不携带（永不重填，
   // 指纹无消费方）。
   const isFileOnlyRow = !isFullyAttributedSummary(annotations)
-  journal.append({
+  crashLog.append({
     layer,
     event: 'crash',
     reason,
@@ -817,7 +817,7 @@ function isFullyAttributedSummary(
 }
 
 /**
- * journal 内 minidump 登记的两档幂等集（R3）：
+ * 崩溃日志内 minidump 登记的两档幂等集（R3）：
  * - complete：注解读全（minidumpSummary 带 ptype 或 v8OomLocation）的「已完整回填」
  *   行——永不重填；
  * - fileOnlyFingerprints：file-only 行的 file → 最近一条行的 dumpFingerprint
@@ -826,19 +826,19 @@ function isFullyAttributedSummary(
  * 判据天然对称，无需分支。按轮转段序读全三段（主文件 + `.1` + `.2`）：只读主文件时，
  * 任一轮转都会把旧段的 minidumpSummary.file 记录搬出读面，而 pending 目录里的 dump
  * 无删除/标记通道 → 每轮轮转都把存量 dump 重放一遍（行数增长又加速下次轮转，正反馈）。
- * journal 缺失 = 空集（首启全量回填）；单行损坏跳过（崩溃瞬间断行合法，JSONL 容忍）；
+ * 崩溃日志缺失 = 空集（首启全量回填）；单行损坏跳过（崩溃瞬间断行合法，JSONL 容忍）；
  * 单段读取失败（含非常规文件拒读）只丢该段——最坏代价是重放一条，本次 append 行
  * 自带 minidumpSummary.file，下次启动恢复幂等。
  */
-type JournalDumpRegistry = {
+type CrashLogDumpRegistry = {
   complete: Set<string>
   fileOnlyFingerprints: Map<string, string | undefined>
 }
 
-function readJournalDumpRegistry(fs: MinidumpBackfillFsOps, journalPath: string): JournalDumpRegistry {
-  const registry: JournalDumpRegistry = { complete: new Set(), fileOnlyFingerprints: new Map() }
-  for (const suffix of JOURNAL_SEGMENT_SUFFIXES) {
-    const segmentPath = journalPath + suffix
+function readCrashLogDumpRegistry(fs: MinidumpBackfillFsOps, crashLogPath: string): CrashLogDumpRegistry {
+  const registry: CrashLogDumpRegistry = { complete: new Set(), fileOnlyFingerprints: new Map() }
+  for (const suffix of CRASH_LOG_SEGMENT_SUFFIXES) {
+    const segmentPath = crashLogPath + suffix
     let text: string
     try {
       if (!fs.existsSync(segmentPath)) continue
@@ -880,9 +880,9 @@ function readJournalDumpRegistry(fs: MinidumpBackfillFsOps, journalPath: string)
   return registry
 }
 
-/** 回执回读集合：journal 任一段任一行登记过的 file（complete ∪ fileOnly，与完整性无关）。 */
-function readJournalDumpFiles(fs: MinidumpBackfillFsOps, journalPath: string): Set<string> {
-  const registry = readJournalDumpRegistry(fs, journalPath)
+/** 回执回读集合：崩溃日志任一段任一行登记过的 file（complete ∪ fileOnly，与完整性无关）。 */
+function readCrashLogDumpFiles(fs: MinidumpBackfillFsOps, crashLogPath: string): Set<string> {
+  const registry = readCrashLogDumpRegistry(fs, crashLogPath)
   return new Set([...registry.complete, ...registry.fileOnlyFingerprints.keys()])
 }
 

@@ -1,8 +1,8 @@
 // src/interface/tui/list-view.ts
 //
 // /subagents list 全屏带框左右分屏 overlay。
-//   左列：record 列表（状态图标 + agent + mode + 绝对时长）
-//   右列：选中 record 详情（eventLog + result/error，可翻屏）
+//   左列：子代理列表（状态图标 + agent + mode + 绝对时长）
+//   右列：选中子代理详情（eventLog + result/error，可翻屏）
 //
 // 布局（margin:0 全屏覆盖，自画视觉边距盖住底下对话流）：
 //   overlay 覆盖整个终端；框外留 1 行/1 列空白（applyPadding 画），框在内侧。
@@ -36,7 +36,7 @@ import { matchesKey } from "@earendil-works/pi-tui";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import type { SubagentService } from "@zhushanwen/subagent-core";
-import type { SubagentRecordView } from "@zhushanwen/subagent-core";
+import type { SubagentView } from "@zhushanwen/subagent-core";
 import { type ThemeLike } from "../format/format.ts";
 import { SubagentsListComponent } from "./list-component.ts";
 import {
@@ -93,7 +93,7 @@ let activeView: { close: () => void } | null = null;
  *   ║       return new SubagentsListComponent(...)                       ║
  *   ║     }, { overlay:true, overlayOptions:{margin:0, width:"100%"}})   ║
  *   ║                                                                    ║
- *   ║  directId 不在 records 中 → notify 警告，仍打开列表                ║
+ *   ║  directId 不在子代理中 → notify 警告，仍打开列表                ║
  *   ╚══════════════════════════════════════════════════════════════════╝
  */
 export async function createSubagentsView(
@@ -140,7 +140,7 @@ export async function createSubagentsView(
       // debounce：streaming 期间 text_delta 每个 token 都触发 store 变化，若每次都
       // 全屏 invalidate + requestRender，重绘频率极高，pi diff 引擎在高频重绘下
       // 易产生 cell 残留（视觉重影）。节流到 ONCHANGE_DEBOUNCE_MS，animTimer（250ms）
-      // 兜底刷新。终态变化（record 完成）延迟可接受。
+      // 兜底刷新。终态变化（子代理完成）延迟可接受。
       let renderDebounce: ReturnType<typeof setTimeout> | undefined;
       const unsubscribe = service.queries.onChange(() => {
         if (state.disposed) return;
@@ -175,7 +175,7 @@ export async function createSubagentsView(
       );
       invalidateRef.fn = () => component.invalidate();
 
-      // 动画 timer：有 running record 时定期 invalidate + requestRender，
+      // 动画 timer：有 running 子代理时定期 invalidate + requestRender，
       // 让 spinner 丝滑换帧、elapsed 实时跳动（行数恒定，安全——对照
       // tool-render.ts 的 setInterval 模式 + dev guide §8160a5d13 安全分析）。
       const animTimer = setInterval(() => {
@@ -304,7 +304,7 @@ function detailScrollKey(
 /** 阶段 2 停止键（x）：background → service.cancel(id) 真正 abort。未命中返回 undefined。 */
 function detailStopKey(
   data: string,
-  selected: SubagentRecordView | null,
+  selected: SubagentView | null,
   service: SubagentService | null,
   notify: NotifyFn | undefined,
 ): KeyResult | undefined {
@@ -319,7 +319,7 @@ function detailStopKey(
 function processDetailModeKey(
   data: string,
   state: ViewState,
-  selected: SubagentRecordView | null,
+  selected: SubagentView | null,
   service: SubagentService | null,
   detailCtx: DetailKeyContext | undefined,
   notify: NotifyFn | undefined,
@@ -357,9 +357,9 @@ function listFilterKey(data: string, state: ViewState): KeyResult | undefined {
 /** 阶段 1 编排：Esc 清 filter/退出 → 导航 → 进详情 → filter 编辑 → 落空（匹配顺序同原 if 链）。 */
 function processListModeKey(
   data: string,
-  records: SubagentRecordView[],
+  records: SubagentView[],
   state: ViewState,
-  selected: SubagentRecordView | null,
+  selected: SubagentView | null,
 ): KeyResult {
   if (matchesKey(data, "escape")) {
     // 有 filter 先清（changed）；无 filter → 退出 overlay（exit）
@@ -409,7 +409,7 @@ function detailScrollMax(detailCtx: DetailKeyContext | undefined): number {
 
 /** 处理取消按键（x）。background 真正 abort。返回是否变化。 */
 function handleCancel(
-  record: SubagentRecordView,
+  record: SubagentView,
   service: SubagentService | null,
   notify: NotifyFn | undefined,
 ): boolean {

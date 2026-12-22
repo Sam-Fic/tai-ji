@@ -2,7 +2,7 @@
  * workflow-canvas 中立派生模型（api.md「画布派生契约 C」的 plain-JSON 接口单源）。
  *
  * 本文件只含 JSON 可表达的 plain type：无 import、无类、无 Map/Set、无私有包类型引用
- * （零 @taiji/shared / subagent-core / renderer 依赖——GUI 与 TUI 各自把 journal 折叠产物、
+ * （零 @taiji/shared / subagent-core / renderer 依赖——GUI 与 TUI 各自把运行日志折叠产物、
  * 骨架与 I10 绑定结果适配成本输入，不把任何外部类型带进共享包）。
  *
  * 字段语义锚：
@@ -10,7 +10,7 @@
  * - 骨架侧 line/column 永不进本输入（也永不进可见文本）——坐标只在 runtime wire 存在，
  *   callSiteId ← 坐标的映射由宿主适配层完成；
  * - startedAtMs / settledAtMs（epoch ms）是扇出重叠判定与 occurrence 时间窗归属的输入键：
- *   缺省 = 不参与重叠（NaN 语义）、occurrence 归属退 phase 名首配；journal 折叠的
+ *   缺省 = 不参与重叠（NaN 语义）、occurrence 归属退 phase 名首配；运行日志折叠的
  *   Step.startedAt/settledAt 与 PhaseOccurrence.enteredAt 原样透传即可。
  */
 
@@ -80,7 +80,7 @@ export interface WorkflowCanvasStepInput { // oe-exempt:20261216:framework:wire 
   /** I10 绑定结果；未绑定保持缺省（实例归「未归属」显式分组）。 */
   callSiteId?: number;
   tokens?: number;
-  memberRecordId?: string;
+  memberSubagentId?: string;
   sessionFile?: string;
   /** epoch ms（扇出重叠 + 时间窗 occurrence 归属；缺省不参与重叠）。 */
   startedAtMs?: number;

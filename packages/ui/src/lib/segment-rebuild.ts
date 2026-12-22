@@ -174,7 +174,7 @@ export function rebuildSegmentsWithEditedText(
     retained.add(seg)
   }
 
-  // 剥离后只剩空白（典型：两段 chip 之间的分隔空格）→ 收敛为空，否则会在重建时被物化成
+  // 剥离后只剩空白（典型：两段 chip 之间的分隔空格）→ 收敛为空，否则会在重建时被合并成
   // text 段并 unshift 到段首，使 prompt 以空格开头（RC-A-6，实测 `a.ts b.ts` → ` a.ts b.ts`）。
   if (!text.trim()) text = ''
 

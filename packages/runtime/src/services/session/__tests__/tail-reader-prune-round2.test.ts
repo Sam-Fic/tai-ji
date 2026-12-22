@@ -1,8 +1,8 @@
 /**
  * prune round 2 回归（.run/prune-review-findings.json RV-* 条目的仓内锁定）：
  * RV-1 / RV-4 / RV-5 / RV-6 / RV-7 / RV-8 / RV-9 / RV-10 / RV-13 / RV-14。
- * RV-2 锁定在 tail-reader-prune-wave2.test.ts（A2-4 两条件回收，RV2-5/RV2-6 口径），RV-3 锁定在
- * extensions/taiji/host-internals/src/__tests__/msg-id-mapper.test.ts（摘要捕获 + 幽灵清除）。
+ * RV-2 锁定在 tail-reader-prune-wave2.test.ts（A2-4 两条件回收，RV2-5/RV2-6 口径），RV-3 旧
+ * msg-id-mapper 用例已随该模块删除退役。
  * mutation 锚 = 各源文件 PRUNE4-RV*- 标记注释；摘除任一保护行须转红（复跑清单见
  * .run/prune-review-probes.json 与 .run/tree-plant/chat-log-filelog/exec/prune-round2-report.md）。
  */
@@ -300,31 +300,8 @@ describe('prune round2 · RV-10 sidecar 累计触顶 drop-oldest', () => {
     expect(sidecar.entries.at(-1)?.clientUuid).toBe(`u-${String(SEGMENTS_SIDECAR_MAX_ENTRIES).padStart(12, '0')}`)
   })
 
-  it('handler 回执透传淘汰凭据（触顶写入回 evicted/reason，无淘汰空 payload）', async () => {
-    process.env.TAIJI_AGENT_DATA_DIR = root
-    const sid = '66666666-6666-4666-8666-666666666611'
-    const tailReaders = new TailReaderRegistry({ resolveFile: () => undefined, send: () => {}, instance: 'round2', isActive: () => true })
-    const chatLog = new FileLogService({ tailReaders })
-    const store = new AttachmentStore({ trashFile: async () => {} })
-    const entry = (index: number) => ({ clientUuid: `u-${String(index).padStart(12, '0')}`, timestamp: index, segments: [{ type: 'text' as const, text: 'x' }] })
-    for (let index = 0; index < SEGMENTS_SIDECAR_MAX_ENTRIES; index += 1) await store.writeSegmentsMetadata(sid, entry(index))
-    const { handler, replies } = makeHandler({ writeSegmentsMetadata: (s: string, e: unknown) => store.writeSegmentsMetadata(s, e as never) }, chatLog)
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-    // entry.clientUuid 须过 P-06-03 形态校验（u-<uuid> 小写 hex 五段）：原 12 位数字形态
-    // 落 invalid_payload（sendError，零回执）。
-    const validEntry = (index: number): { clientUuid: string; timestamp: number; segments: Array<{ type: 'text'; text: string }> } => ({
-      clientUuid: `u-${index.toString(16).padStart(8, '0')}-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
-      timestamp: index,
-      segments: [{ type: 'text', text: 'x' }],
-    })
-    handler.handleSessionMessage({ type: 'session.writeSegments', payload: { sessionId: sid, entry: validEntry(SEGMENTS_SIDECAR_MAX_ENTRIES) }, id: 'w1' } as ClientMessage, {} as never)
-    await vi.waitFor(() => {
-      const reply = replies.at(-1)
-      expect(reply?.type).toBe('session.writeSegments:result')
-      // [prune RV-10] 触顶写入（第 513 条）淘汰最旧 1 条：回执带 evicted/reason（RV2-12 消费端凭据）
-      expect(reply?.payload).toEqual({ evicted: 1, reason: 'sidecar-cap-drop-oldest' })
-    })
-  })
+  // [消息域重构] handler 回执透传淘汰凭据用例已删：session.writeSegments wire handler 随
+  // RPC 退役（store 层 writeSegmentsMetadata 保留供 runtime 受理面直写，上方 store 级用例继续覆盖）。
 })
 
 describe('prune round2 · RV-13 cursor 翻页窗口钳制', () => {

@@ -84,7 +84,7 @@ export function fsSyncModule(
 /**
  * ../alive-store.ts mock 模块：writeAliveMarker（runSpawn 写 .alive sidecar）+
  * removeAliveMarker（finalizeRecord 收尾删 .alive）mock；其余导出保留真实实现
- * （worktree-manager / record-store 消费，本组用例不涉及但保留以避免间接报错）。
+ * （worktree-manager / subagent-store 消费，本组用例不涉及但保留以避免间接报错）。
  */
 export function aliveStoreModule(actual: typeof import("../../persistence/alive-store.ts")) {
   return {
@@ -99,6 +99,13 @@ export function aliveStoreModule(actual: typeof import("../../persistence/alive-
 export function stateMarkerModule() {
   return {
     STATE_SIDECAR_EXT: ".state",
+    // 创建即知 sessionFile 后，子代理创建/收尾路径会触达 binding 读写；本组用例只测
+    // 编排逻辑不测持久化——no-op 化防 "No export defined on the mock"。
+    readBinding: () => undefined,
+    writeBinding: () => true,
+    updateBinding: () => {},
+    writeAliveMarker: () => true,
+    releaseAliveMarker: () => true,
   };
 }
 
@@ -117,7 +124,7 @@ export function manifestStoreModule() {
   }
   return {
     ManifestStore: vi.fn(function (_recordsDir: string) { return new FakeManifestStore(); }),
-    // record-store 的模块级依赖（波 3 起该测试文件进入相关单测集；原 mock 只覆盖
+    // subagent-store 的模块级依赖（波 3 起该测试文件进入相关单测集；原 mock 只覆盖
     // ManifestStore 类，缺导出会让 consumer 直接抛「No export defined on the mock」）。
     MANIFEST_INDENT_SPACES: 2,
     withEventsWatermark: (_manifestDir: string, manifest: unknown) => manifest,

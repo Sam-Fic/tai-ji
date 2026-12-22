@@ -1,10 +1,10 @@
 /**
- * [frontend-incremental H1/W1/缺口③④⑤] 档位 1 分层增量物化行为测试。
+ * [frontend-incremental H1/W1/缺口③④⑤] 档位 1 分层增量重建行为测试。
  *
  * 锁定三条性质（验收锚 T2/T3/T16 对应的单测层防线）：
  * - 600 消息 × 100 帧 delta_batch：前 599 条 Message 引用 === 100% 恒等（历史消息零克隆
  *   零截断重算的构造性证明——重新克隆/重截断必换新引用）、0 变更帧零 commitMessages、
- *   批内多 delta 正确累积（批尾单次 join 物化）；
+ *   批内多 delta 正确累积（批尾单次 join 合并）；
  * - 确认路径增量（W1/E12）：600 条基线后新增 1 条确认，前 599 条引用恒等；重复确认
  *   幂等命中零 commit（缺口⑥的 0 变更早退收敛）；
  * - 契约缺口：③ thinking 首帧 from > 0 拒绝、④ closedBlocks 同 contentIndex 的
@@ -70,7 +70,7 @@ function makeBaseline(count: number): Message[] {
   return messages
 }
 
-describe('档位 1 分层增量物化（frontend-incremental H1/E1/E3）', () => {
+describe('档位 1 分层增量重建（frontend-incremental H1/E1/E3）', () => {
   beforeEach(() => {
     ordinalSeq = 0
     __resetDevModeForTesting()
@@ -136,7 +136,7 @@ describe('档位 1 分层增量物化（frontend-incremental H1/E1/E3）', () =>
     dispose()
   })
 
-  it('批内多条 delta 累积正确：批尾单次 join 物化（content/textChunks 一致收敛）', () => {
+  it('批内多条 delta 累积正确：批尾单次 join 合并（content/textChunks 一致收敛）', () => {
     const { store, dispose } = makeStore()
     const sid = 's-batch'
     store.applySnapshot(sid, { messages: [], pathVersion: PV, watermark: 0 })

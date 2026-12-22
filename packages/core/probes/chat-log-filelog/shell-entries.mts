@@ -64,7 +64,7 @@ async function main(): Promise<void> {
     },
     hooks: {
       clearFileTree: () => {}, clearSubagent: () => {}, clearWorkflow: () => {}, clearExtensionUI: () => {},
-      clearExtensionHost: () => {}, evictChat: () => {}, evictVirtualKeys: () => {}, clearAgentCallMapping: () => {},
+      clearExtensionHost: () => {}, evictChat: () => {}, evictVirtualKeys: () => {},
       disposeChat: () => {}, invalidateStatus: () => {}, browserDestroy: () => {},
     },
   }

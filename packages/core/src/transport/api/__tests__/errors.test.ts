@@ -159,27 +159,27 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[0][0]).toBe('message.abortBash')
     })
 
-    // ── [投递所有权内核 u3b/D5] delivery 四面封装 ──
+    // ── [投递所有权内核 u3b/D5] delivery 四面封装（[消息域重构] 载荷无 clientUuid——身份由 runtime 签发）──
     it('delivery.submit：type/payload 透传（无 images 不带键）+ reply 解包', async () => {
-      mockCommand.mockImplementation(async () => ({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' }))
-      const r = await chat.submitDelivery('s1', 'hi', 'u-x')
+      mockCommand.mockImplementation(async () => ({ messageId: 'm-x', state: 'delivering', lane: 'direct' }))
+      const r = await chat.submitDelivery('s1', 'hi')
       expect(mockCommand.mock.calls[0][0]).toBe('delivery.submit')
-      expect(mockCommand.mock.calls[0][1]).toEqual({ sessionId: 's1', content: 'hi', clientUuid: 'u-x' })
-      expect(r).toEqual({ clientUuid: 'u-x', state: 'delivering', lane: 'direct' })
+      expect(mockCommand.mock.calls[0][1]).toEqual({ sessionId: 's1', content: 'hi' })
+      expect(r).toEqual({ messageId: 'm-x', state: 'delivering', lane: 'direct' })
       const images = [{ data: 'abc', mimeType: 'image/png' }]
-      await chat.submitDelivery('s1', 'hi', 'u-x', images)
-      expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1', content: 'hi', images, clientUuid: 'u-x' })
+      await chat.submitDelivery('s1', 'hi', images)
+      expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1', content: 'hi', images })
     })
 
     it('delivery.cancel / drain / resync 走对应 type + payload 形状', async () => {
       mockCommand.mockImplementation(async () => ({ sessionId: 's1', entries: [] }))
-      await chat.cancelDelivery('s1', 'u-x')
-      expect(mockCommand.mock.calls[0]).toEqual(['delivery.cancel', { sessionId: 's1', clientUuid: 'u-x' }])
+      await chat.cancelDelivery('s1', 'm-x')
+      expect(mockCommand.mock.calls[0]).toEqual(['delivery.cancel', { sessionId: 's1', messageId: 'm-x' }])
       await chat.drainDelivery('s1')
       expect(mockCommand.mock.calls[1][0]).toBe('delivery.drain')
       expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1' })
-      await chat.resyncDelivery('s1', ['u-a', 'u-b'])
-      expect(mockCommand.mock.calls[2]).toEqual(['delivery.resync', { sessionId: 's1', clientUuids: ['u-a', 'u-b'] }])
+      await chat.resyncDelivery('s1', ['m-a', 'm-b'])
+      expect(mockCommand.mock.calls[2]).toEqual(['delivery.resync', { sessionId: 's1', messageIds: ['m-a', 'm-b'] }])
     })
 
     it('streamSubscribe 经 events.on 注册并返回其取消函数', () => {
@@ -657,34 +657,26 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[5].slice(0, 2)).toEqual(['session.setSubagentEngineDefaultModel', { engineId: 'zcode', modelRef: 'zai-coding-cn/glm-5.3' }])
     })
 
-    it('getSubagentStreamState：[B4 wire recordId→subagentId 过渡] 新键 subagentId 与旧键 recordId 同写同值（旧 runtime 读兼容），reply 原样透传', async () => {
-      mockCommand.mockResolvedValueOnce({ sessionId: 's1', recordId: 'sa', phase: 'running' })
-      await expect(session.getSubagentStreamState('s1', 'sa')).resolves.toEqual({ sessionId: 's1', recordId: 'sa', phase: 'running' })
+    it('getSubagentStreamState：请求载荷 { sessionId, subagentId }，reply 原样透传', async () => {
+      mockCommand.mockResolvedValueOnce({ sessionId: 's1', subagentId: 'sa', phase: 'running' })
+      await expect(session.getSubagentStreamState('s1', 'sa')).resolves.toEqual({ sessionId: 's1', subagentId: 'sa', phase: 'running' })
       expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual([
         'session.getSubagentStreamState',
-        { sessionId: 's1', subagentId: 'sa', recordId: 'sa' },
+        { sessionId: 's1', subagentId: 'sa' },
       ])
     })
 
-    it('workflow 派生：getWorkflows / getAgentCallHistory / getAgentCallFilePath / workflowAction / subagentAction', async () => {
+    it('workflow 派生：getWorkflows / workflowAction / subagentAction', async () => {
       mockCommand.mockResolvedValueOnce({ workflows: [{ runId: 'r1' }] })
       // [RT-4#8] 结构化返回透传（workflows + oversize?）：api domain 不再解包 .workflows
       await expect(session.getWorkflows('s1')).resolves.toEqual({ workflows: [{ runId: 'r1' }] })
       expect(mockCommand.mock.calls[0][0]).toBe('session.getWorkflows')
 
-      mockCommand.mockResolvedValueOnce({ messages: [] })
-      await session.getAgentCallHistory('s1', 'ac1')
-      expect(mockCommand.mock.calls[1].slice(0, 2)).toEqual(['session.getAgentCallHistory', { sessionId: 's1', agentCallSessionId: 'ac1' }])
-
-      mockCommand.mockResolvedValueOnce({ filePath: '/p.jsonl' })
-      await expect(session.getAgentCallFilePath('s1', 'ac1')).resolves.toBe('/p.jsonl')
-      expect(mockCommand.mock.calls[2][0]).toBe('session.getAgentCallFilePath')
-
       await session.workflowAction('s1', 'abort', 'r1')
-      expect(mockCommand.mock.calls[3].slice(0, 2)).toEqual(['session.workflowAction', { sessionId: 's1', action: 'abort', runId: 'r1' }])
+      expect(mockCommand.mock.calls[1].slice(0, 2)).toEqual(['session.workflowAction', { sessionId: 's1', action: 'abort', runId: 'r1' }])
 
       await session.subagentAction('s1', 'message', { subagentId: 'sa', text: 'hi' })
-      expect(mockCommand.mock.calls[4][1]).toEqual({ sessionId: 's1', action: 'message', subagentId: 'sa', text: 'hi' })
+      expect(mockCommand.mock.calls[2][1]).toEqual({ sessionId: 's1', action: 'message', subagentId: 'sa', text: 'hi' })
     })
 
     it('workflow 可视化拉取：getWorkflowRunEvents / getWorkflowDag 结构化领域回执透传', async () => {
@@ -720,7 +712,7 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[1].slice(0, 2)).toEqual(['session.unsubscribe', { sessionId: 's1' }])
     })
 
-    it('图片持久化与 segments sidecar 写', async () => {
+    it('图片持久化写（[消息域重构] segments sidecar 写 RPC 已退役，不再有写入口）', async () => {
       const imgPayload = { sessionId: 's1', base64: 'b64', mimeType: 'image/png', name: 'n.png' }
       const imgReply = { path: '/p', fileName: 'n.png', displayName: 'n.png', id: 'i1', persisted: true }
       mockCommand.mockResolvedValueOnce(imgReply)
@@ -730,9 +722,6 @@ describe("domains", () => {
       mockCommand.mockResolvedValueOnce({ path: '/p2' })
       await expect(session.migrateImage({ fromPath: '/f', sessionId: 's1', fileName: 'n.png' })).resolves.toEqual({ path: '/p2' })
       expect(mockCommand.mock.calls[1][0]).toBe('session.migrateImage')
-
-      await expect(session.writeSegments({ sessionId: 's1', entry: { id: 'e' } as never })).resolves.toEqual({})
-      expect(mockCommand.mock.calls[2][0]).toBe('session.writeSegments')
     })
 
     it('trace / system prompt / 导入', async () => {
@@ -898,7 +887,7 @@ describe("domains", () => {
 
   // ── workspace 域 ───────────────────────────────────────────────────────────
   describe('workspace 域', () => {
-    it('listRecent / record 解包 records', async () => {
+    it('listRecent / 子代理解包子代理', async () => {
       mockCommand.mockResolvedValueOnce({ records: [{ cwd: '/a' }] })
       await expect(workspace.listRecent()).resolves.toEqual([{ cwd: '/a' }])
       expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['workspace.listRecent', {}])
@@ -915,7 +904,7 @@ describe("domains", () => {
       expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['workspace.detect', { cwd: '/ws/proj' }])
     })
 
-    it('setPinned 解包 records + degraded 透传（pin 上限拒绝降级链路）', async () => {
+    it('setPinned 解包子代理 + degraded 透传（pin 上限拒绝降级链路）', async () => {
       mockCommand.mockResolvedValueOnce({ records: [{ cwd: '/a' }], degraded: true })
       await expect(workspace.setPinned('/a', true)).resolves.toEqual({ records: [{ cwd: '/a' }], degraded: true })
       expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['workspace.setPinned', { cwd: '/a', pinned: true }])
@@ -1288,18 +1277,17 @@ describe("domains", () => {
 
   // ── subagent 域（subagent-model-switch §7.1，U1）───────────────────────────
   describe('subagent 域 RPC 封装', () => {
-    it('setModel：recordId 形态 command 透传 + backstop 超时 + 应答原样返回（已生效型）', async () => {
+    it('setModel：subagentId 形态 command 透传 + backstop 超时 + 应答原样返回（已生效型）', async () => {
       const reply = {
         kind: 'effective',
         effectiveModel: { provider: 'p', modelId: 'm' },
         effectiveThinkingLevel: 'high',
       }
       mockCommand.mockResolvedValueOnce(reply)
-      await expect(subagent.setModel({ recordId: 'rec-1', provider: 'p' as never, modelId: 'm' })).resolves.toEqual(reply)
-      // [B4 wire recordId→subagentId 过渡] 双键契约：recordId 旧键 + subagentId 新键同写同值。
+      await expect(subagent.setModel({ subagentId: 'rec-1', provider: 'p' as never, modelId: 'm' })).resolves.toEqual(reply)
       expect(mockCommand).toHaveBeenCalledWith(
         'subagent.setModel',
-        { recordId: 'rec-1', subagentId: 'rec-1', provider: 'p', modelId: 'm' },
+        { subagentId: 'rec-1', provider: 'p', modelId: 'm' },
       )
     })
 

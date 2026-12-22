@@ -34,7 +34,7 @@ import {
   type ResolvedModel,
   resolveModel,
 } from "./model-resolver.ts";
-import type { ModelOverride } from "../domain/record-model.ts";
+import type { ModelOverride } from "../domain/subagent-model.ts";
 import type { SubagentsGlobalConfig } from "./types.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 
@@ -125,7 +125,7 @@ export class ModelConfigService {
   /**
    * [subagent-model-switch §6.2] 用户覆盖记账内存表（进程内当前意图）。
    * 键 = 覆盖作用域标识：chat 域 = subagent record id、workflow 域 = runId
-   * （两键空间不相交，单表承载）。持久化权威 = chat 域 record.modelOverride 事件帧 /
+   * （两键空间不相交，单表承载）。持久化权威 = chat 域 record.modelOverride 事件 /
    * workflow 域 run 覆盖事件（U4a），本表是「进程内当前意图」的读侧（设计读取规则：
    * 解析第 0 层读宿主内存表；内存 miss 按域重建）——写入点 = setModel 编排步骤③。
    */
@@ -220,7 +220,7 @@ export class ModelConfigService {
   }
 
   /**
-   * 派发前断言全局配置可读（引擎路由链的 chokepoint，先于 record 创建与 worker 启动）。
+   * 派发前断言全局配置可读（引擎路由链的 chokepoint，先于子代理创建与 worker 启动）。
    *
    * 读失败（配置文件存在但读不出来）时「缺省引擎」是未知量——按内置缺省 pi 继续执行
    * 等于用一次坏 JSON 静默替换用户配置的引擎。此处显式拒绝：结构化错误 + 恢复指引。

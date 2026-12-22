@@ -37,14 +37,14 @@ DOCUMENTED_MODULES = {
     "pi-paths",
     "git-status-parser",
     "ignore-parser",
-    # crash-journal：崩溃登记 writer（crash-forensics-and-watchdog 设计 D1），logger 类横切
+    # crash-log：崩溃登记 writer（crash-forensics-and-watchdog 设计 D1），logger 类横切
     # 关注点——无业务语义、process-wide 单例、best-effort 决策点双写（写失败不抛进业务链），
     # 2026-09-11 随 E 组取证链落地列入（同 logger「为它定义 port 只会增加无意义的间接层」裁决）
-    "crash-journal",
+    "crash-log",
     # mem-pressure：os 级内存压力即时查询（crash-forensics-and-watchdog 设计 D3 高水位延迟 /
     # D4 采样形态裁决，u5 交付、u7c 消费），logger 类横切关注点——无业务语义、无状态（每次
     # 调用重新读 os，零采样环/缓存）、只读（node:os + /proc + sysctl，无副作用、查询永不
-    # reject），2026-09-11 随 E 组恢复链落地列入（同 crash-journal 裁决：port 只增加无意义
+    # reject），2026-09-11 随 E 组恢复链落地列入（同 crash-log 裁决：port 只增加无意义
     # 间接层）
     "mem-pressure",
     # crash-correlation：崩溃时刻的机器检查只读取证查询（crash-forensics-and-watchdog 设计 D10，
@@ -61,8 +61,8 @@ DOCUMENTED_MODULES = {
     # 登记同步见 docs/architecture/runtime-layering.md §3 ③d
     "git-repo-resolver",
     # argv-redact（2026-09-19，模式体系 argv 脱敏）：kernel 类纯函数（无状态、无 IO、无副作用，
-    # 纯字符串/数组遮蔽），services 侧消费方仅 reap-orphan-pi 的 crash journal 摘要出口——
-    # 「日志回显前蔽值」属 logger 类横切关注点，与 crash-journal / mem-pressure 同裁决形态：
+    # 纯字符串/数组遮蔽），services 侧消费方仅 reap-orphan-pi 的 crash log 摘要出口——
+    # 「日志回显前蔽值」属 logger 类横切关注点，与 crash-log / mem-pressure 同裁决形态：
     # 为它定义 port 只会增加无意义间接层（遮蔽是写日志的前置纯变换，非可替换的 IO 能力）。
     "argv-redact",
 # 登记同步见 docs/architecture/runtime-layering.md §3 ③e
@@ -94,6 +94,12 @@ DOCUMENTED_MODULES = {
     # 不属本豁免，走 ITurnIndexScanner port（services/ports/turn-index-scanner.ts）注入。
     # 登记同步见 docs/architecture/runtime-layering.md §3 ③i
     "turn-index-types",
+    # prompt-template（2026-12-21，消息域收敛 review 修复 S-1-8 下沉 infra/pi）：pi 镜像
+    # kernel 族（parseCommandArgs / substituteArgs 逐字窄镜像 pi dist/core/prompt-templates.js）
+    # + 只读模板文件读取（readFileSync，③d git-repo-resolver 同族只读形态）——pi 词汇合法
+    # 持有点须居 infra/pi（AGENTS.md 规则 5），services 消费方仅 message-dispatcher（受理段
+    # 模板展开）。登记同步见 docs/architecture/runtime-layering.md §3 ③j
+    "prompt-template",
 
 }
 

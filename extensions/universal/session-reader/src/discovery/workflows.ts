@@ -15,15 +15,15 @@ import { extractSessionIdFromFilename } from './subagents.js'
 //   ∧ runId/recordPath 均非空 string）是唯一发现通道——recordPath 锚点语义 = record
 //   流路径（[D16③]），指向 <runId>.record.jsonl（[D1] record 单源事件流），发现链读
 //   record 流行自提 calls——sessionFile 取 agent-settled 帧 result 全文携带的
-//   sessionFile（[D1] 载荷表：result 全文入事件，SubagentSessionResult 自带 sessionFile 字段
+//   sessionFile（[D1] 载荷表：result 全文入事件，SubagentResult 自带 sessionFile 字段
 //   ——家族链数据源同 record 流，无第二承载位）；旧后缀锚点（.events.jsonl 形态）=
 //   历史实体（[D1] 历史数据处置：旧两件不读）→ calls=[] 仅 run 存在性兜底。
 //   历史格式条目（v1 全量快照 / workflow-state-link 指针）不识别、静默从发现链消失
-//   （不拒读、不报错）——run 侧 v1 读侧已删除（ADR-0095，同 record 侧裁决：项目未
+//   （不拒读、不报错）——run 侧 v1 读侧已删除（ADR-0095，同子代理侧裁决：项目未
 //   上线无历史数据，不迁移不兼容）。
 // - readRunSnapshot：读 wf-state 文件尾向找首个可解析行，返回原始对象（unknown，格式
 //   收窄交 core 层）。唯一消费方 = tool-handler workflow 概览的快照链分支。
-// - extractRecordStreamSessionFiles：[D16③] 从 record 事件流提 calls 的 sessionFile
+// - extractRecordStreamSessionFiles：[D16③] 从子代理事件流提 calls 的 sessionFile
 //   （agent-settled 帧 result.sessionFile——活跃 run 与已收编 run 同源可用）。
 // - sessionRefFromPath：sessionFile 路径 → SessionRef（命中 pathToRef 取完整，否则
 //   文件名提取最小 ref）。
@@ -103,10 +103,9 @@ const WORKFLOW_RECORD_CUSTOM_TYPE = 'workflow-record'
 const WORKFLOW_RECORD_ENTRY_V2 = 2
 
 /**
- * run record 流文件名尾段（`<runId>.record.jsonl`）。写侧 subagent-core
- * RUN_EVENTS_SUFFIX 同值（[D1] record 单源后缀）——v2 注册条目的
- * recordPath 锚点后缀判定用（新锚点直读 record 流；旧 `.events.jsonl` 锚点 =
- * 历史实体分流），本地持有 + 测试检查漂移。
+ * run record 流文件名尾段（`<runId>.record.jsonl`，旧格式固定名，写入方已退役）
+ * ——v2 注册条目的 recordPath 锚点后缀判定用（新锚点直读 record 流；旧
+ * `.events.jsonl` 锚点 = 历史实体分流），本地持有 + 测试检查漂移。
  */
 export const RUN_RECORD_STREAM_SUFFIX = '.record.jsonl'
 
@@ -173,7 +172,7 @@ function isAgentSettledSessionFileFrame(v: unknown): v is AgentSettledSessionFil
 }
 
 /**
- * [D16③] record 事件流 → calls 的 sessionFile 绝对路径数组：逐行宽容解析
+ * [D16③] 子代理事件流 → calls 的 sessionFile 绝对路径数组：逐行宽容解析
  * （跳过坏行/空行——与 readRunSnapshot 同容忍度），agent-settled 帧（含
  * result 全文）按 taskIndex 归位——首见生效（重试波多帧时终局帧 result 后到
  * 覆盖，与 fold 后到覆盖语义一致）。
@@ -203,7 +202,7 @@ export function extractRecordStreamSessionFiles(content: string): string[] {
  *
  * **签名与返回值结构（WorkflowRef[]{runId,stateFile,calls:SessionRef[]}）不变**
  * （C-resolveworkflows-signature，保 m1 已冻结交付的消费者）。stateFile = recordPath
- * 本身（record 流路径——[D16③] 锚点语义，D1 后 v2 条目携带的锚点即 record 事件流
+ * 本身（record 流路径——[D16③] 锚点语义，D1 后 v2 条目携带的锚点即子代理事件流
  * 文件）；record 流直读提 calls（agent-settled.result.sessionFile），流被清理/
  * 不可读 → calls=[]（run 存在性兜底）。
  */
@@ -245,19 +244,19 @@ export async function resolveWorkflows(
 }
 
 // ============================================================
-// [B11④] workflow2 journal 发现链（`<runId>.jsonl` 新格式；旧 .record.jsonl 显式报不兼容）
+// [B11④] workflow run log 发现链（`<runId>.jsonl` 新格式；旧 .record.jsonl 显式报不兼容）
 // ============================================================
 
-/** workflow2 journal 文件名尾段（写侧 `<runId>.jsonl`；与旧 `.record.jsonl` 按后缀天然隔离）。 */
-const WORKFLOW2_JOURNAL_SUFFIX = '.jsonl'
+/** workflow run log 文件名尾段（写侧 `<runId>.jsonl`；与旧 `.record.jsonl` 按后缀天然隔离）。 */
+const WORKFLOW2_RUN_LOG_SUFFIX = '.jsonl'
 
-/** workflow2 journal 路径判定（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 排除）。 */
-export function isWorkflow2JournalPath(path: string): boolean {
-  return path.endsWith(WORKFLOW2_JOURNAL_SUFFIX) && !path.endsWith(RUN_RECORD_STREAM_SUFFIX)
+/** workflow run log 路径判定（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 排除）。 */
+export function isWorkflow2RunLogPath(path: string): boolean {
+  return path.endsWith(WORKFLOW2_RUN_LOG_SUFFIX) && !path.endsWith(RUN_RECORD_STREAM_SUFFIX)
 }
 
 /**
- * journal 只读前置（镜像 core 存储层读前置契约——subagent-core
+ * 运行日志只读前置（镜像 core 存储层读前置契约——subagent-core
  * shared/regular-file.ts 的 openRegularFileSync 同式：O_NONBLOCK open + 同 fd
  * fstat 确认常规文件再读）。
  *
@@ -267,10 +266,10 @@ export function isWorkflow2JournalPath(path: string): boolean {
  * 非常规文件 / 读失败 → undefined（calls=[] 的 run 存在性兕底，与流被清理同
  * 语义）。
  */
-async function readJournalFileGuarded(journalPath: string): Promise<string | undefined> {
+async function readRunLogFileGuarded(runLogPath: string): Promise<string | undefined> {
   let fh: FileHandle
   try {
-    fh = await openFile(journalPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
+    fh = await openFile(runLogPath, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)
   } catch {
     return undefined
   }
@@ -296,7 +295,7 @@ export function workflow2RunsDirOf(agentDir: string, sessionId: string): string 
 }
 
 /**
- * [B11④] workflow2 journal → calls 的 sessionFile：逐行宽容解析，`step.settled` 帧
+ * [B11④] workflow run log → calls 的 sessionFile：逐行宽容解析，`step.settled` 帧
  * 取信封两臂同形的 sessionFile（api.md step.settled 契约——执行树跳转指针的
  * 唯一承载位）。成员复用续写多帧同 stepIndex 时首见生效（与 fold 后到覆盖不同——
  * 家族树只需一条入边，首条 = 首派成员）。
@@ -335,14 +334,14 @@ export async function resolveWorkflow2Runs(runsDir: string, pathToRef: Map<strin
     return [] // 目录缺席（独立 pi / 无 workflow run 的会话）= 空集
   }
   const workflows: WorkflowRef[] = []
-  for (const name of names.filter((n) => isWorkflow2JournalPath(n))) {
-    const runId = name.slice(0, -WORKFLOW2_JOURNAL_SUFFIX.length)
-    const journalPath = join(runsDir, name)
-    const content = await readJournalFileGuarded(journalPath)
+  for (const name of names.filter((n) => isWorkflow2RunLogPath(n))) {
+    const runId = name.slice(0, -WORKFLOW2_RUN_LOG_SUFFIX.length)
+    const runLogPath = join(runsDir, name)
+    const content = await readRunLogFileGuarded(runLogPath)
     const sessionFiles = content === undefined ? [] : extractWorkflow2SessionFiles(content)
     workflows.push({
       runId,
-      stateFile: journalPath,
+      stateFile: runLogPath,
       calls: sessionFiles.map((sf) => sessionRefFromPath(sf, pathToRef)),
     })
   }

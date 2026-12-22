@@ -734,7 +734,7 @@ describe('切段与 T3c 边界', () => {
 
   it('RT-5#1：tokens 分量全部不可解 → 零 usage 兜底（不变量门）+ part 级降级登记', () => {
     const msgs = [
-      // tokens 是 record 但无任何可解分量；cost 也缺失 → 真实 usage 无从映射
+      // tokens 是子代理但无任何可解分量；cost 也缺失 → 真实 usage 无从映射
       assistantMessage([stepStart(), textPart('x', 2500), stepFinish('stop', { cache: {} })]),
     ]
     const session = convertZcodeTranscript(msgs, { ...SESSION_INPUT, title: 'T' })

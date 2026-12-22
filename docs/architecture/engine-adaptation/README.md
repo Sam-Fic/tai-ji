@@ -67,10 +67,10 @@
 |----------|------------|-------|----------|------|----------|--------|
 | ctx.cwd / ctx.model / ctx.streamMode | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | ctx.ctxModel | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| ctx.sessionRootId | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| ctx.mainSessionId | ❌ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | ctx.sessionDir | ❌ 引擎自管布局 | ❌ | ❌ 归 serve 数据目录 | ⚠️ KIMI_CODE_HOME 数据根粒度 | ❌ gateway 固定布局 | ❌ |
 
-**全部 ❌ 的通用行**：`ctxModel`（无一家有 ctx 模型分离概念）、`sessionRootId`（pi relay 专属键）。
+**全部 ❌ 的通用行**：`ctxModel`（无一家有 ctx 模型分离概念）、`mainSessionId`（pi relay 专属键）。
 
 ### 事件范围（event 通知 9 种）
 
@@ -81,7 +81,7 @@
 | error（独立事件） | ⚠️ 从 result error_* 帧合成 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | turn 边界（turn_end） | ✅ | ✅ | ⚠️ 末端判定需自行合成 | ⚠️ ACP 不透传 step 边界，run 退化为单 turn | ⚠️ loop 内部概念，从 message 序列合成 | ✅ |
 
-### 反向通道（6 条）
+### 反向通道（5 条；host/handleReady 已退役）
 
 | 协议通道 | Claude Code | Codex | opencode | kimi | openclaw | hermes |
 |----------|------------|-------|----------|------|----------|--------|

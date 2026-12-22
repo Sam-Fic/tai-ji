@@ -26,9 +26,8 @@ import {
   resolveEnginesRoot,
   resolveEngineDir,
   resolvePoolDir,
-  resolveJournalPath,
 } from "../paths.ts";
-import { createReplayRecord, updateFromEvent, eventsToSessionView } from "../journal-replay.ts";
+import { createReplayRecord, updateFromEvent } from "../agent-event-reducer.ts";
 import {
   configureLoggerSink,
   getLogger,
@@ -48,14 +47,14 @@ describe("nesting-guard（嵌套标记 env 构造）", () => {
       PATH: "/usr/bin",
       CLAUDECODE: "1",
       ZSW_NESTED: "1",
-      PI_SUBAGENT_ROOT_SESSION_ID: "root",
+      PI_SUBAGENT_MAIN_SESSION_ID: "root",
       KEEP: "yes",
     };
     const env = buildNestedSpawnEnv(base);
     expect(env[NESTED_SPAWN_ENV]).toBe("1");
     expect(env.CLAUDECODE).toBeUndefined();
     expect(env.ZSW_NESTED).toBeUndefined();
-    expect(env.PI_SUBAGENT_ROOT_SESSION_ID).toBeUndefined();
+    expect(env.PI_SUBAGENT_MAIN_SESSION_ID).toBeUndefined();
     expect(env.KEEP).toBe("yes");
     // 入参不被修改（spawn env 组装链多层 spread 安全）
     expect(base[NESTED_SPAWN_ENV]).toBeUndefined();
@@ -68,15 +67,15 @@ describe("nesting-guard（嵌套标记 env 构造）", () => {
   it("ExecutionNestingContext：ALS 链传递 + 基线兜底（ALS 断裂修复语义）", () => {
     const ctx = new ExecutionNestingContext();
     expect(ctx.current()).toBeNull();
-    ctx.setBaseline({ recordId: "proc-self", depth: 0 });
+    ctx.setBaseline({ subagentId: "proc-self", depth: 0 });
     // 无 ALS store → 基线兜底
-    expect(ctx.current()).toEqual({ recordId: "proc-self", depth: 0 });
+    expect(ctx.current()).toEqual({ subagentId: "proc-self", depth: 0 });
     // baseline() 不看 ALS store
-    ctx.run({ recordId: "b", depth: 1 }, () => {
-      expect(ctx.current()).toEqual({ recordId: "b", depth: 1 });
-      expect(ctx.baseline()).toEqual({ recordId: "proc-self", depth: 0 });
+    ctx.run({ subagentId: "b", depth: 1 }, () => {
+      expect(ctx.current()).toEqual({ subagentId: "b", depth: 1 });
+      expect(ctx.baseline()).toEqual({ subagentId: "proc-self", depth: 0 });
     });
-    expect(ctx.current()).toEqual({ recordId: "proc-self", depth: 0 });
+    expect(ctx.current()).toEqual({ subagentId: "proc-self", depth: 0 });
   });
 });
 
@@ -109,15 +108,12 @@ describe("data-dir（impl-plan §2.9 数据根注入矩阵的 SDK 侧三态）",
 });
 
 describe("paths（数据目录布局 SSOT，纯函数）", () => {
-  it("布局：<dataDir>/engines/<engineId>/<poolKey>/journal-<taskId>.jsonl", () => {
+  it("布局：<dataDir>/engines/<engineId>/<poolKey>/", () => {
     const dataDir = "/tmp/taiji";
     expect(resolveEnginesRoot(dataDir)).toBe(join(dataDir, "engines"));
     expect(resolveEngineDir(dataDir, "zcode")).toBe(join(dataDir, "engines", "zcode"));
     expect(resolvePoolDir(dataDir, "zcode", "shared")).toBe(
       join(dataDir, "engines", "zcode", "shared"),
-    );
-    expect(resolveJournalPath(dataDir, "zcode", "shared", "task-1")).toBe(
-      join(dataDir, "engines", "zcode", "shared", "journal-task-1.jsonl"),
     );
   });
 
@@ -130,8 +126,8 @@ describe("paths（数据目录布局 SSOT，纯函数）", () => {
   });
 });
 
-describe("journal-replay（纯派生视图 + reducer，重放等价性语义）", () => {
-  /** 事件序列驱动 reducer 累积后返回 turns（对齐 core journal-replay 消费链）。 */
+describe("agent-event-reducer（纯派生视图 + reducer，重放等价性语义）", () => {
+  /** 事件序列驱动 reducer 累积后返回 turns（对齐 core agent-event-reducer 消费链）。 */
   function replay(events: AgentEvent[]): Turn[] {
     const record = createReplayRecord();
     for (const ev of events) updateFromEvent(record, ev);
@@ -188,28 +184,6 @@ describe("journal-replay（纯派生视图 + reducer，重放等价性语义）"
     expect(orphanTurn.toolCalls[0]?._status).toBe("done");
   });
 
-  it("eventsToSessionView：source 恒 journal + sessionId 提取 + usage 聚合（派生视图出口）", () => {
-    const events: AgentEvent[] = [
-      { type: "text_delta", delta: "answer" },
-      { type: "message_end", usage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 } },
-      { type: "turn_end" },
-    ];
-    const view = eventsToSessionView(events, "zcode", "sess-1");
-    expect(view.engineId).toBe("zcode");
-    expect(view.sessionId).toBe("sess-1");
-    expect(view.source).toBe("journal");
-    expect(view.turns).toHaveLength(1);
-    // ReplayedTurn：内部态剥离（无 _status/startedTs）、closed 恒 true
-    expect(view.turns[0]).toEqual({
-      text: "answer",
-      thinking: "",
-      toolCalls: [],
-      closed: true,
-    });
-    expect(view.usage).toEqual({
-      input: 1, output: 2, cacheRead: 3, cacheWrite: 4, cost: 0, total: 10,
-    });
-  });
 });
 
 describe("logger facade（时序契约：先缓存后配置透明切换）", () => {

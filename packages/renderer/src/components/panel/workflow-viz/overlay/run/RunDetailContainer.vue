@@ -125,7 +125,7 @@ const events = computed(() => store.runEventsOf(props.run.runId)?.events)
 const memoizedGanttSegments = createMemoizedGanttSegments()
 const segments = computed(() => memoizedGanttSegments.derive(events.value ?? []))
 
-/** call 行标签（taskIndex → agent 名，来自事件流 agent-started 帧）。 */
+/** call 行标签（taskIndex → agent 名，来自事件流 agent-started 事件）。 */
 const callLabels = computed(() => {
   const out: Record<number, string> = {}
   for (const entry of events.value ?? []) {

@@ -15,6 +15,21 @@
  * mock 策略：全部依赖 mock，不 spawn pi。
  * 运行：cd packages/runtime && npx vitest run test/user-stopped-convergence.test.ts
  */
+
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import {
   UserStoppedGate,
@@ -120,6 +135,8 @@ describe('UserStoppedGate 事件顺序契约（无自动收敛）', () => {
   //    本组用例锁定降级语义，防回归成静默成功或裸 TypeError ──
 
   it('防御：未 configure 时 markUserStopped 降级 no-op（warn 出声不抛，标记不落盘）', () => {
+
+
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const gate = new UserStoppedGate() // 未 configure（deps = null）
     expect(() => gate.markUserStopped('s1', 'user_force_quit')).not.toThrow()
@@ -233,6 +250,7 @@ describe('MessageDispatcher 置位分型与显式投递清标记', () => {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => null,
+      outboxStore: memOutboxStore(),
     })
     cleanupRegistry = () => deliveryRegistry.disposeAll()
     const dispatcher = new MessageDispatcher(svc, pm, { record: vi.fn() } as unknown as WorkspaceService, { publish } as unknown as IMessageBus)
@@ -378,6 +396,7 @@ describe('deliverText 显式投递清标记（u3b 补线）', () => {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => null,
+      outboxStore: memOutboxStore(),
     })
     await registry.sendDirect(sessionId, 'backflow 回流通知 / session_manager send 文本')
   }

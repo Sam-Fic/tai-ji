@@ -155,7 +155,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
   it("非 pi 路由：opts.model 档位名进入引擎解析前已展开为具体串，档位自带 thinkingLevel 合成", async () => {
     modelService.setRunTierTable("root-session", TIERS);
     await service.execute({
-      taskPrompt: "nonpi tier dispatch",
+      task: "nonpi tier dispatch",
       slug: "tiers-nonpi",
       engine: "fake-nonpi",
       model: "fast",
@@ -172,7 +172,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
   it("非 pi 路由：调用显式 thinkingLevel 优先于档位自带值", async () => {
     modelService.setRunTierTable("root-session", TIERS);
     await service.execute({
-      taskPrompt: "nonpi explicit level",
+      task: "nonpi explicit level",
       slug: "tiers-nonpi-explicit",
       engine: "fake-nonpi",
       model: "fast",
@@ -187,7 +187,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
     // 不播种快照 + agentDir 无全局表 → 生效表 empty → no_tiers：非 pi 路由回退，
     // 原串交引擎 validateModel 裁决（假引擎无翻译/校验面 → 原样到达 run task）。
     await service.execute({
-      taskPrompt: "nonpi shortname no table",
+      task: "nonpi shortname no table",
       slug: "tiers-nonpi-shortname-nt",
       engine: "fake-nonpi",
       model: "mimo-v2.6-pro",
@@ -200,7 +200,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
   it("非 pi 路由：有表未命中短名透传引擎裁决（tier_not_found 不再拒绝，N1）", async () => {
     modelService.setRunTierTable("root-session", TIERS);
     await service.execute({
-      taskPrompt: "nonpi shortname miss",
+      task: "nonpi shortname miss",
       slug: "tiers-nonpi-shortname-miss",
       engine: "fake-nonpi",
       model: "mimo-v2.6-pro",
@@ -219,7 +219,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
     });
     await expect(
       service.execute({
-        taskPrompt: "nonpi invalid table",
+        task: "nonpi invalid table",
         slug: "tiers-nonpi-invalid",
         engine: "fake-nonpi",
         model: "mimo-v2.6-pro",
@@ -232,7 +232,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
   it("非 pi 路由：含 / 具体模型串透传（无表也不劫持）", async () => {
     // 不播种快照：具体串不经表（expandTierRef 透传判据），直进引擎。
     await service.execute({
-      taskPrompt: "nonpi concrete ref",
+      task: "nonpi concrete ref",
       slug: "tiers-nonpi-concrete",
       engine: "fake-nonpi",
       model: "mockllm/mock-fast",
@@ -244,7 +244,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
   it("pi 路由回归：前置展开后 pi 链解析产物一致（壳展开点对具体串透传，防双展开）", async () => {
     modelService.setRunTierTable("root-session", TIERS);
     await service.execute({
-      taskPrompt: "pi tier dispatch",
+      task: "pi tier dispatch",
       slug: "tiers-pi",
       model: "fast",
     });
@@ -264,7 +264,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
     let message = "";
     try {
       await service.execute({
-        taskPrompt: "pi shortname envelope",
+        task: "pi shortname envelope",
         slug: "tiers-pi-shortname",
         model: "mimo-v2.6-pro",
       });
@@ -285,7 +285,7 @@ describe("chat 档位展开前置（B-2 非 pi 路由 + pi 回归）", () => {
     let message = "";
     try {
       await service.execute({
-        taskPrompt: "pi no tiers",
+        task: "pi no tiers",
         slug: "tiers-pi-empty",
         model: "fast",
       });

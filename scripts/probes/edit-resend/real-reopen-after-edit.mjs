@@ -231,7 +231,7 @@ async function runSessionAWithEdit(instance, protocol, page, cwd) {
   // WS 直达编辑重发（runtime 编排：定位 → __taiji_nav__ taiji:edited → 复核 → 内核投递）
   const reply = await protocol.call(
     'session.editAndResend',
-    { sessionId: sid, targetId: oldUserMsg.id, content: `编辑后的消息 ${EDITED_SENTINEL}`, clientUuid: `u-${randomUUID()}` },
+    { sessionId: sid, targetId: oldUserMsg.id, content: `编辑后的消息 ${EDITED_SENTINEL}`, messageId: randomUUID() },
     { timeoutMs: 120_000 },
   )
   if (!reply.edited) throw new Error(`session.editAndResend 未受理: ${JSON.stringify(reply).slice(0, 300)}`)

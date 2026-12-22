@@ -293,7 +293,7 @@ test('T2 实例页页头/DAG 列/未归属行开对话/明细三段与 trace 列
   const { app, run } = await launchWithShapesRun()
   const { page } = app
   try {
-    // 未归属实例由夹具自带（extra 变量名派发 → 绑定器异形拒绑）：骨架 = journal 首帧
+    // 未归属实例由夹具自带（extra 变量名派发 → 绑定器异形拒绑）：骨架 = 运行日志首帧
     // 冻结源码，运行中改写脚本文件不参与骨架，故本 case 不做文件改写。
     // 未归属分组 = details 折叠盒——先点 summary 展开，条目才可见可点
     const overlay = await openOverlayViaTrayRow(page)
@@ -1088,7 +1088,7 @@ test('B8 右栏对话栏打开/切换/关闭矩阵、per-run 独立状态、非�
     await expect(overlay.getByTestId('workflow-instance-page')).toBeVisible({ timeout: 15_000 })
 
     // 打开：展开运行明细（trace 行在明细容器）→ trace 行点击 → 右栏展开 +
-    // 三段式 vid tab（subagent:<mainSid>:<memberRecordId>）
+    // 三段式 vid tab（subagent:<mainSid>:<memberSubagentId>）
     await overlay.getByTestId('instance-detail-toggle').click()
     await expect(overlay.getByTestId('run-detail')).toBeVisible({ timeout: 10_000 })
     const traceRow = overlay.locator('[data-testid^="wf-viz-trace-row-"]').first()
@@ -1110,7 +1110,7 @@ test('B8 右栏对话栏打开/切换/关闭矩阵、per-run 独立状态、非�
       .locator('[data-testid^="agent-tab-"]:not([data-testid^="agent-tab-close-"])')
       .first()
       .getAttribute('data-testid')
-    expect(vid, 'tabId = subagent:<mainSid>:<memberRecordId> 三段式').toContain('subagent:')
+    expect(vid, 'tabId = subagent:<mainSid>:<memberSubagentId> 三段式').toContain('subagent:')
     // meta 条锚（退役抽屉族 wf-viz-agent-meta → agent-meta 迁移后的登记锚）
     await expect(overlay.getByTestId('agent-meta')).toBeVisible()
 

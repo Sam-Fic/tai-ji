@@ -6,12 +6,12 @@
 import { GroupTracker, type TrackedGroupMember } from "../notify/group-tracker.ts";
 import type { MemberEdgeRecord } from "../notify/group-tracker.ts";
 
-/** 边沿记录便捷构造（SubagentSession 判据子集）。 */
+/** 边沿记录便捷构造（SubagentState 判据子集）。 */
 export function edgeRec(over: Partial<MemberEdgeRecord> & { id: string; groupId?: string }): MemberEdgeRecord {
   return {
-    parentRecordId: undefined,
-    executionPhase: "idle",
-    roundIndex: 0,
+    parentSubagentId: undefined,
+    status: "idle",
+    turnIndex: 0,
     reopenGeneration: 0,
     ...over,
   } as MemberEdgeRecord;
@@ -25,7 +25,7 @@ export function makeTracker(entries: unknown[] = [], baseline: string | undefine
   const deliveries: Array<{ groupId: string; delivery: number; notifyId: string; members: readonly TrackedGroupMember[] }> = [];
   let ledgerReads = 0;
   const tracker = new GroupTracker({
-    baselineRecordId: () => baseline,
+    baselineSubagentId: () => baseline,
     readLedgerEntries: () => {
       ledgerReads += 1;
       return entries;
@@ -40,8 +40,8 @@ export function makeTracker(entries: unknown[] = [], baseline: string | undefine
           delivery: request.delivery,
           members: request.members.map((m) => ({
             subagentId: m.id,
-            epoch: m.epoch,
-            round: m.round,
+            reopenGeneration: m.reopenGeneration,
+            turn: m.turn,
             ...(m.stopReason !== undefined ? { stopReason: m.stopReason } : {}),
           })),
         },

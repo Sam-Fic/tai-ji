@@ -61,7 +61,7 @@ export type ProcessEscapeKind = 'uncaught-exception' | 'unhandled-rejection'
  * - **禁止访问 err.stack**——getter 触发 V8 惰性深栈格式化，正是风暴热点；只取
  *   name + message 首行（截断 ≤200 字符）。
  * - **appendFileSync 同步直写**——不走 logger（logger 可能已故障）、不经异步缓冲
- *   队列（进程死亡即丢，crash journal 同理由排除）；整个函数体包 try/catch，任何
+ *   队列（进程死亡即丢，crash log 同理由排除）；整个函数体包 try/catch，任何
  *   读取/写入失败静默吞（在异常处置路径上再抛 = 递归放大）。
  *
  * 文件：logsDir 下 `runtime-uncaught-<date>.log`（runtime- 前缀复用 logger.ts
