@@ -928,6 +928,23 @@ export const PI_EVENT = {
   toolExecutionEnd: 'tool_execution_end',
 } satisfies Record<string, PiEvent['type']>
 
+/** pi message content（parts 数组 / string）→ 纯文本（非 text part 忽略）。
+ *  落点 = infra/pi（pi 内容形态的文本化口径，服务层公共叶子——原驻 session-delivery-registry
+ *  时 event-interpreter 反向 import 它构成新增循环依赖，metrics-gate 红灯；本文件是双方
+ *  共同依赖的叶子层，落此即断环）。消费方：delivery-registry / event-interpreter /
+ *  session-tree-snapshot（transcript 原文查取——marker 提取与归属判据共用同一文本化口径，
+ *  禁双侧手写漂移）。 */
+export function piContentText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  let text = ''
+  for (const part of content) {
+    const p = part as { type?: unknown; text?: unknown }
+    if (p && p.type === 'text' && typeof p.text === 'string') text += p.text
+  }
+  return text
+}
+
 /** Any message that can arrive from pi (response or event). */
 export type PiAnyIncomingMessage =
   | PiResponse

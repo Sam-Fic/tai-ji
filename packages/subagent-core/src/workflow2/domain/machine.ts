@@ -2,7 +2,7 @@
  * WORKFLOW_RUN_MACHINE —— workflow 运行的唯一状态机（workflow-redesign trunk）。
  *
  * design.md「领域模型核心摘要」8 条转移逐条落地：
- *   1. init --run.created--> running（首帧写盘 + 登记 pending；init 是首帧前的
+ *   1. init --run.created--> running（首事件写盘 + 登记 pending；init 是首事件前的
  *      瞬态非持久态，持久态恒以 run.created 事件开场）
  *   2. running --(phase.entered / step.started / step.settled / model.overridden /
  *      run.logged)--> running（自环）
@@ -48,7 +48,7 @@ export const WORKFLOW_RUN_MACHINE = defineStateMachine({
   initial: "init",
   events: WORKFLOW_RUN_EVENTS,
   transitions: [
-    // 1. 首帧创建（startRun 的写盘动作即本转移的执行体）
+    // 1. 首事件创建（startRun 的写盘动作即本转移的执行体）
     { from: "init", on: "run.created", to: "running" },
     // 2. 运行态自环族
     { from: "running", on: "phase.entered", to: "running" },

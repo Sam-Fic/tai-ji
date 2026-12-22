@@ -40,7 +40,7 @@
  *   spawnSource + parentAgentSessionId
  * - U9-W1 watch 开表挂等：marker 通道 watch → handler deferred（wait）路由 → settle
  *   兑现路径经同一写回通道 respond（设计 §4-9）
- * - U9-W2 晚 respond catch-up：watch 到达时 claim 已 fulfilled → 立即快照 respond（D4）
+ * - U9-W2 晚 respond catch-up：watch 到达时 claim 已 settled（无 watch 兑现）→ 立即快照 respond（D4）
  * - U9-W3 fail-closed 静默：watch 查无 claim → 立即 respond 'cancelled'（不携 sessionId，D-4）
  * - U9-D1 死亡收尾：子会话意外退出 → watch 挂等 claim 恰收一条 reason:'exited'
  *   （携 exitCode/stderrTail + deathSeq/fulfillsN），destroy 迟到二次发声幂等（notify-once
@@ -50,6 +50,20 @@
  * 运行：cd packages/runtime && npx vitest run src/__tests__/equivalence/session-manager-full-e2e.test.ts
  * 入口脚本：bash scripts/cw/session-manager-full-e2e.sh（标记行 U9-S1..U9-S5 PASS|FAIL）
  */
+
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
 
 import { describe, it, expect } from 'vitest'
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -210,7 +224,7 @@ function openMarkerChain(): MarkerChain {
     // 用例覆盖，此处只需保证新调用不打断链路。
     getSummary: (id: string) => ({
       id,
-      // 存在性材料（respond 前二次存在性校验的唯一读源）：子会话内存在册——fake 物化
+      // 存在性材料（respond 前二次存在性校验的唯一读源）：子会话内存在册——fake 写入
       // spawnSource/parentAgentSessionId 供断言面，存在性门只判在册（U9-W2 catch-up 快照应答）。
       ...(id === childId ? { spawnSource: 'agent', parentAgentSessionId: PARENT_SESSION_ID } : {}),
     }),
@@ -239,7 +253,7 @@ function openMarkerChain(): MarkerChain {
   // delivery：最小 stub——create 带 prompt（watch 三路径层）时 sendDirect 模拟派发受理。
   // v13.1 D3 注入锚：受理（stub resolve）≠ 注入——injected 锚 = 派发事实回执（registry
   // deliverOne 的 prompt 受理点 → onDispatchAccepted → claims.markInjected，notify-claims
-  // 状态机 armed─markInjected─▶injected）。mock 层复刻该回执点：envelope 携债权 meta 即锚定。
+  // dispatched 事实位置位）。mock 层复刻该回执点：envelope 携债权 meta 即锚定。
   // send action 不被驱动；真实排队链路由 session-manager-send-queue.test.ts 覆盖。
   const responds: RecordedRespond[] = []
   const handler = new SessionManagerHandler({
@@ -329,7 +343,7 @@ interface WatchChain extends MarkerChain {
 }
 
 /**
- * watch 三路径共用前置：create 携 prompt 全链（mock 层）→ 债权面核验（claim injected /
+ * watch 三路径共用前置：create 携 prompt 全链（mock 层）→ 债权面核验（claim dispatched /
  * lifetime armed）→ 按 extension onResult 同款构造 claim watch 开表事件（刻意不喂入——
  * 各用例自行控制喂入时机以构造 deferred / catch-up / fail-closed 三分支）。
  * 任一步失败先收尾（cleanup）再抛，防记录集/临时目录泄漏。
@@ -346,9 +360,10 @@ async function openClaimWatchChain(): Promise<WatchChain> {
     const lifetimeNotifyId = payload.lifetimeNotifyId
     if (typeof lifetimeNotifyId !== 'string') throw new Error(`create result missing lifetimeNotifyId: ${JSON.stringify(payload)}`)
 
-    // 债权面核验：claim = armed → injected（create 路径 sendDirect 受理回执锚，D2）；
-    // lifetime = armed（死亡载体健康稳态）；watch 尚未喂入 → 槽未登记
-    expect(chain.claims.getClaim(chain.parentSessionId, claimNotifyId)?.state, 'claim 应为 injected（sendDirect 受理回执锚）').toBe('injected')
+    // 债权面核验：markInjected = dispatched 事实位（create 路径 sendDirect 受理回执锚，
+    // D2；state 值域 armed/settled/aborted，injected 不再是状态值）；lifetime = armed
+    // （死亡载体健康稳态）；watch 尚未喂入 → 槽未登记
+    expect(chain.claims.getClaim(chain.parentSessionId, claimNotifyId)?.dispatched, 'claim 应已 markInjected（sendDirect 受理回执锚 → dispatched）').toBe(true)
     expect(chain.claims.getClaim(chain.parentSessionId, lifetimeNotifyId)?.state, 'lifetime 应为 armed').toBe('armed')
     expect(chain.claims.getClaim(chain.parentSessionId, claimNotifyId)?.watchId, '开表前 claim 尚无 watch 槽').toBeUndefined()
 
@@ -428,7 +443,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
   })
 
   // ── watch 桥三路径（设计 §4 场景 9 / D2 watch 路由三分支 / D4 兑现锚与 catch-up）────
-  // 三用例共用前置 = openClaimWatchChain（create 携 prompt → claim injected + 测试按
+  // 三用例共用前置 = openClaimWatchChain（create 携 prompt → claim dispatched + 测试按
   // extension onResult 同款构造 claim watch 开表事件，事件刻意不喂，各用例自控喂入时机）。
   // 偏离登记（按 §4-9「handler 真实通道集成」意图的最小可达形态）：
   //   ① 入站 watch 与出站 respond 均走真实通道（translate → interpreter → handler →
@@ -453,10 +468,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
       await feedWatchDeferring(w)
       expect(w.claims.getClaim(w.parentSessionId, w.claimNotifyId)?.watchId, 'wait 路由应登记 watch 槽').toBe(w.watchRequestId)
 
-      // 2. 后续 settle 兑现：injected → fulfilled + 经同一写回通道 respond
+      // 2. 后续 settle 兑现：dispatched claim → settled + 经同一写回通道 respond
       //（与组合根 index.ts settle 兑现路径同函数同序；mock 层无子会话 → 测试直调，见上方偏离登记）
       const batch = w.claims.settle(w.childId, 'done')
-      expect(batch.targets, '已挂 watch 的 injected claim 应进 respond 批').toHaveLength(1)
+      expect(batch.targets, '已挂 watch 的 dispatched claim 应进 respond 批').toHaveLength(1)
       deliverRespondTargets(w.claims, batch.targets, w.handler.watchRespond)
 
       expectSingleWatchRespond(w, { reason: 'completed', sessionId: w.childId, settleSeq: 1, fulfillsN: 1 }, 'settle 后应恰有一条经真实通道回写的 respond')
@@ -467,13 +482,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager full e2e faux 层�
     }
   })
 
-  it('U9-W2 晚 respond catch-up：watch 到达时 claim 已 fulfilled → 立即快照 respond', async () => {
+  it('U9-W2 晚 respond catch-up：watch 到达时 claim 已 settled（无 watch 兑现）→ 立即快照 respond', async () => {
     const w = await openClaimWatchChain()
     try {
-      // 1. watch 尚未喂入前先兑现（fulfilled-no-watch：settle 零 respond 批，D4 锚先行）
+      // 1. watch 尚未喂入前先兑现（settled-no-watch：settle 零 respond 批，D4 锚先行）
       const batch = w.claims.settle(w.childId, 'error')
       expect(batch.targets, '兑现时 watch 未挂 → 零 respond 批').toHaveLength(0)
-      expect(w.claims.getClaim(w.parentSessionId, w.claimNotifyId)?.state).toBe('fulfilled')
+      expect(w.claims.getClaim(w.parentSessionId, w.claimNotifyId)?.state).toBe('settled')
 
       // 2. 晚达 watch → 立即快照 respond（catch-up 分支，本次 handle 内收尾）
       await w.feed(w.watchEvent)
@@ -1204,6 +1219,7 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => null,
+      outboxStore: memOutboxStore(),
       // notify-once D2 受理回执（组合根同款接线——send 受理即 markInjected）
       onSettledMessage: (_sid, msg, outcome) => {
         const notifyId = typeof msg.meta?.notifyId === 'string' ? msg.meta.notifyId : undefined
@@ -1218,10 +1234,16 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
     const responds: RecordedRespond[] = []
     // SFI-C01 的写失败注入旗标（恰一次；由产物 armRespondWriteFailure 置位）
     let failNextWatchRespond = false
+    // undelivered 计数替身：生产读侧 = countUndeliveredFromDeliveryLog（发起方投递日志）；
+    // 本链发起方未装 delivery-port 扩展（无投递日志行，计数恒 0 = 结构性假绿源），以
+    // 「respond 写失败次数」作链路等价事实（每 turn 恰一条 watch respond；计数器本体由
+    // session-manager-handler.test.ts 的 readUndelivered 读侧注入用例承载）
+    let respondWriteFailures = 0
     const handler = new SessionManagerHandler({
       sessionService,
       delivery: registry,
       claims,
+      readUndelivered: () => respondWriteFailures,
       ...(archiveEntries.length > 0
         ? { archiveService: { archiveRoot: tmpdir(), listArchiveEntries: () => archiveEntries } as unknown as ArchiveService }
         : {}),
@@ -1234,6 +1256,7 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
             // watch respond 词形判据（payload 含 reason 键；工具结果通道无该键）
             if (typeof parsed === 'object' && parsed !== null && 'reason' in parsed) {
               failNextWatchRespond = false
+              respondWriteFailures += 1
               return false
             }
           } catch {

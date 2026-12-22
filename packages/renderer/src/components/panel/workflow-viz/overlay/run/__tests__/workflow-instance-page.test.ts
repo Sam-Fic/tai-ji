@@ -3,7 +3,7 @@
  * 生命周期（setActiveWorkflowRun/loadWorkflowRunEvents/releaseActiveWorkflowRun，切 run
  * 释放/卸载释放）、DAG 骨架消费（seam-D mock：runDagStateOf → props）、elapsed tick
  * status 门控、明细开关写 core workspace、实例钻取守卫三档（pending / 双缺失 /
- * memberRecordId 未建立 → toast；可达 → core openAgentTab）。子组件与两条并行接缝
+ * memberSubagentId 未建立 → toast；可达 → core openAgentTab）。子组件与两条并行接缝
  * （seam-D 控制器、seam-M RunModelControls）全部 stub。零真实 fs/进程/网络。
  *
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/run/__tests__/workflow-instance-page.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
@@ -253,12 +253,12 @@ describe('WorkflowInstancePage', () => {
     wrapper.unmount()
   })
 
-  it('钻取守卫三档：pending / 双缺失 / memberRecordId 未建立 toast；可达开 core tab', async () => {
+  it('钻取守卫三档：pending / 双缺失 / memberSubagentId 未建立 toast；可达开 core tab', async () => {
     const calls = [
-      makeCall({ id: 0, status: 'pending', sessionId: undefined, memberRecordId: undefined }),
-      makeCall({ id: 1, status: 'done', sessionId: undefined, memberRecordId: undefined }),
-      makeCall({ id: 2, status: 'done', sessionId: 'acs-2', memberRecordId: undefined }),
-      makeCall({ id: 3, status: 'done', sessionId: undefined, memberRecordId: 'rec-3' }),
+      makeCall({ id: 0, status: 'pending', sessionId: undefined, memberSubagentId: undefined }),
+      makeCall({ id: 1, status: 'done', sessionId: undefined, memberSubagentId: undefined }),
+      makeCall({ id: 2, status: 'done', sessionId: 'acs-2', memberSubagentId: undefined }),
+      makeCall({ id: 3, status: 'done', sessionId: undefined, memberSubagentId: 'rec-3' }),
     ]
     const { wrapper } = await mountPage({ runOverrides: { agentCalls: calls } })
     const dag = wrapper.findComponent(DagStub)
@@ -283,7 +283,7 @@ describe('WorkflowInstancePage', () => {
   })
 
   it('明细 trace 行联动：Detail 上抛 openAgent 走同一钻取单点', async () => {
-    const call = makeCall({ id: 3, status: 'done', sessionId: undefined, memberRecordId: 'rec-3' })
+    const call = makeCall({ id: 3, status: 'done', sessionId: undefined, memberSubagentId: 'rec-3' })
     const { wrapper } = await mountPage({ runOverrides: { agentCalls: [call] } })
     wrapper.findComponent(DetailStub).vm.$emit('openAgent', call)
     await flushPromises()

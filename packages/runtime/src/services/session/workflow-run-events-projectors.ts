@@ -2,7 +2,7 @@
  * workflow 事件流条目的单字段截断原语（自 workflow-run-events-reader 拆出的共享层；
  * workflow2 事件投影 workflow2-events-entry 消费）。纯函数零 IO。
  *
- * （旧 record 事件 → WorkflowRunEventEntry 的逐成员投影族 projectRunEventEntry 已随
+ * （旧子代理事件 → WorkflowRunEventEntry 的逐成员投影族 projectRunEventEntry 已随
  * E28 旧读臂拆除退役——现行唯一事件投影 = workflow2-events-entry。）
  */
 import {

@@ -220,15 +220,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   let tmpDir: string
   let savedDataDir: string | undefined
 
-  /** 动态 import（vi.resetModules 后与 initCrashJournal 同一模块注册表）。 */
+  /** 动态 import（vi.resetModules 后与 initCrashLog 同一模块注册表）。 */
   async function loadHandler() {
     return await import('../renderer-log-handler.js')
   }
 
-  /** 读取 crashes/main.jsonl 登记清单行（main writer 经 initCrashJournal 注入本目录）。 */
-  function readJournalLines(): Array<Record<string, unknown>> {
+  /** 读取 crashes/main.jsonl 登记清单行（main writer 经 initCrashLog 注入本目录）。 */
+  function readRunLogLines(): Array<Record<string, unknown>> {
     const file = join(tmpDir, 'logs', 'crashes', 'main.jsonl')
-    expect(existsSync(file), `crash journal should exist at ${file}`).toBe(true)
+    expect(existsSync(file), `crash log should exist at ${file}`).toBe(true)
     return readFileSync(file, 'utf-8')
       .split('\n')
       .filter((l) => l.length > 0)
@@ -242,8 +242,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     savedDataDir = process.env.TAIJI_AGENT_DATA_DIR
     process.env.TAIJI_AGENT_DATA_DIR = tmpDir
     // 登记清单单例 init（与 loadHandler 同一模块注册表——vi.resetModules 后重新 import）
-    const { initCrashJournal } = await import('../crash-journal.js')
-    initCrashJournal({ dir: join(tmpDir, 'logs', 'crashes') })
+    const { initCrashLog } = await import('../crash-log.js')
+    initCrashLog({ dir: join(tmpDir, 'logs', 'crashes') })
   })
 
   afterEach(() => {
@@ -266,16 +266,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const { handleRendererLogReport } = await loadHandler()
     handleRendererLogReport(makeEvent(), makeGuardPayload())
 
-    const journal = readJournalLines()
-    expect(journal).toHaveLength(1)
-    expect(journal[0]).toMatchObject({
+    const crashLog = readRunLogLines()
+    expect(crashLog).toHaveLength(1)
+    expect(crashLog[0]).toMatchObject({
       layer: 'renderer',
       event: 'inbound-frame-dropped',
       sessionId: 'sess-guard',
       reason: 'over-size-limit',
     })
-    expect(String(journal[0].detailDigest)).toContain('42000001')
-    expect(typeof journal[0].ts).toBe('string')
+    expect(String(crashLog[0].detailDigest)).toContain('42000001')
+    expect(typeof crashLog[0].ts).toBe('string')
 
     // renderer-error 主路径不受登记清单分支影响（照写）
     expect(readErrorLines(tmpDir)).toHaveLength(1)
@@ -287,10 +287,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     for (let i = 1; i <= 4; i++) {
       handleRendererLogReport(makeEvent(), makeGuardPayload({ message: `dropped-${i}` }))
     }
-    const journal = readJournalLines()
-    expect(journal).toHaveLength(4)
-    expect(journal.every((l) => l.event === 'inbound-frame-dropped' && l.layer === 'renderer')).toBe(true)
-    expect(journal.map((l) => l.detailDigest)).toEqual([
+    const crashLog = readRunLogLines()
+    expect(crashLog).toHaveLength(4)
+    expect(crashLog.every((l) => l.event === 'inbound-frame-dropped' && l.layer === 'renderer')).toBe(true)
+    expect(crashLog.map((l) => l.detailDigest)).toEqual([
       expect.stringContaining('dropped-1'),
       expect.stringContaining('dropped-2'),
       expect.stringContaining('dropped-3'),
@@ -303,13 +303,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     for (let i = 0; i < 100; i++) handleRendererLogReport(makeEvent(), makeGuardPayload({ message: `g-${i}` }))
     handleRendererLogReport(makeEvent(), makePayload({ message: 'plain-error-over-quota' })) // 第 101 条：配额已被丢帧上报占满
 
-    expect(readJournalLines()).toHaveLength(100) // 登记清单与 renderer-error 同受一限流门
+    expect(readRunLogLines()).toHaveLength(100) // 登记清单与 renderer-error 同受一限流门
     expect(readErrorLines(tmpDir)).toHaveLength(100)
     expect(readErrorLines(tmpDir).some((l) => l.message === 'plain-error-over-quota')).toBe(false)
 
     // 窗口翻转后恢复写入（限流语义本身不因登记清单分支改变）
     vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 61_000 })
     handleRendererLogReport(makeEvent(), makeGuardPayload({ message: 'g-next-window' }))
-    expect(readJournalLines()).toHaveLength(101)
+    expect(readRunLogLines()).toHaveLength(101)
   })
 })

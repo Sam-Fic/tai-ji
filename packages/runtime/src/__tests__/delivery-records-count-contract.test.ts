@@ -67,7 +67,7 @@ describe("AB-01 跨包键空间契约：runtime 写侧 sessionId 键 ↔ 扩展�
     });
     expect(countUnsettledDeliveriesFor(SESSION_ID)).toBe(1);
     // record.id 键空间（sa- 族）在磁盘上无 runtime 写入的文件：读侧返回真实空态 0。
-    // 调用侧（record-lifecycle）若回退 record.id 键，close 回执会从 pending:1 退化为
+    // 调用侧（subagent-lifecycle）若回退 record.id 键，close 回执会从 pending:1 退化为
     // pending:0 / 省略——本断言钉住两个键空间互不可见。
     expect(countUnsettledDeliveriesFor(RECORD_ID)).toBe(0);
   });

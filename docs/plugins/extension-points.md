@@ -200,7 +200,7 @@ Renderer 层是三处里**最成熟也最不平衡**的：容器机制（挂载�
 | P26 | `SESSION_MANAGER_MARKER` | `pi-session-manager` | runtime 内部消费 | `缺失` 无降级 |
 | P27 | `CANVAS_MARKER` | `pi-canvas` | runtime 画布服务 | `缺失` 无降级 |
 | P28 | `SUBAGENT_INFLIGHT_MARKER` | `pi-subagent-workflow` | 镜像 + ack，不广播 | `缺失` |
-| P29 | `SUBAGENT_JOURNAL_MARKER` | `pi-subagent-workflow` | journal 路由 | `缺失` |
+| P29 | `SUBAGENT_LOG_MARKER` | `pi-subagent-workflow` | 运行日志 路由 | `缺失` |
 
 **新增 marker 的三件套**（缺一即静默降级成乱码对话框）：协议包常量 + runtime 表/分支登记 + 前端消费方。
 

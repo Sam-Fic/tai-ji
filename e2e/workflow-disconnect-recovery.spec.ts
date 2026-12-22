@@ -16,7 +16,7 @@
  *
  * 通过标准（设计 A2）：
  * - 断连窗口真实：spec WS 关闭时 run 仍在途（JSONL 末条 workflow-record 非 done）；
- * - 断连期间 run 完成：主 session JSONL 终态 done 落盘（权威 record，无需任何 WS 观察者）；
+ * - 断连期间 run 完成：主 session JSONL 终态 done 落盘（权威子代理，无需任何 WS 观察者）；
  * - 恢复来源①（stateSnapshot 回放帧）：重连 re-subscribe 的 reply.stateSnapshot 携带
  *   该 run 的 session.workflowUpdate done last-value 帧（message-bus 既有机制：
  *   state topic 写快照、subscribe 回放，断连期消息丢弃不碍快照写入）；
@@ -117,7 +117,7 @@ async function pollRunningRunId(
   return runId
 }
 
-/** 断连期间 run 完成：轮询主 session JSONL 权威 record 至 done，返回首见时刻（超时 0）。 */
+/** 断连期间 run 完成：轮询主 session JSONL 权威子代理至 done，返回首见时刻（超时 0）。 */
 async function waitForDoneRecordAt(
   sessionFile: string,
   runId: string,
@@ -252,7 +252,7 @@ test('A2: WS 断开期间 run 完成 → 重连后 stateSnapshot 回放/主动�
     listen1.ws.close()
     console.log(`[A2] spec WS 已断连（runId=${runId}，run 在途中）`)
 
-    // ── 断连期间 run 完成：权威 record 落盘，无需任何 WS 观察者 ──
+    // ── 断连期间 run 完成：权威子代理落盘，无需任何 WS 观察者 ──
     const tDoneRecord = await waitForDoneRecordAt(sessionFile!, runId, 150_000)
     expect(tDoneRecord, '断连期间 run 应完成（主 session JSONL 终态 done）').not.toBe(0)
 

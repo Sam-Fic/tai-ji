@@ -16,7 +16,7 @@
  * ④ 探针调用 verify-taiji runner 跑 p0-subagent-workflow-dispatch、
  *   p0-workflow-partial-and-notify-edge、p0-notify-two-domain-payload-tiers、
  *   p0-projection-cold-fold-parity，四个 verdict 均 pass；mock-llm-workflow 探针同步
- *   通过且证据含新 journal；全部零 .record.jsonl 读取。
+ *   通过且证据含新运行日志；全部零 .record.jsonl 读取。
  *
  * 运行：node scripts/probes/workflow-redesign/b17-skill-assets-migration.mjs（exit 0 + B17_PASS）
  */
@@ -40,14 +40,14 @@ const EFW = join(HOME, ".pi", "agent", "workflows", "execute-full-workflow.js");
 const CANARY = join(SKILL, "fixtures", "workflows", "fanout-canary.workflow.js");
 const PARTIAL = join(SKILL, "fixtures", "workflows", "fanout-partial.workflow.js");
 
-const JOURNAL_FILES = [
+const RUN_LOG_FILES = [
   join(SKILL, "scenarios", "p0-subagent-workflow-dispatch.mjs"),
   join(SKILL, "scenarios", "p0-workflow-partial-and-notify-edge.mjs"),
   join(SKILL, "scenarios", "p0-notify-two-domain-payload-tiers.mjs"),
   join(SKILL, "scenarios", "p0-projection-cold-fold-parity.mjs"),
   join(SKILL, "scripts", "probes", "mock-llm-workflow.mjs"),
 ];
-const RUNNER_SCENARIOS = JOURNAL_FILES.slice(0, 4);
+const RUNNER_SCENARIOS = RUN_LOG_FILES.slice(0, 4);
 
 // ── 共享工具 ─────────────────────────────────────────────────────────────────
 
@@ -267,7 +267,7 @@ function checkExecuteFullWorkflow() {
   }
 }
 
-// ── ③ 两夹具沙箱实跑 + journal 读侧静态断言 ────────────────────────────────
+// ── ③ 两夹具沙箱实跑 + 运行日志读侧静态断言 ────────────────────────────────
 
 // 8 宿主注入物实参表（$ARGS/$CTX/agent/phase/log/signal/require/branch）
 const sandboxHosts = (args, agent) => [args, {}, agent, () => {}, () => {}, undefined, NO_REQUIRE, PASSTHROUGH_BRANCH];
@@ -365,14 +365,14 @@ async function checkFixtures() {
   await runPartialSandbox();
 }
 
-/** journal 读侧静态断言：.record.jsonl 仅以排除过滤形态出现；新词表锚点在场；语法可编译。 */
-function checkJournalReaders() {
+/** 运行日志读侧静态断言：.record.jsonl 仅以排除过滤形态出现；新词表锚点在场；语法可编译。 */
+function checkRunLogReaders() {
   const expectations = [
-    { file: JOURNAL_FILES[0], stepSettled: true, runSettled: false, canary: "WF_CANARY_PREFIX" },
-    { file: JOURNAL_FILES[1], stepSettled: true, runSettled: true, canary: "PARTIAL_OK_CANARY" },
-    { file: JOURNAL_FILES[2], stepSettled: false, runSettled: true, canary: null },
-    { file: JOURNAL_FILES[3], stepSettled: false, runSettled: true, canary: null },
-    { file: JOURNAL_FILES[4], stepSettled: true, runSettled: false, canary: "CANARY_PREFIX" },
+    { file: RUN_LOG_FILES[0], stepSettled: true, runSettled: false, canary: "WF_CANARY_PREFIX" },
+    { file: RUN_LOG_FILES[1], stepSettled: true, runSettled: true, canary: "PARTIAL_OK_CANARY" },
+    { file: RUN_LOG_FILES[2], stepSettled: false, runSettled: true, canary: null },
+    { file: RUN_LOG_FILES[3], stepSettled: false, runSettled: true, canary: null },
+    { file: RUN_LOG_FILES[4], stepSettled: true, runSettled: false, canary: "CANARY_PREFIX" },
   ];
   for (const exp of expectations) {
     const src = readFileSync(exp.file, "utf8");
@@ -410,7 +410,7 @@ function runVerifyScenario(scenario, artifactsRoot) {
   return { res, verdict, artifactsDir };
 }
 
-/** 逐剧本 runner 检查：verdict/exit 判定 + 失败归因 + journal 附件证据面。 */
+/** 逐剧本 runner 检查：verdict/exit 判定 + 失败归因 + 运行日志附件证据面。 */
 function checkRunnerScenario(scenario, artifactsRoot, failedScenarios) {
   const name = scenario.split("/").pop();
   const { res, verdict, artifactsDir } = runVerifyScenario(scenario, artifactsRoot);
@@ -420,12 +420,12 @@ function checkRunnerScenario(scenario, artifactsRoot, failedScenarios) {
     failedScenarios.push(name);
     fact(`④ ${name} 失败归因`, scenarioFailureReport(artifactsDir, res));
   }
-  // 证据含新 journal：canary 两剧本（dispatch/partial）的证据树内存在 workflow-journal*.txt
+  // 证据含新运行日志：canary 两剧本（dispatch/partial）的证据树内存在 workflow-run-log*.txt
   // 附件（附件落 runDir = artifactsDir/<runId>/<scenario>/，递归找；notify/cold-fold 以
   // run.settled 事件断言，无该附件形态）。
-  const journalEvidence = collectJournalEvidence(artifactsDir);
-  const needsJournalEvidence = scenario.includes("p0-subagent-workflow-dispatch") || scenario.includes("p0-workflow-partial-and-notify-edge");
-  obs(`④ ${name} 证据含新 journal 附件`, !needsJournalEvidence || journalEvidence.length > 0, journalEvidence.join(",") || "(无附件)（该剧本不以 journal 附件为证据面）");
+  const runLogEvidence = collectRunLogEvidence(artifactsDir);
+  const needsRunLogEvidence = scenario.includes("p0-subagent-workflow-dispatch") || scenario.includes("p0-workflow-partial-and-notify-edge");
+  obs(`④ ${name} 证据含新运行日志附件`, !needsRunLogEvidence || runLogEvidence.length > 0, runLogEvidence.join(",") || "(无附件)（该剧本不以运行日志附件为证据面）");
 }
 
 /** 失败剧本的归因文本（report.md 优先，退回 stdout/stderr 尾段）。 */
@@ -434,8 +434,8 @@ function scenarioFailureReport(artifactsDir, res) {
   return report.slice(0, 3000) || res.stdout?.slice(-2000) || res.stderr?.slice(-2000) || "(无输出)";
 }
 
-/** 证据树内 workflow-journal* 附件（深 4 层；目录不可读按空处理）。 */
-function collectJournalEvidence(artifactsDir) {
+/** 证据树内 workflow-run-log* 附件（深 4 层；目录不可读按空处理）。 */
+function collectRunLogEvidence(artifactsDir) {
   const hits = [];
   const walk = (dir, depth) => {
     if (depth > 4) return;
@@ -444,16 +444,16 @@ function collectJournalEvidence(artifactsDir) {
     for (const e of entries) {
       const full = join(dir, e.name);
       if (e.isDirectory()) walk(full, depth + 1);
-      else if (e.name.startsWith("workflow-journal")) hits.push(full);
+      else if (e.name.startsWith("workflow-run-log")) hits.push(full);
     }
   };
   walk(artifactsDir, 0);
   return hits;
 }
 
-/** mock-llm-workflow 探针：conclusion=mock-workflow-reachable + 证据含新 journal。 */
+/** mock-llm-workflow 探针：conclusion=mock-workflow-reachable + 证据含新运行日志。 */
 function runMockWorkflowProbe() {
-  const res = spawnSync(process.execPath, [JOURNAL_FILES[4], "--repo", repo, "--timeout-ms", "150000"], {
+  const res = spawnSync(process.execPath, [RUN_LOG_FILES[4], "--repo", repo, "--timeout-ms", "150000"], {
     cwd: repo,
     encoding: "utf8",
     timeout: 360_000,
@@ -462,11 +462,11 @@ function runMockWorkflowProbe() {
   const probeJson = mockProbeJsonOf(res);
   const reachable = probeJson?.conclusion === "mock-workflow-reachable";
   obs("④ mock-llm-workflow 探针通过（mock-workflow-reachable）", reachable && res.status === 0, `conclusion=${probeJson?.conclusion ?? "<missing>"} exit=${res.status} reason=${String(probeJson?.reason ?? "").slice(0, 200)}`);
-  const probeJournal = mockProbeJournalFiles(probeJson);
-  const journalHasCanary = probeJournal.some((f) => {
+  const probeRunLog = mockProbeRunLogFiles(probeJson);
+  const runLogHasCanary = probeRunLog.some((f) => {
     try { return readFileSync(join(probeJson.evidenceDir, f), "utf8").includes("FANOUT_MEMBER_STEP_0_CANARY"); } catch { return false; }
   });
-  obs("④ mock 探针证据含新 journal（workflow-journal 附件 + canary 在场）", probeJournal.length > 0 && journalHasCanary, probeJournal.join(",") || "(无附件)");
+  obs("④ mock 探针证据含新运行日志（workflow-run-log 附件 + canary 在场）", probeRunLog.length > 0 && runLogHasCanary, probeRunLog.join(",") || "(无附件)");
 }
 
 /** mock 探针 stdout 末行 JSON（非 JSON 形态 → null）。 */
@@ -478,11 +478,11 @@ function mockProbeJsonOf(res) {
   return null;
 }
 
-/** mock 探针证据目录内 workflow-journal* 文件名（目录缺失 → 空表）。 */
-function mockProbeJournalFiles(probeJson) {
+/** mock 探针证据目录内 workflow-run-log* 文件名（目录缺失 → 空表）。 */
+function mockProbeRunLogFiles(probeJson) {
   const dir = probeJson?.evidenceDir;
   if (typeof dir !== "string" || !existsSync(dir)) return [];
-  return readdirSync(dir).filter((f) => f.startsWith("workflow-journal"));
+  return readdirSync(dir).filter((f) => f.startsWith("workflow-run-log"));
 }
 
 async function checkRealDevice() {
@@ -502,7 +502,7 @@ try {
   checkDesignCodeSyncLoop();
   checkExecuteFullWorkflow();
   await checkFixtures();
-  checkJournalReaders();
+  checkRunLogReaders();
   const failedScenarios = await checkRealDevice();
   if (failedScenarios.length === 0) {
     process.stdout.write(`${LABEL}_PASS\n`);

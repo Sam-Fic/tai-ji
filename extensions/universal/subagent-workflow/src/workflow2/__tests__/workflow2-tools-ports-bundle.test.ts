@@ -15,7 +15,7 @@
 // ── 域 A3（engine-assembly-ports）：assembleWorkflow2 构造的 Workflow2EnginePorts ──
 // dispatchStep（Service 缺席 fail-closed / 结果映射）/ findRunningMembers / assertModelAvailable /
 // registerPending·unregisterPending（pi 事件通道 + best-effort 兜底）/ deliverSettlement
-// （delivery-port 三态 × 重提阶梯）/ onJournalEvent（订阅扇出隔离）/ log 端口三臂。
+// （delivery-port 三态 × 重提阶梯）/ onRunLogEvent（订阅扇出隔离）/ log 端口三臂。
 // 端口对象经引擎实例的 ports 字段取用（构造注入面；取用带运行时形状守卫）。
 // 双 Service 经 setSubagentService/setModelConfigService 单例槽注入，delivery-port 经
 // bindDeliveryPort/_resetDeliveryPortForTest 绑定。
@@ -25,7 +25,7 @@
 // （service_unavailable / AgentResult 映射 / 托盘钩子 finally）、assertModelAvailable 目录拒、
 // registerPending·unregisterPending（pi.events.emit 通道 + 缺席/抛错留痕）、deliverSettlement
 // （delivery-port 假句柄：缺席跳过 / accepted 载荷形状 / rejected 单次重提回落 wf-done:<runId>）、
-// onJournalEvent 扇出隔离。端口经 CapturingEngine 子类捕获构造入参取用（同一 ports 引用）；
+// onRunLogEvent 扇出隔离。端口经 CapturingEngine 子类捕获构造入参取用（同一 ports 引用）；
 // delivery-port 假句柄经 hoisted deliveryPort 槽注入（hybrid mock：未注入时透明委托真实端口）。
 //
 // ── 域 A5（tray-widget，原 12-16 tray-widget.test.ts）：workflow2 托盘 widget 推送出口 ──
@@ -78,7 +78,7 @@ vi.mock("@zhushanwen/subagent-core/workflow2", async (importOriginal) => {
 import { GLOBAL_SLOT_KEYS, setModelConfigService, setSubagentService, type AgentResult } from "@zhushanwen/subagent-core";
 import {
 	PENDING_REGISTER_ENTRY_TYPE,
-	PENDING_REVIVE_EPOCH_KEY,
+	PENDING_RESUMED_KEY,
 	PENDING_UNREGISTER_ENTRY_TYPE,
 } from "@zhushanwen/extension-protocol";
 import { Workflow2Error, type StepDispatchResult, type Workflow2EnginePorts } from "@zhushanwen/subagent-core/workflow2";
@@ -87,12 +87,12 @@ import { _resetWorkflow2AssemblyForTest, processSlot } from "../assembly-slot.ts
 import { registerWorkflowControlTool, registerWorkflowRunTool } from "../tools.ts";
 import {
 	assembleWorkflow2,
-	bindRootSessionId,
+	bindMainSessionId,
 	bindWorkflow2Factory,
 	getWorkflow2Assembly,
-	requireRootSessionId,
+	requireMainSessionId,
 	setWorkflow2HostHooks,
-	subscribeWorkflow2JournalEvents,
+	subscribeWorkflow2RunLogEvents,
 	toDispatchResult,
 } from "../engine-assembly.ts";
 import {
@@ -126,7 +126,7 @@ type ExecuteFn = (
 /** 可观测 fake 引擎（域 A1 只消费这六个方法；其余不进 fake 面）。 */
 function fakeEngine(overrides: Record<string, unknown> = {}): Record<string, unknown> {
 	return {
-		startRun: vi.fn(async () => ({ runId: RUN_ID, workflowName: "demo", journalPath: "/tmp/journal.jsonl" })),
+		startRun: vi.fn(async () => ({ runId: RUN_ID, workflowName: "demo", runLogPath: "/tmp/run-log.jsonl" })),
 		listSummaries: vi.fn(() => [] as unknown[]),
 		statusView: vi.fn(() => ({ summary: demoSummary(), steps: [] as unknown[] })),
 		abortRun: vi.fn(async () => {}),
@@ -142,7 +142,7 @@ function demoSummary(overrides: Record<string, unknown> = {}): Record<string, un
 		lifecycle: "running",
 		elapsedMs: 1200,
 		usage: { input: 5, output: 7, totalTokens: 12 },
-		journalPath: "/tmp/journal.jsonl",
+		runLogPath: "/tmp/run-log.jsonl",
 		...overrides,
 	};
 }
@@ -155,7 +155,7 @@ function captureExecutes(engine: Record<string, unknown>): Record<string, Execut
 			tools.set(tool.name, tool);
 		},
 	} as unknown as ExtensionAPI;
-	processSlot().assembly = { engine: engine as never, rootSessionId: TOOLS_SID };
+	processSlot().assembly = { engine: engine as never, mainSessionId: TOOLS_SID };
 	registerWorkflowRunTool(pi);
 	registerWorkflowControlTool(pi);
 	const out: Record<string, ExecuteFn> = {};
@@ -216,7 +216,7 @@ function fakePi(overrides: Record<string, unknown> = {}): ExtensionAPI {
 	} as unknown as ExtensionAPI;
 }
 
-function portsBindCtx(): Parameters<typeof bindRootSessionId>[1] {
+function portsBindCtx(): Parameters<typeof bindMainSessionId>[1] {
 	return { sessionManager: { getSessionId: () => PORTS_SID } } as never;
 }
 
@@ -228,7 +228,7 @@ function createPortHost(appendEntryImpl: () => void = () => {}): DeliveryPortHos
 	return {
 		appendEntry: vi.fn(appendEntryImpl),
 		readSessionEntries: () => [],
-		isIdle: () => true,
+		sessionId: () => "test-session",
 		sendMessage: vi.fn(),
 		onMessageEnd: vi.fn(() => () => {}),
 		onAgentSettled: vi.fn(() => () => {}),
@@ -279,7 +279,7 @@ describe("workflow_run execute", () => {
 
 		expect(engine.startRun).toHaveBeenCalledTimes(1);
 		expect(engine.startRun).toHaveBeenCalledWith({
-			rootSessionId: TOOLS_SID,
+			mainSessionId: TOOLS_SID,
 			scriptPath: "/abs/path/review.js",
 			args: { a: 1 },
 			slug: "nightly",
@@ -293,7 +293,7 @@ describe("workflow_run execute", () => {
 			name: "demo",
 			runId: RUN_ID,
 			status: "running",
-			stateFile: "/tmp/journal.jsonl",
+			stateFile: "/tmp/run-log.jsonl",
 		});
 	});
 
@@ -464,7 +464,7 @@ describe("workflow_control execute — abort / resume", () => {
 			noopCtx,
 		);
 		expect(engine.resumeRun).toHaveBeenCalledWith({
-			rootSessionId: TOOLS_SID,
+			mainSessionId: TOOLS_SID,
 			runId: RUN_ID,
 			args: { a: 1 },
 			model: "p/m",
@@ -603,19 +603,19 @@ describe("assertModelAvailable — 模型目录校验", () => {
 });
 
 describe("registerPending / unregisterPending — pending 通知协议通道", () => {
-	it("register：events.emit + type workflow + reviveEpoch 标记条件展开", () => {
+	it("register：events.emit + type workflow + resumed 标记条件展开", () => {
 		const pi = fakePi();
 		const engine = assembleWorkflow2(pi);
 		bindWorkflow2Factory(pi, engine);
 		const ports = portsOf(engine);
-		ports.registerPending!({ id: RUN_ID, name: "demo", reviveEpoch: true });
+		ports.registerPending!({ id: RUN_ID, name: "demo", resumed: true });
 		ports.registerPending!({ id: "wf2-1797174960000-b2c3d4e5f6a1", name: "other" });
 		const emit = (pi.events as { emit: ReturnType<typeof vi.fn> }).emit;
 		expect(emit).toHaveBeenNthCalledWith(1, PENDING_REGISTER_ENTRY_TYPE, {
 			id: RUN_ID,
 			type: "workflow",
 			name: "demo",
-			[PENDING_REVIVE_EPOCH_KEY]: true,
+			[PENDING_RESUMED_KEY]: true,
 		});
 		expect(emit).toHaveBeenNthCalledWith(2, PENDING_REGISTER_ENTRY_TYPE, {
 			id: "wf2-1797174960000-b2c3d4e5f6a1",
@@ -724,60 +724,60 @@ describe("deliverSettlement — delivery-port 三态 × 重提阶梯", () => {
 describe("log 端口 — 引擎诊断日志桥接", () => {
 	it("三级别桥接 extension-logger：error/warn 直透，其余级别归 debug（消息带域前缀）", () => {
 		const ports = portsOf(assembleWorkflow2(fakePi()));
-		ports.log!("error", "journal write failed", { runId: RUN_ID });
+		ports.log!("error", "run log write failed", { runId: RUN_ID });
 		ports.log!("warn", "status scan skipped", { runId: RUN_ID });
 		ports.log!("info", "worker stopped");
-		expect(loggerSpy.error).toHaveBeenCalledWith("[workflow2] journal write failed", { runId: RUN_ID });
+		expect(loggerSpy.error).toHaveBeenCalledWith("[workflow2] run log write failed", { runId: RUN_ID });
 		expect(loggerSpy.warn).toHaveBeenCalledWith("[workflow2] status scan skipped", { runId: RUN_ID });
 		expect(loggerSpy.debug).toHaveBeenCalledWith("[workflow2] worker stopped", undefined);
 	});
 });
 
-describe("onJournalEvent — E30 提交事件扇出", () => {
+describe("onRunLogEvent — E30 提交事件扇出", () => {
 	it("订阅者扇出 + 坏订阅者隔离（不吞其余订阅方）", () => {
 		const ports = portsOf(assembleWorkflow2(fakePi()));
 		const seen: string[] = [];
-		const unsubscribe = subscribeWorkflow2JournalEvents((input) => {
+		const unsubscribe = subscribeWorkflow2RunLogEvents((input) => {
 			seen.push(input.runId);
 		});
-		subscribeWorkflow2JournalEvents(() => {
+		subscribeWorkflow2RunLogEvents(() => {
 			throw new Error("bad subscriber");
 		});
 		const input = {
-			rootSessionId: PORTS_SID,
+			mainSessionId: PORTS_SID,
 			runId: RUN_ID,
-			journalPath: "/tmp/journal.jsonl",
+			runLogPath: "/tmp/run-log.jsonl",
 			event: { seq: 1 } as never,
 			view: {} as never,
 		};
-		expect(() => ports.onJournalEvent!(input)).not.toThrow();
+		expect(() => ports.onRunLogEvent!(input)).not.toThrow();
 		expect(seen).toEqual([RUN_ID]);
 
 		unsubscribe();
-		ports.onJournalEvent!(input);
+		ports.onRunLogEvent!(input);
 		expect(seen).toEqual([RUN_ID]);
 	});
 });
 
 describe("装配槽访问面", () => {
-	it("跨世代槽形状补齐：journalSubscribers 非 Set 时修复为 Set（同槽实例原地修复）", () => {
+	it("跨世代槽形状补齐：runLogSubscribers 非 Set 时修复为 Set（同槽实例原地修复）", () => {
 		const slot = processSlot();
-		(slot as { journalSubscribers: unknown }).journalSubscribers = "corrupted-generations";
+		(slot as { runLogSubscribers: unknown }).runLogSubscribers = "corrupted-generations";
 		const repaired = processSlot();
 		expect(repaired).toBe(slot);
-		expect(repaired.journalSubscribers).toBeInstanceOf(Set);
+		expect(repaired.runLogSubscribers).toBeInstanceOf(Set);
 	});
 
-	it("bindRootSessionId 在槽未装配时 no-op；rootSessionId 空串同样 fail-fast", () => {
-		expect(() => bindRootSessionId(portsBindCtx())).not.toThrow();
+	it("bindMainSessionId 在槽未装配时 no-op；mainSessionId 空串同样 fail-fast", () => {
+		expect(() => bindMainSessionId(portsBindCtx())).not.toThrow();
 		const engine = assembleWorkflow2(fakePi());
 		bindWorkflow2Factory(fakePi(), engine);
 		// bind 用另一个 pi 也不影响：绑定走槽内 assembly
-		bindRootSessionId(portsBindCtx());
-		expect(requireRootSessionId()).toBe(PORTS_SID);
-		// 空串形态：bindWorkflow2Factory 清空后 requireRootSessionId 抛
+		bindMainSessionId(portsBindCtx());
+		expect(requireMainSessionId()).toBe(PORTS_SID);
+		// 空串形态：bindWorkflow2Factory 清空后 requireMainSessionId 抛
 		bindWorkflow2Factory(fakePi(), engine);
-		expect(() => requireRootSessionId()).toThrow(/root session id not bound/);
+		expect(() => requireMainSessionId()).toThrow(/root session id not bound/);
 	});
 });
 
@@ -816,7 +816,7 @@ function closureFakeCtx(): ExtensionContext {
 function assembleClosure(pi = closureFakePi()): { ports: ClosurePorts; engine: ReturnType<typeof getWorkflow2Assembly>["engine"] } {
 	const engine = assembleWorkflow2(pi);
 	bindWorkflow2Factory(pi, engine);
-	bindRootSessionId(closureFakeCtx());
+	bindMainSessionId(closureFakeCtx());
 	const ports = capturedPorts[capturedPorts.length - 1] as ClosurePorts;
 	return { ports, engine };
 }
@@ -832,30 +832,30 @@ function closureRawSlot(): Record<string, unknown> {
 
 // ═══ 域 A4 用例：装配槽守卫 + 端口闭包契约（原 12-16 engine-assembly-ports.test.ts）═══
 describe("装配槽守卫", () => {
-	it("未装配 → 可操作错误；绑定前 requireRootSessionId fail-fast；绑定后返回 session id", () => {
+	it("未装配 → 可操作错误；绑定前 requireMainSessionId fail-fast；绑定后返回 session id", () => {
 		expect(() => getWorkflow2Assembly()).toThrow(/engine not assembled yet/);
 		const pi = closureFakePi();
 		const engine = assembleWorkflow2(pi);
 		bindWorkflow2Factory(pi, engine);
-		expect(() => requireRootSessionId()).toThrow(/root session id not bound/);
-		bindRootSessionId(closureFakeCtx());
-		expect(requireRootSessionId()).toBe(CLOSURE_SID);
+		expect(() => requireMainSessionId()).toThrow(/root session id not bound/);
+		bindMainSessionId(closureFakeCtx());
+		expect(requireMainSessionId()).toBe(CLOSURE_SID);
 		// factory 重跑清空绑定（reload 窗口）
 		bindWorkflow2Factory(pi, engine);
-		expect(getWorkflow2Assembly().rootSessionId).toBeUndefined();
+		expect(getWorkflow2Assembly().mainSessionId).toBeUndefined();
 	});
 
-	it("旧世代槽形状（无 journalSubscribers）跨世代补齐为 Set，订阅仍可扇出", () => {
+	it("旧世代槽形状（无 runLogSubscribers）跨世代补齐为 Set，订阅仍可扇出", () => {
 		Reflect.set(globalThis, Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly), { assembly: undefined, pi: undefined, hooks: undefined });
 		const { ports } = assembleClosure();
 		const seen: string[] = [];
-		const unsubscribe = subscribeWorkflow2JournalEvents((input) => {
+		const unsubscribe = subscribeWorkflow2RunLogEvents((input) => {
 			seen.push(input.runId);
 		});
-		ports.onJournalEvent?.({ rootSessionId: CLOSURE_SID, runId: CLOSURE_RUN_ID, journalPath: "/j.jsonl", event: { type: "run.created" } as never, view: {} as never });
+		ports.onRunLogEvent?.({ mainSessionId: CLOSURE_SID, runId: CLOSURE_RUN_ID, runLogPath: "/j.jsonl", event: { type: "run.created" } as never, view: {} as never });
 		expect(seen).toEqual([CLOSURE_RUN_ID]);
 		unsubscribe();
-		ports.onJournalEvent?.({ rootSessionId: CLOSURE_SID, runId: CLOSURE_RUN_ID, journalPath: "/j.jsonl", event: { type: "run.created" } as never, view: {} as never });
+		ports.onRunLogEvent?.({ mainSessionId: CLOSURE_SID, runId: CLOSURE_RUN_ID, runLogPath: "/j.jsonl", event: { type: "run.created" } as never, view: {} as never });
 		expect(seen).toEqual([CLOSURE_RUN_ID]);
 	});
 });
@@ -864,7 +864,7 @@ describe("装配槽守卫", () => {
 //
 // 断言面 = 对外可观察不变量：同一进程内 factory 重跑（含 pi reload 重求值整个模块，
 // 见 engine-assembly.ts 的 PROCESS_SLOT_KEY 注释）必须复用同一个 Workflow2Engine
-// 实例——引擎与 journal 单写者一一对应，第二个实例会让旧引擎的在途 run 变成
+// 实例——引擎与运行日志单写者一一对应，第二个实例会让旧引擎的在途 run 变成
 // 不可中止、不可中断、且与新实例 seq 相撞的僵尸。
 // 跨世代重载用 vi.resetModules() 模拟——它让下一次动态 import 重新求值模块图，
 // 与 jiti `moduleCache:false` 的 reload 形态等价。
@@ -893,12 +893,12 @@ function reloadFakePi(tag: string): ExtensionAPI {
 }
 
 describe("workflow2 引擎装配 reload 语义", () => {
-	it("同世代 factory 重跑复用既有引擎实例（不产生第二个 journal 写者）", () => {
+	it("同世代 factory 重跑复用既有引擎实例（不产生第二个运行日志写者）", () => {
 		const firstPi = reloadFakePi("first");
 		const first = assembleWorkflow2(firstPi);
 		bindWorkflow2Factory(firstPi, first);
-		bindRootSessionId(closureFakeCtx());
-		expect(getWorkflow2Assembly().rootSessionId).toBe(CLOSURE_SID);
+		bindMainSessionId(closureFakeCtx());
+		expect(getWorkflow2Assembly().mainSessionId).toBe(CLOSURE_SID);
 
 		const secondPi = reloadFakePi("reloaded");
 		const second = assembleWorkflow2(secondPi);
@@ -906,10 +906,10 @@ describe("workflow2 引擎装配 reload 语义", () => {
 
 		expect(second).toBe(first);
 		expect(getWorkflow2Assembly().engine).toBe(first);
-		// reload 后 rootSessionId 清空，session_start 重绑（此刻即重绑窗口）。
-		expect(getWorkflow2Assembly().rootSessionId).toBeUndefined();
-		bindRootSessionId(closureFakeCtx());
-		expect(getWorkflow2Assembly().rootSessionId).toBe(CLOSURE_SID);
+		// reload 后 mainSessionId 清空，session_start 重绑（此刻即重绑窗口）。
+		expect(getWorkflow2Assembly().mainSessionId).toBeUndefined();
+		bindMainSessionId(closureFakeCtx());
+		expect(getWorkflow2Assembly().mainSessionId).toBe(CLOSURE_SID);
 	});
 
 	it("模块世代重载（jiti 重新求值）仍复用进程槽里的同一引擎实例", async () => {
@@ -926,8 +926,8 @@ describe("workflow2 引擎装配 reload 语义", () => {
 
 		expect(reloaded).toBe(first);
 		expect(nextGeneration.getWorkflow2Assembly().engine).toBe(first);
-		nextGeneration.bindRootSessionId(closureFakeCtx());
-		expect(nextGeneration.getWorkflow2Assembly().rootSessionId).toBe(CLOSURE_SID);
+		nextGeneration.bindMainSessionId(closureFakeCtx());
+		expect(nextGeneration.getWorkflow2Assembly().mainSessionId).toBe(CLOSURE_SID);
 	});
 
 	it("槽被清空（新进程语义）后才允许创建新引擎", () => {
@@ -954,13 +954,13 @@ describe("dispatchStep", () => {
 		expect(scheduleTrayPush).toHaveBeenCalledTimes(1);
 	});
 
-	it("Service 在席 → AgentResult 经 toDispatchResult 映射（memberRecordId / durationMs），入参透传 runId / stepIndex", async () => {
+	it("Service 在席 → AgentResult 经 toDispatchResult 映射（memberSubagentId / durationMs），入参透传 runId / stepIndex", async () => {
 		const executeWorkflowAgent = vi.fn(async (): Promise<AgentResult> => ({ content: "ok", durationMs: 7, subagentId: "sa-1", sessionId: "sess-1" } as AgentResult));
 		closureInstallService({ executeWorkflowAgent });
 		const { ports } = assembleClosure();
 		const result = (await ports.dispatchStep({ runId: CLOSURE_RUN_ID, stepIndex: 3, opts: { prompt: "p", model: "prov/m" } as never, signal: undefined })) as StepDispatchResult;
 		expect(result.ok).toBe(true);
-		expect((result as { memberRecordId?: string; durationMs?: number }).memberRecordId).toBe("sa-1");
+		expect((result as { memberSubagentId?: string; durationMs?: number }).memberSubagentId).toBe("sa-1");
 		expect((result as { durationMs?: number }).durationMs).toBe(7);
 		// executeWorkflowAgent(opts, runId, signal, _, _, stepIndex)
 		const [opts, runId] = executeWorkflowAgent.mock.calls[0]! as [Record<string, unknown>, string];
@@ -984,15 +984,15 @@ describe("assertModelAvailable", () => {
 });
 
 describe("pending 登记边沿", () => {
-	it("registerPending / unregisterPending 经 pi.events.emit 发 pending:register（reviveEpoch 标记）/ pending:unregister", () => {
+	it("registerPending / unregisterPending 经 pi.events.emit 发 pending:register（resumed 标记）/ pending:unregister", () => {
 		const pi = closureFakePi();
 		const { ports } = assembleClosure(pi);
-		ports.registerPending({ id: CLOSURE_RUN_ID, name: "flow", reviveEpoch: false });
-		ports.registerPending({ id: CLOSURE_RUN_ID, name: "flow", reviveEpoch: true });
+		ports.registerPending({ id: CLOSURE_RUN_ID, name: "flow", resumed: false });
+		ports.registerPending({ id: CLOSURE_RUN_ID, name: "flow", resumed: true });
 		ports.unregisterPending(CLOSURE_RUN_ID, "completed");
 		expect(pi.emit).toHaveBeenCalledTimes(3);
 		expect(pi.emit).toHaveBeenNthCalledWith(1, PENDING_REGISTER_ENTRY_TYPE, { id: CLOSURE_RUN_ID, type: "workflow", name: "flow" });
-		expect(pi.emit).toHaveBeenNthCalledWith(2, PENDING_REGISTER_ENTRY_TYPE, { id: CLOSURE_RUN_ID, type: "workflow", name: "flow", reviveEpoch: true });
+		expect(pi.emit).toHaveBeenNthCalledWith(2, PENDING_REGISTER_ENTRY_TYPE, { id: CLOSURE_RUN_ID, type: "workflow", name: "flow", resumed: true });
 		expect(pi.emit).toHaveBeenNthCalledWith(3, PENDING_UNREGISTER_ENTRY_TYPE, { id: CLOSURE_RUN_ID, reason: "completed" });
 	});
 
@@ -1044,23 +1044,23 @@ describe("deliverSettlement", () => {
 	});
 });
 
-describe("onJournalEvent 扇出", () => {
+describe("onRunLogEvent 扇出", () => {
 	it("多订阅者逐个送达；坏订阅者隔离（不影响其余与执行）；退订后不再送达", () => {
 		const { ports } = assembleClosure();
 		const good: string[] = [];
 		const bad = vi.fn(() => {
 			throw new Error("subscriber exploded");
 		});
-		const unsubscribe = subscribeWorkflow2JournalEvents(bad);
-		subscribeWorkflow2JournalEvents((input) => {
+		const unsubscribe = subscribeWorkflow2RunLogEvents(bad);
+		subscribeWorkflow2RunLogEvents((input) => {
 			good.push(`${input.runId}#${(input.event as { seq: number }).seq}`);
 		});
-		const input = { rootSessionId: CLOSURE_SID, runId: CLOSURE_RUN_ID, journalPath: "/j.jsonl", event: { type: "run.settled", seq: 9 } as never, view: {} as never };
-		expect(() => ports.onJournalEvent(input)).not.toThrow();
+		const input = { mainSessionId: CLOSURE_SID, runId: CLOSURE_RUN_ID, runLogPath: "/j.jsonl", event: { type: "run.settled", seq: 9 } as never, view: {} as never };
+		expect(() => ports.onRunLogEvent(input)).not.toThrow();
 		expect(bad).toHaveBeenCalledTimes(1);
 		expect(good).toEqual([`${CLOSURE_RUN_ID}#9`]);
 		unsubscribe();
-		ports.onJournalEvent(input);
+		ports.onRunLogEvent(input);
 		expect(bad).toHaveBeenCalledTimes(1);
 		expect(good).toEqual([`${CLOSURE_RUN_ID}#9`, `${CLOSURE_RUN_ID}#9`]);
 	});
@@ -1083,12 +1083,12 @@ type SummaryRow = {
 	usage: { totalTokens: number };
 	outcome?: string;
 	scriptOutcomeTag?: string;
-	journalPath?: string;
+	runLogPath?: string;
 };
 
 function rows(): SummaryRow[] {
 	return [
-		{ runId: RUNNING_ID, lifecycle: "running", name: "live-flow", elapsedMs: 10, usage: { totalTokens: 50 }, journalPath: `/data/runs/${RUNNING_ID}.jsonl` },
+		{ runId: RUNNING_ID, lifecycle: "running", name: "live-flow", elapsedMs: 10, usage: { totalTokens: 50 }, runLogPath: `/data/runs/${RUNNING_ID}.jsonl` },
 		{ runId: INTERRUPTED_ID, lifecycle: "interrupted", name: "paused-flow", elapsedMs: 0, usage: { totalTokens: 0 } },
 		{ runId: FAILED_ID, lifecycle: "terminal", outcome: "failed", name: "failed-flow", elapsedMs: 0, usage: { totalTokens: 9 }, scriptOutcomeTag: "status=error" },
 		{ runId: DONE_ID, lifecycle: "terminal", outcome: "done", name: "done-flow", elapsedMs: 0, usage: { totalTokens: 0 } },
@@ -1096,14 +1096,14 @@ function rows(): SummaryRow[] {
 }
 
 function installAssembly(engine: Record<string, unknown>): void {
-	Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine, rootSessionId: TRAY_SID }, pi: undefined, hooks: undefined, journalSubscribers: new Set() });
+	Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine, mainSessionId: TRAY_SID }, pi: undefined, hooks: undefined, runLogSubscribers: new Set() });
 }
 
 /** 缺省投影：running 行 2 步（1 落定）；interrupted 行 statusView 抛错（计数归 0）；终局行不读 statusView。 */
 function defaultEngine(): { listSummaries: ReturnType<typeof vi.fn>; statusView: ReturnType<typeof vi.fn> } {
 	const listSummaries = vi.fn(() => rows());
 	const statusView = vi.fn((_sid: string, runId: string) => {
-		if (runId === INTERRUPTED_ID) throw new Error("journal not readable");
+		if (runId === INTERRUPTED_ID) throw new Error("run log not readable");
 		return { summary: {}, steps: [{ stepIndex: 0, status: "done" }, { stepIndex: 1, status: "running" }] };
 	});
 	return { listSummaries, statusView };
@@ -1182,7 +1182,7 @@ describe("workflow2 托盘推送", () => {
 		const { ctx, setWidget } = makeCtx("tui");
 		attachWorkflow2Tray(ctx);
 		const engine = defaultEngine();
-		Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine: { ...engine, listSummaries: () => { throw new Error("engine projection down"); } }, rootSessionId: TRAY_SID }, pi: undefined, hooks: undefined, journalSubscribers: new Set() });
+		Reflect.set(globalThis, ASSEMBLY_SLOT, { assembly: { engine: { ...engine, listSummaries: () => { throw new Error("engine projection down"); } }, mainSessionId: TRAY_SID }, pi: undefined, hooks: undefined, runLogSubscribers: new Set() });
 		await expect(pushWorkflow2Tray()).resolves.toBeUndefined();
 		expect(setWidget).toHaveBeenLastCalledWith(WORKFLOW2_TRAY_VIEW_ID, undefined);
 		// interrupted 行的 statusView 抛错已在缺省投影中：其行文本无 N/M 段（计数 0 不显）
@@ -1299,26 +1299,26 @@ function makeResult(over: Partial<AgentResult> = {}): AgentResult {
 }
 
 describe("toDispatchResult（AgentResult → StepDispatchResult 映射）", () => {
-  it("[MF-6] subagentId 在场 → memberRecordId 映射", () => {
+  it("[MF-6] subagentId 在场 → memberSubagentId 映射", () => {
     const r = toDispatchResult(makeResult({ subagentId: "sa-member-1", sessionId: "sess-1" }));
-    expect(r.memberRecordId).toBe("sa-member-1");
+    expect(r.memberSubagentId).toBe("sa-member-1");
     expect(r.ok).toBe(true);
     expect(r.sessionId).toBe("sess-1");
   });
 
   it("subagentId 缺席（旧调用方 / 失败早退形态）→ 键不落（JSON.stringify 零迁移）", () => {
     const r = toDispatchResult(makeResult());
-    expect(r.memberRecordId).toBeUndefined();
-    expect("memberRecordId" in r).toBe(false);
-    expect(JSON.stringify(r)).not.toContain("memberRecordId");
+    expect(r.memberSubagentId).toBeUndefined();
+    expect("memberSubagentId" in r).toBe(false);
+    expect(JSON.stringify(r)).not.toContain("memberSubagentId");
   });
 
-  it("失败结果同样携带 memberRecordId（GUI 对失败成员的详情入口同链）", () => {
+  it("失败结果同样携带 memberSubagentId（GUI 对失败成员的详情入口同链）", () => {
     const r = toDispatchResult(
       makeResult({ error: "engine exploded", failureKind: "unknown", subagentId: "sa-member-2" }),
     );
     expect(r.ok).toBe(false);
-    expect(r.memberRecordId).toBe("sa-member-2");
+    expect(r.memberSubagentId).toBe("sa-member-2");
     expect(r.error).toMatchObject({ code: "unknown", message: "engine exploded" });
   });
 });

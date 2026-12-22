@@ -14,7 +14,7 @@
  * 回执契约（AX4 / tray-panel-interact §3.1 终态交互样例与 V3/V4 通过标准：成功路径也要求
  * 「toast 回执出现」，与行状态翻转并存）：RPC 成功 → info toast 回执（useToast 词表
  * error/info/warning 无 success 档，info = 命令回显语义）；RPC reject → 错误 toast（失败
- * 原因 + 恢复指引），不写行状态、不乐观翻转——行状态事实源是扩展进程 SubagentRecordStore 全量重推
+ * 原因 + 恢复指引），不写行状态、不乐观翻转——行状态事实源是扩展进程 SubagentStore 全量重推
  * （SC5/SC7），宿主只读；SubagentTab store 的 cancelSubagent 乐观翻边归 drawer 详情页自己
  * 回滚，托盘行不复制该形态。
  */
@@ -61,7 +61,7 @@ function hostStringArg(args: Record<string, unknown>, key: string): string {
 
 /**
  * 宿主薄命令表（D4）：id → 记录。参数映射（按钮 args → transport 词表）：
- * - subagentCancel：args.recordId → subagentAction('cancel', { subagentId })——record.id
+ * - subagentCancel：args.subagentId → subagentAction('cancel', { subagentId })——record.id
  *   即 subagentId，值同一仅键名映射（设计 D4 实读依据）；
  * - subagentRetry：args.slug + args.task → subagentAction('start', ...)（同任务重派发新记录）；
  * - workflowAbort / workflowResume：args.runId → workflowAction('abort' | 'resume', runId)。
@@ -73,9 +73,9 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
       title: '取消子代理',
       failureKey: 'shell.hostCommand.cancelFailed',
       successKey: 'shell.hostCommand.cancelDone',
-      targetArg: 'recordId',
+      targetArg: 'subagentId',
       run: (sessionId, args) =>
-        sessionApi.subagentAction(sessionId, 'cancel', { subagentId: hostStringArg(args, 'recordId') }),
+        sessionApi.subagentAction(sessionId, 'cancel', { subagentId: hostStringArg(args, 'subagentId') }),
     },
   ],
   [
@@ -144,7 +144,7 @@ export async function executeHostThinCommand(id: string, args: unknown): Promise
     await cmd.run(sessionId, scalarArgs)
     // 成功回执（终态交互样例 / V3/V4「toast 回执出现」）：目标 id 回显供用户对回记录；
     // targetArg 在成功路径必为非空串（缺失已被 hostStringArg fail-fast 走 catch），无
-    // undefined 字面风险。行状态翻转仍由扩展 SubagentRecordStore 重推承担（宿主只读）。
+    // undefined 字面风险。行状态翻转仍由扩展 SubagentStore 重推承担（宿主只读）。
     useToast().info(tFn(cmd.successKey, { target: String(scalarArgs[cmd.targetArg]) }), { sessionId })
   } catch (e) {
     useToast().error(tFn(cmd.failureKey, { error: toErrorMessage(e) }), { sessionId })

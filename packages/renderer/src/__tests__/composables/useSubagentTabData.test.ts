@@ -20,17 +20,16 @@ import { computed, ref } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import { subagentVirtualId } from '@/stores/subagent'
 import { useSubagentTabData, type SubagentTabDataDeps } from '@/composables/panel/useSubagentTabData'
-import type { SubagentRecord, Message } from '@taiji/shared'
+import type { Subagent, Message } from '@taiji/shared'
 
 // mock sessionApi：fetchAndInject 内部调 getSubagentHistory（快照路径）。
-// [B2 u-renderer] getSubagentStreamState = 接入拉取（触发点①，running record 订阅建立后
+// [B2 u-renderer] getSubagentStreamState = 接入拉取（触发点①，running 子代理订阅建立后
 // 经 chat store subagentStreamPull 执行器直达本域）——缺成员时触发点①同步 TypeError 进
 // loadError；工厂给默认回执（found:false，core 分支 3 不动作）。
 vi.mock('@taiji/core/transport/api/domains/session', () => ({
   getSubagentHistory: vi.fn(),
   getSubagents: vi.fn().mockResolvedValue([]),
   subagentAction: vi.fn(),
-  getAgentCallHistory: vi.fn(),
   getSubagentStreamState: vi.fn().mockResolvedValue({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }),
 }))
 // subagent store 经 @/api 门面导入 session；vitest 环境 VITE_MOCK=true 时门面把 session
@@ -62,7 +61,7 @@ const SUB_ID = 'sub-comp-1'
 const VIRTUAL_ID = subagentVirtualId(MAIN_SID, SUB_ID)
 const NO_OUTCOME_TEXT = '(no outcome recorded)'
 
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: SUB_ID,
     sessionFile: null,
@@ -78,8 +77,8 @@ function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
  * 挂载 composable（deps.currentRecord 经 ref 注入，对齐组件 computed 形态；
  * chat store 用真 store——分区状态即渲染源）。
  */
-let recordRef = ref<SubagentRecord | null>(null)
-function mountComposable(record: SubagentRecord | null) {
+let recordRef = ref<Subagent | null>(null)
+function mountComposable(record: Subagent | null) {
   recordRef.value = record
   const deps: SubagentTabDataDeps = {
     currentRecord: computed(() => recordRef.value),
@@ -92,7 +91,7 @@ function mountComposable(record: SubagentRecord | null) {
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
-  recordRef = ref<SubagentRecord | null>(null)
+  recordRef = ref<Subagent | null>(null)
   // 默认空历史（主场景：派发瞬间 sessionFile 未落盘，runtime 读历史必然 []）
   vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
 })
@@ -196,6 +195,32 @@ describe('useSubagentTabData — 空历史兜底判定顺序即优先级（drawe
     expect(partition).toHaveLength(1)
     expect(partition[0].id).toMatch(/^task-u-/)
     expect(partition[0].content).toContain('帮我 review 登录模块')
+  })
+
+  it('先 fetch 历史 → 再到达 live entry：历史保留且 live 追加在后（seedSubagentHistory 接线）', async () => {
+    const { chat, tabData } = mountComposable(makeRecord())
+    vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([
+      { id: 'h-u1', role: 'user', content: [{ type: 'text', text: '历史任务' }], status: 'complete', timestamp: 1 },
+      { id: 'h-a1', role: 'assistant', content: '历史产出', status: 'complete', timestamp: 2 },
+    ] as Message[])
+
+    await tabData.loadSubagentData(VIRTUAL_ID)
+    expect(chat.getMessages(VIRTUAL_ID)).toHaveLength(2)
+
+    chat.applySubagentEntries(VIRTUAL_ID, [
+      {
+        type: 'message',
+        parentId: null,
+        timestamp: '2026-08-25T00:00:03.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'live 产出' }], timestamp: 3 },
+      },
+    ])
+
+    const partition = chat.getMessages(VIRTUAL_ID)
+    expect(partition).toHaveLength(3)
+    expect(partition[0]).toMatchObject({ id: 'h-u1', role: 'user' })
+    expect(partition[1]).toMatchObject({ id: 'h-a1', role: 'assistant', content: '历史产出' })
+    expect(partition[2]).toMatchObject({ role: 'assistant', content: 'live 产出' })
   })
 
   it('reload 后无兜底残留：种入后非空 history 到达 → 真实历史整体取代 task 气泡', async () => {

@@ -1,7 +1,7 @@
 /**
  * 静态调用点骨架解析 parseCallSiteSkeleton（workflow-redesign trunk）。
  *
- * api.md「画布派生契约 A」：acorn 解析首帧 scriptSource 得 **agent 调用点**骨架。
+ * api.md「画布派生契约 A」：acorn 解析首事件 scriptSource 得 **agent 调用点**骨架。
  * 只认 callee 可静态判定为 agent 的调用（标识符直调 / 别名导入 / 非计算成员 .agent）；
  * phase 与 log 调用**不进骨架**——phase 调用只做段追踪，log 是编排日志不是派发点
  * （曾把 log 字符串实参当调用点全量画卡、67/70 卡 phase:null，2026-12 A1 波次裁掉）。

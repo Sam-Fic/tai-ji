@@ -138,7 +138,7 @@ describe("subagent_set_model execute：目标二选一守卫与缺席降级", ()
 });
 
 describe("subagent_set_model execute：setModel 应答三 scope 呈现", () => {
-  it("scope error → fail-fast throw，setModel 已按 chat 目标触达（record 经 chatActions 取）", async () => {
+  it("scope error → fail-fast throw，setModel 已按 chat 目标触达（子代理经 chatActions 取）", async () => {
     const { setModel, getRecordForAction } = installFakes({ scope: "error", message: "unknown model 'prov/nope'" });
     const tool = captureSetModelTool();
     await expect(

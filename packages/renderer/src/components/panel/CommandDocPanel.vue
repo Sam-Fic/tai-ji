@@ -12,13 +12,15 @@
   -->
   <div v-if="command" class="flex h-full min-h-0 flex-col" data-testid="command-doc-panel">
     <!-- head：名称/来源/路径/描述/复制入口直接做在二级 tab 条下容器（无外层 card、无独立 header 标签） -->
-    <div
-      data-testid="command-doc-head"
-      class="flex shrink-0 flex-col gap-1 border-b border-hairline px-3 py-2"
-    >
-      <div class="flex min-h-[26px] items-center gap-2">
+    <!-- 文档头（方案 C G7：PaneHead 原语承载，44px 单行；旧 px-3 py-2 多行自建头退役，
+         路径/描述降为头下附属信息区——内容域，非头行） -->
+    <PaneHead test-id="command-doc-head">
+      <template #leading>
         <component :is="iconComponent" class="size-4 shrink-0 text-reasoning" />
-        <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] font-medium text-neutral-fg">{{ command.name }}</span>
+      </template>
+      <span class="min-w-0 truncate font-mono text-[length:var(--text-xs)] font-semibold text-neutral-fg">{{ command.name }}</span>
+      <span class="shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[length:var(--text-2xs)] text-neutral-mid">{{ sourceLabel }}</span>
+      <template #actions>
         <Button
           v-if="skill?.name"
           variant="ghost"
@@ -30,11 +32,17 @@
           <Check v-if="copied === 'name'" class="size-3.5 text-accent" />
           <Copy v-else class="size-3.5" />
         </Button>
-        <span class="ml-auto shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[length:var(--text-3xs)] text-neutral-mid">{{ sourceLabel }}</span>
-      </div>
+      </template>
+    </PaneHead>
+    <!-- 附属信息区（头行之下、文档体之上）：来源路径 + 描述（可展开收起）+ 逐项复制 -->
+    <div
+      v-if="skill?.sourcePath || skill?.description"
+      class="flex shrink-0 flex-col gap-1 border-b border-hairline px-[var(--panel-pad)] py-2"
+      data-testid="command-doc-meta"
+    >
       <div v-if="skill?.sourcePath" class="group flex items-center gap-2">
         <span
-          class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-3xs)] text-neutral-dim"
+          class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-2xs)] text-neutral-dim"
           :title="skill.sourcePath"
         >{{ skill.sourcePath }}</span>
         <Button
@@ -85,38 +93,39 @@
              [RD-2#3/#4] 四态拆分：content→markdown / loading→加载行 /
              failed→显式失败（含绝对路径，可打开所在目录）/ loaded 空 body→「无文档正文」 -->
         <MarkdownRenderer v-if="skill.content" key="skill-content" :content="skill.content" :session-id="sessionId ?? undefined" data-testid="command-doc-content" />
-        <div
+        <EmptyState
           v-else-if="skillLoadState === 'loading'"
-          data-testid="command-doc-loading"
-          class="flex items-center justify-center gap-1.5 py-6 text-[length:var(--text-xs)] text-neutral-dim"
-        >
-          <Loader2 class="size-3 animate-spin" aria-hidden="true" />
-          {{ t('panel.command.loading') }}
-        </div>
-        <div
-          v-else-if="skillLoadState === 'failed'"
-          data-testid="command-doc-load-failed"
-          role="alert"
-          class="mb-2 flex flex-wrap items-center gap-2 rounded-sm border border-hairline bg-bg-input px-2.5 py-2"
-        >
-          <span class="min-w-0 flex-1 break-all text-[length:var(--text-2xs)] leading-relaxed text-neutral-faint">
-            {{ t('panel.command.loadFailed') }}<span class="font-mono">{{ skill.sourcePath }}</span>
-          </span>
-          <Button
-            v-if="revealableSkillPath"
-            variant="ghost"
-            size="sm"
-            :disabled="remoteRevealBlocked"
-            :title="remoteRevealBlocked ? t('remoteMode.revealDisabled') : undefined"
-            class="h-5 shrink-0 gap-1 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
-            data-testid="command-doc-open-dir"
-            @click="onRevealSkillDir"
+          :icon="Loader2"
+          :title="t('panel.command.loading')"
+          variant="compact"
+          kind="loading"
+          icon-class="animate-spin text-neutral-dim"
+          test-id="command-doc-loading"
+        />
+        <div v-else-if="skillLoadState === 'failed'" data-testid="command-doc-load-failed" role="alert">
+          <EmptyState
+            :icon="AlertCircle"
+            :title="t('panel.command.loadFailed')"
+            :description="skill.sourcePath"
+            variant="compact"
+            kind="error"
           >
-            <FolderOpen class="size-3" aria-hidden="true" />
-            {{ t('panel.command.openDir') }}
-          </Button>
+            <Button
+              v-if="revealableSkillPath"
+              variant="secondary"
+              size="sm"
+              :disabled="remoteRevealBlocked"
+              :title="remoteRevealBlocked ? t('remoteMode.revealDisabled') : undefined"
+              class="gap-1 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim"
+              data-testid="command-doc-open-dir"
+              @click="onRevealSkillDir"
+            >
+              <FolderOpen class="size-3" aria-hidden="true" />
+              {{ t('panel.command.openDir') }}
+            </Button>
+          </EmptyState>
         </div>
-        <div v-else class="py-6 text-center text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.command.noDocBody') }}</div>
+        <EmptyState v-else :icon="FileText" :title="t('panel.command.noDocBody')" variant="compact" test-id="command-doc-nobody" />
       </template>
       <!-- 非 skill 命令：信息区（去边框卡） -->
       <div v-else class="flex h-full flex-col items-start gap-2 py-2">
@@ -129,17 +138,21 @@
       </div>
     </div>
   </div>
-  <!-- 无选中命令 → 空态（防御性保留） -->
-  <div v-else class="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
-    <p class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.sideDrawer.noDoc') }}</p>
-    <p class="text-[length:var(--text-2xs)] text-neutral-dim opacity-50">{{ t('panel.sideDrawer.docHint') }}</p>
-  </div>
+  <!-- 无选中命令 → 空态（StateBlock page 档，方案 C G8；防御性保留） -->
+  <EmptyState
+    v-else
+    :icon="Wrench"
+    :title="t('panel.sideDrawer.noDoc')"
+    :description="t('panel.sideDrawer.docHint')"
+    variant="page"
+    test-id="command-doc-empty"
+  />
 </template>
 
 <script setup lang="ts">
 import { computed, onScopeDispose, provide, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Wrench, Copy, Check, FolderOpen, Loader2 } from '@lucide/vue'
+import { AlertCircle, FileText, Wrench, Copy, Check, FolderOpen, Loader2 } from '@lucide/vue'
 import type { Component } from 'vue'
 import { useCommandStore } from '@/composables/features/command/useCommandStore'
 import { getSettingsStore } from '@taiji/core'
@@ -159,7 +172,7 @@ import { revealInFolder } from '@/lib/ipc'
 import { remoteHandlingActive, guardRemoteHandling } from '@/lib/remote-mode-handling'
 import { parseFrontmatter, type FrontmatterEntry } from '@/lib/frontmatter'
 // [w6 chat-ui-and-shell T7] MarkdownRenderer 迁 ui 包（经 ChatViewDeps inject 消费 renderMarkdown）
-import { MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
+import { EmptyState, MarkdownRenderer, ChatViewDepsKey, PaneHead } from '@taiji/ui'
 import { Button } from '@/components/ui/button'
 import FrontmatterBlock from './shared/FrontmatterBlock.vue'
 

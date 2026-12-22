@@ -14,7 +14,7 @@
 // 现状语义：run.params.resume 为唯一会话形态键；会话形态请求由 conversation 能力门
 // 派发前预检（manifest 无 gate 位 → engine_capability_unsupported + 升级引擎包指引，
 // 判据 6 先例）；事件变体增量同演进政策 ①——新变体进 union，旧宿主 runtime
-// reducer default no-op 安全落空 / journal 豁免范围不感知，协议版本维持 1 不 bump。
+// reducer default no-op 安全落空 / 运行日志豁免范围不感知，协议版本维持 1 不 bump。
 //
 // ==================== 演进政策三条（协议宪法） ====================
 // ① additive 面：新增可选字段/事件变体/方法/反向通道不 bump 版本，旧端对新成员忽略
@@ -61,8 +61,8 @@
 // runSessionParamsSchema）；②载荷跨信任边界（第三方引擎独立开发）。
 //
 // ==================== 关联键总纲 ====================
-// runId = 渲染与事件路由键（event / streamDelta / handleReady / askUser）；recordId =
-// record 镜像键（childSpawned / childStateChanged）；新通道/新事件按消费方选键，
+// runId = 渲染与事件路由键（event / streamDelta / askUser）；subagentId =
+// 子代理镜像键（childSpawned / childStateChanged）；新通道/新事件按消费方选键，
 // 注释点名消费方。
 //
 // ==================== 存量落位 / 遗留清单 + 重审触发条件 ====================
@@ -109,7 +109,7 @@ export const STDERR_TAIL_CHARS = 400;
 /**
  * 反向通道二分（帧④注释，R9-2；原「超时」语义已随时间窗删除，类型名保留 = 协议
  * 词表兼容，语义现为通道应答形态分类）：
- * - 数据范围类（host/log / host/streamDelta / host/handleReady /
+ * - 数据范围类（host/log / host/streamDelta /
  *   host/childSpawned / host/childStateChanged）：分发 + 回 {ok:true}；
  * - 人机交互类（host/askUser）：core 先回 {ack:true}，结果异步到达。
  */

@@ -163,7 +163,7 @@ export class QuotaCache {
    * ② 同步删除 memoryCache 镜像中该条目——只删磁盘则内存镜像继续供旧值；只删内存
    *    则 getEntry 内存 miss 时 read() 从磁盘把旧行重载回来（两个方向都复现本改动
    *    要消除的现象）；
-   * ③ 幂等：条目不存在视为成功，不物化文件。
+   * ③ 幂等：条目不存在视为成功，不落盘文件。
    */
   removeEntry(providerId: string): void {
     // 同步段：立即从内存镜像删除（若已加载）。链 flush 前的窗口内 getEntry 内存 miss
@@ -199,7 +199,7 @@ export class QuotaCache {
         writeFileSync(tmpPath, JSON.stringify(cache, null, CACHE_INDENT), 'utf-8')
         renameSync(tmpPath, this.filePath)
       }
-      // 幂等：条目不存在视为成功（跳过写盘，不物化文件）。成功路径无条件同步镜像——
+      // 幂等：条目不存在视为成功（跳过写盘，不落盘文件）。成功路径无条件同步镜像——
       // 删除后「内存=磁盘」口径统一，getEntry 的 miss-reload 不会把已删的行取回；
       // 失败路径仅 log（catch 分支不更新镜像）：此时内存镜像已在 removeEntry 同步段被删
       // 而磁盘保留旧行，下一次 getEntry 的 miss-reload 会把旧行取回（等价于删除未生效，

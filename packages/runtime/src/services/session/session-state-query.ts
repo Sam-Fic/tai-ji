@@ -3,7 +3,7 @@
  * 设计 §3.3.3「W2 新建薄查询服务，不复用 ReplicatedState」）。
  *
  * 定位：`session.getState { sessionId }` RPC 的唯一后端。活/冷会话同一入口（设计 §2.4
- * I6 的准确表述 = modelId / thinkingLevel 两维冷热同入口；冷会话 usage / commands
+ * I6 的准确表述 = modelId / thinkingLevel 两维（scalars 单快照）冷热同入口；冷会话 usage / commands
  * 恒为显式未知，见设计 §3.2 过渡形态声明）。
  *
  * **为什么是薄服务、不塞进 ReplicatedState 实例组**（设计 §3.3.3 三条硬理由）：
@@ -32,7 +32,7 @@
 import type { ServerMessageMap } from '@taiji/shared'
 import type { IPiEngine } from '../ports/pi-engine.js'
 import type { ReplicatedState } from './replicated-state.js'
-import type { ModelIdSnapshot, ThinkingLevelSnapshot } from './replicated-states.config.js'
+import type { SessionScalarsSnapshot } from './replicated-states.config.js'
 import type { BtwLineLayoutLocateResult, MainSessionScanLocateResult } from '../../infra/pi/session-file-locator.js'
 import { extractLatestModelFromJsonl } from '../../infra/pi/session-file-utils.js'
 import { SESSION_NOT_FOUND } from '../../utils/errors.js'
@@ -41,16 +41,16 @@ import { SESSION_NOT_FOUND } from '../../utils/errors.js'
 export type SessionStateReply = ServerMessageMap['session.getState']
 
 /**
- * live 实例快照窄视图：只取 modelId / thinkingLevel 两个标量实例。
+ * live 实例快照窄视图：只取 scalars 单快照实例（message-domain 改造：一次 get_state
+ * 同时覆盖 modelId / thinkingLevel 两标量字段，原双实例窄视图退场）。
  *
  * 窄化（而非直接用 `SessionReplicatedStates`）有两个理由：① getState 的协议面只有这两维
  * （冷会话 usage / commands 恒显式未知，设计 §3.2），窄视图让契约与协议面对齐；② 避开
  * 本模块 → session-state-projection 的类型 import（那边 value import 本模块，构成
- * type-only 环）——`ReplicatedState` 与两个 snapshot 类型所在模块无反向依赖。
+ * type-only 环）——`ReplicatedState` 与 scalars snapshot 类型所在模块无反向依赖。
  */
 export type SessionStateLiveStates = {
-  modelId: ReplicatedState<ModelIdSnapshot>
-  thinkingLevel: ReplicatedState<ThinkingLevelSnapshot>
+  scalars: ReplicatedState<SessionScalarsSnapshot>
 }
 
 /**
@@ -159,7 +159,7 @@ export class SessionNotFoundError extends Error {
  * 一次装配）。为什么不像其他 service 那样经组合根显式注入：查询服务的构造依赖
  * （pm + replicated states）全在 projection 内部，而投影实例是 Facade 私有域、不对
  * transport 暴露——模块槽是「构造点与消费点隔一层私有域」时的既有解法（先例 =
- * `getCrashJournal` / `setBtwCascadeOps`）。
+ * `getCrashLog` / `setBtwCascadeOps`）。
  */
 let activeQuery: SessionStateQuery | undefined
 
@@ -216,10 +216,11 @@ export class SessionStateQuery {
     if (liveClient !== undefined) {
       const states = this.deps.getReplicatedStates(sessionId)
       if (states !== undefined) {
+        const scalars = states.scalars.get()
         return {
           sessionId,
-          modelId: states.modelId.get()?.modelId,
-          thinkingLevel: states.thinkingLevel.get()?.thinkingLevel,
+          modelId: scalars?.modelId,
+          thinkingLevel: scalars?.thinkingLevel,
         }
       }
     }

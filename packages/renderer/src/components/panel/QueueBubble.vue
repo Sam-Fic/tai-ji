@@ -17,9 +17,11 @@
   层 inert。展开态为组件内瞬态（hover/focus），不持 per-session 分区。
 
   行操作沿用内核编排：× 撤销（delivery.cancel，V9 queued 态 / V10 投递中收回-重投）、
-  行内编辑（D6：peek 预填 + 锚定登记，编排经壳层 beginEdit）、failed 行重试
-  （delivery.resync，§3.4）、failed ≥2「重试全部失败项」（Q5）。编辑态提示条锚定在册
-  渲染，条目离场由壳层帧驱动 watch 自动解除。
+  行内编辑（D6：peek 预填 + 锚定登记，编排经壳层 beginEdit）、failed 行重试（帧
+  failed 态（runtime 按 lastError 派生）入口 → 同内容 delivery.submit 重新提交，
+  §3.4 消息域收敛口径）、
+  failed ≥2「重试全部失败项」（Q5）。编辑态提示条锚定在册渲染，条目离场由壳层帧驱动
+  watch 自动解除。
 
   [HISTORICAL] 前身形态（v6 §8.5 静态行列表 + +N 点击展开开关）：+N 开关与 per-session
   expanded 分区已随堆叠形态退役（hover/focus 展开替代，Q2 复裁）；静态行的 hover 揭示
@@ -36,7 +38,7 @@
     <!-- 编辑态提示条（chat-flow-consistency D6）：锚定在册时显示（条目离场由壳层帧驱动
          watch 自动解除锚定 → 本条随之消失；「放弃编辑」解除锚定但草稿文本保留） -->
     <div
-      v-if="editingClientUuid"
+      v-if="editingMessageId"
       class="mb-1 flex items-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-[length:var(--text-2xs)] text-accent"
       data-testid="queue-edit-banner"
     >
@@ -68,9 +70,9 @@
         <div class="qb-column relative h-full">
           <div
             v-for="card in cards"
-            :key="card.clientUuid"
+            :key="card.messageId"
             class="qb-card group absolute left-0 bottom-0 w-full h-[var(--qb-banner-height)] flex items-center border border-border rounded-[var(--radius-card)] bg-bg-card origin-bottom"
-            :data-testid="`queue-item-${card.clientUuid}`"
+            :data-testid="`queue-item-${card.messageId}`"
             :data-phase="card.phase"
             :data-depth="Math.min(depthOf(card), DEPTH_CLAMP)"
             :data-overflow="isOverflowOf(card)"
@@ -91,7 +93,7 @@
               <span
                 class="shrink-0 rounded-[var(--radius-sm)] px-1 py-px text-[length:var(--text-2xs)] leading-[1.4]"
                 :class="chipClassOf(displayOf(card).state)"
-                :data-testid="`queue-state-${card.clientUuid}`"
+                :data-testid="`queue-state-${card.messageId}`"
               >{{ stateLabelOf(displayOf(card).state) }}</span>
               <span class="qb-card-text min-w-0 flex-1 line-clamp-2 [overflow-wrap:anywhere] text-neutral-fg">{{ displayOf(card).preview }}</span>
               <!-- 行内编辑钮（chat-flow-consistency D6）：卡上恒显（depth>0 层 inert 无干扰）；
@@ -101,22 +103,23 @@
                 size="icon"
                 class="size-5 shrink-0 rounded-sm p-0 text-neutral-dim hover:text-accent"
                 :title="t('panel.queueBubble.editQueued')"
-                :data-testid="`queue-edit-${card.clientUuid}`"
+                :data-testid="`queue-edit-${card.messageId}`"
                 :tabindex="inactiveOf(card) ? -1 : undefined"
-                @click="emit('edit', card.clientUuid)"
+                @click="emit('edit', card.messageId)"
               >
                 <PenLine class="size-3" />
               </Button>
-              <!-- 重试钮（仅 failed 行）：顺序为「重试 → 撤销」 -->
+              <!-- 重试钮（仅 failed 行——failed 态 = runtime 帧装配按条目 lastError 派生，
+                   重试入口即读该派生事实）：顺序为「重试 → 撤销」 -->
               <Button
                 v-if="displayOf(card).state === 'failed'"
                 variant="ghost"
                 size="icon"
                 class="size-5 shrink-0 rounded-sm p-0 text-danger"
                 :title="t('panel.queueBubble.retry')"
-                :data-testid="`queue-retry-${card.clientUuid}`"
+                :data-testid="`queue-retry-${card.messageId}`"
                 :tabindex="inactiveOf(card) ? -1 : undefined"
-                @click="emit('retry', card.clientUuid)"
+                @click="emit('retry', card.messageId)"
               >
                 <RefreshCw class="size-3" />
               </Button>
@@ -125,9 +128,9 @@
                 size="icon"
                 class="size-5 shrink-0 rounded-sm p-0 text-neutral-dim hover:text-danger"
                 :title="t('panel.queueBubble.cancelQueued')"
-                :data-testid="`queue-cancel-${card.clientUuid}`"
+                :data-testid="`queue-cancel-${card.messageId}`"
                 :tabindex="inactiveOf(card) ? -1 : undefined"
-                @click="emit('cancel', card.clientUuid)"
+                @click="emit('cancel', card.messageId)"
               >
                 <X class="size-3" />
               </Button>
@@ -144,7 +147,7 @@
         data-testid="queue-overflow-badge"
       >+{{ overflowCount }}</div>
     </div>
-    <!-- 重试全部失败项（Q5）：failed ≥2 时一次 RPC 保序重投全部失败条目 -->
+    <!-- 重试全部失败项（Q5）：failed ≥2 时按显示序逐条重试（每条 = cancel 取回 + submit 同内容重投） -->
     <Button
       v-if="failedCount >= 2"
       variant="ghost"
@@ -172,17 +175,17 @@ const props = defineProps<{
   /** 行 hover title（session 级单一值：按占用分档的「等什么结束」，由 Composer 传入） */
   hint: string
   /** 编辑态锚定的条目 id（chat-flow-consistency D6；null/undefined = 非编辑态，提示条不渲染） */
-  editingClientUuid?: string | null
+  editingMessageId?: string | null
 }>()
 
 const emit = defineEmits<{
   /** × 撤销（delivery.cancel；queued 立即移除 / 投递中走内核收回-重投） */
-  cancel: [clientUuid: string]
+  cancel: [messageId: string]
   /** 编辑（delivery.peek 预填 + 锚定登记，D6——单锚定判定与 peek 编排在壳层） */
-  edit: [clientUuid: string]
-  /** 重试（delivery.resync 单条重报，仅 failed 行渲染入口） */
-  retry: [clientUuid: string]
-  /** 重试全部失败项（delivery.resync 批量重报，failed ≥2 时渲染入口，Q5） */
+  edit: [messageId: string]
+  /** 重试（cancel 取回全文 + delivery.submit 同内容重新提交，仅 failed 行渲染入口） */
+  retry: [messageId: string]
+  /** 重试全部失败项（按显示序逐条重试，failed ≥2 时渲染入口，Q5） */
   retryAll: []
   /** 放弃编辑（解除锚定，草稿文本保留——D6 提示条按钮） */
   abandonEdit: []
@@ -289,7 +292,7 @@ function measure(): void {
     不变——卡高测量若只随 ids 触发，编辑后卡高与 --qb-banner-height/--qb-viewport-height
     过期（line-clamp-2 仍限误差于一行内，但收起 reserve/展开封顶按旧高计算） */
 const contentSignature = computed(() => props.rows
-  .map((r) => `${r.clientUuid}:${r.preview.length}:${r.preview.split('\n').length}`)
+  .map((r) => `${r.messageId}:${r.preview.length}:${r.preview.split('\n').length}`)
   .join('\n'))
 
 watch([contentSignature, expanded], () => { void measure() }, { flush: 'post' })

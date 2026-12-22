@@ -12,7 +12,7 @@
  */
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, ServerMessage, ServerMessageType, SkillCacheScope } from '@taiji/shared'
-import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, isSubagentVirtualId, isAgentCallVirtualId, VID_RPC_REJECTED_CODE } from '@taiji/shared'
+import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, isSubagentVirtualId, VID_RPC_REJECTED_CODE } from '@taiji/shared'
 import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/extension-protocol'
 import type { ISessionService, IConfigService, IModelService, IMessageBroker, IExtensionService, IPluginService, IAuthService, SubagentModelSwitchGateway } from '../interfaces.js'
 
@@ -32,6 +32,7 @@ import type { SkillRegistry } from '../services/skill-registry.js'
 // ConnectionManager.onDisconnect 清理 + changeSetInvalidated 定向发布。
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import { createSessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
+import { createOutboxStore } from '../services/session/outbox-store.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import type { MessageManageService } from '../services/session/message-manage-service.js'
 // notify-once U3：通知债权状态机（组合根 index.ts 构造，经 optional 注入 SessionManagerHandler）
@@ -47,6 +48,7 @@ import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
 import { SessionMessageHandler } from './session-message-handler.js'
 import { SessionManagerHandler } from './session-manager-handler.js'
+import { countUndeliveredFromDeliveryLog } from './session-manager-notify-bridge.js'
 // problem-solve-canvas U3：canvas 装配（CanvasService 构造封装在 canvas-assembly.ts）
 import { assembleCanvas } from './canvas-assembly.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
@@ -587,13 +589,13 @@ export class RuntimeServer implements IMessageBroker {
           // [A2 D-A2-2] 退化实例无 bus——skill 注入文本处理照常、notice 发布 no-op
           //（与组合根注入的正例形成显式降级，上方 warn 已留痕）。
           getMessageBus: () => null,
+          outboxStore: createOutboxStore(),
         }),
       sendExtensionUiResponse: (sessionId, requestId, response, method) => {
         // requestId 只在发起方 pi 进程的 pending 表有效——按 sessionId 直发，
         // 不能遍历找「第一个可用 client」（多 active session 会错发 → 发起方 select 挂到超时）。
         // D7① boolean 传导：rpc-client 返回值透传（true = 已写入发起方 pi 进程 stdin，
         // 非 pi 侧消费确认；语义锚见 session-manager-handler WatchRespondFn JSDoc），
-        // `?.` 缺失分支（client 不在）显式归 false 计入 respond 失败（watch 回执 → orphaned）。
         return this.sessionService.getRpcClient(sessionId)?.sendExtensionUiResponse(requestId, response, method) ?? false
       },
       // [E 程序触发点 #9] agent-managed create 的摘要增量 upsert（publisher diff 无变化零帧；
@@ -607,8 +609,13 @@ export class RuntimeServer implements IMessageBroker {
           console.warn('[session-manager] notifySessionChanged failed:', toErrorMessage(e))
         }
       },
-      // notify-once U3：债权状态机透传（缺席 = 停用象限，见 SessionManagerHandlerOptions.claims）
       claims,
+      readUndelivered: (parentSessionId, targetSessionId) =>
+        countUndeliveredFromDeliveryLog(
+          this.sessionService.getSummary(parentSessionId)?.sessionFile ??
+            this.sessionService.getSession(parentSessionId)?.sessionFilePath,
+          targetSessionId,
+        ),
       // session-manager-archive-delete U3：归档服务透传（archive action 执行体；缺席 =
       // 停用象限报可操作错误，见 SessionManagerHandlerOptions.archiveService）
       archiveService: archive,
@@ -673,10 +680,10 @@ export class RuntimeServer implements IMessageBroker {
     //（直连 ws send 等旁路）时，vid 以 payload.sessionId 形态到达 runtime，表现为模糊的
     // session_not_found / not active（与「会话真的已删除」不可区分，会被降级逻辑吞成噪音）。
     // 此处按 shared 谓词识别 vid，命中即返回专用错误码（与 renderer 门同 code，调用方可归因）。
-    // runtime 不在此解析归属（解析职责在 renderer 门 + owner 注册表）——renderer 门正常时
+    // runtime 不在此解析归属（解析职责在 renderer 门）——renderer 门正常时
     // 本分支不可达，触达 = 契约违规。
     const vid = (msg.payload as { sessionId?: unknown } | undefined)?.sessionId
-    if (typeof vid === 'string' && (isSubagentVirtualId(vid) || isAgentCallVirtualId(vid))) {
+    if (typeof vid === 'string' && isSubagentVirtualId(vid)) {
       // S-1 同款：error envelope 只达当前 ws（关闭/刷新即丢），runtime 日志是唯一持久取证侧
       console.warn(`[server] vid reached runtime unhandled: type=${msg.type} sessionId=${vid} — 检查 renderer 侧 vid 门（core command 入口 / shared VID_RESOLVABLE_RPC）`)
       this.broker.sendError(
@@ -880,7 +887,7 @@ export class RuntimeServer implements IMessageBroker {
   async stop(): Promise<void> {
     // A9（b26-F1）：三段清理逐段隔离——单段失败不跳过其余段（pluginService.shutdown 抛错
     // 不得跳过 pi 进程收割与 WS 优雅关闭），逐段留痕后聚合上抛（组合根 shutdown 大 catch
-    // 接住，后续 closeCrashJournal/closeLogger 收尾链照走）。
+    // 接住，后续 closeCrashLog/closeLogger 收尾链照走）。
     const failures: unknown[] = []
     if (this.pluginService) {
       try {

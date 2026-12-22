@@ -129,19 +129,13 @@ for (const spec of CJS_ENTRY_SPECS) {
 }
 
 // dist paths 子入口行为断言（engine/paths 是零 IO 零状态的纯函数模块，读源码确认；
-// 断言其确定性输出在 dist 形态下不变——路径穿越归一 + D5 journal 布局 SSOT）。
+// 断言其确定性输出在 dist 形态下不变——路径穿越归一 + engines 目录布局 SSOT）。
 console.log('  [2/3] dist paths 子入口行为断言（纯函数确定性输出）...')
 const pathsMod = coreRequire(`${CORE_PKG_NAME}/engine/paths`)
 const pathsChecks = [
   {
     ok: pathsMod.sanitizeSeg('../../etc/passwd') === 'etc-passwd',
     msg: "sanitizeSeg 路径穿越归一（'../../etc/passwd' → 'etc-passwd'）",
-  },
-  {
-    ok:
-      pathsMod.resolveJournalPath('/data', 'zcode', 'pool:1', 'task 2') ===
-      '/data/engines/zcode/pool-1/journal-task-2.jsonl',
-    msg: 'resolveJournalPath 布局 SSOT 输出（D5 journal 路径形态）',
   },
 ]
 for (const c of pathsChecks) {

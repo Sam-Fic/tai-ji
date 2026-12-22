@@ -53,7 +53,7 @@ export function deriveSessionListStatus(
  * re-export（该依赖已存在，先例 provider-store-paths）：taiji 侧消费方（runtime
  * publisher / core / 双壳）一律经本符号消费，判据字面全仓仍只此一份。
  */
-export const isSubagentRecordRunning = isRunningProjection
+export const isSubagentRunning = isRunningProjection
 
 /**
  * Workflow run 记录运行判据：`status === 'running'`（interrupted 是暂停态、

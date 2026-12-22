@@ -48,6 +48,7 @@ import { setupEngineAwarenessInjector } from "./injectors/engine-awareness.ts";
 // [subagent-domain-redesign §6.6 U1] fork 会话一次性提示（before_agent_start 返回 message）
 import { setupForkNoticeInjector } from "./injectors/fork-notice.ts";
 import { setupModelListInjector } from "./injectors/model-list-injector.ts";
+import { setupModelTierListInjector } from "./injectors/model-tiers-injector.ts";
 import { setupSubagentListInjector } from "./injectors/subagent-list-injector.ts";
 import { setupSubagentsCascadeEvents } from "./subagents-events.ts";
 import { setupWorkflowListInjector } from "./injectors/workflow-list-injector.ts";
@@ -59,10 +60,10 @@ import { registerMessageManageTool } from "./interface/tool/message-manage-tool.
 // ═══ interface/ 层（tools/commands/tui 合并） ═══
 import { registerSubagentsCommand } from "./interface/command/subagents.ts";
 // [subagent-model-switch U6] /subagent-model 的 RPC 通道消费实现在
-// workflow2/commands.ts 注册（runId 与 recordId 两分支同一 handler，见该文件）；
-// interface/command/subagent-model.ts 的 runSubagentModelRpc 是其 recordId 域单实现。
+// workflow2/commands.ts 注册（runId 与 subagentId 两分支同一 handler，见该文件）；
+// interface/command/subagent-model.ts 的 runSubagentModelRpc 是其 subagentId 域单实现。
 // 此处不得再 registerSubagentModelCommand——pi loader 的 commands.set 是后写覆盖，
-// 双注册会让 recordId 分支（聊天域热切）静默失效。
+// 双注册会让 subagentId 分支（聊天域热切）静默失效。
 // ═══ workflow2 域（合入——引擎装配 + 注册面 + 生命周期挂点） ═══
 import { mountWorkflow2Domain } from "./workflow2/index.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══
@@ -113,9 +114,9 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   // action 转发 runtime MessageManageService）。
   registerMessageManageTool(pi);
   registerSubagentsCommand(pi);
-  // /fork 与 /new 的父级联关闭 handler（record 池 CAS 转终态 + archive + worktree
+  // /fork 与 /new 的父级联关闭 handler（子代理池 CAS 转终态 + archive + worktree
   // 清理）。历史：旧装配点 setupWorkflowDomain 随旧 workflow 域退役后本挂点一度零
-  // importer（/new、/fork 后旧 record 与子进程不再级联关闭），生产入口在此显式接回；
+  // importer（/new、/fork 后旧子代理与子进程不再级联关闭），生产入口在此显式接回；
   // 与 setupModelEvents 同理——事件 handler 必须在 factory 期一次性注册，不要挪进按
   // session 装配的模块。
   setupSubagentsCascadeEvents(pi);
@@ -130,6 +131,10 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   setupSubagentListInjector(pi);
   setupWorkflowListInjector(pi);
   setupModelListInjector(pi);
+  // 派发模型档位段（E15）：与 available_provider_models 同注入点同刷新语义；
+  // 读结果发布 run 级快照（ModelConfigService），注入段与派发解析同源。主进程装配
+  // 块内注册——上方 isDispatchedChildProcess 早返回保证被派发子进程天然不装（B19）。
+  setupModelTierListInjector(pi);
   // [subagent-domain-redesign §6.6 U1] fork 会话一次性提示：fork 判据 = header
   // parentSession/forkEntryId，「只注入一次」靠注入 entry 自身（details.sessionId 去重）。
   // 返回 message 不碰 systemPrompt（C-pi-09）；本段其余 injector 改 systemPrompt 尾部，

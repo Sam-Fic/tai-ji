@@ -105,3 +105,39 @@ describe('HolderSupervisor.restart（pi-only 升级链重开 holder 回归）', 
     expect(supervisor.ferry).toBe(false)
   })
 })
+
+describe('HolderSupervisor stderr 日志不可用降级（dmg-r1-4）', () => {
+  it('logs 目录不可创建时 holder 仍 spawn（降级 stdio ignore），不拖垮核心能力', async () => {
+    const dir = temp()
+    const resourcesPath = join(dir, 'res')
+    const bundlePath = join(resourcesPath, 'app.asar.unpacked', 'dist', 'pi-holder', 'index.cjs')
+    mkdirSync(join(bundlePath, '..'), { recursive: true })
+    writeFileSync(bundlePath, '// fake holder bundle')
+    // 阻断 logs 目录：同名普通文件占位 → mkdirSync(logsDir, recursive) 抛 EEXIST（对齐 EACCES 类不可用形态）
+    writeFileSync(join(dir, 'logs'), 'blocker')
+    const pidFilePath = join(dir, 'run', 'pi-holder.json')
+    const spawnStdio: unknown[] = []
+    const fakeSpawn = ((_cmd: string, _args: string[], options: { stdio: unknown[] }) => {
+      spawnStdio.push(options.stdio)
+      const child = fakeHolderChild(() => queueMicrotask(() => {
+        child.exitCode = 0
+        child.emit('exit', 0)
+      }))
+      mkdirSync(join(pidFilePath, '..'), { recursive: true })
+      writeFileSync(pidFilePath, JSON.stringify({ holderPid: process.pid + 10000, instances: [] }))
+      return child
+    }) as unknown as typeof import('node:child_process').spawn
+    const supervisor = new HolderSupervisor({
+      dataDir: dir,
+      packaged: true,
+      resourcesPath,
+      appVersion: '2.0.0',
+      piBinarySha256: 'a'.repeat(64),
+      spawn: fakeSpawn,
+    })
+    await supervisor.attachIfNeeded()
+    expect(spawnStdio).toHaveLength(1)
+    expect((spawnStdio[0] as unknown[])[2]).toBe('ignore')
+    expect(supervisor.isSpawnedRunning).toBe(true)
+  })
+})

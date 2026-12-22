@@ -24,8 +24,11 @@
     <template v-for="(seg, i) in segments" :key="segKey(seg, i)">
       <!-- eslint-disable-next-line vue/no-v-html -- text 段已经 markdown-sanitize 分通道净化（可信段摘出-回填 + 用户内容白名单），仅此受控点放开。 -->
       <div v-if="seg.type === 'text'" v-html="seg.content" />
-      <!-- streaming-fence 占位（D-5/W23，R-20）：未结束 fence 流式期不跑 shiki/mermaid——语言标签 +
-           loader 行；token 静默 ≥阈值或消息 complete 后 finalize 转完整渲染（.md-codeblock/MermaidRenderer） -->
+      <!-- streaming-fence（D-5/W23，R-20）：未结束 fence 流式期不跑 shiki/mermaid。
+           代码 fence → StreamingFenceBlock：已到达源码纯文本实时呈现（thinking-liveness 后续「机制 1」，此前
+           只有 loader，整块代码在闭合 / complete 才涌出），complete 后 finalize 换完整渲染；
+           html-preview 未结束 fence 保持 loader 占位（正文是半截文件路径，无可读内容） -->
+      <StreamingFenceBlock v-else-if="seg.type === 'streaming-fence' && seg.lang !== 'html-preview'" :seg="seg" />
       <div
         v-else-if="seg.type === 'streaming-fence'"
         data-testid="md-streaming-fence"
@@ -92,6 +95,7 @@ import { RUNNING_LOADER_SVG } from './block-icon'
 import AmbiguousFilePopover from './AmbiguousFilePopover.vue'
 import HtmlPreviewInline from './HtmlPreviewInline.vue'
 import MermaidRenderer from './MermaidRenderer.vue'
+import StreamingFenceBlock from './StreamingFenceBlock.vue'
 import { useChatViewDeps } from './chat-view-deps'
 import { decodeB64, isOverlayBrowserHref, isRelativeHref, resolveHrefPath } from './markdown-links'
 import { useMarkdownStreaming } from './composables/useMarkdownStreaming'

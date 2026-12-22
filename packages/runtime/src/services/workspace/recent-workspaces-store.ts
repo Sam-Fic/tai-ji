@@ -142,7 +142,7 @@ export class RecentWorkspacesStore {
       const home = homedir()
       for (const record of parsed) {
         if (record && typeof record.cwd === 'string' && record.cwd) {
-          // [方案A自愈] 跳过 homedir 条目：检查挡新 record，此处清理存量
+          // [方案A自愈] 跳过 homedir 条目：检查挡新子代理，此处清理存量
           if (record.cwd === home) continue
           map.set(record.cwd, record)
         }
@@ -179,7 +179,7 @@ export class RecentWorkspacesStore {
 
   /**
    * INV-2：未 pinned 条目超过 MAX_RECORDS 时淘汰其中 lastUsedAt 最小者（INV-6：pinned
-   * 条目豁免淘汰——用户固定目录不随最新使用刷走，两区独立上限）。在每次 record 后调用。
+   * 条目豁免淘汰——用户固定目录不随最新使用刷走，两区独立上限）。在每次子代理后调用。
    */
   private trim(): void {
     const keys = this.cache.keys(PARTITION_KEY)

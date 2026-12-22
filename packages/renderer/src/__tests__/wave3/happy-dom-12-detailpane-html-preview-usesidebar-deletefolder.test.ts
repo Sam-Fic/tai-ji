@@ -80,7 +80,6 @@ vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects:
     getContext: vi.fn(() => Promise.resolve({})),
     getSubagents: vi.fn(() => Promise.resolve([])),
     getWorkflows: vi.fn(() => Promise.resolve([])),
-    getAgentCallHistory: vi.fn(() => Promise.resolve([])),
   },
 }))
 

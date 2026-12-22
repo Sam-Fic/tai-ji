@@ -239,6 +239,8 @@ export function composerApiModule() {
       getGlobalSkills: vi.fn().mockResolvedValue([]),
       getProjectSkills: vi.fn().mockResolvedValue([]),
       onSkillCacheInvalidated: () => () => {},
+      // model-tiers 档位徽标订阅（useModelTiers，wave-2 composer 档位入口）
+      onModelTiers: () => () => {},
     },
   }
 }

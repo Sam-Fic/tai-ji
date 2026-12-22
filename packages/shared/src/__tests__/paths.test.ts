@@ -45,6 +45,7 @@ import {
   getSessionSubagentMessageDir,
   getSessionWorkflowDir,
   getSessionWorkflowRunsDir,
+  getSessionModelTiersPath,
   getSessionHistoryIndexFile,
   getUsageLedgerDir,
   getSubagentSessionsDir,
@@ -440,5 +441,16 @@ describe('用量账本与入账源路径推导（usage-ledger）', () => {
 
   it('树内具名函数对非法 sessionId throw（同域校验防穿越）', () => {
     expect(() => getSessionSubagentSessionsDir('../escape', '/tmp/probe-paths')).toThrow()
+  })
+
+  it('getSessionModelTiersPath 拼接 ext-sessions/<sid>/model-tiers.json（域 13）', () => {
+    const sid = '019c0e58-7a11-7d70-bbbb-5f9d1e83a1a1'
+    expect(getSessionModelTiersPath(sid, '/tmp/probe-paths')).toBe(
+      join('/tmp/probe-paths', 'ext-sessions', sid, 'model-tiers.json'),
+    )
+  })
+
+  it('getSessionModelTiersPath 对非法 sessionId throw（同域校验防穿越）', () => {
+    expect(() => getSessionModelTiersPath('../escape', '/tmp/probe-paths')).toThrow()
   })
 })

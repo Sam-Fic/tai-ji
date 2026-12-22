@@ -215,7 +215,7 @@ export type TurnBoundaryVerifyReason =
   /** 是 user 边界但 entryId 与记录不符。 */
   | 'entry-id-mismatch'
 
-/** 单条校验失败（index = 入参 records 中的下标，expected = 期望 entryId）。 */
+/** 单条校验失败（index = 入参子代理中的下标，expected = 期望 entryId）。 */
 export interface TurnBoundaryVerifyFailure { // oe-exempt:20261103:framework:边界校验结果契约（scanner↔store 边界数据形状，单实现常态）
   ok: false
   index: number

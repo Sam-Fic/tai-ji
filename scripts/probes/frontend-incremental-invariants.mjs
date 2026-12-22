@@ -520,10 +520,12 @@ const TIMER_WORD_RE = /\bsetTimeout\s*\(|\bsetInterval\s*\(|fs\.watch\s*\(|\bwat
 
 /** 执行载体分类：product = 运行时产品代码；test-infra = 测试 / 验收基建。
  *  扫描③只判 product——ADR-0190 白名单⑤把 e2e 断言语义超时与 CI/脚本基建等待排除在
- *  「用时间换一致」禁令之外（测试基建非运行时机制）；扫描①**不**做这种豁免：对会话目录的
+ *  「用时间换一致」禁令之外（测试基建非运行时机制）；spec/ = tree-plant 规格基建
+ *  （tests.mjs 测试注册 / layers.mjs 层级定义 / probes/ 测试壳，外部 gate.mjs 动态加载），
+ *  与 scripts/e2e 同族非运行时产品代码，归 test-infra；扫描①**不**做这种豁免：对会话目录的
  *  写面与执行载体无关，合成夹具走 R1 登记表逐文件登记（见 registeredFixtureFiles）。 */
 function carrierOf(file) {
-  if (/^(?:scripts|e2e|tests)\//.test(file)) return 'test-infra'
+  if (/^(?:scripts|e2e|tests|spec)\//.test(file)) return 'test-infra'
   if (/(?:^|\/)(?:__tests__|__mocks__|e2e|tests)\//.test(file)) return 'test-infra'
   if (/\.(?:test|spec)\.[A-Za-z0-9]+$/.test(file)) return 'test-infra'
   return 'product'
@@ -531,9 +533,11 @@ function carrierOf(file) {
 
 function scanTimers(collected) {
   const timed = collected.code.filter((line) => TIMER_WORD_RE.test(line.code))
-  // 展示型时钟登记（fail-closed：未登记的产品侧定时器行仍红）。判据 = 纯展示推进
-  //  （elapsed / 时长显示），非等待 / 判死 / 时间窗一致性通道（ADR-0190 禁令域外——
-  //  红线目标是用时间换状态一致，不是时间本身）；登记须附 main 侧同构范式锚。
+  // 产品侧 timer 登记表（fail-closed：未登记的产品侧定时器行仍红）。判据 = ADR-0190
+  //  禁令域外——红线目标是用时间换状态一致，不是时间本身。登记面两类，逐条注明归类：
+  //  ① 展示型时钟（纯展示推进：elapsed / 时长显示）；② ADR-0190 白名单类目内形态
+  //  （如③残留文件按龄清理）。等待 / 判死 / 时间窗一致性通道不在登记面（须改设计，
+  //  不是登记）；展示型时钟登记须附 main 侧同构范式锚。
   const PRODUCT_TIMER_ALLOWLIST = new Set([
     // workflow 实例页「已运行时长」展示时钟：与 main 侧 WorkflowVizOverlayHost
     //  openTickTimer（now.value = Date.now() 每拍推进显示值）同构，零等待语义。
@@ -542,6 +546,15 @@ function scanTimers(collected) {
     'packages/renderer/src/components/panel/workflow-viz/overlay/pages/WorkflowListPage.vue',
     // run 详情容器光标/推进位置展示时钟：同 WorkflowInstancePage 范式（展示推进）。
     'packages/renderer/src/components/panel/workflow-viz/overlay/run/RunDetailContainer.vue',
+    // 队列堆叠卡离场相位收尾：CLOSE_MS = CSS 离场动画时长（--duration，200ms），动画播完
+    // 把 exit 相位卡移出显示镜像——时间只影响视觉相位收尾（与 CSS 动画对齐），无状态
+    // 判定 / 终止 / 一致性语义，ADR-0190 禁令域外（己类同族：无终止动作；main 侧同构
+    // 范式锚 = useToast 展示时长后自动消失）。
+    'packages/renderer/src/composables/panel/useQueueStackCards.ts',
+    // 引擎 artifact 残留按龄 GC：.patch 工作树补丁残留按 mtime 龄回收 + 24h 复扫（unref），
+    // ADR-0190 白名单③（残留文件按龄清理，戊类保留项）；形态对齐 main 侧
+    // apps/electron/main/logs/log-retention.ts startLogRetentionTimer（按龄清理定时器）。
+    'packages/subagent-core/src/execution/persistence/engine-artifact-gc.ts',
   ])
   const productHits = timed.filter((line) => carrierOf(line.file) === 'product')
   const productRegistered = productHits.filter((line) => PRODUCT_TIMER_ALLOWLIST.has(line.file))

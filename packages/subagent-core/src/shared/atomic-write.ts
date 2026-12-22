@@ -6,7 +6,7 @@
  * tmp 命名各异（`.tmp.<pid>` / `.tmp_<pid>_<rand>` / `.tmp-<pid>-<ts>`）、失败路径
  * 清理纪律不齐（worktree-registry 失败时漏清残留 tmp）。本模块给出统一原语供全
  * 部写点收敛（调用点迁移归 u-wire 单元，本单元只建原语）。现存消费方 5 处：
- * manifest-store / sessions-index / worktree-registry / engine-discovery / record-store
+ * manifest-store / sessions-index / worktree-registry / engine-discovery / subagent-store
  * （manifest writeSync 面）——zcode preparer 与 zcode appserver-home 两处写点已随
  * 2026-09 共享宿主 HOME 重构删除。
  *
@@ -24,7 +24,7 @@
  *
  * **两种耐久档位**（对齐现存两族写点的生产模式）：
  * - sync（writeAtomicFileSync）：writeFileSync + renameSync，无 fsync——对齐
- *   worktree-registry / engine-discovery / record-store（manifest writeSync 面）
+ *   worktree-registry / engine-discovery / subagent-store（manifest writeSync 面）
  *   同步写点现状（注册表/发现缓存/索引类，进程崩溃窗口可容忍）；
  * - async（writeAtomicFile）：fsync 文件 → rename → 尽力 fsync 目录——对齐
  *   manifest-store / sessions-index 的生产耐久模式（掉电也不丢已确认写入）。

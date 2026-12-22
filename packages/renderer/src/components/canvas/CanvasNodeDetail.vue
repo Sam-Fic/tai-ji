@@ -10,9 +10,7 @@
   <div class="flex flex-col gap-3" data-testid="canvas-node-detail">
     <!-- 空态引导（demo empty-guide 形态：未选中节点的操作指引） -->
     <template v-if="!node">
-      <p class="text-[length:var(--text-xs)] leading-relaxed text-neutral-mid" data-testid="canvas-detail-empty">
-        {{ t('panel.canvas.detailEmpty') }}
-      </p>
+      <EmptyState :icon="MousePointerClick" :title="t('panel.canvas.detailEmpty')" variant="compact" test-id="canvas-detail-empty" />
     </template>
 
     <template v-else>
@@ -34,9 +32,9 @@
       <!-- 根节点：三要素（判据确认归 converge-check，GUI 只读呈现） -->
       <template v-if="isRoot">
         <section class="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-          <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootStatement') }}</p>
+          <p class="font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.rootStatement') }}</p>
           <p class="text-[length:var(--text-xs)] leading-relaxed text-neutral-fg">{{ state.root.statement }}</p>
-          <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootCriterias') }}</p>
+          <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.rootCriterias') }}</p>
           <p
             v-for="c in state.root.criterias"
             :key="c"
@@ -51,7 +49,7 @@
             />
             {{ c }}
           </p>
-          <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rootScope') }}</p>
+          <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.rootScope') }}</p>
           <p class="text-[length:var(--text-sm)] leading-relaxed text-neutral-mid">
             {{ state.root.scopeExclusions.length > 0 ? state.root.scopeExclusions.join('；') : t('panel.canvas.rootScopeEmpty') }}
           </p>
@@ -65,7 +63,7 @@
           <p v-if="node.selectionReason" class="text-[length:var(--text-sm)] leading-relaxed text-neutral-fg">{{ node.selectionReason }}</p>
         </section>
         <section v-if="node.dispatchable" class="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-          <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.leafCriterias') }}</p>
+          <p class="font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.leafCriterias') }}</p>
           <p
             v-for="c in node.criterias ?? []"
             :key="c"
@@ -99,10 +97,10 @@
           >{{ node.factVerified ? t('panel.canvas.factVerified') : t('panel.canvas.factUnverified') }}</span>
         </section>
         <section class="flex flex-col gap-1 border-t border-hairline pt-2.5">
-          <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.argAnchor') }}</p>
+          <p class="font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.argAnchor') }}</p>
           <p class="text-[length:var(--text-xs)] text-neutral-fg">{{ argAnchorTitle }}</p>
           <template v-if="rebutters.length > 0">
-            <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.rebuttedBy') }}</p>
+            <p class="mt-1 font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.rebuttedBy') }}</p>
             <Button
               v-for="r in rebutters"
               :key="r.id"
@@ -150,7 +148,7 @@
 
       <!-- 评论块（锚定附件；agent 响应留痕只读） -->
       <section v-if="comments.length > 0" class="flex flex-col gap-2 border-t border-hairline pt-2.5" data-testid="canvas-detail-comments">
-        <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.commentsSection', { n: comments.length }) }}</p>
+        <p class="font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.commentsSection', { n: comments.length }) }}</p>
         <div
           v-for="c in comments"
           :key="c.id"
@@ -172,6 +170,8 @@
 </template>
 
 <script setup lang="ts">
+import { MousePointerClick } from '@lucide/vue'
+import { EmptyState } from '@taiji/ui'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CanvasNode, CanvasState } from '@zhushanwen/extension-protocol'

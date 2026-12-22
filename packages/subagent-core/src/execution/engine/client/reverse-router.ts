@@ -5,7 +5,7 @@
 //
 // 通道二分（impl-plan §2.2 / 设计 §3.3 帧④注释；原「10s 应答检查 → 引擎故障杀链」
 // 的时间窗已删——分发异常经 sendResponse 链与进程退出链自然收口）：
-//   - 快答数据范围（host/log / host/streamDelta / host/handleReady /
+//   - 快答数据范围（host/log / host/streamDelta /
 //     host/childSpawned / host/childStateChanged）：分发 + 回 {ok:true}；
 //   - 人机交互通道（host/askUser）：ack 两阶段——收即回 {ack:true}，
 //     handler 结果异步补帧②；未注入 handler → {unsupported:true}；
@@ -19,7 +19,6 @@ import {
   type HostAskUserParams,
   type HostChildSpawnedParams,
   type HostChildStateChangedParams,
-  type HostHandleReadyParams,
   type HostLogParams,
   type HostStreamDeltaParams,
   type UiRequest,
@@ -38,8 +37,6 @@ export interface ReverseRouterDeps {
   runRoutes: Map<string, RunRoute>;
   /** childSpawned/childStateChanged 的镜像落点。 */
   mirror: SpawnedChildrenMirror;
-  /** handleReady 的 partial handle 回填（崩溃合成 handle 数据源）。 */
-  setPartialHandle: (partial: { sessionRef: Record<string, string> }) => void;
   /** 帧②应答出口。 */
   sendResponse: (id: string, result: unknown) => boolean;
   /** 客户端是否已停机（停机后不再写帧）。 */
@@ -133,7 +130,6 @@ type DataPlaneHandler = (deps: ReverseRouterDeps, params: unknown) => Promise<vo
 const DATA_PLANE_HANDLERS: Record<string, DataPlaneHandler> = {
   "host/log": (deps, params) => dispatchLog(deps, params as HostLogParams),
   "host/streamDelta": (deps, params) => dispatchStreamDelta(deps, params as HostStreamDeltaParams),
-  "host/handleReady": (deps, params) => dispatchHandleReady(deps, params as HostHandleReadyParams),
   "host/childSpawned": (deps, params) => dispatchChildSpawned(deps, params as HostChildSpawnedParams),
   "host/childStateChanged": (deps, params) => dispatchChildStateChanged(deps, params as HostChildStateChangedParams),
 };
@@ -147,21 +143,23 @@ function dispatchLog(deps: ReverseRouterDeps, p: HostLogParams): void {
 }
 
 async function dispatchStreamDelta(deps: ReverseRouterDeps, p: HostStreamDeltaParams): Promise<void> {
-  // [H1 U6] 关联键收敛为 runId 单键（recordId 分路随 chat 续聊轮 interact 面退役——
+  // [H1 U6] 关联键收敛为 runId 单键（subagentId 分路随 chat 续聊轮 interact 面退役——
   // 续聊轮经 resume run 复用 runId）。无注册路由 = 该轮宿主消费方未挂
   //（诊断形态）——静默丢弃（数据范围已 ack，引擎侧不重发；路由缺席非引擎故障）。
   await deps.runRoutes.get(p.runId)?.onStreamDelta?.(p.delta);
 }
 
-async function dispatchHandleReady(deps: ReverseRouterDeps, p: HostHandleReadyParams): Promise<void> {
-  deps.setPartialHandle({ sessionRef: p.sessionRef });
-  await deps.runRoutes.get(p.runId)?.onHandleReady?.({
-    sessionRef: p.sessionRef,
-  });
+/**
+ * [Batch A 兼容读] 旧引擎反向通道载荷键 recordId（新键 subagentId）；写侧只写新键。
+ */
+function subagentIdOfChildPayload(p: { subagentId?: unknown }): string {
+  if (typeof p.subagentId === "string" && p.subagentId.length > 0) return p.subagentId;
+  const legacy = (p as { recordId?: unknown }).recordId;
+  return typeof legacy === "string" ? legacy : "";
 }
 
 function dispatchChildSpawned(deps: ReverseRouterDeps, p: HostChildSpawnedParams): void {
-  deps.mirror.recordSpawned(p.pid, p.recordId);
+  deps.mirror.recordSpawned(p.pid, subagentIdOfChildPayload(p));
   // POSIX 运行时组探测（W10 / A3 前提②）：任务子进程应与引擎同组（收割 =
   // 引擎进程组级 kill(-enginePid)）。kill(-pid, 0) 成功 ⟺ 该 pid 自成进程组
   // （setsid/detached 后代）⟺ 不在引擎收割组内 → 告警留痕（不判 fail——
@@ -189,7 +187,7 @@ function dispatchChildSpawned(deps: ReverseRouterDeps, p: HostChildSpawnedParams
 function dispatchChildStateChanged(deps: ReverseRouterDeps, p: HostChildStateChangedParams): void {
   deps.mirror.recordStateChanged({
     pid: p.pid,
-    recordId: p.recordId,
+    subagentId: subagentIdOfChildPayload(p),
     state: p.state,
     killed: p.killed,
     exitCode: p.exitCode,

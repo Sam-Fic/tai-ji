@@ -6,8 +6,8 @@
  * 对 .ts/.js 均不复用上一世代模块实例，模块级 `let` 归零）。若装配态住模块级，reload 会
  * new 出第二个 Workflow2Engine，而旧引擎的在途 run 只存在于旧实例内存表 → 新控制面 abort
  * 报 `run_already_running`（"running in another process"）、activeRunIds 为空使
- * session_shutdown/session_tree 扫不到它、磁盘路径建第二个写者与旧 seq 相撞 → journal
- * 永久 stream_corrupted 且从 status 列表消失。引擎与 journal 单写者一一对应，因此装配态
+ * session_shutdown/session_tree 扫不到它、磁盘路径建第二个写者与旧 seq 相撞 → 运行日志
+ * 永久 stream_corrupted 且从 status 列表消失。引擎与运行日志单写者一一对应，因此装配态
  * 必须挂 Symbol.for 槽跨模块世代存活（同一进程只允许一个引擎实例）。
  *
  * 断环说明：engine-assembly（装配/hook 挂载方）与 tray-widget（投影读侧）原先互指成环；
@@ -21,21 +21,21 @@ import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
 /** workflow2 会话装配态（pi 句柄 + 引擎单例；reload 随 factory 重跑重建）。 */
 export type Workflow2Assembly = {
 	engine: Workflow2Engine;
-	/** session_start 绑定（resolveRootSessionId 用；未绑定时 fail-fast）。 */
-	rootSessionId: string | undefined;
+	/** session_start 绑定（resolveMainSessionId 用；未绑定时 fail-fast）。 */
+	mainSessionId: string | undefined;
 }
 
 /**
- * journal 提交事件订阅者（E30 onJournalEvent 消费侧）。
+ * 运行日志提交事件订阅者（E30 onRunLogEvent 消费侧）。
  *
- * 输入即引擎 publishJournalEvent 的原参数（rootSessionId/runId/journalPath + 事件 +
- * 折叠视图快照）。订阅方自行按 runId/rootSessionId 过滤；view 是引擎内存折叠产物
+ * 输入即引擎 publishRunLogEvent 的原参数（mainSessionId/runId/runLogPath + 事件 +
+ * 折叠视图快照）。订阅方自行按 runId/mainSessionId 过滤；view 是引擎内存折叠产物
  * （未脱敏），回显面消费者必须在入口处过 redactRunViewEcho（面板/托盘同约定）。
  */
-export type Workflow2JournalSubscriber = (input: {
-	rootSessionId: string;
+export type Workflow2RunLogSubscriber = (input: {
+	mainSessionId: string;
 	runId: string;
-	journalPath: string;
+	runLogPath: string;
 	event: import("@zhushanwen/subagent-core/workflow2").WorkflowRunEvent;
 	view: import("@zhushanwen/subagent-core/workflow2").WorkflowRun;
 }) => void;
@@ -56,7 +56,7 @@ export type Workflow2ProcessSlot = {
 	pi: ExtensionAPI | undefined;
 	hooks: Workflow2HostHooks | undefined;
 	/** E30 提交事件扇出集（跨世代同一 Set 实例；订阅方自过滤 runId）。 */
-	journalSubscribers: Set<Workflow2JournalSubscriber>;
+	runLogSubscribers: Set<Workflow2RunLogSubscriber>;
 };
 
 const PROCESS_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.workflow2Assembly);
@@ -69,10 +69,10 @@ function isProcessSlot(value: unknown): value is Workflow2ProcessSlot {
 export function processSlot(): Workflow2ProcessSlot {
 	const existing: unknown = Reflect.get(globalThis, PROCESS_SLOT_KEY);
 	if (isProcessSlot(existing)) {
-		// 跨世代槽形状补齐（同进程旧世代先建槽、新世代加字段时）：journalSubscribers
-		// 必须恒为 Set——ports.onJournalEvent 闭包按 slot.journalSubscribers 动态取用。
-		if (!(existing.journalSubscribers instanceof Set)) {
-			existing.journalSubscribers = new Set();
+		// 跨世代槽形状补齐（同进程旧世代先建槽、新世代加字段时）：runLogSubscribers
+		// 必须恒为 Set——ports.onRunLogEvent 闭包按 slot.runLogSubscribers 动态取用。
+		if (!(existing.runLogSubscribers instanceof Set)) {
+			existing.runLogSubscribers = new Set();
 		}
 		return existing;
 	}
@@ -80,7 +80,7 @@ export function processSlot(): Workflow2ProcessSlot {
 		assembly: undefined,
 		pi: undefined,
 		hooks: undefined,
-		journalSubscribers: new Set(),
+		runLogSubscribers: new Set(),
 	};
 	Reflect.set(globalThis, PROCESS_SLOT_KEY, slot);
 	return slot;
@@ -102,19 +102,19 @@ export function getWorkflow2Assembly(): Workflow2Assembly {
 	return assembly;
 }
 
-/** session_shutdown 解绑 rootSessionId：shutdown 后 stale 绑定不得可读（新 session_start 重绑）。 */
-export function unbindRootSessionId(): void {
+/** session_shutdown 解绑 mainSessionId：shutdown 后 stale 绑定不得可读（新 session_start 重绑）。 */
+export function unbindMainSessionId(): void {
 	const assembly = processSlot().assembly;
 	if (assembly !== undefined) {
-		assembly.rootSessionId = undefined;
+		assembly.mainSessionId = undefined;
 	}
 }
 
-/** 当前 rootSessionId（未绑定 fail-fast——写侧目录归属纪律）。 */
-export function requireRootSessionId(): string {
+/** 当前 mainSessionId（未绑定 fail-fast——写侧目录归属纪律）。 */
+export function requireMainSessionId(): string {
 	const assembly = getWorkflow2Assembly();
-	if (assembly.rootSessionId === undefined || assembly.rootSessionId === "") {
+	if (assembly.mainSessionId === undefined || assembly.mainSessionId === "") {
 		throw new Error("[workflow2] root session id not bound (before session_start). Recovery: retry after the session fully starts.");
 	}
-	return assembly.rootSessionId;
+	return assembly.mainSessionId;
 }

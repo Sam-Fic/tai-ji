@@ -20,7 +20,7 @@
  * 活跃路径裁剪需要的全量 parent 链构造不出来——冷启动派生走 scanPlanStateEntries 缺省
  * 分支（不传 leafId = 全集逆序取首）。与非撤回形态的全文裁剪语义等价（plan entry 写入时
  * parentId=当时 leaf，非撤回下文件序末条 plan entry 恒在活跃链上）；pi branch 撤回（纯内存
- * leaf 指针、不落盘，pi 1.0.0 session-manager.js branch 实锚）后仅写对话/record 族条目、
+ * leaf 指针、不落盘，pi 1.0.0 session-manager.js branch 实锚）后仅写对话/子代理族条目、
  * 未再进 plan 模式即冷启动查看的形态，冷启动派生会短暂显示被撤残影——激活会话后 live
  * 全量轮（pi 内存 leafId）恒正确裁剪并经水位补帧修正。全文读形态在「撤回后无写入」形态
  * 同有残影（文件尾 leaf 链含被撤条目），本边界是续读产物子集下的收窄而非新增缺口。

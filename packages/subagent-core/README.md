@@ -38,7 +38,7 @@
 | `discoverWorkflows(configOrCwd?)`, `loadWorkflows()`, `getWorkflow(name)`, `getWorkflowByPath(ref)`, `invalidateCache()` | fn | workflow 发现/加载/缓存失效（宿主 list 面与 registry 构造消费） |
 | `WorkflowScanConfig`, `CachedWorkflowMeta`, `WorkflowMeta`, `WorkflowSource` | type | 发现层类型（扫描目录声明 / 缓存 meta / 资源 meta / 来源标签） |
 | `resolvePiWorkflowRunsDir` | fn | workflow2 runs 目录推导（`<root>/<rootSid>/workflow/runs/`，sessionId 过 isPiSessionId 同域校验） |
-| `runRetentionMaintenanceRound` | fn | 保留期维护回合单入口（run journal prune + record 事件文件 prune 同回合幂等扫描） |
+| `runRetentionMaintenanceRound` | fn | 保留期维护回合单入口（run log prune + record 事件文件 prune 同回合幂等扫描） |
 | `collapseToSingleLine(raw)` | fn | 多行文本折叠单行（控制字符/换行归一；run 视图回显与通知首行消费） |
 | `registerZcodeEngine(engineDataDir?)` | fn | 把 `zcode` 引擎登记进 registry（组合根调用，幂等、工厂惰性） |
 | `createZcodeEngine(deps)` | fn | zcode 引擎 DI 工厂（测试/宿主注入 `ZcodeEngineDeps`） |
@@ -49,9 +49,9 @@
 
 | 子入口 | 内容 |
 |--------|------|
-| `@zhushanwen/subagent-core/engine/paths` | 引擎数据目录路径推导（engines 根 / 池目录 / journal 路径） |
+| `@zhushanwen/subagent-core/engine/paths` | 引擎数据目录路径推导（engines 根 / 池目录 / 运行日志 路径） |
 | `@zhushanwen/subagent-core/engine/engine-discovery-scan` | 引擎发现扫描（runtime 冷启动回退链深路径消费：`session-records.ts`） |
-| `@zhushanwen/subagent-core/workflow2` | workflow2 域全量出口，四段：领域（事件类型词表 / 生命周期状态机 / journal 事件 reduce / 骨架解析 `parseCallSiteSkeleton` / 调用点绑定）、存储（`JournalWriter` 单写者 + seq 链 / 目录锁 `acquireLock` / spill / legacy-guard）、沙箱（`checkScriptStaticSafety` / worker script builder / `WorkflowWorkerHost`）、引擎（`Workflow2Engine` 装配 + 端口类型 + replay 顺序）。workflow 域唯一消费面，不入主 barrel（closure 检查把关） |
+| `@zhushanwen/subagent-core/workflow2` | workflow2 域全量出口，四段：领域（事件类型词表 / 生命周期状态机 / 运行日志 事件 reduce / 骨架解析 `parseCallSiteSkeleton` / 调用点绑定）、存储（`RunLogWriter` 单写者 + seq 链 / 目录锁 `acquireLock` / spill / 新格式目录枚举 `listNewFormatRunIds`）、沙箱（`checkScriptStaticSafety` / worker script builder / `WorkflowWorkerHost`）、引擎（`Workflow2Engine` 装配 + 端口类型 + replay 顺序）。workflow 域唯一消费面，不入主 barrel（closure 检查把关） |
 
 ### 资产子入口
 

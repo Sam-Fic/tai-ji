@@ -242,7 +242,9 @@ export interface PiSubagentSpawnParams {
   agentTools: string[] | undefined
   appendSystemPromptPath: string | undefined
   sessionDir: string
-  /** resume 目标 session 文件路径（--session 续写原文件而非新建）。 */
+  /** 显式 session 文件路径（--session）：fresh run = 宿主生成的绝对路径（路径不存在时
+   *  pi 按该路径新建并保留显式路径）；resume 回合 = 续写原文件。缺省 = 仅 --session-dir
+   *  由 pi 自生成时间戳文件名。 */
   sessionFile?: string
   forkSource: string | undefined
   skillPaths: string[] | undefined
@@ -257,7 +259,8 @@ export interface PiSubagentSpawnParams {
  */
 export function buildPiSubagentSpawnArgs(params: PiSubagentSpawnParams): string[] {
   const args: string[] = [...PI_SPAWN_MODE_ARGS, '--session-dir', params.sessionDir]
-  // resume：紧跟 --session-dir 追加 --session <file>，pi 续写原 session 文件。
+  // 显式 session 路径：紧跟 --session-dir 追加 --session <file>（fresh 宿主生成路径
+  // 不存在时 pi 新建并保留该路径；resume 续写原文件）。
   if (params.sessionFile) {
     args.push('--session', params.sessionFile)
   }

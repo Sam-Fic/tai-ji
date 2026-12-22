@@ -7,9 +7,9 @@
  * getBoundSessionId）。U13 增量：§5.4 判定表行 5-8 对账（判定者/恢复动作逐行确定）+
  * 先校验后动作独立断言（六条失败行 sink 零写入组合断言 + 校验短路 + 失败可恢复）。
  * M1 增量（tray-panel-interact D1/D2/D3）：内置容器目标参数化导航（drawer.tab 登记
- * recordId / overlay.content 登记 runId，params 与 drawer 分支同款透传）+ sink 映射
+ * subagentId / overlay.content 登记 runId，params 与 drawer 分支同款透传）+ sink 映射
  * 生产形态用例（剥内置前缀 + core 协调函数端到端：ui.subagent→打开+选中 subagent tab /
- * ui.workflow+runId→浮层参数化载荷经注入桥 / recordId 定位失败落默认 tab+warning）。
+ * ui.workflow+runId→浮层参数化载荷经注入桥 / subagentId 定位失败落默认 tab+warning）。
  * lookup/sink 经 mock 端口注入（本模块不感知容器位注册表实装）。
  *
  * 运行：cd packages/core && npx vitest run src/extension-host/__tests__/container-navigation.test.ts
@@ -27,7 +27,7 @@ import {
 import { stripBuiltinNamespace } from '../content-slot-registry'
 import {
   bindDrawerSessionId,
-  bindSubagentRecordLookup,
+  bindSubagentLookup,
   bindWorkflowOverlayOpener,
   getDrawerControlState,
   openDrawerTab,
@@ -261,15 +261,15 @@ describe('会话注入优先级（视图 scope sessionId > getBoundSessionId()�
 
 // ── M1（tray-panel-interact D2/D3）：内置容器目标参数化导航 ──────────
 
-describe('M1 内置容器目标参数化导航（drawer.tab 登记 recordId / overlay.content 登记 runId）', () => {
-  it('drawer + ui.subagent + recordId → 已知键透传（recordId 是 drawer.tab 族登记键，无未知键 warning）', () => {
+describe('M1 内置容器目标参数化导航（drawer.tab 登记 subagentId / overlay.content 登记 runId）', () => {
+  it('drawer + ui.subagent + subagentId → 已知键透传（subagentId 是 drawer.tab 族登记键，无未知键 warning）', () => {
     const { executor, sink } = makeHarness()
     const result = executor.navigate(
-      drawerAction({ tabId: 'ui.subagent', params: { recordId: 'rec-1' } }),
+      drawerAction({ tabId: 'ui.subagent', params: { subagentId: 'rec-1' } }),
       { viewSessionId: 'view-sid' },
     )
     expect(result.ok).toBe(true)
-    expect(sink.openDrawerTab).toHaveBeenCalledWith('view-sid', 'ui.subagent', { recordId: 'rec-1' })
+    expect(sink.openDrawerTab).toHaveBeenCalledWith('view-sid', 'ui.subagent', { subagentId: 'rec-1' })
     expect(console.warn).not.toHaveBeenCalled()
   })
 
@@ -302,13 +302,25 @@ describe('M1 内置容器目标参数化导航（drawer.tab 登记 recordId / ov
   it('drawer.tab 族未知键同样忽略 + warning（新登记键不放宽既有口径：runId 对 drawer 族仍是未知键）', () => {
     const { executor, sink } = makeHarness()
     const result = executor.navigate(
-      drawerAction({ tabId: 'ui.subagent', params: { recordId: 'rec-1', runId: 'run-1' } }),
+      drawerAction({ tabId: 'ui.subagent', params: { subagentId: 'rec-1', runId: 'run-1' } }),
       { viewSessionId: 'view-sid' },
     )
     expect(result.ok).toBe(true)
-    expect(sink.openDrawerTab).toHaveBeenCalledWith('view-sid', 'ui.subagent', { recordId: 'rec-1' })
+    expect(sink.openDrawerTab).toHaveBeenCalledWith('view-sid', 'ui.subagent', { subagentId: 'rec-1' })
     expect(console.warn).toHaveBeenCalledTimes(1)
     expect(String(vi.mocked(console.warn).mock.calls[0]?.[0])).toContain('runId')
+  })
+
+  it('Batch A 兼容读：drawer.tab + recordId 旧定位键 → 就地归一为 subagentId（sink 只见新键，无未知键 warning）', () => {
+    const { executor, sink } = makeHarness()
+    const result = executor.navigate(
+      drawerAction({ tabId: 'ui.subagent', params: { recordId: 'legacy-rec' } }),
+      { viewSessionId: 'view-sid' },
+    )
+    expect(result.ok).toBe(true)
+    // 归一发生在登记键校验之前：sink 收到新键，旧键不透传不产未知键 warning
+    expect(sink.openDrawerTab).toHaveBeenCalledWith('view-sid', 'ui.subagent', { subagentId: 'legacy-rec' })
+    expect(console.warn).not.toHaveBeenCalled()
   })
 })
 
@@ -342,22 +354,22 @@ describe('sink 映射（生产形态：剥内置前缀 + core 协调函数——
   })
 
   afterEach(() => {
-    bindSubagentRecordLookup(null)
+    bindSubagentLookup(null)
     bindWorkflowOverlayOpener(null)
     bindDrawerSessionId(ref(null))
     _resetDrawerForTest()
     _resetOverlayForTest()
   })
 
-  it('ui.subagent + recordId → 抽屉打开且选中该 subagent（activeTab=subagent + 选中态 = subagent:<mainSid>:<recordId>）', () => {
+  it('ui.subagent + subagentId → 抽屉打开且选中该 subagent（activeTab=subagent + 选中态 = subagent:<mainSid>:<subagentId>）', () => {
     const { executor, lookup } = makeProductionHarness()
     lookup.resolveTargets.mockReturnValue([
       makeTarget({ id: 'ui.subagent', placement: 'drawer.tab', pluginId: 'taiji-host', openableWithoutData: true }),
     ])
-    bindSubagentRecordLookup((sid, recordId) => sid === 'main-sid' && recordId === 'rec-1')
+    bindSubagentLookup((sid, subagentId) => sid === 'main-sid' && subagentId === 'rec-1')
 
     const result = executor.navigate(
-      drawerAction({ tabId: 'ui.subagent', params: { recordId: 'rec-1' } }),
+      drawerAction({ tabId: 'ui.subagent', params: { subagentId: 'rec-1' } }),
       { viewSessionId: 'main-sid' },
     )
 
@@ -367,15 +379,15 @@ describe('sink 映射（生产形态：剥内置前缀 + core 协调函数——
     expect(console.warn).not.toHaveBeenCalled()
   })
 
-  it('recordId 无对应记录 → 落 subagent 默认标签页（不写选中态）+ 一行 warning，导航本身不失败不打断', () => {
+  it('subagentId 无对应记录 → 落 subagent 默认标签页（不写选中态）+ 一行 warning，导航本身不失败不打断', () => {
     const { executor, lookup } = makeProductionHarness()
     lookup.resolveTargets.mockReturnValue([
       makeTarget({ id: 'ui.subagent', placement: 'drawer.tab', pluginId: 'taiji-host', openableWithoutData: true }),
     ])
-    bindSubagentRecordLookup(() => false)
+    bindSubagentLookup(() => false)
 
     const result = executor.navigate(
-      drawerAction({ tabId: 'ui.subagent', params: { recordId: 'ghost-rec' } }),
+      drawerAction({ tabId: 'ui.subagent', params: { subagentId: 'ghost-rec' } }),
       { viewSessionId: 'main-sid' },
     )
 

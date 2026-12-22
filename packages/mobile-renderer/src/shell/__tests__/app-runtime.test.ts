@@ -38,7 +38,7 @@ import {
 } from '@taiji/core'
 // app-runtime 组装在 vi.mock 注册（hoist 先于全部 import 生效）后解析——transport 出口
 // 已是替身，组装链其余保持真实
-import { __testing, appendActionNotice, chatStore, liveStateStore, selectSession, useChatInstance } from '../app-runtime'
+import { __testing, appendActionNotice, chatStore, liveStateStore, resyncDelivery, selectSession, useChatInstance } from '../app-runtime'
 import { errorBarMessage, __testing as errorBarTesting } from '../error-bar'
 import { i18n } from '../../i18n'
 
@@ -52,6 +52,9 @@ const {
   mockSubscribeBody,
   mockCommand,
   mockAppendNotice,
+  mockSubmitDelivery,
+  mockResyncDelivery,
+  mockCreateSession,
 } = vi.hoisted(() => ({
   mockStreamSubscribe: vi.fn(() => vi.fn()),
   mockUnsubscribe: vi.fn(() => Promise.resolve()),
@@ -64,12 +67,17 @@ const {
     Promise.resolve({
       sessionId: 'u5-edit-sid',
       edited: true as const,
-      submit: { clientUuid: 'u-mock', state: 'delivering' as const, lane: 'direct' as const },
+      submit: { messageId: 'm-mock', state: 'delivering' as const, lane: 'direct' as const },
     }),
   ),
   mockSubscribeBody: vi.fn(() =>
     Promise.resolve({ from: 0 as const, text: 'body', closed: true, type: 'thinking' as const }),
   ),
+  mockSubmitDelivery: vi.fn(() =>
+    Promise.resolve({ messageId: 'm-submit', state: 'queued' as const, lane: 'queued' as const }),
+  ),
+  mockResyncDelivery: vi.fn(() => Promise.resolve({ sessionId: 'u5-resync-sid', deduped: [] })),
+  mockCreateSession: vi.fn(() => Promise.resolve({ sessionId: 'new-sid' })),
   mockCommand: vi.fn(),
   mockAppendNotice: vi.fn(),
 }))
@@ -87,6 +95,8 @@ vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
     editAndResend: mockEditAndResend,
     appendNotice: mockAppendNotice,
     subscribeBody: mockSubscribeBody,
+    submitDelivery: mockSubmitDelivery,
+    resyncDelivery: mockResyncDelivery,
   }
 })
 vi.mock('@taiji/core/transport/api/domains/session', async (importOriginal) => {
@@ -96,6 +106,7 @@ vi.mock('@taiji/core/transport/api/domains/session', async (importOriginal) => {
     unsubscribe: mockUnsubscribe,
     archive: mockArchive,
     switchSession: mockSwitchSession,
+    create: mockCreateSession,
   }
 })
 
@@ -345,15 +356,56 @@ describe('chatApiPort 装配：editAndResend 树回退 RPC 透传', () => {
     mockEditAndResend.mockClear()
   })
 
-  it('editAndResend 五参原样透传 chat 域（session.editAndResend，实现与桌面 chatApiPort 同构）', async () => {
+  it('editAndResend 四参原样透传 chat 域（session.editAndResend，实现与桌面 chatApiPort 同构；消息域收敛：新消息 id 由 runtime 签发）', async () => {
     const segments = [{ type: 'text' as const, text: 'edited' }]
-    const clientUuid = 'u-33333333-3333-4333-8333-333333333333'
 
     await expect(
-      __testing.chatApiPort.editAndResend('u5-edit-sid', 'm-1', 'edited', clientUuid, segments),
+      __testing.chatApiPort.editAndResend('u5-edit-sid', 'm-1', 'edited', segments),
     ).resolves.toMatchObject({ edited: true })
 
     expect(mockEditAndResend).toHaveBeenCalledTimes(1)
-    expect(mockEditAndResend).toHaveBeenCalledWith('u5-edit-sid', 'm-1', 'edited', clientUuid, segments)
+    expect(mockEditAndResend).toHaveBeenCalledWith('u5-edit-sid', 'm-1', 'edited', segments)
+  })
+})
+
+// [消息域收敛] 端口成员与壳侧出口透传锁：submitDelivery 五参形态（intent 透传，messageId
+// 由 runtime 签发回执返回）/ sessionApiPort.create 第 7 参幂等键改名透传 / resyncDelivery
+// 壳侧 RPC 面保留（QueueSheet 重试改走 cancel+submit 后本出口无生产消费方，透传面仍在册）
+describe('消息域收敛：submitDelivery / create / resyncDelivery 透传面', () => {
+  beforeEach(() => {
+    mockSubmitDelivery.mockClear()
+    mockResyncDelivery.mockClear()
+    mockCreateSession.mockClear()
+  })
+
+  it('chatApiPort.submitDelivery 五参原样透传 chat 域（lane 判定在 runtime 内核，壳只提交不判定）', async () => {
+    const segments = [{ type: 'text' as const, text: 'hello' }]
+    const images = [{ data: 'Zm9v', mimeType: 'image/png' }]
+
+    await expect(
+      __testing.chatApiPort.submitDelivery('u5-submit-sid', 'hello', images, segments, 'after-run'),
+    ).resolves.toMatchObject({ messageId: 'm-submit' })
+
+    expect(mockSubmitDelivery).toHaveBeenCalledTimes(1)
+    expect(mockSubmitDelivery).toHaveBeenCalledWith('u5-submit-sid', 'hello', images, segments, 'after-run')
+  })
+
+  it('sessionApiPort.create 第 7 参 createIdempotencyKey 原样透传（remote-use A17/U18 幂等键，per-open 黏滞槽）', async () => {
+    await expect(
+      __testing.sessionApiPort.create('/tmp/cwd', 'label', undefined, 'proj-1', undefined, undefined, 'idem-key-1'),
+    ).resolves.toEqual({ sessionId: 'new-sid' })
+
+    expect(mockCreateSession).toHaveBeenCalledTimes(1)
+    expect(mockCreateSession).toHaveBeenCalledWith('/tmp/cwd', 'label', undefined, 'proj-1', undefined, undefined, 'idem-key-1')
+  })
+
+  it('resyncDelivery 出口透传 chat 域（reply = 当前仍 pending 投影，壳不再承担对账判重语义）', async () => {
+    await expect(resyncDelivery('u5-resync-sid', ['m-1', 'm-2'])).resolves.toEqual({
+      sessionId: 'u5-resync-sid',
+      deduped: [],
+    })
+
+    expect(mockResyncDelivery).toHaveBeenCalledTimes(1)
+    expect(mockResyncDelivery).toHaveBeenCalledWith('u5-resync-sid', ['m-1', 'm-2'])
   })
 })

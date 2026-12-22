@@ -36,7 +36,7 @@
  * TransportPorts 仅作 core 内部测试 seam（测试注入 fake，不出现在壳装配侧）。
  * effect 兜底经 InboundEffects 注入（undefined 跳过）。
  */
-import type { PiEntry, PiToolCallEntryForm, ServerMessage, ServerMessageMap, SubagentRecord, ResyncReason } from '@taiji/shared'
+import type { PiEntry, PiToolCallEntryForm, ServerMessage, ServerMessageMap, Subagent, ResyncReason } from '@taiji/shared'
 import {
   seqGate,
   subscribeSession,
@@ -143,7 +143,7 @@ export interface InboundEffects {
    * 只有 willRetry=false/缺省 的终态才发声/标未读。语义先例：session.restoreFailed.willRetry。
    */
   onMessageComplete?(sessionId: string, payload: { sessionId?: string; stopReason?: string; willRetry?: boolean }): void
-  onSubagents?(sessionId: string, subagents: SubagentRecord[]): void
+  onSubagents?(sessionId: string, subagents: Subagent[]): void
   /**
    * [E-4] subagent entry 帧兜底消费（session.subagentEntriesAppended，SubagentTee 产出）。
    *
@@ -157,7 +157,7 @@ export interface InboundEffects {
     entries: Array<PiEntry | PiToolCallEntryForm>,
     /**
      * [quota-call-refresh §G2] 孙进程自报生效模型 canonical 词形 "provider/id"（additive
-     * 可选；payload.model 缺席 = 旧形态帧，undefined）。归属来源 = 引擎侧 per-record stamp
+     * 可选；payload.model 缺席 = 旧形态帧，undefined）。归属来源 = 引擎侧每子代理 stamp
      * （get_state 握手播种 + setModel 回读更新），**不**是主 agent 当前模型（裁决③）。
      */
     model?: string,
@@ -363,7 +363,7 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
     // 跳过型检查（D2）：subagents 非数组 → 跳过 effect、dispatch 照常。
     payloadGuard: (payload) => Array.isArray((payload as { subagents?: unknown }).subagents),
     sessionEffect(sid, payload, effects) {
-      effects.onSubagents?.(sid, (payload as { subagents: SubagentRecord[] }).subagents)
+      effects.onSubagents?.(sid, (payload as { subagents: Subagent[] }).subagents)
     },
   },
   'session.subagentEntriesAppended': {

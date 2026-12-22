@@ -23,9 +23,9 @@
 //      （`groupId?: string` 或 `groupId: string | undefined`）——不变量 G2「一个
 //      subagent 至多属一组」的可判定形态：单值字段；数组/映射/集合形态（多组）
 //      一律不匹配声明正则即红。
-//   R3 G1 写点唯一性（文本级兜底）：`groupId` 的帧写入只允许 buildCreatedEventPayload
+//   R3 G1 写点唯一性（文本级兜底）：`groupId` 的事件写入只允许 buildCreatedEventPayload
 //      一处（条件 spread 形态）——created 即创建期，别处落键 = 违反「组身份不可变、
-//      只写一次」。管线透传位的读侧 spread / 投影赋值不受本条约束（只拦「写帧」）。
+//      只写一次」。管线透传位的读侧 spread / 投影赋值不受本条约束（只拦「写事件」）。
 //
 // 退出码：0 全绿 / 1 白名单外出现或声明锚点破坏。
 // 接线：pre-commit（.githooks/install-hooks.sh，锚点路径 staged 触发，对齐 B0
@@ -50,14 +50,14 @@ const SELF = relative(ROOT, fileURLToPath(import.meta.url)).replaceAll("\\", "/"
 const DECLARATION_SITES = [
   {
     id: "identity",
-    what: "SubagentSession.groupId（创建期身份域，G1 不可变）",
-    file: "packages/subagent-core/src/execution/domain/record-model.ts",
+    what: "SubagentState.groupId（创建期身份域，G1 不可变）",
+    file: "packages/subagent-core/src/execution/domain/subagent-model.ts",
     decl: "readonly groupId?: string;",
   },
   {
     id: "event",
-    what: "RecordCreatedEvent.groupId（事件帧，旧帧缺席 = 不成组）",
-    file: "packages/subagent-core/src/execution/persistence/record-events.ts",
+    what: "SubagentCreatedEvent.groupId（事件，旧事件缺席 = 不成组）",
+    file: "packages/subagent-core/src/execution/persistence/subagent-events.ts",
     decl: "groupId?: string;",
   },
   {
@@ -68,7 +68,7 @@ const DECLARATION_SITES = [
   },
   {
     id: "read-model-core-view",
-    what: "SubagentRecordView.groupId（core 读模型——fold/manifest 三通道投影透出）",
+    what: "SubagentView.groupId（core 读模型——fold/manifest 三通道投影透出）",
     file: "packages/subagent-core/src/execution/assembly/types.ts",
     decl: "groupId?: string;",
   },
@@ -80,26 +80,26 @@ const DECLARATION_SITES = [
   },
   {
     id: "read-model-shared",
-    what: "SubagentRecord.groupId（shared wire 契约读模型，runtime 投影透出）",
+    what: "Subagent.groupId（shared wire 契约读模型，runtime 投影透出）",
     file: "packages/shared/src/subagent.ts",
     decl: "groupId?: string",
   },
 ];
 
 /**
- * 单源管线透传位（M1 全量——写帧单点、fold 读入、manifest 双向投影、内存源派生、
+ * 单源管线透传位（M1 全量——写事件单点、fold 读入、manifest 双向投影、内存源派生、
  * list 投影、创建参数面、wire 投影）。M1 后新增任何 groupId 出现文件必须登记本表
  * 并附 why；散落消费（读取 groupId 做行为判定）在 M1 是契约违反，直接红。
  */
 const PLUMBING_SITES = [
-  { file: "packages/subagent-core/src/execution/persistence/execution-record.ts", why: "createSubagentSession identity 参数面 + 对象构造透传（创建期写点唯一入口）" },
-  { file: "packages/subagent-core/src/execution/service/record-access.ts", why: "createRegisteredRecord identity 参数面（groupId 形参 → createSubagentSession）" },
+  { file: "packages/subagent-core/src/execution/persistence/subagent-execution.ts", why: "createSubagentState identity 参数面 + 对象构造透传（创建期写点唯一入口）" },
+  { file: "packages/subagent-core/src/execution/service/subagent-access.ts", why: "createRegisteredRecord identity 参数面（groupId 形参 → createSubagentState）" },
   { file: "packages/subagent-core/src/execution/service/run-orchestration.ts", why: "deps 接口 createRegisteredRecord 签名（形参面透传）" },
   { file: "packages/subagent-core/src/execution/service/workflow-dispatch.ts", why: "deps 接口 createRegisteredRecord 签名（形参面透传）" },
   { file: "packages/subagent-core/src/execution/subagent-service.ts", why: "deps 装配闭包两处转发（run-orchestration / workflow-dispatch 接线）" },
-  { file: "packages/subagent-core/src/execution/persistence/record-entry-write.ts", why: "buildCreatedEventPayload 帧载荷条件落键（R3 唯一写点）+ buildAdoptedManifestProjection 收编投影" },
-  { file: "packages/subagent-core/src/execution/persistence/record-store-rebuild.ts", why: "fold 身份域读入（identityFromFoldSource/identityFromFold）+ buildRecord 落位 + manifest 双向投影 + recordToSubagent 内存源派生" },
-  { file: "packages/subagent-core/src/execution/persistence/session-reconstructor.ts", why: "RecordIdentityFields 类型通道（fold 重建路径载体；entry 解析不产出）" },
+  { file: "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts", why: "buildCreatedEventPayload 帧载荷条件落键（R3 唯一写点）+ buildAdoptedManifestProjection 收编投影" },
+  { file: "packages/subagent-core/src/execution/persistence/subagent-store-rebuild.ts", why: "fold 身份域读入（identityFromFoldSource/identityFromFold）+ buildRecord 落位 + manifest 双向投影 + recordToSubagent 内存源派生" },
+  { file: "packages/subagent-core/src/execution/persistence/session-reconstructor.ts", why: "SubagentIdentityFields 类型通道（fold 重建路径载体；entry 解析不产出）" },
   { file: "packages/subagent-core/src/execution/assembly/subagent-actions-core.ts", why: "recordToListItem list 投影透传" },
   { file: "packages/runtime/src/services/session/events-projection-subagent-arbiter.ts", why: "projectV2Subagent wire 投影透出（shared 读模型生产端）" },
   { file: "packages/subagent-core/src/shared/run-vocabulary.ts", why: "GROUP_MAX_MEMBERS 常量定义（§6.1，M2 消费；本批定义+导出+单测锁值）" },
@@ -111,17 +111,17 @@ const PLUMBING_SITES = [
   { file: "packages/subagent-core/src/execution/notify/group-delivery.ts", why: "M2 组交付：文件写 + 有界通知（≤4KB 阶梯）+ port.deliver（collectKey group: 前缀）+ 组级 pending 注销" },
   { file: "packages/subagent-core/src/execution/notify/group-assembly.ts", why: "M2 service 装配工厂（createGroupTracker/runGroupSessionReconcile——壳行数门禁约束的闭包本体外移）" },
   { file: "packages/subagent-core/src/execution/notify/notify-host.ts", why: "M2 pending 登记路由单漏斗（emitPendingRegisterForRecord/revive 对组成员改走 group:<id> 组级）" },
-  { file: "packages/subagent-core/src/execution/persistence/record-store.ts", why: "M2 六原语组边沿发射（setMemberEdgeObserver）+ settleRound 成员级 pending 注销对组成员跳过（组级 pending 语义）+ [MF-1/G1] 冷读路径身份补齐（probeAndCache 从 fold 补 groupId / projectIndexEntries 索引投影 / identityBaseFromIndexEntry 索引命中拷贝清单 / getFullRecord 全量重建对 light 补齐）" },
+  { file: "packages/subagent-core/src/execution/persistence/subagent-store.ts", why: "M2 六原语组边沿发射（setMemberEdgeObserver）+ settleTurn 成员级 pending 注销对组成员跳过（组级 pending 语义）+ [MF-1/G1] 冷读路径身份补齐（probeAndCache 从 fold 补 groupId / projectIndexEntries 索引投影 / identityBaseFromIndexEntry 索引命中拷贝清单 / getFullRecord 全量重建对 light 补齐）" },
   { file: "packages/shared/src/message.ts", why: "M2 组通知 wire 读模型：parseSubagentGroupNotifyDetails 防御解析（契约 SubagentGroupNotifyContract 镜像）" },
   { file: "packages/core/src/domain/chat/notify-summary.ts", why: "M2 GUI 聚合：subagent-group-notify 计入 count/failedCount + 折叠明细行（FoldedNoticeType 第六成员）" },
   { file: "extensions/universal/subagent-workflow/src/interface/tool/subagent-tool-schema.ts", why: "M2 工具面 schema：subagent_start group 参数 + subagent_manage listParam.group 过滤（注释提及 groupId 进文件名的值域理由）" },
   // ── [conformance MF-1 / G1] 冷读路径补齐批（组身份跨重启三路径）──
   { file: "packages/subagent-core/src/execution/persistence/sessions-index.ts", why: "[MF-1] SessionsIndexEntry.groupId 索引维度（v5 升版作废旧索引一次性重探）+ loadIndex 可选 string 守卫——索引命中路径组身份可读" },
-  { file: "packages/subagent-core/src/execution/assembly/cold-lookup.ts", why: "[MF-1] resurrectColdRecord 组身份透传（同 origin/engine 惯例走 createSubagentSession）——冷复活成员不再退化成员级通知/pending、tracker 边沿不再忽略" },
+  { file: "packages/subagent-core/src/execution/assembly/cold-lookup.ts", why: "[MF-1] resumeColdRecord（冷记录 resume 重建）组身份透传（同 origin/engine 惯例走 createSubagentState）——冷复活成员不再退化成员级通知/pending、tracker 边沿不再忽略" },
   // ── [conformance D21] pi TUI 渲染面 ──
   { file: "extensions/universal/subagent-workflow/src/interface/gui/group-notify-render.ts", why: "[D21] subagent-group-notify 的 pi 独立形态 messageRenderer（details.groupId 防御解析作视觉判据；只读展示，无行为面）" },
   // ── [组交付覆盖位] 对账候选排除（组派发通知重复修复）──
-  { file: "packages/subagent-core/src/execution/notify/notify-reconcile.ts", why: "排除位三（组交付覆盖位）：ReconcileNotifyRecord 判据子面加 groupId/parentRecordId + isExcludedReconcileRecord 经 isGroupMemberOfOwnBaseline（G4 单源）排除本派发者组员补投候选——组交付已承载完成信号，不排除则对账边沿复活成第二条全文通知；patchFile 在场豁免（组文件成员行无 patch 字段，git apply 指引由补投 closed 载荷唯一承载）", },
+  { file: "packages/subagent-core/src/execution/notify/notify-reconcile.ts", why: "排除位三（组交付覆盖位）：ReconcileNotifyRecord 判据子面加 groupId/parentSubagentId + isExcludedReconcileRecord 经 isGroupMemberOfOwnBaseline（G4 单源）排除本派发者组员补投候选——组交付已承载完成信号，不排除则对账边沿复活成第二条全文通知；patchFile 在场豁免（组文件成员行无 patch 字段，git apply 指引由补投 closed 载荷唯一承载）", },
 ];
 
 /** 扫描根：与登记表覆盖面一致（extensions 根含 M2 未来落位域，提前进扫描面）。 */
@@ -146,7 +146,7 @@ const GROUP_ID_RE = /\bgroupId\b/;
  */
 const SINGLE_VALUE_DECL_RE = /^(?:readonly\s+)?groupId\?\s*:\s*string(?:\s*\|\s*undefined)?\s*;?$/;
 
-/** R3 帧写点判据：条件 spread 形态（buildCreatedEventPayload 单点）。 */
+/** R3 事件写点判据：条件 spread 形态（buildCreatedEventPayload 单点）。 */
 const FRAME_WRITE_SNIPPET = "record.groupId !== undefined ? { groupId: record.groupId } : {}";
 
 function listSourceFiles(root) {
@@ -226,21 +226,21 @@ function collectR2DeclarationViolations() {
 
 function collectR3FrameWriteViolations() {
   const violations = [];
-  const writer = resolve(ROOT, "packages/subagent-core/src/execution/persistence/record-entry-write.ts");
+  const writer = resolve(ROOT, "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts");
   const writerContent = readFileSync(writer, "utf8");
   if (!writerContent.includes(FRAME_WRITE_SNIPPET)) {
     violations.push(
-      `R3 record-created 帧写点漂移：buildCreatedEventPayload 的条件落键形态不在场——\n` +
+      `R3 subagent-created 事件写点漂移：buildCreatedEventPayload 的条件落键形态不在场——\n` +
         `    期望片段：${FRAME_WRITE_SNIPPET}\n` +
-        `    G1 = 组身份创建期一次写入；帧写入点漂移须更新本判据并确认仍单点。`,
+        `    G1 = 组身份创建期一次写入；事件写入点漂移须更新本判据并确认仍单点。`,
     );
   }
   const frameWriteOccurrences = collectR3SecondWriterSuspects();
   if (frameWriteOccurrences.length > 0) {
     violations.push(
-      `R3 第二帧写点嫌疑（构造 record-created 帧且出现 groupId）：\n` +
+      `R3 第二事件写点嫌疑（构造 subagent-created 事件且出现 groupId）：\n` +
         frameWriteOccurrences.map((f) => `    - ${f}`).join("\n") +
-        `\n  帧写入唯一合法宿主 = record-entry-write.ts 的 buildCreatedEventPayload。`,
+        `\n  事件写入唯一合法宿主 = subagent-entry-write.ts 的 buildCreatedEventPayload。`,
     );
   }
   return violations;
@@ -254,8 +254,8 @@ function collectR3SecondWriterSuspects() {
       const rel = relative(ROOT, file).replaceAll("\\", "/");
       if (rel === SELF || declarationFiles.has(rel)) continue;
       const content = readFileSync(file, "utf8");
-      if (content.includes("type: \"record-created\"") || content.includes("type: 'record-created'")) {
-        if (content.includes("groupId") && rel !== "packages/subagent-core/src/execution/persistence/record-entry-write.ts") {
+      if (content.includes("type: \"subagent-created\"") || content.includes("type: 'subagent-created'")) {
+        if (content.includes("groupId") && rel !== "packages/subagent-core/src/execution/persistence/subagent-entry-write.ts") {
           frameWriteOccurrences.push(rel);
         }
       }
@@ -294,7 +294,7 @@ function collectR5SystemNoticeViolations() {
 // 机器锚；判据 = createRegisteredRecord 内的守卫文案片段）。
 function collectR6FailFastViolations() {
   const violations = [];
-  const recordAccess = readFileSync(resolve(ROOT, "packages/subagent-core/src/execution/service/record-access.ts"), "utf8");
+  const recordAccess = readFileSync(resolve(ROOT, "packages/subagent-core/src/execution/service/subagent-access.ts"), "utf8");
   if (!recordAccess.includes("G3 invariant violation")) {
     violations.push(
       "R6 G3 守卫漂移：createRegisteredRecord 内 originFields × groupId 双收 fail-fast 文案不在场——互斥检查被删即 workflow 成员可带组，恢复该守卫或走用户裁决改约。",
@@ -345,7 +345,7 @@ function selfTest() {
     ["groupId?: string | undefined;", true],
     ["groupId?: string[];", false],
     ["groupId?: Record<string, string>;", false],
-    // 非可选形态（无 ?）：违反 additive 缺席语义（旧帧/存量 record 无键必须合法），声明域不允许
+    // 非可选形态（无 ?）：违反 additive 缺席语义（旧事件/存量子代理无键必须合法），声明域不允许
     ["groupId: string;", false],
     ["groupId: string | undefined;", false],
     ["groupIds?: string[];", false],

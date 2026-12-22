@@ -27,7 +27,7 @@
 | 合计固定点 | 26 处 / 10084 行 | 38 处 | 30 处 |
 
 > 固定点计数为 2026-10-24 实测口径；容器统一批次（743f82e6f）与结构化 activation 落地后，跨域消解的固定点 = `RightDrawerTab` 联合与 `PanelContainer` 分支链（subagent L3-1/L3-5）、`OverlayTab` 联合（三域层 4 各 1 项）、`OVERLAY_REGISTRY` 缺员（scheduler L4-18）、activation 契约字面量与 SDK 漂移（scheduler L1-5 部分消解 / L1-8 消解）。各分册清单内已逐条标注。
-| 内容已插件化的部分 | `__gui__` 已产出但**宿主丢弃** | journal 数据面 100%，渲染 0% | 树已产、渲染已通（`ViewHost`） |
+| 内容已插件化的部分 | `__gui__` 已产出但**宿主丢弃** | 运行日志 数据面 100%，渲染 0% | 树已产、渲染已通（`ViewHost`） |
 | 用户可见缺口 | 对话流无法树化 | DAG/甘特无法树化 | 宿主知道 "scheduler" 这个词 |
 
 ### 修正后的分类学（取代父索引的 A/B/C 单一档）

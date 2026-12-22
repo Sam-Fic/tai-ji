@@ -4,9 +4,9 @@
 
 import { describe, expect, it } from "vitest";
 
-import { JournalCorruptedError, MAX_RUN_LOG_EVENTS, type WorkflowRunEvent } from "../domain/types.ts";
+import { RunLogCorruptedError, MAX_RUN_LOG_EVENTS, type WorkflowRunEvent } from "../domain/types.ts";
 import { applyEvent, reduce } from "../domain/reduce.ts";
-import type { PendingEvent } from "../storage/journal-store.ts";
+import type { PendingEvent } from "../storage/run-log-store.ts";
 
 /** 事件构造器：seq/ts 自动分配（调用方不手填，防测试自身造断档）。 */
 class EventFactory {
@@ -27,7 +27,7 @@ function firstFrame(f: EventFactory): WorkflowRunEvent {
 	return f.next({
 		type: "run.created",
 		runId: "wf2-1700000000000-000000000000",
-		rootSessionId: "0f0e0d0c-0b0a-0908-0706-050403020100",
+		mainSessionId: "0f0e0d0c-0b0a-0908-0706-050403020100",
 		workflowName: "demo",
 		displayScriptPath: "/tmp/demo.js",
 		scriptSource: 'phase("p");\nlog("x");',
@@ -88,7 +88,7 @@ describe("reduce 折叠不变量", () => {
 		const events = [firstFrame(f), stepStarted(f, 0), stepSettled(f, 0)];
 		const view = reduce(events);
 		// 下一合法 index = 1；直接发 2 → 拒
-		expect(() => applyEvent(view, stepStarted(f, 2))).toThrow(JournalCorruptedError);
+		expect(() => applyEvent(view, stepStarted(f, 2))).toThrow(RunLogCorruptedError);
 	});
 
 	it("I5：已落定步骤重复 started 拒（stepIndex 复用）", () => {
@@ -102,7 +102,7 @@ describe("reduce 折叠不变量", () => {
 		const f = new EventFactory();
 		const events = [firstFrame(f)];
 		const view = reduce(events);
-		expect(() => applyEvent(view, stepStarted(f, 0, 0))).toThrow(JournalCorruptedError);
+		expect(() => applyEvent(view, stepStarted(f, 0, 0))).toThrow(RunLogCorruptedError);
 	});
 
 	it("I5：phase 矛盾（step.phase 与归属实例 phase 不一致）拒", () => {
@@ -119,7 +119,7 @@ describe("reduce 折叠不变量", () => {
 			inputHash: "h",
 			reuse: false,
 		});
-		expect(() => applyEvent(view, contradictory)).toThrow(JournalCorruptedError);
+		expect(() => applyEvent(view, contradictory)).toThrow(RunLogCorruptedError);
 	});
 
 	it("I8：seq 断档检测——内存注入与磁盘读同语义", () => {
@@ -127,13 +127,13 @@ describe("reduce 折叠不变量", () => {
 		const first = firstFrame(f);
 		const view = reduce([first]);
 		const gapped = { ...f.next({ type: "run.logged", level: "log", message: "x" }), seq: f.lastSeq + 5 };
-		expect(() => applyEvent(view, gapped)).toThrow(JournalCorruptedError);
+		expect(() => applyEvent(view, gapped)).toThrow(RunLogCorruptedError);
 	});
 
-	it("I8：首帧 seq 必须为 1", () => {
+	it("I8：首事件 seq 必须为 1", () => {
 		const f = new EventFactory();
 		const badFirst = { ...firstFrame(f), seq: 2 };
-		expect(() => reduce([badFirst])).toThrow(JournalCorruptedError);
+		expect(() => reduce([badFirst])).toThrow(RunLogCorruptedError);
 	});
 
 	it("I8：run.logged 200 硬帽——满帽后仅追加 1 条截断标记，后续不再增长", () => {
@@ -168,9 +168,9 @@ describe("reduce 折叠不变量", () => {
 		expect(entry?.message.length).toBeLessThan(longMessage.length);
 	});
 
-	it("首帧必须 run.created；空流拒", () => {
+	it("首事件必须 run.created；空流拒", () => {
 		const f = new EventFactory();
-		expect(() => reduce([])).toThrow(JournalCorruptedError);
+		expect(() => reduce([])).toThrow(RunLogCorruptedError);
 		// 机器先行（errorPolicy: 'throw'）：init 态收 run.logged 表外 → IllegalTransitionError
 		const notFirst = f.next({ type: "run.logged", level: "log", message: "m" });
 		expect(() => reduce([notFirst])).toThrow();
@@ -226,5 +226,35 @@ describe("reduce 折叠不变量", () => {
 		expect(view.phaseOccurrences.map((o) => o.phase)).toEqual(["review", "fix", "review"]);
 		expect(view.phaseOccurrences.map((o) => o.occurrenceIndex)).toEqual([0, 1, 2]);
 		expect(view.phaseOccurrences.map((o) => o.stepIndices)).toEqual([[0], [1], [2, 3]]);
+	});
+});
+
+describe("reduce 错误分支锚（fold/apply 各 apply* 的拒绝路径）", () => {
+	it("I5：phase.entered occurrenceIndex 非单调（跳号/回退）拒", () => {
+		const f = new EventFactory();
+		const view = reduce([firstFrame(f)]);
+		// 当前实例数 0，合法 occurrenceIndex 只能等长；直接发 3 → 拒
+		expect(() =>
+			applyEvent(view, f.next({ type: "phase.entered", occurrenceIndex: 3, phase: "p" })),
+		).toThrow(RunLogCorruptedError);
+	});
+
+	it("I5：step.settled 引用未知 stepIndex 拒", () => {
+		const f = new EventFactory();
+		const view = reduce([firstFrame(f)]);
+		expect(() => applyEvent(view, stepSettled(f, 0))).toThrow(RunLogCorruptedError);
+	});
+
+	it("I5：已落定步骤重复 settle 拒（status ≠ running）", () => {
+		const f = new EventFactory();
+		const view = reduce([firstFrame(f), stepStarted(f, 0), stepSettled(f, 0)]);
+		expect(() => applyEvent(view, stepSettled(f, 0))).toThrow(RunLogCorruptedError);
+	});
+
+	it("I5：settle attempt 与 start 不一致拒", () => {
+		const f = new EventFactory();
+		const view = reduce([firstFrame(f), stepStarted(f, 0)]);
+		const mismatched = { ...stepSettled(f, 0), attempt: 2 };
+		expect(() => applyEvent(view, mismatched)).toThrow(RunLogCorruptedError);
 	});
 });

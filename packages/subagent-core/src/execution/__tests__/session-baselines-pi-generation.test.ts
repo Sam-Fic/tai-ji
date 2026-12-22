@@ -3,7 +3,7 @@
 // [§1.4 (a)] pi 绑定代际机制单测（登记 已归档设计档案 §1.4 修复 (a)）：
 //   1. initSession 注入递增代际、pi getter 返回句柄、readAssertState 携带代际；
 //   2. invalidatePiBinding 作废后旧句柄消费返回 null（代际不符 = pi 不在场）+
-//      SubagentRecordStore 快照同步清空 + 重复作废幂等；
+//      SubagentStore 快照同步清空 + 重复作废幂等；
 //   3. 再次 initSession 新代际句柄恢复（等待者被唤醒）；
 //   4. waitForUsablePi 三形态：可用立即返回 / 作废后等到新代际注入（有界等待完成写）
 //      / 超时降级 null + warn 留痕；从未注入立即返回（无等待）；
@@ -29,11 +29,11 @@ import { makePi, type PiMock } from "./helpers/pi-mock.ts";
 function makeBaselines(): {
   baselines: SessionBaselines;
   deps: SessionBaselinesDeps;
-  store: { setPi: ReturnType<typeof vi.fn>; revive: ReturnType<typeof vi.fn> };
+  store: { setPi: ReturnType<typeof vi.fn>; resume: ReturnType<typeof vi.fn> };
 } {
   let disposed = false;
   let baselinesRef: SessionBaselines | undefined;
-  const store = { setPi: vi.fn(), revive: vi.fn() };
+  const store = { setPi: vi.fn(), resume: vi.fn() };
   const deps: SessionBaselinesDeps = {
     // 生产形态镜像：pi 走代际校验后的 getter（作废 → null）。
     readAssertState: () => ({
@@ -41,11 +41,11 @@ function makeBaselines(): {
       disposed,
       piGeneration: baselinesRef?.piGeneration ?? 0,
     }),
-    reviveDisposed: () => {
+    resumeDisposed: () => {
       disposed = false;
     },
     getStore: () => store,
-    getNotifyHost: () => ({ revive: vi.fn() }),
+    getNotifyHost: () => ({ resume: vi.fn() }),
     recoverOrphans: vi.fn(),
     runPendingReconcileSweep: vi.fn(),
   };
@@ -94,7 +94,7 @@ describe("SessionBaselines pi 绑定代际（[§1.4 (a)]）", () => {
     // 代际不变（只在注入时递增），但句柄消费降级 null（旧代际不可用）。
     expect(baselines.piGeneration).toBe(1);
     expect(baselines.pi).toBeNull();
-    // SubagentRecordStore 的句柄快照同步清空（7 处条目写点同规则降级）。
+    // SubagentStore 的句柄快照同步清空（7 处条目写点同规则降级）。
     expect(store.setPi).toHaveBeenLastCalledWith(null);
 
     // 幂等：重复作废不重复留痕、不重复写 store。

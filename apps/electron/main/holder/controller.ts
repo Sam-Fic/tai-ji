@@ -147,7 +147,10 @@ export class HolderController {
   private handleHello(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'hello' }>): void {
     connection.runtimeId = frame.runtimeId
     this.runtimeConnections.add(connection)
-    connection.send({ type: 'hello-ok', holderPid: this.options.holderPid, state: this.state, instances: this.snapshots() })
+    // holderAppVersion = 活进程自报宿主版本（api.md 挂点表）：版本门（isHolderAdoptable）
+    // 的事实源，旧 holder 无此字段 = 不可接管。
+    connection.send({ type: 'hello-ok', holderPid: this.options.holderPid, state: this.state, instances: this.snapshots(),
+      holderAppVersion: this.options.appVersion })
   }
 
   private handleSpawn(connection: RuntimeConnection, frame: Extract<ClientFrame, { type: 'spawn' }>): void {

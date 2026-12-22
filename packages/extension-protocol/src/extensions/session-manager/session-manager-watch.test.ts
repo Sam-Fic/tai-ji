@@ -70,7 +70,7 @@ describe('isSessionManagerWatchParams（封闭单键 + 形态自检）', () => {
     expect(isSessionManagerWatchParams({ notifyId: VALID_NOTIFY_ID })).toBe(true)
   })
 
-  it('boundary：空载荷 / 非 record 拒绝', () => {
+  it('boundary：空载荷 / 非子代理拒绝', () => {
     expect(isSessionManagerWatchParams({})).toBe(false)
     expect(isSessionManagerWatchParams(null)).toBe(false)
     expect(isSessionManagerWatchParams(undefined)).toBe(false)

@@ -5,7 +5,7 @@
  * - 本地相对 / 绝对路径 require(...)（`./` `../` `/` 开头字符串实参）
  * - 动态 import(...)
  * - process.getBuiltinModule
- * 命中任一 → 返回违规项（调用方同步拒绝，不创建 journal、不登记 pending）。
+ * 命中任一 → 返回违规项（调用方同步拒绝，不创建运行日志、不登记 pending）。
  * 第三方裸名 require 不在此拦（运行时 sandboxRequire 同步抛 sandbox_require_forbidden
  * 兜底）；本检查是「单文件契约」的防呆护栏，非 OS 级隔离（design.md 非功能设计）。
  */

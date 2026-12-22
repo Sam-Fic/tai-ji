@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * drawer-chrome 枝验收探针（B9）：二级 tab 统一载体（4 面板接入 + 视觉常量 + 键盘 + 空条禁令）。
+ * drawer-chrome 枝验收探针（B9）：二级 tab 统一载体（6 面板接入 + 视觉常量 + 键盘 + 空条禁令；
+ * overlay-drawer 方案 C：overlay L2 / AgentPane 两处随四抽屉面板统一接入 ItabStrip）。
  *
  * 纯静态源码扫描（不加载 TS/Vue 模块），自包含可重复运行：
- * - 文件 / 子代理 / 计划产物 / 旁路提问 4 个面板都使用 ItabStrip（共享载体）并保留键盘激活；
+ * - overlay L2 / AgentPane / 文件 / 子代理 / 计划产物 / 旁路提问 6 处都使用 ItabStrip
+ *   （共享载体）并保留键盘激活；
  * - ItabStrip 视觉常量：条 44（--itab-strip-h）/ 项 30（--itab-h）/ mono 12 / 圆角 6 /
- *   border + bg-input 底 / 选中 surface-hover + border-strong + neutral-fg；
+ *   border + bg-input 底 / 选中 surface-hover + border-border + neutral-fg（§5.3.1 基准）；
  *   可关闭项 20×20 关闭叉（hover danger）且为 tab 兄弟元素（不嵌套在 tab 内）；
  * - 计划 tab vN + 5px 修订点；旁路 tab 6px pending 点；
  * - 键盘/ARIA：tablist/tab/roving tabindex/ArrowLeft/Right 循环/Home/End/Enter/Space；
@@ -38,8 +40,11 @@ function check(name, fn) {
 
 const ITAB = 'packages/renderer/src/components/panel/shared/ItabStrip.vue'
 
-check('ItabStrip 存在且被 4 个二级面板共同使用（文件/子代理/计划产物/旁路提问）', () => {
+check('ItabStrip 存在且被 6 处二级面板共同使用（overlay L2/AgentPane/文件/子代理/计划产物/旁路提问）', () => {
   const panels = [
+    'packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizOverlay.vue',
+    'packages/renderer/src/components/panel/workflow-viz/overlay/run/AgentPane.vue',
+    'packages/renderer/src/components/panel/shared/ConversationPane.vue',
     'packages/renderer/src/components/panel/FilesPanel.vue',
     'packages/renderer/src/components/panel/SubagentTab.vue',
     'packages/renderer/src/components/panel/plan/PlanDocsPanel.vue',
@@ -48,7 +53,8 @@ check('ItabStrip 存在且被 4 个二级面板共同使用（文件/子代理/�
   for (const rel of panels) {
     const src = read(rel)
     assert(/ItabStrip/.test(src), `${rel} 未使用 ItabStrip`)
-    assert(/<ItabStrip/.test(src), `${rel} 未渲染 <ItabStrip>)`)
+    // AgentPane / SubagentTab 经 ConversationPane（内含 ItabStrip）间接承接——两种形态等价
+    assert(/<ItabStrip/.test(src) || /<ConversationPane/.test(src), `${rel} 未渲染 <ItabStrip>（或 <ConversationPane>）`)
   }
   const itab = read(ITAB)
   assert(/role="tablist"/.test(itab), 'ItabStrip 缺 role="tablist"')
@@ -77,7 +83,6 @@ check('ItabStrip 视觉常量：条 44 / 项 30 / mono 12 / 圆角 6 / border+bg
     'text-[length:var(--text-xs)]',
     'border-border',
     'bg-bg-input',
-    'border-border-strong',
     'bg-surface-hover',
     'text-neutral-fg',
     'h-[20px] w-[20px]',
@@ -88,7 +93,7 @@ check('ItabStrip 视觉常量：条 44 / 项 30 / mono 12 / 圆角 6 / border+bg
     assert(itab.includes(token), `ItabStrip 缺视觉常量：${token}`)
   }
   const tabIdx = itab.indexOf('role="tab"')
-  const closeIdx = itab.indexOf('data-testid="closeTestId"')
+  const closeIdx = itab.indexOf(':data-testid="resolveCloseTestId(item, index)"')
   assert(tabIdx >= 0 && closeIdx > tabIdx, '关闭叉未作为 role=tab 之后的兄弟节点渲染')
   const tabBlock = itab.slice(tabIdx, itab.indexOf('</div>', tabIdx))
   assert(!tabBlock.includes('closeTestId'), '关闭叉嵌在 tab 元素内（应为 tab 兄弟元素）')

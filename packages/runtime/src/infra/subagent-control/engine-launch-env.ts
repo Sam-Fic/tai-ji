@@ -26,7 +26,7 @@ import { delimiter as pathDelimiter } from 'node:path'
 import {
   buildEngineChildEnv,
   CONTROL_ENV_SOCKET,
-  CONTROL_ENV_ROOT_SESSION_ID,
+  CONTROL_ENV_MAIN_SESSION_ID,
 } from '@zhushanwen/subagent-engine-sdk'
 
 /** 引擎 manifest 私有 env（launch 候选；未声明 envPrefixes 前缀不放行——SDK L2 判据）。 */
@@ -53,8 +53,8 @@ export type EngineLaunchEnvOptions = {
   piDir?: string
   /** control socket 路径（control server 激活时必传）。 */
   controlSocket?: string
-  /** 主会话根 id（engine_open 的 rootSessionId；嵌套 task pi 共享同一根）。 */
-  rootSessionId?: string
+  /** 主会话根 id（engine_open 的 mainSessionId；嵌套 task pi 共享同一根）。 */
+  mainSessionId?: string
   /** fd3 raw mirror 宣告（runtime 宿主恒 true；读取侧 = SubagentMirrorHub）。 */
   rawMirror?: boolean
 }
@@ -94,10 +94,10 @@ export function buildEngineLaunchEnv(opts: EngineLaunchEnvOptions): Record<strin
   } else {
     delete env[CONTROL_ENV_SOCKET]
   }
-  if (opts.rootSessionId !== undefined && opts.rootSessionId.length > 0) {
-    env[CONTROL_ENV_ROOT_SESSION_ID] = opts.rootSessionId
+  if (opts.mainSessionId !== undefined && opts.mainSessionId.length > 0) {
+    env[CONTROL_ENV_MAIN_SESSION_ID] = opts.mainSessionId
   } else {
-    delete env[CONTROL_ENV_ROOT_SESSION_ID]
+    delete env[CONTROL_ENV_MAIN_SESSION_ID]
   }
   if (opts.rawMirror === true) {
     env.TAIJI_ENGINE_RAW_MIRROR = RAW_MIRROR_VALUE

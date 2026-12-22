@@ -61,15 +61,15 @@
       </Button>
     </div>
 
-    <!-- 空态（无线且加载未出错）：图标 + 说明 + Primary 入口（空态三要素；demo .empty 文字形态） -->
-    <div
+    <!-- 空态（StateBlock page 档，方案 C G8）：图标 + 说明 + Primary 入口（动作 default 槽） -->
+    <EmptyState
       v-if="!state.loadError && !state.loading && state.threads.length === 0"
-      class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center"
-      data-testid="btw-empty"
+      :icon="MessagesSquare"
+      :title="t('btw.drawer.noThread')"
+      :description="t('btw.panel.emptyList')"
+      variant="page"
+      test-id="btw-empty"
     >
-      <MessagesSquare class="size-6 text-neutral-dim opacity-40" stroke-width="1.6" />
-      <p class="text-[length:var(--text-sm)] [font-weight:var(--fw-mid)] text-neutral-fg-2">{{ t('btw.drawer.noThread') }}</p>
-      <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('btw.panel.emptyList') }}</p>
       <Button
         variant="default"
         class="h-[var(--ctl-h-sm)] gap-1 rounded-[var(--radius-sm)] px-3 text-[length:var(--text-xs)]"
@@ -80,12 +80,12 @@
         <Plus class="size-3.5" />
         <span>{{ state.creating ? t('btw.panel.creating') : t('btw.panel.newThread') }}</span>
       </Button>
-    </div>
+    </EmptyState>
 
     <!-- 有线：chip 行（线列表）+ 当前线会话区。
          drawer-restyle F8：接入统一二级 tab 载体 ItabStrip（条 44 + 底 hairline + 横滚；
-         chip 项高 30 / mono 12 / 圆角 6 / border + bg-input；选中 surface-hover + border-strong +
-         neutral-fg；pending 待处理点 6px warn 在项内）；右簇固定「新建提问」钮 28px
+         chip 项高 30 / mono 12 / 圆角 6 / border + bg-input；选中 surface-hover + border-border +
+         neutral-fg（〔2026-12-20〕旧 border-strong 选中边退役）；pending 待处理点 6px warn 在项内）；右簇固定「新建提问」钮 28px
          （在滚动区外恒在可视区）。real 线无关闭动作，不渲染关闭叉。 -->
     <template v-else-if="state.threads.length > 0">
       <ItabStrip
@@ -248,6 +248,7 @@ import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GitFork, MessagesSquare, Plus, TriangleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { EmptyState } from '@taiji/ui'
 import { Input } from '@/components/ui/input'
 import { btw, session } from '@/api'
 import { isBtwPending } from '@/composables/panel/btw-pending-bookkeeping'

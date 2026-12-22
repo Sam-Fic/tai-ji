@@ -84,16 +84,15 @@ export function chatApiStreamGroup() {
 }
 
 /**
- * session 域订阅基线 mock：subscribe 空快照回放 + unsubscribe/writeSegments resolve
- * （useChat 薄包装 import session.writeSegments 写 segments sidecar，
- * useMessageBusSubscription 调 session.subscribe，缺键即 not-a-function）。
+ * session 域订阅基线 mock：subscribe 空快照回放 + unsubscribe resolve
+ * （useMessageBusSubscription 调 session.subscribe，缺键即 not-a-function；
+ * 消息域收敛：writeSegments 注入面已删，本基线不再含该键）。
  * 需要追加键（setThinkingLevel / subagentAction 等）的调用方展开后追加。
  */
 export function sessionSubscribeBaselineMock() {
   return {
     subscribe: vi.fn().mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 }),
     unsubscribe: vi.fn().mockResolvedValue(undefined),
-    writeSegments: vi.fn().mockResolvedValue(undefined),
   }
 }
 
@@ -166,6 +165,8 @@ export function apiConfigDomainMock(extraSubscriptionKeys: readonly string[] = [
     'onDefaults',
     'onSystemPrompt',
     'onTerminalConfig',
+    // model-tiers 档位徽标订阅（useModelTiers，composer 档位入口 mount 链 setup 期挂）
+    'onModelTiers',
     ...extraSubscriptionKeys,
   ]
   return {

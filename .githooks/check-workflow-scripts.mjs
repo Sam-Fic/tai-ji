@@ -53,7 +53,7 @@ function listScripts(dir, exts) {
       .sort()
       .map((name) => ({ label: `${dir.replace(/\\/g, "/")}/${name}`, path: join(dir, name) }));
   } catch {
-    return null; // 目录不存在（.agents 未物化）→ 调用方计 SKIPPED
+    return null; // 目录不存在（.agents 未还原）→ 调用方计 SKIPPED
   }
 }
 
@@ -63,7 +63,7 @@ const targets = [
 ];
 const skippedSources = [];
 if (listScripts(join(root, ".agents/workflows"), [".js"]) === null) {
-  skippedSources.push(".agents/workflows（目录不存在——worktree 未物化或 CI 未拉 skills snapshot）");
+  skippedSources.push(".agents/workflows（目录不存在——worktree 未还原或 CI 未拉 skills snapshot）");
 }
 
 const errors = [];

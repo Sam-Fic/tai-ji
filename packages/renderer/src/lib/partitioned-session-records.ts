@@ -1,5 +1,5 @@
 /**
- * 按 sessionId 分区的 record 表通用件（ADR-0049 Map 分区派的单源工具，S4 A1）。
+ * 按 sessionId 分区的子代理表通用件（ADR-0049 Map 分区派的单源工具，S4 A1）。
  *
  * 为什么抽：subagent / workflow / extension-ui 三个 store 各持一套逐字同构的
  * 「ref<Map<sid, T[]>> + recordsOf / get / apply / clear」四件套，分区范式
@@ -37,7 +37,7 @@ interface PartitionedRecords<T> {
   clear(sessionId: string): void
 }
 
-/** 创建按 sessionId 分区的 record 表（四件套：state ref + 响应式视图 + 非响应式读 + keyed 写/清） */
+/** 创建按 sessionId 分区的子代理表（四件套：state ref + 响应式视图 + 非响应式读 + keyed 写/清） */
 export function createPartitionedRecords<T>(): PartitionedRecords<T> {
   // 深响应式 Map：keyed set/delete 只触发本 key 的订阅者（W2 单键隔离，见文件头注释）；
   // 整表替换仅保留 clearAll 全局重置语义（消费方 .value = new Map()，触发全部会话读者是该

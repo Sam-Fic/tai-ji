@@ -16,8 +16,8 @@ import { toRenderItems, type RenderItem } from '../message-turns'
 import { createChatStore, type ChatStoreInstance } from '../store'
 // [u3b 内核回执] 显示回执链的生产实现模块：session.delivery 派生视图（内核单一数据源）+
 // morph 段捕获（回执按原段回填）——E5 组的 live 路径由这两个入口 + 真实 registry 帧驱动
-import { captureMorphSegments, replaceDeliveryProjection, resetDeliveryProjectionForTest } from '../effects/user-delivery'
-import { type Message, type Segment, type ServerMessage, type SubagentRecord, type PiBranchSummaryEntry, type PiCustomMessageEntry } from '@taiji/shared'
+import { replaceDeliveryProjection, resetDeliveryProjectionForTest, getDeliveryProjectionRef } from '../effects/user-delivery'
+import { type Message, type Segment, type ServerMessage, type Subagent, type PiBranchSummaryEntry, type PiCustomMessageEntry } from '@taiji/shared'
 import { convertPiHistory, liftHistoryToEntries } from '../../../../../runtime/src/infra/pi/message-converter'
 import { mapSessionEntries } from '../../../../../runtime/src/infra/pi/session-entry-mapper'
 // [u6 re-scope → turn-boundary-index] 窗口派生视图的生产实现（设计 §5.2：不再 import 已
@@ -773,32 +773,12 @@ describe("apply-entry-equivalence", () => {
   // ── steer/followUp 投递气泡 live ≡ reload（steer-bubble u4 / D3 + §4 AC-7）→ [投递所有权内核 u3b] 机制迁移 ──
   //
   // 锁定对象（断言强度不变）：steer/followUp 等非 direct 投递路径的用户气泡，live 通路与
-  // reload 通路逐字段等价。live 侧走**真实 store + 真实 registry 回执链 + session.delivery
   // 派生视图**（applyMessageEvent，custom-start-equivalence 同款范式），重放侧 = 同内容 pi 持久化
   // entry（uuidv7 id）直接 replayEntries——归一后逐字段 deep-equal。
   //
-  // [u3b 机制迁移] 前身三路径（路径 1 queue_update 计数差集 → drainN / 路径 2 includes 兜底 / defer
-  // 分区 FIFO）随 defer 队列与 pendingBuffer 计数路径整体退役（设计 §3.1 删除范围；D7 队列区数据源
-  // 改 session.delivery 状态帧单一源）。新机制的两条显示通路与原三例职责一一对应：
-  // - morph 回填（E5a/E5c）：统一 submit 的乐观气泡（appendUser，原 segments 引用）→
-  //   session.delivery 帧非 direct 投递路径 morph（truncateFrom 移出对话流 + captureMorphSegments
-  //   捕获原段）→ message_end(user) 裸标记 id 命中派生视图条目 → appendUser(原 segments) 回填
-  //   （非降级恢复）。morph 编排的锁定点 = store-merged-merged.test.ts useChat 合并节
-  //   「session.delivery 帧消费与气泡 morph」组（本文件只驱动同一组原语，不复制编排）。
-  // - 纯文本降级（E5b）：无本地乐观气泡的投递（外来注入 / reattach 恢复形态——前身 = 路径 2
-  //   includes 兜底的职责域）→ 回执命中派生视图且无 morph 段 → 按 reload 派生视图同规则剥标记入流。
   //
-  // [D3 表述修正] live ref 气泡 id 是 appendUser 客户端 `u-<uuid>`（clientUuid 契约），重放派生视图
-  // id 是 pi uuidv7 entry id——属 W21 已裁决差异类。归一只剥 id / piEntryId / timestamp 三异源
-  // 字段，**断言 id 异源形态而非相等**；timestamp 用时钟窗容差（ref 侧 = appendUser 客户端时钟，
-  // 重放侧 = pi 落盘时刻，差值为投递延迟）。其余字段（role / content segments / status /
-  // contentBlocks …）逐字段相等。
   //
-  // 内容前提（P2 探针 ✅ + u3b 契约桥）：帧文本尾 = 投递文本 + `\n<!--taiji:msg:<id>-->` 裸标记
-  // （标记 id = 条目 clientUuid 去 u- 前缀；u- 原文形态同样命中，见 effects/user-delivery 双形态
-  // 收尾）。已知例外：file/mention 徽章 segments 无法从 entry 反解（重开降级纯文本，D5 已裁决
-  // 维持现状 + segments sidecar 回填）——不进本组断言范围。
-  describe('steer/followUp 投递气泡 live ≡ reload（steer-bubble u4 / D3 + AC-7）', () => {
+  describe('投递气泡确认链 live ≡ reload（消息域重构：气泡原位保留 + marker 单一身份源）', () => {
     beforeEach(() => {
       setActivePinia(createPinia())
       // 内核派生视图是模块级 per-session 分区（ADR-0049 键控纪律）：用例间必须复位，否则上一用例
@@ -818,9 +798,6 @@ describe("apply-entry-equivalence", () => {
       return { store, dispose: () => scope.stop() }
     }
 
-    /** message_end(user) 帧构造（event-adapter handleMessageEnd 重构形态：entry **无 id**——
-   * pi 在 emit 之后才 appendMessage 分配 uuidv7；content parts 数组为 P2 探针实证形态）。
-   * markerId 非空时按内核出站形态在文本尾附加裸标记（`\n<!--taiji:msg:<id>-->`）。 */
     function userEndFrame(sid: string, text: string, at: number, markerId?: string): ServerMessage {
       return {
         type: 'message.message_end',
@@ -851,109 +828,78 @@ describe("apply-entry-equivalence", () => {
       }
     }
 
-    /** session.delivery 帧条目落位（handleSessionDelivery 第一步 = replaceDeliveryProjection，
-   *  D7 单一数据源——回执的命中依据） */
+    const getDeliveryEntryState = (sid: string, messageId: string): string | undefined =>
+      (getDeliveryProjectionRef().value.get(sid) ?? []).find((e) => e.messageId === messageId)?.state
+
     function seedDeliveryEntry(
       sid: string,
-      clientUuid: string,
+      messageId: string,
       lane: 'direct' | 'steer' | 'queued',
     ): void {
-      replaceDeliveryProjection(sid, [{ clientUuid, preview: 'p', state: 'delivering', lane }])
+      replaceDeliveryProjection(sid, [{ messageId, preview: 'p', state: 'delivering', lane }])
     }
 
-    /** 非 direct 投递路径 morph（handleSessionDelivery 第二步：气泡移出对话流 + 原 segments 捕获；
-   *  编排锁定点见 store-merged-merged.test.ts useChat 合并节「session.delivery 帧消费与气泡
-   *  morph」组）。返回捕获引用。 */
-    function morphBubbleOut(store: ChatStoreInstance, sid: string, clientUuid: string): Segment[] {
-      const bubble = store.getMessages(sid).find((m) => m.id === clientUuid)
-      expect(bubble, 'morph 前乐观气泡应在对话流中（appendUser 契约：气泡 id = clientUuid）').toBeDefined()
-      const segments = toRaw(bubble!.content) as Segment[]
-      store.truncateFrom(sid, clientUuid, true)
-      captureMorphSegments(sid, clientUuid, segments)
-      return segments
-    }
-
-    /** ref 气泡归一：剥 W21 已裁决三异源字段——id（live u-<uuid> vs 重放 uuidv7）、piEntryId
-   *（appendUser 构造点已剥，对称防御性同剥）、timestamp（客户端时钟 vs pi 落盘时刻）。 */
     function stripHetero(m: Message): Record<string, unknown> {
-      const { id: _id, piEntryId: _pid, timestamp: _ts, ...rest } = m
+      const { piEntryId: _pid, timestamp: _ts, ...rest } = m
       return rest as Record<string, unknown>
     }
 
-    /** id 异源形态断言（D3 表述修正：断言形态而非相等）+ ref timestamp 时钟窗容差断言 */
-    function expectIdShapeAndTsWindow(
+    function expectIdSameAndTsWindow(
       live: Message,
       replay: Message,
+      messageId: string,
       liveWindow: [number, number],
       replayTs: number,
     ): void {
-      // live：appendUser 客户端 u-<uuid>（clientUuid 映射链契约形态）
-      expect(live.id).toMatch(/^u-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
-      // 重放：pi uuidv7（version 7 + variant 位锚定）
-      expect(replay.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
-      // 形态同构、值异源：显式断言不等（异源是设计裁决，归一是断言策略而非测试妥协）
-      expect(live.id).not.toBe(replay.id)
+      expect(live.id).toBe(messageId)
+      expect(replay.id).toBe(messageId)
       // timestamp 容差：live = appendUser 调用点客户端时钟 ∈ 窗口；重放 = pi 落盘时刻（fixture 值）
       expect(live.timestamp).toBeGreaterThanOrEqual(liveWindow[0])
       expect(live.timestamp).toBeLessThanOrEqual(liveWindow[1])
       expect(replay.timestamp).toBe(replayTs)
     }
 
-    it('E5a: morph 段回执（captureMorphSegments 捕获）ref 气泡 ≡ 重放派生视图——非降级恢复路径', () => {
+    it('E5a: 非直发投递（steer）确认——乐观气泡原位保留 + 帧消费不重复入流，ref 气泡 ≡ 重放派生视图', () => {
       const s = makeStore()
-      const sid = 's-morph-segments'
+      const sid = 's-steer-confirm'
       const text = 'streaming 中追加的补充说明'
       const segments: Segment[] = [{ type: 'text', text }]
-      // live 前置链：统一 submit 乐观气泡（appendUser + inflight 占位）→ 内核判定非 direct 投递路径
-      // → session.delivery 帧 morph（气泡移出对话流，原段暂存待回执回填）
-      const bubbleId = s.store.appendUser(sid, segments)
-      s.store.incrementInflight(sid, 1)
-      seedDeliveryEntry(sid, bubbleId, 'steer')
-      expect(morphBubbleOut(s.store, sid, bubbleId)).toBe(segments)
-      expect(s.store.getMessages(sid).some((m) => m.id === bubbleId)).toBe(false)
+      const messageId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
+      const tAppend = Date.now()
+      s.store.appendUser(sid, segments, messageId)
+      seedDeliveryEntry(sid, messageId, 'steer')
+      expect(s.store.getMessages(sid).some((m) => m.id === messageId)).toBe(true)
 
-      // 内核送达：message_end(user) 帧携带裸标记（标记 id = clientUuid 去 u- 前缀）→ ① 命中派生视图
-      // → 原 segments 回填入流
       const t0 = Date.now()
-      s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, bubbleId.slice(2)))
+      s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, messageId))
       const t1 = Date.now()
 
-      // G1 用户可见：气泡恰一条（G2：segments 回填非降级，且引用原样搬运——badge 不丢）
       const refUsers = s.store.getMessages(sid).filter((m) => m.role === 'user')
       expect(refUsers).toHaveLength(1)
       const live = refUsers[0]!
       expect(live).toMatchObject({ role: 'user', status: 'complete', content: segments })
       expect(toRaw(live.content)).toBe(segments)
-      // 投递占位由回执回收（本帧即其确认帧；② 计数兜底不再重复扣）
-      expect(s.store.getInflight(sid)).toBe(0)
+      expect(getDeliveryEntryState(sid, messageId)).toBe('delivered')
 
-      // 重放派生视图：同内容持久化 entry（uuidv7 id，pi 落盘 timestamp = 帧 timestamp）
-      const replayState = replayEntries([persistedUserEntry(steerPiId(1), text, t0)])
+      const replayState = replayEntries([persistedUserEntry(steerPiId(1), `${text}\n<!--taiji:msg:${messageId}-->`, t0)])
       expect(replayState.messages.filter((m) => m.role === 'user')).toHaveLength(1)
       const replay = replayState.messages[0]!
 
       // 按字段归一 deep-equal（content segments / role / status / contentBlocks 逐字段）
       expect(stripHetero(live)).toEqual(stripHetero(replay))
-      expectIdShapeAndTsWindow(live, replay, [t0, t1], t0)
+      expectIdSameAndTsWindow(live, replay, messageId, [tAppend, t1], t0)
 
-      // reducer 权威镜像同构：live 侧帧 entry（无 id → 位置派生 e<N>）与重放（uuidv7）
-      // 剥 id/piEntryId 后逐字段一致——timestamp 两侧 fixture 同值可直比（差异只在 ref 侧
-      // appendUser 客户端时钟，上方窗断言已覆盖）。此维度对三条路径共用（message_end 帧
-      // 恒先喂 reducer，E5c 不再重复）。
       const liveReducer = s.store.testInternals._entryStatesForTest.get(sid)!.state.messages
       expect(liveReducer).toHaveLength(1)
-      const { id: _li, piEntryId: _lp, ...liveReducerMsg } = liveReducer[0]!
-      const { id: _ri, piEntryId: _rp, ...replayMsg } = replay
+      const { piEntryId: _lp, ...liveReducerMsg } = liveReducer[0]!
+      const { piEntryId: _rp, ...replayMsg } = replay
       expect(liveReducerMsg).toEqual(replayMsg)
       s.dispose()
     })
 
-    it('E5b: 无本地气泡的投递（外来注入形态）→ 纯文本降级入流 ref 气泡 ≡ 重放派生视图——多 text part 拼接同源', () => {
+    it('E5b: 无本地气泡的投递（外来注入形态）→ 确认链「无气泡则 append」臂剥标记入流 ref 气泡 ≡ 重放派生视图——多 text part 拼接同源', () => {
       const s = makeStore()
       const sid = 's-foreign-plain'
-      // 外来条目（session_manager send / 收养形态）：内核派生视图有条目、renderer 无乐观气泡
-      //（未经本地 submit → 无 appendUser、无 morph 段）——显示责任由回执的纯文本降级分支
-      // 承接（前身 = 路径 2 includes 兜底的职责域）。clientUuid 用内核裸 uuid 形态。
       const foreignId = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
       seedDeliveryEntry(sid, foreignId, 'steer')
       // 帧内容用多 text part：live extractUserContentText 顺序拼接与重放 reducer
@@ -985,7 +931,6 @@ describe("apply-entry-equivalence", () => {
       const refUsers = s.store.getMessages(sid).filter((m) => m.role === 'user')
       expect(refUsers).toHaveLength(1)
       const live = refUsers[0]!
-      // G2 降级形态：拼接文本包成单 text segment（降级可见不静默）
       expect(live.content).toEqual([{ type: 'text', text: joined }])
       // 显示层纯度：内核裸标记不入气泡文本（与 reload 派生视图同规则剥离；上一条 toEqual 已含
       // 全等语义，此处对标记字面量再显式断言一条，防后续断言弱化时标记泄漏回气泡）
@@ -1011,13 +956,8 @@ describe("apply-entry-equivalence", () => {
       const replay = replayState.messages[0]!
 
       expect(stripHetero(live)).toEqual(stripHetero(replay))
-      // [消息撤回 U8] 保留原 id（外来形态单列断言，不走共享 helper 的 u- 形态断言）：live
-      // 气泡 id = 内核条目 clientUuid（外来形态为裸 uuid——保留原 id 语义优先于 u- 形态约束，
-      // store.appendUser 注释）；重放 id 沿用 fixture entry id（形态独立于真实 pi entryId
-      // 的 8 位 hex 口径），异源不等
       expect(live.id).toBe(foreignId)
-      expect(replay.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
-      expect(live.id).not.toBe(replay.id)
+      expect(replay.id).toBe(foreignId)
       // timestamp 异源容差（共享 helper 同款断言）：live 客户端时钟窗 / 重放 pi 落盘时刻 2000
       expect(live.timestamp).toBeGreaterThanOrEqual(t0)
       expect(live.timestamp).toBeLessThanOrEqual(t1)
@@ -1026,43 +966,36 @@ describe("apply-entry-equivalence", () => {
       // reducer 权威镜像同构（多 text part 拼接 + 标记剥离两处同源点的直接断言）
       const liveReducer = s.store.testInternals._entryStatesForTest.get(sid)!.state.messages
       expect(liveReducer).toHaveLength(1)
-      const { id: _li, piEntryId: _lp, ...liveReducerMsg } = liveReducer[0]!
-      const { id: _ri, piEntryId: _rp, ...replayMsg } = replay
+      const { piEntryId: _lp, ...liveReducerMsg } = liveReducer[0]!
+      const { piEntryId: _rp, ...replayMsg } = replay
       expect(liveReducerMsg).toEqual(replayMsg)
       s.dispose()
     })
 
-    it('E5c: 回执入流后迟到确认帧不双插（① 已 delivered 拒命 + ② 计数兜底）ref 气泡 ≡ 重放派生视图', () => {
+    it('E5c: 重复确认帧不双插（「有则消费」臂幂等）ref 气泡 ≡ 重放派生视图', () => {
       const s = makeStore()
       const sid = 's-receipt-idempotent'
       const text = '注意用中文回复'
       const segments: Segment[] = [{ type: 'text', text }]
-      // live 前置链：统一 submit 乐观气泡 → queued 投递路径帧 morph（气泡移出，段暂存）
-      const bubbleId = s.store.appendUser(sid, segments)
-      s.store.incrementInflight(sid, 1)
-      seedDeliveryEntry(sid, bubbleId, 'queued')
-      morphBubbleOut(s.store, sid, bubbleId)
+      const messageId = '2c2109e0-0000-4000-8000-000000000003'
+      const tAppend = Date.now()
+      s.store.appendUser(sid, segments, messageId)
+      seedDeliveryEntry(sid, messageId, 'queued')
 
-      // 内核送达回执（首个确认帧）：派生视图转 delivered + 段回填入流 + 占位回收
       const t0 = Date.now()
-      s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, bubbleId.slice(2)))
+      s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, messageId))
       const t1 = Date.now()
-      expect(s.store.getInflight(sid)).toBe(0)
       expect(s.store.getMessages(sid).filter((m) => m.role === 'user')).toHaveLength(1)
       const live = s.store.getMessages(sid).filter((m) => m.role === 'user')[0]!
 
-      // 迟到重复确认帧（pi 重复事件 / 帧重放形态）：① 条目已 delivered 不命中 → ② 计数兜底
-      // （inflight 已归零 → 零动作）——不二次入流（多插盯防 = 前身「确认帧抵消无双插」同判据）
-      s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, bubbleId.slice(2)))
+      s.store.applyMessageEvent(sid, userEndFrame(sid, text, t0, messageId))
       expect(s.store.getMessages(sid).filter((m) => m.role === 'user')).toHaveLength(1)
-      expect(s.store.getInflight(sid)).toBe(0)
 
-      // 回执 ref 气泡 vs 同 entry 重放派生视图（ref timestamp = 回执 appendUser 点时钟，窗口 t0/t1）
-      const replayState = replayEntries([persistedUserEntry(steerPiId(3), text, t0)])
+      const replayState = replayEntries([persistedUserEntry(steerPiId(3), `${text}\n<!--taiji:msg:${messageId}-->`, t0)])
       const replay = replayState.messages[0]!
       expect(stripHetero(live)).toEqual(stripHetero(replay))
       expect(live).toMatchObject({ role: 'user', status: 'complete', content: segments })
-      expectIdShapeAndTsWindow(live, replay, [t0, t1], t0)
+      expectIdSameAndTsWindow(live, replay, messageId, [tAppend, t1], t0)
       s.dispose()
     })
   })
@@ -1319,12 +1252,12 @@ describe("apply-entry-equivalence", () => {
   //      同一 SSOT 谓词，钉住 fixture 资产不因包边界漂移）。
   //
   // [v2 迁移] fixture 从 v1 全量快照单条 entry 迁到 v2「注册 + 终态」两条小条目（生产
-  // record-entry.ts 现行唯一形态）：identity 域（agent/slug/task/startedAt/…）在 registered，
+  // subagent-entry.ts 现行唯一形态）：identity 域（agent/slug/task/startedAt/…）在 registered，
   // 终局域（status='idle'/stopReason/result/endedAt/…）在 settled；同 id 后到覆盖按条目族
   // 各自取末条（collectV2SubagentPair 语义）。v1 条目载体字段（closed/closedReason/resumable
   // 等）无 v2 carrier，其归一断言随读侧删除（见各用例注释）。
 
-  /** v2 registered 条目构造（extension record-entry.ts v2 schema 的测试镜像）：身份 + 家族链锚点 */
+  /** v2 registered 条目构造（extension subagent-entry.ts v2 schema 的测试镜像）：身份 + 家族链锚点 */
   function subagentRegisteredEntry(data: Record<string, unknown>): Record<string, unknown> {
     return {
       type: 'custom',
@@ -1336,7 +1269,7 @@ describe("apply-entry-equivalence", () => {
         slug: 'fx',
         task: 'replay',
         origin: 'tool',
-        rootSessionId: 'sess-fixture-root',
+        mainSessionId: 'sess-fixture-root',
         depth: 0,
         startedAt: 1000,
         ...data,
@@ -1344,7 +1277,7 @@ describe("apply-entry-equivalence", () => {
     }
   }
 
-  /** v2 settled 条目构造（extension record-entry.ts v2 schema 的测试镜像）：终局 + 摘要（status 两态恒 idle） */
+  /** v2 settled 条目构造（extension subagent-entry.ts v2 schema 的测试镜像）：终局 + 摘要（status 两态恒 idle） */
   function subagentSettledEntry(data: Record<string, unknown>): Record<string, unknown> {
     return {
       type: 'custom',
@@ -1364,14 +1297,11 @@ describe("apply-entry-equivalence", () => {
   }
 
   /** 同 id 后到覆盖折叠（scanSubagentEntries 的 live 增量合并语义镜像） */
-  function foldBySubagentId(records: SubagentRecord[]): Map<string, SubagentRecord> {
+  function foldBySubagentId(records: Subagent[]): Map<string, Subagent> {
     return new Map(records.map((r) => [r.subagentId, r]))
   }
 
   describe('[two-state-convergence U7] subagent-record 轮终翻边 entry 序列等价回放（P2）', () => {
-    /** 翻边序列（v2 条目族）：注册 → 轮终终态 → 第二轮注册（revive 轮始）→ 第二轮终态。
-   *  v1「同 id 全量快照后到覆盖」在 v2 由 registered / settled 各自后到覆盖表达——identity
-   *  取末条 registered、终局取末条 settled，两轮翻边语义等价（终态条目出现即 idle）。 */
     const FLIP_SEQUENCE: Record<string, unknown>[] = [
       subagentRegisteredEntry({ id: 'sa-flip' }),
       // 轮终终态（v2：settled 携带 result + stopReason + endedAt）
@@ -1391,7 +1321,7 @@ describe("apply-entry-equivalence", () => {
     it('⛔门：冷启动全量 ≡ 逐条前缀增量折叠（live ≡ replay 构造性的回归钉）', () => {
       const coldStart = foldBySubagentId(scanSubagentEntries(FLIP_SEQUENCE))
       // live：从空表开始，逐条「增量重新拉取」（对前缀全量扫描——同一份派生视图代码），折叠进缓存
-      const live = new Map<string, SubagentRecord>()
+      const live = new Map<string, Subagent>()
       for (let k = 1; k <= FLIP_SEQUENCE.length; k++) {
         for (const rec of scanSubagentEntries(FLIP_SEQUENCE.slice(0, k))) {
           live.set(rec.subagentId, rec)
@@ -1441,7 +1371,7 @@ describe("apply-entry-equivalence", () => {
       // 冷启动全量
       const cold = scanSubagentEntries(entries)
       // live 增量折叠终态
-      const live = new Map<string, SubagentRecord>()
+      const live = new Map<string, Subagent>()
       for (let k = 1; k <= entries.length; k++) {
         for (const rec of scanSubagentEntries(entries.slice(0, k))) live.set(rec.subagentId, rec)
       }
@@ -1729,7 +1659,7 @@ describe("branch-summary-equivalence", () => {
       const sid = 's-branch-mixed'
       // 实时路径：live user 消息（appendUser 乐观 overlay，u- 前缀——reducer 的 user entry
       // 唯一来源是 message_end(user) 权威帧，见 store.appendUser 注释）→ branchSummary 帧
-      s.store.appendUser(sid, [{ type: 'text', text: '问题' }])
+      s.store.appendUser(sid, [{ type: 'text', text: '问题' }], 'u-20000000-0000-4000-8000-000000000002')
       s.store.applyMessageEvent(sid, branchSummaryMsg(sid, { summary: '分支', fromId: 'n-1', timestamp: 600 }))
       // live reducer state 只含 branch（user 乐观插入不喂 reducer——user 类型的 live≡reload
       // 经 message_end 权威帧成立，非本文件检查目标）

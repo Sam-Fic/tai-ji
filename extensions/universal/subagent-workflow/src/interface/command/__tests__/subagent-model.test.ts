@@ -62,12 +62,12 @@ function stubService(): StubService {
 function deps(service: StubService | null): { deps: SubagentModelCommandDeps; resultsDir: string } {
   // [session-store-layout-inversion D2/D3] 分区键 = 根会话 id；resultsDir 即信箱新布局
   //（<root>/<rootSid>/subagents/model-switch 的 tmp 等价物——公式由 core 单源，
-  // handler 用 deps.resolveRootSessionId 推导，测试经同一 env 数据根断言同一目录）。
+  // handler 用 deps.resolveMainSessionId 推导，测试经同一 env 数据根断言同一目录）。
   const resultsDir = getSubagentModelSwitchResultsDir(ROOT_SID, root);
   return {
     deps: {
       getService: () => service as never,
-      resolveRootSessionId: () => ROOT_SID,
+      resolveMainSessionId: () => ROOT_SID,
     },
     resultsDir,
   };
@@ -85,7 +85,7 @@ function rpcCtx(mode: "rpc" | "tui" = "rpc"): { ctx: ExtensionCommandContext; no
 
 const VALID_ARGS = JSON.stringify({
   requestId: "req-abc",
-  recordId: "sa-1",
+  subagentId: "sa-1",
   provider: "zai-coding-cn",
   modelId: "glm-5.3-flash",
   thinkingLevel: "high",
@@ -188,7 +188,7 @@ describe("/subagent-model — 失败路（envelope 落盘 + 全程不抛）", ()
     const { deps: d } = deps(stubService());
     const { ctx } = rpcCtx();
 
-    const args = JSON.stringify({ requestId: "req-bad", recordId: "sa-1", modelId: "m" });
+    const args = JSON.stringify({ requestId: "req-bad", subagentId: "sa-1", modelId: "m" });
     await runSubagentModelRpc(d, args, ctx);
 
     const envelope = JSON.parse(readFileSync(resultFile("req-bad"), "utf8")) as {
@@ -198,11 +198,11 @@ describe("/subagent-model — 失败路（envelope 落盘 + 全程不抛）", ()
     expect(envelope.error.message).toContain("provider");
   });
 
-  it("recordId 与 runId 双给：invalid_payload envelope（wire 契约二选一）", async () => {
+  it("subagentId 与 runId 双给：invalid_payload envelope（wire 契约二选一）", async () => {
     const { deps: d } = deps(stubService());
     const { ctx } = rpcCtx();
 
-    const args = JSON.stringify({ requestId: "req-both", recordId: "sa-1", runId: "wf-1", provider: "p", modelId: "m" });
+    const args = JSON.stringify({ requestId: "req-both", subagentId: "sa-1", runId: "wf-1", provider: "p", modelId: "m" });
     await runSubagentModelRpc(d, args, ctx);
 
     const envelope = JSON.parse(readFileSync(resultFile("req-both"), "utf8")) as { error: { code: string } };

@@ -109,8 +109,8 @@ h1{font-size:22px;margin:0 0 8px}
     <tr><th>方案</th><th>开跑前</th><th>运行后</th><th>架构与迁移成本</th><th>不能隐瞒的限制</th></tr>
     <tr><td>(i) 限域静态</td><td>识别区即出完整分叉</td><td>实例只负责高亮，不补静态盲区</td><td>只扩骨架与派生层，无执行引擎改动</td><td>四份真实重型脚本严格限域命中全为 0；37/38/50 只能回退</td></tr>
     <tr><td>(ii) 运行推断</td><td>只能保留现有线性骨架</td><td>可补并发、汇流与跨泳道边</td><td>无新事件，只增折叠 seq 与纯推断函数</td><td>时序不是 await 证明，未走臂不可见，顺序启动可能呈链</td></tr>
-    <tr><td>(iii) 显式原语</td><td>完整且精确</td><td>完整且精确</td><td>沙箱、两类 journal 事件、IPC、reduce、zcode 与脚本迁移</td><td>视觉最好但成本最高；并发上下文还需验证 Bun 等价性</td></tr>
-    <tr><td>(iv) 混合</td><td>静态候选 + 盲区线性回退</td><td>静态高亮 + 推断补边</td><td>不改执行语义，不增 journal 事件</td><td>必须永久区分候选与推断，不能把所有边都画成确定事实</td></tr>
+    <tr><td>(iii) 显式原语</td><td>完整且精确</td><td>完整且精确</td><td>沙箱、两类 runLog 事件、IPC、reduce、zcode 与脚本迁移</td><td>视觉最好但成本最高；并发上下文还需验证 Bun 等价性</td></tr>
+    <tr><td>(iv) 混合</td><td>静态候选 + 盲区线性回退</td><td>静态高亮 + 推断补边</td><td>不改执行语义，不增 runLog 事件</td><td>必须永久区分候选与推断，不能把所有边都画成确定事实</td></tr>
   </table>
 </section>
 <p class="footer">宿主推荐方案 (iv)，待用户审看本页后在四个方案中定案。本页不提供虚假的统一答案：显式原语确实最精确，纯静态确实最省运行成本，纯动态确实最少改源码；混合方案的推荐依据是本次同时要求低开销、开跑前有图和真实资产可补盲。几何风格沿用现有画布 demo 的轴对齐折线、三档端口、泳道与汇流表达。</p>
@@ -118,9 +118,9 @@ h1{font-size:22px;margin:0 0 8px}
 <script>
 const SCHEMES = [
   {id:'static',tab:'(i) 限域静态',title:'方案 (i) · 受限静态分叉识别',text:'只识别 phase 函数体顶层 if/else 的直接 agent 派发臂与紧邻汇合点。开跑前最完整，但 helper、循环内层和跨 occurrence 关系会漏报。',engine:'执行引擎：不改',cost:'成本：一次 acorn 遍历，线性区域与边',pre:'识别区显示候选分支，盲区回退线性结构',post:'有实例的静态臂变实线，未走臂仍保留候选'},
-  {id:'runtime',tab:'(ii) 运行推断',title:'方案 (ii) · 运行态实例流推断',text:'仅根据 journal 的 started/settled 顺序、phase occurrence 与 callSiteId 推断前沿边。零额外静态分析，但不能把时序当成 await 证明。',engine:'执行引擎：不改，仅折叠事件 seq',cost:'成本：每事件处理当前已定前沿',pre:'零事件时没有推断图，只能显示原线性结构',post:'显示实际可推断路径，未走臂没有运行边'},
-  {id:'declared',tab:'(iii) 显式原语',title:'方案 (iii) · 脚本显式 branch 声明',text:'脚本作者声明分支作用域，引擎记录进入与退出。五个 case 都最精确，但需要沙箱、journal、IPC、zcode 与脚本迁移。',engine:'执行引擎：改，且需双平台对等实现',cost:'成本：每区域两条事件，加并发上下文',pre:'声明图完整，候选与汇合都准确',post:'实际臂精确，不依赖时序猜测'},
-  {id:'hybrid',tab:'(iv) 混合 · 宿主推荐',title:'方案 (iv) · 静态候选 + 实例高亮 + 动态补边',text:'识别区用静态候选，I10 绑定实例高亮已走臂，静态盲区由 journal 推断补边。无新执行事件，也不要求迁移脚本。',engine:'执行引擎：不改',cost:'成本：一次 AST + 前沿增量',pre:'识别区先画候选，case 50 等盲区诚实回退',post:'跨泳道等盲区得到补边，推断始终以虚线区分'}
+  {id:'runtime',tab:'(ii) 运行推断',title:'方案 (ii) · 运行态实例流推断',text:'仅根据运行日志的 started/settled 顺序、phase occurrence 与 callSiteId 推断前沿边。零额外静态分析，但不能把时序当成 await 证明。',engine:'执行引擎：不改，仅折叠事件 seq',cost:'成本：每事件处理当前已定前沿',pre:'零事件时没有推断图，只能显示原线性结构',post:'显示实际可推断路径，未走臂没有运行边'},
+  {id:'declared',tab:'(iii) 显式原语',title:'方案 (iii) · 脚本显式 branch 声明',text:'脚本作者声明分支作用域，引擎记录进入与退出。五个 case 都最精确，但需要沙箱、运行日志、IPC、zcode 与脚本迁移。',engine:'执行引擎：改，且需双平台对等实现',cost:'成本：每区域两条事件，加并发上下文',pre:'声明图完整，候选与汇合都准确',post:'实际臂精确，不依赖时序猜测'},
+  {id:'hybrid',tab:'(iv) 混合 · 宿主推荐',title:'方案 (iv) · 静态候选 + 实例高亮 + 动态补边',text:'识别区用静态候选，I10 绑定实例高亮已走臂，静态盲区由运行日志推断补边。无新执行事件，也不要求迁移脚本。',engine:'执行引擎：不改',cost:'成本：一次 AST + 前沿增量',pre:'识别区先画候选，case 50 等盲区诚实回退',post:'跨泳道等盲区得到补边，推断始终以虚线区分'}
 ]
 const N = (id,title,x,y,phase,cycle,status,meta) => ({id,title,x,y,w:156,h:66,phase,cycle,status,meta})
 const E = (from,to,fromPort,toPort,via,label) => ({from,to,fromPort:fromPort||'mid',toPort:toPort||'mid',via:via||0,label:label||''})
@@ -145,7 +145,7 @@ const CASES = [
     declaredEdges:[E('code','aggregate','mid','upper',340,'代码维声明'),E('test','aggregate','mid','lower',360,'测试维声明')],
     fallbackEdges:[E('code','test','mid','mid',230,'结构顺序'),E('test','aggregate','mid','mid',520,'结构顺序')],
     runtimeEdges:[E('code','aggregate','mid','upper',340,'共同落定前沿'),E('test','aggregate','mid','lower',360,'共同落定前沿')],
-    limit:'静态不可识别 → 回退线性骨架：这是并发组展开，不是 if/else。运行推断能看见共同落定前沿，但独立晚启动与真正 join 在 journal 上可能同形。'
+    limit:'静态不可识别 → 回退线性骨架：这是并发组展开，不是 if/else。运行推断能看见共同落定前沿，但独立晚启动与真正 join 在运行日志上可能同形。'
   },
   {
     id:'42',title:'简单脚本菱形：质量门单臂执行后进入审查',source:'合成顶层 if/else 简单脚本静态正例：quality-gates → 修复 / changeset → branch-review；不冒充真实脚本命中',

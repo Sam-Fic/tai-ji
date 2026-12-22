@@ -24,7 +24,7 @@ import {
 	mapV1OutboxData,
 	readAckId,
 	readOutboxDataV2,
-} from "./journal.ts";
+} from "./delivery-log.ts";
 
 /** 三重事实判据的输入（调用方在域内完成事实源映射后传入；骨架零 I/O）。 */
 export interface ReconcileNotifyFacts { // oe-exempt:20261102:framework:port 契约层判据输入形状，域侧以对象字面量消费、无 implements 变体（多域判据链已收编本包单源）
@@ -44,7 +44,7 @@ export interface ReconcileNotifyFacts { // oe-exempt:20261102:framework:port 契
 	 * （port.recover）的职责；已终局 = ack/凭据判据的职责——均非补投对象（D2
 	 * 采用段：补投只认「从未受理成功」形态，与重放职责不重叠）。
 	 */
-	journaled: boolean;
+	deliveryLogged: boolean;
 }
 
 /**
@@ -55,14 +55,14 @@ export interface ReconcileNotifyFacts { // oe-exempt:20261102:framework:port 契
  * manager / workflow 域终判循环复用同一真值组合——判据演化不产生第二套真值逻辑。
  */
 export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean {
-	return facts.isTerminal && !facts.excludedByOrigin && !facts.delivered && !facts.journaled;
+	return facts.isTerminal && !facts.excludedByOrigin && !facts.delivered && !facts.deliveryLogged;
 }
 
 /**
  * 从会话 entries 提取投递日志已登记的幂等键与承载键集（事实三的事实源）。outbox
  * （受理落盘）与 ack/discard（终局列）v2/v1 四类 entry 兼容读。
  *
- * collectKey 键集展开（单源统一裁决——原 bash 域副本只收条目 id、session-manager/
+ * collectKey 键集展开（单源统一裁决——原 bash 域副本只回执目 id、session-manager/
  * workflow 域副本带展开的分叉收敛）：主路径受理条目可按 collectKey 申报承载键
  * （条目 id ≠ 业务幂等键的承载形态——workflow 域裸 runId、session-manager 域合批
  * 成员键），只收 id 会漏「主路径成功受理」形态（误补投由 port 幂等预检吞并，多余
@@ -70,11 +70,11 @@ export function isReconcileNotifyCandidate(facts: ReconcileNotifyFacts): boolean
  * 与「漏补投优于重复投」取向一致）；各域键词表不相交（bt- / run / managed notify
  * 键形态互斥），跨域展开无误命中面。
  *
- * 解析复用本包 journal 单点（readOutboxDataV2 / mapV1OutboxData / readAckId），
- * 宽容口径与 port scanJournal 一致：data 畸形按无条目——误判「无条目」的残余
+ * 解析复用本包投递日志单点（readOutboxDataV2 / mapV1OutboxData / readAckId），
+ * 宽容口径与 port scanDeliveryLog 一致：data 畸形按无条目——误判「无条目」的残余
  * 风险由 port 幂等预检承接（重投被 swallowed 吞并，无实害）。
  */
-export function collectJournaledDeliveryIds(entries: readonly unknown[]): Set<string> {
+export function collectDeliveryLoggedIds(entries: readonly unknown[]): Set<string> {
 	const ids = new Set<string>();
 	for (const raw of entries) {
 		if (!raw || typeof raw !== "object") continue;

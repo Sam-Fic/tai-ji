@@ -4,7 +4,7 @@
  * （projectSubagentModelDetailIntoRuns——subagent-model-switch transport 行）。
  *
  * （旧 v2 注册/终态条目派生视图 projectV2Workflow 已随 E28 读臂拆除退役——workflow
- * 域持久化收敛 workflow2 单文件 journal，条目通道不再有消费面。）
+ * 域持久化收敛 workflow2 单文件运行日志，条目通道不再有消费面。）
  */
 import {
   outcomeToContractReason,
@@ -13,7 +13,7 @@ import {
 } from "@zhushanwen/subagent-core/workflow2";
 import type {
   SubagentModelOverrideStatus,
-  SubagentRecord,
+  Subagent,
   WorkflowRunRecord,
   WorkflowAgentCall,
   WorkflowRunPhaseFoldEntry,
@@ -31,11 +31,11 @@ function toIso(ms: number): string {
  * 透传——run 详情侧按成员标识逐成员携带、聚合范围不取单一值）：
  * - **覆盖状态**：run 级覆盖（query.getRunOverride）分发到该 run 全部 agentCall 条目
  *   （run 级全切是 run 作用域意图，各成员条目携带同值；无覆盖不造键）；
- * - **成员标识**：权威成员的 record id 透传到 agentCall.memberRecordId——run 级模型
- *   切换聚合应答的成员标识（listAcceptedMemberRunIdsForSwitch 的 record id）与前端
- *   成员回执显示态键（subagentMemberDisplayKey(runId, memberRecordId)）的单源对齐锚，
- *   读端造键只认本字段（成员回执态键域 = 成员 record id，非 pi session uuid）；
- * - **最近生效值**：成员 SubagentRecord 的增强产物（调用方先经 enhanceSubagentDetails
+ * - **成员标识**：权威成员的子代理 id 透传到 agentCall.memberSubagentId——run 级模型
+ *   切换聚合应答的成员标识（listAcceptedMemberRunIdsForSwitch 的子代理 id）与前端
+ *   成员回执显示态键（subagentMemberDisplayKey(runId, memberSubagentId)）的单源对齐锚，
+ *   读端造键只认本字段（成员回执态键域 = 成员子代理 id，非 pi session uuid）；
+ * - **最近生效值**：成员 Subagent 的增强产物（调用方先经 enhanceSubagentDetails
  *   派生——含 pi session model_change 尾条目读取与「仅 pi 成员」判定）按
  *   (parentRunId, stepIndex) 圈定后透传到对应 agentCall。同族替换可只发生在部分成员，
  *   聚合范围不取单一值；一键多 attempt 的权威成员取与 workflow-step-merge.pickAuthoritativeRecord
@@ -43,7 +43,7 @@ function toIso(ms: number): string {
  * - **盖章模型**：成员 record.model 透传到 agentCall.model（v2 投影骨架行无 model
  *   域——RunAskStepFold 无此字段，本增强是 call.model 在现行投影链上的唯一填充点，
  *   前端展示链五级回退的兜底分支数据面）。透传经注入的显示词汇翻译（引擎原生 ref →
- *   pi 词汇，见 session-records 注入侧注释；未注入 = 原样透传）。
+ *   pi 词汇，见 session-records注入侧注释；未注入 = 原样透传）。
  *
  * 纯函数（无 IO；显示词汇翻译由调用方注入）；输入 runs/subagents 均为已合并派生产物，
  * 无增强项时返回原引用（零拷贝快路径，调用方 getWorkflows 每次读 RPC 消费）。
@@ -55,10 +55,10 @@ function toIso(ms: number): string {
 export function projectSubagentModelDetailIntoRuns(
   sessionId: string,
   runs: WorkflowRunRecord[],
-  subagents: SubagentRecord[],
+  subagents: Subagent[],
   query:
     | {
-        getRecordOverride(sessionId: string, recordId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
+        getRecordOverride(sessionId: string, subagentId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
         getRunOverride(sessionId: string, runId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
       }
     | undefined,
@@ -96,12 +96,12 @@ export function projectSubagentModelDetailIntoRuns(
  * workflow-step-merge.buildMemberBindingIndex 同型注释）。独立小函数：嵌套循环与
  * undefined 长链是圈复杂度计数大户，主遍历函数保持平铺。
  */
-function buildMemberIndexByRun(subagents: SubagentRecord[]): {
-  byStep: Map<string, Map<number, SubagentRecord>>
-  byId: Map<string, Map<string, SubagentRecord>>
+function buildMemberIndexByRun(subagents: Subagent[]): {
+  byStep: Map<string, Map<number, Subagent>>
+  byId: Map<string, Map<string, Subagent>>
 } {
-  const byStepRun = new Map<string, Map<number, SubagentRecord>>()
-  const byIdRun = new Map<string, Map<string, SubagentRecord>>()
+  const byStepRun = new Map<string, Map<number, Subagent>>()
+  const byIdRun = new Map<string, Map<string, Subagent>>()
   for (const record of subagents) {
     const runId = record.parentRunId
     if (runId === undefined) continue
@@ -109,7 +109,7 @@ function buildMemberIndexByRun(subagents: SubagentRecord[]): {
     if (stepIndex !== undefined) {
       let byStep = byStepRun.get(runId)
       if (byStep === undefined) {
-        byStep = new Map<number, SubagentRecord>()
+        byStep = new Map<number, Subagent>()
         byStepRun.set(runId, byStep)
       }
       const incumbent = byStep.get(stepIndex)
@@ -117,7 +117,7 @@ function buildMemberIndexByRun(subagents: SubagentRecord[]): {
     }
     let byId = byIdRun.get(runId)
     if (byId === undefined) {
-      byId = new Map<string, SubagentRecord>()
+      byId = new Map<string, Subagent>()
       byIdRun.set(runId, byId)
     }
     if (!byId.has(record.subagentId)) byId.set(record.subagentId, record)
@@ -130,25 +130,25 @@ function buildMemberIndexByRun(subagents: SubagentRecord[]): {
  * 自有覆盖——run 级全切是 run 作用域意图，分发到该 run 全部条目）。四字段全缺席 =
  * 无增强项（零拷贝快路径保留条件）。成员标识恒透出（member 在场即携带，不等覆盖/
  * 生效值在场）——它是回执显示态的读取键，切换发生时面板数据源可能尚无任何覆盖载荷
- * （首次切换前两者恒缺席）。subagentId = record 创建事件 identity.id
+ * （首次切换前两者恒缺席）。subagentId = 子代理创建事件 identity.id
  * （projectV2Subagent 身份域），与聚合应答成员标识
- * （listAcceptedMemberRunIdsForSwitch 的 SubagentSession.id）同源。
+ * （listAcceptedMemberRunIdsForSwitch 的 SubagentState.id）同源。
  * 盖章模型：member.model 在场即透传（经注入的显示词汇翻译；未注入原样透传）——
  * member 缺席时 call.model 保持原值不触碰。
  */
 interface AgentCallEnhancement {
-  memberRecordId?: WorkflowAgentCall['memberRecordId']
+  memberSubagentId?: WorkflowAgentCall['memberSubagentId']
   modelOverride?: WorkflowAgentCall['modelOverride']
   recentEffectiveModel?: WorkflowAgentCall['recentEffectiveModel']
   model?: WorkflowAgentCall['model']
 }
 
 function callEnhancementTarget(
-  member: SubagentRecord | undefined,
+  member: Subagent | undefined,
   runOverride: SubagentModelOverrideStatus | undefined,
   translateMemberModel: ((engineId: string, rawModelRef: string) => string) | undefined,
 ): AgentCallEnhancement | undefined {
-  const memberRecordId = member?.subagentId
+  const memberSubagentId = member?.subagentId
   const modelOverride = runOverride ?? member?.modelOverride
   const recentEffectiveModel = member?.recentEffectiveModel
   const model =
@@ -156,33 +156,33 @@ function callEnhancementTarget(
       ? translateMemberModel(extractRecordEngine(member), member.model)
       : member?.model
   if (
-    memberRecordId === undefined &&
+    memberSubagentId === undefined &&
     modelOverride === undefined &&
     recentEffectiveModel === undefined &&
     model === undefined
   ) {
     return undefined
   }
-  return { memberRecordId, modelOverride, recentEffectiveModel, ...(model !== undefined ? { model } : {}) }
+  return { memberSubagentId, modelOverride, recentEffectiveModel, ...(model !== undefined ? { model } : {}) }
 }
 
 /** 引用相等短路（返回值直进 RPC reply 不缓存，无跨轮幂等消费位；形状级比较不必
  * ——成员增强产物每次读 RPC 重派生）。 */
 function agentCallFieldsEqual(call: WorkflowAgentCall, target: AgentCallEnhancement): boolean {
   return (
-    call.memberRecordId === target.memberRecordId &&
+    call.memberSubagentId === target.memberSubagentId &&
     call.modelOverride === target.modelOverride &&
     call.recentEffectiveModel === target.recentEffectiveModel &&
     call.model === target.model
   )
 }
 
-/** 目标字段条件展开（键缺席语义；展开序 = memberRecordId → modelOverride →
+/** 目标字段条件展开（键缺席语义；展开序 = memberSubagentId → modelOverride →
  * recentEffectiveModel → model，与原组装逐字段同构）。 */
 function applyAgentCallEnhancement(call: WorkflowAgentCall, target: AgentCallEnhancement): WorkflowAgentCall {
   return {
     ...call,
-    ...(target.memberRecordId !== undefined ? { memberRecordId: target.memberRecordId } : {}),
+    ...(target.memberSubagentId !== undefined ? { memberSubagentId: target.memberSubagentId } : {}),
     ...(target.modelOverride !== undefined ? { modelOverride: target.modelOverride } : {}),
     ...(target.recentEffectiveModel !== undefined ? { recentEffectiveModel: target.recentEffectiveModel } : {}),
     ...(target.model !== undefined ? { model: target.model } : {}),
@@ -200,18 +200,18 @@ function applyAgentCallEnhancement(call: WorkflowAgentCall, target: AgentCallEnh
  */
 function enhanceRunAgentCalls(
   run: WorkflowRunRecord,
-  byStep: Map<number, SubagentRecord> | undefined,
-  byMemberId: Map<string, SubagentRecord> | undefined,
+  byStep: Map<number, Subagent> | undefined,
+  byMemberId: Map<string, Subagent> | undefined,
   runOverride: SubagentModelOverrideStatus | undefined,
   translateMemberModel: ((engineId: string, rawModelRef: string) => string) | undefined,
 ): WorkflowRunRecord | undefined {
   let changed = false
   const agentCalls = run.agentCalls.map((call) => {
-    // 复用续写行 stepIndex 圈定 miss 时按绑定键反查被复用 record（同 workflow-step-merge
+    // 复用续写行 stepIndex 圈定 miss 时按绑定键反查被复用子代理（同 workflow-step-merge
     // 复用行关联）——否则该行 model/override/回执键增强永久缺失
     const member =
       byStep?.get(call.id) ??
-      (call.memberRecordId !== undefined ? byMemberId?.get(call.memberRecordId) : undefined)
+      (call.memberSubagentId !== undefined ? byMemberId?.get(call.memberSubagentId) : undefined)
     const target = callEnhancementTarget(member, runOverride, translateMemberModel)
     if (target === undefined || agentCallFieldsEqual(call, target)) return call
     changed = true
@@ -226,7 +226,7 @@ function enhanceRunAgentCalls(
  * running 优先；同态取 startedAt 最新（缺失视为最早）。成员模型字段透传的显示权威
  * 与步骤行权威一致，避免同一 call 两处取不同 attempt 的字段。
  */
-function pickAuthoritativeMember(candidate: SubagentRecord, incumbent: SubagentRecord): boolean {
+function pickAuthoritativeMember(candidate: Subagent, incumbent: Subagent): boolean {
   const candidateRunning = candidate.status === 'running'
   const incumbentRunning = incumbent.status === 'running'
   if (candidateRunning !== incumbentRunning) return candidateRunning
@@ -290,7 +290,7 @@ function wf2StepToAgentCall(
       : {}),
     ...(step.error !== undefined ? { error: step.error } : {}),
     lastProgressAt: step.settledAt ?? step.startedAt,
-    ...(step.memberRecordId !== undefined ? { memberRecordId: step.memberRecordId } : {}),
+    ...(step.memberSubagentId !== undefined ? { memberSubagentId: step.memberSubagentId } : {}),
     ...(callSite !== undefined ? { callSite } : {}),
   }
 }
@@ -318,7 +318,7 @@ function wf2PhaseEntries(view: Workflow2Run): WorkflowRunPhaseFoldEntry[] {
  */
 export function projectWorkflow2Run(
   view: Workflow2Run,
-  opts: { createdTs?: number; journalPath?: string; skeleton?: CallSiteSkeleton },
+  opts: { createdTs?: number; runLogPath?: string; skeleton?: CallSiteSkeleton },
 ): WorkflowRunRecord {
   const status: WorkflowRunRecord['status'] =
     view.lifecycle === 'terminal' ? 'done' : view.lifecycle
@@ -339,7 +339,7 @@ export function projectWorkflow2Run(
     usedTokens: view.usageTotal.totalTokens,
     totalCallCount: view.steps.size,
     agentCalls: steps.map((step) => wf2StepToAgentCall(opts.skeleton, step)),
-    stateFilePath: opts.journalPath ?? '',
+    stateFilePath: opts.runLogPath ?? '',
     ...(settlement !== undefined ? { outcome: settlement.outcome } : {}),
     ...(settlement?.error !== undefined ? { errorCode: settlement.error } : {}),
     ...(view.phaseOccurrences.length > 0 ? { phases: wf2PhaseEntries(view) } : {}),

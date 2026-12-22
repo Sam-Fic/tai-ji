@@ -1737,7 +1737,7 @@ describe('seedSubagentReference（A8 fork 引用保护）', () => {
     expect(existsSync(result.subagentFilePath)).toBe(true)
     expect(result.subagentFilePath).toContain(join(tree.storeRoot, 'sess-refd0001', 'subagents', 'sessions'))
     expect(existsSync(result.referencingMainPath)).toBe(true)
-    // B 会话内引用条目形态（cascade parseSubagentRecordLine 的解析面）。
+    // B 会话内引用条目形态（cascade parseSubagentLine 的解析面）。
     const lines = readFileSync(result.referencingMainPath, 'utf8').trim().split('\n')
     const recordLine = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((o) => o.type === 'custom')
     expect(recordLine).toMatchObject({ type: 'custom', customType: 'subagent-record' })

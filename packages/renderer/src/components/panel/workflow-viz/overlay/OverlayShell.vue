@@ -56,24 +56,24 @@
       data-find-surface="overlay"
       @click.stop
     >
-      <!-- 标题栏：标题栏 slot（内容侧 header 信息）+ 恒定右侧关闭按钮 -->
-      <header
-        class="flex flex-none items-center gap-2 border-b border-hairline px-3 py-2"
-        data-testid="wfvz-overlay-header"
-      >
+      <!-- 标题栏（方案 C G16：PaneHead 原语承载，44px = --panel-head-h / px --panel-pad；
+           旧 px-3 py-2 + 22px 关闭钮退役——壳间标题栏与 workspace 壳同一 L1 语言，
+           关闭钮统一 28×28 = --ctl-h-sm） -->
+      <PaneHead test-id="wfvz-overlay-header" as="header">
         <slot name="title" />
-        <span class="flex-1" />
-        <Button
-          variant="ghost"
-          size="icon"
-          class="size-[22px] shrink-0 text-neutral-dim"
-          :aria-label="closeLabel"
-          data-testid="wfvz-overlay-close"
-          @click="close"
-        >
-          <X class="size-3.5" aria-hidden="true" />
-        </Button>
-      </header>
+        <template #actions>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-[var(--ctl-h-sm)] shrink-0 rounded-sm text-neutral-dim hover:text-neutral-fg"
+            :aria-label="closeLabel"
+            data-testid="wfvz-overlay-close"
+            @click="close"
+          >
+            <X class="size-3" stroke-width="1.8" aria-hidden="true" />
+          </Button>
+        </template>
+      </PaneHead>
 
       <!-- body：内容区（默认槽直接挂面板 flex-col，内容自带尺寸控制） -->
       <slot />
@@ -89,6 +89,7 @@
 import { nextTick, onUnmounted, ref, watch } from 'vue'
 import { X } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { PaneHead } from '@taiji/ui'
 import FindBar from '@/components/find/FindBar.vue'
 import { focusComposer, registerOverlayFocusTrapPanel } from '@/composables/features/app/key-orchestrator'
 

@@ -92,14 +92,8 @@
         "message": "run started (redacted)"
       },
       {
-        "op": "handleReady",
-        "sessionRef": {
-          "sessionId": "sess-fixture"
-        }
-      },
-      {
         "op": "childSpawned",
-        "recordId": "run-smoke-1"
+        "subagentId": "run-smoke-1"
       },
       {
         "op": "streamDelta",
@@ -155,7 +149,7 @@
       },
       {
         "op": "childStateChanged",
-        "recordId": "run-smoke-1",
+        "subagentId": "run-smoke-1",
         "state": "exited",
         "killed": false,
         "exitCode": 0

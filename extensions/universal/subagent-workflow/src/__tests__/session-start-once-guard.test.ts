@@ -17,8 +17,8 @@
 //
 // 断言与验证点的对应（入口计数 ⟹ 内层副作用 ≤1 的构造性蕴含）：
 //   ① syncEnginesFile 写 = 1（engines.json 写发生在函数内部，入口 =1 ⟹ 写 ≤1）
-//   ⑧ startEngineJournalGcTimer = 1（确定性触发接线在函数内部：首调即扫 + 24h
-//     复扫定时器不属双派发观测点；范围 = 引擎 journal，会话下挂内容回收归级联）
+//   ⑧ startEngineArtifactGcTimer = 1（确定性触发接线在函数内部：首调即扫 + 24h
+//     复扫定时器不属双派发观测点；范围 = 引擎运行日志，会话下挂内容回收归级联）
 //   ⑨ recoverManifestTmpFiles = 1（promote/unlink 在函数内部）
 //   ⑩ WorktreeManager.scan = 1（git/rm 进程操作在方法内部）
 //   ⑫ rebuildIndexes = 1（[U4c/G1] manifest 补缺/索引重建写发生在函数内部）
@@ -58,7 +58,7 @@ const {
     mockSyncEnginesFile: vi.fn(),
     // ⑩ worktree reaper 扫描
     mockScan: vi.fn(),
-    // ⑧ 引擎 journal GC 定时器（确定性触发接线：启动扫一次 + 24h 复扫）
+    // ⑧ 引擎运行日志 GC 定时器（确定性触发接线：启动扫一次 + 24h 复扫）
     mockStartGcTimer: vi.fn(),
     // ⑨ manifest tmp 恢复
     mockRecoverManifestTmpFiles: vi.fn(async () => ({ deleted: 0, recovered: 0 })),
@@ -90,9 +90,9 @@ vi.mock("@zhushanwen/subagent-core/execution/worktree/worktree-manager.ts", () =
   },
 }));
 
-// ⑧ 引擎 journal GC 定时器（会话下挂内容回收已归删主会话级联，2026-10-12 裁决）
-vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts", () => ({
-  startEngineJournalGcTimer: mockStartGcTimer,
+// ⑧ 引擎运行日志 GC 定时器（会话下挂内容回收已归删主会话级联，2026-10-12 裁决）
+vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-artifact-gc.ts", () => ({
+  startEngineArtifactGcTimer: mockStartGcTimer,
 }));
 
 // [④ 通知账本 bind 随波 2 账本退役] session_start 的账本装配/恢复钩子已删除——
@@ -279,7 +279,7 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
 
   it("防误伤（子进程形态）：③identity appendEntry 每 session_start 执行（双派发 ×2）且不装配派发件", async () => {
     // ③ identity 只在子进程 env 注入时写（主进程跳过）——注入后双派发应 ×2
-    process.env.PI_SUBAGENT_SELF_RECORD_ID = "rec-once-1";
+    process.env.PI_SUBAGENT_SELF_SUBAGENT_ID = "rec-once-1";
     process.env.PI_SUBAGENT_AGENT = "reviewer";
     try {
       const { pi, appendEntryCalls, toolRegistrations, commandRegistrations, getSessionStartHandler } =
@@ -303,7 +303,7 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
       expect(mockInitSession).not.toHaveBeenCalled();
       expect(mockInitModel).not.toHaveBeenCalled();
     } finally {
-      delete process.env.PI_SUBAGENT_SELF_RECORD_ID;
+      delete process.env.PI_SUBAGENT_SELF_SUBAGENT_ID;
       delete process.env.PI_SUBAGENT_AGENT;
     }
   });

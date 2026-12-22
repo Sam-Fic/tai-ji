@@ -1,4 +1,6 @@
 # zcode engine app-server 常驻化改造设计（core 侧）
+> **[引擎事件流水退役 2026-12-20，ADR-0220]** 本文中「运行日志 增量落盘 / ②级 运行日志 读取 / runLogPath 钥匙」等表述为退役前历史设计记录：宿主侧 引擎事件流水 写链与②级读链已删除，引擎会话内容权威 = 隔离库（①级协议 read），不可达时落 outcome-only。
+
 
 > **2026-09 breaking 修订（用户拍板，`refactor-zcode-engine-shared-home` 分支落地）**：
 > ① **删除 CLI spawn 降级链**——`TAIJI_ZCODE_MODE` 模式固定变量、probe 冒烟门控（appserver-probe.ts）、
@@ -20,9 +22,9 @@
 > 轮换后常驻连接需引擎进程重启才用新凭据（凭据内容 hash 刷新机制删除）；zcode 升级
 > schema migration 竞争无契约担保。新漂移风险：zcode 升级若改变配置读取路径/方式，失败信号
 > 为 missing baseURL / Model config is missing 明确报错（不静默坏）。收益：HOME 依赖副作用
-> （pnpm store 随 HOME 翻转等）根治；锁/pidfile/孤儿回收/派生目录整章复杂度删除。journal
+> （pnpm store 随 HOME 翻转等）根治；锁/pidfile/孤儿回收/派生目录整章复杂度删除。运行日志
 > 固定落 `engines/zcode/shared/`（[池抽象降级 2026-09-13] poolKey 协议范围已整体退役——原
-> PI_POOL_KEY/ZCODE_SHARED_POOL_KEY 常量与 onPoolResolved 通道删除，journal 落盘路径构造
+> PI_POOL_KEY/ZCODE_SHARED_POOL_KEY 常量与 onPoolResolved 通道删除，运行日志 落盘路径构造
 > 即终值）；handle.sessionRef.dbPath 为
 > 绝对路径（隔离库 `<engineDataDir>/engines/zcode/session-db/db.sqlite`，`zcodeSessionDbPath()`
 > SSOT；存量 record 的宿主库绝对路径由 `zcodeDbPathAllowlist()` 集合第二项兼容放行——见下方修订块）。
@@ -30,7 +32,7 @@
 > **D8/D9/D10 归属补注（2026-09-13 实装核对）**：D8 的**协议冒烟探针段作废**——probe 降级链
 > 随 CLI spawn 删除：appserver-probe.ts 整文件删除，现行 `probe()` = 二进制存在 + 版本解析探测
 > （`packages/zcode-subagent-cli/src/zcode-engine.ts:208`，:119 注释自证），常量
-> `ZCODE_APPSERVER_PROBE_CONN_ENV` 已不存在；D8 的 **golden 帧序列语料段仍现行**
+> `ZCODE_APPSERVER_PROBE_CONN_ENV` 已不存在；D8 的 **golden 事件序列语料段仍现行**
 > （`packages/zcode-subagent-cli/src/__golden__/zcode-golden-appserver.json` 承载）；D9 反向请求
 > 常量表应答仍现行（`connection.ts` `DEFAULT_REVERSE_HANDLERS`）；D10 基线 argv 不带
 > `--stdio/--surface` 仍现行（`connection.ts` 头注自证），三态矩阵跨仓真机补验仍未做（维持原文「留待补验」）。
@@ -42,7 +44,7 @@
 > subagent 会话不再进 ZCode GUI 侧边栏。上方修订块中三处口径随之撤销/改写：「会话与 GUI 共写
 > 同一 SQLite」「已接受代价：GUI 会话列表可见 headless 会话」「handle.dbPath 锚定宿主库
 > `ZCODE_HOST_DB_SUFFIX`」。**HOME 保持共享**（凭据 / 插件 / MCP / pnpm store 语义零变化）、
-> 凭据 fs 拦截注入、journal 固定分组 `'shared'`（[池抽象降级] poolKey 协议范围已删）、常驻连接 / abort 链 / 会话自包含 / capabilities /
+> 凭据 fs 拦截注入、运行日志 固定分组 `'shared'`（[池抽象降级] poolKey 协议范围已删）、常驻连接 / abort 链 / 会话自包含 / capabilities /
 > 停机路径全部不变。两条读取链按 `zcodeDbPathAllowlist(dataDir)` 白名单集合成员判定放行
 > （隔离库 + 宿主库存量兼容锚点）。
 
@@ -52,7 +54,7 @@
 
 ## §1 背景目标
 
-**一句话结论**：core（`@zhushanwen/subagent-core`）的 zcode engine 从「spawn 单轮」升级为「app-server 常驻」，EnginePort 接口除新增一个可选 `dispose()`（引擎停机路径）与 RunContext 一个可选回调 `onHandleReady`（运行中句柄回填通道，§3.4 不变量 3）外零改动——两处字段级扩展均已在本文登记，满足 port.ts 头注纪律；宿主（taiji pi 壳 / zsw 壳）零改动获得引擎升级收益（收益边界：GUI live 逐字推送由 pi 引擎的 fd3 raw mirror + runtime `SubagentTee` 承载（M3 relay-spawn-transport，ADR-0145；zcode 引擎无 child stdout，不在该镜像范围），grace 兜底仅在宿主存活时生效——见 G2 与 D6①）；漂移防御内化到 core 的 probe + capabilities + conformance 体系。
+**一句话结论**：core（`@zhushanwen/subagent-core`）的 zcode engine 从「spawn 单轮」升级为「app-server 常驻」，EnginePort 接口除新增一个可选 `dispose()`（引擎停机路径）外零改动（原登记的可选回调 `onHandleReady` 已随反向通道收敛退役：回合锚改由 run 应答 handle.data.sessionRef 回填，§3.4 不变量 3 的锚可见性语义不变）；宿主（taiji pi 壳 / zsw 壳）零改动获得引擎升级收益（收益边界：GUI live 逐字推送由 pi 引擎的 fd3 raw mirror + runtime `SubagentTee` 承载（M3 relay-spawn-transport，ADR-0145；zcode 引擎无 child stdout，不在该镜像范围），grace 兜底仅在宿主存活时生效——见 G2 与 D6①）；漂移防御内化到 core 的 probe + capabilities + conformance 体系。
 
 **SCQA**：
 
@@ -68,7 +70,7 @@
 | # | 目标 | 使用者视角 |
 |---|------|-----------|
 | G1 | 长驻进程 + 零冷启动 | zsw 用户跑 map-reduce 多任务，第 2 个起 subagent 启动耗时从 ~1.5s 降为 ~0 |
-| G2 | 实时事件流（coarse→stream） | 引擎以 stream 粒度实时流出事件：zsw workflow 终端 live 输出实时刷新；taiji 侧 journal 增量落盘且**运行中**的 record entry 即携带 ①②级读取钥匙（sessionRef/poolKey/journalPath，W4 回填机制——①级命中依赖 sessionRef），subagent 详情页中途打开可见当时进度快照、重开与 live 一致。GUI live 逐字推送（`subagent.stream_delta` WS 帧）现由 pi 引擎 fd3 raw mirror + runtime `SubagentTee` 承载（M3 relay-spawn-transport，ADR-0145；仅覆盖有 child stdout 的 pi 引擎，zcode 引擎走 app-server RPC 无此镜像机制；subagent-realtime-channel.md 已删除，git 可追溯），**不属本设计**——chat 域 engine 任务的 onEvent 现只接 journal 落盘，无 GUI 广播通道（subagent-service.ts runEngineTask） |
+| G2 | 实时事件流（coarse→stream） | 引擎以 stream 粒度实时流出事件：zsw workflow 终端 live 输出实时刷新；读取钥匙回填时机 = **回合末**（原文「taiji 侧 运行日志 增量落盘」已随引擎事件流水退役删除）经 run 应答 handle.data.sessionRef 回填（[HISTORICAL] 原「运行中即携带 sessionRef」措辞随 onHandleReady 反向通道退役失准，W4 机制收敛为回合末单点；poolKey/runLogPath 随 运行日志 writer 创建即入 entry），subagent 详情页中途打开可见当时进度快照、重开与 live 一致——**后果**：zcode 首回合运行中 drawer 历史落 outcome-only（engineHandle 未回填，①级 sqlite 锚不可达；原②级 运行日志 已退役）；续聊回合运行中 engineHandle 停留上一回合锚（本回合新 sessionRef 待回合末回填）。GUI live 逐字推送（`subagent.stream_delta` WS 帧）现由 pi 引擎 fd3 raw mirror + runtime `SubagentTee` 承载（M3 relay-spawn-transport，ADR-0145；仅覆盖有 child stdout 的 pi 引擎，zcode 引擎走 app-server RPC 无此镜像机制；subagent-realtime-channel.md 已删除，git 可追溯），**不属本设计**——chat 域 engine 任务的 onEvent 现只接 运行日志 落盘，无 GUI 广播通道（subagent-service.ts runEngineTask） |
 | G3 | per-session model | 同一常驻进程上，任务 A 与任务 B 各用不同模型，互不干扰 |
 | G4 | 宿主零改动 | pi 壳与 zsw 壳不改一行代码、不发 breaking 版本即获得上述收益 |
 | G5 | 漂移防御内化 | zcode 平台升级导致协议漂移时，core probe/golden/conformance 承接，宿主无感或按 capabilities 声明自适应 |
@@ -107,14 +109,14 @@ spawn 单轮是 D-010（`.taiji-harness/subagent-engine-abstraction/decisions.md
 
 **已具备（不需要动）**：
 
-- `RunContext.onEvent` 回调式事件流全程贯通：engine → journal 增量落盘（`event-journal.ts` append/flush 天然支持流式）→ workflow liveRecord → journal-replay 复用 live reducer。pi 引擎已是 stream 粒度，下游消费链路中 journal ②级读取（reload 路径）与 zsw workflow liveRecord 对 stream 事件无兼容问题；**taiji GUI live 推送不在此列**——chat 域 engine 任务的 onEvent 只接 journal.append，无 stream 通道与 WS 广播（pi 引擎的实时逐字由 fd3 raw mirror + runtime `SubagentTee` 承载，ADR-0145；zcode 引擎无 child stdout 镜像机制，不在本设计范围）。
+- `RunContext.onEvent` 回调式事件流全程贯通：engine → workflow liveRecord（`updateFromEvent` 复用 live reducer）。[引擎事件流水退役] 原 运行日志 落盘/②级读取已删；pi 引擎已是 stream 粒度，zsw workflow liveRecord 对 stream 事件无兼容问题；**taiji GUI live 推送不在此列**——chat 域 engine 任务的 onEvent 无 stream 通道与 WS 广播（pi 引擎的实时逐字由 fd3 raw mirror + runtime `SubagentTee` 承载，ADR-0145；zcode 引擎无 child stdout 镜像机制，不在本设计范围）。
 - AbortSignal 传递链完整（workflow 域 `mergeTimeoutSignal` / chat 域 record controller → `ctx.signal` → 引擎 abort listener）。
 - `eventGranularity` 能力位**生产代码零消费方**（全仓 grep 证实；唯一 capabilities() 生产消费是 `assertEngineParamSupport`，只看 conversation/steer/sandbox）——coarse→stream 翻转对上层零影响。
 - 隔离池/并发池/降级层（schema-emulation、kill-chain；persona-router 已删除 2026-09-13——零生产接线）与进程形态解耦。
 
 **接口层缺口（A 级，两处）**：
 
-- **缺口一：常驻进程无停机路径**。EnginePort 无 `dispose/shutdown` 方法。宿主唯一收割器 `markAllSpawnedChildrenDead`（session-runner.ts:351-377）遍历 `spawnedChildren: Map<recordId, ChildProcess>`，**每 record 恰一个 child 的 set 覆盖语义**：共享常驻进程若按任务注册会被重复 SIGTERM，若不注册则 shutdown 后泄漏孤儿 app-server 进程。单任务 abort 若沿用 `proc.abort` → killChain 会**杀死共享进程殃及全部在途任务**。
+- **缺口一：常驻进程无停机路径**。EnginePort 无 `dispose/shutdown` 方法。宿主唯一收割器 `markAllSpawnedChildrenDead`（session-runner.ts:351-377）遍历 `spawnedChildren: Map<subagentId, ChildProcess>`，**每 record 恰一个 child 的 set 覆盖语义**：共享常驻进程若按任务注册会被重复 SIGTERM，若不注册则 shutdown 后泄漏孤儿 app-server 进程。单任务 abort 若沿用 `proc.abort` → killChain 会**杀死共享进程殃及全部在途任务**。
 - **缺口二：运行中句柄不可达（r2 审查发现）**。`record.engineHandle` 现状在 `await engine.run` resolve 后才回填（subagent-service.ts:1746），而 RunContext 现有回调面（onEvent / onPoolResolved / onChildSpawned，port.ts:43-92）没有任何通道能在 run resolve 前把引擎内部的 sessionRef 传给编排层——运行中 GUI 经 entry 重建 record 时 engineHandle 为 undefined，读取链恒落 ③级 outcome-only（subagent-engine-history.ts:122-129）。
 
 **B 级（引擎目录内部）**：launcher.ts（唯一持有 spawn 权）、parser.ts（stdout 单 JSON 解析）、zcode-engine.ts（run 编排/abort/重试）、constants.ts、golden-sample.ts、registration.ts 需实质改动；preparer.ts（凭据/池）与 reader.ts（node:sqlite 三表 JOIN 读 SessionView，零进程依赖）基本不动。
@@ -147,7 +149,7 @@ task ─┘                    │ ① session/create {workspace, mode, model, .
 
 **成功路径（zsw 用户）**：`zsw run` 一个 map-reduce workflow（1 个主任务 + 3 个并行 subagent）。第一个任务触发常驻进程惰性启动（首任务仍含一次进程冷启动），三个 subagent 任务在同一条连接上各自 create 会话、并发 send、`turn.terminal` 判定终态、read 取全文、close 会话。`zsw status` 可见三条 record 的耗时中不再有每任务 ~1.5s 的进程启动段；record 留痕 `engineHandle.sessionRef.sessionId` 为 app-server 会话 id。
 
-**成功路径（taiji GUI 用户）**：chat 域发起 zcode 引擎 subagent，任务运行中途打开详情页——record entry 在 journal writer 创建后即已回填 ②级读取钥匙（W4 回填机制，create 应答后并入 sessionId），详情页可见打开时刻的进度快照（journal 已增量落盘的 text_delta）；任务进行中刷新/重开 session，详情页渲染与 live 所见一致（读取链 ①级 sqlite / ②级 journal 无论哪级命中，内容一致）。GUI 内的逐字实时推送由 pi 引擎 fd3 raw mirror + runtime `SubagentTee` 承载（zcode 引擎无 child stdout 镜像机制，不在本设计范围，见 G2 边界）。
+**成功路径（taiji GUI 用户）**：chat 域发起 zcode 引擎 subagent，任务运行中途打开详情页——record entry 的 ②级读取钥匙（poolKey/runLogPath）随 运行日志 writer 创建即入 entry，sessionRef 于回合末经 run 应答 handle.data.sessionRef 回填（W4 机制现行形态——回合末单点；首回合运行中 drawer 历史走 ②级 运行日志 派生），详情页可见打开时刻的进度快照（运行日志 已增量落盘的 text_delta）；任务进行中刷新/重开 session，详情页渲染与 live 所见一致（读取链 ①级 sqlite / ②级 运行日志 无论哪级命中，内容一致）。GUI 内的逐字实时推送由 pi 引擎 fd3 raw mirror + runtime `SubagentTee` 承载（zcode 引擎无 child stdout 镜像机制，不在本设计范围，见 G2 边界）。
 
 **失败路径 1（协议漂移）**：zcode 升级后协议漂移（如 `session/create` 返回 `-32602`）——**现行行为：不再降级保底，直接报可操作错误**（2026-09 breaking 删除 spawn 降级链；原「自动降级 spawn 重跑 + record 标注」方案 git 可追溯）。
 
@@ -201,14 +203,14 @@ task ─┘                    │ ① session/create {workspace, mode, model, .
 - 连带：进程崩溃在途任务直接失败（与 spawn 现状语义等价），**恢复序整体 out of scope**，留 conversation 阶段。
 
 **D5 capabilities 升级序 = 本设计只升 eventGranularity，其余不动**
-- 选择：`eventGranularity: "coarse" → "stream"`（delta → text_delta 实时流出，turn.terminal → turn_end，收尾帧 usage → message_end.usage）；`steer/conversation/resume/interrupt` 维持现值（`unsupported/unsupported/cold/kill-only`）。
+- 选择：`eventGranularity: "coarse" → "stream"`（delta → text_delta 实时流出，turn.terminal → turn_end，收尾事件 usage → message_end.usage）；`steer/conversation/resume/interrupt` 维持现值（`unsupported/unsupported/cold/kill-only`）。
 - 依据：改链路再改声明（C4）；`eventGranularity` 生产零消费方（盘点证实），翻转无下游风险；其余能力位的消费方（assertEngineParamSupport）会在能力未就绪时正确拒绝。
 - 版本语义：capabilities 声明变化属消费方可见语义变化 → core 发 minor 版本。
 
 **D6 停机路径 = EnginePort 新增可选 `dispose?(): Promise<void>`，`markAllSpawnedChildrenDead` 编排扩容**（唯一 A 级改动）
-- 选择：①`EnginePort.dispose?()`——引擎释放常驻资源（close 全部会话 → SIGTERM → grace → SIGKILL，幂等）；②registry 重注册同名引擎时先 dispose 旧实例（防泄漏）；③宿主唯一收割入口 `markAllSpawnedChildrenDead` 改为「先遍历 registry dispose 引擎，再杀 per-record children」——**宿主调用点零改动**即覆盖常驻进程回收（zsw shutdown 与 pi 壳 dispose 都走这个入口）。
-- 常驻进程**不进** `spawnedChildren: Map<recordId, ChildProcess>`（避免 per-record 重复注册/重复 SIGTERM/单任务 abort 误杀全局）；其生命周期完全归引擎 dispose。`onChildSpawned` 对常驻连接不调用（port.ts:88-90 已明文允许「引擎内部不 spawn 进程时不调用」——常驻进程归引擎所有，同理不逐任务注册；契约文案随实施补充一句）。
-- 不采用：EnginePort 加必选 dispose（breaking，pi 引擎等所有实现被迫补方法——用可选方法保持向后兼容）；常驻进程注册进 per-record Map（盘点已证语义冲突）。
+- 选择：①`EnginePort.dispose?()`——引擎释放常驻资源（close 全部会话 → SIGTERM → grace → SIGKILL，幂等）；②registry 重注册同名引擎时先 dispose 旧实例（防泄漏）；③宿主唯一收割入口 `markAllSpawnedChildrenDead` 改为「先遍历 registry dispose 引擎，再杀 按子代理托管的 children」——**宿主调用点零改动**即覆盖常驻进程回收（zsw shutdown 与 pi 壳 dispose 都走这个入口）。
+- 常驻进程**不进** `spawnedChildren: Map<subagentId, ChildProcess>`（避免按子代理重复注册/重复 SIGTERM/单任务 abort 误杀全局）；其生命周期完全归引擎 dispose。`onChildSpawned` 对常驻连接不调用（port.ts:88-90 已明文允许「引擎内部不 spawn 进程时不调用」——常驻进程归引擎所有，同理不逐任务注册；契约文案随实施补充一句）。
+- 不采用：EnginePort 加必选 dispose（breaking，pi 引擎等所有实现被迫补方法——用可选方法保持向后兼容）；常驻进程注册进每子代理 children Map（盘点已证语义冲突）。
 - 证据：盘点 §2.3 硬缺口；zsw 壳现役 shutdown 链（runner-core.js → markAllSpawnedChildrenDead）零改动验证（A7 场景）。
 - **子决策①（签名与等待策略）**：dispose 双面——同步范围：`markAllSpawnedChildrenDead` 在返回前**先 fire 全部 `session/close` 帧、后同步发出 SIGTERM**（`child.kill()` 为同步系统调用，顺序规定避免 SIGTERM 先发致 close 帧必丢；close 帧不等待应答），保证「调用返回时终止信号已发出」；异步侧：`dispose?(): Promise<void>` 走完整序列（close → SIGTERM → grace → SIGKILL）。**异步侧的现役消费方为空**——pi 壳 `SubagentService.dispose(): void` 同步（subagent-service.ts:525），zsw `CoreRunner.shutdown()` 虽 async 但不 await markAllSpawnedChildrenDead（runner-core.js:383-388），且两者均受 G4 禁改；grace→SIGKILL 兜底仅在宿主进程存活时生效（zsw daemon shutdown 后若进程继续存活数秒则 grace 链生效，否则仅同步 SIGTERM 面）——此边界如实声明，异步侧供未来宿主/测试消费（A7 判据按此口径）。
 - **子决策②（dispose 触发粒度与 pi 壳收益边界）**：pi 壳的 dispose 挂在 session_shutdown（每 session 关闭触发，subagent-service.ts:521-536）——即常驻进程随 session 结束回收。接受该边界：**G1 在 taiji 侧的收益面 = session 生命周期内多任务零冷启动**（每 session 一次进程冷启动，摊薄到 session 内任务数）；zsw daemon 生命周期长，收益完整。不采用：跨 session idle 保活常驻进程——违背 dispose = 防泄漏语义，且 pi 壳在 G4 约束下无法感知进程归属，保活即泄漏面。
@@ -217,7 +219,7 @@ task ─┘                    │ ① session/create {workspace, mode, model, .
 **D7 HOME/config——已作废（2026-09 breaking，被共享宿主 HOME + 会话库隔离取代）**
 - 原方案「常驻 HOME 即池目录 + allProviders 引擎 + 凭据 hash 刷新 + 目录锁/pidfile 孤儿自愈」随 HOME 池化删除整章作废：spawn env 不再覆写 HOME（共享宿主 HOME），凭据经 fs 拦截 launcher 注入，锁/pidfile/派生目录复杂度整章删除。会话库去向见 [zcode-session-db-isolation.md](zcode-session-db-isolation.md)。原文 git 可追溯。
 
-**D8 probe / golden = 协议冒烟探针 + 帧序列 golden 语料替换**
+**D8 probe / golden = 协议冒烟探针 + 事件序列 golden 语料替换**
 - 选择：①probe 改为 app-server 协议冒烟（独立连接：create 探针会话 → close → shutdown，校验应答形状与 sessionId 提取，预算 10s，不触发模型请求、不产生费用）；**探针连接 env 携带实现期新增标记 `ZCODE_APPSERVER_PROBE_CONN=1`（constants.ts `ZCODE_APPSERVER_PROBE_CONN_ENV`）**——探针用独立短命连接但 env 与主连接同源（同一常驻 HOME），该标记供真机 wrapper / fake 侧区分「探针连接」与「主连接」（测试断言探针帧序、故障注入只命中主连接的判据；A5-② 的 wrapper 探针放行即依赖此标记）。②golden 语料从「stdout 单 JSON」换为「NDJSON 帧序列」（create 应答、推送流、终态帧、read 应答四类样本，fixture 双副本 diff 机制保留）；③探针结论记录 CLI mtime，zcode 升级（mtime 变化）后首个任务前重探。
 - 不采用：保留 stdout 单 JSON golden（协议换掉后无消费方）；真模型请求探针（有费用与速率限制副作用，旧实现探针也不发 send）。
 - 证据：旧 probe 全链（10s 预算、create→close）真机验证；本机 zcode.cjs 0.16.5 二进制方法注册表/错误码/字段全量字符串验证命中（附录 A.4），协议未漂移到方法级，但 schema 细节（zod strict）无法靠字符串验证——探针冒烟是唯一低成本运行时防线。
@@ -247,8 +249,8 @@ task ─┘                    │ ① session/create {workspace, mode, model, .
 ### 3.4 实施不变量（从决策推导，conformance 承接）
 
 1. **事件不变量沿用 C3 全量**：stream 模式下 text_delta 拼接 == read 全文；终态唯一（turn.terminal 权威）；message_end.usage 完整；tool_start/tool_end 配对（app-server 推送帧能提供 toolCallCount，但首期事件范围若无逐工具帧，tool 事件不合成——granularity 声明与实际流出一致即可）。
-2. **run resolve 先于 journal close**：事件 emit 完成先于 run resolve（现有不变量 5 在流式形态下自然成立——turn.terminal 后 read 兜底完成才 resolve）。
-3. **onPoolResolved 先于首事件 + 运行中 entry 携带读取钥匙**：常驻通道 poolKey 为静态常量（'home-appserver' 或派生目录名，W4 已定案），onPoolResolved 可在连接建立前极早调用；**传递通道（r3 固定）：RunContext 新增可选回调 `onHandleReady(partial: Pick<EngineHandleData, 'sessionRef' | 'poolKey'>)`**——与 onPoolResolved 分立两个时点（poolKey 在 prepare 期经 onPoolResolved，sessionRef 在 create 应答后经 onHandleReady；字段级扩展已在本设计登记，满足 port.ts 头注纪律）。编排层收到回调后立即回填 `record.engineHandle = { sessionRef, poolKey, journalPath }` 并经 `reportRecordTransition` 落 entry（record-store.ts:434 既有上报通道）——运行中的 GUI 经 entry 重建 record 即拿到 ①②级读取钥匙，不再等 `engine.run` resolve 后的回填（subagent-service.ts:1746 现状）。
+2. **run resolve 先于 运行日志 close**：事件 emit 完成先于 run resolve（现有不变量 5 在流式形态下自然成立——turn.terminal 后 read 兜底完成才 resolve）。
+3. **onPoolResolved 先于首事件 + 回合锚随 run 应答回传**（[HISTORICAL] 原设计为 RunContext 可选回调 `onHandleReady` 在 create 应答后回传，该反向通道已退役）：现行 = 新 sessionRef 随 run 应答 `handle.data.sessionRef` 回传，编排层在回合末整替回填 `record.engineHandle = { sessionRef, poolKey, runLogPath }` 并经 `reportSessionTransition` 物化 manifest 锚定、晚知锚随 `subagent-turn-ended` 事件落盘（chat-rounds `applyRoundAnchorFromRunResult`；原 `subagent-bound` 事件已退役）。
 4. **dispose 幂等**：重复调用无副作用；dispose 后首个 run 自动重建（与「进程死后重建」同一代码路径）。
 
 ## §4 验收（真实场景）
@@ -258,13 +260,13 @@ task ─┘                    │ ① session/create {workspace, mode, model, .
 | # | 场景 | 步骤 | 通过标准 | 回溯 |
 |---|------|------|---------|------|
 | A1 | zsw 多任务零冷启动 | 真机 `zsw run` 一个 map-reduce（主任务 + 3 subagent），对比改造前同 workflow | 第 2-4 个 subagent 任务无进程启动段（record 耗时显著低于首任务；`ps` 全程只见 1 个 app-server 进程，**探针窗口的独立短命连接除外**）；结果与改造前等价 | G1 |
-| A2 | stream 事件流出 + 快照一致性 | ①zsw 真机跑 workflow，观察终端 live 输出实时刷新；②taiji dev 起 zcode 引擎 subagent，任务运行中打开详情页、任务中途重开 session | ①workflow live 输出随任务运行实时出现（非终态一次性）；②详情页打开可见当时进度快照，重开后渲染与 live 一致（①级 sqlite / ②级 journal 无论哪级命中，内容一致） | G2 |
+| A2 | stream 事件流出 + 快照一致性 | ①zsw 真机跑 workflow，观察终端 live 输出实时刷新；②taiji dev 起 zcode 引擎 subagent，任务运行中打开详情页、任务中途重开 session | ①workflow live 输出随任务运行实时出现（非终态一次性）；②详情页打开可见当时进度快照，重开后渲染与 live 一致（①级 sqlite / ②级 运行日志 无论哪级命中，内容一致） | G2 |
 | A3 | per-session model | 同进程上并发两任务：任务 A 与任务 B 各指定不同模型（如 `model: <model-a>` / `model: <model-b>`） | 两任务各自成功、响应侧无串线（sessionId/usage 各归各）；record 各自留痕正确 model | G3 |
 | A4 | abort 不连坐 | 两任务并发在途，取消其一 | 被取消任务终态 exitCode=null；另一任务正常完成不受影响（session/stop 只作用于目标会话） | G1/G3 |
 | A5 | 漂移降级 + 重探重建——**已作废**（2026-09 breaking：降级链与探针随 spawn 通道删除，协议漂移直接报错） | — | — | — |
 | A6 | 崩溃重建 | 任务运行中 `kill -9` 常驻进程 | 在途任务失败（错误含 stderr 尾）；紧接的下一任务自动重建进程并成功 | G1 |
 | A7 | 无孤儿进程（三种退出形态） | ①zsw daemon 正常退出（现役 shutdown 链零改动——异步侧现役消费方为空，实际生效的是同步 SIGTERM 面，见 D6①）；②宿主 SIGKILL 后重启宿主，**跑一个 zcode 任务（或触发 probe）后再 ps**（引擎惰性实例化，回收挂在引擎初始化而非宿主启动，见 D6③）；③pi 壳 session 关闭触发同步 dispose | ①②每次之后 `ps` 无残留 `app-server` 进程——②的判据为**重启并触发引擎初始化后完成 stale 回收**（pidfile 机制）；③SIGTERM 已随 dispose 同步发出、session 内无泄漏（grace→SIGKILL 兜底边界见 D6 子决策①） | G4 |
-| A8 | conformance 全绿 | 跑 engine conformance 套件（真机 gate）+ zcode 单测族迁移后全量 | C1-C8 适配后全绿；golden 帧序列语料 diff 通过；pi 引擎测试零改动零回归 | G4/G5 |
+| A8 | conformance 全绿 | 跑 engine conformance 套件（真机 gate）+ zcode 单测族迁移后全量 | C1-C8 适配后全绿；golden 事件序列语料 diff 通过；pi 引擎测试零改动零回归 | G4/G5 |
 | A9 | 宿主零改动验证 | zsw 仓与 pi 壳**自有代码**不改（vendor 刷新除外——zsw 经 vendored 副本消费 core，`lib/vendor/subagent-core/` 刷新属依赖升级载体不算改动；pi 壳 workspace 引用同理走 core 版本 bump），重跑 A1 | zsw 壳 runner-core.js 等自有源码 diff 为空、vendor 目录刷新除外，功能全部成立；待 npm 自包含 bundle 通道就绪后以真依赖升级复验一次 | G4 |
 
 A1/A2/A3/A4/A6/A7 为必过门（真机）；A5 的 ①为回归门、②③为真机门；A8 为合入门。
@@ -275,8 +277,8 @@ A1/A2/A3/A4/A6/A7 为必过门（真机）；A5 的 ①为回归门、②③为�
 |------|------|-------------|------------------------|
 | W1 停机路径 | `dispose?()` 接口 + registry 重注册 dispose + `markAllSpawnedChildrenDead` 编排扩容 + onChildSpawned 契约文案 | port.ts、registry.ts、session-runner.ts（各小改） | 唯一 A 级，先行独立可验（A7 可在旧引擎上先验证编排正确）；其余单元依赖它兜住进程生命周期 |
 | W2 连接层 | AppServerConnection：NDJSON 帧分发（4 帧型）、请求 id 关联、反向请求应答（D9 常量）、崩溃 onClose、惰性启动/重建、stderr tee 落盘 | 新文件 `engines/zcode/connection.ts` + 单测（fake server fixture 从 zsw 仓移植改造） | 协议层与业务层解耦，fake-server 60+ 用例模式可低成本移植；A6 的基础 |
-| W3 会话层 | create/subscribe/send/终态判定（turn.terminal 权威 + 宽松匹配防洪堤）/read 四层兜底链/close | 新文件 `engines/zcode/session-channel.ts` + golden 帧序列语料（替换 golden-sample.ts） | 旧实现同等层（`_createTurn`/`_fetchFinalResponse`）已验证，逐字级协议断言迁移；A2/A3 的基础 |
-| W4 引擎接线 | launcher 双模式分派（app-server 常驻 / spawn 单轮）、run 重写（事件时序前移）、abort 链（D3）、capabilities（D5）、per-session model 透传（task.model → create 参数）、poolKey='home-appserver' 锚定 + journal 同池 + 凭据刷新 + 目录锁/派生 + pidfile 孤儿自愈（D6③/D7）、**运行中 engineHandle 回填**（RunContext 新增可选 `onHandleReady` 回调 + 编排层回填 record.engineHandle + reportRecordTransition 落 entry，§3.4 不变量 3——chat 域经 subagent-service 接线；**workflow 域 SAR 无需同类回填**：zsw live 消费 onEvent 事件流自足，taskId 非 record id、无运行中 record 读取方，防实施者误扩展） | port.ts（RunContext 增可选回调 onHandleReady）、launcher.ts、zcode-engine.ts、preparer.ts（spawn 池语义保留）、appserver-home.ts（appserver home 引导/刷新/锁/pidfile 孤儿自愈——D7 语义自 preparer.ts 拆出的独立模块，语义等价）、constants.ts、registration.ts、subagent-service.ts（onHandleReady 接线 + engineHandle 回填，core 内部；原「persona-router 调用点」落点已随 persona-router 删除 2026-09-13 作废） | 核心改造单元；A1-A4 的落点；poolKey 锚定不变量（poolDir==HOME==db）保持是 ①级读取零改动的结构前提；运行中回填是 A2-②「中途打开可见快照」的通道支撑（不回填则运行中 GUI 恒落 ③级 outcome-only） |
+| W3 会话层 | create/subscribe/send/终态判定（turn.terminal 权威 + 宽松匹配防洪堤）/read 四层兜底链/close | 新文件 `engines/zcode/session-channel.ts` + golden 事件序列语料（替换 golden-sample.ts） | 旧实现同等层（`_createTurn`/`_fetchFinalResponse`）已验证，逐字级协议断言迁移；A2/A3 的基础 |
+| W4 引擎接线 | launcher 双模式分派（app-server 常驻 / spawn 单轮）、run 重写（事件时序前移）、abort 链（D3）、capabilities（D5）、per-session model 透传（task.model → create 参数）、poolKey='home-appserver' 锚定 + 运行日志 同池 + 凭据刷新 + 目录锁/派生 + pidfile 孤儿自愈（D6③/D7）、**engineHandle 回填**（[HISTORICAL] 原设计为 RunContext `onHandleReady` 回调；现已退役为 run 应答 handle.data.sessionRef + 编排层回填 record.engineHandle + reportSessionTransition，§3.4 不变量 3——chat 域经 chat-rounds 接线；**workflow 域 SAR 无需同类回填**：zsw live 消费 onEvent 事件流自足，taskId 非 record id、无运行中 record 读取方，防实施者误扩展） | port.ts（RunContext 增 sessionFile 可选字段）、launcher.ts、zcode-engine.ts、preparer.ts（spawn 池语义保留）、appserver-home.ts（appserver home 引导/刷新/锁/pidfile 孤儿自愈——D7 语义自 preparer.ts 拆出的独立模块，语义等价）、constants.ts、registration.ts、chat-rounds.ts（回合末 handle.sessionRef 回填，core 内部；原「persona-router 调用点」落点已随 persona-router 删除 2026-09-13 作废） | 核心改造单元；A1-A4 的落点；poolKey 锚定不变量（poolDir==HOME==db）保持是 ①级读取零改动的结构前提；回合末回填是 A2-②「中途打开可见快照」的通道支撑（不回填则续聊回合运行中 GUI 恒落 ③级 outcome-only；首回合运行中 drawer 历史走 ②级 运行日志 派生——engineHandle 回合末才在，运行中停留缺省/上一回合锚） |
 | W5 降级链——**已作废**（2026-09 breaking：probe/降级链/`TAIJI_ZCODE_MODE` 随 spawn 通道删除） | — | — | — |
 | W6 测试迁移 + 文档同步 | zcode 单测族迁移（~40+ 用例）、conformance C3/C4 口径、golden 双副本、live gate 4 用例改写；文档同步（见下） | `__tests__/` 7 文件 + conformance 8 文件 + 文档 4 处 | 测试与实现同步交付（不留尾巴）；A8 的落点 |
 
@@ -301,7 +303,7 @@ A1/A2/A3/A4/A6/A7 为必过门（真机）；A5 的 ①为回归门、②③为�
 
 stdio NDJSON，非标准 JSON-RPC（**不带 `jsonrpc` 字段**，未知键被 strict 校验拒收）。四帧型：客户端请求 `{id, method, params}` / 应答 `{id, result}` 或 `{id, error:{code,message,data}}` / 服务端推送 `{method, params}`（无 id）/ 服务端反向请求 `{id, method, params}`（**必须应答**）。无 initialize 握手、无版本协商；首帧可能是 `{protocol:{name:"ZCode Protocol",version:1}}` 自报，忽略即可。
 
-### A.2 任务生命周期帧序列
+### A.2 任务生命周期事件序列
 
 ```
 ① session/create {workspace:{workspacePath, workspaceKey}, mode:"yolo",
@@ -320,7 +322,7 @@ stdio NDJSON，非标准 JSON-RPC（**不带 `jsonrpc` 字段**，未知键被 s
                     stdoutBytes, stderrBytes, outputBytes, stdoutTail}}                                  ← 工具进度（宿主活性面）
    v4/telemetry/event {kind:"tool.lifecycle", phase:"progress", toolCallId, toolName}                     ← 同 eventId 镜像
 ⑤ 终态权威：v4/telemetry/event {kind:"turn.terminal", status:"success"|...}
-   收尾帧：session/event {payload:{response:"<全文>", usage:{inputTokens,outputTokens}}}
+   收尾事件：session/event {payload:{response:"<全文>", usage:{inputTokens,outputTokens}}}
 ⑥ session/read {sessionId} → {messages:[{info:{role}, parts:[{type:'text',text} | {type:'step-finish',tokens}]}], ...}
 ⑦ session/close {sessionId}
 ```

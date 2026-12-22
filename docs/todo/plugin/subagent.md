@@ -45,7 +45,7 @@ composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一�
 5. **overlay 不应该新增 subagent 一级 tab。**
    理由：overlay 内容语义 = `{ kind, payload }` 单例换内容（`packages/core/src/domain/overlay/types.ts:55 OverlayContent`），
    一级 tab 是「同一 payload 的多个视角」（runs / scheduler / canvas）；而 subagent 是 run 的**下级**实体
-   （`WorkflowAgentCall.memberRecordId` → `SubagentRecord.subagentId`），进一级 tab 会造成
+   （`WorkflowAgentCall.memberSubagentId` → `Subagent.subagentId`），进一级 tab 会造成
    「tab 条语义 = 视角切换」与「tab 条语义 = 实体钻取」的混用。§5.3 给出替代方案。
 
 ---
@@ -57,7 +57,7 @@ composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一�
 | # | 生产（pi extension / subagent-core） | 中转（runtime） | 消费（renderer） | 语义 |
 |---|---|---|---|---|
 | C1 | `subagent-record` / `workflow-record` custom entry 落 pi session JSONL（`subagent-core` 落盘点） | `event-adapter` entry_appended → `SessionEventProjection` fold（`events-projection.ts:548` 类定义）；冷启动 `scanRecordFamilyEntriesFromSessionFile`（`session-file-extraction.ts:123`） | `session.getSubagents` RPC 拉取（`session-message-handler.ts:755-762`）/ `session.subagents` 广播 | **列表快照**（权威） |
-| C2 | 同上（journal 文件 `.record.jsonl` / run journal） | `host/journal-reporter.ts:156` → select + `SUBAGENT_JOURNAL_MARKER` → `event-adapter.ts:2057 consumeJournalReport` → `journal-report-router.ts:43 routeJournalReport` → `events-projection.ts:657 applyJournalReport` | 无直接消费（喂 C1 的 fold） | **推送加速 + 生效回执**（仅应用成功才 ack，`event-adapter.ts:2079`） |
+| C2 | 同上（运行日志 文件 `.record.jsonl` / run log） | `host/log-reporter.ts:156` → select + `SUBAGENT_LOG_MARKER` → `event-adapter.ts:2057 consumeLogReport` → `log-report-router.ts:43 routeLogReport` → `events-projection.ts:657 applyLogReport` | 无直接消费（喂 C1 的 fold） | **推送加速 + 生效回执**（仅应用成功才 ack，`event-adapter.ts:2079`） |
 | C3 | `host/inflight-reporter.ts:129` → select + `SUBAGENT_INFLIGHT_MARKER`（绝对计数帧） | `event-adapter.ts:2015 consumeInflightReport` → `inflight-mirror.ts:105 applyReport`（整值覆盖） | **无前端消费**；唯一读方 `rolling-restart.ts:251,291` | **在途计数**，与 C1 完全正交；两处封口禁广播（`event-adapter.ts:1803`,`:1810`） |
 | C4 | 引擎进程 fd3 raw mirror（仅当引擎由 runtime spawn） | `subagent-tee.ts`：`PiEvent` 翻译 → entry 化 | `session.subagentEntriesAppended`（`:225`）/ `subagent.stream_chunk`（`:282`）/ `subagent.stream_delta`（`:316`） | **子代理对话流实时内容**（live） |
 | C5 | 不适用 | `session-records.ts:916 publishRecordChanges` 水位 diff 后发全量帧 | `session.subagents` → `route-inbound.ts:308` → `useMessageEffects.ts:216 handleSubagents` → `subagentStore.applyRecords`（`stores/subagent.ts:226`） | **列表增量推送**（全量帧，diff 驱动） |
@@ -70,7 +70,7 @@ composer 入口 → 对话流行内呈现 → drawer 一级 tab → overlay 一�
 ```
 pi 进程（@zhushanwen/pi-subagent-workflow 13820 行 / subagent-core 56440 行）
 ├─ subagent-record entry ──┐
-├─ journal 增量（C2）  ────┤
+├─ 运行日志增量（C2）  ────┤
 │                          ▼
 │                  SessionEventProjection（fold + 权威仲裁：running 优先 / startedAt 最新）
 │                          │
@@ -79,7 +79,7 @@ pi 进程（@zhushanwen/pi-subagent-workflow 13820 行 / subagent-core 56440 行
 │                                    └──► RPC reply session.getSubagents（:1080）
 │
 ├─ select + INFLIGHT_MARKER ──► inflightMirror（内存 Map，127 行）──► rollingRestart（不广播）
-├─ select + JOURNAL_MARKER  ──► journalReportRouter ──► SessionEventProjection.applyJournalReport
+├─ select + RUN_LOG_MARKER  ──► runLogReportRouter ──► SessionEventProjection.applyLogReport
 │
 └─ 引擎 fd3 ──► SubagentTee ──► entriesAppended / stream_chunk / stream_delta（transient）
                                          │
@@ -92,7 +92,7 @@ renderer                                 ▼
 ├─ 层1 composer：useTrayCounts（读 subagentStore）→ ComposerTray → TrayNativePanel（kind='subagent'）
 ├─ 层2 对话流：ToolRow → SubagentRow（读 tool.input/output，解析 subagentId）
 ├─ 层3 drawer：SubagentTab → useSubagentTabData → MessageStream（虚拟 id 分区）
-└─ 层4 overlay：AgentStreamDrawer → AgentTabContent → MessageStream（agentcall: 快照）
+└─ 层4 overlay：AgentStreamDrawer → AgentTabContent → MessageStream（subagent 三段式虚拟 id 分区）
 ```
 
 ### 1.3 状态判定权的归属（关键事实）
@@ -371,7 +371,7 @@ subagent 是第 4 个；`drawerTab` 来源 `:386 useDrawerControl().activeTab`�
 | 流降级提示 | `:90-98` | `chatStore.isSubagentStreamDegraded`（`streamDegraded` `:258-263`） |
 | 错误态 | `:101-118` | `loadError` + outcome 摘要兜底（`:275-280`）+ retry（`:114-116`，`reload` `:328-331`） |
 | **对话流** | `:125-129` | `<MessageStream :session-id="activeTab" :main-session-id="panelStore.focusedSessionId ?? undefined" />` |
-| 已停诊断行 | `:132-141` | 已停 chatCapable 实例（`composerVisible && channelStopped`，G9/F21 停发门同源 judge）：已停文案 + 停因词/轮收条失败诊断（复用 `SubagentChannelDiagnostics`，`data-testid="drawer-subagent-stopped-diagnostics"`；停发门在 lane.send） |
+| 已停诊断行 | `:132-141` | 已停 chatCapable 实例（`composerVisible && channelStopped`，G9/F21 停发门同源 judge）：已停文案 + 停因词/轮回执失败诊断（复用 `SubagentChannelDiagnostics`，`data-testid="drawer-subagent-stopped-diagnostics"`；停发门在 lane.send） |
 | composer 带 / 只读行 | `:143-153` | composer 带 `:143-149`（`<Composer :session-id="activeTab" :show-btw="false" subagent />` `:148`；子代理 composer 不渲染指标/统计行，`metricsSlot` 恒 `absent`）；只读行 `:153`（`SubagentChannelStats` 仅 readonly 形态，`data-testid="drawer-subagent-readonly"`） |
 
 关键：`:127 :key="activeTab"` 在 `MessageStream` 上（切 tab 重挂对话流）+ `:125` 直接复用主对话流 `MessageStream`，
@@ -399,7 +399,7 @@ agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口
 
 1. 托盘行点击：`TrayNativePanel.vue:514`；
 2. 对话流行点击：`SubagentRow.vue:160`；
-3. workflow agentcall：层 4 的 `AgentStreamDrawer` + `useSubagentDrawerTabs`。
+3. workflow 成员 record：层 4 的 `AgentStreamDrawer` + `useSubagentDrawerTabs`。
 
 ### 4.2 固定点清单（12 处 / 3137 行）
 
@@ -410,7 +410,7 @@ agent/slug/引擎徽标，身份由二级 tab 短名/title 承载、模型入口
 | L3-3 | `RIGHT_DRAWER_REGISTRY` 数组位置 | `drawer/registry.ts:156-165` | tab 顺序 = 数组序 |
 | L3-4 | `ICON_BY_ID` 映射 | `DrawerPanel.vue:181-193` | 新 icon 标识须入表，否则落 `FALLBACK_ICON`（`:196`） |
 | L3-5 | `PanelContainer` 七分支 `v-else-if` | `PanelContainer.vue:146-176` | 每个 tab 一个专属组件，无法注册 |
-| L3-6 | Composer subagent 通道差异化布局（模型 / 来源 / 已停诊断 / 只读行） | `SubagentTab.vue:132-153`（已停诊断行 + composer 带 + 只读行）+ `useSubagentChannel.ts` + `ComposerMetricsSlot.vue` + `SubagentChannelStats.vue`（仅只读行 `drawer-subagent-readonly`）+ `SubagentChannelDiagnostics.vue`（只读行与已停诊断行共用） | 模型切换/来源 badge 元信息在 composer 通道（`SubagentChannelModel`）；身份由二级 tab 短名/title 承载；子代理 composer 不渲染任何指标/统计行（`metricsSlot` 对 subagent 恒 `absent`，T015 裁决③）；无 composer 分支（chatCapable≠true / agentcall 快照）只读行保留，已停 chatCapable 实例改由 composer 带上方已停诊断行承接诊断（原标题栏已随 drawer-restyle G9/F18-F21 删除） |
+| L3-6 | Composer subagent 通道差异化布局（模型 / 来源 / 已停诊断 / 只读行） | `SubagentTab.vue:132-153`（已停诊断行 + composer 带 + 只读行）+ `useSubagentChannel.ts` + `ComposerMetricsSlot.vue` + `SubagentChannelStats.vue`（仅只读行 `drawer-subagent-readonly`）+ `SubagentChannelDiagnostics.vue`（只读行与已停诊断行共用） | 模型切换/来源 badge 元信息在 composer 通道（`SubagentChannelModel`）；身份由二级 tab 短名/title 承载；子代理 composer 不渲染任何指标/统计行（`metricsSlot` 对 subagent 恒 `absent`，T015 裁决③）；无 composer 分支（chatCapable≠true）只读行保留，已停 chatCapable 实例改由 composer 带上方已停诊断行承接诊断（原标题栏已随 drawer-restyle G9/F18-F21 删除） |
 | L3-7 | `MessageStream` 挂载（对话流复用） | `SubagentTab.vue:125-129` | **不可替代资产**（见 §7.1 缺口 1） |
 | L3-8 | `Composer` subagent 车道挂载 | `SubagentTab.vue:147-149` + `subagent-composer-lane.ts:84,91,177` | 发送/中止分流到 `session.subagentAction` |
 | L3-9 | 二级 tab 条 + 关闭编排 | `SubagentTab.vue:30-53` + `useSubagentDrawerTabs.ts:47,62,70` | 多 subagent 并行、关最后二级 tab 保留抽屉空态（不再关空收敛） |
@@ -485,7 +485,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
   多 tab（每 tab = 一个 agent call），`openAgent` 在 `:168-173`（`status==='pending'` 或无 `sessionId` 时 no-op），
   `defineExpose({openAgent})` 在 `:199`；
 - 内容 `AgentTabContent.vue`（133 行）：`:39 <MessageStream :session-id="virtualId" :main-session-id="sessionId" />`，
-  `virtualId` = `subagent:<mainSid>:<memberRecordId>` 三段式（`:51 subagentVirtualId`），
+  `virtualId` = `subagent:<mainSid>:<memberSubagentId>` 三段式（`:51 subagentVirtualId`），
   独立 `streamScope`（`:69-71` 注释：防与 drawer 互停订阅）；
 - 触发：`WorkflowLivePanel`（trace 行 / DAG 点击）→ `@open-agent` → `agentDrawerRef.openAgent`（Host `:61`）。
 
@@ -494,8 +494,8 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 | 维度 | 层 3 drawer subagent tab | 层 4 overlay agent drawer |
 |---|---|---|
 | 归属 | 主 session 的子代理（tool 派发，`origin:'tool'`） | workflow run 的 agent call（`origin:'workflow'`） |
-| 虚拟 id | `subagent:<mainSid>:<subId>` | `agentcall:<acsId>` 或 `subagent:<mainSid>:<memberRecordId>` |
-| 实时流 | 恒订阅（`STREAM_SCOPE='drawer:subagent'`） | 独立 scope；agentcall 快照只拉历史不订阅（`SubagentTab.vue:11-16` 注释） |
+| 虚拟 id | `subagent:<mainSid>:<subId>` | `subagent:<mainSid>:<memberSubagentId>` |
+| 实时流 | 恒订阅（`STREAM_SCOPE='drawer:subagent'`） | 独立 scope；同一套三段式管线（拉历史 + 恒订阅） |
 | 容器 | 右抽屉（与 git/doc/detail 并列） | 浮层内右侧 fixed 抽屉（浮在 overlay 壳上，z+1） |
 | composer | 有（subagent 车道） | 无 |
 | 关闭联动 | 关最后二级 tab 保留抽屉空态（不再关空收敛；`useSubagentDrawerTabs.close` 清 core 选中态并停流，供空态「重新打开」恢复） | 随 overlay 开合消亡（`v-if` 构造性清 tab） |
@@ -522,7 +522,7 @@ OverlayContent = {kind:'browser'} | {kind:'workflow'} | {kind:'scheduler'} | {ki
 
 1. **语义层级错配**：overlay 一级 tab 的三个成员都是「同一 payload 的不同视角」——
    `runs` = run 的 DAG 图，`scheduler` = 该 session 的定时任务，`canvas` = 该 session 的画布。
-   subagent 是 run 的**下级实体**（`WorkflowAgentCall.memberRecordId` → `SubagentRecord.subagentId`；
+   subagent 是 run 的**下级实体**（`WorkflowAgentCall.memberSubagentId` → `Subagent.subagentId`；
    `WorkflowAgentCall` 定义 `shared/src/workflow.ts:52-140`），进一级 tab 会把「视角切换」与
    「实体钻取」混在同一 tab 条（违反容器语义分区：一级 = 容器能力，二级 = 内容实例）。
 2. **已有等效能力且更合适**：`AgentStreamDrawer`（L4-5）已提供「run 内 agent 钻取」，
@@ -631,7 +631,7 @@ L3 明细：`subagent-tab.test.ts` 803 / `stores/subagent.test.ts` 753（与 L2 
 | runtime 中转 10 文件 | 10 | 6986 |
 | 协议侧 `extension-protocol/src/extensions/subagent-*` | 8 | 497 |
 
-runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router` 46 /
+runtime 中转 10 文件明细：`inflight-mirror` 127 / `log-report-router` 46 /
 `session-records` 1958 / `events-projection` 822 / `subagent-extractor` 768 /
 `subagent-status` 135 / `workflow-step-merge` 274 / `workflow-record-projection` 411 /
 `event-adapter` 2099 / `subagent-tee` 346。
@@ -728,7 +728,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router`
 | R4 | 「插件承载详情」所需数据 RPC | `session.getSubagentHistory`（`session-message-handler.ts:764`）、`session.getSubagentStreamState`（`:770`）、`subagent.stream_chunk` 已有 | **零改动**（数据面够用），卡在渲染面缺原语 |
 | R5 | 若新增 `OverlayContent {kind:'subagent'}` | `packages/core/src/domain/overlay/types.ts:55-59` + `overlay/coordination.ts:35 openOverlay` + `workflow-viz-overlay.ts:159-167` 级联 | 小：加类型 + payload + 级联判定分支 |
 
-**runtime 侧的正面事实（改造不触碰）**：`inflight-mirror`（127 行）与 `journal-report-router`（46 行）
+**runtime 侧的正面事实（改造不触碰）**：`inflight-mirror`（127 行）与 `log-report-router`（46 行）
 都是**纯旁路**，既不广播也不落盘；`event-adapter.ts:1803`/`:1810` 双封口结构性禁止 marker 帧进前端。
 `session.subagents` 全量帧（`session-records.ts:916`）与 `session.subagentEntriesAppended`
 （`subagent-tee.ts:225`）是两条独立通道：前者服务列表、后者服务对话流。
@@ -739,7 +739,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router`
 
 | # | 需求 | 现状 | 改动量 |
 |---|---|---|---|
-| E1 | subagent 列表推 `setWidget('subagent', {gui, meta})` | **未实现**。`grep setWidget` 仅命中 streaming sink（`subagent-workflow/src/session-lifecycle.ts:445`，key=`subagent-stream-<recordId>`，被 `event-adapter.ts:724` 拦截走 tee 路径） | 中：新增推送点（record 变化时），产 `tab-bar + list-tree`，填 `meta{title,status,badge,icon:'bot'}` |
+| E1 | subagent 列表推 `setWidget('subagent', {gui, meta})` | **未实现**。`grep setWidget` 仅命中 streaming sink（`subagent-workflow/src/session-lifecycle.ts:445`，key=`subagent-stream-<subagentId>`，被 `event-adapter.ts:724` 拦截走 tee 路径） | 中：新增推送点（record 变化时），产 `tab-bar + list-tree`，填 `meta{title,status,badge,icon:'bot'}` |
 | E2 | subagent 行内 UI 走 `__gui__` | **已实现**（`subagent-actions.ts:100,124`） | **零改动**，宿主接上即可（§3.3 方案 A） |
 | E3 | 行内点击 / 取消 / 确认的交互通道 | 无 | 中：先解 §7.1 缺口 2，或改走 `commandId` + `args{subagentId}` |
 | E4 | 模型切换下拉 | 无原语 | 大：需新增 select 原语，或保留宿主 `ModelSelectPopover` |
@@ -749,7 +749,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router`
 
 - `interface/gui/subagent-actions.ts`（588 行目录内）：完整 action → GuiComponent 映射；
 - `interface/gui/gui-mappers.ts`：status → `TreeItem.status` / icon 枚举映射（`:34` 注释说明唯一生产调用方）；
-- `host/` 层三个 reporter（inflight 193 / journal 204 / pi-host 545 行）与
+- `host/` 层三个 reporter（inflight 193 / 运行日志 204 / pi-host 545 行）与
   `callMarkerRpc` 通道已验证（`extension-protocol` 的 marker 体系）。
 
 ### 7.4 风险与不可行项
@@ -772,7 +772,7 @@ runtime 中转 10 文件明细：`inflight-mirror` 127 / `journal-report-router`
 | K2 | `list-tree` 信息密度不足以承载当前托盘行 | 托盘行有 6 类信息（引擎 icon / spinner / agent / slug / 3 个统计 / task 摘要）；`TreeItem` 只有 `label`+`status`+`icon`+`children` | 拼成单 label（`agent · slug · Nt · Nk · Ns`）+ 第三行用 `children` 嵌套；或接受密度下降 |
 | K3 | 撤销宿主 built-in 分支会丢现有端到端测试 | L1 测试 3094 行 4 文件全部针对 built-in 三件；迁 widget 后需重写为 widget 区测试 | 分两 commit：先加 widget 推送并行跑，再删 built-in 分支 + 迁移测试 |
 | K4 | 两套托盘机制并存期计数可能双显 | widget 区与 built-in 区同时渲染 subagent 条目 = 两个按钮 | 灰度期用 `aggregated` 档或 flag 门控；切换时同步删 built-in |
-| K5 | `agentcall:` / `subagent:` 两种虚拟 id 的 `MessageStream` 复用 | 两个 `streamScope` 已存在，若再加容器需谨慎 | 复用 `useSubagentTabData` 的 `streamScope` 参数（`deps` 已支持，`:58`） |
+| K5 | `subagent:` 虚拟 id 的 `MessageStream` 复用 | 独立 `streamScope` 已存在，若再加容器需谨慎 | 复用 `useSubagentTabData` 的 `streamScope` 参数（`deps` 已支持，`:58`） |
 
 ---
 

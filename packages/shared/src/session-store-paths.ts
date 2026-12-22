@@ -30,7 +30,7 @@ export const SESSION_STORE_DIR_SEGMENT = 'ext-sessions'
 /**
  * pi 会话 id 同域校验正则（镜像 runtime pi-paths.ts 的 `PI_SESSION_ID_PATTERN`）：
  * 首尾字母数字，中间允许 `[A-Za-z0-9._-]`；真 sid 永不含 `:`，带冒号的虚拟 id
- * （旧 btw 两段式 / subagent 三段式 / agentcall 两段式）必拒。字面量一致性由
+ * （subagent 三段式）必拒。字面量一致性由
  * scripts/check-artifact-dir-formula-sync.mjs 三方对拍守护。
  */
 const PI_SESSION_ID_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/
@@ -168,7 +168,7 @@ export function getSessionLogsDir(sessionId: string, dataDir: string): string {
 /**
  * subagent 记录目录（`<root>/<sessionId>/subagents/`，域 9）。
  *
- * 分区键 = rootSessionId（record 字段是既有关联权威）；子结构
+ * 分区键 = mainSessionId（子代理字段是既有关联权威）；子结构
  * sessions/（子代理会话 jsonl）· records/（record 执行状态）· model-switch/（模型
  * 切换交接信箱）· message/（定向消息信箱）见四个具名子函数。
  *
@@ -201,10 +201,24 @@ export function getSessionSubagentMessageDir(sessionId: string, dataDir: string)
 }
 
 /**
+ * 消息 outbox 文件（`<root>/<sessionId>/outbox.json`，域 13）。
+ *
+ * 未送达消息的唯一持久形态（磁盘契约单源 = @zhushanwen/session-delivery 的
+ * OUTBOX_FILE_NAME；字面量一致性由 scripts/check-artifact-dir-formula-sync.mjs 对拍）。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   数据根目录（必传，见 getSessionStoreDir）
+ */
+export function getSessionOutboxPath(sessionId: string, dataDir: string): string {
+  assertPiSessionId(sessionId)
+  return join(getSessionStoreDir(dataDir), sessionId, 'outbox.json')
+}
+
+/**
  * workflow 运行状态目录（`<root>/<sessionId>/workflow/`，域 10）。
  *
- * run 状态记录落 `<root>/<sessionId>/workflow/runs/<runId>.record.jsonl`；分区键 =
- * rootSessionId（run 创建记录字段）。
+ * run 日志落 `<root>/<sessionId>/workflow/runs/<runId>.jsonl`（runs 目录见
+ * getSessionWorkflowRunsDir）；分区键 = mainSessionId（run 创建记录字段）。
  *
  * @param sessionId 根会话 id（同域校验，非法 throw）
  * @param dataDir   数据根目录（必传，见 getSessionStoreDir）
@@ -230,4 +244,19 @@ export function getSessionWorkflowRunsDir(sessionId: string, dataDir: string): s
 export function getSessionCommentsDir(sessionId: string, dataDir: string): string {
   assertPiSessionId(sessionId)
   return join(getSessionStoreDir(dataDir), sessionId, 'comments')
+}
+
+/**
+ * 派发模型档位覆盖文件（`<root>/<sessionId>/model-tiers.json`，域 13）。
+ *
+ * 会话级档位表（存在即整表取代全局默认表 `<agentDir>/config/model-tiers.json`，
+ * 全局表公式 = extension-protocol getModelTiersConfigPath）；读侧 = subagent-core
+ * model-tiers 读侧，写方 = runtime（唯一写方）。随删除会话整树回收自动覆盖。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   数据根目录（必传，见 getSessionStoreDir）
+ */
+export function getSessionModelTiersPath(sessionId: string, dataDir: string): string {
+  assertPiSessionId(sessionId)
+  return join(getSessionStoreDir(dataDir), sessionId, 'model-tiers.json')
 }

@@ -404,7 +404,7 @@ describe('M1b: setProvider 接线（防线②③ 经 applyProviderWritePolicy �
     expect(modifySpy).not.toHaveBeenCalled()
   })
 
-  it('b 新建 + 八字段全缺 → upsertProvider 不被调用（只不物化「新」空壳）', async () => {
+  it('b 新建 + 八字段全缺 → upsertProvider 不被调用（只不落盘「新」空壳）', async () => {
     const { svc, upsertProvider } = makeSetProviderService(undefined)
 
     await svc.setProvider('p-empty', { name: 'Only Name' })
@@ -417,7 +417,7 @@ describe('M1b: setProvider 接线（防线②③ 经 applyProviderWritePolicy �
 
     await svc.setProvider('opendesign', { authMethod: 'api_key', apiKey: 'sk-test' })
 
-    // 播种使条目非空壳 → upsert 真发生（对比上方 p-empty：无播种的 catalog id 空壳不物化）
+    // 播种使条目非空壳 → upsert 真发生（对比上方 p-empty：无播种的 catalog id 空壳不落盘）
     expect(upsertProvider).toHaveBeenCalledTimes(1)
     const written = upsertProvider.mock.calls[0]?.[1] as { models?: Array<Record<string, unknown>> }
     expect(Array.isArray(written.models)).toBe(true)

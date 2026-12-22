@@ -3,7 +3,7 @@
 // /subagents 命令。薄壳——打开 list overlay（等同原 /subagents list [<id>]）。
 // 同名 tool（批量派发入口，模型调用点）见 interface/tool/tool-subagents.ts——两者无共享状态、无调用关系。
 //
-// 解析：args[0] 直接作可选 <id>（聚焦该 record）。
+// 解析：args[0] 直接作可选 <id>（聚焦该子代理）。
 // RPC 模式（taiji GUI）：解析 cancel/message/start action 直接执行，不打开 TUI。
 // message/start 为 GUI 定向消息通道（设计 §3.3.3）：GUI 经 client.prompt 短路
 // extension 命令（不经主 agent LLM），TUI 分支不消费这两个 verb（行为零变化）。
@@ -17,7 +17,7 @@ import {
   getSubagentService,
   writeAtomicFileSync,
 } from "@zhushanwen/subagent-core";
-import { resolveRootSessionId } from "../../session-lifecycle.ts";
+import { resolveMainSessionId } from "../../session-lifecycle.ts";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 const logger = getLogger("subagents");
@@ -78,34 +78,34 @@ function emitSubagentDirective(
 /** RPC cancel 执行体（行为等价拆分自 handler，复杂度治理）。 */
 async function rpcCancel(
   service: SubagentService,
-  recordId: string,
+  subagentId: string,
   ctx: ExtensionCommandContext,
   requestId?: string,
 ): Promise<void> {
   try {
-    const ok = service.cancel(recordId);
+    const ok = service.cancel(subagentId);
     if (!ok) {
       // 未命中/已终局：经结果文件传回（renderer 乐观翻边需回滚），notify 照旧留横幅。
-      writeMessageResultFile(requestId, resolveRootSessionId(ctx), {
+      writeMessageResultFile(requestId, resolveMainSessionId(ctx), {
         scope: "error",
-        error: { code: "subagent_cancel_not_found", message: `Subagent ${recordId} not found or already finished` },
+        error: { code: "subagent_cancel_not_found", message: `Subagent ${subagentId} not found or already finished` },
       });
     } else {
       // 成功也写回执（rpcMessage 成功先例同款）：runtime consume 侧把「文件不存在」
       // 一律判回执缺失抛 handler_error——成功路径不写 = 确定性 handler_error（todo
       // subagent-cancel-receipt-race：取消效果达成但 5/5 复现回执缺失）。消费侧
       // 宽容读：scope:'ok' 即成功，无 error 载荷需求。
-      writeMessageResultFile(requestId, resolveRootSessionId(ctx), { scope: "ok" });
+      writeMessageResultFile(requestId, resolveMainSessionId(ctx), { scope: "ok" });
     }
     ctx.ui.notify(
-      ok ? `Cancelled subagent ${recordId}` : `Subagent ${recordId} not found or already finished`,
+      ok ? `Cancelled subagent ${subagentId}` : `Subagent ${subagentId} not found or already finished`,
       ok ? "info" : "warning",
     );
   } catch (err) {
     // service.cancel 内部 assertReady 在 session_shutdown 并发 dispose 时会抛。
     // 失败经结果文件传回（prompt 通道不携带命令异常，真机实测）——renderer
     // cancelSubagent 依赖 rejection 回滚乐观翻边（吞错会让乐观 idle 假成功落地）。
-    writeMessageResultFile(requestId, resolveRootSessionId(ctx), {
+    writeMessageResultFile(requestId, resolveMainSessionId(ctx), {
       scope: "error",
       error: { code: "subagent_cancel_failed", message: String(err) },
     });
@@ -123,11 +123,11 @@ async function rpcCancel(
  */
 function writeMessageResultFile(
   requestId: string | undefined,
-  rootSessionId: string,
+  mainSessionId: string,
   content: Record<string, unknown>,
 ): void {
-  if (requestId === undefined || !/^[\w-]{1,128}$/.test(requestId) || !rootSessionId) return;
-  const resultsFile = path.join(getSubagentMessageResultsDir(rootSessionId), `${requestId}.json`);
+  if (requestId === undefined || !/^[\w-]{1,128}$/.test(requestId) || !mainSessionId) return;
+  const resultsFile = path.join(getSubagentMessageResultsDir(mainSessionId), `${requestId}.json`);
   try {
     writeAtomicFileSync(resultsFile, JSON.stringify(content));
   } catch (err) {
@@ -141,7 +141,7 @@ function writeMessageResultFile(
 async function rpcMessage(
   pi: ExtensionAPI,
   service: SubagentService,
-  recordId: string,
+  subagentId: string,
   text: string,
   ctx: ExtensionCommandContext,
   requestId?: string,
@@ -150,7 +150,7 @@ async function rpcMessage(
   // one-shot 首条 message 自动升级 chatMode 的机制在 messageHandler 内（勿在此重复）。
   try {
     const result = await messageHandler(service, {
-      subagentId: recordId,
+      subagentId: subagentId,
       text,
     });
     // 留痕（§3.3.3）：成功派发后才留痕——失败时不留痕，GUI 按 toast 错误重发。
@@ -162,7 +162,7 @@ async function rpcMessage(
       text,
       ctx.isIdle(),
     );
-    writeMessageResultFile(requestId, resolveRootSessionId(ctx), {
+    writeMessageResultFile(requestId, resolveMainSessionId(ctx), {
       scope: "ok",
       subagentId: result.subagentId,
       slug: result.slug,
@@ -172,7 +172,7 @@ async function rpcMessage(
     // 失败经结果文件传回（scope:error → runtime 抛分型错误 → WS error envelope →
     // renderer composer 投递路径 toast + restoreSegments 恢复草稿）。prompt 通道本身
     // 不携带命令异常（resolve 语义，真机实测），notify 只达 TUI/横幅不达回执面。
-    writeMessageResultFile(requestId, resolveRootSessionId(ctx), {
+    writeMessageResultFile(requestId, resolveMainSessionId(ctx), {
       scope: "error",
       error: { code: "subagent_message_failed", message: String(err) },
     });
@@ -227,20 +227,20 @@ async function executeRpcAction(
 ): Promise<void> {
   switch (parsed.action) {
     case "cancel":
-      await rpcCancel(service, parsed.recordId, ctx, parsed.requestId);
+      await rpcCancel(service, parsed.subagentId, ctx, parsed.requestId);
       return;
     case "cancel-missing-id":
       ctx.ui.notify("Usage: /subagents cancel <id>", "warning");
       return;
     case "message":
-      await rpcMessage(pi, service, parsed.recordId, parsed.text, ctx, parsed.requestId);
+      await rpcMessage(pi, service, parsed.subagentId, parsed.text, ctx, parsed.requestId);
       return;
     case "message-missing-args":
       // 错误可操作：指明缺什么 + 完整 usage（全局规则 16）
       ctx.ui.notify(
-        parsed.missing === "recordId"
-          ? "Usage: /subagents message <recordId> <text> — recordId is missing"
-          : "Usage: /subagents message <recordId> <text> — text is missing",
+        parsed.missing === "subagentId"
+          ? "Usage: /subagents message <subagentId> <text> — subagentId is missing"
+          : "Usage: /subagents message <subagentId> <text> — text is missing",
         "warning",
       );
       return;
@@ -275,20 +275,20 @@ export function registerSubagentsCommand(pi: ExtensionAPI): void {
       const trimmed = prefix.trimStart();
       const parts = trimmed.split(/\s+/).filter(Boolean);
 
-      // 第一级：cancel 动词（带尾随空格，选中后继续补 record id）
+      // 第一级：cancel 动词（带尾随空格，选中后继续补子代理 id）
       if (parts.length <= 1) {
         return [
           { label: "cancel", value: "cancel ", description: "Cancel a running subagent" },
         ].filter((opt) => opt.label.startsWith(trimmed.toLowerCase()));
       }
 
-      // 第二级：cancel 后补全当前 session 的 record id
+      // 第二级：cancel 后补全当前 session 的子代理 id
       if (parts[0] === "cancel") {
         try {
           const service = getSubagentService();
           if (!service) return null;
-          // collectRecords 合并内存(running) + 磁盘重建 record，按 rootSessionId 过滤。
-          // cancel 只对 running 有效，但全部列出便于用户辨认（终态 record 会被 service 拒绝）。
+          // collectRecords 合并内存(running) + 磁盘重建子代理，按 mainSessionId 过滤。
+          // cancel 只对 running 有效，但全部列出便于用户辨认（终态子代理会被 service 拒绝）。
           const records = service.queries.collectRecords(LIST_LIMIT);
           if (records.length === 0) return null;
           return records.map((r) => ({

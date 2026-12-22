@@ -3,7 +3,7 @@
  *
  * 规格原文（设计文档 §7 表项 9）：逐个点检 5 类键容器——bus 发布键、`chatStore` 分区键、
  * 状态层分区键、LRU 键、per-vid 簿记表——**均以 piId 为键且不存在 btw 专用翻译函数**；
- * 豁免白名单 = `subagent:` / `agentcall:` 虚拟 id（§2.3 合法保留）。**增补**：renderer
+ * 豁免白名单 = `subagent:` 虚拟 id（§2.3 合法保留）。**增补**：renderer
  * 派生表与注册表逐条一致（现行形态 = btw-line-membership 拉取缓存与注册表一致——
  * session.surfaces 广播帧已随 W4b 收编第三步删除，D2 审查已确认此演化）。
  *
@@ -55,7 +55,6 @@ import type { IProcessManager, IPiEngine } from '../../src/services/ports/pi-eng
 import type { IManagedSessionView } from '../../src/services/session/types.js'
 import { SessionStateProjection, type SessionStateProjectionDeps } from '../../src/services/session/session-state-projection.js'
 import { MessageBus } from '../../src/services/message-bus/message-bus.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../../src/services/session/replicated-states.config.js'
 import { BtwService, type BtwServiceDeps } from '../../src/services/session/btw-service.js'
 import { findBtwLineFileByPiSessionId } from '../../src/infra/pi/session-file-locator.js'
 import { invalidateScanDirCache, _resetSessionMetaCacheForTest } from '../../src/infra/pi/session-file-utils.js'
@@ -231,10 +230,10 @@ describe('§7 验收项 9：5 类键容器点检（均以 piId 为键，无 btw:
       expect(stateChanged).toHaveLength(1)
       expect(stateChanged[0].payload).toMatchObject({ sessionId: fx.linePiId, modelId: 'prov-live/model-live' })
 
-      // 再驱动一次状态变更（markDirty → 防抖 refetch → 发布）：键仍 = piId
+      // 再驱动一次状态变更（markDirty → refetch → onApplied 同步发布）：键仍 = piId
       env.client.getState.mockImplementation(async () => stateResponse('prov-next/model-next'))
-      env.projection.getReplicatedStates(fx.linePiId)!.modelId.markDirty()
-      await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 100)
+      env.projection.getReplicatedStates(fx.linePiId)!.scalars.markDirty()
+      await vi.advanceTimersByTimeAsync(100)
       const after = messagesOf(publishedCalls(env.publishSpy), 'session.state_changed')
       expect(after.length).toBeGreaterThan(1)
       expect(after.at(-1)!.payload).toMatchObject({ sessionId: fx.linePiId, modelId: 'prov-next/model-next' })
@@ -255,10 +254,10 @@ describe('§7 验收项 9：5 类键容器点检（均以 piId 为键，无 btw:
       env.projection.registerReplicatedStates(fx.linePiId)
       await vi.advanceTimersByTimeAsync(0)
 
-      // 实例组（四实例：modelId / thinkingLevel / usage / commands）以裸 piId 为键
+      // 实例组（三实例：scalars 单快照 / usage / commands）以裸 piId 为键
       const states = env.projection.getReplicatedStates(fx.linePiId)
       expect(states).toBeDefined()
-      expect(states!.modelId.get()).toMatchObject({ modelId: 'prov-live/model-live' })
+      expect(states!.scalars.get()).toMatchObject({ modelId: 'prov-live/model-live' })
       // 翻译形态（btw:<piId>）取不到——键空间无第二套 id
       expect(env.projection.getReplicatedStates(btwPrefixed(fx.linePiId))).toBeUndefined()
 
@@ -306,9 +305,8 @@ describe('§7 验收项 9：5 类键容器点检（均以 piId 为键，无 btw:
     // 裸 piId 驱逐生效
     disposeLruEntry(fx.linePiId)
     expect(_lruSizeForTest()).toBe(0)
-    // 豁免白名单（§2.3）：subagent:/agentcall: 是合法虚拟键；btw: 不在白名单
+    // 豁免白名单（§2.3）：subagent: 是合法虚拟键；btw: 不在白名单
     expect(isVirtualKey('subagent:main:sub')).toBe(true)
-    expect(isVirtualKey('agentcall:abc')).toBe(true)
     expect(isVirtualKey(fx.linePiId)).toBe(false)
     expect(isVirtualKey(btwPrefixed(fx.linePiId))).toBe(false)
   })
@@ -320,11 +318,9 @@ describe('§7 验收项 9：5 类键容器点检（均以 piId 为键，无 btw:
     for (const name of ['BTW_PREFIX', 'btwVirtualId', 'isBtwVirtualId', 'extractBtwPiSessionId']) {
       expect(anyShared[name], `shared.${name} must not exist (u-w4a ③ 已整体删除)`).toBeUndefined()
     }
-    // 对照组：豁免白名单两族工厂在 shared 导出面存在（§2.3 合法保留）
+    // 对照组：豁免白名单工厂在 shared 导出面存在（§2.3 合法保留）
     expect(typeof anyShared.subagentVirtualId).toBe('function')
     expect(typeof anyShared.isSubagentVirtualId).toBe('function')
-    expect(typeof anyShared.agentCallVirtualId).toBe('function')
-    expect(typeof anyShared.isAgentCallVirtualId).toBe('function')
   })
 })
 

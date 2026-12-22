@@ -7,7 +7,7 @@
  * - 多行文本：delta 含换行符时 split("\n") 正确
  * - dispose：清除 widget + 清 timer（幂等）
  * - dispose 后 onDelta 静默丢弃
- * - widgetKey 格式（subagent-stream-<recordId>）
+ * - widgetKey 格式（subagent-stream-<subagentId>）
  *
  * SubagentStream 内聚 buffer/timer 状态，通过 StreamSink 接口输出。
  * 测试用 mock sink 收集 setWidget 调用，vi.useFakeTimers 控制合并窗口时序。
@@ -166,7 +166,7 @@ describe("SubagentStream", () => {
   // U6: widgetKey 格式
   // ============================================================
   describe("widgetKey 格式", () => {
-    it("widgetKey = subagent-stream-<recordId>", () => {
+    it("widgetKey = subagent-stream-<subagentId>", () => {
       const sink = createMockSink();
       const stream = new SubagentStream("bg-abc123", sink);
 

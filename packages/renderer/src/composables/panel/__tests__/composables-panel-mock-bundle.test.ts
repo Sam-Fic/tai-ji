@@ -73,9 +73,9 @@ const toastMock = vi.hoisted(() => ({ error: vi.fn(), info: vi.fn(), warning: vi
 vi.mock('@/composables/useToast', () => ({ useToast: () => toastMock }))
 // ── queue-anchor 节 delivery RPC 可控注入 ──
 const deliveryMock = vi.hoisted(() => ({
-  peekDelivery: vi.fn((_sid: string, _clientUuid: string) => Promise.resolve({ found: false })),
-  editDelivery: vi.fn((_sid: string, _clientUuid: string, _prompt: string) =>
-    Promise.resolve({ clientUuid: _clientUuid, edited: true }),
+  peekDelivery: vi.fn((_sid: string, _messageId: string) => Promise.resolve({ found: false })),
+  editDelivery: vi.fn((_sid: string, _messageId: string, _prompt: string) =>
+    Promise.resolve({ messageId: _messageId, edited: true }),
   ),
 }))
 vi.mock('@/api/domains/delivery', () => ({ delivery: deliveryMock }))
@@ -448,8 +448,8 @@ describe('useSessionRespawnRetry', () => {
 
 describe('use-queue-edit-anchor', () => {
 /** 队列帧条目工厂（谓词可见态：lane ≠ direct 且 state ≠ delivered） */
-function entry(clientUuid: string): DeliveryFrameEntry {
-  return { clientUuid, preview: `p-${clientUuid}`, state: 'queued', lane: 'queued' }
+function entry(messageId: string): DeliveryFrameEntry {
+  return { messageId, preview: `p-${messageId}`, state: 'queued', lane: 'queued' }
 }
 
 /** 写投递派生视图（帧到达模拟）。[W3 单键隔离迁移] 写路径 = replaceDeliveryProjection
@@ -504,7 +504,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
 
   it('started → peek 命中 → restoreToDraft 预填（text + segments）', async () => {
     deliveryMock.peekDelivery.mockResolvedValue({
-      clientUuid: 'u-1',
+      messageId: 'u-1',
       found: true,
       content: 'queued text',
       segments: [{ type: 'text', text: 'queued text' }],
@@ -512,7 +512,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
     setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
-    expect(host.api.editingQueueClientUuid.value).toBe('u-1')
+    expect(host.api.editingQueueMessageId.value).toBe('u-1')
     await nextTick()
     await Promise.resolve()
     expect(host.restoreToDraft).toHaveBeenCalledWith({
@@ -522,7 +522,7 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
   })
 
   it('同行再点 already-editing-same：幂等 no-op，peek 不重发', async () => {
-    deliveryMock.peekDelivery.mockResolvedValue({ clientUuid: 'u-1', found: true, content: 'x' })
+    deliveryMock.peekDelivery.mockResolvedValue({ messageId: 'u-1', found: true, content: 'x' })
     setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
@@ -540,30 +540,30 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
     host.api.beginQueueEntryEdit('u-2')
     expect(toastMock.info).toHaveBeenCalledTimes(1)
     expect(toastMock.info).toHaveBeenCalledWith('正在编辑另一条消息，请先放弃编辑')
-    expect(host.api.editingQueueClientUuid.value).toBe('u-1')
+    expect(host.api.editingQueueMessageId.value).toBe('u-1')
     expect(deliveryMock.peekDelivery).toHaveBeenCalledTimes(1)
     expect(deliveryMock.peekDelivery).toHaveBeenCalledWith('s1', 'u-1')
   })
 
   it('peek found=false → 清锚定 + gone toast（条目已不在内核活跃集）', async () => {
-    deliveryMock.peekDelivery.mockResolvedValue({ clientUuid: 'u-1', found: false })
+    deliveryMock.peekDelivery.mockResolvedValue({ messageId: 'u-1', found: false })
     setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     await nextTick()
     await Promise.resolve()
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
     expect(toastMock.info).toHaveBeenCalledWith('原消息已不在队列')
   })
 
   it('peek content 空白 → 同 gone 口径（清锚定 + toast）', async () => {
-    deliveryMock.peekDelivery.mockResolvedValue({ clientUuid: 'u-1', found: true, content: '  ' })
+    deliveryMock.peekDelivery.mockResolvedValue({ messageId: 'u-1', found: true, content: '  ' })
     setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     await nextTick()
     await Promise.resolve()
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
     expect(toastMock.info).toHaveBeenCalledWith('原消息已不在队列')
   })
 
@@ -575,12 +575,12 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
     await nextTick()
     await Promise.resolve()
     await Promise.resolve()
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
     expect(toastMock.error).toHaveBeenCalledWith('取回原文失败：rpc boom')
   })
 
   it('往返期间已放弃 → 不预填不复活锚定（以现值为准）', async () => {
-    let resolvePeek: (v: { clientUuid: string; found: boolean; content: string }) => void
+    let resolvePeek: (v: { messageId: string; found: boolean; content: string }) => void
     deliveryMock.peekDelivery.mockReturnValue(
       new Promise((res) => {
         resolvePeek = res
@@ -590,11 +590,11 @@ describe('beginQueueEntryEdit · 编辑入口三裁决接线（Q4）', () => {
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     host.api.abandonQueueEdit()
-    resolvePeek!({ clientUuid: 'u-1', found: true, content: 'late' })
+    resolvePeek!({ messageId: 'u-1', found: true, content: 'late' })
     await nextTick()
     await Promise.resolve()
     expect(host.restoreToDraft).not.toHaveBeenCalled()
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
   })
 })
 
@@ -603,9 +603,9 @@ describe('abandonQueueEdit · 放弃编辑', () => {
     setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
-    expect(host.api.editingQueueClientUuid.value).toBe('u-1')
+    expect(host.api.editingQueueMessageId.value).toBe('u-1')
     host.api.abandonQueueEdit()
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
   })
 })
 
@@ -636,26 +636,26 @@ describe('sendWithQueueEdit · 发送分流（D6）', () => {
     setDeliveryProjection([])
     const segments: Segment[] = [{ type: 'text', text: 'hi' }]
     await host.api.sendWithQueueEdit('s1', segments)
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
     expect(host.laneSend).toHaveBeenCalledTimes(1)
     expect(deliveryMock.editDelivery).not.toHaveBeenCalled()
   })
 
   it('锚定活 → delivery.edit 原位替换：edited=true 直接收尾（无 laneSend、锚定解除）', async () => {
-    deliveryMock.editDelivery.mockResolvedValue({ clientUuid: 'u-1', edited: true })
+    deliveryMock.editDelivery.mockResolvedValue({ messageId: 'u-1', edited: true })
     setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
     const segments: Segment[] = [{ type: 'text', text: 'edited' }]
     await expect(host.api.sendWithQueueEdit('s1', segments)).resolves.toBe(true)
     expect(deliveryMock.editDelivery).toHaveBeenCalledWith('s1', 'u-1', 'edited', segments)
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
     expect(host.laneSend).not.toHaveBeenCalled()
     expect(toastMock.info).not.toHaveBeenCalled()
   })
 
   it('edited=false 四值降级：toast 分型 + 内容按普通新消息发出（不丢）', async () => {
-    deliveryMock.editDelivery.mockResolvedValue({ clientUuid: 'u-1', edited: false, reason: 'cancelled' })
+    deliveryMock.editDelivery.mockResolvedValue({ messageId: 'u-1', edited: false, reason: 'cancelled' })
     setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
@@ -671,13 +671,13 @@ describe('watch 帧驱动 · 离场自动解除与清空草稿边沿（Q3/Q4）'
     setDeliveryProjection([['s1', [entry('u-1')]]])
     const host = mountHost()
     host.api.beginQueueEntryEdit('u-1')
-    expect(host.api.editingQueueClientUuid.value).toBe('u-1')
+    expect(host.api.editingQueueMessageId.value).toBe('u-1')
     // 先 flush 一次：begin（锚定 null→'u-1'）与离场帧若在同一同步块，watcher job 去重合并、
     // 边沿回调不触发（Vue watch 语义；生产两事件恒跨任务）——先落定 'u-1' 边沿再模拟离场帧
     await nextTick()
     setDeliveryProjection([['s1', [entry('u-9')]]])
     await nextTick()
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
     expect(toastMock.info).not.toHaveBeenCalled()
   })
 
@@ -687,10 +687,10 @@ describe('watch 帧驱动 · 离场自动解除与清空草稿边沿（Q3/Q4）'
     host.api.beginQueueEntryEdit('u-1')
     host.draft.value = 'typing'
     await nextTick()
-    expect(host.api.editingQueueClientUuid.value).toBe('u-1')
+    expect(host.api.editingQueueMessageId.value).toBe('u-1')
     host.draft.value = ''
     await nextTick()
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
   })
 
   it('跨会话切换不清源分区锚定（Q4 穷举 3：切走留在分区、切回恢复）', async () => {
@@ -701,11 +701,11 @@ describe('watch 帧驱动 · 离场自动解除与清空草稿边沿（Q3/Q4）'
     host.sid.value = 's2'
     await nextTick()
     // 新会话分区无锚定
-    expect(host.api.editingQueueClientUuid.value).toBeNull()
+    expect(host.api.editingQueueMessageId.value).toBeNull()
     host.sid.value = 's1'
     await nextTick()
     // 切回源分区：锚定随分区恢复
-    expect(host.api.editingQueueClientUuid.value).toBe('u-1')
+    expect(host.api.editingQueueMessageId.value).toBe('u-1')
   })
 })
 })

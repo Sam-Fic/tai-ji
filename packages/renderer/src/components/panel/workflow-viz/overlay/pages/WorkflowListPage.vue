@@ -12,41 +12,59 @@
   （幂等，分区为空的窗口兜底——信号驱动的常规重拉不在本页）。
 -->
 <template>
-  <div class="ov-list-page flex min-h-0 flex-1 flex-col overflow-y-auto px-4 pb-7 pt-5" data-testid="workflow-list">
-    <span class="text-[length:var(--text-md)] font-semibold text-neutral-fg" data-testid="workflow-list-title">{{ t('panel.workflowViz.workflowListTitle') }}</span>
-    <span class="mt-1 block text-[length:var(--text-sm)] text-neutral-mid">{{ t('panel.workflowViz.workflowListDesc') }}</span>
-
-    <!-- 四态（互斥分形：loading / error / oversize / empty / 行列表） -->
-    <div v-if="loading && rows.length === 0" class="flex flex-1 items-center justify-center text-[length:var(--text-sm)] text-neutral-dim" data-testid="workflow-list-loading">
-      {{ t('common.loading') }}
-    </div>
-    <div v-else-if="loadError !== null && rows.length === 0" class="flex flex-1 flex-col items-center justify-center gap-2" data-testid="workflow-list-error">
-      <p class="text-[length:var(--text-sm)] text-neutral-fg">{{ t('panel.workflowViz.workflowListLoadFailed') }}</p>
-      <p class="max-w-[480px] truncate text-[length:var(--text-xs)] text-neutral-mid" :title="loadError">{{ loadError }}</p>
+  <!-- 方案 C G7/G8/G12：ListPageScaffold 标题壳（px --panel-pad / pt-20 / pb-28，4px 栅格）
+       + 四态 StateBlock page 档 + ListRow 56px 显式行高（旧 ov-list-page/ov-row 死类名、
+       min-h-14 隐性缩放、mt-[18px]/gap-[14px] 魔数、裸文字空态全部退役） -->
+  <ListPageScaffold :title="t('panel.workflowViz.workflowListTitle')" :desc="t('panel.workflowViz.workflowListDesc')" test-id="workflow-list" title-test-id="workflow-list-title">
+    <!-- 四态（互斥分形：loading / error / oversize / empty / 行列表；StateBlock page 档） -->
+    <EmptyState
+      v-if="loading && rows.length === 0"
+      :icon="Loader2"
+      :title="t('common.loading')"
+      variant="page"
+      kind="loading"
+      icon-class="animate-spin text-neutral-dim"
+      test-id="workflow-list-loading"
+    />
+    <EmptyState
+      v-else-if="loadError !== null && rows.length === 0"
+      :icon="AlertCircle"
+      :title="t('panel.workflowViz.workflowListLoadFailed')"
+      :description="loadError"
+      variant="page"
+      kind="error"
+      test-id="workflow-list-error"
+    >
       <Button variant="secondary" size="sm" data-testid="workflow-list-retry" @click="reload">
         {{ t('panel.workflowViz.retry') }}
       </Button>
-    </div>
-    <div v-else-if="oversize" class="flex flex-1 flex-col items-center justify-center gap-1" data-testid="workflow-list-oversize">
-      <p class="text-[length:var(--text-sm)] text-neutral-fg">{{ t('panel.workflowViz.workflowListOversize') }}</p>
-      <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.workflowViz.workflowListOversizeHint') }}</p>
-    </div>
-    <div v-else-if="rows.length === 0" class="flex flex-1 items-center justify-center text-[length:var(--text-sm)] text-neutral-dim" data-testid="workflow-list-empty">
-      {{ t('panel.workflowViz.workflowListEmpty') }}
-    </div>
-    <div v-else class="mt-[18px] flex flex-col border-t border-hairline" data-testid="workflow-list-rows">
-      <Button
+    </EmptyState>
+    <EmptyState
+      v-else-if="oversize"
+      :icon="TriangleAlert"
+      :title="t('panel.workflowViz.workflowListOversize')"
+      :description="t('panel.workflowViz.workflowListOversizeHint')"
+      variant="page"
+      test-id="workflow-list-oversize"
+    />
+    <EmptyState
+      v-else-if="rows.length === 0"
+      :icon="Workflow"
+      :title="t('panel.workflowViz.workflowListEmpty')"
+      variant="page"
+      test-id="workflow-list-empty"
+    />
+    <div v-else class="mt-[20px] flex flex-col border-t border-hairline" data-testid="workflow-list-rows">
+      <ListRow
         v-for="row in rowViews"
         :key="row.runId"
-        variant="ghost"
-        class="ov-row min-h-14 w-full justify-start gap-[14px] rounded-none border-b border-hairline px-2 py-3 text-left font-normal normal-case hover:rounded-none"
         :data-status="row.status"
         :data-testid="`workflow-list-row-${row.runId}`"
-        @click="open(row.runId)"
+        :on-click="() => open(row.runId)"
       >
         <span class="flex min-w-0 flex-1 flex-col gap-1">
           <span class="flex min-w-0 items-center gap-2 text-[length:var(--text-sm)] font-semibold text-neutral-fg">
-            <span class="size-1.5 flex-none rounded-full" :class="row.dotClass" aria-hidden="true" />
+            <StatusDot :tone="row.dotTone" size="sm" />
             <span class="min-w-0 truncate">{{ row.scriptName }}</span>
             <span v-if="row.slug" class="font-mono text-[length:var(--text-xs)] font-normal text-neutral-mid">{{ row.slug }}</span>
           </span>
@@ -55,26 +73,32 @@
           </span>
         </span>
         <span class="flex flex-none items-center gap-[10px] font-mono text-[length:var(--text-xs)] text-neutral-mid">
-          <span
-            class="inline-flex items-center gap-[5px] rounded-full border py-px px-2 font-semibold"
-            :class="row.pillClass"
-            data-testid="workflow-list-row-status"
-          >{{ row.pillLabel }}</span>
+          <StatusPill
+            variant="badge"
+            :tone="row.pillTone"
+            dot
+            :label="row.pillLabel"
+            test-id="workflow-list-row-status"
+          />
           <span data-testid="workflow-list-row-elapsed">{{ row.elapsedText }}</span>
         </span>
-      </Button>
+      </ListRow>
     </div>
-  </div>
+  </ListPageScaffold>
 </template>
 
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { AlertCircle, Loader2, TriangleAlert, Workflow } from '@lucide/vue'
 import { WORKFLOW_RUN_OUTCOME_LABELS, type WorkflowRunRecord } from '@taiji/shared'
-import { Button } from '@/components/ui/button'
+import { EmptyState, StatusDot, StatusPill, type StatusPillTone } from '@taiji/ui'
+import ListPageScaffold from '@/components/panel/shared/ListPageScaffold.vue'
+import ListRow from '@/components/panel/shared/ListRow.vue'
+import { runDotTone } from '@/lib/status-tone'
 import { openWorkflowVizOverlay } from '../workflow-viz-overlay'
 import { useWorkflowStore, deriveWorkflowRunElapsedMs } from '@/stores/workflow'
-import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
+import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format' 
 
 /** running 行耗时展示 tick 周期（design G3：1s tick，仅挂载且有 running 行时活跃）。 */
 const RUNNING_TICK_INTERVAL_MS = 1000
@@ -129,12 +153,7 @@ onUnmounted(() => {
 
 // ── 行派生（状态点 / pill / 耗时——口径与实例页页头同源，本页纯映射）──────────────
 
-function rowDotClass(run: WorkflowRunRecord): string {
-  if (run.status === 'running') return 'bg-accent'
-  if (run.outcome === 'done') return 'bg-success'
-  if (run.outcome === 'failed') return 'bg-danger'
-  return 'bg-neutral-dim opacity-50'
-}
+
 
 function rowPillLabel(run: WorkflowRunRecord): string {
   if (run.status === 'running') return t('panel.workflowViz.runStatusRunning')
@@ -142,11 +161,11 @@ function rowPillLabel(run: WorkflowRunRecord): string {
   return run.outcome ? WORKFLOW_RUN_OUTCOME_LABELS[run.outcome] : t('panel.workflowViz.runStatusDone')
 }
 
-function rowPillClass(run: WorkflowRunRecord): string {
-  if (run.status === 'running') return 'border-accent bg-accent-soft text-accent'
-  if (run.outcome === 'done') return 'border-success bg-success-soft text-success'
-  if (run.outcome === 'failed') return 'border-danger bg-danger-soft text-danger'
-  return 'border-hairline text-neutral-mid'
+function rowPillTone(run: WorkflowRunRecord): StatusPillTone {
+  if (run.status === 'running') return 'accent'
+  if (run.outcome === 'done') return 'success'
+  if (run.outcome === 'failed') return 'danger'
+  return 'neutral'
 }
 
 function rowElapsed(run: WorkflowRunRecord): string {
@@ -163,9 +182,9 @@ const rowViews = computed(() =>
     status: run.status,
     instanceCount: run.agentCalls.length,
     startedAtText: run.startedAt !== '' ? new Date(run.startedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '—',
-    dotClass: rowDotClass(run),
+    dotTone: runDotTone(run.status, run.outcome),
     pillLabel: rowPillLabel(run),
-    pillClass: rowPillClass(run),
+    pillTone: rowPillTone(run),
     elapsedText: rowElapsed(run),
   })),
 )

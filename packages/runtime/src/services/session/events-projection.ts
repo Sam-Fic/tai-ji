@@ -1,18 +1,18 @@
 /**
- * 事件投影（event-push-channel：runtime 读侧实时性载体 = journal 写入方推送，
+ * 事件投影（event-push-channel：runtime 读侧实时性载体 = 运行日志写入方推送，
  * 文件只做恢复读——ADR-0122「活状态走订阅推送、存储只做恢复源」）。
  *
- * 双源单点合并（设计 w1-run-record-journal-authority §3.1 环节 B / §3.3 D6）：
+ * 双源单点合并（设计 w1-run-record-run-log-authority §3.1 环节 B / §3.3 D6）：
  * - entry 源：主 session 条目（v2 注册/终态两条小条目）——
  *   活跃会话经既有 get_entries 游标通道喂入（applyEntryBatch），冷会话经
  *   scanRecordFamilyEntriesFromSessionFile 流式扫描喂入（同一入口）；
- * - 事件源：record 事件文件（`<recordsDir>/<sa-id>.events`）与 run journal
- *   （`<root>/<sid>/workflow/runs/<runId>.record.jsonl`，[session-store-layout-
- *   inversion D2/D3] 分区键 = 当前 sid，后缀常量 RUN_EVENTS_SUFFIX 单源）
+ * - 事件源：record 事件文件（`<recordsDir>/<sa-id>.events`）与 workflow2 run log
+ *   （`<root>/<sid>/workflow/runs/<runId>.jsonl`，[session-store-layout-inversion
+ *   D2/D3] 分区键 = 当前 sid）
  *   ——两条喂入路径：
- *   ① 推送（实时路径）：journal 写入方（subagent-core，pi 扩展进程内）在落盘
- *      提交点经 select marker 通道推报告（SubagentJournalReport），经 event-adapter
- *      旁路 → journal-report-router → applyJournalReport 喂入。per 文件持两个水位
+ *   ① 推送（实时路径）：运行日志写入方（subagent-core，pi 扩展进程内）在落盘
+ *      提交点经 select marker 通道推报告（SubagentLogReport），经 event-adapter
+ *      旁路 → log-report-router → applyLogReport 喂入。per 文件持两个水位
  *      （字节偏移 = 补读起点、已折叠最大 seq = 去重判据——域 fold 的 seq 单调守卫
  *      构造性幂等）；报告内最小带 seq 事件 > 水位 + 1 = 缺口 → 以 readEventTail 从
  *      字节偏移本地补读到文件尾（拉取通道，ADR-0122 保留白名单「事件驱动的对账与
@@ -28,7 +28,7 @@
  *
  * 终局一致性（设计 §3.3 唯一显式丢失收敛点）：终态条目（entry 通道，独立于推送
  * 通道的第二通道）在场而事件 fold 缺终局事件行、且条目时点晚于 fold 末事件 ts =
- * 「fold 落后于条目通道」的确定性信号 → 触发一次该文件的 journal 补读（事件驱动
+ * 「fold 落后于条目通道」的确定性信号 → 触发一次该文件的运行日志补读（事件驱动
  * 拉取，非定时器、非推送补偿；同一条目时点只触发一次——attempted 水位防重复）。
  *
  * 仲裁规则（事件源胜出 / 窗外条目兜底）：同实体两源都有数据时 事件流 事件
@@ -50,15 +50,15 @@
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { PLAN_STATE_CUSTOM_TYPE, type SubagentJournalReport } from '@zhushanwen/extension-protocol'
-import type { SubagentRecord, WorkflowRunRecord } from '@taiji/shared'
+import { PLAN_STATE_CUSTOM_TYPE, type SubagentLogReport } from '@zhushanwen/extension-protocol'
+import type { Subagent, WorkflowRunRecord } from '@taiji/shared'
 import { isEnoent } from '../../utils/errors.js'
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
-  classifySubagentRecordEntryData, foldRecordEvents,
-  INITIAL_RECORD_EVENT_FOLD_STATE, parseRecordEventFileLine, isRecordEventHeaderLine, readEventTail, RECORD_EVENTS_SUFFIX,
-  type RecordEvent, type RecordEventFoldState,
-  type SubagentRecordRegisteredEntryData, type SubagentRecordSettledEntryData,
+  classifySubagentEntryData, foldSubagentEvents,
+  INITIAL_RECORD_EVENT_FOLD_STATE, parseSubagentEventFileLine, isSubagentEventHeaderLine, readEventTail, SUBAGENT_EVENTS_SUFFIX,
+  type SubagentEvent, type SubagentEventFoldState,
+  type SubagentRegisteredEntryData, type SubagentSettledEntryData,
 } from '@zhushanwen/subagent-core'
 // [B11① 托管态同源投影] run 域换源 workflow2：折叠原语 = 共享 reduce()/applyEvent（
 // subagent-core/workflow2 子路径——与托盘/浮层/session_read 全量共用同一折叠，禁第二套 fold）；
@@ -72,17 +72,17 @@ import {
 // [events-projection 拆分] run 行解析器（旧 .record.jsonl 读面）已随 E28 读臂拆除退役；
 // 新格式行解析器在 events-projection-run2-line.ts（本文件直接消费）。
 
-import { parseWorkflow2EventFileLine, isWorkflow2JournalFileName, runIdOfWorkflow2JournalFileName } from './events-projection-run2-line.js'
+import { parseWorkflow2EventFileLine, isWorkflow2RunLogFileName, runIdOfWorkflow2RunLogFileName } from './events-projection-run2-line.js'
 
 import { mergeWorkflowStepRecords } from './workflow-step-merge.js'
-// [subagent-observability u3 F4] lastRound wire 产出单点（独立模块——本文件行数上限顶满）。
+// [subagent-observability u3 F4] lastTurn wire 产出单点（独立模块——本文件行数上限顶满）。
 import { projectWorkflow2Run } from "./workflow-record-projection.js"
 // [U3 异步整建通道] 分片扫描生成器（entry 源分片节奏单源，见 session-file-extraction.ts）
 import { scanRecordFamilyInSegments } from './session-file-extraction.js'
 
-// ── run journal fold（[W2 D7] 单源删除）───────────────────────
+// ── run log fold（[W2 D7] 单源删除）───────────────────────
 //
-// run 域 journal fold 收敛到 core 原语：core run-events foldRunEventCheckpoint
+// run 域运行日志 fold 收敛到 core 原语：core run-events foldRunEventCheckpoint
 // 的产出（RunEventFoldCheckpoint = 状态机检查点 state/lastSeq + 投影骨架
 // created/asks/runSettled）即本投影的 run 骨架数据源——runtime 不再自建第二套
 // fold（词表/骨架语义随 core 单源演进，双实现漂移病因消灭）。tailer 增量批次
@@ -96,15 +96,15 @@ import { scanRecordFamilyInSegments } from './session-file-extraction.js'
 // 形态），不再重复形状校验。
 
 /** v2 条目族扫描结果（entry 源的 v2 半边；workflow 域半边已随 E28 读臂拆除退役——run
- * 域持久化收敛 workflow2 单文件 journal 后，workflow 条目不再有任何消费面）。 */
+ * 域持久化收敛 workflow2 单文件运行日志后，workflow 条目不再有任何消费面）。 */
 export interface V2EntryScan { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  subagentRegistered: Map<string, SubagentRecordRegisteredEntryData>
-  subagentSettled: Map<string, SubagentRecordSettledEntryData>
+  subagentRegistered: Map<string, SubagentRegisteredEntryData>
+  subagentSettled: Map<string, SubagentSettledEntryData>
 }
 
 /** [scanV2RecordEntries 拆分] subagent 域 v2 条目收编（classify 单源判 v/kind，id 键守卫归本层）。 */
 function scanSubagentV2Entry(data: unknown, result: V2EntryScan): void {
-  const classification = classifySubagentRecordEntryData(data)
+  const classification = classifySubagentEntryData(data)
   if (!classification.ok) return
   const v2 = classification.entry
   if (v2.kind === 'registered' && typeof v2.id === 'string') {
@@ -141,13 +141,13 @@ import { projectV2Subagent } from './events-projection-subagent-arbiter.js'
 export { projectV2Subagent } from './events-projection-subagent-arbiter.js'
 
 export interface EventProjectionSources { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  v2SubagentRegistered: Map<string, SubagentRecordRegisteredEntryData>
-  v2SubagentSettled: Map<string, SubagentRecordSettledEntryData>
+  v2SubagentRegistered: Map<string, SubagentRegisteredEntryData>
+  v2SubagentSettled: Map<string, SubagentSettledEntryData>
   /** record 事件文件 fold（sa-id → 当前态）。 */
-  recordFolds: Map<string, RecordEventFoldState>
-  /** [B11①] workflow2 journal fold（runId → 共享 reduce() 折叠产物聚合视图）。 */
+  recordFolds: Map<string, SubagentEventFoldState>
+  /** [B11①] workflow run log fold（runId → 共享 reduce() 折叠产物聚合视图）。 */
   runFolds: Map<string, Workflow2Run>
-  /** [B11①] run 首帧 ts（startedAt 投影源；聚合本体不携带 created ts，随首帧折叠另记）。 */
+  /** [B11①] run 首事件 ts（startedAt 投影源；聚合本体不携带 created ts，随首事件折叠另记）。 */
   runCreatedTs: Map<string, number>
 }
 
@@ -165,12 +165,12 @@ export function initialEventProjectionSources(): EventProjectionSources {
 /**
  * 双源单点合并（纯函数）：sources → 合并快照。
  *
- * - v2 subagent：事件 fold 的 record-created.rootSessionId === sessionId 才进
- *   投影（records 目录按 rootSessionId 分区——布局反转后每会话独立子目录，
- *   rootSessionId 是 record 域 session 归属权威）；v2 注册条目在 applyEntryBatch
- *   摄入侧按 rootSessionId 过滤（目录级隔离之外的防串会话双保险，保留）；终态条目
+ * - v2 subagent：事件 fold 的 subagent-created.mainSessionId === sessionId 才进
+ *   投影（records 目录按 mainSessionId 分区——布局反转后每会话独立子目录，
+ *   mainSessionId 是 record 域 session 归属权威）；v2 注册条目在 applyEntryBatch
+ *   摄入侧按 mainSessionId 过滤（目录级隔离之外的防串会话双保险，保留）；终态条目
  *   与 事件 fold 的会话归属分别信任 append-only 文件同源性（注册先行）与
- *   record-created.rootSessionId 合并侧过滤（终态条目不携 rootSessionId）；
+ *   subagent-created.mainSessionId 合并侧过滤（终态条目不携 mainSessionId）；
  * - v2 workflow：注册/终态条目在场（run 域定界）即投影，事件 fold 按同 runId
  *   合并（事件源胜出）；
  * - 步骤视图合并（W0 输入换源）：合并快照上跑 mergeWorkflowStepRecords 纯函数。
@@ -178,8 +178,8 @@ export function initialEventProjectionSources(): EventProjectionSources {
 export function mergeEventProjection(
   sources: EventProjectionSources,
   sessionId: string,
-  opts: { journalPathOf?: (runId: string) => string | undefined; skeletonOf?: (runId: string) => unknown } = {},
-): { subagents: Map<string, SubagentRecord>; workflows: Map<string, WorkflowRunRecord> } {
+  opts: { runLogPathOf?: (runId: string) => string | undefined; skeletonOf?: (runId: string) => unknown } = {},
+): { subagents: Map<string, Subagent>; workflows: Map<string, WorkflowRunRecord> } {
   const subagents = mergeSubagentHalf(sources, sessionId)
   const workflows = mergeWorkflowHalf(sources, opts)
 
@@ -198,16 +198,16 @@ export function mergeEventProjection(
 function mergeSubagentHalf(
   sources: EventProjectionSources,
   sessionId: string,
-): Map<string, SubagentRecord> {
-  const subagents = new Map<string, SubagentRecord>()
+): Map<string, Subagent> {
+  const subagents = new Map<string, Subagent>()
   const v2Ids = new Set<string>()
   for (const id of sources.v2SubagentRegistered.keys()) v2Ids.add(id)
   for (const id of sources.v2SubagentSettled.keys()) v2Ids.add(id)
   sources.recordFolds.forEach((fold, id) => { if (fold.identity !== undefined) v2Ids.add(id) })
   for (const id of v2Ids) {
     const fold = sources.recordFolds.get(id)
-    // 事件源的 session 归属过滤：fold 有身份但 rootSessionId 非本会话 → 排除
-    if (fold?.identity !== undefined && fold.identity.rootSessionId !== sessionId) {
+    // 事件源的 session 归属过滤：fold 有身份但 mainSessionId 非本会话 → 排除
+    if (fold?.identity !== undefined && fold.identity.mainSessionId !== sessionId) {
       continue
     }
     const record = projectV2Subagent(
@@ -226,12 +226,12 @@ function mergeSubagentHalf(
  * 折叠产物——workflow2 不写主会话 workflow-record 条目）；[裁决 2=A/E28 收口] 旧域
  * entry-only 降级兜底已随 workflow-record 条目扫描退役——旧 run 不再出现在 workflow
  * 列表（按 ID 显式触达报 legacy_format_unsupported，见 session-records 路由）。
- * journalPath 由调用方注入（stateFilePath 展示位）；skeletonOf 由投影实例记忆化注入
+ * runLogPath 由调用方注入（stateFilePath 展示位）；skeletonOf 由投影实例记忆化注入
  * （callSite 坐标回填——纯函数本体不持缓存）。
  */
 function mergeWorkflowHalf(
   sources: EventProjectionSources,
-  opts: { journalPathOf?: (runId: string) => string | undefined; skeletonOf?: (runId: string) => unknown } = {},
+  opts: { runLogPathOf?: (runId: string) => string | undefined; skeletonOf?: (runId: string) => unknown } = {},
 ): Map<string, WorkflowRunRecord> {
   const workflows = new Map<string, WorkflowRunRecord>()
   for (const runId of sources.runFolds.keys()) {
@@ -240,7 +240,7 @@ function mergeWorkflowHalf(
     const skeleton = opts.skeletonOf?.(runId)
     workflows.set(runId, projectWorkflow2Run(view, {
       createdTs: sources.runCreatedTs.get(runId),
-      journalPath: opts.journalPathOf?.(runId),
+      runLogPath: opts.runLogPathOf?.(runId),
       ...(isWorkflow2Skeleton(skeleton) ? { skeleton } : {}),
     }))
   }
@@ -261,9 +261,9 @@ function isWorkflow2Skeleton(value: unknown): value is import('@zhushanwen/subag
 
 // ── 有状态投影（推送喂入 + 冷读 + 单点合并）────────────────────
 
-function recordIdOfFilename(filename: string): string {
-  return filename.endsWith(RECORD_EVENTS_SUFFIX)
-    ? filename.slice(0, -RECORD_EVENTS_SUFFIX.length)
+function subagentIdOfFilename(filename: string): string {
+  return filename.endsWith(SUBAGENT_EVENTS_SUFFIX)
+    ? filename.slice(0, -SUBAGENT_EVENTS_SUFFIX.length)
     : filename
 }
 
@@ -280,17 +280,17 @@ function deleteStaleKeys<K>(map: Map<K, unknown>, stale: (key: K) => boolean): b
 }
 
 function runIdOfFilename(filename: string): string {
-  // [B11①] run 域换源 workflow2：文件 = `<runId>.jsonl`（调用方先用 isWorkflow2JournalFileName 过滤）。
-  return runIdOfWorkflow2JournalFileName(filename)
+  // [B11①] run 域换源 workflow2：文件 = `<runId>.jsonl`（调用方先用 isWorkflow2RunLogFileName 过滤）。
+  return runIdOfWorkflow2RunLogFileName(filename)
 }
 
 export interface SessionEventProjectionOptions { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  /** 本会话 id（record 域 rootSessionId 过滤的归属键）。 */
+  /** 本会话 id（record 域 mainSessionId 过滤的归属键）。 */
   sessionId: string
-  /** record 事件文件目录（`<root>/<sessionId>/subagents/records/`，推导源 = getSubagentRecordsDir / shared getSessionSubagentRecordsDir，rootSessionId 分区）；undefined = 无 事件源（entry-only 降级形态）。 */
+  /** record 事件文件目录（`<root>/<sessionId>/subagents/records/`，推导源 = getSubagentRecordsDir / shared getSessionSubagentRecordsDir，mainSessionId 分区）；undefined = 无 事件源（entry-only 降级形态）。 */
   recordsDir: string | undefined
-  /** run journal 目录（`<root>/<sessionId>/workflow/runs/`，推导源 = resolvePiWorkflowRunsDir / shared getSessionWorkflowRunsDir）；undefined = 无 事件源。[B11①] 只解析新格式 `<runId>.jsonl`，旧 `.record.jsonl` 一刀切排除（裁决 2=A）。 */
-  runJournalDir: string | undefined
+  /** run log 目录（`<root>/<sessionId>/workflow/runs/`，推导源 = resolvePiWorkflowRunsDir / shared getSessionWorkflowRunsDir）；undefined = 无 事件源。[B11①] 只解析新格式 `<runId>.jsonl`，旧 `.record.jsonl` 一刀切排除（裁决 2=A）。 */
+  runLogDir: string | undefined
   /** 投影变更回调（事件源驱动的发布腿；entry 批路径由调用方统一发布，本回调被抑制）。 */
   onProjectionChange: () => void
 }
@@ -304,19 +304,19 @@ export interface SessionEventProjectionOptions { // oe-exempt:20260929:framework
  * （会话 meta 不可得，如 pi 延迟写入窗口）→ 无事件源的 entry-only 降级投影，
  * 行为退化为 entry 通道单源。
  *
- * 推送喂入（applyJournalReport）的水位与去重（设计 §3.3）：per 文件持两个水位
+ * 推送喂入（applyLogReport）的水位与去重（设计 §3.3）：per 文件持两个水位
  * ——字节偏移（只经实际文件读取推进 = 补读起点）+ 域 fold 内置的 seq 单调守卫
  * （已折叠最大 seq = 去重判据）。报告只携带事件本体，重复投递构造性幂等。
  */
 export class SessionEventProjection {
   readonly sources: EventProjectionSources = initialEventProjectionSources()
   /** 合并快照（每次重算整体替换；读请求唯一数据源）。 */
-  subagents: Map<string, SubagentRecord> = new Map()
+  subagents: Map<string, Subagent> = new Map()
   workflows: Map<string, WorkflowRunRecord> = new Map()
 
   private readonly sessionId: string
   private recordsDir: string | undefined
-  private runJournalDir: string | undefined
+  private runLogDir: string | undefined
   private readonly onProjectionChange: () => void
   private disposed = false
   /** entry 批应用期间的回调抑制（发布归调用方统一执行）。 */
@@ -343,7 +343,7 @@ export class SessionEventProjection {
   constructor(opts: SessionEventProjectionOptions) {
     this.sessionId = opts.sessionId
     this.recordsDir = opts.recordsDir
-    this.runJournalDir = opts.runJournalDir
+    this.runLogDir = opts.runLogDir
     this.onProjectionChange = opts.onProjectionChange
   }
 
@@ -383,9 +383,9 @@ export class SessionEventProjection {
    * entry 批应用（v2 条目分类 → 源持有态；fullRebuild = 游标全量重拉，entry 源
    * 整体重置为新基线，事件源不动——事件流 是事实源，不随 entry 游标自愈重置）。
    *
-   * v2 注册条目按 rootSessionId 定界摄入（records 目录按 rootSessionId 分区——
+   * v2 注册条目按 mainSessionId 定界摄入（records 目录按 mainSessionId 分区——
    * 布局反转后每会话独立子目录，注册条目是本会话实体登记簿；摄入过滤保留为
-   * 防串会话双保险）；终态条目/快照不携 rootSessionId，信任 append-only 文件
+   * 防串会话双保险）；终态条目/快照不携 mainSessionId，信任 append-only 文件
    * 归属（同文件内注册先行）。
    */
   applyEntryBatch(entries: readonly unknown[], opts?: { fullRebuild?: boolean }): void {
@@ -399,7 +399,7 @@ export class SessionEventProjection {
       }
       const v2 = scanV2RecordEntries(entries)
       v2.subagentRegistered.forEach((reg, id) => {
-        if (reg.rootSessionId === this.sessionId) this.sources.v2SubagentRegistered.set(id, reg)
+        if (reg.mainSessionId === this.sessionId) this.sources.v2SubagentRegistered.set(id, reg)
       })
       v2.subagentSettled.forEach((s, id) => this.sources.v2SubagentSettled.set(id, s))
       this.recompute()
@@ -411,7 +411,7 @@ export class SessionEventProjection {
   /**
    * 事件源冷启动 / 手动收敛入口（幂等）：全目录扫读（首次 = 从 0 全量冷读，此后
    * 从各文件字节偏移续读）。推送通道断连（pi 进程死亡 → 重开 session）后的收敛
-   * 路径——journal 是磁盘上的事实源，冷读即恢复读。
+   * 路径——运行日志是磁盘上的事实源，冷读即恢复读。
    *
    * [U1-lite] 冷读全程批加载（beginBatch/endBatch）：批内逐文件 fold 的发布被抑制，
    * 批末一次补发——冷读期推送量 O(N) → O(1)。
@@ -454,11 +454,11 @@ export class SessionEventProjection {
 
   /** 事件源是否已完整接线（两域目录均非 undefined）——降级投影升级腿的判定面。
    *  [session-store-layout-inversion 回归修复] recordsDir 换根后不依赖 meta（无条件
-   *  注入），降级投影唯一缺席域 = runJournalDir（meta 缺席窗口）；原「任一目录非
+   *  注入），降级投影唯一缺席域 = runLogDir（meta 缺席窗口）；原「任一目录非
    *  undefined」判据在此形态下恒真 → 升级腿恒早退，run 域 fold 通道终身死亡（即
    *  降级闩死修复要防的形态）。判据收紧为两域齐备，缺席域由升级腿补接线。 */
   hasEventSources(): boolean {
-    return this.recordsDir !== undefined && this.runJournalDir !== undefined
+    return this.recordsDir !== undefined && this.runLogDir !== undefined
   }
 
   /**
@@ -466,10 +466,10 @@ export class SessionEventProjection {
    * 建出的 entry-only 降级投影，meta 可得后由升级腿补目录并重跑 attach 冷读（seq
    * 守卫去重，entry 批与 fold 状态原位保留）；已接线 = 零成本早退。
    */
-  attachEventSources(dirs: { recordsDir?: string; runJournalDir?: string }): void {
+  attachEventSources(dirs: { recordsDir?: string; runLogDir?: string }): void {
     if (this.disposed) return
     if (this.recordsDir === undefined) this.recordsDir = dirs.recordsDir
-    if (this.runJournalDir === undefined) this.runJournalDir = dirs.runJournalDir
+    if (this.runLogDir === undefined) this.runLogDir = dirs.runLogDir
     this.attach()
   }
 
@@ -478,7 +478,7 @@ export class SessionEventProjection {
   }
 
   /**
-   * 推送喂入入口（event-push-channel 实时路径）：journal 写入方经 marker 通道推
+   * 推送喂入入口（event-push-channel 实时路径）：运行日志写入方经 marker 通道推
    * 报告 → 本方法。流程（设计 §3.3）：
    * 1. 报告事件经域行解析器校验（与文件冷读同一解析器——喂入源换轨后判定面单源，
    *    坏事件跳过不炸投影）；
@@ -489,13 +489,13 @@ export class SessionEventProjection {
    * 返回是否应用（供 adapter 生效回执判定）：事件源目录缺席（entry-only 降级）=
    * 无法应用 → false（不 ack，写侧失败折叠）。
    */
-  applyJournalReport(report: SubagentJournalReport): boolean {
+  applyLogReport(report: SubagentLogReport): boolean {
     if (this.disposed) return false
     const domain = report.domain
     const id = report.fileKey
-    if ((domain === 'record' ? this.recordsDir : this.runJournalDir) === undefined) return false
-    const events = this.validateReportEvents<RecordEvent | Workflow2Event>(report, domain === 'record' ? parseRecordEventFileLine : parseWorkflow2EventFileLine)
-    if (events.length === 0) return true // 坏事件帧：消费但零应用（写侧已获 ack，无丢失面）
+    if ((domain === 'record' ? this.recordsDir : this.runLogDir) === undefined) return false
+    const events = this.validateReportEvents<SubagentEvent | Workflow2Event>(report, domain === 'record' ? parseSubagentEventFileLine : parseWorkflow2EventFileLine)
+    if (events.length === 0) return true // 坏事件：消费但零应用（写侧已获 ack，无丢失面）
     // 缺口判定（无 seq 事件不参与——报告全为无 seq 存量行时直接 fold，状态机幂等）
     const seqs = events.map((e) => (e as { seq?: unknown }).seq).filter((s): s is number => typeof s === 'number')
     const watermark = domain === 'record' ? (this.sources.recordFolds.get(id)?.lastSeq ?? 0) : (this.sources.runFolds.get(id)?.seq ?? 0)
@@ -519,7 +519,7 @@ export class SessionEventProjection {
 
   /** 报告事件逐条过域行解析器（JSON.stringify 后与文件行走同一解析——判定面单源）。 */
   private validateReportEvents<T>(
-    report: SubagentJournalReport,
+    report: SubagentLogReport,
     parseLine: (line: string) => T | undefined,
   ): T[] {
     const events: T[] = []
@@ -530,7 +530,7 @@ export class SessionEventProjection {
       else events.push(parsed)
     }
     if (skipped > 0) {
-      console.warn(`[events-projection] journal report skipped ${skipped} invalid events: ${report.domain}/${report.fileKey}`)
+      console.warn(`[events-projection] run log report skipped ${skipped} invalid events: ${report.domain}/${report.fileKey}`)
     }
     return events
   }
@@ -539,30 +539,30 @@ export class SessionEventProjection {
    *  注意：该缺省只服务首建冷读，查询核对的反向分支（删档判定）不沿用此形态——
    *  分通道语义见 reconcileDomain。 */
   private coldReadDomain(domain: 'record' | 'run'): void {
-    const dir = domain === 'record' ? this.recordsDir : this.runJournalDir
+    const dir = domain === 'record' ? this.recordsDir : this.runLogDir
     if (dir === undefined || this.disposed) return
     const accept = domain === 'record'
-      ? (name: string): boolean => name.endsWith(RECORD_EVENTS_SUFFIX)
-      : isWorkflow2JournalFileName
+      ? (name: string): boolean => name.endsWith(SUBAGENT_EVENTS_SUFFIX)
+      : isWorkflow2RunLogFileName
     let entries: string[]
     try {
       entries = readdirSync(dir)
     } catch {
-      return // 目录未创建（尚无任何 journal）——推送到达时按缺口补读路径冷起
+      return // 目录未创建（尚无任何运行日志）——推送到达时按缺口补读路径冷起
     }
     for (const name of entries) {
       if (!accept(name)) continue
-      this.readFromOffset(domain, domain === 'record' ? recordIdOfFilename(name) : runIdOfFilename(name))
+      this.readFromOffset(domain, domain === 'record' ? subagentIdOfFilename(name) : runIdOfFilename(name))
     }
   }
 
   /** reconcileDomain 的单域实现半边（正向逐文件 size/游标比对 + 反向删档分支，见 reconcileEventSources）。 */
   private reconcileDomain(domain: 'record' | 'run'): void {
-    const dir = domain === 'record' ? this.recordsDir : this.runJournalDir
+    const dir = domain === 'record' ? this.recordsDir : this.runLogDir
     if (dir === undefined || this.disposed) return
     const accept = domain === 'record'
-      ? (name: string): boolean => name.endsWith(RECORD_EVENTS_SUFFIX)
-      : isWorkflow2JournalFileName
+      ? (name: string): boolean => name.endsWith(SUBAGENT_EVENTS_SUFFIX)
+      : isWorkflow2RunLogFileName
     let names: string[]
     try {
       names = readdirSync(dir)
@@ -583,7 +583,7 @@ export class SessionEventProjection {
     const seen = new Set<string>()
     for (const name of names) {
       if (!accept(name)) continue
-      const id = domain === 'record' ? recordIdOfFilename(name) : runIdOfFilename(name)
+      const id = domain === 'record' ? subagentIdOfFilename(name) : runIdOfFilename(name)
       seen.add(id)
       if (offsets.has(id)) {
         let size: number
@@ -637,14 +637,14 @@ export class SessionEventProjection {
    * 重置——重复行去重归域 fold。
    */
   private readFromOffset(domain: 'record' | 'run', id: string): void {
-    const dir = domain === 'record' ? this.recordsDir : this.runJournalDir
+    const dir = domain === 'record' ? this.recordsDir : this.runLogDir
     if (dir === undefined || this.disposed) return
     const filePath = domain === 'record'
-      ? join(dir, id + RECORD_EVENTS_SUFFIX)
+      ? join(dir, id + SUBAGENT_EVENTS_SUFFIX)
       : join(dir, id + '.jsonl')
     const offsets = domain === 'record' ? this.recordOffsets : this.runOffsets
     const chunk = domain === 'record'
-      ? readEventTail(filePath, offsets.get(id) ?? 0, parseRecordEventFileLine, isRecordEventHeaderLine)
+      ? readEventTail(filePath, offsets.get(id) ?? 0, parseSubagentEventFileLine, isSubagentEventHeaderLine)
       : readEventTail(filePath, offsets.get(id) ?? 0, parseWorkflow2EventFileLine)
     offsets.set(id, chunk.nextOffset)
     // 截断/重建：fold 全量重放（域 fold seq 守卫下不重建也幂等——重建走保守路径）
@@ -663,10 +663,10 @@ export class SessionEventProjection {
     if (chunk.events.length > 0) this.applyEvents(domain, id, chunk.events)
   }
 
-  private applyRecordEvents(id: string, events: readonly RecordEvent[]): void {
+  private applySubagentEvents(id: string, events: readonly SubagentEvent[]): void {
     if (this.disposed || events.length === 0) return
     const current = this.sources.recordFolds.get(id) ?? INITIAL_RECORD_EVENT_FOLD_STATE
-    this.sources.recordFolds.set(id, foldRecordEvents([...events], current))
+    this.sources.recordFolds.set(id, foldSubagentEvents([...events], current))
     this.advanceLastEventTs(this.recordLastEventTs, id, events)
     this.recompute()
     this.fireChange()
@@ -675,20 +675,20 @@ export class SessionEventProjection {
   private applyRunEvents(id: string, events: readonly Workflow2Event[]): void {
     if (this.disposed || events.length === 0) return
     // [B11①] fold 单源：共享 reduce() 的增量应用（applyEvent——折叠读侧与引擎写侧、
-    // 托盘/浮层/session_read 全量同源；seq 守卫 + 状态机拒止归 core 单点）。坏帧出声
+    // 托盘/浮层/session_read 全量同源；seq 守卫 + 状态机拒止归 core 单点）。坏事件出声
     // （warn）后停在最近一致态；截断重建走 truncated 清 fold 全量重放。
     let current = this.sources.runFolds.get(id)
     let broken = false
     for (const event of events) {
       // 重复投递幂等（协议：重复推送由 seq 单调守卫构造性去重）——seq ≤ 已折叠水位的事件
-      // 直接跳过（不进共享 reduce：严格 +1 校验对重放帧抛 JournalCorruptedError）。
+      // 直接跳过（不进共享 reduce：严格 +1 校验对重放事件抛 RunLogCorruptedError）。
       if (current !== undefined && event.seq <= current.seq) continue
       try {
         current = applyWorkflow2Event(current, event)
       } catch (err) {
         broken = true
         console.warn(
-          `[events-projection] run journal fold stopped at a broken frame (runId=${id}, lastSeq=${current?.seq ?? 0}): ` +
+          `[events-projection] run log fold stopped at a broken frame (runId=${id}, lastSeq=${current?.seq ?? 0}): ` +
           `${err instanceof Error ? err.message : String(err)}`,
         )
         break
@@ -702,8 +702,8 @@ export class SessionEventProjection {
     this.fireChange()
   }
 
-  private applyEvents(domain: 'record' | 'run', id: string, events: readonly (RecordEvent | Workflow2Event)[]): void {
-    if (domain === 'record') this.applyRecordEvents(id, events as readonly RecordEvent[])
+  private applyEvents(domain: 'record' | 'run', id: string, events: readonly (SubagentEvent | Workflow2Event)[]): void {
+    if (domain === 'record') this.applySubagentEvents(id, events as readonly SubagentEvent[])
     else this.applyRunEvents(id, events as readonly Workflow2Event[])
   }
 
@@ -722,12 +722,12 @@ export class SessionEventProjection {
    * 终局条目补读触发（设计 §3.3 终局一致性，D6）：终态条目（entry 通道）在场而
    * 事件 fold 缺终局事件行、且条目时点晚于 fold 末事件 ts → 触发一次该文件补读。
    * 判定单点 = recompute（entry 源与事件源两半都在场后才有意义）；同一条目时点
-   * 只触发一次（attempted 水位——补读后条件仍在 = journal 确实无后续事件，防读循环）。
-   * （run 域半边已随 E28 workflow-record 条目扫描退役——workflow2 run 的终局帧由
-   * journal tailer 直接消费，无 entry 通道兜底语义。）
+   * 只触发一次（attempted 水位——补读后条件仍在 = 运行日志确实无后续事件，防读循环）。
+   * （run 域半边已随 E28 workflow-record 条目扫描退役——workflow2 run 的终局事件由
+   * 运行日志 tailer 直接消费，无 entry 通道兜底语义。）
    */
   private checkFinalEntryCatchup(): void {
-    // record 域：终态条目在场而 fold 缺 record-settled 帧（record 域同构判据）
+    // record 域：终态条目在场而 fold 缺 subagent-settled 事件（record 域同构判据）
     this.sources.v2SubagentSettled.forEach((entry, id) => {
       const fold = this.sources.recordFolds.get(id)
       if (fold === undefined || this.recordsDir === undefined) return
@@ -739,11 +739,11 @@ export class SessionEventProjection {
   }
 
   /** 单点合并重算（合并快照整体替换）+ 终局条目补读判定（两源都在场后判定）。
-   * [B11①] 注入 journalPath 与骨架记忆化解析（callSite 坐标回填的数据源；骨架来自
-   * 聚合首帧 scriptSource —— parseCallSiteSkeleton 共享解析，逐 runId 缓存）。 */
+   * [B11①] 注入 runLogPath 与骨架记忆化解析（callSite 坐标回填的数据源；骨架来自
+   * 聚合首事件 scriptSource —— parseCallSiteSkeleton 共享解析，逐 runId 缓存）。 */
   private recompute(): void {
     const merged = mergeEventProjection(this.sources, this.sessionId, {
-      journalPathOf: (runId) => this.runJournalDir === undefined ? undefined : join(this.runJournalDir, `${runId}.jsonl`),
+      runLogPathOf: (runId) => this.runLogDir === undefined ? undefined : join(this.runLogDir, `${runId}.jsonl`),
       skeletonOf: (runId) => this.skeletonMemoOf(runId),
     })
     this.subagents = merged.subagents
@@ -751,7 +751,7 @@ export class SessionEventProjection {
     this.checkFinalEntryCatchup()
   }
 
-  /** 骨架记忆化（runId → CallSiteSkeleton；源 = 聚合首帧 scriptSource，不可变快照
+  /** 骨架记忆化（runId → CallSiteSkeleton；源 = 聚合首事件 scriptSource，不可变快照
    * 恒定重算结果一致）。纯展示增强：解析失败 parsed:false 原样透传（零否决权），
    * 不阻断投影。 */
   private skeletonMemoOf(runId: string): unknown {
@@ -804,7 +804,7 @@ export class SessionEventProjection {
   static buildInSegments(opts: {
     sessionId: string
     recordsDir?: string
-    runJournalDir?: string
+    runLogDir?: string
     /** 主会话文件路径（entry 源冷读素材；缺省 = meta 缺席降级形态，entry-only 构建） */
     sessionFilePath?: string
     segmentBudgetBytes: number
@@ -814,7 +814,7 @@ export class SessionEventProjection {
     const projection = new SessionEventProjection({
       sessionId: opts.sessionId,
       recordsDir: opts.recordsDir,
-      runJournalDir: opts.runJournalDir,
+      runLogDir: opts.runLogDir,
       onProjectionChange: opts.onProjectionChange,
     })
     const promise = (async (): Promise<{ projection: SessionEventProjection; entryOffset: number | null; planEntries: unknown[] }> => {

@@ -125,17 +125,17 @@ export {
   registerZcodeEngine,
 } from "./execution/engine/d8-compat.ts";
 
-// journal 落盘事件出口（event-push-channel W-P1）：run/record 两域落盘提交点经
-// notifyJournalAppended 推给壳层 reporter（setJournalAppendListener 注册）——
+// 运行日志落盘事件出口（event-push-channel W-P1）：run/子代理两域落盘提交点经
+// notifyLogAppended 推给壳层 reporter（setLogAppendListener 注册）——
 // 壳层经 select marker 通道带回执推送 runtime，派生视图改推送喂入（watch 族退役）。
 export {
-  setJournalAppendListener,
-  notifyJournalAppended,
-} from "./execution/persistence/journal-notify.ts";
+  setLogAppendListener,
+  notifyLogAppended,
+} from "./execution/persistence/log-notify.ts";
 // W3 后内核宿主 = engine/host（在途推送迁移点 = Continuation 回合在途翻边与
 // EngineClient 反向通道镜像桥接），模块本体不经 engines/pi。
 // killRecordChildWithEscalation 为
-// 单 record 子进程终止的镜像记录入口（[W3] 实际终止在引擎进程内经协议承载）。
+// 单子代理子进程终止的镜像记录入口（[W3] 实际终止在引擎进程内经协议承载）。
 //（maxTurnsToWatchdogMs 弱活保留项已随时间机制清理删除——引擎侧与探针均无消费。）
 export {
   killRecordChildWithEscalation,
@@ -161,20 +161,20 @@ export {
 // 子入口（D9：每条子入口 bundle 多一份 host-services 副本）。
 // 模型引用串解析单点（runtime / 壳侧消费）：字符串只在入口解析一次，内部传结构体。
 export { isModelRef, parseModelSelector, type ParsedModelSelector } from "./shared/model-ref.ts";
-// 模型翻译表反向查表（runtime 显示侧消费——record 盖章 ref 翻回 pi 词汇；正向面
+// 模型翻译表反向查表（runtime 显示侧消费——子代理盖章 ref 翻回 pi 词汇；正向面
 // translateModelRef 经 EnginePort/RemoteEngine 承载，不经 barrel）。
 export { translateByTableReverse } from "./execution/engine/client/manifest-lookup.ts";
 export { parseEngineHandle } from "./execution/engine/common/session-view-types.ts";
 export { readSubagentHistoryMessages } from "./execution/engine/common/session-view-service.ts";
 // 引擎路由身份域裁决单点（runtime 读链同源消费——本地副本会让「有锚无 engine」的
-// 损坏 record 在 runtime 侧先被当成 pi，core 侧检查永不触达）。
+// 损坏子代理在 runtime 侧先被当成 pi，core 侧检查永不触达）。
 export {
   hasNativeEngineAnchor,
   RecordEngineIdentityError,
   resolveEngineRouteId,
 } from "./execution/engine/common/session-view-service.ts";
 // [W8] registerNativeSessionReader：runtime 成为协议客户端的①级接入点——宿主把
-// 「协议 read」注册为引擎原生 reader，core 三级降级链（①协议 read → ②journal →
+// 「协议 read」注册为引擎原生 reader，core 三级降级链（①协议 read → ②运行日志 →
 // ③outcome）自动编排（含派生视图），宿主零派生视图代码。壳消费 = runtime
 // subagent-engine-history 的协议 reader 注册。
 export { registerNativeSessionReader } from "./execution/engine/common/session-view-service.ts";
@@ -182,16 +182,16 @@ export { registerNativeSessionReader } from "./execution/engine/common/session-v
 // ── 执行域（execution/）──────────────────────────────────────
 // types.ts 领域类型族：record / 响应 / 列表项等 subagent 域公共契约（壳消费最高频面，
 // tool 面 / interface 渲染层 / bg-notify 共同消费）。CLOSED_REASONS / DEFAULT_AGENT_NAME
-// 为值常量，ResurrectDeniedError 为错误类（值 + 类型双形态）。
-// stopReason 词表族（NEW_STOP_REASONS 中断+重开 4 值 / ROUND_TERMINAL_STOP_REASONS
+// 为值常量，ReopenDeniedError 为错误类（值 + 类型双形态）。
+// stopReason 词表族（NEW_STOP_REASONS 中断+重开 4 值 / TURN_TERMINAL_STOP_REASONS
 // 引擎原值 3 值 / STOP_REASONS 16 值全集——另有 LEGACY_INFERRED_STOP_REASONS 迁移期
-// 旧值 2 值未导出）单源在 execution/domain/record-types.ts——runtime workflow-step-merge
+// 旧值 2 值未导出）单源在 execution/domain/subagent-types.ts——runtime workflow-step-merge
 // 的步骤状态映射按词表判定（消费方引用常量，勿手抄字面量清单）。
-export { CLOSED_REASONS, NEW_STOP_REASONS, ROUND_TERMINAL_STOP_REASONS, STOP_REASONS, ResurrectDeniedError } from "./execution/domain/record-types.ts";
-export { DEFAULT_AGENT_NAME } from "./execution/domain/record-model.ts";
-export type { AgentEventLogEntry, BgResponse, CancelResponse, CloseResponse, DisplayItem, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentRecordView, SubagentToolResult } from "./execution/assembly/types.ts";
-export type { SubagentClosedReason, ExecutionMode, SubagentOutcome, SubagentExecutionStatus, ExternalState } from "./execution/domain/record-types.ts";
-export type { SubagentSession, ModelOverride } from "./execution/domain/record-model.ts";
+export { CLOSED_REASONS, NEW_STOP_REASONS, TURN_TERMINAL_STOP_REASONS, STOP_REASONS, ReopenDeniedError } from "./execution/domain/subagent-types.ts";
+export { DEFAULT_AGENT_NAME } from "./execution/domain/subagent-model.ts";
+export type { AgentEventLogEntry, BgResponse, CancelResponse, CloseResponse, DisplayItem, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentView, SubagentToolResult } from "./execution/assembly/types.ts";
+export type { SubagentClosedReason, TurnOutcome, SubagentStatus, SubagentProjectedOutcome, SubagentReopenGeneration } from "./execution/domain/subagent-types.ts";
+export type { SubagentState, ModelOverride } from "./execution/domain/subagent-model.ts";
 // [subagent-model-switch U6] setModel 编排应答契约 type-only 导出：/subagent-model 命令
 // handler（extension 壳）消费——壳生产消费纪律禁止深路径 import；type-only 编译期擦除，
 // 零运行时情形。形状 SSOT 仍在 service/model-switch.ts。
@@ -212,8 +212,8 @@ export type {
   RunSwitchMemberState,
 } from "./execution/assembly/types.ts";
 
-// execution-record 派生视图函数族：record → 渲染态派生视图（outcome / elapsed / tool
-// calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentRecordView 派生视图族）。
+// subagent-execution 派生视图函数族：record → 渲染态派生视图（outcome / elapsed / tool
+// calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentView 派生视图族）。
 // rebuildResult = 结果重建单点（D5：全部执行文本按序拼接，settled entry result 同源）。
 export {
   computeElapsedSeconds,
@@ -222,7 +222,7 @@ export {
   getFullText,
   projectSettlementOutcome,
   rebuildResult,
-} from "./execution/persistence/execution-record.ts";
+} from "./execution/persistence/subagent-execution.ts";
 
 // SubagentService 聚合范围 + 进程单例访问器（post-convergence D8）：访问器经
 // globalThis[Symbol.for] slot 防 jiti 多实例分裂，/resume /fork 复用既有实例
@@ -241,8 +241,8 @@ export {
   type SubagentServiceInit,
 } from "./execution/service/service-bootstrap.ts";
 // notifyGateAllowsDelivery：[U5/K11] 回合完成回注的投递门——放弃回合标记命中阻断
-// （收尾回合构造性豁免——close 收尾写入 journal 记录挂在通知送达之后且不置标记；
-// 跨世代重复帧由 notifyId 投递日志判重承接），判据源已从旧「closedReason 形态枚举」
+// （收尾回合构造性豁免——close 收尾写入运行日志记录挂在通知送达之后且不置标记；
+// 跨世代重复事件由 notifyId 投递日志判重承接），判据源已从旧「closedReason 形态枚举」
 // 切换为「放弃标记」单维——
 // 投递内核与壳侧 notify 链的共同语义锚点（execution 生产域消费，A2a/U5）。
 export { notifyGateAllowsDelivery } from "./execution/subagent-service.ts";
@@ -302,6 +302,10 @@ export {
   getScopedModelsPath,
 } from "./execution/assembly/scoped-models.ts";
 
+// 派发模型档位读侧（model-tiers，E8）：runtime 读回与 pi 侧注入/解析共用的三态读
+// 单源（文件系统断言归探针；快照/展开状态归 ModelConfigService，见下方导出）。
+export { readEffectiveModelTiers } from "./execution/assembly/model-tiers.ts";
+
 // identity 重建常量与类型：session_start identity custom entry 的写入侧契约。
 export {
   IDENTITY_CUSTOM_TYPE,
@@ -324,9 +328,9 @@ export {
   type GlobalConfigReadResult,
 } from "./execution/assembly/config.ts";
 export {
-  cleanupExpiredEngineJournals,
-  startEngineJournalGcTimer,
-} from "./execution/persistence/engine-journal-gc.ts";
+  cleanupEngineArtifacts,
+  startEngineArtifactGcTimer,
+} from "./execution/persistence/engine-artifact-gc.ts";
 export { createUiRequestHandlerForMode } from "./execution/ui/ui-request-handler-factory.ts";
 export { WorktreeManager } from "./execution/worktree/worktree-manager.ts";
 export {
@@ -336,47 +340,47 @@ export {
 } from "./execution/worktree/worktree-capability.ts";
 export { SubprocessAgentRunner } from "./execution/assembly/subprocess-agent-runner.ts";
 
-// record 存储侧：SubagentRecordStore 类（ChangeListener / RecordStorePi / INDEX_FILENAME
+// 子代理存储侧：SubagentStore 类（ChangeListener / RecordStorePi / INDEX_FILENAME
 // 已随 2026-09-13 barrel 收窄出公共范围——前两者为定义文件内部类型闭包、后者仅
 // bench/测试深路径消费）；StatusFilter 为状态查询路径的类型闭包
 //（@experimental U10 / D6：lookupRecordAnyState 全态查询等签名直接引用）。
 export {
-  SubagentRecordStore,
+  SubagentStore,
   type StatusFilter,
-} from "./execution/persistence/record-store.ts";
+} from "./execution/persistence/subagent-store.ts";
 
-// record 落盘 entry 契约（登记 §3.3 后 = v2 注册/终态两条小条目；v1 全量快照写点随
+// 子代理落盘 entry 契约（登记 §3.3 后 = v2 注册/终态两条小条目；v1 全量快照写点随
 // 兼容层删除——写侧自定义条目构造入口见下方 v2 条目契约行段）。
-export { SUBAGENT_RECORD_CUSTOM_TYPE } from "./execution/persistence/record-entry.ts";
+export { SUBAGENT_RECORD_CUSTOM_TYPE } from "./execution/persistence/subagent-entry.ts";
 
 // ── W1 [D1/D3/D6]：介质归位契约与 tail 原语（U0 新增行段——既有行零改动，
 // cap 族导出行的删改归 U7）。两族 v2 条目契约（版本常量/classify）+
-// record 事件 journal 读写原语（append 单调分配 seq / scan 宽容解析）+
+// 子代理事件运行日志读写原语（append 单调分配 seq / scan 宽容解析）+
 // 域无关 tail 读取器（offset 续读 / 完整行边界 / 坏行宽容 / watch 目录 +
-// 周期复查）。生产消费方（U1 壳写侧 / U2a record 写侧 / U3 runtime 读侧 /
+// 周期复查）。生产消费方（U1 壳写侧 / U2a 子代理写侧 / U3 runtime 读侧 /
 // U5 清理）一律经 barrel 消费。
 export {
   SUBAGENT_RECORD_ENTRY_VERSION,
-  classifySubagentRecordEntryData,
-  type SubagentRecordRegisteredEntryData,
-  type SubagentRecordSettledEntryData,
-} from "./execution/persistence/record-entry.ts";
+  classifySubagentEntryData,
+  type SubagentRegisteredEntryData,
+  type SubagentSettledEntryData,
+} from "./execution/persistence/subagent-entry.ts";
 export {
-  createRecordEventStream,
-  foldRecordEvents,
+  createSubagentEventStream,
+  foldSubagentEvents,
   INITIAL_RECORD_EVENT_FOLD_STATE,
-  parseRecordEventFileLine,
-  isRecordEventHeaderLine,
-  recordEventsPath,
-  RECORD_EVENTS_SUFFIX,
-  type RecordCreatedEvent,
-  type RecordEventStream,
-  type RecordEvent,
-  type RecordEventInput,
-  type RecordEventFoldState,
-  type RecordSettledEvent,
-  applyRecordEvent,
-} from "./execution/persistence/record-events.ts";
+  parseSubagentEventFileLine,
+  isSubagentEventHeaderLine,
+  subagentEventsPath,
+  SUBAGENT_EVENTS_SUFFIX,
+  type SubagentCreatedEvent,
+  type SubagentEventStream,
+  type SubagentEvent,
+  type SubagentEventInput,
+  type SubagentEventFoldState,
+  type SubagentSettledEvent,
+  applySubagentEvent,
+} from "./execution/persistence/subagent-events.ts";
 // [unified-delivery-semantics 波 7 前置] spawn 链角色标记 sidecar 写点（.agent.json，
 // spawnSource/parentAgentSessionId 推导视图的数据源）与 sessionId 解析纯函数。
 export {
@@ -385,15 +389,15 @@ export {
   writeSubagentRoleBinding,
 } from "./execution/persistence/agent-binding-sidecar.ts";
 // [unified-delivery-semantics D2] status 缓存投影的唯一读入口与一致性核对
-// （派生值本体 = RecordEventFoldState.status，applyRecordEvent 是唯一写者）。
+// （派生值本体 = SubagentEventFoldState.status，applySubagentEvent 是唯一写者）。
 export {
   assertStatusProjection,
   checkSubagentStatusProjection,
   deriveSubagentStatusFromEvents,
   type StatusProjectionVerdict,
   type StatusProjectionTarget,
-} from "./execution/domain/record-status-projection.ts";
-// [event-push-channel W-P3] event-tail 的目录 watch 族已退役——journal 实时性归推送
+} from "./execution/domain/subagent-status-projection.ts";
+// [event-push-channel W-P3] event-tail 的目录 watch 族已退役——运行日志实时性归推送
 // 通道，本模块只保留补读与恢复读原语。
 export {
   readEventTail,
@@ -401,7 +405,7 @@ export {
   type EventLineParser,
   type EventTailChunk,
 } from "./execution/persistence/event-tail.ts";
-// 常规文件读前置原语（runtime journal 头窗口 / 尾窗口读与 core 存储读面同一机制——
+// 常规文件读前置原语（runtime 运行日志头窗口 / 尾窗口读与 core 存储读面同一机制——
 // FIFO/socket 挂死面收口，ADR-0190 无看门狗；契约见 shared/regular-file.ts 头注）。
 export { NotRegularFileError, openRegularFileSync } from "./shared/regular-file.ts";
 
@@ -413,7 +417,7 @@ export { AgentRegistry } from "./execution/assembly/agent-registry.ts";
 export { parseAgentProfile } from "./execution/assembly/agent-registry.ts";
 
 // 错误类型族（error-recovery.ts 计划路径实测不存在，实测散布于下列源文件）：
-// resurrect/fork-depth/dirty-worktree 为动作层检查抛出点（types.ts）。
+// fork-depth/dirty-worktree 为动作层检查抛出点（types.ts）。
 export { DirtyWorktreeError, ForkDepthExceededError } from "./execution/assembly/types.ts";
 
 // 动作层领域内核（@experimental U10 / D6）：六 handler 的校验/检查链/归属判定/
@@ -424,7 +428,6 @@ export {
   endedMessageGuard,
   forkFromHandler,
   listHandler,
-  mapExternalState,
   messageHandler,
   recordToListItem,
   startHandler,
@@ -491,12 +494,12 @@ export {
 } from "./execution/domain/group-types.ts";
 export { assertValidGroupId } from "./execution/assembly/subagent-actions-core.ts";
 
-// [E28 收口] 旧 `.record.jsonl` 兼容读窗口随 runtime 读臂切 legacy_format_unsupported
-// 整体拆除：RUN_EVENTS_SUFFIX / ALL_RUN_OUTCOMES / RUN_EVENT_TYPES / RunOutcome /
-// WorkflowRunEvent 的 barrel 读侧导出全部退役（内部消费走同层相对 import，不受影响）；
-// parseWorkflowDag + script-analysis 方言文件族已 git rm（唯一消费者 = 已拆除的 runtime
-// 旧读臂）；workflow-record-entry 读侧分类族同批拆除（runtime v2 条目扫描随条目通道
-// 消费面退役）。
+// [E28 收口 + 残留清理] 旧 `.record.jsonl` 兼容读窗口随 runtime 读臂切 legacy_format_unsupported
+// 整体拆除：ALL_RUN_OUTCOMES / RUN_EVENT_TYPES / RunOutcome / WorkflowRunEvent 的 barrel 读侧
+// 导出退役；RUN_EVENTS_SUFFIX 常量本体也已随遗留残留清理与旧格式守卫删除（内部消费走同层相对
+// import，不受影响）；parseWorkflowDag + script-analysis 方言文件族已 git rm（唯一消费者 =
+// 已拆除的 runtime 旧读臂）；workflow-record-entry 读侧分类族同批拆除（runtime v2 条目扫描随
+// 条目通道消费面退役）。
 
 // workflow 脚本资产面：registry 契约 + 实现（[cleanup-legacy] lintScript /
 // workflow-files / skill-discovery 随 workflow_script 工具退役——runtime 侧静态蓝图
@@ -529,46 +532,40 @@ export type {
 // orchestration/file-run-store.ts 迁入 execution/persistence/，RunStore 写实现
 // 身份已退役——生产唯一实现 = pi 壳 JsonlRunStore）。
 // [退役 2026-10-18] 原 [C3 常量上收] STATE_DIR_NAME（"workflow-state"）随
-// session-store-layout-inversion 布局反转整体退役：run journal 新落点 =
+// session-store-layout-inversion 布局反转整体退役：run log 新落点 =
 // `<root>/<sid>/workflow/runs/`（runs 目录分量单源 = shared/paths.ts
 // getSessionWorkflowRunsDir），旧 `<sessionDir>/workflow-state` 布局与其全部
 // 防漂移消费关系消失，全仓零消费点——死导出删除。
 
-// [W1 / D5] 统一保留维护回合入口：run journal prune + record 事件文件 prune 同回合
-// 幂等扫描 + 判据②候选数日志。三触发点（新 run 首写 / 新 record 事件文件首写 /
+// [W1 / D5] 统一保留维护回合入口：run log prune + 子代理事件文件 prune 同回合
+// 幂等扫描 + 判据②候选数日志。三触发点（新 run 首写 / 新子代理事件文件首写 /
 // session_start 兜底）都经此单入口消费——壳生产消费必须走 barrel（深路径仅
 // 测试侧 vitest alias 可解析，barrel 先例同上）。
-export { runRetentionMaintenanceRound } from "./execution/persistence/run-state-evidence.ts";
+export { runRetentionMaintenanceSweep } from "./execution/persistence/run-state-evidence.ts";
 
-// [W1 / D5] session_start 兜底触发点的 record 域目录锚（与 SubagentService 构造点
-// 同源同式推导）：getSubagentRecordsDir 给出 records 目录布局，ENV_ROOT_CWD 是
+// [W1 / D5] session_start 兜底触发点的子代理域目录锚（与 SubagentService 构造点
+// 同源同式推导）：getSubagentRecordsDir 给出子代理目录布局，ENV_ROOT_CWD 是
 // rootCwd 贯穿 env 名单源（根进程无 env → ctx.cwd 兜底，与 SessionBaselines 推导
 // 同式——壳侧复制推导式时经此常量锚定 env 名防漂移）。壳生产消费必须走 barrel。
 export { ENV_ROOT_CWD } from "./execution/service/session-baselines.ts";
-// [session-store-layout-inversion D2/D3] rootSessionId 贯穿 env 名单源（分区键：workflow
+// [session-store-layout-inversion D2/D3] mainSessionId 贯穿 env 名单源（分区键：workflow
 // runs 目录 / subagent 记录目录同键）。壳侧解析分区键时经此常量锚定 env 名防漂移。
-export { ENV_ROOT_SESSION_ID } from "./execution/service/session-baselines.ts";
+export { ENV_MAIN_SESSION_ID } from "./execution/service/session-baselines.ts";
 export { getSubagentRecordsDir, getSubagentModelSwitchResultsDir, getSubagentMessageResultsDir } from "./execution/assembly/path-encoding.ts";
 
 // resolvePiWorkflowRunsDir：workflow 域 run 状态目录（`<root>/<rootSid>/workflow/runs/`，
 // <root> = shared getSessionStoreDir）的单一权威源——[session-store-layout-inversion
-// D2/D3] 分区键 = rootSessionId（run 创建记录字段），record 随 session 整树回收。
-// 无参形态锚进程级当前 rootSessionId（setPiWorkflowRootSessionId 绑定，绑定点 =
+// D2/D3] 分区键 = mainSessionId（run 创建记录字段），子代理随 session 整树回收。
+// 无参形态锚进程级当前 mainSessionId（setPiWorkflowMainSessionId 绑定，绑定点 =
 // SessionBaselines.initSession）；pi 壳 session-lifecycle 以显式 sid 薄消费同一
 // 单源（壳侧按 core 同式规则解析 env 贯穿值 → 本 session id）。
 export {
   resolvePiWorkflowRunsDir,
   listWorkflowRunsDirs,
-  setPiWorkflowRootSessionId,
-  clearPiWorkflowRootSessionId,
-  hasPiWorkflowRootSessionId,
+  setPiWorkflowMainSessionId,
+  clearPiWorkflowMainSessionId,
+  hasPiWorkflowMainSessionId,
 } from "./execution/assembly/workflow-state-root.ts";
-
-// createPiHostRunEnumeration：pi 宿主 workflow run 的读侧枚举 store（数据根活源
-// + session 存储树一级 sid 目录的 workflow/runs/）。消费方 = startupSweep 的枚举
-// 注入（runtime 启动扫描；原 pi 壳定时器装配点已随机制退役）——跨包消费，需
-// barrel 面；见 pi-host-run-store.ts 头注的分层边界。
-export { createPiHostRunEnumeration } from "./execution/assembly/pi-host-run-store.ts";
 
 // [Q2/D9-1] run 注册表（D5 状态机派生视图范围）。[D9]（workflow-run-resume-revision）
 // abandon 放弃窗终局化（abandonElapsedInterruptedRuns 及常量/env 通道）已随功能
@@ -652,6 +649,7 @@ export {
   formatAgentList,
   formatEmptyResourceList,
   formatModelList,
+  formatModelTierList,
   formatWorkflowList,
   sortByCodepoint,
   summarizeDescription,
@@ -660,6 +658,8 @@ export type {
   AgentEntry,
   InvalidResource,
   ModelEntry,
+  ModelTierEntry,
+  ModelTierListFormatOptions,
   WorkflowEntry,
 } from "./shared/injection-render.ts";
 // [2026-09-13 barrel 收窄] ListFormatOptions / ModelListFormatOptions

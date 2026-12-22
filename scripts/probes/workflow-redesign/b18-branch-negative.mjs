@@ -8,7 +8,7 @@
  * 3. 局部 branch 遮蔽 → 跳过对应子树且不伪造声明；
  * 4. 变量或含插值模板串的动态 label → 零 region 线性回退且不报错；
  * 5. 跨循环迭代边界拼接声明 → 零 region 线性回退且回调仍正常执行（引擎真机：派发发生、
- *    run.settled done、journal 词表封闭）；
+ *    run.settled done、运行日志词表封闭）；
  * 6. case 45/46/48 保持不连线/循环分支/多后继回边规则（派生层回归）。
  *
  * 运行：node scripts/probes/workflow-redesign/b18-branch-negative.mjs
@@ -21,7 +21,7 @@ import { join } from 'node:path'
 import {
   registerTsHook,
   makeFakePorts,
-  journalPathOf, readEvents, waitForEvent,
+  runLogPathOf, readEvents, waitForEvent,
   obs, fact, finish,
 } from './b37-lib.mjs'
 import { importProbeModules } from './b18-lib.mjs'
@@ -207,7 +207,7 @@ function staticShape(source) {
   obs('n5.loop-internal-zero-region', shape.regions === 0, `regions=${shape.regions}（跨迭代边界声明按线性回退）`)
   obs('n5.sites-keep-own-loopnest', JSON.stringify(shape.sk.callSites.map((s) => s.loopNest)) === JSON.stringify([1, 1, 0]), `loopNests=${JSON.stringify(shape.sk.callSites.map((s) => s.loopNest))}`)
 
-  // 引擎真机：声明不产 region 但回调原样执行（派发发生 + run 收敛 + journal 词表封闭）
+  // 引擎真机：声明不产 region 但回调原样执行（派发发生 + run 收敛 + 运行日志词表封闭）
   const tmp = mkdtempSync(join(tmpdir(), 'wf2-b18-n5-'))
   const dataDir = join(tmp, 'data')
   const scriptDir = join(tmp, 'scripts')
@@ -220,14 +220,14 @@ function staticShape(source) {
     writeFileSync(scriptPath, src)
     const { ports, dispatchLog } = makeFakePorts({})
     const engine = new Workflow2Engine(ports)
-    const started = await engine.startRun({ rootSessionId: 'b18-n5', scriptPath, args: {} })
-    const journalPath = journalPathOf({ dataDir, rootSessionId: 'b18-n5' }, started.runId)
-    const settled = await waitForEvent(journalPath, (e) => e.type === 'run.settled', 30000)
-    const events = readEvents(journalPath) ?? []
+    const started = await engine.startRun({ mainSessionId: 'b18-n5', scriptPath, args: {} })
+    const runLogPath = runLogPathOf({ dataDir, mainSessionId: 'b18-n5' }, started.runId)
+    const settled = await waitForEvent(runLogPath, (e) => e.type === 'run.settled', 30000)
+    const events = readEvents(runLogPath) ?? []
     obs('n5.callback-executes', dispatchLog.length === 3, `dispatched=${JSON.stringify(dispatchLog.map((d) => d.name))} want=3（两次迭代臂各一 + after-loop）`)
     obs('n5.run-settles-done', settled?.outcome === 'done', `outcome=${String(settled?.outcome)}`)
-    obs('n5.journal-closed', events.every((e) => ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.settled'].includes(e.type)), `types=${JSON.stringify([...new Set(events.map((e) => e.type))])}`)
-    fact('n5.journal-events', events.length)
+    obs('n5.run-log-closed', events.every((e) => ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.settled'].includes(e.type)), `types=${JSON.stringify([...new Set(events.map((e) => e.type))])}`)
+    fact('n5.run-log-events', events.length)
   } finally {
     if (prev === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
     else process.env.TAIJI_AGENT_DATA_DIR = prev

@@ -179,12 +179,11 @@ describe('heap-observer', () => {
 
   it('细分计数降级实算（旧 stub 无 getDiagnosticsCounts）：主/虚拟分区与消息总数，其余省略', async () => {
     messagesMap.set('subagent:abc', { value: new Array(5) })
-    messagesMap.set('agentcall:def', { value: new Array(2) })
     const { buildHeapSample } = await loadObserver()
     const payload = buildHeapSample('window-focus')
     expect(payload.mainPartitionCount).toBe(2) // sid-1 / sid-2
-    expect(payload.virtualPartitionCount).toBe(2) // subagent: / agentcall: 前缀
-    expect(payload.totalMessages).toBe(22) // 12 + 3 + 5 + 2
+    expect(payload.virtualPartitionCount).toBe(1) // subagent: 前缀
+    expect(payload.totalMessages).toBe(20) // 12 + 3 + 5
     expect(payload.foldStateCount).toBeUndefined()
     expect(payload.entryStateCount).toBeUndefined()
     expect(payload.lruTrackedCount).toBeUndefined()

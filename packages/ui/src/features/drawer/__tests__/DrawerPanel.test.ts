@@ -119,10 +119,10 @@ describe('DrawerPanel (tab 交互)', () => {
     expect(wrapper.find('[data-testid="drawer-close"]').exists()).toBe(true)
   })
 
-  it('activeTab 高亮：当前 tab 应用选中样式（--surface-2 底 + 600 字重；drawer-restyle G2/F3）', () => {
+  it('activeTab 高亮：当前 tab 应用选中样式（--surface-hover 底 + border-border + 600 字重；drawer-restyle G2/F3 + 方案 C 阶段 0 统一）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'git' }) })
     const gitTab = wrapper.find('[data-testid="drawer-tab-git"]')
-    expect(gitTab.classes()).toContain('bg-surface-2')
+    expect(gitTab.classes()).toContain('bg-surface-hover')
     expect(gitTab.classes()).toContain('font-semibold')
   })
 })
@@ -209,9 +209,9 @@ describe('DrawerPanel (bashTask tab，background-task-sidebar-view D5②)', () =
     expect(wrapper.emitted('set-tab')).toEqual([['bashTask']])
   })
 
-  it('activeTab=bashTask：应用选中样式（--surface-2 底）', () => {
+  it('activeTab=bashTask：应用选中样式（--surface-hover 底，§5.3.1 tab 型基准）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'bashTask' }) })
-    expect(wrapper.find('[data-testid="drawer-tab-bashTask"]').classes()).toContain('bg-surface-2')
+    expect(wrapper.find('[data-testid="drawer-tab-bashTask"]').classes()).toContain('bg-surface-hover')
   })
 
   it('bashTask 无内容面板 slot：空态 fallback 渲染 i18n key（t mock 返回 key，断言 key 引用）', () => {
@@ -255,9 +255,9 @@ describe('DrawerPanel (plan tab，plan 模式重设计 u1-drawer-tab)', () => {
     expect(wrapper.emitted('set-tab')).toEqual([['plan']])
   })
 
-  it('activeTab=plan：应用选中样式（--surface-2 底）', () => {
+  it('activeTab=plan：应用选中样式（--surface-hover 底，§5.3.1 tab 型基准）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'plan' }) })
-    expect(wrapper.find('[data-testid="drawer-tab-plan"]').classes()).toContain('bg-surface-2')
+    expect(wrapper.find('[data-testid="drawer-tab-plan"]').classes()).toContain('bg-surface-hover')
   })
 
   it('plan 无内容面板 slot：空态 fallback 渲染 plan 域 i18n key（t mock 返回 key，断言 key 引用）', () => {
@@ -300,9 +300,9 @@ describe('DrawerPanel (btw tab，btw-question D7 M3-a)', () => {
     expect(wrapper.emitted('set-tab')).toEqual([['btw']])
   })
 
-  it('activeTab=btw：应用选中样式（--surface-2 底）', () => {
+  it('activeTab=btw：应用选中样式（--surface-hover 底，§5.3.1 tab 型基准）', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'btw' }) })
-    expect(wrapper.find('[data-testid="drawer-tab-btw"]').classes()).toContain('bg-surface-2')
+    expect(wrapper.find('[data-testid="drawer-tab-btw"]').classes()).toContain('bg-surface-hover')
   })
 
   it('btw 无内容面板 slot：空态 fallback 渲染 btw 域 i18n key（t mock 返回 key，断言 key 引用）', () => {
@@ -323,24 +323,24 @@ describe('DrawerPanel (btw tab，btw-question D7 M3-a)', () => {
   })
 })
 
-// drawer-restyle G2/G3/F3-F6：一级栏形态、分割线对齐（40px 栏高）、关闭钮兄弟结构、ARIA/键盘。
+// drawer-restyle G2/G3/F3-F6 + 方案 C L1 统一（44px 栏 / 32px 页签 / surface-hover 选中）：一级栏形态、关闭钮兄弟结构、ARIA/键盘。
 describe('DrawerPanel (drawer-restyle 一级栏形态与无障碍)', () => {
-  it('图标+文案页签：36px 高 / 13px / 圆角 8px / 16px 图标 + 文案，栏高 40px + hairline + --panel-pad', () => {
+  it('图标+文案页签：32px 高 / 13px / 圆角 8px / 16px 图标 + 文案，栏高 44px（--panel-head-h）+ hairline + --panel-pad', () => {
     const wrapper = mount(DrawerPanel, { props: baseProps({ activeTab: 'git' }) })
     const gitTab = wrapper.find('[data-testid="drawer-tab-git"]')
-    expect(gitTab.classes()).toEqual(expect.arrayContaining(['h-[36px]', 'rounded-[var(--radius)]', 'text-[length:var(--text-sm)]']))
-    expect(gitTab.classes()).toContain('bg-surface-2')
+    expect(gitTab.classes()).toEqual(expect.arrayContaining(['h-[32px]', 'rounded-[var(--radius)]', 'text-[length:var(--text-sm)]']))
+    expect(gitTab.classes()).toContain('bg-surface-hover')
     expect(gitTab.classes()).toContain('font-semibold')
     expect(gitTab.find('svg').classes()).toContain('size-[16px]')
     expect(gitTab.text()).toContain('panel.sideDrawer.tabGit')
     // 未选中项无选中底
     const filesTab = wrapper.find('[data-testid="drawer-tab-files"]')
-    expect(filesTab.classes()).not.toContain('bg-surface-2')
+    expect(filesTab.classes()).not.toContain('bg-surface-hover')
     expect(filesTab.classes()).toContain('text-neutral-mid')
-    // 栏高 40px 与 PanelHeader 对齐（h-[40px] border-b border-hairline）
+    // 栏高 44px = --panel-head-h（overlay 与抽屉 L1 同档；旧「对齐 PanelHeader 40px」契约已退役）
     const tablist = wrapper.find('[role="tablist"]')
     const bar = tablist.element.parentElement as HTMLElement
-    expect(bar.className).toContain('h-[40px]')
+    expect(bar.className).toContain('h-[var(--panel-head-h)]')
     expect(bar.className).toContain('border-b')
     expect(bar.className).toContain('border-hairline')
     expect(bar.className).toContain('px-[var(--panel-pad)]')

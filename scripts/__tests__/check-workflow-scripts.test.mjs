@@ -48,7 +48,7 @@ function countRealScripts() {
     try {
       count += readdirSync(dir).filter((n) => n.endsWith(".js") && !n.includes(".bak")).length;
     } catch {
-      // .agents/workflows 未物化（worktree 未拉 skills snapshot）→ 同门禁 SKIPPED 口径
+      // .agents/workflows 未还原（worktree 未拉 skills snapshot）→ 同门禁 SKIPPED 口径
     }
   }
   return count;

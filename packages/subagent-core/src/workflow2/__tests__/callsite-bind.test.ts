@@ -23,7 +23,7 @@ const RFL_PATH = fileURLToPath(new URL('../../../workflows/review-fix-loop.js', 
 /** workspace 共享实体（worktree/.agents symlink → workspace 根 .agents；CI 无则跳过）。 */
 const WF_DIR = fileURLToPath(new URL('../../../../../.agents/workflows/', import.meta.url))
 const AGENTS_MATERIALIZED = existsSync(WF_DIR + 'dev-merge-gates.js')
-const AGENTS_SKIP_REASON = AGENTS_MATERIALIZED ? '' : '｜skip：.agents 未物化（CI 无 skills snapshot 的 job；B16 探针为验收仲裁）'
+const AGENTS_SKIP_REASON = AGENTS_MATERIALIZED ? '' : '｜skip：.agents 未就位（CI 无 skills snapshot 的 job；B16 探针为验收仲裁）'
 
 /** 最小骨架工厂：agent 调用点清单 → CallSiteSkeleton 形（parsed:true；形态字段缺省按解析器同规则推导）。 */
 function skeletonOf(callsites: Array<Partial<CallSite>>): CallSiteSkeleton {

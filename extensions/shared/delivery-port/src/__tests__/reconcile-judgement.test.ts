@@ -20,11 +20,11 @@ vi.mock("@zhushanwen/pi-extension-logger", () => ({
 }));
 
 import {
-	collectJournaledDeliveryIds,
+	collectDeliveryLoggedIds,
 	isReconcileNotifyCandidate,
 	type ReconcileNotifyFacts,
 } from "../reconcile-judgement.ts";
-import { readSessionFileEntries } from "../session-journal-read.ts";
+import { readSessionFileEntries } from "../delivery-log-read.ts";
 import { readSessionFileEntries as indexExport } from "../index.ts";
 
 // 测试 fixture 的通知条目 customType（与 bash 域 BACKGROUND_BASH_CUSTOM_TYPE 同词表
@@ -46,14 +46,14 @@ describe("isReconcileNotifyCandidate 骨架真值表（判据链收编单源）"
 		isTerminal: true,
 		excludedByOrigin: false,
 		delivered: false,
-		journaled: false,
+		deliveryLogged: false,
 	};
 	const truthTable: Array<[Partial<ReconcileNotifyFacts>, boolean, string]> = [
 		[{ ...base }, true, "rejected 丢失形态（四事实全命中）→ 候选"],
 		[{ isTerminal: false }, false, "在途/未终局 → 非候选"],
 		[{ excludedByOrigin: true }, false, "域排除位命中 → 非候选"],
 		[{ delivered: true }, false, "送达痕迹命中 → 非候选"],
-		[{ journaled: true }, false, "投递日志承载命中 → 非候选"],
+		[{ deliveryLogged: true }, false, "投递日志承载命中 → 非候选"],
 	];
 	for (const [facts, expected, label] of truthTable) {
 		it(label, () => {
@@ -62,11 +62,11 @@ describe("isReconcileNotifyCandidate 骨架真值表（判据链收编单源）"
 	}
 });
 
-// ── 投递日志幂等键提取（事实三事实源；原 judgement.test.ts「journal entry shapes」
+// ── 投递日志幂等键提取（事实三事实源；原 judgement.test.ts「投递日志 entry shapes」
 // 段 + session-manager/workflow 域 collectKey 展开用例的归并）──
 
-/** 投递日志 outbox entry（journal v2 落盘形态——port 受理前 appendEntry 写入）。 */
-function journaledOutboxEntry(id: string, dataOverrides: Record<string, unknown> = {}) {
+/** 投递日志 outbox entry（投递日志 v2 落盘形态——port 受理前 appendEntry 写入）。 */
+function deliveryLogOutboxEntry(id: string, dataOverrides: Record<string, unknown> = {}) {
 	return {
 		type: "custom",
 		customType: "delivery-port-outbox",
@@ -86,21 +86,21 @@ function journaledOutboxEntry(id: string, dataOverrides: Record<string, unknown>
 	};
 }
 
-describe("collectJournaledDeliveryIds: journal entry shapes (fact-three source, D2)", () => {
+describe("collectDeliveryLoggedIds: delivery log entry shapes (fact-three source, D2)", () => {
 	it("v2 outbox entry hits via data.id", () => {
-		const ids = collectJournaledDeliveryIds([journaledOutboxEntry(TASK_ID)]);
+		const ids = collectDeliveryLoggedIds([deliveryLogOutboxEntry(TASK_ID)]);
 		expect([...ids]).toEqual([TASK_ID]);
 	});
 
 	it("v2 outbox collectKey 键集展开（承载反查——条目 id ≠ 业务键的承载形态，session-manager 合批成员键 / workflow 裸 runId 双源）", () => {
-		const ids = collectJournaledDeliveryIds([
-			journaledOutboxEntry("batch-head-key", { collectKey: [TASK_ID, OTHER_TASK_ID] }),
+		const ids = collectDeliveryLoggedIds([
+			deliveryLogOutboxEntry("batch-head-key", { collectKey: [TASK_ID, OTHER_TASK_ID] }),
 		]);
 		expect([...ids].sort()).toEqual(["batch-head-key", TASK_ID, OTHER_TASK_ID].sort());
 	});
 
 	it("legacy v1 ledger entry (subagent-bg-notify-ledger) hits via notifyId mapping", () => {
-		const ids = collectJournaledDeliveryIds([
+		const ids = collectDeliveryLoggedIds([
 			{
 				type: "custom",
 				customType: "subagent-bg-notify-ledger",
@@ -111,7 +111,7 @@ describe("collectJournaledDeliveryIds: journal entry shapes (fact-three source, 
 	});
 
 	it("ack terminal entry hits (defensive union with outbox in the same pass)", () => {
-		const ids = collectJournaledDeliveryIds([
+		const ids = collectDeliveryLoggedIds([
 			{
 				type: "custom",
 				customType: "delivery-port-ack",
@@ -121,29 +121,29 @@ describe("collectJournaledDeliveryIds: journal entry shapes (fact-three source, 
 		expect([...ids]).toEqual([TASK_ID]);
 	});
 
-	it("malformed / non-journal entries are skipped (tolerance aligned with port scanJournal)", () => {
-		const ids = collectJournaledDeliveryIds([
+	it("malformed / non-delivery log entries are skipped (tolerance aligned with port scanDeliveryLog)", () => {
+		const ids = collectDeliveryLoggedIds([
 			null,
 			42,
 			{ type: "custom_message", customType: BACKGROUND_BASH_CUSTOM_TYPE, content: `x ${TASK_ID}`, details: { taskId: TASK_ID } }, // 通知条目——非投递日志
 			{ type: "custom", customType: "delivery-port-outbox", data: { v: 2 } }, // data 畸形
 			{ type: "custom", customType: "delivery-port-outbox" }, // data 缺失
-			journaledOutboxEntry(TASK_ID),
+			deliveryLogOutboxEntry(TASK_ID),
 		]);
 		expect([...ids]).toEqual([TASK_ID]);
 	});
 
 	it("multiple ids across entries collect all", () => {
-		const ids = collectJournaledDeliveryIds([
-			journaledOutboxEntry(TASK_ID),
-			journaledOutboxEntry(OTHER_TASK_ID),
+		const ids = collectDeliveryLoggedIds([
+			deliveryLogOutboxEntry(TASK_ID),
+			deliveryLogOutboxEntry(OTHER_TASK_ID),
 		]);
 		expect([...ids].sort()).toEqual([TASK_ID, OTHER_TASK_ID].sort());
 	});
 });
 
 // ── session JSONL 磁盘读侧容错（原三域 readSessionFileEntries 容错段的单点归并；
-// 口径登记见 session-journal-read.ts 函数头注）──
+// 口径登记见 delivery-log-read.ts 函数头注）──
 
 describe("readSessionFileEntries（磁盘读侧容错）", () => {
 	const DATA_DIR = mkdtempSync(join(tmpdir(), "port-readfile-"));

@@ -24,7 +24,7 @@
 
 /** Worker bootstrap 需要的 workerData 载荷（ctx 在宿主侧已冻结为只读）。 */
 export type WorkerDataPayload = {
-	/** 完整单文件脚本源码（首帧快照；resume 只认首帧，绝不读磁盘现行文件）。 */
+	/** 完整单文件脚本源码（首事件快照；resume 只认首事件，绝不读磁盘现行文件）。 */
 	scriptSource: string;
 	/** 经 @pi-meta parameters 校验后的纯业务只读入参。 */
 	args: Record<string, unknown>;
@@ -159,7 +159,7 @@ export function buildWorkerScript(payload: WorkerDataPayload): string {
   // label 静态性/遮蔽/回退语义在静态骨架层裁决，运行时不做任何校验。
   const branch = (label, fn) => fn();
   // return 值 JSON 归一：结构化克隆放行但 JSON.stringify 抛错的值（BigInt / 循环引用）
-  // 若直发宿主，会在宿主侧 journal 落盘时炸掉结算（run 永不 settled、终局通知永不发出）。
+  // 若直发宿主，会在宿主侧运行日志落盘时炸掉结算（run 永不 settled、终局通知永不发出）。
   // 先探测整体可序列化性——原生可序列化的值原样直通（正常路径零改写，含 Date 的
   // toJSON 语义）；不可序列化再逐层归一：BigInt → "<digits>n"、循环引用 → "[Circular]"、
   // function/symbol → String()，其余节点保持 JSON.stringify 原生语义（抛 getter 异常

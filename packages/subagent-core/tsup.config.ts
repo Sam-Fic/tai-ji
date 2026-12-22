@@ -46,7 +46,7 @@ const mainConfig = defineConfig({
   // 占位），删除即把 ESM-only 的 protocol external 化、CJS require 链断链。）
   // 降级路径（D4 既定）：bundle 边界出问题时改为全量 bundle 闭包内非 node 依赖。
   // @zhushanwen/state-machine [state-machine-infrastructure M2/F2]：本包首个 import
-  // 该包的单元是 M2（record 域翻边写点 import 机器声明，档 1 index entry 运行时
+  // 该包的单元是 M2（子代理域翻边写点 import 机器声明，档 1 index entry 运行时
   // 闭包内）。其 npm dist 对齐 extension-protocol 先例仅 ESM（exports 无 require
   // 条目）——不登记则档 1 CJS dist 把它 external 化为 require 链上的 ESM-only 依赖
   //（真实 require 断链形态，与 protocol 条目同为生效边界）。

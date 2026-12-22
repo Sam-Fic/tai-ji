@@ -2,7 +2,7 @@
 //
 // UI 请求可观测性状态（从 subagent-service.ts 提取，降低主文件行数）。
 // 持有 sessionMode（主进程运行模式），经 SessionBaselines 写入（initSession）、
-// chat-rounds / workflow-dispatch 的 createBackgroundStream 读取（stream 通道形态判据）。
+// chat-turns / workflow-dispatch 的 createBackgroundStream 读取（stream 通道形态判据）。
 
 import type { ExtensionMode } from "../assembly/host-mode.ts";
 

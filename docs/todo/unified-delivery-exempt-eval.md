@@ -86,7 +86,7 @@ port 通道模型只有两档：`DeliveryTiming = 'steer' | 'followUp'`（`exten
 ## 三、steering mode 覆写复评（设计 §7 检查点 4）
 
 - 登记形态（设计 §3.9）：保持 pi 缺省 one-at-a-time（每个轮边界投 1 条）；`set_steering_mode('all')`（同边界全量出队）覆写登记为实施期可复评项，触发条件 = phase 2 collect（批量收取）需要批量插入语义。
-- 复评结论：**维持 one-at-a-time，不覆写；本复评项已关闭（2026-10-24）**。collect 已立项交付，其批量语义的实际承载 = delivery-port 提交编排层的 collect 挂起分流（collectArm/consume/collectRelease——命中挂起缓冲纯内存等待、consume 全键展开单条注入、未收条目 collectRelease 直通内核边沿即投），攒批窗不参与——「一次收取多个终态」由挂起期零消息化 + 展开单条注入满足，不需要「多条独立消息同边界全量出队」；覆写是全局状态、影响全部 steer 消息（含用户文本），「交叉影响范围大于收益」的原始裁决理由不变。
+- 复评结论：**维持 one-at-a-time，不覆写；本复评项已关闭（2026-10-24）**。collect 已立项交付，其批量语义的实际承载 = delivery-port 提交编排层的 collect 挂起分流（collectArm/consume/collectRelease——命中挂起缓冲纯内存等待、consume 全键展开单条注入、未回执目 collectRelease 直通内核边沿即投），攒批窗不参与——「一次收取多个终态」由挂起期零消息化 + 展开单条注入满足，不需要「多条独立消息同边界全量出队」；覆写是全局状态、影响全部 steer 消息（含用户文本），「交叉影响范围大于收益」的原始裁决理由不变。
 - 关闭判据（原复评触发条件的落定）：合批窗已整机制退役，复评前提消失——collect 未采用合批窗形态且消费契约已满足，覆写维持不启用。后续如重开，触发条件 = collect 挂起分流的消费契约明确不满足、需多条独立消息同边界全量出队。
 
 ## 重审触发汇总

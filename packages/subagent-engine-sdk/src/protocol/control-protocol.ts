@@ -19,7 +19,7 @@
 // | C→R  | hello            | 连接建立；只带 v/hostPid/hostKind，不带 root session      |
 // | R→C  | hello_ok         | 认证成功；带 runtimePid/protocolVersion                   |
 // | R→C  | hello_reject     | 连接级失败（version）；带 reason/message/recovery/supported |
-// | C→R  | engine_open      | 打开引擎通道；带 launch/rootSessionId/parentRecordId?/depth? |
+// | C→R  | engine_open      | 打开引擎通道；带 launch/mainSessionId/parentSubagentId?/depth? |
 // | R→C  | engine_opened    | 引擎已 spawn；带 channelId/pid                            |
 // | R→C  | engine_open_failed | spawn/归属失败；带 code/message/recovery（含 session/channel_limit） |
 // | 双向 | engine_frame     | 引擎协议帧信封；带 channelId/line（不透明字符串载荷）      |

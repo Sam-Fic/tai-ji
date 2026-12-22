@@ -61,12 +61,10 @@ export class SubagentMessageHandler {
       return
     }
     const { runId } = msg.payload
-    // [B4 wire recordId→subagentId 过渡] subagentId 新键权威、recordId 旧键读兼容（同写期）；
-    // 下方 gateway 端口仍以 recordId 形入参（进程内端口非 wire 面，不随双键过渡）
-    const chatTarget = msg.payload.subagentId ?? msg.payload.recordId
-    // 目标二选一（wire 契约：subagentId/recordId 合取后与 runId 二选一，双缺/双给均为畸形帧）
+    const chatTarget = msg.payload.subagentId
+    // 目标二选一（wire 契约：subagentId 与 runId 二选一，双缺/双给均为畸形帧）
     if ((chatTarget === undefined) === (runId === undefined)) {
-      const malformedTarget = chatTarget !== undefined ? { recordId: chatTarget } : { runId }
+      const malformedTarget = chatTarget !== undefined ? { subagentId: chatTarget } : { runId }
       const malformedSessionId = gateway.resolveSessionId(malformedTarget)
       this.ctx.sendError(
         ws,
@@ -79,7 +77,7 @@ export class SubagentMessageHandler {
     }
     try {
       const reply = await gateway.setModel({
-        ...(chatTarget !== undefined ? { recordId: chatTarget } : {}),
+        ...(chatTarget !== undefined ? { subagentId: chatTarget } : {}),
         runId,
         provider: msg.payload.provider,
         modelId: msg.payload.modelId,
@@ -90,7 +88,7 @@ export class SubagentMessageHandler {
       // §5.2 分型错误透传（canonical ref 非法 / 凭据缺失 / 回读失败等，code 由宿主
       // 编排定形）；未知错误回退域内 code。sessionId 经 gateway 解析（会话隔离红线）。
       const code = (e as Error & { code?: string }).code ?? 'subagent_model_switch_failed'
-      const sessionId = gateway.resolveSessionId(chatTarget !== undefined ? { recordId: chatTarget } : { runId })
+      const sessionId = gateway.resolveSessionId(chatTarget !== undefined ? { subagentId: chatTarget } : { runId })
       this.ctx.sendError(ws, code, toErrorMessage(e), msg.id, sessionId !== undefined ? { sessionId } : undefined)
     }
   }

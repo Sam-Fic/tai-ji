@@ -3,10 +3,10 @@
  *
  * 覆盖（旧 workflow-events seam 删除后丢失的五项装配）：
  *   1. subagent 托盘 pusher 在 session_start（装配成功后）attach、两条 shutdown 分支 detach；
- *   2. journal 落盘监听（setJournalAppendListener）转发 reporter + run 域触发 workflow 托盘
+ *   2. 运行日志落盘监听（setLogAppendListener）转发 reporter + run 域触发 workflow 托盘
  *      重推，reporter 故障隔离不阻断托盘；
  *   3. 非 reload shutdown 的清理链（service.dispose → 通道 detach → dialogQueue.rejectAll →
- *      shutdownInterruptAll → rootSessionId 解绑 + lastEngine 基线清理，各步失败隔离）；
+ *      shutdownInterruptAll → mainSessionId 解绑 + lastEngine 基线清理，各步失败隔离）；
  *   4. reload shutdown 只作废 pi 绑定 + detach 通道（不 dispose / rejectAll / 中断）；
  *   5. session_start 用 SessionLifecycleResult.lastEngine 播种 engine-awareness 基线。
  *
@@ -41,12 +41,12 @@ vi.mock("@zhushanwen/subagent-core", async (importOriginal) => {
 	};
 });
 
-import { notifyJournalAppended, setJournalAppendListener } from "@zhushanwen/subagent-core";
+import { notifyLogAppended, setLogAppendListener } from "@zhushanwen/subagent-core";
 
 import { getOrCreateDialogQueue, type SessionLifecycleResult } from "../../session-lifecycle.ts";
 import { _resetWorkflow2AssemblyForTest, processSlot } from "../assembly-slot.ts";
 import { getLastEngineBaseline, setLastEngineBaseline } from "../engine-baseline-state.ts";
-import { requireRootSessionId } from "../engine-assembly.ts";
+import { requireMainSessionId } from "../engine-assembly.ts";
 import { setupWorkflow2Lifecycle, type Workflow2LifecycleDeps } from "../lifecycle.ts";
 import { detachWorkflow2Tray } from "../tray-widget.ts";
 
@@ -58,7 +58,7 @@ type FakePusher = { attach: ReturnType<typeof vi.fn>; detach: ReturnType<typeof 
 type FakeReporter = {
 	attachSession: ReturnType<typeof vi.fn>;
 	detachSession: ReturnType<typeof vi.fn>;
-	onJournalAppended: ReturnType<typeof vi.fn>;
+	onLogAppended: ReturnType<typeof vi.fn>;
 };
 
 function makeEngine() {
@@ -102,14 +102,14 @@ function setupHarness(options: {
 		events: { emit: () => {}, on: () => {} },
 	} as unknown as ExtensionAPI;
 	const engine = options.engine ?? makeEngine();
-	processSlot().assembly = { engine: engine as never, rootSessionId: undefined };
+	processSlot().assembly = { engine: engine as never, mainSessionId: undefined };
 	const pusher = options.pusher ?? { attach: vi.fn(), detach: vi.fn() };
 	const reporter =
-		options.reporter ?? { attachSession: vi.fn(), detachSession: vi.fn(), onJournalAppended: vi.fn() };
+		options.reporter ?? { attachSession: vi.fn(), detachSession: vi.fn(), onLogAppended: vi.fn() };
 	setupWorkflow2Lifecycle(pi, {
 		assembleSession: options.assembleSession ?? (async () => undefined),
 		trayWidgetPusher: pusher as never,
-		journalReporter: reporter as never,
+		runLogReporter: reporter as never,
 	});
 	return { handlers, engine, pusher, reporter };
 }
@@ -130,7 +130,7 @@ async function flushMicrotask(): Promise<void> {
 }
 
 afterEach(() => {
-	setJournalAppendListener(null);
+	setLogAppendListener(null);
 	detachWorkflow2Tray();
 	_resetWorkflow2AssemblyForTest();
 	coreState.service = null;
@@ -139,13 +139,13 @@ afterEach(() => {
 });
 
 describe("session_start 推送通道装配与 lastEngine 播种", () => {
-	it("装配完成后 attach subagent 托盘 pusher + journal reporter；workflow 托盘 attach 仍存在；lastEngine 入基线", async () => {
+	it("装配完成后 attach subagent 托盘 pusher + 运行日志 reporter；workflow 托盘 attach 仍存在；lastEngine 入基线", async () => {
 		const order: string[] = [];
 		const pusher: FakePusher = { attach: vi.fn(() => order.push("attach")), detach: vi.fn() };
 		const reporter: FakeReporter = {
 			attachSession: vi.fn(),
 			detachSession: vi.fn(),
-			onJournalAppended: vi.fn(),
+			onLogAppended: vi.fn(),
 		};
 		const { ctx, setWidget } = makeCtx();
 		const harness = setupHarness({
@@ -170,7 +170,7 @@ describe("session_start 推送通道装配与 lastEngine 播种", () => {
 		expect(setWidget).toHaveBeenCalledWith("workflow", undefined);
 	});
 
-	it("assembleSession 抛错 → 不 attach 托盘，后续会话启动（rootSessionId 绑定等）照常", async () => {
+	it("assembleSession 抛错 → 不 attach 托盘，后续会话启动（mainSessionId 绑定等）照常", async () => {
 		const pusher: FakePusher = { attach: vi.fn(), detach: vi.fn() };
 		const { ctx } = makeCtx();
 		const harness = setupHarness({
@@ -183,16 +183,16 @@ describe("session_start 推送通道装配与 lastEngine 播种", () => {
 		await fire(harness.handlers, "session_start", { reason: "new" }, ctx);
 
 		expect(pusher.attach).not.toHaveBeenCalled();
-		expect(requireRootSessionId()).toBe(SID);
+		expect(requireMainSessionId()).toBe(SID);
 	});
 });
 
-describe("journal 落盘监听接线（event-push-channel W-P1）", () => {
-	it("转发 reporter.onJournalAppended；run 域触发 workflow 托盘重推；record 域不推；reporter 抛错隔离", async () => {
+describe("运行日志落盘监听接线（event-push-channel W-P1）", () => {
+	it("转发 reporter.onLogAppended；run 域触发 workflow 托盘重推；子代理域不推；reporter 抛错隔离", async () => {
 		const reporter: FakeReporter = {
 			attachSession: vi.fn(),
 			detachSession: vi.fn(),
-			onJournalAppended: vi.fn(),
+			onLogAppended: vi.fn(),
 		};
 		const { ctx, setWidget } = makeCtx();
 		const harness = setupHarness({ reporter });
@@ -200,26 +200,26 @@ describe("journal 落盘监听接线（event-push-channel W-P1）", () => {
 		await flushMicrotask();
 		setWidget.mockClear();
 
-		notifyJournalAppended("run", "wf2-a", [{ seq: 1 }]);
+		notifyLogAppended("run", "wf2-a", [{ seq: 1 }]);
 		await flushMicrotask();
-		expect(reporter.onJournalAppended).toHaveBeenCalledWith("run", "wf2-a", [{ seq: 1 }]);
+		expect(reporter.onLogAppended).toHaveBeenCalledWith("run", "wf2-a", [{ seq: 1 }]);
 		expect(setWidget).toHaveBeenCalledWith("workflow", undefined);
 
 		setWidget.mockClear();
-		notifyJournalAppended("record", "r-1", [{ seq: 2 }]);
+		notifyLogAppended("record", "r-1", [{ seq: 2 }]);
 		await flushMicrotask();
-		expect(reporter.onJournalAppended).toHaveBeenLastCalledWith("record", "r-1", [{ seq: 2 }]);
+		expect(reporter.onLogAppended).toHaveBeenLastCalledWith("record", "r-1", [{ seq: 2 }]);
 		expect(setWidget).not.toHaveBeenCalled();
 
 		// reporter 故障不得阻断托盘推送，也不得向落盘主链抛错
-		reporter.onJournalAppended.mockImplementation(() => {
+		reporter.onLogAppended.mockImplementation(() => {
 			throw new Error("reporter boom");
 		});
 		setWidget.mockClear();
-		expect(() => notifyJournalAppended("run", "wf2-b", [{ seq: 3 }])).not.toThrow();
+		expect(() => notifyLogAppended("run", "wf2-b", [{ seq: 3 }])).not.toThrow();
 		await flushMicrotask();
 		expect(setWidget).toHaveBeenCalledWith("workflow", undefined);
-		expect(loggerSpies.warn).toHaveBeenCalledWith(expect.stringContaining("journal reporter dispatch failed"));
+		expect(loggerSpies.warn).toHaveBeenCalledWith(expect.stringContaining("run log reporter dispatch failed"));
 	});
 });
 
@@ -229,7 +229,7 @@ describe("session_shutdown 清理链", () => {
 		const reporter: FakeReporter = {
 			attachSession: vi.fn(),
 			detachSession: vi.fn(),
-			onJournalAppended: vi.fn(),
+			onLogAppended: vi.fn(),
 		};
 		const service = {
 			dispose: vi.fn(() => {
@@ -255,7 +255,7 @@ describe("session_shutdown 清理链", () => {
 		expect(rejectAll).toHaveBeenCalledTimes(1);
 		expect(engine.interruptRun).toHaveBeenCalledWith(SID, "wf2-run-1", "shutdown", expect.any(String));
 		expect(service.invalidatePiBinding).not.toHaveBeenCalled();
-		expect(() => requireRootSessionId()).toThrow();
+		expect(() => requireMainSessionId()).toThrow();
 		expect(getLastEngineBaseline(SID)).toBeUndefined();
 		expect(loggerSpies.error).toHaveBeenCalledWith(
 			expect.stringContaining("SubagentService.dispose failed"),
@@ -263,12 +263,12 @@ describe("session_shutdown 清理链", () => {
 		);
 	});
 
-	it("reload：invalidatePiBinding + 通道 detach；不 dispose / rejectAll / 中断，rootSessionId 保留", async () => {
+	it("reload：invalidatePiBinding + 通道 detach；不 dispose / rejectAll / 中断，mainSessionId 保留", async () => {
 		const pusher: FakePusher = { attach: vi.fn(), detach: vi.fn() };
 		const reporter: FakeReporter = {
 			attachSession: vi.fn(),
 			detachSession: vi.fn(),
-			onJournalAppended: vi.fn(),
+			onLogAppended: vi.fn(),
 		};
 		const service = { dispose: vi.fn(), invalidatePiBinding: vi.fn() };
 		coreState.service = service;
@@ -293,6 +293,6 @@ describe("session_shutdown 清理链", () => {
 		expect(rejectAll).not.toHaveBeenCalled();
 		expect(engine.activeRunIds).not.toHaveBeenCalled();
 		expect(engine.interruptRun).not.toHaveBeenCalled();
-		expect(requireRootSessionId()).toBe(SID);
+		expect(requireMainSessionId()).toBe(SID);
 	});
 });

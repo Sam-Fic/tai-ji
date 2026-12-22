@@ -74,7 +74,7 @@ args:
 // aggregate-4-fixer-<k>.md（工作流从聚合 groups 数据确定性渲染，修复指南 guidance
 // 随文档直达 fixer）；schema 返回值只承载控制数据（计数/对账/分组 id）。
 // 平台差异（相对 zsw 版）：无 per-call 模型路由（由 run 级 subagent_model 承载）、无嵌套
-// workflow、无自持 state.json（断点恢复走引擎 journal：AmendWorkflow/ResumeWorkflowRun）、
+// workflow、无自持 state.json（断点恢复走引擎运行日志：AmendWorkflow/ResumeWorkflowRun）、
 // 无 batch 外环（多批串行由发起方按维度分组自行多次发起）。
 // 报告落 {reportRoot}/{topic}/round-<n>/（reviewer 报告 + aggregated.md + per-fixer
 // 任务文档），供对账与事后审阅。
@@ -123,7 +123,7 @@ const autoCommit = typeof args.autoCommit === "boolean" ? args.autoCommit : true
 // ② 通用兜底——safeRun 捕获任何 spawn 类异常，派环境恢复诊断 agent（只诊断不改
 //    仓库、不动 git）后重试一次原命令；仍败返回合成失败对象（exitCode -1），走
 //    调用方既有 exitCode 处理链，不裸 throw 炸 run。诊断回复进日志与失败信息，
-//    不参与重试参数——重试恒为原命令，保持 journal 重放确定性。
+//    不参与重试参数——重试恒为原命令，保持运行日志重放确定性。
 interface RunResult { // oe-exempt:20261023:framework:zcode dynamic-workflow 平台形态（TS interface 兼作 agent 结构化 schema 声明），自 git 外实装入库的既有契约形态
   exitCode: number;
   stdout: string;
@@ -206,12 +206,12 @@ const NODE_PROJECT_SLUG =
   "process.stdout.write(p.split('/').filter(Boolean).pop()+'-'+h)";
 const NODE_HOME = "process.stdout.write(require('os').homedir())";
 // ISO 时间探针（run.json startedAt/endedAt 用；workflows 禁 argless new Date()——无参 Date
-// 每次求值不同破坏 journal 重放确定性，经 world.run 走 journal 后重放值稳定）
+// 每次求值不同破坏运行日志重放确定性，经 world.run 走运行日志后重放值稳定）
 const NODE_ISO_NOW = "process.stdout.write(new Date().toISOString())";
 // run.json 写盘探针（含轮转归档）：终态写 run.json 前若已存在且 startedAt 不同（同 topic =
 // 同 HEAD 重跑的新 run），先把旧文件 rename 为 run-<旧startedAt 冒号换连字符>.json 归档——
 // 该族同 HEAD 重跑覆盖写 round 产物属既有预期语义，但 run 级分析终态不随之冲掉；
-// startedAt 相同 = resume/journal 重放，直接覆写
+// startedAt 相同 = resume/运行日志重放，直接覆写
 const WRITE_RUN_JSON =
   "const fs=require('fs');" +
   "require('fs').mkdirSync(require('path').dirname(process.argv[1]),{recursive:true});" +
@@ -242,7 +242,7 @@ let runBranch = "";
 let runHeadCommit = "";
 let startedAt = "";
 // topic 从 git HEAD 派生（workflows 禁 argless new Date()：无参 Date 每次求值不同，
-// 破坏 journal 重放确定性；world.run 结果被 journal 记录，resume/重放 topic 稳定，
+// 破坏运行日志重放确定性；world.run 结果被运行日志记录，resume/重放 topic 稳定，
 // 且 topic 绑定被审查的 commit，语义优于时间戳）。同 HEAD 二次全新发起会复用同一
 // topic 目录，产物覆盖写——正常一次收敛无影响， amend 重跑重写本轮报告属预期。
 const headRes = await safeRun("git", ["rev-parse", "--short", "HEAD"], "topic 派生（git rev-parse HEAD）");
@@ -442,7 +442,7 @@ interface ContentRepairCtx { // oe-exempt:20261023:framework:双平台单源契�
   initialErr: string;
   /** 进入子循环前那次 commit 的 exit code（终态文案用） */
   initialExitCode: number;
-  /** 重跑同一条 commit（命令与参数与首次完全一致——zcode 侧 journal 重放确定性） */
+  /** 重跑同一条 commit（命令与参数与首次完全一致——zcode 侧运行日志重放确定性） */
   retryCommit(): Promise<CmdResult>;
   /** git add -- <paths>（补修文件必须进 staged：e2e-map 等登记门禁按 --staged 模式只查暂存内容） */
   stageFiles(paths: string[]): Promise<CmdResult>;
@@ -980,7 +980,7 @@ log(`node 可执行：${nodeAbs}`);
   prReviewDir = `${skillDataRoot}/pr-review/${slug}`;
   runDir = `${reportRoot}/${topic}`;
   runProjectRoot = projectRoot;
-  // startedAt（run.json 轮转归档判据；探针结果经 journal 记录，resume/重放值稳定）
+  // startedAt（run.json 轮转归档判据；探针结果经运行日志记录，resume/重放值稳定）
   const nowRes = await runNode(["-e", NODE_ISO_NOW], "startedAt 解析（node ISO 时间探针）");
   if (nowRes.exitCode === 0) startedAt = nowRes.stdout.trim();
 }
@@ -1092,7 +1092,7 @@ for (let round = 1; round <= maxRounds; round++) {
 
   // 批内调度（实测 5 轮排名驱动，对齐 pi 版）：每轮探测当轮 diff 形态（fix 后
   // diff 会变）→ 慢批固定 3 + 动态 1 / 快批固定 3 + 动态 1。world.run 探测被
-  // journal 记录，resume/重放确定性保持；失败降级默认池序（调度优化不携带终止语义）。
+  // 运行日志记录，resume/重放确定性保持；失败降级默认池序（调度优化不携带终止语义）。
   let diffStats: DiffStats | null = null;
   const statRes = await safeRun("git", ["diff", "--numstat", `${diffBase}...HEAD`], "diff 形态探测");
   if (statRes.exitCode === 0) diffStats = parseDiffStats(statRes.stdout);

@@ -61,7 +61,7 @@ import {
   type SessionScopedMap,
   type ViewCacheEntry,
 } from '@taiji/core'
-import { openDrawerTab, getBoundSessionId, ensureBuiltinsAssembled, bindSubagentRecordLookup, OVERLAY_REGISTRY } from '@taiji/core/domain/drawer'
+import { openDrawerTab, getBoundSessionId, ensureBuiltinsAssembled, bindSubagentLookup, OVERLAY_REGISTRY } from '@taiji/core/domain/drawer'
 import type { ContentSlotDeclaration, PluginDescriptorLike } from '@taiji/core'
 import { contentSlotRegistry, HOST_PLUGIN_ID, BUILTIN_NAMESPACE, stripBuiltinNamespace } from '@taiji/core'
 import { openOverlayContent } from '@taiji/core/domain/overlay'
@@ -811,10 +811,10 @@ export function initExtensionHostBridge(app: App): void {
   //   走既有组装、workflow 凭 params.runId 走参数化通道、其余按声明 id 走 §6.8 plugin
   //   载体）。contentId 同样剥内置前缀后传 core（core 特判吃无前缀内容名）；params 为
   //   执行器已知键过滤后的容器选项透传（与 drawer 分支同款，D1/D2）。
-  // - D3 subagent 记录反查绑定：openDrawerTab 的 recordId 定位经 core 注入端口读本壳
+  // - D3 subagent 记录反查绑定：openDrawerTab 的 subagentId 定位经 core 注入端口读本壳
   //   subagent store 分区（记录存在才写选中态；未命中落默认标签页 + warning）。
-  bindSubagentRecordLookup((sessionId, recordId) =>
-    useSubagentStore().getRecordsBySession(sessionId).some((r) => r.subagentId === recordId),
+  bindSubagentLookup((sessionId, subagentId) =>
+    useSubagentStore().getRecordsBySession(sessionId).some((r) => r.subagentId === subagentId),
   )
   const containerNavigationExecutor = new ContainerNavigationExecutor({
     lookup: {

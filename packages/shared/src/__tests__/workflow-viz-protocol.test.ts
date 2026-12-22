@@ -82,7 +82,7 @@ const DAG_ERROR_CODES = [
  */
 const TRUNCATED_FIELD_NAMES = ['input', 'result', 'scriptSource', 'args', 'entryMessage'] as const
 
-/** §3.1-2① record 事件词表（跟随 core WorkflowRunEvent 联合 11 成员——subagent-model-switch 增 model-override 记账帧）。 */
+/** §3.1-2① 子代理事件词表（跟随 core WorkflowRunEvent 联合 11 成员——subagent-model-switch 增 model-override 记账帧）。 */
 const EVENT_TYPE_NAMES = [
   'run-created',
   'phase-started',
@@ -279,7 +279,7 @@ describe('fold 透出字段（U2 纯加法）与既有契约不回退', () => {
   })
 
   it('运行时事实字段（阶段 0）：callSite / dispatchChain / agentRef 在 WorkflowAgentCall 与 agent-started 条目上同形可选（类型签名锚 + 缺省不造键）', () => {
-    // 形态与 core agent-started 帧 1:1（成员复用 memberRecordId 同款跨包镜像——shared 不依赖 core）
+    // 形态与 core agent-started 帧 1:1（成员复用 memberSubagentId 同款跨包镜像——shared 不依赖 core）
     expectTypeOf<WorkflowAgentCall['callSite']>().toEqualTypeOf<{ line: number; column: number } | undefined>()
     expectTypeOf<WorkflowAgentCall['dispatchChain']>().toEqualTypeOf<Array<{ line: number; column: number }> | undefined>()
     expectTypeOf<WorkflowAgentCall['agentRef']>().toEqualTypeOf<string | undefined>()
@@ -300,7 +300,7 @@ describe('fold 透出字段（U2 纯加法）与既有契约不回退', () => {
     expect(call.callSite).toEqual({ line: 9, column: 17 })
     expect(call.dispatchChain).toHaveLength(1)
     expect(call.agentRef).toBe('/agents/reviewer-security.md')
-    // 缺省不造键（旧 record / 无脚本帧 / 纯 prompt 调用）
+    // 缺省不造键（旧子代理 / 无脚本帧 / 纯 prompt 调用）
     const legacy: WorkflowAgentCall = { id: 1, agent: 'dev-W1', status: 'done' }
     expect('callSite' in legacy).toBe(false)
     expect('dispatchChain' in legacy).toBe(false)

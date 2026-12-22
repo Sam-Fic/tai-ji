@@ -49,7 +49,7 @@ export interface ResultActionDeps {
 /**
  * 从 assistant message content 提取纯 text（text 块顺序拼接）。
  *
- * 与 record 侧 text_delta 直累积同构：同一 message 内多个 text 块无分隔拼接
+ * 与子代理侧 text_delta 直累积同构：同一 message 内多个 text 块无分隔拼接
  *（流式 delta 逐段 append），thinking/toolCall 块不入 record.text，此处同样排除。
  *
  * [S7 code-simplify 登记] 本变体经 E11 归一到共享核 textBlockParts（core/render.ts，
@@ -71,8 +71,8 @@ function assistantMessageText(content: unknown): string {
 /**
  * 从 session entries 提取最终结果正文（与完成通知 record.result 同源，A4 逐字节一致的前置）。
  *
- * 同源语义（packages/subagent-core/src/execution/persistence/execution-record.ts getFullText，只读参考）：
- * record.result = SubagentSessionResult.text = getFullText(record) = 全部 assistant turn 文本
+ * 同源语义（packages/subagent-core/src/execution/persistence/subagent-execution.ts getFullText，只读参考）：
+ * record.result = SubagentResult.text = getFullText(子代理) = 全部 assistant turn 文本
  * filter(非空，空白串按非空) join("\\n\\n")；pi 每 turn_end 对应一条 assistant message
  *（agent-session.js turn_end 携带 message），故文件侧重建 = 每条 assistant message 的
  * text 块顺序拼接 → 跨 message 非空过滤 join("\\n\\n")。

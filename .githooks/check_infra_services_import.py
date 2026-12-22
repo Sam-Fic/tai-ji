@@ -24,9 +24,9 @@ check_services_infra_import.py 只拦 services→infra，infra→services 方向
     写侧与 infra 启动清洗侧共享同一口径的单点，分层论证见该模块头注释）
   inflight-mirror：[u7b D5 例外] 在途镜像单例（marker 旁路写、滚动重启判定读，
     event-adapter 消费点已有同款注释登记）
-  journal-report-router：[event-push-channel] journal 推送路由单例（marker 旁路写、
+  log-report-router：[event-push-channel] 运行日志推送路由单例（marker 旁路写、
     SessionRecords 构造期注册 sink 读，同 inflight-mirror 形态先例）
-  events-projection-run2-line：kernel 纯函数（workflow2 journal 行解析器，v1 信封 +
+  events-projection-run2-line：kernel 纯函数（workflow run log 行解析器，v1 信封 +
     9 类事件词表编译锁，无 IO 无状态；infra subagent-model-gateway 与 services
     events-projection 投影共享同源解析的单点）
 
@@ -51,7 +51,7 @@ ALLOWED_MODULES = {
     "provider-catalog",
     "provider-model-item",
     "inflight-mirror",
-    "journal-report-router",
+    "log-report-router",
     "events-projection-run2-line",
 }
 

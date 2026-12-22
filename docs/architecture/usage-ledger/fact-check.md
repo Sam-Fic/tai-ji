@@ -31,7 +31,7 @@
 | A11 | 三类源全接入后的 1GB 预算（用户裁决「都要记录」） | 事实 | packages/core/src/domain/usage/usage-analysis-math.ts:160 （事件去重与世代过滤） | 主会话 11,582 事件/1.4MB + subagent 42,183 事件/4.9MB = 53,765 事件/6.3MB，100× ≈ **634MB ≤1GB（余量 1.6×）**；压缩比 75–98× |
 | A12 | zcode 库 turn_usage/tool_usage 可支撑统计 | 事实 | packages/subagent-engine-sdk/src/zcode-db-paths.ts:34 | 字段完整覆盖 usage 六字段/时长/工具名/错误状态；turn_usage 14,089 行、tool_usage 528,943 行（~/.zcode 侧实测） |
 | A13 | pi 引擎 subagent 会话与主会话同构 | 事实 | packages/shared/src/paths.ts:430 | 298 文件抽样，assistant 全部含 usage；可复用同一提取器 |
-| A14 | subagent 记录归属键可用 | 事实 | packages/subagent-core/src/shared/run-event-contracts.ts:82 | subagents 目录下的 records 记录文件 含 rootSessionId/parentRunId/origin/engine 四元组 |
+| A14 | subagent 记录归属键可用 | 事实 | packages/subagent-core/src/shared/run-event-contracts.ts:82 | subagents 目录下的 records 记录文件 含 mainSessionId/parentRunId/origin/engine 四元组 |
 | 前提2 | 去重键 k=`${fk}:${g}:${lineNo}` 可行性 | 事实 | packages/runtime/src/services/usage/usage-ledger-store.ts:96 （buildRecordKey 三段拼装） | WARN（跨世代 lineNo 索引漏计场景）已修订 design.md 两处：索引按 (fk, 当代 g) 取值 |
 | 前提3 | 中位数不可跨桶分解合并 | 事实 | packages/core/src/domain/usage/usage-analysis-math.ts:38 | 配对反例严格证明；数学恒真 | GK ε-摘要为第三类近似选项仍违 R4，不改案甲决策 |
 | 前提4 | nearest-rank 口径唯一无歧义 | 事实 | packages/runtime/src/services/session/gen-stats-store.ts:204 | 口径并存注记（summarizeDistribution p50=偶数双中位均值）已回写 design |
@@ -53,7 +53,7 @@
 | percentileNearestRank 先例 | nearest-rank 不插值，`Math.ceil((p/100)*n)` 取下标 | packages/runtime/src/services/session/gen-stats-store.ts:204-208 | B7 |
 | tmp+rename 原子写先例 | persistCache：writeFile tmp + rename（cursors.json 同模式） | packages/runtime/src/services/remote-config/remote-config-fetch.ts:147-154 | B3, B4 |
 | pi subagent 会话目录 | `getPiAgentDir()/subagents/*/sessions/*.jsonl`，与主会话 JSONL 同构 | packages/shared/src/paths.ts:430 （getSubagentSessionsDir 落点） | B14 |
-| subagent 归属记录 | `subagents/*/subagents 目录下的 records 记录文件`：rootSessionId/parentRunId/origin/engine | packages/subagent-core/src/shared/run-event-contracts.ts:82 | B14 |
+| subagent 归属记录 | `subagents/*/subagents 目录下的 records 记录文件`：mainSessionId/parentRunId/origin/engine | packages/subagent-core/src/shared/run-event-contracts.ts:82 | B14 |
 | zcode 用量表 | `turn_usage` / `tool_usage`（只读 SQL，字段映射 m/t 记录） | packages/subagent-engine-sdk/src/zcode-db-paths.ts:34 | B15 |
 
 ## 未核实风险

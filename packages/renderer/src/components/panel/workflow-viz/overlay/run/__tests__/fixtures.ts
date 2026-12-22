@@ -17,7 +17,7 @@ export function makeCall(overrides: Partial<WorkflowAgentCall> & Pick<WorkflowAg
     inputTokens: 100,
     outputTokens: 200,
     sessionId: `acs-${overrides.id}`,
-    memberRecordId: `rec-${overrides.id}`,
+    memberSubagentId: `rec-${overrides.id}`,
     ...overrides,
   }
 }

@@ -131,7 +131,7 @@ describe("model-thinking", () => {
   }
 
   // u1 memory 是模块级单例（KV 经 platform 注入）——每用例重置模块态 + 干净 KV，
-  // 避免跨用例记忆泄漏；既有用例的 record 写穿也由此落到内存 KV（无 E2 warn 噪音）
+  // 避免跨用例记忆泄漏；既有用例的子代理写穿也由此落到内存 KV（无 E2 warn 噪音）
   beforeEach(() => {
     provideMockPlatform(new MemKV())
     __resetModelThinkingMemoryForTesting()

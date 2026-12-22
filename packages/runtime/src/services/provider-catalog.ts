@@ -211,7 +211,7 @@ export type InstanceModelResolution<T extends { id: string }> =
  *
  * 两个集合角色不同（pi 侧两种力学各吃一套），且**都必填**：
  * - `baseModels`（折叠集）= **base 定义集（不含 overlay 与 models.json）**：pi 对 config.models
- *   逐条物化、**不按定义集过滤、不告警**（dist/core/provider-composer.js:189-196 applyExtension
+ *   逐条落盘、**不按定义集过滤、不告警**（dist/core/provider-composer.js:189-196 applyExtension
  *   → :132-152 extensionModelFromDefinition 只从 defaults 借 api / baseUrl，组不出时整个
  *   provider 组合抛错）。「条目 id 查不到就丢弃 + warn」是 taiji 两侧自建的折叠策略（runtime
  *   本函数与 pi 侧实例桥 foldOverrideEntries，extensions/universal/provider-live-sync/src/
@@ -395,7 +395,7 @@ export function getMergedCatalogModels(providerId: string): MergedCatalogView | 
  * 名字里的「定义」= taiji 两侧折叠策略的基准：override 条目是模型选择，端点与协议只能从
  * 定义折叠，查不到 id 就丢弃（runtime resolveInstanceModels 与 pi 侧实例桥 foldOverrideEntries
  * 同一策略）。pi 自身不对 config.models 做定义集过滤（dist/core/provider-composer.js:189-196
- * applyExtension 逐条物化）。后缀 / 附加段实例在 pi 里没有 base 定义可继承，注册时显式
+ * applyExtension 逐条落盘）。后缀 / 附加段实例在 pi 里没有 base 定义可继承，注册时显式
  * 携带这份清单（instances-bridge `currentBaseModels` = getBuiltinModels，语义登记 PS-116）。
  *
  * - pi 内置 base：编译期快照（builtin-providers.json，与 pi-ai 内置目录同源）。不能把

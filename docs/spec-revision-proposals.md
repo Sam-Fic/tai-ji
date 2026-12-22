@@ -10,7 +10,7 @@ Open Design 目录（`spec.md` 19 节 + 38 条验收标准），不由本仓直�
 | 1 | F16「表单/权限请求超时」 | →「请求失效（extension 域撤销通知 + plugin 域过期事件）」 | §6.4 / ADR-0176——extension 域无超时（runtime 既有裁决 + 超时默认原则禁墙钟），移动端消费 `extension:requestsInvalidated` 与 plugin 域既有过期事件；「请求已超时」通知仅在 plugin 域出现 |
 | 2 | §16.9「自包含单文件 index.html」 | → 标注为 demo 预览专属约束，真实壳多文件产物 | §6.15——vite `base:'./'` 多文件标准形态，打包链路（E2E-REMOTE-02 mobile-dist extraResources）零变化；单文件形态不进真实壳 |
 | 3 | §9.2 Connection 实体 `tokenCreatedAt` 字段；Session 实体 `turnStartedAt` | → `tokenCreatedAt` 字段删除（无 runtime 信号源，显示即造假）；`turnStartedAt` 不新增，回合计时为客户端派生 | §6.11 / §6.21——设置页连接信息客户端派生（主机 = location.host、网络 = Tailscale 网段判定、时长 = 本地记录）；计时 = 本回合 message_start 本地时刻，未订阅会话不显示计时 |
-| 4 | §6.12 子代理详情「执行记录（步骤）」 | →「最近执行历史（会话消息派生）」；子代理状态显示按两态（running/idle）+ error 字段收窄 | §6.10 / §7.2——`session.getSubagentHistory` 最近消息派生（不新增 runtime steps 概念）；SubagentRecord 两态 + error? 是协议全集 |
+| 4 | §6.12 子代理详情「执行记录（步骤）」 | →「最近执行历史（会话消息派生）」；子代理状态显示按两态（running/idle）+ error 字段收窄 | §6.10 / §7.2——`session.getSubagentHistory` 最近消息派生（不新增 runtime steps 概念）；Subagent 两态 + error? 是协议全集 |
 | 5 | §17 草稿风险行「会话内持久化或返回二次确认」两个后续方向 | → 本设计均不采纳（返回丢弃保持 spec §7.3 字面），登记待后续产品裁决 | §6.23 / impl-plan 残留风险 4——聊天视图断连不卸载、草稿表覆盖切会话恢复；路由返回丢弃输入的范围保持 spec 字面，不扩大 |
 | 6 | §4.1「进行中带待办计数」与 §1.2「只聚合当前活跃会话」内部矛盾 | → 收窄为：回合主体看当前活跃会话；「需要你处理」与底部导航计数聚合**全部会话**的可归属请求 + 无归属（进程级）请求全局呈现 | §6.18——权限请求归属为广播 payload 可选字段（`sessionId?`，additive 向后兼容）、缺失是一等分支；落地 = ActivityScreen 聚合 + BottomNav 计数同源 computed |
 | 7 | F15.4「进入队列（queued）」措辞 | →「进入投递（活跃回合 steer 注入、持有窗口 queued）」；F6 保留状态机字面、补 steer 快速通过说明 | §6.22——队列条跟随 `session.delivery` 条目状态机（queued 可取消 / in-flight 不可取消 / failed 可重试），不预设「生成中 = 排队」；steer 注入使条目通常短现即隐 |

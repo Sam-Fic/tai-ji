@@ -1,5 +1,5 @@
 /**
- * workflow2 journal 读侧投影族（从 workflow-run-events-reader 拆出——max-lines 上限
+ * workflow run log 读侧投影族（从 workflow-run-events-reader 拆出——max-lines 上限
  * 顶满，events-projection run-line 拆分同款先例）：workflow2 事件 → shared 条目的
  * 11 成员词表映射（投影禁第二套状态判定，每条只搬运字段）、首帧 scriptSource 提取、
  * 静态骨架 → 兼容 WorkflowDag 派生视图（旧消费面形状完备面）。纯函数零 IO。
@@ -77,7 +77,7 @@ function projectStepStarted(event: Ev2<'step.started'>, envelope: EntryEnvelope,
     agentName: event.name,
     attempt: event.attempt,
     ...(event.phase !== undefined ? { phase: event.phase } : {}),
-    ...(event.memberRecordId !== undefined ? { memberRecordId: event.memberRecordId } : {}),
+    ...(event.memberSubagentId !== undefined ? { memberSubagentId: event.memberSubagentId } : {}),
     ...(callSite !== undefined ? { callSite } : {}),
   }
 }

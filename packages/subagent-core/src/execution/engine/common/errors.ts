@@ -133,7 +133,7 @@ function truncate(text: string, max: number): string {
  *
  * [现状] 唯一历史生产消费方 persona-router（argv 预算断言）已删除；本工厂与错误码
  * 枚举、DEFAULT_RECOVERY_HINTS 模板一并保留（错误码全集 = 协议/文档侧契约，
- * Record 全集覆盖由编译强制），当前仅 errors.test.ts 消费，无生产调用方。
+ * 子代理全集覆盖由编译强制），当前仅 errors.test.ts 消费，无生产调用方。
  */
 export function promptTooLargeError(actualBytes: number, limitBytes: number): EngineError {
   return new EngineError(
@@ -148,7 +148,7 @@ export const STDOUT_TAIL_ECHO_CHARS = 2000;
 
 /**
  * engine_timeout 的 outcome.error 文案（宿主超时合成面已随时间机制删除——本文案
- * 仅作历史帧/旧 record 解析兜底）：
+ * 仅作历史帧/旧子代理解析兜底）：
  * 含 stdout 尾部 2000 字 + 「可用 engine: pi 重跑」建议（§3.3.3 第 6 行）。
  */
 export function engineTimeoutDetail(stdoutTail: string): string {

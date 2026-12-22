@@ -111,12 +111,11 @@ describe("engine-client", () => {
   type RunAction =
     | { op: "emit"; seq?: number; event: unknown; runId?: string }
     | { op: "streamDelta"; delta?: string; runId?: string }
-    | { op: "handleReady"; sessionRef?: Record<string, string>; runId?: string }
-    | { op: "childSpawned"; pid: number; recordId?: string }
+    | { op: "childSpawned"; pid: number; subagentId?: string }
     | {
         op: "childStateChanged";
         pid: number;
-        recordId?: string;
+        subagentId?: string;
         state?: string;
         killed?: boolean;
         exitCode?: number;
@@ -153,7 +152,6 @@ describe("engine-client", () => {
         v: 1,
         engineId: "fake",
         sessionRef: { sessionId: `fake-session-${runId}` },
-        poolKey: "shared",
         engineVersion: "fake-1.0.0",
         adapterVersion: "fake-adapter",
       },
@@ -173,7 +171,7 @@ describe("engine-client", () => {
   ): Record<string, unknown> {
     return {
       pid: action.pid,
-      recordId: action.recordId,
+      subagentId: action.subagentId,
       state: action.state ?? "exited",
       killed: action.killed ?? false,
       ...(action.exitCode !== undefined ? { exitCode: action.exitCode } : {}),
@@ -186,15 +184,14 @@ describe("engine-client", () => {
     return client.request("run", { runId: "run-1", task: { prompt: "p" }, ctx: { cwd: dataDir } });
   }
 
-  /** run 往返断言面：run 终态 content + 首轮三路反向路由（event/delta/handleReady）各达一次。 */
+  /** run 往返断言面：run 终态 content + 首轮两路反向路由（event/delta）各达一次。 */
   function expectRunRoundTrip(
     result: { outcome: { content: string } },
-    routes: { events: unknown[]; deltas: string[]; readyPartials: Array<{ sessionRef: Record<string, string> }> },
+    routes: { events: unknown[]; deltas: string[] },
   ): void {
     expect(result.outcome.content).toBe("fake-content-run-1");
     expect(routes.events).toContainEqual({ type: "text_delta", delta: "hello" });
     expect(routes.deltas).toEqual(["stream-1"]);
-    expect(routes.readyPartials).toEqual([{ sessionRef: { sessionId: "s-1" } }]);
   }
 
   interface WireFrame {
@@ -381,17 +378,10 @@ describe("engine-client", () => {
               delta: action.delta ?? "",
             });
             break;
-          case "handleReady":
-            this.reverseRequest(`rev-ready-${requestId}`, "host/handleReady", {
-              runId: action.runId ?? runId,
-              sessionRef: action.sessionRef ?? { sessionId: "fake-session" },
-              poolKey: "shared",
-            });
-            break;
           case "childSpawned":
             this.reverseRequest(`rev-child-${requestId}`, "host/childSpawned", {
               pid: action.pid,
-              recordId: action.recordId,
+              subagentId: action.subagentId,
             });
             break;
           case "childStateChanged":
@@ -549,10 +539,9 @@ describe("engine-client", () => {
   });
 
   describe("EngineClient 反向通知路由（run 作用域 + 镜像）", () => {
-    it("event 通知 / streamDelta / handleReady 路由到 run 作用域回调；handleReady 回填 partial handle", async () => {
+    it("event 通知 / streamDelta 路由到 run 作用域回调", async () => {
       const events: unknown[] = [];
       const deltas: string[] = [];
-      const readyPartials: Array<{ sessionRef: Record<string, string> }> = [];
       const route: RunRoute = {
         onEvent: (e) => {
           events.push(e);
@@ -560,15 +549,11 @@ describe("engine-client", () => {
         onStreamDelta: (d) => {
           deltas.push(d);
         },
-        onHandleReady: (partial) => {
-          readyPartials.push(partial);
-        },
       };
       const client = new ScriptedEngineClient({
         runActions: [
           { op: "emit", seq: 1, event: { type: "text_delta", delta: "hello" } },
           { op: "streamDelta", delta: "stream-1" },
-          { op: "handleReady", sessionRef: { sessionId: "s-1" } },
         ],
       });
       const unregister = client.registerRunRoute("run-1", route);
@@ -577,8 +562,7 @@ describe("engine-client", () => {
         handle: { sessionRef: Record<string, string> };
         outcome: { content: string };
       };
-      expectRunRoundTrip(result, { events, deltas, readyPartials });
-      expect(client.getPartialHandle()).toEqual({ sessionRef: { sessionId: "s-1" } });
+      expectRunRoundTrip(result, { events, deltas });
       unregister();
       await client.dispose();
     });
@@ -586,8 +570,8 @@ describe("engine-client", () => {
     it("host/childSpawned + host/childStateChanged → 镜像落项/更新（onMirrorChanged 注入点已删，经 mirror 快照观测）", async () => {
       const client = new ScriptedEngineClient({
         runActions: [
-          { op: "childSpawned", pid: 4242, recordId: "rec-1" },
-          { op: "childStateChanged", pid: 4242, recordId: "rec-1", state: "exited", killed: true, exitCode: 3 },
+          { op: "childSpawned", pid: 4242, subagentId: "rec-1" },
+          { op: "childStateChanged", pid: 4242, subagentId: "rec-1", state: "exited", killed: true, exitCode: 3 },
         ],
       });
       await client.ensureConnected();
@@ -654,7 +638,7 @@ describe("engine-client", () => {
       // （幻影在途拖住滚动重启判据）+ isResumable 恒 false（resumable 说谎）。
       client.mirror.recordStateChanged({
         pid: 4242,
-        recordId: "rec-bridge",
+        subagentId: "rec-bridge",
         state: "exited",
         killed: false,
         exitCode: 1,
@@ -668,7 +652,7 @@ describe("engine-client", () => {
       expect(hasLiveProcessHandleCore("rec-killed")).toBe(true);
       client.mirror.recordStateChanged({
         pid: 4243,
-        recordId: "rec-killed",
+        subagentId: "rec-killed",
         state: "exited",
         killed: true,
         signal: "SIGTERM",
@@ -750,7 +734,7 @@ describe("engine-client", () => {
     it("run 中引擎死亡：在途 run 失败（engine_crashed + stderr 尾）+ 镜像清空（pidfile 清理在真进程门控组）", async () => {
       const client = new ScriptedEngineClient({
         runActions: [
-          { op: "childSpawned", pid: 5151, recordId: "rec-crash" },
+          { op: "childSpawned", pid: 5151, subagentId: "rec-crash" },
           { op: "exit", code: 137, stderr: "mid-run crash sample\n" },
         ],
       });
@@ -880,7 +864,6 @@ describe("engine-client", () => {
       it("spawn + initialize 握手 → ready + 实例 pidfile 内容 + run 反向路由 + dispose 清理 pidfile", async () => {
         const events: unknown[] = [];
         const deltas: string[] = [];
-        const readyPartials: Array<{ sessionRef: Record<string, string> }> = [];
         const client = makeRealClient({
           args: [
             FAKE_ENGINE,
@@ -888,7 +871,6 @@ describe("engine-client", () => {
             JSON.stringify([
               { op: "emit", seq: 1, event: { type: "text_delta", delta: "hello" } },
               { op: "streamDelta", delta: "stream-1" },
-              { op: "handleReady", sessionRef: { sessionId: "s-1" } },
             ]),
           ],
         });
@@ -898,9 +880,6 @@ describe("engine-client", () => {
           },
           onStreamDelta: (d) => {
             deltas.push(d);
-          },
-          onHandleReady: (partial) => {
-            readyPartials.push(partial);
           },
         });
         await client.ensureConnected();
@@ -917,7 +896,7 @@ describe("engine-client", () => {
         });
         expect(readPidfile(path)?.engineStartTime).not.toBeNull(); // POSIX 真值（R9-3b）
         const result = (await requestRun1(client)) as { outcome: { content: string } };
-        expectRunRoundTrip(result, { events, deltas, readyPartials });
+        expectRunRoundTrip(result, { events, deltas });
         unregister();
         await client.dispose();
         expect(existsSync(path)).toBe(false); // dispose 清理
@@ -928,7 +907,7 @@ describe("engine-client", () => {
           args: [
             FAKE_ENGINE,
             "--run-actions",
-            JSON.stringify([{ op: "spawnGrandchild", recordId: "rec-grand" }]),
+            JSON.stringify([{ op: "spawnGrandchild", subagentId: "rec-grand" }]),
           ],
         });
         const unregister = client.registerRunRoute("run-1", {});
@@ -994,7 +973,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     // ——宿主绑定形态缺省推导 fail-fast）：harness 以「宿主进程有 session 绑定」形态
     // 注入贯穿 env（deriveHostSubagentSessionDir 缺省推导输入）+ dataDir env 把推导
     // 落点收进本 mkdtemp 目录（自建自删红线）。ctx 显式注入仍优先（逐用例覆盖）。
-    vi.stubEnv("PI_SUBAGENT_ROOT_SESSION_ID", "sid-w2-remote-engine");
+    vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", "sid-w2-remote-engine");
     vi.stubEnv("TAIJI_AGENT_DATA_DIR", dataDir);
   });
 
@@ -1058,8 +1037,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const events: unknown[] = [];
     return {
       ctx: {
-        taskId: "run-1",
-        poolKey: "shared",
+        subagentId: "run-1",
         onEvent: (e: unknown) => {
           events.push(e);
         },
@@ -1271,46 +1249,46 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await cleanup();
     });
 
-    it("ctx.sessionRootId → wire ctx.sessionRootId 逐字保真；缺省不传 → wire 无该键（F6 additive）", async () => {
+    it("ctx.mainSessionId → wire ctx.mainSessionId 逐字保真；缺省不传 → wire 无该键（F6 additive）", async () => {
       // 正向：根 session id 上 wire（pi 引擎 engine_open 归属键的权威来源）
       const withRoot = makeEngine();
-      const { ctx: ctxRoot, events: eventsRoot } = makeCtx({ sessionRootId: "root-sess-f6" });
+      const { ctx: ctxRoot, events: eventsRoot } = makeCtx({ mainSessionId: "root-sess-f6" });
       await withRoot.engine.run({ prompt: "p" }, ctxRoot);
-      expect(extractRunParams(eventsRoot).ctx.sessionRootId).toBe("root-sess-f6");
+      expect(extractRunParams(eventsRoot).ctx.mainSessionId).toBe("root-sess-f6");
 
       // 负向：缺省 → wire ctx 不出现该键（undefined 不上 wire，旧引擎 additive 兼容）
       const bare = makeEngine();
       const { ctx: ctxBare, events: eventsBare } = makeCtx();
       await bare.engine.run({ prompt: "p" }, ctxBare);
-      expect(extractRunParams(eventsBare).ctx).not.toHaveProperty("sessionRootId");
+      expect(extractRunParams(eventsBare).ctx).not.toHaveProperty("mainSessionId");
 
       await withRoot.cleanup();
       await bare.cleanup();
     });
 
-    it("[B-U-1] ctx.sessionRootId → client.ensureConnected({rootSessionId})（engine_open 归属键权威源贯通）+ [S-10] recordId = resume.recordId ?? taskId", async () => {
+    it("[B-U-1] ctx.mainSessionId → client.ensureConnected({mainSessionId})（engine_open 归属键权威源贯通）+ [S-10] subagentId = resume.subagentId ?? subagentId", async () => {
       const fixture = makeEngine();
       const spy = vi.spyOn(fixture.client, "ensureConnected");
-      const { ctx } = makeCtx({ sessionRootId: "root-sess-connect" });
+      const { ctx } = makeCtx({ mainSessionId: "root-sess-connect" });
       await fixture.engine.run({ prompt: "p" }, ctx);
-      expect(spy).toHaveBeenCalledWith({ rootSessionId: "root-sess-connect", recordId: ctx.taskId });
+      expect(spy).toHaveBeenCalledWith({ mainSessionId: "root-sess-connect", subagentId: ctx.subagentId });
       await fixture.cleanup();
 
-      // 续聊轮：record 锚沿用原 record（resume.recordId 优先于新 taskId）
+      // 续聊轮：子代理锚沿用原子代理（resume.subagentId 优先于新 subagentId）
       const resumed = makeEngine();
       const resumedSpy = vi.spyOn(resumed.client, "ensureConnected");
-      const { ctx: ctxResume } = makeCtx({ sessionRootId: "root-sess-connect" });
-      ctxResume.resume = { recordId: "rec-original" };
+      const { ctx: ctxResume } = makeCtx({ mainSessionId: "root-sess-connect" });
+      ctxResume.resume = { subagentId: "rec-original" };
       await resumed.engine.run({ prompt: "p2" }, ctxResume);
-      expect(resumedSpy).toHaveBeenCalledWith({ rootSessionId: "root-sess-connect", recordId: "rec-original" });
+      expect(resumedSpy).toHaveBeenCalledWith({ mainSessionId: "root-sess-connect", subagentId: "rec-original" });
       await resumed.cleanup();
     });
 
     it("[Option C] wire ctx.sessionDir = getSubagentSessionDir(env 同源推导)；ctx 显式注入优先", async () => {
-      // [session-store-layout-inversion] 推导输入 = 贯穿 env PI_SUBAGENT_ROOT_SESSION_ID
-      //（分区键 rootSessionId，agentDir/cwd 编码段退役）；beforeEach 已注入缺省 sid
+      // [session-store-layout-inversion] 推导输入 = 贯穿 env PI_SUBAGENT_MAIN_SESSION_ID
+      //（分区键 mainSessionId，agentDir/cwd 编码段退役）；beforeEach 已注入缺省 sid
       // 与 dataDir——本用例覆盖为用例专属值，期望值经同一单源公式推导。
-      vi.stubEnv("PI_SUBAGENT_ROOT_SESSION_ID", "sid-w2-derive");
+      vi.stubEnv("PI_SUBAGENT_MAIN_SESSION_ID", "sid-w2-derive");
       try {
         // 正向：env 同源推导值上 wire（宿主单一权威 getSubagentSessionDir，引擎不自推导）
         const derived = makeEngine();
@@ -1370,24 +1348,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await bare.cleanup();
     });
 
-    it("handleReady → EngineRunContext 回调（运行中句柄回填；[池抽象降级] poolResolved 通道已退役）", async () => {
-      const readies: Array<{ sessionRef: Record<string, string> }> = [];
-      const { engine, cleanup } = makeEngine(undefined, {
-        args: [
-          FAKE_ENGINE,
-          "--run-actions",
-          JSON.stringify([
-            { op: "handleReady", sessionRef: { sessionId: "s-9" } },
-          ]),
-        ],
-      });
-      const { ctx } = makeCtx({
-        onHandleReady: (partial) => readies.push(partial),
-      });
-      const result = await engine.run({ prompt: "p" }, ctx);
-      expect(readies).toEqual([{ sessionRef: { sessionId: "s-9" } }]);
-      // run 终态 handle 来自引擎应答（非 handleReady 的 partial——那是运行中回填通道）
-      expect(result.handle.data.sessionRef).toEqual({ sessionId: "fake-session-run-1" });
+    it("ctx.sessionFile → wire run.params.ctx.sessionFile（fresh 显式 session 路径透传）", async () => {
+      const { engine, cleanup } = makeEngine();
+      const { ctx, events } = makeCtx({ sessionFile: "/sessions/host/sa-1.jsonl" });
+      await engine.run({ prompt: "p" }, ctx);
+      expect(extractRunParams(events).ctx.sessionFile).toBe("/sessions/host/sa-1.jsonl");
       await cleanup();
     });
   });
@@ -1425,7 +1390,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   });
 
   describe("失败分界（运行中合成 vs prepare 期 reject）", () => {
-    it("运行中引擎崩溃 → 合成 error outcome（engine_crashed）+ 正常 handle（record 必须收尾）", async () => {
+    it("运行中引擎崩溃 → 合成 error outcome（engine_crashed）+ 正常 handle（子代理必须收尾）", async () => {
       const { engine, cleanup } = makeEngine(undefined, {
         args: [
           FAKE_ENGINE,
@@ -1472,7 +1437,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         if (injected.requestError !== undefined) throw injected.requestError;
         throw new Error("stub: no request result configured");
       },
-      getPartialHandle: () => undefined,
       cancelRun: async (): Promise<void> => {},
       dispose: async (): Promise<void> => {},
     };
@@ -1909,7 +1873,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         // 连接级根绑定（runtime control-server 同语义）：首个 open 定根，之后不同根
         // 一律 engine_open_failed{session}（连接根无重置点）——N1 的回归面。
         const launch = frame.launch as Record<string, unknown> | undefined;
-        const root = launch?.rootSessionId;
+        const root = launch?.mainSessionId;
         if (!this.connRoots.has(socket)) {
           this.connRoots.set(socket, root);
         } else if (this.connRoots.get(socket) !== root) {
@@ -1971,7 +1935,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       hostKind: "test",
       baseEnv: {
         TAIJI_SUBAGENT_CONTROL_SOCKET: server.socketPath,
-        TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "sess-rt-1",
+        TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "sess-rt-1",
       },
       ...overrides,
     });
@@ -1984,7 +1948,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       args: ["--fake"],
       cwd: tmpdir(),
       envPrefixes: [],
-      rootSessionId: "",
+      mainSessionId: "",
       ...overrides,
     };
   }
@@ -2018,9 +1982,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         engineId: "fake",
         entryPath: process.execPath,
         cwd: tmpdir(),
-        rootSessionId: "sess-rt-1",
+        mainSessionId: "sess-rt-1",
       });
-      expect(launch.parentRecordId).toBeUndefined(); // 顶层无身份 env → 不携带嵌套键
+      expect(launch.parentSubagentId).toBeUndefined(); // 顶层无身份 env → 不携带嵌套键
 
       // C→R：writeFrame 包 engine_frame 信封（line 原样）
       const request = JSON.stringify({ id: 1, method: "initialize", params: { protocolVersion: 1 } });
@@ -2068,19 +2032,19 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await transportB.close();
     });
 
-    it("[S-10] openChannel identity.recordId → launch.recordId 上 wire；缺席不落键", async () => {
+    it("[S-10] openChannel identity.subagentId → launch.subagentId 上 wire；缺席不落键", async () => {
       const server = await startServer();
       const transport = makeTransport(server);
-      await transport.open(makeSpec({ recordId: "rec-123" }));
+      await transport.open(makeSpec({ subagentId: "rec-123" }));
       const withRecord = server.frames.find((f) => f.kind === K.engineOpen);
-      expect((withRecord?.launch as Record<string, unknown>).recordId).toBe("rec-123");
+      expect((withRecord?.launch as Record<string, unknown>).subagentId).toBe("rec-123");
       await transport.close();
 
       const bare = makeTransport(server);
       await bare.open(makeSpec());
       const opens = server.frames.filter((f) => f.kind === K.engineOpen);
-      expect((opens.at(-1)?.launch as Record<string, unknown>).recordId).toBeUndefined();
-      expect(Object.hasOwn(opens.at(-1)?.launch as object, "recordId")).toBe(false);
+      expect((opens.at(-1)?.launch as Record<string, unknown>).subagentId).toBeUndefined();
+      expect(Object.hasOwn(opens.at(-1)?.launch as object, "subagentId")).toBe(false);
       await bare.close();
     });
 
@@ -2201,10 +2165,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const server = await startServer();
       const previousSlot = Reflect.get(globalThis, SLOT_KEY) as Map<string, RuntimeControlClient> | undefined;
 
-      const a = acquireRuntimeControlClient({ socketPath: server.socketPath, hostKind: "test", rootSessionId: "sess-slot" });
-      const b = acquireRuntimeControlClient({ socketPath: server.socketPath, hostKind: "test", rootSessionId: "sess-slot" });
+      const a = acquireRuntimeControlClient({ socketPath: server.socketPath, hostKind: "test", mainSessionId: "sess-slot" });
+      const b = acquireRuntimeControlClient({ socketPath: server.socketPath, hostKind: "test", mainSessionId: "sess-slot" });
       expect(b).toBe(a); // 同 (socket, root) 键复用同一实例（一条连接）
-      const other = acquireRuntimeControlClient({ socketPath: server.socketPath, hostKind: "test", rootSessionId: "sess-slot-other" });
+      const other = acquireRuntimeControlClient({ socketPath: server.socketPath, hostKind: "test", mainSessionId: "sess-slot-other" });
       expect(other).not.toBe(a); // 不同根不同连接（R2A-N1 复用键语义）
 
       // 表挂在 globalThis[Symbol.for(键)]（spawned-children.ts 同款槽纪律）：双包实例
@@ -2221,7 +2185,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         const viaOtherInstance = acquireRuntimeControlClient({
           socketPath: server.socketPath,
           hostKind: "test",
-          rootSessionId: "sess-slot-third",
+          mainSessionId: "sess-slot-third",
         });
         expect(manualSlot.size).toBe(1);
         expect(manualSlot.get(controlClientKey(server.socketPath, "sess-slot-third"))).toBe(viaOtherInstance);
@@ -2255,9 +2219,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         onError: (err) => errors.push(err),
       };
       await client.connect();
-      await client.openChannel(makeSpec(), { rootSessionId: "sess-1" }, handlers);
+      await client.openChannel(makeSpec(), { mainSessionId: "sess-1" }, handlers);
       server.holdOpen = true;
-      const pending = client.openChannel(makeSpec(), { rootSessionId: "sess-1" }, handlers);
+      const pending = client.openChannel(makeSpec(), { mainSessionId: "sess-1" }, handlers);
       await waitForSocket(() => server.frames.filter((f) => f.kind === K.engineOpen).length === 2, "second engine_open");
 
       server.destroyConnections();
@@ -2317,7 +2281,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       });
       await client.connect();
       const handlers: ControlChannelHandlers = { onFrame: () => {}, onExit: () => {}, onError: () => {} };
-      const opening = client.openChannel(makeSpec(), { rootSessionId: "sess-1" }, handlers);
+      const opening = client.openChannel(makeSpec(), { mainSessionId: "sess-1" }, handlers);
       await waitForSocket(() => server.frames.some((f) => f.kind === K.engineOpen), "engine_open sent");
       const openId = server.frames.find((f) => f.kind === K.engineOpen)?.id;
       // pending 被清的可达路径 = runtime 对该 open 先作失败裁决（本端已无 open 超时窗）
@@ -2456,7 +2420,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         hostKind: "test",
         baseEnv: {
           TAIJI_SUBAGENT_CONTROL_SOCKET: join(tmpdir(), `u-m3-rt-missing-${process.pid}.sock`),
-          TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "sess-rt-1",
+          TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "sess-rt-1",
         },
       });
       await expect(missing.open(makeSpec())).rejects.toMatchObject({ code: "engine_transport_unavailable" });
@@ -2492,29 +2456,29 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await transport.close();
     });
 
-    it("launch 归属键：spec 优先，其次 control env；嵌套身份 env → parentRecordId/depth；root 缺失显式失败", async () => {
+    it("launch 归属键：spec 优先，其次 control env；嵌套身份 env → parentSubagentId/depth；root 缺失显式失败", async () => {
       const server = await startServer();
       const nested = makeTransport(server, {
         baseEnv: {
           TAIJI_SUBAGENT_CONTROL_SOCKET: server.socketPath,
-          TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "sess-root-env",
-          PI_SUBAGENT_SELF_RECORD_ID: "rec-parent",
+          TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "sess-root-env",
+          PI_SUBAGENT_SELF_SUBAGENT_ID: "rec-parent",
           PI_SUBAGENT_DEPTH: "2",
         },
       });
       await nested.open(makeSpec());
       const launch = server.frames.find((f) => f.kind === K.engineOpen)?.launch as Record<string, unknown>;
       expect(launch).toMatchObject({
-        rootSessionId: "sess-root-env",
-        parentRecordId: "rec-parent",
+        mainSessionId: "sess-root-env",
+        parentSubagentId: "rec-parent",
         depth: 2,
       });
       await nested.close();
 
       const explicit = makeTransport(server);
-      await explicit.open(makeSpec({ rootSessionId: "sess-from-run-ctx" }));
+      await explicit.open(makeSpec({ mainSessionId: "sess-from-run-ctx" }));
       const explicitLaunch = server.frames.filter((f) => f.kind === K.engineOpen).at(-1)?.launch as Record<string, unknown>;
-      expect(explicitLaunch.rootSessionId).toBe("sess-from-run-ctx");
+      expect(explicitLaunch.mainSessionId).toBe("sess-from-run-ctx");
       await explicit.close();
 
       const noRoot = makeTransport(server, {
@@ -2523,17 +2487,17 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       await expect(noRoot.open(makeSpec())).rejects.toMatchObject({ code: "engine_transport_unavailable" });
 
       // [B-U-1 嵌套优先级] spec（run ctx 真根）> control env（spawn 期 temp id）>
-      // 身份 env（PI_SUBAGENT_ROOT_SESSION_ID = 嵌套真根）；spec 有值时不得被 env 遮蔽。
+      // 身份 env（PI_SUBAGENT_MAIN_SESSION_ID = 嵌套真根）；spec 有值时不得被 env 遮蔽。
       const nestedExplicit = makeTransport(server, {
         baseEnv: {
           TAIJI_SUBAGENT_CONTROL_SOCKET: server.socketPath,
-          TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "sess-spawn-temp",
-          PI_SUBAGENT_ROOT_SESSION_ID: "sess-nested-root",
+          TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "sess-spawn-temp",
+          PI_SUBAGENT_MAIN_SESSION_ID: "sess-nested-root",
         },
       });
-      await nestedExplicit.open(makeSpec({ rootSessionId: "sess-run-ctx" }));
+      await nestedExplicit.open(makeSpec({ mainSessionId: "sess-run-ctx" }));
       const nestedLaunch = server.frames.filter((f) => f.kind === K.engineOpen).at(-1)?.launch as Record<string, unknown>;
-      expect(nestedLaunch.rootSessionId).toBe("sess-run-ctx");
+      expect(nestedLaunch.mainSessionId).toBe("sess-run-ctx");
       await nestedExplicit.close();
     });
   });
@@ -2574,7 +2538,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       envPrefixes: [],
       baseEnv: {
         TAIJI_SUBAGENT_CONTROL_SOCKET: server.socketPath,
-        TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "sess-rt-1",
+        TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "sess-rt-1",
         ...baseEnv,
       },
     });
@@ -2607,7 +2571,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   }
 
   describe("EngineClient：runtime transport 谓词接线（验收③④）", () => {
-    it("[B-U-1] run ctx 权威根 → engine_open.rootSessionId（不被 control env 的 spawn 期 temp id 遮蔽）", async () => {
+    it("[B-U-1] run ctx 权威根 → engine_open.mainSessionId（不被 control env 的 spawn 期 temp id 遮蔽）", async () => {
       const server = await startServer();
       wireFakeEngineProtocol(server);
       const dataDir = mkdtempSync(join(tmpdir(), "u-m3-rt-data-"));
@@ -2615,13 +2579,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // control env 模拟 create 路径：ProcessManager 在 spawn 时注入 temp id（pi 自生成
       // sessionId 后 rekey 只改 runtime Map，不更新已 spawn 的 pi env）。
       const client = makeHostedClient(server, dataDir, {
-        TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "spawn-temp-id",
+        TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "spawn-temp-id",
       });
 
-      await client.ensureConnected({ rootSessionId: "real-session-id-from-ctx" });
+      await client.ensureConnected({ mainSessionId: "real-session-id-from-ctx" });
       expect(client.currentState).toBe("ready");
       const open = server.frames.find((f) => f.kind === K.engineOpen);
-      expect((open?.launch as Record<string, unknown>).rootSessionId).toBe("real-session-id-from-ctx");
+      expect((open?.launch as Record<string, unknown>).mainSessionId).toBe("real-session-id-from-ctx");
       await client.dispose();
     });
 
@@ -2631,21 +2595,21 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const dataDir = mkdtempSync(join(tmpdir(), "u-m3-rt-data-"));
       dataDirs.push(dataDir);
       const client = makeHostedClient(server, dataDir, {
-        TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "spawn-temp-id",
+        TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "spawn-temp-id",
       });
 
       // 探针路径（无 run ctx）：control env 初值成为连接绑定值。
       await client.ensureConnected();
       const opens = server.frames.filter((f) => f.kind === K.engineOpen);
-      expect((opens[0]?.launch as Record<string, unknown>).rootSessionId).toBe("spawn-temp-id");
+      expect((opens[0]?.launch as Record<string, unknown>).mainSessionId).toBe("spawn-temp-id");
 
       // run 路径携带 per-run 权威根：旧通道不可换绑（runtime 侧 session 不一致即拒），
       // 换代重连 + 新 engine_open 用真根。
-      await client.ensureConnected({ rootSessionId: "real-session-id-from-ctx" });
+      await client.ensureConnected({ mainSessionId: "real-session-id-from-ctx" });
       expect(client.currentState).toBe("ready");
       const reopened = server.frames.filter((f) => f.kind === K.engineOpen);
       expect(reopened).toHaveLength(2);
-      expect((reopened[1]?.launch as Record<string, unknown>).rootSessionId).toBe("real-session-id-from-ctx");
+      expect((reopened[1]?.launch as Record<string, unknown>).mainSessionId).toBe("real-session-id-from-ctx");
       // 旧通道已发 engine_close（runtime 杀组回收）
       expect(server.frames.some((f) => f.kind === K.engineClose)).toBe(true);
       await client.dispose();
@@ -2657,43 +2621,43 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const dataDir = mkdtempSync(join(tmpdir(), "u-m3-rt-dc12-"));
       dataDirs.push(dataDir);
       const client = makeHostedClient(server, dataDir, {
-        TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "spawn-temp-id",
+        TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "spawn-temp-id",
       });
 
-      // probe（生产链路 = RemoteEngine.probe({rootSessionId})，service 层权威根注入）：
+      // probe（生产链路 = RemoteEngine.probe({mainSessionId})，service 层权威根注入）：
       // 与 run 用同一 (socket, root) 键 → 不再以 env temp 根另建一条连接。
-      await client.ensureConnected({ rootSessionId: "real-root" });
-      // run 同根 + record 锚：复用同一连接（无换代重连、无 engine_close grace 等待）。
-      await client.ensureConnected({ rootSessionId: "real-root", recordId: "run-1" });
+      await client.ensureConnected({ mainSessionId: "real-root" });
+      // run 同根 + 子代理锚：复用同一连接（无换代重连、无 engine_close grace 等待）。
+      await client.ensureConnected({ mainSessionId: "real-root", subagentId: "run-1" });
 
       const opens = server.frames.filter((f) => f.kind === K.engineOpen);
       expect(opens).toHaveLength(1);
-      expect((opens[0]?.launch as Record<string, unknown>).rootSessionId).toBe("real-root");
+      expect((opens[0]?.launch as Record<string, unknown>).mainSessionId).toBe("real-root");
       expect(server.connectionCount).toBe(1);
       expect(server.frames.some((f) => f.kind === K.engineClose)).toBe(false);
       await client.dispose();
     });
 
-    it("[S-10] run 的 record 锚 → launch.recordId 上 wire；probe 先行的 open 不携带该键", async () => {
+    it("[S-10] run 的子代理锚 → launch.subagentId 上 wire；probe 先行的 open 不携带该键", async () => {
       const server = await startServer();
       wireEchoEngineProtocol(server);
       const dataDir = mkdtempSync(join(tmpdir(), "u-m3-rt-s10-"));
       dataDirs.push(dataDir);
       const client = makeHostedClient(server, dataDir);
-      await client.ensureConnected({ rootSessionId: "sess-s10", recordId: "rec-run-1" });
+      await client.ensureConnected({ mainSessionId: "sess-s10", subagentId: "rec-run-1" });
       const open = server.frames.find((f) => f.kind === K.engineOpen);
-      expect((open?.launch as Record<string, unknown>).recordId).toBe("rec-run-1");
+      expect((open?.launch as Record<string, unknown>).subagentId).toBe("rec-run-1");
       await client.dispose();
 
-      // probe 先行（无 run 上下文）：launch 不携带 recordId（wire 可选扩展，runtime
+      // probe 先行（无 run 上下文）：launch 不携带 subagentId（wire 可选扩展，runtime
       // 侧 `?? null` 登记 = 无树挂点，收割依赖进程组 + 连接 fan-out 结构性兜底）。
       const serverProbe = await startServer();
       wireEchoEngineProtocol(serverProbe);
       const probeClient = makeHostedClient(serverProbe, dataDir);
-      await probeClient.ensureConnected({ rootSessionId: "sess-s10" });
+      await probeClient.ensureConnected({ mainSessionId: "sess-s10" });
       const probeOpen = serverProbe.frames.find((f) => f.kind === K.engineOpen);
-      expect((probeOpen?.launch as Record<string, unknown>).recordId).toBeUndefined();
-      expect(Object.hasOwn(probeOpen?.launch as object, "recordId")).toBe(false);
+      expect((probeOpen?.launch as Record<string, unknown>).subagentId).toBeUndefined();
+      expect(Object.hasOwn(probeOpen?.launch as object, "subagentId")).toBe(false);
       await probeClient.dispose();
     });
 
@@ -2703,12 +2667,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const dataDir = mkdtempSync(join(tmpdir(), "u-m3-rt-n1-"));
       dataDirs.push(dataDir);
       // 两个引擎共享同一进程级 control env：create 路径的 spawn 期 temp 根。
-      const env = { TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "spawn-temp-id" };
+      const env = { TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "spawn-temp-id" };
       const pi = makeHostedClient(server, dataDir, env, "pi");
       const zcode = makeHostedClient(server, dataDir, env, "zcode");
 
       // 顺序 A：pi run 先用真根建连。
-      await pi.ensureConnected({ rootSessionId: "real-root" });
+      await pi.ensureConnected({ mainSessionId: "real-root" });
       // zcode probe 无 run ctx → env 回落 temp 根。旧实现落到 pi 的共享连接上 →
       // engine_open_failed{session} → probe 永久 unavailable。
       await zcode.ensureConnected();
@@ -2728,7 +2692,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const piB = makeHostedClient(server, dataDir, env, "pi-b");
       const zcodeB = makeHostedClient(server, dataDir, env, "zcode-b");
       await zcodeB.ensureConnected();
-      await piB.ensureConnected({ rootSessionId: "real-root-b" });
+      await piB.ensureConnected({ mainSessionId: "real-root-b" });
       expect(piB.currentState).toBe("ready");
       expect(zcodeB.currentState).toBe("ready");
       expect(server.openFailures).toEqual([]);
@@ -2747,7 +2711,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const dataDir = mkdtempSync(join(tmpdir(), "u-m3-rt-n2-"));
       dataDirs.push(dataDir);
       const client = makeHostedClient(server, dataDir, {
-        TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID: "spawn-temp-id",
+        TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID: "spawn-temp-id",
       });
 
       // 探针先建连（temp 根，通道 1）。
@@ -2755,12 +2719,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 并行两个 run：旧实现两次 rebind 各自起一代 connectOnce → 第三个 engine_open
       // 与误拆新 transport（transport_lost/unavailable）。单飞后只应有一次换绑 + 一次 open。
       await Promise.all([
-        client.ensureConnected({ rootSessionId: "real-root" }),
-        client.ensureConnected({ rootSessionId: "real-root" }),
+        client.ensureConnected({ mainSessionId: "real-root" }),
+        client.ensureConnected({ mainSessionId: "real-root" }),
       ]);
 
       const opens = server.frames.filter((f) => f.kind === K.engineOpen);
-      expect(opens.map((f) => (f.launch as Record<string, unknown>).rootSessionId))
+      expect(opens.map((f) => (f.launch as Record<string, unknown>).mainSessionId))
         .toEqual(["spawn-temp-id", "real-root"]);
       expect(server.openFailures).toEqual([]);
       expect(client.currentState).toBe("ready");
@@ -2821,7 +2785,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         const runtimeDir = mkdtempSync(join(tmpdir(), "u-m3-rt-runtime-invalid-"));
         dataDirs.push(runtimeDir);
         const hosted = makeHostedClient(server, runtimeDir);
-        await expect(hosted.ensureConnected({ rootSessionId: "real-session-id" })).rejects.toSatisfy(
+        await expect(hosted.ensureConnected({ mainSessionId: "real-session-id" })).rejects.toSatisfy(
           (err: Error & { code?: string; recovery?: string; message?: string }) => {
             expect(err.code).toBe("engine_crashed");
             expect(err.message).toContain(controlCode);
@@ -2846,7 +2810,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       expect(client.enginePid).toBeUndefined();
       expect(existsSync(pidfilePath(dataDir, "fake", "test", process.pid))).toBe(false);
       const open = server.frames.find((f) => f.kind === K.engineOpen);
-      expect((open?.launch as Record<string, unknown>).rootSessionId).toBe("sess-rt-1");
+      expect((open?.launch as Record<string, unknown>).mainSessionId).toBe("sess-rt-1");
 
       const before = server.frames.length;
       await client.dispose();
@@ -2991,7 +2955,7 @@ describe("transport-local", () => {
       args: [FAKE_ENGINE],
       cwd: dataDir,
       envPrefixes: [],
-      rootSessionId: "", // local 实现忽略（runtime 归属键）
+      mainSessionId: "", // local 实现忽略（runtime 归属键）
       ...overrides,
     };
   }
@@ -3079,7 +3043,7 @@ describe("transport-local", () => {
           send({
             id: frame.id,
             result: {
-              handle: { v: 1, engineId: "fake", sessionRef: { sessionId: "fake-session-1" }, poolKey: "shared" },
+              handle: { v: 1, engineId: "fake", sessionRef: { sessionId: "fake-session-1" } },
               outcome: { content: "fake-content-run-1", engineId: "fake", exitCode: 0, durationMs: 1 },
             },
           });
@@ -3280,7 +3244,7 @@ describe("transport-local", () => {
           this.emit({
             id: frame.id,
             result: {
-              handle: { v: 1, engineId: "fake", sessionRef: { sessionId: "fake-session-1" }, poolKey: "shared" },
+              handle: { v: 1, engineId: "fake", sessionRef: { sessionId: "fake-session-1" } },
               outcome: { content: "fake-content-run-1", engineId: "fake", exitCode: 0, durationMs: 1 },
             },
           });
@@ -3525,7 +3489,7 @@ describe("transport-local", () => {
         const frames = collectFrames(transport);
         const opened = await transport.open(
           makeSpec({
-            args: [FAKE_ENGINE, "--run-actions", JSON.stringify([{ op: "spawnGrandchild", recordId: "rec-grand" }])],
+            args: [FAKE_ENGINE, "--run-actions", JSON.stringify([{ op: "spawnGrandchild", subagentId: "rec-grand" }])],
           }),
         );
         const enginePid = opened.pid!;
@@ -3689,6 +3653,11 @@ describe("reverse-router-slot-read", () => {
   let dataDir: string;
 
   beforeEach(() => {
+    // [环境泄漏防御] 本 describe 的用例是 standalone local transport 形态（真 spawn
+    // fake-engine、无 control 通道意图）。宿主进程若携带 runtime 注入的 control env
+    //（如 TaiJi 内跑测），transport 选择谓词会误路由 runtime transport 并因 env 键集
+    // 不全失败——D9 逃生舱强制 local（生产机制本体，非测试专用通道）。
+    vi.stubEnv("TAIJI_SUBAGENT_TRANSPORT", "local");
     dataDir = mkdtempSync(join(tmpdir(), "d3-slot-read-"));
   });
 
@@ -3862,6 +3831,8 @@ describe("host-askuser-endpoint", () => {
   let dataDir: string;
 
   beforeEach(() => {
+    // [环境泄漏防御] 同 reverse-router-slot-read——standalone 形态强制 local transport
+    vi.stubEnv("TAIJI_SUBAGENT_TRANSPORT", "local");
     dataDir = mkdtempSync(join(tmpdir(), "w6-host-askuser-"));
   });
 

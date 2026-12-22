@@ -9,24 +9,26 @@
  *
  * mock 层级 = RPC（client.getEntries 可编程返回 entry 数组，entry 形态对齐 pi
  * appendCustomEntry 契约：{type:'custom', customType, data:{v:2, kind, ...}}——v2 条目对：
- * 每条记录 = registered（身份）+ 可选 settled（终局），见 core record-entry.ts）——
+ * 每条记录 = registered（身份）+ 可选 settled（终局），见 core subagent-entry.ts）——
  * 生产代码（invalidateRecordEntries → refreshRecordEntries → 派生视图 applyEntryBatch →
  * syncCacheFromProjection → 水位 diff → bus.publish）全部真实执行，不 mock。
  *
- * fake timers（项目规范）：SCALAR_STATE_DEBOUNCE_MS 防抖由 advanceTimersByTimeAsync 推进。
+ * fake timers（项目规范）：RECORD_ENTRY_DEBOUNCE_MS 防抖由 advanceTimersByTimeAsync 推进。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { ServerMessage } from '@taiji/shared'
 import { SessionService } from '../services/session/session-service.js'
 import { MessageBus } from '../services/message-bus/message-bus.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../services/session/replicated-states.config.js'
 import type { IMessageBroker } from '../interfaces.js'
 import type { IPiEngine, IProcessManager } from '../services/ports/pi-engine.js'
 import type { BusClient } from '../services/message-bus/types.js'
 import { readActivePiEntries } from '../services/session/session-pi-entries.js'
-// [event-push-channel] journal 推送喂入生产路径路由（SessionService 构造期注册 sink）——
+// [event-push-channel] 运行日志推送喂入生产路径路由（SessionService 构造期注册 sink）——
 // workflow 域派生信号唯一喂入源（E28 后 workflow2 不写主会话 workflow-record 条目）
-import { routeJournalReport } from '../services/session/journal-report-router.js'
+import { routeLogReport } from '../services/session/log-report-router.js'
+
+/** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 /** 收集型 mock ws（BusClient 契约）。 */
 function createMockWs(): BusClient & { sent: string[] } {
@@ -38,7 +40,7 @@ function createMockWs(): BusClient & { sent: string[] } {
 type GetEntriesResult = { data?: { entries?: unknown[]; leafId?: string | null } }
 
 /**
- * v2 subagent-record 注册条目（身份半边；rootSessionId 是派生视图的 session 归属键，
+ * v2 subagent-record 注册条目（身份半边；mainSessionId 是派生视图的 session 归属键，
  * 必须等于被测 sessionId——派生视图按此过滤跨会话注册条目）。
  */
 function subagentRegisteredEntry(sid: string, id: string, entryId: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -56,7 +58,7 @@ function subagentRegisteredEntry(sid: string, id: string, entryId: string, extra
       task: 'Do work',
       slug: 'work',
       origin: 'tool',
-      rootSessionId: sid,
+      mainSessionId: sid,
       depth: 0,
       startedAt: 1000,
       ...extra,
@@ -110,7 +112,7 @@ function workflowRegisteredEntry(runId: string, entryId: string, extra: Record<s
   }
 }
 
-/** workflow2 journal run 域事件 fixture（与 session-projection-bundle 同形态，v1 信封——v!==1 被解析器拒）。 */
+/** workflow run log run 域事件 fixture（与 session-projection-bundle 同形态，v1 信封——v!==1 被解析器拒）。 */
 function wf2Event(fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
   return { v: 1, ts: 1000, ...fields } as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
 }
@@ -118,7 +120,7 @@ function wf2Event(fields: Record<string, unknown>): { type: string; ts: number; 
 /**
  * 最小装置：真 MessageBus + mock client（getEntries / getState / getSessionStats /
  * getCommands 可编程）。SessionService 构造形态对齐 w12-owner-snapshot-publish。
- * sessionMeta：journal 推送用例透传（ensureProjection 经 scanSessions 找 meta 才建
+ * sessionMeta：运行日志推送用例透传（ensureProjection 经 scanSessions 找 meta 才建
  * 带事件源的投影；缺省 [] = entry-only 降级形态）。
  */
 function makeFixture(sessionMeta: Array<{ id: string; filePath: string }> = []) {
@@ -183,7 +185,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     } as GetEntriesResult)
 
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
 
     // 首次拉取全量：getEntries 无 since 参数
     expect(fx.client.getEntries).toHaveBeenCalledWith()
@@ -195,7 +197,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       subagents: [expect.objectContaining({ subagentId: 'sa-1', status: 'running' })],
     })
     // workflow 帧不随 entry 通道产出（E28 收口：workflow2 不写主会话 workflow-record
-    // 条目，entry 扫描器族已拆——workflowUpdate 单源 = workflow2 journal 推送/冷读）。
+    // 条目，entry 扫描器族已拆——workflowUpdate 单源 = workflow run log 推送/冷读）。
     // workflow-record 条目在场也不产帧 = 拒读在场的正向钉。
     const wfMsgs = received(ws, 'session.workflowUpdate')
     expect(wfMsgs).toHaveLength(0)
@@ -217,7 +219,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       data: { entries: [subagentRegisteredEntry(sid, 'sa-1', 'e-1')], leafId: 'e-1' },
     } as GetEntriesResult)
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(received(ws, 'session.subagents')).toHaveLength(1)
 
     // 第二次失效：增量窗口（since=e-1）只带终态条目
@@ -225,7 +227,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       data: { entries: [subagentSettledEntry('sa-1', 'e-2', { stopReason: 'failed', endedAt: 61000, error: 'boom' })], leafId: 'e-2' },
     } as GetEntriesResult)
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
 
     // 增量拉取带 since=上次 leafId
     expect(fx.client.getEntries).toHaveBeenCalledWith('e-1')
@@ -256,13 +258,13 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(fx.client.getEntries).toHaveBeenCalledTimes(1)
     expect(received(ws, 'session.subagents')).toHaveLength(1)
 
     // 窗口后再失效但权威无变化（同快照重新拉取）→ 不重复发布（diff 抑制）
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(fx.client.getEntries).toHaveBeenCalledTimes(2)
     expect(received(ws, 'session.subagents')).toHaveLength(1)
   })
@@ -280,7 +282,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       data: { entries: [subagentRegisteredEntry(sid, 'sa-1', 'e-1')], leafId: 'e-1' },
     } as GetEntriesResult)
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
 
     // 增量拉取报 Entry not found（pi 文案 'Entry not found: <id>'，rpc-client 经 sendCommand reject Error）
     fx.client.getEntries.mockRejectedValueOnce(new Error('Entry not found: e-1'))
@@ -293,7 +295,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     } as GetEntriesResult)
 
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 200)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 200)
 
     // 增量尝试（since=e-1）失败 → 全量重新拉取（无 since）
     const calls = fx.client.getEntries.mock.calls
@@ -321,13 +323,13 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       data: { entries: [subagentRegisteredEntry(sid, 'sa-1', 'e-1')], leafId: 'e-1' },
     } as GetEntriesResult)
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(received(ws, 'session.subagents')).toHaveLength(1)
 
     // 超时类错误：不发布（快照未变）
     fx.client.getEntries.mockRejectedValueOnce(new Error('RPC timed out'))
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(received(ws, 'session.subagents')).toHaveLength(1)
 
     // 下次失效：仍走增量（cursor 未丢）
@@ -335,7 +337,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
       data: { entries: [subagentSettledEntry('sa-1', 'e-2')], leafId: 'e-2' },
     } as GetEntriesResult)
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(fx.client.getEntries).toHaveBeenLastCalledWith('e-1')
     const subMsgs = received(ws, 'session.subagents')
     expect(subMsgs[subMsgs.length - 1]!.payload).toEqual({
@@ -353,33 +355,33 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     await vi.advanceTimersByTimeAsync(1)
 
     fx.svc.invalidateRecordEntries(sid, 'some-other-custom-type')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(fx.client.getEntries).not.toHaveBeenCalled()
 
     fx.svc.invalidateRecordEntries('ghost-session', 'subagent-record')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(fx.client.getEntries).not.toHaveBeenCalled()
   })
 
-  it('workflow 状态变化才发增量信号（journal 推送驱动：同水位事件不重发，终态发增量）', async () => {
-    // E28 后 workflowUpdate 派生单源 = workflow2 journal（run 域推送喂入）；entry 通道
+  it('workflow 状态变化才发增量信号（运行日志推送驱动：同水位事件不重发，终态发增量）', async () => {
+    // E28 后 workflowUpdate 派生单源 = workflow run log（run 域推送喂入）；entry 通道
     // （get_entries 拉取）不再产出 workflow 帧（上一用例拒读钉）。本用例钉水位 diff
     // 语义在新源下的等价形态：状态变化才发，同水位事件重放不重发。
     const sid = 'w18-wf-diff'
     const ws = createMockWs()
-    // scanSessions 透传 meta：ensureProjection 找到 meta 才建带事件源（run journal 目录）
-    // 的投影——journal 推送的 run 域报告才被接受（entry-only 降级投影恒拒 run 域）。
+    // scanSessions 透传 meta：ensureProjection 找到 meta 才建带事件源（run log 目录）
+    // 的投影——运行日志推送的 run 域报告才被接受（entry-only 降级投影恒拒 run 域）。
     // filePath 为本进程唯一不存在的路径：冷扫描/冷读按缺席静默空读，零磁盘写。
     const fx = makeFixture([{ id: sid, filePath: `/nonexistent-session-record-entries-${process.pid}.jsonl` }])
     fx.bus.subscribe(sid, ws)
     await fx.svc.initializeManagedSession(sid, {} as unknown as IPiEngine, '/tmp', 'test')
     await vi.advanceTimersByTimeAsync(1)
 
-    // run 注册：journal 推送 run.created（seq 1）→ 新 run → 1 条信号（running）
+    // run 注册：运行日志推送 run.created（seq 1）→ 新 run → 1 条信号（running）
     const push = (events: Array<{ type: string; ts: number; seq: number; [key: string]: unknown }>): void => {
-      expect(routeJournalReport(sid, { domain: 'run', fileKey: 'wf-1', events, sessionId: sid, emittedAt: 1000 })).toBe(true)
+      expect(routeLogReport(sid, { domain: 'run', fileKey: 'wf-1', events, sessionId: sid, emittedAt: 1000 })).toBe(true)
     }
-    push([wf2Event({ type: 'run.created', seq: 1, runId: 'wf-1', rootSessionId: sid, workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
+    push([wf2Event({ type: 'run.created', seq: 1, runId: 'wf-1', mainSessionId: sid, workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
     let wfMsgs = received(ws, 'session.workflowUpdate')
     expect(wfMsgs).toHaveLength(1)
     expect(wfMsgs[0]!.payload).toEqual({ sessionId: sid, update: { runId: 'wf-1', status: 'running', reason: undefined } })
@@ -404,7 +406,7 @@ describe('W18：record entry 派生缓存——增量拉取编排（mock RPC 层
     // 失效排定防抖后立即删除 session：定时器应被清（不触发拉取）
     fx.svc.invalidateRecordEntries(sid, 'subagent-record')
     fx.svc.removeSessionEntry(sid)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(fx.client.getEntries).not.toHaveBeenCalled()
   })
 })
@@ -535,7 +537,7 @@ describe('SessionService × MessageBus（wave:perf-w07）', () => {
     // W12：事件只做失效（markDirty）——发布由 usage fetch 成功后的挂钩承担
     //（防抖 300ms + 快照 RPC + setTimeout 0 宏任务，advance 一并推进）
     svc.applyContextUpdate('s-ctx', 5000, 10000)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
 
     // 在线订阅者收到带 seq 的 context.update
     const ctxMsg = findMsg(parseSent(online), 'context.update')
@@ -743,7 +745,7 @@ describe('SessionService.switchModel 返回 pi 生效模型（U6 回执普查）
       const returned = await env.svc.switchModel('s1', 'p' as never, 'model-a')
       expect(returned).toBe('p/model-b')
       // switchModel RPC 成功响应 markDirty → 防抖重新拉取 → 快照挂钩发布 state_changed
-      await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+      await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
 
       const late = env.bus.subscribe('s1', createMockWs())
       const snapshotMsg = findStateMsg(late.stateSnapshot, 'session.state_changed')

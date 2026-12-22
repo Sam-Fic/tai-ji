@@ -2,7 +2,8 @@
 /**
  * StatusDot —— 移动端运行时状态色点（remote-use-mobile-v2 §6.9 / spec §6.5）。
  *
- * 规格：8px 圆点，状态 → 语义色映射（spec §6.5 字面）：
+ * 规格：缺省 7px 圆点（overlay-drawer 方案 C 统一 6/7px 两档：sm 6px / md 7px；spec §6.5
+ * 原主行档 8px 随两档统一退役），状态 → 语义色映射（spec §6.5 字面）：
  * 进行族（streaming/pending/compacting/working）= accent + 脉冲；
  * 等待族（waiting/retrying）= warn；error = danger；done = success；
  * stopped = dim；dead = faint。
@@ -16,6 +17,7 @@
  * keyframes 时才生成规则；scoped 内声明则任何宿主都完整生效）。
  * reduced-motion 停帧（恒 accent 静态点，语义不丢失）。
  */
+import { computed } from 'vue'
 import { cn } from '../../lib/utils'
 
 /** 状态词表（spec §6.5 全集）：壳层按自身状态派生（9 态 / SubagentStatus 两态）映射到本词表 */
@@ -31,15 +33,20 @@ export type StatusDotStatus =
   | 'stopped'
   | 'dead'
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
-    status: StatusDotStatus
+    status?: StatusDotStatus
     /** 无文字纯点消费时的读屏文案（aria-label；配文案使用时仍建议传） */
     label?: string
-    /** sm = 6px（次级行），缺省 8px（spec 主行档） */
+    /** sm = 6px（次级行），缺省 7px（spec 主行档；overlay-drawer 方案 C 统一 6/7px 两档） */
     size?: 'sm' | 'md'
+    /**
+     * 桌面语义色直给档（overlay-drawer 方案 C；优先于 status 词表）：中性档 opacity 内建
+     * 单源（pending 40% / 终态中性 50%）——同域状态映射表只写一处，消费方不再手拼 opacity。
+     */
+    tone?: StatusDotTone
   }>(),
-  { label: undefined, size: 'md' },
+  { label: undefined, size: 'md', status: undefined, tone: undefined },
 )
 
 /** 状态 → 语义色映射表（spec §6.5 字面；Record 全键对照，新增状态词先过本表防静默漏值）：
@@ -57,12 +64,39 @@ const STATUS_TONE_CLASS: Record<StatusDotStatus, string> = {
   stopped: 'bg-neutral-dim',
   dead: 'bg-neutral-faint',
 }
+
+/** 桌面语义色直给档（overlay-drawer 方案 C spec §4.1-5）：中性 opacity 单源——
+ * pending 40% / 终态中性 50%（InstanceHeader 图例 / 列表行 / AgentPane tab 点同源消费） */
+export type StatusDotTone =
+  | 'accent'
+  | 'success'
+  | 'danger'
+  | 'warn'
+  | 'neutral'
+  | 'neutral-pending'
+  | 'neutral-terminal'
+
+const DESKTOP_TONE_CLASS: Record<StatusDotTone, string> = {
+  accent: 'bg-accent status-dot--pulse',
+  success: 'bg-success',
+  danger: 'bg-danger',
+  warn: 'bg-warn',
+  neutral: 'bg-neutral-dim',
+  'neutral-pending': 'bg-neutral-dim opacity-40',
+  'neutral-terminal': 'bg-neutral-dim opacity-50',
+}
+/** 渲染色类：tone 直给档优先，否则按 status 词表（status 缺省给中性灰兜底——纯 tone 消费无 status 词） */
+const colorClass = computed(() =>
+  props.tone !== undefined
+    ? DESKTOP_TONE_CLASS[props.tone]
+    : STATUS_TONE_CLASS[props.status ?? 'stopped'],
+)
 </script>
 
 <template>
   <span
     class="inline-block shrink-0 rounded-full"
-    :class="cn(STATUS_TONE_CLASS[status], size === 'sm' ? 'size-1.5' : 'size-2')"
+    :class="cn(colorClass, size === 'sm' ? 'size-1.5' : 'size-[7px]')"
     :aria-label="label"
     :role="label ? 'img' : undefined"
   />

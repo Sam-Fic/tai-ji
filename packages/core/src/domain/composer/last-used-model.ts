@@ -40,7 +40,7 @@ const slot = createKVSlot<string>(LAST_USED_MODEL_KEY, {
   // 形状门：合法 JSON 但非字符串（数组/对象/null）→ 按空启动（undefined）
   parseSnapshot: (parsed) => (typeof parsed === 'string' ? parsed : undefined),
   mergeSnapshot: (value) => {
-    // 加载窗口检查：内存已有值时在途 KV 快照不得覆写——加载窗口内的 record 比快照新，
+    // 加载窗口检查：内存已有值时在途 KV 快照不得覆写——加载窗口内的子代理比快照新，
     // 覆写后 deferred 补写会把 KV 旧值落盘（双丢）
     if (cachedValue.value === undefined) {
       cachedValue.value = value

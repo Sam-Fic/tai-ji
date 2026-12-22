@@ -184,6 +184,11 @@ export function buildHarness(opts = {}) {
   }
 
   const messageBus = { publish: (_sid, msg) => published.push(msg) }
+  const outboxMem = new Map()
+  const outboxStore = {
+    load: (sid) => outboxMem.get(sid) ?? { pending: [], lastDelivered: null },
+    save: (sid, state) => { outboxMem.set(sid, state) },
+  }
   const svc = {
     ensureActive: async () => client,
     getSessionByClient: () => view,
@@ -202,6 +207,7 @@ export function buildHarness(opts = {}) {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => messageBus,
+      outboxStore,
     },
     { inject: async (_client, text) => ({ text, notices: [] }) },
   )
@@ -252,15 +258,20 @@ export function buildHarness(opts = {}) {
   })
   const revokeOrchestrator = new RevokeOrchestrator(depsCommon)
 
-  const stateOf = (id) => {
+  // 两态内核（outbox pending + 内核 active）：终态无 tombstone 分区，absent = 两处均无条目
+  const stateOf = (rawId) => {
+    const id = rawId.startsWith('u-') ? rawId.slice(2) : rawId
     const full = registry.entries(SID)
     const active = full?.active.find((e) => e.id === id)?.state
-    return active ? `active:${active}` : `final:${full?.tombstones.find((t) => t.id === id)?.state ?? 'absent'}`
+    if (active) return `active:${active}`
+    const pending = outboxMem.get(SID)?.pending?.find((m) => m.messageId === id)
+    if (pending !== undefined) return pending.lastError !== undefined ? 'outbox:failed' : 'outbox:pending'
+    return 'final:absent'
   }
 
   return {
     SID, tree, view, stepLog, promptCalls, published, occupancyAtPrompt, registry, dispatcher, orchestrator, revokeOrchestrator, workflowCalls: () => workflowCalls,
-    client, messageBus, stateOf,
+    client, messageBus, outboxMem, stateOf,
     submit: (content, clientUuid) => registry.submit(SID, { content, clientUuid }),
     submitViaDispatcher: (content, clientUuid) => dispatcher.sendMessage(SID, content, undefined, clientUuid),
   }

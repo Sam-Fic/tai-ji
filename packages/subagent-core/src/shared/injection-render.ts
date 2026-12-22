@@ -352,3 +352,50 @@ export function formatModelList(
     items,
   });
 }
+
+/** 档位段渲染选项：仅 guide——同 models 段（无条目预算，完整渲染永不截）。 */
+export interface ModelTierListFormatOptions {
+	guide: string;
+}
+
+/**
+ * 注入段的最小档位派生视图——extension-protocol ModelTier 结构兼容（id/model 必填，
+ * thinkingLevel 可选）。core 零 extension-protocol 运行时依赖的既有口径下，本地最小
+ * 视图（同 ModelEntry 先例），调用方直传 extension-protocol 解析产物（结构类型兼容）。
+ */
+export interface ModelTierEntry {
+	id: string;
+	model: string;
+	thinkingLevel?: string;
+}
+
+/**
+ * 将档位列表格式化为 XML 注入段（<available_model_tiers>，E15）。
+ *
+ * 条目按 id 码点序排序（与 formatModelList 同款跨环境字节稳定契约——同表输出逐字节
+ * 一致 = KV cache 前缀稳定；禁 localeCompare）。空列表返回空串（不注入，判据契约与
+ * 三个 format 同构）；thinkingLevel 缺席不渲染该元素（不输出 "undefined" 垃圾）。
+ * 全字段 escapeXml 防 XML 注入段破碎（用户自定义 id/model 是不可信输入）。
+ */
+export function formatModelTierList(
+  tiers: ModelTierEntry[],
+  opts: ModelTierListFormatOptions,
+): string {
+  if (tiers.length === 0) return "";
+
+  const sorted = sortByCodepoint(tiers, (t) => t.id);
+
+  const items = sorted.map(
+    (t) =>
+      `  <tier><id>${escapeXml(t.id)}</id><model>${escapeXml(t.model)}</model>`
+			+ (t.thinkingLevel !== undefined && t.thinkingLevel !== ""
+			  ? `<thinkingLevel>${escapeXml(t.thinkingLevel)}</thinkingLevel>`
+			  : "")
+			+ `</tier>`,
+  );
+  return renderXmlSection({
+    tag: "available_model_tiers",
+    guide: opts.guide,
+    items,
+  });
+}

@@ -5,10 +5,10 @@
  *   `<runId|prefix>` 精确/唯一前缀直开、零匹配/歧义只提示不擅自打开；abort/resume
  *   子命令 TUI/RPC 同语义）。RPC/其它模式维持静默执行经 ctx.ui.notify 回执；`pause`
  *   显式报错已废弃指路 abort。
- * - /subagent-model：TaiJi GUI RPC 通道（单行 JSON { requestId, recordId?|runId?,
+ * - /subagent-model：TaiJi GUI RPC 通道（单行 JSON { requestId, subagentId?|runId?,
  *   provider, modelId, thinkingLevel? }）。**本文件是唯一注册点**（runId 分支落
- *   model.overridden + 派发侧覆盖，recordId 分支交 subagent-model.ts 的既有单实现）；
- *   pi loader 的 commands.set 后写覆盖，二次注册会让 recordId 分支静默失效。
+ *   model.overridden + 派发侧覆盖，subagentId 分支交 subagent-model.ts 的既有单实现）；
+ *   pi loader 的 commands.set 后写覆盖，二次注册会让 subagentId 分支静默失效。
  */
 
 import { join } from "node:path";
@@ -26,7 +26,7 @@ import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { runSubagentModelRpc } from "../interface/command/subagent-model.ts";
 import { openWorkflowsRunPanel } from "../interface/tui/views/WorkflowsView.ts";
-import { getWorkflow2Assembly, requireRootSessionId, subscribeWorkflow2JournalEvents } from "./engine-assembly.ts";
+import { getWorkflow2Assembly, requireMainSessionId, subscribeWorkflow2RunLogEvents } from "./engine-assembly.ts";
 import type { Workflow2Engine } from "@zhushanwen/subagent-core/workflow2";
 
 const logger = getLogger("workflow2-commands");
@@ -55,7 +55,7 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 			if (prefix.startsWith("abort ") || prefix.startsWith("resume ")) {
 				const action = prefix.slice(0, prefix.indexOf(" "));
 				try {
-					const rows = getWorkflow2Assembly().engine.listSummaries(requireRootSessionId());
+					const rows = getWorkflow2Assembly().engine.listSummaries(requireMainSessionId());
 					return completionOrder(rows).map((r) => ({ value: `${action} ${r.runId}`, label: `${r.runId} [${r.lifecycle}] ${r.name}`, description: action }));
 				} catch {
 					return null;
@@ -75,7 +75,7 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 		},
 		handler: async (args, ctx) => {
 			const engine = getWorkflow2Assembly().engine;
-			const rootSessionId = requireRootSessionId();
+			const mainSessionId = requireMainSessionId();
 			const notify = (text: string): void => {
 				ctx.ui.notify(text, "info");
 			};
@@ -87,11 +87,11 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 			if (ctx.mode === "tui") {
 				// TUI 全屏面板通道（api.md 命令契约）：无参 select 选择 / runId|前缀直开；
 				// abort/resume 动词返回 false 落入下方共享命令面（TUI/RPC 同语义）。
-				const handled = await handleTuiPanelCommand(trimmed, { engine, rootSessionId, ctx });
+				const handled = await handleTuiPanelCommand(trimmed, { engine, mainSessionId, ctx });
 				if (handled) return;
 			}
 			if (trimmed === "") {
-				const rows = engine.listSummaries(rootSessionId);
+				const rows = engine.listSummaries(mainSessionId);
 				if (rows.length === 0) {
 					notify("No workflow runs in this session yet. Start one with workflow_run.");
 					return;
@@ -114,7 +114,7 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 					return;
 				}
 				try {
-					await engine.abortRun(rootSessionId, runId, "aborted via /workflows abort");
+					await engine.abortRun(mainSessionId, runId, "aborted via /workflows abort");
 					notify(`Run ${runId} settled as cancelled (in-flight steps converged).`);
 				} catch (err) {
 					notify(commandErrorText(err));
@@ -129,7 +129,7 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 				const model = parts[2];
 				try {
 					await engine.resumeRun({
-						rootSessionId,
+						mainSessionId,
 						runId,
 						...(model !== undefined ? { model } : {}),
 					});
@@ -144,7 +144,7 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 	});
 
 	pi.registerCommand("subagent-model", {
-		description: "TaiJi GUI model-switch RPC channel (single-line JSON; recordId = chat domain, runId = workflow run)",
+		description: "TaiJi GUI model-switch RPC channel (single-line JSON; subagentId = chat domain, runId = workflow run)",
 		handler: async (args, ctx) => {
 			if (ctx.mode !== "rpc") {
 				ctx.ui.notify("/subagent-model is an internal taiji GUI channel — switch models from the subagent panel", "warning");
@@ -152,11 +152,11 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 			}
 			const classified = classifySubagentModelPayload(args);
 			if (classified.kind === "delegate") {
-				// recordId 域（聊天热切）与一切载荷畸形交 subagent-model.ts 的既有单实现：
+				// subagentId 域（聊天热切）与一切载荷畸形交 subagent-model.ts 的既有单实现：
 				// requestId 白名单、二选一/必填校验与 SetModelReply/envelope 形状都在那里。
 				// 本模块只承担 wf2 runId 分支（引擎 setModel + 派发侧覆盖）。
 				await runSubagentModelRpc(
-					{ getService: getSubagentService, resolveRootSessionId: () => ctx.sessionManager.getSessionId() },
+					{ getService: getSubagentService, resolveMainSessionId: () => ctx.sessionManager.getSessionId() },
 					args,
 					ctx,
 				);
@@ -170,11 +170,11 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 					throw new Workflow2Error("invalid_params", `runId is not a wf2 run id: ${runId}`);
 				}
 				const engine = getWorkflow2Assembly().engine;
-				await engine.setModel(requireRootSessionId(), runId, provider, modelId, thinkingLevel);
-				// [B11② 派发侧生效] 引擎 journal 落 model.overridden 之外，同步写派发侧
+				await engine.setModel(requireMainSessionId(), runId, provider, modelId, thinkingLevel);
+				// [B11② 派发侧生效] 引擎运行日志落 model.overridden 之外，同步写派发侧
 				// 内存覆盖表（ModelConfigService.setModelOverride——workflow-dispatch 的
 				// applyDispatchOverride 每次派发读取）：后续成员派发（step → AgentCallOpts）
-				// 即以覆盖值 spawn，热切对后续步骤真实生效。缺这一步时覆盖只落在 journal
+				// 即以覆盖值 spawn，热切对后续步骤真实生效。缺这一步时覆盖只落在运行日志
 				// 与步骤印章（bookkeeping），实际成员派发仍是旧模型（实测 r18）。
 				try {
 					const modelService = getModelConfigService();
@@ -191,8 +191,8 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
 				errorCode = isWorkflow2Error(err) || err instanceof Workflow2Error ? (err as Workflow2Error).code : undefined;
 				error = commandErrorText(err);
 			}
-			// 信箱分区键取宿主当前 session id（与 bindRootSessionId 同源）；不走
-			// requireRootSessionId——引擎装配失败时它同样会抛，导致错误信封写不出、
+			// 信箱分区键取宿主当前 session id（与 bindMainSessionId 同源）；不走
+			// requireMainSessionId——引擎装配失败时它同样会抛，导致错误信封写不出、
 			// 网关只能等通道超时（回执必须比引擎可用性更晚失败）。
 			await writeModelSwitchEnvelope(
 				ctx.sessionManager.getSessionId(),
@@ -211,8 +211,8 @@ export function registerWorkflow2Commands(pi: ExtensionAPI): void {
  *
  * - `workflow-run`：requestId 过白名单、恰好只有 runId、provider/modelId 齐备——
  *   本模块消费（wf2 引擎 setModel；非 wf2 形态的 runId 走 invalid_params 信封）。
- * - `delegate`：其余一切形态（recordId 域、二选一违约、requestId 缺失/非法、
- *   JSON 畸形）交 subagent-model.ts 的 runSubagentModelRpc——那边是 record 域与
+ * - `delegate`：其余一切形态（subagentId 域、二选一违约、requestId 缺失/非法、
+ *   JSON 畸形）交 subagent-model.ts 的 runSubagentModelRpc——那边是子代理域与
  *   错误 envelope 的单实现，重复一份校验就会再度分裂出两套回执语义。
  */
 type SubagentModelClassification =
@@ -237,8 +237,8 @@ function classifyWorkflowRunPayload(record: Record<string, unknown>): Extract<Su
 	if (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId)) return undefined;
 	const runId = record.runId;
 	if (typeof runId !== "string" || runId === "") return undefined;
-	const recordId = record.recordId;
-	if (typeof recordId === "string" && recordId !== "") return undefined;
+	const subagentId = record.subagentId;
+	if (typeof subagentId === "string" && subagentId !== "") return undefined;
 	const provider = record.provider;
 	const modelId = record.modelId;
 	if (typeof provider !== "string" || provider === "" || typeof modelId !== "string" || modelId === "") {
@@ -276,14 +276,14 @@ function completionOrder<T extends { runId: string; lifecycle: string }>(rows: T
  * corruptReplyError 把已成功的切换误报为通道失败。
  */
 async function writeModelSwitchEnvelope(
-	rootSessionId: string,
+	mainSessionId: string,
 	requestId: string,
 	target: { runId: string; provider: string; modelId: string; thinkingLevel?: string },
 	error: string | undefined,
 	errorCode: string | undefined,
 ): Promise<void> {
 	try {
-		const path = join(getSubagentModelSwitchResultsDir(rootSessionId), `${requestId}.json`);
+		const path = join(getSubagentModelSwitchResultsDir(mainSessionId), `${requestId}.json`);
 		const envelope =
 			error !== undefined
 				? {
@@ -340,7 +340,7 @@ const RUN_ID_PREVIEW_CHARS = 12;
 /** TUI 模式命令分派：无参/单 token 走面板通道（返回 true = 已处理）；abort/resume 动词返回 false 落共享命令面。 */
 async function handleTuiPanelCommand(
 	trimmed: string,
-	deps: { engine: Workflow2Engine; rootSessionId: string; ctx: ExtensionCommandContext },
+	deps: { engine: Workflow2Engine; mainSessionId: string; ctx: ExtensionCommandContext },
 ): Promise<boolean> {
 	if (trimmed === "") {
 		await openWorkflowsPanelFromList(deps);
@@ -377,10 +377,10 @@ export function resolveRunTarget<T extends { runId: string }>(
 /** 无参分支：0 run notify 指引；恰 1 run 直开；多 run 经 ctx.ui.select 选择后打开。 */
 async function openWorkflowsPanelFromList(deps: {
 	engine: Workflow2Engine;
-	rootSessionId: string;
+	mainSessionId: string;
 	ctx: ExtensionCommandContext;
 }): Promise<void> {
-	const rows = completionOrder(deps.engine.listSummaries(deps.rootSessionId));
+	const rows = completionOrder(deps.engine.listSummaries(deps.mainSessionId));
 	if (rows.length === 0) {
 		deps.ctx.ui.notify("No workflow runs in this session yet. Start one with workflow_run.", "info");
 		return;
@@ -403,9 +403,9 @@ async function openWorkflowsPanelFromList(deps: {
 /** runId|前缀分支：精确/唯一前缀直开；歧义/零匹配只提示（不擅自打开）。 */
 async function openWorkflowsPanelByRunIdOrPrefix(
 	token: string,
-	deps: { engine: Workflow2Engine; rootSessionId: string; ctx: ExtensionCommandContext },
+	deps: { engine: Workflow2Engine; mainSessionId: string; ctx: ExtensionCommandContext },
 ): Promise<void> {
-	const rows = completionOrder(deps.engine.listSummaries(deps.rootSessionId));
+	const rows = completionOrder(deps.engine.listSummaries(deps.mainSessionId));
 	const resolved = resolveRunTarget(rows, token);
 	if (resolved.kind === "exact" || resolved.kind === "prefix") {
 		await openWorkflowsPanelSafe(resolved.row.runId, deps);
@@ -422,16 +422,16 @@ async function openWorkflowsPanelByRunIdOrPrefix(
 	deps.ctx.ui.notify(`No workflow run matches '${token}'.`, "warning");
 }
 
-/** 面板打开兜底（journal 不可读等引擎错误 → 可操作 notify，不冒泡炸命令通道）。 */
+/** 面板打开兜底（运行日志不可读等引擎错误 → 可操作 notify，不冒泡炸命令通道）。 */
 async function openWorkflowsPanelSafe(
 	runId: string,
-	deps: { engine: Workflow2Engine; rootSessionId: string; ctx: ExtensionCommandContext },
+	deps: { engine: Workflow2Engine; mainSessionId: string; ctx: ExtensionCommandContext },
 ): Promise<void> {
 	try {
 		await openWorkflowsRunPanel({
 			engine: deps.engine,
-			subscribeJournal: subscribeWorkflow2JournalEvents,
-			rootSessionId: deps.rootSessionId,
+			subscribeRunLog: subscribeWorkflow2RunLogEvents,
+			mainSessionId: deps.mainSessionId,
 			runId,
 			ctx: deps.ctx,
 		});

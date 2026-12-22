@@ -94,17 +94,11 @@ export interface SessionEndSidecarMeta {
 /**
  * entry 树重建历史结果。
  *
- * 纯数据类型（Message[] + Map），从 infra/pi/entry-tree-builder.ts 提升到 port：
+ * 纯数据类型（Message[]），从 infra/pi/entry-tree-builder.ts 提升到 port：
  * rebuildHistoryFromEntries 收敛到 port 后其返回类型必须 port 可见。
- * 保留 clientUuidMap（userEntryId→clientUuid 映射）——未来增量拉取
- * （getEntries(since=leafId)）/ branch 完整性判断需用，收敛不降级原函数能力。
- * ⚠️ 映射是稀疏的（最小写入）：仅含非纯文本消息（send 端 needsBackfill 谓词门控），
- * steer/followUp/compact 重放消息历来无映射。上述未来特性不得假设映射覆盖全部 user entry。
  */
 export interface RebuiltHistory {
   messages: Message[]
-  /** userEntryId → clientUuid 映射（来自 "taiji.client-msg-id" custom entry）。 */
-  clientUuidMap: Map<string, string>
   /**
    * 窗口内无法配对的孤儿 toolResult（W20 review Fix-1）。全量窗口正常时序恒空；
    * 增量窗口以 toolResult 开头时非空——增量合并阶段按 toolCallId 回填到缓存消息。
@@ -175,7 +169,7 @@ export interface ISessionStore {
    * entries 降级为 unknown[]（port 不暴露 PiSessionEntry，PiSessionStore 实现内
    * cast 回 PiSessionEntry[]，与 convertHistory 处理 unknown[] 同模式）。
    * segmentsMetadata 为 segments.json sidecar（null=无 sidecar，全降级为占位文本，
-   * 非硬错误）。返回 RebuiltHistory{messages, clientUuidMap}。
+   * 非硬错误）。返回 RebuiltHistory{messages}。
    */
   rebuildHistoryFromEntries(entries: unknown[], segmentsMetadata: SegmentsMetadataFile | null): RebuiltHistory
   /**

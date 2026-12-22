@@ -38,8 +38,7 @@ import { getExecutingBash } from '@taiji/core'
 import type { Message, ServerMessage, WorkflowAgentCall } from '@taiji/shared'
 import { useQuotaStore } from '@/stores/quota'
 import type { NormalizedQuotaRow } from '@taiji/shared'
-import type { ServerMessageMap, WorkflowRunRecord, SubagentRecord } from '@taiji/shared'
-import { agentCallVirtualId } from '@taiji/shared'
+import type { ServerMessageMap, WorkflowRunRecord, Subagent } from '@taiji/shared'
 
 // ── 共享 mock 替身（供正文引用，vi.hoisted 提升）──
 const listMock = vi.hoisted(() => vi.fn(() => Promise.resolve([])))
@@ -116,7 +115,7 @@ import { useSidebar } from '@/composables/features/sidebar/useSidebar'
 
 // ═══════════ 来源节：subagent（中部 transport/api mock 与 events import 已上移产物顶部）═══════════
 
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: 'bg-test-1-111',
     sessionFile: '/data/sub.jsonl',
@@ -592,15 +591,15 @@ describe('subagent store — subscribeStream / stopStream（streaming 订阅生�
     expect(events.on).toHaveBeenNthCalledWith(1, 'session-1', expect.any(Function))
     expect(events.on).toHaveBeenNthCalledWith(2, 'subagent:session-1:bg-1', expect.any(Function))
 
-    // 两个 key 的 handler 同语义：帧类型 / recordId 过滤 + delta 经 chat 回调收尾（W4）。
+    // 两个 key 的 handler 同语义：帧类型 / subagentId 过滤 + delta 经 chat 回调收尾（W4）。
     // chat mock 是跨迭代累积的同一 vi.fn，按迭代起点快照计数断言增量（绝对 not-called
     // 断言在第二迭代必被第一迭代的合法调用击穿）。
     for (const handler of [getMainKeyHandler(), getVirtualKeyHandler()]) {
       const before = chat.applySubagentStreamDelta.mock.calls.length
       handler({ type: 'session.updated', payload: {} })
-      handler({ type: 'subagent.stream_delta', payload: { recordId: 'bg-other', lines: ['x'] } })
+      handler({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-other', lines: ['x'] } })
       expect(chat.applySubagentStreamDelta).toHaveBeenCalledTimes(before)
-      handler({ type: 'subagent.stream_delta', payload: { recordId: 'bg-1', lines: ['line-1'] } })
+      handler({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-1', lines: ['line-1'] } })
       expect(chat.applySubagentStreamDelta).toHaveBeenCalledTimes(before + 1)
     }
     expect(chat.applySubagentStreamDelta).toHaveBeenCalledTimes(2)
@@ -611,7 +610,7 @@ describe('subagent store — subscribeStream / stopStream（streaming 订阅生�
     const store = useSubagentStore()
     const { getVirtualKeyHandler, unsubSpies, chat } = subscribe(store)
 
-    getVirtualKeyHandler()({ type: 'subagent.stream_delta', payload: { recordId: 'bg-1', lines: undefined } })
+    getVirtualKeyHandler()({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-1', lines: undefined } })
 
     // 收尾 streaming 实体（chat store sealed 收尾）
     expect(chat.finalizeSubagentStream).toHaveBeenCalledWith('subagent:session-1:bg-1')
@@ -622,7 +621,7 @@ describe('subagent store — subscribeStream / stopStream（streaming 订阅生�
     expect(chat.setMessages).not.toHaveBeenCalled()
 
     // 后续轮 delta 仍可消费（R1 消解证据）
-    getVirtualKeyHandler()({ type: 'subagent.stream_delta', payload: { recordId: 'bg-1', lines: ['next-round'] } })
+    getVirtualKeyHandler()({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-1', lines: ['next-round'] } })
     expect(chat.applySubagentStreamDelta).toHaveBeenCalledWith('subagent:session-1:bg-1', ['next-round'])
   })
 
@@ -636,7 +635,7 @@ describe('subagent store — subscribeStream / stopStream（streaming 订阅生�
     expect(first.unsubSpies[1]).toHaveBeenCalledTimes(1)
     expect(events.on).toHaveBeenCalledTimes(4)
     // 新订阅的 handler 仍工作
-    second.getMainKeyHandler()({ type: 'subagent.stream_delta', payload: { recordId: 'bg-1', lines: ['n'] } })
+    second.getMainKeyHandler()({ type: 'subagent.stream_delta', payload: { subagentId: 'bg-1', lines: ['n'] } })
     expect(second.chat.applySubagentStreamDelta).toHaveBeenCalled()
   })
 
@@ -699,7 +698,7 @@ describe('subagent store — hasRunning / isStreamingSubagent 窄口径（轮终
     expect(store.hasRunning('session-1')).toBe(false)
     expect(store.isStreamingSubagent('session-1', 'bg-2')).toBe(false)
     // 宽口径（running 字面）不计 stopReason——SubagentTab 订阅语义保留（带停因 running 仍可
-    // 被接管链活动；原「死亡纳管态」措辞随 adoptEngineDeath 写点退役，登记见 record-store.ts:179）
+    // 被接管链活动；原「死亡纳管态」措辞随 adoptEngineDeath 写点退役，登记见 subagent-store.ts:179）
     expect(store.isRunning('session-1', 'bg-2')).toBe(true)
   })
 
@@ -710,7 +709,7 @@ describe('subagent store — hasRunning / isStreamingSubagent 窄口径（轮终
     expect(store.isStreamingSubagent('session-1', 'bg-3')).toBe(true)
   })
 
-  it('isStreamingSubagent：终态 record / 未知 subagentId → false', () => {
+  it('isStreamingSubagent：终态子代理 / 未知 subagentId → false', () => {
     const store = useSubagentStore()
     store.applyRecords('session-1', [makeRecord({ subagentId: 'bg-4', status: 'done' })])
     expect(store.isStreamingSubagent('session-1', 'bg-4')).toBe(false)
@@ -921,7 +920,7 @@ describe('workflow store', () => {
     vi.clearAllMocks()
   })
 
-  it('初始状态：records 分区空', () => {
+  it('初始状态：子代理分区空', () => {
     const store = useWorkflowStore()
     expect(store.getRecordsBySession('sess-1')).toEqual([])
   })
@@ -948,18 +947,14 @@ describe('workflow store', () => {
     expect(store.loadErrorOf('sess-1')).toBe('rpc error')
   })
 
-  it('clearWorkflows 清空所有分区 + 清 agentcall 映射', () => {
+  it('clearWorkflows 清空所有分区', () => {
     const store = useWorkflowStore()
     seedRecords(store, 'sess-1', [makeRecordWf()])
-    // 登记 agentcall 映射（U7 MUST_FIX 1）
-    store.registerAgentCall('sess-1', agentCallVirtualId('ac-1'))
     expect(store.getRecordsBySession('sess-1')).toHaveLength(1)
-    expect(store.getAgentCallVirtualIdsByMain('sess-1')).toContain(agentCallVirtualId('ac-1'))
 
     store.clearWorkflows()
 
     expect(store.getRecordsBySession('sess-1')).toEqual([])
-    expect(store.getAgentCallVirtualIdsByMain('sess-1')).toEqual([])
   })
 
   it('RD-3#12: clearWorkflows 补齐 loading/error 两 facet（+ oversize），对齐 clearSession 全清', async () => {
@@ -1059,77 +1054,6 @@ describe('workflow store — loadWorkflows found 会话存在性判定（待裁�
     await store.loadWorkflows('sess-1')
     store.clearSession('sess-1')
     expect(store.oversizeOf('sess-1')).toBe(false)
-  })
-})
-
-// ── U7 MUST_FIX 1: agentcall 清理映射（deleteSession 清 agentcall 虚拟 key 唯一通路）──
-
-describe('U7 MUST_FIX 1: agentcall 虚拟 key 清理映射', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    vi.clearAllMocks()
-  })
-
-  beforeEach(() => {
-    setActivePinia(createPinia())
-  })
-
-  it('registerAgentCall 登记 virtualId，getAgentCallVirtualIdsByMain 反查', () => {
-    const store = useWorkflowStore()
-    const vid = agentCallVirtualId('ac-sess-1')
-
-    store.registerAgentCall('main-1', vid)
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1')).toEqual([vid])
-  })
-
-  it('同一 mainSession 多个 agentcall virtualId 都登记', () => {
-    const store = useWorkflowStore()
-    const vid1 = agentCallVirtualId('ac-1')
-    const vid2 = agentCallVirtualId('ac-2')
-
-    store.registerAgentCall('main-1', vid1)
-    store.registerAgentCall('main-1', vid2)
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1').sort()).toEqual([vid1, vid2].sort())
-  })
-
-  it('不同 mainSession 独立分区，互不干扰', () => {
-    const store = useWorkflowStore()
-    store.registerAgentCall('main-1', agentCallVirtualId('ac-1'))
-    store.registerAgentCall('main-2', agentCallVirtualId('ac-2'))
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1')).toEqual([agentCallVirtualId('ac-1')])
-    expect(store.getAgentCallVirtualIdsByMain('main-2')).toEqual([agentCallVirtualId('ac-2')])
-  })
-
-  it('clearAgentCallMapping 清指定 mainSession 的映射（deleteSession 路径）', () => {
-    const store = useWorkflowStore()
-    store.registerAgentCall('main-1', agentCallVirtualId('ac-1'))
-    store.registerAgentCall('main-2', agentCallVirtualId('ac-2'))
-
-    store.clearAgentCallMapping('main-1')
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1')).toEqual([])
-    // main-2 不受影响
-    expect(store.getAgentCallVirtualIdsByMain('main-2')).toHaveLength(1)
-  })
-
-  it('registerAgentCall 幂等：同 virtualId 重复登记不重复', () => {
-    const store = useWorkflowStore()
-    const vid = agentCallVirtualId('ac-1')
-
-    store.registerAgentCall('main-1', vid)
-    store.registerAgentCall('main-1', vid)
-
-    expect(store.getAgentCallVirtualIdsByMain('main-1')).toEqual([vid])
-  })
-
-  it('未登记的 mainSession 反查返回空数组（deleteSession 安全 no-op）', () => {
-    const store = useWorkflowStore()
-    expect(store.getAgentCallVirtualIdsByMain('never')).toEqual([])
-    // 清不存在的映射不抛错
-    expect(() => store.clearAgentCallMapping('never')).not.toThrow()
   })
 })
 
@@ -1360,17 +1284,17 @@ describe('workflow store — [W0/D4] 拉取收敛（in-flight 合并 + dirty 补
     expect(store.getRecordsBySession('s1')).toHaveLength(1)
   })
 
-  it('起步竞态：run-created 拉取在途期间 record 落盘 → 空结果不滞留（补充拉取拾起新落盘数据）', async () => {
+  it('起步竞态：run-created 拉取在途期间子代理落盘 → 空结果不滞留（补充拉取拾起新落盘数据）', async () => {
     const d1 = enqueueRpc()
     const d2 = enqueueRpc()
     const store = useWorkflowStore()
-    // 第一次拉取（run-created 信号）在途——此刻返回空（record 尚未落盘）
+    // 第一次拉取（run-created 信号）在途——此刻返回空（子代理尚未落盘）
     const created = store.loadWorkflows('s1')
-    // record 落盘 → 新信号在途窗口内到达（合并置 dirty）
+    // 子代理落盘 → 新信号在途窗口内到达（合并置 dirty）
     const settled = store.loadWorkflows('s1')
     expect(sessionApi.getWorkflows).toHaveBeenCalledTimes(1)
 
-    // stale 空结果完成 → dirty 补充拉取拾起已落盘的 record（无补充拉取则「run 在、0 步骤」空壳滞留）
+    // stale 空结果完成 → dirty 补充拉取拾起已落盘的子代理（无补充拉取则「run 在、0 步骤」空壳滞留）
     d1.resolve({ workflows: [], oversize: false })
     await flushMicrotasks()
     expect(sessionApi.getWorkflows).toHaveBeenCalledTimes(2)
@@ -2246,7 +2170,7 @@ describe('U6: workflow store loadError（W2 / M1）', () => {
     vi.clearAllMocks()
   })
 
-  it('loadWorkflows 失败后 loadError 含错误消息，records 保留旧数据', async () => {
+  it('loadWorkflows 失败后 loadError 含错误消息，子代理保留旧数据', async () => {
     const store = useWorkflowStore()
     const sid = 's1'
     const record1 = makeWorkflow('w1')
@@ -2261,7 +2185,7 @@ describe('U6: workflow store loadError（W2 / M1）', () => {
     await store.loadWorkflows(sid)
 
     expect(store.loadErrorOf('s1')).toBe('timeout')
-    // records 保留旧数据（未被清空）
+    // 子代理保留旧数据（未被清空）
     expect(store.getRecordsBySession(sid)).toEqual([record1])
     expect(store.isLoadingOf('s1')).toBe(false)
   })

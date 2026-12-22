@@ -4,7 +4,7 @@
  * 域内容（一个业务含义域的两半，冷热同源）：
  * - W18 派生缓存族：recordEntriesCaches + get_entries 增量重新拉取编排（entry_appended
  *   失效信号 → 防抖 → cursor 三路径拉取 → merge → 送达水位发布；plan 模式重设计 D1③④
- *   扩容第三族——record 三族 customType 早退门 + scanPlanStateEntries 派生 + session.planState
+ *   扩容第三族——子代理三族 customType 早退门 + scanPlanStateEntries 派生 + session.planState
  *   publish diff；[reload-closeout D2] 发布门基线从 merge 变化信号换成已发布快照水位，
  *   检查/发布门处丢帧 = 水位滞留 → agent_settled 边沿单路径对账补发（定时路径已随
  *   ADR-0122 退役，见文件尾退役登记），稳态零帧）；
@@ -13,13 +13,13 @@
  *   会话 oversize 分流走旧格式惰性兼容读路径）、getPlanState（[U5 / D6] 与前两者同一
  *   续读链读 cache.planState——plan 派生挂点 = buildProjection 首建 / 续读核对 /
  *   异步续读 / 截断整建 / applyRecordEntries live entry 拉取五处，独立全文解析已退役）、
- *   getSubagentHistory/getAgentCall*（record.sessionFile 直读）、
+ *   getSubagentHistory（record.sessionFile 直读）、
  *   workflowAction/subagentAction（经扩展 slash command 的生命周期/定向消息操作）、
  *   U7 引擎配置方法族（engines.json/config.json 读写；D5 扩 per-engine 默认模型）。
  *
- * 订阅接线（D2③「S5/S6 后订阅者换成 record 模块自身」）：组装根（Facade 构造器）
+ * 订阅接线（D2③「S5/S6 后订阅者换成子代理模块自身」）：组装根（Facade 构造器）
  * 先调 subscribe(lifecycle)——注册顺序在 projection（播种）之后、reconciler 对账之前，
- * 与迁移前 Facade 订阅体内顺序逐一等价（播种 → record 注册 → reconciler）。
+ * 与迁移前 Facade 订阅体内顺序逐一等价（播种 → 子代理注册 → reconciler）。
  * 销毁侧无事件——onSessionDisposed 由 Facade removeSessionEntry 第 12 步直调
  * （与 TraceSync/SessionStateProjection.onSessionDisposed 并列）。
  *
@@ -31,13 +31,13 @@ import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  SubagentRecord,
+  Subagent,
   SubagentModelOverrideStatus,
   WorkflowRunRecord,
   PlanStateView,
   PlanDocMeta,
 } from '@taiji/shared'
-import { isSubagentRecordRunning, isWorkflowRecordRunning } from '@taiji/shared'
+import { isSubagentRunning, isWorkflowRecordRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；workflow-record
 // 词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
@@ -86,9 +86,9 @@ import { projectSubagentModelDetailIntoRuns } from './workflow-record-projection
 // 覆盖查询定位锚透传形态（N+1 全目录扫描修复：调用方一次解析、链内透传）
 import type { SessionMetaRef } from './model-override-query.js'
 import { SessionEventProjection } from './events-projection.js'
-// [event-push-channel] journal 事件推送消费方注册（constructor 内 setJournalReportSink）
-import { setJournalReportSink } from './journal-report-router.js'
-import type { SubagentJournalReport } from '@zhushanwen/extension-protocol'
+// [event-push-channel] 运行日志事件推送消费方注册（constructor 内 setLogReportSink）
+import { setLogReportSink } from './log-report-router.js'
+import type { SubagentLogReport } from '@zhushanwen/extension-protocol'
 import { WorkflowRunEventsReader } from './workflow-run-events-reader.js'
 import type { WorkflowDagReply, WorkflowRunEventsReply } from '@taiji/shared'
 import { getConfigDir, getPiAgentDir } from '../../infra/pi/pi-paths.js'
@@ -106,7 +106,6 @@ import { toErrorMessage } from '../../utils/errors.js'
 import { withFileLockSync } from '../../utils/file-lock.js'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEntryNotFoundError } from './trace-sync.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from './replicated-states.config.js'
 import { LateBoundSkillSource, SkillInjector } from './skill-injector.js'
 import { publishSkillNotices } from './skill-notice-publisher.js'
 import type { IMessageBus } from '../message-bus/message-bus.js'
@@ -118,6 +117,14 @@ import type { SessionRegisteredSource } from './session-state-projection.js'
  * 错误，不静默放大读取窗口）。
  */
 const SUBAGENT_ACTION_RESULT_MAX_BYTES = 262_144
+
+/**
+ * record-entry 失效防抖窗口（ms）：subagent/workflow 记录域的失效信号风暴聚合为一次
+ * get_entries 增量重拉。独立机制（与标量快照的 ReplicatedState 无关——后者已改在途合并，
+ * 无定时器）；本域失效源是离散的 entry 追加信号，防抖窗口合并同拍多源信号（多记录域
+ * 同拍失效只扫一次文件），窗口内的合并语义见 invalidateRecordEntries。
+ */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 /** [U3 D3 校准锚] 预算字节换算的吞吐口径（KB/ms）：设计 D3 证据段 2026-10-31 本机成本模型实测 ~340MB/s；实施期同形态复测 ~655MB/s，按保守口径定档。 */
 const QUERY_BUDGET_THROUGHPUT_KB_PER_MS = 340
@@ -133,7 +140,7 @@ const BYTES_PER_KB = 1024
  *
  * 事件域核对（readdir + 逐文件 stat 探针，稳态零内容读）不受本预算约束——D3 预算
  * 对象 = 主文件增量读入与截断整建；事件域常态成本毫秒级（O(事件文件数) 探针，
- * V1 P95 预算内），其内容读增量由 journal 推送通道常态喂入。
+ * V1 P95 预算内），其内容读增量由运行日志推送通道常态喂入。
  */
 const QUERY_SYNC_BUDGET_MS = 8
 const QUERY_SYNC_BUDGET_BYTES = QUERY_SYNC_BUDGET_MS * QUERY_BUDGET_THROUGHPUT_KB_PER_MS * BYTES_PER_KB
@@ -153,19 +160,19 @@ const QUERY_SYNC_BUDGET_BYTES = QUERY_SYNC_BUDGET_MS * QUERY_BUDGET_THROUGHPUT_K
  * messageBus stateSnapshot（'subagents' / 'workflows' typeKey，W12 语义延续）。
  *
  * [reload-closeout D2] 送达水位：published* 三字段 = 已发布快照（发布门基线）。发布判定 =
- * 当前派生快照 vs 已发布快照（逐 record 比对，equals 语义与 merge 域 helpers 同源），
+ * 当前派生快照 vs 已发布快照（逐子代理比对，equals 语义与 merge 域 helpers 同源），
  * publish 调用完成即推进——检查失败 / bus 未注入 → publish 未发生 → 水位滞留 → 下轮
  * 触发（agent_settled 边沿）diff 非空必补发；稳态快照==水位零帧。生命周期随本
  * cache：销毁（onSessionDisposed）同批清理、重注册新建空水位首发布；fullRebuild 只重置
  * 派生 Map，**水位存续**（re-merge 后对水位比对，内容不变零帧——cursor 自愈全量重新拉取
- * 发冗余帧的旧形态就此消除）。内存与派生缓存同构 ×2（SubagentRecord KB 级 × 打开 pane
+ * 发冗余帧的旧形态就此消除）。内存与派生缓存同构 ×2（Subagent KB 级 × 打开 pane
  * 数，上限 MB-10MB 级，无单调累积）——设计 D2 已裁决可接受。
  */
 export interface RecordEntriesCache {
   /** 最后已拉 entryId（增量游标）。null = 从未拉过（下次全量）。 */
   cursor: string | null
   /** subagent 派生缓存（subagentId → 最新快照记录）。 */
-  subagents: Map<string, SubagentRecord>
+  subagents: Map<string, Subagent>
   /** workflow 派生缓存（runId → 最新快照记录）。 */
   workflows: Map<string, WorkflowRunRecord>
   /**
@@ -183,7 +190,7 @@ export interface RecordEntriesCache {
    * [message-revoke U6d] 撤回失效标记：invalidateDerivedState 置位——在途增量轮的
    * cursor 回写不得复活增量通道（check-then-act 竞态：失效落在增量 getEntries 在途时，
    * 轮末 `cursor = fetched.leafId` 会把刚丢掉的 cursor 写回去，失效静默失效）。消费点
-   * 两处：fetchRecordEntriesRound 增量门（置位期间强制走全量）+ refreshRecordEntries
+   * 两处：fetchRecordEntriesTurn 增量门（置位期间强制走全量）+ refreshRecordEntries
    * 轮末复查（在途增量轮作废重跑全量）；全量轮入口清位（失效已兑现）。
    */
   forceFullRebuild: boolean
@@ -191,7 +198,7 @@ export interface RecordEntriesCache {
    * [reload-closeout D2] 送达水位：已发布 subagents 快照（publish 完成后镜像派生缓存
    * id 集；引用共享安全——scan 每轮产新对象，旧引用不可变，equals 走字段级比对）。
    */
-  publishedSubagents: Map<string, SubagentRecord>
+  publishedSubagents: Map<string, Subagent>
   /** [reload-closeout D2] 送达水位：已发布 workflow run-state 派生视图（runId → 信号侧三字段 + 步骤数）。 */
   publishedWorkflows: Map<string, PublishedWorkflowRunState>
   /** [reload-closeout D2] 送达水位：已发布 planState view（null = 从未发布过）。 */
@@ -208,7 +215,7 @@ export interface RecordEntriesCache {
    * 核对，替代退役的 mtime 对账）：stat size === 游标零重算；size > 游标续读增量段；
    * size < 游标截断/重写 = 唯一整体重建场景（U3 D3 后台化：快照应答 + 异步整建 +
    * 原子切换，见 projectionAsyncRead）。未激活会话无
-   * journal 推送、无 entry 游标增量，磁盘事实（启动清点补写 / 旧实例跨写 / pi 侧重建
+   * 运行日志推送、无 entry 游标增量，磁盘事实（启动清点补写 / 旧实例跨写 / pi 侧重建
    * 写入）经查询核对续读显形（查询是真理通道，ADR-0097）。
    */
   projectionEntryOffset: number | null
@@ -220,7 +227,7 @@ export interface RecordEntriesCache {
    */
   projectionAsyncRead: Promise<void> | null
   /**
-   * [pull-push W0] 首次拉取未决标志：收到过 record 失效信号但尚未成功完成一轮拉取。
+   * [pull-push W0] 首次拉取未决标志：收到过子代理失效信号但尚未成功完成一轮拉取。
    * 置位 = invalidateRecordEntries 通过 customType 门；清除 = refreshRecordEntries 成功
    * 完成一轮 fetch→merge→publish。作用 = 纳入对账域（isInReconcileDomain）：首次拉取窗口
    * 失败（pi client 短暂不可得 / RPC 错误）后 agent_settled 路径持续重试直至成功——修复
@@ -237,7 +244,7 @@ export interface RecordEntriesCache {
  * 期间收不到任何 reload 触发）。
  *
  * [W1 / D6] W0 的 settledSteps 终态计数维度退役，换步骤状态全序列：事件派生视图变更
- * （record 转态 / run 事件边沿）驱动信号后，「steps 不变但步骤行 running↔终态翻转」
+ * （子代理转态 / run 事件边沿）驱动信号后，「steps 不变但步骤行 running↔终态翻转」
  * 由 stepStatuses 序列差异承载（状态向量覆盖原终态计数的全部检测侧且更精确——计数
  * 对同 run 两步骤互换状态盲，状态序列不盲）。结构补全（phase/agent 补齐、状态不变）
  * 不独立发信号（分组 header 到达搭下一次终态信号或 drawer 重开拉取，设计已知取舍 2）。
@@ -258,7 +265,7 @@ export interface PublishedWorkflowRunState {
   phasesFingerprint: string
 }
 
-/** get_entries RPC 响应的域内收窄（u-s4 EntriesSinceResult 同款先例，见 fetchRecordEntriesRound）。 */
+/** get_entries RPC 响应的域内收窄（u-s4 EntriesSinceResult 同款先例，见 fetchRecordEntriesTurn）。 */
 type EntriesSinceResult = { data?: { entries?: unknown[]; leafId?: string | null } }
 
 /**
@@ -277,7 +284,7 @@ type AsyncReconcileKind = 'truncate-rebuild' | 'oversize-increment'
 
 /**
  * [RT-4#8] getSubagents/getWorkflows 的读侧结果：records + oversize 降级标志。
- * oversize=true（session 文件 >32MB 预检阈值）时 records 恒空数组——「列表不可用」
+ * oversize=true（session 文件 >32MB 预检阈值）时子代理恒空数组——「列表不可用」
  * 与「无记录」显式分形，transport reply 透传 oversize 供 renderer 面板显示降级提示。
  *
  * found（待裁决项 4）会话存在性标志：false = 主会话文件不在册（pi 首条消息前延迟落盘
@@ -311,7 +318,7 @@ interface QuerySessionRef {
 }
 
 /** workflow 增量信号形状（session.workflowUpdate payload.update；status / reason / 步骤数 / stepStatuses（status@attempts）/ phasesFingerprint 任一变化一条）。 */
-/** fold 证据快照（观测行 workflowFolds 载荷）：区分「没读到」与「读到但停帧」。 */
+/** fold 证据快照（观测行 workflowFolds 载荷）：区分「没读到」与「读到但折叠停在中途」。 */
 interface WorkflowFoldEvidenceView {
   fold: 'absent' | 'present'
   lastSeq?: number
@@ -328,10 +335,10 @@ interface WorkflowUpdateSignal {
 }
 
 /**
- * [RT-4#9] 非 record 族 customType warn 去重表（模块级：类型字符串有限集合，无清理必要）。
+ * [RT-4#9] 非子代理族 customType warn 去重表（模块级：类型字符串有限集合，无清理必要）。
  * customType 运行时字符串门共两道（D5 放宽后：第一道 = invalidateRecordEntries 的三族
  * 早退门，第二道 = entry 扫描器族；event-adapter 已放宽为任意 string 透传，不再是门）——
- * record 族新成员漏扩两道门时失效链静默断链，本 warn 是唯一显形信号。
+ * 子代理族新成员漏扩两道门时失效链静默断链，本 warn 是唯一显形信号。
  */
 const warnedCustomTypes = new Set<string>()
 
@@ -401,14 +408,14 @@ export interface SessionRecordsDeps {
   /**
    * 详情载荷覆盖状态查询（subagent-model-switch §9 transport 行，U1 详情载荷透传）。
    * 同步形态——live 帧发布路径 publishRecordChanges 受「同步应用 = 生效回执前提」
-   * 约束（applyJournalReport D7）；生产实装 = createModelOverrideQuery
+   * 约束（applyLogReport D7）；生产实装 = createModelOverrideQuery
    * （model-override-query.ts，SessionService 装配点注入——磁盘派生视图查询，sessionId
-   * 是定位锚首参：recordsDir/journal 按 session cwd 分片，无全局 id 索引）。
+   * 是定位锚首参：recordsDir/运行日志按 session cwd 分片，无全局 id 索引）。
    * 缺省 undefined = 载荷不带覆盖状态字段（字段缺席 = 无覆盖语义，测试窄 mock 可省）。
    * 窄接口侧 = gateway 的查询两方法（结构同形，gateway 实装天然满足）。
    */
   modelOverrideQuery?: {
-    getRecordOverride(sessionId: string, recordId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
+    getRecordOverride(sessionId: string, subagentId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
     getRunOverride(sessionId: string, runId: string, resolved?: SessionMetaRef): SubagentModelOverrideStatus | undefined
   }
 }
@@ -444,14 +451,14 @@ function readConfigJsonForRmw(configPath: string): Record<string, unknown> {
 }
 
 /**
- * [enhanceSubagentDetails 拆分] record 级覆盖状态判据：workflow origin 成员跳过
+ * [enhanceSubagentDetails 拆分] 子代理级覆盖状态判据：workflow origin 成员跳过
  * （其覆盖作用域 = 所属 run，归 run 级查询分发，见
  * projectSubagentModelDetailIntoRuns——成员级查询会错拿 chat 域作用域）。
  */
 function recordModelOverride(
   sessionId: string,
   query: SessionRecordsDeps['modelOverrideQuery'],
-  record: SubagentRecord,
+  record: Subagent,
   resolved?: SessionMetaRef,
 ): SubagentModelOverrideStatus | undefined {
   if (query === undefined || record.origin === 'workflow') return undefined
@@ -463,7 +470,7 @@ function recordModelOverride(
  * session 文件 model_change 尾条目，实际执行事实权威）；非 pi 成员 / 文件不存在 /
  * 无条目按无值（未发生热切 = 无分叉态，字段本无消费场景）。
  */
-function recordRecentEffectiveModel(record: SubagentRecord): SessionModelChangeEntry | undefined {
+function recordRecentEffectiveModel(record: Subagent): SessionModelChangeEntry | undefined {
   if (extractRecordEngine(record) !== DEFAULT_SUBAGENT_ENGINE || record.sessionFile === null) return undefined
   return readPiSessionLatestModelChange(record.sessionFile)
 }
@@ -474,7 +481,7 @@ function recordRecentEffectiveModel(record: SubagentRecord): SessionModelChangeE
  * （稳态单轮超线 → 重审该阈值定值，设计 D2；agent_settled 边沿单路径下该红线约束
  * 单轮耗时本身）。
  */
-export const RECORD_RECONCILE_ROUND_BUDGET_MS = 100
+export const RECORD_RECONCILE_SCAN_BUDGET_MS = 100
 
 /**
  * 定向消息文本的换行编码（composer 四符号 §3.3.3 / 探针 P3 转义协议）。
@@ -525,7 +532,7 @@ export class SessionRecords {
   private readonly querySessionRefs = new Map<string, SessionMetaRef>()
 
   /**
-   * [可视化 U3] record 读侧派生视图服务（事件流拉取 + DAG 解析；DAG 成功缓存随本实例
+   * [可视化 U3] 子代理读侧派生视图服务（事件流拉取 + DAG 解析；DAG 成功缓存随本实例
    * 生命周期——与 per-session 派生缓存同寿命，进程级单实例）。
    */
   private readonly runEventsReader = new WorkflowRunEventsReader()
@@ -538,11 +545,11 @@ export class SessionRecords {
     // 后绑；测试默认装配无标记文本不触达映射）。
     private readonly injector: SkillInjector = new SkillInjector(new LateBoundSkillSource()),
   ) {
-    // [event-push-channel] journal 事件推送消费方注册：event-adapter marker 旁路经
-    // journal-report-router 送达本服务 → per-session 事件派生视图（applyJournalReport）。
+    // [event-push-channel] 运行日志事件推送消费方注册：event-adapter marker 旁路经
+    // log-report-router 送达本服务 → per-session 事件派生视图（applyLogReport）。
     // 进程级单 sink（runtime 单 SessionRecords 实例；后注册覆盖先注册）。
-    setJournalReportSink({
-      applyJournalReport: (sessionId, report) => this.applyJournalReport(sessionId, report),
+    setLogReportSink({
+      applyLogReport: (sessionId, report) => this.applyLogReport(sessionId, report),
     })
   }
 
@@ -572,16 +579,16 @@ export class SessionRecords {
    * 主信号 + subagent/workflow 事件兜底信号都汇于此）。
    *
    * 只做失效（防抖调度 markDirty 等价），事件 payload 不进数据缓存。防抖窗口内多次失效
-   * 合并为一次增量拉取（自描述 entry append 频率 = record 状态迁移频率，防抖削峰）。
+   * 合并为一次增量拉取（自描述 entry append 频率 = 子代理状态迁移频率，防抖削峰）。
    * session 未激活（无缓存条目）时 no-op——冷启动路径由 getSubagents/getWorkflows RPC
    * 的磁盘扫描承接。
    */
   invalidateRecordEntries(sessionId: string, customType: string): void {
-    // 第一道 customType 早退门（D1③）：record 三族之外一律早退。D5 放宽后 event-adapter
-    // 对任意 string customType 透传（不再是门），生产侧合法非 record 族 customType
+    // 第一道 customType 早退门（D1③）：子代理三族之外一律早退。D5 放宽后 event-adapter
+    // 对任意 string customType 透传（不再是门），生产侧合法非子代理族 customType
     // （rename-session / pi-scheduler / pending-notifications 等 extension entry）会到达
     // 此处预期穿透（编译器不保护）。
-    // [RT-4#9] 非 record 族 customType 落 warn 显形（按类型字符串去重防刷屏）：record 族
+    // [RT-4#9] 非子代理族 customType 落 warn 显形（按类型字符串去重防刷屏）：子代理族
     // 新成员漏扩本门/扫描器时失效链静默断链，无日志不可排查——此前纯早退 = 永久静默丢弃。
     if (
       customType !== SUBAGENT_RECORD_CUSTOM_TYPE &&
@@ -602,13 +609,13 @@ export class SessionRecords {
       return
     }
     // [pull-push W0] 首次拉取未决置位（幂等）：通过 customType 门即视为「该 session 有过
-    // record 数据诉求」，在首轮拉取成功前保持对账域内（防抖合并分支也置位）。
+    // 子代理数据诉求」，在首轮拉取成功前保持对账域内（防抖合并分支也置位）。
     cache.awaitingFirstPull = true
     if (cache.debounceTimer !== null) return // 已在防抖等待中：合并
     cache.debounceTimer = setTimeout(() => {
       cache.debounceTimer = null
       void this.refreshRecordEntries(sessionId, 'invalidate')
-    }, SCALAR_STATE_DEBOUNCE_MS)
+    }, RECORD_ENTRY_DEBOUNCE_MS)
   }
 
   /**
@@ -640,7 +647,7 @@ export class SessionRecords {
     if (!cache) return
     cache.cursor = null // 丢 cursor：下次拉取强制全量重建
     cache.forceFullRebuild = true
-    void this.refreshRecordEntries(sessionId, 'invalidate').catch((e) => this.warnReconcileRoundFailed(sessionId, e))
+    void this.refreshRecordEntries(sessionId, 'invalidate').catch((e) => this.warnReconcileScanFailed(sessionId, e))
   }
 
   /**
@@ -670,24 +677,24 @@ export class SessionRecords {
    * fetch→merge→publish 管线（refreshRecordEntries），发布门 = 已发布快照水位：fetch
    * 空增量、merge 信号恒空时水位 diff 仍非空 → 补发（merge 信号基线对「merge 已对、
    * 发布跳丢」的事故主形态 diff 恒空的失明就此消除）。fire-and-forget；与在途防抖拉取
-   * 经 inflight 合并。扫描域门（纯聊天 session 天然排除）：缓存非空（曾出现 record）
+   * 经 inflight 合并。扫描域门（纯聊天 session 天然排除）：缓存非空（曾出现子代理）
    * 才对账。⛔ 本路径不走 getSubagents 磁盘路径（全目录扫 32MB 上限，设计 D2 硬约束）。
    */
   reconcileRecordEntries(sessionId: string): void {
     const cache = this.recordEntriesCaches.get(sessionId)
     if (!cache || !isInReconcileDomain(cache)) return
-    void this.refreshRecordEntries(sessionId, 'reconcile-settled').catch((e) => this.warnReconcileRoundFailed(sessionId, e))
+    void this.refreshRecordEntries(sessionId, 'reconcile-settled').catch((e) => this.warnReconcileScanFailed(sessionId, e))
   }
 
   /**
-   * [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对（interpreter 经组合根注入
-   * onWorkflowJournalReconcile → Facade 委托到达）：workflow-result 通知与 workflow 工具
+   * [B11① 尾事件收敛边沿] workflow 域运行日志事件源核对（interpreter 经组合根注入
+   * onWorkflowRunLogReconcile → Facade 委托到达）：workflow-result 通知与 workflow 工具
    * 结束边沿触发，对当前 session 投影跑一次 reconcileEventSources()（双向对账——推送尾帧
    * 丢失后的确定性收敛点，不等下一轮查询）。session 未激活 / 投影未建 = no-op（冷启动
    * 路径由 getWorkflows RPC 的 ensureProjection 承接）；同步读盘，零定时器零重试（
    * ADR-0122 事件驱动对账白名单）。
    */
-  reconcileWorkflowJournal(sessionId: string): void {
+  reconcileWorkflowRunLog(sessionId: string): void {
     const cache = this.recordEntriesCaches.get(sessionId)
     const projection = cache?.projection
     if (projection === null || projection === undefined) return
@@ -696,7 +703,7 @@ export class SessionRecords {
     } catch (err) {
       // best-effort 收敛：投影核对失败不阻断记录读取主链（下一轮拉取/边沿照常收敛）
       console.warn(
-        `[session-records] workflow journal reconcile failed for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
+        `[session-records] workflow run log reconcile failed for ${sessionId}: ${err instanceof Error ? err.message : String(err)}`,
       )
     }
   }
@@ -706,7 +713,7 @@ export class SessionRecords {
    * 两路径恢复指引保持一致）。恢复指引（设计 §3.1 场景 B / §3.4 错误规格「日志含恢复指引」）：
    * 数据目录可读性是该路径失败的常见根因；W18 失效链全量重新拉取是既有兜底路径，指给排障者。
    */
-  private warnReconcileRoundFailed(sessionId: string, e: unknown): void {
+  private warnReconcileScanFailed(sessionId: string, e: unknown): void {
     console.warn(
       `[session-service] record reconcile round failed for ${sessionId}: ${toErrorMessage(e)}`
       + ` — recovery: check readability of the sessions/ directory under the session data dir;`
@@ -744,15 +751,15 @@ export class SessionRecords {
    * 冷启动协议（设计 D6「冷启动 = 从头流式读一次，此后全增量」）：
    * 1. entry 源就位——scanRecordFamilyEntriesFromSessionFile 流式扫描会话文件
    *    （v1 快照 + v2 注册/终态条目，32MB 扫描上界，超界返回 null 留给兼容路径）；
-   * 2. 事件源 attach——两域目录全量冷读（journal 事件账本 = 恢复读；此后的实时
-   *    增量由 journal 推送喂入，见 applyJournalReport）。
+   * 2. 事件源 attach——两域目录全量冷读（运行日志事件账本 = 恢复读；此后的实时
+   *    增量由运行日志推送喂入，见 applyLogReport）。
    * 两源幂等、次序不敏感；活跃会话的 get_entries 游标通道继续增量喂 entry 源。
    *
    * 目录派生（[session-store-layout-inversion D2/D3]）：两域分区键同为当前 sid
-   * ——records = core getSubagentRecordsDir(sessionId)、run journal = core
+   * ——records = core getSubagentRecordsDir(sessionId)、run log = core
    * resolvePiWorkflowRunsDir(sessionId)（`<root>/<sid>/workflow/runs/`，pi 壳
    * JsonlRunStore 同源布局）。读侧定档 = 按当前会话过滤（分区键即当前 sid）。
-   * 旧形态「run journal = 会话文件所在目录的 workflow-state」随 cwd 分区布局退役，
+   * 旧形态「run log = 会话文件所在目录的 workflow-state」随 cwd 分区布局退役，
    * 其 [已知限制·登记]（slug 只折叠 `/` 致 cwd 含 `:`/`\` 时源错位）一并消失。
    * 会话 meta 不可得（pi 延迟写入 / 测试窄 mock）→ 无事件源的 entry-only
    * 降级派生视图。
@@ -764,12 +771,12 @@ export class SessionRecords {
   ): SessionEventProjection {
     if (cache.projection !== null) {
       // [U1 续读化 D1/D2] 查询通道 size/游标核对（mtime 对账整建退役）：调用方透传
-      // 扫描 meta 才核对（getSubagents/getWorkflows 等查询通道）；journal 推送 / entry
+      // 扫描 meta 才核对（getSubagents/getWorkflows 等查询通道）；运行日志推送 / entry
       // 拉取通道各有自己的事实喂入链，不透传 = 跳过核对。
       this.reconcileProjectionOnQuery(sessionId, cache, resolvedMeta)
       // [降级闩死修复 2026-10-02；event-push-channel 重演] 事件源迟到升级：创建时
       // meta 不可得（pi flush 前窗口 / 磁盘扫描竞态）建出的目录缺席降级派生视图，推送
-      // 对其恒拒（applyJournalReport 目录检查返回 false）——早退永久复用 = fold 通
+      // 对其恒拒（applyLogReport 目录检查返回 false）——早退永久复用 = fold 通
       // 道对该 session 终身死亡（「icon 无 agent」形态）。meta 可得后升级：补源 + 续读
       // （attachEventSources 原位补目录并重跑 attach 冷读，entry 批与 fold 状态原位
       // 保留，V8 断言全程无「丢弃实例 + 从头冷读」形态）。
@@ -797,7 +804,7 @@ export class SessionRecords {
     const projection = new SessionEventProjection({
       sessionId,
       recordsDir: getSubagentRecordsDir(sessionId, getConfigDir()),
-      runJournalDir: meta !== undefined ? resolvePiWorkflowRunsDir(sessionId, getConfigDir()) : undefined,
+      runLogDir: meta !== undefined ? resolvePiWorkflowRunsDir(sessionId, getConfigDir()) : undefined,
       onProjectionChange: () => this.onEventProjectionChange(sessionId),
     })
     if (meta !== undefined) {
@@ -805,7 +812,7 @@ export class SessionRecords {
       projection.applyEntryBatch(scan !== null ? scan.entries : [])
       // 游标登记：null = 未读（v1 巨文件回落——扫描上界外，续读核对不适用该形态）
       cache.projectionEntryOffset = scan !== null ? scan.nextOffset : null
-      // [U5 plan 冷路径归一 D6] 首建全量轮的 plan 派生（喂数 = 同一次扫描产出，与 record
+      // [U5 plan 冷路径归一 D6] 首建全量轮的 plan 派生（喂数 = 同一次扫描产出，与子代理
       // 族共用同一游标推进；派生函数单源 = scanPlanStateEntries）。冷启动裁剪边界：扫描
       // 产出是行预过滤子集（对话行缺席），活跃路径裁剪的全量 parent 链构造不出来——走
       // scanPlanStateEntries 缺省分支（全集逆序取首，边界登记见 plan-state-extractor 头注释）
@@ -829,7 +836,7 @@ export class SessionRecords {
    *   写盘形态由事件域 readdir 逐文件 size/游标核对捕获，RL2）
    * - size > 游标（或游标 null 而文件在册 = 首读）→ 续读：增量段在同步预算内（
    *   QUERY_SYNC_BUDGET_BYTES，[U3 D3]）就地完成——扫描器从游标起扫增量段，
-   *   applyEntryBatch 增量并（同 id 后到覆盖幂等）→ 登记新游标。增量段无 record 族行时
+   *   applyEntryBatch 增量并（同 id 后到覆盖幂等）→ 登记新游标。增量段无子代理族行时
    *   派生状态零变化（V3 稳态零重算；查询通道本就不触发布链）；超预算（巨量新增
    *   entry / 大导入）→ 转异步续读，本轮返回当前快照（快照应答）
    * - size < 游标 → 截断/重写（compaction 重写 / 外部截断）→ 唯一保留整体重建的场景：
@@ -945,7 +952,7 @@ export class SessionRecords {
       const { promise } = SessionEventProjection.buildInSegments({
         sessionId,
         recordsDir: getSubagentRecordsDir(sessionId, getConfigDir()),
-        runJournalDir: resolvePiWorkflowRunsDir(sessionId, getConfigDir()),
+        runLogDir: resolvePiWorkflowRunsDir(sessionId, getConfigDir()),
         sessionFilePath: meta.filePath,
         segmentBudgetBytes: budgetBytes,
         onProjectionChange: () => this.onEventProjectionChange(sessionId),
@@ -1069,14 +1076,14 @@ export class SessionRecords {
     if (meta === undefined) return
     projection.attachEventSources({
       recordsDir: getSubagentRecordsDir(sessionId, getConfigDir()),
-      runJournalDir: resolvePiWorkflowRunsDir(sessionId, getConfigDir()),
+      runLogDir: resolvePiWorkflowRunsDir(sessionId, getConfigDir()),
     })
     this.syncCacheFromProjection(cache, projection)
   }
 
   /**
-   * [event-push-channel] journal 事件推送喂入（event-adapter marker 旁路 →
-   * journal-report-router → 本方法）：报告送达该 session 的事件派生视图（同步应用 =
+   * [event-push-channel] 运行日志事件推送喂入（event-adapter marker 旁路 →
+   * log-report-router → 本方法）：报告送达该 session 的事件派生视图（同步应用 =
    * 域校验 + seq 缺口判定 + 缺口补读 + fold）→ 派生缓存同步 → 水位发布。
    *
    * 派生视图未就绪（缓存/派生视图未建）→ **就地建派生视图后应用**（D3 顺带发现 5 修复——原形态
@@ -1085,7 +1092,7 @@ export class SessionRecords {
    * 时 ensureProjection 落 entry-only 降级派生视图，报告应用失败仍返回 false（不回 ack，
    * 行为与原形态一致）。同步应用（fold 与补读均为同步文件读）= 生效回执（D7）的前提。
    */
-  private applyJournalReport(sessionId: string, report: SubagentJournalReport): boolean {
+  private applyLogReport(sessionId: string, report: SubagentLogReport): boolean {
     let cache = this.recordEntriesCaches.get(sessionId)
     if (!cache || cache.projection === null || cache.projection === undefined) {
       cache = this.ensureRecordEntriesCache(sessionId)
@@ -1093,7 +1100,7 @@ export class SessionRecords {
     }
     const projection = cache.projection
     if (projection === null || projection === undefined) return false
-    if (!projection.applyJournalReport(report)) return false
+    if (!projection.applyLogReport(report)) return false
     this.syncCacheFromProjection(cache, projection)
     if (!this.deps.hasSession(sessionId)) return true // 已销毁：fold 已应用但不 publish（与 entry 路径同一检查）
     this.publishRecordChanges(cache, sessionId, 'event-projection')
@@ -1150,11 +1157,11 @@ export class SessionRecords {
           return // session 已死：缓存冻结（onSessionDisposed 会清），冷启动走磁盘路径
         }
         // 两轮：第 1 轮按 cursor 增量；Entry not found 丢 cursor 后第 2 轮全量自愈
-        const MAX_REFRESH_ROUNDS = 2
-        for (let round = 0; round < MAX_REFRESH_ROUNDS; round++) {
+        const MAX_REFRESH_PASSES = 2
+        for (let round = 0; round < MAX_REFRESH_PASSES; round++) {
           let fetched: { entries: unknown[]; leafId: string | undefined; fullRebuild: boolean }
           try {
-            fetched = await this.fetchRecordEntriesRound(client, cache)
+            fetched = await this.fetchRecordEntriesTurn(client, cache)
           } catch (e) {
             if (cache.cursor !== null && isEntryNotFoundError(e)) {
               // 游标失效自愈：since 指向的 entry 不在 pi 当前集合 → 丢 cursor 全量重新拉取重建
@@ -1183,8 +1190,8 @@ export class SessionRecords {
         // [reload-closeout D2 实施期门①] 单轮红绿线观测：fetch→merge→publish 全程计时
         // （u0 基线 15ms），超线 warn = 重审触发线信号（单轮耗时阈值重审依据）。
         const elapsedMs = Date.now() - startedAt
-        if (elapsedMs > RECORD_RECONCILE_ROUND_BUDGET_MS) {
-          console.warn(`[session-service] record refresh round took ${elapsedMs}ms for ${sessionId} (budget ${RECORD_RECONCILE_ROUND_BUDGET_MS}ms) — profiling red line exceeded, recalibration trigger`)
+        if (elapsedMs > RECORD_RECONCILE_SCAN_BUDGET_MS) {
+          console.warn(`[session-service] record refresh round took ${elapsedMs}ms for ${sessionId} (budget ${RECORD_RECONCILE_SCAN_BUDGET_MS}ms) — profiling red line exceeded, recalibration trigger`)
         }
       }
     }
@@ -1207,7 +1214,7 @@ export class SessionRecords {
    * 响应收窄（u-s4 EntriesSinceResult 同款先例）：entries 零字段消费——整体透传
    * scanSubagentEntries / scanWorkflowEntries（unknown[] 形参）。
    */
-  private async fetchRecordEntriesRound(
+  private async fetchRecordEntriesTurn(
     client: IPiEngine,
     cache: RecordEntriesCache,
   ): Promise<{ entries: unknown[]; leafId: string | undefined; fullRebuild: boolean }> {
@@ -1229,7 +1236,7 @@ export class SessionRecords {
    * 主形态（fetch 空增量、merge 信号恒空）下沿用 merge 信号则无帧可发，恰好复刻 v1 缺陷。
    * merge 只写派生缓存（数据写路径唯一）；检查/发布门处丢帧 = 水位滞留 → 对账路径补发。
    *
-   * - subagents：派生快照 vs 已发布快照逐 record 比对（subagentRecordEquals），差异 →
+   * - subagents：派生快照 vs 已发布快照逐子代理比对（subagentRecordEquals），差异 →
    *   publish session.subagents 全量帧（payload = 派生缓存快照数组）。
    * - workflows：按水位差异 run 构造 session.workflowUpdate 增量信号（新 run / status /
    *   reason / 步骤数 / [W0 / D4] 终态计数任一变化一条）——发布序 = 派生 Map 迭代序
@@ -1247,7 +1254,7 @@ export class SessionRecords {
     isFullRebuild: boolean,
     leafId?: string,
     trigger: RecordRefreshTrigger = 'invalidate',
-    roundStartedAt?: number,
+    turnStartedAt?: number,
   ): string[] {
     // [W1 / D6] entry 批换派生视图入口：v1 快照扫描 + v2 条目分类 + 事件 fold 双源
     // 单点合并（事件源胜出仲裁）全在派生视图内完成；步骤视图合并的输入源也从本处的
@@ -1267,7 +1274,7 @@ export class SessionRecords {
     mergePlanState(cache, scanPlanStateEntries(entries, isFullRebuild ? leafId : undefined), isFullRebuild)
 
     if (!this.deps.hasSession(sessionId)) return [] // session 已销毁：不 publish（防 bus 重建已 clearSession 的 entry）
-    return this.publishRecordChanges(cache, sessionId, trigger, roundStartedAt)
+    return this.publishRecordChanges(cache, sessionId, trigger, turnStartedAt)
   }
 
   /**
@@ -1288,7 +1295,7 @@ export class SessionRecords {
     cache: RecordEntriesCache,
     sessionId: string,
     source: RecordPublishSource,
-    roundStartedAt?: number,
+    turnStartedAt?: number,
   ): string[] {
     const bus = this.deps.getMessageBus()
     if (!bus) {
@@ -1307,7 +1314,7 @@ export class SessionRecords {
       this.deps.notifyCountsChanged?.(sessionId)
     }
 
-    this.logRecordFramesPublished(cache, sessionId, source, frames, roundStartedAt, workflowSignalRunIds)
+    this.logRecordFramesPublished(cache, sessionId, source, frames, turnStartedAt, workflowSignalRunIds)
     return frames
   }
 
@@ -1334,7 +1341,7 @@ export class SessionRecords {
       type: 'session.subagents',
       // 详情载荷增强（覆盖状态 + 最近生效值）在帧构造点施放——派生缓存（cache.subagents）
       // 保持纯派生视图产物，增强不回写缓存、不参与水位 diff（覆盖写入的 runtime 感知走
-      // record 事件流 → 派生视图变化 → 水位 diff → 本帧构造时读最新值的时序）。
+      // 子代理事件流 → 派生视图变化 → 水位 diff → 本帧构造时读最新值的时序）。
       // [U1-lite D10] 推送帧携带 additive「批进行中」标志（判据与 getSubagents 同源：
       // 在途 entry 拉取轮或投影批加载窗口）。批末补发点投影批标志已闭（endBatch 先清
       // 标志再补发），本帧值实际由在途轮显形。呈现半边（消费方对无旧数据会话据 true
@@ -1408,7 +1415,7 @@ export class SessionRecords {
     sessionId: string,
     source: RecordPublishSource,
     frames: readonly string[],
-    roundStartedAt: number | undefined,
+    turnStartedAt: number | undefined,
     workflowSignalRunIds: readonly string[],
   ): void {
     if (frames.length === 0) return
@@ -1416,7 +1423,7 @@ export class SessionRecords {
       sessionId,
       trigger: source,
       frames: [...frames],
-      ...(roundStartedAt !== undefined ? { elapsedMs: Date.now() - roundStartedAt } : {}),
+      ...(turnStartedAt !== undefined ? { elapsedMs: Date.now() - turnStartedAt } : {}),
       ...(workflowSignalRunIds.length > 0
         ? { workflowFolds: this.workflowFoldEvidence(cache, workflowSignalRunIds) }
         : {}),
@@ -1425,7 +1432,7 @@ export class SessionRecords {
 
   /**
    * workflowUpdate 信号涉及 run 的 fold 证据快照（runFolds 逐 run 读取，纯观测零分支）。
-   * 证据语义：fold 'absent' = 派生视图从未读到该 run 的 journal；lastSeq/lifecycle 落后于
+   * 证据语义：fold 'absent' = 派生视图从未读到该 run 的运行日志；lastSeq/lifecycle 落后于
    * 磁盘 = 喂入停帧/滞后——「详情空窗」类事故据此一步区分「没读到」与「读到没发/发了没到」。
    */
   private workflowFoldEvidence(cache: RecordEntriesCache, runIds: readonly string[]): Record<string, WorkflowFoldEvidenceView> {
@@ -1457,18 +1464,18 @@ export class SessionRecords {
   private readonly oversizeWarned = new Set<string>()
 
   /**
-   * [enhanceSubagentDetails 拆分] 单 record 增强（目标值一次展开；键不冲突，
+   * [enhanceSubagentDetails 拆分] 单子代理增强（目标值一次展开；键不冲突，
    * 与原「override 先套、recent 再套」的顺序叠加产物逐字段等价）。override/recent
    * 任一缺席不造键；chatCapable 恒造键（引擎续聊能力派生位，GUI composer 可见性
    * 消费——恒在场使 renderer 读侧免 undefined 双义：缺字段 = 未刷新的旧帧，false =
    * 引擎声明不支持，两者语义不同必须可区分）。
    */
-  private enhanceOneSubagentRecord(
+  private enhanceOneSubagent(
     sessionId: string,
     query: SessionRecordsDeps['modelOverrideQuery'],
-    record: SubagentRecord,
+    record: Subagent,
     resolved?: SessionMetaRef,
-  ): SubagentRecord {
+  ): Subagent {
     const override = recordModelOverride(sessionId, query, record, resolved)
     const recent = recordRecentEffectiveModel(record)
     ensureEngineRegistryForProjection()
@@ -1494,29 +1501,29 @@ export class SessionRecords {
    * 路径的同步约束。无增强项时返回原数组引用（零拷贝快路径）。
    *
    * current 恒从原始 records[i] 出发（enhanced 的惰性 slice 只覆盖到首个命中索引
-   * 之前，enhanced[i] 在本轮写入前必为空洞——曾读它当基值，命中项之后的 record
+   * 之前，enhanced[i] 在本轮写入前必为空洞——曾读它当基值，命中项之后的子代理
    * 被原样写 undefined / 展开丢光原字段）。同款「惰性 slice + 全索引写」模式在
    * workflow-record-projection.ts projectSubagentModelDetailIntoRuns 有第二处实装
    * （dmg-r2-1 修复同型丢 run），两处注释互引防第三份手写副本。
    *
-   * resolved = 调用方一次解析的 session 定位锚（SessionMetaRef）：逐 record 的覆盖
+   * resolved = 调用方一次解析的 session 定位锚（SessionMetaRef）：逐子代理的覆盖
    * 查询共用同一锚（传入则跳过查询内 scanSessions 全目录扫描），N 条详情载荷组装
    * 场景整帧只扫一次（缺省 undefined = 各查询自扫，现行为不变）。
    */
   private enhanceSubagentDetails(
     sessionId: string,
-    records: SubagentRecord[],
+    records: Subagent[],
     resolved?: SessionMetaRef,
-  ): SubagentRecord[] {
+  ): Subagent[] {
     const query = this.deps.modelOverrideQuery
-    let enhanced: SubagentRecord[] | null = null
+    let enhanced: Subagent[] | null = null
     for (let i = 0; i < records.length; i++) {
-      const enhancedRecord = this.enhanceOneSubagentRecord(sessionId, query, records[i]!, resolved)
+      const enhancedRecord = this.enhanceOneSubagent(sessionId, query, records[i]!, resolved)
       // 引用相等 = 本条无增强项；仅「惰性数组未建立」时可跳过（零拷贝快路径）——
       // enhanced 建立后每个后续索引（含未命中项）必须显式写回，跳过 = dmg-r2-1 同型
-      // 丢 record（首命中项之后的索引从返回列表丢失）。
+      // 丢子代理（首命中项之后的索引从返回列表丢失）。
       if (enhancedRecord === records[i] && enhanced === null) continue
-      if (enhanced === null) enhanced = records.slice(0, i) as SubagentRecord[]
+      if (enhanced === null) enhanced = records.slice(0, i) as Subagent[]
       enhanced[i] = enhancedRecord
     }
     return enhanced ?? records
@@ -1591,7 +1598,7 @@ export class SessionRecords {
 
   /**
    * E 程序 G1/N1：后台工作运行计数（内存派生视图只读快照，与 session.subagents /
-   * session.workflowUpdate 帧同源同判据——isSubagentRecordRunning /
+   * session.workflowUpdate 帧同源同判据——isSubagentRunning /
    * isWorkflowRecordRunning）。无缓存条目（未激活/已销毁）= 全零。供
    * SessionSummaryPublisher 的 summary 投影读，不触发扫描不拉取。
    */
@@ -1599,13 +1606,13 @@ export class SessionRecords {
     const cache = this.recordEntriesCaches.get(sessionId)
     if (!cache) return { runningSubagents: 0, runningWorkflows: 0 }
     let runningSubagents = 0
-    for (const r of cache.subagents.values()) if (isSubagentRecordRunning(r)) runningSubagents++
+    for (const r of cache.subagents.values()) if (isSubagentRunning(r)) runningSubagents++
     let runningWorkflows = 0
     for (const w of cache.workflows.values()) if (isWorkflowRecordRunning(w)) runningWorkflows++
     return { runningSubagents, runningWorkflows }
   }
 
-  async getSubagents(sessionId: string): Promise<OversizeAwareResult<SubagentRecord>> {
+  async getSubagents(sessionId: string): Promise<OversizeAwareResult<Subagent>> {
     // 找主 session 文件路径（[U2 D5] 查询定位走直查单点，扫描仅 miss 回退）。
     const target = this.resolveQuerySessionRef(sessionId)
     // [待裁决项 4] 会话不在册（延迟落盘窗口 / 扫描竞态）→ found=false 显式分形，
@@ -1657,7 +1664,7 @@ export class SessionRecords {
    */
   async getSubagentHistory(sessionId: string, subagentId: string): Promise<HistoryFileReadResult> {
     // 先从主 session 提取 subagent 列表，找到 sessionFile 路径
-    // （[RT-4#8] getSubagents 返回结构化结果，此处解构 records；oversize 时 records 恒空
+    // （[RT-4#8] getSubagents 返回结构化结果，此处解构子代理；oversize 时子代理恒空
     // → find 落空 → 空历史返回，行为与改动前一致）
     const { records: subagents } = await this.getSubagents(sessionId)
     const record = subagents.find((s) => s.subagentId === subagentId)
@@ -1860,7 +1867,7 @@ export class SessionRecords {
     // target 透传 = 查询核对素材（[U1 续读化] size/游标核对，同 getSubagents，查询是真理通道）
     const projection = this.ensureProjection(sessionId, cache, target)
     // run 详情载荷增强（subagent-model-switch §9 transport 行）：run 级覆盖查询 +
-    // 逐成员携带（最近生效值源 = 成员 SubagentRecord 的增强产物——先经
+    // 逐成员携带（最近生效值源 = 成员 Subagent 的增强产物——先经
     // enhanceSubagentDetails 取成员派生值，再由 projectSubagentModelDetailIntoRuns
     // 按 (parentRunId, stepIndex) 圈定权威成员分发到 agentCalls；聚合范围不取单一值）。
     // resolved 透传：target 已在手，两处增强链共用同一锚（整帧一次解析，不再逐条自扫）。
@@ -1928,32 +1935,17 @@ export class SessionRecords {
   }
 
   /**
-   * 获取 workflow 内 agent call 的对话流历史。
-   *
-   * agentCallSessionId 是 trace[].sessionId。agent call 本质是 subagent（D4）：
-   * trace[].sessionId 存的是 subagent record id（sa-xxx），不是 pi session uuidv7，
-   * 故复用 getSubagentHistory 的 record 查找路径（subagentId → 主 session JSONL 的
-   * record.sessionFile）直读，不按 header.id 扫 subagents 目录（sa-xxx 永远不匹配
-   * uuidv7 header——历史上曾按目录扫描，2026-08-14 修正）。
-   *
-   * 找不到 record 返回 []（前端显空对话流）。
-   */
-  async getAgentCallHistory(sessionId: string, agentCallSessionId: string): Promise<HistoryFileReadResult> {
-    return this.getSubagentHistory(sessionId, agentCallSessionId)
-  }
-
-  /**
    * [可视化 U3，设计 §3.1-4] 单 run 事件流原文拉取（session.getWorkflowRunEvents 后端）。
-   * journal 路径发现 = workflow2 runs 目录（`<runId>.jsonl` 在场即新格式源）；[裁决 2=A
+   * 运行日志路径发现 = workflow2 runs 目录（`<runId>.jsonl` 在场即新格式源）；[裁决 2=A
    * 旧格式一刀切] 仅存旧 `.record.jsonl` 的 run 显式返回 `legacy_format_unsupported`
    * （api.md「旧格式一刀切处置」——旧记录重建代价 = 未完旧运行重新发起），均不在场
    * 才落 record_not_found。读侧（坏行宽容 / 大字段截断 / 错误臂）归 WorkflowRunEventsReader。
    */
   async getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> {
-    // [B11①] workflow2 journal 优先：`<runId>.jsonl` 在场即新格式源。
-    const journalPath = this.resolveWorkflow2JournalPath(sessionId, runId)
-    if (journalPath !== undefined) {
-      return this.runEventsReader.readRunEvents(sessionId, runId, journalPath)
+    // [B11①] workflow run log 优先：`<runId>.jsonl` 在场即新格式源。
+    const runLogPath = this.resolveWorkflow2RunLogPath(sessionId, runId)
+    if (runLogPath !== undefined) {
+      return this.runEventsReader.readRunEvents(sessionId, runId, runLogPath)
     }
     // [裁决 2=A] 旧格式一刀切（E28 收口）：同目录仅存 `.record.jsonl` 的旧 run 显式拒读。
     if (this.hasLegacyWorkflowRecord(sessionId, runId)) {
@@ -1964,19 +1956,19 @@ export class SessionRecords {
         message: `legacy run record (.record.jsonl) is no longer readable (re-initiate unfinished legacy runs to continue): ${runId}`,
       }
     }
-    return { sessionId, runId, code: 'record_not_found', message: `no workflow journal for run ${runId} in this session` }
+    return { sessionId, runId, code: 'record_not_found', message: `no workflow run log for run ${runId} in this session` }
   }
 
   /**
    * [可视化 U3，设计 §3.1-5] 单 run DAG 静态蓝图拉取（session.getWorkflowDag 后端）。
-   * 读 journal 首帧 scriptSource → 共享骨架解析（零否决权）；错误臂闭集 + DAG 成功
+   * 读运行日志首帧 scriptSource → 共享骨架解析（零否决权）；错误臂闭集 + DAG 成功
    * 缓存在 reader（runId 内存缓存仅成功结果）。旧格式路由同 getWorkflowRunEvents。
    */
   async getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
-    // [B12] workflow2 journal 优先（静态骨架经共享 parseCallSiteSkeleton）。
-    const journalPath = this.resolveWorkflow2JournalPath(sessionId, runId)
-    if (journalPath !== undefined) {
-      return this.runEventsReader.readDag(sessionId, runId, journalPath)
+    // [B12] workflow run log 优先（静态骨架经共享 parseCallSiteSkeleton）。
+    const runLogPath = this.resolveWorkflow2RunLogPath(sessionId, runId)
+    if (runLogPath !== undefined) {
+      return this.runEventsReader.readDag(sessionId, runId, runLogPath)
     }
     if (this.hasLegacyWorkflowRecord(sessionId, runId)) {
       return {
@@ -1986,21 +1978,21 @@ export class SessionRecords {
         message: `legacy run record (.record.jsonl) is no longer readable (re-initiate unfinished legacy runs to continue): ${runId}`,
       }
     }
-    return { sessionId, runId, code: 'record_not_found', message: `no workflow journal for run ${runId} in this session` }
+    return { sessionId, runId, code: 'record_not_found', message: `no workflow run log for run ${runId} in this session` }
   }
 
   /**
-   * [B11①] workflow2 journal 定位（`<runsDir>/<runId>.jsonl`）：runId 白名单防穿越 +
-   * 文件在场判定；runsDir 推导与投影 runJournalDir 同源（resolvePiWorkflowRunsDir）。
+   * [B11①] workflow run log 定位（`<runsDir>/<runId>.jsonl`）：runId 白名单防穿越 +
+   * 文件在场判定；runsDir 推导与投影 runLogDir 同源（resolvePiWorkflowRunsDir）。
    * 目录整体缺席（尚无 workflow run 的会话）= 不在场。
    */
-  private resolveWorkflow2JournalPath(sessionId: string, runId: string): string | undefined {
+  private resolveWorkflow2RunLogPath(sessionId: string, runId: string): string | undefined {
     // runId 白名单判定单点 = core workflow2 isWorkflowRunId（路径穿越防线不另立第二套）
     if (!isWorkflowRunId(runId)) return undefined
-    const journalPath = join(resolvePiWorkflowRunsDir(sessionId, getConfigDir()), `${runId}.jsonl`)
+    const runLogPath = join(resolvePiWorkflowRunsDir(sessionId, getConfigDir()), `${runId}.jsonl`)
     try {
-      statSync(journalPath)
-      return journalPath
+      statSync(runLogPath)
+      return runLogPath
     } catch {
       return undefined
     }
@@ -2008,9 +2000,9 @@ export class SessionRecords {
 
   /**
    * [裁决 2=A 旧格式一刀切] legacy record 在场判定（`<runsDir>/<runId>.record.jsonl`
-   * statSync 存在性）：runId 白名单同 resolveWorkflow2JournalPath（路径穿越防线单源），
-   * 后缀字面量 = 旧格式固定名（格式已冻结，不再单源常量——core RUN_EVENTS_SUFFIX
-   * 兼容导出随 E28 拆除）。
+   * statSync 存在性）：runId 白名单同 resolveWorkflow2RunLogPath（路径穿越防线单源），
+   * 后缀字面量 = 旧格式固定名（core 同名常量已随残留清理批次删除，本处保留字面量服务
+   * legacy-only 拒读回执；磁盘残留本身已被一次性 purge 清除）。
    */
   private hasLegacyWorkflowRecord(sessionId: string, runId: string): boolean {
     if (!isWorkflowRunId(runId)) return false
@@ -2021,26 +2013,6 @@ export class SessionRecords {
     } catch {
       return false
     }
-  }
-
-  /**
-   * 解析 agent call 对话流 JSONL 绝对路径（record.sessionFile 直查）。
-   *
-   * 与 getAgentCallHistory 的区别：找不到时返回空串而非 throw——这是展示型功能
-   *（PanelHeader overlay 文件名），找不到路径不应阻断 UI，前端 v-if 据空串隐藏按钮。
-   */
-  async getAgentCallFilePath(sessionId: string, agentCallSessionId: string): Promise<string> {
-    // 同 getAgentCallHistory：agent call 是 subagent，trace.sessionId 是 subagentId（sa-xxx），
-    // 复用 record 查找（subagentId → record.sessionFile），不扫目录按 header.id 匹配。
-    // （[RT-4#8] getSubagents 结构化返回，此处解构 records；oversize 时 find 落空 → 空串）
-    const { records: subagents } = await this.getSubagents(sessionId)
-    const record = subagents.find((s) => s.subagentId === agentCallSessionId)
-    if (!record?.sessionFile) return ''
-    // 路径穿越校验（与 getSubagentHistory 同型同锚）：sessionFile 必须严格落在 session
-    // 存储树（<dataDir>/ext-sessions/）下——守卫锚随布局反转从旧 <dataDir>/agent/ 迁移，
-    // 旧锚对新布局恒拒（agent call 路径解析结构性落空），树外路径照拒。
-    if (!isStrictlyUnder(getSessionStoreDir(getDataDir()), record.sessionFile)) return ''
-    return record.sessionFile
   }
 
   /**
@@ -2124,12 +2096,12 @@ export class SessionRecords {
   /**
    * 消费 /subagents 结果文件（subagent-composer 2026-10-18，model-switch 通道读侧同款）：
    * 读一次 + 即删（请求作用域）。目录单源 = core getSubagentMessageResultsDir(sessionId)——
-   * 与 extension 写入侧（resolveRootSessionId）同会话树分区键（rootSessionId）。缺失 =
+   * 与 extension 写入侧（resolveMainSessionId）同会话树分区键（mainSessionId）。缺失 =
    * 通道级失败（handler 崩在写文件前 /
    * 旧扩展无 --req 面）如实抛；scope:error → 抛分型错误（code 进 error envelope）。
    */
   private consumeSubagentActionResultFile(sessionId: string, requestId: string): void {
-    // 分区键 = 当前会话 id（与 getSubagentRecordsDir 读侧同式；写侧 rootSessionId
+    // 分区键 = 当前会话 id（与 getSubagentRecordsDir 读侧同式；写侧 mainSessionId
     // 落到同一棵会话树——env 贯穿值与主会话 sid 同键，btw 子线共享 ROOT 树）。
     const resultsFile = join(getSubagentMessageResultsDir(sessionId, getConfigDir()), `${requestId}.json`)
     let raw: string | undefined
@@ -2192,7 +2164,7 @@ export class SessionRecords {
   }
 }
 
-// ── record 家族 merge helpers ──
+// ── 子代理家族 merge helpers ──
 //
 // [W1 / D6] mergeSubagentRecords / mergeWorkflowRecords 已随读侧换源退役——数据写
 // 路径唯一化为 事件派生视图（applyEntryBatch → recompute → syncCacheFromProjection），
@@ -2205,7 +2177,7 @@ export class SessionRecords {
  * JSONL append-only 下 entry 不会消失，「null = entry 被清空」的收敛只对全量重建路径
  * 合法（全集扫描即新真值）；增量批（cursor delta）的 null 仅表示本批无 plan 新信息
  * （subagent/workflow record entry 触发的重新拉取批必然不含 plan entry），必须保持基线，
- * 否则活跃 plan 的 GUI（PlanModeBar/产物面板）会被无关 record 增量重新拉取静默打回未激活。
+ * 否则活跃 plan 的 GUI（PlanModeBar/产物面板）会被无关子代理增量重新拉取静默打回未激活。
  * 派生非 null 恒写基线。发布与否由水位门判定（planStateDiffersFromPublished：基线归
  * null 的收敛 = 已发布 View ↔ null 的水位差异，自然触发缺省 View 收敛帧）。
  */
@@ -2225,11 +2197,11 @@ function mergePlanState(cache: RecordEntriesCache, planState: PlanStateView | nu
 // 与 merge 域同源：subagentRecordEquals / planStateEquals / run-state 三维度）──
 
 /**
- * subagents 水位 diff：新增 / 消失 / 任一 record 字段级不等（subagentRecordEquals）→
- * 整帧重发。size 先行判消失（advance 时镜像当前 id 集，等 size + 全量逐 record 相等
+ * subagents 水位 diff：新增 / 消失 / 任一子代理字段级不等（subagentRecordEquals）→
+ * 整帧重发。size 先行判消失（advance 时镜像当前 id 集，等 size + 全量逐子代理相等
  * 即无差异）。
  */
-function subagentsDifferFromPublished(current: Map<string, SubagentRecord>, published: Map<string, SubagentRecord>): boolean {
+function subagentsDifferFromPublished(current: Map<string, Subagent>, published: Map<string, Subagent>): boolean {
   if (current.size !== published.size) return true
   for (const [id, record] of current) {
     const prev = published.get(id)
@@ -2316,8 +2288,8 @@ function planStateDiffersFromPublished(current: PlanStateView | null, published:
 
 /**
  * [reload-closeout D2] 对账扫描域判定：任一家族派生缓存非空（曾出现 subagent/workflow/
- * plan record）。纯聊天 session 天然排除（无 record 无可对账）；事故形态 session
- * （record 存在、run 已终态）天然包含——「仅含 running 态」门控已被设计 D2 否决
+ * plan 子代理）。纯聊天 session 天然排除（无子代理无可对账）；事故形态 session
+ * （子代理存在、run 已终态）天然包含——「仅含 running 态」门控已被设计 D2 否决
  * （事故形态下 run 已 done，门控会形成完全零触发）。
  *
  * [pull-push W0] awaitingFirstPull 纳入（R11/6c3 从根源修复）：首次拉取失败过的 session（如纯
@@ -2382,9 +2354,9 @@ function planDocListEquals(a: PlanDocMeta[] | undefined, b: PlanDocMeta[] | unde
 }
 
 /**
- * W18：SubagentRecord 逐字段相等判定（record entry 派生缓存的发布 diff 基线）。
- * 结构固定（shared SubagentRecord），逐字段比对而非 JSON.stringify（顺序无关、无序列化抖动）。
- * origin 在比对面（R3-1②）：活 record 的 origin 实际不变，但本函数管 publish 去重——
+ * W18：Subagent 逐字段相等判定（record entry 派生缓存的发布 diff 基线）。
+ * 结构固定（shared Subagent），逐字段比对而非 JSON.stringify（顺序无关、无序列化抖动）。
+ * origin 在比对面（R3-1②）：活子代理的 origin 实际不变，但本函数管 publish 去重——
  * 派生视图白名单新增/演化字段时漏比对会静默吞掉 publish diff，补齐防未来字段漏更。
  * [U8 / §3.2.8] stopReason/engine 域进基线：settle 停因、zcode 续聊换锚
  * （engineHandle.sessionRef 每轮变）任一变化都必须触发 publish。[2026-09-16 裁决]
@@ -2398,20 +2370,20 @@ function planDocListEquals(a: PlanDocMeta[] | undefined, b: PlanDocMeta[] | unde
  * 重新解析 entry 派生新对象引用——=== 引用比较对同值也判不等（每轮多发 publish），
  * 故走字段级浅比较（见下方 equals helper）。zcode 续聊每轮换新 sessionId
  * （sessionRef.sessionId 变化）是真值变化，字段级比较天然触发 publish。
- * [拆分依据] 24 字段单链 && 圈复杂度 24 超 metrics-gate 门禁（≤15），按 record
+ * [拆分依据] 24 字段单链 && 圈复杂度 24 超 metrics-gate 门禁（≤15），按子代理
  * 语义域拆四组 helper（身份锚 / 执行配置 / 统计 / 状态展示，见下方四个 equals）。
  * 各组内仍逐字段 ===，字段全集与比较语义不变；比较均为无副作用纯函数，分组与
  * 短路求值顺序不影响布尔结果（行为保持）。
  */
-function subagentRecordEquals(a: SubagentRecord, b: SubagentRecord): boolean {
-  return recordIdentityEquals(a, b)
+function subagentRecordEquals(a: Subagent, b: Subagent): boolean {
+  return subagentIdentityEquals(a, b)
     && recordRunConfigEquals(a, b)
     && recordStatsEquals(a, b)
     && recordStateEquals(a, b)
 }
 
 /** [身份锚组] subagent 身份与会话锚七字段：subagentId / sessionFile / agent / slug / task + workflow 身份域（parentRunId / stepIndex）。 */
-function recordIdentityEquals(a: SubagentRecord, b: SubagentRecord): boolean {
+function subagentIdentityEquals(a: Subagent, b: Subagent): boolean {
   return a.subagentId === b.subagentId
     && a.sessionFile === b.sessionFile
     && a.agent === b.agent
@@ -2425,7 +2397,7 @@ function recordIdentityEquals(a: SubagentRecord, b: SubagentRecord): boolean {
  * [执行配置组] 模型/思考等级标量 + engine 域两件套（engine id / handle 锚——后者
  * 经既有浅比较 helper，见上方「engine 域浅比较」注释）。
  */
-function recordRunConfigEquals(a: SubagentRecord, b: SubagentRecord): boolean {
+function recordRunConfigEquals(a: Subagent, b: Subagent): boolean {
   return a.model === b.model
     && a.thinkingLevel === b.thinkingLevel
     && a.engine === b.engine
@@ -2433,7 +2405,7 @@ function recordRunConfigEquals(a: SubagentRecord, b: SubagentRecord): boolean {
 }
 
 /** [统计组] 执行统计五标量：轮数 / token / 耗时 / 起止时间戳。 */
-function recordStatsEquals(a: SubagentRecord, b: SubagentRecord): boolean {
+function recordStatsEquals(a: Subagent, b: Subagent): boolean {
   return a.turns === b.turns
     && a.totalTokens === b.totalTokens
     && a.elapsedSeconds === b.elapsedSeconds
@@ -2450,19 +2422,19 @@ function recordStatsEquals(a: SubagentRecord, b: SubagentRecord): boolean {
  * 残留键派生视图层忽略）；result 仍需显式比对（running 期覆盖写场景）；
  * [2026-09-16 裁决] intent 比对位随「已收起」机制全链路删除。
  */
-function recordStateEquals(a: SubagentRecord, b: SubagentRecord): boolean {
+function recordStateEquals(a: Subagent, b: Subagent): boolean {
   return a.status === b.status
     && a.error === b.error
     && a.closedReason === b.closedReason
     && a.result === b.result
     && a.stopReason === b.stopReason
     && a.origin === b.origin
-    // [subagent-observability u3 F4] 轮收条事实进发布基线——lastRound 在 stopReason
+    // [subagent-observability u3 F4] 轮回执事实进发布基线——lastTurn 在 stopReason
     // 不翻的形态下也可能变化（被接管轮 promptDisposition 落帧：stopReason 两侧恒
-    // undefined，漏比对则 wire 永不下发新轮收条）。引用快照对象整体替换（fold 派生
+    // undefined，漏比对则 wire 永不下发新轮回执）。引用快照对象整体替换（fold 派生
     // 每次重建新对象），引用不等即视为变化——语义正确性优先，多一次发布无害
     // （内容级 diff 的收益不抵双实现漂移成本）。
-    && a.lastRound === b.lastRound
+    && a.lastTurn === b.lastTurn
 }
 
 /**
@@ -2476,18 +2448,18 @@ function stringRecordEquals(a: Record<string, string>, b: Record<string, string>
 }
 
 /**
- * [engine 域浅比较] engineHandle 字段级：sessionRef 键值逐一比对 + eventsPath /
- * poolKey 标量比对（zcode 锚 = sessionRef.{sessionId,dbPath}，sessionId 换新即真变化）。
+ * [engine 域浅比较] engineHandle 字段级：sessionRef 键值逐一比对
+ *（zcode 锚 = sessionRef.{sessionId,dbPath}，sessionId 换新即真变化）。
+ * [Batch C-8] poolKey 比对删除（字段已退役；存量 handle 的 poolKey 键读侧忽略）。
+ * [引擎运行日志退役] eventsPath 比对删除（字段已退役）。
  */
 function engineHandleEquals(
-  a: SubagentRecord['engineHandle'],
-  b: SubagentRecord['engineHandle'],
+  a: Subagent['engineHandle'],
+  b: Subagent['engineHandle'],
 ): boolean {
   if (a === b) return true
   if (a === undefined || b === undefined) return false
   return stringRecordEquals(a.sessionRef, b.sessionRef)
-    && a.eventsPath === b.eventsPath
-    && a.poolKey === b.poolKey
 }
 
 /**
@@ -2511,7 +2483,7 @@ function defaultRuntimeEngineDiscovery(): string[] {
  * 投影期能力派生的注册表装载（幂等单次，subagent-composer chatCapable）：引擎注册表
  * 只在「engines.json 缺失 → 发现回退」路径被动装载——engines.json 在场（模板种子 /
  * 常态安装）时全进程零扫描，getEngineDescriptor 恒 undefined，能力派生恒保守 false。
- * 本处在首个 record 能力派生前触发一次全量扫描；env 根由 ProcessManager 构造期
+ * 本处在首个子代理能力派生前触发一次全量扫描；env 根由 ProcessManager 构造期
  * ensureRuntimeEngineRootsEnv 补齐（先于任何发现调用点），此后扫描可命中 staged 引擎。
  * 进程生命周期内只扫一次：引擎集变更（装包/升级）经引擎包升级流程重启生效，注册表
  * same-id 覆盖语义对单次扫描内的重复发现幂等。扫描失败 warn 后按保守缺省派生（false）。
