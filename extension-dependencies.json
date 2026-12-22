@@ -424,6 +424,11 @@
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
           "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
+        },
+        {
+          "package": "@zhushanwen/pi-session-path",
+          "type": "package",
+          "reason": "代码层静态 import filterActivePath（src/compact-handler.ts top-level import，摘要组装/触发快照/落盘核对三处活跃路径裁剪共用实现），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },
