@@ -22,13 +22,14 @@ export function registerMarkerContextFilter(pi: ExtensionAPI): void {
   pi.on("context", (event: ContextEvent) => {
     let changed = false;
     const messages = event.messages.map((message) => {
-      if ("summary" in message && typeof (message as { summary?: unknown }).summary === "string") {
-        const stripped = (message as { summary: string }).summary.replace(MARKER_STRIP_RE, "");
-        if (stripped === (message as { summary: string }).summary) return message;
+      if ("summary" in message && typeof message.summary === "string") {
+        const stripped = message.summary.replace(MARKER_STRIP_RE, "");
+        if (stripped === message.summary) return message;
         changed = true;
         return { ...message, summary: stripped } as typeof message;
       }
-      const { content } = message as { content?: unknown };
+      if (!("content" in message)) return message;
+      const { content } = message;
       if (content === undefined) return message;
       if (typeof content === "string") {
         const stripped = content.replace(MARKER_STRIP_RE, "");
