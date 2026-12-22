@@ -38,6 +38,7 @@ import { getLogger } from "../../core/logger.ts";
 // [§3.1.3 基座单源] append/scan 实现在 shared/jsonl-event-stream.ts（与 run log
 // 共用同一实现体，差异经策略注入——本文件只提供子代理域策略）。
 import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
+import { normalizeLegacyMainParentKeys } from "./subagent-legacy-keys.ts";
 // [subagent-observability u3] 回合落定事实字段类型（FailureCause/AgentUsageTotal 权威
 // = SDK 协议词表家址——type-only 引用零运行时依赖）。
 import type { AgentUsageTotal, FailureCause } from "@zhushanwen/subagent-engine-sdk";
@@ -680,29 +681,16 @@ function normalizeLegacyPayloadKeys(event: SubagentEvent): SubagentEvent {
 
 /**
  * [Batch A 兼容读] 旧事件流事件键名兼容：subagent-created 事件的 mainSessionId /
- * parentSubagentId 在旧落盘文件中写作 rootSessionId / parentRecordId。写侧只写新键，
+ * parentSubagentId 在旧落盘文件中写作 rootSessionId / parentRecordId。归一实现单源
+ * = subagent-legacy-keys.ts（与 v2 注册条目同款键演化共用一份映射）。写侧只写新键，
  * 读侧在行解析层归一（磁盘旧事件零改写，fold / 消费方只见新键）。
  */
 function normalizeLegacyCreatedEvent(event: SubagentEvent): SubagentEvent {
   if (event.type !== "subagent-created") return event;
   const raw = event as unknown as Record<string, unknown>;
-  const legacyMain = raw.rootSessionId;
-  const legacyParent = raw.parentRecordId;
-  if (legacyMain === undefined && legacyParent === undefined) return event;
-  const { rootSessionId: _root, parentRecordId: _parent, ...rest } = raw;
-  void _root;
-  void _parent;
-  const mainSessionId = typeof raw.mainSessionId === "string"
-    ? raw.mainSessionId
-    : typeof legacyMain === "string" ? legacyMain : "";
-  const parentSubagentId = typeof raw.parentSubagentId === "string"
-    ? raw.parentSubagentId
-    : typeof legacyParent === "string" ? legacyParent : undefined;
-  return {
-    ...rest,
-    mainSessionId,
-    ...(parentSubagentId !== undefined ? { parentSubagentId } : {}),
-  } as unknown as SubagentEvent;
+  const normalized = normalizeLegacyMainParentKeys(raw);
+  if (normalized === undefined) return event;
+  return normalized as unknown as SubagentEvent;
 }
 
 /**

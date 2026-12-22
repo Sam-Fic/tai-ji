@@ -168,10 +168,11 @@ export function useModelTiers(sessionIdRef: Ref<string | null>): UseModelTiersRe
   // ── 写路径（单飞锁 + reply 终态校准；闭包后置声明提升可读序：读链在上、写链在下）──
 
   /**
-   * 整表覆盖写（行编辑三动作共用单点）：单飞锁 + reply 终态校准 + flash 序号递增。
+   * 写路径共用体（persist 与 restoreInherit 两入口单源）：单飞锁 + reply 终态校准 +
+   * flash 序号递增。op 注入实际 RPC（两者 reply 同为读回终态 view，校准语义一致）。
    * 返回 false = 写中（调用方按钮态已禁用，此分支为防御）或写失败（分区 writeError 已置位）。
    */
-  async function persist(targetSid: string, tiers: ModelTierInput[]): Promise<boolean> {
+  async function persistReply(targetSid: string, op: () => Promise<{ view: ModelTiersView }>): Promise<boolean> {
     let busy = false
     scoped.updateFor(targetSid, (p) => {
       if (p.writing) {
@@ -182,7 +183,7 @@ export function useModelTiers(sessionIdRef: Ref<string | null>): UseModelTiersRe
     })
     if (busy) return false
     try {
-      const reply = await session.setModelTiers(targetSid, tiers)
+      const reply = await op()
       scoped.updateFor(targetSid, (p) => {
         p.view = reply.view
         p.writing = false
@@ -197,6 +198,13 @@ export function useModelTiers(sessionIdRef: Ref<string | null>): UseModelTiersRe
       })
       return false
     }
+  }
+
+  /**
+   * 整表覆盖写（行编辑三动作共用单点）。
+   */
+  async function persist(targetSid: string, tiers: ModelTierInput[]): Promise<boolean> {
+    return persistReply(targetSid, () => session.setModelTiers(targetSid, tiers))
   }
 
   /** 以分区当前生效表派生新表（继承态 = 生效表内容即全局默认表内容，写入即复制；未拉到 = null 拒写） */
@@ -232,30 +240,6 @@ export function useModelTiers(sessionIdRef: Ref<string | null>): UseModelTiersRe
 
   /** 恢复继承（删会话覆盖文件；runtime 读回回落后的生效表，reply 校准同 persist） */
   async function restoreInherit(targetSid: string): Promise<boolean> {
-    let busy = false
-    scoped.updateFor(targetSid, (p) => {
-      if (p.writing) {
-        busy = true
-        return
-      }
-      p.writing = true
-    })
-    if (busy) return false
-    try {
-      const reply = await session.clearModelTiers(targetSid)
-      scoped.updateFor(targetSid, (p) => {
-        p.view = reply.view
-        p.writing = false
-        p.writeError = null
-        p.writeSeq += 1
-      })
-      return true
-    } catch (err) {
-      scoped.updateFor(targetSid, (p) => {
-        p.writing = false
-        p.writeError = errorText(err)
-      })
-      return false
-    }
+    return persistReply(targetSid, () => session.clearModelTiers(targetSid))
   }
 }

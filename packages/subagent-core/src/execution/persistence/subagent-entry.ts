@@ -15,6 +15,7 @@
 
 import type { TurnOutcome, SubagentOrigin, SubagentStopReason } from "../domain/subagent-types.ts";
 import type { SubagentModelSource } from "../domain/subagent-model.ts";
+import { normalizeLegacyMainParentKeys } from "./subagent-legacy-keys.ts";
 
 /** 自描述 record entry 的 customType。写点字面量与本常量的等值由
  *  __tests__/subagent-store.test.ts 断言钉住（消费方引用本常量，勿用裸字符串）。
@@ -154,29 +155,16 @@ export function classifySubagentEntryData(data: unknown): SubagentEntryClassific
 
 /**
  * [Batch A 兼容读] 旧 v2 注册条目键名兼容：mainSessionId / parentSubagentId 在旧
- * 落盘条目中写作 rootSessionId / parentRecordId。写侧只写新键；读侧在分类层归一，
- * 下游消费方只见新键（磁盘旧条目零改写）。
+ * 落盘条目中写作 rootSessionId / parentRecordId。归一实现单源 =
+ * subagent-legacy-keys.ts（与事件文件 created 事件同款键演化共用一份映射）；
+ * 写侧只写新键；读侧在分类层归一，下游消费方只见新键（磁盘旧条目零改写）。
  */
 function normalizeLegacyRegisteredEntry(entry: SubagentEntryV2): SubagentEntryV2 {
   if (entry.kind !== "registered") return entry;
   const raw = entry as unknown as Record<string, unknown>;
-  const legacyMain = raw.rootSessionId;
-  const legacyParent = raw.parentRecordId;
-  if (legacyMain === undefined && legacyParent === undefined) return entry;
-  const { rootSessionId: _root, parentRecordId: _parent, ...rest } = raw;
-  void _root;
-  void _parent;
-  const mainSessionId = typeof raw.mainSessionId === "string"
-    ? raw.mainSessionId
-    : typeof legacyMain === "string" ? legacyMain : "";
-  const parentSubagentId = typeof raw.parentSubagentId === "string"
-    ? raw.parentSubagentId
-    : typeof legacyParent === "string" ? legacyParent : undefined;
-  return {
-    ...rest,
-    mainSessionId,
-    ...(parentSubagentId !== undefined ? { parentSubagentId } : {}),
-  } as unknown as SubagentEntryV2;
+  const normalized = normalizeLegacyMainParentKeys(raw);
+  if (normalized === undefined) return entry;
+  return normalized as unknown as SubagentEntryV2;
 }
 
 /**
