@@ -6,6 +6,7 @@ notFor: 纯分支合并不发布、npm 预发布（prerelease skill 线）、非
 phases: ['环境预检', '发起前检查', '初始化与 PR 发现', 'commit 整理判定', '本地验证', 'Dev-Link 清理', 'PR CI 与合并', 'Post-merge CI', '版本校验', 'e2e 圈定', '版本 bump 与发布', 'npm 发布检测', 'Release Notes 撰写', '交付物复核', 'GitCode 镜像同步', '清理 worktree']
 parameters:
   type: object
+  required: [worktree]
   properties:
     worktree:
       type: string

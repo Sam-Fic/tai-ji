@@ -51,7 +51,7 @@ export type {
   // workflow 域重做（next，B5/G5-3）：session.workflowAction 动作词表 + 两条拉取 RPC 的
   // reply 具名类型（G5-4 renderer store / runtime queries 跨包消费；DTO 本体 SSOT =
   // workflow-next.ts，本行只登记 protocol 侧增量）
-  WorkflowActionVerb, WorkflowNextListReply, WorkflowNextEventsReply,
+  WorkflowActionVerb, WorkflowNextListReply,
   // subagent.setModel 应答族：chat 两型判别 union（形状 SSOT = protocol.ts 具名类型段）
   SubagentSetModelReply, SubagentChatSetModelReply,
   SubagentSetModelEffectiveReply, SubagentSetModelRecordedReply,

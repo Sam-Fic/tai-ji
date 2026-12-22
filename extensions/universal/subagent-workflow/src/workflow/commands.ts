@@ -76,6 +76,10 @@ const ACTION_REQUEST_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
 /** 内部失败码：非 WorkflowOpError 的未预期异常统一映射码（不污染 §7 闭集码语义）。 */
 const INTERNAL_ERROR_CODE = "internal_error";
 
+/** 回执写盘失败（或 sessionId 缺席）时的统一失败提示：不弹业务结果 toast，与 runtime prompt 后读不到回执抛 workflow_action_reply_missing 配对。 */
+const ACTION_RECEIPT_UNWRITTEN_NOTICE =
+	"Workflow action receipt could not be written — result unconfirmed. Refresh the workflow list and retry.";
+
 /**
  * 剥除命令末尾 `--__req <requestId>`（仅当 requestId 过白名单才剥除并返回 id）。
  * 无 `--__req` 或 id 非法 → 原 args 原样返回、requestId=undefined（人手敲命令行为照旧）。
@@ -96,8 +100,8 @@ function failOutcome(code: string, message: string, level: NoticeLevel = "error"
 	return { receipt: { ok: false, error: { code, message } }, notice: { text: message, level } };
 }
 
-/** 回执文件原子写（mkdir 父目录 + 同目录唯一 .tmp 写入 + rename 覆盖）；失败只 warn 不反噬 notify。 */
-function writeActionReplyReceipt(sessionId: string, requestId: string, receipt: CommandReceipt): void {
+/** 回执文件原子写（mkdir 父目录 + 同目录唯一 .tmp 写入 + rename 覆盖）；成功返回 true，失败清理 tmp + error 留痕并返回 false（由 handler 发失败提示，不弹成功 toast）。 */
+function writeActionReplyReceipt(sessionId: string, requestId: string, receipt: CommandReceipt): boolean {
 	let tmpPath: string | undefined;
 	try {
 		const envDataDir = process.env.TAIJI_AGENT_DATA_DIR;
@@ -110,6 +114,7 @@ function writeActionReplyReceipt(sessionId: string, requestId: string, receipt: 
 		tmpPath = `${replyPath}.${process.pid}.${randomUUID()}.tmp`;
 		writeFileSync(tmpPath, JSON.stringify(receipt), "utf-8");
 		renameSync(tmpPath, replyPath);
+		return true;
 	} catch (err) {
 		if (tmpPath !== undefined) {
 			try {
@@ -120,10 +125,11 @@ function writeActionReplyReceipt(sessionId: string, requestId: string, receipt: 
 				});
 			}
 		}
-		logger.warn("[workflow-next] /workflows action reply write failed", {
+		logger.error("[workflow-next] /workflows action reply write failed", {
 			requestId,
 			reason: commandErrorText(err),
 		});
+		return false;
 	}
 }
 
@@ -270,15 +276,21 @@ function registerWorkflowsCommand(pi: ExtensionAPI, deps: WorkflowNextDomainDeps
 				logger.warn("[workflow-next] /workflows unexpected failure", { reason: message });
 				outcome = failOutcome(INTERNAL_ERROR_CODE, message);
 			}
-			// 先落回执再 notify：runtime 可能在命令 ack 后立即查回执文件。
+			// 先落回执再 notify：runtime 在命令 ack 后按回执文件裁决结果（读不到即抛
+			// workflow_action_reply_missing）。写失败 / sessionId 缺席时不发业务结果 toast，
+			// 改发 error 级「结果未确认」提示，避免 GUI 收到成功提示但 runtime 报错的口径分裂。
 			if (extracted.requestId !== undefined) {
 				const sessionId = resolveReplySessionId(deps, ctx);
-				if (sessionId !== undefined) {
-					writeActionReplyReceipt(sessionId, extracted.requestId, outcome.receipt);
-				} else {
+				if (sessionId === undefined) {
 					logger.warn("[workflow-next] /workflows action reply skipped: main session id unavailable", {
 						requestId: extracted.requestId,
 					});
+					ctx.ui.notify(ACTION_RECEIPT_UNWRITTEN_NOTICE, "error");
+					return;
+				}
+				if (!writeActionReplyReceipt(sessionId, extracted.requestId, outcome.receipt)) {
+					ctx.ui.notify(ACTION_RECEIPT_UNWRITTEN_NOTICE, "error");
+					return;
 				}
 			}
 			ctx.ui.notify(outcome.notice.text, outcome.notice.level);

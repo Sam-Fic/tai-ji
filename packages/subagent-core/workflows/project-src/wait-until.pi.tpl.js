@@ -6,12 +6,17 @@ notFor: 需要语义判断的等待（模型判定场景请派 subagent），观
 phases: ['确认起点状态', '按间隔轮询，等待条件全部满足', '终态复核并汇总结果']
 parameters:
   type: object
+  required: [targetLabel, checks]
   properties:
     targetLabel:
       type: string
       description: 等待目标的一句中文描述（进结论文案与进度表标题；必填）
     checks:
-      type: string
+      anyOf:
+        - type: string
+        - type: array
+          items:
+            type: object
       description: 检查条件的 JSON 数组（字符串或对象数组均可）。每项 = type 原语名 + 必填参数：git-ancestor 需 branch 与 target（可选 gitDir，分支头已并入目标 ref 或分支已随收尾删除均算满足）；dir-absent / dir-present / file-absent / file-present 需 path；file-contains 需 path 与 text（text 为单行固定子串）
     pollSeconds:
       type: integer

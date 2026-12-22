@@ -53,10 +53,11 @@ export function makeRunView(overrides: Partial<WorkflowRunView> = {}): WorkflowR
     mainSessionId: 'main-session',
     workflowName: overrides.workflowName ?? 'review-fix-loop',
     spec: {
-      scriptSource: '/workflows/review-fix-loop.js',
       args: {},
       workspace: '/tmp/workspace',
     },
+    artifactsDir: `/tmp/wf-test/${runId}/artifacts`,
+    runLogPath: `/tmp/wf-test/runs/${runId}.jsonl`,
     status,
     owner: status === 'running' ? { pid: 4242, pidStartTimeSec: 1700000000 } : undefined,
     ownerAlive: status === 'running' ? true : false,

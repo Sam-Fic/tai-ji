@@ -432,6 +432,8 @@ const SINGLE_SINK_ROSTER = new Map([
   ['packages/runtime/src/services/auth/auth-storage.ts', 'auth 存储'],
   ['packages/runtime/src/services/worktree/worktree-service.ts', 'worktree git 配置'],
   ['packages/runtime/src/services/canvas/canvas-service.ts', 'canvas 事件 JSONL（canvas 域）'],
+  ['packages/runtime/src/services/artifact/providers/file-artifact-provider.ts', 'artifact 附件/产物 manifest 与文件（文件产物原子写，非会话 entry）'],
+  ['packages/runtime/src/services/comment/adapters/design/store.ts', '设计评论 store JSON（评论批注数据，非会话 entry/消息正文）'],
 ])
 
 function checkSingleFactSink() {

@@ -98,6 +98,13 @@ export class InMemoryRunLogStore implements WorkflowNextProjectionIo {
     return [...(this.logs.get(sessionId)?.keys() ?? [])]
   }
 
+  /** 模拟磁盘文件字节数（JSONL 序列化长度——追加事件必改变 size 水位）。 */
+  statSize(sessionId: string, runId: string): number | undefined {
+    const events = this.logs.get(sessionId)?.get(runId)
+    if (events === undefined) return undefined
+    return Buffer.byteLength(events.map((e) => JSON.stringify(e)).join('\n'), 'utf8')
+  }
+
   readEvents(sessionId: string, runId: string): readonly WorkflowRunEvent[] {
     this.readCalls += 1
     const events = this.logs.get(sessionId)?.get(runId)

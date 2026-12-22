@@ -91,7 +91,7 @@ class ExitWithoutSettleHost extends WorkflowWorkerHost {
 }
 
 afterEach(async () => {
-  for (const engine of engines.splice(0)) await engine.dispose();
+  for (const engine of engines.splice(0)) await engine.interruptRunningRuns(SESSION, "shutdown");
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
@@ -486,7 +486,7 @@ return { a: a.value, b: b.value };`,
       await ports.waitFor(() => ports.agentCalls.length === 1);
       await expectOpError(engine.resume(SESSION, runningRun.runId), "run_already_running", "owner_alive");
       pending.resolve(okResult("late"));
-      await engine.dispose();
+      await engine.interruptRunningRuns(SESSION, "shutdown");
     });
 
     it("(e2) unknown owner：status ownerAlive=unknown；stop/discard/setModel/resume 全拒零写入", async () => {

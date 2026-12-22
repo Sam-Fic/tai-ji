@@ -12,7 +12,8 @@
  *   对已存活 owner 的 running run 直接拦截放行前取消，owner 已死残留 run 不拦截也不发 session_tree 中断。
  * - session_start / agent_settled / 切回边沿 → engine.redeliverSettlement 幂等补投
  *   （notifyId 幂等键判重：已送达吞掉、未送达补投——delivery-port 对账先例同型）。
- * - hasLiveWriter 薄查询暴露（runtime delete 链接线归 B6；本批只暴露）。
+ * - session_start 从装配结果 SessionLifecycleResult.lastEngine 播种 engine-awareness
+ *   基线（lastEngineBaseline），非 reload session_shutdown 清理该 session 基线。
  *
  * 无时间判死 / 无自动恢复（ADR-0190）：收编只由用户显式操作在事务内触发，探活失败
  * 显式上报（人看通知），首败即停。
@@ -39,6 +40,7 @@ import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getOrCreateDialogQueue, setupSessionLifecycle, type SessionLifecycleResult } from "../session-lifecycle.ts";
 import { processSlot, setWorkflowNextHostHooks, unbindMainSessionId, type WorkflowNextHostHooks } from "./assembly-slot.ts";
 import { attachWorkflowNextEventPublisher, detachWorkflowNextEventPublisher } from "./event-publisher.ts";
+import { deleteLastEngineBaseline, setLastEngineBaseline } from "./engine-baseline-state.ts";
 
 const logger = getLogger("workflow-next-lifecycle");
 
@@ -70,8 +72,9 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
 
   pi.on("session_start", async (event, ctx) => {
     let assembledOk = true;
+    let assembledResult: SessionLifecycleResult | void = undefined;
     try {
-      await assembleSession(pi, ctx, event.reason);
+      assembledResult = await assembleSession(pi, ctx, event.reason);
     } catch (err) {
       assembledOk = false;
       logger.warn("[workflow-next] session service assembly failed — dispatch will fail closed until next session_start", {
@@ -79,6 +82,9 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
       });
     }
     bindMainSessionIdOf(ctx);
+    if (assembledResult && assembledResult.lastEngine !== undefined) {
+      setLastEngineBaseline(assembledResult.sessionId, assembledResult.lastEngine);
+    }
     attachWorkflowNextEventPublisher(ctx);
     if (assembledOk && event.reason !== "reload") {
       // 探活只读（reload 活体接管跳过——在途 run 由槽内 actor 持有，探活无新事实）。
@@ -125,6 +131,7 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
     } finally {
       detachWorkflowNextEventPublisher();
       unbindMainSessionId();
+      if (sessionId !== undefined) deleteLastEngineBaseline(sessionId);
     }
   });
 
@@ -311,7 +318,7 @@ function notifyOrLog(ctx: ExtensionContext, message: string, level: "info" | "wa
   logger.debug(`[workflow-next] probe notice (${level})`, { ...data, message });
 }
 
-// ── 终局通知对账 + live writer 薄查询 ────────────────────────────────────────
+// ── 终局通知对账 ────────────────────────────────────────────────────────────
 
 /** 轻量通知对账：磁盘终局 run 的 wf-done 通知按 notifyId 幂等补投。 */
 async function reconcileNotifies(): Promise<void> {
@@ -359,12 +366,3 @@ function foldRunLog(runLogPath: string): WorkflowRun | undefined {
   }
 }
 
-/**
- * live writer 薄查询（runtime 会话删除链的拦截判据；接线归 B6，本批只暴露）。
- * 装配缺席 = 本进程无 writer（返回 false；跨进程事实由调用方按 B6 设计另行裁决）。
- */
-export function hasWorkflowNextLiveWriter(mainSessionId: string, runId: string): boolean {
-  const assembly = processSlot().assembly;
-  if (assembly === undefined) return false;
-  return assembly.engine.hasLiveWriter(mainSessionId, runId);
-}

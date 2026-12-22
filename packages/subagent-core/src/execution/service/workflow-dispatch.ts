@@ -345,17 +345,14 @@ export class WorkflowDispatch {
   }
 
   /**
-   * [executeWorkflowAgent 阶段拆分] 成员复用入口分岔（[U4 pi-workflow-run-resource-
-   * model 决策 10]）：命中 revive → 续写回合结果；inFlight → fail-fast 抛错；missing
-   * / 未命中 → 返回 undefined，调用方走新建路径。调用前提 = 路由/预检/identity 的
-   * 同步拒绝序列已在调用方先行完成（D3 顺序红线不受本拆分影响）。
-   */
-  /**
-   * [resume 前置核实] 断点成员收敛事实查询：按成员绑定池找子代理，再以
-   * **内存存活态**判「仍在收敛」——本进程持有的 running 子代理恒在内存（archive
-   * 才移出），磁盘 stale-running（崩溃/异进程残留）交派发链冷查的异进程探针裁决，
-   * 本查询不越权猜测（判了就会把可重生的断点永久锁死）。返回仍在收敛的名字子集；
-   * 引擎据此 fail-fast 拒 resume（零计时，成员收敛后重发 resume 即可）。
+   * [resume 前置核实] 断点成员收敛事实查询：按成员绑定池找子代理（不按 stepIndex
+   * 过滤——同名跨步续写复用同一绑定），再以**内存存活态**判「仍在收敛」：存活谓词
+   * 为域占用判据 `status === "running" && stopReason === undefined`（带停因的 running
+   * 是回合落定展示态而非在途；与 resume 链 inFlight 判据同源，但不调用会翻边改写
+   * 记录的 resumeClosed，保持纯查询零副作用）。本进程持有的在途子代理恒在内存
+   *（archive 才移出），磁盘 stale-running（崩溃/异进程残留）交派发链冷查的异进程
+   * 探针裁决，本查询不越权猜测（判了就会把可重生的断点永久锁死）。返回仍在收敛的
+   * 名字子集；引擎据此 fail-fast 拒 resume（零计时，成员收敛后重发 resume 即可）。
    */
   async findRunningMembers(parentRunId: string, names: readonly string[]): Promise<string[]> {
     const running: string[] = [];
@@ -363,7 +360,7 @@ export class WorkflowDispatch {
       const subagentId = await lookupMemberSubagentId(parentRunId, name, this.memberReusePoolIo);
       if (subagentId === undefined) continue;
       const memory = this.deps.peekMemberMemory(subagentId);
-      if (memory !== undefined && memory.status === "running") running.push(name);
+      if (memory !== undefined && memory.status === "running" && memory.stopReason === undefined) running.push(name);
     }
     return running;
   }

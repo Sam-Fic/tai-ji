@@ -54,7 +54,9 @@ type HostThinCommand = {
   targetArg: string
   /** true = 本地打开受控浮层（回执由浮层确认后自出），薄命令层不发成功 toast。 */
   opensPopover?: boolean
-  /** 执行体；sessionId 由调用方传入（drawer 域绑定的焦点会话）。 */
+  /** true = 目标 sessionId 优先取 args.sessionId（如 btw 内嵌托盘 run 归属会话 ≠ 主会话），缺席回落 drawer 绑定焦点会话。 */
+  preferArgsSessionId?: boolean
+  /** 执行体；sessionId 为调用方按命令规则解析后的目标会话（与回执 toast 同源）。 */
   run: (sessionId: string, args: Record<string, unknown>) => void | Promise<void>
 }
 
@@ -122,6 +124,7 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
       failureKey: 'shell.hostCommand.abortFailed',
       successKey: 'shell.hostCommand.abortDone',
       targetArg: 'runId',
+      preferArgsSessionId: true,
       run: (sessionId, args) => sessionApi.workflowAction(sessionId, 'stop', hostStringArg(args, 'runId')),
     },
   ],
@@ -132,6 +135,7 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
       failureKey: 'shell.hostCommand.resumeFailed',
       successKey: 'shell.hostCommand.resumeDone',
       targetArg: 'runId',
+      preferArgsSessionId: true,
       run: (sessionId, args) => sessionApi.workflowAction(sessionId, 'resume', hostStringArg(args, 'runId')),
     },
   ],
@@ -145,12 +149,9 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
       failureKey: 'shell.hostCommand.wfDiscardFailed',
       successKey: 'shell.hostCommand.wfDiscardDone',
       targetArg: 'runId',
+      preferArgsSessionId: true,
       run: (sessionId, args) =>
-        sendWorkflowNextAction(
-          hostOptionalStringArg(args, 'sessionId') ?? sessionId,
-          'discard',
-          hostStringArg(args, 'runId'),
-        ),
+        sendWorkflowNextAction(sessionId, 'discard', hostStringArg(args, 'runId')),
     },
   ],
   [
@@ -161,10 +162,9 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
       successKey: 'shell.hostCommand.wfSetModelDone',
       targetArg: 'runId',
       opensPopover: true,
+      preferArgsSessionId: true,
       run: (sessionId, args) => {
-        const targetSessionId = hostOptionalStringArg(args, 'sessionId') ?? sessionId
-        const runId = hostStringArg(args, 'runId')
-        useWorkflowSetModelStore().openForRun(targetSessionId, runId, resolveSetModelAnchor())
+        useWorkflowSetModelStore().openForRun(sessionId, hostStringArg(args, 'runId'), resolveSetModelAnchor())
       },
     },
   ],
@@ -175,7 +175,9 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
  * （taiji. 前缀 + 表内）→ 执行并返回 true；未命中 → 返回 false，调用方回落既有 provider 链
  * （scheduler-manager 三按钮实证零变化）。taiji. 前缀的 id 永不泄漏进 provider 链。
  *
- * sessionId 取 drawer 域绑定的焦点会话（托盘面板分区恒等于焦点会话）；回执走 toast 双档
+ * sessionId 缺省取 drawer 域绑定的焦点会话；preferArgsSessionId 的 workflow 命令优先取
+ * args.sessionId（btw 内嵌托盘场景 run 归属 btw 会话而非焦点主会话），保证 RPC/浮层与
+ * 成功/失败回执 toast 定位同一会话；回执走 toast 双档
  * （AX4 可见反馈）：RPC 成功 → info 回执（目标 id 回显，V3/V4「toast 回执出现」）；RPC
  * reject → 错误 toast（失败原因 + 恢复指引，RL6）。两条路径都不写行状态、不乐观翻转。
  *
@@ -191,9 +193,11 @@ export async function executeHostThinCommand(id: string, args: unknown): Promise
   if (cmd === undefined) return false
   const scalarArgs = toScalarArgs(args)
   const boundSessionId = getBoundSessionId()
-  // 浮层形态显式 args.sessionId 时即使抽屉未绑定焦点会话也可定位目标；其余命令保持原绑定门禁
-  const sessionId = boundSessionId
-    ?? (cmd.opensPopover ? hostOptionalStringArg(scalarArgs, 'sessionId') ?? null : null)
+  // preferArgsSessionId（workflow 四命令）与浮层形态显式 args.sessionId 时，即使抽屉未绑定
+  // 焦点会话也可定位目标；其余非 workflow 命令保持原绑定门禁。
+  const sessionId = cmd.preferArgsSessionId
+    ? hostOptionalStringArg(scalarArgs, 'sessionId') ?? boundSessionId
+    : boundSessionId ?? (cmd.opensPopover ? hostOptionalStringArg(scalarArgs, 'sessionId') ?? null : null)
   if (sessionId === null) {
     // 结构态失败（托盘面板未挂载到会话）：文案自带恢复指引，不套命令专属失败键
     useToast().error(tFn('shell.hostCommand.noTargetSession'))

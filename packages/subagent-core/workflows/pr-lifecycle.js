@@ -525,7 +525,7 @@ async function obsCloseExecution(outcome) {
     await obsEmit("execution", null, "end", outcome);
 }
 const OBS_LAYER_SHA256 = "176ef8dfb549fe0d7e783035a9ede755e1d95b973914324958b6d13935244ee3"; // 构建注入：公共观测层安装位源（~/.agents/scripts/workflow-observability.shared.ts）内容 sha256，setup 首步现算比对
-const SKILL_VERSION = "pr-lifecycle-032b2b8f"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
+const SKILL_VERSION = "pr-lifecycle-90fa85ce"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
 // pr-lifecycle — PR 全生命周期单 workflow 单源公共体（PR 全生命周期单脚本）
 // 本文件是共享源（.agents/workflows/src/pr-lifecycle.shared.ts），不直接发起；zcode 与
 // pi 两平台产物由 .agents/workflows/scripts/build-workflows.mjs 从本文件 + 各平台壳模板
@@ -580,6 +580,16 @@ const runSh = (cmd, a = [], opts) => {
         ? world.run("bash", bashArgs)
         : world.run("bash", bashArgs, opts);
 };
+// node 绝对路径解析与统一执行器（先于观测 home 探针声明与解析，后续全部 node 调用走 runNode）：
+// 候选序 = TAIJI_AGENT_ENGINE_NODE（非空且文件存在）→ PATH command -v → nvm → 常见安装位
+let nodeAbs = "";
+const NODE_PROBES = [
+    'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -f "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
+    "command -v node 2>/dev/null",
+    'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
+    "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
+];
+const runNode = (nodeArgs, opts) => runSh("sh", ["-c", [shellQuote(nodeAbs), ...nodeArgs.map(shellQuote)].join(" ")], opts);
 // 观测层源 hash 探针（B-1 跨仓产物过期防线）：现算安装位观测层源文件 sha256 与构建器
 // 注入的 OBS_LAYER_SHA256 常量比对；源缺失报 "missing" 判定，node 未执行报空判定
 //（消费侧据此区分「源缺失」与「node 不可执行」两类恢复动作，见 setup 首步比对块）。
@@ -592,10 +602,19 @@ const runSh = (cmd, a = [], opts) => {
 // 观测启用（O 区形态层）：先于全部参数校验——已传合法观测 ID 的执行（含任意参数校验
 // 失败早退）都有 execution 边界；attempt 为 cr-fix 重发起序号，进入 cr-fix 前回填
 obsCtx = initObservation("pr-cr-fix", "pr-lifecycle", null); // skill=所属 skill 名；stage=流程阶段名（统计按 skill/stage 筛选，引擎名不进事件）
-// 观测 home 装配先于参数校验（invalid-args 等早退边界可落盘；裸 node 探针——引擎 PATH
-// 无 node 时装配失败降级为「路径未装配」告警，不阻断业务）；execution start 紧随其后
+// nodeAbs 先于一切 node 调用解析（观测 home 探针 / B-1 hash 探针 / 业务脚本统一走 runNode）
+for (const script of NODE_PROBES) {
+    const r = await runSh("sh", ["-c", script]);
+    const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
+    if (p.startsWith("/")) {
+        nodeAbs = p;
+        break;
+    }
+}
+// 观测 home 装配先于参数校验（invalid-args 等早退边界可落盘；node 未定位到时装配失败
+// 降级为「路径未装配」告警，不阻断业务）；execution start 紧随其后
 {
-    const obsHomeRes = await runSh("node", ["-e", "process.stdout.write(require('os').homedir())"]);
+    const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);
     if (obsHomeRes.exitCode === 0 && obsHomeRes.stdout.trim() !== "")
         obsAttachHome(obsHomeRes.stdout.trim());
 }
@@ -848,17 +867,12 @@ async function existsViaNode(path) {
 }
 /** shell 单引号转义：'…'\''…' 形态，覆盖任意路径/内容安全嵌入 sh -c 脚本。 */
 const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
-// nodeAbs 在主流程开头的环境预检解析；commitShScript 闭包引用，调用时恒已赋值。
-let nodeAbs = "";
+// nodeAbs 在文件头观测装配前解析；commitShScript 闭包引用，调用时恒已赋值。
 /** git commit 经 PATH 前缀执行（2026-10-11 教训：pre-commit 钩子子进程沿引擎默认
  *  PATH 找不到 nvm node/npx/pnpm，`npx: command not found` 红灯——钩子跑在 git commit
  *  的子进程环境里）。前缀 = nodeBin（环境预检解析的 node 所在目录）+ macOS pnpm
  *  默认位 + 原 PATH；HOME 展开留给 sh，路径字面经 shq 转义。 */
 const commitShScript = (argv) => `PATH=${shq(nodeAbs.slice(0, nodeAbs.lastIndexOf("/")))}:"$HOME"/Library/pnpm:"$PATH" git ${argv.map(shq).join(" ")}`;
-/** node 调用经 nodeAbs 绝对路径执行（结构性不依赖 PATH——引擎环境 PATH 无 nvm node
- *  时裸 runSh("node") spawn ENOENT；2026-10-12 v-zcode 实测 fix 阶段 existsViaNode
- *  即此形态炸 fix-failure）。全部 node 调用统一走本助手。 */
-const runNode = (nodeArgs) => runSh("sh", ["-c", [shq(nodeAbs), ...nodeArgs.map(shq)].join(" ")]);
 // pre-merge 结构化结果（pr-pre-merge.sh 唯一写入方，2026-11-04 切 JSON：脚本同目录
 // 双写 premerge-result.json {schemaVersion, result, timestamp, headCommit, changeset}；
 // 旧文本 marker 的 result="..." 正则提值退役——pr-status.sh 仍读文本形态不受影响）。
@@ -2018,27 +2032,9 @@ async function runCrFixOnce(diffBase, batch1Paths, attempt) {
     return finish("max-rounds", maxRounds, `${maxRounds} 轮耗尽仍有活跃问题：${issues.filter((i) => i.status === "open" || i.status === "regressed").map((i) => i.id).join(", ") || "（见聚合报告）"}`);
 }
 // ══ 9 step 主流程 ══
-// ── 环境预检：node 绝对路径解析（2026-10-11 事故加固，对齐 review-fix-loop 同款；
-//    step 体系外执行——preflight 被 skipSteps 跳过时 commitShScript 依然可用）──
-// 确定性探测链：command -v → nvm 目录 glob → 常见安装位；全部失败 = 快速终态
-// （fail-fast 带恢复指引）。解析出的绝对路径供 commitShScript 构造 PATH 前缀，
-// 统一 commit 结构性不依赖引擎默认 PATH。
+// ── 环境预检：nodeAbs 非空核对（解析已在文件头观测装配前完成，候选链 TAIJI_AGENT_ENGINE_NODE
+//    → command -v → nvm → 常见安装位）──
 phase("环境预检");
-{
-    const probes = [
-        "command -v node 2>/dev/null",
-        'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
-        "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
-    ];
-    for (const script of probes) {
-        const r = await runSh("sh", ["-c", script]);
-        const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
-        if (p.startsWith("/")) {
-            nodeAbs = p;
-            break;
-        }
-    }
-}
 if (nodeAbs === "") {
     await failObs('setup-failure', '无法定位 node 可执行文件（command -v / nvm 目录 / 常见安装位均未命中）：本 workflow 的统一 commit 经 PATH 前缀执行（pre-commit 钩子子进程需要可用的 node/npx/pnpm）。恢复动作：把 nvm node 暴露到系统级 PATH（如 sudo ln -sf "$HOME"/.nvm/versions/node/<版本>/bin/node /usr/local/bin/node，或向 /etc/paths.d/ 追加 nvm bin 目录）后重新发起。');
 }
@@ -2742,7 +2738,7 @@ await step("cr-fix", async () => {
     // 根共享实体经 worktree symlink 形态）下恒空 → reviewers 逃生舱失效；改用 fs.readdirSync
     // （跟随路径 symlink）经 nodeAbs 执行，返回形态与原 glob 一致（相对路径列表）。存量缺陷
     // 2026-10-12 由 commit-content-self-heal 验证暴露后就地修复（范围外必要改动，deviations 登记）。
-    const relReviewers = (await runSh("sh", ["-c", shq(nodeAbs) + " -e " + shq("const fs=require('fs'),d='.agents/skills/dev-merge/agents';try{process.stdout.write(fs.readdirSync(d).filter(f=>/^review-.+\\.md$/.test(f)).map(f=>d+'/'+f).join('\\n'))}catch(e){}")])).stdout.split("\n").filter(Boolean).sort();
+    const relReviewers = (await runNode(["-e", "const fs=require('fs'),d='.agents/skills/dev-merge/agents';try{process.stdout.write(fs.readdirSync(d).filter(f=>/^review-.+\\.md$/.test(f)).map(f=>d+'/'+f).join('\\n'))}catch(e){}"])).stdout.split("\n").filter(Boolean).sort();
     let picked;
     if (reviewers.length > 0) {
         // 显式 reviewers 白名单裁剪（对现存 agent 文件按路径子串匹配）

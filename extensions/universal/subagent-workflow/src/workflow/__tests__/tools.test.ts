@@ -30,6 +30,7 @@ import {
 	runTotalTokens,
 	settledStepCount,
 	type WorkflowNextDomainDeps,
+	type WorkflowRunView,
 } from "../tools.ts";
 
 // ── fixture ──────────────────────────────────────────────────────────────────
@@ -41,7 +42,9 @@ function makeView(over: Partial<WorkflowRunView> = {}): WorkflowRunView {
 		runId: RUN_ID,
 		mainSessionId: "root-sess",
 		workflowName: "review-loop",
-		spec: { scriptSource: "/* @pi-meta */\n", args: {}, workspace: "/tmp/ws" },
+		spec: { args: {}, workspace: "/tmp/ws" },
+		artifactsDir: "/tmp/ws/artifacts",
+		runLogPath: "/tmp/ws/workflow/runs/run.jsonl",
 		status: "running",
 		owner: { pid: 1, pidStartTimeSec: 100 },
 		ownerAlive: true,
@@ -76,7 +79,6 @@ function makeService(over: Partial<ServiceFake> = {}): WorkflowService {
 		setModel: vi.fn(async () => makeView()),
 		interruptRunningRuns: vi.fn(async () => []),
 		redeliverSettlement: vi.fn(async () => true),
-		hasLiveWriter: vi.fn(() => false),
 	};
 	return Object.assign(base, over) as unknown as WorkflowService;
 }

@@ -90,6 +90,7 @@ beforeEach(() => {
   setActivePinia(pinia)
   resetWorkspace('')
   vi.clearAllMocks()
+  api.session.workflowNextList.mockResolvedValue(makeReply([]))
   api.session.workflowAction.mockResolvedValue(undefined)
   api.config.listProviders.mockResolvedValue({
     providers: [
@@ -245,12 +246,13 @@ describe('workflow-next 详情 pane：视图事实 + 返回 + ops 按钮集', ()
     expect(testEl(wrapper, 'wf-next-step-0').text()).not.toContain('子代理异常退出')
   })
 
-  it('view.result：字符串直显且不解析 HTML；envelope 解包 value / error；resultSpill 提示保留', async () => {
+  it('view.result：字符串直显且不解析 HTML；envelope 解包 value / error；resultSpill 展示完整路径', async () => {
     await seed(SID, [
       makeRunView({
         runId: 'run-res-str',
+        artifactsDir: '/tmp/wf-test/run-res-str/artifacts',
         result: '纯文本结果 <b>不应成标签</b>',
-        resultSpill: { ref: 'artifacts/big.txt', sha256: 'abc' },
+        resultSpill: { ref: 'big.txt', sha256: 'abc' },
       }),
       makeRunView({
         runId: 'run-res-env',
@@ -266,7 +268,8 @@ describe('workflow-next 详情 pane：视图事实 + 返回 + ops 按钮集', ()
     const strResult = testEl(strWrapper, 'wf-next-detail-result')
     expect(strResult.text()).toContain('纯文本结果 <b>不应成标签</b>')
     expect(strResult.find('b').exists()).toBe(false)
-    expect(testEl(strWrapper, 'wf-next-detail-spill').text()).toContain('artifacts/big.txt')
+    expect(testEl(strWrapper, 'wf-next-detail-spill').text()).toContain('结果已无损外置')
+    expect(testEl(strWrapper, 'wf-next-detail-spill').text()).toContain('/tmp/wf-test/run-res-str/artifacts/big.txt')
 
     const envWrapper = await mountDetail('run-res-env')
     expect(testEl(envWrapper, 'wf-next-detail-result').text()).toContain('"verdict": "pass"')
@@ -343,7 +346,9 @@ describe('workflow-next 详情 pane：视图事实 + 返回 + ops 按钮集', ()
 
 describe('workflow-next 详情 pane：操作交互', () => {
   beforeEach(async () => {
-    await seed(SID, [makeRunView({ runId: 'run-i1', status: 'interrupted' })])
+    const view = makeRunView({ runId: 'run-i1', status: 'interrupted' })
+    api.session.workflowNextList.mockResolvedValue(makeReply([view]))
+    await seed(SID, [view])
   })
 
   it('点 resume → workflowAction 冻结动词透传 + 成功后重取', async () => {
@@ -388,6 +393,52 @@ describe('workflow-next 详情 pane：操作交互', () => {
     })
     // 派发成功后选择器收起
     expect(testEl(wrapper, 'wf-next-setmodel-trigger').exists()).toBe(false)
+  })
+
+  it('setModel 选择器：enabled=false 模型不进选项；重开下拉再选同一 index 可再次派发', async () => {
+    api.config.listProviders.mockResolvedValueOnce({
+      providers: [
+        {
+          id: 'acme',
+          name: 'Acme',
+          apiKeySet: true,
+          status: 'ok',
+          models: [
+            { id: 'm1', name: 'M1', providerId: 'acme', providerName: 'Acme' },
+            { id: 'm-disabled', name: 'MOff', enabled: false, providerId: 'acme', providerName: 'Acme' },
+            { id: 'm2', name: 'M2', providerId: 'acme', providerName: 'Acme' },
+          ],
+        },
+      ],
+    })
+    const wrapper = await mountDetail('run-i1')
+
+    await testEl(wrapper, 'wf-next-op-setModel').trigger('click')
+    await flushPromises()
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', '1')
+    await flushPromises()
+
+    // m-disabled 被过滤后下标 1 映射到 m2（而非禁用的 m-disabled）
+    expect(api.session.workflowAction).toHaveBeenCalledTimes(1)
+    expect(api.session.workflowAction).toHaveBeenCalledWith(SID, 'setModel', 'run-i1', {
+      provider: 'acme',
+      modelId: 'm2',
+    })
+    expect(testEl(wrapper, 'wf-next-setmodel-trigger').exists()).toBe(false)
+
+    // 重开下拉再选同一 index '1'：selectedModelIndex 已复位为空，watch 再次触发派发
+    await testEl(wrapper, 'wf-next-op-setModel').trigger('click')
+    await flushPromises()
+    expect(testEl(wrapper, 'wf-next-setmodel-trigger').exists()).toBe(true)
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', '1')
+    await flushPromises()
+
+    expect(api.session.workflowAction).toHaveBeenCalledTimes(2)
+    expect(api.session.workflowAction).toHaveBeenLastCalledWith(SID, 'setModel', 'run-i1', {
+      provider: 'acme',
+      modelId: 'm2',
+    })
+    expect(api.config.listProviders).toHaveBeenCalledTimes(1)
   })
 })
 

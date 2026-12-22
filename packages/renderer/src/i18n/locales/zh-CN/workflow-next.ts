@@ -74,7 +74,7 @@ export default {
     /** run 结果区标签 */
     resultLabel: '运行结果',
     /** 结果溢出指针文案 */
-    resultSpillNote: '结果已无损外置：{ref}',
+    resultSpillNote: '结果已无损外置，结果文件位于 {ref}',
     /** 托盘「改模型」双下拉浮卡 */
     setModelDialog: {
       title: '切换模型与思考等级',

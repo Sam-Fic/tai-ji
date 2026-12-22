@@ -122,11 +122,12 @@ OUTPOST_CALLSITES = [
     ),
     (
         "services/workflow-next/control.ts",
-        ".then(() => client.prompt(`${commandText} --__req ${requestId}`))",
+        "await client.prompt(`${commandText} --__req ${requestId}`)",
         "exempt",
         "workflow-next 控制面薄转发：commandText = `/workflows <stop|discard|resume|model> <runId>`"
         " 内部 slash 命令（runId 过 isWorkflowRunId 白名单前置、model 为 canonical ref token），"
         "尾参 --__req requestId 为 crypto.randomUUID 内部回执关联 token；"
+        "await 至 pi 命令轮完成即同步读回执文件，无墙钟超时；"
         "非用户内容，命令轮无模型调用，SkillInjector 注入语义不适用",
     ),
     (

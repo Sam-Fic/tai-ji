@@ -633,7 +633,6 @@ export class SessionMessageHandler {
     'session.setSubagentEngineDefaultModel': (msg, ws) => this.handleSessionSetSubagentEngineDefaultModel(msg, ws),
     'session.workflowAction': (msg, ws) => this.handleSessionWorkflowAction(msg, ws),
     'session.workflowNextList': (msg, ws) => this.handleSessionWorkflowNextList(msg, ws),
-    'session.workflowNextEvents': (msg, ws) => this.handleSessionWorkflowNextEvents(msg, ws),
     'session.subagentAction': (msg, ws) => this.handleSessionSubagentAction(msg, ws),
     'session.writeImage': (msg, ws) => this.handleSessionWriteImage(msg, ws),
     'session.migrateImage': (msg, ws) => this.handleSessionMigrateImage(msg, ws),
@@ -1414,16 +1413,6 @@ export class SessionMessageHandler {
       return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
     }
     return this.ctx.reply(ws, msg.id, 'session.workflowNextList', services.queries.list(sessionId))
-  }
-
-  /** workflow-next 域事件流拉取（B5/G5-3）：seq 缺口补齐的「拉全量重放」通道。 */
-  private async handleSessionWorkflowNextEvents(msg: Extract<ClientMessage, { type: 'session.workflowNextEvents' }>, ws: WsType): Promise<void> {
-    const { sessionId, runId } = msg.payload
-    const services = getWorkflowNextServices()
-    if (services === null) {
-      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
-    }
-    return this.ctx.reply(ws, msg.id, 'session.workflowNextEvents', services.queries.events(sessionId, runId))
   }
 
   // ── plan 模式重设计（D1⑥ 冷启动首次拉取 + D5/E9 PlanModeBar 退出命令）──

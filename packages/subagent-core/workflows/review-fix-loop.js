@@ -92,6 +92,10 @@ parameters:
       type: string
       description: "任意 batchN 编号，至少一个；值为 agent .md 绝对路径（逗号分隔多 agent）"
   required: [targetType, target]
+  anyOf:
+    - required: [batch1]
+    - required: [agents]
+  additionalProperties: false
 usage: |
   ## 使用说明
   - batch1..batchN 与 agents 互斥（至少传一个 batchN）；值 = agentRef（.md 绝对路径，<available_subagents> 的 <location>）

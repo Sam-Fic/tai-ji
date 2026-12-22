@@ -31,7 +31,8 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 import { runSubagentModelRpc } from "../../interface/command/subagent-model.ts";
-import { registerWorkflowNextCommands, type WorkflowNextDomainDeps, type WorkflowRunView } from "../commands.ts";
+import { registerWorkflowNextCommands } from "../commands.ts";
+import type { WorkflowNextDomainDeps, WorkflowRunView } from "../tools.ts";
 
 // ── fixture ──────────────────────────────────────────────────────────────────
 
@@ -42,7 +43,9 @@ function makeView(over: Partial<WorkflowRunView> = {}): WorkflowRunView {
 		runId: RUN_ID,
 		mainSessionId: "root-sess",
 		workflowName: "review-loop",
-		spec: { scriptSource: "x", args: {}, workspace: "/tmp/ws" },
+		spec: { args: {}, workspace: "/tmp/ws" },
+		artifactsDir: "/tmp/ws/artifacts",
+		runLogPath: "/tmp/ws/workflow/runs/run.jsonl",
 		status: "running",
 		owner: { pid: 1 },
 		ownerAlive: true,
@@ -77,7 +80,6 @@ function makeService(over: Partial<ServiceFake> = {}): WorkflowService {
 		setModel: vi.fn(async () => makeView()),
 		interruptRunningRuns: vi.fn(async () => []),
 		redeliverSettlement: vi.fn(async () => true),
-		hasLiveWriter: vi.fn(() => false),
 	};
 	return Object.assign(base, over) as unknown as WorkflowService;
 }
@@ -326,7 +328,7 @@ describe("/workflows --__req 结果回执", () => {
 		expect(renameSync).not.toHaveBeenCalled();
 	});
 
-	it("回执写盘失败（writeFileSync 抛错）→ warn 留痕并清理 tmp，仍照常 notify", async () => {
+	it("回执写盘失败（writeFileSync 抛错）→ 清理 tmp + 改发 error 级未确认提示，不弹成功 toast", async () => {
 		vi.mocked(writeFileSync).mockImplementationOnce(() => {
 			throw new Error("disk full");
 		});
@@ -336,7 +338,47 @@ describe("/workflows --__req 结果回执", () => {
 		await expect(commands.get("workflows")!.handler(`stop ${RUN_ID} --__req ${REQ_ID}`, ctx)).resolves.toBeUndefined();
 		expect(renameSync).not.toHaveBeenCalled();
 		expect(rmSync).toHaveBeenCalled();
-		expect(notifyTexts(ctx).some((t) => t.includes("stopped"))).toBe(true);
+		// 配对契约：runtime 在 prompt 后读回执文件，写失败读不到会抛 workflow_action_reply_missing；
+		// 扩展侧因此不得弹「stopped」成功 toast（否则 GUI 提示成功而 runtime 报错），只发 error 未确认提示。
+		const notifyMock = ctx.ui.notify as ReturnType<typeof vi.fn>;
+		expect(notifyMock).toHaveBeenCalledTimes(1);
+		expect(notifyMock.mock.calls[0]?.[1]).toBe("error");
+		expect(String(notifyMock.mock.calls[0]?.[0])).toContain("receipt could not be written");
+		expect(notifyTexts(ctx).some((t) => t.includes("stopped"))).toBe(false);
+	});
+
+	it("回执 sessionId 缺席（装配与 ctx 均取不到 id）→ 不写盘且发 error 级未确认提示，不弹业务 toast", async () => {
+		const deps = makeDeps(makeService());
+		deps.getMainSessionId = () => {
+			throw new Error("unbound");
+		};
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, deps);
+		const ctx = fakeCtx();
+		(ctx.sessionManager as { getSessionId: () => string }).getSessionId = () => {
+			throw new Error("stale");
+		};
+		await commands.get("workflows")!.handler(`stop ${RUN_ID} --__req ${REQ_ID}`, ctx);
+
+		expect(writeFileSync).not.toHaveBeenCalled();
+		const notifyMock = ctx.ui.notify as ReturnType<typeof vi.fn>;
+		expect(notifyMock).toHaveBeenCalledTimes(1);
+		expect(notifyMock.mock.calls[0]?.[1]).toBe("error");
+		expect(notifyTexts(ctx).some((t) => t.includes("stopped"))).toBe(false);
+	});
+
+	it("业务失败回执 { ok: false } 成功落盘 → 仍按原业务 notice（error + 原 message）提示", async () => {
+		const service = makeService({
+			stop: vi.fn(async () => {
+				throw new WorkflowOpError("already_terminal", "Run is terminal (cancelled)");
+			}),
+		});
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(service));
+		const ctx = fakeCtx();
+		await commands.get("workflows")!.handler(`stop ${RUN_ID} --__req ${REQ_ID}`, ctx);
+		const notifyMock = ctx.ui.notify as ReturnType<typeof vi.fn>;
+		expect(notifyMock).toHaveBeenCalledWith("Run is terminal (cancelled)", "error");
 	});
 });
 

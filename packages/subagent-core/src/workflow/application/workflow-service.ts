@@ -243,14 +243,4 @@ export class WorkflowService {
       return this.engine.redeliverSettlement(session, id);
     });
   }
-
-  hasLiveWriter(mainSessionId: string, runId: string): boolean {
-    const session = ensureMainSessionId(mainSessionId);
-    const id = ensureRunId(runId);
-    try {
-      return this.engine.hasLiveWriter(session, id);
-    } catch (err) {
-      throw mapWorkflowError(err);
-    }
-  }
 }

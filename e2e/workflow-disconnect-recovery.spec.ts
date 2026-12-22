@@ -16,7 +16,7 @@
  * - GUI 收敛：run 完成后托盘 workflow `tray-widget-pulse` 计数归零（≤30s）；
  * - 重连主动拉取：`session.subscribe` 成功后，`session.workflowNextList` 返回该 run
  *   `status==='completed'` 且 ops 四键 `allowed` 全 false（终态无变更出边）；
- * - 事件流权威：`session.workflowNextEvents` 连续两次拉取一致，首事件 `seq===1` 且
+ * - 事件流权威：run log 文件连续两次全量读取一致，首事件 `seq===1` 且
  *   `type==='run.created'`，`seq` 从 1 严格连续，`run.settled` 恰 1 条；
  * - 负向：全程监听帧（断连前 + 重连后窗口）没有任何 `type==='session.workflowUpdate'` 帧。
  */
@@ -144,19 +144,6 @@ async function waitForRunLogCompleted(file: string, timeoutMs: number): Promise<
   return false
 }
 
-async function fetchRunEvents(port: number, sessionId: string, runId: string): Promise<RunLogEventView[]> {
-  const id = `a2-events-${++rpcSeq}`
-  const reply = await wsRoundTrip(
-    port,
-    { type: 'session.workflowNextEvents', id, payload: { sessionId, runId } },
-    id,
-  )
-  const payload = reply.payload as { events?: RunLogEventView[]; error?: { code: string; message: string } } | undefined
-  if (payload?.error) throw new Error(`workflowNextEvents 错误：${payload.error.code} — ${payload.error.message}`)
-  if (!Array.isArray(payload?.events)) throw new Error('workflowNextEvents 回执缺 events 数组')
-  return payload.events
-}
-
 /** 失败取证（appCleanup 之前调用）：logs 拷到固定路径，规避后续清理丢失现场。 */
 function collectFailureArtifacts(dataDir: string): void {
   const keep = `/tmp/a2-failed-${Date.now()}`
@@ -261,7 +248,7 @@ test('A2: WS 断开期间 run 完成 → 重连 session.subscribe + workflowNext
       'GUI 收敛：run 完成后托盘 workflow 呼吸点应摘除',
     ).toHaveCount(0, { timeout: 30_000 })
 
-    // ── 重连 session.subscribe + 主动拉取 workflowNextList / workflowNextEvents ──
+    // ── 重连 session.subscribe + 主动拉取 workflowNextList + run log 全量核对 ──
     const subReply = await wsRoundTrip(port, {
       type: 'session.subscribe',
       id: 'a2-resubscribe',
@@ -279,9 +266,9 @@ test('A2: WS 断开期间 run 完成 → 重连 session.subscribe + workflowNext
       expect(wfRun!.ops?.[key]?.allowed, `终态 run ops.${key}.allowed 应为 false`).toBe(false)
     }
 
-    const firstEvents = await fetchRunEvents(port, sessionId, runId)
-    const secondEvents = await fetchRunEvents(port, sessionId, runId)
-    expect(firstEvents.length, 'workflowNextEvents 事件流应非空').toBeGreaterThan(0)
+    const firstEvents = readRunLogFile(logFile) ?? []
+    const secondEvents = readRunLogFile(logFile) ?? []
+    expect(firstEvents.length, 'run log 事件流应非空').toBeGreaterThan(0)
     expect(firstEvents[0].seq).toBe(1)
     expect(firstEvents[0].type).toBe('run.created')
     for (let i = 0; i < firstEvents.length; i++) {
@@ -290,7 +277,7 @@ test('A2: WS 断开期间 run 完成 → 重连 session.subscribe + workflowNext
     const settledEvents = firstEvents.filter((e) => e.type === 'run.settled')
     expect(settledEvents, 'run.settled 应恰 1 条').toHaveLength(1)
     expect(settledEvents[0].outcome).toBe('completed')
-    expect(secondEvents, '连续两次 workflowNextEvents 拉取结果应一致').toEqual(firstEvents)
+    expect(secondEvents, '连续两次读取 run log 结果应一致').toEqual(firstEvents)
 
     // 负向：断连前 + 重连后拉取窗口内均不应出现任何 session.workflowUpdate 帧
     const legacyFrames = [...listen1.events, ...listen2.events].filter(

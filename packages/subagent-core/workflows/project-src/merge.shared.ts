@@ -72,6 +72,14 @@ function tailLines(text: string, n: number): string {
 // runNode 闭包引用，调用时恒已赋值。node/pnpm/git 写操作统一经绝对路径或 PATH 前缀，
 // 结构性不依赖引擎默认 PATH（pre-commit 钩子子进程需要可用的 node/npx/pnpm）。
 let nodeAbs = "";
+// node 解析候选（按序取首个绝对路径命中）：TAIJI_AGENT_ENGINE_NODE（非空且文件存在，
+// 打包态 Electron 执行器，子进程继承 ELECTRON_RUN_AS_NODE=1）→ PATH → nvm → 常见安装位
+const NODE_PROBES = [
+  'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -f "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
+  "command -v node 2>/dev/null",
+  'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
+  "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
+];
 // cwd 显式给定时不吃全局 wt 残留值（skipSteps 大面积跳步时 wt 可能停留在 feature
 // 目录——相对路径脚本调用必须固定在预期 worktree）
 const runNode = (nodeArgs: string[], opts?: { timeoutMs?: number; cwd?: "main" | "feature" }): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
@@ -110,8 +118,17 @@ const NODE_OBS_HASH =
 // ── 观测启动（先于全部参数校验——参数校验失败早退的执行也有 execution 边界）──
 phase("环境预检");
 obsCtx = initObservation("merge", "release", null); // skill=所属 skill 名；stage=发布流水线
+// 先解析 nodeAbs 再执行任何 node 调用（含观测 home 探针）
+for (const script of NODE_PROBES) {
+  const r = await runSh("sh", ["-c", script]);
+  const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
+  if (p.startsWith("/")) {
+    nodeAbs = p;
+    break;
+  }
+}
 {
-  const obsHomeRes = await runSh("node", ["-e", "process.stdout.write(require('os').homedir())"]);
+  const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);
   if (obsHomeRes.exitCode === 0 && obsHomeRes.stdout.trim() !== "") obsAttachHome(obsHomeRes.stdout.trim());
 }
 await obsEmit("execution", null, "start", null);
@@ -122,7 +139,7 @@ async function failObs(kind: string, msg: string): Promise<never> {
   throw new Error(msg);
 }
 {
-  const r = await world.run("node", ["-e", NODE_OBS_HASH]);
+  const r = await runNode(["-e", NODE_OBS_HASH]);
   const actual = r.exitCode === 0 ? r.stdout.trim() : "";
   if (actual === "") {
     await failObs("setup-failure", `观测层源 hash 探针未产出判定（node exit ${r.exitCode}）——引擎 PATH 无 node 时本探针必然如此。恢复：确认宿主 node 可用后重新发起`);
@@ -209,22 +226,7 @@ if (skipSet.has("init") && prNumber === 0) {
 }
 const skippedSteps: { step: string; reason: string }[] = [];
 
-// ── 环境预检（step 体系外）：node 绝对路径解析 + main worktree 核对 + 日志目录 ──
-{
-  const probes = [
-    "command -v node 2>/dev/null",
-    'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
-    "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
-  ];
-  for (const script of probes) {
-    const r = await runSh("sh", ["-c", script]);
-    const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
-    if (p.startsWith("/")) {
-      nodeAbs = p;
-      break;
-    }
-  }
-}
+// ── 环境预检（step 体系外）：nodeAbs 已在上游观测装配前解析，此处核对非空 + main worktree 核对 + 日志目录 ──
 if (nodeAbs === "") {
   await failObs("setup-failure", "无法定位 node 可执行文件（command -v / nvm 目录 / 常见安装位均未命中）——本流程的 node 调用经绝对路径执行、git/pnpm 经 PATH 前缀执行。恢复：把 nvm node 暴露到系统级 PATH 后重新发起");
 }

@@ -6,15 +6,15 @@
  * thinkingLevel 端到端真实生效。观测表面（run log 事件流 + pi 子进程 session JSONL）：
  *
  * - TC1: `step.started`（kind='agent'）事件的 `model` 字段 = { provider:'faux',
- *        modelId:'faux-1-reasoning', thinkingLevel:'high' }——RPC `session.workflowNextEvents`
- *        与 run log 文件（`<dataDir>/ext-sessions/<sid>/workflow/runs/<runId>.jsonl`）双读对账
+ *        modelId:'faux-1-reasoning', thinkingLevel:'high' }——run log 文件
+ *        （`<dataDir>/ext-sessions/<sid>/workflow/runs/<runId>.jsonl`）事件流断言
  * - TC2: 子进程 session JSONL 的 `thinking_level_change` / `model_change` entry ——
  *        pi 收到 --model provider/id:high 后真实落盘的状态（核心，确定性）
  * - TC3: run 视图 status='completed' + run log 恰一条 `run.settled` 且 outcome='completed'
  *        + 子进程 JSONL assistant 消息含 PROBE-OK（faux 演员跑完产出，凭证无关）
  *
  * 单实例共享：test.describe.serial + beforeAll 只启动一次真实 app、只派发一次探针 run，
- * 轮询 `session.workflowNextList` 到 completed 后一次拉齐 RPC 事件 / run log / 子进程
+ * 轮询 `session.workflowNextList` 到 completed 后一次拉齐 run log / 子进程
  * session 文件；TC1–TC3 只做轻量断言（afterAll 统一关 app、等 runtime 退出并清临时目录）。
  *
  * 关键认知（pi 子进程 JSONL 落盘格式）：
@@ -85,7 +85,6 @@ interface SharedProbeContext {
   sessionId: string
   mainSessionFile: string | null
   runId: string
-  rpcEvents: WorkflowEventView[]
   logEvents: WorkflowEventView[]
   subagentSessionFile: string
 }
@@ -145,24 +144,6 @@ async function listRuns(port: number, sessionId: string): Promise<RunSummaryView
     id,
   )
   return (reply.payload?.runs ?? []) as RunSummaryView[]
-}
-
-/** session.workflowNextEvents RPC 拉取 run 事件流（payload.events；结构化错误臂显式抛错）。 */
-async function fetchRunEvents(port: number, sessionId: string, runId: string): Promise<WorkflowEventView[]> {
-  const id = `wf-tl-events-${++rpcSeq}`
-  const reply = await wsRoundTrip(
-    port,
-    { type: 'session.workflowNextEvents', id, payload: { sessionId, runId } },
-    id,
-  )
-  const payload = reply.payload as { events?: WorkflowEventView[]; error?: { code: string; message: string } } | undefined
-  if (payload?.error) {
-    throw new Error(`workflowNextEvents 返回错误：${payload.error.code} — ${payload.error.message}`)
-  }
-  if (!Array.isArray(payload?.events)) {
-    throw new Error(`workflowNextEvents 回执缺 events 数组：${JSON.stringify(reply.payload)}`)
-  }
-  return payload.events
 }
 
 function runLogFileOf(dataDir: string, sessionId: string, runId: string): string {
@@ -303,11 +284,9 @@ test.describe.serial('workflow agent() thinkingLevel 端到端', () => {
         throw new Error('workflow 未在 90s 内 completed——未落盘见 /tmp/tc-probe-diag.json')
       }
 
-      const rpcEvents = await fetchRunEvents(port, sessionId, completedRunId)
       const logEvents = readRunLogFile(runLogFileOf(dataDir, sessionId, completedRunId))
       expect(logEvents, 'run log 文件应存在且每行均为合法 JSON').toBeTruthy()
-      expect(rpcEvents.length, 'workflowNextEvents 事件流应非空').toBeGreaterThan(0)
-      expect(logEvents, 'run log 文件事件数应与 workflowNextEvents 一致').toHaveLength(rpcEvents.length)
+      expect(logEvents!.length, 'run log 事件流应非空').toBeGreaterThan(0)
 
       // 定位子进程 session JSONL（内容含 model_change faux-1-reasoning）
       const subDeadline = Date.now() + SUB_FILE_TIMEOUT_MS
@@ -330,7 +309,6 @@ test.describe.serial('workflow agent() thinkingLevel 端到端', () => {
         sessionId,
         mainSessionFile: sessionFile ?? null,
         runId: completedRunId,
-        rpcEvents,
         logEvents: logEvents!,
         subagentSessionFile: subagentSessionFile!,
       }
@@ -358,13 +336,12 @@ test.describe.serial('workflow agent() thinkingLevel 端到端', () => {
 
   test('TC1: run log step.started 事件 model 含 thinkingLevel=high 与 faux-1-reasoning（脚本请求值 → run log 落账）', () => {
     const ctx = shared!
-    for (const [source, events] of [['workflowNextEvents RPC', ctx.rpcEvents], ['run log 文件', ctx.logEvents]] as const) {
-      const started = events.find((e) => e.type === 'step.started' && e.kind === 'agent')
-      expect(started, `${source} 应含 kind=agent 的 step.started 事件`).toBeTruthy()
-      expect(started!.model?.provider, `${source} step.started.model.provider`).toBe(PROBE_PROVIDER)
-      expect(started!.model?.modelId, `${source} step.started.model.modelId`).toBe(PROBE_MODEL_ID)
-      expect(started!.model?.thinkingLevel, `${source} step.started.model.thinkingLevel`).toBe('high')
-    }
+    const events = ctx.logEvents
+    const started = events.find((e) => e.type === 'step.started' && e.kind === 'agent')
+    expect(started, 'run log 应含 kind=agent 的 step.started 事件').toBeTruthy()
+    expect(started!.model?.provider, 'step.started.model.provider').toBe(PROBE_PROVIDER)
+    expect(started!.model?.modelId, 'step.started.model.modelId').toBe(PROBE_MODEL_ID)
+    expect(started!.model?.thinkingLevel, 'step.started.model.thinkingLevel').toBe('high')
     console.log(`[TC1] 请求值验证通过: runId=${ctx.runId}, model=${PROBE_PROVIDER}/${PROBE_MODEL_ID}, thinkingLevel=high`)
   })
 
@@ -402,15 +379,12 @@ test.describe.serial('workflow agent() thinkingLevel 端到端', () => {
     expect(runView, 'workflowNextList 应含目标 runId').toBeTruthy()
     expect(runView!.status).toBe('completed')
 
-    // 核心断言 2：run log 恰一条 run.settled 且 outcome='completed'（磁盘与 RPC 双核对）
+    // 核心断言 2：run log 恰一条 run.settled 且 outcome='completed'
     const diskEvents = readRunLogFile(runLogFileOf(ctx.dataDir, ctx.sessionId, ctx.runId))
     expect(diskEvents, 'run log 文件应完整可读').toBeTruthy()
     const diskSettled = diskEvents!.filter((e) => e.type === 'run.settled')
     expect(diskSettled, 'run log 应恰一条 run.settled').toHaveLength(1)
     expect(diskSettled[0].outcome).toBe('completed')
-    const rpcSettled = ctx.rpcEvents.filter((e) => e.type === 'run.settled')
-    expect(rpcSettled, 'workflowNextEvents 应恰一条 run.settled').toHaveLength(1)
-    expect(rpcSettled[0].outcome).toBe('completed')
 
     // 核心断言 3：子进程 JSONL 有 assistant 消息且文本含 PROBE-OK
     const entries = readSessionEntries(ctx.subagentSessionFile)

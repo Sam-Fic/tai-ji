@@ -32,7 +32,7 @@ function assemble(store: InMemoryRunLogStore): Harness {
   }
   setWorkflowNextServices({
     projection: harness.projection,
-    queries: new WorkflowNextQueries({ projection: harness.projection, readEvents: (sessionId, runId) => store.readEvents(sessionId, runId) }),
+    queries: new WorkflowNextQueries({ projection: harness.projection }),
     control: new WorkflowNextControl({ getClient: () => ({ prompt: () => Promise.resolve('ok') }) }),
     publish: (_sessionId: string, message: ServerMessage) => harness.published.push(message),
   })
@@ -125,7 +125,7 @@ describe('逐事件消费与增量帧发布', () => {
     const publishedAfterFirstPass = harness.published.length
     expect(routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, events))).toBe(true)
     expect(harness.published.length - publishedAfterFirstPass).toBe(events.length)
-    expect(harness.projection.viewOf(SESSION, RUN_ID_A)?.seq).toBe(4)
+    expect(harness.projection.listViews(SESSION)[0]?.seq).toBe(4)
   })
 
   it('空 events 数组（格式合法、runId 合法、已装配）：无待应用事件 → 返回 true', () => {

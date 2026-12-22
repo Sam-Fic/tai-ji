@@ -33,7 +33,6 @@ export {
 } from "./ports.ts";
 
 export {
-  hasWorkflowNextLiveWriter,
   listNextRunIds,
   setupWorkflowNextLifecycle,
   type WorkflowNextLifecycleDeps,

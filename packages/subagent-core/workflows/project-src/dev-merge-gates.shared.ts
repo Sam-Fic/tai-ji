@@ -64,6 +64,18 @@ const runSh = (cmd: string, a: readonly string[] = [], opts?: { timeoutMs?: numb
     : world.run("bash", bashArgs, opts);
 };
 
+// node 绝对路径解析与统一执行器（main 内任何 node 调用前先完成解析，全部经 runNode 绝对路径执行）：
+// 候选序 = TAIJI_AGENT_ENGINE_NODE（非空且文件存在）→ PATH command -v → nvm → 常见安装位
+let nodeAbs = "";
+const NODE_PROBES = [
+  'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -f "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
+  "command -v node 2>/dev/null",
+  'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
+  "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
+];
+const runNode = (nodeArgs: string[], opts?: { timeoutMs?: number }): Promise<{ exitCode: number; stdout: string; stderr: string }> =>
+  runSh("sh", ["-c", [shellQuote(nodeAbs), ...nodeArgs.map(shellQuote)].join(" ")], opts);
+
 // 参数/装配早退的观测收尾：initObservation 之后、终态统一补记之前的 throw 一律先经
 // 本 helper 补 execution end（带 outcome）再抛——静态穷举保证无「init 后直接 throw 漏记」。
 // （参数校验在 main() 内执行：本文件为 return main() 形态，顶层不可 await）
@@ -497,7 +509,7 @@ const ALL_GROUPS_TEXT = "coverage,metrics,test,test-growth,typecheck";
 /** 复跑轮 --only 决策。调用失败（非零退出）不中断流程：保守回退全量 + 一行披露。 */
 async function resolveOnlyScope(failedGroups: string[], fromSha: string | null, base: string): Promise<{ only: string[] | null; text: string }> {
   if (fromSha === null || fromSha === "") return { only: null, text: "全量" };
-  const r = await runSh("node", ["scripts/gate-scope-map.mjs", "--failed", failedGroups.join(","), "--from-sha", fromSha, "--base", base, "--json"], { timeoutMs: 120_000 });
+  const r = await runNode(["scripts/gate-scope-map.mjs", "--failed", failedGroups.join(","), "--from-sha", fromSha, "--base", base, "--json"], { timeoutMs: 120_000 });
   const fallback = (why: string): { only: string[] | null; text: string } => {
     disclosures.push({ item: "gates", reason: `gate-scope-map 定向复跑决策回退全量：${why}——保守全量重跑（宁多跑不漏判）` });
     return { only: null, text: `全量（gate-scope-map 回退：${why}）` };
@@ -671,10 +683,20 @@ async function main(): Promise<Record<string, unknown>> {
   // 都有 execution 边界（合法性校验在 initObservation 内，告警并关闭不 fail-fast）
   obsCtx = initObservation("dev-merge", "gates+branch-review", null); // skill=所属 skill 名；stage=本 workflow 承载的两流程阶段（统计按 skill/stage 筛选，引擎名不进事件）
 
+  // 先解析 nodeAbs 再执行任何 node 调用（含观测 home 探针与 B-1 hash 探针）
+  for (const script of NODE_PROBES) {
+    const r = await runSh("sh", ["-c", script]);
+    const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
+    if (p.startsWith("/")) {
+      nodeAbs = p;
+      break;
+    }
+  }
+
   // 观测 home 装配先于参数校验（invalid-args 等早退边界可落盘；探针失败降级为
   // 「路径未装配」告警，不阻断业务）；execution start 紧随其后
   {
-    const obsHomeRes = await runSh("node", ["-e", "process.stdout.write(require('os').homedir())"]);
+    const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);
     if (obsHomeRes.exitCode === 0 && obsHomeRes.stdout.trim() !== "") obsAttachHome(obsHomeRes.stdout.trim());
   }
   await obsEmit("execution", null, "start", null);
@@ -684,7 +706,7 @@ async function main(): Promise<Record<string, unknown>> {
   // 而产物未重建时，产物内嵌的还是旧观测层语义。现算源 sha256 与构建器注入的
   // OBS_LAYER_SHA256 常量比对，不一致即终止（重建后重新发起），不静默带旧层跑。
   {
-    const r = await world.run("node", ["-e", NODE_OBS_HASH]);
+    const r = await runNode(["-e", NODE_OBS_HASH]);
     const actual = r.exitCode === 0 ? r.stdout.trim() : "";
     if (actual === "") {
       // 探针未产出判定（探针脚本全路径兜底，exit 非零且无输出 = node 未执行——引擎
@@ -757,7 +779,7 @@ async function main(): Promise<Record<string, unknown>> {
   // （观测 home 装配与 execution start 已在参数校验前完成）
 
   async function existsViaNode(path: string): Promise<boolean> {
-    const r = await runSh("node", ["-e", EXISTS, path]);
+    const r = await runNode(["-e", EXISTS, path]);
     return r.exitCode === 0;
   }
 
@@ -1123,7 +1145,7 @@ async function main(): Promise<Record<string, unknown>> {
     await branch("pi 冒烟修复分支", async () => {
       const smokeRoundFails: string[] = [];
       for (let round = 1; round <= MAX_GATE_ROUNDS; round++) {
-        const sm = await runSh("node", [SMOKE_SCRIPT, "--json"], { timeoutMs: 300_000 });
+        const sm = await runNode([SMOKE_SCRIPT, "--json"], { timeoutMs: 300_000 });
         let smJson: { status?: unknown; reason?: unknown; entryCount?: unknown } | null = null;
         try {
           // catch 分支必 throw，此处实指非空载荷；as 非 null 形态让控制流收窄生效
@@ -1219,7 +1241,7 @@ async function main(): Promise<Record<string, unknown>> {
       for (let round = 1; round <= MAX_GATE_ROUNDS; round++) {
         // --base 显式透传（与 SKILL.md「changeset-check 按 base 增量」一致）：漏传时脚本自身回退
         // merge-base(github/main, HEAD)，与 gates 阶段已校验的 base 口径分叉
-        const cs = await runSh("node", [CHANGESET_SCRIPT, "--base", base, "--json"]);
+        const cs = await runNode([CHANGESET_SCRIPT, "--base", base, "--json"]);
         if (cs.exitCode === 2) {
           throw new Error(`changeset-check exit 2（用法/环境错误，不自动重试）：\n${tailLines(`${cs.stderr}\n${cs.stdout}`, 15)}\n按输出处置后重新发起本 workflow`);
         }
@@ -1395,10 +1417,9 @@ async function main(): Promise<Record<string, unknown>> {
           rerunScopeText = scope.text;
           log(`[gates] 第 ${round} 轮复跑口径：${rerunScopeText}`);
         }
-        // 三元收敛在 runSh 调用行的参数窗口内（workflow-cli-base-contract 锁按调用行 +
+        // 三元收敛在 runNode 调用行的参数窗口内（workflow-cli-base-contract 锁按调用行 +
         // 后 3 行识别 quality-gates 调用点并校验 --base 在场）
-        const last = await runSh(
-          "node",
+        const last = await runNode(
           rerunOnly === null
             ? [GATES_SCRIPT, "--side", "dev-merge", "--base", base, "--json"]
             : [GATES_SCRIPT, "--side", "dev-merge", "--base", base, "--only", rerunOnly.join(","), "--json"],
@@ -1580,7 +1601,7 @@ async function main(): Promise<Record<string, unknown>> {
     }
 
     // 约束动态加载（SKILL 1.7 第 1 步；失败按 CR 门语义终止，不降级空跑）
-    const sc = await runSh("node", ["scripts/select-constraints.mjs", "--base", base]);
+    const sc = await runNode(["scripts/select-constraints.mjs", "--base", base]);
     if (sc.exitCode !== 0) {
       throw new Error(`select-constraints 失败（exit ${sc.exitCode}）：${tailLines(`${sc.stderr}\n${sc.stdout}`, 10)}\n先恢复约束加载（脚本/权限/git 状态）再重新发起本 workflow`);
     }
@@ -1603,7 +1624,7 @@ async function main(): Promise<Record<string, unknown>> {
     // 通用判据技能在盘检查（agent 定义「通用判据 read 引用」节声明的技能；缺失 fail-fast
     // 指明路径——静默降级为无判据审查会让口径悄悄变窄，比失败更危险）
     async function existsUnderHome(rel: string): Promise<boolean> {
-      const r = await runSh("node", ["-e", EXISTS_UNDER_HOME, rel]);
+      const r = await runNode(["-e", EXISTS_UNDER_HOME, rel]);
       return r.exitCode === 0;
     }
     for (const dim of dims) {
@@ -1629,8 +1650,8 @@ async function main(): Promise<Record<string, unknown>> {
       }
       throw new Error(`无法解析项目根（git rev-parse --show-toplevel 失败，exit ${reportTopRes.exitCode}）：${reportTopRes.stderr.trim() || "无 stderr"}；确认在 worktree 根发起后重新发起`);
     }
-    const reportHomeRes = await runSh("node", ["-e", NODE_HOME]);
-    const reportSlugRes = await runSh("node", ["-e", NODE_PROJECT_SLUG, reportTopRes.stdout.trim()]);
+    const reportHomeRes = await runNode(["-e", NODE_HOME]);
+    const reportSlugRes = await runNode(["-e", NODE_PROJECT_SLUG, reportTopRes.stdout.trim()]);
     const reportHome = reportHomeRes.exitCode === 0 ? reportHomeRes.stdout.trim() : "";
     const reportSlug = reportSlugRes.exitCode === 0 ? reportSlugRes.stdout.trim() : "";
     if (reportHome === "" || !/^.+-[0-9a-f]{8}$/.test(reportSlug)) {
@@ -1656,7 +1677,7 @@ async function main(): Promise<Record<string, unknown>> {
     const baseHashRes = await runSh("git", ["rev-parse", base]);
     const baseCommit = baseHashRes.exitCode === 0 ? baseHashRes.stdout.trim() : base;
     // startedAt（run.json 轮转归档判据；探针结果经 journal 记录，resume/重放值稳定）
-    const runNowRes = await runSh("node", ["-e", NODE_ISO_NOW]);
+    const runNowRes = await runNode(["-e", NODE_ISO_NOW]);
     const startedAt = runNowRes.exitCode === 0 ? runNowRes.stdout.trim() : "";
     // mustFixTrajectory：逐轮活跃 must-fix 计数序列（该循环词表 must-fix = critical+major，
     // 见 activeMustFix 口径；与 run.json/final 消费侧同源）。推点 = 每轮聚合裁决后的活跃
@@ -1699,7 +1720,7 @@ async function main(): Promise<Record<string, unknown>> {
       // run.json：统一 run manifest（设计 §5.1）。attempt 恒 1——本 workflow 无 attempt 机制，
       // 同 HEAD 重跑覆盖写 round 产物属既有预期，run.json 防覆盖由 WRITE_RUN_JSON 轮转归档
       // 承担；model 脚本内不可得（run 级 subagent_model 承载，zcode 无脚本侧读取口）置 null
-      const nowRes = await runSh("node", ["-e", NODE_ISO_NOW]);
+      const nowRes = await runNode(["-e", NODE_ISO_NOW]);
       const runDoc = {
         workflow: "dev-merge-gates",
         segment: "dev-merge",
@@ -1718,7 +1739,7 @@ async function main(): Promise<Record<string, unknown>> {
         mustFixTrajectory: [...mustFixTrajectory],
       };
       try {
-        const wRun = await runSh("node", ["-e", WRITE_RUN_JSON, `${runDir}/run.json`, JSON.stringify(runDoc)]);
+        const wRun = await runNode(["-e", WRITE_RUN_JSON, `${runDir}/run.json`, JSON.stringify(runDoc)]);
         if (wRun.exitCode !== 0) {
           log(`WARN: [branch-review] run.json 落盘失败（不影响流程结果，run manifest 缺失）：${tailLines(`${wRun.stderr}\n${wRun.stdout}`, 3)}`);
         } else {
@@ -2286,7 +2307,7 @@ async function main(): Promise<Record<string, unknown>> {
       // 的上下文（G5）；不做 run 内续跑（决策 4：轮次/条目 id/对账状态恢复语义复杂且无需求证据）
       try {
         const ledgerPath = `${runDir}/ledger.json`;
-        const w = await runSh("node", ["-e", WRITE_DOC, ledgerPath, JSON.stringify({ round, records }, null, 1)]);
+        const w = await runNode(["-e", WRITE_DOC, ledgerPath, JSON.stringify({ round, records }, null, 1)]);
         if (w.exitCode !== 0) {
           log(`WARN: [branch-review] ledger.json 落盘失败（不影响流程结果，审计上下文缺失）：${tailLines(`${w.stderr}\n${w.stdout}`, 3)}`);
         } else {
@@ -2329,7 +2350,7 @@ async function main(): Promise<Record<string, unknown>> {
       for (let gi = 0; gi < groups.length; gi++) {
         const g = groups[gi]!;
         const docPath = `${runDir}/round-${round}/aggregate-4-fixer-${gi + 1}.md`;
-        const w = await runSh("node", ["-e", WRITE_DOC, docPath, renderFixerDoc(g, groupRecsOf(g))]);
+        const w = await runNode(["-e", WRITE_DOC, docPath, renderFixerDoc(g, groupRecsOf(g))]);
         if (w.exitCode !== 0) {
           throw new TerminalError(
             "fix-failure",
@@ -2722,7 +2743,7 @@ async function main(): Promise<Record<string, unknown>> {
   if (br !== null && br.runDir !== null) {
     try {
       const tPath = `${br.runDir}/terminal.json`;
-      const w = await runSh("node", ["-e", WRITE_DOC, tPath, JSON.stringify(terminal, null, 1)]);
+      const w = await runNode(["-e", WRITE_DOC, tPath, JSON.stringify(terminal, null, 1)]);
       if (w.exitCode !== 0) {
         log(`WARN: terminal.json 落盘失败（不影响流程结果，终态审计上下文缺失）：${tailLines(`${w.stderr}\n${w.stdout}`, 3)}`);
       } else {

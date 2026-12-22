@@ -77,14 +77,6 @@ describe("WorkflowService 参数形态校验（invalid_params）", () => {
       const err = await captureOpError(call());
       expect(err.code).toBe("invalid_params");
     }
-    let syncCaught: unknown;
-    try {
-      service.hasLiveWriter(SESSION, "bad");
-    } catch (err) {
-      syncCaught = err;
-    }
-    expect(syncCaught).toBeInstanceOf(WorkflowOpError);
-    expect((syncCaught as WorkflowOpError).code).toBe("invalid_params");
   });
 
   it("mainSessionId / model / reason / start 形态非法 → invalid_params", async () => {
@@ -208,7 +200,7 @@ describe("WorkflowService 错误映射（对外只抛 WorkflowOpError）", () =>
     } finally {
       listSpy.mockRestore();
       readSpy.mockRestore();
-      await engine.dispose();
+      await engine.interruptRunningRuns(SESSION, "shutdown");
     }
   });
 });
@@ -229,7 +221,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       writeFileSync(logPath, '{"seq":1,"ts":1,"type":"run.created"}\n', "utf8");
       const corrupt = await captureOpError(service.status(SESSION, RUN_ID));
       expect(corrupt.code).toBe("corrupt_run_log");
-      await engine.dispose();
+      await engine.interruptRunningRuns(SESSION, "shutdown");
     });
 
     it("目录里一个损坏 jsonl run log + 一个健康 run：engine.list 与 WorkflowService.list 均返回健康 run 且不抛错", async () => {
@@ -267,7 +259,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const serviceViews = await service.list(SESSION);
       expect(serviceViews.map((v) => v.runId)).toEqual([healthyId]);
       expect(ports.logs.some((l) => l.level === "warn" && JSON.stringify(l.data).includes(corruptId))).toBe(true);
-      await engine.dispose();
+      await engine.interruptRunningRuns(SESSION, "shutdown");
     });
   },
 );

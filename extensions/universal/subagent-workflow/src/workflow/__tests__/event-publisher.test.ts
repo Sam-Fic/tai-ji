@@ -207,6 +207,84 @@ describe("构建者语义（合并 / 在途缓冲 / 失败保留未 ACK 项）",
     await settleAllAndDrain(channel, LOG_REPORT_ACK);
   });
 
+  it("组 0 NACK 不饿死组 1：本轮继续发健康组 B 并收其 ACK，失败组 A 留待下一边沿单独重发", async () => {
+    const channel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(channel));
+
+    // 暖场帧挂在途：在途期间 publish 的 A、B 都留在缓冲，下一轮取批才进入同一批多组。
+    publishWorkflowNextEvent(makeInput({ runId: "wf-warm", runLogPath: "/tmp/wf-warm.jsonl" }));
+    await advance(0);
+    expect(channel.calls).toHaveLength(1);
+    publishWorkflowNextEvent(makeInput({ runId: "wf-a" }));
+    publishWorkflowNextEvent(makeInput({ runId: "wf-b", runLogPath: "/tmp/wf-b.jsonl" }));
+    await advance(0);
+    expect(channel.calls).toHaveLength(1);
+
+    // 暖场 ACK → flush 取下一批（含 A、B 两组）先发组 A。
+    channel.settleAll(LOG_REPORT_ACK);
+    await advance(0);
+    expect(channel.calls).toHaveLength(2);
+    expect(parseFrame(channel.calls[1] as SelectCall).fileKey).toBe("wf-a");
+
+    // 组 0（wf-a）NACK → 不在本轮原地重发 wf-a，而是继续发同批的 wf-b。
+    await settleAllAndDrain(channel, '{"ack":false}');
+    expect(channel.calls).toHaveLength(3);
+    expect(parseFrame(channel.calls[2] as SelectCall).fileKey).toBe("wf-b");
+
+    // wf-b ACK → 本轮收尾退出，不自动循环重发 wf-a。
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+    expect(channel.calls).toHaveLength(3);
+
+    // 下一边沿（新事件触发）：重发 wf-a（留存 seq 1 + 新 seq 2 同 run 有序合并），不重发已 ACK 的 wf-b。
+    publishWorkflowNextEvent(
+      makeInput({
+        runId: "wf-a",
+        event: { seq: 2, ts: 2000, type: "step.started" } as unknown as RunEventPublisherInput["event"],
+      }),
+    );
+    await advance(0);
+    expect(channel.calls.length).toBeGreaterThanOrEqual(4);
+    const keysAfterEdge = channel.calls.slice(3).map((c) => parseFrame(c).fileKey);
+    expect(keysAfterEdge).not.toContain("wf-b");
+    expect(keysAfterEdge[0]).toBe("wf-a");
+    expect((parseFrame(channel.calls[3] as SelectCall).events as Array<{ seq: number }>).map((e) => e.seq)).toEqual([1, 2]);
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+  });
+
+  it("跨 detach/attach 世代隔离：旧在途 select 挂起不堵新会话首发，迟到 NACK 不回插旧事件污染新会话缓冲", async () => {
+    const oldChannel = makeSelectChannel();
+    const newChannel = makeSelectChannel();
+    attachWorkflowNextEventPublisher(makeCtx(oldChannel));
+
+    publishWorkflowNextEvent(makeInput({ runId: "wf-old" }));
+    await advance(0);
+    expect(oldChannel.calls).toHaveLength(1);
+
+    // 旧 select 仍在途未回包时 detach 并 attach 新会话 ctx → 新会话事件可立即发出。
+    detachWorkflowNextEventPublisher();
+    attachWorkflowNextEventPublisher(makeCtx(newChannel, "rpc"));
+    publishWorkflowNextEvent(makeInput({ runId: "wf-new", mainSessionId: "sess-main-2", runLogPath: "/tmp/wf-new.jsonl" }));
+    await advance(0);
+    expect(newChannel.calls).toHaveLength(1);
+    expect(parseFrame(newChannel.calls[0] as SelectCall).fileKey).toBe("wf-new");
+    expect(parseFrame(newChannel.calls[0] as SelectCall).sessionId).toBe("sess-main-2");
+
+    // 旧 select 迟到失败（非 ACK）→ 旧世代已失效，不得把旧事件塞回新会话 pending。
+    oldChannel.settleAll('{"ack":false}');
+    await settleAllAndDrain(oldChannel, '{"ack":false}');
+    newChannel.settleAll(LOG_REPORT_ACK);
+    await settleAllAndDrain(newChannel, LOG_REPORT_ACK);
+
+    // 新会话再发后续事件：发出的帧只属新会话，绝无旧 run wf-old 死信。
+    publishWorkflowNextEvent(makeInput({ runId: "wf-new", mainSessionId: "sess-main-2", runLogPath: "/tmp/wf-new.jsonl" }));
+    await advance(0);
+    for (const call of newChannel.calls) {
+      expect(parseFrame(call).fileKey).toBe("wf-new");
+      expect(parseFrame(call).sessionId).toBe("sess-main-2");
+    }
+    await settleAllAndDrain(newChannel, LOG_REPORT_ACK);
+  });
+
   it("多 run 分组：已收成功 ACK 的 run 不重发，未 ACK 的 run 保留待下一边沿重发", async () => {
     const channel = makeSelectChannel();
     attachWorkflowNextEventPublisher(makeCtx(channel));

@@ -41,8 +41,9 @@ import { session as sessionApi } from '@/api'
 
 /**
  * 控制面变更的传输单源（store runAction 与宿主薄命令共用；本函数只发 RPC 不触 store
- * 侧刷新——刷新由 store runAction 成功路径承接，托盘形态的刷新由既有 workflowNext 帧
- * 驱动）。失败按原样 reject（调用方各自呈现：托盘 = 失败 toast，overlay = inline 错误）。
+ * 侧刷新——刷新由 store runAction 在 finally 承接（成功/失败均重取真值），托盘形态的
+ * 刷新由既有 workflowNext 帧驱动）。失败按原样 reject（调用方各自呈现：托盘 = 失败 toast，
+ * overlay = inline 错误）。
  */
 export function sendWorkflowNextAction(
   sessionId: string,
@@ -245,8 +246,10 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
 
   /**
    * 变更操作（stop/discard/resume/setModel 四动词；setModel 携带 model）：传输走
-   * sendWorkflowNextAction 单源（与宿主薄命令同 wire 契约），成功后重取该 session
-   * 全量（事件帧可能滞后于 reply，重取即真值；失败按原样 reject 交调用方呈现）。
+   * sendWorkflowNextAction 单源（与宿主薄命令同 wire 契约），成功/失败均在 finally
+   * 重取该 session 全量（事件帧可能滞后于 reply，且失败也可能伴随状态已推进，重取即真值）。
+   * 重取错误不覆盖原结果：失败时原 sendWorkflowNextAction 错误原样 reject 交调用方呈现，
+   * 成功时正常 await 重取完成后才 resolve（refresh 内部失败已写 loadError 留痕）。
    */
   async function runAction(
     sessionId: string,
@@ -254,8 +257,11 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
     runId: string,
     model?: ModelSelection,
   ): Promise<void> {
-    await sendWorkflowNextAction(sessionId, action, runId, model)
-    await refresh(sessionId)
+    try {
+      await sendWorkflowNextAction(sessionId, action, runId, model)
+    } finally {
+      await refresh(sessionId).catch(() => {})
+    }
   }
 
   // ── 帧失效入口（C-data-04）────────────────────────────────────────────────

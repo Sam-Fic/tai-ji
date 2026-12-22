@@ -1448,15 +1448,18 @@ export class SessionRecords {
   }
 
   /**
-   * 指定 workflow frontier 步骤是否仍有运行中子代理（内存派生视图只读快照；判据 =
-   * parentRunId + stepIndex 匹配且 isSubagentRunning——与 getRunningCounts 同源缓存，
+   * 指定 workflow frontier 成员名是否仍有运行中子代理（内存派生视图只读快照；判据 =
+   * parentRunId + 成员名匹配且 isSubagentRunning——与 getRunningCounts 同源缓存，
    * 无缓存条目 = 本进程未跟踪到运行中子代理，返回 false，不触发扫描不拉取）。
+   * 成员名载体：Subagent.slug（派发时 description ?? agent 生成的标签）或 agent
+   * 类型名；不按 stepIndex 匹配——记录 stepIndex 只在首次创建写入，跨 step revive
+   * 续跑时仍是旧 stepIndex，按 stepIndex 会漏检 revive 成员。
    */
-  hasRunningWorkflowMemberAtStep(sessionId: string, runId: string, stepIndex: number): boolean {
+  hasRunningWorkflowMember(sessionId: string, runId: string, name: string): boolean {
     const cache = this.recordEntriesCaches.get(sessionId)
     if (!cache) return false
     for (const r of cache.subagents.values()) {
-      if (r.parentRunId === runId && r.stepIndex === stepIndex && isSubagentRunning(r)) return true
+      if (r.parentRunId === runId && (r.slug === name || r.agent === name) && isSubagentRunning(r)) return true
     }
     return false
   }

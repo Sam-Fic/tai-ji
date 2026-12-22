@@ -16,7 +16,7 @@
  *   reason=...` 与 `[subagent-control] engine closed channelId=... code=... signal=...
  *   reason=...`（infra/subagent-control/control-server.ts）。
  * - workflow-next run 事实源：`<dataDir>/ext-sessions/<sid>/workflow/runs/<runId>.jsonl`
- *   run log 事件流 + `session.workflowNextList` / `session.workflowNextEvents` RPC。
+ *   run log 事件流 + `session.workflowNextList` RPC。
  * - composer skill 浮层候选行：CommandPopover.vue `.pop-item`（portal 到 body，00-overview §6.4），
  *   skill 项 displayName = 裸名（command-popover-skill-candidates.ts:68，`/skill:` 前缀已去）。
  *   触发 = 行中空白后 `/`（非换行空白 + `/`，空 query 合法——dom-core skill-trigger.test.ts 锁定语义）。

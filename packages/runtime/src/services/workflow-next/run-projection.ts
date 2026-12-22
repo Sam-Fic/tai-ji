@@ -5,15 +5,18 @@
  * 写权威），不自建第二套 fold：事件应用（applyEvent / replayRun）与视图派生（deriveRunView）
  * 全部复用 `@zhushanwen/subagent-core/workflow` barrel 同一实现（设计 §11「runtime 行」红线）。
  *
- * 「拉为主」读侧收敛（P0-2：内存 Map 只是加速缓存，磁盘 run log 才是真相）：
- * - `listViews` 每次调用先经 `io.listRunIds` 列磁盘 run 目录，对内存分区缺失的磁盘 runId
- *   逐个 `replayRunCold` 冷读补入（单 run 损坏/读取失败 warn 跳过，不拖垮整表）。因此推送
- *   丢失、applyEvent 异常作废内存态、外部进程写入的 run，下一次拉列表必从磁盘恢复。
- * - `viewOf` 对内存缺失的 runId 同步冷读兜底（io.readEvents 与 replayRun 均同步），冷读仍
- *   不可得才返回 undefined。非法 runId（含 wf2- 旧格式）恒不读盘、恒 undefined。
+ * 「拉为主」读侧收敛（P1-1：内存 Map 只是加速缓存，磁盘 run log 才是真相）：
+ * - `listViews` 每次调用先经 `io.listRunIds` 列磁盘 runId，并对每个磁盘 runId stat 一次
+ *   run log size（`io.statSize`）：凡「内存分区无此 run」或「当前 size 与上次重放记录不一致」
+ *   即调 `replayRunCold` 全量冷读覆盖内存态（单 run 损坏/读取失败 warn 保留旧态或跳过，不拖垮
+ *   整表）。`replayRunCold` 先 stat size 再 readEvents——若读期间文件继续追加，记录的 size ≤
+ *   已读字节数，下一次 listViews 的 stat 必再次不一致而补冷读，绝不把未读增量误判为已同步。
+ * - 因此推送完全丢失、已缓存 run 的后续事件帧丢失、applyEvent 异常作废内存态、外部进程写入，
+ *   下一次拉列表都必按磁盘文件 size 水位收敛（正常增量推送后 size 未同步也只多一次幂等冷读）。
  *
  * 事件帧增量策略（丢帧按 seq 补读的事件驱动实现，非轮询非定时——ADR-0190/ADR-0122）：
- * - `seq === 已知 seq+1` → barrel applyEvent 增量应用；
+ * - `seq === 已知 seq+1` → barrel applyEvent 增量应用（保留上次记录的 logSize，下次拉列表
+ *   stat 不一致时冷读一次对齐磁盘字节水位）；
  * - `seq <= 已知 seq` → 迟到/重复帧，seq 单调判据幂等丢弃（返回 true = 已覆盖）；
  * - `seq > 已知 seq+1`（丢帧缺口）或该 run 无内存态 → `replayRunCold` 全量冷读重放；冷读后
  *   磁盘水位 ≥ 帧 seq 才算覆盖（返回 true），否则保留重放态丢弃该帧并返回 false（warn 留痕），
@@ -30,19 +33,22 @@
  * - settledReplayable：已落定步骤（done/failed）必有内联 result 或 spill 严格读回成功
  *   （readSpillEnvelope 含常规文件 / sha256 / JSON / 信封校验，与引擎 collectReplayEnvelopes 同口径）；
  * - frontierReleased：frontier（interrupted / running）中 kind='agent' 步骤无仍在运行的子代理
- *   （注入 `frontierStepActive` 查 runtime 子代理投影的 isSubagentRunning 事实——对应扩展
- *   areFrontierStepsReleased「前代子代理仍 running 则未释放」，按 (runId, stepIndex) 匹配避免
- *   按名字误绑历史成员；interrupted run 的子代理已停 → 不误禁正常续跑）。effect frontier 无
- *   子代理记录，按本地已释放处理；查询抛错按未释放 fail-closed。
+ *   （注入 `frontierMemberActive` 查 runtime 子代理投影的 isSubagentRunning 事实，按
+ *   (runId, step.name) 匹配——对应扩展成员名 `opts.description ?? opts.agent`；不按 stepIndex
+ *   匹配：子代理记录的 stepIndex 只在首次创建写入，跨 step revive 后仍是旧 stepIndex）。effect
+ *   frontier 无子代理记录，按本地已释放处理；查询抛错按未释放 fail-closed。
  * - modelAvailable：frontier 生效候选模型（run.modelOverride ?? step.model，与引擎
  *   resume-facts 同口径）经注入 `isModelAvailable`（组合根接 configService 目录+凭据判定）
  *   全部可用；查询抛错按不可用处理。
  *
- * ops 非活跃门控（用户拍板）：非活跃/归档会话 run 不能操作——`isSessionActive(sessionId)`
- * 为 false 时视图 `ops` 四项 `allowed` 全置 false（其余字段不动），runtime control.action
- * 侧同时硬拒非活跃（双保险，无乐观回显）。
+ * ops 非活跃与 ownerIsSelf 门控：
+ * - 非活跃/归档会话（`isSessionActive(sessionId)` false，或探针异常 fail-closed）run 的 `ops`
+ *   四项 `allowed` 全置 false（其余字段不动），runtime control.action 侧同时硬拒非活跃。
+ * - `ownerIsSelf` 仅当 `ownerLiveness === 'alive'` 且 `run.owner.pid` 等于目标会话在线 pi
+ *   子进程 pid（`getSessionPid`）时传 true；拿不到 pid 或 pid 不同（别的 pi 进程持有的活 run）
+ *   一律传 false——防止跨进程活 owner 误放 stop / discard / setModel 按钮（fail-closed）。
  */
-import { readdirSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 
 import { getDataDir } from '@taiji/shared/paths'
 import type { ModelSelection, WorkflowRunOps, WorkflowRunView } from '@taiji/shared/workflow-next'
@@ -75,6 +81,8 @@ export interface WorkflowNextProjectionIo { // oe-exempt:20261222:framework:投�
   listRunIds(sessionId: string): string[]
   /** 单 run 事件流全量冷读（缺失/损坏由实现抛 RunLogStoreError）。 */
   readEvents(sessionId: string, runId: string): readonly WorkflowRunEvent[]
+  /** run log 当前字节 size（文件不在场/不可 stat 返回 undefined；缺省实现时 listViews 只对内存缺失冷读）。 */
+  statSize?(sessionId: string, runId: string): number | undefined
 }
 
 /** owner 活性探针缝（缺省 = barrel isOwnerAlive 真实探测；测试注入确定性三态）。 */
@@ -90,8 +98,10 @@ export interface WorkflowNextProjectionDeps { // oe-exempt:20261222:framework:�
   ownerLiveness?: OwnerLivenessProbe
   /** 会话是否活跃（pi client 在线）；false 时视图 ops 四项 allowed 全 false。缺省恒 true（兼容旧测试）。 */
   isSessionActive?(sessionId: string): boolean
-  /** 指定 frontier 步骤是否仍有运行中子代理（runtime 子代理投影事实）；查询异常由投影 fail-closed。 */
-  frontierStepActive?(sessionId: string, runId: string, stepIndex: number): boolean
+  /** 目标会话在线 pi 子进程 pid（ownerIsSelf 判定用）；缺省/返回 undefined → ownerIsSelf 恒 false（fail-closed）。 */
+  getSessionPid?(sessionId: string): number | undefined
+  /** 指定 frontier 成员名（step.name）是否仍有运行中子代理（runtime 子代理投影事实）；查询异常由投影 fail-closed。 */
+  frontierMemberActive?(sessionId: string, runId: string, name: string): boolean
   /** 模型在当前目录/凭据下是否可用（组合根注入 configService 查询）；缺省恒 true（测试兼容）。 */
   isModelAvailable?(model: ModelSelection): boolean
 }
@@ -121,13 +131,24 @@ export function defaultWorkflowNextProjectionIo(dataDir?: string): WorkflowNextP
   return {
     listRunIds: (sessionId) => listRunIdsFromDisk(sessionId, base),
     readEvents: (sessionId, runId) => readRunLogEvents(workflowRunLogPath(sessionId, runId, base)),
+    statSize: (sessionId, runId) => {
+      try {
+        return statSync(workflowRunLogPath(sessionId, runId, base)).size
+      } catch (err) {
+        if (!isEnoent(err)) {
+          logger.warn('[workflow-next-projection] stat run log size failed', { sessionId, runId, error: toErrorMessage(err) })
+        }
+        return undefined
+      }
+    },
   }
 }
 
-/** 单 run 投影条目：重放实体 + 原始事件流（视图派生 createdAt / usageTotal 的事件事实源）。 */
+/** 单 run 投影条目：重放实体 + 原始事件流（视图派生 createdAt / usageTotal 的事件事实源）+ 上次重放同步的 run log size。 */
 interface ProjectedRun { // oe-exempt:20261222:framework:投影内部 per-run 状态形状（单实现常态）
   run: WorkflowRun
   events: WorkflowRunEvent[]
+  logSize?: number
 }
 
 /** per-session 投影。策略详见类头注释。 */
@@ -137,7 +158,8 @@ export class WorkflowNextProjection {
   private readonly io: WorkflowNextProjectionIo
   private readonly ownerLiveness: OwnerLivenessProbe
   private readonly isSessionActive: (sessionId: string) => boolean
-  private readonly frontierStepActive: (sessionId: string, runId: string, stepIndex: number) => boolean
+  private readonly getSessionPid: ((sessionId: string) => number | undefined) | undefined
+  private readonly frontierMemberActive: (sessionId: string, runId: string, name: string) => boolean
   private readonly isModelAvailable: (model: ModelSelection) => boolean
 
   constructor(deps: WorkflowNextProjectionDeps = {}) {
@@ -145,7 +167,8 @@ export class WorkflowNextProjection {
     this.io = deps.io ?? defaultWorkflowNextProjectionIo(this.dataDir)
     this.ownerLiveness = deps.ownerLiveness ?? isOwnerAlive
     this.isSessionActive = deps.isSessionActive ?? (() => true)
-    this.frontierStepActive = deps.frontierStepActive ?? (() => false)
+    this.getSessionPid = deps.getSessionPid
+    this.frontierMemberActive = deps.frontierMemberActive ?? (() => false)
     this.isModelAvailable = deps.isModelAvailable ?? (() => true)
   }
 
@@ -174,12 +197,17 @@ export class WorkflowNextProjection {
     if (event.seq <= current.run.seq) return true // 迟到/重复帧：seq 单调判据幂等覆盖
     try {
       const next = applyEvent(current.run, event)
-      runs.set(runId, { run: next, events: [...current.events, event] })
+      // 保留重放时的 logSize：推送帧不一定等于磁盘最新尾部，下次 listViews stat 比对触发一次幂等冷读对齐。
+      runs.set(runId, {
+        run: next,
+        events: [...current.events, event],
+        ...(current.logSize !== undefined ? { logSize: current.logSize } : {}),
+      })
       return true
     } catch (err) {
-      // 不变量违反的异常流：作废内存态（下次 listViews/viewOf 访问冷读收敛），warn 留痕。
+      // 不变量违反的异常流：作废内存态（下次 listViews 访问按磁盘冷读收敛），warn 留痕。
       runs.delete(runId)
-      logger.warn('[workflow-next-projection] apply failed — in-memory state dropped, next list/view cold-reads run log', {
+      logger.warn('[workflow-next-projection] apply failed — in-memory state dropped, next list cold-reads run log', {
         runId,
         seq: event.seq,
         sessionId,
@@ -189,41 +217,25 @@ export class WorkflowNextProjection {
     }
   }
 
-  /** 全分区冷读重建（清分区后逐 run 独立冷读；单 run 失败 warn 跳过不拖垮整表）。 */
-  rebuildCold(sessionId: string): void {
-    const runs = this.partitionOf(sessionId)
-    runs.clear()
-    for (const runId of this.listDiskRunIds(sessionId)) {
-      this.replayRunCold(sessionId, runId)
-    }
-  }
-
   /**
-   * run 视图列表（session.workflowNextList 数据源）：每次先列磁盘 runId，把内存分区缺失
-   * 的磁盘 runId 逐个冷读补入（推送丢失 / 内存态被作废后的「拉为主」收敛点），再由重放
-   * 实体 + 事件流派生视图（非活跃会话 ops 四项 allowed 全 false）。
-   * 输出按 createdAt 升序（同 ts 按 runId 稳定序）。
+   * run 视图列表（session.workflowNextList 数据源）：每次先列磁盘 runId 并逐 run stat size，
+   * 对「内存缺失」或「size 与上次同步记录不同」的 run 全量冷读覆盖（推送丢失 / 已缓存 run
+   * 磁盘追加 / 内存态被作废后的「拉为主」收敛点），再由重放实体 + 事件流派生视图（非活跃
+   * 会话 ops 四项 allowed 全 false）。输出按 createdAt 升序（同 ts 按 runId 稳定序）。
    */
   listViews(sessionId: string): WorkflowRunView[] {
     const runs = this.partitionOf(sessionId)
     for (const runId of this.listDiskRunIds(sessionId)) {
-      if (!runs.has(runId)) this.replayRunCold(sessionId, runId)
+      const current = runs.get(runId)
+      const logSize = this.logSizeOf(sessionId, runId)
+      if (current === undefined || logSize !== current.logSize) {
+        this.replayRunCold(sessionId, runId)
+      }
     }
     const active = this.sessionActive(sessionId)
     const views = [...runs.values()].map((state) => this.deriveView(sessionId, state, active))
     views.sort((a, b) => (a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : (a.runId < b.runId ? -1 : 1)))
     return views
-  }
-
-  /** 单 run 视图（内存缺失时同步冷读兜底；run 不在磁盘 / 非法 runId 返回 undefined；非活跃 ops 全 false）。 */
-  viewOf(sessionId: string, runId: string): WorkflowRunView | undefined {
-    if (!isWorkflowRunId(runId)) return undefined
-    let state = this.sessions.get(sessionId)?.get(runId)
-    if (state === undefined) {
-      this.replayRunCold(sessionId, runId)
-      state = this.sessions.get(sessionId)?.get(runId)
-    }
-    return state === undefined ? undefined : this.deriveView(sessionId, state, this.sessionActive(sessionId))
   }
 
   /** 会话销毁清理（组合根 setOnSessionDestroyed 增量挂载；幂等）。 */
@@ -256,10 +268,23 @@ export class WorkflowNextProjection {
     }
   }
 
-  /** 单 run 冷读重放（目录 diff 补缺 / 缺口 / viewOf 兜底共用；单 run 失败独立 warn 不影响其他 run）。 */
+  /** run log size 读取（IO 缝未实现或抛错返回 undefined，warn 留痕，不阻塞读路径）。 */
+  private logSizeOf(sessionId: string, runId: string): number | undefined {
+    if (this.io.statSize === undefined) return undefined
+    try {
+      return this.io.statSize(sessionId, runId)
+    } catch (err) {
+      logger.warn('[workflow-next-projection] statSize failed', { sessionId, runId, error: toErrorMessage(err) })
+      return undefined
+    }
+  }
+
+  /** 单 run 冷读重放（listViews 水位收敛 / applyEvent 缺口补读共用；先 stat 后 read，重放后覆盖内存分区）。 */
   private replayRunCold(sessionId: string, runId: string): void {
     if (!isWorkflowRunId(runId)) return
     const runs = this.partitionOf(sessionId)
+    // 先 stat 再 read：读期间文件若继续追加，记录 size 只会偏小（下次 listViews 再补一次幂等冷读），不会虚高漏读。
+    const logSize = this.logSizeOf(sessionId, runId)
     let events: readonly WorkflowRunEvent[]
     try {
       events = this.io.readEvents(sessionId, runId)
@@ -279,7 +304,11 @@ export class WorkflowNextProjection {
     }
     try {
       const run = replayRun([...events])
-      runs.set(runId, { run, events: [...events] })
+      runs.set(runId, {
+        run,
+        events: [...events],
+        ...(logSize !== undefined ? { logSize } : {}),
+      })
     } catch (err) {
       // 损坏流（I2 首帧缺失/seq 断档等）：不产内存态；warn 留痕（fail-visible）。
       logger.warn('[workflow-next-projection] replay failed — run skipped in projection', {
@@ -302,7 +331,21 @@ export class WorkflowNextProjection {
     }
   }
 
-  /** 视图派生（barrel deriveRunView 单源 + 本地可续事实 + 非活跃 ops 门控）。 */
+  /** 目标会话在线 pi pid 探针（未注入/异常 fail-closed 返回 undefined）。 */
+  private sessionPidOf(sessionId: string): number | undefined {
+    if (this.getSessionPid === undefined) return undefined
+    try {
+      return this.getSessionPid(sessionId)
+    } catch (err) {
+      logger.warn('[workflow-next-projection] getSessionPid probe failed — ownerIsSelf=false (fail-closed)', {
+        sessionId,
+        error: toErrorMessage(err),
+      })
+      return undefined
+    }
+  }
+
+  /** 视图派生（barrel deriveRunView 单源 + 本地可续事实 + 非活跃与 ownerIsSelf 门控）。 */
   private deriveView(sessionId: string, state: ProjectedRun, active: boolean): WorkflowRunView {
     const ownerLiveness = state.run.owner === undefined ? undefined : this.ownerLiveness(state.run.owner)
     const facts = this.collectResumabilityFacts(sessionId, state.run, ownerLiveness)
@@ -311,12 +354,20 @@ export class WorkflowNextProjection {
       ...(ownerLiveness !== undefined ? { ownerLiveness } : {}),
       ...facts,
     })
+    const sessionPid = ownerLiveness === 'alive' ? this.sessionPidOf(sessionId) : undefined
+    const ownerIsSelf =
+      ownerLiveness === 'alive'
+      && state.run.owner !== undefined
+      && sessionPid !== undefined
+      && state.run.owner.pid === sessionPid
     const view = deriveRunView({
       run: state.run,
       events: state.events,
       ownerLiveness,
-      ownerIsSelf: true,
+      ownerIsSelf,
       resumability,
+      artifactsDir: workflowRunSpillDir(sessionId, this.dataDir),
+      runLogPath: workflowRunLogPath(sessionId, state.run.runId, this.dataDir),
     })
     if (!active) {
       view.ops = closedOps(view.ops)
@@ -366,7 +417,7 @@ export class WorkflowNextProjection {
     for (const step of frontier) {
       if (step.kind !== 'agent') continue
       try {
-        if (this.frontierStepActive(sessionId, run.runId, step.stepIndex)) {
+        if (this.frontierMemberActive(sessionId, run.runId, step.name)) {
           frontierReleased = false
           break
         }

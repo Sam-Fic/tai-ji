@@ -1598,48 +1598,32 @@ async function main(): Promise<void> {
   // core_host_not_configured）；ops 非活跃门控 = pm.getClient(sessionId) !== undefined。
   {
     const dataDir = getDataDir()
-    // control 等待回执期间的会话终止通知（主动删除/销毁 + 非预期退出两路事件汇聚，零定时器；
-    // 按订阅返回 unsubscribe，不泄漏 setOnSessionDestroyed 无退订槽）。
-    const controlExitListeners = new Map<string, Set<() => void>>()
-    const notifyControlExit = (sessionId: string): void => {
-      const set = controlExitListeners.get(sessionId)
-      if (set === undefined) return
-      for (const listener of [...set]) listener()
-    }
-    // runtime 进程生命周期与 pm 一致（同 pm 内既有订阅，无需退订）。
-    pm.onSessionExit((sessionId) => notifyControlExit(sessionId))
     const workflowNextProjection = new WorkflowNextProjection({
       dataDir,
-      isSessionActive: (sessionId) => pm.getClient(sessionId) !== undefined,
-      frontierStepActive: (sessionId, runId, stepIndex) => sessionService.hasRunningWorkflowMemberAtStep(sessionId, runId, stepIndex),
+      isSessionActive: (sessionId) => {
+        const client = pm.getClient(sessionId)
+        return client !== undefined && !client.exited
+      },
+      getSessionPid: (sessionId) => {
+        const client = pm.getClient(sessionId)
+        return client !== undefined && !client.exited ? (client.pid ?? undefined) : undefined
+      },
+      frontierMemberActive: (sessionId, runId, name) => sessionService.hasRunningWorkflowMember(sessionId, runId, name),
       isModelAvailable: (model) =>
         isModelInRegistry(configService, model.provider, model.modelId) &&
         providerHasCredential(configService, model.provider),
     })
     setWorkflowNextServices({
       projection: workflowNextProjection,
-      queries: new WorkflowNextQueries({ projection: workflowNextProjection, dataDir }),
+      queries: new WorkflowNextQueries({ projection: workflowNextProjection }),
       control: new WorkflowNextControl({
         getClient: (sessionId) => pm.getClient(sessionId),
         dataDir,
-        onSessionExit: (sessionId, listener) => {
-          let set = controlExitListeners.get(sessionId)
-          if (set === undefined) {
-            set = new Set()
-            controlExitListeners.set(sessionId, set)
-          }
-          set.add(listener)
-          return () => {
-            set.delete(listener)
-            if (set.size === 0) controlExitListeners.delete(sessionId)
-          }
-        },
       }),
       publish: (sessionId, message) => messageBus.publish(sessionId, message),
     })
     sessionService.setOnSessionDestroyed((summary) => {
       workflowNextProjection.dropSession(summary.id)
-      notifyControlExit(summary.id)
     })
   }
 

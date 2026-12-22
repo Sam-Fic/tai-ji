@@ -151,6 +151,9 @@ function createSlotProxy(slot: DeliveryPortSlot): DeliveryPortHandle {
       const handle = live();
       return handle ? handle.onCollectArrival(cb) : () => {};
     },
+    notifyPendingUnregistered() {
+      live()?.notifyPendingUnregistered();
+    },
   };
 }
 
@@ -178,6 +181,8 @@ interface CollectFace {
   consume(): CollectedEntry[];
   collectRelease(): void;
   onCollectArrival(cb: () => void): () => void;
+  /** 唤醒等待器复评（pending 注销已落盘但无投递边沿的场景）；不改集合态。 */
+  notifyPendingUnregistered(): void;
   /** 清空挂起行为的三个集合；返回清空前的在途量（dispose 不变量 warn 的判定与数据）。 */
   dispose(): { waiting: number; suspended: number };
 }
@@ -364,6 +369,7 @@ function createCollectFace(deps: CollectFaceDeps): CollectFace {
     consume,
     collectRelease,
     onCollectArrival,
+    notifyPendingUnregistered: fireCollectArrival,
     dispose,
   };
 }
@@ -656,6 +662,7 @@ function createPortInstance(host: DeliveryPortHost): DeliveryPortInstance {
     consume: collectFace.consume,
     collectRelease: collectFace.collectRelease,
     onCollectArrival: collectFace.onCollectArrival,
+    notifyPendingUnregistered: collectFace.notifyPendingUnregistered,
   };
   return { handle, rewire };
 }

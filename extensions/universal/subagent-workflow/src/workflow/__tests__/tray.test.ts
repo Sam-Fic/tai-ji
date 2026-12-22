@@ -4,7 +4,7 @@
 //   ①使用者（宿主 widget 区视角）——行内操作按钮完全由 view.ops.*.allowed 驱动：
 //     stop/resume 沿用既有薄命令 id（taiji.workflowAbort / taiji.workflowResume），
 //     discard/setModel 引用 G5-4 冻结新 id（taiji.workflowDiscard / taiji.workflowSetModel）；
-//     按钮声明形状（danger/confirm/args.runId 标量）；行点击 hostAction 开 overlay；
+//     按钮声明形状（danger/confirm/args.{sessionId,runId}）；行点击 hostAction 开 overlay；
 //   ②构建者——buildWorkflowNextTrayContent 纯函数（真 extension-protocol 树构造，
 //     仅 setWidgetDual 推送点 mock）；生命周期挂点注入 fake deps 推送真实投影；
 //   ③观察者——段结构（双段 tab-bar 纯 list-tree）；i18n 新键在册（zh/en 双侧）。
@@ -44,7 +44,9 @@ function makeView(over: Partial<WorkflowRunView> = {}): WorkflowRunView {
 		runId: RUN_ID,
 		mainSessionId: "root-sess",
 		workflowName: "review-loop",
-		spec: { scriptSource: "x", args: {}, workspace: "/tmp/ws" },
+		spec: { args: {}, workspace: "/tmp/ws" },
+		artifactsDir: "/tmp/ws/artifacts",
+		runLogPath: "/tmp/ws/workflow/runs/run.jsonl",
 		status: "running",
 		owner: { pid: 1 },
 		ownerAlive: true,
@@ -108,16 +110,17 @@ describe("rowActionsOf：按钮集 = view.ops.*.allowed", () => {
 	it("running 行：stop(danger+confirm, taiji.workflowAbort) + discard(danger+confirm, taiji.workflowDiscard) + setModel(taiji.workflowSetModel)；resume.allowed=false 无 resume", () => {
 		const actions = rowActionsOf(makeView(), TRAY_TEST_LOCALE);
 		expect(actions.map((a) => a.commandId)).toEqual(["taiji.workflowAbort", "taiji.workflowDiscard", "taiji.workflowSetModel"]);
-		expect(actions[0]).toMatchObject({ id: `stop-${RUN_ID}`, label: "中止", kind: "danger", args: { runId: RUN_ID }, confirm: "确认中止？" });
+		const rowArgs = { sessionId: "root-sess", runId: RUN_ID };
+		expect(actions[0]).toMatchObject({ id: `stop-${RUN_ID}`, label: "中止", kind: "danger", args: rowArgs, confirm: "确认中止？" });
 		expect(actions[1]).toMatchObject({
 			id: `discard-${RUN_ID}`,
 			label: "放弃",
 			kind: "danger",
 			commandId: "taiji.workflowDiscard",
-			args: { runId: RUN_ID },
+			args: rowArgs,
 			confirm: "确认放弃？运行将终态取消，不可续跑",
 		});
-		expect(actions[2]).toMatchObject({ id: `setmodel-${RUN_ID}`, label: "改模型", commandId: "taiji.workflowSetModel", args: { runId: RUN_ID } });
+		expect(actions[2]).toMatchObject({ id: `setmodel-${RUN_ID}`, label: "改模型", commandId: "taiji.workflowSetModel", args: rowArgs });
 	});
 
 	it("interrupted 行：resume(taiji.workflowResume) + discard + setModel；stop.allowed=false 无 stop", () => {
@@ -134,6 +137,7 @@ describe("rowActionsOf：按钮集 = view.ops.*.allowed", () => {
 		const actions = rowActionsOf(view, TRAY_TEST_LOCALE);
 		expect(actions.map((a) => a.commandId)).toEqual(["taiji.workflowDiscard", "taiji.workflowResume", "taiji.workflowSetModel"]);
 		expect(actions.some((a) => a.commandId === "taiji.workflowAbort")).toBe(false);
+		expect(actions[1]).toMatchObject({ commandId: "taiji.workflowResume", args: { sessionId: "root-sess", runId: RUN_ID } });
 	});
 
 	it("terminal 行（ops 全 false）→ 零按钮", () => {
@@ -281,7 +285,7 @@ describe("attachWorkflowNextTrayLifecycle", () => {
 				throw new Error("[workflow-next] engine not assembled yet");
 			},
 			getMainSessionId: () => "root-sess",
-			resolveModel: () => ({ model: undefined }),
+			resolveModel: () => ({ model: undefined, tierTrail: undefined }),
 		};
 		const { api, handlers } = fakePi();
 		attachWorkflowNextTrayLifecycle(api, deps);
@@ -297,7 +301,7 @@ describe("attachWorkflowNextTrayLifecycle", () => {
 		const deps: WorkflowNextDomainDeps = {
 			getService: () => ({ list }) as unknown as WorkflowService,
 			getMainSessionId: () => "root-sess",
-			resolveModel: () => ({ model: undefined }),
+			resolveModel: () => ({ model: undefined, tierTrail: undefined }),
 		};
 		const { api, handlers } = fakePi();
 		attachWorkflowNextTrayLifecycle(api, deps);

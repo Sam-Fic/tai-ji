@@ -381,18 +381,6 @@ export function workflowNextList(sessionId: string): Promise<ServerMessageMap['s
 }
 
 /**
- * workflow 域重做（next）单 run 事件流拉取（B5/G5-3）：冷读 run log 原样回（无截断——D10/I9），
- * 消费端按 seq 单调去重后重放；现行 renderer 推送帧失效后重拉 workflowNextList（服务端投影
- * 磁盘 diff 收敛），本接口保留给需要原始事件流的消费方。
- * 错误双臂：结构化领域回执（invalid_params / not_found / corrupt_run_log）与 RPC 通道
- * error envelope（暂时性 fs 失败，renderer 给重试），renderer 侧归一（同族先例
- * session.workflowNextEvents）。
- */
-export function workflowNextEvents(sessionId: string, runId: string): Promise<ServerMessageMap['session.workflowNextEvents']> {
-  return command('session.workflowNextEvents', { sessionId, runId })
-}
-
-/**
  * subagent 生命周期/定向消息操作（经扩展 /subagents 命令，不经 LLM）。
  * 对称 workflowAction，reply session.subagentActionDone。
  * 字段按 action 取用：cancel 用 subagentId，message 用 subagentId+text，start 用 slug+task。

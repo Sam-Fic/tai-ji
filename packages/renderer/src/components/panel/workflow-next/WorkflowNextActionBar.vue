@@ -163,6 +163,7 @@ async function toggleModelSelect(): Promise<void> {
     const flat: Array<{ key: string; label: string; model: ModelSelection }> = []
     for (const provider of providers) {
       for (const model of provider.models) {
+        if (model.enabled === false) continue
         flat.push({
           key: `${provider.id}/${model.id}`,
           label: `${provider.name} / ${model.name ?? model.id}`,
@@ -177,10 +178,13 @@ async function toggleModelSelect(): Promise<void> {
   }
 }
 
-/** Select 选中（v-model 到达）→ 下标映射回 ModelSelection 派发 setModel。 */
+/** Select 选中（v-model 到达）→ 下标映射回 ModelSelection 派发 setModel；选中后复位空值使重选同一项可再触发。 */
 watch(selectedModelIndex, (value) => {
   if (value === '') return
   const option = modelOptions.value[Number(value)]
-  if (option) void dispatch('setModel', option.model)
+  if (option) {
+    selectedModelIndex.value = ''
+    void dispatch('setModel', option.model)
+  }
 })
 </script>

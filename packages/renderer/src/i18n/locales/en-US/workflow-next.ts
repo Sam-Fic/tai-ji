@@ -75,7 +75,7 @@ export default {
     /** Run result section label */
     resultLabel: 'Result',
     /** Result spill pointer copy */
-    resultSpillNote: 'Result spilled losslessly to: {ref}',
+    resultSpillNote: 'Result spilled losslessly; result file is at {ref}',
     /** Tray set-model dual-select popover */
     setModelDialog: {
       title: 'Switch model and thinking level',

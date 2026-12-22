@@ -220,7 +220,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { Check, ChevronDown, Loader2 } from '@lucide/vue'
@@ -272,6 +272,18 @@ const currentModel = computed<ModelSelection | undefined>(
 const draftProvider = ref(currentModel.value?.provider ?? '')
 const draftModelId = ref(currentModel.value?.modelId ?? '')
 const draftLevel = ref(currentModel.value?.thinkingLevel ?? '')
+// 冷启动打开时 store 分区可能尚未拉到 run：首次拿到 currentModel 且用户未改草稿时回填一次，
+// 之后后台 refresh 不覆盖草稿；用户一旦手动改选即永久锁定草稿不被自动回填。
+let userTouchedDraft = false
+let hasHydratedDraft = false
+
+watch(currentModel, (m) => {
+  if (!m || userTouchedDraft || hasHydratedDraft) return
+  draftProvider.value = m.provider
+  draftModelId.value = m.modelId
+  draftLevel.value = m.thinkingLevel ?? ''
+  hasHydratedDraft = true
+}, { immediate: true })
 const openMenu = ref<'model' | 'level' | null>(null)
 const searchQuery = ref('')
 const levelWarn = ref<string | null>(null)
@@ -389,6 +401,7 @@ function toggleMenu(menu: 'model' | 'level'): void {
 
 function selectModel(opt: ModelOption): void {
   if (pending.value) return
+  userTouchedDraft = true
   levelWarn.value = null
   if (draftLevel.value !== '' && !opt.thinkingLevels.includes(draftLevel.value)) {
     const previousLabel = levelPlainLabel(draftLevel.value)
@@ -403,6 +416,7 @@ function selectModel(opt: ModelOption): void {
 function selectLevel(level: string): void {
   if (pending.value) return
   if (level !== '' && !isLevelSupported(level)) return
+  userTouchedDraft = true
   draftLevel.value = level
   levelWarn.value = null
   openMenu.value = null
@@ -479,6 +493,7 @@ useEventListener(window, 'resize', updatePosition)
 useEventListener(window, 'scroll', updatePosition, { capture: true })
 
 onMounted(() => {
+  void workflowNextStore.refresh(props.sessionId).catch(() => {})
   updatePosition()
   cardRef.value?.focus()
 })

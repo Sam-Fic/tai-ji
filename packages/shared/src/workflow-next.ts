@@ -185,9 +185,14 @@ export type WorkflowResumability =
 export interface WorkflowRunView { // oe-exempt:20261221:framework:B1 跨层契约类型（单实现常态）
   runId: string
   mainSessionId: string
-  /** 派生：解析 spec.scriptSource 的 @pi-meta，解析失败回落 runId。 */
+  /** 派生：由持久化实体的 spec.scriptSource 解析 @pi-meta，解析失败回落 runId（view 不携带 scriptSource）。 */
   workflowName: string
-  spec: WorkflowRunSpec
+  /** 对外视图 spec 剥离 scriptSource（脚本源码正文只留在持久化实体与 resume 内部，避免工具/RPC 全量下发膨胀上下文）。 */
+  spec: Omit<WorkflowRunSpec, 'scriptSource'>
+  /** spill 文件所在目录绝对路径（resultSpill.ref 为相对本目录的纯基名）。 */
+  artifactsDir: string
+  /** run log 绝对路径（终局诊断与手动定位入口）。 */
+  runLogPath: string
   status: RunStatus
   owner?: ExecutionOwner
   /** 派生：owner 活性展示三态（无 owner 时按无主处理，由投影给出）。 */

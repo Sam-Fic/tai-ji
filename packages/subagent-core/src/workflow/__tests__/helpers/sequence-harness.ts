@@ -181,7 +181,7 @@ export class SequenceEnv {
   }
 
   async dispose(): Promise<void> {
-    for (const engine of this.engines.splice(0)) await engine.dispose();
+    for (const engine of this.engines.splice(0)) await engine.interruptRunningRuns(this.session, "shutdown");
     rmSync(this.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   }
 }

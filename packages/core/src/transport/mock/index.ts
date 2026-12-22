@@ -920,12 +920,6 @@ const sessionImpl = {
     return { sessionId, runs: [] }
   },
 
-  /** Mock 单 run 事件流拉取（B5/G5-3）：mock 无 run log，恒空事件数组（错误臂归 runtime 真路径） */
-  async workflowNextEvents(sessionId: string, runId: string): Promise<ServerMessageMap['session.workflowNextEvents']> {
-    await sleep(TIMING.ack)
-    return { sessionId, runId, events: [] }
-  },
-
   /** Mock subagent 生命周期/定向消息操作（对称 workflowAction，stub resolve 即可） */
   async subagentAction(
     _sessionId: string,

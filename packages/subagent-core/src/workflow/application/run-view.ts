@@ -54,6 +54,10 @@ export interface RunViewInput { // oe-exempt:20261221:framework:B4 视图派生�
   ownerIsSelf: boolean;
   resumability: ResumabilityResult;
   pricing?: ModelPricingLookup;
+  /** spill 目录绝对路径（由持有 dataDir 的调用方用 workflowRunSpillDir 推导后传入）。 */
+  artifactsDir: string;
+  /** run log 绝对路径（由调用方用 workflowRunLogPath 推导后传入）。 */
+  runLogPath: string;
 }
 
 function deriveStepView(step: WorkflowRun["steps"][number], pricing: ModelPricingLookup | undefined): WorkflowStepView {
@@ -96,7 +100,13 @@ export function deriveRunView(input: RunViewInput): WorkflowRunView {
     runId: run.runId,
     mainSessionId: run.mainSessionId,
     workflowName: deriveWorkflowName(run.spec.scriptSource, run.runId),
-    spec: run.spec,
+    spec: {
+      args: run.spec.args,
+      workspace: run.spec.workspace,
+      ...(run.spec.initialModel !== undefined ? { initialModel: run.spec.initialModel } : {}),
+    },
+    artifactsDir: input.artifactsDir,
+    runLogPath: input.runLogPath,
     status: run.status,
     ...(run.owner !== undefined ? { owner: run.owner } : {}),
     ownerAlive,

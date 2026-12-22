@@ -7,7 +7,7 @@
  * - 帧失效 → 重取（C-data-04）：帧不直写数据，数据只随 workflowNextList reply 到达
  * - 在途合并 + trailing 补拉：帧密集到达合并为一次在途 + settle 后补拉一轮
  * - 拉取失败：loadError 留痕 + 旧分区数据保留
- * - runAction：冻结动词透传 + 成功后重取
+ * - runAction：冻结动词透传 + 成功/失败均重取（失败时原错不被重取错误覆盖）
  * - 会话删除 cleanup：分区清空 + updateFor 僵尸写拦截
  * - clearSession 显式清理入口（btw 线终结路径）
  *
@@ -184,17 +184,33 @@ describe('workflow-next store：控制面 runAction', () => {
     expect(api.session.workflowNextList).toHaveBeenCalledTimes(3)
   })
 
-  it('派发失败：原错 reject（调用方呈现），不写分区', async () => {
+  it('派发失败：仍触发一次 refresh 重取，原 error 原样 reject 给调用方', async () => {
     const view = makeRunView({ runId: 'run-a' })
     api.session.workflowNextList.mockResolvedValue({ runs: [view] })
-    api.session.workflowAction.mockRejectedValue(new Error('run_already_running'))
+    const actionError = new Error('run_already_running')
+    api.session.workflowAction.mockRejectedValue(actionError)
     const store = useWorkflowNextStore()
     await store.refresh('s1')
 
-    await expect(store.runAction('s1', 'discard', 'run-a')).rejects.toThrow('run_already_running')
-    // 失败不触发重取（重取只挂在成功路径）
-    expect(api.session.workflowNextList).toHaveBeenCalledTimes(1)
+    await expect(store.runAction('s1', 'discard', 'run-a')).rejects.toBe(actionError)
+    // 首拉 + 失败后 finally 重取各一次；重取成功不改 loadError
+    expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+    expect(api.session.workflowNextList).toHaveBeenLastCalledWith('s1')
     expect(store.loadErrorOf('s1').value).toBeNull()
+  })
+
+  it('派发失败且失败后的 refresh 也失败：原 sendWorkflowNextAction 错误不被覆盖', async () => {
+    const view = makeRunView({ runId: 'run-a' })
+    api.session.workflowNextList.mockResolvedValueOnce({ runs: [view] })
+    const actionError = new Error('lock_held: owner alive')
+    api.session.workflowAction.mockRejectedValue(actionError)
+    const store = useWorkflowNextStore()
+    await store.refresh('s1')
+    api.session.workflowNextList.mockRejectedValueOnce(new Error('workflowNextList offline'))
+
+    await expect(store.runAction('s1', 'discard', 'run-a')).rejects.toBe(actionError)
+    expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+    expect(store.loadErrorOf('s1').value).toBe('workflowNextList offline')
   })
 })
 

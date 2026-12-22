@@ -238,57 +238,27 @@ function stateLabel(state: CheckOutcome["state"]): string {
 // ── 主流程 ──
 const badKey = unknownKey(Object.keys(args));
 if (badKey !== null) {
-  const waitReport: WaitReport = {
-    conclusion: "未知参数「" + badKey + "」——等待未启动。合法参数：" + [...VALID_ARG_KEYS].join("、") + "。修正参数后重新发起。",
-    findings: [],
-    verified: [],
-    notCovered: ["轮询与条件判定全部未执行"],
-  };
-  return waitReport;
+  throw new Error("未知参数「" + badKey + "」——等待未启动。合法参数：" + [...VALID_ARG_KEYS].join("、") + "。修正参数后重新发起。");
 }
 
 const targetLabel = typeof args.targetLabel === "string" && args.targetLabel.trim() !== "" ? args.targetLabel.trim() : "";
 if (targetLabel === "") {
-  const waitReport: WaitReport = {
-    conclusion: "参数 targetLabel 缺失（等待目标的一句中文描述，进结论文案）——等待未启动。补上后重新发起。",
-    findings: [],
-    verified: [],
-    notCovered: ["轮询与条件判定全部未执行"],
-  };
-  return waitReport;
+  throw new Error("参数 targetLabel 缺失（等待目标的一句中文描述，进结论文案）——等待未启动。补上后重新发起。");
 }
 
 const checksParsed = parseChecks(args.checks);
 if (!checksParsed.ok) {
-  const waitReport: WaitReport = {
-    conclusion: "checks 参数非法——等待未启动。" + checksParsed.error,
-    findings: [],
-    verified: [],
-    notCovered: ["轮询与条件判定全部未执行"],
-  };
-  return waitReport;
+  throw new Error("checks 参数非法——等待未启动。" + checksParsed.error);
 }
 const checks = checksParsed.checks;
 
 const pollParsed = parseNumberArg(args.pollSeconds, "pollSeconds", 5, 900);
 if (!pollParsed.ok) {
-  const waitReport: WaitReport = {
-    conclusion: pollParsed.error + "——等待未启动。修正后重新发起。",
-    findings: [],
-    verified: [],
-    notCovered: ["轮询与条件判定全部未执行"],
-  };
-  return waitReport;
+  throw new Error(pollParsed.error + "——等待未启动。修正后重新发起。");
 }
 const roundsParsed = parseNumberArg(args.maxRounds, "maxRounds", 1, 96);
 if (!roundsParsed.ok) {
-  const waitReport: WaitReport = {
-    conclusion: roundsParsed.error + "——等待未启动。修正后重新发起。",
-    findings: [],
-    verified: [],
-    notCovered: ["轮询与条件判定全部未执行"],
-  };
-  return waitReport;
+  throw new Error(roundsParsed.error + "——等待未启动。修正后重新发起。");
 }
 const POLL_SECONDS = pollParsed.value;
 const MAX_ROUNDS = roundsParsed.value;

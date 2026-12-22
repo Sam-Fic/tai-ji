@@ -19,18 +19,27 @@
 /* eslint-disable taste/no-unsafe-cast -- 测试 mock 构造（pending-notifications.test.ts:15 同款）：最小 mock ExtensionAPI/ExtensionContext 无法逐字段满足真实接口，cast 真值由测试断言兜底（mock 被被测代码真实调用，行为不符即红） */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	_resetDeliveryPortForTest,
+	bindDeliveryPort,
+	type DeliveryPortHost,
+} from "@zhushanwen/pi-delivery-port";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import pendingNotificationsExtension from "../index";
 import { computeCollectWaitKeys, countActiveFromEntries, resolveCollectRootIds } from "../state";
 
-// ── delivery-port 全模块 mock（vi.mock 工厂提升，经 vi.hoisted 共享引用） ──
+// ── delivery-port 模块 mock：默认只接管 getDeliveryPort 槽访问器，保留真实实现
+//    供「真实 port + 真实 listener」集成用例直接 bindDeliveryPort 驱动。 ──
 
 const portMocks = vi.hoisted(() => ({
 	getDeliveryPort: vi.fn<() => unknown>(),
 }));
 
-vi.mock("@zhushanwen/pi-delivery-port", () => portMocks);
+vi.mock("@zhushanwen/pi-delivery-port", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@zhushanwen/pi-delivery-port")>();
+	return { ...actual, getDeliveryPort: portMocks.getDeliveryPort };
+});
 
 // ── Mock 工具（与 pending-notifications.test.ts 同款手法） ──────────────
 
@@ -55,6 +64,7 @@ interface MockPort { // oe-exempt:20261016:test:测试 mock 类型单实现为�
 	metrics: ReturnType<typeof vi.fn>;
 	flush: ReturnType<typeof vi.fn>;
 	dispose: ReturnType<typeof vi.fn>;
+	notifyPendingUnregistered: ReturnType<typeof vi.fn>;
 }
 
 interface MockSetup { // oe-exempt:20261016:test:测试 mock 类型单实现为测试基建常态（pending-notifications.test.ts 存量同款类型未登记为历史遗留）
@@ -77,6 +87,7 @@ function createMockPort(): MockPort {
 		metrics: vi.fn(() => ({ settleRejected: 0, recoveryReplays: 0 })),
 		flush: vi.fn(),
 		dispose: vi.fn(),
+		notifyPendingUnregistered: vi.fn(),
 	};
 }
 
@@ -788,6 +799,165 @@ describe("collect_results tool", () => {
 
 		expect(res.content[0].text).toContain("w-1");
 		expect(res.content[0].text).toContain("result body");
+	});
+
+	it("唤醒回调复评只收 unregistered-no-entry：in-push-pipeline / unknown 不进 collected，已在 collected 的 id 不重复推", async () => {
+		setup.entries.push(makeRegisterEntry("w-a"), makeRegisterEntry("w-b"), makeRegisterEntry("w-c"));
+		setup.port.collectArm
+			.mockReturnValueOnce([
+				{ id: "w-a", state: "waiting" },
+				{ id: "w-b", state: "waiting" },
+			])
+			.mockReturnValueOnce([
+				{ id: "w-a", state: "unregistered-no-entry", entry: { outcome: "aborted" } },
+				{ id: "w-b", state: "in-push-pipeline" },
+				{ id: "w-c", state: "unknown" },
+			]);
+		const controller = new AbortController();
+
+		const promise = runCollect(setup, { ids: ["w-a", "w-b"] }, controller.signal);
+		const arrivalCb = setup.port.onCollectArrival.mock.calls[0][0] as () => void;
+		// consume 已返回 w-a（如合批展开重叠），复评快照又报 w-a 第四态 → 不得重复推
+		setup.port.consume.mockReturnValueOnce([{ id: "w-a", content: "already-arrived" }]);
+
+		arrivalCb();
+		expect(setup.port.collectArm).toHaveBeenLastCalledWith(["w-b"]);
+		controller.abort();
+		const res = await promise;
+
+		expect(res.details.collected).toEqual([{ id: "w-a", type: "workflow", content: "already-arrived" }]);
+		expect(res.details.collected.map((c) => c.id)).not.toContain("w-c");
+	});
+
+	it("注销 listener 落盘失败（stale context）时不唤醒 collect，也不抛错", () => {
+		setup.entries.push(makeRegisterEntry("w-fail"));
+		setup.appendEntryMock.mockImplementationOnce(() => {
+			throw new Error("stale context");
+		});
+
+		expect(() => setup.handlers.pendingUnregister!({ id: "w-fail", reason: "interrupted" })).not.toThrow();
+		expect(setup.port.notifyPendingUnregistered).not.toHaveBeenCalled();
+		expect(setup.entries.some((e) => e.customType === "pending:unregister")).toBe(false);
+	});
+});
+
+// ────────────────────────────────────────────────────
+// 真实 delivery port + 真实 pending-notifications listener 集成（注销唤醒顺序契约）
+// ────────────────────────────────────────────────────
+
+describe("collect_results 注销唤醒集成（真实 port + 真实 listener）", () => {
+	function dataRecord(value: unknown): Record<string, unknown> {
+		return typeof value === "object" && value !== null ? { ...(value as Record<string, unknown>) } : {};
+	}
+
+	function setupRealPort() {
+		_resetDeliveryPortForTest();
+		const setup = createMockSetup();
+		pendingNotificationsExtension(setup.pi);
+		fireSessionStart(setup, "sess-current");
+		const sent: string[] = [];
+		const host: DeliveryPortHost = {
+			appendEntry: (customType, data) => {
+				// 与 pi.appendEntry 同栈同步入账同一 entries 数组（listener 与 port 读同一事实源）
+				setup.entries.push({ customType, data: dataRecord(data) });
+			},
+			readSessionEntries: () => setup.entries,
+			sessionId: () => "sess-current",
+			sendMessage: (message) => {
+				sent.push(message.content);
+			},
+			onMessageEnd: () => () => {},
+			onAgentSettled: () => () => {},
+			onSessionBeforeCompact: () => () => {},
+			onSessionCompact: () => () => {},
+			onSessionCompactFailed: () => () => {},
+			logger: { warn: () => {}, debug: () => {} },
+		};
+		const port = bindDeliveryPort(host);
+		portMocks.getDeliveryPort.mockReturnValue(port);
+		return { setup, port, sent };
+	}
+
+	function deliverBatch(port: ReturnType<typeof bindDeliveryPort>, id: string, keys: string[], content: string) {
+		return port.deliver(
+			{
+				id,
+				payload: {
+					kind: "custom",
+					customType: "managed-session-notify",
+					content,
+					display: true,
+					details: { notifyId: id, reason: "completed", fulfills: keys.length, label: "managed" },
+				},
+			},
+			{ collectKey: keys },
+		);
+	}
+
+	afterEach(() => {
+		_resetDeliveryPortForTest();
+		portMocks.getDeliveryPort.mockReset();
+	});
+
+	it("进入等待后 interrupted 注销落盘 → 立即按第四态结清返回（outcome 非空、stillOpen 为空）", async () => {
+		const { setup, port } = setupRealPort();
+		setup.handlers.pendingRegister!({ id: "run-stop", type: "workflow", name: "wf-stop" });
+
+		let settled = false;
+		const promise = runCollect(setup, { ids: ["run-stop"] }).then((res) => {
+			settled = true;
+			return res;
+		});
+		await Promise.resolve();
+		expect(settled).toBe(false); // 确认已进入等待态
+
+		setup.handlers.pendingUnregister!({ id: "run-stop", reason: "interrupted" });
+		const res = await promise; // 无 abort、无投递到达，纯注销事件即返回
+
+		expect(res.details.collected).toHaveLength(1);
+		expect(res.details.collected[0]?.id).toBe("run-stop");
+		expect(res.details.collected[0]?.type).toBe("workflow");
+		expect(res.details.collected[0]?.outcome).toBeTruthy();
+		expect(res.details.stillOpen).toEqual([]);
+		// 再 arm 一次不应残留等待集（collectRelease 已清）：同键二次 collect 直接快照返回
+		const second = await runCollect(setup, { ids: ["run-stop"] });
+		expect(second.details.collected[0]?.outcome).toBeTruthy();
+		expect(port.collectArm(["run-stop"])[0]?.state).toBe("unregistered-no-entry");
+	});
+
+	it("混合场景：A 注销无投递、B 正常投递到达，全收齐后返回；collectRelease 后无残留等待键且后续投递不被截留", async () => {
+		const { setup, port, sent } = setupRealPort();
+		setup.handlers.pendingRegister!({ id: "run-a", type: "workflow", name: "wf-a" });
+		setup.handlers.pendingRegister!({ id: "run-b", type: "workflow", name: "wf-b" });
+
+		let settled = false;
+		const promise = runCollect(setup, { ids: ["run-a", "run-b"] }).then((res) => {
+			settled = true;
+			return res;
+		});
+		await Promise.resolve();
+
+		// A 先注销：唤醒复评只结清 A，B 未结清 → 工具不提前返回
+		setup.handlers.pendingUnregister!({ id: "run-a", reason: "interrupted" });
+		await Promise.resolve();
+		expect(settled).toBe(false);
+
+		// B 走正常投递：命中剩余等待集挂起 → 唤醒 consume 收 B（合批展开不丢 A 已收状态）
+		expect(deliverBatch(port, "ntf-b", ["run-b"], "B result payload").kind).toBe("accepted");
+		const res = await promise;
+
+		expect(res.details.stillOpen).toEqual([]);
+		expect(res.details.collected.map((c) => c.id).sort()).toEqual(["run-a", "run-b"]);
+		const aEntry = res.details.collected.find((c) => c.id === "run-a");
+		const bEntry = res.details.collected.find((c) => c.id === "run-b");
+		expect(aEntry?.outcome).toBeTruthy();
+		expect(bEntry?.content).toBe("B result payload");
+		expect(sent).toHaveLength(0); // B 已被 collect 收取，未走 push 注入
+
+		// 后续对同键的投递不再被残留等待集挂起（直接经 push 通道 sendMessage 出站）
+		setup.handlers.pendingRegister!({ id: "run-b", type: "workflow", name: "wf-b2", resumed: true });
+		expect(deliverBatch(port, "ntf-b-later", ["run-b"], "later push").kind).toBe("accepted");
+		expect(sent).toEqual(["later push"]);
 	});
 });
 

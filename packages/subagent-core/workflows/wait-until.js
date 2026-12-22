@@ -6,12 +6,17 @@ notFor: 需要语义判断的等待（模型判定场景请派 subagent），观
 phases: ['确认起点状态', '按间隔轮询，等待条件全部满足', '终态复核并汇总结果']
 parameters:
   type: object
+  required: [targetLabel, checks]
   properties:
     targetLabel:
       type: string
       description: 等待目标的一句中文描述（进结论文案与进度表标题；必填）
     checks:
-      type: string
+      anyOf:
+        - type: string
+        - type: array
+          items:
+            type: object
       description: 检查条件的 JSON 数组（字符串或对象数组均可）。每项 = type 原语名 + 必填参数：git-ancestor 需 branch 与 target（可选 gitDir，分支头已并入目标 ref 或分支已随收尾删除均算满足）；dir-absent / dir-present / file-absent / file-present 需 path；file-contains 需 path 与 text（text 为单行固定子串）
     pollSeconds:
       type: integer
@@ -304,54 +309,24 @@ function stateLabel(state) {
 // ── 主流程 ──
 const badKey = unknownKey(Object.keys(args));
 if (badKey !== null) {
-    const waitReport = {
-        conclusion: "未知参数「" + badKey + "」——等待未启动。合法参数：" + [...VALID_ARG_KEYS].join("、") + "。修正参数后重新发起。",
-        findings: [],
-        verified: [],
-        notCovered: ["轮询与条件判定全部未执行"],
-    };
-    return waitReport;
+    throw new Error("未知参数「" + badKey + "」——等待未启动。合法参数：" + [...VALID_ARG_KEYS].join("、") + "。修正参数后重新发起。");
 }
 const targetLabel = typeof args.targetLabel === "string" && args.targetLabel.trim() !== "" ? args.targetLabel.trim() : "";
 if (targetLabel === "") {
-    const waitReport = {
-        conclusion: "参数 targetLabel 缺失（等待目标的一句中文描述，进结论文案）——等待未启动。补上后重新发起。",
-        findings: [],
-        verified: [],
-        notCovered: ["轮询与条件判定全部未执行"],
-    };
-    return waitReport;
+    throw new Error("参数 targetLabel 缺失（等待目标的一句中文描述，进结论文案）——等待未启动。补上后重新发起。");
 }
 const checksParsed = parseChecks(args.checks);
 if (!checksParsed.ok) {
-    const waitReport = {
-        conclusion: "checks 参数非法——等待未启动。" + checksParsed.error,
-        findings: [],
-        verified: [],
-        notCovered: ["轮询与条件判定全部未执行"],
-    };
-    return waitReport;
+    throw new Error("checks 参数非法——等待未启动。" + checksParsed.error);
 }
 const checks = checksParsed.checks;
 const pollParsed = parseNumberArg(args.pollSeconds, "pollSeconds", 5, 900);
 if (!pollParsed.ok) {
-    const waitReport = {
-        conclusion: pollParsed.error + "——等待未启动。修正后重新发起。",
-        findings: [],
-        verified: [],
-        notCovered: ["轮询与条件判定全部未执行"],
-    };
-    return waitReport;
+    throw new Error(pollParsed.error + "——等待未启动。修正后重新发起。");
 }
 const roundsParsed = parseNumberArg(args.maxRounds, "maxRounds", 1, 96);
 if (!roundsParsed.ok) {
-    const waitReport = {
-        conclusion: roundsParsed.error + "——等待未启动。修正后重新发起。",
-        findings: [],
-        verified: [],
-        notCovered: ["轮询与条件判定全部未执行"],
-    };
-    return waitReport;
+    throw new Error(roundsParsed.error + "——等待未启动。修正后重新发起。");
 }
 const POLL_SECONDS = pollParsed.value;
 const MAX_ROUNDS = roundsParsed.value;

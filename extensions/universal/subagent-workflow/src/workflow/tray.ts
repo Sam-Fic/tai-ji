@@ -70,6 +70,7 @@ function rowPresentationOf(view: WorkflowRunView): {
 
 /** 行内操作按钮（完全由 view.ops.*.allowed 驱动；键序 = ops 契约序）。 */
 export function rowActionsOf(view: WorkflowRunView, locale: UiLocale): ActionBarItem[] {
+	const rowArgs = { sessionId: view.mainSessionId, runId: view.runId };
 	const actions: ActionBarItem[] = [];
 	if (view.ops.stop.allowed) {
 		actions.push({
@@ -77,7 +78,7 @@ export function rowActionsOf(view: WorkflowRunView, locale: UiLocale): ActionBar
 			label: t("tray.action.abort", undefined, locale),
 			kind: "danger",
 			commandId: WORKFLOW_NEXT_STOP_COMMAND_ID,
-			args: { runId: view.runId },
+			args: rowArgs,
 			confirm: t("tray.action.abortConfirm", undefined, locale),
 		});
 	}
@@ -87,7 +88,7 @@ export function rowActionsOf(view: WorkflowRunView, locale: UiLocale): ActionBar
 			label: t("tray.workflow.action.discard", undefined, locale),
 			kind: "danger",
 			commandId: WORKFLOW_NEXT_DISCARD_COMMAND_ID,
-			args: { runId: view.runId },
+			args: rowArgs,
 			confirm: t("tray.workflow.action.discardConfirm", undefined, locale),
 		});
 	}
@@ -96,7 +97,7 @@ export function rowActionsOf(view: WorkflowRunView, locale: UiLocale): ActionBar
 			id: `resume-${view.runId}`,
 			label: t("tray.action.resume", undefined, locale),
 			commandId: WORKFLOW_NEXT_RESUME_COMMAND_ID,
-			args: { runId: view.runId },
+			args: rowArgs,
 		});
 	}
 	if (view.ops.setModel.allowed) {
@@ -104,7 +105,7 @@ export function rowActionsOf(view: WorkflowRunView, locale: UiLocale): ActionBar
 			id: `setmodel-${view.runId}`,
 			label: t("tray.workflow.action.setModel", undefined, locale),
 			commandId: WORKFLOW_NEXT_SET_MODEL_COMMAND_ID,
-			args: { runId: view.runId },
+			args: rowArgs,
 		});
 	}
 	return actions;

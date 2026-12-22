@@ -62,6 +62,43 @@ describe("findRunningMembers（resume 前置核实）", () => {
     expect(running).toEqual(["running-member"]);
   });
 
+  it("step 0 创建的在跑成员（record.stepIndex=0）在 step 5 同名 frontier 查询中判未释放；成员释放后不再返回", async () => {
+    const h = makeDispatchPendingHarness();
+    const runId = "run-cross-step-frontier";
+    await registerMemberRecord(runId, "reviewer", "sa-reviewer", emptyScanIo);
+    const base = h.record;
+    const memberRecord = {
+      ...base,
+      id: "sa-reviewer",
+      parentRunId: runId,
+      stepIndex: 0,
+      status: "running" as "running" | "idle",
+      stopReason: undefined as (typeof h.record)["stopReason"],
+    };
+    let currentMemory: typeof memberRecord | undefined = memberRecord;
+    (h.deps as { peekMemberMemory: typeof h.deps.peekMemberMemory }).peekMemberMemory = vi.fn(
+      (subagentId: string) => (subagentId === "sa-reviewer" ? currentMemory : undefined),
+    );
+
+    // step 5 frontier 查询传同名 name（findRunningMembers 签名按 names 查，不受记录 stepIndex=0 限制）
+    expect(await h.dispatch.findRunningMembers(runId, ["reviewer"])).toEqual(["reviewer"]);
+
+    // 带停因的 running（回合落定展示态）不算在途
+    memberRecord.stopReason = "completed";
+    expect(await h.dispatch.findRunningMembers(runId, ["reviewer"])).toEqual([]);
+
+    // 释放形态二：status 翻 idle
+    memberRecord.stopReason = undefined;
+    expect(await h.dispatch.findRunningMembers(runId, ["reviewer"])).toEqual(["reviewer"]);
+    memberRecord.status = "idle";
+    expect(await h.dispatch.findRunningMembers(runId, ["reviewer"])).toEqual([]);
+
+    // 释放形态三：记录移出内存（archive）或复用池清空后 fold 无在跑绑定
+    memberRecord.status = "running";
+    currentMemory = undefined;
+    expect(await h.dispatch.findRunningMembers(runId, ["reviewer"])).toEqual([]);
+  });
+
   it("零绑定池（首派 run）→ 恒空数组（零误判，不越权猜测磁盘态）", async () => {
     const h = makeDispatchPendingHarness();
     const running = await h.dispatch.findRunningMembers("run-empty-pool", ["anything"]);

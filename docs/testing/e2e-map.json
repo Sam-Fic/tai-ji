@@ -486,7 +486,7 @@
       "run": "npx playwright test e2e/workflow-disconnect-recovery.spec.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 归宿（reload-closeout-reliability §4 A2）。传输兜底路径回归非水位证明：断连下 publish 正常完成推进水位、重连后 diff 恒空（水位结构性不触发），恢复来自主动拉取兜底——恢复断言 = session.workflowNextList + session.workflowNextEvents 主动拉取 RPC 取回该 run 终态列表与事件（renderer WS 重连主动拉取同款）；无 session.workflowUpdate 帧。GUI 收敛以托盘 workflow widget 呼吸点 tray-widget-pulse 收敛锚定。断连载体 = spec 自备 WS 客户端（与 renderer 同协议范围：auth + subscribe）；不强制 renderer 侧断网（CDP emulateNetworkConditions 在 Electron e2e 未经验证）。与 01/02/03 同 faux/L2.5 裁决与执行前置。scope 含 event-adapter.ts。real 族 spec 发现通道 = playwright.config.ts electron-real project（REAL_TRACK_SPECS testMatch；mock/real 构建产物同 outDir 互斥由 assertRealRendererBundle fail-fast 把守）"
+      "note": "R2 归宿（reload-closeout-reliability §4 A2）。传输兜底路径回归非水位证明：断连下 publish 正常完成推进水位、重连后 diff 恒空（水位结构性不触发），恢复来自主动拉取兜底——恢复断言 = session.workflowNextList 主动拉取 RPC 取回该 run 终态列表 + run log 文件全量读取核对 seq 连续无缺口（renderer WS 重连主动拉取 workflowNextList 同款）；无 session.workflowUpdate 帧。GUI 收敛以托盘 workflow widget 呼吸点 tray-widget-pulse 收敛锚定。断连载体 = spec 自备 WS 客户端（与 renderer 同协议范围：auth + subscribe）；不强制 renderer 侧断网（CDP emulateNetworkConditions 在 Electron e2e 未经验证）。与 01/02/03 同 faux/L2.5 裁决与执行前置。scope 含 event-adapter.ts。real 族 spec 发现通道 = playwright.config.ts electron-real project（REAL_TRACK_SPECS testMatch；mock/real 构建产物同 outDir 互斥由 assertRealRendererBundle fail-fast 把守）"
     },
     {
       "id": "E2E-EQUIV-01",
@@ -7578,6 +7578,7 @@
         "packages/subagent-core/workflows/**",
         "packages/subagent-core/scripts/build-project-workflows.mjs",
         "packages/subagent-core/src/__tests__/project-builtin-workflows.test.ts",
+        "packages/subagent-core/src/__tests__/builtin-workflow-params-node.test.ts",
         "packages/subagent-core/src/workflow/sandbox/static-check.ts",
         "packages/subagent-core/src/shared/meta-parser.ts"
       ],
@@ -7594,11 +7595,15 @@
         {
           "kind": "spec",
           "ref": "packages/subagent-core/src/__tests__/project-builtin-workflows.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/__tests__/builtin-workflow-params-node.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node .githooks/check-workflow-scripts.mjs && pnpm --filter @zhushanwen/subagent-core exec vitest run src/__tests__/project-builtin-workflows.test.ts",
+      "run": "node .githooks/check-workflow-scripts.mjs && pnpm --filter @zhushanwen/subagent-core exec vitest run src/__tests__/project-builtin-workflows.test.ts src/__tests__/builtin-workflow-params-node.test.ts",
       "owner": "workflow-dag-redesign",
       "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（静态契约本体代码单源 = packages/subagent-core/src/workflow/sandbox/static-check.ts 的 checkScriptStatic）",
       "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（内置沙箱脚本产物全量 checkScriptStatic 零违规 + parseResourceMeta 元数据合法 + AsyncFunction 构造通过）；进程内同族门禁 = workflow 域 start 前置 / 回放校验的 checkScriptStatic（红灯用例在 core 包 workflow/__tests__/static-check.test.ts 与 builtin-script-static.test.ts，不经本对账）"
@@ -8523,21 +8528,27 @@
     },
     {
       "id": "E2E-BATCH-16",
-      "summary": "workflow 派发成员事实单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集；idle / record 不可达 / 未命中排除）+ 同名成员 inFlight fail-fast（并行同名 / resume 重派双成因恢复指引）+ MF-6 record id 三出口透传（成功 / 池获取失败早退 / 引擎死亡 swallow）——L1 单测资产登记防漏",
+      "summary": "workflow 派发成员事实与窗口引擎生命周期单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集）+ 同名成员 inFlight fail-fast + MF-6 record id 三出口透传 + run 窗口引擎释放与 resume 懒重建对账——L1 单测资产登记防漏",
       "scope": [
         "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
-        "packages/subagent-core/src/execution/service/member-reuse-pool.ts"
+        "packages/subagent-core/src/execution/service/member-reuse-pool.ts",
+        "packages/subagent-core/src/execution/subagent-service.ts",
+        "packages/subagent-core/src/execution/__tests__/workflow-window-release.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
           "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-member-facts.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-window-release.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts",
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts src/execution/__tests__/workflow-window-release.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。mock 型 harness（workflow-dispatch-pending-harness + registerMemberRecord 注入式 io），零 mkdtemp 零门控——纯单测池资产。触发条件 = workflow-dispatch 派发链 / 成员复用绑定池任一 diff。断言本质 = resume 前置核实只判内存存活态（磁盘 stale-running 不越权猜测）+ inFlight 同名唯一 fail-fast 零 spawn + record.id 随结果透传（运行日志 step 帧 memberSubagentId 数据源）。"

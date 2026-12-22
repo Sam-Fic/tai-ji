@@ -1,6 +1,6 @@
 /**
  * workflow 引擎（B4 G4-1）：start / status / list / stop / discard / resume / setModel
- * + interruptRunningRuns / redeliverSettlement / hasLiveWriter / dispose。
+ * + interruptRunningRuns / redeliverSettlement / hasLiveWriter。
  *
  * 写路径统一收敛到 RunRepository.mutateRun / mutateActor / withColdRunTransaction：
  * - 预检失败零写入（无 runId、无 run log）；start 先落 run.created 再启动 worker；
@@ -392,13 +392,6 @@ export class WorkflowEngine {
     return this.repo.hasLiveWriter(mainSessionId, runId);
   }
 
-  async dispose(): Promise<void> {
-    for (const registered of this.repo.listActors()) {
-      if (!(registered instanceof RunActor)) continue;
-      await this.driverFor(registered).closeAndCleanup();
-    }
-  }
-
   // ── 视图装配与判定 ────────────────────────────────────────────────────────
 
   private async buildView(
@@ -415,6 +408,8 @@ export class WorkflowEngine {
       ...(liveness !== undefined ? { ownerLiveness: liveness } : {}),
       ownerIsSelf,
       resumability,
+      artifactsDir: workflowRunSpillDir(mainSessionId, this.dataDir),
+      runLogPath: workflowRunLogPath(mainSessionId, run.runId, this.dataDir),
       ...(this.pricing !== undefined ? { pricing: this.pricing } : {}),
     };
     return deriveRunView(input);

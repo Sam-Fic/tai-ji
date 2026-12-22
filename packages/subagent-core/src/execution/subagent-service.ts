@@ -981,6 +981,11 @@ export class SubagentService {
     this.workflowDispatch.clearMemberReusePoolForRun(runId);
   }
 
+  /** run 非 running 边沿释放该 run 的 per-window 引擎实例（终止窗口下驻留的后台引擎子进程；后续 resume 按需重建窗口实例）。 */
+  releaseWorkflowRunEngines(runId: string, reason: string): void {
+    void disposeWorkflowWindowEngineState(runId, reason, "workflow run non-running cleanup");
+  }
+
   /**
    * [modeless 波1] message 资格的引擎能力轴检查（conversation 位——与子代理无关）。
    *  本体在 ChatTurns；壳纯转发（subagent-actions-core 消费）。

@@ -1,11 +1,11 @@
 /**
- * WorkflowNextControl 单测（P1-1 结果回执 + 非活跃硬拒 + 断连收终）：
- * 四动词命令串与 `--__req <uuid>` 后缀、扩展原子写回执（tmp+rename）→ resolve `{ ok: true }`；
- * 回执 `{ ok:false }` → reject 带 code Error；prompt reject 原错直抛；断连/进程退出 reject；
- * ENOENT 竞态忽略等下一事件；watcher 建立后即时查重防漏；watcher 关闭与回执文件清理。
+ * WorkflowNextControl 单测（同步回执 + 非活跃硬拒）：
+ * 四动词命令串与 `--__req <uuid>` 后缀、prompt resolve 后同步读回执并即删；
+ * 回执缺失（`workflow_action_reply_missing`）/ 回执畸形（`workflow_action_reply_invalid`）/
+ * `{ ok:false }`（原 code/message）/ prompt reject 原错直抛。
  *
  * 真实临时目录用 `tmpdir()` 下 randomUUID 子目录（自建自删，禁碰真实数据目录；不用 mkdtemp
- * 以免进 fs-pool 门控排除默认单测收集）。零固定 setTimeout 盲睡——全部事件驱动收终。
+ * 以免进 fs-pool 门控排除默认单测收集）。零定时器、零 fs.watch、零盲等。
  */
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { workflowActionReplyPath } from '@zhushanwen/subagent-core/workflow'
 
-import { WorkflowNextControl, WORKFLOW_NEXT_CONTROL_ACTIONS, modelSelectionToRef, type WorkflowNextControlDeps } from '../control.js'
+import { WorkflowNextControl, WORKFLOW_NEXT_CONTROL_ACTIONS, modelSelectionToRef, type WorkflowNextControlAction } from '../control.js'
 import { RUN_ID_A } from './helpers/in-memory-run-store.js'
 
 const SESSION = 'sess-1'
@@ -53,8 +53,8 @@ function splitReqCommand(text: string): [string, string] {
   return [text.slice(0, idx), text.slice(idx + marker.length)]
 }
 
-describe('动词映射 + --__req 回执闭环（真实 fs.watch + tmp+rename 原子写）', () => {
-  it('stop / discard / resume / setModel → 命令串末尾追加 --__req <uuid>，回执 ok:true 后 resolve 并清理回执', async () => {
+describe('动词映射 + 同步回执读取', () => {
+  it('stop / discard / resume / setModel → 命令串末尾追加 --__req <uuid>，回执 ok:true 后 resolve {ok:true} 并即删文件', async () => {
     const dataDir = makeTempDataDir()
     const prompts: string[] = []
     const bodies: string[] = []
@@ -68,7 +68,7 @@ describe('动词映射 + --__req 回执闭环（真实 fs.watch + tmp+rename 原
         return Promise.resolve('handled')
       },
     }
-    const control = new WorkflowNextControl({ getClient: () => client, dataDir })
+    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
     await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
     await expect(control.action(SESSION, 'discard', RUN_ID_A)).resolves.toEqual({ ok: true })
     await expect(control.action(SESSION, 'resume', RUN_ID_A)).resolves.toEqual({ ok: true })
@@ -82,15 +82,29 @@ describe('动词映射 + --__req 回执闭环（真实 fs.watch + tmp+rename 原
       `/workflows model ${RUN_ID_A} p1/m1`,
       `/workflows model ${RUN_ID_A} p1/m1:high`,
     ])
-    expect(new Set(prompts.map((p) => splitReqCommand(p)[1])).size).toBe(5)
+    expect(prompts.every((p) => splitReqCommand(p)[1].length > 0)).toBe(true)
     for (const p of prompts) {
-      const [replyPathCheck] = [workflowActionReplyPath(SESSION, splitReqCommand(p)[1], dataDir)]
-      expect(existsSync(replyPathCheck)).toBe(false)
+      expect(existsSync(workflowActionReplyPath(SESSION, splitReqCommand(p)[1], dataDir))).toBe(false)
     }
     expect(modelSelectionToRef({ provider: 'a b', modelId: 'c' })).toBe('a b/c')
   })
 
-  it('扩展回执 ok:false → reject Error(message) 且带 code，回执文件被清理', async () => {
+  it('prompt resolve 后读回执（不依赖 prompt 期间预写——resolve 前最后一刻落盘也可读到）', async () => {
+    const dataDir = makeTempDataDir()
+    const client = {
+      prompt: (text: string) => {
+        const [, reqId] = splitReqCommand(text)
+        const replyPath = workflowActionReplyPath(SESSION, reqId, dataDir)
+        writeReceiptAtomic(replyPath, { ok: true })
+        return Promise.resolve('handled')
+      },
+    }
+    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
+    expect(existsSync(workflowActionReplyPath(SESSION, REQUEST_ID, dataDir))).toBe(false)
+  })
+
+  it('回执 ok:false → reject Error(message) 且透传原 code，回执文件被清理', async () => {
     const dataDir = makeTempDataDir()
     let writtenPath = ''
     const client = {
@@ -101,194 +115,76 @@ describe('动词映射 + --__req 回执闭环（真实 fs.watch + tmp+rename 原
         return Promise.resolve('handled')
       },
     }
-    const control = new WorkflowNextControl({ getClient: () => client, dataDir })
-    const promise = control.action(SESSION, 'stop', RUN_ID_A)
-    await expect(promise).rejects.toThrow('run already settled')
-    await promise.catch((err: unknown) => {
-      expect((err as { code?: string }).code).toBe('already_terminal')
+    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
+      message: 'run already settled',
+      code: 'already_terminal',
     })
     expect(existsSync(writtenPath)).toBe(false)
   })
+
+  it('prompt resolve 但不写回执文件 → reject code=workflow_action_reply_missing', async () => {
+    const dataDir = makeTempDataDir()
+    const client = { prompt: vi.fn(() => Promise.resolve('handled')) }
+    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    await expect(control.action(SESSION, 'resume', RUN_ID_A)).rejects.toMatchObject({
+      code: 'workflow_action_reply_missing',
+    })
+    expect(client.prompt).toHaveBeenCalledWith(`/workflows resume ${RUN_ID_A} --__req ${REQUEST_ID}`)
+  })
+
+  it('回执非合法 JSON / 形状非法（含 error:null 畸形）→ reject code=workflow_action_reply_invalid 且文件清理', async () => {
+    const dataDir = makeTempDataDir()
+    const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
+    const cases: Array<'raw' | unknown> = [
+      '{broken-json',
+      { nonsense: true },
+      { ok: 'yes' },
+      null,
+      { ok: false },
+      { ok: false, error: null },
+      { ok: false, error: { code: 123, message: 'bad code type' } },
+    ]
+    for (const payload of cases) {
+      writeReceiptAtomic(replyPath, { placeholder: true }) // 先确保目录在
+      if (payload === '{broken-json') writeFileSync(replyPath, payload, 'utf8')
+      else writeFileSync(replyPath, JSON.stringify(payload), 'utf8')
+      const control = new WorkflowNextControl({
+        getClient: () => ({ prompt: () => Promise.resolve('ok') }),
+        dataDir,
+        createRequestId: () => REQUEST_ID,
+      })
+      await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
+        code: 'workflow_action_reply_invalid',
+      })
+      expect(existsSync(replyPath)).toBe(false)
+    }
+  })
 })
 
-describe('watcher / 回执事件顺序与竞态（注入 watchDir 确定性驱动）', () => {
-  it('watcher 建立后立刻同步检查已存在回执（watch 回调一次不发也能收终）并关闭 watcher、不重发命令', async () => {
+describe('错误面（prompt 原错与非活跃硬拒）', () => {
+  it('prompt reject → 原 Error 对象原样抛出（不改写 code/message），尽力清理残留回执文件', async () => {
     const dataDir = makeTempDataDir()
-    const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
-    writeReceiptAtomic(replyPath, { ok: true })
-    const closeSpy = vi.fn()
-    const watchDir = vi.fn(() => ({ close: closeSpy }))
-    const client = { prompt: vi.fn(() => Promise.resolve('handled')) }
-
-    const control = new WorkflowNextControl({
-      getClient: () => client,
-      dataDir,
-      watchDir,
-      createRequestId: () => REQUEST_ID,
-    })
-    await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
-    expect(watchDir).toHaveBeenCalledTimes(1)
-    expect(client.prompt).not.toHaveBeenCalled() // 已收终不再注入命令
-    expect(closeSpy).toHaveBeenCalledTimes(1)
-    expect(existsSync(replyPath)).toBe(false)
-  })
-
-  it('watchDir 建立过程中同步触发目标文件事件：补关晚返回的 watcher 句柄不泄漏、不订阅退出监听', async () => {
-    const dataDir = makeTempDataDir()
-    const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
-    const closeSpy = vi.fn()
-    const clientExitSub = vi.fn()
-    const control = new WorkflowNextControl({
-      getClient: () => ({
-        prompt: () => Promise.resolve('handled'),
-        onExit: (cb) => { clientExitSub(cb); return () => {} },
-      }),
-      dataDir,
-      watchDir: (_dir, listener) => {
-        writeReceiptAtomic(replyPath, { ok: true })
-        listener(`${REQUEST_ID}.json`) // 同步触发（watcher 变量尚未赋回值）
-        return { close: closeSpy }
-      },
-      createRequestId: () => REQUEST_ID,
-    })
-    await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
-    expect(closeSpy).toHaveBeenCalledTimes(1)
-    expect(clientExitSub).not.toHaveBeenCalled()
-    expect(existsSync(replyPath)).toBe(false)
-  })
-
-  it('rename 竞态 ENOENT（先触发不存在文件的 watch 事件）忽略并等下一事件收终', async () => {
-    const dataDir = makeTempDataDir()
-    let fireWatch: ((filename: string | null) => void) | undefined
-    let requestIdSeen = ''
-    const closeSpy = vi.fn()
-    const control = new WorkflowNextControl({
-      getClient: () => ({
-        prompt: (text: string) => {
-          const [, reqId] = splitReqCommand(text)
-          requestIdSeen = reqId
-          const replyPath = workflowActionReplyPath(SESSION, reqId, dataDir)
-          // 第一次触发时文件尚未落盘 → readFileSync ENOENT 不结算不抛。
-          fireWatch?.(`${reqId}.json`)
-          writeReceiptAtomic(replyPath, { ok: true })
-          // tmp 文件名事件过滤忽略；目标文件名事件读成功。
-          fireWatch?.(`${reqId}.json.tmp`)
-          fireWatch?.(`${reqId}.json`)
-          fireWatch?.('other-request.json')
-          return Promise.resolve('handled')
-        },
-      }),
-      dataDir,
-      watchDir: (_dir, listener) => {
-        fireWatch = listener
-        return { close: closeSpy }
-      },
-      createRequestId: () => REQUEST_ID,
-    })
-    await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
-    expect(requestIdSeen).toBe(REQUEST_ID)
-    expect(closeSpy).toHaveBeenCalledTimes(1)
-  })
-
-  it('prompt reject → 立即关 watcher 并抛原 Error 对象（不改写 code/message），清理残留文件', async () => {
-    const dataDir = makeTempDataDir()
-    const origErr = new Error('pi rpc transport broken')
-    const closeSpy = vi.fn()
+    const origErr = Object.assign(new Error('pi rpc transport broken'), { code: 'EPIPE' })
     const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
 
     const control = new WorkflowNextControl({
       getClient: () => ({
         prompt: () => {
-          // prompt 执行期间产生部分残留后 reject：fail 路径一并清理本请求回执与 .tmp。
           writeReceiptAtomic(replyPath, { ok: false, error: { code: 'late', message: 'late' } })
           writeFileSync(`${replyPath}.tmp`, 'partial', 'utf8')
           return Promise.reject(origErr)
         },
       }),
       dataDir,
-      watchDir: () => ({ close: closeSpy }),
       createRequestId: () => REQUEST_ID,
     })
     await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toBe(origErr)
-    expect(closeSpy).toHaveBeenCalledTimes(1)
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({ code: 'EPIPE', message: 'pi rpc transport broken' })
     expect(existsSync(replyPath)).toBe(false)
     expect(existsSync(`${replyPath}.tmp`)).toBe(false)
   })
 
-  it('会话断连/进程退出（client.onExit 或 deps.onSessionExit）→ reject 带 session_exited code 并清理', async () => {
-    const dataDir = makeTempDataDir()
-    for (const source of ['client', 'deps'] as const) {
-      let clientExit: (() => void) | undefined
-      let depsExit: (() => void) | undefined
-      let unsubClient = vi.fn()
-      let unsubDeps = vi.fn()
-      const closeSpy = vi.fn()
-      const extraDeps: Partial<WorkflowNextControlDeps> = source === 'deps'
-        ? {
-            onSessionExit: (_sid, cb) => {
-              depsExit = cb
-              return () => { unsubDeps() }
-            },
-          }
-        : {}
-      const client = {
-        prompt: () => new Promise(() => {}), // 永不 resolve，靠退出事件收终
-        onExit: (cb: () => void) => {
-          clientExit = cb
-          return () => { unsubClient() }
-        },
-      }
-      const control = new WorkflowNextControl({
-        getClient: () => client,
-        dataDir,
-        watchDir: () => ({ close: closeSpy }),
-        createRequestId: () => REQUEST_ID,
-        ...extraDeps,
-      })
-      const pending = control.action(SESSION, 'resume', RUN_ID_A)
-      const assertion = expect(pending).rejects.toMatchObject({ code: 'session_exited' })
-      if (source === 'client') clientExit?.()
-      else depsExit?.()
-      await assertion
-      expect(closeSpy).toHaveBeenCalledTimes(1)
-      expect(unsubClient).toHaveBeenCalledTimes(1)
-      if (source === 'deps') expect(unsubDeps).toHaveBeenCalledTimes(1)
-    }
-  })
-
-  it('回执 JSON 损坏 / 形状非法 → 显式 reject（code=workflow_action_reply_invalid）并关 watcher', async () => {
-    const dataDir = makeTempDataDir()
-    const closeSpy = vi.fn()
-    const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
-    writeReceiptAtomic(replyPath, { nonsense: true })
-    const control = new WorkflowNextControl({
-      getClient: () => ({ prompt: () => Promise.resolve('ok') }),
-      dataDir,
-      watchDir: () => ({ close: closeSpy }),
-      createRequestId: () => REQUEST_ID,
-    })
-    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
-      code: 'workflow_action_reply_invalid',
-    })
-    expect(closeSpy).toHaveBeenCalledTimes(1)
-
-    // 非 JSON 文本（非原子写撕裂形态）同样显式 reject
-    writeFileSync(replyPath, '{broken-json', 'utf8')
-    const closeSpy2 = vi.fn()
-    const control2 = new WorkflowNextControl({
-      getClient: () => ({ prompt: () => Promise.resolve('ok') }),
-      dataDir,
-      watchDir: () => ({ close: closeSpy2 }),
-      createRequestId: () => REQUEST_ID,
-    })
-    await expect(control2.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
-      code: 'workflow_action_reply_invalid',
-    })
-    expect(closeSpy2).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe('错误面（runtime 本地前置硬拒）', () => {
   it('非法 runId 提前拒发：throw 且不触 client', async () => {
     const dataDir = makeTempDataDir()
     const prompt = vi.fn(() => Promise.resolve('ok'))
@@ -309,11 +205,12 @@ describe('错误面（runtime 本地前置硬拒）', () => {
     expect(existsSync(join(dataDir, 'ext-sessions'))).toBe(false)
   })
 
-  it('setModel 缺 model：先于 getClient / mkdir fail-fast', async () => {
+  it('setModel 缺 model：先于 getClient / mkdir fail-fast；未知动词抛 invalid_params', async () => {
     const dataDir = makeTempDataDir()
     const getClient = vi.fn(() => ({ prompt: () => Promise.resolve('ok') }))
     const control = new WorkflowNextControl({ getClient, dataDir })
     await expect(control.action(SESSION, 'setModel', RUN_ID_A)).rejects.toThrow(/model is required/)
+    await expect(control.action(SESSION, 'bogus' as WorkflowNextControlAction, RUN_ID_A)).rejects.toMatchObject({ code: 'invalid_params' })
     expect(getClient).not.toHaveBeenCalled()
     expect(existsSync(join(dataDir, 'ext-sessions'))).toBe(false)
   })

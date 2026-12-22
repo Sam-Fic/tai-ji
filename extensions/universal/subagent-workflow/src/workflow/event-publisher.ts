@@ -10,8 +10,12 @@
  * LOG_REPORT_ACK（丢弃 / 未应用不回成功 ACK）。publisher 只在收到成功 ACK 时确认该批
  * 已送达；收到非成功 ACK / 超时 / 通道失败时保留未确认事件在待发缓冲并 warn（首败 warn、
  * 后续 debug 防刷屏），不原地循环重试、不加定时轮询——由下一次事件发布或 attach 边沿
- * 触发重发；磁盘 run log 仍是权威恢复源，消费方冷读可收敛。
- * 串行化合并：一次推送在途时后续事件入待推缓冲，成功 ACK 后继续逐批推（事件驱动，无 timer）。
+ * 触发重发；磁盘 run log 仍是权威恢复源，消费方拉取冷读可收敛。
+ * 跨 run 不互相饿死：单组未 ACK 时记入本轮失败清单并继续发送后续健康组，整轮结束后
+ * 把失败组按原序回插缓冲队首并退出本轮（同 run 事件顺序保持、不原地循环重试）。
+ * 串行化合并：同世代一次推送在途时后续事件入待推缓冲，成功 ACK 后继续逐批推（事件驱动，无 timer）。
+ * 世代隔离：detach（或换成不同会话 ctx 的 attach）递增 epoch 并清空缓冲；旧世代在途
+ * select 迟到返回后检查 epoch 已失效直接退出，绝不改写新会话的 pending 缓冲。
  * 环境门控：仅 `ctx.mode === "rpc"` 时挂 ctx（其余模式无 runtime 拦截方，marker select
  * 会弹真框）。
  */
@@ -36,20 +40,26 @@ const SELECT_TIMEOUT_MS = 2_000;
 export const WORKFLOW_NEXT_EVENT_DOMAIN = "workflow-next";
 
 let activeCtx: ExtensionContext | null = null;
-let inFlight = false;
+let epoch = 0;
+let flushEpoch: number | null = null;
 let firstFailureLogged = false;
 const pending: RunEventPublisherInput[] = [];
 
-/** session_start 挂 ctx（非 rpc 模式 no-op；新 session = 新 reporting epoch，首败标记重置；有留存待发则补推）。 */
+/** session_start 挂 ctx（非 rpc 模式 no-op；换会话 ctx 视为新世代清旧缓冲；有留存待发则补推）。 */
 export function attachWorkflowNextEventPublisher(ctx: ExtensionContext): void {
   if (ctx.mode !== "rpc") return;
+  if (activeCtx !== null && activeCtx !== ctx) {
+    epoch += 1;
+    pending.length = 0;
+  }
   activeCtx = ctx;
   firstFailureLogged = false;
   if (pending.length > 0) void flush();
 }
 
-/** session_shutdown 摘 ctx 并丢弃待推缓冲（未推事件由消费方冷读收敛）。 */
+/** session_shutdown 摘 ctx、递增世代并丢弃待推缓冲（未推事件由消费方拉取冷读收敛）。 */
 export function detachWorkflowNextEventPublisher(): void {
+  epoch += 1;
   activeCtx = null;
   pending.length = 0;
 }
@@ -72,10 +82,11 @@ export function publishWorkflowNextEvent(input: RunEventPublisherInput): void {
 }
 
 async function flush(): Promise<void> {
-  if (inFlight) return;
-  inFlight = true;
+  const myEpoch = epoch;
+  if (flushEpoch === myEpoch) return;
+  flushEpoch = myEpoch;
   try {
-    while (activeCtx !== null && pending.length > 0) {
+    while (activeCtx !== null && myEpoch === epoch && pending.length > 0) {
       const batch = pending.splice(0, pending.length);
       // 按 runId 分组（单帧覆盖一个 fileKey——协议约束）；同 run 事件保持提交序。
       const byRun = new Map<string, RunEventPublisherInput[]>();
@@ -85,12 +96,13 @@ async function flush(): Promise<void> {
         else group.push(item);
       }
       const groups = [...byRun.entries()];
+      const failedItems: RunEventPublisherInput[] = [];
       for (let i = 0; i < groups.length; i += 1) {
         const entry = groups[i];
         if (entry === undefined) continue;
         const [runId, items] = entry;
-        const ctx = activeCtx;
-        if (ctx === null) return; // detach 后立即停止（缓冲区已随 detach 清空）
+        const ctx: ExtensionContext | null = activeCtx;
+        if (ctx === null || myEpoch !== epoch) return; // detach / 换会话后旧世代立即停（缓冲已归新世代）
         const first = items[0];
         if (first === undefined) continue;
         const payload = JSON.stringify({
@@ -109,23 +121,24 @@ async function flush(): Promise<void> {
           timeout: SELECT_TIMEOUT_MS,
           log: (msg, detail) => logFailure(detail === undefined ? msg : `${msg} ${JSON.stringify(detail)}`),
         });
+        if (myEpoch !== epoch || activeCtx !== ctx) return; // 在途期间已 detach/换 ctx：迟到结果绝不写回 pending
         if (!(result.ok && isLogReportAck(result.value))) {
           logFailure(result.ok ? "no ack (non-ack response)" : `no ack (${result.reason})`);
-          // 仅成功 ACK 才确认送达：失败组及后续未发组按原序保留回缓冲头部；
-          // 不在本循环原地重试（防紧循环重试风暴），交下一事件 / attach 边沿触发 flush。
-          const unsent: RunEventPublisherInput[] = [];
-          for (let j = i; j < groups.length; j += 1) {
-            const rest = groups[j];
-            if (rest !== undefined) unsent.push(...rest[1]);
-          }
-          pending.unshift(...unsent);
-          return;
+          // 仅成功 ACK 才确认送达；未 ACK 组记入本轮失败清单后继续发后续健康组（不互相饿死）。
+          failedItems.push(...items);
+          continue;
         }
         if (result.value === LOG_REPORT_ACK) continue;
       }
+      if (failedItems.length > 0) {
+        // 失败组按原序放回缓冲头部（保持同 run 相对顺序）并结束本轮——不在本循环原地
+        // 重试（防紧循环重试风暴），交下一事件发布 / attach 边沿再触发 flush。
+        pending.unshift(...failedItems);
+        return;
+      }
     }
   } finally {
-    inFlight = false;
+    if (flushEpoch === myEpoch) flushEpoch = null;
   }
 }
 

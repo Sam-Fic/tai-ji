@@ -6,7 +6,7 @@
 // (c3) interrupted setModel 不可用零写；failed / cancelled 终态四操作 already_terminal
 // (c4) deliverSettlement 抛错不炸引擎；redeliverSettlement 幂等键与返回值
 // (c5) pending 注册/注销 reason 全集（completed/failed/cancelled/interrupted）与 resume 重登记
-// (c6) hasLiveWriter 磁盘活/死 owner 全形态；tree 中断注销 pending 无通知；service 薄壳一致
+// (c6) hasLiveWriter 磁盘活/死 owner 全形态；tree 中断注销 pending 无通知
 // (c7) stop 后迟到结算 / worker exit 不写事件；publishEvent seq 严格 +1 且与读回一致
 //
 // 零定时器零 sleep：等待全部经 ports.waitFor / await 操作 promise / flushEventLoop。
@@ -18,8 +18,6 @@ import {
   INTEGRATION_TESTS_SKIP_REASON,
 } from "../../../../../test-guard/integration-gate.ts";
 import { readPidStartTimeSec } from "../../shared/file-lock.ts";
-import { WorkflowOpError } from "../application/errors.ts";
-import { WorkflowService } from "../application/workflow-service.ts";
 import type { AgentDispatchResult } from "../engine/ports.ts";
 import {
   expectOpError,
@@ -237,16 +235,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow 序列矩阵 · 控制面�
   );
 
   it(
-    "(c6) hasLiveWriter 全形态（actor / 磁盘活 owner / 磁盘死 owner / 异会话）；tree 中断注销 pending 无通知；service 薄壳一致",
+    "(c6) hasLiveWriter 全形态（actor / 磁盘活 owner / 磁盘死 owner / 异会话）；tree 中断注销 pending 无通知",
     async () => {
       const env = new SequenceEnv();
       try {
-        const service = new WorkflowService(env.engine);
         const releases = hangHandler(env.ports);
         const run = await env.engine.start({ mainSessionId: env.session, scriptSource: fixtureScript("agent-one-step") });
         await env.ports.waitFor(() => env.ports.agentCalls.length === 1);
         expect(env.engine.hasLiveWriter(env.session, run.runId)).toBe(true);
-        expect(service.hasLiveWriter(env.session, run.runId)).toBe(true);
 
         const foreignPid = 4242;
         const foreignStart = 1_700_000_000;
@@ -266,14 +262,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow 序列矩阵 · 控制面�
         expect(env.engine.hasLiveWriter(env.session, diskId)).toBe(false);
         expect(env.engine.hasLiveWriter("sess-other", run.runId)).toBe(false);
         expect(env.engine.hasLiveWriter(env.session, "wf-not-a-uuid")).toBe(false);
-        let caught: unknown;
-        try {
-          service.hasLiveWriter(env.session, "bad-id");
-        } catch (err) {
-          caught = err;
-        }
-        expect(caught).toBeInstanceOf(WorkflowOpError);
-        expect((caught as WorkflowOpError).code).toBe("invalid_params");
 
         const tree = await env.engine.interruptRunningRuns(env.session, "tree");
         expect(tree).toEqual([run.runId]);

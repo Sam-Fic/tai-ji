@@ -6,6 +6,7 @@ notFor: 纯分支合并不发布、npm 预发布（prerelease skill 线）、非
 phases: ['环境预检', '发起前检查', '初始化与 PR 发现', 'commit 整理判定', '本地验证', 'Dev-Link 清理', 'PR CI 与合并', 'Post-merge CI', '版本校验', 'e2e 圈定', '版本 bump 与发布', 'npm 发布检测', 'Release Notes 撰写', '交付物复核', 'GitCode 镜像同步', '清理 worktree']
 parameters:
   type: object
+  required: [worktree]
   properties:
     worktree:
       type: string
@@ -370,7 +371,7 @@ async function obsCloseExecution(outcome) {
     await obsEmit("execution", null, "end", outcome);
 }
 const OBS_LAYER_SHA256 = "176ef8dfb549fe0d7e783035a9ede755e1d95b973914324958b6d13935244ee3"; // 构建注入：公共观测层安装位源（~/.agents/scripts/workflow-observability.shared.ts）内容 sha256，setup 首步现算比对
-const SKILL_VERSION = "merge-aa27fad0"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
+const SKILL_VERSION = "merge-e2529817"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
 // merge.shared.ts — merge skill 九阶段合并发布流程的单 workflow 公共体（zcode+pi 双平台单源）
 // 本文件由 .agents/workflows/scripts/build-workflows.mjs 拼进两壳生成产物：
 //   zcode = .agents/workflows/merge.dwf.ts；pi = .agents/workflows/merge.js（勿手工维护产物）。
@@ -442,6 +443,14 @@ function tailLines(text, n) {
 // runNode 闭包引用，调用时恒已赋值。node/pnpm/git 写操作统一经绝对路径或 PATH 前缀，
 // 结构性不依赖引擎默认 PATH（pre-commit 钩子子进程需要可用的 node/npx/pnpm）。
 let nodeAbs = "";
+// node 解析候选（按序取首个绝对路径命中）：TAIJI_AGENT_ENGINE_NODE（非空且文件存在，
+// 打包态 Electron 执行器，子进程继承 ELECTRON_RUN_AS_NODE=1）→ PATH → nvm → 常见安装位
+const NODE_PROBES = [
+    'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -f "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
+    "command -v node 2>/dev/null",
+    'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
+    "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
+];
 // cwd 显式给定时不吃全局 wt 残留值（skipSteps 大面积跳步时 wt 可能停留在 feature
 // 目录——相对路径脚本调用必须固定在预期 worktree）
 const runNode = (nodeArgs, opts) => {
@@ -470,8 +479,17 @@ async function readFileViaNode(path) {
 // ── 观测启动（先于全部参数校验——参数校验失败早退的执行也有 execution 边界）──
 phase("环境预检");
 obsCtx = initObservation("merge", "release", null); // skill=所属 skill 名；stage=发布流水线
+// 先解析 nodeAbs 再执行任何 node 调用（含观测 home 探针）
+for (const script of NODE_PROBES) {
+    const r = await runSh("sh", ["-c", script]);
+    const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
+    if (p.startsWith("/")) {
+        nodeAbs = p;
+        break;
+    }
+}
 {
-    const obsHomeRes = await runSh("node", ["-e", "process.stdout.write(require('os').homedir())"]);
+    const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);
     if (obsHomeRes.exitCode === 0 && obsHomeRes.stdout.trim() !== "")
         obsAttachHome(obsHomeRes.stdout.trim());
 }
@@ -555,22 +573,7 @@ if (skipSet.has("init") && prNumber === 0) {
     await failObs("invalid-args", "skipSteps 含 init 时必须显式传 prNumber——init.sh 是 PR 号的发现入口，跳过后后续 step 无从取得");
 }
 const skippedSteps = [];
-// ── 环境预检（step 体系外）：node 绝对路径解析 + main worktree 核对 + 日志目录 ──
-{
-    const probes = [
-        "command -v node 2>/dev/null",
-        'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
-        "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
-    ];
-    for (const script of probes) {
-        const r = await runSh("sh", ["-c", script]);
-        const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
-        if (p.startsWith("/")) {
-            nodeAbs = p;
-            break;
-        }
-    }
-}
+// ── 环境预检（step 体系外）：nodeAbs 已在上游观测装配前解析，此处核对非空 + main worktree 核对 + 日志目录 ──
 if (nodeAbs === "") {
     await failObs("setup-failure", "无法定位 node 可执行文件（command -v / nvm 目录 / 常见安装位均未命中）——本流程的 node 调用经绝对路径执行、git/pnpm 经 PATH 前缀执行。恢复：把 nvm node 暴露到系统级 PATH 后重新发起");
 }

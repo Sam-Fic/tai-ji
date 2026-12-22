@@ -8,7 +8,7 @@
 //   rejectAll → interruptRunningRuns("shutdown") → detach publisher → 解绑（各步围栏）；
 // - 不注册 session_tree 中断（有活 run 的导航由 session_before_tree 门拦截）；
 // - agent_settled → 终局 run 幂等补投（进程内去重窗：受理成功才标记）；
-// - hasWorkflowNextLiveWriter 薄查询；hooks 经 deps 注册进槽并在边沿调度。
+// - lastEngine 基线：session_start 从装配结果播种、非 reload shutdown 清理；hooks 经 deps 注册进槽并在边沿调度。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -74,10 +74,11 @@ import {
   requireMainSessionId,
 } from "../assembly-slot.ts";
 import {
-  hasWorkflowNextLiveWriter,
   setupWorkflowNextLifecycle,
   type WorkflowNextLifecycleDeps,
 } from "../lifecycle.ts";
+import { deleteLastEngineBaseline, getLastEngineBaseline } from "../engine-baseline-state.ts";
+import type { SessionLifecycleResult } from "../../session-lifecycle.ts";
 
 const SID = "06b0d1a2-3c4d-4e5f-8a9b-1c2d3e4f5a6b";
 /** 不存在的 pid（远超 macOS/Linux pid 上限；kill 判死 → dead）。 */
@@ -158,6 +159,7 @@ let tempDir = "";
 
 beforeEach(() => {
   _resetWorkflowNextAssemblyForTest();
+  deleteLastEngineBaseline(SID);
   coreState.service = {
     dispose: vi.fn(),
     invalidatePiBinding: vi.fn(),
@@ -171,6 +173,7 @@ beforeEach(() => {
 
 afterEach(() => {
   _resetWorkflowNextAssemblyForTest();
+  deleteLastEngineBaseline(SID);
   delete process.env.TAIJI_AGENT_DATA_DIR;
   rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   vi.restoreAllMocks();
@@ -368,24 +371,45 @@ describe("终局通知对账（agent_settled / session_start 边沿）", () => {
   });
 });
 
-describe("hooks / hasWorkflowNextLiveWriter 薄查询", () => {
+describe("hooks / lastEngine 基线播种与清理", () => {
   it("deps.hooks 注册进槽；agent_settled 边沿调度表面重推", async () => {
     const scheduleTrayPush = vi.fn();
     const { handlers } = setupHarness({ deps: { assembleSession: async () => undefined, hooks: { scheduleTrayPush } } });
     expect(processSlot().hooks?.scheduleTrayPush).toBe(scheduleTrayPush);
     const { ctx } = makeCtx();
-    await fire(handlers, "agent_settled", {});
+    await fire(handlers, "agent_settled", {}, ctx);
     expect(scheduleTrayPush).toHaveBeenCalled();
   });
 
-  it("装配缺席 → false；在场透传 engine 判定", () => {
-    _resetWorkflowNextAssemblyForTest();
-    expect(hasWorkflowNextLiveWriter(SID, generateWorkflowRunId())).toBe(false);
+  it("session_start 用装配结果 result.sessionId + result.lastEngine 播种基线；reload shutdown 保留，非 reload shutdown 删除", async () => {
+    const { ctx } = makeCtx();
+    const result = {
+      sessionId: SID,
+      lastEngine: "zcode",
+      ctx,
+    } as unknown as SessionLifecycleResult;
+    const assembleSession = vi.fn(async () => result);
+    const { handlers } = setupHarness({ deps: { assembleSession } });
 
-    const engine = makeEngine({ hasLiveWriter: vi.fn(() => true) });
-    processSlot().assembly = { engine: engine as unknown as WorkflowEngine, mainSessionId: SID };
-    const runId = generateWorkflowRunId();
-    expect(hasWorkflowNextLiveWriter(SID, runId)).toBe(true);
-    expect(engine.hasLiveWriter).toHaveBeenCalledWith(SID, runId);
+    await fire(handlers, "session_start", { reason: "start" }, ctx);
+    expect(getLastEngineBaseline(SID)).toBe("zcode");
+
+    await fire(handlers, "session_shutdown", { reason: "reload" }, ctx);
+    expect(getLastEngineBaseline(SID)).toBe("zcode");
+
+    await fire(handlers, "session_shutdown", { reason: "exit" }, ctx);
+    expect(getLastEngineBaseline(SID)).toBeUndefined();
+  });
+
+  it("装配结果 lastEngine 为 undefined 或 result 为 void → 不写入基线", async () => {
+    const { ctx } = makeCtx();
+    const noEngine = { sessionId: SID, ctx } as unknown as SessionLifecycleResult;
+    const { handlers } = setupHarness({ deps: { assembleSession: async () => noEngine } });
+    await fire(handlers, "session_start", { reason: "start" }, ctx);
+    expect(getLastEngineBaseline(SID)).toBeUndefined();
+
+    const { handlers: voidHandlers } = setupHarness({ deps: { assembleSession: async () => undefined } });
+    await fire(voidHandlers, "session_start", { reason: "start" }, ctx);
+    expect(getLastEngineBaseline(SID)).toBeUndefined();
   });
 });

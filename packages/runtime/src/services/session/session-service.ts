@@ -1315,11 +1315,11 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   getRpcClient(sessionId: string): IPiEngine | undefined { return this.pm.getClient(sessionId) }
 
   /**
-   * 指定 workflow frontier 步骤是否仍有运行中子代理（内存子代理派生视图 isSubagentRunning
+   * 指定 workflow frontier 成员名是否仍有运行中子代理（内存子代理派生视图 isSubagentRunning
    * 事实——供 workflow-next 投影 frontierReleased 事实查询；纯内存读，不触发扫描）。
    */
-  hasRunningWorkflowMemberAtStep(sessionId: string, runId: string, stepIndex: number): boolean {
-    return this.records.hasRunningWorkflowMemberAtStep(sessionId, runId, stepIndex)
+  hasRunningWorkflowMember(sessionId: string, runId: string, name: string): boolean {
+    return this.records.hasRunningWorkflowMember(sessionId, runId, name)
   }
 
   getPiEntries(sessionId: string, since?: string): Promise<{ entries: unknown[]; leafId: string | null } | undefined> { return readActivePiEntries(this.pm, sessionId, since) }

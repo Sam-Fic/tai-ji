@@ -13,11 +13,13 @@
  *   模型内）；usage 只迁原始计数（不迁 cost / totalTokens——D11 派生不落盘）。
  * - areFrontierStepsReleased：查询失败按「未释放」fail-closed 返回 false（B5 冻结裁决③，
  *   与旧域先例的「返回空集放行」相反）。
- * - deliverSettlement：平移旧域先例（WORKFLOW_RESULT_CUSTOM_TYPE + id=notifyId
- *   幂等键 + collectKey:[runId] + rejected 单次重提）；outcome 词表在信封 details 处
- *   适配（domain completed/failed/cancelled → 契约 outcome done/failed/cancelled、
- *   reason completed/failed/aborted）。
+ * - deliverSettlement：WORKFLOW_RESULT_CUSTOM_TYPE + id=notifyId 幂等键 +
+ *   collectKey:[runId] + rejected 单次重提；details 严格贴合 workflow-result producer
+ *   schema（含 artifactsDir / runLogPath），content 携带错误原文 / 结果摘要或 spill 文件
+ *   绝对路径，使 collect_results 返回文本即可供模型直接读取结果与诊断位置。
  */
+
+import { join } from "node:path";
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -38,6 +40,8 @@ import {
 } from "@zhushanwen/subagent-core";
 import {
   WorkflowOpError,
+  workflowRunLogPath,
+  workflowRunSpillDir,
   type AgentDispatchInput,
   type AgentDispatchResult,
   type AgentStepOpts,
@@ -217,8 +221,11 @@ export function createWorkflowNextPorts(deps: {
     },
     unregisterPending(id, reason) {
       // 本钩子是 run 终态 / 中断 / shutdown 统一清理边沿（id = runId）：同步释放该 run 的
-      // 成员复用内存缓存（纯内存 Map 删除不抛；resume 时 lookup 会从 run log 自动 fold 重建）。
-      getSubagentService()?.clearWorkflowMemberReusePool(id);
+      // 成员复用内存缓存（纯内存 Map 删除不抛；resume 时 lookup 会从 run log 自动 fold 重建）
+      // 与该 run 的 per-window 驻留引擎实例（后续 resume 按需重建）。
+      const service = getSubagentService();
+      service?.clearWorkflowMemberReusePool(id);
+      service?.releaseWorkflowRunEngines(id, `pending-unregister:${reason}`);
       // 单写者：与 registerPending 对称，本端口只发事件，落盘归 pending-notifications
       // 的 PENDING_UNREGISTER 监听器（id 活跃性判重 + REASON_STATUS_MAP 映射——四词表
       // interrupted/completed/failed/cancelled 已登记，reason 直传）。
@@ -230,33 +237,22 @@ export function createWorkflowNextPorts(deps: {
       return deliverSettlement(input);
     },
     areFrontierStepsReleased: async (input) => {
-      // [B5 冻结裁决③] 与旧域先例（空集放行）相反：service 缺席 / 查询异常按
-      // 「未释放」fail-closed 返回 false——resume 的 frontier 事实查询失败不得放行重派
-      //（重派撞派发链会把断点步打永久 failed；零写入拒绝后，释放完成重发 resume 即可）。
-      //
-      // [P1-5] 只对 kind === "agent" 的 frontier 查子代理表（effect frontier 无子代理直接放行）；
-      // 不再按 name 经复用池猜绑定（step.started 不带 subagentId，旧名绑定会误绑更早 attempt）。
-      // 子代理记录真实字段（SubagentView / SubagentState，非 origin.parentRunId——origin 是字符串
-      // "workflow" | "tool"）：parentRunId 与 stepIndex 均为顶层字段；记录本身无 attempt 字段，
-      // 故按 (parentRunId, stepIndex) 归组后取 startedAt 最大（turnIndex 次之）的记录代表最近一次
-      // attempt（新建 attempt 产生新记录；同记录 revive 续写时其 status 即最新回合态）。
-      // 存活判据 = 域占用谓词 `status === "running" && stopReason === undefined`（带停因的 running
-      // 为已落定展示态，不算在途）。记录缺 stepIndex（存量/tool 来源）不与 frontier 步关联。
-      const agentSteps = input.steps.filter((step) => step.kind === "agent");
-      if (agentSteps.length === 0) return true;
+      // [B5 冻结裁决③] fail-closed：service 缺席 / agent step 名缺失 / 查询异常均返回 false。
+      // 按 frontier agent 步的 name 交 SubagentService.findRunningWorkflowMembers 判定在跑
+      // 成员（成员绑定池 + 记录域存活态由服务侧单源查询）：跨 step revive 复用同成员时
+      // record.stepIndex 仍是首派步号，本地按 stepIndex 过滤会漏检在跑同名成员。
+      const names: string[] = [];
+      for (const step of input.steps) {
+        if (step.kind !== "agent") continue;
+        if (typeof step.name !== "string" || step.name === "") return false;
+        names.push(step.name);
+      }
+      if (names.length === 0) return true;
       const service = getSubagentService();
       if (service === null) return false;
       try {
-        const records = service.queries.collectRecordsByParentRunId(input.runId, Number.MAX_SAFE_INTEGER);
-        for (const step of agentSteps) {
-          const candidates = records
-            .filter((rec) => rec.parentRunId === input.runId && rec.stepIndex === step.stepIndex)
-            .sort((a, b) => (b.startedAt - a.startedAt) || ((b.turnIndex ?? 0) - (a.turnIndex ?? 0)));
-          const latest = candidates[0];
-          if (latest === undefined) continue;
-          if (latest.status === "running" && latest.stopReason === undefined) return false;
-        }
-        return true;
+        const runningIds = await service.findRunningWorkflowMembers(input.runId, names);
+        return runningIds.length === 0;
       } catch (err) {
         logger.warn("[workflow-next] frontier release query failed — treated as NOT released (fail-closed)", {
           runId: input.runId,
@@ -298,6 +294,41 @@ function buildNotifyFirstLine(workflowName: string, outcomeWord: "done" | "faile
   return `Workflow '${workflowName}' finished: ${outcomeWord}`;
 }
 
+/** 结果摘要（内联 result → 原文或紧凑 JSON；spill 外置 → 落盘文件说明；皆无 → undefined）。 */
+function resultSummaryOf(input: SettlementDeliveryInput, artifactsDir: string): string | undefined {
+  if (input.result !== undefined) {
+    if (typeof input.result === "string") return input.result;
+    try {
+      return JSON.stringify(input.result) ?? String(input.result);
+    } catch {
+      return String(input.result);
+    }
+  }
+  if (input.resultSpill !== undefined) {
+    return `Result written to spill file: ${join(artifactsDir, input.resultSpill.ref)}`;
+  }
+  return undefined;
+}
+
+/** 终局通知可读正文：首行保持既有契约，随后按需附错误原文 / 结果摘要 / spill 绝对路径，末尾附 run log 绝对路径。 */
+function buildNotifyContent(
+  input: SettlementDeliveryInput,
+  outcomeWord: "done" | "failed" | "cancelled",
+  artifactsDir: string,
+  runLogPath: string,
+  summary: string | undefined,
+): string {
+  const lines = [buildNotifyFirstLine(input.workflowName, outcomeWord)];
+  if (input.error !== undefined) lines.push(`Error: ${input.error}`);
+  if (input.result !== undefined && summary !== undefined) lines.push(`Result: ${summary}`);
+  if (input.resultSpill !== undefined) {
+    lines.push(`Result file: ${join(artifactsDir, input.resultSpill.ref)}`);
+    lines.push(`Artifacts dir: ${artifactsDir}`);
+  }
+  lines.push(`Run log: ${runLogPath}`);
+  return lines.join("\n");
+}
+
 /** 领域终局 → 通知契约词表（details.outcome / details.reason 两字段的一次性映射点）。 */
 function outcomeWordsOf(outcome: SettlementDeliveryInput["outcome"]): {
   outcomeWord: "done" | "failed" | "cancelled";
@@ -322,23 +353,33 @@ function outcomeWordsOf(outcome: SettlementDeliveryInput["outcome"]): {
 function deliverSettlement(input: SettlementDeliveryInput): boolean {
   const { outcomeWord, reasonWord } = outcomeWordsOf(input.outcome);
   const notifyId = input.notifyId;
+  const envDataDir = process.env.TAIJI_AGENT_DATA_DIR;
+  const dataDir = envDataDir !== undefined && envDataDir !== "" ? envDataDir : undefined;
+  const artifactsDir = workflowRunSpillDir(input.mainSessionId, dataDir);
+  const runLogPath = workflowRunLogPath(input.mainSessionId, input.runId, dataDir);
+  const summary = resultSummaryOf(input, artifactsDir);
   const details = {
     runId: input.runId,
     name: input.workflowName,
     status: "done" as const,
     reason: reasonWord,
-    // 步骤数不可从 SettlementDeliveryInput 派生（B4 契约不含 steps 计数）；权威轨迹 =
-    // run log（runLogPath 字段经 G5-3 读面下发），本字段仅为契约必填位。
+    // SettlementDeliveryInput 不携带步骤数（B4 契约不含 steps 计数）；步骤轨迹与事件流
+    // 位置经 details.runLogPath 下发，本字段保持契约必填位 0（不读整份 run log 反推）。
     traceLength: 0,
     notifyId,
     outcome: outcomeWord,
-    ...(input.error !== undefined ? { errorCode: input.error } : {}),
+    artifactsDir,
+    runLogPath,
+    ...(summary !== undefined ? { resultSummary: summary } : {}),
+    // errorCode 省略（无生产消费方依赖该字段）：完整错误原文经 content 的 Error 段下发，
+    // 避免把长错误文本塞入错误码字段或对文本做硬截断。
   };
+  const content = buildNotifyContent(input, outcomeWord, artifactsDir, runLogPath, summary);
   const envelope = {
     payload: {
       kind: "custom" as const,
       customType: WORKFLOW_RESULT_CUSTOM_TYPE,
-      content: buildNotifyFirstLine(input.workflowName, outcomeWord),
+      content,
       display: true,
       details,
     },

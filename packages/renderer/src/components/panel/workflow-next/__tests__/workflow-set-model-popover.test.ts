@@ -25,6 +25,7 @@ const api = vi.hoisted(() => ({
   session: {
     workflowNextList: vi.fn(),
     workflowAction: vi.fn(),
+    subagentAction: vi.fn(),
   },
   config: {
     listProviders: vi.fn(),
@@ -123,7 +124,9 @@ beforeEach(() => {
   wrappers = []
   vi.clearAllMocks()
   bindDrawerSessionId(ref<string | null>(SID))
+  api.session.workflowNextList.mockResolvedValue({ runs: [] })
   api.session.workflowAction.mockResolvedValue(undefined)
+  api.session.subagentAction.mockResolvedValue(undefined)
   api.config.listProviders.mockResolvedValue(PROVIDERS_FIXTURE)
 })
 
@@ -177,6 +180,86 @@ describe('薄命令接管与浮卡挂载/定位', () => {
     await flushPromises()
     expect(document.body.querySelectorAll(POPOVER_SELECTOR)).toHaveLength(1)
     expect(useWorkflowSetModelStore().runId).toBe('run-b')
+  })
+
+  it('workflow 四薄命令 preferArgsSessionId：bound 为 A、args.sessionId 为 B 时 RPC/popover 与 toast 全部归 B', async () => {
+    const boundA = 'sess-bound-A'
+    const targetB = 'sess-btw-B'
+    bindDrawerSessionId(ref<string | null>(boundA))
+
+    await expect(executeHostThinCommand('taiji.workflowAbort', { sessionId: targetB, runId: 'run-abort' })).resolves.toBe(true)
+    expect(api.session.workflowAction).toHaveBeenLastCalledWith(targetB, 'stop', 'run-abort')
+    expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: targetB })
+
+    await expect(executeHostThinCommand('taiji.workflowResume', { sessionId: targetB, runId: 'run-resume' })).resolves.toBe(true)
+    expect(api.session.workflowAction).toHaveBeenLastCalledWith(targetB, 'resume', 'run-resume')
+    expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: targetB })
+
+    await expect(executeHostThinCommand('taiji.workflowDiscard', { sessionId: targetB, runId: 'run-discard' })).resolves.toBe(true)
+    expect(api.session.workflowAction).toHaveBeenLastCalledWith(targetB, 'discard', 'run-discard', undefined)
+    expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: targetB })
+
+    expect(api.session.workflowAction).toHaveBeenCalledTimes(3)
+    await expect(executeHostThinCommand('taiji.workflowSetModel', { sessionId: targetB, runId: 'run-setm' })).resolves.toBe(true)
+    const popStore = useWorkflowSetModelStore()
+    expect(popStore.isOpen).toBe(true)
+    expect(popStore.sessionId).toBe(targetB)
+    expect(popStore.runId).toBe('run-setm')
+    expect(api.session.workflowAction).toHaveBeenCalledTimes(3)
+
+    // 失败 toast 同样归 B，且原错重抛
+    api.session.workflowAction.mockRejectedValueOnce(new Error('lock_held'))
+    await expect(executeHostThinCommand('taiji.workflowAbort', { sessionId: targetB, runId: 'run-fail' })).rejects.toThrow('lock_held')
+    expect(toast.error).toHaveBeenLastCalledWith(expect.stringContaining('lock_held'), { sessionId: targetB })
+  })
+
+  it('workflow 薄命令 args 无 sessionId 时回落 bound A；bound 为 null 但 args.sessionId 存在时仍定位 B', async () => {
+    const boundA = 'sess-bound-A'
+    bindDrawerSessionId(ref<string | null>(boundA))
+
+    await executeHostThinCommand('taiji.workflowAbort', { runId: 'r1' })
+    expect(api.session.workflowAction).toHaveBeenLastCalledWith(boundA, 'stop', 'r1')
+    expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: boundA })
+
+    await executeHostThinCommand('taiji.workflowResume', { runId: 'r2' })
+    expect(api.session.workflowAction).toHaveBeenLastCalledWith(boundA, 'resume', 'r2')
+
+    await executeHostThinCommand('taiji.workflowDiscard', { runId: 'r3' })
+    expect(api.session.workflowAction).toHaveBeenLastCalledWith(boundA, 'discard', 'r3', undefined)
+
+    await executeHostThinCommand('taiji.workflowSetModel', { runId: 'r4' })
+    expect(useWorkflowSetModelStore().sessionId).toBe(boundA)
+
+    // bound 为 null：显式 args.sessionId 仍直达（abort/resume/discard 与 setModel 一致）
+    bindDrawerSessionId(ref<string | null>(null))
+    await executeHostThinCommand('taiji.workflowAbort', { sessionId: 'sess-only-args', runId: 'r5' })
+    expect(api.session.workflowAction).toHaveBeenLastCalledWith('sess-only-args', 'stop', 'r5')
+    expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: 'sess-only-args' })
+
+    await executeHostThinCommand('taiji.workflowSetModel', { sessionId: 'sess-only-args', runId: 'r6' })
+    expect(useWorkflowSetModelStore().sessionId).toBe('sess-only-args')
+
+    // 两侧都缺失：不发 RPC，弹 noTargetSession 错误
+    vi.clearAllMocks()
+    await executeHostThinCommand('taiji.workflowAbort', { runId: 'r7' })
+    expect(api.session.workflowAction).not.toHaveBeenCalled()
+    expect(toast.error).toHaveBeenCalledTimes(1)
+  })
+
+  it('非 workflow 薄命令（subagentCancel）不受 preferArgsSessionId 影响：仍只认 boundSessionId', async () => {
+    const boundA = 'sess-bound-A'
+    const targetB = 'sess-btw-B'
+    bindDrawerSessionId(ref<string | null>(boundA))
+
+    await executeHostThinCommand('taiji.subagentCancel', { subagentId: 'sub-9', sessionId: targetB })
+    expect(api.session.subagentAction).toHaveBeenCalledTimes(1)
+    expect(api.session.subagentAction).toHaveBeenCalledWith(boundA, 'cancel', { subagentId: 'sub-9' })
+    expect(toast.info).toHaveBeenCalledWith(expect.any(String), { sessionId: boundA })
+
+    bindDrawerSessionId(ref<string | null>(null))
+    await executeHostThinCommand('taiji.subagentCancel', { subagentId: 'sub-10', sessionId: targetB })
+    expect(api.session.subagentAction).toHaveBeenCalledTimes(1)
+    expect(toast.error).toHaveBeenCalledTimes(1)
   })
 
   it('非 setModel 薄命令不打开 Popover；ops.setModel.allowed=false 时操作条不渲染 setModel 按钮', async () => {
@@ -269,6 +352,8 @@ describe('草稿选择、确认载荷与确认后回执', () => {
     expect(el('wf-set-model-error').textContent).toContain('lock_held: owner alive')
     expect(el('wf-set-model-level-trigger').textContent).toContain('低 (low)')
     expect(toast.info).not.toHaveBeenCalled()
+    expect(isDisabled('wf-set-model-trigger')).toBe(false)
+    expect(isDisabled('wf-set-model-level-trigger')).toBe(false)
     expect(isDisabled('wf-set-model-confirm')).toBe(false)
 
     await clickEl('wf-set-model-level-trigger')
@@ -277,6 +362,58 @@ describe('草稿选择、确认载荷与确认后回执', () => {
     expect(api.session.workflowAction).toHaveBeenCalledTimes(2)
     expect(maybeEl('wf-set-model-popover')).toBeNull()
     expect(toast.info).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('冷启动 refresh 与草稿回填', () => {
+  it('store 分区未预填时 onMounted 触发 refresh，拉到 run 后回填当前模型与档位；用户改选后确认可用且不被后续 refresh 覆盖', async () => {
+    const coldView = makeRunView({
+      runId: RUN_ID,
+      modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' },
+    })
+    expect(useWorkflowNextStore().isLoadedOf(SID).value).toBe(false)
+    api.session.workflowNextList.mockResolvedValue({ runs: [coldView] })
+
+    await mountHostAndOpen()
+
+    expect(api.session.workflowNextList).toHaveBeenCalledWith(SID)
+    expect(useWorkflowNextStore().isLoadedOf(SID).value).toBe(true)
+    expect(el('wf-set-model-provider').textContent).toBe('p-alpha')
+    expect(el('wf-set-model-trigger').textContent).toContain('m-all')
+    expect(el('wf-set-model-level-trigger').textContent).toContain('高 (high)')
+    expect(isDisabled('wf-set-model-confirm')).toBe(true)
+
+    await clickEl('wf-set-model-trigger')
+    await clickEl('wf-set-model-option-p-beta/m-two')
+    expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+    expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+    expect(isDisabled('wf-set-model-confirm')).toBe(false)
+
+    await useWorkflowNextStore().refresh(SID)
+    await flushPromises()
+    expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+    expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+    expect(isDisabled('wf-set-model-confirm')).toBe(false)
+  })
+
+  it('冷启动回落 spec.initialModel（含 thinkingLevel）回填草稿', async () => {
+    const coldView = makeRunView({
+      runId: RUN_ID,
+      modelOverride: undefined,
+      spec: {
+        args: {},
+        workspace: '/tmp/workspace',
+        initialModel: { provider: 'p-alpha', modelId: 'm-mid', thinkingLevel: 'medium' },
+      },
+    })
+    api.session.workflowNextList.mockResolvedValue({ runs: [coldView] })
+
+    await mountHostAndOpen()
+
+    expect(el('wf-set-model-provider').textContent).toBe('p-alpha')
+    expect(el('wf-set-model-trigger').textContent).toContain('m-mid')
+    expect(el('wf-set-model-level-trigger').textContent).toContain('中 (medium)')
+    expect(isDisabled('wf-set-model-confirm')).toBe(true)
   })
 })
 

@@ -234,13 +234,26 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			return;
 		}
 
-		safeAppendEntry(PENDING_UNREGISTER_ENTRY_TYPE, {
+		const appended = safeAppendEntry(PENDING_UNREGISTER_ENTRY_TYPE, {
 			id: parsed.id,
 			reason: parsed.reason,
 			status,
 		});
-
-		debugLog("debug", "listener: pending:unregister appended", { id: parsed.id });
+		if (appended) {
+			// 顺序契约：unregister entry 已同步落盘（readSessionEntries 可见）后才唤醒
+			// collect 等待器，保证其复评 collectArm 第四态能读到本条注销记录。
+			try {
+				getDeliveryPort()?.notifyPendingUnregistered();
+			} catch (err) {
+				logger.debug("[pending-notifications] pending:unregister collect wake failed", {
+					id: parsed.id,
+					error: String(err),
+				});
+			}
+			debugLog("debug", "listener: pending:unregister appended", { id: parsed.id });
+		} else {
+			debugLog("debug", "listener: pending:unregister append failed (stale context), skip collect wake", { id: parsed.id });
+		}
 	}));
 
 	// ── session_start：仅记录当前 session（entries 现算，无状态重建） ─────
@@ -473,8 +486,20 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 				resolve();
 			};
 			const pullArrived = () => {
+				if (settled) return;
 				collected.push(...port.consume());
 				const collectedIds = new Set(collected.map((c) => c.id));
+				const remainingIds = waitingIds.filter((id) => !collectedIds.has(id));
+				if (remainingIds.length > 0) {
+					// 注销无投递边沿时复评第四态结清（仍 waiting 的键在端口为 Set 幂等
+					// 登记无副作用；in-push-pipeline / unknown 不虚构收取）。
+					for (const snap of port.collectArm(remainingIds)) {
+						if (snap.state === "unregistered-no-entry" && !collectedIds.has(snap.id)) {
+							collected.push({ id: snap.id, ...(snap.entry ?? {}) });
+							collectedIds.add(snap.id);
+						}
+					}
+				}
 				if (waitingIds.every((id) => collectedIds.has(id))) finish();
 			};
 			if (signal?.aborted) {

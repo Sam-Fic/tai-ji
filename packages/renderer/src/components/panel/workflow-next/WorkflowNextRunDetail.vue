@@ -110,7 +110,7 @@
           <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-sm bg-bg-input p-2 font-mono text-neutral-fg" data-testid="wf-next-detail-result">{{ formattedResult }}</pre>
         </div>
         <p v-if="view.resultSpill !== undefined" class="break-words font-mono text-neutral-mid" data-testid="wf-next-detail-spill">
-          {{ t('panel.workflowNext.resultSpillNote', { ref: view.resultSpill.ref }) }}
+          {{ t('panel.workflowNext.resultSpillNote', { ref: `${view.artifactsDir}/${view.resultSpill.ref}` }) }}
         </p>
       </div>
     </template>
