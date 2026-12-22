@@ -25,7 +25,7 @@
  */
 import type { FileChangeRecord, Message, NoticeRecord, ServerMessage } from '@taiji/shared'
 import { OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES } from '@taiji/shared'
-import { getCrashJournal } from '../../infra/crash-journal.js'
+import { getCrashLog } from '../../infra/crash-log.js'
 
 // ── 检查阈值契约 ────────────────────────────────────────────────────
 
@@ -464,7 +464,7 @@ export function guardOutboundPushFrame(
 /**
  * 已序列化帧的出站双档字节判定（delta 合并批出站通路；C-comm-14 双档检查的等价入口）。
  *
- * 为什么需要：`message.delta_batch` 由同拍合并器在拍尾物化后直接序列化并逐连接 send
+ * 为什么需要：`message.delta_batch` 由同拍合并器在拍尾合并后直接序列化并逐连接 send
  * （delta-batch-bus.sendTo / broadcastSelective、chat-log-record-sink.broadcastLoggedRecord），
  * 不经 MessageBus.publish 的检查段——publish 对逐条 `message.text_delta` /
  * `message.thinking_delta` 在折算进批时提前 return。一拍的 delta 累积没有尺寸上界，若不给
@@ -499,7 +499,7 @@ export function guardSerializedOutboundFrame(
 // ── reply 通路检查辅助（message-broker.reply 消费） ─────────────────
 
 /**
- * reply 通路条件信号事件 → 崩溃 journal（crash-forensics-and-watchdog §3.3 D1 写入点矩阵
+ * reply 通路条件信号事件 → 崩溃运行日志（crash-forensics-and-watchdog §3.3 D1 写入点矩阵
  * 「message-broker reply 超限分支」，u1e）：告警档 → frame-truncated(warn-tier)、整帧
  * 替换 error envelope → frame-truncated(trunc-tier)。与既有日志/替换行为同点双写，
  * append 为 fire-and-forget（writer 未初始化 no-op 单例、内部自吞异常），不改变 reply
@@ -507,10 +507,10 @@ export function guardSerializedOutboundFrame(
  *
  * 归属注：本函数原在 transport/message-broker.ts，为避免 transport→infra 首条反向
  * import（三层方向 transport→services←infra）下移到本模块（services 引 infra 合法，
- * 与 message-bus.ts 同款 getCrashJournal import）。
+ * 与 message-bus.ts 同款 getCrashLog import）。
  */
-export function appendReplyFrameJournal(reason: 'warn-tier' | 'trunc-tier', type: string, sid: string | undefined, bytes: number): void {
-  getCrashJournal().append({
+export function appendReplyFrameRunLog(reason: 'warn-tier' | 'trunc-tier', type: string, sid: string | undefined, bytes: number): void {
+  getCrashLog().append({
     layer: 'runtime',
     event: 'frame-truncated',
     reason,

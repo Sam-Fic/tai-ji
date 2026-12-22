@@ -7,7 +7,7 @@
  * 视图出现、另一个容器的实例缺失），声明灌入/清理走桥内单一写路径，无成对写。
  *
  * 内置项登记（§6.1「内置三项为注册表初始项」；core 无侧栏/设置页静态表，消费单元以
- * 声明形态登记进 core 单例）：侧栏 3 项（placement='sidebar.tab'）+ 设置页 19 项。
+ * 声明形态登记进 core 单例）：侧栏 3 项（placement='sidebar.tab'）+ 设置页 20 项。
  * 内置文案走 labelKey（§6.16④），插件项文案走声明 label 原文。
  *
  * 响应式范式（§7.2）：注册表变更方法内刷新 snapshot（shallowRef 整表替换）；派生
@@ -95,6 +95,9 @@ const SETTINGS_SECTION_SPECS: SettingsSectionSlotSpec[] = [
   // 模型路由页（provider-aggregation D10 两屏：供应商页管接入、路由页管编排——紧跟供应商页；
   // 内容分支 = SettingsModal ModelRoutePage 挂载，键与 SettingsModal MODEL_ROUTING_SECTION_KEY 一致）
   { id: 'model-route', labelKey: 'settings.menu.modelRoute', icon: 'network', group: SETTINGS_GROUP_RESOURCES },
+  // 模型档位页（model-tiers 域：全局默认档位表编辑 + 会话覆盖状态——紧跟模型路由同组；
+  // 内容分支 = SettingsModal ModelTiersSettings 挂载，键与 SettingsModal MODEL_TIERS_SECTION_KEY 一致）
+  { id: 'modelTiers', labelKey: 'settings.menu.modelTiers', icon: 'list-tree', group: SETTINGS_GROUP_RESOURCES },
   { id: 'skill', labelKey: 'settings.menu.skill', icon: 'sparkles', group: SETTINGS_GROUP_RESOURCES },
   { id: 'agent', labelKey: 'settings.menu.agent', icon: 'bot', group: SETTINGS_GROUP_RESOURCES },
   { id: 'extension', labelKey: 'settings.menu.extension', icon: 'blocks', group: SETTINGS_GROUP_RESOURCES },
@@ -183,7 +186,7 @@ export function useSidebarTabs(): ComputedRef<ContentSlotView[]> {
   })
 }
 
-/** 设置页分组二级结构（内置 19 项 ∪ 插件声明项，group 归属、无组归 undefined 组）。 */
+/** 设置页分组二级结构（内置 20 项 ∪ 插件声明项，group 归属、无组归 undefined 组）。 */
 export function useSettingsNavGroups(): ComputedRef<SettingsSectionGroupView[]> {
   return computed(() => {
     const registry = getContentSlotRegistry()

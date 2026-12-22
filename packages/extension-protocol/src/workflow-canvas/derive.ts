@@ -207,7 +207,7 @@ function cycleAssignments(occurrences: readonly WorkflowCanvasDerivationInput['p
 
 /**
  * 实例 → occurrence 归属（状态判定来源严格递减）：① step.phaseOccurrenceIndex（I5 强
- * 归属，journal 折叠产物直接携带）→ ② startedAtMs 时间窗（[occ.startedAtMs, next.startedAtMs)）
+ * 归属，运行日志折叠产物直接携带）→ ② startedAtMs 时间窗（[occ.startedAtMs, next.startedAtMs)）
  * → ③ phase 名首配 → -1（未归属）。
  */
 function occurrenceIndexOf(step: WorkflowCanvasStepInput, occurrences: readonly WorkflowCanvasDerivationInput['phaseOccurrences'][number][]): number {

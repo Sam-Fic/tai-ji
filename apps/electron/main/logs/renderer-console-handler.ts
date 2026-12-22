@@ -16,7 +16,7 @@
  *   readMainLogMaxBytes 同一旋钮 TAIJI_LOG_MAX_BYTES）
  * - 偏离①：写失败**不在 writer 内吞**，上抛到入口 catch 统一兜底——本管道对
  *   首次故障经 mainLogger.warn 记一次（模块级布尔去重，window-factory
- *   unresponsiveJournaled「防刷屏记一次」惯用法），区分「管道死」与「无事件」
+ *   unresponsiveDeliveryLogged「防刷屏记一次」惯用法），区分「管道死」与「无事件」
  *   （设计 D3①；renderer-error 通道纯静默吞，无此诊断需求）
  * - 偏离②：不设 IPC 注册范围与 payload 运行时校验——消费入口是 U2 的事件回调
  *   直调（main 进程内部契约，结构由 Electron 事件保证），不可信输入才需要校验
@@ -113,7 +113,7 @@ export function handleRendererConsoleMessage(windowId: number, params: RendererC
     })
   } catch (err) {
     // fail-safe（D3①）：静默吞不炸回调 + 首次故障 warn 一次（模块级布尔去重防刷屏
-    // ——unresponsiveJournaled 惯用法），排障时区分「管道死」与「无事件」。
+    // ——unresponsiveDeliveryLogged 惯用法），排障时区分「管道死」与「无事件」。
     // mainLogger.warn 自身零抛（writeLogEntry 内部吞），不会从 catch 反向炸出。
     if (!firstFailureWarned) {
       firstFailureWarned = true

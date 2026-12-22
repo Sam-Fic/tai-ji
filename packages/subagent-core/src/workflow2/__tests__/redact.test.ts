@@ -118,7 +118,7 @@ describe("redactRunViewEcho：statusView / 浮层回显投影", () => {
 	const view = {
 		spec: {
 			runId: "wf2-1700000000000-000000000000",
-			rootSessionId: "0f0e0d0c-0b0a-0908-0706-050403020100",
+			mainSessionId: "0f0e0d0c-0b0a-0908-0706-050403020100",
 			workflowName: "demo",
 			displayScriptPath: "/tmp/demo.js",
 			scriptSource: `const K = "${SK}";`,

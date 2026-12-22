@@ -33,30 +33,30 @@ import { setHostUiRequestEndpoint } from "../engine/host/host-ui-endpoint.ts";
 import type { PiLike } from "../notify/notify-host.ts";
 import type { StreamSink } from "../assembly/stream-sink.ts";
 import { UiRequestObservability } from "../ui/ui-request-observability.ts";
-// [R6/D-R3-2] ENV_SELF_RECORD_ID 因跨聚合消费（record-access）归位常量叶子文件，
+// [R6/D-R3-2] ENV_SELF_SUBAGENT_ID 因跨聚合消费（subagent-access）归位常量叶子文件，
 // 本聚合 initSession 消费改经 import（聚合→支撑文件方向合法）。
-import { ENV_SELF_RECORD_ID } from "./service-constants.ts";
+import { ENV_SELF_SUBAGENT_ID } from "./service-constants.ts";
 // [session-store-layout-inversion D2/D3] workflow 域 run 状态目录的进程级锚：分区键
-// = rootSessionId（initSession 建立后绑定，/new /resume 换 session 时覆写）。
-import { setPiWorkflowRootSessionId } from "../assembly/workflow-state-root.ts";
+// = mainSessionId（initSession 建立后绑定，/new /resume 换 session 时覆写）。
+import { setPiWorkflowMainSessionId } from "../assembly/workflow-state-root.ts";
 import { SUBAGENT_IDENTITY_ENV } from "@zhushanwen/subagent-engine-sdk";
 
 const logger = getLogger("subagents");
 
 /** 跨进程身份贯穿的 env 名（父进程 spawn 子进程时注入，子进程 initSession 读取）。
- *  仿照 PI_SUBAGENT_FORK_DEPTH 机制，让递归 subagent 的身份（rootSessionId / parentRecordId / depth）
+ *  仿照 PI_SUBAGENT_FORK_DEPTH 机制，让递归 subagent 的身份（mainSessionId / parentSubagentId / depth）
  *  跨进程传递，使主进程 /subagents 能看到完整递归树。
  *  语义：env 描述「子进程自己的身份」，不是父的身份（决策 1）。
  *  [MF-3] 第 4 个 env：真 ROOT 的 cwd（PI_SUBAGENT_ROOT_CWD）。worktree 模式下子进程 spawn cwd =
- *  checkout 路径，若按各自 cwd 编码落盘目录，深层 record 写到 enc(worktree) 段、ROOT 磁盘重建
- *  扫不到 → 全树可见性深度 ≥ 2 断裂。子进程经本 env 拿 ROOT cwd，sessions 与 records 两套目录
+ *  checkout 路径，若按各自 cwd 编码落盘目录，深层子代理写到 enc(worktree) 段、ROOT 磁盘重建
+ *  扫不到 → 全树可见性深度 ≥ 2 断裂。子进程经本 env 拿 ROOT cwd，sessions 与子代理两套目录
  *  统一编码在 enc(ROOT cwd) 段（与身份贯穿同构，见 session-runner 注入点）。
  *  [R1] 常量 SSOT 随消费主体（initSession/initExecContextBaseline/rootCwd 推导）自壳文件
  *  迁入本聚合并 export——壳经 import 消费（壳→聚合正向合法），禁聚合→壳反向 import（D4）。
- *  [R6/D-R3-2] ENV_SELF_RECORD_ID 因 record-access 跨聚合消费归位 service-constants.ts
+ *  [R6/D-R3-2] ENV_SELF_SUBAGENT_ID 因 subagent-access 跨聚合消费归位 service-constants.ts
  *  （消费主体单一且在本聚合时留驻，跨聚合时迁叶子文件——消除 R5 登记清单合法边①）。 */
 /** [§2.7] 键名单源 = SDK `identity-env.ts`。 */
-export const ENV_ROOT_SESSION_ID = SUBAGENT_IDENTITY_ENV.rootSessionId;
+export const ENV_MAIN_SESSION_ID = SUBAGENT_IDENTITY_ENV.mainSessionId;
 export const ENV_DEPTH = SUBAGENT_IDENTITY_ENV.depth;
 export const ENV_ROOT_CWD = SUBAGENT_IDENTITY_ENV.rootCwd;
 
@@ -119,7 +119,7 @@ export interface SubagentServiceSessionInit {
  * - 断言状态 getter（readAssertState）：D4 形态 `() => ({pi, disposed})`——pi 在
  *   initSession 时点晚绑定注入、disposed 随壳 dispose/revive 翻转，构造期注值必持
  *   过期引用破 session 复活，必须断言时现读。
- * - 复活回调（reviveDisposed）：initSession 对壳旗标的写点显式化。
+ * - 复活回调（resumeDisposed）：initSession 对壳旗标的写点显式化。
  *   [modeless 波3] 旧 resetSettledRescan 回调（#5 SyncCollect 的 settledRescanState
  *   复活重置，清单① C-2）随 E1 恢复侧退役删除。
  * - 跨域编排回调（getStore/getNotifyHost/recoverOrphans/runPendingReconcileSweep）：
@@ -132,14 +132,14 @@ export interface SessionBaselinesDeps {
    *  断言状态携带代际，供消费方/测试核对读到的句柄属于当前代际。 */
   readonly readAssertState: () => { pi: PiLike | null; disposed: boolean; piGeneration: number };
   /** session 复活：壳 `_disposed` 置 false（dispose 的逆操作，/resume /fork /new 后）。 */
-  readonly reviveDisposed: () => void;
-  /** SubagentRecordStore 窄门面（setPi 同步注入 + revive；store 为 #1 留壳共享依赖）。
+  readonly resumeDisposed: () => void;
+  /** SubagentStore 窄门面（setPi 同步注入 + revive；store 为 #1 留壳共享依赖）。
    *  [§1.4 (a)] setPi 参数含 null：invalidatePiBinding 作废时同步清空 store 的句柄快照
-   *  （SubagentRecordStore.setPi 本就接受 null——RecordStorePi 联合含 null）。 */
-  readonly getStore: () => { setPi(pi: PiLike | null): void; revive(): void };
-  /** NotifyHost 窄门面（revive；通知侧 #1 留壳）。 */
-  readonly getNotifyHost: () => { revive(): void };
-  /** [跨域编排回调] 孤儿终态恢复（#3 RecordLifecycle 域方法；R3 改指聚合显式接口）。 */
+   *  （SubagentStore.setPi 本就接受 null——RecordStorePi 联合含 null）。 */
+  readonly getStore: () => { setPi(pi: PiLike | null): void; resume(): void };
+  /** NotifyHost 窄门面（resume；通知侧 #1 留壳）。 */
+  readonly getNotifyHost: () => { resume(): void };
+  /** [跨域编排回调] 孤儿终态恢复（#3 SubagentLifecycle 域方法；R3 改指聚合显式接口）。 */
   readonly recoverOrphans: () => void;
   /** [跨域编排回调] 注册对账 sweep（#14 registry-reconcile/sweep-binding 模块函数，壳装配）。 */
   readonly runPendingReconcileSweep: () => void;
@@ -200,18 +200,18 @@ export class SessionBaselines {
   private staleReadLoggedGeneration = -1;
 
 
-  /** 当前 Pi session ID（本进程 pi session，事件路由等用；record 过滤不用它）。initSession 时注入。 */
+  /** 当前 Pi session ID（本进程 pi session，事件路由等用；子代理过滤不用它）。initSession 时注入。 */
   private _sessionId: string | null = null;
 
   /** 主 session 文件（initSession 按值直传——jiti 多实例下闭包缓存不可靠，见 SessionInit 注释）。 */
   private _mainSessionFile: string | undefined;
 
-  /** 所属根 session ID（record 归属过滤用）。根进程 = sessionId（自己是 root）；
-   *  子进程 = env PI_SUBAGENT_ROOT_SESSION_ID 贯穿的真 ROOT（initSession 读取）。
-   *  与 sessionId 正交：sessionId 是本进程 pi session（事件路由等），sessionRootId 是所属根
-   *  （collectRecords filter 用，与 createRegisteredRecord 的 rootSessionId 盖章同源——子进程
-   *  因此看到整棵 ROOT 树）。现行机制见 docs/architecture/subagent-identity-and-recursive-visibility.md（决策 3：rootSessionId 取环境优先）。 */
-  private _sessionRootId: string | null = null;
+  /** 所属根 session ID（子代理归属过滤用）。根进程 = sessionId（自己是 root）；
+   *  子进程 = env PI_SUBAGENT_MAIN_SESSION_ID 贯穿的真 ROOT（initSession 读取）。
+   *  与 sessionId 正交：sessionId 是本进程 pi session（事件路由等），mainSessionId 是所属根
+   *  （collectRecords filter 用，与 createRegisteredRecord 的 mainSessionId 盖章同源——子进程
+   *  因此看到整棵 ROOT 树）。现行机制见 docs/architecture/subagent-identity-and-recursive-visibility.md（决策 3：mainSessionId 取环境优先）。 */
+  private _mainSessionId: string | null = null;
 
   /**
    * [D3-⑤ 嵌套防护合一] 进程内执行嵌套上下文（原 execCtxAls 私有字段下沉公共层
@@ -223,10 +223,10 @@ export class SessionBaselines {
   /** fork 深度基线（同 ALS 断裂问题：forkDepthAls.getStore() 兜底用）。根进程=0。 */
   private forkDepthBaseline = 0;
 
-  /** [MF-3] 所属根进程 cwd（sessions/records 落盘目录编码键）。
+  /** [MF-3] 所属根进程 cwd（sessions/子代理落盘目录编码键）。
    *  根进程=自身 cwd（构造时 init.cwd）；子进程=env PI_SUBAGENT_ROOT_CWD 贯穿的真 ROOT cwd。
-   *  worktree 模式下子进程 this.cwd 是 checkout 路径，若按它编码目录，深层 record 落到
-   *  enc(worktree) 段、ROOT 扫描不到 → 全树可见性深度 ≥ 2 断裂（与 sessionRootId 同构）。 */
+   *  worktree 模式下子进程 this.cwd 是 checkout 路径，若按它编码目录，深层子代理落到
+   *  enc(worktree) 段、ROOT 扫描不到 → 全树可见性深度 ≥ 2 断裂（与 mainSessionId 同构）。 */
   private readonly _rootCwd: string;
 
   /** UI streaming sink（ctx.ui.setWidget）。workflow 域经 getStreamSink() 取用。 */
@@ -246,8 +246,8 @@ export class SessionBaselines {
     this.deps = deps;
     this.uiRequestHandler = init.uiRequestHandler;
     // [MF-3] rootCwd env 推导随字段迁入（原壳构造器逻辑逐行等价）：读 env PI_SUBAGENT_ROOT_CWD
-    // （根进程无 env → init.cwd）。sessions 与 records 两套目录必须同源（同一 rootCwd），
-    // 否则 enc 段不变量断裂（只改其一会让同 record 的 session 文件与 manifest 分落两段，
+    // （根进程无 env → init.cwd）。sessions 与子代理两套目录必须同源（同一 rootCwd），
+    // 否则 enc 段不变量断裂（只改其一会让同子代理的 session 文件与 manifest 分落两段，
     // GC/重建互相找不到）——推导在构造期一次完成，壳经 this.rootCwd 读取。
     const envRootCwd = process.env[ENV_ROOT_CWD];
     this._rootCwd = envRootCwd && envRootCwd !== "" ? envRootCwd : init.cwd;
@@ -273,7 +273,7 @@ export class SessionBaselines {
   get piGeneration(): number { return this._piGeneration; }
   get sessionId(): string | null { return this._sessionId; }
   get mainSessionFile(): string | undefined { return this._mainSessionFile; }
-  get sessionRootId(): string | null { return this._sessionRootId; }
+  get mainSessionId(): string | null { return this._mainSessionId; }
   get streamSink(): StreamSink | null { return this._streamSink; }
   get isIdleFn(): (() => boolean) | undefined { return this._isIdleFn; }
   get rootCwd(): string { return this._rootCwd; }
@@ -282,12 +282,12 @@ export class SessionBaselines {
 
   /**
    * [F6] 当前根 session id 的只读访问——引擎接线方（SAR 等）构造 EngineRunContext 注入
-   * `ctx.sessionRootId`（pi 引擎 engine_open 归属键权威源）。initSession 后有值
+   * `ctx.mainSessionId`（pi 引擎 engine_open 归属键权威源）。initSession 后有值
    * （根进程 = 本 session id；嵌套 = env 贯穿的真 ROOT）。壳保留同名公共方法转发（D3+
    * 壳终态永久保留范围）。
    */
-  getSessionRootId(): string | null {
-    return this._sessionRootId;
+  getMainSessionId(): string | null {
+    return this._mainSessionId;
   }
 
   /** UI streaming sink 只读访问（workflow 域消费）。壳保留同名公共方法转发（D3+）。 */
@@ -304,8 +304,8 @@ export class SessionBaselines {
     this._piGeneration += 1;
     this._pi = init.pi;
     this._piUsable = true;
-    // 同步注入 pi 到 SubagentRecordStore（构造时 pi 为 null，session_start 后才有真实 handle）。
-    // SubagentRecordStore 跳过损坏 manifest 时调 appendEntry 上报用户可见——若不重新注入，
+    // 同步注入 pi 到 SubagentStore（构造时 pi 为 null，session_start 后才有真实 handle）。
+    // SubagentStore 跳过损坏 manifest 时调 appendEntry 上报用户可见——若不重新注入，
     // 上报通道永远是 no-op，事故排查依然静默。
     this.deps.getStore().setPi(this._pi);
     this._sessionId = init.sessionId;
@@ -329,27 +329,27 @@ export class SessionBaselines {
     }
     this.initForkDepthBaseline();
     // [递归可见性] 跨进程身份贯穿（现行机制 docs/architecture/subagent-identity-and-recursive-visibility.md）。
-    // 父进程 spawn 时注入 env 描述「子进程自己的身份」（rootSessionId / selfRecordId /
+    // 父进程 spawn 时注入 env 描述「子进程自己的身份」（mainSessionId / selfSubagentId /
     // depth / rootCwd），语义与基线建立见 initExecContextBaseline。根进程无 env →
-    // sessionRootId = init.sessionId（自己是 root），execCtxAls 不 enterWith（顶层）。
-    const envRoot = process.env[ENV_ROOT_SESSION_ID];
-    this._sessionRootId = envRoot ?? init.sessionId;
+    // mainSessionId = init.sessionId（自己是 root），execCtxAls 不 enterWith（顶层）。
+    const envRoot = process.env[ENV_MAIN_SESSION_ID];
+    this._mainSessionId = envRoot ?? init.sessionId;
     // workflow 域 run 状态目录锚（`<root>/<rootSid>/workflow/runs/`，分区键同
-    // record 域 store 目录的 resolveStoreRootSessionId——两域同树同键）。
-    setPiWorkflowRootSessionId(this._sessionRootId);
+    // 子代理域 store 目录的 resolveStoreMainSessionId——两域同树同键）。
+    setPiWorkflowMainSessionId(this._mainSessionId);
     this.initExecContextBaseline(envRoot, init.sessionId);
     // revive（dispose 的逆操作：/resume /fork /new 后复活）——壳 _disposed 旗标经 deps
     // 回调复位（旗标所有权留壳：assertReady 断言范围 readAssertState 的写侧）。
-    this.deps.reviveDisposed();
+    this.deps.resumeDisposed();
     // [modeless 波3] 旧 settled 重扫状态复活重置（C-2 回调）随 E1 恢复侧退役——
     // 批协调状态为协调器内存登记态，随 dispose()/clear() 全量清空，无跨 session 残留。
-    this.deps.getStore().revive();
-    this.deps.getNotifyHost().revive();
+    this.deps.getStore().resume();
+    this.deps.getNotifyHost().resume();
     // 孤儿终态恢复（放 initSession 末尾：setPi 已注入（appendEntry 可用）、
-    // sessionRootId 已建立（过滤当前根的 record）；单扫描者判据见 recoverOrphansIfRootProcess）
+    // mainSessionId 已建立（过滤当前根的子代理）；单扫描者判据见 recoverOrphansIfRootProcess）
     this.deps.recoverOrphans();
-    // 注册对账 sweep（须在孤儿恢复之后——孤儿恢复把「重启前在途」record 一律纠偏
-    // idle 等 revive（[U5/D4 MF-1]：磁盘重建单规则恒 idle）；sweep 再对终态 record
+    // 注册对账 sweep（须在孤儿恢复之后——孤儿恢复把「重启前在途」子代理一律纠偏
+    // idle 等 revive（[U5/D4 MF-1]：磁盘重建单规则恒 idle）；sweep 再对终态子代理
     // 补发注销落盘——「注销经对账 sweep 保证落盘」的编排点）。
     this.deps.runPendingReconcileSweep();
     // [M2] 组对账（§6.3 唯一非边沿入口，revive 链内旁挂一次）：fold 重建 + 同一 due
@@ -375,23 +375,23 @@ export class SessionBaselines {
   }
 
   /**
-   * [递归可见性] exec 上下文基线：子进程读 env PI_SUBAGENT_SELF_RECORD_ID / DEPTH
+   * [递归可见性] exec 上下文基线：子进程读 env PI_SUBAGENT_SELF_SUBAGENT_ID / DEPTH
    * 建立身份基线后，createRegisteredRecord 读嵌套上下文自动正确（孙挂到子名下）。
    * enterWith 贯穿整个 session 生命周期（与 forkDepthAls 同构，决策 4）。
    */
   private initExecContextBaseline(envRoot: string | undefined, sessionId: string): void {
-    const envSelfRecord = process.env[ENV_SELF_RECORD_ID];
+    const envSelfRecord = process.env[ENV_SELF_SUBAGENT_ID];
     if (envSelfRecord !== undefined && envSelfRecord !== "") {
       const envNestingDepth = Number.parseInt(process.env[ENV_DEPTH] ?? "0", 10);
       const nestingDepth = Number.isNaN(envNestingDepth) ? 0 : envNestingDepth;
       // [ALS 断裂修复] 基线兜底：enterWith 在 pi 事件回调模型下不可靠（机制注释见
       // common/nesting-guard.ts ExecutionNestingContext），基线是 createRegisteredRecord /
       // 护栏读 ALS store 失败时的权威回退。
-      this._execNesting.setBaseline({ recordId: envSelfRecord, depth: nestingDepth });
-      this._execNesting.enterWith({ recordId: envSelfRecord, depth: nestingDepth });
+      this._execNesting.setBaseline({ subagentId: envSelfRecord, depth: nestingDepth });
+      this._execNesting.enterWith({ subagentId: envSelfRecord, depth: nestingDepth });
       if (process.env.TAIJI_AGENT_DEBUG) {
         logger.debug(
-          `[subagents] execNesting initialized: recordId=${envSelfRecord} depth=${nestingDepth} rootSessionId=${envRoot ?? sessionId}`,
+          `[subagents] execNesting initialized: subagentId=${envSelfRecord} depth=${nestingDepth} mainSessionId=${envRoot ?? sessionId}`,
         );
       }
     }
@@ -409,7 +409,7 @@ export class SessionBaselines {
   }
 
   /**
-   * [§1.4 (a)] 显式作废 pi 句柄绑定（可用性旗标翻假 + 同步作废 SubagentRecordStore 的句柄快照）。
+   * [§1.4 (a)] 显式作废 pi 句柄绑定（可用性旗标翻假 + 同步作废 SubagentStore 的句柄快照）。
    *
    * 两个调用点（语义都是「pi 会话替换已发生或即将发生，旧句柄不再可信」）：
    *   - dispose（quit/new/resume/fork 的 session_shutdown 链）：壳 dispose 编排末尾调用；
@@ -424,7 +424,7 @@ export class SessionBaselines {
     if (this._pi === null) return; // 从未注入：无可作废（headless / 纯内存测试形态）
     if (!this._piUsable) return; // 已作废：幂等（不重复留痕）
     this._piUsable = false;
-    // SubagentRecordStore 持有句柄快照（initSession setPi 注入），不随 getter 走——作废时同步
+    // SubagentStore 持有句柄快照（initSession setPi 注入），不随 getter 走——作废时同步
     // 置空，其 7 处 `pi?.appendEntry?.` 条目写点与 getter 消费方同规则降级跳过。
     this.deps.getStore().setPi(null);
     logger.debug(`[subagents] pi binding invalidated: ${reason} — reads return null until next initSession`);
@@ -433,7 +433,7 @@ export class SessionBaselines {
   /**
    * [§1.4 (a)] 轮终收尾的「句柄就绪」现读判定（原 waitForUsablePi 的等待窗已随
    * 时间机制删除——不作时间阈值等待）：绑定可用 → 返回句柄（正常路径）；绑定已作废
-   *（reload/替换窗）或从未注入 → 返回 null（调用方降级为跳过 pi 写——磁盘 journal
+   *（reload/替换窗）或从未注入 → 返回 null（调用方降级为跳过 pi 写——磁盘运行日志
    * / manifest 面不依赖 pi，已在等待前落盘的语义不受影响）。
    */
   usablePiOrSkip(context: string): PiLike | null {

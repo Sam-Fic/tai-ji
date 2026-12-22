@@ -5,14 +5,14 @@ import { getHistoryFromFilePath } from '../../session-history.js';
 import { SessionEntryRemovalOrchestrator, type SessionEntryRemovalDeps } from '../session-entry-removal.js';
 import { countSessionMessagesInFile } from '../session-message-count.js';
 import type { IManagedSessionView } from '../types.js';
-import { HISTORY_BUDGET, type CrashJournalEvent, type Message, type SessionSummary } from '@taiji/shared';
+import { HISTORY_BUDGET, type CrashRunLogEvent, type Message, type SessionSummary } from '@taiji/shared';
 import type { TurnIndexSnapshot } from '../../../infra/pi/turn-index-types.js';
 import { scanTurnBoundariesForward, verifyTurnBoundaries } from '../../../infra/pi/turn-index-scanner.js';
 import { convertPiHistory } from '../../../infra/pi/message-converter.js';
 import type { PiHistoryToolResult } from '../../../infra/pi/pi-protocol.js';
 import { _resetWarnOnceForTest } from '../../../utils/warn-once.js';
 import { createZcodeEngine, registerZcodeEngine, routeEngine } from '@zhushanwen/subagent-core';
-import { CONTROL_ENV_ROOT_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk';
+import { CONTROL_ENV_MAIN_SESSION_ID, CONTROL_ENV_SOCKET } from '@zhushanwen/subagent-engine-sdk';
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -795,11 +795,11 @@ describe('countSessionMessagesInFile 大文件流式读', () => {
 
 // ── Mocks（路径相对本测试文件，解析后与被测模块的 import 同一文件）──
 
-const journalAppends: CrashJournalEvent[] = []
+const runLogAppends: CrashRunLogEvent[] = []
 
-vi.mock('../../../infra/crash-journal.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../infra/crash-journal.js')>()
-  return { ...actual, getCrashJournal: () => ({ append: (e: CrashJournalEvent) => { journalAppends.push(e) } }), }
+vi.mock('../../../infra/crash-log.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/crash-log.js')>()
+  return { ...actual, getCrashLog: () => ({ append: (e: CrashRunLogEvent) => { runLogAppends.push(e) } }), }
 })
 
 
@@ -867,7 +867,7 @@ function makeDeps(overrides: Partial<SessionEntryRemovalDeps> = {}): SessionEntr
 describe('session-entry-removal', () => {
 describe('SessionEntryRemovalOrchestrator 销毁链单步隔离（RT-4#1）', () => {
   beforeEach(() => {
-    journalAppends.length = 0
+    runLogAppends.length = 0
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
@@ -876,7 +876,7 @@ describe('SessionEntryRemovalOrchestrator 销毁链单步隔离（RT-4#1）', ()
     expect(vi.isMockFunction(reaperModule.reapSessionBackgroundTasks)).toBe(true)
   })
 
-  it('dispose 抛错：该步降级日志+journal，后续步骤继续收敛（removeEntry / 其余 dispose / bus 清理必达）', () => {
+  it('dispose 抛错：该步降级日志+运行日志，后续步骤继续收敛（removeEntry / 其余 dispose / bus 清理必达）', () => {
     const deps = makeDeps({
       disposeProjection: () => { throw new Error('projection dispose exploded') },
     })
@@ -891,8 +891,8 @@ describe('SessionEntryRemovalOrchestrator 销毁链单步隔离（RT-4#1）', ()
     expect(deps.calls).toContain('disposeRecords:s1')
     expect(deps.calls).toContain('clearBus:s1')
     expect(deps.destroyedHandler).toHaveBeenCalledWith(expect.objectContaining({ id: 's1' }))
-    // 失败落 crash journal（RT-4#1：失败记 journal）
-    expect(journalAppends).toContainEqual(expect.objectContaining({
+    // 失败落 crash log（RT-4#1：失败记运行日志）
+    expect(runLogAppends).toContainEqual(expect.objectContaining({
       layer: 'runtime',
       event: 'crash',
       reason: 'destroy-chain-step-failed',
@@ -937,17 +937,17 @@ describe('SessionEntryRemovalOrchestrator 销毁链单步隔离（RT-4#1）', ()
       status: 'dead',
       label: 's1',
     }))
-    expect(journalAppends).toContainEqual(expect.objectContaining({
+    expect(runLogAppends).toContainEqual(expect.objectContaining({
       reason: 'destroy-chain-step-failed',
       sessionId: 's1',
     }))
   })
 
-  it('全链无异常：零隔离 journal 行（deleted journal 照常，隔离路径不产生噪音事件）', () => {
+  it('全链无异常：零隔离运行日志行（deleted 运行日志照常，隔离路径不产生噪音事件）', () => {
     const orchestrator = new SessionEntryRemovalOrchestrator(makeDeps())
     orchestrator.remove('s1')
-    // 第 1 步 deleted journal 行恒在（D1 唯一挂点）；无任何 destroy-chain-step-failed 行
-    expect(journalAppends).toEqual([
+    // 第 1 步 deleted 运行日志行恒在（D1 唯一挂点）；无任何 destroy-chain-step-failed 行
+    expect(runLogAppends).toEqual([
       expect.objectContaining({ layer: 'pi', event: 'deleted', sessionId: 's1' }),
     ])
   })
@@ -1013,7 +1013,7 @@ beforeAll(() => {
   setEnv('TAIJI_AGENT_ENGINE_NODE', undefined)
   setEnv('TAIJI_AGENT_ENGINE_ROOTS', undefined)
   setEnv(CONTROL_ENV_SOCKET, undefined)
-  setEnv(CONTROL_ENV_ROOT_SESSION_ID, undefined)
+  setEnv(CONTROL_ENV_MAIN_SESSION_ID, undefined)
 })
 // cliPath 直接以文件形态被 EngineClient spawn——需要可执行位（运行时自愈，
 // 不改 repo 内文件 mode；协议测试文件的拷贝路径已单独 chmod）。

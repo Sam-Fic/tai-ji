@@ -24,8 +24,8 @@
  * 失败形态）；删除失败 best-effort（残留由 main 退出链删除 + 下次启动隔离双通道收敛）。
  */
 import { existsSync, unlinkSync } from 'node:fs'
-import type { CrashJournalWriter } from '@taiji/shared'
-import { getCrashJournal } from '../infra/crash-journal.js'
+import type { CrashLogWriter } from '@taiji/shared'
+import { getCrashLog } from '../infra/crash-log.js'
 import {
   getRuntimeCheckpointStore,
   type RuntimeCheckpointEntry,
@@ -73,8 +73,8 @@ export interface StartupReattachDeps {
 }
 
 export interface StartupReattachOptions {
-  /** journal writer（reattach-skipped 事件）；缺省 getCrashJournal() 单例。 */
-  journal?: CrashJournalWriter
+  /** 运行日志 writer（reattach-skipped 事件）；缺省 getCrashLog() 单例。 */
+  runLog?: CrashLogWriter
   /** checkpoint 读侧与删除路径；缺省 getRuntimeCheckpointStore() 单例。 */
   checkpoint?: RuntimeCheckpointStore
   /** 会话文件存在性查询注入（测试替身）；缺省 fs existsSync。 */
@@ -91,7 +91,7 @@ export interface ReattachReport {
   candidates: string[]
   /** restore 成功的 session id。 */
   restored: string[]
-  /** 跳过明细（逐 session 一条 reattach-skipped journal 行对应一项）。 */
+  /** 跳过明细（逐 session 一条 reattach-skipped 运行日志行对应一项）。 */
   skipped: Array<{ sessionId: string; reason: string }>
   /** checkpoint 主文件是否已删除（D3 契约 1 第二路）。 */
   checkpointDeleted: boolean
@@ -103,7 +103,7 @@ export interface ReattachReport {
 interface ReattachContext {
   deps: StartupReattachDeps
   checkpoint: RuntimeCheckpointStore
-  journal: CrashJournalWriter
+  runLog: CrashLogWriter
   concurrency: number
   fileExists: (path: string) => boolean
 }
@@ -114,7 +114,7 @@ function createReattachContext(deps: StartupReattachDeps, options: StartupReatta
     deps,
     concurrency: Math.max(1, options.restoreConcurrency ?? DEFAULT_REATTACH_CONCURRENCY),
     checkpoint: options.checkpoint ?? getRuntimeCheckpointStore(),
-    journal: options.journal ?? getCrashJournal(),
+    runLog: options.runLog ?? getCrashLog(),
     fileExists: options.fileExists ?? ((path: string) => existsSync(path)),
   }
 }
@@ -213,7 +213,7 @@ async function waitForOrphanReap(ctx: ReattachContext, report: ReattachReport, e
     for (const sessionId of report.candidates) {
       // E 程序 N4：防御分支同走终态编排（reason 词表同 restore-failed）。
       ctx.deps.onSessionSkipped?.(sessionId, entryById.get(sessionId)?.filePath ?? undefined, REATTACH_SKIP_RESTORE_FAILED)
-      appendSkip(ctx.journal, sessionId, REATTACH_SKIP_RESTORE_FAILED,
+      appendSkip(ctx.runLog, sessionId, REATTACH_SKIP_RESTORE_FAILED,
         'orphan reap chain rejected unexpectedly; all candidates fall back to lazy (never double-spawn)')
       report.skipped.push({ sessionId, reason: REATTACH_SKIP_RESTORE_FAILED })
     }
@@ -235,27 +235,27 @@ async function restoreCandidates(
       sessionId,
       entry: entryById.get(sessionId),
       deps: ctx.deps,
-      journal: ctx.journal,
+      runLog: ctx.runLog,
       fileExists: ctx.fileExists,
       report,
     })))
   }
 }
 
-/** 记录 skip 事件三元组（事件回调 + journal 行 + report 登记；skip/失败两路共用）。 */
+/** 记录 skip 事件三元组（事件回调 + 运行日志行 + report 登记；skip/失败两路共用）。 */
 function markSkipped(
   input: {
     sessionId: string
     entry: RuntimeCheckpointEntry | undefined
     deps: StartupReattachDeps
-    journal: CrashJournalWriter
+    runLog: CrashLogWriter
     report: ReattachReport
   },
   reason: string,
   detailDigest: string,
 ): void {
   input.deps.onSessionSkipped?.(input.sessionId, input.entry?.filePath ?? undefined, reason)
-  appendSkip(input.journal, input.sessionId, reason, detailDigest)
+  appendSkip(input.runLog, input.sessionId, reason, detailDigest)
   input.report.skipped.push({ sessionId: input.sessionId, reason })
 }
 
@@ -275,7 +275,7 @@ async function restoreOne(input: {
   sessionId: string
   entry: RuntimeCheckpointEntry | undefined
   deps: StartupReattachDeps
-  journal: CrashJournalWriter
+  runLog: CrashLogWriter
   fileExists: (path: string) => boolean
   report: ReattachReport
 }): Promise<void> {
@@ -301,9 +301,9 @@ async function restoreOne(input: {
   }
 }
 
-/** 记一条 reattach-skipped journal 行（runtime 层，字段集 = schema D1；best-effort）。 */
-function appendSkip(journal: CrashJournalWriter, sessionId: string, reason: string, detailDigest: string): void {
-  journal.append({
+/** 记一条 reattach-skipped 运行日志行（runtime 层，字段集 = schema D1；best-effort）。 */
+function appendSkip(runLog: CrashLogWriter, sessionId: string, reason: string, detailDigest: string): void {
+  runLog.append({
     layer: 'runtime',
     event: 'reattach-skipped',
     sessionId,

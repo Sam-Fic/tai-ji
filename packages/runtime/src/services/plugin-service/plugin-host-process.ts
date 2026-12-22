@@ -16,9 +16,9 @@
  */
 
 import { fork, type ChildProcess, type Serializable } from 'node:child_process'
-import type { CrashJournalEvent } from '@taiji/shared'
+import type { CrashRunLogEvent } from '@taiji/shared'
 import { buildOutboundChildEnv } from '../../infra/spawn-env.js'
-import { getCrashJournal } from '../../infra/crash-journal.js'
+import { getCrashLog } from '../../infra/crash-log.js'
 import type { ProcessHandle } from './plugin-types.js'
 import { PluginRpcServer, type RpcIdentity } from './plugin-rpc-server.js'
 import { resolveAndValidateFile, dispatchHostRpcMessage, safeDispatchHostMessage, isRecordMessage, pluginHostPiAgentDirEnv } from './plugin-host.js'
@@ -26,8 +26,8 @@ import { buildPluginCapabilityForkEnv, type PluginCapabilityForkEnvInput } from 
 import { findPackageRootDir } from './pkg-root.js'
 
 /**
- * plugin-worker crash journal 行使用 schema 登记的扩展字段 processId/pid/signal/pluginIds
- * （偏差 #32③：扩展字段登记 SSOT = shared crash-journal-schema.ts CrashJournalEvent，
+ * plugin-worker crash log 行使用 schema 登记的扩展字段 processId/pid/signal/pluginIds
+ * （偏差 #32③：扩展字段登记 SSOT = shared crash-log-schema.ts CrashRunLogEvent，
  * 本地不再重复声明；crash-forensics §3.3 D1 plugin-worker crash 行：fork 宿主崩溃身份
  * 与致死信号）。writer 以 spread 序列化原样落盘 JSONL；exitCode 走 schema 既有字段。
  */
@@ -611,7 +611,7 @@ export class PluginHostProcess implements PluginHostProcessContract {
    * 对齐 handleWorkerCrash 语义；重启 outOfScope（C5，由上层 wiring 决定）。
    *
    * exitMeta 仅 exit 事件路径携带（退出码/信号权威源）；error/disconnect/fatal_error
-   * 路径无退出语义，journal 行落显式 null（「不知道 ≠ 没打点」）。计划内终止（terminate
+   * 路径无退出语义，运行日志行落显式 null（「不知道 ≠ 没打点」）。计划内终止（terminate
    * / shutdown 的 pre-mark）被幂等检查先拦，不产生 crash 事件。
    */
   private handleProcessCrash(
@@ -627,12 +627,12 @@ export class PluginHostProcess implements PluginHostProcessContract {
     this.rpcServer.unregisterWorker(processId)
     this.removeIndexEntries(processId, pluginIds)
 
-    // journal 双写（crash-forensics §3.3 D1 plugin-worker crash 行：worker 退出计数器驱动
-    // 点/崩溃统一处理汇聚点补 journal 行，与 status 幂等检查同点——同一进程不重复记）。
+    // 运行日志双写（crash-forensics §3.3 D1 plugin-worker crash 行：worker 退出计数器驱动
+    // 点/崩溃统一处理汇聚点补运行日志行，与 status 幂等检查同点——同一进程不重复记）。
     // best-effort：writer append 自吞错不向崩溃链传播。code 0 正常退出走
     // handleProcessCleanExit，不经此处（正常退出不产生事件）。经中间变量传入
     // （扩展字段过 schema 闭接口的 excess property check）。
-    const journalEvent: CrashJournalEvent = {
+    const runLogEvent: CrashRunLogEvent = {
       layer: 'plugin-worker',
       event: 'crash',
       processId,
@@ -642,7 +642,7 @@ export class PluginHostProcess implements PluginHostProcessContract {
       pluginIds,
       detailDigest: error,
     }
-    getCrashJournal().append(journalEvent)
+    getCrashLog().append(runLogEvent)
 
     // M6a-03：kill 兜底——fatal_error 消息路径子进程可能仍存活（发完消息不退出 = 进程
     // 泄漏）。崩溃时强制终止。

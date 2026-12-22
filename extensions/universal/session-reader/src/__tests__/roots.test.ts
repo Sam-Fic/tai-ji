@@ -40,11 +40,11 @@ describe("execution-tree", () => {
  * + workflow-state 文件 + workflow-state-link）。
  *
  * 覆盖：
- * - TC-m3b-nested-tree：任意深度 subagent↔workflow-call 相互嵌套（parentRecordId 精确链）
- * - TC-m3b-flat-fallback：旧机制扁平回退（全无 parentRecordId）
+ * - TC-m3b-nested-tree：任意深度 subagent↔workflow-call 相互嵌套（parentSubagentId 精确链）
+ * - TC-m3b-flat-fallback：旧机制扁平回退（全无 parentSubagentId）
  * - TC-m3b-cycle-detection：workflow 指针环（A→B→A），visited Set 防环
  * - TC-m3b-single-node：单节点树（无后代，ES5）
- * - TC-m3b-source-priority：parentRecordId 三级数据源优先级（manifest>identity>flat，DM4）
+ * - TC-m3b-source-priority：parentSubagentId 三级数据源优先级（manifest>identity>flat，DM4）
  * - TC-m3b-real-data-guard：真实形态数据检查（合成 fixture）：mkdtemp 临时目录仿真真实
  *   agentDir 布局（时间戳前缀文件名 / 新旧机制混合 / 孤儿 manifest / 坏 manifest / 外来
  *   家族），guard 语义断言——解析不抛错 / 树非空 / 结构自洽，不锁 sourceMode 具体值
@@ -78,37 +78,37 @@ describe("execution-tree", () => {
 
   /**
  * 写 subagent session 文件：首行 header（真实 id）+ 占位 message + 尾行 identity。
- * identity 尾行含 rootSessionId/slug/agent，可选 parentRecordId（数据源 ② 测试用）。
+ * identity 尾行含 mainSessionId/slug/agent，可选 parentSubagentId（数据源 ② 测试用）。
  * fileName 可选：默认 `<realId>.jsonl`；真实形态检查用例传时间戳前缀名（<ts>_<id>.jsonl）。
  */
   async function writeSubagentSession(
     dir: string,
-    rootSessionId: string,
+    mainSessionId: string,
     realId: string,
     identity: {
-      rootSessionId: string
+      mainSessionId: string
       slug: string
       agent?: string
-      parentRecordId?: string
+      parentSubagentId?: string
       task?: string
     },
     fileName: string = `${realId}.jsonl`,
   ): Promise<string> {
-    const sessionDir = resolveStoreSubagentSessionsDir(dir, rootSessionId)
+    const sessionDir = resolveStoreSubagentSessionsDir(dir, mainSessionId)
     await mkdir(sessionDir, { recursive: true })
     const path = join(sessionDir, fileName)
     const data: Record<string, unknown> = {
       id: `sa-${realId.slice(0, 8)}`,
-      rootSessionId: identity.rootSessionId,
+      mainSessionId: identity.mainSessionId,
       slug: identity.slug,
       agent: identity.agent ?? 'explorer',
       mode: 'sync',
       task: identity.task ?? 'do work',
       startedAt: 1,
     }
-    if (identity.parentRecordId !== undefined) data.parentRecordId = identity.parentRecordId
+    if (identity.parentSubagentId !== undefined) data.parentSubagentId = identity.parentSubagentId
     const lines = [
-      JSON.stringify({ type: 'session', id: realId, cwd: `/proj/${rootSessionId}` }),
+      JSON.stringify({ type: 'session', id: realId, cwd: `/proj/${mainSessionId}` }),
       JSON.stringify({
         type: 'message',
         id: 'm1',
@@ -121,23 +121,23 @@ describe("execution-tree", () => {
     return path
   }
 
-  /** 写 records manifest。fields 含必填 + 可选 parentRecordId（数据源 ①）。 */
+  /** 写子代理 manifest。fields 含必填 + 可选 parentSubagentId（数据源 ①）。 */
   async function writeRecordManifest(
     dir: string,
-    rootSessionId: string,
+    mainSessionId: string,
     id: string,
     fields: {
-      rootSessionId: string
-      agentName?: string
+      mainSessionId: string
+      agent?: string
       sessionFile: string
       task?: string
       slug?: string
       model?: string
       status?: string
-      parentRecordId?: string
+      parentSubagentId?: string
     },
   ): Promise<void> {
-    const recordsDir = resolveStoreSubagentRecordsDir(dir, rootSessionId)
+    const recordsDir = resolveStoreSubagentRecordsDir(dir, mainSessionId)
     await mkdir(recordsDir, { recursive: true })
     await writeFile(join(recordsDir, `${id}.json`), JSON.stringify({ id, ...fields }))
   }
@@ -213,32 +213,32 @@ describe("execution-tree", () => {
       await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     })
 
-    it('TC-m3b-nested-tree：main→subagent A→{workflow-call B, subagent C} 相互嵌套（parentRecordId 精确链）', async () => {
+    it('TC-m3b-nested-tree：main→subagent A→{workflow-call B, subagent C} 相互嵌套（parentSubagentId 精确链）', async () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
-      // subagent A（顶层，parentRecordId=undefined），sessionFile 含 workflow-state-link → call session B
+      // subagent A（顶层，parentSubagentId=undefined），sessionFile 含 workflow-state-link → call session B
       const saA = await writeSubagentSession(dir, MAIN, A_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'sub-a',
       })
       const recAId = 'sa-record-A'
       await writeRecordManifest(dir, MAIN, recAId, {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saA,
         status: 'completed',
-        parentRecordId: undefined,
+        parentSubagentId: undefined,
       })
-      // subagent C（A 的后代，parentRecordId=recAId，精确链）
+      // subagent C（A 的后代，parentSubagentId=recAId，精确链）
       const saC = await writeSubagentSession(dir, MAIN, C_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'sub-c',
       })
       await writeRecordManifest(dir, MAIN, 'sa-record-C', {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: saC,
         status: 'completed',
-        parentRecordId: recAId,
+        parentSubagentId: recAId,
       })
       // workflow-call B：A 的 sessionFile 的 v2 注册条目 → record 流 → calls[].sessionFile = SB
       const sbB = join(
@@ -264,11 +264,11 @@ describe("execution-tree", () => {
       expect(nodeB).toBeDefined()
       expect(nodeA!.children.some((c) => c === nodeB)).toBe(true)
       expect(nodeB!.runId).toBe(RUN_A)
-      // A.children 含 C（subagent，parentRecordId=recAId，严格 parentRecordId 链挂 A 下）
+      // A.children 含 C（subagent，parentSubagentId=recAId，严格 parentSubagentId 链挂 A 下）
       const nodeC = findNode(tree.root, 'subagent', C_REAL)
       expect(nodeC).toBeDefined()
       expect(nodeA!.children.some((c) => c === nodeC)).toBe(true)
-      expect(nodeC!.parentRecordId).toBe(recAId)
+      expect(nodeC!.parentSubagentId).toBe(recAId)
       // 树规模与精度
       expect(tree.totalNodes).toBe(4) // main + A + B + C
       expect(tree.maxDepth).toBe(2) // root=0, A=1, B/C=2
@@ -276,34 +276,34 @@ describe("execution-tree", () => {
       expect(tree.truncated).toBe(false)
     })
 
-    it('TC-m3b-flat-fallback：旧机制全无 parentRecordId → 全挂 main（扁平）+ flat-fallback', async () => {
+    it('TC-m3b-flat-fallback：旧机制全无 parentSubagentId → 全挂 main（扁平）+ flat-fallback', async () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
-      // 3 个顶层 subagent，全无 parentRecordId（旧机制）
+      // 3 个顶层 subagent，全无 parentSubagentId（旧机制）
       const saA = await writeSubagentSession(dir, MAIN, A_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'a',
       })
       await writeRecordManifest(dir, MAIN, 'sa-A', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saA,
       })
       const saB = await writeSubagentSession(dir, MAIN, B_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'b',
       })
       await writeRecordManifest(dir, MAIN, 'sa-B', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saB,
       })
       const saC = await writeSubagentSession(dir, MAIN, C_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'c',
       })
       await writeRecordManifest(dir, MAIN, 'sa-C', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saC,
       })
 
@@ -312,7 +312,7 @@ describe("execution-tree", () => {
       // 全挂 main（flat）
       expect(tree.root.children).toHaveLength(3)
       expect(tree.root.children.every((c) => c.type === 'subagent')).toBe(true)
-      // 不丢弃任何 record
+      // 不丢弃任何子代理
       expect(tree.totalNodes).toBe(4) // main + 3 subagent
       expect(tree.sourceMode).toBe('flat-fallback')
       expect(tree.truncated).toBe(false)
@@ -322,22 +322,22 @@ describe("execution-tree", () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
       // A（顶层），A 的 workflow call → SB
       const saA = await writeSubagentSession(dir, MAIN, A_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'a',
       })
       await writeRecordManifest(dir, MAIN, 'sa-A', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saA,
       })
       // B（顶层），B 的 workflow call → SA（指回 A，成环）
       const saB = await writeSubagentSession(dir, MAIN, B_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'b',
       })
       await writeRecordManifest(dir, MAIN, 'sa-B', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saB,
       })
       await writeWfV2Run(dir, '--main-cwd--', saA, A_REAL, RUN_A, [saB])
@@ -366,53 +366,53 @@ describe("execution-tree", () => {
       expect(tree.root.children).toEqual([])
       expect(tree.totalNodes).toBe(1)
       expect(tree.maxDepth).toBe(0)
-      expect(tree.sourceMode).toBe('precise') // 无 record → 确定无后代（非回退），ES5
+      expect(tree.sourceMode).toBe('precise') // 无子代理 → 确定无后代（非回退），ES5
       expect(tree.truncated).toBe(false)
     })
 
-    it('TC-m3b-source-priority：parentRecordId 三级数据源 manifest>identity>flat（DM4）', async () => {
+    it('TC-m3b-source-priority：parentSubagentId 三级数据源 manifest>identity>flat（DM4）', async () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
       // X：顶层 subagent（挂 main）
       const saX = await writeSubagentSession(dir, MAIN, A_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'x',
       })
       await writeRecordManifest(dir, MAIN, 'sa-X', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saX,
       })
-      // Y：manifest.parentRecordId=sa-X（数据源 ①，精确挂 X）
+      // Y：manifest.parentSubagentId=sa-X（数据源 ①，精确挂 X）
       const saY = await writeSubagentSession(dir, MAIN, B_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'y',
       })
       await writeRecordManifest(dir, MAIN, 'sa-Y', {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: saY,
-        parentRecordId: 'sa-X',
+        parentSubagentId: 'sa-X',
       })
-      // Z：manifest 无 parentRecordId，但 identity.data.parentRecordId=sa-X（数据源 ②，精确挂 X）
+      // Z：manifest 无 parentSubagentId，但 identity.data.parentSubagentId=sa-X（数据源 ②，精确挂 X）
       const saZ = await writeSubagentSession(dir, MAIN, C_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'z',
-        parentRecordId: 'sa-X', // 写入 identity.data.parentRecordId
+        parentSubagentId: 'sa-X', // 写入 identity.data.parentSubagentId
       })
       await writeRecordManifest(dir, MAIN, 'sa-Z', {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: saZ,
-        // manifest 无 parentRecordId → 走 ② identity
+        // manifest 无 parentSubagentId → 走 ② identity
       })
-      // W：manifest + identity 都无 parentRecordId（数据源 ③，flat 挂 main）
+      // W：manifest + identity 都无 parentSubagentId（数据源 ③，flat 挂 main）
       const saW = await writeSubagentSession(dir, MAIN, '000000000005', {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'w',
       })
       await writeRecordManifest(dir, MAIN, 'sa-W', {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: saW,
       })
 
@@ -424,39 +424,39 @@ describe("execution-tree", () => {
       const nodeX = findNode(tree.root, 'subagent', A_REAL)
       expect(nodeX).toBeDefined()
       expect(tree.root.children.some((c) => c === nodeX)).toBe(true)
-      // Y 挂 X（manifest.parentRecordId=sa-X，①）
+      // Y 挂 X（manifest.parentSubagentId=sa-X，①）
       const nodeY = findNode(tree.root, 'subagent', B_REAL)
       expect(nodeY).toBeDefined()
       expect(nodeX!.children.some((c) => c === nodeY)).toBe(true)
-      expect(nodeY!.parentRecordId).toBe('sa-X')
-      // Z 挂 X（identity.data.parentRecordId=sa-X，②）
+      expect(nodeY!.parentSubagentId).toBe('sa-X')
+      // Z 挂 X（identity.data.parentSubagentId=sa-X，②）
       const nodeZ = findNode(tree.root, 'subagent', C_REAL)
       expect(nodeZ).toBeDefined()
       expect(nodeX!.children.some((c) => c === nodeZ)).toBe(true)
-      expect(nodeZ!.parentRecordId).toBe('sa-X')
+      expect(nodeZ!.parentSubagentId).toBe('sa-X')
       // W 挂 main（flat，③）
       const nodeW = findNode(tree.root, 'subagent', '000000000005')
       expect(nodeW).toBeDefined()
       expect(tree.root.children.some((c) => c === nodeW)).toBe(true)
-      expect(nodeW!.parentRecordId).toBeUndefined()
+      expect(nodeW!.parentSubagentId).toBeUndefined()
     })
 
-    it('TC-m3b-mf1-dedup：call session 有 manifest（parentRecordId 链 + wf 指针双命中）只出现一次（MF-1）', async () => {
+    it('TC-m3b-mf1-dedup：call session 有 manifest（parentSubagentId 链 + wf 指针双命中）只出现一次（MF-1）', async () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
-      // A（顶层，parentRecordId=undefined），sessionFile 含 workflow-state-link → call session B
+      // A（顶层，parentSubagentId=undefined），sessionFile 含 workflow-state-link → call session B
       const saA = await writeSubagentSession(dir, MAIN, A_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'sub-a',
       })
       const recAId = 'sa-record-A'
       await writeRecordManifest(dir, MAIN, recAId, {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saA,
         status: 'completed',
-        parentRecordId: undefined,
+        parentSubagentId: undefined,
       })
-      // B：A 的 subagent 后代（parentRecordId=recA）+ A 的 workflow call 目标（双命中，MF-1 场景）
+      // B：A 的 subagent 后代（parentSubagentId=recA）+ A 的 workflow call 目标（双命中，MF-1 场景）
       const sbB = join(
         resolveStoreSubagentSessionsDir(dir, MAIN),
         `2026-08-07T16-49-48-393Z_${B_REAL}.jsonl`,
@@ -465,33 +465,33 @@ describe("execution-tree", () => {
       await writeFile(sbB, JSON.stringify({ type: 'session', id: B_REAL, cwd: '/proj/wf' }) + '\n')
       const recBId = 'sa-record-B'
       await writeRecordManifest(dir, MAIN, recBId, {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: sbB,
         status: 'completed',
-        parentRecordId: recAId,
+        parentSubagentId: recAId,
       })
       // D：B 的 subagent 后代（验证 call session 内派生的嵌套 sub-subagent 仍正确挂到 B 下）
       const saD = await writeSubagentSession(dir, MAIN, D_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'sub-d',
       })
       await writeRecordManifest(dir, MAIN, 'sa-record-D', {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: saD,
         status: 'completed',
-        parentRecordId: recBId,
+        parentSubagentId: recBId,
       })
       // A 的 v2 注册条目 → record 流 → calls[0].sessionFile = sbB
       await writeWfV2Run(dir, '--main-cwd--', saA, A_REAL, RUN_A, [sbB])
 
       const tree = await buildExecutionTree(MAIN, dir)
 
-      // B 作为 subagent 出现一次（parentRecordId 链命中）
+      // B 作为 subagent 出现一次（parentSubagentId 链命中）
       const nodeBSub = findNode(tree.root, 'subagent', B_REAL)
       expect(nodeBSub).toBeDefined()
-      expect(nodeBSub!.parentRecordId).toBe(recAId)
+      expect(nodeBSub!.parentSubagentId).toBe(recAId)
       // B 不作为 workflow-call 重复出现（MF-1 dedup）
       const nodeBWf = findNode(tree.root, 'workflow-call', B_REAL)
       expect(nodeBWf).toBeUndefined()
@@ -515,51 +515,51 @@ describe("execution-tree", () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
       // A（顶层）+ X（顶层，A 的兄弟，不应进 A 的子树）
       const saA = await writeSubagentSession(dir, MAIN, A_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'sub-a',
       })
       const recAId = 'sa-record-A'
       await writeRecordManifest(dir, MAIN, recAId, {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saA,
         status: 'completed',
-        parentRecordId: undefined,
+        parentSubagentId: undefined,
       })
       const saX = await writeSubagentSession(dir, MAIN, X_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'sub-x',
       })
       await writeRecordManifest(dir, MAIN, 'sa-record-X', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saX,
         status: 'completed',
-        parentRecordId: undefined,
+        parentSubagentId: undefined,
       })
       // B（A 的后代），C（B 的后代）
       const saB = await writeSubagentSession(dir, MAIN, B_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'sub-b',
       })
       const recBId = 'sa-record-B'
       await writeRecordManifest(dir, MAIN, recBId, {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: saB,
         status: 'completed',
-        parentRecordId: recAId,
+        parentSubagentId: recAId,
       })
       const saC = await writeSubagentSession(dir, MAIN, C_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'sub-c',
       })
       await writeRecordManifest(dir, MAIN, 'sa-record-C', {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: saC,
         status: 'completed',
-        parentRecordId: recBId,
+        parentSubagentId: recBId,
       })
 
       // 切 A 的子树（subagent root）
@@ -568,7 +568,7 @@ describe("execution-tree", () => {
       // root 是 A（subagent 节点，携带 manifest 元数据）
       expect(tree.root.type).toBe('subagent')
       expect(tree.root.sessionId).toBe(A_REAL)
-      expect(tree.root.agentName).toBe('explorer')
+      expect(tree.root.agent).toBe('explorer')
       // A 的子树含 B→C，不含兄弟 X
       const nodeB = findNode(tree.root, 'subagent', B_REAL)
       expect(nodeB).toBeDefined()
@@ -621,9 +621,9 @@ describe("execution-tree", () => {
       expect(tree3.totalNodes).toBe(1)
     })
 
-    it('TC-m3b-max-depth：21+ 层 parentRecordId 链在 MAX_DEPTH(20) 截断，truncated=true 不抛错（MF-4）', async () => {
+    it('TC-m3b-max-depth：21+ 层 parentSubagentId 链在 MAX_DEPTH(20) 截断，truncated=true 不抛错（MF-4）', async () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
-      // 循环生成 25 层链：R1 顶层（parentRecordId=undefined），R(i+1).parentRecordId=Ri.id
+      // 循环生成 25 层链：R1 顶层（parentSubagentId=undefined），R(i+1).parentSubagentId=Ri.id
       // 深度计数：root=0，R1=1，…，R20=20（attachSubagentChildren 在 node.depth>=20 截断，R21+ 不挂）
       const CHAIN_RECORDS = 25
       // 链 id 用独立前缀（0bbbbb…，与 MAIN 的 0aaaa… 不撞——否则 sidOf(1)===MAIN 会被
@@ -634,14 +634,14 @@ describe("execution-tree", () => {
       let prevRecId: string | undefined
       for (let i = 1; i <= CHAIN_RECORDS; i++) {
         const saPath = await writeSubagentSession(dir, MAIN, sidOf(i), {
-          rootSessionId: MAIN,
+          mainSessionId: MAIN,
           slug: `chain-${i}`,
         })
         await writeRecordManifest(dir, MAIN, recIdOf(i), {
-          rootSessionId: MAIN,
-          agentName: 'explorer',
+          mainSessionId: MAIN,
+          agent: 'explorer',
           sessionFile: saPath,
-          parentRecordId: prevRecId,
+          parentSubagentId: prevRecId,
         })
         prevRecId = recIdOf(i)
       }
@@ -662,26 +662,26 @@ describe("execution-tree", () => {
       expect(tree.sourceMode).toBe('precise')
     })
 
-    it('TC-m3b-bfs-spread：旧机制嵌套形态 rootSessionId=父 session id，BFS 扩散收集不丢 record（MF-5）', async () => {
+    it('TC-m3b-bfs-spread：旧机制嵌套形态 mainSessionId=父 session id，BFS 扩散收集不丢子代理（MF-5）', async () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
-      // A：顶层（rootSessionId=MAIN，无 parentRecordId——旧机制）
+      // A：顶层（mainSessionId=MAIN，无 parentSubagentId——旧机制）
       const saA = await writeSubagentSession(dir, MAIN, A_REAL, {
-        rootSessionId: MAIN,
+        mainSessionId: MAIN,
         slug: 'a',
       })
       await writeRecordManifest(dir, MAIN, 'sa-A', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saA,
       })
-      // B：旧机制嵌套形态——rootSessionId=A 的 session id（非 MAIN），A 无 manifest.parentRecordId
+      // B：旧机制嵌套形态——mainSessionId=A 的 session id（非 MAIN），A 无 manifest.parentSubagentId
       const saB = await writeSubagentSession(dir, '--main-cwd--', B_REAL, {
-        rootSessionId: A_REAL,
+        mainSessionId: A_REAL,
         slug: 'b',
       })
       await writeRecordManifest(dir, MAIN, 'sa-B', {
-        rootSessionId: A_REAL,
-        agentName: 'explorer',
+        mainSessionId: A_REAL,
+        agent: 'explorer',
         sessionFile: saB,
       })
 
@@ -694,7 +694,7 @@ describe("execution-tree", () => {
       expect(nodeA).toBeDefined()
       const nodeB = findNode(tree.root, 'subagent', B_REAL)
       expect(nodeB).toBeDefined()
-      // 旧机制无 parentRecordId → B 与 A 都 flat 挂 main（flat-fallback 语义）
+      // 旧机制无 parentSubagentId → B 与 A 都 flat 挂 main（flat-fallback 语义）
       expect(tree.root.children.some((c) => c === nodeA)).toBe(true)
       expect(tree.root.children.some((c) => c === nodeB)).toBe(true)
       expect(tree.truncated).toBe(false)
@@ -721,67 +721,67 @@ describe("execution-tree", () => {
     it('TC-m3b-real-data-guard：真实形态布局（时间戳文件名/新旧机制混合/孤儿 manifest/坏 manifest/外来家族）解析不抛错，树非空且结构自洽', async () => {
       // 仿真真实 agentDir 数据形态（全部 mkdtemp 自建自删，确定性可重跑）：
       // - session 文件名带时间戳前缀（<ISO 时间戳>_<sessionId>.jsonl，真实 pi 落盘形态）
-      // - 混合新旧机制：A 顶层（无 parentRecordId）→ B 嵌套（manifest.parentRecordId 精确链）；
-      //   C 旧机制顶层（manifest/identity 均无 parentRecordId → flat 挂 main）
+      // - 混合新旧机制：A 顶层（无 parentSubagentId）→ B 嵌套（manifest.parentSubagentId 精确链）；
+      //   C 旧机制顶层（manifest/identity 均无 parentSubagentId → flat 挂 main）
       // - 孤儿 manifest D：sessionFile 已被 30 天 GC、manifest 残留（真实数据常态）
       // - 坏 manifest（JSON 损坏）不中断扫描（ES4）
-      // - 外来家族 X（同 agentDir 其他 main 的 record）不应泄漏进目标树
+      // - 外来家族 X（同 agentDir 其他 main 的子代理）不应泄漏进目标树
       const CWD = '--guard-cwd--'
       const TS = '2026-09-11T10-00-00-000Z'
       const OTHER_MAIN = '0aaaaaaa-bbbb-7ccc-dddd-000000000009'
       const prefixed = (id: string): string => `${TS}_${id}.jsonl`
 
       await writeMainSession(dir, CWD, MAIN)
-      // A：顶层 subagent（identity 尾行走数据源 ② 读路径，无 parentRecordId → 顶层挂 main）
+      // A：顶层 subagent（identity 尾行走数据源 ② 读路径，无 parentSubagentId → 顶层挂 main）
       const saA = await writeSubagentSession(
         dir,
         MAIN,
         A_REAL,
-        { rootSessionId: MAIN, slug: 'guard-a' },
+        { mainSessionId: MAIN, slug: 'guard-a' },
         prefixed(A_REAL),
       )
       await writeRecordManifest(dir, MAIN, 'rec-ga', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saA,
         slug: 'guard-a',
         status: 'completed',
       })
-      // B：A 的嵌套后代（manifest.parentRecordId 精确链，新机制）
+      // B：A 的嵌套后代（manifest.parentSubagentId 精确链，新机制）
       const saB = await writeSubagentSession(
         dir,
         MAIN,
         B_REAL,
-        { rootSessionId: MAIN, slug: 'guard-b' },
+        { mainSessionId: MAIN, slug: 'guard-b' },
         prefixed(B_REAL),
       )
       await writeRecordManifest(dir, MAIN, 'rec-gb', {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: saB,
         slug: 'guard-b',
         status: 'completed',
-        parentRecordId: 'rec-ga',
+        parentSubagentId: 'rec-ga',
       })
-      // C：旧机制顶层 subagent（manifest/identity 均无 parentRecordId → flat 挂 main）
+      // C：旧机制顶层 subagent（manifest/identity 均无 parentSubagentId → flat 挂 main）
       const saC = await writeSubagentSession(
         dir,
         MAIN,
         C_REAL,
-        { rootSessionId: MAIN, slug: 'guard-c' },
+        { mainSessionId: MAIN, slug: 'guard-c' },
         prefixed(C_REAL),
       )
       await writeRecordManifest(dir, MAIN, 'rec-gc', {
-        rootSessionId: MAIN,
-        agentName: 'explorer',
+        mainSessionId: MAIN,
+        agent: 'explorer',
         sessionFile: saC,
         slug: 'guard-c',
         status: 'completed',
       })
       // D：孤儿 manifest（sessionFile 指向已被 GC 的不存在文件——manifest 残留形态）
       await writeRecordManifest(dir, MAIN, 'rec-gd', {
-        rootSessionId: MAIN,
-        agentName: 'worker',
+        mainSessionId: MAIN,
+        agent: 'worker',
         sessionFile: join(resolveStoreSubagentSessionsDir(dir, MAIN), prefixed(D_REAL)),
         status: 'completed',
       })
@@ -793,19 +793,19 @@ describe("execution-tree", () => {
         dir,
         OTHER_MAIN,
         X_REAL,
-        { rootSessionId: OTHER_MAIN, slug: 'foreign-x' },
+        { mainSessionId: OTHER_MAIN, slug: 'foreign-x' },
         prefixed(X_REAL),
       )
       await writeRecordManifest(dir, MAIN, 'rec-gx', {
-        rootSessionId: OTHER_MAIN,
-        agentName: 'explorer',
+        mainSessionId: OTHER_MAIN,
+        agent: 'explorer',
         sessionFile: saX,
         status: 'completed',
       })
 
       const tree = await buildExecutionTree(MAIN, dir)
 
-      // 契约值域：sourceMode 只能是两种精度模式之一（record 含 parentRecordId → precise，
+      // 契约值域：sourceMode 只能是两种精度模式之一（子代理含 parentSubagentId → precise，
       // 全无 → flat-fallback），不锁具体值
       expect(['precise', 'flat-fallback']).toContain(tree.sourceMode)
       // 家族树非空：main + 顶层 A/C/D + A 的嵌套后代 B = 5；外来 X 不泄漏（合成数据确定性
@@ -814,17 +814,17 @@ describe("execution-tree", () => {
       expect(tree.root.type).toBe('main')
       expect(tree.root.sessionId).toBe(MAIN)
       expect(findNode(tree.root, 'subagent', X_REAL)).toBeUndefined()
-      // 孤儿 D 仍入树（sessionFile 残留路径，不因文件缺失抛错/丢弃 record——原真实数据检查
+      // 孤儿 D 仍入树（sessionFile 残留路径，不因文件缺失抛错/丢弃子代理——原真实数据检查
       // 独有覆盖范围，合成化后保留）
       const nodeD = findNode(tree.root, 'subagent', D_REAL)
       expect(nodeD).toBeDefined()
       expect(nodeD!.sessionFile).toBe(join(resolveStoreSubagentSessionsDir(dir, MAIN), prefixed(D_REAL)))
       // 树结构自洽（ExecutionTreeNode 契约，与具体数据形态无关）：DFS 实际节点数 ===
-      // totalNodes；子节点 depth = 父 depth + 1；全树 rootSessionId 共享同一顶层 main
+      // totalNodes；子节点 depth = 父 depth + 1；全树 mainSessionId 共享同一顶层 main
       let count = 0
       const walk = (node: ExecutionTreeNode): void => {
         count++
-        expect(node.rootSessionId).toBe(tree.root.rootSessionId)
+        expect(node.mainSessionId).toBe(tree.root.mainSessionId)
         for (const c of node.children) {
           expect(c.depth).toBe(node.depth + 1)
           walk(c)
@@ -847,13 +847,13 @@ describe("execution-tree", () => {
           type: 'main' as const,
           sessionId: MAIN,
           depth: 0,
-          rootSessionId: MAIN,
+          mainSessionId: MAIN,
           children: [
             {
               type: 'subagent' as const,
               sessionId: A_REAL,
               depth: 1,
-              rootSessionId: MAIN,
+              mainSessionId: MAIN,
               status: 'completed',
               slug: 'sub-a',
               task: 'do something',
@@ -889,7 +889,7 @@ describe("execution-tree", () => {
           type: 'main' as const,
           sessionId: MAIN,
           depth: 0,
-          rootSessionId: MAIN,
+          mainSessionId: MAIN,
           children: [],
         },
         totalNodes: 1,
@@ -908,7 +908,7 @@ describe("execution-tree", () => {
           type: 'main' as const,
           sessionId: MAIN,
           depth: 0,
-          rootSessionId: MAIN,
+          mainSessionId: MAIN,
           children: [],
         },
         totalNodes: 1,
@@ -1438,8 +1438,8 @@ describe("subagents", () => {
   }
 
   /**
- * 写 subagent session 文件（新布局存储树：`<root>/<rootSessionId>/subagents/sessions/`，
- * 分区键 = identity.rootSessionId，生产同源 resolveStoreSubagentSessionsDir 推导）：
+ * 写 subagent session 文件（新布局存储树：`<root>/<mainSessionId>/subagents/sessions/`，
+ * 分区键 = identity.mainSessionId，生产同源 resolveStoreSubagentSessionsDir 推导）：
  * 首行 header（真实 id）+ 占位 message + 尾行 identity。
  * identity 在尾行（实测 pi 行为；subagent-identity 由 session-runner 在 session 创建后写）。
  * U4 扩展：identity.task/agent 可定制（P-fallback 测试用，默认 't'/'explorer'）。
@@ -1447,9 +1447,9 @@ describe("subagents", () => {
   async function writeSubagentSession(
     dir: string,
     realId: string,
-    identity: { rootSessionId: string; slug: string; dataId?: string; task?: string; agent?: string },
+    identity: { mainSessionId: string; slug: string; dataId?: string; task?: string; agent?: string },
   ): Promise<string> {
-    const sessionDir = resolveStoreSubagentSessionsDir(dir, identity.rootSessionId)
+    const sessionDir = resolveStoreSubagentSessionsDir(dir, identity.mainSessionId)
     await mkdir(sessionDir, { recursive: true })
     const path = join(sessionDir, `${realId}.jsonl`)
     const lines = [
@@ -1465,7 +1465,7 @@ describe("subagents", () => {
         customType: 'subagent-identity',
         data: {
           id: identity.dataId ?? `sa-${realId.slice(0, 8)}`,
-          rootSessionId: identity.rootSessionId,
+          mainSessionId: identity.mainSessionId,
           slug: identity.slug,
           agent: identity.agent ?? 'explorer',
           mode: 'sync',
@@ -1484,10 +1484,10 @@ describe("subagents", () => {
  */
   async function writeAliveSubagentNoIdentity(
     dir: string,
-    rootSessionId: string,
+    mainSessionId: string,
     realId: string,
   ): Promise<string> {
-    const sessionDir = resolveStoreSubagentSessionsDir(dir, rootSessionId)
+    const sessionDir = resolveStoreSubagentSessionsDir(dir, mainSessionId)
     await mkdir(sessionDir, { recursive: true })
     const path = join(sessionDir, `${realId}.jsonl`)
     const lines = [
@@ -1504,16 +1504,16 @@ describe("subagents", () => {
   }
 
   /**
- * 写 records manifest（孤儿源；新布局 `<root>/<rootSessionId>/subagents/records/`，
- * 分区键 = fields.rootSessionId，生产同源 resolveStoreSubagentRecordsDir 推导）。
+ * 写 records manifest（孤儿源；新布局 `<root>/<mainSessionId>/subagents/records/`，
+ * 分区键 = fields.mainSessionId，生产同源 resolveStoreSubagentRecordsDir 推导）。
  * U4 扩展：fields 支持富字段 task/slug/model/status。
  */
   async function writeRecordManifest(
     dir: string,
     id: string,
     fields: {
-      rootSessionId: string
-      agentName?: string
+      mainSessionId: string
+      agent?: string
       sessionFile: string
       task?: string
       slug?: string
@@ -1521,7 +1521,7 @@ describe("subagents", () => {
       status?: string
     },
   ): Promise<void> {
-    const recordsDir = resolveStoreSubagentRecordsDir(dir, fields.rootSessionId)
+    const recordsDir = resolveStoreSubagentRecordsDir(dir, fields.mainSessionId)
     await mkdir(recordsDir, { recursive: true })
     await writeFile(join(recordsDir, `${id}.json`), JSON.stringify({ id, ...fields }))
   }
@@ -1549,9 +1549,9 @@ describe("subagents", () => {
         cwd: '/proj/fork',
         parentSession: rootPath,
       })
-      // subagent 挂在 fork 子代下（rootSessionId=FORK，非 ROOT）→ 隔代
+      // subagent 挂在 fork 子代下（mainSessionId=FORK，非 ROOT）→ 隔代
       await writeSubagentSession(dir, SUB_REAL, {
-        rootSessionId: FORK,
+        mainSessionId: FORK,
         slug: 'test-sub',
         dataId: 'sa-placeholder-1',
       })
@@ -1561,13 +1561,13 @@ describe("subagents", () => {
       expect(family.root.sessionId).toBe(ROOT)
       // fork：parentSession 含 ROOT id → childrenOf[ROOT] = [FORK]
       expect(family.forks.some((f) => f.sessionId === FORK)).toBe(true)
-      // Q1 隔代：subagent rootSessionId=FORK（fork 子代），从 ROOT resolve 能关联
+      // Q1 隔代：subagent mainSessionId=FORK（fork 子代），从 ROOT resolve 能关联
       const sub = family.subagents.find((s) => s.sessionId === SUB_REAL)
       expect(sub).toBeDefined()
       // id 修正核心断言：sessionId 是 subagent 文件首行 header.id（真实），非 identity.data.id 的 sa-xxx
       expect(sub!.sessionId).toBe(SUB_REAL)
       expect(sub!.sessionId.startsWith('sa-')).toBe(false)
-      expect(sub!.rootSessionId).toBe(FORK)
+      expect(sub!.mainSessionId).toBe(FORK)
       expect(sub!.slug).toBe('test-sub')
       expect(sub!.cleanedUp).toBe(false)
       // enrichRefs 已删除（ext-simplify-04 U4/E2）：family 路径 fileName/cwd 维持 core 占位空串
@@ -1579,7 +1579,7 @@ describe("subagents", () => {
     it('从 fork 子代 resolve 也能关联到挂在其下的 subagent', async () => {
       const rootPath = await writeMainSession(dir, '--root-cwd--', ROOT)
       await writeMainSession(dir, '--fork-cwd--', FORK, { parentSession: rootPath })
-      await writeSubagentSession(dir, SUB_REAL, { rootSessionId: FORK, slug: 's' })
+      await writeSubagentSession(dir, SUB_REAL, { mainSessionId: FORK, slug: 's' })
 
       const family = await buildFamilyFromFs(FORK, dir)
       expect(family.subagents.some((s) => s.sessionId === SUB_REAL)).toBe(true)
@@ -1587,10 +1587,10 @@ describe("subagents", () => {
 
     it('cleanedUp：manifest 孤儿（.jsonl 不存在）→ cleanedUp=true', async () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
-      // 孤儿 manifest：rootSessionId=ROOT，sessionFile 指向不存在路径（模拟 .jsonl 被 GC）
+      // 孤儿 manifest：mainSessionId=ROOT，sessionFile 指向不存在路径（模拟 .jsonl 被 GC）
       await writeRecordManifest(dir, 'sa-ghost-id', {
-        rootSessionId: ROOT,
-        agentName: 'explorer',
+        mainSessionId: ROOT,
+        agent: 'explorer',
         sessionFile: '/nonexistent/ghost.jsonl',
       })
 
@@ -1599,7 +1599,7 @@ describe("subagents", () => {
       const ghost = family.subagents.find((s) => s.sessionId === 'sa-ghost-id')
       expect(ghost).toBeDefined()
       expect(ghost!.cleanedUp).toBe(true)
-      expect(ghost!.rootSessionId).toBe(ROOT)
+      expect(ghost!.mainSessionId).toBe(ROOT)
       // 孤儿无文件 → mtime/size 占位 0
       expect(ghost!.mtime).toBe(0)
       expect(ghost!.sizeBytes).toBe(0)
@@ -1609,13 +1609,13 @@ describe("subagents", () => {
       const rootPath = await writeMainSession(dir, '--root-cwd--', ROOT)
       await writeMainSession(dir, '--fork-cwd--', FORK, { parentSession: rootPath })
       const subPath = await writeSubagentSession(dir, SUB_REAL, {
-        rootSessionId: FORK,
+        mainSessionId: FORK,
         slug: 'dup-test',
       })
       // manifest 指向真实文件路径（alive）→ 应被跳过，不产生孤儿副本
       await writeRecordManifest(dir, `sa-${SUB_REAL}`, {
-        rootSessionId: FORK,
-        agentName: 'explorer',
+        mainSessionId: FORK,
+        agent: 'explorer',
         sessionFile: subPath,
       })
 
@@ -1637,7 +1637,7 @@ describe("subagents", () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
       // 真实存在的 subagent（步骤 2 扫到 → pathToRef 命中 → 完整 SessionRef）
       const subPath = await writeSubagentSession(dir, SUB_REAL, {
-        rootSessionId: ROOT,
+        mainSessionId: ROOT,
         slug: 'wf-sub',
       })
       // GC'd 路径（文件不存在 → pathToRef 未命中 → sessionRefFromPath 最小 ref）；
@@ -1709,20 +1709,20 @@ describe("subagents", () => {
         JSON.stringify({ type: 'session', id: SUB_REAL, cwd: '/proj/root' }) + '\n',
       )
       await writeRecordManifest(dir, `sa-${SUB_REAL}`, {
-        rootSessionId: ROOT,
-        agentName: 'explorer',
+        mainSessionId: ROOT,
+        agent: 'explorer',
         sessionFile: subPath,
       })
 
       const family = await buildFamilyFromFs(ROOT, dir)
       // U4 语义变化（TC-manifest-source）：m0 时 alive 无 identity → 完全丢弃（无数据源建族）。
-      // U4 manifest 主路径：manifest 命中即建族（manifest 有 rootSessionId），不再依赖 identity。
+      // U4 manifest 主路径：manifest 命中即建族（manifest 有 mainSessionId），不再依赖 identity。
       // MF-3 核心保护仍生效：不被收编为 cleanedUp（fileStats 有 realId → cleanedUp=false）。
       const sub = family.subagents.find((s) => s.sessionId === SUB_REAL)
       expect(sub).toBeDefined()
       expect(sub!.cleanedUp).toBe(false) // 核心：运行中不被当孤儿
-      expect(sub!.rootSessionId).toBe(ROOT) // manifest 主：rootSessionId 从 manifest 透传
-      expect(sub!.agentName).toBe('explorer') // manifest.agentName → agentName
+      expect(sub!.mainSessionId).toBe(ROOT) // manifest 主：mainSessionId 从 manifest 透传
+      expect(sub!.agent).toBe('explorer') // manifest.agent → agent
       // 无 identity 尾行 → task/model/status 取决于 manifest（本 fixture manifest 未写这些 → undefined）
       expect(sub!.task).toBeUndefined()
       expect(sub!.model).toBeUndefined()
@@ -1748,26 +1748,26 @@ describe("subagents", () => {
 
     it('导出生效：import + 调用返回 RecordManifest[]，字段完整', async () => {
       await writeRecordManifest(dir, 'sa-tc1', {
-        rootSessionId: 'root-1',
-        agentName: 'explorer',
+        mainSessionId: 'root-1',
+        agent: 'explorer',
         sessionFile: '/tmp/sa-tc1.jsonl',
       })
       const manifests: RecordManifest[] = await listRecordManifests(dir)
       expect(manifests).toHaveLength(1)
       const m = manifests[0]
       expect(m.id).toBe('sa-tc1')
-      expect(m.rootSessionId).toBe('root-1')
-      expect(m.agentName).toBe('explorer')
+      expect(m.mainSessionId).toBe('root-1')
+      expect(m.agent).toBe('explorer')
       expect(m.sessionFile).toBe('/tmp/sa-tc1.jsonl')
     })
 
-    it('D6 单新根锚定：旧布局 <agentDir>/subagents 造 record + 新根不造 → 不返回（存量不可见，防回归双根扫描）', async () => {
+    it('D6 单新根锚定：旧布局 <agentDir>/subagents 造子代理 + 新根不造 → 不返回（存量不可见，防回归双根扫描）', async () => {
       // 旧布局存量原位保留（D6 裁决：不迁移、不再读写）——旧根造一份合法 manifest
       const legacyRecordsDir = join(dir, 'subagents', '--legacy-cwd--', 'records')
       await mkdir(legacyRecordsDir, { recursive: true })
       await writeFile(
         join(legacyRecordsDir, 'sa-legacy.json'),
-        JSON.stringify({ id: 'sa-legacy', rootSessionId: 'root-legacy', sessionFile: '/nonexistent/legacy.jsonl' }),
+        JSON.stringify({ id: 'sa-legacy', mainSessionId: 'root-legacy', sessionFile: '/nonexistent/legacy.jsonl' }),
       )
       // 单新根语义：旧根 manifest 不进结果集（result/find 面旧记录不可见是 D6 取舍清单明示项）
       expect(await listRecordManifests(dir)).toHaveLength(0)
@@ -1776,17 +1776,17 @@ describe("subagents", () => {
     it('D6 单新根锚定：非会话分区目录（isPiSessionId 不过）剪枝跳过，合法分区正常读', async () => {
       const { resolveSessionStoreRoot } = await import('../discovery/roots.js')
       const storeRoot = resolveSessionStoreRoot(dir)
-      // 非法分区名（前导 - 违反 isPiSessionId 首字符规则）下的 records 不扫
+      // 非法分区名（前导 - 违反 isPiSessionId 首字符规则）下的子代理不扫
       const bogus = join(storeRoot, '-bogus-partition', 'subagents', 'records')
       await mkdir(bogus, { recursive: true })
       await writeFile(
         join(bogus, 'sa-bogus.json'),
-        JSON.stringify({ id: 'sa-bogus', rootSessionId: '-bogus-partition', sessionFile: '/nonexistent/b.jsonl' }),
+        JSON.stringify({ id: 'sa-bogus', mainSessionId: '-bogus-partition', sessionFile: '/nonexistent/b.jsonl' }),
       )
       // 合法分区在场
       await writeRecordManifest(dir, 'sa-ok', {
-        rootSessionId: 'root-ok',
-        agentName: 'explorer',
+        mainSessionId: 'root-ok',
+        agent: 'explorer',
         sessionFile: '/tmp/sa-ok.jsonl',
       })
       const manifests = await listRecordManifests(dir)
@@ -1814,15 +1814,15 @@ describe("subagents", () => {
     it('TC-u4-manifest-enrich: alive + manifest 全字段 → SubagentRef 富字段全透传', async () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
       const subPath = await writeSubagentSession(dir, SUB_REAL, {
-        rootSessionId: ROOT,
+        mainSessionId: ROOT,
         slug: 'identity-slug', // identity.slug，manifest 主时被 manifest.slug 覆盖
         task: 'identity-task', // identity.task，manifest 主时被 manifest.task 覆盖
-        agent: 'worker', // identity.agent，manifest 主时被 manifest.agentName 覆盖
+        agent: 'worker', // identity.agent，manifest 主时被 manifest.agent 覆盖
       })
       // manifest 全字段（命中 meta.path 索引 → 走 manifest 主路径，覆盖 identity 值）
       await writeRecordManifest(dir, `sa-${SUB_REAL}`, {
-        rootSessionId: ROOT,
-        agentName: 'explorer',
+        mainSessionId: ROOT,
+        agent: 'explorer',
         sessionFile: subPath,
         task: '调研 codex',
         slug: 'codex-ask-user-research',
@@ -1837,19 +1837,19 @@ describe("subagents", () => {
       // manifest 主：富字段从 manifest 透传（覆盖 identity 的值）
       expect(sub!.task).toBe('调研 codex')
       expect(sub!.slug).toBe('codex-ask-user-research')
-      expect(sub!.agentName).toBe('explorer') // manifest.agentName → agentName
+      expect(sub!.agent).toBe('explorer') // manifest.agent → agent
       expect(sub!.model).toBe('glm-5.2')
       expect(sub!.status).toBe('completed')
       expect(sub!.sessionFile).toBe(subPath)
       expect(sub!.cleanedUp).toBe(false)
-      expect(sub!.rootSessionId).toBe(ROOT)
+      expect(sub!.mainSessionId).toBe(ROOT)
     })
 
     it('TC-u4-pfallback-identity: alive 无 manifest + identity 含 task/agent → 回退 identity，model/status undefined', async () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
       // 只写 alive session（含 identity 尾行），不写 manifest → P-fallback 路径
       const subPath = await writeSubagentSession(dir, SUB_REAL, {
-        rootSessionId: ROOT,
+        mainSessionId: ROOT,
         slug: 'fix',
         task: 'fix bug',
         agent: 'worker',
@@ -1862,7 +1862,7 @@ describe("subagents", () => {
       // P-fallback：task/agent/sessionFile 从 identity 回退
       expect(sub!.task).toBe('fix bug')
       expect(sub!.slug).toBe('fix')
-      expect(sub!.agentName).toBe('worker') // identity.data.agent → agentName
+      expect(sub!.agent).toBe('worker') // identity.data.agent → agent
       expect(sub!.sessionFile).toBe(subPath) // P-fallback sessionFile=alive meta.path
       // P-fallback 核心断言：model/status 不可回退，必 undefined
       expect(sub!.model).toBeUndefined()
@@ -1878,7 +1878,7 @@ describe("subagents", () => {
       // 核心断言：buildFamilyFromFs 不抛错、不崩溃
       const family = await buildFamilyFromFs(ROOT, dir)
 
-      // 无 manifest 无 identity → 无法确定 rootSessionId → 不入 family.subagents
+      // 无 manifest 无 identity → 无法确定 mainSessionId → 不入 family.subagents
       const sub = family.subagents.find((s) => s.sessionId === SUB_REAL)
       expect(sub).toBeUndefined()
     })
@@ -1887,8 +1887,8 @@ describe("subagents", () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
       const ghostPath = '/nonexistent/gc-ghost.jsonl' // .jsonl 已被 GC（不写该文件）
       await writeRecordManifest(dir, 'sa-ghost-id', {
-        rootSessionId: ROOT,
-        agentName: 'worker',
+        mainSessionId: ROOT,
+        agent: 'worker',
         sessionFile: ghostPath,
         task: 'ghost task',
         slug: 'ghost-slug',
@@ -1904,18 +1904,18 @@ describe("subagents", () => {
       // 孤儿用 manifest 完整富字段
       expect(ghost!.task).toBe('ghost task')
       expect(ghost!.slug).toBe('ghost-slug')
-      expect(ghost!.agentName).toBe('worker')
+      expect(ghost!.agent).toBe('worker')
       expect(ghost!.model).toBe('gpt-4')
       expect(ghost!.status).toBe('completed')
       expect(ghost!.sessionFile).toBe(ghostPath) // GC 路径保留（不置空）
-      expect(ghost!.rootSessionId).toBe(ROOT)
+      expect(ghost!.mainSessionId).toBe(ROOT)
     })
 
-    it('TC-u4-recordmanifest-compat: 旧 manifest（仅 id/rootSessionId/sessionFile）→ 富字段 undefined，不抛错', async () => {
+    it('TC-u4-recordmanifest-compat: 旧 manifest（仅 id/mainSessionId/sessionFile）→ 富字段 undefined，不抛错', async () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
-      // 旧格式 manifest：无 task/slug/model/status/agentName
+      // 旧格式 manifest：无 task/slug/model/status/agent
       await writeRecordManifest(dir, 'sa-old', {
-        rootSessionId: ROOT,
+        mainSessionId: ROOT,
         sessionFile: '/nonexistent/old.jsonl',
       })
 
@@ -1924,12 +1924,12 @@ describe("subagents", () => {
       expect(manifests).toHaveLength(1)
       const m = manifests[0]
       expect(m.id).toBe('sa-old')
-      expect(m.rootSessionId).toBe(ROOT)
+      expect(m.mainSessionId).toBe(ROOT)
       expect(m.task).toBeUndefined()
       expect(m.slug).toBeUndefined()
       expect(m.model).toBeUndefined()
       expect(m.status).toBeUndefined()
-      expect(m.agentName).toBeUndefined()
+      expect(m.agent).toBeUndefined()
 
       // buildFamilyFromFs 消费旧 manifest（孤儿路径）不抛错，富字段 undefined
       const family = await buildFamilyFromFs(ROOT, dir)
@@ -1938,7 +1938,7 @@ describe("subagents", () => {
       expect(ghost!.cleanedUp).toBe(true)
       expect(ghost!.task).toBeUndefined()
       expect(ghost!.model).toBeUndefined()
-      // 旧 manifest slug 缺失 → 回退 agentName（也缺）→ 空串兜底
+      // 旧 manifest slug 缺失 → 回退 agent（也缺）→ 空串兜底
       expect(ghost!.slug).toBe('')
     })
   })
@@ -1947,12 +1947,12 @@ describe("subagents", () => {
   // .events 文件族结构性忽略（W1 D3 落点裁决 + 设计检查点④）
   // ============================================================
   //
-  // record 事件文件族（<recordsDir>/<sa-id>.events，无 .jsonl 后缀）与 manifest 同目录
+  // 子代理事件文件族（<recordsDir>/<sa-id>.events，无 .jsonl 后缀）与 manifest 同目录
   // 同主名。session-reader 的两层兼容形态在此断言：
   // ① 结构性忽略——subagents 树扫描只收 .jsonl，.events 天然不进候选集（D3「无后缀
   //    的结构性收益」：被忽略或被误读两类风险一次排空）；
-  // ② 首行头行读者兼容——.events 首行是自描述头行 {"type":"record-journal","id":...}
-  //    （写侧 record-events.ts toRecordEventHeader 契约），session-reader 对未知文件
+  // ② 首行头行读者兼容——.events 首行是自描述头行 {"type":"record-events","id":...}
+  //    （写侧 subagent-events.ts toSubagentEventHeader 契约），session-reader 对未知文件
   //    读首行判 header 时命中非 session header 即忽略（检查点④：零成本兼容——不改
   //    扫描器即可与该文件族共存）。
 
@@ -1968,15 +1968,15 @@ describe("subagents", () => {
       await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     })
 
-    /** 写 record 事件文件（首行头行 + 事件行集，形态对齐写侧 record-events.ts）。 */
+    /** 写子代理事件文件（首行头行 + 事件行集，形态对齐写侧 subagent-events.ts）。 */
     async function writeEventsFile(saId: string): Promise<string> {
       const recordsDir = resolveStoreSubagentRecordsDir(dir, ROOT)
       await mkdir(recordsDir, { recursive: true })
       const path = join(recordsDir, `${saId}.events`)
       const lines = [
-        JSON.stringify({ type: 'record-journal', id: saId }),
-        JSON.stringify({ type: 'record-created', seq: 1, ts: 1, agent: 'dev', task: 't', slug: 's', origin: 'tool', rootSessionId: ROOT, depth: 0, mode: 'sync', startedAt: 1 }),
-        JSON.stringify({ type: 'record-settled', seq: 2, ts: 2, stopReason: 'end_turn', endedAt: 2, turns: 1, totalTokens: 5 }),
+        JSON.stringify({ type: 'record-run-log', id: saId }),
+        JSON.stringify({ type: 'subagent-created', seq: 1, ts: 1, agent: 'dev', task: 't', slug: 's', origin: 'tool', mainSessionId: ROOT, depth: 0, mode: 'sync', startedAt: 1 }),
+        JSON.stringify({ type: 'subagent-settled', seq: 2, ts: 2, stopReason: 'end_turn', endedAt: 2, turns: 1, totalTokens: 5 }),
       ]
       await writeFile(path, lines.join('\n') + '\n')
       return path
@@ -1985,7 +1985,7 @@ describe("subagents", () => {
     it('subagent 树扫描不收 .events：resolveSessionRoots 的 subagent 根 files 含 .jsonl 不含 .events', async () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
       const subPath = await writeSubagentSession(dir, SUB_REAL, {
-        rootSessionId: ROOT,
+        mainSessionId: ROOT,
         slug: 'ev-sibling',
       })
       await writeEventsFile('sa-ev-1')
@@ -1998,7 +1998,7 @@ describe("subagents", () => {
       expect(subRoot!.files.some((f) => f.path.endsWith('.events'))).toBe(false)
     })
 
-    it('首行头行命中非 session header 即忽略：record-journal 头行 → parseSessionHeader 返回 null', async () => {
+    it('首行头行命中非 session header 即忽略：record-events 头行 → parseSessionHeader 返回 null', async () => {
       const eventsPath = await writeEventsFile('sa-ev-1')
       // 检查点④形态：session-reader 对未知文件读首行判 header，非 session 行 → null
       //（即使未来通配规则把 .events 收进候选集，该文件也不会被误认成 session）
@@ -2010,7 +2010,7 @@ describe("subagents", () => {
     it('家族扫描：.events 与正常 subagent 同目录共存 → 家族正常、不产幻影 subagent 节点', async () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
       await writeSubagentSession(dir, SUB_REAL, {
-        rootSessionId: ROOT,
+        mainSessionId: ROOT,
         slug: 'ev-coexist',
       })
       await writeEventsFile('sa-ev-1')
@@ -2019,7 +2019,7 @@ describe("subagents", () => {
 
       // 正常 subagent 在场
       expect(family.subagents.some((s) => s.sessionId === SUB_REAL)).toBe(true)
-      // .events 的 record id 不进任何集合（无幻影）
+      // .events 的子代理 id 不进任何集合（无幻影）
       expect(family.subagents.some((s) => s.sessionId === 'sa-ev-1')).toBe(false)
       expect(family.subagents.some((s) => s.sessionId.startsWith('sa-ev'))).toBe(false)
     })
@@ -2088,7 +2088,7 @@ describe("family-zcode", () => {
   /** zcode 节点（core 层判据输入，与 ZcodeManifestRecord 结构兼容） */
   function zcodeNode(opts: Partial<ZcodeFamilyNode> & { id: string }): ZcodeFamilyNode {
     return {
-      rootSessionId: ROOT,
+      mainSessionId: ROOT,
       slug: 'worker',
       dbPath: join(dir, 'db.sqlite'),
       dbFileExists: false,
@@ -2096,7 +2096,7 @@ describe("family-zcode", () => {
     }
   }
 
-  /** 在存储树分区 <root>/<rootSessionId>/subagents/records/ 下写 zcode manifest（F21 磁盘真实形态：无 sessionFile 键；[session-store-layout-inversion D6/单新根] 读侧已换存储树） */
+  /** 在存储树分区 <root>/<mainSessionId>/subagents/records/ 下写 zcode manifest（F21 磁盘真实形态：无 sessionFile 键；[session-store-layout-inversion D6/单新根] 读侧已换存储树） */
   function writeZcodeManifest(
     agentDir: string,
     saId: string,
@@ -2108,7 +2108,7 @@ describe("family-zcode", () => {
       join(recordsDir, `${saId}.json`),
       JSON.stringify({
         id: saId,
-        rootSessionId: ROOT,
+        mainSessionId: ROOT,
         agentName: 'worker',
         status: 'running',
         engine: 'zcode',
@@ -2145,11 +2145,11 @@ describe("family-zcode", () => {
       expect(gone?.cleanedUp).toBe(true)
     })
 
-    it('zcode 节点按 rootSessionId 挂载，隔代场景与 pi 同链合并（resolveFamily 消费同一 subagentsByRoot）', () => {
+    it('zcode 节点按 mainSessionId 挂载，隔代场景与 pi 同链合并（resolveFamily 消费同一 subagentsByRoot）', () => {
       const FORK = 'fork-session-1'
       const headers = [header(ROOT), { ...header(FORK), parentSession: `/s/_${ROOT}.jsonl` }]
       const index = buildFamilyIndex(headers, [], new Map(), [
-        zcodeNode({ id: 'sa-deep', rootSessionId: FORK }),
+        zcodeNode({ id: 'sa-deep', mainSessionId: FORK }),
       ])
       // Q1 隔代：zcode subagent 挂在 fork 子代下，从 ROOT resolve 仍可见
       expect(resolveFamily(ROOT, index).subagents.map((s) => s.sessionId)).toContain('sa-deep')
@@ -2161,7 +2161,7 @@ describe("family-zcode", () => {
         id: 'sa-pi',
         parentId: null,
         customType: 'subagent-identity',
-        data: { rootSessionId: ROOT, slug: 'pi-sub' },
+        data: { mainSessionId: ROOT, slug: 'pi-sub' },
       }
       const stats = new Map([[ROOT, { mtime: 1, size: 2 }], ['sa-pi', { mtime: 3, size: 4 }]])
       const without = buildFamilyIndex([header(ROOT)], [piIdent], stats)
@@ -2179,7 +2179,7 @@ describe("family-zcode", () => {
         id: 'sa-pi-orphan',
         parentId: null,
         customType: 'subagent-identity',
-        data: { rootSessionId: ROOT, slug: 'orphan' },
+        data: { mainSessionId: ROOT, slug: 'orphan' },
       }
       const index = buildFamilyIndex([header(ROOT)], [piOrphan], new Map(), [
         zcodeNode({ id: 'sa-zcode-gone', dbFileExists: false }),
@@ -2195,7 +2195,7 @@ describe("family-zcode", () => {
         zcodeNode({
           id: 'sa-rich',
           slug: 'rich-slug',
-          agentName: 'explorer',
+          agent: 'explorer',
           task: 'do research',
           model: 'glm-5.3',
           status: 'closed',
@@ -2204,7 +2204,7 @@ describe("family-zcode", () => {
       ])
       const ref = byRoot.get(ROOT)?.[0]
       expect(ref?.slug).toBe('rich-slug')
-      expect(ref?.agentName).toBe('explorer')
+      expect(ref?.agent).toBe('explorer')
       expect(ref?.task).toBe('do research')
       expect(ref?.model).toBe('glm-5.3')
       expect(ref?.status).toBe('closed')
@@ -2319,7 +2319,7 @@ describe("family", () => {
   // ---- fixture 常量（映射 design §3.3 D-7 Q1 真实场景）----
   const ROOT = '019fe620' // 家族根（无 parentSession）
   const FORK = '019fe632' // fork 子代（parentSession 指向 ROOT 的文件）
-  const SUB = '019fe635' // subagent（rootSessionId=FORK，挂在 fork 子代下，非家族根）
+  const SUB = '019fe635' // subagent（mainSessionId=FORK，挂在 fork 子代下，非家族根）
   const SUB2 = '019fe636' // U4 第二个 subagent（多 subagent 场景）
 
   // ---- fixture helpers ----
@@ -2336,14 +2336,14 @@ describe("family", () => {
     return `/sessions/2026-08-09T10-45-20Z_${id}.jsonl`
   }
 
-  /** 构造 subagent-identity custom entry（data.rootSessionId/slug） */
-  function subagentIdentity(id: string, rootSessionId: string, slug: string): Entry {
+  /** 构造 subagent-identity custom entry（data.mainSessionId/slug） */
+  function subagentIdentity(id: string, mainSessionId: string, slug: string): Entry {
     return {
       type: 'custom',
       id,
       parentId: null,
       customType: 'subagent-identity',
-      data: { rootSessionId, slug },
+      data: { mainSessionId, slug },
     }
   }
 
@@ -2359,11 +2359,11 @@ describe("family", () => {
   /** 构造带 U4 富字段的 subagent-identity custom entry（manifest 主/P-fallback 两种 data 形态） */
   function subagentIdentityRich(
     id: string,
-    rootSessionId: string,
+    mainSessionId: string,
     slug: string,
     rich?: SubagentRichFields,
   ): Entry {
-    const data: Record<string, unknown> = { rootSessionId, slug }
+    const data: Record<string, unknown> = { mainSessionId, slug }
     if (rich?.task !== undefined) data.task = rich.task
     if (rich?.agent !== undefined) data.agent = rich.agent
     if (rich?.model !== undefined) data.model = rich.model
@@ -2405,7 +2405,7 @@ describe("family", () => {
       expect(index.childrenOf.get(ROOT)).toHaveLength(1)
       expect(index.childrenOf.get(ROOT)?.[0].sessionId).toBe(FORK)
 
-      // subagentsByRoot key 是 rootSessionId
+      // subagentsByRoot key 是 mainSessionId
       expect(index.subagentsByRoot.get(FORK)).toHaveLength(1)
       expect(index.subagentsByRoot.get(FORK)?.[0].sessionId).toBe(SUB)
       expect(index.subagentsByRoot.get(FORK)?.[0].slug).toBe('deep-survey')
@@ -2428,7 +2428,7 @@ describe("family", () => {
       expect(index.childrenOf.size).toBe(0)
     })
 
-    it('identity 缺 rootSessionId/slug → 跳过（坏数据容错）', () => {
+    it('identity 缺 mainSessionId/slug → 跳过（坏数据容错）', () => {
       const bad: Entry = {
         type: 'custom',
         id: 'x',
@@ -2456,7 +2456,7 @@ describe("family", () => {
 
       const family = resolveFamily(ROOT, index)
 
-      // Q1 核心：subagent SUB 的 rootSessionId 是 fork 子代 FORK，不是 root ROOT。
+      // Q1 核心：subagent SUB 的 mainSessionId 是 fork 子代 FORK，不是 root ROOT。
       // 只查 root 的 subagentsByRoot 会漏；必须对 fork 链每个节点（含 forks）查。
       expect(family.subagents.some((s) => s.sessionId === SUB)).toBe(true)
       expect(family.subagents.find((s) => s.sessionId === SUB)?.slug).toBe('deep-survey')
@@ -2542,7 +2542,7 @@ describe("family", () => {
   // ============================================================
   // U4: SubagentRef 富字段（manifest 主 / P-fallback identity 回退）
   // 验证 buildFamilyIndex 从 identity entry.data 读 task/agent/model/status/sessionFile
-  // 填 SubagentRef，异名映射（data.agent → agentName），检查放宽（只校验 rootSessionId+slug）。
+  // 填 SubagentRef，异名映射（data.agent → agent），检查放宽（只校验 mainSessionId+slug）。
   // ============================================================
 
   describe('U4: SubagentRef 富字段（buildFamilyIndex 透传）', () => {
@@ -2561,8 +2561,8 @@ describe("family", () => {
       const sub = resolveFamily(ROOT, index).subagents.find((s) => s.sessionId === SUB)
       expect(sub?.task).toBe('调研 codex')
       expect(sub?.slug).toBe('codex-research')
-      // 异名映射核心断言：identity.data.agent → SubagentRef.agentName
-      expect(sub?.agentName).toBe('explorer')
+      // 异名映射核心断言：identity.data.agent → SubagentRef.agent
+      expect(sub?.agent).toBe('explorer')
       expect(sub?.model).toBe('glm-5.2')
       expect(sub?.status).toBe('completed')
       expect(sub?.sessionFile).toBe('/path/to/sub.jsonl')
@@ -2583,21 +2583,21 @@ describe("family", () => {
       const sub = resolveFamily(ROOT, index).subagents.find((s) => s.sessionId === SUB)
       expect(sub?.task).toBe('fix bug')
       expect(sub?.slug).toBe('fix')
-      expect(sub?.agentName).toBe('worker')
+      expect(sub?.agent).toBe('worker')
       expect(sub?.sessionFile).toBe('/alive/sub.jsonl')
       // P-fallback 核心断言：model/status 必 undefined（identity 不可回退）
       expect(sub?.model).toBeUndefined()
       expect(sub?.status).toBeUndefined()
     })
 
-    it('TC-u4-pfallback-no-identity: data 缺 rootSessionId → 检查拒掉，不入 subagentsByRoot，不抛错', () => {
-      // 模拟无 identity（运行中/异常，尾行是 message 非 identity）：data 只有 slug 无 rootSessionId
+    it('TC-u4-pfallback-no-identity: data 缺 mainSessionId → 检查拒掉，不入 subagentsByRoot，不抛错', () => {
+      // 模拟无 identity（运行中/异常，尾行是 message 非 identity）：data 只有 slug 无 mainSessionId
       const noRoot: Entry = {
         type: 'custom',
         id: 'no-root',
         parentId: null,
         customType: 'subagent-identity',
-        data: { slug: 'dangling', task: 't' }, // 缺 rootSessionId
+        data: { slug: 'dangling', task: 't' }, // 缺 mainSessionId
       }
       const index = buildFamilyIndex([header(ROOT)], [noRoot], makeStats([ROOT]))
 
@@ -2624,28 +2624,28 @@ describe("family", () => {
       const sub = resolveFamily(ROOT, index).subagents.find((s) => s.sessionId === 'sa-ghost')
       expect(sub?.cleanedUp).toBe(true)
       expect(sub?.task).toBe('ghost task')
-      expect(sub?.agentName).toBe('worker')
+      expect(sub?.agent).toBe('worker')
       expect(sub?.model).toBe('gpt-4')
       expect(sub?.status).toBe('completed')
       expect(sub?.sessionFile).toBe('/gc/ghost.jsonl') // GC 路径保留（不置空）
     })
 
-    it('TC-u4-recordmanifest-compat: 最小 identity（仅 rootSessionId+slug）→ 富字段全 undefined，不抛错', () => {
-      // 模拟旧 manifest（无 task/slug/model/status/agentName）经 buildFamilyFromFs 转成的最小 identity
+    it('TC-u4-recordmanifest-compat: 最小 identity（仅 mainSessionId+slug）→ 富字段全 undefined，不抛错', () => {
+      // 模拟旧 manifest（无 task/slug/model/status/agent）经 buildFamilyFromFs 转成的最小 identity
       const identities = [subagentIdentity(SUB, ROOT, 'legacy')]
       const index = buildFamilyIndex([header(ROOT)], identities, makeStats([ROOT, SUB]))
 
       const sub = resolveFamily(ROOT, index).subagents.find((s) => s.sessionId === SUB)
       expect(sub?.slug).toBe('legacy')
-      expect(sub?.rootSessionId).toBe(ROOT)
+      expect(sub?.mainSessionId).toBe(ROOT)
       expect(sub?.task).toBeUndefined()
-      expect(sub?.agentName).toBeUndefined()
+      expect(sub?.agent).toBeUndefined()
       expect(sub?.model).toBeUndefined()
       expect(sub?.status).toBeUndefined()
       expect(sub?.sessionFile).toBeUndefined()
     })
 
-    it('isSubagentIdentityData 检查放宽：富字段部分缺失/全缺都通过（只校验 rootSessionId+slug）', () => {
+    it('isSubagentIdentityData 检查放宽：富字段部分缺失/全缺都通过（只校验 mainSessionId+slug）', () => {
       const identities = [
         subagentIdentityRich(SUB, ROOT, 's1', { task: 'only-task' }), // 部分富字段
         subagentIdentity(SUB2, ROOT, 's2'), // 完全无富字段（旧 manifest 形态）
@@ -2659,7 +2659,7 @@ describe("family", () => {
       expect(s1?.model).toBeUndefined()
       const s2 = family.subagents.find((s) => s.sessionId === SUB2)
       expect(s2?.task).toBeUndefined()
-      expect(s2?.agentName).toBeUndefined()
+      expect(s2?.agent).toBeUndefined()
     })
   })
 });
@@ -2779,7 +2779,7 @@ describe('parseSessionContent', () => {
       line({
         type: 'custom',
         customType: 'subagent-identity',
-        data: { id: 'sa-abc123', rootSessionId: 'sess-1', slug: 'fix' },
+        data: { id: 'sa-abc123', mainSessionId: 'sess-1', slug: 'fix' },
       }),
     ].join('\n')
     const result = parseSessionContent(content)

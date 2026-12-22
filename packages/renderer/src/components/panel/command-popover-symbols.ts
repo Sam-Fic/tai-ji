@@ -9,7 +9,7 @@
  * - session 路：sessionStore（sidebar 同款 groups/list，跨 cwd 全量）
  * - subagent 路：subagentStore per-session 分区（ADR-0049 Map 分区）+ 固定尾部「新建」项
  */
-import type { SessionSummary, SkillInfo, SubagentRecord } from '@taiji/shared'
+import type { SessionSummary, SkillInfo, Subagent } from '@taiji/shared'
 import { isInternalSkillName, isInternalSlashName } from '@/lib/internal-command-filter'
 import { bareSkillCommandName } from './command-popover-skill-candidates'
 
@@ -84,12 +84,12 @@ export function buildSessionCandidates(
 }
 
 /**
- * subagent 候选派生（G3）：当前 session 分区的 records，query 按 slug/agent 过滤，
+ * subagent 候选派生（G3）：当前 session 分区的子代理，query 按 slug/agent 过滤，
  * 固定尾部「＋ 新建 subagent」项（subagentId/slug 空串，选中语义由上层定）。
  * landing 态（hasSessionId=false）返回空——@ 范围限当前 session（D3 拍板），无 session 无数据源。
  */
 export function buildSubagentCandidates(
-  records: SubagentRecord[],
+  records: Subagent[],
   query: string,
   hasSessionId: boolean,
   newSubagentLabel: string,
@@ -99,7 +99,7 @@ export function buildSubagentCandidates(
   const items: SymbolCandidate[] = records
     .filter((r) => {
       if (!q) return true
-      // directive 派发的 record agent/slug 可缺省（D3r3 验收顺带发现）——缺省字段不参与过滤
+      // directive 派发的子代理 agent/slug 可缺省（D3r3 验收顺带发现）——缺省字段不参与过滤
       return (
         (r.slug ?? '').toLowerCase().includes(q) || (r.agent ?? '').toLowerCase().includes(q)
       )

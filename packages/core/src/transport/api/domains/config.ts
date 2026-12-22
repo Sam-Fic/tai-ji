@@ -26,6 +26,7 @@ import type {
   NetworkProxyStatsRange,
   NetworkProxyTestResult,
   RetryableErrorRule,
+  ModelTierInput,
   SourceDetectResult,
   ProviderSource,
   BuiltinProviderTemplate,
@@ -493,6 +494,27 @@ export async function setRetryRules(customRules: RetryableErrorRule[]): Promise<
 /** 订阅重试规则视图广播（保存成功后推回，多窗口同步）。 */
 export function onRetryRules(handler: (payload: ServerMessageMap['config.retryRules']) => void): () => void {
   return events.onGlobalType('config.retryRules', (msg) => {
+    handler(msg.payload)
+  })
+}
+
+// ── 派发模型档位域（model-tiers，全局默认表两 RPC + 订阅；协议登记 = shared protocol.ts
+//    config.get/setModelTiers + config.modelTiers 广播。runtime handler 接线在
+//    model-tiers-message-handler.ts，服务函数在 runtime services/model-tiers 域）──
+
+/** 读全局默认档位表（三态 view；损坏态带 path + error，不回落）。 */
+export async function getModelTiers(): Promise<ServerMessageMap['config.modelTiers']> {
+  return command('config.getModelTiers', {})
+}
+
+/** 整表覆盖写全局默认档位表（校验失败 runtime 返回 error envelope reject；成功 reply 读回终态）。 */
+export async function setModelTiers(tiers: ModelTierInput[]): Promise<ServerMessageMap['config.modelTiers']> {
+  return command('config.setModelTiers', { tiers })
+}
+
+/** 订阅全局档位表广播（config.setModelTiers 成功后推回，多窗口同步；无 sid 全局帧）。 */
+export function onModelTiers(handler: (payload: ServerMessageMap['config.modelTiers']) => void): () => void {
+  return events.onGlobalType('config.modelTiers', (msg) => {
     handler(msg.payload)
   })
 }

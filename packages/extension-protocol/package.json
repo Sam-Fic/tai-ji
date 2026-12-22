@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/extension-protocol",
-  "version": "1.0.2",
+  "version": "2.0.0",
   "description": "Cross-layer pi extension contract package: dual-mode (TUI/GUI) rendering helpers, session/background-task/pending-entries protocols, and shared behavior primitives",
   "type": "module",
   "main": "src/index.ts",
@@ -34,6 +34,14 @@
     "./provider-store-paths": {
       "types": "./src/provider-store-paths.ts",
       "import": "./src/provider-store-paths.ts"
+    },
+    "./model-tiers": {
+      "types": "./src/model-tiers.ts",
+      "import": "./src/model-tiers.ts"
+    },
+    "./model-ref": {
+      "types": "./src/model-ref.ts",
+      "import": "./src/model-ref.ts"
     },
     "./fs-guard": {
       "types": "./src/fs-guard-entry.ts",
@@ -76,6 +84,14 @@
       "./provider-store-paths": {
         "types": "./dist/provider-store-paths.d.ts",
         "import": "./dist/provider-store-paths.js"
+      },
+      "./model-tiers": {
+        "types": "./dist/model-tiers.d.ts",
+        "import": "./dist/model-tiers.js"
+      },
+      "./model-ref": {
+        "types": "./dist/model-ref.d.ts",
+        "import": "./dist/model-ref.js"
       },
       "./fs-guard": {
         "types": "./dist/fs-guard-entry.d.ts",

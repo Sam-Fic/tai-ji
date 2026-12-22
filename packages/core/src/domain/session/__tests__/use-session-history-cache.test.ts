@@ -89,7 +89,7 @@ function makeFixture(): Fixture {
   const hooks = {
     clearFileTree: vi.fn(), clearSubagent: vi.fn(), clearWorkflow: vi.fn(),
     clearExtensionUI: vi.fn(), clearExtensionHost: vi.fn(), evictChat: vi.fn(),
-    evictVirtualKeys: vi.fn(), clearAgentCallMapping: vi.fn(), disposeChat: vi.fn(),
+    evictVirtualKeys: vi.fn(), disposeChat: vi.fn(),
     invalidateStatus: vi.fn(), browserDestroy: vi.fn(),
   } as unknown as SessionCleanupHooks & Record<string, ReturnType<typeof vi.fn>>
 

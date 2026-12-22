@@ -204,7 +204,7 @@ export function ensureEngineDiscovered(id: string, opts: DiscoverEnginesOptions)
 }
 
 /**
- * 引擎续聊（conversation）能力派生——「这个引擎的 record 能否接收 GUI composer 输入」
+ * 引擎续聊（conversation）能力派生——「这个引擎的子代理能否接收 GUI composer 输入」
  * 的单一判据。GUI 侧 composer 可见性按本派生位出（subagent-composer），不按引擎 id
  * 硬编码；宿主编排 message 资格门（engineSupportsConversation）消费同一能力轴，
  * 两侧判据同源（manifest capabilities），不产生声明漂移。
@@ -224,7 +224,7 @@ export function engineConversationCapable(engineId: string | undefined): boolean
  * 引擎模型翻译表读侧（[engine-ref-translation D5] 声明表的宿主投影辅助，与
  * engineConversationCapable 同族的 descriptor 派生位）：manifest `modelTranslation`
  * 声明（pi 词汇 provider 段 → 本引擎原生 provider 段）原样透出，供宿主侧做反向
- * 显示翻译（引擎原生 ref → pi 词汇——record 盖章值是翻译后 ref，展示链全程 pi
+ * 显示翻译（引擎原生 ref → pi 词汇——子代理盖章值是翻译后 ref，展示链全程 pi
  * 词汇，消费方 = runtime run 详情增强的注入侧）。
  *
  * 判定：descriptor.cli 的 manifest 快照表原样返回（引用透传，表不可变约定与

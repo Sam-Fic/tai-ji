@@ -9,7 +9,7 @@
  *   文本、`workflow-result` 通知正文与 `details`（经 delivery-port 写入主会话 JSONL，
  *   跨会话持久）、`session_read` 投影。
  *
- * 为什么写侧不脱敏：`JournalWriter.append` 是所有回放/折叠/对账共用的单一事实源入口，
+ * 为什么写侧不脱敏：`RunLogWriter.append` 是所有回放/折叠/对账共用的单一事实源入口，
  * 在它上面脱敏等于让「磁盘事实」与「脚本见过的事实」分叉；回放保真（I6）优先于落盘
  * 清洁度，清洁度只属于回显面。
  *
@@ -254,7 +254,7 @@ function redactStepEnvelopeEcho(envelope: StepOutcomeEnvelope): StepOutcomeEnvel
  * run 视图回显投影（`statusView` / 浮层 / 托盘详情共用）。
  *
  * 只投影回显面，不改磁盘事实：`scriptSource` / `args` / `logs` / 步骤结果 / 终局结果
- * 这五类文本是模型上下文（`workflow_control status` 回吐、`session_read` 读 journal 投影、
+ * 这五类文本是模型上下文（`workflow_control status` 回吐、`session_read` 读运行日志投影、
  * 通知 details）的实际载体，必须过滤；时间戳/计数/模型名等结构字段原样保留。
  */
 export function redactRunViewEcho(view: WorkflowRun): WorkflowRun {

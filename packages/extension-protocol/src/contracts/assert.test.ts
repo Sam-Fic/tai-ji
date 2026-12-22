@@ -87,6 +87,29 @@ describe('customType contract assertions', () => {
   })
 })
 
+// ─── subagent-identity 双读面：新写形态（无 mode）与旧形态（mode + rootSessionId/parentRecordId）───
+
+describe('subagent-identity 旧键容忍（producer 面只收新键，消费面容忍旧键）', () => {
+  const currentForm = {
+    id: 'sa-1', agent: 'worker', task: 't', slug: 'worker', startedAt: 1,
+    mainSessionId: 'root-A', parentSubagentId: 'sa-parent', depth: 1, forkDepth: 0, worktree: false,
+  }
+  const legacyForm = {
+    id: 'sa-1', agent: 'worker', mode: 'background', task: 't', slug: 'worker', startedAt: 1,
+    rootSessionId: 'root-A', parentRecordId: 'sa-parent', depth: 1, forkDepth: 0, worktree: false,
+  }
+
+  it('新写形态（写侧已停写 mode）经 producerSchema 与 schema 均通过', () => {
+    expect(() => assertDetails(CONTRACTS['subagent-identity'].producerSchema, 'subagent-identity', currentForm)).not.toThrow()
+    expect(() => assertDetails(CONTRACTS['subagent-identity'].schema, 'subagent-identity', currentForm)).not.toThrow()
+  })
+
+  it('旧形态（mode + rootSessionId/parentRecordId）消费面容忍，producer 面拒收（写侧仍严格写新键）', () => {
+    expect(() => assertDetails(CONTRACTS['subagent-identity'].schema, 'subagent-identity', legacyForm)).not.toThrow()
+    expect(() => assertDetails(CONTRACTS['subagent-identity'].producerSchema, 'subagent-identity', legacyForm)).toThrowError(CompatContractViolation)
+  })
+})
+
 // ─── cross-session send 生产侧收口契约（assertCrossSessionSendDetails fail-closed + SSOT 值锁）───
 
 function validDetails(overrides: Record<string, unknown> = {}): Record<string, unknown> {

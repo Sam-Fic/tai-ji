@@ -14,7 +14,7 @@ export * from "./schema-emulation.ts";
 export * from "./nesting-guard.ts";
 export * from "./logger.ts";
 export * from "./kill-chain.ts";
-export * from "./journal-replay.ts";
+export * from "./agent-event-reducer.ts";
 export * from "./data-dir.ts";
 export * from "./paths.ts";
 
@@ -52,10 +52,6 @@ export * from "./control-env.ts";
 // object 入参 JSON.stringify 结构化文本，Error 入参逐字节不变）。
 export * from "./error-message.ts";
 export * from "./best-effort.ts";
-
-// journal 文件读取单源（S4 簇 6：core event-journal 与 zcode journal-io 的
-// replayJournal/parseLine 逐字等价双副本收编；JournalWriter 写侧留 core）。
-export * from "./journal-io.ts";
 
 // 引擎进程内契约范围七符号 + parseCtxModel（S4 簇 1：pi/zcode port-types.ts 本地镜像
 // 收编，两包改 re-export shim。收主 barrel 不进 protocol/——EngineRunContext 含

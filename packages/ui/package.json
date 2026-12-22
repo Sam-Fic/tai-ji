@@ -138,7 +138,7 @@
   },
   "scripts": {
     "typecheck": "vue-tsc --noEmit",
-    "test": "vitest run --pool=threads"
+    "test": "vitest run --pool=threads --maxWorkers=2"
   },
   "dependencies": {
     "@lucide/vue": "^1.21.0",

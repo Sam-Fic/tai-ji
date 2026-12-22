@@ -17,12 +17,12 @@ function makeTree({ shimExports = "", consumer = "" } = {}) {
   const core = join(root, "packages/subagent-core/src");
   mkdirSync(join(core, "execution/domain"), { recursive: true });
   mkdirSync(join(core, "execution/assembly"), { recursive: true });
-  writeFileSync(join(core, "execution/domain/record-types.ts"),
+  writeFileSync(join(core, "execution/domain/subagent-types.ts"),
     'export type SubagentExecutionStatus = "running" | "idle";\nexport const CLOSED_REASONS: readonly string[] = [];\n');
-  writeFileSync(join(core, "execution/domain/record-model.ts"),
+  writeFileSync(join(core, "execution/domain/subagent-model.ts"),
     'export type ExecutionRecord = { readonly id: string };\n');
   writeFileSync(join(core, "execution/assembly/types.ts"),
-    `import type { SubagentExecutionStatus } from "../domain/record-types.ts";\n${shimExports}export type Other = { s?: SubagentExecutionStatus };\n`);
+    `import type { SubagentExecutionStatus } from "../domain/subagent-types.ts";\n${shimExports}export type Other = { s?: SubagentExecutionStatus };\n`);
   if (consumer) writeFileSync(join(core, "consumer.ts"), consumer);
   return root;
 }
@@ -48,7 +48,7 @@ describe("check-domain-type-path", () => {
   });
 
   it("assembly 复活 re-export → 拦（路径双源）", () => {
-    const r = run(makeTree({ shimExports: 'export type { SubagentExecutionStatus } from "../domain/record-types.ts";\n' }));
+    const r = run(makeTree({ shimExports: 'export type { SubagentExecutionStatus } from "../domain/subagent-types.ts";\n' }));
     expect(r.code).toBe(1);
     expect(r.out).toContain("重新导出领域名 SubagentExecutionStatus");
   });
@@ -60,7 +60,7 @@ describe("check-domain-type-path", () => {
   });
 
   it("消费者走 domain 路径 → 放行", () => {
-    const r = run(makeTree({ consumer: 'import type { ExecutionRecord } from "./execution/domain/record-model.ts";\n' }));
+    const r = run(makeTree({ consumer: 'import type { ExecutionRecord } from "./execution/domain/subagent-model.ts";\n' }));
     expect(r.code).toBe(0);
   });
 });

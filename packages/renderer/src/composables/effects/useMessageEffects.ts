@@ -33,7 +33,7 @@ import { configureChatNoticeText, createLifecycleEffects } from '@taiji/core'
 import type { LifecycleEffects, InboundEffects } from '@taiji/core'
 import { getViewedVids } from '@taiji/core/domain/drawer'
 import { subagentVirtualId } from '@taiji/shared'
-import type { PiEntry, PiToolCallEntryForm, ServerMessageMap, SubagentRecord } from '@taiji/shared'
+import type { PiEntry, PiToolCallEntryForm, ServerMessageMap, Subagent } from '@taiji/shared'
 import { ensureStreamSubscription } from '@/composables/features/chat/useChat'
 import * as monitor from '@/composables/features/model/quota-call-monitor'
 
@@ -199,7 +199,7 @@ function handleMessageComplete(
 }
 
 /** 处理 session.subagents 事件（subagent 终态推送兜底，非活跃 session 也生效）。 */
-function handleSubagents(sessionId: string, subagents: SubagentRecord[]): void {
+function handleSubagents(sessionId: string, subagents: Subagent[]): void {
   useSubagentStore().applyRecords(sessionId, subagents)
 }
 

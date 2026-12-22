@@ -1,7 +1,10 @@
 /**
- * composer-send —— 发送/停止/幂等重发逻辑（G4 重构抽取：收起态发送与浮层发送共用同一
- * 编排，输入源参数化）。逻辑本体自 Composer.vue 原样迁移（行为不变，r2-s2 枝 2）：
- * - 幂等两口径（§7.1）：未送达重发复用键（内容一致弱网重试），其余新键
+ * composer-send —— 发送/停止逻辑（G4 重构抽取：收起态发送与浮层发送共用同一
+ * 编排，输入源参数化）。逻辑本体自 Composer.vue 原样迁移（行为不变，r2-s2 枝 2；
+ * 消息域收敛更新幂等口径）：
+ * - 发送口径（消息域收敛）：消息身份（messageId）由 runtime 生成随回执返回，前端
+ *   不发号；发送失败后重发 = 新消息（新 id），UI 不承诺幂等（回执丢失重发可能双投，
+ *   与桌面同口径可接受）
  * - 锚定编辑分流（chat-flow-consistency D6）：锚定在册 → delivery.edit 原位替换
  * - 契约外异常防御：回填 + 错误行，core send 契约内不 throw
  * - timing 分流（G6，spec §10.12/§11.4）：followUp 意图 + 活跃回合 → useChat.followUp
@@ -9,7 +12,6 @@
  */
 import { computed, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { randomUuid } from '@taiji/core'
 import { isActiveTurnPhase, segmentsToPrompt } from '@taiji/shared'
 import { attachmentsOf, clearReadyAttachmentsById, readyImageSegmentsOf } from '../shell/attachments'
 import { showToast } from '../shell/toast'
@@ -18,14 +20,6 @@ import { appendActionNotice, chatStore, clearQueueEditFor, editDelivery, queueEd
 import { closeSheet } from '../shell/sheet-manager'
 import { showErrorBar } from '../shell/error-bar'
 import type { DeliveryTiming } from './delivery-timing'
-
-// ── turnStarted 通知去重（弱网双发）────────────────────────────────────────
-// 模块级单值槽：sid → 最近一次已发「已开始新一轮生成」通知的 clientUuid。弱网下 send
-// 回执丢失后重发复用同 clientUuid（resendKey 机制）会二次走成功分支——同键不再 append，
-// 不同键正常发。只存最近一条（新键覆盖旧值），故无需挂 registerSessionCleanup（单值
-// 覆盖语义无累积面；会话删除后同 sid 复用键概率为零——键含 randomUuid）。
-// @data-owner #119 —— #119 mobile 壳 turnStarted 通知去重键分区（主表 #119；deliverNew 成功分支单点写）
-const notifiedTurnStartedKeys = new Map<string, string>()
 
 /** 输入源抽象：收起态 = 草稿文本段；浮层态 = ComposerInput 实例段（双消费点字面量实现：Composer.vue + InputOverlay.vue——oe-exempt:20261207:test:静态计数不识别 vue SFC 内字面量实现，接口先立承载双宿主共享） */
 export interface ComposerSendInputSource { // oe-exempt:20261207:wip:双宿主（收起态草稿源 + 浮层实例源）共享契约，SFC 字面量实现未被计数识别
@@ -79,20 +73,14 @@ export function useComposerSend(
     () => sessionIdRef.value,
     () => {
       sendFailed.value = false
-      clearResendKey()
     },
   )
 
-  // ── 发送幂等两口径（§7.1）────────────────────────────────────────────────
-  const resendKey = ref<{ clientUuid: string; prompt: string } | null>(null)
-  function clearResendKey(): void {
-    resendKey.value = null
-  }
-  function newClientUuid(): string {
-    return `u-${randomUuid()}`
-  }
+  // ── 发送口径（消息域收敛）────────────────────────────────────────
+  // 前身 resendKey 幂等复用键已随消息域收敛退役：runtime 生成 messageId 后前端无键可复用，
+  // 发送失败后的重发 = 新消息（新 id），UI 不承诺幂等。
 
-  /** 发送：segments 交 core 编排（timing 分流 G6）。在途守卫 = S2-F2（双击第二个 clientUuid 不受理）。
+  /** 发送：segments 交 core 编排（timing 分流 G6）。在途守卫 = S2-F2（双击第二条提交不受理）。
    *  askLock 统一早退（§9.2.4-2/AC-14/裁决 C12，Wave-C 疑点复核收口）：锁在 send 入口单一裁决——
    *  UI 层 disabled 只是表象，浮层 Enter 守卫/钮 disabled 之外的一切编程路径（重试链/注入/未来入口）
    *  在此收口，保证 ask 表单在场时零投递（queue 不增长）。 */
@@ -128,11 +116,11 @@ export function useComposerSend(
     if (segments.length === 0) return
     sendFailed.value = false
     try {
-      const anchorUuid = queueEditAnchorOf(sid)
-      if (anchorUuid !== null) {
+      const anchorMessageId = queueEditAnchorOf(sid)
+      if (anchorMessageId !== null) {
         // segments 透传（P3-3：编辑含 chip 的排队条目不降级——content 仅作 prompt 序列化
         // 投影，segments 原样交 runtime 供队列行 badge/取消回填语义保真）
-        const reply = await editDelivery(sid, anchorUuid, segmentsToPrompt(segments), segments)
+        const reply = await editDelivery(sid, anchorMessageId, segmentsToPrompt(segments), segments)
         clearQueueEditFor(sid)
         if (reply.edited) {
           finishAfterSuccess(src)
@@ -160,38 +148,28 @@ export function useComposerSend(
   }
 
   async function deliverNew(sid: string, segments: Segment[], src: ComposerSendInputSource): Promise<boolean> {
-    const prompt = segmentsToPrompt(segments)
-    const reused = resendKey.value !== null && resendKey.value.prompt === prompt
-    const clientUuid = reused ? resendKey.value!.clientUuid : newClientUuid()
     // timing 分流（G6）：followUp 意图 + 活跃回合 → followUp 通路（本轮停处延展，
     // core submitNewMessage 下一轮语义）；其余 → send（runtime lane 判定统一提交）。
     // 非活跃的 followUp 意图按 core followUp 契约退化为普通发送（避免死键）。
     let delivered: boolean | undefined
     if (timing.value === 'followUp' && activeTurn.value) {
-      // clientUuid 跟随 send 契约（S2-FOLLOWUP：幂等键，回执丢失重发不双投）
-      delivered = await useChatInstance.followUp(sid, segments, clientUuid)
+      delivered = await useChatInstance.followUp(sid, segments)
     } else {
-      delivered = await useChatInstance.send(sid, segments, { clientUuid })
+      delivered = await useChatInstance.send(sid, segments)
     }
     if (delivered === false) {
-      resendKey.value = { clientUuid, prompt }
       src.restore(segments)
       sendFailed.value = true
       return false
     }
-    clearResendKey()
     // §9.2.5 反馈分流（事实判定必须在 deliverNew **之前**采样：send 回执后 core 已
     // addPendingSend，isActive 恒 true——提交后读会把空闲直发误判成入队，P1-A 审查修复）
     const wasIdleBeforeSubmit = !activeTurn.value
     if (wasIdleBeforeSubmit) {
       // 空闲直发 = 受理即开新轮：「已开始新一轮生成」流内通知（活跃期提交不发——
-      // 队列/本轮延展非新轮，产假通知）。同 clientUuid 重发（弱网回执丢失复用键）
-      // 不重复 append——去重键 = 本次投递实际使用的 clientUuid（deliverNew 内局部
-      // 变量直达通知点，无需经返回侧透出）
-      if (notifiedTurnStartedKeys.get(sid) !== clientUuid) {
-        notifiedTurnStartedKeys.set(sid, clientUuid) // #119 唯一写点（覆盖式单值）
-        appendActionNotice(sid, t('mobile.notices.turnStarted'))
-      }
+      // 队列/本轮延展非新轮，产假通知）。每次受理都是独立新消息（消息域收敛：前端
+      // 无幂等键），逐次 append 与事实一致，无需去重簿记。
+      appendActionNotice(sid, t('mobile.notices.turnStarted'))
     } else {
       // 活跃回合期提交 = 入队：「已加入发送队列」Toast（§17.4 低风险成功反馈；
       // 流内 notice 不重复接）

@@ -8,7 +8,7 @@
 //
 // [D1c isResumable 退役] 「可续聊」曾实现为派生谓词（旧判据「running 且无活进程」，
 // U5/D4 后收窄为 status === 'idle'）。两态收敛后它恒等于 `status === 'idle'`，唯一
-// 非冗余消费点 record-lifecycle.closeSubagent 的死分支（running 门内判 idle 恒假，
+// 非冗余消费点 subagent-lifecycle.closeSubagent 的死分支（running 门内判 idle 恒假，
 // 导致「running 但无在途回合」落进 closeAfterRound 挂起、归档无限期推迟）——分支判据
 // 改直读在途回合，谓词随之删除；notify-host 的同名子句被前置 `status !== 'idle'` 短路
 // 吸收，一并删除（行为不变）。续聊准入直读 status，不再经派生层。

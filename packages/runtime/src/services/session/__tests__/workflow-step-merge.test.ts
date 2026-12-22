@@ -3,13 +3,13 @@
  * D2 R1-R3 / D4 / D5）。
  *
  * 覆盖（验收对齐设计 §4 与 U2 单测清单；entry 契约 = v2 registered/settled 两条小条目
- * ——v2 条目不承载 trace/agentCalls，其供源在 run journal fold，故 entry 载 trace 的
- * 冷热 fixture 对拍随 v1 快照兼容层删除，对应项改由 journal 派生视图承载）：
- * 1. 合并矩阵全形态：trace 独有 / record 独有 / 双有 / 一键多 record 收敛（双 running
+ * ——v2 条目不承载 trace/agentCalls，其供源在 run log fold，故 entry 载 trace 的
+ * 冷热 fixture 对拍随 v1 快照兼容层删除，对应项改由运行日志派生视图承载）：
+ * 1. 合并矩阵全形态：trace 独有 / 子代理独有 / 双有 / 一键多子代理收敛（双 running
  *    tiebreak + 僵尸 running × 新 attempt 终态，设计检查点③）/ 无 stepIndex 检查 /
  *    跨 run 桶隔离 / 幂等；
  * 2. R1 两态→四态映射矩阵 13 值域逐行（SubagentStopReason 全枚举，含中断族三值与兜底行）；
- * 3. subagent-record v2 条目 → SubagentRecord 身份域派生视图（parentRunId/stepIndex/origin）；
+ * 3. subagent-record v2 条目 → Subagent 身份域派生视图（parentRunId/stepIndex/origin）；
  * 4. 水位信号：steps / 步骤状态序列变化触发信号、同值重放去重 + V10 信号量上界
  *    （4-agent run 信号条数 ≤ 迁移波次数）；
  * 5. V9 重试三段序列（设计 §4.1 V9）：同一 (parentRunId, stepIndex) 键下 attempt1
@@ -28,19 +28,21 @@ import {
   mapStepStatusFromRecord,
 } from '../workflow-step-merge.js'
 import { SessionRecords } from '../session-records.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../replicated-states.config.js'
-// [event-push-channel] journal 推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
+// [event-push-channel] 运行日志推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
 // workflow run 域派生信号唯一喂入源（E28 后 workflow-record 条目不再被扫描）
-import { routeJournalReport } from '../journal-report-router.js'
+import { routeLogReport } from '../log-report-router.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IProcessManager, IPiEngine } from '../../ports/pi-engine.js'
 import type { ISessionStore } from '../../ports/session.js'
-import type { SubagentRecord, WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
+import type { Subagent, WorkflowAgentCall, WorkflowRunRecord } from '@taiji/shared'
+
+/** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
+const RECORD_ENTRY_DEBOUNCE_MS = 300
 
 // ── fixture 构造（手造 entry / 派生视图对象，U1 透传链无关——parentRunId 已在现行 entry）──
 
-/** SubagentRecord 直构（合并函数单元输入；必填字段最小化 + overrides）。 */
-function rec(overrides: Partial<SubagentRecord> & Pick<SubagentRecord, 'subagentId'>): SubagentRecord {
+/** Subagent 直构（合并函数单元输入；必填字段最小化 + overrides）。 */
+function rec(overrides: Partial<Subagent> & Pick<Subagent, 'subagentId'>): Subagent {
   return {
     sessionFile: null,
     agent: 'reviewer',
@@ -75,15 +77,15 @@ function traceCall(id: number, overrides: Partial<WorkflowAgentCall> = {}): Work
 
 /**
  * 自描述 subagent-record v2 entry 族（registered 恒有 + settled 仅终态形态，即
- * status !== 'running' 时合成）——data schema 见 core record-entry.ts。
+ * status !== 'running' 时合成）——data schema 见 core subagent-entry.ts。
  *
  * 返回 ARRAY（append-only 两条小条目形态），call site 用 spread 展开：
  * `[...subagentRecordEntry({ ... })]`。
  *
- * 身份字段缺省值：agent/slug/task 造数据；rootSessionId 缺省 's1' = SessionRecords
- * harness 的会话 id（journal 派生视图按 rootSessionId === sessionId 过滤注册条目）；
+ * 身份字段缺省值：agent/slug/task 造数据；mainSessionId 缺省 's1' = SessionRecords
+ * harness 的会话 id（运行日志派生视图按 mainSessionId === sessionId 过滤注册条目）；
  * origin 缺省 'tool'；depth 0；startedAt 缺省 0。overrides 里未识别的键（parentRunId/
- * stepIndex/origin/rootSessionId/agent/slug/task/parentRecordId/depth/startedAt）进
+ * stepIndex/origin/mainSessionId/agent/slug/task/parentSubagentId/depth/startedAt）进
  * 注册条目；终态键（stopReason/outcome/error/endedAt/turns/totalTokens/model/
  * thinkingLevel/sessionFile/result）只进 settled 条目。
  */
@@ -119,7 +121,7 @@ function subagentRecordEntry(
         task: 'do review',
         slug: 'rev',
         origin: 'tool',
-        rootSessionId: 's1',
+        mainSessionId: 's1',
         depth: 0,
         ...identity,
         startedAt,
@@ -154,12 +156,12 @@ function subagentRecordEntry(
   return entries
 }
 
-/** workflow2 journal run 域事件 fixture（v1 信封；runId 字段仅 run.created 携带）。 */
+/** workflow run log run 域事件 fixture（v1 信封；runId 字段仅 run.created 携带）。 */
 function wf2Event(runId: string, seq: number, fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
   const base: Record<string, unknown> = { v: 1, ts: 1000 + seq, seq, ...fields }
   if (fields.type === 'run.created') {
     base.runId = runId
-    base.rootSessionId = 's1'
+    base.mainSessionId = 's1'
     base.workflowName = 'test-flow'
     base.displayScriptPath = `/tmp/${runId}.js`
     base.scriptSource = 'const x = 1'
@@ -168,7 +170,7 @@ function wf2Event(runId: string, seq: number, fields: Record<string, unknown>): 
   return base as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
 }
 
-/** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——journal 推送用例的投影会 attach
+/** 本文件专属数据目录（hoisted：vi.mock 工厂内引用）——运行日志推送用例的投影会 attach
  * 事件源目录，void 路径防共享数据目录交叉污染（形态对齐 session-records-reconcile 文件头）。 */
 const dataDirRef = vi.hoisted(() => ({ dir: '' }))
 
@@ -191,9 +193,9 @@ afterEach(() => { dataDirRef.dir = '' })
 // ── 1. 合并矩阵全形态 ──────────────────────────────────────────────────────
 
 describe('合并矩阵全形态（D2 R2/R3）', () => {
-  it('trace 独有（无有效候选——候选集空 / 同 run 候选全被检查排除）：骨架行维持原样，record 原对象引用保持', () => {
+  it('trace 独有（无有效候选——候选集空 / 同 run 候选全被检查排除）：骨架行维持原样，子代理原对象引用保持', () => {
     const record = wf([traceCall(0, { status: 'done', phase: 'R1' })])
-    // 形态一：候选集空（派发前置失败早退路径——无 record 产生）
+    // 形态一：候选集空（派发前置失败早退路径——无子代理产生）
     expect(mergeWorkflowStepRecords([record], [])[0]).toBe(record)
     // 形态二：候选存在但全部无 stepIndex（检查排除后 run 无有效候选）——trace-only 视图
     const guarded = [rec({ subagentId: 'sa-legacy', parentRunId: 'run-1', stepIndex: undefined, status: 'idle', stopReason: 'completed' })]
@@ -203,7 +205,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(merged[0]!.agentCalls[0]).toEqual(traceCall(0, { status: 'done', phase: 'R1' }))
   })
 
-  it('record 独有（trace 无该 stepIndex）：成行 + phase undefined + sessionId=subagentId + 顺序按 stepIndex 升序追加', () => {
+  it('子代理独有（trace 无该 stepIndex）：成行 + phase undefined + sessionId=subagentId + 顺序按 stepIndex 升序追加', () => {
     const record = wf([traceCall(0, { status: 'running', phase: 'R1' })])
     const candidates = [
       rec({ subagentId: 'sa-b', parentRunId: 'run-1', stepIndex: 3, status: 'running', startedAt: 2000 }),
@@ -219,7 +221,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(row.startedAt).toBe(new Date(1000).toISOString())
   })
 
-  it('双有：trace 行被 record 覆盖——状态/时间/错误/sessionId/model 取 record，phase/token 拆分保留 trace', () => {
+  it('双有：trace 行被子代理覆盖——状态/时间/错误/sessionId/model 取子代理，phase/token 拆分保留 trace', () => {
     const record = wf([
       traceCall(0, {
         status: 'running',
@@ -244,7 +246,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
         turns: 8,
         model: 'xiaomi-token-plan-cn/mimo-v2.6-flash',
       }),
-      // 存量 record 未指定 model（record-created 帧 / settled 条目双缺）——保持 trace 原值
+      // 存量子代理未指定 model（subagent-created 帧 / settled 条目双缺）——保持 trace 原值
       rec({
         subagentId: 'sa-2',
         parentRunId: 'run-1',
@@ -262,13 +264,13 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(row.completedAt).toBe(new Date(61000).toISOString())
     expect(row.durationMs).toBe(60_000)
     expect(row.turns).toBe(8)
-    expect(row.inputTokens).toBe(10) // record 只有 totalTokens 总量，input/output 拆分保留 trace
+    expect(row.inputTokens).toBe(10) // 子代理只有 totalTokens 总量，input/output 拆分保留 trace
     expect(row.outputTokens).toBe(5)
     expect(row.lastProgressAt).toBe(900) // calls[] 派生视图保留 trace
     expect(merged.agentCalls[1]!.model).toBe('trace-m2')
   })
 
-  it('一键多 record 收敛——多条 running 取 startedAt 最新（rebuildRuntime 瞬态 tiebreak）', () => {
+  it('一键多子代理收敛——多条 running 取 startedAt 最新（rebuildRuntime 瞬态 tiebreak）', () => {
     const record = wf([traceCall(0)])
     const candidates = [
       rec({ subagentId: 'sa-old', parentRunId: 'run-1', stepIndex: 0, status: 'running', startedAt: 1000 }),
@@ -278,7 +280,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(merged.agentCalls[0]!.sessionId).toBe('sa-new')
   })
 
-  it('一键多 record 收敛——全终态取 startedAt 最新（最后 attempt 的最终结果语义）', () => {
+  it('一键多子代理收敛——全终态取 startedAt 最新（最后 attempt 的最终结果语义）', () => {
     const record = wf([traceCall(0)])
     const candidates = [
       rec({
@@ -295,7 +297,7 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(merged.agentCalls[0]!.sessionId).toBe('sa-att2')
   })
 
-  it('一键多 record 收敛——僵尸 running × 新 attempt 终态：running 胜出（自愈链兜底前的瞬态显示，检查点③）', () => {
+  it('一键多子代理收敛——僵尸 running × 新 attempt 终态：running 胜出（自愈链兜底前的瞬态显示，检查点③）', () => {
     const record = wf([traceCall(0)])
     const candidates = [
       // 僵尸：崩溃残留未 settle（startedAt 更早但 running）
@@ -311,14 +313,14 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(merged.agentCalls[0]!.sessionId).toBe('sa-zombie')
   })
 
-  it('无 stepIndex 检查：record 有 parentRunId 但无 stepIndex（旧 session entry）不成行', () => {
+  it('无 stepIndex 检查：子代理有 parentRunId 但无 stepIndex（旧 session entry）不成行', () => {
     const record = wf([])
     const candidates = [
       rec({
         subagentId: 'sa-legacy', parentRunId: 'run-1', stepIndex: undefined,
         status: 'idle', stopReason: 'completed',
       }),
-      // 无 parentRunId 的 tool 来源 record 同样不成行
+      // 无 parentRunId 的 tool 来源子代理同样不成行
       rec({ subagentId: 'sa-tool', stepIndex: 0, status: 'running' }),
     ]
     const merged = mergeWorkflowStepRecords([record], candidates)[0]!
@@ -347,32 +349,32 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(twice[0]!.agentCalls.map((c) => c.id)).toEqual([0, 5])
   })
 
-  it('成员复用续写行：record.stepIndex 恒首派步位，续写 call.id 按 call.memberRecordId 反查被复用 record 填 sessionId（D6 绑定透传——修复前该行 sessionId 永久缺失、点击永久 no-op）', () => {
-    // 复用 record：同名 agent 第二轮复用首轮 record（不新建），stepIndex 恒 0；首轮已 settled
+  it('成员复用续写行：record.stepIndex 恒首派步位，续写 call.id 按 call.memberSubagentId 反查被复用子代理填 sessionId（D6 绑定透传——修复前该行 sessionId 永久缺失、点击永久 no-op）', () => {
+    // 复用子代理：同名 agent 第二轮复用首轮子代理（不新建），stepIndex 恒 0；首轮已 settled
     const reused = rec({
       subagentId: 'sa-reuse-1',
       parentRunId: 'run-1',
       stepIndex: 0,
-      status: 'running', // 同一 record 正在被第二轮续写使用
+      status: 'running', // 同一子代理正在被第二轮续写使用
       startedAt: 1000,
     })
     const run = wf([
       traceCall(0, { agent: 'draft', status: 'done', sessionId: 'sa-reuse-1' }),
-      // 续写行：fold 透传的 agent-started.memberRecordId（stepIndex 桶对它永远 miss）
-      traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-reuse-1' }),
+      // 续写行：fold 透传的 agent-started.memberSubagentId（stepIndex 桶对它永远 miss）
+      traceCall(1, { agent: 'draft', status: 'running', memberSubagentId: 'sa-reuse-1' }),
     ])
     const merged = mergeWorkflowStepRecords([run], [reused])[0]!
     expect(merged.agentCalls[0]!.sessionId).toBe('sa-reuse-1') // stepIndex 关联（原链路不变）
-    expect(merged.agentCalls[1]!.sessionId).toBe('sa-reuse-1') // memberRecordId 反查（修复链路）
-    // overlay 后复用行状态随被复用 record 权威（同一对话流的第二次调用）
+    expect(merged.agentCalls[1]!.sessionId).toBe('sa-reuse-1') // memberSubagentId 反查（修复链路）
+    // overlay 后复用行状态随被复用子代理权威（同一对话流的第二次调用）
     expect(merged.agentCalls[1]!.status).toBe('running')
   })
 
-  it('复用行绑定键缺席 / 查无 record：维持原样（R3 trace 独有语义不变，不造 sessionId）', () => {
+  it('复用行绑定键缺席 / 查无子代理：维持原样（R3 trace 独有语义不变，不造 sessionId）', () => {
     const candidates = [rec({ subagentId: 'sa-1', parentRunId: 'run-1', stepIndex: 0, status: 'running' })]
     const run = wf([
       traceCall(0, { status: 'done', sessionId: 'sa-1' }),
-      traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-unknown' }), // 查无 record
+      traceCall(1, { agent: 'draft', status: 'running', memberSubagentId: 'sa-unknown' }), // 查无子代理
       traceCall(2, { agent: 'draft', status: 'running' }), // 无绑定键
     ])
     const merged = mergeWorkflowStepRecords([run], candidates)[0]!
@@ -380,8 +382,8 @@ describe('合并矩阵全形态（D2 R2/R3）', () => {
     expect(merged.agentCalls[2]!.sessionId).toBeUndefined()
   })
 
-  it('复用行反查受 parentRunId 桶隔离（其他 run 的同 id record 不进本 run 反查域）', () => {
-    const run = wf([traceCall(1, { agent: 'draft', status: 'running', memberRecordId: 'sa-cross' })], 'run-1')
+  it('复用行反查受 parentRunId 桶隔离（其他 run 的同 id 子代理不进本 run 反查域）', () => {
+    const run = wf([traceCall(1, { agent: 'draft', status: 'running', memberSubagentId: 'sa-cross' })], 'run-1')
     const candidates = [rec({ subagentId: 'sa-cross', parentRunId: 'run-2', stepIndex: 1, status: 'running' })]
     const merged = mergeWorkflowStepRecords([run], candidates)[0]!
     expect(merged.agentCalls[0]!.sessionId).toBeUndefined()
@@ -445,7 +447,7 @@ describe('R1 两态→四态映射矩阵（D2 R1，SubagentStopReason 词表成�
 // ── 3. 提取器派生视图透出（P2：v2 条目 data 已有，派生视图透出）───────────────────
 
 describe('subagent-extractor 派生视图透出 workflow 身份域', () => {
-  it('subagent-record v2 注册条目的 parentRunId / stepIndex / origin 映射进 SubagentRecord', () => {
+  it('subagent-record v2 注册条目的 parentRunId / stepIndex / origin 映射进 Subagent', () => {
     const entries = [
       ...subagentRecordEntry({
         id: 'sa-wf-1', origin: 'workflow', parentRunId: 'run-x', stepIndex: 2,
@@ -477,7 +479,7 @@ async function makeSessionRecordsHarness() {
   }
   const records = new SessionRecords({
     pm: { getClient: vi.fn(() => client as unknown as IPiEngine) } as unknown as IProcessManager,
-    // meta 透传：ensureProjection 找到 meta 才建带事件源投影，run 域 journal 推送才被接受
+    // meta 透传：ensureProjection 找到 meta 才建带事件源投影，run 域运行日志推送才被接受
     //（filePath 恒不存在 = 冷扫描静默空读；数据目录 = void 路径见文件头 mock）。
     sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: `/nonexistent-workflow-step-merge-${process.pid}.jsonl` }]) } as unknown as ISessionStore,
     hasSession: vi.fn(() => true),
@@ -491,11 +493,11 @@ async function makeSessionRecordsHarness() {
     invalidate: async (sid: string, entries: unknown[], leafId: string) => {
       client.getEntries.mockResolvedValue({ data: { entries, leafId } })
       records.invalidateRecordEntries(sid, 'subagent-record')
-      await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS)
+      await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS)
     },
-    /** run 域 journal 推送（run journal 目录 = void 路径，seq 连续免补读零盘读；fake timers 下同步发布）。 */
+    /** run 域运行日志推送（run log 目录 = void 路径，seq 连续免补读零盘读；fake timers 下同步发布）。 */
     pushRunEvents: (runId: string, events: Array<{ type: string; ts: number; seq: number; v: number; [key: string]: unknown }>) => {
-      expect(routeJournalReport('s1', { domain: 'run', fileKey: runId, events, sessionId: 's1', emittedAt: 1000 })).toBe(true)
+      expect(routeLogReport('s1', { domain: 'run', fileKey: runId, events, sessionId: 's1', emittedAt: 1000 })).toBe(true)
     },
     workflowUpdates: () => publish.mock.calls.filter(([, m]) => (m as { type: string }).type === 'session.workflowUpdate'),
   }
@@ -508,7 +510,7 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
   it('record-only 成行使 steps 变化触发信号；转态使步骤状态序列变化触发信号（steps 不变）', async () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
-    // 波1：run 注册（journal 推送 run.created——E28 后 run 注册走 workflow2 journal，
+    // 波1：run 注册（运行日志推送 run.created——E28 后 run 注册走 workflow run log，
     // 无步骤行 steps=0）→ 1 条信号（新 run）
     h.pushRunEvents('run-d4', [wf2Event('run-d4', 1, { type: 'run.created' })])
     expect(h.workflowUpdates()).toHaveLength(1)
@@ -519,7 +521,7 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
     ], 'e2')
     expect(h.workflowUpdates()).toHaveLength(2)
 
-    // 波3：同一 record 转态 running → idle+completed（steps 不变 1，步骤状态序列
+    // 波3：同一子代理转态 running → idle+completed（steps 不变 1，步骤状态序列
     // running→done）→ 信号（[W1/D6] 核心断言：仅比 steps 会静默吞掉转态信号——现状缺陷根因形态）
     await h.invalidate('s1', [
       ...subagentRecordEntry({ id: 'sa-d4-1', origin: 'workflow', parentRunId: 'run-d4', stepIndex: 0, status: 'idle', stopReason: 'completed', startedAt: 1000, endedAt: 2000 }),
@@ -536,7 +538,7 @@ describe('水位信号（steps / 步骤状态序列）与 V10 信号量上界', 
   it('V10 信号量上界：4-agent run 全迁移序列的 workflowUpdate 信号条数 ≤ 迁移波次数（无风暴退化）', async () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
-    // 波0：run 注册走 journal 推送（E28 后 workflow-record 条目退役）
+    // 波0：run 注册走运行日志推送（E28 后 workflow-record 条目退役）
     h.pushRunEvents('run-v10', [wf2Event('run-v10', 1, { type: 'run.created' })])
     const entryWaves: unknown[][] = [
       ...[1, 2, 3, 4].map((n) => [
@@ -642,7 +644,7 @@ describe('V9 重试三段序列', () => {
     const h = await makeSessionRecordsHarness()
     h.fire('s1')
 
-    // 波0 run 注册（journal 推送 run.created，无步骤行 steps=0）
+    // 波0 run 注册（运行日志推送 run.created，无步骤行 steps=0）
     h.pushRunEvents('run-v9', [wf2Event('run-v9', 1, { type: 'run.created' })])
     expect(h.workflowUpdates()).toHaveLength(1)
 
@@ -662,7 +664,7 @@ describe('V9 重试三段序列', () => {
     ], 'e2')
     expect(h.workflowUpdates()).toHaveLength(3)
 
-    // 段② attempt2 派发 running（同键第二 record，steps 不变，步骤状态 failed→running）
+    // 段② attempt2 派发 running（同键第二子代理，steps 不变，步骤状态 failed→running）
     await h.invalidate('s1', [
       ...subagentRecordEntry({ id: 'sa-v9-att2', origin: 'workflow', parentRunId: 'run-v9', stepIndex: 0, status: 'running', startedAt: 3000 }),
     ], 'e3')

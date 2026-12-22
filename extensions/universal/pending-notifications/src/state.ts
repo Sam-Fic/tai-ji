@@ -12,8 +12,8 @@
  *   @zhushanwen/extension-protocol 的 pending-entries（与 bte 对账同源消费，
  *   ext-simplify-13 E6）；本文件在其上只保留 pending 产品语义：类型归一 /
  *   opts.types / currentSessionId 过滤与写侧判定
- * - 「活跃」= 该 id 的最新登记世代未被注销覆盖（复活登记——终态翻活续跑的 record /
- *   run id 不变——带 reviveEpoch 申报重新进入差集，见 protocol 文件头「复活」段）
+ * - 「活跃」= 该 id 的最新登记世代未被注销覆盖（复活登记——终态翻活续跑的子代理 /
+ *   run id 不变——带 resumed 申报重新进入差集，见 protocol 文件头「resume 登记」段）
  * - session entries 是唯一状态源，本文件无内存状态（历史的内存 registry、session_start
  *   重建、TTL 与 shutdown 机器已删除）——「落盘了什么」与「查询到什么」共用同一份扫描，
  *   结构上不可分歧
@@ -181,8 +181,8 @@ export function resolveCollectRootIds(
  * 写侧前置判断①：entries 中是否已存在该 id 的 register entry（无论注销与否）。
  * register listener 落盘前去重用（U6 重复注册忽略）。
  *
- * [复活申报例外] 本判断只拦「未申报的重复登记」——复活登记（终态翻活续跑的 record /
- * run id 不变，同一 id 的第二条 register）携带 reviveEpoch 申报时**必须放行**（见
+ * [复活申报例外] 本判断只拦「未申报的重复登记」——复活登记（终态翻活续跑的子代理 /
+ * run id 不变，同一 id 的第二条 register）携带 resumed 申报时**必须放行**（见
  * index.ts listener 的申报守卫：id 仍活跃时申报视为同世重复广播丢弃、其余落盘），
  * 否则复活登记被吞、差集永久漏计运行中实体。
  */
@@ -237,7 +237,7 @@ function filterActiveRegisters(
  * [偏好显式化] 缺失/未知 type 默认归 workflow = 宁挂着不处理也不失明：未知类型照常进差集
  * （检查不因类型畸形失明），收尾通道按类型分流——workflow / 畸形条目由 core 注册
  * 对账 sweep 收尾（查 WorkflowRun store：终态 ∪ state 文件不存在 → 补注销）；bash 无
- * record/store 可查——注册随进程退出注销，进程死亡窗口的丢失无补发通道，属显式
+ * 子代理/store 可查——注册随进程退出注销，进程死亡窗口的丢失无补发通道，属显式
  * 边界（每孤儿 bash 注册至多 1 条静态虚报，熔断限损）；session（notify-once D6
  * 词表真身在此——否则写侧归一成 workflow 展示错标）由 watch 应答 unregister 与
  * extension session_start 重启收尾路径（D7③）收尾，reconcile-sweep 对该 raw type

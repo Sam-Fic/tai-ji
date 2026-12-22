@@ -2193,7 +2193,7 @@ function buildRunManifest(ctx) {
 /** startedAt 轮转归档（§5.1 防覆盖，R4 裁决落地）：review-fix-loop 族同 topic 重跑
  *  覆盖写 round 产物是既有预期语义，但 run 级分析终态文件的防覆盖由本函数承担——
  *  已存在 run.json 且 startedAt 不同 → 先 rename 为 run-<旧startedAt 冒号换连字符>.json
- *  再写新（同 HEAD 重跑不再冲掉上一轮分析数据）；startedAt 相同（resume/journal 重放）
+ *  再写新（同 HEAD 重跑不再冲掉上一轮分析数据）；startedAt 相同（resume/运行日志重放）
  *  → 不归档，允许直接覆写。旧文件缺失 → 无操作；旧文件 JSON 损坏 → 按「不同」归档
  *  （旧数据留档、不阻塞新写，归档名戳记 unknown）。io 参数注入（read/rename），
  *  测试用内存实现或真实 fs。

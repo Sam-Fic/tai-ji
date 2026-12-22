@@ -309,7 +309,7 @@ function resetDialogState(): void {
   connectSettled = false
 }
 
-/** 对话框开合：关闭 = 清空全部表单态；打开 = record 预填直连即开 / parts 预填表单带值 */
+/** 对话框开合：关闭 = 清空全部表单态；打开 = 子代理预填直连即开 / parts 预填表单带值 */
 watch(dialogOpen, (open) => {
   dialogSession += 1
   if (!open) {

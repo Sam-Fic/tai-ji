@@ -8,21 +8,21 @@
 
 1. **workflow 是四层里唯一零插件化的域**：todo/goal 走「插件推树 + ViewHost」（`extensions/universal/todo/src/index.ts:52-59` → `packages/ui/src/extension-host/ViewHost.vue:72-78`）；scheduler 的 overlay tab 也已是「插件推树 + ViewHost」（`resources/plugins/scheduler-manager/index.ts:497` → `workflow-viz/overlay/WorkflowVizOverlay.vue:326`）。workflow 全链路 0 处插件渲染；`workflow-viz/` 25 个生产文件 4814 行 + 托盘 4 文件 1065 行 + store 624 行全为宿主专属。
 2. **半成品对照样本已存在，tab 位障碍已消解（容器统一批次 743f82e6f）**：`OverlayTab` 已开放为 `string` + `isKnownOverlayTab` 已知值判别（`workflow-viz/overlay/workflow-viz-overlay.ts:68`/`:74`——容器 tab 位一律开放，派生视图可产出非内置 tab 位）；三个内置 tab 中只有 scheduler 内容是插件树，另两段宿主专属。缺的只剩内容替换——而 runs 的内容（DAG/甘特）恰是原语表达不了的（§7.1）。
-3. **数据面已完全插件化，渲染面完全没有**：run 状态/事件流/成员表全由 `pi-subagent-workflow` 产出（`host/journal-reporter.ts:156` → `runtime/src/infra/pi/event-adapter.ts:2057` → `services/session/session-records.ts:936` → `stores/workflow.ts:519`）。**零处需要新增协议**，改造是纯消费侧重排。
+3. **数据面已完全插件化，渲染面完全没有**：run 状态/事件流/成员表全由 `pi-subagent-workflow` 产出（`host/log-reporter.ts:156` → `runtime/src/infra/pi/event-adapter.ts:2057` → `services/session/session-records.ts:936` → `stores/workflow.ts:519`）。**零处需要新增协议**，改造是纯消费侧重排。
 4. **对话流的 plugin 通道是空的**：`WORKFLOW_TOOL_NAMES`（`shared/src/constants.ts:47-52`）四名被 pi 侧明示不构造 `__gui__`（`interface/tool/tool-workflow.ts:328`/`:404`、`tool-subagents.ts:30`），宿主按名硬编码路由 `WorkflowRow.vue`（132 行）。同包 `workflow-script` 却正常产树（`tool-workflow-script.ts:278`）——同包两策略并存。
 5. **drawer 裁决是最重要约束**：2026-10-19「浮层是唯一形态」（commit `3ee709342` 删 `WorkflowTab.vue` 395 行 + 2 测试文件 + `selection/workflow.ts` 47 行）。**并非所有功能都该有 drawer tab**，插件化不应做成「每域补一个 tab」。
 6. **两处残留/漂移均已清理**：① `panel/__tests__/SubagentTab.degraded.test.ts`（含 mock 已删 `openWorkflowInDrawer` 的死 mock）已随测试合并批次 c2422d971 整文件删除；② `e2e/workflow-viz-overlay.spec.ts` OV3/OV5 的 `l2-tab-agent:*` 断言已改写为 `wf-viz-agent-drawer-tab-*`（agent 钻取现经页面级 agent 抽屉承载，2026-10-19 起 agent 内容移入 `AgentStreamDrawer`），`e2e/` 全目录 `l2-tab-agent` 零命中。
 
 ## 1 数据链路全景
 
-### 1.1 状态/列表链（journal → 派生视图 → 增量信号 → 全量重拉）
+### 1.1 状态/列表链（运行日志 → 派生视图 → 增量信号 → 全量重拉）
 
 | # | 跳 | 锚点 |
 |---|---|---|
-| 1 | journal 落盘 | `subagent-core/src/execution/persistence/run-event-journal.ts`；`RUN_EVENTS_SUFFIX=".record.jsonl"`（`shared/src/run-vocabulary.ts:135`）；路径 `<dataDir>/ext-sessions/<rootSid>/workflow/runs/<runId>.record.jsonl`（`shared/src/paths.ts:384`） |
-| 2 | 壳推送 | `extensions/universal/subagent-workflow/src/host/journal-reporter.ts:156` `callMarkerRpc(guiCtx, SUBAGENT_JOURNAL_MARKER, …)` |
-| 3 | runtime 旁路 | `runtime/src/infra/pi/event-adapter.ts:2057` `consumeJournalReport` → `:2074` `routeJournalReport`（成功才回 ACK） |
-| 4 | 路由 | `runtime/src/services/session/journal-report-router.ts:43` → `SessionRecords.applyJournalReport`（sink 注册 `session-records.ts:465-467`） |
+| 1 | 运行日志 落盘 | `subagent-core/src/execution/persistence/run-event-log.ts`；`RUN_EVENTS_SUFFIX=".record.jsonl"`（`shared/src/run-vocabulary.ts:135`）；路径 `<dataDir>/ext-sessions/<rootSid>/workflow/runs/<runId>.record.jsonl`（`shared/src/paths.ts:384`） |
+| 2 | 壳推送 | `extensions/universal/subagent-workflow/src/host/log-reporter.ts:156` `callMarkerRpc(guiCtx, SUBAGENT_LOG_MARKER, …)` |
+| 3 | runtime 旁路 | `runtime/src/infra/pi/event-adapter.ts:2057` `consumeLogReport` → `:2074` `routeLogReport`（成功才回 ACK） |
+| 4 | 路由 | `runtime/src/services/session/log-report-router.ts:43` → `SessionRecords.applyLogReport`（sink 注册 `session-records.ts:465-467`） |
 | 5 | fold + 缺口补读 | `runtime/src/services/session/events-projection.ts:657`（minSeq>watermark+1 → `readFromOffset`） |
 | 6 | 派生 → 信号 | `session-records.ts:694` → `:936` `bus.publish('session.workflowUpdate')`（水位 diff + `filterReadableWorkflowSignals` 门） |
 | 7 | renderer 收信号 | `renderer/src/composables/effects/useMessageEffects.ts:240-241` |
@@ -54,7 +54,7 @@ workflow 是**内置 built-in 件**（宿主自建计数 + 宿主专属面板）
 
 徽标/计数来源 = `useTrayCounts` 从 `workflowStore.recordsOf(sid)` 派生（`:239-243`），数据来自 `session.getWorkflows` RPC——数据是插件的、计数是宿主的（B 型）。
 
-pi 扩展侧 workflow 域**零 `setWidget`**：全包唯一用法是 subagent streaming sink（`session-lifecycle.ts:444-446`，经 `event-adapter.ts:717` 的 `subagent-stream-<id>` 分支）。workflow 走另两条通道 `SUBAGENT_JOURNAL_MARKER`（`journal-reporter.ts:156`）/ `SUBAGENT_INFLIGHT_MARKER`（`inflight-reporter.ts:129`），均「就地消费 + ack 不广播」；`inflightMirror` 消费方只有 crash-forensics / rolling-restart（`services/session/rolling-restart.ts:251`），**renderer 零读者**。
+pi 扩展侧 workflow 域**零 `setWidget`**：全包唯一用法是 subagent streaming sink（`session-lifecycle.ts:444-446`，经 `event-adapter.ts:717` 的 `subagent-stream-<id>` 分支）。workflow 走另两条通道 `SUBAGENT_LOG_MARKER`（`log-reporter.ts:156`）/ `SUBAGENT_INFLIGHT_MARKER`（`inflight-reporter.ts:129`），均「就地消费 + ack 不广播」；`inflightMirror` 消费方只有 crash-forensics / rolling-restart（`services/session/rolling-restart.ts:251`），**renderer 零读者**。
 
 ### 2.2 固定点清单（19 处）
 
@@ -206,9 +206,9 @@ AppShell.vue:34 <WorkflowVizOverlayHost/>
 | L4 overlay | `workflow-viz/` 生产 25 文件（overlay 6/1319，panel 8/1277，dag 6/1234，gantt 2/375，根级 3/609） | 25 | 4814 |
 | L4 core+shared | `core/src/domain/overlay/` 4 文件 299 + `drawer/registry.ts` 178 | 5 | 477 |
 | 测试 | `workflow-viz/**/__tests__/*.test.ts` 14 文件 4597；托盘测试 7 文件 4244；e2e 4 spec 1637 | 25 | 10478 |
-| pi 侧 workflow 域 | `tool-workflow.ts` 891 + `tool-workflow-script.ts` 493 + `workflow-events.ts` 746 + `workflow-notify.ts` 420 + `jsonl-run-store.ts` 937 + `journal-reporter.ts` 204 + `inflight-reporter.ts` 193 + `workflow-list-injector.ts` 76 + `commands.ts` 425 | 9 | 4385 |
-| runtime workflow 域 | `workflow-run-events-reader.ts` 481 + `journal-report-router.ts` 46 + `inflight-mirror.ts` 127 + `workflow-extractor.ts` 37 | 4 | 691 |
-| subagent-core workflow/run 族 | `*-workflow-*` / `run-*` / `*journal*`（排测试） | 31 | 8930 |
+| pi 侧 workflow 域 | `tool-workflow.ts` 891 + `tool-workflow-script.ts` 493 + `workflow-events.ts` 746 + `workflow-notify.ts` 420 + `jsonl-run-store.ts` 937 + `log-reporter.ts` 204 + `inflight-reporter.ts` 193 + `workflow-list-injector.ts` 76 + `commands.ts` 425 | 9 | 4385 |
+| runtime workflow 域 | `workflow-run-events-reader.ts` 481 + `log-report-router.ts` 46 + `inflight-mirror.ts` 127 + `workflow-extractor.ts` 37 | 4 | 691 |
+| subagent-core workflow/run 族 | `*-workflow-*` / `run-*` / `*运行日志*`（排测试） | 31 | 8930 |
 
 **渲染侧合计（L1 子集 + L2 子集 + L4）= 7301 行**；宿主专属、无插件等价物的 L4 占 66%。
 
@@ -235,7 +235,7 @@ AppShell.vue:34 <WorkflowVizOverlayHost/>
 
 | # | 点 | 现状 | 需要什么 |
 |---|---|---|---|
-| 1 | journal 推送通道 | 已有（`event-adapter.ts:2057` + `journal-report-router.ts:43`），ack 生效回执完整 | **零改动**；若 workflow widget 需要实时 run 列表，可复用该通道扩 domain 而非新增协议 |
+| 1 | 运行日志 推送通道 | 已有（`event-adapter.ts:2057` + `log-report-router.ts:43`），ack 生效回执完整 | **零改动**；若 workflow widget 需要实时 run 列表，可复用该通道扩 domain 而非新增协议 |
 | 2 | `session.getWorkflows` / `getWorkflowDag` / `getWorkflowRunEvents` | 已有（`session-message-handler.ts:797/840/824`），结构化错误臂齐备 | 若 tree 化后 renderer 不再直读这三个 RPC，可保留供宿主 fallback；**不建议删**（重可视化仍需要） |
 | 3 | `session.workflowUpdate` 增量信号 | 已有（`session-records.ts:936`，水位 diff） | 零改动 |
 | 4 | `session.workflowAction`（abort） | 经 `client.prompt('/workflows abort <runId>')`（`session-records.ts:1455`）转 slash command | 若改 `action-bar`，插件可自持 `commands.register`，**但 command 不注入 pi 工具表**（`docs/todo/plugin-pluginization.md` S5），故 abort 仍应走插件自身 handler 而非依赖宿主转发 |
@@ -249,7 +249,7 @@ AppShell.vue:34 <WorkflowVizOverlayHost/>
 | 1 | 产出 workflow widget | 新增于 `extensions/universal/subagent-workflow/src/`（现零 `setWidget`） | `setWidgetDual(ctx,'workflow',{gui,text})`，`WidgetMeta` 填 title/status/progress/badge/icon；清屏 = `undefined`（同 todo `index.ts:52`） |
 | 2 | 恢复 tool 的 `__gui__` | `interface/tool/tool-workflow.ts:328/404`、`tool-subagents.ts:30` 需撤 D8 裁决 | `withGuiAttach(result.details, toGuiCtx(ctx), buildWorkflowGui)`；`GuiComponent` 构造建议 `card`+`stats-line`（复用 `interface/gui/subagent-actions.ts:124` `buildGuiComponent` 范式） |
 | 3 | run 下钻动作 | 无 | `action-bar` 的 `commandId` 只能执行宿主已注册命令；「打开某个 run 的 overlay」不是命令而是容器操作 → **需要新原语或新宿主命令**（§7.4 R1） |
-| 4 | 事件流/多级 tab 树（可选） | `panel/*` 现宿主实现 | 若做，需 pi 侧订阅 journal 并推 `tab-bar.sections` 树；成本高、收益低（事件流已可用 `list-tree` 降级） |
+| 4 | 事件流/多级 tab 树（可选） | `panel/*` 现宿主实现 | 若做，需 pi 侧订阅 运行日志 并推 `tab-bar.sections` 树；成本高、收益低（事件流已可用 `list-tree` 降级） |
 | 5 | 完成通知 | `workflow-notify.ts:296/347` | 若要通用折叠行，改投 `GuiComponent` 携带的 custom message；建议本轮不动 |
 
 ### 7.4 风险与不可行项

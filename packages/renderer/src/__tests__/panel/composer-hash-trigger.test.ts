@@ -53,7 +53,7 @@ import Composer from '@/components/panel/Composer.vue'
 import { useSessionStore } from '@/stores/session'
 import { useSubagentStore } from '@/stores/subagent'
 import { session as sessionApi } from '@/api'
-import type { FileNode, SessionGroup, SubagentRecord } from '@taiji/shared'
+import type { FileNode, SessionGroup, Subagent } from '@taiji/shared'
 
 /** ui ComposerInput deps 注入（W4：ComposerInput 迁 ui 包，deps 经 inject token 提供） */
 const composerInputDeps = {
@@ -361,7 +361,7 @@ describe('CommandPopover session 候选（S 组，# session 语义）', () => {
 
 // ─────────────────────── A 组 CommandPopover subagent 候选（@ 新语义） ───────────────────────
 
-const SUBAGENT_FIXTURE: SubagentRecord[] = [
+const SUBAGENT_FIXTURE: Subagent[] = [
   { subagentId: 'bg-build-1', sessionFile: null, agent: 'worker', slug: 'build-api', task: 't', status: 'running' },
   { subagentId: 'bg-test-2', sessionFile: null, agent: 'verifier', slug: 'test-auth', task: 't', status: 'closed' },
 ]
@@ -387,7 +387,7 @@ describe('CommandPopover subagent 候选（A 组，@ subagent 语义）', () => 
     })
     await nextTick()
     const rows = bodyRows()
-    // 2 条 record + 1 条固定「新建」尾部项
+    // 2 条子代理 + 1 条固定「新建」尾部项
     expect(rows).toHaveLength(3)
     const buildRow = rows.find((r) => (r.textContent ?? '').includes('build-api'))
     expect(buildRow?.textContent ?? '').toContain('worker')
@@ -396,7 +396,7 @@ describe('CommandPopover subagent 候选（A 组，@ subagent 语义）', () => 
     expect(last).toContain('新建 subagent')
   })
 
-  it('A2 选中 record 项 → select payload 带 subagentId/slug（经 data 属性可追溯）', async () => {
+  it('A2 选中子代理项 → select payload 带 subagentId/slug（经 data 属性可追溯）', async () => {
     useSubagentStore().applyRecords('s1', SUBAGENT_FIXTURE)
     wrapper = mount(CommandPopover, {
       attachTo: document.body,
@@ -442,7 +442,7 @@ describe('CommandPopover subagent 候选（A 组，@ subagent 语义）', () => 
     await wrapper.setProps({ open: true })
     await flushPromises()
     expect(getSubagentsMock).toHaveBeenCalledWith('s1')
-    // load 完成后 store 分区有 records → DOM 出现候选行（用户可见）
+    // load 完成后 store 分区有子代理 → DOM 出现候选行（用户可见）
     const rows = bodyRows()
     expect(rows.some((r) => (r.textContent ?? '').includes('build-api'))).toBe(true)
   })

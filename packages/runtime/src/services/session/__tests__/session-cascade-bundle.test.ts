@@ -1,3 +1,18 @@
+
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { trashDirectory } from '../../../infra/system/trash.js';
 import type { IMessageBus } from '../../message-bus/message-bus.js';
 import type { IConfigStore } from '../../ports/config.js';
@@ -74,6 +89,7 @@ function makeLifecycle(sid: string, filePath: string, cwd: string): SessionLifec
   const registerDeps = {
     adapterFactory: vi.fn(),
     getMessageBus: vi.fn(() => null),
+    outboxStore: memOutboxStore(),
     broadcastGlobal: vi.fn(),
   } as unknown as ISessionRegisterDeps
   return new SessionLifecycle(
@@ -97,6 +113,8 @@ async function withCascadeFixture(
   run: (ctx: { sid: string; filePath: string; attachmentDir: string; lifecycle: SessionLifecycle }) => Promise<void>,
 ): Promise<void> {
   const sid = uniqueSid()
+
+
   const workDir = mkdtempSync(join(tmpdir(), 'taiji-attachment-cascade-'))
   const filePath = join(workDir, `${sid}.jsonl`)
   writeFileSync(filePath, '{"type":"session"}\n')
@@ -196,9 +214,9 @@ vi.mock('node-pty', async (importOriginal) => {
 
 
 // ── 销毁收敛链 hermetic 化（防真实数据目录 / 真实 ps；同 session-entry-removal.test.ts）──
-vi.mock('../../../infra/crash-journal.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../infra/crash-journal.js')>()
-  return { ...actual, getCrashJournal: () => ({ append: () => {} }), }
+vi.mock('../../../infra/crash-log.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/crash-log.js')>()
+  return { ...actual, getCrashLog: () => ({ append: () => {} }), }
 })
 
 vi.mock('../runtime-checkpoint.js', async (importOriginal) => {
@@ -368,6 +386,7 @@ function makeHarness(injectorResult?: Partial<SkillInjectionResult>) {
       },
       recordWorkspace: () => {},
       getMessageBus: () => ({ publish } as unknown as IMessageBus),
+      outboxStore: memOutboxStore(),
     },
     injector,
   )
@@ -498,6 +517,7 @@ describe('A2-MF-C：deliverText 挂 skill 注入', () => {
         subscribeAgentSettled: () => () => {},
         recordWorkspace: () => {},
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
       },
       // [A1 接线] D7 切源后 SkillInjector 构造必传映射源（空扫描 stub：本用例只走
       // 无标记 no-op 短路，读取计数恒 0）

@@ -1905,12 +1905,12 @@ describe('SubagentMessageHandler — subagent.setModel 回执范式', () => {
     const handler = new SubagentMessageHandler(ctx)
 
     await handler.handleSubagentMessage(
-      setModelMsg({ recordId: 'sa-1', provider: 'zai-coding-cn', modelId: 'glm-5.3-flash' }),
+      setModelMsg({ subagentId: 'sa-1', provider: 'zai-coding-cn', modelId: 'glm-5.3-flash' }),
       mockWs_m8(),
     )
 
     expect(gateway.setModel).toHaveBeenCalledWith({
-      recordId: 'sa-1',
+      subagentId: 'sa-1',
       provider: 'zai-coding-cn',
       modelId: 'glm-5.3-flash',
     })
@@ -1931,7 +1931,7 @@ describe('SubagentMessageHandler — subagent.setModel 回执范式', () => {
     const handler = new SubagentMessageHandler(ctx)
 
     await handler.handleSubagentMessage(
-      setModelMsg({ recordId: 'sa-1', provider: 'p', modelId: 'm' }),
+      setModelMsg({ subagentId: 'sa-1', provider: 'p', modelId: 'm' }),
       mockWs_m8(),
     )
 
@@ -1979,7 +1979,7 @@ describe('SubagentMessageHandler — subagent.setModel 回执范式', () => {
     const handler = new SubagentMessageHandler(ctx)
 
     const pending = handler.handleSubagentMessage(
-      setModelMsg({ recordId: 'sa-1', provider: 'p', modelId: 'm' }),
+      setModelMsg({ subagentId: 'sa-1', provider: 'p', modelId: 'm' }),
       mockWs_m8(),
     )
     // 宿主应答未到达：零回执零错误（前端状态保持旧真值的前提）
@@ -2004,7 +2004,7 @@ describe('SubagentMessageHandler — 错误分型与 sessionId 信封', () => {
     const handler = new SubagentMessageHandler(ctx)
 
     await handler.handleSubagentMessage(
-      setModelMsg({ recordId: 'sa-1', provider: 'p', modelId: 'm' }),
+      setModelMsg({ subagentId: 'sa-1', provider: 'p', modelId: 'm' }),
       mockWs_m8(),
     )
 
@@ -2052,7 +2052,7 @@ describe('SubagentMessageHandler — 错误分型与 sessionId 信封', () => {
     const handler = new SubagentMessageHandler(ctx)
 
     await handler.handleSubagentMessage(
-      setModelMsg({ recordId: 'sa-unknown', provider: 'p', modelId: 'm' }),
+      setModelMsg({ subagentId: 'sa-unknown', provider: 'p', modelId: 'm' }),
       mockWs_m8(),
     )
 
@@ -2063,7 +2063,7 @@ describe('SubagentMessageHandler — 错误分型与 sessionId 信封', () => {
 // ── 检查与未接线形态 ─────────────────────────────────────────
 
 describe('SubagentMessageHandler — 目标检查与未接线', () => {
-  it('recordId 与 runId 双缺：invalid_payload，不触达 gateway', async () => {
+  it('subagentId 与 runId 双缺：invalid_payload，不触达 gateway', async () => {
     const gateway = mockGateway()
     const { ctx, sendError } = mockCtx(gateway)
     const handler = new SubagentMessageHandler(ctx)
@@ -2074,13 +2074,13 @@ describe('SubagentMessageHandler — 目标检查与未接线', () => {
     expect(sendError.mock.calls[0]?.[1]).toBe('invalid_payload')
   })
 
-  it('recordId 与 runId 双给：invalid_payload，不触达 gateway', async () => {
+  it('subagentId 与 runId 双给：invalid_payload，不触达 gateway', async () => {
     const gateway = mockGateway()
     const { ctx, sendError } = mockCtx(gateway)
     const handler = new SubagentMessageHandler(ctx)
 
     await handler.handleSubagentMessage(
-      setModelMsg({ recordId: 'sa-1', runId: 'wf-1', provider: 'p', modelId: 'm' }),
+      setModelMsg({ subagentId: 'sa-1', runId: 'wf-1', provider: 'p', modelId: 'm' }),
       mockWs_m8(),
     )
 
@@ -2093,7 +2093,7 @@ describe('SubagentMessageHandler — 目标检查与未接线', () => {
     const handler = new SubagentMessageHandler(ctx)
 
     await handler.handleSubagentMessage(
-      setModelMsg({ recordId: 'sa-1', provider: 'p', modelId: 'm' }),
+      setModelMsg({ subagentId: 'sa-1', provider: 'p', modelId: 'm' }),
       mockWs_m8(),
     )
 

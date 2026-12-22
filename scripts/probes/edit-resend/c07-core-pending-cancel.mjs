@@ -9,7 +9,8 @@
  *  cancelled:true → 继续「截断后重发」。
  *
  * 场景 Y（card-09 探针 1）：富消息（image 段，含密钥形态哨兵）编辑重发 → RPC 失败（busy /
- *  no-mapping / reject）时，writeSegments 是否已在 RPC 之前落盘（孤儿 sidecar 条目含编辑稿原文）。
+ *  no-mapping / reject）时，编辑稿回填与 segments 随 RPC 载荷上网（[消息域重构] sidecar
+ * 写归 runtime 受理时直写，core 零本地 sidecar 写入口，不再有 RPC 前孤儿 sidecar）。
  *
  * 真 createUseChat + 真 chat store；chatApi 端口替身。
  * 运行（cwd = packages/core）：pnpm exec tsx <abs>/c07-core-pending-cancel.mjs
@@ -35,7 +36,7 @@ function build({ deliveryEntries = [], cancelReply = { cancelled: true, content:
   const scope = effectScope(true)
   const chat = scope.run(() => createChatStore())
   const handlers = new Map()
-  const calls = { cancel: [], editAndResend: [], submitDelivery: [], writeSegments: [], toast: [], drafts: [] }
+  const calls = { cancel: [], editAndResend: [], submitDelivery: [], toast: [], drafts: [] }
   const chatApi = {
     cancelDelivery: async (s, c) => { calls.cancel.push({ s, c }); return cancelReply },
     editAndResend: async (...a) => { calls.editAndResend.push(a); return editImpl ? editImpl() : { sessionId: sid, edited: true, submit: { clientUuid: 'u-tree', state: 'queued', lane: 'direct' } } },
@@ -45,7 +46,6 @@ function build({ deliveryEntries = [], cancelReply = { cancelled: true, content:
   }
   const deps = {
     chatApi,
-    writeSegments: async (req) => { calls.writeSegments.push(req) },
     getChatStore: () => chat,
     getSessionStore: () => ({ applySnapshot: () => {}, revive: () => {} }),
     getLiveStateStore: () => ({ applyLiveState: () => {}, liveStateOf: () => undefined, removeLiveState: () => {} }),
@@ -82,7 +82,7 @@ for (const [label, reply] of [
   check('X-CONTROL cancelled:true → cancel + 普通发送', ok === true && h.calls.cancel.length === 1 && h.calls.submitDelivery.length === 1 && h.calls.editAndResend.length === 0, {})
   h.dispose(); resetChatModuleStateForTest()
 }
-// ── Y：富消息 sidecar 在 RPC 之前落盘（失败也落）────────────────────────────────
+// ── Y：富消息 segments 随 RPC 载荷上网（失败路径编辑稿回填，core 零本地 sidecar 写）────
 const SECRET = 'sk-probe-SECRET-9f3a7c21'
 const imageSeg = { type: 'image', data: 'data:image/png;base64,AAAA', mimeType: 'image/png' }
 const failures = [
@@ -94,16 +94,17 @@ const failures = [
 for (const [label, impl] of failures) {
   const h = build({ editImpl: impl })
   const ok = await h.useChat.editAndResend(h.sid, TARGET, [{ type: 'text', text: `编辑稿含密钥 password=${SECRET}` }, imageSeg])
-  const wrote = h.calls.writeSegments.length
-  const sidecarHasSecret = h.calls.writeSegments.some((r) => JSON.stringify(r.entry.segments).includes(SECRET))
-  check(`Y-${label}: RPC 失败仍已 writeSegments（含密钥原文，RPC 前落盘）`, ok === false && wrote === 1 && sidecarHasSecret, { ok, writeSegmentsCalls: wrote, sidecarHasSecret, clientUuid: h.calls.writeSegments[0]?.entry?.clientUuid?.slice(0, 12) })
+  const rpcSegments = JSON.stringify(h.calls.editAndResend[0]?.[3] ?? null)
+  const draftRestored = h.calls.drafts.length === 1 && String(h.calls.drafts[0]?.text ?? '').includes(SECRET)
+  check(`Y-${label}: RPC 失败回填编辑稿 + segments 随 RPC 载荷上网`, ok === false && h.calls.editAndResend.length === 1 && rpcSegments.includes(SECRET) && rpcSegments.includes('image') && draftRestored, { ok, rpcSegments, draftRestored })
   h.dispose(); resetChatModuleStateForTest()
 }
-// 对照（正）：纯文本编辑失败不写 sidecar
+// 对照（正）：纯文本编辑失败同样回填编辑稿，RPC 载荷无 image 段
 {
   const h = build({ editImpl: () => ({ sessionId: 'x', edited: false, error: 'busy' }) })
-  await h.useChat.editAndResend(h.sid, TARGET, [{ type: 'text', text: `纯文本 password=${SECRET}` }])
-  check('Y-CONTROL 纯文本失败：零 sidecar 写入', h.calls.writeSegments.length === 0, {})
+  const ok = await h.useChat.editAndResend(h.sid, TARGET, [{ type: 'text', text: `纯文本 password=${SECRET}` }])
+  const rpcSegments = JSON.stringify(h.calls.editAndResend[0]?.[3] ?? null)
+  check('Y-CONTROL 纯文本失败：编辑稿回填且 RPC 载荷无 image 段', ok === false && h.calls.drafts.length === 1 && rpcSegments.includes(SECRET) && !rpcSegments.includes('image'), { ok, rpcSegments })
   h.dispose(); resetChatModuleStateForTest()
 }
 const failed = results.filter((r) => !r.ok)

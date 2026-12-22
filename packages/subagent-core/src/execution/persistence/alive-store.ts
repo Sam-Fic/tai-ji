@@ -3,20 +3,20 @@
 // .alive sidecar：跨进程写权声明的生产者 + pid 探活。
 //
 // [U4a / D3 v7] 角色重定义（D3d 模块头权威表述）：
-//   - 宿主 resurrect/接管统一写：写权声明 acquire（markResurrected/acquireWriteLease）
+//   - 宿主 resume/接管统一写：写权声明 acquire（markResumed/acquireWriteLease）
 //     / release（[永久会话模型] 现行主出口单点 = settleOut（close 终态写点）；
 //     markFinalized/markCancelled 仅剩 workflow-origin D7 例外族——legacy 例外，内部删）；
 //   - 判活 = pid 单判据（findForeignLiveInstance：self-pid 排除 + isProcessAlive，
 //     软超时已退役——谱系 #12，跨轮保留 × startedAt 一次性不刷新的组合下超时会
 //     误判在持声明陈旧）。
-// 写/删动作均经 SubagentRecordStore 意图原语收敛（G1：本模块不直接面向调用方，write/remove
+// 写/删动作均经 SubagentStore 意图原语收敛（G1：本模块不直接面向调用方，write/remove
 // 是 store 内部写侧的实现件）。
 
 import * as fs from "node:fs";
 
 import { getLogger } from "../../core/logger.ts";
 
-import type { AliveClaim } from "../domain/record-types.ts";
+import type { AliveClaim } from "../domain/subagent-types.ts";
 
 const logger = getLogger("subagents");
 
@@ -101,7 +101,7 @@ export function isProcessAlive(pid: number): boolean {
 
 /**
  * [v8.5 D → D3c/D3b v7] 异进程活实例探针：sessionFile 是否仍有「另一进程」持有的
- * 写权声明。调用方在 resurrect / fork-from 前必须经此确认无他方持有，防双写同一
+ * 写权声明。调用方在 resume / fork-from 前必须经此确认无他方持有，防双写同一
  * session jsonl。
  *
  * 判据 = **pid 单判据 + self-pid 排除**（D3 v7，谱系 #12：软超时退役——跨轮保留 ×

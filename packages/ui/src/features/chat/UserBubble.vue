@@ -148,7 +148,7 @@
       </div>
     </div>
     <!-- hover actions：复制常驻 hover；编辑仅 AI 停止（非活跃态）时显示；撤回单入口（D6，路由判定在 core）。
-         vid 视图（isVidView，subagent/agentcall 快照）只读：编辑与撤回入口整体不渲染——动作类
+         vid 视图（isVidView，subagent 快照）只读：编辑与撤回入口整体不渲染——动作类
          RPC 被 vid 门拒绝（shared vid-rpc-gate），复制是本地动作保留。
          流内固定槽位（2026-10 用户裁决）：常驻于气泡行下方（mt-1 + h-6），不占气泡内部、
          不悬浮遮挡轮头；显隐走 opacity 零布局跳动（槽位恒在，悬停/键盘焦点才可命中——
@@ -244,8 +244,7 @@ const chatViewDeps = useChatViewDeps()
 const { editAndResend, openDrawer, onFileClick, isPendingSend } = chatViewDeps
 
 /**
- * vid 视图判定（subagent 三段式，谓词 SSOT 在 shared；[cleanup-legacy] agentcall
- * 两段式残留分支已随 E23 联动拆除——全仓零活跃入口构造 agentcall:）：vid 只是前端
+ * vid 视图判定（subagent 三段式，谓词 SSOT 在 shared）：vid 只是前端
  * 路由 key，对话流为只读快照——编辑重发 / 撤回是动作类 RPC，会被 vid 门拒绝
  * （shared vid-rpc-gate），入口裁剪在本组件单点完成（MessageStream 传 vid 无需上游各自判）。
  */

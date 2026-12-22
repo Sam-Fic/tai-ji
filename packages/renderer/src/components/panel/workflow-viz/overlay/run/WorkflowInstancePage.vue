@@ -14,7 +14,7 @@
     时活跃；无周期轮询（除该 1s 展示 tick）；
   - 明细/右栏状态读写 core workspace（detailMode/detailTab/agentByRun——单一权威，
     本容器零本地 tab 状态），实例钻取守卫 + toast 反馈（pending / 无 sessionId 且无
-    memberRecordId / memberRecordId 未建立三档，与 RunTraceTable 行点击守卫同口径）。
+    memberSubagentId / memberSubagentId 未建立三档，与 RunTraceTable 行点击守卫同口径）。
 -->
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="workflow-instance-page">
@@ -172,10 +172,10 @@ function toggleDetail(): void {
 // ── 实例钻取单点（DAG 实例行 / 未归属分组 / 明细 trace 行共用；守卫 = Host 同口径）──
 
 /**
- * 打开右栏对话 tab：pending → toast（尚未开始）；无 sessionId 且无 memberRecordId →
- * toast（无可查看对话）；memberRecordId 未建立（run 推送窗口）→ toast 等待自愈；
- * 其余按三段式虚拟 id（subagent:<mainSid>:<memberRecordId>）写 core openAgentTab
- * （幂等——已存在仅激活；未归属实例 = 无 sessionId 有 memberRecordId，同通道可达）。
+ * 打开右栏对话 tab：pending → toast（尚未开始）；无 sessionId 且无 memberSubagentId →
+ * toast（无可查看对话）；memberSubagentId 未建立（run 推送窗口）→ toast 等待自愈；
+ * 其余按三段式虚拟 id（subagent:<mainSid>:<memberSubagentId>）写 core openAgentTab
+ * （幂等——已存在仅激活；未归属实例 = 无 sessionId 有 memberSubagentId，同通道可达）。
  */
 function openAgentCall(call: WorkflowAgentCall): void {
   if (props.runId === null) return
@@ -183,14 +183,14 @@ function openAgentCall(call: WorkflowAgentCall): void {
     toastInfo(t('panel.workflowViz.agentCallPendingHint'))
     return
   }
-  if (!call.sessionId && !call.memberRecordId) {
+  if (!call.sessionId && !call.memberSubagentId) {
     toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
     return
   }
-  if (call.memberRecordId === undefined) {
+  if (call.memberSubagentId === undefined) {
     toastInfo(t('panel.workflowViz.agentTabWaiting'))
     return
   }
-  openAgentTab(props.runId, subagentVirtualId(props.sessionId, call.memberRecordId))
+  openAgentTab(props.runId, subagentVirtualId(props.sessionId, call.memberSubagentId))
 }
 </script>

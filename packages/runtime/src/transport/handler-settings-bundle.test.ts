@@ -429,7 +429,7 @@ describe('UsageMessageHandler · handles', () => {
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('workspace-message-handler', () => {
 describe('WorkspaceMessageHandler workspace.record → prefetch', () => {
-  it('record 有效 cwd → fire-and-forget 触发 prefetchDefaultRemote(cwd) + reply 正常', async () => {
+  it('子代理有效 cwd → fire-and-forget 触发 prefetchDefaultRemote(cwd) + reply 正常', async () => {
     const prefetch = vi.fn(async () => undefined)
     const ctx = mockCtx({ prefetchDefaultRemote: prefetch } as unknown as WorkspaceHandlerContext['worktreeService'])
     const handler = new WorkspaceMessageHandler(ctx)
@@ -451,7 +451,7 @@ describe('WorkspaceMessageHandler workspace.record → prefetch', () => {
     expect(ctx.reply).toHaveBeenCalledTimes(1)
   })
 
-  it('非法 cwd（空串）→ degraded reply，不 record 不 prefetch', async () => {
+  it('非法 cwd（空串）→ degraded reply，不子代理不 prefetch', async () => {
     const prefetch = vi.fn(async () => undefined)
     const ctx = mockCtx({ prefetchDefaultRemote: prefetch } as unknown as WorkspaceHandlerContext['worktreeService'])
     const handler = new WorkspaceMessageHandler(ctx)

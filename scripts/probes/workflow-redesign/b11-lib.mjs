@@ -184,8 +184,8 @@ export function runsDirOf(dataDir, sid) {
   return path.join(dataDir, 'ext-sessions', String(sid), 'workflow', 'runs')
 }
 
-/** 读 runs 目录全部新格式 journal（排除 *.record.jsonl；损坏行跳过）。 */
-export function readJournals(dir) {
+/** 读 runs 目录全部新格式运行日志（排除 *.record.jsonl；损坏行跳过）。 */
+export function readRunLogs(dir) {
   if (!fs.existsSync(dir)) return []
   return fs
     .readdirSync(dir)
@@ -205,25 +205,25 @@ export function readJournals(dir) {
     })
 }
 
-/** 条件等待 journal 内出现谓词命中（禁盲 sleep；返回命中的 journal）。 */
-export async function waitForJournal(pi, dir, predicate, timeoutMs = 60000, intervalMs = 100) {
+/** 条件等待运行日志内出现谓词命中（禁盲 sleep；返回命中的运行日志）。 */
+export async function waitForRunLog(pi, dir, predicate, timeoutMs = 60000, intervalMs = 100) {
   const deadline = Date.now() + timeoutMs
   let polls = 0
   let lastFactAt = 0
   while (Date.now() < deadline) {
     polls += 1
-    const journals = readJournals(dir)
+    const runLogs = readRunLogs(dir)
     if (Date.now() - lastFactAt > 5000) {
       lastFactAt = Date.now()
-      process.stdout.write(`DEBUG waitJournal polls=${polls} exists=${fs.existsSync(dir)} journals=${journals.length} events=${journals.map((j) => j.events.length).join(',')} dir=${dir}\n`)
+      process.stdout.write(`DEBUG waitRunLog polls=${polls} exists=${fs.existsSync(dir)} runLogs=${runLogs.length} events=${runLogs.map((j) => j.events.length).join(',')} dir=${dir}\n`)
     }
-    for (const journal of journals) {
-      if (predicate(journal) === true) return journal
+    for (const runLog of runLogs) {
+      if (predicate(runLog) === true) return runLog
     }
     if (pi?.child !== undefined && pi.child.exitCode !== null) return undefined
     await sleep(intervalMs)
   }
-  process.stdout.write(`DEBUG waitJournal EXHAUSTED polls=${polls} dir=${dir}\n`)
+  process.stdout.write(`DEBUG waitRunLog EXHAUSTED polls=${polls} dir=${dir}\n`)
   return undefined
 }
 
@@ -325,7 +325,7 @@ export function registerPhaseModels(dataDir, phases) {
 }
 
 /**
- * notify 回合完成等待（文件事实判定）：journal settle 后 delivery 通知触发主 actor
+ * notify 回合完成等待（文件事实判定）：运行日志 settle 后 delivery 通知触发主 actor
  * 的反应回合（系统通知 entry + assistant 回复两行）——等该回合落盘完成再发下个
  * prompt（非 blind sleep：条件 = session jsonl 出现 settle 后新增的 assistant 行）。
  */

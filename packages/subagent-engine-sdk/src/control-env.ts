@@ -20,7 +20,7 @@
 export const CONTROL_ENV_SOCKET = "TAIJI_SUBAGENT_CONTROL_SOCKET";
 
 /** 主会话根 id（runtime 注入；嵌套链所有层同值——连接归属与 channel 树的归属键）。 */
-export const CONTROL_ENV_ROOT_SESSION_ID = "TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID";
+export const CONTROL_ENV_MAIN_SESSION_ID = "TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID";
 
 /**
  * transport 选择谓词（D5 选择逻辑的单一实现）：SOCKET 非空 = 托管态 → runtime

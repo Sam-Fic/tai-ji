@@ -19,14 +19,14 @@
 -->
 <template>
   <div class="relative min-h-0 px-4 pb-4 pt-3" data-testid="wfvz-gantt-root">
-    <!-- 空态：分段全空（事件流缺行 / started 行缺失降级不分段形态零产出） -->
-    <p
+    <!-- 空态（StateBlock compact 档，方案 C G8）：分段全空（事件流缺行 / started 行缺失降级不分段形态零产出） -->
+    <EmptyState
       v-if="!domain"
-      class="py-8 text-center text-[length:var(--text-xs)] text-neutral-dim"
-      data-testid="wfvz-gantt-empty"
-    >
-      {{ t('panel.workflowViz.ganttEmpty') }}
-    </p>
+      :icon="GanttChartSquare"
+      :title="t('panel.workflowViz.ganttEmpty')"
+      variant="compact"
+      test-id="wfvz-gantt-empty"
+    />
 
     <template v-else>
       <!-- phase 色带层 + call 行（同一坐标系：时间 → left/width 百分比） -->
@@ -50,7 +50,7 @@
           :data-state="band.state"
         >
           <span
-            class="absolute top-0.5 left-1 max-w-full overflow-hidden text-[length:var(--text-3xs)] whitespace-nowrap text-neutral-faint"
+            class="absolute top-0.5 left-1 max-w-full overflow-hidden text-[length:var(--text-2xs)] whitespace-nowrap text-neutral-faint"
           >{{ band.phase }}</span>
         </div>
 
@@ -62,7 +62,7 @@
           :data-testid="`wfvz-gantt-row-${row.taskIndex}`"
         >
           <span
-            class="absolute left-0 w-[150px] truncate pr-2 text-right font-mono text-[length:var(--text-3xs)] text-neutral-mid"
+            class="absolute left-0 w-[150px] truncate pr-2 text-right font-mono text-[length:var(--text-2xs)] text-neutral-mid"
             :title="rowTitle(row.taskIndex)"
           >{{ rowTitle(row.taskIndex) }}</span>
           <!-- attempt 分段横条 -->
@@ -109,7 +109,7 @@
         <span
           v-for="tick in ticks"
           :key="tick.pct"
-          class="absolute top-0 -translate-x-1/2 pt-[3px] font-mono text-[length:var(--text-3xs)] text-neutral-faint"
+          class="absolute top-0 -translate-x-1/2 pt-[3px] font-mono text-[length:var(--text-2xs)] text-neutral-faint"
           :style="{ left: `${tick.pct}%` }"
           data-testid="wfvz-gantt-tick"
         >{{ tick.label }}</span>
@@ -121,6 +121,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { GanttChartSquare } from '@lucide/vue'
+import { EmptyState } from '@taiji/ui'
 import type { WorkflowGanttAttemptSegment, WorkflowGanttPhaseBand, WorkflowGanttSegments, WorkflowRunOutcome, WorkflowRunStatus } from '@taiji/shared'
 import { formatClockDuration } from '@/lib/duration-format'
 import { buildGanttRows, computeGanttDomain, toPercent, type GanttDomain } from './gantt-view'

@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-reader
 
+## 0.17.0
+
+### Minor Changes
+
+- a5be546086: workflow 运行日志术语统一：parseWorkflow2RunLogStream、isWorkflow2RunLogPath 等导出改名，并新增旧 manifest 键（rootSessionId、parentRecordId）自动兼容读。
+
 ## 0.16.3
 
 ### Patch Changes

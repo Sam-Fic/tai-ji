@@ -103,14 +103,14 @@ export function isOptionalNumericField(v: unknown): boolean {
 }
 
 /** 读取响应全部 Set-Cookie 行（undici/Node 18.14+ 的 getSetCookie 逐条返回）。
- *  无 Set-Cookie 时返回 undefined（不带空数组——outcome 不得物化 setCookies 空键）。
+ *  无 Set-Cookie 时返回 undefined（不带空数组——outcome 不得挂 setCookies 空键）。
  *  fetchQuotaJson 骨架与 declarative-fetch 引擎共用（单一来源，禁止复制）。 */
 export function readSetCookies(resp: Response): string[] | undefined {
   const lines = resp.headers.getSetCookie().filter((line) => line !== '')
   return lines.length > 0 ? lines : undefined
 }
 
-/** outcome 挂载 Set-Cookie 的唯一入口（与 readSetCookies 配对持有「不得物化空键」契约）：
+/** outcome 挂载 Set-Cookie 的唯一入口（与 readSetCookies 配对持有「不得挂空键」契约）：
  *  有 cookie 才追加 setCookies 键，无则原样返回 outcome——各出口分支不再手抄
  *  `...(setCookies && { setCookies })` 惯用语（fetchQuotaJson / fetchPrimary 共用）。 */
 export function withSetCookies<C extends object>(setCookies: string[] | undefined, outcome: C): C & { setCookies?: string[] } {
@@ -124,7 +124,7 @@ export function withSetCookies<C extends object>(setCookies: string[] | undefine
  * fetcher 在 doFetch 闭包内自带。
  *
  * 拿到响应即捕获 Set-Cookie 挂到 setCookies（成功/非 2xx/parse 分支均可能携带——
- * 服务端滑动续期常伴随 3xx/401 出现；有才挂，无则不物化空键）。网络异常分支无
+ * 服务端滑动续期常伴随 3xx/401 出现；有才挂，无则不挂空键）。网络异常分支无
  * Response 可读，不挂。回写 cookie 文件归 quota-service 按凭证形态裁决，骨架只透传。
  */
 export async function fetchQuotaJson<T>(

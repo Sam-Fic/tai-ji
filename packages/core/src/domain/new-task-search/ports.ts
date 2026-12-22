@@ -188,7 +188,7 @@ export interface NewTaskFlowDeps {
   directoryPicker: DirectoryPickerPort
   /** workspace/worktree 后端（dir-select 子编排器注入） */
   workspaceApi: WorkspaceApiPort
-  /** workspace store 状态（dir-select 子编排器注入；flow 内包一层 F6 record 模式分流后下发） */
+  /** workspace store 状态（dir-select 子编排器注入；flow 内包一层 F6 子代理模式分流后下发） */
   workspaceState: WorkspaceStatePort
   /** 连接模式判据（remote-host-parity F5/F1 分流；壳适配 core use-connection isRemoteProxyMode） */
   connectionMode: ConnectionModePort

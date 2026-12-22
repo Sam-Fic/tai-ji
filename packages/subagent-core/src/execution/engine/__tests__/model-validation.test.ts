@@ -2,7 +2,7 @@
 //
 // [⑦ 模型引用三元组化] validateModelForEngine 的裁决产物结构体语义锚定：
 // 输出 = SplitModelRef 三元组（不再是裸 canonicalRef 串），trim 归一缺席、canonical
-// 空白回落显式输入、无斜杠 ref 拆分（契约④）都收敛在本入口单点——record 侧不再
+// 空白回落显式输入、无斜杠 ref 拆分（契约④）都收敛在本入口单点——子代理侧不再
 // 二次裁词形。字符串仅剩两类边界：输入的未裁决词形（EngineModelSelectorInput）与
 // EnginePort.validateModel 引擎契约范围（跨包镜像，见 port.ts 边界裁决注释）。
 

@@ -37,26 +37,13 @@ describe("chat-lru-btw", () => {
   interface Harness { // oe-exempt:20261027:test:测试夹具接口（合并产物内多节共用的 mock 形状契约）
     store: ChatStoreInstance
     dispose: () => void
-    /** agentCallEvictionsOf 回调收到的 sid（原形态：mainSid 或 btw 线 session id）调用记录 */
-    callbackCalls: string[]
   }
 
-  /**
- * 构造注入 B9 等价回调的 store（renderer 装配 = workflow 映射 ∖ viewedVids 的等价物：
- * mapping 返回值即已豁免结果，豁免项/key 缺失不返回）。
- */
-  function makeHarness(mapping: Record<string, string[]> = {}): Harness {
-    const callbackCalls: string[] = []
+  /** 构造 chat store（renderer 装配等价物；本簇不注入额外回调）。 */
+  function makeHarness(): Harness {
     const scope = effectScope(true)
-    const store = scope.run(() =>
-      createChatStore({
-        agentCallEvictionsOf: (sid) => {
-          callbackCalls.push(sid)
-          return mapping[sid] ?? []
-        },
-      }),
-    )!
-    return { store, dispose: () => scope.stop(), callbackCalls }
+    const store = scope.run(() => createChatStore({}))!
+    return { store, dispose: () => scope.stop() }
   }
 
   let nowCounter = 0
@@ -77,9 +64,8 @@ describe("chat-lru-btw", () => {
       expect(isVirtualKey('pi-line-1')).toBe(false)
       expect(isVirtualKey('pi-line-1')).toBe(false)
       expect(isVirtualKeyOf('pi-line-1', 's-main')).toBe(false)
-      // 既有两族不受影响
+      // subagent 虚拟键不受影响
       expect(isVirtualKey('subagent:s1:c1')).toBe(true)
-      expect(isVirtualKey('agentcall:acs-1')).toBe(true)
     })
 
     it('超阈值时 btw 分区照常按 recency 被驱逐（不豁免、不驻留）', () => {
@@ -102,10 +88,7 @@ describe("chat-lru-btw", () => {
 
   describe('主会话驱逐与 btw 分区的边界（D5「主驱逐不联动」+ D9③ 键中段位）', () => {
     it('主会话驱逐后 btw 分区存活 + 回填一致', () => {
-      const h = makeHarness({
-        's-main': ['agentcall:acs-main'],
-        'pi-line-1': ['agentcall:acs-btw'],
-      })
+      const h = makeHarness()
       try {
         const mainHistory = [msgOf('m1', '主对话正文')]
         const btwHistory = [msgOf('b1', '旁路线回复')]
@@ -113,26 +96,20 @@ describe("chat-lru-btw", () => {
         h.store.hydrate('pi-line-1', btwHistory)
         h.store.setMessages('subagent:s-main:c1', [msgOf('sa-main', '主名下子任务')])
         h.store.setMessages('subagent:pi-line-1:c1', [msgOf('sa-btw', '线名下子任务')])
-        h.store.setMessages('agentcall:acs-main', [msgOf('ac-main', '主名下运行')])
-        h.store.setMessages('agentcall:acs-btw', [msgOf('ac-btw', '线名下运行')])
 
         h.store.evictSessionWithVirtual('s-main')
 
-        // 主侧联动清（回归锚）：主分区 + 主名下两半边派生（subagent 前缀 + workflow 映射）
+        // 主侧联动清（回归锚）：主分区 + 主名下派生子分区（subagent 前缀）
         expect(h.store.getMessages('s-main')).toEqual([])
         expect(h.store.getMessages('subagent:s-main:c1')).toEqual([])
-        expect(h.store.getMessages('agentcall:acs-main')).toEqual([])
 
         // ① btw 分区存活（D5：删除挂 deleteSession，不挂内存回收）
         expect(h.store.getMessages('pi-line-1')).toEqual(btwHistory)
         expect(h.store.isHydrated('pi-line-1')).toBe(true)
         // ② 主驱逐不动 btw 派生键（D9③：m7 前缀联动只匹配主会话名下键）
         expect(h.store.getMessages('subagent:pi-line-1:c1')).toEqual([msgOf('sa-btw', '线名下子任务')])
-        expect(h.store.getMessages('agentcall:acs-btw')).toEqual([msgOf('ac-btw', '线名下运行')])
-        // ③ B9 回调只以 mainSid 查询（未按线 id 枚举、线名下映射不落 main）
-        expect(h.callbackCalls).toEqual(['s-main'])
 
-        // ④ 回填一致：btw 分区随后被逐（普通候选）→ 重载链再注入 → 内容与逐前一致
+        // ③ 回填一致：btw 分区随后被逐（普通候选）→ 重载链再注入 → 内容与逐前一致
         h.store.evictSessionWithVirtual('pi-line-1')
         expect(h.store.getMessages('pi-line-1')).toEqual([])
         expect(h.store.isHydrated('pi-line-1')).toBe(false) // 回填门禁重开（重开线可再回放）
@@ -144,7 +121,7 @@ describe("chat-lru-btw", () => {
     })
 
     it('主驱逐不动 btw 派生键（阈值路径）', () => {
-      const h = makeHarness({ 's-main': ['agentcall:acs-main'] })
+      const h = makeHarness()
       // fake timers 固定 touch 时序（Date.now() 同毫秒全等会让升序排序退化为插入序，
       // 「s-main 最旧」的前置不成立——时序确定性是本用例的判定基础）
       vi.useFakeTimers()
@@ -158,7 +135,6 @@ describe("chat-lru-btw", () => {
         h.store.setMessages('pi-line-1', [msgOf('b1', '旁路线回复')])
         h.store.touchLru('pi-line-1')
         h.store.setMessages('subagent:pi-line-1:c1', [msgOf('sa-btw', '线名下子任务')])
-        h.store.setMessages('agentcall:acs-btw', [msgOf('ac-btw', '线名下运行')])
 
         // 8 个普通候选（s-main 最旧）+ btw 分区（touch 最新，普通候选）= 9 > 阈值 8
         // → 阈值驱逐恰好 1 个 = s-main（btw 分区自身不被阈值逐、也不被主驱逐联动清）
@@ -174,8 +150,6 @@ describe("chat-lru-btw", () => {
         // btw 分区与其派生键全部不被主驱逐触碰
         expect(h.store.getMessages('pi-line-1')).toEqual([msgOf('b1', '旁路线回复')])
         expect(h.store.getMessages('subagent:pi-line-1:c1')).toEqual([msgOf('sa-btw', '线名下子任务')])
-        expect(h.store.getMessages('agentcall:acs-btw')).toEqual([msgOf('ac-btw', '线名下运行')])
-        expect(h.callbackCalls).toEqual(['s-main'])
       } finally {
         vi.useRealTimers()
         h.dispose()
@@ -183,17 +157,12 @@ describe("chat-lru-btw", () => {
     })
   })
 
-  describe('btw 分区被驱逐时派生键同驱（D9③ 两半边：subagent 前缀 + agentcall B9 回调）', () => {
-    it('btw 驱逐同驱派生键（阈值路径；B9 同构回调：线派生枚举 ∖ viewedVids）', () => {
-      const h = makeHarness({
-        // 装配侧等价物：workflow 映射按线 session id 挂名，返回值已 ∖ viewedVids（viewed 项不返回）
-        'pi-line-1': ['agentcall:acs-unviewed'],
-      })
+  describe('btw 分区被驱逐时派生键同驱（D9③ subagent 前缀）', () => {
+    it('btw 驱逐同驱派生键（阈值路径）', () => {
+      const h = makeHarness()
       try {
         h.store.hydrate('pi-line-1', [msgOf('b1', '旁路线回复')]) // touch 序最前 + hydrated 标记
         h.store.setMessages('subagent:pi-line-1:c1', [msgOf('sa', '线名下子任务')])
-        h.store.setMessages('agentcall:acs-unviewed', [msgOf('ac-un', '未查看运行')])
-        h.store.setMessages('agentcall:acs-viewed', [msgOf('ac-v', '查看中运行')]) // 豁免项
         for (let i = 0; i < 8; i++) {
           h.store.setMessages(`f${i}`, [msgOf(`f${i}`, 'fill')])
           h.store.touchLru(`f${i}`) // recency 晚于 hydrate 的 touch
@@ -205,11 +174,6 @@ describe("chat-lru-btw", () => {
         expect(h.store.isHydrated('pi-line-1')).toBe(false)
         // subagent 半边：owner 段 = 线 session id（W4a 后即 sid 本身）前缀匹配同驱
         expect(h.store.getMessages('subagent:pi-line-1:c1')).toEqual([])
-        // agentcall 半边：B9 同构回调以线 session id 形态查询，返回项同驱
-        expect(h.store.getMessages('agentcall:acs-unviewed')).toEqual([])
-        // ∖ viewedVids：装配回调未返回的豁免项存活（查看中的派生分区不白屏）
-        expect(h.store.getMessages('agentcall:acs-viewed')).toEqual([msgOf('ac-v', '查看中运行')])
-        expect(h.callbackCalls).toContain('pi-line-1')
         // 阈值面收敛：剩余候选恰为 8 个 fill
         expect(h.store.getMessages('f0')).toEqual([msgOf('f0', 'fill')])
         expect(h.store.getMessages('f7')).toEqual([msgOf('f7', 'fill')])
@@ -219,24 +183,20 @@ describe("chat-lru-btw", () => {
     })
 
     it('显式路径同构：evictSessionWithVirtual(线 session id) 同驱派生键 + 时序记录不残留', () => {
-      const h = makeHarness({ 'pi-line-2': ['agentcall:acs-x'] })
+      const h = makeHarness()
       try {
         h.store.setMessages('pi-line-2', [msgOf('b2', '线回复')])
         h.store.setMessages('subagent:pi-line-2:c1', [msgOf('sa', '线名下子任务')])
-        h.store.setMessages('agentcall:acs-x', [msgOf('ac', '线名下运行')])
-        h.store.setMessages('agentcall:acs-other', [msgOf('ac-o', '别处运行')]) // 不在映射 → 存活
+        h.store.setMessages('subagent:other:c1', [msgOf('sa-o', '别处子任务')]) // 不在线名下 → 存活
         h.store.touchLru('pi-line-2')
         h.store.touchLru('subagent:pi-line-2:c1')
-        h.store.touchLru('agentcall:acs-x')
-        expect(_lruSizeForTest()).toBe(3)
+        expect(_lruSizeForTest()).toBe(2)
 
         h.store.evictSessionWithVirtual('pi-line-2')
 
         expect(h.store.getMessages('pi-line-2')).toEqual([])
         expect(h.store.getMessages('subagent:pi-line-2:c1')).toEqual([])
-        expect(h.store.getMessages('agentcall:acs-x')).toEqual([])
-        expect(h.store.getMessages('agentcall:acs-other')).toEqual([msgOf('ac-o', '别处运行')])
-        expect(h.callbackCalls).toEqual(['pi-line-2'])
+        expect(h.store.getMessages('subagent:other:c1')).toEqual([msgOf('sa-o', '别处子任务')])
         // 同驱路径同步清时序记录（防 sessionLastAccessed 慢增长）
         expect(_lruSizeForTest()).toBe(0)
       } finally {
@@ -406,7 +366,7 @@ describe("control", () => {
     })
   })
 
-  describe('B9 getViewedVids：agentcall LRU 联动豁免查询源（panel 枚举）', () => {
+  describe('B9 getViewedVids：subagent 查看豁免查询源（panel 枚举）', () => {
     // [B9] 豁免查询源固定为 panel 枚举：逐 panel → focusedSessionId → drawer 分区 → 当前选中
     // vid（isOpen + activeTab==='subagent' + selectedSubagentId 三分量同时满足）。禁止 drawer
     // 分区全枚举（曾开过 drawer 的 session 焦点切走后分区保留，全枚举会永久过度豁免）。
@@ -420,15 +380,15 @@ describe("control", () => {
 
     it('panel 焦点 session 的 drawer 正在查看 subagent tab → 该 vid 计入豁免集', () => {
       focusSession('A')
-      openSubagent({ virtualId: 'agentcall:acs-1' })
+      openSubagent({ virtualId: 'subagent:A:s1' })
       panels.value = ['A']
 
-      expect(getViewedVids()).toEqual(new Set(['agentcall:acs-1']))
+      expect(getViewedVids()).toEqual(new Set(['subagent:A:s1']))
     })
 
     it('关闭 drawer 后不豁免（A6：关闭 drawer 后再切走，分区应可释放）', () => {
       focusSession('A')
-      openSubagent({ virtualId: 'agentcall:acs-1' })
+      openSubagent({ virtualId: 'subagent:A:s1' })
       closeDrawer()
       panels.value = ['A']
 
@@ -437,7 +397,7 @@ describe("control", () => {
 
     it('drawer 开在其他 tab（非 subagent）→ 不算正在查看，不豁免', () => {
       focusSession('A')
-      openSubagent({ virtualId: 'agentcall:acs-1' })
+      openSubagent({ virtualId: 'subagent:A:s1' })
       setDrawerTab('git')
       panels.value = ['A']
 
@@ -446,30 +406,30 @@ describe("control", () => {
 
     it('多 panel 全查（split 模式）：各 panel 焦点分区的选中 vid 都计入；null panel 跳过', () => {
       focusSession('A')
-      openSubagent({ virtualId: 'agentcall:acs-a' })
+      openSubagent({ virtualId: 'subagent:A:a1' })
       focusSession('B')
       openSubagent({ virtualId: 'subagent:B:s1' })
       panels.value = ['A', null, 'B']
 
-      expect(getViewedVids()).toEqual(new Set(['agentcall:acs-a', 'subagent:B:s1']))
+      expect(getViewedVids()).toEqual(new Set(['subagent:A:a1', 'subagent:B:s1']))
     })
 
     it('禁止全枚举：panel 枚举外的分区（曾开过 drawer、焦点已切走）不计入豁免集', () => {
-      // B 曾开过 drawer 选中 acs-b，焦点切走后 B 分区保留——但 panel 枚举只含 A，
+      // B 曾开过 drawer 选中 b1，焦点切走后 B 分区保留——但 panel 枚举只含 A，
       // B 的选中 vid 不得进入豁免集（否则永久过度豁免）
       focusSession('B')
-      openSubagent({ virtualId: 'agentcall:acs-b' })
+      openSubagent({ virtualId: 'subagent:B:b1' })
       focusSession('A')
-      openSubagent({ virtualId: 'agentcall:acs-a' })
+      openSubagent({ virtualId: 'subagent:A:a1' })
       panels.value = ['A']
 
-      expect(getViewedVids()).toEqual(new Set(['agentcall:acs-a']))
+      expect(getViewedVids()).toEqual(new Set(['subagent:A:a1']))
     })
 
     it('panel 枚举为空列表（无 panel 或全 null）→ 空集（安全默认：驱逐无豁免）', () => {
       panels.value = [] // beforeEach 绑定后即空列表
       focusSession('A')
-      openSubagent({ virtualId: 'agentcall:acs-1' })
+      openSubagent({ virtualId: 'subagent:A:s1' })
 
       expect(getViewedVids()).toEqual(new Set())
     })
@@ -522,15 +482,15 @@ describe("control", () => {
       expect(getViewedVids()).toEqual(new Set())
     })
 
-    it('混合形态：A 看 btw 线、B 看 agentcall → 两族各自计入（互不挤占）', () => {
+    it('混合形态：A 看 btw 线、B 看 subagent → 两族各自计入（互不挤占）', () => {
       focusSession('A')
       openDrawerTab('btw')
       setBtwView('pi-line-a')
       focusSession('B')
-      openSubagent({ virtualId: 'agentcall:acs-b' })
+      openSubagent({ virtualId: 'subagent:B:s-b' })
       panels.value = ['A', 'B']
 
-      expect(getViewedVids()).toEqual(new Set(['pi-line-a', 'agentcall:acs-b']))
+      expect(getViewedVids()).toEqual(new Set(['pi-line-a', 'subagent:B:s-b']))
     })
 
     it('禁止全枚举（D7 焦点绑定侧面）：panel 枚举外分区的 btw 选中不豁免', () => {
@@ -691,8 +651,8 @@ describe("coordination", () => {
       expect(activeTab.value).toBe('subagent')
       expect(selectedSubagentId.value).toBe('subagent:A:s1')
 
-      openSubagent({ virtualId: 'agentcall:acs-1' })
-      expect(selectedSubagentId.value).toBe('agentcall:acs-1')
+      openSubagent({ virtualId: 'subagent:A:s2' })
+      expect(selectedSubagentId.value).toBe('subagent:A:s2')
     })
 
     it('clearSubagentSelection 只清选中态、不动 drawer 开合与 activeTab', () => {
@@ -893,7 +853,7 @@ describe("selection-invariants", () => {
     })
 
     it('subagent 分支：openSubagent 三分量齐 → 豁免集计入；关 drawer / 切 tab 即落（per-sid 谓词对账）', async () => {
-      const V = 'agentcall:acs-1'
+      const V = 'subagent:A:s1'
       focusSession('A')
       panels.value = ['A']
 
@@ -969,8 +929,8 @@ describe("selection-subagent", () => {
     it('响应式：set 后视图 computed 即时更新（reactive 容器契约，ADR-0049 W2）', () => {
       focusSession('A')
       const { selectedSubagentId } = useSubagentSelectionDeep()
-      setSubagentView('agentcall:acs-1')
-      expect(selectedSubagentId.value).toBe('agentcall:acs-1')
+      setSubagentView('subagent:A:s2')
+      expect(selectedSubagentId.value).toBe('subagent:A:s2')
     })
 
     it('per-session 分区：A 的选中不污染 B；切回 A 恢复', () => {

@@ -31,7 +31,7 @@ import { spawnSync } from "node:child_process";
 
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts,
-  journalPathOf, readEvents, waitForView,
+  runLogPathOf, readEvents, waitForView,
   writeWorkflowScript, obs, finish,
 } from './b37-lib.mjs'
 
@@ -230,8 +230,8 @@ async function engineRigRun(label, scriptBody, { behaviors = {}, model, args = {
     ? join(rig.projectDir, `b15-${label}.js`)
     : writeWorkflowScript(rig.projectDir, `b15-${label}`, scriptBody)
   if (rawScript) writeFileSync(scriptPath, scriptBody, "utf8")
-  const started = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args, ...(model !== undefined ? { model } : {}) })
-  const jp = journalPathOf(rig, started.runId)
+  const started = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args, ...(model !== undefined ? { model } : {}) })
+  const jp = runLogPathOf(rig, started.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === "terminal", 60_000)
   const events = readEvents(jp) ?? []
   const created = events.find((e) => e.type === "run.created")
@@ -324,7 +324,7 @@ const csRoundMissing = [];
 const csDraftedFiles = ["（既有起草）"];
 `
   // 注：不声明顶层 log/agent 等保留名——抽取件内的 log(...) 直呼由沙箱形参承接（落
-  // journal run.logged），顶层重声明撞 AsyncFunction 形参 = 构造期 SyntaxError 且无回执。
+  // 运行日志 run.logged），顶层重声明撞 AsyncFunction 形参 = 构造期 SyntaxError 且无回执。
   const driver = `${parts.join("\n\n")}
 ${prelude}
 async function driveInvalidBranch() {

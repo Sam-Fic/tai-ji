@@ -62,9 +62,9 @@ providerId 恒等 → 凭据后写静默覆盖先写，不同 api key 无法共�
 | 候选方案 | 核心机制 | 保护范围来源 | 取舍 |
 |---|---|---|---|
 | 方案 1（已批准，本设计）：扩展注册 + taiji 自有文件。注册点 = provider-live-sync catalog-bridge 单点（C-ext-32 白名单内，工厂期注册 + session_start 对账）；存储点 = runtime 自有 `<dataDir>/provider-instances.json`（runtime 唯一写方、扩展只读）；凭据通道 = 注册参数内存注入（不落 pi 文件） | 工厂期 `registerProvider(id, config)`：pi 内置实例同 id 首实例省略 models 结构继承 base 动态定义、后缀实例显式携带 base 定义集 + refreshModels 钩子跟随（后缀实例为显式携带跟随，非结构继承——D5 补核，commit 3a28c074f）、附加段显式清单，携带 apiKey（字面量、`$ENV` 原样透传由 pi 展开、`!` 前缀拒绝）；模型源分型见决策 K2（采纳 C1-1）；runtime listProviders 合并实例（kind='instance' + instanceOf） | 存储单源的构造保证（pi 进程对该文件零写路径，扩展读侧 R1 形态：无 `TAIJI_AGENT_DATA_DIR` 即零文件访问）+ 阴性静态断言 L1-L3 作回归防线（真答见下方「保护范围来源真答」段） | 实例可见性整体绑 provider-live-sync 进程生命周期（R-b，fail-visible 双出口兜，开关表 R4/R5 行）；新增实例下次会话加载生效（R-c，UI 明示，决策 K1）；真实推理连通性留人工验收点（零 token 通道无法证明真实上游鉴权） |
-| Route A'（已排除，登记理由）：实例物化进 pi models.json（setProvider 把实例当 custom 条目落盘） | 实例 = models.json 常驻条目，凭据（custom 形态）落 models.json apiKey 字段 | 无——该形态的保护面恰是本设计要消灭的：「models.json」被实例污染、「auth.json」单槽覆盖照旧 | 排除理由：M3 规则 1 用户原话「models.json 应该只有一组，永远是官方的一组」直接否决；模型清单静态复制引入陈旧化维护成本（G8 动态跟随被破坏）；上游 F8 已裁「方案 1 获批后废弃」。不复活 |
+| Route A'（已排除，登记理由）：实例写入进 pi models.json（setProvider 把实例当 custom 条目落盘） | 实例 = models.json 常驻条目，凭据（custom 形态）落 models.json apiKey 字段 | 无——该形态的保护面恰是本设计要消灭的：「models.json」被实例污染、「auth.json」单槽覆盖照旧 | 排除理由：M3 规则 1 用户原话「models.json 应该只有一组，永远是官方的一组」直接否决；模型清单静态复制引入陈旧化维护成本（G8 动态跟随被破坏）；上游 F8 已裁「方案 1 获批后废弃」。不复活 |
 | 变体 V1（排除）：扩展注册 + 凭据落 auth.json 实例 id | 定义走扩展注册、api key 写 auth.json（复用 AuthStorage 既有读写与 reveal 通道） | 无——违反 G3/D-2（api_key 实例凭据不落 auth.json） | 排除理由：与 M2「不存在pi的配置里面」冲突；pi「stored credential 优先于注册 apiKey」规则使注入凭据与 auth.json 条目永久双源（R-a 遮蔽从边缘态变成常态），删除链还须额外清 auth.json——比方案 1 凭空多一条污染面与一条清理义务 |
-| 变体 V2（排除）：扩展注册 + models.json 网关覆盖混合 | 实例定义注册进 pi、仅 baseUrl 覆盖物化进 models.json（借 catalog override 通道） | 无——「models.json」仍被实例条目污染（违反 G2） | 排除理由：双写源（实例文件 + models.json）比方案 1 多一条一致性面且收益为零（baseUrl 本就可经注册参数携带）；继承 Route A' 的全部否决理由 |
+| 变体 V2（排除）：扩展注册 + models.json 网关覆盖混合 | 实例定义注册进 pi、仅 baseUrl 覆盖落盘进 models.json（借 catalog override 通道） | 无——「models.json」仍被实例条目污染（违反 G2） | 排除理由：双写源（实例文件 + models.json）比方案 1 多一条一致性面且收益为零（baseUrl 本就可经注册参数携带）；继承 Route A' 的全部否决理由 |
 
 保护范围来源真答（按模板注释逐问）：本设计的保护对象 = ①「凭据与定义不落 pi 文件」（models.json / auth.json 零污染）
 与 ②「models.json 单组（永远是官方一组）」。保护来源两层：**构造层** = 存储单源——写路径物理上只有 runtime
@@ -171,7 +171,7 @@ api.md 回引。
 |---|---|---|---|
 | 拦截/替换 auth.json 文件读取（注入 CredentialStore 形态） | 上游 F8 Route C 已排除：CredentialStore 经宿主装配层构造（ModelRuntime.create options.credentials 缺省构造 DefaultAuthStorage；注入口 options.credentials 与 options.modelRuntime 仅装配层可达），扩展 API 面无注入通道（簇核实 C3-1）；fs 猴补脆弱且与 pi OAuth refresh 写回互踩；M2 提案已被用户裁决修正为方案 1（M4 批准） | 否（M2 提案手段已被用户自行修正，上游会话分析（运行目录存档）归入不做/边界） | pi 上游提供 CredentialStore 注入点或 stored-credential 优先级可配置时 |
 | 修改 pi 源码 / fork | 仓库 AGENTS.md [MANDATORY] 红线：不修改 pi 源码、不提 PR、不 fork；pi 没有的能力由 taiji 扩展机制自实现 | 否 | pi 上游原生提供等价多凭据实例能力时（届时本功能整体重审，含退役可能） |
-| 实例物化进 pi models.json（Route A' 形态） | M3 规则 1 原话「models.json 应该只有一组，永远是官方的一组」；上游 F8 Route A' 已排除（污染官方组 + 模型清单静态复制维护成本） | 否（用户原话即要求不做） | pi 扩展注册契约破坏（上游 R-f）且无替代挂点时 |
+| 实例写入进 pi models.json（Route A' 形态） | M3 规则 1 原话「models.json 应该只有一组，永远是官方的一组」；上游 F8 Route A' 已排除（污染官方组 + 模型清单静态复制维护成本） | 否（用户原话即要求不做） | pi 扩展注册契约破坏（上游 R-f）且无替代挂点时 |
 | provider-instances.json 版本化迁移框架（版本分叉迁移器） | 文件由 runtime 唯一写方、字段个位数量级；schema 已带 version 字段（恒写 1、读侧不解读），演进由「只增不改 + 缺省值兼容读」承载，无需按版本分叉的迁移器 | 否 | schema 出现破坏性变更（改既有字段语义而非新增字段）时 |
 | 实例批量导入/导出、多 profile 隔离 | 题目未提及；单用户桌面场景无此需求信号，加了即投机通用性 | 否 | 用户提出多账号批量迁移需求时 |
 | 运行中实例变更检测（轮询、文件 watcher、周期对账） | ADR-0190 禁周期性机制、ADR-0122 禁监视存储模拟实时；provider-live-sync 周期轮询已退役（ extensions/universal/provider-live-sync/src/index.ts:19）；实例变更走「新会话生效 + 设置页明示」（决策 K1） | 是（上游 R-c 与 M2「运行时替换」的热更意图，用户以方案 1 裁决隐含接受加载时同步现状） | pi 上游提供 refresh RPC 或注册变更事件通道时 |

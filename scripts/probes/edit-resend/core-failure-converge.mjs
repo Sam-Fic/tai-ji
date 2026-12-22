@@ -86,7 +86,7 @@ function buildHarness(opts = {}) {
       calls.partitionAtCall = JSON.stringify(chat.getMessages(sid))
       return opts.editAndResendImpl
         ? opts.editAndResendImpl({ sid, emit: (m) => streamHandlers.get(sid)?.(m) })
-        : { sessionId: sid, edited: true, submit: { clientUuid: 'u-new', state: 'in-flight', lane: 'direct' } }
+        : { sessionId: sid, edited: true, submit: { messageId: 'u-new', state: 'in-flight', lane: 'direct' } }
     },
     getHistory: async () => {
       historyCalls += 1
@@ -97,11 +97,10 @@ function buildHarness(opts = {}) {
       return () => streamHandlers.delete(s)
     },
     cancelDelivery: async () => ({ cancelled: true, content: OLD_TEXT }),
-    submitDelivery: async () => ({ clientUuid: 'u-x', state: 'in-flight', lane: 'direct' }),
+    submitDelivery: async () => ({ messageId: 'u-x', state: 'in-flight', lane: 'direct' }),
   }
   const deps = {
     chatApi,
-    writeSegments: async () => undefined,
     getChatStore: () => chat,
     getSessionStore: () => ({ applySnapshot: () => {}, revive: () => {} }),
     getLiveStateStore: () => ({
@@ -134,7 +133,7 @@ function buildHarness(opts = {}) {
     sid, chat, calls, toastCalls, restoreDraftCalls, seed, submitEdit, dispose,
     historyCount: () => historyCalls,
     partitionText: () => JSON.stringify(chat.getMessages(sid)),
-    inflight: () => chat.getInflight(sid),
+    pendingSend: () => chat.isPendingSend(sid),
   }
 }
 
@@ -153,8 +152,8 @@ function draftCallsFor(h) {
   const tail = msgs[msgs.length - 1]
   const tailText = JSON.stringify(tail?.content ?? '')
   const tailIsEditedUser = tail?.role === 'user' && tailText.includes('EDITED-MSG-9d2f')
-  check('SUCCESS_PATH_TRUNCATE_THEN_ACCEPT', ok === true && truncatedBeforeRpc && tailIsEditedUser && h.inflight() === 1,
-    `ok=${ok} truncated=${truncatedBeforeRpc} tail=${tail?.role}:${tailText} inflight=${h.inflight()}`)
+  check('SUCCESS_PATH_TRUNCATE_THEN_ACCEPT', ok === true && truncatedBeforeRpc && tailIsEditedUser && h.pendingSend() === true,
+    `ok=${ok} truncated=${truncatedBeforeRpc} tail=${tail?.role}:${tailText} pendingSend=${h.pendingSend()}`)
   h.dispose()
   resetChatModuleStateForTest()
 }

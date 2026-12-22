@@ -6,18 +6,18 @@
  * ① runFolds 全集投影：workflow_run 发起 3 步串行脚本（原 subagent_batch 3 任务串行
  *    形态的现行承接——串行 = 脚本侧顺序 await，并发度不再有工具参数）run 经共享 reduce
  *    进 runtime getWorkflows（wf2-* id 形态 / status=done / usedTokens>0 / agentCalls
- *    带 memberRecordId+callSite 坐标 / phases 每实例一行）；workflowUpdate 信号与
+ *    带 memberSubagentId+callSite 坐标 / phases 每实例一行）；workflowUpdate 信号与
  *    getWorkflowRunEvents（seq 严格有序、worker-log 与步骤混排）。
  * ① 托盘副标题：viz-nonclean run 终局后托盘 widget（extension:widgetGui 帧文本）含
  *    `[script: terminated=max-rounds]`。
- * ② 三参模型热切：viz-slow run running 态 subagent.setModel → modelSet 成功 + journal
+ * ② 三参模型热切：viz-slow run running 态 subagent.setModel → modelSet 成功 + 运行日志
  *    落 model.overridden + 后续 step.started 携带新模型；终局后同调用 → 结构化拒绝 +
  *    零新增 model.overridden。
  * ③ working 态：running 窗口内 getWorkflows.status=running（renderer hasRunningWorkflow
  *    判据的数据面）；workflowUpdate 帧 status 变化到 terminal（解除）。
  * ④ session_read：主 actor 调 session_read(action=workflow) → 工具回执含 runId 与
  *    状态（sessionFile 跳转指针）；旧格式 .record.jsonl 显式报 legacy_format_unsupported。
- * ⑤ 清理：启动留存清扫删除 40 天前 terminal journal、保留 running/interrupted（预置
+ * ⑤ 清理：启动留存清扫删除 40 天前 terminal 运行日志、保留 running/interrupted（预置
  *    数据目录后启动）；session.delete 整树回收（ext-sessions/<sid> 树随删）。
  *
  * 用法：node scripts/probes/workflow-redesign/b11-host-projection-model-history.mjs [--keep]
@@ -31,7 +31,7 @@ import {
   obs, finish, fact,
   createScriptDir, writeWorkflowScripts,
   makeScript, pushMain, fillMembers,
-  runsDirOf, waitForJournal, waitFor,
+  runsDirOf, waitForRunLog, waitFor,
   findSessionJsonl, toolResultTexts,
   pushPhase, sessionModelRef, registerPhaseModels,
   createProbeInstance,
@@ -79,23 +79,23 @@ const fakeRunsDir = runsDirOf(dataDir, FAKE_SID)
 fs.mkdirSync(fakeRunsDir, { recursive: true })
 const NOW = Date.now()
 const DAY = 24 * 60 * 60 * 1000
-function fakeJournal(runId, events) {
+function fakeRunLog(runId, events) {
   fs.writeFileSync(path.join(fakeRunsDir, `${runId}.jsonl`), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
 }
 function fakeEvent(seq, ts, over) {
   return { v: 1, seq, ts, ...over }
 }
 const oldTs = NOW - 40 * DAY
-fakeJournal(`wf2-${String(oldTs).padStart(13, '0')}-aaaaaaaa1111`, [
-  fakeEvent(1, oldTs, { type: 'run.created', runId: `wf2-${String(oldTs).padStart(13, '0')}-aaaaaaaa1111`, rootSessionId: FAKE_SID, workflowName: 'old-terminal', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
+fakeRunLog(`wf2-${String(oldTs).padStart(13, '0')}-aaaaaaaa1111`, [
+  fakeEvent(1, oldTs, { type: 'run.created', runId: `wf2-${String(oldTs).padStart(13, '0')}-aaaaaaaa1111`, mainSessionId: FAKE_SID, workflowName: 'old-terminal', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
   fakeEvent(2, oldTs + 10, { type: 'run.settled', outcome: 'done', ts2: undefined, result: { clean: true } }),
 ])
-fakeJournal(`wf2-${String(oldTs + 5).padStart(13, '0')}-bbbbbbbb2222`, [
-  fakeEvent(1, oldTs + 5, { type: 'run.created', runId: `wf2-${String(oldTs + 5).padStart(13, '0')}-bbbbbbbb2222`, rootSessionId: FAKE_SID, workflowName: 'old-interrupted', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
+fakeRunLog(`wf2-${String(oldTs + 5).padStart(13, '0')}-bbbbbbbb2222`, [
+  fakeEvent(1, oldTs + 5, { type: 'run.created', runId: `wf2-${String(oldTs + 5).padStart(13, '0')}-bbbbbbbb2222`, mainSessionId: FAKE_SID, workflowName: 'old-interrupted', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
   fakeEvent(2, oldTs + 15, { type: 'run.interrupted', cause: 'shutdown', reason: 'seeded' }),
 ])
-fakeJournal(`wf2-${String(oldTs + 9).padStart(13, '0')}-cccccccc3333`, [
-  fakeEvent(1, oldTs + 9, { type: 'run.created', runId: `wf2-${String(oldTs + 9).padStart(13, '0')}-cccccccc3333`, rootSessionId: FAKE_SID, workflowName: 'old-running', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
+fakeRunLog(`wf2-${String(oldTs + 9).padStart(13, '0')}-cccccccc3333`, [
+  fakeEvent(1, oldTs + 9, { type: 'run.created', runId: `wf2-${String(oldTs + 9).padStart(13, '0')}-cccccccc3333`, mainSessionId: FAKE_SID, workflowName: 'old-running', displayScriptPath: '/tmp/x.js', scriptSource: 'const a=1', args: {} }),
 ])
 const seededFiles = fs.readdirSync(fakeRunsDir)
 
@@ -176,8 +176,8 @@ try {
   }, 30_000)
   obs('projection.running-window', runningSeen !== undefined, runningSeen ? `runId=${runningSeen.runId} status=${runningSeen.status}` : 'no running workflow2 row')
 
-  const journal = await waitForJournal(null, runsDir, (j) => j.events.some((e) => e.type === 'run.settled'), 120_000)
-  obs('journal.settled', journal !== undefined, journal ? `runId=${journal.runId} events=${journal.events.length}` : 'no settled journal')
+  const runLog = await waitForRunLog(null, runsDir, (j) => j.events.some((e) => e.type === 'run.settled'), 120_000)
+  obs('run-log.settled', runLog !== undefined, runLog ? `runId=${runLog.runId} events=${runLog.events.length}` : 'no settled run log')
 
   const settled = await waitFor(async () => {
     const reply = await proto.call('session.getWorkflows', { sessionId: sid }, { timeoutMs: 30_000 })
@@ -191,8 +191,8 @@ try {
   obs('projection.agentCalls', settled !== undefined && settled.agentCalls.length === 3, `calls=${settled?.agentCalls.length}`)
   obs(
     'projection.memberBinding',
-    settled !== undefined && settled.agentCalls.every((c) => typeof c.memberRecordId === 'string' && c.memberRecordId !== ''),
-    settled ? settled.agentCalls.map((c) => c.memberRecordId ?? '').join(',') : '',
+    settled !== undefined && settled.agentCalls.every((c) => typeof c.memberSubagentId === 'string' && c.memberSubagentId !== ''),
+    settled ? settled.agentCalls.map((c) => c.memberSubagentId ?? '').join(',') : '',
   )
   // 调用点坐标（callSite）为诊断留痕：3 步同源于一个 pattern 调用点（`"task-" + i`），
   // 静态绑定证据的强断言在 b12 探针（binding.callSite-in-events）。
@@ -203,9 +203,9 @@ try {
     `phases=${settled?.phases?.length ?? 0}`,
   )
 
-  // 尾帧收敛（终局后投影收敛 = 事件驱动拉取；上面 settled 判定已隐含）。
+  // 尾事件收敛（终局后投影收敛 = 事件驱动拉取；上面 settled 判定已隐含）。
   // 事件流：seq 严格有序 + worker-log 与步骤混排。
-  const evReply = await proto.call('session.getWorkflowRunEvents', { sessionId: sid, runId: journal?.runId ?? '' }, { timeoutMs: 30_000 })
+  const evReply = await proto.call('session.getWorkflowRunEvents', { sessionId: sid, runId: runLog?.runId ?? '' }, { timeoutMs: 30_000 })
   const events = evReply.events ?? []
   const seqs = events.map((e) => e.seq ?? 0)
   const seqSorted = seqs.every((s, i) => i === 0 || s > seqs[i - 1])

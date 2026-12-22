@@ -1,5 +1,5 @@
 /**
- * Subagent 提取器 —— 从 session entry 列表派生 SubagentRecord[]。
+ * Subagent 提取器 —— 从 session entry 列表派生 Subagent[]。
  *
  * [W18] 本文件重构为 entry 扫描器：`scanSubagentEntries(entries)` 是 subagent 列表唯一派生
  * 函数，实时（entry_appended 失效 → get_entries 增量/全量拉取）与冷启动（磁盘 JSONL 全量
@@ -7,7 +7,7 @@
  * 管线消亡）。
  *
  * 数据来源优先级：
- * 1. **自描述 `subagent-record` entry（W16 v1，权威）**：pi-subagent-workflow 在 record 状态
+ * 1. **自描述 `subagent-record` entry（W16 v1，权威）**：pi-subagent-workflow 在子代理状态
  *    迁移点（register/archive/reportSessionTransition）经 pi.appendEntry 落完整快照（customType
  *    常量 = @zhushanwen/subagent-core 的 SUBAGENT_RECORD_CUSTOM_TYPE，经 barrel 消费）。读取方无需逆向解析 toolCall/toolResult。
  * 2. **legacy 解析（降级兜底）**：无自描述 entry 命中（W16 改造前创建的旧 session）时走
@@ -23,11 +23,11 @@
  *    （background 完成终态 / 对话模式轮次完成时注入，可用来更新状态）
  *
  * 2026-07-13 对齐 pi-subagent-workflow feat-ask-user-gui 分支：
- * - startParam 新增 slug（短标签），extractor 提取到 SubagentRecord.slug
+ * - startParam 新增 slug（短标签），extractor 提取到 Subagent.slug
  * - 移除 sync 模式分支（新版只有 background）
  * - 旧 session JSONL（startParam 无 slug）slug 兜底空串
  *
- * 2026-08-25 P5：分协议历史读取链（record.engine 路由 + ①reader ②journal ③outcome
+ * 2026-08-25 P5：分协议历史读取链（record.engine 路由 + ①reader ②运行日志 ③outcome
  * 三级降级）独立到 ./subagent-engine-history.ts——本文件保持纯 entry 扫描器职责。
  *
  * 2026-09-02 dual-track-convergence D1：engineHandle 检查收敛到 core
@@ -43,17 +43,17 @@ import { parseBgNotifyDetails } from '@taiji/shared'
 import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 // subagent-record 词表已收 core 单源（runtime 派生视图经 core barrel 消费；shared 副本仅剩 renderer 消费）
 import {
-  classifySubagentRecordEntryData,
+  classifySubagentEntryData,
   SUBAGENT_RECORD_CUSTOM_TYPE,
-  type SubagentRecordRegisteredEntryData,
-  type SubagentRecordSettledEntryData,
+  type SubagentRegisteredEntryData,
+  type SubagentSettledEntryData,
 } from '@zhushanwen/subagent-core'
 import { extractRecordsFromSessionFile, type SessionFileExtraction } from './session-file-extraction.js'
 import { normalizeSubagentStatus } from './subagent-status.js'
 import { isEnoent } from '../../utils/errors.js'
 import { warnOnce } from '../../utils/warn-once.js'
 import type { NormalizedSubagentStatus } from './subagent-status.js'
-import type { SubagentRecord, BgNotifyRecord } from '@taiji/shared'
+import type { Subagent, BgNotifyRecord } from '@taiji/shared'
 
 /** subagent toolCall 的 arguments 结构（start action） */
 interface SubagentStartArgs {
@@ -123,9 +123,9 @@ function optNumber(v: unknown): number | undefined {
 
 /**
  * origin 字面量检查（H2 R3-1 修复：自描述派生透传 origin，renderer 侧栏计数 / 后台工作
- * 指示 / 列表桶按 `origin === 'workflow'` 负向过滤）。检查语义对齐 core record-store.ts
+ * 指示 / 列表桶按 `origin === 'workflow'` 负向过滤）。检查语义对齐 core subagent-store.ts
  * readEntryOriginFields：仅认 'tool' | 'workflow' 字面量，非法值/缺省 → undefined =
- * "tool" 语义（存量 record 零迁移）。
+ * "tool" 语义（存量子代理零迁移）。
  */
 function projectOrigin(v: unknown): 'tool' | 'workflow' | undefined {
   return v === 'workflow' || v === 'tool' ? v : undefined
@@ -141,9 +141,9 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
  * parseEngineHandle（dual-track-convergence D1 双检查收敛：此前本文件的
  * projectEngineHandle 与 subagent-engine-history 的 extractRecordEngineHandle 两份
  * guard 各自演进，收敛取本侧的严格语义——sessionRef 含非 string 值整体拒绝）：
- * - poolKey 缺失/非 string/空串 → 整个字段不映射（定位符不完整，读侧降级 outcome-only）
  * - sessionRef 非 plain object 或含非 string 值 → 整个字段不映射；键不枚举整体透传
- * - eventsPath optString（可选）
+ * [Batch C-8] poolKey 检查删除（检查已收敛 core parseEngineHandle；字段退役）
+ * [引擎运行日志退役] eventsPath 字段同批退役（旧记录多余键结构化忽略）
  */
 
 /** JSONL 中的 message entry 结构（简化） */
@@ -168,7 +168,7 @@ interface JsonlCustomEntry {
 }
 
 /**
- * [W18] entry 扫描器：从 entry 列表派生 SubagentRecord[]。
+ * [W18] entry 扫描器：从 entry 列表派生 Subagent[]。
  *
  * 实时（session-service 增量拉取）与冷启动（getSubagents 磁盘全量）唯一共用派生函数：
  * 1. 先扫自描述 `subagent-record` entry（W16 v1 完整快照，同 id 后到覆盖——extension 在
@@ -179,7 +179,7 @@ interface JsonlCustomEntry {
  * entries 来源两种形态同构（pi SessionEntry 内存对象与 JSONL 行反序列化），type 判定
  * 'custom'（pi appendCustomEntry；workflow-extractor 实测注释同源）。
  */
-export function scanSubagentEntries(entries: unknown[]): SubagentRecord[] {
+export function scanSubagentEntries(entries: unknown[]): Subagent[] {
   const selfDescribed = collectSelfDescribedSubagentRecords(entries)
   if (selfDescribed !== null) return selfDescribed
   return extractSubagentsFromEntriesLegacy(entries)
@@ -188,21 +188,21 @@ export function scanSubagentEntries(entries: unknown[]): SubagentRecord[] {
 /**
  * 收集自描述 subagent-record entry（登记 §3.3 后 = v2 注册/终态条目对）。
  *
- * data schema = core record-entry.ts 的 v2 条目契约（registered / settled）——与
+ * data schema = core subagent-entry.ts 的 v2 条目契约（registered / settled）——与
  * events-projection 的 scanV2RecordEntries 消费同一 classify 单源；runtime 只取
- * shared SubagentRecord 派生需要的字段（eventLog/displayItems 等扩展内部字段不进
+ * shared Subagent 派生需要的字段（eventLog/displayItems 等扩展内部字段不进
  * runtime 契约）。
  *
- * @returns null = 无有效命中（走 legacy 兜底）；SubagentRecord[] = 命中（同 id 后到覆盖）。
+ * @returns null = 无有效命中（走 legacy 兜底）；Subagent[] = 命中（同 id 后到覆盖）。
  * 版本不认识的 entry 跳过并 warn（可观测，对齐 workflow-extractor R4 版本漂移语义）；
  * 全部无效视同无命中。
  */
-function collectSelfDescribedSubagentRecords(entries: unknown[]): SubagentRecord[] | null {
+function collectSelfDescribedSubagentRecords(entries: unknown[]): Subagent[] | null {
   const pairs = new Map<string, V2SubagentPair>()
   for (const entry of entries) collectV2SubagentPair(entry, pairs)
-  const records: SubagentRecord[] = []
+  const records: Subagent[] = []
   for (const [id, pair] of pairs) {
-    const record = projectV2SubagentRecord(id, pair)
+    const record = projectV2Subagent(id, pair)
     if (record !== null) records.push(record)
   }
   return records.length > 0 ? records : null
@@ -210,8 +210,8 @@ function collectSelfDescribedSubagentRecords(entries: unknown[]): SubagentRecord
 
 /** 每 id 的 v2 条目对（registered 定身份 / settled 定终局，后到覆盖）。 */
 interface V2SubagentPair {
-  registered?: SubagentRecordRegisteredEntryData
-  settled?: SubagentRecordSettledEntryData
+  registered?: SubagentRegisteredEntryData
+  settled?: SubagentSettledEntryData
 }
 
 /**
@@ -223,13 +223,13 @@ function collectV2SubagentPair(entry: unknown, pairs: Map<string, V2SubagentPair
   if (typeof entry !== 'object' || entry === null) return
   const e = entry as JsonlCustomEntry
   if (e.type !== 'custom' || e.customType !== SUBAGENT_RECORD_CUSTOM_TYPE) return
-  const classification = classifySubagentRecordEntryData(e.data)
+  const classification = classifySubagentEntryData(e.data)
   if (!classification.ok) {
     if (classification.reason !== 'wrong-type') {
       console.warn(
         `[subagent-extractor] subagent-record entry not consumable (reason=${classification.reason}, v=${String((e.data as { v?: unknown } | null | undefined)?.v)}) — ` +
           `extension/runtime version skew, or a removed legacy shape; skip this entry. Fix: align schema with ` +
-          `packages/subagent-core/src/execution/persistence/record-entry.ts (v2 current).`,
+          `packages/subagent-core/src/execution/persistence/subagent-entry.ts (v2 current).`,
       )
     }
     return
@@ -243,13 +243,13 @@ function collectV2SubagentPair(entry: unknown, pairs: Map<string, V2SubagentPair
 }
 
 /**
- * settled 终态条目 → 映射字段块（projectV2SubagentRecord 拆出）：终局统计与结果域
+ * settled 终态条目 → 映射字段块（projectV2Subagent 拆出）：终局统计与结果域
  * 缺省 undefined、sessionFile 缺省 null（与 legacy 映射同形）、status 按终态条目
  * 在场性归一（idle / running）。
  */
 function v2SettledProjection(
-  settled: SubagentRecordSettledEntryData | undefined,
-): Pick<SubagentRecord, 'sessionFile' | 'status' | 'stopReason' | 'turns' | 'totalTokens' | 'model' | 'thinkingLevel' | 'endedAt' | 'error' | 'result'> {
+  settled: SubagentSettledEntryData | undefined,
+): Pick<Subagent, 'sessionFile' | 'status' | 'stopReason' | 'turns' | 'totalTokens' | 'model' | 'thinkingLevel' | 'endedAt' | 'error' | 'result'> {
   return {
     sessionFile: settled?.sessionFile ?? null,
     status: settled !== undefined ? 'idle' : 'running',
@@ -265,12 +265,12 @@ function v2SettledProjection(
 }
 
 /**
- * v2 条目对 → SubagentRecord（身份取注册条目，终局取终态条目）。缺注册条目的终态行
+ * v2 条目对 → Subagent（身份取注册条目，终局取终态条目）。缺注册条目的终态行
  * 不成实体（身份无所出）→ null。v2 契约不承载的字段（closedReason / worktree /
  * patchFile 等）缺席——权威源在 manifest 与子 session 文件。（settled 域组装拆见
  * v2SettledProjection。）
  */
-function projectV2SubagentRecord(id: string, pair: V2SubagentPair): SubagentRecord | null {
+function projectV2Subagent(id: string, pair: V2SubagentPair): Subagent | null {
   const registered = pair.registered
   if (registered === undefined) return null
   const settled = pair.settled
@@ -306,7 +306,7 @@ function deriveElapsedSeconds(startedAt: number | undefined, endedAt: number | u
 
 
 /**
- * 从主 session JSONL 文件提取 SubagentRecord[]（冷启动 / getSubagents RPC 路径）。
+ * 从主 session JSONL 文件提取 Subagent[]（冷启动 / getSubagents RPC 路径）。
  *
  * 读取/预检/降级语义走 ./session-file-extraction.ts 共享骨架（与 workflow-extractor
  * 同一实现）；本函数只注入日志标签、降级文案与 scanSubagentEntries 扫描器。
@@ -321,7 +321,7 @@ function deriveElapsedSeconds(startedAt: number | undefined, endedAt: number | u
  * [G3 / crash-resilience D5⑤] READ_PRECHECK 预检（> 32MB 降级空列表 + oversize 标记
  * + warn 留痕）语义见骨架文件。
  */
-export function extractSubagentsFromSessionFile(filePath: string): SessionFileExtraction<SubagentRecord> {
+export function extractSubagentsFromSessionFile(filePath: string): SessionFileExtraction<Subagent> {
   return extractRecordsFromSessionFile(filePath, {
     warnTag: 'subagent-extractor',
     subject: 'subagent',
@@ -335,7 +335,7 @@ export function extractSubagentsFromSessionFile(filePath: string): SessionFileEx
  * 降级兜底：仅当 session 无自描述 subagent-record entry（W16 改造前创建）时被
  * scanSubagentEntries 调用。W16 前创建的存量 session 由此路径继续可见（不静默丢失）。
  */
-function extractSubagentsFromEntriesLegacy(entries: unknown[]): SubagentRecord[] {
+function extractSubagentsFromEntriesLegacy(entries: unknown[]): Subagent[] {
   // 提取主 session 的 cwd（首行 session entry），用于推导 subagent session 目录
   const mainCwd = findLegacyMainCwd(entries)
 
@@ -368,7 +368,7 @@ function extractSubagentsFromEntriesLegacy(entries: unknown[]): SubagentRecord[]
 
   collectLegacyListItems(toolResults, listItems)
 
-  // 构造 SubagentRecord[]（toolCall × toolResult 配对）
+  // 构造 Subagent[]（toolCall × toolResult 配对）
   return buildLegacySubagentRecords(toolCalls, toolResults, listItems, bgNotifies, mainCwd)
 }
 
@@ -411,7 +411,7 @@ function collectLegacyToolCalls(content: unknown[], toolCalls: Map<string, Legac
 /**
  * [legacy] 单个 content block → subagent start toolCall（非命中返回 null）。
  * agent 兜底对齐 pi-subagent-workflow DEFAULT_AGENT_NAME。LLM 没传 agent 时 pi 实际启动的就是
- * general-purpose，不是"未知"。真实值会在 record 合并时被 notify.agent 覆盖（见 agent 优先级链）。
+ * general-purpose，不是"未知"。真实值会在子代理合并时被 notify.agent 覆盖（见 agent 优先级链）。
  */
 function parseLegacyToolCallBlock(block: unknown): { id: string; info: LegacySubagentToolCall } | null {
   if (typeof block !== 'object' || block === null) return null
@@ -474,7 +474,7 @@ function parseLegacyToolResultContent(content: unknown): SubagentToolResultData 
  * [legacy] toolResult 文本 JSON.parse 产物 → 受控形状映射。
  *
  * parse 成功≠形状正确（任意合法 JSON 值——string/number/array 都能 parse 成功），原实现
- * 裸断言会让畸形值透传：`sessionFile: number` 直达 SubagentRecord.sessionFile，下游
+ * 裸断言会让畸形值透传：`sessionFile: number` 直达 Subagent.sessionFile，下游
  * readFileSync 对非 string 会 throw。此处逐字段 typeof 收窄：非 plain object 整条丢弃
  * （返回 null）；出参 string 字段畸形归 null/''；listResponse items 元素级映射。
  */
@@ -544,7 +544,7 @@ function collectLegacyListItems(
 }
 
 /**
- * [legacy] toolCall × toolResult 配对构造 SubagentRecord[]。
+ * [legacy] toolCall × toolResult 配对构造 Subagent[]。
  * 仅 background 模式（pi-subagent-workflow 只有 background）——有 bgResponse 的配对才产出
  * 记录；同 subagentId 去重（首个配对胜出）。
  */
@@ -554,8 +554,8 @@ function buildLegacySubagentRecords(
   listItems: Map<string, LegacySubagentListItem>,
   bgNotifies: Map<string, BgNotifyRecord>,
   mainCwd: string | null,
-): SubagentRecord[] {
-  const records: SubagentRecord[] = []
+): Subagent[] {
+  const records: Subagent[] = []
   const seenIds = new Set<string>()
   for (const [toolCallId, tc] of toolCalls) {
     const tr = toolResults.get(toolCallId)
@@ -565,21 +565,21 @@ function buildLegacySubagentRecords(
     seenIds.add(subagentId)
     // 从 listResponse items 或 bg-notify 更新状态
     records.push(
-      buildLegacySubagentRecord(subagentId, tc, tr, listItems.get(subagentId), bgNotifies.get(subagentId), mainCwd),
+      buildLegacySubagent(subagentId, tc, tr, listItems.get(subagentId), bgNotifies.get(subagentId), mainCwd),
     )
   }
   return records
 }
 
-/** [legacy] 单条 background subagent → SubagentRecord（notify/listItem 双源回退链） */
-function buildLegacySubagentRecord(
+/** [legacy] 单条 background subagent → Subagent（notify/listItem 双源回退链） */
+function buildLegacySubagent(
   subagentId: string,
   tc: LegacySubagentToolCall,
   tr: SubagentToolResultData,
   listItem: LegacySubagentListItem | undefined,
   notify: BgNotifyRecord | undefined,
   mainCwd: string | null,
-): SubagentRecord {
+): Subagent {
   // [U6/D5] 归一明细一体化：status 两态直出 + legacy 值的展示位合成（stopReason/
   // closedReason/chatMode）由归一层产出——原 resolveLegacyClosedReason 的「仅 closed
   // 才派生」检查内化到归一明细（closed 分支才返回 derivedClosedReason）。
@@ -696,8 +696,8 @@ function listSubagentJsonlFiles(mainCwd: string): { dir: string; files: string[]
 
   let files: string[]
   try {
-    // [W1 / D3] 后缀白名单结构性忽略 *.events 文件族（record 事件文件无 .jsonl 后缀
-    // ——与 records 目录同 cwd 树相邻，防御性按后缀排除：误读会拿事件行当 session 行）
+    // [W1 / D3] 后缀白名单结构性忽略 *.events 文件族（子代理事件文件无 .jsonl 后缀
+    // ——与子代理目录同 cwd 树相邻，防御性按后缀排除：误读会拿事件行当 session 行）
     files = readdirSync(dir).filter(
       (f) => f.endsWith('.jsonl') && !f.endsWith('.finalized') && !f.endsWith('.events'),
     )

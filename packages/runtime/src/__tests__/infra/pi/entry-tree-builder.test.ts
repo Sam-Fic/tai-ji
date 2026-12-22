@@ -104,34 +104,6 @@ function makeSpecialRoleEntry(overrides: {
   }
 }
 
-/**
- * 构造 taiji.client-msg-id custom entry。data 结构由 taiji extension 定义。
- *
- * `data` 参数语义：传 undefined → 用正常默认结构；传任何值（含 null / 畸形对象）→ 原样使用。
- * 用 'data' in overrides 检测是否显式传了 data（区分 undefined 默认 vs 显式 undefined），
- * 不用 ?? —— ?? 会把 null/undefined 都当 nullish 走默认，无法测试 data:null 降级。
- */
-function makeClientMsgIdEntry(overrides: {
-  id: string
-  parentId?: string | null
-  clientUuid: string
-  userEntryId: string
-  data?: unknown // 传任何值（含 null）原样用；不传则用正常默认结构
-  timestamp?: string
-}): PiSessionCustomEntry {
-  const data = 'data' in overrides
-    ? overrides.data
-    : { clientUuid: overrides.clientUuid, userEntryId: overrides.userEntryId }
-  return {
-    type: 'custom',
-    customType: 'taiji.client-msg-id',
-    id: overrides.id,
-    parentId: overrides.parentId ?? overrides.userEntryId,
-    timestamp: overrides.timestamp ?? '2026-07-25T10:00:00.100Z',
-    data,
-  }
-}
-
 /** 构造 compaction entry（真实 type:'compaction'，M2 前 RPC 路径丢弃，M2 后转 system 消息）。 */
 function makeCompactionEntry(overrides: {
   id: string
@@ -204,18 +176,17 @@ function contentToText(content: ReturnType<typeof rebuildHistoryFromEntries>['me
 }
 
 describe('rebuildHistoryFromEntries', () => {
-  // ── 用例 1：纯 message entry（无 custom）──────────────────────────
-  it('case 1: pure message entries without custom → empty clientUuidMap, default textToSegments content', () => {
+  // ── 用例 1：纯 message entry（无标记）─────────────────────────────
+  it('case 1: pure message entries without marker → default textToSegments content', () => {
     const entries: PiSessionEntry[] = [
       makeMessageEntry({ id: 'msg00100', role: 'user', text: '看图' }),
       makeMessageEntry({ id: 'msg00101', role: 'assistant', text: '好的' }),
       makeMessageEntry({ id: 'msg00102', role: 'user', text: '再见' }),
     ]
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, null)
+    const { messages } = rebuildHistoryFromEntries(entries, null)
 
     expect(messages).toHaveLength(3)
-    expect(clientUuidMap.size).toBe(0)
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
     // user message content 是 textToSegments 默认产出（单个 text segment）
     expect(messages[0].content).toEqual([{ type: 'text', text: '看图' }])
@@ -225,17 +196,17 @@ describe('rebuildHistoryFromEntries', () => {
     expect(messages[1].piEntryId).toBe('msg00101')
   })
 
-  // ── 用例 2：映射命中 + segmentsMetadata 命中 → 回填完整 Segment[] ──
-  it('case 2: clientUuid map hit + segmentsMetadata hit → content replaced with structured segments (incl image)', () => {
+  // ── 用例 2：entry 文本标记提取 messageId + sidecar legacy clientUuid 键命中 → 回填 ──
+  it('case 2: marker in entry text + legacy clientUuid sidecar key hit → content replaced with structured segments (incl image)', () => {
     const userEntryId = 'msg00200'
-    const clientUuid = 'u-test-uuid-002'
+    const uuid = '00200000-0000-4000-8000-000000000002'
     const entries: PiSessionEntry[] = [
-      makeMessageEntry({ id: userEntryId, role: 'user', text: '[图片 1] 看图' }),
-      makeClientMsgIdEntry({ id: 'cus00200', clientUuid, userEntryId }),
+      // 身份载体 = entry 文本尾附标记（旧直发链落盘为 clientUuid 侧car 键，只读兼容）
+      makeMessageEntry({ id: userEntryId, role: 'user', text: `[图片 1] 看图 <!--taiji:msg:${uuid}-->` }),
     ]
     const segmentsMeta = makeSegmentsMetadata([
       {
-        clientUuid,
+        clientUuid: `u-${uuid}`,
         // 完整结构化 Segment[]：image badge + text，还原 composer 提交时的 badge
         segments: [
           { type: 'image', id: 'img-1', path: '/tmp/a.png', fileName: 'a.png', displayName: '截图.png' },
@@ -245,10 +216,9 @@ describe('rebuildHistoryFromEntries', () => {
       },
     ])
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, segmentsMeta)
+    const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
     expect(messages).toHaveLength(1)
-    expect(clientUuidMap.get(userEntryId)).toBe(clientUuid)
     // user message content 被替换为完整结构化 segments（含 image badge）
     expect(messages[0].content).toEqual([
       { type: 'image', id: 'img-1', path: '/tmp/a.png', fileName: 'a.png', displayName: '截图.png' },
@@ -256,146 +226,120 @@ describe('rebuildHistoryFromEntries', () => {
     ])
   })
 
-  // ── 用例 3：映射命中但 segmentsMetadata 缺 → 保持默认产出 ──────────
-  it('case 3: clientUuid map hit but segmentsMetadata null → keep default textToSegments content', () => {
+  // ── 用例 3：标记命中但 segmentsMetadata 缺 → 保持默认产出（标记被显示剥离）──
+  it('case 3: marker present but segmentsMetadata null → keep default textToSegments content', () => {
     const userEntryId = 'msg00300'
-    const clientUuid = 'u-test-uuid-003'
+    const uuid = '00300000-0000-4000-8000-000000000003'
     const entries: PiSessionEntry[] = [
-      makeMessageEntry({ id: userEntryId, role: 'user', text: '[图片 1] 看图' }),
-      makeClientMsgIdEntry({ id: 'cus00300', clientUuid, userEntryId }),
+      makeMessageEntry({ id: userEntryId, role: 'user', text: `[图片 1] 看图 <!--taiji:msg:${uuid}-->` }),
     ]
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, null)
+    const { messages } = rebuildHistoryFromEntries(entries, null)
 
     expect(messages).toHaveLength(1)
-    expect(clientUuidMap.get(userEntryId)).toBe(clientUuid)
-    // segmentsMetadata 为 null → 保持 convertSinglePiMessage 默认产出（textToSegments，无 image badge）
+    // segmentsMetadata 为 null → 默认产出（textToSegments，无 image badge）；标记经
+    // convertMessageBody 显示剥离（剥标记 + 紧邻分隔符 + trimEnd），不漏进对话流
     expect(messages[0].content).toEqual([{ type: 'text', text: '[图片 1] 看图' }])
   })
 
-  // ── 用例 4：多 user message 顺序保留（部分有映射）────────────────
-  it('case 4: multiple user messages preserve order, partial mapping backfills only mapped ones', () => {
+  // ── 用例 4：多 user message 顺序保留（部分带标记）────────────────
+  it('case 4: multiple user messages preserve order, partial marker backfills only marked ones', () => {
+    const uuid400 = '00400000-0000-4000-8000-000000000004'
+    const uuid402 = '00400000-0000-4000-8000-000000000005'
     const entries: PiSessionEntry[] = [
-      makeMessageEntry({ id: 'msg00400', role: 'user', text: '第一句（有映射）' }),
-      makeClientMsgIdEntry({ id: 'cus00400', clientUuid: 'uuid-400', userEntryId: 'msg00400' }),
-      makeMessageEntry({ id: 'msg00401', role: 'user', text: '第二句（无映射）' }),
-      makeMessageEntry({ id: 'msg00402', role: 'user', text: '第三句（有映射）' }),
-      makeClientMsgIdEntry({ id: 'cus00402', clientUuid: 'uuid-402', userEntryId: 'msg00402' }),
+      makeMessageEntry({ id: 'msg00400', role: 'user', text: `第一句（有标记） <!--taiji:msg:${uuid400}-->` }),
+      makeMessageEntry({ id: 'msg00401', role: 'user', text: '第二句（无标记）' }),
+      makeMessageEntry({ id: 'msg00402', role: 'user', text: `第三句（有标记） <!--taiji:msg:${uuid402}-->` }),
     ]
     const segmentsMeta = makeSegmentsMetadata([
       {
-        clientUuid: 'uuid-400',
-        segments: [{ type: 'file', path: '/a.ts' }, { type: 'text', text: '第一句（有映射）' }],
+        // 新键（messageId 直写）与旧键（clientUuid）各命一条，两链同源 messageId 提取
+        messageId: uuid400,
+        segments: [{ type: 'file', path: '/a.ts' }, { type: 'text', text: '第一句（有标记）' }],
         timestamp: Date.now(),
       },
       {
-        clientUuid: 'uuid-402',
-        segments: [{ type: 'mention', name: 'user' }, { type: 'text', text: '第三句（有映射）' }],
+        clientUuid: `u-${uuid402}`,
+        segments: [{ type: 'mention', name: 'user' }, { type: 'text', text: '第三句（有标记）' }],
         timestamp: Date.now(),
       },
     ])
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, segmentsMeta)
+    const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
     expect(messages).toHaveLength(3)
-    expect(clientUuidMap.size).toBe(2)
     // 顺序保留
     expect(messages.map((m) => m.role)).toEqual(['user', 'user', 'user'])
     // 第 1、3 回填结构化 segments，第 2 默认 textToSegments
-    expect(messages[0].content).toEqual([{ type: 'file', path: '/a.ts' }, { type: 'text', text: '第一句（有映射）' }])
-    expect(messages[1].content).toEqual([{ type: 'text', text: '第二句（无映射）' }])
-    expect(messages[2].content).toEqual([{ type: 'mention', name: 'user' }, { type: 'text', text: '第三句（有映射）' }])
+    expect(messages[0].content).toEqual([{ type: 'file', path: '/a.ts' }, { type: 'text', text: '第一句（有标记）' }])
+    expect(messages[1].content).toEqual([{ type: 'text', text: '第二句（无标记）' }])
+    expect(messages[2].content).toEqual([{ type: 'mention', name: 'user' }, { type: 'text', text: '第三句（有标记）' }])
   })
 
-  // ── 用例 5：custom entry 在 message entry 之前（顺序无关）──────────
-  it('case 5: custom entry before message entry → still matches (two-pass, order-independent)', () => {
+  // ── 用例 5：sidecar messageId 新键（L4 segments 直写形态）→ 直接命中 ──
+  it('case 5: sidecar messageId key (new shape) → direct hit backfill', () => {
     const userEntryId = 'msg00500'
-    const clientUuid = 'u-test-uuid-005'
+    const uuid = '00500000-0000-4000-8000-000000000005'
     const entries: PiSessionEntry[] = [
-      // custom entry 先出现
-      makeClientMsgIdEntry({ id: 'cus00500', clientUuid, userEntryId }),
-      // message entry 后出现
-      makeMessageEntry({ id: userEntryId, role: 'user', text: '看图' }),
+      makeMessageEntry({ id: userEntryId, role: 'user', text: `看图 <!--taiji:msg:${uuid}-->` }),
     ]
     const segmentsMeta = makeSegmentsMetadata([
       {
-        clientUuid,
+        messageId: uuid,
         segments: [{ type: 'image', id: 'img-5', path: '/tmp/b.png', fileName: 'b.png', displayName: 'b.png' }],
         timestamp: Date.now(),
       },
     ])
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, segmentsMeta)
+    const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
     expect(messages).toHaveLength(1)
-    expect(clientUuidMap.get(userEntryId)).toBe(clientUuid)
-    // 仍能匹配并回填（两遍遍历，custom 在前不影响）
     expect(messages[0].content).toEqual([
       { type: 'image', id: 'img-5', path: '/tmp/b.png', fileName: 'b.png', displayName: 'b.png' },
     ])
   })
 
-  // ── 用例 6：custom entry 在 message entry 之后（顺序无关）──────────
-  it('case 6: custom entry after message entry → still matches (order-independent, reverse of case 5)', () => {
+  // ── 用例 6：legacy u- 前缀标记（旧直发链落盘形态）→ 提取同一 messageId 回填 ──
+  it('case 6: legacy u- prefixed marker (old direct-send persisted form) → same messageId extracted, legacy key hit', () => {
     const userEntryId = 'msg00600'
-    const clientUuid = 'u-test-uuid-006'
+    const uuid = '00600000-0000-4000-8000-000000000006'
     const entries: PiSessionEntry[] = [
-      makeMessageEntry({ id: userEntryId, role: 'user', text: '看图' }),
-      makeClientMsgIdEntry({ id: 'cus00600', clientUuid, userEntryId }),
+      makeMessageEntry({ id: userEntryId, role: 'user', text: `看图 <!--taiji:msg:u-${uuid}-->` }),
     ]
     const segmentsMeta = makeSegmentsMetadata([
       {
-        clientUuid,
+        clientUuid: `u-${uuid}`,
         segments: [{ type: 'skill', name: 'review' }, { type: 'text', text: '看图' }],
         timestamp: Date.now(),
       },
     ])
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, segmentsMeta)
+    const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
     expect(messages).toHaveLength(1)
-    expect(clientUuidMap.get(userEntryId)).toBe(clientUuid)
     expect(messages[0].content).toEqual([
       { type: 'skill', name: 'review' },
       { type: 'text', text: '看图' },
     ])
   })
 
-  // ── 用例 7：畸形 custom entry data → 跳过该 entry，不崩溃 ──────────
-  it('case 7: malformed custom entry data (clientUuid not string) → skip entry, no crash, fallback to default', () => {
-    const userEntryId = 'msg00700'
+  // ── 用例 7：残缺标记 / 无标记 → 不提取不回填，默认产出 ─────────────
+  it('case 7: malformed marker body and markerless text → no extraction, default output (malformed body still display-stripped)', () => {
     const entries: PiSessionEntry[] = [
-      makeMessageEntry({ id: userEntryId, role: 'user', text: '看图' }),
-      // 畸形 data：clientUuid 是 number（不是 string）
-      makeClientMsgIdEntry({
-        id: 'cus00700',
-        clientUuid: 'ignored',
-        userEntryId,
-        data: { clientUuid: 12345, userEntryId }, // clientUuid 类型错
-      }),
-      // 另一个畸形 data：userEntryId 缺失
-      makeClientMsgIdEntry({
-        id: 'cus00701',
-        clientUuid: 'ignored2',
-        userEntryId,
-        data: { clientUuid: 'only-uuid' }, // 缺 userEntryId
-      }),
-      // 第三个畸形 data：data 是 null
-      makeClientMsgIdEntry({
-        id: 'cus00702',
-        clientUuid: 'ignored3',
-        userEntryId,
-        data: null,
-      }),
+      // 残缺标记体（非 uuid）→ extractMessageId 不认（身份判定严格），不落 messageId 键
+      makeMessageEntry({ id: 'msg00700', role: 'user', text: '看图 <!--taiji:msg:not-a-uuid-->' }),
+      makeMessageEntry({ id: 'msg00701', role: 'user', text: 'plain' }),
     ]
+    const segmentsMeta = makeSegmentsMetadata([
+      { clientUuid: 'u-not-a-uuid', segments: [{ type: 'text', text: '不应命中' }], timestamp: Date.now() },
+    ])
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, null)
+    const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
-    expect(messages).toHaveLength(1)
-    // 所有畸形 custom entry 都被跳过，clientUuidMap 为空
-    expect(clientUuidMap.size).toBe(0)
-    // 无映射 → 默认 textToSegments 产出
+    expect(messages).toHaveLength(2)
+    // 残缺标记不构成身份 → 不回填；显示层宽松剥除面仍把它剥净（剥除超集于识别）
     expect(messages[0].content).toEqual([{ type: 'text', text: '看图' }])
+    expect(messages[1].content).toEqual([{ type: 'text', text: 'plain' }])
   })
 
   // ── 用例 8：label/other-custom 跳过；compaction M2 后转 system 消息 ──
@@ -420,7 +364,7 @@ describe('rebuildHistoryFromEntries', () => {
       firstKeptEntryId: 'msg00800',
       tokensBefore: 1000,
     }
-    // 非 taiji.client-msg-id 的 custom entry → 进 customDataEntries，不进 messages，不影响 clientUuidMap
+    // 非 taiji 域的 custom entry → 不进 messages，也不参与身份提取（身份只认 entry 文本标记）
     const otherCustomEntry: PiSessionCustomEntry = {
       type: 'custom',
       customType: 'other.extension-type',
@@ -437,30 +381,25 @@ describe('rebuildHistoryFromEntries', () => {
       otherCustomEntry,
     ]
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, null)
+    const { messages } = rebuildHistoryFromEntries(entries, null)
 
-    // message(user) + compaction(system) = 2 条；label 跳过；other custom 分流到 customDataEntries
+    // message(user) + compaction(system) = 2 条；label 跳过；other custom 不进 messages
     expect(messages).toHaveLength(2)
     expect(messages.map((m) => m.role)).toEqual(['user', 'system'])
     expect(messages[0].content).toEqual([{ type: 'text', text: '正常消息' }])
     // compaction 转 system 消息 + compactionSummary 字段（M2 修复，关键规则 9）
     expect(messages[1].compactionSummary).toMatchObject({ summary: '已压缩', tokensBefore: 1000 })
-    // other custom（非 taiji.client-msg-id）不影响 clientUuidMap
-    expect(clientUuidMap.size).toBe(0)
   })
 
-  // ── 补充用例 9：assistant message 不回填 segments（只 user 回填）───
-  it('case 9 (extra): assistant message never backfills segments even with mapping (only user role backfills)', () => {
+  // ── 补充用例 9：assistant message 不回填 segments（只 user 提取身份）───
+  it('case 9 (extra): assistant message never backfills segments (only user role extracts identity)', () => {
     const assistantEntryId = 'msg00900'
-    const clientUuid = 'u-test-uuid-009'
     const entries: PiSessionEntry[] = [
       makeMessageEntry({ id: assistantEntryId, role: 'assistant', text: 'assistant 回复' }),
-      // 恶意/异常：custom entry 指向 assistant entry（正常不该发生，但防御）
-      makeClientMsgIdEntry({ id: 'cus00900', clientUuid, userEntryId: assistantEntryId }),
     ]
     const segmentsMeta = makeSegmentsMetadata([
       {
-        clientUuid,
+        messageId: '00900000-0000-4000-8000-000000000009',
         segments: [{ type: 'image', id: 'img-9', path: '/tmp/c.png', fileName: 'c.png', displayName: 'c.png' }],
         timestamp: Date.now(),
       },
@@ -477,13 +416,12 @@ describe('rebuildHistoryFromEntries', () => {
   // ── 补充用例 10：空 segments sidecar 条目（segments: []）不覆盖默认 ──
   it('case 10 (extra): empty segments in sidecar (segments: []) → do not override default (avoid clearing valid default)', () => {
     const userEntryId = 'msg01000'
-    const clientUuid = 'u-test-uuid-010'
+    const uuid = '01000000-0000-4000-8000-000000000001'
     const entries: PiSessionEntry[] = [
-      makeMessageEntry({ id: userEntryId, role: 'user', text: '看图' }),
-      makeClientMsgIdEntry({ id: 'cus01000', clientUuid, userEntryId }),
+      makeMessageEntry({ id: userEntryId, role: 'user', text: `看图 <!--taiji:msg:${uuid}-->` }),
     ]
     const segmentsMeta = makeSegmentsMetadata([
-      { clientUuid, segments: [], timestamp: Date.now() }, // 空 segments
+      { clientUuid: `u-${uuid}`, segments: [], timestamp: Date.now() }, // 空 segments
     ])
 
     const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
@@ -674,10 +612,9 @@ describe('rebuildHistoryFromEntries', () => {
   // ── C1 用例 6：完整混合流（user→assistant→toolResult→compaction→custom→assistant）──
   it('C1 case 6: mixed stream (toolResult + compaction + custom + user messages) all restored in order', () => {
     const userEntryId = 'msg-c1-50'
-    const clientUuid = 'u-c1-mixed'
+    const uuid = '0c100000-0000-4000-8000-000000000001'
     const entries: PiSessionEntry[] = [
-      makeMessageEntry({ id: userEntryId, role: 'user', text: '开始' }),
-      makeClientMsgIdEntry({ id: 'cus-c1-50', clientUuid, userEntryId }),
+      makeMessageEntry({ id: userEntryId, role: 'user', text: `开始 <!--taiji:msg:${uuid}-->` }),
       makeMessageEntry({
         id: 'msg-c1-51',
         role: 'assistant',
@@ -702,15 +639,14 @@ describe('rebuildHistoryFromEntries', () => {
     ]
     const segmentsMeta = makeSegmentsMetadata([
       {
-        clientUuid,
+        messageId: uuid,
         segments: [{ type: 'image', id: 'img-mix', path: '/tmp/m.png', fileName: 'm.png', displayName: 'm.png' }],
         timestamp: Date.now(),
       },
     ])
 
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(entries, segmentsMeta)
+    const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
-    expect(clientUuidMap.get(userEntryId)).toBe(clientUuid)
     // user(toolResult 合并不产独立 msg) + system(compaction) + system(custom) + assistant = 5
     expect(messages).toHaveLength(5)
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'system', 'system', 'assistant'])
@@ -727,12 +663,12 @@ describe('rebuildHistoryFromEntries', () => {
   })
 
   // ════════════════════════════════════════════════════════════════════
-  // M2 integration 测试：mapSessionEntries 接入（真实 entry type / clientUuidMap / entryIds）
+  // M2 integration 测试：mapSessionEntries 接入（真实 entry type / entryIds 平行传）
   // ════════════════════════════════════════════════════════════════════
   // 背景：M2 把 rebuildHistoryFromEntries 第一遍扫描改为 mapSessionEntries（共享单点）。
   // C1 用例 3-6 用 type:'message' + 特殊 role 入口（绕过 entry type 分派），验证 convertPiHistory
   // 的 role 分支；TC1-3 用真实 entry type（compaction/branch_summary/custom_message），验证
-  // mapSessionEntries 的 entry type → 伪消息映射 + clientUuidMap 从 customDataEntries 建 + entryIds 平行传。
+  // mapSessionEntries 的 entry type → 伪消息映射 + entryIds 平行传。
 
   // ── TC1：真实 entry type（compaction/branch_summary/custom_message）→ system 消息 ──
   it('TC1: real entry types (compaction/branch_summary/custom_message) → system messages (was dropped before M2)', () => {
@@ -759,38 +695,34 @@ describe('rebuildHistoryFromEntries', () => {
     expect(messages[3].display).toBe(false)
   })
 
-  // ── TC2：clientUuidMap 从 customDataEntries 建（含冲突 warn 防御）────────
-  it('TC2: clientUuidMap built from customDataEntries (incl. conflict warn defense, later wins)', () => {
+  // ── TC2：sidecar 键优先级（messageId 新键先，legacy clientUuid/deferEntryId 只读回退）──
+  it('TC2: sidecar key precedence — messageId key wins over legacy clientUuid/deferEntryId keys', () => {
+    const uuid = '02c20000-0000-4000-8000-000000000002'
     const entries: PiSessionEntry[] = [
-      makeMessageEntry({ id: 'tc2-1', role: 'user', text: 'hi' }),
-      makeClientMsgIdEntry({ id: 'tc2-c1', clientUuid: 'uuid-a', userEntryId: 'tc2-1' }),
-      // 冲突：同一 userEntryId 两条 custom entry（extension 重试/重发场景）
-      makeClientMsgIdEntry({ id: 'tc2-c2', clientUuid: 'uuid-b', userEntryId: 'tc2-1' }),
-      // 非 taiji.client-msg-id 的 custom entry → 进 customDataEntries 但不进 clientUuidMap
-      {
-        type: 'custom',
-        customType: 'other.extension',
-        id: 'tc2-c3',
-        parentId: null,
-        timestamp: '2026-07-25T10:00:00.000Z',
-        data: { foo: 'bar' },
-      } as PiSessionCustomEntry,
+      makeMessageEntry({ id: 'tc2-1', role: 'user', text: `hi <!--taiji:msg:${uuid}-->` }),
     ]
+    const segmentsMeta = makeSegmentsMetadata([
+      {
+        clientUuid: `u-${uuid}`,
+        segments: [{ type: 'text', text: 'legacy-clientUuid' }],
+        timestamp: Date.now(),
+      },
+      {
+        messageId: uuid,
+        segments: [{ type: 'text', text: 'new-messageId' }],
+        timestamp: Date.now(),
+      },
+      {
+        deferEntryId: uuid,
+        segments: [{ type: 'text', text: 'legacy-defer' }],
+        timestamp: Date.now(),
+      },
+    ])
 
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const { clientUuidMap } = rebuildHistoryFromEntries(entries, null)
+    const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
-      // 后写覆盖前写（uuid-b 是后写的）
-      expect(clientUuidMap.get('tc2-1')).toBe('uuid-b')
-      expect(clientUuidMap.size).toBe(1)
-      // 冲突 warn 触发
-      expect(warnSpy).toHaveBeenCalled()
-      expect(warnSpy.mock.calls[0][0]).toContain('clientUuidMap conflict')
-      expect(warnSpy.mock.calls[0][0]).toContain('tc2-1')
-    } finally {
-      warnSpy.mockRestore()
-    }
+    // 同 id 三键并存 → messageId 新键先命中（单链判定：新键 → clientUuid → deferEntryId）
+    expect(messages[0].content).toEqual([{ type: 'text', text: 'new-messageId' }])
   })
 
   // ── TC3：entryIds 平行传 convertPiHistory（user/assistant piEntryId 正确）──
@@ -815,8 +747,8 @@ describe('rebuildHistoryFromEntries', () => {
   })
 })
 
-// ── [defer segments 化 / D-A1-2 ③] defer 裸标记 id 直查回填（send/steer 条目同链——
-//    defer 条目结构上无 clientUuid custom entry 映射，回填走 deferEntryId 兜底链）。──
+// ── [身份换源] defer 裸标记 id 直查回填（send/steer 条目同链——defer 条目无直发
+//    clientUuid，身份只认 entry 文本标记，回填走 deferEntryId 兜底链）。──
 describe('rebuildHistoryFromEntries deferEntryId 回填（defer segments 化 / D-A1-2）', () => {
   const DEFER_ID_1 = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
   const DEFER_ID_2 = '3f2504e0-4f89-41d3-9a0c-0305e82c3302'
@@ -857,10 +789,9 @@ describe('rebuildHistoryFromEntries deferEntryId 回填（defer segments 化 / D
       { type: 'text', text: '第二条' },
       { type: 'file', path: '/a/b.ts' },
     ])
-    // 无 clientUuid 映射（defer 条目不写 custom entry——buildClientUuidMap 空）
   })
 
-  it('case D2: u- 前缀标记（直发链）不进 defer 直查链——u- 形态不匹配裸 uuid 正则，deferEntryId 回填不触发', () => {
+  it('case D2: legacy u- 前缀标记（直发链落盘形态）只读兼容——提取同一 messageId，deferEntryId 兜底链命中', () => {
     const entries: PiSessionEntry[] = [
       makeMessageEntry({ id: 'msgD0021', role: 'user', text: 'T\n<!--taiji:msg:u-3f2504e0-4f89-41d3-9a0c-0305e82c3301-->' }),
     ]
@@ -870,8 +801,8 @@ describe('rebuildHistoryFromEntries deferEntryId 回填（defer segments 化 / D
 
     const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
-    // 不回填：保持默认产出（textToSegments 纯文本，含标记原文——id 空间互斥回归锁定）
-    expect(messages[0].content).toEqual([{ type: 'text', text: 'T\n<!--taiji:msg:u-3f2504e0-4f89-41d3-9a0c-0305e82c3301-->' }])
+    // extractMessageId 认 legacy u- 前缀（剥前缀取裸段）→ 与 deferEntryId 键全等命中
+    expect((messages[0].content as typeof RICH_SEGS)).toEqual(RICH_SEGS)
   })
 
   it('case D3: 正文裸 uuid 无标记包裹（非 defer 消息恰含 uuid 字符串）→ 不误命中（正则要求完整标记形态）', () => {
@@ -902,17 +833,16 @@ describe('rebuildHistoryFromEntries deferEntryId 回填（defer segments 化 / D
     expect(messages[0].content).toEqual([{ type: 'text', text: '文本' }])
   })
 
-  it('case D5: defer 条目与直发条目混排——clientUuid 链先、deferEntryId 兜底，两链各自命中不串扰', () => {
-    const directUuid = 'u-direct-uuid-005'
+  it('case D5: 混排——无标记直发条目不回填（旧会话纯文本降级），带标记条目 deferEntryId 链回填，互不串扰', () => {
     const entries: PiSessionEntry[] = [
+      // 旧直发条目落盘无标记（legacy 直发文本形态）→ 无身份可提取，sidecar 旧键不命中
       makeMessageEntry({ id: 'msgD0030', role: 'user', text: '直发消息' }),
-      makeClientMsgIdEntry({ id: 'cusD0030', clientUuid: directUuid, userEntryId: 'msgD0030' }),
       makeDeferUserEntry('msgD0031', DEFER_ID_1, 'defer 消息'),
     ]
     const segmentsMeta = makeSegmentsMetadata([
       {
-        clientUuid: directUuid,
-        segments: [{ type: 'text', text: '直发消息' }, { type: 'skill', name: 'review' }],
+        clientUuid: 'u-direct-uuid-005',
+        segments: [{ type: 'text', text: '不应命中（无标记提取源）' }],
         timestamp: Date.now(),
       },
       { deferEntryId: DEFER_ID_1, segments: RICH_SEGS, timestamp: Date.now() },
@@ -920,10 +850,8 @@ describe('rebuildHistoryFromEntries deferEntryId 回填（defer segments 化 / D
 
     const { messages } = rebuildHistoryFromEntries(entries, segmentsMeta)
 
-    expect(messages[0].content).toEqual([
-      { type: 'text', text: '直发消息' },
-      { type: 'skill', name: 'review' },
-    ])
+    // 回填判定链 = entry 文本标记提取（messageId）→ 键查找；无标记 = 无身份 = 纯文本降级
+    expect(messages[0].content).toEqual([{ type: 'text', text: '直发消息' }])
     expect(messages[1].content).toEqual(RICH_SEGS)
   })
 })
@@ -933,7 +861,8 @@ describe('rebuildHistoryFromEntries deferEntryId 回填（defer segments 化 / D
 // ════════════════════════════════════════════════════════════════════
 // pi get_entries 返回全文件 entries + leafId（无路径过滤）；撤回（navigateTree 回退 +
 // label 锚落盘）后被撤子树仍在文件里但不在活跃路径上。leafId 提供时先裁剪再走既有映射
-// ——被撤分支不进 messages / clientUuidMap（A1「旧分支不渲染」结构性前提）；缺省 = 现行为。
+// ——被撤分支不进 messages、其标记不参与 messageId 索引（A1「旧分支不渲染」结构性前提）；
+// 缺省 = 现行为。
 
 describe('rebuildHistoryFromEntries 活跃路径裁剪（message-revoke U6a）', () => {
   /** label entry 工厂（撤回持久化锚：parent = 回退后叶子）。 */
@@ -950,45 +879,39 @@ describe('rebuildHistoryFromEntries 活跃路径裁剪（message-revoke U6a）',
 
   /**
    * 有分支 fixture（真实撤回形态，单根链式树）：
-   * q(root user) → a1(assistant) → [旧分支 m(被撤 user) → am(其回复) + m 的映射 custom entry]
+   * q(root user) → a1(assistant) → [旧分支 m(被撤 user，携投递标记) → am(其回复)]
    *                                / label(锚，parent=a1) → n(撤回后新 user)
    */
   function branchedEntries(): PiSessionEntry[] {
     return [
       makeMessageEntry({ id: 'q', parentId: null, role: 'user', text: '问题' }),
       makeMessageEntry({ id: 'a1', parentId: 'q', role: 'assistant', text: '回答' }),
-      // 旧分支：被撤消息 m 及其引发的回复 am（树回退语义下一并移出活跃路径）
-      makeMessageEntry({ id: 'm', parentId: 'a1', role: 'user', text: '发错的消息' }),
+      // 旧分支：被撤消息 m（携投递标记——裁剪后其标记不参与 messageId 索引）
+      // 及其引发的回复 am（树回退语义下一并移出活跃路径）
+      makeMessageEntry({ id: 'm', parentId: 'a1', role: 'user', text: `发错的消息 <!--taiji:msg:3f2504e0-4f89-41d3-9a0c-0305e82c3309-->` }),
       makeMessageEntry({ id: 'am', parentId: 'm', role: 'assistant', text: '对发错的回复' }),
-      // m 的 client-msg-id 映射 entry（追加序在 am 之后，parent=am——同为 m 的后代，
-      // 随旧分支同生死，映射失效即正确语义）
-      makeClientMsgIdEntry({ id: 'cus-m', parentId: 'am', clientUuid: 'u-revoked', userEntryId: 'm' }),
       // label 锚（parent = 回退后叶子 a1）+ 新分支
       makeLabelEntry({ id: 'lbl', parentId: 'a1', targetId: 'm' }),
       makeMessageEntry({ id: 'n', parentId: 'lbl', role: 'user', text: '撤回后新消息' }),
     ]
   }
 
-  it('有分支 + leafId（文件尾）：旧分支 message 与其 custom 映射均被滤，新分支渲染', () => {
-    const { messages, clientUuidMap } = rebuildHistoryFromEntries(branchedEntries(), null, 'n')
+  it('有分支 + leafId（文件尾）：旧分支 message 被滤（其标记不参与身份索引），新分支渲染', () => {
+    const { messages } = rebuildHistoryFromEntries(branchedEntries(), null, 'n')
 
     // 旧分支 m/am 不渲染；label 走 mapper default 跳过；活跃路径 = q → a1 → lbl → n
     expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'user'])
     expect(contentToText(messages[0].content)).toBe('问题')
     expect(contentToText(messages[2].content)).toBe('撤回后新消息')
     expect(messages.some((m) => contentToText(m.content) === '发错的消息')).toBe(false)
-    // 被撤消息的映射 entry 随分支滤除 → clientUuidMap 无 m 的映射（census §4.1 语义）
-    expect(clientUuidMap.has('m')).toBe(false)
-    expect(clientUuidMap.size).toBe(0)
   })
 
-  it('无分支回归：leafId 缺省与传「文件尾 entry id」，messages 与 clientUuidMap 逐条一致', () => {
+  it('无分支回归：leafId 缺省与传「文件尾 entry id」，messages 逐条一致', () => {
     // 链式单根树：pi append-only 下每个 entry 追加时 parent = 当时叶子 → 线性文件的
-    // 活跃路径 = 全部条目（含 custom entry——映射 entry 也在链上，不因裁剪丢失）
+    // 活跃路径 = 全部条目，不因裁剪丢失
     const linear: PiSessionEntry[] = [
       makeMessageEntry({ id: 'l1', parentId: null, role: 'user', text: '第一句' }),
-      makeClientMsgIdEntry({ id: 'cus-l1', parentId: 'l1', clientUuid: 'u-l1', userEntryId: 'l1' }),
-      makeMessageEntry({ id: 'l2', parentId: 'cus-l1', role: 'assistant', text: '回复' }),
+      makeMessageEntry({ id: 'l2', parentId: 'l1', role: 'assistant', text: '回复' }),
       makeMessageEntry({ id: 'l3', parentId: 'l2', role: 'user', text: '第二句' }),
     ]
 
@@ -996,7 +919,6 @@ describe('rebuildHistoryFromEntries 活跃路径裁剪（message-revoke U6a）',
     const withLeaf = rebuildHistoryFromEntries(linear, null, 'l3')
 
     expect(withLeaf.messages).toEqual(withoutLeaf.messages) // 逐条一致（回归不变断言）
-    expect(withLeaf.clientUuidMap).toEqual(withoutLeaf.clientUuidMap)
     expect(withoutLeaf.messages.map((m) => m.piEntryId)).toEqual(['l1', 'l2', 'l3'])
   })
 

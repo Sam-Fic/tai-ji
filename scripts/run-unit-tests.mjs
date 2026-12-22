@@ -16,16 +16,16 @@
  *   提前终止但被父进程收割的子进程不丢）；采样层 = 每秒 `ps -axo pid=,ppid=,cputime=`
  *   全表一次，按 ppid 闭包求 runner 子树 CPU 与 load1——只用于人读日志行与 kill 路径的
  *   兜底值（快照口径：已退出进程不再计入，天然下界），不参与正常路径判定。
- * - **墙钟不构成性能判死**。唯一墙钟角色 = 挂死兜底（--hang-seconds，默认 600s）：整轮
+ * - **墙钟不构成性能判死**。唯一墙钟角色 = 挂死兜底（--hang-seconds，默认 900s）：整轮
  *   无任何包收尾进展且超时才杀全部并判失败，防 vitest 内部死锁 / 同步死循环类真挂死
  *   （用例级挂死由各包 vitest testTimeout/hookTimeout 承接）。挂死兜底与 CPU 预算完全
  *   分离，不得回退成性能判定。
  *
  * 用法：
- *   node scripts/run-unit-tests.mjs                       # 全仓，CPU 预算 + 600s 挂死兜底
+ *   node scripts/run-unit-tests.mjs                       # 全仓，CPU 预算 + 900s 挂死兜底
  *   node scripts/run-unit-tests.mjs --list                # 只打印包清单不执行
  *   node scripts/run-unit-tests.mjs --only <目录前缀>      # 缩小范围（可重复）
- *   node scripts/run-unit-tests.mjs --concurrency 5 --hang-seconds 600
+ *   node scripts/run-unit-tests.mjs --concurrency 2 --hang-seconds 600   # 显式覆盖默认（车道 = 核数）
  *
  * 退出码：0 全绿且 CPU 在预算内 / 1 有包失败、超 CPU 预算或触发挂死兜底 / 2 环境错误。
  */
@@ -59,11 +59,13 @@ const WORKSPACE_ROOTS = ['packages', 'apps', 'extensions/taiji', 'extensions/uni
 export const TREE_CPU_BASELINE_SECONDS = 505
 export const CPU_BUDGET_FACTOR = 1.4
 export const CPU_BUDGET_SECONDS = Math.ceil(TREE_CPU_BASELINE_SECONDS * CPU_BUDGET_FACTOR)
-// 挂死兜底（唯一墙钟角色，与性能判定无关）：正常全仓轮墙钟（含显著负载）在 5 分钟内
-// 收敛（实测 solo ≈ 2 分钟；采样层 load 行提供每轮实证），600s = 正常值的 2 倍以上，
+// 挂死兜底（唯一墙钟角色，与性能判定无关）：900s —— 整轮无任何包收尾进展才触发。
+// 与并发形态解耦：默认并发车道 = 核数（见 mainInner 默认 concurrency），整轮墙钟随
+// 车道 × 每车道 worker（resolveWorkerCap）形态变化，900s 是容量跟随裕度不是判死放宽
+// （达兜底即杀 = 挂死兑底），负载下墙钟可膨胀数倍（采样层 load 行提供每轮实证）。
 // 只兜 vitest 内部死锁 / 同步死循环类真挂死（用例级挂死由各包 vitest
 // testTimeout/hookTimeout 承接）。可被 --hang-seconds 覆盖（缩小 --only 范围时可调小）。
-export const HANG_FALLBACK_SECONDS_DEFAULT = 600
+export const HANG_FALLBACK_SECONDS_DEFAULT = 900
 const SAMPLE_INTERVAL_MS = 1000
 const TIME_BIN = '/usr/bin/time'
 

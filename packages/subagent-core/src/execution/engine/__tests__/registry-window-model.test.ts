@@ -175,12 +175,12 @@ describe("registry D6：per-window 引擎不进 singletons，getEngine 返回同
     registerEngineDescriptor("pw", makeCliDescriptor("pw"));
     const engine = getEngine("pw");
     expect(() => engine.probe()).toThrowError(WindowScopeEngineError);
-    expect(() => engine.run({ prompt: "p" }, { taskId: "t" })).toThrowError(WindowScopeEngineError);
+    expect(() => engine.run({ prompt: "p" }, { subagentId: "t" })).toThrowError(WindowScopeEngineError);
     expect(() => engine.read({ data: { v: 1, engineId: "pw", sessionRef: {}, adapterVersion: "x" } }))
       .toThrowError(WindowScopeEngineError);
     expect(() => engine.dispose?.()).toThrowError(WindowScopeEngineError);
     try {
-      engine.run({ prompt: "p" }, { taskId: "t" });
+      engine.run({ prompt: "p" }, { subagentId: "t" });
     } catch (err) {
       const e = err as WindowScopeEngineError;
       expect(e.code).toBe("engine_window_scoped");

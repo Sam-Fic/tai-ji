@@ -4,13 +4,13 @@
     taskIndex/agentName/phase/attempt/状态/起止/耗时/token/结果；workflow tab 与 phase tab
     共用，D9 派生状态在本表消费——「DAG 与 trace 逐行一致」S2 构造性一致的数据范围）。
     表格形态 = div 网格行列表（仓内表格先例；taste/no-native-html-elements 禁原生 table）。
-    行点击上抛 openAgent（pending / sessionId 与 memberRecordId 双缺失行 no-op——宿主
+    行点击上抛 openAgent（pending / sessionId 与 memberSubagentId 双缺失行 no-op——宿主
     右栏容器 openAgentCall 同款守卫，未归属实例可进对话）。
   -->
   <div class="min-w-0 flex-1 overflow-y-auto" data-testid="wf-viz-trace-table">
     <!-- 列头行 -->
     <div
-      class="grid items-center gap-x-2 px-2 py-[5px] sticky top-0 z-10 border-b border-hairline bg-bg text-[length:var(--text-3xs)] text-neutral-dim"
+      class="grid items-center gap-x-2 px-2 py-[4px] sticky top-0 z-10 border-b border-hairline bg-bg text-[length:var(--text-2xs)] text-neutral-dim"
       :style="traceGridStyle"
     >
       <span>#</span>
@@ -39,19 +39,19 @@
       <span class="text-right">{{ t('panel.workflowViz.traceColTokens') }}</span>
       <span>{{ t('panel.workflowViz.traceColResult') }}</span>
     </div>
-    <!-- 空态 -->
-    <div
+    <!-- 空态（StateBlock compact 档，方案 C G8） -->
+    <EmptyState
       v-if="calls.length === 0"
-      class="flex flex-col items-center gap-1 p-6 text-center"
-      data-testid="wf-viz-trace-empty"
-    >
-      <p class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.workflowViz.traceEmpty') }}</p>
-    </div>
+      :icon="Users"
+      :title="t('panel.workflowViz.traceEmpty')"
+      variant="compact"
+      test-id="wf-viz-trace-empty"
+    />
     <!-- 数据行 -->
     <div
       v-for="row of rows"
       :key="row.call.id"
-      class="grid select-none items-center gap-x-2 px-2 py-[5px] cursor-pointer border-b border-hairline text-[length:var(--text-2xs)] transition-colors hover:bg-surface-hover"
+      class="grid select-none items-center gap-x-2 px-2 py-[4px] cursor-pointer border-b border-hairline text-[length:var(--text-2xs)] transition-colors hover:bg-surface-hover"
       :style="traceGridStyle"
       :class="row.call.status === 'pending' ? 'opacity-40' : ''"
       :data-testid="`wf-viz-trace-row-${row.call.id}`"
@@ -85,6 +85,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { Users } from '@lucide/vue'
+import { EmptyState } from '@taiji/ui'
 import { deriveCallView } from '../gantt-segments'
 import type { WorkflowAgentCall, WorkflowRunStatus, WorkflowRunOutcome } from '@taiji/shared'
 import { formatTokens } from '@/lib/token-format'
@@ -226,9 +228,9 @@ function formatCallTokens(call: WorkflowAgentCall): string {
 }
 
 /**
- * 行点击 → openAgent；pending / sessionId 与 memberRecordId 双缺失行不再静默——守卫处
+ * 行点击 → openAgent；pending / sessionId 与 memberSubagentId 双缺失行不再静默——守卫处
  * toast 反馈（原静默 no-op 曾让「点了没反应」无从归因）。守卫口径与 Host/右栏容器
- * 一致（B8 未归属实例可进对话：仅无 sessionId 但有 memberRecordId 的成员——fold 关联
+ * 一致（B8 未归属实例可进对话：仅无 sessionId 但有 memberSubagentId 的成员——fold 关联
  * 帧透传——可进对话，不再被单看 sessionId 拦截）。可开时宿主容器 openAgentCall 同款
  * 守卫二次兜底。
  */
@@ -237,7 +239,7 @@ function onRowClick(call: WorkflowAgentCall): void {
     toastInfo(t('panel.workflowViz.agentCallPendingHint'))
     return
   }
-  if (!call.sessionId && !call.memberRecordId) {
+  if (!call.sessionId && !call.memberSubagentId) {
     toastInfo(t('panel.workflowViz.agentCallNoSessionHint'))
     return
   }

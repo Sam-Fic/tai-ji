@@ -14,7 +14,7 @@
  * 建立只有一条路径——先在锁路径之外的暂存目录里写好完整 owner.json，再用一次
  * `renameSync(暂存目录 → 锁目录)` 发布；因此不存在「已上锁但还没写属主」的可见窗口
  * （旧协议 `mkdir` + 后写 owner.json 的两步建立，会让并发方把活属主的锁判成 ownerless
- * 残锁接管 → 双持 → 同一 seq 两条事件撕裂 journal）。
+ * 残锁接管 → 双持 → 同一 seq 两条事件撕裂运行日志）。
  *
  * 磁盘协议：
  *   - 锁 = path.resolve(目标) + '.lock' 目录；目录内恰一份 owner.json
@@ -142,7 +142,7 @@ type LockOwnerInfo = LockOwner & {
 
 /**
  * pid 判活（ESRCH = 已死，EPERM = 存在但属其他用户仍视为活）。
- * 导出给 journal 归属宿主判活消费（engine interruptRun 磁盘分支）——pid 存活判定
+ * 导出给运行日志归属宿主判活消费（engine interruptRun 磁盘分支）——pid 存活判定
  * 全仓单源本实现（确定性事实判定，非时间窗）。
  */
 export function isPidAlive(pid: number): boolean {

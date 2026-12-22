@@ -434,7 +434,7 @@ export function useComposerShell(params: ComposerShellParams) {
   })
 
   // ── 队列编辑锚定（chat-flow-consistency D6；实现拆 useQueueEditAnchor——script 行数上限）──
-  const { editingQueueClientUuid, beginQueueEntryEdit, abandonQueueEdit, sendWithQueueEdit } = useQueueEditAnchor({
+  const { editingQueueMessageId, beginQueueEntryEdit, abandonQueueEdit, sendWithQueueEdit } = useQueueEditAnchor({
     sessionIdRef,
     draft,
     attachedItems,
@@ -732,11 +732,11 @@ export function useComposerShell(params: ComposerShellParams) {
     // [u3c] 队列条目撤销回草稿（useQueueRows 的行撤销 handler 注入本回调）
     restoreToDraft,
     // [D6] 队列编辑锚定：beginQueueEntryEdit = ✎ 入口（单锚定判定 + peek 预填）；
-    // abandonQueueEdit = 放弃编辑（解除锚定草稿保留）；editingQueueClientUuid = 编辑态
+    // abandonQueueEdit = 放弃编辑（解除锚定草稿保留）；editingQueueMessageId = 编辑态
     // （提示条显隐，帧驱动活性 watch 单写点维护）
     beginQueueEntryEdit,
     abandonQueueEdit,
-    editingQueueClientUuid,
+    editingQueueMessageId,
     // composer 命令动作表（composer-pi-shortcuts：分发链「动作表」分支消费）
     shortcutActions,
     // 发送位形态（chat-flow-consistency D5 内容驱动双形态）：

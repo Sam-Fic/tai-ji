@@ -15,6 +15,7 @@ import {
   resolveScopes,
   resolvePoolHits,
   validateRunEnvConsistency,
+  validateScope,
   loadPoolRegistry,
   validate,
 } from '../validate-e2e-map.mjs'
@@ -199,6 +200,21 @@ describe('validate 整表通道（poolDeps 接线烟测）', () => {
     const errors = validate(data, { pkgs: POOL })
     expect(errors).toHaveLength(1)
     expect(errors[0]).toContain('E2E-T-01')
+  })
+})
+
+describe('validateScope（精确路径存在性）', () => {
+  it('精确路径磁盘不存在 → 红（死触发范围）', () => {
+    const errors = []
+    validateScope({ scope: ['packages/runtime/src/services/session/user-key-registry.ts'] }, 'E2E-X-01', errors)
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toContain('磁盘不存在')
+  })
+
+  it('精确路径存在与 /** 通配（不查存在性） → 绿', () => {
+    const errors = []
+    validateScope({ scope: ['package.json', 'packages/runtime/src/**'] }, 'E2E-X-02', errors)
+    expect(errors).toEqual([])
   })
 })
 

@@ -27,6 +27,7 @@ import type {
   BashDispatchReceipt,
 } from '@taiji/shared'
 import { isNotDeliveredError } from '../../errors'
+import { randomUuid } from '../../../utils/random-uuid.js'
 import { command as sendCommand } from '../request'
 import * as events from '../events'
 
@@ -165,18 +166,17 @@ export function send(
 // 存量调用方经 runtime 侧 message.send 内核适配器透明承接）。
 
 /**
- * 统一提交入口（delivery.submit，D1/D7）：乐观气泡后一律走本 RPC，lane（direct/steer/queued）
- * 由 runtime 内核判定。reply 携带初始 lane 与条目态（DeliverySubmitReply）；权威状态演进
- * 经 session.delivery 状态帧（全量快照）推送，reply 仅作提交受理确认，不驱动 UI 状态机。
+ * 统一提交入口（delivery.submit，D1/D7；[消息域重构] 消息身份由 runtime 签发）：
+ * lane（direct/steer/queued）由 runtime 内核判定；回执携带 runtime 生成的 messageId
+ *（受理确认 + 乐观气泡上屏 id）。权威状态演进经 session.delivery 状态帧，reply 仅作
+ * 受理确认，不驱动 UI 状态机。
  *
- * clientUuid = 乐观气泡 id（appendUser 产物 `u-<uuid>`）：内核条目 id、出站裸标记身份源
- * （D2）、resync 判重锚（D5②）。images 形态对齐 message.send（base64，不含 data: 前缀）；
- * undefined 时不带键（payload 归一模式对称）。
+ * images 形态对齐 message.send（base64，不含 data: 前缀）；undefined 时不带键。segments
+ * 快照随载荷上网（runtime 受理时直写 sidecar），cancel/drain 回草稿时随全文返回。
  */
 export function submitDelivery(
   sessionId: string,
   content: string,
-  clientUuid: string,
   images?: Array<{ data: string; mimeType: string }>,
   segments?: Segment[],
   /** 投递意图（B1：timing 用户意图透传内核——'after-run' = followUp 延展；缺省 = 内核缺省 steer 语义） */
@@ -185,7 +185,6 @@ export function submitDelivery(
   const payload = {
     sessionId,
     content,
-    clientUuid,
     ...(images ? { images } : {}),
     ...(segments && segments.length > 0 ? { segments } : {}),
     ...(intent !== undefined ? { intent } : {}),
@@ -196,24 +195,25 @@ export function submitDelivery(
 /**
  * 编辑重发（session.editAndResend RPC，edit-resend 设计）：已送达 / 无内核条目目标的
  * 「树内回退 + 重发」单 RPC（runtime EditResendOrchestrator 编排，与 delivery.edit 在途
- * 条目原位编辑是两个功能，Q3）。targetId = 被编辑 user 消息 id 原样（live `u-<uuid>` /
- * pi entryId 双空间，分派定位在 runtime）；content = 编辑后文本；clientUuid = 新消息 id。
- * reply 判别字段 edited：成功臂 submit 与 delivery.submit reply 同构（内核出站在 hold
- * 释放边沿发生）；失败臂 error 复用撤回六码闭集 + content-blocked + reason 短句。segments
- * 缺省不带键；images 不在 payload（P-07-5 wave-1 死契约面清理——零生产者参数删除）。
+ * 条目原位编辑是两个功能，Q3）。targetId = 被编辑 user 消息 id 原样（live messageId /
+ * pi entryId 双空间，分派定位在 runtime）；content = 编辑后文本；messageId = 本次编辑
+ * 的新消息 id（[消息域重构] wire 字段名 clientUuid 已收口；本地生成一个形态合规的 uuid
+ * 供 wire 校验，registry submit 对合法 clientUuid 沿用为领域 id——reply.submit.messageId
+ * 回传同一值；非法/缺失时 runtime 签发）。
+ * reply 判别字段 edited：成功臂 submit 与 delivery.submit reply 同构；失败臂 error 复用
+ * 撤回六码闭集 + content-blocked + reason 短句。segments 缺省不带键；images 不在 payload。
  */
 export function editAndResend(
   sessionId: string,
   targetId: string,
   content: string,
-  clientUuid: string,
   segments?: Segment[],
 ): Promise<SessionEditAndResendReply> {
   const payload = {
     sessionId,
     targetId,
     content,
-    clientUuid,
+    messageId: randomUuid(),
     ...(segments && segments.length > 0 ? { segments } : {}),
   }
   return sendCommand('session.editAndResend', payload)
@@ -225,8 +225,8 @@ export function editAndResend(
  * ——条目由对账器下轮兜底，调用方提示「已投递不可撤」）；撤销成功时 reply 携带全文 +
  * segments 快照（D7/ADR-0043），供文本回输入框草稿。
  */
-export function cancelDelivery(sessionId: string, clientUuid: string): Promise<DeliveryCancelReply> {
-  return sendCommand('delivery.cancel', { sessionId, clientUuid })
+export function cancelDelivery(sessionId: string, messageId: string): Promise<DeliveryCancelReply> {
+  return sendCommand('delivery.cancel', { sessionId, messageId })
 }
 
 /** 全量回收（delivery.drain，D10/V11）：forceQuit 专用（abort 不清队列）。返回全部被回收
@@ -236,12 +236,12 @@ export function drainDelivery(sessionId: string): Promise<DeliveryDrainReply> {
 }
 
 /**
- * 断连/刷新重连后重报本地未确认条目（delivery.resync，D5）：clientUuid 幂等去重在 runtime
- * （终态判重 tombstone D5②）；reply.deduped = 命中判重记录的 uuid（调用方据此丢弃本地残留），
- * 存留条目的权威状态经 session.delivery 快照帧恢复（last-value 单源）。
+ * 断连/刷新重连后重报本地未确认条目（delivery.resync，D5）：语义收缩为「返回当前 pending
+ * 投影」（[消息域重构] 对账/判重退役）；reply.deduped = 仍 pending 的条目 id（调用方据此
+ * 对账本地残留），存留条目的权威状态经 session.delivery 快照帧恢复（last-value 单源）。
  */
-export function resyncDelivery(sessionId: string, clientUuids: string[]): Promise<DeliveryResyncReply> {
-  return sendCommand('delivery.resync', { sessionId, clientUuids })
+export function resyncDelivery(sessionId: string, messageIds: string[]): Promise<DeliveryResyncReply> {
+  return sendCommand('delivery.resync', { sessionId, messageIds })
 }
 
 /**
@@ -250,8 +250,8 @@ export function resyncDelivery(sessionId: string, clientUuids: string[]): Promis
  * found=false = 条目已不在内核活跃集（已投递 / 已撤销 / runtime 重启），调用方提示后放弃
  * 本次编辑并解除锚定。
  */
-export function peekDelivery(sessionId: string, clientUuid: string): Promise<DeliveryPeekReply> {
-  return sendCommand('delivery.peek', { sessionId, clientUuid })
+export function peekDelivery(sessionId: string, messageId: string): Promise<DeliveryPeekReply> {
+  return sendCommand('delivery.peek', { sessionId, messageId })
 }
 
 /**
@@ -262,13 +262,13 @@ export function peekDelivery(sessionId: string, clientUuid: string): Promise<Del
  */
 export function editDelivery(
   sessionId: string,
-  clientUuid: string,
+  messageId: string,
   content: string,
   segments?: Segment[],
 ): Promise<DeliveryEditReply> {
   return sendCommand(
     'delivery.edit',
-    { sessionId, clientUuid, content, ...(segments && segments.length > 0 ? { segments } : {}) },
+    { sessionId, messageId, content, ...(segments && segments.length > 0 ? { segments } : {}) },
   )
 }
 

@@ -8,14 +8,14 @@
  * ② 非确定性输入（Date.now 拼进 prompt）→ inputHash 漂移 fail-fast failed
  *   (replay_mismatch) 并收敛在途步骤（I4）。
  * ③ 同 runId 对 running 成员并发 reuse: true 被拒返回 member_in_flight（零派发），
- *   步骤结束后可复用续写并校验 memberRecordId 透传（信封 + step.settled 事件）。
+ *   步骤结束后可复用续写并校验 memberSubagentId 透传（信封 + step.settled 事件）。
  *
  * 运行：node scripts/probes/workflow-redesign/b5-replay-order-and-reuse.mjs
  * 通过判据：exit 0 且输出含 B5_PASS。
  */
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
-  journalPathOf, readEvents, waitForEvent, waitForView,
+  runLogPathOf, readEvents, waitForEvent, waitForView,
   writeWorkflowScript, obs, fact, finish,
 } from './b37-lib.mjs'
 
@@ -43,14 +43,14 @@ log("frontier");
 const tail = await agent({ prompt: "tail", name: "tail" });
 return { order, tail: tail.value };
 `)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
+  const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
+  const jp = runLogPathOf(rig, run.runId)
   fact('order-runId', run.runId)
 
   // 首跑：pb 先落定（step1 先于 step0）
   await runFirstOrderRound(jp, reduce, { paGate, pbGate })
 
-  // journal 落定序证据：step.settled(1) 先于 step.settled(0)
+  // 运行日志落定序证据：step.settled(1) 先于 step.settled(0)
   const events = readEvents(jp) ?? []
   const settleSeq = events.filter((e) => e.type === 'step.settled').map((e) => e.stepIndex)
   obs('b5_historical_settle_order_1_first', JSON.stringify(settleSeq) === JSON.stringify([1, 0]), JSON.stringify(settleSeq))
@@ -103,10 +103,10 @@ async function runFirstOrderRound(jp, reduce, { paGate, pbGate }) {
 
 /** 中断 → 续跑段：interrupted 断言 + resume + tail 释放后终局；返回终局视图。 */
 async function interruptResumeWithOrderTail(engine, rig, jp, runId, tailGate, fake, reduce) {
-  await engine.interruptRun(rig.rootSessionId, runId, 'shutdown', 'b5 probe interrupt')
+  await engine.interruptRun(rig.mainSessionId, runId, 'shutdown', 'b5 probe interrupt')
   const interrupted = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
   obs('b5_interrupted_with_two_settled', interrupted?.lifecycle === 'interrupted' && interrupted?.steps.get(0)?.status === 'done' && interrupted?.steps.get(1)?.status === 'done', interrupted?.lifecycle)
-  await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId })
+  await engine.resumeRun({ mainSessionId: rig.mainSessionId, runId })
   const settledPromise = waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   tailGate.resolve(undefined)
   const settled = await settledPromise
@@ -149,14 +149,14 @@ log("drift-frontier");
 const y = await agent({ prompt: "tail-" + nonce, name: "ny" });
 return { x: x.value, y: y.value };
 `)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
+  const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
+  const jp = runLogPathOf(rig, run.runId)
   const nyStarted = await waitForEvent(jp, (e) => e.type === 'step.started' && e.stepIndex === 1, 30000)
   if (!nyStarted) throw new Error('frontier never started')
-  await engine.interruptRun(rig.rootSessionId, run.runId, 'shutdown', 'drift probe interrupt')
+  await engine.interruptRun(rig.mainSessionId, run.runId, 'shutdown', 'drift probe interrupt')
   await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
 
-  await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId: run.runId })
+  await engine.resumeRun({ mainSessionId: rig.mainSessionId, runId: run.runId })
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   obs('B5_drift_fail_fast', settled?.outcome === 'failed', `${settled?.lifecycle}/${settled?.outcome}`)
   obs('B5_replay_mismatch_code', String(settled?.settlement?.error ?? '').includes('replay_mismatch'), String(settled?.settlement?.error ?? '').slice(0, 120))
@@ -170,14 +170,14 @@ return { x: x.value, y: y.value };
   rig.cleanup()
 }
 
-// ── ③ reuse 互斥 + memberRecordId 透传 ─────────────────────────────────────────
+// ── ③ reuse 互斥 + memberSubagentId 透传 ─────────────────────────────────────────
 
 async function reuseMutexAndPassthrough() {
   const rig = createEngineRig('b5reuse')
   const { reduce, Workflow2Engine } = await importEngine()
   const fake = makeFakePorts({
     behaviors: {
-      worker: async () => ({ ok: true, value: 'W', rawText: 'W', memberRecordId: 'member-worker-fixed', durationMs: 5 }),
+      worker: async () => ({ ok: true, value: 'W', rawText: 'W', memberSubagentId: 'member-worker-fixed', durationMs: 5 }),
     },
   })
   const engine = new Workflow2Engine(fake.ports)
@@ -190,20 +190,20 @@ const r2 = await clash;
 log("clash:" + (r2.ok ? "none" : r2.error.code));
 const third = await agent({ prompt: "worker v3", name: "worker", reuse: true });
 return {
-  first: r1.memberRecordId,
+  first: r1.memberSubagentId,
   secondErrorCode: r2.ok ? null : r2.error.code,
-  third: third.memberRecordId,
+  third: third.memberSubagentId,
 };
 `)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
+  const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
+  const jp = runLogPathOf(rig, run.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   assertReuseOutcome(settled, fake)
-  assertReuseJournalEvents(jp)
+  assertReuseRunLogEvents(jp)
   rig.cleanup()
 }
 
-/** reuse 终局断言：诚实结算 + in-flight 拒绝 + 零派发 + memberRecordId 透传。 */
+/** reuse 终局断言：诚实结算 + in-flight 拒绝 + 零派发 + memberSubagentId 透传。 */
 function assertReuseOutcome(settled, fake) {
   // 被拒并发步是真实步骤失败：2 done + 1 failed → partially_succeeded（诚实结算）
   obs('b5_reuse_run_partially_succeeded', settled?.outcome === 'partially_succeeded', `${settled?.lifecycle}/${settled?.outcome}`)
@@ -213,15 +213,15 @@ function assertReuseOutcome(settled, fake) {
   // 拒绝零派发：worker 真实派发恰两次（first + third；clash 未派发）
   const workerDispatches = fake.dispatchLog.filter((d) => d.name === 'worker').length
   obs('b5_clash_zero_dispatch', workerDispatches === 2, workerDispatches)
-  // 步骤结束后复用续写：third 与 first 同一成员身份（memberRecordId 透传）
+  // 步骤结束后复用续写：third 与 first 同一成员身份（memberSubagentId 透传）
   obs('B5_reuse_revive_same_member', result?.first === 'member-worker-fixed' && result?.third === 'member-worker-fixed', `${result?.first}/${result?.third}`)
 }
 
-/** 信封 → step.settled 事件透传链：成员身份落 journal、clash 落 failed 信封。 */
-function assertReuseJournalEvents(jp) {
+/** 信封 → step.settled 事件透传链：成员身份落运行日志、clash 落 failed 信封。 */
+function assertReuseRunLogEvents(jp) {
   const events = readEvents(jp) ?? []
-  const settledWithMember = events.filter((e) => e.type === 'step.settled' && e.memberRecordId === 'member-worker-fixed')
-  obs('b5_member_record_id_in_journal', settledWithMember.length === 2, settledWithMember.length)
+  const settledWithMember = events.filter((e) => e.type === 'step.settled' && e.memberSubagentId === 'member-worker-fixed')
+  obs('b5_member_record_id_in_runLog', settledWithMember.length === 2, settledWithMember.length)
   const clashEnvelope = events.find((e) => e.type === 'step.settled' && String(e.error ?? '').includes('member_in_flight'))
   obs('b5_clash_settled_failed_envelope', clashEnvelope !== undefined && clashEnvelope.outcome === 'failed', `${clashEnvelope?.outcome}/${String(clashEnvelope?.error ?? '').slice(0, 60)}`)
 }

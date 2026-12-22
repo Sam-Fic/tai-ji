@@ -44,8 +44,8 @@ import type { DiagnosticExportBundleResult, DiagnosticExportSummary } from '@tai
 import { DIAGNOSTIC_EXPORT_PRIVACY_NOTICE } from '@taiji/shared'
 import { mainLogger } from '../logs/main-logger.js'
 import { buildZipArchive } from './minimal-zip.js'
-import { readJournalLines } from './journal-io.js'
-import { evaluateTriggerConditions, parseJournalLines } from './trigger-evaluator.js'
+import { readRunLogLines } from './crash-log-io.js'
+import { evaluateTriggerConditions, parseRunLogLines } from './trigger-evaluator.js'
 import type { DatedEvent, TriggerConditionRow, TriggerEvaluationResult } from './trigger-evaluator.js'
 
 // ── 常量（D6 定值）────────────────────────────────────────────────────────────
@@ -151,7 +151,7 @@ function readTextIfExists(file: string): string | null {
   }
 }
 
-// 登记清单读取统一走 ./journal-io.ts（【oe-audit C5】：原本地全静默吞版本违反设计 §3.1
+// 登记清单读取统一走 ./crash-log-io.ts（【oe-audit C5】：原本地全静默吞版本违反设计 §3.1
 // 「读取失败 → 显式 no-data 而非静默空白」——现与 patrol 共用 ENOENT 常态空 + 失败 warn 口径）。
 
 /**
@@ -159,14 +159,14 @@ function readTextIfExists(file: string): string | null {
  * pi 二进制的同步版本查询路径（runtime 侧是 spawn `pi --version` 异步获取），登记清单是
  * main 侧唯一已落盘的权威来源；全空返回 unknown（显式非静默）。
  * 【oe-audit C5】入参从原始行改为共享 parse 产物（events，与 detailPaths/首屏表格
- * 同一次 parseJournalLines 输出）——消除家族内并行 JSONL 循环。
+ * 同一次 parseRunLogLines 输出）——消除家族内并行 JSONL 循环。
  */
 export function extractLatestPiVersion(events: readonly DatedEvent[]): string {
   let latest: { tsMs: number; version: string } | null = null
   for (const event of events) {
     const version = event.raw.piVersion
     if (typeof version !== 'string' || version === '') continue
-    // 无 ts 的事件不会出现（parseJournalLines 的 ts 检查已滤）；tsMs 直接可用
+    // 无 ts 的事件不会出现（parseRunLogLines 的 ts 检查已滤）；tsMs 直接可用
     if (latest === null || event.tsMs >= latest.tsMs) latest = { tsMs: event.tsMs, version }
   }
   return latest?.version ?? 'unknown'
@@ -277,11 +277,11 @@ export function buildDiagnosticEntries(options: CollectDiagnosticOptions = {}): 
     }
   }
   // 【oe-audit C5】读取 1 次 + parse 1 次，三消费方（detailPaths/piVersion/首屏表格）
-  // 共享同一 events（评估器内部另行 parse 的口径与 parseJournalLines 同源）
-  const journalWarn = (line: string): void => mainLogger.warn(line)
-  const mainLines = readJournalLines(join(crashesDir, 'main.jsonl'), journalWarn)
-  const runtimeLines = readJournalLines(join(crashesDir, 'runtime.jsonl'), journalWarn)
-  const journalEvents = [...parseJournalLines(mainLines).events, ...parseJournalLines(runtimeLines).events]
+  // 共享同一 events（评估器内部另行 parse 的口径与 parseRunLogLines 同源）
+  const crashLogWarn = (line: string): void => mainLogger.warn(line)
+  const mainLines = readRunLogLines(join(crashesDir, 'main.jsonl'), crashLogWarn)
+  const runtimeLines = readRunLogLines(join(crashesDir, 'runtime.jsonl'), crashLogWarn)
+  const runLogEvents = [...parseRunLogLines(mainLines).events, ...parseRunLogLines(runtimeLines).events]
 
   // ② 各层日志家族尾部（每家族 mtime 最新一份取末 256KB）
   collectLogFamilyTails(logsDir, entries, missing)
@@ -300,7 +300,7 @@ export function buildDiagnosticEntries(options: CollectDiagnosticOptions = {}): 
   }
 
   // ④ 登记清单事件 detailPath 引用的深查文件（D1 schema 配对设计；尾部同口径防全量 stderr 撑包）
-  const detailPaths = collectDetailPaths(journalEvents)
+  const detailPaths = collectDetailPaths(runLogEvents)
   for (const detail of detailPaths.included) {
     const full = join(dataDir, detail)
     if (existsSync(full)) {
@@ -322,7 +322,7 @@ export function buildDiagnosticEntries(options: CollectDiagnosticOptions = {}): 
   const evaluated = evaluateTriggerConditions({ mainLines, runtimeLines })
   const environment: DiagnosticEnvironment = {
     appVersion: options.appVersion ?? 'unknown',
-    piVersion: extractLatestPiVersion(journalEvents),
+    piVersion: extractLatestPiVersion(runLogEvents),
     platform: process.platform,
     platformRelease: osRelease(),
     arch: process.arch,
@@ -334,7 +334,7 @@ export function buildDiagnosticEntries(options: CollectDiagnosticOptions = {}): 
   const collectResult: Omit<DiagnosticCollectResult, 'entries'> = { missing, environment, evaluated, exportedAt }
   entries.push({
     archivePath: 'summary.md',
-    content: buildSummaryMarkdown({ entries, journalEvents, ...collectResult }),
+    content: buildSummaryMarkdown({ entries, runLogEvents, ...collectResult }),
     note: '人读摘要（最近 10 条登记清单事件 + 触发状态表 + 包内清单说明 + DiagnosticReports 指引）',
   })
 
@@ -369,7 +369,7 @@ function collectDetailPaths(events: readonly DatedEvent[]): { included: string[]
 /** 环境块 + 状态表 + 首屏表格 + 清单说明 + DiagnosticReports 指引（D6 summary.md 三段明文）。 */
 export function buildSummaryMarkdown(
   collected: Omit<DiagnosticCollectResult, 'entries'>
-    & { entries: DiagnosticEntry[]; journalEvents: readonly DatedEvent[] },
+    & { entries: DiagnosticEntry[]; runLogEvents: readonly DatedEvent[] },
 ): string {
   const { environment, evaluated, exportedAt, missing } = collected
   const lines: string[] = []
@@ -390,7 +390,7 @@ export function buildSummaryMarkdown(
   lines.push('')
   lines.push('## 最近登记清单事件')
   lines.push('')
-  lines.push(recentEventsTable(collected.journalEvents))
+  lines.push(recentEventsTable(collected.runLogEvents))
   lines.push('')
   lines.push('## 触发条件状态表')
   lines.push('')
@@ -412,14 +412,14 @@ export function buildSummaryMarkdown(
   lines.push('macOS：进程级崩溃（renderer OOM / SIGTRAP 等）的系统报告在 `~/Library/Logs/DiagnosticReports/`，')
   lines.push('文件为 `.ips` 格式，文件名含进程名与时刻（如 `Electron Helper (Renderer)-<日期>-<时刻>.ips`）。')
   lines.push('系统会自动清理旧报告——崩溃后尽早取用。')
-  lines.push('Windows：事件查看器（eventvwr）→ Windows 日志 → 应用程序（来源 Electron）；Linux：journalctl / coredumpctl。')
+  lines.push('Windows：事件查看器（eventvwr）→ Windows 日志 → 应用程序（来源 Electron）；Linux：crashLogctl / coredumpctl。')
   lines.push('')
   return lines.join('\n')
 }
 
 /**
  * 首屏表格：两本登记清单合并按 ts 降序取前 N 条。【oe-audit C5】消费共享 parse 产物
- * （journalEvents，与 detailPaths/piVersion 同一次 parseJournalLines 输出）——不再
+ * （runLogEvents，与 detailPaths/piVersion 同一次 parseRunLogLines 输出）——不再
  * 对已读过的登记清单文件二次 readFileSync + 逐行 parse。
  */
 function recentEventsTable(events: readonly DatedEvent[]): string {

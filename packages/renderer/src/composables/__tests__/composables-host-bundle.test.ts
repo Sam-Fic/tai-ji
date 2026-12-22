@@ -31,7 +31,7 @@ import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@taiji/shared'
 import type {
   InboundFrameDroppedInfo,
   ServerMessage,
-  SubagentRecord,
+  Subagent,
   WorkflowRunRecord,
 } from '@taiji/shared'
 import { dispatchGlobal } from '@taiji/core/transport/api'
@@ -141,8 +141,8 @@ describe('主题行 swatch 快照 ↔ style.css 对拍（改 token 必同批同�
 // 来源节：useBackgroundWork（原 node 环境文件）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 构造最小合法 SubagentRecord（仅必填字段）。 */
-function makeSubagent(overrides: Partial<SubagentRecord>): SubagentRecord {
+/** 构造最小合法 Subagent（仅必填字段）。 */
+function makeSubagent(overrides: Partial<Subagent>): Subagent {
   return {
     subagentId: 'sub-1',
     sessionFile: null,
@@ -245,7 +245,7 @@ describe('useBackgroundWork', () => {
     expect(hasBackgroundWork('s1')).toBe(false)
   })
 
-  it('TC5b: 无任何 records（未访问 session）→ false', () => {
+  it('TC5b: 无任何子代理（未访问 session）→ false', () => {
     const { hasBackgroundWork } = useBackgroundWork()
     expect(hasBackgroundWork('never-seen')).toBe(false)
   })
@@ -262,7 +262,7 @@ describe('useBackgroundWork', () => {
   // H2 W1（record-unification D1③）：workflow 脚本派发的 subagent（origin='workflow'）
   // 不算本 session 的后台工作——其生命周期由 workflow run 承载，混入会让主 session
   // 在 workflow 运行期间被误判 working（列表恒亮「工作中」）。
-  it('W1: 仅 workflow origin 的 subagent running → false（不被 workflow 派发 record 绑架）', () => {
+  it('W1: 仅 workflow origin 的 subagent running → false（不被 workflow 派发子代理绑架）', () => {
     const sub = useSubagentStore()
     sub.applyRecords('s1', [
       makeSubagent({ subagentId: 'sub-wf-1', status: 'running', origin: 'workflow' }),
@@ -272,7 +272,7 @@ describe('useBackgroundWork', () => {
     expect(hasBackgroundWork('s1')).toBe(false)
   })
 
-  it('W1: workflow origin + 手动 tool running 混合 → true（tool record 判定不受影响）', () => {
+  it('W1: workflow origin + 手动 tool running 混合 → true（tool 子代理判定不受影响）', () => {
     const sub = useSubagentStore()
     sub.applyRecords('s1', [
       makeSubagent({ subagentId: 'sub-wf-1', status: 'running', origin: 'workflow' }),
@@ -282,7 +282,7 @@ describe('useBackgroundWork', () => {
     expect(hasBackgroundWork('s1')).toBe(true)
   })
 
-  it('W1: origin 缺省（存量 record，undefined = tool 语义）仍参与判定（零迁移保障）', () => {
+  it('W1: origin 缺省（存量子代理，undefined = tool 语义）仍参与判定（零迁移保障）', () => {
     const sub = useSubagentStore()
     sub.applyRecords('s1', [makeSubagent({ subagentId: 'sub-legacy', status: 'running' })])
     const { hasBackgroundWork } = useBackgroundWork()
@@ -306,9 +306,9 @@ describe('useBackgroundWork × runtime extractor 真实派生视图产物（R3-1
     })
     const registeredData: Record<string, unknown> = {
       v: 2, kind: 'registered', id, agent: 'worker', task: 't', slug: 's',
-      rootSessionId: 's-proj', depth: 0, startedAt: 1000,
+      mainSessionId: 's-proj', depth: 0, startedAt: 1000,
     }
-    // origin 缺省 = 存量 record 语义（派生视图侧归一 undefined）——fixture 不代填默认值
+    // origin 缺省 = 存量子代理语义（派生视图侧归一 undefined）——fixture 不代填默认值
     if (extra.origin !== undefined) registeredData.origin = extra.origin
     const registered = wrap(registeredData, `${id}-r`)
     if (extra.status === 'idle') {
@@ -321,7 +321,7 @@ describe('useBackgroundWork × runtime extractor 真实派生视图产物（R3-1
     return [registered]
   }
 
-  it('派生视图透传 + 判定：extractor 产出的 workflow record 不绑架 hasBackgroundWork（派生视图白名单删 origin 即红）', () => {
+  it('派生视图透传 + 判定：extractor 产出的 workflow 子代理不绑架 hasBackgroundWork（派生视图白名单删 origin 即红）', () => {
     const records = scanSubagentEntries([
       ...recordEntry('sub-proj-wf', { origin: 'workflow' }),
       ...recordEntry('sub-proj-wf-idle', { origin: 'workflow', result: '轮终产出' }),
@@ -335,7 +335,7 @@ describe('useBackgroundWork × runtime extractor 真实派生视图产物（R3-1
     expect(hasBackgroundWork('s-proj')).toBe(false)
   })
 
-  it('零迁移：extractor 缺省派生视图（存量 record，origin undefined）仍判定为后台工作', () => {
+  it('零迁移：extractor 缺省派生视图（存量子代理，origin undefined）仍判定为后台工作', () => {
     const records = scanSubagentEntries([...recordEntry('sub-proj-legacy')])
     expect(records[0]?.origin).toBeUndefined()
 
@@ -379,7 +379,7 @@ describe('TC9: useSessionDerivations.derivedStatus working 态回归（useBackgr
     expect(derivedStatus(sessionId).value).toBe('done')
   })
 
-  // [review findings-confirmation #8] TC9b：subagent 轮终（record 有 result 仍 running，
+  // [review findings-confirmation #8] TC9b：subagent 轮终（子代理有 result 仍 running，
   // v4 running-resumable 设计）→ derivedStatus 不再 working（回 done）→ sessionActive
   // false → isWorkingTurn false。这是「完成注入后末位 turn 永久工作中」的核心回归：
   // live 期行为对齐重开后（record=closed → done）。
@@ -403,7 +403,7 @@ describe('TC9: useSessionDerivations.derivedStatus working 态回归（useBackgr
   })
 
   // [H2 W1] 仅 workflow origin 的 subagent running → derivedStatus 不进 working
-  //（用户可见行为：session 列表不亮「工作中」——workflow 派发 record 由 run 视图承载）。
+  //（用户可见行为：session 列表不亮「工作中」——workflow 派发子代理由 run 视图承载）。
   it('W1: 仅 workflow origin subagent running → derivedStatus = done（非 working）', async () => {
     const { useSessionDerivations, invalidateStatusCache } = await import(
       '@/composables/features/chat/useSessionDerivations'

@@ -79,7 +79,7 @@
   pi 主会话进程（extension 进程内）
     ├─ src/execution/engine/{pi,zcode}/ spawn 子进程 ──→ 子进程 stdout
     ├─ record: appendEntry 写 pi 会话 JSONL（~/.pi/agent/sessions/）
-    ├─ journal/引擎池: <getDataDir()>/engines/<engineId>/<poolKey>/
+    ├─ 运行日志/引擎池: <getDataDir()>/engines/<engineId>/<poolKey>/
     └─ workflow state: pi 会话 CustomEntry（jsonl-run-store）
   taiji runtime（独立进程）
     └─ subagent-engine-history.ts: import @zhushanwen/pi-subagent-workflow/
@@ -160,10 +160,10 @@
 
 ```ts
 export interface HostServices {
-  /** 数据根目录：引擎隔离池 / journal / record 派生存放的锚点。
+  /** 数据根目录：引擎隔离池 / 运行日志 / record 派生存放的锚点。
    *  分段归属（计划期细化）：env 覆盖段（TAIJI_AGENT_DATA_DIR 优先）与 warn-once 留 core
    *  data-dir.ts；pi 壳 dataRoot() 仅返回 getAgentDir()（standalone pi 用户落
-   *  ~/.pi/agent——不内联则独立 pi 用户的 journal 会静默漂目录）；zsw 壳：zsw 数据根。
+   *  ~/.pi/agent——不内联则独立 pi 用户的运行日志会静默漂目录）；zsw 壳：zsw 数据根。
    *  未 configureCore 即消费 → 抛 core_host_not_configured（§3.4，错误含宿主接入示例
    *  路径）；导出 DEFAULT_DATA_ROOT（~/.subagent-core）供宿主显式采用 */
   dataRoot(): string;
@@ -207,7 +207,7 @@ interface NotifyDomainPorts {
 }
 ```
 
-  RunStore / AgentRunner / WorkerHost 三个既有 port 不动——jsonl-run-store（写 pi 会话）留 pi 壳；core 不持有 store 实现（RunStore 生产实现唯一 = 壳 JsonlRunStore，读侧统一 journal 判定核，见 ADR-0094）。
+  RunStore / AgentRunner / WorkerHost 三个既有 port 不动——jsonl-run-store（写 pi 会话）留 pi 壳；core 不持有 store 实现（RunStore 生产实现唯一 = 壳 JsonlRunStore，读侧统一 运行日志 判定核，见 ADR-0094）。
 
   **端口演进纪律（治理条款，随下一层接口契约产物固化）**：①新增宿主触点默认以**可选方法**或**独立窄端口**（RunStore/AgentRunner 先例）承载——HostServices 只收环境服务语义（数据根/日志/发现/通知），不收业务能力；②新增方法必须有 ≥1 个真实宿主触点证据，禁止推测性预留；③方法签名禁止出现宿主特有类型（pi SDK / zcode 类型泄漏即 D9 检查红线）；④方法数达 8 触发拆分评审（按域拆为独立端口）。P3 的每项演进（file: 入口 / 材料注入 / 常驻引擎）引入新触点时按此过闸。
 - **不采用**：①把 pi extension API 全量抽象成宿主接口——过度设计，CLI 宿主不需要 ask-user/GUI，端口按「core 实际触点」收尾；②HostServices 经 postMessage 传 worker thread——workflow 脚本跑在 worker，但 agent 调用经 agent-call 消息回主线程执行（AgentRunner 在主线程），worker 内无需 HostServices；③把 30 处模块顶层 `getLogger` 下沉为函数内惰性获取——改动范围大且每调用一次解析是纯噪音，facade 代理在保持既有顶层缓存惯例下达成同样的时序安全（P0 因此仍是机械替换）。
@@ -251,7 +251,7 @@ interface NotifyDomainPorts {
 
 - **采用**：`~/.zcode/zsw/` 旧 record 只读保留（读取兼容期），新 run 落 core 布局（dataRoot 下 engines/ 与 workflow-state/）；以 2c 合入为 break 点，在 zsw README 标注。⛔ 实施期门：2c 前调研存量 record 的读取路径与数据量，确认只读兼容的覆盖范围；降级路径：若存量读侧过大，提供一次性迁移脚本（旧 record → core 布局映射）。
 - **不采用**：静默双写——两份数据目录并行是新的漂移源。
-- **证据**：zsw record-store 的存储路径（§2.4 图）。
+- **证据**：zsw subagent-store 的存储路径（§2.4 图）。
 - **效果**：目标 4（zsw 用户不丢历史）；失败模式 A 类问题不再新增。
 
 **D8：runtime 复用链切换——直接依赖 core（选定）**
@@ -296,11 +296,11 @@ interface NotifyDomainPorts {
 │   + logger/notify 桥接         │      │   + skills（不变）                          │
 └───────────────────────────────┘      └─────────────────────────────────────────────┘
         ↑ runtime 直接依赖 core 的 reader 子入口（D8，tsup noExternal 更新）
-数据落点：引擎隔离池 / journal 两宿主统一为 `<dataRoot>/engines/<engineId>/<poolKey>/`——pi 宿主
+数据落点：引擎隔离池 / 运行日志两宿主统一为 `<dataRoot>/engines/<engineId>/<poolKey>/`——pi 宿主
   dataRoot=~/.taiji 派生（D2 三段语义注入），zcode 宿主=~/.zcode/zsw，宿主差异收敛到 dataRoot 值。
   **workflow state 不统一落点**——RunStore 是端口：pi 壳经 PiSessionRunStore 写 pi 会话 JSONL
   CustomEntry（V1 零回归要求；sessionDir 下 state 文件仅性能缓存），zsw / 未来 CLI 宿主经 core
-  经 RunStore port 注入自有实现（core 不持有 store 实现，读侧统一 journal 判定核）
+  经 RunStore port 注入自有实现（core 不持有 store 实现，读侧统一运行日志判定核）
 ```
 
 ## 4. 验收
@@ -309,7 +309,7 @@ interface NotifyDomainPorts {
 
 | # | 场景 | 步骤 | 通过标准 | 回溯 |
 |---|------|------|---------|------|
-| V1 | pi 宿主零回归 | ①抽包合入前采集基线：taiji dev 下派一个默认引擎 subagent、一个 reviewer.md 带 `engine: zcode` 的 subagent、跑一个两步 parallel workflow + 一个内置 review-fix-loop 最小 run（验证 workflows/ 资产迁移），保存 record entry JSON 快照与 GUI 关键视图截图（视图清单：对话流 / 工具面板 / record 详情三级读取页 / WorkflowsView）；②合入后重跑同四例；③standalone pi（pi CLI 直跑、非 taiji）派一个 subagent，核对 journal/record 落盘目录；④打包子系统验证：`validate-runtime-bundle.sh` + 打包产物内 workflows 目录 staged 布局与脚本 scriptPath 锚定解析探针 | record entry JSON 字段级一致；四视图与基线截图一致（逐视图人工比对）；③落 `~/.pi/agent` 派生目录（D2 三段语义未漂移）；④双验证 exit 0、staged 布局下以真实 scriptPath 注入执行一次 utils 解析成功 + scriptPath 缺席时 fail-fast（报 `core_module_load_failed`，不再 cwd 静默回退）；`pnpm extensions:typecheck && extensions:lint && extensions:test` 与 runtime vitest 全绿 | 目标 2 |
+| V1 | pi 宿主零回归 | ①抽包合入前采集基线：taiji dev 下派一个默认引擎 subagent、一个 reviewer.md 带 `engine: zcode` 的 subagent、跑一个两步 parallel workflow + 一个内置 review-fix-loop 最小 run（验证 workflows/ 资产迁移），保存 record entry JSON 快照与 GUI 关键视图截图（视图清单：对话流 / 工具面板 / record 详情三级读取页 / WorkflowsView）；②合入后重跑同四例；③standalone pi（pi CLI 直跑、非 taiji）派一个 subagent，核对运行日志/record 落盘目录；④打包子系统验证：`validate-runtime-bundle.sh` + 打包产物内 workflows 目录 staged 布局与脚本 scriptPath 锚定解析探针 | record entry JSON 字段级一致；四视图与基线截图一致（逐视图人工比对）；③落 `~/.pi/agent` 派生目录（D2 三段语义未漂移）；④双验证 exit 0、staged 布局下以真实 scriptPath 注入执行一次 utils 解析成功 + scriptPath 缺席时 fail-fast（报 `core_module_load_failed`，不再 cwd 静默回退）；`pnpm extensions:typecheck && extensions:lint && extensions:test` 与 runtime vitest 全绿 | 目标 2 |
 | V2 | 分叉点归零 | zcode 仓基于 `fix-review-fix-loop` 分支：删 `lib/workflow/review-fix-loop-utils.js` vendor 拷贝，测试改 import core；在本机真实 repo 上跑 `zsw` review-fix-loop 一轮全流程（真实 diff + 真实模型审查/修复） | 流程走通且终态 JSON 与 pi 版同 schema；`grep -r "vendor 自 pi 仓" lib/` 零残留；parity 文档分叉点登记表标记关闭 | 目标 1 |
 | V3 | zcode 侧获得路由语义 | zsw 接 core 后（2b/2c 后）：①agent .md frontmatter `engine:` 生效；②调用参数显式覆盖 frontmatter；③临时移走 zcode 二进制模拟 probe 失败，观察 frontmatter 来源任务的终态；④对比迁移前后 `zsw` 的 agent / workflow 清单输出（含一个 symlink 安装的 agent 用例，D6-⑦） | ①生效引擎正确（record 留痕）；②覆盖优先级正确；③probe 失败一律报 `engine_probe_failed`（结构化错误 + 恢复指引），**不回落其它引擎**（任何一层显式指定即严格；要换引擎须由调用方显式传 `engine:'<id>'`）；④清单 diff 一致或每项差异均有 D6-⑦ 语义归属的显式解释 | 目标 3 |
 | V4 | 修复一次双宿主生效 | 选一个真实小修（如 utils 纯函数边界修正）落在 core：①本仓 extension 跑相关测试；②`npm-prerelease.sh` 发 beta；③zcode 仓 bump beta 后跑 zsw 测试 | ①绿；②beta 可安装；③zsw 测试绿且行为体现修正 | 目标 1 |

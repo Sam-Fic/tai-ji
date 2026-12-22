@@ -1,7 +1,7 @@
 // src/execution/engine/common/data-dir.ts
 //
 // 引擎数据目录解析（P2）。engines 根锚定 getDataDir()
-// 顶层（journal / 隔离池的父目录），extension 写侧与 runtime 校验侧同源推导。
+// 顶层（运行日志 / 隔离池的父目录），extension 写侧与 runtime 校验侧同源推导。
 //
 // 通道调查结论（2026-08-25，P2 实测证据链）：
 //   - runtime spawn pi 主会话时 RpcClient 出站 env 从 runtime process.env 继承
@@ -16,7 +16,7 @@
 // 回退语义与分段归属（u0-data-discovery，设计 D2 计划期细化③）：缺 env 时回退宿主
 // 数据根（getHostServices().dataRoot()——pi 壳返回 getAgentDir()，尊重
 // PI_CODING_AGENT_DIR 实例隔离，独立 pi 用户直跑 extension 的场景不漂目录）并 warn
-// 一次——不留静默漂移（journal 落点变化必须可观测）。本文件保留 env 优先段与
+// 一次——不留静默漂移（运行日志落点变化必须可观测）。本文件保留 env 优先段与
 // warn-once 语义，壳不重复实现；未 configureCore 即消费 dataRoot 抛
 // core_host_not_configured（显式报错取代缺省静默漂目录）。
 
@@ -35,7 +35,7 @@ export function resetDataDirWarnForTests(): void {
 }
 
 /**
- * 解析引擎数据目录（journal 落盘 / 隔离池的根）：
+ * 解析引擎数据目录（运行日志落盘 / 隔离池的根）：
  *   1. process.env.TAIJI_AGENT_DATA_DIR（taiji 宿主注入，权威通道）；
  *   2. 缺失 → 宿主数据根（getHostServices().dataRoot()）+ warn 一次。
  * 每次调用重新解析（env 读取是零成本操作，不缓存路径防测试/宿主切换时读到旧值）。
@@ -53,7 +53,7 @@ export function getEngineDataDir(
   if (!warned) {
     warned = true;
     warn(
-      `[engine-data-dir] ${TAIJI_DATA_DIR_ENV} is not set; engine journal/pool fall back to the pi agent dir ` +
+      `[engine-data-dir] ${TAIJI_DATA_DIR_ENV} is not set; engine event log/pool fall back to the pi agent dir ` +
         `(${fallback}). The taiji host normally injects this env — if you are running inside taiji, ` +
         `check the runtime spawn env; standalone pi installs intentionally use the pi agent dir.`,
     );

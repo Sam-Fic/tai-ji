@@ -4,7 +4,7 @@
 // - chip 主路径：project.load 清单 × sessionList 聚合 → chip 行 + cwd 派生（选中 chip
 //   的只读展示 / 无 chip 可选手输兜底）；手输逃生口（chip 模式下切换手输）；
 // - 提交语义（v1 承接）：必填校验空值不调 RPC / createMobileTask 透传（cwd、
-//   firstMessage、clientUuid 幂等键、选中 chip 的 projectId 归属）/ 成功 emit created+close /
+//   firstMessage、createIdempotencyKey 幂等键、选中 chip 的 projectId 归属）/ 成功 emit created+close /
 //   返回 null 与 RPC 异常的降级提示；
 // - project.load 失败降级手输（§6.12 降级链终点）。
 //
@@ -132,7 +132,7 @@ describe('NewTaskSheet 项目 chip 主路径（§6.12）', () => {
     expect(arg.cwd).toBe('/w/alpha-recent')
     expect(arg.firstMessage).toBe('第一条消息')
     expect(arg.projectId).toBe('proj-alpha')
-    expect(typeof arg.clientUuid).toBe('string')
+    expect(typeof arg.createIdempotencyKey).toBe('string')
     expect(wrapper.emitted('created')).toEqual([[MADE]])
     expect(wrapper.emitted('close')).toBeTruthy()
     wrapper.unmount()
@@ -183,7 +183,7 @@ describe('NewTaskSheet 提交语义（v1 承接：必填校验 + 幂等键）', 
     wrapper.unmount()
   })
 
-  it('RPC 异常：errorText = 异常消息（表单保持可重试，clientUuid 槽不换键）', async () => {
+  it('RPC 异常：errorText = 异常消息（表单保持可重试，createIdempotencyKey 槽不换键）', async () => {
     createTaskMock.mockRejectedValue(new Error('create rpc failed'))
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
     const wrapper = await mountSheet()

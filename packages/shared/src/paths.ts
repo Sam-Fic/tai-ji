@@ -32,7 +32,8 @@
  *         btw/<ts>_<线sid>.jsonl(.meta.json)
  *         logs/{pi-<date>.jsonl(.N.gz), pi-crash-<date>.log, signal-forensics-<date>.jsonl}
  *         subagents/{sessions/, records/, model-switch/}
- *         workflow/runs/<runId>.record.jsonl
+ *         workflow/runs/<runId>.jsonl
+ *         outbox.json
  *
  * 注意：extensions/npm/tmp 原在旧布局 agent/ 子树下，已迁出到 dataDir 根层（与 skills/agents 对齐）。
  *
@@ -63,6 +64,8 @@ import {
   getSessionCanvasesDir as pureGetSessionCanvasesDir,
   getSessionCommentsDir as pureGetSessionCommentsDir,
   getSessionLogsDir as pureGetSessionLogsDir,
+  getSessionModelTiersPath as pureGetSessionModelTiersPath,
+  getSessionOutboxPath as pureGetSessionOutboxPath,
   getSessionPluginDataPath as pureGetSessionPluginDataPath,
   getSessionStoreDir as pureGetSessionStoreDir,
   getSessionSubagentMessageDir as pureGetSessionSubagentMessageDir,
@@ -167,7 +170,7 @@ function assertNotLeakedProdDataDir(env: NodeJS.ProcessEnv): void {
  * [HISTORICAL] 缺省反转（2026-09-23）：原缺省 `~/.taiji`（prod），裸跑 runtime
  * （`scripts/validate-runtime-bundle.sh` 与手动 `tsx packages/runtime/src/index.ts`）
  * 在 env 未设时整个进程跑在 prod 数据目录上——validate-runtime-bundle 每次深度
- * 验证都向 `~/.taiji` 写日志/runtime.port/crash journal。反转后 prod 只能被
+ * 验证都向 `~/.taiji` 写日志/runtime.port/crash log。反转后 prod 只能被
  * 「打包 main 显式固定」触达，缺省即安全。
  * [HISTORICAL] 准入检查（2026-09-23 第二批）：2026-09-22 bun test 事故（dev-0.10.4
  * 线，TROUBLESHOOTING #22）——bun test 把 vitest import 映射到 bun:test、不加载
@@ -267,7 +270,8 @@ export const PI_SESSION_TREE_SEGMENTS = ['sessions', 'subagents', 'btw', 'archiv
 //     btw/<ts>_<线sid>.jsonl(.meta.json)
 //     logs/{pi-<date>.jsonl(.N.gz), pi-crash-<date>.log, signal-forensics-<date>.jsonl}
 //     subagents/{sessions/, records/, model-switch/}
-//     workflow/runs/<runId>.record.jsonl
+//     workflow/runs/<runId>.jsonl
+//     outbox.json
 //     history-index/turns.json
 //
 // 新域接入规约（两步）：① 树内新增 domain 目录；② session-store-paths.ts 新增一个
@@ -371,6 +375,16 @@ export function getSessionLogsDir(sessionId: string, dataDir?: string): string {
 }
 
 /**
+ * 消息 outbox 文件（`<root>/<sessionId>/outbox.json`，域 13）。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   可选数据根目录（缺省读 getDataDir()，仅 runtime/main 合法）
+ */
+export function getSessionOutboxPath(sessionId: string, dataDir?: string): string {
+  return pureGetSessionOutboxPath(sessionId, dataDir ?? getDataDir())
+}
+
+/**
  * subagent 记录目录（`<root>/<sessionId>/subagents/`，域 9）。
  *
  * @param sessionId 根会话 id（同域校验，非法 throw）
@@ -413,6 +427,16 @@ export function getSessionWorkflowDir(sessionId: string, dataDir?: string): stri
 /** workflow run 状态记录目录（`<root>/<sessionId>/workflow/runs/`）。 */
 export function getSessionWorkflowRunsDir(sessionId: string, dataDir?: string): string {
   return pureGetSessionWorkflowRunsDir(sessionId, dataDir ?? getDataDir())
+}
+
+/**
+ * 派发模型档位覆盖文件（`<root>/<sessionId>/model-tiers.json`，域 13）。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   可选数据根目录（缺省读 getDataDir()，仅 runtime/main 合法）
+ */
+export function getSessionModelTiersPath(sessionId: string, dataDir?: string): string {
+  return pureGetSessionModelTiersPath(sessionId, dataDir ?? getDataDir())
 }
 
 /**
@@ -534,7 +558,7 @@ export function getImageCacheDir(sessionId: string, dataDir?: string): string {
  *
  * **路径穿越防护**：sessionId 统一过 assertPiSessionId（与 `isPiSessionId` 同域：
  * 首尾字母数字、中间允许 `[A-Za-z0-9._-]`、禁 `:`），非法 id throw——带冒号的虚拟
- * id（旧 btw 两段式 / subagent 三段式 / agentcall 两段式）必拒。
+ * id（subagent 三段式）必拒。
  *
  * 跨包边界：extensions 侧不 import shared，以同公式镜像推导（system-prompt 包内
  * `SESSION_STORE_DIR_SEGMENT` + `SESSION_ARTIFACTS_DIR_SEGMENT` 与同域正则），两侧

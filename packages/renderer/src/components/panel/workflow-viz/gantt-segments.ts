@@ -7,10 +7,10 @@
  * 快照——多轮丢旧轮、resume 重放可产逆序区间）。输出 = u2 冻结的分段视图模型
  * （WorkflowGanttSegments，shared/workflow.ts——派生函数与 u4 展示组件共用契约）。
  *
- * 帧序级口径以实装采集的 fixture 为准（u0 采集的 rebuild/resume 样本，
- * __tests__/fixtures/），本文件不断言样本之外的帧序形态。
+ * 事件序级口径以实装采集的 fixture 为准（u0 采集的 rebuild/resume 样本，
+ * __tests__/fixtures/），本文件不断言样本之外的事件序形态。
  *
- * 纯函数零 IO：输入坏行/缺帧一律降级输出（started 缺行 → 该 call 不分段不判损坏，
+ * 纯函数零 IO：输入坏行/缺事件一律降级输出（started 缺行 → 该 call 不分段不判损坏，
  * 对齐 D5 自愈口径），不 throw。
  */
 import type {
@@ -40,20 +40,20 @@ function outcomeToSegmentState(outcome: WorkflowRunOutcome): WorkflowGanttSegmen
     case 'cancelled':
       return 'cancelled'
     case 'partially_succeeded':
-      throw new Error(`unreachable outcome: ${outcome} (run-level aggregate never appears on agent-settled frames)`)
+      throw new Error(`unreachable outcome: ${outcome} (run-level aggregate never appears on agent-settled events)`)
     default:
       // 值域外防御兜底（退役词形态）：不猜新语义，落失败色系
       return 'failed'
   }
 }
 
-/** run 级转移帧（attempt 段未收束终点的锚集合；phase 级转移另含 phase-started/settled）。 */
-function isRunTransitionFrame(e: WorkflowRunEventEntry): boolean {
+/** run 级转移事件（attempt 段未收束终点的锚集合；phase 级转移另含 phase-started/settled）。 */
+function isRunTransitionEvent(e: WorkflowRunEventEntry): boolean {
   return e.type === 'run-interrupted' || e.type === 'run-settled'
 }
 
-/** phase 级或 run 级转移帧（phase 色带无 settled 帧时的收束锚集合，规则②）。 */
-function isPhaseOrRunTransitionFrame(e: WorkflowRunEventEntry): boolean {
+/** phase 级或 run 级转移事件（phase 色带无 settled 事件时的收束锚集合，规则②）。 */
+function isPhaseOrRunTransitionEvent(e: WorkflowRunEventEntry): boolean {
   return (
     e.type === 'phase-started' ||
     e.type === 'phase-settled' ||
@@ -62,21 +62,21 @@ function isPhaseOrRunTransitionFrame(e: WorkflowRunEventEntry): boolean {
   )
 }
 
-/** agent 执行事实帧（agent-started/retrying/settled——携带 taskIndex/phase 载荷；谓词形态供类型收窄复用）。 */
-function isAgentEventFrame(
+/** agent 执行事实事件（agent-started/retrying/settled——携带 taskIndex/phase 载荷；谓词形态供类型收窄复用）。 */
+function isAgentEvent(
   e: WorkflowRunEventEntry,
 ): e is Extract<WorkflowRunEventEntry, { type: 'agent-started' | 'agent-retrying' | 'agent-settled' }> {
   return e.type === 'agent-started' || e.type === 'agent-retrying' || e.type === 'agent-settled'
 }
 
-/** agent 帧的 taskIndex（三类 agent 帧全携带；判据复用 isAgentEventFrame）。 */
+/** agent 事件的 taskIndex（三类 agent 事件全携带；判据复用 isAgentEvent）。 */
 function agentTaskIndex(e: WorkflowRunEventEntry): number | undefined {
-  return isAgentEventFrame(e) ? e.taskIndex : undefined
+  return isAgentEvent(e) ? e.taskIndex : undefined
 }
 
 /**
- * agent 帧的 phase 归属。协议载荷只有 agent-started 携带 phase 字段（retrying/settled
- * 均无）——phase 级归属判据（空段判据/纯脚本判定）锚 started 帧：每 call 至少一帧
+ * agent 事件的 phase 归属。协议载荷只有 agent-started 携带 phase 字段（retrying/settled
+ * 均无）——phase 级归属判据（空段判据/纯脚本判定）锚 started 事件：每 call 至少一事件
  * started（缺行 call 已在 attempt 分段降级），started 是派发事实的最小完备归属锚。
  */
 function agentEventPhase(e: WorkflowRunEventEntry): string | undefined {
@@ -85,21 +85,21 @@ function agentEventPhase(e: WorkflowRunEventEntry): string | undefined {
 
 // ── 规则①：call 级 attempt 分段（含执行代际划分）───────────────────────────
 
-interface CallFrameGroup { // oe-exempt:20261002:framework:workflow-viz 分段派生纯函数的内部数据形状（代际分组的帧集合载体，非抽象接口）
-  /** 该 taskIndex 的 agent-started 帧下标（事件流序；帧数 = 执行代际数）。 */
+interface CallEventGroup { // oe-exempt:20261002:framework:workflow-viz 分段派生纯函数的内部数据形状（代际分组的事件集合载体，非抽象接口）
+  /** 该 taskIndex 的 agent-started 事件下标（事件流序；事件数 = 执行代际数）。 */
   startedIdx: number[]
-  /** 该 taskIndex 的 agent-retrying 帧下标。 */
+  /** 该 taskIndex 的 agent-retrying 事件下标。 */
   retryingIdx: number[]
-  /** 该 taskIndex 的 agent-settled 帧下标（协议每 call 恰一终局帧）。 */
+  /** 该 taskIndex 的 agent-settled 事件下标（协议每 call 恰一终局事件）。 */
   settledIdx: number[]
 }
 
 /**
- * 按事件流序扫描，把 agent 帧按 taskIndex 载荷分组到 call（配对不依赖帧序位置，
+ * 按事件流序扫描，把 agent 事件按 taskIndex 载荷分组到 call（配对不依赖事件序位置，
  * 规则①；组内代际划分与起止反推用事件流位置序）。
  */
-function groupCallFrames(events: readonly WorkflowRunEventEntry[]): Map<number, CallFrameGroup> {
-  const groups = new Map<number, CallFrameGroup>()
+function groupCallEvents(events: readonly WorkflowRunEventEntry[]): Map<number, CallEventGroup> {
+  const groups = new Map<number, CallEventGroup>()
   for (let i = 0; i < events.length; i++) {
     const taskIndex = agentTaskIndex(events[i])
     if (taskIndex === undefined) continue
@@ -117,11 +117,11 @@ function groupCallFrames(events: readonly WorkflowRunEventEntry[]): Map<number, 
 }
 
 /**
- * 帧的区间归属判定键：区间内（含边界帧）全部帧携带 seq（新格式）时用 seq 严格序
- * （同 ts 帧的归属不含糊——phase-settled 与 agent-settled 常同 ts）；任一帧缺 seq
+ * 事件的区间归属判定键：区间内（含边界事件）全部事件携带 seq（新格式）时用 seq 严格序
+ * （同 ts 事件的归属不含糊——phase-settled 与 agent-settled 常同 ts）；任一事件缺 seq
  * 即整体降级 epoch ms 半开区间 [startTs, endTs)。混合形态（部分行缺 seq = W1 前
- * 旧格式）按缺 seq 处理——判定扫描区间内全部帧，防中部缺 seq 帧在 seq 模式下被
- * frameInInterval 判在区间外（本段误判重放空段）。
+ * 旧格式）按缺 seq 处理——判定扫描区间内全部事件，防中部缺 seq 事件在 seq 模式下被
+ * eventInInterval 判在区间外（本段误判重放空段）。
  */
 interface IntervalKey { // oe-exempt:20261002:framework:workflow-viz 分段视图模型/派生契约类型——类型契约先行、单实现常态
   useSeq: boolean
@@ -134,7 +134,7 @@ interface IntervalKey { // oe-exempt:20261002:framework:workflow-viz 分段视�
 function makeIntervalKey(events: readonly WorkflowRunEventEntry[], startIdx: number, endIdx: number): IntervalKey {
   const start = events[startIdx]
   // endIdx === events.length = 开放式哨兵（无收束锚的运行中段——区间上界开放，见
-  // derivePhaseBands；此时 end 帧不存在，seq 检查只扫到事件流末帧）
+  // derivePhaseBands；此时 end 事件不存在，seq 检查只扫到事件流末事件）
   const end = endIdx < events.length ? events[endIdx] : undefined
   let useSeq = true
   for (let i = startIdx; i <= endIdx && i < events.length; i++) {
@@ -152,7 +152,7 @@ function makeIntervalKey(events: readonly WorkflowRunEventEntry[], startIdx: num
   }
 }
 
-function frameInInterval(e: WorkflowRunEventEntry, key: IntervalKey): boolean {
+function eventInInterval(e: WorkflowRunEventEntry, key: IntervalKey): boolean {
   if (key.useSeq) {
     return e.seq !== undefined && e.seq > key.startSeq && e.seq < key.endSeq
   }
@@ -160,32 +160,32 @@ function frameInInterval(e: WorkflowRunEventEntry, key: IntervalKey): boolean {
 }
 
 /**
- * 规则①主派生：attempt 分段（同 taskIndex 多帧 agent-started = 多执行代际；代际间
- * 独立分段不相连——中断/崩溃空隙可见）。started 帧缺失的 call 零产出（降级不分段、
+ * 规则①主派生：attempt 分段（同 taskIndex 多事件 agent-started = 多执行代际；代际间
+ * 独立分段不相连——中断/崩溃空隙可见）。started 事件缺失的 call 零产出（降级不分段、
  * 不判损坏）。
  *
  * 代际内拆段口径（§4 retrying 变体对账后定稿）：「attempt N 失败终点 = retrying_N.ts
  * − backoffMs、attempt N+1 起点 = retrying_N.ts」的反推拆段只在后续有执行事实（settled
  * 或后续 retrying）时成立——退避等待中崩溃/中断时 attempt N+1 无执行事实，不开悬空段，
  * 该代际恒单段。因此：
- * - 代际收束（窗口内有 settled）：按「started → retrying 链 → settled」逐帧拆段，失败
+ * - 代际收束（窗口内有 settled）：按「started → retrying 链 → settled」逐事件拆段，失败
  *   段终点 = retrying.ts − backoffMs（红段）、终局段终点 = settled.ts；
  * - 代际未收束（无 settled）：恒单段 [started.ts, 锚点]，段 state 恒 'running'（停止
  *   着色归消费方按 run 级 status/outcome 派生，D9 单点）。锚点顺序：
- *   1. 代际窗口（本代际 started → 下一代际 started）内的 run 级转移帧最早一帧 ts
+ *   1. 代际窗口（本代际 started → 下一代际 started）内的 run 级转移事件最早一事件 ts
  *      （中断 = run-interrupted.ts；终局 = run-settled.ts；时间序统一两情形）；
- *   2. 窗口内无转移帧（worker 崩溃 rebuild 形态）= 该代际最后一个该 taskIndex 自有的
- *      agent-* 执行事实帧 ts（并行 rebuild 场景不锚到其他 call 的帧；重落的
- *      phase-started 非 agent-* 帧不参与锚定；末帧为 agent-retrying 帧的变体段终点 =
+ *   2. 窗口内无转移事件（worker 崩溃 rebuild 形态）= 该代际最后一个该 taskIndex 自有的
+ *      agent-* 执行事实事件 ts（并行 rebuild 场景不锚到其他 call 的事件；重落的
+ *      phase-started 非 agent-* 事件不参与锚定；末事件为 agent-retrying 事件的变体段终点 =
  *      retrying.ts）。
  */
 function deriveAttemptSegments(events: readonly WorkflowRunEventEntry[]): WorkflowGanttAttemptSegment[] {
-  const groups = groupCallFrames(events)
+  const groups = groupCallEvents(events)
   const segments: WorkflowGanttAttemptSegment[] = []
 
   const runTransitionIdx: number[] = []
   for (let i = 0; i < events.length; i++) {
-    if (isRunTransitionFrame(events[i])) runTransitionIdx.push(i)
+    if (isRunTransitionEvent(events[i])) runTransitionIdx.push(i)
   }
 
   const sortedTaskIndexes = [...groups.keys()].sort((a, b) => a - b)
@@ -195,10 +195,10 @@ function deriveAttemptSegments(events: readonly WorkflowRunEventEntry[]): Workfl
 
     for (let gen = 0; gen < group.startedIdx.length; gen++) {
       const startIdx = group.startedIdx[gen]
-      const startFrame = events[startIdx] as Extract<WorkflowRunEventEntry, { type: 'agent-started' }>
+      const startEvent = events[startIdx] as Extract<WorkflowRunEventEntry, { type: 'agent-started' }>
       const windowEnd = gen + 1 < group.startedIdx.length ? group.startedIdx[gen + 1] : events.length
 
-      // 本代际自有的 retrying / settled 帧（窗口内）
+      // 本代际自有的 retrying / settled 事件（窗口内）
       const genSettledIdx = group.settledIdx.find((i) => i > startIdx && i < windowEnd)
       const genRetryIdx = group.retryingIdx.filter(
         (i) => i > startIdx && i < windowEnd && (genSettledIdx === undefined || i < genSettledIdx),
@@ -218,10 +218,10 @@ function deriveAttemptSegments(events: readonly WorkflowRunEventEntry[]): Workfl
       }
 
       if (genSettledIdx !== undefined) {
-        // 收束代际：started → retrying 链 → settled 逐帧拆段
+        // 收束代际：started → retrying 链 → settled 逐事件拆段
         const settled = events[genSettledIdx] as Extract<WorkflowRunEventEntry, { type: 'agent-settled' }>
         const boundaries: Array<{ idx: number; ts: number; attempt: number }> = [
-          { idx: startIdx, ts: startFrame.ts, attempt: startFrame.attempt },
+          { idx: startIdx, ts: startEvent.ts, attempt: startEvent.attempt },
           ...genRetryIdx.map((i) => {
             const retry = events[i] as Extract<WorkflowRunEventEntry, { type: 'agent-retrying' }>
             return { idx: i, ts: retry.ts, attempt: retry.attempt + 1 }
@@ -240,15 +240,15 @@ function deriveAttemptSegments(events: readonly WorkflowRunEventEntry[]): Workfl
         continue
       }
 
-      // 未收束代际：恒单段，锚点 = 窗口内最早 run 级转移帧，否则最后自有 agent-* 帧
+      // 未收束代际：恒单段，锚点 = 窗口内最早 run 级转移事件，否则最后自有 agent-* 事件
       const windowTransition = runTransitionIdx.find((i) => i > startIdx && i < windowEnd)
       const anchorTs =
         windowTransition !== undefined
           ? events[windowTransition].ts
           : genRetryIdx.length > 0
             ? events[genRetryIdx[genRetryIdx.length - 1]].ts
-            : startFrame.ts
-      pushSegment(gen + 1, startFrame.attempt, startFrame.ts, anchorTs, 'running')
+            : startEvent.ts
+      pushSegment(gen + 1, startEvent.attempt, startEvent.ts, anchorTs, 'running')
     }
   }
   return segments
@@ -257,13 +257,13 @@ function deriveAttemptSegments(events: readonly WorkflowRunEventEntry[]): Workfl
 // ── 规则②：phase 级色带分段 ──────────────────────────────────────────────────
 
 /**
- * 规则②主派生：phase 色带段（每帧 phase-started 各开一段、各段独立绘制不相连）。
+ * 规则②主派生：phase 色带段（每事件 phase-started 各开一段、各段独立绘制不相连）。
  *
- * 段终点：本段 phase-settled.ts；无 settled 帧 = 本段之后第一个 phase 级或 run 级
- * 转移帧 ts（含重落 phase-started / run-interrupted / run-settled）；两者皆无 =
- * 事件流最后已知帧 ts、state 'running'（run 未终局如实进行中）。
+ * 段终点：本段 phase-settled.ts；无 settled 事件 = 本段之后第一个 phase 级或 run 级
+ * 转移事件 ts（含重落 phase-started / run-interrupted / run-settled）；两者皆无 =
+ * 事件流最后已知事件 ts、state 'running'（run 未终局如实进行中）。
  *
- * 空段判据（两级，锚 phase 级历史属性不依赖帧序）：该 phase 名下事件流历史存在
+ * 空段判据（两级，锚 phase 级历史属性不依赖事件序）：该 phase 名下事件流历史存在
  * agent 事件 ∧ 本段区间零 agent 事件 = 重放空段（emptyReplay=true，消费方不绘制、
  * 不计轮次）。纯脚本 phase（全历史零 agent 事件）不受空段规则约束——emptyReplay
  * 恒 false，全部段为脚本执行段（斜纹绘制）。
@@ -272,16 +272,16 @@ function derivePhaseBands(events: readonly WorkflowRunEventEntry[]): {
   bands: WorkflowGanttPhaseBand[]
   agentPhasesWithEvents: Set<string>
 } {
-  // phase 级 agent 事件历史（有 call 的 phase 判据——锚历史属性，不依赖帧序）
+  // phase 级 agent 事件历史（有 call 的 phase 判据——锚历史属性，不依赖事件序）
   const agentPhasesWithEvents = new Set<string>()
   for (const e of events) {
-    if (!isAgentEventFrame(e)) continue
+    if (!isAgentEvent(e)) continue
     const phase = agentEventPhase(e)
     if (phase !== undefined) agentPhasesWithEvents.add(phase)
   }
 
-  // agent 帧列表（区间归属判定数据源）
-  const agentFrames = events.filter(isAgentEventFrame)
+  // agent 事件列表（区间归属判定数据源）
+  const agentEvents = events.filter(isAgentEvent)
 
   const bands: WorkflowGanttPhaseBand[] = []
   const startedIdx: number[] = []
@@ -290,35 +290,35 @@ function derivePhaseBands(events: readonly WorkflowRunEventEntry[]): {
   }
 
   for (const startIdx of startedIdx) {
-    const frame = events[startIdx] as Extract<WorkflowRunEventEntry, { type: 'phase-started' }>
-    const phase = frame.phase
+    const event = events[startIdx] as Extract<WorkflowRunEventEntry, { type: 'phase-started' }>
+    const phase = event.phase
     const { endIdx, state } = resolveBandEnd(events, startIdx)
 
-    // 本段区间零 agent 事件判定（seq 严格序优先，同 ts 帧归属不含糊；缺 seq 降级 ts 半开区间）
+    // 本段区间零 agent 事件判定（seq 严格序优先，同 ts 事件归属不含糊；缺 seq 降级 ts 半开区间）
     const key = makeIntervalKey(events, startIdx, endIdx)
-    const hasAgentInInterval = agentFrames.some(
-      (e) => agentEventPhase(e) === phase && frameInInterval(e, key),
+    const hasAgentInInterval = agentEvents.some(
+      (e) => agentEventPhase(e) === phase && eventInInterval(e, key),
     )
     const phaseHasAgentHistory = agentPhasesWithEvents.has(phase)
     const emptyReplay = phaseHasAgentHistory && !hasAgentInInterval
 
     const displayEndTs = endIdx < events.length ? events[endIdx].ts : events[events.length - 1].ts
-    bands.push({ phase, startTs: frame.ts, endTs: displayEndTs, emptyReplay, state })
+    bands.push({ phase, startTs: event.ts, endTs: displayEndTs, emptyReplay, state })
   }
 
   return { bands, agentPhasesWithEvents }
 }
 
 /**
- * 单段收束（endIdx + state）锚定（单遍扫描、转移帧先到者胜）：
- * 本段之后第一个 phase 级或 run 级转移帧 → settled（含同 phase 的
+ * 单段收束（endIdx + state）锚定（单遍扫描、转移事件先到者胜）：
+ * 本段之后第一个 phase 级或 run 级转移事件 → settled（含同 phase 的
  * phase-settled = 本轮正常收束；重落 phase-started / run-interrupted /
- * run-settled = 换段/中断/终局截断）；无转移帧：run 未终局如实进行中。
+ * run-settled = 换段/中断/终局截断）；无转移事件：run 未终局如实进行中。
  * 区间上界 = 开放哨兵（events.length，见 makeIntervalKey——区间内唯一
- * agent 帧恰为事件流末帧时不被边界排除）；显示终点 = 最后已知帧 ts
- * （首帧自身兜底空流形态）→ running。
+ * agent 事件恰为事件流末事件时不被边界排除）；显示终点 = 最后已知事件 ts
+ * （首事件自身兜底空流形态）→ running。
  *
- * 同名 phase-settled 的搜索不越过转移帧（先到者胜，规则②「本轮 settled」口径）：
+ * 同名 phase-settled 的搜索不越过转移事件（先到者胜，规则②「本轮 settled」口径）：
  * 中断+resume 形态第一段本轮无 settled，若越过 run-interrupted 采重放轮的
  * settled，会吞掉中断空隙并与重放段完全重叠（各段独立绘制不相连）。
  */
@@ -327,7 +327,7 @@ function resolveBandEnd(
   startIdx: number,
 ): { endIdx: number; state: WorkflowGanttPhaseBand['state'] } {
   for (let i = startIdx + 1; i < events.length; i++) {
-    if (isPhaseOrRunTransitionFrame(events[i])) {
+    if (isPhaseOrRunTransitionEvent(events[i])) {
       return { endIdx: i, state: 'settled' }
     }
   }
@@ -338,7 +338,7 @@ function resolveBandEnd(
 
 /**
  * 规则③派生：phase 头卡（跨轮聚合区间 + 轮次计数 + 状态）。轮次计数 = 非空段段数
- * （phase-started 帧数 ≠ 轮次数；纯脚本 phase 段数即轮数）；状态 = 最新非空段收束态
+ * （phase-started 事件数 ≠ 轮次数；纯脚本 phase 段数即轮数）；状态 = 最新非空段收束态
  * （未收束 = 'running'、收束 = 'settled'，不另设推导）。聚合区间取非空段首尾——
  * 全部为空段（极端形态）时回落全部段首尾、turnCount = 0。
  */
@@ -425,7 +425,7 @@ export interface WorkflowCallDerivedView { // oe-exempt:20261002:framework:workf
   status: WorkflowCallDerivedStatus
   /**
    * run 已停止（status !== 'running'：interrupted 暂停态或 terminal 终局）且该 call
-   * 在途（无 settled 帧）→ true。消费方按此叠加停止着色、不显示 running 蓝脉冲；
+   * 在途（无 settled 事件）→ true。消费方按此叠加停止着色、不显示 running 蓝脉冲；
    * 着色映射随 run 终局 outcome（cancelled → 取消色、failed/time_limited → 失败色系）。
    *
    * 「在途」= 已派发未收束（派生视图 running）；pending（零派发）不属在途——其终局后
@@ -437,15 +437,15 @@ export interface WorkflowCallDerivedView { // oe-exempt:20261002:framework:workf
 /**
  * D9 call 级派生：retrying = 该 call 存在 agent-retrying 事件且尚无终局 settled。
  * 判定数据源 = U3 派生视图透出的 per-call attempts 计数（fold 行语义：失败尝试累计，
- * 无重试 undefined——fold attempts 仅由 agent-retrying 帧写入，attempts !== undefined
- * ⟺ 已落 retrying 帧；值 = 帧载荷 attempt，首败 = 1）。attempts 有值 ∧ 派生视图 running
- * 与「存在 retrying 帧 ∧ 无 settled」逐字等价（终局帧落盘时派生视图 status 已翻
- * done/failed，终局态优先；首败重试窗口——retrying 帧已落、settled 未落、派生视图
+ * 无重试 undefined——fold attempts 仅由 agent-retrying 事件写入，attempts !== undefined
+ * ⟺ 已落 retrying 事件；值 = 事件载荷 attempt，首败 = 1）。attempts 有值 ∧ 派生视图 running
+ * 与「存在 retrying 事件 ∧ 无 settled」逐字等价（终局事件落盘时派生视图 status 已翻
+ * done/failed，终局态优先；首败重试窗口——retrying 事件已落、settled 未落、派生视图
  * running、attempts = 1——由此判据覆盖，这是 (attempts ?? 1) >= 2 下界判据系统性
  * 漏掉的窗口）。注意不得用 (attempts ?? 1) >= 1——会把无重试 running 误判 retrying。
  * 重试窗口内 retrying 态随重试边沿信号触发的重新拉取到达（U3 diff 维度），非仅事后可见。
- * attempts 为全历史累计（fold 不分代际——agent-started 重派帧只推进进度边沿不清
- * 计数）：resume 重派同 taskIndex 后新代际正常执行期间，旧代际 retrying 帧仍使
+ * attempts 为全历史累计（fold 不分代际——agent-started 重派事件只推进进度边沿不清
+ * 计数）：resume 重派同 taskIndex 后新代际正常执行期间，旧代际 retrying 事件仍使
  * attempts 有值 → 该窗口显示 retrying 属预期（设计 D9 判据不限定代际，历史重试
  * 提示语义，非新代际异常）。
  */

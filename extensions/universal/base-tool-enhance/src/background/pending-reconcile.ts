@@ -43,8 +43,8 @@
  * pi 侧机制实锚登记 pi-semantics PS-97：dist/core/session-manager.js :815-820
  * _appendEntry / :794-814 _persist）。
  * 投递契约 rejected = 拒收未受理、幂等键未登记（delivery-port types「条目可重试」），
- * 幽灵内存态曾把该 taskId 误判「受理已发生」→ 三重判据 journaled 位误真 → 补投
- * 结构性静默失效。磁盘事实使 journaled/delivered 语义 = 「JSONL 实际含该键条目」，
+ * 幽灵内存态曾把该 taskId 误判「受理已发生」→ 三重判据 deliveryLogged 位误真 → 补投
+ * 结构性静默失效。磁盘事实使 deliveryLogged/delivered 语义 = 「JSONL 实际含该键条目」，
  * 与受理落盘契约一物一名；sessionFile 缺席（no-persist 形态，磁盘事实结构性不存在）
  * 退化内存 entries（该形态无 persist 失败，内存账即完整事实）+ warn 留痕。
  *
@@ -80,7 +80,7 @@ import {
 	mapReasonToStatus,
 } from "@zhushanwen/extension-protocol";
 import { isPidAlive } from "@zhushanwen/extension-protocol/background-task";
-import { collectJournaledDeliveryIds, getDeliveryPort, isReconcileNotifyCandidate, readSessionFileEntries, type ReconcileNotifyFacts } from "@zhushanwen/pi-delivery-port";
+import { collectDeliveryLoggedIds, getDeliveryPort, isReconcileNotifyCandidate, readSessionFileEntries, type ReconcileNotifyFacts } from "@zhushanwen/pi-delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
@@ -246,7 +246,7 @@ function settledPendingReason(
 }
 
 // readSessionFileEntries 已收编 @zhushanwen/pi-delivery-port 单源
-// （session-journal-read.ts，barrel import）——原 bash 域物理副本随判据链收编
+// （delivery-log-read.ts，barrel import）——原 bash 域物理副本随判据链收编
 // 退役；容错口径（ENOENT 常态空 / 读错误 warn + [] / 脏行单行跳过）与退化语义
 // 登记见该函数头注与文件头「判据事实源磁盘化」段（PS-97）。
 
@@ -296,14 +296,14 @@ function deliverReapNotifications(
 		? readSessionFileEntries(sessionFile)
 		: entries;
 	if (sessionFile === undefined) {
-		logger.warn("reap-notify journal facts fell back to in-memory entries: session file unavailable (no-persist session?); ghost in-memory entries would misjudge journaled/delivered facts", {
+		logger.warn("reap-notify delivery log facts fell back to in-memory entries: session file unavailable (no-persist session?); ghost in-memory entries would misjudge deliveryLogged/delivered facts", {
 			detail: { sessionId },
 		});
 	}
 	const delivered = collectDeliveredTaskIds(factEntries);
-	const journaled = collectJournaledDeliveryIds(factEntries);
+	const deliveryLogged = collectDeliveryLoggedIds(factEntries);
 	for (const entry of candidates) {
-		if (!isReapNotifyCandidate(entry, delivered, journaled)) continue;
+		if (!isReapNotifyCandidate(entry, delivered, deliveryLogged)) continue;
 		const receipt = deliver(
 			buildReapNotifyEnvelope(entry),
 			// collectKey 债权申报（result-collect 域，现行登记处 = ADR-0146）：两类补投
@@ -357,7 +357,7 @@ type ReapNotifyEnvelope = Parameters<ReconcileDeliver>[0];
  * 判据单一导出（RL12 行为锁：三个边沿入口对同一事实状态产出同一判定——判据本体
  * = @zhushanwen/pi-delivery-port reconcile-judgement.isReconcileNotifyCandidate
  * 骨架，本函数是 bash 域
- * registry 事实映射；delivered/journaled 缺省 = 空（只查 registry 侧事实），即
+ * registry 事实映射；delivered/deliveryLogged 缺省 = 空（只查 registry 侧事实），即
  * deliverReapNotifications ① 的预检短路形态，不另立第二套真值）。
  *
  * 成因排除位（检查点登记的表达形态 = 成因排除位，非痕迹判据覆盖）：killed 的
@@ -369,22 +369,22 @@ type ReapNotifyEnvelope = Parameters<ReconcileDeliver>[0];
 export function isReapNotifyCandidate(
 	entry: RegistryEntry,
 	delivered: ReadonlySet<string> = EMPTY_ID_SET,
-	journaled: ReadonlySet<string> = EMPTY_ID_SET,
+	deliveryLogged: ReadonlySet<string> = EMPTY_ID_SET,
 ): boolean {
-	return isReconcileNotifyCandidate(registryFacts(entry, delivered, journaled));
+	return isReconcileNotifyCandidate(registryFacts(entry, delivered, deliveryLogged));
 }
 
 /** bash 域 registry 条目 → 判据骨架事实映射（预检短路与终判共用同一映射）。 */
 function registryFacts(
 	entry: RegistryEntry,
 	delivered: ReadonlySet<string>,
-	journaled: ReadonlySet<string>,
+	deliveryLogged: ReadonlySet<string>,
 ): ReconcileNotifyFacts {
 	return {
 		isTerminal: isTerminalState(entry.state),
 		excludedByOrigin: entry.reason === "killed",
 		delivered: delivered.has(entry.taskId),
-		journaled: journaled.has(entry.taskId),
+		deliveryLogged: deliveryLogged.has(entry.taskId),
 	};
 }
 

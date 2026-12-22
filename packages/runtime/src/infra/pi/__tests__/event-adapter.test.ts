@@ -1,11 +1,11 @@
-import { setJournalReportSink } from '../../../services/session/journal-report-router.js';
+import { setLogReportSink } from '../../../services/session/log-report-router.js';
 import { EventAdapter, translate, type PiEventClient } from '../event-adapter.js';
 import { stripAnsi } from '../normalize-tool-result.js';
 import { PiAgentEndEvent, PiAgentSettledEvent, PiEntryAppendedEvent, PiHistoryMessage, PiMessageEndEvent, PiMessageUpdateEvent, PiSessionBranchSummaryEntry, PiSessionCompactionEntry, PiSessionCustomEntry, PiSessionCustomMessageEntry, PiSessionLabelEntry, PiSessionMessageEntry, PiTurnStartEvent, type PiEvent, type PiExtensionUiRequestEvent, type PiSessionEntry } from '../pi-protocol.js';
 import { applyEntryEndTimes, computeActivePathEntries, mapSessionEntries } from '../session-entry-mapper.js';
 import { expectCompleteMessage } from './event-adapter-test-helpers';
 import type { Message } from '@taiji/shared';
-import { JOURNAL_REPORT_ACK, SUBAGENT_JOURNAL_MARKER, type SubagentJournalReport } from '@zhushanwen/extension-protocol';
+import { LOG_REPORT_ACK, SUBAGENT_LOG_MARKER, type SubagentLogReport } from '@zhushanwen/extension-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
@@ -41,19 +41,19 @@ function soleMessage(events: ReturnType<typeof translate>) {
 }
 
 
-// ════════════════ 来源: event-adapter-journal-marker.test.ts ════════════════
+// ════════════════ 来源: event-adapter-run-log-marker.test.ts ════════════════
 // ---- 原文件头注释 ----
-// EventAdapter SUBAGENT_JOURNAL_MARKER 旁路测试（event-push-channel）。
+// EventAdapter SUBAGENT_LOG_MARKER 旁路测试（event-push-channel）。
 // 覆盖（照 plan-review marker 测试形态，全部 mock 零真实 pi）：
 // - translate 检查分支：marker 帧恒零产出（不进任何前端广播——第二道防线）；
-// - attach 旁路：合法报告 → journal-report-router 送达 sink（连接归属 sessionId）
-// → 应用成功回 JOURNAL_REPORT_ACK（生效回执 D7）；
+// - attach 旁路：合法报告 → log-report-router 送达 sink（连接归属 sessionId）
+// → 应用成功回 LOG_REPORT_ACK（生效回执 D7）；
 // - 路由无消费方（sink 拒绝 / 未注册）→ 帧消费但不 ack（写侧按 D5 失败折叠）；
 // - 坏载荷（非 JSON / 形状非法 / sessionId 缺席）→ 帧消费但不 ack，不抛不进翻译；
 // - 旁路永不干扰事件流：marker 帧后的普通事件照常 interpret。
 // /
 
-const SID_JOURNAL = 'sess-journal-1'
+const SID_RUN_LOG = 'sess-run-log-1'
 
 
 function selectEvent(overrides: Partial<PiExtensionUiRequestEvent> = {}): PiExtensionUiRequestEvent {
@@ -61,17 +61,17 @@ function selectEvent(overrides: Partial<PiExtensionUiRequestEvent> = {}): PiExte
 }
 
 
-function reportFrame(report: SubagentJournalReport, id = 'req-1'): PiExtensionUiRequestEvent {
-  return selectEvent({ title: SUBAGENT_JOURNAL_MARKER, id, options: [JSON.stringify(report)] })
+function reportFrame(report: SubagentLogReport, id = 'req-1'): PiExtensionUiRequestEvent {
+  return selectEvent({ title: SUBAGENT_LOG_MARKER, id, options: [JSON.stringify(report)] })
 }
 
 
-function validReport(): SubagentJournalReport {
+function validReport(): SubagentLogReport {
   return {
     domain: 'run',
     fileKey: 'wf-1',
     events: [{ type: 'run-created', ts: 1000, seq: 1 }],
-    sessionId: SID_JOURNAL,
+    sessionId: SID_RUN_LOG,
     emittedAt: 42,
   }
 }
@@ -79,9 +79,9 @@ function validReport(): SubagentJournalReport {
 
 /** 可控 sink（记录路由调用，应答由用例裁决）。 */
 function makeSink(result = true) {
-  const calls: Array<{ sessionId: string; report: SubagentJournalReport }> = []
-  setJournalReportSink({
-    applyJournalReport: (sessionId, report) => {
+  const calls: Array<{ sessionId: string; report: SubagentLogReport }> = []
+  setLogReportSink({
+    applyLogReport: (sessionId, report) => {
       calls.push({ sessionId, report })
       return result
     },
@@ -103,7 +103,7 @@ function makeAdapter() {
       responses.push({ id, response })
     },
   }
-  const adapter = new EventAdapter(SID_JOURNAL, interpret)
+  const adapter = new EventAdapter(SID_RUN_LOG, interpret)
   adapter.attach(client)
   const emit = (event: unknown): void => (client as unknown as { listener: (e: unknown) => void }).listener(event)
   return { adapter, interpret, responses, emit }
@@ -395,13 +395,13 @@ describe('EventAdapter delta contentIndex 透传（wave:perf-w07 微项 1）', (
   // 对任意纯函数恒真，不锁任何 delta 特有行为；纯函数性由全文件 toEqual 精确断言隐式承担。
 })
 afterEach(() => {
-  setJournalReportSink(null)
+  setLogReportSink(null)
 })
 describe('translate 检查分支（marker 帧恒零产出）', () => {
-  it('journal marker 帧零产出（不进任何前端广播）', () => {
+  it('运行日志 marker 帧零产出（不进任何前端广播）', () => {
     const events = translate(
-      selectEvent({ title: SUBAGENT_JOURNAL_MARKER, options: [JSON.stringify(validReport())] }) as unknown as Parameters<typeof translate>[0],
-      SID_JOURNAL,
+      selectEvent({ title: SUBAGENT_LOG_MARKER, options: [JSON.stringify(validReport())] }) as unknown as Parameters<typeof translate>[0],
+      SID_RUN_LOG,
     )
     expect(events).toHaveLength(0)
   })
@@ -415,17 +415,17 @@ describe('零翻译事件仍触发 interpret', () => {
   })
 })
 describe('attach 旁路（路由 + 生效回执）', () => {
-  it('合法报告 → sink 以连接 sessionId 路由 → 回 JOURNAL_REPORT_ACK（D7 生效回执）', () => {
+  it('合法报告 → sink 以连接 sessionId 路由 → 回 LOG_REPORT_ACK（D7 生效回执）', () => {
     const calls = makeSink(true)
     const { interpret, responses, emit } = makeAdapter()
 
     emit(reportFrame(validReport()))
 
     expect(calls).toHaveLength(1)
-    expect(calls[0]!.sessionId).toBe(SID_JOURNAL)
+    expect(calls[0]!.sessionId).toBe(SID_RUN_LOG)
     expect(calls[0]!.report.domain).toBe('run')
     expect(calls[0]!.report.fileKey).toBe('wf-1')
-    expect(responses).toEqual([{ id: 'req-1', response: JOURNAL_REPORT_ACK }])
+    expect(responses).toEqual([{ id: 'req-1', response: LOG_REPORT_ACK }])
     expect(interpret).not.toHaveBeenCalled() // marker 帧不进翻译/编排
   })
 
@@ -438,7 +438,7 @@ describe('attach 旁路（路由 + 生效回执）', () => {
   })
 
   it('sink 未注册 → 帧消费但不 ack、不抛', () => {
-    setJournalReportSink(null)
+    setLogReportSink(null)
     const { responses, emit, interpret } = makeAdapter()
 
     expect(() => emit(reportFrame(validReport()))).not.toThrow()
@@ -451,7 +451,7 @@ describe('坏载荷防御（不抛不 ack 不进翻译）', () => {
     makeSink(true)
     const { responses, emit } = makeAdapter()
 
-    emit(selectEvent({ title: SUBAGENT_JOURNAL_MARKER, options: ['not-json'] }))
+    emit(selectEvent({ title: SUBAGENT_LOG_MARKER, options: ['not-json'] }))
     expect(responses).toHaveLength(0)
   })
 
@@ -459,8 +459,8 @@ describe('坏载荷防御（不抛不 ack 不进翻译）', () => {
     makeSink(true)
     const { responses, emit } = makeAdapter()
 
-    emit(selectEvent({ title: SUBAGENT_JOURNAL_MARKER, options: [JSON.stringify({ domain: 'bogus', fileKey: 'x', events: [], emittedAt: 1 })] }))
-    emit(selectEvent({ title: SUBAGENT_JOURNAL_MARKER, options: [JSON.stringify({ domain: 'run', fileKey: 'wf-1', emittedAt: 1 })] }))
+    emit(selectEvent({ title: SUBAGENT_LOG_MARKER, options: [JSON.stringify({ domain: 'bogus', fileKey: 'x', events: [], emittedAt: 1 })] }))
+    emit(selectEvent({ title: SUBAGENT_LOG_MARKER, options: [JSON.stringify({ domain: 'run', fileKey: 'wf-1', emittedAt: 1 })] }))
     expect(responses).toHaveLength(0)
   })
 
@@ -784,7 +784,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
     ])
   })
 
-  it('trace 路径独立于 main 路径：entry_appended 非 record customType 时 main 产出失效事件，trace-trigger 仍追加在后', () => {
+  it('trace 路径独立于 main 路径：entry_appended 非子代理 customType 时 main 产出失效事件，trace-trigger 仍追加在后', () => {
     // 放宽（D5「失效转发的三段链路」①）：任何 custom entry 均产出失效信号，
     // 「避免无关 entry 触发拉取」由派发层订阅者存在性守住（原三字面量过滤删除）。
     // 组合语义不变：main 路径产失效事件不拖累 trace 路径——trace 视图仍需感知
@@ -799,7 +799,7 @@ describe('withTraceTrigger 组合注册不互相覆盖（session-trace A33 回�
     ])
   })
 
-  it('放宽：非 record customType（如 pi-scheduler:task）产出失效事件且 customType 正确透传', () => {
+  it('放宽：非子代理 customType（如 pi-scheduler:task）产出失效事件且 customType 正确透传', () => {
     const events = translate(
       { type: 'entry_appended', entry: { type: 'custom', customType: 'pi-scheduler:task' } } as unknown as PiEntryAppendedEvent,
       SID_TRACE,

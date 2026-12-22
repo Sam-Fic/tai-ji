@@ -121,7 +121,7 @@ export function launchSpec(overrides: Record<string, unknown> = {}): Record<stri
     args: [],
     cwd: tmpdir(),
     envPrefixes: [],
-    rootSessionId: 'sess-root-1',
+    mainSessionId: 'sess-root-1',
     ...overrides,
   }
 }
@@ -194,7 +194,7 @@ export class TestAgent {
   }
 
   /**
-   * engine_open（launch 权威形态：engineId/rootSessionId/... 在 launch 内）+ 等待
+   * engine_open（launch 权威形态：engineId/mainSessionId/... 在 launch 内）+ 等待
    * engine_opened / engine_open_failed。
    */
   async open(

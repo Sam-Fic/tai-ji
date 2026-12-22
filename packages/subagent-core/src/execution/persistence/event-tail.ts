@@ -1,20 +1,20 @@
 // src/execution/persistence/event-tail.ts
 //
-// [W1 D6 → event-push-channel W-P3] journal tail 读取原语（域无关层，run / record
+// [W1 D6 → event-push-channel W-P3] 运行日志 tail 读取原语（域无关层，run / 子代理
 // 两域共用）。
 //
-// 定位（event-push-channel 退役后）：journal 实时性的载体 = 写入方（subagent-core）
+// 定位（event-push-channel 退役后）：运行日志实时性的载体 = 写入方（subagent-core）
 // 落盘提交点经 select marker 通道推送（消费方按 seq 水位判缺口）；本模块只保留
 // 「补读与恢复读」的两个读原语——
 // 1. offset 续读（readEventTail）：per-file 字节偏移，只推进到完整行边界——
 //    runtime 派生视图的缺口补读与冷读入口（events-projection readFromOffset）；
 // 2. 幂等全量重读：文件变短（截断/重建）→ 偏移归零重读——重复行的去重归域
-//    fold（record 域 seq 单调检查构造性保证；run 域 seq 由 W1 补齐）。
+//    fold（子代理域 seq 单调检查构造性保证；run 域 seq 由 W1 补齐）。
 //
 // [event-push-channel W-P3 退役登记] watch 族三原语（目录级 fs.watch / 30s 周期复查
 // 兜底 / 5s 失败重挂 + 200ms 合并）已整体删除——ADR-0122「活状态走订阅推送，存储只
 // 做恢复源；禁止用监视存储模拟实时」的清拆对象。头注原声明的「extension 与 runtime
-// 各自 tail 同一批 journal 文件」拓扑前提自 W1 起即已漂移（extension 侧全部是按需
+// 各自 tail 同一批运行日志文件」拓扑前提自 W1 起即已漂移（extension 侧全部是按需
 // 全量读，无任何 tail/watch），随退役一并清理。
 //
 // tail 契约的部分行与坏行语义（D6）：
@@ -23,10 +23,10 @@
 // - 坏行 = 跳过该行并计数（skippedLines），不炸读取、不卡游标——增量读不能
 //   沿用全量 scan 的「保守停在最近一致态」（停会永久卡住增量游标）。
 //
-// 层归属：本模块零领域依赖（不 import run-events / record-events）——行解析器
-// 经 parseLine 注入（record 域 = parseRecordEventFileLine；run 域 =
+// 层归属：本模块零领域依赖（不 import run-events / subagent-events）——行解析器
+// 经 parseLine 注入（子代理域 = parseSubagentEventFileLine；run 域 =
 // parseWorkflowRunEventFileLine，runtime 侧单源）；头行判定经 isHeader 注入
-// （record 域 = isRecordEventHeaderLine；命中静默跳过不计坏行，与
+// （子代理域 = isSubagentEventHeaderLine；命中静默跳过不计坏行，与
 // JsonlEventStream.scanFile 的 strategy.isHeader 同构）。日志策略同构注入
 // （调用方按 skippedLines 自持），判定与策略分离。
 
@@ -59,7 +59,7 @@ export function splitCompleteLines(buffer: string): { lines: string[]; remainder
 export type EventLineParser<T> = (line: string) => T | undefined;
 
 /** 单次续读结果。 */
-export interface EventTailChunk<T> { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface EventTailChunk<T> { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   /** 本次新读出的完整事件行（写入序）。 */
   events: T[];
   /** 下次续读起点（字节偏移；只落在完整行边界——不完整尾行不计入）。 */
@@ -99,9 +99,9 @@ export function readEventTail<T>(
    */
   isHeader?: (line: string) => boolean,
 ): EventTailChunk<T> {
-  // 读前常规文件前置（与 journal-store 存储读面同一原语 openRegularFileSync：
+  // 读前常规文件前置（与 run-log-store 存储读面同一原语 openRegularFileSync：
   // O_NONBLOCK open + 同 fd fstat，TOCTOU/挂死面分析见 shared/regular-file.ts 头注）。
-  // 已记偏移后 journal 被替换为 FIFO 的形态（offset>0 ∧ size=0 → 走 truncated 全量
+  // 已记偏移后运行日志被替换为 FIFO 的形态（offset>0 ∧ size=0 → 走 truncated 全量
   // 重读臂）正是 readFileSync 永久阻塞的挂死入口；ADR-0190 无看门狗，必须前置挡住。
   let fd: number;
   let size: number;

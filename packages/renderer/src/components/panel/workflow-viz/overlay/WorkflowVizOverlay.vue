@@ -1,6 +1,7 @@
 <!--
-  WorkflowVizOverlay —— overlay 工作区壳（overlay 重构：两层 tab 信息架构 L1/L2，
-  demo-v2.html 骨架对齐：.bar1 54px 三段分段 + 右侧唯一关闭钮、.bar2 48px 二级 tab）。
+  WorkflowVizOverlay —— overlay 工作区壳（两层 tab 信息架构 L1/L2；overlay-drawer 方案 C：
+  L1 栏 44px = --panel-head-h 三段分段（SegmentedControl md）+ 右侧唯一关闭钮 28px、
+  L2 条 44px（ItabStrip md，--itab-strip-h）二级 tab；与抽屉共享同一组布局 token 与选中态基准）。
 
   props 契约（api.md「消费者替代落点」节）：仅 { open, sessionId }——L1/L2 tab、激活
   run、激活画布全部内部读 core workspace 单一权威（getWorkspaceState，写入只经 core
@@ -47,95 +48,71 @@
       data-find-surface="overlay"
       @click.stop
     >
-      <!-- L1 一级 tab 条（demo-v2 .bar1 54px）：三段分段控件 + 右侧唯一关闭钮 -->
-      <div class="ov-bar1 flex h-[54px] flex-none items-center justify-between gap-3 pl-4 pr-3" data-testid="overlay-l1-bar">
-        <nav
-          class="ov-seg flex items-center gap-[3px] rounded-[10px] bg-bg-input p-[3px]"
-          role="tablist"
-          :aria-label="t('panel.workflowViz.l1TablistAriaLabel')"
-          data-testid="overlay-l1-tablist"
-          @keydown="onL1Keydown"
+      <!-- L1 一级 tab 栏（方案 C 统一 44px = --panel-head-h）：SegmentedControl md 档三段分段
+           + 右侧唯一关闭钮 28px（--ctl-h-sm）；键盘/roving tabindex 由 SegmentedControl 桌面档内建 -->
+      <div class="flex h-[var(--panel-head-h)] flex-none items-center justify-between gap-3 px-[var(--panel-pad)]" data-testid="overlay-l1-bar">
+        <SegmentedControl
+          :model-value="l1"
+          :options="l1SegmentOptions"
+          :label="t('panel.workflowViz.l1TablistAriaLabel')"
+          size="md"
+          test-id="overlay-l1-tablist"
+          :option-attrs="l1OptionAttrs"
+          @update:model-value="onL1ModelChange"
         >
-          <Button
-            v-for="seg in l1Segments"
-            :id="`overlay-l1-${seg.l1}`"
-            :key="seg.l1"
-            type="button"
-            role="tab"
-            variant="ghost"
-            class="ov-seg-btn h-[36px] flex-none gap-[7px] rounded-[7px] px-4 text-[length:var(--text-sm)] font-medium text-neutral-mid hover:bg-transparent hover:text-neutral-fg"
-            :class="seg.l1 === l1 ? 'bg-surface-hover font-semibold text-neutral-fg hover:bg-surface-hover' : ''"
-            :aria-selected="seg.l1 === l1"
-            :aria-controls="`overlay-view-${seg.l1}`"
-            :tabindex="seg.l1 === l1 ? 0 : -1"
-            :data-testid="`overlay-l1-${seg.l1}`"
-            @click="onL1Click(seg.l1)"
-          >
-            <component :is="seg.icon" class="size-4 shrink-0" :class="seg.l1 === l1 ? 'text-accent' : ''" aria-hidden="true" />
-            {{ seg.label }}
-          </Button>
-        </nav>
-        <!-- 唯一关闭钮（L1 tab 兄弟独立可聚焦按钮；遮罩点击是第二通道） -->
+          <template #option="{ option }">
+            <span class="flex items-center gap-[7px] whitespace-nowrap">
+              <component
+                :is="segmentIconOf(option.value)"
+                class="size-4 shrink-0"
+                :class="option.value === l1 ? 'text-accent' : ''"
+                aria-hidden="true"
+              />
+              {{ option.label }}
+            </span>
+          </template>
+        </SegmentedControl>
+        <!-- 唯一关闭钮（L1 tab 兄弟独立可聚焦按钮；遮罩点击是第二通道）：28×28 = --ctl-h-sm
+             （方案 C 统一关闭钮规格，与抽屉 drawer-close 同档；旧 34px 退役） -->
         <Button
           variant="ghost"
           size="icon"
-          class="size-[34px] flex-none rounded-lg text-neutral-mid hover:text-neutral-fg"
+          class="size-[var(--ctl-h-sm)] flex-none rounded-sm text-neutral-mid hover:text-neutral-fg"
           :aria-label="t('panel.workflowViz.overlayClose')"
           :title="t('panel.workflowViz.overlayClose')"
           data-testid="overlay-close"
           @click="emit('close')"
         >
-          <X class="size-[18px]" aria-hidden="true" />
+          <X class="size-3" stroke-width="1.8" aria-hidden="true" />
         </Button>
       </div>
 
-      <!-- L2 二级 tab 条（demo-v2 .bar2 48px；高度用 px 直写——html 根字号为 --text-base
-           14px，rem 档位（h-12 = 3rem）实际渲染 42px，与 demo 基准漂移）：固定列表 tab +
-           可关闭实例/详情 tab；溢出横向滚动（滚动条隐藏类在 scoped），激活 tab 滚入视野 -->
-      <div class="flex h-[48px] flex-none items-center gap-3 border-b border-hairline pl-4 pr-3" data-testid="overlay-l2-bar">
-        <nav
-          ref="l2NavRef"
-          class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          role="tablist"
-          :aria-label="t('panel.workflowViz.l2TablistAriaLabel')"
-          data-testid="overlay-l2-tablist"
-          @keydown="onL2Keydown"
-        >
-          <div
-            v-for="tab in l2Tabs"
-            :id="`overlay-l2-tab-${tab.key}`"
-            :key="tab.key"
-            role="tab"
-            class="flex h-[32px] max-w-[260px] flex-none cursor-pointer items-center gap-[2px] rounded border border-transparent text-[length:var(--text-sm)] text-neutral-mid transition-[background-color,color,border-color] duration-[var(--duration-fast)] hover:bg-surface-hover hover:text-neutral-fg"
-            :class="tab.key === activeL2Key ? 'border-[color:var(--border-strong)] bg-surface-hover text-neutral-fg' : ''"
-            :aria-selected="tab.key === activeL2Key"
-            :aria-controls="`overlay-view-${l1}`"
-            :tabindex="tab.key === activeL2Key ? 0 : -1"
-            :data-testid="`overlay-l2-tab-${tab.key}`"
-            :title="tab.title"
-            @click="onL2Click(tab)"
-          >
-            <span class="ov-l2-main flex h-full min-w-0 items-center gap-[7px] pl-[11px]" :class="tab.closable ? 'pr-1' : 'pr-[11px]'">
-              <span v-if="tab.dotClass" class="size-1.5 flex-none rounded-full" :class="tab.dotClass" data-testid="overlay-l2-tab-dot" />
-              <span class="block min-w-0 max-w-[200px] truncate whitespace-nowrap" :class="tab.key === activeL2Key ? 'font-semibold' : ''">{{ tab.title }}</span>
-            </span>
-            <!-- 关闭钮：tab 内独立可聚焦按钮（外层 tab 为 div role=tab——避免 button 嵌套
-                 禁令；固定列表 tab 不渲染）。canvas 关闭走 renderer 包装（closedByUser
-                 打标），run 走 core closeTab -->
-            <Button
-              v-if="tab.closable"
-              variant="ghost"
-              size="icon"
-              class="ov-l2-close mr-1 size-6 flex-none rounded-[5px] text-neutral-mid hover:bg-danger-soft hover:text-danger"
-              :aria-label="t('panel.workflowViz.tabClose', { title: tab.title })"
-              :data-testid="`overlay-l2-tab-close-${tab.key}`"
-              @click.stop="closeL2Tab(tab)"
-            >
-              <X class="size-3" aria-hidden="true" />
-            </Button>
-          </div>
-        </nav>
-      </div>
+      <!-- L2 二级 tab 条（方案 C：ItabStrip md 密度统一承接——条 44 = --itab-strip-h /
+           项 30 = --itab-h / mono 12px / 圆角 6px / 选中 surface-hover + border-border；
+           旧 48px sans 13px 自建条退役）：固定列表 tab（不可关闭）+ 可关闭实例/详情 tab；
+           键盘激活/横滚/激活滚入视野由 ItabStrip 与本壳 watch 承担 -->
+      <ItabStrip
+        strip-test-id="overlay-l2-bar"
+        list-test-id="overlay-l2-tablist"
+        :items="l2ItabItems"
+        :active-key="activeL2Key"
+        :tablist-label="t('panel.workflowViz.l2TablistAriaLabel')"
+        :close-test-id="(item) => `overlay-l2-tab-close-${item.key}`"
+        :close-title="(item) => t('panel.workflowViz.tabClose', { title: item.title ?? '' })"
+        :item-attrs="l2ItemAttrs"
+        @select="onL2Select"
+        @close="onL2Close"
+      >
+        <template #default="{ item }">
+          <StatusDot
+            v-if="item.dotTone"
+            :tone="(item.dotTone as DotTone)"
+            size="sm"
+            data-testid="overlay-l2-tab-dot"
+          />
+          <span class="block min-w-0 max-w-[200px] truncate whitespace-nowrap" :class="item.key === activeL2Key ? 'font-semibold' : ''">{{ item.title }}</span>
+        </template>
+      </ItabStrip>
 
       <!-- body：三视图容器（v-show 常驻 id 锚 → L1 tab aria-controls 不悬空；内容 v-if
            按 L1 挂载/卸载——切走即卸载对话订阅与展示 tick，资源门控构造性成立） -->
@@ -214,6 +191,8 @@ import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
 import type { LucideIcon } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { SegmentedControl, StatusDot } from '@taiji/ui'
+import ItabStrip from '@/components/panel/shared/ItabStrip.vue'
 import FindBar from '@/components/find/FindBar.vue'
 import WorkflowInstancePage from './run/WorkflowInstancePage.vue'
 import WorkflowListPage from './pages/WorkflowListPage.vue'
@@ -240,6 +219,7 @@ import { contributionIconComponent } from '@taiji/ui'
 import { HOST_PLUGIN_ID } from '@taiji/core/extension-host'
 import type { OverlayWorkspaceL1 } from '@taiji/core/domain/overlay'
 import { closeCanvasTab as closeCanvasTabRenderer } from '@/composables/use-canvas-sync'
+import { runDotTone, type DotTone } from '@/lib/status-tone'
 import { useWorkflowStore } from '@/stores/workflow'
 import { focusComposer, registerOverlayFocusTrapPanel } from '@/composables/features/app/key-orchestrator'
 
@@ -296,8 +276,24 @@ const l1Segments = computed<L1SegmentView[]>(() => {
   }).filter((seg): seg is L1SegmentView => seg !== null)
 })
 
-function onL1Click(target: OverlayWorkspaceL1): void {
-  switchL1(target)
+/** SegmentedControl md 档选项投影（value = OverlayWorkspaceL1；label = 段文案） */
+const l1SegmentOptions = computed(() => l1Segments.value.map((seg) => ({ value: seg.l1, label: seg.label })))
+
+function segmentIconOf(l1: string): LucideIcon | undefined {
+  return l1Segments.value.find((seg) => seg.l1 === l1)?.icon
+}
+
+/** 登记锚点透传：id / data-testid（overlay-l1-*）/ aria-controls（overlay-view-*） */
+function l1OptionAttrs(option: { value: string }): Record<string, string | undefined> {
+  return {
+    id: `overlay-l1-${option.value}`,
+    'data-testid': `overlay-l1-${option.value}`,
+    'aria-controls': `overlay-view-${option.value}`,
+  }
+}
+
+function onL1ModelChange(value: string): void {
+  switchL1(value as OverlayWorkspaceL1)
 }
 
 // ── run 记录（L2 run tab 标题消歧 / 状态点 / 过期清理的数据源）───────────────────
@@ -308,14 +304,6 @@ function recordOf(runId: string) {
   return records.value.find((r) => r.runId === runId) ?? null
 }
 
-/** run 状态点（L2 tab 前缀；pill 同源口径：running 强调色 / interrupted+其余中性 / 终态成败）。 */
-function runDotClass(status: string, outcome?: string): string {
-  if (status === 'running') return 'bg-accent'
-  if (outcome === 'done') return 'bg-success'
-  if (outcome === 'failed') return 'bg-danger'
-  return 'bg-neutral-dim opacity-50'
-}
-
 // ── L2 tab 视图模型（当前 L1 段的 tabs → 展示形状；标题消歧单源 resolveRunTabTitle）──
 
 interface L2TabView {
@@ -324,8 +312,8 @@ interface L2TabView {
   /** 固定列表 tab（不可关闭） */
   fixed: boolean
   closable: boolean
-  /** 状态点类（run tab；其余 undefined = 不渲染） */
-  dotClass?: string
+  /** 状态点 tone（run tab；其余 undefined = 不渲染；渲染 = StatusDot 桌面档） */
+  dotTone?: DotTone
   close?: () => void
 }
 
@@ -347,7 +335,7 @@ const l2Tabs = computed<L2TabView[]>(() => {
         title: record !== null ? resolveRunTabTitle(record, siblings) : shortId(raw.runId),
         fixed: false,
         closable: true,
-        dotClass: record !== null ? runDotClass(record.status, record.outcome) : runDotClass(''),
+        dotTone: runDotTone(record !== null ? record.status : '', record?.outcome),
         close: () => closeTab(raw.key),
       }
     }
@@ -364,14 +352,14 @@ const l2Tabs = computed<L2TabView[]>(() => {
   })
 })
 
-function onL2Click(tab: L2TabView): void {
-  switchL2(tab.key)
+function onL2Select(key: string): void {
+  switchL2(key)
 }
 
 /** 关闭编排：run 走 core closeTab（当前段内回退规则），canvas 走 renderer 包装
  *  （core closeCanvasTab 转移 + closedByUser 打标——core headless 不 import store）。 */
-function closeL2Tab(tab: L2TabView): void {
-  tab.close?.()
+function onL2Close(key: string): void {
+  l2Tabs.value.find((tab) => tab.key === key)?.close?.()
 }
 
 // ── run 过期清理（design F2：run 从 store 消失 → tab 移除并按关闭规则回退）────────
@@ -385,62 +373,39 @@ watch(records, (list) => {
   }
 })
 
-// ── 激活 L2 tab 滚入视野（溢出横向滚动容器；切 tab / 关闭回退 / 跨会话重建均生效）──
+// ── L2 ItabStrip 投影（ItabStripItem + 展示扩展字段：状态点 tone）；登记锚点（id /
+//    data-testid overlay-l2-tab-<key> / aria-controls overlay-view-*）经 itemAttrs 透传 ──
 
-const l2NavRef = ref<HTMLElement | null>(null)
+const l2ItabItems = computed(() =>
+  l2Tabs.value.map((tab) => ({ key: tab.key, title: tab.title, closable: tab.closable, dotTone: tab.dotTone })),
+)
+
+function l2ItemAttrs(item: { key: string }): Record<string, string | undefined> {
+  return {
+    id: `overlay-l2-tab-${item.key}`,
+    'data-testid': `overlay-l2-tab-${item.key}`,
+    'aria-controls': `overlay-view-${l1.value}`,
+  }
+}
+
+// ── 激活 L2 tab 滚入视野（ItabStrip 横滚容器；切 tab / 关闭回退 / 跨会话重建均生效）──
+
+const panelRef = ref<HTMLElement | null>(null)
+let wasOpen = false
 
 watch(activeL2Key, (key) => {
   void nextTick(() => {
-    l2NavRef.value
+    panelRef.value
       ?.querySelector(`[data-testid="overlay-l2-tab-${key}"]`)
       ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   })
 }, { immediate: true })
 
-// ── roving tabindex 键盘导航（L1/L2 tablist 共用骨架：方向键循环 / Home / End；
-//    焦点跟随激活位——aria-selected tab 持 tabindex=0 的模式推荐形态）──────────────
-
-function onTablistKeydown(
-  e: KeyboardEvent,
-  tabIds: readonly string[],
-  currentIndex: number,
-  activate: (index: number) => void,
-): void {
-  const count = tabIds.length
-  if (count === 0) return
-  let next: number | null = null
-  if (e.key === 'ArrowRight') next = (currentIndex + 1) % count
-  else if (e.key === 'ArrowLeft') next = (currentIndex + count - 1) % count
-  else if (e.key === 'Home') next = 0
-  else if (e.key === 'End') next = count - 1
-  if (next === null) return
-  e.preventDefault()
-  activate(next)
-  void nextTick(() => {
-    // roving：焦点移到新激活位（testid 属性选择器；键集为段名/tab 键，无选择器特殊字符冲突）
-    document.querySelector<HTMLElement>(`[data-testid="${tabIds[next]}"]`)?.focus()
-  })
-}
-
-function onL1Keydown(e: KeyboardEvent): void {
-  const order = l1Segments.value.map((seg) => seg.l1)
-  const testids = l1Segments.value.map((seg) => `overlay-l1-${seg.l1}`)
-  const index = Math.max(0, order.indexOf(l1.value))
-  onTablistKeydown(e, testids, index, (i) => switchL1(order[i]))
-}
-
-function onL2Keydown(e: KeyboardEvent): void {
-  const order = l2Tabs.value.map((tab) => tab.key)
-  const testids = l2Tabs.value.map((tab) => `overlay-l2-tab-${tab.key}`)
-  const idx = order.indexOf(activeL2Key.value)
-  onTablistKeydown(e, testids, idx === -1 ? 0 : idx, (i) => switchL2(order[i]))
-}
+// ── 键盘导航（方案 C 后归位）：L1 = SegmentedControl 桌面档内建（方向键循环 / Home/End /
+//    焦点跟随）；L2 = ItabStrip 内建（同骨架 + Enter/Space 激活）。本壳零自建键盘处理。──
 
 // ── 焦点陷阱注册 + 焦点契约（OverlayShell 同手法：open → 注册面板 + focus 面板；
 //    关闭 → 注销 + 焦点回 composer；Tab 事件本体归编排器浮层分支）────────────────
-
-const panelRef = ref<HTMLElement | null>(null)
-let wasOpen = false
 
 watch(() => props.open, (isOpen) => {
   if (isOpen) {

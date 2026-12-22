@@ -26,8 +26,8 @@ import { mount } from '@vue/test-utils'
 import QueueBubble from '@/components/panel/QueueBubble.vue'
 import type { QueueRow } from '@/composables/panel/useQueueRows'
 
-function row(clientUuid: string, preview: string, state: QueueRow['state'] = 'queued'): QueueRow {
-  return { clientUuid, preview, state }
+function row(messageId: string, preview: string, state: QueueRow['state'] = 'queued'): QueueRow {
+  return { messageId, preview, state }
 }
 
 function mountQB(rows: QueueRow[]) {

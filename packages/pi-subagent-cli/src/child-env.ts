@@ -26,33 +26,33 @@ export type { SpawnRunParams };
  * 但按「deny 终态之后显式写回」先例统一处理，防将来 deny 扩展时这些键被静默剥掉）。
  *
  * 值的来源分层（引擎只写它确实知道的；其余不写，读者各自回落）：
- *   - selfRecordId / agent / task：本次 run 参数（recordId / agentName / task 文本）；
- *   - rootSessionId：run 参数优先，回落引擎自身 env（嵌套链贯穿）；
+ *   - selfSubagentId / agent / task：本次 run 参数（subagentId / agent / task 文本）；
+ *   - mainSessionId：run 参数优先，回落引擎自身 env（嵌套链贯穿）；
  *   - rootCwd：引擎自身 env（真 ROOT 的 cwd，worktree 场景下≠子进程 cwd）优先，
  *     回落本次 spawn cwd；
  *   - depth：引擎自身 env 的层数 + 1（子进程 = 父进程 + 1）；
  *   - forkDepth：引擎自身 env 原值（root 侧一次设定，链上不变）；
- *   - parentRecordId：引擎自身 env 的 selfRecordId（嵌套时引擎自己也是某个 run 的
- *     子进程，那正是本次子进程的父 record id）；
+ *   - parentSubagentId：引擎自身 env 的 selfSubagentId（嵌套时引擎自己也是某个 run 的
+ *     子进程，那正是本次子进程的父子代理 id）；
  *   - mode：继承引擎自身 env（嵌套场景），缺席缺省 "background"（子代理 record 的
  *     常规形态；壳读者对非法值同款兜底）；
  *   - worktree：引擎自身 env 或本次 run 声明任一为真即写 "true"。
- *   - slug / startedAt：引擎无从得知（record 级字段，协议未携带）→ 不写；壳读者
- *     分别按「可选」与「Date.now()」回落。补齐它们需要把 record 身份挂上协议（登记见
+ *   - slug / startedAt：引擎无从得知（子代理级字段，协议未携带）→ 不写；壳读者
+ *     分别按「可选」与「Date.now()」回落。补齐它们需要把子代理身份挂上协议（登记见
  *     已归档设计档案 §2.7 遗留）。
  */
-/** 链路定位键写入（applyIdentityEnvToChildEnv 拆出）：root 链 / 深度 / 父 record。
+/** 链路定位键写入（applyIdentityEnvToChildEnv 拆出）：root 链 / 深度 / 父子代理。
  * 值源分层见主函数注释——run 参数优先、引擎自身 env 回落（嵌套链贯穿）。 */
 function applyLinkageIdentityKeys(
   childEnv: Record<string, string>,
-  params: Pick<SpawnRunParams, "recordId" | "cwd" | "sessionRootId">,
+  params: Pick<SpawnRunParams, "subagentId" | "cwd" | "mainSessionId">,
   parentEnv: NodeJS.ProcessEnv,
 ): void {
   const key = SUBAGENT_IDENTITY_ENV;
-  childEnv[key.selfRecordId] = params.recordId;
-  const rootSessionId = params.sessionRootId ?? parentEnv[key.rootSessionId];
-  if (rootSessionId !== undefined && rootSessionId !== "") {
-    childEnv[key.rootSessionId] = rootSessionId;
+  childEnv[key.selfSubagentId] = params.subagentId;
+  const mainSessionId = params.mainSessionId ?? parentEnv[key.mainSessionId];
+  if (mainSessionId !== undefined && mainSessionId !== "") {
+    childEnv[key.mainSessionId] = mainSessionId;
   }
   const rootCwd = parentEnv[key.rootCwd];
   childEnv[key.rootCwd] = rootCwd !== undefined && rootCwd !== "" ? rootCwd : params.cwd;
@@ -60,9 +60,9 @@ function applyLinkageIdentityKeys(
   childEnv[key.depth] = String((Number.isFinite(parentDepth) ? parentDepth : 0) + 1);
   const forkDepth = Number(parentEnv[key.forkDepth]);
   if (Number.isFinite(forkDepth) && forkDepth > 0) childEnv[key.forkDepth] = String(forkDepth);
-  const parentRecordId = parentEnv[key.selfRecordId];
-  if (parentRecordId !== undefined && parentRecordId !== "") {
-    childEnv[key.parentRecordId] = parentRecordId;
+  const parentSubagentId = parentEnv[key.selfSubagentId];
+  if (parentSubagentId !== undefined && parentSubagentId !== "") {
+    childEnv[key.parentSubagentId] = parentSubagentId;
   }
 }
 
@@ -88,34 +88,33 @@ export function truncateTaskForEnv(task: string): string {
 }
 
 /** 身份内容键写入（applyIdentityEnvToChildEnv 拆出）：agent/task 直写 + [D4]
- * 身份信封三键（slug/startedAt/mode）——信封优先（宿主派发权威值），缺席按既有
+ * 身份信封两键（slug/startedAt）——信封优先（宿主派发权威值），缺席按既有
  * 继承/缺省语义回落。 */
 function applyContentIdentityKeys(
   childEnv: Record<string, string>,
-  params: Pick<SpawnRunParams, "agentName" | "task"> & {
-    identity?: { slug?: string; startedAt?: number; mode?: string };
+  params: Pick<SpawnRunParams, "agent" | "task"> & {
+    identity?: { slug?: string; startedAt?: number };
   },
   parentEnv: NodeJS.ProcessEnv,
 ): void {
   const key = SUBAGENT_IDENTITY_ENV;
-  childEnv[key.agent] = params.agentName;
+  childEnv[key.agent] = params.agent;
   childEnv[key.task] = truncateTaskForEnv(params.task);
-  // [D4] record 身份信封优先（宿主派发的权威值）；缺席时按既有继承/缺省语义回落。
+  // [D4] 子代理身份信封优先（宿主派发的权威值）；缺席时按既有继承/缺省语义回落。
   const identity = params.identity;
   const slug = identity?.slug ?? parentEnv[key.slug];
   if (slug !== undefined && slug !== "") childEnv[key.slug] = slug;
   const startedAt = identity?.startedAt ?? Number(parentEnv[key.startedAt]);
   if (Number.isFinite(startedAt) && startedAt > 0) childEnv[key.startedAt] = String(startedAt);
-  const mode = identity?.mode ?? parentEnv[key.mode];
-  childEnv[key.mode] = mode !== undefined && mode !== "" ? mode : "background";
+  // [Batch B-4] mode（PI_SUBAGENT_MODE）随 ExecutionMode 退役停写；存量环境的旧键读者侧忽略。
 }
 
 export function applyIdentityEnvToChildEnv(
   childEnv: Record<string, string>,
-  params: Pick<SpawnRunParams, "recordId" | "agentName" | "task" | "cwd" | "sessionRootId"> & {
+  params: Pick<SpawnRunParams, "subagentId" | "agent" | "task" | "cwd" | "mainSessionId"> & {
     worktree?: boolean;
-    /** [D4] record 身份信封：在场时写 slug / startedAt / mode 三键（缺省不写）。 */
-    identity?: { slug?: string; startedAt?: number; mode?: string };
+    /** [D4] 子代理身份信封：在场时写 slug / startedAt 两键（缺省不写）。 */
+    identity?: { slug?: string; startedAt?: number };
   },
   parentEnv: NodeJS.ProcessEnv,
 ): void {

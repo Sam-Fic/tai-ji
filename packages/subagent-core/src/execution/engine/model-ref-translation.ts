@@ -8,7 +8,7 @@
 // ref（UI 跟随事实）。两层失败语义分立：
 //   - 显式层（task / frontmatter——作者/用户显式意图）：翻译失败 = 显式抛错
 //     （首败即停——引擎确实供不了该模型，错误自带恢复指引；由编排层既有错误包装
-//     承接，与 validateModel 同窗口、record 创建前）；
+//     承接，与 validateModel 同窗口、子代理创建前）；
 //   - 偏好层（engineDefaults——全局偏好非本任务意图）：翻译后不在引擎清单 → 跳过
 //     偏好层走引擎缺省 + warn（清单漂移〔如引擎侧条目退役、历史遗留值
 //     zai-coding-plan/*〕不炸派发，settings 页可重选）。
@@ -42,7 +42,7 @@ const listModelsFailedWarned = new Set<string>();
 /** 派发期模型来源（与 shared/core 同名词域——本层只消费不定义类型，避免三处漂移）。 */
 export type ResolvedEngineModelSource = "explicit" | "frontmatter" | "preference" | "default";
 
-/** 四层解析 + 翻译产物（engineModel 与来源标注成对返回——record 盖章双字段同源）。 */
+/** 四层解析 + 翻译产物（engineModel 与来源标注成对返回——子代理盖章双字段同源）。 */
 export interface ResolvedEngineModelResult {
   engineModel: string | undefined;
   source: ResolvedEngineModelSource;

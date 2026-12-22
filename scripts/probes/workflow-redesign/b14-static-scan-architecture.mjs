@@ -4,7 +4,7 @@
 // B14 静态扫描：真单文件持久化、闭包门禁与状态机单一化彻底（阴性约束，替代人工
 // 全仓核对）。扫描全仓确认已移除独立 <runId>.log 写路径、packages/subagent-core 对
 // proper-lockfile 的全部依赖、<runId>.json manifest 写点、主会话 workflow-record 与
-// workflow-state-link 写点、orphan-run-reap.json、agentcall: 虚拟 ID 通道、no-op
+// workflow-state-link 写点、orphan-run-reap.json、no-op
 // store.save()、settling/time_limited/DoneReason/agent-retrying 冗余词表及未接线
 // packages/shared/src/execution/*（含门禁配置同步清扫）；全仓仅存唯一
 // WORKFLOW_RUN_MACHINE 定义与唯一共享 reduce() 折叠实现；四个检查脚本全绿。
@@ -127,7 +127,7 @@ assertNoLiteral("B14-02 proper-lockfile import", [
 // 域限定：workflow run 域（workflow2 / subagent-workflow / shared）——B14 的
 // `<runId>.json` manifest 指 workflow/runs/ 目录内的旧 manifest 面（T1「稳态仅
 // 1 文件」）。execution/persistence 的 manifest-store `${runId}.json` 是 subagent
-// record 域的 record manifest（subagent-service 消费，保留面——另一域同名词）。
+// 子代理域的子代理 manifest（subagent-service 消费，保留面——另一域同名词）。
 {
   const manifestScope = scanFiles.filter(
     (p) =>
@@ -174,26 +174,6 @@ assertNoLiteral("B14-05 orphan-run-reap.json", [
   String.raw`\breapOrphanRuns\b`,
   String.raw`ORPHAN_REAP_REGISTRY_FILE`,
 ]);
-
-// ══════════════════════════════════════════════════════════════
-// 6. agentcall: 虚拟 ID 通道（白名单域：subagent-core + subagent-workflow +
-//    shared 的通道写点构造；renderer/core/ui 的兼容消费面属本枝禁触，不在扫描域）
-// ══════════════════════════════════════════════════════════════
-{
-  // 口径：通道「构造」清零（E23/A15 语义 = 全仓零活跃入口构造 agentcall:）——
-  // shared/virtual-session-id 的谓词定义与 barrel 出口是存量消费面的导入兼容
-  // （runtime vid 守卫测试消费），不是构造点。断言 = 白名单域内零构造调用字面
-  // （模板字面 `agentcall:` 前缀拼接）。
-  const scope = scanFiles.filter(
-    (p) =>
-      p.includes(join(repoRoot, "packages/subagent-core")) ||
-      p.includes(join(repoRoot, "extensions/universal/subagent-workflow")),
-  );
-  assertNoLiteral("B14-06 agentcall: 通道构造", [
-    String.raw`agentcall:`,
-    String.raw`makeAgentCallVirtualId`,
-  ], { scope });
-}
 
 // ══════════════════════════════════════════════════════════════
 // 7. no-op store.save()（旧 RunStore port 契约：写侧 no-op 派生视图保存）

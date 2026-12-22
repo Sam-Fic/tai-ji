@@ -52,7 +52,7 @@ export interface WorkflowBudget {
 export interface WorkflowStep {
   /** call 顺序索引 */
   index: number
-  /** NEW call.status / OLD 推测（有 sessionFile 或 content → 'done'，否则 'pending'）；journal 读侧另有 'cancelled'（I4：run.settled 终局原子收敛在途步骤，与共享 reduce() 同语义） */
+  /** NEW call.status / OLD 推测（有 sessionFile 或 content → 'done'，否则 'pending'）；运行日志读侧另有 'cancelled'（I4：run.settled 终局原子收敛在途步骤，与共享 reduce() 同语义） */
   status: 'pending' | 'running' | 'done' | 'cancelled'
   /** NEW call.opts.description */
   description?: string
@@ -273,9 +273,9 @@ export function renderWorkflowOverview(overview: WorkflowOverview): string {
   return lines.join('\n')
 }
 
-// ---- parseRunRecordStream（[D16③] record 事件流 → WorkflowOverview）----
+// ---- parseRunRecordStream（[D16③] 子代理事件流 → WorkflowOverview）----
 
-/** record 事件流逐行宽容解析后的最小行视图（type 判别 + 载荷按需读）。 */
+/** 子代理事件流逐行宽容解析后的最小行视图（type 判别 + 载荷按需读）。 */
 interface RecordStreamLine {
   type: unknown
   ts?: unknown
@@ -315,7 +315,7 @@ function parseRecordStreamLine(line: string): RecordStreamLine | undefined {
 }
 
 /**
- * record 事件流 → WorkflowOverview（[D16③] 概览链换源；[D2]/[D3]/[D4] 词表）：
+ * 子代理事件流 → WorkflowOverview（[D16③] 概览链换源；[D2]/[D3]/[D4] 词表）：
  * - run-created：workflowName + startedAt（ISO 换算）；
  * - agent-started：call 行骨架（agentName / phase / 首见生效）；
  * - agent-settled：call 终局（outcome/durationMs + result 全文的 sessionFile/
@@ -461,10 +461,10 @@ export function parseRunRecordStream(
   }
 }
 
-// ---- [B11④] parseWorkflow2JournalStream（workflow2 `<runId>.jsonl` → WorkflowOverview）----
+// ---- [B11④] parseWorkflow2RunLogStream（workflow2 `<runId>.jsonl` → WorkflowOverview）----
 
-/** journal 事件流折叠状态（parseWorkflow2JournalStream 逐事件累积，族处理函数共写）。 */
-interface JournalFoldState {
+/** 运行日志事件流折叠状态（parseWorkflow2RunLogStream 逐事件累积，族处理函数共写）。 */
+interface RunLogFoldState {
   workflowName?: string
   startedAt?: number
   interrupted: boolean
@@ -480,8 +480,8 @@ interface JournalFoldState {
   }>
 }
 
-/** 单行 journal → Record（空行 / 坏行 / 非对象形状一律 undefined）。 */
-function parseJournalLine(line: string): Record<string, unknown> | undefined {
+/** 单行运行日志 → 子代理（空行 / 坏行 / 非对象形状一律 undefined）。 */
+function parseRunLogLine(line: string): Record<string, unknown> | undefined {
   const trimmed = line.trim()
   if (trimmed === '') return undefined
   let parsed: unknown
@@ -494,12 +494,12 @@ function parseJournalLine(line: string): Record<string, unknown> | undefined {
   return parsed as Record<string, unknown>
 }
 
-function applyRunCreated(state: JournalFoldState, rec: Record<string, unknown>): void {
+function applyRunCreated(state: RunLogFoldState, rec: Record<string, unknown>): void {
   if (typeof rec.workflowName === 'string') state.workflowName = rec.workflowName
   if (typeof rec.ts === 'number') state.startedAt = rec.ts
 }
 
-function applyStepStarted(state: JournalFoldState, rec: Record<string, unknown>): void {
+function applyStepStarted(state: RunLogFoldState, rec: Record<string, unknown>): void {
   if (typeof rec.stepIndex !== 'number') return
   state.calls.set(rec.stepIndex, {
     status: 'running',
@@ -519,7 +519,7 @@ function settledSessionRefs(rec: Record<string, unknown>): { sessionId?: string;
   return { sessionId, sessionFile }
 }
 
-function applyStepSettled(state: JournalFoldState, rec: Record<string, unknown>): void {
+function applyStepSettled(state: RunLogFoldState, rec: Record<string, unknown>): void {
   if (typeof rec.stepIndex !== 'number') return
   const prev = state.calls.get(rec.stepIndex) ?? { status: 'running' as const }
   const { sessionId, sessionFile } = settledSessionRefs(rec)
@@ -538,13 +538,13 @@ function applyStepSettled(state: JournalFoldState, rec: Record<string, unknown>)
 }
 
 /** I4 终局原子收敛在途步骤（与共享 reduce() applyRunSettled 同语义）：零 running 残留。 */
-function cancelInFlightCalls(state: JournalFoldState): void {
+function cancelInFlightCalls(state: RunLogFoldState): void {
   for (const [idx, call] of state.calls) {
     if (call.status === 'running') state.calls.set(idx, { ...call, status: 'cancelled' })
   }
 }
 
-function applyRunSettled(state: JournalFoldState, rec: Record<string, unknown>): void {
+function applyRunSettled(state: RunLogFoldState, rec: Record<string, unknown>): void {
   state.settled = {
     ...(typeof rec.outcome === 'string' ? { outcome: rec.outcome } : {}),
     ...(typeof rec.error === 'string' ? { error: rec.error } : {}),
@@ -554,7 +554,7 @@ function applyRunSettled(state: JournalFoldState, rec: Record<string, unknown>):
 }
 
 /** 9 类事件词表分派：每族一个 apply 函数；未知事件宽容跳过。 */
-function applyJournalEvent(state: JournalFoldState, rec: Record<string, unknown>): void {
+function applyRunLogEvent(state: RunLogFoldState, rec: Record<string, unknown>): void {
   switch (rec.type) {
     case 'run.created':
       applyRunCreated(state, rec)
@@ -585,8 +585,8 @@ function applyJournalEvent(state: JournalFoldState, rec: Record<string, unknown>
 }
 
 /** 折叠状态 → WorkflowOverview（status 三态推导 + steps 投影）。 */
-function projectJournalOverview(
-  state: JournalFoldState,
+function projectRunLogOverview(
+  state: RunLogFoldState,
   runId: string,
   stateFile: string,
 ): WorkflowOverview {
@@ -620,13 +620,13 @@ function projectJournalOverview(
 }
 
 /**
- * workflow2 journal 流解析（9 类事件词表 → WorkflowOverview；与 renderWorkflowOverview
+ * workflow run log 流解析（9 类事件词表 → WorkflowOverview；与 renderWorkflowOverview
  * 同一渲染出口——step 的 call sessionId/sessionFile 是 LLM 跳 outline/detail 的入口，
  * sessionFile 取自 step.settled 帧信封两臂同形字段）。纯逻辑零 IO。
  *
  * 读侧定位（F11/E4 口径）：独立只读投影实现（扩展零跨包运行时耦合，不直引共享
  * reduce()），终态语义与 packages/subagent-core/src/workflow2/domain/reduce.ts 等价，
- * 由 workflow-journal 等价性单测在同样本 journal 上锁定。状态机语义逐条对齐：
+ * 由 workflow-run-log 等价性单测在同样本运行日志上锁定。状态机语义逐条对齐：
  * run.interrupted 置位 / run.resumed 清除（续跑转回 running）/
  * run.settled 终局并原子收敛在途步骤为 'cancelled'（I4）。
  *
@@ -634,23 +634,23 @@ function projectJournalOverview(
  * 未 resumed = interrupted（resumed 清除回 running）；run.settled = done。
  * version 恒 'wf-run-v2'（读侧形状与 v2 一致）。
  *
- * 结构：逐行解析（parseJournalLine）→ 事件族分派（applyJournalEvent，每族具名
- * apply 函数共写 JournalFoldState）→ 终态投影（projectJournalOverview）。
+ * 结构：逐行解析（parseRunLogLine）→ 事件族分派（applyRunLogEvent，每族具名
+ * apply 函数共写 RunLogFoldState）→ 终态投影（projectRunLogOverview）。
  */
-export function parseWorkflow2JournalStream(
+export function parseWorkflow2RunLogStream(
   content: string | undefined,
   runId: string,
   stateFile: string,
 ): WorkflowOverview {
-  const state: JournalFoldState = {
+  const state: RunLogFoldState = {
     interrupted: false,
     usedTokens: 0,
     calls: new Map(),
   }
   for (const line of content?.split('\n') ?? []) {
-    const rec = parseJournalLine(line)
+    const rec = parseRunLogLine(line)
     if (rec === undefined) continue
-    applyJournalEvent(state, rec)
+    applyRunLogEvent(state, rec)
   }
-  return projectJournalOverview(state, runId, stateFile)
+  return projectRunLogOverview(state, runId, stateFile)
 }

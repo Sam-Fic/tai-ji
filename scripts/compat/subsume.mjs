@@ -39,7 +39,9 @@ function expand(schema, root, depth) {
   return expand(resolveRef(root, schema.$ref), root, depth + 1)
 }
 
-const forbiddenKeywords = ['pattern', 'format', 'patternProperties', 'propertyNames', 'not', 'if', 'then', 'else']
+// pattern 不在 forbidden 清单：两侧逐字相等 = 约束未变（确定性兼容），由 compare 链的
+// comparePattern 裁决；不等/单侧在链内升级 Undecidable（见 comparePattern 注释）。
+const forbiddenKeywords = ['format', 'patternProperties', 'propertyNames', 'not', 'if', 'then', 'else']
 const nonValueKinds = new Set(['Record', 'Transform', 'Date', 'BigInt', 'Uint8Array', 'Symbol'])
 
 function collectUnsupported(schema, root, path, producerSide, depth = 0, found = new Map()) {
@@ -216,6 +218,8 @@ function compare(producer, consumer, path, stripUnknown, producerRoot, consumerR
   if (typeStop !== null) return typeStop
   const boundsStop = compareBounds(p.schema, c.schema, producedType, ctx)
   if (boundsStop !== null) return boundsStop
+  // pattern 约束：两侧相等继续，不等/单侧直接 Undecidable 升级（comparePattern 抛错）。
+  comparePattern(p.schema, c.schema, ctx)
   compareObjectSchema(p.schema, c.schema, producedType, ctx)
   compareArraySchema(p.schema, c.schema, producedType, ctx)
   return failures
@@ -345,6 +349,17 @@ function boundsCounterexampleObject(producer, produced, consumed, ctx) {
     for (let index = Object.keys(object).length; index <= consumed; index += 1) object[`extra${index}`] = null
   }
   return object
+}
+
+// pattern 关键字确定性裁决：两侧逐字相等 = 约束未变（兼容，compare 继续后续阶段）；
+// 任一侧缺失或不相等 = 保守升级 Undecidable（不猜正则蕴含关系）。违反时抛错而非
+// 收集失败，与数值 bounds 的反例枚举路径不同源——无法构造正则反例就无确定性反例。
+function comparePattern(producer, consumer, ctx) {
+  const produced = own(producer, 'pattern') ? producer.pattern : undefined
+  const consumed = own(consumer, 'pattern') ? consumer.pattern : undefined
+  if (produced === undefined && consumed === undefined) return
+  if (produced !== undefined && produced === consumed) return
+  throw new Undecidable('pattern', ctx.path)
 }
 
 function compareObjectSchema(producer, consumer, producedType, ctx) {

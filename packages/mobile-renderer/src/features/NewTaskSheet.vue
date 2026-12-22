@@ -148,7 +148,7 @@ async function onSubmit(): Promise<void> {
     const session = await createMobileTask({
       cwd: cwd.value,
       firstMessage: firstMessage.value,
-      clientUuid: clientUuid.value,
+      createIdempotencyKey: clientUuid.value,
       // 选中 chip 创建时归属该项目（手输模式不归属——默认项目兜底）
       projectId: selectedChip.value?.projectId,
     })

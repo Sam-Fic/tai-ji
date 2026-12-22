@@ -4,7 +4,8 @@
  *
  * 职责：一条入口、两层语义。判定顺序统一为「会话记录里有没有」（registry.locateEntry）：
  * - pending（未落会话记录）：revoke = 排队承诺收回（内核 cancel + 磁盘 discard 行）；
- *   edit = 同 id 重新受理耐久（磁盘记录同 id 后者覆盖 + rev 递增）；
+ *   edit = 同 id 重新受理耐久（磁盘记录同 id 后者覆盖；meta.rev 已随内核删除，回执不再
+ *   携 rev）；
  * - landed（已落会话记录）：复用既有 revokeMessage / editAndResend 编排（V-12 单向：
  *   本服务调它们；两编排【不】反向调用本服务），回执与 session.revokeMessage 同形
  *   （无 entriesAffected）。
@@ -60,7 +61,8 @@ export type MessageManageErrorCode =
  * message_manage 回执（api §2 表，逐字段对齐；action 值 = 过去式结果词 revoked/edited）：
  * - pending revoke：`{action:"revoked", layer:"pending", revoked:true, content}`（content
  *   = 剥出站裸标记的承诺原文；[C09-1] content 键定位时 = 调用方提供的定位子串，不回吐全文）；
- * - pending edit：`{action:"edited", layer:"pending", rev}`（rev = 编辑后代数）；
+ * - pending edit：`{action:"edited", layer:"pending"}`（meta.rev 已随内核删除，回执恒不携
+ *   rev——消费方 subagent-workflow message-manage-tool 对 rev 条件渲染，字段缺席即空段）；
  * - landed revoke/edit：`{action, layer:"landed", revoked:true, content}`（与既有
  *   session.revokeMessage 同形——content = transcript 原文 raw 含标记，无 entriesAffected）；
  * - 失败：`{revoked:false, error:<码>}`（含 [C05-4] persist-failed：耐久写盘失败）；
@@ -68,7 +70,7 @@ export type MessageManageErrorCode =
  */
 export type MessageManageReply =
   | { action: 'revoked'; layer: 'pending'; revoked: true; content: string }
-  | { action: 'edited'; layer: 'pending'; rev: number }
+  | { action: 'edited'; layer: 'pending' }
   | { action: 'revoked'; layer: 'landed'; revoked: true; content: string }
   | { action: 'edited'; layer: 'landed'; revoked: true; content: string }
   | { revoked: false; error: MessageManageErrorCode }
@@ -237,7 +239,7 @@ export class MessageManageService {
     return { revoked: false, error: 'no-target' }
   }
 
-  /** pending 层 edit：同 id 重新受理耐久（磁盘记录同 id 后者覆盖 + rev 递增）。 */
+  /** pending 层 edit：同 id 重新受理耐久（磁盘记录同 id 后者覆盖）。 */
   private async managePendingEdit(
     registry: SessionDeliveryRegistry,
     target: string,
@@ -245,7 +247,7 @@ export class MessageManageService {
     locate: Extract<DeliveryLocateOutcome, { layer: 'pending' }>,
   ): Promise<MessageManageReply> {
     const outcome: QueuedEditOutcome = await registry.editQueued(target, locate.deliveryId, input.content ?? '')
-    if (outcome.edited) return { action: 'edited', layer: 'pending', rev: outcome.rev ?? 1 }
+    if (outcome.edited) return { action: 'edited', layer: 'pending' }
     // [C07-6] 出站批内已交接 edit 忙拒映射（闭集 busy）。
     if (outcome.reason === 'busy') return { revoked: false, error: 'busy' }
     // [C01-3/C07-11/C07-13] 耐久覆盖写失败：目标在且编辑未落盘，显式 persist-failed

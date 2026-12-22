@@ -34,13 +34,23 @@ export function isValidProviderId(value: string): boolean {
 export { USAGE_LINE as QUOTA_WAIT_USAGE_LINE }
 
 /**
- * taiji GUI 用户消息尾附的投递身份标记（`<!--taiji:msg:u-<uuid>-->`，renderer 气泡 id
- * 映射通道；SSOT = shared message.ts MSG_ID_TAG_RE——shared 无 message 子路径导出，
- * pi 子树禁裸根 import，此处按结构窄面镜像，只作 token 剥离不作身份解析）。
- * GUI 形态下 pi 把用户原文（含标记）原样传给扩展命令 handler，标记对参数文法是纯
- * 传输噪声——不剥则任意 GUI 调用都多出一个参数 token（T1 真机实证）。
+ * taiji GUI 用户消息尾附的投递身份标记（`<!--taiji:msg:<uuid>-->`，投递通道尾附）。
+ * [窄镜像 shared message-identity（MESSAGE_MARKER_PREFIX/SUFFIX + MESSAGE_ID_UUID_SEGMENT），
+ * 登记 check-cross-process-literals]——本包独立发布不依赖 @taiji/shared，前缀常量与 uuid
+ * 段手抄；漂移防线 = 前缀字面量经 check-cross-process-literals 单向核对单源 +
+ * quota-watch-protocol-parity.test.ts 轴③（读双源对拍前后缀与 uuid 段）。锚定全串
+ * （tokenize 逐 token 判定）；legacy `u-<uuid>` 前缀形态只读兼容（旧会话文本仍带它），
+ * 大小写归一（历史大写 hex 同认）；非 uuid 形态（旧 `m-` 收养）不剥。GUI 形态下 pi 把
+ * 用户原文（含标记）原样传给扩展命令 handler，标记对参数文法是纯传输噪声——不剥则
+ * 任意 GUI 调用都多出一个参数 token（T1 真机实证）。
  */
-const GUI_DELIVERY_MARKER_TOKEN = /^<!--taiji:msg:[A-Za-z0-9-]+-->$/
+const MESSAGE_MARKER_PREFIX = '<!--taiji:msg:'
+const MESSAGE_MARKER_SUFFIX = '-->'
+const MESSAGE_ID_UUID_SEGMENT = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+const GUI_DELIVERY_MARKER_TOKEN = new RegExp(
+  `^${MESSAGE_MARKER_PREFIX}(?:u-)?${MESSAGE_ID_UUID_SEGMENT}${MESSAGE_MARKER_SUFFIX}$`,
+  'i',
+)
 
 /** 空白分词（命令参数不含引号语义——provider id 与时刻文法都是无空格 token）；
  * 投递身份标记 token 在此剥离。 */

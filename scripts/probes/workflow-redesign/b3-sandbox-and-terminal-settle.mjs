@@ -17,9 +17,9 @@ import { writeFileSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   registerTsHook, importEngine, createEngineRig, makeFakePorts, deferred,
-  journalPathOf, readEvents, waitForEvent, waitForView, waitFor,
+  runLogPathOf, readEvents, waitForEvent, waitForView, waitFor,
   writeWorkflowScript, obs, fact, finish,
-  createRigDirs, startRig, spawnPiBase, waitReady, rootSessionId, waitIdle, cleanup,
+  createRigDirs, startRig, spawnPiBase, waitReady, mainSessionId, waitIdle, cleanup,
 } from './b37-lib.mjs'
 
 const LABEL = 'B3'
@@ -108,7 +108,7 @@ function nonClonableScriptSource() {
 
 // ── Node 24 台架矩阵 ─────────────────────────────────────────────────────────────
 
-// journal 事件类型闭集（零 branch 事件断言；断言点位共用）
+// 运行日志事件类型闭集（零 branch 事件断言；断言点位共用）
 const WORKFLOW_EVENT_TYPES = ['run.created', 'phase.entered', 'step.started', 'step.settled', 'run.logged', 'model.overridden', 'run.interrupted', 'run.resumed', 'run.settled']
 
 async function nodeRigMatrix() {
@@ -119,34 +119,34 @@ async function nodeRigMatrix() {
   const scriptPath = writeWorkflowScript(rig.projectDir, 'b3-matrix', matrixScriptSource())
   const clonePath = writeWorkflowScript(rig.projectDir, 'b3-clone', nonClonableScriptSource())
 
-  const started = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, started.runId)
+  const started = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
+  const jp = runLogPathOf(rig, started.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   if (!settled) throw new Error('node matrix run never settled')
   const matrix = settled.settlement?.result
   obs('node_matrix_returned', typeof matrix === 'object' && matrix !== null, matrix)
   obs('node_branch_channel', matrix?.branch_type === 'function' && matrix?.branch_await_ret === 'passed' && matrix?.branch_exc === 'propagated' && matrix?.branch_early === 'returned', `${matrix?.branch_type}/${matrix?.branch_await_ret}/${matrix?.branch_exc}/${matrix?.branch_early}`)
-  assertNodeMatrixJournal(jp)
+  assertNodeMatrixRunLog(jp)
 
   // 不可克隆返回 → value_not_clonable 结构化错误 → failed（UC-34）
   await assertNodeCloneFailure(rig, engine, clonePath, reduce)
   return { matrix, rig }
 }
 
-/** node matrix journal 侧断言：phase 捕获、无 agent 步、事件类型闭集。 */
-function assertNodeMatrixJournal(jp) {
+/** node matrix 运行日志侧断言：phase 捕获、无 agent 步、事件类型闭集。 */
+function assertNodeMatrixRunLog(jp) {
   const nodeEvents = readEvents(jp) ?? []
   const nodePhaseEvents = nodeEvents.filter((e) => e.type === 'phase.entered')
   obs('node_branch_phase_capture', JSON.stringify(nodePhaseEvents.map((e) => e.phase)) === JSON.stringify(['branch-inside', 'after-branch']), nodePhaseEvents.map((e) => e.phase).join(','))
   const branchStep = nodeEvents.find((e) => e.type === 'step.started' && e.name === 'probe-branch-step')
   obs('node_branch_phase_not_reset', branchStep === undefined, branchStep === undefined ? 'no-agent-in-matrix (moved to branchPhaseCapture)' : String(branchStep?.phase))
-  obs('node_journal_zero_branch_events', nodeEvents.every((e) => WORKFLOW_EVENT_TYPES.includes(e.type)), [...new Set(nodeEvents.map((e) => e.type))].join(','))
+  obs('node_run_log_zero_branch_events', nodeEvents.every((e) => WORKFLOW_EVENT_TYPES.includes(e.type)), [...new Set(nodeEvents.map((e) => e.type))].join(','))
 }
 
 /** 不可克隆返回 run（UC-34）：终局 failed + 错误码 value_not_clonable。 */
 async function assertNodeCloneFailure(rig, engine, clonePath, reduce) {
-  const cloneRun = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath: clonePath, args: {} })
-  const cloneJp = journalPathOf(rig, cloneRun.runId)
+  const cloneRun = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath: clonePath, args: {} })
+  const cloneJp = runLogPathOf(rig, cloneRun.runId)
   const cloneView = await waitForView(cloneJp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   obs('node_clonable_failed', cloneView?.outcome === 'failed', cloneView?.settlement?.error)
   obs('node_clonable_code', String(cloneView?.settlement?.error ?? '').includes('value_not_clonable'), cloneView?.settlement?.error)
@@ -176,12 +176,12 @@ async function piBunMatrix() {
     const pi = spawnPiBase(dirs)
     try {
       if (!(await waitReady(pi))) throw new Error(`pi not ready; stderr=${pi.stderrLog.join('').slice(0, 500)}`)
-      const sid = rootSessionId(pi)
-      fact('pi-rootSessionId', sid)
+      const sid = mainSessionId(pi)
+      fact('pi-mainSessionId', sid)
       const runsDir = join(dirs.taijiDataDir, 'ext-sessions', sid, 'workflow', 'runs')
       await driveMainTurn(pi)
-      const journals = await waitBothJournalsSettled(runsDir, pi.stderrLog.join('').slice(0, 400))
-      globalThis.__piMatrix = assertPiJournalOutcomes(journals)
+      const runLogs = await waitBothRunLogsSettled(runsDir, pi.stderrLog.join('').slice(0, 400))
+      globalThis.__piMatrix = assertPiRunLogOutcomes(runLogs)
       exitCode = 0
     } finally {
       pi.kill()
@@ -212,66 +212,66 @@ async function driveMainTurn(pi) {
   if (!(await pi.waitSettled(mark, 60000))) throw new Error(`main turn not settled; stderr=${pi.stderrLog.join('').slice(0, 400)}`)
 }
 
-/** 等两个 run 的 journal 都终局（matrix done + clone failed）；超时/读失败 → undefined。 */
-async function waitBothJournalsSettled(runsDir, stderrText) {
-  const journals = await waitFor(() => {
+/** 等两个 run 的运行日志都终局（matrix done + clone failed）；超时/读失败 → undefined。 */
+async function waitBothRunLogsSettled(runsDir, stderrText) {
+  const runLogs = await waitFor(() => {
     const all = []
     try {
       for (const f of readdirSync(runsDir)) {
         if (!f.endsWith('.jsonl') || f.endsWith('.record.jsonl')) continue
         const path = join(runsDir, f)
-        const events = readPiJournalSafe(path)
+        const events = readPiRunLogSafe(path)
         if (events === undefined) return undefined
         all.push({ runId: f.replace(/\.jsonl$/, ''), events })
       }
     } catch { return undefined }
     return all.length === 2 && all.every((j) => j.events.some((e) => e.type === 'run.settled')) ? all : undefined
   }, 60000, 100)
-  if (journals === undefined) throw new Error(`pi runs never settled; stderr=${stderrText}`)
-  return journals
+  if (runLogs === undefined) throw new Error(`pi runs never settled; stderr=${stderrText}`)
+  return runLogs
 }
 
-/** journal 终局断言（matrix done + phase 捕获 + clone failed/value_not_clonable）。 */
-function assertPiJournalOutcomes(journals) {
-  const byName = journalsByName(journals)
-  const matrixResult = assertPiMatrixJournal(byName)
-  assertPiCloneJournal(byName)
+/** 运行日志终局断言（matrix done + phase 捕获 + clone failed/value_not_clonable）。 */
+function assertPiRunLogOutcomes(runLogs) {
+  const byName = runLogsByName(runLogs)
+  const matrixResult = assertPiMatrixRunLog(byName)
+  assertPiCloneRunLog(byName)
   return matrixResult
 }
 
-/** journal 按 @pi-meta name 索引。 */
-function journalsByName(journals) {
+/** 运行日志按 @pi-meta name 索引。 */
+function runLogsByName(runLogs) {
   const byName = new Map()
-  for (const j of journals) {
+  for (const j of runLogs) {
     const first = j.events.find((e) => e.type === 'run.created')
     byName.set(first?.workflowName, j)
   }
   return byName
 }
 
-/** matrix journal 断言：done + result 对象 + phase 捕获 + 事件闭集；返回终局 result。 */
-function assertPiMatrixJournal(byName) {
+/** matrix 运行日志断言：done + result 对象 + phase 捕获 + 事件闭集；返回终局 result。 */
+function assertPiMatrixRunLog(byName) {
   const matrixJ = byName.get('b3-matrix')
   const cloneJ = byName.get('b3-clone')
-  if (matrixJ === undefined || cloneJ === undefined) throw new Error(`journal name mismatch: ${[...byName.keys()].join(',')}`)
+  if (matrixJ === undefined || cloneJ === undefined) throw new Error(`run log name mismatch: ${[...byName.keys()].join(',')}`)
   const settledMatrix = matrixJ.events.find((e) => e.type === 'run.settled')
   obs('pi_matrix_done', settledMatrix?.outcome === 'done', settledMatrix?.outcome)
   obs('pi_matrix_returned', typeof settledMatrix?.result === 'object' && settledMatrix?.result !== null, typeof settledMatrix?.result)
   const piPhaseEvents = matrixJ.events.filter((e) => e.type === 'phase.entered')
   obs('pi_branch_phase_capture', JSON.stringify(piPhaseEvents.map((e) => e.phase)) === JSON.stringify(['branch-inside', 'after-branch']), piPhaseEvents.map((e) => e.phase).join(','))
-  obs('pi_journal_zero_branch_events', matrixJ.events.every((e) => WORKFLOW_EVENT_TYPES.includes(e.type)), [...new Set(matrixJ.events.map((e) => e.type))].join(','))
+  obs('pi_run_log_zero_branch_events', matrixJ.events.every((e) => WORKFLOW_EVENT_TYPES.includes(e.type)), [...new Set(matrixJ.events.map((e) => e.type))].join(','))
   return settledMatrix?.result
 }
 
-/** clone journal 断言：终局 failed + 错误码 value_not_clonable（UC-34）。 */
-function assertPiCloneJournal(byName) {
+/** clone 运行日志断言：终局 failed + 错误码 value_not_clonable（UC-34）。 */
+function assertPiCloneRunLog(byName) {
   const cloneJ = byName.get('b3-clone')
   const settledClone = cloneJ?.events.find((e) => e.type === 'run.settled')
   obs('pi_clonable_failed', settledClone?.outcome === 'failed', settledClone?.outcome)
   obs('pi_clonable_code', String(settledClone?.error ?? '').includes('value_not_clonable'), settledClone?.error)
 }
 
-function readPiJournalSafe(path) {
+function readPiRunLogSafe(path) {
   try {
     return readFileSync(path, 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l))
   } catch {
@@ -297,8 +297,8 @@ phase("after-branch");
 const envelope = await agent({ prompt: "probe step", name: "probe-branch-step" });
 return { brRet, envelopeOk: envelope && typeof envelope === "object" && envelope.ok === true, envelopeShape: envelope && typeof envelope === "object" ? Object.keys(envelope).sort().join(",") : String(typeof envelope) };
 `)
-  const started = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, started.runId)
+  const started = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
+  const jp = runLogPathOf(rig, started.runId)
   const settled = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   if (!settled) throw new Error('branch phase run never settled')
   const result = settled.settlement?.result
@@ -333,8 +333,8 @@ async function resumeExplosion() {
   const engine = new Workflow2Engine(fake.ports)
   const sentinel = join(rig.tmp, 'upgraded-shape.marker')
   const scriptPath = writeResumeBoomScript(rig, sentinel)
-  const run = await engine.startRun({ rootSessionId: rig.rootSessionId, scriptPath, args: {} })
-  const jp = journalPathOf(rig, run.runId)
+  const run = await engine.startRun({ mainSessionId: rig.mainSessionId, scriptPath, args: {} })
+  const jp = runLogPathOf(rig, run.runId)
   // 第 1 步在途（step.started 落定、无 step.settled）
   const stepStarted = await waitForEvent(jp, (e) => e.type === 'step.started', 30000)
   if (!stepStarted) throw new Error('step.started never appeared')
@@ -359,7 +359,7 @@ return "never";
 
 /** 被动中断（#01a25df8 原型的 shutdown 中断形态）→ interrupted + 断点残留 running 断言。 */
 async function interruptAndAssertInterrupted(engine, rig, jp, runId, reduce) {
-  await engine.interruptRun(rig.rootSessionId, runId, 'shutdown', 'probe shutdown interrupt')
+  await engine.interruptRun(rig.mainSessionId, runId, 'shutdown', 'probe shutdown interrupt')
   const interrupted = await waitForView(jp, reduce, (v) => v.lifecycle === 'interrupted', 30000)
   obs('b3_interrupted', interrupted?.lifecycle === 'interrupted', interrupted?.lifecycle)
   obs('b3_lingering_step0_running', interrupted?.steps.get(0)?.status === 'running', interrupted?.steps.get(0)?.status)
@@ -378,10 +378,10 @@ const boom = require("./deleted-helper.cjs");
 `)
   // 哨兵点亮：续跑脚本在原断点前抛异常
   writeFileSync(sentinel, 'upgraded\n')
-  await engine.resumeRun({ rootSessionId: rig.rootSessionId, runId })
+  await engine.resumeRun({ mainSessionId: rig.mainSessionId, runId })
   const settledView = await waitForView(jp, reduce, (v) => v.lifecycle === 'terminal', 30000)
   assertResumeSettledView(settledView)
-  assertResumeJournalTail(jp, fake)
+  assertResumeRunLogTail(jp, fake)
 }
 
 /** 终局视图断言：failed 收敛 + 断点 Step(0) cancelled + 零 running 残留。 */
@@ -393,8 +393,8 @@ function assertResumeSettledView(settledView) {
   obs('B3_zero_running_residue', runningResidue === 0, runningResidue)
 }
 
-/** journal 尾断言：run.settled(failed, script_error) + resume 未重派原断点（抛异常在 agent() 前）。 */
-function assertResumeJournalTail(jp, fake) {
+/** 运行日志尾断言：run.settled(failed, script_error) + resume 未重派原断点（抛异常在 agent() 前）。 */
+function assertResumeRunLogTail(jp, fake) {
   const settledEvent = readEvents(jp)?.find((e) => e.type === 'run.settled')
   obs('b3_settled_failed_error', settledEvent?.outcome === 'failed' && String(settledEvent?.error ?? '').includes('script_error'), `${settledEvent?.outcome}/${String(settledEvent?.error ?? '').slice(0, 80)}`)
   obs('b3_no_redispatch_before_boom', fake.dispatchLog.length === 1, fake.dispatchLog.length)

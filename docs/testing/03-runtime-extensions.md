@@ -226,7 +226,7 @@ cd packages/runtime && npx vitest run test/system-prompt-extension.test.ts test/
 |---|---|---|---|---|
 | **L0** | 生成的源码字符串（`toContain`）| 「拼对字符串」「注入行存在」| 运行时语法错（转义坏）、作用域错、workerData 没传到、序列化失败 | 原 `worker-script-builder.test.ts`（已随重构移除）|
 | **L1** | 真实 Worker 线程的**消息产物**（`agent-call.opts`）| 「`workerData.model` 真的流到 `agent()` 的 `opts.model`」「三分支 fallback 真生效」| pi 是否真用这个 model 调 LLM、RunSpec 构造是否对 | 原 `worker-script-builder-runtime.test.ts`（本文档原主角，已随重构移除，模式见 §3 档位 A）|
-| **L1.5** | 真实 lifecycle + workerHost + RunSpec 全链路（mock 最终 runner）| 「`actionRun(params.model)` → `RunSpec.model` → `workerData.model` → `$MODEL`」完整生产链路 | pi 子进程 + LLM | 原 `workflows-e2e.test.ts`（已随旧引擎退役）；workflow2 对应面 = `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`（真 Worker + 真 journal，mock 宿主派发）|
+| **L1.5** | 真实 lifecycle + workerHost + RunSpec 全链路（mock 最终 runner）| 「`actionRun(params.model)` → `RunSpec.model` → `workerData.model` → `$MODEL`」完整生产链路 | pi 子进程 + LLM | 原 `workflows-e2e.test.ts`（已随旧引擎退役）；workflow2 对应面 = `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`（真 Worker + 真 运行日志，mock 宿主派发）|
 | **L2** | pi 自己写的**产物文件**（session JSONL 的 `model_change`/`thinking_level_change` entry）| 「pi 收到 `--model p/m:level` 后真实拆字段落盘」「零 taiji 代码介入」| LLM 是否跑完产出 | `e2e/workflow-thinkinglevel-real.spec.ts` TC2 |
 | **L3** | 真实 provider 跑完产出（assistant 消息）| 「完整链路可跑通」「provider 真的接受这个 model」| —（最真实，但慢/flaky/花钱）| `e2e/workflow-thinkinglevel-real.spec.ts` TC3 |
 
@@ -248,7 +248,7 @@ cd packages/runtime && npx vitest run test/system-prompt-extension.test.ts test/
 
 - **真实程度**：覆盖「`actionRun` 把 `params.model` 塞进 `RunSpec.model`」+「`worker-host` 把 `spec.model` 透传到 workerData」这两段生产代码。
 - **确定性**：✅ 完全确定（真 lifecycle + 真 JsonlRunStore temp dir，mock runner）。
-- **现存实现**：原 `workflows-e2e.test.ts` 的 `makeMockRunner()` 已随旧引擎退役；workflow2 的同档位形态 = `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`（fake 只放在 `dispatchStep` 宿主派发端口，worker 线程 / journal 落盘 / 状态机全真）。
+- **现存实现**：原 `workflows-e2e.test.ts` 的 `makeMockRunner()` 已随旧引擎退役；workflow2 的同档位形态 = `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`（fake 只放在 `dispatchStep` 宿主派发端口，worker 线程 / 运行日志 落盘 / 状态机全真）。
 - **何时用**：改动涉及 model/thinkingLevel 字段在 actionRun → RunSpec → workerData 的流转时，本档位是回归防线。
 
 ---
@@ -352,7 +352,7 @@ PROBE_MODEL=zhipu-coding-plan-router/glm-5.2 npx playwright test e2e/workflow-th
 
 | 文件 | 作用 |
 |---|---|
-| `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts` | L1.5 workflow2 真 Worker + 真 journal 续跑链路（fake 宿主派发；集成池）|
+| `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts` | L1.5 workflow2 真 Worker + 真 运行日志 续跑链路（fake 宿主派发；集成池）|
 | `e2e/workflow-thinkinglevel-real.spec.ts` | L2/L3 real LLM E2E 模板 |
 | `e2e/fixtures/launch-app-real.ts` | real-mode Electron launch fixture |
 | `~/GitApp/pi-ecosystem/pi-mono/packages/ai/src/providers/faux.ts` | pi faux provider（mock LLM 边界）|

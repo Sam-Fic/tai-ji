@@ -42,7 +42,7 @@ describe('RecentWorkspacesStore pin 语义', () => {
     expect(store.list()[0].pinned).toBe(true)
 
     expect(store.setPinned('/b', false)).toBe(true)
-    // unpin 后回到最近使用排序（两 record 同毫秒时序不稳定，只断言成员与 pinned 清除）
+    // unpin 后回到最近使用排序（两子代理同毫秒时序不稳定，只断言成员与 pinned 清除）
     const after = store.list()
     expect(after.map((r) => r.cwd).sort()).toEqual(['/a', '/b'])
     expect(after.every((r) => !r.pinned)).toBe(true)
@@ -54,7 +54,7 @@ describe('RecentWorkspacesStore pin 语义', () => {
     store.record('/pinned-old')
     store.record('/r1')
     store.setPinned('/pinned-old', true)
-    // 再 record 6 条（总未 pinned 条数达 7 > 6 → 淘汰未 pinned 最旧者 /r1）
+    // 再子代理 6 条（总未 pinned 条数达 7 > 6 → 淘汰未 pinned 最旧者 /r1）
     for (const cwd of ['/r2', '/r3', '/r4', '/r5', '/r6', '/r7']) store.record(cwd)
 
     const cwds = store.list().map((r) => r.cwd)
@@ -71,7 +71,7 @@ describe('RecentWorkspacesStore pin 语义', () => {
       store.record(`/p${i}`)
       store.setPinned(`/p${i}`, true)
     }
-    // 最近区 record 6 条
+    // 最近区子代理 6 条
     for (let i = 0; i < 6; i++) store.record(`/r${i}`)
 
     const list = store.list()
@@ -97,13 +97,13 @@ describe('RecentWorkspacesStore pin 语义', () => {
     expect(store.list()).toHaveLength(0)
   })
 
-  it('record 已 pinned 条目保留 pinned 标记（合并写，重录不因 set 整值替换失固定）', () => {
+  it('子代理已 pinned 条目保留 pinned 标记（合并写，重录不因 set 整值替换失固定）', () => {
     const store = makeStore()
     store.record('/a')
     store.record('/b')
     expect(store.setPinned('/a', true)).toBe(true)
 
-    // 用户再次选用已固定目录：record 刷新 lastUsedAt/label，pinned 标记不被抹掉
+    // 用户再次选用已固定目录：子代理刷新 lastUsedAt/label，pinned 标记不被抹掉
     store.record('/a')
 
     const again = store.list().find((r) => r.cwd === '/a')

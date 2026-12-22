@@ -967,7 +967,7 @@ npx playwright test                            # 跑全部 E2E
 
 ### 主流程概述
 
-数据链路（现行）：托盘挂载 / 切 session 时前端经 `session.getSubagents` WS RPC 请求 runtime；runtime 读取主 session JSONL，提取 subagent 工具调用/结果/bg-notify 组装 `SubagentRecord[]` 返回，托盘 subagent 面板渲染行集与计数。点击 subagent 行（原卡片）后，前端保存原 session id，经 `session.getSubagentHistory` 拉取 subagent JSONL 转为 `Message[]`，hydrate 到 `subagent:<id>` 虚拟 session 并切换 Panel 渲染对话流；点击返回则恢复原 session。
+数据链路（现行）：托盘挂载 / 切 session 时前端经 `session.getSubagents` WS RPC 请求 runtime；runtime 读取主 session JSONL，提取 subagent 工具调用/结果/bg-notify 组装 `Subagent[]` 返回，托盘 subagent 面板渲染行集与计数。点击 subagent 行（原卡片）后，前端保存原 session id，经 `session.getSubagentHistory` 拉取 subagent JSONL 转为 `Message[]`，hydrate 到 `subagent:<id>` 虚拟 session 并切换 Panel 渲染对话流；点击返回则恢复原 session。
 
 Flows tab 与 workflow 空态占位已随退役删除（workflow 观察入口 = 托盘 workflow 面板）。
 
@@ -975,12 +975,12 @@ Flows tab 与 workflow 空态占位已随退役删除（workflow 观察入口 = 
 
 | 层 | 文件 | 职责 |
 |---|---|---|
-| 展示组件（**已退役删除**）| `components/sidebar/SubagentList.vue` | 原渲染 SubagentRecord[] 卡片，点击 emit select；现行形态 = 托盘 subagent 面板行 |
+| 展示组件（**已退役删除**）| `components/sidebar/SubagentList.vue` | 原渲染 Subagent[] 卡片，点击 emit select；现行形态 = 托盘 subagent 面板行 |
 | 展示组件 | `components/sidebar/SegmentedTab.vue` | tab 条（**现为 3 tab**：会话/文件/Plugins） |
 | Store | `stores/subagent.ts` | subagent 视图状态（原 useSubagentView composable 已并入 store 层） |
 | Store | `stores/sidebar.ts` | `activeTab` 状态（`'sessions'\|'files'\|'plugins'`，任务 tab 已退役） |
 | Mock domain | `packages/core/src/transport/mock/index.ts` | 返回空数组（mock 无真实 subagent 数据） |
-| Runtime extractor | `services/session/subagent-extractor.ts` | 解析主 session JSONL → SubagentRecord[] |
+| Runtime extractor | `services/session/subagent-extractor.ts` | 解析主 session JSONL → Subagent[] |
 | Runtime service | `packages/runtime/src/services/session/` | getSubagents/getSubagentHistory |
 
 ## §2 组件结构概述
@@ -1013,7 +1013,7 @@ testid 以组件 template 内 data-testid 属性为准。下列 testid 随 Agent
 
 ## §4 关键链路概述
 
-- **加载列表**：托盘挂载 / 切 session 时（原触发点 = Sidebar watch activeTab + activeId）经 `session.getSubagents` RPC → runtime 定位 session 文件 → extractor 解析 JSONL（提取 toolCalls / toolResults / bgNotifies / listItems）组装 `SubagentRecord[]` 回包 → 前端更新托盘行集与计数（计数恒由行集长度派生）。WS 重连路径仍归 `useSidebar.onConnected` 重新拉取。
+- **加载列表**：托盘挂载 / 切 session 时（原触发点 = Sidebar watch activeTab + activeId）经 `session.getSubagents` RPC → runtime 定位 session 文件 → extractor 解析 JSONL（提取 toolCalls / toolResults / bgNotifies / listItems）组装 `Subagent[]` 回包 → 前端更新托盘行集与计数（计数恒由行集长度派生）。WS 重连路径仍归 `useSidebar.onConnected` 重新拉取。
 - **选中 subagent**：托盘行点击 → 记录原 session id → 经 `session.getSubagentHistory` 拉取 subagent JSONL 转 `Message[]` → `chatStore.hydrate('subagent:<id>', messages)` → Panel 切到虚拟 session 渲染（原卡片 emit select 同链）。
 - **返回主 session**：恢复原 sessionId，Panel header 与消息流还原。
 
@@ -1142,7 +1142,7 @@ AI 把 bash 命令转后台执行后，任务落在 per-session registry.json。
 - **列表**（现行 = composer 任务托盘的 bash 面板；原 = Sidebar plugins tab →「后台命令」L2 tab，已退役）：两桶筛选（运行中/已结束 + 计数，默认运行中；无「全部」桶）、两行式 item（状态 icon + 命令 + 耗时 / pid · exit）、running 行行内两段式终止（✕ → ✓）、点击行开 drawer；
 - **drawer 详情**（bashTask tab，第 8 tab）：命令全文（可复制）、元信息行（taskId · pid · 开始 · 时长 · exit · reason）、输出尾部（事件驱动跟随：outputWatch 订阅 + outputChanged / updated 帧边沿重拉）、两段式终止按钮 + 回执分支 toast。
 
-数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播）+ 输出观测订阅（`backgroundTask.outputWatch` / `outputUnwatch` → infra `OutputFileWatcher` fs.watch → `backgroundTask:outputChanged` 提示帧）；renderer `useBackgroundTasks` per-session 分区 + 模块级输出订阅 refCount。测试框架（vitest 用例，均在默认档执行）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts` + 输出订阅/帧边沿 `packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts`；runtime 侧 `packages/runtime/src/infra/system/file-watchers.test.ts` + `packages/runtime/test/background-task-output-watch.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
+数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播）+ 输出观测订阅（`backgroundTask.outputWatch` / `outputUnwatch` → infra `OutputFileWatcher` fs.watch → `backgroundTask:outputChanged` 提示帧）；renderer `useBackgroundTasks` per-session 分区 + 模块级输出订阅 refCount。测试框架（vitest 用例，均在默认档执行）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts` + 输出订阅/帧边沿 `packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts`；runtime 侧 `packages/runtime/src/infra/system/file-watchers.test.ts` + 输出订阅 refCount/生命周期 `packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts`（outputWatch 段，原独立文件已并簇）；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
 
 ## §2 组件结构概述
 
@@ -1261,18 +1261,18 @@ ForkGroup（当前会话的「本会话的分支」折叠区）已整体退役�
 | 区域 | testid | 说明 |
 |---|---|---|
 | 壳根/面板 | `overlay-root` / `overlay-panel` | 浮层根（点遮罩关）与面板容器（role=dialog + 焦点陷阱） |
-| L1 一级段 | `overlay-l1-bar` / `overlay-l1-tablist` / `overlay-l1-{workflow\|scheduler\|canvas}` / `overlay-close` | bar1 54px；段钮 role=tab + aria-selected + roving tabindex（方向键/Home/End 焦点随迁）；唯一关闭钮 = tab 兄弟独立按钮 34px |
-| L2 二级 tab | `overlay-l2-bar` / `overlay-l2-tablist` / `overlay-l2-tab-<key>` / `overlay-l2-tab-close-<key>` / `overlay-l2-tab-dot` | bar2 48px；key = 固定列表 `wf:list` / `sch:list` / `cv:list`，实例 `run:<runId>`；slug 消歧标题（resolveRunTabTitle）+ 状态点；关闭钮独立可聚焦（canvas 关闭走 renderer 包装 closedByUser 打标） |
+| L1 一级段 | `overlay-l1-bar` / `overlay-l1-tablist` / `overlay-l1-{workflow\|scheduler\|canvas}` / `overlay-close` | 栏高 44px（--panel-head-h，方案 C 与抽屉 L1 共档）；段钮（SegmentedControl md）role=tab + aria-selected + roving tabindex（方向键/Home/End 焦点随迁）；唯一关闭钮 = tab 兄弟独立按钮 28px（--ctl-h-sm） |
+| L2 二级 tab | `overlay-l2-bar` / `overlay-l2-tablist` / `overlay-l2-tab-<key>` / `overlay-l2-tab-close-<key>` / `overlay-l2-tab-dot` | ItabStrip md 密度（条 44 / 项 30 / mono 12，方案 C 统一载体）；key = 固定列表 `wf:list` / `sch:list` / `cv:list`，实例 `run:<runId>`；slug 消歧标题（resolveRunTabTitle）+ 状态点（StatusDot tone）；关闭钮独立可聚焦（canvas 关闭走 renderer 包装 closedByUser 打标） |
 | 视图容器 | `overlay-view-{workflow\|scheduler\|canvas}` | 三视图 body（v-show 常驻 id 锚供 aria-controls；内容按 L1 v-if 挂卸） |
 | workflow 列表页 | `workflow-list` / `workflow-list-{loading\|error\|empty\|oversize}` / `workflow-list-retry` / `workflow-list-rows` / `workflow-list-row-<runId>`（`data-status`）/ `workflow-list-row-status` / `workflow-list-row-elapsed` / `workflow-list-title` | WorkflowListPage 四态互斥；行 = 状态点 + scriptName + slug + 实例数/起始时间 + pill + 耗时（running 行 1s tick）；行点击 openWorkflowVizOverlay |
-| 实例页 | `workflow-instance-page` / `instance-header` / `instance-run-pill`（data-status）/ `instance-elapsed` / `instance-error-code` / `instance-legend` / `instance-detail-toggle`（aria-pressed） | 页头第一行（pill/elapsed/errorCode/五态图例/明细开关）+ 第二行模型控件挂载位；非激活 run 不挂载页 |
-| 模型/思考触发器 | `run-model-controls` / `model-trigger` / `model-trigger-badge` / `model-popover` / `thinking-trigger` / `thinking-popover` / `thinking-next-dispatch-note` | 页头第二行（RunModelControls）；模型弹层内部复用 ModelPickerPanel（model-picker-panel/search/list/group-title/route-badge/default-tag + `model-picker-item-<id>`）；终局 run 两触发器禁用 |
+| 实例页 | `workflow-instance-page` / `instance-header` / `instance-run-pill`（data-status）/ `instance-elapsed` / `instance-error-code` / `instance-legend` / `instance-detail-toggle`（aria-pressed） | 页头单行 44px（pill/elapsed/errorCode/模型控件/五态图例/明细开关，方案 C G10 内联首行——第二行挂载位已删）；非激活 run 不挂载页 |
+| 模型/思考触发器 | `run-model-controls` / `model-trigger` / `model-trigger-badge` / `model-popover` / `thinking-trigger` / `thinking-popover` / `thinking-next-dispatch-note` / `model-thinking-aggregate` | 页头首行右簇内联（RunModelControls，28px 触发器/圆角 4px/模型 12px 600/思考 12px/无截断——fit 溢出降级聚合钮 `model-thinking-aggregate`）；模型弹层内部复用 ModelPickerPanel（model-picker-panel/search/list/group-title/route-badge/default-tag + `model-picker-item-<id>`）；终局 run 两触发器禁用 |
 | DAG 列 | `workflow-dag-pane` / `workflow-dag-{loading\|error\|error-code\|fallback}` / `wfvz-unattributed-item` | DAG 容器三态 + 错误五码 + 未归属实例行（事件委托点击开右栏对话） |
 | 双层画布 | `wfvz-canvas2` / `wfvz-cycle-<i>` / `wfvz-cycle-{lane-header\|converged\|flow-arrow\|tokens\|columns}` / `wfvz-column-<phase>`（`data-cycle`）/ `wfvz-card-<callSiteId>`（`data-loop-nest`）/ `wfvz-card-{title\|loop-marker\|pending-label}` / `wfvz-fanout-group` / `wfvz-fanout-concurrency` / `wfvz-instance-<stepIndex>` / `wfvz-instance-tokens` / `wfvz-canvas-{token-header\|tokens-total\|instance-count\|skeleton-unavailable\|unattributed\|empty}` / `wfvz-edges-layer` | Cycle 泳道/loopNest 标记/扇出组头/pending 虚线卡/未归属显式分组/三级 token 0 隐藏/骨架解析失败横幅 |
 | 运行明细 | `run-detail` / `run-detail-tab-{trace\|events\|timeline}` | 二级段（role=tab + aria-selected）；trace 结果列 = call.error ?? —、尝试 = attempts+1；时间线游标 tick 仅「明细可见 ∧ 时间线段 ∧ running」 |
 | trace 表 | `wf-viz-trace-table` / `wf-viz-trace-row-<id>` / `wf-viz-trace-status-<id>`（`data-status`）/ `wf-viz-trace-live-indicator` / `wf-viz-trace-empty` | RunTraceTable（panel/ 存活组件）：表头唯一旋转指示（两层形态），行点击守卫 toast（pending / 双缺失） |
 | 事件流 | `wf-viz-event-stream` / `wf-viz-events-{loading\|error\|retry\|oversize\|empty\|list}` / `wf-viz-event-<type>` / `wf-viz-event-truncated` | RunEventStream：错误二分（record_not_found 静态指引 / 通道错误重试）+ ✂ truncatedFields 标注 |
-| 右栏对话 | `agent-pane` / `agent-tabs` / `agent-tab-<vid>` / `agent-tab-close-<vid>` / `agent-pane-collapse` / `agent-meta` / `wf-viz-agent-{error\|retry\|waiting}` / `wf-viz-agent-tab` | AgentPane：收起 width 0 / 展开 clamp(400px, 40%, 640px)（仅内层 transform/opacity 入场，无宽度过渡）；vid = `subagent:<mainSid>:<memberRecordId>`；meta 条 = `agent-meta`（原 `wf-viz-agent-meta` 随抽屉退役改名迁移） |
+| 右栏对话 | `agent-pane` / `agent-tabs` / `agent-tab-<vid>` / `agent-tab-close-<vid>` / `agent-pane-collapse` / `agent-meta` / `wf-viz-agent-{error\|retry\|waiting}` / `wf-viz-agent-tab` | AgentPane：收起 width 0 / 展开 clamp(400px, 40%, 640px)（仅内层 transform/opacity 入场，无宽度过渡）；vid = `subagent:<mainSid>:<memberSubagentId>`；meta 条 = `agent-meta`（原 `wf-viz-agent-meta` 随抽屉退役改名迁移） |
 | scheduler 段 | `scheduler-pane` / `scheduler-pane-title` + ViewHost 原语（`view-host` / `view-host-empty` / `gui-list-tree` / `gui-list-tree-action-*` / `gui-ansi-text` / `gui-action-bar-item-*` / `gui-stats-line`） | SchedulerPane：ViewHost 承载插件树（empty=placeholder 空态占位；写命令经 scope sessionId 注入） |
 | canvas 列表 | `canvas-list` / `canvas-list-{loading\|error\|empty\|retry\|rows\|title}` / `canvas-list-row-<canvasId>` / `canvas-list-row-phase` / `canvas-list-row-mustfix` | CanvasListPage：三态派生（仅 in-progress 算审查中）+ 待修复计数（归零不虚亮） |
 | canvas 详情 | `canvas-detail` + CanvasPane 族（`canvas-pane` / `canvas-detail-tabs` / `canvas-detail-tab-{detail\|review\|export}` 等，全量见 testids-canvas.md） | CanvasDetailHost 直挂 CanvasPane（:key 重挂不保活） |

@@ -40,46 +40,31 @@ const GOLDEN_SESSION_ID = "sess_golden_r3_01";
 const GOLDEN_FULL_TEXT = "你好，任务完成";
 
 // ══════════════════════════════════════════════════════════════
-// 来源：zcode-session-db-pool-gc.test.ts —— 池 GC 检查（W5 迁移改写）。
-// 原 core 版经公共 API + spy fs 断言「TTL 扫描枚举 session-db/ 伪池但不删隔离库」
-// ——pool-manager 是 core 模块，行为检查留在 core 侧原文件。引擎包侧本节固定
-// 结构前提（设计 zcode-session-db-isolation.md D1/F11）：
-//   ① 隔离库与池目录的分隔是**目录级**的——session-db/ 与任何 poolKey 池目录
-//      （engines/zcode/<poolKey>/，journal 落点）互不为前缀；
-//   ② journal 命名（journal-<taskId>.jsonl）与 db 文件（db.sqlite*）不同名族——
-//      removeOrphanJournals 的 journal-* 匹配规则对 db 文件恒不命中。
-// 两条件任一破坏（未来改路径契约）时 core 侧行为检查会先红——本节提供引擎包内
-// 的早期信号，不需要 core 依赖。
+// 来源：zcode-session-db-pool-gc.test.ts —— 隔离库目录级分离结构检查（W5 迁移改写）。
+// 引擎包侧本节固定结构前提（设计 zcode-session-db-isolation.md D1/F11）：
+//   隔离库与引擎分组目录的分隔是**目录级**的——session-db/ 与任何 poolKey 分组目录
+//   （engines/zcode/<poolKey>/）互不为前缀。条件破坏（未来改路径契约）即红。
 // ══════════════════════════════════════════════════════════════
 
-describe("池 GC 结构检查（A9 前提：隔离库与池目录目录级分离）", () => {
-  it("隔离库不在任何 poolKey 池目录之内（含 'shared' 池），亦不反向包含", () => {
+describe("隔离库目录级分离结构检查（A9 前提）", () => {
+  it("隔离库不在任何 poolKey 分组目录之内（含 'shared' 分组），亦不反向包含", () => {
     const dataDir = path.join(path.sep, "data-root");
     const sessionDb = zcodeSessionDbPath(dataDir);
     for (const poolKey of [SHARED_POOL_KEY, "builtin-provider_model", "arbitrary-pool"]) {
       const poolDir = resolvePoolDir(dataDir, "zcode", poolKey);
-      // 双向前缀断言：既不在池目录下，也不把池目录包进 session-db
+      // 双向前缀断言：既不在分组目录下，也不把分组目录包进 session-db
       expect(sessionDb.startsWith(poolDir + path.sep)).toBe(false);
       expect(poolDir.startsWith(sessionDb + path.sep)).toBe(false);
     }
   });
 
-  it("session-db 目录名固定 'session-db'（非 poolKey 形态——池 GC 把它当伪池枚举的判据面）", () => {
+  it("session-db 目录名固定 'session-db'（非 poolKey 形态）", () => {
     const sessionDb = zcodeSessionDbPath(path.join(path.sep, "data-root"));
     expect(path.basename(path.dirname(sessionDb))).toBe("session-db");
-    // 池目录父级 = engines/zcode（与 session-db 同父、不同子——目录级分离的构造形态）
+    // 分组目录父级 = engines/zcode（与 session-db 同父、不同子——目录级分离的构造形态）
     expect(path.dirname(path.dirname(sessionDb))).toBe(
       path.dirname(resolvePoolDir(path.join(path.sep, "data-root"), "zcode", SHARED_POOL_KEY)),
     );
-  });
-
-  it("db 文件名族与 journal 名族不相交（journal-*.jsonl 匹配规则对 db.sqlite* 恒不命中）", () => {
-    const sessionDb = zcodeSessionDbPath(path.join(path.sep, "data-root"));
-    const dbNames = [path.basename(sessionDb), `${path.basename(sessionDb)}-wal`, `${path.basename(sessionDb)}-shm`];
-    for (const name of dbNames) {
-      expect(name.startsWith("journal-")).toBe(false);
-      expect(name.endsWith(".jsonl")).toBe(false);
-    }
   });
 });
 
@@ -105,8 +90,8 @@ describe("路径单一来源（db-path 契约根，不变量 2）", () => {
     expect(zcodeSessionDbPath("/data-root")).toBe(
       path.join("/data-root", "engines", "zcode", "session-db", "db.sqlite"),
     );
-    // D1/F11：engines/zcode/shared/ 是 journal 池目录（deletePoolNativeState 覆盖范围），
-    // 隔离库不得落在其下——否则池归零/TTL 清理会删掉会话库
+    // D1/F11：engines/zcode/shared/ 是旧引擎分组目录（引擎事件流水退役前产物落点），
+    // 隔离库不得落在其下——目录级分离是结构前提
     expect(zcodeSessionDbPath("/data-root").includes(path.join("engines", "zcode", "shared"))).toBe(false);
   });
 
@@ -193,7 +178,7 @@ describe("API 链集合成员判定（EnginePort.read，D2 第二站点）", () 
     expect(view.source).toBe("outcome-only");
   });
 
-  it("dbPath = 池内相对路径（池时代旧 record）→ 池目录解析后放行①级", async () => {
+  it("dbPath = 池内相对路径（池时代旧子代理）→ 池目录解析后放行①级", async () => {
     mockedRead.mockResolvedValue(nativeView("from pool db"));
     const view = await engine.read(makeHandle({ sessionId: "sess-1", dbPath: "db.sqlite" }));
     expect(mockedRead).toHaveBeenCalledTimes(1);
@@ -340,7 +325,7 @@ let personalPath: string;
 
     const { outcome } = await engine.run(
       { prompt: "做点什么", description: "s", model: `${PROVIDER}/m1`, cwd: workspace },
-      { taskId: "sa-iso-env" },
+      { subagentId: "sa-iso-env" },
     );
     expect(outcome.error).toBeUndefined();
 
@@ -468,7 +453,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   }
 
   function makeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
-    return { taskId: "sa-status", ...overrides };
+    return { subagentId: "sa-status", ...overrides };
   }
 
   // ============================================================
@@ -496,7 +481,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 失败形态（非成功）：异常终态口径 exitCode=null、content 空
       expect(r.outcome.exitCode).toBeNull();
       expect(r.outcome.content).toBe("");
-      // run 不 reject——正常 handle 返回（record 必须收尾），sessionId 留痕进 sessionRef
+      // run 不 reject——正常 handle 返回（子代理必须收尾），sessionId 留痕进 sessionRef
       //（dbPath 形态随 2026-09 会话库隔离为隔离库绝对路径——zcodeSessionDbPath(engineDataDir)）
       expect(r.outcome.sessionId).toBe(GOLDEN_SESSION_ID);
       expect(r.handle.data.sessionRef).toEqual({ sessionId: GOLDEN_SESSION_ID, dbPath: zcodeSessionDbPath(dataDir) });
@@ -871,11 +856,6 @@ describe("bin e2e 协议往返（TAIJI_TEST_INTEGRATION 门控：来源合并节
             },
           });
 
-          // host/handleReady（create 应答后回填）
-          const handle = await engine.waitFor((f) => f.kind === "reverse" && f.method === "host/handleReady");
-          const handleParams = handle.params as { sessionRef?: Record<string, string> };
-          expect(handleParams?.sessionRef?.["sessionId"]).toBe(GOLDEN_SESSION_ID);
-
           // ③ event 通知：text_delta（golden delta 拼接）+ 终态 message_end/turn_end
           const deltas: string[] = [];
           await engine.waitFor((f) => f.kind === "notification" && f.params?.event?.type === "turn_end");
@@ -985,21 +965,15 @@ describe("bin e2e 协议往返（TAIJI_TEST_INTEGRATION 门控：来源合并节
               runId: "run-resume-1",
               task: { prompt: "暗号是什么？" },
               ctx: { cwd: dataDir, model: "test-provider/m1" },
-              // [U6] 协议 run.params.resume（RunResumeParams：recordId + ResumeAnchor）
+              // [U6] 协议 run.params.resume（RunResumeParams：subagentId + ResumeAnchor）
               resume: {
-                recordId: "run-resume-1",
+                subagentId: "run-resume-1",
                 resume: {
                   sessionRef: { sessionId: OLD_SID, dbPath: zcodeSessionDbPath(dataDir) },
                 },
               },
             },
           });
-
-          // handleReady 的新 sessionRef（create 应答后回传——锚换新的协议范围证据）
-          const handle = await engine.waitFor((f) => f.kind === "reverse" && f.method === "host/handleReady");
-          const handleSid = (handle.params as { sessionRef?: Record<string, string> })?.sessionRef?.["sessionId"];
-          expect(typeof handleSid).toBe("string");
-          expect(handleSid).not.toBe(OLD_SID);
 
           const runResp = await engine.waitFor((f) => f.kind === "response" && f.id === 2);
           expect(runResp.error).toBeUndefined();
@@ -1009,9 +983,12 @@ describe("bin e2e 协议往返（TAIJI_TEST_INTEGRATION 门控：来源合并节
           };
           expect(runResult.outcome.error).toBeUndefined();
           expect(runResult.outcome.content).toBe(FINAL_TEXT);
-          // 终态 handle 与 outcome 的 sessionId 均为新会话（锚更新链的引擎侧产出）
+          // 终态 handle 与 outcome 的 sessionId 均为新会话（run 应答 handle.data.sessionRef
+          // 承载锚换新——原 host/handleReady 反向通道已退役）
+          const handleSid = runResult.handle.sessionRef["sessionId"];
+          expect(typeof handleSid).toBe("string");
+          expect(handleSid).not.toBe(OLD_SID);
           expect(runResult.outcome.sessionId).toBe(handleSid);
-          expect(runResult.handle.sessionRef["sessionId"]).toBe(handleSid);
 
           // fake 流水：resume 帧先于 create；唯一 send 目标 = 新会话且内容含历史前缀
           const recv = readFakeState(stateFile);

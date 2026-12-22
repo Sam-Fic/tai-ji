@@ -3,7 +3,8 @@
  *
  * 覆盖：
  * - 清理扫描只删「超龄 + 匹配清理前缀」的文件（runtime- / pi- / plugin-crash- / main- / renderer-error- / renderer-console- 前缀族）
- * - 固定名 stderr 文件（electron-runtime-stderr.log / zcode-appserver-stderr.log）不进超龄清单
+ * - 固定名 stderr 文件（electron-runtime-stderr.log / zcode-appserver-stderr.log /
+ *   pi-holder-stderr.log）不进超龄清单
  *   ——mtime 超龄也必须存活（设计 D6-⑦：unlink 后 writer 持有 fd 写孤儿 inode，静默丢证据）
  * - 活跃文件 mtime 刷新不误删（文件名日期老但 mtime 新——跨天长寿命 tee 场景）
  * - 目录不存在静默跳过；子目录与其他前缀文件跳过
@@ -69,8 +70,9 @@ describe('cleanExpiredLogs', () => {
       touch('renderer-error-2026-01-01.log', 10),
       touch('renderer-console-2026-01-01.log', 10),
     ]
-    // 固定名 stderr 文件：mtime 超龄也必须存活（D6-⑦ 验收断言）
-    const fixedStderr = [touch('electron-runtime-stderr.log', 10), touch('zcode-appserver-stderr.log', 10)]
+    // 固定名 stderr 文件：mtime 超龄也必须存活（D6-⑦ 验收断言；pi-holder-stderr.log
+    // 为 holder 自持 stderr 文件，E13 接入同一固定名排除）
+    const fixedStderr = [touch('electron-runtime-stderr.log', 10), touch('zcode-appserver-stderr.log', 10), touch('pi-holder-stderr.log', 10)]
     // 超龄但不匹配前缀（其他文件）——跳过不删。注意夹具不能选 'runtime-*' 形态名
     // （前缀语义是 startsWith，'runtime-token.bak' 也命中清理前缀——对齐 runtime logger）
     const unrelated = [touch('unrelated.txt', 10), touch('session-cache.bin', 10)]

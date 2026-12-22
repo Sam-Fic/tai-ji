@@ -40,6 +40,9 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/render-sampling-decisions.test.mjs',
   'scripts/__tests__/check-domain-type-path.test.mjs',
   'scripts/__tests__/check-capability-allowlist-sync.test.mjs',
+  // artifacts+preview+comment 契约静态检查（C-comm-23 machine hook / e2e-map CT1·BR5·HS3 入口）自测；
+  // ci.yml scripts guards run 行需同步追加本文件
+  'scripts/__tests__/check-artifact-contract.test.mjs',
   'scripts/__tests__/check-artifact-dir-formula-sync.test.mjs',
   'scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs',
   'scripts/__tests__/pi-env-admission-gate.test.mjs',

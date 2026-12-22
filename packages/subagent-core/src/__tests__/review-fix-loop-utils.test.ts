@@ -3409,7 +3409,7 @@ describe("rotateRunJson（startedAt 轮转归档，§5.1 防覆盖）", () => {
     const p = join(dir, "run.json");
     expect(rotateRunJson({ runJsonPath: p, startedAt: "s2", ...io() })).toEqual({ archived: false });
   });
-  it("startedAt 相同（resume/journal 重放）→ 不归档，允许直接覆写", () => {
+  it("startedAt 相同（resume/运行日志重放）→ 不归档，允许直接覆写", () => {
     const p = join(dir, "run.json");
     writeFileSync(p, JSON.stringify({ startedAt: "s1", terminated: "clean" }), "utf-8");
     expect(rotateRunJson({ runJsonPath: p, startedAt: "s1", ...io() })).toEqual({ archived: false });

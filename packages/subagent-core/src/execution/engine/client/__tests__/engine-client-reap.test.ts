@@ -114,7 +114,7 @@ function plantPendingRequest(client: EngineClient, id: number): { reject: Return
 }
 
 function mirrorEntry(pid: number, state: "running" | "exited", killed: boolean): MirrorEntry {
-  return { pid, recordId: `sa-${pid}`, state, killed, updatedAt: Date.now() };
+  return { pid, subagentId: `sa-${pid}`, state, killed, updatedAt: Date.now() };
 }
 
 describe("红线①收割链：非主动死亡路径（POSIX 按进程组终止）", () => {
@@ -206,9 +206,9 @@ describe("红线①收割链：Windows 通道（镜像快照过滤活孤儿 + �
     plantDeadChild(transport, 4321);
     client.mirror.recordSpawned(9100, "sa-live-orphan"); // 活孤儿 → 进清单
     client.mirror.recordSpawned(9101, "sa-exited");
-    client.mirror.recordStateChanged({ pid: 9101, recordId: "sa-exited", state: "exited", killed: false });
+    client.mirror.recordStateChanged({ pid: 9101, subagentId: "sa-exited", state: "exited", killed: false });
     client.mirror.recordSpawned(9102, "sa-killed");
-    client.mirror.recordStateChanged({ pid: 9102, recordId: "sa-killed", state: "exited", killed: true });
+    client.mirror.recordStateChanged({ pid: 9102, subagentId: "sa-killed", state: "exited", killed: true });
 
     (transport as unknown as { reapOrphansViaMirrorSnapshot: (d: string) => void }).reapOrphansViaMirrorSnapshot(
       "signal SIGKILL",

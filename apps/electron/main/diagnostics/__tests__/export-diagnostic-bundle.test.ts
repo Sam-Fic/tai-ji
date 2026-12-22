@@ -26,7 +26,7 @@ import {
   tailBytes,
   normalizeFsError,
 } from '../export-diagnostic-bundle.js'
-import { parseJournalLines } from '../trigger-evaluator.js'
+import { parseRunLogLines } from '../trigger-evaluator.js'
 import { listZipEntries, buildZipArchive } from '../minimal-zip.js'
 import { DIAGNOSTIC_EXPORT_PRIVACY_NOTICE } from '@taiji/shared'
 
@@ -41,7 +41,7 @@ function touch(file: string, content: string, ageHours = 0): void {
 }
 
 /** 登记清单行（D1 schema 最小字段集；piVersion 供提取断言）。 */
-function journalLine(event: string, extra: Record<string, unknown> = {}): string {
+function crashLogLine(event: string, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ ts: new Date(NOW).toISOString(), layer: 'runtime', event, ...extra })
 }
 
@@ -68,12 +68,12 @@ describe('export-diagnostic-bundle（crash-forensics D6 u3a）', () => {
     mkdirSync(crashesDir, { recursive: true })
     mkdirSync(runDir, { recursive: true })
     // 双登记清单现档：main 带 registry-miss 佐证与 piVersion，runtime 带 watermark-daily 与 detailPath 引用
-    writeFileSync(join(crashesDir, 'main.jsonl'), `${journalLine('registry-miss')}\n`)
+    writeFileSync(join(crashesDir, 'main.jsonl'), `${crashLogLine('registry-miss')}\n`)
     writeFileSync(
       join(crashesDir, 'runtime.jsonl'),
       [
-        journalLine('crash', { layer: 'pi', sessionId: 'sid-1', reason: 'extension-error', piVersion: '0.84.4', detailPath: 'logs/pi-crash-20260910.log' }),
-        journalLine('watermark-daily', { rss: 100, heapUsed: 50 }),
+        crashLogLine('crash', { layer: 'pi', sessionId: 'sid-1', reason: 'extension-error', piVersion: '0.84.4', detailPath: 'logs/pi-crash-20260910.log' }),
+        crashLogLine('watermark-daily', { rss: 100, heapUsed: 50 }),
         '',
       ].join('\n'),
     )
@@ -129,7 +129,7 @@ describe('export-diagnostic-bundle（crash-forensics D6 u3a）', () => {
     it('缺文件降级不抛错：登记清单缺 runtime.jsonl、logs 空、run 目录缺失逐项进 missing', () => {
       // 只建 main 登记清单，无 logs 目录、无 run 目录
       mkdirSync(join(tmpDir, 'logs', 'crashes'), { recursive: true })
-      writeFileSync(join(tmpDir, 'logs', 'crashes', 'main.jsonl'), `${journalLine('reload')}\n`)
+      writeFileSync(join(tmpDir, 'logs', 'crashes', 'main.jsonl'), `${crashLogLine('reload')}\n`)
 
       const result = buildDiagnosticEntries({ now: NOW })
 
@@ -147,7 +147,7 @@ describe('export-diagnostic-bundle（crash-forensics D6 u3a）', () => {
     it('评估器状态表进 summary.md：越线条件出现 WARN 行与 tripped 状态', () => {
       mkdirSync(join(tmpDir, 'logs', 'crashes'), { recursive: true })
       // registry-miss 一次即越线（附录 A #2「任何一次即触发」）
-      writeFileSync(join(tmpDir, 'logs', 'crashes', 'runtime.jsonl'), `${journalLine('registry-miss')}\n`)
+      writeFileSync(join(tmpDir, 'logs', 'crashes', 'runtime.jsonl'), `${crashLogLine('registry-miss')}\n`)
 
       const result = buildDiagnosticEntries({ now: NOW })
       const summary = result.entries.find((e) => e.archivePath === 'summary.md')?.content ?? ''
@@ -180,13 +180,13 @@ describe('export-diagnostic-bundle（crash-forensics D6 u3a）', () => {
     })
 
     it('extractLatestPiVersion 取最近事件的 piVersion，无记录为 unknown', () => {
-      // 【oe-audit C5】入参 = parseJournalLines 共享产物（events）；坏行（缺 ts）在 parse 口径滤除
+      // 【oe-audit C5】入参 = parseRunLogLines 共享产物（events）；坏行（缺 ts）在 parse 口径滤除
       expect(extractLatestPiVersion([])).toBe('unknown')
-      expect(extractLatestPiVersion(parseJournalLines([journalLine('crash', { piVersion: '0.84.4' })]).events)).toBe('0.84.4')
+      expect(extractLatestPiVersion(parseRunLogLines([crashLogLine('crash', { piVersion: '0.84.4' })]).events)).toBe('0.84.4')
       expect(
-        extractLatestPiVersion(parseJournalLines([
+        extractLatestPiVersion(parseRunLogLines([
           JSON.stringify({ ts: new Date(NOW - 3600_000).toISOString(), layer: 'runtime', event: 'crash', piVersion: '0.83.0' }),
-          journalLine('crash', { piVersion: '0.84.4' }),
+          crashLogLine('crash', { piVersion: '0.84.4' }),
         ]).events),
       ).toBe('0.84.4')
     })
@@ -196,7 +196,7 @@ describe('export-diagnostic-bundle（crash-forensics D6 u3a）', () => {
 
   describe('A1-b collectDetailPaths 安全分支（review MF-15）', () => {
     /** 最小 fixture：只建 crashes/runtime.jsonl（main 缺失降级）+ detail 目录。 */
-    function writeRuntimeJournal(lines: string[]): void {
+    function writeRuntimeCrashLog(lines: string[]): void {
       mkdirSync(join(tmpDir, 'logs', 'crashes'), { recursive: true })
       writeFileSync(join(tmpDir, 'logs', 'crashes', 'runtime.jsonl'), `${lines.join('\n')}\n`)
     }
@@ -204,10 +204,10 @@ describe('export-diagnostic-bundle（crash-forensics D6 u3a）', () => {
     it('①绝对路径与 .. 穿越拒收：entries/missing 均不含越界 detailPath，仅合法相对路径入清单', () => {
       mkdirSync(join(tmpDir, 'detail'), { recursive: true })
       writeFileSync(join(tmpDir, 'detail', 'ok.log'), 'ok')
-      writeRuntimeJournal([
-        journalLine('crash', { detailPath: '/etc/passwd' }),
-        journalLine('crash', { detailPath: 'logs/../../outside.txt' }),
-        journalLine('crash', { detailPath: 'detail/ok.log' }),
+      writeRuntimeCrashLog([
+        crashLogLine('crash', { detailPath: '/etc/passwd' }),
+        crashLogLine('crash', { detailPath: 'logs/../../outside.txt' }),
+        crashLogLine('crash', { detailPath: 'detail/ok.log' }),
       ])
 
       const result = buildDiagnosticEntries({ now: NOW })
@@ -227,9 +227,9 @@ describe('export-diagnostic-bundle（crash-forensics D6 u3a）', () => {
       const lines: string[] = []
       for (let i = 1; i <= 12; i++) {
         writeFileSync(join(tmpDir, 'detail', `d${String(i).padStart(2, '0')}.log`), 'x')
-        lines.push(journalLine('crash', { detailPath: `detail/d${String(i).padStart(2, '0')}.log` }))
+        lines.push(crashLogLine('crash', { detailPath: `detail/d${String(i).padStart(2, '0')}.log` }))
       }
-      writeRuntimeJournal(lines)
+      writeRuntimeCrashLog(lines)
 
       const result = buildDiagnosticEntries({ now: NOW })
       const detailEntries = result.entries
@@ -252,10 +252,10 @@ describe('export-diagnostic-bundle（crash-forensics D6 u3a）', () => {
     it('③重复 detailPath 去重：同路径多事件只收 1 条', () => {
       mkdirSync(join(tmpDir, 'detail'), { recursive: true })
       writeFileSync(join(tmpDir, 'detail', 'dup.log'), 'dup')
-      writeRuntimeJournal([
-        journalLine('crash', { detailPath: 'detail/dup.log' }),
-        journalLine('crash', { detailPath: 'detail/dup.log' }),
-        journalLine('crash', { detailPath: 'detail/dup.log' }),
+      writeRuntimeCrashLog([
+        crashLogLine('crash', { detailPath: 'detail/dup.log' }),
+        crashLogLine('crash', { detailPath: 'detail/dup.log' }),
+        crashLogLine('crash', { detailPath: 'detail/dup.log' }),
       ])
 
       const result = buildDiagnosticEntries({ now: NOW })

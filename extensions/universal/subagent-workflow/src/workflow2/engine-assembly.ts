@@ -13,7 +13,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 
 import {
 	PENDING_REGISTER_ENTRY_TYPE,
-	PENDING_REVIVE_EPOCH_KEY,
+	PENDING_RESUMED_KEY,
 	PENDING_UNREGISTER_ENTRY_TYPE,
 	WORKFLOW_RESULT_CUSTOM_TYPE,
 } from "@zhushanwen/extension-protocol";
@@ -27,7 +27,7 @@ import { createPiHostServices } from "../host/pi-host.ts";
 import {
 	processSlot,
 	type Workflow2HostHooks,
-	type Workflow2JournalSubscriber,
+	type Workflow2RunLogSubscriber,
 } from "./assembly-slot.ts";
 
 const logger = getLogger("workflow2");
@@ -50,7 +50,7 @@ function toAgentCallOpts(opts: AgentStepOpts): AgentCallOpts {
 
 /** AgentResult → StepDispatchResult（信封原料；失败以返回值表达，不抛）。
  *  导出面：纯函数测试锚定（workflow2-tools-ports-bundle.test.ts 的 toDispatchResult 用例段（原 engine-assembly-ports.test.ts 已并簇）——[conformance MF-6]
- *  subagentId → memberRecordId 映射的回归锚），非引擎扩展点。 */
+ *  subagentId → memberSubagentId 映射的回归锚），非引擎扩展点。 */
 export function toDispatchResult(result: AgentResult): StepDispatchResult {
 	const usage = result.usage;
 	return {
@@ -66,17 +66,17 @@ export function toDispatchResult(result: AgentResult): StepDispatchResult {
 	};
 }
 
-/** [toDispatchResult 拆分] 回联可选段（sessionId / memberRecordId / sessionFile / toolCallCount）。
- *  [conformance MF-6] record id 映射（宿主 AgentResult.subagentId → 域面 memberRecordId）：下游
- *  journal step 帧写点与 GUI 成员详情入口的消费链已在位，此前唯独本读取面缺席 → 写点恒
+/** [toDispatchResult 拆分] 回联可选段（sessionId / memberSubagentId / sessionFile / toolCallCount）。
+ *  [conformance MF-6] record id 映射（宿主 AgentResult.subagentId → 域面 memberSubagentId）：下游
+ *  运行日志 step 帧写点与 GUI 成员详情入口的消费链已在位，此前唯独本读取面缺席 → 写点恒
  *  undefined（RW §2.1 断链的最后一环）。 */
 function dispatchOptionalFieldsOf(result: AgentResult): Pick<
 	StepDispatchResult,
-	"sessionId" | "memberRecordId" | "sessionFile" | "toolCallCount"
+	"sessionId" | "memberSubagentId" | "sessionFile" | "toolCallCount"
 > {
 	return {
 		...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
-		...(result.subagentId !== undefined ? { memberRecordId: result.subagentId } : {}),
+		...(result.subagentId !== undefined ? { memberSubagentId: result.subagentId } : {}),
 		...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
 		...(result.toolCalls !== undefined ? { toolCallCount: result.toolCalls.length } : {}),
 	};
@@ -97,14 +97,14 @@ function dispatchUsageOf(usage: NonNullable<AgentResult["usage"]>): NonNullable<
 }
 
 /** workflow2 会话装配态与订阅者类型：定义在 assembly-slot（槽访问单点），此处 re-export 保持消费面 import 不动。 */
-export type { Workflow2Assembly, Workflow2JournalSubscriber } from "./assembly-slot.ts";
+export type { Workflow2Assembly, Workflow2RunLogSubscriber } from "./assembly-slot.ts";
 
-/** 槽访问函数（processSlot / getWorkflow2Assembly / requireRootSessionId / 测试重置）：单一源 assembly-slot，re-export 保持既有消费面（commands/lifecycle/tools）不动。 */
+/** 槽访问函数（processSlot / getWorkflow2Assembly / requireMainSessionId / 测试重置）：单一源 assembly-slot，re-export 保持既有消费面（commands/lifecycle/tools）不动。 */
 export {
 	_resetWorkflow2AssemblyForTest,
 	getWorkflow2Assembly,
-	requireRootSessionId,
-	unbindRootSessionId,
+	requireMainSessionId,
+	unbindMainSessionId,
 } from "./assembly-slot.ts";
 
 /** 本世代宿主钩子登记（factory 期由 setupWorkflow2Lifecycle 调用；reload 后由新世代覆盖）。 */
@@ -129,10 +129,10 @@ function withPi<T>(pi: ExtensionAPI | undefined, label: string, fn: (active: Ext
 }
 
 /**
- * 装配 workflow2 引擎（factory 期调用；session_start 时绑定 rootSessionId）。
+ * 装配 workflow2 引擎（factory 期调用；session_start 时绑定 mainSessionId）。
  *
  * 进程内幂等：factory 重跑（pi extension reload）复用槽里的既有引擎实例，不 new 第二个
- * （根因与槽的存在理由见 PROCESS_SLOT_KEY 注释）。rootSessionId 由
+ * （根因与槽的存在理由见 PROCESS_SLOT_KEY 注释）。mainSessionId 由
  * bindWorkflow2Factory 清空、session_start 重绑（api.md reload 活体接管语义）。
  */
 export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
@@ -145,7 +145,7 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 	const slot = processSlot();
 	if (slot.assembly !== undefined) {
 		logger.debug("[workflow2] factory rerun: reusing the in-process engine (in-flight runs stay controllable)", {
-			activeRuns: slot.assembly.rootSessionId === undefined ? "unbound" : slot.assembly.engine.activeRunIds(slot.assembly.rootSessionId).length,
+			activeRuns: slot.assembly.mainSessionId === undefined ? "unbound" : slot.assembly.engine.activeRunIds(slot.assembly.mainSessionId).length,
 		});
 		return slot.assembly.engine;
 	}
@@ -156,7 +156,7 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			else if (level === "warn") logger.warn(`[workflow2] ${message}`, data);
 			else logger.debug(`[workflow2] ${message}`, data);
 		},
-		async dispatchStep({ runId, stepIndex, opts, signal }) {
+		async dispatchStep({ runId, stepIndex, opts, inheritThinkingLevel, signal }) {
 			const service = getSubagentService();
 			if (service === null) {
 				return {
@@ -176,6 +176,9 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 				undefined,
 				undefined,
 				stepIndex,
+				// [model-tiers E13] run 级档位继承缺省走独立通道（不进 opts——候选链最高位
+				// 留给脚本显式值），合成序在 executeWorkflowAgent 展开点承担。
+				inheritThinkingLevel,
 			);
 			return toDispatchResult(result);
 		},
@@ -196,13 +199,13 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			}
 			assertModelInCatalog(model, modelService.getModelRegistry(), { source: "workflow2 model override" });
 		},
-		registerPending({ id, name, reviveEpoch }) {
+		registerPending({ id, name, resumed }) {
 			withPi(slot.pi, "pending:register", (active) => {
 				active.events.emit(PENDING_REGISTER_ENTRY_TYPE, {
 					id,
 					type: "workflow",
 					name,
-					...(reviveEpoch === true ? { [PENDING_REVIVE_EPOCH_KEY]: true } : {}),
+					...(resumed === true ? { [PENDING_RESUMED_KEY]: true } : {}),
 				});
 			});
 		},
@@ -248,14 +251,14 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 			// accepted（已受理出站）与 swallowed（幂等判重——此前已出站）都算已交付。
 			return true;
 		},
-		onJournalEvent(input) {
+		onRunLogEvent(input) {
 			// E30 消费侧扇出（面板/托盘等订阅方）；订阅器异常逐个隔离——一个坏订阅者
 			// 不得吞掉同次提交的其余订阅方，也不得反向改变执行（引擎侧已 try/catch 整体）。
-			for (const subscriber of slot.journalSubscribers) {
+			for (const subscriber of slot.runLogSubscribers) {
 				try {
 					subscriber(input);
 				} catch (err) {
-					logger.warn("[workflow2] journal subscriber failed (isolated; execution unaffected)", {
+					logger.warn("[workflow2] run log subscriber failed (isolated; execution unaffected)", {
 						runId: input.runId,
 						seq: input.event.seq,
 						reason: err instanceof Error ? err.message : String(err),
@@ -265,7 +268,7 @@ export function assembleWorkflow2(_pi: ExtensionAPI): Workflow2Engine {
 		},
 	};
 	const engine = new Workflow2Engine(ports);
-	slot.assembly = { engine, rootSessionId: undefined };
+	slot.assembly = { engine, mainSessionId: undefined };
 	// [B11 托盘边沿束] 进程内事件边沿 → 托盘重推（queueMicrotask 合并；零定时器零轮询）：
 	// dispatchStep 回执（步骤落定邻近帧）/ pending register·unregister（run 创建/终局）/
 	// deliverSettlement（终局通知投递）。包装不改变端口语义，只附加调度；
@@ -305,27 +308,27 @@ export function bindWorkflow2Factory(pi: ExtensionAPI, engine: Workflow2Engine):
 	slot.pi = pi;
 	// reload 后 session_start 会重绑；清空期间工具/命令 fail-fast（api.md 语义）。
 	if (slot.assembly !== undefined && slot.assembly.engine === engine) {
-		slot.assembly.rootSessionId = undefined;
+		slot.assembly.mainSessionId = undefined;
 	}
 }
 
-/** session_start 绑定 rootSessionId（事件处理器调用）。 */
-export function bindRootSessionId(ctx: ExtensionContext): void {
+/** session_start 绑定 mainSessionId（事件处理器调用）。 */
+export function bindMainSessionId(ctx: ExtensionContext): void {
 	const assembly = processSlot().assembly;
 	if (assembly !== undefined) {
-		assembly.rootSessionId = ctx.sessionManager.getSessionId();
+		assembly.mainSessionId = ctx.sessionManager.getSessionId();
 	}
 }
 
 /**
- * 订阅 E30 journal 提交事件（面板/托盘等消费侧唯一入口）。
+ * 订阅 E30 运行日志提交事件（面板/托盘等消费侧唯一入口）。
  *
  * 订阅时序契约（api.md 数据通道）：面板先经本函数订阅目标 run，再调
  * engine.statusView 事实读基线——订阅与读取之间到达的事件由订阅方按
  * event.seq 去重（取 seq 较新的 view）。返回退订函数（面板关闭时必须调用）。
  */
-export function subscribeWorkflow2JournalEvents(subscriber: Workflow2JournalSubscriber): () => void {
-	const subscribers = processSlot().journalSubscribers;
+export function subscribeWorkflow2RunLogEvents(subscriber: Workflow2RunLogSubscriber): () => void {
+	const subscribers = processSlot().runLogSubscribers;
 	subscribers.add(subscriber);
 	return () => {
 		subscribers.delete(subscriber);

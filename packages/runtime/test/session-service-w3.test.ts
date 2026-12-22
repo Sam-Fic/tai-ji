@@ -19,6 +19,19 @@
  *
  * Mock 边界与 session-service.test.ts 一致（pm/broker/extensionService 注入 mock，existsSync 真实）。
  */
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { tmpdir } from 'node:os'
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
@@ -210,6 +223,7 @@ function createSetup() {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: (cwd) => workspaceService.record(cwd),
     getMessageBus: () => null, // 本文件装置不注入 bus（dispatcher 侧 null-safety 同款）
+    outboxStore: memOutboxStore(),
   })
   // [MF-1-7] 注册表后置注入 SessionService（活动槽已退役）
   service.setDeliveryRegistry(deliveryRegistry)
@@ -449,6 +463,7 @@ describe('SessionService · W3 E2：完整 pi 事件流集成', () => {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: () => {},
       getMessageBus: () => bus,
+      outboxStore: memOutboxStore(),
     })
     service2.setDeliveryRegistry(deliveryRegistry2)
     holder.deliveryRegistry = deliveryRegistry2

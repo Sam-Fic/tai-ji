@@ -33,7 +33,7 @@ import { isDevMode } from '../../../platform/dev-mode'
  * 定位：id 锚定优先、位置兜底（§6 呈报 1 采纳的升级）——[chat-log T-a2] 锚点读序
  * key（新契约 live key）优先、messageId（旧名）兼容；锚点缺失（旧 runtime / 异常帧）时
  * 回退末条 streaming assistant 位置定位（行为与升级前一致，过渡期兼容）；锚点未命中且无
- * streaming 兜底（message_start 记录丢失）→ 按 key 物化权威气泡（fold 完备性，见函数体）。
+ * streaming 兜底（message_start 记录丢失）→ 按 key 重建权威气泡（fold 完备性，见函数体）。
  * 不做 sealed 丢弃：已收尾成中断态的气泡，权威载荷到达时按载荷覆写（status 按记录派生，
  * error 文案退役——中断呈现是传输层事故的临时态；isInterrupted 是用户主动中止的事实标记，
  * 保留）。
@@ -160,7 +160,7 @@ function finalizeRebuiltMessage(
   }
 }
 
-/** 定稿重建构造体（原位重建与缺失物化两路共用，字段清单单点）。 */
+/** 定稿重建构造体（原位重建与缺失重建两路共用，字段清单单点）。 */
 function buildRebuiltMessage(
   sid: string,
   target: Message,
@@ -197,7 +197,7 @@ export function rebuildAssistantOnFinalize(
   const idx = locateFinalizeTarget(prev, anchorMessageId, sid)
   if (idx < 0) {
     // [chat-log T-a2] 锚点未命中且无末条 streaming 兜底 = message_start 记录丢失
-    // （seq-gap / 断连窗口）：message_end 记录是权威全量体，fold 必须物化该消息——
+    // （seq-gap / 断连窗口）：message_end 记录是权威全量体，fold 必须合并该消息——
     // 按 key（live key）新建气泡。anchorMessageId 缺省 = 帧未携带 live key（畸形帧 /
     // legacy 形态），无从定位归属消息，维持 no-op——这是永久防御语义（防畸形帧把
     // 权威体挂到错误气泡），不是过渡期规则，不随记录帧 key 覆盖率变化而删。

@@ -14,6 +14,21 @@
  *
  * 运行：cd packages/runtime && npx vitest run src/transport/session-manager-send-queue.test.ts
  */
+
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -97,12 +112,15 @@ function makeHarness(overrides: {
       if (overrides.recordWorkspaceError) throw overrides.recordWorkspaceError
     },
     getMessageBus: () => null,
+    outboxStore: memOutboxStore(),
     // notify-once D2 受理回执（组合根 index.ts 同款接线形态——P9 事件序的集成层）：
     // delivered → markInjected（injected 锚先于其后的 settled 帧）/ rejected → disarm。
     ...(overrides.wireReceipt === false
       ? {}
       : {
           onSettledMessage: (_sid: string, msg: { meta?: { notifyId?: unknown; parentSid?: unknown } }, outcome: 'delivered' | 'rejected') => {
+
+
             const notifyId = typeof msg.meta?.notifyId === 'string' ? msg.meta.notifyId : undefined
             const parentSid = typeof msg.meta?.parentSid === 'string' ? msg.meta.parentSid : undefined
             if (notifyId === undefined || parentSid === undefined) return
@@ -225,15 +243,18 @@ describe('A1-busy-queue-vitest: handleSend busy 时入队而非拒绝', () => {
     expect(h.registry.getOrCreateDelivery('s1').depth()).toBe(0)
   })
 
-  it('isCompacting 持有（唯一提交侧等待状态）；isBashRunning 受理即出站（v3 bash 持有退役）', async () => {
-    // compacting：v3 保留的提交侧持有（occupancy.compacting → waitDeliverable 挂住）——
-    // microtask 链 flush 后 prompt 仍未调、条目留守 queued
+  it('isCompacting：pi 压缩拒绝 → deferred 留守（attempted=false）；isBashRunning 受理即出站（v3 bash 持有退役）', async () => {
+    // compacting：压缩持有由 pi 侧拒绝驱动（TOCTOU）——mock prompt 抛压缩拒绝 → deferred
+    // 留守（条目 pending 未交通道，重投等 compaction_end 边沿）
     const hC = makeHarness({ view: { occupancy: occ('idle', { compacting: true }) } })
+    hC.client.prompt.mockRejectedValueOnce(
+      new Error('Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'),
+    )
     const handleC = hC.registry.getOrCreateDelivery('s1')
     handleC.send({ payload: { kind: 'text', content: 'm' } })
     await flushMicrotasks()
-    expect(handleC.depth(), '压缩中条目应留守内核队列（compaction 持有）').toBe(1)
-    expect(hC.client.prompt, '压缩中不得向 pi 出站').not.toHaveBeenCalled()
+    expect(handleC.depth(), '压缩拒绝条目应留守内核（deferred 未交通道）').toBe(1)
+    expect(hC.client.prompt, '出站尝试已发生（受理即出站；拒绝由 pi 侧返回）').toHaveBeenCalledTimes(1)
 
     // isBashRunning：v3 受理即出站——bash 运行中提交不再排队（bash 持有随本地队列退役），
     // 经 prompt(steer) 直接入 pi 队列（pi 忙时入队不拒）
@@ -260,10 +281,10 @@ describe('A2-error-hint-vitest: sendChecked 失败同步返回 error + hint', ()
     // 与 retry 话术（同正文重发 = 双投）
     expect(respond.error).toContain('pi process died')
     expect(respond.error).toContain('accepted and queued')
-    expect(respond.error).toContain('replay reconciliation')
+    expect(respond.error).toContain('startup verification')
     expect(respond.error).not.toContain('将自动补投')
     expect(respond.hint).toBe(
-      'delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice',
+      'delivery promise kept in outbox; redelivery is owned by outbox startup verification (same-id resend) — do not resend the same content, it would be created as a new message',
     )
     expect(respond.hint).not.toContain('retry')
   })
@@ -274,7 +295,7 @@ describe('A2-error-hint-vitest: sendChecked 失败同步返回 error + hint', ()
     // custom 缺省 retain：首败转回 queued 留守（depth 计 queued），等下一 settled 边沿 /
     // 重放对账接管——承诺不再无痕消失
     expect(h.registry.getOrCreateDelivery('s1').depth()).toBe(1)
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('queued')
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('pending')
   })
 })
 
@@ -351,7 +372,7 @@ describe('A4-create-prompt-vitest: handleCreate 初始 prompt 直投不走内核
 // ─── A5: D7 置位副作用 ────────────────────────────────────────────────────
 
 describe('A5-d7-sideeffects-vitest: D7 保留的置位副作用在 port.send 成功后发生', () => {
-  it('投递前不置位；prompt 受理成功后 occupancy dispatching/lastActiveAt/record 一并发生', async () => {
+  it('投递前不置位；prompt 受理成功后 occupancy dispatching/lastActiveAt/子代理一并发生', async () => {
     const h = makeHarness()
     const before = h.view.lastActiveAt
     const handle = h.registry.getOrCreateDelivery('s1')
@@ -445,7 +466,7 @@ describe('P9-accept-receipt-vitest: 受理回执（onSettled delivered → markI
     })
     // 内核 onSendOk 同栈顺序（settleChecked → onSettled delivered → markInjected）：
     // await 返回时回执已落——比 pi stdout 上任何后续 settled 帧的处理更早（FIFO 帧序）
-    expect(h.claims.getClaim('parent-1', NID)?.state).toBe('injected')
+    expect(h.claims.getClaim('parent-1', NID)?.dispatched).toBe(true)
 
     // 模拟组合根 settle 兑现路径（首个 settled 帧到达）→ 即刻兑现，无 armed 悬挂缺口
     const batch = h.claims.settle('s1', 'done')
@@ -484,8 +505,8 @@ describe('P9-accept-receipt-vitest: 受理回执（onSettled delivered → markI
       { payload: { kind: 'text', content: 'b' }, meta: { notifyId: NID2, parentSid: 'parent-1' } },
       { receiptAnchor: 'acceptance' },
     )
-    expect(h.claims.getClaim('parent-1', NID)?.state).toBe('injected')
-    expect(h.claims.getClaim('parent-1', NID2)?.state).toBe('injected')
+    expect(h.claims.getClaim('parent-1', NID)?.dispatched).toBe(true)
+    expect(h.claims.getClaim('parent-1', NID2)?.dispatched).toBe(true)
     expect(h.client.prompt).toHaveBeenCalledTimes(2)
   })
 })

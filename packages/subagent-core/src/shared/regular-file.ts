@@ -11,14 +11,14 @@
 //
 // 错误契约（计算器/裁判分层：本模块只产事实，语义归调用方）：
 // - open 失败（ENOENT / EACCES / EISDIR…）：裸 fs 错误原样上抛，调用方按各自领域
-//   语义映射（journal-store → 领域三段式错误；event-tail → 空流缺省或上抛）；
+//   语义映射（run-log-store → 领域三段式错误；event-tail → 空流缺省或上抛）；
 // - 非常规文件：NotRegularFileError（携带文件类型描述，fd 已在本函数内关闭）——
-//   journal-store 判 stream_corrupted，event-tail 按「不可作为事件流」缺省降级，
+//   run-log-store 判 stream_corrupted，event-tail 按「不可作为事件流」缺省降级，
 //   runtime 读面归各自的无锚 / 结构化错误臂。
 //
-// 消费方：workflow2/storage/journal-store.ts（journal 与 spill 读面）、
+// 消费方：workflow2/storage/run-log-store.ts（运行日志与 spill 读面）、
 // execution/persistence/event-tail.ts（offset 续读）、runtime 模型网关 / 覆盖查询
-// （journal 头窗口与尾窗口读）。生产依赖不引本仓生产码的消费面（session-reader）
+// （运行日志头窗口与尾窗口读）。生产依赖不引本仓生产码的消费面（session-reader）
 // 以同式镜像，一致性靠镜像侧「镜像 core 存储层读前置契约」注释锚定。
 
 import { closeSync, constants as fsConstants, fstatSync, openSync } from "node:fs";

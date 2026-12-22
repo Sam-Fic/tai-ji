@@ -66,7 +66,7 @@ function insertSession(db, { id, parent = null, type = 'interactive', title = 'g
   db.prepare('INSERT INTO input_history(session_id, text) VALUES (?,?)').run(id, 'x')
 }
 
-/** 写 record JSONL：含 zsw 侧样本（另一文件、同 schema）+ 噪音行（非 record entry / 坏 JSON / 未知版本）。 */
+/** 写子代理 JSONL：含 zsw 侧样本（另一文件、同 schema）+ 噪音行（非 record entry / 坏 JSON / 未知版本）。 */
 function writeRecords(dir, rows, { extraFile } = {}) {
   const entry = (sid, startedAt, extra = {}) =>
     JSON.stringify({ type: 'custom', customType: 'subagent-record', data: { v: 1, id: `rec_${sid}`, engine: 'zcode', startedAt, engineHandle: { sessionRef: { sessionId: sid, dbPath: '/x/db.sqlite' }, poolKey: 'shared' }, ...extra } })

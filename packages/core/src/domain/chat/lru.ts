@@ -22,25 +22,17 @@
  * - [btw-question D5/M2-c] btw 线分区键（W4a 键统一后 = 线 pi 真实会话 id，普通 key）
  *   保持**普通驱逐候选**——不加 isVirtualKey 特例豁免（线会话文件持久可回填，内存分区该逐就逐；
  *   豁免会把它变成不可回收的常驻分区）；主会话驱逐**不**联动清 btw 分区（删除挂 deleteSession /
- *   显式关线，不挂内存回收——btw 键非 `subagent:<mainSid>:` 前缀、不进 main 的 workflow 映射，
- *   构造性成立）；btw 分区被驱逐时其派生键**同驱**（D9③ 两半边：subagent 段以线 session id
- *   前缀匹配 + agentcall 段走 B9 同构回调 agentCallEvictionsOf（线 session id 形态透传，
- *   workflow 映射按线 session id 挂名 ∖ viewedVids）——当前无生产方按线 id 挂名（D9③ no-opener），
- *   该半边为防御性预留，统一入口 evictDerivedPartitions，两驱逐路径共用）
- * - agentcall:xxx 两段式虚拟 key 经注入回调联动驱逐（B9，memory-leak-remediation §3.3-B9）：
- *   主 session 被驱逐时由装配侧回调（agentCallEvictionsOf，workflow store 映射 ∖ viewedVids
- *   豁免）返回待释放的 agentcall virtualId，本模块执行删除——豁免源固定为 panel 枚举
- *   （core/domain/drawer/control.ts getViewedVids），禁止 drawer 分区全枚举（曾开过 drawer
- *   的 session 焦点切走后分区保留，全枚举会永久过度豁免，R2 S1）。deleteSession 路径的
- *   agentcall 清理仍走 hooks.evictVirtualKeys（workflow 映射全量，无豁免——session 已删）
+ *   显式关线，不挂内存回收——btw 键非 `subagent:<mainSid>:` 前缀，构造性成立）；btw 分区被
+ *   驱逐时其派生键**同驱**（D9③：subagent 段以线 session id 前缀匹配，统一入口
+ *   evictDerivedPartitions，两驱逐路径共用）
  * - 驱逐时同步清 hydrated 标记（AC-8：切回重新 hydrate）
  * - [prune-adversarial P-01-3] 虚拟分区驱逐时经注入回调清理 streaming 状态机的 chunk
  *   分区（evictVirtualPartitionsIfNeeded 独立上限路径逐 vid 调 deps.clearSubagentChunkState；
  *   主会话驱逐联动路径的 chunk 清理由 registerSessionEviction 注册的
  *   clearSubagentChunkStateForSession 承接，本模块只做驱逐登记）——缺该清理时被驱逐的
  *   subagent 记录把 buffer/pendingTextChunks 留在内存，E6「≈30-40MB」目标不闭合
- * - [prune-adversarial P-02-2] 虚拟分区驱逐同步登记 evictedVirtualVids（三条驱逐路径：
- *   独立上限 / 主会话 subagent 前缀联动 / agentcall 回调联动），供 chunk 写入路径
+ * - [prune-adversarial P-02-2] 虚拟分区驱逐同步登记 evictedVirtualVids（两条驱逐路径：
+ *   独立上限 / 主会话 subagent 前缀联动），供 chunk 写入路径
  *   （streaming-state-machine 分区创建入口经 isEvictedVirtualKey）拦截「已驱逐分区被
  *   下一条 chunk 以空数组静默重建」的复活循环；重开灌流（store applySubagentEntries /
  *   setMessages）经 clearEvictedVirtualKey 解除登记，恢复正常写入。标记只覆盖 LRU
@@ -69,7 +61,7 @@ import { triggerSessionEvictions } from '../../foundation/use-session-scoped-sta
 export const LRU_MAX_SESSIONS = 8
 
 /**
- * [缺陷 B/E6 frontend-incremental] 虚拟分区（subagent:* / agentcall:* 前缀键）独立 LRU 驻留上限。
+ * [缺陷 B/E6 frontend-incremental] 虚拟分区（subagent:* 前缀键）独立 LRU 驻留上限。
  * 虚拟分区单个均值约 2.5–3.3 MB，无上限时随主会话活动无界堆积（12-10 事故实测 p=159）；
  * 12 个上限约 30–40 MB，覆盖「一次浏览往返」的子代理点开量级。与主会话上限正交：
  * 驱逐由 evictVirtualPartitionsIfNeeded 在虚拟分区写入点触发（store.touchVirtualPartitionForLru），
@@ -169,23 +161,20 @@ export function touchLru(sessionId: string): void {
 }
 
 /**
- * 判断 sessionId 是否为虚拟 key（subagent/agentcall 派生）。
+ * 判断 sessionId 是否为虚拟 key（subagent 派生）。
  *
  * [btw-question D5] btw 线分区键**刻意不进**本判定——btw 分区是普通驱逐候选
  * （阈值照常参与、无虚拟 key 特例豁免）：线会话文件是唯一持久载体，分区被阈值驱逐后
  * 重开经重载链回填（D5）。豁免只会让 btw 分区在内存里只增不减。
  */
 export function isVirtualKey(sessionId: string): boolean {
-  return sessionId.startsWith('subagent:') || sessionId.startsWith('agentcall:')
+  return sessionId.startsWith('subagent:')
 }
 
 /**
  * 判断 sessionId 是否为某主 session 的虚拟 key（前缀匹配）。
  *
- * [M7] 仅 subagent 用三段式（含 mainSid 命名空间）可按前缀匹配。
- * agentcall 保持两段式（参数是 agent call 自己 session id，无独立子 id），
- * 无法按主 session 前缀定位：deleteSession 走 workflow store 的 mainSessionId 映射
- * （D6，hooks.evictVirtualKeys），LRU 驱逐走注入回调 agentCallEvictionsOf（B9）。
+ * 仅 subagent 三段式（含 mainSid 命名空间）可按前缀匹配。
  */
 export function isVirtualKeyOf(virtualId: string, mainSid: string): boolean {
   return virtualId.startsWith(`subagent:${mainSid}:`)
@@ -212,31 +201,12 @@ export interface LruEvictDeps {
   /** 删除 hydrated 标记 */
   deleteHydrated: (sessionId: string) => void
   /**
-   * [B9 agentcall LRU 联动] 查询主 session 名下应联动释放的 agentcall 虚拟分区 id。
-   *
-   * 纯查询契约（返回待驱逐列表，豁免已由实现侧应用——renderer 装配为 workflow store 映射
-   * ∖ viewedVids panel 枚举豁免集）；驱逐执行侧留本模块（deleteMessageKey + 时序记录清理），
-   * 与 subagent 前缀联动同构，且免装配侧自引用 chat store（stores 间 import 禁令 +
-   * defineStore 装配环）。未装配时（core 单测 / 无 renderer 装配环境）默认空数组 = 不联动。
-   *
-   * 两驱逐路径共用（evictIfNeeded 阈值路径 + evictSessionWithVirtual 显式路径）——
-   * 显式路径消费方 deleteSession 会在 hooks.evictVirtualKeys 再全量清一次（含豁免 id），
-   * 双重调用幂等（deleteMessageKey 有 has 检查）。
-   *
-   * [btw-question D9③/M2-c] 形参按**被驱逐 sid 原形态**透传：主会话 = mainSid；btw 分区
-   * 被驱逐时 = 线 session id（W4a 后即 pi 真实 id）——workflow 映射按线 id 挂名（D9「btw
-   * 线名下挂线 id」），装配侧同一回调零改动即可服务两形态（即设计「B9 同构回调：线派生枚举
-   * ∖ viewedVids」的执行侧）。当前无生产方按线 id 挂名（D9③ no-opener），该形态为
-   * 防御性预留。
-   */
-  agentCallEvictionsOf: (mainSid: string) => string[]
-  /**
    * [btw-question D5/AU1] 查询当前正在查看的 key 集（= core drawer control getViewedVids：
-   * panel 枚举 → 各分区 isOpen + activeTab + 选中 id 三分量组合；成员 = subagent/agentcall
+   * panel 枚举 → 各分区 isOpen + activeTab + 选中 id 三分量组合；成员 = subagent
    * 虚拟 id + btw 线 session id 的并集）。
    *
    * evictIfNeeded 入口对其中**非虚拟**成员刷新 recency（lru-panel-exempt-fix 同款 recency
-   * 保护形态，非 isExempt 豁免判据——值域三族中 subagent/agentcall 虚拟键本不进候选，
+   * 保护形态，非 isExempt 豁免判据——值域中 subagent 虚拟键本不进候选，
    * 无需刷新；非虚拟成员 = 正在查看的 btw 线）→ 升序驱逐恒排保留区，「查看中不驱逐」。
    * 显式路径 evictSessionWithVirtual 不读本字段（删除/关线不被查看态拦截，见文件头注释）。
    *
@@ -246,8 +216,8 @@ export interface LruEvictDeps {
   viewedVids: () => Set<string>
   /**
    * [prune-adversarial P-01-3] 虚拟分区驱逐时清理该 vid 名下的 subagent chunk 分区状态机
-   * （streaming-state-machine clearSubagentChunkState 闭包方法，store 装配点注入——与
-   * agentCallEvictionsOf 同款 B9 注入模式）。缺省（core 单测 / 未装配）no-op。
+   * （streaming-state-machine clearSubagentChunkState 闭包方法，store 装配点注入）。
+   * 缺省（core 单测 / 未装配）no-op。
    * 仅独立上限路径 evictVirtualPartitionsIfNeeded 逐 vid 消费：主会话驱逐联动的 chunk
    * 清理由 registerSessionEviction 注册的 clearSubagentChunkStateForSession 全量承接
    * （两路径已并行覆盖），联动循环只做 evictedVirtualVids 登记。
@@ -265,7 +235,7 @@ export interface LruEvictDeps {
  * 1. deleteMessageKey（清 messages）
  * 2. deleteHydrated（清 hydrated，AC-8 切回重 hydrate）
  * 3. 同步驱逐关联派生键（evictDerivedPartitions：subagent 三段式按 owner 段前缀（AC-2，
- *    btw 线 owner = 线 piSessionId）+ agentcall 经 B9 回调（sid 形态透传））
+ *    btw 线 owner = 线 piSessionId））
  *
  * SR8 竞态防护：驱逐前对每个候选 double-check isExempt（防止驱逐决策后
  * session 变为 streaming 状态）。
@@ -273,9 +243,9 @@ export interface LruEvictDeps {
 export function evictIfNeeded(deps: LruEvictDeps): void {
   // [btw-question D5/AU1] 查看态 recency 刷新（lru-panel-exempt-fix 同款机制）：viewed 集
   // 非虚拟成员（正在查看的 btw 线）刷到最新 → 排序后恒在保留区，构造性「查看中不驱逐」。
-  // 只刷非虚拟：subagent/agentcall 虚拟键被下方 isVirtualKey skip，本就不进候选。
+  // 只刷非虚拟：subagent 虚拟键被下方 isVirtualKey skip，本就不进候选。
   // 切走（viewed 清空 = 关 drawer / 切 tab / panel 焦点离开）不刷新，旧 recency 照常逐。
-  // 成员 = subagent/agentcall 虚拟 id + btw 线 session id（W4a 后混合集，故用 key 通称）
+  // 成员 = subagent 虚拟 id + btw 线 session id（W4a 后混合集，故用 key 通称）
   for (const key of deps.viewedVids()) {
     if (!isVirtualKey(key)) touchLru(key)
   }
@@ -313,7 +283,7 @@ export function evictIfNeeded(deps: LruEvictDeps): void {
     // 单回调异常由 triggerSessionEvictions 内部 catch+warn，不阻断其余清理与其余候选驱逐。
     triggerSessionEvictions(sid)
 
-    // 派生键同驱（AC-2 subagent 前缀 + B9 agentcall 回调；btw 线派生同入口，见 helper 头注释）
+    // 派生键同驱（AC-2 subagent 前缀；btw 线派生同入口，见 helper 头注释）
     evictDerivedPartitions(sid, deps)
   }
 }
@@ -385,17 +355,12 @@ export function getLruTrackedCount(): number {
  * （evictIfNeeded 阈值 / evictSessionWithVirtual 显式）统一走本入口。
  *
  * owner 段（btw-question D9③ 键中段位约定）：主会话 = sid 本身；btw 线 = 线 session id
- * （W4a 键统一后即 sid 本身——旧「vid 去 `btw:` 前缀」翻译层删除，设计 §3.3.6 迁移表
- * 2 处直接传参之一）——`subagent:<owner>:*` 三段式前缀匹配与 AC-2 同构（btw 分区键不进
- * isVirtualKey，但其派生键仍按 owner 段联动，防孤儿泄漏）。
- * agentcall 半边走 B9 回调 agentCallEvictionsOf（sid 原形态透传）：主会话按 mainSid、
- * btw 线按线 session id 查 workflow 映射（D9「btw 线名下挂线 id」），豁免 ∖ viewedVids
- * 已在装配侧应用——即设计「B9 同构回调：线派生枚举 ∖ viewedVids」的执行侧。当前无生产方
- * 按线 id 挂名（D9③ no-opener），该半边为防御性预留。
+ * （W4a 键统一后即 sid 本身）——`subagent:<owner>:*` 三段式前缀匹配与 AC-2 同构（btw 分区
+ * 键不进 isVirtualKey，但其派生键仍按 owner 段联动，防孤儿泄漏）。
  *
  * 反向不变量（D5「主驱逐不联动清 btw 分区」）：主会话驱逐时 btw 分区键不命中
- * `subagent:<mainSid>:` 前缀、线名下 agentcall 不落 main 的 workflow 映射，构造性不动；
- * btw 分区的删除唯一触发点 = deleteSession 级联 / 显式关线，不挂内存回收。
+ * `subagent:<mainSid>:` 前缀，构造性不动；btw 分区的删除唯一触发点 = deleteSession 级联 /
+ * 显式关线，不挂内存回收。
  *
  * [Q1-9] 直接迭代 Map keys（免 [...keys()] 二次拷贝）：deleteMessageKey 是不可变替换
  * （new Map + 赋 .value，旧 Map 不被 mutate），for...of 迭代器绑定取值时的 Map 对象，
@@ -411,25 +376,6 @@ function evictDerivedPartitions(sid: string, deps: LruEvictDeps): void {
       // clearSubagentChunkStateForSession 注册回调承接，此处只登记防 chunk 复活）
       evictedVirtualVids.add(virtualKey)
     }
-  }
-  evictAgentCallPartitions(deps.agentCallEvictionsOf(sid), deps)
-}
-
-/**
- * [B9] 执行 agentcall 虚拟分区联动驱逐（两驱逐路径共用内联段）。
- *
- * vid 列表来自注入回调（装配侧已应用 viewedVids 豁免），本函数只做机械删除：
- * deleteMessageKey（清 messages 分区 + streaming flag / changeSetStatuses 派生缓存）+
- * sessionLastAccessed 时序记录清理（与 subagent 前缀联动同构——虚拟 key 可能经
- * hydrate/touchLru 写入时序记录，驱逐后残留会让 Map 慢增长）。
- */
-function evictAgentCallPartitions(vids: string[], deps: LruEvictDeps): void {
-  for (const vid of vids) {
-    deps.deleteMessageKey(vid)
-    sessionLastAccessed.delete(vid)
-    // [prune-adversarial P-02-2] agentcall 键名下无 chunk 分区（chunk 状态机仅服务
-    // subagent 流），登记为防御性一致（未来通道接入时拦截复活不依赖路径枚举完整）
-    evictedVirtualVids.add(vid)
   }
 }
 
@@ -459,10 +405,6 @@ export function disposeLruEntry(sessionId: string): void {
  * evictIfNeeded / evictSessionWithVirtual 共用此 deps 构造器。
  * 从 chat.ts 移入以控制文件行数。
  *
- * [B9] agentCallEvictionsOf 可选注入（默认空数组 = 不联动）：renderer 装配点
- * （stores/chat.ts → composables/features/chat/agentcall-lru-linkage.ts）注入
- * workflow store 映射 ∖ viewedVids 的组合查询；core 单测 / 无装配环境保持旧行为。
- *
  * [D5/AU1] viewedVids 可选注入（默认空集 = 无查看保护，旧行为）：生产装配点 store.ts
  * 直注 drawer control getViewedVids（包名公开 barrel，AC10 放行）；单测可注入假源或
  * bind 真实 drawer 链（bindViewedVidPanels + setBtwView）。
@@ -473,7 +415,6 @@ export function makeLruEvictDeps(
   isExempt: (sid: string) => boolean,
   deleteStreamingFlag: (sid: string) => void,
   deleteChangeSetStatuses: (sid: string) => void,
-  agentCallEvictionsOf: (mainSid: string) => string[] = () => [],
   viewedVids: () => Set<string> = () => new Set(),
   // [prune-adversarial P-01-3] 可选注入（缺省 no-op = 未装配环境行为不变）：虚拟分区独立
   // 上限驱逐时清理该 vid 名下 chunk 分区状态机，见 LruEvictDeps 字段注释
@@ -511,7 +452,6 @@ export function makeLruEvictDeps(
         hydrated.value = next
       }
     },
-    agentCallEvictionsOf,
     viewedVids,
     clearSubagentChunkState,
   }

@@ -24,6 +24,22 @@ import sys
 
 # (旧路径, 引用文件完整相对路径) → 理由。按完整路径精确匹配。空表为常态；登记即声明该条目属文件头两类豁免之一：残留引用类 =「不随迁移更新是有意为之」，误伤类 =「命中行不引用旧路径、属匹配口径副作用」。
 PATH_REF_EXEMPT = {
+    # 消息域重构 l4-protocol-transport 退役面：message-client-uuid.ts（u- 发号器）已删，
+    # spec 三处引用皆阴性语义——layers.mjs writes 表登记删除责任、integration-legacy-deletion
+    # 删除清单、renderer-protocol-messageid 探针断言不存在（防复活），同 corrupt-quarantine 先例。
+    ("packages/core/src/domain/chat/message-client-uuid.ts",
+     "spec/layers.mjs"): "retirement-guard",
+    ("packages/core/src/domain/chat/message-client-uuid.ts",
+     "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
+    ("packages/core/src/domain/chat/message-client-uuid.ts",
+     "spec/probes/renderer-protocol-messageid.mjs"): "retirement-guard",
+    # 消息域重构退役面阴性探针（spec 冻结资产，引用即检查语义——retirement-guard
+    # 同族）：storage-outbox-shape 断言 corrupt-quarantine 保持已删（防复活），
+    # integration-legacy-deletion 的删除清单登记同语义。
+    ("packages/session-delivery/src/corrupt-quarantine.ts",
+     "spec/probes/storage-outbox-shape.mjs"): "retirement-guard",
+    ("packages/session-delivery/src/corrupt-quarantine.ts",
+     "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
     # usage 统计页重构退役面阴性扫描探针（static-cleanup.mjs）：断言旧扫描链/旧组件
     # 保持不存在（防复活）——引用即检查语义本身，同 workflow-redesign retirement-guard 先例。
     ("packages/core/src/domain/usage/usage-aggregate.ts",
@@ -224,6 +240,24 @@ PATH_REF_EXEMPT = {
      "scripts/perf-probes/tree-flags-probe.mjs"): "new-path-substring-fp",
     ("probes/vp/vp.mjs",
      "scripts/perf-probes/vp/vp.mjs"): "new-path-substring-fp",
+    # message-domain L1 身份读取链（l1-runtime-identity-readchain）：user-key-registry /
+    # reattach-delivery-trigger 整文件删除。spec/probes 三探针为 !exists 防复活断言（引用
+    # 即检查语义本身，retirement-guard 先例）；spec/layers.mjs 为 tree-plant root 冻结基线
+    # （writes 授权清单登记，节点执行删除后登记保留原样属预期，禁改冻结文件）。
+    ("packages/runtime/src/services/session/user-key-registry.ts",
+     "spec/layers.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/user-key-registry.ts",
+     "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/user-key-registry.ts",
+     "spec/probes/runtime-command-short-circuit.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/reattach-delivery-trigger.ts",
+     "spec/layers.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/reattach-delivery-trigger.ts",
+     "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/reattach-delivery-trigger.ts",
+     "spec/probes/runtime-edit-revoke-simplify.mjs"): "retirement-guard",
+    ("packages/runtime/src/services/session/reattach-delivery-trigger.ts",
+     "spec/probes/trunk-startup-slot-verify.mjs"): "retirement-guard",
 }
 
 SCAN_PATHSPEC = [

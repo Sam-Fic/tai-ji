@@ -1,76 +1,10 @@
-/**
- * Pending Notifications Extension — 跨 extension 的异步操作注册/查询机制。
- *
- * 设计定位：为长耗时异步操作（workflow/subagent/bash 后台任务）提供跨 extension 的
- * 活跃操作注册/查询机制。workflow/subagent/bash 运行时通过 EventBus（pi.events.emit）
- * 广播 register/unregister，本扩展监听这些事件、将状态写入 session entries（pi.appendEntry），
- * 供 LLM 通过 pending_notifications 工具主动查询当前活跃异步操作、通过 collect_results
- * 工具批量阻塞收取结果（result-collect 设计 §3.1③）
- * （goal 不在 before_agent_start 注入等待消息——避免双信息源，pending 感知由 LLM 自行查询）。
- *
- * 文件职责：
- * - state.ts:    PendingEntry + 差集/写侧判断纯函数（countActiveFromEntries /
- *                hasPendingId / isPendingActive）
- * - index.ts（本文件）: 工厂入口（EventBus 写侧监听 + session 基准 + 查询 tool）
- *
- * 事件契约（emit 端三组，与 extension-dependencies.json 本包条目 reason 同口径：
- * ① subagent-core——notify-host.ts（register + record 终态化 unregister——finalizeRun
- *   直落后的残留发射面，观测通道 = sweep reconciled WARN）/ orchestration/lifecycle.ts
- *   （register 主链）；
- * ② base-tool-enhance——bash 派生视图（notify.ts register/unregister 主链 +
- *   process-exit-guard.ts 退出边沿尽力补 emit（pending-reconcile 对账走 appendEntry
- *   权威路径，不经 emit））；
- * ③ subagent-workflow——仅崩溃恢复时 emit pending:unregister（session-lifecycle.ts
- *   recoverCrashedRuns 回调））：
- * - emit("pending:register", { id, type, name })
- * - emit("pending:unregister", { id, reason })
- *
- * 直落写方（不经本事件、直接 appendEntry 权威落盘——listener 的 isPendingActive
- * 现算幂等门对两族写方统一生效，重复注销被自然拦截）：
- * - subagent-core worker-message-pump.ts finalizeRun（reload-closeout D4：workflow
- *   run 终态注销直落，emit 发射点已删——reload 转换窗/factory 顺序窗内 emit 丢失
- *   即注销 entry 永缺位）；
- * - subagent-core registry-reconcile/reconcile-sweep.ts（对账 sweep 补注销，对账走
- *   appendEntry 权威路径，不经 emit）；
- * - base-tool-enhance pending-reconcile.ts（session_start 对账，同款）。
- *
- * entry 契约（与 goal before-agent-start.ts 对齐，读取端按 e.data.id 算差集）：
- * - pending:register → { id, type, name, registeredAt, sessionId, kind?, reviveEpoch? }
- *   （kind 可选 = managed lifetime 债权标记，session-manager 写侧申报、本 listener
- *   白名单透传落盘——collect_results 缺省等待集排除依据，result-collect 设计 §3.4；
- *   reviveEpoch 可选 = 「这次是复活登记」申报，写侧必须带上否则该 id 的早世代注销
- *   会永久抵消复活后的登记，见下方「复活登记」段）
- * - pending:unregister → { id, reason, status }
- *   （注销侧**不**申报任何东西：抵消上界是注销 entry 落盘时点该 id 已登记世数的
- *   位置计数事实，差集判据在 protocol 现算）
- *
- * ── 复活登记（2026-12 事故根修）─────────────────────────────────
- * subagent record / workflow run 的 id 在终态翻活续跑（冷查复活 / workflow 同名成员
- * 复用 / run resume）时**不变**——同一个运行实体重新登记。注册面早年按「id 全局唯一
- * ⇒ register 只出现一次」建设（重复注册忽略 + 注销全局抵消），复活形态据此被结构性
- * 漏计：差集读不到运行中的实体 → goal 的 agent_end 防线放行 continuation → 「有空闲
- * 就催、催了停不下来」的死循环。
- * 现行口径 = 世代抵消（规则本体在 @zhushanwen/extension-protocol 的 pending-entries）：
- * 复活登记必须带 reviveEpoch 申报（世号判据的参与资格）；注销从不申报——抵消上界是
- * 它落盘时点该 id 已登记世数的位置计数事实。本 listener 的职责是把申报透传落盘
- * （缺申报 = 落到历史全局抵消语义）。
- * 重复注册前置判断（U6）对申报复活的条目必须放行——它就是要写第二条 register。
- *
- * 状态权威源：session entries 是唯一状态——工具派生视图与写侧去重/活跃判断全部对
- * getEntries() 现算（appendEntry 同步入账，pi dist 实证，锚定 pi-semantics
- * PS-29 extensionAPI appendEntry 直委托 appendCustomEntry + PS-17 _appendEntry
- * 同步 push 无 debounce），无内存第二份状态；历史的内存 registry、
- * session_start 重建、TTL 与 shutdown 机器已删除。
- *
- * 监听方式：pi.events.on（Pi 的 EventBus，真实 SDK 为 EventBus.on，非 optional）。
- * workflow 侧通过 deps.eventBus 注入 pi.events（同一总线）。
- */
 
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import {
 	mapReasonToStatus as mapReasonToStatusImpl,
 	PENDING_REGISTER_ENTRY_TYPE,
-	PENDING_REVIVE_EPOCH_KEY,
+	PENDING_RESUMED_KEY,
+	PENDING_RESUMED_LEGACY_KEY,
 	PENDING_UNREGISTER_ENTRY_TYPE,
 	scanPendingFields,
 } from "@zhushanwen/extension-protocol";
@@ -243,15 +177,15 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 
 		// 重复注册忽略（U6）：entries 已有该 id 的 register entry（无论注销与否）即
 		// 跳过——写侧判断与落盘同源（同一份 entries），无第二份状态可分歧。
-		// 复活申报例外（reviveEpoch）：终态翻活续跑的同一 id 第二世，必须落盘否则
+		// resume 申报例外（resumed）：终态翻活续跑的同一 id 第二世，必须落盘否则
 		// 差集漏计运行中实体（2026-12 事故根因）。守卫 = id 仍活跃时申报视为同世
 		// 重复广播丢弃——合法复活前必然已注销（未注销 = 差集本就计它，再登记只会
 		// 让世代无界膨胀）；放行守卫通过者，世代抵消判据在差集本体接住。
-		if (parsed.reviveEpoch && isPendingActive(currentEntries(), parsed.id)) {
-			debugLog("debug", "listener: pending:register ignored (revival declared but id already active)", { id: parsed.id });
+		if (parsed.resumed && isPendingActive(currentEntries(), parsed.id)) {
+			debugLog("debug", "listener: pending:register ignored (resume declared but id already active)", { id: parsed.id });
 			return;
 		}
-		if (!parsed.reviveEpoch && hasPendingId(currentEntries(), parsed.id)) {
+		if (!parsed.resumed && hasPendingId(currentEntries(), parsed.id)) {
 			debugLog("debug", "listener: pending:register ignored (duplicate)", { id: parsed.id });
 			return;
 		}
@@ -268,10 +202,10 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			// 无标记条目形状不变——非 managed 注册零字段增量）
 			...(parsed.kind ? { kind: parsed.kind } : {}),
 			...(parsed.collectRootId ? { collectRootId: parsed.collectRootId } : {}),
-			// 复活世代申报透传（缺申报 = 历史全局抵消语义，见文件头「复活登记」）；
+			// resume 世代申报透传（缺申报 = 历史全局抵消语义，见文件头「resume 登记」）；
 			// 键名经协议常量计算（字面量简写会在常量改名后静默携带旧键——TS 对
 			// spread 不做多余属性检查，申报退化全局抵消无编译期拦截）
-			...(parsed.reviveEpoch ? { [PENDING_REVIVE_EPOCH_KEY]: true } : {}),
+			...(parsed.resumed ? { [PENDING_RESUMED_KEY]: true } : {}),
 		});
 
 		debugLog("debug", "listener: pending:register appended", { id: parsed.id });
@@ -585,20 +519,20 @@ interface ParsedRegister {
 	name: string;
 	kind?: PendingKind;
 	collectRootId?: string;
-	/** 复活登记申报（写侧自述「这次是该 id 的第二世」——差集按世代抵消）。
+	/** resume 登记申报（写侧自述「这次是该 id 的第二世」——差集按世代抵消）。
 	 *  键名经协议常量映射锁定（第二拷贝字面量会让常量改名后 typecheck 全绿而
 	 *  落盘/接口各持旧键——申报静默退化全局抵消），单源兑现编译期可验证。 */
-	[PENDING_REVIVE_EPOCH_KEY]?: true;
+	[PENDING_RESUMED_KEY]?: true;
 }
 
-/** 复活申报键的落盘形态归一：true → 申报键透传；其余非缺省值 = 畸形申报（落盘按
+/** resume 申报键的落盘形态归一：true → 申报键透传；其余非缺省值 = 畸形申报（落盘按
  *  未申报 = 全局抵消语义）——[C-proc-21 留痕] 事故级静默退化必须 warn（对照
  *  unregister reason 畸形的先例；本 helper 在模块层，留痕走共享 logger）。 */
-function reviveEpochDeclarationOf(d: Record<string, unknown>): { [PENDING_REVIVE_EPOCH_KEY]?: true } {
-	const value = d[PENDING_REVIVE_EPOCH_KEY];
-	if (value === true) return { [PENDING_REVIVE_EPOCH_KEY]: true };
+function resumedDeclarationOf(d: Record<string, unknown>): { [PENDING_RESUMED_KEY]?: true } {
+	const value = d[PENDING_RESUMED_KEY] ?? d[PENDING_RESUMED_LEGACY_KEY];
+	if (value === true) return { [PENDING_RESUMED_KEY]: true };
 	if (value !== undefined) {
-		logger.warn("[pending-notifications] reviveEpoch malformed (non-true) → treated as undeclared", {
+		logger.warn("[pending-notifications] resumed malformed (non-true) → treated as undeclared", {
 			detail: { id: d.id, value },
 		});
 	}
@@ -621,7 +555,7 @@ function parseRegisterEvent(data: unknown): ParsedRegister | null {
 		...(typeof d.collectRootId === "string" && d.collectRootId.length > 0
 			? { collectRootId: d.collectRootId }
 			: {}),
-		...reviveEpochDeclarationOf(d),
+		...resumedDeclarationOf(d),
 	};
 }
 

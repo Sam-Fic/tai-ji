@@ -27,7 +27,7 @@
  * 3. 检查点 5：worker 入口模块的 import 子图不含 core/host-services 与
  *    core/notify-ports（worker 内零宿主服务，设计 §5 检查点 5）。worker 入口
  *    集合（读码确认）：① workflows/ 全部脚本——worker 线程内经受控 require
- *    加载（workflow2 沙箱 IIFE 闭包，workerData 首帧 scriptSource 快照为执行体）；
+ *    加载（workflow2 沙箱 IIFE 闭包，workerData 首事件 scriptSource 快照为执行体）；
  *    ② workflow2/sandbox/worker-script-builder.ts 构建的 worker 执行体源码
  *    （字符串字面量承载）。
  *    [cleanup-legacy] orchestration/ 旧引擎（worker-host eval:true 生成链 /

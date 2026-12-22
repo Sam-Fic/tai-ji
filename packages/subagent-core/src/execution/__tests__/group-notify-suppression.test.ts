@@ -47,9 +47,9 @@ function reconcileRecord(over: Partial<ReconcileNotifyRecord> = {}): ReconcileNo
   };
 }
 
-/** 组员形态（根层派发：parentRecordId undefined === baseline undefined → 归属命中）。 */
+/** 组员形态（根层派发：parentSubagentId undefined === baseline undefined → 归属命中）。 */
 function ownGroupMember(over: Partial<ReconcileNotifyRecord> = {}): ReconcileNotifyRecord {
-  return reconcileRecord({ groupId: "g1", parentRecordId: undefined, ...over });
+  return reconcileRecord({ groupId: "g1", parentSubagentId: undefined, ...over });
 }
 
 function makeSource(records: ReconcileNotifyRecord[]): {
@@ -70,7 +70,7 @@ function makeSource(records: ReconcileNotifyRecord[]): {
 
 async function runReconcile(
   records: ReconcileNotifyRecord[],
-  baselineRecordId: string | undefined,
+  baselineSubagentId: string | undefined,
 ): Promise<{ result: NotifyReconcileResult; submits: Array<{ record: BgNotifyRecord }> }> {
   const { source, submits } = makeSource(records);
   const result = await runNotifyReconcileMaintenance({
@@ -78,7 +78,7 @@ async function runReconcile(
     source,
     notifyCustomType: NOTIFY_CUSTOM_TYPE,
     submitNotify: (record) => submits.push({ record }),
-    baselineRecordId: () => baselineRecordId,
+    baselineSubagentId: () => baselineSubagentId,
   });
   return { result, submits };
 }
@@ -88,7 +88,7 @@ async function runReconcile(
 describe("对账候选排除：本派发者组员（组交付覆盖位）", () => {
   it("ok 形态组员（回合结束收尾 idle）不补投——组交付承载完成信号", async () => {
     const { result, submits } = await runReconcile(
-      [ownGroupMember({ id: "sa-ok", round: 1 })],
+      [ownGroupMember({ id: "sa-ok", turn: 1 })],
       undefined,
     );
     // 候选状态位命中（idle 无 closedReason）但组交付覆盖位排除——不进补投。
@@ -99,7 +99,7 @@ describe("对账候选排除：本派发者组员（组交付覆盖位）", () =
 
   it("failed 形态组员（回合失败停因）不补投——组交付 failed 行已覆盖 error 事实", async () => {
     const { result, submits } = await runReconcile(
-      [ownGroupMember({ id: "sa-failed", stopReason: "error", lastRound: { result: "partial" } })],
+      [ownGroupMember({ id: "sa-failed", stopReason: "error", lastTurn: { result: "partial" } })],
       undefined,
     );
     expect(result.redelivered).toEqual([]);
@@ -119,10 +119,10 @@ describe("对账候选排除：本派发者组员（组交付覆盖位）", () =
 // ── ② groupId 非空但非本 baseline → 不抑制（组交付不会覆盖它，抑制即丢通知）──
 
 describe("跨派发者组员不排除（G4 不命中）", () => {
-  it("补投照常发生（该 record 无组交付覆盖，补投是完成信号唯一恢复通道）", async () => {
+  it("补投照常发生（该子代理无组交付覆盖，补投是完成信号唯一恢复通道）", async () => {
     const { result, submits } = await runReconcile(
-      // baseline=undefined（根层）下 parentRecordId=sa-other 的组员属别的派发者树。
-      [reconcileRecord({ id: "sa-foreign", groupId: "g1", parentRecordId: "sa-other" })],
+      // baseline=undefined（根层）下 parentSubagentId=sa-other 的组员属别的派发者树。
+      [reconcileRecord({ id: "sa-foreign", groupId: "g1", parentSubagentId: "sa-other" })],
       undefined,
     );
     expect(result.redelivered).toEqual(["sa-foreign"]);
@@ -134,8 +134,8 @@ describe("跨派发者组员不排除（G4 不命中）", () => {
     const baseline = "sa-dispatcher";
     const { result, submits } = await runReconcile(
       [
-        ownGroupMember({ id: "sa-nested-own", parentRecordId: baseline }),
-        reconcileRecord({ id: "sa-nested-foreign", groupId: "g1", parentRecordId: "sa-someone-else" }),
+        ownGroupMember({ id: "sa-nested-own", parentSubagentId: baseline }),
+        reconcileRecord({ id: "sa-nested-foreign", groupId: "g1", parentSubagentId: "sa-someone-else" }),
       ],
       baseline,
     );
@@ -147,11 +147,11 @@ describe("跨派发者组员不排除（G4 不命中）", () => {
 // ── ③ status=running 回合应答不抑制（续聊通道；补投候选结构性不含 running）──
 
 describe("running 回合应答不受组抑制影响", () => {
-  it("running record 恒非补投候选（回合通知有下一回合边沿自然重发，不属补投对象）", () => {
+  it("running 子代理恒非补投候选（回合通知有下一回合边沿自然重发，不属补投对象）", () => {
     expect(isReconcileCandidateRecord({ status: "running" })).toBe(false);
-    // 判据面锁定：组员抑制谓词不消费 status——running 载荷的投递通道（settleRoundFailed
+    // 判据面锁定：组员抑制谓词不消费 status——running 载荷的投递通道（settleTurnFailed
     // 直投等）不在抑制集合的作用域内。
-    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentRecordId: undefined }, undefined)).toBe(true);
+    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentSubagentId: undefined }, undefined)).toBe(true);
   });
 });
 
@@ -194,9 +194,9 @@ describe("对账对称与非组成员零变化", () => {
   });
 
   it("workflow origin 组员仍被成因/origin 位排除（排除位次序：先旧位后组位）", () => {
-    // workflow record 不携带 groupId（G3 fail-fast），防御性断言 origin 位优先命中。
+    // workflow 子代理不携带 groupId（G3 fail-fast），防御性断言 origin 位优先命中。
     expect(
-      isExcludedReconcileRecord({ origin: "workflow", groupId: "g1", parentRecordId: undefined }, undefined),
+      isExcludedReconcileRecord({ origin: "workflow", groupId: "g1", parentSubagentId: undefined }, undefined),
     ).toBe(true);
   });
 });
@@ -204,19 +204,19 @@ describe("对账对称与非组成员零变化", () => {
 // ── 谓词真值表（G4 镜像单源——三消费方的公共判据面）──
 
 describe("isGroupMemberOfOwnBaseline 真值表", () => {
-  it("groupId 非空且 parentRecordId === baseline → 命中（根层 undefined 与嵌套 id 两种形态）", () => {
-    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentRecordId: undefined }, undefined)).toBe(true);
-    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentRecordId: "sa-d" }, "sa-d")).toBe(true);
+  it("groupId 非空且 parentSubagentId === baseline → 命中（根层 undefined 与嵌套 id 两种形态）", () => {
+    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentSubagentId: undefined }, undefined)).toBe(true);
+    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentSubagentId: "sa-d" }, "sa-d")).toBe(true);
   });
 
-  it("parentRecordId ≠ baseline → 不命中（跨派发者 / 跨进程树）", () => {
-    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentRecordId: "sa-other" }, undefined)).toBe(false);
-    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentRecordId: undefined }, "sa-d")).toBe(false);
+  it("parentSubagentId ≠ baseline → 不命中（跨派发者 / 跨进程树）", () => {
+    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentSubagentId: "sa-other" }, undefined)).toBe(false);
+    expect(isGroupMemberOfOwnBaseline({ groupId: "g1", parentSubagentId: undefined }, "sa-d")).toBe(false);
   });
 
   it("groupId 缺席 / 空串 → 不命中（非组员恒不受组抑制）", () => {
-    expect(isGroupMemberOfOwnBaseline({ parentRecordId: undefined }, undefined)).toBe(false);
-    expect(isGroupMemberOfOwnBaseline({ groupId: "", parentRecordId: undefined }, undefined)).toBe(false);
+    expect(isGroupMemberOfOwnBaseline({ parentSubagentId: undefined }, undefined)).toBe(false);
+    expect(isGroupMemberOfOwnBaseline({ groupId: "", parentSubagentId: undefined }, undefined)).toBe(false);
   });
 });
 
@@ -224,14 +224,14 @@ describe("isGroupMemberOfOwnBaseline 真值表", () => {
 
 describe("isExcludedReconcileRecord 组交付覆盖位", () => {
   it("本派发者组员（无 patchFile）→ 排除；携带 patchFile → 豁免不排除", () => {
-    expect(isExcludedReconcileRecord({ groupId: "g1", parentRecordId: undefined }, undefined)).toBe(true);
+    expect(isExcludedReconcileRecord({ groupId: "g1", parentSubagentId: undefined }, undefined)).toBe(true);
     expect(
-      isExcludedReconcileRecord({ groupId: "g1", parentRecordId: undefined, patchFile: "/tmp/p.diff" }, undefined),
+      isExcludedReconcileRecord({ groupId: "g1", parentSubagentId: undefined, patchFile: "/tmp/p.diff" }, undefined),
     ).toBe(false);
   });
 
   it("跨派发者组员 → 不排除（补投是完成信号唯一恢复通道）", () => {
-    expect(isExcludedReconcileRecord({ groupId: "g1", parentRecordId: "sa-other" }, undefined)).toBe(false);
-    expect(isExcludedReconcileRecord({ groupId: "g1", parentRecordId: undefined }, "sa-d")).toBe(false);
+    expect(isExcludedReconcileRecord({ groupId: "g1", parentSubagentId: "sa-other" }, undefined)).toBe(false);
+    expect(isExcludedReconcileRecord({ groupId: "g1", parentSubagentId: undefined }, "sa-d")).toBe(false);
   });
 });

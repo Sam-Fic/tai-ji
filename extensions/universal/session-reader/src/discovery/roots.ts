@@ -106,13 +106,13 @@ export function resolveSessionStoreRoot(agentDir: string): string {
   return join(dirname(agentDir), SESSION_STORE_DIR_SEGMENT)
 }
 
-/** 存储树某根会话分区的 subagent 域目录（`<root>/<rootSessionId>/subagents/`）。 */
-export function resolveStoreSubagentsDir(agentDir: string, rootSessionId: string): string {
-  return join(resolveSessionStoreRoot(agentDir), rootSessionId, SUBAGENTS_DIRNAME)
+/** 存储树某根会话分区的 subagent 域目录（`<root>/<mainSessionId>/subagents/`）。 */
+export function resolveStoreSubagentsDir(agentDir: string, mainSessionId: string): string {
+  return join(resolveSessionStoreRoot(agentDir), mainSessionId, SUBAGENTS_DIRNAME)
 }
 
 /**
- * 存储树某会话分区的 workflow2 journal 域目录
+ * 存储树某会话分区的 workflow run log 域目录
  *（`<root>/<sessionId>/workflow/runs/`；shared getSessionStoreDir 同公式镜像，树根段
  * 经 resolveSessionStoreRoot——对拍机检锚点 scripts/check-artifact-dir-formula-sync.mjs
  * 域 9 只盯本文件，消费方不得手拼第二实现）。sessionId 过 PI_SESSION_ID_PATTERN
@@ -125,14 +125,14 @@ export function resolveStoreWorkflowRunsDir(agentDir: string, sessionId: string)
   return join(resolveSessionStoreRoot(agentDir), sessionId, 'workflow', 'runs')
 }
 
-/** subagent 会话 jsonl 目录（`<root>/<rootSessionId>/subagents/sessions/`）。 */
-export function resolveStoreSubagentSessionsDir(agentDir: string, rootSessionId: string): string {
-  return join(resolveStoreSubagentsDir(agentDir, rootSessionId), 'sessions')
+/** subagent 会话 jsonl 目录（`<root>/<mainSessionId>/subagents/sessions/`）。 */
+export function resolveStoreSubagentSessionsDir(agentDir: string, mainSessionId: string): string {
+  return join(resolveStoreSubagentsDir(agentDir, mainSessionId), 'sessions')
 }
 
-/** ExecutionRecord manifest 目录（`<root>/<rootSessionId>/subagents/records/`）。 */
-export function resolveStoreSubagentRecordsDir(agentDir: string, rootSessionId: string): string {
-  return join(resolveStoreSubagentsDir(agentDir, rootSessionId), 'records')
+/** ExecutionRecord manifest 目录（`<root>/<mainSessionId>/subagents/records/`）。 */
+export function resolveStoreSubagentRecordsDir(agentDir: string, mainSessionId: string): string {
+  return join(resolveStoreSubagentsDir(agentDir, mainSessionId), 'records')
 }
 
 /**
@@ -343,7 +343,7 @@ function isSessionJsonl(name: string): boolean {
 
 /**
  * 存储树 subagent 根定向扫描（[session-store-layout-inversion] 读侧单新根）：
- * 只探 `<root>/<rootSessionId>/subagents/sessions/` 固定位置。`<root>/` 一级只进
+ * 只探 `<root>/<mainSessionId>/subagents/sessions/` 固定位置。`<root>/` 一级只进
  * isPiSessionId 形态目录（剪枝：不进 logs/attachments 等大目录，也挡非分区名目录）；
  * 每 sid 分区内 records/ model-switch/ 不扫（会话文件域独立）。sessions/ 内部维持
  * 递归 + stat（复用 scanJsonlRecursive，`.finalized` 天然排除）。存储树根或分区目录

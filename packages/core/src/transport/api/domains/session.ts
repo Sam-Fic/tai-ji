@@ -8,7 +8,7 @@
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, Subagent, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -170,6 +170,33 @@ export function getCommands(
   return command('session.getCommands', { sessionId })
 }
 
+// ── 派发模型档位域（model-tiers，session 覆盖表三 RPC）──
+// reply 复用 session.modelTiers 载荷（{ sessionId, view }，view 三态：ok/empty/invalid）。
+// 广播消费在 composable 层（events.on(sid) 捕获订阅 + updateFor(capturedSid)，ADR-0049）；
+// 广播丢失由下次打开 popover 主动拉 get 收敛（ADR-0097 拉为主）。
+
+/** 读会话生效档位表（三态 view；损坏态带 path + error，不回落）。 */
+export function getModelTiers(
+  sessionId: string,
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.getModelTiers', { sessionId })
+}
+
+/** 整表覆盖写会话档位表（校验失败 runtime 返回 error envelope reject；成功 reply 读回终态）。 */
+export function setModelTiers(
+  sessionId: string,
+  tiers: ModelTierInput[],
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.setModelTiers', { sessionId, tiers })
+}
+
+/** 恢复继承全局默认（删会话覆盖文件；无覆盖时幂等返回当前 view）。 */
+export function clearModelTiers(
+  sessionId: string,
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.clearModelTiers', { sessionId })
+}
+
 /**
  * 拉取 session 的当前上下文用量（pi get_session_stats.contextUsage）。
  * 修复 broadcast 与订阅时序竞争：restoreSession 内部兜底 broadcast 早于前端订阅，renderer 主动拉取。
@@ -266,7 +293,7 @@ export function setThinkingLevel(sessionId: string, level: string): Promise<{ se
  */
 export async function getSubagents(
   sessionId: string,
-): Promise<{ subagents: SubagentRecord[]; oversize?: boolean; found?: boolean }> {
+): Promise<{ subagents: Subagent[]; oversize?: boolean; found?: boolean }> {
   return command('session.getSubagents', { sessionId })
 }
 
@@ -283,7 +310,7 @@ export async function getSubagentHistory(sessionId: string, subagentId: string):
  * 拉取 subagent 进行中流状态（B2 subagent-stream-chunk §4.1，与 getSubagentHistory 同域同模式）：
  * SubagentTee 既有内存状态的只读快照，增量 chunk 消息的失步恢复与接入首次拉取通道。
  * reply payload（同名 reply，payload 消费型）：{ found, msgSeq, lastDeltaSeq, lines }——
- * found=false = 该 record 当前无进行中流（未开始或已定稿，设计内合法回执非错误）；
+ * found=false = 该子代理当前无进行中流（未开始或已定稿，设计内合法回执非错误）；
  * found=true 时 lines = 当前消息累积全文（textAccumulated split 形态，消费端复用现有
  * 全量替换入口），lastDeltaSeq = 这份全文包含到第几条 delta（水位去重判据）。
  * 消费端接线 = chat store requestSubagentStreamState（经 ChatStoreOptions.subagentStreamPull
@@ -291,14 +318,9 @@ export async function getSubagentHistory(sessionId: string, subagentId: string):
  */
 export function getSubagentStreamState(
   sessionId: string,
-  recordId: string,
+  subagentId: string,
 ): Promise<ServerMessageMap['session.getSubagentStreamState']> {
-  return command('session.getSubagentStreamState', {
-    sessionId,
-    // [B4 wire recordId→subagentId 过渡] subagentId 新键 + recordId 旧键同写（同值，旧 runtime 读兼容）
-    subagentId: recordId,
-    recordId,
-  })
+  return command('session.getSubagentStreamState', { sessionId, subagentId })
 }
 
 /**
@@ -344,7 +366,7 @@ export async function getWorkflows(
 }
 
 /**
- * 拉取单 run 的 record 事件流原文（workflow-visualization §3.1-4 D4 事件流拉模式通道；
+ * 拉取单 run 的子代理事件流原文（workflow-visualization §3.1-4 D4 事件流拉模式通道；
  * 大字段 2KB 截断 + truncatedFields 标注见 WorkflowRunEventEntry）。
  * reply = WorkflowRunEventsReply：成功 { sessionId, runId, events } / 结构化领域回执
  * { sessionId, runId, code, message }（两臂恒带 sessionId——C-comm-05；错误臂不走统一
@@ -367,24 +389,6 @@ export async function getWorkflowRunEvents(sessionId: string, runId: string): Pr
  */
 export async function getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
   return command('session.getWorkflowDag', { sessionId, runId })
-}
-
-/**
- * 获取 workflow 内 agent call 的对话流历史（runtime 按 trace[].sessionId 查找 JSONL）。
- * reply payload 是 { sessionId, agentCallSessionId, messages }，解包 .messages。
- */
-export async function getAgentCallHistory(sessionId: string, agentCallSessionId: string): Promise<Message[]> {
-  const reply = await command('session.getAgentCallHistory', { sessionId, agentCallSessionId })
-  return reply.messages
-}
-
-/**
- * 解析 agent call 对话流 JSONL 绝对路径（PanelHeader overlay 文件名展示用）。
- * runtime 按 trace[].sessionId 在 subagents 目录查找，找不到返回空串（展示型功能不 throw）。
- */
-export async function getAgentCallFilePath(sessionId: string, agentCallSessionId: string): Promise<string> {
-  const reply = await command('session.getAgentCallFilePath', { sessionId, agentCallSessionId })
-  return reply.filePath
 }
 
 /**
@@ -452,7 +456,7 @@ export function abortHandoff(sessionId: string): Promise<void> {
 
 /**
  * 撤回已送达消息（消息撤回设计 §3.3 D2/D8）：runtime 七步编排（树内回退）的 renderer 入口。
- * targetId = 消息 id 原样（live 态 `u-<uuid>` clientUuid 空间 / 基线与重开态 pi entryId 空间，
+ * targetId = 消息 id 原样（live 态 runtime messageId / 基线与重开态 pi entryId 空间，
  * 形态分派在 runtime）。reply 判别字段 revoked：成功臂 content = transcript entry 原文（含
  * 投递裸标记，剥标记与整批切条在消费侧 revoke-restore.ts）；错误臂 error 六码闭集按 D8 呈现。
  */
@@ -550,16 +554,8 @@ export function migrateImage(payload: {
 }): Promise<{ path: string }> {
   return command('session.migrateImage', payload)
 }
-/** 追加/覆盖 segments.json sidecar（atomic 写）。回执携带淘汰信息（[prune RV-10/RV2-12]：
- * sidecar 上界 drop-oldest 触发时 evicted = 本次写入淘汰的最旧条目数、reason = 淘汰原因；
- * 缺省 = 无淘汰。调用方不得丢弃回执——淘汰意味着最旧结构化段重载不再回填，消费方据此
- * 上浮可见诊断）。 */
-export function writeSegments(payload: {
-  sessionId: string
-  entry: import('@taiji/shared').SegmentsMetadataEntry
-}): Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']> {
-  return command('session.writeSegments', payload)
-}
+// [消息域重构] writeSegments 已删除：segments.json sidecar 由 runtime 受理时直写
+// （segments 快照随 delivery.submit 载荷上网），前端不再有 sidecar 写入口。
 
 /** 删除 attachments 附件文件（mobile 债务 W2：壳层移除附件后同步清理 runtime 落盘）。
  *  只收 fileName 不收 path（防路径穿越）；removed=false + reason 是 runtime 裁决不是错误。 */

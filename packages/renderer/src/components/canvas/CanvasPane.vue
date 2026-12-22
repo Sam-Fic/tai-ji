@@ -15,18 +15,20 @@
 -->
 <template>
   <div class="flex min-h-0 flex-1 flex-col" data-testid="canvas-pane">
-    <!-- 头部工具条 -->
-    <header class="flex flex-none items-center gap-2 border-b border-hairline px-3 py-2" data-testid="canvas-pane-header">
-      <h2 class="min-w-0 truncate text-[length:var(--text-sm)] font-semibold text-neutral-fg" data-testid="canvas-pane-title">{{ title }}</h2>
-      <span
-        class="inline-flex flex-none items-center gap-1.5 rounded-full border px-2 py-px font-mono text-[length:var(--text-xs)] font-semibold"
-        :class="phaseClass"
-        data-testid="canvas-phase-badge"
+    <!-- 头部工具条（方案 C G7：PaneHead 原语承载，44px = --panel-head-h / px --panel-pad；
+         阶段徽标 = StatusBadge 档与画布列表行共用映射（lib/status-tone canvasPhaseTone）） -->
+    <PaneHead test-id="canvas-pane-header">
+      <template #leading>
+        <h2 class="min-w-0 truncate text-[length:var(--text-sm)] font-semibold text-neutral-fg" data-testid="canvas-pane-title">{{ title }}</h2>
+      </template>
+      <StatusPill
+        variant="badge"
+        :tone="phaseTone"
+        dot
+        :label="t(PHASE_KEYS[phase])"
+        test-id="canvas-phase-badge"
         :data-phase="phase"
-      >
-        <span class="size-1.5 rounded-full" :class="phaseDotClass" />
-        {{ t(PHASE_KEYS[phase]) }}
-      </span>
+      />
       <CanvasBindingBadge :count="activeBindingCount" />
       <span
         v-if="state?.direction"
@@ -34,24 +36,25 @@
         :title="state.direction.reason"
         data-testid="canvas-direction-badge"
       >{{ t(state.direction.direction === 'top-down' ? 'panel.canvas.directionTopDown' : 'panel.canvas.directionBottomUp') }}</span>
-      <span class="flex-1" />
-      <Button variant="ghost" size="sm" class="h-7 text-[length:var(--text-sm)] text-neutral-mid" data-testid="canvas-direction-action" @click="openOp('decide-direction')">
-        {{ t('panel.canvas.op.directionAction') }}
-      </Button>
-      <Button variant="secondary" size="sm" class="h-7 text-[length:var(--text-sm)]" :disabled="mutating" data-testid="canvas-review-action" @click="requestReview">
-        {{ t('panel.canvas.reviewRequest') }}
-      </Button>
-      <Button
-        variant="default"
-        size="sm"
-        class="h-7 text-[length:var(--text-sm)]"
-        :disabled="mutating || state?.converged === true"
-        data-testid="canvas-converge-action"
-        @click="converge"
-      >
-        {{ state?.converged ? t('panel.canvas.convergedLabel') : t('panel.canvas.convergeConfirm') }}
-      </Button>
-    </header>
+      <template #actions>
+        <Button variant="ghost" size="sm" class="h-7 text-[length:var(--text-sm)] text-neutral-mid" data-testid="canvas-direction-action" @click="openOp('decide-direction')">
+          {{ t('panel.canvas.op.directionAction') }}
+        </Button>
+        <Button variant="secondary" size="sm" class="h-7 text-[length:var(--text-sm)]" :disabled="mutating" data-testid="canvas-review-action" @click="requestReview">
+          {{ t('panel.canvas.reviewRequest') }}
+        </Button>
+        <Button
+          variant="default"
+          size="sm"
+          class="h-7 text-[length:var(--text-sm)]"
+          :disabled="mutating || state?.converged === true"
+          data-testid="canvas-converge-action"
+          @click="converge"
+        >
+          {{ state?.converged ? t('panel.canvas.convergedLabel') : t('panel.canvas.convergeConfirm') }}
+        </Button>
+      </template>
+    </PaneHead>
 
     <!-- 主区：图视口 + 详情三面板 -->
     <div v-if="state" class="flex min-h-0 flex-1">
@@ -66,14 +69,26 @@
         @request-review="requestReview"
       />
     </div>
-    <div v-else-if="loadError" class="flex flex-1 flex-col items-center justify-center gap-2" data-testid="canvas-pane-error">
-      <p class="text-[length:var(--text-xs)] text-danger">{{ t('panel.canvas.loadFailed') }}</p>
-      <p class="max-w-md break-all text-center font-mono text-[length:var(--text-xs)] text-neutral-dim">{{ loadError }}</p>
+    <EmptyState
+      v-else-if="loadError"
+      :icon="TriangleAlert"
+      :title="t('panel.canvas.loadFailed')"
+      :description="loadError"
+      variant="page"
+      kind="error"
+      test-id="canvas-pane-error"
+    >
       <Button variant="secondary" size="sm" data-testid="canvas-pane-retry" @click="reload">{{ t('panel.canvas.retry') }}</Button>
-    </div>
-    <div v-else class="flex flex-1 items-center justify-center" data-testid="canvas-pane-loading">
-      <p class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('panel.canvas.loading') }}</p>
-    </div>
+    </EmptyState>
+    <EmptyState
+      v-else
+      :icon="Loader2"
+      :title="t('panel.canvas.loading')"
+      variant="page"
+      kind="loading"
+      icon-class="animate-spin text-neutral-dim"
+      test-id="canvas-pane-loading"
+    />
 
     <!-- 用户操作对话框（九类操作单实例编排；submit → mutate actor:user） -->
     <CanvasOpDialog
@@ -93,6 +108,9 @@ import { useI18n } from 'vue-i18n'
 import type { CanvasExportTarget, CanvasMutateRequest } from '@zhushanwen/extension-protocol'
 import { command } from '@taiji/core/transport/api'
 import { Button } from '@/components/ui/button'
+import { EmptyState, PaneHead, StatusPill } from '@taiji/ui'
+import { Loader2, TriangleAlert } from '@lucide/vue'
+import { canvasPhaseTone } from '@/lib/status-tone'
 import { useToast } from '@/composables/useToast'
 import { useCanvasSync } from '@/composables/use-canvas-sync'
 import { canvasPhaseOf, nodeOf, type CanvasPhase } from './canvas-display'
@@ -150,21 +168,8 @@ const PHASE_KEYS: Record<CanvasPhase, string> = {
 
 const phase = computed<CanvasPhase>(() => (state.value ? canvasPhaseOf(state.value) : 'growing'))
 
-const phaseClass = computed(() => {
-  switch (phase.value) {
-    case 'converged': return 'border-success bg-success-soft text-success'
-    case 'reviewing': return 'border-warn bg-warn-soft text-warn'
-    default: return 'border-hairline text-neutral-mid'
-  }
-})
-
-const phaseDotClass = computed(() => {
-  switch (phase.value) {
-    case 'converged': return 'bg-success'
-    case 'reviewing': return 'bg-warn'
-    default: return 'bg-neutral-dim'
-  }
-})
+/** 阶段徽标语义 tone（StatusBadge 档；映射单源 lib/status-tone——与画布列表行同源）。 */
+const phaseTone = computed(() => canvasPhaseTone(phase.value))
 
 /**
  * 绑定徽标数据源：活跃绑定集合（绑定记录 ∩ 存活 session）随 canvas.get reply 的

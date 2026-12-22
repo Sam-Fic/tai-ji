@@ -8,9 +8,9 @@
  *   3. context 事件失效（sessionService.applyContextUpdate——W12 起只做 usage 实例失效，
  *      context.update 广播由快照应用后的挂钩发布）
  *   4. extension-ui 路由到 server（注册超时）
- *   5. subagent/workflow record 失效信号（W18 D4：entry_appended 主信号 + bg-notify/
+ *   5. subagent/workflow 子代理失效信号（W18 D4：entry_appended 主信号 + bg-notify/
  *      workflow-result/tool-call-end 兜底信号 → onRecordEntriesInvalidated——事件直写
- *      退役，数据写路径唯一 = journal 派生视图重算（sessionService 派生缓存是派生视图快照镜像））
+ *      退役，数据写路径唯一 = 运行日志派生视图重算（sessionService 派生缓存是派生视图快照镜像））
  *
  * 持有的可变态（从 event-adapter 迁来）：
  *   - currentMessageId（message_start 设置，file_changes 挂载目标）
@@ -38,11 +38,11 @@
  * 依赖经构造注入：send（WS 帧）、fileChangeDiff（port，git 纯函数经组合根注入）、
  * 各业务回调（executeHooks / contextUpdate / thinkingLevel / extension-ui 路由）。
  */
-import type { ServerMessage, ServerMessageType } from '@taiji/shared'
+import type { ServerMessage, ServerMessageMap, ServerMessageType } from '@taiji/shared'
 import type { FileChange } from '@taiji/shared'
-import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES } from '@taiji/shared'
+import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, extractLastMessageId } from '@taiji/shared'
 // subagent-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费；
-// workflow-record 词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + journal 收敛边沿）
+// workflow-record 词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + 运行日志收敛边沿）
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
@@ -56,7 +56,6 @@ import { FileChangesEmissionState } from './event-interpreter-file-changes.js'
 import { BlockTextTracker } from './event-interpreter-block-tracker.js'
 // [chat-log T-b2] message.turn_complete 记录帧构造单点（agent_end 翻译点双发的记录侧）
 import { buildTurnCompleteFrame } from './event-interpreter-turn-complete.js'
-import { attachLiveUserKey, userKeyRegistry, type UserKeyRegistry } from './user-key-registry.js'
 
 import { toErrorMessage } from '../../utils/errors.js'
 // [fix-chat-flow-stuck A-6] occupancy 转移边沿 → runtime-checkpoint 占用快照搭车刷新（best-effort 旁路）
@@ -82,7 +81,7 @@ import type {
 } from './types.js'
 // pi 事件名经常量表具名出口引用（pi1-disposition-chat-flow U3⑦，D5⑥ 字面量单点化——
 // onPiEvent 派发载荷 / hook 变体判别的字符串完整值 = 扫描词表词，字面量直写即违规）
-import { PI_EVENT } from '../../infra/pi/pi-protocol.js'
+import { PI_EVENT, piContentText } from '../../infra/pi/pi-protocol.js'
 
 /**
  * [thinking-time-fix F1/E4] 出站时间戳盖章帧词表（协议契约见 @taiji/shared
@@ -441,8 +440,6 @@ export interface EventInterpreterOptions {
   cwd?: string
   /** WS 帧发送。 */
   send: (msg: ServerMessage) => void
-  /** user message_end 的 clientUuid 摘要队列；缺省用组合根共享实例。 */
-  userKeys?: UserKeyRegistry
   /** 转发前钩子：message_end 在此完成尾读配对，其余帧用于在途观测。 */
   beforeForward?: (msg: ServerMessage) => ServerMessage
   /** 本拍翻译事件全部处理后的尾读触发点；同步执行，无定时器。 */
@@ -557,17 +554,17 @@ export interface EventInterpreterOptions {
    */
   onRecordReconcile?: (sessionId: string) => void
   /**
-   * [B11① 尾帧收敛边沿] workflow 域 journal 事件源核对回调：workflow-result 通知到达
-   * 与 workflow 工具 tool-call-end 边沿触发（组合根注入 sessionService.reconcileWorkflowJournal）。
+   * [B11① 尾帧收敛边沿] workflow 域运行日志事件源核对回调：workflow-result 通知到达
+   * 与 workflow 工具 tool-call-end 边沿触发（组合根注入 sessionService.reconcileWorkflowRunLog）。
    *
    * 为什么需要：run 域事件源（workflow/runs/<runId>.jsonl）只经推送喂入/查询核对两路更新，
-   * 而尾帧推送丢失（journal-reporter 半路断包）后投影可能停在缺尾帧的最近一致态——
-   * workflow-result 通知（终局通知到前端）与 workflow 工具结束是「journal 已有新帧」的
+   * 而尾帧推送丢失（log-reporter 半路断包）后投影可能停在缺尾帧的最近一致态——
+   * workflow-result 通知（终局通知到前端）与 workflow 工具结束是「运行日志已有新帧」的
    * 确定性事实边沿，此刻触发一次 reconcileEventSources() 双向对账即收敛（事件驱动拉取，
    * 非定时器非推送补偿——ADR-0122 白名单「事件驱动的对账」）。fire-and-forget：同步读盘
    * 在回调内完成，失败只 warn 不阻塞 interpret 批次。
    */
-  onWorkflowJournalReconcile?: (sessionId: string) => void
+  onWorkflowRunLogReconcile?: (sessionId: string) => void
   /**
    * 成功 compaction 后触发（归因降噪 2026-09-19；组合根注入 GenStatsService.markContextRewritten）。
    *
@@ -578,16 +575,16 @@ export interface EventInterpreterOptions {
   /**
    * W18（data-source-governance P3.1）：自描述 record entry 到达 → subagent/workflow/plan
    * 派生缓存失效。组合根注入 sessionService.invalidateRecordEntries——markDirty + 防抖
-   * get_entries(since) 增量重新拉取。数据写路径唯一 = journal 派生视图重算（[W1 / D6] applyEntryBatch
+   * get_entries(since) 增量重新拉取。数据写路径唯一 = 运行日志派生视图重算（[W1 / D6] applyEntryBatch
    * 双源单点合并，session-records.ts 模块头「数据写路径唯一」同口径；派生 Map 是派生视图
    * 合并快照的镜像——syncCacheFromProjection），事件 payload 永不直写缓存
    * （ReplicatedState「事件只做失效」不变量；W12-W18 过渡态例外至此撤销）。
-   * customType 失效信号转发行为不变；record 三族消费方 invalidateRecordEntries 内部
+   * customType 失效信号转发行为不变；子代理三族消费方 invalidateRecordEntries 内部
    * 早退门保留。
    *
    * customType 历史上是三字面量 union，已放宽为 string（D5「失效转发的三段链路」③）：
    * 任何 custom entry 均产出失效信号，「避免无关 entry 触发拉取」由派发层订阅者存在性
-   * 守住；record 三族消费方 invalidateRecordEntries 内部早退门保留、行为不变。
+   * 守住；子代理三族消费方 invalidateRecordEntries 内部早退门保留、行为不变。
    *
    * 触发源（全部降级为失效信号，W18 起事件直写退役）：
    * - entry_appended{customType: string}（主信号，adapter 对任意 custom entry 产出）
@@ -619,7 +616,7 @@ const FILE_MUTATING_TOOLS = new Set(['write', 'edit', 'bash'])
  * 运行时兜底 = handleMetaEvent default warn。
  *
  * 穷尽检查收敛在一处：五段结构使单段函数的 default 分支收窄不到 never（TS 不知道前序段
- * 已消费哪些 kind），故约束集中在本登记表——Record 注解对键集做全等检查，与全量
+ * 已消费哪些 kind），故约束集中在本登记表——子代理注解对键集做全等检查，与全量
  * switch + never 收窄等价，且把 kind 清单从控制流降为纯数据。
  */
 const HANDLED_EVENT_KINDS: Record<PiTranslatedEvent['kind'], true> = {
@@ -651,7 +648,7 @@ const HANDLED_EVENT_KINDS: Record<PiTranslatedEvent['kind'], true> = {
 
 function assertTranslatedEventHandled(ev: PiTranslatedEvent): void {
   // 运行时恒 no-op（登记表全键覆盖，属性读取无副作用；类型外 kind 的兜底 warn 在
-  // handleMetaEvent default）。函数存在仅为激活登记表的 Record 键集穷尽检查。
+  // handleMetaEvent default）。函数存在仅为激活登记表的Record 键集穷尽检查。
   void HANDLED_EVENT_KINDS[ev.kind]
 }
 
@@ -766,9 +763,13 @@ export class EventInterpreter {
               (ev.message.payload as { delta?: unknown }).delta as string,
             )
             if (anchor !== undefined) {
-              const payload = ev.message.payload as Record<string, unknown>
-              payload['key'] = anchor.key
-              payload['from'] = anchor.from
+              // 窄化到协议登记的 delta 帧 payload（含 key / from / bytes 三附加字段）——
+              // 字段名写错或未登记即 tsc 报错，不再用 Record<string, unknown> 绕开契约。
+              const payload = ev.message.payload as ServerMessageMap['message.thinking_delta']
+              payload.key = anchor.key
+              payload.from = anchor.from
+              // 累计字节数（thinking-liveness）：批帧 progress 条目的 bytes 累计口径来源，与 from 同源同拍。
+              payload.bytes = anchor.bytes
             }
             this.send(ev.message)
             continue
@@ -836,7 +837,7 @@ export class EventInterpreter {
   /**
    * 单事件编排入口。复杂度债务偿还时按处理阶段拆为五段 switch（行为保持提取）：
    * - 本函数：结构编排 case（tool-call 异步 handler / compaction 终态）+ 余量分流；
-   * - handleConversationEvent：对话内容流帧（message / subagent-stream / record 失效）；
+   * - handleConversationEvent：对话内容流帧（message / subagent-stream / 子代理失效）；
    * - handleTurnLifecycleEvent：turn 生命周期（turn-start/end/usage + settled + trace）；
    * - handleRoutingEvent：server 路由回调（extension/session-manager）；
    * - handleMetaEvent：元数据与观测 hook 回调（thinking/renamed/hook）。
@@ -889,14 +890,15 @@ export class EventInterpreter {
     const anchorPayload = message.payload as { entry?: unknown; messageId?: string; key?: string }
     const anchorEntry = anchorPayload?.entry as { message?: { role?: unknown; content?: unknown } } | undefined
     if (anchorEntry?.message?.role === 'user') {
-      attachLiveUserKey(this.sessionId, anchorPayload, anchorEntry.message.content, this.opts.userKeys ?? userKeyRegistry)
+      const messageId = extractLastMessageId(piContentText(anchorEntry.message.content))
+      if (messageId !== null) anchorPayload.key = messageId
     }
     if (anchorEntry?.message?.role !== 'assistant' || this.currentMessageId === undefined) return
     anchorPayload.messageId = this.currentMessageId
     // [chat-log] `key` 契约复位（api.md「协议帧」表 message.message_end 行）：key 恒为
     // **live key**（runtime 分配的 a-uuid，与 message_start 记录同键）。翻译层若把其它
     // 身份塞进 key 会让尾读器配对簿记（openStartOrder 与 InflightTracker）看不到该
-    // 消息闭合 → 每张落成后的快照都多物化一条 streaming 占位 + inflight 恒非空。
+    // 消息闭合 → 每张落成后的快照都多合成一条 streaming 占位 + inflight 恒非空。
     // 本行按契约把 key 改回 live key。
     if (typeof anchorPayload.key === 'string' && anchorPayload.key !== this.currentMessageId) {
       anchorPayload.key = this.currentMessageId
@@ -958,15 +960,14 @@ export class EventInterpreter {
         return true
       case 'subagent-stream':
         // 路径 A-1：subagent 逐字 streaming → subagent.stream_delta WS 帧
-        // （[B4 wire recordId→subagentId 过渡] subagentId 新键 + recordId 旧键同写同值）
         this.send({
           type: 'subagent.stream_delta' as ServerMessageType,
-          payload: { sessionId: ev.sessionId, subagentId: ev.recordId, recordId: ev.recordId, lines: ev.lines },
+          payload: { sessionId: ev.sessionId, subagentId: ev.subagentId, lines: ev.lines },
         })
         return true
       case 'record-entry-appended':
         // W18：自描述 record entry 到达 → 派生缓存失效（sessionService 防抖增量重新拉取）。
-        // 事件 payload 不进数据缓存——数据写路径唯一 = journal 派生视图重算（[W1 / D6]，
+        // 事件 payload 不进数据缓存——数据写路径唯一 = 运行日志派生视图重算（[W1 / D6]，
         // 上方 onRecordEntriesInvalidated JSDoc 同口径）。
         this.opts.onRecordEntriesInvalidated?.(this.sessionId, ev.customType)
         return true
@@ -1052,7 +1053,7 @@ export class EventInterpreter {
         return true
       case 'record-reconcile-trigger':
         // [reload-closeout D2] 送达水位对账路径（agent_settled，fire-and-forget——回调内部
-        // 重跑 record 派生管线并按已发布快照水位补发，不阻塞本批次）
+        // 重跑子代理派生管线并按已发布快照水位补发，不阻塞本批次）
         this.opts.onRecordReconcile?.(this.sessionId)
         return true
       default:
@@ -1334,20 +1335,20 @@ export class EventInterpreter {
     })
 
     // W18：subagent/workflow tool-call-end 事件直写退役为兜底失效信号——extension 在
-    // record 状态迁移点（register / run flush）已 append 自描述 entry（entry_appended
+    // 子代理状态迁移点（register / run flush）已 append 自描述 entry（entry_appended
     // 主信号先于本事件到达），此处失效用于主信号丢失时的双保险收敛。
     if (SUBAGENT_TOOL_NAMES.has(toolName)) {
       this.opts.onRecordEntriesInvalidated?.(this.sessionId, SUBAGENT_RECORD_CUSTOM_TYPE)
     }
     if (WORKFLOW_TOOL_NAMES.has(toolName)) {
-      // [B11① 尾帧收敛边沿] workflow 工具结束（发起/status/abort/resume 回执）= journal
+      // [B11① 尾帧收敛边沿] workflow 工具结束（发起/status/abort/resume 回执）= 运行日志
       // 可能有新帧的事实边沿——核对一次事件源（同 handleWorkflowResult 收敛语义）。
       // （workflow-record 条目失效信号已随 E28 读臂拆除退役——workflow2 不写主会话条目。）
       try {
-        this.opts.onWorkflowJournalReconcile?.(this.sessionId)
+        this.opts.onWorkflowRunLogReconcile?.(this.sessionId)
       } catch (err) {
         // best-effort 收敛边沿：单次核对失败不阻断事件主链（下一条边沿/拉取面照常收敛）
-        console.warn(`[event-interpreter] workflow journal reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+        console.warn(`[event-interpreter] workflow run log reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
       }
     }
   }
@@ -1445,7 +1446,7 @@ export class EventInterpreter {
           sessionId: this.sessionId,
           // [dmg-r1-2] 记录键：filelog 折叠以该键 upsert 变更集记录（core handleHintFileChanges
           // 读 key，缺省回退 messageId）。messageId 是宿主消息 live key（message_start 的
-          // a-uuid），即记录身份与卡片挂载宿主的同一 id；快照侧 tail-reader-records 同读
+          // a-uuid），即记录身份与卡片挂载宿主的同一 id；快照侧 tail-reader-records同读
           // key ?? messageId，live 与快照两条通路键一致。
           key: messageId,
           messageId,
@@ -1467,13 +1468,13 @@ export class EventInterpreter {
 
   // ── composer-gen-stats 窗口结算已迁 LlmWindowSampler（event-interpreter-gen-stats.ts，T4）──
 
-  // ── subagent / workflow record 失效信号（W18：事件直写退役）──
+  // ── subagent / workflow 子代理失效信号（W18：事件直写退役）──
 
   /**
    * subagent bg-notify（custom_message）→ 派生缓存失效（W18）。
    *
    * W12-W18 过渡期本方法曾直写 SubagentsState 包装实例（applyNotify 合并终态 + 广播），
-   * W18 起事件直写退役：extension 在 record 状态迁移点已 append 自描述 subagent-record
+   * W18 起事件直写退役：extension 在子代理状态迁移点已 append 自描述 subagent-record
    * entry（entry_appended 主信号），本事件降级为兜底失效信号——主信号丢失（广播被拦截 /
    * 事件流损坏）时仍触发 get_entries 重新拉取收敛（equivalence 混沌用例场景 5）。
    *
@@ -1493,13 +1494,13 @@ export class EventInterpreter {
   private handleWorkflowResult(msg: ServerMessage): void {
     const payload = msg.payload as { customType?: string } | undefined
     if (payload?.customType !== WORKFLOW_RESULT_CUSTOM_TYPE) return
-    // [B11① 尾帧收敛边沿] 终局通知到达 = journal 已有终局帧的确定性事实——核对一次
+    // [B11① 尾帧收敛边沿] 终局通知到达 = 运行日志已有终局帧的确定性事实——核对一次
     // 事件源（推送尾帧丢失时由此收敛，不等下一轮查询）。
     try {
-      this.opts.onWorkflowJournalReconcile?.(this.sessionId)
+      this.opts.onWorkflowRunLogReconcile?.(this.sessionId)
     } catch (err) {
       // best-effort 收敛边沿：单次核对失败不阻断事件主链（下一条边沿/拉取面照常收敛）
-      console.warn(`[event-interpreter] workflow journal reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
+      console.warn(`[event-interpreter] workflow run log reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 

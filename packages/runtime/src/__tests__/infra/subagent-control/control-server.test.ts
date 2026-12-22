@@ -206,7 +206,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     expect(record.instanceId).toBe(String(process.pid))
     expect(record.hostKind).toBe('runtime-sidecar')
     expect(record.engineId).toBe('fake-engine')
-    expect(record.rootSessionId).toBe('sess-root-1')
+    expect(record.mainSessionId).toBe('sess-root-1')
 
     // 引擎帧双向：下行 request → 引擎回 response（缺省形态：逐帧回 response）
     agent.sendFrame(channelId, JSON.stringify({ id: 'req-1', method: 'ping' }))
@@ -277,7 +277,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     const rel = await agent.open(launchSpec({ entryPath: 'relative/engine.mjs' }), 'r1')
     expect(rel.failed?.code).toBe('invalid_launch')
 
-    const mismatch = await agent.open(launchSpec({ rootSessionId: 'sess-other' }), 'r2')
+    const mismatch = await agent.open(launchSpec({ mainSessionId: 'sess-other' }), 'r2')
     expect(mismatch.failed?.code).toBe('session')
 
     const dup = expectOpened(await agent.open(launchSpec({ args: ['--hang'] }), 'dup'))
@@ -736,7 +736,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     const record = JSON.parse(await readFile(pidFile, 'utf-8')) as Record<string, unknown>
     expect(record.pid).toBeGreaterThan(0)
     expect(record.engineId).toBe('fake-engine')
-    expect(record.rootSessionId).toBe('sess-root-1')
+    expect(record.mainSessionId).toBe('sess-root-1')
     if (!isWin32) expect(statSync(pidFile).mode & 0o777).toBe(0o600)
     void channelId
     agent.destroy()

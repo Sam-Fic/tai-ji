@@ -17,7 +17,7 @@ import { isModelInRegistry, providerHasCredential } from '../session-model-guard
 import type { SessionReplicatedStates } from '../session-state-projection.js';
 import type { IManagedSessionView, ScannedSession } from '../types.js';
 import { type ProviderId, type SessionSummary, PRESET_FALLBACK_ENV_KEYS } from '@taiji/shared';
-import { RECORD_EVENTS_SUFFIX, getSubagentRecordsDir, recordEventsPath } from '@zhushanwen/subagent-core';
+import { SUBAGENT_EVENTS_SUFFIX, getSubagentRecordsDir, subagentEventsPath } from '@zhushanwen/subagent-core';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -58,8 +58,9 @@ function makeFixture(optsOrGetState: FixtureOptions | (() => Promise<unknown>) =
     ? { getStateImpl: optsOrGetState }
     : optsOrGetState
   const session = opts.noSession ? undefined : (opts.session ?? makeSession())
-  const markDirty = { modelId: vi.fn(), usage: vi.fn(), thinkingLevel: vi.fn() }
-  const states = { modelId: { markDirty: markDirty.modelId }, usage: { markDirty: markDirty.usage }, thinkingLevel: { markDirty: markDirty.thinkingLevel } } as unknown as SessionReplicatedStates
+  // message-domain 单快照改造：modelId + thinkingLevel 合并 scalars 单快照实例（stub 形态对齐 session-model-virtual.test.ts）
+  const markDirty = { scalars: vi.fn(), usage: vi.fn() }
+  const states = { scalars: { markDirty: markDirty.scalars }, usage: { markDirty: markDirty.usage } } as unknown as SessionReplicatedStates
   const client = {
     setModel: vi.fn(async () => undefined),
     setThinkingLevel: vi.fn(async () => undefined),
@@ -97,7 +98,7 @@ describe('switchModel — 激活前置（U2/D5）', () => {
     expect(ensureActive.mock.invocationCallOrder[0]).toBeLessThan(client.setModel.mock.invocationCallOrder[0])
     expect(result).toBe('p2/effective-m')
     expect(session.modelId).toBe('p2/effective-m')
-    expect(markDirty.modelId).toHaveBeenCalledTimes(1)
+    expect(markDirty.scalars).toHaveBeenCalledTimes(1)
   })
 
   it('ensureActive 无码失败 → 包 SESSION_ACTIVATE_FAILED，零 set RPC 零失效', async () => {
@@ -109,7 +110,7 @@ describe('switchModel — 激活前置（U2/D5）', () => {
       await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm'))
         .rejects.toMatchObject({ code: SESSION_ACTIVATE_FAILED })
       expect(fixture.client.setModel).not.toHaveBeenCalled()
-      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+      expect(fixture.markDirty.scalars).not.toHaveBeenCalled()
       expect(fixture.session.modelId).toBe('old/provider-old')
     } finally {
       errors.mockRestore()
@@ -167,7 +168,7 @@ describe('switchModel — Model not found 三型分型（U2/§3.4）', () => {
       const fixture = makeFixture(opts)
       ;(fixture.client.setModel as ReturnType<typeof vi.fn>).mockRejectedValue(piError())
       await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toMatchObject({ code })
-      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+      expect(fixture.markDirty.scalars).not.toHaveBeenCalled()
     } finally {
       errors.mockRestore()
     }
@@ -227,8 +228,8 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
 
     expect(setModel).toHaveBeenCalledTimes(2)
     expect(fixture.refreshModelSnapshot).toHaveBeenCalledTimes(1)
-    // 自愈成功 = 正常收尾（三实例失效 + 直写生效值）
-    expect(fixture.markDirty.modelId).toHaveBeenCalledTimes(1)
+    // 自愈成功 = 正常收尾（scalars/usage 失效 + 直写生效值）
+    expect(fixture.markDirty.scalars).toHaveBeenCalledTimes(1)
     expect(fixture.session.modelId).toBe('p2/effective-m')
     expect(logs).toEqual([])
   })
@@ -247,7 +248,7 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
       expect(setModel).toHaveBeenCalledTimes(2)
       expect(fixture.refreshModelSnapshot).toHaveBeenCalledTimes(1)
       // 失败路径不失效（pi 侧未生效，实例保持旧快照）
-      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+      expect(fixture.markDirty.scalars).not.toHaveBeenCalled()
     } finally {
       errors.mockRestore()
     }
@@ -371,7 +372,7 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
 
     expect(fixture.syncTraceEntries).toHaveBeenCalledWith('s1', 'set_model')
     expect(fixture.markDirty.usage).toHaveBeenCalledTimes(1)
-    expect(fixture.markDirty.thinkingLevel).toHaveBeenCalledTimes(1)
+    expect(fixture.markDirty.scalars).toHaveBeenCalledTimes(1)
   })
 
   it('同 session 并发切换串行化（刷新副作用不交错，各自拿到自己的结果）', async () => {
@@ -445,15 +446,14 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
 })
 
 describe('switchModel — 回执与失效（既有语义）', () => {
-  it('回执普查：pattern 换模时返回/直写 get_state 生效值（≠ 请求值）+ 三实例失效 + trace 补充拉取', async () => {
+  it('回执普查：pattern 换模时返回/直写 get_state 生效值（≠ 请求值）+ scalars/usage 失效 + trace 补充拉取', async () => {
     const { control, session, markDirty, syncTraceEntries, client } = makeFixture()
     const result = await control.switchModel('s1', 'p1' as ProviderId, 'requested-m')
     expect(client.setModel).toHaveBeenCalledWith('p1', 'requested-m')
     expect(result).toBe('p2/effective-m')
     expect(session.modelId).toBe('p2/effective-m')
-    expect(markDirty.modelId).toHaveBeenCalledTimes(1)
+    expect(markDirty.scalars).toHaveBeenCalledTimes(1)
     expect(markDirty.usage).toHaveBeenCalledTimes(1)
-    expect(markDirty.thinkingLevel).toHaveBeenCalledTimes(1)
     expect(syncTraceEntries).toHaveBeenCalledWith('s1', 'set_model')
   })
 
@@ -464,7 +464,7 @@ describe('switchModel — 回执与失效（既有语义）', () => {
       const result = await control.switchModel('s1', 'p1' as ProviderId, 'requested-m')
       expect(result).toBe('p1/requested-m')
       expect(session.modelId).toBe('p1/requested-m')
-      expect(markDirty.modelId).toHaveBeenCalledTimes(1)
+      expect(markDirty.scalars).toHaveBeenCalledTimes(1)
       expect(warn.mock.calls.some((c) => String(c[0]).includes('switchModel get_state read-back failed'))).toBe(true)
     } finally {
       warn.mockRestore()
@@ -477,9 +477,8 @@ describe('switchModel — 回执与失效（既有语义）', () => {
       const fixture = makeFixture()
       ;(fixture.client.setModel as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('rpc fail'))
       await expect(fixture.control.switchModel('s1', 'p1' as ProviderId, 'm')).rejects.toThrow('rpc fail')
-      expect(fixture.markDirty.modelId).not.toHaveBeenCalled()
+      expect(fixture.markDirty.scalars).not.toHaveBeenCalled()
       expect(fixture.markDirty.usage).not.toHaveBeenCalled()
-      expect(fixture.markDirty.thinkingLevel).not.toHaveBeenCalled()
       expect(fixture.syncTraceEntries).not.toHaveBeenCalled()
       expect(fixture.session.modelId).toBe('old/provider-old')
     } finally {
@@ -661,17 +660,17 @@ function makeQuery(_scanResult: Array<{ id: string; cwd?: string; filePath?: str
 }
 
 
-/** 事件文件首行头行（与 core toRecordEventHeader 落盘形态同构；该符号未出 barrel，此处字面同形）。 */
-function recordEventsHeaderLine(recordId: string): string {
-  return JSON.stringify({ type: 'record-events', id: recordId })
+/** 事件文件首行头行（与 core toSubagentEventHeader 落盘形态同构；该符号未出 barrel，此处字面同形）。 */
+function recordEventsHeaderLine(subagentId: string): string {
+  return JSON.stringify({ type: 'subagent-events', id: subagentId })
 }
 
 
-/** record 事件文件写入口（头行 + 事件行，与 core createRecordEventStream 落盘形态同构）。 */
-function writeRecordEventsFile(recordsDir: string, recordId: string, events: Array<Record<string, unknown>>): string {
+/** 子代理事件文件写入口（头行 + 事件行，与 core createSubagentEventStream 落盘形态同构）。 */
+function writeSubagentEventsFile(recordsDir: string, subagentId: string, events: Array<Record<string, unknown>>): string {
   mkdirSync(recordsDir, { recursive: true })
-  const filePath = recordEventsPath(recordsDir, recordId)
-  const lines = [recordEventsHeaderLine(recordId), ...events.map((e) => JSON.stringify(e))]
+  const filePath = subagentEventsPath(recordsDir, subagentId)
+  const lines = [recordEventsHeaderLine(subagentId), ...events.map((e) => JSON.stringify(e))]
   writeFileSync(filePath, lines.join('\n') + '\n')
   return filePath
 }
@@ -679,7 +678,7 @@ function writeRecordEventsFile(recordsDir: string, recordId: string, events: Arr
 
 function overrideEvent(seq: number, provider: string, modelId: string, thinkingLevel?: string): Record<string, unknown> {
   return {
-    type: 'record-model-override',
+    type: 'subagent-model-override',
     seq,
     ts: 1000 + seq,
     ref: { provider, modelId },
@@ -689,8 +688,8 @@ function overrideEvent(seq: number, provider: string, modelId: string, thinkingL
 }
 
 
-/** run journal 写入口（行 = workflow2 事件帧；parser 逐行独立，无头行形态；<runId>.jsonl 新格式单源）。 */
-function writeRunJournal(runsDir: string, runId: string, lines: Array<Record<string, unknown>>): string {
+/** run log 写入口（行 = workflow2 事件帧；parser 逐行独立，无头行形态；<runId>.jsonl 新格式单源）。 */
+function writeRunRunLog(runsDir: string, runId: string, lines: Array<Record<string, unknown>>): string {
   mkdirSync(runsDir, { recursive: true })
   const filePath = join(runsDir, `${runId}.jsonl`)
   writeFileSync(filePath, lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
@@ -698,7 +697,7 @@ function writeRunJournal(runsDir: string, runId: string, lines: Array<Record<str
 }
 
 
-/** run journal 目录（`<root>/<sid>/workflow/runs/`，root = 测试注入的数据根）。 */
+/** run log 目录（`<root>/<sid>/workflow/runs/`，root = 测试注入的数据根）。 */
 function runRunsDir(dataDir: string, sessionId: string): string {
   return join(dataDir, 'ext-sessions', sessionId, 'workflow', 'runs')
 }
@@ -715,8 +714,8 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   it('覆盖帧在场 → wire 状态（canonical ref 串 + thinkingLevel 透传）', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
-    writeRecordEventsFile(recordsDir, 'sa-1', [
-      { type: 'record-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', rootSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
+    writeSubagentEventsFile(recordsDir, 'sa-1', [
+      { type: 'subagent-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', mainSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
       overrideEvent(2, 'p-new', 'm-new', 'high'),
     ])
     const query = makeQuery([{ id: 'main-1', cwd }])
@@ -726,7 +725,7 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   it('多条覆盖帧 → 尾向最新胜出（后写整替，不变量 2）', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
-    writeRecordEventsFile(recordsDir, 'sa-1', [
+    writeSubagentEventsFile(recordsDir, 'sa-1', [
       overrideEvent(1, 'p-a', 'm-a'),
       overrideEvent(2, 'p-b', 'm-b'),
       overrideEvent(3, 'p-c', 'm-c'),
@@ -738,8 +737,8 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   it('无覆盖帧（事件文件只有 created）→ undefined（不造键）', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
-    writeRecordEventsFile(recordsDir, 'sa-1', [
-      { type: 'record-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', rootSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
+    writeSubagentEventsFile(recordsDir, 'sa-1', [
+      { type: 'subagent-created', seq: 1, ts: 1, id: 'sa-1', agent: 'w', task: 't', slug: 'w', origin: 'tool', mainSessionId: 'main-1', depth: 0, mode: 'background', startedAt: 1 },
     ])
     const query = makeQuery([{ id: 'main-1', cwd }])
     expect(query.getRecordOverride('main-1', 'sa-1')).toBeUndefined()
@@ -758,22 +757,22 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
   it('尾部半写残行（无换行结尾）按坏行跳过，命中更早的合法覆盖帧', () => {
     const cwd = '/w/proj'
     const recordsDir = getSubagentRecordsDir('main-1', tmpDir)
-    const filePath = recordEventsPath(recordsDir, 'sa-1')
+    const filePath = subagentEventsPath(recordsDir, 'sa-1')
     mkdirSync(recordsDir, { recursive: true })
     const lines = [
       recordEventsHeaderLine('sa-1'),
       JSON.stringify(overrideEvent(1, 'p-ok', 'm-ok')),
-      '{"type":"record-model-override","seq":2,"ts":10', // 半写行（无尾随换行）
+      '{"type":"subagent-model-override","seq":2,"ts":10', // 半写行（无尾随换行）
     ]
     writeFileSync(filePath, lines.join('\n'))
     const query = makeQuery([{ id: 'main-1', cwd }])
     expect(query.getRecordOverride('main-1', 'sa-1')).toEqual({ model: 'p-ok/m-ok' })
   })
 })
-describe('getRunOverride — run 域 journal 覆盖查询', () => {
-  it('journal 覆盖帧在场 → wire 状态（session 存储树 runs 目录布局，workflow2 model.overridden 帧）', () => {
+describe('getRunOverride — run 域运行日志覆盖查询', () => {
+  it('运行日志覆盖帧在场 → wire 状态（session 存储树 runs 目录布局，workflow2 model.overridden 帧）', () => {
     const runsDir = runRunsDir(tmpDir, 'main-1')
-    writeRunJournal(runsDir, 'run-1', [
+    writeRunRunLog(runsDir, 'run-1', [
       { v: 1, type: 'model.overridden', seq: 2, ts: 10, provider: 'p-run', modelId: 'm-run', thinkingLevel: 'low' },
     ])
     const query = makeQuery()
@@ -788,7 +787,7 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
     expect(query.getRunOverride('main-1', 'run-legacy')).toBeUndefined()
   })
 
-  it('无覆盖帧 / journal 不存在 → undefined（ENOENT = 合法缺省，静默不 warn）', () => {
+  it('无覆盖帧 / 运行日志不存在 → undefined（ENOENT = 合法缺省，静默不 warn）', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const query = makeQuery()
@@ -799,12 +798,12 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
     }
   })
 
-  it('journal stat 失败（EACCES 非 ENOENT）→ warn 留痕后 undefined（不静默同判无覆盖）', () => {
+  it('运行日志 stat 失败（EACCES 非 ENOENT）→ warn 留痕后 undefined（不静默同判无覆盖）', () => {
     const runsDir = runRunsDir(tmpDir, 'main-1')
     mkdirSync(runsDir, { recursive: true })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      chmodSync(runsDir, 0o000) // 父目录无搜索权限 → statSync(journal) EACCES
+      chmodSync(runsDir, 0o000) // 父目录无搜索权限 → statSync(运行日志) EACCES
       const query = makeQuery()
       expect(query.getRunOverride('main-1', 'run-1')).toBeUndefined()
       expect(warnSpy).toHaveBeenCalledTimes(1)
@@ -831,7 +830,7 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
   it('覆盖帧早于 256KB 尾读窗口起点（尾部被 worker-log 堆积淹没）→ undefined（miss = 按无覆盖显示、不虚报、无报错）', () => {
     const runsDir = runRunsDir(tmpDir, 'main-1')
     mkdirSync(runsDir, { recursive: true })
-    const journalPath = join(runsDir, 'run-1.jsonl')
+    const runLogPath = join(runsDir, 'run-1.jsonl')
     // 覆盖帧在文件头 + run.logged 堆积 >256KB 在后：尾读窗口（OVERRIDE_TAIL_WINDOW_KB）
     // 起点落在堆积段内、覆盖帧出窗 → 窗口内无命中（代码注释登记的 miss 语义）。
     const head = `${JSON.stringify({ type: 'model.overridden', seq: 2, ts: 10, provider: 'p-run', modelId: 'm-run' })}\n`
@@ -844,7 +843,7 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
       fillerBytes += line.length + 1
       seq += 1
     }
-    writeFileSync(journalPath, head + fillerLines.join('\n') + '\n')
+    writeFileSync(runLogPath, head + fillerLines.join('\n') + '\n')
     const query = makeQuery()
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
@@ -855,16 +854,16 @@ describe('getRunOverride — run 域 journal 覆盖查询', () => {
     }
   })
 
-  it('record 事件文件后缀与 workflow2 journal 后缀互不混用（RECORD_EVENTS_SUFFIX ≠ .jsonl）', () => {
-    expect(RECORD_EVENTS_SUFFIX).toBe('.events')
+  it('子代理事件文件后缀与 workflow run log 后缀互不混用（SUBAGENT_EVENTS_SUFFIX ≠ .jsonl）', () => {
+    expect(SUBAGENT_EVENTS_SUFFIX).toBe('.events')
     // RUN_EVENTS_SUFFIX barrel 兼容导出已随 E28 拆除——run 域唯一读面 = workflow2 `.jsonl`
     //（model-override-query 直拼字面量；旧 `.record.jsonl` 一刀切不读）。
-    expect('.jsonl').not.toBe(RECORD_EVENTS_SUFFIX)
+    expect('.jsonl').not.toBe(SUBAGENT_EVENTS_SUFFIX)
   })
 })
 describe('两域目录派生（[session-store-layout-inversion D2/D3] 分区键 = sessionId）', () => {
-  it('run journal 落 session 存储树 runs 目录（不经会话文件路径反推）', () => {
-    writeRunJournal(runRunsDir(tmpDir, 'main-2'), 'run-9', [
+  it('run log 落 session 存储树 runs 目录（不经会话文件路径反推）', () => {
+    writeRunRunLog(runRunsDir(tmpDir, 'main-2'), 'run-9', [
       { v: 1, type: 'model.overridden', seq: 1, ts: 5, provider: 'p-run', modelId: 'm-run' },
     ])
     const query = makeQuery()
@@ -872,7 +871,7 @@ describe('两域目录派生（[session-store-layout-inversion D2/D3] 分区键 
   })
 
   it('窄口第三参（resolved 定位锚）对 run 域不再影响落点（布局反转后无定位必需项）', () => {
-    writeRunJournal(runRunsDir(tmpDir, 'main-3'), 'run-1', [
+    writeRunRunLog(runRunsDir(tmpDir, 'main-3'), 'run-1', [
       { v: 1, type: 'model.overridden', seq: 1, ts: 5, provider: 'p-run', modelId: 'm-run' },
     ])
     const query = makeQuery()
@@ -881,7 +880,7 @@ describe('两域目录派生（[session-store-layout-inversion D2/D3] 分区键 
     expect(query.getRunOverride('main-3', 'run-1', { filePath: join(tmpDir, 'elsewhere.jsonl') })).toEqual({
       model: 'p-run/m-run',
     })
-    // 非归属 sid 的锚不得把请求路由到别处的 journal
+    // 非归属 sid 的锚不得把请求路由到别处的运行日志
     expect(query.getRunOverride('main-other', 'run-1', { filePath: join(tmpDir, 'elsewhere.jsonl') })).toBeUndefined()
   })
 })

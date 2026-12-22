@@ -25,7 +25,6 @@ import { ReplicatedState } from '../../services/session/replicated-state.js'
 import {
   createUsageStateConfig,
   createCommandsStateConfig,
-  SCALAR_STATE_DEBOUNCE_MS,
 } from '../../services/session/replicated-states.config.js'
 import { translate } from '../../infra/pi/event-adapter.js'
 import type { PiQueueUpdateEvent } from '../../infra/pi/pi-protocol.js'
@@ -115,16 +114,18 @@ describe('W8 usage / queue / commands 失效接线（mock RPC 层）', () => {
     expect(usageState.isDirty()).toBe(true)
     expect(usageState.get()).toEqual({ inputTokens: 1000, contextLimit: 20000, usagePercent: 5 }) // 失效瞬间不直写
 
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
-    // 收敛：唯一数据写路径 = get_session_stats 快照（风暴 20 次失效防抖聚合为 1 次拉取）
-    expect(fetchStats).toHaveBeenCalledTimes(2) // 播种 1 + 风暴聚合 1
+    await vi.advanceTimersByTimeAsync(1)
+    // 收敛：唯一数据写路径 = get_session_stats 快照（消息域收敛后失效聚合 = 立即拉取 +
+    // 链式补拉，无定时器——风暴 20 次失效 = 首 markDirty 立即拉取 1 次 + 在途失效聚合
+    // 补拉 1 次，与播种共 3 次；确定性两波，不依赖时序窗）
+    expect(fetchStats).toHaveBeenCalledTimes(3) // 播种 1 + 立即 1 + 链式补拉 1
     expect(usageState.get()).toEqual({ inputTokens: 3000, contextLimit: 20000, usagePercent: 15 })
     expect(usageState.isDirty()).toBe(false)
 
     // tokens=null（pi compact 后无新 turn）= 合法「无值」态：空快照保持旧值（不覆盖不 guard）
     fetchStats.mockResolvedValue(makeStats({ contextUsage: { tokens: null, contextWindow: 20000, percent: null } }))
     usageState.markDirty()
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
+    await vi.advanceTimersByTimeAsync(1)
     expect(usageState.get()).toEqual({ inputTokens: 3000, contextLimit: 20000, usagePercent: 15 })
     usageState.dispose()
   })
@@ -139,14 +140,14 @@ describe('W8 usage / queue / commands 失效接线（mock RPC 层）', () => {
     // 命令集清空（扩展禁用）：空数组覆盖旧数组（ownerSnapshotMerge 整字段覆盖语义）
     fetchCommands.mockResolvedValue([])
     commandsState.markDirty()
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
+    await vi.advanceTimersByTimeAsync(1)
     expect(commandsState.get()?.commands).toEqual([])
     expect(commandsState.isDirty()).toBe(false)
 
     // 非 array 返回 = 协议异常：保留旧值 + dirty 不清
     fetchCommands.mockResolvedValue('not-an-array')
     commandsState.markDirty()
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
+    await vi.advanceTimersByTimeAsync(1)
     expect(commandsState.get()?.commands).toEqual([])
     expect(commandsState.isDirty()).toBe(true)
     commandsState.dispose()
@@ -176,7 +177,7 @@ describe('W8 usage / queue / commands 失效接线（mock RPC 层）', () => {
     expect(commandsSpy).toHaveBeenCalledTimes(1)
 
     // 防抖到点：两实例收敛到各自快照 RPC 的权威值
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 1)
+    await vi.advanceTimersByTimeAsync(1)
     expect(states!.usage.get()).toEqual({ inputTokens: 5000, contextLimit: 20000, usagePercent: 25 })
     expect(states!.commands.get()?.commands).toEqual([{ name: 'cmd-a' }])
   })

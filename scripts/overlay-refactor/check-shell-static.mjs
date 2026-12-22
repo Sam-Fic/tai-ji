@@ -3,16 +3,20 @@
  * overlay 重构 · B4 静态扫描（acceptance.md B4 行）：浮层 chrome 的 a11y 与样式约束。
  *
  * 覆盖（相对仓库根 grep 源码，输出精确含 shell-static-ok）：
- *  1. 新壳 L1/L2 tablist 语义：role=tablist / role=tab / aria-selected / aria-controls
- *  2. roving tabindex（激活位 tabindex=0 其余 -1 的动态绑定）+ 方向键/Home/End keydown handler
+ *  1. 新壳 L1/L2 tablist 语义：壳委派两个 tab 载体（L1 SegmentedControl / L2 ItabStrip，
+ *     载体自带 role=tablist/role=tab/aria-selected）；壳侧保留 tabpanel id 锚 +
+ *     aria-labelledby + attrs 透传通道（aria-controls overlay-view-*）
+ *  2. roving tabindex（激活位 tabindex=0 其余 -1 的动态绑定）+ 方向键/Home/End keydown
+ *     handler：由两个 tab 载体组件内建（SegmentedControl 桌面档 / ItabStrip 键盘激活）
  *  3. 关闭钮为 L1 tab 兄弟独立可聚焦按钮（overlay-close 在 tablist nav 之外）
  *  4. aria-pressed（运行明细开关，E 实装 InstanceHeader）
  *  5. 新增 chrome 无 text-3xs / text-2xs（新壳 + overlay/ 下 pages/model/run 组件；
  *     CanvasPane 内部豁免）
  *  6. 动效仅 transform/opacity：壳与 pages 的 transition 声明不含 width/height/box-shadow/
  *     margin/padding 等布局属性（reduced-motion 由 style.css 全局双通道兜底）
- *  7. 命中区基准（demo-v2.html 对照，参数可选）：bar1 54px / bar2 48px / seg-btn 36px /
- *     l2-tab 32px / icon-btn 34px / agent-pane clamp(400px, 40%, 640px)
+ *  7. 命中区基准（方案 C token 统一档）：L1 栏 --panel-head-h（44，与抽屉/九头行共源）、
+ *     关闭钮 --ctl-h-sm（28）、L2 条委派 ItabStrip（--itab-strip-h 44 / --itab-h 30 内建）；
+ *     退役中间态 px 字面（54/48/36/32/34）负守卫不得回潮
  *  8. i18n 双语文案键存在（新 chrome key 双侧 locale 齐备）
  *
  * 运行：node scripts/overlay-refactor/check-shell-static.mjs [demo-v2.html]
@@ -29,6 +33,9 @@ import { dirname, join } from 'node:path'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const OVERLAY_DIR = 'packages/renderer/src/components/panel/workflow-viz/overlay'
 const SHELL = `${OVERLAY_DIR}/WorkflowVizOverlay.vue`
+/** tab 语义载体组件（方案 C：壳委派，ARIA/键盘语义内建） */
+const SEGMENTED_CONTROL = 'packages/ui/src/primitives/segmented-control/SegmentedControl.vue'
+const ITAB_STRIP = 'packages/renderer/src/components/panel/shared/ItabStrip.vue'
 const PAGES = [
   `${OVERLAY_DIR}/pages/WorkflowListPage.vue`,
   `${OVERLAY_DIR}/pages/SchedulerPane.vue`,
@@ -50,33 +57,53 @@ const has = (text, needle) => text.includes(needle)
 const CHECKS = [
   {
     id: 'S1/L1-L2 tablist 语义',
-    pass(shell) {
-      const navs = (shell.match(/role="tablist"/g) ?? []).length
-      const tabs = (shell.match(/role="tab"/g) ?? []).length
-      return navs >= 2 && tabs >= 2 && has(shell, 'aria-selected') && has(shell, 'aria-controls')
+    // 方案 C 壳：tab 语义随迁载体组件（SegmentedControl / ItabStrip 内建 role=tablist/tab/
+    // aria-selected）；壳侧锚委派接线（两载体 + testid + attrs 透传）与 tabpanel id 锚
+    files: [SHELL, SEGMENTED_CONTROL, ITAB_STRIP],
+    pass(text, rel) {
+      if (rel === SHELL) {
+        const tabpanels = (text.match(/role="tabpanel"/g) ?? []).length
+        return (
+          has(text, 'SegmentedControl') && has(text, 'overlay-l1-tablist') && has(text, 'option-attrs')
+          && has(text, 'ItabStrip') && has(text, 'overlay-l2-tablist') && has(text, 'item-attrs')
+          && has(text, 'aria-labelledby') && has(text, 'aria-controls') && tabpanels >= 2
+        )
+      }
+      return has(text, 'role="tablist"') && has(text, 'role="tab"') && has(text, 'aria-selected')
     },
-    failReason: '新壳缺 L1/L2 tablist/tab/aria-selected/aria-controls 语义（WAI-ARIA tabs 模式）',
+    failReason: '新壳 tab 语义断链：壳未委派 SegmentedControl/ItabStrip 载体（含 attrs 透传与 tabpanel 锚）或载体缺 role=tablist/tab/aria-selected（WAI-ARIA tabs 模式）',
   },
   {
     id: 'S2/roving tabindex + 键盘导航',
-    pass(shell) {
-      const roving = /:tabindex="[^"]*(===|!==)[^"]*\?\s*0\s*:\s*-1/.test(shell)
-      const keys = has(shell, "e.key === 'ArrowRight'") && has(shell, "e.key === 'ArrowLeft'")
-        && has(shell, "e.key === 'Home'") && has(shell, "e.key === 'End'")
+    // 键盘导航由两个载体组件内建（方案 C）：逐载体断言 roving 动态绑定 + 四键；
+    // key needle 取共同子串，兼容 e.key / event.key 形态
+    files: [SEGMENTED_CONTROL, ITAB_STRIP],
+    pass(text) {
+      const roving = /:tabindex="[^"]*(===|!==)[^"]*\?\s*0\s*:\s*-1/.test(text)
+      const keys = has(text, "key === 'ArrowRight'") && has(text, "key === 'ArrowLeft'")
+        && has(text, "key === 'Home'") && has(text, "key === 'End'")
       return roving && keys
     },
-    failReason: '新壳缺 roving tabindex 动态绑定（激活 0 / 非激活 -1）或方向键/Home/End keydown 处理',
+    failReason: 'tab 载体（SegmentedControl/ItabStrip）缺 roving tabindex 动态绑定（激活 0 / 非激活 -1）或方向键/Home/End keydown 处理',
   },
   {
     id: 'S3/关闭钮为 tab 兄弟独立按钮',
     pass(shell) {
-      // overlay-close 按钮在 tablist nav 元素之外（独立可聚焦；非 tab 后代）
-      const navStart = shell.indexOf('role="tablist"')
-      const navEnd = shell.indexOf('</nav>', navStart)
+      // overlay-close 独立可聚焦：不在任一 tab 载体元素内部（SegmentedControl/ItabStrip 区间外）
       const closeIdx = shell.indexOf('data-testid="overlay-close"')
-      return closeIdx !== -1 && (closeIdx < navStart || closeIdx > navEnd)
+      const outsideCarrier = (openTag, closeTag) => {
+        const start = shell.indexOf(openTag)
+        if (start === -1) return true
+        const end = shell.indexOf(closeTag, start)
+        return end === -1 || closeIdx < start || closeIdx > end
+      }
+      return (
+        closeIdx !== -1
+        && outsideCarrier('<SegmentedControl', '</SegmentedControl>')
+        && outsideCarrier('<ItabStrip', '</ItabStrip>')
+      )
     },
-    failReason: 'overlay-close 关闭钮不在 L1 tablist 兄弟位（落在 nav 内部会成为 tab 后代）',
+    failReason: 'overlay-close 关闭钮落在 tab 载体（SegmentedControl/ItabStrip）内部，非 tab 兄弟独立可聚焦位',
   },
   {
     id: 'S4/aria-pressed（运行明细开关）',
@@ -105,19 +132,20 @@ const CHECKS = [
     failReason: '壳/pages 的 transition 声明含布局属性（width/height/box-shadow/边距）——动效仅 transform/opacity（design G2；布局过渡触发重排）',
   },
   {
-    id: 'S7/命中区基准（demo-v2 对齐）',
+    id: 'S7/命中区基准（方案 C token 统一档）',
     pass(shell) {
-      // px 直写形态：html 根字号 = --text-base（14px），rem 档位（h-12/h-9/h-8）实际
-      // 渲染 42/31.5/28px 与 demo 基准漂移——基准值必须 px 字面表达（T6 真机对账同源）
+      // 命中区锚定 token 档（数值单源 style.css：--panel-head-h 44 与抽屉/九头行共源、
+      // --ctl-h-sm 28、ItabStrip 条 44/项 30 内建）——本判据锚壳的 token 接线；退役中间态
+      // px 字面负守卫不得回潮（手写 px bar 会绕开 token 单源）
+      const retiredPx = ['h-[54px]', 'h-[48px]', 'h-[36px]', 'h-[32px]', 'size-[34px]'].some((px) => has(shell, px))
       return (
-        has(shell, 'h-[54px]') && // .bar1 54px
-        has(shell, 'h-[48px]') && // .bar2 48px
-        has(shell, 'h-[36px]') && // .seg-btn 36px
-        has(shell, 'h-[32px]') && // .l2-tab 32px
-        has(shell, 'size-[34px]') // .icon-btn 34px
+        !retiredPx
+        && has(shell, 'h-[var(--panel-head-h)]') // L1 栏 44px（方案 C 与抽屉 L1 共档）
+        && has(shell, 'size-[var(--ctl-h-sm)]') // 唯一关闭钮 28px
+        && has(shell, 'strip-test-id="overlay-l2-bar"') // L2 条委派 ItabStrip（44/30 档内建）
       )
     },
-    failReason: '新壳命中区未对齐 demo-v2 基准（bar1 54 / bar2 48 / seg-btn 36 / l2-tab 32 / icon-btn 34 px）',
+    failReason: '新壳命中区未锚定方案 C token 统一档（--panel-head-h / --ctl-h-sm / ItabStrip L2 委派）或退役 px 字面（54/48/36/32/34）回潮',
   },
   {
     id: 'S8/i18n 双语 chrome 键',
@@ -208,7 +236,7 @@ for (const check of CHECKS) {
       missing.push(`${rel}: 文件不可读（${e.message}）`)
       continue
     }
-    if (!check.pass(text)) {
+    if (!check.pass(text, rel)) {
       ok = false
       missing.push(rel)
     }

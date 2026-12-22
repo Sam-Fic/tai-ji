@@ -58,7 +58,7 @@ describe("ReplaySettleOrder", () => {
 		expect(gate.arrive(0)).toEqual([]);
 	});
 
-	it("同成员多次历史落定不存在（journal 单写者保证）——重复 order 成员按序各释放一次", () => {
+	it("同成员多次历史落定不存在（运行日志单写者保证）——重复 order 成员按序各释放一次", () => {
 		// 防御性契约：order 序列按位置消费，重复 stepIndex 不会被游标跳过
 		const envelopes = new Map<number, unknown>([[5, "r5"]]);
 		const gate = new ReplaySettleOrder([5], envelopes);

@@ -191,7 +191,7 @@ pi 进程内无法直接渲染，只能用 `ctx.ui.select(title, options)` 这�
 | `SESSION_MANAGER_MARKER` | `pi-session-manager` | runtime 内部消费（无降级） |
 | `CANVAS_MARKER` | `pi-canvas` | runtime 内部消费（画布服务） |
 | `SUBAGENT_INFLIGHT_MARKER` | `pi-subagent-workflow` | 就地消费 + ack（不广播） |
-| `SUBAGENT_JOURNAL_MARKER` | `pi-subagent-workflow` | 就地消费 → 事件推送通道 |
+| `SUBAGENT_LOG_MARKER` | `pi-subagent-workflow` | 就地消费 → 事件推送通道 |
 
 分发点两处：`event-adapter.ts` 的 `MARKER_DIALOG_FALLBACKS` 表（可降级族，检测失败降级为普通 dialog）与 `translateInteractiveRequest` 内的显式段（无降级族）。**新增 marker = 协议包常量 + runtime 表登记 + 前端消费方三件套**，缺一即静默降级成对话框。
 

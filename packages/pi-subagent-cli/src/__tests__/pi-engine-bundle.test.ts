@@ -1,7 +1,7 @@
 // pi-engine-bundle.test.ts —— pi-subagent-cli 集成池合并产物（2026-12-04 集成池合并 M2）。
-// 共同被测域：pi-engine 域（constants / server / engine-query / read-fallback / temp-prompt）。
+// 共同被测域：pi-engine 域（constants / server / engine-query / temp-prompt）。
 // mock 相容：全簇零 vi.mock。顶层正文按来源 describe 纯前缀分节，it 层名零改动。
-// 域判据：read-fallback.ts 与 temp-prompt.ts 的唯一生产消费方都是 pi-engine.ts；
+// 域判据：temp-prompt.ts 的唯一生产消费方是 pi-engine.ts；
 // constants/server 两产物本就以 pi-engine/server/engine-query 为被测面。
 // registerActiveChild 统一改从 ../active-children.ts 导入（spawn-runner.ts 为其
 // re-export 别名，两来源原导入路径不同、函数同一）。
@@ -9,14 +9,13 @@
 // 来源：
 //   - src/__tests__/constants.test.ts（53 用例，skip 0；round5-G C07 产物：pi-engine + schema-arming + server）
 //   - src/__tests__/server.test.ts（40 用例，skip 0；round5-G C08 产物：engine-query + model-switch-control）
-//   - src/__tests__/read-fallback.test.ts（5 用例，skip 0）
 //   - src/__tests__/temp-prompt.test.ts（5 用例，skip 0）
 
 import { type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import * as fs from 'node:fs'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as os from 'node:os'
 import { dirname, join } from 'node:path'
@@ -25,7 +24,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { EngineSdkError, ENGINE_PROTOCOL_VERSION, type AgentEvent, type EngineCapabilities, type EngineHandleData, type InitializeParams, type ProbeReport, type SessionView, type UiRequest, type UiResponse } from '@zhushanwen/subagent-engine-sdk'
 import { PiEngine, type PiEngineDeps } from '../pi-engine.ts'
-import { type AgentCallOpts, type EngineHandle, type EnginePort, type EngineRunResult, type EngineRunContext } from '../port-types.ts'
+import { type AgentCallOpts, type EnginePort, type EngineRunResult, type EngineRunContext } from '../port-types.ts'
 import { killAllActiveChildren, type SpawnRunCallbacks, type SpawnRunParams, type SpawnRunResult, assertSchemaEnforcementArmed, type SchemaArmingInput } from '../spawn-runner.ts'
 import { registerActiveChild, unregisterActiveChild } from '../active-children.ts'
 import { PI_ADAPTER_VERSION, PI_ENGINE_ID, SCHEMA_ENV_VAR } from '../constants.ts'
@@ -33,7 +32,6 @@ import { EngineProtocolServer } from '../server.ts'
 import { listPiModels, resolvePiAgentDir, validatePiModel } from '../engine-query.ts'
 import { dispatchControlResponse, setModelOnActiveChild } from '../control-responses.ts'
 import { getRecordModel, setRecordModel } from '../raw-mirror.ts'
-import { replayJournalToSessionView } from '../read-fallback.ts'
 import { cleanupTempPrompt, writePromptToTempFile } from '../temp-prompt.ts'
 
 // ======== 来源：constants.test.ts（round5-G C07 产物） ========
@@ -92,12 +90,12 @@ describe("pi-engine", () => {
       children.push(child);
       const cap: Captured = { params, callbacks, resolve: () => {} };
       captured.push(cap);
-      registerActiveChild(params.recordId, child as unknown as ChildProcess);
+      registerActiveChild(params.subagentId, child as unknown as ChildProcess);
       // 对齐真实 executor 收敛点：进程 exit → onChildStateChanged(exited) + run resolve
       child.onExitHook = () => {
         callbacks.onChildStateChanged?.({
           pid: child.pid,
-          recordId: params.recordId,
+          subagentId: params.subagentId,
           state: "exited",
           killed: child.killed,
           ...(child.exitCode !== null ? { exitCode: child.exitCode } : {}),
@@ -150,13 +148,12 @@ describe("pi-engine", () => {
   /** 测试宿主注入的权威 sessionDir（ctx.sessionDir 缺失即 fail-fast，直构 ctx 必带）。 */
   const HOST_SESSION_DIR = "/host/agent-dir/subagents/test-proj/sessions";
 
-  const baseCtx: EngineRunContext = { taskId: "run-e1", sessionDir: HOST_SESSION_DIR };
+  const baseCtx: EngineRunContext = { subagentId: "run-e1", sessionDir: HOST_SESSION_DIR };
 
   /** 驱动 fake executor 的标准回调序列并 resolve（askUser 可选触发）。 */
   async function settleRun(cap: Captured, result: SpawnRunResult, opts: { askUser?: boolean } = {}): Promise<void> {
     cap.callbacks.onEvent?.({ type: "turn_end" });
-    cap.callbacks.onHandleReady?.({ sessionRef: { sessionId: "sess-e1" }});
-    cap.callbacks.onChildSpawned?.(4321, cap.params.recordId);
+    cap.callbacks.onChildSpawned?.(4321, cap.params.subagentId);
     cap.callbacks.onDelta?.("stream-chunk");
     if (opts.askUser) await cap.callbacks.askUser?.({ method: "select", id: "ui-1", title: "pick", options: ["a", "b"] });
     cap.resolve(result);
@@ -216,7 +213,6 @@ describe("pi-engine", () => {
     it("params 还原全字段透传 + ctxModel 覆盖 model + poolKey 上报 + 应答装配", async () => {
       const { engine, captured } = makeEngine();
       const events: unknown[] = [];
-      const handleReady: unknown[] = [];
       const childSpawned: unknown[] = [];
       const deltas: string[] = [];
       const pools: string[] = [];
@@ -238,23 +234,23 @@ describe("pi-engine", () => {
           forkSource: "/tmp/fork-source.jsonl",
         },
         {
-          taskId: "run-full",
+          subagentId: "run-full",
           sessionDir: HOST_SESSION_DIR,
           signal,
           ctxModel: { id: "m1", provider: "prov" },
+          sessionFile: "/host/agent-dir/subagents/test-proj/sessions/sa-full.jsonl",
           stream: { onDelta: (d) => deltas.push(d) },
           onEvent: (e) => events.push(e),
-          onHandleReady: (p) => handleReady.push(p),
           onChildSpawned: (c) => childSpawned.push(c),
-          sessionRootId: "root-sess-f6",
+          mainSessionId: "root-sess-f6",
         },
       );
 
       const cap = captured[0]!;
       expect(cap.params).toMatchObject({
-        recordId: "run-full",
+        subagentId: "run-full",
         task: "full fields",
-        agentName: "desc-agent",
+        agent: "desc-agent",
         model: "prov/m1",
         thinkingLevel: "high",
         schema: fullFieldsSchema,
@@ -263,10 +259,12 @@ describe("pi-engine", () => {
         skillPaths: ["/skills/x"],
         appendSystemPrompt: ["extra prompt"],
         forkSource: "/tmp/fork-source.jsonl",
-        sessionRootId: "root-sess-f6",
+        mainSessionId: "root-sess-f6",
         signal,
         // [Option C] ctx.sessionDir 宿主注入值直通（引擎不自推导）
         sessionDir: HOST_SESSION_DIR,
+        // 宿主派发即确定的 fresh session 文件路径直通 spawn 参数
+        sessionFile: "/host/agent-dir/subagents/test-proj/sessions/sa-full.jsonl",
       });
 
       await settleRun(
@@ -282,17 +280,16 @@ describe("pi-engine", () => {
       );
       const { handle, outcome } = await runP;
 
-      // handle 装配（W1 契约：v1 + recordId 锚 + adapterVersion）
+      // handle 装配（W1 契约：v1 + subagentId 锚 + adapterVersion）
       expect(handle.data).toEqual({
         v: 1,
         engineId: PI_ENGINE_ID,
-        sessionRef: { recordId: "run-full", sessionId: "sess-e1", sessionFile: "/tmp/sess-e1.jsonl" },
+        sessionRef: { subagentId: "run-full", sessionId: "sess-e1", sessionFile: "/tmp/sess-e1.jsonl" },
         adapterVersion: PI_ADAPTER_VERSION,
       });
 
       // 回调接线
       expect(events.map((e) => (e as { type: string }).type)).toEqual(["turn_end"]);
-      expect(handleReady).toEqual([{ sessionRef: { sessionId: "sess-e1" }}]);
       expect(childSpawned).toEqual([{ pid: 4321, killed: false }]);
       expect(deltas).toEqual(["stream-chunk"]);
 
@@ -329,7 +326,7 @@ describe("pi-engine", () => {
         properties: { answer: { type: "number" } },
         required: ["answer"],
       } as Record<string, unknown>;
-      const runP = engine.run({ prompt: "structured", schema }, { ...baseCtx, taskId: "run-schema" });
+      const runP = engine.run({ prompt: "structured", schema }, { ...baseCtx, subagentId: "run-schema" });
       // schema 以本体（对象引用）透传——派生 env 是 spawn-runner 的职责，引擎适配层
       // 不预序列化（PI_WORKFLOW_SCHEMA 值 = spawn 期 JSON.stringify 本体，逐字节
       // 等值断言见 run-spawn-once.integration 的真实 spawn 链用例）
@@ -350,12 +347,12 @@ describe("pi-engine", () => {
       expect(outcome.error).toBeUndefined();
     });
 
-    it("agentName 回落链 description → agent → workflow-agent；失败结果分诊透传", async () => {
+    it("agent 回落链 description → agent → workflow-agent；失败结果分诊透传", async () => {
       const { engine, captured } = makeEngine();
-      const runP = engine.run({ prompt: "x" }, { ...baseCtx, taskId: "run-fb" });
-      expect(captured[0]!.params.agentName).toBe("workflow-agent");
-      // [F6] ctx.sessionRootId 缺省 → SpawnRunParams 不挂键（additive 语义，one-shot 形态）
-      expect(captured[0]!.params).not.toHaveProperty("sessionRootId");
+      const runP = engine.run({ prompt: "x" }, { ...baseCtx, subagentId: "run-fb" });
+      expect(captured[0]!.params.agent).toBe("workflow-agent");
+      // [F6] ctx.mainSessionId 缺省 → SpawnRunParams 不挂键（additive 语义，one-shot 形态）
+      expect(captured[0]!.params).not.toHaveProperty("mainSessionId");
       await settleRun(
         captured[0]!,
         spawnRunResult({
@@ -370,8 +367,8 @@ describe("pi-engine", () => {
       expect(outcome.usage).toBeUndefined();
 
       // agent 字段兜底（description 缺失）
-      const runP2 = engine.run({ prompt: "y", agent: "/agents/a.md" }, { ...baseCtx, taskId: "run-fb2" });
-      expect(captured[1]!.params.agentName).toBe("/agents/a.md");
+      const runP2 = engine.run({ prompt: "y", agent: "/agents/a.md" }, { ...baseCtx, subagentId: "run-fb2" });
+      expect(captured[1]!.params.agent).toBe("/agents/a.md");
       await settleRun(captured[1]!, spawnRunResult());
       await runP2;
     });
@@ -381,7 +378,7 @@ describe("pi-engine", () => {
       const hostAuthoritative = "/host/agent-dir/subagents/--Users-x-proj--/sessions";
       const runP = engine.run(
         { prompt: "sessionDir priority" },
-        { taskId: "run-sd-priority", sessionDir: hostAuthoritative },
+        { subagentId: "run-sd-priority", sessionDir: hostAuthoritative },
       );
       // ctx.sessionDir 原样直通（引擎无自推导 fallback——推导目录落宿主扫描根外，
       // 缺失即 fail-fast，见下方缺失用例）
@@ -392,7 +389,7 @@ describe("pi-engine", () => {
 
     it("[subagent-observability §3.3.1/§3.3.3] 收尾事实字段透传：promptDisposition / observations / engineStopReason / retryAttempts", async () => {
       const { engine, captured } = makeEngine();
-      const runP = engine.run({ prompt: "handled round" }, { ...baseCtx, taskId: "run-disposition" });
+      const runP = engine.run({ prompt: "handled round" }, { ...baseCtx, subagentId: "run-disposition" });
       await settleRun(
         captured[0]!,
         spawnRunResult({
@@ -404,7 +401,7 @@ describe("pi-engine", () => {
         }),
       );
       const { outcome } = await runP;
-      // [F1-33/F1-40] promptDisposition 透传（引擎产出 → 协议应答，宿主轮收条数据源）
+      // [F1-33/F1-40] promptDisposition 透传（引擎产出 → 协议应答，宿主轮回执数据源）
       expect(outcome.promptDisposition).toBe("handled");
       // [F1-34] observations 透传
       expect(outcome.observations).toEqual(["structured output was never called"]);
@@ -412,7 +409,7 @@ describe("pi-engine", () => {
       expect(outcome.retryAttempts).toBeUndefined();
 
       // 失败轮形态：engineStopReason + retryAttempts 透传（>0 才落键的既有判据）
-      const runP2 = engine.run({ prompt: "failed round" }, { ...baseCtx, taskId: "run-stop" });
+      const runP2 = engine.run({ prompt: "failed round" }, { ...baseCtx, subagentId: "run-stop" });
       await settleRun(
         captured[1]!,
         spawnRunResult({
@@ -431,7 +428,7 @@ describe("pi-engine", () => {
 
     it("ctx.sessionDir 缺失 → engine_not_found fail-fast（附宿主接线恢复指引），不进 spawn", async () => {
       const { engine, captured } = makeEngine();
-      const ctx: EngineRunContext = { taskId: "run-sd-missing" };
+      const ctx: EngineRunContext = { subagentId: "run-sd-missing" };
       await expect(engine.run(baseTask, ctx)).rejects.toMatchObject({
         code: "engine_not_found",
       });
@@ -456,37 +453,36 @@ describe("pi-engine", () => {
   });
 
   describe("PiEngine.run（会话形态轮 run 派发形态）", () => {
-    it("会话形态轮：recordId 锚定 + resume 锚点透传（--session 穿透），不经 ChatSessionRegistry", async () => {
+    it("会话形态轮：subagentId 锚定 + resume 锚点透传（--session 穿透），不经 ChatSessionRegistry", async () => {
       const { engine, captured } = makeEngine();
       const runP = engine.run(
         { prompt: "chat turn" },
         {
-          taskId: "run-chat-1",
+          subagentId: "run-chat-1",
           sessionDir: HOST_SESSION_DIR,
-          sessionRootId: "root-sess-f6",
+          mainSessionId: "root-sess-f6",
           resume: {
-            recordId: "rec-chat-9",
-            resume: { sessionRef: { recordId: "rec-chat-9", sessionFile: "/tmp/sess-c9.jsonl" }},
+            subagentId: "rec-chat-9",
+            resume: { sessionRef: { subagentId: "rec-chat-9", sessionFile: "/tmp/sess-c9.jsonl" }},
           },
         },
       );
       const cap = captured[0]!;
       expect(cap.params).toMatchObject({
-        recordId: "rec-chat-9",
+        subagentId: "rec-chat-9",
         task: "chat turn",
         // [H1 U3] 会话形态轮 = run 派发形态（agent_settled resolve+收割是引擎内建
         // 唯一语义，[modeless 波2] 无 per-run 形态参数），不经 ChatSessionRegistry.startRound
         resumeSessionFile: "/tmp/sess-c9.jsonl",
-        sessionRootId: "root-sess-f6",
+        mainSessionId: "root-sess-f6",
         // [Option C] ctx.sessionDir 宿主注入值直通（引擎不自推导）
         sessionDir: HOST_SESSION_DIR,
       });
-      expect(cap.params.agentName).toBe("chat-agent");
+      expect(cap.params.agent).toBe("chat-agent");
 
-      // 会话形态轮回调：onEvent / onHandleReady / onChildSpawned / onChildStateChanged
+      // 会话形态轮回调：onEvent / onChildSpawned / onChildStateChanged
       // 全走 ctx 直通（与 one-shot 共用 buildRunCallbacks）
       cap.callbacks.onEvent?.({ type: "turn_end" });
-      cap.callbacks.onHandleReady?.({ sessionRef: { sessionFile: "/tmp/sess-c9.jsonl" }});
       cap.callbacks.onChildSpawned?.(555, "rec-chat-9");
 
       // per-run askUser 绑定：bindAskUser 未注入时无 askUser 回调
@@ -496,20 +492,20 @@ describe("pi-engine", () => {
       cap.resolve(spawnRunResult({ sessionId: "sess-c9", sessionFile: "/tmp/sess-c9.jsonl" }));
       await Promise.resolve();
       const { handle, outcome } = await runP;
-      // 会话形态轮 handle 以 recordId 锚定（非 runId）
-      expect(handle.data.sessionRef.recordId).toBe("rec-chat-9");
+      // 会话形态轮 handle 以 subagentId 锚定（非 runId）
+      expect(handle.data.sessionRef.subagentId).toBe("rec-chat-9");
       expect(outcome.content).toBe("done");
     });
 
     it("会话形态轮无 resume 锚点（首轮新建）→ resumeSessionFile 不挂键", async () => {
       const { engine, captured } = makeEngine();
-      const runP = engine.run({ prompt: "first" }, { ...baseCtx, taskId: "run-chat-2", resume: { recordId: "rec-new" } });
+      const runP = engine.run({ prompt: "first" }, { ...baseCtx, subagentId: "run-chat-2", resume: { subagentId: "rec-new" } });
       expect(captured[0]!.params.resumeSessionFile).toBeUndefined();
-      // [F6] ctx.sessionRootId 缺省 → SpawnRunParams 不挂键（additive 语义）
-      expect(captured[0]!.params).not.toHaveProperty("sessionRootId");
+      // [F6] ctx.mainSessionId 缺省 → SpawnRunParams 不挂键（additive 语义）
+      expect(captured[0]!.params).not.toHaveProperty("mainSessionId");
       await settleRun(captured[0]!, spawnRunResult());
       const { handle } = await runP;
-      expect(handle.data.sessionRef.recordId).toBe("rec-new");
+      expect(handle.data.sessionRef.subagentId).toBe("rec-new");
     });
 
     it("会话形态轮 bindAskUser 注入后回调转发 host handler（per-run 绑定与 one-shot 同构）", async () => {
@@ -521,8 +517,8 @@ describe("pi-engine", () => {
       });
       const runP = engine.run({ prompt: "chat" }, {
         ...baseCtx,
-        taskId: "run-chat-ask",
-        resume: { recordId: "rec-ask" },
+        subagentId: "run-chat-ask",
+        resume: { subagentId: "rec-ask" },
       });
       const answer = await captured[0]!.callbacks.askUser?.({ method: "select", id: "ui-4", title: "q", options: ["a"] });
       expect(answer).toEqual({ value: "picked" });
@@ -535,44 +531,23 @@ describe("pi-engine", () => {
   // [H1 U5] PiEngine.interact 三分派用例族（message 投递 / close / cancel / 冷路径 /
   // EPIPE 兜底 / chat 轮 run 域分支过渡兼容范围）已随 interact 方法退役删除：
   //   - 续聊投递的 run 通道形态覆盖 = 上方「PiEngine.run（chat 轮 run 派发形态）」
-  //     （resume 锚点透传 + recordId 锚定 handle；[modeless 波2] 轮终形态为引擎内建）；
+  //     （resume 锚点透传 + subagentId 锚定 handle；[modeless 波2] 轮终形态为引擎内建）；
   //   - EPIPE 兜底语义由 stdin-writer.test（writeStdinLine EPIPE 检测）单元直测；
   //   - cancel/abort 通道 = run 域 cancel 帧（server AbortController → signal），
   //     server.test cancel 用例覆盖；
   //   - 收割链（agent_settled resolve + 杀链）由 run-spawn-once.integration 覆盖。
   describe("PiEngine.read / dispose", () => {
-    it("eventsPath 在 → ②级 journal 重放（source journal）；不在 → ③级 outcome-only", async () => {
-      const dir = fs.mkdtempSync(join(tmpdir(), "pi-cli-test-engine-read-"));
-      try {
-        const eventsPath = join(dir, "journal.jsonl");
-        fs.writeFileSync(
-          eventsPath,
-          [
-            JSON.stringify({ type: "text_delta", delta: "replayed" }),
-            JSON.stringify({ type: "turn_end" }),
-          ].join("\n"),
-        );
-        const { engine } = makeEngine();
-        const journaled = await engine.read({
-          data: {
-            v: 1,
-            engineId: PI_ENGINE_ID,
-            sessionRef: { recordId: "rec-r1", sessionId: "sess-r1", sessionFile: "/tmp/sess-r1.jsonl" },
-              eventsPath,
-            adapterVersion: PI_ADAPTER_VERSION,
-          },
-        });
-        expect(jouredSource(journaled)).toBe("journal");
-        expect(journaled.sessionId).toBe("sess-r1");
-        expect(journaled.turns[0]?.text).toBe("replayed");
-
-        const outcomeOnly = await engine.read({
-          data: { v: 1, engineId: PI_ENGINE_ID, sessionRef: { recordId: "rec-r2" }, adapterVersion: PI_ADAPTER_VERSION },
-        });
-        expect(outcomeOnly).toEqual({ engineId: PI_ENGINE_ID, turns: [], source: "outcome-only" });
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-      }
+    it("read 恒 outcome-only（引擎运行日志退役，无②级重放）", async () => {
+      const { engine } = makeEngine();
+      const view = await engine.read({
+        data: {
+          v: 1,
+          engineId: PI_ENGINE_ID,
+          sessionRef: { subagentId: "rec-r1", sessionId: "sess-r1", sessionFile: "/tmp/sess-r1.jsonl" },
+          adapterVersion: PI_ADAPTER_VERSION,
+        },
+      });
+      expect(view).toEqual({ engineId: PI_ENGINE_ID, turns: [], source: "outcome-only" });
     });
 
     it("dispose：全量收割活跃子进程 + EPIPE 计数清空（幂等）", async () => {
@@ -588,11 +563,6 @@ describe("pi-engine", () => {
       await engine.dispose();
     });
   });
-
-  /** SessionView source 提取（窄化助手）。 */
-  function jouredSource(view: { source: string }): string {
-    return view.source;
-  }
 });
 
 // ======== 来源：schema-arming.test.ts ========
@@ -733,7 +703,7 @@ describe("server", () => {
   const HANDLE: EngineHandleData = {
     v: 1,
     engineId: "pi",
-    sessionRef: { recordId: "rec_server_test_1", sessionFile: "/tmp/fake-pi-session.jsonl" },
+    sessionRef: { subagentId: "rec_server_test_1", sessionFile: "/tmp/fake-pi-session.jsonl" },
     adapterVersion: PI_ADAPTER_VERSION,
   };
 
@@ -751,7 +721,7 @@ describe("server", () => {
     engineConfig: {},
   };
 
-  const FAKE_OUTCOME = { content: "你好", exitCode: 0, engineId: "pi", sessionId: HANDLE.sessionRef.recordId };
+  const FAKE_OUTCOME = { content: "你好", exitCode: 0, engineId: "pi", sessionId: HANDLE.sessionRef.subagentId };
 
   interface OutFrame { // oe-exempt:20261006:test:测试专用出帧形态断言结构单实现为常态
     id?: number | string;
@@ -1030,7 +1000,6 @@ describe("server", () => {
       const engine = makeEngine({
         run: vi.fn(async (task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
           captured = { task, ctx };
-          ctx.onHandleReady?.({ sessionRef: HANDLE.sessionRef });
           ctx.onEvent?.({ type: "text_delta", delta: "你好" } satisfies AgentEvent);
           ctx.onEvent?.({ type: "message_end", usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0 } });
           ctx.stream?.onDelta("你好");
@@ -1053,15 +1022,12 @@ describe("server", () => {
             model: "prov/m1",
             ctxModel: "prov/ctx-model",
             streamMode: "stream",
-            sessionRootId: "root-sess-9",
+            mainSessionId: "root-sess-9",
             sessionDir: "/host/agent-dir/subagents/--Users-x-proj--/sessions",
+            sessionFile: "/host/agent-dir/subagents/--Users-x-proj--/sessions/sa-wire.jsonl",
           },
         },
       });
-
-      const ready = await sink.waitFor((f) => f.method === "host/handleReady", "handleReady");
-      server.handleFrame({ id: ready.id, result: { ok: true } });
-      expect(ready.params).toEqual({ runId: "run-1", sessionRef: HANDLE.sessionRef});
 
       const delta = await sink.waitFor((f) => f.method === "host/streamDelta", "streamDelta");
       server.handleFrame({ id: delta.id, result: { ok: true } });
@@ -1084,15 +1050,17 @@ describe("server", () => {
         model: "prov/m1",
         cwd: "/w",
       });
-      expect(captured?.ctx.taskId).toBe("run-1");
+      expect(captured?.ctx.subagentId).toBe("run-1");
       expect(captured?.ctx.ctxModel).toEqual({ provider: "prov", id: "ctx-model" });
       // [D1] 负向断言：ctx 侧传输态 env 字符串字段已退役（防字段名复活）
       expect("schemaEnv" in (captured?.ctx ?? {})).toBe(false);
       // 运行期引擎 fallback 已删：ctx 不得重现留痕字段（防字段名复活）
       expect(captured?.ctx).not.toHaveProperty("engineFallback");
-      expect(captured?.ctx.sessionRootId).toBe("root-sess-9");
+      expect(captured?.ctx.mainSessionId).toBe("root-sess-9");
       // [Option C 协议化] ctx.sessionDir 还原透传（宿主权威值，引擎不自推导）
       expect(captured?.ctx.sessionDir).toBe("/host/agent-dir/subagents/--Users-x-proj--/sessions");
+      // 宿主派发即确定的 sessionFile 还原透传（fresh run --session 显式路径）
+      expect(captured?.ctx.sessionFile).toBe("/host/agent-dir/subagents/--Users-x-proj--/sessions/sa-wire.jsonl");
       expect(captured?.ctx.stream).toBeDefined();
       expect(captured?.ctx.signal).toBeInstanceOf(AbortSignal);
       expect(captured?.ctx.resume).toBeUndefined();
@@ -1100,7 +1068,7 @@ describe("server", () => {
       // 一次性 run：onChildSpawned 以 runId 锚定；pid 缺省不发包
       captured?.ctx.onChildSpawned?.({ pid: 4242, killed: false });
       const spawned = await sink.waitFor((f) => f.method === "host/childSpawned", "childSpawned");
-      expect(spawned.params).toEqual({ pid: 4242, recordId: "run-1" });
+      expect(spawned.params).toEqual({ pid: 4242, subagentId: "run-1" });
       const spawnedCount = sink.frames.filter((f) => f.method === "host/childSpawned").length;
       captured?.ctx.onChildSpawned?.({ pid: undefined, killed: false });
       expect(sink.frames.filter((f) => f.method === "host/childSpawned")).toHaveLength(spawnedCount);
@@ -1108,19 +1076,16 @@ describe("server", () => {
       // [SR-4] onChildStateChanged：只有 exited 发帧（宿主镜像据此取消该 pid 的挂起 dialog）；
       // running 由 childSpawned 覆盖，不发重复帧
       const stateChangedCount = sink.frames.filter((f) => f.method === "host/childStateChanged").length;
-      captured?.ctx.onChildStateChanged?.({ pid: 4242, recordId: "run-1", state: "running", killed: false });
+      captured?.ctx.onChildStateChanged?.({ pid: 4242, subagentId: "run-1", state: "running", killed: false });
       expect(sink.frames.filter((f) => f.method === "host/childStateChanged")).toHaveLength(stateChangedCount);
 
       captured?.ctx.onChildStateChanged?.({
-        pid: 4242, recordId: "run-1", state: "exited", killed: true, exitCode: 1,
+        pid: 4242, subagentId: "run-1", state: "exited", killed: true, exitCode: 1,
       });
       const exitedFrame = await sink.waitFor((f) => f.method === "host/childStateChanged", "childStateChanged");
       expect(exitedFrame.params).toEqual({
-        pid: 4242, recordId: "run-1", state: "exited", killed: true, exitCode: 1,
+        pid: 4242, subagentId: "run-1", state: "exited", killed: true, exitCode: 1,
       });
-
-      // host/handleReady 反向请求必须先于事件到达（§3.4 不变量 3 帧序证据）
-      expect(sink.frames.indexOf(ready)).toBeLessThan(sink.frames.indexOf(ev1));
 
       // 终态应答：进程内 {data} 包装拆掉（协议 EngineRunWireResult.handle = EngineHandleData 本体）
       const resp = await sink.waitFor(
@@ -1170,7 +1135,7 @@ describe("server", () => {
       }
     });
 
-    it("[F6] ctx.sessionRootId 缺省 → 还原后的 EngineRunContext 无该键（additive 语义，归属键缺省不注入）", async () => {
+    it("[F6] ctx.mainSessionId 缺省 → 还原后的 EngineRunContext 无该键（additive 语义，归属键缺省不注入）", async () => {
       const engine = makeEngine();
       const { server, sink } = makeServer(engine);
       await request(server, sink, 0, "initialize", INIT_PARAMS);
@@ -1180,7 +1145,7 @@ describe("server", () => {
         ctx: { poolKey: "shared", cwd: "/w" },
       });
       const ctx = (engine.run as Mock).mock.calls[0]?.[1] as EngineRunContext;
-      expect(ctx).not.toHaveProperty("sessionRootId");
+      expect(ctx).not.toHaveProperty("mainSessionId");
     });
 
     it("cancel：活跃 run 的 signal 被 abort（reason 透传）；收尾后 cancel 幂等 ok；迟到事件 seq 回落 0", async () => {
@@ -1262,7 +1227,7 @@ describe("server", () => {
       expect(vi.mocked(engine.bindAskUser)).toHaveBeenLastCalledWith(undefined);
     });
 
-    it("chat run：同走 per-run 绑定（[H1 U3] 每轮一进程，run 结束解绑）；recordId 锚定镜像帧", async () => {
+    it("chat run：同走 per-run 绑定（[H1 U3] 每轮一进程，run 结束解绑）；subagentId 锚定镜像帧", async () => {
       let release!: (value: EngineRunResult) => void;
       const engine = makeEngine({
         run: vi.fn((_task: AgentCallOpts, _ctx: EngineRunContext): Promise<EngineRunResult> =>
@@ -1280,16 +1245,16 @@ describe("server", () => {
           runId: "run-chat",
           task: { prompt: "hi" },
           ctx: { poolKey: "shared", cwd: "/w" },
-          resume: { recordId: "rec-chat-9" },
+          resume: { subagentId: "rec-chat-9" },
         },
       });
       await vi.waitFor(() => expect(vi.mocked(engine.bindAskUser)).toHaveBeenCalledTimes(1));
       const handler = vi.mocked(engine.bindAskUser).mock.calls[0]![0]!;
       expect(handler).toBeTypeOf("function");
 
-      // 会话形态轮 ctx.resume 透传（引擎读端锚定 recordId）
+      // 会话形态轮 ctx.resume 透传（引擎读端锚定 subagentId）
       const ctx = (engine.run as Mock).mock.calls[0]![1] as EngineRunContext;
-      expect(ctx.resume).toEqual({ recordId: "rec-chat-9" });
+      expect(ctx.resume).toEqual({ subagentId: "rec-chat-9" });
 
       // run 期间 askUser 等待体可用（per-run 绑定与 one-shot 同构——chat 轮短命 run）
       const req: UiRequest = { method: "select", id: "ui-2", title: "选一个" };
@@ -1299,16 +1264,16 @@ describe("server", () => {
       server.handleFrame({ id: ask.id, result: { value: "B" } });
       await expect(answerP).resolves.toEqual({ value: "B" });
 
-      // 会话形态轮 run：onChildSpawned 以 recordId 锚定（区别于一次性 run 的 runId 锚定）
+      // 会话形态轮 run：onChildSpawned 以 subagentId 锚定（区别于一次性 run 的 runId 锚定）
       ctx.onChildSpawned?.({ pid: 777, killed: false });
       const spawned = await sink.waitFor((f) => f.method === "host/childSpawned", "childSpawned");
-      expect(spawned.params).toEqual({ pid: 777, recordId: "rec-chat-9" });
+      expect(spawned.params).toEqual({ pid: 777, subagentId: "rec-chat-9" });
 
-      // [SR-4] 会话形态同键锚定：childStateChanged 用 recordId（非 runId）
-      ctx.onChildStateChanged?.({ pid: 777, recordId: "rec-chat-9", state: "exited", killed: true });
+      // [SR-4] 会话形态同键锚定：childStateChanged 用 subagentId（非 runId）
+      ctx.onChildStateChanged?.({ pid: 777, subagentId: "rec-chat-9", state: "exited", killed: true });
       const exitedChat = await sink.waitFor((f) => f.method === "host/childStateChanged", "childStateChanged");
       expect(exitedChat.params).toEqual({
-        pid: 777, recordId: "rec-chat-9", state: "exited", killed: true,
+        pid: 777, subagentId: "rec-chat-9", state: "exited", killed: true,
       });
 
       // run 结束（finally）：bindAskUser(undefined) 解绑，防跨 run 串扰
@@ -1317,7 +1282,7 @@ describe("server", () => {
       expect(vi.mocked(engine.bindAskUser)).toHaveBeenLastCalledWith(undefined);
     });
 
-    it("run.resume 空 recordId → engine_protocol_bad_frame（前置校验，run 不进引擎）", async () => {
+    it("run.resume 空 subagentId → engine_protocol_bad_frame（前置校验，run 不进引擎）", async () => {
       const engine = makeEngine();
       const { server, sink } = makeServer(engine);
       await request(server, sink, 1, "initialize", INIT_PARAMS);
@@ -1325,10 +1290,10 @@ describe("server", () => {
         runId: "run-bad",
         task: { prompt: "p" },
         ctx: { poolKey: "shared", cwd: "/w" },
-        resume: { recordId: "" },
+        resume: { subagentId: "" },
       });
       expect(resp.error?.code).toBe("engine_protocol_bad_frame");
-      expect(resp.error?.message).toContain("recordId");
+      expect(resp.error?.message).toContain("subagentId");
       expect(vi.mocked(engine.run)).not.toHaveBeenCalled();
     });
 
@@ -1342,7 +1307,7 @@ describe("server", () => {
         runId: "run-gate",
         task: { prompt: "hi" },
         ctx: { poolKey: "shared", cwd: "/w" },
-        resume: { recordId: "rec-gate" },
+        resume: { subagentId: "rec-gate" },
       });
       expect(resp.error?.code).toBe("engine_capability_unsupported");
       expect(vi.mocked(engine.run)).not.toHaveBeenCalled();
@@ -2187,110 +2152,6 @@ describe("model-switch-control", () => {
   });
 });
 
-// ======== 来源：read-fallback.test.ts ========
-//
-// read 第②级降级（journal 重放 → SessionView）单元测试。覆盖率达标时的验收：
-//   - eventsPath 缺失 / 空串 / 文件不存在 → undefined（调用方落 ③级 outcome-only）；
-//   - 裸事件行（{type:...}）与包装事件行（{event:{type:...}}）两种形态都收；
-//   - 单行损坏 / 未知 type 不中断重放（append-only journal 中断写入是已知形态）；
-//   - 全部行无效（events.length === 0）→ undefined；
-//   - 重放派生视图：turns 文本聚合 / usage 聚合 / sessionId 取自 handle.sessionRef。
-//
-// journal 文件一律 mkdtempSync 自建自删（fs-guard 纪律：不触碰真实数据目录）。
-
-function makeHandle(eventsPath?: string, sessionId = "sess-42"): EngineHandle {
-  return {
-    data: {
-      v: 1,
-      engineId: "pi",
-      sessionRef: sessionId === "" ? {} : { recordId: "rec-1", sessionId },
-      adapterVersion: "1.0.0",
-      ...(eventsPath !== undefined ? { eventsPath } : {}),
-    },
-  };
-}
-
-describe("replayJournalToSessionView（read 第②级：journal 重放）", () => {
-  let dir: string;
-
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), "pi-cli-test-journal-"));
-  });
-
-  afterEach(() => {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
-  });
-
-  it("eventsPath 缺失 / 空串 → undefined（③级 outcome-only 降级判据）", () => {
-    expect(replayJournalToSessionView(makeHandle(undefined), "pi")).toBeUndefined();
-    expect(replayJournalToSessionView(makeHandle(""), "pi")).toBeUndefined();
-  });
-
-  it("journal 文件不存在 → undefined（不抛——降级链静默下沉）", () => {
-    const missing = join(dir, "no-such-journal.jsonl");
-    expect(replayJournalToSessionView(makeHandle(missing), "pi")).toBeUndefined();
-  });
-
-  it("裸事件行重放：turns 文本聚合 + usage 聚合 + sessionId 取自 handle.sessionRef", () => {
-    const eventsPath = join(dir, "journal.jsonl");
-    writeFileSync(
-      eventsPath,
-      [
-        JSON.stringify({ type: "text_delta", delta: "hello " }),
-        JSON.stringify({ type: "text_delta", delta: "world" }),
-        // message_end 先于 turn_end（pi 事件序）：usage 并入当前 turn
-        JSON.stringify({
-          type: "message_end",
-          usage: { input: 10, output: 4, cacheRead: 2, cacheWrite: 1, cost: 0.5 },
-        }),
-        JSON.stringify({ type: "turn_end" }),
-      ].join("\n"),
-    );
-
-    const view = replayJournalToSessionView(makeHandle(eventsPath), "pi");
-    expect(view).toBeDefined();
-    expect(view!.source).toBe("journal");
-    expect(view!.engineId).toBe("pi");
-    expect(view!.sessionId).toBe("sess-42");
-    expect(view!.turns).toHaveLength(1);
-    expect(view!.turns[0]!.text).toBe("hello world");
-    expect(view!.turns[0]!.closed).toBe(true);
-    expect(view!.usage).toMatchObject({
-      input: 10,
-      output: 4,
-      cacheRead: 2,
-      cacheWrite: 1,
-      cost: 0.5,
-      total: 17,
-    });
-  });
-
-  it("包装事件行（{event:{...}}）与裸行混收；损坏行 / 未知 type 行跳过不中断", () => {
-    const eventsPath = join(dir, "mixed.jsonl");
-    writeFileSync(
-      eventsPath,
-      [
-        JSON.stringify({ type: "text_delta", delta: "kept" }),
-        "not-json {{{", // 单行损坏（中断写入形态）
-        JSON.stringify({ type: "unknown_future_event", payload: 1 }), // 非 AgentEvent 白名单
-        JSON.stringify({ event: { type: "turn_end" } }), // 包装形态
-        "", // 空行
-      ].join("\n"),
-    );
-
-    const view = replayJournalToSessionView(makeHandle(eventsPath, "sess-mix"), "pi");
-    expect(view).toBeDefined();
-    expect(view!.turns).toHaveLength(1);
-    expect(view!.turns[0]!.text).toBe("kept");
-  });
-
-  it("全部行无效（零有效事件）→ undefined", () => {
-    const eventsPath = join(dir, "garbage.jsonl");
-    writeFileSync(eventsPath, ["not-json", JSON.stringify({ noType: true }), ""].join("\n"));
-    expect(replayJournalToSessionView(makeHandle(eventsPath), "pi")).toBeUndefined();
-  });
-});
-
 // ======== 来源：temp-prompt.test.ts ========
 
 describe("writePromptToTempFile", () => {
@@ -2309,7 +2170,7 @@ describe("writePromptToTempFile", () => {
     expect(fs.existsSync(result.dir)).toBe(false);
   });
 
-  it("agentName 非法字符替换为下划线", async () => {
+  it("agent 非法字符替换为下划线", async () => {
     const result = await writePromptToTempFile("my agent/v2:spec", "prompt");
     expect(path.basename(result.filePath)).toBe("prompt-my_agent_v2_spec.md");
     await cleanupTempPrompt(result);

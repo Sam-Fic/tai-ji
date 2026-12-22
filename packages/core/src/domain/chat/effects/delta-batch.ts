@@ -19,6 +19,8 @@
  *
  * `progress` 段只更新进度 chip（`ThinkingBlock.progress`），不触碰正文——思考链按需订阅
  * （P4：用户点开思考卡才经 `body.subscribe` 拉正文）期间，它是流式思考块唯一的可见反馈。
+ * 其 chars / bytes 为块内累计值（thinking-liveness）：chip 显示「已想了多少字」，每次变化即
+ * 思考行图标心跳的脉冲源；runtime 侧 progress-only 批按字数阈值合并，帧率 ≈ 模型字速 / 阈值。
  */
 import type { BlockChunks, Message, ThinkingBlock } from '@taiji/shared'
 import { joinBlockChunks } from '@taiji/shared'
@@ -119,7 +121,7 @@ function applyProgress(msg: Message, p: BatchProgress, frameStamp: number | unde
 /**
  * 块链表的缺省初值：无链表时以既有正文为首 chunk。
  *
- * 存在的理由：快照物化 / 旧 runtime / 测试构造的气泡可能带正文而无链表（`textChunks` 缺省）。
+ * 存在的理由：快照固化 / 旧 runtime / 测试构造的气泡可能带正文而无链表（`textChunks` 缺省）。
  * 若按空链表起步，首条 delta 的 `from` 会是 0 而块内实际已有内容——要么被偏移门误弃（流式
  * 冻结），要么追加成重复正文。以既有正文作首 chunk 让 `len` 与真实内容对齐，两条通道
  * （批 / 逐条）共用同一初值规则。
