@@ -1,6 +1,6 @@
 # workflow 域终态设计（拆除重做目标）
 
-> **状态**：目标设计（尚未落地实现）。落地范围见 §11。
+> **状态**：已落地（B1–B6；终局验证 B7 待跑）。落地范围见 §11。
 > **定位**：workflow 域（run 模型、状态机、持久化、操作面、恢复与归属）的唯一设计权威。Subagent 域自身建模见 [`subagent-permanent-session-model.md`](subagent-permanent-session-model.md) 与 [Subagent 子系统](../extensions/subagents/architecture.md)。
 
 ## 1. 核心决策
@@ -296,14 +296,14 @@ completed / failed / cancelled --任意事件--> 表外拒绝（already_terminal
 
 ## 11. 落地范围
 
-| 层 | 目标落点 |
+| 层 | 落点 |
 |---|---|
 | 领域（纯函数） | `packages/subagent-core/src/workflow/domain/{types,events,machine,apply,ops,model-resolve,input-hash,resumability,replay-order,derive,ids}.ts` |
-| 应用 + 引擎 | `packages/subagent-core/src/workflow/{application,engine,persistence,sandbox}/**`（`WorkflowService`、`mutateRun`、`RunActor`、`RunLog` 存储、`effect()` 沙箱 facade 与宿主 effect 注册表）；现状目录为 `workflow2/{domain,engine,storage,sandbox}`（`storage` → `persistence`，`replay-order` 由 `engine/` 挪到 `domain/`） |
-| 宿主适配（pi extension） | `extensions/universal/subagent-workflow/src/workflow/{assembly,ports,tools,commands,tray,lifecycle,model-params}.ts` |
-| 派发侧 | `packages/subagent-core/src/execution/service/workflow-dispatch.ts` 只消费引擎算好的生效模型；删除 runId 模型覆盖 / 重建 / 负缓存 / run 级成员转发 / `subagent_set_model(runId)` / `/subagent-model` runId 分支 |
-| shared | `packages/shared/src/workflow.ts`：`WorkflowRunView`（含派生 `resumable` / `ops`）、命令 / 事件 DTO |
-| runtime | 只读投影：复用 domain 同一套事件应用函数产出 `WorkflowRunView`（不自建第二套 fold/projector）；控制面 = `session.workflowAction` 薄转发到该会话 extension 的 `WorkflowService`（非 owner 事务内拒绝，不新增 owner 路由协议） |
-| renderer | 按 `ops` 渲染按钮；interrupted 同时给 resume / discard / setModel；不改写状态 |
+| 应用 + 引擎 | `packages/subagent-core/src/workflow/{application,engine,persistence,sandbox}/**`（`WorkflowService`、`mutateRun` / `RunRepository`、`RunActor`、`WorkflowEngine`、run log 存储与 spill、`effect()` 沙箱 facade 与宿主 effect 注册表）；barrel `workflow/index.ts` + tsup 子入口 `./workflow` |
+| 宿主适配（pi extension） | `extensions/universal/subagent-workflow/src/workflow/{assembly,assembly-slot,ports,tools,commands,tray,lifecycle,model-params,effect-registry,event-publisher}.ts`（恒挂 next） |
+| 派发侧 | `packages/subagent-core/src/execution/service/workflow-dispatch.ts` 只消费引擎算好的生效模型；run 级模型覆盖内存表 / 重建 / 负缓存 / run 级成员转发 / `subagent_set_model(runId)` / `/subagent-model` runId 分支已删 |
+| shared | `packages/shared/src/workflow-next.ts`：`WorkflowRunView`（含派生 `resumable` / `ops`）、命令 / 事件 DTO（`./workflow-next` 子路径） |
+| runtime | 只读投影：`services/workflow-next/{run-projection,run-queries,event-ingestion,control}.ts` 复用 domain 同一套事件应用函数产出 `WorkflowRunView`（不自建第二套 fold/projector）；控制面 = `session.workflowAction` 薄转发到该会话 extension 的 `WorkflowService`（非 owner 事务内拒绝，不新增 owner 路由协议） |
+| renderer | `stores/workflow-next.ts` + `components/panel/workflow-next/**`（按 `ops` 渲染按钮；interrupted 同时给 resume / discard / setModel；不改写状态） |
 
 落地前需同步：约束登记与测试登记（e2e-map / data-source-registry / 文档符号漂移检查）；内置 workflow 脚本的写盘 / 命令调用迁移到 `effect()`（未迁移脚本由静态检查明确拒绝）。

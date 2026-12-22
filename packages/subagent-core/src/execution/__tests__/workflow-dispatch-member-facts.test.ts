@@ -1,13 +1,13 @@
 // src/execution/__tests__/workflow-dispatch-member-facts.test.ts
 //
 // workflow-dispatch 本分支新增行为的三面回归锚：
-//   1. findRunningMembers（workflow2 resume 前置核实）：按成员绑定池 + **内存存活态**
+//   1. findRunningMembers（resume 前置核实）：按成员绑定池 + **内存存活态**
 //      判「仍在收敛」——绑定未命中 / 子代理不可达 / 已 idle 的名字恒排除，只收内存
 //      running 子集（磁盘 stale-running 不在本查询裁决面，交派发链冷查探针）。
 //   2. 同名成员 inFlight fail-fast（文案改版）：并行同名派发与 resume 重派两种成因
 //      都写进恢复指引，零引擎 spawn。
 //   3. 子代理 id 透传（conformance MF-6）：成功 / 池获取失败早退 / 引擎死亡 swallow
-//      三条出口的结果都携带 record.id（运行日志 step 事件 memberSubagentId 数据源）。
+//      三条出口的结果都携带 record.id（运行日志 step 事件 subagentId 数据源）。
 //
 // 夹具：复用 makeDispatchPendingHarness（mock 型 harness，全部依赖直构 mock，零真实
 // 引擎；vi.mock 注册约束见 harness 头注——本文件无需 vi.mock，绑定表经
@@ -21,7 +21,7 @@ import {
   resetMemberReusePoolsForTest,
   type MemberReusePoolIo,
 } from "../service/member-reuse-pool.ts";
-import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/domain/types.ts";
+import type { WorkflowRunEvent as WorkflowRunLogEvent } from "../../workflow/domain/events.ts";
 import { makeDispatchPendingHarness, pendingRegisterOpts } from "./helpers/workflow-dispatch-pending-harness.ts";
 import type { SubagentResult } from "../domain/subagent-model.ts";
 
@@ -38,7 +38,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-describe("findRunningMembers（workflow2 resume 前置核实）", () => {
+describe("findRunningMembers（resume 前置核实）", () => {
   it("只收「绑定命中 + 内存 running」子集：idle / 子代理不可达 / 绑定未命中恒排除", async () => {
     const h = makeDispatchPendingHarness();
     const runId = "run-find-running";
@@ -120,14 +120,15 @@ describe("子代理 id 透传（conformance MF-6）", () => {
   });
 });
 
-describe("foldMemberBindings wf2 事件形状兼容（step.started / step.settled 关联重建）", () => {
-  const base = { v: 1 as const, ts: 1 };
+describe("foldMemberBindings 新域事件形状（step.started / step.settled 关联重建）", () => {
+  const model = { provider: "p", modelId: "m" };
 
-  it("wf2：step.settled 的 memberSubagentId 经对应 step.started 的 stepIndex 关联回 name；started 自带 memberSubagentId 直接建绑", () => {
-    const events: Workflow2RunEvent[] = [
-      { ...base, seq: 1, type: "step.started", stepIndex: 0, attempt: 1, name: "research", inputHash: "h0", reuse: false },
-      { ...base, seq: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", memberSubagentId: "sa-research", durationMs: 1 },
-      { ...base, seq: 3, type: "step.started", stepIndex: 1, attempt: 1, name: "verify", inputHash: "h1", reuse: false, memberSubagentId: "sa-verify" },
+  it("step.settled 的 subagentId 经对应 step.started 的 stepIndex 关联回 name", () => {
+    const events: WorkflowRunLogEvent[] = [
+      { seq: 1, ts: 1, type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "research", inputHash: "h0", model },
+      { seq: 2, ts: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", subagentId: "sa-research" },
+      { seq: 3, ts: 3, type: "step.started", stepIndex: 1, kind: "agent", attempt: 1, name: "verify", inputHash: "h1", model },
+      { seq: 4, ts: 4, type: "step.settled", stepIndex: 1, attempt: 1, outcome: "done", subagentId: "sa-verify" },
     ];
     expect([...foldMemberBindings(events)]).toEqual([
       ["research", "sa-research"],
@@ -135,12 +136,12 @@ describe("foldMemberBindings wf2 事件形状兼容（step.started / step.settle
     ]);
   });
 
-  it("wf2：同名多次落定保持首绑不换绑（与旧 agent-started 首派建绑语义一致）", () => {
-    const events: Workflow2RunEvent[] = [
-      { ...base, seq: 1, type: "step.started", stepIndex: 0, attempt: 1, name: "research", inputHash: "h0", reuse: false },
-      { ...base, seq: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", memberSubagentId: "sa-first", durationMs: 1 },
-      { ...base, seq: 3, type: "step.started", stepIndex: 1, attempt: 1, name: "research", inputHash: "h1", reuse: true },
-      { ...base, seq: 4, type: "step.settled", stepIndex: 1, attempt: 1, outcome: "done", memberSubagentId: "sa-second", durationMs: 1 },
+  it("同名多次落定保持首绑不换绑（与旧 agent-started 首派建绑语义一致）", () => {
+    const events: WorkflowRunLogEvent[] = [
+      { seq: 1, ts: 1, type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "research", inputHash: "h0", model },
+      { seq: 2, ts: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", subagentId: "sa-first" },
+      { seq: 3, ts: 3, type: "step.started", stepIndex: 1, kind: "agent", attempt: 1, name: "research", inputHash: "h1", model },
+      { seq: 4, ts: 4, type: "step.settled", stepIndex: 1, attempt: 1, outcome: "done", subagentId: "sa-second" },
     ];
     expect(foldMemberBindings(events).get("research")).toBe("sa-first");
   });

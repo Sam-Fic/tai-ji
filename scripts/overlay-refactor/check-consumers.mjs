@@ -48,7 +48,7 @@ const CHECKS = [
     id: 'C2/Host workspace 判据',
     files: ['packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizOverlayHost.vue'],
     pass(text) {
-      return has(text, "overlayContent.value?.kind === 'workspace'") && !/deriveOverlayHostedKinds\s*\(/.test(text)
+      return has(text, "cur.kind === 'workspace'") && !/deriveOverlayHostedKinds\s*\(/.test(text)
     },
     failReason:
       'WorkflowVizOverlayHost.vue 未改读 current.kind===\'workspace\'（或仍消费 deriveOverlayHostedKinds）——isOverlayShellOpen 须为 isOpen && kind===workspace',

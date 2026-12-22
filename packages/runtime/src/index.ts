@@ -79,8 +79,6 @@ import { ModelService } from './services/model-service.js'
 import { mandatoryExtensions } from '@taiji/shared'
 import type { ImportSourceKind } from '@taiji/shared'
 import { getDataDir, getDefaultSessionDir } from '@taiji/shared/paths'
-// [B11⑤] workflow run 终局留存清扫（30 天过期 terminal 删除；见 workflow-retention.ts）
-import { sweepWorkflowRunRetention } from './services/session/workflow-retention.js'
 import { initLogger, closeLogger, logger } from './infra/logger.js'
 import { probeSingleInstance, registerRuntimeInstance } from './infra/single-instance-guard.js'
 // u1b（crash-forensics-and-watchdog D1）runtime 运行日志单例。初始化是组合根职责（与
@@ -166,11 +164,10 @@ import { HandoffService } from './services/handoff-service.js'
 // bus.publish——wave:perf-w09 D1-2 删双写后唯一通道）+
 // RuntimeServer（subscribe/unsubscribe RPC handler + ConnectionManager.onClose → unsubscribeAll）。
 import { MessageBus, DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS } from './services/message-bus/message-bus.js'
-// workflow-next 域（B5/G5-3）：flag 下装配只读投影 + 推送 ingestion + 控制面薄转发；
-// 旧 workflow2 装配不动（切流前双轨并存，B6 收敛）。分支见下方 sessionService 装配尾。
+// workflow-next 域（B6 切流终态）：恒装配只读投影 + 推送 ingestion + 控制面薄转发。
 import { WorkflowNextProjection } from './services/workflow-next/run-projection.js'
 import { WorkflowNextQueries } from './services/workflow-next/run-queries.js'
-import { WorkflowNextControl, isWorkflowNextEngine } from './services/workflow-next/control.js'
+import { WorkflowNextControl } from './services/workflow-next/control.js'
 import { setWorkflowNextServices } from './services/workflow-next/event-ingestion.js'
 import { getAppVersion } from './services/plugin-service/plugin-version-checker.js'
 import { FsExecutor } from './infra/fs-executor.js'
@@ -496,24 +493,9 @@ async function main(): Promise<void> {
   // 非权威，supervisor runtime.port 通道并行）。
   registerRuntimeInstance(getDataDir(), port)
 
-  // 旧域 startup sweep（子代理域孤儿 run 收编）随 workflow 终态重写退役：run 域
-  // 持久化收敛到 workflow2 单文件运行日志，启动收编由下方 retention 清扫与 extension
-  // 侧 session-lifecycle 的 startupSweep 承接（同一 ADR-0122 判定层语义）。
-
-  // [B11⑤] workflow run 终局留存清扫（30 天过期 terminal 删除；running/interrupted 永
-  // 不按龄清理——判定锚 = 折叠产物 settlement.settledAt 事实源时间）。一次性启动扫描，
-  // 零定时器零轮询（ADR-0190 白名单③「残留文件按龄清理」）；旁路维护：失败只 warn
-  // 不阻断启动（同 startupSweep 语义）。
-  try {
-    const retention = sweepWorkflowRunRetention(getDataDir())
-    if (retention.deleted.length > 0 || retention.keptUnreadable > 0) {
-      logger.info(
-        `[workflow-retention] swept ${retention.runLogsScanned} runLogs across ${retention.sessionTrees} session trees; deleted=${retention.deleted.length} expired-terminal, kept-unreadable=${retention.keptUnreadable}`,
-      )
-    }
-  } catch (err) {
-    logger.warn(`[workflow-retention] sweep failed (non-blocking): ${err instanceof Error ? err.message : String(err)}`)
-  }
+  // 旧 run 域按龄留存清扫已随 workflow 域重做退役（设计不做按龄留存：run 随会话
+  // 整树删除回收）；子代理域事件文件留存维护由 extension 侧 session-lifecycle 的
+  // runRetentionMaintenanceSweep 承接。
 
   // u1b（crash-forensics-and-watchdog D1）：runtime 运行日志单例初始化。位置与时序对齐上方
   // initLogger（同处于组合根最早期、数据目录 getDataDir() 可用性已由 initLogger 验证）；
@@ -1195,7 +1177,7 @@ async function main(): Promise<void> {
         sessionService.syncTraceEntries(sid, trigger)
       },
       // W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
-      // workflow-子代理）到达 → 派生缓存失效。sessionService 同
+      // 子代理）到达 → 派生缓存失效。sessionService 同
       // thinkingLevelState 的延迟解析模式（createAdapter 闭包先于 sessionService 构造，
       // 调用发生在 session 创建后，引用恒就绪）。
       onRecordEntriesInvalidated: (sid, customType) => {
@@ -1211,11 +1193,6 @@ async function main(): Promise<void> {
       // 15s 定时兜底已随 ADR-0122 退役，见 session-records.ts 退役登记）。
       onRecordReconcile: (sid) => {
         sessionService.reconcileRecordEntries(sid)
-      },
-      // [B11① 尾帧收敛边沿] workflow-result 通知 / workflow 工具结束边沿 → run 域运行日志
-      // 事件源核对（推送尾帧丢失后的确定性收敛点；实现见 session-records.reconcileWorkflowRunLog）。
-      onWorkflowRunLogReconcile: (sid) => {
-        sessionService.reconcileWorkflowRunLog(sid)
       },
       // W1（fix-chat-flow-order 探针 ②）：agent_settled（run 级联结束，晚于 pi finally 的
       // bash 落盘 flush）→ dispatcher 按序发布 per-session bash 待落列（D2 双分支延迟）。
@@ -1615,13 +1592,11 @@ async function main(): Promise<void> {
     designCommentAdapter.forgetSession(summary.id)
   })
 
-  // ── workflow-next 域装配（B5/G5-3）：flag（TAIJI_WORKFLOW_ENGINE=next）下注册只读投影、
-  // 推送 ingestion（log-report-router 分支的消费方）与控制面薄转发；旧 workflow2 投影/装配
-  // 不动（rollout §1.5 旧行不动；双轨并存，B6 删旧收敛）。会话销毁经 setOnSessionDestroyed
-  // 增量挂载 dropSession（列表语义，不挤占上方既有 handler）。拉取 RPC 路由与
-  // session.workflowAction next 动词分流的 transport 接线归批次收口（transport 分发表不在
-  // G5-3 写面）：收口侧经 getWorkflowNextServices() 取 queries/control 接 routes。
-  if (isWorkflowNextEngine()) {
+  // ── workflow-next 域装配（B6 切流终态）：恒注册只读投影、推送 ingestion（log-report-router
+  // 分支的消费方）与控制面薄转发（session.workflowAction 四动词 / session.workflowNextList /
+  // session.workflowNextEvents 经 getWorkflowNextServices() 取用）。会话销毁经
+  // setOnSessionDestroyed 增量挂载 dropSession（列表语义，不挤占既有 handler）。
+  {
     const workflowNextProjection = new WorkflowNextProjection()
     setWorkflowNextServices({
       projection: workflowNextProjection,
@@ -1931,7 +1906,7 @@ async function main(): Promise<void> {
 
   const tServicesReady = performance.now()
   // [subagent-model-switch U6] 模型切换网关生产适配器（§7.1.1 通道）：出站点 prompt +
-  // 结果文件回收 + wire 应答映射。依赖同源派生——getClient 照 workflowAction 的
+  // 结果文件回收 + wire 应答映射。依赖同源派生——getClient 照 subagentAction 的
   // deps.pm.getClient 形态（sessionService.getRpcClient 同一 pm）；agentDir 缺省走
   // 适配器内 getPiAgentDir()（与 model-override-query 缺省锚一致）。覆盖状态查询不经
   // 本网关（M1-3 收敛：model-override-query 是唯一查询入口，详情载荷组装路径直接装配）。

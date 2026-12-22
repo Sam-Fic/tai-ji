@@ -22,16 +22,29 @@
 
 import { getHostServices } from "../../../core/host-services.ts";
 import { getLogger } from "../../../core/logger.ts";
+import { GLOBAL_SLOT_KEYS } from "../../../shared/global-slots.ts";
 
 const logger = getLogger("subagents");
 
 /** taiji 数据目录 env 名（与 packages/shared/src/paths.ts 的 SSOT 变量同名）。 */
 export const TAIJI_DATA_DIR_ENV = "TAIJI_AGENT_DATA_DIR";
 
+/** warn-once 标记槽（globalThis 持有，跨 dist 主/子入口 bundle 同一份）。 */
+type DataDirWarnSlot = { warned: boolean };
+const DATA_DIR_WARN_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.engineDataDirWarnState);
+
+function getDataDirWarnSlot(): DataDirWarnSlot {
+  let slot = Reflect.get(globalThis, DATA_DIR_WARN_SLOT_KEY) as DataDirWarnSlot | undefined;
+  if (!slot) {
+    slot = { warned: false };
+    Reflect.set(globalThis, DATA_DIR_WARN_SLOT_KEY, slot);
+  }
+  return slot;
+}
+
 /** 测试隔离专用：重置 warn-once 标记（生产禁用）。 */
-let warned = false;
 export function resetDataDirWarnForTests(): void {
-  warned = false;
+  getDataDirWarnSlot().warned = false;
 }
 
 /**
@@ -50,8 +63,8 @@ export function getEngineDataDir(
   // warn 文案与 fallback 值逐字保留现语义（零行为变化）：pi 壳 dataRoot() 现取
   // getAgentDir()，落点与改造前一致；zsw 壳接入后此处自动跟随其数据根。
   const fallback = getHostServices().dataRoot();
-  if (!warned) {
-    warned = true;
+  if (!getDataDirWarnSlot().warned) {
+    getDataDirWarnSlot().warned = true;
     warn(
       `[engine-data-dir] ${TAIJI_DATA_DIR_ENV} is not set; engine event log/pool fall back to the pi agent dir ` +
         `(${fallback}). The taiji host normally injects this env — if you are running inside taiji, ` +

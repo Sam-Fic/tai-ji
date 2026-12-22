@@ -18,7 +18,6 @@
  * 与 selection/（各内容域分区 + 瞬时参数）。control/selection 不 import 本文件（防循环）。
  */
 import { ref } from 'vue'
-import type { WorkflowRunRecord } from '@taiji/shared'
 import { subagentVirtualId } from '@taiji/shared'
 import { drawerControl, getBoundSessionId, getDrawerControlState, _resetDrawerControlForTest } from './control'
 import { setSubagentView, clearSubagentView, clearSubagentViewFor } from './selection/subagent'
@@ -152,8 +151,10 @@ export function selectToolCall(toolCallId: string, siblingIds?: readonly string[
 /** overlay 打开回调（renderer 注入）：收 nameOrRunId（双语义，同 openWorkflow 形参约定）+ 可选 slug/sessionId */
 export type WorkflowOverlayOpener = (nameOrRunId: string, slug?: string, sessionId?: string) => void
 
-/** workflow run 反查回调（renderer 注入）：从 workflowStore 分区读，(scriptName, slug) → 子代理 */
-export type WorkflowRunLookup = (sessionId: string, scriptName: string, slug?: string) => WorkflowRunRecord | undefined
+/** workflow run 反查回调（renderer 注入）：(scriptName, slug) → 旧 workflow 记录。
+ *  旧 workflow 记录类型已随 workflow 域重做 B6 删除——本桥接保留到 G6-2b renderer 删旧收口
+ *  （返回值不透明，core 不读其字段）。 */
+export type WorkflowRunLookup = (sessionId: string, scriptName: string, slug?: string) => unknown
 
 /** subagent 记录存在性反查回调（renderer 注入，D3）：从 subagentStore 分区读，
  *  (mainSid, subagentId) → 记录是否存在。未绑定（headless/测试）返回 undefined——
@@ -205,7 +206,7 @@ export function openWorkflow(workflowName?: string, opts?: { slug?: string; sess
  * workflow run 反查（chips 数据消费口）：转发 renderer 绑定的 lookup。
  * 未绑定（headless/测试）返回 undefined（调用方按无数据渲染，不报错）。
  */
-export function lookupWorkflowRun(sessionId: string, scriptName: string, slug?: string): WorkflowRunRecord | undefined {
+export function lookupWorkflowRun(sessionId: string, scriptName: string, slug?: string): unknown {
   return boundWorkflowRunLookup.value?.(sessionId, scriptName, slug)
 }
 

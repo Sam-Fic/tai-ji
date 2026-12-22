@@ -29,6 +29,8 @@
 
 import * as path from "node:path";
 
+import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
+
 import { CONSERVATIVE_CAPABILITIES } from "./engine-manifest.ts";
 import {
   canExecute,
@@ -159,10 +161,20 @@ export function scanEngines(opts: DiscoverEnginesOptions): DiscoveryScanResult {
 }
 
 /**
- * 历史发现装载的引擎 id 集（模块级；供 syncEnginesFile 派生视图生成时从注册表快照剔除
- * 历史装载——派生视图逻辑与装载逻辑同 bundle 闭包，无跨模块实例副本问题）。
+ * 历史发现装载的引擎 id 集（globalThis 槽；供 syncEnginesFile 派生视图生成时从注册表快照剔除
+ * 历史装载——跨 dist 主/子入口 bundle 共享同一集合，避免装载写在一侧、派生读在另一侧）。
  */
-const loadedDiscoveryIdSet = new Set<string>();
+type LoadedDiscoverySlot = { ids: Set<string> };
+const LOADED_DISCOVERY_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.engineDiscoveryLoadedIds);
+
+function getLoadedDiscoverySlot(): LoadedDiscoverySlot {
+  let slot = Reflect.get(globalThis, LOADED_DISCOVERY_SLOT_KEY) as LoadedDiscoverySlot | undefined;
+  if (!slot) {
+    slot = { ids: new Set<string>() };
+    Reflect.set(globalThis, LOADED_DISCOVERY_SLOT_KEY, slot);
+  }
+  return slot;
+}
 
 /**
  * 扫描 + 装载：descriptor 经 registerEngineDescriptor 进注册表（幂等覆盖——重复扫描
@@ -174,7 +186,7 @@ export function discoverAndRegisterEngines(opts: DiscoverEnginesOptions): Discov
   for (const entry of result.discovered) {
     const existed = hasEngine(entry.id);
     registerEngineDescriptor(entry.id, entry.descriptor);
-    loadedDiscoveryIdSet.add(entry.id);
+    getLoadedDiscoverySlot().ids.add(entry.id);
     if (existed) {
       logger.debug(
         `[engine-discovery] engine '${entry.id}' descriptor overwritten in registry ` +
@@ -189,7 +201,7 @@ export function discoverAndRegisterEngines(opts: DiscoverEnginesOptions): Discov
  * 历史发现装载的引擎 id 快照（派生视图源计算消费方，见 engine-discovery.ts）。
  */
 export function loadedDiscoveryIds(): string[] {
-  return [...loadedDiscoveryIdSet];
+  return [...getLoadedDiscoverySlot().ids];
 }
 
 /**

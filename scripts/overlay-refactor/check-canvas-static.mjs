@@ -27,6 +27,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8')
 const has = (text, needle) => text.includes(needle)
+// PaneHead/ListPageScaffold 等子组件经 test-id prop 透传到根 data-testid，两种字面量等价。
+const hasTestId = (text, id) => has(text, `data-testid="${id}"`) || has(text, `test-id="${id}"`)
 
 const OVERLAY_DIR = 'packages/renderer/src/components/panel/workflow-viz/overlay'
 
@@ -39,9 +41,9 @@ const CHECKS = [
       // 对话框单实例 + 审查/收敛/导出动作 + canvasId 重挂与错误重试（F15 不重画边界；
       // 字号/tab a11y 按 F30 裁决补齐，由 T6 真机覆盖）
       return (
-        has(text, 'data-testid="canvas-pane-header"') &&
-        has(text, 'data-testid="canvas-pane-title"') &&
-        has(text, 'data-testid="canvas-phase-badge"') &&
+        hasTestId(text, 'canvas-pane-header') &&
+        hasTestId(text, 'canvas-pane-title') &&
+        hasTestId(text, 'canvas-phase-badge') &&
         has(text, 'CanvasBindingBadge') &&
         has(text, '<CanvasGraph') &&
         has(text, '<CanvasDetailPanel') &&
@@ -217,7 +219,7 @@ const CHECKS = [
     id: 'B14-10/TrayCanvasPanel 新建表单保留',
     files: ['packages/renderer/src/components/panel/tray/TrayCanvasPanel.vue'],
     pass(text) {
-      return has(text, 'data-testid="tray-canvas-form"') && has(text, 'panel.tray.canvas.form.')
+      return hasTestId(text, 'tray-canvas-form') && has(text, 'panel.tray.canvas.form.')
     },
     failReason: 'TrayCanvasPanel 新建表单缺失（画布新建入口仅 composer 托盘表单——overlay 不新增新建按钮，表单必须保留）',
   },
@@ -226,9 +228,9 @@ const CHECKS = [
     files: [`${OVERLAY_DIR}/pages/CanvasListPage.vue`],
     pass(text) {
       return (
-        has(text, 'data-testid="canvas-list-loading"') &&
-        has(text, 'data-testid="canvas-list-error"') &&
-        has(text, 'data-testid="canvas-list-empty"') &&
+        hasTestId(text, 'canvas-list-loading') &&
+        hasTestId(text, 'canvas-list-error') &&
+        hasTestId(text, 'canvas-list-empty') &&
         has(text, 'canvasPhaseOfEntry') &&
         has(text, 'canvasMustFixTag')
       )

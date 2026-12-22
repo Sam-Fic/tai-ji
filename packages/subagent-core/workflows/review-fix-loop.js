@@ -50,8 +50,8 @@
 // ⚠️ lintScript 约束（本脚本已遵守）：含 agent() 编排入口，禁止 bare IIFE；
 //    agent() 调用顺序确定（批次按配置顺序稳定排序，callId 重放安全；批内 fan-out
 //    经 failFastAgent 包装后 Promise.all，map 序 = 派发序）。
-// ⚠️ workflow2 物种（workflow-redesign F2/F7）：新沙箱单文件契约——零本地 require
-//    （utils 经构建器 @@UTILS@@ 拼缝内联）、恒信封 agent()（{ok, value, error}，
+// ⚠️ 新 workflow 沙箱契约：单文件零本地 require
+//    （utils 经构建器 @@UTILS@@ 拼缝内联）、恒信封 agent()（StepOutcomeEnvelope，
 //    旧 returnMeta/{value,error} 信封契约退役）、7 字段 AgentStepOpts（name 身份键，
 //    旧 description/timeoutMs 退役）、$CTX 承接 runId/createdAt/workspace（无 model）。
 //
@@ -210,7 +210,7 @@ function phaseStamp() {
 // 参数校验（白名单，类型校验由 m3 args-validator schema 接管）/批次解析/聚合结果解析/审查指令构建
 // 的纯函数在 review-fix-loop-utils.cjs，
 // vitest 单测见 src/__tests__/review-fix-loop-utils.test.ts。
-// workflow2 新沙箱（workflow-redesign F2 单文件契约）：本地 require 被静态检查拒绝——
+// 新 workflow 沙箱（单文件契约）：本地 require 被静态检查拒绝——
 // 纯函数模块经构建器 @@UTILS@@ 拼缝内联进产物（build-review-fix-loop.mjs 读同一
 // utils.cjs，vitest 直载同一实现，双消费零漂移）；模块作用域与脚本顶层合一，
 // 解构加载步骤消失。runId/workspace 改由沙箱只读 $CTX 承接（$CTX 形状冻结为
@@ -220,7 +220,7 @@ function phaseStamp() {
 //
 // workflow 编排逻辑的纯函数抽到独立 .cjs，供 vitest 单测直接 require
 //（packages/subagent-core/src/__tests__/review-fix-loop-utils.test.ts）与 pi 产物
-// 共用：workflow2 新沙箱为单文件契约（禁本地 require），产物侧由构建器经 @@UTILS@@
+// 共用：新 workflow 沙箱为单文件契约（禁本地 require），产物侧由构建器经 @@UTILS@@
 // 拼缝把本文件（剥 module.exports/"use strict"/模块级 path）内联进
 // review-fix-loop.js——两侧同一实现，零漂移。
 //
@@ -2825,8 +2825,8 @@ const SUGGESTION_LEDGER_RETRY_SUFFIX = "\n\n[RETRY] Your previous response faile
 // must_fix；确无 evidence 条目时须显式 must_fix:0（must_fix_ids 可为 [] 或保留降级行）。
 const MUST_FIX_LEDGER_RETRY_SUFFIX = "\n\n[RETRY] Your previous response failed validation: it reported must_fix > 0 but returned missing or too few `must_fix_ids` entries with adjudication=evidence (the must_fix number counts evidence rows only; downgraded/unverified rows stay in must_fix_ids but do not count). Re-output ONLY a valid response matching the required schema, with one `must_fix_ids` object for EVERY must-fix table row. If there are truly 0 evidence-backed must-fix entries, return must_fix: 0.";
 
-// workflow2 恒信封契约：agent() 恒 resolve StepOutcomeEnvelope（{ok, value, error:{code,message},
-// usage, durationMs, ...}）——失败以 ok:false 表达（不 reject，单步失败不炸脚本）。
+// 恒信封契约：agent() 恒 resolve StepOutcomeEnvelope（{ok:true, value, rawText} 或
+// {ok:false, error:{code,message}}）——失败以 ok:false 表达（不 reject，单步失败不炸脚本）。
 // fail-fast 批内包装（B1/B2）：ok:false 在此转 reject——Promise.all 在第一个失败处立即收敛，
 // 后续 chunk 不再派发（外层循环由 catch 的结构化终判 break）。同 chunk 在跑的调用不可从
 // 脚本侧取消（abortRun 只能由宿主发起，脚本侧无 RPC 入口），跑完后结果被丢弃。层次裁决：

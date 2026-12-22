@@ -9,7 +9,7 @@
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
 import type { ModelSelection } from '@taiji/shared/workflow-next'
-import type { SessionSummary, SessionGroup, SessionSurface, Subagent, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput, WorkflowActionVerb } from '@taiji/shared'
+import type { SessionSummary, SessionGroup, SessionSurface, Subagent, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput, WorkflowActionVerb } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -354,54 +354,12 @@ export function setSubagentEngineDefaultModel(
 }
 
 /**
- * 获取 session 派生的 workflow 列表（runtime 侧数据源 = events-projection 派生视图，
- * 由 v2 workflow 注册/终态条目 + 子代理流 fold 得出，见 runtime workflow-extractor）。
- * reply payload 是 { sessionId, workflows, oversize?, found? }——结构化返回（oversize 语义同
- * getSubagents：true = 文件过大列表不可用，恒空数组；found 语义同 getSubagents：false =
- * 会话不在册，store 保留既有分区）。
- */
-export async function getWorkflows(
-  sessionId: string,
-): Promise<{ workflows: WorkflowRunRecord[]; oversize?: boolean; found?: boolean }> {
-  return command('session.getWorkflows', { sessionId })
-}
-
-/**
- * 拉取单 run 的子代理事件流原文（workflow-visualization §3.1-4 D4 事件流拉模式通道；
- * 大字段 2KB 截断 + truncatedFields 标注见 WorkflowRunEventEntry）。
- * reply = WorkflowRunEventsReply：成功 { sessionId, runId, events } / 结构化领域回执
- * { sessionId, runId, code, message }（两臂恒带 sessionId——C-comm-05；错误臂不走统一
- * error envelope——code 闭集
- * WorkflowRunEventsErrorCode，renderer 按码分流降级形态）；RPC 通道错误（service 抛错）
- * 另走 error envelope reject，两通道在 renderer 侧归一。
- */
-export async function getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> {
-  return command('session.getWorkflowRunEvents', { sessionId, runId })
-}
-
-/**
- * 拉取单 run 的 DAG 蓝图（workflow-visualization §3.1-5；runtime 调 subagent-core 解析器，
- * 按 runId 内存缓存、仅缓存成功结果——失败不缓存故 parse_failed 可重试）。
- * reply = WorkflowDagReply：成功 { sessionId, runId, dag } / 结构化领域回执
- * { sessionId, runId, code, message }（两臂恒带 sessionId——C-comm-05；错误臂不走统一
- * error envelope——code 闭集 WorkflowDagErrorCode 四枚举，renderer 按
- * 码分流降级形态：parse_failed 给重试解析入口、其余静态指引）；RPC 通道错误（service 抛错）
- * 另走 error envelope reject，两通道在 renderer 侧归一。
- */
-export async function getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
-  return command('session.getWorkflowDag', { sessionId, runId })
-}
-
-/**
- * 触发 workflow 生命周期操作（abort / resume；pause 已随扩展 D-2 一次性生命周期移除）。
- * runtime 经 client.prompt("/workflows <action> <runId>") 调扩展 slash command（不经 LLM）。
- * resume 仅对 interrupted 形态（既有 lifecycle 语义不扩——terminal run 由扩展侧资格校验拒绝）。
- *
- * B5/G5-3 动词扩展（flag=next 下 runtime control 薄转发）：stop / discard / setModel 三动词
- * （词表 WorkflowActionVerb）。model 仅 setModel 必填：ModelSelection（G5-4 冻结契约窄口形状；
- * runtime control 序列化为 canonical ref 'provider/modelId[:thinkingLevel]' 注入 /workflows model
- * 命令），词形展开 / canonical / 目录凭据校验归扩展侧 resolveModel 单源，不可解析由扩展 notify
- * 显式上报。
+ * 触发 workflow 生命周期操作（stop / discard / resume / setModel，词表 WorkflowActionVerb）。
+ * runtime control 薄转发 /workflows <verb> <runId> 到该会话 pi 扩展 slash command（不经 LLM）。
+ * 语义权威在扩展侧 WorkflowService（非 owner / 状态不允许在扩展侧拒绝并 notify 显式上报）。
+ * model 仅 setModel 必填：ModelSelection（runtime control 序列化为 canonical ref
+ * 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令），词形展开 / canonical /
+ * 目录凭据校验归扩展侧 resolveModel 单源，不可解析由扩展 notify 显式上报。
  */
 export function workflowAction(
   sessionId: string,
@@ -426,7 +384,7 @@ export function workflowNextList(sessionId: string): Promise<ServerMessageMap['s
  * 消费端按 seq 单调去重后重放；也是推送帧丢帧（seq 缺口）时的全量补齐通道。
  * 错误双臂：结构化领域回执（invalid_params / not_found / corrupt_run_log）与 RPC 通道
  * error envelope（暂时性 fs 失败，renderer 给重试），renderer 侧归一（同族先例
- * getWorkflowRunEvents）。
+ * session.workflowNextEvents）。
  */
 export function workflowNextEvents(sessionId: string, runId: string): Promise<ServerMessageMap['session.workflowNextEvents']> {
   return command('session.workflowNextEvents', { sessionId, runId })

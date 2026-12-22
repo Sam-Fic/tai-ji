@@ -27,7 +27,7 @@
  * WorkflowRunView / workflowNext:event 帧），测试层 mock '@/api' 门面。
  */
 import { computed, getCurrentScope, onScopeDispose, reactive, ref } from 'vue'
-import type { ComputedRef, Ref } from 'vue'
+import type { ComputedRef } from 'vue'
 import { defineStore } from 'pinia'
 import type {
   ModelSelection,
@@ -128,10 +128,6 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
     partitionEpoch.value += 1
   })
 
-  // ── overlay 开合锚（全局单例 overlay → 至多一个打开的 run）────────────────
-
-  const openedRun: Ref<{ sessionId: string; runId: string } | null> = ref(null)
-
   // ── 拉取收敛簿记（非响应式）───────────────────────────────────────────────
 
   /**
@@ -149,7 +145,6 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
   if (getCurrentScope()) {
     onScopeDispose(() => {
       refreshDedup.clear()
-      openedRun.value = null
     })
   }
 
@@ -230,17 +225,21 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
     return promise
   }
 
-  // ── overlay 开合 actions ──────────────────────────────────────────────────
+  // ── 分区清理（btw 线终结等直接清理路径；删会话主路径经 registerSessionCleanup 自注册）─
 
-  /** 打开 run 详情（列表行点击入口；锚定 (sessionId, runId)）。 */
-  function openRun(sessionId: string, runId: string): void {
-    if (!sessionId || !runId) return
-    openedRun.value = { sessionId, runId }
-  }
-
-  /** 关闭 run 详情（返回列表）。 */
-  function closeRun(): void {
-    openedRun.value = null
+  /**
+   * 释放指定 session 的分区与拉取收敛簿记（幂等）。
+   *
+   * 会话删除主路径：useSessionScopedState 工厂自注册 cleanup + 上方 registerSessionCleanup，
+   * 由 useSession.deleteSession 末端的 triggerSessionCleanups 统一收口（useSidebar.clearWorkflow
+   * 不再手动调）。btw 线终结（useBtwTabData.disposeBtwLinePartitions）不经 session 删除编排，
+   * 故提供本显式入口，与自注册 cleanup 同语义（分区删除 + 迟到写拦截 + 在途簿记释放）。
+   */
+  function clearSession(sessionId: string): void {
+    if (!sessionId) return
+    scoped.cleanup(sessionId)
+    refreshDedup.delete(sessionId)
+    partitionEpoch.value += 1
   }
 
   // ── 控制面 action ─────────────────────────────────────────────────────────
@@ -279,11 +278,9 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
     isLoadingOf,
     loadErrorOf,
     isLoadedOf,
-    openedRun,
     // actions
     refresh,
-    openRun,
-    closeRun,
+    clearSession,
     runAction,
     onWorkflowNextFrame,
   }

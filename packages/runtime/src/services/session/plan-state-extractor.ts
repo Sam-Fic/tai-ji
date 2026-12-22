@@ -7,7 +7,7 @@
  * 产出——buildProjection 首建 / 续读核对增量 / 异步续读 / 截断整建 / applyRecordEntries
  * live 拉取五挂点，见 session-records.ts）共用同一份代码——live ≡ reload 由「派生代码唯一 + 读路径归一」
  * 构造性保证（session-records.ts:64-79 同款「数据写路径唯一 = entry 扫描」不变量；
- * 独立全文读路径已随 D6 退役——getPlanState 不再独立解析文件，与 getSubagents/getWorkflows
+ * 独立全文读路径已随 D6 退役——getPlanState 不再独立解析文件，与 getSubagents
  * 同走统一续读链）。
  *
  * 派生语义 = 读 session **活跃路径内最后一条**合法 plan-state entry（extension 侧

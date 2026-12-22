@@ -203,7 +203,7 @@ export function getSessionSubagentMessageDir(sessionId: string, dataDir: string)
 /**
  * workflow 运行状态目录（`<root>/<sessionId>/workflow/`，域 10）。
  *
- * run 状态记录落 `<root>/<sessionId>/workflow/runs/<runId>.record.jsonl`；分区键 =
+ * run 状态记录落 `<root>/<sessionId>/workflow/runs/<runId>.jsonl`；分区键 =
  * mainSessionId（run 创建记录字段）。
  *
  * @param sessionId 根会话 id（同域校验，非法 throw）

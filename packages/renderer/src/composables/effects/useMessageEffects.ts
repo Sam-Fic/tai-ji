@@ -3,7 +3,7 @@
  *
  * core use-connection 是 headless（零 store / 零 DOM），入站消息的副作用回调
  * （session.exited / message.complete / session.subagents / session.subagentEntriesAppended /
- * session.workflowUpdate / 全局 error）与 runtime 崩溃清理
+ * workflowNext:event / 全局 error）与 runtime 崩溃清理
  * （finalizeAllStreaming / clearAllPending）统一归位到本层。
  *
  * 本文件是 renderer 层（可 import store），供 useConnection 装配点经
@@ -25,7 +25,7 @@ import { useSessionStore } from '@/stores/session'
 import { usePanelStore } from '@/stores/panel'
 import { useExtensionUIStore } from '@/stores/extension-ui'
 import { useSubagentStore } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useToast } from '@/composables/useToast'
 import { handleCompletion } from '@/composables/effects/useCompletionNotify'
 import { consumeForcedExit } from '@/composables/effects/forced-exit-marks'
@@ -250,9 +250,18 @@ function handleAssistantMessageEnd(sessionId: string, payload: ServerMessageMap[
   monitor.recordProviderCall(sessionId, payload.messageId)
 }
 
-/** 处理 session.workflowUpdate 事件（workflow 增量信号兜底）。update 锚定 protocol SSOT（MF-4）。 */
-function handleWorkflowUpdate(sessionId: string, update: ServerMessageMap['session.workflowUpdate']['update']): void {
-  useWorkflowStore().triggerWorkflowReload(sessionId, update.status ?? 'unknown')
+/**
+ * 处理 workflowNext:event 增量帧（workflow 域重做 next，B6 G6-2b 接线）。
+ * 帧只失效不直写 store（C-data-04）：取窄型 `{sessionId, runId, seq}` 调 store 的
+ * onWorkflowNextFrame 触发该 session 分区重取；event payload 不进 store。
+ * 帧形状锚 protocol SSOT（ServerMessageMap['workflowNext:event']）。
+ */
+function handleWorkflowNextFrame(sessionId: string, payload: ServerMessageMap['workflowNext:event']): void {
+  useWorkflowNextStore().onWorkflowNextFrame({
+    sessionId: payload.sessionId || sessionId,
+    runId: payload.runId,
+    seq: payload.seq,
+  })
 }
 
 /** 全局 error 兜底（无 sessionId 无 id 的 server-push error → toast 提示）。 */
@@ -287,7 +296,7 @@ export function createInboundEffects(): InboundEffects {
     onSubagents: handleSubagents,
     onSubagentEntries: handleSubagentEntries,
     onAssistantMessageEnd: handleAssistantMessageEnd,
-    onWorkflowUpdate: handleWorkflowUpdate,
+    onWorkflowNextFrame: handleWorkflowNextFrame,
     onGlobalError: handleGlobalError,
     onSessionError: handleSessionError,
   }

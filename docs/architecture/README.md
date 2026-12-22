@@ -37,8 +37,8 @@ docs/architecture/
 ├── subagent-service-decomposition.md    # H3：SubagentService 上帝类拆分
 ├── subagent-record-persistence-consolidation.md  # H4：record 持久化单一写入口
 ├── subagent-permanent-session-model.md  # 永久会话模型（两态 + 万物可续聊，P0）
-├── workflow-domain-redesign.md          # workflow 域终态设计（唯一权威 run log / status 五值 / step kind agent|effect / owner / 回放与归属）
-├── workflow-domain-rollout-plan.md      # workflow 域重做分批实施计划（批次串行 + 批内分组并行 + 批前审阅）
+├── workflow-domain-redesign.md          # workflow 域终态设计（已落地 B1–B6；唯一权威 run log / status 五值 / step kind agent|effect / owner / 回放与归属）
+├── workflow-domain-rollout-plan.md      # workflow 域重做分批实施计划（B1–B6 已落地，B7 待跑；批次串行 + 批内分组并行 + 批前审阅）
 │  状态与前端域
 ├── state-truth-sync-architecture.md     # 状态真值同步（单一解析层 resolveLaunchConfig + 等价性检查）
 ├── background-task-sidebar-view.md      # 后台命令侧边栏视图契约（registry.json SSOT + RPC + 广播）

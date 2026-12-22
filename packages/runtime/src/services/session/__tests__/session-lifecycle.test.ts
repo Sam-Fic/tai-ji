@@ -23,6 +23,8 @@ import type { WorkspaceService } from '../../workspace/workspace-service.js'
 import { CREATE_IDEMPOTENCY_MAX_ENTRIES, CreateIdempotencyRegistry } from '../create-idempotency.js'
 import type { ILifecycleSessionOps, ISessionRegisterDeps } from '../session-internal.js'
 import { SessionLifecycle, setMigrationGate } from '../session-lifecycle.js'
+import { RunLogWriter, currentExecutionOwner } from '@zhushanwen/subagent-core/workflow'
+import { countRunningWorkflowRuns, hasRunningWorkflowRun, listBlockingWorkflowRuns } from '../workflow-run-facts.js'
 import type { IManagedSessionView, ScannedSession } from '../types.js'
 
 
@@ -1689,4 +1691,36 @@ describe('E. purgeArchive 挂点（tombstone 同段次序、cascade 之前；LRU
   })
 })
 
+describe('workflow-run-facts（新域 run log 事实源 + owner 活性）', () => {
+  it('只计 status=running 且过滤非法 runId；删除拦截仅排除 owner dead 的 running', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wf-run-facts-'))
+    try {
+      const sid = 'owner-sid-1'
+      const runsDir = join(dir, 'ext-sessions', sid, 'workflow', 'runs')
+      mkdirSync(runsDir, { recursive: true })
+      const aliveId = 'wf-17000000-0000-4000-8000-000000000001'
+      const deadId = 'wf-17000000-0000-4000-8000-000000000002'
+      const stoppedId = 'wf-17000000-0000-4000-8000-000000000003'
+
+      const seed = (runId: string, extra: Array<{ type: 'run.interrupted'; reason: 'user_stop' } | { type: 'run.settled'; outcome: 'completed' }>, owner = currentExecutionOwner()) => {
+        const writer = new RunLogWriter(join(runsDir, `${runId}.jsonl`), 1)
+        writer.append({ type: 'run.created', runId, mainSessionId: sid, owner, spec: { scriptSource: 'return 1', args: {}, workspace: '/tmp' } })
+        for (const ev of extra) writer.append(ev)
+        writer.close()
+      }
+      seed(aliveId, [])
+      seed(deadId, [], { pid: 99999999, pidStartTimeSec: 1 })
+      seed(stoppedId, [{ type: 'run.interrupted', reason: 'user_stop' }])
+      // 旧格式 wf2- runId 与非 jsonl 文件均不入枚举
+      writeFileSync(join(runsDir, 'wf2-legacy.jsonl'), '{}\n')
+      writeFileSync(join(runsDir, `${aliveId}.lock`), '')
+
+      expect(hasRunningWorkflowRun(sid, dir)).toBe(true)
+      expect(countRunningWorkflowRuns(sid, dir)).toBe(2)
+      expect(listBlockingWorkflowRuns(sid, dir).map((f) => f.runId)).toEqual([aliveId])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
 });

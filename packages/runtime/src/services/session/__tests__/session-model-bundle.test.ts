@@ -688,7 +688,7 @@ function overrideEvent(seq: number, provider: string, modelId: string, thinkingL
 }
 
 
-/** run log 写入口（行 = workflow2 事件帧；parser 逐行独立，无头行形态；<runId>.jsonl 新格式单源）。 */
+/** run log 写入口（行 = workflow 事件帧；parser 逐行独立，无头行形态；<runId>.jsonl 新格式单源）。 */
 function writeRunRunLog(runsDir: string, runId: string, lines: Array<Record<string, unknown>>): string {
   mkdirSync(runsDir, { recursive: true })
   const filePath = join(runsDir, `${runId}.jsonl`)
@@ -767,121 +767,6 @@ describe('getRecordOverride — chat 域记录覆盖查询', () => {
     writeFileSync(filePath, lines.join('\n'))
     const query = makeQuery([{ id: 'main-1', cwd }])
     expect(query.getRecordOverride('main-1', 'sa-1')).toEqual({ model: 'p-ok/m-ok' })
-  })
-})
-describe('getRunOverride — run 域运行日志覆盖查询', () => {
-  it('运行日志覆盖帧在场 → wire 状态（session 存储树 runs 目录布局，workflow2 model.overridden 帧）', () => {
-    const runsDir = runRunsDir(tmpDir, 'main-1')
-    writeRunRunLog(runsDir, 'run-1', [
-      { v: 1, type: 'model.overridden', seq: 2, ts: 10, provider: 'p-run', modelId: 'm-run', thinkingLevel: 'low' },
-    ])
-    const query = makeQuery()
-    expect(query.getRunOverride('main-1', 'run-1')).toEqual({ model: 'p-run/m-run', thinkingLevel: 'low' })
-  })
-
-  it('仅存旧格式 .record.jsonl 的 run → undefined（[裁决 2=A] 旧格式一刀切：不再回落读旧记录）', () => {
-    const runsDir = runRunsDir(tmpDir, 'main-1')
-    mkdirSync(runsDir, { recursive: true })
-    writeFileSync(join(runsDir, 'run-legacy.record.jsonl'), `${JSON.stringify({ type: 'model-override', seq: 2, ts: 10, model: { provider: 'p-old', modelId: 'm-old' } })}\n`)
-    const query = makeQuery()
-    expect(query.getRunOverride('main-1', 'run-legacy')).toBeUndefined()
-  })
-
-  it('无覆盖帧 / 运行日志不存在 → undefined（ENOENT = 合法缺省，静默不 warn）', () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const query = makeQuery()
-      expect(query.getRunOverride('main-1', 'run-404')).toBeUndefined()
-      expect(warnSpy).not.toHaveBeenCalled()
-    } finally {
-      warnSpy.mockRestore()
-    }
-  })
-
-  it('运行日志 stat 失败（EACCES 非 ENOENT）→ warn 留痕后 undefined（不静默同判无覆盖）', () => {
-    const runsDir = runRunsDir(tmpDir, 'main-1')
-    mkdirSync(runsDir, { recursive: true })
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      chmodSync(runsDir, 0o000) // 父目录无搜索权限 → statSync(运行日志) EACCES
-      const query = makeQuery()
-      expect(query.getRunOverride('main-1', 'run-1')).toBeUndefined()
-      expect(warnSpy).toHaveBeenCalledTimes(1)
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('stat failed')
-    } finally {
-      // 权限恢复先于自删（chmod 000 目录 rm 枚举会 EACCES，session-scan-degraded-tolerance 同款）
-      chmodSync(runsDir, 0o755)
-      warnSpy.mockRestore()
-    }
-  })
-
-  it('非法 runId（路径穿越形态）→ warn 留痕（run id rejected）后 undefined', () => {
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      const query = makeQuery()
-      expect(query.getRunOverride('main-1', '../evil')).toBeUndefined()
-      expect(warnSpy).toHaveBeenCalledTimes(1)
-      expect(String(warnSpy.mock.calls[0]?.[0])).toContain('run id rejected')
-    } finally {
-      warnSpy.mockRestore()
-    }
-  })
-
-  it('覆盖帧早于 256KB 尾读窗口起点（尾部被 worker-log 堆积淹没）→ undefined（miss = 按无覆盖显示、不虚报、无报错）', () => {
-    const runsDir = runRunsDir(tmpDir, 'main-1')
-    mkdirSync(runsDir, { recursive: true })
-    const runLogPath = join(runsDir, 'run-1.jsonl')
-    // 覆盖帧在文件头 + run.logged 堆积 >256KB 在后：尾读窗口（OVERRIDE_TAIL_WINDOW_KB）
-    // 起点落在堆积段内、覆盖帧出窗 → 窗口内无命中（代码注释登记的 miss 语义）。
-    const head = `${JSON.stringify({ type: 'model.overridden', seq: 2, ts: 10, provider: 'p-run', modelId: 'm-run' })}\n`
-    const fillerLines: string[] = []
-    let fillerBytes = 0
-    let seq = 3
-    while (fillerBytes <= 256 * 1024) {
-      const line = JSON.stringify({ v: 1, type: 'run.logged', seq, ts: 11, message: 'x'.repeat(200) })
-      fillerLines.push(line)
-      fillerBytes += line.length + 1
-      seq += 1
-    }
-    writeFileSync(runLogPath, head + fillerLines.join('\n') + '\n')
-    const query = makeQuery()
-    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    try {
-      expect(query.getRunOverride('main-1', 'run-1')).toBeUndefined()
-      expect(warnSpy).not.toHaveBeenCalled()
-    } finally {
-      warnSpy.mockRestore()
-    }
-  })
-
-  it('子代理事件文件后缀与 workflow run log 后缀互不混用（SUBAGENT_EVENTS_SUFFIX ≠ .jsonl）', () => {
-    expect(SUBAGENT_EVENTS_SUFFIX).toBe('.events')
-    // RUN_EVENTS_SUFFIX barrel 兼容导出已随 E28 拆除——run 域唯一读面 = workflow2 `.jsonl`
-    //（model-override-query 直拼字面量；旧 `.record.jsonl` 一刀切不读）。
-    expect('.jsonl').not.toBe(SUBAGENT_EVENTS_SUFFIX)
-  })
-})
-describe('两域目录派生（[session-store-layout-inversion D2/D3] 分区键 = sessionId）', () => {
-  it('run log 落 session 存储树 runs 目录（不经会话文件路径反推）', () => {
-    writeRunRunLog(runRunsDir(tmpDir, 'main-2'), 'run-9', [
-      { v: 1, type: 'model.overridden', seq: 1, ts: 5, provider: 'p-run', modelId: 'm-run' },
-    ])
-    const query = makeQuery()
-    expect(query.getRunOverride('main-2', 'run-9')).toEqual({ model: 'p-run/m-run' })
-  })
-
-  it('窄口第三参（resolved 定位锚）对 run 域不再影响落点（布局反转后无定位必需项）', () => {
-    writeRunRunLog(runRunsDir(tmpDir, 'main-3'), 'run-1', [
-      { v: 1, type: 'model.overridden', seq: 1, ts: 5, provider: 'p-run', modelId: 'm-run' },
-    ])
-    const query = makeQuery()
-    // 传入空锚 / 传入会话文件路径锚：结果一致（目录由 sid 派生，与锚无关）
-    expect(query.getRunOverride('main-3', 'run-1', {})).toEqual({ model: 'p-run/m-run' })
-    expect(query.getRunOverride('main-3', 'run-1', { filePath: join(tmpDir, 'elsewhere.jsonl') })).toEqual({
-      model: 'p-run/m-run',
-    })
-    // 非归属 sid 的锚不得把请求路由到别处的运行日志
-    expect(query.getRunOverride('main-other', 'run-1', { filePath: join(tmpDir, 'elsewhere.jsonl') })).toBeUndefined()
   })
 })
 });

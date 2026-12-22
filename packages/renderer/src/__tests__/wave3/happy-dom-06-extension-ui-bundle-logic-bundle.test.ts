@@ -12,7 +12,7 @@ import { __clearSessionCleanupRegistryForTest } from '@/composables/useSessionSc
 import { useChatStore } from '@/stores/chat';
 import { useExtensionUIStore } from '@/stores/extension-ui';
 import { useSubagentStore } from '@/stores/subagent';
-import { useWorkflowStore } from '@/stores/workflow';
+import { useWorkflowNextStore } from '@/stores/workflow-next';
 import { InternalEventBus, MessageBusBridge, type IncomingPluginMessage, type PluginMessageSource } from '@taiji/core';
 import { bindDrawerSessionId, drawerControl, openDrawerTab, setBtwView, _resetDrawerForTest } from '@taiji/core/domain/drawer';
 import { sendExtensionUIResponse } from '@taiji/core/transport/api/domains/extension';
@@ -82,13 +82,15 @@ const sessionListMock = vi.hoisted(() => ({
 const chatGetHistoryMock = vi.hoisted(() =>
   vi.fn(async () => ({ messages: [], truncated: false, loadedTurns: 0, totalTurnsEstimate: 0 })),
 )
+// workflow-next store 拉取面（disposeBtwLinePartitions 用例 seed 分区用；默认空列表）
+const workflowNextListMock = vi.hoisted(() => vi.fn(async () => ({ runs: [] as unknown[] })))
 vi.mock('@/api', async (importActual) => {
   const actual = await importActual<typeof import('@/api')>()
   return {
     ...actual,
     btw: { create: vi.fn(), remove: vi.fn() },
     chat: { ...actual.chat, getHistory: chatGetHistoryMock },
-    session: { ...actual.session, listSessions: sessionListMock.listSessions },
+    session: { ...actual.session, listSessions: sessionListMock.listSessions, workflowNextList: workflowNextListMock },
   }
 })
 
@@ -401,9 +403,9 @@ describe('useBtwTabData（use-btw-tab-data 合并节）', () => {
       expect(chat.getMessages(subagentVirtualId('line-alive', 's1'))).toHaveLength(1)
     })
 
-    it('disposeBtwLinePartitions 单入口：派生 subagent 键 + 两 store 记录分区 + 二次调用幂等', () => {
+    it('disposeBtwLinePartitions 单入口：派生 subagent 键 + 两 store 记录分区 + 二次调用幂等', async () => {
       const chat = useChatStore()
-      const workflow = useWorkflowStore()
+      const workflow = useWorkflowNextStore()
       const subagent = useSubagentStore()
       const vid = 'line-y' // 线 session id（W4a 后 = pi 真实 id）
       chat.setMessages(vid, [msg('l')])
@@ -411,21 +413,25 @@ describe('useBtwTabData（use-btw-tab-data 合并节）', () => {
       subagent.applyRecords(vid, [{
         sessionFile: null, agent: 'a', slug: 's', task: 't', status: 'idle', subagentId: 's2',
       }])
-      // 种数据（applyRecords 已私有化，直写分区 ref）
-      workflow.recordsBySession = new Map(workflow.recordsBySession).set(vid, [{
-        runId: 'r1', scriptName: 'w', status: 'running', startedAt: '2026-09-22T00:00:00.000Z',
-        agentCalls: [], stateFilePath: '/tmp/wf.jsonl',
-      }])
+      // 种数据（workflow-next 分区经唯一写入口 refresh 拉取）
+      workflowNextListMock.mockResolvedValueOnce({ runs: [{
+        runId: 'r1', mainSessionId: vid, workflowName: 'w', status: 'running', ownerAlive: true,
+        steps: [], seq: 1, createdAt: 0, lastEventTs: 0, elapsed: 0, terminal: false,
+        resumable: { resumable: false, code: 'already_terminal' },
+        ops: { stop: { allowed: true }, discard: { allowed: true }, resume: { allowed: false }, setModel: { allowed: false } },
+        usageTotal: { input: 0, output: 0 },
+      }] })
+      await workflow.refresh(vid)
       // 前置：seed 生效（防假绿）
       expect(subagent.recordsOf(vid).value).toHaveLength(1)
-      expect(workflow.recordsOf(vid).value).toHaveLength(1)
+      expect(workflow.runsOf(vid).value).toHaveLength(1)
 
       disposeBtwLinePartitions(vid)
 
       expect(chat.getMessages(vid)).toHaveLength(0)
       expect(chat.getMessages(subagentVirtualId('line-y', 's2'))).toHaveLength(0)
       expect(subagent.recordsOf(vid).value).toHaveLength(0)
-      expect(workflow.recordsOf(vid).value).toHaveLength(0)
+      expect(workflow.runsOf(vid).value).toHaveLength(0)
 
       // 幂等：二次调用零动作不抛
       expect(() => disposeBtwLinePartitions(vid)).not.toThrow()

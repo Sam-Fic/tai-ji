@@ -16,9 +16,8 @@
 
 /**
  * 运行日志域词表（单 marker 载荷判别字段——设计 §3.4 D2：推送方/接收方/通道语义同构，不拆双 marker）。
- * - run / record：旧 workflow2 / subagent 域（runtime 旧 sink 消费）；
- * - workflow-next：workflow 域重做 next 的 run 事件推送（B5/G5-3；runtime 新投影消费，
- *   帧所有权判据 = domain，命中即整帧归新域不落旧 sink）。
+ * - run / record：子代理域运行记录（runtime 子代理 sink 消费）；
+ * - workflow-next：新 workflow 域 run 事件推送（runtime 新投影消费）。
  */
 export type SubagentLogDomain = 'run' | 'record' | 'workflow-next'
 

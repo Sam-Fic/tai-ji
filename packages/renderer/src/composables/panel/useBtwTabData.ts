@@ -44,7 +44,7 @@ import { disposeLruEntry, isVirtualKeyOf } from '@taiji/core'
 import { ensureBtwLineMembership, isKnownBtwLine, noteBtwLinesPulled } from '@/composables/panel/btw-line-membership'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
 import { useChatStore } from '@/stores/chat'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useSubagentStore } from '@/stores/subagent'
 import {
   getBoundSessionId,
@@ -138,7 +138,7 @@ export function disposeBtwLinePartitions(sessionId: string): void {
       disposeLruEntry(key)
     }
   }
-  useWorkflowStore().clearSession(sessionId)
+  useWorkflowNextStore().clearSession(sessionId)
   useSubagentStore().clearSession(sessionId)
   chat.evictVirtualKey(sessionId)
   disposeLruEntry(sessionId)

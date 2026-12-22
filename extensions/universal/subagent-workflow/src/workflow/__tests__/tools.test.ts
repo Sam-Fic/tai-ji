@@ -7,7 +7,7 @@
 //   ②构建者——deps 注入 fake WorkflowService（零真装配零真 IO，readFileSync mock），
 //     断言转发参数形状（mainSessionId/scriptSource/args/initialModel）与动词分派；
 //   ③观察者——runId 预校验（wf-<uuid> 白名单，旧 wf2- 形态拒绝）、工具名下划线纪律、
-//     开关判定纯函数（TAIJI_WORKFLOW_ENGINE 二值行为）。
+//     工具名与输出形态纪律。
 
 import { homedir } from "node:os";
 
@@ -29,7 +29,6 @@ import {
 	registerWorkflowNextTools,
 	runTotalTokens,
 	settledStepCount,
-	shouldMountWorkflowNextDomain,
 	type WorkflowNextDomainDeps,
 } from "../tools.ts";
 
@@ -341,12 +340,3 @@ describe("runTotalTokens / settledStepCount", () => {
 	});
 });
 
-describe("shouldMountWorkflowNextDomain 开关判定", () => {
-	it('仅 "next" 为 true；undefined / 其他值保持旧域（flag 关闭行为不变）', () => {
-		expect(shouldMountWorkflowNextDomain("next")).toBe(true);
-		expect(shouldMountWorkflowNextDomain(undefined)).toBe(false);
-		expect(shouldMountWorkflowNextDomain("")).toBe(false);
-		expect(shouldMountWorkflowNextDomain("legacy")).toBe(false);
-		expect(shouldMountWorkflowNextDomain("Next")).toBe(false);
-	});
-});

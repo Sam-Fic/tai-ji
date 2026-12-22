@@ -2,7 +2,7 @@
 //
 // workflow 编排逻辑的纯函数抽到独立 .cjs，供 vitest 单测直接 require
 //（packages/subagent-core/src/__tests__/review-fix-loop-utils.test.ts）与 pi 产物
-// 共用：workflow2 新沙箱为单文件契约（禁本地 require），产物侧由构建器经 @@UTILS@@
+// 共用：新 workflow 沙箱为单文件契约（禁本地 require），产物侧由构建器经 @@UTILS@@
 // 拼缝把本文件（剥 module.exports/"use strict"/模块级 path）内联进
 // review-fix-loop.js——两侧同一实现，零漂移。
 //

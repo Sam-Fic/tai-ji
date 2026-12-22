@@ -11,7 +11,7 @@
 // - deliverSettlement：WORKFLOW_RESULT_CUSTOM_TYPE + id=notifyId + collectKey=[runId] +
 //   rejected 单次重提 → false；outcome 词表适配（completed→done/completed、
 //   cancelled→cancelled/aborted）；端口缺席 → false；
-// - areFrontierStepsReleased：service 缺席 / 查询异常 → false（fail-closed，与 workflow2
+// - areFrontierStepsReleased：service 缺席 / 查询异常 → false（fail-closed，与旧域
 //   先例相反）；空集 → true；仍在收敛 → false；
 // - workspace / hasEffect / runEffect 装配位。
 
@@ -369,7 +369,7 @@ describe("deliverSettlement", () => {
   });
 });
 
-describe("areFrontierStepsReleased（fail-closed，与 workflow2 先例相反）", () => {
+describe("areFrontierStepsReleased（fail-closed，与旧域先例相反）", () => {
   it("service 缺席 → false（查询失败按未释放 fail-closed）", async () => {
     const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
     await expect(

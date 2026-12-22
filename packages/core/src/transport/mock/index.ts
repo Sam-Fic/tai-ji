@@ -32,12 +32,10 @@ import type {
   PluginUiSnapshotPayload,
   PluginEventPayload, PluginListAvailableReply, PluginCatalogReply,
   PluginPrepareInstallReply, PluginConfirmInstallReply,
-  SkillDirConfig, FileNode, RecommendedExtension, Subagent, WorkflowRunRecord,
+  SkillDirConfig, FileNode, RecommendedExtension, Subagent,
   SystemPromptConfig,
   QuotaCallRefreshConfig,
   RetryableErrorRule,
-  WorkflowRunEventsReply,
-  WorkflowDagReply,
   WorkflowActionVerb,
   TerminalConfig,
   BatchDeleteResult,
@@ -178,8 +176,8 @@ export { file } from './file'
 import { __setMockFileAck } from './file'
 import { __setMockGitAck } from './git'
 
-// workflow/subagent fixture（E2E 验证 Flows/Agents tab，从 workflow-data.ts 拆出控文件行数）
-import { fixtureWorkflows, fixtureSubagents, fixtureRunEventsByRun, fixtureDagByRun, fixtureDagErrors } from './workflow-data'
+// subagent fixture（E2E 验证托盘 subagent 面板渲染）
+import { fixtureSubagents } from './subagent-data'
 
 /** "npm:" 前缀长度（install source 解析用，对齐 runtime NPM_PREFIX_LENGTH） */
 const NPM_PREFIX = 'npm:'
@@ -879,51 +877,6 @@ const sessionImpl = {
   },
 
   /**
-   * Mock workflow 列表。
-   * s3 返回 fixture，其他 session 返回空——同 getSubagents 的区分逻辑。
-   * [RT-4#8] 形态对齐 real（结构化返回；mock 恒非 oversize）。
-   */
-  async getWorkflows(sessionId: string): Promise<{ workflows: WorkflowRunRecord[]; oversize?: boolean; found?: boolean }> {
-    await sleep(TIMING.ack)
-    // found: true = mock 的 session 恒在册（同 getSubagents）
-    return { workflows: sessionId === 's3' ? fixtureWorkflows.map((w) => ({ ...w })) : [], found: true }
-  },
-
-  /**
-   * Mock run 事件流（workflow-visualization §3.1-4；[G4 锚定补齐] 同因：门面三元下 mock
-   * 缺成员即接口同构破）。按 runId 查 fixtureRunEventsByRun 返回对应演员的事件行集
-   * （[D8] workflow-overlay-refine §3.3 演员清单——wf-mock-001 既有 done + 十演员，
-   * 冻结清单见 workflow-data.ts 头注释与 runlog）；未登记 runId 返回结构化
-   * record_not_found 领域回执（形态对齐 real 错误臂；该降级形态的 renderer 分流由
-   * 组件测试覆盖——workflow-live-panel.test.ts 错误二分用例）。
-   */
-  async getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> {
-    await sleep(TIMING.ack)
-    if (Object.prototype.hasOwnProperty.call(fixtureRunEventsByRun, runId)) {
-      return { sessionId, runId, events: fixtureRunEventsByRun[runId].map((e) => ({ ...e })) }
-    }
-    return { sessionId, runId, code: 'record_not_found', message: 'mock 无 record 事件流记录' }
-  },
-
-  /**
-   * Mock run DAG 蓝图（workflow-visualization §3.1-5；[G4 锚定补齐] 同因：门面三元下 mock
-   * 缺成员即接口同构破）。[D8 定稿②③] 按 runId 查预置表返回——成功臂 fixtureDagByRun
-   * （预置成品 DAG，mock 内不跑解析器）、错误臂 fixtureDagErrors（dag-error 演员——
-   * 降级断言的唯一数据源）；未登记 runId 恒 record_not_found 领域回执
-   *（形态对齐 real 错误臂；未登记 runId 的降级形态仍由本负例承载）。
-   */
-  async getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
-    await sleep(TIMING.ack)
-    if (Object.prototype.hasOwnProperty.call(fixtureDagByRun, runId)) {
-      return { sessionId, runId, dag: { ...fixtureDagByRun[runId] } }
-    }
-    if (Object.prototype.hasOwnProperty.call(fixtureDagErrors, runId)) {
-      return { sessionId, runId, code: fixtureDagErrors[runId].code, message: fixtureDagErrors[runId].message }
-    }
-    return { sessionId, runId, code: 'record_not_found', message: 'mock 无 record 文件基建' }
-  },
-
-  /**
    * Mock 子代理引擎配置视图（[G4 锚定补齐]：锚定前 mock 缺此成员）。mock 无 engines.json
    * 基建，返回空清单 + 空 default（Settings「子代理」页 mock 层展示空态）。
    * engine-provider-unification D5：engineModels/engineDefaults 显式空表/空偏好——与协议
@@ -953,7 +906,7 @@ const sessionImpl = {
     return { engineId, modelRef }
   },
 
-  /** Mock workflow 操作（动作词表随 B5/G5-3 扩展：abort/resume + next 域 stop/discard/setModel；stub resolve 即可） */
+  /** Mock workflow 操作（next 域四动词 stop/discard/resume/setModel；stub resolve 即可） */
   async workflowAction(_sessionId: string, _action: WorkflowActionVerb, _runId: string, _model?: ModelSelection): Promise<void> {
     await sleep(TIMING.ack)
   },

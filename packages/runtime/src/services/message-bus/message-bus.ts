@@ -148,7 +148,6 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   // ring，制造主流 gap）。对账路径 = reducer 按 entry id 幂等 + 重开时 fetchAndInject
   // 快照（设计 §6.1-2「帧先于快照到达，reducer 幂等去重」）。
   'session.subagentEntriesAppended': 'state',
-  'session.workflowUpdate': 'state',
   'session.state_changed': 'state',
   // occupancy（session-occupancy-send-closure P3）：占用四维快照（turn/compacting/bash/
   // handingOff）。state topic last-value——
@@ -266,10 +265,6 @@ export function topicOf(type: string): TopicKind {
  * 模块级常量（微项 3）：避免每次 publish 重建字面量对象。
  *
  * 修正记录（相对 wave:bus-core 占位版）：
- * - `session.workflowUpdate → 'workflows'`：原映射的 `session.workflows` 是 RPC reply 类型
- *   （getWorkflows 的 reply），运行时无 publish 点、快照键永远空（ADR-0055 3c）。改为映射有
- *   真实 publish 点的广播类型 `session.workflowUpdate`。workflow 全量数据仍靠 RPC loadWorkflows
- *   回流（ADR-0055 4a 现状，不在本设计范围改变）。
  * - 补 `session.state_changed → 'state_changed'`（修 ADR-0055 3b）：重连后 Composer 工具条
  *   从 stateSnapshot 恢复，而非回退 fallback 默认值。
  *
@@ -296,7 +291,6 @@ export const STATE_TYPE_KEY_MAP: Readonly<Record<string, string>> = {
   // plan 模式状态派生视图（plan 模式重设计 D1⑤）：typeKey 'plan' 与 TOPIC_TABLE 的 state
   // 登记配对——未入本表的 state 类消息永不写快照（stateTypeKey 返回 null），派生视图链静默失效。
   'session.planState': 'plan',
-  'session.workflowUpdate': 'workflows',
   'session.state_changed': 'state_changed',
   // occupancy（session-occupancy-send-closure P3）：last-value 快照 key，重连/切回 session
   // 时 subscribe 返回的 stateSnapshot 含此帧，renderer sessionPhase 从快照恢复（G4）。

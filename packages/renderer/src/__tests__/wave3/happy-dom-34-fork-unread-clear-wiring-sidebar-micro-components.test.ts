@@ -43,7 +43,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   writeSegments: vi.fn(),
   getCommands: vi.fn().mockResolvedValue({ commands: [] }),
   getSubagents: vi.fn().mockResolvedValue([]),
-  getWorkflows: vi.fn().mockResolvedValue([]),
 }))
 vi.mock('@taiji/core/transport/api/domains/chat', () => ({
   getHistory: vi

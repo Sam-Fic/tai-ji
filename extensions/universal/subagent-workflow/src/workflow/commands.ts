@@ -57,7 +57,7 @@ function parseRunId(runId: string | undefined): string | undefined {
 	return runId !== undefined && runId !== "" && isWorkflowRunId(runId) ? runId : undefined;
 }
 
-/** /subagent-model 载荷的 runId 域分流（与 workflow2 同构判定，重新实现于本文件）：
+/** /subagent-model 载荷的 runId 域分流（本文件独立实现）：
  * requestId 过白名单 + 有 runId + 无 subagentId → workflow-run 域（next 域给引导
  * 文案）；其余一切形态（subagentId 域、二选一违约、requestId 缺失/非法、JSON 畸形）
  * → delegate 域，交 runSubagentModelRpc 单实现（requestId 白名单、必填校验、错误
@@ -189,7 +189,7 @@ function registerWorkflowsCommand(pi: ExtensionAPI, deps: WorkflowNextDomainDeps
 /**
  * /subagent-model（冻结裁决：flag=next 下继续注册；subagentId 分支直用既有单实现，
  * runId 分支引导文案——§8.3 删除 runId 直切语义）。RPC 通道专用内部命令（非交互
- * 入口给指引提示，与 workflow2 先例同款）。
+ * 入口给指引提示，与旧域先例同款）。
  */
 function registerSubagentModelCommand(pi: ExtensionAPI): void {
 	pi.registerCommand("subagent-model", {

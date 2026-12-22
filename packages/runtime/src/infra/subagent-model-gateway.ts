@@ -17,18 +17,15 @@ import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, readFileSync, readSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type {
-  SubagentSetModelAggregateReply,
-  SubagentSetModelReply,
-} from '@taiji/shared'
+import type { SubagentSetModelReply } from '@taiji/shared'
 import {
   getSubagentModelSwitchResultsDir,
   getSubagentRecordsDir,
   openRegularFileSync,
   subagentEventsPath,
-  resolvePiWorkflowRunsDir,
 } from '@zhushanwen/subagent-core'
 
+import { logger } from './logger.js'
 import type { SubagentModelSwitchGateway } from '../interfaces.js'
 import type { ScannedSessionMeta } from '../services/ports/session.js'
 import { toErrorMessage } from '../utils/errors.js'
@@ -41,8 +38,8 @@ const RESULT_FILE_MAX_BYTES = 256 * 1024
 const CHANNEL_ERROR_CODE = 'subagent_model_switch_channel_failed'
 
 /**
- * 目标 id 白名单：`[\w-]{1,128}`（与 core 子代理 id 白名单同式——runId/subagentId 来自
- * wire payload，进文件系统路径前防穿越；生产源（sa-uuid / wf-id）字符集 ⊆ 白名单）。
+ * 子代理 id 白名单：`[\w-]{1,128}`（与 core 子代理 id 白名单同式——subagentId 来自
+ * wire payload，进文件系统路径前防穿越）。
  */
 const TARGET_ID_PATTERN = /^[\w-]{1,128}$/
 
@@ -88,7 +85,7 @@ function readResultFileOnce(filePath: string): string | undefined {
     if (!existsSync(filePath)) return undefined
     return readFileSync(filePath, 'utf8').slice(0, RESULT_FILE_MAX_BYTES)
   } catch (e) {
-    console.warn(`[subagent-model-gateway] result file read failed (${toErrorMessage(e)}): ${filePath}`)
+    logger.warn(`[subagent-model-gateway] result file read failed (${toErrorMessage(e)}): ${filePath}`)
     return undefined
   }
 }
@@ -99,7 +96,7 @@ function deleteResultFile(filePath: string): void {
     unlinkSync(filePath)
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-      console.warn(`[subagent-model-gateway] result file cleanup failed (${toErrorMessage(e)}): ${filePath}`)
+      logger.warn(`[subagent-model-gateway] result file cleanup failed (${toErrorMessage(e)}): ${filePath}`)
     }
   }
 }
@@ -170,23 +167,8 @@ function mapChatReplyToWireReply(reply: Record<string, unknown>): SubagentSetMod
 }
 
 /**
- * scope:workflow-run aggregate → wire 聚合应答（结构等价派生视图：core
- * RunSwitchAggregateResult ≡ wire SubagentSetModelAggregateReply，形状 SSOT 注释在
- * core types.ts；「两处漂移由 U1 接线测试对账」的映射点即此处）。failures[].reason
- * 两侧同为开放值域（已知三型 ∪ 词表外透传码——透传不筛选不归一，对账锚 =
- * subagent-model-gateway.test.ts「core ↔ shared setModel 对账」段）。
- */
-function mapAggregateToWireReply(aggregate: Record<string, unknown>): SubagentSetModelAggregateReply {
-  return {
-    members: aggregate.members as SubagentSetModelAggregateReply['members'],
-    failures: aggregate.failures as SubagentSetModelAggregateReply['failures'],
-    summary: aggregate.summary as string,
-  }
-}
-
-/**
- * 结果文件内容 → wire 应答三形态映射（§7.1.1：extension 落 core SetModelReply 形状，
- * 本侧是 core → shared 的唯一映射点）。
+ * 结果文件内容 → wire 应答映射（§7.1.1：只接 chat 两型 + scope:error 错误信封；
+ * 旧 workflow-run 聚合 scope 不再消费）。
  */
 function mapResultFileToWireReply(raw: string): SubagentSetModelReply {
   let parsed: unknown
@@ -200,7 +182,6 @@ function mapResultFileToWireReply(raw: string): SubagentSetModelReply {
     scope?: unknown
     error?: unknown
     reply?: unknown
-    aggregate?: unknown
     message?: unknown
     errorCode?: unknown
   }
@@ -213,12 +194,6 @@ function mapResultFileToWireReply(raw: string): SubagentSetModelReply {
     const reply = file.reply
     if (!isObject(reply)) throw corruptReplyError('chat 域缺 reply')
     return mapChatReplyToWireReply(reply)
-  }
-
-  if (file.scope === 'workflow-run') {
-    const aggregate = file.aggregate
-    if (!isObject(aggregate)) throw corruptReplyError('run 级缺 aggregate')
-    return mapAggregateToWireReply(aggregate)
   }
 
   throw corruptReplyError(`scope 未知（${String(file.scope)}）`)
@@ -234,8 +209,7 @@ type SubagentSetModelRequest = Parameters<SubagentModelSwitchGateway['setModel']
 function buildSwitchPayload(params: SubagentSetModelRequest, requestId: string): string {
   return JSON.stringify({
     requestId,
-    ...(params.subagentId !== undefined ? { subagentId: params.subagentId } : {}),
-    ...(params.runId !== undefined ? { runId: params.runId } : {}),
+    subagentId: params.subagentId,
     provider: params.provider,
     modelId: params.modelId,
     ...(params.thinkingLevel !== undefined ? { thinkingLevel: params.thinkingLevel } : {}),
@@ -339,14 +313,13 @@ function parseAnchorLine(
   headBytes: number,
   createdType: string,
   eventsFile: string,
-  legacyCreatedType?: string,
 ): unknown {
   const line = lines[index] ?? ''
   if (line.trim() === '') return undefined
   try {
     return JSON.parse(line)
   } catch {
-    return parseTruncatedAnchorLine(fd, line, index === lines.length - 1, headBytes, createdType, eventsFile, legacyCreatedType)
+    return parseTruncatedAnchorLine(fd, line, index === lines.length - 1, headBytes, createdType, eventsFile)
   }
 }
 
@@ -363,19 +336,18 @@ function parseTruncatedAnchorLine(
   headBytes: number,
   createdType: string,
   eventsFile: string,
-  legacyCreatedType?: string,
 ): unknown {
   const tail = isLastSegment && headBytes === HEAD_BYTES
     ? readLineTail(fd, headBytes, ANCHOR_LINE_MAX_BYTES - HEAD_BYTES)
     : undefined
   if (tail === undefined) {
-    console.warn(`[subagent-model-gateway] ${createdType} anchor line unreadable (truncated past limit or partial write), treated as anchor-less: ${eventsFile}`)
+    logger.warn(`[subagent-model-gateway] ${createdType} anchor line unreadable (truncated past limit or partial write), treated as anchor-less: ${eventsFile}`)
     return undefined
   }
   try {
     return JSON.parse(line + tail)
   } catch {
-    console.warn(`[subagent-model-gateway] ${createdType} anchor line malformed after tail read, treated as anchor-less: ${eventsFile}`)
+    logger.warn(`[subagent-model-gateway] ${createdType} anchor line malformed after tail read, treated as anchor-less: ${eventsFile}`)
     return undefined
   }
 }
@@ -387,52 +359,24 @@ function isCreatedFrame(parsed: unknown, createdType: string, legacyCreatedType?
   return t === createdType || (legacyCreatedType !== undefined && t === legacyCreatedType)
 }
 
-/**
- * [B11②] workflow run log（`<runId>.jsonl`）首帧 mainSessionId 读取：首帧恒为
- * run.created（api.md 9 类事件首帧契约），mainSessionId 字段名与 subagent-created 帧同
- * ——归属锚读取直接复用 readEventsMainSessionId（4KB 首窗 + 行尾补读 + 补读失败
- * warn 留痕，dmg-r3-1）：run.created 帧携带冻结 scriptSource 全文，真实工作流脚本
- * 恒超 4KB 首窗，只读首窗会让锚在常态下不可读而静默退化为目录存在性判定。
- * 文件身份（新格式 vs 旧 `.record.jsonl`）由调用方的文件名推导确立，本读取器只取
- * 首帧锚字段。打开失败（existsSync 与 open 之间的删除竞争）归无锚。
- */
-function readWorkflow2RunLogMainSessionId(runLogFile: string): string | undefined {
-  try {
-    return readEventsMainSessionId(runLogFile, 'run.created')
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * created 帧的 mainSessionId 提取（非空字符串才有效；缺失/空串归无锚——缺失语义
- * 归调用方裁决：subagentId 侧归未命中，runId 侧回落目录存在性）。
- */
+/** created 帧的 mainSessionId 提取（非空字符串才有效；缺失/空串归无锚）。 */
 function anchorMainSessionId(parsed: unknown): string | undefined {
   if (!isObject(parsed)) return undefined
-  // [Batch A 兼容读] 旧事件流/旧 workflow run log 首帧键 rootSessionId（新键 mainSessionId）
   const root = parsed.mainSessionId ?? parsed.rootSessionId
   return typeof root === 'string' && root !== '' ? root : undefined
 }
 
+const SUBAGENT_CREATED_TYPE = 'subagent-created'
+const LEGACY_SUBAGENT_CREATED_TYPE = 'record-created'
+
 /**
- * 子代理 / run 事件文件首帧的 mainSessionId 读取（会话归属精确判定锚；subagentId 侧
- * = D3-A4 缺陷修复，runId 侧 = dmg-r2-5 缺陷修复，同一形态）。按 createdType 过滤
- *（subagent 侧 = 'subagent-created'，run 侧 = 'run.created'——workflow2 域自有词汇不在改名范围）多行扫描取值，不假设固定行号。只读文件头 4KB
- * 窗口；created 帧行自身超窗时（run-created 帧 scriptSource 全文 / subagent-created 帧
- * task 全文可达数十 KB——mainSessionId 不保证在载荷前部：subagent-created 帧字段序
- * task 在锚之前，buildCreatedEventPayload 实装）按行尾补读延伸该行后正常 parse。
- * legacyCreatedType = 旧帧名兼容读（[Batch D] 改名前存量事件文件的 created 帧名
- * 'record-created'；新写侧只产出新名），可选——只影响首事件命中判定。
- * 窗口内无 created 帧或解析失败返回 undefined（缺失语义归调用方裁决——subagentId 侧
- * 归未命中，runId 侧回落目录存在性）；坏行（半写 / 超上界巨行）warn 留痕后同判
- * 无锚（见 parseTruncatedAnchorLine）。命中首个 created 帧即返回（root 缺失亦终止
- * 扫描——created 帧恒在文件头部，无后续可扫）。
+ * 子代理事件文件的 created 帧 mainSessionId 读取（会话归属精确判定锚）。按
+ * subagent-created（兼容旧名 record-created）过滤多行扫描取值，不假设固定行号。
+ * 只读文件头 4KB 窗口；created 帧行超窗时（task 全文在锚字段之前）按行尾补读延伸
+ * 该行后正常 parse；坏行 warn 留痕后归无锚。
  */
-function readEventsMainSessionId(eventsFile: string, createdType: string, legacyCreatedType?: string): string | undefined {
-  // 常规文件前置（同 readWorkflow2RunLogMainSessionId——子代理目录同名 FIFO 的
-  // 挂死面同族，shared regular-file 原语）。打开失败 / 非常规文件归无锚
-  // （调用方按未命中裁决——读侧不抛，检查读不炸扫描链）。
+function readEventsMainSessionId(eventsFile: string): string | undefined {
+  // 常规文件前置（防子代理目录同名 FIFO 挂死）。打开失败 / 非常规文件归无锚。
   let fd: number
   try {
     fd = openRegularFileSync(eventsFile).fd
@@ -443,8 +387,15 @@ function readEventsMainSessionId(eventsFile: string, createdType: string, legacy
     const head = readHeadWindowLines(fd)
     if (head === undefined) return undefined
     for (let i = 0; i < head.lines.length; i++) {
-      const parsed = parseAnchorLine(fd, head.lines, i, head.headBytes, createdType, eventsFile, legacyCreatedType)
-      if (parsed !== undefined && isCreatedFrame(parsed, createdType, legacyCreatedType)) {
+      const parsed = parseAnchorLine(
+        fd,
+        head.lines,
+        i,
+        head.headBytes,
+        SUBAGENT_CREATED_TYPE,
+        eventsFile,
+      )
+      if (parsed !== undefined && isCreatedFrame(parsed, SUBAGENT_CREATED_TYPE, LEGACY_SUBAGENT_CREATED_TYPE)) {
         return anchorMainSessionId(parsed)
       }
     }
@@ -459,46 +410,22 @@ function readEventsMainSessionId(eventsFile: string, createdType: string, legacy
  */
 export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps): SubagentModelSwitchGateway {
   /**
-   * 目标 → session 元数据（id + cwd 数据根）解析；解析不到 undefined（信封缺省语义）。
-   * 定位锚与覆盖查询（model-override-query）同源：subagentId = 子代理目录事件文件存在
-   * 性（manifest 对偶，D3 落点；subagentEventsPath 自带 id 白名单防穿越）+ created 帧
-   * mainSessionId 精确归属；runId = 该 session workflow runs 目录内运行日志存在性 +
-   * 首帧 mainSessionId 精确归属（[session-store-layout-inversion D2/D3] 分区键即
-   * sid——「同 cwd 多会话共享同一目录」的错位面随 cwd 分区布局退役，存在性之外仍
-   * 保留 mainSessionId 精确归属判定防串会话）。
+   * 子代理 → session 元数据（id + cwd 数据根）解析：子代理目录事件文件存在性 +
+   * created 帧 mainSessionId 精确归属。解析不到 undefined（信封缺省语义）。
    */
-  function resolveSessionMeta(target: { subagentId?: string; runId?: string }): ScannedSessionMeta | undefined {
+  function resolveSessionMeta(target: { subagentId?: string }): ScannedSessionMeta | undefined {
+    if (target.subagentId === undefined || !TARGET_ID_PATTERN.test(target.subagentId)) return undefined
+    const subagentId = target.subagentId
     const sessions = deps.scanSessions({ force: true })
-    if (target.runId !== undefined) {
-      if (!TARGET_ID_PATTERN.test(target.runId)) return undefined
-      return sessions.find((s) => {
-        // [B11②] workflow run log 单源（`<runId>.jsonl`，首帧 run.created mainSessionId
-        // 归属）；[裁决 2=A/E28 收口] 旧 `.record.jsonl` 回落臂已拆除——仅存旧格式的
-        // run 不再被解析为切换目标（按 ID 触达由面板侧按 target_not_found 分型拒绝；
-        // 旧 run 恢复动作 = 重新发起）。
-        const wf2RunLogFile = join(resolvePiWorkflowRunsDir(s.id, deps.dataDir), `${target.runId}.jsonl`)
-        if (!existsSync(wf2RunLogFile)) return false
-        const anchored2 = readWorkflow2RunLogMainSessionId(wf2RunLogFile)
-        return anchored2 === undefined || anchored2 === s.id
-      })
-    }
-    if (target.subagentId !== undefined) {
-      const subagentId = target.subagentId
-      return sessions.find((s) => {
-        try {
-          const eventsFile = subagentEventsPath(getSubagentRecordsDir(s.id, deps.dataDir), subagentId)
-          if (!existsSync(eventsFile)) return false
-          // 归属判定 = created 帧 mainSessionId 精确匹配（D3-A4 缺陷修复：
-          // recordsDir 由 cwd 派生、多会话共享同一目录——目录存在性只作快速过滤，
-          // 首个命中会把请求路由到非归属会话的 pi 进程，宿主归属校验拒绝）。
-          // [Batch D 兼容读] 第二参 = 旧事件名 record-created（改名前存量事件文件）。
-          return readEventsMainSessionId(eventsFile, 'subagent-created', 'record-created') === s.id
-        } catch {
-          return false // 非法子代理 id = 白名单拒绝 = 未命中（检查读侧不抛）
-        }
-      })
-    }
-    return undefined
+    return sessions.find((s) => {
+      try {
+        const eventsFile = subagentEventsPath(getSubagentRecordsDir(s.id, deps.dataDir), subagentId)
+        if (!existsSync(eventsFile)) return false
+        return readEventsMainSessionId(eventsFile) === s.id
+      } catch {
+        return false // 非法子代理 id = 白名单拒绝 = 未命中（检查读侧不抛）
+      }
+    })
   }
 
   /**
@@ -506,9 +433,9 @@ export function createSubagentModelSwitchGateway(deps: SubagentModelGatewayDeps)
    * 分型拒绝（信封缺省语义见 resolveSessionMeta）。
    */
   function requireTargetMeta(params: SubagentSetModelRequest): ScannedSessionMeta {
-    const meta = resolveSessionMeta({ subagentId: params.subagentId, runId: params.runId })
+    const meta = resolveSessionMeta({ subagentId: params.subagentId })
     if (meta !== undefined) return meta
-    const targetDesc = params.subagentId ?? params.runId ?? '(missing)'
+    const targetDesc = params.subagentId || '(missing)'
     throw new SubagentModelSwitchError(
       'subagent_target_not_found',
       `未找到目标 ${targetDesc} 所属的会话——目标可能已被清理；恢复：刷新 subagent 面板后重试，或确认目标仍存在`,

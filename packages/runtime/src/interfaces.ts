@@ -31,7 +31,6 @@ import type {
   FileReadBinaryResult,
   Subagent,
   SubagentSetModelReply,
-  WorkflowRunRecord,
   PlanStateView,
   SystemPromptConfig,
   TerminalConfig,
@@ -294,20 +293,12 @@ export interface ISessionService {
    */
   setSubagentEngineDefaultModel(engineId: string, modelRef: string): Promise<void>
   /**
-   * 获取 session 派生的 workflow 列表（从主 session JSONL 的 workflow-state-link 提取）。
-   * 纯磁盘读取，不依赖 pi 进程活跃。文件不存在或无 workflow 调用时返回空数组。
-   * [RT-4#8] 返回结构化结果：语义同 getSubagents（oversize=true 时列表不可用）。
-   */
-  getWorkflows(sessionId: string): Promise<OversizeAwareResult<WorkflowRunRecord>>
-  /**
    * 获取 session 的 plan 模式状态派生视图（plan 模式重设计 D1⑥ 冷路径，session.getPlanState
    * RPC 后端）。纯磁盘读取（主 session JSONL 最后一条 plan-state entry → scanPlanStateEntries
    * 派生，与 live 路径同一份派生代码），不依赖 pi 进程活跃；「从未进过 plan」形态归一
    * 「未激活」缺省 View（reply 契约 planState 无 null 域）。
    */
   getPlanState(sessionId: string): Promise<PlanStateView>
-  /** 触发 workflow 生命周期操作（abort / resume，经扩展 slash command，不经 LLM） */
-  workflowAction(sessionId: string, action: 'abort' | 'resume', runId: string): Promise<void>
   /**
    * 拉取 session trace 运行日志快照（session-trace design D4 数据通路 A1）。
    *
@@ -332,7 +323,7 @@ export interface ISessionService {
    */
   syncTraceEntries(sessionId: string, trigger: string): void
   /**
-   * subagent 生命周期/定向消息操作（经扩展 /subagents 命令，不经 LLM；对称 workflowAction）。
+   * subagent 生命周期/定向消息操作（经扩展 /subagents 命令，不经 LLM）。
    * 字段按 action 取用：cancel 用 subagentId，message 用 subagentId+text，start 用 slug+task。
    * text/task 的换行经 encodeDirectiveText 编码为字面 \n（extension 侧 decodeNewlineEscapes 互逆还原）。
    */
@@ -403,7 +394,7 @@ export interface ISessionService {
   /**
    * W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
    * workflow-子代理）失效信号唯一入口（interpreter 经组合根注入；entry_appended 主信号
-   * + subagent/workflow 事件兜底信号汇于此）。只做失效（防抖调度），事件 payload 不进
+   * + subagent 事件兜底信号汇于此）。只做失效（防抖调度），事件 payload 不进
    * 数据缓存——数据写路径唯一 = 运行日志派生视图重算（applyEntryBatch 双源单点合并，
    * session-子代理同口径）。
    */
@@ -898,22 +889,21 @@ export interface IModelService {
  */
 export interface SubagentModelSwitchGateway {
   /**
-   * 执行模型切换：请求 → 宿主编排（校验 → 按活进程状态分流 → 写持久化意图）→
-   * 应答三形态判别联合（chat 域两型 kind 字段判别 / run 级聚合三组件）。校验型失败
-   * 以分型错误 reject（§5.2），由 transport handler 转错误信封。
+   * 执行 chat 域子代理模型切换：请求 → 宿主编排（校验 → 按活进程状态分流 → 写持久化意图）→
+   * chat 两型应答（kind 字段判别）。校验型失败以分型错误 reject（§5.2），由 transport handler 转错误信封。
+   * workflow run 级模型切换不经本端口（走 session.workflowAction setModel）。
    */
   setModel(params: {
-    subagentId?: string
-    runId?: string
+    subagentId: string
     provider: string
     modelId: string
     thinkingLevel?: string
   }): Promise<SubagentSetModelReply>
   /**
-   * 目标 → 所属 session 解析（错误信封 sessionId 用，会话隔离红线：subagent.setModel
+   * 目标子代理 → 所属 session 解析（错误信封 sessionId 用，会话隔离红线：subagent.setModel
    * payload 无 sessionId 字段，错误应答必须补齐）。解析不到返回 undefined（信封缺省）。
    */
-  resolveSessionId(target: { subagentId?: string; runId?: string }): string | undefined
+  resolveSessionId(target: { subagentId?: string }): string | undefined
 }
 
 // ── IPluginService ────────────────────────────────────────────────

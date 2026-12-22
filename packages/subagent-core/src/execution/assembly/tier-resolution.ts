@@ -12,7 +12,7 @@
 //   同序；run 级继承等更低优先级来源由调用方先行合成进 explicit 再进来）。
 //
 // 产物是结构体（model / thinkingLevel 分立），不拼 `:level` 内联后缀：结构体位是
-// 本仓档位合成的既定形态（壳 expandTierOrFail 同形），内联串合成会与 workflow2
+// 本仓档位合成的既定形态（壳 expandTierOrFail 同形），内联串合成会与旧 workflow 域
 // 引擎的 run 级档位注入（候选链最高位）竞争且不可区分脚本显式值（B1 实测记录）。
 // 落串消费面（spawn 词形 `provider/id:level`）由下游既有通道承担（record 盖章 +
 // spawn-args thinkingLevel 通道）。

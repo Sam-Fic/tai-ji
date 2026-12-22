@@ -67,7 +67,7 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import { useFileTree } from '@/composables/features/file-tree/useFileTree'
 import { useFileTreeStore } from '@/stores/fileTree'
 import { useSubagentStore } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 // [可视化 U6/D11⑤] overlay 关闭编排（deleteSession 级联经 SessionCleanupHooks.closeWorkflowOverlay）
 import { closeWorkflowVizOverlayForSession } from '@/components/panel/workflow-viz/overlay/workflow-viz-overlay'
 // [M4-a / btw-question D4 消费方①] deleteSession 级联的前端路径：枚举/处置/清映射三函数
@@ -200,7 +200,11 @@ export function useSidebar() {
     // [U7] clearBoundPanelOverlays 已随 overlay 移除从 SessionCleanupHooks 接口删除。
     clearFileTree: (sid) => useFileTreeStore().clearSession(sid),
     clearSubagent: (sid) => useSubagentStore().clearSession(sid),
-    clearWorkflow: (sid) => useWorkflowStore().clearSession(sid),
+    // [B6 G6-2b] 新域 workflow-next 分区清理自注册（stores/workflow-next.ts 的
+    // registerSessionCleanup + useSessionScopedState 工厂 cleanup），由 cleanupSessionState
+    // 末端的 triggerSessionCleanups 统一收口；本 hook 保留（SessionCleanupHooks 必选成员）
+    // 但不另做动作，避免双份清理编排。
+    clearWorkflow: () => {},
     clearExtensionUI: (sid) => useExtensionUIStore().clearSession(sid),
     // M1-03：extension-host scoped map 分区（ViewHostStore/OverlayLifecycle）
     // 只订阅 session-destroyed bus 事件（该事件无生产者），经 bus 显式 emit 触发分区 cleanup
@@ -578,7 +582,7 @@ export function useSidebar() {
     label: 'focused-workflows',
     refresh: () => {
       const sid = focusedSessionId.value
-      if (sid) void useWorkflowStore().loadWorkflows(sid)
+      if (sid) void useWorkflowNextStore().refresh(sid)
     },
   })
   registerAuxiliaryRefresh({

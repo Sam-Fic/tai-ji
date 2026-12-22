@@ -86,7 +86,7 @@ import { notifyUiResponseNotDelivered } from './ui-response-feedback'
 import { executeHostThinCommand, registerHostThinCommands } from './host-thin-commands'
 import { useChatStore } from '@/stores/chat'
 import { useSubagentStore } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useCommandStore } from '@/composables/features/command/useCommandStore'
 
 /**
@@ -849,7 +849,8 @@ export function initExtensionHostBridge(app: App): void {
         // 保留，本实现保留原 workflow 判据体供声明侧未来 false 成员复用。
         if (stripBuiltinNamespace(target.id) !== 'workflow') return false
         const sid = getBoundSessionId()
-        return sid !== null && useWorkflowStore().getRecordsBySession(sid).length > 0
+        // [B6 G6-2b] 新域读面：workflow-next store 分区非空判据（旧 workflow store 已删）
+        return sid !== null && useWorkflowNextStore().runsOf(sid).value.length > 0
       },
     },
     sink: {

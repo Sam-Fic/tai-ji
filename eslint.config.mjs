@@ -1214,19 +1214,4 @@ export default [
       'max-lines': ['warn', { max: 545, skipBlankLines: true, skipComments: true }],
     },
   },
-  // [gate static-gate round 1] workflow2 骨架解析与引擎装配为单一聚合模块（AST 遍历 /
-  // 绑定 / 状态机编排同源内聚），合并后折算分别 697 / 1125 > 500——按「微超即提额，保留
-  // 软上限告警」先例设 710 / 1130，超限即再暴露，勿再增行；拆分属独立重构任务。
-  {
-    files: ['packages/subagent-core/src/workflow2/domain/skeleton.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 710, skipBlankLines: true, skipComments: true }],
-    },
-  },
-  {
-    files: ['packages/subagent-core/src/workflow2/engine/engine.ts'],
-    rules: {
-      'max-lines': ['warn', { max: 1130, skipBlankLines: true, skipComments: true }],
-    },
-  },
 ];

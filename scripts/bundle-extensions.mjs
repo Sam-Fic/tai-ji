@@ -155,31 +155,26 @@ const PERMISSION_WASM = [
 
 /**
  * subagent-workflow 的内置 workflow 脚本资产（u1-staged，设计 D1）：随 subagent-core
- * 包抽离（u1-move）物理迁至 packages/subagent-core/workflows/（workflow-redesign 换代后
- * 现存 batch.js / review-fix-loop.js 两个 workflow2 物种模板；旧内置四件 chain/parallel/
- * map-reduce/scatter-gather 与 _shared/ 收集内核已随旧引擎退役），E 包源码目录
- * 不再持有 workflows/。源路径因此改指 C 包——pi manifest 的 workflows 字段从不参与
- * 本拷贝（E 的 pi 字段迁移前后均只有 extensions/skills/agents，MANIFEST_RESOURCE_FIELDS
- * 循环对 workflows 不触发；也不给 E 补该声明：E 的 npm 发布范围已不含 workflows/，加了
- * 会让 standalone pi 用户经 resource-discovery manifest 模式命中「声明路径不存在 →
- * 整包失败占位」，npm 安装形态的 workflow 发现已由 C 作为 E 的传递依赖 + C 包约定
- * 目录成立）。staged 布局无 node_modules 解析范围——workflow2 模板自包含单文件
- * （零本地 require，review-fix-loop 的纯函数层经构建器 @@UTILS@@ 拼缝内联进主脚本），
+ * 包抽离（u1-move）物理迁至 packages/subagent-core/workflows/（现存 review-fix-loop.js
+ * 内置沙箱脚本），E 包源码目录不再持有 workflows/。源路径因此改指 C 包——pi manifest
+ * 的 workflows 字段从不参与本拷贝（E 的 pi 字段只有 extensions/skills/agents，
+ * MANIFEST_RESOURCE_FIELDS 循环对 workflows 不触发；也不给 E 补该声明：E 的 npm 发布
+ * 范围已不含 workflows/，加了会让 standalone pi 用户经 resource-discovery manifest 模式
+ * 命中「声明路径不存在 → 整包失败占位」，npm 安装形态的 workflow 发现已由 C 作为 E 的
+ * 传递依赖 + C 包约定目录成立）。staged 布局无 node_modules 解析范围——沙箱脚本自包含
+ * 单文件（零本地 require，review-fix-loop 的纯函数层经构建器 @@UTILS@@ 拼缝内联进主脚本），
  * review-fix-loop-utils.cjs 退化为 vitest/parity 源（非运行时依赖）；worker 执行形态
- * = workflow2 沙箱（worker-script-builder 构建 + worker-host 承载，workerData.scriptPath
- * 仍为加载锚，F20）。
+ * = workflow 域沙箱（workflow/sandbox/worker-script-builder 构建 + worker-host 承载，
+ * workerData 首事件 scriptSource 快照为执行体）。
  *
- * V1-④ staged 布局探针（旧双形态命令已随旧引擎退役删除——旧探针验证的
- * utils require 解析与 scriptPath 缺席 fail-fast（core_module_load_failed）两条路径在
- * workflow2 自包含契约下均不复存在：模板零本地 require 无 utils 可解析，加载失败
- * 语义归 workflow2 引擎错误族）。现行可复现验证：
+ * 现行可复现验证：
  *
- * ① 静态契约门禁（自包含单文件 + 骨架可解析）：
- *   node .githooks/check-workflow-scripts.mjs --root apps/electron/resources/extensions/@zhushanwen/pi-subagent-workflow/workflows
- *   期望 exit 0（零相对路径 require + parseCallSiteSkeleton 不抛）。
+ * ① 静态契约门禁（沙箱脚本 checkScriptStatic 零违规）：
+ *   node .githooks/check-workflow-scripts.mjs
+ *   期望 exit 0。
  *
- * ② 运行时执行形态验证归 core 包 vitest（workflow2 沙箱 worker-host/script-builder
- *    与 batch/review-fix-loop 模板测试），staged 副本与源同字节（D1 直发），无独立探针。
+ * ② 运行时执行形态验证归 core 包 vitest（workflow 沙箱 worker-host/script-builder
+ *    与内置脚本静态检查测试），staged 副本与源同字节（D1 直发），无独立探针。
  */
 /** 守望 CLI 源码入口与 staged 产物名（SSOT = 扩展包内 quota-watch-constants.ts 的
  * QUOTA_WATCH_CLI_FILENAME——脚本侧不 import TS，产物文件名字面量三处登记：TS 常量 +
@@ -247,7 +242,7 @@ async function copyPermissionWasm(outDir, extraAssets) {
 
 // 内置 workflow 脚本资产（u1-staged / 设计 D1）：源在 packages/subagent-core/workflows/
 //（u1-move 后 E 包不再持有），整目录拷到 E staged 目录。拷贝动机与 manifest 字段的
-// 关系、workflow2 模板自包含契约（@@UTILS@@ 内联）与现行探针（check-workflow-scripts
+// 关系、沙箱脚本自包含契约（@@UTILS@@ 内联）与现行探针（check-workflow-scripts
 // 门禁）见 WORKFLOW_DIR_PACKAGES 常量注释。
 async function copyWorkflowDir(outDir, extraAssets) {
 	if (!existsSync(SUBAGENT_CORE_WORKFLOWS_DIR)) {

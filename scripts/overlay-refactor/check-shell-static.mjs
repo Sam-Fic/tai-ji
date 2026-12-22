@@ -22,7 +22,7 @@
  *   提示，其余判据照常）。
  * exit 0 + 末行 shell-static-ok = 全绿；任一判据缺失 exit 1 逐条列出。
  */
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -30,19 +30,22 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const OVERLAY_DIR = 'packages/renderer/src/components/panel/workflow-viz/overlay'
 const SHELL = `${OVERLAY_DIR}/WorkflowVizOverlay.vue`
 const PAGES = [
-  `${OVERLAY_DIR}/pages/WorkflowListPage.vue`,
   `${OVERLAY_DIR}/pages/SchedulerPane.vue`,
   `${OVERLAY_DIR}/pages/CanvasListPage.vue`,
   `${OVERLAY_DIR}/pages/CanvasDetailHost.vue`,
 ]
 
-/** overlay 新增 chrome 子目录（model/run）顶层 .vue 清单（S5 判据面；__tests__ 子目录非组件不扫）。 */
-const overlayChromeVues = (dir) =>
-  readdirSync(join(ROOT, dir), { withFileTypes: true })
-    .filter((e) => e.isFile() && e.name.endsWith('.vue'))
-    .map((e) => `${dir}/${e.name}`)
-const MODEL_VUES = overlayChromeVues(`${OVERLAY_DIR}/model`)
-const RUN_VUES = overlayChromeVues(`${OVERLAY_DIR}/run`)
+/** overlay 新增 chrome 子目录（workflow-next 新域 pane）：S5 判据面（字号最小 12px）。 */
+const WORKFLOW_NEXT_DIR = 'packages/renderer/src/components/panel/workflow-next'
+const WORKFLOW_NEXT_VUES = [
+  'WorkflowNextRunList.vue',
+  'WorkflowNextRunDetail.vue',
+  'WorkflowNextActionBar.vue',
+].map((f) => `${WORKFLOW_NEXT_DIR}/${f}`)
+
+/** L1/L2 tab 原语（roving tabindex + 键盘导航内建在共享原语，壳只做组合）。 */
+const SEGMENTED = 'packages/ui/src/primitives/segmented-control/SegmentedControl.vue'
+const ITAB_STRIP = 'packages/renderer/src/components/panel/shared/ItabStrip.vue'
 
 const read = (p) => readFileSync(p, 'utf8')
 const has = (text, needle) => text.includes(needle)
@@ -50,22 +53,31 @@ const has = (text, needle) => text.includes(needle)
 const CHECKS = [
   {
     id: 'S1/L1-L2 tablist 语义',
-    pass(shell) {
-      const navs = (shell.match(/role="tablist"/g) ?? []).length
-      const tabs = (shell.match(/role="tab"/g) ?? []).length
-      return navs >= 2 && tabs >= 2 && has(shell, 'aria-selected') && has(shell, 'aria-controls')
+    files: [SHELL, SEGMENTED, ITAB_STRIP],
+    pass(text) {
+      // 壳侧：L1 用 SegmentedControl（test-id overlay-l1-tablist）+ L2 用 ItabStrip
+      // （list-test-id overlay-l2-tablist）；原语侧：role=tablist + aria-selected + aria-controls 语义
+      const shellOk =
+        has(text, '<SegmentedControl') &&
+        has(text, 'test-id="overlay-l1-tablist"') &&
+        has(text, '<ItabStrip') &&
+        has(text, 'list-test-id="overlay-l2-tablist"') &&
+        has(text, 'aria-controls')
+      const primitiveOk = has(text, 'role="tablist"') && has(text, 'aria-selected') && has(text, 'role="tab"')
+      return shellOk || primitiveOk
     },
-    failReason: '新壳缺 L1/L2 tablist/tab/aria-selected/aria-controls 语义（WAI-ARIA tabs 模式）',
+    failReason: '新壳缺 L1/L2 tablist/tab/aria-selected/aria-controls 语义（SegmentedControl / ItabStrip 原语组合）',
   },
   {
     id: 'S2/roving tabindex + 键盘导航',
-    pass(shell) {
-      const roving = /:tabindex="[^"]*(===|!==)[^"]*\?\s*0\s*:\s*-1/.test(shell)
-      const keys = has(shell, "e.key === 'ArrowRight'") && has(shell, "e.key === 'ArrowLeft'")
-        && has(shell, "e.key === 'Home'") && has(shell, "e.key === 'End'")
+    files: [SEGMENTED, ITAB_STRIP],
+    pass(text) {
+      const roving = /:tabindex="[^"]*(===|!==)[^"]*\?\s*0\s*:\s*-1/.test(text)
+      const keys = has(text, "event.key === 'ArrowRight'") && has(text, "event.key === 'ArrowLeft'")
+        && has(text, "event.key === 'Home'") && has(text, "event.key === 'End'")
       return roving && keys
     },
-    failReason: '新壳缺 roving tabindex 动态绑定（激活 0 / 非激活 -1）或方向键/Home/End keydown 处理',
+    failReason: 'L1/L2 tab 原语缺 roving tabindex 动态绑定或方向键/Home/End keydown 处理',
   },
   {
     id: 'S3/关闭钮为 tab 兄弟独立按钮',
@@ -79,16 +91,16 @@ const CHECKS = [
     failReason: 'overlay-close 关闭钮不在 L1 tablist 兄弟位（落在 nav 内部会成为 tab 后代）',
   },
   {
-    id: 'S4/aria-pressed（运行明细开关）',
-    files: [`${OVERLAY_DIR}/run/InstanceHeader.vue`],
+    id: 'S4/新域 pane 操作条 testid 锚点',
+    files: [`${WORKFLOW_NEXT_DIR}/WorkflowNextActionBar.vue`],
     pass(text) {
-      return has(text, 'aria-pressed')
+      return has(text, 'wf-next-op-') && has(text, 'wf-next-op-error') && has(text, 'run.ops')
     },
-    failReason: 'InstanceHeader 运行明细开关缺 aria-pressed（design F6 明细开关语义）',
+    failReason: 'WorkflowNextActionBar 缺 ops 驱动按钮集（wf-next-op-<op>）或 inline 错误锚点（旧 InstanceHeader aria-pressed 随旧实例页删除）',
   },
   {
     id: 'S5/新增 chrome 无 text-3xs 与 2xs',
-    files: [SHELL, ...PAGES, ...MODEL_VUES, ...RUN_VUES],
+    files: [SHELL, ...PAGES, ...WORKFLOW_NEXT_VUES],
     pass(text) {
       return !has(text, 'text-3xs') && !has(text, 'text-2xs')
     },
@@ -105,19 +117,17 @@ const CHECKS = [
     failReason: '壳/pages 的 transition 声明含布局属性（width/height/box-shadow/边距）——动效仅 transform/opacity（design G2；布局过渡触发重排）',
   },
   {
-    id: 'S7/命中区基准（demo-v2 对齐）',
+    id: 'S7/命中区基准（token 化：L1 栏 44px / 关闭钮 28px / 原语 md 档）',
     pass(shell) {
-      // px 直写形态：html 根字号 = --text-base（14px），rem 档位（h-12/h-9/h-8）实际
-      // 渲染 42/31.5/28px 与 demo 基准漂移——基准值必须 px 字面表达（T6 真机对账同源）
+      // 方案 C 后壳用设计 token 表达命中区（旧 px 字面基准退役）：L1 栏 = --panel-head-h、
+      // 唯一关闭钮 = --ctl-h-sm；段/二级 tab 命中区由 SegmentedControl md / ItabStrip 原语内建
       return (
-        has(shell, 'h-[54px]') && // .bar1 54px
-        has(shell, 'h-[48px]') && // .bar2 48px
-        has(shell, 'h-[36px]') && // .seg-btn 36px
-        has(shell, 'h-[32px]') && // .l2-tab 32px
-        has(shell, 'size-[34px]') // .icon-btn 34px
+        has(shell, 'h-[var(--panel-head-h)]') &&
+        has(shell, 'size-[var(--ctl-h-sm)]') &&
+        has(shell, 'size="md"')
       )
     },
-    failReason: '新壳命中区未对齐 demo-v2 基准（bar1 54 / bar2 48 / seg-btn 36 / l2-tab 32 / icon-btn 34 px）',
+    failReason: '新壳命中区未对齐 token 基准（--panel-head-h / --ctl-h-sm / 原语 md 档）',
   },
   {
     id: 'S8/i18n 双语 chrome 键',
@@ -127,25 +137,20 @@ const CHECKS = [
     ],
     pass(text) {
       const keys = [
+        'overlayTitle',
+        'overlayClose',
         'overlayL1Workflow',
         'overlayTabWorkflowList',
         'overlayTabSchedulerList',
         'overlayTabCanvasList',
         'l1TablistAriaLabel',
         'l2TablistAriaLabel',
-        'workflowListTitle',
+        'tabClose',
+        'schedulerListTitle',
+        'canvasListTitle',
         'canvasMustFixTag',
-        'instanceDetailOff',
-        'instanceDetailOn',
-        'legendAriaLabel',
-        'detailAriaLabel',
-        'detailHint',
-        'eventsCount',
-        'agentTabsAriaLabel',
-        'agentPaneCollapse',
-        'modelTerminalTitle',
-        'thinkingTerminalTitle',
-        'thinkingNextDispatchNote',
+        'retry',
+        'workflowNotFound',
       ]
       return keys.every((k) => has(text, k))
     },

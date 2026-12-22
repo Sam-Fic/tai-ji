@@ -3,7 +3,7 @@
  *
  * - A2 注册面（原 reg-subagent-model-single.test.ts）：pi loader 对同名命令是
  *   `extension.commands.set(name, …)` 后写覆盖。组合根曾同时调用
- *   registerSubagentModelCommand 与 workflow2 的注册，结果后写的 workflow2 版把 subagentId
+ *   registerSubagentModelCommand 与 workflow 域的注册，结果后写的 workflow 版把 subagentId
  *   分支挤掉。用例直接驱动生产组合根（default export），按 loader 的覆盖语义取生效
  *   handler，断言两点：注册恰好一次；生效 handler 能处理 subagentId 载荷并落结果文件。
  * - A1 行为面（原 model-select-hook.test.ts 并入，test-growth files 棘轮）：主 agent
@@ -22,7 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSubagentModelSwitchResultsDir, GLOBAL_SLOT_KEYS, setModelConfigService } from "@zhushanwen/subagent-core";
 
 import { setupModelEvents } from "../model-events.ts";
-import { _resetWorkflow2AssemblyForTest } from "../workflow2/engine-assembly.ts";
+import { _resetWorkflowNextAssemblyForTest } from "../workflow/assembly-slot.ts";
 import subagentsExtension from "../index.ts";
 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
@@ -76,11 +76,11 @@ let root: string;
 beforeEach(() => {
 	root = mkdirSync(join(tmpdir(), `reg-subagent-model-${randomUUID()}`), { recursive: true });
 	vi.stubEnv("TAIJI_AGENT_DATA_DIR", root);
-	_resetWorkflow2AssemblyForTest();
+	_resetWorkflowNextAssemblyForTest();
 });
 
 afterEach(() => {
-	_resetWorkflow2AssemblyForTest();
+	_resetWorkflowNextAssemblyForTest();
 	vi.unstubAllEnvs();
 	rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 	// A1 行为面槽位清理由此统一承载（原 model-select-hook.test.ts 的顶层 afterEach 并入）。

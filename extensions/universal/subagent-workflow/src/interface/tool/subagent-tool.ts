@@ -31,7 +31,6 @@ import { getSubagentService } from "@zhushanwen/subagent-core";
 import { getModelConfigService } from "@zhushanwen/subagent-core";
 import type {
   ModelSwitchTarget,
-  RunSwitchAggregateResult,
   SubagentService,
   SubagentToolResult,
 } from "@zhushanwen/subagent-core";
@@ -85,10 +84,9 @@ type SubagentMessageExecuteCb = SubagentExecuteCb<typeof SubagentMessageParams>;
 interface SubagentSetModelDetails {
   action: "set-model";
   summary: string;
-  /** 生效范围：effective = 引擎已热切；recorded = 下一回合生效；workflow-run = 成员聚合 */
-  scope: "effective" | "recorded" | "workflow-run";
+  /** 生效范围：effective = 引擎已热切；recorded = 下一回合生效 */
+  scope: "effective" | "recorded";
   subagentId?: string;
-  runId?: string;
   model?: string;
   thinkingLevel?: string;
 }
@@ -311,12 +309,12 @@ CRITICAL — executionMode "sequential": multiple \`subagent_start\` calls in th
     label: "Subagent Set Model",
     // direct 常驻（2026-12 用户裁决）：“模型不对”是任务进行中的即时纠偏需求，
     // 检索一轮再激活等于中断任务；且新增能力模型不知道存在就不会去检索。
-    promptSnippet: "Change a subagent's or workflow run's model and thinking depth",
-    description: `Change the model and thinking depth of a subagent record (subagentId) or a whole workflow run (runId).
+    promptSnippet: "Change a subagent's model and thinking depth",
+    description: `Change the model and thinking depth of a subagent record (subagentId).
 
-Rules:\n- model is required; an unknown model fails before anything changes.\n- omit thinkingLevel → the model's highest available level.\n- a thinkingLevel the model does not support → that model's highest available level.\n\nEffect:\n- Running subagent: the model switches immediately. The thinking level is RECORDED and applies to the next run — the reply reports the live thinking level separately when it differs.\n- Idle/finished subagent: both are recorded and apply to the next run (send it a message to start one).\n- Workflow run: forwarded to every member; not-yet-dispatched steps inherit the run-level override. Terminal runs are rejected. Actively running workflow runs are rejected up front (no member forwarding, nothing written) — while a run is live its run log is owned by the engine writer; hot-switch it via the taiji model-switch channel (engine-side), or wait until the run is interrupted/finished. Interrupted runs are switchable here; a run still held by this process's engine (recently interrupted) is routed to the engine writer automatically.\n\n## Example\n{"subagentId":"sa-...","model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}\n{"runId":"wf-...","model":"anthropic/claude-sonnet-5"}`,
+Rules:\n- model is required; an unknown model fails before anything changes.\n- omit thinkingLevel → the model's highest available level.\n- a thinkingLevel the model does not support → that model's highest available level.\n\nEffect:\n- Running subagent: the model switches immediately. The thinking level is RECORDED and applies to the next run — the reply reports the live thinking level separately when it differs.\n- Idle/finished subagent: both are recorded and apply to the next run (send it a message to start one).\n- For a whole workflow run use workflow_control setModel instead.\n\n## Example\n{"subagentId":"sa-...","model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}`,
     promptGuidelines: [
-      "Exactly one of subagentId or runId is required — get ids from subagent_start / subagent_manage list / workflow_control status, never guess them.",
+      "subagentId is required — get ids from subagent_start / subagent_manage list, never guess them.",
       "A recorded (not yet effective) switch is not a failure — the reply says which case applies; do not re-issue the call.",
     ],
     executionMode: "sequential",
@@ -381,19 +379,15 @@ const manageRenderCall: SubagentRenderCallCb = actionToolRenderCall("subagent_ma
 const messageRenderCall: SubagentRenderCallCb = actionToolRenderCall("subagent_message");
 
 /** subagent_set_model 的 args 读取窄口（类型谓词而非全可选结构 as——taste/no-unsafe-cast）。 */
-function isSetModelArgs(a: unknown): a is { model?: unknown; subagentId?: unknown; runId?: unknown } {
+function isSetModelArgs(a: unknown): a is { model?: unknown; subagentId?: unknown } {
   return typeof a === "object" && a !== null;
 }
 
 /** subagent_set_model 标题行：工具名 + 目标 id + 模型（首个参数可见性）。 */
 const setModelRenderCall: SubagentRenderCallCb = (args, theme, _ctx) => {
   const t = theme as { fg(tag: string, text: string): string; bold(text: string): string };
-  const rec: { model?: unknown; subagentId?: unknown; runId?: unknown } = isSetModelArgs(args) ? args : {};
-  const target = typeof rec.subagentId === "string"
-    ? rec.subagentId
-    : typeof rec.runId === "string"
-      ? rec.runId
-      : "?";
+  const rec: { model?: unknown; subagentId?: unknown } = isSetModelArgs(args) ? args : {};
+  const target = typeof rec.subagentId === "string" ? rec.subagentId : "?";
   const model = typeof rec.model === "string" ? rec.model : "";
   const head = t.fg("toolTitle", t.bold("subagent_set_model ")) + t.fg("accent", target);
   return new Text(model !== "" ? `${head}${t.fg("dim", " · ")}${t.fg("accent", model)}` : head, 0, 0);
@@ -503,7 +497,7 @@ const executeSubagentMessage: SubagentMessageExecuteCb = async (
  */
 const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, params) => {
   const service = assertServiceAvailable();
-  const { subagentId, runId } = resolveSetModelTargetIds(params);
+  const subagentId = resolveSetModelTargetId(params);
   const modelService = requireModelConfigService();
   // 四象限前置裁决：模型必填（变量名即约束——档位单给无意义）；档位缺省或不可用 →
   // 该模型最高可用档。模型不存在 / 无凭据在此抛出（不产生任何写入）；core setModel
@@ -515,7 +509,8 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
   const modelRef = `${resolved.model.provider}/${resolved.model.id}`;
   const thinkingLevel = resolved.thinkingLevel;
 
-  const { target, idLabel } = resolveSetModelTarget(service, subagentId, runId);
+  const target: ModelSwitchTarget = { domain: "chat", record: service.chatActions.getRecordForAction(subagentId) };
+  const idLabel = subagentId;
   const reply = await service.setModel(
     target,
     { provider: resolved.model.provider, modelId: resolved.model.id },
@@ -528,10 +523,6 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
   }
 
   const thinkingSeg = thinkingLevel !== undefined ? ` · thinking ${thinkingLevel}` : "";
-
-  if (reply.scope === "workflow-run") {
-    return renderWorkflowRunSetModelReply(idLabel, modelRef, thinkingSeg, thinkingLevel, reply.aggregate, runId);
-  }
 
   const chat = reply.reply;
   if (chat.kind === "error") {
@@ -553,21 +544,17 @@ const executeSubagentSetModel: SubagentSetModelExecuteCb = async (_toolCallId, p
   );
 };
 
-/** subagent_set_model 目标 id 提取 + 恰好一个互斥裁决（空串视为缺省）。 */
-function resolveSetModelTargetIds(params: Static<typeof SubagentSetModelParams>): {
-  subagentId: string | undefined;
-  runId: string | undefined;
-} {
+/** subagent_set_model 目标 id 提取（空串视为缺省；workflow run 级切换归 workflow_control setModel）。 */
+function resolveSetModelTargetId(params: Static<typeof SubagentSetModelParams>): string {
   const subagentId =
     typeof params.subagentId === "string" && params.subagentId !== "" ? params.subagentId : undefined;
-  const runId = typeof params.runId === "string" && params.runId !== "" ? params.runId : undefined;
-  if ((subagentId === undefined) === (runId === undefined)) {
+  if (subagentId === undefined) {
     throw new Error(
-      "subagent_set_model: exactly one of subagentId (chat subagent) or runId (workflow run) is required. " +
-        "Get ids from subagent_start / subagent_manage {\"action\":\"list\"} / workflow_control status.",
+      "subagent_set_model: subagentId (chat subagent) is required. " +
+        "Get ids from subagent_start / subagent_manage {\"action\":\"list\"}. For a workflow run use workflow_control setModel.",
     );
   }
-  return { subagentId, runId };
+  return subagentId;
 }
 
 /** modelService 缺席 fail-fast（root cause = session_start assembly 失败）。 */
@@ -580,45 +567,6 @@ function requireModelConfigService(): NonNullable<ReturnType<typeof getModelConf
     );
   }
   return modelService;
-}
-
-/** 域分流目标构造：chat 记录（经 chatActions 校验可达）或 workflow-run id。 */
-function resolveSetModelTarget(
-  service: SubagentService,
-  subagentId: string | undefined,
-  runId: string | undefined,
-): { target: ModelSwitchTarget; idLabel: string } {
-  const target: ModelSwitchTarget = subagentId !== undefined
-    ? { domain: "chat", record: service.chatActions.getRecordForAction(subagentId) }
-    : { domain: "workflow-run", runId: runId as string };
-  const idLabel = subagentId ?? (runId as string);
-  return { target, idLabel };
-}
-
-/** workflow-run 聚合应答渲染（model = 解析值 ref）。 */
-function renderWorkflowRunSetModelReply(
-  idLabel: string,
-  modelRef: string,
-  thinkingSeg: string,
-  thinkingLevel: string | undefined,
-  aggregate: RunSwitchAggregateResult,
-  runId: string | undefined,
-): AgentToolResult<SubagentSetModelDetails> {
-  const summary = `${idLabel} model → ${modelRef}${thinkingSeg} — ${aggregate.summary}`;
-  return {
-    content: [{
-      type: "text" as const,
-      text: `${summary}\nMembers: ${aggregate.members.length}, failures: ${aggregate.failures.length}`,
-    }],
-    details: {
-      action: "set-model" as const,
-      summary,
-      scope: "workflow-run" as const,
-      ...(runId !== undefined ? { runId } : {}),
-      model: modelRef,
-      ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-    },
-  };
 }
 
 /** recorded 应答渲染：档位无回读源，如实标「已记录，下一回合生效」+ core 的 notice（原因）。 */

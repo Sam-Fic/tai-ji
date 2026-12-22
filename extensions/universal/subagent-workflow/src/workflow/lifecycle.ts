@@ -140,8 +140,7 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
     processSlot().hooks?.scheduleTrayPush();
   });
 
-  // 切回边沿对账（workflow2 同型：切走会话再切回不重发 session_start，切走期间结算的
-  // run 的通知债权由本边沿承接；域 key 与 workflow2 分开注册，互不覆盖）。
+  // 切回边沿对账（切走会话再切回不重发 session_start，切走期间结算的 run 的通知债权由本边沿承接）。
   subscribeResumeReconcile("subagent-workflow-next", () => {
     void reconcileNotifies();
   });
@@ -178,7 +177,7 @@ type RunsDirProbe =
   | { kind: "ready"; runIds: string[] };
 
 /**
- * runs 目录可用性探测（workflow2 同款三分）：statSync 而非 existsSync 立案（EACCES
+ * runs 目录可用性探测（三分判定）：statSync 而非 existsSync 立案（EACCES
  * 下 existsSync 也返回 false，会把「不可读」伪装成「不存在」）；readdir 先探可读性。
  * 列表过滤 = isWorkflowRunId（B5 冻结裁决④：wf2- 旧格式共存期合法，不入新投影）。
  */
@@ -210,7 +209,7 @@ export function listNextRunIds(runsDir: string): string[] {
 
 /**
  * session_start 探活（只读；fail-visible = 显式通知 + 日志，零写盘零收编）。
- * 单 run 折叠失败跳过记错，不阻断启动（同 workflow2 降级行为）。
+ * 单 run 折叠失败跳过记错，不阻断启动（降级行为）。
  */
 function probeRunsAtSessionStart(ctx: ExtensionContext): void {
   const assembly = processSlot().assembly;
@@ -321,7 +320,7 @@ function notifyOrLog(ctx: ExtensionContext, message: string, level: "info" | "wa
 
 // ── 终局通知对账 + live writer 薄查询 ────────────────────────────────────────
 
-/** 轻量通知对账：磁盘终局 run 的 wf-done 通知按 notifyId 幂等补投（workflow2 同型）。 */
+/** 轻量通知对账：磁盘终局 run 的 wf-done 通知按 notifyId 幂等补投。 */
 async function reconcileNotifies(): Promise<void> {
   try {
     const assembly = processSlot().assembly;
@@ -349,7 +348,7 @@ async function reconcileNotifies(): Promise<void> {
       }
     }
   } catch (err) {
-    // 对账异常只记日志不抛错影响主回合（workflow2 同款降级行为）。
+    // 对账异常只记日志不抛错影响主回合（降级行为）。
     logger.warn("[workflow-next] notify reconcile failed", { reason: err instanceof Error ? err.message : String(err) });
   }
 }

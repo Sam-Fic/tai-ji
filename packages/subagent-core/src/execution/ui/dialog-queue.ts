@@ -22,6 +22,7 @@
 
 import { isDialogMethod } from "./ui-interaction-model.ts";
 import { getLogger } from "../../core/logger.ts";
+import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 
 /** L2 队列可观测日志（与 ui-request-handler-factory 同 component 惯例）。 */
 const logger = getLogger("subagents");
@@ -340,11 +341,21 @@ export class DialogGlobalQueue {
  * 没有实例引用链，模块级登记点是交界面（对齐 host-ui-endpoint 的
  * setHostUiRequestEndpoint 先例）。
  */
-let activeDialogQueue: DialogGlobalQueue | undefined;
+type ActiveDialogQueueSlot = { current: DialogGlobalQueue | undefined };
+const ACTIVE_DIALOG_QUEUE_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.activeDialogQueueRef);
+
+function getActiveDialogQueueSlot(): ActiveDialogQueueSlot {
+  let slot = Reflect.get(globalThis, ACTIVE_DIALOG_QUEUE_SLOT_KEY) as ActiveDialogQueueSlot | undefined;
+  if (!slot) {
+    slot = { current: undefined };
+    Reflect.set(globalThis, ACTIVE_DIALOG_QUEUE_SLOT_KEY, slot);
+  }
+  return slot;
+}
 
 /** 登记活跃队列（createUiRequestHandlerForMode 调用；undefined = 注销）。 */
 export function registerActiveDialogQueue(queue: DialogGlobalQueue | undefined): void {
-  activeDialogQueue = queue;
+  getActiveDialogQueueSlot().current = queue;
 }
 
 /**
@@ -360,10 +371,10 @@ export function registerActiveDialogQueue(queue: DialogGlobalQueue | undefined):
  * 未登记队列（headless / 无 UI 通道宿主）或该 pid 无 pending 时 no-op。
  */
 export function notifyChildProcessExited(pid: number): void {
-  activeDialogQueue?.rejectChildDialogs({ pid });
+  getActiveDialogQueueSlot().current?.rejectChildDialogs({ pid });
 }
 
 /** 测试钩子：读当前登记队列（undefined = 未登记）。 */
 export function _getActiveDialogQueueForTest(): DialogGlobalQueue | undefined {
-  return activeDialogQueue;
+  return getActiveDialogQueueSlot().current;
 }

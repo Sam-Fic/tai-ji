@@ -3,7 +3,7 @@
 // 真文件系统协作测试（mkdtemp 自建自清；fs-guard 白名单 tmpdir）→ 集成池
 // （TAIJI_TEST_INTEGRATION=1 真跑；登记表 test-guard/integration-fs-pool.json）。
 //
-// 覆盖（resolveWorkflow2Runs 的 readRunLogFileGuarded 前置——O_NONBLOCK open +
+// 覆盖（resolveWorkflowRuns 的 readRunLogFileGuarded 前置——O_NONBLOCK open +
 // 同 fd fstat，镜像 subagent-core shared/regular-file.ts；本包生产依赖不引
 // subagent-core，前置为本地镜像，一致性由本用例与 core 侧 FIFO 用例两头钉住）：
 // - 运行日志被替换成同名 FIFO → calls=[]（run 存在性兕底，与流被清理同语义），
@@ -18,13 +18,13 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../test-guard/integration-gate.ts'
-import { resolveWorkflow2Runs } from '../discovery/workflows.js'
+import { resolveWorkflowRuns } from '../discovery/workflows.js'
 
 const INTEGRATION_DESCRIBE_SUFFIX = INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''
 
 const SID = '0f0e0d0c-0b0a-0908-0706-050403020100'
-const RUN_ID = 'wf2-1700000000000-aaaaaaaaaaaa'
-const MEMBER_SESSION_FILE = '/sessions/a1b2c3d4-e5f6-7890-abcd-ef0123456789.jsonl'
+const RUN_ID = 'wf-17000000-0000-4000-8000-aaaaaaaaaaaa'
+const MEMBER_SUBAGENT_ID = 'sa-member-1'
 
 let dir: string
 let runsDir: string
@@ -42,11 +42,11 @@ afterEach(() => {
 function runLogLines(): string[] {
   return [
     {
-      v: 1, seq: 1, ts: 1700000000000, type: 'run.created',
-      runId: RUN_ID, mainSessionId: SID, workflowName: 'demo',
-      displayScriptPath: '/tmp/demo.js', scriptSource: 'log("x");', args: {},
+      seq: 1, ts: 1700000000000, type: 'run.created',
+      runId: RUN_ID, mainSessionId: SID, owner: { pid: 1 },
+      spec: { scriptSource: '/* @pi-meta\nname: demo\n*/', args: {}, workspace: '/tmp' },
     },
-    { v: 1, seq: 2, ts: 1700000000001, type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', sessionFile: MEMBER_SESSION_FILE },
+    { seq: 2, ts: 1700000000001, type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', subagentId: MEMBER_SUBAGENT_ID },
   ]
 }
 
@@ -54,19 +54,19 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run log 读前置（FIFO �
   it('常规运行日志正常路径不受前置影响：calls 照常提取', async () => {
     writeFileSync(join(runsDir, `${RUN_ID}.jsonl`), runLogLines().map((l) => JSON.stringify(l)).join('\n') + '\n', 'utf8')
 
-    const workflows = await resolveWorkflow2Runs(runsDir, new Map())
+    const workflows = await resolveWorkflowRuns(runsDir, new Map())
 
     expect(workflows).toHaveLength(1)
     expect(workflows[0]?.runId).toBe(RUN_ID)
     expect(workflows[0]?.calls).toHaveLength(1)
-    expect(workflows[0]?.calls[0]?.sessionId).toBe('a1b2c3d4-e5f6-7890-abcd-ef0123456789')
+    expect(workflows[0]?.calls[0]?.sessionId).toBe(MEMBER_SUBAGENT_ID)
   })
 
   it('运行日志被替换成 FIFO → calls=[]（run 存在性兕底），不永久阻塞', async () => {
     const fifoPath = join(runsDir, `${RUN_ID}.jsonl`)
     execFileSync('mkfifo', [fifoPath])
 
-    const workflows = await resolveWorkflow2Runs(runsDir, new Map())
+    const workflows = await resolveWorkflowRuns(runsDir, new Map())
 
     expect(workflows).toHaveLength(1)
     expect(workflows[0]?.runId).toBe(RUN_ID)

@@ -1,7 +1,4 @@
 import type { Segment } from './segments'
-// workflow-result 通知的 reason 判据词表镜像（类型级引用：workflow.ts 只导出类型、无运行时值，
-// 镜像表 WORKFLOW_DONE_REASON_OUTCOME 以子代理穷尽性把增删值收敛到编译期）
-import type { WorkflowDoneReason } from './workflow'
 // notify 通道 customType 词表单源（extension-protocol）：生产侧（壳 sendMessage /
 // subagent-core notifier）与全部消费方 import 同一常量，双侧等值构造性成立
 // 轻量子出口：schema 直持型符号（assertDetails/CompatContractViolation 单契约常量）不经
@@ -757,10 +754,41 @@ export function parseBackgroundBashDetails(details: unknown): BackgroundBashDeta
 export type WorkflowResultOutcome = 'completed' | 'failed' | 'neutral'
 
 /**
+ * workflow-result 完成通知的 done 终态原因词表（reason 三态判定的判据词表单源）。
+ * 与 core 值域对齐（time_limited 已随 ADR-0190 墙钟判死退役收口）。
+ */
+export type WorkflowDoneReason =
+  | 'completed'
+  | 'failed'
+  | 'aborted'
+  | 'budget_limited'
+  | 'partially_succeeded'
+
+/**
+ * WorkflowDoneReason 值全集（跨包值级等价断言的成员集合 + 消费方全集遍历数据源）。
+ * 正向（元组含非联合值）由 satisfies 拦截，反向（联合扩值漏改元组）由下方编译锁拦截。
+ */
+export const WORKFLOW_DONE_REASON_ALL = [
+  'completed',
+  'failed',
+  'aborted',
+  'budget_limited',
+  'partially_succeeded',
+] as const satisfies readonly WorkflowDoneReason[]
+
+type _WorkflowDoneReasonCoversAll = [WorkflowDoneReason] extends [
+  (typeof WORKFLOW_DONE_REASON_ALL)[number],
+]
+  ? true
+  : ['WorkflowDoneReason 扩值须同步 WORKFLOW_DONE_REASON_ALL 元组']
+
+export const WORKFLOW_DONE_REASON_COVERAGE_LOCK: _WorkflowDoneReasonCoversAll = true
+
+/**
  * reason → 三态判定镜像表。
  *
- * Record<WorkflowDoneReason, ...> 穷尽性由编译器强制：shared/workflow.ts 的
- * WorkflowDoneReason（只导出类型、无运行时值）增删值本处即编译期报错，不静默漂移。
+ * Record<WorkflowDoneReason, ...> 穷尽性由编译器强制：本文件的 WorkflowDoneReason
+ * 增删值本处即编译期报错，不静默漂移。
  */
 const WORKFLOW_DONE_REASON_OUTCOME: Record<WorkflowDoneReason, WorkflowResultOutcome> = {
   completed: 'completed',

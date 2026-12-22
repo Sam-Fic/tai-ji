@@ -118,18 +118,6 @@ describe("/subagent-model — 成功路（payload → setModel → 结果文件�
     expect(JSON.parse(raw)).toEqual({ scope: "chat", reply: { kind: "recorded", notice: "已记录，下次执行生效。" } });
   });
 
-  it("runId 目标：workflow-run 域分流（不触 getRecordForAction）", async () => {
-    const service = stubService();
-    const { deps: d } = deps(service);
-    const { ctx } = rpcCtx();
-
-    const args = JSON.stringify({ requestId: "req-run", runId: "wf-1", provider: "p", modelId: "m" });
-    await runSubagentModelRpc(d, args, ctx);
-
-    expect(service.chatActions.getRecordForAction).not.toHaveBeenCalled();
-    expect(service.setModel).toHaveBeenCalledWith({ domain: "workflow-run", runId: "wf-1" }, { provider: "p", modelId: "m" }, undefined);
-  });
-
   it("handler 不抛（即使 setModel 桩 resolve 失败也不向上传播）", async () => {
     const service = stubService();
     service.setModel.mockResolvedValue({ scope: "error", message: "目录无此模型（最接近的候选：X）" });
@@ -198,15 +186,16 @@ describe("/subagent-model — 失败路（envelope 落盘 + 全程不抛）", ()
     expect(envelope.error.message).toContain("provider");
   });
 
-  it("subagentId 与 runId 双给：invalid_payload envelope（wire 契约二选一）", async () => {
+  it("缺 subagentId：invalid_payload envelope（workflow run 级切换归 workflow_control setModel）", async () => {
     const { deps: d } = deps(stubService());
     const { ctx } = rpcCtx();
 
-    const args = JSON.stringify({ requestId: "req-both", subagentId: "sa-1", runId: "wf-1", provider: "p", modelId: "m" });
+    const args = JSON.stringify({ requestId: "req-both", provider: "p", modelId: "m" });
     await runSubagentModelRpc(d, args, ctx);
 
-    const envelope = JSON.parse(readFileSync(resultFile("req-both"), "utf8")) as { error: { code: string } };
+    const envelope = JSON.parse(readFileSync(resultFile("req-both"), "utf8")) as { error: { code: string; message: string } };
     expect(envelope.error.code).toBe("invalid_payload");
+    expect(envelope.error.message).toContain("subagentId");
   });
 
   it("service 未就绪（session_start 前）：subagent_runtime_not_ready envelope", async () => {

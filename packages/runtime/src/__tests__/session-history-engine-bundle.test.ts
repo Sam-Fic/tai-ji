@@ -2015,7 +2015,7 @@ describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03�
     bus.publish(sid, pushMsg('message.tool_call_start', { sessionId: sid, n: 2 })) // seq 4 stream
     bus.publish(sid, pushMsg('session.subagents', { sessionId: sid, subagents: [] })) // seq 5 state
     bus.publish(sid, pushMsg('message.complete', { sessionId: sid, n: 3 })) // seq 6 stream
-    bus.publish(sid, pushMsg('session.workflowUpdate', { sessionId: sid, runId: 'w1' })) // seq 7 state
+    bus.publish(sid, pushMsg('session.state_changed', { sessionId: sid, modelId: 'm1' })) // seq 7 state
     bus.publish(sid, pushMsg('session.state_changed', { sessionId: sid, modelId: 'm1' })) // seq 8 state
 
     const { cap, handler } = makeHandler({ messageBus: bus })
@@ -2043,7 +2043,7 @@ describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03�
       'session.commands',
       'session.state_changed',
       'session.subagents',
-      'session.workflowUpdate',
+      'session.state_changed',
     ])
     expect(lastSeq).toBe(8)
   })

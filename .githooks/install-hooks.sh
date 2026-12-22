@@ -2512,8 +2512,8 @@ fi
 #   判定，不依赖 staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关
 #   （R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
 # ============================================================================
-RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)extensions/universal/session-reader/src/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
-if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/session/|^extensions/universal/(session-reader|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
+RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)packages/runtime/src/services/workflow-next/**' ':(glob)extensions/universal/session-reader/src/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
+if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/(session|workflow-next)/|^extensions/universal/(session-reader|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
     print_section "[改名冻结白名单检查]"
     if [ ! -f "scripts/check-rename-freeze.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-rename-freeze.mjs（B0 检查交付物缺失）${NC}"

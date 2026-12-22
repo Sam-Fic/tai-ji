@@ -1,23 +1,15 @@
 /**
- * useSubagentModel —— subagent / workflow run 执行模型切换编排（subagent-model-switch
- * §7.1 入口层前端半边；R2 features 层，跨 api + 回执态的唯一合法层，ADR-0028「api 调用
- * 只在 features 层」落点）。
+ * useSubagentModel —— chat 域子代理执行模型切换编排（subagent-model-switch §7.1
+ * 入口层前端半边；R2 features 层）。workflow run 级模型切换走 workflow-next store
+ * 的 setModel（session.workflowAction），不经本 composable。
  *
- * 回执消费范式照 useModel.ts 现役范式（U6 弃乐观写）：**应答到达才写显示态，禁用请求值
- * 乐观写**——已生效型的生效模型可能 ≠ 请求目标（pi 模型族静默替换成同族模型，§6.4）；
- * 已记账型不携带档位值。RPC 失败默认不写任何状态（标签维持切换前显示——分支③由本范式
- * 构造性成立），例外分域：chat 域走 catch 通道，按「记账已写」型错误码亮灯
- * （SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES，D3 缺陷七：宿主先写覆盖记账再回错误，
- * 错误即意图受理凭证；词表外码如 credential_missing 在该域宿主不写，badge 不亮）；run 级
- * 聚合不设分型门——宿主 run 级意图恒写（聚合返回后统一写，不分成败码），switched 成员与
- * 聚合应答失败名单（reply.failures）成员均按成员键补写 overrideIntent 亮 badge
- * （switched 成员重派同样吃 run 级覆盖——badge 不等载荷重推，dmg-r3-4 同屏一致）。
+ * 回执消费范式照 useModel.ts：应答到达才写显示态，禁用请求值乐观写——已生效型的
+ * 生效模型可能 ≠ 请求目标；已记账型不携带档位值。RPC 失败默认不写任何状态，例外：
+ * 按「记账已写」型错误码（SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES）亮 overrideIntent
+ * （宿主先写覆盖记账再回错误，错误即意图受理凭证）。
  *
- * 显示态（回执态）的归属与生命周期：renderer 会话期内存（模块级 reactive Map，跨组件
- * 实例共享——SubagentTab / WorkflowVizOverlayHost 各自调本 composable 读同一份）；**不写
- * Subagent.model 等详情载荷字段**（那是 runtime 详情载荷组装的域，前端写它会
- * 被下一帧 runtime 推送冲掉）。重载后回执态随组件生命周期丢失，标签由详情载荷字段
- * 承接（分支④「最近生效值」——仅活进程在场 / 覆盖状态），见 resolveSubagentModelDisplay。
+ * 显示态存 renderer 会话期模块级 reactive Map（不写 Subagent.model 载荷字段），重载后
+ * 由详情载荷字段承接，见 resolveSubagentModelDisplay。
  */
 import { computed, reactive } from 'vue'
 import type { ComputedRef } from 'vue'
@@ -29,11 +21,8 @@ import type { Subagent } from '@taiji/shared'
 import type {
   ProviderId,
   SubagentChatSetModelReply,
-  SubagentSetModelAggregateReply,
-  SubagentSetModelMemberFailure,
   SubagentSetModelReply,
   SubagentStatus,
-  WorkflowAgentCall,
 } from '@taiji/shared'
 import { SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES } from '@taiji/shared'
 
@@ -62,13 +51,8 @@ export interface SubagentModelDisplay {
   overridden: boolean
 }
 
-/** 显示态键：chat 域 = subagentId；workflow 域 = `${runId}:${memberRunId}`（成员标识 = 聚合应答与成员态数组的同维成员 runId，§7.1）。 */
+/** 显示态键 = subagentId。 */
 type DisplayKey = string
-
-/** workflow 成员显示键（runId + 聚合成员标识；模块私有——runtime/shared 侧仅注释对齐锚，无代码消费方）。 */
-function subagentMemberDisplayKey(runId: string, memberRunId: string): DisplayKey {
-  return `${runId}:${memberRunId}`
-}
 
 /**
  * 回执态注册表（模块级单例——renderer 会话期，跨组件实例共享；测试经
@@ -140,46 +124,6 @@ function applyChatModelReply(key: string, reply: SubagentChatSetModelReply, inte
   })
 }
 
-/** run 级聚合回执 → 按成员键分写（成员标识 = 聚合成员 runId）：switched 且有生效值成员
- *  写生效值 + 意图；not-active / not-applicable 成员只写意图（记账路径，重派生效）；
- *  switched 但无生效值（契约外形态）不写（禁虚构生效值）；失败名单成员不写生效值
- *  （分支③）但一律补写意图亮 badge，失败事实经 onMemberFailure 呈现（补写不吞错误）。 */
-function applyAggregateModelReply(
-  runId: string,
-  reply: SubagentSetModelAggregateReply,
-  intentRef: string,
-  onMemberFailure: (failure: SubagentSetModelMemberFailure) => void,
-): void {
-  for (const member of reply.members) {
-    const key = subagentMemberDisplayKey(runId, member.runId)
-    if (member.state === 'switched' && member.effectiveModel !== undefined) {
-      displayStates.set(key, {
-        effectiveModel: toModelRef(member.effectiveModel.provider, member.effectiveModel.modelId),
-        // 意图受理凭证（chat 域 effective 分支 F1-31 同款；dmg-r3-4）：宿主 run 级意图
-        // 恒写（model-switch workflow-run 分支聚合返回后不分成败码 setModelOverride +
-        // persistRunOverride），switched 成员后续重派同样吃 run 级覆盖——badge 事实依据
-        // = 意图已受理，补写意图 ref 不等 model-override 帧落运行日志后的下次载荷重推
-        // （消除与同批失败成员 badge 同屏不一致的窗口内空窗）
-        overrideIntent: intentRef,
-        // 成员生效档位为 optional（wire 契约：仅回读成功成员携带）：缺省不写，
-        // 同上「UI 跟随事实」——档位未知时不虚构，读取端回退盖章值
-        ...(member.effectiveThinkingLevel !== undefined ? { thinkingLevel: member.effectiveThinkingLevel } : {}),
-      })
-    } else if (member.state === 'not-active' || member.state === 'not-applicable') {
-      displayStates.set(key, { overrideIntent: intentRef })
-    }
-  }
-  for (const failure of reply.failures) {
-    // 失败名单成员：生效值未知（分支③，不写 effectiveModel），但 overrideIntent 一律
-    // 补写亮 badge——宿主 run 级意图恒写（model-switch workflow-run 分支：聚合返回后
-    // 统一 setModelOverride + persistRunOverride，不分成败码），失败成员（含
-    // credential_missing / 透传码）后续重派一律吃 run 级覆盖（workflow-dispatch 派发
-    // 侧覆写 opts.model）；chat 域 catch 通道的「记账已写」词表门控不适用于本分面。
-    displayStates.set(subagentMemberDisplayKey(runId, failure.runId), { overrideIntent: intentRef })
-    onMemberFailure(failure)
-  }
-}
-
 /** 四分支合成输入（详情载荷面 + 回执态面）。 */
 export interface SubagentModelDisplayInput { // oe-exempt:20261006:framework:wire 展示输入契约形状（u-foundation 定形，单实现常态）
   /** 回执态（renderer 会话期；未切换过 / 重载后 = undefined）。 */
@@ -190,10 +134,8 @@ export interface SubagentModelDisplayInput { // oe-exempt:20261006:framework:wir
   modelOverride?: string
   /** 最近生效值（详情载荷 recentEffectiveModel——pi session model_change 尾条目）。 */
   recentEffectiveModel?: { provider: string; modelId: string }
-  /** 详情载荷主体的引擎原生执行状态（B5 泛词消歧 A9：原 recordStatus——record 词退役 +
-   *  双族 union 语义显名；chat 域 = SubagentStatus，workflow 域 = WorkflowAgentCall.status，
-   *  调用点判别）。分支④活进程门控（§6.4/§9 消费域三条件之一）：仅 'running' 时分支④可达。 */
-  rawAgentStatus?: SubagentStatus | WorkflowAgentCall['status']
+  /** 详情载荷主体的子代理执行状态（SubagentStatus）。分支④活进程门控：仅 'running' 时分支④可达。 */
+  rawAgentStatus?: SubagentStatus
 }
 
 /**
@@ -261,10 +203,9 @@ export function resolveSubagentThinkingLevel(
   return display?.thinkingLevel ?? stampedLevel
 }
 
-/** setSubagentModel 的目标参数（wire 契约：subagentId 与 runId 二选一；provider 品牌类型随 wire 契约）。 */
+/** setSubagentModel 的目标参数（wire 契约：chat 域 subagentId；provider 品牌类型随 wire 契约）。 */
 export interface SubagentSetModelTarget { // oe-exempt:20261006:framework:wire 切换目标契约形状（u-foundation 定形，单实现常态）
-  subagentId?: string
-  runId?: string
+  subagentId: string
   provider: ProviderId
   modelId: string
   thinkingLevel?: string
@@ -283,22 +224,10 @@ export function useSubagentModel() {
     return displayStates.get(subagentId)
   }
 
-  /** workflow run 成员目标的显示态读取（响应式；成员标识 = 聚合成员 runId）。 */
-  function memberDisplayOf(runId: string, memberRunId: string): SubagentModelDisplayState | undefined {
-    return displayStates.get(subagentMemberDisplayKey(runId, memberRunId))
-  }
-
   /**
-   * 提交切换：请求 → runtime → 宿主编排 → 应答三形态分流写显示态：
-   * - chat 两型：effective → 写 effectiveModel（回读生效值）+ overrideIntent（意图受理
-   *   凭证——F1-31 裁决候选 A）；recorded → 写 overrideIntent
-   *   （本次目标——「已记录，下次执行生效」的标签承接）；
-   * - run 级聚合：按成员键写——switched 成员写生效值 + overrideIntent（意图受理凭证，
-   *   dmg-r3-4：宿主 run 级意图恒写，switched 成员后续重派同样吃 run 级覆盖，badge
-   *   不等载荷重推）；not-active / not-applicable 成员写 overrideIntent（记账路径，
-   *   重派生效）；失败名单成员不写生效值（分支③），但一律补写 overrideIntent 亮 badge
-   *   （宿主 run 级意图恒写——聚合返回后统一写、不分成败码，失败成员重派吃覆盖），
-   *   toast 分项呈现照常（成员标识 + 失败分型）。
+   * 提交切换：请求 → runtime → 宿主编排 → chat 两型应答写显示态：
+   * effective → 写 effectiveModel（回读生效值）+ overrideIntent（意图受理凭证）；
+   * recorded → 写 overrideIntent（本次目标——「已记录，下次执行生效」的标签承接）。
    *
    * @returns 应答（成功）；失败返回 undefined（toast 已报，显示态未动）。
    */
@@ -314,7 +243,6 @@ export function useSubagentModel() {
       // 词表外错误（credential_missing 未写 / 校验型未写 / 通道型未知）一律不写。
       const code = (e as { code?: unknown }).code
       if (
-        target.subagentId !== undefined &&
         typeof code === 'string' &&
         (SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES as readonly string[]).includes(code)
       ) {
@@ -325,28 +253,12 @@ export function useSubagentModel() {
     }
   }
 
-  /** 应答 → 显示态写入（setSubagentModel 的状态半边；导出供测试直驱回执消费断言）。
-   *  分域状态写入单源在模块级 applyChatModelReply / applyAggregateModelReply，此处只做
-   *  域分流与失败 toast 接线（toast 依赖本 composable 闭包的 i18n）。 */
+  /** 应答 → 显示态写入（chat 两型，状态写入单源 = 模块级 applyChatModelReply）。 */
   function applyReplyToDisplay(target: SubagentSetModelTarget, reply: SubagentSetModelReply): void {
-    const intentRef = toModelRef(target.provider, target.modelId)
-    if ('kind' in reply) {
-      // chat 域两型（subagentId 目标）
-      const key = target.subagentId
-      if (key === undefined) return
-      applyChatModelReply(key, reply, intentRef)
-      return
-    }
-    // run 级聚合（runId 目标）：按成员键分写（成员标识 = 聚合成员 runId）
-    const runId = target.runId
-    if (runId === undefined) return
-    applyAggregateModelReply(runId, reply, intentRef, (failure) => {
-      // toast 分项呈现照常（错误应答的失败事实必须可见——显示态补写不吞错误）
-      toastError(t('panel.sideDrawer.modelSwitchMemberFailed', { member: failure.runId, reason: failure.reason }))
-    })
+    applyChatModelReply(target.subagentId, reply, toModelRef(target.provider, target.modelId))
   }
 
-  return { setSubagentModel, displayOf, memberDisplayOf, applyReplyToDisplay }
+  return { setSubagentModel, displayOf, applyReplyToDisplay }
 }
 
 // ── [subagent-detail-model-info 2026-10-15] 详情页模型信息展示合成 ──────────────

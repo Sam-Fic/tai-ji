@@ -69,7 +69,6 @@ vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects:
     // loadSubagents/loadWorkflows 也在首发路径内。给空返回避免 unhandled rejection。
     getCommands: vi.fn().mockResolvedValue({ commands: [] }),
     getSubagents: vi.fn().mockResolvedValue([]),
-    getWorkflows: vi.fn().mockResolvedValue([]),
     // wave:runtime-patch W2：migrateImage 走 @/api（从 @/lib/ipc 迁来）。默认 resolve(undefined)（非迁移路径）。
     migrateImage: migrateCtrl.migrateSessionImage,
   },

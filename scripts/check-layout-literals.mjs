@@ -63,10 +63,6 @@ export const LAYOUT_LITERAL_EXEMPT = [
     reason: 'WARN 残留探测 fixture 必须构造旧布局形态（pi/agent、pi/sessions 目录）——探测对象即旧布局残留，语义耦合',
   },
   {
-    file: 'packages/runtime/src/services/session/workflow-extractor.ts',
-    reason: ':236 历史证据标注行（B 布局迁移前旧布局时期的实测记录，历史证据不改写）',
-  },
-  {
     file: 'packages/runtime/test/recent-workspaces-real.test.ts',
     reason: '负向回归断言：字面量 pi/agent 即「getConfigDir() 返回值不得含旧布局子串」的断言本体（检查同盟，非违规）',
   },

@@ -522,8 +522,8 @@ const providerStorePathsSrc = ({ storeSegment = 'ext-sessions', regex = DEFAULT_
   ].join('\n')
 
 // 第十一组（域 2 subagent-core 侧，M2 组交付文件公式单点）fixture：artifacts 公式
-// 实现体（core 双引号形态，execution 域单点）+ workflow spill 薄壳（re-export 保持
-// runArtifactsDir 导出名）；drift 注入段名 / 摘除 re-export 观察域 2 各轴红。
+// 实现体（core 双引号形态，execution 域单点）+ workflow 持久化 paths（re-export 保持
+// workflowRunSpillDir 导出名）；drift 注入段名 / 摘除 re-export 观察域 2 各轴红。
 const coreSessionArtifactsDirSrc = ({ segment = 'artifacts' } = {}) =>
   [
     `import { join } from "node:path"`,
@@ -539,7 +539,7 @@ const coreSpillSrc = ({ reexport = true } = {}) =>
     `import { sessionArtifactsDir } from "../../execution/assembly/session-artifacts-dir.ts"`,
     ``,
     ...(reexport
-      ? [`export { sessionArtifactsDir as runArtifactsDir }`, ``]
+      ? [`export { sessionArtifactsDir as workflowRunSpillDir }`, ``]
       : [`export { spillFilePath }`, ``]),
   ].join('\n')
 
@@ -573,7 +573,7 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
       'extensions/universal/retry-rules/package.json': retryRulesExtPkgJson(retryRulesPkg),
       'packages/extension-protocol/src/provider-store-paths.ts': providerStorePathsSrc(psp),
       'packages/subagent-core/src/execution/assembly/session-artifacts-dir.ts': coreSessionArtifactsDirSrc(coreArtifacts),
-      'packages/subagent-core/src/workflow2/storage/spill.ts': coreSpillSrc(spill),
+      'packages/subagent-core/src/workflow/persistence/paths.ts': coreSpillSrc(spill),
     },
     missing,
     script: SCRIPT,
@@ -623,7 +623,7 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
       expect(r.stdout).toContain(`域 11 镜像 getQuotaWatchDir 经 ${PSP_STORE_SEGMENT_CONST} 拼路径（无旁路字面量）`)
       // 第十一组（域 2，M2 组交付文件公式单点）：subagent-core artifacts 公式 + spill 薄壳
       expect(r.stdout).toContain(`域 2 artifacts 域段一致（'artifacts'，shared ${SHARED_FN} ↔ subagent-core sessionArtifactsDir）`)
-      expect(r.stdout).toContain('域 2 spill 薄壳保持 runArtifactsDir re-export（公式单源，runtime 消费侧零改动）')
+      expect(r.stdout).toContain('域 2 workflow 持久化 paths 保持 workflowRunSpillDir re-export（公式单源，禁第二份 artifacts 字面量）')
       // 第十二组（域 artifacts renderer 镜像）：main.ts artifactEntryAbsPath 模板字面量
       expect(r.stdout).toContain(`域 artifacts renderer 存储树根段一致（'ext-sessions'，shared ↔ renderer main.ts 镜像）`)
       expect(r.stdout).toContain(`域 artifacts renderer 域段一致（'artifacts'，shared ${SHARED_FN} ↔ renderer main.ts 镜像）`)
@@ -973,12 +973,12 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
     }
   })
 
-  it('漂移红（域 2 spill 薄壳摘除 runArtifactsDir re-export）→ exit 1，报公式单源指引', () => {
+  it('漂移红（域 2 workflow spill re-export 摘除 workflowRunSpillDir）→ exit 1，报公式单源指引', () => {
     const fx = makeMirror({ spill: { reexport: false } })
     try {
       const r = fx.run()
       expect(r.status).toBe(1)
-      expect(r.stderr).toContain(`域 2 spill 薄壳漂移：`)
+      expect(r.stderr).toContain(`域 2 workflow spill re-export 漂移：`)
       expect(r.stderr).toContain(`未保持 ${CORE_SPILL_REEXPORT_SNIPPET} re-export`)
       expect(r.stderr).toContain('恢复动作')
     } finally {

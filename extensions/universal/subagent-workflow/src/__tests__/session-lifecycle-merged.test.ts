@@ -8,11 +8,11 @@
 // [B13/B14 legacy surface removal] 旧 workflow 域随本分支退役，其生命周期用例随退役面删除：
 //   - run store（JsonlRunStore.loadAll / storeHealthy 回传 / crash recovery / kill-9 中断
 //     收编）：新格式 workflow run log 的启动收编（startup_sweep）与回放归
-//     subagent-core workflow2 引擎测试（engine-resume / reduce），壳层不再装配 run store；
+//     subagent-core workflow 域引擎测试，壳层不再装配 run store；
 //   - registerWorkflowTool 的 lazyDeps 检查出口（store unavailable / Session not initialized）：
 //     工具随旧域退役；
 //   - 孤儿 run 对账清理场景层（orphan-run-reap：终局化移除 + 引用解析 + 宽限窗删五件）：
-//     对账链已删，workflow2 run log 落 session 存储树（ADR-0141），回收 = 删会话整树。
+//     对账链已删，workflow run log 落 session 存储树（ADR-0141），回收 = 删会话整树。
 //
 // fs-pool / e2e-map 登记同步由集成池合并批次统一收口。
 
@@ -680,21 +680,26 @@ describe("session_start 兜底触发统一保留维护回合（[W1 / D5 触发�
 // ── 组 7：session_before_tree 运行态门（branch-sandbox-resume B7②）────────────────
 //
 // 断言面 = 门的对外行为：本会话存在 running run 时树导航被取消（{ cancel: true }）；
-// 无 run / 全部非 running / 运行日志不可读 → 放行（undefined）。运行态判定锚 = 磁盘折叠
-// 事实（workflow/runs/*.jsonl → reduce → lifecycle），不读内存。注册幂等（模块级标志），
+// 无 run / 全部非 running / 运行日志不可读 / 旧 wf2- runId → 放行（undefined）。运行态判定锚 = 新域
+// run log 经 replayRun 重放的 status === 'running'，不读内存。注册幂等（模块级标志），
 // 本组经 vi.resetModules + 动态 import 取新世代的 session-lifecycle 模块（放在文件末尾：
 // resetModules 后 mock 工厂重跑，文件顶部静态绑定仍是旧实例，不影响前面各组）。
 
 describe("session_before_tree 运行态门（B7②）", () => {
   const TREE_SID = "01a26ff7-7cba-77c1-b1f8-8fcf7d103167";
-  const RUNNING_ID = "wf2-1797174961944-bb57f5fb0c5c";
-  const SETTLED_ID = "wf2-1797174962000-aaaaaaaaaaaa";
+  const RUNNING_ID = "wf-17971749-6194-4a00-8000-000000000001";
+  const SETTLED_ID = "wf-17971749-6200-4a00-8000-000000000002";
+  const OLD_WF2_ID = "wf2-1797174963000-cccccccccccc";
   let dataDir: string;
   let runsDir: string;
 
   function runLog(runId: string, frames: Array<Record<string, unknown>>): string {
-    const created = { v: 1, type: "run.created", seq: 1, ts: 1000, runId, mainSessionId: TREE_SID, workflowName: "gate", displayScriptPath: "/g.js", scriptSource: 'await agent({ description: "a" })', args: {} };
-    return [created, ...frames.map((f, i) => ({ v: 1, seq: i + 2, ts: 1010 + i, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
+    const created = {
+      type: "run.created", seq: 1, ts: 1000, runId, mainSessionId: TREE_SID,
+      owner: { pid: 1, pidStartTimeSec: 1 },
+      spec: { scriptSource: 'await agent({ prompt: "x", name: "a" })', args: {}, workspace: "/p" },
+    };
+    return [created, ...frames.map((f, i) => ({ seq: i + 2, ts: 1010 + i, ...f }))].map((l) => JSON.stringify(l)).join("\n") + "\n";
   }
 
   async function mountGate(): Promise<{ gate: (event: unknown, ctx: unknown) => Promise<unknown>; registered: number }> {
@@ -756,16 +761,27 @@ describe("session_before_tree 运行态门（B7②）", () => {
     expect(await gate({}, treeCtx("../../escape"))).toBeUndefined();
   });
 
-  it("running run 在场 → 取消树导航（cancel:true）；全部非 running / 损坏运行日志跳过 → 放行", async () => {
+  it("running run 在场 → 取消树导航（cancel:true）；interrupted / 终态 / 损坏日志 / 旧 wf2- runId → 放行", async () => {
     fs.mkdirSync(runsDir, { recursive: true });
     const { gate } = await mountGate();
-    fs.writeFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), runLog(RUNNING_ID, [{ type: "step.started", stepIndex: 0, attempt: 1, name: "a", inputHash: "h", reuse: false }]));
-    fs.writeFileSync(path.join(runsDir, `${SETTLED_ID}.jsonl`), runLog(SETTLED_ID, [{ type: "run.settled", outcome: "done" }]));
-    fs.writeFileSync(path.join(runsDir, "wf2-1797174963000-cccccccccccc.jsonl"), "not-json\n");
+    fs.writeFileSync(
+      path.join(runsDir, `${RUNNING_ID}.jsonl`),
+      runLog(RUNNING_ID, [
+        { type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "a", inputHash: "h", model: { provider: "p", modelId: "m" } },
+      ]),
+    );
+    fs.writeFileSync(path.join(runsDir, `${SETTLED_ID}.jsonl`), runLog(SETTLED_ID, [{ type: "run.settled", outcome: "completed" }]));
+    fs.writeFileSync(path.join(runsDir, `${OLD_WF2_ID}.jsonl`), runLog(OLD_WF2_ID, []));
+    fs.writeFileSync(path.join(runsDir, "wf-17971749-6300-4a00-8000-000000000003.jsonl"), "not-json\n");
     expect(await gate({}, treeCtx())).toEqual({ cancel: true });
 
-    // 运行态推进：run.settled 落盘后放行（事实驱动，无宽限窗）
-    fs.appendFileSync(path.join(runsDir, `${RUNNING_ID}.jsonl`), `${JSON.stringify({ v: 1, type: "run.settled", seq: 2, ts: 2000, outcome: "cancelled" })}\n`);
+    const logPath = path.join(runsDir, `${RUNNING_ID}.jsonl`);
+    // stop（interrupted）→ 放行；resume → 再次拦截；discard（cancelled）→ 放行
+    fs.appendFileSync(logPath, `${JSON.stringify({ type: "run.interrupted", seq: 3, ts: 2000, reason: "user_stop" })}\n`);
+    expect(await gate({}, treeCtx())).toBeUndefined();
+    fs.appendFileSync(logPath, `${JSON.stringify({ type: "run.resumed", seq: 4, ts: 2100, owner: { pid: 1, pidStartTimeSec: 1 } })}\n`);
+    expect(await gate({}, treeCtx())).toEqual({ cancel: true });
+    fs.appendFileSync(logPath, `${JSON.stringify({ type: "run.settled", seq: 5, ts: 2200, outcome: "cancelled" })}\n`);
     expect(await gate({}, treeCtx())).toBeUndefined();
   });
 

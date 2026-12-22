@@ -2422,8 +2422,6 @@ describe("model-switch", () => {
     recordsDir: string;
     record: ReturnType<typeof createSubagentState>;
     engineSetModelCalls: Array<{ runId: string; model: { provider: string; modelId: string } }>;
-    persistedRunOverrides: Array<{ runId: string; override: ModelOverride }>;
-    aggregateCalls: number;
   }
 
   /** 组装被测编排：真实 ModelConfigService + 真实 SubagentStore（tmpdir）+ 桩通道。 */
@@ -2432,10 +2430,6 @@ describe("model-switch", () => {
     /** engineSetModel 桩行为（缺省 = 成功回读）。 */
     engineSetModel?: NonNullable<ModelSwitchDeps["engineSetModel"]> extends infer F ? F : never;
     isEngineNotActive?: (err: unknown) => boolean;
-    runAggregate?: ModelSwitchDeps["runAggregate"];
-    assertRunNotTerminal?: ModelSwitchDeps["assertRunNotTerminal"];
-    assertRunNotRunning?: ModelSwitchDeps["assertRunNotRunning"];
-    memberRunIds?: string[];
     capabilitiesSetModel?: "native" | "unsupported";
   }): Promise<Harness> {
     const dir = mkdtempSync(join(tmpdir(), "u2-model-switch-"));
@@ -2446,8 +2440,6 @@ describe("model-switch", () => {
     await store.register(record);
 
     const engineSetModelCalls: Harness["engineSetModelCalls"] = [];
-    const persistedRunOverrides: Harness["persistedRunOverrides"] = [];
-    let aggregateCalls = 0;
 
     const engineStub = {
       id: "pi",
@@ -2477,24 +2469,8 @@ describe("model-switch", () => {
           });
         }),
       isEngineNotActiveError: opts.isEngineNotActive ?? (() => false),
-      runAggregate:
-        opts.runAggregate ??
-        ((input) => {
-          aggregateCalls += 1;
-          return Promise.resolve({
-            members: input.memberRunIds.map((runId) => ({ runId, state: "not-active" as const })),
-            failures: [],
-            summary: "已记录，未派发步骤生效。",
-          });
-        }),
-      assertRunNotTerminal: opts.assertRunNotTerminal ?? (() => {}),
-      assertRunNotRunning: opts.assertRunNotRunning ?? (() => {}),
-      listAcceptedMemberRunIds: () => opts.memberRunIds ?? ["sa-m1", "sa-m2"],
-      persistRunOverride: (runId, override) => {
-        persistedRunOverrides.push({ runId, override });
-      },
     };
-    return { deps, service, store, recordsDir: join(dir, "records"), record, engineSetModelCalls, persistedRunOverrides, aggregateCalls };
+    return { deps, service, store, recordsDir: join(dir, "records"), record, engineSetModelCalls };
   }
 
   /** 引擎错误桩（分型错误经 code 属性承载——引擎 error 事件的宿主侧形态）。 */
@@ -2647,32 +2623,6 @@ describe("model-switch", () => {
       expect(events.filter((e) => e.type === "subagent-model-override")).toHaveLength(0);
     });
 
-    it("行 4 run 级聚合个别成员转发失败 → run 级意图恒写（内存表 + U4a 载体桩）", async () => {
-      const h = await makeHarness({
-        registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
-        memberRunIds: ["sa-m1", "sa-m2", "sa-m3"],
-        runAggregate: (input) =>
-          Promise.resolve({
-            members: [
-              { runId: input.memberRunIds[0]!, state: "switched" as const, effectiveModel: input.model, effectiveThinkingLevel: "high" },
-              { runId: input.memberRunIds[1]!, state: "not-active" as const },
-              { runId: input.memberRunIds[2]!, state: "not-applicable" as const },
-            ],
-            failures: [{ runId: "sa-m1", reason: "engine_state_readback_failed" as const }],
-            summary: "1 个成员切换失败，已列出失败名单。",
-          }),
-      });
-      const reply = await setModel(h.deps, { domain: "workflow-run", runId: "run-1" }, TARGET_MODEL);
-      expect(reply).toMatchObject({ scope: "workflow-run" });
-      if (reply.scope === "workflow-run") {
-        expect(reply.aggregate.failures).toEqual([{ runId: "sa-m1", reason: "engine_state_readback_failed" }]);
-        expect(reply.aggregate.members).toHaveLength(3);
-      }
-      expect(h.persistedRunOverrides).toHaveLength(1); // run 级意图照写
-      expect(h.persistedRunOverrides[0]?.runId).toBe("run-1");
-      expect(h.service.getModelOverride("run-1")?.ref).toEqual(TARGET_MODEL);
-    });
-
     it("行 5 竞态无活进程（转发期间子进程退出）→ 写 + 提示性应答", async () => {
       const h = await makeHarness({
         registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
@@ -2737,36 +2687,6 @@ describe("model-switch", () => {
       } else {
         expect.unreachable("无活进程路径应答必须是已记录型");
       }
-    });
-
-    it("run 已终局 → 步骤① fail-fast（scope error + 零写入 + 聚合不触达）", async () => {
-      const h = await makeHarness({
-        registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
-        assertRunNotTerminal: () => {
-          throw new Error("run already terminal (done/failed/cancelled) — no future step to apply the override");
-        },
-      });
-      const reply = await setModel(h.deps, { domain: "workflow-run", runId: "run-1" }, TARGET_MODEL);
-      expect(reply).toMatchObject({ scope: "error" });
-      if (reply.scope === "error") expect(reply.message).toMatch(/terminal/);
-      expect(h.persistedRunOverrides).toHaveLength(0);
-      expect(h.aggregateCalls).toBe(0);
-      expect(h.service.getModelOverride("run-1")).toBeUndefined();
-    });
-
-    it("run running → 步骤① fail-fast（scope error + 零写入 + 聚合不触达，dmg-r2-2）", async () => {
-      const h = await makeHarness({
-        registry: makeRegistry([makeModel({ id: "glm-5.3-flash" })]),
-        assertRunNotRunning: () => {
-          throw new Error("workflow run 正在运行，模型切换被拒绝（未转发任何成员、未写任何状态）");
-        },
-      });
-      const reply = await setModel(h.deps, { domain: "workflow-run", runId: "run-1" }, TARGET_MODEL);
-      expect(reply).toMatchObject({ scope: "error" });
-      if (reply.scope === "error") expect(reply.message).toMatch(/正在运行/);
-      expect(h.persistedRunOverrides).toHaveLength(0);
-      expect(h.aggregateCalls).toBe(0);
-      expect(h.service.getModelOverride("run-1")).toBeUndefined();
     });
 
     it("thinking 档位预检：不可用档位不再拒单（记录意图，派发期钳到该模型最高可用档）", async () => {

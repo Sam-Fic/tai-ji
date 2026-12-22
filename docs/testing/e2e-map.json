@@ -386,14 +386,6 @@
         },
         {
           "kind": "probe",
-          "ref": "scripts/overlay-refactor/probe-skeleton-cache.mjs"
-        },
-        {
-          "kind": "probe",
-          "ref": "scripts/overlay-refactor/probe-model-thinking.mjs"
-        },
-        {
-          "kind": "probe",
           "ref": "scripts/overlay-refactor/probe-scheduler-write.mjs"
         },
         {
@@ -431,10 +423,10 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/overlay-refactor/check-test-anchors.mjs && node scripts/overlay-refactor/check-consumers.mjs && node scripts/overlay-refactor/check-shell-static.mjs && node scripts/overlay-refactor/check-run-detail-static.mjs && node scripts/overlay-refactor/check-model-thinking-static.mjs && node scripts/overlay-refactor/check-scheduler-static.mjs && node scripts/overlay-refactor/check-canvas-static.mjs && node --import tsx scripts/overlay-refactor/probe-workspace.mjs && node --import tsx scripts/overlay-refactor/probe-skeleton-cache.mjs && node --import tsx scripts/overlay-refactor/probe-model-thinking.mjs && node --import tsx scripts/overlay-refactor/probe-scheduler-write.mjs && node --import tsx scripts/overlay-refactor/probe-canvas-phase.mjs",
+      "run": "node scripts/overlay-refactor/check-test-anchors.mjs && node scripts/overlay-refactor/check-consumers.mjs && node scripts/overlay-refactor/check-shell-static.mjs && node scripts/overlay-refactor/check-run-detail-static.mjs && node scripts/overlay-refactor/check-model-thinking-static.mjs && node scripts/overlay-refactor/check-scheduler-static.mjs && node scripts/overlay-refactor/check-canvas-static.mjs && node --import tsx scripts/overlay-refactor/probe-workspace.mjs && node --import tsx scripts/overlay-refactor/probe-scheduler-write.mjs && node --import tsx scripts/overlay-refactor/probe-canvas-phase.mjs",
       "owner": "packages/renderer",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "overlay 重构（2026-12）探针入库批次（acceptance.md 底部隔离纪律：探针只在 mkdtempSync 自建临时目录写入并 finally 清理，不写任务仓工作区、不占固定端口）。probe-* = 进程内驱动纯函数/状态机（node --import tsx，根 node_modules 无 @taiji 链接故脚本内相对路径导入），输出精确断言串：probe-workspace→workspace-ok（B1）/probe-skeleton-cache→skeleton-cache-ok（B3，per-run DAG 缓存 (sessionId,runId) 键控 + 切 run 旧响应丢弃 + 缓存即时显示 + 活跃 run 登记/释放与信号纪元）/probe-model-thinking→model-thinking-ok（B10）/probe-scheduler-write→scheduler-write-ok（B11）/probe-canvas-phase→canvas-phase-ok（B13）；check-* = 纯 node:fs 静态扫描，输出 consumers-ok（B2）/shell-static-ok（B4，demo-v2.html 参数可选）/run-detail-ok（B7）/model-thinking-static-ok（B9）/scheduler-static-ok（B12）/canvas-static-ok（B14）/test-anchors-ok（B16，旧锚点迁移 + docs/testing 三文档 + 测试断言 + 连带单测在册 + fixture 在册 + e2e-map 扩面全量终态扫描——全部对最终态断言，宿主整合前缺项会红，不放宽凑绿）。scope 含扫描对象侧的 docs/testing 登记文件（改登记不触发即漏扫）；源码侧改动面由 E2E-REAL-01 与各 L1 单测域覆盖，不在此重复。"
+      "note": "overlay 重构（2026-12）探针入库批次（acceptance.md 底部隔离纪律：探针只在 mkdtempSync 自建临时目录写入并 finally 清理，不写任务仓工作区、不占固定端口）。probe-* = 进程内驱动纯函数/状态机（node --import tsx，根 node_modules 无 @taiji 链接故脚本内相对路径导入），输出精确断言串：probe-workspace→workspace-ok（B1）/probe-scheduler-write→scheduler-write-ok（B11）/probe-canvas-phase→canvas-phase-ok（B13）；check-* = 纯 node:fs 静态扫描，输出 consumers-ok（B2）/shell-static-ok（B4，demo-v2.html 参数可选）/run-detail-ok（B7）/model-thinking-static-ok（B9）/scheduler-static-ok（B12）/canvas-static-ok（B14）/test-anchors-ok（B16，旧锚点迁移 + docs/testing 三文档 + 测试断言 + 连带单测在册 + fixture 在册 + e2e-map 扩面全量终态扫描——全部对最终态断言，宿主整合前缺项会红，不放宽凑绿）。scope 含扫描对象侧的 docs/testing 登记文件（改登记不触发即漏扫）；源码侧改动面由 E2E-REAL-01 与各 L1 单测域覆盖，不在此重复。"
     },
     {
       "id": "E2E-BTW-01",
@@ -2462,7 +2454,7 @@
     },
     {
       "id": "E2E-PIPE-18",
-      "summary": "SubagentModelSource 双侧值域对拍单测（dev-0.11.4 S-9）：shared 联合+SUBAGENT_MODEL_SOURCE_ALL 元组 ↔ subagent-core 本地副本联合+SUBAGENT_MODEL_SOURCES 元组——编译期双向类型兼容断言（tsc）+ 运行时清单逐项比对（vitest），任一侧增删值即红；core 不依赖 @taiji/shared（workflow-dag-parser 同款副本边界）",
+      "summary": "SubagentModelSource 双侧值域对拍单测（dev-0.11.4 S-9）：shared 联合+SUBAGENT_MODEL_SOURCE_ALL 元组 ↔ subagent-core 本地副本联合+SUBAGENT_MODEL_SOURCES 元组——编译期双向类型兼容断言（tsc）+ 运行时清单逐项比对（vitest），任一侧增删值即红；core 不依赖 @taiji/shared（副本边界同款）",
       "scope": [
         "packages/shared/src/subagent.ts",
         "packages/subagent-core/src/execution/domain/subagent-model.ts",
@@ -7578,14 +7570,13 @@
     },
     {
       "id": "E2E-WFDIALECT-01",
-      "summary": "workflow2 脚本静态契约门禁（workflow-redesign 现行形态）：pre-commit 检查（.githooks/check-workflow-scripts.mjs，install-hooks 2g+ 段 staged 触发）+ CI invariants + checker 黑盒单测——parseCallSiteSkeleton 骨架解析（零否决权：parsed:false 允许但必须携带具名 parseError，抛异常即解析器内部错误红）+ 零本地 require 闭包红线（workflow2 模板自包含单文件，相对路径 require 一律红）；被看护对象 = subagent-core workflows 产物（batch.js / review-fix-loop.js）与 .agents/workflows 共享产物",
+      "summary": "workflow 脚本静态契约门禁（域重做 next）：pre-commit 检查（.githooks/check-workflow-scripts.mjs，install-hooks 2g+ 段 staged 触发）+ CI invariants + checker 黑盒单测——规则单源 = workflow/sandbox/static-check.ts 的 checkScriptStatic（acorn AST 结构化违规：禁时钟 / 禁随机 / 禁动态 import / 禁 process 通道 / 禁 require / 写执行类 API 必须经 effect()，parse 失败产 parse_error 违规）；沙箱脚本产物（packages/subagent-core/workflows/*.js）断言零违规，pi 平台 workflow 产物（.agents/workflows/*.js）只查零本地相对 require（构建期自包含单文件契约）",
       "scope": [
         ".githooks/check-workflow-scripts.mjs",
         ".githooks/install-hooks.sh",
         "scripts/__tests__/check-workflow-scripts.test.mjs",
         "packages/subagent-core/workflows/**",
-        "packages/subagent-core/src/workflow2/domain/skeleton.ts",
-        "packages/subagent-core/src/workflow2/sandbox/static-check.ts"
+        "packages/subagent-core/src/workflow/sandbox/static-check.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -7602,8 +7593,8 @@
       "serial": false,
       "run": "node .githooks/check-workflow-scripts.mjs",
       "owner": "workflow-dag-redesign",
-      "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（静态契约本体代码单源 = packages/subagent-core/src/workflow2/domain/skeleton.ts 的 parseCallSiteSkeleton 与 workflow2/sandbox/static-check.ts）",
-      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（扫 packages/subagent-core/workflows/*.js + .agents/workflows/*.js：骨架解析不抛 + 零相对路径 require）；进程内同族门禁 = workflow2 派发/resume 前置 static-check（workflow2/sandbox/static-check.ts：本地 require / 动态 import / process.getBuiltinModule 同步拒绝），红灯用例在 core 包测试，不经本对账"
+      "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（静态契约本体代码单源 = packages/subagent-core/src/workflow/sandbox/static-check.ts 的 checkScriptStatic）",
+      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（沙箱脚本产物全量 checkScriptStatic 零违规 + pi 平台产物零相对路径 require）；进程内同族门禁 = workflow 域 start 前置 / 回放校验的 checkScriptStatic（红灯用例在 core 包 workflow/__tests__/static-check.test.ts 与 builtin-script-static.test.ts，不经本对账）"
     },
     {
       "id": "E2E-INTEG-97",
@@ -8076,7 +8067,7 @@
     },
     {
       "id": "E2E-WF2-01",
-      "summary": "workflow 终态重写 trunk 真机探针（T1 workflow_run 端到端 + T2 并发 batch/abort）：pi -ne --mode rpc + 进程内 mock LLM（零凭证零 token），判定单文件运行日志契约（9 事件 seq 因果序、run.logged 200 硬帽、零 toolCalls 内联、legacy .record.jsonl 拒读）、通知 WorkflowResultContract 全字段与 wf-done:<runId> 幂等键、workflow_control 控制面（/workflows 命令通道）与 collect_results、并发 batch 部分成功 partially_succeeded、abort→terminal(cancelled) 在途步骤原子收敛、已退役工具 subagent_batch / workflow_script 调用 isError 与 /workflows /subagents /subagent-model 三命令注册可查",
+      "summary": "[历史/B7] workflow 终态重写 trunk 真机探针（T1 workflow_run 端到端 + T2 并发 batch/abort）：断言旧 workflow2 契约（9 事件 seq 因果序、run.logged 200 硬帽、legacy .record.jsonl 拒读、partially_succeeded 等）——切流删旧后不再代表现行契约，处置归 B7 终局验收（重写为新域探针或归档）",
       "scope": [
         "scripts/probes/workflow-redesign/**"
       ],
@@ -8104,7 +8095,7 @@
       "run": "node scripts/probes/workflow-redesign/t1-trunk-workflow-e2e.mjs && node scripts/probes/workflow-redesign/t2-trunk-batch-abort-e2e.mjs",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "tree-plant workflow-redesign 运行的 trunk case 承接体（验收行原文 = 该运行 docs/acceptance.md T1/T2，运行目录在 ~/.tree-plant 不入仓）；mock LLM 零凭证零 token，mkdtemp 自建自清；空载串行（共享资源键 pi-probe）；探针 verdict 标记 T1_PASS/T2_PASS；R2 形态：改 workflow2/extension workflow2/探针本体时按本 rule 触发，tree-plant trunk 门禁另独立复跑同 case"
+      "note": "历史探针（workflow-redesign trunk，断言旧 workflow2 契约）：资产保留登记与触发，探针本体引用旧 workflow2 路径不做改写，归属 B7 终局验收处置（重写为新域探针或归档）；mock LLM 零凭证零 token，mkdtemp 自建自清；空载串行（共享资源键 pi-probe）"
     },
     {
       "id": "E2E-INTEG-99",
@@ -8710,25 +8701,24 @@
     },
     {
       "id": "E2E-INTEG-29",
-      "summary": "运行日志读面 FIFO 特殊文件前置回归：运行日志路径被替换成同名 FIFO 时 readRunEvents/readDag → record_not_found（message 携带非常规文件事实）、getRunOverride → undefined、resolveSessionId 回落目录存在性，全链不挂死（mkfifo 真文件系统 + 真子进程，TAIJI_TEST_INTEGRATION 门控）",
+      "summary": "run log 读取前置常规文件校验回归：run log 路径被替换成同名 FIFO 时 readRunLogEvents → RunLogStoreError not_regular_file（message 携带 FIFO 事实）、不永久阻塞（open O_NONBLOCK + fstat 复核；mkfifo 真文件系统，TAIJI_TEST_INTEGRATION 门控）",
       "scope": [
-        "packages/runtime/src/services/session/workflow-run-events-reader.ts",
-        "packages/runtime/src/services/session/session-records.ts",
-        "packages/runtime/src/services/session/__tests__/workflow-run-log-special-file.test.ts"
+        "packages/subagent-core/src/workflow/persistence/run-log-store.ts",
+        "packages/subagent-core/src/workflow/__tests__/run-log-store.test.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/session/__tests__/workflow-run-log-special-file.test.ts"
+          "ref": "packages/subagent-core/src/workflow/__tests__/run-log-store.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/workflow-run-log-special-file.test.ts",
-      "owner": "packages/runtime",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/subagent-core exec vitest run src/workflow/__tests__/run-log-store.test.ts",
+      "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 集成池登记（mkfifo 真 fs + 子进程读面探针，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。2026-12-18 CI 补登记：该用例真跑 2.40s 被 slow 门禁默认轨判红——集成门控资产漏本表 E2E-INTEG 登记（仅 integration-fs-pool 有），豁免集 keyed by 本表故判入默认组；登记后归入门控豁免轨。serial=真 的理由 = mkfifo + 子进程协作共享 tmp 目录族。"
+      "note": "R2 态 + 集成池登记（mkfifo 真 fs，test-guard/integration-fs-pool.json；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。serial=真 的理由 = mkfifo 协作共享 tmp 目录族。"
     },
     {
       "id": "E2E-ARTIFACT-01",

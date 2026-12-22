@@ -35,7 +35,7 @@ import { runTotalTokens, settledStepCount, type WorkflowNextDomainDeps, type Wor
 
 const logger = getLogger("workflow-next-tray");
 
-/** 托盘 widget 的 viewId（宿主 widget 区分区键；workflow2 同键件随 G6 退役）。 */
+/** 托盘 widget 的 viewId（宿主 widget 区分区键）。 */
 export const WORKFLOW_NEXT_TRAY_VIEW_ID = "workflow";
 
 /** 行点击导航目标（overlay 内容全局 id；宿主 lookup 侧按 OVERLAY_REGISTRY 投影解析）。 */
@@ -49,7 +49,7 @@ const WORKFLOW_NEXT_SET_MODEL_COMMAND_ID = "taiji.workflowSetModel";
 
 type ActionBarItem = GuiComponentProps["action-bar"]["items"][number];
 
-/** 行状态映射（workflow2 同口径：running 亮运行；interrupted 暂停；终局按 status 分档）。 */
+/** 行状态映射（旧域同口径：running 亮运行；interrupted 暂停；终局按 status 分档）。 */
 function rowPresentationOf(view: WorkflowRunView): {
 	status?: "running" | "done" | "failed";
 	icon: "circle" | "pause" | "cross" | "check";

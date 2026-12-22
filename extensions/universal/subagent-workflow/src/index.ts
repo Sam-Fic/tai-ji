@@ -2,21 +2,19 @@
  * subagent-workflow Extension — Factory（extension 装配点）
  *
  * 合并 @zhushanwen/pi-subagents + @zhushanwen/pi-workflow 为统一包。
- * [cleanup-legacy] workflow 域合入切换：正式入口直接装配 workflow2 引擎域
- * （workflow_run / workflow_control 两工具 + /workflows /subagent-model
- * 两命令 + workflow2 生命周期挂点），旧 LauncherDeps 编排域（runWorkflow 旧引擎链、
- * workflow_script 工具、旧 subagent_batch/workflow_run/workflow_control 工具、
- * workflow_script 工具）已整体退役——注册项现为 7 tool（subagent_start /
- * subagent_manage / subagent_message / subagent_set_model + workflow_run / workflow_control
- * + message_manage）+ 3 command（subagents + workflows + subagent-model）+
- * messageRenderer（subagent-bg-notify）+ session 事件。
+ * workflow 域（重做 next）正式入口直接装配：workflow_run / workflow_control 两工具
+ * + /workflows /subagent-model 两命令 + 生命周期挂点。旧 LauncherDeps 编排域已整体
+ * 退役——注册项现为 7 tool（subagent_start / subagent_manage / subagent_message /
+ * subagent_set_model + workflow_run / workflow_control + message_manage）+ 3 command
+ * （subagents + workflows + subagent-model）+ messageRenderer（subagent-bg-notify）+
+ * session 事件。
  *
  * 包内结构（执行运行时已迁 packages/subagent-core，本包只留注册点与宿主适配）：
  *   interface/           → 注册胶水（tools / commands / GUI mappers）
  *   host/                → pi 宿主端口实现（HostServices / NotifyDomain 的 pi 侧兑现）
  *   injectors/           → 提示注入器（engine-awareness / model-list / resource-list …）
  *   session-lifecycle.ts → 会话生命周期装配 seam（测试可注入 fake 依赖）
- *   workflow2/           → workflow2 域（引擎装配 / 三工具 / 命令 / 生命周期挂点）
+ *   workflow/            → workflow 域（引擎装配 / 工具 / 命令 / 托盘 / 生命周期挂点）
  *
  * 本文件 = 组合根：只留注册（tools / commands / renderer）与装配接线。
  *
@@ -59,17 +57,13 @@ import { registerSubagentTool } from "./interface/tool/subagent-tool.ts";
 import { registerMessageManageTool } from "./interface/tool/message-manage-tool.ts";
 // ═══ interface/ 层（tools/commands/tui 合并） ═══
 import { registerSubagentsCommand } from "./interface/command/subagents.ts";
-// [subagent-model-switch U6] /subagent-model 的 RPC 通道消费实现在
-// workflow2/commands.ts 注册（runId 与 subagentId 两分支同一 handler，见该文件）；
+// [subagent-model-switch U6] /subagent-model 的 RPC 通道消费实现在 workflow/commands.ts
+// 注册（runId 与 subagentId 两分支同一 handler，见该文件）；
 // interface/command/subagent-model.ts 的 runSubagentModelRpc 是其 subagentId 域单实现。
 // 此处不得再 registerSubagentModelCommand——pi loader 的 commands.set 是后写覆盖，
 // 双注册会让 subagentId 分支（聊天域热切）静默失效。
-// ═══ workflow2 域（合入——引擎装配 + 注册面 + 生命周期挂点） ═══
-import { mountWorkflow2Domain } from "./workflow2/index.ts";
-// ═══ workflow next 域（B5/G5-2 开关分支）：TAIJI_WORKFLOW_ENGINE==="next" 时替代
-// workflow2 挂载——G5-1 装配槽（assembly/bind/lifecycle/model-params）+ 本组
-// tools/commands/tray。判定纯函数 shouldMountWorkflowNextDomain 在 workflow/tools.ts。
-// G5-1 barrel 冻结签名：assembleWorkflowNext(deps?) → WorkflowEngine（幂等经槽）·
+// ═══ workflow 域（引擎装配 + 注册面 + 生命周期挂点） ═══
+// G5-1 barrel 签名：assembleWorkflowNext(deps?) → WorkflowEngine（幂等经槽）·
 // bindWorkflowNextFactory(pi, engine) · getWorkflowNextAssembly(): { engine, mainSessionId? } ·
 // requireMainSessionId() · resolveWorkflowModelParams(params) → WorkflowModelParams ·
 // setupWorkflowNextLifecycle(pi, deps?)（deps.hooks = 托盘边沿束 scheduleTrayPush——
@@ -85,13 +79,12 @@ import {
 import { registerWorkflowNextCommands } from "./workflow/commands.ts";
 import {
   registerWorkflowNextTools,
-  shouldMountWorkflowNextDomain,
   type WorkflowNextDomainDeps,
 } from "./workflow/tools.ts";
 import { attachWorkflowNextTrayLifecycle, scheduleWorkflowNextTrayPush } from "./workflow/tray.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══
 import { isDispatchedChildProcess, setupChildProcessLifecycle } from "./session-lifecycle.ts";
-import { getLastEngineBaseline, setLastEngineBaseline } from "./workflow2/engine-baseline-state.ts";
+import { getLastEngineBaseline, setLastEngineBaseline } from "./workflow/engine-baseline-state.ts";
 
 // ── Factory ──────────────────────────────────────────────────
 
@@ -165,19 +158,12 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
   setupForkNoticeInjector(pi);
 
   // ════════════════════════════════════════════════════════════
-  //  workflow2 域（合入切换）：引擎装配 + workflow_run /
-  //  workflow_control 两工具 + /workflows /subagent-model 命令 + 5 个生命周期挂点
-  //  （session_start / session_shutdown / session_tree / agent_settled /
-  //  before_agent_start——session_start 内部经 session-lifecycle.ts 双 Service 装配）。
+  //  workflow 域（B6 切流：恒挂 next 域）：引擎装配 + workflow_run /
+  //  workflow_control 两工具 + /workflows /subagent-model 命令 + 托盘 + 生命周期
+  //  挂点（session_start / session_shutdown / session_tree / agent_settled——
+  //  session_start 内部经 session-lifecycle.ts 双 Service 装配）。
   // ════════════════════════════════════════════════════════════
-  //  workflow 域（B5 开关分支）：TAIJI_WORKFLOW_ENGINE==="next" → next 域，
-  //  其余一切值（含未设）保持 workflow2 既有装配——flag 关闭行为不变。
-  // ════════════════════════════════════════════════════════════
-  if (shouldMountWorkflowNextDomain(process.env.TAIJI_WORKFLOW_ENGINE)) {
-    mountWorkflowNextDomain(pi);
-  } else {
-    mountWorkflow2Domain(pi);
-  }
+  mountWorkflowNextDomain(pi);
 
   // ════════════════════════════════════════════════════════════
   //  [U7 + engine-awareness U3] before_agent_start：引擎感知注入（链尾注册，D7——
@@ -194,11 +180,11 @@ export default function subagentsWorkflowExtension(pi: ExtensionAPI): void {
 }
 
 // ============================================================
-// workflow next 域挂载（B5/G5-2）：G5-1 装配槽 + 本组 tools/commands/tray/lifecycle
+// workflow 域挂载：G5-1 装配槽 + tools/commands/tray/lifecycle
 // ============================================================
 
 /**
- * 挂载 workflow next 域（TAIJI_WORKFLOW_ENGINE==="next" 分支）。注册面：2 工具
+ * 挂载 workflow 域。注册面：2 工具
  * （workflow_run / workflow_control）+ 2 命令（/workflows / /subagent-model）+ 托盘
  * attach/detach 挂点 + G5-1 生命周期（session_start 探活/补投；shutdown/tree 中断）。
  * 宿主访问（装配槽 / model-params）经 WorkflowNextDomainDeps 注入，工具/命令/托盘

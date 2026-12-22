@@ -3,10 +3,10 @@
 
   数据 = store.runsOf(sessionId)（workflowNextList 拉取 + workflowNext 帧失效重取；
   视图为 runtime 投影原样整表，本组件零状态自推导）。行字段全部来自视图：
-  workflowName / status（StatusPill）/ elapsed / steps.length；行点击 →
-  store.openRun（详情由 overlay 容器按 openedRun 锚切换）。
+  workflowName / status（StatusPill）/ elapsed / steps.length；行点击 → core overlay
+  workspace 的 openRunTab（run 详情锚单一事实源 = workspace L2 run tab；本组件不持本地锚）。
 
-  四态（对齐 WorkflowListPage 先例）：loading（首拉在途）/ error（loadError 分区 +
+  四态：loading（首拉在途）/ error（loadError 分区 +
   重试）/ empty（已加载且分区空）/ 行列表。重试是用户显式动作（无自动重试）。
 -->
 <template>
@@ -82,6 +82,7 @@ import { EmptyState, StatusDot, StatusPill } from '@taiji/ui'
 import ListRow from '@/components/panel/shared/ListRow.vue'
 import { workflowNextStatusTone } from './workflow-next-status'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
+import { openRunTab } from '@taiji/core/domain/overlay'
 import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
 
 const props = defineProps<{
@@ -107,6 +108,7 @@ function reload(): void {
 }
 
 function open(runId: string): void {
-  store.openRun(props.sessionId, runId)
+  // run 打开锚 = core overlay workspace 单一事实源（openRunTab 幂等：新建/激活 run tab）
+  openRunTab(runId)
 }
 </script>

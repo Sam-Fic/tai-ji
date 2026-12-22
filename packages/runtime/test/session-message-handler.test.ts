@@ -10,6 +10,7 @@
  *
  * 运行：cd packages/runtime && npx vitest run test/session-message-handler.test.ts
  */
+import { setWorkflowNextServices } from '../src/services/workflow-next/event-ingestion.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionMessageHandler } from '../src/transport/session-message-handler.js'
 import { errorWithCode, MODEL_NOT_CONFIGURED, SESSION_NOT_FOUND, RESTORE_FAILED } from '../src/utils/errors.js'
@@ -99,7 +100,7 @@ describe('SessionMessageHandler — error envelope 回归', () => {
     })
   })
 
-  describe('session.getSubagents / session.getWorkflows — batchInProgress 透传（U1-lite D10）', () => {
+  describe('session.getSubagents — batchInProgress 透传（U1-lite D10）', () => {
     it('getSubagents reply payload 携带 batchInProgress（机制半边透传，呈现半边归 u-m2）', async () => {
       const { cap, handler } = makeHandler({
         getSubagents: vi.fn().mockResolvedValue({ records: [], oversize: false, found: true, batchInProgress: false }),
@@ -109,17 +110,6 @@ describe('SessionMessageHandler — error envelope 回归', () => {
         id: 'm1',
         type: 'session.subagents',
         payload: { sessionId: 's1', subagents: [], oversize: false, found: true, batchInProgress: false },
-      })
-    })
-    it('getWorkflows reply payload 携带 batchInProgress（语义同 getSubagents）', async () => {
-      const { cap, handler } = makeHandler({
-        getWorkflows: vi.fn().mockResolvedValue({ records: [], oversize: false, found: true, batchInProgress: true }),
-      })
-      await handler.handleSessionMessage(msg('session.getWorkflows', { sessionId: 's1' }), WS)
-      expect(cap.replies[0]).toMatchObject({
-        id: 'm1',
-        type: 'session.workflows',
-        payload: { sessionId: 's1', workflows: [], oversize: false, found: true, batchInProgress: true },
       })
     })
   })
@@ -143,22 +133,36 @@ describe('SessionMessageHandler — error envelope 回归', () => {
     })
   })
 
-  describe('session.workflowAction + session.subagentAction（扩展 slash command 转发）', () => {
-    it('workflowAction 成功 → reply session.workflowActionDone', async () => {
-      const { cap, handler } = makeHandler({ workflowAction: vi.fn().mockResolvedValue(undefined) })
-      await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'abort', runId: 'wf-1' }), WS)
-      expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.workflowActionDone', payload: { sessionId: 's1', action: 'abort', runId: 'wf-1' } })
-      expect(cap.errors).toHaveLength(0)
+  describe('session.workflowAction（next 控制面薄转发）+ session.subagentAction（扩展 slash command 转发）', () => {
+    const RUN = 'wf-17000000-0000-4000-8000-000000000001'
+    it('workflowAction 四动词 → control.action 薄转发 + reply session.workflowActionDone', async () => {
+      const action = vi.fn().mockResolvedValue(undefined)
+      setWorkflowNextServices({
+        projection: {} as never,
+        queries: {} as never,
+        control: { action } as never,
+        publish: vi.fn(),
+      })
+      try {
+        const { cap, handler } = makeHandler({})
+        await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'stop', runId: RUN }), WS)
+        expect(action).toHaveBeenCalledWith('s1', 'stop', RUN, undefined)
+        expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.workflowActionDone', payload: { sessionId: 's1', action: 'stop', runId: RUN } })
+        expect(cap.errors).toHaveLength(0)
+        await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'resume', runId: RUN }), WS)
+        expect(action).toHaveBeenLastCalledWith('s1', 'resume', RUN, undefined)
+        expect(cap.replies[1]).toMatchObject({ id: 'm1', type: 'session.workflowActionDone', payload: { sessionId: 's1', action: 'resume', runId: RUN } })
+      } finally {
+        setWorkflowNextServices(null)
+      }
     })
 
-    it('workflowAction resume 与 abort 同款透传：service 收到 resume 动作 + reply 回显 resume', async () => {
-      const workflowAction = vi.fn().mockResolvedValue(undefined)
-      const { cap, handler } = makeHandler({ workflowAction })
-      await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'resume', runId: 'wf-1' }), WS)
-      // action 经 payload 原样透传，handler 侧零分支（差异在 session-records 的拼串）
-      expect(workflowAction).toHaveBeenCalledWith('s1', 'resume', 'wf-1')
-      expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.workflowActionDone', payload: { sessionId: 's1', action: 'resume', runId: 'wf-1' } })
-      expect(cap.errors).toHaveLength(0)
+    it('workflowAction services 未装配 → workflow_next_unsupported error envelope', async () => {
+      setWorkflowNextServices(null)
+      const { cap, handler } = makeHandler({})
+      await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'stop', runId: RUN }), WS)
+      expect(cap.replies).toHaveLength(0)
+      expect(cap.errors[0]).toMatchObject({ code: 'workflow_next_unsupported', id: 'm1' })
     })
 
     it('subagentAction 成功 → reply session.subagentActionDone', async () => {

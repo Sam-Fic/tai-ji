@@ -123,13 +123,14 @@ export class ModelConfigService {
   /** 主 agent 当前 thinking 档位缓存（session_start 注入，thinking_level_select 刷新）。 */
   private _ctxThinking: string | undefined;
   /**
-   * [subagent-model-switch §6.2] 用户覆盖记账内存表（进程内当前意图）。
-   * 键 = 覆盖作用域标识：chat 域 = subagent 子代理 id、workflow 域 = runId
-   * （两键空间不相交，单表承载）。持久化权威 = chat 域 record.modelOverride 事件 /
-   * workflow 域 run 覆盖事件（U4a），本表是「进程内当前意图」的读侧（设计读取规则：
-   * 解析第 0 层读宿主内存表；内存 miss 按域重建）——写入点 = setModel 编排步骤③。
+   * [subagent-model-switch §6.2] chat 域用户覆盖记账内存表（进程内当前意图）。
+   * 键 = chat 域 subagent 子代理 id（workflow run 级覆盖已随 workflow 域重做移除——
+   * run 级模型由新域 run log 的 model.overridden 事件承载，不经本表）。
+   * 持久化权威 = chat 域 record.modelOverride 事件，本表是「进程内当前意图」的读侧
+   * （设计读取规则：解析第 0 层读宿主内存表；内存 miss 按域重建）——写入点 = setModel
+   * 编排步骤③。
    */
-  private readonly modelOverrides = new Map<string, ModelOverride>();
+  private readonly chatModelOverrides = new Map<string, ModelOverride>();
   /**
    * 当前会话的 run 级档位表快照（E4，「下一条消息生效」的机制本体），单槽承载
    * （dmg-r1-5 生命周期收口：原按会话分键的 Map 只增不删，进程级单例下换会话残留累积
@@ -142,8 +143,8 @@ export class ModelConfigService {
   private runTierTable: { sid: string | undefined; read: ModelTierTableRead } | undefined;
   /**
    * 内存 miss 的按域重建通道（晚绑定回调，装配注入）：chat 域从执行记录链最新记录的
-   * modelOverride 字段重建（subagent-service 装配闭包 → store 查询），workflow 域从
-   * run 事件流折叠产物重建（U4a 接线）。未注入 / 回调返回 undefined = 无覆盖。
+   * modelOverride 字段重建（subagent-service 装配闭包 → store 查询）。未注入 / 回调返回
+   * undefined = 无覆盖。
    */
   private rebuildOverride: ((key: string) => ModelOverride | undefined) | undefined;
 
@@ -498,7 +499,7 @@ export class ModelConfigService {
    * 持久化写入不在本方法（编排层经 store.markModelOverride / U4 事件写点落盘）。
    */
   setModelOverride(key: string, override: ModelOverride): void {
-    this.modelOverrides.set(key, override);
+    this.chatModelOverrides.set(key, override);
   }
 
   /**
@@ -507,11 +508,11 @@ export class ModelConfigService {
    * 的重建形态，§6.2 读取规则）。双 miss = undefined（从未覆盖）。
    */
   getModelOverride(key: string): ModelOverride | undefined {
-    const hit = this.modelOverrides.get(key);
+    const hit = this.chatModelOverrides.get(key);
     if (hit !== undefined) return hit;
     const rebuilt = this.rebuildOverride?.(key);
     if (rebuilt !== undefined) {
-      this.modelOverrides.set(key, rebuilt);
+      this.chatModelOverrides.set(key, rebuilt);
     }
     return rebuilt;
   }

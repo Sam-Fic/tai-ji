@@ -420,7 +420,6 @@ vi.mock('@/api', () => ({
     getCommands: vi.fn(() => Promise.resolve({ sessionId: 'mock', commands: [] })),
     getContext: vi.fn(() => Promise.resolve({ inputTokens: 0, contextLimit: 0, usagePercent: 0 })),
     getSubagents: vi.fn(() => Promise.resolve({ subagents: [], oversize: false, found: true })),
-    getWorkflows: vi.fn(() => Promise.resolve({ workflows: [], oversize: false, found: true })),
     setProject: vi.fn(() => Promise.resolve()),
     setThinkingLevel: vi.fn(() => Promise.resolve()),
     unsubscribe: vi.fn(() => Promise.resolve()),

@@ -169,7 +169,7 @@ bash scripts/validate-runtime-bundle.sh    # runtime bundle 深度验证
 
 agent.md / workflow.js 归位：与 extension 强相关（tools 受限某 extension / 离开该 extension 不可用）→ `extensions/<group>/<pkg>/agents|workflows/` + package.json `pi.agents`/`pi.workflows`；项目自用 → `.agents/agents|workflows/`；跨项目通用 → `~/.agents/`。发现机制：resource-discovery 扫 7 源同名 last-writer-wins（project-agents 最高）；extension 内置 agent 须装到 npm 扫描目录才被发现（dev-link 不发现 agent）；skill 走 `pi.skills` 独立通路（first-writer-wins）。SSOT：`packages/subagent-core/src/shared/resource-discovery.ts`。
 
-**review-fix-loop 双平台单源管线（2026-10-23 起）**：zcode 版（`~/.zcode/workflows/review-fix-loop.dwf.ts`）与 pi 内置版（`packages/subagent-core/workflows/review-fix-loop.js`）由单源生成，**禁手改产物**——改机制只改 `packages/subagent-core/workflows/src/`（`review-fix-loop.shared.ts` 机制单源段 + 两壳模板），然后 `pnpm --filter @zhushanwen/subagent-core build:workflows` 重建三产物（仓内 pi/zcode 产物 + saved 同步）；改源忘构建由 `src/__tests__/review-fix-loop-build.test.ts` 拦截。同族 pr-lifecycle 双胞胎尚未纳入（后续可循同管线收编）。
+**review-fix-loop 双平台单源管线（2026-10-23 起）**：zcode 版（`~/.zcode/workflows/review-fix-loop.dwf.ts`）与 pi 内置版（`packages/subagent-core/workflows/review-fix-loop.js`）由单源生成，**禁手改产物**——改机制只改 `packages/subagent-core/workflows/src/`（`review-fix-loop.shared.ts` 机制单源段 + 两壳模板），然后 `pnpm --filter @zhushanwen/subagent-core build:workflows` 重建产物（仓内 pi 产物 `workflows/review-fix-loop.js` + zcode saved 发现目录 `~/.zcode/workflows/review-fix-loop.dwf.ts`，仓内不落 `.dwf.ts` 副本）；改源忘构建由 `workflows/src/review-fix-loop-build.test.ts`（相对 `packages/subagent-core`）拦截。同族 pr-lifecycle 双胞胎尚未纳入（后续可循同管线收编）。
 
 ## 架构约定
 

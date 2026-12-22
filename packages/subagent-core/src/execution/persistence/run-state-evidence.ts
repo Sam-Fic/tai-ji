@@ -3,8 +3,8 @@
 // run 终局证据判定核 + 子代理事件文件保留期维护（workflow-run-store-convergence
 // 设计 U3+U4：自 orchestration/file-run-store.ts 拆解迁移）。
 //
-// run 域证据源 = workflow2 run log（`<stateDir>/<runId>.jsonl`）；旧 `.record.jsonl`
-// 读面已随 Batch 3b 退役（一次性 purge + 读面收缩，非 wf2 runId 按 missing 处理）。
+// run 域证据源 = 新域 workflow run log（`<stateDir>/<runId>.jsonl`，stateDir = 会话
+// workflow/runs 目录）；非合法 workflow runId 按 missing 处理。
 // 保留期维护只剩子代理事件文件域（`<sa-id>.events`，manifest 永不随裁）。
 //
 // [session-store-layout-inversion D2/D3] 本模块全程 dir 参数化（stateDir 一律由
@@ -29,11 +29,10 @@ import {
   foldSubagentEvents,
   SUBAGENT_EVENTS_SUFFIX,
 } from "./subagent-events.ts";
-import type { WorkflowSettlementOutcome } from "../../shared/run-vocabulary.ts";
-// wf2 run 终局证据读 workflow run log（`<stateDir>/<runId>.jsonl`）。
-import { isWorkflowRunId } from "../../workflow2/domain/ids.ts";
-import type { WorkflowRunEvent as Workflow2RunEvent } from "../../workflow2/domain/types.ts";
-import { readRunLogEvents, workflowRunLogPathIn } from "../../workflow2/storage/run-log-store.ts";
+// 新域 run 终局证据读 workflow run log（`<stateDir>/<runId>.jsonl`）。
+import { isWorkflowRunId } from "../../workflow/domain/ids.ts";
+import type { WorkflowRunEvent } from "../../workflow/domain/events.ts";
+import { readRunLogEvents } from "../../workflow/persistence/run-log-store.ts";
 
 const logger = getLogger("run-state-evidence");
 
@@ -69,9 +68,7 @@ export interface PruneStateDeps { // oe-exempt:20260929:framework:workflow/子�
 //（辅助清理降级不拖垮主链）：readdir 失败静默放弃本轮该域，单文件 unlink 失败 warn
 // 留证后继续。
 //
-// run 域（`wf-*.jsonl` 旧 state 快照 + `.record.jsonl` 旧 run 记录）已随 legacy
-// 一次性 purge 退役删除，不在保留维护轮范围（workflow2 run log 回收归 runtime
-// `workflow-retention.ts` 终局留存清扫与删会话整树级联）。
+// run 域运行日志不在保留维护轮范围（随会话整树删除回收；设计不做按龄留存）。
 
 /** 保留窗口缺省值 = 2_592_000_000ms（30 天；W1 D5：窗口内全保留）。 */
 const DEFAULT_STATE_TTL_MS = 2_592_000_000;
@@ -257,40 +254,34 @@ export type RunSettlementEvidence =
   | { kind: "terminal"; reason: string }
   | { kind: "missing" };
 
-/**
- * outcome → reason 的判别单点（唯一消费方 = 本文件的 sweep 判据）。
- * partially_succeeded 直返（折叠成 failed 即丢「部分成功」终局原因）。
- */
-function settledOutcomeToReason(outcome: WorkflowSettlementOutcome): string {
+/** run.settled outcome → reason 判别单点（sweep 判据）。 */
+function settledOutcomeToReason(outcome: "completed" | "failed" | "cancelled"): string {
   switch (outcome) {
-    case "done":
+    case "completed":
       return "completed";
     case "cancelled":
       return "aborted";
-    case "partially_succeeded":
-      return "partially_succeeded";
     case "failed":
       return "failed";
     default:
-      // 词表外防御：穷尽 switch 无兜底时词表外值漏出 undefined 会击穿 reason: string
-      // 契约——保守折叠 "failed"（可诊断，不产假成功）。
+      // 词表外防御：保守折叠 "failed"（可诊断，不产假成功）。
       return "failed";
   }
 }
 
 /**
- * wf2 run 终局证据判定（保守侧）：读 `<stateDir>/<runId>.jsonl`（workflow run log）的
+ * 新域 run 终局证据判定（保守侧）：读 `<stateDir>/<runId>.jsonl`（workflow run log）的
  * `run.settled` 事件。存在 → terminal（outcome 经 settledOutcomeToReason 派生）；
  * 无事件 / 文件缺失 / 读失败（损坏/IO）→ 一律 running（保守活跃）。
  *
- * 为什么缺失不能回落 missing：sweep 把 missing 视同终态补注销 pending；wf2 run 的
- * 运行日志缺失可能是读面时机窗口（跨进程写者/路径装配差异）而非 run 真不存在——
- * 误注销活跃 run 是不可逆事故方向。
+ * 为什么缺失不能回落 missing：sweep 把 missing 视同终态补注销 pending；run 的运行
+ * 日志缺失可能是读面时机窗口（跨进程写者/路径装配差异）而非 run 真不存在——误注销
+ * 活跃 run 是不可逆事故方向。
  */
-function findWorkflow2RunSettlementEvidence(stateDir: string, runId: string): RunSettlementEvidence {
-  const runLogPath = workflowRunLogPathIn(stateDir, runId);
+function findWorkflowRunSettlementEvidence(stateDir: string, runId: string): RunSettlementEvidence {
+  const runLogPath = join(stateDir, `${runId}.jsonl`);
   if (!existsSync(runLogPath)) return { kind: "running" };
-  let events: readonly Workflow2RunEvent[];
+  let events: readonly WorkflowRunEvent[];
   try {
     events = readRunLogEvents(runLogPath);
   } catch (err) {
@@ -300,7 +291,7 @@ function findWorkflow2RunSettlementEvidence(stateDir: string, runId: string): Ru
     );
     return { kind: "running" };
   }
-  let settled: Extract<Workflow2RunEvent, { type: "run.settled" }> | undefined;
+  let settled: Extract<WorkflowRunEvent, { type: "run.settled" }> | undefined;
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const event = events[i]!;
     if (event.type === "run.settled") {
@@ -315,12 +306,11 @@ function findWorkflow2RunSettlementEvidence(stateDir: string, runId: string): Ru
 /**
  * 按 runId 同步查 run 的终局证据（三态判定核；枚举改接与对账 sweep 共用）。
  *
- * - wf2 runId → `findWorkflow2RunSettlementEvidence`（保守矩阵：无事件/缺失/读错一律
- *   running，绝不误判 missing 注销 pending）；
- * - 非 wf2 runId（旧 `.record.jsonl` 形态）→ missing（旧格式已退役，读面收缩后视同
- *   不存在——sweep 按终态补注销旧 pending 注册）。
+ * - 合法 workflow runId → `findWorkflowRunSettlementEvidence`（保守矩阵：无事件/缺失/
+ *   读错一律 running，绝不误判 missing 注销 pending）；
+ * - 非合法 runId → missing（sweep 按终态补注销旧 pending 注册）。
  */
 export function findRunSettlementEvidence(stateDir: string, runId: string): RunSettlementEvidence {
   if (!isWorkflowRunId(runId)) return { kind: "missing" };
-  return findWorkflow2RunSettlementEvidence(stateDir, runId);
+  return findWorkflowRunSettlementEvidence(stateDir, runId);
 }

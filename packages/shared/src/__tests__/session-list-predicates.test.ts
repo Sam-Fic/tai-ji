@@ -1,6 +1,6 @@
 /**
  * 会话列表行谓词单源单测（E 程序 T6 轻量形态）：deriveSessionListStatus 双分支 +
- * isSessionListRunning 三段 + hasPendingUiAsk + isWorkflowRecordRunning 判据。
+ * isSessionListRunning 三段 + hasPendingUiAsk 判据。
  * mock 型纯函数测试，无 IO 无进程。
  */
 import { describe, expect, it } from 'vitest'
@@ -10,7 +10,6 @@ import {
   hasSessionBackgroundWork,
   isSessionListRunning,
   isSubagentRunning,
-  isWorkflowRecordRunning,
   sessionSummaryEquals,
 } from '../session-list-predicates'
 import type { SessionSummary } from '../session'
@@ -58,7 +57,7 @@ describe('isSessionListRunning（列表行三段谓词）', () => {
   })
 })
 
-describe('hasPendingUiAsk / isWorkflowRecordRunning / isSubagentRunning', () => {
+describe('hasPendingUiAsk / isSubagentRunning', () => {
   it('pendingUiRequests > 0 即待回答；缺省/0 非待回答', () => {
     expect(hasPendingUiAsk({ pendingUiRequests: 1 })).toBe(true)
     expect(hasPendingUiAsk({ pendingUiRequests: 0 })).toBe(false)
@@ -79,12 +78,6 @@ describe('hasPendingUiAsk / isWorkflowRecordRunning / isSubagentRunning', () => 
     expect(isSessionListRunning(s)).toBe(hasSessionBackgroundWork(s))
     expect(isSessionListRunning({ ...s, status: 'active' })).toBe(true)
     expect(isSessionListRunning({ ...s, runningSubagents: 1 })).toBe(true)
-  })
-
-  it('workflow running 判据：running 计入，interrupted/done 不计', () => {
-    expect(isWorkflowRecordRunning({ status: 'running' })).toBe(true)
-    expect(isWorkflowRecordRunning({ status: 'interrupted' })).toBe(false)
-    expect(isWorkflowRecordRunning({ status: 'done' })).toBe(false)
   })
 
   it('subagent 运行判据单源（re-export extension-protocol isRunningProjection）：running 且无 stopReason', () => {

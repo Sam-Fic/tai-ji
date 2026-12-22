@@ -1,6 +1,6 @@
 // U2 + E1: 内置 workflow 脚本 null guard 覆盖 + 文件结构一致性
 //
-// E1: workflows/ 目录含 workflow2 物种唯一内置模板（review-fix-loop.js；
+// E1: workflows/ 目录含新 workflow 域唯一内置模板（review-fix-loop.js；
 // batch.js 已随 subagent_batch 工具退役，M3），
 // 每个 meta.name 与文件名 stem 一致。
 //
@@ -9,7 +9,7 @@
 // null guard（?. 或 ??），不遗留裸 .property 访问。
 //
 // [cleanup-legacy] 旧方言五模板（chain/parallel/map-reduce/scatter-gather/fan-out）
-// 与 `_shared/` 收集内核已退役——本文件随之收窄为 workflow2 自包含物种契约。
+// 与 `_shared/` 收集内核已退役——本文件随之收窄为自包含单文件契约。
 
 import { readdirSync,readFileSync } from "node:fs";
 import { dirname,join } from "node:path";
@@ -35,7 +35,7 @@ function extractMetaName(src: string): string | null {
 }
 
 describe("E1: 内置 workflow 文件结构一致性", () => {
-  it("workflows/ 目录含 workflow2 物种唯一内置模板（零旧方言模板与 _shared 内核）", () => {
+  it("workflows/ 目录含新 workflow 域唯一内置模板（零旧方言模板与 _shared 内核）", () => {
     const files = readdirSync(WORKFLOWS_DIR).filter((f) => f.endsWith(".js"));
     expect(files.sort()).toEqual([...SCRIPTS].sort());
     // 旧方言模板与 _shared 辅助 .cjs 零残留（B13 阴性约束）
@@ -49,7 +49,7 @@ describe("E1: 内置 workflow 文件结构一致性", () => {
     expect(metaName).toBe(stem);
   });
 
-  it.each(SCRIPTS)("%s 是自包含单文件（零本地 require——workflow2 闭包契约）", (filename) => {
+  it.each(SCRIPTS)("%s 是自包含单文件（零本地 require——单文件闭包契约）", (filename) => {
     const src = readScript(filename);
     expect(src).not.toMatch(/require\(\s*["']\.\.?\/(?!\/)/);
     expect(src).not.toContain("_shared/");
@@ -57,7 +57,7 @@ describe("E1: 内置 workflow 文件结构一致性", () => {
 });
 
 describe("U2: 内置脚本 agent() 返回值属性访问含 null guard", () => {
-  // workflow2 物种恒信封 agent()（恒 resolve {ok, value, error}），失败成员经
+  // 新 workflow 域恒信封 agent()（恒 resolve StepOutcomeEnvelope），失败成员经
   // envelope 判别后走显式字段检查；返回值直接属性访问仍须 guard（?. 或 && 型）。
   const GUARD_SCRIPTS = ["review-fix-loop.js"] as const;
 
@@ -66,7 +66,7 @@ describe("U2: 内置脚本 agent() 返回值属性访问含 null guard", () => {
     expect(src).toContain("?.");
   });
 
-  it.each(SCRIPTS)("%s 经恒信封 envelope 提取（workflow2 恒信封契约）", (filename) => {
+  it.each(SCRIPTS)("%s 经恒信封 envelope 提取（StepOutcomeEnvelope 契约）", (filename) => {
     const src = readScript(filename);
     expect(src).toContain("envelope");
   });
@@ -96,7 +96,7 @@ describe("U2: 内置脚本 agent() 返回值属性访问含 null guard", () => {
   });
 });
 
-describe("W4: 恒信封失败识别 + 显式字段检查（workflow2 物种）", () => {
+describe("W4: 恒信封失败识别 + 显式字段检查（StepOutcomeEnvelope 契约）", () => {
   // 失败成员 = ok:false 信封（envelope.error），终局汇总显式标记部分失败——
   // 旧 parallel() {status:"failed"} 降级对象契约随物种退役。
   it.each(SCRIPTS)("%s 恒信封 envelope 判别 + 失败分支显式标记（不误判为成功）", (filename) => {

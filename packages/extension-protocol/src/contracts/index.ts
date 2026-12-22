@@ -68,7 +68,6 @@ import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
 import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
 import { SubagentEntryContract as Contract71 } from "./subagent-record"
-import { ExtensionLogWorkflow2TrayContract as Contract97 } from "./workflow2-tray__log"
 import { SubagentManifestInvalidStatusContract as Contract73 } from "./subagent__manifest-invalid-status"
 import { SubagentManifestWriteFailedContract as Contract74 } from "./subagent__manifest-write-failed"
 import { SubagentStateWriteFailedContract as Contract75 } from "./subagent__state-write-failed"
@@ -181,14 +180,8 @@ export const CONTRACTS = {
   // [E28 收口] 'workflow-state-link' 契约项已随生产面归零移除（workflow-record-entry
   // 读侧分类族拆除后零生产消费——session-reader 旧指针链已不识别该条目，wire 字面量
   // 只存于历史盘上数据，按解析词表纪律不再登记活性契约）。
-  'workflow2-tools:log': { ...ContractW2_Workflow2Tools, id: 'workflow2-tools:log' },
-  'workflow2-lifecycle:log': { ...ContractW2_Workflow2Lifecycle, id: 'workflow2-lifecycle:log' },
-  'workflow2-commands:log': { ...ContractW2_Workflow2Commands, id: 'workflow2-commands:log' },
-  'workflow2-tui:log': { ...ContractW2_Workflow2Tui, id: 'workflow2-tui:log' },
-  'workflow2:log': { ...ContractW2_Workflow2, id: 'workflow2:log' },
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
   'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
-  'workflow2-tray:log': { ...Contract97, id: 'workflow2-tray:log' },
   'workflow-next:log': { ...ContractWorkflowNext, id: 'workflow-next:log' },
   'workflow-next-commands:log': { ...ContractWorkflowNextCommands, id: 'workflow-next-commands:log' },
   'workflow-next-event-publisher:log': { ...ContractWorkflowNextEventPublisher, id: 'workflow-next-event-publisher:log' },
@@ -208,11 +201,6 @@ export type ExtensionLogName = ExtensionLogCustomType extends `${infer Name}:log
 import { CompatContractViolation, assertDetails } from './assert-core'
 import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './complete-notify'
 import type { CompleteNotifyContract } from './complete-notify'
-import { ExtensionLogWorkflow2Contract as ContractW2_Workflow2 } from "./workflow2__log"
-import { ExtensionLogWorkflow2CommandsContract as ContractW2_Workflow2Commands } from "./workflow2_commands__log"
-import { ExtensionLogWorkflow2TuiContract as ContractW2_Workflow2Tui } from "./workflow2_tui__log"
-import { ExtensionLogWorkflow2LifecycleContract as ContractW2_Workflow2Lifecycle } from "./workflow2_lifecycle__log"
-import { ExtensionLogWorkflow2ToolsContract as ContractW2_Workflow2Tools } from "./workflow2_tools__log"
 import { ExtensionLogWorkflowNextContract as ContractWorkflowNext } from "./workflow-next__log"
 import { ExtensionLogWorkflowNextCommandsContract as ContractWorkflowNextCommands } from "./workflow-next_commands__log"
 import { ExtensionLogWorkflowNextEventPublisherContract as ContractWorkflowNextEventPublisher } from "./workflow-next_event_publisher__log"

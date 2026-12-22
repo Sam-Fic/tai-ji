@@ -57,24 +57,13 @@ import type { StreamSink } from "./assembly/stream-sink.ts";
 // [R4] state-marker（writeBinding）已迁 run-orchestration；EngineSdkError/
 // ResumeAnchor（引擎死亡分诊）已迁 run-orchestration。
 import type { SubagentClosedReason } from "./domain/subagent-types.ts";
-import type { SubagentState, ModelOverride } from "./domain/subagent-model.ts";
+import type { SubagentState } from "./domain/subagent-model.ts";
 import type { AgentEvent, CloseSubagentResult, ExecuteOptions, ExecutionHandle, RecordSnapshot, SubagentView } from "./assembly/types.ts";
 // [subagent-model-switch §7.2] setModel 编排（目标 5 壳接线——本体纯函数 + deps 装配）。
 import type { ModelRef } from "@zhushanwen/subagent-engine-sdk";
 import { SET_MODEL_NOT_ACTIVE_CODE } from "@zhushanwen/subagent-engine-sdk";
 import { setModel } from "./service/model-switch.ts";
 import type { ModelSwitchTarget, SetModelReply } from "./service/model-switch.ts";
-// [subagent-model-switch §7.4 生产接线] run 级全切聚合（runAggregate 通道本体）+ 三
-// 通道生产实现（run 非终局判定 / 已受理成员清单 / 成员到引擎的转发——本体在
-// model-switch-wiring.ts，壳装配段单行委托）。
-import { runModelSwitchAggregate } from "./service/run-model-switch-aggregate.ts";
-import {
-  assertRunNotTerminalForSwitch,
-  assertRunNotRunningForSwitch,
-  listAcceptedMemberRunIdsForSwitch,
-  persistRunOverrideForSwitch,
-  resolveMemberEnginePortForSwitch,
-} from "./service/model-switch-wiring.ts";
 // [R4] ForkDepthExceededError / DEFAULT_AGENT_NAME / WorktreeHandle 消费（ExecutionMode 随 Batch B-4 删除）
 // 已随 run 域迁聚合——types import 收窄为转发签名所需类型范围。
 // [R1] 转发 getter 返回类型标注（实例已迁聚合，仅 type 引用）。
@@ -111,17 +100,8 @@ import { SubagentLifecycle } from "./service/subagent-lifecycle.ts";
 // 依赖：冷查重建链（chat message 冷 resume 同源原语）+ 内存 idle 翻边原语 + 通道产物类型。
 import { coldLookupForAction, type ColdLookupDeps } from "./assembly/cold-lookup.ts";
 import { resumeClosed } from "./persistence/subagent-execution.ts";
+import { workflowRunMainSessionId } from "./persistence/run-event-log.ts";
 import type { MemberResumeOutcome } from "./service/workflow-dispatch.ts";
-// [subagent-model-switch §6.2 读取规则 / §7.5 覆盖持久化行（U4b 接线）] workflow 域
-// 覆盖的 miss 重建读侧（scanRunLogWithReadStatus）与 run 覆盖事件的折叠单点
-// （latestWorkflow2ModelOverride）。折叠语义消费方单点（「消费方单点 latestWorkflow2ModelOverride」）
-// 优先于拆边纪律——手写折叠即双轨；本体与 scanRunLog 同在
-// persistence/run-event-log.ts（同域读侧折叠原语），直连同址。
-import {
-  latestWorkflow2ModelOverride,
-  scanRunLogWithReadStatus,
-  wf2RunMainSessionId,
-} from "./persistence/run-event-log.ts";
 // [H3/R4] 域 #6/#7/#12/#14/#15 聚合（run 域执行编排）+ [D-R4-1] 拆分的 workflow 族
 // 聚合（executeWorkflowAgent 派发链）+ [2026-09-13 design-code-sync] 拆出的 chat 域
 // 回合编排聚合（Continuation 协作范围 + kickOffChatTurn 族）——聚合组间零互调零
@@ -263,16 +243,6 @@ export class SubagentService {
     getPi: () => this.pi,
   });
 
-  /** [F1-18 / §6.2 读取规则] workflow 域覆盖重建负缓存（已扫无覆盖的 runId 集）：
-   * 从未被切换过的 run 内存恒 miss，负缓存短路重复的运行日志全量重扫（派发热路径
-   * 常态开销），形态先例 = member-reuse-pool loadedRuns（每 run 至多一次 scan 含
-   * 空载登记）。只短路运行日志重扫、不遮蔽 setModelOverride 内存写——内存命中查询
-   * 在前（getModelOverride 先查内存表），切换后内存表有值、负缓存永不触发。
-   * 失效通道：运行日志 model-override 事件落盘使「已扫无覆盖」登记为假——resume 写点
-   * 经 applyRunOverrideProjection 写入运行日志记录后作废（F1-18 修复；修复前零失效点，resume
-   * 显式 model 被 stale 登记遮蔽至进程重启）。 */
-  private readonly overrideRebuildNegativeCache = new Set<string>();
-
   /**
    * [D6 #7a] 子代理目录晚绑定取值（mainSessionId 树内分区，与 manifestStore 同源
    * 同一推导）——屏障失败 warn 带 manifest 文件路径用（ManifestStore.dir 私有，此处
@@ -385,16 +355,11 @@ export class SubagentService {
     // 发射；tracker 内部兜错，store 写链不中断）。tracker 的交付面（文件 + 通知 +
     // pending 注销）全同步，见 groupTracker 字段注释。
     this.store.setMemberEdgeObserver((record, edge) => this.groupTracker.onMemberEdge(record, edge));
-    // [subagent-model-switch §6.2] 覆盖记录内存表的 miss 重建通道（读取规则：解析
-    // 第 0 层读宿主内存表；内存 miss——主 agent 进程重启后首次解析——按域从持久化
+    // [subagent-model-switch §6.2] chat 域覆盖记录内存表的 miss 重建通道（读取规则：
+    // 解析第 0 层读宿主内存表；内存 miss——主 agent 进程重启后首次解析——从持久化
     // 权威重建）。本闭包 = chat 域重建（执行记录链最新记录的 modelOverride 字段——
-    // 事件流折叠派生视图——scanFile 补派生 + 冷 resume 水合的读侧）。workflow 域（runId 键）
-    // 的 miss 重建 = deps.rebuildRunOverride 独立通道（运行日志折叠 latestWorkflow2ModelOverride
-    // 单点，WorkflowDispatch 装配段注入），由 workflow-dispatch 派发链消费——注意
-    // runId 键仍会先经本闭包（ModelConfigService.getModelOverride 对任意 miss 键调
-    // rebuildOverride）：getFullRecord(runId) 查无（runId 非子代理 id，恒 undefined
-    // 空手而归）后才由 rebuildRunOverride 走运行日志折叠，闭包被调用、只是对 runId
-    // 恒 miss 不产生错值。
+    // 事件流折叠派生视图——scanFile 补派生 + 冷 resume 水合的读侧）。run 级覆盖已随
+    // workflow 域重做移除（新域 run log model.overridden 由引擎自己消费）。
     this.modelService.setOverrideRebuild((key) => this.store.getFullRecord(key)?.modelOverride);
     // [R3] 域 #3/#8/#10/#13 聚合（子代理读建两侧：孤儿恢复/查询派生视图/action 网关/身份解析
     // 与子代理创建）。deps 全晚绑定闭包（构造期零求值——store/manifestStore/modelService
@@ -532,7 +497,7 @@ export class SubagentService {
         this.recordAccess.resolveIdentityForEngine(engine, engineModel, agent, agentConfig, opts),
       createRegisteredRecord: (identity, opts, originFields, groupId) =>
         this.recordAccess.createRegisteredRecord(identity, opts, originFields, groupId),
-      // [workflow2 resume 前置核实] 断点成员活态事实读取（内存 getMutable；WorkflowDispatch.
+      // [resume 前置核实] 断点成员活态事实读取（内存 getMutable；WorkflowDispatch.
       // findRunningMembers 消费）。
       peekMemberMemory: (subagentId) => this.store.getMutable(subagentId),
       getNotifyHost: () => this.notifyHost,
@@ -549,44 +514,8 @@ export class SubagentService {
       releaseTurnResources: (record, holdSlot, stream) =>
         this.runOrchestration.releaseTurnResources(record, holdSlot, stream),
       resumeMemberRecord: (subagentId) => this.resumeWorkflowMemberRecord(subagentId),
-      // [subagent-model-switch §6.6② / U4b] 覆盖记录表接线（读取当前覆盖值）：
-      // workflow 域作用域键 = parentRunId，读取通道 = U2 内存表单点（getModelOverride
-      // ——内存命中直返 + chat 域同步重建闭包）。
-      getModelOverride: (key) => this.modelService.getModelOverride(key),
-      // [C-P8 成员派发锚定 / R1-N2] run 归属会话解析通道：run.created 首帧
-      // mainSessionId（持久化权威，两级解析见 wf2RunMainSessionId）——成员派发的档位
-      // 展开锚回 run 所属会话，不吃进程级会话切换串扰。
-      getRunMainSessionId: (runId) => wf2RunMainSessionId(runId),
-      // [§6.2 读取规则 / U4a 事件管线消费] workflow 域 miss 重建（主 agent 重启后
-      // 首次派发）：run 事件流折叠产物 latestWorkflow2ModelOverride 单点（「最新一条，覆盖旧
-      // 覆盖值不叠加」，不变量 2）→ ModelOverride 词形转换 → 回填内存表（与
-      // getModelOverride 的 rebuild 回填同语义，后续派发内存命中不再读运行日志）。
-      // resume 不带参数也吃持久化覆盖的管线终点（运行日志覆盖事件 → 本折叠 → 派发
-      // 侧覆写 / taskSpec 二次咨询 / resume 重盖章三个消费点）。
-      rebuildRunOverride: async (runId) => {
-        // [F1-18] 负缓存命中（已扫无覆盖）直接返回空，不再 scanRunLog 重扫——
-        // 从未切换过的 run 每次派发都经此处，重扫是派发热路径的重复运行日志 I/O。
-        // 负缓存只短路运行日志重扫：切换发生时 setModelOverride 写内存表在前，
-        // getModelOverride 内存命中先于本函数，负缓存不遮蔽任何内存写。
-        if (this.overrideRebuildNegativeCache.has(runId)) return undefined;
-        const scan = await scanRunLogWithReadStatus(runId);
-        const folded = latestWorkflow2ModelOverride(scan.events);
-        if (folded === undefined) {
-          // wf2 读失败 ≠ 合法空流（运行日志损坏/IO 故障）：不登记负缓存，下次派发
-          // 重扫自然重试——防止瞬态读故障把该 run 的覆盖重建永久短路。
-          if (!scan.readOk) return undefined;
-          // 空载登记（成功读取且确认无覆盖）：后续派发不再重扫该 run 的运行日志。
-          this.overrideRebuildNegativeCache.add(runId);
-          return undefined;
-        }
-        const override: ModelOverride = {
-          ref: { provider: folded.model.provider, modelId: folded.model.modelId },
-          ...(folded.thinkingLevel !== undefined ? { thinkingLevel: folded.thinkingLevel } : {}),
-          setAt: folded.ts,
-        };
-        this.modelService.setModelOverride(runId, override);
-        return override;
-      },
+      // 成员档位展开锚定 run 归属会话（读新域 run.created.mainSessionId，与模型覆盖无关）。
+      getRunMainSessionId: (runId) => workflowRunMainSessionId(runId),
     });
   }
 
@@ -960,22 +889,17 @@ export class SubagentService {
    * 写持久化意图），deps 在本方法内装配（闭包现读壳共享依赖：modelService /
    * store / chatTurns；跨聚合零 import，G2「经壳编排」形态）。
    *
-   * 生产接线（§7.2 步骤②「按状态分流 → 引擎转发」/ §7.4「run 级全切」的真实通道）：
+   * 生产接线（§7.2 步骤②「按状态分流 → 引擎转发」的真实通道；workflow run 级模型
+   * 切换已归 workflow 域控制面 workflow_control setModel，本编排只服务 chat 域）：
    *   - engineSetModel：EnginePort.setModel 协议转发（引擎按 manifest
    *     capabilities.setModel = 'native' 条件挂方法——native 位与方法缺席的组合 =
    *     装配损坏，fail-fast 由转发通道检查承接；非 native 引擎在编排步骤②预检即转
    *     记录路径，不可达本通道）。
    *   - isEngineNotActiveError：SDK SET_MODEL_NOT_ACTIVE_CODE 判别——引擎转发期间
    *     子进程退出（§7.3 全部竞态窗口）按「无活进程」形态转纯记录路径。
-   *   - runAggregate：runModelSwitchAggregate（U5 聚合函数）+ resolveMemberPort
-   *     成员引擎解析（{@link resolveMemberEnginePortForSwitch}）。run 级意图写入由
-   *     编排层在聚合返回后统一执行（步骤③——聚合层只做转发与分派）。
-   *   - assertRunNotTerminal / listAcceptedMemberRunIds：run registry fold 终局判定
-   *     （子代理 fold 唯一权威）与已受理成员清单（{@link listAcceptedMemberRunIdsForSwitch}）。
    *
    * 覆盖表重建回调（进程内意图表 miss → 记录链重建）：chat 域 = store.getFullRecord
-   * 的 modelOverride 字段（v2 fold 派生视图——scanFile 补派生 + 冷 resume 水合）；workflow
-   * 域的 run 事件流折叠重建已接 rebuildRunOverride（WorkflowDispatch 装配段）。
+   * 的 modelOverride 字段（v2 fold 派生视图——scanFile 补派生 + 冷 resume 水合）。
    */
   setModel(
     target: ModelSwitchTarget,
@@ -999,39 +923,6 @@ export class SubagentService {
         isEngineNotActiveError: (err: unknown): boolean =>
           err instanceof Error &&
           (err as { code?: unknown }).code === SET_MODEL_NOT_ACTIVE_CODE,
-        runAggregate: (input) =>
-          runModelSwitchAggregate({
-            ...input,
-            resolveMemberPort: (memberRunId) =>
-              resolveMemberEnginePortForSwitch(
-                this.store,
-                (windowKey) => this.runOrchestration.resolveChatEnginePort(windowKey),
-                memberRunId,
-              ),
-          }),
-        assertRunNotTerminal: (runId) => assertRunNotTerminalForSwitch(runId),
-        // [dmg-r2-2] running 态步骤①前置拒绝（零转发零写）：确定性可判条件不上提到
-        // 写门竞态位——写门 run_already_running 只作 ①③ 间竞态兜底。
-        assertRunNotRunning: (runId) => assertRunNotRunningForSwitch(runId),
-        listAcceptedMemberRunIds: (runId) =>
-          listAcceptedMemberRunIdsForSwitch(
-            this.store,
-            this.mainSessionId ?? this.sessionId ?? undefined,
-            runId,
-          ),
-        // [U4a 事件管线消费 / U4b 接线] run 级覆盖意图持久化：run 事件流追加
-        // `model-override` 记录事件（事件类型/词表/fold 均为 U4a 产物，本接线复用既有
-        // 运行日志写入口——非新持久化载体）。写侧说明（[F1-17] 裁决修正）：不走
-        // dispatchRunTrigger 的真因是 model-override 为非转移记录事件（不占
-        // RUN_MACHINE 表行），appendTransition 首行 transition() 对无转移表行
-        // 事件必抛 IllegalTransitionError——结构上进不了转移裁决链；RunDispatchSource
-        // = { runId, runLogDir? } 对 interrupted 态 run（中断后补切的合法场景，验收
-        // 场景 3）本可达，不可达的是转移通道而非 run 本身。同款直写先例 =
-        // appendRunDiagnosticEvent 的 worker-log 直写（terminal-actions）。改走
-        // 运行日志单点 append（同实例 keyed 缓存 + seq 单调分配，W1 seq 契约；与
-        // 转移事件的 seq 交错合法）。失败上抛 → setModel 报错应答（§7.5 覆盖持久化
-        // 行：内存覆盖仍生效——内存写先于本调用）。
-        persistRunOverride: (runId, override) => persistRunOverrideForSwitch(runId, override),
       },
       target,
       model,
@@ -1075,42 +966,14 @@ export class SubagentService {
   }
 
   /**
-   * [workflow2 resume 前置核实] 断点成员收敛事实查询（Workflow2EnginePorts.
-   * findRunningMembers 的宿主半边）：workflow2 引擎在 resume 写盘前查询断点步骤成员
-   * 是否仍在本进程收敛中（成员绑定池 + 记录域内存活态），仍在收敛即拒 resume——
-   * 避免重派撞派发链 inFlight fail-fast 把断点步打永久 failed。纯事实查询，零副作用
-   * 零计时（不翻边不注册；回收收敛后重发 resume 即可）。
+   * [resume 前置核实] 断点成员收敛事实查询（新域 areFrontierStepsReleased 的宿主
+   * 半边）：引擎在 resume 写盘前查询断点步骤成员是否仍在本进程收敛中（成员绑定池 +
+   * 记录域内存活态），仍在收敛即拒 resume——避免重派撞派发链 inFlight fail-fast 把
+   * 断点步打永久 failed。纯事实查询，零副作用零计时（不翻边不注册；回收收敛后重发
+   * resume 即可）。
    */
   findRunningWorkflowMembers(parentRunId: string, names: readonly string[]): Promise<string[]> {
     return this.workflowDispatch.findRunningMembers(parentRunId, names);
-  }
-
-  /**
-   * [F1-18 修复] workflow run 覆盖记录的宿主派生视图同步（resume 写点的写入运行日志记录后半边）。
-   *
-   * 运行日志 model-override 事件落盘后宿主两个派生视图必须同步，否则进程存活期内
-   * 重派被旧派生视图遮蔽（resume 显式 model 静默丢失）：
-   * ① 覆盖记录内存表写值——若该 run 曾有覆盖，getModelOverride 内存命中旧值；
-   *    写入后重派走内存命中（与 setModel 写点的双写形态对齐）。
-   * ② 重建负缓存作废——「已扫无覆盖」登记在运行日志 append 后为假（stale 登记
-   *    会短路 rebuildRunOverride 的运行日志重扫，空载 run 首派即登记）。
-   *
-   * 生产调用链 = extension makeDeps 注入 LifecycleDeps.onResumeModelOverrideCommitted
-   * （resume-run appendResumeModelOverride 写入运行日志记录后回调）→ 本方法。载荷结构类型与
-   * ports.RunOverrideProjection 同构（orchestration → execution 经回调参数传递，
-   * 不反向 import）。
-   */
-  applyRunOverrideProjection(
-    runId: string,
-    override: { provider: string; modelId: string; thinkingLevel?: string; ts: number },
-  ): void {
-    const projected: ModelOverride = {
-      ref: { provider: override.provider, modelId: override.modelId },
-      ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
-      setAt: override.ts,
-    };
-    this.modelService.setModelOverride(runId, projected);
-    this.overrideRebuildNegativeCache.delete(runId);
   }
 
   /**

@@ -26,11 +26,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { findRunSettlementEvidence } from "../../execution/persistence/run-state-evidence.ts";
-import {
-  RunLogWriter,
-  workflowRunLogPathIn,
-  type PendingEvent,
-} from "../../workflow2/storage/run-log-store.ts";
+import { RunLogWriter } from "../../workflow/persistence/run-log-store.ts";
 import { SubagentStore } from "../../execution/persistence/subagent-store.ts";
 import { runPendingReconcileSweepForService } from "../../execution/registry-reconcile/sweep-binding.ts";
 import type { ReconcileSweepBinding } from "../../execution/registry-reconcile/sweep-binding.ts";
@@ -101,40 +97,37 @@ describe("listWorkflowRunsDirs（孤儿对账 / 维护轮的触发面枚举）",
   });
 });
 
-/** 在 runs 目录落一个 wf2 run log（run.created 起头 + 可选追加事件）。 */
-async function seedWf2RunLogIn(
+/** 在 runs 目录落一个 workflow run log（run.created 起头 + 可选终局事件）。 */
+function seedRunLogIn(
   stateDir: string,
   runId: string,
-  extra: PendingEvent[] = [],
-): Promise<void> {
-  const path = workflowRunLogPathIn(stateDir, runId);
-  const writer = new RunLogWriter(path, 1);
-  await writer.append({
+  settled?: { outcome: "completed" | "failed" | "cancelled" },
+): void {
+  const writer = new RunLogWriter(path.join(stateDir, `${runId}.jsonl`), 1);
+  writer.append({
     type: "run.created",
     runId,
     mainSessionId: SID,
-    workflowName: "test-script",
-    displayScriptPath: "/tmp/test-script.js",
-    scriptSource: 'log("x");',
-    args: {},
+    owner: { pid: process.pid },
+    spec: { scriptSource: 'log("x");', args: {}, workspace: "/tmp" },
   });
-  for (const event of extra) await writer.append(event);
-  await writer.flush();
+  if (settled !== undefined) writer.append({ type: "run.settled", outcome: settled.outcome });
+  writer.close();
 }
 
-describe("findRunSettlementEvidence(stateDir) × workflow2 run log 布局（读侧判据）", () => {
-  it("真实布局命中：run.created 运行中 → running；run.settled → terminal+派生 reason；wf2 缺文件保守 running；非 wf2 → missing", async () => {
+describe("findRunSettlementEvidence(stateDir) × workflow run log 布局（读侧判据）", () => {
+  it("真实布局命中：run.created 运行中 → running；run.settled → terminal+派生 reason；合法 runId 缺文件保守 running；非 runId → missing", () => {
     const stateDir = path.join(tmpDir, "ext-sessions", SID, "workflow", "runs");
-    const liveRunId = "wf2-1700000000000-000000000001";
-    const doneRunId = "wf2-1700000000000-000000000002";
-    await seedWf2RunLogIn(stateDir, liveRunId);
-    await seedWf2RunLogIn(stateDir, doneRunId, [{ type: "run.settled", outcome: "done" }]);
+    const liveRunId = "wf-17000000-0000-4000-8000-000000000001";
+    const doneRunId = "wf-17000000-0000-4000-8000-000000000002";
+    seedRunLogIn(stateDir, liveRunId);
+    seedRunLogIn(stateDir, doneRunId, { outcome: "completed" });
 
     expect(findRunSettlementEvidence(stateDir, liveRunId)).toEqual({ kind: "running" });
     expect(findRunSettlementEvidence(stateDir, doneRunId)).toEqual({ kind: "terminal", reason: "completed" });
-    expect(findRunSettlementEvidence(stateDir, "wf2-1700000000000-000000000003")).toEqual({ kind: "running" });
+    expect(findRunSettlementEvidence(stateDir, "wf-17000000-0000-4000-8000-000000000003")).toEqual({ kind: "running" });
     expect(findRunSettlementEvidence(stateDir, "wf-never")).toEqual({ kind: "missing" });
-    expect(fs.existsSync(workflowRunLogPathIn(stateDir, liveRunId))).toBe(true);
+    expect(fs.existsSync(path.join(stateDir, `${liveRunId}.jsonl`))).toBe(true);
   });
 });
 
@@ -152,14 +145,6 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
     const runsDir = resolvePiWorkflowRunsDir(SID);
     expect(runsDir).toBe(path.join(tmpDir, "ext-sessions", SID, "workflow", "runs"));
     return { runsDir };
-  }
-
-  async function seedRunLogIn(dir: string, runId: string, settled?: { outcome: "done" | "failed" | "cancelled" }): Promise<void> {
-    await seedWf2RunLogIn(
-      dir,
-      runId,
-      settled !== undefined ? [{ type: "run.settled", outcome: settled.outcome }] : [],
-    );
   }
 
   function makeBinding(sessionFile: string, appended: Array<{ customType: string; data: unknown }>): ReconcileSweepBinding {
@@ -187,8 +172,8 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
 
   it("活跃 workflow run（运行日志在盘无终局事件）→ sweep 不补注销（修复前被误注销）", async () => {
     const { runsDir } = setupSweep();
-    const runId = "wf2-1700000000000-000000000011";
-    await seedRunLogIn(runsDir, runId);
+    const runId = "wf-17000000-0000-4000-8000-000000000011";
+    seedRunLogIn(runsDir, runId);
 
     const sessionFile = path.join(tmpDir, "agent", "main-session.jsonl");
     writeRegister(sessionFile, runId);
@@ -199,8 +184,8 @@ describe("sweep 装配链端到端（runPendingReconcileSweepForService × 真�
 
   it("终态 workflow run（运行日志 run.settled 事件在盘）→ sweep 补注销（reason 经联合派生）", async () => {
     const { runsDir } = setupSweep();
-    const runId = "wf2-1700000000000-000000000012";
-    await seedRunLogIn(runsDir, runId, { outcome: "done" });
+    const runId = "wf-17000000-0000-4000-8000-000000000012";
+    seedRunLogIn(runsDir, runId, { outcome: "completed" });
 
     const sessionFile = path.join(tmpDir, "agent", "main-session.jsonl");
     writeRegister(sessionFile, runId);

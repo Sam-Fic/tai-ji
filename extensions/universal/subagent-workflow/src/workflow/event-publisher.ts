@@ -1,13 +1,13 @@
 /**
  * workflow-next 运行事件推送（extension → runtime，B5 收口接线）。
  *
- * 通道形态 = 既有 SUBAGENT_LOG_MARKER select 通道帧（与 workflow2 / subagent 域同族
+ * 通道形态 = 既有 SUBAGENT_LOG_MARKER select 通道帧（与 subagent 域同族
  * 单 marker 载荷，`domain: "workflow-next"` 判别）：runtime event-adapter marker 路由
  * → log-report-router 入口短路 → `routeWorkflowNextReport`（domain 命中整帧归新域，
  * 不落旧 sink）→ 新投影 applyEvent + bus 发布 `workflowNext:event` 帧。
  *
  * 语义纪律（ADR-0097 推是性能提示）：推送丢失由消费方按 seq 缺口冷读 run log 补读收敛，
- * 因此失败不重试、待推批次整体丢弃（首败 warn 留痕、后续 debug 防刷屏，与 workflow2
+ * 因此失败不重试、待推批次整体丢弃（首败 warn 留痕、后续 debug 防刷屏，
  * log-reporter 同款 D5 折叠）；成功判据 = runtime 回 LOG_REPORT_ACK（生效回执 = 已应用）。
  * 串行化合并：一次推送在途时后续事件入待推缓冲，成功后继续逐帧推（事件驱动，无 timer）。
  * 环境门控：仅 `ctx.mode === "rpc"` 时挂 ctx（其余模式无 runtime 拦截方，marker select
@@ -27,7 +27,7 @@ import type { RunEventPublisherInput } from "@zhushanwen/subagent-core/workflow"
 
 const logger = getLogger("workflow-next-event-publisher");
 
-/** select 通道级超时（与 workflow2 log-reporter 同值同源：控制通道单请求秒级校准；失败不重试）。 */
+/** select 通道级超时（ log-reporter 同值同源：控制通道单请求秒级校准；失败不重试）。 */
 const SELECT_TIMEOUT_MS = 2_000;
 
 /** 单帧载荷的 domain 判别值（与 runtime event-ingestion `WORKFLOW_NEXT_LOG_DOMAIN` 同字面）。 */

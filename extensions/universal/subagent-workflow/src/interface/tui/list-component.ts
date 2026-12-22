@@ -268,7 +268,7 @@ export class SubagentsListComponent implements Component {
   }
 
   // ── 边框着色 helper 家族（b/dash/dashes/titleBorder/plainBorder/walled）──
-  // 已收敛 ./tui-kit.ts 自由函数形态（post-convergence C4，WorkflowsView 形态胜出）；
+  // 已收敛 ./tui-kit.ts 自由函数形态；
   // 此处经 kit 导入消费，边框字符统一 borderMuted（避 ANSI 嵌套失色）。
 
   // ── 分支 1：终端太小 ──────────────────────────────────

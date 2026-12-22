@@ -339,8 +339,7 @@ export interface RunResumedEvent extends EventEnvelope { // oe-exempt:20260929:f
  * `provider/modelId`，读取面按同语法拆回）。thinkingLevel 仅在用户切换时显式选择
  * 档位才记录（§6.2：缺席时下一回合档位按现役候选链对新模型完整裁决）。
  *
- * 折叠语义（消费面单点 latestWorkflow2ModelOverride）：生效覆盖值 = 最新一条，覆盖旧覆盖
- * 值不叠加（设计不变量 2：至多一个用户覆盖值）。
+ * 折叠语义（历史模型覆盖事件消费约定）：生效覆盖值 = 最新一条，覆盖旧覆盖值不叠加。
  */
 export interface WorkflowModelOverride { // oe-exempt:20261023:framework:载荷契约接口（自 orchestration/run-events.ts 搬迁，单实现常态）
   /** 目标模型 ref（provider + modelId；SDK ModelRef 同形）。 */

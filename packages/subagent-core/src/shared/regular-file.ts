@@ -16,7 +16,7 @@
 //   run-log-store 判 stream_corrupted，event-tail 按「不可作为事件流」缺省降级，
 //   runtime 读面归各自的无锚 / 结构化错误臂。
 //
-// 消费方：workflow2/storage/run-log-store.ts（运行日志与 spill 读面）、
+// 消费方：workflow/persistence/run-log-store.ts（运行日志与 spill 读面）、
 // execution/persistence/event-tail.ts（offset 续读）、runtime 模型网关 / 覆盖查询
 // （运行日志头窗口与尾窗口读）。生产依赖不引本仓生产码的消费面（session-reader）
 // 以同式镜像，一致性靠镜像侧「镜像 core 存储层读前置契约」注释锚定。

@@ -15,14 +15,6 @@
  *   logger.ts:346）。
  * - D8-b 决策行 `[reload-orchestrator] sessionId=<sid> decision=immediate|queued|
  *   queued-consumed|skipped-deleted`：services/session/reload-orchestrator.ts:70/89/100/108/113。
- * - preserved 行 `[workflow-events] session_shutdown reason=reload preserved={runs:N,
- *   子代理:M, stores:K}`：extensions/universal/subagent-workflow/src/workflow2/tray-widget.ts（workflow2 边沿束），
- *   走 extension-logger logger.debug——**仅在 TAIJI_AGENT_DEBUG=1 时落文件**
- *   （extensions/shared/extension-logger/src/index.ts:411-434：`<agentDir>/logs/<extName>-<date>.log`，
- *   extName="subagents"；agentDir = PI_CODING_AGENT_DIR = <dataDir>/agent，rpc-client.ts:283 注入）。
- *   因此消费本 helper 的 spec 必须在 launchRealApp 前设 process.env.TAIJI_AGENT_DEBUG='1'。
- * - preserved 计数语义：runs = workflow run 聚合根数；子代理 = Σ run.state.calls.size
- *   （每 call 对应一条 subagent 子代理）；stores = sessionState 条目数（workflow-events.ts:477-487）。
  * - run 存活反证串：`[subagent-control] kill decision action=terminate_channel channelId=...
  *   reason=...` 与 `[subagent-control] engine closed channelId=... code=... signal=...
  *   reason=...`（infra/subagent-control/control-server.ts）。
@@ -164,7 +156,7 @@ export function writeUserWorkflowScripts(dataDir: string, scripts: Array<{ name:
  * args:{action:'run', name}}` 在现行 pi 下恒 "Tool workflow not found"（workflow-disconnect-recovery
  * 与该 helper 自 2026-10-13 起静默腐坏；真实进程层 spec 不进 CI 门禁故未被捕获）。现行形态：
  * 工具 = `workflow_run`，参数 = 平铺 `{ name: <脚本绝对路径> }`（action 段随拆分删除，
- * WorkflowRunParams 见 extensions/universal/subagent-workflow/src/workflow2/tools.ts）。
+ * WorkflowRunParams 见 extensions/universal/subagent-workflow/src/workflow/tools.ts）。
  */
 export function mainDispatchSteps(runPaths: string[], closingText: string): FauxStep[] {
   const steps: FauxStep[] = runPaths.map((p) => ({
@@ -177,16 +169,6 @@ export function mainDispatchSteps(runPaths: string[], closingText: string): Faux
 /** subagent faux 队列（model-keyed）：长流式响应保持 run 在途跨越编辑→reload→adoption 全窗口 */
 export function survivorSteps(model: string, streamText: string, extraSteps: FauxStep[] = []): Record<string, FauxStep[]> {
   return { [model]: [{ text: streamText }, ...extraSteps] }
-}
-
-/** 读 <dataDir>/agent/logs/ 下 extension 文件日志（preserved 行证据源；TAIJI_AGENT_DEBUG=1 时产出） */
-export function readExtensionLogs(dataDir: string): string {
-  const logDir = path.join(dataDir, 'agent', 'logs')
-  if (!fs.existsSync(logDir)) return ''
-  return fs.readdirSync(logDir)
-    .filter((f) => f.endsWith('.log'))
-    .map((f) => fs.readFileSync(path.join(logDir, f), 'utf8'))
-    .join('\n')
 }
 
 /** 轮询节奏常量（日志/文件轮询间隔） */
@@ -210,23 +192,6 @@ export async function waitForLogLine(
     await new Promise((r) => setTimeout(r, intervalMs))
   }
   return null
-}
-
-/** preserved 行计数解析（取最后一条；计数语义见文件头） */
-export interface PreservedCounts {
-  runs: number
-  records: number
-  stores: number
-}
-export function parseLastPreserved(logs: string): PreservedCounts | null {
-  const lines = logs.split('\n').filter((l) => l.includes('session_shutdown reason=reload preserved={'))
-  const last = lines[lines.length - 1]
-  if (last === undefined) return null
-  const runs = /runs:(\d+)/.exec(last)?.[1]
-  const records = /records:(\d+)/.exec(last)?.[1]
-  const stores = /stores:(\d+)/.exec(last)?.[1]
-  if (runs === undefined || records === undefined || stores === undefined) return null
-  return { runs: Number(runs), records: Number(records), stores: Number(stores) }
 }
 
 /** runtime 日志按行谓词匹配（D8-a/D8-b/kill 串的读取口；路径 = readRuntimeLogs） */

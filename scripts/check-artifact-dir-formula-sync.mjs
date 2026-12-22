@@ -245,16 +245,18 @@ export const RETRY_RULES_STARTUP_CONFIG_PATH = 'taiji.startupConfig[0].path'
 export const PROVIDER_STORE_PATHS_SRC = join(ROOT, 'packages', 'extension-protocol', 'src', 'provider-store-paths.ts')
 
 // ── 第十一组对拍（域 2 subagent-core 侧，M2 组交付文件公式单点）符号 ─────────
-/** execution 域 artifacts 公式实现体（sessionArtifactsDir；与 spill.ts re-export 单源）。 */
+/** execution 域 artifacts 公式实现体（sessionArtifactsDir；与 workflow 持久化 paths 的 spill 推导 re-export 单源）。 */
 export const CORE_SESSION_ARTIFACTS_DIR_SRC = join(
   ROOT, 'packages', 'subagent-core', 'src', 'execution', 'assembly', 'session-artifacts-dir.ts',
 )
-/** workflow spill 薄壳（re-export 保持 runArtifactsDir 导出名——runtime 侧零改动）。 */
-export const CORE_SPILL_SRC = join(ROOT, 'packages', 'subagent-core', 'src', 'workflow2', 'storage', 'spill.ts')
+/** workflow 持久化 paths（re-export 保持 workflowRunSpillDir 导出名——spill 落点与产物目录同一公式）。 */
+export const CORE_SPILL_SRC = join(
+  ROOT, 'packages', 'subagent-core', 'src', 'workflow', 'persistence', 'paths.ts',
+)
 /** core 侧公式函数块锚点。 */
 export const CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR = 'export function sessionArtifactsDir'
 /** spill re-export 判据片段（导出名保持 + 单源 re-export 形态）。 */
-export const CORE_SPILL_REEXPORT_SNIPPET = 'sessionArtifactsDir as runArtifactsDir'
+export const CORE_SPILL_REEXPORT_SNIPPET = 'sessionArtifactsDir as workflowRunSpillDir'
 /** 镜像侧树根段常量名（与 shared SESSION_STORE_DIR_SEGMENT 同字面）。 */
 export const PSP_STORE_SEGMENT_CONST = 'SESSION_STORE_DIRNAME'
 /** 镜像侧 sessionId 校验函数块锚点（正则所在函数）。 */
@@ -1539,7 +1541,7 @@ function main() {
     [RETRY_RULES_EXT_PKG_JSON, 'retry-rules extension package.json'],
     [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],
     [CORE_SESSION_ARTIFACTS_DIR_SRC, 'subagent-core session-artifacts-dir 源文件'],
-    [CORE_SPILL_SRC, 'subagent-core workflow2 spill 源文件'],
+    [CORE_SPILL_SRC, 'subagent-core workflow persistence paths 源文件'],
     [RENDERER_MAIN_SRC, 'renderer main 源文件'],
   ])
 
@@ -1561,7 +1563,7 @@ function main() {
   compareRendererArtifactEntry(storeText, lits.sharedSegment.value, rendererMainText)
 
   guardExit(
-    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕+ 域 2 subagent-core artifacts 公式〔段名/spill re-export 单源〕+ renderer main.ts artifacts 公式镜像〔树根段/域段〕逐字一致）',
+    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕+ 域 2 subagent-core artifacts 公式〔段名/workflowRunSpillDir re-export 单源〕+ renderer main.ts artifacts 公式镜像〔树根段/域段〕逐字一致）',
     '产物目录公式对拍未通过，按上方 ✗ 明细修复后重跑（每条报错自带恢复动作）',
   )
 }
@@ -1587,10 +1589,10 @@ function compareSubagentCoreArtifactsFormula(sharedArtifactsSegment, coreText, s
     )
   }
   if (spillText.includes(CORE_SPILL_REEXPORT_SNIPPET)) {
-    ok('域 2 spill 薄壳保持 runArtifactsDir re-export（公式单源，runtime 消费侧零改动）')
+    ok('域 2 workflow 持久化 paths 保持 workflowRunSpillDir re-export（公式单源，禁第二份 artifacts 字面量）')
   } else {
     fail(
-      `域 2 spill 薄壳漂移：${CORE_SPILL_SRC} 未保持 sessionArtifactsDir as runArtifactsDir re-export——恢复动作：spill 公式改经 re-export，禁第二份字面量实现`,
+      `域 2 workflow spill re-export 漂移：${CORE_SPILL_SRC} 未保持 ${CORE_SPILL_REEXPORT_SNIPPET} re-export——恢复动作：spill 公式改经 re-export，禁第二份字面量实现`,
     )
   }
 }

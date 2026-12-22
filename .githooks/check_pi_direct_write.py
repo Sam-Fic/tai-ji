@@ -229,7 +229,6 @@ ALLOWLIST: dict[str, str] = {
     # 合成 fixture 假路径 / 断言生产路径公式的字面量再现，均非 pi 直写点。
     "packages/renderer/src/__tests__/composables/composable-logic-bundle.test.ts": "composable 逻辑合簇测试：合成会话路径字面量 fixture（假路径 /Users/u/…，非写点）",
     "packages/runtime/test/cwd-observe.test.ts": "cwd 观测测试：COLD_FILE 合成路径字面量 fixture（假路径 /data/…，非写点）",
-    "packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts": "workflow2 恢复测试：断言 artifacts 路径公式（生产公式的字面量再现，非写点）",
     # 2026-12-19 增补（PR #99 CI sessions-surface 面）：usage 统计扫描服务 JSDoc 注释行
     # 提及 getSessionsDir() 目录公式——非写点（文件为只读统计扫描，
     # frontend-incremental-invariants probe 文件级 SESSIONS_SURFACE_ALLOWLIST 同名登记在案）。

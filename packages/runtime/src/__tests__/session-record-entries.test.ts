@@ -24,7 +24,7 @@ import type { IPiEngine, IProcessManager } from '../services/ports/pi-engine.js'
 import type { BusClient } from '../services/message-bus/types.js'
 import { readActivePiEntries } from '../services/session/session-pi-entries.js'
 // [event-push-channel] 运行日志推送喂入生产路径路由（SessionService 构造期注册 sink）——
-// workflow 域派生信号唯一喂入源（E28 后 workflow2 不写主会话 workflow-子代理条目）
+// workflow 域派生信号唯一喂入源（新域 run log 不写主会话 workflow-子代理条目）
 import { routeLogReport } from '../services/session/log-report-router.js'
 
 /** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
@@ -165,7 +165,7 @@ describe('W18：子代理 entry 派生缓存——增量拉取编排（mock RPC 
     vi.useRealTimers()
   })
 
-  it('初始态全量：首次失效（cursor=null）→ getEntries() 无参全量 → 发布 session.subagents（workflowUpdate 不随 entry 通道，拒读钉）', async () => {
+  it('初始态全量：首次失效（cursor=null）→ getEntries() 无参全量 → 发布 session.subagents（旧 workflow 条目拒读钉）', async () => {
     const fx = makeFixture()
     const sid = 'w18-full'
     const ws = createMockWs()
@@ -196,11 +196,6 @@ describe('W18：子代理 entry 派生缓存——增量拉取编排（mock RPC 
       sessionId: sid,
       subagents: [expect.objectContaining({ subagentId: 'sa-1', status: 'running' })],
     })
-    // workflow 帧不随 entry 通道产出（E28 收口：workflow2 不写主会话 workflow-子代理
-    // 条目，entry 扫描器族已拆——workflowUpdate 单源 = workflow run log 推送/冷读）。
-    // workflow-子代理条目在场也不产帧 = 拒读在场的正向钉。
-    const wfMsgs = received(ws, 'session.workflowUpdate')
-    expect(wfMsgs).toHaveLength(0)
     // stateSnapshot last-value（重连恢复语义）：subagents 帧入快照
     const late = fx.bus.subscribe(sid, createMockWs())
     expect(late.stateSnapshot.some((m: ServerMessage) => m.type === 'session.subagents')).toBe(true)
@@ -361,40 +356,6 @@ describe('W18：子代理 entry 派生缓存——增量拉取编排（mock RPC 
     fx.svc.invalidateRecordEntries('ghost-session', 'subagent-record')
     await vi.advanceTimersByTimeAsync(RECORD_ENTRY_DEBOUNCE_MS + 50)
     expect(fx.client.getEntries).not.toHaveBeenCalled()
-  })
-
-  it('workflow 状态变化才发增量信号（运行日志推送驱动：同水位事件不重发，终态发增量）', async () => {
-    // E28 后 workflowUpdate 派生单源 = workflow run log（run 域推送喂入）；entry 通道
-    // （get_entries 拉取）不再产出 workflow 帧（上一用例拒读钉）。本用例钉水位 diff
-    // 语义在新源下的等价形态：状态变化才发，同水位事件重放不重发。
-    const sid = 'w18-wf-diff'
-    const ws = createMockWs()
-    // scanSessions 透传 meta：ensureProjection 找到 meta 才建带事件源（run log 目录）
-    // 的投影——运行日志推送的 run 域报告才被接受（entry-only 降级投影恒拒 run 域）。
-    // filePath 为本进程唯一不存在的路径：冷扫描/冷读按缺席静默空读，零磁盘写。
-    const fx = makeFixture([{ id: sid, filePath: `/nonexistent-session-record-entries-${process.pid}.jsonl` }])
-    fx.bus.subscribe(sid, ws)
-    await fx.svc.initializeManagedSession(sid, {} as unknown as IPiEngine, '/tmp', 'test')
-    await vi.advanceTimersByTimeAsync(1)
-
-    // run 注册：运行日志推送 run.created（seq 1）→ 新 run → 1 条信号（running）
-    const push = (events: Array<{ type: string; ts: number; seq: number; [key: string]: unknown }>): void => {
-      expect(routeLogReport(sid, { domain: 'run', fileKey: 'wf-1', events, sessionId: sid, emittedAt: 1000 })).toBe(true)
-    }
-    push([wf2Event({ type: 'run.created', seq: 1, runId: 'wf-1', mainSessionId: sid, workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
-    let wfMsgs = received(ws, 'session.workflowUpdate')
-    expect(wfMsgs).toHaveLength(1)
-    expect(wfMsgs[0]!.payload).toEqual({ sessionId: sid, update: { runId: 'wf-1', status: 'running', reason: undefined } })
-
-    // 同水位事件重放（run.logged 推进 seq，五个水位维度全不变）：不重发 workflowUpdate
-    push([wf2Event({ type: 'run.logged', seq: 2, level: 'log', message: 'step ping' })])
-    expect(received(ws, 'session.workflowUpdate')).toHaveLength(1)
-
-    // 终态（run.settled done → 契约 reason 'completed'）：发增量信号
-    push([wf2Event({ type: 'run.settled', seq: 3, outcome: 'done' })])
-    wfMsgs = received(ws, 'session.workflowUpdate')
-    expect(wfMsgs).toHaveLength(2)
-    expect(wfMsgs[1]!.payload).toEqual({ sessionId: sid, update: { runId: 'wf-1', status: 'done', reason: 'completed' } })
   })
 
   it('session 删除：removeSessionEntry 清防抖定时器与缓存条目（无泄漏 / 删除后失效 no-op）', async () => {

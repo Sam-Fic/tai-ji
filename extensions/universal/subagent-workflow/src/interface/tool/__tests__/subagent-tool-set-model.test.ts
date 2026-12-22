@@ -3,7 +3,7 @@
  *
  * 与 subagent-tool-actions.test.ts 互补：那侧管 start/manage/message 三工具的接线与
  * 降级链，本文件管 2026-12 新增的第四工具——目标二选一守卫、model service 缺席降级、
- * setModel 三种应答 scope（error / workflow-run / chat recorded / chat effective 两态）
+ * setModel 应答 scope（error / chat recorded / chat effective 两态）
  * 到 content+details 的呈现映射，以及 setModelRenderCall 的 target/model 读取窄口。
  *
  * mock 策略（对齐 subagent-tool-actions.test.ts）：handler 深路径不在本工具触达面内
@@ -93,32 +93,23 @@ afterEach(() => {
   resetCoreSlots();
 });
 
-describe("subagent_set_model execute：目标二选一守卫与缺席降级", () => {
+describe("subagent_set_model execute：目标守卫与缺席降级", () => {
   // 守卫用例需先注入双槽（assertServiceAvailable 先于目标守卫——守卫在 service 就绪面上裁决）。
-  it("两目标都缺 → immediate throw（exactly one of subagentId or runId）", async () => {
+  it("subagentId 缺失 → immediate throw（subagentId required；workflow run 用 workflow_control setModel）", async () => {
     const { setModel } = installFakes({ scope: "error", message: "unreachable" });
     const tool = captureSetModelTool();
     await expect(
       tool.execute("c1", { model: "prov/m-1" }, undefined, undefined, undefined),
-    ).rejects.toThrow(/exactly one of subagentId \(chat subagent\) or runId \(workflow run\) is required/);
+    ).rejects.toThrow(/subagentId \(chat subagent\) is required/);
     expect(setModel).not.toHaveBeenCalled();
   });
 
-  it("两目标都给 → immediate throw（互斥语义对 both 形态同样成立）", async () => {
-    const { setModel } = installFakes({ scope: "error", message: "unreachable" });
-    const tool = captureSetModelTool();
-    await expect(
-      tool.execute("c2", { subagentId: "sa-1", runId: "wf-1", model: "prov/m-1" }, undefined, undefined, undefined),
-    ).rejects.toThrow(/exactly one of subagentId/);
-    expect(setModel).not.toHaveBeenCalled();
-  });
-
-  it("空串目标按缺省处理（guard 非 falsy 陷阱）→ 双空即报错", async () => {
+  it("空串 subagentId 按缺省处理（guard 非 falsy 陷阱）→ 报错", async () => {
     installFakes({ scope: "error", message: "unreachable" });
     const tool = captureSetModelTool();
     await expect(
-      tool.execute("c3", { subagentId: "", runId: "", model: "prov/m-1" }, undefined, undefined, undefined),
-    ).rejects.toThrow(/exactly one of subagentId/);
+      tool.execute("c3", { subagentId: "", model: "prov/m-1" }, undefined, undefined, undefined),
+    ).rejects.toThrow(/subagentId \(chat subagent\) is required/);
   });
 
   it("service 缺席 → immediate throw（runtime not initialized 单源文案）", async () => {
@@ -137,7 +128,7 @@ describe("subagent_set_model execute：目标二选一守卫与缺席降级", ()
   });
 });
 
-describe("subagent_set_model execute：setModel 应答三 scope 呈现", () => {
+describe("subagent_set_model execute：setModel 应答 scope 呈现", () => {
   it("scope error → fail-fast throw，setModel 已按 chat 目标触达（子代理经 chatActions 取）", async () => {
     const { setModel, getRecordForAction } = installFakes({ scope: "error", message: "unknown model 'prov/nope'" });
     const tool = captureSetModelTool();
@@ -150,37 +141,6 @@ describe("subagent_set_model execute：setModel 应答三 scope 呈现", () => {
       { provider: "prov", modelId: "m-1" },
       undefined,
     );
-  });
-
-  it("workflow-run scope → content 携带成员/失败计数，details.runId 回显（chatActions 零触达）", async () => {
-    const { setModel, getRecordForAction } = installFakes({
-      scope: "workflow-run",
-      aggregate: { summary: "switched 3 members", members: ["a", "b", "c"], failures: [{ id: "z" }] },
-    });
-    const tool = captureSetModelTool();
-    const result = await tool.execute(
-      "c7",
-      { runId: "wf-run-1", model: "prov/m-1", thinkingLevel: "medium" },
-      undefined,
-      undefined,
-      undefined,
-    );
-    expect(setModel).toHaveBeenCalledWith(
-      { domain: "workflow-run", runId: "wf-run-1" },
-      { provider: "prov", modelId: "m-1" },
-      "medium",
-    );
-    expect(getRecordForAction).not.toHaveBeenCalled();
-    expect(result.content[0]?.text).toBe(
-      "wf-run-1 model → prov/m-1 · thinking medium — switched 3 members\nMembers: 3, failures: 1",
-    );
-    expect(result.details).toMatchObject({
-      action: "set-model",
-      scope: "workflow-run",
-      runId: "wf-run-1",
-      model: "prov/m-1",
-      thinkingLevel: "medium",
-    });
   });
 
   it("chat recorded → 如实标 recorded + notice 进 content，details.subagentId 回显", async () => {
@@ -262,13 +222,6 @@ describe("subagent_set_model renderCall：标题行 target/model 读取", () => 
     expect(text).toContain("subagent_set_model");
     expect(text).toContain("sa-9");
     expect(text).toContain("prov/m-1");
-  });
-
-  it("runId 目标（无 model）→ 标 runId、无 model 段", () => {
-    const tool = captureSetModelTool();
-    const text = tool.renderCall({ runId: "wf-7" }, markingTheme, {}).render(200).join("");
-    expect(text).toContain("wf-7");
-    expect(text).not.toContain(" · ");
   });
 
   it("无目标 → target 落 ? 占位不崩", () => {

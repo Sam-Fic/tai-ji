@@ -40,10 +40,9 @@ function check(name, fn) {
 
 const ITAB = 'packages/renderer/src/components/panel/shared/ItabStrip.vue'
 
-check('ItabStrip 存在且被 6 处二级面板共同使用（overlay L2/AgentPane/文件/子代理/计划产物/旁路提问）', () => {
+check('ItabStrip 存在且被 6 处二级面板共同使用（overlay L2/会话详情/文件/子代理/计划产物/旁路提问）', () => {
   const panels = [
     'packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizOverlay.vue',
-    'packages/renderer/src/components/panel/workflow-viz/overlay/run/AgentPane.vue',
     'packages/renderer/src/components/panel/shared/ConversationPane.vue',
     'packages/renderer/src/components/panel/FilesPanel.vue',
     'packages/renderer/src/components/panel/SubagentTab.vue',

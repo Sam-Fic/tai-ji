@@ -310,16 +310,10 @@ EXEMPT_CALLSITES = [
         "先例同构；零依赖约束禁引 @taiji/shared 构建器）",
     ),
     (
-        "workflow2/sandbox/worker-host.ts",
-        "new Worker(this.source",
-        "node:worker_threads 的 Worker 是同进程线程而非 OS 子进程，不存在 env 出站"
-        "边界（与 orchestration/worker-host.ts new Worker 先例同构）",
-    ),
-    (
         "workflow/sandbox/worker-host.ts",
         "new Worker(this.source",
         "node:worker_threads 的 Worker 是同进程线程而非 OS 子进程，不存在 env 出站"
-        "边界（workflow 域重做 next 沙箱壳；与 workflow2/sandbox/worker-host.ts 先例同构）",
+        "边界（workflow 沙箱壳）",
     ),
     (
         "engine/client/pid-file.ts",

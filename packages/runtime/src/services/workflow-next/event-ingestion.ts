@@ -67,7 +67,7 @@ export function routeWorkflowNextReport(sessionId: string, report: unknown): boo
   if (services === null) {
     // flag 关 / 装配缺席：帧无消费方（旧域 fold 对 next 事件流是跨域污染，不落回）。
     // warn 留痕 fail-visible；写侧按未确认折叠，事件不丢——装配后的冷读/拉取从磁盘收敛。
-    console.warn(`[workflow-next-ingestion] frame dropped: domain services not assembled (engine flag off?) (session=${sessionId} run=${runId})`)
+    console.warn(`[workflow-next-ingestion] frame dropped: workflow-next services not assembled (session=${sessionId} run=${runId})`)
     return true
   }
   const events = report.events

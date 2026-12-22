@@ -3,7 +3,7 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, Segment, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, Segment, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
 import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason, isMessageId } from '@taiji/shared'
 
 /**
@@ -92,7 +92,7 @@ import type { SessionDeliveryRegistry } from '../services/session/session-delive
 import { SessionDeliveryTopic, frameLaneOf, stripDeliveryMarkers } from './session-delivery-topic.js'
 import { ModelTiersSessionMessageHandler } from './model-tiers-message-handler.js'
 import { getWorkflowNextServices } from '../services/workflow-next/event-ingestion.js'
-import { isWorkflowNextEngine, WORKFLOW_NEXT_CONTROL_ACTIONS, type WorkflowNextControlAction } from '../services/workflow-next/control.js'
+import { WORKFLOW_NEXT_CONTROL_ACTIONS, type WorkflowNextControlAction } from '../services/workflow-next/control.js'
 import { submitReceiptOf } from '../services/session/message-dispatcher.js'
 // 权威拉取与冷读（W2，session.getState 后端）：按会话 id 的薄查询服务。实例由
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
@@ -145,7 +145,7 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    *   成员不应让 switch 请求失败。
    * - getPlanState（plan 模式重设计 D1⑥）：SessionRecords.getPlanState 冷路径读取
    *   （session-records.ts:510，磁盘 JSONL → scanPlanStateEntries 派生）。SessionService
-   *   已按 workflowAction 同款形态转发（session-service.ts getWorkflows 转发区）；可选成员
+   *   已按 workflowAction 同款形态转发；可选成员
    *   形态对齐 backgroundTasks 先例，缺省仅出现在测试最小 mock 中。
    * - notifySessionActivated（plugin-header-action-modal-points AP-4/u5a relay ①）：
    *   session.switch 成功分支投递激活信号（PluginService 注册回调 → didActivate 定向投递）。
@@ -157,9 +157,6 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    *   @deprecated 通道（v13.1 E 档 V-12 单向）：agent 侧撤回/编辑统一入口 =
    *   message_manage 工具（marker 通道 manage action → MessageManageService）；本 RPC
    *   保留一版供 renderer 调用，handler 不调 message_manage（不反向，避免环）。
-   * - getWorkflowRunEvents / getWorkflowDag（workflow-visualization U3，设计 §3.1-4/§3.1-5）：
-   *   事件流拉取与 DAG 解析两 RPC 的转发侧。可选成员形态对齐 revokeMessage 先例——
-   *   缺省仅出现在测试最小 mock 中，case 内判空走 *_unsupported 防御分支。
    */
   sessionService: ISessionService & {
     readonly backgroundTasks?: BackgroundTaskRpcPort
@@ -178,8 +175,6 @@ export interface SessionHandlerContext extends MessageHandlerContext {
       content: string,
       messageId: string,
     ): Promise<EditResendOutcome>
-    getWorkflowRunEvents?(sessionId: string, runId: string): Promise<WorkflowRunEventsReply>
-    getWorkflowDag?(sessionId: string, runId: string): Promise<WorkflowDagReply>
     /**
      * 会话消息条数（悬停详情卡消息计数）：SessionRecords
      * 路径解析 + session-message-count 流式计数的转发侧。可选成员形态对齐 getPlanState
@@ -636,9 +631,6 @@ export class SessionMessageHandler {
     'session.getSubagentEngineConfig': (msg, ws) => this.handleSessionGetSubagentEngineConfig(msg, ws),
     'session.setSubagentDefaultEngine': (msg, ws) => this.handleSessionSetSubagentDefaultEngine(msg, ws),
     'session.setSubagentEngineDefaultModel': (msg, ws) => this.handleSessionSetSubagentEngineDefaultModel(msg, ws),
-    'session.getWorkflows': (msg, ws) => this.handleSessionGetWorkflows(msg, ws),
-    'session.getWorkflowRunEvents': (msg, ws) => this.handleSessionGetWorkflowRunEvents(msg, ws),
-    'session.getWorkflowDag': (msg, ws) => this.handleSessionGetWorkflowDag(msg, ws),
     'session.workflowAction': (msg, ws) => this.handleSessionWorkflowAction(msg, ws),
     'session.workflowNextList': (msg, ws) => this.handleSessionWorkflowNextList(msg, ws),
     'session.workflowNextEvents': (msg, ws) => this.handleSessionWorkflowNextEvents(msg, ws),
@@ -1396,73 +1388,19 @@ export class SessionMessageHandler {
     return this.ctx.reply(ws, msg.id, 'session.subagentEngineDefaultModelSet', { engineId, modelRef })
   }
 
-  private async handleSessionGetWorkflows(msg: Extract<ClientMessage, { type: 'session.getWorkflows' }>, ws: WsType): Promise<void> {
-    // [RT-4#8] oversize 透传：语义同 handleSessionGetSubagents。
-    // [待裁决项 4] found 透传：语义同 handleSessionGetSubagents。
-    // [U1-lite D10] batchInProgress 透传：语义同 handleSessionGetSubagents。
-    const { records: workflows, oversize, found, batchInProgress } = await this.ctx.sessionService.getWorkflows(msg.payload.sessionId)
-    return this.ctx.reply(ws, msg.id, 'session.workflows', { sessionId: msg.payload.sessionId, workflows, oversize, found, batchInProgress })
-  }
-
-  // ── workflow 可视化拉取 RPC（workflow-visualization U3，设计 §3.1-4 / §3.1-5）──
-  //
-  // 领域回执不走 error envelope——结构化错误臂（{ sessionId, runId, code, message } 闭集，
-  // sessionId 由 service 构造点注入、两臂恒带——C-comm-05）是
-  // 设计内回执（renderer 按码分流降级形态：record_not_found → 静态指引无重试、
-  // parse_failed → 重试解析入口、暂时性失败 → 错误 + 重试按钮）；判别字段 code。
-  // RPC 通道错误（service throw，如非 ENOENT 的 fs 错误 / scanSessions 失败）走
-  // reportFailure → error envelope；两通道在 renderer 侧经同一错误适配函数归一。
-
-  private async handleSessionGetWorkflowRunEvents(msg: Extract<ClientMessage, { type: 'session.getWorkflowRunEvents' }>, ws: WsType): Promise<void> {
-    const { sessionId, runId } = msg.payload
-    const svc = this.ctx.sessionService
-    if (!svc.getWorkflowRunEvents) {
-      // SessionService 未组装转发（仅测试最小 mock 形态，对齐 getPlanState 防御分支口径）
-      // → 显式报错不留静默。
-      return this.ctx.sendError(ws, 'workflow_run_events_unsupported', 'workflow run events reader not available', msg.id, { sessionId })
-    }
-    try {
-      const reply = await svc.getWorkflowRunEvents(sessionId, runId)
-      return this.ctx.reply(ws, msg.id, 'session.workflowRunEvents', reply)
-    } catch (e) {
-      return this.reportFailure(ws, msg.id, 'workflow_run_events_failed', e, { scope: 'session.getWorkflowRunEvents', sessionId })
-    }
-  }
-
-  private async handleSessionGetWorkflowDag(msg: Extract<ClientMessage, { type: 'session.getWorkflowDag' }>, ws: WsType): Promise<void> {
-    const { sessionId, runId } = msg.payload
-    const svc = this.ctx.sessionService
-    if (!svc.getWorkflowDag) {
-      return this.ctx.sendError(ws, 'workflow_dag_unsupported', 'workflow dag reader not available', msg.id, { sessionId })
-    }
-    try {
-      const reply = await svc.getWorkflowDag(sessionId, runId)
-      return this.ctx.reply(ws, msg.id, 'session.workflowDag', reply)
-    } catch (e) {
-      return this.reportFailure(ws, msg.id, 'workflow_dag_failed', e, { scope: 'session.getWorkflowDag', sessionId })
-    }
-  }
-
-  /** workflow 生命周期操作（tray-panel-interact §3.3 D4：abort 与 resume 同款转发通道——
-   *  action 经 payload 原样透传，runtime 侧零分支；差异全在 session-子代理的
-   *  `/workflows <action> <runId>` 拼串（命令轮无模型调用，resume 资格归扩展侧）。 */
+  /** workflow 生命周期操作（next 域四动词 stop / discard / resume / setModel）：恒薄转发
+   *  到该会话 pi 的 /workflows 命令（control.action）；runtime 零领域语义，拒绝在扩展侧
+   *  notify 上报。services 缺失（装配异常）走 workflow_next_unsupported 防御分支。 */
   private async handleSessionWorkflowAction(msg: Extract<ClientMessage, { type: 'session.workflowAction' }>, ws: WsType): Promise<void> {
     const { sessionId, action, runId, model } = msg.payload
-    if (isWorkflowNextEngine() && (WORKFLOW_NEXT_CONTROL_ACTIONS as readonly string[]).includes(action)) {
-      // B5/G5-3 flag 分流：next 域三动词（stop/discard/setModel）→ 薄转发到该会话 pi 的
-      // /workflows 命令（control.action）；runtime 零领域语义，拒绝在扩展侧 notify 上报。
-      const services = getWorkflowNextServices()
-      if (services === null) {
-        return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
-      }
-      await services.control.action(sessionId, action as WorkflowNextControlAction, runId, model)
-      return this.ctx.reply(ws, msg.id, 'session.workflowActionDone', { sessionId, action, runId })
+    if (!(WORKFLOW_NEXT_CONTROL_ACTIONS as readonly string[]).includes(action)) {
+      return this.ctx.sendError(ws, 'invalid_params', `unknown workflow action ${JSON.stringify(action)}; expected one of ${WORKFLOW_NEXT_CONTROL_ACTIONS.join('|')}`, msg.id, { sessionId })
     }
-    if (action !== 'abort' && action !== 'resume') {
-      // flag 关时 next 动词无消费方（旧域只有 abort/resume 两动词）——显式拒绝不静默。
-      return this.ctx.sendError(ws, 'workflow_action_unsupported', `workflow action "${action}" requires TAIJI_WORKFLOW_ENGINE=next`, msg.id, { sessionId })
+    const services = getWorkflowNextServices()
+    if (services === null) {
+      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
     }
-    await this.ctx.sessionService.workflowAction(sessionId, action, runId)
+    await services.control.action(sessionId, action as WorkflowNextControlAction, runId, model)
     return this.ctx.reply(ws, msg.id, 'session.workflowActionDone', { sessionId, action, runId })
   }
 
@@ -1471,7 +1409,7 @@ export class SessionMessageHandler {
     const { sessionId } = msg.payload
     const services = getWorkflowNextServices()
     if (services === null) {
-      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (TAIJI_WORKFLOW_ENGINE=next required)', msg.id, { sessionId })
+      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
     }
     return this.ctx.reply(ws, msg.id, 'session.workflowNextList', services.queries.list(sessionId))
   }
@@ -1481,7 +1419,7 @@ export class SessionMessageHandler {
     const { sessionId, runId } = msg.payload
     const services = getWorkflowNextServices()
     if (services === null) {
-      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (TAIJI_WORKFLOW_ENGINE=next required)', msg.id, { sessionId })
+      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
     }
     return this.ctx.reply(ws, msg.id, 'session.workflowNextEvents', services.queries.events(sessionId, runId))
   }

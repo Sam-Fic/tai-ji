@@ -103,14 +103,11 @@ function writeRecordFile(recordsDir: string, id: string, events: ReadonlyArray<S
 describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
   let dir: string
   let recordsDir: string
-  let runLogDir: string
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'u1lite-batch-'))
     recordsDir = join(dir, 'records')
-    runLogDir = join(dir, 'runs')
     mkdirSync(recordsDir, { recursive: true })
-    mkdirSync(runLogDir, { recursive: true })
   })
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -120,7 +117,6 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
     return new SessionEventProjection({
       sessionId: SID,
       recordsDir,
-      runLogDir,
       onProjectionChange: onChange,
     })
   }
@@ -254,7 +250,6 @@ describe('SessionEventProjection 批加载（U1-lite / RL5）', () => {
     const projection = new SessionEventProjection({
       sessionId: SID,
       recordsDir,
-      runLogDir,
       onProjectionChange: () => {
         // 批末补发的发布回调在 endBatch 置位之后到达——读点恒批外
         seenDuringChange.push(projection.isBatchLoading())
@@ -274,9 +269,7 @@ describe('V1 对照计时（U1-lite：冷读批末一次形态的毫秒级读）
   it('91 个事件文件冷读（批末一次发布）为毫秒级（设计 P1 锚点：抑制形态 21ms；不抑制形态 11-12s）', () => {
     const dir = mkdtempSync(join(tmpdir(), 'u1lite-v1-'))
     const recordsDir = join(dir, 'records')
-    const runLogDir = join(dir, 'runs')
     mkdirSync(recordsDir, { recursive: true })
-    mkdirSync(runLogDir, { recursive: true })
     try {
       // 91 个事件文件（设计 P1 实测的同量级），每文件 created + settled 两条事件
       for (let i = 0; i < 91; i++) {
@@ -286,8 +279,7 @@ describe('V1 对照计时（U1-lite：冷读批末一次形态的毫秒级读）
       const projection = new SessionEventProjection({
         sessionId: SID,
         recordsDir,
-        runLogDir,
-        onProjectionChange: onChange,
+          onProjectionChange: onChange,
       })
       try {
         const t0 = performance.now()

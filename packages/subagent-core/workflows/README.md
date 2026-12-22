@@ -1,6 +1,6 @@
 # 内置 Workflow
 
-内置 workflow 脚本由 workflow2 引擎执行：`workflow_run` 工具按绝对路径发起，`<available_workflows>` 注入段每 turn 列出全部可发现条目（内置 + 项目 `.pi/workflows/` + 用户 `~/.pi/agent/workflows/`，同名 last-writer-wins）。当前唯一内置模板：
+内置 workflow 脚本由 workflow 引擎执行：`workflow_run` 工具按绝对路径发起，`<available_workflows>` 注入段每 turn 列出全部可发现条目（内置 + 项目 `.pi/workflows/` + 用户 `~/.pi/agent/workflows/`，同名 last-writer-wins）。当前唯一内置模板：
 
 | workflow | 模式 | 必需参数 | 适用场景 |
 |----------|------|----------|----------|

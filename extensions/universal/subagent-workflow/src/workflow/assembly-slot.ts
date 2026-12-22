@@ -4,8 +4,7 @@
  * 槽键 = GLOBAL_SLOT_KEYS.workflowNextAssembly（@zhushanwen/subagent-core 单源声明，
  * C-state-20：Symbol.for 键字面量只允许住 core global-slots.ts，两侧经同一常量共享）。
  *
- * 为什么必须进程级槽而不能用模块级变量（workflow2/assembly-slot.ts 同款纪律，实测
- * 结论迁自该文件）：pi 的 extension loader 用 `createJiti(..., {moduleCache:false})` 且
+ * 为什么必须进程级槽而不能用模块级变量（旧装配槽同款纪律）：pi 的 extension loader 用 `createJiti(..., {moduleCache:false})` 且
  * `reload()` 先 `clearExtensionCache()`——reload 后本模块整体重新求值，模块级变量归零。
  * 引擎与运行日志单写者一一对应：装配态若住模块级，reload 会 new 出第二个 WorkflowEngine，
  * 旧引擎在途 run 只存在于旧实例内存表 → 新控制面拒绝（run_already_running）、磁盘出现

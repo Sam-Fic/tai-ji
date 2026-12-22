@@ -208,7 +208,7 @@ export const SubagentMessageParams = Type.Object({
   })),
 });
 
-// ── subagent_set_model：改已有子代理 / workflow run 的模型与档位（2026-12） ──
+// ── subagent_set_model：改已有子代理的模型与档位（2026-12） ──
 
 /**
  * 四象限规则（与 create 同族，2026-12 用户裁决）：
@@ -217,20 +217,16 @@ export const SubagentMessageParams = Type.Object({
  *   - 仅 model        → 该模型最高可用档
  * 「都不给」在 set-model 无意义（无操作）→ model 必填。
  *
- * 目标二选一：subagentId（chat 域子代理）或 runId（workflow run 级，逐成员转发 +
- * run 级覆盖记账）。模型存在性 / 凭据 / 档位由 core 的 setModel 编排校验（
- * assertModelInCatalog + resolveModel 预检），本 schema 只做形状约束。
+ * 目标 = subagentId（chat 域子代理）。workflow run 级模型切换归 workflow_control
+ * setModel（run 级覆盖随 workflow 域重做迁入新域 run log，不经本工具）。模型存在性 /
+ * 凭据 / 档位由 core 的 setModel 编排校验（assertModelInCatalog + resolveModel 预检），
+ * 本 schema 只做形状约束。
  */
 export const SubagentSetModelParams = Type.Object({
   subagentId: Type.Optional(Type.String({
     description:
       "Target subagent record id (from subagent_start / subagent_manage list). " +
-      "Exactly one of subagentId or runId is required.",
-  })),
-  runId: Type.Optional(Type.String({
-    description:
-      "Target workflow run id — switches every member (and records the override for not-yet-dispatched " +
-      "steps; terminal runs are rejected). Exactly one of subagentId or runId is required.",
+      "Required. For workflow runs use workflow_control setModel instead.",
   })),
   model: Type.String({
     description:

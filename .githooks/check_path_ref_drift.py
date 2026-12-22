@@ -24,6 +24,26 @@ import sys
 
 # (旧路径, 引用文件完整相对路径) → 理由。按完整路径精确匹配。空表为常态；登记即声明该条目属文件头两类豁免之一：残留引用类 =「不随迁移更新是有意为之」，误伤类 =「命中行不引用旧路径、属匹配口径副作用」。
 PATH_REF_EXEMPT = {
+    # workflow 域重做（B6）同前缀误伤：去扩展名 stem 为仍存在的 workflow-next.ts 的前缀。
+    ("packages/renderer/src/stores/workflow.ts",
+     "scripts/check-session-scoped-state-census.mjs"): "prefix-collision-workflow-next",
+    ("packages/renderer/src/stores/workflow.ts",
+     "scripts/overlay-refactor/check-test-anchors.mjs"): "prefix-collision-workflow-next",
+    # 退役守卫阴性断言：明确断言旧 store 已删除（!existsSync），防复活。
+    ("packages/renderer/src/stores/workflow.ts",
+     "scripts/overlay-refactor/check-run-detail-static.mjs"): "retirement-guard",
+    # workflow-redesign 旧域探针：引用的模块已随 B6 删除，探针不再执行（e2e-map 标 [历史/B7]），
+    # 由 B7 统一退役清理。
+    ("extensions/universal/subagent-workflow/src/workflow2/tools.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "legacy-probe-retire-in-B7",
+    ("packages/subagent-core/src/workflow2/engine/engine.ts",
+     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "legacy-probe-retire-in-B7",
+    ("packages/subagent-core/src/workflow2/engine/engine.ts",
+     "scripts/probes/workflow-redesign/b37-lib.mjs"): "legacy-probe-retire-in-B7",
+    ("packages/subagent-core/src/workflow2/storage/run-log-store.ts",
+     "scripts/probes/workflow-redesign/b37-lib.mjs"): "legacy-probe-retire-in-B7",
+    ("packages/shared/src/workflow.ts",
+     "scripts/probes/workflow-redesign/b14-static-scan-architecture.mjs"): "legacy-probe-retire-in-B7",
     # 消息域重构 l4-protocol-transport 退役面：message-client-uuid.ts（u- 发号器）已删，
     # spec 三处引用皆阴性语义——layers.mjs writes 表登记删除责任、integration-legacy-deletion
     # 删除清单、renderer-protocol-messageid 探针断言不存在（防复活），同 corrupt-quarantine 先例。

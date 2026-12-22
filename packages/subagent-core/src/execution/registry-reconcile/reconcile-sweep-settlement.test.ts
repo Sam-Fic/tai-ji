@@ -1,10 +1,9 @@
 // src/execution/registry-reconcile/reconcile-sweep-settlement.test.ts
 //
-// sweep 判据源 = workflow2 run log 终局证据（findRunSettlementEvidence 判定核——
-// 旧 `.record.jsonl` 读面已随 Batch 3b 退役）。验证：
+// sweep 判据源 = 新域 workflow run log 终局证据（findRunSettlementEvidence 判定核）。验证：
 //   - run.settled 事件 → 补注销（reason 经 outcome 派生）；幂等（二次 sweep 差集消失）
 //   - 保守侧矩阵（误注销为零）：非终态 / 坏链 / 缺文件 → 一律 running 挂着不处理
-//   - 非 wf2 runId（旧 pending 注册）→ missing（视同终态补注销，reason=expired）
+//   - 非合法 workflow runId（旧 pending 注册）→ missing（视同终态补注销，reason=expired）
 //   - findRunSettlementEvidence 判定核直测（outcome 全词表 / 损坏 warn / 缺文件保守）
 //
 // 真实判定核判据 + 真实 session 文件读写 + runReconcileSweep 本体——判据不 mock；
@@ -22,11 +21,8 @@ import { mapReasonToStatus } from "@zhushanwen/extension-protocol";
 import type { LogLevel } from "../../core/logger.ts";
 import { configureCore, resetCoreForTests, type HostServices } from "../../core/host-services.ts";
 import { findRunSettlementEvidence } from "../persistence/run-state-evidence.ts";
-import {
-  RunLogWriter,
-  workflowRunLogPathIn,
-  type PendingEvent,
-} from "../../workflow2/storage/run-log-store.ts";
+import { workflowRunMainSessionId } from "../persistence/run-event-log.ts";
+import { RunLogWriter, type PendingRunLogEvent } from "../../workflow/persistence/run-log-store.ts";
 import { runReconcileSweep, type ReconcileSweepDeps } from "./reconcile-sweep.ts";
 import { settlementEvidenceToRunState } from "./sweep-binding.ts";
 
@@ -63,25 +59,25 @@ function readUnregisterEntries(): Array<{ id?: unknown; reason?: unknown; status
     .map((l) => (JSON.parse(l) as { data: { id?: unknown; reason?: unknown; status?: unknown } }).data);
 }
 
-/** 在 stateDir 落一个 wf2 run log（run.created 起头 + 追加事件）。 */
-async function seedWf2RunLog(
+/** 在 stateDir 落一个新域 workflow run log（run.created 起头 + 追加事件）。 */
+function seedRunLog(
   runId: string,
-  extra: PendingEvent[] = [],
+  extra: PendingRunLogEvent[] = [],
   dir: string = stateDirOf(),
-): Promise<string> {
-  const p = workflowRunLogPathIn(dir, runId);
+  mainSessionId = "sid-sweep",
+): string {
+  fs.mkdirSync(dir, { recursive: true });
+  const p = path.join(dir, `${runId}.jsonl`);
   const writer = new RunLogWriter(p, 1);
-  await writer.append({
+  writer.append({
     type: "run.created",
     runId,
-    mainSessionId: "sid-sweep",
-    workflowName: "review-fix-loop",
-    displayScriptPath: "/tmp/review-fix-loop.js",
-    scriptSource: 'log("x");',
-    args: {},
+    mainSessionId,
+    owner: { pid: process.pid },
+    spec: { scriptSource: 'log("x");', args: {}, workspace: "/tmp" },
   });
-  for (const event of extra) await writer.append(event);
-  await writer.flush();
+  for (const event of extra) writer.append(event);
+  writer.close();
   return p;
 }
 
@@ -108,11 +104,11 @@ function assembleSweep(): { deps: ReconcileSweepDeps; unregisterAppends: unknown
   return { deps, unregisterAppends };
 }
 
-describe("[sweep] 判据源 = wf2 run log 终局证据（真实判定核判据）", () => {
+describe("[sweep] 判据源 = workflow run log 终局证据（真实判定核判据）", () => {
   it("运行日志 run.settled 事件 → 补注销，reason 经 outcome 派生", async () => {
-    const runId = "wf2-1700000000000-000000000001";
+    const runId = "wf-17000000-0000-4000-8000-000000000001";
     writeRegisterEntry(runId);
-    await seedWf2RunLog(runId, [{ type: "run.settled", outcome: "done" }]);
+    seedRunLog(runId, [{ type: "run.settled", outcome: "completed" }]);
     const { deps, unregisterAppends } = assembleSweep();
 
     const result = runReconcileSweep(deps);
@@ -127,9 +123,9 @@ describe("[sweep] 判据源 = wf2 run log 终局证据（真实判定核判据�
   });
 
   it("幂等：补注销 entry 落盘后二次 sweep 差集消失，不重复追加", async () => {
-    const runId = "wf2-1700000000000-000000000002";
+    const runId = "wf-17000000-0000-4000-8000-000000000002";
     writeRegisterEntry(runId);
-    await seedWf2RunLog(runId, [{ type: "run.settled", outcome: "done" }]);
+    seedRunLog(runId, [{ type: "run.settled", outcome: "completed" }]);
     const { deps } = assembleSweep();
 
     const first = runReconcileSweep(deps);
@@ -141,16 +137,16 @@ describe("[sweep] 判据源 = wf2 run log 终局证据（真实判定核判据�
 
   it("保守侧矩阵（误注销为零）：非终态 / 坏链 / 缺文件 → 全部按活跃挂着不处理，零补注销", async () => {
     // 形态 a：运行日志存在但无 run.settled 事件（run 真未终局）
-    const liveRunId = "wf2-1700000000000-000000000003";
+    const liveRunId = "wf-17000000-0000-4000-8000-000000000003";
     writeRegisterEntry(liveRunId);
-    await seedWf2RunLog(liveRunId, [{ type: "run.logged", level: "log", message: "working" }]);
+    seedRunLog(liveRunId, [{ type: "run.interrupted", reason: "user_stop" }]);
     // 形态 b：坏链——首事件损坏（读写面硬拒 → 判定核保守按 running）
-    const brokenRunId = "wf2-1700000000000-000000000004";
+    const brokenRunId = "wf-17000000-0000-4000-8000-000000000004";
     writeRegisterEntry(brokenRunId);
     fs.mkdirSync(stateDirOf(), { recursive: true });
-    fs.writeFileSync(workflowRunLogPathIn(stateDirOf(), brokenRunId), "{broken\n", "utf8");
+    fs.writeFileSync(path.join(stateDirOf(), `${brokenRunId}.jsonl`), "{broken\n", "utf8");
     // 形态 c：运行日志缺失（读面时机窗口 / 路径装配差异——wf2 保守按 running）
-    const missingRunId = "wf2-1700000000000-000000000005";
+    const missingRunId = "wf-17000000-0000-4000-8000-000000000005";
     writeRegisterEntry(missingRunId);
 
     const { deps, unregisterAppends } = assembleSweep();
@@ -163,7 +159,7 @@ describe("[sweep] 判据源 = wf2 run log 终局证据（真实判定核判据�
     expect(unregisterAppends).toHaveLength(0);
   });
 
-  it("非 wf2 runId（旧 .record.jsonl 形态已退役）→ missing，视同终态补注销（reason=expired）", async () => {
+  it("非合法 workflow runId（旧 pending 注册）→ missing，视同终态补注销（reason=expired）", async () => {
     // 只写 register、不落任何证据文件（死亡窗口残留形态）
     writeRegisterEntry("wf-legacy-gone");
     const { deps, unregisterAppends } = assembleSweep();
@@ -204,51 +200,64 @@ describe("[U1 判定核] findRunSettlementEvidence 直测（矩阵逐分支）",
     return logSpy.mock.calls.filter((c) => c[0] === "warn").map((c) => String(c[2]));
   }
 
-  it("运行日志 run.settled 事件 → terminal，reason 经 outcome 全词表派生", async () => {
-    const doneId = "wf2-1700000000000-000000000011";
-    const cancelId = "wf2-1700000000000-000000000012";
-    const partialId = "wf2-1700000000000-000000000013";
-    const failedId = "wf2-1700000000000-000000000014";
-    await seedWf2RunLog(doneId, [{ type: "run.settled", outcome: "done" }]);
-    await seedWf2RunLog(cancelId, [{ type: "run.settled", outcome: "cancelled" }]);
-    await seedWf2RunLog(partialId, [{ type: "run.settled", outcome: "partially_succeeded" }]);
-    await seedWf2RunLog(failedId, [{ type: "run.settled", outcome: "failed" }]);
+  it("运行日志 run.settled 事件 → terminal，reason 经 outcome 全词表派生", () => {
+    const doneId = "wf-17000000-0000-4000-8000-000000000011";
+    const cancelId = "wf-17000000-0000-4000-8000-000000000012";
+    const failedId = "wf-17000000-0000-4000-8000-000000000014";
+    seedRunLog(doneId, [{ type: "run.settled", outcome: "completed" }]);
+    seedRunLog(cancelId, [{ type: "run.settled", outcome: "cancelled" }]);
+    seedRunLog(failedId, [{ type: "run.settled", outcome: "failed" }]);
 
     expect(findRunSettlementEvidence(stateDirOf(), doneId)).toEqual({ kind: "terminal", reason: "completed" });
     expect(findRunSettlementEvidence(stateDirOf(), cancelId)).toEqual({ kind: "terminal", reason: "aborted" });
-    expect(findRunSettlementEvidence(stateDirOf(), partialId)).toEqual({
-      kind: "terminal",
-      reason: "partially_succeeded",
-    });
     expect(findRunSettlementEvidence(stateDirOf(), failedId)).toEqual({ kind: "terminal", reason: "failed" });
   });
 
-  it("运行日志存在但无 run.settled 事件 → running（保守活跃，零 warn）", async () => {
-    const liveId = "wf2-1700000000000-000000000021";
-    await seedWf2RunLog(liveId, [{ type: "run.logged", level: "log", message: "working" }]);
+  it("运行日志存在但无 run.settled 事件 → running（保守活跃，零 warn）", () => {
+    const liveId = "wf-17000000-0000-4000-8000-000000000021";
+    seedRunLog(liveId, [{ type: "run.interrupted", reason: "user_stop" }]);
 
     expect(findRunSettlementEvidence(stateDirOf(), liveId)).toEqual({ kind: "running" });
     expect(warnMessages()).toHaveLength(0);
   });
 
-  it("wf2 运行日志缺失 → running（保守活跃，不误判 missing 注销 pending）", () => {
-    expect(findRunSettlementEvidence(stateDirOf(), "wf2-1700000000000-000000000099")).toEqual({
+  it("workflow 运行日志缺失 → running（保守活跃，不误判 missing 注销 pending）", () => {
+    expect(findRunSettlementEvidence(stateDirOf(), "wf-17000000-0000-4000-8000-000000000099")).toEqual({
       kind: "running",
     });
   });
 
-  it("非 wf2 runId（旧 .record.jsonl 形态已退役）→ missing", () => {
+  it("非合法 workflow runId → missing", () => {
     expect(findRunSettlementEvidence(stateDirOf(), "wf-legacy-gone")).toEqual({ kind: "missing" });
   });
 
   it("运行日志损坏（硬拒）→ running + warn 留证（宁挂着不处理不误注销）", () => {
-    const corruptId = "wf2-1700000000000-000000000031";
+    const corruptId = "wf-17000000-0000-4000-8000-000000000031";
     fs.mkdirSync(stateDirOf(), { recursive: true });
-    fs.writeFileSync(workflowRunLogPathIn(stateDirOf(), corruptId), "{broken\n", "utf8");
+    fs.writeFileSync(path.join(stateDirOf(), `${corruptId}.jsonl`), "{broken\n", "utf8");
     expect(findRunSettlementEvidence(stateDirOf(), corruptId)).toEqual({ kind: "running" });
     expect(warnMessages()).toHaveLength(1);
     expect(warnMessages()[0]).toContain("workflow run log read failed");
     expect(warnMessages()[0]).toContain(corruptId);
+  });
+});
+
+describe("workflowRunMainSessionId（run 归属会话档位解析锚）", () => {
+  const runId = "wf-17000000-0000-4000-8000-0000000000a1";
+
+  it("进程锚目录未绑定时经 session 存储树扫描命中 run.created.mainSessionId，拒绝旧格式 runId", async () => {
+    const ownerSid = "owner-session-1";
+    seedRunLog(
+      runId,
+      [],
+      path.join(tmpDir, "ext-sessions", ownerSid, "workflow", "runs"),
+      ownerSid,
+    );
+    expect(await workflowRunMainSessionId(runId, tmpDir)).toBe(ownerSid);
+    expect(await workflowRunMainSessionId("wf2-legacy", tmpDir)).toBeUndefined();
+    expect(
+      await workflowRunMainSessionId("wf-17000000-0000-4000-8000-0000000000a2", tmpDir),
+    ).toBeUndefined();
   });
 });
 

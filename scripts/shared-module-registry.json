@@ -318,16 +318,8 @@
       "purpose": "虚拟 session ID 工厂 —— subagent / agent call 对话流在 chatStore.messages Map 中的 key 约定。"
     },
     {
-      "file": "workflow-dag.ts",
-      "purpose": "Workflow DAG 跨侧运行时常量单源：未标注 phase 调用点的缺省分区名 WORKFLOW_DAG_DEFAULT_PHASE 与模板名变量段合成标记 WORKFLOW_DAG_VAR_MARKER，产出侧解析器（subagent-core workflow-dag-parser，npm 发布包经 subpath 消费）与展示层（renderer dag/layout）共用同一标记，杜绝跨侧手抄漂移。"
-    },
-    {
       "file": "workflow-next.ts",
       "purpose": "workflow 域重做（next）共享契约 SSOT：run 派生视图、事件 / 命令 DTO、错误码与原因词表。"
-    },
-    {
-      "file": "workflow.ts",
-      "purpose": "Workflow 数据模型 —— runtime 派生视图链的 shared 消费契约。"
     },
     {
       "file": "workspace.ts",

@@ -12,7 +12,7 @@
  *    modelId（档位后缀剥出）；显式 thinkingLevel 参数优先于串内后缀。
  * 3. 档位 miss 不终审：裸 id 未命中本会话档位表 → 本 helper 抛 WorkflowOpError
  *    （model_unavailable），message 前置 tierMissHintLine 语境行（含可用档位清单）——
- *    与 workflow2「原串交引擎目录断言终审」不同：next 引擎的 resolveModel 端口收的是
+ *    与旧域「原串交引擎目录断言终审」不同：next 引擎的 resolveModel 端口收的是
  *    结构化 selection，provider 为空的结构无法表达裸 id，塑形层就地给出可操作失败
  *    （终审错误词表同源：目录断言同样落 model_unavailable，语义一致）。
  * 4. 槽未注册 / 档位表损坏（tier_table_invalid 等设施级故障）：expandTierParam 抛

@@ -255,7 +255,7 @@ function createMockCtx(): Record<string, unknown> {
 // ── tests ──
 
 describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）", () => {
-  it("双派发下四项跨 session 副作用操作各执行 1 次（[cleanup-legacy] recoverCrashedRuns 随旧引擎退役，启动收编归 workflow2 startupSweep）", async () => {
+  it("双派发下四项跨 session 副作用操作各执行 1 次（[cleanup-legacy] recoverCrashedRuns 随旧引擎退役，启动收编归 workflow next 探活链）", async () => {
     const { pi, getSessionStartHandler } = createMockPi();
     subagentsExtension(pi);
     // factory 体内有一次无检查的 syncEnginesFile（U7b，模块加载期兜底，u-audit 范围外）

@@ -70,8 +70,8 @@ vi.mock('@/stores/session', () => ({
 vi.mock('@/stores/subagent', () => ({
   useSubagentStore: () => ({ loadSubagents: vi.fn() }),
 }))
-vi.mock('@/stores/workflow', () => ({
-  useWorkflowStore: () => ({ loadWorkflows: vi.fn() }),
+vi.mock('@/stores/workflow-next', () => ({
+  useWorkflowNextStore: () => ({ refresh: vi.fn(), runsOf: () => ({ value: [] }), clearSession: vi.fn() }),
 }))
 
 import { useSidebarSessionActions } from '@/composables/features/sidebar/useSidebarSessionActions'

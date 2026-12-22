@@ -54,11 +54,10 @@ exit 0=PASS 1=FAIL 3=拒绝弃测`)
 }
 
 // ── 断言源（CDP 注入与 tsx 子进程共用同一文本；__BINDINGS__ 由路由 prologue 提供）────
-// bindings：traceRows（core domain/session-trace/trace-rows.ts）、gantt（renderer
-// workflow-viz/gantt-segments.ts）、turnTrace（ui composables/use-turn-trace.ts）、
+// bindings：traceRows（core domain/session-trace/trace-rows.ts）、turnTrace（ui composables/use-turn-trace.ts）、
 // flattenCore（core domain/chat/message-turns.ts）。
 const ASSERTIONS_BODY = `
-  const out = { trace: null, gantt: null, giant: null, errors: [] }
+  const out = { trace: null, giant: null, errors: [] }
 
   // ① W4 Trace 增量：前缀引用恒等 + 与全量 mapSessionTraceRows 标量等价
   try {
@@ -91,30 +90,6 @@ const ASSERTIONS_BODY = `
   } catch (e) { out.errors.push('trace: ' + ((e && e.message) || String(e))) }
 
   // ② W6 Gantt 记忆化：同引用命中缓存（同一结果对象）、新引用重算且内容等价
-  try {
-    const { createMemoizedGanttSegments, deriveWorkflowGanttSegments } = gantt
-    const mk = (i) => ([
-      { type: 'run-created', ts: 1000 + i * 1000, runId: 'run-' + i, workflowName: 'wf', argsSummary: '-' },
-      { type: 'phase-started', ts: 1010 + i * 1000, phase: 'alpha' },
-      { type: 'agent-started', ts: 1020 + i * 1000, taskIndex: i, agentName: 'reviewer-a', attempt: 1, phase: 'alpha' },
-      { type: 'agent-settled', ts: 1100 + i * 1000, taskIndex: i, attempt: 1, outcome: 'done' },
-      { type: 'phase-settled', ts: 1110 + i * 1000, phase: 'alpha', outcome: 'done' },
-      { type: 'run-settled', ts: 1120 + i * 1000, outcome: 'done' },
-    ])
-    const events = []
-    for (let i = 0; i < 50; i++) events.push(...mk(i))
-    const memo = createMemoizedGanttSegments()
-    const first = memo.derive(events)
-    const second = memo.derive(events)
-    const third = memo.derive([...events])
-    const direct = deriveWorkflowGanttSegments(events)
-    const equivalent = first !== direct
-      && first.attemptSegments.length === direct.attemptSegments.length
-      && first.phaseBands.length === direct.phaseBands.length
-      && first.phaseCards.length === direct.phaseCards.length
-      && JSON.stringify(first) === JSON.stringify(direct)
-    out.gantt = { memoHit: second === first, recomputedOnNewRef: third !== first, equivalent }
-  } catch (e) { out.errors.push('gantt: ' + ((e && e.message) || String(e))) }
 
   // ③ H6 巨轮前缀复用：末条变化时前缀 FlatBlock 引用 100% 复用 + 与全量重算标量等价
   try {
@@ -159,7 +134,6 @@ const ASSERTIONS_BODY = `
 
 const MODULES = [
   { binding: 'traceRows', rel: 'packages/core/src/domain/session-trace/trace-rows.ts' },
-  { binding: 'gantt', rel: 'packages/renderer/src/components/panel/workflow-viz/gantt-segments.ts' },
   { binding: 'turnTrace', rel: 'packages/ui/src/features/chat/composables/use-turn-trace.ts' },
   // flattenTurnBlocks 实装在 trace-window.ts（message-turns.ts 只做 turn 分组，无拍平函数）。
   { binding: 'flattenCore', rel: 'packages/core/src/domain/chat/trace-window.ts' },
@@ -177,7 +151,7 @@ function cdpPrologue (repoRoot) {
 }
 
 function cdpEpilogue () {
-  return `\n} catch (e) { return { trace: null, gantt: null, giant: null, errors: ['route: ' + ((e && e.message) || String(e))] } }\n})()`
+  return `\n} catch (e) { return { trace: null, giant: null, errors: ['route: ' + ((e && e.message) || String(e))] } }\n})()`
 }
 
 /** tsx 子进程 driver：bindings 走绝对路径 import（node 进程内引用恒等天然成立）。 */
@@ -195,10 +169,10 @@ function runSubprocessRoute (repoRoot, traceRows, turnAssistants, timeoutMs) {
   try {
     const r = spawnSync('node', ['--import', 'tsx', file], { encoding: 'utf8', timeout: timeoutMs, cwd: repoRoot })
     if (r.status !== 0) {
-      return { trace: null, gantt: null, giant: null, errors: [`tsx driver exit=${r.status}: ${(r.stderr || '').slice(-400)}`] }
+      return { trace: null, giant: null, errors: [`tsx driver exit=${r.status}: ${(r.stderr || '').slice(-400)}`] }
     }
     const line = (r.stdout || '').trim().split('\n').pop() ?? ''
-    try { return JSON.parse(line) } catch { return { trace: null, gantt: null, giant: null, errors: [`tsx driver 输出非 JSON: ${line.slice(0, 200)}`] } }
+    try { return JSON.parse(line) } catch { return { trace: null, giant: null, errors: [`tsx driver 输出非 JSON: ${line.slice(0, 200)}`] } }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }
@@ -209,11 +183,6 @@ function judgeTraceSegment (res) {
   return { ok: false, line: `TRACE_APPEND_FAIL ${JSON.stringify(res.trace ?? res.errors)}` }
 }
 
-function judgeGanttSegment (res) {
-  if (res.gantt?.memoHit && res.gantt?.recomputedOnNewRef && res.gantt?.equivalent) return { ok: true, line: 'GANTT_MEMO_HIT' }
-  return { ok: false, line: `GANTT_MEMO_FAIL ${JSON.stringify(res.gantt ?? res.errors)}` }
-}
-
 function judgeGiantSegment (res) {
   if (res.giant?.prefixReused && res.giant?.equivalent) return { ok: true, line: `GIANT_TURN_PREFIX_REUSE prefixBlocks=${res.giant.prefixBlocks}` }
   return { ok: false, line: `GIANT_TURN_FAIL ${JSON.stringify(res.giant ?? res.errors)}` }
@@ -222,7 +191,6 @@ function judgeGiantSegment (res) {
 function judgeSegment (name, res) {
   if (!res) return { ok: false, line: `${name.toUpperCase()}_FAIL missing` }
   if (name === 'trace') return judgeTraceSegment(res)
-  if (name === 'gantt') return judgeGanttSegment(res)
   return judgeGiantSegment(res)
 }
 
@@ -259,7 +227,7 @@ async function connectCdpRoute (repo, flags) {
 async function runCdpRoute (repo, cdp, traceRows, turnAssistants) {
   const source = buildDriverSource({ traceRows, turnAssistants, prologue: cdpPrologue(repo) }) + cdpEpilogue()
   const result = await evaluatePage(cdp, source).catch((e) => ({
-    trace: null, gantt: null, giant: null, errors: [`cdp route: ${e.message}`],
+    trace: null, giant: null, errors: [`cdp route: ${e.message}`],
   }))
   cdp.close()
   return result
@@ -268,7 +236,7 @@ async function runCdpRoute (repo, cdp, traceRows, turnAssistants) {
 /** 逐段取分：CDP 结果有该段即用，否则降级 tsx 子进程直驱。 */
 function collectSegments ({ cdpResult, repo, traceRows, turnAssistants, timeoutMs, startedAt }) {
   const segments = {}
-  for (const name of ['trace', 'gantt', 'giant']) {
+  for (const name of ['trace', 'giant']) {
     if (cdpResult && cdpResult[name]) {
       segments[name] = { res: cdpResult, route: 'cdp' }
       continue
@@ -283,7 +251,7 @@ function collectSegments ({ cdpResult, repo, traceRows, turnAssistants, timeoutM
 /** 输出逐段判定行；任一段失败返回 false。 */
 function reportJudgement (segments) {
   let ok = true
-  const judge = { trace: judgeSegment('trace', segments.trace.res), gantt: judgeSegment('gantt', segments.gantt.res), giant: judgeSegment('giant', segments.giant.res) }
+  const judge = { trace: judgeSegment('trace', segments.trace.res), giant: judgeSegment('giant', segments.giant.res) }
   for (const [name, j] of Object.entries(judge)) {
     console.log(`${j.line} [route=${segments[name].route}]`)
     if (!j.ok) ok = false

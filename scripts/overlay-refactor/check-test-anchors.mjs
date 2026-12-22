@@ -3,11 +3,11 @@
  * overlay 重构 B16 静态扫描：旧锚点迁移与登记完整性（tests-docs 枝交付物）。
  *
  * 扫描面（acceptance.md B16 行，全部对最终态断言——宿主整合后跑，不为凑绿放宽）：
- *  1. 旧锚点迁移到新位置：slug 在 L2 tab（壳 resolveRunTabTitle 消歧）、pill/elapsed/
- *     errorCode 在实例页页头、模型/思考触发器在页头第二行（RunModelControls 注入）；
- *  2. docs/testing 三文档更新：02-panels-sidebar.md（§W 新锚注册）、testids-canvas.md
- *     （canvas-list/canvas-detail pin）、domain-slices/canvas.json（画布列表域登记）；
- *  3. overlay bundle 与 derivation 测试断言更新：退役锚零残留 + 存活组件直挂断言在册；
+ *  1. 壳与新域 pane 接线：slug 消歧在 L2 tab（resolveRunTabTitle）、workflow L1 段挂
+ *     WorkflowNextRunList/Detail、操作条 ops 驱动（wf-next-op-*）与详情锚；
+ *  2. docs/testing 三文档更新：02-panels-sidebar.md（§W 现行锚注册、旧面板锚清退）、
+ *     testids-canvas.md（canvas-list/canvas-detail pin）、domain-slices/canvas.json（画布列表域登记）；
+ *  3. overlay bundle 与 derivation 测试断言更新：退役锚零残留 + 新域 pane 接线断言在册；
  *  4. 核心/shared/main 连带单测在册（core overlay 四件 + content-slot-registry +
  *     use-extension-host-bridge + browser-display-gate/browser）；
  *  5. 新增单测文件在册（core workspace、run/ 组件族、model thinking、canvas store、
@@ -77,32 +77,42 @@ expectContains(
   ['resolveRunTabTitle', 'overlay-l2-tab-', 'overlay-l2-tab-dot'],
 )
 expectContains(
-  'pill/elapsed/errorCode 在实例页页头',
-  'packages/renderer/src/components/panel/workflow-viz/overlay/run/InstanceHeader.vue',
-  ['instance-run-pill', 'instance-elapsed', 'instance-error-code', 'instance-legend'],
+  '工作区壳 workflow L1 段承载新域 pane（列表/详情）',
+  'packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizOverlay.vue',
+  ['WorkflowNextRunList', 'WorkflowNextRunDetail', 'activeRunIdOf'],
 )
 expectContains(
-  '模型/思考触发器在页头第二行（RunModelControls 注入位）',
-  'packages/renderer/src/components/panel/workflow-viz/overlay/run/WorkflowInstancePage.vue',
-  ['RunModelControls', 'InstanceHeader', ':model-controls'],
+  '新域 pane 操作条 ops 驱动按钮集（wf-next-op-<op>）',
+  'packages/renderer/src/components/panel/workflow-next/WorkflowNextActionBar.vue',
+  ['wf-next-op-', 'wf-next-op-error', 'WORKFLOW_RUN_ACTIONS'],
 )
 expectContains(
-  '模型/思考触发器锚（model-trigger / thinking-trigger）',
-  'packages/renderer/src/components/panel/workflow-viz/overlay/model/RunModelControls.vue',
-  ['model-trigger', 'model-trigger-badge', 'thinking-trigger', 'thinking-popover'],
+  '新域列表/详情 pane 锚点（列表四态 + 详情返回/事实行）',
+  'packages/renderer/src/components/panel/workflow-next/WorkflowNextRunDetail.vue',
+  ['wf-next-detail', 'wf-next-detail-back', 'wf-next-owner-alive'],
 )
 
 // ── 2. docs/testing 三文档更新 ────────────────────────────────────────────────
 
 expectContains(
-  '02-panels-sidebar.md §W 新锚注册（两层 tab / 实例页 / 明细 / 右栏）',
+  '02-panels-sidebar.md §W 现行锚注册（壳 / wf-next 列表·详情·操作条 / scheduler / canvas / artifact）',
   'docs/testing/02-panels-sidebar.md',
-  ['overlay-l2-tab', 'workflow-instance-page', 'instance-run-pill', 'run-detail-tab', 'agent-pane', 'workflow-list-row-', 'canvas-list-row-', '退役锚（零残留'],
+  ['overlay-l2-tab', 'wf-next-list', 'wf-next-row-', 'wf-next-detail', 'wf-next-action-bar', 'wf-next-op-', 'scheduler-pane', 'canvas-list-row-', 'wfvz-overlay-artifact-pane', '退役锚（零残留'],
 )
 expectNotContains(
   '02-panels-sidebar.md 旧锚注册行清退（现行锚表不含退役面板行）',
   'docs/testing/02-panels-sidebar.md',
-  ['| 实况面板 | `wf-viz-live-panel`', '| DAG 画布 | `wfvz-overlay-dag-pane`', '`wfvz-overlay-run-pill` / `wfvz-overlay-elapsed`'],
+  [
+    '| 实况面板 | `wf-viz-live-panel`',
+    '| DAG 画布 | `wfvz-overlay-dag-pane`',
+    '`wfvz-overlay-run-pill` / `wfvz-overlay-elapsed`',
+    '| workflow 列表页 | `workflow-list`',
+    '| 实例页 | `workflow-instance-page`',
+    '| DAG 列 | `workflow-dag-pane`',
+    '| 双层画布 | `wfvz-canvas2`',
+    '| trace 表 | `wf-viz-trace-table`',
+    '| 事件流 | `wf-viz-event-stream`',
+  ],
 )
 expectContains(
   'testids-canvas.md 画布列表 pin（canvas-list / canvas-detail）',
@@ -125,9 +135,14 @@ expectNotContains(
     "panel/WorkflowLivePanel.vue", "panel/AgentStreamDrawer.vue", 'panel/panel-tabs'],
 )
 expectContains(
-  'derivation 测试新壳边界 mock（WorkflowInstancePage stub）',
+  'overlay bundle 测试新域 pane 接线断言在册',
+  'packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts',
+  ['wf-next-list', 'wf-next-detail', 'wf-next-row-'],
+)
+expectContains(
+  'derivation 测试新壳边界（overlay-l1-workflow + 新域列表 pane）',
   'packages/renderer/src/__tests__/panel/workflow-viz-overlay-derivation.test.ts',
-  ['run/WorkflowInstancePage.vue', 'overlay-l1-workflow'],
+  ['overlay-l1-workflow', 'wf-next-list'],
 )
 expectNotContains(
   'derivation 测试退役组件 mock 零残留',
@@ -135,14 +150,14 @@ expectNotContains(
   ['WorkflowLivePanel.vue', 'AgentStreamDrawer.vue'],
 )
 expectContains(
-  'live-bundle 测试退役组件 import 清退 + 存活组件直挂',
-  'packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-live-bundle.test.ts',
-  ['RunTraceTable.vue', 'RunEventStream.vue', 'AgentTabContent.vue', 'agent-meta'],
+  '新域 pane 组件测试在册（列表/详情/操作条）',
+  'packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts',
+  ['wf-next-op-', 'wf-next-detail', 'wf-next-list'],
 )
 expectNotContains(
-  'live-bundle 测试退役组件零引用（WorkflowLivePanel / AgentStreamDrawer / panel-tabs）',
-  'packages/renderer/src/components/panel/workflow-viz/__tests__/workflow-viz-live-bundle.test.ts',
-  ["from '../panel/WorkflowLivePanel.vue'", "from '../panel/AgentStreamDrawer.vue'", "from '../panel/panel-tabs'"],
+  '旧 workflow-viz live-bundle 测试已删（旧组件族零残留）',
+  'packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts',
+  ['WorkflowLivePanel.vue', 'AgentStreamDrawer.vue', 'RunEventStream.vue', 'RunTraceTable.vue'],
 )
 
 // ── 4. 核心/shared/main 连带单测在册 ──────────────────────────────────────────
@@ -159,16 +174,13 @@ expectFile('main browser 单测', 'apps/electron/main/test/browser.test.ts')
 // ── 5. 新增单测文件在册 ───────────────────────────────────────────────────────
 
 for (const f of [
-  'workflow-instance-page.test.ts',
-  'workflow-instance-page-seam.test.ts',
-  'workflow-dag-pane.test.ts',
-  'run-detail-container.test.ts',
-  'agent-pane.test.ts',
-  'instance-header.test.ts',
+  'workflow-next-panes.test.ts',
+  'workflow-next-fixtures.ts',
 ]) {
-  expectFile(`run/ 组件族单测 ${f}`, `packages/renderer/src/components/panel/workflow-viz/overlay/run/__tests__/${f}`)
+  expectFile(`workflow-next pane 测试族 ${f}`, `packages/renderer/src/components/panel/workflow-next/__tests__/${f}`)
 }
-expectContains('model thinking 单测（并入 derivation 段）', 'packages/renderer/src/__tests__/panel/workflow-viz-overlay-derivation.test.ts', ['runModelDisplayOf 四分支'])
+expectFile('workflow-next store 单测', 'packages/renderer/src/stores/workflow-next.test.ts')
+expectFile('workflow-viz overlay bundle 测试（壳/新域 pane 回归）', 'packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts')
 expectFile('canvas store 单测', 'packages/renderer/src/stores/canvas.test.ts')
 expectFile('scheduler 插件写路径单测', 'resources/plugins/scheduler-manager/__tests__/index.test.ts')
 
@@ -187,8 +199,6 @@ expectContains(
 
 const PROBE_SCRIPTS = [
   'scripts/overlay-refactor/probe-workspace.mjs',
-  'scripts/overlay-refactor/probe-skeleton-cache.mjs',
-  'scripts/overlay-refactor/probe-model-thinking.mjs',
   'scripts/overlay-refactor/probe-scheduler-write.mjs',
   'scripts/overlay-refactor/probe-canvas-phase.mjs',
   'scripts/overlay-refactor/check-consumers.mjs',

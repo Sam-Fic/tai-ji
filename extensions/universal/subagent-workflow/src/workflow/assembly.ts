@@ -56,7 +56,7 @@ function defaultPublishEvent(input: RunEventPublisherInput): void {
 /**
  * 组装 workflow-next 引擎（幂等经进程槽；factory 期调用）。
  *
- * HostServices 宿主装配与 workflow2 同款单点：域独立装载形态不经组合根入口时
+ * HostServices 宿主装配单点：域独立装载形态不经组合根入口时
  * （独立 pi 加载 / 测试），缺 configureCore 会让孙进程扩展白名单等宿主端口落空。
  * configureCore 覆盖式写入，reload/factory 重跑语义不变。
  */
@@ -129,7 +129,7 @@ export function setHostHooks(hooks: WorkflowNextHostHooks): void {
 export function bindWorkflowNextFactory(pi: ExtensionAPI, engine: WorkflowEngine): void {
   const slot = processSlot();
   slot.pi = pi;
-  // reload 后 session_start 会重绑；清空期间工具/命令 fail-fast（workflow2 同款语义）。
+  // reload 后 session_start 会重绑；清空期间工具/命令 fail-fast（同款语义）。
   if (slot.assembly !== undefined && slot.assembly.engine === engine) {
     slot.assembly.mainSessionId = undefined;
   }

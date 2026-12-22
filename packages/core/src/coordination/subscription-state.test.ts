@@ -140,7 +140,7 @@ describe("route-inbound", () => {
       onSubagents: vi.fn(),
       onSubagentEntries: vi.fn(),
       onAssistantMessageEnd: vi.fn(),
-      onWorkflowUpdate: vi.fn(),
+      onWorkflowNextFrame: vi.fn(),
       onGlobalError: vi.fn(),
       onSessionError: vi.fn(),
       ...overrides,
@@ -417,13 +417,24 @@ describe("route-inbound", () => {
       expect(effects.onSubagentEntries).toHaveBeenLastCalledWith('s1', 'rec-2', [entry], undefined)
     })
 
-    it('⑦ session.workflowUpdate 条目：dispatchSession 后 onWorkflowUpdate 回调（payload 锚定 protocol SSOT）', () => {
+    it('⑦ workflowNext:event 条目：dispatchSession 后 onWorkflowNextFrame 回调（payload 锚定 protocol SSOT）', () => {
       const ports = makePorts()
       const effects = makeEffects()
       const dispatcher = configureRouteInbound(ports, effects)
-      dispatcher(sessionMsg('session.workflowUpdate', { update: { runId: 'wf-1', status: 'running' } }))
+      const frame = { sessionId: 's1', runId: 'wf-1', seq: 3, event: { seq: 3, ts: 1, type: 'run.resumed', owner: { pid: 1 } } }
+      dispatcher(sessionMsg('workflowNext:event', frame))
       expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
-      expect(effects.onWorkflowUpdate).toHaveBeenCalledWith('s1', { runId: 'wf-1', status: 'running' })
+      expect(effects.onWorkflowNextFrame).toHaveBeenCalledWith('s1', frame)
+    })
+
+    it('⑦-b workflowNext:event 坏形状（runId 缺失 / seq 非数值）→ 跳过 effect 但 dispatch 照常', () => {
+      const ports = makePorts()
+      const effects = makeEffects()
+      const dispatcher = configureRouteInbound(ports, effects)
+      dispatcher(sessionMsg('workflowNext:event', { seq: 1 }))
+      dispatcher(sessionMsg('workflowNext:event', { runId: 'wf-1', seq: 'x' }))
+      expect(effects.onWorkflowNextFrame).not.toHaveBeenCalled()
+      expect(ports.events.dispatchSession).toHaveBeenCalledTimes(2)
     })
 
     it('⑦ error 无 id 无 sid → onGlobalError 回调（error 条目 globalEffect，阶段 B 自默认路径特判并入）', () => {
@@ -496,7 +507,7 @@ describe("route-inbound", () => {
     })
 
     it('Q1-4b 全部 5 个 effect 注册 type 逐一命中各自条目（无 sid 时走 dispatchGlobal + globalEffect 默认路径，不误命中）', () => {
-      const registeredTypes = ['session.exited', 'message.complete', 'session.subagents', 'session.subagentEntriesAppended', 'session.workflowUpdate'] as const
+      const registeredTypes = ['session.exited', 'message.complete', 'session.subagents', 'session.subagentEntriesAppended', 'workflowNext:event'] as const
       for (const type of registeredTypes) {
         const ports = makePorts()
         const effects = makeEffects()
@@ -901,7 +912,7 @@ describe("subscription-replay", () => {
       onSessionExited: vi.fn(),
       onMessageComplete: vi.fn(),
       onSubagents: vi.fn(),
-      onWorkflowUpdate: vi.fn(),
+      onWorkflowNextFrame: vi.fn(),
       onGlobalError: vi.fn(),
     }
   }

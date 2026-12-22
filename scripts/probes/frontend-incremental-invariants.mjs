@@ -535,13 +535,6 @@ function scanTimers(collected) {
   //  （elapsed / 时长显示），非等待 / 判死 / 时间窗一致性通道（ADR-0190 禁令域外——
   //  红线目标是用时间换状态一致，不是时间本身）；登记须附 main 侧同构范式锚。
   const PRODUCT_TIMER_ALLOWLIST = new Set([
-    // workflow 实例页「已运行时长」展示时钟：与 main 侧 WorkflowVizOverlayHost
-    //  openTickTimer（now.value = Date.now() 每拍推进显示值）同构，零等待语义。
-    'packages/renderer/src/components/panel/workflow-viz/overlay/run/WorkflowInstancePage.vue',
-    // workflow 列表页运行中条目时长展示时钟：同 WorkflowInstancePage 范式（展示推进）。
-    'packages/renderer/src/components/panel/workflow-viz/overlay/pages/WorkflowListPage.vue',
-    // run 详情容器光标/推进位置展示时钟：同 WorkflowInstancePage 范式（展示推进）。
-    'packages/renderer/src/components/panel/workflow-viz/overlay/run/RunDetailContainer.vue',
   ])
   const productHits = timed.filter((line) => carrierOf(line.file) === 'product')
   const productRegistered = productHits.filter((line) => PRODUCT_TIMER_ALLOWLIST.has(line.file))

@@ -18,7 +18,7 @@
  * 运行：cd packages/renderer && npx vitest run src/composables/effects/__tests__/useMessageEffects.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import type { PiEntry, ServerMessageMap, Subagent } from '@taiji/shared'
+import type { PiEntry, Subagent } from '@taiji/shared'
 import { isSubagentVirtualId, extractMainSessionId } from '@taiji/shared'
 import { isVirtualKeyOf, setSubscriptionPorts, resetSubscriptionStates, resetChatModuleStateForTest } from '@taiji/core'
 
@@ -35,7 +35,7 @@ const storeMocks = vi.hoisted(() => ({
   clearAllPending: vi.fn(),
   clearSession: vi.fn(),
   applyRecords: vi.fn(),
-  triggerWorkflowReload: vi.fn(),
+  onWorkflowNextFrame: vi.fn(),
   // [T4] respawn 过渡态分区动作（handleSessionExited/Restored/RestoreFailed 消费）
   markRespawnPending: vi.fn(),
   clearRespawnPending: vi.fn(),
@@ -82,8 +82,8 @@ vi.mock('@/stores/extension-ui', () => ({
 vi.mock('@/stores/subagent', () => ({
   useSubagentStore: () => ({ applyRecords: storeMocks.applyRecords }),
 }))
-vi.mock('@/stores/workflow', () => ({
-  useWorkflowStore: () => ({ triggerWorkflowReload: storeMocks.triggerWorkflowReload }),
+vi.mock('@/stores/workflow-next', () => ({
+  useWorkflowNextStore: () => ({ onWorkflowNextFrame: storeMocks.onWorkflowNextFrame }),
 }))
 vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ error: storeMocks.toastError }),
@@ -317,14 +317,32 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
     expect(storeMocks.recordEngineCall).toHaveBeenCalledWith('s-main', 'rec-9', undefined, entries)
   })
 
-  it('onWorkflowUpdate → triggerWorkflowReload(sid, status)；status 缺省按 "unknown"（防御运行时坏形状）', () => {
-    effects.onWorkflowUpdate!('s1', { runId: 'wf-1', status: 'running' })
-    expect(storeMocks.triggerWorkflowReload).toHaveBeenCalledWith('s1', 'running')
+  it('onWorkflowNextFrame → 新 store onWorkflowNextFrame 窄型帧（sessionId/runId/seq，event 不进 store）', () => {
+    effects.onWorkflowNextFrame!('s1', {
+      sessionId: 's1',
+      runId: 'wf-1',
+      seq: 3,
+      event: { seq: 3, ts: 1, type: 'run.resumed', owner: { pid: 1 } },
+    })
+    expect(storeMocks.onWorkflowNextFrame).toHaveBeenCalledWith({
+      sessionId: 's1',
+      runId: 'wf-1',
+      seq: 3,
+    })
 
-    storeMocks.triggerWorkflowReload.mockClear()
-    // status 缺省的坏形状按 "unknown" 透传（防御运行时坏形状，warn 判定不命中）
-    effects.onWorkflowUpdate!('s1', { runId: 'wf-1' } as ServerMessageMap['session.workflowUpdate']['update'])
-    expect(storeMocks.triggerWorkflowReload).toHaveBeenCalledWith('s1', 'unknown')
+    // payload.sessionId 缺失时回退 dispatcher 传入的 sid（防御坏形状）
+    storeMocks.onWorkflowNextFrame.mockClear()
+    effects.onWorkflowNextFrame!('s1', {
+      sessionId: '',
+      runId: 'wf-2',
+      seq: 1,
+      event: { seq: 1, ts: 2, type: 'run.interrupted', reason: 'user_stop' },
+    })
+    expect(storeMocks.onWorkflowNextFrame).toHaveBeenCalledWith({
+      sessionId: 's1',
+      runId: 'wf-2',
+      seq: 1,
+    })
   })
 
   it('onGlobalError → toast.error(message)', () => {

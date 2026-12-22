@@ -48,9 +48,8 @@ import type {
 // ./quota-call-refresh，本文件仅登记 type→payload 映射
 import type { QuotaCallRefreshConfig } from './quota-call-refresh'
 import type { Subagent } from './subagent'
-import type { WorkflowDag, WorkflowRunEventEntry, WorkflowRunRecord } from './workflow'
 // workflow 域重做（next）DTO（B1 契约骨架；B5/G5-3 协议面消费）：run 派生视图 / 7 类事件 wire 形状 /
-// 操作错误 wire 形状。同族旧域类型（WorkflowRunRecord 等）仍自 './workflow'——两域共存期各自 import。
+// 操作错误 wire 形状。
 import type { ModelSelection, WorkflowEvent, WorkflowOpErrorPayload, WorkflowRunView } from './workflow-next'
 import type { PiLaunchPreset, PresetUsageEntry, ThinkingLevel } from './pi-preset'
 import type { SourceDetectResult } from './migration'
@@ -246,18 +245,10 @@ export type ClientMessageType =
   // engine-provider-unification D5：settings per-engine 默认模型写入（engine-provider-unification
   // 设计 §3.3 D5）。payload：engineId 定位引擎，modelRef = 模型全 ref（zcode 形态 providerId/modelId）。
   | 'session.setSubagentEngineDefaultModel'
-  | 'session.getWorkflows'
   | 'session.workflowAction' | 'session.subagentAction'
-  // workflow 可视化（workflow-visualization 设计 §3.1-4/§3.1-5 / U2 协议冻结）：
-  // getWorkflowRunEvents 拉单 run 事件流原文（大字段 2KB 截断 + truncatedFields 标注），
-  // reply session.workflowRunEvents；getWorkflowDag 拉脚本静态 DAG 解析产物
-  //（runtime 按 runId 内存缓存、仅缓存成功结果、失败不缓存），reply session.workflowDag。错误形态为设计内
-  // 领域回执（结构化 code），与 error envelope 的 renderer 归一见各自 reply 类型注释。
-  | 'session.getWorkflowRunEvents' | 'session.getWorkflowDag'
   // workflow 域重做（next）两条拉取 RPC（B5/G5-3 定义、G5-4 消费）：request/reply 同名
-  //（session.list / session.import 同款 payload 消费型先例）。与旧域 getWorkflowRunEvents /
-  // getWorkflowDag 的区别：next 域读面 = 只读投影 + run log 冷读（redesign §3.1），无 DAG /
-  // 无事件字段截断通道。runtime 路由接线归 B5 批次收口（transport 分发表不在 G5-3 写面）。
+  //（session.list / session.import 同款 payload 消费型先例）：读面 = 只读投影 + run log
+  // 冷读（redesign §3.1），无 DAG / 无事件字段截断通道。
   | 'session.workflowNextList' | 'session.workflowNextEvents'
   // session.forceQuit：强制退出卡死 session（杀 pi 子进程 + stopped 收敛，区别于 message.abort 的协作式中止）。
   | 'session.forceQuit'
@@ -328,7 +319,7 @@ export type ClientMessageType =
   | 'config.setSkillDirs' | 'config.setAgentDirs' | 'config.setExtensionDirs'
   | 'config.getSystemPrompt' | 'config.setSystemPrompt'
   | 'model.list' | 'model.switch' | 'session.setThinkingLevel'
-  // subagent.setModel：subagent / workflow run 执行模型切换（subagent-model-switch
+  // subagent.setModel：chat 域子代理执行模型切换（subagent-model-switch
   // 设计 §7.1；u-foundation 定形 wire 契约，U1 接 runtime handler 消费）。
   | 'subagent.setModel'
   // [退役待删 R2-D] tool.approve/deny/always_allow 三条目已死：renderer 从不发送，runtime
@@ -644,8 +635,8 @@ export const CLIENT_MESSAGE_TYPES = [
   'session.getPlanState',
   'session.getState', 'session.getSubagentEngineConfig', 'session.getSubagentHistory',
   'session.setModelTiers',
-  'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries', 'session.getWorkflowDag',
-  'session.getWorkflowRunEvents', 'session.getWorkflows', 'session.handoff', 'session.history', 'session.import',
+  'session.getSubagentStreamState', 'session.getSubagents', 'session.getTraceEntries',
+  'session.handoff', 'session.history', 'session.import',
   'session.importCandidates',
   'session.workflowNextEvents', 'session.workflowNextList',
   'session.list',
@@ -1228,12 +1219,11 @@ export interface PluginListVersionsReply {
 
 /** 每个 type 对应的 payload 类型映射 */
 /**
- * session.workflowAction 的动作词表（B5/G5-3 扩展）：abort / resume 是旧域（workflow2）
- * 两动词（B6 删旧时收敛移除）；stop / discard / setModel 是 next 域 ops 三动词（值域与
- * shared WORKFLOW_RUN_ACTIONS 对齐，runtime control 薄转发 /workflows <verb> <runId>）。
- * 扩展与消费分离：G5-3 定义协议面与 runtime control，G5-4 renderer store 消费。
+ * session.workflowAction 的动作词表（next 域四动词，值域与 shared WORKFLOW_RUN_ACTIONS
+ * 对齐）：stop / discard / resume / setModel。runtime control 薄转发
+ * /workflows <verb> <runId>；语义权威在扩展侧 WorkflowService。
  */
-export type WorkflowActionVerb = 'abort' | 'resume' | 'stop' | 'discard' | 'setModel'
+export type WorkflowActionVerb = 'stop' | 'discard' | 'resume' | 'setModel'
 
 export interface ClientMessageMap {
   'ping': Record<string, never>
@@ -1402,25 +1392,13 @@ export interface ClientMessageMap {
   // engine-provider-unification D5：per-engine 默认模型写入（runtime 写 config.json engineDefaults
   // 键，写入前校验 modelRef ∈ 该引擎模型清单；engineId/modelRef 回显见 mutation reply）。
   'session.setSubagentEngineDefaultModel': { engineId: string; modelRef: string }
-  // workflow 列表读取（不依赖扩展）：getWorkflows 走 runtime 每会话
-  // 内存派生视图（[W1 读路径换源]，主 session JSONL 全文重读已退役，oversize 兼容
-  // 路径除外——见下方 reply 段注释）
-  'session.getWorkflows': { sessionId: string }
-  // workflow 生命周期操作（tray-panel-interact §3.3 D4：abort 与 resume 同款 slash command
-  // 转发通道，命令轮无模型调用）。resume 仅对 interrupted 形态（terminal 由扩展侧资格校验拒绝）。
-  // B5/G5-3 动词扩展：flag（TAIJI_WORKFLOW_ENGINE=next）下新增 stop / discard / setModel 三动词
-  //（runtime control 薄转发 /workflows <verb> <runId> 到该会话 pi；abort/resume 旧动词走旧路径不动）。
-  // model：setModel 必填的模型选择（G5-4 冻结契约窄口传 ModelSelection；runtime control
-  // 序列化为 canonical ref 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令——
-  // 词形展开 / canonical / 目录凭据校验归扩展侧 resolveModel 单源，runtime 不解析，
-  // 不可解析由扩展 notify 显式上报）。
-  // 旧域两动词对应旧 wire 形态（B6 删旧时收敛 union）；动作词表完整形状见 WorkflowActionVerb。
+  // workflow 生命周期操作（stop / discard / resume / setModel）：runtime control 薄转发
+  // /workflows <verb> <runId> 到该会话 pi 扩展 slash command（命令轮无模型调用）。
+  // model：setModel 必填的模型选择（ModelSelection；runtime control 序列化为 canonical
+  // ref 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令——词形展开 /
+  // canonical / 目录凭据校验归扩展侧 resolveModel 单源，runtime 不解析，不可解析由扩展
+  // notify 显式上报）。动作词表完整形状见 WorkflowActionVerb。
   'session.workflowAction': { sessionId: string; action: WorkflowActionVerb; runId: string; model?: ModelSelection }
-  // workflow 可视化两条拉取 RPC（workflow-visualization 设计 §3.1-4/§3.1-5）：
-  // sessionId 定位 session 的 run log 目录（workflow/runs/，子代理流所在）+ 对齐 workflowAction
-  // 的双参数先例；runId 为 run 级标识（wf- 前缀）。
-  'session.getWorkflowRunEvents': { sessionId: string; runId: string }
-  'session.getWorkflowDag': { sessionId: string; runId: string }
   // workflow 域重做（next）两条拉取 RPC（B5/G5-3）：request/reply 同名 payload 消费型
   //（session.list / session.import 先例）；reply 形状见 ServerMessageMapBase 的
   // WorkflowNextListReply / WorkflowNextEventsReply 与 'workflowNext:event' 增量帧。
@@ -1623,10 +1601,9 @@ export interface ClientMessageMap {
   'config.setSystemPrompt': { config: SystemPromptConfig }
   'model.list': Record<string, never>
   'model.switch': { sessionId: string; provider: ProviderId; modelId: string }
-  // subagent.setModel 请求（subagent-model-switch §7.1 wire 契约，U1 消费）：
-  // subagentId = chat 域 subagent 实例目标（chat 应答两型）；runId = workflow run 级全切目标
-  // （聚合应答三组件）。两键互斥按目标二选一；provider/modelId 平铺照 model.switch 形态。
-  'subagent.setModel': { subagentId?: string; runId?: string; provider: ProviderId; modelId: string; thinkingLevel?: string }
+  // subagent.setModel 请求（subagent-model-switch §7.1 wire 契约）：只接 chat 域 subagentId
+  // （workflow run 级模型切换走 session.workflowAction setModel）；provider/modelId 平铺照 model.switch 形态。
+  'subagent.setModel': { subagentId: string; provider: ProviderId; modelId: string; thinkingLevel?: string }
   'session.setThinkingLevel': { sessionId: string; level: string }
   // [退役待删 R2-D] 三条目已死（无发送方无 handler，见 ClientMessageType 段退役注释），
   // payload 形状仅为协议登记完整性保留，勿据此实现消费方。
@@ -2140,11 +2117,7 @@ export type ServerMessageType =
   // DC-8（subagent-control-delivery-residue）：raw mirror seq 空洞降级的一次性广播信号
   //（runtime SubagentMirrorHub markDegraded 时发布；payload 见 ServerMessageMapBase 对应条目）
   | 'session.subagentStreamDegraded'
-  | 'session.workflows'
-  // workflow 可视化拉取 RPC 的 reply type（与 request 异名，跟随 getWorkflows →
-  // session.workflows 先例；payload 形状见 ServerMessageMapBase 对应条目）。
-  | 'session.workflowRunEvents' | 'session.workflowDag'
-  | 'session.workflowUpdate' | 'session.workflowActionDone' | 'session.subagentActionDone'
+  | 'session.workflowActionDone' | 'session.subagentActionDone'
   // workflow 域重做（next）：两条拉取 RPC 的同名 reply（payload 消费型，B5/G5-3）+ 事件
   // 增量推送帧（TOPIC_TABLE 登记为 stream，runtime message-bus；ingestion =
   // services/workflow-next/event-ingestion.ts）。帧 { sessionId, runId, seq, event }——
@@ -2160,7 +2133,7 @@ export type ServerMessageType =
   // topic 登记在 runtime message-bus TOPIC_TABLE）。
   | 'subagent.stream_delta' | 'subagent.stream_chunk' | 'subagent.directive'
   // subagent.modelSet：subagent.setModel 的 reply type（subagent-model-switch §7.1；
-  // payload = SubagentSetModelReply 应答三形态判别联合，见具名类型段）。
+  // payload = SubagentSetModelReply（chat 两型判别联合），见具名类型段）。
   | 'subagent.modelSet'
   | 'message.message_start' | 'message.text_delta' | 'message.thinking_delta'
   // [chat-log perf-batch] text_delta / thinking_delta 的 payload 在 perf-batch 枝起追加三个
@@ -2650,15 +2623,13 @@ export interface ModelSwitchMutationReply {
   modelId: string
 }
 
-// ── subagent.setModel 的应答三形态（subagent-model-switch §7.1，u-foundation 定形）──
+// ── subagent.setModel 的应答两型（subagent-model-switch §7.1）──
 //
-// 同一命令按目标分流两域应答：subagentId（chat 域）→ 应答两型判别联合（kind 字段）；
-// runId（workflow run 级全切）→ 聚合应答三组件（无 kind——按请求参数分流判别，
-// 或以 members/failures/summary 字段在场判别）。前端消费范式照 model.switch 回执
-// 修型（U6）：以应答值写显示态，禁乐观写请求值（§7.1「禁乐观写」）。
+// 只服务 chat 域 subagentId 目标（workflow run 级模型切换归 session.workflowAction
+// setModel）。前端消费范式照 model.switch 回执修型：以应答值写显示态，禁乐观写请求值。
 //
 // effectiveModel 结构 = 引擎协议 ModelRef（packages/subagent-engine-sdk contract-types，
-// SSOT；shared 不依赖 SDK，此处内联结构等价形状——两处漂移由 U1 接线测试对账）。
+// SSOT；shared 不依赖 SDK，此处内联结构等价形状——两处漂移由接线测试对账）。
 
 /** chat 域已生效型：引擎命令成功且回读到手——生效模型 ref + 生效 thinking 档位（§6.4）。
  *  有活进程的切换走此型。 */
@@ -2680,38 +2651,6 @@ export interface SubagentSetModelRecordedReply {
 /** chat 域应答两型判别联合。 */
 export type SubagentChatSetModelReply = SubagentSetModelEffectiveReply | SubagentSetModelRecordedReply
 
-/** 聚合应答成员态条目（三态语义权威 = 设计 §7.4；形状 SSOT = subagent-core
- *  RunSwitchMemberState，结构等价的映射）。生效值字段仅 switched 成员携带。 */
-export interface SubagentSetModelMemberState {
-  runId: string
-  state: 'switched' | 'not-active' | 'not-applicable'
-  effectiveModel?: { provider: string; modelId: string }
-  effectiveThinkingLevel?: string
-}
-
-/** 聚合应答失败名单 reason 的已知字面词表（shared 侧登记，值 = SDK
- *  SET_MODEL_ERROR_CODES 三型；shared 不依赖 SDK，逐值登记后由对账测试锚定——锚 =
- *  packages/runtime/src/infra/subagent-model-gateway.test.ts「core ↔ shared setModel
- *  对账」段，SDK 词表扩位时同批跟随）。 */
-export const SUBAGENT_SET_MODEL_FAILURE_REASON_CODES = [
-  'engine_model_not_in_snapshot',
-  'engine_credential_missing',
-  'engine_state_readback_failed',
-] as const
-
-/** 失败名单 reason 的已知字面子集（封闭，仅供对账锚与封闭子集消费方引用）。 */
-export type SubagentSetModelKnownFailureReason = (typeof SUBAGENT_SET_MODEL_FAILURE_REASON_CODES)[number]
-
-/** 聚合应答失败名单条目（转发失败成员；reason **开放值域** = 已知三型 ∪ 词表外透传码
- *  （engine_crashed 等 engine_* 面原样上报——core 聚合实装 failureReasonOf 刻意透传，
- *  消费方对未知码按原文兜底显示），`(string & {})` 放行透传码同时保留三型自动补全）。
- *  **三处类型同步义务**：本类型 reason ∪ subagent-core RunSwitchMemberFailure.reason ∪
- *  聚合实装 failureReasonOf 返回类型，值域口径改动三处同批（对账锚同上）。成员标识与
- *  成员态数组同维（同一已受理成员 runId，两数组是同一成员集合的互斥划分，§7.1）。 */
-export interface SubagentSetModelMemberFailure {
-  runId: string
-  reason: SubagentSetModelKnownFailureReason | (string & {})
-}
 
 /**
  * 「错误应答 = 记账已写」分型词表（subagent-model-switch §7.2 处置表行 3/7 的显示面
@@ -2732,17 +2671,8 @@ export const SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES = [
 
 export type SubagentSetModelAccountedErrorCode = (typeof SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES)[number]
 
-/** run 级全切聚合应答——三组件固定结构（§7.1 定形）：恒保留三组件，退化仅指无生效值
- *  可报（全员非 switched 时成员条目无档位字段），失败名单无失败成员时为空名单、不省略
- *  组件。前端按成员分项呈现，不合并退化为标量消息。 */
-export interface SubagentSetModelAggregateReply {
-  members: SubagentSetModelMemberState[]
-  failures: SubagentSetModelMemberFailure[]
-  summary: string
-}
-
-/** subagent.setModel 的 reply 总形（chat 两型 ∪ run 级聚合）。 */
-export type SubagentSetModelReply = SubagentChatSetModelReply | SubagentSetModelAggregateReply
+/** subagent.setModel 的 reply（chat 域两型判别联合）。 */
+export type SubagentSetModelReply = SubagentChatSetModelReply
 
 /** session.setThinkingLevel 的 reply（session.thinkingLevelSet）：level 是 pi 实际生效档
  *  （pi 钳制不支持的档位时 ≠ 请求值，如 mimo 族 max→high）。消费侧禁乐观写请求值。 */
@@ -2868,69 +2798,6 @@ export type SessionEditAndResendReply =
   | { sessionId: string; edited: false; error: RevokeMessageErrorCode | 'content-blocked'; reason?: string }
 
 /**
- * session.getWorkflowDag 的错误码闭集（workflow-visualization 设计 §3.1-5 全枚举，
- * 字面量逐字对齐；改码须先改设计再同步此处与 workflow-viz-protocol.test.ts 锚定集）。
- * 值语义：
- * - legacy_format_unsupported：预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态
- *   （真实旧 run id 不匹配 wf2 id 词表，runtime 读侧路由 record_not_found；工具 / 命令
- *   侧则先经 isWorkflowRunId 词表判 invalid_params；静态指引无重试）；
- * - no_script_source：运行日志首帧无冻结 scriptSource（解析器写前冻结缺失）；
- * - record_not_found：运行日志文件不存在或已被清理（点击列表中这类 run 打开 overlay
- *   即触发，非边角）；
- * - path_rejected：路径白名单拒绝（防御性返回）。
- */
-export type WorkflowDagErrorCode =
-  | 'legacy_format_unsupported'
-  | 'no_script_source'
-  | 'record_not_found'
-  | 'path_rejected'
-
-/**
- * session.getWorkflowDag 的 reply（workflow-visualization 设计 §3.1-5）。
- *
- * 成功形态：{ sessionId, runId, dag }——DAG JSON（WorkflowDag，runtime 按 runId 内存缓存、
- * 仅缓存成功结果）。
- * 错误形态：{ sessionId, runId, code, message }——四码闭集（见 WorkflowDagErrorCode）。错误臂
- * 不走统一 error envelope——它们是设计内领域回执（renderer 按码分流降级形态：
- * legacy_format_unsupported / no_script_source / record_not_found 静态指引、无重试
- * 按钮），判别字段 code。RPC 通道错误（service 抛错走 server 中央 catch）另走
- * error envelope；两通道在 renderer 侧经同一错误适配函数归一为「DAG 不可得 + 原因码」。
- * 两臂恒带 sessionId——C-comm-05 会话隔离（runtime→前端消息必须带 sessionId，
- * 对齐同族先例 session.workflows / workflowActionDone）。
- */
-export type WorkflowDagReply =
-  | { sessionId: string; runId: string; dag: WorkflowDag }
-  | { sessionId: string; runId: string; code: WorkflowDagErrorCode; message: string }
-
-/**
- * session.getWorkflowRunEvents 的错误码闭集（workflow-visualization 设计 §3.1-2
- * 降级路径「事件流 RPC 失败错误二分」的结构化半边）：legacy_format_unsupported →
- * 预留给 wf2- 形态 id 但仅存旧 `.record.jsonl` 的合成形态（真实旧 run id 路由
- * record_not_found——runtime 读侧；工具/命令侧先经 id 词表判 invalid_params）静态指引；
- * record_not_found → 静态指引
- * 「该 run 无事件流记录（已清理）」；暂时性失败走 RPC 通道错误 error
- * envelope → 子页错误 + 重试按钮——两形态在 renderer 侧归一。
- */
-export type WorkflowRunEventsErrorCode = 'record_not_found' | 'legacy_format_unsupported'
-
-/**
- * session.getWorkflowRunEvents 的 reply（workflow-visualization 设计 §3.1-4 D4）。
- *
- * 成功形态：{ sessionId, runId, events }——单 run 事件流原文行（大字段截断形态见
- * WorkflowRunEventEntry：五字段 2KB 截断 + truncatedFields 逐行标注）。oversize
- * （[RT-4#8] 同款降级标志，与 session.workflows 形态一致）：子代理文件超
- * READ_PRECHECK_MAX_BYTES（32MB，D5 预检族）时 runtime 不全文读取（worker-log 行数
- * 无上界 + workflowUpdate 信号 force 重新拉取放大读侧），events 恒空数组 + oversize=true
- * ——「不可用」与「无数据」显式分形，renderer 面板按标志显示降级提示。
- * 错误形态：{ sessionId, runId, code, message }——code 闭集见 WorkflowRunEventsErrorCode。
- * 两臂恒带 sessionId——C-comm-05 会话隔离（runtime→前端消息必须带 sessionId，
- * 对齐同族先例 session.workflows / workflowActionDone）。
- */
-export type WorkflowRunEventsReply =
-  | { sessionId: string; runId: string; events: WorkflowRunEventEntry[]; oversize?: boolean }
-  | { sessionId: string; runId: string; code: WorkflowRunEventsErrorCode; message: string }
-
-/**
  * session.workflowNextList 的 reply（workflow 域重做 next，B5/G5-3）。
  *
  * 恒成功单臂（空会话 = 空列表，无结构化错误形态——列表查询不因单 run 损坏失败，
@@ -2950,7 +2817,7 @@ export interface WorkflowNextListReply { // oe-exempt:20261222:framework:跨层 
  * 补齐「拉全量重放」通道与详情面板）。错误臂：code 闭集取 WorkflowOpErrorCode 子集
  * （invalid_params = runId 非法形态（含 wf2- 旧格式，白名单 isWorkflowRunId 拒入）/
  * not_found = run log 不在场 / corrupt_run_log = 事件流完整性校验失败）；暂时性 fs
- * 失败走 RPC 通道 error envelope（throw → 重试形态，同族先例 WorkflowRunEventsReply）。
+ * 失败走 RPC 通道 error envelope（throw → 重试形态）。
  * 两臂恒带 sessionId——C-comm-05 会话隔离。
  */
 export type WorkflowNextEventsReply =
@@ -3772,21 +3639,6 @@ export interface ServerMessageMapBase {
   // 响应同一 per-(virtualId, subagentId) 降级位——拉取响应的 degraded 字段仍是该位权威来源
   //（推送只是「drawer 已打开且无后续 chunk」场景的即时性补强，缺席丢失由接入拉取兜底）。
   'session.subagentStreamDegraded': { sessionId: string; subagentId: string }
-  // session.workflows：当前 session 派生的 workflow 列表。
-  // [W1 读路径换源] 数据源 = runtime 每会话内存派生视图（pi entry 游标 + run log（workflow/runs/
-  //   目录）tail 双增量源喂入）——主 session JSONL 全文重读退役；条目源自 workflow-子代理 v2
-  //   注册/终态两条小条目（W17 前旧指针 / W17~W1 v1 快照为兼容读层）。信号形态不动（W3 领地）。
-  // oversize（RT-4#8）：与 session.subagents 同款降级标志——W1 起仅旧格式惰性兼容读路径可产生
-  //   （32MB 预检保留在兼容层），恒空数组语义不变。
-  // found（待裁决项 4）：与 session.subagents 同款会话存在性标志（RPC reply 专用，缺省 true）。
-  // batchInProgress（U1-lite D10）：与 session.subagents 同款 additive 批进行中标志（缺省 false）。
-  'session.workflows': { sessionId: string; workflows: WorkflowRunRecord[]; oversize?: boolean; found?: boolean; batchInProgress?: boolean }
-  // session.workflowUpdate：workflow 状态变化增量信号（三字段信号形态，发起/结束时刻）。
-  // 前端收到后调 loadWorkflows RPC 拉取完整列表。与 session.workflows（RPC reply 全量列表）区分。
-  // [W1 驱动源换派生视图] 信号形态、三字段载荷与消费时序不动（W3 领地纪律——换驱动源不换协议）；
-  //   产出侧从「entry 失效重新拉取比对」改为「内存派生视图变更」（entry 游标 + 运行日志 tail 双源喂入的
-  //   派生视图单点合并，运行日志事件胜出仲裁）——renderer 零适配。
-  'session.workflowUpdate': { sessionId: string; update: { runId: string; status: string; reason?: string } }
   // ── session-trace（design D4 数据通路 A1，trace-runtime 单元）──
   // session.traceEntries：session.getTraceEntries 的 reply。source 区分数据通路：
   //   rpc = 活跃 session（pi get_entries 权威解析 + 文件首行补 header）；
@@ -3834,20 +3686,10 @@ export interface ServerMessageMapBase {
   // session.workflowActionDone：workflow 操作完成确认（session.workflowAction RPC reply）。
   // action 词表随 request 扩展（WorkflowActionVerb，B5/G5-3）——回显动作，消费方按词分流。
   'session.workflowActionDone': { sessionId: string; action: WorkflowActionVerb; runId: string }
-  // session.workflowRunEvents：session.getWorkflowRunEvents 的 reply（workflow-visualization
-  // 设计 §3.1-4 D4 事件流拉模式）。成功/结构化错误两形态见 WorkflowRunEventsReply——
-  // 大字段截断与 truncatedFields 标注的行形态 = WorkflowRunEventEntry（shared/workflow.ts）；
-  // 截断载荷仅供展示（D12 防误用边界：恢复/重放/对账读侧不经本通道）。
-  'session.workflowRunEvents': WorkflowRunEventsReply
-  // session.workflowDag：session.getWorkflowDag 的 reply（workflow-visualization 设计
-  // §3.1-5 DAG 透出通道）。成功/结构化错误两形态见 WorkflowDagReply——错误码四枚举
-  // 闭集 = WorkflowDagErrorCode（parse_failed 可重试——runtime 仅缓存成功结果）。
-  'session.workflowDag': WorkflowDagReply
   // workflow 域重做（next）两条拉取 RPC 的同名 reply（B5/G5-3）。list 恒成功（空会话 =
-  // 空列表，结构对称旧域 session.workflows 的全量快照语义）；events 双臂：成功臂原样回
-  // run log 事件流（无截断——D10/I9），错误臂闭集错误码（invalid_params / not_found /
-  // corrupt_run_log，词表单源 WorkflowOpErrorCode），与统一 error envelope 分离
-  //（结构化领域回执先例 = WorkflowRunEventsReply）。
+  // 空列表）；events 双臂：成功臂原样回 run log 事件流（无截断——D10/I9），错误臂闭集
+  // 错误码（invalid_params / not_found / corrupt_run_log，词表单源 WorkflowOpErrorCode），
+  // 与统一 error envelope 分离（结构化领域回执）。
   'session.workflowNextList': WorkflowNextListReply
   'session.workflowNextEvents': WorkflowNextEventsReply
   // workflowNext:event：next 域 run 事件增量推送帧（session 级 push 型，bus.publish 定向
@@ -3898,7 +3740,7 @@ export interface ServerMessageMapBase {
   // shared.parseSubagentDirective（live ≡ reload，关键规则 9）。
   'subagent.directive': { sessionId: string; subagentId: string; slug: string; direction: 'user'; text: string }
   // subagent.modelSet：subagent.setModel 的 reply（subagent-model-switch §7.1）——
-  // chat 域应答两型（kind 判别）∪ run 级聚合三组件；形状见 SubagentSetModelReply 族。
+  // chat 域应答两型（kind 判别）；形状见 SubagentSetModelReply。
   'subagent.modelSet': SubagentSetModelReply
   // app.info：runtime 启动时推送应用 + pi 版本号（全局通道，无 sessionId）。
   'app.info': { appVersion: string; piVersion: string }
@@ -4854,11 +4696,6 @@ export interface ReplyPayloadMap {
   'session.getSubagents': ServerMessageMap['session.subagents']
   // plan 模式（D1-⑥ 冷启动首次拉取）：reply 复用 session.planState 广播 payload（同 getSubagents 先例）
   'session.getPlanState': ServerMessageMap['session.planState']
-  'session.getWorkflows': ServerMessageMap['session.workflows']
-  // workflow 可视化拉取 RPC（workflow-visualization 设计 §3.1-4/§3.1-5）：payload 消费型，
-  // 成功/结构化错误判别 union（见 WorkflowRunEventsReply / WorkflowDagReply 注释）。
-  'session.getWorkflowRunEvents': ServerMessageMap['session.workflowRunEvents']
-  'session.getWorkflowDag': ServerMessageMap['session.workflowDag']
   // workflow 域重做（next）两条拉取 RPC（B5/G5-3）：reply 与 request 同名（payload 消费型）。
   'session.workflowNextList': ServerMessageMap['session.workflowNextList']
   'session.workflowNextEvents': ServerMessageMap['session.workflowNextEvents']
@@ -5077,7 +4914,7 @@ export interface ReplyPayloadMap {
             // model.switch case 消费 switchModel 返回的生效值（session-service 读回 get_state 生效模型）
             // 拆解回填 provider/modelId，对齐 C-pi-13 改状态 RPC 一律回生效值）
   // subagent.setModel：reply subagent.modelSet（payload 消费型——chat 两型按 kind 判别，
-  // run 级聚合三组件；应答值写显示态禁乐观写，§7.1。已登记 mutation 检查清单
+  // 应答值写显示态禁乐观写，§7.1。已登记 mutation 检查清单
   // mutation-reply-contract.test.ts 的 MUTATION_RPC_REGISTRY（分支一 effective-value，
   // 生效值断言锚 effective 分支）——subagent 域新增 mutation 须同批登记，漏登记即红）。
   'subagent.setModel': ServerMessageMap['subagent.modelSet']

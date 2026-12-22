@@ -1,18 +1,19 @@
 #!/usr/bin/env node
-// Workflow 脚本门禁（[cleanup-legacy] 改写：旧方言 lintScript / analyzeWorkflowScript /
-// parseWorkflowDag 与 `_shared/*.cjs` 方言段随旧引擎退役——本检查改为 workflow2 单源
-// 静态契约：parseCallSiteSkeleton 骨架解析 + 零本地 require 闭包红线。
+// Workflow 脚本门禁（workflow 域重做 next 口径）：静态契约检查，单一规则权威 =
+// packages/subagent-core/src/workflow/sandbox/static-check.ts 的 checkScriptStatic。
 //
-// 扫描范围：packages/subagent-core/workflows/*.js（workflow2 物种两内置模板：
-// batch.js / review-fix-loop.js）+ .agents/workflows/*.js（仓外共享产物，同样以
-// workflow2 物种交付）。
+// 扫描范围（按脚本物种分流）：
+//   ① packages/subagent-core/workflows/*.js —— 沙箱脚本（单文件确定性脚本，worker
+//      沙箱执行）：全量 checkScriptStatic 规则断言零违规（禁时钟 / 禁随机 / 禁动态
+//      import / 禁 process 通道 / 禁本地 require / 写执行类 API 必须经 effect()）。
+//   ② .agents/workflows/*.js —— pi 平台 workflow 产物（仓外构建器产出，需 node 内建
+//      通道，非沙箱脚本物种）：只查「零本地相对 require」（单文件自包含契约）。
 //
 // 检查项：
-//   1. 骨架解析不抛（parseCallSiteSkeleton 零否决权——parsed:false 允许，但必须
-//      携带具名 parseError；抛异常即解析器内部错误，红）。
-//   2. 零本地 require（workflow2 闭包沙箱契约：模板自包含单文件，`require("./…")`
-//      / `require("../…")` 相对路径加载一律红——绝对路径与 node: 内建由沙箱
-//      require 白名单运行时拦截，静态面只查相对加载）。
+//   1. 沙箱脚本：checkScriptStatic 返回空数组（违规即红，携带 ruleId / 行号 / 文案；
+//      源码不可解析产出 parse_error 违规，同样红）。
+//   2. pi 平台产物：不得出现 `require("./…")` / `require("../…")`（相对路径加载会破坏
+//      构建期自包含单文件契约；node 内建与绝对路径归运行时白名单）。
 //
 // 运行形态：node .githooks/check-workflow-scripts.mjs [--root <dir>]（缺省 cwd）。
 // .agents/ 实体不入 git（ADR-0086）：目录不存在时跳过该源并计入 SKIPPED 输出。
@@ -41,10 +42,21 @@ const root = parseRootArg(process.argv);
 // 树（tmp mirror / --root 注入）只提供被扫脚本，不复制 TS 源与依赖。
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 
-const { parseCallSiteSkeleton } = await tsImport(
-  pathToFileURL(join(REPO_ROOT, "packages/subagent-core/src/workflow2/domain/skeleton.ts")).href,
+const { checkScriptStatic } = await tsImport(
+  pathToFileURL(join(REPO_ROOT, "packages/subagent-core/src/workflow/sandbox/static-check.ts")).href,
   import.meta.url,
 );
+
+/** 违规规则 → 恢复动作（与 static-check 的 message 互补：message 说为什么禁，本表说改成什么）。 */
+const RULE_SUGGESTIONS = {
+  clock_access: "改用首帧冻结的 $CTX.createdAt（时钟会让回放两次执行分叉）",
+  random_access: "用 $CTX.runId + stepIndex 派生 id，或在 effect(name, input) 内生成随机值",
+  dynamic_import: "内联被加载代码，或把工作移入宿主 effect（await effect(name, input)）",
+  process_access: "改用注入 facade（$ARGS / $CTX / agent / effect / phase / log / signal / fs / os / path）",
+  require_access: "内联被引代码或改为构建期拼接，禁止运行时加载模块；写/执行移入 effect(name, input)",
+  effect_required: '改写为 await effect("<name>", { ... })（外部副作用必须落 step 检查点）',
+  parse_error: "修复脚本语法错误（沙箱脚本必须是可解析的单文件脚本体）",
+};
 
 function listScripts(dir, exts) {
   try {
@@ -57,58 +69,56 @@ function listScripts(dir, exts) {
   }
 }
 
-const targets = [
-  ...(listScripts(join(root, "packages/subagent-core/workflows"), [".js"]) ?? []),
-  ...(listScripts(join(root, ".agents/workflows"), [".js"]) ?? []),
-];
+const sandboxDir = join(root, "packages/subagent-core/workflows");
+const piPlatformDir = join(root, ".agents/workflows");
+const sandboxScripts = listScripts(sandboxDir, [".js"]) ?? [];
+const piPlatformScripts = listScripts(piPlatformDir, [".js"]) ?? [];
 const skippedSources = [];
-if (listScripts(join(root, ".agents/workflows"), [".js"]) === null) {
+if (listScripts(piPlatformDir, [".js"]) === null) {
   skippedSources.push(".agents/workflows（目录不存在——worktree 未还原或 CI 未拉 skills snapshot）");
 }
 
 const errors = [];
 const checked = [];
 
-function checkFile(target) {
+/** ① 沙箱脚本：checkScriptStatic 全量规则（空违规 = 通过）。 */
+function checkSandboxScript(target) {
   const source = readFileSync(target.path, "utf8");
-  // 1) 零本地 require（闭包红线；相对路径加载 = 构建期自包含契约被破坏）
+  const violations = checkScriptStatic(source);
+  for (const v of violations) {
+    errors.push({
+      label: target.label,
+      ruleId: v.ruleId,
+      line: v.line,
+      message: v.message,
+      suggestion: RULE_SUGGESTIONS[v.ruleId] ?? "按 static-check 规则表修复",
+    });
+  }
+  checked.push(target.label);
+}
+
+/** ② pi 平台产物：零本地相对 require（构建期自包含单文件契约）。 */
+function checkPiPlatformScript(target) {
+  const source = readFileSync(target.path, "utf8");
   const localRequire = source.match(/require\(\s*["']\.{1,2}\//);
   if (localRequire) {
     errors.push({
       label: target.label,
       ruleId: "local-require",
       line: source.slice(0, localRequire.index).split("\n").length,
-      message: "模板含本地相对 require——workflow2 模板是构建期自包含单文件（零本地 require）",
+      message: "pi 平台 workflow 产物含本地相对 require——产物是构建期自包含单文件（零本地 require）",
       suggestion: "内联被引代码或改为构建期拼接（.agents/workflows/src 构建器），禁止运行时本地加载",
-    });
-  }
-  // 2) 骨架解析不抛（零否决权契约：parsed:false 合法但须具名原因；抛 = 解析器内部错误）
-  try {
-    const skeleton = parseCallSiteSkeleton(source);
-    if (!skeleton.parsed && !(skeleton.parseError ?? "").trim()) {
-      errors.push({
-        label: target.label,
-        ruleId: "skeleton-unnamed-failure",
-        line: 0,
-        message: "骨架解析 parsed:false 但缺具名 parseError（零否决权契约要求可诊断原因）",
-        suggestion: "排查 parseCallSiteSkeleton 的失败分支是否漏填 parseError",
-      });
-    }
-  } catch (err) {
-    errors.push({
-      label: target.label,
-      ruleId: "skeleton-threw",
-      line: 0,
-      message: `parseCallSiteSkeleton 抛异常（解析器内部错误契约被破坏）：${err instanceof Error ? err.message : String(err)}`,
-      suggestion: "排查 parseCallSiteSkeleton——失败必须以 parsed:false + parseError 表达，不允许抛",
     });
   }
   checked.push(target.label);
 }
 
-for (const target of targets) checkFile(target);
+for (const target of sandboxScripts) checkSandboxScript(target);
+for (const target of piPlatformScripts) checkPiPlatformScript(target);
 
-console.log(`[check-workflow-scripts] 扫描 ${checked.length} 个脚本（workflow2 骨架 + 闭包契约）`);
+console.log(
+  `[check-workflow-scripts] 扫描 ${checked.length} 个脚本（沙箱脚本静态检查 ${sandboxScripts.length} + pi 平台产物本地 require 闭包 ${piPlatformScripts.length}）`,
+);
 for (const note of skippedSources) console.log(`[check-workflow-scripts] SKIPPED ${note}`);
 
 if (errors.length > 0) {

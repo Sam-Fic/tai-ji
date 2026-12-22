@@ -39,11 +39,10 @@ import { startEngineArtifactGcTimer } from "@zhushanwen/subagent-core";
 // 子代理形态退役（orphan-run-reap 对账段随 [cleanup-legacy] 一并拆除）。
 import { runRetentionMaintenanceSweep } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir } from "@zhushanwen/subagent-core";
-import { resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
-// [branch-sandbox-resume B7②] 树导航门的折叠事实单源（workflow2 barrel：
-// listNewFormatRunIds 只认新格式且排除 .record.jsonl；readRunLogEvents+reduce
-// 与引擎/读侧同一折叠）。
-import { listNewFormatRunIds, readRunLogEvents, reduce } from "@zhushanwen/subagent-core/workflow2";
+// [branch-sandbox-resume B7②] 树导航门的折叠事实单源（workflow 域 barrel：
+// isWorkflowRunId 只认 wf-<uuid> 新格式；readRunLogEvents + replayRun 与引擎/读侧
+// 同一折叠；目录经 workflowRunsDir 推导）。
+import { isWorkflowRunId, readRunLogEvents, replayRun, workflowRunsDir } from "@zhushanwen/subagent-core/workflow";
 import { ENV_MAIN_SESSION_ID } from "@zhushanwen/subagent-core";
 import {
   getSubagentService,
@@ -535,21 +534,30 @@ type TreeGateCtx = { sessionManager: { getSessionId(): string } };
 
 /**
  * 本会话运行中 workflow run 集合（磁盘折叠事实单源：扫描 workflow/runs/*.jsonl，
- * 折叠 lifecycle === running）。读错单文件保守跳过（门是撤回背壑不是恢复侧，
+ * 折叠 status === running）。读错单文件保守跳过（门是撤回背壑不是恢复侧，
  * 不可读 ≠ 在途，不阻断导航）。
  */
 async function collectRunningWorkflowRunIds(mainSessionId: string): Promise<string[]> {
   let runsDir: string;
   try {
-    runsDir = resolvePiWorkflowRunsDir(mainSessionId);
+    runsDir = workflowRunsDir(mainSessionId);
+  } catch {
+    return [];
+  }
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(runsDir);
   } catch {
     return [];
   }
   const running: string[] = [];
-  for (const runId of listNewFormatRunIds(runsDir)) {
+  for (const entry of entries) {
+    if (!entry.endsWith(".jsonl")) continue;
+    const runId = entry.slice(0, -".jsonl".length);
+    if (!isWorkflowRunId(runId)) continue;
     try {
-      const view = reduce(readRunLogEvents(path.join(runsDir, `${runId}.jsonl`)));
-      if (view.lifecycle === "running") running.push(runId);
+      const run = replayRun(readRunLogEvents(path.join(runsDir, entry)));
+      if (run.status === "running") running.push(runId);
     } catch (err) {
       logger.warn("[subagent-workflow] tree gate skipped unreadable workflow run log", {
         detail: { runId, reason: err instanceof Error ? err.message : String(err) },

@@ -2,9 +2,9 @@
  * workflow-next 引擎九端口兑现（WorkflowPorts 的 pi 宿主半边）。
  *
  * 设计 SSOT：docs/architecture/workflow-domain-redesign.md §5/§6.4；冻结裁决见
- * workflow-domain-rollout-plan.md B5 G5-1 行。与 workflow2 先例（engine-assembly.ts）
+ * workflow-domain-rollout-plan.md B5 G5-1 行。与旧域先例
  * 的差异点逐条注明：
- * - resolveModel：不只断言目录（workflow2 assertModelAvailable），而是经宿主现有解析
+ * - resolveModel：不只断言目录（旧域 assertModelAvailable），而是经宿主现有解析
  *   服务整体裁决（canonical + scoped 白名单 + 目录 + 凭据 + 档位四象限）；selection
  *   缺省走 ctxModel 兜底，缺席抛 WorkflowOpError("model_unavailable")（B5 冻结裁决⑥）；
  *   **禁读 modelOverrides 内存表**（D7：宿主派发链不再读任何 run 级覆盖——本文件从不
@@ -13,8 +13,8 @@
  *   `${provider}/${modelId}` 字面；不再有 inheritThinkingLevel 独立通道（档位在固化
  *   模型内）；usage 只迁原始计数（不迁 cost / totalTokens——D11 派生不落盘）。
  * - areFrontierStepsReleased：查询失败按「未释放」fail-closed 返回 false（B5 冻结裁决③，
- *   与 workflow2 先例的「返回空集放行」相反）。
- * - deliverSettlement：平移 workflow2 先例（WORKFLOW_RESULT_CUSTOM_TYPE + id=notifyId
+ *   与旧域先例的「返回空集放行」相反）。
+ * - deliverSettlement：平移旧域先例（WORKFLOW_RESULT_CUSTOM_TYPE + id=notifyId
  *   幂等键 + collectKey:[runId] + rejected 单次重提）；outcome 词表在信封 details 处
  *   适配（domain completed/failed/cancelled → 契约 outcome done/failed/cancelled、
  *   reason completed/failed/aborted）。
@@ -61,7 +61,7 @@ function effectPortOf(registry: WorkflowEffectRegistry): Pick<WorkflowPorts, "ha
 }
 
 /**
- * 沙箱 AgentStepOpts → Subagent 域 AgentCallOpts 的唯一映射点（workflow2 同名先例的
+ * 沙箱 AgentStepOpts → Subagent 域 AgentCallOpts 的唯一映射点（旧域同名先例的
  * next 形态）。两个类型不共用（映射即隔离的证据面）。生效模型以引擎固化值整体覆写：
  * 脚本声明的 opts.model/thinkingLevel 已按 I8 优先级参与过固化，派发串必须与
  * step.started.model 一致（回放判据），不再二次走候选链。
@@ -228,7 +228,7 @@ export function createWorkflowNextPorts(deps: {
       return deliverSettlement(input);
     },
     areFrontierStepsReleased: async (input) => {
-      // [B5 冻结裁决③] 与 workflow2 先例（空集放行）相反：service 缺席 / 查询异常按
+      // [B5 冻结裁决③] 与旧域先例（空集放行）相反：service 缺席 / 查询异常按
       // 「未释放」fail-closed 返回 false——resume 的 frontier 事实查询失败不得放行重派
       //（重派撞派发链会把断点步打永久 failed；零写入拒绝后，释放完成重发 resume 即可）。
       const service = getSubagentService();
@@ -257,7 +257,7 @@ function slotPi(): ExtensionAPI | undefined {
 }
 
 /**
- * pi 句柄 stale 防御的 best-effort 执行（workflow2 同名先例平移）：旧装配对已替换
+ * pi 句柄 stale 防御的 best-effort 执行（旧域同名先例平移）：旧装配对已替换
  * session 的触碰留痕不冒泡。
  */
 function withPi<T>(pi: ExtensionAPI | undefined, label: string, fn: (active: ExtensionAPI) => T): T | undefined {
@@ -273,7 +273,7 @@ function withPi<T>(pi: ExtensionAPI | undefined, label: string, fn: (active: Ext
   }
 }
 
-/** 终局通知 content 首行（与 workflow2 通知契约同族；outcome 用契约词）。 */
+/** 终局通知 content 首行（与既有通知契约同族；outcome 用契约词）。 */
 function buildNotifyFirstLine(workflowName: string, outcomeWord: "done" | "failed" | "cancelled"): string {
   return `Workflow '${workflowName}' finished: ${outcomeWord}`;
 }
@@ -294,7 +294,7 @@ function outcomeWordsOf(outcome: SettlementDeliveryInput["outcome"]): {
 }
 
 /**
- * 终局通知投递（workflow2 deliverSettlement 平移）：notifyId 幂等键（wf-done:<runId>，
+ * 终局通知投递（旧域 deliverSettlement 平移）：notifyId 幂等键（wf-done:<runId>，
  * 首投与补投同键）+ collectKey:[runId]（collect 挂起判定的债权键）；rejected 未登记
  * 受理 → 立即单次重提原 envelope，再 rejected → false 交生命周期对账边沿按同幂等键补投。
  * accepted（已受理）与 swallowed（幂等判重）都算已交付。

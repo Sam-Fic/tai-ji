@@ -3,7 +3,7 @@
  *
  * 设计 SSOT：docs/architecture/workflow-domain-redesign.md §5（入口薄壳——所有操作
  * 收敛到 WorkflowService，本文件只做参数解析与转发）、§7（错误码闭集）、§8.2（view
- * 派生字段随视图下发，工具侧零自推导）。与 workflow2 工具的形态差异：
+ * 派生字段随视图下发，工具侧零自推导）。形态要点：
  * - start 冻结 scriptSource（本文件 readFile 读文本传入 StartRunInput），不再是脚本路径；
  * - 动词集 = status/list/stop/discard/resume/setModel（abort 拆分为 stop + discard）；
  * - 输出 = WorkflowRunView JSON（成功）或 {code,message,detail?} JSON（失败——经
@@ -66,15 +66,6 @@ export interface WorkflowNextDomainDeps { // oe-exempt:20261222:framework:B5 跨
 	resolveModel: (params: { model?: string; thinkingLevel?: string }) => WorkflowModelParams;
 }
 
-/**
- * 开关判定（src/index.ts 组合根分支消费）：显式传参纯函数（读 env 的调用点在
- * 组合根，测试直驱传值）。仅 TAIJI_WORKFLOW_ENGINE==="next" 挂 next 域，其余一切
- * 值（含 undefined）保持 workflow2 既有装配——flag 关闭行为不变。
- */
-export function shouldMountWorkflowNextDomain(engine: string | undefined): boolean {
-	return engine === "next";
-}
-
 // ── 输出形态（成功 = view JSON；失败 = {code,message,detail?} JSON 经 isError 通道）──
 
 /** view JSON 序列化缩进（模型/人两读的可读档位）。 */
@@ -115,7 +106,7 @@ export function settledStepCount(view: WorkflowRunView): { settled: number; tota
 
 // ── 参数解析（~/ 展开 + 脚本读取）──────────────────────────────────────────
 
-/** "~/" 前缀长度（~/ 展开切点；workflow2 同款允许形态）。 */
+/** "~/" 前缀长度（~/ 展开切点）。 */
 const TILDE_SLASH_PREFIX_LENGTH = 2;
 
 /** 工作流脚本文件扩展名（renderCall 短名剥除）。 */

@@ -106,7 +106,8 @@ function hostModelArg(args: Record<string, unknown>): ModelSelection | undefined
  * - subagentCancel：args.subagentId → subagentAction('cancel', { subagentId })——record.id
  *   即 subagentId，值同一仅键名映射（设计 D4 实读依据）；
  * - subagentRetry：args.slug + args.task → subagentAction('start', ...)（同任务重派发新记录）；
- * - workflowAbort / workflowResume：args.runId → workflowAction('abort' | 'resume', runId)。
+ * - workflowAbort / workflowResume：args.runId → workflowAction('stop' | 'resume', runId)
+ *   （B6 G6-2b：abort 旧动词已收敛为 stop；命令 id 保留避免协议声明改动）。
  * - workflowDiscard / workflowSetModel：args.{sessionId?, runId, model?} →
  *   sendWorkflowNextAction（stores/workflow-next 单源 seam；args.sessionId 缺席回落绑定会话）。
  */
@@ -143,7 +144,7 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
       failureKey: 'shell.hostCommand.abortFailed',
       successKey: 'shell.hostCommand.abortDone',
       targetArg: 'runId',
-      run: (sessionId, args) => sessionApi.workflowAction(sessionId, 'abort', hostStringArg(args, 'runId')),
+      run: (sessionId, args) => sessionApi.workflowAction(sessionId, 'stop', hostStringArg(args, 'runId')),
     },
   ],
   [

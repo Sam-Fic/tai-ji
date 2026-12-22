@@ -36,8 +36,8 @@
  *   动作，面板不被 watch 复活。
  * - RE3（原 workflow-sidebar-sync T2 挂载回归）：切到无 workflow 数据的 session → widget
  *   条目整体摘除（归零不虚亮）；切回 → 恢复（分区读，非残留）。
- * 原 workflow-viz-overlay.spec.ts 的 OV1-OV10（overlay 内部行为，依赖 mock 冻结演员表
- * `packages/core/src/transport/mock/workflow-data.ts` 的 11 个 run）在 mock 层入口消失后
+ * 原 workflow-viz-overlay.spec.ts 的 OV1-OV10（overlay 内部行为，依赖旧 mock 冻结演员表 11 个 run）
+ * 在 mock 层演员表随旧 workflow 域删除后
  * 无承载位：真实层无同构冻结演员表，overlay 内部行为的确定性半边由组件测试
  * `packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts`
  * 承担；跨进程集成半边的恢复条件 = 上方 mock 层修复点落地（登记为 blocker）。

@@ -12,6 +12,7 @@
 // 顶层缓存用例直接守护）。
 
 import { getHostServices } from "./host-services.ts";
+import { GLOBAL_SLOT_KEYS } from "../shared/global-slots.ts";
 
 /** 日志级别。级别集合对齐 pi-extension-logger（其 LogLevel 为包内部类型、含 info 四值；实例 API 仅 debug/warn/error 三方法，core facade 据此收窄为三值）。 */
 export type LogLevel = "debug" | "warn" | "error";
@@ -26,10 +27,22 @@ export interface CoreLogger {
 
 // 与 pi-extension-logger 的 getLogger singleton 惯例对齐（同 component 同引用）。
 // facade 自身无状态（解析发生在方法内），缓存只为引用稳定，不影响透明切换。
-const facadeCache = new Map<string, CoreLogger>();
+// 槽挂 globalThis[Symbol.for]：主入口与子入口 dist bundle 各持模块副本时缓存仍同一份。
+type LoggerCacheSlot = { cache: Map<string, CoreLogger> };
+const LOGGER_CACHE_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.loggerFacadeCache);
+
+function getLoggerCacheSlot(): LoggerCacheSlot {
+  let slot = Reflect.get(globalThis, LOGGER_CACHE_SLOT_KEY) as LoggerCacheSlot | undefined;
+  if (!slot) {
+    slot = { cache: new Map<string, CoreLogger>() };
+    Reflect.set(globalThis, LOGGER_CACHE_SLOT_KEY, slot);
+  }
+  return slot;
+}
 
 export function getLogger(component: string): CoreLogger {
-  const existing = facadeCache.get(component);
+  const cache = getLoggerCacheSlot().cache;
+  const existing = cache.get(component);
   if (existing) return existing;
   const facade: CoreLogger = {
     debug(msg, data) {
@@ -42,6 +55,6 @@ export function getLogger(component: string): CoreLogger {
       getHostServices().log("error", component, msg, data);
     },
   };
-  facadeCache.set(component, facade);
+  cache.set(component, facade);
   return facade;
 }

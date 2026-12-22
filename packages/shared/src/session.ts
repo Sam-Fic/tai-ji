@@ -134,8 +134,8 @@ export interface SessionSummary {
    */
   runningSubagents?: number
   /**
-   * 后台运行中 workflow 计数（同上，session.workflowUpdate 帧同源派生视图：
-   * isWorkflowRecordRunning 判据命中数，interrupted 暂停态不计）。
+   * 后台运行中 workflow 计数（runtime 读新域 run log 事实源：status==='running' 的
+   * run 数，interrupted 暂停态不计）。
    */
   runningWorkflows?: number
   /**

@@ -285,7 +285,7 @@ function scanWriteLineRules(rel, i, line, lines, flags, violations) {
       violations.push(
         `${rel}:${i + 1} [R7] 事件文件直写（appendFile×\`.events\`）出现在唯一写者外——` +
           `追加原语单源在 shared/jsonl-event-stream.ts（seq 分配权与头行契约单点），` +
-          `两域策略分别在 workflow2/storage/run-log-store.ts / subagent-events.ts（` +
+          `两域策略分别在 workflow/persistence/run-log-store.ts / subagent-events.ts（` +
           `createRecordEventRunLog，ADR-0078）。Recovery: 改经两个创建入口。`,
       );
       return;
@@ -335,7 +335,7 @@ function scanWindowRules(rel, i, window, flags, violations) {
       `${rel}:${i + 1} [R3] customType "workflow-record" 的 entry 写点出现——` +
         `workflow-record 主会话条目已随旧引擎编排面整体退役（写点清零），` +
         `全域禁写（读侧消费不拦）。` +
-        `Recovery: workflow run 数据一律落 workflow/runs/<runId>.jsonl 运行日志（workflow2 单文件存储），勿写主会话条目。`,
+        `Recovery: workflow run 数据一律落 workflow/runs/<runId>.jsonl 运行日志（workflow 域 run log 单文件存储），勿写主会话条目。`,
     );
   }
   // R5：workflow-子代理 v1 快照载荷形态（全域拒绝，含四宿主自身）。

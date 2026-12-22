@@ -12,7 +12,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { effectScope, ref, type Ref, nextTick } from 'vue'
-import { type Message, type WorkflowRunRecord } from '@taiji/shared'
+import { type Message } from '@taiji/shared'
 import { createChatStore, type ChatStoreInstance } from '../../chat/store'
 import { isVirtualKey, isVirtualKeyOf, _resetLruForTest, _lruSizeForTest } from '../../chat/lru'
 // [AU1 D5] 查看态豁免真实链（同 core 包跨域测试引用；测试目录不受 AC10 收集）：
@@ -750,14 +750,7 @@ describe("coordination", () => {
       focusSession('A')
       expect(lookupWorkflowRun('s9', 'flow-a', 's-2')).toBeUndefined()
 
-      const record: WorkflowRunRecord = {
-        runId: 'wf-run-1',
-        scriptName: 'flow-a',
-        status: 'running',
-        startedAt: '2026-10-02T00:00:00Z',
-        agentCalls: [],
-        stateFilePath: '',
-      }
+      const record = { runId: 'wf-run-1', scriptName: 'flow-a' }
       const lookup = vi.fn(() => record)
       bindWorkflowRunLookup(lookup)
       expect(lookupWorkflowRun('s9', 'flow-a', 's-2')).toBe(record)

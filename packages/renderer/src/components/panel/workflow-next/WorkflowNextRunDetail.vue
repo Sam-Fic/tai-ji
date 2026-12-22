@@ -7,6 +7,9 @@
   WorkflowNextActionBar）→ 步骤列表（kind / name / status / attempt / model）→
   终局信息（error / 结果溢出指针）。
 
+  返回动作 = 切 workspace workflow 段固定列表 tab（switchL2；run tab 保留在 L2，
+  可再点回）——run 开合锚单一事实源 = core overlay workspace。
+
   view 未拉到（byRun 缺失——刷新在途 / run 不在册）显示加载态，不猜测状态。
 -->
 <template>
@@ -20,7 +23,7 @@
           class="size-[var(--ctl-h-sm)] shrink-0 rounded-sm text-neutral-dim hover:text-neutral-fg"
           :aria-label="t('panel.workflowNext.backToList')"
           data-testid="wf-next-detail-back"
-          @click="store.closeRun()"
+          @click="backToList"
         >
           <ArrowLeft class="size-3" stroke-width="1.8" aria-hidden="true" />
         </Button>
@@ -118,6 +121,7 @@ import WorkflowNextActionBar from './WorkflowNextActionBar.vue'
 import { workflowNextStatusTone } from './workflow-next-status'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
+import { switchL2, WORKFLOW_LIST_TAB_KEY } from '@taiji/core/domain/overlay'
 
 const props = defineProps<{
   /** 详情归属 session（byRun 索引读 + 操作条派发目标）。 */
@@ -145,6 +149,11 @@ function stepStatusTone(status: StepStatus): RunStatus {
 
 function elapsedText(elapsedMs: number): string {
   return formatCompactDuration(Math.floor(elapsedMs / MS_PER_SECOND), { hours: true })
+}
+
+/** 返回列表：切 workflow 段固定列表 tab（workspace 单一事实源；run tab 不关）。 */
+function backToList(): void {
+  switchL2(WORKFLOW_LIST_TAB_KEY)
 }
 
 /** 模型选择 → 单行文本（展示层拼接，非数据派生）。 */

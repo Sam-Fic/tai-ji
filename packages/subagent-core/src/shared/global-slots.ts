@@ -61,30 +61,27 @@ export const GLOBAL_SLOT_KEYS = {
   /** workflowDomainState：workflow 域状态槽（壳 `workflow-events.ts`，core 侧类型契约定）。 */
   workflowDomainState: "@zhushanwen/subagent-core.workflowDomainState",
   /**
-   * workflow2Assembly：workflow2 装配态槽（壳 `workflow2/engine-assembly.ts`）。
+   * workflowNextAssembly：workflow 域装配态槽（extension `workflow/assembly-slot.ts`）。
    *
    * 为什么必须进程级：pi 的 extension loader 用 `moduleCache:false` 且 reload 前
    * `clearExtensionCache()`，模块级变量 reload 后归零会 new 出第二个引擎——旧引擎的在途
    * run 只在新世代看不见的旧内存表里，新控制面 abort 报 run_already_running、磁盘出现
    * 第二个写者与旧 seq 相撞（运行日志永久损坏）。引擎与运行日志单写者一一对应，故装配态
-   * 必须跨模块世代存活。
-   */
-  workflow2Assembly: "@zhushanwen/subagent-core.workflow2Assembly",
-  /**
-   * workflowNextAssembly：workflow 域重做（next）装配态槽（extension `workflow/assembly-slot.ts`）。
-   * （workflow2Assembly 槽同款纪律；reload 保活 = 槽内 engine/actor 存续，同进程 reload 不产生生命周期事件。）
+   * 必须跨模块世代存活（reload 保活 = 槽内 engine/actor 存续，同进程 reload 不产生生命周期事件）。
    */
   workflowNextAssembly: "@zhushanwen/subagent-core.workflowNextAssembly",
-  /**
-   * workflow2ResidentEngines：workflow2 驻留引擎登记（workflow2/engine/engine.ts）。
-   *
-   * 为什么必须进程级：引擎实例（与其内存 seq 游标）跨 jiti 模块世代存活
-   * （workflow2Assembly 槽同款纪律）——宿主写门写入链的持有者路由（dmg-r2-1）经
-   * 本表判定「runId 是否由本进程引擎驻留持有」，模块级 Set 归零会让 reload 后的
-   * 判定漏掉旧世代引擎的驻留 run，路由退化回写门第二写者（同 seq 双写 → 运行日志
-   * 永久 stream_corrupted）。
-   */
-  workflow2ResidentEngines: "@zhushanwen/subagent-core.workflow2ResidentEngines",
+  /** loggerFacadeCache：core logger facade 缓存（src/core/logger.ts；跨 bundle 共享引用稳定）。 */
+  loggerFacadeCache: "@zhushanwen/subagent-core.loggerFacadeCache",
+  /** engineDataDirWarnState：engine dataRoot 回落 warn-once 标记（execution/engine/common/data-dir.ts）。 */
+  engineDataDirWarnState: "@zhushanwen/subagent-core.engineDataDirWarnState",
+  /** engineDiscoveryLoadedIds：历史发现装载的引擎 id 集（execution/engine/engine-discovery-scan.ts）。 */
+  engineDiscoveryLoadedIds: "@zhushanwen/subagent-core.engineDiscoveryLoadedIds",
+  /** activeDialogQueueRef：子进程退出通知的活动对话队列指针（execution/ui/dialog-queue.ts）。 */
+  activeDialogQueueRef: "@zhushanwen/subagent-core.activeDialogQueueRef",
+  /** atomicWriteTmpSeq：原子写 tmp 同进程单调序号（src/shared/atomic-write.ts）。 */
+  atomicWriteTmpSeq: "@zhushanwen/subagent-core.atomicWriteTmpSeq",
+  /** fileLockProcessState：进程内活跃文件锁表与退出钩安装标记（src/shared/file-lock.ts）。 */
+  fileLockProcessState: "@zhushanwen/subagent-core.fileLockProcessState",
 } as const;
 
 /** 槽键名（`GLOBAL_SLOT_KEYS` 的键集合）。 */

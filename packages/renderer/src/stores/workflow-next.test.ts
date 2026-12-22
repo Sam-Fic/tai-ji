@@ -9,7 +9,9 @@
  * - 拉取失败：loadError 留痕 + 旧分区数据保留
  * - runAction：冻结动词透传 + 成功后重取
  * - 会话删除 cleanup：分区清空 + updateFor 僵尸写拦截
- * - openRun / closeRun 锚
+ * - clearSession 显式清理入口（btw 线终结路径）
+ *
+ * run 开合锚不在本 store（单一事实源 = core overlay workspace 的 L2 run tab）。
  *
  * 运行：cd packages/renderer && npx vitest run src/stores/workflow-next.test.ts
  */
@@ -222,20 +224,21 @@ describe('workflow-next store：会话删除 cleanup（triggerSessionCleanups）
   })
 })
 
-describe('workflow-next store：overlay 开合锚', () => {
-  it('openRun 锚定 (sessionId, runId)；closeRun 清锚', () => {
+describe('workflow-next store：clearSession 显式清理（btw 线终结路径）', () => {
+  it('clearSession 清分区 + 迟到 reply 不复活分区（与 triggerSessionCleanups 同语义，幂等）', async () => {
+    const view = makeRunView({ runId: 'run-a' })
+    api.session.workflowNextList.mockResolvedValueOnce({ runs: [view] })
     const store = useWorkflowNextStore()
-    expect(store.openedRun).toBeNull()
-    store.openRun('s1', 'run-a')
-    expect(store.openedRun).toEqual({ sessionId: 's1', runId: 'run-a' })
-    store.closeRun()
-    expect(store.openedRun).toBeNull()
-  })
+    await store.refresh('s1')
+    expect(store.runsOf('s1').value).toEqual([view])
 
-  it('空 sessionId / runId 不写锚（防御）', () => {
-    const store = useWorkflowNextStore()
-    store.openRun('', 'run-a')
-    store.openRun('s1', '')
-    expect(store.openedRun).toBeNull()
+    store.clearSession('s1')
+    expect(store.runsOf('s1').value).toEqual([])
+    expect(store.runViewOf('s1', 'run-a').value).toBeNull()
+
+    // 幂等：二次调用不抛；已删分区迟到拉取不复活
+    store.clearSession('s1')
+    await store.refresh('s1')
+    expect(store.runsOf('s1').value).toEqual([])
   })
 })

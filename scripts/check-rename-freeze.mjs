@@ -335,18 +335,17 @@ const FROZEN_ITEMS = [
   },
   {
     id: "B0-17",
-    name: "旧 run log <runId>.record.jsonl 的新格式枚举排除语义",
-    why: "新读侧「只认新格式 `.jsonl`、排除旧 `.record.jsonl`」是裁决 2=A 的行为；改成迁移/重命名 = 行为变更",
-    migration: "排除判定不可改成迁移；要迁必须一次性转换旧文件",
-    // [残留清理批 2026-12-20] 旧格式残留已一次性 purge 清除、legacy-guard.ts 已删
-    // （legacyRecordPath / assertNotLegacyRunOnly 随旧格式守卫退役；listNewFormatRunIds
-    // 迁至 storage/run-log-listing.ts）。本条冻结语义收敛为「新格式目录枚举仍排除旧后缀」
-    // ——锚点从 legacy-guard 迁到搬迁后位置，语义（不把 .record.jsonl 当新 run）不变。
+    name: "旧 run log 形态的枚举排除语义（wf2- 旧格式不入新投影）",
+    why: "新读侧「只认新格式 wf-<uuid v4>、排除旧 wf2- 形态」是裁决 2=A / 切流裁决 ② 的行为；放宽成兼容读或迁移 = 行为变更",
+    migration: "排除判定不可改成迁移或兼容读；要迁必须一次性转换旧文件",
+    // 切流后（workflow 域重做 next，设计 D12 无历史兼容）：排除判据单点 =
+    // workflow/domain/ids.ts 的 isWorkflowRunId（wf- 前缀 + UUID v4 形态，wf2- 不匹配），
+    // runtime 目录枚举（run-projection）与事件入口（event-ingestion）都经它过滤。
     anchors: [
-      { file: "packages/subagent-core/src/workflow2/storage/run-log-listing.ts", contains: "export function listNewFormatRunIds(" },
-      { file: "packages/subagent-core/src/workflow2/storage/run-log-listing.ts", contains: 'entry.endsWith(".record.jsonl")' },
-      { file: "packages/runtime/src/services/session/workflow-retention.ts", contains: "listNewFormatRunIds(runsDir)" },
-      { file: "packages/runtime/src/services/session/events-projection.ts", contains: "一刀切排除（裁决 2=A）" },
+      { file: "packages/subagent-core/src/workflow/domain/ids.ts", contains: "export function isWorkflowRunId(" },
+      { file: "packages/subagent-core/src/workflow/domain/ids.ts", contains: 'const WORKFLOW_RUN_ID_PREFIX = "wf-";' },
+      { file: "packages/runtime/src/services/workflow-next/run-projection.ts", contains: "entries.filter((name) => name.endsWith('.jsonl') && isWorkflowRunId(name.slice(0, -'.jsonl'.length)))" },
+      { file: "packages/runtime/src/services/workflow-next/event-ingestion.ts", contains: "!isWorkflowRunId(runId)" },
     ],
   },
   {

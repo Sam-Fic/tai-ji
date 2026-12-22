@@ -281,7 +281,7 @@ let runtimeIdMismatchStreak = 0
  *
  * configureRouteInbound 缺省直连 transport/api 真实模块（D3：pending/events/subscribe
  * 三件套不再经壳注入）+ 注入 effect 回调（session.exited/message.complete/
- * session.subagents/session.workflowUpdate/全局 error），内部 setSubscriptionPorts 把
+ * session.subagents/workflowNext:event/全局 error），内部 setSubscriptionPorts 把
  * subscribe RPC + replay dispatcher 灌入 core subscription-state（gap 检测副作用依赖）。
  *
  * dispatcher 可选注入（D9）——core 内部测试 seam，与 configureRouteInbound 的可选 ports

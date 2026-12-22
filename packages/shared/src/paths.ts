@@ -32,7 +32,7 @@
  *         btw/<ts>_<线sid>.jsonl(.meta.json)
  *         logs/{pi-<date>.jsonl(.N.gz), pi-crash-<date>.log, signal-forensics-<date>.jsonl}
  *         subagents/{sessions/, records/, model-switch/}
- *         workflow/runs/<runId>.record.jsonl
+ *         workflow/runs/<runId>.jsonl
  *
  * 注意：extensions/npm/tmp 原在旧布局 agent/ 子树下，已迁出到 dataDir 根层（与 skills/agents 对齐）。
  *
@@ -268,7 +268,7 @@ export const PI_SESSION_TREE_SEGMENTS = ['sessions', 'subagents', 'btw', 'archiv
 //     btw/<ts>_<线sid>.jsonl(.meta.json)
 //     logs/{pi-<date>.jsonl(.N.gz), pi-crash-<date>.log, signal-forensics-<date>.jsonl}
 //     subagents/{sessions/, records/, model-switch/}
-//     workflow/runs/<runId>.record.jsonl
+//     workflow/runs/<runId>.jsonl
 //     history-index/turns.json
 //
 // 新域接入规约（两步）：① 树内新增 domain 目录；② session-store-paths.ts 新增一个

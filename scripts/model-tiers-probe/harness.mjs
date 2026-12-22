@@ -611,7 +611,7 @@ export function toolModelParamDescription(request, name) { // oe-exempt:20261220
   return fn?.parameters?.properties?.model?.description ?? ''
 }
 
-/** 读 workflow2 journal（JSONL 事件流；B1 断言 run.created / model.overridden 帧）。 */
+/** 读 workflow run log（JSONL 事件流；断言 run.created / model.overridden 等帧）。 */
 export function readJournalEvents(path) { // oe-exempt:20261220:wip:B 系探针三枝并行入库即引用（探针枝收口前暂零仓内引用）
   const lines = readFileSync(path, 'utf8').split('\n').filter((l) => l.trim() !== '')
   return lines.map((l) => JSON.parse(l))

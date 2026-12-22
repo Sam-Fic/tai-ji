@@ -445,7 +445,7 @@ describe("review-fix-loop.js fixAgent=fallow-scan 显式拒收（RX2-F2）", () 
   ) => (this: unknown, ...args: unknown[]) => Promise<unknown>;
 
   const RFL_PATH = join(__dirname, "..", "..", "workflows", "review-fix-loop.js");
-  // workflow2 物种（F2/F7）：产物读 $CTX（沙箱只读执行上下文）；旧 $MODEL/workerData
+  // 新 workflow 沙箱契约：产物读 $CTX（沙箱只读执行上下文）；旧 $MODEL/workerData
   // 形参保留（产物已不读，多余形参无害）。
   const runner = new AsyncFunction("workerData", "$ARGS", "require", "log", "$MODEL", "$CTX", WORKFLOW_SOURCE + "\n");
   const requireFromTest = createRequire(import.meta.url);

@@ -1,21 +1,20 @@
 /**
- * workflow-viz overlay 域合并产物（overlay 重构两层面板壳接线版）：三文件同产物。
+ * workflow-viz overlay 域合并产物（overlay 重构两层面板壳接线版 · B6 G6-2b 新域接线后）。
  *
  * 并入来源（基名）：
  *  - overlay-shell（壳层 focus trap + 遮罩，9 例；零 mock，真实 key-orchestrator）
- *  - workflow-viz-overlay（工作区壳 L1/L2 + Guard，两层面板契约）
- *  - workflow-viz-overlay-host（宿主编排 + opener 反查 + 骨架通道 + workspace 级联）
+ *  - workflow-viz-overlay（工作区壳 L1/L2 + Guard，两层面板契约；workflow L1 段 =
+ *    workflow-next 新域 pane：WorkflowNextRunList / WorkflowNextRunDetail）
+ *  - workflow-viz-overlay-host（宿主编排 + opener 反查 + workspace 级联）
  *
  * mock 注册与互斥核查（三源归一）：
- *  - run/WorkflowInstancePage.vue：stub（实例页容器树含 InstanceHeader/AgentPane/
- *    RunDetailContainer 对话流链路，bundle 只关心壳↔容器挂载门控与 props 契约；
- *    容器自身行为归 run/__tests__ 六文件）。
  *  - '@/components/canvas/CanvasPane.vue' + pages/canvas-pane-async：两级 stub（画布
  *    主体拉 canvas RPC，bundle 只关心 CanvasDetailHost 挂载位与 :key 重挂契约；中间模块
  *    断开 VTU 对模块 proxy 的探测链，本体 re-export 源拦死动态 import 竞速窗口）。
  *  - '@/composables/use-canvas-sync'：useCanvasSync stub store + closeCanvasTab spy
  *    （L2 canvas tab 关闭打标包装的接线断言；列表行为经 B14 静态 + 真机 e2e）。
- *  - '@/api' + session domain：getWorkflows/getWorkflowDag mock（列表首拉 + 骨架通道）。
+ *  - '@/api'：session.workflowNextList / workflowAction mock（新域 store 拉取与控制面；
+ *    帧失效经 store.onWorkflowNextFrame 归 store 单测）。
  *  - shellThrowBox 透传 stub（保留真实壳渲染；Host 级 D10 fallback 用例的可控抛错触发源）。
  *  - BrowserOverlay / useToast（opener 反查兜底）/ Guard guardMounts（kind 门控观测）。
  *  - vue-i18n：vitest-i18n-setup 全局注入 zh-CN locale——文案断言用真实中文词。
@@ -37,24 +36,23 @@ import {
   openCanvasTab,
   openSchedulerTab,
   openWorkflowVizOverlay,
-  runDagStateOf,
 } from '../workflow-viz-overlay'
-import { getOverlayFocusTrapPanel, registerOverlayFocusTrapPanel, focusComposer } from '@/composables/features/app/key-orchestrator'
-import { bindDrawerSessionId, bindWorkflowOverlayOpener, openWorkflow, _resetDrawerForTest } from '@taiji/core/domain/drawer'
+import { getOverlayFocusTrapPanel, registerOverlayFocusTrapPanel } from '@/composables/features/app/key-orchestrator'
+import { bindDrawerSessionId, openWorkflow, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import {
   activeCanvasIdOf,
   activeRunIdOf,
   closeOverlay,
-  closeTab,
   getOverlayControlState,
   getWorkspaceState,
   openBrowser,
-  runTabKey,
+  resetWorkspace,
   switchL1,
 } from '@taiji/core/domain/overlay'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { usePanelStore } from '@/stores/panel'
-import type { WorkflowRunRecord } from '@taiji/shared'
+import type { WorkflowRunView } from '@taiji/shared/workflow-next'
+import { makeRunView } from '@/components/panel/workflow-next/__tests__/workflow-next-fixtures'
 
 // ── core SSOT 读出派生视图（workspace 口径：开合态 + workspace 状态机都在 core）──────
 
@@ -70,19 +68,21 @@ function currentRun(): { sessionId: string; runId: string } | null {
   return ws.sessionId !== '' && rid !== null ? { sessionId: ws.sessionId, runId: rid } : null
 }
 
-vi.mock('@taiji/core/transport/api/domains/session', () => ({
-  getWorkflows: vi.fn(),
-  getWorkflowRunEvents: vi.fn(),
-  getWorkflowDag: vi.fn(),
+const api = vi.hoisted(() => ({
+  session: {
+    workflowNextList: vi.fn(),
+    workflowAction: vi.fn(),
+  },
 }))
 vi.mock('@/api', async (importActual) => {
   const actual = await importActual<typeof import('@/api')>()
-  const session = await import('@taiji/core/transport/api/domains/session')
-  return { ...actual, session }
+  return { ...actual, session: api.session }
 })
-import * as sessionApi from '@taiji/core/transport/api/domains/session'
-const mockGetWorkflows = vi.mocked(sessionApi.getWorkflows)
-const mockGetDag = vi.mocked(sessionApi.getWorkflowDag)
+const mockList = api.session.workflowNextList
+
+function makeReply(runs: WorkflowRunView[]): { runs: WorkflowRunView[] } {
+  return { runs }
+}
 
 // ── mock：壳透传 stub（保留真实壳渲染；Host 级 D10 fallback 用例经 shellThrowBox 可控
 // 抛错触发 Guard onErrorCaptured——语义：Guard 树内子组件抛错 → fallback 事件）。
@@ -103,18 +103,6 @@ vi.mock('../WorkflowVizOverlay.vue', async (importOriginal) => {
     }),
   }
 })
-
-// ── mock：WorkflowInstancePage（实例页容器 stub——挂载门控与 props 契约断言边界）────
-
-vi.mock('../run/WorkflowInstancePage.vue', () => ({
-  default: defineComponent({
-    name: 'WorkflowInstancePageStub',
-    props: { sessionId: { type: String, required: true }, runId: { type: String, required: true } },
-    setup(props: { sessionId: string; runId: string }) {
-      return () => h('div', { 'data-testid': 'workflow-instance-page-stub', 'data-run-id': props.runId, 'data-session-id': props.sessionId })
-    },
-  }),
-}))
 
 // ── mock：CanvasPane（画布主体 stub——CanvasDetailHost 挂载位与 :key 重挂断言边界）──
 
@@ -174,8 +162,6 @@ vi.mock('@/composables/use-canvas-sync', async () => {
     canvasOf: () => null,
     loadErrorOf: () => null,
     isClosedByUser: () => false,
-    // 形状对齐真实 CanvasStore 接口（stores/canvas.ts loadCanvas）：纵深防御——任何
-    // 残余挂载路径触达真实组件族时调用点 no-op，不产生 unhandled rejection（exit 1）。
     loadCanvas: vi.fn(async () => {}),
   })
   return { useCanvasSync: store, closeCanvasTab: closeCanvasTabMock }
@@ -214,10 +200,6 @@ vi.mock('../WorkflowVizOverlayGuard.vue', async (importOriginal) => {
 })
 
 // ═══════════ 来源节：overlay-shell ═══════════
-
-// 骨架通道 mock 形态：runtime readDag2 成功臂恒带 skeleton（dag 为兼容 wire，测试不消费）
-const SAMPLE_DAG_REPLY = { nodes: [], edges: [], phases: [], parallelGroups: [], loops: [] }
-const SAMPLE_SKELETON = { parsed: true, callSites: [], phases: [], declaredPhases: [] }
 
 describe('overlay-shell', () => {
 function mountShell(props: Record<string, unknown> = {}, slots?: Record<string, unknown>): VueWrapper {
@@ -368,9 +350,7 @@ describe('OverlayShell Tab 焦点陷阱注册点 + 焦点契约（构建者白�
 describe('workflow-viz-overlay', () => {
 const SID = 's1'
 
-/** 工作区壳挂载（新 props 契约 { open, sessionId }；workspace 态由 core 转移函数驱动）。
- *  stubs:false：VTU 默认 stub 会拦截 async 组件（CanvasPane stub）的 __isTeleport 探测
- *  链并触发 vitest mock proxy 严格访问错——本节组件树无需要 stub 的原语，直接关。 */
+/** 工作区壳挂载（新 props 契约 { open, sessionId }；workspace 态由 core 转移函数驱动）。 */
 function mountOverlay(props: Record<string, unknown> = {}): VueWrapper {
   return mount(WorkflowVizOverlay, {
     props: { open: true, sessionId: SID, ...props },
@@ -379,11 +359,12 @@ function mountOverlay(props: Record<string, unknown> = {}): VueWrapper {
 }
 
 beforeEach(() => {
-  // 新壳触 store（workflow/canvas）——本节自备 pinia；closeOverlay 同步清空 workspace
-  //（用例间的 L1/tab 残留会串下一个用例的视角断言）；缺省空列表 reply 消除噪音拉取
+  // 新壳触 store（workflow-next/canvas）——本节自备 pinia；closeOverlay 同步清空 workspace
+  // 后重置为 SID 归属（直接挂壳的测试形态 = workspace 已由 opener 打开，同 Host 链路）
   setActivePinia(createPinia())
   closeOverlay()
-  mockGetWorkflows.mockResolvedValue({ workflows: [] })
+  resetWorkspace(SID)
+  mockList.mockResolvedValue(makeReply([]))
 })
 
 afterEach(() => {
@@ -427,11 +408,12 @@ describe('工作区壳（黑盒 DOM：L1/L2 两层 tab）', () => {
 
   it('点 L1 段切换视角：scheduler 段 → 任务列表视图在场（ViewHost placeholder 空态），workflow 视图卸载', async () => {
     const wrapper = mountOverlay()
+    await flushPromises()
     await wrapper.find('[data-testid="overlay-l1-scheduler"]').trigger('click')
     await wrapper.vm.$nextTick()
     expect(getWorkspaceState().l1).toBe('scheduler')
     expect(wrapper.find('[data-testid="scheduler-pane"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="workflow-list"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="wf-next-list"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="view-host-empty"]').exists()).toBe(true)
     // L2 固定 tab 随段切换：任务列表 tab 激活
     expect(wrapper.find('[data-testid="overlay-l2-tab-sch\\:list"]').attributes('aria-selected')).toBe('true')
@@ -500,144 +482,138 @@ describe('工作区壳（黑盒 DOM：L1/L2 两层 tab）', () => {
   })
 })
 
-describe('工作区壳 workflow 视图（列表页 / 实例页分派 + L2 run tab）', () => {
-  it('无激活 run tab：渲染工作流列表页（行字段与 startedAt 倒序），无实例页', async () => {
-    mockGetWorkflows.mockResolvedValue({
-      workflows: [
-        { runId: 'wf-old', scriptName: 'flow-a', slug: 's1', status: 'done', outcome: 'done', startedAt: '2026-10-01T00:00:00Z', agentCalls: [], stateFilePath: '' },
-        { runId: 'wf-new', scriptName: 'flow-b', status: 'running', startedAt: '2026-10-02T00:00:00Z', agentCalls: [{ id: 0 }, { id: 1 }], stateFilePath: '' },
-      ],
-    })
-    const wfStore = useWorkflowStore()
+describe('工作区壳 workflow 视图（新域 pane：列表 / 详情分派 + L2 run tab）', () => {
+  it('打开即拉新域列表；无激活 run tab：渲染 WorkflowNextRunList（行字段来自 runtime 视图）', async () => {
+    mockList.mockResolvedValue(makeReply([
+      makeRunView({ runId: 'run-old', workflowName: 'flow-a', status: 'completed' }),
+      makeRunView({ runId: 'run-new', workflowName: 'flow-b', status: 'running' }),
+    ]))
     const wrapper = mountOverlay()
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="workflow-list"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="workflow-instance-page-stub"]').exists()).toBe(false)
-    // startedAt 倒序：wf-new 行在 wf-old 行前（行 = button；排除行内 status/elapsed 子锚）
-    const rows = wrapper.findAll('button[data-testid^="workflow-list-row-"]')
-    expect(rows).toHaveLength(2)
-    expect(rows[0].attributes('data-testid')).toBe('workflow-list-row-wf-new')
-    expect(rows[0].text()).toContain('flow-b')
-    expect(rows[1].attributes('data-testid')).toBe('workflow-list-row-wf-old')
-    expect(wfStore.recordsOf(SID).value).toHaveLength(2)
+    expect(mockList).toHaveBeenCalledWith(SID)
+    expect(wrapper.find('[data-testid="wf-next-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wf-next-detail"]').exists()).toBe(false)
+    const rows = wrapper.findAll('[data-testid^="wf-next-row-"]')
+    // 行 testid 前缀同时命中状态/耗时子锚；按行容器筛选
+    const runRows = rows.filter((r) => r.attributes('data-status') !== undefined)
+    expect(runRows).toHaveLength(2)
+    expect(runRows[0].text()).toContain('flow-a')
+    expect(runRows[1].text()).toContain('flow-b')
   })
 
   it('列表页四态：空态 / 错误态（loadError 分区）互斥分形', async () => {
     // empty：首拉成功且分区空（已加载判据——与 loading 分形）
-    mockGetWorkflows.mockResolvedValue({ workflows: [] })
+    mockList.mockResolvedValue(makeReply([]))
     const emptyWrapper = mountOverlay()
     await flushPromises()
-    expect(emptyWrapper.find('[data-testid="workflow-list-empty"]').exists()).toBe(true)
-    expect(emptyWrapper.find('[data-testid="workflow-list-loading"]').exists()).toBe(false)
+    expect(emptyWrapper.find('[data-testid="wf-next-list-empty"]').exists()).toBe(true)
+    expect(emptyWrapper.find('[data-testid="wf-next-list-loading"]').exists()).toBe(false)
     emptyWrapper.unmount()
 
-    // error：拉取失败写 loadError 分区（执行体不据）——分区空时 error 态非 empty 态
-    mockGetWorkflows.mockRejectedValue(new Error('rpc down'))
+    // error：拉取失败写 loadError 分区——分区空时 error 态非 empty 态
+    mockList.mockRejectedValue(new Error('rpc down'))
     const errWrapper = mountOverlay()
     await flushPromises()
-    expect(useWorkflowStore().loadErrorOf(SID)).toBe('rpc down')
-    expect(errWrapper.find('[data-testid="workflow-list-error"]').exists()).toBe(true)
-    expect(errWrapper.find('[data-testid="workflow-list-empty"]').exists()).toBe(false)
+    expect(useWorkflowNextStore().loadErrorOf(SID).value).toBe('rpc down')
+    expect(errWrapper.find('[data-testid="wf-next-list-error"]').exists()).toBe(true)
+    expect(errWrapper.find('[data-testid="wf-next-list-empty"]').exists()).toBe(false)
     errWrapper.unmount()
   })
 
-  it('点击列表行 → openWorkflowVizOverlay（激活已开 tab）→ 实例页挂载 + L2 run tab 出现', async () => {
-    mockGetWorkflows.mockResolvedValue({
-      workflows: [{ runId: 'wf-1', scriptName: 'flow-a', slug: 's1', status: 'running', startedAt: '2026-10-02T00:00:00Z', agentCalls: [], stateFilePath: '' }],
-    })
+  it('点击列表行 → core workspace openRunTab → 详情 pane 挂载 + L2 run tab 出现（标题 = workflowName，状态点 + 关闭钮）', async () => {
+    mockList.mockResolvedValue(makeReply([
+      makeRunView({ runId: 'run-1', workflowName: 'flow-a', status: 'running' }),
+    ]))
     const wrapper = mountOverlay()
     await flushPromises()
-    expect(wrapper.find('[data-testid="workflow-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wf-next-list"]').exists()).toBe(true)
 
-    await wrapper.find('[data-testid="workflow-list-row-wf-1"]').trigger('click')
+    await wrapper.find('[data-testid="wf-next-row-run-1"]').trigger('click')
     await flushPromises()
-    expect(currentRun()).toEqual({ sessionId: SID, runId: 'wf-1' })
-    // 实例页挂载（非激活 run 不挂载的分派形态：激活 tab = 唯一挂载）
-    expect(wrapper.find('[data-testid="workflow-list"]').exists()).toBe(false)
-    const stub = wrapper.find('[data-testid="workflow-instance-page-stub"]')
-    expect(stub.exists()).toBe(true)
-    expect(stub.attributes('data-run-id')).toBe('wf-1')
-    expect(stub.attributes('data-session-id')).toBe(SID)
-    // L2 run tab：标题 = scriptName · slug，状态点在场，关闭钮独立
-    const runTab = wrapper.find('[data-testid="overlay-l2-tab-run\\:wf-1"]')
+    expect(currentRun()).toEqual({ sessionId: SID, runId: 'run-1' })
+    // 详情 pane 挂载（非激活 run 不挂载的分派形态：激活 tab = 唯一挂载）
+    expect(wrapper.find('[data-testid="wf-next-list"]').exists()).toBe(false)
+    const detail = wrapper.find('[data-testid="wf-next-detail"]')
+    expect(detail.exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wf-next-detail-name"]').text()).toBe('flow-a')
+    // L2 run tab：标题 = workflowName，状态点在场，关闭钮独立
+    const runTab = wrapper.find('[data-testid="overlay-l2-tab-run\\:run-1"]')
     expect(runTab.exists()).toBe(true)
-    expect(runTab.text()).toContain('flow-a · s1')
+    expect(runTab.text()).toContain('flow-a')
     expect(runTab.find('[data-testid="overlay-l2-tab-dot"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="overlay-l2-tab-close-run\\:wf-1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="overlay-l2-tab-close-run\\:run-1"]').exists()).toBe(true)
   })
 
-  it('同名脚本不同 slug 标题消歧（scriptName · slug）；slug 同名追加短 runId', async () => {
-    mockGetWorkflows.mockResolvedValue({
-      workflows: [
-        { runId: 'wf-aaaa', scriptName: 'flow-a', slug: 'dup', status: 'done', outcome: 'done', startedAt: '2026-10-01T00:00:00Z', agentCalls: [], stateFilePath: '' },
-        { runId: 'wf-bbbb', scriptName: 'flow-a', slug: 'dup', status: 'done', outcome: 'done', startedAt: '2026-10-02T00:00:00Z', agentCalls: [], stateFilePath: '' },
-      ],
-    })
+  it('关闭激活 run tab → 落固定列表（wf-next-list 还原）；关闭非激活 run tab → 激活不变', async () => {
+    mockList.mockResolvedValue(makeReply([
+      makeRunView({ runId: 'run-1', workflowName: 'flow-a', status: 'completed' }),
+      makeRunView({ runId: 'run-2', workflowName: 'flow-a', status: 'running' }),
+    ]))
     const wrapper = mountOverlay()
     await flushPromises()
-    openWorkflowVizOverlay(SID, 'wf-aaaa')
-    openWorkflowVizOverlay(SID, 'wf-bbbb')
+    openWorkflowVizOverlay(SID, 'run-1')
+    openWorkflowVizOverlay(SID, 'run-2')
     await flushPromises()
+    expect(currentRun()?.runId).toBe('run-2')
 
-    const tabA = wrapper.find('[data-testid="overlay-l2-tab-run\\:wf-aaaa"]')
-    const tabB = wrapper.find('[data-testid="overlay-l2-tab-run\\:wf-bbbb"]')
-    expect(tabA.text()).toContain('flow-a · dup · wf-aaaa')
-    expect(tabB.text()).toContain('flow-a · dup · wf-bbbb')
-  })
-
-  it('关闭激活 run tab → 落固定列表（workflow-list 还原）；关闭非激活 run tab → 激活不变', async () => {
-    mockGetWorkflows.mockResolvedValue({
-      workflows: [
-        { runId: 'wf-1', scriptName: 'flow-a', status: 'done', outcome: 'done', startedAt: '2026-10-01T00:00:00Z', agentCalls: [], stateFilePath: '' },
-        { runId: 'wf-2', scriptName: 'flow-a', status: 'running', startedAt: '2026-10-02T00:00:00Z', agentCalls: [], stateFilePath: '' },
-      ],
-    })
-    const wrapper = mountOverlay()
+    // 关闭非激活（run-1）：激活不变
+    await wrapper.find('[data-testid="overlay-l2-tab-close-run\\:run-1"]').trigger('click')
     await flushPromises()
-    openWorkflowVizOverlay(SID, 'wf-1')
-    openWorkflowVizOverlay(SID, 'wf-2')
-    await flushPromises()
-    expect(currentRun()?.runId).toBe('wf-2')
+    expect(currentRun()?.runId).toBe('run-2')
+    expect(wrapper.find('[data-testid="wf-next-detail"]').exists()).toBe(true)
 
-    // 关闭非激活（wf-1）：激活不变
-    await wrapper.find('[data-testid="overlay-l2-tab-close-run\\:wf-1"]').trigger('click')
-    await flushPromises()
-    expect(currentRun()?.runId).toBe('wf-2')
-    expect(wrapper.find('[data-testid="workflow-instance-page-stub"]').exists()).toBe(true)
-
-    // 关闭激活（wf-2）：无左邻 → 固定列表
-    await wrapper.find('[data-testid="overlay-l2-tab-close-run\\:wf-2"]').trigger('click')
+    // 关闭激活（run-2）：无左邻 run tab（run-1 已关）→ 固定列表
+    await wrapper.find('[data-testid="overlay-l2-tab-close-run\\:run-2"]').trigger('click')
     await flushPromises()
     expect(currentRun()).toBeNull()
     expect(getWorkspaceState().l2.workflow.activeKey).toBe('wf:list')
-    expect(wrapper.find('[data-testid="workflow-list"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="workflow-instance-page-stub"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="wf-next-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wf-next-detail"]').exists()).toBe(false)
   })
 
-  it('run 过期清理：run 从 store 消失 → tab 移除 + 激活回退（watch recordsOf → core removeRunTab）', async () => {
-    mockGetWorkflows.mockResolvedValue({
-      workflows: [
-        { runId: 'wf-1', scriptName: 'flow-a', status: 'running', startedAt: '2026-10-01T00:00:00Z', agentCalls: [], stateFilePath: '' },
-        { runId: 'wf-2', scriptName: 'flow-b', status: 'running', startedAt: '2026-10-02T00:00:00Z', agentCalls: [], stateFilePath: '' },
-      ],
-    })
+  it('详情返回钮 → switchL2 回固定列表（run tab 保留）；L2 点击 run tab 可再进详情', async () => {
+    mockList.mockResolvedValue(makeReply([
+      makeRunView({ runId: 'run-1', workflowName: 'flow-a', status: 'interrupted' }),
+    ]))
     const wrapper = mountOverlay()
     await flushPromises()
-    openWorkflowVizOverlay(SID, 'wf-1')
-    openWorkflowVizOverlay(SID, 'wf-2')
+    await wrapper.find('[data-testid="wf-next-row-run-1"]').trigger('click')
     await flushPromises()
-    expect(currentRun()?.runId).toBe('wf-2')
+    expect(wrapper.find('[data-testid="wf-next-detail"]').exists()).toBe(true)
 
-    // wf-2 从 store 消失（被清理）→ tab 移除 + 激活回左邻 wf-1
-    mockGetWorkflows.mockResolvedValue({
-      workflows: [{ runId: 'wf-1', scriptName: 'flow-a', status: 'running', startedAt: '2026-10-01T00:00:00Z', agentCalls: [], stateFilePath: '' }],
-    })
-    await useWorkflowStore().loadWorkflows(SID)
+    await wrapper.find('[data-testid="wf-next-detail-back"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wf-next-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wf-next-detail"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="overlay-l2-tab-run\\:run-1"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="overlay-l2-tab-run\\:run-1"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wf-next-detail"]').exists()).toBe(true)
+  })
+
+  it('run 过期清理：run 从 store 消失 → tab 移除 + 激活回退（watch runsOf → core removeRunTab）', async () => {
+    mockList.mockResolvedValue(makeReply([
+      makeRunView({ runId: 'run-1', workflowName: 'flow-a', status: 'running' }),
+      makeRunView({ runId: 'run-2', workflowName: 'flow-b', status: 'running' }),
+    ]))
+    const wrapper = mountOverlay()
+    await flushPromises()
+    openWorkflowVizOverlay(SID, 'run-1')
+    openWorkflowVizOverlay(SID, 'run-2')
+    await flushPromises()
+    expect(currentRun()?.runId).toBe('run-2')
+
+    // run-2 从 store 消失（被清理）→ tab 移除 + 激活回左邻 run-1
+    mockList.mockResolvedValue(makeReply([
+      makeRunView({ runId: 'run-1', workflowName: 'flow-a', status: 'running' }),
+    ]))
+    await useWorkflowNextStore().refresh(SID)
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="overlay-l2-tab-run\\:wf-2"]').exists()).toBe(false)
-    expect(currentRun()).toEqual({ sessionId: SID, runId: 'wf-1' })
+    expect(wrapper.find('[data-testid="overlay-l2-tab-run\\:run-2"]').exists()).toBe(false)
+    expect(currentRun()).toEqual({ sessionId: SID, runId: 'run-1' })
   })
 })
 
@@ -660,8 +636,7 @@ describe('工作区壳 scheduler / canvas 视图（L2 画布 tab 生命周期）
     await row.trigger('click')
     await flushPromises()
     // 挂载门控断言面 = 详情容器在场 + workspace 激活画布 tab（CanvasPane 为 defineAsyncComponent
-    // 异步组件，其 DOM 呈现的真值断言归真机 T5——全量/单跑运行形态下 async 解析批次不稳定，
-    // mock 型层不承接种子化的渲染时序）
+    // 异步组件，其 DOM 呈现的真值断言归真机 T5）
     expect(wrapper.find('[data-testid="canvas-detail"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="canvas-list"]').exists()).toBe(false)
     expect(activeCanvasIdOf(getWorkspaceState())).toBe('cvs-1')
@@ -755,25 +730,12 @@ function lastGuardInstance(): symbol | undefined {
 
 const SID = 's-main'
 
-function makeRun(runId: string, slug: string | undefined, overrides: Partial<WorkflowRunRecord> = {}): WorkflowRunRecord {
-  return {
-    runId,
-    scriptName: 'flow-a',
-    ...(slug !== undefined ? { slug } : {}),
-    status: 'running',
-    startedAt: '2026-10-02T00:00:00Z',
-    agentCalls: [],
-    stateFilePath: '',
-    ...overrides,
-  }
-}
-
 /** 当前测试分区键（bindDrawerSessionId 的 renderer 装配等价物） */
 let sidRef: Ref<string | null>
 
-async function seedRecords(records: WorkflowRunRecord[], sessionId = SID): Promise<void> {
-  mockGetWorkflows.mockResolvedValue({ workflows: records })
-  await useWorkflowStore().loadWorkflows(sessionId)
+async function seedRecords(views: WorkflowRunView[], sessionId = SID): Promise<void> {
+  mockList.mockResolvedValue(makeReply(views))
+  await useWorkflowNextStore().refresh(sessionId)
 }
 
 function focusPanel(sid: string | null): void {
@@ -787,20 +749,22 @@ beforeEach(async () => {
   sidRef = ref<string | null>(null)
   bindDrawerSessionId(sidRef)
   _resetDrawerForTest()
-  // controller/SSOT 状态复位（overlay 开合态经 core closeOverlay——关浮层同步清空
-  // workspace；per-run DAG 缓存随 workspace 归属变化 watch 同步清空）
+  // controller/SSOT 状态复位（overlay 开合态经 core closeOverlay——关浮层同步清空 workspace）
   closeOverlay()
   shellThrowBox.value = false
   guardMounts.instances.length = 0
   canvasSyncRefs.list!.value = []
   canvasSyncRefs.listError!.value = null
-  mockGetDag.mockResolvedValue({ runId: 'x', dag: SAMPLE_DAG_REPLY, skeleton: SAMPLE_SKELETON })
+  mockList.mockResolvedValue(makeReply([]))
   focusPanel(SID)
 })
 
-describe('opener 反查（D1 调用点：托盘 runId 直开 + block (name, slug) 反查）', () => {
+describe('opener 反查（D1 调用点：托盘 runId 直开 + block name 反查）', () => {
   it('托盘路径：runId 精确匹配直开（openWorkflow(runId) 零改动语义）', async () => {
-    await seedRecords([makeRun('wf-1', 's1'), makeRun('wf-2', 's2', { scriptName: 'flow-b' })])
+    await seedRecords([
+      makeRunView({ runId: 'wf-1', workflowName: 'flow-a' }),
+      makeRunView({ runId: 'wf-2', workflowName: 'flow-b' }),
+    ])
 
     openWorkflow('wf-2')
     await flushPromises()
@@ -809,48 +773,37 @@ describe('opener 反查（D1 调用点：托盘 runId 直开 + block (name, slug
     expect(currentRun()).toEqual({ sessionId: SID, runId: 'wf-2' })
   })
 
-  it('block 路径：(scriptName, slug) 精确命中（slug 区分并发 run）', async () => {
-    await seedRecords([makeRun('wf-1', 's1'), makeRun('wf-2', 's2'), makeRun('wf-3', 's3')])
+  it('block 路径：workflowName 归一命中（同名多条取最新一条）', async () => {
+    await seedRecords([
+      makeRunView({ runId: 'wf-1', workflowName: 'flow-a' }),
+      makeRunView({ runId: 'wf-2', workflowName: 'flow-a' }),
+      makeRunView({ runId: 'wf-3', workflowName: 'flow-b' }),
+    ])
 
-    openWorkflow('flow-a', { slug: 's2', sessionId: SID })
+    openWorkflow('flow-a', { sessionId: SID })
     await flushPromises()
 
     expect(currentRun()).toEqual({ sessionId: SID, runId: 'wf-2' })
   })
 
-  it('block 路径：name 为路径/带扩展名形态时 basename 归一命中（L4 真机缺陷回归）', async () => {
-    await seedRecords([makeRun('wf-1', 's1'), makeRun('wf-2', 's2')])
+  it('block 路径：name 为路径/带扩展名形态时 basename 归一命中（spec.scriptSource 同域比较）', async () => {
+    await seedRecords([
+      makeRunView({ runId: 'wf-1', workflowName: 'flow-a', spec: { scriptSource: '/workflows/flow-a.js', args: {}, workspace: '/tmp' } }),
+      makeRunView({ runId: 'wf-2', workflowName: 'flow-b', spec: { scriptSource: '/workflows/flow-b.mjs', args: {}, workspace: '/tmp' } }),
+    ])
 
-    openWorkflow('/Users/agent/workflows/flow-a.js', { slug: 's1', sessionId: SID })
+    openWorkflow('/Users/agent/workflows/flow-a.js', { sessionId: SID })
     await flushPromises()
     expect(currentRun()).toEqual({ sessionId: SID, runId: 'wf-1' })
 
     closeOverlay()
-    openWorkflow('flow-a.mjs', { slug: 's2', sessionId: SID })
+    openWorkflow('flow-b.mjs', { sessionId: SID })
     await flushPromises()
     expect(currentRun()?.runId).toBe('wf-2')
   })
 
-  it('slug 缺失回落「name → 最新 run」（记录末条，run-name 归一后取最新）', async () => {
-    await seedRecords([makeRun('wf-1', 's1'), makeRun('wf-2', 's2'), makeRun('wf-3', 's3')])
-
-    openWorkflow('flow-a', { sessionId: SID })
-    await flushPromises()
-
-    expect(currentRun()?.runId).toBe('wf-3')
-  })
-
-  it('slug 碰撞（多条同 slug）取最新一条并照常打开，不阻塞', async () => {
-    await seedRecords([makeRun('wf-1', 'dup'), makeRun('wf-2', 'dup'), makeRun('wf-3', 's3')])
-
-    openWorkflow('flow-a', { slug: 'dup', sessionId: SID })
-    await flushPromises()
-
-    expect(currentRun()?.runId).toBe('wf-2')
-  })
-
-  it('反查未命中 → 兜底 toast（点击不丢反馈）', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
+  it('反查未命中 → 补拉一次后仍 miss → 兜底 toast（点击不丢反馈）', async () => {
+    await seedRecords([makeRunView({ runId: 'wf-1', workflowName: 'flow-a' })])
 
     openWorkflow('gone-flow', { sessionId: SID })
     await flushPromises()
@@ -860,7 +813,7 @@ describe('opener 反查（D1 调用点：托盘 runId 直开 + block (name, slug
   })
 
   it('opener 未传 sessionId 且焦点 pane 无 session → no-op', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
+    await seedRecords([makeRunView({ runId: 'wf-1', workflowName: 'flow-a' })])
     focusPanel(null)
 
     openWorkflow('wf-1')
@@ -871,103 +824,9 @@ describe('opener 反查（D1 调用点：托盘 runId 直开 + block (name, slug
   })
 })
 
-describe('骨架通道（per-run 缓存 + 两路错误归一 + 在途丢弃）', () => {
-  it('打开即拉骨架；成功臂写入 per-run 缓存（runDagStateOf ready）', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
-    mockGetDag.mockResolvedValue({ runId: 'wf-1', dag: SAMPLE_DAG_REPLY, skeleton: SAMPLE_SKELETON })
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-
-    expect(mockGetDag).toHaveBeenCalledWith(SID, 'wf-1')
-    expect(runDagStateOf(SID, 'wf-1')).toEqual({ status: 'ready', skeleton: SAMPLE_SKELETON, error: null })
-  })
-
-  it('结构化领域回执（record_not_found）→ 缓存 error 态透传 code', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
-    mockGetDag.mockResolvedValue({ runId: 'wf-1', code: 'record_not_found', message: 'no record' })
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-
-    const state = runDagStateOf(SID, 'wf-1')
-    expect(state.status).toBe('error')
-    expect(state.error?.code).toBe('record_not_found')
-    expect(state.skeleton).toBeNull()
-  })
-
-  it('RPC 通道错误（reject）→ 归一为 channel 码', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
-    mockGetDag.mockRejectedValue(new Error('rpc down'))
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-
-    const state = runDagStateOf(SID, 'wf-1')
-    expect(state.error?.code).toBe('channel')
-    expect(state.error?.message).toBe('rpc down')
-  })
-
-  it('切 run 后旧响应写入各自缓存（两 tab 皆在 tab 集——互不覆盖）', async () => {
-    await seedRecords([makeRun('wf-1', 's1'), makeRun('wf-2', 's2')])
-    let resolveFirst: (v: { runId: string; dag: unknown }) => void = () => {}
-    mockGetDag.mockImplementationOnce(() => new Promise((res) => { resolveFirst = res }))
-    mockGetDag.mockResolvedValueOnce({ runId: 'wf-2', dag: SAMPLE_DAG_REPLY, skeleton: SAMPLE_SKELETON })
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    openWorkflowVizOverlay(SID, 'wf-2')
-    await flushPromises()
-    resolveFirst({ runId: 'wf-1', dag: SAMPLE_DAG_REPLY })
-    await flushPromises()
-
-    expect(runDagStateOf(SID, 'wf-2').status).toBe('ready')
-    expect(runDagStateOf(SID, 'wf-1').status).toBe('ready')
-  })
-
-  it('关 tab 后旧响应在途丢弃（判据 = (sessionId,runId) 不在 workspace tab 集）', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
-    let resolveFirst: (v: { runId: string; dag: unknown; skeleton?: unknown }) => void = () => {}
-    mockGetDag.mockImplementationOnce(() => new Promise((res) => { resolveFirst = res }))
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    closeTab(runTabKey('wf-1'))
-    resolveFirst({ runId: 'wf-1', dag: SAMPLE_DAG_REPLY, skeleton: SAMPLE_SKELETON })
-    await flushPromises()
-
-    expect(runDagStateOf(SID, 'wf-1')).toEqual({ status: 'loading', skeleton: null, error: null })
-  })
-
-  it('缓存即时显示 + 幂等：已就绪 run 重开（重复入口）不重拉', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-    expect(mockGetDag).toHaveBeenCalledTimes(1)
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-    expect(mockGetDag).toHaveBeenCalledTimes(1)
-    expect(runDagStateOf(SID, 'wf-1').status).toBe('ready')
-  })
-
-  it('workspace 归属变化（关浮层清空）→ 缓存清空：重开重新拉取', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-    expect(runDagStateOf(SID, 'wf-1').status).toBe('ready')
-
-    closeOverlay()
-    expect(runDagStateOf(SID, 'wf-1')).toEqual({ status: 'loading', skeleton: null, error: null })
-
-    openWorkflowVizOverlay(SID, 'wf-1')
-    await flushPromises()
-    expect(mockGetDag).toHaveBeenCalledTimes(2)
-    expect(runDagStateOf(SID, 'wf-1').status).toBe('ready')
-  })
-})
-
 describe('session 删除关 overlay（D11⑤）', () => {
   it('删除的是发起 session → 关 overlay；其他 session 不关', async () => {
-    await seedRecords([makeRun('wf-1', 's1')], SID)
+    await seedRecords([makeRunView({ runId: 'wf-1', workflowName: 'flow-a' })], SID)
     openWorkflowVizOverlay(SID, 'wf-1')
     expect(isOverlayOpen()).toBe(true)
 
@@ -980,8 +839,8 @@ describe('session 删除关 overlay（D11⑤）', () => {
 })
 
 describe('Host 容器（新壳接线：props 契约 + D10 回落 + 视图分派）', () => {
-  it('workflow 直开：overlay-root 在场 + sessionId 透传（payload.sessionId 同源）+ 实例页挂载', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
+  it('workflow 直开：overlay-root 在场 + sessionId 透传（payload.sessionId 同源）+ 新域详情 pane 挂载', async () => {
+    await seedRecords([makeRunView({ runId: 'wf-1', workflowName: 'flow-a' })])
     const wrapper = mount(WorkflowVizOverlayHost)
     openWorkflowVizOverlay(SID, 'wf-1')
     await flushPromises()
@@ -989,7 +848,8 @@ describe('Host 容器（新壳接线：props 契约 + D10 回落 + 视图分派�
     expect(wrapper.find('[data-testid="overlay-root"]').exists()).toBe(true)
     const shell = wrapper.findComponent({ name: 'PassthroughWorkflowVizOverlay' })
     expect(shell.attributes('data-session-id') ?? shell.vm.$attrs['session-id']).toBe(SID)
-    expect(wrapper.find('[data-testid="workflow-instance-page-stub"]').attributes('data-run-id')).toBe('wf-1')
+    expect(wrapper.find('[data-testid="wf-next-detail"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wf-next-detail-name"]').text()).toBe('flow-a')
     wrapper.unmount()
   })
 
@@ -1000,7 +860,7 @@ describe('Host 容器（新壳接线：props 契约 + D10 回落 + 视图分派�
   })
 
   it('D10 fallback：壳树抛错 → 关 overlay（core 同步清空 workspace）；重开即重试（Guard epoch 重挂）', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
+    await seedRecords([makeRunView({ runId: 'wf-1', workflowName: 'flow-a' })])
     const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const wrapper = mount(WorkflowVizOverlayHost)
 
@@ -1020,7 +880,7 @@ describe('Host 容器（新壳接线：props 契约 + D10 回落 + 视图分派�
   })
 
   it('scheduler 直开：scheduler-pane 在场（empty=placeholder 空态可见）+ workspace L1 断言；点回 workflow 还原', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
+    await seedRecords([makeRunView({ runId: 'wf-1', workflowName: 'flow-a' })])
     const wrapper = mount(WorkflowVizOverlayHost)
 
     openSchedulerTab(SID)
@@ -1031,7 +891,7 @@ describe('Host 容器（新壳接线：props 契约 + D10 回落 + 视图分派�
 
     await wrapper.find('[data-testid="overlay-l1-workflow"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="workflow-list"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="wf-next-list"]').exists()).toBe(true)
     expect(getWorkspaceState().l1).toBe('workflow')
     wrapper.unmount()
   })
@@ -1079,7 +939,7 @@ describe('Host 容器（新壳接线：props 契约 + D10 回落 + 视图分派�
 
 describe('kind 门控（U4 对账）：Guard 重挂只随 workspace 内容开合', () => {
   it('Guard 重挂：workflow 开必重挂（fresh Guard 复位 failed）；browser 开/换入零重挂', async () => {
-    await seedRecords([makeRun('wf-1', 's1')])
+    await seedRecords([makeRunView({ runId: 'wf-1', workflowName: 'flow-a' })])
     const wrapper = mount(WorkflowVizOverlayHost)
     await flushPromises()
     const initial = lastGuardInstance()

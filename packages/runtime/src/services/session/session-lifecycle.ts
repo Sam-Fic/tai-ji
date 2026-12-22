@@ -55,6 +55,7 @@ import { createForkedSessionFile, resolveEntryIdByTimestamp } from './session-fo
 //（session-service 值导入本文件与本文件引用的两者，反向 import 成环）。
 import { announceSessionOccupancy, userStoppedGate } from './event-interpreter.js'
 import { isGeneratingTurn } from './types.js'
+import { listBlockingWorkflowRuns } from './workflow-run-facts.js'
 // restore 附着辅助（F2/F3 归一化 + U2/D1 生效值播种 + get_state 共用解析）——
 // 自本文件迁出（max-lines 行数合规），函数体逐字节等价，见 restore-seeding.ts。
 import { normalizeInactiveSessionFileIfNeeded, readEffectiveModelFromState, seedRestoreMetaOverride } from './restore-seeding.js'
@@ -1110,6 +1111,17 @@ export class SessionLifecycle implements ISessionRegistry {
       throw errorWithCode(
         `会话正在生成中，无法删除；请先停止生成或等待完成 (sessionId=${sessionId})`,
         'delete_generating',
+      )
+    }
+    // [workflow 域重做 B6] 运行中 workflow run 拒绝门（设计 §10「删除会话（存在 live writer）
+    // → 拒绝并提示（先停 run）」）：新域 run log 磁盘事实源（status==='running' 且 owner
+    // 非 dead）。与生成中门同位（先于一切删除副作用）。
+    const blockingRuns = listBlockingWorkflowRuns(sessionId)
+    if (blockingRuns.length > 0) {
+      const runIds = blockingRuns.map((r) => r.runId).join(', ')
+      throw errorWithCode(
+        `会话存在运行中的 workflow run，无法删除；请先停止 run（/workflows stop <runId>）后重试 (sessionId=${sessionId}, runs=${runIds})`,
+        'delete_workflow_running',
       )
     }
     // D4 清理路径：delete = 彻底删除，userStopped 标记随 session 一起清理（收敛环定时器

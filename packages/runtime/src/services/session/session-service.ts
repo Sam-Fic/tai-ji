@@ -29,8 +29,9 @@
  * 文件头**;本文件保留公开 wrapper（调用点与测试锁定侧不变）。
  */
 import { existsSync, unlinkSync } from 'node:fs'
+import { countRunningWorkflowRuns, hasRunningWorkflowRun } from './workflow-run-facts.js'
 import type {
-  SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, Subagent, WorkflowRunRecord, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface } from '@taiji/shared'
+  SessionSummary, SessionGroup, ServerMessage, ServerMessageMap, Subagent, BatchDeleteResult, SegmentsMetadataEntry, ProviderId, PlanStateView, SessionRevokeMessageReply, SendPromptReason, SessionSurface } from '@taiji/shared'
 import type { SubagentEngineConfigView } from '@zhushanwen/extension-protocol'
 // subagent 流状态只读快照形状（B2 subagent-stream-chunk §4.1）：type-only import——
 // services 层不 value import 有状态 IO infra（control server 句柄归组合根 index.ts，
@@ -674,8 +675,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.revokeOrchestrator = new RevokeOrchestrator({
       getSession: (sessionId) => this.lifecycle.get(sessionId),
       ensureActive: (sessionId) => this.ensureActive(sessionId),
-      hasRunningWorkflow: async (sessionId) =>
-        (await this.records.getWorkflows(sessionId)).records.some((r) => r.status === 'running'),
+      hasRunningWorkflow: async (sessionId) => hasRunningWorkflowRun(sessionId),
       // [message-revoke U6d] 撤回派生态失效：SessionRecords 丢 cursor + forceFullRebuild
       // 强制全量重建（plan 路径接 leafId 裁剪、subagent/workflow 照实保留）——复审 F2 拆边
       // 窄接口已接线（U4 曾以 no-op 占位，U6d 交付后核销；session 无激活缓存条目时
@@ -695,8 +695,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     this.editResendOrchestrator = new EditResendOrchestrator({
       getSession: (sessionId) => this.lifecycle.get(sessionId),
       ensureActive: (sessionId) => this.ensureActive(sessionId),
-      hasRunningWorkflow: async (sessionId) =>
-        (await this.records.getWorkflows(sessionId)).records.some((r) => r.status === 'running'),
+      hasRunningWorkflow: async (sessionId) => hasRunningWorkflowRun(sessionId),
       invalidateDerivedState: (sessionId) => this.records.invalidateDerivedState(sessionId),
       notifyEntryInvalidation: (sessionId) => this.revocationSignalNotifier?.(sessionId),
       registry: () => this.deliveryRegistry,
@@ -1365,9 +1364,6 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     return this.records.reconcileRecordEntries(sessionId)
   }
 
-  /** [B11① 尾帧收敛边沿] workflow 域运行日志事件源核对（实现迁 session-records.ts，语义见该模块）。 */
-  reconcileWorkflowRunLog(sessionId: string): void { return this.records.reconcileWorkflowRunLog(sessionId) }
-
   /** [U1 检查点·同 id 复活布防] 导入落地派生缓存失效委托（实现见 session-子代理同名方法）。 */
   invalidateProjectionAfterImport(sessionId: string): void { return this.records.invalidateProjectionAfterImport(sessionId) }
 
@@ -1492,9 +1488,6 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   async setSubagentDefaultEngine(engineId: string): Promise<void> { return this.records.setSubagentDefaultEngine(engineId) }
   /** engine-provider-unification D5：per-engine 默认模型偏好写入（同锁 RMW，实现迁 session-records.ts）。 */
   async setSubagentEngineDefaultModel(engineId: string, modelRef: string): Promise<void> { return this.records.setSubagentEngineDefaultModel(engineId, modelRef) }
-  /** workflow 列表（冷启动磁盘扫描，实现迁 session-records.ts）。 */
-  async getWorkflows(sessionId: string): Promise<OversizeAwareResult<WorkflowRunRecord>> { return this.records.getWorkflows(sessionId) }
-
   /**
    * plan 模式状态派生视图（plan 模式重设计 D1⑥ 冷路径，u1-rpc 补接线）：对称 getSubagents
    * 转发形态，实现迁 session-records.ts（磁盘 JSONL → scanPlanStateEntries 派生，
@@ -1532,12 +1525,6 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     return this.traceSync.fetchCurrentSystemPrompt(sessionId)
   }
 
-  /** workflow 生命周期操作（abort / resume，经扩展 slash command，实现迁 session-records.ts）。 */
-  async workflowAction(sessionId: string, action: 'abort' | 'resume', runId: string): Promise<void> { return this.records.workflowAction(sessionId, action, runId) }
-  /** [可视化 U3] 单 run 事件流原文拉取（大字段截断形态；实现详见 session-records.ts / workflow-run-events-reader.ts）。 */
-  async getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> { return this.records.getWorkflowRunEvents(sessionId, runId) }
-  /** [可视化 U3] 单 run DAG 静态蓝图拉取（core 解析器 + 成功缓存；实现详见 session-records.ts / workflow-run-events-reader.ts）。 */
-  async getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> { return this.records.getWorkflowDag(sessionId, runId) }
   /** subagent 生命周期/定向消息操作（encodeDirectiveText 编码，实现迁 session-records.ts）。 */
   async subagentAction(
     sessionId: string,
@@ -1547,7 +1534,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
 
   /**
    * 退出 plan 模式（D5/E9/E10：PlanModeBar 确认 Popover 后；MF-1-7 编排自 transport
-   * handler 下沉至此，形态对齐 workflowAction 的命令编排区）。
+   * handler 下沉至此，形态对齐 subagentAction 的命令编排区）。
    *
    * ① ensureActive 自动恢复 pi（join 语义，本类 ensureActive——崩溃恢复后懒重生未发生
    * 的窗口一步到位，不要求用户先发消息；恢复失败向上抛，由 handler 转 error envelope，
@@ -1557,7 +1544,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
    * 前缀先行尝试 extension command（源码注释明言 execute immediately, even during
    * streaming），handled 即 return 不产用户消息；命令解析 _tryExecuteExtensionCommand。本断言
    * 双承重：此写入路径 + .githooks/check_prompt_outposts.py 豁免条目的依据。刻意绕过
-   * dispatcher busy 预检——照 workflowAction（session-records.ts workflowAction）先例，
+   * dispatcher busy 预检——照 subagentAction（session-records.ts subagentAction）先例，
    * 审批挂起期 busy defer 会吞掉退出命令（E10 卡死链的入口），直发让 extension 侧
    * abort handler（先 controller.abort 再 resetPlanState）落地。
    * ③ 失效链经 onPlanAborted 回调上抛（P2-2：/plan abort → extension controller.abort()
@@ -1772,7 +1759,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
       outcome: s.sessionFilePath ? this.sessionStore.extractSessionOutcome(s.sessionFilePath) ?? undefined : undefined,
       exited: this.exitedSessionIds.has(s.id),
       runningSubagents: counts.runningSubagents,
-      runningWorkflows: counts.runningWorkflows,
+      runningWorkflows: countRunningWorkflowRuns(s.id),
       ...(this.pendingUiCountSource !== undefined ? { pendingUiRequests: this.pendingUiCountSource(s.id) } : {}),
     }
     return buildSessionSummary(s, this.gitInfoReader, extras)
