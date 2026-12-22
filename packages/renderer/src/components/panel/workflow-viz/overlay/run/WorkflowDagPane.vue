@@ -36,7 +36,7 @@
         kind="error"
         test-id="workflow-dag-error"
       />
-      <p class="px-[var(--panel-pad)] pb-2 text-center font-mono text-[length:var(--text-2xs)] text-neutral-dim" data-testid="workflow-dag-error-code">
+      <p class="px-[var(--panel-pad)] pb-2 text-center font-mono text-[length:var(--text-xs)] text-neutral-dim" data-testid="workflow-dag-error-code">
         {{ dagError.code }}
       </p>
     </div>

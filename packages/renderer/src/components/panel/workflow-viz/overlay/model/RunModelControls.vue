@@ -79,12 +79,12 @@
       </PopoverContent>
     </Popover>
 
-    <!-- 思考触发器 + 弹层（brain 图标 + 档位文案 + chevron；四态与模型同构；11px 档） -->
+    <!-- 思考触发器 + 弹层（brain 图标 + 档位文案 + chevron；四态与模型同构；12px 档，G2/F4 新增 chrome 最小 12px） -->
     <Popover v-model:open="thinkingOpen">
       <PopoverTrigger as-child>
         <Button
           variant="ghost"
-          class="h-[28px] shrink-0 gap-1 whitespace-nowrap rounded-[var(--radius-xs)] px-1.5 text-[length:var(--text-2xs)] text-neutral-mid hover:text-neutral-fg"
+          class="h-[28px] shrink-0 gap-1 whitespace-nowrap rounded-[var(--radius-xs)] px-1.5 text-[length:var(--text-xs)] text-neutral-mid hover:text-neutral-fg"
           :disabled="terminal || thinkingSwitching"
           :title="terminal ? t('panel.workflowViz.thinkingTerminalTitle') : t('panel.thinkingLevel.title')"
           data-testid="thinking-trigger"
