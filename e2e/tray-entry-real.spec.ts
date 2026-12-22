@@ -28,7 +28,7 @@
  * ── 覆盖范围（对应原 mock spec 的用例，逐条核对依赖后迁入）──
  * - RE1（原 workflow-sidebar-sync T1 行集 + T3 入口归宿）：托盘 workflow widget 区分桶
  *   挂载（徽标/呼吸点/面板 head 计数/tab-bar 段标签/list-tree 行集同行 label 对账）+
- *   点行经容器导航执行器打开浮层并定位该 run（header scriptName 对账）+ ESC 关闭后
+ *   点行经容器导航执行器打开浮层并定位该 run（新域详情名称对账 PROBE_NAME）+ ESC 关闭后
  *   composer 恢复。
  * - RE2（D11/RL8 新建断言——设计 §4.2 RL8：D11 为新行为、现状无既有断言，落点随入口链
  *   迁入本 spec；设计 §3.3 D11）：导航后面板收起联动——pin 态
@@ -67,6 +67,7 @@ import {
   survivorSteps,
   writeUserWorkflowScripts,
 } from './fixtures/skill-reload-real-helpers'
+import { selectSessionInSidebar } from './fixtures/overlay-refactor-real-helpers'
 
 /** 探针脚本名（fixture 侧字面，行 label 与 overlay header 的身份对账源） */
 const PROBE_NAME = 'tray-entry-probe'
@@ -108,15 +109,6 @@ async function openWorkflowPanelWithBadgeBaseline(page: Page): Promise<Locator> 
  *  （旧口径 locator('button') 会把行内按钮计入行数）。 */
 function workflowRows(panel: Locator): Locator {
   return panel.getByTestId('gui-list-tree').locator('[data-testid^="gui-list-tree-action-"]')
-}
-
-async function selectSessionInSidebar(page: Page, label: string): Promise<void> {
-  const connBanner = page.getByText(/连接中/)
-  await connBanner.waitFor({ state: 'hidden', timeout: 45_000 }).catch(() => {})
-  const item = page.locator('.session-item').filter({ hasText: label }).first()
-  await expect(item).toBeVisible({ timeout: 30_000 })
-  await item.click()
-  await expect(page.getByTestId('composer-box')).toBeVisible({ timeout: 30_000 })
 }
 
 /**
@@ -165,29 +157,28 @@ async function waitForWorkflowWidgetRunning(page: Page): Promise<void> {
 }
 
 /**
- * 等宿主 workflow store 可读到该 session 的 run（容器导航可打开性的数据事实前置）。
+ * 等 workflow-next 列表可读到该 session 的 run（返回 run 摘要数组供消费方取 runId）。
  *
- * 为什么必须等：容器导航执行器对 overlay 内置内容 workflow 有可打开性门
- * （§6.15：`openableWithoutData=false` 且当前无数据 → 点击无动作 + 一行 warning）。
- * 数据判据 = 壳层 `hasData` 读 `useWorkflowStore().getRecordsBySession(focusedSid)`，
- * 而该 store 由 `session.workflowUpdate` 信号触发 `session.getWorkflows` RPC 填充——
- * 托盘 widget 的呼吸点来自扩展进程内存投影（widgetGui 推送），**先于** store 落库可达。
- * 故「widget 亮 running」不等于「行可点」；此处按同一读源（getWorkflows RPC）轮询到
- * 记录在场再点行，与 `hasData` 判据同源，非盲等。
+ * 容器导航 `openableWithoutData=true`（空列表也可开浮层），此处轮询只是确保后续
+ * 列表/行断言与行内按钮取 runId 时数据已拉取（新域读源 = `session.workflowNextList` RPC
+ * 的 `payload.runs`）。
  */
-async function waitForWorkflowRecords(port: number, sessionId: string): Promise<void> {
+async function waitForWorkflowRecords(
+  port: number,
+  sessionId: string,
+): Promise<Array<{ runId: string; status: string }>> {
   const deadline = Date.now() + 60_000
   while (Date.now() < deadline) {
     const reply = await wsRoundTrip(
       port,
-      { type: 'session.getWorkflows', id: 'tray-entry-wf-list', payload: { sessionId } },
+      { type: 'session.workflowNextList', id: 'tray-entry-wf-list', payload: { sessionId } },
       'tray-entry-wf-list',
     )
-    const runs = (reply.payload?.workflows ?? []) as unknown[]
-    if (runs.length > 0) return
+    const runs = (reply.payload?.runs ?? []) as Array<{ runId: string; status: string }>
+    if (runs.length > 0) return runs
     await new Promise((r) => setTimeout(r, 500))
   }
-  throw new Error(`workflow store 60s 内未可读到 run（sessionId=${sessionId}）——行点击的可打开性门无法通过`)
+  throw new Error(`workflowNextList 60s 内未拉取到非空 run 列表（sessionId=${sessionId}）`)
 }
 
 /**
@@ -296,8 +287,9 @@ test('RE1: 托盘 workflow 行点击 → 浮层打开且定位该 run（T1 行�
     await workflowRows(panel).first().click()
     const overlay = page.getByTestId('overlay-root')
     await expect(overlay).toBeVisible({ timeout: 15_000 })
-    await expect(overlay.getByTestId('instance-header')).toContainText(PROBE_NAME)
-    await expect(overlay.getByTestId('instance-run-pill')).toBeVisible()
+    await expect(overlay.getByTestId('wf-next-detail')).toBeVisible({ timeout: 15_000 })
+    await expect(overlay.getByTestId('wf-next-detail-name')).toContainText(PROBE_NAME)
+    await expect(overlay.getByTestId('wf-next-detail-status')).toBeVisible()
 
     // 临时浮层不变量：ESC 关闭后 overlay 消失、composer 恢复可用（临时层不替换 Panel）
     await page.keyboard.press('Escape')
@@ -381,44 +373,68 @@ test('RE3: 切到无 workflow 数据的 session → widget 条目摘除，切回
 // R2 登记，免新开 e2e-map 条目，dev-flow D3 编译 ledger 有登记）。
 
 test('RE4: workflow 面板富行结构——主名/subLabel 副文本/状态胶囊/行内中止（D2/D3/D4/D8）', async () => {
-  await withProbeRunWorkflowReady(async ({ page }) => {
+  await withProbeRunWorkflowReady(async ({ page, port, run }) => {
     const panel = await openWidgetPanel(page, 'workflow')
     const row = workflowRows(panel).first()
 
-    // 行四段之一主名：label 只放 scriptName（D8——slug/成员进度已迁 subLabel）
+    // 行四段之一主名：label 只放 workflowName（脚本名）
     await expect(row).toContainText(PROBE_NAME)
-    // 行四段之二副文本：subLabel 段在场且非空（slug · 成员进度 N/M）
+    // 行四段之二副文本：subLabel 段在场且非空
     await expect(row.getByTestId('list-tree-sub-label')).toBeVisible()
     await expect(row.getByTestId('list-tree-sub-label')).not.toHaveText('')
     // 行四段之三状态胶囊：running → 宿主 i18n 枚举映射档（D3 渲染序 statusLabel ?? i18n）
     await expect(row.getByTestId('list-tree-status')).toHaveText('运行中')
-    // 行四段之四行内操作槽：running 行的中止按钮内嵌行尾（pin 态可见——openWidgetPanel
-    // 点击即 pin；不再有兄弟 action-bar 独立块，D4/D8）
-    await expect(row.locator('[data-testid^="gui-action-bar-item-abort-"]')).toBeVisible()
+    // 行四段之四行内操作槽：新域 tray.ts running 行按钮 id = stop-<runId>（label「中止」，
+    // 精确属性拼接不产生 prefix 悬空）；pin 态可见（openWidgetPanel 点击即 pin）
+    const runs = await waitForWorkflowRecords(port, run.sessionId)
+    const runId = runs[0]?.runId
+    expect(runId, '应能从 workflowNextList 取得 runId').toBeTruthy()
+    await expect(row.locator(`[data-testid="gui-action-bar-item-stop-${runId}"]`)).toBeVisible()
   })
 })
 
-// ── RE5: composer-tray-protocol A4——中止经行内两段式确认 → 终态后无数字角标 ──
-// 设计 §4.1 V3（红色 0 角标根因消除的真机集成态：推送侧 running>0 才推 badge（D8）
-// × 宿主角标链第三档退役（badge ?? progress.label 两档）双缺 → running=0 时按钮无角标）。
+// ── RE5: 行内停止两段式确认 → run interrupted 后无角标且呼吸点熄灭 ──
+// 两段确认在同一 Actionbar 按钮上完成（首击同按钮文案变「确认中止？」、
+// data-confirm-phase="confirming"，再击同一 testid 执行；非弹新按钮）。
 
-test('RE5: 行内中止两段式确认 → run 终态后 workflow 按钮无角标（D8/A4）', async () => {
-  await withProbeRunWorkflowReady(async ({ page }) => {
-    // 起跑态基线在 helper 内断言：1 个运行中 run → badge 在场（D8 badge=String(running) 规则）
+test('RE5: 行内停止两段式确认 → run interrupted 后 workflow 按钮无角标且呼吸点熄灭', async () => {
+  await withProbeRunWorkflowReady(async ({ page, port, run }) => {
+    // 起跑态基线在 helper 内断言：1 个运行中 run → badge 在场
     const panel = await openWorkflowPanelWithBadgeBaseline(page)
-    const abortButton = () => panel.locator('[data-testid^="gui-action-bar-item-abort-"]').first()
-    // 两段式确认（D4 状态机：首击翻确认态「确认中止？」，再击执行）
-    await abortButton().click()
-    await expect(abortButton()).toContainText('确认中止？')
-    await abortButton().click()
+    const runs = await waitForWorkflowRecords(port, run.sessionId)
+    const runId = runs[0]?.runId
+    expect(runId, '应能从 workflowNextList 取得 runId').toBeTruthy()
+    const stopButton = panel.locator(`[data-testid="gui-action-bar-item-stop-${runId}"]`)
+    await expect(stopButton).toBeVisible()
 
-    // 终态：running=0 → 推送侧不再推 badge（D8）+ 宿主无第三档兜底（U2a 退役）→
-    // 按钮无数字角标（红色 0 消失）、呼吸点熄灭
+    // 两段式确认：首击同一按钮进入确认态，再击同一按钮执行 stop
+    await stopButton.click()
+    await expect(stopButton).toContainText('确认中止？')
+    await expect(stopButton).toHaveAttribute('data-confirm-phase', 'confirming')
+    await stopButton.click()
+
+    // 非终态 interrupted：running=0 → 角标与呼吸点均归零
     await expect(widgetButton(page, 'workflow').getByTestId('tray-widget-badge')).toHaveCount(0, {
       timeout: 30_000,
     })
     await expect(widgetButton(page, 'workflow').getByTestId('tray-widget-pulse')).toHaveCount(0, {
-      timeout: 15_000,
+      timeout: 30_000,
     })
+
+    // 数据断言：session.workflowNextList 该 run status === 'interrupted'
+    await expect
+      .poll(
+        async () => {
+          const reply = await wsRoundTrip(
+            port,
+            { type: 'session.workflowNextList', id: 'tray-re5-list', payload: { sessionId: run.sessionId } },
+            'tray-re5-list',
+          )
+          const list = (reply.payload?.runs ?? []) as Array<{ runId?: string; status?: string }>
+          return list.find((r) => r.runId === runId)?.status
+        },
+        { timeout: 30_000 },
+      )
+      .toBe('interrupted')
   })
 })

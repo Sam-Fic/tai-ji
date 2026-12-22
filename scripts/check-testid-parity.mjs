@@ -55,26 +55,9 @@ const TESTID_CHARS = "[a-zA-Z0-9_@.-]";
  * 「悬空 e2e 重建」）重建断言或删除引用 spec；届时删除对应登记行，对账器恢复拦截。
  */
 const KNOWN_DANGLING = {
-  // 原引用方 workflow-sidebar-sync / workflow-viz-overlay 两 mock spec 已随 tray-panel-interact
-  // 交付删除（mock 层托盘 widget 区结构性不可达，证据链见 e2e-map E2E-MOCK-01 note）；
-  // 协议 widget 行形态的重建位 = e2e/tray-entry-real.spec.ts（E2E-REAL-01），testid 不同源，
-  // 两登记行保留为死登记（脚本头注约定：spec 整体删除 = 死登记不强制清理）。
-  "tray-workflow-row": "引用已删托盘 workflow 行 DOM（原 workflow-sidebar-sync / workflow-viz-overlay spec，两 spec 已删）；协议 widget 行形态现由 e2e/tray-entry-real.spec.ts（E2E-REAL-01）承载，testid 不同源",
-  "tray-workflow-slug": "引用已删托盘 workflow 行 DOM（原 workflow-sidebar-sync / workflow-viz-overlay spec，两 spec 已删）；协议 widget 行形态现由 e2e/tray-entry-real.spec.ts（E2E-REAL-01）承载，testid 不同源",
-  // RE4/RE5（tray-entry-real.spec.ts）行内中止按钮引用：实现 = Actionbar 动态模板
-  // gui-action-bar-item-${item.id}（渲染链静态前缀宽于 spec 引用前缀，prefixCovered 判不覆盖），
-  // id 由协议侧推送 abort-<runId> 数据驱动（extensions/universal/subagent-workflow tray-widget，
-  // 不在渲染链四源扫描面内）——活契约、静态对账不可判定，非已删 DOM。退役条件 = spec 改
-  // 精确引用（exact 语义可被动态前缀覆盖）或实现产出静态可提取的 abort 形态。
-  "gui-action-bar-item-abort-": "活契约（RE4/RE5 行内中止按钮）：Actionbar 动态模板 id 由协议侧 abort-<runId> 数据驱动，静态对账不可判定；spec 改精确引用或实现产出静态形态时删除本行",
-  // overlay-drawer 方案 C（overlay-refactor-real / right-drawer-restyle-real）：组件登记锚点
-  // 经 test-id 系列 prop 传入（ListPageScaffold testId/titleTestId、DetailSurface testId、
-  // ConversationPane listTestId/rootTestId/composerBandTestId、EmptyState testId、
-  // SegmentedControl testId、AgentPane closeTestId 回调），实现端为 prop 透传绑定
-  // （:data-testid="testId ?? 'X'"，提取器只见缺省字面量），消费方字面量在调用方 prop 上
-  // ——静态对账不可判定（与 detail-tab-strip 同族先例）；真机 T1/T2 探针消费同一锚点。
-  // 退役条件 = 实现改为静态可提取形态（对象字面量回调或直写 data-testid）或 spec 改属性选择器变量形态。
-  "agent-tab-close-": "活契约（方案 C 右栏逐项关闭叉）：AgentPane closeTestId 回调（custom prop 函数值，对象字面量提取不可达）；真机 T2 探针消费",
+  // overlay L2 逐项关闭叉经 closeTestId 函数回调透传（WorkflowVizOverlay），提取器只收对象
+  // 字面量回调，故静态前缀对账不可判定；真机 T1 消费该前缀断言。退役条件 = 实现改为静态可提取
+  // 形态或 spec 改精确引用。
   "overlay-l2-tab-close-": "活契约（方案 C overlay L2 逐项关闭叉）：WorkflowVizOverlay closeTestId 回调（custom prop 函数值，对象字面量提取不可达）；真机 T1 探针消费；e2e 前缀断言消费",
   // drawer-restyle T3–T5（e2e/right-drawer-restyle-real.spec.ts）：二级 tab 统一载体 ItabStrip 的
   // strip/list/item/close testid 经组件 props（strip-test-id / item-test-id / close-test-id）传入，
@@ -98,68 +81,6 @@ const KNOWN_DANGLING = {
   "subagent-composer-stats": "负向断言（T4 子代理 composer 不新增统计行）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
   "subagent-composer-identity": "负向断言（T4 子代理 composer 不新增统计行身份锚点）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
   "subagent-composer-elapsed": "负向断言（T4 子代理 composer 不新增耗时统计行）：子代理统计行已按 T015 裁决③ 移除，永不存在；退役条件 = 负向断言迁入静态探针",
-  // B6 workflow 切流删旧：旧 workflow DAG / WorkflowListPage / 实例页 / RunModelControls /
-  // trace / 事件流 / AgentPane 组件已删，workflow L1 段改挂新域 pane（WorkflowNextRunList /
-  // Detail / ActionBar，testid 族 wf-next-*）。下列 testid 引用全部来自
-  // e2e/overlay-refactor-real.spec.ts（另 instance-header / instance-run-pill 被
-  // e2e/tray-entry-real.spec.ts 引用），两 spec 仍断言已删 DOM；e2e/ 重写归 B7 终局验收。
-  ...Object.fromEntries(
-    [
-      "wfvz-column-phase",
-      "wfvz-column-tokens",
-      "wfvz-column-empty",
-      "wfvz-canvas-unattributed",
-      "workflow-list-row-status",
-      "workflow-instance-page",
-      "workflow-list",
-      "agent-pane",
-      "instance-header",
-      "instance-run-pill",
-      "instance-elapsed",
-      "instance-error-code",
-      "instance-legend",
-      "instance-detail-toggle",
-      "run-model-controls",
-      "workflow-dag-pane",
-      "wfvz-cycle-1",
-      "wfvz-unattributed-item",
-      "agent-tabs",
-      "agent-pane-collapse",
-      "run-detail",
-      "run-detail-tab-trace",
-      "run-detail-tab-events",
-      "run-detail-tab-timeline",
-      "model-trigger",
-      "thinking-trigger",
-      "model-popover",
-      "model-trigger-badge",
-      "thinking-popover",
-      "thinking-next-dispatch-note",
-      "workflow-list-row-elapsed",
-      "wfvz-cycle-lane-header",
-      "wfvz-cycle-flow-arrow",
-      "wfvz-cycle-columns",
-      "wfvz-card-loop-marker",
-      "wfvz-column-fan",
-      "wfvz-fanout-group",
-      "wfvz-fanout-concurrency",
-      "wfvz-card-pending-label",
-      "wfvz-canvas-token-header",
-      "wfvz-canvas-instance-count",
-      "wfvz-canvas-skeleton-unavailable",
-      "agent-meta",
-      "workflow-list-row-",
-      "wfvz-column-",
-      "wf-viz-trace-row-",
-      "wf-viz-event-",
-      "wfvz-card-",
-      "wfvz-instance-",
-      "agent-tab-",
-    ].map((k) => [
-      k,
-      "引用 B6 已删旧 workflow 面板 DOM（overlay-refactor-real.spec.ts 主引用；instance-header/instance-run-pill 另含 tray-entry-real.spec.ts）。退役条件 = B7 重写/归档相关 spec 用例改断言现行 wf-next-* / overlay 壳锚（或删除引用）后删除本行",
-    ]),
-  ),
 };
 
 // ---------- 纯函数（scripts/__tests__/check-testid-parity.test.mjs 消费） ----------

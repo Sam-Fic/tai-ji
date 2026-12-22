@@ -1,8 +1,7 @@
 /**
  * WorkflowNext store —— workflow 域重做（next）的 renderer 读面 store（B5 G5-4）。
  *
- * 设计锚点（docs/architecture/workflow-domain-redesign.md §8.2 / §11 renderer 行 +
- * docs/architecture/workflow-domain-rollout-plan.md §B5 G5-4）：
+ * 设计锚点（docs/architecture/workflow-domain-redesign.md §8.2 / §11 renderer 行）：
  * - 视图模型容器零派生（C-data-03）：WorkflowRunView 的 resumable / ops / ownerAlive /
  *   elapsed / terminal / usageTotal 全部是 runtime 投影算好的视图字段，本 store 只整表
  *   存取，不重算任何一个派生字段；组件按 `view.ops.*.allowed` 渲染按钮（§11）。

@@ -2,335 +2,118 @@
 name: workflow-script-format
 description: >-
   Reference for writing workflow JS scripts. Auto-loaded when using workflow-generate
-  or writing/editing workflow scripts for Pi. Covers runtime environment, injected
-  globals, constraints, and script patterns. Not for general coding or subagent usage.
+  or writing/editing workflow scripts for Pi. Covers sandbox globals, agent/effect
+  step envelopes, replay determinism, and workflow_run / workflow_control usage.
 ---
 
-# Workflow Script Format Reference
+# Workflow Script Format
 
-## Runtime Environment
+## 运行形态与 `@pi-meta` 前置契约
 
-- Script runs inside an **async IIFE in a Worker thread**. Top-level await IS supported.
-- **DO NOT use `import`/`export` (ESM) syntax**. Use `require()` for Node.js built-ins.
-- The script's **`return` value IS captured** and sent back to the main thread.
+- 脚本是**单文件 JS 脚本体**，在 Worker 线程内以 `AsyncFunction` 执行：**直接写顶层 `await` 与顶层 `return`**，不要包一层未 `await` 的异步 IIFE（fire-and-forget 会让 run 提前结算）。`return` 的值必须可结构化克隆，正常 return 落 `status=completed`。
+- `start` 前置校验（任一失败即拒，零落盘、无 `runId`）：`parseResourceMeta` 解析 meta → `checkScriptStatic` 静态检查 → `$ARGS` 纯 JSON 对象与 `parameters` JSON Schema 校验（AJV）→ 初始模型可用性校验。
+- 顶部必须声明 `/* @pi-meta ... */` 块注释（YAML，不接受 `const meta`）：YAML 从下一行开始，结束符 `*/` 独占一行且位于列 0。
+  - 必填：`name`（非空字符串，决定 run 展示名 `workflowName`）、`description`（字符串）、`phases`（数组，元素为字符串或 `{ title, detail? }`，可为 `[]`）。
+  - 可选：`parameters`（JSON Schema 对象，校验 `workflow_run.args` 并塑形 `$ARGS`）、`when`、`notFor`、`usage`（字符串）。**不可混入 agent 专属键**（如 `tools`、`model`、`skills`），否则 meta 解析直接失败。
+  - 双引号 YAML 字符串里的正则反斜杠要写双份（如 `"^batch\\d+$"`，或改用单引号 `'^batch\d+$'`）。文件名 `<stem>.js` 用于资源发现与去重。
 
-### [MANDATORY] Do NOT wrap your script in another async IIFE
+## 沙箱：允许的 facade 与禁令
+Worker 只向脚本注入以下 **10 个 facade 形参**（`$ARGS`/`$CTX` 深冻结，对象型只读 facade 已冻结；另有标准 JS 内建对象与转发到 `log` 的 `console.log/info/warn/error`）：
 
-The worker already wraps your script in an async IIFE. If you add your own `(async function main() { ... })();` wrapper **without `await`**, the worker's outer IIFE resolves immediately (fire-and-forget), posts `return` to the main thread, and the main thread tears down the runtime — **killing any in-flight `agent()` subprocess via SIGKILL within ~2ms**.
+| 标识符 | 契约 |
+|---|---|
+| `$ARGS` | `workflow_run.args` 深冻结对象（已按 `@pi-meta.parameters` 校验） |
+| `$CTX` | 首帧冻结上下文 `{ runId: string, createdAt: number, workspace: string }`（`createdAt` 为 epoch 毫秒） |
+| `agent(opts)` | 派发一个子代理步骤，返回 `Promise<StepOutcomeEnvelope>` |
+| `effect(name, input)` | 调用一个宿主注册 effect 步骤，返回 `Promise<StepOutcomeEnvelope>` |
+| `phase(name)` | 设置后续步骤的 `phase` 标签（只写入后续 `step.started.phase`，自身不产生 run log 事件） |
+| `log(...args)` | 诊断日志（空格拼接、不截断、不入权威 run log，仅转宿主日志设施） |
+| `signal` | run 的 `AbortSignal`；stop/discard 触发 abort，在途与新步骤调用以 `{ code: "aborted", ... }` 失败信封结算 |
+| `fs` | **只读**文件 facade：`readFileSync`/`readdirSync`/`statSync`/`lstatSync`/`existsSync`/`accessSync`/`realpathSync`/`readlinkSync`/`createReadStream`/对应回调式读方法 + `fs.promises` 只读子集 |
+| `os` | 只读系统信息方法（`homedir`/`tmpdir`/`platform` 等）与 `EOL` |
+| `path` | 路径纯函数模块（含 `posix`/`win32`） |
 
-```javascript
-// ❌ WRONG: bare IIFE — outer worker IIFE doesn't await this, posts return immediately
-(async function main() {
-  const result = await agent({ prompt: 'analyze' });  // subprocess killed ~2ms after spawn
-})();
+- **静态检查硬拒**（`invalid_script`，reason=`static_check_failed`）：时钟（`Date.now`、`new Date()`、`Date()`、`performance.now`/`timeOrigin`）、随机（`Math.random`、`crypto.random*`、`crypto.getRandomValues`）、动态 `import()`、`process` 通道、`require`/`createRequire`/`module.require`、写盘/进程执行类 API（`fs.writeFile*`/`appendFile*`/`mkdir*`/`rename*`/`rm*`/`unlink*`、`child_process.*`/`exec*`/`spawn*`、`Bun.write`、`Deno.writeTextFile` 等，报 `effect_required`）。外部写与命令执行必须改用 `effect()`。
+- **语法与运行时边界**：脚本体内禁止 `import`/`export` 语句（`AsyncFunction` 体语法错误，worker 直接失败退出）；`globalThis.require` 被替换为抛错函数（`sandbox_require_forbidden`），`process` 被移除。`fs` facade 上没有写方法；`parallel`、`pipeline`、`$WORKSPACE`、`$BUDGET`、`branch` 等标识符均**不存在**。并发用原生 `Promise.all([...])`，条件分支用普通 `if`/循环。
+- 脚本内读文件建议显式拼绝对路径（`fs.readFileSync(path.resolve($CTX.workspace, rel), 'utf8')`）；`effect` 的相对路径参数由宿主按 `$CTX.workspace` 解析。
 
-// ✅ CORRECT: top-level await directly (the worker wraps this in its own async IIFE)
-const result = await agent({ prompt: 'analyze' });
+## 步骤契约：`agent` 与 `effect` 恒返回信封
 
-// ✅ ALSO OK: awaited IIFE (rarely needed — prefer top-level await)
-await (async function main() {
-  const result = await agent({ prompt: 'analyze' });
-})();
-```
+`agent()` 与 `effect()` **都不因步骤失败而 reject**，统一 resolve `StepOutcomeEnvelope`（TS 精确形状）：`{ ok: true; value: unknown; rawText: string }` 或 `{ ok: false; error: { code: string; message: string } }`。`value` 为 `undefined` 时规范为 `null`。
 
-This is enforced by `lintScript`:
-- **error** (workflow refuses to run): bare IIFE as a standalone statement + contains agent/parallel/pipeline.
-- **warning** (workflow runs, but flagged): IIFE assigned to a variable or returned from a function + contains agent/parallel/pipeline. Review whether the surrounding code actually awaits the Promise; if not, the same kill-on-spawn bug applies.
+- 信封里**没有** `usage` / `durationMs` / `subagentId`（它们在 run log 的 `step.settled` 事件字段上）。`agent` 的 `rawText` 是子代理最终文本；`effect` 返回字符串时 `rawText` 即该字符串本身，其余为 JSON 文本。
+- **必须检查 `res.ok`**：参数错误（`invalid_step_opts`）、未知 effect（`unknown_effect`，在 `step.started` 前拦截、不占步骤号）、模型不可用（`model_unavailable`）、派发/effect 执行失败、abort 都是 `ok:false` 信封；忽略失败并正常 `return` 会把 run 结算成 `completed`。需要 fail-fast 时 `throw new Error(...)`（脚本顶层 throw 使 run 落终态 `failed`，不可 resume）。
 
-## Required: Meta Declaration
+### `agent(opts)` 参数（只接受一个对象参数）
 
-Every script MUST declare its metadata as a `/* @pi-meta */` YAML block comment at the top level — NOT a `const meta` variable:
+- `prompt`：**必填** string；`name`：**必填** string（步骤身份与展示名，用简短 kebab-case 如 `'review-diff'`）。缺 `name` 或非字符串不会在静态检查拦截，而是在运行期返回 `ok:false, error.code='invalid_step_opts'`（`agent("字符串")` 同理）。
+- `agent?`：string，指定 subagent 类型名；省略则走宿主默认派发。
+- `schema?`：JSON Schema **对象**（非数组）。传入时 `value` 为校验后的结构化结果对象（`parsedOutput`）；省略时 `value` 为文本字符串。要结构化数据就传 `schema`，不要让模型输出 markdown 代码块再用正则解析。
+- `model?`：`"provider/modelId"` 字符串或 `{ provider, modelId, thinkingLevel? }` 对象；`thinkingLevel?`：string（`off | minimal | low | medium | high | xhigh | max`），**单独传 `thinkingLevel` 而不传 `model` 会报 `invalid_step_opts`**（对象形式 `model.thinkingLevel` 与顶层 `thinkingLevel` 同时给时顶层优先）。
+- **脚本内不展开档位名**：`model: "deep"`（无 `/` 的裸档位 id）会因不符合 `provider/modelId` 直接返回 `invalid_step_opts` 信封。档位展开只发生在工具层参数（`workflow_run.model` / `workflow_control` 的 `setModel.model`）。
 
-```javascript
+### `effect(name, input)` 与内置 effect
+
+`name` 必须已注册（内置 5 个如下，也可由宿主扩展注册更多），`input` 必须是可哈希的纯 JSON 值。effect 的宿主幂等键固定为 `runId:stepIndex`（跨 attempt 不变）。
+
+| effect 名 | `input` | 成功信封 `value` | 说明 |
+|---|---|---|---|
+| `fs.writeFile` | `{ path: string, content: string }` | `{ path }`（解析后绝对路径） | UTF-8 覆盖写（天然幂等），自动递归建父目录 |
+| `fs.mkdir` | `{ path: string, recursive?: boolean }` | `{ path }` | `recursive` 缺省 `true` |
+| `fs.rename` | `{ from: string, to: string }` | `{ from, to }`（解析后路径） | 源不存在等 fs 错误进 `ok:false`（`error.code` 如 `ENOENT`） |
+| `git.exec` | `{ args: string[] }` | `{ exitCode, stdout, stderr }` | 在 workspace 下无 shell 执行 argv（传 `['status', '--short']`，禁拼 shell 串），无 timeout、输出不截断；**非零退出码仍是 `ok:true`**，须自判 `value.exitCode === 0`；启动失败为 `ok:false`（`git_unavailable`） |
+| `env.get` | `{ name: string }` | `{ value: string \| null }` | 读环境变量，缺失为 `null`（脚本内无 `process.env`） |
+
+参数不合法返回 `ok:false`（`invalid_effect_input`）。写盘 / git 等外部副作用一律走 `effect`，不要试图在脚本里绕过。
+
+## 模型优先级与 resume 回放
+- 每个新 `step.started` 固化的生效模型优先级：`workflow_control setModel` 写入的最新 run 级 `modelOverride` > 该步 `agent` 声明的 `model`/`thinkingLevel` > `workflow_run.model` 设定的 `initialModel` > 宿主缺省模型。模型覆盖**不进** `inputHash`、不改历史步骤、不影响已派发子代理。
+- `inputHash` 口径：`agent` = `{ prompt, name, agent, schema }`；`effect` = `{ name, input }`（`model`、`thinkingLevel`、`phase` 均不参与哈希）。
+- `resume` 使用 run 首帧冻结的 `scriptSource + args + workspace` 从头重跑脚本，按调用先后顺序把第 N 次 `agent`/`effect` 调用对到历史 `stepIndex`：
+  - 已落定（`done`/`failed`，含失败信封）步骤**不重派、不重执行副作用**，按历史首次 `step.settled` 顺序释放原信封（并发 `Promise.all` 分支可乱序完成，回放仍按历史首次落定序发放结果）；
+  - `interrupted` frontier 以同 `stepIndex`、`attempt+1` 重派（effect 收到相同 `idempotencyKey`，属 at-least-once 重执行；`fs.rename` 等非幂等操作重试可能返回 `ENOENT`，须妥善处理）。
+- 遇 `kind`/`name`/`inputHash` 与历史不一致（`replay_mismatch`）或回放信封缺失（`replay_unavailable`）→ 终态 `failed`，**不可再 resume**。故流程控制必须确定：只按 `$ARGS`、`$CTX` 与前序步骤信封分支，**禁止用时间、随机或易变外部读取结果决定调用序列**；改脚本或 `args` 须新起 run。
+- run 无自动重试与墙钟超时判死。状态词表：`running / interrupted / completed / failed / cancelled`（后三者终态吸收，不可 resume）。
+
+## 工具层调用（主 agent 发起与控制 run）
+
+- `workflow_run({ name, args?, model?, thinkingLevel? })`：`name` 是 `.js` 脚本**绝对路径**（支持 `~/` 展开），不是逻辑脚本名；`args` 作为整体对象传给 `$ARGS`（不要把子字段平铺到工具顶层）；`model` 支持档位名或 `provider/modelId`（可带 `:level` 后缀）——**这里才展开档位**。后台执行，立即返回 `WorkflowRunView` JSON；不要轮询等待，终局通知经 `collect_results` 到达。
+- `workflow_control({ action, runId?, model?, thinkingLevel? })`：
+  - `status`（需 `runId`）/ `list`（本 session 全部 run）：只读视图（含 `status`、`steps`、`resumable`、`ops`）。`stop` → `interrupted`（可 resume，不发终局通知）；`discard` → `cancelled`（不可续，发 1 条终局通知）。
+  - `resume`（只接 `runId`）：从冻结脚本与检查点恢复 interrupted（或 owner 已死的 running）；**改模型不要传给 `resume`**，先 `setModel`（`model` 支持档位名或 `provider/modelId`，`running`/`interrupted` 可用，只影响后续步骤），若已 `stop` 再 `resume`。
+  - 终态下四个变更操作全拒（`already_terminal`）；`interrupted` 下 `stop` 拒（`not_interrupted`）。工具失败抛错误 JSON `{ code, message, detail? }`（10 个闭集 code）。
+
+## 最小完整示例
+
+```js
 /* @pi-meta
-name: workflow-name
-description: One-line description of what the workflow does
-phases: ['phase1', 'phase2']
-*/
-```
-
-- `name` must match the filename stem. `phases` is for display only.
-- Optional fields: `parameters` (JSON Schema for `$ARGS`) and `usage` (markdown).
-- The YAML body starts on the line after `/* @pi-meta`; the closing `*/` must sit alone at column 0.
-- `generate` round-trip-validates the YAML and reports line/col on error (common pitfall: patternProperties regex must use double backslash `\\d`, not `\d`).
-
-> **Legacy `const meta = { ... }` (transition only):** `generate` still accepts a legacy top-level `const meta` during the transition window, but the core discovery chain does NOT recognize it (no legacy fallback) — such scripts stay invisible to discovery and get no metadata injection. Always use `/* @pi-meta */` for new scripts.
-
-## [MANDATORY] Display: description + phase
-
-TUI `/workflows` 视图按**运行时 `phase()` 调用**分组（非 `meta.phases`），每个 agent node 的显示名取自 `description`/`label`。缺这两者 → 所有 node 挤在 `(unnamed)` phase、显示为 unnamed agent。
-
-### MUST 规则
-
-1. **每个 `agent()` 必须传 `description`（必填，非可选）**。命名规范见下方 [`description` naming convention](#description-naming-convention-mandatory)（kebab-case、无 round 后缀）。
-2. **每个含 agent 调用的逻辑段，必须在该段第一个 agent 调用前调 `phase('xxx')`**，且 `'xxx'` 出现在 `meta.phases` 字符串数组里。
-
-### Minimal 示例（三者齐备）
-
-```javascript
-/* @pi-meta
-name: review-fix
-description: review then fix
-phases: ['review', 'fix']
+name: review-summary
+description: Review workspace diff and persist a JSON summary note
+phases: [review, save]
+parameters:
+  type: object
+  properties:
+    focus: { type: string, minLength: 1 }
+  required: [focus]
 */
 
 phase('review');
-const r = await agent({ prompt: 'review diff', description: 'review-diff' });
-
-phase('fix');
-await agent({ prompt: `apply fix: ${r}`, description: 'apply-fix' });
-return { done: true };
-```
-
-### 反面教材 ❌
-
-```javascript
-// ❌ agent() 无 description → TUI 显示 unnamed agent
-await agent({ prompt: 'review diff' });
-
-// ❌ phases 用对象数组 → 引擎忽略，全部归入 (unnamed)
-/* @pi-meta
-name: x
-phases: [{ title: 'review' }, { title: 'fix' }]
-*/
-
-// ❌ 声明了 phases 但从不 phase() 调用 → 运行时分组失效
-/* @pi-meta
-name: x
-phases: ['review', 'fix']
-*/
-// ... 直接 await agent(...) 从不调 phase('review') / phase('fix')
-```
-
-以上三项由 `lintScript` 静态检查（warning 级），详见 `script-lint.ts` 的 `checkAgentDescription` / `checkMetaPhases` / `checkPhaseConsistency`。
-
-## Injected Globals (pre-defined, do NOT redeclare)
-
-### `agent(...)` — Call an AI agent
-
-支持三种签名：
-- `agent(promptString)` — 最简，prompt 字符串，返回 content 字符串
-- `agent(promptString, { label?, schema?, ... })` — 字符串 + opts（`label` 是 `description` 的别名）
-- `agent({ prompt, schema?, description?, agent?, skill?, timeoutMs?, model?, scene?, thinkingLevel? })` — 完整 opts 对象
-  - `thinkingLevel?` (`string`) — 思考强度，合法值 `off | minimal | low | medium | high | xhigh`，透传至 pi CLI 拼接为 `--model provider/modelId:thinkingLevel`（与 `model?` 同效，影响子 agent 推理预算）
-
-Returns `parsedOutput` (structured data when schema provided) or `content` (string).
-
-**[MANDATORY] Structured output rule:** When you need JSON/structured data from an agent, you MUST pass `schema`. The `schema` parameter triggers a tool-call mechanism where the LLM calls a `structured-output` tool to return validated JSON — this is reliable. NEVER ask the agent to "output JSON in a code block" or use regex to extract JSON from text.
-
-```javascript
-// ✅ CORRECT: use schema parameter — returns parsed JS object directly
-const result = await agent({
-  prompt: 'Analyze this code and rate it',
-  schema: {
-    type: 'object',
-    properties: {
-      score: { type: 'number' },
-      issues: { type: 'array', items: { type: 'string' } },
-    },
-    required: ['score'],
-  },
-  description: 'code-analysis',
-});
-// result is already a parsed object: { score: 8, issues: [...] }
-```
-
-```javascript
-// ❌ WRONG: prompt-based JSON extraction — fragile, LLM often wraps in markdown
-const result = await agent({ prompt: 'Analyze code. Output JSON: { "score": N }' });
-// result is a string, you'd need regex to extract — DON'T do this
-```
-
-### `parallel(calls)` — Run multiple agent calls concurrently
-
-```javascript
-const [r1, r2, r3] = await parallel([
-  agent({ prompt: 'Review file A', description: 'review-a' }),
-  agent({ prompt: 'Review file B', description: 'review-b' }),
-  agent({ prompt: 'Review file C', description: 'review-c' }),
-]);
-```
-
-并发不限制（用户裁决：删除 maxConcurrent 配置参数，subagent 并发不再排队）。元素也可以是返回 Promise 的函数，会被直接调用。
-
-### `pipeline(...)` — Execute stages sequentially
-
-传入 stage 数组，每个 stage 收到上一个 stage 的结果：
-
-```javascript
-const final = await pipeline([
-  () => agent({ prompt: 'Analyze code', description: 'analyze' }),
-  (prev) => agent({ prompt: `Write tests for: ${prev}`, description: 'test-gen' }),
-]);
-```
-
-### Other globals
-
-- `$ARGS` — Object with workflow arguments (from `--args key=val`)
-- `$WORKSPACE` — Absolute path to the project workspace root
-- `$BUDGET` — Budget info（getter + 方法，**不是**扁平字段）：
-  - `$BUDGET.total` — token 预算上限（未设预算时为 0）
-  - `$BUDGET.spent()` — 已用 token
-  - `$BUDGET.remaining()` — 剩余 token（最小为 0）
-  - 例：`if ($BUDGET.remaining() < 5000) { phase('wrap-up'); }`
-- `phase(name)` — 设置当前阶段名，影响 TUI 分组显示。`meta.phases` 只是声明，TUI 实际分组靠运行时 `phase()` 调用或 agent opts 的 `phase` 字段
-- `log(msg)` — 输出诊断信息（收集到 workerLogs，失败时附在错误消息里，不泄漏到主进程 stderr）
-- `module.exports = { meta, execute }` — 脚本可导出 `execute({ agent, parallel, pipeline, phase, log, $ARGS, $WORKSPACE, $BUDGET })`，运行时会自动调用（兼容 Claude Code 写法）
-
-### `description` naming convention [MANDATORY]
-
-`description` 用作 TUI 显示的 agent 标识，必须简短可读。规则：kebab-case，单词间用 `-` 分隔，不含 round/iteration 后缀。
-
-```javascript
-// ✅ CORRECT: kebab-case，单词间用 - 分隔
-agent({ prompt: '...', description: 'review-business-logic' });
-agent({ prompt: '...', description: 'fix-imports' });
-agent({ prompt: '...', description: 'parse-must-fix' });
-
-// ❌ WRONG: 无分隔符拼接（不可读）
-agent({ prompt: '...', description: 'reviewbusinesslogic' });
-agent({ prompt: '...', description: 'fiximports' });
-
-// ❌ WRONG: 冗长描述（不是 label 用途）
-agent({ prompt: '...', description: 'Review business logic against spec requirements' });
-
-// ❌ WRONG: 不必要的 round/iteration 后缀（TUI 自带序号）
-agent({ prompt: '...', description: 'review-business-logic-round-1' });
-// ✅ CORRECT: 去掉 round 后缀
-agent({ prompt: '...', description: 'review-business-logic' });
-```
-
-## Constraints
-
-- `agent()` calls **must be deterministic in order** for crash-retry replay to work correctly. 根因：调用结果按单调递增的 callId（从 0 起、按调用顺序）缓存。Runs are one-shot（无 pause/resume——提前停止用 abort，要新结果重新 run）；worker 基础设施错误自动重试 ≤3 次，重试时已完成调用按 callId 重放缓存结果不重跑。`parallel()` 内的调用顺序不能随机，否则重放会错位命中旧结果。注意：无 script hash 校验，重试重放的是缓存结果，开发期改脚本应重新 run。
-- `parallel()` 并发默认上限 6（ConcurrencyPool，超出自动排队；来源 ADR-030 决策 3）。
-- Throwing an error aborts the workflow (after retries).
-- Use `require()` for Node.js built-ins: `const fs = require('node:fs');`
-
-## Complete Example
-
-```javascript
-/* @pi-meta
-name: review-fix-loop
-description: "Loop: review → fix → commit until clean"
-phases: ['review-fix']
-*/
-
-const MAX_ROUNDS = 10;
-let round = 0;
-
-while (round < MAX_ROUNDS) {
-  round++;
-  const result = await agent({
-    prompt: `Round ${round}: Review git diff main...HEAD. Fix all issues. Commit with: fix: review round ${round}.`,
-    schema: {
-      type: 'object',
-      properties: {
-        mustFix: { type: 'number', description: 'Number of MUST-fix issues found' },
-        suggestions: { type: 'number', description: 'Number of suggestions' },
-        summary: { type: 'string' },
-      },
-      required: ['mustFix'],
-    },
-    description: 'review',
-  });
-
-  // result is already a parsed object thanks to schema
-  if (result.mustFix === 0) break;
-}
-
-return { rounds: round, clean: true };
-```
-
-## Script Size Guideline
-
-Keep scripts under **100 lines**. Scripts are orchestration glue, not business logic.
-If a script exceeds 100 lines, split into multiple smaller workflow scripts.
-
-## Verification Patterns
-
-Workflow nodes should be **verifiable** — every critical execution path needs a check that the AI's output is correct. Two patterns are supported:
-
-### Pattern A: Node-Internal Verification
-
-Embed self-check instructions directly in the prompt and require a structured output that includes validation. Best for: trivial classification, single-step lookups, format checks.
-
-```javascript
-// Example: classify severity of a code review finding
-const result = await agent({
-  prompt: `Classify the severity of this finding: "${findingText}".
-The selfCheck field MUST reflect whether severity and reason are both present and consistent.`,
-  schema: {
-    type: 'object',
-    properties: {
-      severity: { type: 'string', enum: ['high', 'medium', 'low'] },
-      reason: { type: 'string' },
-      selfCheck: { type: 'object', properties: { valid: { type: 'boolean' }, reason: { type: 'string' } } },
-    },
-    required: ['severity', 'reason', 'selfCheck'],
-  },
-  description: 'classify-severity',
-});
-
-if (!result.selfCheck.valid) {
-  throw new Error(`self-check failed: ${result.selfCheck.reason}`);
-}
-```
-
-**Pros:** Single call, low overhead. **Cons:** Self-check is part of the same call — AI can lie about validation.
-
-### Pattern B: Follow-up Verify Node
-
-A second `agent()` call that explicitly verifies the previous result. Best for: critical mutations, data transforms, anything where errors propagate downstream.
-
-```javascript
-// Example: review a file, then verify the review is complete
 const review = await agent({
-  prompt: `Review ${file} for issues. Report each finding with severity and reason.`,
+  prompt: `Inspect git diff in ${$CTX.workspace} with focus "${$ARGS.focus}" and summarize findings.`,
+  name: 'review-diff',
   schema: {
     type: 'object',
-    properties: {
-      findings: { type: 'array', items: { type: 'object', properties: { severity: { type: 'string' }, reason: { type: 'string' } } } } },
-    },
-    required: ['findings'],
+    properties: { summary: { type: 'string' }, clean: { type: 'boolean' } },
+    required: ['summary', 'clean'],
   },
-  description: 'review',
 });
-
-const verify = await agent({
-  prompt: `You are verifying a code review. The previous output was:
-${JSON.stringify(review)}
-Did the review cover: (1) all functions in the file, (2) at least 3 potential issues, (3) severity rating for each?`,
-  schema: {
-    type: 'object',
-    properties: {
-      valid: { type: 'boolean' },
-      missingItems: { type: 'array', items: { type: 'string' } },
-    },
-    required: ['valid'],
-  },
-  description: 'verify-review',
+if (!review.ok) throw new Error(`review failed: ${review.error.code}: ${review.error.message}`);
+phase('save');
+const saved = await effect('fs.writeFile', {
+  path: `review-notes/${$CTX.runId}.json`,
+  content: JSON.stringify(review.value, null, 2),
 });
+if (!saved.ok) throw new Error(`save failed: ${saved.error.code}: ${saved.error.message}`);
 
-if (!verify.valid) {
-  throw new Error(`verification failed for ${file}: ${verify.missingItems.join(', ')}`);
-}
+return { runId: $CTX.runId, clean: review.value.clean, file: saved.value.path };
 ```
-
-**Pros:** Independent check, harder to game. **Cons:** Doubles agent calls.
-
-### Decision Tree
-
-```
-Is the step a critical data transform or mutation?
-├─ YES → Use Pattern B (follow-up verify)
-└─ NO
-   ├─ Trivial classification / format check?
-   │  └─ YES → Use Pattern A (node-internal)
-   └─ Read-only / informational?
-      └─ No verification needed
-```
-
-### Anti-pattern
-
-- **Never skip verification entirely on critical execution paths** — even with strong prompts, AI outputs are probabilistic. A verify step catches hallucinations before they propagate.

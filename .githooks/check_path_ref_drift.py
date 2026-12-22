@@ -32,18 +32,6 @@ PATH_REF_EXEMPT = {
     # 退役守卫阴性断言：明确断言旧 store 已删除（!existsSync），防复活。
     ("packages/renderer/src/stores/workflow.ts",
      "scripts/overlay-refactor/check-run-detail-static.mjs"): "retirement-guard",
-    # workflow-redesign 旧域探针：引用的模块已随 B6 删除，探针不再执行（e2e-map 标 [历史/B7]），
-    # 由 B7 统一退役清理。
-    ("extensions/universal/subagent-workflow/src/workflow2/tools.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "legacy-probe-retire-in-B7",
-    ("packages/subagent-core/src/workflow2/engine/engine.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "legacy-probe-retire-in-B7",
-    ("packages/subagent-core/src/workflow2/engine/engine.ts",
-     "scripts/probes/workflow-redesign/b37-lib.mjs"): "legacy-probe-retire-in-B7",
-    ("packages/subagent-core/src/workflow2/storage/run-log-store.ts",
-     "scripts/probes/workflow-redesign/b37-lib.mjs"): "legacy-probe-retire-in-B7",
-    ("packages/shared/src/workflow.ts",
-     "scripts/probes/workflow-redesign/b14-static-scan-architecture.mjs"): "legacy-probe-retire-in-B7",
     # 消息域重构 l4-protocol-transport 退役面：message-client-uuid.ts（u- 发号器）已删，
     # spec 三处引用皆阴性语义——layers.mjs writes 表登记删除责任、integration-legacy-deletion
     # 删除清单、renderer-protocol-messageid 探针断言不存在（防复活），同 corrupt-quarantine 先例。
@@ -61,7 +49,7 @@ PATH_REF_EXEMPT = {
     ("packages/session-delivery/src/corrupt-quarantine.ts",
      "spec/probes/integration-legacy-deletion.mjs"): "retirement-guard",
     # usage 统计页重构退役面阴性扫描探针（static-cleanup.mjs）：断言旧扫描链/旧组件
-    # 保持不存在（防复活）——引用即检查语义本身，同 workflow-redesign retirement-guard 先例。
+    # 保持不存在（防复活）——引用即检查语义本身。
     ("packages/core/src/domain/usage/usage-aggregate.ts",
      "scripts/probes/statistic-page/static-cleanup.mjs"): "retirement-guard",
     ("packages/core/src/domain/usage/__tests__/usage.test.ts",
@@ -72,62 +60,6 @@ PATH_REF_EXEMPT = {
      "scripts/probes/statistic-page/static-cleanup.mjs"): "retirement-guard",
     ("packages/runtime/src/__tests__/services/usage/usage-stats-fault-tolerance.test.ts",
      "scripts/probes/statistic-page/static-cleanup.mjs"): "retirement-guard",
-    # workflow-redesign B13/B14 阴性扫描探针：断言退役面保持不存在（防复活），
-    # 引用即检查语义本身；b7-probe-ext 为 stem 前缀碰撞误伤（workflow-notify-reconcile.ts
-    # 仍存在，旧 workflow-notify.ts 的去扩展名 stem 是其前缀）。
-    # [M3] batch.js 阴性断言同族（subagent_batch 工具与执行体已退役，防复活）。
-    ("packages/subagent-core/workflows/batch.js",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("extensions/universal/subagent-workflow/src/interface/tool/tool-workflow-script.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("extensions/universal/subagent-workflow/src/interface/tool/tool-workflow.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    # [E28 收口] 方言解析器文件族 + workflow-record-entry 读侧分类族 assertNoFile
-    # 退役守卫（防复活——引用即检查语义本身，同上 retirement-guard 先例）
-    ("packages/subagent-core/src/shared/workflow-dag-parser.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/shared/workflow-dag-parser-scope.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/shared/script-analysis.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/shared/script-analysis-ast.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/shared/script-analysis-rule-checks.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/orchestration/workflow-record-entry.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/orchestration/workflow-record-entry.ts",
-     "scripts/probes/workflow-redesign/b14-static-scan-architecture.mjs"): "retirement-guard",
-    ("extensions/universal/subagent-workflow/src/workflow-notify.ts",
-     "scripts/probes/workflow-redesign/b7-probe-ext.ts"): "new-path-substring-fp",
-    # workflow-redesign 原生切轨（E11）：legacy-script-bridge 已删，B13/B15 阴性断言
-    # 引用旧路径 = 防复活检查语义本体（retirement-guard 同族）。
-    ("extensions/universal/subagent-workflow/src/workflow2/legacy-script-bridge.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("extensions/universal/subagent-workflow/src/workflow2/legacy-script-bridge.ts",
-     "scripts/probes/workflow-redesign/b15-native-artifacts.mjs"): "retirement-guard",
-    ("packages/renderer/src/components/panel/workflow-viz/blueprint-attribution.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/renderer/src/components/panel/workflow-viz/blueprint-match.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/renderer/src/components/panel/workflow-viz/dag/layout-edges.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/renderer/src/components/panel/workflow-viz/dag/layout.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizUnsupported.vue",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/renderer/src/components/panel/workflow-viz/overlay/overlay-fallback-groups.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/orchestration/skill-discovery.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/orchestration/worker-host.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/orchestration/worker-message-pump.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("packages/subagent-core/src/orchestration/worker-script-builder.ts",
-     "scripts/probes/workflow-redesign/b13-static-scan-features.mjs"): "retirement-guard",
-    ("scripts/s2-session-entry-diff.mjs",
-     "scripts/probes/workflow-redesign/b14-static-scan-architecture.mjs"): "retirement-guard",
     # 退役守卫检查（scripts/check-wool-retirement.mjs）：断言已删除的羊毛界面/类型文件保持
     # 不存在（防复活），引用即检查语义本身
     ("packages/renderer/src/components/settings/provider/WoolWizard/WoolWizard.vue",

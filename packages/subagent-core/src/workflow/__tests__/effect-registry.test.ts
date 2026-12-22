@@ -1,6 +1,6 @@
 // effect 注册表机制单测（默认单测层：纯内存，零 fs / 零进程 / 零定时器）。
 //
-// 断言面（冻结契约，见 docs/architecture/workflow-domain-rollout-plan.md §B4 G4-2a）：
+// 断言面（冻结契约，见 docs/architecture/workflow-domain-redesign.md §2.3 与 §6.4）：
 // - register：非法名（空 / 非 string / 含空白或非法字符）/ 重名 / 非函数 handler 抛错；
 // - has：已注册 true、未注册 false、非 string 防御性 false；
 // - run 成功路径：对象 / 字符串 / 数字 / 数组 / null / undefined→null，rawText 形态；

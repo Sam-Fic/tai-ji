@@ -159,7 +159,7 @@ describe('WorkflowNextProjection：视图派生（barrel 单源，读侧事实�
     expect(view?.ops.setModel.allowed).toBe(true)
   })
 
-  it('running run：ownerAlive 探针三态透传（dead 可接管 / unknown fail-closed / alive 拒操作）', () => {
+  it('running run：ownerAlive 探针三态透传（dead 可接管 / unknown fail-closed / alive 控制面可 stop）', () => {
     const store = new InMemoryRunLogStore()
     store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION).slice(0, 2)) // running（owner 在场）
 
@@ -180,9 +180,11 @@ describe('WorkflowNextProjection：视图派生（barrel 单源，读侧事实�
     alive.rebuildCold(SESSION)
     const aliveView = alive.viewOf(SESSION, RUN_ID_A)
     expect(aliveView?.ownerAlive).toBe(true)
-    // runtime 恒非 owner（ownerIsSelf=false）：活 owner 的变更操作全部 run_already_running
-    expect(aliveView?.ops.stop.allowed).toBe(false)
-    expect(aliveView?.ops.stop.reason).toBe('owner_alive')
+    // 控制面视角（ownerIsSelf=true，命令薄转发到目标 pi 进程内执行）：活 owner 下
+    // stop/discard/setModel 可用，resume 仍拒（运行中不可 resume）
+    expect(aliveView?.ops.stop.allowed).toBe(true)
+    expect(aliveView?.ops.discard.allowed).toBe(true)
+    expect(aliveView?.ops.setModel.allowed).toBe(true)
     expect(aliveView?.ops.resume.allowed).toBe(false)
   })
 

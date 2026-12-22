@@ -1,9 +1,8 @@
 /**
  * workflow-next 引擎九端口兑现（WorkflowPorts 的 pi 宿主半边）。
  *
- * 设计 SSOT：docs/architecture/workflow-domain-redesign.md §5/§6.4；冻结裁决见
- * workflow-domain-rollout-plan.md B5 G5-1 行。与旧域先例
- * 的差异点逐条注明：
+ * 设计 SSOT：docs/architecture/workflow-domain-redesign.md §5（操作）与 §6.4
+ * （模型解析与回放）。与旧域先例的差异点逐条注明：
  * - resolveModel：不只断言目录（旧域 assertModelAvailable），而是经宿主现有解析
  *   服务整体裁决（canonical + scoped 白名单 + 目录 + 凭据 + 档位四象限）；selection
  *   缺省走 ctxModel 兜底，缺席抛 WorkflowOpError("model_unavailable")（B5 冻结裁决⑥）；

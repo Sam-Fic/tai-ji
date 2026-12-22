@@ -1,11 +1,10 @@
 // thinkinglevel-probe.js — E2E 探针 workflow：agent() 传 thinkingLevel=high 做最小任务。
 //
 // 用途：e2e/workflow-thinkinglevel-real.spec.ts 的 TC1/TC2/TC3 用它验证
-// agent() 的 thinkingLevel 参数端到端真实生效。断言表面全部是 pi 自己写的
-// 文件（零 taiji 代码介入）：
-//   - 子代理事件流 agent-started 帧 input（脚本请求值全文落账，TC1——[D1] 子代理单源，
-//     旧 v1 全量快照条目已停写）
-//   - 子进程 session JSONL 的 thinking_level_change entry（pi 真实生效值，TC2）
+// agent() 的 thinkingLevel 参数端到端真实生效。断言表面：
+//   - workflow-next run log 的 step.started 事件 model 字段（provider/modelId/thinkingLevel，TC1）
+//   - 子进程 session JSONL 的 thinking_level_change / model_change entry（pi 真实生效值，TC2）
+//   - run.settled outcome 与子进程 assistant 消息（TC3）
 //
 // 注意：本文件是 repo 内 fixture 资产。实际运行发现路径是 user 级
 // <dataDir>/agent/workflows/（makePresetDataDir 复制到此），因 sample-project
@@ -38,7 +37,8 @@ const outcome = await agent({
   prompt: "Reply with exactly: PROBE-OK",
   model: "faux/faux-1-reasoning",
   thinkingLevel: "high",
-  description: "thinkinglevel-probe",
+  name: "thinkinglevel-step",
 });
 
-return outcome;
+if (!outcome.ok) throw new Error(outcome.error.code + ": " + outcome.error.message);
+return outcome.value;

@@ -1,6 +1,5 @@
 /**
- * workflow-next 运行投影（B5/G5-3）：per-session Map 分区的只读投影（redesign §3.1 读侧、
- * rollout plan §B5 冻结裁决④⑥）。
+ * workflow-next 运行投影：per-session Map 分区的只读投影（redesign §3.1 读侧、§8.2 派生）。
  *
  * 职责边界：runtime 侧**只读**——投影只消费已提交的事件（extension WorkflowService 是唯一
  * 写权威），不自建第二套 fold：事件应用（applyEvent / replayRun）与视图派生（deriveRunView）
@@ -23,8 +22,10 @@
  * 视图派生的读侧事实近似（redesign §6.3/§8.2）：inspectResumability / deriveOps 的
  * settledReplayable / frontierReleased / modelAvailable 三事实在本进程不可查（归引擎侧
  * WorkflowService 终判）——读侧投影传 true 乐观占位，UI 按视图 ops 渲染按钮，实际执行由
- * extension 服务侧真实裁决拒绝（WorkflowOpError 显式上报）。runtime 恒非 owner
- * （ownerIsSelf=false）；owner 活性经注入探针查询（缺省 barrel isOwnerAlive 真实探测）。
+ * extension 服务侧真实裁决拒绝（WorkflowOpError 显式上报）。ops 取控制面视角
+ * （ownerIsSelf=true）：renderer 的变更操作经控制面薄转发到目标 session 所属 pi 进程内
+ * 执行（control.ts），活 owner 进程内即 owner 自身视角；非 owner 进程的最终拒绝仍由
+ * 执行侧 WorkflowService 事务裁决。owner 活性经注入探针查询（缺省 barrel isOwnerAlive）。
  */
 import { readdirSync } from 'node:fs'
 
@@ -228,7 +229,7 @@ export class WorkflowNextProjection {
       run: state.run,
       events: state.events,
       ownerLiveness,
-      ownerIsSelf: false,
+      ownerIsSelf: true,
       resumability,
     })
   }
