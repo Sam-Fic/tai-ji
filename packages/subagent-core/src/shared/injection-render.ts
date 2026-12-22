@@ -378,24 +378,24 @@ export interface ModelTierEntry {
  * 全字段 escapeXml 防 XML 注入段破碎（用户自定义 id/model 是不可信输入）。
  */
 export function formatModelTierList(
-	tiers: ModelTierEntry[],
-	opts: ModelTierListFormatOptions,
+  tiers: ModelTierEntry[],
+  opts: ModelTierListFormatOptions,
 ): string {
-	if (tiers.length === 0) return "";
+  if (tiers.length === 0) return "";
 
-	const sorted = sortByCodepoint(tiers, (t) => t.id);
+  const sorted = sortByCodepoint(tiers, (t) => t.id);
 
-	const items = sorted.map(
-		(t) =>
-			`  <tier><id>${escapeXml(t.id)}</id><model>${escapeXml(t.model)}</model>`
+  const items = sorted.map(
+    (t) =>
+      `  <tier><id>${escapeXml(t.id)}</id><model>${escapeXml(t.model)}</model>`
 			+ (t.thinkingLevel !== undefined && t.thinkingLevel !== ""
-				? `<thinkingLevel>${escapeXml(t.thinkingLevel)}</thinkingLevel>`
-				: "")
+			  ? `<thinkingLevel>${escapeXml(t.thinkingLevel)}</thinkingLevel>`
+			  : "")
 			+ `</tier>`,
-	);
-	return renderXmlSection({
-		tag: "available_model_tiers",
-		guide: opts.guide,
-		items,
-	});
+  );
+  return renderXmlSection({
+    tag: "available_model_tiers",
+    guide: opts.guide,
+    items,
+  });
 }

@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Probe, rmRf } from "./harness.mjs";
+import { ASSEMBLY_FAILURE_EXIT, JSON_PRINT_INDENT, Probe, rmRf } from "./harness.mjs";
 import { configureCore, type HostServices, type LogLevel } from "../../packages/subagent-core/src/core/host-services.ts";
 import {
   ModelConfigService,
@@ -75,7 +75,7 @@ async function main() {
         ],
       },
       null,
-      2,
+      JSON_PRINT_INDENT,
     ),
   );
   process.env.TAIJI_AGENT_DATA_DIR = dataDir;
@@ -134,5 +134,5 @@ main()
     console.error(`[b4] assembly failure (exit 2): ${err?.stack ?? err}`);
     console.log(`RESULT fail=${probe.fail + 1} pass=${probe.pass}`);
     if (dataDir) rmRf(dataDir);
-    process.exit(2);
+    process.exit(ASSEMBLY_FAILURE_EXIT);
   });

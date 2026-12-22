@@ -87,6 +87,11 @@ const SUPPORT_FILES = new Set([
   // core/logger，零兄弟聚合 import、零壳 import、零 deps——store 端口经构造注入），
   // 同 member-reuse-pool.ts 先例按支撑文件登记而非聚合边（2026-12-12，ADR-0216）。
   "chat-delivery-queue.ts",
+  // workflow-dispatch-helpers.ts：workflow 域派发叶子 helper（盖章单点 + 纯映射，自
+  // workflow-dispatch.ts 抽出以满足 max-lines 500 门）——只依赖 shared/engine 层类型
+  // 与纯函数，零兄弟聚合 import、零壳 import、零 deps，同 member-reuse-pool.ts 先例
+  // 按支撑文件登记而非聚合边。
+  "workflow-dispatch-helpers.ts",
 ]);
 
 /** 支撑文件→壳的合法值边登记清单（符号级）：唯一登记 = service-bootstrap 的

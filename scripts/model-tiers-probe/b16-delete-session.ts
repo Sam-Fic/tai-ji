@@ -18,7 +18,7 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Probe } from './harness.mjs'
+import { ASSEMBLY_FAILURE_EXIT, JSON_PRINT_INDENT, Probe } from './harness.mjs'
 
 const probe = new Probe()
 
@@ -60,7 +60,7 @@ try {
   const cwd = mkdtempSync(join(tmpdir(), 'mt-b16-cwd-'))
   mkdirSync(join(agentDir, 'sessions'), { recursive: true })
   mkdirSync(join(treeDir, 'attachments'), { recursive: true })
-  writeFileSync(tierFilePath, `${JSON.stringify({ version: 1, tiers: [{ id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' }] }, null, 2)}\n`)
+  writeFileSync(tierFilePath, `${JSON.stringify({ version: 1, tiers: [{ id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' }] }, null, JSON_PRINT_INDENT)}\n`)
   writeFileSync(otherDomainPath, 'b16 sibling domain file\n')
   const sessionFilePath = join(sessionsRoot, 'proj', `${SID}.jsonl`)
   mkdirSync(join(sessionsRoot, 'proj'), { recursive: true })
@@ -116,7 +116,7 @@ try {
   rmSync(cwd, { recursive: true, force: true })
 } catch (err) {
   console.error('[b16] assembly failed:', err instanceof Error ? err.stack : err)
-  process.exit(2)
+  process.exit(ASSEMBLY_FAILURE_EXIT)
 }
 
 process.exit(probe.finish())

@@ -118,8 +118,8 @@ export function parseModelSelector(input: string): ParsedModelSelector {
   const level =
     parsed.thinkingLevel !== undefined
       ? // 白名单成员回查：parseModelRef 只会剥白名单命中的后缀，这里恒命中；
-        // 回查代替断言（类型收窄有运行时 guard，不裸 cast）。
-        THINKING_ORDER.find((l) => l === parsed.thinkingLevel)
+    // 回查代替断言（类型收窄有运行时 guard，不裸 cast）。
+      THINKING_ORDER.find((l) => l === parsed.thinkingLevel)
       : undefined;
   return {
     input: parsed.input,

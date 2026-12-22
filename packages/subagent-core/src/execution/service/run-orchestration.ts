@@ -507,9 +507,8 @@ export class RunOrchestration {
     // 模型门（pi 三层解析 / 非 pi 引擎翻译与校验）失败前置溯源行——与 workflow 成员
     // 级 resolveWorkflowIdentity 同构；只包 identity 段（record 创建及其后的失败与
     // 既有 pi 行为同界，不扩溯源面）。未命中透传态无溯源行（pi 路由的档位语境行由
-    // 壳展开点 expandTierOrFail 前置，见其 catch）。路由侧 isPiRoute 入参供
-    // expandTierInChatOpts 的透传判据消费。
-    const tierTrail = this.expandTierInChatOpts(opts, route.engineId === DEFAULT_ENGINE_ID);
+    // 壳展开点 expandTierOrFail 前置，见其 catch）。
+    const tierTrail = this.expandTierInChatOpts(opts);
     let routedIdentity: {
       isPiRoute: boolean;
       engineModel: string | undefined;
@@ -609,7 +608,7 @@ export class RunOrchestration {
    * 语境行），非 pi 路由原串交引擎 validateModel 裁决（引擎原生支持短名）；
    * tier_table_invalid 两路由均不透传（表坏是真故障）。
    */
-  private expandTierInChatOpts(opts: ExecuteOptions, isPiRoute: boolean): string | undefined {
+  private expandTierInChatOpts(opts: ExecuteOptions): string | undefined {
     if (opts.model === undefined || opts.model.includes("/")) return undefined;
     const resolution = this.deps.getModelService().resolveTierRef(opts.model);
     if (resolution.kind === "error" && isAdjudicableTierMiss(resolution)) return undefined;

@@ -10,7 +10,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Probe } from './harness.mjs'
+import { ASSEMBLY_FAILURE_EXIT, JSON_PRINT_INDENT, Probe } from './harness.mjs'
 
 const probe = new Probe()
 
@@ -82,7 +82,7 @@ try {
 
   // ── 场景 1：会话文件非法 JSON + 全局表合法 → session.getModelTiers invalid，不回落全局 ──
   mkdirSync(join(dataDir, 'agent', 'config'), { recursive: true })
-  writeFileSync(globalTiersPath, JSON.stringify({ version: 1, tiers: [{ id: 'fast', model: 'mockllm/mock-fast' }] }, null, 2))
+  writeFileSync(globalTiersPath, JSON.stringify({ version: 1, tiers: [{ id: 'fast', model: 'mockllm/mock-fast' }] }, null, JSON_PRINT_INDENT))
   mkdirSync(join(dataDir, 'ext-sessions', SID), { recursive: true })
   writeFileSync(sessionTiersPath, '{ not valid json !!')
 
@@ -113,7 +113,7 @@ try {
 
   // ── 场景 2：全局文件 schema 外（合法 JSON 但 version ≠ 1）→ config.getModelTiers invalid ──
   rmSync(sessionTiersPath, { force: true })
-  writeFileSync(globalTiersPath, JSON.stringify({ version: 2, tiers: [{ id: 'fast', model: 'mockllm/mock-fast' }] }, null, 2))
+  writeFileSync(globalTiersPath, JSON.stringify({ version: 2, tiers: [{ id: 'fast', model: 'mockllm/mock-fast' }] }, null, JSON_PRINT_INDENT))
 
   {
     const h = makeConfigHarness()
@@ -149,7 +149,7 @@ try {
 
   // ── 场景 4：损坏读回后写合法表可恢复（用户自愈路径——损坏恢复纪律的正面验证）──
   {
-    writeFileSync(globalTiersPath, JSON.stringify({ version: 1, tiers: [{ id: 'fast', model: 'mockllm/mock-fast' }] }, null, 2))
+    writeFileSync(globalTiersPath, JSON.stringify({ version: 1, tiers: [{ id: 'fast', model: 'mockllm/mock-fast' }] }, null, JSON_PRINT_INDENT))
     const h = makeSessionHarness()
     const handler = new ModelTiersSessionMessageHandler(h.ctx as never)
     const msg = { type: 'session.getModelTiers', id: 'b18-recover', payload: { sessionId: SID } }
@@ -164,5 +164,5 @@ try {
 } catch (err) {
   console.error('[b18] harness failure:', err instanceof Error ? err.stack : err)
   rmSync(dataDir, { recursive: true, force: true })
-  process.exit(2)
+  process.exit(ASSEMBLY_FAILURE_EXIT)
 }

@@ -120,7 +120,8 @@ function injectFerryState(child, dataDir) {
 }
 
 async function runReject({ disposeHolderAtStartup }) {
-  const dataDir = selfCleanEnv('holder-vgate-reject-')
+  // selfCleanEnv 副作用即目的（净化 env + tmp 数据目录注册）；目录路径本函数无需持有。
+  selfCleanEnv('holder-vgate-reject-')
   // spawnHolder 优先采宿主 TAIJI_APP_VERSION——本探针的轮次变量就是该值，宿主泄漏值必须剥除。
   delete process.env.TAIJI_APP_VERSION
   const bundle = buildHolderBundle()

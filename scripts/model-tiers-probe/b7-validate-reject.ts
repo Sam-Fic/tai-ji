@@ -10,7 +10,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Probe } from './harness.mjs'
+import { ASSEMBLY_FAILURE_EXIT, Probe } from './harness.mjs'
 
 const probe = new Probe()
 
@@ -25,6 +25,16 @@ process.env.TAIJI_AGENT_DATA_DIR = dataDir
 const SID = 'b7-probe-session'
 const sessionTiersPath = join(dataDir, 'ext-sessions', SID, 'model-tiers.json')
 const globalTiersPath = join(dataDir, 'agent', 'config', 'model-tiers.json')
+
+// 非法 id 边界用例：档位 id 形态上限 24 字符（extension-protocol validateTierEntry 正则
+// /^[a-z][a-z0-9_-]{1,23}$/），25 = 越界一位（case 名 length-25）。
+const OVER_LIMIT_ID_LENGTH = 25
+
+/** 合法 session 域档位表夹具（写 → 落盘 → view 读回三处一致性断言共用同一事实源）。 */
+const SESSION_TIERS = [
+  { id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' },
+  { id: 'deep', model: 'mockllm/mock-deep' },
+]
 
 /** runtime 模块绝对 URL（tsx 经 workspace exports 解析 workspace 包 import）。 */
 const HANDLER_URL = new URL('../../packages/runtime/src/transport/model-tiers-message-handler.ts', import.meta.url).href
@@ -82,7 +92,7 @@ function invalidTables(): Array<[string, unknown]> {
     ['contains-slash', [{ ...good, id: 'a/b' }]],
     ['contains-colon', [{ ...good, id: 'a:b' }]],
     ['uppercase', [{ ...good, id: 'LITE' }]],
-    ['length-25', [{ ...good, id: 'a'.repeat(25) }]],
+    ['length-25', [{ ...good, id: 'a'.repeat(OVER_LIMIT_ID_LENGTH) }]],
     ['duplicate-ids', [good, { id: 'fast', model: 'mockllm/mock-deep' }]],
     ['empty-id', [{ ...good, id: '' }]],
     ['model-level-suffix', [{ ...good, model: 'mockllm/mock-fast:medium' }]],
@@ -121,7 +131,7 @@ try {
   console.log(`INVALID_REJECTED=${rejected}`)
   console.log(`FILE_WRITTEN_ON_INVALID=${writtenOnInvalid}`)
   console.log(`BROADCASTS_ON_INVALID=${broadcastsOnInvalid}`)
-  probe.assert('invalid-summary', rejected === 9 && writtenOnInvalid === 0 && broadcastsOnInvalid === 0, `rejected=${rejected} written=${writtenOnInvalid} broadcasts=${broadcastsOnInvalid}`)
+  probe.assert('invalid-summary', rejected === invalidTables().length && writtenOnInvalid === 0 && broadcastsOnInvalid === 0, `rejected=${rejected} written=${writtenOnInvalid} broadcasts=${broadcastsOnInvalid}`)
 
   // ── config 域非法表同形态（同错误信封通道）──
   {
@@ -137,11 +147,7 @@ try {
   {
     const h = makeSessionHarness()
     const handler = new ModelTiersSessionMessageHandler(h.ctx as never)
-    const tiers = [
-      { id: 'fast', model: 'mockllm/mock-fast', thinkingLevel: 'medium' },
-      { id: 'deep', model: 'mockllm/mock-deep' },
-    ]
-    const msg = { type: 'session.setModelTiers', id: 'b7-valid', payload: { sessionId: SID, tiers } }
+    const msg = { type: 'session.setModelTiers', id: 'b7-valid', payload: { sessionId: SID, tiers: SESSION_TIERS } }
     await handler.handle(msg as never, ws as never)
     const reply = h.replies[0]
     const fileOnDisk = existsSync(sessionTiersPath)
@@ -150,7 +156,7 @@ try {
       const disk = JSON.parse(readFileSync(sessionTiersPath, 'utf-8')) as { version?: number; tiers?: Array<Record<string, unknown>> }
       diskMatches = disk.version === 1
         && Array.isArray(disk.tiers)
-        && disk.tiers.length === 2
+        && disk.tiers.length === SESSION_TIERS.length
         && disk.tiers[0].thinkingLevel === 'medium'
         && !('thinkingLevel' in disk.tiers[1])
     }
@@ -163,7 +169,7 @@ try {
       && view?.status === 'ok'
       && view?.source === 'session'
       && Array.isArray(view?.tiers)
-      && (view?.tiers ?? []).length === 2
+      && (view?.tiers ?? []).length === SESSION_TIERS.length
       && (view?.tiers ?? [])[1]?.id === 'deep'
       && !('thinkingLevel' in ((view?.tiers ?? [])[1] as Record<string, unknown>))
       && h.published.length === 1
@@ -203,7 +209,7 @@ try {
     const msg = { type: 'session.getModelTiers', id: 'b7-get', payload: { sessionId: SID } }
     await handler.handle(msg as never, ws as never)
     const view = h.replies[0]?.payload.view
-    probe.assert('get:session-roundtrip', h.replies.length === 1 && view?.status === 'ok' && view?.source === 'session' && (view?.tiers ?? []).length === 2, `status=${view?.status} source=${view?.source} tiers=${(view?.tiers ?? []).length}`)
+    probe.assert('get:session-roundtrip', h.replies.length === 1 && view?.status === 'ok' && view?.source === 'session' && (view?.tiers ?? []).length === SESSION_TIERS.length, `status=${view?.status} source=${view?.source} tiers=${(view?.tiers ?? []).length}`)
   }
 
   const code = probe.finish()
@@ -212,5 +218,5 @@ try {
 } catch (err) {
   console.error('[b7] harness failure:', err instanceof Error ? err.stack : err)
   rmSync(dataDir, { recursive: true, force: true })
-  process.exit(2)
+  process.exit(ASSEMBLY_FAILURE_EXIT)
 }
