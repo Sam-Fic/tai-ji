@@ -14,7 +14,7 @@
  * 壳相关断言（open=false 零 DOM / 标题 / 关闭钮 / L2 run tab 标题与关闭）归
  * workflow-viz overlay bundle 测试（workspace 壳承载 panes，本文件只挂 pane 本体）。
  *
- * 运行：cd packages/renderer && npx vitest run src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts
+ * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent npx vitest run src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'

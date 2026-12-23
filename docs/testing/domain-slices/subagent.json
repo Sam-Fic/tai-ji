@@ -50,7 +50,6 @@
       "packages/renderer/src/components/panel/SubagentTab.vue",
       "packages/renderer/src/components/panel/workflow-viz/**",
       "packages/renderer/src/stores/workflow-next.ts",
-      "packages/renderer/src/stores/workflow-next.test.ts",
       "packages/renderer/src/stores/workflow-set-model.ts",
       "packages/renderer/src/components/panel/workflow-next/**",
       "packages/renderer/src/i18n/locales/en-US/workflow-next.ts",
@@ -86,7 +85,6 @@
     "packages/runtime/src/__tests__/subagent-engine-history.test.ts",
     "packages/runtime/src/infra/subagent-model-gateway.test.ts",
     "packages/runtime/src/services/session/__tests__/session-service-subagent-stream-state.test.ts",
-    "packages/runtime/src/services/session/__tests__/workflow-member-running.test.ts",
     "packages/runtime/src/services/session/__tests__/trace-sync.test.ts",
     "packages/runtime/src/transport/__tests__/server-vid-guard.test.ts",
     "packages/runtime/test/subagent-extractor.test.ts",
@@ -103,13 +101,8 @@
     "packages/subagent-core/src/execution/__tests__/model-tiers.test.ts",
     "packages/runtime/src/__tests__/model-tiers-store.test.ts",
     "packages/runtime/src/__tests__/model-tiers-store-behavior.test.ts",
-    "packages/renderer/src/stores/workflow-next.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/control.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/event-ingestion.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/run-projection.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/run-queries.test.ts",
-    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts",
-    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-set-model-popover.test.ts"
+    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts"
   ],
   "sharedBy": {},
   "contracts": [

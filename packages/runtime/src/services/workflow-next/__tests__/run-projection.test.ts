@@ -1,31 +1,53 @@
 /**
- * WorkflowNextProjection 单测：live ≡ 冷读重放、seq 缺口补读与 applyEvent 布尔语义、
- * 「拉为主」磁盘 size 水位收敛（P1-1）、非活跃 ops 全 false 门控（P0-2）、ownerIsSelf
- * 跨进程活 owner 门控（P2-4）、resumable 三事实本地判定（P1-10，frontier 按 name 匹配）、
- * wf2- 拒入与分区生命周期。
+ * WorkflowNext 单测合集（投影 / 控制 / 事件摄入 / 查询四文件并簇）：
  *
- * 默认经 IO 缝注入内存替身（零真文件系统）；仅 spill 严格校验用例在 tmpdir() randomUUID
- * 子目录写小文件（自建自删、不用 mkdtemp、不碰真实数据目录）。零定时器。
+ * - WorkflowNextProjection：live ≡ 冷读重放、seq 缺口补读与 applyEvent 布尔语义、
+ *   「拉为主」磁盘 size 水位收敛（P1-1）、非活跃 ops 全 false 门控（P0-2）、ownerIsSelf
+ *   跨进程活 owner 门控（P2-4）、resumable 三事实本地判定（P1-10，frontier 按 name 匹配）、
+ *   wf2- 拒入与分区生命周期；
+ * - WorkflowNextControl：四动词命令串与 `--__req <uuid>` 后缀、prompt resolve 后同步读
+ *   回执并即删、回执缺失/畸形/ok:false/prompt reject 错误面、命令注册门控与非活跃硬拒；
+ * - routeWorkflowNextReport：domain 所有权与 ACK/NACK 收敛、逐事件消费与增量帧发布；
+ * - WorkflowNextQueries：workflowNextList 投影透传、sessionId 前置校验 + 共享协议面对齐。
+ *
+ * 默认经 IO 缝注入内存替身（零真文件系统）；仅 spill / 回执严格校验用例在 tmpdir()
+ * randomUUID 子目录写小文件（自建自删、不用 mkdtemp、不碰真实数据目录）。零定时器。
  */
-import { createHash } from 'node:crypto'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { CLIENT_MESSAGE_TYPES, type ClientMessage, type ServerMessage } from '@taiji/shared'
 import type { ModelSelection, WorkflowRunView } from '@taiji/shared/workflow-next'
 import type { WorkflowRun } from '@zhushanwen/subagent-core/workflow'
 import {
+  decodeWorkflowModelArg,
   readSpillEnvelope,
+  workflowActionReplyPath,
   workflowRunLogPath,
   workflowRunSpillDir,
   type WorkflowRunEvent,
 } from '@zhushanwen/subagent-core/workflow'
+import type { SubagentLogReport } from '@zhushanwen/extension-protocol'
+import type { WebSocket as WsType } from 'ws'
+import * as sessionApi from '@taiji/core/transport/api/domains/session'
+import { session as mockSessionApi } from '@taiji/core/transport/mock'
 
 import { logger } from '../../../infra/logger.js'
-import { WorkflowNextProjection, type WorkflowNextProjectionIo } from '../run-projection.js'
+import { SessionMessageHandler, type SessionHandlerContext } from '../../../transport/session-message-handler.js'
+import { setLogReportSink, routeLogReport } from '../../session/log-report-router.js'
 import type { WorkflowModelAvailabilitySnapshot } from '../../session/session-model-guards.js'
+import {
+  WorkflowNextControl,
+  WORKFLOW_NEXT_CONTROL_ACTIONS,
+  type WorkflowNextControlAction,
+  type WorkflowNextPromptClient,
+} from '../control.js'
+import { setWorkflowNextServices, routeWorkflowNextReport, WORKFLOW_NEXT_LOG_DOMAIN } from '../event-ingestion.js'
+import { WorkflowNextProjection, type WorkflowNextProjectionIo } from '../run-projection.js'
+import { WorkflowNextQueries } from '../run-queries.js'
 import {
   InMemoryRunLogStore,
   LEGACY_WF2_RUN_ID,
@@ -43,7 +65,7 @@ const SESSION = 'sess-1'
 const tempDirs: string[] = []
 
 function makeTempDataDir(): string {
-  const dir = join(tmpdir(), `taiji-wf-proj-test-${randomUUID()}`)
+  const dir = join(tmpdir(), `taiji-wf-test-${randomUUID()}`)
   mkdirSync(dir, { recursive: true })
   tempDirs.push(dir)
   return dir
@@ -54,6 +76,8 @@ afterEach(() => {
     const dir = tempDirs.pop()
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   }
+  setWorkflowNextServices(null)
+  setLogReportSink(null)
   vi.restoreAllMocks()
 })
 
@@ -699,5 +723,548 @@ describe('WorkflowNextProjection：consumedBytes 字节前缀水位与 listViews
     expect(projection.listViews(SESSION)).toHaveLength(2)
     expect(loads).toBe(1)
     expect(seenSnapshots).toEqual([snapshot, snapshot])
+  })
+})
+
+
+// ── WorkflowNextControl（控制面）────────────────────────────────────────
+
+const REQUEST_ID = '11111111-2222-4333-8444-555555555555'
+
+function writeReceiptAtomic(replyPath: string, payload: unknown): void {
+  mkdirSync(dirname(replyPath), { recursive: true })
+  const tmp = `${replyPath}.tmp`
+  writeFileSync(tmp, JSON.stringify(payload), 'utf8')
+  renameSync(tmp, replyPath)
+}
+
+/** 提取 prompt 命令串末尾 `--__req <id>`（剥离后返回 [命令主体, requestId]）。 */
+function splitReqCommand(text: string): [string, string] {
+  const marker = ' --__req '
+  const idx = text.lastIndexOf(marker)
+  if (idx < 0) throw new Error(`prompt missing --__req suffix: ${text}`)
+  return [text.slice(0, idx), text.slice(idx + marker.length)]
+}
+
+function mockPromptClient(prompt: WorkflowNextPromptClient['prompt']): WorkflowNextPromptClient {
+  return { getCommands: async () => [{ name: 'workflows' }], prompt }
+}
+
+describe('动词映射 + 同步回执读取', () => {
+  it('stop / discard / resume / setModel → 命令串末尾追加 --__req <uuid>，回执 ok:true 后 resolve {ok:true} 并即删文件', async () => {
+    const dataDir = makeTempDataDir()
+    const prompts: string[] = []
+    const bodies: string[] = []
+    const client = mockPromptClient((text) => {
+      prompts.push(text)
+      const [body, reqId] = splitReqCommand(text)
+      bodies.push(body)
+      const replyPath = workflowActionReplyPath(SESSION, reqId, dataDir)
+      writeReceiptAtomic(replyPath, { ok: true, view: { runId: RUN_ID_A } })
+      return Promise.resolve({ disposition: 'handled' })
+    })
+    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
+    await expect(control.action(SESSION, 'discard', RUN_ID_A)).resolves.toEqual({ ok: true })
+    await expect(control.action(SESSION, 'resume', RUN_ID_A)).resolves.toEqual({ ok: true })
+    const m1 = { provider: 'p1', modelId: 'm1' }
+    const m2 = { provider: 'p1', modelId: 'm1', thinkingLevel: 'high' }
+    await expect(control.action(SESSION, 'setModel', RUN_ID_A, m1)).resolves.toEqual({ ok: true })
+    await expect(control.action(SESSION, 'setModel', RUN_ID_A, m2)).resolves.toEqual({ ok: true })
+
+    expect(bodies[0]).toBe(`/workflows stop ${RUN_ID_A}`)
+    expect(bodies[1]).toBe(`/workflows discard ${RUN_ID_A}`)
+    expect(bodies[2]).toBe(`/workflows resume ${RUN_ID_A}`)
+    const modelPrefix = `/workflows model ${RUN_ID_A} --__model `
+    expect(bodies[3]?.startsWith(modelPrefix)).toBe(true)
+    expect(bodies[4]?.startsWith(modelPrefix)).toBe(true)
+    expect(decodeWorkflowModelArg(bodies[3]!.slice(modelPrefix.length))).toEqual(m1)
+    expect(decodeWorkflowModelArg(bodies[4]!.slice(modelPrefix.length))).toEqual(m2)
+    expect(prompts.every((p) => splitReqCommand(p)[1].length > 0)).toBe(true)
+    for (const p of prompts) {
+      expect(existsSync(workflowActionReplyPath(SESSION, splitReqCommand(p)[1], dataDir))).toBe(false)
+    }
+  })
+
+  it('prompt resolve 后读回执（不依赖 prompt 期间预写——resolve 前最后一刻落盘也可读到）', async () => {
+    const dataDir = makeTempDataDir()
+    const client = mockPromptClient((text) => {
+      const [, reqId] = splitReqCommand(text)
+      const replyPath = workflowActionReplyPath(SESSION, reqId, dataDir)
+      writeReceiptAtomic(replyPath, { ok: true })
+      return Promise.resolve('handled')
+    })
+    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
+    expect(existsSync(workflowActionReplyPath(SESSION, REQUEST_ID, dataDir))).toBe(false)
+  })
+
+  it('回执 ok:false → reject Error(message) 且透传原 code，回执文件被清理', async () => {
+    const dataDir = makeTempDataDir()
+    let writtenPath = ''
+    const client = mockPromptClient((text) => {
+      const [, reqId] = splitReqCommand(text)
+      writtenPath = workflowActionReplyPath(SESSION, reqId, dataDir)
+      writeReceiptAtomic(writtenPath, { ok: false, error: { code: 'already_terminal', message: 'run already settled' } })
+      return Promise.resolve('handled')
+    })
+    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
+      message: 'run already settled',
+      code: 'already_terminal',
+    })
+    expect(existsSync(writtenPath)).toBe(false)
+  })
+
+  it('prompt resolve 但不写回执文件 → reject code=workflow_action_reply_missing', async () => {
+    const dataDir = makeTempDataDir()
+    const client = { getCommands: async () => [{ name: 'workflows' }], prompt: vi.fn(() => Promise.resolve('handled')) }
+    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    await expect(control.action(SESSION, 'resume', RUN_ID_A)).rejects.toMatchObject({
+      code: 'workflow_action_reply_missing',
+    })
+    expect(client.prompt).toHaveBeenCalledWith(`/workflows resume ${RUN_ID_A} --__req ${REQUEST_ID}`)
+  })
+
+  it('回执非合法 JSON / 形状非法（含 error:null 畸形）→ reject code=workflow_action_reply_invalid 且文件清理', async () => {
+    const dataDir = makeTempDataDir()
+    const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
+    const cases: Array<'raw' | unknown> = [
+      '{broken-json',
+      { nonsense: true },
+      { ok: 'yes' },
+      null,
+      { ok: false },
+      { ok: false, error: null },
+      { ok: false, error: { code: 123, message: 'bad code type' } },
+    ]
+    for (const payload of cases) {
+      writeReceiptAtomic(replyPath, { placeholder: true }) // 先确保目录在
+      if (payload === '{broken-json') writeFileSync(replyPath, payload, 'utf8')
+      else writeFileSync(replyPath, JSON.stringify(payload), 'utf8')
+      const control = new WorkflowNextControl({
+        getClient: () => mockPromptClient(() => Promise.resolve('ok')),
+        dataDir,
+        createRequestId: () => REQUEST_ID,
+      })
+      await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
+        code: 'workflow_action_reply_invalid',
+      })
+      expect(existsSync(replyPath)).toBe(false)
+    }
+  })
+})
+
+describe('错误面（带码错误、命令注册门控与非活跃硬拒）', () => {
+  it('prompt reject（带 code）→ 原 Error 对象原样抛出（透传 code），尽力清理残留回执与 .tmp', async () => {
+    const dataDir = makeTempDataDir()
+    const origErr = Object.assign(new Error('pi rpc transport broken'), { code: 'EPIPE' })
+    const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
+
+    const control = new WorkflowNextControl({
+      getClient: () => ({
+        getCommands: async () => [{ name: 'workflows' }],
+        prompt: () => {
+          writeReceiptAtomic(replyPath, { ok: false, error: { code: 'late', message: 'late' } })
+          writeFileSync(`${replyPath}.tmp`, 'partial', 'utf8')
+          return Promise.reject(origErr)
+        },
+      }),
+      dataDir,
+      createRequestId: () => REQUEST_ID,
+    })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toBe(origErr)
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({ code: 'EPIPE', message: 'pi rpc transport broken' })
+    expect(existsSync(replyPath)).toBe(false)
+    expect(existsSync(`${replyPath}.tmp`)).toBe(false)
+  })
+
+  it('prompt reject（无 code 裸 Error）→ 包装 workflow_action_prompt_failed 保留原因文本，并清理 replyPath 与 .tmp', async () => {
+    const dataDir = makeTempDataDir()
+    const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
+    const control = new WorkflowNextControl({
+      getClient: () => ({
+        getCommands: async () => [{ name: 'workflows' }],
+        prompt: () => {
+          writeReceiptAtomic(replyPath, { ok: true })
+          writeFileSync(`${replyPath}.tmp`, 'partial', 'utf8')
+          return Promise.reject(new Error('pi stdin EPIPE broken pipe'))
+        },
+      }),
+      dataDir,
+      createRequestId: () => REQUEST_ID,
+    })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
+      code: 'workflow_action_prompt_failed',
+      message: 'pi stdin EPIPE broken pipe',
+    })
+    expect(existsSync(replyPath)).toBe(false)
+    expect(existsSync(`${replyPath}.tmp`)).toBe(false)
+  })
+
+  it('getCommands 不含 workflows → reject workflow_next_command_unavailable 且 prompt 零调用、不建目录', async () => {
+    const dataDir = makeTempDataDir()
+    const prompt = vi.fn(() => Promise.resolve({ disposition: 'handled' }))
+    const control = new WorkflowNextControl({
+      getClient: () => ({ getCommands: async () => [{ name: 'compact' }, { name: 'goal' }], prompt }),
+      dataDir,
+      createRequestId: () => REQUEST_ID,
+    })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
+      code: 'workflow_next_command_unavailable',
+    })
+    expect(prompt).not.toHaveBeenCalled()
+    expect(existsSync(join(dataDir, 'ext-sessions'))).toBe(false)
+  })
+
+  it('getCommands 自身 reject → 包装 workflow_next_command_unavailable 且保留原因文本，prompt 零调用', async () => {
+    const dataDir = makeTempDataDir()
+    const prompt = vi.fn(() => Promise.resolve({ disposition: 'handled' }))
+    const control = new WorkflowNextControl({
+      getClient: () => ({ getCommands: () => Promise.reject(new Error('rpc get_commands timed out')), prompt }),
+      dataDir,
+      createRequestId: () => REQUEST_ID,
+    })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
+      code: 'workflow_next_command_unavailable',
+    })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toThrow(/rpc get_commands timed out/)
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('prompt resolve { disposition: started }（未按 slash 命令同步处理）→ reject workflow_next_command_unavailable 并清理回执', async () => {
+    const dataDir = makeTempDataDir()
+    const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
+    const control = new WorkflowNextControl({
+      getClient: () => ({
+        getCommands: async () => [{ name: 'workflows' }],
+        prompt: () => {
+          writeReceiptAtomic(replyPath, { ok: true })
+          return Promise.resolve({ disposition: 'started' })
+        },
+      }),
+      dataDir,
+      createRequestId: () => REQUEST_ID,
+    })
+    await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
+      code: 'workflow_next_command_unavailable',
+    })
+    expect(existsSync(replyPath)).toBe(false)
+  })
+
+  it('非法 runId 提前拒发：code=invalid_params 且不触 client', async () => {
+    const dataDir = makeTempDataDir()
+    const prompt = vi.fn(() => Promise.resolve('ok'))
+    const control = new WorkflowNextControl({ getClient: () => mockPromptClient(prompt), dataDir })
+    await expect(control.action(SESSION, 'stop', '../escape')).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(control.action(SESSION, 'stop', '../escape')).rejects.toThrow(/wf-<uuid v4>/)
+    await expect(control.action(SESSION, 'stop', 'wf-not-a-uuid')).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(prompt).not.toHaveBeenCalled()
+  })
+
+  it('会话不活跃（getClient undefined 或 client.exited=true）：code=session_not_active，不发 prompt 不建目录', async () => {
+    const dataDir = makeTempDataDir()
+    const prompt = vi.fn(() => Promise.resolve('ok'))
+    const control1 = new WorkflowNextControl({ getClient: () => undefined, dataDir })
+    await expect(control1.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({ code: 'session_not_active' })
+    await expect(control1.action(SESSION, 'stop', RUN_ID_A)).rejects.toThrow(`Session ${SESSION} not active`)
+    const control2 = new WorkflowNextControl({ getClient: () => ({ getCommands: async () => [{ name: 'workflows' }], prompt, exited: true }), dataDir })
+    await expect(control2.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({ code: 'session_not_active' })
+    expect(prompt).not.toHaveBeenCalled()
+    expect(existsSync(join(dataDir, 'ext-sessions'))).toBe(false)
+  })
+
+  it('setModel 缺 model 或 model 含空白/空 provider：code=invalid_params，先于 getClient / prompt fail-fast', async () => {
+    const dataDir = makeTempDataDir()
+    const getClient = vi.fn(() => mockPromptClient(() => Promise.resolve('ok')))
+    const control = new WorkflowNextControl({ getClient, dataDir })
+    await expect(control.action(SESSION, 'setModel', RUN_ID_A)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(control.action(SESSION, 'setModel', RUN_ID_A)).rejects.toThrow(/model is required/)
+    await expect(control.action(SESSION, 'setModel', RUN_ID_A, { provider: 'p 1', modelId: 'm1' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(control.action(SESSION, 'setModel', RUN_ID_A, { provider: '', modelId: 'm1' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(control.action(SESSION, 'bogus' as WorkflowNextControlAction, RUN_ID_A)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(getClient).not.toHaveBeenCalled()
+    expect(existsSync(join(dataDir, 'ext-sessions'))).toBe(false)
+  })
+})
+
+describe('词表', () => {
+  it('next 控制动词闭集 = stop / discard / resume / setModel', () => {
+    expect(WORKFLOW_NEXT_CONTROL_ACTIONS).toEqual(['stop', 'discard', 'resume', 'setModel'])
+  })
+})
+
+
+// ── routeWorkflowNextReport（事件摄入）──────────────────────────────────
+
+interface Harness { // oe-exempt:20261222:test:测试夹具接口（单文件局部 mock 形状契约）
+  applied: Array<{ sessionId: string; runId: string; seq: number }>
+  published: ServerMessage[]
+  projection: WorkflowNextProjection
+}
+
+function assemble(store: InMemoryRunLogStore): Harness {
+  const harness: Harness = { applied: [], published: [], projection: new WorkflowNextProjection({ io: store }) }
+  const originalApply = harness.projection.applyEvent.bind(harness.projection)
+  harness.projection.applyEvent = (sessionId: string, runId: string, event) => {
+    harness.applied.push({ sessionId, runId, seq: event.seq })
+    return originalApply(sessionId, runId, event)
+  }
+  setWorkflowNextServices({
+    projection: harness.projection,
+    queries: new WorkflowNextQueries({ projection: harness.projection }),
+    control: new WorkflowNextControl({ getClient: () => ({ getCommands: async () => [{ name: 'workflows' }], prompt: () => Promise.resolve('ok') }) }),
+    publish: (_sessionId: string, message: ServerMessage) => harness.published.push(message),
+  })
+  return harness
+}
+
+
+function report(domain: string, fileKey: string, events: unknown): Record<string, unknown> {
+  return { domain, fileKey, events, sessionId: SESSION, emittedAt: 1234 }
+}
+
+function asSubagentReport(r: Record<string, unknown>): SubagentLogReport {
+  return r as unknown as SubagentLogReport
+}
+
+describe('domain 所有权判定与 ACK 语义', () => {
+  it('非 workflow-next 域（旧 run / record 域）routeWorkflowNextReport 返回 false——router 照旧下沉 sink', () => {
+    const sinkApply = vi.fn(() => true)
+    setLogReportSink({ applyLogReport: sinkApply })
+    expect(routeWorkflowNextReport(SESSION, report('run', RUN_ID_A, []))).toBe(false)
+    expect(routeWorkflowNextReport(SESSION, report('record', 'sa-1', []))).toBe(false)
+    expect(routeWorkflowNextReport(SESSION, undefined)).toBe(false)
+    expect(routeWorkflowNextReport(SESSION, 'not-an-object')).toBe(false)
+
+    const runReport = report('run', RUN_ID_A, [])
+    expect(routeLogReport(SESSION, asSubagentReport(runReport))).toBe(true)
+    expect(sinkApply).toHaveBeenCalledTimes(1)
+  })
+
+  it('workflow-next 域全部事件应用成功返回 true（回 ACK），帧与增量发布一一对应', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    const harness = assemble(store)
+    const sinkApply = vi.fn(() => true)
+    setLogReportSink({ applyLogReport: sinkApply })
+    const events = standardLog(RUN_ID_A, SESSION)
+    expect(routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, events))).toBe(true)
+    expect(harness.applied.map((a) => a.seq)).toEqual(events.map((e) => e.seq))
+    expect(harness.published).toHaveLength(events.length)
+    // 路由层同样返回 true 且绝不落旧域 sink
+    expect(routeLogReport(SESSION, asSubagentReport(report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, events)))).toBe(true)
+    expect(sinkApply).not.toHaveBeenCalled()
+  })
+
+  it('workflow-next 域但本域丢弃（坏 runId / services 缺失 / events 非数组）返回 false 且不落入旧域 sink', () => {
+    const sinkApply = vi.fn(() => true)
+    setLogReportSink({ applyLogReport: sinkApply })
+    vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    setWorkflowNextServices(null)
+    expect(routeLogReport(SESSION, asSubagentReport(report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, [])))).toBe(false)
+
+    const store = new InMemoryRunLogStore()
+    const harness = assemble(store)
+    expect(routeLogReport(SESSION, asSubagentReport(report(WORKFLOW_NEXT_LOG_DOMAIN, LEGACY_WF2_RUN_ID, [runCreated(1, LEGACY_WF2_RUN_ID, SESSION)])))).toBe(false)
+    expect(routeLogReport(SESSION, asSubagentReport(report(WORKFLOW_NEXT_LOG_DOMAIN, '../escape', [])))).toBe(false)
+    expect(routeLogReport(SESSION, asSubagentReport(report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, 'not-array')))).toBe(false)
+
+    expect(harness.applied).toEqual([])
+    expect(harness.published).toEqual([])
+    expect(sinkApply).not.toHaveBeenCalled()
+  })
+})
+
+describe('逐事件消费与增量帧发布', () => {
+  it('每事件：投影 applyEvent + 轻量 bus 帧 { sessionId, runId, seq }（type=workflowNext:event，不带完整 event 体）', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    const harness = assemble(store)
+    const events = standardLog(RUN_ID_A, SESSION).map((e) =>
+      e.type === 'run.created' ? { ...e, spec: { ...e.spec, scriptSource: 'x'.repeat(200_000) } } : e,
+    )
+    expect(routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, events))).toBe(true)
+
+    expect(harness.published.map((m) => m.type)).toEqual(events.map(() => 'workflowNext:event'))
+    for (const [i, published] of harness.published.entries()) {
+      expect(published.payload).toEqual({ sessionId: SESSION, runId: RUN_ID_A, seq: events[i]!.seq })
+      expect('event' in published.payload).toBe(false)
+    }
+    expect(JSON.stringify(harness.published).length).toBeLessThan(10_000)
+    expect(harness.applied[0]).toEqual({ sessionId: SESSION, runId: RUN_ID_A, seq: events[0]!.seq })
+  })
+
+  it('重复帧（seq ≤ 已知）属已覆盖幂等 → 返回 true 照发增量（消费端幂等），投影状态不变', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    const harness = assemble(store)
+    const events = standardLog(RUN_ID_A, SESSION)
+    routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, events))
+    const publishedAfterFirstPass = harness.published.length
+    expect(routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, events))).toBe(true)
+    expect(harness.published.length - publishedAfterFirstPass).toBe(events.length)
+    expect(harness.projection.listViews(SESSION)[0]?.seq).toBe(4)
+  })
+
+  it('空 events 数组（格式合法、runId 合法、已装配）：无待应用事件 → 返回 true', () => {
+    const harness = assemble(new InMemoryRunLogStore())
+    expect(routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, []))).toBe(true)
+    expect(harness.published).toEqual([])
+  })
+
+  it('部分事件信封畸形：畸形事件不应用不发布、整体返回 false（不回成功 ACK）；合法事件仍照常应用', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    const harness = assemble(store)
+    vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const good = stepStarted(2, 0, 1010)
+    expect(routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, [
+      { type: 'unknown.type', seq: 1, ts: 1 }, // 词表外 type
+      { type: 'step.started', seq: 0, ts: 1 }, // seq 非正
+      { type: 'step.started', seq: 'x', ts: 1 }, // seq 非数值
+      good,
+    ]))).toBe(false)
+    expect(harness.applied).toHaveLength(1)
+    expect(harness.published).toHaveLength(1)
+  })
+
+  it('投影未覆盖（seq 缺口冷读后磁盘仍滞后）：applyEvent 返回 false → 帧返回 false 且不发布该帧增量', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION).slice(0, 1)) // 磁盘仅 seq 1
+    const harness = assemble(store)
+    vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    // 推 seq=3（缺口 > 1+1，冷读磁盘仍 seq=1 未覆盖 seq=3）→ 未应用，不 ACK 不发增量帧
+    expect(routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, [stepStarted(3, 0, 1020)]))).toBe(false)
+    expect(harness.published).toEqual([])
+  })
+})
+
+
+// ── WorkflowNextQueries（查询面）────────────────────────────────────────
+
+function makeQueries(store: InMemoryRunLogStore): WorkflowNextQueries {
+  const projection = new WorkflowNextProjection({ io: store })
+  return new WorkflowNextQueries({ projection })
+}
+
+describe('session.workflowNextList：投影透传', () => {
+  it('冷会话首拉自动冷读；多 run 按 createdAt 稳定序；恒带 sessionId', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_B, [...standardLog(RUN_ID_B, SESSION).slice(0, 2)])
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    const reply = makeQueries(store).list(SESSION)
+    expect(reply.sessionId).toBe(SESSION)
+    expect(reply.runs.map((r) => r.runId)).toEqual([RUN_ID_A, RUN_ID_B]) // 同 ts → runId 稳定 tie-break
+    expect(reply.runs[0]?.status).toBe('completed')
+    expect(reply.runs[1]?.status).toBe('running')
+  })
+
+  it('恒成功单臂：单 run 损坏由投影跳过/保留旧态，list 本身不抛', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    const projection = new WorkflowNextProjection({
+      io: {
+        listRunIds: () => [RUN_ID_A, RUN_ID_B],
+        readEvents: (sid, runId) => {
+          if (runId === RUN_ID_B) throw new Error('corrupt run log')
+          return store.readEvents(sid, runId)
+        },
+      },
+    })
+    const queries = new WorkflowNextQueries({ projection })
+    const reply = queries.list(SESSION)
+    expect(reply.runs.map((r) => r.runId)).toEqual([RUN_ID_A])
+  })
+})
+
+describe('session.workflowNextList handler：sessionId 前置校验', () => {
+  afterEach(() => {
+    setWorkflowNextServices(null)
+    vi.restoreAllMocks()
+  })
+
+  it('非法 sessionId（路径穿越/含分隔符冒号空格/空串/非字符串）→ invalid_params error envelope，不调 queries.list、不建投影分区', async () => {
+    const store = new InMemoryRunLogStore()
+    store.seed('../escape', RUN_ID_A, standardLog(RUN_ID_A, '../escape')) // 即便磁盘路径存在也不读
+    const projection = new WorkflowNextProjection({ io: store })
+    const queries = new WorkflowNextQueries({ projection })
+    const listSpy = vi.spyOn(queries, 'list')
+    setWorkflowNextServices({
+      projection,
+      queries,
+      control: new WorkflowNextControl({ getClient: () => undefined }),
+      publish: () => {},
+    })
+
+    const sendError = vi.fn()
+    const reply = vi.fn()
+    const ctx = { sendError, reply } as unknown as SessionHandlerContext
+    const handler = new SessionMessageHandler(ctx)
+    const invalidIds: unknown[] = ['../escape', 'a/b', 'btw:abc', 'bad id', '', 'trail.', 42, null]
+    for (const [i, badId] of invalidIds.entries()) {
+      await handler.handleSessionMessage(
+        { type: 'session.workflowNextList', id: `req-${i}`, payload: { sessionId: badId } } as unknown as ClientMessage,
+        {} as WsType,
+      )
+    }
+
+    expect(sendError).toHaveBeenCalledTimes(invalidIds.length)
+    for (const call of sendError.mock.calls) {
+      expect(call[1]).toBe('invalid_params')
+    }
+    expect(reply).not.toHaveBeenCalled()
+    expect(listSpy).not.toHaveBeenCalled()
+    expect((projection as unknown as { sessions: Map<string, unknown> }).sessions.size).toBe(0)
+  })
+
+  it('合法 sessionId 正常透传 queries.list 并回 session.workflowNextList', async () => {
+    const sid = 'sess-valid-list'
+    const store = new InMemoryRunLogStore()
+    store.seed(sid, RUN_ID_A, standardLog(RUN_ID_A, sid))
+    const projection = new WorkflowNextProjection({ io: store })
+    const queries = new WorkflowNextQueries({ projection })
+    setWorkflowNextServices({
+      projection,
+      queries,
+      control: new WorkflowNextControl({ getClient: () => undefined }),
+      publish: () => {},
+    })
+    const reply = vi.fn()
+    const sendError = vi.fn()
+    const handler = new SessionMessageHandler({ sendError, reply } as unknown as SessionHandlerContext)
+
+    await handler.handleSessionMessage(
+      { type: 'session.workflowNextList', id: 'req-ok', payload: { sessionId: sid } } as unknown as ClientMessage,
+      {} as WsType,
+    )
+    expect(sendError).not.toHaveBeenCalled()
+    expect(reply).toHaveBeenCalledTimes(1)
+    expect(reply.mock.calls[0]?.[2]).toBe('session.workflowNextList')
+  })
+})
+
+describe('共享协议面对齐（protocol / core api / core mock 三方一致）', () => {
+  it('CLIENT_MESSAGE_TYPES 只登记 workflowNextList（已删的 workflowNextEvents 不在内）', () => {
+    expect(CLIENT_MESSAGE_TYPES).toContain('session.workflowNextList')
+    expect(CLIENT_MESSAGE_TYPES).not.toContain('session.workflowNextEvents')
+  })
+
+  it('core api 域与 mock 暴露 workflowNextList / workflowAction，不再暴露 workflowNextEvents', () => {
+    expect(typeof sessionApi.workflowNextList).toBe('function')
+    expect(typeof mockSessionApi.workflowNextList).toBe('function')
+    expect(typeof mockSessionApi.workflowAction).toBe('function')
+    expect('workflowNextEvents' in sessionApi).toBe(false)
+    expect('workflowNextEvents' in mockSessionApi).toBe(false)
+  })
+
+  it('mock 契约：空列表（mock 无投影基建，不伪造 fixture）', async () => {
+    await expect(mockSessionApi.workflowNextList(SESSION)).resolves.toEqual({ sessionId: SESSION, runs: [] })
+  })
+
+  it('mock workflowAction 接受扩展动词（stop / discard / setModel + model）', async () => {
+    await expect(mockSessionApi.workflowAction(SESSION, 'stop', RUN_ID_A)).resolves.toBeUndefined()
+    await expect(mockSessionApi.workflowAction(SESSION, 'setModel', RUN_ID_A, { provider: 'p1', modelId: 'm1' })).resolves.toBeUndefined()
   })
 })

@@ -179,7 +179,7 @@ for (const f of [
 ]) {
   expectFile(`workflow-next pane 测试族 ${f}`, `packages/renderer/src/components/panel/workflow-next/__tests__/${f}`)
 }
-expectFile('workflow-next store 单测', 'packages/renderer/src/stores/workflow-next.test.ts')
+expectFile('workflow-next store / set-model popover 单测（默认档）', 'packages/renderer/src/__tests__/stores/stores-pure-bundle.test.ts')
 expectFile('workflow-viz overlay bundle 测试（壳/新域 pane 回归）', 'packages/renderer/src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-bundle.test.ts')
 expectFile('canvas store 单测', 'packages/renderer/src/stores/canvas.test.ts')
 expectFile('scheduler 插件写路径单测', 'resources/plugins/scheduler-manager/__tests__/index.test.ts')
