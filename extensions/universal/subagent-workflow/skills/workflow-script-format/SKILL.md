@@ -1,9 +1,11 @@
 ---
 name: workflow-script-format
 description: >-
-  Reference for writing workflow JS scripts. Auto-loaded when using workflow-generate
-  or writing/editing workflow scripts for Pi. Covers sandbox globals, agent/effect
-  step envelopes, replay determinism, and workflow_run / workflow_control usage.
+  Reference for writing workflow JS scripts. Auto-loaded when writing or editing
+  workflow scripts for Pi, or when using the workflow_run / workflow_control tools.
+  Covers sandbox globals, agent/effect step envelopes, replay determinism, and
+  workflow_run / workflow_control usage. Not for general coding, subagent dispatch
+  configuration, or invoking an already-written workflow.
 ---
 
 # Workflow Script Format
