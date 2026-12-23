@@ -21,7 +21,7 @@
 
 | 层 | 载体（均在 `src/workflow/__tests__/` 下，除另注明外） | 验证范围 | 真实性 |
 |----|------|---------|--------|
-| **领域与应用纯函数（默认组）** | `apply.test.ts` · `derive.test.ts` · `machine.test.ts` · `replay-order.test.ts` · `ids.test.ts` · `input-hash.test.ts` · `model-resolve.test.ts` · `ops.test.ts` · `resumability.test.ts` · `effect-registry.test.ts` | 事件折叠与回放不变量、状态机合法转移与表外拒绝（`IllegalTransitionError` / `RunInvariantError`）、ops 派生、续跑资格、模型解析、inputHash 确定性、effect 注册表 | 零 IO——事件、spec 与输入在测试内构造 |
+| **领域与应用纯函数（默认组）** | `apply.test.ts` · `derive.test.ts` · `machine.test.ts` · `replay-order.test.ts` · `ids.test.ts`（含 inputHash 确定性锚）· `model-resolve.test.ts` · `ops.test.ts` · `resumability.test.ts` · `effect-registry.test.ts` | 事件折叠与回放不变量、状态机合法转移与表外拒绝（`IllegalTransitionError` / `RunInvariantError`）、ops 派生、续跑资格、模型解析、inputHash 确定性、effect 注册表 | 零 IO——事件、spec 与输入在测试内构造 |
 | **沙箱静态检查（默认组）** | `static-check.test.ts` · `builtin-script-static.test.ts` | `checkScriptStatic` 规则正反例（结构化 `ruleId` / `line` / `message`）；仓内内置 workflow 脚本资产逐份过静态门禁 | 仅读仓内脚本源码文本，零写盘 |
 | **Worker 沙箱（默认组，真线程）** | `worker-host.test.ts` · `worker-script-builder.test.ts`（fixture：`fixtures/sequences/*.js`） | `WorkflowWorkerHost` 生命周期与协议；`buildWorkerScript` 产物在真实 worker 线程执行：`$ARGS`/`$CTX` 深冻结、只读 `fs`/`os`/`path` facade 白名单与写成员拒绝、`require`/`process` 隔离、返回不可克隆与长 message 原样回传 | 真 Worker 线程，零 LLM |
 | **持久化 / 锁 / spill / owner 判活（集成池）** | `run-log-store.test.ts` · `run-repository.test.ts` · `spill.test.ts` · `run-lock.test.ts` · `ownership.test.ts` | run log 写入/严格读/损坏读拒绝与 `mutateRun` 写事务、spill 阈值与外置读写、文件锁互斥与异常释放（`lock_held` 不夺锁）、owner 三态活性判定（`ownership.test.ts` 因调用 file-lock `readPidStartTimeSec` 探针被登记入集成池） | `mkdtempSync` 自建自删真目录 + 文件锁 / 探针；`describe.skipIf(!INTEGRATION_TESTS_ENABLED)` |

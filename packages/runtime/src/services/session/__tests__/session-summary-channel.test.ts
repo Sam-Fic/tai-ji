@@ -1,3 +1,26 @@
+import { tmpdir } from 'node:os'
+import { describe, expect, it, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { buildSessionSummary } from '../session-summary.js'
+import { SessionScanner } from '../session-scanner.js'
+import { writeColdSessionStopped } from '../cold-session-terminal.js'
+import { writeSpawnMarkersFile } from '../../../infra/pi/spawn-markers.js'
+import { reapOrphanPiProcesses } from '../../reap-orphan-pi.js'
+import { PiConfigStore } from '../../../infra/pi/pi-config-store.js'
+import { PiSessionStore } from '../../../infra/pi/session-store.js'
+import { SessionService } from '../session-service.js'
+import type { SessionSummary, SessionGroup } from '@taiji/shared'
+import type { IExtensionService } from '../../../interfaces.js'
+import type { IProcessManager } from '../../../services/ports/pi-engine.js'
+import type { WorkspaceService } from '../../workspace/workspace-service.js'
+import type { IManagedSessionView, ScannedSession } from '../types.js'
+import type { IGitInfoReader } from '../../ports/git-info.js'
+import type { IScannerSessionOps } from '../session-internal.js'
+import type { ISessionStore } from '../../ports/session.js'
+import { mkdirSync, rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { parseCommandArgs, substituteArgs, expandPromptTemplateIfNeeded } from '../prompt-template.js'
+import { createOutboxStore } from '../outbox-store.js'
+import { createEmptyOutboxState } from '@zhushanwen/session-delivery'
 /**
  * E 程序 Phase 1 摘要通道补充单测（mock 型，无真进程真 IO）：
  * - M2 dead 投影：scanner 磁盘路径（isSessionExited 簿记）与注册表路径（buildSessionSummary
@@ -13,25 +36,6 @@
  *   findScannedSummary 薄转发直测（E 程序 M2/F12/G4 读侧补线；构造期零 IO，scanner 经
  *   spy/stub 替换，不触真实 session 文件与 pi 进程）。
  */
-import { tmpdir } from 'node:os'
-import { describe, expect, it, vi } from 'vitest'
-import { buildSessionSummary } from '../session-summary.js'
-import { SessionScanner } from '../session-scanner.js'
-import { writeColdSessionStopped } from '../cold-session-terminal.js'
-import { writeSpawnMarkersFile } from '../../../infra/pi/spawn-markers.js'
-import { reapOrphanPiProcesses } from '../../reap-orphan-pi.js'
-import { PiConfigStore } from '../../../infra/pi/pi-config-store.js'
-import { PiSessionStore } from '../../../infra/pi/session-store.js'
-import { SessionService } from '../session-service.js'
-import type { SessionSummary, SessionGroup } from '@taiji/shared'
-import type { IExtensionService } from '../../../interfaces.js'
-import type { IProcessManager } from '../../../services/ports/pi-engine.js'
-import type { WorkspaceService } from '../../workspace/workspace-service.js'
-import type { IManagedSessionView } from '../types.js'
-import type { IGitInfoReader } from '../../ports/git-info.js'
-import type { IScannerSessionOps } from '../session-internal.js'
-import type { ISessionStore } from '../../ports/session.js'
-import type { ScannedSession } from '../types.js'
 
 // ── fixtures ────────────────────────────────────────────────────────
 
@@ -334,4 +338,188 @@ describe('SessionService 投影读口（setPendingUiCountSource / listAllSidebar
     expect(summaryOf).toHaveBeenCalledWith('cold')
     expect(summaryOf).toHaveBeenCalledWith('no-such')
   })
+})
+
+// ===== 并入自 prompt-template.test.ts（机械合并：test-growth 文件数棘轮）=====
+describe("merged:prompt-template.test.ts", () => {
+/**
+ * 提示模板镜像 golden 探针（prune G3-P5：承诺的防漂移行为防线）。
+ *
+ * 镜像依据：期望值逐条从 pi 实装推导（@earendil-works/pi-coding-agent 1.8.0
+ * dist/core/prompt-templates.js 的 expandPromptTemplate 实际运行输出，2026-12-21 采样），
+ * 锁 parseCommandArgs / substituteArgs / 无占位符不吞 args 三个关键行为。pi 版本 bump
+ * 时若 substitution 语义漂移，本文件期望值须对照新版实装重新采样后更新（漂移不可静默）。
+ *
+ * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/prompt-template.test.ts
+ */
+
+describe('parseCommandArgs（bash 风格引号，pi 1.8.0 实装采样）', () => {
+  it('空串 → 无参数', () => {
+    expect(parseCommandArgs('')).toEqual([])
+    expect(parseCommandArgs('   ')).toEqual([])
+  })
+
+  it('带引号参数保持整 token（pi 采样：/greet "a b" c → ["a b", "c"]）', () => {
+    expect(parseCommandArgs('"a b" c')).toEqual(['a b', 'c'])
+  })
+})
+
+describe('substituteArgs（pi 1.8.0 实装采样）', () => {
+  it('空参：位置占位空替换、缺省值兜底（pi 采样："Hello $1 and ${1:-fallback}" + [] → "Hello  and fallback"）', () => {
+    expect(substituteArgs('Hello $1 and ${1:-fallback}', [])).toBe('Hello  and fallback')
+  })
+
+  it('有参：位置替换与缺省值命中（pi 采样：同模板 + ["world"] → "Hello world and world"）', () => {
+    expect(substituteArgs('Hello $1 and ${1:-fallback}', ['world'])).toBe('Hello world and world')
+  })
+
+  it('$ARGUMENTS/$@ 全参（pi 采样："[$ARGUMENTS] [${@:-none}]" + ["x","y"] → "[x y] [x y]"）', () => {
+    expect(substituteArgs('[$ARGUMENTS] [${@:-none}]', ['x', 'y'])).toBe('[x y] [x y]')
+  })
+
+  it('参数含占位字面不递归替换（pi 语义：replacement 不二次展开）', () => {
+    expect(substituteArgs('$1', ['$1'])).toBe('$1')
+  })
+})
+
+describe('expandPromptTemplateIfNeeded golden（pi expandPromptTemplate 1.8.0 实装采样）', () => {
+  let dir: string
+
+  beforeAll(() => {
+    dir = join(tmpdir(), `prompt-template-golden-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'no-placeholder.md'), 'no placeholders here')
+    writeFileSync(join(dir, 'greet.md'), 'Hello $1 and ${1:-fallback}')
+  })
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  it('无占位符模板不吞 args（展开输出保留模板原文，args 不并入也不报错）', () => {
+    const expanded = expandPromptTemplateIfNeeded('/golden-static aa bb', [
+      { name: 'golden-static', source: 'prompt', sourceInfo: { path: join(dir, 'no-placeholder.md') } },
+    ])
+    expect(expanded).toBe('no placeholders here')
+  })
+
+  it('空参展开：占位空替换 + 缺省兜底（对齐 pi "Hello  and fallback"）', () => {
+    const expanded = expandPromptTemplateIfNeeded('/golden-greet', [
+      { name: 'golden-greet', source: 'prompt', sourceInfo: { path: join(dir, 'greet.md') } },
+    ])
+    expect(expanded).toBe('Hello  and fallback')
+  })
+
+  it('有参展开：位置替换（对齐 pi "Hello world and world"）', () => {
+    const expanded = expandPromptTemplateIfNeeded('/golden-greet world', [
+      { name: 'golden-greet', source: 'prompt', sourceInfo: { path: join(dir, 'greet.md') } },
+    ])
+    expect(expanded).toBe('Hello world and world')
+  })
+
+  it('非 prompt source 命令不展开（窄镜像边界：模板清单仅 source:prompt 参与）', () => {
+    const expanded = expandPromptTemplateIfNeeded('/golden-greet world', [
+      { name: 'golden-greet', source: 'extension', sourceInfo: { path: join(dir, 'greet.md') } },
+    ])
+    expect(expanded).toBe('/golden-greet world')
+  })
+})
+})
+
+// ===== 并入自 outbox-store.test.ts（机械合并：test-growth 文件数棘轮）=====
+describe("merged:outbox-store.test.ts", () => {
+/**
+ * outbox 存储读路径健壮性单测（prune G2-P3 + G2-P6）：
+ * - [C05-3] 非常规文件（目录置换形态）不 open：lstat 前置门 → 隔离留底 + 空态（readFileSync
+ *   开 FIFO 会永久挂起，目录形态同属非常规——本测试用目录置换，免 FIFO 挂起风险）
+ * - 形状门加深：pending 元素 / lastDelivered 逐元素校验，畸形整体隔离 + 空态不抛
+ * - 合法状态往返：load ↔ save 幂等
+ *
+ * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/outbox-store.test.ts
+ */
+
+const MESSAGE_ID = '123e4567-e89b-42d3-a456-426614174000'
+
+function freshDir(): string {
+  return join(tmpdir(), `outbox-store-test-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+}
+
+function validState(): string {
+  return JSON.stringify({
+    pending: [
+      {
+        messageId: MESSAGE_ID,
+        content: '正文',
+        intent: 'steer',
+        createdAt: 1,
+        attempted: false,
+      },
+    ],
+    lastDelivered: null,
+  })
+}
+
+describe('outbox-store 读路径健壮性', () => {
+  let dataDir: string
+
+  beforeEach(() => {
+    dataDir = join(freshDir(), 'sessions')
+    mkdirSync(dataDir, { recursive: true })
+  })
+
+  afterEach(() => {
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  })
+
+  const storeOf = (): ReturnType<typeof createOutboxStore> => createOutboxStore({ dataDir })
+  // 与 store 同公式：getSessionStoreDir(dataDir) = <dataDir>/ext-sessions/<sid>/outbox.json
+  const fileOf = (): string => join(dataDir, 'ext-sessions', 'sid-1', 'outbox.json')
+  const seed = (content: string): void => {
+    mkdirSync(join(dataDir, 'ext-sessions', 'sid-1'), { recursive: true })
+    writeFileSync(fileOf(), content)
+  }
+
+  it('合法状态往返：save → load 原样回读', () => {
+    const store = storeOf()
+    store.save('sid-1', JSON.parse(validState()))
+    const loaded = store.load('sid-1')
+    expect(loaded.pending).toHaveLength(1)
+    expect(loaded.pending[0]!.messageId).toBe(MESSAGE_ID)
+    expect(loaded.lastDelivered).toBeNull()
+  })
+
+  it('pending 含 null 元素 → 整体隔离 + 空态（形状门逐元素，不抛不穿透）', () => {
+    seed('{"pending":[null],"lastDelivered":null}')
+    const loaded = storeOf().load('sid-1')
+    expect(loaded).toEqual(createEmptyOutboxState())
+    expect(existsSync(fileOf())).toBe(false)
+    expect(readdirSync(join(dataDir, 'ext-sessions', 'sid-1')).some((n) => n.startsWith('outbox.json.corrupt-'))).toBe(true)
+  })
+
+  it('pending 元素缺字段（messageId 非 uuid / attempted 缺失）→ 隔离 + 空态', () => {
+    seed('{"pending":[{"messageId":"not-a-uuid","content":"x","intent":"steer","createdAt":1}],"lastDelivered":null}')
+    expect(storeOf().load('sid-1')).toEqual(createEmptyOutboxState())
+    expect(existsSync(fileOf())).toBe(false)
+  })
+
+  it('lastDelivered 畸形（数组形态）→ 隔离 + 空态', () => {
+    seed('{"pending":[],"lastDelivered":[]}') 
+    expect(storeOf().load('sid-1')).toEqual(createEmptyOutboxState())
+    expect(existsSync(fileOf())).toBe(false)
+  })
+
+  it('路径被目录置换（非常规文件形态）→ lstat 前置门：不 readFileSync，隔离 + 空态', () => {
+    mkdirSync(join(dataDir, 'ext-sessions', 'sid-1'), { recursive: true })
+    mkdirSync(fileOf())
+    const loaded = storeOf().load('sid-1')
+    expect(loaded).toEqual(createEmptyOutboxState())
+    expect(existsSync(fileOf())).toBe(false)
+    expect(readdirSync(join(dataDir, 'ext-sessions', 'sid-1')).some((n) => n.startsWith('outbox.json.corrupt-'))).toBe(true)
+  })
+
+  it('文件缺失 → 空态不抛、不隔离', () => {
+    expect(storeOf().load('sid-1')).toEqual(createEmptyOutboxState())
+    expect(existsSync(fileOf())).toBe(false)
+  })
+})
 })

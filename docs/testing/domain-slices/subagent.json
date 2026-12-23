@@ -104,9 +104,6 @@
     "packages/runtime/src/__tests__/model-tiers-store-behavior.test.ts",
     "packages/renderer/src/stores/workflow-next.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/control.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/event-ingestion.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/run-projection.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/run-queries.test.ts",
     "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts",
     "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-set-model-popover.test.ts"
   ],

@@ -238,10 +238,7 @@
     "packages/shared/src/__tests__/session-types.test.ts",
     "packages/shared/src/__tests__/session.test.ts",
     "packages/ui/src/__tests__/diff-fallback-hunk-lines.test.ts",
-    "packages/ui/src/__tests__/turn-trace-prefix-reuse.test.ts",
-    "packages/ui/src/features/chat/**",
-    "packages/runtime/src/services/session/__tests__/outbox-store.test.ts",
-    "packages/runtime/src/services/session/__tests__/prompt-template.test.ts"
+    "packages/ui/src/features/chat/**"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [

@@ -7775,7 +7775,6 @@
         "packages/runtime/test/artifact-ownership.test.ts",
         "packages/runtime/test/artifact-http.test.ts",
         "packages/runtime/test/artifact-ownership-fs.test.ts",
-        "packages/runtime/test/artifact-message-handler.test.ts",
         "packages/runtime/test/server-artifact-wiring.test.ts"
       ],
       "layer": "L1",
@@ -7798,16 +7797,12 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/artifact-message-handler.test.ts"
-        },
-        {
-          "kind": "spec",
           "ref": "packages/runtime/test/server-artifact-wiring.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/artifact-ticket.test.ts test/artifact-ownership.test.ts test/artifact-http.test.ts test/artifact-ownership-fs.test.ts test/artifact-message-handler.test.ts test/server-artifact-wiring.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/artifact-ticket.test.ts test/artifact-ownership.test.ts test/artifact-http.test.ts test/artifact-ownership-fs.test.ts test/server-artifact-wiring.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 EP1–EP5 五段由验收探针（运行目录 run/probes/ep-endpoint.mjs + 五薄壳）承接，仓内仓外双层"
