@@ -1,7 +1,13 @@
 // tool-registration.test.ts —— pi-artifact 四工具注册面 + 宿主门 + 契约形状门（C-ext-05 SDK 契约测试）。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ARTIFACT_MARKER } from '@zhushanwen/extension-protocol'
+import {
+  ARTIFACT_FORMATS,
+  ARTIFACT_KINDS,
+  ARTIFACT_MARKER,
+  ARTIFACT_TARGETS,
+  PROVIDER_IDS,
+} from '@zhushanwen/extension-protocol'
 import artifactExtension from '../../index.js'
 
 interface RegisteredTool { // oe-exempt:20261223:test:测试夹具接口（单文件局部 mock 形状契约）
@@ -10,6 +16,7 @@ interface RegisteredTool { // oe-exempt:20261223:test:测试夹具接口（单�
   exposure?: string
   promptSnippet?: string
   description?: string
+  promptGuidelines?: string[]
   parameters: unknown
   execute: (
     id: string,
@@ -84,6 +91,30 @@ describe('pi-artifact 工具注册面', () => {
       expect(schema.type, `${tool.name} parameters must be an object schema`).toBe('object')
       expect(schema.properties, `${tool.name} parameters must expose properties`).toBeTypeOf('object')
       expect(tool.promptSnippet, `${tool.name} must carry a promptSnippet`).toMatch(/\S/)
+      expect(tool.description, `${tool.name} must carry a description`).toMatch(/\S/)
+    }
+  })
+
+  it('闭集参数（kind/format/target/providerId）用词表枚举，与协议常量表同源', () => {
+    const harness = mountArtifact()
+    type JsonSchema = { anyOf?: Array<{ const?: string }>; description?: string; properties?: Record<string, JsonSchema> }
+    const literalsOf = (node: JsonSchema | undefined): string[] =>
+      (node?.anyOf ?? []).map((v) => v.const ?? '').filter((v) => v !== '')
+
+    const registerProps = (toolOf(harness, 'artifact_register').parameters as JsonSchema).properties ?? {}
+    expect(literalsOf(registerProps.kind)).toEqual([...ARTIFACT_KINDS])
+    expect(literalsOf(registerProps.format)).toEqual([...ARTIFACT_FORMATS])
+    expect(literalsOf(registerProps.target)).toEqual([...ARTIFACT_TARGETS])
+
+    const presentKey = (toolOf(harness, 'artifact_present').parameters as JsonSchema).properties?.key
+    expect(literalsOf(presentKey?.properties?.providerId)).toEqual([...PROVIDER_IDS])
+  })
+
+  it('每工具带 promptGuidelines（含 deferred 需经 tool_search 激活）', () => {
+    const { registered } = mountArtifact()
+    for (const tool of registered) {
+      expect(tool.promptGuidelines, `${tool.name} must carry promptGuidelines`).toBeInstanceOf(Array)
+      expect((tool.promptGuidelines ?? []).join(' '), `${tool.name} guideline must name tool_search`).toContain('tool_search')
     }
   })
 })

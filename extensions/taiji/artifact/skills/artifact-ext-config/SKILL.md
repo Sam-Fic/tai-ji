@@ -46,18 +46,28 @@ artifact 工具只在 taiji GUI 托管的 pi 里可用。前置门在 select 之
 |---|---|
 | `entry_out_of_scope` / `supporting_file_out_of_scope` | 路径越出本会话 artifacts 树（含 `..` 或树外绝对路径） |
 | `not_found` | 产物文件不在 artifacts 树（先写文件再登记，核对大小写） |
-| `manifest_invalid` | `kind` / `format` / `target` 不在合法取值词表 |
+| `manifest_invalid` | `kind` / `format` / `target` 不在合法取值词表（三张词表见下） |
 | `artifact_store_unwritable` | 写 manifest sidecar 失败（检查目录写权限） |
 | `artifact_not_found` | `present` 的产物不在清单（先 `artifact_register` 或核对 artifactId） |
 | `ownership_mismatch` | `key.sessionId` 指向其它会话（省略或传当前会话 id） |
 | `thread_not_found` / `ambiguous_thread` | `comment_respond` 线定位失败（先 `artifact_comments_list`，必要时显式传 `thread_id`） |
 | `invalid_transition` | 线程状态不允许本次响应 |
 
+`manifest_invalid` 的三张取值词表（闭集，权威源 = `@zhushanwen/extension-protocol` 的 `manifest.ts`，新增取值须改代码）：
+
+| 字段 | 必填 | 合法取值 |
+|---|---|---|
+| `kind` | 是 | `html` / `deck` / `canvas-graph` / `plan-document` / `svg` / `markdown` / `image` |
+| `format` | 否 | `html` / `markdown` / `svg` / `image` / `text` |
+| `target` | 否 | `desktop` / `phone` / `tablet` |
+
+`kind` 是渲染器语义键（宿主按它选渲染器），`format` 是内容格式，两者分表不可互串。`ArtifactKey.providerId` 同为闭集：`file` / `canvas-graph` / `plan-document`（不在词表报「params 不在契约形状内」，`manifest_invalid` 不适用）。
+
 ## 存储概览（只读理解用，agent 不直改目录结构）
 
 产物按归属会话隔离，落在会话存储树域内：`<dataDir>/ext-sessions/<sessionId>/artifacts/`。
 
-- 产物文件本体 = 该目录内的相对路径（`artifact_register` 的 `path` 即相对 artifacts 根的路径，或树内绝对路径）。
+- 产物文件本体 = 该目录内的相对路径（`artifact_register` 的 `path` 即相对 artifacts 根的 POSIX 相对路径；本会话 artifacts 树内的绝对路径也接受，树外路径拒绝为 `entry_out_of_scope`）。
 - 登记后写 manifest sidecar `<entry>.artifact.json`（`kind` / `format` / `target` / `title` / `supportingFiles`）。
 - `artifact_present` 的 `artifactId` 对 file provider 可写相对 artifacts 根的 entry 简写，runtime 自动补 `<sessionId>/` 前缀；展示本身是 best-effort（广播 `artifact.present` 给 GUI），不落盘。
 - 评论线程状态机 `open → applying → needs_review → resolved`；`applying` 表示用户已提交评论、正在等 agent 响应（`artifact_comments_list` 只返回 `pendingResponse` 为真的 applying 线程）。
