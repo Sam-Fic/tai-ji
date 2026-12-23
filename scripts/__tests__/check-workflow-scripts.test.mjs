@@ -2,8 +2,8 @@
 //
 // workflow 脚本门禁（.githooks/check-workflow-scripts.mjs）黑盒自测：真实脚本原位运行，
 // --root 指向 tmp fixture 树（mkdtemp 自建自删；不触发任何引擎、不连网络）。
-// 口径：只扫 <root>/packages/subagent-core/workflows 顶层 .js，校验 workflow meta +
-// checkScriptStatic + AsyncFunction(...WORKFLOW_FACADE_NAMES) 构造。
+// 口径：只扫 <root>/packages/subagent-core/workflows 与 <root>/scripts/workflows 顶层 .js，
+// 校验 workflow meta + checkScriptStatic + AsyncFunction(...WORKFLOW_FACADE_NAMES) 构造。
 
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
@@ -32,12 +32,16 @@ function run(rootArg) {
 }
 
 function countRealScripts() {
-  try {
-    return readdirSync(join(REPO_ROOT, "packages/subagent-core/workflows"))
-      .filter((n) => n.endsWith(".js") && !n.includes(".bak")).length;
-  } catch {
-    return 0;
+  let total = 0;
+  for (const rel of ["packages/subagent-core/workflows", "scripts/workflows"]) {
+    try {
+      total += readdirSync(join(REPO_ROOT, rel))
+        .filter((n) => n.endsWith(".js") && !n.includes(".bak")).length;
+    } catch {
+      // 目录不存在按 0 计（与 checker listScripts 同口径）
+    }
   }
+  return total;
 }
 
 const withMeta = (body) => `/* @pi-meta
@@ -66,7 +70,7 @@ function runIn(files) {
 }
 
 describe("check-workflow-scripts", () => {
-  it("R1 真仓内置产物恒绿（扫描数 = workflows/ 顶层 .js 数，exit 0）", () => {
+  it("R1 真仓受管产物恒绿（扫描数 = 两个受管目录顶层 .js 总数，exit 0）", () => {
     const r = run(REPO_ROOT);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain("OK：零违规");
@@ -99,9 +103,10 @@ describe("check-workflow-scripts", () => {
     expect(r.stderr).toContain("broken.js");
   });
 
-  it("R5 只扫 packages/subagent-core/workflows：.agents/workflows/*.js 完全不进扫描", () => {
+  it("R5 只扫 packages/subagent-core/workflows 与 scripts/workflows：其它目录完全不进扫描，scripts/workflows 违规必拦", () => {
     const ignoredOnly = runIn({
       ".agents/workflows/bad.js": 'const fs = require("fs");\nconst t = Date.now();\nrequire("./local.js");\n',
+      "scripts/other-subdir/bad.js": 'const t = Date.now();\n',
     });
     expect(ignoredOnly.status, ignoredOnly.stderr).toBe(0);
     expect(ignoredOnly.stdout).toContain("扫描 0 个脚本");
@@ -109,9 +114,15 @@ describe("check-workflow-scripts", () => {
     const mixed = runIn({
       ".agents/workflows/bad.js": 'const fs = require("fs");\nconst t = Date.now();\n',
       "packages/subagent-core/workflows/good.js": GOOD,
+      "scripts/workflows/good.js": GOOD,
     });
     expect(mixed.status, mixed.stderr).toBe(0);
-    expect(mixed.stdout).toContain("扫描 1 个脚本");
+    expect(mixed.stdout).toContain("扫描 2 个脚本");
+
+    const repoBad = runIn({ "scripts/workflows/bad.js": CLOCK_BAD });
+    expect(repoBad.status, repoBad.stderr).toBe(1);
+    expect(repoBad.stderr).toContain("clock_access");
+    expect(repoBad.stderr).toContain("scripts/workflows");
   });
 
   it("R6 合法内置脚本 + _shared/*.cjs 与 project-src 子目录 .js 忽略 → exit 0", () => {

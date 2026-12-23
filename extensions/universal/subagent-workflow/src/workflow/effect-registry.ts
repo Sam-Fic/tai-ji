@@ -20,8 +20,21 @@
 
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import path from "node:path";
+import {
+  accessSync,
+  appendFileSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import path, { type PlatformPath } from "node:path";
 
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 import { EffectHandlerError, createEffectRegistry } from "@zhushanwen/subagent-core/workflow";
@@ -187,6 +200,167 @@ function fsRename(input: unknown, ctx: EffectContext): { from: string; to: strin
 
 // ── 子进程执行共用原语（异步 spawn / 无输出截断 / abort 仅 SIGTERM 进程组等 close）──────
 
+export type WorkflowChildEnvOptions = {
+  isNodeBinDir?: (dir: string) => boolean;
+  homeDir?: string;
+  platform?: NodeJS.Platform;
+  programFiles?: string;
+  programFilesX86?: string;
+  listDir?: (dir: string) => string[];
+};
+
+function compareNodeVersionNames(a: string, b: string): number {
+  const left = a.replace(/^v/i, "").split(/[.-]/);
+  const right = b.replace(/^v/i, "").split(/[.-]/);
+  const length = Math.max(left.length, right.length);
+  for (let i = 0; i < length; i++) {
+    const l = left[i] ?? "0";
+    const r = right[i] ?? "0";
+    if (l === r) continue;
+    if (/^\d+$/.test(l) && /^\d+$/.test(r)) {
+      const lNum = Number(l);
+      const rNum = Number(r);
+      if (lNum !== rNum) return lNum < rNum ? -1 : 1;
+    }
+    const textDiff = l.localeCompare(r);
+    if (textDiff !== 0) return textDiff;
+  }
+  return a.localeCompare(b);
+}
+
+function findNvmNodeBinDir(
+  homeDir: string,
+  pathApi: PlatformPath,
+  listDir: (dir: string) => string[],
+  isNodeBinDir: (dir: string) => boolean,
+): string | undefined {
+  const versionsRoot = pathApi.join(homeDir, ".nvm", "versions", "node");
+  let names: string[];
+  try {
+    names = listDir(versionsRoot);
+  } catch {
+    return undefined;
+  }
+  const sorted = [...names].sort((a, b) => compareNodeVersionNames(b, a));
+  for (const name of sorted) {
+    if (!name || name === "." || name === ".." || name.includes("/") || name.includes("\\")) continue;
+    const binDir = pathApi.join(versionsRoot, name, "bin");
+    if (isNodeBinDir(binDir)) return binDir;
+  }
+  return undefined;
+}
+
+function realpathOrUndefined(target: string): string | undefined {
+  try {
+    return realpathSync(target);
+  } catch {
+    return undefined;
+  }
+}
+
+function createDefaultIsNodeBinDir(
+  platform: NodeJS.Platform,
+  engineNodePath: string | undefined,
+  pathApi: PlatformPath,
+): (dir: string) => boolean {
+  const nodeFileName = platform === "win32" ? "node.exe" : "node";
+  const electronPaths: string[] = [];
+  if (engineNodePath) electronPaths.push(engineNodePath);
+  if (process.versions.electron) electronPaths.push(process.execPath);
+  return (dir: string): boolean => {
+    if (!dir) return false;
+    const candidate = pathApi.join(dir, nodeFileName);
+    try {
+      if (!statSync(candidate).isFile()) return false;
+      accessSync(candidate, constants.X_OK);
+      const realCandidate = realpathSync(candidate);
+      const realBaseName = pathApi.basename(realCandidate).toLowerCase();
+      // 打包态 TAIJI_AGENT_ENGINE_NODE 指向宿主 Electron（macOS 二进制名可能是 TaiJi 而非 Electron），
+      // 故既按路径/realpath 对账已知 Electron 路径，也按 realpath 文件名拦截 electron 别名链接。
+      if (realBaseName === "electron" || realBaseName === "electron.exe") return false;
+      const candidateResolved = pathApi.resolve(candidate);
+      const realCandidateResolved = pathApi.resolve(realCandidate);
+      for (const electronPath of electronPaths) {
+        const electronReal = realpathOrUndefined(electronPath);
+        if (pathApi.resolve(electronPath) === candidateResolved) return false;
+        if (electronReal !== undefined && pathApi.resolve(electronReal) === realCandidateResolved) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+}
+
+function normalizeDirKey(dir: string, pathApi: PlatformPath, isWin: boolean): string {
+  const resolved = pathApi.resolve(dir);
+  return isWin ? resolved.toLowerCase() : resolved;
+}
+
+/**
+ * 工作流子进程（proc.exec / git.exec 含 pre-commit hooks）统一环境契约。
+ * 不 mutate baseEnv；extraEnv 最后叠加，调用方显式传入的键视为其显式意图。
+ */
+export function buildWorkflowChildEnv(
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  extraEnv?: Record<string, string>,
+  options: WorkflowChildEnvOptions = {},
+): NodeJS.ProcessEnv {
+  const platform = options.platform ?? process.platform;
+  const isWin = platform === "win32";
+  const pathApi = isWin ? path.win32 : path.posix;
+  const delimiter = pathApi.delimiter;
+  const pathKey = isWin && baseEnv.PATH === undefined && baseEnv.Path !== undefined ? "Path" : "PATH";
+
+  // Electron-as-node 变量只供宿主引擎内部跑 JS 用，泄漏给业务子进程 / git hooks 会让
+  // git / pnpm / electron 走错二进制（把 Electron 当纯 Node 运行或 require('electron') 失真）。
+  const cleanBase: NodeJS.ProcessEnv = { ...baseEnv };
+  delete cleanBase.ELECTRON_RUN_AS_NODE;
+  delete cleanBase.TAIJI_AGENT_ENGINE_NODE;
+  delete cleanBase.ELECTRON_NO_ASAR;
+  delete cleanBase.ELECTRON_OVERRIDE_DIST_PATH;
+
+  const originalPath = baseEnv[pathKey];
+  const rawEntries = (originalPath ?? "").split(delimiter).filter((entry) => entry.length > 0);
+  const isNodeBinDir =
+    options.isNodeBinDir ??
+    createDefaultIsNodeBinDir(platform, baseEnv.TAIJI_AGENT_ENGINE_NODE, pathApi);
+
+  // 纯 fs 判定真 node bin 目录，禁 spawn shell 探针；找不到不伪造 wrapper、不拿 Electron 冒充 node。
+  let nodeBinDir = rawEntries.find((entry) => isNodeBinDir(entry));
+  if (nodeBinDir === undefined) {
+    const fallbackCandidates: string[] = [];
+    if (!isWin) {
+      const homeDir = options.homeDir ?? baseEnv.HOME ?? homedir();
+      if (homeDir) {
+        const listVersions = options.listDir ?? ((dir: string): string[] => readdirSync(dir));
+        const nvmBinDir = findNvmNodeBinDir(homeDir, pathApi, listVersions, isNodeBinDir);
+        if (nvmBinDir !== undefined) fallbackCandidates.push(nvmBinDir);
+        fallbackCandidates.push(pathApi.join(homeDir, ".volta", "bin"));
+      }
+      fallbackCandidates.push("/opt/homebrew/bin", "/usr/local/bin");
+    } else {
+      const programFiles = options.programFiles ?? baseEnv.ProgramFiles;
+      const programFilesX86 = options.programFilesX86 ?? baseEnv["ProgramFiles(x86)"];
+      if (programFiles) fallbackCandidates.push(pathApi.join(programFiles, "nodejs"));
+      if (programFilesX86) fallbackCandidates.push(pathApi.join(programFilesX86, "nodejs"));
+    }
+    nodeBinDir = fallbackCandidates.find((dir) => isNodeBinDir(dir));
+  }
+
+  if (nodeBinDir !== undefined) {
+    const targetKey = normalizeDirKey(nodeBinDir, pathApi, isWin);
+    const rest = rawEntries.filter((entry) => normalizeDirKey(entry, pathApi, isWin) !== targetKey);
+    cleanBase[pathKey] = [nodeBinDir, ...rest].join(delimiter);
+  } else if (originalPath !== undefined) {
+    cleanBase[pathKey] = rawEntries.join(delimiter);
+  }
+
+  return { ...cleanBase, ...extraEnv };
+}
+
 /** 给子进程所在进程组发信号（POSIX 负 pid 组信号优先，失败回退 child.kill；绝不发 SIGKILL 定时器）。 */
 function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   const pid = child.pid;
@@ -312,6 +486,7 @@ async function gitExec(
       cwd: ctx.workspace,
       // stdin 关闭：git 需要交互输入（凭据 / 编辑器）时立即失败而不是挂起等终端。
       stdio: ["ignore", "pipe", "pipe"],
+      env: buildWorkflowChildEnv(process.env),
       windowsHide: true,
       detached: process.platform !== "win32",
     },
@@ -347,8 +522,10 @@ type ProcExecResult = { exitCode: number; stdout: string; stderr: string; timedO
 
 /**
  * proc.exec：{ cmd, args?, cwd?, timeoutMs?, env? } → { exitCode, stdout, stderr, timedOut }。
- * 纯 argv 无 shell；仅正有限 timeoutMs 生效（到点 SIGTERM 进程组，不延迟 SIGKILL）；启动失败
- * 返回 exitCode 2（ENOENT）/ 1（其它 spawn 错误）结果对象而非 throw，供脚本 world.run 同构消费。
+ * 纯 argv 无 shell；cwd 相对路径以 ctx.workspace 为基 resolve（缺省 ctx.workspace）；env 经
+ * buildWorkflowChildEnv 统一净化并补真 node bin 目录后叠加 extraEnv；仅正有限 timeoutMs 生效
+ * （到点 SIGTERM 进程组，不延迟 SIGKILL）；启动失败返回 exitCode 2（ENOENT）/ 1（其它 spawn
+ * 错误）结果对象而非 throw，供脚本 world.run 同构消费。
  */
 async function procExec(input: unknown, ctx: EffectContext): Promise<ProcExecResult> {
   const record = requireRecordInput(input, "proc.exec");
@@ -376,11 +553,11 @@ async function procExec(input: unknown, ctx: EffectContext): Promise<ProcExecRes
     command: cmd,
     args,
     options: {
-      cwd: cwdRaw ?? ctx.workspace,
+      cwd: cwdRaw !== undefined ? resolveEffectPath(ctx.workspace, cwdRaw) : ctx.workspace,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       detached: process.platform !== "win32",
-      env: extraEnv !== undefined ? { ...process.env, ...extraEnv } : process.env,
+      env: buildWorkflowChildEnv(process.env, extraEnv),
     },
     signal: ctx.signal,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),

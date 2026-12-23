@@ -5,9 +5,9 @@ description: pr-cr-fix 的 PR 全生命周期单 workflow（9 step）：发起�
   条件评审修复循环（cr-fix 代码审查维度默认不派；显式 reviewers 参数是唯一开启方式，
   流程不读分支名做决策；循环本体 = 内联 review-fix-loop：并行
   review → 聚合 → 分组修复 → 对账重审）→ code-simplify → 终局三道门禁 → 停在 awaiting-push 等
-  push 授权。单源生成：本文件由 .agents/workflows/src/pr-lifecycle.shared.ts + 本壳经
-  .agents/workflows/scripts/build-workflows.mjs 生成（勿手工维护；pi 版同源 =
-  .agents/workflows/pr-lifecycle.js）。
+  push 授权。单源生成：本文件由 packages/subagent-core/workflows/project-src/
+  pr-lifecycle.shared.ts + 本壳经 packages/subagent-core/scripts/
+  build-project-workflows.mjs 生成（勿手工维护；pi 版同源产物 = 本仓 scripts/workflows/pr-lifecycle.js）。
 whenToUse: zcode 主 agent 执行 pr-cr-fix skill 的完整 PR 生命周期时发起本 workflow（CreateWorkflow
   path 指向本文件 + args）。只跑 review+fix 循环不进门禁时用全局 saved workflow review-fix-loop。
 args:

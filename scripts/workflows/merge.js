@@ -36,7 +36,7 @@ parameters:
       description: 观测事件采样标记（默认 production；自动化验证用 selftest）
 usage: |
   ## 使用说明
-  - 发起：workflow_run 工具，如 {"name":"<available_workflows 中本项 location>","args":{"worktree":"<workspace>/feat-xxx","squashMode":"auto","maxRescueRounds":2}}（参数只在 args 内，不平铺顶层）
+  - 发起：workflow_run 工具，本仓研发流程脚本经 skill 以绝对路径调用（name 传 <目标 worktree 根>/scripts/workflows/merge.js 绝对路径），如 {"name":"<目标 worktree 根>/scripts/workflows/merge.js","args":{"worktree":"<workspace>/feat-xxx","squashMode":"auto","maxRescueRounds":2}}（参数只在 args 内，不平铺顶层）
   - worktree 必传且不得为 main；gh 已认证；main worktree 存在（<workspace>/main）
   - 终态 return：status=released（含 prUrl/tag/releaseUrl/stages/npmHandoff/rescues/nextAction）
     或 failed / needs-squash-approval / needs-human（含 failedStep/error/recovery）
@@ -45,7 +45,8 @@ usage: |
   - 恢复：failed 处置后重新发起 + skipSteps 跳过已完成 step（squash-check 之外被跳过会触发清理门禁）
 */
 // 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
-//（源 = workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），勿手工维护。
+//（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），
+// 落点 = 本仓 scripts/workflows/merge.js（taiji 仓私有研发脚本，不进 npm 包与 <available_workflows>），勿手工维护。
 
 // ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──
 // 本层只做承载形态转换（字符串 → 对象/数字/数组）；白名单校验与类型 fail-fast 全部由
@@ -371,10 +372,10 @@ async function obsCloseExecution(outcome) {
     await obsEmit("execution", null, "end", outcome);
 }
 const OBS_LAYER_SHA256 = "176ef8dfb549fe0d7e783035a9ede755e1d95b973914324958b6d13935244ee3"; // 构建注入：公共观测层安装位源（~/.agents/scripts/workflow-observability.shared.ts）内容 sha256，setup 首步现算比对
-const SKILL_VERSION = "merge-7fc21b74"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
+const SKILL_VERSION = "merge-39b4d0a2"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
 // merge.shared.ts — merge skill 九阶段合并发布流程的单 workflow 公共体（zcode+pi 双平台单源）
-// 本文件由 .agents/workflows/scripts/build-workflows.mjs 拼进两壳生成产物：
-//   zcode = .agents/workflows/merge.dwf.ts；pi = .agents/workflows/merge.js（勿手工维护产物）。
+// 单源在 packages/subagent-core/workflows/project-src/，经 packages/subagent-core/scripts/build-project-workflows.mjs 拼接生成：
+//   zcode = .agents/workflows/merge.dwf.ts（薄壳同步）；pi = 本仓 scripts/workflows/merge.js（勿手工维护产物，不进 npm 包与 <available_workflows>）。
 //
 // 流程（15 step，强串行；编号对应 merge SKILL.md 的阶段）：
 //   preflight → init（阶段 0）→ squash-check（0.5，agent 判定）→ premerge（1）→
@@ -420,16 +421,14 @@ const SKILL_VERSION = "merge-7fc21b74"; // 构建注入：观测层 skill_versio
 // 全部命令经 bash -c 'cd <wt> && exec "$@"' 包装；wt 在 execCmd 每次调用前按 cwd 实参
 // 显式赋值（main / feature 两目录切换，无跨调用残留依赖）。业务参数走位置参数（"$@"），
 // 零 shell 转义面。world.run 首参恒为编译期字面量（zcode 编译器要求）。
+// 子进程 node 与 PATH 由宿主 proc.exec 环境契约保证，脚本不自行探测。
 let wt = "";
 const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 // 纯局部目标目录执行器：目录只经 bash 内 cd 切换，绝不写进 world.run opts——pi shim 会把
 // opts.cwd 透传为 proc.exec.input.cwd（宿主 spawn 相对会话 cwd 解析，会话 cwd 不在 workspace
-// 根时 cwd:"main" 即 <会话cwd>/main ENOENT）。runAt 不读写全局 wt。业务参数走位置参数（"$@"）。
-const runAt = (dir, cmd, a, timeoutMs, forNode = false) => {
-    // 非 node 用途剥除 ELECTRON_RUN_AS_NODE（防拉起 GUI Electron 变纯 node）；runNode 显式置 1
-    //（Electron 执行器跑 JS 必需，真 node 二进制忽略该变量）
-    const envPrefix = forNode ? "export ELECTRON_RUN_AS_NODE=1; " : "unset ELECTRON_RUN_AS_NODE; ";
-    const script = dir === "" ? `${envPrefix}exec "$@"` : `${envPrefix}cd ${shq(dir)} && exec "$@"`;
+// 根时 cwd:"main" 即 <会话cwd>/main ENOENT）。runAt 不读写全局 wt，不改写任何 env。业务参数走位置参数（"$@"）。
+const runAt = (dir, cmd, a, timeoutMs) => {
+    const script = dir === "" ? 'exec "$@"' : `cd ${shq(dir)} && exec "$@"`;
     const bashArgs = ["-c", script, "bash", cmd, ...a];
     // timeoutMs 省略时不得显式传 undefined 第三参（引擎规范化为 null 后拒绝）；只传干净 { timeoutMs }
     const r = timeoutMs === undefined ? world.run("bash", bashArgs) : world.run("bash", bashArgs, { timeoutMs });
@@ -442,46 +441,14 @@ const runAt = (dir, cmd, a, timeoutMs, forNode = false) => {
         return { exitCode: timedOut ? 124 : 127, stdout: "", stderr: `[${timedOut ? "timeout" : "spawn-failed"}] ${msg}` };
     });
 };
-const runSh = (cmd, a = [], opts) => runAt(wt, cmd, a, opts?.timeoutMs, false);
+const runSh = (cmd, a = [], opts) => runAt(wt, cmd, a, opts?.timeoutMs);
 function tailLines(text, n) {
     const lines = String(text || "").trimEnd().split("\n");
     return lines.length <= n ? String(text || "").trimEnd() : lines.slice(-n).join("\n");
 }
-// nodeAbs（跑 JS 的执行器，runNode 专用）与 hookNodeBinDir（钩子/pnpm 子进程 PATH 目录）
-// 必须分离：打包态 nodeAbs 命中 $TAIJI_AGENT_ENGINE_NODE（Contents/MacOS/Electron），其目录
-// 只有主程序没有 node/npx，把它 prepend 进 PATH 会短路 nvm 补 PATH 导致 git 钩子找不到 node/npx。
-let nodeAbs = "";
-let hookNodeBinDir = "";
-// node 执行器解析候选（按序取首个绝对路径命中，均查可执行位 -x）：TAIJI_AGENT_ENGINE_NODE
-//（打包态 Electron 执行器，runNode 显式注入 ELECTRON_RUN_AS_NODE=1）→ PATH → nvm → 常见安装位
-const NODE_PROBES = [
-    'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -x "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
-    "command -v node 2>/dev/null",
-    'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
-    "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
-];
-// 钩子 PATH 专用真 node bin 目录探针（绝不取 $TAIJI_AGENT_ENGINE_NODE 所在目录）：
-// nvm（优先同目录有 npx）→ command -v node → /usr/local/bin /opt/homebrew/bin →
-// 全落空时 mktemp 临时目录写 ELECTRON_RUN_AS_NODE node wrapper。stdout 输出目录（可空串）。
-const hookNodeDirProbe = (runnerAbs) => {
-    const rq = shq(runnerAbs);
-    return [
-        'best=""',
-        'for n in $(ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null); do d=${n%/*}; if [ -x "$d/node" ] && [ -x "$d/npx" ]; then best="$d"; fi; done',
-        'if [ -z "$best" ]; then for n in $(ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null); do d=${n%/*}; if [ -x "$d/node" ]; then best="$d"; fi; done; fi',
-        'if [ -z "$best" ]; then p=$(command -v node 2>/dev/null || true); case "$p" in /*) d=${p%/*}; if [ -x "$d/node" ]; then best="$d"; fi ;; esac; fi',
-        'if [ -z "$best" ]; then for d in /usr/local/bin /opt/homebrew/bin; do if [ -x "$d/node" ]; then best="$d"; break; fi; done; fi',
-        `if [ -z "$best" ] && [ -n ${rq} ]; then t=$(mktemp -d 2>/dev/null || true); if [ -n "$t" ] && [ -d "$t" ]; then if printf '#!/bin/sh\\nELECTRON_RUN_AS_NODE=1 exec %s "$@"\\n' ${rq} > "$t/node" && chmod +x "$t/node"; then best="$t"; fi; fi; fi`,
-        'printf "%s\\n" "$best"',
-    ].join("; ");
-};
-// cwd 显式给定时只在本调用内选目录，不污染全局 wt（skipSteps 大面积跳步时 wt 由 execCmd
-// 各自维护——相对路径脚本调用固定到目标 worktree 目录，且不向底层 opts 传 cwd）
-const runNode = (nodeArgs, opts) => runAt(opts?.cwd === "main" ? mainWt : opts?.cwd === "feature" ? featWt : wt, nodeAbs, nodeArgs, opts?.timeoutMs, true);
-const PATH_PREFIX = () => {
-    const head = hookNodeBinDir !== "" ? `${shq(hookNodeBinDir)}:` : "";
-    return `PATH=${head}"$HOME"/Library/pnpm:"$PATH" `;
-};
+// runNode 纯薄封装：按 opts.cwd 映射到对应 worktree 目录（缺省当前 wt）后执行 "node"，不探测路径、不改写 env/PATH；
+// opts.cwd 只影响当次子进程目录，不污染全局 wt（runAt 只经 bash 内 cd 切目录，不透传底层 opts.cwd）。
+const runNode = (nodeArgs, opts) => runAt(opts?.cwd === "main" ? mainWt : opts?.cwd === "feature" ? featWt : wt, "node", nodeArgs, opts?.timeoutMs);
 // 文件读探针（大输出一律落日志文件 + 尾部回读——world.run stdout 256KB 捕获上限，
 // 超限 reject；pr-lifecycle 实测 284940 bytes 炸过）
 const READ_TAIL = "try{const t=require('fs').readFileSync(process.argv[1],'utf-8').trimEnd();" +
@@ -501,22 +468,6 @@ async function readFileViaNode(path) {
 // ── 观测启动（先于全部参数校验——参数校验失败早退的执行也有 execution 边界）──
 phase("环境预检");
 obsCtx = initObservation("merge", "release", null); // skill=所属 skill 名；stage=发布流水线
-// 先解析 nodeAbs 再执行任何 node 调用（含观测 home 探针）
-for (const script of NODE_PROBES) {
-    const r = await runSh("sh", ["-c", script]);
-    const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
-    if (p.startsWith("/")) {
-        nodeAbs = p;
-        break;
-    }
-}
-// 解析钩子 PATH 专用真 node 目录（与跑 JS 的 nodeAbs 解耦）
-{
-    const r = await runSh("sh", ["-c", hookNodeDirProbe(nodeAbs)]);
-    const d = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
-    if (d.startsWith("/"))
-        hookNodeBinDir = d;
-}
 {
     const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);
     if (obsHomeRes.exitCode === 0 && obsHomeRes.stdout.trim() !== "")
@@ -602,10 +553,7 @@ if (skipSet.has("init") && prNumber === 0) {
     await failObs("invalid-args", "skipSteps 含 init 时必须显式传 prNumber——init.sh 是 PR 号的发现入口，跳过后后续 step 无从取得");
 }
 const skippedSteps = [];
-// ── 环境预检（step 体系外）：nodeAbs 已在上游观测装配前解析，此处核对非空 + main worktree 核对 + 日志目录 ──
-if (nodeAbs === "") {
-    await failObs("setup-failure", "无法定位 node 可执行文件（command -v / nvm 目录 / 常见安装位均未命中）——本流程的 node 调用经绝对路径执行、git/pnpm 经 PATH 前缀执行。恢复：把 nvm node 暴露到系统级 PATH 后重新发起");
-}
+// ── 环境预检（step 体系外）：main worktree 核对 + 日志目录创建（node 可用性由宿主环境契约保证） ──
 const runLogDir = `${wsRoot}/.tmp/merge-workflow`;
 {
     const mk = await runNode(["-e", "require('fs').mkdirSync(process.argv[1],{recursive:true})", runLogDir]);
@@ -613,7 +561,7 @@ const runLogDir = `${wsRoot}/.tmp/merge-workflow`;
         await failObs("setup-failure", `日志目录创建失败（${runLogDir}）：${mk.stderr.trim()}。恢复：核对 .tmp 目录可写后重新发起`);
     }
 }
-log(`环境：node=${nodeAbs}；workspace=${wsRoot}；feature=${branchName}`);
+log(`环境：workspace=${wsRoot}；feature=${branchName}`);
 let failure = null;
 const stages = {};
 const rescueLog = [];
@@ -630,7 +578,7 @@ const prUrl = () => (prNumber > 0 ? `https://github.com/zhushanwen321/tai-ji/pul
 async function execCmd(spec) {
     wt = spec.cwd === "main" ? mainWt : featWt;
     const logFile = spec.logName !== undefined ? `${runLogDir}/${spec.logName}.log` : "";
-    const base = spec.rawScript !== undefined ? PATH_PREFIX() + spec.rawScript : (spec.argv ?? []).map(shq).join(" ");
+    const base = spec.rawScript !== undefined ? spec.rawScript : (spec.argv ?? []).map(shq).join(" ");
     const body = base + (logFile !== "" ? ` > ${shq(logFile)} 2>&1` : "");
     const r = await runSh("sh", ["-c", body], { timeoutMs: spec.timeoutMs });
     const text = logFile !== "" ? await readTailViaNode(logFile, 80) : `${r.stdout}\n${r.stderr}`.trim();
@@ -909,11 +857,11 @@ await step("preflight", async () => {
     if (gh.exitCode !== 0) {
         throw new Escalation(`gh 未认证或不可用：${tailLines(gh.text, 10)}\n恢复：gh auth login 后重新发起`);
     }
-    // pnpm 按脚本实际执行形态检查（argv 形态不加 PATH 前缀、走引擎 PATH）——缺位时
+    // pnpm 按子进程 PATH 可用性检查（宿主 proc.exec 环境契约提供 PATH）——缺位时
     // premerge 的 install/lint/build 与 pr-merge 的 pnpm 调用会全部 127，提前拦截
     const pnpm = await execCmd({ cwd: "main", argv: ["sh", "-c", "command -v pnpm"], timeoutMs: 30_000 });
     if (pnpm.exitCode !== 0 || pnpm.text.trim() === "") {
-        throw new Escalation(`pnpm 不在 PATH（command -v pnpm 无命中）——后续 pre-merge-check.sh 的 install/lint/build 与 pr-merge 的 pnpm 调用将全部失败。恢复：把 pnpm 所在目录（如 ~/Library/pnpm）暴露到发起环境 PATH 后重新发起`);
+        throw new Escalation(`pnpm 不在 PATH（command -v pnpm 无命中）——后续 pre-merge-check.sh 的 install/lint/build 与 pr-merge 的 pnpm 调用将全部失败。恢复：确认宿主环境 PATH 含 pnpm 安装目录后重新发起`);
     }
     const br = await execCmd({ cwd: "main", argv: ["git", "rev-parse", "--abbrev-ref", "HEAD"], timeoutMs: 60_000 });
     if (br.exitCode !== 0) {

@@ -75,6 +75,8 @@ export default [
       // （subagent-core 包抽离）：worker 脚本 require() 是 scriptPath 目录锚定机制
       // （设计 D1），src=dist 同字节直发不做 TS 化——同 extensions/**/workflows 先例豁免。
       'packages/subagent-core/workflows/**',
+      // taiji 仓私有研发 workflow pi 产物（scripts/workflows/*.js，由 build-project-workflows.mjs 生成）同因豁免。
+      'scripts/workflows/**',
       'extensions/**/examples/**',
       // skill 内置 workflow 脚本（pr-cr-fix workflows/pr-lifecycle.dwf.ts）：
       // zcode-workflow facade（declare agent/world 等）只在引擎编译器内成立，

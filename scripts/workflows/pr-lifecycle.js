@@ -39,15 +39,16 @@ parameters:
 usage: |
   ## 使用说明
   - 必须在 taiji 仓库根（git rev-parse --show-toplevel）发起；gh 认证 + fallow 全局安装为 preflight 前置
-  - 发起：workflow_run 工具，name 取 <available_workflows> 对应项 <location> 绝对路径，参数放 args 对象，如
-    {"name":"<location>","args":{"base":"main","maxRounds":10,"simplifyMode":"apply"}}（不平铺顶层）
+  - 发起：workflow_run 工具，本仓研发流程脚本经 skill 以绝对路径调用（name 传 <目标 worktree 根>/scripts/workflows/pr-lifecycle.js 绝对路径），参数放 args 对象，如
+    {"name":"<目标 worktree 根>/scripts/workflows/pr-lifecycle.js","args":{"base":"main","maxRounds":10,"simplifyMode":"apply"}}（不平铺顶层）
   - 发起前披露义务：simplifyMode 默认 apply——code-simplify 的「先报告、确认后改」的人工确认环节被显式覆盖，
     A 档（行为不变）高置信简化会在 push 授权之前自动改码并独立 commit；用户不接受时传 simplifyMode=report
   - 终态 return：status=awaiting-push（成功，含 prUrl/terminated/simplify/gates/review/skippedSteps/nextAction）
     或 failed（含 failedStep/error/recovery）；push 需用户授权，主 agent 披露后请求确认
 */
 // 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
-//（源 = workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），勿手工维护。
+//（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），
+// 落点 = 本仓 scripts/workflows/pr-lifecycle.js（taiji 仓私有研发脚本，不进 npm 包与 <available_workflows>），勿手工维护。
 
 // ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──
 // 本层只做承载形态转换（字符串 → 对象/数字/数组）；白名单校验与类型 fail-fast 全部由
@@ -525,12 +526,12 @@ async function obsCloseExecution(outcome) {
     await obsEmit("execution", null, "end", outcome);
 }
 const OBS_LAYER_SHA256 = "176ef8dfb549fe0d7e783035a9ede755e1d95b973914324958b6d13935244ee3"; // 构建注入：公共观测层安装位源（~/.agents/scripts/workflow-observability.shared.ts）内容 sha256，setup 首步现算比对
-const SKILL_VERSION = "pr-lifecycle-d01abf7d"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
+const SKILL_VERSION = "pr-lifecycle-88182435"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
 // pr-lifecycle — PR 全生命周期单 workflow 单源公共体（PR 全生命周期单脚本）
-// 本文件是共享源（.agents/workflows/src/pr-lifecycle.shared.ts），不直接发起；zcode 与
-// pi 两平台产物由 .agents/workflows/scripts/build-workflows.mjs 从本文件 + 各平台壳模板
-// 生成（zcode = .agents/skills/pr-cr-fix/workflows/pr-lifecycle.dwf.ts，pi =
-// .agents/workflows/pr-lifecycle.js），生成物不得手工维护。平台差异（agent 调用、
+// 单源在 packages/subagent-core/workflows/project-src/（本文件不直接发起）；zcode 与 pi
+// 两平台产物由 packages/subagent-core/scripts/build-project-workflows.mjs 从本文件 + 各平台
+// 壳模板生成（zcode = .agents/skills/pr-cr-fix/workflows/pr-lifecycle.dwf.ts（薄壳同步），pi =
+// 本仓 scripts/workflows/pr-lifecycle.js，不进 npm 包与 <available_workflows>），生成物不得手工维护。平台差异（agent 调用、
 // world.run、files.read、report、artifact、args 承载形态、结构化 schema 声明）全部由
 // 壳适配；本文件保持 zcode 原生形态（字面 agent( 调用点 + ask<T> 泛型）。循环机制与
 // 全局 saved workflow review-fix-loop.dwf.ts 的循环本体同源（cr-fix step 内联），
@@ -568,6 +569,7 @@ const SKILL_VERSION = "pr-lifecycle-d01abf7d"; // 构建注入：观测层 skill
 // "$@"' 包装执行；不传 = 沿用环境 cwd（宿主目录即 feature worktree 的形态，pi 宿主常态）。
 // 业务参数走位置参数（"$@"），零 shell 转义面。wt 在下方参数校验段赋值；赋值前的
 // 观测 home 探针（cwd 无关）以空值走透传分支。
+// 子进程 node 与 PATH 由宿主 proc.exec 环境契约保证，脚本不自行探测。
 let wt = "";
 const shellQuote = (p) => `'${p.replaceAll("'", "'\\''")}'`;
 // 恒经 world.run("bash", ...) 字面量命令（zcode 编译器要求 world.run 首参为编译期字面量，
@@ -575,50 +577,20 @@ const shellQuote = (p) => `'${p.replaceAll("'", "'\\''")}'`;
 // 非空时前置 cd。业务参数走位置参数（"$@"），零 shell 转义面。opts 省略时不得显式传
 // undefined 第三参（引擎将其规范化为 null 后拒绝：arg 3 must be options or omitted）。
 const runSh = (cmd, a = [], opts) => {
-    // 非 node 用途剥除 ELECTRON_RUN_AS_NODE（防拉起 GUI Electron 变纯 node）；cwd 只经 cd 切换
+    // cwd 只经 bash 内 cd 切换，不改写 env/PATH
     const script = wt === ""
-        ? 'unset ELECTRON_RUN_AS_NODE; exec "$@"'
-        : `unset ELECTRON_RUN_AS_NODE; cd ${shellQuote(wt)} && exec "$@"`;
+        ? 'exec "$@"'
+        : `cd ${shellQuote(wt)} && exec "$@"`;
     const bashArgs = ["-c", script, "bash", cmd, ...a];
     return opts?.timeoutMs === undefined
         ? world.run("bash", bashArgs)
         : world.run("bash", bashArgs, { timeoutMs: opts.timeoutMs });
 };
-// node 绝对路径解析与统一执行器（先于观测 home 探针声明与解析，后续全部 node 调用走 runNode）：
-// nodeAbs = 跑 JS 的执行器；hookNodeBinDir = commit 钩子 PATH 目录（绝不取 Electron MacOS 目录）
-let nodeAbs = "";
-let hookNodeBinDir = "";
-const NODE_PROBES = [
-    'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -x "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
-    "command -v node 2>/dev/null",
-    'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
-    "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
-];
-const runNode = (nodeArgs, opts) => {
-    // runNode 不经会 unset ELECTRON_RUN_AS_NODE 的 runSh：Electron 执行器跑 JS 需恒带该变量
-    //（真 node 二进制忽略之）；cwd 只经 cd 进当前 wt，不透传到底层 opts，不改写 wt
-    const script = wt === ""
-        ? 'export ELECTRON_RUN_AS_NODE=1; exec "$@"'
-        : `export ELECTRON_RUN_AS_NODE=1; cd ${shellQuote(wt)} && exec "$@"`;
-    const bashArgs = ["-c", script, "bash", nodeAbs, ...nodeArgs];
-    return opts?.timeoutMs === undefined
-        ? world.run("bash", bashArgs)
-        : world.run("bash", bashArgs, { timeoutMs: opts.timeoutMs });
-};
-// 钩子 PATH 专用真 node bin 目录探针（与 merge.shared.ts 同规则）：nvm（优先有 npx）→
-// command -v node → /usr/local/bin /opt/homebrew/bin → mktemp node wrapper 兜底
-const hookNodeDirProbe = (runnerAbs) => {
-    const rq = shellQuote(runnerAbs);
-    return [
-        'best=""',
-        'for n in $(ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null); do d=${n%/*}; if [ -x "$d/node" ] && [ -x "$d/npx" ]; then best="$d"; fi; done',
-        'if [ -z "$best" ]; then for n in $(ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null); do d=${n%/*}; if [ -x "$d/node" ]; then best="$d"; fi; done; fi',
-        'if [ -z "$best" ]; then p=$(command -v node 2>/dev/null || true); case "$p" in /*) d=${p%/*}; if [ -x "$d/node" ]; then best="$d"; fi ;; esac; fi',
-        'if [ -z "$best" ]; then for d in /usr/local/bin /opt/homebrew/bin; do if [ -x "$d/node" ]; then best="$d"; break; fi; done; fi',
-        `if [ -z "$best" ] && [ -n ${rq} ]; then t=$(mktemp -d 2>/dev/null || true); if [ -n "$t" ] && [ -d "$t" ]; then if printf '#!/bin/sh\\nELECTRON_RUN_AS_NODE=1 exec %s "$@"\\n' ${rq} > "$t/node" && chmod +x "$t/node"; then best="$t"; fi; fi; fi`,
-        'printf "%s\\n" "$best"',
-    ].join("; ");
-};
+// runNode 纯薄封装：直接转发 runSh("node", ...)，不探测 node 路径、不改写 env/PATH。
+const runNode = (nodeArgs, opts) => runSh("node", nodeArgs, opts);
+// git commit 统一入口：子进程 PATH 由宿主环境契约保证（钩子子进程同源继承），
+// 统一携带 timeoutMs（pre-commit 全套钩子分钟级，2026-10-26 裁决 ≥1h）。
+const commitGit = (msg) => runSh("git", ["commit", "-m", msg], { timeoutMs: 7_200_000 });
 // 观测层源 hash 探针（B-1 跨仓产物过期防线）：现算安装位观测层源文件 sha256 与构建器
 // 注入的 OBS_LAYER_SHA256 常量比对；源缺失报 "missing" 判定，node 未执行报空判定
 //（消费侧据此区分「源缺失」与「node 不可执行」两类恢复动作，见 setup 首步比对块）。
@@ -631,23 +603,7 @@ const hookNodeDirProbe = (runnerAbs) => {
 // 观测启用（O 区形态层）：先于全部参数校验——已传合法观测 ID 的执行（含任意参数校验
 // 失败早退）都有 execution 边界；attempt 为 cr-fix 重发起序号，进入 cr-fix 前回填
 obsCtx = initObservation("pr-cr-fix", "pr-lifecycle", null); // skill=所属 skill 名；stage=流程阶段名（统计按 skill/stage 筛选，引擎名不进事件）
-// nodeAbs 先于一切 node 调用解析（观测 home 探针 / B-1 hash 探针 / 业务脚本统一走 runNode）
-for (const script of NODE_PROBES) {
-    const r = await runSh("sh", ["-c", script]);
-    const p = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
-    if (p.startsWith("/")) {
-        nodeAbs = p;
-        break;
-    }
-}
-// 解析钩子 PATH 专用真 node 目录（在 wt 赋值前以会话 cwd 执行，探针本身与 cwd 无关）
-{
-    const r = await runSh("sh", ["-c", hookNodeDirProbe(nodeAbs)]);
-    const d = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
-    if (d.startsWith("/"))
-        hookNodeBinDir = d;
-}
-// 观测 home 装配先于参数校验（invalid-args 等早退边界可落盘；node 未定位到时装配失败
+// 观测 home 装配先于参数校验（invalid-args 等早退边界可落盘；home 探针失败
 // 降级为「路径未装配」告警，不阻断业务）；execution start 紧随其后
 {
     const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);
@@ -869,9 +825,8 @@ async function sweepResidualChanges() {
     if (add.exitCode !== 0) {
         throw new Error(`终态清扫 git add 失败（exit ${add.exitCode}）：${add.stderr.trim() || add.stdout.trim()}；人工 commit 后重新发起`);
     }
-    // git commit 会触发 pre-commit 全套钩子（typecheck+lint 分钟级），引擎 world.run 默认 300s 会误杀
-    // （2026-10-26 用户裁决：子进程墙钟上限全部 ≥1h，下同）
-    const cm = await runSh("git", ["commit", "-m", `chore: prl end-of-run sweep (${paths.length} files)`], { timeoutMs: 7_200_000 });
+    // git commit 会触发 pre-commit 全套钩子（typecheck+lint 分钟级），统一走 commitGit（带 2h timeoutMs）
+    const cm = await commitGit(`chore: prl end-of-run sweep (${paths.length} files)`);
     if (cm.exitCode !== 0) {
         throw new Error(`终态清扫 commit 失败（exit ${cm.exitCode}）：${cm.stderr.trim() || cm.stdout.trim()}；人工 commit 后重新发起`);
     }
@@ -903,15 +858,6 @@ async function existsViaNode(path) {
 }
 /** shell 单引号转义：'…'\''…' 形态，覆盖任意路径/内容安全嵌入 sh -c 脚本。 */
 const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
-// nodeAbs 在文件头观测装配前解析；commitShScript 闭包引用，调用时恒已赋值。
-/** git commit 经 PATH 前缀执行（2026-10-11 教训：pre-commit 钩子子进程沿引擎默认
- *  PATH 找不到 nvm node/npx/pnpm，`npx: command not found` 红灯——钩子跑在 git commit
- *  的子进程环境里）。前缀 = hookNodeBinDir（真 node bin 目录，非 Electron MacOS 目录）
- *  + macOS pnpm 默认位 + 原 PATH；HOME 展开留给 sh，路径字面经 shq 转义。 */
-const commitShScript = (argv) => {
-    const head = hookNodeBinDir !== "" ? `${shq(hookNodeBinDir)}:` : "";
-    return `PATH=${head}"$HOME"/Library/pnpm:"$PATH" git ${argv.map(shq).join(" ")}`;
-};
 // pre-merge 结构化结果（pr-pre-merge.sh 唯一写入方，2026-11-04 切 JSON：脚本同目录
 // 双写 premerge-result.json {schemaVersion, result, timestamp, headCommit, changeset}；
 // 旧文本 marker 的 result="..." 正则提值退役——pr-status.sh 仍读文本形态不受影响）。
@@ -1894,7 +1840,7 @@ async function runCrFixOnce(diffBase, batch1Paths, attempt) {
                 }
                 if (staged.length > 0) {
                     const commitMsg = `fix: review round ${round} — ${mustFix} must-fix`;
-                    let commitRes = await runSh("sh", ["-c", commitShScript(["commit", "-m", commitMsg])], { timeoutMs: 7_200_000 });
+                    let commitRes = await commitGit(commitMsg);
                     if (commitRes.exitCode !== 0) {
                         // 提交前自动检查（pre-commit hook）拦截 → 环境恢复 agent 读报错、执行报错写明的
                         // 环境恢复命令后重跑同一 commit（对齐 review-fix-loop / dev-merge-gates 同源机制
@@ -1922,7 +1868,7 @@ async function runCrFixOnce(diffBase, batch1Paths, attempt) {
                             throw new Error(`环境恢复 agent 返回非文本失败标记（无有效环境修复回复）：${JSON.stringify(envReply)}——按失败处置，人工核对该 pre-commit 报错（${firstErr.split("\n")[0] ?? ""}）后重新发起本 workflow`);
                         }
                         log(`环境恢复 agent 回复（末 15 行）：\n${envReply.split("\n").slice(-15).join("\n")}`);
-                        commitRes = await runSh("sh", ["-c", commitShScript(["commit", "-m", commitMsg])], { timeoutMs: 7_200_000 });
+                        commitRes = await commitGit(commitMsg);
                         if (commitRes.exitCode !== 0) {
                             // ── content 补修子循环（设计 commit-content-self-heal §3.1）──
                             // env 恢复后重跑仍被拦截 = 恢复需要修改仓库内文件（如 e2e-map 补登记）。
@@ -2008,7 +1954,7 @@ async function runCrFixOnce(diffBase, batch1Paths, attempt) {
                                 // 补修文件必须进 staged（e2e-map 等登记门禁按 --staged 模式只查暂存内容，不进 staged 则门禁原样再拦，补修白做）
                                 await runSh("git", ["add", "--", ...roundRepairFiles], { timeoutMs: 7_200_000 });
                                 // 重跑同一条 commit（命令与参数与首次完全一致——journal 重放确定性保持）
-                                commitRes = await runSh("sh", ["-c", commitShScript(["commit", "-m", commitMsg])], { timeoutMs: 7_200_000 });
+                                commitRes = await commitGit(commitMsg);
                                 if (commitRes.exitCode === 0) {
                                     log(`补修重试成功（第 ${repairTries} 次补修）：补修文件 ${allRepairFiles.join("、") || "（无）"}；报错首行：${lastContentErr.split("\n")[0] ?? ""}${lastNote !== "" ? `；补修说明：${lastNote}` : ""}`);
                                     break;
@@ -2071,13 +2017,8 @@ async function runCrFixOnce(diffBase, batch1Paths, attempt) {
     return finish("max-rounds", maxRounds, `${maxRounds} 轮耗尽仍有活跃问题：${issues.filter((i) => i.status === "open" || i.status === "regressed").map((i) => i.id).join(", ") || "（见聚合报告）"}`);
 }
 // ══ 9 step 主流程 ══
-// ── 环境预检：nodeAbs 非空核对（解析已在文件头观测装配前完成，候选链 TAIJI_AGENT_ENGINE_NODE
-//    → command -v → nvm → 常见安装位）──
+// ── 环境预检（node 可用性与子进程 PATH 由宿主环境契约保证，脚本不预探） ──
 phase("环境预检");
-if (nodeAbs === "") {
-    await failObs('setup-failure', '无法定位 node 可执行文件（command -v / nvm 目录 / 常见安装位均未命中）：本 workflow 的统一 commit 经 PATH 前缀执行（pre-commit 钩子子进程需要可用的 node/npx/pnpm）。恢复动作：把 nvm node 暴露到系统级 PATH（如 sudo ln -sf "$HOME"/.nvm/versions/node/<版本>/bin/node /usr/local/bin/node，或向 /etc/paths.d/ 追加 nvm bin 目录）后重新发起。');
-}
-log(`node 可执行：${nodeAbs}`);
 // ── skillDataDir 解析（impl-spec §2.1；cr-fix 报告根与原 .review/ 产物根在此落定）──
 // projectRoot 取 git toplevel（workflow 在仓库根发起，show-toplevel 即项目根；realpath 由
 // slug 探针内部完成——symlink/尾斜杠/.. 形态全部规范化，解析失败报错不静默）。
@@ -2322,7 +2263,7 @@ await step("pr-meta", async () => {
                     throw new Error(`changeset 文件 git add 失败（${f}，exit ${r.exitCode}）：${r.stderr.trim()}；确认 agent 实际写入了该路径`);
                 }
             }
-            const commitRes = await runSh("git", ["commit", "-m", "chore: add changeset"]);
+            const commitRes = await commitGit("chore: add changeset");
             if (commitRes.exitCode !== 0) {
                 throw new Error(`changeset 统一 commit 失败（exit ${commitRes.exitCode}）：${commitRes.stderr.trim() || commitRes.stdout.trim()}；文件已 staged，人工 commit 后重新发起`);
             }
@@ -2539,7 +2480,7 @@ const NEEDS_HUMAN_RE = /^needs-human: /;
 async function growthGateScriptPresent() {
     return (await existsViaNode("scripts/test-growth-gate.mjs")) && (await existsViaNode("scripts/quality-gates.mjs"));
 }
-/** 单次定向调用（node 经 nodeAbs——裸 runSh("node") 在引擎 PATH 无 nvm node 时 ENOENT）。 */
+/** 单次定向调用（经 runNode 调 node，子进程 PATH 由宿主环境契约保证）。 */
 async function runGrowthGateOnce(baseRef) {
     const r = await runNode(["scripts/quality-gates.mjs", "--side", "pr-cr-fix", "--base", baseRef, "--only", "test-growth", "--json"]);
     if (r.exitCode === 2) {
@@ -2775,7 +2716,7 @@ phase("条件评审修复循环");
 await step("cr-fix", async () => {
     // 维度清单不走宿主 files.glob——它对路径中的 symlink 目录不跟随，`.agents`（workspace
     // 根共享实体经 worktree symlink 形态）下恒空 → reviewers 逃生舱失效；改用 fs.readdirSync
-    // （跟随路径 symlink）经 nodeAbs 执行，返回形态与原 glob 一致（相对路径列表）。存量缺陷
+    // （跟随路径 symlink）经 runNode 执行，返回形态与原 glob 一致（相对路径列表）。存量缺陷
     // 2026-10-12 由 commit-content-self-heal 验证暴露后就地修复（范围外必要改动，deviations 登记）。
     const relReviewers = (await runNode(["-e", "const fs=require('fs'),d='.agents/skills/dev-merge/agents';try{process.stdout.write(fs.readdirSync(d).filter(f=>/^review-.+\\.md$/.test(f)).map(f=>d+'/'+f).join('\\n'))}catch(e){}"])).stdout.split("\n").filter(Boolean).sort();
     let picked;

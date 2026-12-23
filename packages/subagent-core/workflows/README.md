@@ -1,18 +1,29 @@
 # 内置 Workflow
 
-本目录下 5 个 `.js` 文件是随包分发的内置 workflow 脚本，单文件自包含（零本地 `require`、零 `import`/`export`），由 workflow 引擎在沙箱内执行。每个文件的 `@pi-meta` 注释块声明 `parameters` JSON Schema，发起时引擎先用 AJV 按该 schema 校验 `args`，再跑沙箱静态检查。
+本目录随包分发的通用内置 workflow 脚本为 `review-fix-loop.js` 与 `wait-until.js` 两个（另有 `review-fix-loop-utils.cjs` / `review-fix-loop-utils.d.cts` 构建与声明配套文件）。每个 `.js` 都是单文件自包含脚本（零本地 `require`、零 `import`/`export`），由 workflow 引擎在沙箱内执行。每个文件的 `@pi-meta` 注释块声明 `parameters` JSON Schema，发起时引擎先用 AJV 按该 schema 校验 `args`，再跑沙箱静态检查。
 
-`<available_workflows>` 注入段每轮列出可发现的 workflow（内置 + 项目 `.pi/workflows/` + 用户 `~/.pi/agent/workflows/`，同名 last-writer-wins），条目的 `<location>` 即脚本绝对路径。
+`<available_workflows>` 注入段每轮列出可发现的 workflow（内置 + 项目 `.pi/workflows/` + 用户 `~/.pi/agent/workflows/`，同名 last-writer-wins），条目的 `<location>` 即脚本绝对路径。本目录作为包内置约定目录会被自动扫入该清单。
 
 ## 内置脚本与必填参数
 
 | 脚本 | 用途 | 必填参数（meta `parameters.required`） | 其他参数约束 |
 |------|------|--------------------------------------|--------------|
 | `review-fix-loop.js` | 多批串行审查-修复循环（批内并行 review → aggregate → 分组并行 fix → 重审，唯一带改码/commit 副作用的内置脚本） | `targetType`、`target` | `anyOf`：`batch1` 或 `agents` 至少传一个（`patternProperties` 另允许 `batch2..batchN`；`additionalProperties: false` 拒绝未声明键）。`targetType` ∈ `git-diff` / `file` / `dir` / `text`；`autoCommit` 默认 `false`（改文件但不 commit，需提交显式传 `autoCommit: true`） |
-| `dev-merge-gates.js` | dev-merge 前置两步：quality-gates 门禁 + 分支审查循环（含聚合、分组修复与熔断） | 无（meta 未声明 `required`） | 脚本入口校验强制 `base` 为非空 ref 名（缺省即 `failObs` 抛错，不静默回退 merge-base）；`worktree`（可选，绝对路径）、`maxRounds`（1-50，默认 10）等可选 |
-| `merge.js` | merge skill 九阶段合并发布单流程（15 step 串行，终态 `released` / `failed` / `needs-squash-approval` / `needs-human`） | `worktree` | `worktree` 为 feature worktree 绝对路径（脚本校验非空绝对路径且不得为 `main`）；`prNumber` / `squashMode` / `maxRescueRounds` / `skipSteps` 等可选 |
-| `pr-lifecycle.js` | PR 生命周期（静态门禁 / PR 元数据 / 提交 / 约束 / gate-suite / cr-fix / simplify / final-gates） | 无（meta 未声明 `required`） | 脚本入口校验强制 `base` 为非空 ref 名；`worktree`（可选，绝对路径）、`reviewers` / `simplifyMode` / `skipSteps` 等可选 |
 | `wait-until.js` | 通用条件等待（`git-ancestor` / `dir-absent` / `dir-present` / `file-absent` / `file-present` / `file-contains` 六种原语按间隔轮询，零 subagent） | `targetLabel`、`checks` | `checks` 为 `anyOf`：JSON 数组字符串或检查对象数组。参数非法直接 `throw`（不产生报告）；全部满足返回完成报告，正常轮询超时返回带终态的停回报告 |
+
+## taiji 仓私有研发流程脚本（不在本目录，不随包分发）
+
+`merge` / `pr-lifecycle` / `dev-merge-gates` 是 taiji 仓库自有的研发流程脚本，**不放进本包 `workflows/` 目录**（避免被当作通用内置脚本扫入所有项目的 `<available_workflows>` 并打进 npm tarball）：
+
+- 单源：本目录 `project-src/<name>.shared.ts` + `<name>.pi.tpl.js`（pi 壳）+ `<name>.zcode.tpl.ts`（zcode 壳），构建器 = `packages/subagent-core/scripts/build-project-workflows.mjs`。
+- pi 产物落点：taiji 仓内 `scripts/workflows/<name>.js`（不入 npm 包、不进 `<available_workflows>`；由门禁 `.githooks/check-workflow-scripts.mjs` 同样做 meta / 静态检查 / AsyncFunction 构造校验）。
+- 发起方式：由对应 skill（`merge` / `pr-cr-fix` / `dev-merge`）经 `workflow_run` 以绝对路径发起，`name` 传 `<目标 worktree 根>/scripts/workflows/<name>.js`（`workflow_run` 按 `name` 绝对路径直接读源码发起，不要求在发现列表中）。
+
+| 脚本（`scripts/workflows/`） | 用途 | 参数约束 |
+|------------------------------|------|----------|
+| `merge.js` | merge skill 九阶段合并发布单流程（15 step 串行，终态 `released` / `failed` / `needs-squash-approval` / `needs-human`） | `worktree` 必填（feature worktree 绝对路径，不得为 `main`）；`prNumber` / `squashMode` / `maxRescueRounds` / `skipSteps` 等可选 |
+| `pr-lifecycle.js` | PR 生命周期（静态门禁 / PR 元数据 / 提交 / 约束 / gate-suite / cr-fix / simplify / final-gates） | `base` 强制非空 ref 名；`worktree`（可选，绝对路径）、`reviewers` / `simplifyMode` / `skipSteps` 等可选 |
+| `dev-merge-gates.js` | dev-merge 前置两步：quality-gates 门禁 + 分支审查循环（含聚合、分组修复与熔断） | `base` 强制非空 ref 名；`worktree`（可选，绝对路径）、`maxRounds`（1-50，默认 10）等可选 |
 
 参数失败语义：
 
@@ -25,15 +36,19 @@
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `name` | `string`（必填） | 单个 `.js` 脚本绝对路径（支持 `~/` 展开）。取 `<available_workflows>` 对应条目的 `<location>`；脚本源码在发起时冻结，后续 `resume` 重放该冻结源码 |
+| `name` | `string`（必填） | 单个 `.js` 脚本绝对路径（支持 `~/` 展开）。通用内置脚本取 `<available_workflows>` 对应条目的 `<location>`；仓内私有脚本传 `<目标 worktree 根>/scripts/workflows/<name>.js`；脚本源码在发起时冻结，后续 `resume` 重放该冻结源码 |
 | `args` | `Record<string, unknown>`（可选，默认 `{}`） | 传给脚本的业务参数对象（脚本内 `$ARGS`），按 `@pi-meta parameters` schema 校验。**业务参数只放 `args` 内，禁止平铺到工具顶层** |
 | `model` | `string`（可选） | run 级初始模型覆盖（`provider/modelId` 或已配置档位 id） |
 | `thinkingLevel` | `string`（可选） | 推理档位：`off` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max` |
 
-调用形态示例（占位符按 `<available_workflows>` 注入的实际 `<location>` 与路径替换）：
+调用形态示例（前两条 `<location>` 占位符按 `<available_workflows>` 注入替换；第三条为仓内私有脚本绝对路径形态）：
 
 ```json
-{"name": "<merge.js 的 location 绝对路径>", "args": {"worktree": "<feature worktree 绝对路径>"}}
+{"name": "<review-fix-loop.js 的 location 绝对路径>", "args": {"targetType": "git-diff", "target": "main", "batch1": "<reviewer.md 的 location 绝对路径>", "autoCommit": false}}
+```
+
+```json
+{"name": "<目标 worktree 根>/scripts/workflows/merge.js", "args": {"worktree": "<feature worktree 绝对路径>"}}
 ```
 
 ```json

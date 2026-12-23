@@ -1,9 +1,9 @@
 /* @pi-meta
 name: dev-merge-gates
 description: dev-merge 的前置两步 workflow（质量门禁与 changeset 前置 + 分支增量多维审查修复循环），由 dev-merge skill 第 1.6/1.7 步发起，终态产出合并裁决结论
-when: pi 主 agent 执行 dev-merge skill 第 1.6/1.7 步时发起（workflow_run 工具，name 取
-  <available_workflows> 清单对应项的 location 绝对路径、参数放 args 对象；发起前 cwd 必须已在
-  待合并 feat worktree 根）
+when: pi 主 agent 执行 dev-merge skill 第 1.6/1.7 步时发起（本仓研发流程脚本，经 skill 以绝对路径调用：
+  workflow_run 的 name 传 <目标 worktree 根>/scripts/workflows/dev-merge-gates.js 绝对路径、参数放 args 对象；
+  发起前 cwd 必须已在待合并 feat worktree 根）
 notFor: merge/cleanup 机械步骤（走 dev-merge.sh）与传播检查（dev-merge SKILL 第 1.8 步编排）
 phases: ['质量门与 changeset 前置（gates，恒跑）', 'branch-review 审查修复循环（每轮重审活跃维度）', '聚合裁决（跨维度合并与修复分组）', '修复执行（分组修复 + 组级提交）']
 parameters:
@@ -28,13 +28,14 @@ parameters:
 usage: |
   ## 使用说明
   - 发起前 cwd 必须已在待合并 feat worktree 根；发起前工作区必须全干净（tracked + untracked）
-  - 发起：workflow_run 工具，如 {"name":"<available_workflows 中本项 location>","args":{"base":"<目标集成分支>"}}（参数只在 args 内，不平铺顶层）
+  - 发起：workflow_run 工具，本仓研发流程脚本经 skill 以绝对路径调用（name 传 <目标 worktree 根>/scripts/workflows/dev-merge-gates.js 绝对路径），如 {"name":"<目标 worktree 根>/scripts/workflows/dev-merge-gates.js","args":{"base":"<目标集成分支>"}}（参数只在 args 内，不平铺顶层）
   - 终态 return：status=done（gates 与 branch-review 全绿，进 dev-merge 第 1.8 步传播检查）
     或 failed（failedStep/terminated/remaining/disputed/deferredCommits/recovery——按
     dev-merge SKILL 审查失败分级处置，打回级不进第 2 步合并）
 */
 // 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
-//（源 = workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），勿手工维护。
+//（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），
+// 落点 = 本仓 scripts/workflows/dev-merge-gates.js（taiji 仓私有研发脚本，不进 npm 包与 <available_workflows>），勿手工维护。
 
 // ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──
 // 本层只做承载形态转换；白名单校验与类型 fail-fast 全部由公共体参数段接管（单一权威，

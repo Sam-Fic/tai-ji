@@ -1,11 +1,11 @@
-// 内置 workflow P1-6（参数 schema + 参数非法抛错）与 P2-8（nodeAbs 优先解析 + 统一 node 执行器）回归测试。
+// 项目 workflow P1-6（参数 schema + 参数非法抛错）与环境契约（探针退役、runSh/runNode 纯 cwd 薄包装、commit 收口）回归测试。
 // 纯内存 mock（AsyncFunction + mock facade/effect + typescript.transpileModule 直跑 shared 源）：
 // 不启动 worker / 引擎 / 子进程，不写临时目录文件，不走真实时钟等待。
 
 import { readFileSync } from "node:fs";
 import nodeOs from "node:os";
 import nodePath from "node:path";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as ts from "typescript";
@@ -20,6 +20,9 @@ import type { WorkflowPorts } from "../workflow/engine/ports.ts";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const WORKFLOWS_DIR = join(TEST_DIR, "..", "..", "workflows");
+const REPO_ROOT = resolve(TEST_DIR, "..", "..", "..", "..");
+const REPO_WORKFLOWS_DIR = join(REPO_ROOT, "scripts", "workflows");
+const REPO_PRIVATE_NAMES = new Set(["merge", "pr-lifecycle", "dev-merge-gates"]);
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
@@ -49,7 +52,8 @@ async function runScriptBody(body: string, facades: Facades): Promise<unknown> {
 }
 
 function readBuilt(name: string): string {
-  return readFileSync(join(WORKFLOWS_DIR, `${name}.js`), "utf8");
+  const dir = REPO_PRIVATE_NAMES.has(name) ? REPO_WORKFLOWS_DIR : WORKFLOWS_DIR;
+  return readFileSync(join(dir, `${name}.js`), "utf8");
 }
 
 function parametersOf(name: string): Record<string, unknown> {
@@ -279,77 +283,46 @@ describe("P1-6 wait-until 参数校验失败抛错（不返回 completed 报告�
   });
 });
 
-// ── P2-8：TAIJI_AGENT_ENGINE_NODE 第一优先 + nodeAbs 先于一切 node 调用解析 ───
+// ── 环境探针退役：子进程 node 与 PATH 由宿主环境契约保证，脚本不自行探测或改写 env ──
 
-type EffectInput = { cmd: string; args?: unknown[]; cwd?: unknown; timeoutMs?: number };
-
-const ELECTRON_ABS = "/mock-app/TaiJi.app/Contents/MacOS/Electron";
-const NVM_HOOK_BIN = "/mock-home/.nvm/versions/node/v22.11.0/bin";
-
-function isHookDirProbeScript(s: string): boolean {
-  return s.includes("best=") && s.includes("mktemp -d") && s.includes(".nvm/versions/node");
-}
+type EffectInput = { cmd: string; args?: unknown[]; cwd?: unknown; timeoutMs?: unknown; env?: unknown };
 
 function argsOf(call: EffectInput | undefined): string[] {
   return call && Array.isArray(call.args) ? call.args.map(String) : [];
 }
 
-describe("P2-8 内置脚本 nodeAbs 解析与 node 执行器（mock effect 驱动内置 pi 产物前段）", () => {
+const ENV_PROBE_BANNED_TOKENS = [
+  "NODE_PROBES",
+  "nodeAbs",
+  "hookNodeBinDir",
+  "hookNodeDirProbe",
+  "ELECTRON_RUN_AS_NODE",
+  "TAIJI_AGENT_ENGINE_NODE",
+  "mktemp",
+] as const;
+
+describe("环境探针退役（3 个仓私有脚本产物与 shared 源反向锁 + mock proc.exec 前段推进）", () => {
   for (const name of ["merge", "pr-lifecycle", "dev-merge-gates"] as const) {
-    it(`${name}.js：TAIJI_AGENT_ENGINE_NODE 可执行(-x)时作为第一候选命中，runNode 跑 Electron 带 ELECTRON_RUN_AS_NODE=1，钩子目录探针独立`, async () => {
-      const envNode = ELECTRON_ABS;
-      const procInputs: EffectInput[] = [];
-      const unexpected: string[] = [];
-      const facades = makeFacades({
-        $ARGS: {},
-        effect: async (effectName: string, input: unknown) => {
-          if (effectName !== "proc.exec" || !isRecord(input)) return { ok: true, value: {} };
-          const call = input as EffectInput;
-          procInputs.push(call);
-          const cmdArgs = argsOf(call);
-          const wrapperScript = String(cmdArgs[1] ?? "");
-          const innerScript = String(cmdArgs.at(-1) ?? "");
-          let value = { exitCode: 1, stdout: "", stderr: "not-mocked", timedOut: false };
-          if (cmdArgs[3] === "sh" && isHookDirProbeScript(innerScript)) {
-            value = { exitCode: 0, stdout: `${NVM_HOOK_BIN}\n`, stderr: "", timedOut: false };
-          } else if (cmdArgs[3] === "sh" && innerScript.includes("TAIJI_AGENT_ENGINE_NODE") && innerScript.includes("[ -x")) {
-            value = { exitCode: 0, stdout: `${envNode}\n`, stderr: "", timedOut: false };
-          } else if (cmdArgs[3] === "sh" && (innerScript.includes("command -v node") || innerScript.includes(".nvm/versions/node"))) {
-            value = { exitCode: 0, stdout: "/usr/local/bin/node\n", stderr: "", timedOut: false };
-          } else if (wrapperScript.includes("export ELECTRON_RUN_AS_NODE=1") && cmdArgs[3] === envNode && innerScript.includes("homedir()")) {
-            value = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-          } else {
-            unexpected.push(innerScript || wrapperScript);
-          }
-          return { ok: true, value };
-        },
-      });
-      const err = await captureAsyncError(() => runScriptBody(readBuilt(name), facades));
-      expect(err.message).toMatch(name === "merge" ? /参数 worktree 必传/ : /参数 base 必填/);
-      expect(unexpected).toEqual([]);
-      const hasHookProbe = name !== "dev-merge-gates";
-      expect(procInputs).toHaveLength(hasHookProbe ? 3 : 2);
-      // 首个 env 探针是 -x 可执行位检查，且非 node runSh 剥除了 ELECTRON_RUN_AS_NODE
-      expect(String(procInputs[0]?.args?.at(-1) ?? "")).toContain('[ -x "$TAIJI_AGENT_ENGINE_NODE" ]');
-      expect(String(procInputs[0]?.args?.[1] ?? "")).toContain("unset ELECTRON_RUN_AS_NODE");
-      if (hasHookProbe) {
-        const hookScript = String(procInputs[1]?.args?.at(-1) ?? "");
-        expect(isHookDirProbeScript(hookScript)).toBe(true);
-        // 钩子目录探针绝不读 $TAIJI_AGENT_ENGINE_NODE 所在目录；兜底 wrapper 参数传入已解析的 nodeAbs
-        expect(hookScript).not.toContain("TAIJI_AGENT_ENGINE_NODE");
-        expect(hookScript).toContain(`'${envNode}'`);
+    it(`${name}：产物与 shared 源均不含 node/PATH 探针、env 改写与 mktemp wrapper`, () => {
+      const built = readBuilt(name);
+      const shared = readFileSync(join(WORKFLOWS_DIR, "project-src", `${name}.shared.ts`), "utf8");
+      for (const token of ENV_PROBE_BANNED_TOKENS) {
+        expect(built, `${name} 产物残留 ${token}`).not.toContain(token);
+        expect(shared, `${name} shared 残留 ${token}`).not.toContain(token);
       }
-      const obsHomeArgs = argsOf(procInputs.at(-1));
-      expect(obsHomeArgs[3]).toBe(envNode);
-      expect(String(obsHomeArgs.at(-1))).toContain("homedir()");
-      expect(String(obsHomeArgs[1])).toContain("export ELECTRON_RUN_AS_NODE=1");
-      expect(String(obsHomeArgs[1])).not.toContain("unset ELECTRON_RUN_AS_NODE");
-      for (const c of procInputs) expect(c.cwd).toBeUndefined();
+      for (const text of [built, shared]) {
+        expect(text).not.toContain("PATH=");
+        expect(text).not.toContain("Library/pnpm");
+        expect(text).not.toContain("export ");
+        expect(text).not.toContain("unset ");
+      }
+      // runNode 薄封装自身片段不含 env 改写（转发 "node" 或经 runAt 以 "node" 为命令）
+      const runNodeLine = built.split("\n").find((l) => l.startsWith("const runNode = ")) ?? "";
+      expect(runNodeLine).toContain('"node"');
     });
 
-    it(`${name}.js：TAIJI_AGENT_ENGINE_NODE 未命中（空/不可执行）时回落 PATH command -v，探 home 经 runNode 绝对路径`, async () => {
+    it(`${name}.js：不做 node 路径预探，首次 proc.exec 即 runNode 直调 "node" 并推进到参数校验`, async () => {
       const procInputs: EffectInput[] = [];
-      const unexpected: string[] = [];
       const facades = makeFacades({
         $ARGS: {},
         effect: async (effectName: string, input: unknown) => {
@@ -357,80 +330,53 @@ describe("P2-8 内置脚本 nodeAbs 解析与 node 执行器（mock effect 驱�
           const call = input as EffectInput;
           procInputs.push(call);
           const cmdArgs = argsOf(call);
-          const wrapperScript = String(cmdArgs[1] ?? "");
-          const innerScript = String(cmdArgs.at(-1) ?? "");
-          let value = { exitCode: 1, stdout: "", stderr: "not-mocked", timedOut: false };
-          if (cmdArgs[3] === "sh" && isHookDirProbeScript(innerScript)) {
-            value = { exitCode: 0, stdout: `${NVM_HOOK_BIN}\n`, stderr: "", timedOut: false };
-          } else if (cmdArgs[3] === "sh" && innerScript.includes("TAIJI_AGENT_ENGINE_NODE")) {
-            value = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-          } else if (cmdArgs[3] === "sh" && innerScript.includes("command -v node")) {
-            value = { exitCode: 0, stdout: "/fallback-node/bin/node\n", stderr: "", timedOut: false };
-          } else if (wrapperScript.includes("export ELECTRON_RUN_AS_NODE=1") && cmdArgs[3] === "/fallback-node/bin/node" && innerScript.includes("homedir()")) {
-            value = { exitCode: 0, stdout: "", stderr: "", timedOut: false };
-          } else {
-            unexpected.push(innerScript || wrapperScript);
+          if (call.cmd === "bash" && cmdArgs[3] === "node" && String(cmdArgs.at(-1)).includes("homedir()")) {
+            return { ok: true, value: { exitCode: 0, stdout: "/mock-home", stderr: "", timedOut: false } };
           }
-          return { ok: true, value };
+          return { ok: true, value: { exitCode: 1, stdout: "", stderr: "mock-stop", timedOut: false } };
         },
       });
       const err = await captureAsyncError(() => runScriptBody(readBuilt(name), facades));
       expect(err.message).toMatch(name === "merge" ? /参数 worktree 必传/ : /参数 base 必填/);
-      expect(unexpected).toEqual([]);
-      expect(procInputs).toHaveLength(name !== "dev-merge-gates" ? 4 : 3);
-      const obsHomeArgs = argsOf(procInputs.at(-1));
-      expect(obsHomeArgs[3]).toBe("/fallback-node/bin/node");
-      expect(String(obsHomeArgs.at(-1))).toContain("homedir()");
-      for (const c of procInputs) expect(c.cwd).toBeUndefined();
+      // 无 NODE_PROBES / 钩子目录探针：第 1 次 proc.exec 就是 obsHome 的 runNode，随后即进入参数校验早退
+      //（pi 构建期剥离 B-1 NODE_OBS_HASH 探针块）
+      expect(procInputs).toHaveLength(1);
+      const first = procInputs[0];
+      expect(first?.cmd).toBe("bash");
+      const a = argsOf(first);
+      expect(a[0]).toBe("-c");
+      expect(a[1]).toBe('exec "$@"');
+      expect(a.slice(2, 5)).toEqual(["bash", "node", "-e"]);
+      expect(String(a.at(-1))).toContain("homedir()");
+      for (const c of procInputs) {
+        expect(c.cwd).toBeUndefined();
+        expect(c.env).toBeUndefined();
+        const joined = argsOf(c).join(" ");
+        expect(joined).not.toContain("export ");
+        expect(joined).not.toContain("unset ");
+        expect(joined).not.toContain("PATH=");
+        expect(joined).not.toContain("command -v node");
+        expect(joined).not.toContain(".nvm/versions/node");
+      }
     });
   }
 
-  it("dev-merge-gates.js：nodeAbs 全候选落空立即 failObs('setup-failure')，不进入 obsHome 探针或 existsViaNode", async () => {
-    const procInputs: EffectInput[] = [];
-    const facades = makeFacades({
-      $ARGS: { base: "main" },
-      effect: async (effectName: string, input: unknown) => {
-        if (effectName !== "proc.exec" || !isRecord(input)) return { ok: true, value: {} };
-        procInputs.push(input as EffectInput);
-        return { ok: true, value: { exitCode: 1, stdout: "", stderr: "", timedOut: false } };
-      },
-    });
-    const err = await captureAsyncError(() => runScriptBody(readBuilt("dev-merge-gates"), facades));
-    expect(err.message).toContain("无法定位 node 可执行文件");
-    expect(err.message).toContain("恢复");
-    // 恰好只跑了 4 条 NODE_PROBES 探针，无任何空 nodeAbs（args[3]==""）的 runNode 调用
-    expect(procInputs).toHaveLength(4);
-    for (const c of procInputs) {
-      const a = argsOf(c);
-      expect(a[3]).toBe("sh");
-      expect(c.cwd).toBeUndefined();
-    }
-  });
-
-  it("源码层：三个项目脚本无残留裸 runSh('node') / world.run('node') 调用，dev-merge-gates 保留 timeoutMs 透传", () => {
-    // AST 精确扫描 CallExpression（不受注释里提及 runSh("node") 字样的干扰）
-    const hasNodeExecCall = (src: string): boolean => {
+  it("源码层 AST：无 nodeAbs/hookNodeDirProbe/PATH_PREFIX 标识符；gate-scope-map 与 --base / timeoutMs 锁保持", () => {
+    const collectIdentifiers = (src: string): Set<string> => {
       const sf = ts.createSourceFile("built.js", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-      let found = false;
+      const names = new Set<string>();
       const visit = (node: ts.Node): void => {
-        if (ts.isCallExpression(node)) {
-          const arg0 = node.arguments[0];
-          if (arg0 !== undefined && ts.isStringLiteral(arg0) && arg0.text === "node") {
-            const callee = node.expression;
-            if (ts.isIdentifier(callee) && callee.text === "runSh") found = true;
-            if (ts.isPropertyAccessExpression(callee) && callee.name.text === "run" && ts.isIdentifier(callee.expression) && callee.expression.text === "world") {
-              found = true;
-            }
-          }
-        }
+        if (ts.isIdentifier(node)) names.add(node.text);
         ts.forEachChild(node, visit);
       };
       visit(sf);
-      return found;
+      return names;
     };
     for (const name of ["merge", "pr-lifecycle", "dev-merge-gates"]) {
-      const built = readBuilt(name);
-      expect(hasNodeExecCall(built)).toBe(false);
+      const ids = collectIdentifiers(readBuilt(name));
+      for (const bad of ["nodeAbs", "hookNodeDirProbe", "hookNodeBinDir", "NODE_PROBES", "PATH_PREFIX", "commitShScript"]) {
+        expect(ids.has(bad), `${name} AST 残留标识符 ${bad}`).toBe(false);
+      }
     }
     const gates = readBuilt("dev-merge-gates");
     expect(gates).toContain('runNode(["scripts/gate-scope-map.mjs", "--failed", failedGroups.join(","), "--from-sha", fromSha, "--base", base, "--json"], { timeoutMs: 120_000 })');
@@ -439,19 +385,16 @@ describe("P2-8 内置脚本 nodeAbs 解析与 node 执行器（mock effect 驱�
   });
 });
 
-// ── 任务 1/2/4 回归：runAt 局部 cwd / hookNodeBinDir 与 nodeAbs 分离 / ELECTRON_RUN_AS_NODE 分流 ──
+// ── 执行层薄包装契约：只经 cd 切 cwd、不改 env/PATH、不注入默认墙钟、pr-lifecycle commit 收口 ──
 
 type ShRunResult = { exitCode: number; stdout: string; stderr: string };
 
 type ExecLayerHarness = {
   runSh: (cmd: string, a?: readonly string[], opts?: { timeoutMs?: number }) => Promise<ShRunResult>;
-  runNode: (nodeArgs: string[], opts?: { timeoutMs?: number; cwd?: string }) => Promise<ShRunResult>;
+  runNode: (nodeArgs: string[], opts?: { timeoutMs?: number; cwd?: "main" | "feature" }) => Promise<ShRunResult>;
+  commitGit?: (msg: string) => Promise<ShRunResult>;
   getWt: () => string;
   setWt: (v: string) => void;
-  setNodeAbs: (v: string) => void;
-  setHookNodeBinDir?: (v: string) => void;
-  PATH_PREFIX?: () => string;
-  commitShScript?: (argv: string[]) => string;
 };
 
 function buildExecLayerHarness(
@@ -468,17 +411,10 @@ function buildExecLayerHarness(
   const end = sharedTs.indexOf(endMarker, start);
   if (start < 0 || end <= start) throw new Error(`${name}.shared.ts 执行层片段定位失败`);
   const snippet = sharedTs.slice(start, end);
-  let tail: string;
-  if (name === "merge") {
-    tail = "return { runSh, runNode, getWt: () => wt, setWt: (v: string) => { wt = v; }, setNodeAbs: (v: string) => { nodeAbs = v; }, setHookNodeBinDir: (v: string) => { hookNodeBinDir = v; }, PATH_PREFIX };";
-  } else if (name === "pr-lifecycle") {
-    const cmMatch = sharedTs.match(/const commitShScript = [\s\S]*?\n\};/);
-    const shqMatch = sharedTs.match(/const shq = \(s: string\): string =>[^\n]+\n/);
-    if (!cmMatch || !shqMatch) throw new Error("pr-lifecycle commitShScript/shq 片段提取失败");
-    tail = `${shqMatch[0]}\n${cmMatch[0]}\nreturn { runSh, runNode, getWt: () => wt, setWt: (v: string) => { wt = v; }, setNodeAbs: (v: string) => { nodeAbs = v; }, setHookNodeBinDir: (v: string) => { hookNodeBinDir = v; }, commitShScript };`;
-  } else {
-    tail = "return { runSh, runNode, getWt: () => wt, setWt: (v: string) => { wt = v; }, setNodeAbs: (v: string) => { nodeAbs = v; } };";
-  }
+  const retExpr = name === "pr-lifecycle"
+    ? "{ runSh, runNode, commitGit, getWt: () => wt, setWt: (v: string) => { wt = v; } }"
+    : "{ runSh, runNode, getWt: () => wt, setWt: (v: string) => { wt = v; } }";
+  const tail = `return ${retExpr};`;
   const js = ts.transpileModule(`${snippet}\n${tail}\n`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
   }).outputText;
@@ -486,101 +422,117 @@ function buildExecLayerHarness(
   return make({ run: worldRun }, "/ws/main", "/ws/feat-wt");
 }
 
-describe("runAt / runNode / hookNodeBinDir / ELECTRON_RUN_AS_NODE 共享执行层契约", () => {
+describe("runSh / runNode / commitGit 纯 cwd 执行层契约", () => {
   for (const name of ["merge", "pr-lifecycle", "dev-merge-gates"] as const) {
-    it(`${name}：runSh 剥 ELECTRON_RUN_AS_NODE 与 cwd 键；runNode 置 1 且不污染 wt、不透传 opts.cwd`, async () => {
+    it(`${name}：runSh/runNode 脚本体只含 cd 与 exec（零 export/unset/PATH=），world.run 第三参不含 cwd/env`, async () => {
       const worldRun = vi.fn(async (..._args: unknown[]): Promise<ShRunResult> => ({ exitCode: 0, stdout: "", stderr: "" }));
       const h = buildExecLayerHarness(name, worldRun);
-      h.setNodeAbs(ELECTRON_ABS);
       h.setWt("/ws/feat-wt");
 
       await h.runSh("git", ["status"], { timeoutMs: 4321 });
       const shCall = worldRun.mock.calls.at(-1);
       expect(shCall?.[0]).toBe("bash");
+      expect(shCall?.length).toBe(3);
       const shArgs = shCall?.[1] as string[];
-      expect(shArgs[0]).toBe("-c");
-      expect(shArgs[1]).toBe("unset ELECTRON_RUN_AS_NODE; cd '/ws/feat-wt' && exec \"$@\"");
-      expect(shArgs.slice(2)).toEqual(["bash", "git", "status"]);
+      expect(shArgs).toEqual(["-c", 'cd \'/ws/feat-wt\' && exec "$@"', "bash", "git", "status"]);
       expect(shCall?.[2]).toEqual({ timeoutMs: 4321 });
 
-      // 即使 JS 调用方塞入未知 cwd，runNode 也只经 cd 切换，world.run 第三参恒为干净 { timeoutMs }
-      await h.runNode(["scripts/foo.mjs"], { timeoutMs: 1000, cwd: "/evil-cwd" });
+      await h.runNode(["scripts/foo.mjs"], { timeoutMs: 1000 });
       const nCall = worldRun.mock.calls.at(-1);
       const nArgs = nCall?.[1] as string[];
-      expect(nArgs[1]).toBe("export ELECTRON_RUN_AS_NODE=1; cd '/ws/feat-wt' && exec \"$@\"");
-      expect(nArgs.slice(2)).toEqual(["bash", ELECTRON_ABS, "scripts/foo.mjs"]);
+      expect(nArgs).toEqual(["-c", 'cd \'/ws/feat-wt\' && exec "$@"', "bash", "node", "scripts/foo.mjs"]);
       expect(nCall?.[2]).toEqual({ timeoutMs: 1000 });
       expect(h.getWt()).toBe("/ws/feat-wt");
 
-      // 不传 timeoutMs 时 world.run 只收 2 参（防 zcode 规范化 undefined 为 null 拒收）
+      // 不传 timeoutMs 时不注入默认墙钟（ADR-0190）：world.run 只收 2 参
       await h.runNode(["-e", "1"]);
       expect(worldRun.mock.calls.at(-1)?.length).toBe(2);
       expect(h.getWt()).toBe("/ws/feat-wt");
 
       h.setWt("");
       await h.runSh("git", ["status"]);
-      expect((worldRun.mock.calls.at(-1)?.[1] as string[])[1]).toBe('unset ELECTRON_RUN_AS_NODE; exec "$@"');
+      expect((worldRun.mock.calls.at(-1)?.[1] as string[])[1]).toBe('exec "$@"');
       expect(worldRun.mock.calls.at(-1)?.length).toBe(2);
+
+      for (const call of worldRun.mock.calls) {
+        for (const arg of call) {
+          if (typeof arg !== "string" && (!arg || typeof arg !== "object")) continue;
+          const s = typeof arg === "string" ? arg : JSON.stringify(arg);
+          expect(s).not.toContain("export ");
+          expect(s).not.toContain("unset ");
+          expect(s).not.toContain("PATH=");
+        }
+      }
     });
   }
 
-  it("merge：runNode({cwd:'main'}) 只在子进程 cd mainWt，不改写全局 wt，后续 runSh 仍留在原目录", async () => {
+  it("merge：runNode({cwd:'main'|'feature'}) 只影响当次子进程目录，不改写全局 wt", async () => {
     const worldRun = vi.fn(async (..._args: unknown[]): Promise<ShRunResult> => ({ exitCode: 0, stdout: "", stderr: "" }));
     const h = buildExecLayerHarness("merge", worldRun);
-    h.setNodeAbs(ELECTRON_ABS);
     h.setWt("/ws/feat-wt");
 
     await h.runNode(["scripts/select-affected-e2e.mjs", "--release"], { timeoutMs: 120_000, cwd: "main" });
     let lastArgs = worldRun.mock.calls.at(-1)?.[1] as string[];
-    expect(lastArgs[1]).toBe('export ELECTRON_RUN_AS_NODE=1; cd \'/ws/main\' && exec "$@"');
+    expect(lastArgs[1]).toBe('cd \'/ws/main\' && exec "$@"');
+    expect(lastArgs.slice(2)).toEqual(["bash", "node", "scripts/select-affected-e2e.mjs", "--release"]);
     expect(worldRun.mock.calls.at(-1)?.[2]).toEqual({ timeoutMs: 120_000 });
     expect(h.getWt()).toBe("/ws/feat-wt");
 
     await h.runSh("git", ["status"]);
     lastArgs = worldRun.mock.calls.at(-1)?.[1] as string[];
-    expect(lastArgs[1]).toBe('unset ELECTRON_RUN_AS_NODE; cd \'/ws/feat-wt\' && exec "$@"');
+    expect(lastArgs[1]).toBe('cd \'/ws/feat-wt\' && exec "$@"');
 
     await h.runNode(["x.mjs"], { cwd: "feature" });
     lastArgs = worldRun.mock.calls.at(-1)?.[1] as string[];
-    expect(lastArgs[1]).toContain("cd '/ws/feat-wt'");
+    expect(lastArgs[1]).toBe('cd \'/ws/feat-wt\' && exec "$@"');
+    expect(lastArgs.slice(2)).toEqual(["bash", "node", "x.mjs"]);
     expect(h.getWt()).toBe("/ws/feat-wt");
   });
 
-  it("hookNodeBinDir 专供 PATH_PREFIX/commitShScript（与 Electron 所在 MacOS 目录彻底分离）", () => {
+  it("pr-lifecycle：commitGit 以 argv 直传 git commit -m（不经 sh -c / PATH 前缀）且带 2h timeoutMs", async () => {
     const worldRun = vi.fn(async (..._args: unknown[]): Promise<ShRunResult> => ({ exitCode: 0, stdout: "", stderr: "" }));
-    const mergeH = buildExecLayerHarness("merge", worldRun);
-    mergeH.setNodeAbs(ELECTRON_ABS);
-    mergeH.setHookNodeBinDir?.(NVM_HOOK_BIN);
-    const pp = mergeH.PATH_PREFIX?.() ?? "";
-    expect(pp.startsWith(`PATH='${NVM_HOOK_BIN}':"$HOME"/Library/pnpm:"$PATH" `)).toBe(true);
-    expect(pp).not.toContain("MacOS");
-    mergeH.setHookNodeBinDir?.("");
-    expect(mergeH.PATH_PREFIX?.()).toBe('PATH="$HOME"/Library/pnpm:"$PATH" ');
+    const h = buildExecLayerHarness("pr-lifecycle", worldRun);
+    h.setWt("/ws/feat-wt");
 
-    const prlH = buildExecLayerHarness("pr-lifecycle", worldRun);
-    prlH.setNodeAbs(ELECTRON_ABS);
-    prlH.setHookNodeBinDir?.(NVM_HOOK_BIN);
-    const cm = prlH.commitShScript?.(["commit", "-m", "fix"]) ?? "";
-    expect(cm.startsWith(`PATH='${NVM_HOOK_BIN}':"$HOME"/Library/pnpm:"$PATH" git `)).toBe(true);
-    expect(cm).not.toContain("MacOS");
-    prlH.setHookNodeBinDir?.("");
-    expect(prlH.commitShScript?.(["commit"]).startsWith('PATH="$HOME"/Library/pnpm:"$PATH" git ')).toBe(true);
+    await h.commitGit?.("fix: a 'quoted' message");
+    const call = worldRun.mock.calls.at(-1);
+    expect(call?.[0]).toBe("bash");
+    expect(call?.[1]).toEqual([
+      "-c",
+      'cd \'/ws/feat-wt\' && exec "$@"',
+      "bash",
+      "git",
+      "commit",
+      "-m",
+      "fix: a 'quoted' message",
+    ]);
+    expect(call?.[2]).toEqual({ timeoutMs: 7_200_000 });
+    expect(h.getWt()).toBe("/ws/feat-wt");
+  });
 
-    // 静态防线：merge 不再残留旧 nodeBinDir 函数，三处钩子 PATH 均不取 dirname(nodeAbs)
-    expect(readBuilt("merge")).not.toMatch(/const nodeBinDir\b/);
-    for (const name of ["merge", "pr-lifecycle"] as const) {
-      const src = readBuilt(name);
-      expect(src).not.toContain("nodeAbs.slice(0, nodeAbs.lastIndexOf");
-      const start = src.indexOf("const hookNodeDirProbe = ");
-      const end = src.indexOf('].join("; ");', start);
-      expect(start).toBeGreaterThanOrEqual(0);
-      expect(end).toBeGreaterThan(start);
-      const probeSrc = src.slice(start, end);
-      expect(probeSrc).not.toContain("TAIJI_AGENT_ENGINE_NODE");
-      expect(probeSrc).toContain('[ -x "$d/node" ]');
-      expect(probeSrc).toContain("chmod +x");
-      expect(probeSrc.indexOf(".nvm/versions/node")).toBeLessThan(probeSrc.indexOf("command -v node"));
-      expect(probeSrc.indexOf("command -v node")).toBeLessThan(probeSrc.indexOf("/usr/local/bin"));
+  it("pr-lifecycle：shared 源与 pi 产物中 git commit 仅出现在唯一 commitGit 辅助函数内，且被 5 处统一调用", () => {
+    const shared = readFileSync(join(WORKFLOWS_DIR, "project-src", "pr-lifecycle.shared.ts"), "utf8");
+    const built = readBuilt("pr-lifecycle");
+    const countCommitRunShCalls = (src: string, kind: ts.ScriptKind): number => {
+      const sf = ts.createSourceFile("s", src, ts.ScriptTarget.Latest, true, kind);
+      let count = 0;
+      const visit = (node: ts.Node): void => {
+        if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "runSh") {
+          const serialized = src.slice(node.getStart(sf), node.getEnd());
+          if (serialized.includes('"commit"')) count++;
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      return count;
+    };
+    for (const [src, kind] of [[shared, ts.ScriptKind.TS], [built, ts.ScriptKind.JS]] as const) {
+      expect(src).not.toContain("commitShScript");
+      expect(src).not.toContain("PATH=");
+      expect(src).not.toContain("Library/pnpm");
+      expect(countCommitRunShCalls(src, kind)).toBe(1);
+      expect(src).toContain('runSh("git", ["commit", "-m", msg], { timeoutMs: 7_200_000 })');
+      expect(src.split("await commitGit(").length - 1).toBe(5);
     }
   });
 });

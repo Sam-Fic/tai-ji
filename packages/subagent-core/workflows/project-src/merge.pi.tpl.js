@@ -36,7 +36,7 @@ parameters:
       description: 观测事件采样标记（默认 production；自动化验证用 selftest）
 usage: |
   ## 使用说明
-  - 发起：workflow_run 工具，如 {"name":"<available_workflows 中本项 location>","args":{"worktree":"<workspace>/feat-xxx","squashMode":"auto","maxRescueRounds":2}}（参数只在 args 内，不平铺顶层）
+  - 发起：workflow_run 工具，本仓研发流程脚本经 skill 以绝对路径调用（name 传 <目标 worktree 根>/scripts/workflows/merge.js 绝对路径），如 {"name":"<目标 worktree 根>/scripts/workflows/merge.js","args":{"worktree":"<workspace>/feat-xxx","squashMode":"auto","maxRescueRounds":2}}（参数只在 args 内，不平铺顶层）
   - worktree 必传且不得为 main；gh 已认证；main worktree 存在（<workspace>/main）
   - 终态 return：status=released（含 prUrl/tag/releaseUrl/stages/npmHandoff/rescues/nextAction）
     或 failed / needs-squash-approval / needs-human（含 failedStep/error/recovery）
@@ -45,7 +45,8 @@ usage: |
   - 恢复：failed 处置后重新发起 + skipSteps 跳过已完成 step（squash-check 之外被跳过会触发清理门禁）
 */
 // 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
-//（源 = workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），勿手工维护。
+//（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），
+// 落点 = 本仓 scripts/workflows/merge.js（taiji 仓私有研发脚本，不进 npm 包与 <available_workflows>），勿手工维护。
 
 // ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──
 // 本层只做承载形态转换（字符串 → 对象/数字/数组）；白名单校验与类型 fail-fast 全部由

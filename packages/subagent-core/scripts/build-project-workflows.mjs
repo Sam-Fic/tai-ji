@@ -8,19 +8,21 @@
 //   pi-sandbox-shim.jsfrag pi 沙箱公共适配（world/files/report/artifact/obsNow/obsAppend/branch，经 effect 做写与执行）
 //   observability.shared.ts 公共观测层（仓内固定副本，只消费壳的 obsNow/obsAppend 钩子）
 //
-// 默认把 pi 内置产物写到 packages/subagent-core/workflows/<name>.js；zcode 产物只有显式传
+// pi 产物落盘分两类：taiji 仓私有研发脚本（merge / pr-lifecycle / dev-merge-gates）写到本仓
+// scripts/workflows/<name>.js（不进 npm 包 workflows/、不进 <available_workflows>）；通用脚本
+// wait-until 继续写到包内置 packages/subagent-core/workflows/wait-until.js。zcode 产物只有显式传
 // --zcode-out <dir> 时才写到 <dir>/<name>.dwf.ts，本脚本绝不写仓外 .agents。
 //
 // 用法（从仓根）：
 //   node packages/subagent-core/scripts/build-project-workflows.mjs [--zcode-out <dir>]
 //   node packages/subagent-core/scripts/build-project-workflows.mjs --check [--zcode-out <dir>]
-// --check 不写任何文件：校验 4 个 pi 产物与重生成结果字节一致；若同时给 --zcode-out <dir>，
-// 同时校验 <dir>/<name>.dwf.ts 与重生成结果一致（不一致 exit 1）。
+// --check 不写任何文件：校验 4 个 pi 产物在各自目标目录与重生成结果字节一致，且包 workflows/ 下无
+// 3 个私有脚本旧位置残留；若同时给 --zcode-out <dir>，同时校验 <dir>/<name>.dwf.ts 一致（不一致 exit 1）。
 //
 // typescript 解析：优先本仓 node_modules（createRequire 自本文件/仓根），缺失时再读
 // WORKFLOW_BUILD_TYPESCRIPT 指定的 typescript 入口；不依赖任何个人目录。
 
-import { readFileSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,8 +34,19 @@ const PKG_ROOT = resolve(SCRIPT_DIR, "..");
 const REPO_ROOT = resolve(PKG_ROOT, "..", "..");
 const DEFAULT_SRC_DIR = join(PKG_ROOT, "workflows", "project-src");
 const DEFAULT_PI_OUT_DIR = join(PKG_ROOT, "workflows");
+const REPO_WORKFLOWS_PI_OUT_DIR = join(REPO_ROOT, "scripts", "workflows");
 
 export const PROJECT_WORKFLOW_NAMES = Object.freeze(["dev-merge-gates", "merge", "pr-lifecycle", "wait-until"]);
+// 仓私有研发流程脚本：pi 产物只落仓内 scripts/workflows/，不落包 workflows/（包 workflows/ 会被发现层扫入 <available_workflows>）。
+export const PRIVATE_PROJECT_WORKFLOW_NAMES = Object.freeze(["merge", "pr-lifecycle", "dev-merge-gates"]);
+
+export function piProductOutDir(name) {
+  return PRIVATE_PROJECT_WORKFLOW_NAMES.includes(name) ? REPO_WORKFLOWS_PI_OUT_DIR : DEFAULT_PI_OUT_DIR;
+}
+
+export function piProductPath(name) {
+  return join(piProductOutDir(name), `${name}.js`);
+}
 
 // 无 agent( 调用点的纯机器检查型 workflow（显式登记，不静默豁免「零调用点 = 切分错误」断言）。
 const NO_AGENT = new Set(["wait-until"]);
@@ -747,9 +760,16 @@ function runCli() {
   };
 
   for (const name of PROJECT_WORKFLOW_NAMES) {
-    verifyOrWrite(join(DEFAULT_PI_OUT_DIR, `${name}.js`), pi[name], `pi ${name}.js`);
+    verifyOrWrite(piProductPath(name), pi[name], `pi ${name}.js`);
     if (zcodeOut !== null) {
       verifyOrWrite(join(zcodeOut, `${name}.dwf.ts`), zcode[name], `zcode ${name}.dwf.ts`);
+    }
+  }
+  for (const name of PRIVATE_PROJECT_WORKFLOW_NAMES) {
+    const legacyPath = join(DEFAULT_PI_OUT_DIR, `${name}.js`);
+    if (existsSync(legacyPath)) {
+      console.error(`✗ 私有脚本残留旧包内位置（应只在 scripts/workflows/）：${legacyPath}`);
+      dirty++;
     }
   }
   if (dirty > 0) {

@@ -1,7 +1,8 @@
-// 项目内置 workflow（dev-merge-gates / merge / pr-lifecycle / wait-until）沙箱契约与产物同步门禁。
+// 项目 workflow（dev-merge-gates / merge / pr-lifecycle / wait-until）沙箱契约与产物同步门禁。
+// 前 3 个 taiji 仓私有脚本 pi 产物在本仓 scripts/workflows/，wait-until 在包内置 workflows/。
 // 纯静态解析 + 纯内存重生成比对 + mock facade 驱动公共 shim；不启动 worker / 引擎 / 子进程，不写仓库文件。
 
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import nodeOs from "node:os";
 import nodePath from "node:path";
 import { dirname, join, resolve } from "node:path";
@@ -17,8 +18,18 @@ const PKG_ROOT = resolve(TEST_DIR, "..", "..");
 const WORKFLOWS_DIR = join(PKG_ROOT, "workflows");
 const PROJECT_SRC_DIR = join(WORKFLOWS_DIR, "project-src");
 const BUILDER_PATH = join(PKG_ROOT, "scripts", "build-project-workflows.mjs");
+const REPO_ROOT = resolve(PKG_ROOT, "..", "..");
+const REPO_WORKFLOWS_DIR = join(REPO_ROOT, "scripts", "workflows");
 
 const NAMES = ["dev-merge-gates", "merge", "pr-lifecycle", "wait-until"] as const;
+const PRIVATE_NAMES = ["dev-merge-gates", "merge", "pr-lifecycle"] as const;
+
+/** 各 name pi 产物在磁盘上的唯一合法落点（独立写死映射，作 builder 落盘映射的外部 oracle）。 */
+function piProductFile(name: string): string {
+  return name === "wait-until"
+    ? join(WORKFLOWS_DIR, `${name}.js`)
+    : join(REPO_WORKFLOWS_DIR, `${name}.js`);
+}
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (
   ...args: string[]
 ) => (...facades: unknown[]) => unknown;
@@ -57,7 +68,7 @@ async function loadBuiltProducts(): Promise<BuiltProducts> {
 describe("项目内置 workflow 产物", () => {
   it("4 个产物 @pi-meta 合法且 usage 使用 workflow_run", () => {
     for (const name of NAMES) {
-      const source = readFileSync(join(WORKFLOWS_DIR, `${name}.js`), "utf8");
+      const source = readFileSync(piProductFile(name), "utf8");
       const meta = parseResourceMeta(source, "workflow");
       if (meta === null || meta.kind !== "workflow") throw new Error(`${name}: parseResourceMeta 返回 null`);
       expect(meta.name).toBe(name);
@@ -67,12 +78,24 @@ describe("项目内置 workflow 产物", () => {
       expect(typeof meta.parameters).toBe("object");
       expect(meta.usage ?? "").toContain("workflow_run");
       expect(meta.usage ?? "").not.toContain("action=run");
+      if (name !== "wait-until") {
+        expect(meta.usage ?? "").toContain(`scripts/workflows/${name}.js`);
+      }
+    }
+  });
+
+  it("3 个私有脚本不回流包 workflows/ 目录，包顶层 .js 只剩通用内置脚本", () => {
+    const pkgJs = readdirSync(WORKFLOWS_DIR).filter((f) => f.endsWith(".js")).sort();
+    expect(pkgJs).toEqual(["review-fix-loop.js", "wait-until.js"]);
+    for (const name of PRIVATE_NAMES) {
+      expect(existsSync(join(WORKFLOWS_DIR, `${name}.js`))).toBe(false);
+      expect(existsSync(join(REPO_WORKFLOWS_DIR, `${name}.js`))).toBe(true);
     }
   });
 
   it("4 个产物 checkScriptStatic 零违规、AsyncFunction 构造通过、无拼接标记与 model 透传", () => {
     for (const name of NAMES) {
-      const source = readFileSync(join(WORKFLOWS_DIR, `${name}.js`), "utf8");
+      const source = readFileSync(piProductFile(name), "utf8");
       expect(checkScriptStatic(source)).toEqual([]);
       expect(() => new AsyncFunction(...WORKFLOW_FACADE_NAMES, source)).not.toThrow();
       expect(source).not.toContain("@@STITCH@@");
@@ -89,7 +112,8 @@ describe("项目内置 workflow 产物", () => {
   it("仓内重生成结果与磁盘 4 个 pi 产物字节一致（测试只读，不写文件）", async () => {
     const { pi } = await loadBuiltProducts();
     for (const name of NAMES) {
-      const onDisk = readFileSync(join(WORKFLOWS_DIR, `${name}.js`), "utf8");
+      expect(Object.keys(pi).sort()).toEqual([...NAMES].sort());
+      const onDisk = readFileSync(piProductFile(name), "utf8");
       expect(pi[name]).toBe(onDisk);
     }
   });

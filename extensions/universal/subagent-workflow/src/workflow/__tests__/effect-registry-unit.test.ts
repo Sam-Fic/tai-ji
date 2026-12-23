@@ -8,6 +8,9 @@
 //   非零退出码原样返回、启动 error 映射（git_unavailable / proc.exec exitCode 2 与 1 结果对象）、
 //   ctx.signal abort 只发进程组 SIGTERM 等 close（无 SIGKILL）、proc.exec 显式 timeoutMs 到点 SIGTERM 标
 //   timedOut 并返回 124、未传 / 非正 timeoutMs 不开定时器；
+// - buildWorkflowChildEnv：Electron 基座变量剥除、extraEnv 最后叠加与显式覆盖、PATH 真 node bin
+//   前置去重 / nvm·volta·homebrew·ProgramFiles 候选回退 / 找不到不伪造、默认 node 可执行文件判定
+//   排除 Electron 二进制；proc.exec cwd 相对 workspace resolve，proc.exec / git.exec env 走统一契约；
 // - time.sleep：fake timers 到点 resolve { ms }、abort 清 timer reject aborted、非有限/负数拒绝；
 // - time.now：{ nowMs, iso } 形状一致（setSystemTime 固定时钟断言）。
 
@@ -24,6 +27,11 @@ const fsMocks = vi.hoisted(() => ({
   rmSync: vi.fn(),
   appendFileSync: vi.fn(),
   existsSync: vi.fn(() => false),
+  accessSync: vi.fn(),
+  statSync: vi.fn(),
+  readdirSync: vi.fn(),
+  realpathSync: vi.fn(),
+  constants: { X_OK: 1 },
 }));
 
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -31,7 +39,7 @@ const spawnMock = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", () => ({ ...fsMocks }));
 vi.mock("node:child_process", () => ({ spawn: spawnMock }));
 
-import { createBuiltinEffectRegistry } from "../effect-registry.ts";
+import { buildWorkflowChildEnv, createBuiltinEffectRegistry } from "../effect-registry.ts";
 
 type FakeChild = EventEmitter & {
   stdout: EventEmitter;
@@ -94,11 +102,18 @@ beforeEach(() => {
   vi.clearAllMocks();
   spawnMock.mockReset();
   fsMocks.existsSync.mockReturnValue(false);
+  fsMocks.accessSync.mockReset().mockImplementation(() => undefined);
+  fsMocks.statSync.mockReset().mockImplementation(() => {
+    throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  });
+  fsMocks.readdirSync.mockReset().mockImplementation(() => []);
+  fsMocks.realpathSync.mockReset().mockImplementation((target) => String(target));
   killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
 });
 
 afterEach(() => {
   killSpy.mockRestore();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -203,7 +218,237 @@ describe("fs.appendFile", () => {
   });
 });
 
+function mockNodeFiles(files: Record<string, string>): void {
+  fsMocks.statSync.mockImplementation((target) => {
+    if (!(String(target) in files)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    return { isFile: () => true };
+  });
+  fsMocks.accessSync.mockImplementation((target) => {
+    if (!(String(target) in files)) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+  });
+  fsMocks.realpathSync.mockImplementation((target) => files[String(target)] ?? String(target));
+}
+
+function spawnEnvOf(options: Record<string, unknown>): Record<string, string | undefined> {
+  const env = options["env"];
+  if (typeof env !== "object" || env === null) throw new Error("期望 spawn options.env 为对象");
+  return env as Record<string, string | undefined>;
+}
+
+describe("buildWorkflowChildEnv（宿主工作流子进程环境契约）", () => {
+  it("基座剥除四个 Electron 内部变量且不 mutate baseEnv，其余变量保留", () => {
+    const baseEnv: NodeJS.ProcessEnv = {
+      ELECTRON_RUN_AS_NODE: "1",
+      TAIJI_AGENT_ENGINE_NODE: "/electron/TaiJi",
+      ELECTRON_NO_ASAR: "1",
+      ELECTRON_OVERRIDE_DIST_PATH: "/electron/dist",
+      HOME: "/home/alice",
+      PATH: "/custom/bin",
+      KEEP_ME: "yes",
+    };
+    const env = buildWorkflowChildEnv(baseEnv, undefined, {
+      isNodeBinDir: () => false,
+      listDir: () => [],
+    });
+    expect(env).toEqual({ HOME: "/home/alice", PATH: "/custom/bin", KEEP_ME: "yes" });
+    expect(baseEnv).toMatchObject({
+      ELECTRON_RUN_AS_NODE: "1",
+      TAIJI_AGENT_ENGINE_NODE: "/electron/TaiJi",
+      ELECTRON_NO_ASAR: "1",
+      ELECTRON_OVERRIDE_DIST_PATH: "/electron/dist",
+    });
+  });
+
+  it("extraEnv 在净化基座后叠加：普通键合并，显式传 ELECTRON_RUN_AS_NODE 视为调用方显式意图", () => {
+    const baseEnv: NodeJS.ProcessEnv = {
+      ELECTRON_RUN_AS_NODE: "1",
+      TAIJI_AGENT_ENGINE_NODE: "/electron/TaiJi",
+      EXTRA: "base",
+      PATH: "/custom/bin",
+    };
+    const env = buildWorkflowChildEnv(
+      baseEnv,
+      { EXTRA: "override", ELECTRON_RUN_AS_NODE: "1", TAIJI_AGENT_ENGINE_NODE: "/explicit/node-runner" },
+      { isNodeBinDir: () => false, listDir: () => [] },
+    );
+    expect(env).toEqual({
+      EXTRA: "override",
+      ELECTRON_RUN_AS_NODE: "1",
+      TAIJI_AGENT_ENGINE_NODE: "/explicit/node-runner",
+      PATH: "/custom/bin",
+    });
+  });
+
+  it("原 PATH 优先：按序取第一个真 node bin 目录移到首位，移除其全部旧位置与空段且不查候选目录", () => {
+    const plain = path.resolve("virtual-path/plain");
+    const nodeA = path.resolve("virtual-path/node-a");
+    const nodeB = path.resolve("virtual-path/node-b");
+    const isNodeBinDir = vi.fn((dir: string) => dir === nodeA || dir === nodeB);
+    const listDir = vi.fn(() => ["v22.11.0"]);
+    const env = buildWorkflowChildEnv(
+      { PATH: [plain, nodeA, "", nodeB, nodeA].join(path.delimiter) },
+      undefined,
+      { isNodeBinDir, listDir },
+    );
+    expect(env.PATH).toBe([nodeA, plain, nodeB].join(path.delimiter));
+    expect(isNodeBinDir.mock.calls.map((c) => c[0])).toEqual([plain, nodeA]);
+    expect(listDir).not.toHaveBeenCalled();
+  });
+
+  it("PATH 无真 node → nvm 候选按版本数值降序找最新可用版本 bin（v22.11 不可用回退 v22.9）", () => {
+    const homeDir = path.resolve("virtual-home");
+    const plain = path.resolve("virtual-path/plain");
+    const versionsRoot = path.join(homeDir, ".nvm", "versions", "node");
+    const newestBin = path.join(versionsRoot, "v22.11.0", "bin");
+    const usableBin = path.join(versionsRoot, "v22.9.0", "bin");
+    const isNodeBinDir = vi.fn((dir: string) => dir === usableBin);
+    const listDir = vi.fn((dir: string) => (dir === versionsRoot ? ["v20.19.0", "v22.9.0", "v22.11.0"] : []));
+    const env = buildWorkflowChildEnv(
+      { PATH: `${plain}${path.delimiter}${path.delimiter}`, HOME: homeDir },
+      undefined,
+      { isNodeBinDir, listDir },
+    );
+    expect(listDir).toHaveBeenCalledWith(versionsRoot);
+    expect(isNodeBinDir.mock.calls.slice(0, 3).map((c) => c[0])).toEqual([plain, newestBin, usableBin]);
+    expect(env.PATH).toBe([usableBin, plain].join(path.delimiter));
+  });
+
+  it("固定候选顺序：nvm 缺失时 volta 先于 homebrew，homebrew 先于 /usr/local/bin", () => {
+    const homeDir = path.resolve("virtual-home");
+    const volta = path.join(homeDir, ".volta", "bin");
+    const homebrew = "/opt/homebrew/bin";
+    const usrLocal = "/usr/local/bin";
+    const listDir = vi.fn(() => {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+    const env1 = buildWorkflowChildEnv(
+      { PATH: "/plain" },
+      undefined,
+      { homeDir, listDir, isNodeBinDir: (dir) => dir === volta || dir === homebrew || dir === usrLocal },
+    );
+    expect(env1.PATH).toBe(`${volta}${path.delimiter}/plain`);
+
+    const env2 = buildWorkflowChildEnv(
+      { PATH: "/plain" },
+      undefined,
+      { homeDir, listDir, isNodeBinDir: (dir) => dir === homebrew || dir === usrLocal },
+    );
+    expect(env2.PATH).toBe(`${homebrew}${path.delimiter}/plain`);
+  });
+
+  it("Windows 候选：跳过 unix 专属目录，按 ProgramFiles 与 ProgramFiles(x86) 下 nodejs 解析", () => {
+    const pf = "C:\\Program Files";
+    const pf86 = "C:\\Program Files (x86)";
+    const pfNode = "C:\\Program Files\\nodejs";
+    const pf86Node = "C:\\Program Files (x86)\\nodejs";
+    const listDir = vi.fn(() => ["v22.11.0"]);
+    const isNodeBinDir = vi.fn((dir: string) => dir === pfNode || dir === pf86Node);
+    const env = buildWorkflowChildEnv(
+      { Path: "C:\\tools;;C:\\other", ProgramFiles: pf, "ProgramFiles(x86)": pf86 },
+      undefined,
+      { platform: "win32", listDir, isNodeBinDir },
+    );
+    expect(env.Path).toBe(`${pfNode};C:\\tools;C:\\other`);
+    expect(env["PATH"]).toBeUndefined();
+    expect(listDir).not.toHaveBeenCalled();
+    expect(isNodeBinDir.mock.calls.every(([dir]) => !dir.startsWith("/"))).toBe(true);
+
+    const pf86Only = buildWorkflowChildEnv(
+      { PATH: "C:\\tools", ProgramFiles: pf, "ProgramFiles(x86)": pf86 },
+      undefined,
+      { platform: "win32", listDir, isNodeBinDir: (dir) => dir === pf86Node },
+    );
+    expect(pf86Only.PATH).toBe(`${pf86Node};C:\\tools`);
+  });
+
+  it("全找不到真 node：保留原 PATH 仅删空段，不伪造 wrapper 也不拿 Electron 冒充 node", () => {
+    const env = buildWorkflowChildEnv(
+      {
+        PATH: `${path.resolve("/bin")}${path.delimiter}${path.delimiter}${path.resolve("/usr/bin")}${path.delimiter}`,
+        ELECTRON_RUN_AS_NODE: "1",
+        TAIJI_AGENT_ENGINE_NODE: "/electron/TaiJi",
+      },
+      undefined,
+      { homeDir: path.resolve("/empty-home"), isNodeBinDir: () => false, listDir: () => ["v22.11.0"] },
+    );
+    expect(env.PATH).toBe(`${path.resolve("/bin")}${path.delimiter}${path.resolve("/usr/bin")}`);
+    expect(env.PATH).not.toContain("TaiJi");
+    expect(env["TAIJI_AGENT_ENGINE_NODE"]).toBeUndefined();
+    expect(env["ELECTRON_RUN_AS_NODE"]).toBeUndefined();
+
+    const noBasePath = buildWorkflowChildEnv(
+      { ELECTRON_RUN_AS_NODE: "1" },
+      undefined,
+      { homeDir: path.resolve("/empty-home"), isNodeBinDir: () => false, listDir: () => [] },
+    );
+    expect(noBasePath["PATH"]).toBeUndefined();
+  });
+
+  it("默认 isNodeBinDir：statSync + accessSync 检查可执行普通文件，排除 realpath 指向 Electron 的 node 链接", () => {
+    const electronDir = path.resolve("virtual/electron-shim-bin");
+    const realNodeDir = path.resolve("virtual/real-node-bin");
+    const plainDir = path.resolve("virtual/no-node-bin");
+    const electronBinary = path.resolve("virtual/TaiJi.app/Contents/MacOS/TaiJi");
+    const nodeFile = path.join(electronDir, "node");
+    const realNodeFile = path.join(realNodeDir, "node");
+    mockNodeFiles({
+      [nodeFile]: electronBinary,
+      [realNodeFile]: path.resolve("virtual/real-node-v22/bin/node"),
+    });
+    const baseEnv = {
+      PATH: [electronDir, plainDir, realNodeDir].join(path.delimiter),
+      TAIJI_AGENT_ENGINE_NODE: electronBinary,
+      ELECTRON_RUN_AS_NODE: "1",
+    };
+    const env = buildWorkflowChildEnv(baseEnv, undefined, { homeDir: path.resolve("virtual/empty-home") });
+    expect(env.PATH).toBe([realNodeDir, electronDir, plainDir].join(path.delimiter));
+    expect(fsMocks.statSync).toHaveBeenCalledWith(realNodeFile);
+    expect(fsMocks.accessSync).toHaveBeenCalledWith(realNodeFile, fsMocks.constants.X_OK);
+
+    // 非可执行（accessSync 拒绝）不算真 node；TAIJI_AGENT_ENGINE_NODE 已删则靠 realpath 的 electron 文件名拦截
+    fsMocks.accessSync.mockImplementation(() => {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    });
+    const noneExecutable = buildWorkflowChildEnv(baseEnv, undefined, { homeDir: path.resolve("virtual/empty-home") });
+    expect(noneExecutable.PATH).toBe(baseEnv.PATH);
+
+    const aliasBinary = path.resolve("virtual/other/electron");
+    mockNodeFiles({ [nodeFile]: aliasBinary });
+    const aliasOnly = buildWorkflowChildEnv(
+      { PATH: electronDir },
+      undefined,
+      { homeDir: path.resolve("virtual/empty-home") },
+    );
+    expect(aliasOnly.PATH).toBe(electronDir);
+  });
+});
+
 describe("git.exec（异步 spawn + signal）", () => {
+  it("env 经统一契约净化并前置真 node bin 目录（git commit 钩子继承干净环境），不 mutate process.env", async () => {
+    const electronBinary = path.resolve("virtual/TaiJi.app/Contents/MacOS/TaiJi");
+    const nodeBinDir = path.resolve("virtual/git-hooks-node-bin");
+    const plainDir = path.resolve("virtual/git-hooks-plain-bin");
+    mockNodeFiles({ [path.join(nodeBinDir, "node")]: path.resolve("virtual/node-dist/bin/node") });
+    vi.stubEnv("PATH", [plainDir, nodeBinDir].join(path.delimiter));
+    vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
+    vi.stubEnv("TAIJI_AGENT_ENGINE_NODE", electronBinary);
+    vi.stubEnv("ELECTRON_NO_ASAR", "1");
+    vi.stubEnv("ELECTRON_OVERRIDE_DIST_PATH", "/electron/dist");
+
+    const child = createFakeChild();
+    const calls = mockSpawnSequence([child]);
+    const p = createBuiltinEffectRegistry().run("git.exec", { args: ["commit", "-m", "x"] }, makeCtx());
+    child.emit("close", 0);
+    await p;
+
+    const env = spawnEnvOf(calls[0]!.options);
+    expect(env["ELECTRON_RUN_AS_NODE"]).toBeUndefined();
+    expect(env["TAIJI_AGENT_ENGINE_NODE"]).toBeUndefined();
+    expect(env["ELECTRON_NO_ASAR"]).toBeUndefined();
+    expect(env["ELECTRON_OVERRIDE_DIST_PATH"]).toBeUndefined();
+    expect(env["PATH"]).toBe([nodeBinDir, plainDir].join(path.delimiter));
+    expect(process.env["ELECTRON_RUN_AS_NODE"]).toBe("1");
+  });
   it("异步收集完整 stdout/stderr 不截断，非零退出码正常返回 { exitCode, stdout, stderr }", async () => {
     const child = createFakeChild();
     const calls = mockSpawnSequence([child]);
@@ -285,7 +530,7 @@ describe("proc.exec", () => {
     expect(spawnMock).not.toHaveBeenCalled();
   });
 
-  it("正常退出：合并完整输出、合并 env、透传 cwd/args；未传 timeoutMs 不开定时器", async () => {
+  it("正常退出：合并完整输出、叠加净化 env、相对 cwd 按 workspace resolve、透传 args；未传正 timeoutMs 不开定时器", async () => {
     vi.useFakeTimers();
     const child = createFakeChild();
     const calls = mockSpawnSequence([child]);
@@ -304,8 +549,78 @@ describe("proc.exec", () => {
     expect(value).toEqual({ exitCode: 0, stdout: "out-1out-2", stderr: "", timedOut: false });
     expect(calls[0]!.command).toBe("my-tool");
     expect(calls[0]!.args).toEqual(["a", "b"]);
-    expect(calls[0]!.options["cwd"]).toBe(path.join("custom-cwd"));
+    expect(calls[0]!.options["cwd"]).toBe(path.resolve(VIRTUAL_WS, "custom-cwd"));
     expect((calls[0]!.options["env"] as Record<string, string>)["EXTRA"]).toBe("1");
+  });
+
+  it("cwd 契约：未传默认 ctx.workspace，相对路径（含 ..）相对 workspace resolve，绝对路径规范化", async () => {
+    const registry = createBuiltinEffectRegistry();
+    const absTarget = path.resolve("virtual-external-cwd");
+    for (const [cwd, expected] of [
+      [undefined, VIRTUAL_WS],
+      [path.join("a", "b", "..", "c"), path.resolve(VIRTUAL_WS, "a", "c")],
+      [`${absTarget}${path.sep}..${path.sep}${path.basename(absTarget)}`, absTarget],
+    ] as const) {
+      const child = createFakeChild();
+      const calls = mockSpawnSequence([child]);
+      const input: Record<string, unknown> = { cmd: "pwd", ...(cwd !== undefined ? { cwd } : {}) };
+      const p = registry.run("proc.exec", input, makeCtx(VIRTUAL_WS));
+      child.emit("close", 0);
+      expectOk(await p);
+      expect(calls[0]!.options["cwd"]).toBe(expected);
+    }
+  });
+
+  it("env 契约：未传 extraEnv 也走净化基座 + 真 node bin 前置；extraEnv 叠加且显式覆盖优先；找不到 node 不伪造 PATH", async () => {
+    const electronBinary = path.resolve("virtual/TaiJi.app/Contents/MacOS/TaiJi");
+    const nodeBinDir = path.resolve("virtual/proc-node-bin");
+    const plainDir = path.resolve("virtual/proc-plain-bin");
+    mockNodeFiles({ [path.join(nodeBinDir, "node")]: path.resolve("virtual/node-dist/bin/node") });
+    vi.stubEnv("PATH", `${plainDir}${path.delimiter}${path.delimiter}${nodeBinDir}`);
+    vi.stubEnv("ELECTRON_RUN_AS_NODE", "1");
+    vi.stubEnv("TAIJI_AGENT_ENGINE_NODE", electronBinary);
+    vi.stubEnv("ELECTRON_NO_ASAR", "1");
+    vi.stubEnv("ELECTRON_OVERRIDE_DIST_PATH", "/electron/dist");
+
+    const registry = createBuiltinEffectRegistry();
+    const child1 = createFakeChild();
+    const child2 = createFakeChild();
+    const calls = mockSpawnSequence([child1, child2]);
+
+    const p1 = registry.run("proc.exec", { cmd: "node", args: ["--version"] }, makeCtx());
+    child1.emit("close", 0);
+    expectOk(await p1);
+    const env1 = spawnEnvOf(calls[0]!.options);
+    expect(env1["PATH"]).toBe([nodeBinDir, plainDir].join(path.delimiter));
+    for (const key of ["ELECTRON_RUN_AS_NODE", "TAIJI_AGENT_ENGINE_NODE", "ELECTRON_NO_ASAR", "ELECTRON_OVERRIDE_DIST_PATH"]) {
+      expect(env1[key]).toBeUndefined();
+    }
+
+    const p2 = registry.run(
+      "proc.exec",
+      { cmd: "tool", env: { EXTRA: "1", ELECTRON_RUN_AS_NODE: "1" } },
+      makeCtx(),
+    );
+    child2.emit("close", 0);
+    expectOk(await p2);
+    const env2 = spawnEnvOf(calls[1]!.options);
+    expect(env2["EXTRA"]).toBe("1");
+    expect(env2["ELECTRON_RUN_AS_NODE"]).toBe("1");
+    expect(env2["TAIJI_AGENT_ENGINE_NODE"]).toBeUndefined();
+
+    // 基座与候选全部无真 node 时 PATH 不伪造替身，spawn ENOENT 仍走 exitCode 2 [cmd-missing]
+    fsMocks.statSync.mockImplementation(() => {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+    const childMissing = createFakeChild();
+    const missingCalls = mockSpawnSequence([childMissing]);
+    const p3 = registry.run("proc.exec", { cmd: "node" }, makeCtx());
+    const missingOptions = missingCalls[0]!.options;
+    childMissing.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
+    expect(expectOk(await p3)).toMatchObject({ exitCode: 2, stderr: expect.stringContaining("[cmd-missing]") });
+    const cleanPath = spawnEnvOf(missingOptions)["PATH"];
+    expect(cleanPath).toBe(`${plainDir}${path.delimiter}${nodeBinDir}`);
+    expect(cleanPath).not.toContain("TaiJi");
   });
 
   it("非正 / 非有限 timeoutMs（-1 / Infinity）不生效：到点也不杀进程", async () => {

@@ -39,15 +39,16 @@ parameters:
 usage: |
   ## 使用说明
   - 必须在 taiji 仓库根（git rev-parse --show-toplevel）发起；gh 认证 + fallow 全局安装为 preflight 前置
-  - 发起：workflow_run 工具，name 取 <available_workflows> 对应项 <location> 绝对路径，参数放 args 对象，如
-    {"name":"<location>","args":{"base":"main","maxRounds":10,"simplifyMode":"apply"}}（不平铺顶层）
+  - 发起：workflow_run 工具，本仓研发流程脚本经 skill 以绝对路径调用（name 传 <目标 worktree 根>/scripts/workflows/pr-lifecycle.js 绝对路径），参数放 args 对象，如
+    {"name":"<目标 worktree 根>/scripts/workflows/pr-lifecycle.js","args":{"base":"main","maxRounds":10,"simplifyMode":"apply"}}（不平铺顶层）
   - 发起前披露义务：simplifyMode 默认 apply——code-simplify 的「先报告、确认后改」的人工确认环节被显式覆盖，
     A 档（行为不变）高置信简化会在 push 授权之前自动改码并独立 commit；用户不接受时传 simplifyMode=report
   - 终态 return：status=awaiting-push（成功，含 prUrl/terminated/simplify/gates/review/skippedSteps/nextAction）
     或 failed（含 failedStep/error/recovery）；push 需用户授权，主 agent 披露后请求确认
 */
 // 构建产物注记：本文件由 packages/subagent-core/scripts/build-project-workflows.mjs 生成
-//（源 = workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），勿手工维护。
+//（源 = packages/subagent-core/workflows/project-src/ 下同名 pi 壳 + 观测层 + shared），
+// 落点 = 本仓 scripts/workflows/pr-lifecycle.js（taiji 仓私有研发脚本，不进 npm 包与 <available_workflows>），勿手工维护。
 
 // ── $ARGS（平铺字符串）→ args 对象（zcode 形态）──
 // 本层只做承载形态转换（字符串 → 对象/数字/数组）；白名单校验与类型 fail-fast 全部由

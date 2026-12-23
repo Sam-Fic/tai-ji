@@ -3880,9 +3880,10 @@
     },
     {
       "id": "C-sw-02",
-      "summary": "workflow 脚本静态契约（域重做 next）：规则单源 = workflow/sandbox/static-check.ts 的 checkScriptStatic（acorn AST，纯静态零 IO，返回结构化违规数组，空数组 = 通过）：禁时钟（Date.now / new Date / performance.now）/ 禁随机 / 禁动态 import / 禁 process 通道 / 禁 require / 写执行类 API 必须经 effect(name, input)，源码不可解析产 parse_error 违规（不抛异常）。start 前置与回放校验按违规数组非空拒绝。机器执行体：pre-commit/CI 的 check-workflow-scripts.mjs 对沙箱脚本产物（packages/subagent-core/workflows/*.js）断言 checkScriptStatic 零违规，对 pi 平台 workflow 产物（.agents/workflows/*.js）只查零本地相对 require（构建期自包含单文件契约）",
+      "summary": "workflow 脚本静态契约（域重做 next）：规则单源 = workflow/sandbox/static-check.ts 的 checkScriptStatic（acorn AST，纯静态零 IO，返回结构化违规数组，空数组 = 通过）：禁时钟（Date.now / new Date / performance.now）/ 禁随机 / 禁动态 import / 禁 process 通道 / 禁 require / 写执行类 API 必须经 effect(name, input)，源码不可解析产 parse_error 违规（不抛异常）。start 前置与回放校验按违规数组非空拒绝。机器执行体：pre-commit/CI 的 check-workflow-scripts.mjs 扫描两个受管目录 workflows/*.js 与 scripts/workflows/*.js 沙箱脚本产物，统一断言 parseResourceMeta 元数据合法、checkScriptStatic 零违规与 AsyncFunction 可构造",
       "scope": [
         "packages/subagent-core/workflows/**",
+        "scripts/workflows/**",
         ".agents/workflows/**",
         "packages/subagent-core/src/workflow/sandbox/**"
       ],

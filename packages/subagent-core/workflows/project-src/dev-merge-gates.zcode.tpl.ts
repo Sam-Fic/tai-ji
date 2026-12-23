@@ -25,8 +25,9 @@ description: dev-merge 的前置两步 workflow（gates + branch-review）。①
   sweptFiles 披露；deferredCommits 非空时收敛终态改判 needs-human；问题清单每轮落盘
   {runDir}/ledger.json。merge/cleanup 机械步骤不进本 workflow
   （走 dev-merge.sh）；传播检查与兄弟线交集呈报在 dev-merge SKILL 第 1.8 步编排。单源生成：
-  本文件由 src/dev-merge-gates.shared.ts + 本壳经 .agents/workflows/scripts/
-  build-workflows.mjs 生成（勿手工维护；pi 版同源 = .agents/workflows/dev-merge-gates.js）。
+  本文件由 packages/subagent-core/workflows/project-src/dev-merge-gates.shared.ts + 本壳经
+  packages/subagent-core/scripts/build-project-workflows.mjs 生成（勿手工维护；pi 版同源产物
+  = 本仓 scripts/workflows/dev-merge-gates.js）。
 whenToUse: zcode 主 agent 执行 dev-merge skill 第 1.6/1.7 步时发起（CreateWorkflow path
   指向本文件 + args）。命令执行目录 = 宿主会话目录（cwd 即待合并 feat worktree 时可省
   worktree 参数）或显式 worktree 参数指定的 feat worktree（zcode 会话目录绑 workspace

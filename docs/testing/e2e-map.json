@@ -7570,12 +7570,13 @@
     },
     {
       "id": "E2E-WFDIALECT-01",
-      "summary": "workflow 脚本静态契约门禁（域重做）：pre-commit 检查（.githooks/check-workflow-scripts.mjs，install-hooks 2g+ 段 staged 触发）+ CI invariants + checker 黑盒单测 + 内置项目脚本构建/沙箱契约一致性测试——规则单源 = workflow/sandbox/static-check.ts 的 checkScriptStatic（禁时钟 / 禁随机 / 禁动态 import / 禁静态 import/export / 禁 process 通道 / 禁 require / 禁顶层 facade 同名声明 / 写执行类 API 必须经 effect()，parse 失败产 parse_error）；内置沙箱脚本产物（packages/subagent-core/workflows/*.js）统一断言 checkScriptStatic 零违规 + parseResourceMeta 元数据合法 + AsyncFunction 可构造；.agents 不存放 pi 产物",
+      "summary": "workflow 脚本静态契约门禁（域重做）：pre-commit 检查（.githooks/check-workflow-scripts.mjs，install-hooks 2g+ 段 staged 触发）+ CI invariants + checker 黑盒单测 + 项目脚本构建/沙箱契约一致性测试——规则单源 = workflow/sandbox/static-check.ts 的 checkScriptStatic（禁时钟 / 禁随机 / 禁动态 import / 禁静态 import/export / 禁 process 通道 / 禁 require / 禁顶层 facade 同名声明 / 写执行类 API 必须经 effect()，parse 失败产 parse_error）；两个受管目录沙箱脚本产物（packages/subagent-core/workflows/*.js 与 scripts/workflows/*.js）统一断言 checkScriptStatic 零违规 + parseResourceMeta 元数据合法 + AsyncFunction 可构造；.agents 不存放 pi 产物",
       "scope": [
         ".githooks/check-workflow-scripts.mjs",
         ".githooks/install-hooks.sh",
         "scripts/__tests__/check-workflow-scripts.test.mjs",
         "packages/subagent-core/workflows/**",
+        "scripts/workflows/**",
         "packages/subagent-core/scripts/build-project-workflows.mjs",
         "packages/subagent-core/src/__tests__/project-builtin-workflows.test.ts",
         "packages/subagent-core/src/__tests__/builtin-workflow-params-node.test.ts",

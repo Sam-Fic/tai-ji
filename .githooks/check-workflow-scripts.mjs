@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Workflow 脚本门禁：内置 pi 沙箱脚本契约检查。
+// Workflow 脚本门禁：pi 沙箱脚本产物契约检查。
 //
-// 扫描范围：packages/subagent-core/workflows/ 顶层 *.js（排除 *.bak*，不递归子目录）。
+// 扫描范围（白名单目录常量 WORKFLOW_SCRIPT_SCAN_DIRS）：
+//   packages/subagent-core/workflows/ 与 scripts/workflows/ 顶层 *.js（排除 *.bak*，不递归子目录）。
 // 所有内置沙箱脚本同一标准，无第二物种豁免：
 //   1. parseResourceMeta(source, "workflow") 返回合法 workflow meta（name/description/phases 齐全）；
 //   2. checkScriptStatic 零违规（禁时钟 / 禁随机 / 禁动态 import / 禁 process / 禁 require /
@@ -40,6 +41,11 @@ const [{ checkScriptStatic, WORKFLOW_FACADE_NAMES }, { parseResourceMeta }] = aw
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
+export const WORKFLOW_SCRIPT_SCAN_DIRS = Object.freeze([
+  "packages/subagent-core/workflows",
+  "scripts/workflows",
+]);
+
 /** 违规规则 → 恢复动作（与 static-check 的 message 互补：message 说为什么禁，本表说改成什么）。 */
 const RULE_SUGGESTIONS = {
   clock_access: "改用首帧冻结的 $CTX.createdAt（时钟会让回放两次执行分叉）",
@@ -66,8 +72,7 @@ function listScripts(dir) {
   }
 }
 
-const sandboxDir = join(root, "packages/subagent-core/workflows");
-const scripts = listScripts(sandboxDir);
+const scripts = WORKFLOW_SCRIPT_SCAN_DIRS.flatMap((rel) => listScripts(join(root, rel)));
 
 const errors = [];
 const checked = [];
@@ -111,7 +116,7 @@ function checkBuiltinScript(target) {
 
 for (const target of scripts) checkBuiltinScript(target);
 
-console.log(`[check-workflow-scripts] 扫描 ${checked.length} 个脚本（packages/subagent-core/workflows 顶层 .js：meta + 静态检查 + 沙箱形参构造）`);
+console.log(`[check-workflow-scripts] 扫描 ${checked.length} 个脚本（${WORKFLOW_SCRIPT_SCAN_DIRS.join(" + ")} 顶层 .js：meta + 静态检查 + 沙箱形参构造）`);
 
 if (errors.length > 0) {
   console.error(`[check-workflow-scripts] FAIL：${errors.length} 条违规`);

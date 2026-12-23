@@ -999,21 +999,19 @@ if echo "$STAGED_FILES" | grep -qE "^packages/subagent-core/workflows/review-fix
 fi
 
 # ============================================================================
-# 2g+. workflow 脚本方言 lint 门禁（workflow-dag-packages-re §2.6 gate D-L）
-#     .githooks/check-workflow-scripts.mjs：仓内 workflow 产物
-#     （packages/subagent-core/workflows/*.js + .agents/workflows/*.js）跑
-#     lintScript 全量规则，_shared/*.cjs 内核只查方言段（纯数据无派发点，构造点
-#     规则不适用），另以 parseWorkflowDag 独立对拍 parse_failed（unsupported
-#     弱结果不拦——阶段 2 解析器重构前查语义会假红）。lint 本体是 subagent-core
-#     TS 源（脚本内经 tsx/esm api 加载）。触发范围 = workflows 产物 / lint 本体
-#     源 / 检查脚本自身（.agents 不入 git 无 staged 路径，触发后全量扫描覆盖）。
+# 2g+. workflow 脚本静态契约门禁（workflow-dag-packages-re §2.6 gate D-L）
+#     .githooks/check-workflow-scripts.mjs：仓内受管 workflow 产物
+#     （packages/subagent-core/workflows/*.js + scripts/workflows/*.js）跑
+#     parseResourceMeta + checkScriptStatic + AsyncFunction 形参构造检查。
+#     规则本体是 subagent-core TS 源（脚本内经 tsx/esm api 加载）。触发范围 =
+#     上述两个受管目录产物 / script-lint 源 / 检查脚本自身（触发后全量扫描覆盖）。
 #     注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兑底）。
 # ============================================================================
 
-# [E28 收口] script-analysis / workflow-dag-parser 方言文件族已拆除——方言 lint 门禁
-# 触发面只剩 script-lint.ts（lintAgentMeta）与 workflows/ 资产。
-WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ packages/subagent-core/src/shared/script-lint.ts .githooks/check-workflow-scripts.mjs)
-if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^packages/subagent-core/src/shared/script-lint\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
+# [E28 收口] script-analysis / workflow-dag-parser 方言文件族已拆除——workflow 门禁
+# 触发面只剩 script-lint.ts（lintAgentMeta）与两个受管 workflows 目录资产。
+WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ scripts/workflows/ packages/subagent-core/src/shared/script-lint.ts .githooks/check-workflow-scripts.mjs)
+if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^scripts/workflows/|^packages/subagent-core/src/shared/script-lint\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
     print_section "[workflow 脚本方言 lint 门禁]"
     if [ ! -f ".githooks/check-workflow-scripts.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 .githooks/check-workflow-scripts.mjs（检查脚本被删除）${NC}"

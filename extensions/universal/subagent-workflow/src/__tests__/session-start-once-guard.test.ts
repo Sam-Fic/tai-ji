@@ -168,6 +168,7 @@ function createMockPi(): {
   appendEntryCalls: Array<{ customType: string; data: unknown }>;
   toolRegistrations: string[];
   commandRegistrations: string[];
+  registeredEvents: string[];
   getSessionStartHandler: () => ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
 } {
   let sessionStartHandler: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
@@ -175,6 +176,7 @@ function createMockPi(): {
   const appendEntryCalls: Array<{ customType: string; data: unknown }> = [];
   const toolRegistrations: string[] = [];
   const commandRegistrations: string[] = [];
+  const registeredEvents: string[] = [];
   const events = {
     emit(channel: string, data: unknown): void {
       emits.push({ channel, data });
@@ -187,6 +189,7 @@ function createMockPi(): {
     get(_target, prop: string | symbol): unknown {
       if (prop === "on") {
         return (event: string, handler: (...args: unknown[]) => unknown) => {
+          registeredEvents.push(event);
           if (event === "session_start") {
             sessionStartHandler = handler as (event: unknown, ctx: unknown) => Promise<void>;
           }
@@ -219,6 +222,7 @@ function createMockPi(): {
     appendEntryCalls,
     toolRegistrations,
     commandRegistrations,
+    registeredEvents,
     getSessionStartHandler: () => sessionStartHandler,
   };
 }
@@ -282,7 +286,7 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
     process.env.PI_SUBAGENT_SELF_SUBAGENT_ID = "rec-once-1";
     process.env.PI_SUBAGENT_AGENT = "reviewer";
     try {
-      const { pi, appendEntryCalls, toolRegistrations, commandRegistrations, getSessionStartHandler } =
+      const { pi, appendEntryCalls, toolRegistrations, commandRegistrations, registeredEvents, getSessionStartHandler } =
         createMockPi();
       subagentsExtension(pi);
       vi.clearAllMocks();
@@ -300,6 +304,9 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
       // 嵌套派发从能力上不存在（宿主形态的 ⑥ 断言见下一用例）
       expect(toolRegistrations).toHaveLength(0);
       expect(commandRegistrations).toHaveLength(0);
+      // 唯一注册的事件是子进程 identity 的 session_start——同时锁定「不注册工具（含 workflow_run/
+      // workflow_control）+ 不挂 <available_workflows> 的 before_agent_start 注入器」
+      expect(registeredEvents).toEqual(["session_start"]);
       expect(mockInitSession).not.toHaveBeenCalled();
       expect(mockInitModel).not.toHaveBeenCalled();
     } finally {

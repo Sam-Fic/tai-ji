@@ -7,8 +7,9 @@ description: merge skill 的九阶段合并发布单 workflow（15 step）：pre
   → gitcode-sync（6.5 四子步）→ cleanup（7，零未决失败机器门禁）。异常三层 = 脚本内韧性
   复用 + FAILURE_ROUTES 机器分类路由（retry/retry-extended/rescue/escalate）+ rescue 兜底
   agent（仅 premerge/version-check/bump-release 白名单，修复后重跑原脚本判定）。单源生成：
-  本文件由 .agents/workflows/src/merge.shared.ts + 本壳经 .agents/workflows/scripts/
-  build-workflows.mjs 生成（勿手工维护；pi 版同源 = .agents/workflows/merge.js）。
+  本文件由 packages/subagent-core/workflows/project-src/merge.shared.ts + 本壳经 packages/
+  subagent-core/scripts/build-project-workflows.mjs 生成（勿手工维护；pi 版同源产物 =
+  本仓 scripts/workflows/merge.js）。
 whenToUse: zcode 主 agent 执行 merge skill（含 pr-cr-fix-merge 第二段）的合并发布流程时发起
   本 workflow（CreateWorkflow path 指向本文件 + args.worktree）。终态 released/failed/
   needs-squash-approval/needs-human 一律 return 结构化结果，失败带恢复指引。
