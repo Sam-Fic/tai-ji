@@ -29,6 +29,7 @@ import {
 } from '@zhushanwen/subagent-engine-sdk'
 import { isPidAlive, getProcessStartTimeSec } from '../../../utils/protocol-background-task.js'
 import { logger } from '../../../infra/logger.js'
+import { _resetWarnOnceForTest } from '../../../utils/warn-once.js'
 import {
   getControlEnginesDir,
   getControlRunDir,
@@ -692,6 +693,43 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     expect(String(error.recovery)).toContain('reduce concurrent subagent fan-out')
     // error 是关闭前最后可依赖的失败信号：连接随后被 end（FIN）而非无痕 destroy
     await agent.closed
+  })
+
+  it('m-rt-2 观测：连接级溢出裁决后的 engine frame 丢弃点 warn-once 留痕（不再静默）', async () => {
+    _resetWarnOnceForTest()
+    const { agent } = await connectAgent({
+      channelQueueMaxBytes: 64 * 1024 * 1024,
+      connectionQueueMaxBytes: 512 * 1024,
+    })
+    const { channelId } = expectOpened(await agent.open(
+      // 100 × 10KB 单批：同一条 data 事件的泵循环内跨过连接级聚合上限（512KB）——溢出
+      // 裁决发生在循环中段，剩余已缓冲行在同一 tick 内继续走到 writeUp 早返回（exit
+      // 事件无法插入单 tick），确定性命中丢弃点；事后补帧不可用（裁决同步杀引擎组）。
+      launchSpec({ args: ['--emit-lines-on', 'emit-now', '100', '10240'] }),
+      1,
+    ))
+    agent.pause()
+    agent.sendFrame(channelId, 'emit-now') // 单批 100 × 10KB：同一 data 事件内跨过上限
+    // 溢出裁决日志走 logger.warn（overflowConnection）；warnOnce 丢帧留痕走 console.warn
+    // （runtime warn-once 惯例）——两个出口分别取证
+    const overflowWarnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await vi.waitFor(() => {
+      expect(overflowWarnSpy.mock.calls.some((c) => String(c[0]).includes('connection queue overflow'))).toBe(true)
+    }, { interval: 1 })
+
+    // 溢出裁决点之后的已缓冲行在同一 tick 内被 writeUp 早返回丢弃 + warn-once 留痕
+    //（生产排障断点：subagent ask_user 反向帧恰逢溢出裁决后处理时，此前宿主收不到帧且零留痕）
+    await vi.waitFor(() => {
+      expect(consoleWarnSpy.mock.calls.some((c) => String(c[0]).includes('dropped after connection-level overflow'))).toBe(true)
+    }, { interval: 1 })
+
+    // warn-once 语义：同一连接的丢弃只出声一次（本批剩余行即使继续丢弃也不重复）
+    const dropWarnings = consoleWarnSpy.mock.calls.filter((c) =>
+      String(c[0]).includes('dropped after connection-level overflow'))
+    expect(dropWarnings).toHaveLength(1)
+    expect(String(dropWarnings[0]?.[0])).toContain(`channelId=${channelId}`)
+    agent.destroy()
   })
 
   it('planner②：opening 占位计入每连接 channel 上限（并发 open 不能绕过）', async () => {

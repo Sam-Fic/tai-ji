@@ -23,9 +23,32 @@
 import { isDialogMethod } from "./ui-interaction-model.ts";
 import { getLogger } from "../../core/logger.ts";
 import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
+import { coreSpawnedChildrenMirror } from "../engine/host/spawned-children.ts";
 
 /** L2 队列可观测日志（与 ui-request-handler-factory 同 component 惯例）。 */
 const logger = getLogger("subagents");
+
+/**
+ * dialog 项的 child 死亡事实源（注入点，可单测）。语义：
+ *   - 返回 true ⟺ 镜像**有该 pid 记录且已置死**（引擎上报 exited/killed）→ 队列可安全
+ *     settle cancelled（死子进程的 dialog 不该再占串行位/弹给人）；
+ *   - 返回 false ⟺ 镜像无该 pid 记录（未上报/未知）→ **fail-open 不动，不猜**
+ *     （事实驱动 ADR-0122：状态判定来源严格递减，无事实不决策）。
+ *
+ * 缺省实现读 core 侧进程级镜像（coreSpawnedChildrenMirror）：host/childStateChanged
+ * exited 与宿主侧杀链（killRecordChildWithEscalation）都落该镜像的 killed 位——后者
+ * 不经 notifyChildProcessExited，是对账补丁存在的根因（SR-4 事件通道的覆盖缺口）。
+ * import 方向：本文件 → host/spawned-children（无回边；client/mirror → 本文件的
+ * notifyChildProcessExited 是另一方向，不构成环）。
+ */
+export type ChildExitedPredicate = (pid: number) => boolean;
+
+function defaultChildExitedPredicate(pid: number): boolean {
+  for (const entry of coreSpawnedChildrenMirror().snapshot()) {
+    if (entry.pid === pid) return entry.killed;
+  }
+  return false;
+}
 
 /**
  * dialog req.timeout 合法域判定（单一权威源，A2-3）：合法正数（finite 且 > 0）才参与
@@ -93,6 +116,10 @@ interface QueueItem {
  * 语义保证：
  *   - FIFO 串行：前一个 handler settle 后才处理下一个
  *   - SR-4：rejectChildDialogs(child) 把该 child 的 pending 全部 resolve 为 {cancelled:true}
+ *   - 镜像对账（抗队头阻塞）：入队时对 current、取队首时对队首项，按注入的 child 死亡
+ *     事实源（缺省 core 镜像）对已置死子进程的 dialog 直接 settle {cancelled:true}——
+ *     镜像无记录不动（fail-open，不猜）。两个对账点都不自行调 processNext，推进仍归
+ *     settleItem（#19 单一推进点）
  *   - handler 抛错兜底：catch → {cancelled:true} → 继续下一个（队列不卡死）
  *   - 无时间上界（队列级 30min 判取消已随时间机制删除）：dialog 挂到用户响应、
  *     child close（SR-4）或 session 结束（rejectAll）；「等用户无限久」是恢复后的语义。
@@ -115,6 +142,12 @@ export class DialogGlobalQueue {
   /** 正在处理的项（handler 已调、未 settle）。用于 rejectChildDialogs 取消占位中的 dialog。 */
   private current: QueueItem | undefined;
   private processing = false;
+  /** child 死亡事实源（构造注入；缺省读 core 镜像）。 */
+  private readonly childExited: ChildExitedPredicate;
+
+  constructor(childExited: ChildExitedPredicate = defaultChildExitedPredicate) {
+    this.childExited = childExited;
+  }
 
   /**
    * 入队一个 UI 请求，返回 Promise<UiResponse>。
@@ -155,11 +188,36 @@ export class DialogGlobalQueue {
         childPid: opts?.child?.pid,
         settled: false,
       });
-      logger.debug("dialog queue enqueue", {
-        detail: { id: req.id, channel: req.channel, method: req.method, depth: this.queue.length },
+      logger.info("dialog queue enqueue", {
+        detail: {
+          id: req.id,
+          channel: req.channel,
+          method: req.method,
+          childPid: opts?.child?.pid,
+          depth: this.queue.length,
+        },
       });
+      // 入队时对账：current 若是镜像已置死子进程的 dialog（SR-4 事件通道缺口，如宿主侧
+      // killRecordChildWithEscalation 不经 notifyChildProcessExited），按镜像事实释放，
+      // 不让新请求排在一个永不定settle的僵尸后面（队头阻塞的唯一事实驱动释放点之一）。
+      this.reconcileZombieCurrent();
       void this.processNext();
     });
+  }
+
+  /**
+   * 入队时对账：current 的 childPid 在镜像已置死 → settle {cancelled:true} 释放。
+   * 释放推进仍走 settleItem（#19 单一推进点），本方法不自行调 processNext。
+   * 镜像无该 pid 记录 / current 无 childPid → 不动（fail-open，不猜）。
+   */
+  private reconcileZombieCurrent(): void {
+    const current = this.current;
+    if (current === undefined || current.childPid === undefined) return;
+    if (!this.childExited(current.childPid)) return;
+    logger.info("dialog queue zombie current released by mirror", {
+      detail: { id: current.req.id, childPid: current.childPid, method: current.req.method },
+    });
+    this.settleItem(current, { cancelled: true }, "child-exited-by-mirror");
   }
 
   /**
@@ -172,15 +230,18 @@ export class DialogGlobalQueue {
    * 的 current（handler 等用户输入卡死）时，processNext 的 `await item.handler` 永不 resume，
    * 尾部不会执行；只有 settleItem 里的 processNext 才能打破死锁，推进下一个。
    */
-  private settleItem(item: QueueItem, resp: UiResponse): void {
+  private settleItem(item: QueueItem, resp: UiResponse, reason?: string): void {
     if (item.settled) return;
     item.settled = true;
     item.resolve(resp);
-    logger.debug("dialog queue settle", {
+    logger.info("dialog queue settle", {
       detail: {
         id: item.req.id,
         channel: item.req.channel,
+        method: item.req.method,
+        childPid: item.childPid,
         outcome: describeUiResponseOutcome(resp),
+        ...(reason !== undefined ? { reason } : {}),
         wasCurrent: this.current === item,
         remaining: this.queue.length,
       },
@@ -234,7 +295,7 @@ export class DialogGlobalQueue {
       this.settleItem(item, { cancelled: true });
     }
     if (currentMatched || matched.length > 0) {
-      logger.debug("dialog queue reject child dialogs", {
+      logger.info("dialog queue reject child dialogs", {
         detail: { pid: child.pid, cancelledCount: (currentMatched ? 1 : 0) + matched.length },
       });
     }
@@ -259,8 +320,24 @@ export class DialogGlobalQueue {
     this.processing = true;
     const item = this.queue.shift()!;
     this.current = item;
-    logger.debug("dialog queue head start", {
-      detail: { id: item.req.id, channel: item.req.channel, method: item.req.method, waitingBehind: this.queue.length },
+    // 队首对账：该 childPid 在镜像已置死 → 不调 handler 直接 settle cancelled
+    //（死了的子进程的 dialog 不该再弹给人）。current 已置位，settleItem 会清状态并
+    // 推进下一个（#19 单一推进点语义不变）。镜像无记录 → 不动（fail-open）。
+    if (item.childPid !== undefined && this.childExited(item.childPid)) {
+      logger.info("dialog queue head skipped (child exited by mirror)", {
+        detail: { id: item.req.id, childPid: item.childPid, method: item.req.method },
+      });
+      this.settleItem(item, { cancelled: true }, "child-exited-by-mirror");
+      return;
+    }
+    logger.info("dialog queue head start", {
+      detail: {
+        id: item.req.id,
+        channel: item.req.channel,
+        method: item.req.method,
+        childPid: item.childPid,
+        waitingBehind: this.queue.length,
+      },
     });
     try {
       const resp = await item.handler(item.req);
@@ -304,7 +381,7 @@ export class DialogGlobalQueue {
       this.settleItem(item, { cancelled: true });
     }
     if (currentMatched || items.length > 0) {
-      logger.debug("dialog queue reject all", {
+      logger.info("dialog queue reject all", {
         detail: { cancelledCount: (currentMatched ? 1 : 0) + items.length },
       });
     }

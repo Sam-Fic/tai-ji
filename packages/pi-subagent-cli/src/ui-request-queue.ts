@@ -21,7 +21,7 @@
 
 import type { ChildProcess } from "node:child_process";
 
-import { getLogger, type UiRequest, type UiRequestHandler, type UiResponse } from "@zhushanwen/subagent-engine-sdk";
+import { getLogger, isDialogMethod, type UiRequest, type UiRequestHandler, type UiResponse } from "@zhushanwen/subagent-engine-sdk";
 
 // 类型再导出（对齐 core 版惯例）：测试/消费方从本模块取契约类型，
 // SSOT = SDK ui-types（core 反向再导出保壳侧消费方）。
@@ -33,6 +33,15 @@ import { respond } from "./stdin-writer.ts";
 import { parseChannel } from "./ui-channels.ts";
 
 const logger = getLogger("subagents");
+
+/** UiResponse outcome 一词描述（日志用；不打印 value 内容——用户答案不入日志）。 */
+function describeUiResponseOutcome(resp: UiResponse): string {
+  if ("cancelled" in resp) return "cancelled";
+  if ("value" in resp) return "value";
+  if ("confirmed" in resp) return "confirmed";
+  if ("ack" in resp) return "ack";
+  return "unknown";
+}
 
 /** 队列依赖（引擎侧形态：host/askUser 反向请求的应答回调由 server 注入）。 */
 export interface UiRequestQueueDeps {
@@ -69,10 +78,7 @@ export function createUiRequestQueue(
   // 的 per-session 去重语义，key 用 child.pid 稳定标识）
   const warnedKeys = new Set<string>();
 
-  function processNext(): void {
-    if (processing || queue.length === 0 || closed) return;
-    processing = true;
-    const { id, request, signal } = queue.shift()!;
+  function dispatchOne(id: string, request: ExtensionUiRequest, signal: AbortSignal, release?: () => void): void {
     // [F2] .catch 在 .finally 之前：handleUiRequest 是 async 函数，任何同步异常
     // 都会变成 rejection；记 error 后吞掉，.finally 照常释放 processing 推进队列。
     handleUiRequest(child, id, request, deps, signal, warnedKeys)
@@ -81,9 +87,18 @@ export function createUiRequestQueue(
         logger.error(`[subagents] ui request ${id} (${request.method}) failed unexpectedly: ${m}`);
       })
       .finally(() => {
-        processing = false;
-        processNext();
+        release?.();
       });
+  }
+
+  function processNext(): void {
+    if (processing || queue.length === 0 || closed) return;
+    processing = true;
+    const { id, request, signal } = queue.shift()!;
+    dispatchOne(id, request, signal, () => {
+      processing = false;
+      processNext();
+    });
   }
 
   // [R3] 子进程退出时 abort 所有 pending handler，队列不再阻塞（幂等检查：
@@ -99,6 +114,14 @@ export function createUiRequestQueue(
 
   return function enqueue(id: string, request: ExtensionUiRequest): void {
     if (closed) return;
+    // 只有 dialog 类（占输入焦点、等用户响应）需要串行。fire-and-forget 类
+    //（notify/setStatus/setWidget/setTitle/set_editor_text）子进程 output() 完即返回、
+    // 不等响应，不得占据串行队首：若它们的 host/askUser 往返挂住，后续 dialog（ask_user
+    // select）会被永久排队（subagent ask_user 生产静默挂起安全网）。
+    if (!isDialogMethod(request.method)) {
+      dispatchOne(id, request, abortController.signal);
+      return;
+    }
     queue.push({ id, request, signal: abortController.signal });
     processNext();
   };
@@ -147,10 +170,38 @@ async function handleUiRequest(
     ...extractMethodFields(request),
   };
 
+  // [观测] dialog 类请求到达即 info（生产排障断点：subagent ask_user 曾在「孙进程已发
+  // select 请求、宿主无任何留痕」的区段静默挂起）。只记 id/method/channel/pid，不打印
+  // title/options 等用户问题内容；fire-and-forget（notify/setStatus 等）高频展示类，
+  // 维持 debug 不刷 INFO 观测档。
+  if (isDialogMethod(request.method)) {
+    logger.info(`[subagents] ui request received`, {
+      detail: {
+        id,
+        method: request.method,
+        ...(channel !== undefined ? { channel } : {}),
+        childPid: child.pid,
+      },
+    });
+  }
+
   try {
     const result: UiResponse = await handler(uiReq);
     // [R3] 子进程已退出，跳过写入
-    if (signal?.aborted) return;
+    if (signal?.aborted) {
+      if (isDialogMethod(request.method)) {
+        logger.info(`[subagents] ui request respond`, {
+          detail: { id, method: request.method, outcome: "skipped-child-closed" },
+        });
+      }
+      return;
+    }
+    // [观测] dialog 类回写结果 info（只记 outcome 形状，不打印 value 内容）
+    if (isDialogMethod(request.method)) {
+      logger.info(`[subagents] ui request respond`, {
+        detail: { id, method: request.method, outcome: describeUiResponseOutcome(result) },
+      });
+    }
     respond(child, id, result, signal);
   } catch (err) {
     if (signal?.aborted) return;

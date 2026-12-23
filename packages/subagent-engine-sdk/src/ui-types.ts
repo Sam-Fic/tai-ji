@@ -95,6 +95,26 @@ export function isUiResponse(value: unknown): value is UiResponse {
   );
 }
 
+/** dialog 类 method 集合：占输入焦点、等用户响应；宿主的 ack 两阶段握手与主进程 L2
+ *  串行队列只对 dialog 类生效。fire-and-forget 类（notify/setStatus/setWidget/setTitle/
+ *  set_editor_text 及未知 method）子进程 output() 完即返回，不等响应。 */
+export const DIALOG_METHODS: ReadonlySet<string> = new Set([
+  "select",
+  "confirm",
+  "input",
+  "editor",
+]);
+
+/** 判断 method 是否为 dialog 类（占输入焦点，等用户响应）。
+ *
+ *  SSOT：宿主侧（reverse-router 的 ack 两阶段分岔、dialog-queue 排队、ui-request-handler-factory
+ *  透传判定）与引擎侧（pi-subagent-cli 的 L1 队列是否串行、host/askUser pending 是否按两阶段
+ *  登记）共用本判据——两侧判据不一致会让 `{ack:true}` 的「两阶段第一段 ack」与 fire-and-forget
+ *  的终局应答同形碰撞（2026-12 subagent ask_user 生产静默挂起根因）。 */
+export function isDialogMethod(method: string): boolean {
+  return DIALOG_METHODS.has(method);
+}
+
 /** UI 请求 handler 签名（单函数，按 req.method 内部路由）。
  *  实现方负责：channel 业务路由（ask_user → AskUserComponent）+ 默认转发（ctx.ui.*）。
  *  抛错由调用方（DialogGlobalQueue / session-runner）兜底为 {cancelled:true}。 */

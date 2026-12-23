@@ -72,6 +72,7 @@ import type { SubagentTeeStreamState } from './subagent-tee.js'
 import { killEngineGroup } from './process-kill.js'
 import { probeListenPathBeforeBind, sweepLegacyRelayChildren, sweepOrphanEnginePids, sweepStaleControlSockets } from './sweep.js'
 import { logger } from '../logger.js'
+import { warnOnce } from '../../utils/warn-once.js'
 import { findPiExecutable } from '../pi/find-pi-executable.js'
 import { isPidAlive, getProcessStartTimeSec } from '../../utils/protocol-background-task.js'
 import { toErrorMessage } from '../../utils/errors.js'
@@ -253,6 +254,9 @@ type ChannelCtx = {
 
 /** spawn 同步失败呈现为引擎非零退出（127 = command not found 惯例）。 */
 const SPAWN_FAILURE_EXIT_CODE = 127
+
+/** 迟到 stdout 行诊断预览长度（够定位帧类型与 id，不刷屏）。 */
+const LATE_STDOUT_PREVIEW_CHARS = 200
 
 /**
  * 连接级溢出的排空上界（m-rt-2）：先 flush error 再 end；对端持续不读时只能显式关闭。
@@ -1026,6 +1030,12 @@ export class SubagentControlServer {
     child.stdout?.on('data', (chunk: Buffer) => {
       stdoutBuffer += stdoutDecoder.write(chunk)
       let nl = stdoutBuffer.indexOf('\n')
+      // [观测] channel 已被裁决移除（ctxs 摘除）后的迟到 stdout 行此前静默丢弃——生产排障
+      // 断点（如 subagent ask_user 反向帧恰逢通道关闭，宿主既不转发也无留痕）。warn-once
+      // （per channel）留痕行首 200 字符预览，不改变丢弃行为（通道已终局，转发无消费方）。
+      if (nl !== -1 && !conn.destroyed && !this.ctxs.has(channelId)) {
+        warnOnce(`subagent-control:late-stdout:${channelId}`, `[subagent-control] engine stdout line arrived after channel closed channelId=${channelId}; dropped head=${JSON.stringify(stdoutBuffer.slice(0, nl).slice(0, LATE_STDOUT_PREVIEW_CHARS))}`)
+      }
       while (nl !== -1 && !conn.destroyed && this.ctxs.has(channelId)) {
         const line = stdoutBuffer.slice(0, nl)
         stdoutBuffer = stdoutBuffer.slice(nl + 1)
@@ -1147,7 +1157,13 @@ export class SubagentControlServer {
   // ── up 方向写出（socket 背压：per-channel + 连接聚合双上限）──────────────────
 
   private writeUp(conn: ConnState, ctx: ChannelCtx, frame: Record<string, unknown>): void {
-    if (conn.out.hasOverflowed) return // 连接级溢出已裁决：数据面帧不再入队（控制帧仍按 FIFO 收尾）
+    if (conn.out.hasOverflowed) {
+      // [观测] 连接级溢出裁决后的数据面帧此前静默丢弃——生产排障断点（如 subagent ask_user
+      // 反向帧恰逢溢出裁决后到达，宿主收不到帧且无任何留痕）。warn-once（per 连接）留痕，
+      // 不改变丢弃行为（溢出裁决后队列已不可靠，丢弃是既定语义）。
+      warnOnce(`subagent-control:up-drop-overflow:${conn.id}`, `[subagent-control] engine frame dropped after connection-level overflow channelId=${ctx.rec.channelId} connId=${conn.id}`)
+      return // 连接级溢出已裁决：数据面帧不再入队（控制帧仍按 FIFO 收尾）
+    }
     const line = `${JSON.stringify(frame)}\n`
     const bytes = Buffer.byteLength(line, 'utf8')
     if (ctx.pendingUpBytes + bytes > this.channelQueueMaxBytes

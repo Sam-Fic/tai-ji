@@ -29,6 +29,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: {
     debug: vi.fn(),
+    info: vi.fn(),
     warn: vi.fn(),
     error: vi.fn(),
   },
@@ -63,6 +64,7 @@ function fireAndForgetReq(id: string): UiRequest {
 beforeEach(() => {
   vi.useFakeTimers();
   loggerMock.debug.mockClear();
+  loggerMock.info.mockClear();
   loggerMock.warn.mockClear();
   loggerMock.error.mockClear();
 });
@@ -435,7 +437,7 @@ describe("DialogGlobalQueue — 失效信令闭环（head 僵尸锚 + 释放链�
     // head 释放后下一个 item 立即被推进处理（队列不卡死）
     expect(handler).toHaveBeenCalledTimes(2);
     await expect(nextPromise).resolves.toEqual({ value: "b" });
-    expect(loggerMock.debug.mock.calls.some(([msg]) => msg === "dialog queue head start")).toBe(true);
+    expect(loggerMock.info.mock.calls.some(([msg]) => msg === "dialog queue head start")).toBe(true);
   });
 
   it("无失效信令时 head 永占（僵尸形态本体锚定——pi promise 不 settle 则队列不推进）", async () => {
@@ -479,5 +481,109 @@ describe("DialogGlobalQueue — 失效信令闭环（head 僵尸锚 + 释放链�
     }
     // 三例逐个 settle 后队列清空（每例 head 都被 cancel resolve 释放，无残留）
     expect(queue.size).toBe(0);
+  });
+});
+
+// ============================================================
+// 镜像对账（抗队头阻塞，ask_user 生产静默挂起批次）
+//
+// 事实源 = 注入的 child 死亡谓词（生产缺省读 core 镜像 coreSpawnedChildrenMirror）。
+// 覆盖：① enqueue 时对账僵尸 current 释放；② 死子进程队首不调 handler 直 settle；
+// ③ 镜像无记录不动（fail-open）；④ childPid 缺失不参与对账；⑤ info 观测档日志。
+// 两个对账点的推进都归 settleItem（#19 单一推进点语义不变）。
+// ============================================================
+
+describe("DialogGlobalQueue — 镜像对账（抗队头阻塞）", () => {
+  it("enqueue 时 current 的 childPid 在镜像已置死 → settle cancelled 释放，新请求立即推进", async () => {
+    // 事实演化建模：z1 入队时 child 还活着（dialog 已转发、handler 挂在等用户输入），
+    // 随后镜像置死（宿主侧 killRecordChildWithEscalation 不经 notifyChildProcessExited——
+    // SR-4 事件通道未触发清理，z1 成僵尸），下一个入队触发对账释放。
+    const exited = new Set<number>();
+    const queue = new DialogGlobalQueue((pid) => exited.has(pid));
+    const zombieHandler = vi.fn((): Promise<UiResponse> => new Promise<UiResponse>(() => {}));
+    const liveHandler = vi.fn(async (): Promise<UiResponse> => ({ value: "live" }));
+
+    const pZombie = queue.enqueue(dialogReq("z1"), zombieHandler, { child: { pid: 42001 } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(zombieHandler).toHaveBeenCalledTimes(1);
+
+    exited.add(42001); // 镜像置死（迟到的死亡事实）
+
+    // 新请求入队触发对账：僵尸 current 被释放，l1 立即上队首
+    const pLive = queue.enqueue(dialogReq("l1"), liveHandler, { child: { pid: 42002 } });
+
+    await expect(pZombie).resolves.toEqual({ cancelled: true });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(pLive).resolves.toEqual({ value: "live" });
+    expect(liveHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it("队首项的 childPid 在镜像已置死 → 不调 handler 直接 settle cancelled（死了的子进程的 dialog 不弹给人）", async () => {
+    const deadPid = 43001;
+    const queue = new DialogGlobalQueue((pid) => pid === deadPid);
+    const handler = vi.fn(async (): Promise<UiResponse> => ({ value: "x" }));
+
+    const p = queue.enqueue(dialogReq("d1"), handler, { child: { pid: deadPid } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(handler).not.toHaveBeenCalled();
+    await expect(p).resolves.toEqual({ cancelled: true });
+    expect(queue.size).toBe(0);
+  });
+
+  it("镜像无该 pid 记录 → 不动（fail-open 不猜）：僵尸 current 不被释放，新请求仍排队等待", async () => {
+    const queue = new DialogGlobalQueue(() => false);
+    const zombieHandler = vi.fn((): Promise<UiResponse> => new Promise<UiResponse>(() => {}));
+    const nextHandler = vi.fn(async (): Promise<UiResponse> => ({ value: "next" }));
+
+    void queue.enqueue(dialogReq("z1"), zombieHandler, { child: { pid: 44001 } });
+    const pNext = queue.enqueue(dialogReq("n1"), nextHandler, { child: { pid: 44002 } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(zombieHandler).toHaveBeenCalledTimes(1);
+    expect(nextHandler).not.toHaveBeenCalled();
+    // 时间流逝不产生推进（无时间判死，ADR-0190）——对账只在入队/取队首两个事实点
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(nextHandler).not.toHaveBeenCalled();
+
+    queue.rejectAll(); // 收尾清理，不永挂
+    await expect(pNext).resolves.toEqual({ cancelled: true });
+  });
+
+  it("childPid 缺失的项不参与对账（查询恒真也不拦）", async () => {
+    const queue = new DialogGlobalQueue(() => true);
+    const handler = vi.fn(async (): Promise<UiResponse> => ({ value: "x" }));
+
+    const p = queue.enqueue(dialogReq("no-pid"), handler);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    await expect(p).resolves.toEqual({ value: "x" });
+  });
+
+  it("观测档日志：enqueue / head start / settle 走 info（人机交互事件，低频必落），payload 含 id/childPid/outcome", async () => {
+    const queue = new DialogGlobalQueue();
+    const handler = vi.fn(async (): Promise<UiResponse> => ({ value: "ok" }));
+
+    const p = queue.enqueue(dialogReq("r1"), handler, { child: { pid: 45001 } });
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(p).resolves.toEqual({ value: "ok" });
+
+    const infoMsgs = loggerMock.info.mock.calls.map((c) => c[0]);
+    expect(infoMsgs).toContain("dialog queue enqueue");
+    expect(infoMsgs).toContain("dialog queue head start");
+    expect(infoMsgs).toContain("dialog queue settle");
+    const settleCall = loggerMock.info.mock.calls.find((c) => c[0] === "dialog queue settle");
+    expect(settleCall?.[1]?.detail).toMatchObject({ id: "r1", childPid: 45001, outcome: "value" });
+    // mirror 释放的对账 settle 带 reason 标记（区分用户取消与对账取消）
+    const deadQueue = new DialogGlobalQueue((pid) => pid === 46001);
+    const deadHandler = vi.fn(async (): Promise<UiResponse> => ({ value: "x" }));
+    await expect(
+      deadQueue.enqueue(dialogReq("d1"), deadHandler, { child: { pid: 46001 } }),
+    ).resolves.toEqual({ cancelled: true });
+    const skippedCall = loggerMock.info.mock.calls.find((c) => c[0] === "dialog queue head skipped (child exited by mirror)");
+    expect(skippedCall).toBeDefined();
+    const skippedSettle = loggerMock.info.mock.calls.filter((c) => c[0] === "dialog queue settle").at(-1);
+    expect(skippedSettle?.[1]?.detail).toMatchObject({ reason: "child-exited-by-mirror", outcome: "cancelled" });
   });
 });

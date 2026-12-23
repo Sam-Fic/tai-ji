@@ -46,6 +46,7 @@ import {
   assertChatConversationSupported,
   engineSetModelUnsupportedError,
   getLogger,
+  isDialogMethod,
   isUiResponse,
   type AgentEvent,
   type EngineHandleData,
@@ -403,12 +404,22 @@ export class EngineProtocolServer {
   }
 
   private reverseRequestInternal(method: string, params: unknown): Promise<unknown> {
+    // ack 两阶段只对 dialog 类 host/askUser 请求发生（宿主 reverse-router 按同一判据
+    // isDialogMethod 分岔：非 dialog 只回一帧终局结果）。引擎侧必须在发送时记下该
+    // pending 是否两阶段：否则 fire-and-forget 请求的终局应答 {ack:true} 会被
+    // settleReverse 误当「第一段 ack」→ pending 永挂、L1 FIFO 队首永久阻塞，
+    // 后续 dialog（ask_user select）永不转发（2026-12 生产静默挂起根因）。
+    const requestMethod =
+      method === "host/askUser"
+        ? (params as { request?: { method?: unknown } } | undefined)?.request?.method
+        : undefined;
+    const twoPhaseAck = typeof requestMethod === "string" && isDialogMethod(requestMethod);
     return sendReverseRequest(
       {
         write: this.write,
         pending: this.reversePending,
         nextId: () => `rev-${++this.revSeq}`,
-        pendingExtras: (method) => ({ method }),
+        pendingExtras: (m) => ({ method: m, ...(twoPhaseAck ? { twoPhaseAck: true } : {}) }),
       },
       method,
       params,
@@ -417,9 +428,10 @@ export class EngineProtocolServer {
 
   /** 反向请求应答落位。
    *
-   * ack 两阶段（R9-2）：人机交互通道（host/askUser）宿主先回
-   * `{ack:true}`——不终结等待；最终结果帧才 settle。数据范围通道宿主直接回终态
-   *（{ok:true} 等），ack 即 settle。（原 ack 计时侧登记已随自灭计时辅助判据删除。） */
+   * ack 两阶段（R9-2）：只对 dialog 类 host/askUser 请求（pending.twoPhaseAck）——宿主先回
+   * `{ack:true}` 表示受理（不终结等待），最终结果帧才 settle。fire-and-forget 请求的
+   * 应答只有一帧 `{ack:true}`，是终局 UiResponse，直接落位（否则 pending 永挂）。
+   * （原 ack 计时侧登记已随自灭计时辅助判据删除。） */
   private settleReverse(id: number | string, frame: { result?: unknown; error?: unknown }): void {
     const pending = this.reversePending.get(String(id));
     if (pending === undefined) {
@@ -428,11 +440,12 @@ export class EngineProtocolServer {
       return;
     }
     if (
+      pending.twoPhaseAck === true &&
       frame.error === undefined &&
       typeof frame.result === "object" && frame.result !== null &&
       "ack" in frame.result && (frame.result as { ack: unknown }).ack === true
     ) {
-      // 两阶段第一段：等待继续
+      // 两阶段第一段（仅 dialog 请求会有第一段）：等待继续
       return;
     }
     this.reversePending.delete(String(id));

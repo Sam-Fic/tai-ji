@@ -45,6 +45,7 @@ runEngineCliEntry({
 });
 const logger = getLogger("sink-probe");
 logger.debug("probe-debug-line");
+logger.info("probe-info-line");
 logger.warn("probe-warn-line");
 logger.error("probe-error-line");
 // host/log 反向请求异步派发（microtask 链），让事件环跑一拍再回报。回报后由
@@ -121,9 +122,12 @@ describe("runEngineCliEntry logger sink：debug 不写 stderr（CONSOLE_SINK 语
     // warn/error 照旧落 stderr（兜底不丢）
     expect(stderr).toContain("[warn] [sink-probe] probe-warn-line");
     expect(stderr).toContain("[error] [sink-probe] probe-error-line");
-    // debug 不落 stderr：显式打点 + rl close 留痕两条路径都要静默
+    // debug/info 不落 stderr：显式打点 + rl close 留痕两条路径都要静默（info 是托管观测档，
+    // 经 host/log 落宿主 extension-logger 文件日志）
     expect(stderr).not.toContain("[debug]");
     expect(stderr).not.toContain("probe-debug-line");
+    expect(stderr).not.toContain("[info]");
+    expect(stderr).not.toContain("probe-info-line");
     expect(stderr).not.toContain("stdin closed");
 
     // host/log 反向请求全级别透传（debug 仍上报宿主，只是不刷 stderr）
@@ -135,7 +139,7 @@ describe("runEngineCliEntry logger sink：debug 不写 stderr（CONSOLE_SINK 语
       (reverseLine ?? "").slice("REVERSE ".length),
     );
     expect(Array.isArray(parsed)).toBe(true);
-    expect(parsed).toEqual(["debug", "warn", "error"]);
+    expect(parsed).toEqual(["debug", "info", "warn", "error"]);
   });
 });
 
@@ -175,25 +179,29 @@ describe("runEngineCliEntry logger sink：in-process 插桩覆盖路径", () => 
       runEngineCliEntry({ component: "sink-probe-inproc", server: fakeServer });
       const logger = getLogger("sink-probe-inproc");
       logger.debug("inproc-debug-line");
+      logger.info("inproc-info-line");
       logger.warn("inproc-warn-line");
       logger.error("inproc-error-line");
     } finally {
       process.stderr.write = originalWrite;
     }
 
-    // debug 不落 stderr（降噪）；warn/error 照旧落 stderr（兜底不丢）。
+    // debug/info 不落 stderr（降噪）；warn/error 照旧落 stderr（兜底不丢）。
     const stderrText = captured.join("");
     expect(stderrText).not.toContain("[debug]");
     expect(stderrText).not.toContain("inproc-debug-line");
+    expect(stderrText).not.toContain("[info]");
+    expect(stderrText).not.toContain("inproc-info-line");
     expect(stderrText).toContain("[warn] [sink-probe-inproc] inproc-warn-line");
     expect(stderrText).toContain("[error] [sink-probe-inproc] inproc-error-line");
 
     // host/log 反向请求同步发起、应答异步（microtask），等一拍再取证全级别透传。
     await Promise.resolve();
     const hostLog = reverseCalls.filter((c) => c.method === "host/log");
-    expect(hostLog).toHaveLength(3);
+    expect(hostLog).toHaveLength(4);
     expect(hostLog.map((c) => (c.params as { level: string }).level)).toEqual([
       "debug",
+      "info",
       "warn",
       "error",
     ]);

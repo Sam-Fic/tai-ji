@@ -29,6 +29,7 @@ import {
   EngineSdkError,
   getLogger,
   getLogger as sdkGetLogger,
+  isDialogMethod,
   SUBAGENT_CONTROL_FRAME_KINDS,
   SUBAGENT_CONTROL_PROTOCOL_VERSION,
   type UiRequest,
@@ -290,19 +291,29 @@ describe("engine-client", () => {
       this.emitLine(JSON.stringify(frame));
     }
 
+    private readonly reverseRequestMethods = new Map<string, string>();
     private reverseRequest(id: string, method: string, params: unknown): void {
+      if (method === "host/askUser") {
+        const requestMethod = (params as { request?: { method?: unknown } } | undefined)?.request?.method;
+        if (typeof requestMethod === "string") this.reverseRequestMethods.set(id, requestMethod);
+      }
       this.send({ id, method, params });
     }
 
     private async endpointHandle(frame: WireFrame): Promise<void> {
       if (frame.method === undefined) {
-        // 反向请求的应答（id 字符串）：ack-only 不落终态（两阶段协议，R9-2），其余唤醒等待方
+        // 反向请求的应答（id 字符串）：ack 两阶段只对 dialog 类 host/askUser 请求——
+        // 第一段 {ack:true} 不落终态；fire-and-forget 请求只收一帧 {ack:true}（终局
+        // UiResponse），与第一段同形但语义不同（2026-12 subagent ask_user 静默挂起根因）。
         if (typeof frame.id === "string") {
           const r = frame.result as Record<string, unknown> | undefined;
-          const isAckOnly =
+          const reqMethod = this.reverseRequestMethods.get(frame.id);
+          const twoPhase = reqMethod !== undefined && isDialogMethod(reqMethod);
+          const isPhase1Ack =
+            twoPhase &&
             r !== null && typeof r === "object" &&
             "ack" in r && !("value" in r) && !("cancelled" in r) && !("unsupported" in r);
-          if (!isAckOnly) {
+          if (!isPhase1Ack) {
             this.askUserFinal.set(frame.id, r);
             for (const waiter of this.askUserWaiters) waiter();
           }
@@ -587,14 +598,22 @@ describe("engine-client", () => {
       expect(client.mirror.size).toBe(0);
     });
 
-    it("host/log 数据范围 → 缺省 logger facade 不抛（log 注入点已删，恒走缺省）", async () => {
+    it("host/log 数据范围 → 缺省 logger facade 不抛（log 注入点已删，恒走缺省）；info 级落 core facade（宿主壳桥文件日志）", async () => {
+      // reverse-router 的 host/log info 分支走 core facade（getLogger("subagents")，
+      // 与 SDK facade 同 component 名但不同实现）——spy 该 facade 的 info 即拦截。
+      const coreInfoSpy = vi.spyOn(coreGetLogger("subagents"), "info").mockImplementation(() => {});
       const client = new ScriptedEngineClient({
-        runActions: [{ op: "log", level: "warn", component: "fake-comp", message: "log-line-1" }],
+        runActions: [
+          { op: "log", level: "warn", component: "fake-comp", message: "log-line-1" },
+          { op: "log", level: "info", component: "fake-comp", message: "log-line-info" },
+        ],
       });
       await client.ensureConnected();
       await requestRun1(client);
       // run 应答成功即 host/log 分发未抛（分发抛错也回 ok，但缺省 logger 自身不得炸）。
       expect(client.currentState).toBe("ready");
+      const infoText = coreInfoSpy.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+      expect(infoText).toContain("[engine:fake-comp] log-line-info");
       await client.dispose();
     });
   });
@@ -686,6 +705,41 @@ describe("engine-client", () => {
       unregister();
       const echo = events.find((e) => e.message?.startsWith("askUser-result:"));
       expect(echo?.message).toContain('"value":"answer-A"');
+      // dialog 类仍需 ack 两阶段：应答帧 = 第一段 {ack:true} + 终局 {value}
+      const responses = client.currentTransport!.sentFrames
+        .map((line) => JSON.parse(line) as { id?: unknown; result?: unknown })
+        .filter((f) => typeof f.id === "string" && f.id.startsWith("rev-ask-"));
+      expect(responses.map((r) => r.result)).toEqual([{ ack: true }, { value: "answer-A" }]);
+      await client.dispose();
+    });
+
+    it("fire-and-forget（setStatus）：宿主只发一帧终局 {ack:true}（不发第一段 ack），引擎侧直接结算", async () => {
+      const events: Array<{ type: string; message?: string }> = [];
+      const client = new ScriptedEngineClient({
+        runActions: [
+          { op: "askUser", request: { method: "setStatus", id: "q4", statusKey: "todo", statusText: undefined } },
+        ],
+      });
+      setHostUiRequestEndpoint(async (req) => {
+        expect(req.method).toBe("setStatus");
+        return { ack: true };
+      });
+      const unregister = client.registerRunRoute("run-1", {
+        onEvent: (e) => {
+          events.push(e as { type: string; message?: string });
+        },
+      });
+      await client.ensureConnected();
+      await requestRun1(client);
+      unregister();
+      const echo = events.find((e) => e.message?.startsWith("askUser-result:"));
+      expect(echo?.message).toContain('"ack":true');
+      // 唯一应答帧 = 终局 {ack:true}；旧实现先发第一段 {ack:true} 再发同形终局，引擎侧
+      // pending 永挂、L1 FIFO 队首死锁（ask_user select 永不转发）——双帧形态被此锁死
+      const responses = client.currentTransport!.sentFrames
+        .map((line) => JSON.parse(line) as { id?: unknown; result?: unknown })
+        .filter((f) => typeof f.id === "string" && f.id.startsWith("rev-ask-"));
+      expect(responses.map((r) => r.result)).toEqual([{ ack: true }]);
       await client.dispose();
     });
 
@@ -710,9 +764,11 @@ describe("engine-client", () => {
       await client.dispose();
     });
 
-    it("槽无应答端 → {unsupported:true}（未实现的交互能力，引擎自行降级）", async () => {
+    it("槽无应答端 → {unsupported:true}（未实现的交互能力，引擎自行降级），warn 留痕含 frameId 与恢复指引", async () => {
       const events: Array<{ type: string; message?: string }> = [];
       _resetHostUiRequestEndpointForTest(); // 槽显式清空（防其他文件的进程级槽残留）
+      // reverse-router 的 logger 来自 SDK facade（同 component 单例）；spyOn 即拦截
+      const warnSpy = vi.spyOn(sdkGetLogger("subagents"), "warn").mockImplementation(() => {});
       const client = new ScriptedEngineClient({
         runActions: [{ op: "askUser", request: { method: "input", id: "q3" } }],
       });
@@ -726,6 +782,13 @@ describe("engine-client", () => {
       unregister();
       const echo = events.find((e) => e.message?.startsWith("askUser-result:"));
       expect(echo?.message).toContain('"unsupported":true');
+      // [观测] 生产曾静默：引擎收 unsupported 自行降级、宿主侧零留痕（subagent ask_user
+      // 静默挂起排障缺口）。warn 必含 engineId/frame.id 与恢复指引。
+      const warnText = warnSpy.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+      expect(warnText).toContain("host/askUser no host handler bound");
+      // frame.id = 引擎反向请求帧 id（ScriptedEngineClient 生成，rev-ask-* 前缀），非 request.id
+      expect(warnText).toMatch(/frameId=rev-ask-2-/);
+      expect(warnText).toContain("setHostUiRequestEndpoint");
       await client.dispose();
     });
   });

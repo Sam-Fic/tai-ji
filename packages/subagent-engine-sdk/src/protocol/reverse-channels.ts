@@ -63,7 +63,7 @@ export const REVERSE_CHANNEL_TIMEOUT_CLASS: Record<ReverseChannel, ReverseReques
 
 /** host/log：引擎日志落宿主日志（对齐 core HostServices.log 调用范围）。 */
 export interface HostLogParams {
-  level: "debug" | "warn" | "error";
+  level: "debug" | "info" | "warn" | "error";
   component: string;
   message: string;
   data?: unknown;

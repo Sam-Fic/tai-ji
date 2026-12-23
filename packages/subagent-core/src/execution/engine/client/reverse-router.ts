@@ -27,8 +27,16 @@ import {
 import type { SpawnedChildrenMirror } from "./mirror.ts";
 import type { RunRoute } from "./engine-client.ts";
 import { getHostUiRequestEndpoint } from "../host/host-ui-endpoint.ts";
+import { isDialogMethod } from "../../ui/ui-interaction-model.ts";
+import { getLogger as getCoreLogger } from "../../../core/logger.ts";
 
 const logger = getLogger("subagents");
+
+/** host/log info 帧的宿主落点（core facade）：宿主壳（pi-host）桥 extension-logger 文件
+ *  日志（TAIJI_AGENT_EXT_LOG=1 托管恒注入即落盘）。debug/warn/error 维持 SDK facade
+ *  （缺省 console 出口分级不变）；info 不走 SDK facade——其缺省 console 出口无 INFO 文件
+ *  落点，且 console.log 会污染 RPC 模式宿主的协议 stdout。 */
+const hostLogInfoFacade = getCoreLogger("subagents");
 
 /** 路由器依赖范围（EngineClient 注入；全部单向引用，无回环持有）。 */
 export interface ReverseRouterDeps {
@@ -62,10 +70,17 @@ export function routeReverseRequest(deps: ReverseRouterDeps, frame: { id: string
 }
 
 /**
- * 人机交互通道 ack 两阶段（R9-2）：先回 {ack:true}，handler 结果异步补帧②。
- * **不计时**——已 ack 的等待属人机交互异步等待，不参与任何 in-flight 超时；
- * handler 永不 resolve（用户不答）也不判引擎故障。handler 抛错兜底
- * {cancelled:true}（dialog-queue 应答链同款语义）。
+ * 人机交互通道 ack 两阶段（R9-2）：只对 dialog 类请求（select/confirm/input/editor）
+ * 先回 `{ack:true}`，handler 结果异步补帧②。**不计时**——已 ack 的等待属人机交互异步
+ * 等待，不参与任何 in-flight 超时；handler 永不 resolve（用户不答）也不判引擎故障。
+ * handler 抛错兜底 `{cancelled:true}`（dialog-queue 应答链同款语义）。
+ *
+ * fire-and-forget 类（notify/setStatus/setWidget/setTitle/set_editor_text 及未知
+ * method）不走两阶段：只发一帧终局结果（handler 转发后回 `{ack:true}`）。它们子进程
+ * output() 完即返回、不等响应，若也先发第一段 `{ack:true}`，其终局 UiResponse 正是
+ * 同形的 `{ack:true}`，引擎侧 settleReverse 无法区分（两帧都当「第一段 ack」）——
+ * host/askUser pending 永挂、引擎 L1 FIFO 队首永久阻塞，后续 dialog 请求（含
+ * ask_user select）永不转发（2026-12 subagent ask_user 生产静默挂起根因）。
  */
 function handleInteractionRequest<P>(
   deps: ReverseRouterDeps,
@@ -74,16 +89,26 @@ function handleInteractionRequest<P>(
   extract: (params: unknown) => P,
 ): void {
   if (handler === undefined) {
+    // 未注入应答端（生产曾静默：引擎收 unsupported 自行降级，宿主侧零留痕——
+    // subagent ask_user 生产静默挂起排障的关键缺口之一）。warn 留痕 + 恢复指引。
+    logger.warn(
+      `[engine-client:${deps.engineId}] ${frame.method} no host handler bound, answering {unsupported:true} ` +
+        `(frameId=${frame.id}); recovery: check that subagent-workflow session_start initSession ` +
+        `injected the uiRequestHandler (setHostUiRequestEndpoint)`,
+    );
     deps.sendResponse(frame.id, { unsupported: true });
     return;
   }
-  deps.sendResponse(frame.id, { ack: true });
   let input: P;
   try {
     input = extract(frame.params);
   } catch {
     deps.sendResponse(frame.id, { cancelled: true });
     return;
+  }
+  const method = (input as { method?: unknown } | null)?.method;
+  if (typeof method === "string" && isDialogMethod(method)) {
+    deps.sendResponse(frame.id, { ack: true });
   }
   void (async () => {
     try {
@@ -139,6 +164,12 @@ async function dispatchDataPlane(deps: ReverseRouterDeps, method: string, params
 }
 
 function dispatchLog(deps: ReverseRouterDeps, p: HostLogParams): void {
+  if (p.level === "info") {
+    // info 落 core facade（宿主壳桥 extension-logger 文件日志，EXT_LOG=1 托管恒注入
+    // 即落盘）；debug/warn/error 维持 SDK facade（缺省 console 出口分级不变）。
+    hostLogInfoFacade.info(`[engine:${p.component}] ${p.message}`, p.data);
+    return;
+  }
   logger[p.level](`[engine:${p.component}] ${p.message}`, p.data);
 }
 

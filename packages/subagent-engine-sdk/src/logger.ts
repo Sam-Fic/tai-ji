@@ -21,12 +21,15 @@ export interface LoggerSink {
 
 import { ENGINE_SDK_SLOT_KEYS } from "./global-slots.ts";
 
-/** 日志级别。对齐 core logger 的 LogLevel（三值，无 info）。 */
-export type LogLevel = "debug" | "warn" | "error";
+/** 日志级别。对齐 core logger 的 LogLevel（四值，info = 托管观测档）。 */
+export type LogLevel = "debug" | "info" | "warn" | "error";
 
 /** logger 接口。与 core CoreLogger 结构兼容——迁移调用范围（方法名/参数序）逐文件等价。 */
 export interface CoreLogger {
   debug(msg: string, data?: unknown): void;
+  /** 托管观测档信息（低频、排障必读的生命周期事件；引擎 CLI 经 host/log 透传宿主落
+   *  extension-logger 文件日志，TAIJI_AGENT_EXT_LOG=1 托管恒注入即落盘）。 */
+  info(msg: string, data?: unknown): void;
   warn(msg: string, data?: unknown): void;
   error(msg: string, data?: unknown): void;
 }
@@ -62,8 +65,16 @@ const CONSOLE_SINK: LoggerSink = {
       else console.warn(line, data);
       return;
     }
+    if (level === "info") {
+      // info 落 console.warn（stderr）：缺省出口无 INFO 文件落点，丢掉等于不可观测；
+      // 禁 console.log（stdout）——rpc 模式宿主进程的 stdout 是协议通道，非协议字节入
+      // stdout 会污染帧流。引擎 CLI 进程由 cli-entry sink 接管（info 走 host/log 透传）。
+      if (data === undefined) console.warn(line);
+      else console.warn(line, data);
+      return;
+    }
     // debug 缺省 no-op：对齐 core NULL_HOST 语义（未配置期多为模块加载窗口，刷屏无
-    // 诊断价值）；warn/error 不可静默。
+    // 诊断价值）；warn/error/info 不可静默。
   },
 };
 
@@ -94,6 +105,9 @@ export function getLogger(component: string): CoreLogger {
   const facade: CoreLogger = {
     debug(msg, data) {
       currentSink().log("debug", component, msg, data);
+    },
+    info(msg, data) {
+      currentSink().log("info", component, msg, data);
     },
     warn(msg, data) {
       currentSink().log("warn", component, msg, data);

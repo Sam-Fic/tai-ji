@@ -110,7 +110,7 @@
 | 通道 | 超时类 | 载荷要点 | 用途与义务 |
 |---|---|---|---|
 | `host/log` | data-plane | level/component/message（:62-67） | 引擎日志落宿主日志；stderr 兜底未就绪/失败时日志不丢（SDK `cli-entry.ts:49-60`）；引擎任务子进程 stderr 须 tee 落盘 + 轮转（SDK `logs/stderr-rotation.ts` 单源——50MB/7 天参数读宿主同款 `TAIJI_LOG_*` env，两引擎包薄包装先例），漏接线则进程死后丢失唯一取证侧 |
-| `host/askUser` | **interaction（不设统一超时）** | runId + `UiRequest`（:70-74） | UI 请求经宿主 UI 通道呈现用户；**ack 两阶段**——宿主先回 `{ack:true}`，结果异步到达（`frames.ts:82-88`；已 ack 的等待不计入任何 in-flight 超时）；未实现回 `{unsupported:true}` 引擎自行降级不重试 |
+| `host/askUser` | **interaction（不设统一超时）** | runId + `UiRequest`（:70-74） | UI 请求经宿主 UI 通道呈现用户；**ack 两阶段只对 dialog 类请求**（select/confirm/input/editor，判据 `isDialogMethod` 单源 = SDK `ui-types.ts`）——宿主先回 `{ack:true}`，结果异步到达；fire-and-forget 类（notify/setStatus/setWidget/setTitle/set_editor_text）只回一帧终局结果（其终局 UiResponse 本即 `{ack:true}`，若也发第一段 ack，引擎侧 pending 永挂、L1 队列队首阻塞——2026-12 subagent ask_user 静默挂起根因）。已 ack 的等待不计入任何 in-flight 超时；未实现回 `{unsupported:true}` 引擎自行降级不重试 |
 | `host/streamDelta` | data-plane | runId + delta（:85-88） | UI 实时渲染加速（与 event 通知并行；关联键恒 runId） |
 | `host/childSpawned` | data-plane | pid + subagentId（:105-108） | 一次性子进程注册（isResumable 镜像谓词 + 诊断留痕）；**不供杀链/收割**（收割只靠进程组）；常驻进程不报（归 dispose） |
 | `host/childStateChanged` | data-plane | pid + subagentId + state + `killed`（**必含**）:115-123 | 子进程状态上报（宿主镜像 `hasLiveProcessHandle`/`isResumable` 同步读，不跨进程查询） |

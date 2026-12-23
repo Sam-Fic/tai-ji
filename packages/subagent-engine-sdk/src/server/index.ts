@@ -37,6 +37,10 @@ export interface ReversePending { // oe-exempt:20260930:framework:SDK 协议范�
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
   method?: string;
+  /** pi 引擎：host/askUser 的请求属 dialog 类时为 true——此时 `{ack:true}` 是 ack 两阶段
+   *  第一段（等待终局结果）；非 dialog（fire-and-forget）只收一帧 `{ack:true}` 终局应答，
+   *  不得当作第一段（否则 pending 永挂：2026-12 subagent ask_user 生产静默挂起根因）。 */
+  twoPhaseAck?: boolean;
 }
 
 /** 协议错误帧载荷（`{code,message,recovery}` 三件套——宿主据此渲染恢复指引）。 */
