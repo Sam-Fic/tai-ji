@@ -41,6 +41,61 @@ function runCheck(dir, files) {
   return { status: r.status, output: `${r.stdout}${r.stderr}` }
 }
 
+/** 严格规则（runtime 范围）测试用：env 强制严格扫描任意 tmp 文件 */
+function runStrict(dir, files) {
+  for (const [name, content] of Object.entries(files)) {
+    const p = join(dir, name)
+    mkdirSync(join(p, '..'), { recursive: true })
+    writeFileSync(p, content)
+  }
+  const r = spawnSync('node', [SCRIPT, ...Object.keys(files).map((n) => join(dir, n))], {
+    encoding: 'utf8',
+    env: { ...process.env, CHECK_BLIND_WAIT_STRICT: '1' },
+  })
+  return { status: r.status, output: `${r.stdout}${r.stderr}` }
+}
+
+describe('check-test-blind-wait 严格规则（runtime 范围）', () => {
+  it('strict：任何 sleep >=1ms（含 10/20ms）命中', () => {
+    const dir = makeTmp()
+    const r = runStrict(dir, {
+      'a.test.ts': `it('x', async () => {\n  await new Promise((r) => setTimeout(r, 10))\n  await new Promise((r) => setTimeout(r, 0))\n})\n`,
+    })
+    expect(r.status).toBe(1)
+    expect(r.output).toContain('a.test.ts:2')
+    expect(r.output).not.toContain('a.test.ts:3')
+  })
+
+  it('strict：sleep helper 任意非 0 命中', () => {
+    const dir = makeTmp()
+    const r = runStrict(dir, {
+      'a.test.ts': `await sleep(5)\nawait sleep(0)\n`,
+    })
+    expect(r.status).toBe(1)
+    expect(r.output).toContain('a.test.ts:1')
+    expect(r.output).not.toContain('a.test.ts:2')
+  })
+
+  it('strict：vi.waitFor 未传 options 命中；显式 interval<=2 通过；interval>2 命中', () => {
+    const dir = makeTmp()
+    const r = runStrict(dir, {
+      'a.test.ts': `await vi.waitFor(() => expect(x).toBe(1))\nawait vi.waitFor(() => expect(x).toBe(1), { interval: 1 })\nawait vi.waitFor(() => expect(x).toBe(1), { interval: 50 })\n`,
+    })
+    expect(r.status).toBe(1)
+    expect(r.output).toContain('a.test.ts:1')
+    expect(r.output).not.toContain('a.test.ts:2')
+    expect(r.output).toContain('a.test.ts:3')
+  })
+
+  it('strict：useFakeTimers 文件不跳过严格规则', () => {
+    const dir = makeTmp()
+    const r = runStrict(dir, {
+      'a.test.ts': `vi.useFakeTimers()\nawait new Promise((r) => setTimeout(r, 20))\n`,
+    })
+    expect(r.status).toBe(1)
+  })
+})
+
 describe('check-test-blind-wait 判定形态', () => {
   it('resolve 形态盲等（await new Promise((r) => setTimeout(r, N>=50))）命中并 exit 1', () => {
     const dir = makeTmp()
