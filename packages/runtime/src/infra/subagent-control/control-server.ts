@@ -68,6 +68,7 @@ import { collectWindowsTreeKillTargets, trackEngineChildPid } from './engine-chi
 import { SubagentMirrorHub, type MirrorPublish } from './mirror.js'
 import { ConnectionOutboundQueue } from './outbound-queue.js'
 import { ensurePrivateControlDir, writeEnginePidFileAtomically } from './pid-file.js'
+import { reportLateStdout } from './late-stdout-spill.js'
 import type { SubagentTeeStreamState } from './subagent-tee.js'
 import { killEngineGroup } from './process-kill.js'
 import { probeListenPathBeforeBind, sweepLegacyRelayChildren, sweepOrphanEnginePids, sweepStaleControlSockets } from './sweep.js'
@@ -254,9 +255,6 @@ type ChannelCtx = {
 
 /** spawn 同步失败呈现为引擎非零退出（127 = command not found 惯例）。 */
 const SPAWN_FAILURE_EXIT_CODE = 127
-
-/** 迟到 stdout 行诊断预览长度（够定位帧类型与 id，不刷屏）。 */
-const LATE_STDOUT_PREVIEW_CHARS = 200
 
 /**
  * 连接级溢出的排空上界（m-rt-2）：先 flush error 再 end；对端持续不读时只能显式关闭。
@@ -1031,10 +1029,12 @@ export class SubagentControlServer {
       stdoutBuffer += stdoutDecoder.write(chunk)
       let nl = stdoutBuffer.indexOf('\n')
       // [观测] channel 已被裁决移除（ctxs 摘除）后的迟到 stdout 行此前静默丢弃——生产排障
-      // 断点（如 subagent ask_user 反向帧恰逢通道关闭，宿主既不转发也无留痕）。warn-once
-      // （per channel）留痕行首 200 字符预览，不改变丢弃行为（通道已终局，转发无消费方）。
+      // 断点（如 subagent ask_user 反向帧恰逢通道关闭，宿主既不转发也无留痕）。
+      // 整行无损外置到 run 目录溢出文件，日志只记路径 / 字节数 / 协议头白名单摘要；
+      // 不改变丢弃行为（通道已终局，转发无消费方），但消费已切出的行避免缓冲复写。
       if (nl !== -1 && !conn.destroyed && !this.ctxs.has(channelId)) {
-        warnOnce(`subagent-control:late-stdout:${channelId}`, `[subagent-control] engine stdout line arrived after channel closed channelId=${channelId}; dropped head=${JSON.stringify(stdoutBuffer.slice(0, nl).slice(0, LATE_STDOUT_PREVIEW_CHARS))}`)
+        stdoutBuffer = reportLateStdout(this.dataDir, channelId, stdoutBuffer)
+        nl = stdoutBuffer.indexOf('\n')
       }
       while (nl !== -1 && !conn.destroyed && this.ctxs.has(channelId)) {
         const line = stdoutBuffer.slice(0, nl)
