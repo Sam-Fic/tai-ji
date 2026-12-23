@@ -152,6 +152,13 @@ describe("registerWorkflowNextTools 注册面", () => {
 			expect(spec.description).not.toMatch(/workflow-run|workflow-control/);
 		}
 	});
+
+	it("workflow_control 带非空 promptSnippet（deferred 工具激活后索引条目）", () => {
+		const { api, tools } = fakePi();
+		registerWorkflowNextTools(api, makeDeps(makeService()));
+		const control = tools.get("workflow_control") as RegisteredTool & { promptSnippet?: string };
+		expect(control.promptSnippet).toMatch(/\S/);
+	});
 });
 
 // ── workflow_run：同输入同输出形态 + 转发形状 ────────────────────────────────
@@ -312,6 +319,23 @@ describe("workflow_control execute", () => {
 		const unresolved = await executeErrorJson(control, { action: "setModel", runId: RUN_ID, model: "p/m" });
 		expect(unresolved.code).toBe("invalid_params");
 		expect(service.setModel).not.toHaveBeenCalled();
+	});
+
+	it("non-setModel 动作携带 model / thinkingLevel → invalid_params，service 零调用", async () => {
+		const service = makeService();
+		const { api, tools } = fakePi();
+		registerWorkflowNextTools(api, makeDeps(service));
+		const control = tools.get("workflow_control")!;
+		for (const action of ["status", "stop", "discard", "resume"]) {
+			const withModel = await executeErrorJson(control, { action, runId: RUN_ID, model: "p/m" });
+			expect(withModel.code).toBe("invalid_params");
+			const withLevel = await executeErrorJson(control, { action, runId: RUN_ID, thinkingLevel: "high" });
+			expect(withLevel.code).toBe("invalid_params");
+		}
+		expect(service.status).not.toHaveBeenCalled();
+		expect(service.stop).not.toHaveBeenCalled();
+		expect(service.discard).not.toHaveBeenCalled();
+		expect(service.resume).not.toHaveBeenCalled();
 	});
 
 	it("signal 已中止 → throw（pi isError 通道），service 零调用", async () => {

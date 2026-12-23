@@ -38,6 +38,7 @@ export interface WorkflowModelParams { // oe-exempt:20261221:framework:工具参
  * 工具 model 参数解析入口（workflow_run / workflow_control setModel 等消费）。
  *
  * @param params 工具参数原样（model?: 档位名或 `provider/modelId[:level]`；thinkingLevel?: 显式档位）
+ * @throws WorkflowOpError("invalid_params") 仅传 thinkingLevel 未传 model（四象限「仅档位→报错」）
  * @throws WorkflowOpError("model_unavailable") 裸 id 未命中档位表（message 前置语境行）
  * @throws Error 档位槽未注册 / 档位表损坏（expandTierParam 设施级故障原样透传）
  */
@@ -46,6 +47,15 @@ export function resolveWorkflowModelParams(params: {
   thinkingLevel?: string;
 }): WorkflowModelParams {
   if (params.model === undefined) {
+    if (params.thinkingLevel !== undefined) {
+      // 四象限规则「仅档位→报错」：档位没有归属模型，推断不出任何 selection；静默丢弃
+      // 会让调用方拿到成功回执而档位根本没生效。
+      throw new WorkflowOpError(
+        "invalid_params",
+        'thinkingLevel requires the model parameter: pass model (provider/modelId or tier id) together with thinkingLevel, ' +
+          'or omit thinkingLevel to inherit the host default model and thinking level; nothing was started.',
+      );
+    }
     return { model: undefined, tierTrail: undefined };
   }
   // 档位展开（in-place 回写 params.model / params.thinkingLevel 缺省位；具体串原样透传；

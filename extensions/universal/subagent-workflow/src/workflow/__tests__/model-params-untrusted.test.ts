@@ -27,6 +27,19 @@ describe("resolveWorkflowModelParams", () => {
 		expect(resolveWorkflowModelParams({})).toEqual({ model: undefined, tierTrail: undefined });
 	});
 
+	it("仅传 thinkingLevel 未传 model → WorkflowOpError(invalid_params)（四象限「仅档位→报错」，不静默丢弃）", () => {
+		installTierResolver();
+		let err: unknown;
+		try {
+			resolveWorkflowModelParams({ thinkingLevel: "high" });
+		} catch (e) {
+			err = e;
+		}
+		expect(err).toBeInstanceOf(WorkflowOpError);
+		expect((err as WorkflowOpError).code).toBe("invalid_params");
+		expect((err as Error).message).toContain("model");
+	});
+
 	it("档位命中 → provider/modelId + 档位自带 thinkingLevel + tierTrail", () => {
 		installTierResolver();
 		const out = resolveWorkflowModelParams({ model: "fast" });

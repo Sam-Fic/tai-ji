@@ -193,7 +193,12 @@ const WorkflowRunParams = Type.Object({
 			description: "Run-level initial model override (provider/modelId, or a configured tier id).",
 		}),
 	),
-	thinkingLevel: Type.Optional(Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)))),
+	thinkingLevel: Type.Optional(
+		Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)), {
+			description:
+				"Thinking depth for the run's initial model (THINKING_ORDER, includes 'max'). Requires the model parameter — thinkingLevel alone has no model to belong to and is rejected (invalid_params). With model: that level, or that model's highest available level when unsupported. Omit to inherit the host default.",
+		}),
+	),
 });
 
 /**
@@ -266,7 +271,12 @@ const WorkflowControlParams = Type.Object({
 			description: "setModel only: target model (provider/modelId, or a configured tier id).",
 		}),
 	),
-	thinkingLevel: Type.Optional(Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)))),
+	thinkingLevel: Type.Optional(
+		Type.Union(THINKING_ORDER.map((l) => Type.Literal(l)), {
+			description:
+				"setModel only: thinking depth for the target model. Carrying it with any other action is rejected (invalid_params). With model: that level, or that model's highest available level when unsupported. Omit for the model's highest available level.",
+		}),
+	),
 });
 
 /**
@@ -279,6 +289,7 @@ export function registerWorkflowControlTool(pi: ExtensionAPI, deps: WorkflowNext
 		label: "Workflow Control",
 		description:
 			"Control workflow runs: status/list (read-only run views), stop (interrupt running), discard (settle as cancelled), resume (checkpoint resume from frozen source), setModel (switch model for later steps).",
+		promptSnippet: "Inspect or control a workflow run (status / list / stop / discard / resume / setModel)",
 		exposure: "deferred",
 		parameters: WorkflowControlParams,
 		renderCall: workflowControlRenderCall,
@@ -291,6 +302,12 @@ export function registerWorkflowControlTool(pi: ExtensionAPI, deps: WorkflowNext
 				const service = deps.getService();
 				const mainSessionId = deps.getMainSessionId();
 				const action: ControlAction = params.action;
+				if (action !== "setModel" && (params.model !== undefined || params.thinkingLevel !== undefined)) {
+					throw new WorkflowOpError(
+						"invalid_params",
+						`model / thinkingLevel apply to action=setModel only (got action=${action}); nothing was changed`,
+					);
+				}
 				if (action === "list") {
 					const views = await service.list(mainSessionId);
 					return textResult(JSON.stringify({ runs: views }, null, VIEW_JSON_INDENT), {

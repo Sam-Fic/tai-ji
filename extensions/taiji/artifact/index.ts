@@ -76,6 +76,7 @@ export default function artifactExtension(pi: ExtensionAPI): void {
     {
       name: 'artifact_register',
       label: 'artifact_register',
+      promptSnippet: "Register an artifact in this session's artifacts tree (path + kind) with its manifest sidecar",
       description:
         'Register an artifact in the current session artifacts tree (path relative to artifacts root, kind, optional format/target/title/supportingFiles). Writes the manifest sidecar; the artifact is then listed and rendered by its kind.',
       parameters: Type.Object({
@@ -91,6 +92,7 @@ export default function artifactExtension(pi: ExtensionAPI): void {
     {
       name: 'artifact_present',
       label: 'artifact_present',
+      promptSnippet: 'Present an artifact in the taiji review bench overlay',
       description:
         'Present an artifact in the taiji review bench overlay ({ key: { providerId, artifactId } }; key.sessionId omitted = current session; file provider artifactId may be the entry path relative to the artifacts root). Best-effort: emits artifact.present.',
       parameters: Type.Object({ key: KeySchema }),
@@ -99,6 +101,7 @@ export default function artifactExtension(pi: ExtensionAPI): void {
     {
       name: 'artifact_comments_list',
       label: 'artifact_comments_list',
+      promptSnippet: "List pending-response comment threads on this session's artifacts",
       description:
         'List pending-response comment threads for this session (optionally filtered by ArtifactKey). Returns only threads whose ThreadView.pendingResponse is true.',
       parameters: Type.Object({ key: Type.Optional(KeySchema) }),
@@ -107,6 +110,7 @@ export default function artifactExtension(pi: ExtensionAPI): void {
     {
       name: 'artifact_comment_respond',
       label: 'artifact_comment_respond',
+      promptSnippet: 'Respond to a pending artifact comment thread (adopted | rejected) — the only exit from applying',
       description:
         'Respond to a pending comment thread (verdict adopted | rejected, optional note). thread_id omitted = the unique applying thread in the current session (0 -> thread_not_found, >1 -> ambiguous_thread). This is the only automatic exit from applying.',
       parameters: Type.Object({
@@ -123,6 +127,7 @@ export default function artifactExtension(pi: ExtensionAPI): void {
       name: def.name,
       label: def.label,
       exposure: 'deferred',
+      promptSnippet: def.promptSnippet,
       description: def.description,
       parameters: def.parameters,
       async execute(_id: string, params: Static<typeof def.parameters>, _signal, _onUpdate, ctx: ExtensionContext) {
