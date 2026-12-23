@@ -266,7 +266,7 @@ enableAutoUnmount(afterEach)
 describe('drawer-tab 注册表契约（L1 全量收敛点，display-containers §7.2）', () => {
   // 形状契约 = 纯数据断言（注册表 import 自 core/domain/drawer + helpers 常量，无 mount）：
   // 注册表派生数据本身的机器锚，与渲染断言分离后零渲染成本。
-  it('注册表形状：L1 8 成员（terminal/browser/workflow/doc/detail 均不在）；右 8/底 1/浮 4 + 底抽屉首内容 = terminal', () => {
+  it('注册表形状：L1 8 成员（terminal/browser/workflow/doc/detail 均不在）；右 8/底 1/浮 5 + 底抽屉首内容 = terminal', () => {
     // terminal 迁出 L1（用户可见：右抽屉不再有终端图标——入口改底抽屉 ⌃` / 顶栏终端开关按钮）；
     // browser 迁出 L1（用户可见：右抽屉不再有浏览器图标——能力在浮层复活，点 localhost 链接进入）；
     // doc/detail 合并且合并为统一 files 面板（旧入口由 core 归一化承接）
@@ -277,11 +277,12 @@ describe('drawer-tab 注册表契约（L1 全量收敛点，display-containers �
     expect(L1_DRAWER_TABS).not.toContain('workflow')
     expect(L1_DRAWER_TABS).not.toContain('doc')
     expect(L1_DRAWER_TABS).not.toContain('detail')
-    // 注册表形状机器锚（§8.2：右 8/底 1/浮 4——doc/detail 合并为 files；workflow 走浮层；
-    // [2026-10-25] 浮层补齐 scheduler/canvas 与 OverlayContent 4 成员一致；[2026-11-28] toolCall 追加）
+    // 注册表形状机器锚（§8.2：右 8/底 1/浮 5——doc/detail 合并为 files；workflow 走浮层；
+    // [2026-10-25] 浮层补齐 scheduler/canvas 与 OverlayContent 4 成员一致；[2026-11-28] toolCall 追加；
+    // browser 专属壳追加入册 → 5 员）
     expect(RIGHT_DRAWER_REGISTRY).toHaveLength(8)
     expect(BOTTOM_DRAWER_REGISTRY).toHaveLength(1)
-    expect(OVERLAY_REGISTRY).toHaveLength(4)
+    expect(OVERLAY_REGISTRY).toHaveLength(5)
     expect(CONTAINER_REGISTRY['bottom-drawer'][0]?.content).toBe('terminal')
   })
 

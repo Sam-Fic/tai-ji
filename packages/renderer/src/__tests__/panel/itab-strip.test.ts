@@ -99,7 +99,7 @@ describe('ItabStrip (关闭叉兄弟结构 + 视觉常量)', () => {
     expect(close.element.parentElement).toBe(tab.element.parentElement)
   })
 
-  it('视觉常量：条 44/项 30/mono 12/圆角 6/border+bg-input 底/选中 surface-hover+border-strong+neutral-fg/关闭叉 20', () => {
+  it('视觉常量：条 44/项 30/mono 12/圆角 6/border+bg-input 底/选中 surface-hover+border-border+neutral-fg/关闭叉 20', () => {
     const wrapper = mountStrip('a', true)
     const strip = wrapper.find('[role="tablist"]').element.parentElement as HTMLElement
     expect(strip.className).toContain('h-[var(--itab-strip-h)]')
@@ -115,7 +115,7 @@ describe('ItabStrip (关闭叉兄弟结构 + 视觉常量)', () => {
         'font-mono',
         'text-[length:var(--text-xs)]',
         'border',
-        'border-border-strong',
+        'border-border',
         'bg-surface-hover',
         'text-neutral-fg',
       ]),

@@ -461,11 +461,11 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
       expect(btn.attributes('title')).toBe('复制路径')
     })
 
-    it('U2: 预览头直接贴在二级 tab 条下（min-height 42 + hairline），无 detail-filename / detail-copy-filename', async () => {
+    it('U2: 预览头直接贴在二级 tab 条下（44px = --panel-head-h + hairline），无 detail-filename / detail-copy-filename', async () => {
       const wrapper = await mountDetailPane()
       const head = wrapper.find('[data-testid="detail-head"]')
       expect(head.exists()).toBe(true)
-      expect(head.classes()).toEqual(expect.arrayContaining(['min-h-[42px]', 'border-b', 'border-hairline']))
+      expect(head.classes()).toEqual(expect.arrayContaining(['h-[var(--panel-head-h)]', 'border-b', 'border-hairline']))
       expect(wrapper.find('[data-testid="detail-filename"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="detail-copy-filename"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="detail-path-tooltip"]').exists()).toBe(false)
