@@ -186,6 +186,17 @@ function checkStrField(o, key, i, errors) {
     }
     return v.trim();
 }
+/** 必填字段 + gitDir 适用范围校验（错误落 errors）。 */
+function validateCheckSpec(spec, type, i, errors) {
+    for (const req of CHECK_REQUIRED[type]) {
+        if (spec[req] === undefined) {
+            errors.push("checks[" + i + "]（" + type + "）缺必填参数 " + req);
+        }
+    }
+    if (spec.gitDir !== undefined && type !== "git-ancestor") {
+        errors.push("checks[" + i + "].gitDir 仅 git-ancestor 原语支持（路径类原语不走 git）");
+    }
+}
 /** 单 check 项的解析与校验（非法项落 errors 并返回 null）。 */
 function parseCheckItem(item, i, errors) {
     if (item === null || typeof item !== "object" || Array.isArray(item)) {
@@ -204,14 +215,7 @@ function parseCheckItem(item, i, errors) {
     spec.path = checkStrField(o, "path", i, errors) ?? undefined;
     spec.text = checkStrField(o, "text", i, errors) ?? undefined;
     spec.gitDir = checkStrField(o, "gitDir", i, errors) ?? undefined;
-    for (const req of CHECK_REQUIRED[type]) {
-        if (spec[req] === undefined) {
-            errors.push("checks[" + i + "]（" + type + "）缺必填参数 " + req);
-        }
-    }
-    if (spec.gitDir !== undefined && type !== "git-ancestor") {
-        errors.push("checks[" + i + "].gitDir 仅 git-ancestor 原语支持（路径类原语不走 git）");
-    }
+    validateCheckSpec(spec, type, i, errors);
     return spec;
 }
 function parseChecks(raw) {

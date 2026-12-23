@@ -2499,6 +2499,36 @@ async function recordGreenSuiteResult(
   log(`[gate-suite] PR 规模披露（${crFixBranch || "当前分支"} 相对 ${base}）：\n${tailLines(stat.stdout, 12)}`);
 }
 
+/** gate-suite 修复任务书（聚合失败输出 + 明细段 + 要求条款）。 */
+async function suiteFixPrompt(
+  round: number,
+  cov: ExecResult,
+  met: ExecResult | null,
+  budget: TestBudgetReport,
+  growth: GrowthGateVerdict | null,
+): Promise<string> {
+  return [
+    `gate-suite 第 ${round} 轮验证失败（增量覆盖率 + 结构度量两道 gate${budget.verdict === "fail" ? " + 耗时预算门禁" : ""}${growth?.state === "fail" ? " + 增长快照门" : ""}，输出摘要末 60 行）：`,
+    tailLines(`${cov.stderr}\n${cov.stdout}${met ? `\n${met.stderr}\n${met.stdout}` : ""}${growth?.state === "fail" ? `\n${growth.detail}` : ""}`, 60),
+    "",
+    "失败明细（两道 gate 聚合，按文件聚类阅读）：",
+    "",
+    await coverageFixContext(cov.exitCode === 0),
+    "",
+    await metricsFixContext(met !== null && met.exitCode === 0),
+    ...(budget.verdict === "fail" ? ["", testBudgetFixContext(budget)] : []),
+    ...(growth?.state === "fail" ? ["", growthGateFixContext(growth)] : []),
+    "",
+    "要求：",
+    "1. 修复上述全部问题，只改与失败直接相关的文件；同一文件的多类问题一次修完。",
+    `2. 修完自行 commit：git add <显式路径> && git commit -m "fix: gate-suite round ${round}"。`,
+    "3. 禁止 git add -A / git add .（会把工作区无关改动一起提交）。",
+    "4. 修不完的部分在回复中明确说明，不要静默跳过。",
+    `5. 禁止执行 test-growth 门的 --accept / --calibrate 参数，禁止修改 ${GROWTH_SNAPSHOT_REL}（快照基线只许执行 agent 按登记策略更新——首见包正面登记 / 校准轮 / 用户裁决放宽；触及快照的提交会被机械检查判 workflow 失败）。`,
+    "6. 集成门控用例红（coverage-gate 测量运行带 TAIJI_TEST_INTEGRATION=1，集成红与单测红同轨暴露）与单测红同轨同责：禁止以 skip / 改门控 / 删断言方式消除失败——正面修法 = 修实现或把断言对齐现行契约（2026-12-04 用户裁决 H）。",
+  ].join("\n");
+}
+
 /** 单轮失败后的修复 agent 发起 + 防放宽快照守卫。 */
 async function runSuiteFixAgent(
   round: number,
@@ -2514,28 +2544,7 @@ async function runSuiteFixAgent(
   await agent(
     `suite-fix-r${round}`,
     "你是 gate 修复工程师：拿聚合失败清单一次修复（覆盖率缺口与结构度量常同文件同源），只修清单直接相关的问题，修完自行 commit（显式路径），禁止 git add -A / git add .。",
-  ).ask(
-    [
-      `gate-suite 第 ${round} 轮验证失败（增量覆盖率 + 结构度量两道 gate${budget.verdict === "fail" ? " + 耗时预算门禁" : ""}${growth?.state === "fail" ? " + 增长快照门" : ""}，输出摘要末 60 行）：`,
-      tailLines(`${cov.stderr}\n${cov.stdout}${met ? `\n${met.stderr}\n${met.stdout}` : ""}${growth?.state === "fail" ? `\n${growth.detail}` : ""}`, 60),
-      "",
-      "失败明细（两道 gate 聚合，按文件聚类阅读）：",
-      "",
-      await coverageFixContext(cov.exitCode === 0),
-      "",
-      await metricsFixContext(met !== null && met.exitCode === 0),
-      ...(budget.verdict === "fail" ? ["", testBudgetFixContext(budget)] : []),
-      ...(growth?.state === "fail" ? ["", growthGateFixContext(growth)] : []),
-      "",
-      "要求：",
-      "1. 修复上述全部问题，只改与失败直接相关的文件；同一文件的多类问题一次修完。",
-      `2. 修完自行 commit：git add <显式路径> && git commit -m "fix: gate-suite round ${round}"。`,
-      "3. 禁止 git add -A / git add .（会把工作区无关改动一起提交）。",
-      "4. 修不完的部分在回复中明确说明，不要静默跳过。",
-      `5. 禁止执行 test-growth 门的 --accept / --calibrate 参数，禁止修改 ${GROWTH_SNAPSHOT_REL}（快照基线只许执行 agent 按登记策略更新——首见包正面登记 / 校准轮 / 用户裁决放宽；触及快照的提交会被机械检查判 workflow 失败）。`,
-      "6. 集成门控用例红（coverage-gate 测量运行带 TAIJI_TEST_INTEGRATION=1，集成红与单测红同轨暴露）与单测红同轨同责：禁止以 skip / 改门控 / 删断言方式消除失败——正面修法 = 修实现或把断言对齐现行契约（2026-12-04 用户裁决 H）。",
-    ].join("\n"),
-  );
+  ).ask(await suiteFixPrompt(round, cov, met, budget, growth));
   const dirt = await dirtyWorktree();
   if (dirt !== "") log(`[gate-suite] 修复 agent 返回后存在未提交改动（轻量模式不停机，随终态清扫提交）：\n${dirt}`);
   // 机械防放宽（F5'.1）：快照被触及（工作区脏改动或本区间提交）即本 workflow 失败
