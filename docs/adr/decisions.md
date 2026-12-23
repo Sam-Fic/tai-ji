@@ -1224,7 +1224,7 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 
 ### ADR-0176 spec F16 表单超时条款收窄：失效事件消费，不设墙钟（2026-10-25 设计落地，remote-use-mobile-v2 §6.4 + §6.23 断连不清表单请求、时间平抑类逻辑退役）
 
-**决策**：移动端表单/权限请求的「超时」表现全部消费既有失效信号，不新增任何墙钟——extension 域（ask-user/planReview）无超时（runtime 2026-07-16 既有裁决 + 超时默认原则：任务级正常路径禁止自带墙钟超时，「等用户回答」不是时间问题），消费 `extension:requestsInvalidated`（撤销即失效）；plugin 域消费既有真超时事件 `plugin:uiRequestExpired` / `plugin:permissionRequestExpired`（30min，env 可调）。断连不清表单分区（v1 定时清空形态退役）：分区保留作对账基线，重连后 getPendingRequests reconcile 收敛；runtime 重启分支恢复前禁提交（封「旧 runtime 静默忽略已终结 requestId」的假成功窗口），恢复恒经对账完成事件、无定时器。「表单取消回传 null」用既有 `extension.ui_response result:null`。
+**决策**：移动端表单/权限请求的「超时」表现全部消费既有失效信号，不新增任何墙钟——extension 域（ask-user/planReview）无超时（runtime 2026-07-16 既有裁决 + 超时默认原则：任务级正常路径禁止自带墙钟超时，「等用户回答」不是时间问题），消费 `extension:requestsInvalidated`（撤销即失效；respond 跨端应答终结同帧型复用，reason='responded'）；plugin 域消费既有真超时事件 `plugin:uiRequestExpired` / `plugin:permissionRequestExpired`（30min，env 可调）。断连不清表单分区（v1 定时清空形态退役）：分区保留作对账基线，重连后 getPendingRequests reconcile 收敛；runtime 重启分支恢复前禁提交（封旧 requestId 送新 runtime 的假成功窗口；runtime 侧配套对未知 requestId 显式回错 `extension_response_unknown_request` 不静默写 pi），恢复恒经对账完成事件、无定时器。「表单取消回传 null」用既有 `extension.ui_response result:null`。
 
 **否决记录**：为满足 spec F16 字面在移动壳或 runtime 加表单墙钟不采用（违反 runtime 既有裁决 + 超时默认原则——失效本来就是事件，加墙钟是把事件问题换成时间问题）；改 runtime 恢复 extension 超时不采用（改变桌面行为，超出设计范围）。
 

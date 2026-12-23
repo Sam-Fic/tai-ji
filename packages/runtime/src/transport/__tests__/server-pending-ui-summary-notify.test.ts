@@ -64,14 +64,15 @@ function makeServer(publisher: SessionSummaryPublisher, rpcClient: { sendExtensi
     aggregateModelsWithScoped: vi.fn().mockReturnValue([]),
   } as unknown as IModelService
   const server = new RuntimeServer(0, '/mock-project-root', 'token')
-  server.setMessageBus({ publish: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), unsubscribeAll: vi.fn(), clearSession: vi.fn(), forgetSession: vi.fn() } as unknown as IMessageBus)
+  const bus = { publish: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), unsubscribeAll: vi.fn(), clearSession: vi.fn(), forgetSession: vi.fn() }
+  server.setMessageBus(bus as unknown as IMessageBus)
   server.setServices(sessionService, configService, modelService, {
     skillRegistry: {} as SkillRegistry,
     providerCredentialResolver: {} as IProviderCredentialResolver,
     connectionTester: {} as IModelConnectionTester,
     summaryPublisher: publisher,
   })
-  return { server, sessionService }
+  return { server, sessionService, bus }
 }
 
 describe('session 生命周期触发点 → publisher 真实 ctx 闭包（server.ts 装配线覆盖）', () => {
@@ -115,17 +116,21 @@ describe('session 生命周期触发点 → publisher 真实 ctx 闭包（server
   })
 })
 
-/** 生产同形 ExtensionMessageHandler ctx：clearExtensionTimeout 薄委托 server 单点（server-routes.ts 装配形态镜像）。 */
+/** 生产同形 ExtensionMessageHandler ctx：clearExtensionTimeout / publishUiRequestsResolved
+ *  薄委托 server 单点（server-routes.ts 装配形态镜像）。 */
 function makeExtensionHandler(server: RuntimeServer, sessionService: ISessionService) {
-  return new ExtensionMessageHandler({
+  const sendError = vi.fn()
+  const handler = new ExtensionMessageHandler({
     send: vi.fn(),
     reply: vi.fn(),
-    sendError: vi.fn(),
+    sendError,
     sessionService,
     extensionService: undefined,
     extensionTimeoutMgr: new ExtensionTimeoutManager(),
     clearExtensionTimeout: (requestId) => server.clearExtensionTimeout(requestId),
+    publishUiRequestsResolved: (sessionId, requestIds, reason) => server.publishUiRequestsResolved(sessionId, requestIds, reason),
   })
+  return { handler, sendError }
 }
 
 function uiResponseMsg(sessionId: string, requestId: string): ClientMessage {
@@ -151,7 +156,7 @@ describe('pendingUi 四口挂钩（T9 / E 程序 N2）——四边沿各发一�
     server.registerExtensionTimeout('s1', 'req-1', 'select', { dialogKind: 'select' })
     publisher.notifySessionChanged.mockClear()
 
-    const handler = makeExtensionHandler(server, sessionService)
+    const { handler } = makeExtensionHandler(server, sessionService)
     await handler.handleExtensionMessage(uiResponseMsg('s1', 'req-1'), {} as never)
 
     // 摘除真实发生（server 挂起表回落空）+ 摘除命中发帧
@@ -161,32 +166,43 @@ describe('pendingUi 四口挂钩（T9 / E 程序 N2）——四边沿各发一�
     expect(publisher.notifySessionChanged).toHaveBeenCalledWith('s1', 'pending-ui')
   })
 
-  it('②b 应答口幂等 miss：重复应答（表已空）不重复发帧', async () => {
+  it('②b 应答口幂等 miss：重复应答（表已空）不重复发帧，且回 unknown_request 错不写 pi', async () => {
     const publisher = makePublisher()
     const client = { sendExtensionUiResponse: vi.fn(() => true) }
-    const { server, sessionService } = makeServer(publisher, client)
+    const { server, sessionService, bus } = makeServer(publisher, client)
     server.registerExtensionTimeout('s1', 'req-1', 'select', { dialogKind: 'select' })
 
-    const handler = makeExtensionHandler(server, sessionService)
+    const { handler, sendError } = makeExtensionHandler(server, sessionService)
     await handler.handleExtensionMessage(uiResponseMsg('s1', 'req-1'), {} as never)
     publisher.notifySessionChanged.mockClear()
+    bus.publish.mockClear()
+    client.sendExtensionUiResponse.mockClear()
     await handler.handleExtensionMessage(uiResponseMsg('s1', 'req-1'), {} as never)
 
     expect(publisher.notifySessionChanged).not.toHaveBeenCalled()
+    // 迟到提交显式回错（mobile-pending-reconcile 窗口 2 落定案）：不再静默写 pi、不发终结帧
+    expect(sendError).toHaveBeenCalledTimes(1)
+    expect(sendError.mock.calls[0]?.[1]).toBe('extension_response_unknown_request')
+    expect(client.sendExtensionUiResponse).not.toHaveBeenCalled()
+    expect(bus.publish).not.toHaveBeenCalled()
   })
 
-  it('②c 应答口 error 分支（无活跃 client）：同样经摘除口发帧（挂起表不残留）', async () => {
+  it('②c 应答口 error 分支（无活跃 client）：同样经摘除口发帧（挂起表不残留），并发布终结帧同步另一侧壳', async () => {
     const publisher = makePublisher()
-    const { server, sessionService } = makeServer(publisher, undefined) // getRpcClient → undefined
+    const { server, sessionService, bus } = makeServer(publisher, undefined) // getRpcClient → undefined
     server.registerExtensionTimeout('s1', 'req-1', 'select', { dialogKind: 'select' })
     publisher.notifySessionChanged.mockClear()
 
-    const handler = makeExtensionHandler(server, sessionService)
+    const { handler } = makeExtensionHandler(server, sessionService)
     await handler.handleExtensionMessage(uiResponseMsg('s1', 'req-1'), {} as never)
 
     expect(server.getPendingUiRequests('s1')).toHaveLength(0)
     expect(publisher.notifySessionChanged).toHaveBeenCalledTimes(1)
     expect(publisher.notifySessionChanged).toHaveBeenCalledWith('s1', 'pending-ui')
+    // 单数据源 = 挂起表：表摘除即广播终结帧（另一侧壳同步收起）
+    expect(bus.publish).toHaveBeenCalledTimes(1)
+    const frame = bus.publish.mock.calls[0]?.[1] as { type: string; payload: Record<string, unknown> }
+    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'respond_undelivered' })
   })
 
   it('③ 失效口 invalidatePendingForSession：摘清单非空才发；空表重入零帧', () => {
@@ -214,6 +230,70 @@ describe('pendingUi 四口挂钩（T9 / E 程序 N2）——四边沿各发一�
     expect(publisher.notifySessionChanged).toHaveBeenCalledTimes(1)
     expect(publisher.notifySessionChanged).toHaveBeenCalledWith('s1', 'pending-ui')
     expect(server.getPendingUiRequests('s1')).toHaveLength(0)
+  })
+})
+
+// ── respond 终结帧 + 未知 requestId 回错（双侧表单同步收起根修 / mobile-pending-reconcile 窗口 2 落定案）──
+//
+// 根修锚点：桌面 renderer 与移动端 mobile-renderer 是直连 runtime WS 的平级独立客户端，
+// 应答成功原只摘 runtime 挂起表 + 应答方本地分区，另一侧壳收不到任何帧、表单悬挂。
+// 现契约：请求在挂起表被摘除（终结）即向该 session 全部订阅者发布终结帧（复用
+// extension:requestsInvalidated 帧型，走 messageBus.publish 入 ring 可回放）——成功应答
+// reason='responded'，应答无法送达 pi（无活跃 client / sendRaw 失败）reason='respond_undelivered'
+// （单数据源 = 挂起表：表摘除即广播，另一侧壳同步收起）；未知/已终结 requestId 不写 pi
+//（旧实现静默写入被 pi 忽略，客户端表面成功——迟到提交无声丢失），显式回
+// extension_response_unknown_request。
+describe('respond 终结帧 + 未知 requestId 回错', () => {
+  it('① respond 成功：发布 reason=responded 终结帧（复用 requestsInvalidated 帧型，ring/seq 同款）；写 pi 的是真实答案非 cancelled', async () => {
+    const publisher = makePublisher()
+    const client = { sendExtensionUiResponse: vi.fn(() => true) }
+    const { server, sessionService, bus } = makeServer(publisher, client)
+    server.registerExtensionTimeout('s1', 'req-1', 'select', { dialogKind: 'select' })
+
+    const { handler } = makeExtensionHandler(server, sessionService)
+    await handler.handleExtensionMessage(uiResponseMsg('s1', 'req-1'), {} as never)
+
+    expect(bus.publish).toHaveBeenCalledTimes(1)
+    const frame = bus.publish.mock.calls[0]?.[1] as { type: string; payload: Record<string, unknown> }
+    expect(frame.type).toBe('extension:requestsInvalidated')
+    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'responded' })
+    // 不回投 cancelled（deliverCancellationToHostPi 是 invalidate 专属）：pi 收到用户真实答案
+    expect(client.sendExtensionUiResponse).toHaveBeenCalledTimes(1)
+    expect(client.sendExtensionUiResponse).toHaveBeenCalledWith('req-1', { option: 'a' }, 'select')
+  })
+
+  it('② 未知 requestId（表 miss）：sendError 带 extension_response_unknown_request + hint，不写 pi、不发终结帧', async () => {
+    const publisher = makePublisher()
+    const client = { sendExtensionUiResponse: vi.fn(() => true) }
+    const { server, sessionService, bus } = makeServer(publisher, client)
+
+    const { handler, sendError } = makeExtensionHandler(server, sessionService)
+    await handler.handleExtensionMessage(uiResponseMsg('s1', 'req-ghost'), {} as never)
+
+    expect(sendError).toHaveBeenCalledTimes(1)
+    const [ws, code, message, id, details] = sendError.mock.calls[0] as unknown as [unknown, string, string, unknown, { sessionId?: string; hint?: string }]
+    expect(code).toBe('extension_response_unknown_request')
+    expect(message).toContain('req-ghost')
+    expect(details?.sessionId).toBe('s1')
+    expect(typeof details?.hint).toBe('string')
+    expect(client.sendExtensionUiResponse).not.toHaveBeenCalled()
+    expect(bus.publish).not.toHaveBeenCalled()
+  })
+
+  it('③ respond sendRaw 失败（delivered=false）：请求已终结即发终结帧（respond_undelivered），另一侧壳同步收起', async () => {
+    const publisher = makePublisher()
+    const client = { sendExtensionUiResponse: vi.fn(() => false) }
+    const { server, sessionService, bus } = makeServer(publisher, client)
+    server.registerExtensionTimeout('s1', 'req-1', 'select', { dialogKind: 'select' })
+
+    const { handler, sendError } = makeExtensionHandler(server, sessionService)
+    await handler.handleExtensionMessage(uiResponseMsg('s1', 'req-1'), {} as never)
+
+    expect(sendError.mock.calls[0]?.[1]).toBe('extension_response_send_failed')
+    expect(bus.publish).toHaveBeenCalledTimes(1)
+    const frame = bus.publish.mock.calls[0]?.[1] as { type: string; payload: Record<string, unknown> }
+    expect(frame.type).toBe('extension:requestsInvalidated')
+    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'respond_undelivered' })
   })
 })
 

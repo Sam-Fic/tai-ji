@@ -77,7 +77,9 @@ export type AssembleRoutableHandlersDeps = {
   messageBus?: IMessageBus
   extensionTimeoutMgr: ExtensionTimeoutManager
   /** N2 respond 口（pendingUi 四口）：server.clearExtensionTimeout 薄委托（摘除命中才发摘要 upsert）。 */
-  clearExtensionTimeout: (requestId: string) => void
+  clearExtensionTimeout: (requestId: string) => boolean
+  /** 挂起 UI 请求终结帧发布出口（server.publishUiRequestsResolved 薄委托；只发帧不回投 pi）。 */
+  publishUiRequestsResolved: (sessionId: string, requestIds: readonly string[], reason: string) => void
   nextPushId: () => string
   broadcast: (msg: ServerMessage) => void
   broadcastProviderList: () => void
@@ -200,6 +202,7 @@ export function assembleRoutableHandlers(deps: AssembleRoutableHandlersDeps): Ro
       extensionService: deps.extensionService,
       extensionTimeoutMgr: deps.extensionTimeoutMgr,
       clearExtensionTimeout: deps.clearExtensionTimeout,
+      publishUiRequestsResolved: deps.publishUiRequestsResolved,
     }),
     pluginMessageHandler: new PluginMessageHandler({
       ...messaging,

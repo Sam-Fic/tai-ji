@@ -1329,6 +1329,18 @@ describe("message-bus-bridge", () => {
         expect(e).toMatchObject({ kind: 'requests-invalidated', requestIds: ['req-1'], reason: 'unknown' })
       })
 
+      it('extension:requestsInvalidated reason=responded（respond 跨端终结）→ 同帧透传（reason 是 string 无封闭枚举，两壳只按 requestIds 摘除）', () => {
+        const { source, bus } = makeBridge()
+        const { emitted } = spyEmit(bus)
+        source.emit({
+          type: 'extension:requestsInvalidated',
+          payload: { sessionId: 's1', requestIds: ['req-1'], reason: 'responded' },
+        })
+        const e = emitted.find((x) => x.kind === 'requests-invalidated')
+        expect(e).toEqual({ kind: 'requests-invalidated', sessionId: 's1', requestIds: ['req-1'], reason: 'responded' })
+        expect(emitted.some((x) => x.kind === 'error')).toBe(false)
+      })
+
       it('extension:requestsInvalidated requestIds 非数组 / 含非字符串元素 → error（防御分支，不产半成品事件）', () => {
         const { source, bus } = makeBridge()
         const { emitted } = spyEmit(bus)

@@ -369,14 +369,14 @@ function subscribedWindow(
     }
   }
   // [fix-mobile-ask-user] extension.dialog 请求帧回放过滤（单一事实源 = 挂起单表）：
-  // 作答只摘挂起表（handleExtensionUiResponse → removeRequest）、不发「已作答」帧，ring 中的
-  // 请求帧永不清除——重载（无 fromSeq 全量回放）/ 增量回放原样重发已作答帧，经 core 回放
-  // 管线（route-inbound crossSession + companion-bridge 无条件 ingest）→ 已作答卡片复弹；
-  // 唯一纠偏通道 getPendingRequests 快照对账只在 connected/切会话边沿单次触发，与回放存在
-  // 时序竞争。回放窗口按当前挂起表判定：requestId 不在挂起集的 dialog 帧剔除（payload 缺
-  // requestId 的畸形帧同此判——无登记即无证据挂起）——与 seq 无关，fromSeq 增量/全量两模式
-  // 同样适用；活帧不受影响（publish 前已 registerRequest 登记，live 通路不经本函数）。
-  // 挂起集由调用方传入（纯函数，可测）。
+  // 作答摘挂起表（handleExtensionUiResponse → removeRequest）+ 发布 reason='responded' 终结帧
+  //（另一侧壳同帧摘除），但 ring 中的请求帧本身不清除——重载（无 fromSeq 全量回放）/ 增量
+  // 回放原样重发已作答帧，经 core 回放管线（route-inbound crossSession + companion-bridge
+  // 无条件 ingest）→ 已作答卡片复弹；终结帧本身可安全回放（removeRequest 幂等），请求帧
+  // 不行。纠偏通道除快照对账外，本过滤器按当前挂起表判定：requestId 不在挂起集的 dialog
+  // 帧剔除（payload 缺 requestId 的畸形帧同此判——无登记即无证据挂起）——与 seq 无关，
+  // fromSeq 增量/全量两模式同样适用；活帧不受影响（publish 前已 registerRequest 登记，live
+  // 通路不经本函数）。挂起集由调用方传入（纯函数，可测）。
   snapshot = snapshot.filter((m) => {
     if (m.type !== 'extension.dialog') return true
     const requestId = (m.payload as { requestId?: unknown } | undefined)?.requestId

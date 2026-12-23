@@ -65,6 +65,7 @@ vi.mock('node:fs', async () => {
 interface Captured {
   replies: { id: string | undefined; type: string; payload: Record<string, unknown> }[]
   errors: { id: string | undefined; code: string; message: string; details?: Record<string, unknown> }[]
+  resolvedFrames: { sessionId: string; requestIds: string[]; reason: string }[]
 }
 
 
@@ -75,9 +76,11 @@ interface HandlerOpts {  // oe-exempt:20261027:test:
 
 
 function makeHandler(opts: HandlerOpts = {}) {
-  const cap: Captured = { replies: [], errors: [] }
+  const cap: Captured = { replies: [], errors: [], resolvedFrames: [] }
   const extensionTimeoutMgr = {
-    removeRequest: vi.fn(),
+    // removeRequest 返回命中 entry（真签名形态）——clearExtensionTimeout 薄委托据其判
+    // 摘除命中，mock 恒返 undefined 会把全部 respond 判成 miss（unknown_request 回错）
+    removeRequest: vi.fn((id: string) => ({ requestId: id })),
     getPendingRequests: vi.fn().mockReturnValue([]),
   }
   const ctx = {
@@ -92,8 +95,12 @@ function makeHandler(opts: HandlerOpts = {}) {
     extensionService: opts.extensionService,
     extensionTimeoutMgr,
     // N2 respond 口（extension-message-handler ctx 现行必选成员）：镜像 server-routes 装配——
-    // 薄委托 timeoutMgr.removeRequest（fixture 无 summaryPublisher，省略 notify 分支）
-    clearExtensionTimeout: (requestId: string) => { extensionTimeoutMgr.removeRequest(requestId) },
+    // 薄委托 timeoutMgr.removeRequest（fixture 无 summaryPublisher，省略 notify 分支），
+    // 返回摘除是否命中；publishUiRequestsResolved 收集进 cap（responded 终结帧可断言）
+    clearExtensionTimeout: (requestId: string) => extensionTimeoutMgr.removeRequest(requestId) !== undefined,
+    publishUiRequestsResolved: (sessionId: string, requestIds: readonly string[], reason: string) => {
+      cap.resolvedFrames.push({ sessionId, requestIds: [...requestIds], reason })
+    },
   }
   const handler = new ExtensionMessageHandler(ctx as unknown as ConstructorParameters<typeof ExtensionMessageHandler>[0])
   return { ctx, cap, handler, extensionTimeoutMgr }
@@ -513,11 +520,14 @@ describe('ExtensionMessageHandler 分发路由（W1 表驱动重构回归锚定�
       await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r1', method: 'confirm', result: true }), WS)
       expect(client.sendExtensionUiResponse).toHaveBeenCalledWith('r1', true, 'confirm')
       expect(extensionTimeoutMgr.removeRequest).toHaveBeenCalledWith('r1')
+      // 应答终结帧（reason='responded'）：另一侧壳据此摘除本地表单（双侧同步收起）
+      expect(cap.resolvedFrames).toEqual([{ sessionId: 's1', requestIds: ['r1'], reason: 'responded' }])
       expect(cap.replies).toHaveLength(0)
       expect(cap.errors).toHaveLength(0)
 
       await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r2', method: 'select' }), WS)
       expect(client.sendExtensionUiResponse).toHaveBeenCalledWith('r2', null, 'select')
+      expect(cap.resolvedFrames).toHaveLength(2)
     })
   })
 

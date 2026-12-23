@@ -710,6 +710,21 @@ describe('invalidate：removed 捕获 + 摘除', () => {
     c.invalidate('sid-a', ['r-miss']) // 无命中：分区不动、钩子不触发
     expect(seen).toEqual([])
   })
+
+  it('responded 失效帧（另一端先应答）：按 requestIds 摘除；重复帧/应答方自收帧（已摘）零副作用', () => {
+    partitions.add('sid-a', formReq('r1'))
+    const invalidatedCalls: string[][] = []
+    const c = makeChannel({ onInvalidated: (_sid, ids) => invalidatedCalls.push([...ids]) })
+
+    // reason='responded' 帧与 turn-aborted 等同走本口（壳订阅对 reason 无分支差异）
+    c.invalidate('sid-a', ['r1'])
+    expect(partitions.get('sid-a')).toHaveLength(0)
+    expect(invalidatedCalls).toEqual([['r1']])
+
+    // 应答方自收同一帧 / 回放重复帧：removed=0 → 钩子不触发（无 warn 刷屏面）
+    c.invalidate('sid-a', ['r1'])
+    expect(invalidatedCalls).toHaveLength(1)
+  })
 })
 
 describe('reconcile：快照差集剔除 + 富交互补入', () => {

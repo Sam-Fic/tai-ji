@@ -191,8 +191,9 @@ export function useMobilePermissionRequest(): PermissionRequestState {
 //   视图按 activeSessionId 派生渲染；快照对账由 useMobileFormRequests 在 sid 变化与连接
 //   恢复边沿两处触发（factory reconcile）；
 // - 无 sid 的 ui-request 跳过（C2；同帧 dialog 通道已 warn，此处不重复告警）；
-// - 失效链 requests-invalidated（turn abort / session 销毁等非 respond 终结）按
-//   requestId 摘除（factory invalidate）。
+// - 失效链 requests-invalidated（非 respond 终结：turn abort / 退出 plan / session 销毁；
+//   respond 跨端应答：另一客户端先作答，reason='responded'）按 requestId 摘除（factory
+//   invalidate；幂等，应答方自收帧 removed=0 为 no-op）。
 
 /**
  * per-session form/planReview 请求分区（requestId 全局唯一，跨分区无重叠）。

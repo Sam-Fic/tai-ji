@@ -17,12 +17,14 @@ export interface ExtensionHandlerContext extends MessageHandlerContext {
   extensionService: IExtensionService | undefined
   extensionTimeoutMgr: ExtensionTimeoutManager
   /**
-   * 应答摘除单点（E 程序 N2 respond 口）：server.clearExtensionTimeout 薄委托——
-   * 摘除命中才发摘要增量 upsert（miss = 幂等重复应答，计数未变零帧）。ui_response
-   * 的摘除必须走本口而非直调 extensionTimeoutMgr.removeRequest，否则挂起计数回落
-   * 不发帧，后台会话「待回答」标记不熄灭。
+   * 应答摘除单点（E 程序 N2 respond 口）：server.clearExtensionTimeout 薄委托——返回摘除
+   * 是否命中（挂起表 miss = false）。摘除命中才发摘要增量 upsert；miss 即「未知/已终结
+   * requestId」（respond 路径据此回错不写 pi）。ui_response 的摘除必须走本口而非直调
+   * extensionTimeoutMgr.removeRequest，否则挂起计数回落不发帧，后台会话「待回答」标记不熄灭。
    */
-  clearExtensionTimeout(requestId: string): void
+  clearExtensionTimeout(requestId: string): boolean
+  /** 挂起 UI 请求终结帧发布出口（server.publishUiRequestsResolved 薄委托；只发帧不回投 pi）。 */
+  publishUiRequestsResolved(sessionId: string, requestIds: readonly string[], reason: string): void
 }
 
 /**
@@ -96,19 +98,39 @@ export class ExtensionMessageHandler {
     const client = this.ctx.sessionService.getRpcClient(extSid)
     if (!client) {
       // N2 respond 口（error 分支同样挂帧）：摘除经 server 单点，命中才发 pendingUi 回落 upsert。
-      this.ctx.clearExtensionTimeout(requestId)
+      // 挂起表命中（请求被终结）→ 终结帧同步另一侧壳：答案无 pi 进程可投递，请求已死，
+      // 单数据源 = 挂起表（表摘除即广播，双侧同步收起，不等对账）。
+      const removed = this.ctx.clearExtensionTimeout(requestId)
+      if (removed) this.ctx.publishUiRequestsResolved(extSid, [requestId], 'respond_undelivered')
       return this.ctx.sendError(ws, 'handler_error', `No active session for extension response: ${extSid}`, msg.id, { sessionId: extSid })
+    }
+    // N2 respond 口：摘除先行（原来在 sendExtensionUiResponse 之后）。顺序契约依据：pi 事件
+    // 的翻译出口 dialogRequestEvents（event-adapter）先产 extension-ui 登记事件
+    //（EventInterpreter → registerExtensionTimeout 入挂起表）再产 extension.dialog 广播帧——
+    // 客户端能看到一个请求的前提是它已在挂起表登记，因此此处 miss 即真的未知/已终结
+    //（其它客户端先应答 / abort·销毁失效 / runtime 重启后旧 id），不写 pi：旧实现的静默
+    // 写入被 pi 忽略未知 id、客户端表面成功，迟到提交无声丢失（mobile-pending-reconcile
+    // 窗口 2 根修——显式回错可操作）。
+    const registered = this.ctx.clearExtensionTimeout(requestId)
+    if (!registered) {
+      return this.ctx.sendError(
+        ws,
+        'extension_response_unknown_request',
+        `Extension response for request ${requestId} has no pending entry (already answered or invalidated)`,
+        msg.id,
+        { sessionId: extSid, hint: '该请求已被应答或已失效：可能另一端已作答，或请求已随回合中止/会话销毁终结；请刷新会话挂起状态后重试。' },
+      )
     }
     // M1/RT-1#4：sendRaw 返 false（pi 进程不在/已退出或 stdin 写失败）时该应答已无法
     // 送达——rpc client 绑定当前进程，pi 重启后是全新 pending 表、旧 requestId 永不可
-    // 投递，runtime 侧没有重投通道，故选「立即终结」而非保留 pending：摘跟踪 + 带码
-    // error envelope 上行（无 msg.id 的 fire-and-forget，renderer 经 route-inbound D6b
-    // onSessionError 兜底进消息流 + toast，用户作答不再石沉大海）。
+    // 投递，runtime 侧没有重投通道，故选「立即终结」而非保留 pending：摘跟踪已在上一步
+    // 完成 + 带码 error envelope 上行（无 msg.id 的 fire-and-forget，renderer 经 route-inbound
+    // D6b onSessionError 兜底进消息流 + toast，用户作答不再石沉大海）。
     const delivered = client.sendExtensionUiResponse(requestId, extResult ?? null, method)
-    // N2 respond 口：摘除经 server.clearExtensionTimeout 单点（直调 mgr.removeRequest 是
-    // MF-1 缺陷形态——绕过挂 notify 的四口，计数回落不发帧，后台会话「待回答」不熄灭）。
-    this.ctx.clearExtensionTimeout(requestId)
     if (!delivered) {
+      // 请求已终结（挂起表上一步已摘）→ 同样发布终结帧（reason='respond_undelivered'）：
+      // 单数据源 = 挂起表，表摘除即广播，另一侧壳同步收起（否则等对账才消失）。
+      this.ctx.publishUiRequestsResolved(extSid, [requestId], 'respond_undelivered')
       return this.ctx.sendError(
         ws,
         'extension_response_send_failed',
@@ -117,7 +139,12 @@ export class ExtensionMessageHandler {
         { sessionId: extSid, hint: '回复未送达 pi（进程不在或写入失败），该请求已终结；请检查会话状态后重试操作。' },
       )
     }
-    return
+    // 应答终结帧（reason='responded'）：桌面 renderer 与移动端是直连 runtime 的平级 WS
+    // 客户端，应答方只摘本地分区，另一侧壳收不到任何帧、表单悬挂——发布终结帧让另一侧
+    // 走同一失效链摘除（双壳 removeRequest 幂等，应答方自收本帧 no-op）。只发帧不回投
+    // pi（pi 已拿到真实答案，deliverCancellationToHostPi 是 invalidate 专属），细节见
+    // server.publishUiRequestsResolved。
+    this.ctx.publishUiRequestsResolved(extSid, [requestId], 'responded')
   }
 
   private async handleExtensionList(msg: Extract<ClientMessage, { type: 'extension.list' }>, ws: WsType): Promise<void> {
