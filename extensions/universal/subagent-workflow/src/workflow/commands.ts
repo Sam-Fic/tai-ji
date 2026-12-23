@@ -148,75 +148,97 @@ function resolveReplySessionId(deps: WorkflowNextDomainDeps, ctx: ExtensionComma
 	}
 }
 
+/** /workflows list 分支（无 verb 或不带子命令）。 */
+async function executeListSubcommand(deps: WorkflowNextDomainDeps): Promise<WorkflowsCommandOutcome> {
+	try {
+		const views = await deps.getService().list(deps.getMainSessionId());
+		if (views.length === 0) {
+			return okOutcome("No workflow runs in this session yet. Start one with workflow_run.");
+		}
+		return okOutcome(
+			`Workflow runs (${views.length}):\n${views.map(runRowText).join("\n")}\n\nUse /workflows stop|discard|resume <runId>, or /workflows model <runId> <provider/modelId>.`,
+		);
+	} catch (err) {
+		logger.warn("[workflow-next] /workflows list failed", { reason: commandErrorText(err) });
+		return failOutcome(
+			err instanceof WorkflowOpError ? err.code : INTERNAL_ERROR_CODE,
+			commandErrorText(err),
+		);
+	}
+}
+
+function modelSetOutcome(runId: string, selection: { provider: string; modelId: string; thinkingLevel?: string }, status: string): WorkflowsCommandOutcome {
+	return okOutcome(
+		`Run ${runId} model set to ${selection.provider}/${selection.modelId}${selection.thinkingLevel !== undefined ? ` (thinking: ${selection.thinkingLevel})` : ""} (status: ${status}).`,
+	);
+}
+
+/** /workflows model 分支：`--__model <encoded>` 与内联 `provider/modelId` 两形态。 */
+async function executeModelSubcommand(
+	parts: string[],
+	usage: string,
+	runId: string,
+	mainSessionId: string,
+	deps: WorkflowNextDomainDeps,
+	service: ReturnType<WorkflowNextDomainDeps["getService"]>,
+): Promise<WorkflowsCommandOutcome> {
+	if (parts[2] === "--__model") {
+		const token = parts[3];
+		if (parts.length !== MODEL_FLAG_PARTS_COUNT || token === undefined || token === "") {
+			return failOutcome("invalid_params", `${usage} — --__model requires a single non-empty encoded token.`, "warning");
+		}
+		// token 已由 runtime 编码完整 ModelSelection：直接解码透传，不再过手写 ref/tier 解析（避免二次改写 thinkingLevel）。
+		const selection = decodeWorkflowModelArg(token);
+		const view = await service.setModel(mainSessionId, runId, selection);
+		return modelSetOutcome(runId, selection, view.status);
+	}
+	const model = parts[2];
+	if (model === undefined) {
+		return failOutcome("invalid_params", `${usage} — setModel requires a target model (provider/modelId or tier id).`, "warning");
+	}
+	const selection = deps.resolveModel({ model }).model;
+	if (selection === undefined) {
+		return failOutcome("model_unavailable", `No model resolved for "${model}".`, "warning");
+	}
+	const view = await service.setModel(mainSessionId, runId, selection);
+	return modelSetOutcome(runId, selection, view.status);
+}
+
+/** 带 runId 的四个子命令分派（stop / discard / resume / model）。 */
+async function executeRunSubcommand(verb: string, parts: string[], usage: string, runId: string, deps: WorkflowNextDomainDeps): Promise<WorkflowsCommandOutcome> {
+	const service = deps.getService();
+	const mainSessionId = deps.getMainSessionId();
+	if (verb === "stop") {
+		const view = await service.stop(mainSessionId, runId);
+		return okOutcome(`Run ${runId} stopped (status: ${view.status}; resumable).`);
+	}
+	if (verb === "discard") {
+		const view = await service.discard(mainSessionId, runId);
+		return okOutcome(`Run ${runId} discarded (status: ${view.status}).`);
+	}
+	if (verb === "resume") {
+		const view = await service.resume(mainSessionId, runId);
+		return okOutcome(`Run ${runId} resumed (settled steps replay, the frontier re-dispatches; status: ${view.status}).`);
+	}
+	if (verb === "model") {
+		return executeModelSubcommand(parts, usage, runId, mainSessionId, deps, service);
+	}
+	return failOutcome("invalid_params", `Unknown subcommand "${verb}". ${usage}`, "warning");
+}
+
 /** /workflows 执行体（返回回执 + 原 notify 文案；本函数内部捕获全部执行异常）。 */
 async function executeWorkflowsCommand(cleanArgs: string, deps: WorkflowNextDomainDeps): Promise<WorkflowsCommandOutcome> {
 	const trimmed = cleanArgs.trim();
 	const parts = trimmed === "" ? [] : trimmed.split(/\s+/);
 	const verb = parts[0];
-	if (verb === undefined || verb === "list") {
-		try {
-			const views = await deps.getService().list(deps.getMainSessionId());
-			if (views.length === 0) {
-				return okOutcome("No workflow runs in this session yet. Start one with workflow_run.");
-			}
-			return okOutcome(
-				`Workflow runs (${views.length}):\n${views.map(runRowText).join("\n")}\n\nUse /workflows stop|discard|resume <runId>, or /workflows model <runId> <provider/modelId>.`,
-			);
-		} catch (err) {
-			logger.warn("[workflow-next] /workflows list failed", { reason: commandErrorText(err) });
-			return failOutcome(
-				err instanceof WorkflowOpError ? err.code : INTERNAL_ERROR_CODE,
-				commandErrorText(err),
-			);
-		}
-	}
+	if (verb === undefined || verb === "list") return executeListSubcommand(deps);
 	const usage = `Usage: /workflows [list | stop <runId> | discard <runId> | resume <runId> | model <runId> <provider/modelId>] (got "${trimmed}")`;
 	const runId = parseRunId(parts[1]);
 	if (runId === undefined) {
 		return failOutcome("invalid_params", `${usage} — run ids look like wf-<uuid>.`, "warning");
 	}
 	try {
-		const service = deps.getService();
-		const mainSessionId = deps.getMainSessionId();
-		if (verb === "stop") {
-			const view = await service.stop(mainSessionId, runId);
-			return okOutcome(`Run ${runId} stopped (status: ${view.status}; resumable).`);
-		}
-		if (verb === "discard") {
-			const view = await service.discard(mainSessionId, runId);
-			return okOutcome(`Run ${runId} discarded (status: ${view.status}).`);
-		}
-		if (verb === "resume") {
-			const view = await service.resume(mainSessionId, runId);
-			return okOutcome(`Run ${runId} resumed (settled steps replay, the frontier re-dispatches; status: ${view.status}).`);
-		}
-		if (verb === "model") {
-			if (parts[2] === "--__model") {
-				const token = parts[3];
-				if (parts.length !== MODEL_FLAG_PARTS_COUNT || token === undefined || token === "") {
-					return failOutcome("invalid_params", `${usage} — --__model requires a single non-empty encoded token.`, "warning");
-				}
-				// token 已由 runtime 编码完整 ModelSelection：直接解码透传，不再过手写 ref/tier 解析（避免二次改写 thinkingLevel）。
-				const selection = decodeWorkflowModelArg(token);
-				const view = await service.setModel(mainSessionId, runId, selection);
-				return okOutcome(
-					`Run ${runId} model set to ${selection.provider}/${selection.modelId}${selection.thinkingLevel !== undefined ? ` (thinking: ${selection.thinkingLevel})` : ""} (status: ${view.status}).`,
-				);
-			}
-			const model = parts[2];
-			if (model === undefined) {
-				return failOutcome("invalid_params", `${usage} — setModel requires a target model (provider/modelId or tier id).`, "warning");
-			}
-			const selection = deps.resolveModel({ model }).model;
-			if (selection === undefined) {
-				return failOutcome("model_unavailable", `No model resolved for "${model}".`, "warning");
-			}
-			const view = await service.setModel(mainSessionId, runId, selection);
-			return okOutcome(
-				`Run ${runId} model set to ${selection.provider}/${selection.modelId}${selection.thinkingLevel !== undefined ? ` (thinking: ${selection.thinkingLevel})` : ""} (status: ${view.status}).`,
-			);
-		}
-		return failOutcome("invalid_params", `Unknown subcommand "${verb}". ${usage}`, "warning");
+		return await executeRunSubcommand(verb, parts, usage, runId, deps);
 	} catch (err) {
 		if (err instanceof WorkflowOpError) {
 			logger.warn("[workflow-next] /workflows op rejected", { verb, runId, code: err.code });

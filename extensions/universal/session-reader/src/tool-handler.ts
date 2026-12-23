@@ -1220,6 +1220,73 @@ function skipRun(
   ctx.contentParts.push(`run ${wf.runId}: ${label}（stateFile=${wf.stateFile}）已跳过`)
 }
 
+/** runId 是否不含路径分隔与上跳段（legacy 直读路径拼装的安全前置）。 */
+function isPlainRunIdSegment(runId: string): boolean {
+  return !runId.includes('/') && !runId.includes('\\') && !runId.includes('..')
+}
+
+/**
+ * per-id 显式查询命中旧格式（`.record.jsonl` 或旧 `wf2-` runId `.jsonl`）：优先于空列表早退
+ * 报 legacy_format_unsupported，不落「无 run / 无匹配」泛化提示。未命中返回 null。
+ */
+function legacyRequestedRunResult(
+  requestedRunId: string | undefined,
+  allRunIds: string[],
+  agentDir: string,
+  sessionId: string,
+): ToolResult | null {
+  if (requestedRunId === undefined || allRunIds.includes(requestedRunId)) return null
+  if (!isPlainRunIdSegment(requestedRunId)) return null
+  const runsDir = workflowRunsDirOf(agentDir, sessionId)
+  const isLegacyFile =
+    existsSync(join(runsDir, `${requestedRunId}.record.jsonl`)) ||
+    (requestedRunId.startsWith('wf2-') && existsSync(join(runsDir, `${requestedRunId}.jsonl`)))
+  if (!isLegacyFile) return null
+  const text =
+    `run ${requestedRunId}: legacy_format_unsupported——旧格式 run（.record.jsonl / wf2-）已不支持读取（D12 无历史兼容）。` +
+    `👉 新格式 run 的数据文件为 wf-<uuid>.jsonl（同目录）；该旧 run 仅能从其成员会话直接深读。`
+  const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
+  return { content: [{ type: 'text', text }], details }
+}
+
+/** ③ ES-wf-no-runs：session 未发起任何 workflow run 的提示结果（不抛错）。 */
+function noWorkflowRunsResult(sessionId: string): ToolResult {
+  const text =
+    `session ${sessionId} 无 workflow run。\n` +
+    `👉 用 session_read { action:'family' } 查该 session 的 subagent 后代，或确认 session 是否发起过 workflow。`
+  const details: WorkflowDetails = { runs: [], runIds: [], sessionId }
+  return { content: [{ type: 'text', text }], details }
+}
+
+/** ES-wf-runid-not-found：列出可用 runId + 👉（不抛错，与 F2 多匹配消歧同构）。 */
+function runIdNotFoundResult(requestedRunId: string, allRunIds: string[]): ToolResult {
+  const lines = allRunIds.map((rid) => `  ${rid}`).join('\n')
+  const text =
+    `runId "${requestedRunId}" 无匹配。可用 runId：\n${lines}\n` +
+    `👉 用上述完整 runId 重试，或不传 runId 看全部 run 概览。`
+  const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
+  return { content: [{ type: 'text', text }], details }
+}
+
+/** 读 run log 事件流 → 解析 → 渲染的逐 run 结果汇总（全部 run 都跳过时带兜底 👉）。 */
+function assembleWorkflowRunsResult(
+  runs: WorkflowOverview[],
+  runIds: string[],
+  skippedRuns: SkippedRun[],
+  contentParts: string[],
+  requestedRunId: string | undefined,
+): ToolResult {
+  const details: WorkflowDetails = { runs, runIds }
+  if (requestedRunId !== undefined) details.requestedRunId = requestedRunId
+  if (skippedRuns.length > 0) details.skippedRuns = skippedRuns
+  // 全部 run 都跳过的兜底提示（ES-wf-snapshot-read-fail 末段）
+  const text =
+    runs.length === 0
+      ? contentParts.join('\n') + `\n👉 检查 stateFile 或用 session_read { action:'family' } 看 call session 直接深读。`
+      : contentParts.join('\n\n')
+  return { content: [{ type: 'text', text }], details }
+}
+
 async function doWorkflow(
   params: SessionReadParams,
   agentDir: string,
@@ -1255,50 +1322,16 @@ async function doWorkflow(
   const requestedRunId =
     params.runId !== undefined && params.runId.trim() !== '' ? params.runId.trim() : undefined
 
-  // per-id 显式查询命中旧格式（`.record.jsonl` 或旧 `wf2-` runId `.jsonl`）：优先于空列表早退
-  // 报 legacy_format_unsupported，不落「无 run / 无匹配」泛化提示。
-  if (
-    requestedRunId !== undefined &&
-    !allRunIds.includes(requestedRunId) &&
-    (requestedRunId.includes('/') === false) &&
-    (requestedRunId.includes('\\') === false) &&
-    (requestedRunId.includes('..') === false)
-  ) {
-    const runsDir = workflowRunsDirOf(agentDir, resolved.sessionId)
-    const isLegacyFile =
-      existsSync(join(runsDir, `${requestedRunId}.record.jsonl`)) ||
-      (requestedRunId.startsWith('wf2-') && existsSync(join(runsDir, `${requestedRunId}.jsonl`)))
-    if (isLegacyFile) {
-      const text =
-        `run ${requestedRunId}: legacy_format_unsupported——旧格式 run（.record.jsonl / wf2-）已不支持读取（D12 无历史兼容）。` +
-        `👉 新格式 run 的数据文件为 wf-<uuid>.jsonl（同目录）；该旧 run 仅能从其成员会话直接深读。`
-      const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
-      return { content: [{ type: 'text', text }], details }
-    }
-  }
+  const legacyResult = legacyRequestedRunResult(requestedRunId, allRunIds, agentDir, resolved.sessionId)
+  if (legacyResult !== null) return legacyResult
 
-  // ③ ES-wf-no-runs：session 未发起任何 workflow run（不抛错，返提示+👉family）
-  if (workflows.length === 0) {
-    const text =
-      `session ${resolved.sessionId} 无 workflow run。\n` +
-      `👉 用 session_read { action:'family' } 查该 session 的 subagent 后代，或确认 session 是否发起过 workflow。`
-    const details: WorkflowDetails = { runs: [], runIds: [], sessionId: resolved.sessionId }
-    return { content: [{ type: 'text', text }], details }
-  }
+  if (workflows.length === 0) return noWorkflowRunsResult(resolved.sessionId)
 
   // ④ runId 过滤（可选，多 run 消歧）
   let selected: WorkflowRef[] = workflows
   if (requestedRunId !== undefined) {
     selected = workflows.filter((w) => w.runId === requestedRunId)
-    if (selected.length === 0) {
-      // ES-wf-runid-not-found：列出可用 runId + 👉（不抛错，与 F2 多匹配消歧同构）
-      const lines = allRunIds.map((rid) => `  ${rid}`).join('\n')
-      const text =
-        `runId "${requestedRunId}" 无匹配。可用 runId：\n${lines}\n` +
-        `👉 用上述完整 runId 重试，或不传 runId 看全部 run 概览。`
-      const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
-      return { content: [{ type: 'text', text }], details }
-    }
+    if (selected.length === 0) return runIdNotFoundResult(requestedRunId, allRunIds)
   }
 
   // ⑤⑥ 逐 run 读 run log 事件流 → 解析 → 渲染
@@ -1310,22 +1343,7 @@ async function doWorkflow(
   for (const wf of selected) {
     await renderSingleWorkflowRun(wf, { runs, runIds, skippedRuns, contentParts })
   }
-
-  const details: WorkflowDetails = { runs, runIds }
-  if (requestedRunId !== undefined) details.requestedRunId = requestedRunId
-  if (skippedRuns.length > 0) details.skippedRuns = skippedRuns
-
-  // 全部 run 都跳过的兜底提示（ES-wf-snapshot-read-fail 末段）
-  let text: string
-  if (runs.length === 0) {
-    text =
-      contentParts.join('\n') +
-      `\n👉 检查 stateFile 或用 session_read { action:'family' } 看 call session 直接深读。`
-  } else {
-    text = contentParts.join('\n\n')
-  }
-
-  return { content: [{ type: 'text', text }], details }
+  return assembleWorkflowRunsResult(runs, runIds, skippedRuns, contentParts, requestedRunId)
 }
 
 // ===========================================================================

@@ -1803,40 +1803,45 @@ phase("静态门禁");
 let changesetWarn = false;
 let changesetWarnDetail = "";
 let staticGateSkipped = false;
-await step("static-gate", async () => {
-  // 不接入定向复跑（P1-1 ②）：本门命令 pr-pre-merge.sh 无 --only 形态，且门面含 lint
-  //（组名域外）——gate-scope-map 的组名域对 lint 无覆盖，裁剪会漏判，恒全量
-  const out = await gateFixLoop(
-    "static-gate",
-    "pr-pre-merge.sh --skip-tests",
-    () => runSh("bash", ["scripts/pr-pre-merge.sh", "--skip-tests", "--quiet"], { timeoutMs: 7_200_000 }),
-    (res) => res,
-  );
+
+/** changeset 复核信号（结构化 premerge-result.json 优先，缺失形态回退 stdout 子串检测）。 */
+async function recordChangesetWarn(out: { stdout: string; stderr: string }): Promise<void> {
   // changeset 复核信号（2026-11-04 切结构化载体）：从 pre-merge 落盘的
   // premerge-result.json changeset 字段读（status + missing 包清单），旧「stdout
   // WARN changeset-check 子串触发 + 相邻列表行收集」退役——子串在其他输出出现会误触发，
   // 行收集随文案漂移失效。结果文件未落（存量脚本未升级）= unknown，只呈报不触发兜底起草
-  {
-    const pr = await readPremergeResult();
-    if (pr !== null && pr.changeset !== null && pr.changeset.status === "warn") {
-      changesetWarn = true;
-      changesetWarnDetail = pr.changeset.missing.map((m) => `- ${m}`).join("\n");
-      log(`[static-gate] changeset WARN（结构化）：缺 changeset 包 ${pr.changeset.missing.length} 个`);
-    } else {
-      // 结构化信号不可用时的降级通道：premerge-result.json 整体缺失（pr === null，旧脚本
-      // worktree——最需要降级信号的形态）或缺 changeset 字段（中间形态），都回退 stdout
-      // 子串检测。结构化字段可用但非 warn 时不回退（避免双信号打架）。
-      // 移除条件：全部活跃分支的 pr-pre-merge.sh 均含 premerge-result.json 写点后删除本段
-      // （核查：对全部活跃分支跑 `git grep -L "premerge-result.json" -- '**/pr-pre-merge.sh'`
-      // 输出为空即可删；.agents 实体全 worktree 即时生效，不需要等脚本分发）
-      const legacyHit = pr === null || pr.changeset === null ? /WARN changeset-check/.test(out.stdout) : false;
-      if (legacyHit) {
-        changesetWarn = true;
-        const why = pr === null ? "premerge-result.json 整体缺失（旧脚本形态）" : "premerge-result.json 缺 changeset 字段（中间形态）";
-        log(`[static-gate] changeset WARN（降级信号：${why}，回退 stdout 子串检测）`);
-      }
-    }
+  const pr = await readPremergeResult();
+  if (pr !== null && pr.changeset !== null && pr.changeset.status === "warn") {
+    changesetWarn = true;
+    changesetWarnDetail = pr.changeset.missing.map((m) => `- ${m}`).join("\n");
+    log(`[static-gate] changeset WARN（结构化）：缺 changeset 包 ${pr.changeset.missing.length} 个`);
+    return;
   }
+  // 结构化信号不可用时的降级通道：premerge-result.json 整体缺失（pr === null，旧脚本
+  // worktree——最需要降级信号的形态）或缺 changeset 字段（中间形态），都回退 stdout
+  // 子串检测。结构化字段可用但非 warn 时不回退（避免双信号打架）。
+  // 移除条件：全部活跃分支的 pr-pre-merge.sh 均含 premerge-result.json 写点后删除本段
+  // （核查：对全部活跃分支跑 `git grep -L "premerge-result.json" -- '**/pr-pre-merge.sh'`
+  // 输出为空即可删；.agents 实体全 worktree 即时生效，不需要等脚本分发）
+  const legacyHit = pr === null || pr.changeset === null ? /WARN changeset-check/.test(out.stdout) : false;
+  if (!legacyHit) return;
+  changesetWarn = true;
+  const why = pr === null ? "premerge-result.json 整体缺失（旧脚本形态）" : "premerge-result.json 缺 changeset 字段（中间形态）";
+  log(`[static-gate] changeset WARN（降级信号：${why}，回退 stdout 子串检测）`);
+}
+
+/** skill YAML 校验错误清单提取（--json errors[]；no-match 单列）。 */
+function skillYamlErrorsOf(stdout: string, skillMdCount: number): string[] {
+  const j = JSON.parse(stdout) as { kind?: string; summary?: string; errors?: { label?: string; message?: string; file?: string }[] };
+  if (j.kind === "no-match") {
+    throw new Error(`skill YAML 校验：无匹配文件（${j.summary ?? "no-match"}）——核对 ${skillMdCount} 个传入路径后重新发起`);
+  }
+  const lines = (j.errors ?? []).map((e) => `- ${e.label ?? e.file}: ${e.message}`);
+  return lines;
+}
+
+/** diff 触及 .agents/skills/ 时的 SKILL.md frontmatter 硬校验（不修不重试）。 */
+async function validateSkillYamlIfTouched(): Promise<void> {
   const names = await runSh("git", ["diff", `${baseHash}..HEAD`, "--name-only"]);
   if (names.exitCode !== 0) {
     throw new Error(`static-gate 读 diff 文件清单失败（skill-yaml 条件判定，exit ${names.exitCode}）：\n${tailLines(names.stderr, 10)}；确认仓库状态后重新发起`);
@@ -1853,11 +1858,7 @@ await step("static-gate", async () => {
   if (res.exitCode !== 0) {
     let detail = tailLines(`${res.stdout}\n${res.stderr}`, 15);
     try {
-      const j = JSON.parse(res.stdout) as { kind?: string; summary?: string; errors?: { label?: string; message?: string; file?: string }[] };
-      if (j.kind === "no-match") {
-        throw new Error(`skill YAML 校验：无匹配文件（${j.summary ?? "no-match"}）——核对 ${skillMd.length} 个传入路径后重新发起`);
-      }
-      const lines = (j.errors ?? []).map((e) => `- ${e.label ?? e.file}: ${e.message}`);
+      const lines = skillYamlErrorsOf(res.stdout, skillMd.length);
       if (lines.length > 0) detail = lines.join("\n");
     } catch (parseErr) {
       if (parseErr instanceof Error && parseErr.message.startsWith("skill YAML 校验")) throw parseErr;
@@ -1865,7 +1866,21 @@ await step("static-gate", async () => {
     throw new Error(`skill YAML 校验失败（硬校验不修，不自动重试）：\n${detail}\n按错误清单修复 SKILL.md 后重新发起`);
   }
   log(`[static-gate] skill-yaml 校验通过（${skillMd.length} 个 SKILL.md）`);
+}
+
+await step("static-gate", async () => {
+  // 不接入定向复跑（P1-1 ②）：本门命令 pr-pre-merge.sh 无 --only 形态，且门面含 lint
+  //（组名域外）——gate-scope-map 的组名域对 lint 无覆盖，裁剪会漏判，恒全量
+  const out = await gateFixLoop(
+    "static-gate",
+    "pr-pre-merge.sh --skip-tests",
+    () => runSh("bash", ["scripts/pr-pre-merge.sh", "--skip-tests", "--quiet"], { timeoutMs: 7_200_000 }),
+    (res) => res,
+  );
+  await recordChangesetWarn(out);
+  await validateSkillYamlIfTouched();
 });
+
 // step wrapper 已把 skip 记入 skippedSteps；changeset 语义由 pr-meta 的条件任务段承接
 staticGateSkipped = skipSet.has("static-gate");
 
@@ -1876,6 +1891,79 @@ phase("PR 元数据起草与 changeset 复核");
 // 复核输入全同：commits + diff stat + changeset 清单，拆成两个会话 = 同一批上下文重复
 // 加载一遍，故合并）
 let prTitle = "";
+
+/** changeset 兜底任务段文案（diff 触及的 extension 包按分类处理）。 */
+function changesetTaskSection(changesetTask: boolean): string[] {
+  if (!changesetTask) return [];
+  return [
+    "",
+    "【任务一：changeset 缺失兜底起草（先做）】",
+    changesetWarn
+      ? `背景：changeset 复核发现缺失——部分 extension 包改了 src/ 但没有对应 changeset（WARN changeset-check，检测口径 git diff ${base}...HEAD（base = 调用方传入的 PR base，未传回退 main——回退口径下 WARN 可能由 base 分支已有改动触发，分类时以本分支实际触及的包为准；发起方应按 pr-cr-fix SKILL 的 PR_BASE 约定传目标 dev 分支））。起草主责在 dev-merge gates 环节，本分支未经 dev-merge 或其侧未带齐，此处按 Gate-1a.5 原逻辑补起草兜底。\nWARN 清单原文（分类对象 = 这里面列出的包）：\n${changesetWarnDetail || "（详情提取失败——按本分支实际触及的包自行判断）"}`
+      : "背景：static gate 被发起方跳过，changeset 复核无法执行（状态未知）——请按 diff 自行判断，宁可起草。",
+    "按 diff 逐包分类并处理：",
+    "- 实质行为改动（逻辑/接口/行为变化）→ 直接写入 .changeset/<slug>.md：",
+    "  - frontmatter 声明受影响包，如：",
+    "    ---",
+    "    '@zhushanwen/pi-xxx': minor",
+    "    ---",
+    "  - type 初判按分支 conventional commits：feat→minor / fix→patch / BREAKING→major（type 终判 merge 阶段人工定）",
+    "  - body 英文写用户可感变化（将进 CHANGELOG）",
+    "- 非发布改动（纯注释/类型注解/测试/零行为差重构）→ 不写文件，记入 changeset.skipReasons（格式「包名: 原因 + 证据」）",
+    "- 已删除的包跳过（package.json 读不到）",
+    "",
+    "写完不 commit——changeset 文件由 workflow 统一显式路径提交（你要 commit 也不要用 git add -A）。",
+    "任务一返回 changeset 字段前先做显式判定（二选一，选错 = 契约违规被拒绝）：",
+    "- 实际写入了至少一个 .changeset/<slug>.md → action 必须为 \"draft\"，且 files 必须逐个列出写入路径（files 空数组 = 契约违规）",
+    "- 一个文件都没写（全部包均为非发布改动）→ action 必须为 \"no-release\"，且 skipReasons 逐包列出理由；此时禁止返回 action=\"draft\" 或非空 files",
+  ];
+}
+
+/** changeset 起草文件路径校验 + 显式路径 git add + 独立提交。 */
+async function commitDraftedChangeset(changeset: { files?: string[]; skipReasons?: string[] }): Promise<string[]> {
+  // 起草文件由 workflow 统一显式路径提交（.changeset/ 被 git 跟踪，不 commit 会
+  // 留脏工作区被 simplify/final-gates 防线拦截且错误归因；pr-submit 只 push 已提交）
+  // 路径前缀硬校验：files 是 LLM 自报字段直通 git add——workflow 唯一该类写入口，
+  // 非 .changeset/ 前缀（受污染输出/幻觉路径）拒绝，不放行仓库任意路径进 commit
+  const declared = (changeset.files ?? []).filter((f): f is string => typeof f === "string" && f.trim() !== "");
+  const illegal = declared.filter((f) => !f.trim().startsWith(".changeset/"));
+  if (illegal.length > 0) {
+    throw new Error(`changeset files 含 .changeset/ 外路径，拒绝 git add：${illegal.join("、")}`);
+  }
+  const drafted = declared.map((f) => f.trim());
+  if (drafted.length === 0) {
+    throw new Error(`pr-meta agent 返回 action=draft 但 files 为空（起草文件路径列表必填）：${JSON.stringify(changeset).slice(0, 200)}`);
+  }
+  for (const f of drafted) {
+    const r = await runSh("git", ["add", "--", f]);
+    if (r.exitCode !== 0) {
+      throw new Error(`changeset 文件 git add 失败（${f}，exit ${r.exitCode}）：${r.stderr.trim()}；确认 agent 实际写入了该路径`);
+    }
+  }
+  const commitRes = await commitGit("chore: add changeset");
+  if (commitRes.exitCode !== 0) {
+    throw new Error(`changeset 统一 commit 失败（exit ${commitRes.exitCode}）：${commitRes.stderr.trim() || commitRes.stdout.trim()}；文件已 staged，人工 commit 后重新发起`);
+  }
+  return drafted;
+}
+
+/** pr-meta 回执的 changeset 段契约校验与落地（任务被包含时必填）。 */
+async function applyPrMetaChangeset(changesetTask: boolean, v: PrStageResult): Promise<void> {
+  if (!changesetTask) {
+    log("[pr-meta] changeset 复核：已齐（changeset-check 无 WARN），零起草——正常路径起草主责在 dev-merge gates 环节");
+    return;
+  }
+  if (!v.changeset || (v.changeset.action !== "draft" && v.changeset.action !== "no-release")) {
+    throw new Error(`pr-meta agent 的 changeset 段返回不符合契约（任务被包含时必填）：${JSON.stringify(v).slice(0, 200)}`);
+  }
+  if (v.changeset.action === "no-release") {
+    log(`[pr-meta] changeset：非发布改动跳过：${(v.changeset.skipReasons ?? []).join("; ")}`);
+    return;
+  }
+  const drafted = await commitDraftedChangeset(v.changeset);
+  log(`[pr-meta] changeset：已起草 ${drafted.length} 个文件并独立 commit`);
+}
+
 await step("pr-meta", async () => {
   const commits = await runSh("git", ["log", `${baseHash}..HEAD`, "--format=%s%n%b---"]);
   const diffStat = await runSh("git", ["diff", `${baseHash}..HEAD`, "--stat"]);
@@ -1887,30 +1975,7 @@ await step("pr-meta", async () => {
   // changeset 兜底任务段触发条件：static-gate 实跑且复核发现 WARN（缺失）；或
   // static-gate 被 skip（changeset-check 未执行，状态未知——agent 已在看全 diff，自行判断，宁可起草）
   const changesetTask = changesetWarn || staticGateSkipped;
-  const changesetSection = changesetTask
-    ? [
-        "",
-        "【任务一：changeset 缺失兜底起草（先做）】",
-        changesetWarn
-          ? `背景：changeset 复核发现缺失——部分 extension 包改了 src/ 但没有对应 changeset（WARN changeset-check，检测口径 git diff ${base}...HEAD（base = 调用方传入的 PR base，未传回退 main——回退口径下 WARN 可能由 base 分支已有改动触发，分类时以本分支实际触及的包为准；发起方应按 pr-cr-fix SKILL 的 PR_BASE 约定传目标 dev 分支））。起草主责在 dev-merge gates 环节，本分支未经 dev-merge 或其侧未带齐，此处按 Gate-1a.5 原逻辑补起草兜底。\nWARN 清单原文（分类对象 = 这里面列出的包）：\n${changesetWarnDetail || "（详情提取失败——按本分支实际触及的包自行判断）"}`
-          : "背景：static gate 被发起方跳过，changeset 复核无法执行（状态未知）——请按 diff 自行判断，宁可起草。",
-        "按 diff 逐包分类并处理：",
-        "- 实质行为改动（逻辑/接口/行为变化）→ 直接写入 .changeset/<slug>.md：",
-        "  - frontmatter 声明受影响包，如：",
-        "    ---",
-        "    '@zhushanwen/pi-xxx': minor",
-        "    ---",
-        "  - type 初判按分支 conventional commits：feat→minor / fix→patch / BREAKING→major（type 终判 merge 阶段人工定）",
-        "  - body 英文写用户可感变化（将进 CHANGELOG）",
-        "- 非发布改动（纯注释/类型注解/测试/零行为差重构）→ 不写文件，记入 changeset.skipReasons（格式「包名: 原因 + 证据」）",
-        "- 已删除的包跳过（package.json 读不到）",
-        "",
-        "写完不 commit——changeset 文件由 workflow 统一显式路径提交（你要 commit 也不要用 git add -A）。",
-        "任务一返回 changeset 字段前先做显式判定（二选一，选错 = 契约违规被拒绝）：",
-        "- 实际写入了至少一个 .changeset/<slug>.md → action 必须为 \"draft\"，且 files 必须逐个列出写入路径（files 空数组 = 契约违规）",
-        "- 一个文件都没写（全部包均为非发布改动）→ action 必须为 \"no-release\"，且 skipReasons 逐包列出理由；此时禁止返回 action=\"draft\" 或非空 files",
-      ]
-    : [];
+  const changesetSection = changesetTaskSection(changesetTask);
   const v = await agent(
     "pr-meta",
     "你是 PR 文案与发布管理工程师：先复核 changeset 完备性（任务一被包含时按分类补起草兜底），再从分支 commit 历史提炼英文 title 与 body；忠实反映改动，不夸大不遗漏，只起草不询问。",
@@ -1942,41 +2007,7 @@ await step("pr-meta", async () => {
   if (!v || !v.title?.trim() || !v.body?.trim()) {
     throw new Error(`pr-meta agent 返回不符合契约：${JSON.stringify(v).slice(0, 200)}`);
   }
-  if (changesetTask) {
-    if (!v.changeset || (v.changeset.action !== "draft" && v.changeset.action !== "no-release")) {
-      throw new Error(`pr-meta agent 的 changeset 段返回不符合契约（任务被包含时必填）：${JSON.stringify(v).slice(0, 200)}`);
-    }
-    if (v.changeset.action === "draft") {
-      // 起草文件由 workflow 统一显式路径提交（.changeset/ 被 git 跟踪，不 commit 会
-      // 留脏工作区被 simplify/final-gates 防线拦截且错误归因；pr-submit 只 push 已提交）
-      // 路径前缀硬校验：files 是 LLM 自报字段直通 git add——workflow 唯一该类写入口，
-      // 非 .changeset/ 前缀（受污染输出/幻觉路径）拒绝，不放行仓库任意路径进 commit
-      const declared = (v.changeset.files ?? []).filter((f): f is string => typeof f === "string" && f.trim() !== "");
-      const illegal = declared.filter((f) => !f.trim().startsWith(".changeset/"));
-      if (illegal.length > 0) {
-        throw new Error(`changeset files 含 .changeset/ 外路径，拒绝 git add：${illegal.join("、")}`);
-      }
-      const drafted = declared.map((f) => f.trim());
-      if (drafted.length === 0) {
-        throw new Error(`pr-meta agent 返回 action=draft 但 files 为空（起草文件路径列表必填）：${JSON.stringify(v.changeset).slice(0, 200)}`);
-      }
-      for (const f of drafted) {
-        const r = await runSh("git", ["add", "--", f]);
-        if (r.exitCode !== 0) {
-          throw new Error(`changeset 文件 git add 失败（${f}，exit ${r.exitCode}）：${r.stderr.trim()}；确认 agent 实际写入了该路径`);
-        }
-      }
-      const commitRes = await commitGit("chore: add changeset");
-      if (commitRes.exitCode !== 0) {
-        throw new Error(`changeset 统一 commit 失败（exit ${commitRes.exitCode}）：${commitRes.stderr.trim() || commitRes.stdout.trim()}；文件已 staged，人工 commit 后重新发起`);
-      }
-      log(`[pr-meta] changeset：已起草 ${drafted.length} 个文件并独立 commit`);
-    } else {
-      log(`[pr-meta] changeset：非发布改动跳过：${(v.changeset.skipReasons ?? []).join("; ")}`);
-    }
-  } else {
-    log("[pr-meta] changeset 复核：已齐（changeset-check 无 WARN），零起草——正常路径起草主责在 dev-merge gates 环节");
-  }
+  await applyPrMetaChangeset(changesetTask, v);
   prTitle = v.title;
   await writeViaNode(`${prReviewDir}/pr-workflow/pr-title.txt`, v.title);
   await writeViaNode(`${prReviewDir}/pr-workflow/pr-body.md`, v.body);
@@ -2141,17 +2172,8 @@ function testBudgetTopSlow(report: TestBudgetJson): string {
   }
   return lines.join("\n");
 }
-async function judgeTestBudget(covJson: CoverageJson | null): Promise<TestBudgetReport> {
-  if (!(await existsViaNode(TEST_BUDGETS_REGISTRY))) {
-    return { verdict: "skip", detail: `${TEST_BUDGETS_REGISTRY} 不存在：耗时预算未登记，跳过对账`, topSlow: "" };
-  }
-  const ranPackages = coverageRanPackages(covJson);
-  const covWall = covJson?.timing?.total_wall_seconds ?? null;
-  const metJson = await readJsonViaNode<MetricsJson>(`${prReviewDir}/metrics.json`, READ_METRICS_SLIM);
-  const metWall = metJson?.timing?.total_wall_seconds ?? null;
-  if (covWall === null && metWall === null) {
-    return { verdict: "skip", detail: "gate 产物缺 timing 节（coverage-gate.py / metrics-gate.py 未写入墙钟记录），无证据可对账", topSlow: "" };
-  }
+/** check-slow-tests.mjs 的 argc 组装（每 ran package 的 junit + 两门墙钟证据）。 */
+function testBudgetArgv(ranPackages: string[], covWall: number | null, metWall: number | null): string[] {
   const argv = [TEST_BUDGETS_REGISTRY, "--tier", "coverage", "--json"];
   for (const p of ranPackages) argv.push("--junit", `${p}/test-results/vitest-junit.xml`);
   if (covWall !== null) {
@@ -2159,12 +2181,11 @@ async function judgeTestBudget(covJson: CoverageJson | null): Promise<TestBudget
     for (const p of ranPackages) argv.push("--ran-package", p);
   }
   if (metWall !== null) argv.push("--gate", "metrics-gate", "--wall-seconds", String(metWall));
-  const r = await runNode(["scripts/check-slow-tests.mjs", "--budgets", ...argv]);
-  if (r.exitCode !== 0 && r.exitCode !== 1) {
-    throw new Error(
-      `test-budgets 检查器工具错误（exit ${r.exitCode}，不自动重试）：\n${tailLines(`${r.stderr}\n${r.stdout}`, 10)}\n按脚本输出指引处理（登记文件结构非法时修正 ${TEST_BUDGETS_REGISTRY} 后重新发起）`,
-    );
-  }
+  return argv;
+}
+
+/** 检查器 stdout → 判决报告（不可解析 / verdict 越界 → 工具错误显式抛）。 */
+function testBudgetReportFrom(r: { exitCode: number; stdout: string }): TestBudgetReport {
   let parsed: TestBudgetJson | null = null;
   try {
     parsed = JSON.parse(r.stdout) as TestBudgetJson;
@@ -2180,6 +2201,27 @@ async function judgeTestBudget(covJson: CoverageJson | null): Promise<TestBudget
   const lines = parsed?.reason ? [parsed.reason] : (parsed?.lines ?? []);
   return { verdict, detail: lines.join("\n"), topSlow: parsed ? testBudgetTopSlow(parsed) : "" };
 }
+
+async function judgeTestBudget(covJson: CoverageJson | null): Promise<TestBudgetReport> {
+  if (!(await existsViaNode(TEST_BUDGETS_REGISTRY))) {
+    return { verdict: "skip", detail: `${TEST_BUDGETS_REGISTRY} 不存在：耗时预算未登记，跳过对账`, topSlow: "" };
+  }
+  const ranPackages = coverageRanPackages(covJson);
+  const covWall = covJson?.timing?.total_wall_seconds ?? null;
+  const metJson = await readJsonViaNode<MetricsJson>(`${prReviewDir}/metrics.json`, READ_METRICS_SLIM);
+  const metWall = metJson?.timing?.total_wall_seconds ?? null;
+  if (covWall === null && metWall === null) {
+    return { verdict: "skip", detail: "gate 产物缺 timing 节（coverage-gate.py / metrics-gate.py 未写入墙钟记录），无证据可对账", topSlow: "" };
+  }
+  const r = await runNode(["scripts/check-slow-tests.mjs", "--budgets", ...testBudgetArgv(ranPackages, covWall, metWall)]);
+  if (r.exitCode !== 0 && r.exitCode !== 1) {
+    throw new Error(
+      `test-budgets 检查器工具错误（exit ${r.exitCode}，不自动重试）：\n${tailLines(`${r.stderr}\n${r.stdout}`, 10)}\n按脚本输出指引处理（登记文件结构非法时修正 ${TEST_BUDGETS_REGISTRY} 后重新发起）`,
+    );
+  }
+  return testBudgetReportFrom(r);
+}
+
 /** 修复任务书的耗时预算段：超限明细 + junit 最慢清单 + 正面修法约束（禁止加预算数字）。 */
 function testBudgetFixContext(report: TestBudgetReport): string {
   return [
@@ -2215,6 +2257,17 @@ async function growthGateScriptPresent(): Promise<boolean> {
   return (await existsViaNode("scripts/test-growth-gate.mjs")) && (await existsViaNode("scripts/quality-gates.mjs"));
 }
 /** 单次定向调用（经 runNode 调 node，子进程 PATH 由宿主环境契约保证）。 */
+/** 门 JSON 记录提取（status/detail；记录缺失回落输出尾部）。 */
+function growthGateRecordOf(
+  json: { gates?: { name?: unknown; status?: unknown; detail?: unknown }[] } | null,
+  fallbackDetail: string,
+): { status: string; detail: string } {
+  const rec = Array.isArray(json?.gates) ? json.gates.find((g) => g !== null && typeof g === "object" && g.name === "test-growth") : undefined;
+  const status = rec && typeof rec.status === "string" ? rec.status : "";
+  const detail = rec && typeof rec.detail === "string" ? rec.detail : fallbackDetail;
+  return { status, detail };
+}
+
 async function runGrowthGateOnce(baseRef: string): Promise<GrowthGateVerdict> {
   const r = await runNode(["scripts/quality-gates.mjs", "--side", "pr-cr-fix", "--base", baseRef, "--only", "test-growth", "--json"]);
   if (r.exitCode === 2) {
@@ -2226,9 +2279,7 @@ async function runGrowthGateOnce(baseRef: string): Promise<GrowthGateVerdict> {
   } catch {
     json = null;
   }
-  const rec = Array.isArray(json?.gates) ? json.gates.find((g) => g !== null && typeof g === "object" && g.name === "test-growth") : undefined;
-  const status = rec && typeof rec.status === "string" ? rec.status : "";
-  const detail = rec && typeof rec.detail === "string" ? rec.detail : tailLines(`${r.stderr}\n${r.stdout}`, 15);
+  const { status, detail } = growthGateRecordOf(json, tailLines(`${r.stderr}\n${r.stdout}`, 15));
   if (status === "SKIP") return { state: "skip", detail };
   if (r.exitCode === 0 && status === "PASS") return { state: "pass", detail };
   if (r.exitCode === 1 && status === "FAIL") {
@@ -2243,6 +2294,7 @@ async function runGrowthGateOnce(baseRef: string): Promise<GrowthGateVerdict> {
     ].join("\n"),
   );
 }
+
 /** 裁决入口：单次调用，不复跑。SKIP = 门未执行（快照缺失 / 未校准 / 机器型号不符等静态前置），
  *  不是瞬时态——v3 CPU 口径已退役负载型 SKIP，自动复跑一次没有语义收益且违反 ADR-0122 ⑦
  *  （内核不建自动重试）；旧的「单次重试窗口」每轮多付一次 quality-gates 启动 + 全仓 CPU 核算。 */
@@ -2377,6 +2429,119 @@ const receiptNoteLines = (...outs: string[]): string =>
     .join("\n");
 
 const GATE_SUITE_ROUNDS = 3;
+
+/** 轮内三道门 + 增长门聚合（cov exit 2 时跳过 metrics；needs-human 短路）。 */
+async function runSuiteRoundGates(extra: string[], growthScriptPresent: boolean): Promise<{
+  cov: ExecResult;
+  met: ExecResult | null;
+  budget: TestBudgetReport;
+  growth: GrowthGateVerdict | null;
+}> {
+  // 不接入定向复跑（P1-1 ②）：coverage 在本循环不可裁——绿判定必须读本轮 fresh
+  // coverage 产物（pr-pre-merge 对 coverage.json 的 base+headCommit 双锚校验同样要求
+  // fresh），metrics/budget 消费同产物连带恒跑
+  // 两道都跑完才进修复判定（聚合面完整：coverage 失败不阻塞 metrics 的诊断信息；
+  // coverage exit 2 工具错误时跳过 metrics，直接走工具错误分支）
+  const cov = await runGateCapped("coverage", ["python3", ".agents/skills/pr-cr-fix/scripts/coverage-gate.py", "--base", base, ...extra]);
+  const met = cov.exitCode === 2 ? null : await runGateCapped("metrics", ["python3", ".agents/skills/pr-cr-fix/scripts/metrics-gate.py", "--base", base]);
+  if (cov.exitCode === 2 || met?.exitCode === 2) {
+    throw new Error(
+      `gate-suite exit 2（工具错误，不自动重试）：\n${tailLines(`${cov.stderr}\n${cov.stdout}${met ? `\n${met.stderr}\n${met.stdout}` : ""}`, 15)}\n按脚本输出指引处理（多为配置漂移/记账未完成，需人看）`,
+    );
+  }
+  // 耗时预算对账：coverage 测试全绿才判（测试本身红时本轮已失败，修复后下轮再判——
+  // 测试红的 junit 不代表真实耗时）。读的是本次 coverage-gate 刚写出的 junit 与 timing，
+  // 不重跑测试。
+  const budget: TestBudgetReport = cov.exitCode === 0 ? await judgeTestBudget(await readCoverageJson()) : { verdict: "skip", detail: "", topSlow: "" };
+  // 增长快照门：与两道 py 门同轮聚合（聚合面完整——growth 失败明细与 coverage/metrics
+  // 同一轮直达修复会话）；needs-human 先于绿色判定与修复分支短路（不烧 fixer 轮）
+  let growth: GrowthGateVerdict | null = null;
+  if (growthScriptPresent) {
+    growth = await judgeGrowthGate(base);
+    if (growth.state === "needs-human") throw growthNeedsHumanError(growth);
+  }
+  return { cov, met, budget, growth };
+}
+
+/** 四门一起绿判定（growth 缺席视为绿）。 */
+function suiteGatesGreen(cov: ExecResult, met: ExecResult | null, budget: TestBudgetReport, growth: GrowthGateVerdict | null): boolean {
+  const growthGreen = growth === null || growth.state === "pass" || growth.state === "skip";
+  return cov.exitCode === 0 && met !== null && met.exitCode === 0 && budget.verdict !== "fail" && growthGreen;
+}
+
+/** 全绿一行摘要（含耗时预算明细与收据行原样透传）。 */
+function logGreenSuiteLine(round: number, cov: ExecResult, met: ExecResult | null, budget: TestBudgetReport, growth: GrowthGateVerdict | null, pct: number | null): void {
+  const receiptNote = receiptNoteLines(cov.stdout, cov.stderr, met !== null ? met.stdout : "", met !== null ? met.stderr : "");
+  log(`[gate-suite] coverage=${gates.coverage}${pct !== null ? `(${pct}%)` : ""} metrics=${gates.metrics} test-budget=${budget.verdict} test-growth=${gates.testGrowth}${round > 1 ? `（第 ${round} 轮收敛）` : "（首轮全绿）"}${budget.detail === "" ? "" : `\n[gate-suite] 耗时预算对账（插桩口径）：\n${budget.detail}`}${receiptNote === "" ? "" : `\n[gate-suite] 收据行（门输出原样透传）：\n${receiptNote}`}`);
+}
+
+/** 全绿披露：gates 终态读数 + skippedSteps 登记 + 摘要日志 + PR 规模披露。 */
+async function recordGreenSuiteResult(
+  round: number,
+  cov: ExecResult,
+  met: ExecResult | null,
+  budget: TestBudgetReport,
+  growth: GrowthGateVerdict | null,
+): Promise<void> {
+  const covJson = await readCoverageJson();
+  const pct = coveragePctOf(covJson);
+  gates.coverage = covJson?.verdict ?? "pass"; // fallback：final-gates 被 skip 时终态披露仍有初跑读数（final-gates onPass 会覆盖）
+  gates.metrics = (await readJsonViaNode<MetricsJson>(`${prReviewDir}/metrics.json`, READ_METRICS_SLIM))?.verdict ?? "pass";
+  gates.testBudget = budget.verdict;
+  gates.testGrowth = growthLabelOf(growth);
+  if (budget.verdict === "skip") skippedSteps.push({ step: "gate-suite/test-budget", reason: budget.detail });
+  if (growth !== null && growth.state === "skip") {
+    skippedSteps.push({ step: "gate-suite/test-growth", reason: "增长快照门 SKIP（快照缺失/未校准或运行条件不满足）——门未执行，不当 PASS 处理（SKIP 为静态前置，不自动复跑）；按披露原因修复运行条件（补快照 / 校准轮，CPU 口径无负载型 SKIP）后重跑或经校准轮登记基线后重新发起" });
+  }
+  logGreenSuiteLine(round, cov, met, budget, growth, pct);
+  // PR 规模披露（非门禁）：dev 线累积 diff 的体量让用户知情，供 push 授权决策参考
+  const stat = await runGateCapped("diffstat", ["git", "diff", "--stat", `${baseHash}...HEAD`]);
+  log(`[gate-suite] PR 规模披露（${crFixBranch || "当前分支"} 相对 ${base}）：\n${tailLines(stat.stdout, 12)}`);
+}
+
+/** 单轮失败后的修复 agent 发起 + 防放宽快照守卫。 */
+async function runSuiteFixAgent(
+  round: number,
+  cov: ExecResult,
+  met: ExecResult | null,
+  budget: TestBudgetReport,
+  growth: GrowthGateVerdict | null,
+): Promise<void> {
+  // 机械防放宽基线：修复 agent 发起前锁 HEAD（agent 提交后对 beforeSha..HEAD 区间 +
+  // 工作区双通道核查快照是否被触及）
+  const beforeSha = await headShaNow();
+  // 链式调用：同 gate-fix（每轮新建单次 ask，无引用复用）
+  await agent(
+    `suite-fix-r${round}`,
+    "你是 gate 修复工程师：拿聚合失败清单一次修复（覆盖率缺口与结构度量常同文件同源），只修清单直接相关的问题，修完自行 commit（显式路径），禁止 git add -A / git add .。",
+  ).ask(
+    [
+      `gate-suite 第 ${round} 轮验证失败（增量覆盖率 + 结构度量两道 gate${budget.verdict === "fail" ? " + 耗时预算门禁" : ""}${growth?.state === "fail" ? " + 增长快照门" : ""}，输出摘要末 60 行）：`,
+      tailLines(`${cov.stderr}\n${cov.stdout}${met ? `\n${met.stderr}\n${met.stdout}` : ""}${growth?.state === "fail" ? `\n${growth.detail}` : ""}`, 60),
+      "",
+      "失败明细（两道 gate 聚合，按文件聚类阅读）：",
+      "",
+      await coverageFixContext(cov.exitCode === 0),
+      "",
+      await metricsFixContext(met !== null && met.exitCode === 0),
+      ...(budget.verdict === "fail" ? ["", testBudgetFixContext(budget)] : []),
+      ...(growth?.state === "fail" ? ["", growthGateFixContext(growth)] : []),
+      "",
+      "要求：",
+      "1. 修复上述全部问题，只改与失败直接相关的文件；同一文件的多类问题一次修完。",
+      `2. 修完自行 commit：git add <显式路径> && git commit -m "fix: gate-suite round ${round}"。`,
+      "3. 禁止 git add -A / git add .（会把工作区无关改动一起提交）。",
+      "4. 修不完的部分在回复中明确说明，不要静默跳过。",
+      `5. 禁止执行 test-growth 门的 --accept / --calibrate 参数，禁止修改 ${GROWTH_SNAPSHOT_REL}（快照基线只许执行 agent 按登记策略更新——首见包正面登记 / 校准轮 / 用户裁决放宽；触及快照的提交会被机械检查判 workflow 失败）。`,
+      "6. 集成门控用例红（coverage-gate 测量运行带 TAIJI_TEST_INTEGRATION=1，集成红与单测红同轨暴露）与单测红同轨同责：禁止以 skip / 改门控 / 删断言方式消除失败——正面修法 = 修实现或把断言对齐现行契约（2026-12-04 用户裁决 H）。",
+    ].join("\n"),
+  );
+  const dirt = await dirtyWorktree();
+  if (dirt !== "") log(`[gate-suite] 修复 agent 返回后存在未提交改动（轻量模式不停机，随终态清扫提交）：\n${dirt}`);
+  // 机械防放宽（F5'.1）：快照被触及（工作区脏改动或本区间提交）即本 workflow 失败
+  await guardGrowthSnapshot(beforeSha);
+}
+
 await step("gate-suite", async () => {
   const extra = await sharedSrcArgs();
   // 末轮的耗时预算对账结果（轮次耗尽抛错时的披露；budget 本身是轮内块作用域）
@@ -2391,84 +2556,15 @@ await step("gate-suite", async () => {
     log("[gate-suite] test-growth 门脚本不存在（旧分支），跳过并披露");
   }
   for (let round = 1; round <= GATE_SUITE_ROUNDS; round++) {
-    // 不接入定向复跑（P1-1 ②）：coverage 在本循环不可裁——绿判定必须读本轮 fresh
-    // coverage 产物（pr-pre-merge 对 coverage.json 的 base+headCommit 双锚校验同样要求
-    // fresh），metrics/budget 消费同产物连带恒跑
-    // 两道都跑完才进修复判定（聚合面完整：coverage 失败不阻塞 metrics 的诊断信息；
-    // coverage exit 2 工具错误时跳过 metrics，直接走工具错误分支）
-    const cov = await runGateCapped("coverage", ["python3", ".agents/skills/pr-cr-fix/scripts/coverage-gate.py", "--base", base, ...extra]);
-    const met = cov.exitCode === 2 ? null : await runGateCapped("metrics", ["python3", ".agents/skills/pr-cr-fix/scripts/metrics-gate.py", "--base", base]);
-    if (cov.exitCode === 2 || met?.exitCode === 2) {
-      throw new Error(
-        `gate-suite exit 2（工具错误，不自动重试）：\n${tailLines(`${cov.stderr}\n${cov.stdout}${met ? `\n${met.stderr}\n${met.stdout}` : ""}`, 15)}\n按脚本输出指引处理（多为配置漂移/记账未完成，需人看）`,
-      );
-    }
-    // 耗时预算对账：coverage 测试全绿才判（测试本身红时本轮已失败，修复后下轮再判——
-    // 测试红的 junit 不代表真实耗时）。读的是本次 coverage-gate 刚写出的 junit 与 timing，
-    // 不重跑测试。
-    const budget: TestBudgetReport = cov.exitCode === 0 ? await judgeTestBudget(await readCoverageJson()) : { verdict: "skip", detail: "", topSlow: "" };
+    const { cov, met, budget, growth } = await runSuiteRoundGates(extra, growthScriptPresent);
     lastBudget = budget;
-    // 增长快照门：与两道 py 门同轮聚合（聚合面完整——growth 失败明细与 coverage/metrics
-    // 同一轮直达修复会话）；needs-human 先于绿色判定与修复分支短路（不烧 fixer 轮）
-    let growth: GrowthGateVerdict | null = null;
-    if (growthScriptPresent) {
-      growth = await judgeGrowthGate(base);
-      if (growth.state === "needs-human") throw growthNeedsHumanError(growth);
-    }
     lastGrowth = growth;
-    const growthGreen = growth === null || growth.state === "pass" || growth.state === "skip";
-    if (cov.exitCode === 0 && met !== null && met.exitCode === 0 && budget.verdict !== "fail" && growthGreen) {
-      const covJson = await readCoverageJson();
-      const pct = coveragePctOf(covJson);
-      gates.coverage = covJson?.verdict ?? "pass"; // fallback：final-gates 被 skip 时终态披露仍有初跑读数（final-gates onPass 会覆盖）
-      gates.metrics = (await readJsonViaNode<MetricsJson>(`${prReviewDir}/metrics.json`, READ_METRICS_SLIM))?.verdict ?? "pass";
-      gates.testBudget = budget.verdict;
-      gates.testGrowth = growth === null ? "未执行（门脚本缺失，已披露）" : growth.state === "pass" ? "pass" : "skip（门未执行，已披露）";
-      if (budget.verdict === "skip") skippedSteps.push({ step: "gate-suite/test-budget", reason: budget.detail });
-      if (growth !== null && growth.state === "skip") {
-        skippedSteps.push({ step: "gate-suite/test-growth", reason: "增长快照门 SKIP（快照缺失/未校准或运行条件不满足）——门未执行，不当 PASS 处理（SKIP 为静态前置，不自动复跑）；按披露原因修复运行条件（补快照 / 校准轮，CPU 口径无负载型 SKIP）后重跑或经校准轮登记基线后重新发起" });
-      }
-      const receiptNote = receiptNoteLines(cov.stdout, cov.stderr, met !== null ? met.stdout : "", met !== null ? met.stderr : "");
-      log(`[gate-suite] coverage=${gates.coverage}${pct !== null ? `(${pct}%)` : ""} metrics=${gates.metrics} test-budget=${budget.verdict} test-growth=${gates.testGrowth}${round > 1 ? `（第 ${round} 轮收敛）` : "（首轮全绿）"}${budget.detail === "" ? "" : `\n[gate-suite] 耗时预算对账（插桩口径）：\n${budget.detail}`}${receiptNote === "" ? "" : `\n[gate-suite] 收据行（门输出原样透传）：\n${receiptNote}`}`);
-      // PR 规模披露（非门禁）：dev 线累积 diff 的体量让用户知情，供 push 授权决策参考
-      const stat = await runGateCapped("diffstat", ["git", "diff", "--stat", `${baseHash}...HEAD`]);
-      log(`[gate-suite] PR 规模披露（${crFixBranch || "当前分支"} 相对 ${base}）：\n${tailLines(stat.stdout, 12)}`);
+    if (suiteGatesGreen(cov, met, budget, growth)) {
+      await recordGreenSuiteResult(round, cov, met, budget, growth);
       return;
     }
     if (round === GATE_SUITE_ROUNDS) break;
-    // 机械防放宽基线：修复 agent 发起前锁 HEAD（agent 提交后对 beforeSha..HEAD 区间 +
-    // 工作区双通道核查快照是否被触及）
-    const beforeSha = await headShaNow();
-    // 链式调用：同 gate-fix（每轮新建单次 ask，无引用复用）
-    await agent(
-      `suite-fix-r${round}`,
-      "你是 gate 修复工程师：拿聚合失败清单一次修复（覆盖率缺口与结构度量常同文件同源），只修清单直接相关的问题，修完自行 commit（显式路径），禁止 git add -A / git add .。",
-    ).ask(
-      [
-        `gate-suite 第 ${round} 轮验证失败（增量覆盖率 + 结构度量两道 gate${budget.verdict === "fail" ? " + 耗时预算门禁" : ""}${growth?.state === "fail" ? " + 增长快照门" : ""}，输出摘要末 60 行）：`,
-        tailLines(`${cov.stderr}\n${cov.stdout}${met ? `\n${met.stderr}\n${met.stdout}` : ""}${growth?.state === "fail" ? `\n${growth.detail}` : ""}`, 60),
-        "",
-        "失败明细（两道 gate 聚合，按文件聚类阅读）：",
-        "",
-        await coverageFixContext(cov.exitCode === 0),
-        "",
-        await metricsFixContext(met !== null && met.exitCode === 0),
-        ...(budget.verdict === "fail" ? ["", testBudgetFixContext(budget)] : []),
-        ...(growth?.state === "fail" ? ["", growthGateFixContext(growth)] : []),
-        "",
-        "要求：",
-        "1. 修复上述全部问题，只改与失败直接相关的文件；同一文件的多类问题一次修完。",
-        `2. 修完自行 commit：git add <显式路径> && git commit -m "fix: gate-suite round ${round}"。`,
-        "3. 禁止 git add -A / git add .（会把工作区无关改动一起提交）。",
-        "4. 修不完的部分在回复中明确说明，不要静默跳过。",
-        `5. 禁止执行 test-growth 门的 --accept / --calibrate 参数，禁止修改 ${GROWTH_SNAPSHOT_REL}（快照基线只许执行 agent 按登记策略更新——首见包正面登记 / 校准轮 / 用户裁决放宽；触及快照的提交会被机械检查判 workflow 失败）。`,
-        "6. 集成门控用例红（coverage-gate 测量运行带 TAIJI_TEST_INTEGRATION=1，集成红与单测红同轨暴露）与单测红同轨同责：禁止以 skip / 改门控 / 删断言方式消除失败——正面修法 = 修实现或把断言对齐现行契约（2026-12-04 用户裁决 H）。",
-      ].join("\n"),
-    );
-    const dirt = await dirtyWorktree();
-    if (dirt !== "") log(`[gate-suite] 修复 agent 返回后存在未提交改动（轻量模式不停机，随终态清扫提交）：\n${dirt}`);
-    // 机械防放宽（F5'.1）：快照被触及（工作区脏改动或本区间提交）即本 workflow 失败
-    await guardGrowthSnapshot(beforeSha);
+    await runSuiteFixAgent(round, cov, met, budget, growth);
   }
   throw new Error(`gate-suite（coverage + metrics 聚合${lastBudget.verdict === "fail" ? " + 耗时预算门禁，末轮对账：" + lastBudget.detail : ""}${lastGrowth !== null && lastGrowth.state === "fail" ? " + 增长快照门，末轮明细：" + tailLines(lastGrowth.detail, 10) : ""}）经 ${GATE_SUITE_ROUNDS} 轮修复仍未通过。处置：人工修复并 commit 后重新发起本 workflow（gate 面对已 commit 的改动正常判定）`);
 });
@@ -2476,35 +2572,34 @@ await step("gate-suite", async () => {
 phase("条件评审修复循环");
 // step 7：cr-fix（内联 review-fix-loop；代码审查维度默认不派，显式 reviewers 参数
 // 是唯一开启方式，与分支名无关；环境类失败自动重试 1 次）
-await step("cr-fix", async () => {
-  // 维度清单不走宿主 files.glob——它对路径中的 symlink 目录不跟随，`.agents`（workspace
-  // 根共享实体经 worktree symlink 形态）下恒空 → reviewers 逃生舱失效；改用 fs.readdirSync
-  // （跟随路径 symlink）经 runNode 执行，返回形态与原 glob 一致（相对路径列表）。存量缺陷
-  // 2026-10-12 由 commit-content-self-heal 验证暴露后就地修复（范围外必要改动，deviations 登记）。
-  const relReviewers = (await runNode(["-e", "const fs=require('fs'),d='.agents/skills/dev-merge/agents';try{process.stdout.write(fs.readdirSync(d).filter(f=>/^review-.+\\.md$/.test(f)).map(f=>d+'/'+f).join('\\n'))}catch(e){}"])).stdout.split("\n").filter(Boolean).sort();
-  let picked: string[];
-  if (reviewers.length > 0) {
-    // 显式 reviewers 白名单裁剪（对现存 agent 文件按路径子串匹配）
-    picked = relReviewers.filter((f) => reviewers.some((kw) => f.includes(kw)));
-    if (picked.length === 0) {
-      throw new Error(
-        `cr-fix 组装失败：显式 reviewers 裁剪后为空（裁剪词：${reviewers.join(",")}；现存维度：${relReviewers.map(dimensionName).join("/")}）。确认裁剪词拼写或修正 reviewers 后重新发起`,
-      );
-    }
-    reviewModeNote = `显式 reviewers 指定 ${picked.length} 维（${picked.map(dimensionName).join("/")}）`;
-    log(`[cr-fix] ${reviewModeNote}`);
-  } else {
+/** cr-fix 维度清单（经 runNode 执行 fs.readdirSync：跟随 .agents symlink 目录）。 */
+async function readReviewerAgentPaths(): Promise<string[]> {
+  return (await runNode(["-e", "const fs=require('fs'),d='.agents/skills/dev-merge/agents';try{process.stdout.write(fs.readdirSync(d).filter(f=>/^review-.+\\.md$/.test(f)).map(f=>d+'/'+f).join('\\n'))}catch(e){}"])).stdout.split("\n").filter(Boolean).sort();
+}
+
+/** 显式 reviewers 裁剪；空集 = 默认不派路径（已记 skippedSteps）返回 null。 */
+function pickReviewerAgents(relReviewers: string[]): string[] | null {
+  if (reviewers.length === 0) {
     // 默认不派代码审查维度（与分支名无关）——机器兜底由 gate-suite / final-gates 承担
     reviewModeNote = "cr-fix 代码审查默认不派；需要审查时显式传 reviewers 参数";
     skippedSteps.push({ step: "cr-fix", reason: `${reviewModeNote}；机器兜底由 gate-suite / final-gates 承担` });
     log(`[cr-fix] ${reviewModeNote}`);
-    return;
+    return null;
   }
-  crFixRan = true;
-  // reviewer prompt 消费绝对路径（Read 评审定义文件无 cwd 歧义）
-  const topRes = await runSh("git", ["rev-parse", "--show-toplevel"]);
-  const repoRoot = topRes.exitCode === 0 ? topRes.stdout.trim() : "";
-  const batch1Paths = repoRoot ? picked.map((f) => `${repoRoot}/${f}`) : picked;
+  // 显式 reviewers 白名单裁剪（对现存 agent 文件按路径子串匹配）
+  const picked = relReviewers.filter((f) => reviewers.some((kw) => f.includes(kw)));
+  if (picked.length === 0) {
+    throw new Error(
+      `cr-fix 组装失败：显式 reviewers 裁剪后为空（裁剪词：${reviewers.join(",")}；现存维度：${relReviewers.map(dimensionName).join("/")}）。确认裁剪词拼写或修正 reviewers 后重新发起`,
+    );
+  }
+  reviewModeNote = `显式 reviewers 指定 ${picked.length} 维（${picked.map(dimensionName).join("/")}）`;
+  log(`[cr-fix] ${reviewModeNote}`);
+  return picked;
+}
+
+/** cr-fix 多 attempt 编排（retry 类重试一次；STUCK 类人工接管抛错）。 */
+async function runCrFixAttempts(batch1Paths: string[]): Promise<void> {
   let last: CrFixLoopResult | null = null;
   for (let attempt = 1; attempt <= CR_FIX_MAX_ATTEMPTS; attempt++) {
     last = await runCrFixOnce(baseHash, batch1Paths, attempt);
@@ -2515,49 +2610,127 @@ await step("cr-fix", async () => {
       return;
     }
     if (CR_FIX_RETRY_TERMINATED.has(last.terminated)) {
-      if (attempt < CR_FIX_MAX_ATTEMPTS) {
-        // 轻量裁决（2026-09-30）：残留编辑不再阻止重试——半成品编辑留工作区随 attempt 2
-        // 继续，终不可收的残留由终态清扫统一提交并在 sweptFiles 披露
-        const dirt = await dirtyWorktree();
-        if (dirt !== "") {
-          log(`[cr-fix] nested loop ${last.terminated} 且工作区有未提交残留（轻量模式不拦截，随终态清扫提交）：\n${dirt}`);
-        }
-        log(`[cr-fix] nested loop ${last.terminated}（第 ${attempt} 次发起），自动重试 1 次`);
-        continue;
-      }
-      // fix-failure 整类共用一条来源中性文案（不按产生终态的 finish 调用点细分——
-      // throw 点只拿得到 terminated 与 nested message，来源信息只在 message 开头；
-      // 设计 commit-content-self-heal §3.1 交互分析末条）
-      if (last.terminated === "fix-failure") {
-        throw new Error(`cr-fix 连续 ${CR_FIX_MAX_ATTEMPTS} 次 fix-failure：按 nested message 判定来源处置——环境类查引擎凭证/模型配额后重新发起（cr-fix 整体重跑）；content 补修耗尽按补修记录人工 git status 盘点后显式路径处置；fix 阶段失败 / ES3 校验违规按嵌套报错及其自带恢复动作处置。nested message：${last.message}`);
-      }
-      throw new Error(`cr-fix 连续 ${CR_FIX_MAX_ATTEMPTS} 次 ${last.terminated}（环境类失败）：检查引擎凭证/模型配额后重新发起（cr-fix 整体重跑）。nested message：${last.message}`);
+      await retryOrThrowCrFixFailure(last, attempt);
+      continue;
     }
     // STUCK 集：人工接管双分支
-    // 确定性优先：aggregatedFile 是聚合 agent 自报路径（幻觉形态会指错文件），
-    // 不在 runDir 内时不采信，回退到 prompt 指定的确定性位置
-    const reportRef = last.aggregatedFile && last.aggregatedFile.startsWith(last.runDir)
-      ? last.aggregatedFile
-      : `${last.runDir}/round-${last.rounds}/aggregated.md`;
-    const disputedDetail = (last.disputed ?? [])
-      .map((d) => `- ${d.id} [${d.severity}] ${d.title}\n  反证: ${(d.evidence || "(无)").replace(/\n/g, " ")}`)
-      .join("\n");
-    throw new Error(
-      `cr-fix 终态 ${last.terminated}：读 ${reportRef}\n` +
-      `处置分支：① 判定为 reviewer 误报 → 重新发起本 workflow 并带 skipSteps 含 "cr-fix"（人工接管，终态逐项披露）；` +
-      `② 真问题 → 修复 commit 后重新发起（cr-fix 整体重跑，已 fix 的问题不会再被报出，通常 1-2 轮收敛）。` +
-      (disputedDetail
-        ? `\nneeds-human 申述清单（逐项裁决：真问题修复 commit 后重跑，误报带 skipSteps 含 "cr-fix" 接管）：\n${disputedDetail}`
-        : `needs-human 时先按 error 中申述清单逐项裁决。`) +
-      `\nnested message：${last.message}`,
-    );
+    throw stuckCrFixError(last);
   }
+}
+
+/** retry 类终态：未到上限且有残留则重试，到上限按来源中性文案抛错。 */
+async function retryOrThrowCrFixFailure(last: CrFixLoopResult, attempt: number): Promise<void> {
+  if (attempt < CR_FIX_MAX_ATTEMPTS) {
+    // 轻量裁决（2026-09-30）：残留编辑不再阻止重试——半成品编辑留工作区随 attempt 2
+    // 继续，终不可收的残留由终态清扫统一提交并在 sweptFiles 披露
+    const dirt = await dirtyWorktree();
+    if (dirt !== "") {
+      log(`[cr-fix] nested loop ${last.terminated} 且工作区有未提交残留（轻量模式不拦截，随终态清扫提交）：\n${dirt}`);
+    }
+    log(`[cr-fix] nested loop ${last.terminated}（第 ${attempt} 次发起），自动重试 1 次`);
+    return;
+  }
+  // fix-failure 整类共用一条来源中性文案（不按产生终态的 finish 调用点细分——
+  // throw 点只拿得到 terminated 与 nested message，来源信息只在 message 开头；
+  // 设计 commit-content-self-heal §3.1 交互分析末条）
+  if (last.terminated === "fix-failure") {
+    throw new Error(`cr-fix 连续 ${CR_FIX_MAX_ATTEMPTS} 次 fix-failure：按 nested message 判定来源处置——环境类查引擎凭证/模型配额后重新发起（cr-fix 整体重跑）；content 补修耗尽按补修记录人工 git status 盘点后显式路径处置；fix 阶段失败 / ES3 校验违规按嵌套报错及其自带恢复动作处置。nested message：${last.message}`);
+  }
+  throw new Error(`cr-fix 连续 ${CR_FIX_MAX_ATTEMPTS} 次 ${last.terminated}（环境类失败）：检查引擎凭证/模型配额后重新发起（cr-fix 整体重跑）。nested message：${last.message}`);
+}
+
+/** STUCK 集终态：聚合报告定位 + needs-human 申述清单 + 双分支处置指引。 */
+function stuckCrFixError(last: CrFixLoopResult): Error {
+  // 确定性优先：aggregatedFile 是聚合 agent 自报路径（幻觉形态会指错文件），
+  // 不在 runDir 内时不采信，回退到 prompt 指定的确定性位置
+  const reportRef = last.aggregatedFile && last.aggregatedFile.startsWith(last.runDir)
+    ? last.aggregatedFile
+    : `${last.runDir}/round-${last.rounds}/aggregated.md`;
+  const disputedDetail = (last.disputed ?? [])
+    .map((d) => `- ${d.id} [${d.severity}] ${d.title}\n  反证: ${(d.evidence || "(无)").replace(/\n/g, " ")}`)
+    .join("\n");
+  return new Error(
+    `cr-fix 终态 ${last.terminated}：读 ${reportRef}\n` +
+    `处置分支：① 判定为 reviewer 误报 → 重新发起本 workflow 并带 skipSteps 含 "cr-fix"（人工接管，终态逐项披露）；` +
+    `② 真问题 → 修复 commit 后重新发起（cr-fix 整体重跑，已 fix 的问题不会再被报出，通常 1-2 轮收敛）。` +
+    (disputedDetail
+      ? `\nneeds-human 申述清单（逐项裁决：真问题修复 commit 后重跑，误报带 skipSteps 含 "cr-fix" 接管）：\n${disputedDetail}`
+      : `needs-human 时先按 error 中申述清单逐项裁决。`) +
+    `\nnested message：${last.message}`,
+  );
+}
+
+await step("cr-fix", async () => {
+  // 维度清单不走宿主 files.glob——它对路径中的 symlink 目录不跟随，`.agents`（workspace
+  // 根共享实体经 worktree symlink 形态）下恒空 → reviewers 逃生舱失效；改用 fs.readdirSync
+  // （跟随路径 symlink）经 runNode 执行，返回形态与原 glob 一致（相对路径列表）。存量缺陷
+  // 2026-10-12 由 commit-content-self-heal 验证暴露后就地修复（范围外必要改动，deviations 登记）。
+  const relReviewers = await readReviewerAgentPaths();
+  const picked = pickReviewerAgents(relReviewers);
+  if (picked === null) return;
+  crFixRan = true;
+  // reviewer prompt 消费绝对路径（Read 评审定义文件无 cwd 歧义）
+  const topRes = await runSh("git", ["rev-parse", "--show-toplevel"]);
+  const repoRoot = topRes.exitCode === 0 ? topRes.stdout.trim() : "";
+  const batch1Paths = repoRoot ? picked.map((f) => `${repoRoot}/${f}`) : picked;
+  await runCrFixAttempts(batch1Paths);
 });
 
 phase("代码简化");
 // step 8：simplify（条件：cr-fix 实际执行时须 clean/converged；cr-fix 空集跳过或被
 // skipSteps 接管时照常执行——simplify 是 PR 的主要 LLM 价值，不依赖审查维度集；
 // apply 档 A 类自动落地）
+/** simplify 任务书（模式声明 + 固化契约全文 + 执行上下文 + 模式执行要求）。 */
+function simplifyPrompt(apply: boolean, contract: string, reportPath: string): string {
+  const modeDecl = apply
+    ? [
+        "【覆盖声明——本 task 的最高裁决条款】",
+        "本 run 以 simplifyMode=apply 发起，code-simplify skill 的「先报告、用户确认后改」人工确认环节在本上下文视为已获用户授权，授权范围仅 A 档（行为不变）高置信项；B 档（行为敏感）与低置信项只产报告不落地。",
+        "",
+      ]
+    : [
+        "【模式声明】",
+        "本 run 以 simplifyMode=report 发起，code-simplify 的人工确认环节完整保留：只产报告，不改任何代码、不 commit。下方契约中「覆盖声明」与本模式冲突，以本声明为准。",
+        "",
+      ];
+  const execReq = apply
+    ? [
+        "",
+        "【apply 模式执行要求】",
+        "1. 一次只做一个简化；每项改动后跑相关测试（无对应测试时跑该包 typecheck），失败即回滚这一步。",
+        "2. 仅 A 档高置信项落地；B 档/低置信/无测量手段的性能候选只写报告。",
+        "3. 全部完成后独立 commit：git add <显式路径列表> && git commit -m \"refactor: code-simplify — N 项\"（N = 已应用数）。禁止 git add -A / git add .。",
+        "4. 报告写到「报告输出路径」（已应用 / 仅报告两区，按契约的报告格式）。",
+        "5. 返回 JSON {\"applied\": N, \"proposals\": M}。不设墙钟超时：写操作不被中断，做完为止。",
+      ].join("\n")
+    : [
+        "",
+        "【report 模式执行要求】",
+        "1. 只扫描与写报告，不改代码、不 commit、不写 reportPath 以外的文件。",
+        "2. 报告按契约的报告格式：全部发现为提案，含 A/B 档标注与置信度。",
+        "3. 返回 JSON {\"applied\": 0, \"proposals\": M}。",
+      ].join("\n");
+  return [
+    modeDecl,
+    "【固化契约（simplify-apply.md 原文全文——铁律 / 范围收敛 / A-B 档 / 报告格式 / 审查信号锚点均在此）】",
+    contract,
+    "",
+    "【本次执行上下文】",
+    `baseHash = ${baseHash}`,
+    `范围命令（写死）：git diff ${baseHash}...HEAD（--name-only 取文件清单）`,
+    `报告输出路径 = ${reportPath}`,
+    execReq,
+  ].join("\n");
+}
+
+/** simplify 回执形态校验（applied/proposals 均须非负整数）。 */
+function assertSimplifyResult(v: SimplifyResult | null | undefined): SimplifyResult {
+  if (!v || !Number.isInteger(v.applied) || v.applied < 0 || !Number.isInteger(v.proposals) || v.proposals < 0) {
+    throw new Error(`simplify agent 返回 applied/proposals 非法：${JSON.stringify(v).slice(0, 200)}`);
+  }
+  return v;
+}
+
 await step("simplify", async () => {
   if (crFixRan && crFixTerminated !== "clean" && crFixTerminated !== "converged") {
     skippedSteps.push({ step: "simplify", reason: `cr-fix 未 clean/converged（${crFixTerminated ?? "未知终态"}），简化缺位（仅在 review 收敛后执行）` });
@@ -2572,53 +2745,11 @@ await step("simplify", async () => {
   if (contractRead.exitCode !== 0) {
     throw new Error(`simplify 契约文件读取失败：${contractPath}（cat exit=${contractRead.exitCode}）。恢复：确认该文件存在于当前 worktree 后重新发起`);
   }
-  const contract = contractRead.stdout;
   const reportPath = `${prReviewDir}/pr-workflow/simplify-report.md`;
-  const v = await agent(
+  const v = assertSimplifyResult(await agent(
     "simplify-apply",
     "你是代码简化工程师：按固化契约执行，A 档高置信小步落地，B 档与低置信只进报告；一次只做一个简化并验证。",
-  ).ask<SimplifyResult>(
-    [
-      apply
-        ? [
-            "【覆盖声明——本 task 的最高裁决条款】",
-            "本 run 以 simplifyMode=apply 发起，code-simplify skill 的「先报告、用户确认后改」人工确认环节在本上下文视为已获用户授权，授权范围仅 A 档（行为不变）高置信项；B 档（行为敏感）与低置信项只产报告不落地。",
-            "",
-          ]
-        : [
-            "【模式声明】",
-            "本 run 以 simplifyMode=report 发起，code-simplify 的人工确认环节完整保留：只产报告，不改任何代码、不 commit。下方契约中「覆盖声明」与本模式冲突，以本声明为准。",
-            "",
-          ],
-      "【固化契约（simplify-apply.md 原文全文——铁律 / 范围收敛 / A-B 档 / 报告格式 / 审查信号锚点均在此）】",
-      contract,
-      "",
-      "【本次执行上下文】",
-      `baseHash = ${baseHash}`,
-      `范围命令（写死）：git diff ${baseHash}...HEAD（--name-only 取文件清单）`,
-      `报告输出路径 = ${reportPath}`,
-      apply
-        ? [
-            "",
-            "【apply 模式执行要求】",
-            "1. 一次只做一个简化；每项改动后跑相关测试（无对应测试时跑该包 typecheck），失败即回滚这一步。",
-            "2. 仅 A 档高置信项落地；B 档/低置信/无测量手段的性能候选只写报告。",
-            "3. 全部完成后独立 commit：git add <显式路径列表> && git commit -m \"refactor: code-simplify — N 项\"（N = 已应用数）。禁止 git add -A / git add .。",
-            "4. 报告写到「报告输出路径」（已应用 / 仅报告两区，按契约的报告格式）。",
-            "5. 返回 JSON {\"applied\": N, \"proposals\": M}。不设墙钟超时：写操作不被中断，做完为止。",
-          ].join("\n")
-        : [
-            "",
-            "【report 模式执行要求】",
-            "1. 只扫描与写报告，不改代码、不 commit、不写 reportPath 以外的文件。",
-            "2. 报告按契约的报告格式：全部发现为提案，含 A/B 档标注与置信度。",
-            "3. 返回 JSON {\"applied\": 0, \"proposals\": M}。",
-          ].join("\n"),
-    ].join("\n"),
-  );
-  if (!v || !Number.isInteger(v.applied) || v.applied < 0 || !Number.isInteger(v.proposals) || v.proposals < 0) {
-    throw new Error(`simplify agent 返回 applied/proposals 非法：${JSON.stringify(v).slice(0, 200)}`);
-  }
+  ).ask<SimplifyResult>(simplifyPrompt(apply, contractRead.stdout, reportPath)));
   const applied = apply ? v.applied : 0;
   const dirt = await dirtyWorktree();
   if (dirt !== "") {
@@ -2666,6 +2797,43 @@ await step("final-gates", async () => {
   }
   // 定向复跑（P1-1 ②）：门沿用标注（onPass 终态日志用），runGate 闭包内按本轮 only 更新
   let onlyNote = "";
+  /** metrics 门阶段（集外门沿用上一轮判定；FAIL 短路返回）。 */
+  async function runFinalMetricsGate(only: string[] | null, cov: { stdout: string; stderr: string }): Promise<{ met: ExecResult | null; fail: ExecResult | null }> {
+    const met = only === null || only.includes("metrics")
+      ? await runGateCapped("metrics-final", ["python3", ".agents/skills/pr-cr-fix/scripts/metrics-gate.py", "--base", base])
+      : null;
+    if (met === null || met.exitCode === 0) return { met, fail: null };
+    return { met, fail: { exitCode: met.exitCode, stdout: `${cov.stdout}\n${met.stdout}`, stderr: met.stderr, failedGates: ["metrics"] } };
+  }
+  /** test-growth 门阶段（脚本缺失 / 集外门跳过；needs-human 抛；FAIL 短路返回）。 */
+  async function runFinalGrowthGate(only: string[] | null, cov: { stdout: string; stderr: string }, met: ExecResult | null): Promise<ExecResult | null> {
+    if (!growthScriptPresent || (only !== null && !only.includes("test-growth"))) {
+      if (only !== null) log(`[final-gates] test-growth 不在定向复跑集（${only.join(",")}），沿用上一轮判定`);
+      return null;
+    }
+    const growth = await judgeGrowthGate(base);
+    if (growth.state === "needs-human") throw growthNeedsHumanError(growth);
+    lastGrowth = growth;
+    if (growth.state !== "fail") return null;
+    return { exitCode: 1, stdout: `${cov.stdout}\n${met === null ? "" : `${met.stdout}\n`}[test-growth] ${growth.detail}`, stderr: "", failedGates: ["test-growth"] };
+  }
+/** 增长门状态 → 披露标签（未执行 / pass / skip）。 */
+function growthLabelOf(growth: GrowthGateVerdict | null): string {
+  if (growth === null) return "未执行（门脚本缺失，已披露）";
+  return growth.state === "pass" ? "pass" : "skip（门未执行，已披露）";
+}
+  /** test-growth 披露标签（脚本缺失 / 未执行 / pass / skip 四态）。 */
+  function growthGateLabel(): string {
+    if (!growthScriptPresent) return "未执行（门脚本缺失，已披露）";
+    if (lastGrowth === null) return "未执行";
+    return lastGrowth.state === "pass" ? "pass" : "skip（门未执行，已披露）";
+  }
+  /** 终态一行摘要（含收据行原样透传）。 */
+  function logFinalGatesLine(res: { stdout: string; stderr: string }, cov: CoverageJson | null): void {
+    const pct = coveragePctOf(cov);
+    const receiptNote = receiptNoteLines(res.stdout, res.stderr);
+    log(`[final-gates] coverage=${gates.coverage}${pct !== null ? `(${pct}%)` : ""} metrics=${gates.metrics} premerge=${gates.premerge} test-growth=${gates.testGrowth}${onlyNote}${receiptNote === "" ? "" : `\n[final-gates] 收据行（门输出原样透传）：\n${receiptNote}`}`);
+  }
   const out = await gateFixLoop(
     "final-gates",
     "final-gates（coverage → metrics → test-growth → pr-pre-merge --test-result，失败从 ① 头部重跑；typecheck/lint 已由前置静态门兜住）",
@@ -2685,22 +2853,10 @@ await step("final-gates", async () => {
       if (cov.exitCode !== 0) return { ...cov, failedGates: ["coverage"] };
       // metrics 裁剪：不在本轮 --only 集（集外门）时沿用上一轮 metrics.json 判定——
       // 上一轮 metrics FAIL 必入 failedGates，下一轮 only 必含 metrics，不会带病沿用
-      const met = only === null || only.includes("metrics")
-        ? await runGateCapped("metrics-final", ["python3", ".agents/skills/pr-cr-fix/scripts/metrics-gate.py", "--base", base])
-        : null;
-      if (met !== null && met.exitCode !== 0) {
-        return { exitCode: met.exitCode, stdout: `${cov.stdout}\n${met.stdout}`, stderr: met.stderr, failedGates: ["metrics"] };
-      }
-      if (growthScriptPresent && (only === null || only.includes("test-growth"))) {
-        const growth = await judgeGrowthGate(base);
-        if (growth.state === "needs-human") throw growthNeedsHumanError(growth);
-        lastGrowth = growth;
-        if (growth.state === "fail") {
-          return { exitCode: 1, stdout: `${cov.stdout}\n${met === null ? "" : `${met.stdout}\n`}[test-growth] ${growth.detail}`, stderr: "", failedGates: ["test-growth"] };
-        }
-      } else if (only !== null) {
-        log(`[final-gates] test-growth 不在定向复跑集（${only.join(",")}），沿用上一轮判定`);
-      }
+      const { met, fail: metricsFail } = await runFinalMetricsGate(only, cov);
+      if (metricsFail !== null) return metricsFail;
+      const growthFail = await runFinalGrowthGate(only, cov, met);
+      if (growthFail !== null) return growthFail;
       lastCovJson = await readCoverageJson();
       // 注入值恒 PASS：coverage 失败在上方短路返回，能走到 pre-merge 时测试必然全绿
       //（与 zsw 版同构——其 coverageTestInject 的 insufficient 分工分支同样不可达；
@@ -2722,7 +2878,7 @@ await step("final-gates", async () => {
       const pr = await readPremergeResult();
       gates.coverage = cov?.verdict ?? "pass";
       gates.metrics = met?.verdict ?? "pass";
-      gates.testGrowth = !growthScriptPresent ? "未执行（门脚本缺失，已披露）" : lastGrowth === null ? "未执行" : lastGrowth.state === "pass" ? "pass" : "skip（门未执行，已披露）";
+      gates.testGrowth = growthGateLabel();
       if (lastGrowth !== null && lastGrowth.state === "skip") {
         skippedSteps.push({ step: "final-gates/test-growth", reason: "增长快照门 SKIP（快照缺失/未校准或运行条件不满足）——门未执行，不当 PASS 处理（SKIP 为静态前置，不自动复跑）；按披露原因修复运行条件（补快照 / 校准轮，CPU 口径无负载型 SKIP）后重跑或经校准轮登记基线后重新发起" });
       }
@@ -2732,9 +2888,7 @@ await step("final-gates", async () => {
       if (pr !== null && pr.result !== "PASS") {
         throw new Error(`final-gates：pre-merge result=${pr.result}（非 PASS，premerge-result.json）`);
       }
-      const pct = coveragePctOf(cov);
-      const receiptNote = receiptNoteLines(res.stdout, res.stderr);
-      log(`[final-gates] coverage=${gates.coverage}${pct !== null ? `(${pct}%)` : ""} metrics=${gates.metrics} premerge=${gates.premerge} test-growth=${gates.testGrowth}${onlyNote}${receiptNote === "" ? "" : `\n[final-gates] 收据行（门输出原样透传）：\n${receiptNote}`}`);
+      logFinalGatesLine(res, cov);
     },
     async () => `${await coverageFixContext(false)}${lastGrowth !== null && lastGrowth.state === "fail" ? `\n${growthGateFixContext(lastGrowth)}` : ""}\n注：本 step 四动作（coverage → metrics → test-growth → pre-merge --test-result）每轮从 ① 头部重跑；定向复跑轮（第 2+ 轮）metrics/test-growth 可能按 --only 集裁剪（沿用上一轮判定），coverage 与 pre-merge 恒跑。`,
     // onlyScope 启用定向复跑（P1-1 ②）：base = 本 workflow 强制必填的 base，禁用分支名推断

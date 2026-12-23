@@ -1,19 +1,25 @@
 // ── 沙箱公共宿主适配（构建期拼入；副作用只经 effect()，读通道用只读 fs facade）──
 // proc.exec 返回 { exitCode, stdout, stderr, timedOut }；未显式传 timeoutMs 时不带墙钟超时（ADR-0190）。
-async function runProc(cmd, argsArr, opts) {
+/** proc.exec 入参归一：cmd/args 字符串化，可选 cwd/timeoutMs/env 仅合法值上 wire。 */
+function buildProcExecInput(cmd, argsArr, opts) {
   const input = { cmd: String(cmd), args: Array.isArray(argsArr) ? argsArr.map((a) => String(a)) : [] };
   if (opts && typeof opts.cwd === "string" && opts.cwd !== "") input.cwd = opts.cwd;
   if (opts && typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 && Number.isFinite(opts.timeoutMs)) {
     input.timeoutMs = opts.timeoutMs;
   }
   if (opts && opts.env && typeof opts.env === "object") input.env = opts.env;
-  const r = await effect("proc.exec", input);
-  if (!r || r.ok !== true || !r.value) {
-    const code = r && r.error && typeof r.error.code === "string" ? r.error.code : "effect_failed";
-    const message = r && r.error && typeof r.error.message === "string" ? r.error.message : "proc.exec failed without an error message";
-    return { exitCode: code === "aborted" ? 130 : 1, stdout: "", stderr: `[${code}] ${message}\n` };
-  }
-  const v = r.value;
+  return input;
+}
+
+/** effect 失败回执 → 统一 proc 结果形态（aborted → 130，其余 1）。 */
+function procFailureResult(r) {
+  const code = r && r.error && typeof r.error.code === "string" ? r.error.code : "effect_failed";
+  const message = r && r.error && typeof r.error.message === "string" ? r.error.message : "proc.exec failed without an error message";
+  return { exitCode: code === "aborted" ? 130 : 1, stdout: "", stderr: `[${code}] ${message}\n` };
+}
+
+/** effect 成功回执 → 统一 proc 结果形态（超时补 [timeout] 注记）。 */
+function procValueResult(v, cmd) {
   const timedOut = v.timedOut === true;
   const exitCode = timedOut ? 124 : (typeof v.exitCode === "number" ? v.exitCode : 1);
   const stderrText = typeof v.stderr === "string" ? v.stderr : "";
@@ -23,6 +29,12 @@ async function runProc(cmd, argsArr, opts) {
     stdout: typeof v.stdout === "string" ? v.stdout : "",
     stderr: stderrText + timeoutNote,
   };
+}
+
+async function runProc(cmd, argsArr, opts) {
+  const r = await effect("proc.exec", buildProcExecInput(cmd, argsArr, opts));
+  if (!r || r.ok !== true || !r.value) return procFailureResult(r);
+  return procValueResult(r.value, cmd);
 }
 
 async function runCmd(cmd, argsArr, timeoutMs, cwd) {

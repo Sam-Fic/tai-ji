@@ -182,71 +182,75 @@ const INTERRUPT_REASON_SET: ReadonlySet<string> = new Set(INTERRUPT_REASONS);
 
 /** 载荷形状问题描述；undefined = 合法。只做信封层面的字段校验。 */
 function payloadProblem(type: string, record: UnknownRecord): string | undefined {
-  switch (type) {
-    case "run.created": {
-      if (typeof record.runId !== "string") return "run.created.runId must be a string";
-      if (typeof record.mainSessionId !== "string") return "run.created.mainSessionId must be a string";
-      if (!isExecutionOwner(record.owner)) return "run.created.owner must be { pid, pidStartTimeSec? }";
-      if (!isRunSpec(record.spec)) return "run.created.spec must be { scriptSource, args, workspace, initialModel? }";
-      return undefined;
+  const check = PAYLOAD_CHECKS[type]
+  if (check === undefined) return `unknown event type ${JSON.stringify(type)}`
+  return check(record)
+}
+
+type PayloadCheck = (record: UnknownRecord) => string | undefined
+
+const PAYLOAD_CHECKS: Readonly<Record<string, PayloadCheck>> = {
+  "run.created": (record) => {
+    if (typeof record.runId !== "string") return "run.created.runId must be a string"
+    if (typeof record.mainSessionId !== "string") return "run.created.mainSessionId must be a string"
+    if (!isExecutionOwner(record.owner)) return "run.created.owner must be { pid, pidStartTimeSec? }"
+    if (!isRunSpec(record.spec)) return "run.created.spec must be { scriptSource, args, workspace, initialModel? }"
+    return undefined
+  },
+  "step.started": (record) => {
+    if (!isIntegerAtLeast(record.stepIndex, 0)) return "step.started.stepIndex must be a non-negative integer"
+    if (typeof record.kind !== "string" || !STEP_KIND_SET.has(record.kind)) return "step.started.kind must be agent|effect"
+    if (!isIntegerAtLeast(record.attempt, 1)) return "step.started.attempt must be a positive integer"
+    if (typeof record.name !== "string") return "step.started.name must be a string"
+    if (!isOptionalString(record, "phase")) return "step.started.phase must be a string when present"
+    if (typeof record.inputHash !== "string") return "step.started.inputHash must be a string"
+    if (!isModelSelection(record.model)) return "step.started.model must be { provider, modelId, thinkingLevel? }"
+    return undefined
+  },
+  "step.bound": (record) => {
+    if (!isIntegerAtLeast(record.stepIndex, 0)) return "step.bound.stepIndex must be a non-negative integer"
+    if (!isIntegerAtLeast(record.attempt, 1)) return "step.bound.attempt must be a positive integer"
+    if (typeof record.subagentId !== "string") return "step.bound.subagentId must be a string"
+    return undefined
+  },
+  "step.settled": (record) => {
+    if (!isIntegerAtLeast(record.stepIndex, 0)) return "step.settled.stepIndex must be a non-negative integer"
+    if (!isIntegerAtLeast(record.attempt, 1)) return "step.settled.attempt must be a positive integer"
+    if (typeof record.outcome !== "string" || !STEP_OUTCOME_SET.has(record.outcome)) {
+      return "step.settled.outcome must be done|failed"
     }
-    case "step.started": {
-      if (!isIntegerAtLeast(record.stepIndex, 0)) return "step.started.stepIndex must be a non-negative integer";
-      if (typeof record.kind !== "string" || !STEP_KIND_SET.has(record.kind)) return "step.started.kind must be agent|effect";
-      if (!isIntegerAtLeast(record.attempt, 1)) return "step.started.attempt must be a positive integer";
-      if (typeof record.name !== "string") return "step.started.name must be a string";
-      if (!isOptionalString(record, "phase")) return "step.started.phase must be a string when present";
-      if (typeof record.inputHash !== "string") return "step.started.inputHash must be a string";
-      if (!isModelSelection(record.model)) return "step.started.model must be { provider, modelId, thinkingLevel? }";
-      return undefined;
+    if (record.result !== undefined && !isStepOutcomeEnvelope(record.result)) {
+      return "step.settled.result must be a StepOutcomeEnvelope"
     }
-    case "step.bound": {
-      if (!isIntegerAtLeast(record.stepIndex, 0)) return "step.bound.stepIndex must be a non-negative integer";
-      if (!isIntegerAtLeast(record.attempt, 1)) return "step.bound.attempt must be a positive integer";
-      if (typeof record.subagentId !== "string") return "step.bound.subagentId must be a string";
-      return undefined;
+    if (record.spill !== undefined && !isSpillRef(record.spill)) return "step.settled.spill must be { ref, sha256 }"
+    if (!isOptionalString(record, "subagentId")) return "step.settled.subagentId must be a string when present"
+    if (record.usage !== undefined && !isTokenCounters(record.usage)) return "step.settled.usage must be TokenCounters"
+    return undefined
+  },
+  "model.overridden": (record) => {
+    if (!isModelSelection(record.model)) return "model.overridden.model must be { provider, modelId, thinkingLevel? }"
+    return undefined
+  },
+  "run.interrupted": (record) => {
+    if (typeof record.reason !== "string" || !INTERRUPT_REASON_SET.has(record.reason)) {
+      return "run.interrupted.reason must be a known InterruptReason token"
     }
-    case "step.settled": {
-      if (!isIntegerAtLeast(record.stepIndex, 0)) return "step.settled.stepIndex must be a non-negative integer";
-      if (!isIntegerAtLeast(record.attempt, 1)) return "step.settled.attempt must be a positive integer";
-      if (typeof record.outcome !== "string" || !STEP_OUTCOME_SET.has(record.outcome)) {
-        return "step.settled.outcome must be done|failed";
-      }
-      if (record.result !== undefined && !isStepOutcomeEnvelope(record.result)) {
-        return "step.settled.result must be a StepOutcomeEnvelope";
-      }
-      if (record.spill !== undefined && !isSpillRef(record.spill)) return "step.settled.spill must be { ref, sha256 }";
-      if (!isOptionalString(record, "subagentId")) return "step.settled.subagentId must be a string when present";
-      if (record.usage !== undefined && !isTokenCounters(record.usage)) return "step.settled.usage must be TokenCounters";
-      return undefined;
+    return undefined
+  },
+  "run.resumed": (record) => {
+    if (!isExecutionOwner(record.owner)) return "run.resumed.owner must be { pid, pidStartTimeSec? }"
+    return undefined
+  },
+  "run.settled": (record) => {
+    if (typeof record.outcome !== "string" || !TERMINAL_OUTCOME_SET.has(record.outcome)) {
+      return "run.settled.outcome must be completed|failed|cancelled"
     }
-    case "model.overridden": {
-      if (!isModelSelection(record.model)) return "model.overridden.model must be { provider, modelId, thinkingLevel? }";
-      return undefined;
+    if (record.resultSpill !== undefined && !isSpillRef(record.resultSpill)) {
+      return "run.settled.resultSpill must be { ref, sha256 }"
     }
-    case "run.interrupted": {
-      if (typeof record.reason !== "string" || !INTERRUPT_REASON_SET.has(record.reason)) {
-        return "run.interrupted.reason must be a known InterruptReason token";
-      }
-      return undefined;
-    }
-    case "run.resumed": {
-      if (!isExecutionOwner(record.owner)) return "run.resumed.owner must be { pid, pidStartTimeSec? }";
-      return undefined;
-    }
-    case "run.settled": {
-      if (typeof record.outcome !== "string" || !TERMINAL_OUTCOME_SET.has(record.outcome)) {
-        return "run.settled.outcome must be completed|failed|cancelled";
-      }
-      if (record.resultSpill !== undefined && !isSpillRef(record.resultSpill)) {
-        return "run.settled.resultSpill must be { ref, sha256 }";
-      }
-      if (!isOptionalString(record, "error")) return "run.settled.error must be a string when present";
-      return undefined;
-    }
-    default:
-      return `unknown event type ${JSON.stringify(type)}`;
-  }
+    if (!isOptionalString(record, "error")) return "run.settled.error must be a string when present"
+    return undefined
+  },
 }
 
 /** 信封公共头 + 判别联合载荷校验；undefined = 合法。 */

@@ -470,18 +470,8 @@ export class WorkflowNextProjection {
     return view
   }
 
-  /** 采集 inspectResumability 第 2-4 步三事实（仅在前两步可过的状态下做 IO，见类头注释）。 */
-  private collectResumabilityFacts(
-    sessionId: string,
-    run: WorkflowRun,
-    ownerLiveness: OwnerLiveness | undefined,
-    getModelSnapshot: () => WorkflowModelAvailabilitySnapshot | undefined,
-  ): { settledReplayable: boolean; frontierReleased: boolean; modelAvailable: boolean } {
-    const needsFacts = run.status === 'interrupted' || (run.status === 'running' && ownerLiveness === 'dead')
-    if (!needsFacts) return { settledReplayable: true, frontierReleased: true, modelAvailable: true }
-
-    let settledReplayable = true
-    const artifactsDir = workflowRunSpillDir(sessionId, this.dataDir)
+  /** settled 步的 result / spill 是否可重放（缺二者 warn 不可重放，spill 不可读亦不可重放）。 */
+  private settledStepsReplayable(sessionId: string, run: WorkflowRun, artifactsDir: string): boolean {
     for (const step of run.steps) {
       if (step.status !== 'done' && step.status !== 'failed') continue
       if (step.result !== undefined) continue
@@ -491,20 +481,20 @@ export class WorkflowNextProjection {
           runId: run.runId,
           stepIndex: step.stepIndex,
         })
-        settledReplayable = false
-        break
+        return false
       }
-      if (!this.spillReplayable(sessionId, step.spill, artifactsDir, run.runId, step.stepIndex)) {
-        settledReplayable = false
-        break
-      }
+      if (!this.spillReplayable(sessionId, step.spill, artifactsDir, run.runId, step.stepIndex)) return false
     }
+    return true
+  }
 
-    // frontierReleased：优先按各 frontier step 绑定 subagentId 精确判在跑；无绑定 id 时仅在
-    // step.name.length <= 35（slug 截断上限内未截断）按 parentRunId + 精确 slug 兜底。长 name
-    // slug 截断不可靠、agent 是类型名（general-purpose 等）会误锁其它同名类型成员——两者均不参与
-    // 匹配；绑定 id 缺失时不据此误锁，由引擎权威预检裁决并 fail-visible。
-    const frontier = run.steps.filter((step) => step.status === 'interrupted' || step.status === 'running')
+  /**
+   * frontierReleased：优先按各 frontier step 绑定 subagentId 精确判在跑；无绑定 id 时仅在
+   * step.name.length <= 35（slug 截断上限内未截断）按 parentRunId + 精确 slug 兜底。长 name
+   * slug 截断不可靠、agent 是类型名（general-purpose 等）会误锁其它同名类型成员——两者均不参与
+   * 匹配；绑定 id 缺失时不据此误锁，由引擎权威预检裁决并 fail-visible。
+   */
+  private frontierReleasedFact(sessionId: string, run: WorkflowRun, frontier: WorkflowRun["steps"][number][]): boolean {
     const agentFrontier = frontier.filter((step) => step.kind === 'agent')
     const subagentIds = agentFrontier
       .map((step) => step.subagentId)
@@ -513,30 +503,31 @@ export class WorkflowNextProjection {
       .filter((step) => step.subagentId === undefined || step.subagentId === '')
       .filter((step) => step.name.length <= SLUG_UNTRUNCATED_MAX_LENGTH)
       .map((step) => step.name)
-    let frontierReleased = true
     try {
-      if (subagentIds.length > 0 && this.hasRunningSubagentIds(sessionId, subagentIds)) {
-        frontierReleased = false
-      } else if (slugs.length > 0 && this.hasRunningWorkflowSlugs(sessionId, run.runId, slugs)) {
-        frontierReleased = false
-      }
+      if (subagentIds.length > 0 && this.hasRunningSubagentIds(sessionId, subagentIds)) return false
+      if (slugs.length > 0 && this.hasRunningWorkflowSlugs(sessionId, run.runId, slugs)) return false
+      return true
     } catch (err) {
       logger.warn('[workflow-next-projection] frontier subagent query failed — treated as NOT released (fail-closed)', {
         sessionId,
         runId: run.runId,
         error: toErrorMessage(err),
       })
-      frontierReleased = false
+      return false
     }
+  }
 
-    let modelAvailable = true
+  /** frontier 步的 effective model（run.modelOverride ?? step.model）是否仍可用（查询异常按不可用）。 */
+  private frontierModelsAvailable(
+    sessionId: string,
+    run: WorkflowRun,
+    frontier: WorkflowRun["steps"][number][],
+    getModelSnapshot: () => WorkflowModelAvailabilitySnapshot | undefined,
+  ): boolean {
     for (const step of frontier) {
       const selection = run.modelOverride ?? step.model
       try {
-        if (!this.isModelAvailable(selection, getModelSnapshot())) {
-          modelAvailable = false
-          break
-        }
+        if (!this.isModelAvailable(selection, getModelSnapshot())) return false
       } catch (err) {
         logger.warn('[workflow-next-projection] model availability query failed — treated as unavailable', {
           sessionId,
@@ -544,12 +535,28 @@ export class WorkflowNextProjection {
           model: `${selection.provider}/${selection.modelId}`,
           error: toErrorMessage(err),
         })
-        modelAvailable = false
-        break
+        return false
       }
     }
+    return true
+  }
 
-    return { settledReplayable, frontierReleased, modelAvailable }
+  /** 采集 inspectResumability 第 2-4 步三事实（仅在前两步可过的状态下做 IO，见类头注释）。 */
+  private collectResumabilityFacts(
+    sessionId: string,
+    run: WorkflowRun,
+    ownerLiveness: OwnerLiveness | undefined,
+    getModelSnapshot: () => WorkflowModelAvailabilitySnapshot | undefined,
+  ): { settledReplayable: boolean; frontierReleased: boolean; modelAvailable: boolean } {
+    const needsFacts = run.status === 'interrupted' || (run.status === 'running' && ownerLiveness === 'dead')
+    if (!needsFacts) return { settledReplayable: true, frontierReleased: true, modelAvailable: true }
+    const artifactsDir = workflowRunSpillDir(sessionId, this.dataDir)
+    const frontier = run.steps.filter((step) => step.status === 'interrupted' || step.status === 'running')
+    return {
+      settledReplayable: this.settledStepsReplayable(sessionId, run, artifactsDir),
+      frontierReleased: this.frontierReleasedFact(sessionId, run, frontier),
+      modelAvailable: this.frontierModelsAvailable(sessionId, run, frontier, getModelSnapshot),
+    }
   }
 }
 

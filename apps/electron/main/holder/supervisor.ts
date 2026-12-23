@@ -129,15 +129,17 @@ export class HolderSupervisor {
     }
   }
 
-  private async start(): Promise<void> {
-    mkdirSync(path.dirname(this.pidFilePath), { recursive: true })
-    const execPath = this.options.execPath ?? process.execPath
+  /** holder bundle 路径（packaged = app.asar.unpacked，dev = app.getAppPath()/dist）。 */
+  private holderBundlePath(): string {
     const resourcesPath = this.options.resourcesPath ?? process.resourcesPath
-    const bundle = this.packaged
+    return this.packaged
       ? path.join(resourcesPath, 'app.asar.unpacked', 'dist', 'pi-holder', 'index.cjs')
       : path.join(app.getAppPath(), 'dist', 'pi-holder', 'index.cjs')
-    if (!existsSync(bundle)) throw new Error(`holder bundle not found at ${bundle}`)
-    const env = buildOutboundChildEnv({
+  }
+
+  /** holder 子进程 env（出站契约净化 + holder 自有变量）。 */
+  private holderEnv(): NodeJS.ProcessEnv {
+    return buildOutboundChildEnv({
       parentEnv: process.env,
       extras: {
         // holder 是 Electron 二进制派生的 Node 角色子进程（dev 与打包同形态：spawn 目标
@@ -150,29 +152,46 @@ export class HolderSupervisor {
         TAIJI_AGENT_DATA_DIR: this.dataDir,
       },
     })
-    // stderr 读者连续性（F1/E3，G2）：进程创建点即消除管道——packaged 形态 stdio 第三项
-    // 直写 holder 自持日志文件（openHolderStderrFile：上一代改名 .1 → openSync 'w' 0600），
-    // spawn 返回后 main 立即 closeSync 自己的副本，读者唯一归 holder：升级渡口交接后旧
-    // main 死亡不再能杀死 stderr，EPIPE 结构性不可能。dev 形态 'inherit' 直通终端（与旧
-    // 「dev 不开 sink 直通」语义等价且更前置）。文件级写失败（ENOSPC/EIO/EBADF）由守卫
-    // A（holder/index.ts installStdioErrorGuard）兼底；日志文件打不开（EACCES 等）降级
-    // 'ignore' 并留痕，不拖垮 holder 启动（dmg-r1-4）。
-    const logsDir = path.join(this.dataDir, 'logs')
+  }
+
+  /**
+   * holder stderr 通道（F1/E3，G2）：packaged 形态返回 holder 自持日志文件的 fd（main 的副本
+   * 由调用方 spawn 后即关），dev 形态返回 inherit 直通；日志文件打不开（EACCES 等）降级
+   * 'ignore' 并留痕，不拖垮 holder 启动（dmg-r1-4）。
+   */
+  private holderStderrStdio(logsDir: string): { fd?: number; stdio: 'ignore' | 'inherit' } {
     const stderrOpen = this.packaged ? openHolderStderrFile(logsDir) : null
     if (stderrOpen?.kind === 'degraded') {
       // 日志通道不可用不得拖垮 holder 核心能力（dmg-r1-4）：降级 stdio ignore，留痕
       // logsDir + errno，holder 继续启动（否则 attach 链硬失败 → runtime 直连，丢跨升级保活）。
       mainLogger.warn(`[main] holder stderr log unavailable, degrading stdio to ignore: logsDir=${logsDir} errno=${stderrOpen.errno} (${stderrOpen.message})`)
     }
-    const stderrFd = stderrOpen?.kind === 'fd' ? stderrOpen.fd : undefined
+    if (stderrOpen?.kind === 'fd') return { fd: stderrOpen.fd, stdio: 'ignore' }
+    return { stdio: this.packaged ? 'ignore' : 'inherit' }
+  }
+
+  private async start(): Promise<void> {
+    mkdirSync(path.dirname(this.pidFilePath), { recursive: true })
+    const execPath = this.options.execPath ?? process.execPath
+    const resourcesPath = this.options.resourcesPath ?? process.resourcesPath
+    const bundle = this.holderBundlePath()
+    if (!existsSync(bundle)) throw new Error(`holder bundle not found at ${bundle}`)
+    // 详见 holderStderrStdio 注释（stderr 读者连续性 / 降级语义）。
+    const { fd: stderrFd, stdio: stderrStdio } = this.holderStderrStdio(path.join(this.dataDir, 'logs'))
+    const spawnArgs = [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir]
     // spawn 同步 throw（参数校验等）时 fd 副本关闭不可达 → main 泄漏无主 fd：spawn 与
     // closeSync 收进同一 try/finally（P6，card-05/3 第三调用点失败注入）。
     let child: ReturnType<typeof spawn>
     try {
-      child = (this.options.spawn ?? spawn)(this.packaged ? execPath : process.execPath,
-        this.packaged ? [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir]
-          : [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir],
-        { cwd: this.packaged ? resourcesPath : app.getAppPath(), env, stdio: ['pipe', 'ignore', stderrFd ?? (this.packaged ? 'ignore' : 'inherit')] })
+      child = (this.options.spawn ?? spawn)(
+        this.packaged ? execPath : process.execPath,
+        spawnArgs,
+        {
+          cwd: this.packaged ? resourcesPath : app.getAppPath(),
+          env: this.holderEnv(),
+          stdio: ['pipe', 'ignore', stderrFd ?? stderrStdio],
+        },
+      )
     } finally {
       // spawn 已同步复制 fd 进子进程（成功时）：main 的副本立即关闭（读者唯一性，E3），
       // main 不再持有任何 stderr 读端或 sink。

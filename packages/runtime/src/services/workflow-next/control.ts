@@ -100,6 +100,103 @@ function unlinkQuietly(sessionId: string, path: string): void {
   }
 }
 
+function buildActionCommand(action: WorkflowNextControlAction, runId: string, model?: ModelSelection): string {
+  switch (action) {
+    case 'stop':
+      return `/workflows stop ${runId}`
+    case 'discard':
+      return `/workflows discard ${runId}`
+    case 'resume':
+      return `/workflows resume ${runId}`
+    case 'setModel': {
+      if (model === undefined) {
+        throw errorWithCode(`[workflow-next-control] setModel: model is required (ModelSelection { provider, modelId, thinkingLevel? })`, 'invalid_params')
+      }
+      // base64url 编码在建 prompt 前完成：provider/modelId 空白或含空白时 encodeWorkflowModelArg
+      // 抛 WorkflowOpError('invalid_params')（自带 .code），不会把非法模型串发进会话。
+      const modelArg = encodeWorkflowModelArg(model)
+      return `/workflows model ${runId} --__model ${modelArg}`
+    }
+    default:
+      throw errorWithCode(`unknown workflow action ${JSON.stringify(action)}`, 'invalid_params')
+  }
+}
+
+/**
+ * slash 命令未注册时 pi 会把 `/workflows ...` 当普通用户消息发给模型——出站前先 getCommands 核实。
+ */
+async function ensureWorkflowsCommandRegistered(client: WorkflowNextPromptClient, sessionId: string): Promise<void> {
+  let commands: Array<{ name: string }>
+  try {
+    commands = await client.getCommands()
+  } catch (err) {
+    throw errorWithCode(
+      `[workflow-next-control] failed to check /workflows command registration via getCommands: ${toErrorMessage(err)}`,
+      WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
+    )
+  }
+  if (!Array.isArray(commands) || !commands.some((c) => typeof c === 'object' && c !== null && c.name === 'workflows')) {
+    throw errorWithCode(
+      `[workflow-next-control] /workflows command not registered in session ${sessionId} (subagent-workflow extension disabled or not loaded); refusing to send prompt as plain model input`,
+      WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
+    )
+  }
+}
+
+/** pi RPC 响应经 RpcClient 归一后把 disposition 挂在返回对象顶层：slash 命令同步执行完为 'handled'。 */
+function assertPromptDispositionHandled(promptResult: unknown, sessionId: string, replyPath: string): void {
+  if (typeof promptResult !== 'object' || promptResult === null || !('disposition' in promptResult)) return
+  const disposition = (promptResult as { disposition?: unknown }).disposition
+  if (disposition === 'handled') return
+  unlinkQuietly(sessionId, replyPath)
+  unlinkQuietly(sessionId, `${replyPath}.tmp`)
+  throw errorWithCode(
+    `[workflow-next-control] /workflows prompt disposition=${String(disposition)} (expected handled) — command was not handled synchronously, refusing reply read`,
+    WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
+  )
+}
+
+/** prompt resolve ⇒ slash handler 已执行完（pi 吞 handler 异常也 resolve）：同步读一次并即删。 */
+function readActionReplyRaw(sessionId: string, replyPath: string, requestId: string): string {
+  try {
+    return readFileSync(replyPath, 'utf8')
+  } catch (err) {
+    if (isEnoent(err)) {
+      throw errorWithCode(
+        `workflow action reply missing for request ${requestId}: extension handler resolved without writing a receipt; Recovery: retry the action or check pi extension logs`,
+        WORKFLOW_ACTION_REPLY_MISSING_CODE,
+      )
+    }
+    throw errorWithCode(`workflow action reply read failed: ${toErrorMessage(err)}`, WORKFLOW_ACTION_REPLY_INVALID_CODE)
+  } finally {
+    unlinkQuietly(sessionId, replyPath)
+  }
+}
+
+function replyErrorFrom(record: { ok?: unknown; error?: unknown }): { code: string; message: string } | null {
+  if (record.ok !== false || typeof record.error !== 'object' || record.error === null) return null
+  const error = record.error as { code?: unknown; message?: unknown }
+  if (typeof error.code !== 'string' || typeof error.message !== 'string') return null
+  return { code: error.code, message: error.message }
+}
+
+function parseIntoActionReply(raw: string): WorkflowRunActionReply {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch (err) {
+    throw errorWithCode(`workflow action reply is not valid JSON: ${toErrorMessage(err)}`, WORKFLOW_ACTION_REPLY_INVALID_CODE)
+  }
+  if (typeof parsed !== 'object' || parsed === null) {
+    throw errorWithCode('workflow action reply must be a JSON object', WORKFLOW_ACTION_REPLY_INVALID_CODE)
+  }
+  const record = parsed as { ok?: unknown; error?: unknown }
+  if (record.ok === true) return { ok: true }
+  const failure = replyErrorFrom(record)
+  if (failure !== null) throw errorWithCode(failure.message, failure.code)
+  throw errorWithCode('workflow action reply has neither ok:true nor {ok:false,error:{code,message}}', WORKFLOW_ACTION_REPLY_INVALID_CODE)
+}
+
 export class WorkflowNextControl {
   private readonly dataDir: string
   private readonly createRequestId: () => string
@@ -131,45 +228,12 @@ export class WorkflowNextControl {
         'invalid_params',
       )
     }
-    let commandText: string
-    if (action === 'stop') {
-      commandText = `/workflows stop ${runId}`
-    } else if (action === 'discard') {
-      commandText = `/workflows discard ${runId}`
-    } else if (action === 'resume') {
-      commandText = `/workflows resume ${runId}`
-    } else if (action === 'setModel') {
-      if (model === undefined) {
-        throw errorWithCode(`[workflow-next-control] setModel: model is required (ModelSelection { provider, modelId, thinkingLevel? })`, 'invalid_params')
-      }
-      // base64url 编码在建 prompt 前完成：provider/modelId 空白或含空白时 encodeWorkflowModelArg
-      // 抛 WorkflowOpError('invalid_params')（自带 .code），不会把非法模型串发进会话。
-      const modelArg = encodeWorkflowModelArg(model)
-      commandText = `/workflows model ${runId} --__model ${modelArg}`
-    } else {
-      throw errorWithCode(`unknown workflow action ${JSON.stringify(action)}`, 'invalid_params')
-    }
+    const commandText = buildActionCommand(action, runId, model)
     const client = this.deps.getClient(sessionId)
     if (!client || client.exited === true) {
       throw errorWithCode(`Session ${sessionId} not active`, 'session_not_active')
     }
-
-    // slash 命令未注册时 pi 会把 `/workflows ...` 当普通用户消息发给模型——出站前先 getCommands 核实。
-    let commands: Array<{ name: string }>
-    try {
-      commands = await client.getCommands()
-    } catch (err) {
-      throw errorWithCode(
-        `[workflow-next-control] failed to check /workflows command registration via getCommands: ${toErrorMessage(err)}`,
-        WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
-      )
-    }
-    if (!Array.isArray(commands) || !commands.some((c) => typeof c === 'object' && c !== null && c.name === 'workflows')) {
-      throw errorWithCode(
-        `[workflow-next-control] /workflows command not registered in session ${sessionId} (subagent-workflow extension disabled or not loaded); refusing to send prompt as plain model input`,
-        WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
-      )
-    }
+    await ensureWorkflowsCommandRegistered(client, sessionId)
 
     const requestId = this.createRequestId()
     const repliesDir = workflowActionRepliesDir(sessionId, this.dataDir)
@@ -186,57 +250,7 @@ export class WorkflowNextControl {
       if (errorCodeOf(err) !== undefined) throw err
       throw errorWithCode(toErrorMessage(err), WORKFLOW_ACTION_PROMPT_FAILED_CODE)
     }
-
-    // pi RPC 响应经 RpcClient 归一后把 disposition 挂在返回对象顶层：slash 命令同步执行完为 'handled'。
-    if (typeof promptResult === 'object' && promptResult !== null && 'disposition' in promptResult) {
-      const disposition = (promptResult as { disposition?: unknown }).disposition
-      if (disposition !== 'handled') {
-        unlinkQuietly(sessionId, replyPath)
-        unlinkQuietly(sessionId, `${replyPath}.tmp`)
-        throw errorWithCode(
-          `[workflow-next-control] /workflows prompt disposition=${String(disposition)} (expected handled) — command was not handled synchronously, refusing reply read`,
-          WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
-        )
-      }
-    }
-
-    // prompt resolve ⇒ slash handler 已执行完（pi 吞 handler 异常也 resolve）：同步读一次并即删。
-    let raw: string
-    try {
-      raw = readFileSync(replyPath, 'utf8')
-    } catch (err) {
-      if (isEnoent(err)) {
-        throw errorWithCode(
-          `workflow action reply missing for request ${requestId}: extension handler resolved without writing a receipt; Recovery: retry the action or check pi extension logs`,
-          WORKFLOW_ACTION_REPLY_MISSING_CODE,
-        )
-      }
-      throw errorWithCode(`workflow action reply read failed: ${toErrorMessage(err)}`, WORKFLOW_ACTION_REPLY_INVALID_CODE)
-    } finally {
-      unlinkQuietly(sessionId, replyPath)
-    }
-
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(raw)
-    } catch (err) {
-      throw errorWithCode(`workflow action reply is not valid JSON: ${toErrorMessage(err)}`, WORKFLOW_ACTION_REPLY_INVALID_CODE)
-    }
-    if (typeof parsed !== 'object' || parsed === null) {
-      throw errorWithCode('workflow action reply must be a JSON object', WORKFLOW_ACTION_REPLY_INVALID_CODE)
-    }
-    const record = parsed as { ok?: unknown; error?: unknown }
-    if (record.ok === true) return { ok: true }
-    if (
-      record.ok === false
-      && typeof record.error === 'object'
-      && record.error !== null
-    ) {
-      const error = record.error as { code?: unknown; message?: unknown }
-      if (typeof error.code === 'string' && typeof error.message === 'string') {
-        throw errorWithCode(error.message, error.code)
-      }
-    }
-    throw errorWithCode('workflow action reply has neither ok:true nor {ok:false,error:{code,message}}', WORKFLOW_ACTION_REPLY_INVALID_CODE)
+    assertPromptDispositionHandled(promptResult, sessionId, replyPath)
+    return parseIntoActionReply(readActionReplyRaw(sessionId, replyPath, requestId))
   }
 }

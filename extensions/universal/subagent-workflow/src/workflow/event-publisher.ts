@@ -23,7 +23,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 import {
-  LOG_REPORT_ACK,
   SUBAGENT_LOG_MARKER,
   callMarkerRpc,
   isLogReportAck,
@@ -81,61 +80,82 @@ export function publishWorkflowNextEvent(input: RunEventPublisherInput): void {
   void flush();
 }
 
+/** 按 runId 分组（单帧覆盖一个 fileKey——协议约束）；同 run 事件保持提交序。 */
+function groupEventsByRun(batch: RunEventPublisherInput[]): Array<[string, RunEventPublisherInput[]]> {
+  const byRun = new Map<string, RunEventPublisherInput[]>();
+  for (const item of batch) {
+    const group = byRun.get(item.runId);
+    if (group === undefined) byRun.set(item.runId, [item]);
+    else group.push(item);
+  }
+  return [...byRun.entries()];
+}
+
+type GroupSendOutcome = "ack" | "failed" | "aborted";
+
+/** 发送一个 run 的事件组（marker rpc + ack 判定 + 世代守卫）。 */
+async function sendEventGroup(
+  ctx: ExtensionContext,
+  myEpoch: number,
+  runId: string,
+  items: RunEventPublisherInput[],
+  first: RunEventPublisherInput,
+): Promise<GroupSendOutcome> {
+  const payload = JSON.stringify({
+    domain: WORKFLOW_NEXT_EVENT_DOMAIN,
+    fileKey: runId,
+    events: items.map((item) => item.event),
+    sessionId: first.mainSessionId,
+    emittedAt: Date.now(),
+  });
+  const guiCtx = {
+    mode: ctx.mode,
+    hasUI: ctx.hasUI,
+    ui: { select: ctx.ui.select.bind(ctx.ui) },
+  };
+  const result = await callMarkerRpc(guiCtx, SUBAGENT_LOG_MARKER, payload, {
+    timeout: SELECT_TIMEOUT_MS,
+    log: (msg, detail) => logFailure(detail === undefined ? msg : `${msg} ${JSON.stringify(detail)}`),
+  });
+  if (myEpoch !== epoch || activeCtx !== ctx) return "aborted"; // 在途期间已 detach/换 ctx：迟到结果绝不写回 pending
+  if (result.ok && isLogReportAck(result.value)) return "ack";
+  logFailure(result.ok ? "no ack (non-ack response)" : `no ack (${result.reason})`);
+  return "failed";
+}
+
+/**
+ * 消费一轮缓冲（一个批次）：成功 ACK 才确认送达；未 ACK 组记入本轮失败清单后继续发后续
+ * 健康组（不互相饿死）；有失败组则按原序放回缓冲头部并结束本轮（防紧循环重试风暴）。
+ * 返回 "stop" = 本轮终止（aborted 或已回填失败组）。
+ */
+async function flushPendingBatch(myEpoch: number): Promise<"continue" | "stop"> {
+  const batch = pending.splice(0, pending.length);
+  const failedItems: RunEventPublisherInput[] = [];
+  for (const [runId, items] of groupEventsByRun(batch)) {
+    const ctx: ExtensionContext | null = activeCtx;
+    if (ctx === null || myEpoch !== epoch) return "stop"; // detach / 换会话后旧世代立即停（缓冲已归新世代）
+    const first = items[0];
+    if (first === undefined) continue;
+    const outcome = await sendEventGroup(ctx, myEpoch, runId, items, first);
+    if (outcome === "aborted") return "stop";
+    if (outcome === "failed") failedItems.push(...items);
+  }
+  if (failedItems.length > 0) {
+    // 失败组按原序放回缓冲头部（保持同 run 相对顺序）并结束本轮——不在本循环原地
+    // 重试（防紧循环重试风暴），交下一事件发布 / attach 边沿再触发 flush。
+    pending.unshift(...failedItems);
+    return "stop";
+  }
+  return "continue";
+}
+
 async function flush(): Promise<void> {
   const myEpoch = epoch;
   if (flushEpoch === myEpoch) return;
   flushEpoch = myEpoch;
   try {
     while (activeCtx !== null && myEpoch === epoch && pending.length > 0) {
-      const batch = pending.splice(0, pending.length);
-      // 按 runId 分组（单帧覆盖一个 fileKey——协议约束）；同 run 事件保持提交序。
-      const byRun = new Map<string, RunEventPublisherInput[]>();
-      for (const item of batch) {
-        const group = byRun.get(item.runId);
-        if (group === undefined) byRun.set(item.runId, [item]);
-        else group.push(item);
-      }
-      const groups = [...byRun.entries()];
-      const failedItems: RunEventPublisherInput[] = [];
-      for (let i = 0; i < groups.length; i += 1) {
-        const entry = groups[i];
-        if (entry === undefined) continue;
-        const [runId, items] = entry;
-        const ctx: ExtensionContext | null = activeCtx;
-        if (ctx === null || myEpoch !== epoch) return; // detach / 换会话后旧世代立即停（缓冲已归新世代）
-        const first = items[0];
-        if (first === undefined) continue;
-        const payload = JSON.stringify({
-          domain: WORKFLOW_NEXT_EVENT_DOMAIN,
-          fileKey: runId,
-          events: items.map((item) => item.event),
-          sessionId: first.mainSessionId,
-          emittedAt: Date.now(),
-        });
-        const guiCtx = {
-          mode: ctx.mode,
-          hasUI: ctx.hasUI,
-          ui: { select: ctx.ui.select.bind(ctx.ui) },
-        };
-        const result = await callMarkerRpc(guiCtx, SUBAGENT_LOG_MARKER, payload, {
-          timeout: SELECT_TIMEOUT_MS,
-          log: (msg, detail) => logFailure(detail === undefined ? msg : `${msg} ${JSON.stringify(detail)}`),
-        });
-        if (myEpoch !== epoch || activeCtx !== ctx) return; // 在途期间已 detach/换 ctx：迟到结果绝不写回 pending
-        if (!(result.ok && isLogReportAck(result.value))) {
-          logFailure(result.ok ? "no ack (non-ack response)" : `no ack (${result.reason})`);
-          // 仅成功 ACK 才确认送达；未 ACK 组记入本轮失败清单后继续发后续健康组（不互相饿死）。
-          failedItems.push(...items);
-          continue;
-        }
-        if (result.value === LOG_REPORT_ACK) continue;
-      }
-      if (failedItems.length > 0) {
-        // 失败组按原序放回缓冲头部（保持同 run 相对顺序）并结束本轮——不在本循环原地
-        // 重试（防紧循环重试风暴），交下一事件发布 / attach 边沿再触发 flush。
-        pending.unshift(...failedItems);
-        return;
-      }
+      if ((await flushPendingBatch(myEpoch)) === "stop") return;
     }
   } finally {
     if (flushEpoch === myEpoch) flushEpoch = null;
