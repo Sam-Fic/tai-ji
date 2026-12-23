@@ -100,9 +100,13 @@ export class RunDriver {
     await settleFailedWithError(this.repo, this.ports, this.actor, error);
   }
 
-  /** 关闭 actor 并清理资源（幂等；pendingReason 缺省 = 不注销 pending）。 */
+  /** 关闭 actor 并清理资源（无终局投递的中断路径专用；pendingReason 提供时注销 pending）。 */
   async closeAndCleanup(pendingReason?: string): Promise<void> {
-    await closeAndCleanupActor(this.repo, this.ports, this.actor, pendingReason);
+    try {
+      await closeAndCleanupActor(this.repo, this.actor);
+    } finally {
+      if (pendingReason !== undefined) this.ports.unregisterPending(this.actor.runId, pendingReason);
+    }
   }
 
   // ── worker 帧处理 ────────────────────────────────────────────────────────

@@ -32,6 +32,7 @@ import type { ExecutionOwner, ModelSelection, WorkflowRunSpec } from "../domain/
 import {
   appendRunLogEvent,
   readRunLogEvents,
+  readRunLogEventsWithBytes,
   repairRunLogTail,
   RunLogStoreError,
   RunLogWriter,
@@ -162,7 +163,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run-log store（真文件�
   });
 
   describe("readRunLogEvents（只读严格读）", () => {
-    it("读回完整事件流（7 类事件判等）", () => {
+    it("读回完整事件流（事件类型判等）", () => {
       const events = createdEvents();
       writeEvents(events);
       expect(readRunLogEvents(logPath)).toEqual(events);
@@ -248,6 +249,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run-log store（真文件�
       ["run.interrupted reason 非法", { seq: 1, ts: 1, type: "run.interrupted", reason: "bogus" }],
       ["run.settled outcome 非终态", { seq: 1, ts: 1, type: "run.settled", outcome: "running" }],
       ["step.settled spill 形状非法", { seq: 1, ts: 1, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", spill: { ref: 1 } }],
+      ["step.bound 缺 subagentId", { seq: 1, ts: 1, type: "step.bound", stepIndex: 0, attempt: 1 }],
+      ["step.bound attempt 非正整数", { seq: 1, ts: 1, type: "step.bound", stepIndex: 0, attempt: 0, subagentId: "sa" }],
     ])("invalid_envelope：%s", (_label, payload) => {
       mkdirSync(dirname(logPath), { recursive: true });
       writeFileSync(logPath, `${JSON.stringify(payload)}\n`, "utf8");
@@ -255,6 +258,28 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run-log store（真文件�
       expect(err.kind).toBe("invalid_envelope");
       expect(err.message).toContain("line 1");
       expect(err.message).toContain(logPath);
+    });
+
+    it("step.bound 信封合法读写判等（run.created + step.started + step.bound）", () => {
+      const startedEvent: WorkflowRunEvent = {
+        seq: 2,
+        ts: 1002,
+        type: "step.started",
+        stepIndex: 0,
+        kind: "agent",
+        attempt: 1,
+        name: "s0",
+        inputHash: "h0",
+        model: MODEL,
+      };
+      const events: WorkflowRunEvent[] = [
+        createdEvents()[0] as WorkflowRunEvent,
+        startedEvent,
+        { seq: 3, ts: 1003, type: "step.bound", stepIndex: 0, attempt: 1, subagentId: "sa-bound-0" },
+      ];
+      writeEvents(events);
+      expect(readRunLogEvents(logPath)).toEqual(events);
+      expect(readRunLogEventsWithBytes(logPath).events).toEqual(events);
     });
 
     it("非对象行（数组/字符串）→ invalid_envelope", () => {

@@ -42,6 +42,7 @@ import { classifyOwnerLiveness, currentExecutionOwner, type OwnerProbes } from "
 import type { WorkflowPorts } from "./ports.ts";
 import { RunActor } from "./run-actor.ts";
 import { RunDriver } from "./run-driver.ts";
+import { closeAndCleanupActor } from "./run-settlement.ts";
 import { deliverRunSettlement } from "./settlement-delivery.ts";
 import {
   evaluateResumabilityFacts,
@@ -248,12 +249,15 @@ export class WorkflowEngine {
         holder.cleanup = actorBefore;
       }
     });
-    if (holder.cleanup !== undefined) {
-      await this.driverFor(holder.cleanup).closeAndCleanup("cancelled");
-    } else {
+    // 先投递 cancelled 终局通知再注销 pending（同 finalizeTerminal 顺序契约）；有/无 actor 两分支同序。
+    try {
+      if (holder.cleanup !== undefined) {
+        await closeAndCleanupActor(this.repo, holder.cleanup);
+      }
+      deliverRunSettlement(this.ports, result.run, "cancelled");
+    } finally {
       this.ports.unregisterPending(runId, "cancelled");
     }
-    deliverRunSettlement(this.ports, result.run, "cancelled");
     return this.buildView(mainSessionId, result.run, result.events);
   }
 
@@ -365,17 +369,27 @@ export class WorkflowEngine {
       if (!(registered instanceof RunActor)) continue;
       const actor = registered;
       if (actor.run.status !== "running") continue;
-      const holder: { done: boolean } = { done: false };
-      await this.repo.mutateActor(actor, (ctx) => {
-        if (actor.closed || ctx.currentRun().status !== "running") return;
-        ctx.stage({ type: "run.interrupted", reason });
-        ctx.commit();
-        holder.done = true;
-        actor.close();
-      });
-      if (!holder.done) continue;
-      await this.driverFor(actor).closeAndCleanup("interrupted");
-      interrupted.push(actor.runId);
+      try {
+        const holder: { done: boolean } = { done: false };
+        await this.repo.mutateActor(actor, (ctx) => {
+          if (actor.closed || ctx.currentRun().status !== "running") return;
+          ctx.stage({ type: "run.interrupted", reason });
+          ctx.commit();
+          holder.done = true;
+          actor.close();
+        });
+        if (!holder.done) continue;
+        await this.driverFor(actor).closeAndCleanup("interrupted");
+        interrupted.push(actor.runId);
+      } catch (err) {
+        // 单 actor 落盘/清理失败不拖垮整批 shutdown/tree 中断——留痕后继续处理其余 actor。
+        this.ports.log?.("error", "workflow interrupt running run failed", {
+          mainSessionId,
+          runId: actor.runId,
+          reason,
+          error: describeError(err),
+        });
+      }
     }
     return interrupted;
   }

@@ -48,7 +48,7 @@ import type {
 // ./quota-call-refresh，本文件仅登记 type→payload 映射
 import type { QuotaCallRefreshConfig } from './quota-call-refresh'
 import type { Subagent } from './subagent'
-// workflow 域重做（next）DTO（B1 契约骨架；B5/G5-3 协议面消费）：run 派生视图 / 7 类事件 wire 形状 /
+// workflow 域重做（next）DTO（B1 契约骨架；B5/G5-3 协议面消费）：run 派生视图 / 8 类事件 wire 形状 /
 // 操作错误 wire 形状。
 import type { ModelSelection, WorkflowEvent, WorkflowRunAction, WorkflowRunView } from './workflow-next'
 import type { PiLaunchPreset, PresetUsageEntry, ThinkingLevel } from './pi-preset'
@@ -3677,12 +3677,13 @@ export interface ServerMessageMapBase {
   'session.workflowActionDone': { sessionId: string; action: WorkflowActionVerb; runId: string }
   // workflow 域重做（next）run 列表拉取的同名 reply：恒成功（空会话 = 空列表）。
   'session.workflowNextList': WorkflowNextListReply
-  // workflowNext:event：next 域 run 事件增量推送帧（session 级 push 型，bus.publish 定向
+  // workflowNext:event：next 域 run 事件失效提示帧（session 级 push 型，bus.publish 定向
   // 通道；TOPIC_TABLE 登记 stream）。外层 bus seq 是 per-session 全局流序号（供 WS 断连
-  // ring 重放），payload.seq = 事件信封 seq（per-run 从 1 严格 +1）。现行 renderer 把帧
-  // 作失效提示按 sessionId 重拉 session.workflowNextList（runtime 投影 listViews 每次做
-  // 磁盘 size 水位冷读兜底收敛），不消费 payload.seq 水位。event 为 7 类事件 wire 形状（无格式版本 v）。
-  'workflowNext:event': { sessionId: string; runId: string; seq: number; event: WorkflowEvent }
+  // ring 重放），payload.seq = 事件信封 seq（per-run 从 1 严格 +1）。现行 renderer 只读
+  // sessionId/runId 把帧作失效提示按 sessionId 重拉 session.workflowNextList（runtime 投影
+  // listViews 每次做磁盘 size 水位冷读兜底收敛），不消费 payload.seq 水位。runtime 发布
+  // 不携带完整 event 以省 streamRing 字节预算；event 可选保留兼容手造带 event 的旧 fixture。
+  'workflowNext:event': { sessionId: string; runId: string; seq: number; event?: WorkflowEvent }
   // session.subagentActionDone：subagent 操作完成确认（session.subagentAction RPC reply）。
   // 字段按 action 回显目标标识：cancel/message 回 subagentId，start 回 slug（text/task 不回显——
   // ack 型 payload，回显长文本无消费方）。

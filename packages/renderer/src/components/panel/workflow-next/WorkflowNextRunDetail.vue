@@ -48,7 +48,7 @@
           <span>{{ t('panel.workflowNext.ownerAliveLabel') }}</span>
           <span :class="ownerAliveClass">{{ t(`panel.workflowNext.ownerAlive.${view.ownerAlive}`) }}</span>
         </span>
-        <span v-if="view.interruptedReason !== undefined" class="flex items-center gap-2" data-testid="wf-next-interrupted-reason">
+        <span v-if="view.status === 'interrupted' && view.interruptedReason !== undefined" class="flex items-center gap-2" data-testid="wf-next-interrupted-reason">
           <span>{{ t('panel.workflowNext.interruptedReasonLabel') }}</span>
           <span>{{ t(`panel.workflowNext.reason.${view.interruptedReason}`) }}</span>
         </span>
@@ -90,6 +90,13 @@
           >
             {{ stepErrorText(step) }}
           </p>
+          <p
+            v-if="stepSpillText(step) !== null"
+            class="break-words font-mono text-neutral-mid"
+            :data-testid="`wf-next-step-spill-${step.stepIndex}`"
+          >
+            {{ stepSpillText(step) }}
+          </p>
         </div>
         <EmptyState
           v-if="view.steps.length === 0"
@@ -115,6 +122,19 @@
       </div>
     </template>
     <EmptyState
+      v-else-if="loadError !== null"
+      :icon="AlertCircle"
+      :title="t('panel.workflowNext.listError')"
+      :description="loadError"
+      variant="page"
+      kind="error"
+      test-id="wf-next-detail-load-error"
+    >
+      <Button variant="secondary" size="sm" data-testid="wf-next-detail-retry" @click="retryLoad">
+        {{ t('panel.workflowNext.retry') }}
+      </Button>
+    </EmptyState>
+    <EmptyState
       v-else
       :icon="Loader2"
       :title="t('common.loading')"
@@ -129,7 +149,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowLeft, ListChecks, Loader2 } from '@lucide/vue'
+import { AlertCircle, ArrowLeft, ListChecks, Loader2 } from '@lucide/vue'
 import type { ModelSelection, RunStatus, StepStatus, WorkflowStepView } from '@taiji/shared/workflow-next'
 import { Button } from '@/components/ui/button'
 import { EmptyState, StatusDot, StatusPill } from '@taiji/ui'
@@ -150,6 +170,11 @@ const { t } = useI18n()
 const store = useWorkflowNextStore()
 
 const view = computed(() => store.runViewOf(props.sessionId, props.runId).value)
+const loadError = computed(() => store.loadErrorOf(props.sessionId).value)
+
+function retryLoad(): void {
+  void store.refresh(props.sessionId)
+}
 
 const ownerAliveClass = computed(() =>
   view.value?.ownerAlive === 'unknown' ? 'text-warn' : 'text-neutral-fg',
@@ -169,10 +194,6 @@ function stepErrorText(step: WorkflowStepView): string | null {
   return null
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null
-}
-
 const JSON_INDENT_SPACES = 2
 
 function formatResultValue(value: unknown): string {
@@ -181,12 +202,15 @@ function formatResultValue(value: unknown): string {
   return serialized ?? String(value)
 }
 
-/** run result：{ ok:true, value } / { ok:false, error } 信封解包，字符串直显、其余对象 pretty JSON。 */
+/** step 失败且结果外置 spill（无内联 step.result）→ 展示 spill 文件绝对路径提示行。 */
+function stepSpillText(step: WorkflowStepView): string | null {
+  const current = view.value
+  if (!current || step.status !== 'failed' || step.result || !step.spill) return null
+  return t('panel.workflowNext.resultSpillNote', { ref: `${current.artifactsDir}/${step.spill.ref}` })
+}
+
+/** run result 是脚本原始返回值（非 StepOutcomeEnvelope）：字符串直显、其余 pretty JSON 原样保留全部字段。 */
 function formatRunResult(result: unknown): string {
-  if (isRecord(result) && typeof result['ok'] === 'boolean') {
-    if (result['ok'] && 'value' in result) return formatResultValue(result['value'])
-    if (!result['ok'] && 'error' in result) return formatResultValue(result['error'])
-  }
   return formatResultValue(result)
 }
 

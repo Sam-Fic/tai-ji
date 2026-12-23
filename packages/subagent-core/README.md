@@ -5,7 +5,7 @@
 - **双形态包（D4）**：workspace 消费 TS 源（exports 的 `import` 条件指向 `src/`），npm 消费 tsup 产物（dist ESM + CJS，`publishConfig` 在 publish 时整体替换 `exports`）。CJS 产物对 `@zhushanwen/extension-protocol` 设 tsup noExternal bundle 边界（生效边界，非防御性占位）——其 npm dist 仅 ESM，而 CJS 宿主（zsw，node>=20）的 require 链不能承载外部 ESM 依赖（设计 D4，见本仓 `docs/architecture/subagent-core-package-extraction.md` §3.3；pending 复活登记接线起 entry 闭包已实际引用 protocol 运行时常量，dist 实测常量在 bundle 内、零外部 require）。其余依赖（ajv / yaml / acorn）保持外部依赖形态，均为常规 CJS 可 require 的双格式包。
 - **依赖闭包（D3）**：`@zhushanwen/extension-protocol` + `@zhushanwen/state-machine` + `@zhushanwen/subagent-engine-sdk` + `ajv` + `yaml` + `acorn`；跨进程文件锁零依赖（`src/shared/file-lock.ts` 目录锁协议，proper-lockfile 依赖已移除）。宿主服务（日志 / 数据根 / 发现根 / 通知）经 `HostServices` 端口注入，core 闭包不含 pi SDK。
 - **workflows 资产（D1）**：内置 workflow 脚本（`review-fix-loop.js`，自包含单文件）不参与编译，包内 `workflows/` 目录 src=dist 同字节直发，经 `./workflows/*` 子入口按原文件访问。
-- **workflow 编排面**：现行 workflow 域（7 类 run log 事件、五态状态机、RunLogWriter / RunRepository / WorkflowEngine / WorkflowService）经 `./workflow` 语义子入口承载（见下表），主入口 barrel 不承载 run 编排。
+- **workflow 编排面**：现行 workflow 域（8 类 run log 事件、五态状态机、RunLogWriter / RunRepository / WorkflowEngine / WorkflowService）经 `./workflow` 语义子入口承载（见下表），主入口 barrel 不承载 run 编排。
 - **公共 API 面即 semver 契约（D5）**：breaking 走 major；导出范围收窄不放宽，新增导出走 minor。**0.x 例外**：`<1.0.0` 阶段按 npm 0.x 惯例 minor 可携带 breaking（caret 消费者被锁定在 `0.x` 精确版本，破坏面可控；已声明的行为变更如 `normalizeRef` 拒绝 `..` 段即以此承载）；1.0 起 breaking 严格走 major。
 
 ## 公共 API
@@ -51,7 +51,7 @@
 |--------|------|
 | `@zhushanwen/subagent-core/engine/paths` | 引擎数据目录路径推导（engines 根 / 池目录 / 运行日志 路径） |
 | `@zhushanwen/subagent-core/engine/engine-discovery-scan` | 引擎发现扫描（runtime 冷启动回退链深路径消费：`session-records.ts`） |
-| `@zhushanwen/subagent-core/workflow` | workflow 域出口：领域契约与纯函数（7 类事件 / 五态状态机 / ops 与可续判定派生）、run log 存储与 spill、`RunRepository` / `WorkflowEngine` / `WorkflowService`、effect 注册表、沙箱静态检查 `checkScriptStatic`、owner 活性与 run 锁。workflow 域唯一消费面，不入主 barrel（closure 检查把关） |
+| `@zhushanwen/subagent-core/workflow` | workflow 域出口：领域契约与纯函数（8 类事件 / 五态状态机 / ops 与可续判定派生）、run log 存储与 spill、`RunRepository` / `WorkflowEngine` / `WorkflowService`、effect 注册表、沙箱静态检查 `checkScriptStatic`、owner 活性与 run 锁。workflow 域唯一消费面，不入主 barrel（closure 检查把关） |
 
 ### 资产子入口
 

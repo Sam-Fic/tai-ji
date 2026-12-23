@@ -69,6 +69,7 @@ import {
 import { resumeAnchorOf } from "../assembly/conversation-continuation.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
 import { updateFromEvent } from "../persistence/subagent-execution.ts";
+import { RunRepository } from "../../workflow/persistence/run-repository.ts";
 import { assertTaskShapeSupported } from "../engine/common/capability-gate.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import { identityEnvelopeOf } from "../engine/port.ts";
@@ -170,6 +171,8 @@ export interface WorkflowDispatchDeps {
    * 磁盘 stale-running 交派发链冷查的异进程探针裁决，本查询不越权猜测。
    */
   readonly peekMemberMemory: (subagentId: string) => SubagentState | undefined;
+  /** 在途终态收尾（doFinalizeRecord 尚未跑完）事实查询：可选以兼容直构窄 deps 的测试。 */
+  readonly hasInFlightFinalize?: (subagentId: string) => boolean;
   /** NotifyHost（子代理级 pending:register 注销侧）。 */
   readonly getNotifyHost: () => NotifyHost;
   /** UI streaming sink（内构 background stream 的 widget 通道；SessionBaselines 现读）。 */
@@ -191,6 +194,8 @@ export interface WorkflowDispatchDeps {
   readonly settleOneShotTurn: (record: SubagentState, result: SubagentResult, aborted: boolean) => Promise<void>;
   /** [R3 SubagentLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
   readonly finalizeFailed: (record: SubagentState, err: unknown) => Promise<SubagentResult>;
+  /** [SubagentLifecycle] run 关闭/非 running 阻止本次派发时的 abort 收尾（复用 S1 cancelled 语义）。 */
+  readonly finalizeAborted: (record: SubagentState) => Promise<SubagentResult>;
   /** [RunOrchestration 协作回调] 回合资源回收（finally 语义，幂等）。 */
   readonly releaseTurnResources: (
     record: SubagentState,
@@ -320,6 +325,7 @@ export class WorkflowDispatch {
         signal,
         onEvent,
         stream,
+        stepIndex,
       );
       if (revivedResult !== undefined) return revivedResult;
     }
@@ -340,6 +346,12 @@ export class WorkflowDispatch {
       await registerMemberRecord(parentRunId, memberName, record.id, this.memberReusePoolIo);
     }
 
+    // 拿到 subagentId 后、引擎 run 前固化 step.bound（frontier 恢复折叠事实源）；run 已关闭/非 running 时停止本次派发。
+    const bound = await RunRepository.writeStepBound(parentRunId, stepIndex, record.id);
+    if (!bound) {
+      return mapToWorkflowAgentResult(await this.deps.finalizeAborted(record), record.id);
+    }
+
     const effectiveSignal = signal ?? record.controller?.signal;
     return this.runWorkflowEngineTask(record, opts, identity, route.engine, effectiveSignal, onEvent, stream);
   }
@@ -349,7 +361,8 @@ export class WorkflowDispatch {
    * 过滤——同名跨步续写复用同一绑定），再以**内存存活态**判「仍在收敛」：存活谓词
    * 为域占用判据 `status === "running" && stopReason === undefined`（带停因的 running
    * 是回合落定展示态而非在途；与 resume 链 inFlight 判据同源，但不调用会翻边改写
-   * 记录的 resumeClosed，保持纯查询零副作用）。本进程持有的在途子代理恒在内存
+   * 记录的 resumeClosed，保持纯查询零副作用）。在途 finalize（已置 idle 但终态收尾未跑完）
+   * 同样判未释放，防止 finalize IO 窗内 resume 撞上旧 finalize 覆写。本进程持有的在途子代理恒在内存
    *（archive 才移出），磁盘 stale-running（崩溃/异进程残留）交派发链冷查的异进程
    * 探针裁决，本查询不越权猜测（判了就会把可重生的断点永久锁死）。返回仍在收敛的
    * 名字子集；引擎据此 fail-fast 拒 resume（零计时，成员收敛后重发 resume 即可）。
@@ -360,7 +373,9 @@ export class WorkflowDispatch {
       const subagentId = await lookupMemberSubagentId(parentRunId, name, this.memberReusePoolIo);
       if (subagentId === undefined) continue;
       const memory = this.deps.peekMemberMemory(subagentId);
-      if (memory !== undefined && memory.status === "running" && memory.stopReason === undefined) running.push(name);
+      const inFinalize = this.deps.hasInFlightFinalize?.(subagentId) === true;
+      if (inFinalize || (memory !== undefined && memory.status === "running" && memory.stopReason === undefined))
+        running.push(name);
     }
     return running;
   }
@@ -382,11 +397,17 @@ export class WorkflowDispatch {
     signal: AbortSignal | undefined,
     onEvent?: (event: AgentEvent) => void,
     stream?: AgentStreamSink,
+    stepIndex?: number,
   ): Promise<WorkflowAgentResult | undefined> {
     const memberSubagentId = await lookupMemberSubagentId(parentRunId, memberName, this.memberReusePoolIo);
     if (memberSubagentId === undefined) return undefined;
     const resumed = this.deps.resumeMemberRecord(memberSubagentId);
     if (resumed.kind === "resumed") {
+      // 复用路径同样先把成员绑定写进当前 attempt 的 step.bound 再调引擎 run（在 resume register 前裁决可否跑）。
+      const bound = await RunRepository.writeStepBound(parentRunId, stepIndex, resumed.record.id);
+      if (!bound) {
+        return mapToWorkflowAgentResult(await this.deps.finalizeAborted(resumed.record), resumed.record.id);
+      }
       // [subagent-model-switch §6.6 复活重新盖章] 重派视作新一回合启动：复活命中
       // 后、引擎调用前，以最新解析产物（identity——派发侧覆写已把覆盖写进
       // 解析输入，含第 0 层短路语义）重新盖章 model / thinkingLevel。不变量 1

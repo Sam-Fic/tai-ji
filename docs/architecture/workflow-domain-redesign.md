@@ -9,7 +9,7 @@
 
 | # | 决策 |
 |---|------|
-| D1 | **唯一持久事实 = append-only run log**（单 run 一份 JSONL，7 类事件，`seq` 从 1 严格 +1）。不设快照文件，不做双写 |
+| D1 | **唯一持久事实 = append-only run log**（单 run 一份 JSONL，8 类事件，`seq` 从 1 严格 +1）。不设快照文件，不做双写 |
 | D2 | **运行期 = 内存状态实体** `WorkflowRun`，操作直接改字段，变更前先追加事件；**只有从磁盘 resume / 冷读时**才按事件流重放一次重建实体（不把「折叠 / reduce」作为领域概念） |
 | D3 | **单一状态字段 `status` 五值**：`running / interrupted / completed / failed / cancelled`。不拆 lifecycle + outcome；删 `partially_succeeded` 启发式 |
 | D4 | **只 `running` 有 owner**（`{ pid, pidStartTimeSec }`）；interrupted / 终态无 owner。所有变更走唯一写事务 `mutateRun` |
@@ -98,12 +98,13 @@
 - 不设 obs 独立流/文件/读面/DTO/留存。
 - 随会话树归档/删除（归档不搬移该域、run 仍可按状态操作；删除前须确认无 live writer，见 §6.2）；不设独立 delete op 与按龄留存扫描。
 
-### 3.2 7 类领域事件
+### 3.2 8 类领域事件
 
 | type | 载荷字段 | 状态变化 |
 |---|---|---|
 | `run.created` | `runId, mainSessionId, owner, spec{scriptSource, args, workspace, initialModel?}` | 初始化实体：`status=running`；owner；steps 空 |
 | `step.started` | `stepIndex, kind(agent\|effect), attempt, name, phase?, inputHash, model`（必填） | attempt=1 新建 step（stepIndex===步数）；attempt>1 必须是 frontier 且 inputHash 相同；`status=running` |
+| `step.bound` | `stepIndex, attempt, subagentId` | 成员子代理派发/复用取得 id 后、`engine.run` 前写入；匹配 `(stepIndex, attempt)` 且步 running 时写入 `subagentId`（供跨进程 `foldMemberBindings` 重建未落定步绑定），迟到/非当前 attempt 幂等忽略 |
 | `step.settled` | `stepIndex, attempt, outcome(done\|failed), result?, spill?, subagentId?, usage?(raw)` | 匹配 `(stepIndex, attempt)` 且该步 running；写入结果 / 原始 token 计数；失败信息在 `result.error` |
 | `model.overridden` | `model: ModelSelection` | 整替 `modelOverride`（running / interrupted 均可）；只影响之后写入的 `step.started` |
 | `run.interrupted` | `reason: InterruptReason`（`user_stop \| shutdown \| tree \| owner_process_exited`） | `status=interrupted`；清 owner；所有 running 步骤 → `status=interrupted`（frontier） |
@@ -114,7 +115,7 @@
 
 ```
 init --run.created--> running
-running --step.started / step.settled / model.overridden--> running        （自环）
+running --step.started / step.bound / step.settled / model.overridden--> running （自环）
 running --run.interrupted--> interrupted                                    （stop / shutdown / tree / 崩溃收编）
 running --run.settled[completed|failed]--> completed | failed
 running --run.settled[cancelled]--> cancelled                               （discard while running）
@@ -236,9 +237,11 @@ completed / failed / cancelled --任意事件--> 表外拒绝（already_terminal
 | `owner.{pid, pidStartTimeSec}` | `run.created` / `run.resumed`（interrupted / 终态清空） |
 | `modelOverride.{provider, modelId, thinkingLevel?}` | `model.overridden` |
 | `interruptedReason` | `run.interrupted`（稳定 token，只写不删） |
-| `steps[]` 基础字段 | `step.started` / `step.settled`：`stepIndex, kind, attempt, name, phase?, inputHash, status, startedAt, settledAt?, model(必填), subagentId?, result?, spill?, usage?(raw)` |
+| `steps[]` 基础字段 | `step.started` / `step.bound` / `step.settled`：`stepIndex, kind, attempt, name, phase?, inputHash, status, startedAt, settledAt?, model(必填), subagentId?, result?, spill?, usage?(raw)` |
 | `result? / resultSpill? / error?` | `run.settled` |
 | `seq / lastEventTs` | 事件信封簿记（严格 +1 校验锚） |
+
+对外视图 `WorkflowRunView`（`deriveRunView` 输出）额外包含路径字段 `artifactsDir`（会话 spill 目录绝对路径）与 `runLogPath`（run log 文件绝对路径）；`spec` 对外只暴露 `Omit<WorkflowRunSpec, "scriptSource">`（`args` / `workspace` / `initialModel?`），不对外下发脚本源码正文（内部实体 `run.spec.scriptSource` 与首帧冻结存储不变，仍用于 `workflowName` 解析与 resume 冻结重放）。
 
 ### 8.2 派生字段（不落盘）
 

@@ -33,7 +33,7 @@ function assemble(store: InMemoryRunLogStore): Harness {
   setWorkflowNextServices({
     projection: harness.projection,
     queries: new WorkflowNextQueries({ projection: harness.projection }),
-    control: new WorkflowNextControl({ getClient: () => ({ prompt: () => Promise.resolve('ok') }) }),
+    control: new WorkflowNextControl({ getClient: () => ({ getCommands: async () => [{ name: 'workflows' }], prompt: () => Promise.resolve('ok') }) }),
     publish: (_sessionId: string, message: ServerMessage) => harness.published.push(message),
   })
   return harness
@@ -103,16 +103,21 @@ describe('domain 所有权判定与 ACK 语义', () => {
 })
 
 describe('逐事件消费与增量帧发布', () => {
-  it('每事件：投影 applyEvent + bus 帧 { sessionId, runId, seq, event }（type=workflowNext:event）', () => {
+  it('每事件：投影 applyEvent + 轻量 bus 帧 { sessionId, runId, seq }（type=workflowNext:event，不带完整 event 体）', () => {
     const store = new InMemoryRunLogStore()
     store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
     const harness = assemble(store)
-    const events = standardLog(RUN_ID_A, SESSION)
+    const events = standardLog(RUN_ID_A, SESSION).map((e) =>
+      e.type === 'run.created' ? { ...e, spec: { ...e.spec, scriptSource: 'x'.repeat(200_000) } } : e,
+    )
     expect(routeWorkflowNextReport(SESSION, report(WORKFLOW_NEXT_LOG_DOMAIN, RUN_ID_A, events))).toBe(true)
 
     expect(harness.published.map((m) => m.type)).toEqual(events.map(() => 'workflowNext:event'))
-    const first = harness.published[0]!
-    expect(first.payload).toMatchObject({ sessionId: SESSION, runId: RUN_ID_A, seq: events[0]!.seq })
+    for (const [i, published] of harness.published.entries()) {
+      expect(published.payload).toEqual({ sessionId: SESSION, runId: RUN_ID_A, seq: events[i]!.seq })
+      expect('event' in published.payload).toBe(false)
+    }
+    expect(JSON.stringify(harness.published).length).toBeLessThan(10_000)
     expect(harness.applied[0]).toEqual({ sessionId: SESSION, runId: RUN_ID_A, seq: events[0]!.seq })
   })
 

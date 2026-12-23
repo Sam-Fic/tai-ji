@@ -1,5 +1,5 @@
 /**
- * workflow-next 投影/查询测试共用替身（内存 run log 存储 + 7 类事件构造器）。
+ * workflow-next 投影/查询测试共用替身（内存 run log 存储 + 8 类事件构造器）。
  *
  * 测试纪律（docs/TEST-STRATEGY.md 两档判据）：零真文件系统 / 零定时器 / 零 pi 进程——
  * 投影的 IO 缝（WorkflowNextProjectionIo）注入内存实现，事件应用语义由 barrel 纯函数
@@ -94,21 +94,30 @@ export class InMemoryRunLogStore implements WorkflowNextProjectionIo {
     runs.set(runId, [...events])
   }
 
+  /** 模拟磁盘删除单个 .jsonl 文件（内存缓存未清、文件已不在场的幽灵项测试用）。 */
+  deleteRun(sessionId: string, runId: string): void {
+    this.logs.get(sessionId)?.delete(runId)
+  }
+
   listRunIds(sessionId: string): string[] {
     return [...(this.logs.get(sessionId)?.keys() ?? [])]
   }
 
-  /** 模拟磁盘文件字节数（JSONL 序列化长度——追加事件必改变 size 水位）。 */
+  private logLines(events: readonly WorkflowRunEvent[]): string {
+    return events.map((e) => `${JSON.stringify(e)}\n`).join('')
+  }
+
+  /** 模拟磁盘文件字节数（每行 JSON + 换行符——与 readEvents consumedBytes 同口径）。 */
   statSize(sessionId: string, runId: string): number | undefined {
     const events = this.logs.get(sessionId)?.get(runId)
     if (events === undefined) return undefined
-    return Buffer.byteLength(events.map((e) => JSON.stringify(e)).join('\n'), 'utf8')
+    return Buffer.byteLength(this.logLines(events), 'utf8')
   }
 
-  readEvents(sessionId: string, runId: string): readonly WorkflowRunEvent[] {
+  readEvents(sessionId: string, runId: string): { events: readonly WorkflowRunEvent[]; consumedBytes: number } {
     this.readCalls += 1
     const events = this.logs.get(sessionId)?.get(runId)
     if (events === undefined) throw new RunLogStoreError('missing', `no run log for ${runId}`)
-    return [...events]
+    return { events: [...events], consumedBytes: Buffer.byteLength(this.logLines(events), 'utf8') }
   }
 }

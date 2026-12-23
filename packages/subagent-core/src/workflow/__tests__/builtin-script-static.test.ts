@@ -29,4 +29,27 @@ describe("内置 workflow 脚本静态检查", () => {
     expect(meta).not.toBeNull();
     expect(meta?.name).toBe("review-fix-loop");
   });
+
+  it("review-fix-loop.js parameters schema：oneOf 互斥、batchN minLength:1、数字/布尔 description 明示 JSON 严格类型", () => {
+    const source = readFileSync(join(WORKFLOWS_DIR, "review-fix-loop.js"), "utf8");
+    const meta = parseResourceMeta(source, "workflow");
+    expect(meta?.kind).toBe("workflow");
+    if (meta === null || meta.kind !== "workflow" || meta.parameters === undefined) {
+      throw new Error("review-fix-loop 缺少 workflow parameters");
+    }
+    const p = meta.parameters;
+    expect(p.oneOf).toEqual([{ required: ["batch1"] }, { required: ["agents"] }]);
+    expect(p.anyOf).toBeUndefined();
+    const patternProps = p.patternProperties as Record<string, Record<string, unknown>>;
+    expect(patternProps["^batch\\d+$"]?.minLength).toBe(1);
+    const props = p.properties as Record<string, Record<string, unknown>>;
+    for (const key of ["maxRounds", "stuckThreshold", "maxFixAttempts", "convergeNewIssues", "convergeRounds"]) {
+      expect(props[key]?.type).toBe("integer");
+      expect(String(props[key]?.description)).toContain("JSON number");
+    }
+    for (const key of ["autoCommit", "skipCleanAgents", "recheckAfterFix", "fallowScan"]) {
+      expect(props[key]?.type).toBe("boolean");
+      expect(String(props[key]?.description)).toContain("JSON boolean");
+    }
+  });
 });

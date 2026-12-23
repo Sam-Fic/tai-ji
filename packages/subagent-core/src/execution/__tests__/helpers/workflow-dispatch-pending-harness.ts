@@ -84,6 +84,7 @@ export function makeDispatchPendingHarness() {
     outcomeToAgentResult: vi.fn((): SubagentResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
     settleOneShotTurn: vi.fn(async () => {}),
     finalizeFailed: vi.fn(async (): Promise<SubagentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
+    finalizeAborted: vi.fn(async (): Promise<SubagentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, error: "cancelled by user", sessionId: "", toolCalls: [] })),
     releaseTurnResources: vi.fn(),
     resumeMemberRecord: vi.fn((): MemberResumeOutcome => ({ kind: "missing" })),
     getRunMainSessionId: vi.fn(async () => undefined),

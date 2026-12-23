@@ -5,8 +5,8 @@
  * - 列表 pane（WorkflowNextRunList）：四态（loading / error+重试 / empty / 行）与行点击
  *   → core overlay workspace openRunTab（run 锚单一事实源 = workspace L2 run tab）
  * - 详情 pane（WorkflowNextRunDetail）：视图字段渲染 + 返回 → switchL2 回固定列表 tab +
- *   操作条 ops → 按钮集 DOM 断言（interrupted → resume/discard/setModel；running →
- *   stop/discard；terminal → 无操作钮；ownerAlive unknown → 显式标注且无操作钮）
+ *   操作条 ops → 按钮集 DOM 断言（interrupted → resume/discard/setModel；running 本进程 →
+ *   stop/discard/setModel；terminal → 无操作钮；ownerAlive unknown → 显式标注且无操作钮）
  * - 操作交互：resume 派发走 workflowAction 冻结动词 + 成功后重取；失败 inline 留痕；
  *   setModel 选择器（listProviders 惰性拉 + 选中派发 ModelSelection）
  * - per-session 隔离：列表/详情分区互不串（同 pinia 单例）
@@ -34,7 +34,8 @@ import type { WorkflowRunView } from '@taiji/shared/workflow-next'
 import { Select } from '@/components/ui/select'
 import WorkflowNextRunList from '../WorkflowNextRunList.vue'
 import WorkflowNextRunDetail from '../WorkflowNextRunDetail.vue'
-import { makeRunView, OPS_OWNER_UNKNOWN } from './workflow-next-fixtures'
+import WorkflowNextActionBar from '../WorkflowNextActionBar.vue'
+import { makeRunView, OPS_OWNER_UNKNOWN, OPS_RUNNING } from './workflow-next-fixtures'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
 
 const api = vi.hoisted(() => {
@@ -98,13 +99,15 @@ beforeEach(() => {
         id: 'acme',
         name: 'Acme',
         apiKeySet: true,
-        status: 'ok',
+        status: 'connected',
+        enabled: true,
         models: [
-          { id: 'm1', name: 'M1', providerId: 'acme', providerName: 'Acme' },
-          { id: 'm2', providerId: 'acme', providerName: 'Acme' },
+          { id: 'm1', name: 'M1', enabled: true },
+          { id: 'm2', name: 'M2', enabled: true },
         ],
       },
     ],
+    scopedModels: undefined as string[] | undefined,
   })
 })
 
@@ -246,21 +249,20 @@ describe('workflow-next 详情 pane：视图事实 + 返回 + ops 按钮集', ()
     expect(testEl(wrapper, 'wf-next-step-0').text()).not.toContain('子代理异常退出')
   })
 
-  it('view.result：字符串直显且不解析 HTML；envelope 解包 value / error；resultSpill 展示完整路径', async () => {
+  it('view.result：脚本原始返回值不解包 {ok} 信封（{ok:true,value,extra} 原样保留 extra）；字符串直显不解析 HTML；resultSpill 完整路径', async () => {
     await seed(SID, [
       makeRunView({
         runId: 'run-res-str',
-        artifactsDir: '/tmp/wf-test/run-res-str/artifacts',
         result: '纯文本结果 <b>不应成标签</b>',
         resultSpill: { ref: 'big.txt', sha256: 'abc' },
       }),
       makeRunView({
         runId: 'run-res-env',
-        result: { ok: true, value: { verdict: 'pass' }, rawText: '{"verdict":"pass"}' },
+        result: { ok: true, value: { verdict: 'pass' }, extra: { detail: 'keep-extra' } },
       }),
       makeRunView({
         runId: 'run-res-err',
-        result: { ok: false, error: { code: 'failed', message: '执行失败原因' } },
+        result: { ok: false, error: { code: 'failed', message: '执行失败原因' }, extra: 42 },
       }),
     ])
 
@@ -269,13 +271,89 @@ describe('workflow-next 详情 pane：视图事实 + 返回 + ops 按钮集', ()
     expect(strResult.text()).toContain('纯文本结果 <b>不应成标签</b>')
     expect(strResult.find('b').exists()).toBe(false)
     expect(testEl(strWrapper, 'wf-next-detail-spill').text()).toContain('结果已无损外置')
-    expect(testEl(strWrapper, 'wf-next-detail-spill').text()).toContain('/tmp/wf-test/run-res-str/artifacts/big.txt')
+    expect(testEl(strWrapper, 'wf-next-detail-spill').text()).toContain('/tmp/wf-test/artifacts/big.txt')
 
     const envWrapper = await mountDetail('run-res-env')
-    expect(testEl(envWrapper, 'wf-next-detail-result').text()).toContain('"verdict": "pass"')
+    const envText = testEl(envWrapper, 'wf-next-detail-result').text()
+    expect(envText).toContain('"verdict": "pass"')
+    expect(envText).toContain('"extra"')
+    expect(envText).toContain('"detail": "keep-extra"')
+    expect(envText).toContain('"ok": true')
 
     const errWrapper = await mountDetail('run-res-err')
-    expect(testEl(errWrapper, 'wf-next-detail-result').text()).toContain('执行失败原因')
+    const errText = testEl(errWrapper, 'wf-next-detail-result').text()
+    expect(errText).toContain('执行失败原因')
+    expect(errText).toContain('"error"')
+    expect(errText).toContain('"extra": 42')
+  })
+
+  it('view.error 真实展示在 wf-next-detail-error；interruptedReason 仅 interrupted 状态显示', async () => {
+    await seed(SID, [
+      makeRunView({ runId: 'run-err', status: 'failed', error: '真实 run 失败原文 BOOM_RUN' }),
+      makeRunView({ runId: 'run-int', status: 'interrupted', interruptedReason: 'user_stop' }),
+      makeRunView({ runId: 'run-run', status: 'running', interruptedReason: 'user_stop' }),
+    ])
+
+    const errWrapper = await mountDetail('run-err')
+    expect(testEl(errWrapper, 'wf-next-detail-error').text()).toContain('BOOM_RUN')
+    expect(testEl(errWrapper, 'wf-next-interrupted-reason').exists()).toBe(false)
+
+    const intWrapper = await mountDetail('run-int')
+    expect(testEl(intWrapper, 'wf-next-interrupted-reason').text()).toContain('用户停止')
+
+    const runWrapper = await mountDetail('run-run')
+    expect(testEl(runWrapper, 'wf-next-interrupted-reason').exists()).toBe(false)
+  })
+
+  it('失败步骤无内联 result 但有 spill → 显示外置 spill 绝对路径；已有 step.result 信封时不重复显示', async () => {
+    const view = makeRunView({
+      runId: 'run-step-spill',
+      status: 'failed',
+      artifactsDir: '/tmp/wf-test/artifacts',
+      steps: [
+        {
+          stepIndex: 0, kind: 'agent', attempt: 1, name: 'step-zero', inputHash: 'h0',
+          status: 'failed', startedAt: 1, settledAt: 2,
+          model: { provider: 'acme', modelId: 'm1' },
+          spill: { ref: 'step-0-out.json', sha256: 'abc' },
+        },
+        {
+          stepIndex: 1, kind: 'agent', attempt: 1, name: 'step-one', inputHash: 'h1',
+          status: 'failed', startedAt: 3, settledAt: 4,
+          model: { provider: 'acme', modelId: 'm1' },
+          spill: { ref: 'step-1-out.json', sha256: 'def' },
+          result: { ok: false, error: { code: 'step_failed', message: '内联错误优先' } },
+        },
+      ],
+    })
+    await seed(SID, [view])
+    const wrapper = await mountDetail('run-step-spill')
+
+    const spill0 = testEl(wrapper, 'wf-next-step-spill-0')
+    expect(spill0.exists()).toBe(true)
+    expect(spill0.text()).toContain('结果已无损外置')
+    expect(spill0.text()).toContain('/tmp/wf-test/artifacts/step-0-out.json')
+    expect(testEl(wrapper, 'wf-next-step-error-0').exists()).toBe(false)
+
+    expect(testEl(wrapper, 'wf-next-step-error-1').text()).toContain('内联错误优先')
+    expect(testEl(wrapper, 'wf-next-step-spill-1').exists()).toBe(false)
+  })
+
+  it('view 缺失且 loadError 非空 → 显示错误与重试钮而非无限 loading；点重试成功加载出详情', async () => {
+    api.session.workflowNextList.mockRejectedValueOnce(new Error('detail rpc down'))
+    await useWorkflowNextStore().refresh(SID)
+    const view = makeRunView({ runId: 'run-recover', status: 'interrupted', workflowName: 'recover-flow' })
+
+    const wrapper = await mountDetail('run-recover')
+    expect(testEl(wrapper, 'wf-next-detail-loading').exists()).toBe(false)
+    expect(testEl(wrapper, 'wf-next-detail-load-error').text()).toContain('detail rpc down')
+
+    api.session.workflowNextList.mockResolvedValueOnce(makeReply([view]))
+    await testEl(wrapper, 'wf-next-detail-retry').trigger('click')
+    await flushPromises()
+
+    expect(testEl(wrapper, 'wf-next-detail-load-error').exists()).toBe(false)
+    expect(testEl(wrapper, 'wf-next-detail-name').text()).toBe('recover-flow')
   })
 
   it('view 未拉到 → 加载态（不猜测状态）', async () => {
@@ -311,14 +389,25 @@ describe('workflow-next 详情 pane：视图事实 + 返回 + ops 按钮集', ()
     expect(testEl(wrapper, 'wf-next-op-discard').text()).toBe('废弃')
   })
 
-  it('running run → stop / discard（按 allowed），无 resume / setModel 钮', async () => {
+  it('running run：本进程 ownerIsSelf（默认 OPS_RUNNING）有 stop / discard / setModel 无 resume；跨进程 owner_alive ops 覆写无 setModel', async () => {
     await seed(SID, [makeRunView({ runId: 'run-r1', status: 'running' })])
     const wrapper = await mountDetail('run-r1')
 
     expect(testEl(wrapper, 'wf-next-op-stop').exists()).toBe(true)
     expect(testEl(wrapper, 'wf-next-op-discard').exists()).toBe(true)
-    expect(testEl(wrapper, 'wf-next-op-setModel').exists()).toBe(false)
+    expect(testEl(wrapper, 'wf-next-op-setModel').exists()).toBe(true)
     expect(testEl(wrapper, 'wf-next-op-resume').exists()).toBe(false)
+
+    const foreignOps = {
+      ...OPS_RUNNING,
+      stop: { allowed: false, code: 'run_already_running' as const, reason: 'owner_alive' as const },
+      discard: { allowed: false, code: 'run_already_running' as const, reason: 'owner_alive' as const },
+      setModel: { allowed: false, code: 'run_already_running' as const, reason: 'owner_alive' as const },
+    }
+    await seed(SID, [makeRunView({ runId: 'run-r2', status: 'running', ops: foreignOps })])
+    const foreignWrapper = await mountDetail('run-r2')
+    expect(testEl(foreignWrapper, 'wf-next-op-setModel').exists()).toBe(false)
+    expect(testEl(foreignWrapper, 'wf-next-op-stop').exists()).toBe(false)
   })
 
   it('terminal run → 无操作钮（全 disallowed）', async () => {
@@ -402,14 +491,16 @@ describe('workflow-next 详情 pane：操作交互', () => {
           id: 'acme',
           name: 'Acme',
           apiKeySet: true,
-          status: 'ok',
+          status: 'connected',
+          enabled: true,
           models: [
-            { id: 'm1', name: 'M1', providerId: 'acme', providerName: 'Acme' },
-            { id: 'm-disabled', name: 'MOff', enabled: false, providerId: 'acme', providerName: 'Acme' },
-            { id: 'm2', name: 'M2', providerId: 'acme', providerName: 'Acme' },
+            { id: 'm1', name: 'M1' },
+            { id: 'm-disabled', name: 'MOff', enabled: false },
+            { id: 'm2', name: 'M2' },
           ],
         },
       ],
+      scopedModels: undefined,
     })
     const wrapper = await mountDetail('run-i1')
 
@@ -474,5 +565,119 @@ describe('workflow-next panes：per-session 分区隔离（同 pinia 单例）',
     })
     await flushPromises()
     expect(testEl(detailB, 'wf-next-detail-loading').exists()).toBe(true)
+  })
+})
+
+describe('WorkflowNextActionBar 隔离、并发 guard 与候选过滤（第二轮修复）', () => {
+  function mountBar(run: WorkflowRunView): VueWrapper {
+    return mount(WorkflowNextActionBar, {
+      props: { sessionId: SID, run },
+      global: { plugins: [pinia] },
+    })
+  }
+
+  it('setProps 切换 run 不残留 A 的 actionError 与在途 pendingOp（迟到的 A settle 也不污染 B）', async () => {
+    const runA = makeRunView({ runId: 'wf-00000000-0000-4000-8000-000000000101', status: 'interrupted' })
+    const runB = makeRunView({ runId: 'wf-00000000-0000-4000-8000-000000000102', status: 'interrupted' })
+    api.session.workflowAction.mockRejectedValueOnce(new Error('lock_held'))
+    const wrapper = mountBar(runA)
+
+    await testEl(wrapper, 'wf-next-op-discard').trigger('click')
+    await flushPromises()
+    expect(testEl(wrapper, 'wf-next-op-error').text()).toContain('lock_held')
+
+    await wrapper.setProps({ run: runB })
+    expect(testEl(wrapper, 'wf-next-op-error').exists()).toBe(false)
+
+    // 在途 pendingOp 也随切 run 清空，切到 B 后按钮立即可点
+    let resolveA!: () => void
+    api.session.workflowAction.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveA = resolve }),
+    )
+    await testEl(wrapper, 'wf-next-op-discard').trigger('click')
+    await flushPromises()
+    expect(testEl(wrapper, 'wf-next-op-resume').attributes('disabled')).toBeDefined()
+
+    await wrapper.setProps({ run: runA })
+    expect(testEl(wrapper, 'wf-next-op-resume').attributes('disabled')).toBeUndefined()
+
+    resolveA()
+    await flushPromises()
+    expect(testEl(wrapper, 'wf-next-op-error').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('setModel 在途时 Select 禁用且再次选模型不发起第二次 setModel', async () => {
+    const run = makeRunView({ runId: 'run-i1', status: 'interrupted' })
+    const wrapper = mountBar(run)
+
+    await testEl(wrapper, 'wf-next-op-setModel').trigger('click')
+    await flushPromises()
+
+    let resolveAction!: () => void
+    api.session.workflowAction.mockImplementationOnce(
+      () => new Promise<void>((resolve) => { resolveAction = resolve }),
+    )
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', '0')
+    await flushPromises()
+    expect(api.session.workflowAction).toHaveBeenCalledTimes(1)
+    expect(testEl(wrapper, 'wf-next-setmodel-trigger').exists()).toBe(true)
+    expect(wrapper.findComponent(Select).props('disabled')).toBe(true)
+
+    // 在途再次选中（组件内 guard 拦截）：不发起第二次 setModel
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', '1')
+    await flushPromises()
+    expect(api.session.workflowAction).toHaveBeenCalledTimes(1)
+
+    resolveAction()
+    await flushPromises()
+    expect(testEl(wrapper, 'wf-next-setmodel-trigger').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('setModel 选项过滤 provider.enabled=false 与 scopedModels 白名单外模型（含带档位后缀条目归一）', async () => {
+    api.config.listProviders.mockResolvedValueOnce({
+      providers: [
+        {
+          id: 'p-on',
+          name: 'On',
+          apiKeySet: true,
+          status: 'connected',
+          enabled: true,
+          models: [
+            { id: 'm1', name: 'M1', enabled: true },
+            { id: 'm2', name: 'M2', enabled: false },
+            { id: 'm3', name: 'M3', enabled: true },
+          ],
+        },
+        {
+          id: 'p-off',
+          name: 'Off',
+          apiKeySet: true,
+          status: 'connected',
+          enabled: false,
+          models: [{ id: 'm9', name: 'M9', enabled: true }],
+        },
+      ],
+      scopedModels: ['p-on/m1:high', 'p-on/m2', 'p-off/m9'],
+    })
+    const run = makeRunView({ runId: 'run-i1', status: 'interrupted' })
+    const wrapper = mountBar(run)
+
+    await testEl(wrapper, 'wf-next-op-setModel').trigger('click')
+    await flushPromises()
+    // 仅 p-on/m1 存活 → 下标 0 命中 m1，下标 1 不存在（不派发）
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', '1')
+    await flushPromises()
+    expect(api.session.workflowAction).not.toHaveBeenCalled()
+
+    wrapper.findComponent(Select).vm.$emit('update:modelValue', '0')
+    await flushPromises()
+    expect(api.session.workflowAction).toHaveBeenCalledTimes(1)
+    expect(api.session.workflowAction).toHaveBeenCalledWith(SID, 'setModel', run.runId, {
+      provider: 'p-on',
+      modelId: 'm1',
+    })
+    wrapper.unmount()
   })
 })

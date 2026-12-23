@@ -220,11 +220,14 @@ export function createWorkflowNextPorts(deps: {
       });
     },
     unregisterPending(id, reason) {
-      // 本钩子是 run 终态 / 中断 / shutdown 统一清理边沿（id = runId）：同步释放该 run 的
-      // 成员复用内存缓存（纯内存 Map 删除不抛；resume 时 lookup 会从 run log 自动 fold 重建）
-      // 与该 run 的 per-window 驻留引擎实例（后续 resume 按需重建）。
+      // 本钩子是 run 终态 / 中断 / shutdown 统一清理边沿（id = runId）：per-window 驻留引擎实例
+      // 在所有非 running 注销释放（后续 resume 按需重建）。成员复用热池只在 interrupted 保留——
+      // 同进程 resume 核实与续写可直接复用热池绑定，跨进程绑定由 run log 持久化 fold 重建；
+      // 其余终态（completed / failed / cancelled 及其它非 interrupted reason）才清理成员池。
       const service = getSubagentService();
-      service?.clearWorkflowMemberReusePool(id);
+      if (reason !== "interrupted") {
+        service?.clearWorkflowMemberReusePool(id);
+      }
       service?.releaseWorkflowRunEngines(id, `pending-unregister:${reason}`);
       // 单写者：与 registerPending 对称，本端口只发事件，落盘归 pending-notifications
       // 的 PENDING_UNREGISTER 监听器（id 活跃性判重 + REASON_STATUS_MAP 映射——四词表
@@ -294,20 +297,15 @@ function buildNotifyFirstLine(workflowName: string, outcomeWord: "done" | "faile
   return `Workflow '${workflowName}' finished: ${outcomeWord}`;
 }
 
-/** 结果摘要（内联 result → 原文或紧凑 JSON；spill 外置 → 落盘文件说明；皆无 → undefined）。 */
-function resultSummaryOf(input: SettlementDeliveryInput, artifactsDir: string): string | undefined {
-  if (input.result !== undefined) {
-    if (typeof input.result === "string") return input.result;
-    try {
-      return JSON.stringify(input.result) ?? String(input.result);
-    } catch {
-      return String(input.result);
-    }
+/** 内联 result 摘要（原文或紧凑 JSON；无内联 result → undefined，spill 路径由 buildNotifyContent 直写 Result file 行）。 */
+function resultSummaryOf(input: SettlementDeliveryInput): string | undefined {
+  if (input.result === undefined) return undefined;
+  if (typeof input.result === "string") return input.result;
+  try {
+    return JSON.stringify(input.result) ?? String(input.result);
+  } catch {
+    return String(input.result);
   }
-  if (input.resultSpill !== undefined) {
-    return `Result written to spill file: ${join(artifactsDir, input.resultSpill.ref)}`;
-  }
-  return undefined;
 }
 
 /** 终局通知可读正文：首行保持既有契约，随后按需附错误原文 / 结果摘要 / spill 绝对路径，末尾附 run log 绝对路径。 */
@@ -357,7 +355,9 @@ function deliverSettlement(input: SettlementDeliveryInput): boolean {
   const dataDir = envDataDir !== undefined && envDataDir !== "" ? envDataDir : undefined;
   const artifactsDir = workflowRunSpillDir(input.mainSessionId, dataDir);
   const runLogPath = workflowRunLogPath(input.mainSessionId, input.runId, dataDir);
-  const summary = resultSummaryOf(input, artifactsDir);
+  const summary = resultSummaryOf(input);
+  // resultSummary 不进 details（与 content 的 Result 段冗余）；完整结果 / 错误原文 / spill 与 run log
+  // 绝对路径统一由 content 承载，UI 与模型单点从 content 读取。
   const details = {
     runId: input.runId,
     name: input.workflowName,
@@ -370,7 +370,6 @@ function deliverSettlement(input: SettlementDeliveryInput): boolean {
     outcome: outcomeWord,
     artifactsDir,
     runLogPath,
-    ...(summary !== undefined ? { resultSummary: summary } : {}),
     // errorCode 省略（无生产消费方依赖该字段）：完整错误原文经 content 的 Error 段下发，
     // 避免把长错误文本塞入错误码字段或对文本做硬截断。
   };

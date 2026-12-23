@@ -9,8 +9,9 @@
  * `routeWorkflowNextReport` 返回 false。
  *
  * 消费动作（每事件两步）：① projection.applyEvent（seq 缺口 → 冷读补齐）；② 仅对已被投影
- * 覆盖/应用的事件经 bus 发布 'workflowNext:event' 增量帧（renderer 帧作失效提示重拉
- * workflowNextList，runtime listViews 另有磁盘目录 diff 冷读兜底——ADR-0097 拉为主）。
+ * 覆盖/应用的事件经 bus 发布轻量 'workflowNext:event' 失效提示帧（payload 仅 sessionId/runId/seq，
+ * 不携带完整事件体以省 streamRing 字节预算；renderer 帧作失效提示重拉 workflowNextList，runtime
+ * listViews 另有磁盘目录 diff 冷读兜底——ADR-0097 拉为主）。
  *
  * ACK 语义（生效回执 D7：ACK = 已应用或确认幂等覆盖，不谎报送达）：
  * - 返回 true（log-report-router 与 event-adapter 据此回 `LOG_REPORT_ACK`）当且仅当：
@@ -90,9 +91,11 @@ export function routeWorkflowNextReport(sessionId: string, report: unknown): boo
       allApplied = false
       continue
     }
+    // 轻量失效提示帧（renderer 只按 sessionId/runId 重拉列表）：不携带完整事件体，避免大
+    // scriptSource/result 白占 message-bus streamRing 16MB 字节预算。
     services.publish(sessionId, {
       type: 'workflowNext:event',
-      payload: { sessionId, runId, seq: typed.seq, event: typed },
+      payload: { sessionId, runId, seq: typed.seq },
     })
   }
   return allApplied
@@ -105,7 +108,7 @@ function isReportRecord(report: unknown): report is Record<string, unknown> {
 }
 
 /**
- * 事件信封前置检查：type ∈ 7 类词表（barrel WORKFLOW_EVENT_TYPES）、seq 正安全整数、
+ * 事件信封前置检查：type ∈ 8 类词表（barrel WORKFLOW_EVENT_TYPES）、seq 正安全整数、
  * ts 有限数值。深层载荷由投影 applyEvent 的不变量校验兜底，不重复抄校验规则。
  */
 function isWorkflowRunEventShape(event: unknown): event is Record<string, unknown> {

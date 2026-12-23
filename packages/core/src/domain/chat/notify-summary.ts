@@ -298,14 +298,16 @@ function subagentNoticeRows(msg: Message): FoldedNoticeRow[] {
 }
 
 /** 单条 workflow-result 通知消息 → 明细行（解析 null 返回 null）。summary 取 run 名
- *  （旧载荷缺失回退空串，不回退 runId——id 列已单列，摘要列不重复技术键）。 */
+ *  （旧载荷缺失回退空串，不回退 runId——id 列已单列，摘要列不重复技术键）；fullText
+ *  取通知原文 content（结果/错误原文与 spill、run log 路径所在处），缺省回退 name/runId。 */
 function workflowNoticeRow(msg: Message): FoldedNoticeRow | null {
   const notify = parseWorkflowResultNotify(msg.details)
   if (!notify) return null
+  const content = typeof msg.content === 'string' ? msg.content : ''
   return {
     type: 'workflow',
     summary: notify.name ?? '',
-    fullText: notify.name ?? notify.runId,
+    fullText: content !== '' ? content : (notify.name ?? notify.runId),
     outcome: notify.outcome === 'completed' ? 'success' : notify.outcome,
     id: notify.runId,
   }

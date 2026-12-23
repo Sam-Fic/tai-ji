@@ -14,14 +14,13 @@
  * pi 工具名引用一律下划线（workflow_run / workflow_control）。
  */
 
-import { randomUUID } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { getSubagentService } from "@zhushanwen/subagent-core";
-import { WorkflowOpError, isWorkflowRunId, workflowActionReplyPath } from "@zhushanwen/subagent-core/workflow";
+import { WorkflowOpError, decodeWorkflowModelArg, isWorkflowRunId, workflowActionReplyPath } from "@zhushanwen/subagent-core/workflow";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
 
 import { runSubagentModelRpc } from "../interface/command/subagent-model.ts";
@@ -76,6 +75,9 @@ const ACTION_REQUEST_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
 /** 内部失败码：非 WorkflowOpError 的未预期异常统一映射码（不污染 §7 闭集码语义）。 */
 const INTERNAL_ERROR_CODE = "internal_error";
 
+/** 内部编码模型参数剥除 --__req 后的固定段数：['model', runId, '--__model', token]。 */
+const MODEL_FLAG_PARTS_COUNT = 4;
+
 /** 回执写盘失败（或 sessionId 缺席）时的统一失败提示：不弹业务结果 toast，与 runtime prompt 后读不到回执抛 workflow_action_reply_missing 配对。 */
 const ACTION_RECEIPT_UNWRITTEN_NOTICE =
 	"Workflow action receipt could not be written — result unconfirmed. Refresh the workflow list and retry.";
@@ -100,7 +102,7 @@ function failOutcome(code: string, message: string, level: NoticeLevel = "error"
 	return { receipt: { ok: false, error: { code, message } }, notice: { text: message, level } };
 }
 
-/** 回执文件原子写（mkdir 父目录 + 同目录唯一 .tmp 写入 + rename 覆盖）；成功返回 true，失败清理 tmp + error 留痕并返回 false（由 handler 发失败提示，不弹成功 toast）。 */
+/** 回执文件原子写（mkdir 父目录 + 同目录固定 `${replyPath}.tmp` 写入 + rename 覆盖）；requestId 本身唯一 UUID 单请求不撞名，固定 tmp 名使 runtime 能按精确路径清理崩溃残留。成功返回 true，失败清理 tmp + error 留痕并返回 false（由 handler 发失败提示，不弹成功 toast）。 */
 function writeActionReplyReceipt(sessionId: string, requestId: string, receipt: CommandReceipt): boolean {
 	let tmpPath: string | undefined;
 	try {
@@ -111,7 +113,7 @@ function writeActionReplyReceipt(sessionId: string, requestId: string, receipt: 
 			envDataDir !== undefined && envDataDir !== "" ? envDataDir : undefined,
 		);
 		mkdirSync(dirname(replyPath), { recursive: true });
-		tmpPath = `${replyPath}.${process.pid}.${randomUUID()}.tmp`;
+		tmpPath = `${replyPath}.tmp`;
 		writeFileSync(tmpPath, JSON.stringify(receipt), "utf-8");
 		renameSync(tmpPath, replyPath);
 		return true;
@@ -189,6 +191,18 @@ async function executeWorkflowsCommand(cleanArgs: string, deps: WorkflowNextDoma
 			return okOutcome(`Run ${runId} resumed (settled steps replay, the frontier re-dispatches; status: ${view.status}).`);
 		}
 		if (verb === "model") {
+			if (parts[2] === "--__model") {
+				const token = parts[3];
+				if (parts.length !== MODEL_FLAG_PARTS_COUNT || token === undefined || token === "") {
+					return failOutcome("invalid_params", `${usage} — --__model requires a single non-empty encoded token.`, "warning");
+				}
+				// token 已由 runtime 编码完整 ModelSelection：直接解码透传，不再过手写 ref/tier 解析（避免二次改写 thinkingLevel）。
+				const selection = decodeWorkflowModelArg(token);
+				const view = await service.setModel(mainSessionId, runId, selection);
+				return okOutcome(
+					`Run ${runId} model set to ${selection.provider}/${selection.modelId}${selection.thinkingLevel !== undefined ? ` (thinking: ${selection.thinkingLevel})` : ""} (status: ${view.status}).`,
+				);
+			}
 			const model = parts[2];
 			if (model === undefined) {
 				return failOutcome("invalid_params", `${usage} — setModel requires a target model (provider/modelId or tier id).`, "warning");

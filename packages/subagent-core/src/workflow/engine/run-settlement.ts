@@ -2,9 +2,11 @@
  * running actor 的终局结算与清理（B4 G4-1，从 run-driver 拆出）。
  *
  * 结算路径（return / error / exit / 外部失败）共用：run.settled 落盘（含 result / spill /
- * error 规范化与 spill 写失败降级为 failed）→ 关闭 actor 与 worker → 注销 pending
- * （reason = 终局 outcome）→ 投递首条终局通知（notifyId = wf-done:<runId>）。
- * stop / interrupt 只做 closeAndCleanupActor（不发终局通知）。
+ * error 规范化与 spill 写失败降级为 failed）→ 关闭 actor 与 worker → 投递首条终局通知
+ * （notifyId = wf-done:<runId>）→ 注销 pending（reason = 终局 outcome）。
+ * 顺序契约（先投递后注销）：注销 pending 会唤醒 collect_results 等挂起消费方，必须先让终局
+ * 通知真投递进 outbox，否则消费方读到未注册占位而抢跑真结果。无终局投递的 stop / interrupt
+ * 路径只做清理并注销 pending（不发终局通知）。
  */
 
 import type { StepOutcomeEnvelope, WorkflowRun } from "../domain/types.ts";
@@ -20,26 +22,27 @@ import {
 } from "./run-driver-support.ts";
 import { deliverRunSettlement, type TerminalOutcome } from "./settlement-delivery.ts";
 
-/** 关闭 actor 并清理资源（幂等；pendingReason 缺省 = 不注销 pending）。 */
+/** 关闭 actor 并清理资源（幂等；本函数不注销 pending——注销时机归调用方按是否投递终局通知裁决）。 */
 export async function closeAndCleanupActor(
   repo: RunRepository,
-  ports: WorkflowPorts,
   actor: RunActor,
-  pendingReason?: string,
 ): Promise<void> {
   actor.close();
   actor.abortSignal("closed");
-  const worker = actor.workerHost;
-  if (worker !== undefined) {
-    worker.abort("closed");
-    await actor.disposeWorker();
+  try {
+    const worker = actor.workerHost;
+    if (worker !== undefined) {
+      worker.abort("closed");
+      await actor.disposeWorker();
+    }
+  } finally {
+    // disposeWorker 抛错仍须清理跟踪表并摘出在册 actor（防泄漏 actor 阻塞后续控制面判定），错误继续上抛。
+    actor.clearTrackedCalls();
+    repo.unregisterActor(actor);
   }
-  actor.clearTrackedCalls();
-  repo.unregisterActor(actor);
-  if (pendingReason !== undefined) ports.unregisterPending(actor.runId, pendingReason);
 }
 
-/** 结算后收尾：清理 + 投递终局通知。 */
+/** 结算后收尾：清理 → 投递终局通知 → 注销 pending（注销必达，不被投递异常阻断）。 */
 export async function finalizeTerminal(
   repo: RunRepository,
   ports: WorkflowPorts,
@@ -47,8 +50,12 @@ export async function finalizeTerminal(
   run: WorkflowRun,
   outcome: TerminalOutcome,
 ): Promise<void> {
-  await closeAndCleanupActor(repo, ports, actor, outcome);
-  deliverRunSettlement(ports, run, outcome);
+  await closeAndCleanupActor(repo, actor);
+  try {
+    deliverRunSettlement(ports, run, outcome);
+  } finally {
+    ports.unregisterPending(actor.runId, outcome);
+  }
 }
 
 /** 脚本正常 return：result 可序列化判定 / spill 阈值判定 / run.settled completed。 */
@@ -99,7 +106,11 @@ export async function settleCompleted(
     });
   } catch (err) {
     ports.log?.("error", "workflow settle failed", { runId: actor.runId, error: describeError(err) });
-    await closeAndCleanupActor(repo, ports, actor, "failed");
+    try {
+      await closeAndCleanupActor(repo, actor);
+    } finally {
+      ports.unregisterPending(actor.runId, "failed");
+    }
     return;
   }
   if (result === undefined) return;
@@ -122,7 +133,11 @@ export async function settleFailedWithError(
     });
   } catch (err) {
     ports.log?.("error", "workflow settle failed", { runId: actor.runId, error: describeError(err) });
-    await closeAndCleanupActor(repo, ports, actor, "failed");
+    try {
+      await closeAndCleanupActor(repo, actor);
+    } finally {
+      ports.unregisterPending(actor.runId, "failed");
+    }
     return;
   }
   if (result === undefined) return;

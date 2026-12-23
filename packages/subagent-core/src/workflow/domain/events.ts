@@ -1,5 +1,5 @@
 /**
- * workflow 领域事件（7 类；唯一持久事实 = append-only run log 的条目形状）。
+ * workflow 领域事件（8 类；唯一持久事实 = append-only run log 的条目形状）。
  *
  * 设计 SSOT：docs/architecture/workflow-domain-redesign.md §3.2（事件表）、§4（状态机）。
  * 信封只有 `{ seq, ts, type, ...载荷 }`——无格式版本字段 v（D13）；seq 从 1 严格 +1。
@@ -7,6 +7,8 @@
  * 载荷字段纪律（§3.2 逐条对齐）：
  * - `step.started.model` 必填（模型只在 step.started 固化，I8）；`step.started` 含
  *   kind / attempt / name / phase? / inputHash。
+ * - `step.bound` 在成员派发拿到 subagentId 后、引擎 run 前固化 `(stepIndex, attempt, subagentId)`
+ *   绑定（未落定 frontier 步的恢复折叠事实源，不依赖 step.settled 才落盘）。
  * - `step.settled.outcome` 仅 done | failed（step 的 cancelled 只由 run.settled 收敛
  *   产生，I6/I7）；失败信息在 result.error（Step 不另设 error 字段）。
  * - `run.interrupted.reason` 为 InterruptReason 稳定 token。
@@ -28,7 +30,7 @@ import type {
   WorkflowRunSpec,
 } from "./types.ts";
 
-/** 7 类领域事件词表（判别联合的 type 值域单源）。 */
+/** 8 类领域事件词表（判别联合的 type 值域单源）。 */
 export { WORKFLOW_EVENT_TYPES } from "@taiji/shared/workflow-next";
 export type { WorkflowEventType } from "@taiji/shared/workflow-next";
 
@@ -60,6 +62,17 @@ export type StepStartedEvent = WorkflowEventEnvelope & {
   phase?: string;
   inputHash: string;
   model: ModelSelection;
+};
+
+/**
+ * 步骤绑定：子代理 record 创建/复用取得 subagentId 后、引擎 run 前落盘；只写未落定且
+ * attempt 匹配的 step.subagentId（旧 attempt 迟到绑定 no-op，见 apply.ts）。
+ */
+export type StepBoundEvent = WorkflowEventEnvelope & {
+  type: "step.bound";
+  stepIndex: number;
+  attempt: number;
+  subagentId: string;
 };
 
 /** 步骤落定：必须匹配当前 (stepIndex, attempt) 且该步 running；outcome 仅 done | failed。 */
@@ -101,10 +114,11 @@ export type RunSettledEvent = WorkflowEventEnvelope & {
   error?: string;
 };
 
-/** 7 类领域事件判别联合（run log 单行条目形状）。 */
+/** 8 类领域事件判别联合（run log 单行条目形状）。 */
 export type WorkflowRunEvent =
   | RunCreatedEvent
   | StepStartedEvent
+  | StepBoundEvent
   | StepSettledEvent
   | ModelOverriddenEvent
   | RunInterruptedEvent

@@ -200,6 +200,12 @@ function payloadProblem(type: string, record: UnknownRecord): string | undefined
       if (!isModelSelection(record.model)) return "step.started.model must be { provider, modelId, thinkingLevel? }";
       return undefined;
     }
+    case "step.bound": {
+      if (!isIntegerAtLeast(record.stepIndex, 0)) return "step.bound.stepIndex must be a non-negative integer";
+      if (!isIntegerAtLeast(record.attempt, 1)) return "step.bound.attempt must be a positive integer";
+      if (typeof record.subagentId !== "string") return "step.bound.subagentId must be a string";
+      return undefined;
+    }
     case "step.settled": {
       if (!isIntegerAtLeast(record.stepIndex, 0)) return "step.settled.stepIndex must be a non-negative integer";
       if (!isIntegerAtLeast(record.attempt, 1)) return "step.settled.attempt must be a positive integer";
@@ -343,10 +349,25 @@ function parseTerminatedLines(prefixText: string, filePath: string): WorkflowRun
  *   mid_corruption / seq_gap / first_frame_missing
  */
 export function readRunLogEvents(filePath: string): readonly WorkflowRunEvent[] {
+  return readRunLogEventsWithBytes(filePath).events;
+}
+
+/**
+ * 与 readRunLogEvents 同语义，附带已消费的终止行字节前缀长度（供只读列表投影做磁盘
+ * 水位比对）。未以 `\n` 结尾的 EOF 残余尾不计入 consumedBytes：残余尾补齐或截断重写
+ * 后磁盘 size 必偏离旧 consumedBytes，下一次拉取必触发冷读收敛。
+ */
+export function readRunLogEventsWithBytes(filePath: string): {
+  events: readonly WorkflowRunEvent[];
+  consumedBytes: number;
+} {
   const bytes = readRegularFileBytes(filePath, "workflow run log");
   const terminatedEnd = bytes.length > 0 && bytes[bytes.length - 1] === NEWLINE_BYTE;
   const prefixLength = terminatedEnd ? bytes.length : bytes.lastIndexOf(NEWLINE_BYTE) + 1;
-  return parseTerminatedLines(bytes.subarray(0, prefixLength).toString("utf8"), filePath);
+  return {
+    events: parseTerminatedLines(bytes.subarray(0, prefixLength).toString("utf8"), filePath),
+    consumedBytes: prefixLength,
+  };
 }
 
 // ── 持锁写路径：残余尾修复 ───────────────────────────────────────────────────

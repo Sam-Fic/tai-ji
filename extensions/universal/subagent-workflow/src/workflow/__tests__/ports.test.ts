@@ -66,6 +66,7 @@ import {
 } from "@zhushanwen/subagent-core/workflow";
 import { PENDING_REGISTER_ENTRY_TYPE, PENDING_RESUMED_KEY, PENDING_UNREGISTER_ENTRY_TYPE, WORKFLOW_RESULT_CUSTOM_TYPE } from "@zhushanwen/extension-protocol";
 import { WORKFLOW_RESULT_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
+import { assertContractPayload } from "@zhushanwen/extension-protocol/contracts-index";
 import { Value } from "typebox/value";
 
 import { processSlot, _resetWorkflowNextAssemblyForTest } from "../assembly-slot.ts";
@@ -295,7 +296,7 @@ describe("pending register / unregister", () => {
     expect(emit.mock.calls.every((call) => call[0] === PENDING_UNREGISTER_ENTRY_TYPE)).toBe(true);
   });
 
-  it("unregisterPending → 同步释放成员复用缓存 + 释放 run 驻留引擎窗口（service 缺席不抛）", () => {
+  it("unregisterPending → interrupted 保留成员复用热池但释放窗口引擎；completed/failed/cancelled 清池并释放窗口引擎（service 缺席不抛）", () => {
     const { pi } = makePi();
     processSlot().pi = pi;
     const clearWorkflowMemberReusePool = vi.fn();
@@ -303,16 +304,21 @@ describe("pending register / unregister", () => {
     coreState.service = { clearWorkflowMemberReusePool, releaseWorkflowRunEngines };
     const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
 
-    ports.unregisterPending(RUN_ID, "completed");
-    expect(clearWorkflowMemberReusePool).toHaveBeenCalledTimes(1);
-    expect(clearWorkflowMemberReusePool).toHaveBeenCalledWith(RUN_ID);
-    expect(releaseWorkflowRunEngines).toHaveBeenCalledTimes(1);
-    expect(releaseWorkflowRunEngines).toHaveBeenCalledWith(RUN_ID, expect.stringContaining("completed"));
-
     ports.unregisterPending(RUN_ID, "interrupted");
+    expect(clearWorkflowMemberReusePool).not.toHaveBeenCalled();
+    expect(releaseWorkflowRunEngines).toHaveBeenCalledTimes(1);
     expect(releaseWorkflowRunEngines).toHaveBeenLastCalledWith(RUN_ID, expect.stringContaining("interrupted"));
 
+    for (const reason of ["completed", "cancelled"]) {
+      ports.unregisterPending(RUN_ID, reason);
+      expect(releaseWorkflowRunEngines).toHaveBeenLastCalledWith(RUN_ID, expect.stringContaining(reason));
+    }
+    expect(clearWorkflowMemberReusePool).toHaveBeenCalledTimes(2);
+    expect(clearWorkflowMemberReusePool).toHaveBeenCalledWith(RUN_ID);
+    expect(releaseWorkflowRunEngines).toHaveBeenCalledTimes(3);
+
     coreState.service = null;
+    expect(() => ports.unregisterPending(RUN_ID, "completed")).not.toThrow();
     expect(() => ports.unregisterPending(RUN_ID, "interrupted")).not.toThrow();
   });
 
@@ -402,26 +408,31 @@ describe("deliverSettlement", () => {
     expect(Value.Check(WORKFLOW_RESULT_CONTRACT.producerSchema, envelope.payload.details)).toBe(true);
   });
 
-  it("completed + 内联 result（string / 对象）→ content 附结果摘要、details.resultSummary 可读且 schema 通过", () => {
+  it("completed + 内联 result（string / 对象）→ content 附结果与 runLog 绝对路径、details 不含 resultSummary 冗余且 schema 通过", () => {
     const deliver = vi.fn(() => ({ kind: "accepted" as const, id: `wf-done:${RUN_ID}` }));
     deliveryState.port = { deliver };
     const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
+    const { runLogPath } = expectedPaths();
 
     ports.deliverSettlement(makeDeliveryInput({ outcome: "completed", result: "all green" }));
     const strEnv = sentEnvelope(deliver);
-    expect(strEnv.payload.details.resultSummary).toBe("all green");
     expect(strEnv.payload.content).toContain("Result: all green");
+    expect(strEnv.payload.content).toContain(`Run log: ${runLogPath}`);
+    expect(strEnv.payload.details).not.toHaveProperty("resultSummary");
+    expect(strEnv.payload.details.runLogPath).toBe(runLogPath);
     expect(Value.Check(WORKFLOW_RESULT_CONTRACT.producerSchema, strEnv.payload.details)).toBe(true);
+    expect(() => assertContractPayload({ customType: WORKFLOW_RESULT_CUSTOM_TYPE, details: strEnv.payload.details })).not.toThrow();
 
     const obj = { verdict: "pass", count: 3 };
     ports.deliverSettlement(makeDeliveryInput({ outcome: "completed", result: obj }));
     const second = sentEnvelope(deliver, 1);
-    expect(second.payload.details.resultSummary).toBe(JSON.stringify(obj));
     expect(second.payload.content).toContain(`Result: ${JSON.stringify(obj)}`);
+    expect(second.payload.details).not.toHaveProperty("resultSummary");
     expect(Value.Check(WORKFLOW_RESULT_CONTRACT.producerSchema, second.payload.details)).toBe(true);
+    expect(() => assertContractPayload({ customType: WORKFLOW_RESULT_CUSTOM_TYPE, details: second.payload.details })).not.toThrow();
   });
 
-  it("resultSpill（无内联 result）→ content 附 join(artifactsDir, ref) 绝对路径 + Artifacts dir，details schema 通过", () => {
+  it("resultSpill（无内联 result）→ content 附 join(artifactsDir, ref) 绝对路径 + Artifacts dir + Run log 绝对路径，details 不含 resultSummary 且 schema 通过", () => {
     const deliver = vi.fn(() => ({ kind: "accepted" as const, id: `wf-done:${RUN_ID}` }));
     deliveryState.port = { deliver };
     const ports = createWorkflowNextPorts({ effectRegistry: createEffectRegistry() });
@@ -429,13 +440,16 @@ describe("deliverSettlement", () => {
 
     ports.deliverSettlement(makeDeliveryInput({ outcome: "completed", resultSpill: spill }));
     const envelope = sentEnvelope(deliver);
-    const { artifactsDir } = expectedPaths();
+    const { artifactsDir, runLogPath } = expectedPaths();
     const expectedFile = join(artifactsDir, spill.ref);
     expect(envelope.payload.content).toContain(`Result file: ${expectedFile}`);
     expect(envelope.payload.content).toContain(`Artifacts dir: ${artifactsDir}`);
+    expect(envelope.payload.content).toContain(`Run log: ${runLogPath}`);
     expect(envelope.payload.details.artifactsDir).toBe(artifactsDir);
-    expect(envelope.payload.details.resultSummary).toEqual(expect.stringContaining(expectedFile));
+    expect(envelope.payload.details.runLogPath).toBe(runLogPath);
+    expect(envelope.payload.details).not.toHaveProperty("resultSummary");
     expect(Value.Check(WORKFLOW_RESULT_CONTRACT.producerSchema, envelope.payload.details)).toBe(true);
+    expect(() => assertContractPayload({ customType: WORKFLOW_RESULT_CUSTOM_TYPE, details: envelope.payload.details })).not.toThrow();
   });
 
   it("rejected → 单次重提原 envelope；再 rejected → false（交对账边沿补投）", () => {

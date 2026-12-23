@@ -11,7 +11,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { WorkflowOpError, workflowActionReplyPath } from "@zhushanwen/subagent-core/workflow";
+import { WorkflowOpError, encodeWorkflowModelArg, workflowActionReplyPath } from "@zhushanwen/subagent-core/workflow";
 import type { WorkflowService } from "@zhushanwen/subagent-core/workflow";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
@@ -270,7 +270,7 @@ describe("/workflows --__req 结果回执", () => {
 		expect(mkdirSync).toHaveBeenCalled();
 		const receipt = writtenReceipt();
 		expect(receipt.path).toBe(workflowActionReplyPath("root-sess", REQ_ID));
-		expect(receipt.tmpPath.endsWith(".tmp")).toBe(true);
+		expect(receipt.tmpPath).toBe(`${receipt.path}.tmp`);
 		expect(receipt.tmpPath).not.toBe(receipt.path);
 		expect(receipt.body).toEqual({ ok: true });
 		expect(notifyTexts(ctx).some((t) => t.includes("stopped"))).toBe(true);
@@ -291,6 +291,70 @@ describe("/workflows --__req 结果回执", () => {
 			error: { code: "already_terminal", message: "Run is terminal (cancelled)" },
 		});
 		expect(notifyTexts(ctx)).toContain("Run is terminal (cancelled)");
+	});
+
+	it("model <runId> --__model <token>：decodeWorkflowModelArg 直解后透传 setModel，不经 deps.resolveModel；回执写固定 .tmp 名", async () => {
+		for (const selection of [
+			{ provider: "prov-a", modelId: "model-b", thinkingLevel: "high" },
+			{ provider: "prov-c", modelId: "model-d" },
+		]) {
+			const service = makeService();
+			const deps = makeDeps(service);
+			const resolveModel = vi.fn(deps.resolveModel);
+			deps.resolveModel = resolveModel;
+			const { api, commands } = fakePi();
+			registerWorkflowNextCommands(api, deps);
+			const ctx = fakeCtx();
+			const token = encodeWorkflowModelArg(selection);
+
+			await commands.get("workflows")!.handler(`model ${RUN_ID} --__model ${token} --__req ${REQ_ID}`, ctx);
+
+			expect(resolveModel).not.toHaveBeenCalled();
+			expect(service.setModel).toHaveBeenCalledTimes(1);
+			expect(service.setModel).toHaveBeenCalledWith("root-sess", RUN_ID, selection);
+			const receipt = writtenReceipt();
+			expect(receipt.path).toBe(workflowActionReplyPath("root-sess", REQ_ID));
+			expect(receipt.tmpPath).toBe(`${receipt.path}.tmp`);
+			expect(receipt.body).toEqual({ ok: true });
+			expect(notifyTexts(ctx).some((t) => t.includes(`Run ${RUN_ID} model set to ${selection.provider}/${selection.modelId}`))).toBe(true);
+			vi.mocked(writeFileSync).mockClear();
+			vi.mocked(renameSync).mockClear();
+		}
+	});
+
+	it("model --__model 畸形 token / 缺 token / 参数个数不符 → 回执 { ok:false, error.code: 'invalid_params' }，不调 setModel / resolveModel", async () => {
+		const validToken = encodeWorkflowModelArg({ provider: "prov-a", modelId: "model-b" });
+		const nonJsonToken = Buffer.from("not-json", "utf8").toString("base64url");
+		const badShapeToken = Buffer.from(JSON.stringify({ provider: "", modelId: "m" }), "utf8").toString("base64url");
+		const cases = [
+			`model ${RUN_ID} --__model bad!token`,
+			`model ${RUN_ID} --__model ${nonJsonToken}`,
+			`model ${RUN_ID} --__model ${badShapeToken}`,
+			`model ${RUN_ID} --__model`,
+			`model ${RUN_ID} --__model ${validToken} extra`,
+			`model ${RUN_ID} --__model ${validToken} --__model ${validToken}`,
+		];
+		for (const cmd of cases) {
+			const service = makeService();
+			const deps = makeDeps(service);
+			const resolveModel = vi.fn(deps.resolveModel);
+			deps.resolveModel = resolveModel;
+			const { api, commands } = fakePi();
+			registerWorkflowNextCommands(api, deps);
+			const ctx = fakeCtx();
+
+			await commands.get("workflows")!.handler(`${cmd} --__req ${REQ_ID}`, ctx);
+
+			const receipt = writtenReceipt();
+			expect(receipt.tmpPath).toBe(`${receipt.path}.tmp`);
+			const body = receipt.body as { ok: boolean; error: { code: string; message: string } };
+			expect(body.ok).toBe(false);
+			expect(body.error.code).toBe("invalid_params");
+			expect(service.setModel).not.toHaveBeenCalled();
+			expect(resolveModel).not.toHaveBeenCalled();
+			vi.mocked(writeFileSync).mockClear();
+			vi.mocked(renameSync).mockClear();
+		}
 	});
 
 	it("model ref 带 :level 后缀解析保留；回执 { ok: true }", async () => {

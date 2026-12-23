@@ -72,27 +72,29 @@ parameters:
   properties:
     targetType: { type: string, enum: [git-diff, file, dir, text] }
     target: { type: string, minLength: 1, pattern: '\S' }
-    autoCommit: { type: boolean, default: false }
-    maxRounds: { type: integer, default: 10, minimum: 1 }
-    stuckThreshold: { type: integer, default: 3, minimum: 1 }
-    skipCleanAgents: { type: boolean, default: true }
-    recheckAfterFix: { type: boolean, default: false }
+    autoCommit: { type: boolean, default: false, description: "修复后是否自动 commit；必须传 JSON boolean（true/false），字符串 'true'/'false' 会被 schema 前置拒绝" }
+    maxRounds: { type: integer, default: 10, minimum: 1, description: "轮次上限；必须传 JSON number（整数），字符串数字如 '5' 会被 schema 前置拒绝" }
+    stuckThreshold: { type: integer, default: 3, minimum: 1, description: "停滞轮次阈值；必须传 JSON number（整数），字符串数字会被 schema 前置拒绝" }
+    skipCleanAgents: { type: boolean, default: true, description: "是否跳过已 clean 的 agent；必须传 JSON boolean，字符串 'true'/'false' 会被 schema 前置拒绝" }
+    recheckAfterFix: { type: boolean, default: false, description: "fix 后是否全批重审；必须传 JSON boolean，字符串 'true'/'false' 会被 schema 前置拒绝" }
     fixAgent: { type: string }
-    maxFixAttempts: { type: integer, default: 2, minimum: 1 }
-    convergeNewIssues: { type: integer, default: 1, minimum: 1 }
-    convergeRounds: { type: integer, default: 2, minimum: 1 }
+    maxFixAttempts: { type: integer, default: 2, minimum: 1, description: "单问题修复尝试上限；必须传 JSON number（整数），字符串数字会被 schema 前置拒绝" }
+    convergeNewIssues: { type: integer, default: 1, minimum: 1, description: "新发现收敛阈值；必须传 JSON number（整数），字符串数字会被 schema 前置拒绝" }
+    convergeRounds: { type: integer, default: 2, minimum: 1, description: "新发现连续轮次阈值；必须传 JSON number（整数），字符串数字会被 schema 前置拒绝" }
     aggregatorModel: { type: string, description: "cheaper model for the aggregate step in provider/modelId format (optional :thinkingLevel suffix); defaults to the run model" }
     reviewPrompt: { type: string }
     fixPrompt: { type: string }
-    fallowScan: { type: boolean, default: false }
-    agents: { type: string }
+    fallowScan: { type: boolean, default: false, description: "是否前置跑 fallow 静态分析（仅 targetType=git-diff）；必须传 JSON boolean，字符串 'true'/'false' 会被 schema 前置拒绝" }
+    agents: { type: string, minLength: 1, description: "单批 agent .md 绝对路径（逗号分隔），与 batch1..batchN 互斥" }
     batchNames: { type: string }
   patternProperties:
+    # batch1 也由本 patternProperties 覆盖（勿在 properties 重复声明 batch1：AJV strict 拒交集属性）
     "^batch\\d+$":
       type: string
-      description: "任意 batchN 编号，至少一个；值为 agent .md 绝对路径（逗号分隔多 agent）"
+      minLength: 1
+      description: "任意 batchN 编号（含 batch1），非空；值为 agent .md 绝对路径（逗号分隔多 agent）"
   required: [targetType, target]
-  anyOf:
+  oneOf:
     - required: [batch1]
     - required: [agents]
   additionalProperties: false
@@ -2894,9 +2896,9 @@ const reviewPrompt = typeof $ARGS.reviewPrompt === "string" && $ARGS.reviewPromp
 const fixPrompt = typeof $ARGS.fixPrompt === "string" && $ARGS.fixPrompt.trim()
   ? $ARGS.fixPrompt.trim()
   : "修复全部 must-fix 问题（critical/major）。最小正确修复，不做重构、不做风格改动。";
-// 字符串强制转换（m2 exec-review MAJOR-1）：LLM 可能以字符串传布尔/整数（旧 normalizeBool
-// 正是为此防御——"false" ?? false 是 truthy 会误触发 commit）。m3 args-validator
-// （chokepoint + coerceTypes）上线后此处为双保险，直接执行路径仍受保护。
+// 布尔/整数取值兜底：正常 workflow_run 入口已经 assertArgsAgainstSchema 严格类型校验
+//（AJV 无 coerceTypes——字符串 '5'/'false' 在 run 创建前即被拒），恒走 typeof 分支；
+// 字符串分支仅为不经 meta schema 的内部直接执行（直跑脚本体）保留的内部兼容。
 const coerceBool = (v, fallback) =>
   typeof v === "boolean" ? v : v === "true" ? true : v === "false" ? false : fallback;
 const coerceInt = (v, fallback) =>

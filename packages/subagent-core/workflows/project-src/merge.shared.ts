@@ -49,10 +49,24 @@
 // 零 shell 转义面。world.run 首参恒为编译期字面量（zcode 编译器要求）。
 let wt = "";
 const shq = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
-const runSh = (cmd: string, a: readonly string[] = [], opts?: { timeoutMs?: number }): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
-  const bashArgs = ["-c", wt === "" ? `exec "$@"` : `cd ${shq(wt)} && exec "$@"`, "bash", cmd, ...a];
-  // opts 省略时不得显式传 undefined 第三参（引擎规范化为 null 后拒绝）
-  const r = opts === undefined ? world.run("bash", bashArgs) : world.run("bash", bashArgs, opts);
+type CmdRunResult = { exitCode: number; stdout: string; stderr: string };
+// 纯局部目标目录执行器：目录只经 bash 内 cd 切换，绝不写进 world.run opts——pi shim 会把
+// opts.cwd 透传为 proc.exec.input.cwd（宿主 spawn 相对会话 cwd 解析，会话 cwd 不在 workspace
+// 根时 cwd:"main" 即 <会话cwd>/main ENOENT）。runAt 不读写全局 wt。业务参数走位置参数（"$@"）。
+const runAt = (
+  dir: string,
+  cmd: string,
+  a: readonly string[],
+  timeoutMs?: number,
+  forNode = false,
+): Promise<CmdRunResult> => {
+  // 非 node 用途剥除 ELECTRON_RUN_AS_NODE（防拉起 GUI Electron 变纯 node）；runNode 显式置 1
+  //（Electron 执行器跑 JS 必需，真 node 二进制忽略该变量）
+  const envPrefix = forNode ? "export ELECTRON_RUN_AS_NODE=1; " : "unset ELECTRON_RUN_AS_NODE; ";
+  const script = dir === "" ? `${envPrefix}exec "$@"` : `${envPrefix}cd ${shq(dir)} && exec "$@"`;
+  const bashArgs = ["-c", script, "bash", cmd, ...a];
+  // timeoutMs 省略时不得显式传 undefined 第三参（引擎规范化为 null 后拒绝）；只传干净 { timeoutMs }
+  const r = timeoutMs === undefined ? world.run("bash", bashArgs) : world.run("bash", bashArgs, { timeoutMs });
   // world.run 仅在「spawn 失败 / 超时」时 reject（平台契约）——归一为 exit 码形态，
   // 与 pi 壳 runCmd 的「超时 124 / 命令缺失非 0」同构，FAILURE_ROUTES 分类与
   // rerunHint 对两平台一致可用（reject 直接穿透会丢失路由分类）
@@ -62,32 +76,50 @@ const runSh = (cmd: string, a: readonly string[] = [], opts?: { timeoutMs?: numb
     return { exitCode: timedOut ? 124 : 127, stdout: "", stderr: `[${timedOut ? "timeout" : "spawn-failed"}] ${msg}` };
   });
 };
+const runSh = (cmd: string, a: readonly string[] = [], opts?: { timeoutMs?: number }): Promise<CmdRunResult> =>
+  runAt(wt, cmd, a, opts?.timeoutMs, false);
 
 function tailLines(text: string, n: number): string {
   const lines = String(text || "").trimEnd().split("\n");
   return lines.length <= n ? String(text || "").trimEnd() : lines.slice(-n).join("\n");
 }
 
-// nodeAbs 在下方环境预检解析（step 体系外——skipSteps 跳过 preflight 时依然可用）；
-// runNode 闭包引用，调用时恒已赋值。node/pnpm/git 写操作统一经绝对路径或 PATH 前缀，
-// 结构性不依赖引擎默认 PATH（pre-commit 钩子子进程需要可用的 node/npx/pnpm）。
+// nodeAbs（跑 JS 的执行器，runNode 专用）与 hookNodeBinDir（钩子/pnpm 子进程 PATH 目录）
+// 必须分离：打包态 nodeAbs 命中 $TAIJI_AGENT_ENGINE_NODE（Contents/MacOS/Electron），其目录
+// 只有主程序没有 node/npx，把它 prepend 进 PATH 会短路 nvm 补 PATH 导致 git 钩子找不到 node/npx。
 let nodeAbs = "";
-// node 解析候选（按序取首个绝对路径命中）：TAIJI_AGENT_ENGINE_NODE（非空且文件存在，
-// 打包态 Electron 执行器，子进程继承 ELECTRON_RUN_AS_NODE=1）→ PATH → nvm → 常见安装位
+let hookNodeBinDir = "";
+// node 执行器解析候选（按序取首个绝对路径命中，均查可执行位 -x）：TAIJI_AGENT_ENGINE_NODE
+//（打包态 Electron 执行器，runNode 显式注入 ELECTRON_RUN_AS_NODE=1）→ PATH → nvm → 常见安装位
 const NODE_PROBES = [
-  'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -f "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
+  'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -x "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
   "command -v node 2>/dev/null",
   'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
   "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
 ];
-// cwd 显式给定时不吃全局 wt 残留值（skipSteps 大面积跳步时 wt 可能停留在 feature
-// 目录——相对路径脚本调用必须固定在预期 worktree）
-const runNode = (nodeArgs: string[], opts?: { timeoutMs?: number; cwd?: "main" | "feature" }): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
-  if (opts?.cwd !== undefined) wt = opts.cwd === "main" ? mainWt : featWt;
-  return runSh("sh", ["-c", [shq(nodeAbs), ...nodeArgs.map(shq)].join(" ")], opts);
+// 钩子 PATH 专用真 node bin 目录探针（绝不取 $TAIJI_AGENT_ENGINE_NODE 所在目录）：
+// nvm（优先同目录有 npx）→ command -v node → /usr/local/bin /opt/homebrew/bin →
+// 全落空时 mktemp 临时目录写 ELECTRON_RUN_AS_NODE node wrapper。stdout 输出目录（可空串）。
+const hookNodeDirProbe = (runnerAbs: string): string => {
+  const rq = shq(runnerAbs);
+  return [
+    'best=""',
+    'for n in $(ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null); do d=${n%/*}; if [ -x "$d/node" ] && [ -x "$d/npx" ]; then best="$d"; fi; done',
+    'if [ -z "$best" ]; then for n in $(ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null); do d=${n%/*}; if [ -x "$d/node" ]; then best="$d"; fi; done; fi',
+    'if [ -z "$best" ]; then p=$(command -v node 2>/dev/null || true); case "$p" in /*) d=${p%/*}; if [ -x "$d/node" ]; then best="$d"; fi ;; esac; fi',
+    'if [ -z "$best" ]; then for d in /usr/local/bin /opt/homebrew/bin; do if [ -x "$d/node" ]; then best="$d"; break; fi; done; fi',
+    `if [ -z "$best" ] && [ -n ${rq} ]; then t=$(mktemp -d 2>/dev/null || true); if [ -n "$t" ] && [ -d "$t" ]; then if printf '#!/bin/sh\\nELECTRON_RUN_AS_NODE=1 exec %s "$@"\\n' ${rq} > "$t/node" && chmod +x "$t/node"; then best="$t"; fi; fi; fi`,
+    'printf "%s\\n" "$best"',
+  ].join("; ");
 };
-const nodeBinDir = (): string => nodeAbs.slice(0, nodeAbs.lastIndexOf("/"));
-const PATH_PREFIX = (): string => `PATH=${shq(nodeBinDir())}:"$HOME"/Library/pnpm:"$PATH" `;
+// cwd 显式给定时只在本调用内选目录，不污染全局 wt（skipSteps 大面积跳步时 wt 由 execCmd
+// 各自维护——相对路径脚本调用固定到目标 worktree 目录，且不向底层 opts 传 cwd）
+const runNode = (nodeArgs: string[], opts?: { timeoutMs?: number; cwd?: "main" | "feature" }): Promise<CmdRunResult> =>
+  runAt(opts?.cwd === "main" ? mainWt : opts?.cwd === "feature" ? featWt : wt, nodeAbs, nodeArgs, opts?.timeoutMs, true);
+const PATH_PREFIX = (): string => {
+  const head = hookNodeBinDir !== "" ? `${shq(hookNodeBinDir)}:` : "";
+  return `PATH=${head}"$HOME"/Library/pnpm:"$PATH" `;
+};
 
 // 文件读探针（大输出一律落日志文件 + 尾部回读——world.run stdout 256KB 捕获上限，
 // 超限 reject；pr-lifecycle 实测 284940 bytes 炸过）
@@ -126,6 +158,12 @@ for (const script of NODE_PROBES) {
     nodeAbs = p;
     break;
   }
+}
+// 解析钩子 PATH 专用真 node 目录（与跑 JS 的 nodeAbs 解耦）
+{
+  const r = await runSh("sh", ["-c", hookNodeDirProbe(nodeAbs)]);
+  const d = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
+  if (d.startsWith("/")) hookNodeBinDir = d;
 }
 {
   const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);

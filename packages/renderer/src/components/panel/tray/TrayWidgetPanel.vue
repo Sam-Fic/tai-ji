@@ -100,11 +100,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, inject, provide, unref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { WifiOff } from '@lucide/vue'
 import type { GuiComponent, WidgetMeta } from '@zhushanwen/extension-protocol'
-import { GuiComponentRenderer } from '@taiji/ui/rendering-protocol'
+import { GuiComponentRenderer, VIEW_SCOPE_SESSION_KEY } from '@taiji/ui/rendering-protocol'
 import { getState } from '@taiji/core/transport/ws-client'
 import { widgetToneDot } from '@/components/panel/tray/tray-tone'
 import { useTrayWidgetDisplayTitle } from '@/components/panel/tray/use-tray-widget-declaration'
@@ -118,7 +118,17 @@ const props = defineProps<{
   pluginId?: string
   /** entry.guiTree（body 渲染源；空数组 → 整体零 DOM） */
   guiTree: GuiComponent[]
+  /** 条目归属会话 id（托盘按自身 widget 分区 sessionId 透传，如 btw 线 id）：注入树内
+   *  交互原语的导航 viewSessionId，避免回落 drawer 焦点会话而开错会话 overlay；缺省时
+   *  回落外层已注入的视图会话源，不覆盖宿主正常 provide 的值。 */
+  sessionId?: string
 }>()
+
+const parentViewSession = inject(VIEW_SCOPE_SESSION_KEY, undefined)
+provide(
+  VIEW_SCOPE_SESSION_KEY,
+  computed(() => props.sessionId ?? unref(parentViewSession)),
+)
 
 const { t } = useI18n()
 

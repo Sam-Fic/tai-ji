@@ -247,9 +247,9 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
   /**
    * 变更操作（stop/discard/resume/setModel 四动词；setModel 携带 model）：传输走
    * sendWorkflowNextAction 单源（与宿主薄命令同 wire 契约），成功/失败均在 finally
-   * 重取该 session 全量（事件帧可能滞后于 reply，且失败也可能伴随状态已推进，重取即真值）。
-   * 重取错误不覆盖原结果：失败时原 sendWorkflowNextAction 错误原样 reject 交调用方呈现，
-   * 成功时正常 await 重取完成后才 resolve（refresh 内部失败已写 loadError 留痕）。
+   * 触发该 session 全量重取（不 await：动作回执/toast/loading 复位不绑定在另一次 list
+   * RPC 上；事件帧可能滞后于 reply，重取即真值）。refresh 内部自 catch 写 loadError
+   * 从不 reject，动作本身的成败原样透传给调用方。
    */
   async function runAction(
     sessionId: string,
@@ -260,7 +260,7 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
     try {
       await sendWorkflowNextAction(sessionId, action, runId, model)
     } finally {
-      await refresh(sessionId).catch(() => {})
+      void refresh(sessionId)
     }
   }
 

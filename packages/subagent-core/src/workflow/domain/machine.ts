@@ -3,7 +3,7 @@
  *
  * 转移表（事件词表从 WORKFLOW_EVENT_TYPES 派生，无第二份词表）：
  *   init --run.created--> running
- *   running --step.started / step.settled / model.overridden--> running（自环）
+ *   running --step.started / step.bound / step.settled / model.overridden--> running（自环）
  *   running --run.interrupted--> interrupted
  *   running --run.settled[completed|failed|cancelled]--> completed | failed | cancelled
  *   interrupted --model.overridden--> interrupted（自环）
@@ -53,6 +53,7 @@ export const WORKFLOW_RUN_MACHINE = defineStateMachine({
     { from: "init", on: "run.created", to: "running" },
     // running 自环：执行流事件与 run 级模型覆盖不改变 run 状态。
     { from: "running", on: "step.started", to: "running" },
+    { from: "running", on: "step.bound", to: "running" },
     { from: "running", on: "step.settled", to: "running" },
     { from: "running", on: "model.overridden", to: "running" },
     // running 出边：中断 / 终局（run.settled 按 outcome 三分派，互补 guard 互斥）。

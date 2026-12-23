@@ -16,12 +16,19 @@
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import {
+  clearMemberReusePool,
   foldMemberBindings,
+  lookupMemberSubagentId,
   registerMemberRecord,
   resetMemberReusePoolsForTest,
   type MemberReusePoolIo,
 } from "../service/member-reuse-pool.ts";
-import type { WorkflowRunEvent as WorkflowRunLogEvent } from "../../workflow/domain/events.ts";
+import type { WorkflowRunEvent, WorkflowRunEvent as WorkflowRunLogEvent } from "../../workflow/domain/events.ts";
+import { applyEvent, replayRun } from "../../workflow/domain/apply.ts";
+import { RunRepository } from "../../workflow/persistence/run-repository.ts";
+import { RunActor } from "../../workflow/engine/run-actor.ts";
+import type { RunLogWriter, PendingRunLogEvent } from "../../workflow/persistence/run-log-store.ts";
+import { FakeWorkflowPorts } from "../../workflow/__tests__/helpers/engine-harness.ts";
 import { makeDispatchPendingHarness, pendingRegisterOpts } from "./helpers/workflow-dispatch-pending-harness.ts";
 import type { SubagentResult } from "../domain/subagent-model.ts";
 
@@ -173,13 +180,204 @@ describe("foldMemberBindings 新域事件形状（step.started / step.settled �
     ]);
   });
 
-  it("同名多次落定保持首绑不换绑（与旧 agent-started 首派建绑语义一致）", () => {
+  it("同名多次落定最后一次绑定生效（与 registerMemberRecord 覆盖换绑一致）", () => {
     const events: WorkflowRunLogEvent[] = [
       { seq: 1, ts: 1, type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "research", inputHash: "h0", model },
       { seq: 2, ts: 2, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", subagentId: "sa-first" },
       { seq: 3, ts: 3, type: "step.started", stepIndex: 1, kind: "agent", attempt: 1, name: "research", inputHash: "h1", model },
       { seq: 4, ts: 4, type: "step.settled", stepIndex: 1, attempt: 1, outcome: "done", subagentId: "sa-second" },
     ];
-    expect(foldMemberBindings(events).get("research")).toBe("sa-first");
+    expect(foldMemberBindings(events).get("research")).toBe("sa-second");
+  });
+
+  it("未落定 frontier 步只有 step.bound 无 step.settled → fold 仍恢复绑定（清池/跨进程重 fold 不丢）", () => {
+    const events: WorkflowRunLogEvent[] = [
+      { seq: 1, ts: 1, type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "research", inputHash: "h0", model },
+      { seq: 2, ts: 2, type: "step.bound", stepIndex: 0, attempt: 1, subagentId: "sa-frontier" },
+      { seq: 3, ts: 3, type: "run.interrupted", reason: "user_stop" },
+    ];
+    expect(foldMemberBindings(events).get("research")).toBe("sa-frontier");
+  });
+
+  it("step.bound 覆盖旧绑定、step.settled 兜底再覆盖；旧 agent-started 分支兼容保留", () => {
+    const events: WorkflowRunLogEvent[] = [
+      { seq: 1, ts: 1, type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "research", inputHash: "h0", model },
+      { seq: 2, ts: 2, type: "step.bound", stepIndex: 0, attempt: 1, subagentId: "sa-bound" },
+      { seq: 3, ts: 3, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done", subagentId: "sa-settled" },
+      { seq: 4, ts: 4, type: "step.started", stepIndex: 1, kind: "agent", attempt: 1, name: "verify", inputHash: "h1", model },
+      { seq: 5, ts: 5, type: "step.bound", stepIndex: 1, attempt: 1, subagentId: "sa-verify-bound" },
+    ];
+    const folded = foldMemberBindings(events);
+    expect(folded.get("research")).toBe("sa-settled");
+    expect(folded.get("verify")).toBe("sa-verify-bound");
+    const legacy = foldMemberBindings([
+      { seq: 1, ts: 1, type: "agent-started", agent: "research", memberSubagentId: "sa-legacy" } as unknown as WorkflowRunLogEvent,
+    ]);
+    expect(legacy.get("research")).toBe("sa-legacy");
+  });
+});
+
+describe("foldMemberBindings 首扫并发去重（ensureLoaded 在途 promise 共享）", () => {
+  it("并发 lookup 共享同一 scan+fold promise：scanEvents 只调一次、返回同一 Map 内容、settle 后清在途槽", async () => {
+    resetMemberReusePoolsForTest();
+    let releaseScan: (events: WorkflowRunLogEvent[]) => void = () => {};
+    const scanGate = new Promise<WorkflowRunLogEvent[]>((resolve) => {
+      releaseScan = resolve;
+    });
+    const scanEvents = vi.fn(async () => scanGate);
+    const io: MemberReusePoolIo = { scanEvents };
+
+    const p1 = lookupMemberSubagentId("run-concurrent-scan", "research", io);
+    const p2 = lookupMemberSubagentId("run-concurrent-scan", "research", io);
+    expect(scanEvents).toHaveBeenCalledTimes(1);
+
+    releaseScan([
+      { seq: 1, ts: 1, type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "research", inputHash: "h0", model: { provider: "p", modelId: "m" } },
+      { seq: 2, ts: 2, type: "step.bound", stepIndex: 0, attempt: 1, subagentId: "sa-shared" },
+    ]);
+    expect(await Promise.all([p1, p2])).toEqual(["sa-shared", "sa-shared"]);
+
+    // 首扫完成后内存即缓存（不再重扫）；清池后可正常再次首扫（无残留 loadingRuns 卡死）。
+    expect(await lookupMemberSubagentId("run-concurrent-scan", "research", io)).toBe("sa-shared");
+    expect(scanEvents).toHaveBeenCalledTimes(1);
+    await clearMemberReusePool("run-concurrent-scan", io);
+    expect(await lookupMemberSubagentId("run-concurrent-scan", "research", io)).toBe("sa-shared");
+    expect(scanEvents).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("findRunningMembers 在途 finalize 判未释放", () => {
+  it("成员记录已被 trySettleLegacyClosed 置 idle 但 hasInFlightFinalize=true → 仍计入未释放", async () => {
+    const h = makeDispatchPendingHarness();
+    const runId = "run-inflight-finalize";
+    await registerMemberRecord(runId, "research", "sa-finalizing", emptyScanIo);
+    (h.deps as { peekMemberMemory: typeof h.deps.peekMemberMemory }).peekMemberMemory = () => ({
+      ...h.record,
+      id: "sa-finalizing",
+      status: "idle",
+      stopReason: "gc",
+    });
+    (h.deps as { hasInFlightFinalize?: (id: string) => boolean }).hasInFlightFinalize = (id) => id === "sa-finalizing";
+
+    expect(await h.dispatch.findRunningMembers(runId, ["research"])).toEqual(["research"]);
+
+    (h.deps as { hasInFlightFinalize?: (id: string) => boolean }).hasInFlightFinalize = () => false;
+    expect(await h.dispatch.findRunningMembers(runId, ["research"])).toEqual([]);
+  });
+});
+
+function makeInMemoryWriter(nextSeq: number): RunLogWriter {
+  const state = { seq: nextSeq };
+  return {
+    append(pending: PendingRunLogEvent): WorkflowRunEvent {
+      const seq = state.seq;
+      state.seq += 1;
+      return { ...pending, seq, ts: 10_000 + seq } as WorkflowRunEvent;
+    },
+  } as unknown as RunLogWriter;
+}
+
+/** 构造带 1 个 running step 的活体 actor 并挂到 repo（纯内存 writer，零 fs）。 */
+function registerLiveActor(repo: RunRepository, runId: string, stepName: string): RunActor {
+  const model = { provider: "p", modelId: "m" };
+  const events: WorkflowRunLogEvent[] = [
+    {
+      seq: 1,
+      ts: 1001,
+      type: "run.created",
+      runId,
+      mainSessionId: "0f0e0d0c-0b0a-0908-0706-050403020100",
+      owner: { pid: process.pid },
+      spec: { scriptSource: "export default 1;", args: {}, workspace: "/ws" },
+    },
+    { seq: 2, ts: 1002, type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: stepName, inputHash: "h0", model },
+  ];
+  const run = replayRun(events);
+  const actor = new RunActor({
+    run,
+    events: [...events],
+    writer: makeInMemoryWriter(3),
+    runLogPath: `/virtual/${runId}.jsonl`,
+    artifactsDir: "/virtual/artifacts",
+  });
+  repo.registerActor(actor);
+  return actor;
+}
+
+describe("step.bound 派发链发射点（成员派发拿到 subagentId 后、调引擎 run 前）", () => {
+  const runId = "wf-0b6c0a9e-0f0e-4f4f-9a9a-0123456789ab";
+
+  it("新建路径：engine.run 前已 stage+commit step.bound（无 step.settled 亦可 fold 出绑定）", async () => {
+    const repo = new RunRepository({ ports: new FakeWorkflowPorts("/ws") });
+    const actor = registerLiveActor(repo, runId, "research-a");
+    const h = makeDispatchPendingHarness();
+    let boundVisibleAtEngineRun = false;
+    (h.deps.resolveChatEnginePort().run as unknown as Mock).mockImplementation(async () => {
+      boundVisibleAtEngineRun = actor.events.some(
+        (e) => e.type === "step.bound" && e.subagentId === h.record.id && e.stepIndex === 0 && e.attempt === 1,
+      );
+      return { handle: { data: { sessionRef: "s" } }, outcome: { engineId: "pi", content: "ok" } };
+    });
+
+    try {
+      const result = await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), runId, undefined, undefined, undefined, 0);
+      expect(boundVisibleAtEngineRun).toBe(true);
+      expect(result.subagentId).toBe(h.record.id);
+      expect(actor.events.some((e) => e.type === "step.settled")).toBe(false);
+      expect(foldMemberBindings(actor.events).get("research-a")).toBe(h.record.id);
+      // 内存 actor.run 增量与全量 replay 一致
+      expect(actor.run).toEqual(replayRun(actor.events));
+    } finally {
+      repo.unregisterActor(actor);
+    }
+  });
+
+  it("复用（revive）路径：按 revived record 的 subagentId 写 step.bound 后再调 engine.run", async () => {
+    const repo = new RunRepository({ ports: new FakeWorkflowPorts("/ws") });
+    const actor = registerLiveActor(repo, runId, "research-a");
+    await registerMemberRecord(runId, "research-a", "sa-reused", emptyScanIo);
+    const h = makeDispatchPendingHarness();
+    const revived = { ...h.record, id: "sa-reused" };
+    (h.deps as { resumeMemberRecord: typeof h.deps.resumeMemberRecord }).resumeMemberRecord = () => ({
+      kind: "resumed",
+      record: revived,
+    });
+
+    try {
+      await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), runId, undefined, undefined, undefined, 0);
+      const boundEvents = actor.events.filter((e) => e.type === "step.bound");
+      expect(boundEvents).toHaveLength(1);
+      expect(boundEvents[0]).toMatchObject({ stepIndex: 0, attempt: 1, subagentId: "sa-reused" });
+      expect(foldMemberBindings(actor.events).get("research-a")).toBe("sa-reused");
+    } finally {
+      repo.unregisterActor(actor);
+    }
+  });
+
+  it("actor 已关闭时停止本次派发：不硬写 step.bound、走 finalizeAborted 复用中断语义、零引擎 spawn", async () => {
+    const repo = new RunRepository({ ports: new FakeWorkflowPorts("/ws") });
+    const actor = registerLiveActor(repo, runId, "research-a");
+    actor.close();
+    const h = makeDispatchPendingHarness();
+
+    try {
+      await h.dispatch.executeWorkflowAgent(pendingRegisterOpts(), runId, undefined, undefined, undefined, 0);
+      expect(actor.events.some((e) => e.type === "step.bound")).toBe(false);
+      expect(h.deps.finalizeAborted).toHaveBeenCalledWith(h.record);
+      expect((h.deps.resolveChatEnginePort().run as unknown as Mock).mock.calls).toHaveLength(0);
+    } finally {
+      repo.unregisterActor(actor);
+    }
+  });
+
+  it("applyEvent 对活体增量同步也写入 step.subagentId（与 step.bound 发射同一事实链）", () => {
+    const next = applyEvent(
+      replayRun([
+        { seq: 1, ts: 1, type: "run.created", runId, mainSessionId: "s", owner: { pid: 1 }, spec: { scriptSource: "", args: {}, workspace: "/" } },
+        { seq: 2, ts: 2, type: "step.started", stepIndex: 0, kind: "agent", attempt: 1, name: "n", inputHash: "h", model: { provider: "p", modelId: "m" } },
+      ]),
+      { seq: 3, ts: 3, type: "step.bound", stepIndex: 0, attempt: 1, subagentId: "sa-x" },
+    );
+    expect(next.steps[0]?.subagentId).toBe("sa-x");
   });
 });

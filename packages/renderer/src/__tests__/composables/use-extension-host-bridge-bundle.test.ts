@@ -838,12 +838,13 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     wrapper.unmount()
   })
 
-  it('confirm 项再击后 RPC reject → 在途态复位 idle（转圈消失）+ 置灰，按钮脱离永久滞留', async () => {
-    // WS 断连点击取消/中止即触发（D5 in-flight settle 的实测场景）：失败后无重推，
-    // 修复前相位滞留 in-flight（转圈 + 禁用直到下次推送）；修复后回执 reject 落地即复位
+  it('confirm 项再击后 RPC reject → 在途态复位 idle（转圈消失）不置灰可重试，错误 toast 照旧', async () => {
+    // reject 属执行失败（业务拒绝如 lock_held 或 WS 传输失败），非命令缺失：只复位在途相位，
+    // 不进 commandMissing 置灰（命令缺失 false 置灰由上方 ghost-1 用例锁定）。失败后无重推也
+    // 必须可重试，不能永久灰禁。
     const executor = initBridge()
     seedRunningRecord('sub-42')
-    subagentActionSpy.mockRejectedValue(new Error('runtime unavailable (ws not open)'))
+    subagentActionSpy.mockRejectedValueOnce(new Error('lock_held: another operation in progress'))
 
     const wrapper = mountActionBar(
       [{
@@ -862,17 +863,22 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     expect(btn.attributes('data-confirm-phase')).toBe('in-flight')
     await flush()
 
-    // settle 失败 → 相位回 idle：转圈消失，不再滞留「执行中」形态
+    // settle 失败 → 相位回 idle 且不置灰：转圈消失、可重试；错误 toast 照旧
     expect(btn.attributes('data-confirm-phase')).toBe('idle')
     expect(wrapper.find('[data-testid="gui-action-bar-item-spinner"]').exists()).toBe(false)
-    // RL2 置灰通道（render 禁用 + guard 拦再击）：失败反馈可见，零重复分派
-    expect(btn.attributes('disabled')).toBeDefined()
+    expect(btn.attributes('disabled')).toBeUndefined()
+    expect(lastToast().type).toBe('error')
+    expect(providerFrames()).toHaveLength(0)
+
+    // 恢复成功后立即重试（无重推 items）：confirm 两击重新发起第二次 RPC，settle 后回 idle
+    subagentActionSpy.mockResolvedValueOnce({ ok: true })
+    await btn.trigger('click')
     await btn.trigger('click')
     await flush()
-    expect(subagentActionSpy).toHaveBeenCalledTimes(1)
-    expect(providerFrames()).toHaveLength(0)
-    // 错误 toast 照旧（RL6 用户可见失败反馈不回退）
-    expect(lastToast().type).toBe('error')
+    expect(subagentActionSpy).toHaveBeenCalledTimes(2)
+    expect(btn.attributes('data-confirm-phase')).toBe('idle')
+    expect(btn.attributes('disabled')).toBeUndefined()
+    expect(lastToast().type).toBe('info')
     wrapper.unmount()
   })
 

@@ -22,6 +22,7 @@ import {
   __clearSessionCleanupRegistryForTest,
   triggerSessionCleanups,
 } from '@taiji/core/foundation/use-session-scoped-state'
+import type { WorkflowRunView } from '@taiji/shared/workflow-next'
 import { makeRunView } from '@/components/panel/workflow-next/__tests__/workflow-next-fixtures'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
 
@@ -209,8 +210,43 @@ describe('workflow-next store：控制面 runAction', () => {
     api.session.workflowNextList.mockRejectedValueOnce(new Error('workflowNextList offline'))
 
     await expect(store.runAction('s1', 'discard', 'run-a')).rejects.toBe(actionError)
+    await flushPromises()
     expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
     expect(store.loadErrorOf('s1').value).toBe('workflowNextList offline')
+  })
+
+  it('runAction 不 await 重取：list RPC 未回时动作已 settle，list 晚到后写分区；动作失败也立即 reject 不等 list', async () => {
+    const initial = makeRunView({ runId: 'run-a', status: 'interrupted' })
+    api.session.workflowNextList.mockResolvedValueOnce({ runs: [initial] })
+    const store = useWorkflowNextStore()
+    await store.refresh('s1')
+
+    let resolveList!: (reply: { runs: WorkflowRunView[] }) => void
+    api.session.workflowNextList.mockImplementationOnce(
+      () => new Promise<{ runs: WorkflowRunView[] }>((resolve) => { resolveList = resolve }),
+    )
+    api.session.workflowAction.mockResolvedValue(undefined)
+
+    // list 仍 pending，runAction 已成功 settle（动作回执/toast/loading 复位不绑 list）
+    await store.runAction('s1', 'resume', 'run-a')
+    expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+    expect(store.runViewOf('s1', 'run-a').value?.status).toBe('interrupted')
+
+    resolveList({ runs: [makeRunView({ runId: 'run-a', status: 'running' })] })
+    await flushPromises()
+    expect(store.runViewOf('s1', 'run-a').value?.status).toBe('running')
+
+    let rejectList!: (err: Error) => void
+    api.session.workflowNextList.mockImplementationOnce(
+      () => new Promise<{ runs: WorkflowRunView[] }>((_resolve, reject) => { rejectList = reject }),
+    )
+    const actionError = new Error('lock_held')
+    api.session.workflowAction.mockRejectedValue(actionError)
+
+    await expect(store.runAction('s1', 'stop', 'run-a')).rejects.toBe(actionError)
+    rejectList(new Error('list later failed'))
+    await flushPromises()
+    expect(store.loadErrorOf('s1').value).toBe('list later failed')
   })
 })
 

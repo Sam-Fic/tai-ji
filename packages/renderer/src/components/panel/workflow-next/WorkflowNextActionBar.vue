@@ -9,16 +9,15 @@
   ownerAlive 'unknown' 显式标注（fail-closed 三态的可见化）：变更操作会被
   owner_unknown 拒绝，标注让「为什么没有可用操作 / 操作为何被拒」可读。
 
-  派发通道（写清）：stop / resume 走 core api（session.workflowAction，store.runAction
-  单源）；discard / setModel 走宿主薄命令同源 seam（sendWorkflowNextAction，冻结契约
-  taiji.workflowDiscard / taiji.workflowSetModel 的执行体）——overlay 直调 seam 得
-  inline 错误呈现，托盘（G5-2）经 executeHostThinCommand 得 toast 回执，同一 wire
-  契约。失败 inline 留痕（testid wf-next-op-error），不乐观翻状态：按钮集永远由
-  重取后的新 view.ops 决定。
+  派发通道：stop / discard / resume / setModel 四操作统一走 store.runAction（其内部经
+  sendWorkflowNextAction 发 session.workflowAction RPC，并在 finally 后台触发 refresh
+  重取真值、不阻塞动作回执 settle）。失败 inline 留痕（testid wf-next-op-error），
+  不乐观翻状态：按钮集永远由 view.ops 决定。
 
   setModel 用 @taiji/ui Select 选择器：点开时惰性拉 config.listProviders 构建选项
-  （provider × model 扁平表）；选定即派发（model 只含 provider/modelId，thinkingLevel
-  缺省——派发侧四象限规则「仅模型 → 最高档」承接，UI 不代选档位）。
+  （provider.enabled !== false 且 model.enabled !== false，并按 scopedModels 白名单过滤）；
+  选定即派发（model 只含 provider/modelId，thinkingLevel 缺省——派发侧四象限规则
+  「仅模型 → 最高档」承接，UI 不代选档位）。
 -->
 <template>
   <div class="flex flex-col gap-2" data-testid="wf-next-action-bar">
@@ -57,6 +56,7 @@
       <Select
         v-if="modelSelectOpen"
         v-model="selectedModelIndex"
+        :disabled="pendingOp !== null"
       >
         <SelectTrigger
           class="h-[28px] w-[220px] text-[length:var(--text-xs)]"
@@ -104,6 +104,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { config } from '@/api'
+import { filterModelCandidates } from '@/lib/model-candidates'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
 
 const props = defineProps<{
@@ -132,17 +133,21 @@ const ownerUnknown = computed(() => props.run.ownerAlive === 'unknown')
 
 const pendingOp = ref<WorkflowRunAction | null>(null)
 const actionError = ref<string | null>(null)
+let dispatchSeq = 0
 
 async function dispatch(op: WorkflowRunAction, model?: ModelSelection): Promise<void> {
+  if (pendingOp.value !== null) return
+  const seq = ++dispatchSeq
+  const targetRunId = props.run.runId
   pendingOp.value = op
   actionError.value = null
   try {
-    await store.runAction(props.sessionId, op, props.run.runId, model)
-    if (op === 'setModel') modelSelectOpen.value = false
+    await store.runAction(props.sessionId, op, targetRunId, model)
+    if (op === 'setModel' && seq === dispatchSeq) modelSelectOpen.value = false
   } catch (e) {
-    actionError.value = e instanceof Error ? e.message : String(e)
+    if (seq === dispatchSeq) actionError.value = e instanceof Error ? e.message : String(e)
   } finally {
-    pendingOp.value = null
+    if (seq === dispatchSeq) pendingOp.value = null
   }
 }
 
@@ -156,35 +161,38 @@ const modelOptions = ref<Array<{ key: string; label: string; model: ModelSelecti
 let optionsLoaded = false
 
 async function toggleModelSelect(): Promise<void> {
+  if (pendingOp.value !== null) return
   modelSelectOpen.value = !modelSelectOpen.value
   if (!modelSelectOpen.value || optionsLoaded) return
   try {
-    const { providers } = await config.listProviders()
-    const flat: Array<{ key: string; label: string; model: ModelSelection }> = []
-    for (const provider of providers) {
-      for (const model of provider.models) {
-        if (model.enabled === false) continue
-        flat.push({
-          key: `${provider.id}/${model.id}`,
-          label: `${provider.name} / ${model.name ?? model.id}`,
-          model: { provider: provider.id, modelId: model.id },
-        })
-      }
-    }
-    modelOptions.value = flat
+    const { providers, scopedModels } = await config.listProviders()
+    modelOptions.value = filterModelCandidates(providers, scopedModels).map(({ key, provider, model }) => ({
+      key,
+      label: `${provider.name} / ${model.name ?? model.id}`,
+      model: { provider: provider.id, modelId: model.id },
+    }))
     optionsLoaded = true
   } catch (e) {
     actionError.value = e instanceof Error ? e.message : String(e)
   }
 }
 
+// 切 run（未走 :key 重建的同实例 setProps 路径）不残留上一 run 的错误、在途锁与选择器态
+watch(() => props.run.runId, () => {
+  dispatchSeq += 1
+  pendingOp.value = null
+  actionError.value = null
+  modelSelectOpen.value = false
+  selectedModelIndex.value = ''
+  modelOptions.value = []
+  optionsLoaded = false
+})
+
 /** Select 选中（v-model 到达）→ 下标映射回 ModelSelection 派发 setModel；选中后复位空值使重选同一项可再触发。 */
 watch(selectedModelIndex, (value) => {
   if (value === '') return
+  selectedModelIndex.value = ''
   const option = modelOptions.value[Number(value)]
-  if (option) {
-    selectedModelIndex.value = ''
-    void dispatch('setModel', option.model)
-  }
+  if (option) void dispatch('setModel', option.model)
 })
 </script>

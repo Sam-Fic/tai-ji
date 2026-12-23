@@ -82,6 +82,8 @@ export const GLOBAL_SLOT_KEYS = {
   atomicWriteTmpSeq: "@zhushanwen/subagent-core.atomicWriteTmpSeq",
   /** fileLockProcessState：进程内活跃文件锁表与退出钩安装标记（src/shared/file-lock.ts）。 */
   fileLockProcessState: "@zhushanwen/subagent-core.fileLockProcessState",
+  /** workflowLiveRunActors：进程内活体 run actor 与所属仓库表（workflow/persistence/run-repository.ts）。 */
+  workflowLiveRunActors: "@zhushanwen/subagent-core.workflowLiveRunActors",
 } as const;
 
 /** 槽键名（`GLOBAL_SLOT_KEYS` 的键集合）。 */

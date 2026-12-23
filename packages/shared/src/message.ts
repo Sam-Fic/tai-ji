@@ -803,6 +803,15 @@ const WORKFLOW_DONE_REASON_OUTCOME: Record<WorkflowDoneReason, WorkflowResultOut
   partially_succeeded: 'neutral',
 }
 
+/** deliverSettlement 直写 outcome（done / failed / cancelled）→ 三态判定：取消必须归
+ *  neutral 而非经 reason:'aborted' 冒充失败；time_limited / partially_succeeded 无独立
+ *  词时回退 reason 表。 */
+const WORKFLOW_NOTIFY_OUTCOME_MAP: Record<string, WorkflowResultOutcome> = {
+  done: 'completed',
+  failed: 'failed',
+  cancelled: 'neutral',
+}
+
 /** reason 词表成员判定（hasOwnProperty.call 检查原型链键如 toString/constructor；不用
  *  Object.hasOwn——renderer 侧 vue-tsc 的 lib 是 ES2020，报 TS2550，同 core route-inbound 先例） */
 function asWorkflowDoneReason(v: unknown): WorkflowDoneReason | null {
@@ -834,7 +843,9 @@ export interface WorkflowResultNotify {
  * 失败分级（D5，消费侧落点不同）：
  * - runId 缺失 / 非 string / 空串 → null：去重键不可得，消费侧落「消息级」中性
  *   （不产出子代理、只增 neutralCount）
- * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性
+ * - outcome 为 done / failed / cancelled（deliverSettlement 直写）→ 优先按 outcome 映射
+ *   （done→completed / failed→failed / cancelled→neutral）
+ * - outcome 缺席或其余值 → 回退 reason 映射；reason 也缺失 / 词表外 → outcome:'neutral'
  */
 export function parseWorkflowResultNotify(details: unknown): WorkflowResultNotify | null {
   const accepted = acceptContractRecord(WORKFLOW_RESULT_CONTRACT.schema, details)
@@ -844,10 +855,15 @@ export function parseWorkflowResultNotify(details: unknown): WorkflowResultNotif
   if (!runId) return null
   const name = asRecordString(d.name)
   const reason = asWorkflowDoneReason(d.reason)
-  if (!reason) return name ? { runId, outcome: 'neutral', name } : { runId, outcome: 'neutral' }
+  const directOutcome = typeof d.outcome === 'string' ? WORKFLOW_NOTIFY_OUTCOME_MAP[d.outcome] : undefined
+  if (!reason) {
+    const outcome = directOutcome ?? 'neutral'
+    return name ? { runId, outcome, name } : { runId, outcome }
+  }
+  const outcome = directOutcome ?? WORKFLOW_DONE_REASON_OUTCOME[reason]
   return name
-    ? { runId, outcome: WORKFLOW_DONE_REASON_OUTCOME[reason], reason, name }
-    : { runId, outcome: WORKFLOW_DONE_REASON_OUTCOME[reason], reason }
+    ? { runId, outcome, reason, name }
+    : { runId, outcome, reason }
 }
 
 export interface ManagedSessionNotify {

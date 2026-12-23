@@ -18,6 +18,7 @@
 import { existsSync, readdirSync } from "node:fs";
 
 import { isPidAlive, readPidStartTimeSec } from "../../shared/file-lock.ts";
+import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
 import { WorkflowOpError } from "../application/errors.ts";
 import { applyEvent, replayRun } from "../domain/apply.ts";
 import type { WorkflowRunEvent } from "../domain/events.ts";
@@ -102,6 +103,27 @@ function defaultOwnerProbes(): OwnerProbes {
 
 function isEnoent(err: unknown): boolean {
   return err instanceof Error && "code" in err && err.code === "ENOENT";
+}
+
+type LiveRunActorEntry = {
+  repo: RunRepository;
+  actor: RegisteredRunActor;
+};
+
+type LiveRunActorSlot = {
+  entries: Map<string, LiveRunActorEntry>;
+};
+
+const LIVE_RUN_ACTOR_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.workflowLiveRunActors);
+
+/** 活体 actor 表（runId → 活体 actor 与其所属仓库）挂进程级全局槽，避免 CJS/ESM 多入口 bundle 各持 Map 分裂。 */
+function getLiveActorEntries(): Map<string, LiveRunActorEntry> {
+  let slot = Reflect.get(globalThis, LIVE_RUN_ACTOR_SLOT_KEY) as LiveRunActorSlot | undefined;
+  if (!slot) {
+    slot = { entries: new Map<string, LiveRunActorEntry>() };
+    Reflect.set(globalThis, LIVE_RUN_ACTOR_SLOT_KEY, slot);
+  }
+  return slot.entries;
 }
 
 export class RunRepository {
@@ -228,10 +250,37 @@ export class RunRepository {
 
   registerActor(actor: RegisteredRunActor): void {
     this.actors.set(actor.runId, actor);
+    getLiveActorEntries().set(actor.runId, { repo: this, actor });
   }
 
   unregisterActor(actor: RegisteredRunActor): void {
     if (this.actors.get(actor.runId) === actor) this.actors.delete(actor.runId);
+    const entries = getLiveActorEntries();
+    if (entries.get(actor.runId)?.actor === actor) entries.delete(actor.runId);
+  }
+
+  /**
+   * 成员派发调引擎 run 前经活体 actor 写事务固化 step.bound；actor 关闭 / run 非 running / step 缺席返回 false。
+   * 本进程无该 run 的活体 actor（SAR 直调占位 / 非新域托管 run）= 无新域 run log 可写，返回 true 放行。
+   */
+  static async writeStepBound(
+    runId: string,
+    stepIndex: number | undefined,
+    subagentId: string,
+  ): Promise<boolean> {
+    if (stepIndex === undefined) return true;
+    const entry = getLiveActorEntries().get(runId);
+    if (entry === undefined) return true;
+    const holder = { bound: false };
+    await entry.repo.mutateActor(entry.actor, (ctx) => {
+      if (entry.actor.closed || ctx.currentRun().status !== "running") return;
+      const step = ctx.currentRun().steps[stepIndex];
+      if (step === undefined) return;
+      ctx.stage({ type: "step.bound", stepIndex, attempt: step.attempt, subagentId });
+      ctx.commit();
+      holder.bound = true;
+    });
+    return holder.bound;
   }
 
   getActor(mainSessionId: string, runId: string): RegisteredRunActor | undefined {

@@ -1448,18 +1448,33 @@ export class SessionRecords {
   }
 
   /**
-   * 指定 workflow frontier 成员名是否仍有运行中子代理（内存派生视图只读快照；判据 =
-   * parentRunId + 成员名匹配且 isSubagentRunning——与 getRunningCounts 同源缓存，
-   * 无缓存条目 = 本进程未跟踪到运行中子代理，返回 false，不触发扫描不拉取）。
-   * 成员名载体：Subagent.slug（派发时 description ?? agent 生成的标签）或 agent
-   * 类型名；不按 stepIndex 匹配——记录 stepIndex 只在首次创建写入，跨 step revive
-   * 续跑时仍是旧 stepIndex，按 stepIndex 会漏检 revive 成员。
+   * 指定 subagentId 集合中是否有运行中子代理（内存派生视图 isSubagentRunning 只读快照，
+   * 查 cache.subagents.get(id) 精确比对，不按 slug / agent 类型名匹配）。供 workflow-next
+   * 投影按 step.subagentId 判定 frontierReleased。无缓存分区 = 未跟踪到运行中子代理，
+   * 返回 false，不触发扫描不拉取。
    */
-  hasRunningWorkflowMember(sessionId: string, runId: string, name: string): boolean {
+  hasRunningSubagentIds(sessionId: string, subagentIds: readonly string[]): boolean {
     const cache = this.recordEntriesCaches.get(sessionId)
     if (!cache) return false
+    for (const id of subagentIds) {
+      const record = cache.subagents.get(id)
+      if (record !== undefined && isSubagentRunning(record)) return true
+    }
+    return false
+  }
+
+  /**
+   * 指定 run 下精确 slug 集合是否有运行中子代理（无绑定 subagentId 时的保守兜底；调用方仅传
+   * 未截断的短 slug，本方法不匹配 agent 类型名、不按 stepIndex 匹配）。无缓存分区返回 false，
+   * 不触发扫描不拉取。
+   */
+  hasRunningWorkflowSlugs(sessionId: string, runId: string, slugs: readonly string[]): boolean {
+    if (slugs.length === 0) return false
+    const cache = this.recordEntriesCaches.get(sessionId)
+    if (!cache) return false
+    const slugSet = new Set(slugs)
     for (const r of cache.subagents.values()) {
-      if (r.parentRunId === runId && (r.slug === name || r.agent === name) && isSubagentRunning(r)) return true
+      if (r.parentRunId === runId && slugSet.has(r.slug) && isSubagentRunning(r)) return true
     }
     return false
   }

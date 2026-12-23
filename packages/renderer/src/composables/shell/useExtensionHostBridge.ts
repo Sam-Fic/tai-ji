@@ -773,8 +773,8 @@ export function initExtensionHostBridge(app: App): void {
   // 回执是 RPC Promise 的落地（tray-panel-interact §3.3 D5 in-flight settle）：旧形态
   // `void commandRegistry.execute(...)` 丢弃 Promise、只回同步可用性，RPC 失败（WS 断连）
   // 时 Actionbar confirm 两段式的在途态等不到 settle、无重推 → 按钮永久滞留转圈+禁用。
-  // 透传后：resolve 可用性布尔（false = 命令缺失，同步判定）；reject = RPC 失败（薄命令
-  // 已在 host-thin-commands 出错误 toast，此处原错上浮供在途态复位 + 置灰）。
+  // 透传后：resolve 可用性布尔（false = 命令缺失，按 missing 判）；reject = RPC/业务失败
+  // （薄命令已在 host-thin-commands 出错误 toast，此处原错上浮供在途态复位 idle 供重试，不置灰）。
   // ctx 注入（overlay 重构「定时任务挂点」节契约）：ViewHost scope 的 viewSessionId
   // 经 dispatchTreeInteraction 以 ctx 形态传入（不合入 args）。本壳按命令声明
   // viewSessionArg 决定是否构造新对象 { ...(args ?? {}), [viewSessionArg] }（浮层

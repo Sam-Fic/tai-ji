@@ -286,6 +286,8 @@ function scanEventAnchorsInto(
 
 export class SubagentStore {
   private readonly records = new Map<string, SubagentState>();
+  /** 在途 doFinalizeRecord promise 表：覆盖 trySettleLegacyClosed 置 idle 后到终态收尾完成的窗口。 */
+  private readonly inFlightFinalize = new Map<string, Promise<unknown>>();
   private readonly listeners = new Set<ChangeListener>();
   private _disposed = false;
   /** 孤儿终态恢复的已判定缓存（residual-fixes）：running 残留形态无 sidecar 锚，同进程重复调用跳过。 */
@@ -1182,6 +1184,20 @@ export class SubagentStore {
     bestEffortPiCall(pi, `manifest-write-failed entry (${id})`, (active) => {
       active.appendEntry?.("subagent:manifest-write-failed", { id, error: msg });
     });
+  }
+
+  /** 该子代理是否有未完成的 doFinalizeRecord（内存窗口内为真，完成后清除）。 */
+  hasInFlightFinalize(subagentId: string): boolean {
+    return this.inFlightFinalize.has(subagentId);
+  }
+
+  /** 登记在途 finalize promise，settle 时按 promise 身份删除（不误删后到的同 id 新条目）。 */
+  trackInFlightFinalize(subagentId: string, promise: Promise<unknown>): void {
+    this.inFlightFinalize.set(subagentId, promise);
+    const cleanup = (): void => {
+      if (this.inFlightFinalize.get(subagentId) === promise) this.inFlightFinalize.delete(subagentId);
+    };
+    void promise.then(cleanup, cleanup);
   }
 
   /** 按 id 查找。返回可变子代理（仅 runtime 内部用）。 */

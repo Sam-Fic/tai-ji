@@ -144,12 +144,31 @@
           </div>
         </div>
 
-        <!-- 思考等级下拉菜单：第一项默认 + 7 档（不支持置灰） -->
+        <!-- 思考等级下拉菜单：第一项默认 + 7 档（未知支持集时非默认档置灰，默认恒可选） -->
         <div
           v-else-if="openMenu === 'level'"
           class="mt-2 rounded-md border border-border-strong bg-bg-input p-1"
           data-testid="wf-set-model-level-menu"
         >
+          <div v-if="providersError !== null" class="flex flex-col items-start gap-1.5 px-2 py-1.5" data-testid="wf-set-model-level-providers-error">
+            <p class="break-words text-[length:var(--text-xs)] text-danger">{{ providersError }}</p>
+            <Button
+              variant="secondary"
+              size="dense"
+              :disabled="providersLoading || pending"
+              data-testid="wf-set-model-level-providers-retry"
+              @click="loadProviders(true)"
+            >
+              {{ t('panel.workflowNext.retry') }}
+            </Button>
+          </div>
+          <p
+            v-else-if="providersLoading || !providersLoaded"
+            class="px-2 py-1 text-[length:var(--text-2xs)] text-neutral-dim"
+            data-testid="wf-set-model-level-loading"
+          >
+            {{ t('common.loading') }}
+          </p>
           <Button
             variant="ghost"
             size="dense"
@@ -174,7 +193,10 @@
             @click="selectLevel(opt.level)"
           >
             <span class="min-w-0 truncate">{{ levelText(opt.level) }}</span>
-            <span v-if="!isLevelSupported(opt.level)" class="shrink-0 font-sans text-[length:var(--text-2xs)] text-neutral-dim">
+            <span
+              v-if="providersLoaded && !providersLoading && !isLevelSupported(opt.level)"
+              class="shrink-0 font-sans text-[length:var(--text-2xs)] text-neutral-dim"
+            >
               {{ t('panel.workflowNext.setModelDialog.levelUnsupported') }}
             </span>
             <Check v-else-if="draftLevel === opt.level" class="size-3 shrink-0 text-accent" aria-hidden="true" />
@@ -226,6 +248,7 @@ import { useI18n } from 'vue-i18n'
 import { Check, ChevronDown, Loader2 } from '@lucide/vue'
 import type { ModelSelection } from '@taiji/shared/workflow-next'
 import { THINKING_LEVELS, isThinkingLevel } from '@taiji/core/domain/composer/thinking-levels'
+import { filterModelCandidates } from '@/lib/model-candidates'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { config } from '@/api'
@@ -264,25 +287,32 @@ const workflowNextStore = useWorkflowNextStore()
 const popoverStore = useWorkflowSetModelStore()
 
 const view = computed(() => workflowNextStore.runViewOf(props.sessionId, props.runId).value)
-/** run 级当前生效模型 = modelOverride 优先、回落 spec.initialModel（WorkflowRunView 无顶层 model 字段） */
-const currentModel = computed<ModelSelection | undefined>(
-  () => view.value?.modelOverride ?? view.value?.spec.initialModel,
-)
+/** run 级当前生效模型 = modelOverride 优先、回落 spec.initialModel、再回落末步执行模型 */
+const currentModel = computed<ModelSelection | undefined>(() => {
+  const v = view.value
+  if (!v) return undefined
+  return v.modelOverride ?? v.spec.initialModel ?? v.steps[v.steps.length - 1]?.model
+})
 
 const draftProvider = ref(currentModel.value?.provider ?? '')
 const draftModelId = ref(currentModel.value?.modelId ?? '')
 const draftLevel = ref(currentModel.value?.thinkingLevel ?? '')
-// 冷启动打开时 store 分区可能尚未拉到 run：首次拿到 currentModel 且用户未改草稿时回填一次，
-// 之后后台 refresh 不覆盖草稿；用户一旦手动改选即永久锁定草稿不被自动回填。
-let userTouchedDraft = false
-let hasHydratedDraft = false
+// 上次同步快照：draft 仍等于快照说明用户未手动改过（含未加载时的空初值与 refresh 返回前的
+// 「默认」点选），外部 currentModel 变化即跟随覆盖；draft 偏离快照则视为用户脏草稿不覆盖。
+const draftSnapshot = (): string =>
+  JSON.stringify([draftProvider.value, draftModelId.value, draftLevel.value])
+let lastSyncedKey: string = draftSnapshot()
 
-watch(currentModel, (m) => {
-  if (!m || userTouchedDraft || hasHydratedDraft) return
+function syncDraftFrom(m: ModelSelection): void {
   draftProvider.value = m.provider
   draftModelId.value = m.modelId
   draftLevel.value = m.thinkingLevel ?? ''
-  hasHydratedDraft = true
+  lastSyncedKey = draftSnapshot()
+}
+
+watch(currentModel, (m) => {
+  if (!m || draftSnapshot() !== lastSyncedKey) return
+  syncDraftFrom(m)
 }, { immediate: true })
 const openMenu = ref<'model' | 'level' | null>(null)
 const searchQuery = ref('')
@@ -340,9 +370,12 @@ const currentDraftOption = computed(
 )
 
 function isLevelSupported(level: string): boolean {
+  if (level === '') return true
+  // 未选草稿模型 / 目录拉取中或未拉取 / 草稿模型不在目录：非默认档一律不伪装支持
+  if (draftModelId.value === '') return false
+  if (providersLoading.value || !providersLoaded.value) return false
   const option = currentDraftOption.value
-  // 目录尚未拉到时（如当前草稿不在目录中）不伪装置灰已知草稿模型的档位；未选模型时不允许选档
-  if (option === null) return draftModelId.value !== ''
+  if (option === null) return false
   return option.thinkingLevels.includes(level)
 }
 
@@ -367,20 +400,13 @@ async function loadProviders(force = false): Promise<void> {
   providersLoading.value = true
   providersError.value = null
   try {
-    const { providers } = await config.listProviders()
-    const flat: ModelOption[] = []
-    for (const provider of providers) {
-      for (const model of provider.models) {
-        if (model.enabled === false) continue
-        flat.push({
-          key: `${provider.id}/${model.id}`,
-          provider: provider.id,
-          modelId: model.id,
-          thinkingLevels: supportedThinkingLevelsOf(model),
-        })
-      }
-    }
-    modelOptions.value = flat
+    const { providers, scopedModels } = await config.listProviders()
+    modelOptions.value = filterModelCandidates(providers, scopedModels).map(({ key, provider, model }) => ({
+      key,
+      provider: provider.id,
+      modelId: model.id,
+      thinkingLevels: supportedThinkingLevelsOf(model),
+    }))
     providersLoaded.value = true
   } catch (e) {
     providersError.value = e instanceof Error ? e.message : String(e)
@@ -396,12 +422,11 @@ function toggleMenu(menu: 'model' | 'level'): void {
     return
   }
   openMenu.value = menu
-  if (menu === 'model') void loadProviders()
+  if (menu === 'model' || menu === 'level') void loadProviders()
 }
 
 function selectModel(opt: ModelOption): void {
   if (pending.value) return
-  userTouchedDraft = true
   levelWarn.value = null
   if (draftLevel.value !== '' && !opt.thinkingLevels.includes(draftLevel.value)) {
     const previousLabel = levelPlainLabel(draftLevel.value)
@@ -416,8 +441,13 @@ function selectModel(opt: ModelOption): void {
 function selectLevel(level: string): void {
   if (pending.value) return
   if (level !== '' && !isLevelSupported(level)) return
-  userTouchedDraft = true
   draftLevel.value = level
+  // draftModelId 为空时点「默认」：已加载到 currentModel 则顺手补齐模型身份；尚未加载完
+  // 则不改 draft（快照不变 = 非用户脏草稿，等 currentModel 到达后由快照逻辑回填，不卡死）。
+  if (draftModelId.value === '' && currentModel.value) {
+    draftProvider.value = currentModel.value.provider
+    draftModelId.value = currentModel.value.modelId
+  }
   levelWarn.value = null
   openMenu.value = null
 }

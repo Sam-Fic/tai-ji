@@ -11,7 +11,7 @@ Pi 的 subagent + workflow 合并包：任务委派 + 多 agent 编排（单文�
 | `subagent_message` | `message` / `fork-from`（2 个） | `message`：`subagentId` + `text` 必填；`fork-from`：`sourceSubagentId` 必填 |
 | `workflow_run` | —（单动作） | `name`（`.js` 脚本路径，支持 `~/` 展开，传绝对路径）+ 可选 `args` / `model` / `thinkingLevel`，见「Workflow 生命周期」节 |
 | `workflow_control` | `status` / `list` / `stop` / `discard` / `resume` / `setModel`（6 个） | `runId` 除 `list` 外均必填；`setModel` 另需 `model`（可选 `thinkingLevel`），见「Workflow 生命周期」节 |
-| `subagent_set_model` | —（单动作） | `subagentId`（chat 记录）**或** `runId`（workflow run 级）二选一必填；`model` 必填（`provider/modelId`，全等校验）；`thinkingLevel` 可选（缺省/不可用 = 该模型最高可用档）。活进程：模型立即热切、档位记录到下一回合；无活进程：两者均记录 |
+| `subagent_set_model` | —（单动作） | `subagentId` **必填**（chat 子代理记录 id；缺失抛错——workflow run 改模型用 `workflow_control setModel`）；`model` 必填（`provider/modelId` 全等校验，或无 `/` 裸 id 先按档位 id 解析、未命中再全等匹配）；`thinkingLevel` 可选（缺省/不可用 = 该模型最高可用档）。活进程：模型立即热切、档位记录到下一回合；无活进程：两者均记录 |
 | `message_manage` | `revoke` / `edit`（2 个） | `target`（受管会话，来自 list_sessions）+ `action` 必填；`entryId` / `deliveryId` / 内容定位按 action 提供 |
 
 ### 并行派发 + 组聚合（`group`）
@@ -89,12 +89,12 @@ fork 链（`fork:true` 会话分支）有内置深度护栏 `MAX_FORK_DEPTH = 10
 - **`workflow_control`（控制面，deferred 工具）**：`action` 共 6 个；runId 形态为 `wf-<uuid v4>`，非 `list` 动作均要求合法 `runId`（否则 `invalid_params`）。
   - `status`：`{"action":"status","runId":"<id>"}` 返回该 run 的 `WorkflowRunView`。
   - `list`：`{"action":"list"}` 返回 `{ runs: [...] }`（本会话全部 run 视图，无需 `runId`）。
-  - `stop`：`{"action":"stop","runId":"<id>"}` 中断 running run → 落 `run.interrupted` 转 `interrupted`（reason `user_stop`；owner 进程已死时按 `owner_process_exited` 收编），注销 pending 并释放成员复用缓存与窗口引擎，**不发终局完成通知**；已 `interrupted` 或终态 run 拒绝（`not_interrupted` / 终态拒绝）。可随后 `resume`。
+  - `stop`：`{"action":"stop","runId":"<id>"}` 中断 running run → 落 `run.interrupted` 转 `interrupted`（reason `user_stop`；owner 进程已死时按 `owner_process_exited` 收编），注销 pending 并释放窗口引擎、保留同进程成员复用缓存供续写（跨进程续跑由 run log fold 重建绑定），**不发终局完成通知**；已 `interrupted` 或终态 run 拒绝（`not_interrupted` / 终态拒绝）。可随后 `resume`。
   - `discard`：`{"action":"discard","runId":"<id>"}` 将非终态 run 结算为 `cancelled` **终态**（写 `run.settled(outcome:"cancelled")`，注销 pending 并释放复用缓存与窗口引擎，投递 `cancelled` 终局通知）；不可 resume，只能重新 `workflow_run`。终态 run 拒绝。
   - `resume`：`{"action":"resume","runId":"<id>"}` 对 `interrupted` run 按冻结的脚本源码断点续跑：已落定步骤按 run log 回放，断点 frontier 重派前经 `areFrontierStepsReleased` 核实前代成员已释放；本动作不接收 `model` 参数，切模型用 `setModel`。TUI `/workflows resume <id>` 同能力。
   - `setModel`：`{"action":"setModel","runId":"<id>","model":"<provider/modelId 或档位 id>","thinkingLevel":"<可选档位>"}` 覆盖后续步骤使用的模型（落 `model.overridden`，`running` / `interrupted` 状态不变）。
 - **session 非 reload 关闭时**，所有 running run 转 `interrupted`（reason `shutdown`）并注销 pending——回原 session 可 `resume` 续跑；reload 保活在途 run 由新 session_start 接管。
-- **持久化 = 单文件事件流**（`<dataDir>/ext-sessions/<mainSessionId>/workflow/runs/<runId>.jsonl`，append-only 单一事实源，终局通知 details 携带 `runLogPath`）：7 类事件（`run.created` / `step.started` / `step.settled` / `model.overridden` / `run.interrupted` / `run.resumed` / `run.settled`）经 `applyEvent` / `replayRun` 折叠重建实体，信封无版本字段 `v`、`seq` 从 1 严格 +1。
+- **持久化 = 单文件事件流**（`<dataDir>/ext-sessions/<mainSessionId>/workflow/runs/<runId>.jsonl`，append-only 单一事实源，终局通知 details 携带 `runLogPath`）：8 类事件（`run.created` / `step.started` / `step.bound` / `step.settled` / `model.overridden` / `run.interrupted` / `run.resumed` / `run.settled`）经 `applyEvent` / `replayRun` 折叠重建实体，信封无版本字段 `v`、`seq` 从 1 严格 +1。
 - **步骤结果信封与失败语义**：单步以 `step.settled`（`done` / `failed`）落定，脚本侧 `agent()` / `effect()` 收到 `StepOutcomeEnvelope`（`{ok:true,value,rawText}` 或 `{ok:false,error}`）自行处理；脚本正常 return → `completed`（大结果超阈值 spill 到 artifacts 目录并在通知附绝对路径），脚本抛出 / worker 退出 / 结果不可序列化或 spill 写失败 → `failed`（附错误原因）。无 worker 崩溃自动重建/重试（ADR-0190：不做自动恢复，失败显式上报）。
 
 ## 性能：sessions-index.json 持久化索引

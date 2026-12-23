@@ -3,8 +3,9 @@
  *
  * WorkflowRunView 是 runtime 投影的完整形状（redesign §8.1/§8.2 视图字段全集）——
  * 工厂给足全字段基线，用例按场景覆写 status / ops / ownerAlive 等关注字段。ops 组合
- * 基线三档：interrupted（stop 否 / 其余允许）、running（stop·discard·setModel 允许 /
- * resume 否）、terminal（全否）——与设计 §10 序列表的操作资格一致。
+ * 基线三档：interrupted（stop 否 / 其余允许）、running 本进程 ownerIsSelf（stop·discard·setModel
+ * 允许 / resume 否——跨进程 owner_alive 拒绝由显式 ops 覆写）、terminal（全否）——与生产
+ * deriveOps 裁决一致。
  */
 import type { WorkflowRunOps, WorkflowRunView } from '@taiji/shared/workflow-next'
 
@@ -16,13 +17,12 @@ export const OPS_INTERRUPTED: WorkflowRunOps = {
   setModel: { allowed: true },
 }
 
-/** running 场景 ops（§10：running 不允许 resume / setModel 走 owner_alive 拒绝？——
- * 按 §7 裁决：running 上 setModel 经 owner_alive 拒绝，不暴露）。 */
+/** running 本进程（ownerIsSelf）场景 ops：stop / discard / setModel 允许，resume 拒 owner_alive。 */
 export const OPS_RUNNING: WorkflowRunOps = {
   stop: { allowed: true },
   discard: { allowed: true },
   resume: { allowed: false, code: 'run_already_running', reason: 'owner_alive' },
-  setModel: { allowed: false, code: 'run_already_running', reason: 'owner_alive' },
+  setModel: { allowed: true },
 }
 
 /** terminal 场景 ops（终态四操作全拒）。 */
@@ -47,7 +47,7 @@ let seqCounter = 0
 export function makeRunView(overrides: Partial<WorkflowRunView> = {}): WorkflowRunView {
   seqCounter += 1
   const status = overrides.status ?? 'interrupted'
-  const runId = overrides.runId ?? `run-${seqCounter.toString().padStart(3, '0')}`
+  const runId = overrides.runId ?? `wf-00000000-0000-4000-8000-${seqCounter.toString().padStart(12, '0')}`
   return {
     runId,
     mainSessionId: 'main-session',
@@ -56,7 +56,7 @@ export function makeRunView(overrides: Partial<WorkflowRunView> = {}): WorkflowR
       args: {},
       workspace: '/tmp/workspace',
     },
-    artifactsDir: `/tmp/wf-test/${runId}/artifacts`,
+    artifactsDir: '/tmp/wf-test/artifacts',
     runLogPath: `/tmp/wf-test/runs/${runId}.jsonl`,
     status,
     owner: status === 'running' ? { pid: 4242, pidStartTimeSec: 1700000000 } : undefined,

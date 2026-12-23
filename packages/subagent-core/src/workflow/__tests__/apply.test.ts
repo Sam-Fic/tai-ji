@@ -13,6 +13,7 @@ import type {
   RunInterruptedEvent,
   RunResumedEvent,
   RunSettledEvent,
+  StepBoundEvent,
   StepSettledEvent,
   StepStartedEvent,
   WorkflowRunEvent,
@@ -79,6 +80,10 @@ function settled(
   overrides: Partial<StepSettledEvent> = {},
 ): StepSettledEvent {
   return { seq, ts: t(seq), type: "step.settled", stepIndex, attempt, outcome, ...overrides };
+}
+
+function bound(seq: number, stepIndex: number, attempt: number, subagentId: string): StepBoundEvent {
+  return { seq, ts: t(seq), type: "step.bound", stepIndex, attempt, subagentId };
 }
 
 function overridden(seq: number, model: ModelSelection = MODEL_B): WorkflowRunEvent {
@@ -573,11 +578,12 @@ describe("I4 终态吸收（completed / failed / cancelled 无出边）", () => 
     ["cancelled", runOf(created(1), finished(2, "cancelled"))],
   ];
 
-  it.each(terminalRuns)("%s 终态 + 任意 7 类事件 → 表外拒绝", (_status, run) => {
+  it.each(terminalRuns)("%s 终态 + 任意 8 类事件 → 表外拒绝", (_status, run) => {
     const seq = run.seq + 1;
     const events: WorkflowRunEvent[] = [
       created(seq),
       started(seq, 0),
+      bound(seq, 0, 1, "sa-late"),
       settled(seq, 0, 1),
       overridden(seq),
       interrupted(seq),
@@ -694,5 +700,76 @@ describe("replayRun 等价与 §10 纯函数级序列", () => {
     expect(run.steps[0]).toMatchObject({ status: "done", result, settledAt: t(3) });
     expect(run.status).toBe("failed");
     expect(run.owner).toBeUndefined();
+  });
+});
+
+describe("step.bound 成员绑定事件", () => {
+  it("匹配 (stepIndex, attempt) 且未落定 → 不可变写入 subagentId，后续 step.settled 保留同一绑定", () => {
+    const prev = deepFreeze(runOf(created(1), started(2, 0, 1)));
+    const snapshot = structuredClone(prev);
+    const next = applyEvent(prev, bound(3, 0, 1, "sa-bound-1"));
+
+    expect(next).not.toBe(prev);
+    expect(next.steps).not.toBe(prev.steps);
+    expect(next.steps[0]).not.toBe(prev.steps[0]);
+    expect(next.steps[0]).toMatchObject({ status: "running", attempt: 1, subagentId: "sa-bound-1" });
+    expect(prev).toEqual(snapshot);
+    expect(prev.steps[0]?.subagentId).toBeUndefined();
+
+    const settledRun = applyEvent(next, settled(4, 0, 1, "done", { subagentId: "sa-bound-1" }));
+    expect(settledRun.steps[0]).toMatchObject({ status: "done", subagentId: "sa-bound-1" });
+  });
+
+  it("旧 attempt 迟到 step.bound → 载荷 no-op（不覆盖新 attempt），seq / lastEventTs 照常推进", () => {
+    const run = replayRun([
+      created(1),
+      started(2, 0, 1),
+      bound(3, 0, 1, "sa-attempt-1"),
+      interrupted(4),
+      resumed(5),
+      started(6, 0, 2),
+      bound(7, 0, 1, "sa-late-attempt-1"),
+    ]);
+    expect(run.seq).toBe(7);
+    expect(run.lastEventTs).toBe(t(7));
+    expect(run.steps[0]).toMatchObject({ attempt: 2, status: "running" });
+    expect(run.steps[0]?.subagentId).toBeUndefined();
+  });
+
+  it("已落定 step 的迟到 step.bound → 不改写已落定 subagentId，seq 照常推进", () => {
+    const run = replayRun([
+      created(1),
+      started(2, 0, 1),
+      settled(3, 0, 1, "done", { subagentId: "sa-settled" }),
+      bound(4, 0, 1, "sa-late"),
+    ]);
+    expect(run.seq).toBe(4);
+    expect(run.steps[0]).toMatchObject({ status: "done", subagentId: "sa-settled" });
+  });
+
+  it("中断 frontier 只有 step.bound 无 step.settled 时重放仍恢复绑定；增量与重放 deepEqual", () => {
+    const events: WorkflowRunEvent[] = [
+      created(1),
+      started(2, 0, 1),
+      bound(3, 0, 1, "sa-frontier-1"),
+      interrupted(4),
+      resumed(5),
+      started(6, 0, 2),
+      bound(7, 0, 2, "sa-frontier-2"),
+      settled(8, 0, 2, "done"),
+    ];
+    let incremental: WorkflowRun | undefined;
+    for (const event of events) incremental = applyEvent(incremental, event);
+    const replayed = replayRun(events);
+    expect(incremental).toEqual(replayed);
+    expect(replayed.steps[0]).toMatchObject({ attempt: 2, status: "done", subagentId: "sa-frontier-2" });
+
+    const midFrontier = replayRun(events.slice(0, 4));
+    expect(midFrontier.status).toBe("interrupted");
+    expect(midFrontier.steps[0]).toMatchObject({ status: "interrupted", subagentId: "sa-frontier-1" });
+  });
+
+  it("interrupted 状态写 step.bound 属表外转移（拒绝）", () => {
+    expectIllegal(() => replayRun([created(1), started(2, 0, 1), interrupted(3), bound(4, 0, 1, "sa-x")]));
   });
 });

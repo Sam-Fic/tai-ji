@@ -175,6 +175,8 @@ export class EngineClient {
   private readonly opts: EngineClientOptions;
   private readonly reverseRouterDeps: ReverseRouterDeps;
   private state: EngineClientState = "idle";
+  /** dispose 不可逆标志：一旦请求 dispose，任何在途 connect / 错误回调均不得再把状态改回 ready / unavailable / exited。 */
+  private disposeRequested = false;
   /** 引擎通道（每代引擎连接一份实例；open/close 生命周期 = 单通道，u-m3-local）。 */
   private transport: EngineTransport | undefined;
   /**
@@ -433,12 +435,8 @@ export class EngineClient {
 
   /** 终结态检查（单点，保证排队前后一致地 fail-fast）。 */
   private assertConnectable(): void {
-    if (this.disposed) {
-      throw new EngineSdkError(
-        "engine_crashed",
-        `engine client for "${this.engineId}" is disposed`,
-        "Create a new engine client / RemoteEngine instance.",
-      );
+    if (this.disposeRequested || this.disposed) {
+      throw this.disposedError();
     }
     if (this.state === "unavailable") {
       throw this.unavailableReason ?? new Error(`engine "${this.engineId}" is unavailable`);
@@ -462,7 +460,18 @@ export class EngineClient {
     await this.connectOnce();
   }
 
+  private disposedError(): EngineSdkError {
+    return new EngineSdkError(
+      "engine_crashed",
+      `engine client for "${this.engineId}" is disposed`,
+      "Create a new engine client / RemoteEngine instance.",
+    );
+  }
+
   private async connectOnce(): Promise<void> {
+    if (this.disposeRequested || this.state === "disposed") {
+      throw this.disposedError();
+    }
     this.state = "connecting";
     this.intentionalKill = false;
     this.channelErrorUnavailable = false;
@@ -495,9 +504,16 @@ export class EngineClient {
       }
 
       await this.spawnAndInitialize(transport);
+      if (this.disposeRequested || this.disposed) {
+        throw this.disposedError();
+      }
       this.state = "ready";
     } catch (err) {
       this.teardownProcess("handshake failed");
+      if (this.disposeRequested || this.disposed) {
+        this.state = "disposed";
+        throw this.disposedError();
+      }
       // [ADR-0122] 单次失败即显式上报 + 标记不可用（无自动重建）。
       // transport 错误码白名单原样 preserve（不包装成 engine_crashed）：runtime
       // 通道的 transport_unavailable/lost/open_timeout/frame_too_large/backpressure_overflow
@@ -519,6 +535,7 @@ export class EngineClient {
   }
 
   private markUnavailable(reason: EngineSdkError): void {
+    if (this.disposeRequested || this.state === "disposed") return;
     this.state = "unavailable";
     this.unavailableReason = reason;
     logger.error(`[engine-client:${this.engineId}] marked unavailable: ${reason.message}`);
@@ -714,23 +731,27 @@ export class EngineClient {
    * dispose 后首个 run 的重建由新的连接状态机承担（EnginePort.dispose 契约）。
    */
   async dispose(): Promise<void> {
-    if (this.state === "disposed") return;
-    // local：进程存活才发 dispose 帧（死进程由 killAll 收割）；runtime：无 local 进程
-    // 句柄，通道存活由 request/writeFrame 回执表达（缺省继续，失败经 catch 兜底）。
-    if (this.state === "ready" && (this.localTransport?.isProcessAlive() ?? true)) {
-      try {
-        await this.request("dispose", {});
-      } catch (err) {
-        // dispose 帧失败（进程已死）→ 直接走杀链兜底，debug 留痕。
-        logger.debug(
-          `[engine-client:${this.engineId}] dispose frame failed, falling back to kill chain: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
+    if (this.disposeRequested) return;
+    this.disposeRequested = true;
+    try {
+      // local：进程存活才发 dispose 帧（死进程由 killAll 收割）；runtime：无 local 进程
+      // 句柄，通道存活由 request/writeFrame 回执表达（缺省继续，失败经 catch 兜底）。
+      if (this.state === "ready" && (this.localTransport?.isProcessAlive() ?? true)) {
+        try {
+          await this.request("dispose", {});
+        } catch (err) {
+          // dispose 帧失败（进程已死）→ 直接走杀链兜底，debug 留痕。
+          logger.debug(
+            `[engine-client:${this.engineId}] dispose frame failed, falling back to kill chain: ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+        }
       }
+      await this.killAll("dispose");
+    } finally {
+      this.state = "disposed";
     }
-    await this.killAll("dispose");
-    this.state = "disposed";
   }
 
   /**
@@ -754,7 +775,7 @@ export class EngineClient {
     // 关闭链迟到的 engine_closed 不得把它复活为 exited。唯一例外 = 通道级 transport
     // error 触发的不可用（channelErrorUnavailable）——通道死、control 连接仍活，本回执
     // 即通道终局回执，回落 exited 让下一次 run 在同一连接上重建（D5/D8）。
-    if (this.state === "unavailable" && this.channelErrorUnavailable) {
+    if (this.state === "unavailable" && this.channelErrorUnavailable && !this.disposeRequested) {
       this.state = "exited";
     }
     this.channelErrorUnavailable = false;
@@ -768,7 +789,7 @@ export class EngineClient {
    * onExit 不会覆盖具体错误码。
    */
   private onTransportError(err: EngineSdkError): void {
-    if (this.disposed) return;
+    if (this.disposed || this.disposeRequested) return;
     logger.warn(`[engine-client:${this.engineId}] transport error: ${err.message}`);
     for (const [, pending] of this.pending) {
       pending.reject(err);
@@ -817,7 +838,7 @@ export class EngineClient {
     if (local === undefined) {
       void this.transport?.close(detail);
     }
-    if (this.state !== "unavailable" && this.state !== "disposed") {
+    if (this.state !== "unavailable" && this.state !== "disposed" && !this.disposeRequested) {
       this.state = "exited";
     }
   }

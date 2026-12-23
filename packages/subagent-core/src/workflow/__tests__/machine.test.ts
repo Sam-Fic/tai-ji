@@ -44,6 +44,10 @@ function started(seq = 2): WorkflowRunEvent {
   };
 }
 
+function bound(seq = 3): WorkflowRunEvent {
+  return { seq, ts: 1000 + seq, type: "step.bound", stepIndex: 0, attempt: 1, subagentId: "sa-step-0" };
+}
+
 function settled(seq = 3): WorkflowRunEvent {
   return { seq, ts: 1000 + seq, type: "step.settled", stepIndex: 0, attempt: 1, outcome: "done" };
 }
@@ -64,10 +68,11 @@ function runSettled(seq: number, outcome: "completed" | "failed" | "cancelled"):
   return { seq, ts: 1000 + seq, type: "run.settled", outcome };
 }
 
-/** 7 类事件各一代表事件（seq 2，用于终态吸收 / 表外遍历）。 */
+/** 8 类事件各一代表事件（seq 2，用于终态吸收 / 表外遍历）。 */
 const eventByType: Record<WorkflowEventType, () => WorkflowRunEvent> = {
   "run.created": () => created(2),
   "step.started": () => started(2),
+  "step.bound": () => bound(2),
   "step.settled": () => settled(2),
   "model.overridden": () => overridden(2),
   "run.interrupted": () => interrupted(2),
@@ -100,6 +105,7 @@ describe("合法转移（设计 §4 全部出边）", () => {
   const cases: Array<{ label: string; from: WorkflowRunMachineState; event: WorkflowRunEvent; to: RunStatus }> = [
     { label: "init --run.created--> running", from: "init", event: created(2), to: "running" },
     { label: "running --step.started--> running", from: "running", event: started(), to: "running" },
+    { label: "running --step.bound--> running", from: "running", event: bound(2), to: "running" },
     { label: "running --step.settled--> running", from: "running", event: settled(), to: "running" },
     { label: "running --model.overridden--> running", from: "running", event: overridden(), to: "running" },
     { label: "running --run.interrupted--> interrupted", from: "running", event: interrupted(), to: "interrupted" },
@@ -136,7 +142,7 @@ describe("表外转移拒绝（IllegalTransitionError 单源）", () => {
     expect(illegal.on).toBe(event.type);
   }
 
-  it("终态吸收：三终态 × 全部 7 类事件均表外拒绝", () => {
+  it("终态吸收：三终态 × 全部 8 类事件均表外拒绝", () => {
     for (const state of TERMINAL_STATES) {
       for (const type of WORKFLOW_EVENT_TYPES) {
         expectIllegal(state, eventByType[type]());
@@ -144,7 +150,7 @@ describe("表外转移拒绝（IllegalTransitionError 单源）", () => {
     }
   });
 
-  it("init 只接受 run.created：其余 6 类事件表外拒绝", () => {
+  it("init 只接受 run.created：其余事件全部表外拒绝", () => {
     for (const type of WORKFLOW_EVENT_TYPES) {
       if (type === "run.created") continue;
       expectIllegal("init", eventByType[type]());
@@ -159,6 +165,7 @@ describe("表外转移拒绝（IllegalTransitionError 单源）", () => {
   it("interrupted 只允许 model.overridden / run.resumed / run.settled[cancelled]：其余表外拒绝", () => {
     expectIllegal("interrupted", created(2));
     expectIllegal("interrupted", started(2));
+    expectIllegal("interrupted", bound(2));
     expectIllegal("interrupted", settled(2));
     expectIllegal("interrupted", interrupted(2));
   });

@@ -518,7 +518,7 @@ async function obsCloseExecution(outcome) {
     await obsEmit("execution", null, "end", outcome);
 }
 const OBS_LAYER_SHA256 = "176ef8dfb549fe0d7e783035a9ede755e1d95b973914324958b6d13935244ee3"; // 构建注入：公共观测层安装位源（~/.agents/scripts/workflow-observability.shared.ts）内容 sha256，setup 首步现算比对
-const SKILL_VERSION = "dev-merge-gates-36a7a38a"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
+const SKILL_VERSION = "dev-merge-gates-65de425f"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
 // dev-merge-gates — zcode 原生动态工作流版（dev-merge 前置两步）
 // 循环机制与全局 saved review-fix-loop / pr-lifecycle cr-fix 内联循环同源（问题清单 /
 // 结构化 verdict 硬校验 / 分组修复 / R2+ 对账 / 熔断），已登记差异：
@@ -576,21 +576,35 @@ const shellQuote = (p) => `'${p.replaceAll("'", "'\\''")}'`;
 // 非空时前置 cd。业务参数走位置参数（"$@"），零 shell 转义面。opts 省略时不得显式传
 // undefined 第三参（引擎将其规范化为 null 后拒绝：arg 3 must be options or omitted）。
 const runSh = (cmd, a = [], opts) => {
-    const bashArgs = ["-c", wt === "" ? `exec "$@"` : `cd ${shellQuote(wt)} && exec "$@"`, "bash", cmd, ...a];
-    return opts === undefined
+    // 非 node 用途剥除 ELECTRON_RUN_AS_NODE（防拉起 GUI Electron 变纯 node）；cwd 只经 cd 切换
+    const script = wt === ""
+        ? 'unset ELECTRON_RUN_AS_NODE; exec "$@"'
+        : `unset ELECTRON_RUN_AS_NODE; cd ${shellQuote(wt)} && exec "$@"`;
+    const bashArgs = ["-c", script, "bash", cmd, ...a];
+    return opts?.timeoutMs === undefined
         ? world.run("bash", bashArgs)
-        : world.run("bash", bashArgs, opts);
+        : world.run("bash", bashArgs, { timeoutMs: opts.timeoutMs });
 };
 // node 绝对路径解析与统一执行器（main 内任何 node 调用前先完成解析，全部经 runNode 绝对路径执行）：
-// 候选序 = TAIJI_AGENT_ENGINE_NODE（非空且文件存在）→ PATH command -v → nvm → 常见安装位
+// 候选序 = TAIJI_AGENT_ENGINE_NODE（非空且可执行 -x）→ PATH command -v → nvm → 常见安装位
 let nodeAbs = "";
 const NODE_PROBES = [
-    'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -f "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
+    'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -x "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
     "command -v node 2>/dev/null",
     'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
     "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
 ];
-const runNode = (nodeArgs, opts) => runSh("sh", ["-c", [shellQuote(nodeAbs), ...nodeArgs.map(shellQuote)].join(" ")], opts);
+const runNode = (nodeArgs, opts) => {
+    // runNode 不经会 unset ELECTRON_RUN_AS_NODE 的 runSh：Electron 执行器跑 JS 需恒带该变量
+    //（真 node 二进制忽略之）；cwd 只经 cd 进当前 wt，不透传到底层 opts，不改写 wt
+    const script = wt === ""
+        ? 'export ELECTRON_RUN_AS_NODE=1; exec "$@"'
+        : `export ELECTRON_RUN_AS_NODE=1; cd ${shellQuote(wt)} && exec "$@"`;
+    const bashArgs = ["-c", script, "bash", nodeAbs, ...nodeArgs];
+    return opts?.timeoutMs === undefined
+        ? world.run("bash", bashArgs)
+        : world.run("bash", bashArgs, { timeoutMs: opts.timeoutMs });
+};
 // 参数/装配早退的观测收尾：initObservation 之后、终态统一补记之前的 throw 一律先经
 // 本 helper 补 execution end（带 outcome）再抛——静态穷举保证无「init 后直接 throw 漏记」。
 // （参数校验在 main() 内执行：本文件为 return main() 形态，顶层不可 await）
@@ -984,6 +998,10 @@ async function main() {
             nodeAbs = p;
             break;
         }
+    }
+    // nodeAbs 空值立即 fail-fast：不落入后续 runNode 127 / existsViaNode 误判「脚本不存在」
+    if (nodeAbs === "") {
+        await failObs("setup-failure", "无法定位 node 可执行文件（TAIJI_AGENT_ENGINE_NODE / command -v node / nvm 目录 / 常见安装位均无可执行 node）——本流程的脚本执行与文件存在性探针全部依赖解析后的 node 绝对路径。恢复：安装独立 Node.js（如 nvm）或将可执行 node 加入宿主 PATH（也可设可执行的 TAIJI_AGENT_ENGINE_NODE）后重新发起");
     }
     // 观测 home 装配先于参数校验（invalid-args 等早退边界可落盘；探针失败降级为
     // 「路径未装配」告警，不阻断业务）；execution start 紧随其后

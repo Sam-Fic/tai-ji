@@ -12,11 +12,13 @@ import { createPinia, setActivePinia, type Pinia } from 'pinia'
 import { nextTick, ref } from 'vue'
 import { bindDrawerSessionId } from '@taiji/core/domain/drawer'
 import { __clearSessionCleanupRegistryForTest } from '@taiji/core/foundation/use-session-scoped-state'
+import type { ProviderId, ProviderInfo } from '@taiji/shared'
 import type { WorkflowRunView } from '@taiji/shared/workflow-next'
 import WorkflowSetModelPopoverHost from '../WorkflowSetModelPopoverHost.vue'
 import WorkflowNextActionBar from '../WorkflowNextActionBar.vue'
-import { makeRunView } from './workflow-next-fixtures'
+import { OPS_RUNNING, makeRunView } from './workflow-next-fixtures'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
+import { filterModelCandidates } from '@/lib/model-candidates'
 import { useWorkflowSetModelStore } from '@/stores/workflow-set-model'
 import { executeHostThinCommand } from '@/composables/shell/host-thin-commands'
 import { resetModalSurfaceRegistry } from '@/composables/features/app/modal-surface-registry'
@@ -44,8 +46,18 @@ vi.mock('@/composables/useToast', () => ({
 }))
 
 const SID = 'sess-pop-1'
-const RUN_ID = 'run-pop-1'
+const RUN_ID = 'wf-00000000-0000-4000-8000-00000000ab01'
 const POPOVER_SELECTOR = '[data-testid="wf-set-model-popover"]'
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
 
 let pinia: Pinia
 let wrappers: VueWrapper[] = []
@@ -56,7 +68,8 @@ const PROVIDERS_FIXTURE = {
       id: 'p-alpha',
       name: 'Alpha',
       apiKeySet: true,
-      status: 'ok',
+      status: 'connected',
+      enabled: true,
       models: [
         {
           id: 'm-all',
@@ -70,10 +83,12 @@ const PROVIDERS_FIXTURE = {
       id: 'p-beta',
       name: 'Beta',
       apiKeySet: true,
-      status: 'ok',
+      status: 'connected',
+      enabled: true,
       models: [{ id: 'm-two', supportedLevels: ['off', 'high'] }],
     },
   ],
+  scopedModels: undefined as string[] | undefined,
 }
 
 function allByTestId(testid: string): HTMLElement[] {
@@ -268,7 +283,13 @@ describe('薄命令接管与浮卡挂载/定位', () => {
     expect(api.session.workflowAction).toHaveBeenCalledWith(SID, 'stop', RUN_ID)
     expect(useWorkflowSetModelStore().isOpen).toBe(false)
 
-    const runningView = makeRunView({ status: 'running' })
+    const runningView = makeRunView({
+      status: 'running',
+      ops: {
+        ...OPS_RUNNING,
+        setModel: { allowed: false, code: 'run_already_running', reason: 'owner_alive' },
+      },
+    })
     expect(runningView.ops.setModel.allowed).toBe(false)
     const bar = mount(WorkflowNextActionBar, {
       props: { sessionId: SID, run: runningView },
@@ -507,5 +528,216 @@ describe('pending 门禁与关闭规则', () => {
     document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
     await flushPromises()
     expect(maybeEl('wf-set-model-popover')).toBeNull()
+  })
+})
+
+describe('草稿快照同步、档位冷拉取与模型候选过滤（第二轮修复）', () => {
+  it('refresh 返回前先开档位菜单点「默认」：草稿不锁空，refresh 返回后正常回填且可改档确认', async () => {
+    const listDeferred = deferred<{ runs: WorkflowRunView[] }>()
+    const coldView = makeRunView({
+      runId: RUN_ID,
+      modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' },
+    })
+    api.session.workflowNextList.mockImplementationOnce(() => listDeferred.promise)
+
+    await mountHostAndOpen()
+    expect(el('wf-set-model-provider').textContent).toBe('')
+    expect(isDisabled('wf-set-model-confirm')).toBe(true)
+
+    await clickEl('wf-set-model-level-trigger')
+    expect(api.config.listProviders).toHaveBeenCalledTimes(1)
+    // 草稿模型未回填时非默认档不假可点，「默认」可点
+    expect(isDisabled('wf-set-model-level-option-high')).toBe(true)
+    expect(isDisabled('wf-set-model-level-default')).toBe(false)
+    await clickEl('wf-set-model-level-default')
+
+    listDeferred.resolve({ runs: [coldView] })
+    await flushPromises()
+    expect(el('wf-set-model-provider').textContent).toBe('p-alpha')
+    expect(el('wf-set-model-trigger').textContent).toContain('m-all')
+    expect(el('wf-set-model-level-trigger').textContent).toContain('高 (high)')
+    expect(isDisabled('wf-set-model-confirm')).toBe(true)
+
+    // 回填后改选支持档可正常确认（未永久锁空/假脏）
+    await clickEl('wf-set-model-level-trigger')
+    await clickEl('wf-set-model-level-option-low')
+    expect(isDisabled('wf-set-model-confirm')).toBe(false)
+    await clickEl('wf-set-model-confirm')
+    expect(api.session.workflowAction).toHaveBeenCalledWith(SID, 'setModel', RUN_ID, {
+      provider: 'p-alpha',
+      modelId: 'm-all',
+      thinkingLevel: 'low',
+    })
+  })
+
+  it('预填缓存 A、refresh 拉回新 B：draft 跟随更新为 B 且不假脏（确认钮不误开）', async () => {
+    const viewA = makeRunView({
+      runId: RUN_ID,
+      modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' },
+    })
+    const viewB = makeRunView({
+      runId: RUN_ID,
+      modelOverride: { provider: 'p-beta', modelId: 'm-two', thinkingLevel: 'off' },
+    })
+    await seedRuns([viewA])
+    api.session.workflowNextList.mockResolvedValue({ runs: [viewB] })
+
+    await mountHostAndOpen()
+    expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+    expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+    expect(el('wf-set-model-level-trigger').textContent).toContain('关 (off)')
+    expect(el('wf-set-model-current').textContent).toContain('p-beta/m-two')
+    expect(el('wf-set-model-hint').textContent).toContain('尚未改动选择')
+    expect(isDisabled('wf-set-model-confirm')).toBe(true)
+  })
+
+  it('用户手动改草稿后偏离上次同步快照：外部 currentModel 再变不覆盖用户草稿', async () => {
+    const viewA = makeRunView({
+      runId: RUN_ID,
+      modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' },
+    })
+    const viewC = makeRunView({
+      runId: RUN_ID,
+      modelOverride: { provider: 'p-alpha', modelId: 'm-mid', thinkingLevel: 'low' },
+    })
+    await seedRuns([viewA])
+    await mountHostAndOpen()
+
+    await clickEl('wf-set-model-trigger')
+    await clickEl('wf-set-model-option-p-beta/m-two')
+    expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+
+    api.session.workflowNextList.mockResolvedValue({ runs: [viewC] })
+    await useWorkflowNextStore().refresh(SID)
+    await flushPromises()
+
+    expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+    expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+    expect(isDisabled('wf-set-model-confirm')).toBe(false)
+  })
+
+  it('currentModel 缺 modelOverride 与 initialModel 时回落末步执行模型展示并回填', async () => {
+    const view = makeRunView({
+      runId: RUN_ID,
+      modelOverride: undefined,
+      spec: { args: {}, workspace: '/tmp/workspace' },
+      steps: [
+        {
+          stepIndex: 0, kind: 'agent', attempt: 1, name: 's0', inputHash: 'h0',
+          status: 'done', startedAt: 1, model: { provider: 'p-alpha', modelId: 'm-all' },
+        },
+        {
+          stepIndex: 1, kind: 'agent', attempt: 1, name: 's1', inputHash: 'h1',
+          status: 'running', startedAt: 2, model: { provider: 'p-beta', modelId: 'm-two', thinkingLevel: 'high' },
+        },
+      ],
+    })
+    api.session.workflowNextList.mockResolvedValue({ runs: [view] })
+    await mountHostAndOpen()
+
+    expect(el('wf-set-model-current').textContent).toContain('p-beta/m-two (high)')
+    expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+    expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+  })
+
+  it('不先开模型菜单直接开档位菜单：触发 loadProviders，目录在途与未知模型下非默认档不假可点', async () => {
+    const providersDeferred = deferred<typeof PROVIDERS_FIXTURE>()
+    api.config.listProviders.mockImplementationOnce(() => providersDeferred.promise)
+    await seedRuns([makeRunView({
+      runId: RUN_ID,
+      modelOverride: { provider: 'p-alpha', modelId: 'm-mid', thinkingLevel: 'medium' },
+    })])
+    await mountHostAndOpen()
+
+    await clickEl('wf-set-model-level-trigger')
+    expect(api.config.listProviders).toHaveBeenCalledTimes(1)
+    expect(maybeEl('wf-set-model-level-loading')).not.toBeNull()
+    expect(isDisabled('wf-set-model-level-option-high')).toBe(true)
+    expect(isDisabled('wf-set-model-level-option-off')).toBe(true)
+    expect(isDisabled('wf-set-model-level-default')).toBe(false)
+
+    providersDeferred.resolve(PROVIDERS_FIXTURE)
+    await flushPromises()
+    expect(maybeEl('wf-set-model-level-loading')).toBeNull()
+    expect(isDisabled('wf-set-model-level-option-high')).toBe(false)
+    expect(isDisabled('wf-set-model-level-option-xhigh')).toBe(true)
+
+    // 草稿模型不在已加载目录中（option === null）：非默认档不盲返 true，默认仍可选
+    useWorkflowSetModelStore().close()
+    const ghostView = makeRunView({
+      runId: RUN_ID,
+      modelOverride: { provider: 'p-ghost', modelId: 'm-ghost', thinkingLevel: 'high' },
+    })
+    await seedRuns([ghostView])
+    await mountHostAndOpen()
+    await clickEl('wf-set-model-level-trigger')
+    expect(api.config.listProviders).toHaveBeenCalledTimes(2)
+    expect(isDisabled('wf-set-model-level-option-high')).toBe(true)
+    expect(isDisabled('wf-set-model-level-option-off')).toBe(true)
+    expect(isDisabled('wf-set-model-level-default')).toBe(false)
+  })
+
+  it('Popover 模型候选按 provider.enabled + model.enabled + scopedModels 过滤', async () => {
+    api.config.listProviders.mockResolvedValueOnce({
+      providers: [
+        {
+          id: 'p-on',
+          name: 'On',
+          apiKeySet: true,
+          status: 'connected',
+          enabled: true,
+          models: [
+            { id: 'm1', name: 'M1', supportedLevels: ['off', 'high'] },
+            { id: 'm2', name: 'M2', enabled: false, supportedLevels: ['off', 'high'] },
+            { id: 'm3', name: 'M3', supportedLevels: ['off', 'high'] },
+          ],
+        },
+        {
+          id: 'p-off',
+          name: 'Off',
+          apiKeySet: true,
+          status: 'connected',
+          enabled: false,
+          models: [{ id: 'm9', name: 'M9', supportedLevels: ['off', 'high'] }],
+        },
+      ],
+      scopedModels: ['p-on/m1:high', 'p-on/m2', 'p-off/m9'],
+    })
+    await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-on', modelId: 'm1' } })])
+    await mountHostAndOpen()
+
+    await clickEl('wf-set-model-trigger')
+    expect(maybeEl('wf-set-model-option-p-on/m1')).not.toBeNull()
+    expect(maybeEl('wf-set-model-option-p-on/m2')).toBeNull()
+    expect(maybeEl('wf-set-model-option-p-on/m3')).toBeNull()
+    expect(maybeEl('wf-set-model-option-p-off/m9')).toBeNull()
+  })
+
+  it('filterModelCandidates：scopedModels undefined/空数组全放行；带档位后缀白名单精确归一匹配（非子串）', () => {
+    const providers: ProviderInfo[] = [
+      {
+        id: 'p-a' as ProviderId,
+        name: 'A',
+        apiKeySet: true,
+        status: 'connected',
+        enabled: true,
+        models: [
+          { id: 'm1', enabled: true },
+          { id: 'm2', enabled: false },
+          { id: 'm1-sub', enabled: true },
+        ],
+      },
+      {
+        id: 'p-b' as ProviderId,
+        name: 'B',
+        apiKeySet: true,
+        status: 'connected',
+        enabled: false,
+        models: [{ id: 'm1', enabled: true }],
+      },
+    ]
+    expect(filterModelCandidates(providers, undefined).map((c) => c.key)).toEqual(['p-a/m1', 'p-a/m1-sub'])
+    expect(filterModelCandidates(providers, []).map((c) => c.key)).toEqual(['p-a/m1', 'p-a/m1-sub'])
+    expect(filterModelCandidates(providers, ['p-a/m1:high', 'p-b/m1']).map((c) => c.key)).toEqual(['p-a/m1'])
   })
 })

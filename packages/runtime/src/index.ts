@@ -16,7 +16,7 @@ import { CommentService } from './services/comment/comment-service.js'
 import { DesignCommentAdapter } from './services/comment/adapters/design/adapter.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
 import { SessionService } from './services/session/session-service.js'
-import { isModelInRegistry, providerHasCredential } from './services/session/session-model-guards.js'
+import { isWorkflowModelAvailable } from './services/session/session-model-guards.js'
 // chat-log 文件即日志：尾读器快照装配（session.history / session.subscribe / 推送共用）。
 import { buildFileLogSnapshotView } from './services/session/file-log-service.js'
 import { buildSessionSnapshotReply } from './services/session/session-snapshot.js'
@@ -1608,10 +1608,22 @@ async function main(): Promise<void> {
         const client = pm.getClient(sessionId)
         return client !== undefined && !client.exited ? (client.pid ?? undefined) : undefined
       },
-      frontierMemberActive: (sessionId, runId, name) => sessionService.hasRunningWorkflowMember(sessionId, runId, name),
-      isModelAvailable: (model) =>
-        isModelInRegistry(configService, model.provider, model.modelId) &&
-        providerHasCredential(configService, model.provider),
+      hasRunningSubagentIds: (sessionId, subagentIds) => sessionService.hasRunningSubagentIds(sessionId, subagentIds),
+      hasRunningWorkflowSlugs: (sessionId, runId, slugs) => sessionService.hasRunningWorkflowSlugs(sessionId, runId, slugs),
+      loadModelAvailabilitySnapshot: () => ({
+        providers: configService.listProviders(),
+        scopedModels: configService.getScopedModels(),
+        credentialIds: providerCredentialResolver.listCredentialBackedProviderIds(),
+      }),
+      isModelAvailable: (model, snapshot) =>
+        isWorkflowModelAvailable(
+          model,
+          snapshot ?? {
+            providers: configService.listProviders(),
+            scopedModels: configService.getScopedModels(),
+            credentialIds: providerCredentialResolver.listCredentialBackedProviderIds(),
+          },
+        ),
     })
     setWorkflowNextServices({
       projection: workflowNextProjection,

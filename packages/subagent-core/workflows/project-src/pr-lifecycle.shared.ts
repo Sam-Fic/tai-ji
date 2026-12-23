@@ -49,23 +49,51 @@ const shellQuote = (p: string): string => `'${p.replaceAll("'", "'\\''")}'`;
 // 非空时前置 cd。业务参数走位置参数（"$@"），零 shell 转义面。opts 省略时不得显式传
 // undefined 第三参（引擎将其规范化为 null 后拒绝：arg 3 must be options or omitted）。
 const runSh = (cmd: string, a: readonly string[] = [], opts?: { timeoutMs?: number }) => {
-  const bashArgs = ["-c", wt === "" ? `exec "$@"` : `cd ${shellQuote(wt)} && exec "$@"`, "bash", cmd, ...a];
-  return opts === undefined
+  // 非 node 用途剥除 ELECTRON_RUN_AS_NODE（防拉起 GUI Electron 变纯 node）；cwd 只经 cd 切换
+  const script = wt === ""
+    ? 'unset ELECTRON_RUN_AS_NODE; exec "$@"'
+    : `unset ELECTRON_RUN_AS_NODE; cd ${shellQuote(wt)} && exec "$@"`;
+  const bashArgs = ["-c", script, "bash", cmd, ...a];
+  return opts?.timeoutMs === undefined
     ? world.run("bash", bashArgs)
-    : world.run("bash", bashArgs, opts);
+    : world.run("bash", bashArgs, { timeoutMs: opts.timeoutMs });
 };
 
 // node 绝对路径解析与统一执行器（先于观测 home 探针声明与解析，后续全部 node 调用走 runNode）：
-// 候选序 = TAIJI_AGENT_ENGINE_NODE（非空且文件存在）→ PATH command -v → nvm → 常见安装位
+// nodeAbs = 跑 JS 的执行器；hookNodeBinDir = commit 钩子 PATH 目录（绝不取 Electron MacOS 目录）
 let nodeAbs = "";
+let hookNodeBinDir = "";
 const NODE_PROBES = [
-  'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -f "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
+  'if [ -n "$TAIJI_AGENT_ENGINE_NODE" ] && [ -x "$TAIJI_AGENT_ENGINE_NODE" ]; then echo "$TAIJI_AGENT_ENGINE_NODE"; fi',
   "command -v node 2>/dev/null",
   'ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1',
   "ls -1 /usr/local/bin/node /opt/homebrew/bin/node 2>/dev/null | head -1",
 ];
-const runNode = (nodeArgs: string[], opts?: { timeoutMs?: number }): Promise<{ exitCode: number; stdout: string; stderr: string }> =>
-  runSh("sh", ["-c", [shellQuote(nodeAbs), ...nodeArgs.map(shellQuote)].join(" ")], opts);
+const runNode = (nodeArgs: string[], opts?: { timeoutMs?: number }): Promise<{ exitCode: number; stdout: string; stderr: string }> => {
+  // runNode 不经会 unset ELECTRON_RUN_AS_NODE 的 runSh：Electron 执行器跑 JS 需恒带该变量
+  //（真 node 二进制忽略之）；cwd 只经 cd 进当前 wt，不透传到底层 opts，不改写 wt
+  const script = wt === ""
+    ? 'export ELECTRON_RUN_AS_NODE=1; exec "$@"'
+    : `export ELECTRON_RUN_AS_NODE=1; cd ${shellQuote(wt)} && exec "$@"`;
+  const bashArgs = ["-c", script, "bash", nodeAbs, ...nodeArgs];
+  return opts?.timeoutMs === undefined
+    ? world.run("bash", bashArgs)
+    : world.run("bash", bashArgs, { timeoutMs: opts.timeoutMs });
+};
+// 钩子 PATH 专用真 node bin 目录探针（与 merge.shared.ts 同规则）：nvm（优先有 npx）→
+// command -v node → /usr/local/bin /opt/homebrew/bin → mktemp node wrapper 兜底
+const hookNodeDirProbe = (runnerAbs: string): string => {
+  const rq = shellQuote(runnerAbs);
+  return [
+    'best=""',
+    'for n in $(ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null); do d=${n%/*}; if [ -x "$d/node" ] && [ -x "$d/npx" ]; then best="$d"; fi; done',
+    'if [ -z "$best" ]; then for n in $(ls -1 "$HOME"/.nvm/versions/node/*/bin/node 2>/dev/null); do d=${n%/*}; if [ -x "$d/node" ]; then best="$d"; fi; done; fi',
+    'if [ -z "$best" ]; then p=$(command -v node 2>/dev/null || true); case "$p" in /*) d=${p%/*}; if [ -x "$d/node" ]; then best="$d"; fi ;; esac; fi',
+    'if [ -z "$best" ]; then for d in /usr/local/bin /opt/homebrew/bin; do if [ -x "$d/node" ]; then best="$d"; break; fi; done; fi',
+    `if [ -z "$best" ] && [ -n ${rq} ]; then t=$(mktemp -d 2>/dev/null || true); if [ -n "$t" ] && [ -d "$t" ]; then if printf '#!/bin/sh\\nELECTRON_RUN_AS_NODE=1 exec %s "$@"\\n' ${rq} > "$t/node" && chmod +x "$t/node"; then best="$t"; fi; fi; fi`,
+    'printf "%s\\n" "$best"',
+  ].join("; ");
+};
 
 // 观测层源 hash 探针（B-1 跨仓产物过期防线）：现算安装位观测层源文件 sha256 与构建器
 // 注入的 OBS_LAYER_SHA256 常量比对；源缺失报 "missing" 判定，node 未执行报空判定
@@ -93,6 +121,12 @@ for (const script of NODE_PROBES) {
     nodeAbs = p;
     break;
   }
+}
+// 解析钩子 PATH 专用真 node 目录（在 wt 赋值前以会话 cwd 执行，探针本身与 cwd 无关）
+{
+  const r = await runSh("sh", ["-c", hookNodeDirProbe(nodeAbs)]);
+  const d = (r.exitCode === 0 ? r.stdout : "").trim().split("\n").filter(Boolean).pop() ?? "";
+  if (d.startsWith("/")) hookNodeBinDir = d;
 }
 // 观测 home 装配先于参数校验（invalid-args 等早退边界可落盘；node 未定位到时装配失败
 // 降级为「路径未装配」告警，不阻断业务）；execution start 紧随其后
@@ -410,10 +444,12 @@ const shq = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
 
 /** git commit 经 PATH 前缀执行（2026-10-11 教训：pre-commit 钩子子进程沿引擎默认
  *  PATH 找不到 nvm node/npx/pnpm，`npx: command not found` 红灯——钩子跑在 git commit
- *  的子进程环境里）。前缀 = nodeBin（环境预检解析的 node 所在目录）+ macOS pnpm
- *  默认位 + 原 PATH；HOME 展开留给 sh，路径字面经 shq 转义。 */
-const commitShScript = (argv: string[]): string =>
-  `PATH=${shq(nodeAbs.slice(0, nodeAbs.lastIndexOf("/")))}:"$HOME"/Library/pnpm:"$PATH" git ${argv.map(shq).join(" ")}`;
+ *  的子进程环境里）。前缀 = hookNodeBinDir（真 node bin 目录，非 Electron MacOS 目录）
+ *  + macOS pnpm 默认位 + 原 PATH；HOME 展开留给 sh，路径字面经 shq 转义。 */
+const commitShScript = (argv: string[]): string => {
+  const head = hookNodeBinDir !== "" ? `${shq(hookNodeBinDir)}:` : "";
+  return `PATH=${head}"$HOME"/Library/pnpm:"$PATH" git ${argv.map(shq).join(" ")}`;
+};
 
 // pre-merge 结构化结果（pr-pre-merge.sh 唯一写入方，2026-11-04 切 JSON：脚本同目录
 // 双写 premerge-result.json {schemaVersion, result, timestamp, headCommit, changeset}；

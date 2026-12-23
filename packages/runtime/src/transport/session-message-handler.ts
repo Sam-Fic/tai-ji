@@ -3,7 +3,7 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, Segment, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
 import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason, isMessageId } from '@taiji/shared'
 
 /**
@@ -46,7 +46,7 @@ function deliverySubmitPayloadError(
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
-import { getDataDir } from '@taiji/shared/paths'
+import { getDataDir, isPiSessionId } from '@taiji/shared/paths'
 import type { ISessionService } from '../interfaces.js'
 // chat-log 会话日志端口（T-b1）：transport 只经类型消费（实例由 SessionService 门面持有，
 // 经 ctx.chatLog 读取）——runtime-layering §2「transport = 纯路由」；本文件的 services
@@ -89,7 +89,7 @@ import type { BusClient } from '../services/message-bus/types.js'
 // type-only：注册表由组合根经 server.setServices({ delivery }) 注入（与 SessionManagerHandler
 // 同一实例——sessionId 单例约束），transport 不构造它。
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
-import { SessionDeliveryTopic, frameLaneOf, stripDeliveryMarkers } from './session-delivery-topic.js'
+import { SessionDeliveryTopic, stripDeliveryMarkers } from './session-delivery-topic.js'
 import { ModelTiersSessionMessageHandler } from './model-tiers-message-handler.js'
 import { getWorkflowNextServices } from '../services/workflow-next/event-ingestion.js'
 import { WORKFLOW_NEXT_CONTROL_ACTIONS, type WorkflowNextControlAction } from '../services/workflow-next/control.js'
@@ -1408,6 +1408,10 @@ export class SessionMessageHandler {
   /** workflow-next 域列表拉取（B5/G5-3）：runtime 只读投影的全量视图（含 ops/resumable 派生）。 */
   private async handleSessionWorkflowNextList(msg: Extract<ClientMessage, { type: 'session.workflowNextList' }>, ws: WsType): Promise<void> {
     const { sessionId } = msg.payload
+    // sessionId 入会话存储树路径推导前先过白名单形态校验：非法 id 不发 queries.list、不建内存分区。
+    if (typeof sessionId !== 'string' || !isPiSessionId(sessionId)) {
+      return this.ctx.sendError(ws, 'invalid_params', `session.workflowNextList requires a valid sessionId string (got ${JSON.stringify(sessionId)})`, msg.id, typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : undefined)
+    }
     const services = getWorkflowNextServices()
     if (services === null) {
       return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })

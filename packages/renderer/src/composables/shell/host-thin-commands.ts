@@ -183,9 +183,9 @@ const HOST_THIN_COMMANDS = new Map<string, HostThinCommand>([
  *
  * 失败信号双通道（tray-panel-interact §3.3 D5 in-flight settle）：toast 是用户可见的失败
  * 反馈；出 toast 后原错重抛，让 commandRegistry.execute 的 Promise 以 reject 落地——壳层
- * ACTION_EXECUTOR_KEY 执行器把该 Promise 透传给 Actionbar confirm 两段式的在途态复位
- * （reject → 相位回 idle + RL2 置灰）。只吞不抛时回执恒 resolve，WS 断连下点击取消/中止/
- * 续跑/重试后无重推、按钮永久滞留转圈+禁用（D5 修复前实测形态）。
+ * ACTION_EXECUTOR_KEY 执行器把该 Promise 透传给 Actionbar 在途相位复位（reject → 相位
+ * 回 idle 不置灰，用户据 toast 可直接重试）。只吞不抛时回执恒 resolve，在途态需靠 settle
+ * 才能复位（D5 修复前实测形态：Promise 被丢弃时按钮永久滞留转圈+禁用）。
  */
 export async function executeHostThinCommand(id: string, args: unknown): Promise<boolean> {
   if (!id.startsWith(HOST_COMMAND_PREFIX)) return false

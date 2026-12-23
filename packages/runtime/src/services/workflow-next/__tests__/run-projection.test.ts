@@ -15,14 +15,17 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ModelSelection, WorkflowRunView } from '@taiji/shared/workflow-next'
+import type { WorkflowRun } from '@zhushanwen/subagent-core/workflow'
 import {
+  readSpillEnvelope,
   workflowRunLogPath,
   workflowRunSpillDir,
   type WorkflowRunEvent,
 } from '@zhushanwen/subagent-core/workflow'
 
 import { logger } from '../../../infra/logger.js'
-import { WorkflowNextProjection } from '../run-projection.js'
+import { WorkflowNextProjection, type WorkflowNextProjectionIo } from '../run-projection.js'
+import type { WorkflowModelAvailabilitySnapshot } from '../../session/session-model-guards.js'
 import {
   InMemoryRunLogStore,
   LEGACY_WF2_RUN_ID,
@@ -403,31 +406,66 @@ describe('WorkflowNextProjection：视图派生与 P1-10 resumable 三事实', (
     expect(warnSpy).toHaveBeenCalled()
   })
 
-  it('frontierReleased：按 frontier step.name 查询运行中子代理（非 stepIndex）；活跃拦截 / 已停放行 / 异常 fail-closed', () => {
+  it('frontierReleased：无 subagentId 短 name 走精确 slug 兜底；活跃拦截 / 已停放行 / 异常 fail-closed', () => {
     const store = new InMemoryRunLogStore()
     store.seed(SESSION, RUN_ID_A, [runCreated(1, RUN_ID_A, SESSION), stepStarted(2, 0, 1010), runInterrupted(3, 1015)])
-    const seenNames: string[] = []
+    const seenSlugs: string[][] = []
+    const seenIds: string[][] = []
 
     const activeProj = new WorkflowNextProjection({
       io: store,
-      frontierMemberActive: (_sid, _runId, name) => { seenNames.push(name); return true },
+      hasRunningSubagentIds: (_sid, ids) => { seenIds.push([...ids]); return false },
+      hasRunningWorkflowSlugs: (_sid, _runId, slugs) => { seenSlugs.push([...slugs]); return true },
     })
     const v1 = viewOf(activeProj, SESSION, RUN_ID_A)!
-    expect(seenNames).toEqual(['step-0'])
+    expect(seenSlugs).toEqual([['step-0']])
+    expect(seenIds).toEqual([])
     expect(v1.resumable).toEqual({ resumable: false, code: 'run_already_running', reason: 'frontier_active' })
     expect(v1.ops.resume.allowed).toBe(false)
 
     // 正常可续跑的 interrupted run：子代理已停不误禁
-    const stoppedProj = new WorkflowNextProjection({ io: store, frontierMemberActive: () => false })
+    const stoppedProj = new WorkflowNextProjection({ io: store, hasRunningWorkflowSlugs: () => false })
     expect(viewOf(stoppedProj, SESSION, RUN_ID_A)!.resumable).toEqual({ resumable: true })
 
     // 查询抛错 → fail-closed 按未释放
     vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const errProj = new WorkflowNextProjection({
       io: store,
-      frontierMemberActive: () => { throw new Error('records store unavailable') },
+      hasRunningWorkflowSlugs: () => { throw new Error('records store unavailable') },
     })
     expect(viewOf(errProj, SESSION, RUN_ID_A)!.resumable).toEqual({ resumable: false, code: 'run_already_running', reason: 'frontier_active' })
+  })
+
+  it('frontierReleased：绑定 subagentId 的 frontier step 走 hasRunningSubagentIds（slug >35 字也正确判在跑），不走 slug 兜底', () => {
+    const store = new InMemoryRunLogStore()
+    const longName = 'x'.repeat(48) // slug 截断 35 字后无法与 name 精确相等
+    store.seed(SESSION, RUN_ID_A, [runCreated(1, RUN_ID_A, SESSION), stepStarted(2, 0, 1010), runInterrupted(3, 1015)])
+
+    const projection = new WorkflowNextProjection({
+      io: store,
+      hasRunningSubagentIds: (_sid, ids) => ids.includes('sub-bound-9'),
+      hasRunningWorkflowSlugs: () => { throw new Error('slug fallback must not run when all agent frontier steps have subagentId') },
+    })
+    projection.listViews(SESSION)
+    const sessions = (projection as unknown as { sessions: Map<string, Map<string, { run: WorkflowRun }>> }).sessions
+    const step = sessions.get(SESSION)!.get(RUN_ID_A)!.run.steps[0]!
+    step.name = longName
+    step.subagentId = 'sub-bound-9'
+
+    const v = viewOf(projection, SESSION, RUN_ID_A)!
+    expect(v.steps[0]?.subagentId).toBe('sub-bound-9')
+    expect(v.resumable).toEqual({ resumable: false, code: 'run_already_running', reason: 'frontier_active' })
+
+    // 绑定 subagentId 不在跑 → 放行（即便别的同名 slug 成员在跑也不走 slug 兜底误锁）
+    const releasedProj = new WorkflowNextProjection({
+      io: store,
+      hasRunningSubagentIds: () => false,
+      hasRunningWorkflowSlugs: () => true,
+    })
+    releasedProj.listViews(SESSION)
+    const s2 = (releasedProj as unknown as { sessions: Map<string, Map<string, { run: WorkflowRun }>> }).sessions.get(SESSION)!.get(RUN_ID_A)!.run.steps[0]!
+    s2.subagentId = 'sub-bound-9'
+    expect(viewOf(releasedProj, SESSION, RUN_ID_A)!.resumable).toEqual({ resumable: true })
   })
 
   it('modelAvailable：frontier 模型目录/凭据不可用或查询异常 → model_unavailable；候选优先 run.modelOverride', () => {
@@ -483,5 +521,183 @@ describe('WorkflowNextProjection：分区生命周期', () => {
     projection.listViews(SESSION)
     expect(store.readCalls).toBe(3)
     expect(projection.listViews('sess-2').map((r) => r.runId)).toEqual([RUN_ID_B])
+  })
+})
+
+describe('WorkflowNextProjection：幽灵 run 清理与空分区 peek', () => {
+  it('已缓存 run 的 .jsonl 被删后下一次 listViews 移除（不留在返回列表）', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    store.seed(SESSION, RUN_ID_B, standardLog(RUN_ID_B, SESSION))
+    const projection = new WorkflowNextProjection({ io: store })
+    expect(projection.listViews(SESSION).map((r) => r.runId)).toEqual([RUN_ID_A, RUN_ID_B])
+
+    store.deleteRun(SESSION, RUN_ID_B) // 直接删磁盘文件，无推送帧
+    expect(projection.listViews(SESSION).map((r) => r.runId)).toEqual([RUN_ID_A])
+  })
+
+  it('模拟 listRunIds 抛错（枚举失败）：不清除任何内存项，保留旧视图防误删', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    store.seed(SESSION, RUN_ID_B, standardLog(RUN_ID_B, SESSION))
+    let failList = false
+    const io: WorkflowNextProjectionIo = {
+      listRunIds: (sid) => {
+        if (failList) throw new Error('EACCES runs dir')
+        return store.listRunIds(sid)
+      },
+      statSize: (sid, rid) => store.statSize(sid, rid),
+      readEvents: (sid, rid) => store.readEvents(sid, rid),
+    }
+    const projection = new WorkflowNextProjection({ io })
+    vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    expect(projection.listViews(SESSION)).toHaveLength(2)
+
+    failList = true
+    store.deleteRun(SESSION, RUN_ID_B) // 即便此刻有文件消失，枚举失败也不误删内存项
+    const views = projection.listViews(SESSION)
+    expect(views.map((r) => r.runId)).toEqual([RUN_ID_A, RUN_ID_B])
+    expect(views.every((v) => v.status === 'completed')).toBe(true)
+  })
+
+  it('无内存分区 + 磁盘零 run（或枚举失败）→ 返回 [] 且不创建内存分区；磁盘有 run 才建分区', () => {
+    const store = new InMemoryRunLogStore()
+    const projection = new WorkflowNextProjection({ io: store })
+    expect(projection.listViews(SESSION)).toEqual([])
+    const sessions = (projection as unknown as { sessions: Map<string, Map<string, unknown>> }).sessions
+    expect(sessions.has(SESSION)).toBe(false)
+
+    const failing = new WorkflowNextProjection({
+      io: { listRunIds: () => { throw new Error('EIO') }, readEvents: (sid, rid) => store.readEvents(sid, rid) },
+    })
+    vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    expect(failing.listViews(SESSION)).toEqual([])
+    expect((failing as unknown as { sessions: Map<string, unknown> }).sessions.size).toBe(0)
+
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    expect(projection.listViews(SESSION)).toHaveLength(1)
+    expect(sessions.has(SESSION)).toBe(true)
+  })
+})
+
+describe('WorkflowNextProjection：consumedBytes 字节前缀水位与 listViews IO 收敛', () => {
+  it('水位 = 已消费换行字节前缀：EOF 半行等长补全为完整行（总 size 不变）后必触发冷读，绝不漏刷', () => {
+    const seq1 = runCreated(1, RUN_ID_A, SESSION)
+    const seq2 = runSettled(2, 1050)
+    const line1 = `${JSON.stringify(seq1)}\n`
+    const line2 = `${JSON.stringify(seq2)}\n`
+    const byteLen = (s: string) => Buffer.byteLength(s, 'utf8')
+    // 初始 = 完整 line1 + 与 line2 完全等长的无换行残余尾（空格填充，不含 \n）
+    let fileContent = line1 + ' '.repeat(byteLen(line2))
+    let reads = 0
+    const io: WorkflowNextProjectionIo = {
+      listRunIds: () => [RUN_ID_A],
+      statSize: () => byteLen(fileContent),
+      readEvents: () => {
+        reads += 1
+        const lastNl = fileContent.lastIndexOf('\n')
+        const prefix = lastNl >= 0 ? fileContent.slice(0, lastNl + 1) : ''
+        const events = prefix.split('\n').filter(Boolean).map((l) => JSON.parse(l) as WorkflowRunEvent)
+        return { events, consumedBytes: byteLen(prefix) }
+      },
+    }
+    const projection = new WorkflowNextProjection({ io })
+    expect(projection.listViews(SESSION)[0]?.seq).toBe(1)
+    const sizeWithTail = byteLen(fileContent)
+
+    // 残余尾被补全/重写为完整 line2：总 size 与之前一字不差（等长重写场景）
+    fileContent = line1 + line2
+    expect(byteLen(fileContent)).toBe(sizeWithTail)
+    const readsBeforeComplete = reads
+    const views = projection.listViews(SESSION)
+    expect(views[0]?.seq).toBe(2)
+    expect(views[0]?.status).toBe('completed')
+    expect(reads).toBe(readsBeforeComplete + 1)
+
+    // 收敛后磁盘 size == 新 consumedBytes → 稳态不再重复冷读
+    projection.listViews(SESSION)
+    expect(reads).toBe(readsBeforeComplete + 1)
+  })
+
+  it('statSize 返回 undefined（或缺省未实现）：水位无效保守冷读，状态仍正确', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION))
+    let reads = 0
+    const io: WorkflowNextProjectionIo = {
+      listRunIds: (sid) => store.listRunIds(sid),
+      statSize: () => undefined,
+      readEvents: (sid, rid) => { reads += 1; return store.readEvents(sid, rid) },
+    }
+    const projection = new WorkflowNextProjection({ io })
+    expect(projection.listViews(SESSION)[0]?.seq).toBe(4)
+    expect(projection.listViews(SESSION)[0]?.seq).toBe(4)
+    expect(reads).toBe(2)
+  })
+
+  it('外置 spill 内容寻址缓存：多次 listViews 的 spill 读取/校验次数不随次数线性增长；dropSession 释放缓存', () => {
+    const dataDir = makeTempDataDir()
+    const envelope = { ok: true, value: { big: 'x'.repeat(20) }, rawText: 'raw' }
+    const bytes = Buffer.from(JSON.stringify(envelope), 'utf8')
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    const spillRef = 'wf-test-spill-cache.json'
+    const spillDir = workflowRunSpillDir(SESSION, dataDir)
+    mkdirSync(spillDir, { recursive: true })
+    writeFileSync(join(spillDir, spillRef), bytes)
+
+    const stepWithSpill: WorkflowRunEvent = {
+      type: 'step.settled', seq: 3, ts: 1020, stepIndex: 0, attempt: 1, outcome: 'done', spill: { ref: spillRef, sha256 },
+    }
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, [runCreated(1, RUN_ID_A, SESSION), stepStarted(2, 0, 1010), stepWithSpill, runInterrupted(4, 1030)])
+
+    let verifyCalls = 0
+    const projection = new WorkflowNextProjection({
+      io: store,
+      dataDir,
+      verifySpill: (spill, dir) => {
+        verifyCalls += 1
+        readSpillEnvelope(spill, dir)
+      },
+    })
+    for (let i = 0; i < 6; i++) {
+      expect(viewOf(projection, SESSION, RUN_ID_A)?.resumable).toEqual({ resumable: true })
+    }
+    expect(verifyCalls).toBe(1) // 同 (artifactsDir, ref, sha256) 只校验一次，与 listViews 次数无关
+
+    projection.dropSession(SESSION)
+    expect(viewOf(projection, SESSION, RUN_ID_A)?.resumable).toEqual({ resumable: true })
+    expect(verifyCalls).toBe(2) // dropSession 清理缓存后重拉重新校验
+  })
+
+  it('同 owner 多 run：ownerLiveness 同一轮 listViews 只探测一次，下一轮重新探测（死亡感知，无跨轮时间窗缓存）', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, standardLog(RUN_ID_A, SESSION).slice(0, 2))
+    store.seed(SESSION, RUN_ID_B, standardLog(RUN_ID_B, SESSION).slice(0, 2)) // owner.pid 同为 4242
+    let probes = 0
+    const projection = new WorkflowNextProjection({
+      io: store,
+      ownerLiveness: () => { probes += 1; return 'alive' },
+    })
+    expect(projection.listViews(SESSION)).toHaveLength(2)
+    expect(probes).toBe(1)
+    projection.listViews(SESSION)
+    expect(probes).toBe(2)
+  })
+
+  it('loadModelAvailabilitySnapshot 每轮 listViews 只加载一次并传给各 run 的 isModelAvailable', () => {
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, [runCreated(1, RUN_ID_A, SESSION), stepStarted(2, 0, 1010), runInterrupted(3, 1015)])
+    store.seed(SESSION, RUN_ID_B, [runCreated(1, RUN_ID_B, SESSION), stepStarted(2, 0, 1010), runInterrupted(3, 1015)])
+    const snapshot: WorkflowModelAvailabilitySnapshot = { providers: [], scopedModels: [], credentialIds: new Set() }
+    let loads = 0
+    const seenSnapshots: Array<WorkflowModelAvailabilitySnapshot | undefined> = []
+    const projection = new WorkflowNextProjection({
+      io: store,
+      loadModelAvailabilitySnapshot: () => { loads += 1; return snapshot },
+      isModelAvailable: (_m, s) => { seenSnapshots.push(s); return true },
+    })
+    expect(projection.listViews(SESSION)).toHaveLength(2)
+    expect(loads).toBe(1)
+    expect(seenSnapshots).toEqual([snapshot, snapshot])
   })
 })

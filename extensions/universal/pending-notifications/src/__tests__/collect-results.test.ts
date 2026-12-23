@@ -925,6 +925,82 @@ describe("collect_results 注销唤醒集成（真实 port + 真实 listener）"
 		expect(port.collectArm(["run-stop"])[0]?.state).toBe("unregistered-no-entry");
 	});
 
+	it("时序 a：unregister 先触发 arrival 收第四态占位 → 同同步轮稍后 deliver 真条目进 buffer → 末尾 consume 合并为唯一真载荷条目（无占位假 note）", async () => {
+		const { setup, port, sent } = setupRealPort();
+		setup.handlers.pendingRegister!({ id: "run-late", type: "workflow", name: "wf-late" });
+
+		const promise = runCollect(setup, { ids: ["run-late"] });
+		await Promise.resolve(); // 确认已进入等待段
+
+		// 同一同步轮：先注销（唤醒回调收第四态占位并 resolve 等待器），后 deliver（collectRelease
+		// 尚未执行，等待键仍在 → 真条目挂起进 collectBuffer，由工具恢复末尾的最终 consume 收走）。
+		setup.handlers.pendingUnregister!({ id: "run-late", reason: "completed" });
+		expect(deliverBatch(port, "ntf-late", ["run-late"], "LATE_REAL_RESULT").kind).toBe("accepted");
+
+		const res = await promise;
+
+		expect(res.details.collected).toHaveLength(1);
+		const entry = res.details.collected[0];
+		expect(entry?.id).toBe("run-late");
+		expect(entry?.content).toBe("LATE_REAL_RESULT");
+		expect(entry?.details).toMatchObject({ notifyId: "ntf-late", fulfills: 1 });
+		expect(entry?.type).toBe("workflow");
+		expect(entry?.outcome).toBe("completed");
+		expect(entry).not.toHaveProperty("note");
+		expect(res.details.stillOpen).toEqual([]);
+		expect(res.content[0]?.text).toContain("LATE_REAL_RESULT");
+		expect(res.content[0]?.text).not.toContain("无独立载荷快照");
+		expect(sent).toEqual([]);
+	});
+
+	it("时序 b：deliver 先落 outbox 被挂起消费、unregister 后到 → 直接得唯一真条目，不出现 unregistered-no-entry 占位", async () => {
+		const { setup, port, sent } = setupRealPort();
+		setup.handlers.pendingRegister!({ id: "run-early", type: "workflow", name: "wf-early" });
+
+		const promise = runCollect(setup, { ids: ["run-early"] });
+		await Promise.resolve();
+
+		// 标准生产顺序（先投递后注销）：deliver 栈内同步 suspend → pullArrived → consume 真载荷即结清。
+		expect(deliverBatch(port, "ntf-early", ["run-early"], "EARLY_REAL_RESULT").kind).toBe("accepted");
+		setup.handlers.pendingUnregister!({ id: "run-early", reason: "completed" });
+
+		const res = await promise;
+
+		expect(res.details.collected).toHaveLength(1);
+		const entry = res.details.collected[0];
+		expect(entry?.id).toBe("run-early");
+		expect(entry?.content).toBe("EARLY_REAL_RESULT");
+		expect(entry?.details).toMatchObject({ notifyId: "ntf-early", fulfills: 1 });
+		expect(entry?.type).toBe("workflow");
+		expect(entry?.outcome).toBe("completed");
+		expect(entry).not.toHaveProperty("note");
+		expect(res.details.stillOpen).toEqual([]);
+		expect(res.content[0]?.text).toContain("EARLY_REAL_RESULT");
+		expect(res.content[0]?.text).not.toContain("无独立载荷快照");
+		expect(sent).toEqual([]);
+	});
+
+	it("时序 c：只注销永不投递的真实无投递中断 → 返回唯一第四态占位正常结清不挂死", async () => {
+		const { setup } = setupRealPort();
+		setup.handlers.pendingRegister!({ id: "run-never", type: "workflow", name: "wf-never" });
+
+		const promise = runCollect(setup, { ids: ["run-never"] });
+		await Promise.resolve();
+		setup.handlers.pendingUnregister!({ id: "run-never", reason: "interrupted" });
+
+		const res = await promise;
+
+		expect(res.details.collected).toHaveLength(1);
+		const entry = res.details.collected[0];
+		expect(entry?.id).toBe("run-never");
+		expect(entry?.type).toBe("workflow");
+		expect(entry?.outcome).toBeTruthy();
+		expect(entry?.note).toEqual(expect.stringContaining("无独立载荷快照"));
+		expect(entry?.content).toBeUndefined();
+		expect(entry?.details).toBeUndefined();
+		expect(res.details.stillOpen).toEqual([]);
+	});
+
 	it("混合场景：A 注销无投递、B 正常投递到达，全收齐后返回；collectRelease 后无残留等待键且后续投递不被截留", async () => {
 		const { setup, port, sent } = setupRealPort();
 		setup.handlers.pendingRegister!({ id: "run-a", type: "workflow", name: "wf-a" });

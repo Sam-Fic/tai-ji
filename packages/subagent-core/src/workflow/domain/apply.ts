@@ -20,6 +20,7 @@ import type {
   RunInterruptedEvent,
   RunResumedEvent,
   RunSettledEvent,
+  StepBoundEvent,
   StepSettledEvent,
   StepStartedEvent,
   WorkflowRunEvent,
@@ -59,6 +60,8 @@ export function applyEvent(prev: WorkflowRun | undefined, event: WorkflowRunEven
       throw new Error(`applyEvent 不可达：状态机已拒绝在 ${prev.status} 上重复 run.created`);
     case "step.started":
       return { ...base, steps: applyStepStarted(prev.steps, event) };
+    case "step.bound":
+      return { ...base, steps: applyStepBound(prev.steps, event) };
     case "step.settled":
       return { ...base, steps: applyStepSettled(prev.steps, event) };
     case "model.overridden":
@@ -179,6 +182,27 @@ function applyStepSettled(steps: readonly Step[], event: StepSettledEvent): Step
   const next = mapSteps(steps);
   next[event.stepIndex] = applySettledFields(current, event);
   return next;
+}
+
+/**
+ * step.bound 只写匹配 (stepIndex, attempt) 且未落定（running / interrupted）的 step。
+ * 迟到绑定（旧 attempt / 步已落定）按重放侧幂等 no-op 惯例忽略载荷而非抛 I6：绑定是
+ * 留痕不是状态推进，抛错会把已重派步的旧 attempt 迟到回执升级成 run 日志损坏；忽略后
+ * 增量同步与冷重放对同一事件流走同一纯分支，live ≡ reload（seq / lastEventTs 照常推进）。
+ */
+function applyStepBound(steps: readonly Step[], event: StepBoundEvent): Step[] {
+  const current = steps[event.stepIndex];
+  if (
+    current === undefined ||
+    current.stepIndex !== event.stepIndex ||
+    current.attempt !== event.attempt ||
+    (current.status !== "running" && current.status !== "interrupted")
+  ) {
+    return mapSteps(steps);
+  }
+  return mapSteps(steps, (step) =>
+    step.stepIndex === event.stepIndex ? { ...step, subagentId: event.subagentId } : step,
+  );
 }
 
 function applySettledFields(current: Step, event: StepSettledEvent): Step {

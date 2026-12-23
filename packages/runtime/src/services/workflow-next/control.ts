@@ -34,8 +34,11 @@
  *   response；pi 死了则 RPC pending 必被 rejectAll 拒绝。故只需 `await client.prompt` 后
  *   同步读一次，无需也不得有 watcher/定时器兜底。
  *
- * 准入与非活跃口径：先校验 runId 与 model，再查 `getClient(sessionId)`（undefined 或
- * `exited === true` 即抛 `Session <sid> not active` 硬拒），不 ensureActive 拉起冷/归档会话进程。
+ * 准入与非活跃口径：先校验 runId 与 model（`invalid_params`），再查 `getClient(sessionId)`
+ * （undefined 或 `exited === true` 即抛带码 `session_not_active` 硬拒），不 ensureActive 拉起
+ * 冷/归档会话进程；发 prompt 前先 `getCommands()` 确认 `workflows` 命令已注册（未注册拒发
+ * `workflow_next_command_unavailable`，防 pi 当普通用户消息发给模型烧 token），resolve 后若
+ * 返回对象带 `disposition` 则要求 `'handled'`。`setModel` 以 `--__model <base64url>` 传模型。
  */
 import { mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
@@ -43,21 +46,27 @@ import { randomUUID } from 'node:crypto'
 import { getDataDir } from '@taiji/shared/paths'
 import type { ModelSelection, WorkflowRunActionReply } from '@taiji/shared/workflow-next'
 import {
+  encodeWorkflowModelArg,
   isWorkflowRunId,
   workflowActionRepliesDir,
   workflowActionReplyPath,
 } from '@zhushanwen/subagent-core/workflow'
 
 import { logger } from '../../infra/logger.js'
-import { errorWithCode, isEnoent, toErrorMessage } from '../../utils/errors.js'
+import { errorCodeOf, errorWithCode, isEnoent, toErrorMessage } from '../../utils/errors.js'
 
 /** 回执非法/通道异常兜底错误码（回执自带 error.code 时优先用回执 code）。 */
 const WORKFLOW_ACTION_REPLY_INVALID_CODE = 'workflow_action_reply_invalid'
 /** prompt 已 resolve 但回执文件不存在（handler 未写 / 写失败被 pi 吞成 resolve）的错误码。 */
 const WORKFLOW_ACTION_REPLY_MISSING_CODE = 'workflow_action_reply_missing'
+/** /workflows 未注册或未被当作扩展命令处理（防普通用户消息进模型烧 token）。 */
+const WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE = 'workflow_next_command_unavailable'
+/** prompt 通道 reject 且原错无 code 时的兜底错误码。 */
+const WORKFLOW_ACTION_PROMPT_FAILED_CODE = 'workflow_action_prompt_failed'
 
-/** 会话 pi 客户端窄口（prompt 命令通道 + 可选 exited 标记；RpcClient 天然结构满足）。 */
+/** 会话 pi 客户端窄口（getCommands 前置校验 + prompt 命令通道 + 可选 exited 标记；RpcClient 天然结构满足）。 */
 export interface WorkflowNextPromptClient { // oe-exempt:20261222:framework:客户端 prompt 窄口契约（DI 缝，单实现常态）
+  getCommands(): Promise<Array<{ name: string }>>
   prompt(text: string): Promise<unknown>
   /** 进程是否已退出（可选；在场且 true 时立即拒发）。 */
   readonly exited?: boolean
@@ -70,12 +79,6 @@ export interface WorkflowNextControlDeps { // oe-exempt:20261222:framework:控�
   dataDir?: string
   /** requestId 生成缝（缺省 = crypto.randomUUID）。 */
   createRequestId?(): string
-}
-
-/** ModelSelection → /workflows model 命令的 canonical ref 单 token（无空白；单行命令约束）。 */
-export function modelSelectionToRef(model: ModelSelection): string {
-  const base = `${model.provider}/${model.modelId}`
-  return model.thinkingLevel === undefined ? base : `${base}:${model.thinkingLevel}`
 }
 
 /** next 域四动词词表（stop / discard / resume / setModel，值域单源 shared WORKFLOW_RUN_ACTIONS）。 */
@@ -110,9 +113,10 @@ export class WorkflowNextControl {
    * 四动词薄转发 + 同步读一次结果回执。
    *
    * @returns 成功回执 `{ ok: true }`
-   * @throws 会话不活跃 / runId 非法 / setModel 缺 model / 扩展回执 `{ ok:false }`（Error 带
-   * 回执 code）/ 回执缺失（`workflow_action_reply_missing`）/ 回执畸形
-   * （`workflow_action_reply_invalid`）/ prompt reject 原错原样上抛
+   * @throws 会话不活跃（`session_not_active`）/ runId 非法或 setModel 缺 model / model 空白字段
+   * （`invalid_params`）/ `/workflows` 未注册或未按 slash 命令处理（`workflow_next_command_unavailable`）/
+   * 扩展回执 `{ ok:false }`（Error 带回执 code）/ 回执缺失（`workflow_action_reply_missing`）/
+   * 回执畸形（`workflow_action_reply_invalid`）/ prompt reject（带 code 透传，无 code 包 `workflow_action_prompt_failed`）
    */
   async action(
     sessionId: string,
@@ -122,8 +126,9 @@ export class WorkflowNextControl {
   ): Promise<WorkflowRunActionReply> {
     if (!isWorkflowRunId(runId)) {
       // 提前拒发：非法 runId（含 wf2- 旧格式）拼进命令串只会换来扩展侧 usage 提示。
-      throw new Error(
+      throw errorWithCode(
         `invalid workflow runId ${JSON.stringify(runId)}: expected wf-<uuid v4> (legacy ids are not part of the workflow-next domain)`,
+        'invalid_params',
       )
     }
     let commandText: string
@@ -135,27 +140,64 @@ export class WorkflowNextControl {
       commandText = `/workflows resume ${runId}`
     } else if (action === 'setModel') {
       if (model === undefined) {
-        throw new Error(`[workflow-next-control] setModel: model is required (ModelSelection { provider, modelId, thinkingLevel? })`)
+        throw errorWithCode(`[workflow-next-control] setModel: model is required (ModelSelection { provider, modelId, thinkingLevel? })`, 'invalid_params')
       }
-      commandText = `/workflows model ${runId} ${modelSelectionToRef(model)}`
+      // base64url 编码在建 prompt 前完成：provider/modelId 空白或含空白时 encodeWorkflowModelArg
+      // 抛 WorkflowOpError('invalid_params')（自带 .code），不会把非法模型串发进会话。
+      const modelArg = encodeWorkflowModelArg(model)
+      commandText = `/workflows model ${runId} --__model ${modelArg}`
     } else {
       throw errorWithCode(`unknown workflow action ${JSON.stringify(action)}`, 'invalid_params')
     }
     const client = this.deps.getClient(sessionId)
-    if (!client || client.exited === true) throw new Error(`Session ${sessionId} not active`)
+    if (!client || client.exited === true) {
+      throw errorWithCode(`Session ${sessionId} not active`, 'session_not_active')
+    }
+
+    // slash 命令未注册时 pi 会把 `/workflows ...` 当普通用户消息发给模型——出站前先 getCommands 核实。
+    let commands: Array<{ name: string }>
+    try {
+      commands = await client.getCommands()
+    } catch (err) {
+      throw errorWithCode(
+        `[workflow-next-control] failed to check /workflows command registration via getCommands: ${toErrorMessage(err)}`,
+        WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
+      )
+    }
+    if (!Array.isArray(commands) || !commands.some((c) => typeof c === 'object' && c !== null && c.name === 'workflows')) {
+      throw errorWithCode(
+        `[workflow-next-control] /workflows command not registered in session ${sessionId} (subagent-workflow extension disabled or not loaded); refusing to send prompt as plain model input`,
+        WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
+      )
+    }
 
     const requestId = this.createRequestId()
     const repliesDir = workflowActionRepliesDir(sessionId, this.dataDir)
     const replyPath = workflowActionReplyPath(sessionId, requestId, this.dataDir)
     mkdirSync(repliesDir, { recursive: true })
 
+    let promptResult: unknown
     try {
-      await client.prompt(`${commandText} --__req ${requestId}`)
+      promptResult = await client.prompt(`${commandText} --__req ${requestId}`)
     } catch (err) {
-      // prompt 失败原错原样上抛（不改写 code/message）；尽力清理本次可能已落盘的残留回执。
+      // prompt 失败尽力清理本次可能已落盘的残留回执；带 code 原错透传，无 code 包 workflow_action_prompt_failed。
       unlinkQuietly(sessionId, replyPath)
       unlinkQuietly(sessionId, `${replyPath}.tmp`)
-      throw err
+      if (errorCodeOf(err) !== undefined) throw err
+      throw errorWithCode(toErrorMessage(err), WORKFLOW_ACTION_PROMPT_FAILED_CODE)
+    }
+
+    // pi RPC 响应经 RpcClient 归一后把 disposition 挂在返回对象顶层：slash 命令同步执行完为 'handled'。
+    if (typeof promptResult === 'object' && promptResult !== null && 'disposition' in promptResult) {
+      const disposition = (promptResult as { disposition?: unknown }).disposition
+      if (disposition !== 'handled') {
+        unlinkQuietly(sessionId, replyPath)
+        unlinkQuietly(sessionId, `${replyPath}.tmp`)
+        throw errorWithCode(
+          `[workflow-next-control] /workflows prompt disposition=${String(disposition)} (expected handled) — command was not handled synchronously, refusing reply read`,
+          WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
+        )
+      }
     }
 
     // prompt resolve ⇒ slash handler 已执行完（pi 吞 handler 异常也 resolve）：同步读一次并即删。

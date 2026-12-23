@@ -275,6 +275,7 @@
             :meta="item.entry.meta"
             :plugin-id="item.entry.pluginId"
             :gui-tree="item.entry.guiTree"
+            :session-id="sessionId"
           />
         </ScrollArea>
       </TrayPanelSurface>

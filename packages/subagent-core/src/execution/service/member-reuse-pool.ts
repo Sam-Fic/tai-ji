@@ -22,12 +22,12 @@
 //
 // 职责边界（收窄后）：
 // - 内存绑定表 = run 级 Map<name, subagentId> 的活体缓存（本进程内 lookup 消费）；
-// - 权威介质 = 子代理事件流的 agent-started.memberSubagentId 字段——run 中断重发后
-//   的恢复 = fold 重建（foldMemberBindings），内存表不是第二真相源；
+// - 权威介质 = run log 的 step.bound.subagentId（派发拿到 subagentId 后即落盘）与
+//   step.settled.subagentId（兜底），旧子代理事件流 agent-started.memberSubagentId 兼容保留——
+//   run 中断/清池后的恢复 = fold 重建（foldMemberBindings），内存表不是第二真相源；
 // - 收尾清空（clearMemberReusePool）只释放内存（无 clear 事件可发——词表成员已删；
-//   恢复语义 = 新进程 fold 只见 agent-started 事件，run 已终局后无新增派发，重建结果
-//   与清空后等价——原「clear 事件」的 fold 清空语义由「终局后无后续 agent-started 事件」
-//   构造性承接）。
+//   恢复语义 = 新进程 fold 只见绑定事件流，run 已终局后无新增派发，重建结果
+//   与清空后等价——原「clear 事件」的 fold 清空语义由「终局后无后续绑定事件」构造性承接）。
 //
 // 子代理读通道经 MemberReusePoolIo 注入（生产装配 = terminal-actions 的
 // scanRunLog——运行日志读面单源，不自建运行日志实例）。
@@ -40,8 +40,8 @@
 import { getLogger } from "../../core/logger.ts";
 // 事件载荷接口单源（D1 组 2 下沉：权威在 shared/run-event-contracts.ts，消费方按类型导入）。
 import type { WorkflowRunEvent } from "../../shared/run-event-contracts.ts";
-// 新域 workflow 事件形状（run log 的绑定事实落在 step.settled.subagentId，名字来自
-// step.started 的 stepIndex → name 映射）。
+// 新域 workflow 事件形状（run log 的绑定事实落在 step.bound.subagentId 与兜底 step.settled.subagentId，
+// 名字来自 step.started 的 stepIndex → name 映射）。
 import type { WorkflowRunEvent as WorkflowRunLogEvent } from "../../workflow/domain/events.ts";
 
 const logger = getLogger("member-reuse-pool");
@@ -62,20 +62,19 @@ export interface MemberReusePoolIo { // oe-exempt:20260927:framework:复用绑�
 // ── fold 重建（[D6]：子代理事件流 → 绑定映射，纯函数）──────────
 
 /**
- * 事件流 → 绑定映射（fold 重放）：只消费 agent-started 事件的 memberSubagentId 字段
- * （其余事件类型跳过——fold 与 run 状态机派生视图 reduce 各取所需，互不
- * 干扰）。绑定语义 = 首派建绑（同 run 同名首个携带 subagentId 的 agent-started 事件
- * 生效，后续同名续写事件的重复携带不换绑——zcode 语义下 run 内名唯一，重复携带是
- * 并行同名派发的防御机制侧，首个为准与原 register 语义一致）。重放幂等：同一事件序列
- * 重复 fold 产出一致。
+ * 事件流 → 绑定映射（fold 重放）：消费 agent-started（旧流兼容）与 run log 的
+ * step.bound / step.settled 绑定字段（其余事件类型跳过——fold 与 run 状态机派生视图
+ * reduce 各取所需，互不干扰）。绑定语义 = 最后一次绑定事件生效（pool.set 覆盖，与
+ * registerMemberRecord 覆盖换绑一致）：同名成员换绑后按最新绑定查；未落定 frontier
+ * 步靠 step.bound 已落盘的绑定在重派前恢复。重放幂等：同一事件序列重复 fold 产出一致。
  */
 export function foldMemberBindings(events: readonly MemberReuseScanEvent[]): Map<string, string> {
   const pool = new Map<string, string>();
-  /** run log step.started 的 stepIndex → name（step.settled 只带 stepIndex，关联回名字）。 */
+  /** run log step.started 的 stepIndex → name（step.bound / step.settled 只带 stepIndex，关联回名字）。 */
   const stepNames = new Map<number, string>();
   const bind = (name: string, subagentId: string | undefined): void => {
     if (subagentId === undefined) return;
-    if (!pool.has(name)) pool.set(name, subagentId);
+    pool.set(name, subagentId);
   };
   for (const event of events) {
     switch (event.type) {
@@ -85,6 +84,7 @@ export function foldMemberBindings(events: readonly MemberReuseScanEvent[]): Map
       case "step.started":
         stepNames.set(event.stepIndex, event.name);
         break;
+      case "step.bound":
       case "step.settled": {
         const name = stepNames.get(event.stepIndex);
         if (name !== undefined) bind(name, event.subagentId);
@@ -104,6 +104,8 @@ const pools = new Map<string, Map<string, string>>();
 /** 已做过首载（fold 重建或空载登记）的 runId——每个 run 只扫一次子代理流，之后
  *  内存即权威快照（活体运行期 lookup/register 全走内存，无逐次 scan 开销）。 */
 const loadedRuns = new Set<string>();
+/** runId → 在途首扫 promise：并发 lookup/register 共享同一 scan+fold，不重复扫描互相覆盖。 */
+const loadingRuns = new Map<string, Promise<Map<string, string>>>();
 
 /** 事件流扫描失败（IO 异常）的降级留痕：按空表继续（后续同名调用按未命中
  *  新建——行为不一致可由本 warn 追查），不炸派发主链。 */
@@ -115,25 +117,30 @@ function warnScanFailure(runId: string, err: unknown): void {
   );
 }
 
-/** 首载：内存无该 run 的绑定表时经子代理 fold 重建（每 run 至多一次 scan）。 */
+/** 首载：内存无该 run 的绑定表时经子代理 fold 重建（每 run 至多一次在途 scan，并发共享）。 */
 async function ensureLoaded(runId: string, io: MemberReusePoolIo): Promise<Map<string, string>> {
-  let pool = pools.get(runId);
-  if (pool !== undefined) return pool;
-  if (loadedRuns.has(runId)) {
-    // 降级登记过的空表（scan 失败形态）——不重复 scan，直接复用空表
-    pool = new Map<string, string>();
+  const cached = pools.get(runId);
+  if (cached !== undefined) return cached;
+  const inFlight = loadingRuns.get(runId);
+  if (inFlight !== undefined) return inFlight;
+  const load = (async (): Promise<Map<string, string>> => {
+    let pool: Map<string, string>;
+    try {
+      pool = foldMemberBindings(await io.scanEvents(runId));
+    } catch (err) {
+      warnScanFailure(runId, err);
+      pool = new Map<string, string>();
+    }
     pools.set(runId, pool);
+    loadedRuns.add(runId);
     return pool;
-  }
+  })();
+  loadingRuns.set(runId, load);
   try {
-    pool = foldMemberBindings(await io.scanEvents(runId));
-  } catch (err) {
-    warnScanFailure(runId, err);
-    pool = new Map<string, string>();
+    return await load;
+  } finally {
+    if (loadingRuns.get(runId) === load) loadingRuns.delete(runId);
   }
-  pools.set(runId, pool);
-  loadedRuns.add(runId);
-  return pool;
 }
 
 /**
@@ -209,4 +216,5 @@ export async function clearMemberReusePool(runId: string, _io: MemberReusePoolIo
 export function resetMemberReusePoolsForTest(): void {
   pools.clear();
   loadedRuns.clear();
+  loadingRuns.clear();
 }

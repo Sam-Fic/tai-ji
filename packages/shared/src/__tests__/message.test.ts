@@ -274,6 +274,30 @@ describe('schema-driven notification consumers', () => {
     expect(parseManagedSessionNotify({ notifyId: 'n', status: 'completed' })).toEqual({ notifyId: 'n', outcome: 'success' })
     expect(parseManagedSessionNotify({ notifyId: '', status: 'completed' })).toBeNull()
   })
+
+  it('workflow outcome done/failed/cancelled 优先于 reason（cancelled 归 neutral 不归 failed）', () => {
+    const base = {
+      status: 'done',
+      traceLength: 0,
+      notifyId: 'wf-done:r1',
+      artifactsDir: '/abs/artifacts',
+      runLogPath: '/abs/run.jsonl',
+    }
+    expect(parseWorkflowResultNotify({ ...base, runId: 'r1', name: 'flow', reason: 'completed', outcome: 'done' })).toEqual({
+      runId: 'r1', outcome: 'completed', reason: 'completed', name: 'flow',
+    })
+    expect(parseWorkflowResultNotify({ ...base, runId: 'r2', reason: 'failed', outcome: 'failed' })).toEqual({
+      runId: 'r2', outcome: 'failed', reason: 'failed',
+    })
+    // deliverSettlement 取消落 reason:'aborted' + outcome:'cancelled'：outcome 优先 → neutral
+    expect(parseWorkflowResultNotify({ ...base, runId: 'r3', reason: 'aborted', outcome: 'cancelled' })).toEqual({
+      runId: 'r3', outcome: 'neutral', reason: 'aborted',
+    })
+    // 无合法 outcome（含 schema 内 time_limited / 非法词）回退 reason；legacy reason:'aborted' 仍 failed
+    expect(parseWorkflowResultNotify({ runId: 'r4', reason: 'aborted' })).toMatchObject({ outcome: 'failed', reason: 'aborted' })
+    expect(parseWorkflowResultNotify({ ...base, runId: 'r5', reason: 'aborted', outcome: 'cancelled_v2' })).toMatchObject({ outcome: 'failed', reason: 'aborted' })
+    expect(parseWorkflowResultNotify({ ...base, runId: 'r6', reason: 'partially_succeeded', outcome: 'partially_succeeded' })).toMatchObject({ outcome: 'neutral' })
+  })
 })
 
 describe('overrideSubagentDirectiveDisplay（filelog 确认路径 display 覆写单点，m1）', () => {

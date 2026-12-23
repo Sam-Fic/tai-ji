@@ -500,6 +500,7 @@ export class SubagentService {
       // [resume 前置核实] 断点成员活态事实读取（内存 getMutable；WorkflowDispatch.
       // findRunningMembers 消费）。
       peekMemberMemory: (subagentId) => this.store.getMutable(subagentId),
+      hasInFlightFinalize: (subagentId) => this.store.hasInFlightFinalize(subagentId),
       getNotifyHost: () => this.notifyHost,
       getStreamSink: () => this.streamSink,
       getUiObservability: () => this.uiObservability,
@@ -511,6 +512,7 @@ export class SubagentService {
       settleOneShotTurn: (record, result, aborted) =>
         this.runOrchestration.settleOneShotTurn(record, result, aborted),
       finalizeFailed: (record, err) => this.recordLifecycle.finalizeFailed(record, err),
+      finalizeAborted: (record) => this.recordLifecycle.finalizeAborted(record),
       releaseTurnResources: (record, holdSlot, stream) =>
         this.runOrchestration.releaseTurnResources(record, holdSlot, stream),
       resumeMemberRecord: (subagentId) => this.resumeWorkflowMemberRecord(subagentId),
@@ -824,6 +826,11 @@ export class SubagentService {
   private resumeWorkflowMemberRecord(subagentId: string): MemberResumeOutcome {
     const memory = this.store.getMutable(subagentId);
     if (memory !== undefined) {
+      // finalize 在途窗口内 record 已被 CAS 置 idle，但旧 doFinalizeRecord 稍后仍会重写 idle
+      // 并 archive 移出内存——此时翻活会被旧 finalize 覆盖，按 inFlight 拒绝等待其收敛。
+      if (this.store.hasInFlightFinalize(subagentId)) {
+        return { kind: "inFlight", record: memory };
+      }
       if (memory.status === "running" || !resumeClosed(memory)) {
         return { kind: "inFlight", record: memory };
       }

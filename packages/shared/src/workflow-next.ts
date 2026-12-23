@@ -217,11 +217,12 @@ export interface WorkflowRunView { // oe-exempt:20261221:framework:B1 跨层契�
   usageTotal: TokenCounters
 }
 
-// ── 领域事件 DTO（7 类；信封无格式版本字段 v，seq 从 1 严格 +1） ──────────────
+// ── 领域事件 DTO（8 类；信封无格式版本字段 v，seq 从 1 严格 +1） ──────────────
 
 export const WORKFLOW_EVENT_TYPES = [
   'run.created',
   'step.started',
+  'step.bound',
   'step.settled',
   'model.overridden',
   'run.interrupted',
@@ -236,7 +237,7 @@ export interface WorkflowEventEnvelope { // oe-exempt:20261221:framework:B1 跨�
   ts: number
 }
 
-/** 7 类领域事件判别联合（设计 §3.2 的 wire 形状）。 */
+/** 8 类领域事件判别联合（设计 §3.2 的 wire 形状 + step.bound 成员绑定事件）。 */
 export type WorkflowEvent =
   | (WorkflowEventEnvelope & {
       type: 'run.created'
@@ -254,6 +255,12 @@ export type WorkflowEvent =
       phase?: string
       inputHash: string
       model: ModelSelection
+    })
+  | (WorkflowEventEnvelope & {
+      type: 'step.bound'
+      stepIndex: number
+      attempt: number
+      subagentId: string
     })
   | (WorkflowEventEnvelope & {
       type: 'step.settled'

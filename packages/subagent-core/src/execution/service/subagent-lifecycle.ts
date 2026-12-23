@@ -444,10 +444,13 @@ export class SubagentLifecycle {
     status: "closed",
     closedReason?: SubagentClosedReason,
   ): Promise<void> {
-    await doFinalizeRecord(
+    // 所有 doFinalizeRecord 生产入口汇聚于本方法：doFinalizeRecord 同步启动并返回在途 promise，
+    // 同一同步 turn 内完成登记，后续任一 await 恢复前跟踪已生效，覆盖 idle 翻边到收尾完成的窗口。
+    const store = this.deps.getStore();
+    const task = doFinalizeRecord(
       {
         worktreeManager: this.deps.getWorktreeManager(),
-        store: this.deps.getStore(),
+        store,
         modelService: this.deps.getModelService(),
         pi: this.deps.getPi(),
         emitUnregister: (id, st) => this.deps.getNotifyHost().emitPendingUnregister(id, st),
@@ -461,6 +464,8 @@ export class SubagentLifecycle {
       status,
       closedReason,
     );
+    store.trackInFlightFinalize(record.id, task);
+    await task;
   }
 
   /**

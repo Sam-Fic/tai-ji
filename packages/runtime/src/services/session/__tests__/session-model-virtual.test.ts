@@ -24,9 +24,58 @@ import {
   MODEL_NOT_FOUND,
   PROVIDER_CREDENTIAL_MISSING,
 } from '../../../utils/errors.js'
-import { AGGREGATION_PROVIDER_ID } from '@taiji/shared'
+import { AGGREGATION_PROVIDER_ID, type ProviderInfo } from '@taiji/shared'
 import { SessionModelControl, formatCredentialMissingPresentation, isPiCredentialMissingError } from '../session-model-control.js'
-import { isModelInRegistry, providerHasCredential } from '../session-model-guards.js'
+import { isModelInRegistry, isWorkflowModelAvailable, providerHasCredential, type WorkflowModelAvailabilitySnapshot } from '../session-model-guards.js'
+
+describe('isWorkflowModelAvailable — workflow Resume 模型可用性（凭据集 + enabled + scopedModels）', () => {
+  function providerStub(overrides: Record<string, unknown> = {}): ProviderInfo {
+    return {
+      id: 'custom-1',
+      name: 'Custom 1',
+      apiKeySet: false,
+      status: 'connected',
+      models: [{ id: 'm1' }],
+      ...overrides,
+    } as unknown as ProviderInfo
+  }
+
+  function snapshotOf(providers: ProviderInfo[], extra: Partial<WorkflowModelAvailabilitySnapshot> = {}): WorkflowModelAvailabilitySnapshot {
+    return { providers, scopedModels: [], credentialIds: new Set(), ...extra }
+  }
+
+  it('custom provider 凭据只在 auth.json（apiKeySet=false 但批量 credentialIds 含 id）→ 判可用；凭据集为空 → 不可用', () => {
+    const custom = providerStub({ apiKeySet: false, authMethod: undefined, status: 'connected' })
+    const m = { provider: 'custom-1', modelId: 'm1' }
+    expect(isWorkflowModelAvailable(m, snapshotOf([custom], { credentialIds: new Set(['custom-1']) }))).toBe(true)
+    expect(isWorkflowModelAvailable(m, snapshotOf([custom], { credentialIds: new Set() }))).toBe(false)
+  })
+
+  it('provider enabled=false / model enabled=false / 目录中不存在 → 判不可用', () => {
+    const cred = new Set(['custom-1'])
+    const m = { provider: 'custom-1', modelId: 'm1' }
+    expect(isWorkflowModelAvailable(m, snapshotOf([providerStub({ enabled: false })], { credentialIds: cred }))).toBe(false)
+    expect(isWorkflowModelAvailable(m, snapshotOf([providerStub({ models: [{ id: 'm1', enabled: false }] })], { credentialIds: cred }))).toBe(false)
+    expect(isWorkflowModelAvailable(m, snapshotOf([], { credentialIds: cred }))).toBe(false)
+  })
+
+  it('scopedModels 非空时须命中白名单（经 scopedModelKey 剥 :thinkingLevel 后缀归一）；空数组不限制', () => {
+    const provider = providerStub({ apiKeySet: true })
+    const m = { provider: 'custom-1', modelId: 'm1' }
+    expect(isWorkflowModelAvailable(m, snapshotOf([provider], { scopedModels: ['custom-1/m1:high'] }))).toBe(true)
+    expect(isWorkflowModelAvailable(m, snapshotOf([provider], { scopedModels: ['other/m9'] }))).toBe(false)
+    expect(isWorkflowModelAvailable(m, snapshotOf([provider], { scopedModels: [] }))).toBe(true)
+  })
+
+  it('聚合虚拟 provider 豁免凭据（kind=aggregation / AGGREGATION_PROVIDER_ID 且无凭据仍可用），但仍受目录 enabled 约束', () => {
+    const routeProvider = providerStub({ id: AGGREGATION_PROVIDER_ID, kind: 'aggregation', apiKeySet: false, status: 'not_configured' })
+    expect(isWorkflowModelAvailable({ provider: AGGREGATION_PROVIDER_ID, modelId: 'm1' }, snapshotOf([routeProvider]))).toBe(true)
+    expect(isWorkflowModelAvailable(
+      { provider: AGGREGATION_PROVIDER_ID, modelId: 'm1' },
+      snapshotOf([providerStub({ id: AGGREGATION_PROVIDER_ID, kind: 'aggregation', enabled: false })]),
+    )).toBe(false)
+  })
+})
 
 /** 可变 session 视图（与 session-model-bundle 同款最小形态）。 */
 function makeSession(): IManagedSessionView {

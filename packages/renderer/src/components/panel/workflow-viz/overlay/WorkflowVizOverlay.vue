@@ -126,9 +126,10 @@
       >
         <template v-if="l1 === 'workflow'">
           <!-- 新域 pane（B6 G6-2b）：run 详情/列表复用 workflow-next 组件；激活 run 锚 =
-               workspace L2 run tab（activeRunIdOf）；非激活 run 不挂载（切 run = 整页卸载） -->
+               workspace L2 run tab（activeRunIdOf）；非激活 run 不挂载，切 run 经 :key 重建详情子树 -->
           <WorkflowNextRunDetail
             v-if="activeRunId !== null"
+            :key="`${sessionId}:${activeRunId}`"
             :session-id="sessionId"
             :run-id="activeRunId"
           />

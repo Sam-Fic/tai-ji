@@ -594,6 +594,28 @@ describe('工作区壳 workflow 视图（新域 pane：列表 / 详情分派 + L
     expect(wrapper.find('[data-testid="wf-next-detail"]').exists()).toBe(true)
   })
 
+  it('切激活 run tab → WorkflowNextRunDetail 按 (sessionId, activeRunId) :key 重建，不残留上一 run 的 inline 操作错误', async () => {
+    const runA = makeRunView({ runId: 'wf-00000000-0000-4000-8000-000000000201', workflowName: 'flow-a', status: 'interrupted' })
+    const runB = makeRunView({ runId: 'wf-00000000-0000-4000-8000-000000000202', workflowName: 'flow-b', status: 'interrupted' })
+    mockList.mockResolvedValue(makeReply([runA, runB]))
+    const wrapper = mountOverlay()
+    await flushPromises()
+
+    await wrapper.find(`[data-testid="wf-next-row-${runA.runId}"]`).trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wf-next-detail-name"]').text()).toBe('flow-a')
+
+    api.session.workflowAction.mockRejectedValueOnce(new Error('lock_held_A'))
+    await wrapper.find('[data-testid="wf-next-op-discard"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wf-next-op-error"]').text()).toContain('lock_held_A')
+
+    openWorkflowVizOverlay(SID, runB.runId)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="wf-next-detail-name"]').text()).toBe('flow-b')
+    expect(wrapper.find('[data-testid="wf-next-op-error"]').exists()).toBe(false)
+  })
+
   it('run 过期清理：run 从 store 消失 → tab 移除 + 激活回退（watch runsOf → core removeRunTab）', async () => {
     mockList.mockResolvedValue(makeReply([
       makeRunView({ runId: 'run-1', workflowName: 'flow-a', status: 'running' }),

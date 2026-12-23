@@ -48,6 +48,7 @@ export type {
   WorkflowEventType,
   RunCreatedEvent,
   StepStartedEvent,
+  StepBoundEvent,
   StepSettledEvent,
   ModelOverriddenEvent,
   RunInterruptedEvent,
@@ -104,12 +105,15 @@ export {
   workflowRunSpillDir,
   workflowActionRepliesDir,
   workflowActionReplyPath,
+  encodeWorkflowModelArg,
+  decodeWorkflowModelArg,
 } from "./persistence/paths.ts";
 export {
   RunLogStoreError,
   RunLogWriter,
   appendRunLogEvent,
   readRunLogEvents,
+  readRunLogEventsWithBytes,
   repairRunLogTail,
 } from "./persistence/run-log-store.ts";
 export type { PendingRunLogEvent, RunLogStoreErrorKind } from "./persistence/run-log-store.ts";
