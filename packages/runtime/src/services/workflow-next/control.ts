@@ -40,7 +40,6 @@
  * `workflow_next_command_unavailable`，防 pi 当普通用户消息发给模型烧 token），resolve 后若
  * 返回对象带 `disposition` 则要求 `'handled'`。`setModel` 以 `--__model <base64url>` 传模型。
  */
-import { mkdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 
 import { getDataDir } from '@taiji/shared/paths'
@@ -54,6 +53,7 @@ import {
 
 import { logger } from '../../infra/logger.js'
 import { errorCodeOf, errorWithCode, isEnoent, toErrorMessage } from '../../utils/errors.js'
+import type { WorkflowNextActionReplyIo } from '../ports/workflow-next-action-reply-io.js'
 
 /** 回执非法/通道异常兜底错误码（回执自带 error.code 时优先用回执 code）。 */
 const WORKFLOW_ACTION_REPLY_INVALID_CODE = 'workflow_action_reply_invalid'
@@ -75,6 +75,8 @@ export interface WorkflowNextPromptClient { // oe-exempt:20261222:framework:客�
 /** 控制面装配依赖。 */
 export interface WorkflowNextControlDeps { // oe-exempt:20261222:framework:控制面装配依赖端口（组合根注入面，单实现常态）
   getClient(sessionId: string): WorkflowNextPromptClient | undefined
+  /** 回执文件 IO 端口（必注入：生产 = infra/workflow-next/action-reply-io.ts，测试 = 真 fs 工厂或替身）。 */
+  replyIo: WorkflowNextActionReplyIo
   /** session 存储树数据根（组合根显式传 getDataDir()；缺省回落 getDataDir()）。 */
   dataDir?: string
   /** requestId 生成缝（缺省 = crypto.randomUUID）。 */
@@ -86,9 +88,9 @@ export const WORKFLOW_NEXT_CONTROL_ACTIONS = ['stop', 'discard', 'resume', 'setM
 export type WorkflowNextControlAction = (typeof WORKFLOW_NEXT_CONTROL_ACTIONS)[number]
 
 /** best-effort 删文件（ENOENT 忽略；其余 IO 失败 warn 留痕不遮蔽主结果/主错误）。 */
-function unlinkQuietly(sessionId: string, path: string): void {
+function unlinkQuietly(sessionId: string, path: string, io: WorkflowNextActionReplyIo): void {
   try {
-    unlinkSync(path)
+    io.unlinkReply(path)
   } catch (err) {
     if (!isEnoent(err)) {
       logger.warn('[workflow-next-control] reply file cleanup failed (best-effort)', {
@@ -144,12 +146,12 @@ async function ensureWorkflowsCommandRegistered(client: WorkflowNextPromptClient
 }
 
 /** pi RPC 响应经 RpcClient 归一后把 disposition 挂在返回对象顶层：slash 命令同步执行完为 'handled'。 */
-function assertPromptDispositionHandled(promptResult: unknown, sessionId: string, replyPath: string): void {
+function assertPromptDispositionHandled(promptResult: unknown, sessionId: string, replyPath: string, io: WorkflowNextActionReplyIo): void {
   if (typeof promptResult !== 'object' || promptResult === null || !('disposition' in promptResult)) return
   const disposition = (promptResult as { disposition?: unknown }).disposition
   if (disposition === 'handled') return
-  unlinkQuietly(sessionId, replyPath)
-  unlinkQuietly(sessionId, `${replyPath}.tmp`)
+  unlinkQuietly(sessionId, replyPath, io)
+  unlinkQuietly(sessionId, `${replyPath}.tmp`, io)
   throw errorWithCode(
     `[workflow-next-control] /workflows prompt disposition=${String(disposition)} (expected handled) — command was not handled synchronously, refusing reply read`,
     WORKFLOW_NEXT_COMMAND_UNAVAILABLE_CODE,
@@ -157,9 +159,9 @@ function assertPromptDispositionHandled(promptResult: unknown, sessionId: string
 }
 
 /** prompt resolve ⇒ slash handler 已执行完（pi 吞 handler 异常也 resolve）：同步读一次并即删。 */
-function readActionReplyRaw(sessionId: string, replyPath: string, requestId: string): string {
+function readActionReplyRaw(sessionId: string, replyPath: string, requestId: string, io: WorkflowNextActionReplyIo): string {
   try {
-    return readFileSync(replyPath, 'utf8')
+    return io.readReplyText(replyPath)
   } catch (err) {
     if (isEnoent(err)) {
       throw errorWithCode(
@@ -169,7 +171,7 @@ function readActionReplyRaw(sessionId: string, replyPath: string, requestId: str
     }
     throw errorWithCode(`workflow action reply read failed: ${toErrorMessage(err)}`, WORKFLOW_ACTION_REPLY_INVALID_CODE)
   } finally {
-    unlinkQuietly(sessionId, replyPath)
+    unlinkQuietly(sessionId, replyPath, io)
   }
 }
 
@@ -200,10 +202,12 @@ function parseIntoActionReply(raw: string): WorkflowRunActionReply {
 export class WorkflowNextControl {
   private readonly dataDir: string
   private readonly createRequestId: () => string
+  private readonly replyIo: WorkflowNextActionReplyIo
 
   constructor(private readonly deps: WorkflowNextControlDeps) {
     this.dataDir = deps.dataDir ?? getDataDir()
     this.createRequestId = deps.createRequestId ?? (() => randomUUID())
+    this.replyIo = deps.replyIo
   }
 
   /**
@@ -228,6 +232,13 @@ export class WorkflowNextControl {
         'invalid_params',
       )
     }
+    // 动作词表校验在服务层（transport 只做参数提取→调接口→组装响应）：词表外动作 fail-fast invalid_params。
+    if (!(WORKFLOW_NEXT_CONTROL_ACTIONS as readonly string[]).includes(action)) {
+      throw errorWithCode(
+        `unknown workflow action ${JSON.stringify(action)}; expected one of ${WORKFLOW_NEXT_CONTROL_ACTIONS.join('|')}`,
+        'invalid_params',
+      )
+    }
     const commandText = buildActionCommand(action, runId, model)
     const client = this.deps.getClient(sessionId)
     if (!client || client.exited === true) {
@@ -238,19 +249,19 @@ export class WorkflowNextControl {
     const requestId = this.createRequestId()
     const repliesDir = workflowActionRepliesDir(sessionId, this.dataDir)
     const replyPath = workflowActionReplyPath(sessionId, requestId, this.dataDir)
-    mkdirSync(repliesDir, { recursive: true })
+    this.replyIo.ensureRepliesDir(repliesDir)
 
     let promptResult: unknown
     try {
       promptResult = await client.prompt(`${commandText} --__req ${requestId}`)
     } catch (err) {
       // prompt 失败尽力清理本次可能已落盘的残留回执；带 code 原错透传，无 code 包 workflow_action_prompt_failed。
-      unlinkQuietly(sessionId, replyPath)
-      unlinkQuietly(sessionId, `${replyPath}.tmp`)
+      unlinkQuietly(sessionId, replyPath, this.replyIo)
+      unlinkQuietly(sessionId, `${replyPath}.tmp`, this.replyIo)
       if (errorCodeOf(err) !== undefined) throw err
       throw errorWithCode(toErrorMessage(err), WORKFLOW_ACTION_PROMPT_FAILED_CODE)
     }
-    assertPromptDispositionHandled(promptResult, sessionId, replyPath)
-    return parseIntoActionReply(readActionReplyRaw(sessionId, replyPath, requestId))
+    assertPromptDispositionHandled(promptResult, sessionId, replyPath, this.replyIo)
+    return parseIntoActionReply(readActionReplyRaw(sessionId, replyPath, requestId, this.replyIo))
   }
 }

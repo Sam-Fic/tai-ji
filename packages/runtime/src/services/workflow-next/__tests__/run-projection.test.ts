@@ -36,6 +36,8 @@ import * as sessionApi from '@taiji/core/transport/api/domains/session'
 import { session as mockSessionApi } from '@taiji/core/transport/mock'
 
 import { logger } from '../../../infra/logger.js'
+import { createWorkflowNextActionReplyIo } from '../../../infra/workflow-next/action-reply-io.js'
+import { createWorkflowNextProjectionIo } from '../../../infra/workflow-next/projection-io.js'
 import { SessionMessageHandler, type SessionHandlerContext } from '../../../transport/session-message-handler.js'
 import { setLogReportSink, routeLogReport } from '../../session/log-report-router.js'
 import type { WorkflowModelAvailabilitySnapshot } from '../../session/session-model-guards.js'
@@ -43,6 +45,7 @@ import {
   WorkflowNextControl,
   WORKFLOW_NEXT_CONTROL_ACTIONS,
   type WorkflowNextControlAction,
+  type WorkflowNextControlDeps,
   type WorkflowNextPromptClient,
 } from '../control.js'
 import { setWorkflowNextServices, routeWorkflowNextReport, WORKFLOW_NEXT_LOG_DOMAIN } from '../event-ingestion.js'
@@ -69,6 +72,11 @@ function makeTempDataDir(): string {
   mkdirSync(dir, { recursive: true })
   tempDirs.push(dir)
   return dir
+}
+
+/** 控制面构造 helper：回执 IO 端口注入 infra fs 实装（与组合根同源；services 层零 node:fs）。 */
+function makeControl(deps: Omit<WorkflowNextControlDeps, 'replyIo'>): WorkflowNextControl {
+  return new WorkflowNextControl({ ...deps, replyIo: createWorkflowNextActionReplyIo() })
 }
 
 afterEach(() => {
@@ -269,7 +277,7 @@ describe('WorkflowNextProjection：P1-1 拉为主磁盘 size 水位收敛', () =
   it('P1-8：默认 IO 未显式传 dataDir 时回落 getDataDir()（读空不抛 core_host_not_configured；只读 env 不污染共享池）', () => {
     // 测试防线已将 TAIJI_AGENT_DATA_DIR 固定在 tmp 隔离目录，只读不改写（zero-mock-pool 禁 envWrite）。
     expect(process.env.TAIJI_AGENT_DATA_DIR).toBeTruthy()
-    const projection = new WorkflowNextProjection() // 不注入 io、不显式传 dataDir，走缺省 getDataDir() 路径推导
+    const projection = new WorkflowNextProjection({ io: createWorkflowNextProjectionIo() }) // 不显式传 dataDir，走缺省 getDataDir() 路径推导
     const sid = `nonexistent-p18-proj-${process.pid}`
     expect(projection.listViews(sid)).toEqual([])
   })
@@ -763,7 +771,7 @@ describe('动词映射 + 同步回执读取', () => {
       writeReceiptAtomic(replyPath, { ok: true, view: { runId: RUN_ID_A } })
       return Promise.resolve({ disposition: 'handled' })
     })
-    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    const control = makeControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
     await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
     await expect(control.action(SESSION, 'discard', RUN_ID_A)).resolves.toEqual({ ok: true })
     await expect(control.action(SESSION, 'resume', RUN_ID_A)).resolves.toEqual({ ok: true })
@@ -794,7 +802,7 @@ describe('动词映射 + 同步回执读取', () => {
       writeReceiptAtomic(replyPath, { ok: true })
       return Promise.resolve('handled')
     })
-    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    const control = makeControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
     await expect(control.action(SESSION, 'stop', RUN_ID_A)).resolves.toEqual({ ok: true })
     expect(existsSync(workflowActionReplyPath(SESSION, REQUEST_ID, dataDir))).toBe(false)
   })
@@ -808,7 +816,7 @@ describe('动词映射 + 同步回执读取', () => {
       writeReceiptAtomic(writtenPath, { ok: false, error: { code: 'already_terminal', message: 'run already settled' } })
       return Promise.resolve('handled')
     })
-    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    const control = makeControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
     await expect(control.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({
       message: 'run already settled',
       code: 'already_terminal',
@@ -819,7 +827,7 @@ describe('动词映射 + 同步回执读取', () => {
   it('prompt resolve 但不写回执文件 → reject code=workflow_action_reply_missing', async () => {
     const dataDir = makeTempDataDir()
     const client = { getCommands: async () => [{ name: 'workflows' }], prompt: vi.fn(() => Promise.resolve('handled')) }
-    const control = new WorkflowNextControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
+    const control = makeControl({ getClient: () => client, dataDir, createRequestId: () => REQUEST_ID })
     await expect(control.action(SESSION, 'resume', RUN_ID_A)).rejects.toMatchObject({
       code: 'workflow_action_reply_missing',
     })
@@ -842,7 +850,7 @@ describe('动词映射 + 同步回执读取', () => {
       writeReceiptAtomic(replyPath, { placeholder: true }) // 先确保目录在
       if (payload === '{broken-json') writeFileSync(replyPath, payload, 'utf8')
       else writeFileSync(replyPath, JSON.stringify(payload), 'utf8')
-      const control = new WorkflowNextControl({
+      const control = makeControl({
         getClient: () => mockPromptClient(() => Promise.resolve('ok')),
         dataDir,
         createRequestId: () => REQUEST_ID,
@@ -861,7 +869,7 @@ describe('错误面（带码错误、命令注册门控与非活跃硬拒）', (
     const origErr = Object.assign(new Error('pi rpc transport broken'), { code: 'EPIPE' })
     const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
 
-    const control = new WorkflowNextControl({
+    const control = makeControl({
       getClient: () => ({
         getCommands: async () => [{ name: 'workflows' }],
         prompt: () => {
@@ -882,7 +890,7 @@ describe('错误面（带码错误、命令注册门控与非活跃硬拒）', (
   it('prompt reject（无 code 裸 Error）→ 包装 workflow_action_prompt_failed 保留原因文本，并清理 replyPath 与 .tmp', async () => {
     const dataDir = makeTempDataDir()
     const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
-    const control = new WorkflowNextControl({
+    const control = makeControl({
       getClient: () => ({
         getCommands: async () => [{ name: 'workflows' }],
         prompt: () => {
@@ -905,7 +913,7 @@ describe('错误面（带码错误、命令注册门控与非活跃硬拒）', (
   it('getCommands 不含 workflows → reject workflow_next_command_unavailable 且 prompt 零调用、不建目录', async () => {
     const dataDir = makeTempDataDir()
     const prompt = vi.fn(() => Promise.resolve({ disposition: 'handled' }))
-    const control = new WorkflowNextControl({
+    const control = makeControl({
       getClient: () => ({ getCommands: async () => [{ name: 'compact' }, { name: 'goal' }], prompt }),
       dataDir,
       createRequestId: () => REQUEST_ID,
@@ -920,7 +928,7 @@ describe('错误面（带码错误、命令注册门控与非活跃硬拒）', (
   it('getCommands 自身 reject → 包装 workflow_next_command_unavailable 且保留原因文本，prompt 零调用', async () => {
     const dataDir = makeTempDataDir()
     const prompt = vi.fn(() => Promise.resolve({ disposition: 'handled' }))
-    const control = new WorkflowNextControl({
+    const control = makeControl({
       getClient: () => ({ getCommands: () => Promise.reject(new Error('rpc get_commands timed out')), prompt }),
       dataDir,
       createRequestId: () => REQUEST_ID,
@@ -935,7 +943,7 @@ describe('错误面（带码错误、命令注册门控与非活跃硬拒）', (
   it('prompt resolve { disposition: started }（未按 slash 命令同步处理）→ reject workflow_next_command_unavailable 并清理回执', async () => {
     const dataDir = makeTempDataDir()
     const replyPath = workflowActionReplyPath(SESSION, REQUEST_ID, dataDir)
-    const control = new WorkflowNextControl({
+    const control = makeControl({
       getClient: () => ({
         getCommands: async () => [{ name: 'workflows' }],
         prompt: () => {
@@ -955,7 +963,7 @@ describe('错误面（带码错误、命令注册门控与非活跃硬拒）', (
   it('非法 runId 提前拒发：code=invalid_params 且不触 client', async () => {
     const dataDir = makeTempDataDir()
     const prompt = vi.fn(() => Promise.resolve('ok'))
-    const control = new WorkflowNextControl({ getClient: () => mockPromptClient(prompt), dataDir })
+    const control = makeControl({ getClient: () => mockPromptClient(prompt), dataDir })
     await expect(control.action(SESSION, 'stop', '../escape')).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(control.action(SESSION, 'stop', '../escape')).rejects.toThrow(/wf-<uuid v4>/)
     await expect(control.action(SESSION, 'stop', 'wf-not-a-uuid')).rejects.toMatchObject({ code: 'invalid_params' })
@@ -965,10 +973,10 @@ describe('错误面（带码错误、命令注册门控与非活跃硬拒）', (
   it('会话不活跃（getClient undefined 或 client.exited=true）：code=session_not_active，不发 prompt 不建目录', async () => {
     const dataDir = makeTempDataDir()
     const prompt = vi.fn(() => Promise.resolve('ok'))
-    const control1 = new WorkflowNextControl({ getClient: () => undefined, dataDir })
+    const control1 = makeControl({ getClient: () => undefined, dataDir })
     await expect(control1.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({ code: 'session_not_active' })
     await expect(control1.action(SESSION, 'stop', RUN_ID_A)).rejects.toThrow(`Session ${SESSION} not active`)
-    const control2 = new WorkflowNextControl({ getClient: () => ({ getCommands: async () => [{ name: 'workflows' }], prompt, exited: true }), dataDir })
+    const control2 = makeControl({ getClient: () => ({ getCommands: async () => [{ name: 'workflows' }], prompt, exited: true }), dataDir })
     await expect(control2.action(SESSION, 'stop', RUN_ID_A)).rejects.toMatchObject({ code: 'session_not_active' })
     expect(prompt).not.toHaveBeenCalled()
     expect(existsSync(join(dataDir, 'ext-sessions'))).toBe(false)
@@ -977,7 +985,7 @@ describe('错误面（带码错误、命令注册门控与非活跃硬拒）', (
   it('setModel 缺 model 或 model 含空白/空 provider：code=invalid_params，先于 getClient / prompt fail-fast', async () => {
     const dataDir = makeTempDataDir()
     const getClient = vi.fn(() => mockPromptClient(() => Promise.resolve('ok')))
-    const control = new WorkflowNextControl({ getClient, dataDir })
+    const control = makeControl({ getClient, dataDir })
     await expect(control.action(SESSION, 'setModel', RUN_ID_A)).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(control.action(SESSION, 'setModel', RUN_ID_A)).rejects.toThrow(/model is required/)
     await expect(control.action(SESSION, 'setModel', RUN_ID_A, { provider: 'p 1', modelId: 'm1' })).rejects.toMatchObject({ code: 'invalid_params' })
@@ -1013,7 +1021,7 @@ function assemble(store: InMemoryRunLogStore): Harness {
   setWorkflowNextServices({
     projection: harness.projection,
     queries: new WorkflowNextQueries({ projection: harness.projection }),
-    control: new WorkflowNextControl({ getClient: () => ({ getCommands: async () => [{ name: 'workflows' }], prompt: () => Promise.resolve('ok') }) }),
+    control: makeControl({ getClient: () => ({ getCommands: async () => [{ name: 'workflows' }], prompt: () => Promise.resolve('ok') }) }),
     publish: (_sessionId: string, message: ServerMessage) => harness.published.push(message),
   })
   return harness
@@ -1191,16 +1199,14 @@ describe('session.workflowNextList handler：sessionId 前置校验', () => {
     const projection = new WorkflowNextProjection({ io: store })
     const queries = new WorkflowNextQueries({ projection })
     const listSpy = vi.spyOn(queries, 'list')
-    setWorkflowNextServices({
-      projection,
-      queries,
-      control: new WorkflowNextControl({ getClient: () => undefined }),
-      publish: () => {},
-    })
 
     const sendError = vi.fn()
     const reply = vi.fn()
-    const ctx = { sendError, reply } as unknown as SessionHandlerContext
+    const ctx = {
+      sendError,
+      reply,
+      workflowNext: { action: vi.fn(), list: queries.list.bind(queries) },
+    } as unknown as SessionHandlerContext
     const handler = new SessionMessageHandler(ctx)
     const invalidIds: unknown[] = ['../escape', 'a/b', 'btw:abc', 'bad id', '', 'trail.', 42, null]
     for (const [i, badId] of invalidIds.entries()) {
@@ -1225,15 +1231,13 @@ describe('session.workflowNextList handler：sessionId 前置校验', () => {
     store.seed(sid, RUN_ID_A, standardLog(RUN_ID_A, sid))
     const projection = new WorkflowNextProjection({ io: store })
     const queries = new WorkflowNextQueries({ projection })
-    setWorkflowNextServices({
-      projection,
-      queries,
-      control: new WorkflowNextControl({ getClient: () => undefined }),
-      publish: () => {},
-    })
     const reply = vi.fn()
     const sendError = vi.fn()
-    const handler = new SessionMessageHandler({ sendError, reply } as unknown as SessionHandlerContext)
+    const handler = new SessionMessageHandler({
+      sendError,
+      reply,
+      workflowNext: { action: vi.fn(), list: queries.list.bind(queries) },
+    } as unknown as SessionHandlerContext)
 
     await handler.handleSessionMessage(
       { type: 'session.workflowNextList', id: 'req-ok', payload: { sessionId: sid } } as unknown as ClientMessage,

@@ -10,7 +10,6 @@
  *
  * 运行：cd packages/runtime && npx vitest run test/session-message-handler.test.ts
  */
-import { setWorkflowNextServices } from '../src/services/workflow-next/event-ingestion.js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionMessageHandler, type SessionHandlerContext } from '../src/transport/session-message-handler.js'
 import type { BackgroundTaskRegistryEntry } from '@zhushanwen/extension-protocol'
@@ -23,7 +22,7 @@ import type { ClientMessage, ServerMessage } from '@taiji/shared'
 import { makeSessionServiceEnv } from '../src/services/session/__tests__/helpers/session-service-test-env.js'
 
 // ════════════════ 来源: session-message-handler.test.ts（原主文件）════════════════
-function makeHandler(sessionOverrides: Record<string, ReturnType<typeof vi.fn>> = {}) {
+function makeHandler(sessionOverrides: Record<string, ReturnType<typeof vi.fn>> = {}, ctxOverrides: Record<string, unknown> = {}) {
   const cap: Captured = { replies: [], errors: [], broadcasts: [] }
   const sessionService = {
     sendMessage: vi.fn().mockResolvedValue({ blocked: false }),
@@ -49,6 +48,7 @@ function makeHandler(sessionOverrides: Record<string, ReturnType<typeof vi.fn>> 
     notifySessionChanged: vi.fn(),
     notifySessionRemoved: vi.fn(),
     notifySessionsRemoved: vi.fn(),
+    ...ctxOverrides,
   }
   const handler = new SessionMessageHandler(ctx as unknown as ConstructorParameters<typeof SessionMessageHandler>[0])
   return { ctx, cap, handler }
@@ -142,47 +142,26 @@ describe('SessionMessageHandler — error envelope 回归', () => {
     const RUN = 'wf-17000000-0000-4000-8000-000000000001'
     it('workflowAction 四动词 → control.action 薄转发 + reply session.workflowActionDone', async () => {
       const action = vi.fn().mockResolvedValue(undefined)
-      setWorkflowNextServices({
-        projection: {} as never,
-        queries: {} as never,
-        control: { action } as never,
-        publish: vi.fn(),
-      })
-      try {
-        const { cap, handler } = makeHandler({})
-        await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'stop', runId: RUN }), WS)
-        expect(action).toHaveBeenCalledWith('s1', 'stop', RUN, undefined)
-        expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.workflowActionDone', payload: { sessionId: 's1', action: 'stop', runId: RUN } })
-        expect(cap.errors).toHaveLength(0)
-        await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'resume', runId: RUN }), WS)
-        expect(action).toHaveBeenLastCalledWith('s1', 'resume', RUN, undefined)
-        expect(cap.replies[1]).toMatchObject({ id: 'm1', type: 'session.workflowActionDone', payload: { sessionId: 's1', action: 'resume', runId: RUN } })
-      } finally {
-        setWorkflowNextServices(null)
-      }
+      const { cap, handler } = makeHandler({}, { workflowNext: { action, list: vi.fn() } })
+      await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'stop', runId: RUN }), WS)
+      expect(action).toHaveBeenCalledWith('s1', 'stop', RUN, undefined)
+      expect(cap.replies[0]).toMatchObject({ id: 'm1', type: 'session.workflowActionDone', payload: { sessionId: 's1', action: 'stop', runId: RUN } })
+      expect(cap.errors).toHaveLength(0)
+      await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'resume', runId: RUN }), WS)
+      expect(action).toHaveBeenLastCalledWith('s1', 'resume', RUN, undefined)
+      expect(cap.replies[1]).toMatchObject({ id: 'm1', type: 'session.workflowActionDone', payload: { sessionId: 's1', action: 'resume', runId: RUN } })
     })
 
     it('workflowAction 回执拒绝（control.action 抛带 code Error）→ handler 原样上抛由 server 中央 catch 转 error envelope（不回成功 reply）', async () => {
       const failure = Object.assign(new Error('run already settled'), { code: 'already_terminal' })
       const action = vi.fn().mockRejectedValue(failure)
-      setWorkflowNextServices({
-        projection: {} as never,
-        queries: {} as never,
-        control: { action } as never,
-        publish: vi.fn(),
-      })
-      try {
-        const { cap, handler } = makeHandler({})
-        await expect(handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'stop', runId: RUN }), WS)).rejects.toBe(failure)
-        expect(cap.replies).toHaveLength(0)
-        expect(cap.errors).toHaveLength(0) // handler 内不直发，统一交 server.ts 中央 catch 透传 code
-      } finally {
-        setWorkflowNextServices(null)
-      }
+      const { cap, handler } = makeHandler({}, { workflowNext: { action, list: vi.fn() } })
+      await expect(handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'stop', runId: RUN }), WS)).rejects.toBe(failure)
+      expect(cap.replies).toHaveLength(0)
+      expect(cap.errors).toHaveLength(0) // handler 内不直发，统一交 server.ts 中央 catch 透传 code
     })
 
-    it('workflowAction services 未装配 → workflow_next_unsupported error envelope', async () => {
-      setWorkflowNextServices(null)
+    it('workflowAction 端口未注入（ctx.workflowNext 缺省）→ workflow_next_unsupported error envelope', async () => {
       const { cap, handler } = makeHandler({})
       await handler.handleSessionMessage(msg('session.workflowAction', { sessionId: 's1', action: 'stop', runId: RUN }), WS)
       expect(cap.replies).toHaveLength(0)

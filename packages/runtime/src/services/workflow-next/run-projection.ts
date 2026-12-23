@@ -53,8 +53,6 @@
  *   子进程 pid（`getSessionPid`）时传 true；拿不到 pid 或 pid 不同（别的 pi 进程持有的活 run）
  *   一律传 false——防止跨进程活 owner 误放 stop / discard / setModel 按钮（fail-closed）。
  */
-import { readdirSync, statSync } from 'node:fs'
-
 import { getDataDir } from '@taiji/shared/paths'
 import type { ModelSelection, WorkflowRunOps, WorkflowRunView } from '@taiji/shared/workflow-next'
 import {
@@ -63,13 +61,11 @@ import {
   inspectResumability,
   isOwnerAlive,
   isWorkflowRunId,
-  readRunLogEventsWithBytes,
   readSpillEnvelope,
   replayRun,
   RunLogStoreError,
   workflowRunLogPath,
   workflowRunSpillDir,
-  workflowRunsDir,
   type OwnerLiveness,
   type SpillRef,
   type WorkflowRun,
@@ -77,30 +73,23 @@ import {
 } from '@zhushanwen/subagent-core/workflow'
 
 import { logger } from '../../infra/logger.js'
-import { isEnoent, toErrorMessage } from '../../utils/errors.js'
+import { toErrorMessage } from '../../utils/errors.js'
+import type { WorkflowNextProjectionIo } from '../ports/workflow-next-projection-io.js'
 import type { WorkflowModelAvailabilitySnapshot } from '../session/session-model-guards.js'
 
-/** 投影 IO 缝（C-comm-03：fs 直读沿用 workflow-run-events-reader 基线形态——services 层
- *  直读 node:fs 为登记过的基线债；真实文件路径构造只走 barrel workflowRunsDir /
- *  workflowRunLogPath，禁手拼）。测试注入内存替身，保持默认单测池。 */
-export interface WorkflowNextProjectionIo { // oe-exempt:20261222:framework:投影 IO 端口（DI 缝；默认实现 = barrel 路径 + readRunLogEventsWithBytes 单源）
-  /** run log 目录白名单枚举（实现必须过 isWorkflowRunId 过滤——wf2- 旧格式共存期拒入，裁决④）。非 ENOENT 失败抛错。 */
-  listRunIds(sessionId: string): string[]
-  /** 单 run 事件流全量冷读（含已消费换行字节前缀长度；缺失/损坏由实现抛 RunLogStoreError）。 */
-  readEvents(sessionId: string, runId: string): { events: readonly WorkflowRunEvent[]; consumedBytes: number }
-  /** run log 当前字节 size（文件不在场/不可 stat 返回 undefined；与缓存 consumedBytes 不等触发冷读）。 */
-  statSize?(sessionId: string, runId: string): number | undefined
-}
+// 端口类型再导出（既有消费方从本模块 import type；接口本体在 services/ports——infra 实装
+// infra/workflow-next/projection-io.ts，由组合根构造投影时注入，services 层零 node:fs）
+export type { WorkflowNextProjectionIo } from '../ports/workflow-next-projection-io.js'
 
 /** owner 活性探针缝（缺省 = barrel isOwnerAlive 真实探测；测试注入确定性三态）。 */
 export type OwnerLivenessProbe = (owner: { pid: number; pidStartTimeSec?: number }) => OwnerLiveness
 
-/** 投影装配依赖（dataDir 缺省回落 getDataDir()，io / ownerLiveness / 各探针可选注入）。 */
+/** 投影装配依赖（dataDir 缺省回落 getDataDir()，io 必注入 / ownerLiveness / 各探针可选注入）。 */
 export interface WorkflowNextProjectionDeps { // oe-exempt:20261222:framework:投影装配依赖端口（组合根注入面，单实现常态）
   /** session 存储树数据根（组合根显式传 getDataDir()；缺省回落 getDataDir()）。 */
   dataDir?: string
-  /** IO 缝（缺省 = defaultWorkflowNextProjectionIo）。 */
-  io?: WorkflowNextProjectionIo
+  /** 投影 IO 端口（必注入：生产 = infra/workflow-next/projection-io.ts 工厂，测试 = 内存替身）。 */
+  io: WorkflowNextProjectionIo
   /** owner 活性探针（缺省 = barrel isOwnerAlive）。 */
   ownerLiveness?: OwnerLivenessProbe
   /** 会话是否活跃（pi client 在线）；false 时视图 ops 四项 allowed 全 false。缺省恒 true（兼容旧测试）。 */
@@ -126,42 +115,6 @@ function resolveDataDir(dataDir?: string): string {
 /** 子代理 slug 截断长度上限：step.name 不超过该长度时 slug 未被截断，可作精确 slug 兜底比对。 */
 const SLUG_UNTRUNCATED_MAX_LENGTH = 35
 
-/** run log 目录枚举（readdir + isWorkflowRunId 白名单过滤；目录不在场 ENOENT = 枚举成功且无 run；非 ENOENT 异常 warn 并抛出，不伪装空目录）。 */
-function listRunIdsFromDisk(sessionId: string, dataDir?: string): string[] {
-  try {
-    const entries = readdirSync(workflowRunsDir(sessionId, resolveDataDir(dataDir)))
-    return entries
-      .filter((name) => name.endsWith('.jsonl') && isWorkflowRunId(name.slice(0, -'.jsonl'.length)))
-      .map((name) => name.slice(0, -'.jsonl'.length))
-  } catch (err) {
-    if (isEnoent(err)) return []
-    logger.warn('[workflow-next-projection] list runs dir failed', { sessionId, error: toErrorMessage(err) })
-    throw err
-  }
-}
-
-/** 缺省 IO：barrel 路径推导 + readRunLogEventsWithBytes 直读（常规文件前置/EOF 残余尾忽略语义在 barrel）。 */
-export function defaultWorkflowNextProjectionIo(dataDir?: string): WorkflowNextProjectionIo {
-  const base = resolveDataDir(dataDir)
-  return {
-    listRunIds: (sessionId) => listRunIdsFromDisk(sessionId, base),
-    readEvents: (sessionId, runId) => {
-      const { events, consumedBytes } = readRunLogEventsWithBytes(workflowRunLogPath(sessionId, runId, base))
-      return { events, consumedBytes }
-    },
-    statSize: (sessionId, runId) => {
-      try {
-        return statSync(workflowRunLogPath(sessionId, runId, base)).size
-      } catch (err) {
-        if (!isEnoent(err)) {
-          logger.warn('[workflow-next-projection] stat run log size failed', { sessionId, runId, error: toErrorMessage(err) })
-        }
-        return undefined
-      }
-    },
-  }
-}
-
 /** 单 run 投影条目：重放实体 + 原始事件流 + 上次冷读实际消费的换行终止字节前缀长度（consumedBytes）。 */
 interface ProjectedRun { // oe-exempt:20261222:framework:投影内部 per-run 状态形状（单实现常态）
   run: WorkflowRun
@@ -185,9 +138,9 @@ export class WorkflowNextProjection {
   private readonly isModelAvailable: (model: ModelSelection, snapshot?: WorkflowModelAvailabilitySnapshot) => boolean
   private readonly verifySpill: (spill: SpillRef, artifactsDir: string) => void
 
-  constructor(deps: WorkflowNextProjectionDeps = {}) {
+  constructor(deps: WorkflowNextProjectionDeps) {
     this.dataDir = resolveDataDir(deps.dataDir)
-    this.io = deps.io ?? defaultWorkflowNextProjectionIo(this.dataDir)
+    this.io = deps.io
     this.ownerLiveness = deps.ownerLiveness ?? isOwnerAlive
     this.isSessionActive = deps.isSessionActive ?? (() => true)
     this.getSessionPid = deps.getSessionPid
