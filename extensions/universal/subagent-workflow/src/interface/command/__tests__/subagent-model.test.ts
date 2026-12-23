@@ -21,8 +21,14 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { getSubagentModelSwitchResultsDir } from "@zhushanwen/subagent-core";
 
-import { registerSubagentModelCommand, runSubagentModelRpc } from "../subagent-model.ts";
+import { runSubagentModelRpc } from "../subagent-model.ts";
 import type { SubagentModelCommandDeps } from "../subagent-model.ts";
+import subagentsWorkflowExtension from "../../../index.ts";
+import { _resetWorkflowNextAssemblyForTest } from "../../../workflow/assembly-slot.ts";
+
+vi.mock("@earendil-works/pi-coding-agent", () => ({
+  getAgentDir: () => "/home/user/.pi/agent",
+}));
 
 // ── fixture ──────────────────────────────────────────────────
 
@@ -38,6 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  _resetWorkflowNextAssemblyForTest();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
@@ -211,7 +218,7 @@ describe("/subagent-model — 失败路（envelope 落盘 + 全程不抛）", ()
 
 // ── 注册形态 ─────────────────────────────────────────────────
 
-describe("registerSubagentModelCommand — 注册形态", () => {
+describe("注册形态 — 生产组合根（唯一注册点，workflow/commands.ts）", () => {
   interface CapturedCommand { // oe-exempt:20261006:test:测试专用命令捕获结构单实现为常态（同 commands-resume.test.ts 先例）
     name: string;
     description: string;
@@ -220,14 +227,26 @@ describe("registerSubagentModelCommand — 注册形态", () => {
 
   function captureCommand(): CapturedCommand {
     const commands: CapturedCommand[] = [];
+    const noop = (): void => {
+      /* no-op */
+    };
     const api = {
       registerCommand: (name: string, def: Omit<CapturedCommand, "name">) => {
         commands.push({ name, ...def });
       },
+      on: noop,
+      registerTool: noop,
+      registerMessageRenderer: noop,
+      appendEntry: noop,
+      sendMessage: noop,
+      events: { emit: noop, on: noop },
     };
-    registerSubagentModelCommand(api as never);
-    expect(commands).toHaveLength(1);
-    return commands[0]!;
+    _resetWorkflowNextAssemblyForTest();
+    subagentsWorkflowExtension(api as never);
+    const matched = commands.filter((c) => c.name === "subagent-model");
+    // 单注册：第二份 registerCommand 定义会被 pi loader 的 commands.set 后写覆盖。
+    expect(matched).toHaveLength(1);
+    return matched[0]!;
   }
 
   it("命令名 = subagent-model；TUI 模式 = 指引提示（内部 RPC 通道无 TUI 分支）", async () => {
