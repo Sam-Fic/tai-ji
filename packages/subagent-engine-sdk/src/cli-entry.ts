@@ -58,7 +58,18 @@ export function runEngineCliEntry(opts: RunEngineCliEntryOptions): void {
       if (level === "warn" || level === "error") {
         process.stderr.write(`[${level}] [${component}] ${message}${data !== undefined ? ` ${JSON.stringify(data)}` : ""}\n`);
       }
-      void server.reverseRequest("host/log", { level, component, message }).catch(() => undefined);
+      // data 原样透传：HostLogParams.data 是宿主 dispatchLog 落盘的诊断详情载体——info 级
+      // 托管观测档的 detail（dialog 收/应帧的 id/method/channel/childPid/outcome）只在 data
+      // 里，不带则宿主落盘只剩一行 message；无 data 时不占位（显式 undefined 会被序列化
+      // 成 null 形态的假字段）。
+      void server
+        .reverseRequest("host/log", {
+          level,
+          component,
+          message,
+          ...(data !== undefined ? { data } : {}),
+        })
+        .catch(() => undefined);
     },
   });
 
