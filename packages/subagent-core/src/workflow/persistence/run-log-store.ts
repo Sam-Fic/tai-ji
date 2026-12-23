@@ -12,6 +12,10 @@
  *   JSON 但缺 `\n` 的撕裂形态——写侧单行恒带 `\n`，未终止即不完整）。只读路径
  *   （readRunLogEvents）忽略该残余尾且零写盘；持锁写路径（repairRunLogTail）把它截掉并
  *   报告丢弃字节数。完整前缀零损失。
+ * - **零完整事件行（0 字节文件 / 整文件即残余尾，首帧 run.created 未落地）**：该 run 在
+ *   磁盘上没有任何完整事件记录，按「run log 不存在」裁决——只读路径报 `missing`（不报
+ *   `first_frame_missing`：首帧从未存在过，不是首帧形态非法）；持锁写路径删除该残缺文件
+ *   （保留它只会让该 runId 永久卡死：createRun 拒覆盖已存在文件、冷事务恒报 corrupt）。
  * - **空行规则**：空串/纯空白行在解析时跳过（不产事件、不占 seq）。
  * - 中段损坏（已终止行 JSON 解析失败 / 信封形态非法）、seq 非严格 +1、首帧非
  *   `seq===1 && type==="run.created"` 一律硬拒（零写入，不修复）。错误分诊次序 =
@@ -29,6 +33,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  unlinkSync,
 } from "node:fs";
 import { dirname } from "node:path";
 
@@ -347,7 +352,8 @@ function parseTerminatedLines(prefixText: string, filePath: string): WorkflowRun
  * 严格读取事件流（**只读、零写盘**）。
  *
  * 以 `\n` 终止的行全部解析并校验（中段损坏 / seq 断档 / 首帧缺失硬拒）；未以 `\n`
- * 终止的 EOF 尾段视为残余尾，直接忽略（不解析、不截断、不改文件）。
+ * 终止的 EOF 尾段视为残余尾，直接忽略（不解析、不截断、不改文件）。零终止行（0 字节
+ * 文件 / 整文件即残余尾）报 `missing`（缺失语义 = 无任何完整事件落地）。
  *
  * @throws RunLogStoreError not_regular_file / missing / io_unusable / invalid_envelope /
  *   mid_corruption / seq_gap / first_frame_missing
@@ -368,6 +374,14 @@ export function readRunLogEventsWithBytes(filePath: string): {
   const bytes = readRegularFileBytes(filePath, "workflow run log");
   const terminatedEnd = bytes.length > 0 && bytes[bytes.length - 1] === NEWLINE_BYTE;
   const prefixLength = terminatedEnd ? bytes.length : bytes.lastIndexOf(NEWLINE_BYTE) + 1;
+  if (prefixLength === 0) {
+    throw new RunLogStoreError(
+      "missing",
+      `run log holds no complete (newline-terminated) event line (file is ${bytes.length} bytes, all residual tail): ${filePath}; ` +
+        `nothing was read or modified (a run whose first frame never landed has no record); Recovery: run tail repair under the run lock ` +
+        `to drop the residual file and free the runId, or start a new run`,
+    );
+  }
   return {
     events: parseTerminatedLines(bytes.subarray(0, prefixLength).toString("utf8"), filePath),
     consumedBytes: prefixLength,
@@ -382,12 +396,26 @@ export function readRunLogEventsWithBytes(filePath: string): {
  *
  * 语义：未以 `\n` 终止的尾段一律截掉（完整前缀零损失）；完整前缀先按严格读校验，
  * 中段损坏 / seq 断档 / 首帧缺失照旧硬拒（不修、不截）。无残余 → 返回 0。
+ * 零完整事件行（0 字节文件 / 整文件即残余尾）时整个文件即残余尾：删除该残缺文件并报告
+ * 其全部字节数（上层随即按 `missing` → not_found 处理，runId 可被新的 createRun 复用）。
  *
- * @returns { droppedBytes } 实际截掉的字节数
+ * @returns { droppedBytes } 实际丢弃的字节数（整文件删除时 = 文件全部字节数）
  */
 export function repairRunLogTail(filePath: string): { droppedBytes: number } {
   const bytes = readRegularFileBytes(filePath, "workflow run log");
   const prefixLength = bytes.lastIndexOf(NEWLINE_BYTE) + 1;
+  if (prefixLength === 0) {
+    try {
+      unlinkSync(filePath);
+    } catch (err) {
+      throw new RunLogStoreError(
+        "io_unusable",
+        `run log holds no complete event line and its residual file cannot be removed (${describeError(err)}): ${filePath}; ` +
+          `the residual file is still in place; Recovery: fix the permission bits on ${dirname(filePath)} and retry`,
+      );
+    }
+    return { droppedBytes: bytes.length };
+  }
   parseTerminatedLines(bytes.subarray(0, prefixLength).toString("utf8"), filePath);
   const droppedBytes = bytes.length - prefixLength;
   if (droppedBytes === 0) return { droppedBytes: 0 };

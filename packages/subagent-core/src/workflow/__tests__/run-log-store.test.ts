@@ -218,11 +218,24 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run-log store（真文件�
       expect(err2.message).toContain("expected seq 2, got 3");
     });
 
-    it("首帧缺失：空文件 / 首事件非 run.created → first_frame_missing；首帧 seq≠1 → seq_gap", () => {
+    it("零终止行（0 字节 / 整文件即残余尾）→ missing（不报 first_frame_missing），且零写盘", () => {
       mkdirSync(dirname(logPath), { recursive: true });
       writeFileSync(logPath, "", "utf8");
-      expect(captureError(() => readRunLogEvents(logPath)).kind).toBe("first_frame_missing");
+      const empty = captureError(() => readRunLogEvents(logPath));
+      expect(empty.kind).toBe("missing");
+      expect(empty.message).toContain(logPath);
+      expect(readFileSync(logPath, "utf8")).toBe("");
 
+      const torn = '{"seq":1,"ts":1001,"type":"run.created","runId":"wf-0b6c';
+      writeFileSync(logPath, torn, "utf8");
+      const tornErr = captureError(() => readRunLogEventsWithBytes(logPath));
+      expect(tornErr.kind).toBe("missing");
+      expect(tornErr.message).toContain(logPath);
+      expect(readFileSync(logPath, "utf8")).toBe(torn);
+    });
+
+    it("首帧缺失：首事件非 run.created → first_frame_missing；首帧 seq≠1 → seq_gap", () => {
+      mkdirSync(dirname(logPath), { recursive: true });
       const events = createdEvents();
       writeEvents([{ ...(events[1] as WorkflowRunEvent), seq: 1 } as WorkflowRunEvent]);
       expect(captureError(() => readRunLogEvents(logPath)).kind).toBe("first_frame_missing");
@@ -357,6 +370,27 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run-log store（真文件�
       const err = captureError(() => repairRunLogTail(logPath));
       expect(err.kind).toBe("mid_corruption");
       expect(readFileSync(logPath, "utf8")).toBe(raw);
+    });
+
+    it("0 字节文件（零完整事件行）→ 删除残缺文件，文件不再存在、按 missing 读", () => {
+      mkdirSync(dirname(logPath), { recursive: true });
+      writeFileSync(logPath, "", "utf8");
+      expect(repairRunLogTail(logPath)).toEqual({ droppedBytes: 0 });
+      expect(existsSync(logPath)).toBe(false);
+      expect(captureError(() => readRunLogEvents(logPath)).kind).toBe("missing");
+    });
+
+    it("仅半行 run.created 撕裂文件（首帧未落地）→ 整文件即残余尾，删除并报字节数；runId 可重建", () => {
+      const torn = '{"seq":1,"ts":1001,"type":"run.created","runId":"wf-0b6c0a9e-0f0e-4f4f-9a9a-0123456789ab"';
+      mkdirSync(dirname(logPath), { recursive: true });
+      writeFileSync(logPath, torn, "utf8");
+      expect(repairRunLogTail(logPath)).toEqual({ droppedBytes: Buffer.byteLength(torn, "utf8") });
+      expect(existsSync(logPath)).toBe(false);
+      expect(captureError(() => readRunLogEvents(logPath)).kind).toBe("missing");
+
+      const events = createdEvents();
+      appendRunLogEvent(logPath, events[0] as WorkflowRunEvent);
+      expect(readRunLogEvents(logPath)).toEqual([events[0]]);
     });
 
     it("前缀 seq 断档 → seq_gap 硬拒（不截）", () => {

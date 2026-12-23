@@ -340,11 +340,12 @@ const FROZEN_ITEMS = [
     migration: "排除判定不可改成迁移或兼容读；要迁必须一次性转换旧文件",
     // 切流后（workflow 域重做 next，设计 D12 无历史兼容）：排除判据单点 =
     // workflow/domain/ids.ts 的 isWorkflowRunId（wf- 前缀 + UUID v4 形态，wf2- 不匹配），
-    // runtime 目录枚举（run-projection）与事件入口（event-ingestion）都经它过滤。
+    // runtime 目录枚举（infra/workflow-next/projection-io，投影 IO 端口 fs 实装）与
+    // 事件入口（event-ingestion）都经它过滤。
     anchors: [
       { file: "packages/subagent-core/src/workflow/domain/ids.ts", contains: "export function isWorkflowRunId(" },
       { file: "packages/subagent-core/src/workflow/domain/ids.ts", contains: 'const WORKFLOW_RUN_ID_PREFIX = "wf-";' },
-      { file: "packages/runtime/src/services/workflow-next/run-projection.ts", contains: ".filter((name) => name.endsWith('.jsonl') && isWorkflowRunId(name.slice(0, -'.jsonl'.length)))" },
+      { file: "packages/runtime/src/infra/workflow-next/projection-io.ts", contains: ".filter((name) => name.endsWith('.jsonl') && isWorkflowRunId(name.slice(0, -'.jsonl'.length)))" },
       { file: "packages/runtime/src/services/workflow-next/event-ingestion.ts", contains: "!isWorkflowRunId(runId)" },
     ],
   },
