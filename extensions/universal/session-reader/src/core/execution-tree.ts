@@ -9,7 +9,7 @@
  *   三级数据源优先级（DM4）：① manifest.parentSubagentId ② identity.data.parentSubagentId
  *   ③ 都缺→undefined（顶层/flat 回退）。旧机制子代理全 undefined→全挂 main（flat-fallback）。
  * - **workflow-call 后代**：直扫节点 sessionId 的 workflow runs 目录（`<dataDir>/ext-sessions/
- *   <sid>/workflow/runs/`）→ step.settled.subagentId 反查 SessionRef（每个 call 作子 node）→
+ *   <sid>/workflow/runs/`）→ step.bound / step.settled.subagentId 反查 SessionRef（每个 call 作子 node）→
  *   递归该 call 的 sessionId 目录（嵌套 workflow）。读失败容错为空集（ES4）。
  * - **鲁棒性**：visited Set 防环（ES1，family.ts:209 seen Set 同构）+ MAX_DEPTH 截断（ES2），
  *   截断标 tree.truncated=true 不抛错，返回部分树。

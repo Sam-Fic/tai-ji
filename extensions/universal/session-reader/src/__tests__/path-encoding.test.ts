@@ -1271,7 +1271,7 @@ describe("zcode-manifest", () => {
   })
 });
 
-// ======== 来源：workflow.test.ts（G2 并入；已迁新域 7 事件读面）========
+// ======== 来源：workflow.test.ts（G2 并入；已迁新域 8 事件读面）========
 
 const WF_RUN_1 = 'wf-11111111-1111-4111-8111-111111111111'
 const WF_RUN_2 = 'wf-22222222-2222-4222-8222-222222222222'
@@ -1337,7 +1337,7 @@ describe('resolveWorkflowRuns + extractWorkflowRunCallIds（新域 run log 发�
     return JSON.stringify(obj)
   }
 
-  it('只收 wf-<uuid v4>.jsonl（排除旧 wf2- runId 与 .record.jsonl）；calls 提 step.settled.subagentId 首见生效；pathToRef 命中取完整 ref', async () => {
+  it('只收 wf-<uuid v4>.jsonl（排除旧 wf2- runId 与 .record.jsonl）；calls 提 step.bound / step.settled.subagentId 首见生效；pathToRef 命中取完整 ref', async () => {
     dir = await mkdtemp(join(tmpdir(), 'wf-run-discovery-'))
     const runsDir = join(dir, 'runs')
     await mkdir(runsDir, { recursive: true })
@@ -1370,6 +1370,12 @@ describe('resolveWorkflowRuns + extractWorkflowRunCallIds（新域 run log 发�
     const content = events.map(logLine).join('\n')
     expect(extractWorkflowRunCallIds(content)).toEqual(['sa-hit', 'sa-second'])
     expect(extractWorkflowRunCallIds('{bad\n' + logLine({ type: 'step.settled', stepIndex: 0, subagentId: 'sa-1' }) + '\n' + logLine({ type: 'step.settled', stepIndex: 0, subagentId: 'sa-2' }))).toEqual(['sa-1'])
+    // step.bound 在引擎 run 前落盘：运行中步骤即可提 call；与 settled 同时出现时首见（bound）生效
+    expect(extractWorkflowRunCallIds(
+      logLine({ type: 'step.bound', stepIndex: 0, attempt: 1, subagentId: 'sa-bound' }) + '\n' +
+      logLine({ type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', subagentId: 'sa-settled' }) + '\n' +
+      logLine({ type: 'step.bound', stepIndex: 1, attempt: 1, subagentId: 'sa-running' }),
+    )).toEqual(['sa-bound', 'sa-running'])
 
     const pathToRef = new Map([
       ['sa-hit', { sessionId: 'real-uuid-1', fileName: '/abs/sa-hit.jsonl', mtime: 5, sizeBytes: 99, cwd: '/p' }],
@@ -1384,7 +1390,7 @@ describe('resolveWorkflowRuns + extractWorkflowRunCallIds（新域 run log 发�
       { sessionId: 'sa-second', fileName: '', mtime: 0, sizeBytes: 0, cwd: '' },
     ])
 
-    // 纯逻辑流解析同步验证：无 v 信封 + 7 类事件 + model thinkingLevel 展示
+    // 纯逻辑流解析同步验证：无 v 信封 + 8 类事件 + model thinkingLevel 展示
     const overview = parseWorkflowRunLogStream(content, WF_RUN_1, logPath)
     expect(overview.status).toBe('completed')
     expect(overview.script).toBe('discover-flow')

@@ -1155,7 +1155,7 @@ describe('同步预算与异步读入（U3 D3）：快照应答 + 原子收敛 +
     expect(snapshotRow![1]).toMatchObject({ sessionId: 's1', kind: 'oversize-increment', budgetBytes: BUDGET_BYTES })
     expect((snapshotRow![1] as { size: number }).size).toBeGreaterThan((snapshotRow![1] as { offset: number }).offset ?? 0)
 
-    // 驱动分片链（fake timers）→ 任务完成：一次性原子批应用 + 信号恰一次
+    // 等待在途分片任务（fs.promises 异步读盘）完成：一次性原子批应用 + 信号恰一次
     await cacheOf(records)?.projectionAsyncRead
     const frames = published.filter((m) => m.type === 'session.subagents')
     expect(frames).toHaveLength(1)
@@ -1235,17 +1235,20 @@ describe('同步预算与异步读入（U3 D3）：快照应答 + 原子收敛 +
     await records.getSubagents('s1')
     appendOversizeIncrement()
 
-    // 注入读错误（fixture 层）：分片任务执行期 readSync 抛 EIO
-    const fs = await import('node:fs')
-    const readSyncSpy = vi.spyOn(fs, 'readSync').mockImplementation(() => {
+    // 注入读错误（fixture 层）：分片任务执行期 fs.promises 的 FileHandle.read 抛 EIO
+    const { open } = await import('node:fs/promises')
+    const probe = await open(sessionFile, 'r')
+    const fileHandleProto = Object.getPrototypeOf(probe) as { read: (...args: unknown[]) => Promise<unknown> }
+    await probe.close()
+    const readSpy = vi.spyOn(fileHandleProto, 'read').mockImplementation(() => {
       const err = new Error('input/output error') as Error & { code: string }
       err.code = 'EIO'
-      throw err
+      return Promise.reject(err)
     })
     const during = await records.getSubagents('s1')
     expect(during.records[0]).toMatchObject({ subagentId: 'sa-1', status: 'running' }) // 快照保留、不抛错
     await cacheOf(records)?.projectionAsyncRead
-    readSyncSpy.mockRestore()
+    readSpy.mockRestore()
 
     // 恰一条 warn（任务失败显形；零重试 → 无第二条）
     const warnRows = loggerWarn.mock.calls.filter((args) => String(args[0]).includes('async projection reconcile failed'))
@@ -1264,8 +1267,13 @@ describe('同步预算与异步读入（U3 D3）：快照应答 + 原子收敛 +
   })
 })
 
-// 分片扫描器行为直测（真实 timers——生成器 setTimeout 让出自然执行；不与上方 fake timers 交互）。
+// 分片扫描器行为直测：异步读盘（fs.promises）不经定时器切片——显式切回真时钟，
+// 不继承外层 describe 为防抖用例设置的 fake timers。
 describe('scanRecordFamilyInSegments 分片节奏（U3）：软预算行边界停 + 字节级行界', () => {
+  beforeEach(() => {
+    vi.useRealTimers()
+  })
+
   function registeredEntry(id: string): Record<string, unknown> {
     return {
       type: 'custom', customType: 'subagent-record', id: 'e-r1', parentId: null,
@@ -1282,6 +1290,7 @@ describe('scanRecordFamilyInSegments 分片节奏（U3）：软预算行边界�
   }
 
   it('增量 > 片预算 → 多片迭代：行边界游标衔接、hasMore 语义、跨片并集 = 全量扫描', async () => {
+    expect(vi.isFakeTimers()).toBe(false)
     const dir = mkdtempSync(join(tmpdir(), 'segments-'))
     try {
       const filePath = join(dir, 'main.jsonl')
@@ -1321,6 +1330,17 @@ describe('scanRecordFamilyInSegments 分片节奏（U3）：软预算行边界�
       // 分片形态：单行超预算 → 软预算超支到行尾（1 片取全行，不截断字符）
       const seg = scanRecordFamilyEntriesFromSessionFile(filePath, 0, { maxBytes: 500 })!
       expect((seg.entries[0] as { data: { result: string } }).data.result).toBe(`result ${pad}`)
+      // 异步分片路径（fs.promises 驱动）同语义：首片止于大行行尾（不截断多字节字符），次片取余下短行
+      const segments: RecordFamilyScanResult[] = []
+      for await (const segment of scanRecordFamilyInSegments(filePath, 0, 500)) {
+        if (segment === null) break
+        segments.push(segment)
+        if (!segment.hasMore) break
+      }
+      expect(segments).toHaveLength(2)
+      expect((segments[0]!.entries[0] as { data: { result: string } }).data.result).toBe(`result ${pad}`)
+      expect(segments[1]!.entries).toHaveLength(1)
+      expect(segments[1]!.nextOffset).toBe(statSync(filePath).size)
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

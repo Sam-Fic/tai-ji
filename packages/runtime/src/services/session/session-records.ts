@@ -896,7 +896,7 @@ export class SessionRecords {
   }
 
   /**
-   * [U3 D3/RL3] 超预算续读任务：分片扫描累积（读侧切片让出事件循环，语义上仍一次
+   * [U3 D3/RL3] 超预算续读任务：分片扫描累积（异步读盘经 fs.promises 让出事件循环，语义上仍一次
    * 增量批），完成后一次性 applyEntryBatch + 游标登记 + 事件域核对 + publishRecordChanges
    * 恰一次——「原子切换」在续读形态 = 单次批应用 + 单次发布（无中间态外露，V4 无半态）。
    *

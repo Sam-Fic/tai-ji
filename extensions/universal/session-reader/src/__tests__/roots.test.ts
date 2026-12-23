@@ -141,7 +141,7 @@ describe("execution-tree", () => {
     await writeFile(join(recordsDir, `${id}.json`), JSON.stringify({ id, ...fields }))
   }
 
-  /** 新域 run log fixture：写 `<sessionId>/workflow/runs/<runId>.jsonl`（7 类事件词表）。 */
+  /** 新域 run log fixture：写 `<sessionId>/workflow/runs/<runId>.jsonl`（8 类事件词表）。 */
   async function writeWfRun(
     dir: string,
     sessionId: string,

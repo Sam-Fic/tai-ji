@@ -7971,7 +7971,7 @@
       "run": "pnpm exec vitest run scripts/__tests__/workflow-cli-base-contract.test.mjs",
       "owner": "scripts",
       "authority": "docs/design/high-time-consume-tasks-optimization-and-guardrails.md",
-      "note": "R1 态：读 worktree 内 .agents symlink 指向的共享实体，CI 读 refs/skills-snapshot 落盘副本，两侧都缺时 skipIf 出声不红。防漏传 --base 吃进整条集成分支（443 笔 / 2h12m 事故）。"
+      "note": "R1 态：读仓内 packages/subagent-core/workflows/project-src/（随 git 入库的权威源，4 个内置 workflow 由它生成）。防漏传 --base 吃进整条集成分支（443 笔 / 2h12m 事故）。"
     },
     {
       "id": "E2E-RECEIPTS-01",

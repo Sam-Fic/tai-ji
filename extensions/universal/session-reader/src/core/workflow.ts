@@ -1,9 +1,9 @@
 // ============================================================
-// workflow 概览解析与渲染（workflow 域重做后 7 事件读面）
+// workflow 概览解析与渲染（workflow 域重做后 8 事件读面）
 // ============================================================
 //
 // 本文件消费 discovery/workflows.ts 读出的新域 workflow run log（`<runId>.jsonl`，
-// 7 类事件：run.created / step.started / step.settled / model.overridden /
+// 8 类事件：run.created / step.started / step.bound / step.settled / model.overridden /
 // run.interrupted / run.resumed / run.settled），把事件流类型化为 WorkflowOverview，
 // 再渲染为人类可读文本。零 IO：parseWorkflowRunLogStream / renderWorkflowOverview
 // 喂 mock 即可单测（对齐 session-reader core/* 纯逻辑约定）。
@@ -34,7 +34,7 @@ export interface WorkflowStep {
   model?: string
   /** 落定耗时（settledAt − startedAt，ms） */
   durationMs?: number
-  /** step.settled.subagentId（LLM 跳 outline/detail 的 id 入口） */
+  /** step.bound / step.settled.subagentId（LLM 跳 outline/detail 的 id 入口） */
   sessionId?: string
   /** 兼容字段（新域 step 事件不携带 sessionFile；恒缺省） */
   sessionFile?: string
@@ -128,6 +128,14 @@ function applyStepStarted(state: RunLogFoldState, rec: Record<string, unknown>):
   })
 }
 
+function applyStepBound(state: RunLogFoldState, rec: Record<string, unknown>): void {
+  if (typeof rec.stepIndex !== 'number') return
+  if (typeof rec.subagentId !== 'string' || rec.subagentId === '') return
+  // 成员绑定在 step.bound 落盘（引擎 run 前固化）：运行中步骤即暴露 subagentId，不等落定
+  const prev = state.calls.get(rec.stepIndex) ?? { status: 'running' as const }
+  state.calls.set(rec.stepIndex, { ...prev, subagentId: rec.subagentId })
+}
+
 function applyStepSettled(state: RunLogFoldState, rec: Record<string, unknown>): void {
   if (typeof rec.stepIndex !== 'number') return
   const prev = state.calls.get(rec.stepIndex) ?? { status: 'running' as const }
@@ -163,7 +171,7 @@ function applyRunSettled(state: RunLogFoldState, rec: Record<string, unknown>): 
   cancelInFlightCalls(state)
 }
 
-/** 7 类事件词表分派：未知事件宽容跳过（model.overridden 不进概览）。 */
+/** 8 类事件词表分派：未知事件宽容跳过（model.overridden 不进概览）。 */
 function applyRunLogEvent(state: RunLogFoldState, rec: Record<string, unknown>, runId: string): void {
   switch (rec.type) {
     case 'run.created':
@@ -171,6 +179,9 @@ function applyRunLogEvent(state: RunLogFoldState, rec: Record<string, unknown>, 
       break
     case 'step.started':
       applyStepStarted(state, rec)
+      break
+    case 'step.bound':
+      applyStepBound(state, rec)
       break
     case 'step.settled':
       applyStepSettled(state, rec)
@@ -230,7 +241,7 @@ function projectRunLogOverview(
 }
 
 /**
- * workflow run log 流解析（新域 7 类事件词表 → WorkflowOverview）。
+ * workflow run log 流解析（新域 8 类事件词表 → WorkflowOverview）。
  *
  * status 五值：首帧缺 = running（活跃 run 概览不退化为 skipped）；run.interrupted 后
  * 未 resumed = interrupted（resumed 清除回 running）；run.settled = outcome

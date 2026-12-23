@@ -3165,7 +3165,7 @@ describe("tool-handler", () => {
     return path
   }
 
-  /** workflow run log 首帧 run.created（新域 7 事件格式；workflowName 经 @pi-meta name 解析）。 */
+  /** workflow run log 首帧 run.created（新域 8 事件格式；workflowName 经 @pi-meta name 解析）。 */
   function wf2Created(runId: string, workflowName: string, mainSessionId: string = WF_ROOT): Record<string, unknown> {
     return {
       type: 'run.created', seq: 1, ts: 1758000000000, runId, mainSessionId,

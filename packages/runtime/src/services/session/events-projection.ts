@@ -598,8 +598,8 @@ export class SessionEventProjection {
    * [U3 异步整建通道] 旁路分片构建一个全新实例（截断重建后台化的实现半边；调度与
    * 原子切换在 session-子代理的异步读入任务）。
    *
-   * - entry 源：从 0 起按片续扫（每片 ≤ segmentBudgetBytes，片间 setTimeout(0) 让出
-   *   事件循环——单片同步块有界，分片节奏单源 = scanRecordFamilyInSegments）；每片
+   * - entry 源：从 0 起按片续扫（每片 ≤ segmentBudgetBytes，异步读盘经 fs.promises
+   *   完成、await 即让出事件循环，分片节奏单源 = scanRecordFamilyInSegments）；每片
    *   applyEntryBatch 即时并入（applyingEntryBatch 门天然静默，V4 全程无半态的载体：
    *   实例不在 cache 上，中间态无观察者）。
    * - 事件源：attach() 单块冷读（两域事件文件全量 fold；观测分布内 ≤ 14ms——D8

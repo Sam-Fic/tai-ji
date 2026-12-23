@@ -11,7 +11,7 @@ import { resolveStoreWorkflowRunsDir } from './roots.js'
 // 本文件持有 workflow run 的发现与 call 提取逻辑（IO 适配层）：
 // - resolveWorkflowRuns：runs 目录扫描（`<runId>.jsonl`，runId 须为 `wf-<uuid v4>`
 //   白名单形态——旧 `wf2-` 格式与 `.record.jsonl` 不入发现链）；
-// - extractWorkflowRunCallIds：run log 事件流 → calls（step.settled.subagentId，
+// - extractWorkflowRunCallIds：run log 事件流 → calls（step.bound / step.settled.subagentId，
 //   首见生效）——LLM 可经 sa-id 深读该成员会话；
 // - isWorkflowRunLogPath：run log 路径判定；
 // - workflowRunsDirOf：runs 目录推导（roots.ts 单源）；
@@ -72,8 +72,9 @@ export function workflowRunsDirOf(agentDir: string, sessionId: string): string {
 }
 
 /**
- * run log 事件流 → calls 的成员 id（step.settled.subagentId，首见生效——家族树只需
- * 一条入边，首条 = 首派成员）。逐行宽容解析（坏行跳过）。
+ * run log 事件流 → calls 的成员 id（step.bound / step.settled.subagentId，首见生效——
+ * 家族树只需一条入边，首条 = 首派成员；step.bound 在引擎 run 前落盘，运行中步骤已可
+ * 解析，step.settled 为未落 bound 的旧流兼容兜底）。逐行宽容解析（坏行跳过）。
  */
 export function extractWorkflowRunCallIds(content: string): string[] {
   const byIndex = new Map<number, string>()
@@ -88,7 +89,7 @@ export function extractWorkflowRunCallIds(content: string): string[] {
     }
     if (typeof parsed !== 'object' || parsed === null) continue
     const rec = parsed as Record<string, unknown>
-    if (rec.type !== 'step.settled' || typeof rec.stepIndex !== 'number') continue
+    if ((rec.type !== 'step.bound' && rec.type !== 'step.settled') || typeof rec.stepIndex !== 'number') continue
     const subagentId: unknown = rec.subagentId
     if (typeof subagentId !== 'string' || subagentId === '') continue
     if (!byIndex.has(rec.stepIndex)) byIndex.set(rec.stepIndex, subagentId)
