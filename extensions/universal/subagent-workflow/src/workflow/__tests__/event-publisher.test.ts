@@ -345,3 +345,25 @@ describe("观察者行为（非 rpc / detach / 同步返回）", () => {
     expect(channel.calls).toHaveLength(1);
   });
 });
+
+describe("reload 世代交接（发布器世代态住进程级槽）", () => {
+  it("generation1 持有的 publish 闭包在 reload（resetModules）后仍能向 generation2 的 ctx 出帧", async () => {
+    // generation 1：旧模块实例（pi reload 前半活的引擎持有它的 publish 闭包）。
+    vi.resetModules();
+    const gen1 = await import("../event-publisher.ts");
+    const gen1EnginePublish = gen1.publishWorkflowNextEvent;
+
+    // reload：extension loader 整体重新求值（新模块世代 = 新 attach 写入方）。
+    vi.resetModules();
+    const gen2 = await import("../event-publisher.ts");
+    const channel = makeSelectChannel();
+    gen2.attachWorkflowNextEventPublisher(makeCtx(channel));
+
+    // 旧引擎的在途 run 经旧世代闭包发布事件 → 必须经槽读到新世代 ctx 并出帧。
+    gen1EnginePublish(makeInput());
+    await advance(0);
+    expect(channel.calls).toHaveLength(1);
+    expect(parseFrame(channel.calls[0] as SelectCall).fileKey).toBe("wf-1");
+    await settleAllAndDrain(channel, LOG_REPORT_ACK);
+  });
+});

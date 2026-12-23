@@ -199,8 +199,9 @@ let trayCtx: ExtensionContext | null = null;
 let trayDeps: WorkflowNextDomainDeps | null = null;
 let flushScheduled = false;
 let firstFailureLogged = false;
-/** 按 session 缓存上次成功读取的视图（读失败时保留上次快照，不推空清屏；shutdown 清理）。 */
-const lastGoodViewsBySession = new Map<string, WorkflowRunView[]>();
+/** 按 session 缓存上次成功读取的视图（读失败时保留上次快照，不推空清屏；shutdown 清理）。
+ * 登记：docs/architecture/data-source-registry.md #136（权威源 / 写点 / 清理语义以该条目为准）。 */
+const lastGoodViewsBySession = new Map<string, WorkflowRunView[]>(); // @data-owner #136
 
 /** 单次推送（绝对投影——service.list 即当前真值）。 */
 export async function pushWorkflowNextTray(): Promise<void> {
