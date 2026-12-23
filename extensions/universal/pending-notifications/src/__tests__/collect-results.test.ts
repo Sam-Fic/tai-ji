@@ -495,6 +495,53 @@ describe("collect_results tool", () => {
 		expect(setup.port.collectRelease).toHaveBeenCalled();
 	});
 
+	it("同 id 合并：快照占位（无载荷）+ consume 真载荷 → 真载荷胜出并继承 type/outcome", async () => {
+		setup.entries.push(makeRegisterEntry("w-1"));
+		setup.port.collectArm.mockReturnValue([
+			{ id: "w-1", state: "ready", entry: { type: "workflow", note: "placeholder" } },
+		]);
+		setup.port.consume.mockReturnValue([{ id: "w-1", content: "real payload", outcome: "completed" }]);
+
+		const res = await runCollect(setup, {});
+
+		const item = res.details.collected.find((c) => c.id === "w-1")!;
+		expect(item.content).toBe("real payload");
+		expect(item.outcome).toBe("completed");
+		expect(item.note).toBeUndefined();
+		expect(res.details.collected.filter((c) => c.id === "w-1")).toHaveLength(1);
+	});
+
+	it("同 id 合并：快照真载荷 + consume 纯占位 → 真载荷保留并吸收后到 type/outcome", async () => {
+		setup.entries.push(makeRegisterEntry("w-1"));
+		setup.port.collectArm.mockReturnValue([
+			{ id: "w-1", state: "ready", entry: { type: "workflow", content: "snap payload" } },
+		]);
+		setup.port.consume.mockReturnValue([{ id: "w-1", outcome: "completed", note: "late placeholder" }]);
+
+		const res = await runCollect(setup, {});
+
+		const items = res.details.collected.filter((c) => c.id === "w-1");
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({ id: "w-1", type: "workflow", content: "snap payload", outcome: "completed" });
+		expect(items[0]!.note).toBeUndefined();
+	});
+
+	it("同 id 合并：双真载荷 → 后到非空字段覆盖 / 补齐 type/outcome/content/details/note", async () => {
+		setup.entries.push(makeRegisterEntry("w-1"));
+		setup.port.collectArm.mockReturnValue([
+			{ id: "w-1", state: "ready", entry: { type: "workflow", content: "old", details: { phase: 1 } } },
+		]);
+		setup.port.consume.mockReturnValue([
+			{ id: "w-1", content: "new", details: { phase: 2 }, note: "updated" },
+		]);
+
+		const res = await runCollect(setup, {});
+
+		const items = res.details.collected.filter((c) => c.id === "w-1");
+		expect(items).toHaveLength(1);
+		expect(items[0]).toMatchObject({ id: "w-1", type: "workflow", content: "new", details: { phase: 2 }, note: "updated" });
+	});
+
 	it("in-push-pipeline → stillOpen 附 note（不收取不等待）", async () => {
 		setup.entries.push(makeRegisterEntry("w-2"));
 		setup.port.collectArm.mockReturnValue([{ id: "w-2", state: "in-push-pipeline" }]);

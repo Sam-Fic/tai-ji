@@ -27,7 +27,12 @@ import {
   setArtifactRendererContentPort,
   setArtifactRendererMediaUrlPort,
   setArtifactRendererUrlPort,
+  setArtifactOverlayOpener,
+  openArtifactOverlayViaPort,
+  setArtifactBenchPathOpener,
+  openArtifactBenchFromPath,
 } from '../ports'
+import { ensureBuiltinArtifactRenderers, resolveArtifactRenderer } from '../index'
 import {
   clearMarkdownRenderCacheForSession,
   getCachedMarkdownHtml,
@@ -350,5 +355,186 @@ describe('useArtifactBridge 下行载荷纯化（A9）', () => {
     expect(last.type).toBe('render-anchors')
     expect(last.payload.items[0].anchorId).toBe('th-1')
     expect(last.payload.items[0].anchor.kind).toBe('element')
+  })
+})
+
+
+describe('useArtifactBridge 控制器状态机与校验矩阵', () => {
+  const AID = `${SID}/index.html`
+
+  function makeBridge(opts: { failPost?: boolean } = {}) {
+    const posted: Array<Record<string, unknown>> = []
+    const fakeWindow = {
+      postMessage: (msg: Record<string, unknown>) => {
+        if (opts.failPost) throw new Error('post failed')
+        posted.push(msg)
+      },
+    }
+    const iframe = { contentWindow: fakeWindow } as unknown as HTMLIFrameElement
+    const onHello = vi.fn()
+    const bridge = useArtifactBridge({
+      iframe: () => iframe,
+      artifactId: () => AID,
+      revision: () => 'r1',
+      loadId: () => 'l1',
+      onHello,
+    })
+    const send = (data: Record<string, unknown>, source: unknown = fakeWindow) =>
+      bridge.handleMessage({ source, data } as unknown as MessageEvent)
+    const base = { protocol: 1, artifactId: AID, revision: 'r1', loadId: 'l1' }
+    return { bridge, posted, fakeWindow, iframe, onHello, send, base }
+  }
+
+  it('消息校验：source/protocol/artifactId/revision/loadId 不匹配均丢弃并 warn', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { bridge, send, base } = makeBridge()
+    send({ ...base, type: 'hello', payload: {} }, { other: true })
+    bridge.handleMessage({ source: null, data: {} } as unknown as MessageEvent)
+    send(null as unknown as Record<string, unknown>)
+    send({ ...base, type: 'hello', payload: {}, protocol: 2 })
+    expect(bridge.status.value).toBe('unnegotiated')
+    send({ ...base, artifactId: 'other', type: 'hello', payload: {} })
+    send({ ...base, revision: 'r2', type: 'hello', payload: {} })
+    send({ ...base, loadId: 'l2', type: 'hello', payload: {} })
+    expect(bridge.status.value).toBe('unnegotiated')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('未握手：content-size / element-picked 丢弃；pick / resolveAnchors / highlight 行为', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { bridge, send, posted, base } = makeBridge()
+    send({ ...base, type: 'content-size', payload: { height: 200 } })
+    send({ ...base, type: 'element-picked', payload: { selection: { anchorId: 'a1', anchor: { kind: 'element', selector: '#x' } } } })
+    expect(bridge.height.value).toBe(480)
+    await expect(bridge.pick()).rejects.toThrow('bridge_unnegotiated')
+    expect(await bridge.resolveAnchors([{ anchorId: 'a1', anchor: { kind: 'element', selector: '#x' }, baseRevision: 'r1' }], { currentRevision: 'r1' })).toEqual([
+      { anchorId: 'a1', match: 'lost' },
+    ])
+    bridge.highlight('#x')
+    expect(posted).toHaveLength(0)
+    warn.mockRestore()
+  })
+
+  it('握手后：hello-ack / content-size 高度 / 无 pending 的 pick 与 anchors-resolved 丢弃 / bridge-error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { bridge, send, posted, onHello, base } = makeBridge()
+    send({ ...base, type: 'hello', payload: { capabilities: ['content-size', 'selection'] } })
+    expect(bridge.negotiated.value).toBe(true)
+    expect(bridge.capabilities.value).toEqual(['content-size', 'selection'])
+    expect(onHello).toHaveBeenCalledTimes(1)
+    expect(posted[0]).toMatchObject({ type: 'hello-ack' })
+    send({ ...base, type: 'content-size', payload: { height: 321 } })
+    expect(bridge.height.value).toBe(321)
+    send({ ...base, type: 'element-picked', payload: { selection: { anchorId: 'a1', anchor: { kind: 'element', selector: '#x' } } } })
+    send({ ...base, type: 'anchors-resolved', payload: { results: [] } })
+    send({ ...base, type: 'bridge-error', payload: { code: 'E1', message: 'boom' } })
+    warn.mockRestore()
+
+    // pick 成功路径 + 重复 pick 拒绝 + cancelPick
+    const p = bridge.pick()
+    expect(posted.some((m) => m.type === 'pick-mode' && (m.payload as { enabled: boolean }).enabled)).toBe(true)
+    await expect(bridge.pick()).rejects.toThrow('pick_already_pending')
+    send({ ...base, type: 'element-picked', payload: { selection: { anchorId: 'a1', anchor: { kind: 'element', selector: '#x' } } } })
+    await expect(p).resolves.toMatchObject({ anchorId: 'a1' })
+
+    const p2 = bridge.pick()
+    bridge.cancelPick()
+    await expect(p2).rejects.toThrow('pick_cancelled')
+
+    // resolveAnchors 往返 + 异常 match 归一 lost
+    const pending = bridge.resolveAnchors(
+      [{ anchorId: 'a1', anchor: { kind: 'element', selector: '#x' }, baseRevision: 'r1' }],
+      { currentRevision: 'r1' },
+    )
+    const req = posted.find((m) => m.type === 'render-anchors') as { id: string }
+    send({
+      ...base,
+      type: 'anchors-resolved',
+      inReplyTo: req.id,
+      payload: { results: [{ anchorId: 'a1', match: 'anchored', matchedSelector: '#x', rect: { x: 1, y: 2, width: 3, height: 4 } }] },
+    })
+    expect(await pending).toEqual([{ anchorId: 'a1', match: 'anchored', matchedSelector: '#x', rect: { x: 1, y: 2, width: 3, height: 4 } }])
+    bridge.highlight('#x')
+    expect(posted.some((m) => m.type === 'highlight')).toBe(true)
+  })
+
+  it('reset 拒绝在途 pick；postMessage 抛错被 warn 吞掉', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { bridge, send, base } = makeBridge({ failPost: true })
+    send({ ...base, type: 'hello', payload: {} })
+    const pending = bridge.pick()
+    bridge.reset()
+    await expect(pending).rejects.toThrow('bridge_reset')
+    expect(bridge.status.value).toBe('unnegotiated')
+    bridge.highlight('#x')
+    send({ ...base, type: 'hello', payload: {} })
+    bridge.highlight('#x')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+})
+
+describe('artifact ports 与 index 内置注册', () => {
+  afterEach(() => {
+    setArtifactOverlayOpener(null)
+    setArtifactBenchPathOpener(null)
+  })
+
+  it('overlay / bench 端口注入后转发；清空后调用 no-op', () => {
+    const overlay = vi.fn()
+    setArtifactOverlayOpener(overlay)
+    openArtifactOverlayViaPort(KEY, SID)
+    expect(overlay).toHaveBeenCalledWith(KEY, SID)
+    setArtifactOverlayOpener(undefined)
+    expect(() => openArtifactOverlayViaPort(KEY, SID)).not.toThrow()
+
+    const bench = vi.fn()
+    setArtifactBenchPathOpener(bench)
+    openArtifactBenchFromPath(SID, '/tmp/a.html')
+    expect(bench).toHaveBeenCalledWith(SID, '/tmp/a.html')
+    setArtifactBenchPathOpener(undefined)
+    expect(() => openArtifactBenchFromPath(SID, '/tmp/a.html')).not.toThrow()
+  })
+
+  it('ensureBuiltinArtifactRenderers 幂等注册 html/deck/markdown/svg/image', () => {
+    ensureBuiltinArtifactRenderers()
+    ensureBuiltinArtifactRenderers()
+    for (const kind of ['html', 'deck', 'markdown', 'svg', 'image']) {
+      expect(resolveArtifactRenderer(kind), `kind=${kind}`).not.toBeNull()
+    }
+    expect(resolveArtifactRenderer('html')?.component).toBe(resolveArtifactRenderer('deck')?.component)
+  })
+})
+
+describe('MediaArtifactRenderer 错误/滚动状态分支', () => {
+  afterEach(() => {
+    setArtifactRendererMediaUrlPort(null)
+  })
+
+  it('解析失败 → 错误态；img error → load_failed；reload / saveView / restoreScroll expose 可调', async () => {
+    setArtifactRendererMediaUrlPort(async () => ({ ok: false, reason: 'missing' }))
+    const wrapper = mount(MediaArtifactRenderer, { props: { artifact: makeMediaArtifact() } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="artifact-renderer-error"]').text()).toContain('missing')
+    const vm = wrapper.vm as unknown as { reload: () => void; saveView: () => void; restoreScroll: () => void }
+    vm.saveView()
+    vm.restoreScroll()
+
+    setArtifactRendererMediaUrlPort(async () => ({ ok: true, url: 'local-file:///cache/chart.png?x=1' }))
+    vm.reload()
+    await flushPromises()
+    const img = wrapper.find('[data-testid="artifact-media-img"]')
+    expect(img.attributes('src')).toBe('local-file:///cache/chart.png?x=1&r=d1-r1')
+    await img.trigger('error')
+    expect(wrapper.find('[data-testid="artifact-renderer-error"]').text()).toContain('load_failed')
+
+    const scroll = wrapper.find('[data-testid="artifact-media-scroll"]')
+    if (scroll.exists()) {
+      ;(scroll.element as HTMLElement).scrollTop = 12
+      await scroll.trigger('scroll')
+      await img.trigger('load')
+    }
+    wrapper.unmount()
   })
 })

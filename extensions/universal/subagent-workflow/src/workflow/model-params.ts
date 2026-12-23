@@ -48,10 +48,8 @@ export function resolveWorkflowModelParams(params: {
   if (params.model === undefined) {
     return { model: undefined, tierTrail: undefined };
   }
-  // 显式档位先于展开捕获（expandTierParam 会把档位自带 thinkingLevel 回写进 params，
-  // 展开后读 params.thinkingLevel 会把「档位缺省档」误判成「调用方显式档」）。
-  const explicitThinking = params.thinkingLevel;
-  // 档位展开（in-place 回写 params.model / params.thinkingLevel 缺省位；具体串原样透传）。
+  // 档位展开（in-place 回写 params.model / params.thinkingLevel 缺省位；具体串原样透传；
+  // 调用方显式 thinkingLevel 已在 params 内，expandTierParam 仅在缺省时注入档位自带档）。
   const outcome: ExpandTierParamOutcome = expandTierParam(params);
   if (outcome.kind === "miss") {
     throw new WorkflowOpError(
@@ -71,7 +69,7 @@ export function resolveWorkflowModelParams(params: {
       { reason: "model_unavailable" },
     );
   }
-  const thinkingLevel = explicitThinking ?? parsed.thinkingLevel;
+  const thinkingLevel = params.thinkingLevel ?? parsed.thinkingLevel;
   return {
     model: {
       provider: parsed.provider,

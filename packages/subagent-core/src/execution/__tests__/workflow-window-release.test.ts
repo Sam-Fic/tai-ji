@@ -7,7 +7,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentOutcome } from "@zhushanwen/subagent-engine-sdk";
 
@@ -115,5 +115,19 @@ describe("releaseWorkflowRunEngines：run 级窗口释放与 resume 重建", () 
     expect(workflowWindowEngineState(runId).ports.get(engineId)).toBe(second);
     expect(resolveWorkflowWindowEnginePort(runId, engineId)).toBe(second);
     expect(created).toHaveLength(2);
+  });
+});
+
+describe("clearWorkflowMemberReusePool：run 清理边沿委托 dispatch", () => {
+  it("按 runId 调用 workflowDispatch.clearMemberReusePoolForRun", () => {
+    const agentDir = join(tmpdir(), "wf-win-release-clear-pool");
+    const service = new SubagentService({
+      cwd: agentDir,
+      modelService: new ModelConfigService({ agentDir, cwd: agentDir }),
+    });
+    const dispatch = (service as unknown as { workflowDispatch: { clearMemberReusePoolForRun: (runId: string) => void } }).workflowDispatch;
+    const spy = vi.spyOn(dispatch, "clearMemberReusePoolForRun").mockImplementation(() => {});
+    service.clearWorkflowMemberReusePool("wf-clear-1");
+    expect(spy).toHaveBeenCalledWith("wf-clear-1");
   });
 });

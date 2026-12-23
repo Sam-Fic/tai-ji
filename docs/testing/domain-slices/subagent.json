@@ -94,6 +94,7 @@
     "packages/shared/src/__tests__/subagent.test.ts",
     "packages/shared/src/__tests__/vid-rpc-gate.test.ts",
     "packages/shared/src/__tests__/virtual-session-id.test.ts",
+    "packages/shared/src/__tests__/workflow-next.test.ts",
     "packages/subagent-core/src/**",
     "packages/subagent-engine-sdk/src/**",
     "packages/zcode-subagent-cli/src/**",

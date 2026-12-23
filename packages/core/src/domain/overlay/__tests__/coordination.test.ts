@@ -12,6 +12,7 @@ import {
   openBrowser,
   openCanvasOverlay,
   openSchedulerOverlay,
+  openArtifactOverlay,
   openOverlay,
   openOverlayWorkspace,
   openOverlayContent,
@@ -29,6 +30,7 @@ import {
   WORKFLOW_LIST_TAB_KEY,
   SCHEDULER_LIST_TAB_KEY,
   CANVAS_LIST_TAB_KEY,
+  ARTIFACT_TAB_KEY,
 } from '../workspace'
 
 beforeEach(() => {
@@ -442,5 +444,35 @@ describe('closeOverlayForSession（容器扩展点统一 §6.8/§11.1-2：级联
     expect(getOverlayControlState().isOpen).toBe(true)
     closeOverlayForSession('sess-a')
     expect(getOverlayControlState().isOpen).toBe(false)
+  })
+})
+
+describe('openArtifactOverlay（评审台浮层唯一入口）', () => {
+  it('有效 ArtifactKey：切 L1=artifact + 固定 tab 激活 + 浮层载荷 mirror', () => {
+    openArtifactOverlay({ sessionId: 'sess-a', providerId: 'file', artifactId: 'art-1' })
+    const state = getOverlayControlState()
+    expect(state.isOpen).toBe(true)
+    expect(state.current).toEqual({ kind: 'artifact', payload: { sessionId: 'sess-a', providerId: 'file', artifactId: 'art-1' } })
+    const ws = getWorkspaceState()
+    expect(ws.l1).toBe('artifact')
+    expect(ws.l2.artifact.activeKey).toBe(ARTIFACT_TAB_KEY)
+    expect(ws.artifactKey).toEqual({ sessionId: 'sess-a', providerId: 'file', artifactId: 'art-1' })
+  })
+
+  it('显式 sessionId 覆盖 owner：跨会话调用重置 workspace 归属', () => {
+    openOverlayWorkspace('sess-a', { kind: 'scheduler' })
+    openArtifactOverlay({ sessionId: 'sess-a', providerId: 'file', artifactId: 'art-1' }, 'sess-b')
+    const ws = getWorkspaceState()
+    expect(ws.sessionId).toBe('sess-b')
+    expect(ws.artifactKey).toEqual({ sessionId: 'sess-b', providerId: 'file', artifactId: 'art-1' })
+    expect(getWorkspaceState().l1).toBe('artifact')
+  })
+
+  it('无效载荷（空 sessionId / 空 artifactId）no-op 并 warn', () => {
+    const spy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    openArtifactOverlay({ sessionId: '  ', providerId: 'file', artifactId: 'art-1' })
+    openArtifactOverlay({ sessionId: 'sess-a', providerId: 'file', artifactId: ' ' })
+    expect(getOverlayControlState().isOpen).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(2)
   })
 })
