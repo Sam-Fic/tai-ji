@@ -9,17 +9,13 @@
  * mock 策略（对齐 subagent-tool-actions.test.ts）：handler 深路径不在本工具触达面内
  * （set-model 直调 service.setModel），只 stub 两个进程级单例槽（setSubagentService /
  * setModelConfigService，globalThis Symbol.for 槽——生产 getSubagentService /
- * getModelConfigService 读同一槽）；pi-ai/typebox 用共享桩（对齐姊妹文件）。
+ * getModelConfigService 读同一槽）。typebox 不 mock（schema required 断言要真实 Object 形态）。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@earendil-works/pi-ai", async () => {
   const { piAiStringEnumStub } = await import("../../../__tests__/mocks/runtime-stubs.ts");
   return piAiStringEnumStub();
-});
-vi.mock("typebox", async () => {
-  const { typeboxStub } = await import("../../../__tests__/mocks/runtime-stubs.ts");
-  return typeboxStub;
 });
 
 import {
@@ -32,6 +28,7 @@ import { registerSubagentTool } from "../subagent-tool.ts";
 import { mockExtensionApi } from "@zhushanwen/subagent-core/testing/execution/__tests__/helpers/mock-extension-api.ts";
 
 interface SetModelToolView { // oe-exempt:20261217:test:test double shape for tool capture (test infra)
+  parameters: Record<string, unknown>;
   execute: (
     toolCallId: string,
     params: Record<string, unknown>,
@@ -93,9 +90,23 @@ afterEach(() => {
   resetCoreSlots();
 });
 
+describe("subagent_set_model schema：唯一必填目标", () => {
+  it("schema required 含 subagentId 与 model（thinkingLevel 可选）；旧 runId 不在参数面", () => {
+    const tool = captureSetModelTool();
+    const schema = tool.parameters as { required?: string[]; properties?: Record<string, unknown> };
+    expect(schema.required).toEqual(expect.arrayContaining(["subagentId", "model"]));
+    expect(schema.required).not.toContain("thinkingLevel");
+    expect(schema.required).not.toContain("runId");
+    expect(Object.keys(schema.properties ?? {})).toEqual(
+      expect.arrayContaining(["subagentId", "model", "thinkingLevel"]),
+    );
+    expect(Object.keys(schema.properties ?? {})).not.toContain("runId");
+  });
+});
+
 describe("subagent_set_model execute：目标守卫与缺席降级", () => {
   // 守卫用例需先注入双槽（assertServiceAvailable 先于目标守卫——守卫在 service 就绪面上裁决）。
-  it("subagentId 缺失 → immediate throw（subagentId required；workflow run 用 workflow_control setModel）", async () => {
+  it("execute 直调缺 subagentId → runtime guard throw（schema 层已由 required 先拒，见上组用例）", async () => {
     const { setModel } = installFakes({ scope: "error", message: "unreachable" });
     const tool = captureSetModelTool();
     await expect(

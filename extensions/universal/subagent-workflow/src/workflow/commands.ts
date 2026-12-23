@@ -37,7 +37,7 @@ const VERB_HINTS: Readonly<Record<(typeof COMMAND_VERBS)[number], string>> = {
 	stop: "stop <runId> — interrupt a running run (resumable)",
 	discard: "discard <runId> — settle as cancelled (terminal)",
 	resume: "resume <runId> — checkpoint resume from frozen source",
-	model: "model <runId> <provider/modelId> — switch model for later steps",
+	model: "model <runId> <provider/modelId|tierId> — switch model for later steps",
 };
 
 /** 命令错误文本（WorkflowOpError.message 人读；其余 message/字符串）。 */
@@ -77,6 +77,12 @@ const INTERNAL_ERROR_CODE = "internal_error";
 
 /** 内部编码模型参数剥除 --__req 后的固定段数：['model', runId, '--__model', token]。 */
 const MODEL_FLAG_PARTS_COUNT = 4;
+
+/** 仅接 runId 的动词段数：['stop'|'discard'|'resume', runId]。 */
+const RUN_ID_ONLY_PARTS_COUNT = 2;
+
+/** model 内联形态段数：['model', runId, provider/modelId|tierId]。 */
+const MODEL_INLINE_PARTS_COUNT = 3;
 
 /** 回执写盘失败（或 sessionId 缺席）时的统一失败提示：不弹业务结果 toast，与 runtime prompt 后读不到回执抛 workflow_action_reply_missing 配对。 */
 const ACTION_RECEIPT_UNWRITTEN_NOTICE =
@@ -156,7 +162,7 @@ async function executeListSubcommand(deps: WorkflowNextDomainDeps): Promise<Work
 			return okOutcome("No workflow runs in this session yet. Start one with workflow_run.");
 		}
 		return okOutcome(
-			`Workflow runs (${views.length}):\n${views.map(runRowText).join("\n")}\n\nUse /workflows stop|discard|resume <runId>, or /workflows model <runId> <provider/modelId>.`,
+			`Workflow runs (${views.length}):\n${views.map(runRowText).join("\n")}\n\nUse /workflows stop|discard|resume <runId>, or /workflows model <runId> <provider/modelId|tierId>.`,
 		);
 	} catch (err) {
 		logger.warn("[workflow-next] /workflows list failed", { reason: commandErrorText(err) });
@@ -196,6 +202,13 @@ async function executeModelSubcommand(
 	if (model === undefined) {
 		return failOutcome("invalid_params", `${usage} — setModel requires a target model (provider/modelId or tier id).`, "warning");
 	}
+	if (parts.length > MODEL_INLINE_PARTS_COUNT) {
+		return failOutcome(
+			"invalid_params",
+			`${usage} — "model" takes <runId> <provider/modelId|tierId> only.`,
+			"warning",
+		);
+	}
 	const selection = deps.resolveModel({ model }).model;
 	if (selection === undefined) {
 		return failOutcome("model_unavailable", `No model resolved for "${model}".`, "warning");
@@ -208,6 +221,16 @@ async function executeModelSubcommand(
 async function executeRunSubcommand(verb: string, parts: string[], usage: string, runId: string, deps: WorkflowNextDomainDeps): Promise<WorkflowsCommandOutcome> {
 	const service = deps.getService();
 	const mainSessionId = deps.getMainSessionId();
+	if (verb === "stop" || verb === "discard" || verb === "resume") {
+		// 旧用法 `/workflows resume <runId> <model>` 的第三参曾被静默忽略：显式拒绝并指向 /workflows model。
+		if (parts.length > RUN_ID_ONLY_PARTS_COUNT) {
+			return failOutcome(
+				"invalid_params",
+				`${usage} — "${verb}" takes only <runId>; to switch the model use /workflows model <runId> <provider/modelId|tierId>.`,
+				"warning",
+			);
+		}
+	}
 	if (verb === "stop") {
 		const view = await service.stop(mainSessionId, runId);
 		return okOutcome(`Run ${runId} stopped (status: ${view.status}; resumable).`);
@@ -232,7 +255,10 @@ async function executeWorkflowsCommand(cleanArgs: string, deps: WorkflowNextDoma
 	const parts = trimmed === "" ? [] : trimmed.split(/\s+/);
 	const verb = parts[0];
 	if (verb === undefined || verb === "list") return executeListSubcommand(deps);
-	const usage = `Usage: /workflows [list | stop <runId> | discard <runId> | resume <runId> | model <runId> <provider/modelId>] (got "${trimmed}")`;
+	if (verb === "abort") {
+		return failOutcome("invalid_params", `"abort" was renamed to "stop" — use /workflows stop <runId>.`, "warning");
+	}
+	const usage = `Usage: /workflows [list | stop <runId> | discard <runId> | resume <runId> | model <runId> <provider/modelId|tierId>] (got "${trimmed}")`;
 	const runId = parseRunId(parts[1]);
 	if (runId === undefined) {
 		return failOutcome("invalid_params", `${usage} — run ids look like wf-<uuid>.`, "warning");
@@ -288,7 +314,7 @@ export function registerWorkflowNextCommands(pi: ExtensionAPI, deps: WorkflowNex
 function registerWorkflowsCommand(pi: ExtensionAPI, deps: WorkflowNextDomainDeps): void {
 	pi.registerCommand("workflows", {
 		description:
-			"List workflow runs or operate on one: /workflows [list | stop <runId> | discard <runId> | resume <runId> | model <runId> <provider/modelId>]",
+			"List workflow runs or operate on one: /workflows [list | stop <runId> | discard <runId> | resume <runId> | model <runId> <provider/modelId|tierId>]",
 		getArgumentCompletions(prefix: string) {
 			// 一级动词补全（runId 候选不做：WorkflowService.list 是异步读，本槽为同步签名）。
 			const parts = prefix.split(/\s+/);

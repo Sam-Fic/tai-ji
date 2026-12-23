@@ -1,7 +1,8 @@
 // src/interface/command/subagent-model.ts
 //
-// /subagent-model 命令——subagent/workflow run 执行模型切换的宿主触达通道消费端
-// （subagent-model-switch §7.1.1 通道，U6）。内部 RPC 命令：runtime 网关适配器经
+// /subagent-model 命令——chat 域子代理模型切换的宿主触达通道消费端
+// （subagent-model-switch §7.1.1 通道，U6；workflow run 级切换归 workflow_control
+// setModel，不经本命令）。内部 RPC 命令：runtime 网关适配器经
 // client.prompt("/subagent-model <单行JSON>") 短路本 handler（不经主 agent LLM，
 // pi _tryExecuteExtensionCommand 主路径对 / 前缀先行执行）。
 //

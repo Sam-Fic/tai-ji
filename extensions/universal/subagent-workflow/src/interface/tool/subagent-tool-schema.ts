@@ -223,11 +223,11 @@ export const SubagentMessageParams = Type.Object({
  * 本 schema 只做形状约束。
  */
 export const SubagentSetModelParams = Type.Object({
-  subagentId: Type.Optional(Type.String({
+  subagentId: Type.String({
     description:
       "Target subagent record id (from subagent_start / subagent_manage list). " +
       "Required. For workflow runs use workflow_control setModel instead.",
-  })),
+  }),
   model: Type.String({
     description:
       'Model in "provider/modelId" format. For concrete refs: CASE-SENSITIVE, must equal a registry entry exactly — ' +

@@ -235,6 +235,61 @@ describe("/workflows handler", () => {
 		expect(notifyTexts(ctx)[0]).toContain("Unknown subcommand");
 	});
 
+	it("旧动词 abort → 迁移提示指向 stop，service 零调用", async () => {
+		const service = makeService();
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(service));
+		const ctx = fakeCtx();
+		await commands.get("workflows")!.handler(`abort ${RUN_ID}`, ctx);
+		expect(notifyTexts(ctx)[0]).toContain('"abort" was renamed to "stop"');
+		expect(notifyTexts(ctx)[0]).toContain("/workflows stop");
+		expect(service.stop).not.toHaveBeenCalled();
+	});
+
+	it("resume / stop / discard 带多余参数（旧 resume <model> 用法）→ invalid_params 早失败并指向 /workflows model", async () => {
+		const service = makeService();
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(service));
+		const ctx = fakeCtx();
+		const workflows = commands.get("workflows")!;
+		await workflows.handler(`resume ${RUN_ID} provider-x/model-y`, ctx);
+		await workflows.handler(`stop ${RUN_ID} extra`, ctx);
+		await workflows.handler(`discard ${RUN_ID} extra`, ctx);
+		for (const text of notifyTexts(ctx)) {
+			expect(text).toContain("takes only <runId>");
+			expect(text).toContain("/workflows model <runId>");
+		}
+		expect(service.resume).not.toHaveBeenCalled();
+		expect(service.stop).not.toHaveBeenCalled();
+		expect(service.discard).not.toHaveBeenCalled();
+	});
+
+	it("model 内联形态带多余参数 → invalid_params 早失败，resolveModel / setModel 零调用", async () => {
+		const service = makeService();
+		const deps = makeDeps(service);
+		const resolveModel = vi.fn(deps.resolveModel);
+		deps.resolveModel = resolveModel;
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, deps);
+		const ctx = fakeCtx();
+		await commands.get("workflows")!.handler(`model ${RUN_ID} provider-x/model-y extra`, ctx);
+		expect(notifyTexts(ctx)[0]).toContain('"model" takes <runId> <provider/modelId|tierId> only');
+		expect(resolveModel).not.toHaveBeenCalled();
+		expect(service.setModel).not.toHaveBeenCalled();
+	});
+
+	it("命令描述与补全提示写明档位 id（provider/modelId|tierId），resume 不承诺 model 位", () => {
+		const { api, commands } = fakePi();
+		registerWorkflowNextCommands(api, makeDeps(makeService()));
+		const workflows = commands.get("workflows")!;
+		expect(workflows.description).toContain("model <runId> <provider/modelId|tierId>");
+		expect(workflows.description).toContain("provider/modelId|tierId>]");
+		expect(workflows.description).not.toContain("resume <runId> <");
+		expect(workflows.description).not.toContain("abort");
+		const completions = workflows.getArgumentCompletions?.("m") as Array<{ description: string }>;
+		expect(completions[0]?.description).toContain("provider/modelId|tierId");
+	});
+
 	it("动词补全：空前缀给五个动词；动词后 runId 候选不做（list 异步）", () => {
 		const { api, commands } = fakePi();
 		registerWorkflowNextCommands(api, makeDeps(makeService()));
