@@ -1,9 +1,8 @@
 <template>
   <!--
     ModelTiersButton —— composer 右簇档位入口（E18，model-tiers F8/F17/F18）：
-    图标 + 「档位」文案 + 档位数 badge（demo `.bar-btn[data-act="open-tiers"]` 同构，位置 =
-    指标位与模型/思考组之间）。density.slots.modelTiers 降解（E22）：aggregated 收窄为
-    图标 + badge（badge 是档位数信息位，聚合态保留），恒不缺席。
+    图标（SlidersHorizontal）+ 档位数，文案「档位」去掉（title 承载全称）；
+    位置 = 指标位与模型/思考组之间。expanded / aggregated 两形态同构（图标 + 数字）。
 
     本组件是 useModelTiers 的唯一调用点（badge 与 popover 内容同源同帧——分区内聚合一次，
     内容体 ModelTiersPopover 经 props 消费，不自持分区表）。popover 打开 = 主动拉取
@@ -19,22 +18,20 @@
       :title="t('panel.modelTiers.title')"
     >
       <template #leading>
-        <Layers class="size-[12px] shrink-0" />
+        <SlidersHorizontal class="size-[13px] shrink-0" />
       </template>
-      <!-- expanded：图标 + 「档位」+ badge；aggregated：收窄为图标 + badge（E22） -->
-      <span v-if="form === 'expanded'">{{ t('panel.modelTiers.title') }}</span>
       <span
         data-testid="composer-tiers-badge"
-        class="min-w-[16px] rounded-full bg-surface-hover px-[4px] text-center font-mono text-[length:var(--text-3xs)] leading-[16px] text-neutral-mid"
+        class="font-mono text-[length:var(--text-3xs)] text-neutral-mid"
       >{{ badgeCount }}</span>
     </PopoverTriggerButton>
-    <!-- 容器对齐同簇 ModelSelectPopover：右锚 / 锚距 10px / r-lg；宽度容纳三列行（名 64 +
-         模型 flex + 思考 + 删除），搜索面板在行内嵌套弹出（reka 嵌套，R9 由 B11 首跑验证） -->
+    <!-- 容器对齐同簇 ModelSelectPopover：右锚 / 锚距 10px / r-lg；宽度容纳三列单行
+         （档位名 40 + 模型名 flex + 思考 + 删除），搜索面板在行内嵌套弹出（reka 嵌套） -->
     <PopoverContent
       side="top"
       align="end"
       :side-offset="10"
-      class="w-[400px] rounded-lg p-1"
+      class="w-[300px] rounded-lg p-1"
       data-testid="composer-tiers-popover"
     >
       <ModelTiersPopover
@@ -53,7 +50,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Layers } from '@lucide/vue'
+import { SlidersHorizontal } from '@lucide/vue'
 import { Popover, PopoverContent, PopoverTriggerButton } from '@/components/ui/popover'
 import ModelTiersPopover from './ModelTiersPopover.vue'
 import { useModelTiers } from '@/composables/panel/useModelTiers'
@@ -61,7 +58,7 @@ import { useModelTiers } from '@/composables/panel/useModelTiers'
 const props = defineProps<{
   /** 挂载 composer 的 session id（null = landing 态，入口不渲染——外层 v-if 已保证） */
   sessionId: string | null
-  /** 密度形态（E22：expanded = 图标+文案+badge；aggregated = 图标+badge） */
+  /** 密度形态（E22 契约保留；两形态同构 = 图标 + 数字） */
   form: 'expanded' | 'aggregated'
   /** 新档位初始目标（demo addTier 同款 = 本会话主模型复合串，Composer shell 透传） */
   defaultTargetModel: string
