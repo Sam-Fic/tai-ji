@@ -286,8 +286,11 @@ export {
 } from "./shared/model-catalog.ts";
 
 // scoped-models 白名单（taiji 设置域 → 派发校验链）：归一化/断言纯函数单源在
-// shared，providers.json 读取（IO）单源在 assembly；runtime 侧
-// aggregateModelsWithScoped 的 Map key 归一化同经 scopedModelKey（跨进程单源）。
+// shared，providers.json 读取（IO）单源在 assembly；现存消费者 = runtime
+// session-model-guards.ts 派发白名单断言 + subagent-core 派发校验 +
+// subagent-workflow 模型清单注入器。模型候选过滤/排序的单源另在
+// @taiji/shared model-candidates.ts selectModelCandidates（内部经
+// extension-protocol/model-ref 的 parseModelRef 归一），不经 scopedModelKey。
 export {
   scopedModelKey,
   assertModelWithinScoped,
