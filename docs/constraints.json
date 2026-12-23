@@ -1299,7 +1299,7 @@
     },
     {
       "id": "C-build-04",
-      "summary": "runtime/pi 日志必须落盘 + 轮转（date + size 双策略）；pi stdout tee 到 pi-<date>-<sessionId>.jsonl；新增日志库必须加 tsup noExternal",
+      "summary": "runtime/pi 日志必须落盘 + 轮转（date + size 双策略）；pi stdout tee 到 pi-<date>-<sessionId>.jsonl；新增日志库必须加 tsup noExternal。豁免（固定名 stderr 日志，先例 = holder stderr `<dataDir>/logs/pi-holder-stderr.log`）：fd 在 spawn 期交给持写进程（holder），Node 无 dup2 无法换文件，且按天命名 + mtime 清理会在持写方静默超龄后 unlink 活跃文件、后续写入进孤儿 inode 静默丢失；该族轮转形态 = 每次 start() 上一代改名 `.1` 单代覆盖（两代上界，实测 69–150KB/日），固定名不入超龄清理（log-retention FIXED_NAME_STDERR_FILES 逐名登记）；实现与论证见 apps/electron/main/holder/stderr-file.ts 与 docs/independent-update/api.md",
       "scope": [
         "packages/runtime/src/**"
       ],

@@ -58,7 +58,7 @@
 import { build } from "esbuild";
 import { readFile, writeFile, copyFile, cp, mkdir, stat, rm, chmod, readdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 // staged 特殊资产目录单一登记表（MF-1-17）：与 verify-staged-extensions.mjs 共读，
 // 契约与条目动机见该模块注释——本脚本不得另持字面量表
@@ -240,6 +240,17 @@ async function copyPermissionWasm(outDir, extraAssets) {
 	}
 }
 
+// workflows 目录实收哪些文件：运行时消费面 = 生成的 .js / .cjs（+ README / 类型声明），
+// 构建期源（*.ts、*.jsfrag）与模板目录（project-src/、src/）一律排除。
+const WORKFLOW_EXCLUDED_DIRS = new Set(["project-src", "src"]);
+const WORKFLOW_EXCLUDED_SUFFIXES = [".ts", ".jsfrag"];
+
+function isRuntimeWorkflowAsset(src) {
+	const rel = relative(SUBAGENT_CORE_WORKFLOWS_DIR, src);
+	if (rel.split(sep).some((segment) => WORKFLOW_EXCLUDED_DIRS.has(segment))) return false;
+	return !WORKFLOW_EXCLUDED_SUFFIXES.some((suffix) => src.endsWith(suffix));
+}
+
 // 内置 workflow 脚本资产（u1-staged / 设计 D1）：源在 packages/subagent-core/workflows/
 //（u1-move 后 E 包不再持有），整目录拷到 E staged 目录。拷贝动机与 manifest 字段的
 // 关系、沙箱脚本自包含契约（@@UTILS@@ 内联）与现行探针（check-workflow-scripts
@@ -253,9 +264,12 @@ async function copyWorkflowDir(outDir, extraAssets) {
 	// staged 禁收 *.ts（prepare-builtin-extensions.sh R3 守卫：resolver fallback 会旁路 bundle）
 	// ——u1-move 后 workflows 源含 zcode 产物 .dwf.ts 与 src/ 构建模板，pi 侧只消费 .js；
 	// 不过滤则整目录拷入即触守卫（2026-10-26 v0.11.16 发布期首次全量构建暴露）。
+	// 构建期模板目录（project-src/、src/）与 *.jsfrag 同样只服务 workflow 构建，不进
+	// 运行时消费面——排除口径与 package.json files 的 !workflows/src、!workflows/project-src
+	// 对齐，否则构建期占位模板随安装包发出。
 	await cp(SUBAGENT_CORE_WORKFLOWS_DIR, join(outDir, "workflows"), {
 		recursive: true,
-		filter: (src) => !src.endsWith(".ts"),
+		filter: isRuntimeWorkflowAsset,
 	});
 	extraAssets.push("workflows/");
 }
