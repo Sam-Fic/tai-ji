@@ -30,6 +30,30 @@ import type { DialogRequest } from '@taiji/core'
 import { isPlanReviewFrame, isRichInteractionFrame, type PlanReviewFrame } from './form-protocol'
 
 /**
+ * 应答被 runtime 拒绝的两条 error envelope 错误码（双壳失败归因单源）：
+ * - unknownRequest：挂起表无该 requestId（已被另一端应答 / 已失效 / 会话销毁）；
+ * - sendFailed：pi 不可达（进程不在或 stdin 写失败），请求同样已终结。
+ *
+ * 为何需要归因：respond 的返回值只证明帧已出站（WS 送出），不等于 runtime 受理。
+ * 旧形态把「已出站」当成功（写「已提交回答」通知 / 置 planReview 已应答标记），
+ * 随后到达的这两类报错与之矛盾。受理成功的真锚点 = 同会话的
+ * requests-invalidated(reason='responded') 帧；两码则经无 msg.id 的 error envelope 到达
+ * （session 错误通路）。壳各自收参后撤回乐观呈现。
+ */
+export const UI_RESPONSE_REJECTED_CODES = {
+  unknownRequest: 'extension_response_unknown_request',
+  sendFailed: 'extension_response_send_failed',
+} as const
+
+export type UiResponseRejectedCode =
+  (typeof UI_RESPONSE_REJECTED_CODES)[keyof typeof UI_RESPONSE_REJECTED_CODES]
+
+/** session 错误码是否属「应答未被 runtime 受理」（值域限定两码，防自由字符串误判） */
+export function isUiResponseRejectedCode(code: unknown): code is UiResponseRejectedCode {
+  return code === UI_RESPONSE_REJECTED_CODES.unknownRequest || code === UI_RESPONSE_REJECTED_CODES.sendFailed
+}
+
+/**
  * 请求分区容器最小操作面（双壳各自适配）：桌面 = extensionUIStore 四件套；移动 =
  * companion-bridge reactive Map 分区。requestId dedup 语义由实现保证（两壳 add 均幂等）。
  */

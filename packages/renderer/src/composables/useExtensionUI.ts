@@ -214,6 +214,9 @@ const formChannel = createFormRequestChannel({
     // 同步镜像，幂等）。
     syncPlanReviewWindow(sid)
     if (isPlanReviewRequest(target)) usePlanStore().markPlanReviewAnswered(sid)
+    // 注：本处置标只证明帧已出站（WS OPEN）；runtime 若回 extension_response_unknown_request /
+    // _send_failed（不经本钩子，走 session 错误通路），由 useMessageEffects.handleSessionError
+    // 调 planStore.clearPlanReviewAnswered 回滚。
     // D1 分型锚点（form-hang-fix）：cancel 型（result === null——Esc / 取消按钮 / cancel()
     // 同链）送达后 pi 无后续 turn 事件预期，pendingSend 等 message_start 必然空等（假忙
     // 窗口病灶）——送达即收口。提交型（result !== null）不清：pi 起 turn，pendingSend

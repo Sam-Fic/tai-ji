@@ -24,6 +24,7 @@ import { useChatStore } from '@/stores/chat'
 import { useSessionStore } from '@/stores/session'
 import { usePanelStore } from '@/stores/panel'
 import { useExtensionUIStore } from '@/stores/extension-ui'
+import { usePlanStore } from '@/stores/plan-store'
 import { useSubagentStore } from '@/stores/subagent'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useToast } from '@/composables/useToast'
@@ -33,6 +34,7 @@ import { configureChatNoticeText, createLifecycleEffects } from '@taiji/core'
 import type { LifecycleEffects, InboundEffects } from '@taiji/core'
 import { getViewedVids } from '@taiji/core/domain/drawer'
 import { subagentVirtualId } from '@taiji/shared'
+import { isUiResponseRejectedCode } from '@taiji/ui/extension-host'
 import type { PiEntry, PiToolCallEntryForm, ServerMessageMap, Subagent } from '@taiji/shared'
 import { ensureStreamSubscription } from '@/composables/features/chat/useChat'
 import * as monitor from '@/composables/features/model/quota-call-monitor'
@@ -175,6 +177,12 @@ function handleSessionRestoreFailed(
  * session 也可见。
  */
 function handleSessionError(sessionId: string, payload: { code?: string; message?: string }): void {
+  // 应答未被 runtime 受理（请求已终结 / 未送达 pi）：respond 的返回值只代表帧已出站，
+  // 旧路径已在 onRespondDelivered 乐观置起 planReview 「已应答待帧」标记——按事实回滚，
+  // 避免客户端同时呈现「已应答」抑制态与报错。
+  if (isUiResponseRejectedCode(payload.code)) {
+    usePlanStore().clearPlanReviewAnswered(sessionId)
+  }
   const text = t('connection.sessionRequestFailed', { message: payload.message ?? 'Unknown error' })
   useChatStore().markSessionError(sessionId, text)
   useToast().error(text)

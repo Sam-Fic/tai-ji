@@ -305,6 +305,15 @@ export function createCompanionDialogAdapters(
         handler(convertToDialogRequest(e))
       })
     },
+    onInvalidate(handler) {
+      // 挂起请求终结帧 → 普通 dialog 队列摘除（跨端应答同步收起的双壳单点）：
+      // 另一侧壳先作答（reason='responded'）或回合中止/退出 plan/会话销毁时 runtime
+      // 广播终结帧——不接本通道则已终结 dialog 仍挂屏，用户点击才得 unknown_request 报错。
+      return bus.on('requests-invalidated', (e) => {
+        if (!e.sessionId) return
+        handler(e.sessionId, e.requestIds)
+      })
+    },
   }
 
   const transport = createUiResponseTransport(options)
