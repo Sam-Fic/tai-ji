@@ -116,8 +116,12 @@ export function createUiRequestQueue(
     if (closed) return;
     // 只有 dialog 类（占输入焦点、等用户响应）需要串行。fire-and-forget 类
     //（notify/setStatus/setWidget/setTitle/set_editor_text）子进程 output() 完即返回、
-    // 不等响应，不得占据串行队首：若它们的 host/askUser 往返挂住，后续 dialog（ask_user
-    // select）会被永久排队（subagent ask_user 生产静默挂起安全网）。
+    // 不等响应（pi 1.8.0 实装锚点：node_modules/@earendil-works/pi-coding-agent/dist/
+    // modes/rpc/rpc-mode.js:92-101 notify / :106-115 setStatus / :128-141 setWidget /
+    // :148-156 setTitle / :165-173 set_editor_text 只 output()，不注册 pending；dialog 类
+    // 走 createDialogPromise :52-84 注册 pending 等回包），不得占据串行队首：若它们的
+    // host/askUser 往返挂住，后续 dialog（ask_user select）会被永久排队
+    //（subagent ask_user 生产静默挂起安全网）。
     if (!isDialogMethod(request.method)) {
       dispatchOne(id, request, abortController.signal);
       return;

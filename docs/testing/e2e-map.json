@@ -8523,6 +8523,26 @@
       "note": "R2 态：测试基建（ADR-0190 白名单⑤⑦同族，非运行时机制），不进产品包 / runtime bundle；行为契约（包归属规则 / 聚合退出码 / related-ok 锚 / No test files found 与 integration-fs-pool 门控 warning）定稿于脚本头注释（authority = 脚本本体）。端到端真跑 vitest related 的自检 = realtime-file-refresh acceptance T9（node scripts/test-related.mjs <三文件> → exit 0 + related-ok + 门控 warning），按需手动触发、不进 CI 固定环节。"
     },
     {
+      "id": "E2E-PIPE-40",
+      "summary": "日志级别词表（LogLevel）单一声明源对拍检查：SDK logger.ts 为唯一声明源 ↔ HostLogParams.level 引用 LogLevel ↔ core logger 从 SDK re-export ↔ extension-logger 本地副本值集逐项一致，漂移即红灯",
+      "scope": [
+        "scripts/check-log-level-ssot.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-log-level-ssot.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-log-level-ssot.mjs",
+      "owner": "scripts/",
+      "authority": "scripts/check-log-level-ssot.mjs",
+      "note": "R2 态：规则本体在代码单源（SDK logger.ts 的 LogLevel 联合；四处副本对拍约束见脚本头注释），pre-commit 接线在 .githooks/install-hooks.sh 日志级别词表段，不设独立 SKIP_* 开关。"
+    },
+    {
       "id": "E2E-BATCH-16",
       "summary": "workflow 派发成员事实与窗口引擎生命周期单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集）+ 同名成员 inFlight fail-fast + MF-6 record id 三出口透传 + run 窗口引擎释放与 resume 懒重建对账——L1 单测资产登记防漏",
       "scope": [

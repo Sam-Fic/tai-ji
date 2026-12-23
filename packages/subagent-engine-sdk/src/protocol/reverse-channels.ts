@@ -14,13 +14,20 @@
 // 选键——subagentId = 子代理镜像键（childSpawned/childStateChanged）、runId = 渲染与
 // 事件路由键（streamDelta/askUser）、host/log 无关联键；通道注释点名消费方。
 //
-// 应答约定：数据范围类回 {ok:true}；人机交互类走 ack 两阶段——先回 {ack:true}，结果异步到达
-// （R9-2：已 ack 的等待不计入任何 in-flight 超时；ADR-0047 静默 ≠ 卡死）；
+// 应答约定：数据范围类回 {ok:true}；host/askUser 走 ack 分岔——仅 dialog 类请求
+// （select/confirm/input/editor，判据单源 = ui-types.ts 的 isDialogMethod）走 ack 两阶段：
+// 先回 {ack:true}，结果异步到达（R9-2：已 ack 的等待不计入任何 in-flight 超时；ADR-0047
+// 静默 ≠ 卡死）；fire-and-forget 类（notify/setStatus/setWidget/setTitle/set_editor_text 及
+// 未知 method）只回一帧终局结果，其终局 UiResponse 本即 {ack:true}（若也先发第一段 ack，
+// 两帧同形不可区分——引擎 pending 永挂 / L1 队首阻塞 2026-12 subagent ask_user 事故）；
+// pi 侧交互模型判据的实装锚点见 ui-types.ts 头注。该 ack 分岔属 B 型机制替换，不保旧引擎
+// 兼容，登记 ADR-0222（docs/adr/decisions.md）。
 // 未实现或宿主未知的通道回 {unsupported:true}——宽容语义③（条文权威 = ADR-0071）：
 // 宿主遇未知 host/* 通道（新引擎发旧宿主未实现的通道）一律回 {unsupported:true}，
 // 由 askUser 语境泛化到全通道；发送方引擎按自身降级路径走，不重试。
 
 import type { ReverseRequestTimeoutClass } from "./engine-protocol.ts";
+import type { LogLevel } from "../logger.ts";
 import type { UiRequest, UiResponse } from "../ui-types.ts";
 
 /**
@@ -46,8 +53,8 @@ export const REVERSE_CHANNELS = [
 
 /**
  * 通道二分归属（数据范围 / 人机交互）。实现归 W2 EngineClient（路由准入表——
- * 数据范围走分发器表，interaction 走 ack 两阶段；原「超时二分」的时间语义已删，
- * 类型名保留 = 协议词表兼容）。
+ * 数据范围走分发器表，interaction 走 ack 分岔：dialog 类两阶段 ack / fire-and-forget
+ * 类单帧终局；原「超时二分」的时间语义已删，类型名保留 = 协议词表兼容）。
  */
 export const REVERSE_CHANNEL_TIMEOUT_CLASS: Record<ReverseChannel, ReverseRequestTimeoutClass> = {
   "host/log": "data-plane",
@@ -63,7 +70,8 @@ export const REVERSE_CHANNEL_TIMEOUT_CLASS: Record<ReverseChannel, ReverseReques
 
 /** host/log：引擎日志落宿主日志（对齐 core HostServices.log 调用范围）。 */
 export interface HostLogParams {
-  level: "debug" | "info" | "warn" | "error";
+  /** 日志级别（类型 SSOT = ../logger.ts 的 LogLevel）。 */
+  level: LogLevel;
   component: string;
   message: string;
   data?: unknown;
@@ -76,7 +84,8 @@ export interface HostAskUserParams {
   request: UiRequest;
 }
 
-/** host/askUser 的最终结果（ack 两阶段第二阶段，异步应答帧②的 result）。 */
+/** host/askUser 的最终结果（dialog 类 = ack 两阶段第二阶段异步帧②的 result；
+ *  fire-and-forget 类 = 唯一一帧终局结果）。 */
 export type HostAskUserResult = UiResponse;
 
 /**

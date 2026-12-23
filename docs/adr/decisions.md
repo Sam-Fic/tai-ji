@@ -1725,3 +1725,11 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 **行为影响（显式登记、用户已裁决接受）**：升级前存量会话的旧 run 事件详情不再渲染（旧 `.record.jsonl` 读面不存在；`session.getWorkflowRunEvents` / `getWorkflowDag` 对仅存旧文件者返回结构化 `legacy_format_unsupported` 静态指引）；run 列表与终态由 manifest/条目承载不受影响；wf2 引擎本就对旧格式报 `legacy_format_unsupported` 拒读，无信息损失面（旧格式无权威角色）。
 
 **依据**：旧 `.record.jsonl` 已停写且 wf2 引擎拒读（裁决 2=A），读面残留只服务升级前旧 run 详情；一次性 purge + 读面收缩同批防文件滞留与读面悬空。保留项：workflow2 run log（`<runId>.jsonl`，run 态唯一事实源）、子代理 `.events` 事件流、delivery / crash 日志域不动。
+
+### ADR-0222 host/askUser ack 分岔：dialog 两阶段 / fire-and-forget 单帧终局，不保旧引擎兼容（2026-12 修复裁决，fix-subagent-ask-user）
+
+**裁决**：`host/askUser` 应答按请求类别分岔——仅 dialog 类（select/confirm/input/editor，判据单源 = `@zhushanwen/subagent-engine-sdk` 的 `isDialogMethod`）走 ack 两阶段（宿主先回 `{ack:true}`，handler 结果异步补帧②）；fire-and-forget 类（notify/setStatus/setWidget/setTitle/set_editor_text 及未知 method）只回一帧终局结果（其终局 `UiResponse` 本即 `{ack:true}`）。该分岔是**对端同仓的 B 型机制替换**（宿主侧 `@zhushanwen/subagent-core` 与引擎侧 `@zhushanwen/pi-subagent-cli` 同批配对发布），**不保留旧引擎兼容**：`ENGINE_PROTOCOL_VERSION` 仍为 1，不下发能力位、不加版本预检门——旧版引擎包（≤ dev-0.13.16：`settleReverse` 对任意 `{ack:true}` 无条件当第一段、L1 队列全 method 串行）配新宿主时，fire-and-forget 的终局 `{ack:true}` 会被吞成第一段（host/askUser pending 永挂、L1 队首永久阻塞），属**不受支持组合**。
+
+**恢复动作**（fail-visible 归人，ADR-0122 ⑧）：引擎包与宿主同仓同版本演进；出现该组合时把对应 `@zhushanwen/pi-subagent-cli` 升级/重装到与宿主同批版本（重载引擎后恢复），不自动探测、不自动降级。
+
+**依据**：SDK `protocol/reverse-channels.ts` 头注「演进政策（通道域）」——B 型机制替换同批合法，前置条件 = 对端同仓 + ADR 登记（本条目即该登记）；分岔机制与同形碰撞根因见 [docs/todo/subagent-ask-user-silent-hang.md](../todo/subagent-ask-user-silent-hang.md)。

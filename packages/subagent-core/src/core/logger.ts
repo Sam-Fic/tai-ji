@@ -11,13 +11,15 @@
 // logger 透明切换到宿主实现，无模块加载顺序依赖（该时序契约由 logger.test.ts
 // 顶层缓存用例直接守护）。
 
+import type { LogLevel } from "@zhushanwen/subagent-engine-sdk";
 import { getHostServices } from "./host-services.ts";
 import { GLOBAL_SLOT_KEYS } from "../shared/global-slots.ts";
 
-/** 日志级别。级别集合对齐 pi-extension-logger（四值）；info = 托管观测档（低频生命周期/
- *  人机交互事件），宿主壳桥 extension-logger 文件日志（TAIJI_AGENT_EXT_LOG=1 落盘），
- *  不走 appendEntry（那是 warn/error 的审计通道）。 */
-export type LogLevel = "debug" | "info" | "warn" | "error";
+/** 日志级别（唯一声明源 = @zhushanwen/subagent-engine-sdk 的 LogLevel，本处 re-export；
+ *  四值；info = 托管观测档（低频生命周期/人机交互事件），宿主壳桥 extension-logger 文件
+ *  日志（TAIJI_AGENT_EXT_LOG=1 落盘），不走 appendEntry（那是 warn/error 的审计通道）。
+ *  extensions 侧副本由 scripts/check-log-level-ssot.mjs 对拍）。 */
+export type { LogLevel };
 
 /** core logger 接口。与 pi-extension-logger 的 ExtensionLogger 结构兼容——
  *  u0-log 批次替换是纯 import 源替换，调用范围（方法名/参数序）逐文件等价。 */

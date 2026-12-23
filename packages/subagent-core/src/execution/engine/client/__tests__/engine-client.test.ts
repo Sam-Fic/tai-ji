@@ -767,8 +767,8 @@ describe("engine-client", () => {
     it("槽无应答端 → {unsupported:true}（未实现的交互能力，引擎自行降级），warn 留痕含 frameId 与恢复指引", async () => {
       const events: Array<{ type: string; message?: string }> = [];
       _resetHostUiRequestEndpointForTest(); // 槽显式清空（防其他文件的进程级槽残留）
-      // reverse-router 的 logger 来自 SDK facade（同 component 单例）；spyOn 即拦截
-      const warnSpy = vi.spyOn(sdkGetLogger("subagents"), "warn").mockImplementation(() => {});
+      // reverse-router 的 logger 统一走 core facade（同 component 单例）；spyOn 即拦截
+      const warnSpy = vi.spyOn(coreGetLogger("subagents"), "warn").mockImplementation(() => {});
       const client = new ScriptedEngineClient({
         runActions: [{ op: "askUser", request: { method: "input", id: "q3" } }],
       });

@@ -2,9 +2,11 @@
 
 状态：已解决（2026-12 根因定位并修复，e2e A4 回归通过）。生产 0.13.15 三次真实 subagent ask_user 全部静默挂起的根因 = `host/askUser` 的 ack 两阶段协议对 fire-and-forget 请求同样发了第一段 `{ack:true}`，而 fire-and-forget 的终局 UiResponse 本身就是 `{ack:true}`——引擎侧 `settleReverse` 无法区分两帧，pending 永挂，引擎 L1 FIFO 队列队首永久阻塞，后续 dialog 请求（含 ask_user select）永不转发。
 
+pi 侧判据的实装锚点（pi 1.8.0：`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js`）：dialog 类（select/confirm/input `:89-91`、editor `:179-198`）走 `createDialogPromise`（`:52-84`，注册 `pendingExtensionRequests` `:75-81` + `output` `:82`）等回包；fire-and-forget 类（notify `:92-101`、setStatus `:106-115`、setWidget `:128-141`、setTitle `:148-156`、set_editor_text `:165-173`）只 `output()` 完即返回、不注册 pending；未知 id 的 `extension_ui_response` 直接 return 忽略（`:624-636`）。
+
 ## 根因链
 
-1. 孙进程 pi 会话启动时，同一批扩展（todo 等）发出 fire-and-forget UI 请求（`setStatus` / `setWidget`），随后 ask_user 才发 `select`（dialog 类）。
+1. 孙进程 pi 会话启动时，同一批扩展（todo 等）发出 fire-and-forget UI 请求（`setStatus` / `setWidget`——pi 1.8.0 实装 `rpc-mode.js:106-115` / `:128-141` 只 `output()`、不注册 pending），随后 ask_user 才发 `select`（dialog 类——`createDialogPromise` `:52-84` / `:89-91`，注册 pending 等回包）。
 2. 引擎（`packages/pi-subagent-cli`）L1 FIFO 队列：`createUiRequestQueue` 原先把所有 method 都串行排队——位于队首的 fire-and-forget 请求 await 其 `host/askUser` 往返。
 3. 宿主 `reverse-router.ts` 的 `handleInteractionRequest` 原无条件先回 `{ack:true}`（视为 dialog 两阶段第一段），handler 返回后再发终局结果。对 fire-and-forget 请求，终局结果也是 `{ack:true}`——两帧形状完全同形。
 4. 引擎 `settleReverse` 原对 `{ack:true}` 一律当第一段不落位（只按「是否 ack」判断，不区分请求类型）——于是 fire-and-forget 的 pending 永挂 → L1 队列队首永不释放 → 后面的 `select` 永不派发。

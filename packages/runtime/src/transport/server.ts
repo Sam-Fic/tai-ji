@@ -11,8 +11,8 @@
  * 业务逻辑在 services，经 handler 调用；本类不含领域计算，只做路由与编排。
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, ServerMessageType, SkillCacheScope } from '@taiji/shared'
-import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, isSubagentVirtualId, VID_RPC_REJECTED_CODE } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, PendingUiTerminationReason, ServerMessage, ServerMessageType, SkillCacheScope } from '@taiji/shared'
+import { EXTENSION_EVENTS, OUTBOUND_FRAME_WARN_BYTES, OUTBOUND_FRAME_TRUNCATE_BYTES, PENDING_UI_TERMINATION_REASONS, isSubagentVirtualId, VID_RPC_REJECTED_CODE } from '@taiji/shared'
 import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/extension-protocol'
 import type { ISessionService, IConfigService, IModelService, IMessageBroker, IExtensionService, IPluginService, IAuthService, SubagentModelSwitchGateway } from '../interfaces.js'
 
@@ -362,7 +362,7 @@ export class RuntimeServer implements IMessageBroker {
     this.sessionService.setOnSessionDestroyed((summary) => {
       // P2-2 失效链：摘除 + 广播（原 clearForSession 只清不广播——renderer 屏上的挂起
       // 审批条/表单不知道请求已死）。覆盖主动删 / 进程退出 / restore 清场全部销毁路径。
-      this.invalidatePendingUiRequests(summary.id, 'session-destroyed')
+      this.invalidatePendingUiRequests(summary.id, PENDING_UI_TERMINATION_REASONS.sessionDestroyed)
       this.clearExtensionTimeoutsForSession(summary.id)
       // delivery 域（u3a）：解绑该 session 的 session.delivery onChange 订阅（per-session 资源
       // 生命周期）；内核条目本身由组合根的 registry.dispose 清理（同一销毁汇聚点，各自一类资源）。
@@ -371,7 +371,7 @@ export class RuntimeServer implements IMessageBroker {
     // P2-2 失效链（MF-1-7 abortPlan 编排下沉）：session.abortPlan prompt 成功后经回调
     // 上抛至此——失效链消费保持 server.ts 单一出口（与 session-destroyed 同点注册）。
     this.sessionService.setOnPlanAborted((sessionId) => {
-      this.invalidatePendingUiRequests(sessionId, 'plan-aborted')
+      this.invalidatePendingUiRequests(sessionId, PENDING_UI_TERMINATION_REASONS.planAborted)
     })
     this.configService = config
     this.modelService = model
@@ -510,7 +510,7 @@ export class RuntimeServer implements IMessageBroker {
         this.summaryPublisher?.notifySessionsRemoved(sessionIds, reason)
       },
       broadcast: (msg) => this.broker.broadcast(msg),
-      invalidatePendingUiRequests: (sid: string, reason: string) => {
+      invalidatePendingUiRequests: (sid: string, reason: PendingUiTerminationReason) => {
         this.invalidatePendingUiRequests(sid, reason)
       },
       // 挂起 UI 请求 requestId 快照（fix-mobile-ask-user）：session.subscribe 回放的 extension.dialog
@@ -776,15 +776,16 @@ export class RuntimeServer implements IMessageBroker {
    *   「已作答」只在本地分区摘除，另一侧壳收不到任何帧、表单悬挂（双侧表单不同步根修）。
    *   终结帧让另一侧按同一失效链摘除本地表单（单数据源 = 挂起表，表摘除即广播）。
    *
-   * 帧型复用 extension:requestsInvalidated（reason 区分终结原因）：core bridge 解析器把
-   * reason 透传为 string（无封闭枚举），两壳订阅只按 requestIds 摘除、对 reason 无分支差异，
+   * 帧型复用 extension:requestsInvalidated（reason 区分终结原因，值域 = shared
+   * PENDING_UI_TERMINATION_REASONS 封闭词表）：core bridge 解析器把 reason 透传为 string
+   * （防御式解析，畸形帧归一），两壳订阅只按 requestIds 摘除、对 reason 无分支差异，
    * 不新增第二帧类型。走 messageBus.publish（wave:perf-w09 纪律：payload 带 sessionId 的
    * session 级 push 型消息必须入 ring 占 seq——断连重连可回放；session-message-handler
    * subscribedWindow 的回放过滤器按挂起表剔除已终结 dialog 请求帧，responded 终结帧回放
    * 安全：帧到达时 requestId 已摘出挂起表，历史 dialog 帧不会再重放成活卡片）。两壳
    * removeRequest 幂等，应答方自收本帧（removed=0）为 no-op。
    */
-  publishUiRequestsResolved(sessionId: string, requestIds: readonly string[], reason: string): void {
+  publishUiRequestsResolved(sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason): void {
     if (this.messageBus) {
       this.messageBus.publish(sessionId, {
         type: EXTENSION_EVENTS.REQUESTS_INVALIDATED as ServerMessageType,
@@ -812,7 +813,7 @@ export class RuntimeServer implements IMessageBroker {
    * settle pi promise → 宿主 L2 队列 head 释放）+ 发布 extension:requestsInvalidated
    * （两壳移除本屏对应审批条/表单）。返回被摘清单（空清单两者均不发——常态 abort 无挂起）。
    */
-  invalidatePendingUiRequests(sessionId: string, reason: string): PendingUIRequestResolved[] {
+  invalidatePendingUiRequests(sessionId: string, reason: PendingUiTerminationReason): PendingUIRequestResolved[] {
     const invalidated = this.extensionTimeoutMgr.invalidatePendingForSession(sessionId)
     if (invalidated.length > 0) {
       // 失效信令闭环（askuser-float 根治）：非 respond 终结时向发起方 pi 回投 cancelled
@@ -849,7 +850,7 @@ export class RuntimeServer implements IMessageBroker {
    * pi 进程不在（client 缺席）→ 静默跳过（进程死亡已终结其全部 promise，非错误形态）；
    * client 在场但 stdin 写失败 → 单行 warn 留痕（pi 垂死形态，promises 已随进程退出收敛）。
    */
-  private deliverCancellationToHostPi(sessionId: string, invalidated: PendingUIRequestResolved[], reason: string): void {
+  private deliverCancellationToHostPi(sessionId: string, invalidated: PendingUIRequestResolved[], reason: PendingUiTerminationReason): void {
     const client = this.sessionService.getRpcClient(sessionId)
     if (!client) return
     let undelivered = 0

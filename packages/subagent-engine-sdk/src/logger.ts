@@ -21,7 +21,9 @@ export interface LoggerSink {
 
 import { ENGINE_SDK_SLOT_KEYS } from "./global-slots.ts";
 
-/** 日志级别。对齐 core logger 的 LogLevel（四值，info = 托管观测档）。 */
+/** 日志级别（唯一声明源；四值，info = 托管观测档）。core logger 直接 re-export 本声明，
+ *  host/log 的 HostLogParams.level 引用本类型；extensions 侧 extension-logger 的分层约束
+ *  不能跨包 import，其副本由 scripts/check-log-level-ssot.mjs 对拍拦截（pre-commit）。 */
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
 /** logger 接口。与 core CoreLogger 结构兼容——迁移调用范围（方法名/参数序）逐文件等价。 */

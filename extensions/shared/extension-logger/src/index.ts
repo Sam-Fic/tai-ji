@@ -45,9 +45,14 @@ export interface PiLike {
 	appendEntry?(customType: string, data?: unknown): void;
 }
 
-/** 日志级别。debug = 开发调试；info = 托管观测档（低频生命周期/人机交互事件，
- *  TAIJI_AGENT_EXT_LOG=1 落盘；taiji runtime spawn 恒注入该变量，生产即落盘）；
- *  warn/error = 内部降级与失败（事后排查价值）。 */
+/**
+ * 日志级别。debug = 开发调试；info = 托管观测档（低频生命周期/人机交互事件，
+ * TAIJI_AGENT_EXT_LOG=1 落盘；taiji runtime spawn 恒注入该变量，生产即落盘）；
+ * warn/error = 内部降级与失败（事后排查价值）。
+ *
+ * 值集 SSOT = @zhushanwen/subagent-engine-sdk 的 LogLevel（本包受 C-ext-04 依赖分层约束
+ * 不跨包 import，保留本地副本；副本漂移由 scripts/check-log-level-ssot.mjs 对拍拦截）。
+ */
 type LogLevel = "debug" | "info" | "warn" | "error";
 
 /**

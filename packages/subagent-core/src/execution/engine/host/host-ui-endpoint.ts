@@ -20,22 +20,41 @@
 import type { UiRequestHandler } from "@zhushanwen/subagent-engine-sdk";
 import { GLOBAL_SLOT_KEYS } from "../../../shared/global-slots.ts";
 
+/** handler 缺失态（reverse-router 缺失分支的日志判据）：
+ *  - headless = 显式清空（壳在 headless 下把 ui-request-handler-factory 的 undefined 传成
+ *    null，设计内不注入 → 降级 {unsupported:true} 是预期形态）；
+ *  - unregistered = 从未登记 / 复位（GUI 壳接线缺口，reverse-router 走 warn + 恢复指引）。 */
+type HostUiEndpointAbsence = "headless" | "unregistered";
+
+type EndpointSlot = {
+  handler: UiRequestHandler | undefined;
+  absence: HostUiEndpointAbsence;
+  /** handler 缺失 warn 去重集（key = engineId）：per-engineId 一次；注入 handler 或复位时清空。 */
+  missingWarned: Set<string>;
+};
+
 const ENDPOINT_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.hostUiRequestEndpoint);
 
-function endpointSlot(): { handler: UiRequestHandler | undefined } {
-  let slot = Reflect.get(globalThis, ENDPOINT_SLOT_KEY) as
-    | { handler: UiRequestHandler | undefined }
-    | undefined;
+function endpointSlot(): EndpointSlot {
+  let slot = Reflect.get(globalThis, ENDPOINT_SLOT_KEY) as EndpointSlot | undefined;
   if (!slot) {
-    slot = { handler: undefined };
+    slot = { handler: undefined, absence: "unregistered", missingWarned: new Set<string>() };
     Reflect.set(globalThis, ENDPOINT_SLOT_KEY, slot);
   }
   return slot;
 }
 
-/** 登记壳侧应答端（SubagentService 在 uiRequestHandler 三态写点同步调用：init / initSession / dispose）。 */
-export function setHostUiRequestEndpoint(handler: UiRequestHandler | undefined): void {
-  endpointSlot().handler = handler;
+/** 登记壳侧应答端（SubagentService 在 uiRequestHandler 三态写点同步调用：init / initSession / dispose）。
+ *  absence 只在 handler === undefined 时生效（headless 显式清空 vs unregistered）；
+ *  写入即重置缺失告警去重（下次缺失重新出声）。 */
+export function setHostUiRequestEndpoint(
+  handler: UiRequestHandler | undefined,
+  absence: HostUiEndpointAbsence = "unregistered",
+): void {
+  const slot = endpointSlot();
+  slot.handler = handler;
+  slot.absence = handler === undefined ? absence : "unregistered";
+  slot.missingWarned.clear();
 }
 
 /** 读壳侧应答端（reverse-router host/askUser 消费时现读；undefined → 引擎收 {unsupported:true} 自行降级）。 */
@@ -43,7 +62,24 @@ export function getHostUiRequestEndpoint(): UiRequestHandler | undefined {
   return endpointSlot().handler;
 }
 
-/** 测试隔离：清空登记。 */
+/** 读 handler 缺失态（reverse-router 缺失分支区分 headless 设计内降级与 GUI 接线缺口）。 */
+export function getHostUiRequestEndpointAbsence(): HostUiEndpointAbsence {
+  return endpointSlot().absence;
+}
+
+/** 缺失告警去重（per engineId 一次）：返回 true = 本次应出声（首次），false = 已出过声。
+ *  去重集住槽内：跨 dist 主/子入口 bundle 共享，且 setHostUiRequestEndpoint 写入即清。 */
+export function markHostUiRequestEndpointMissingWarned(engineId: string): boolean {
+  const slot = endpointSlot();
+  if (slot.missingWarned.has(engineId)) return false;
+  slot.missingWarned.add(engineId);
+  return true;
+}
+
+/** 测试隔离：清空登记（含缺失态与告警去重集）。 */
 export function _resetHostUiRequestEndpointForTest(): void {
-  endpointSlot().handler = undefined;
+  const slot = endpointSlot();
+  slot.handler = undefined;
+  slot.absence = "unregistered";
+  slot.missingWarned.clear();
 }

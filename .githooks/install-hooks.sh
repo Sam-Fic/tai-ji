@@ -2429,6 +2429,28 @@ if echo "$HOST_STRIP_KEYS_STAGED" | grep -qE "^scripts/quality-gates\.mjs$|^test
 fi
 
 # ============================================================================
+# 日志级别词表（LogLevel）单一声明源对拍检查（branch-review G3，2026-12）
+#   四文件变更时触发：scripts/check-log-level-ssot.mjs —— 唯一声明源（SDK logger.ts）
+#   ↔ HostLogParams.level 引用 ↔ core logger re-export ↔ extension-logger 本地副本
+#   （C-ext-04 依赖分层约束免 import，副本由对拍锁）。不设独立 SKIP_* 开关（总开关兜底）。
+# ============================================================================
+
+LOG_LEVEL_SSOT_STAGED=$(git diff --cached --name-only -- packages/subagent-engine-sdk/src/logger.ts packages/subagent-engine-sdk/src/protocol/reverse-channels.ts packages/subagent-core/src/core/logger.ts extensions/shared/extension-logger/src/index.ts scripts/check-log-level-ssot.mjs)
+if echo "$LOG_LEVEL_SSOT_STAGED" | grep -qE "^packages/subagent-engine-sdk/src/logger\.ts$|^packages/subagent-engine-sdk/src/protocol/reverse-channels\.ts$|^packages/subagent-core/src/core/logger\.ts$|^extensions/shared/extension-logger/src/index\.ts$|^scripts/check-log-level-ssot\.mjs$"; then
+    print_section "[日志级别词表 SSOT 对拍检查]"
+    if [ ! -f "scripts/check-log-level-ssot.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-log-level-ssot.mjs（日志级别词表对拍检查缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-log-level-ssot.mjs; then
+        echo -e "${RED}[ERROR] 日志级别词表 LogLevel 四处声明不一致——按上方 ✗ 明细逐条恢复${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 日志级别词表 SSOT 对拍通过${NC}"
+fi
+
+# ============================================================================
 # subagent-service 聚合边界检查（H3/R5，subagent-service-decomposition S3 依赖单向）
 #   staged 命中六聚合（packages/subagent-core/src/execution/service/）或壳
 #   （subagent-service.ts）或检查脚本自身时触发：
@@ -3638,6 +3660,7 @@ echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（三包测试/con
 echo -e "  ${GREEN}[+]${NC} 摘要通道静态防线（E 程序：bus 误入 + config.sessions 广播面白名单，runtime/shared 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 列表行谓词单源防线（E 程序 G8/M3：判据字面跨包副本拦截，TS 源码变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 改名冻结白名单检查（B0：23 条不可改名项逐条验证冻结名字仍在锚点，锚点路径变更时触发）"
+echo -e "  ${GREEN}[+]${NC} 日志级别词表 SSOT 对拍检查（G3：SDK LogLevel 唯一声明源 ↔ reverse-channels HostLogParams.level ↔ core logger re-export ↔ extension-logger 副本）"
 echo ""
 echo -e "${CYAN}Hook 脚本位置:${NC} .githooks/"
 echo ""

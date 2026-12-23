@@ -3123,6 +3123,30 @@ export type ResyncReason = (typeof RESYNC_REASONS)[number]
 export function isResyncReason(value: unknown): value is ResyncReason {
   return typeof value === 'string' && (RESYNC_REASONS as readonly string[]).includes(value)
 }
+
+/**
+ * 挂起 UI 请求终结原因（'extension:requestsInvalidated'.reason 的封闭词表 SSOT）。
+ *
+ * 值域是双壳失效链的共享事实：runtime 生产（respond 终结 / abort / 退出 plan / 会话销毁）
+ * → core bridge 透传 → 桌面 renderer 与移动壳按同一失效链摘除挂起表单。此前 reason 是
+ * 自由字符串、字面量散落 runtime 三文件，新增终结路径易手抄漂移——收编为常量表，发帧侧
+ * 引用成员，wire 类型收窄为成员联合（词表外值不可进帧）。
+ */
+export const PENDING_UI_TERMINATION_REASONS = {
+  /** 回合中止（message.status abort 前置 / finally 补摘）。 */
+  turnAborted: 'turn-aborted',
+  /** 退出 plan 模式（setOnPlanAborted 回调）。 */
+  planAborted: 'plan-aborted',
+  /** 会话销毁（删除 / 进程退出 / restore 清场，setOnSessionDestroyed 汇聚清理）。 */
+  sessionDestroyed: 'session-destroyed',
+  /** 应答已送达 pi（respond 成功终结，另一侧壳同步收起表单）。 */
+  responded: 'responded',
+  /** 应答无法送达 pi（无活跃 client / stdin 写失败，请求同样已终结）。 */
+  respondUndelivered: 'respond_undelivered',
+} as const
+export type PendingUiTerminationReason =
+  (typeof PENDING_UI_TERMINATION_REASONS)[keyof typeof PENDING_UI_TERMINATION_REASONS]
+
 /** delta_batch 内的单块增量（偏移门控：block.len === from 才追加，否则丢弃等权威体）。 */
 export interface Delta {
   key: string
@@ -3371,10 +3395,11 @@ export interface ServerMessageMapBase {
   'extension:widgetGui': { sessionId: string; widgetKey: string; gui: unknown }
   // extension notify（pi fire-and-forget 通知，前端渲染为 toast）
   'extension:notify': { sessionId: string; message: string; level: 'info' | 'warn' | 'error' }
-  // 挂起 UI 请求失效广播（P2-2 失效链）：abort turn / 退出 plan / 回收等非 respond 路径
-  // 摘除 runtime pending 缓存时推给 renderer——renderer 按帧移除本屏对应请求（审批条/
-  // 表单），消除「僵尸 ready 审批条点击静默无效」的残留窗口
-  'extension:requestsInvalidated': { sessionId: string; requestIds: string[]; reason: string }
+  // 挂起 UI 请求失效/终结广播（P2-2 失效链）：abort turn / 退出 plan / 回收等非 respond
+  // 路径与 respond 终结（responded / respond_undelivered）摘除 runtime pending 缓存时推给
+  // 各壳——按帧移除本屏对应请求（审批条/表单），消除「僵尸 ready 审批条点击静默无效」的
+  // 残留窗口；reason 值域 = PENDING_UI_TERMINATION_REASONS 封闭词表（见其注释）。
+  'extension:requestsInvalidated': { sessionId: string; requestIds: string[]; reason: PendingUiTerminationReason }
   // extension.dialog：交互对话框请求（dialogKind ∈ select/confirm/input/editor 四变体 + 富交互标志）。
   // pi1-disposition-chat-flow D6：pi 词汇止点于 event-adapter——帧判别字段 dialogKind 是 taiji
   // 自有词表（值域与 pi method 同形、权威在 taiji 侧，复用 ExtensionInteractMethod 类型承载），

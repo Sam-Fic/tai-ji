@@ -12,7 +12,7 @@
 
 ## 窗口 2：新 runtime 冷启动窗（已落定案）
 
-原形态：壳刷新重走验身链后，分区残留的旧 requestId 若被重放（未送达留层重试语义），新 runtime 挂起表为空，旧 runtime 对未知 requestId 的 respond 静默写 pi（pi 忽略未知 id）、客户端表面成功——UI 记为已提交，请求实际无主。
+原形态：壳刷新重走验身链后，分区残留的旧 requestId 若被重放（未送达留层重试语义），新 runtime 挂起表为空，旧 runtime 对未知 requestId 的 respond 静默写 pi（pi 忽略未知 id——pi 1.8.0 实装锚点：`node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js:624-636`，`extension_ui_response` 的 id 在 `pendingExtensionRequests` 未命中时直接 return 忽略）、客户端表面成功——UI 记为已提交，请求实际无主。
 
 定案（2026-12 裁决落地）：runtime `extension.ui_response` 处理路径以挂起单表为唯一登记证据（pi 事件翻译出口先产登记事件再产广播帧，客户端可见的请求必已登记），respond 落空（挂起表 miss）即未知/已终结：
 

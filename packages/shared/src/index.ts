@@ -106,6 +106,10 @@ export { MESSAGE_BLOCKED_CODE } from './protocol'
 // 值域 SSOT + runtime 归一判别，core 调用点与 runtime handler 统一引用，禁手抄字面量。
 export { RESYNC_REASONS, isResyncReason } from './protocol'
 export type { ResyncReason } from './protocol'
+// 挂起 UI 请求终结原因词表（extension:requestsInvalidated.reason 值域 SSOT）：runtime 发帧侧
+// 引用成员，wire 类型 = 成员联合；核心/两壳统一经本出口消费，禁手抄字面量。
+export { PENDING_UI_TERMINATION_REASONS } from './protocol'
+export type { PendingUiTerminationReason } from './protocol'
 // worktree 默认基线哨兵 'auto'（C-comm-22）：renderer Settings 缺省值 + runtime
 // DefaultBaseResolver 判别点统一引用，跨包禁止手抄字面量。
 export { WORKTREE_AUTO_BASE_BRANCH } from './protocol'

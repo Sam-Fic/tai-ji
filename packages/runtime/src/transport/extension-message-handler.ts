@@ -3,7 +3,8 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, PendingUiTerminationReason } from '@taiji/shared'
+import { PENDING_UI_TERMINATION_REASONS } from '@taiji/shared'
 import type { ISessionService, IExtensionService } from '../interfaces.js'
 import type { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import { ExtensionInstallError } from '../services/extension-service.js'
@@ -24,7 +25,7 @@ export interface ExtensionHandlerContext extends MessageHandlerContext {
    */
   clearExtensionTimeout(requestId: string): boolean
   /** 挂起 UI 请求终结帧发布出口（server.publishUiRequestsResolved 薄委托；只发帧不回投 pi）。 */
-  publishUiRequestsResolved(sessionId: string, requestIds: readonly string[], reason: string): void
+  publishUiRequestsResolved(sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason): void
 }
 
 /**
@@ -101,7 +102,7 @@ export class ExtensionMessageHandler {
       // 挂起表命中（请求被终结）→ 终结帧同步另一侧壳：答案无 pi 进程可投递，请求已死，
       // 单数据源 = 挂起表（表摘除即广播，双侧同步收起，不等对账）。
       const removed = this.ctx.clearExtensionTimeout(requestId)
-      if (removed) this.ctx.publishUiRequestsResolved(extSid, [requestId], 'respond_undelivered')
+      if (removed) this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.respondUndelivered)
       return this.ctx.sendError(ws, 'handler_error', `No active session for extension response: ${extSid}`, msg.id, { sessionId: extSid })
     }
     // N2 respond 口：摘除先行（原来在 sendExtensionUiResponse 之后）。顺序契约依据：pi 事件
@@ -109,8 +110,10 @@ export class ExtensionMessageHandler {
     //（EventInterpreter → registerExtensionTimeout 入挂起表）再产 extension.dialog 广播帧——
     // 客户端能看到一个请求的前提是它已在挂起表登记，因此此处 miss 即真的未知/已终结
     //（其它客户端先应答 / abort·销毁失效 / runtime 重启后旧 id），不写 pi：旧实现的静默
-    // 写入被 pi 忽略未知 id、客户端表面成功，迟到提交无声丢失（mobile-pending-reconcile
-    // 窗口 2 根修——显式回错可操作）。
+    // 写入被 pi 忽略未知 id（pi 1.8.0 实装锚点：node_modules/@earendil-works/
+    // pi-coding-agent/dist/modes/rpc/rpc-mode.js:624-636——extension_ui_response 的 id 在
+    // pendingExtensionRequests 未命中时直接 return 忽略）、客户端表面成功，迟到提交无声
+    // 丢失（mobile-pending-reconcile 窗口 2 根修——显式回错可操作）。
     const registered = this.ctx.clearExtensionTimeout(requestId)
     if (!registered) {
       return this.ctx.sendError(
@@ -130,7 +133,7 @@ export class ExtensionMessageHandler {
     if (!delivered) {
       // 请求已终结（挂起表上一步已摘）→ 同样发布终结帧（reason='respond_undelivered'）：
       // 单数据源 = 挂起表，表摘除即广播，另一侧壳同步收起（否则等对账才消失）。
-      this.ctx.publishUiRequestsResolved(extSid, [requestId], 'respond_undelivered')
+      this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.respondUndelivered)
       return this.ctx.sendError(
         ws,
         'extension_response_send_failed',
@@ -144,7 +147,7 @@ export class ExtensionMessageHandler {
     // 走同一失效链摘除（双壳 removeRequest 幂等，应答方自收本帧 no-op）。只发帧不回投
     // pi（pi 已拿到真实答案，deliverCancellationToHostPi 是 invalidate 专属），细节见
     // server.publishUiRequestsResolved。
-    this.ctx.publishUiRequestsResolved(extSid, [requestId], 'responded')
+    this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.responded)
   }
 
   private async handleExtensionList(msg: Extract<ClientMessage, { type: 'extension.list' }>, ws: WsType): Promise<void> {

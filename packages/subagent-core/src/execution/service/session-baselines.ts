@@ -319,8 +319,12 @@ export class SessionBaselines {
     this._uiObservability.setMode(init.mode);
     if (init.uiRequestHandler !== undefined) {
       this.uiRequestHandler = init.uiRequestHandler ?? undefined;
-      // [W6 R3 MF-A] session 级覆盖同步进壳侧应答端登记（三态：null = 显式清空）。
-      setHostUiRequestEndpoint(this.uiRequestHandler);
+      // [W6 R3 MF-A] session 级覆盖同步进壳侧应答端登记（三态：null = 显式清空 = headless
+      // 设计内不注入——缺失态记为 headless 让 reverse-router 走 debug 而非 warn；undefined 不入此分支）。
+      setHostUiRequestEndpoint(
+        this.uiRequestHandler,
+        init.uiRequestHandler === null ? "headless" : "unregistered",
+      );
     }
     // SR-4：注入 L2 dialog 队列（child close 清理路径）。undefined 时 buildSessionRunnerContext
     // 透传 undefined，session-runner onClose 跳过 L2 清理（仅清 L1，保留旧行为）。
