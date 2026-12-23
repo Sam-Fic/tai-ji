@@ -27,7 +27,7 @@ import {
 } from "@zhushanwen/extension-protocol";
 import type { GuiComponentProps } from "@zhushanwen/extension-protocol";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { guardStaleCtx, toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 import { t, readUiLocale, type UiLocale } from "../i18n.ts";
 import { buildDualSegmentTrayWidget } from "../interface/gui/tray-widget-dual-segment.ts";
@@ -205,12 +205,26 @@ const lastGoodViewsBySession = new Map<string, WorkflowRunView[]>(); // @data-ow
 
 /** 单次推送（绝对投影——service.list 即当前真值）。 */
 export async function pushWorkflowNextTray(): Promise<void> {
-	if (trayCtx === null || trayDeps === null) return;
+	const ctx = trayCtx;
+	const deps = trayDeps;
+	if (ctx === null || deps === null) return;
 	const locale = readUiLocale();
-	const views = await readViewsSafe(trayDeps);
+	const views = await readViewsSafe(deps);
+	// 跨 await 持有的 ctx 可能已换代或被 detach（session_shutdown 置 null / 新 session 覆盖）：
+	// 旧代 ctx 一律丢弃（C-pi-17 接入，语义登记见 ext-guards/docs/stale-ctx-audit.md §4）。
 	try {
-		setWidgetDual(trayCtx as GuiContext, WORKFLOW_NEXT_TRAY_VIEW_ID, buildWorkflowNextTrayContent(views, locale));
-		firstFailureLogged = false;
+		const pushed = guardStaleCtx(
+			() => {
+				setWidgetDual(ctx as GuiContext, WORKFLOW_NEXT_TRAY_VIEW_ID, buildWorkflowNextTrayContent(views, locale));
+				return true;
+			},
+			{
+				label: "subagent-workflow:workflow-next-tray",
+				isCtxStale: () => trayCtx !== ctx,
+				onStale: () => logger.warn("[workflow-next-tray] widget push skipped (stale ctx)"),
+			},
+		);
+		if (pushed === true) firstFailureLogged = false;
 	} catch (err) {
 		if (!firstFailureLogged) {
 			firstFailureLogged = true;
