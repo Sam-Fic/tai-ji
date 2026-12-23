@@ -83,6 +83,9 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
       });
     }
     bindMainSessionIdOf(ctx);
+    // 首帧托盘推送挂绑定之后（托盘 attach handler 先注册先执行但不自推；绑定前读投影
+    // 无会话归属事实）。
+    processSlot().hooks?.scheduleTrayPush();
     if (assembledResult && assembledResult.lastEngine !== undefined) {
       setLastEngineBaseline(assembledResult.sessionId, assembledResult.lastEngine);
     }
