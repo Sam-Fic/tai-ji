@@ -1,5 +1,5 @@
 /**
- * run 派生视图装配（设计 §8.2 派生字段；形状单源 = @taiji/shared/workflow-next）。
+ * run 派生视图装配（设计 §8.2 派生字段；形状单源 = @zhushanwen/extension-protocol/workflow-contract）。
  *
  * 纯函数、零 IO：调用方（引擎）先查出 owner 活性与可续事实（settledReplayable /
  * frontierReleased / modelAvailable 经 inspectResumability 裁决），本模块只做视图
@@ -18,7 +18,7 @@
 import type {
   WorkflowRunView,
   WorkflowStepView,
-} from "@taiji/shared/workflow-next";
+} from "@zhushanwen/extension-protocol/workflow-contract";
 
 import {
   createdAtOf,

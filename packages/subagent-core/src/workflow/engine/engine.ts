@@ -37,7 +37,7 @@ import {
 } from "../persistence/run-repository.ts";
 import { checkScriptStatic } from "../sandbox/static-check.ts";
 import { WorkflowWorkerHost, type WorkflowWorkerHostDeps } from "../sandbox/worker-host.ts";
-import type { WorkflowRunView } from "@taiji/shared/workflow-next";
+import type { WorkflowRunView } from "@zhushanwen/extension-protocol/workflow-contract";
 import { classifyOwnerLiveness, currentExecutionOwner, type OwnerProbes } from "./ownership.ts";
 import type { WorkflowPorts } from "./ports.ts";
 import { RunActor } from "./run-actor.ts";

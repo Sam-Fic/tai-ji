@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WorkflowRunView } from "@taiji/shared/workflow-next";
+import type { WorkflowRunView } from "@zhushanwen/extension-protocol/workflow-contract";
 
 import {
   INTEGRATION_TESTS_ENABLED,

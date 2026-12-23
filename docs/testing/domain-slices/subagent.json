@@ -30,10 +30,14 @@
       "packages/extension-protocol/src/extensions/subagent-notify/**",
       "packages/extension-protocol/src/extensions/subagent-projection/**",
       "packages/extension-protocol/src/model-tiers.ts",
-      "packages/extension-protocol/src/model-ref.ts"
+      "packages/extension-protocol/src/model-ref.ts",
+      "packages/extension-protocol/src/workflow-contract.ts"
     ],
     "runtime": [
       "packages/runtime/src/infra/subagent-control/**",
+      "packages/runtime/src/infra/workflow-next/**",
+      "packages/runtime/src/services/ports/workflow-next-action-reply-io.ts",
+      "packages/runtime/src/services/ports/workflow-next-projection-io.ts",
       "packages/runtime/src/transport/subagent-message-handler.ts",
       "packages/runtime/src/services/session/subagent-extractor.ts",
       "packages/runtime/src/services/session/subagent-status.ts",

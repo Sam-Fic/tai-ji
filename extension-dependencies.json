@@ -338,7 +338,7 @@
         {
           "package": "@zhushanwen/subagent-core",
           "type": "package",
-          "reason": "测试层等价性断言消费（src/__tests__/workflow-run-log.test.ts 经 @zhushanwen/subagent-core/workflow2 barrel import reduce/WorkflowRunEvent，与引擎共享同一 reduce() 折叠单点；生产代码零 import）。消除幻影测试依赖：曾经 vitest alias 深路径读 core src 物理文件绕过包解析，改 barrel 后走 exports 正常解析，需 dependencies 声明 + 本条登记"
+          "reason": "测试层等价性断言消费（src/__tests__/path-encoding.test.ts 经 @zhushanwen/subagent-core barrel import SubagentStore/SubagentService/ModelConfigService/SubagentView 等符号，并按包名 .ts 深路径 import manifest-store/model-resolver/path-encoding/subagent-execution，与 core 共享同一份存储与投影实现；生产代码零 import）。消除幻影测试依赖：曾经 vitest alias 深路径读 core src 物理文件绕过包解析，改 barrel 后走 exports 正常解析，需 dependencies 声明 + 本条登记"
         }
       ]
     },

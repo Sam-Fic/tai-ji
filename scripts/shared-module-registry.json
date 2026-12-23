@@ -118,6 +118,10 @@
       "purpose": "迁移功能（从其他 agent 迁移配置）共享类型。"
     },
     {
+      "file": "model-candidates.ts",
+      "purpose": "模型候选（provider × model 扁平条目）过滤与排序 —— runtime 与 renderer 的唯一实现（跨包契约：两处消费方同调一份，防 scopedModels 序重排口径漂移）。"
+    },
+    {
       "file": "network-proxy.ts",
       "purpose": "LLM 网络代理配置域（类型 + 校验 + 匹配语义纯函数）。"
     },
@@ -319,7 +323,7 @@
     },
     {
       "file": "workflow-next.ts",
-      "purpose": "workflow 域重做（next）共享契约 SSOT：run 派生视图、事件 / 命令 DTO、错误码与原因词表。"
+      "purpose": "workflow 域重做（next）契约转发桶：形状 / 词表 SSOT 在已发布包 @zhushanwen/extension-protocol/workflow-contract（run 派生视图、事件 / 命令 DTO、错误码与原因词表），本文件保留 @taiji/shared 子出口形态。"
     },
     {
       "file": "workspace.ts",

@@ -31,8 +31,8 @@ import type {
 } from "./types.ts";
 
 /** 8 类领域事件词表（判别联合的 type 值域单源）。 */
-export { WORKFLOW_EVENT_TYPES } from "@taiji/shared/workflow-next";
-export type { WorkflowEventType } from "@taiji/shared/workflow-next";
+export { WORKFLOW_EVENT_TYPES } from "@zhushanwen/extension-protocol/workflow-contract";
+export type { WorkflowEventType } from "@zhushanwen/extension-protocol/workflow-contract";
 
 /** 事件信封公共头（无 v；seq 从 1 严格 +1）。 */
 export interface WorkflowEventEnvelope { // oe-exempt:20261221:framework:B1 跨层契约类型（单实现常态）
