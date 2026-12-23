@@ -150,15 +150,17 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
 
   // ── 分区读 ────────────────────────────────────────────────────────────────
 
-  /** 读分区（不建已删分区；不存在返回 null——调用方按无数据处理）。 */
+  /**
+   * 读分区（只读零副作用：不存在返回 null——调用方按无数据处理）。
+   *
+   * 必须走 peekFor（只读原语）：updateFor 是写语义，对未拉取过的 sid 会惰性 init 并写入
+   * Map——读路径（runsOf / runViewOf / isLoadingOf / loadErrorOf / isLoadedOf）拿它取分区
+   * 会为每个被读过的 sid 永久物化一个空分区，且返回值恒为分区对象而非 null。
+   */
   function partitionOf(sessionId: string): WorkflowNextSessionPartition | null {
     void partitionEpoch.value
     if (!sessionId) return null
-    let p: WorkflowNextSessionPartition | null = null
-    scoped.updateFor(sessionId, (partition) => {
-      p = partition
-    })
-    return p
+    return scoped.peekFor(sessionId)
   }
 
   /** 指定 session 的 run 视图列表（响应式视图；组件 computed 订阅）。 */
@@ -193,8 +195,10 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
 
   /** 拉取执行体（refreshDedup 收敛壳内调用；失败写 loadError 分区、保留旧数据）。 */
   async function performRefresh(sessionId: string): Promise<void> {
-    const starting = partitionOf(sessionId)
-    if (starting) starting.loading = true
+    // 写路径（显式 sid）：首拉建分区并置 loading（读路径只读，不物化分区）
+    scoped.updateFor(sessionId, (p) => {
+      p.loading = true
+    })
     try {
       const reply = await sessionApi.workflowNextList(sessionId)
       if (scoped.isDeleted(sessionId)) return
@@ -208,10 +212,11 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
     } catch (e) {
       console.error('[workflow-next-store] workflowNextList failed:', e)
       // 失败不覆盖分区数据（保留旧值），设 loadError 显式留痕（ADR-0122 ⑧ 失败显式上报）
-      const p = scoped.isDeleted(sessionId) ? null : partitionOf(sessionId)
-      if (!p) return
-      p.loadError = errorText(e)
-      p.loading = false
+      if (scoped.isDeleted(sessionId)) return
+      scoped.updateFor(sessionId, (p) => {
+        p.loadError = errorText(e)
+        p.loading = false
+      })
     }
   }
 
