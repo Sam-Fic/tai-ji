@@ -12,4 +12,4 @@
 // fire-and-forget（纯展示/写入，子进程不等响应；单应答 {ack:true}）：
 //   notify / setStatus / setWidget / setTitle / set_editor_text / 未知 method → false
 
-export { DIALOG_METHODS, isDialogMethod } from "@zhushanwen/subagent-engine-sdk";
+export { isDialogMethod } from "@zhushanwen/subagent-engine-sdk";
