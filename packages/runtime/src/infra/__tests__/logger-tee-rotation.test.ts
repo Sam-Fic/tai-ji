@@ -19,10 +19,10 @@
  * 实现的 pi 流无打开时预滚（仅主日志 openMainStream 有），语义随 .1 实现被取代失去宿主。
  *
  * 真实 fs + mkdtempSync 自建自删目录（fs-guard 白名单合规，禁止触碰真实数据目录）；
- * 写流 flush 是异步的，断言前轮询等待（对齐 test/logger.test.ts 既有形态）。
+ * 写流 flush 是异步的，断言前以 fs.watch 事件驱动等待（超时仅作失败兜底）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -54,16 +54,45 @@ async function settleWrite(): Promise<void> {
   await tick()
 }
 
-/** 轮询直到 predicate 为真（写流 flush / 异步轮转续体落盘时机不定，固定 sleep 不可靠）。 */
-async function waitFor(desc: string, predicate: () => boolean, deadlineMs = 5000): Promise<void> {
-  const deadline = Date.now() + deadlineMs
-  for (;;) {
-    try {
-      if (predicate()) return
-    } catch { /* 目录/文件尚未就绪，继续轮询 */ }
-    if (Date.now() >= deadline) throw new Error(`waitFor timeout (${deadlineMs}ms): ${desc}`)
-    await new Promise((r) => setTimeout(r, 25))
+/**
+ * 事件驱动等待 fs 状态成立：立即检查；未满足则监听目标目录的 fs 事件（rename/change
+ * 即轮转产物落盘）复检，满足即 resolve。超时仅作失败兜底 deadline。
+ */
+async function waitForFileChange(
+  desc: string,
+  predicate: () => boolean,
+  watchDirs: string[],
+  deadlineMs = 5000,
+): Promise<void> {
+  const safe = (): boolean => {
+    try { return predicate() } catch { return false }
   }
+  if (safe()) return
+  await new Promise<void>((resolve, reject) => {
+    const watchers: FSWatcher[] = []
+    let timer: ReturnType<typeof setTimeout>
+    const cleanup = (): void => {
+      clearTimeout(timer)
+      for (const watcher of watchers) watcher.close()
+    }
+    const check = (): void => {
+      if (!safe()) return
+      cleanup()
+      resolve()
+    }
+    timer = setTimeout(() => {
+      cleanup()
+      reject(new Error(`waitForFileChange timeout (${deadlineMs}ms): ${desc}`))
+    }, deadlineMs)
+    for (const dir of watchDirs) {
+      try {
+        watchers.push(watch(dir, { persistent: false }, () => check()))
+      } catch {
+        // 目录不存在：由超时兜底
+      }
+    }
+    check()
+  })
 }
 
 /**
@@ -226,7 +255,11 @@ describe('pi tee size 轮转（D7，.1.gz 口径）', () => {
       await settleWrite()
     }
     // 等 .1.gz 旋段出现且轮转续体收敛（新流已重开、窗口行已回放）
-    await waitFor(`.jsonl.1.gz segment for ${sid}`, () => filesWithMarker('pi-', sid).some((f) => f.endsWith('.jsonl.1.gz')))
+    await waitForFileChange(
+      `.jsonl.1.gz segment for ${sid}`,
+      () => filesWithMarker('pi-', sid).some((f) => f.endsWith('.jsonl.1.gz')),
+      [logsDirPath, join(dataDir, 'ext-sessions', sid, 'logs')],
+    )
     await settleWrite()
     // 轮转之后的尾部行必须写进轮转后的新流（注册表 stream 引用已更新）
     sessionLog.write('{"tail":"after-rotation-final-line"}')

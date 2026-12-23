@@ -270,7 +270,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
       // Wait for server to process the message
       await vi.waitFor(() => {
         expect(sessionService.getRpcClient).toHaveBeenCalledWith('sess-1')
-      })
+      }, { interval: 1 })
 
       expect(sessionService.getRpcClient).toHaveBeenCalledWith('sess-1')
       // W2 收尾后转发走 sendExtensionUiResponse(id, result, method)
@@ -295,7 +295,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
       // Wait for server to process the message
       await vi.waitFor(() => {
         expect(mockSendExtensionUiResponse).toHaveBeenCalledWith('req-2', 'selected-value', 'select')
-      })
+      }, { interval: 1 })
 
       // select + string → pi 鸭子类型字段 {id, value:'selected-value'}
       expect(mockSendExtensionUiResponse).toHaveBeenCalledWith('req-2', 'selected-value', 'select')
@@ -318,7 +318,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
       // Wait for server to process the message
       await vi.waitFor(() => {
         expect(mockSendExtensionUiResponse).toHaveBeenCalledWith('req-3', null, 'select')
-      })
+      }, { interval: 1 })
 
       // null → pi 鸭子类型字段 {id, cancelled:true}（sendExtensionUiResponse 收到 null 走取消分支）
       expect(mockSendExtensionUiResponse).toHaveBeenCalledWith('req-3', null, 'select')
@@ -382,7 +382,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
       await vi.waitFor(() => {
         const hasExt = collected.some(m => m.type === 'config.extensions')
         expect(hasExt).toBe(true)
-      }, { timeout: 2000, interval: 50 })
+      }, { timeout: 2000, interval: 1 })
 
       const extMsg = collected.find(m => m.type === 'config.extensions')!
       expect(extMsg.payload).toHaveProperty('extensions')

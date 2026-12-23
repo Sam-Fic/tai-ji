@@ -212,7 +212,7 @@ describe('B5 clearRemovedSessionData：lifecycle.delete 真删除路径直调分
     clearRemovedSessionData('sid-h')
 
     // 分发内部 void…catch：trash 是微任务，flush 后断言
-    await vi.waitFor(() => expect(trashState.calls).toContain(dataFile('sid-h')))
+    await vi.waitFor(() => expect(trashState.calls).toContain(dataFile('sid-h')), { interval: 1 })
     expect(isSessionDataCleared('sid-h')).toBe(true)
 
     // dispose 摘除后再分发：零调用零异常
@@ -239,6 +239,6 @@ describe('B5 clearRemovedSessionData：lifecycle.delete 真删除路径直调分
     // 分发侧 void…catch(warn) 消费 rejection；tombstone 仍登记（同步先于 trash）
     expect(isSessionDataCleared('sid-i')).toBe(true)
     await vi.waitFor(() =>
-      expect(warnSpy.mock.calls.some((c: unknown[]) => String(c[0]).includes('best-effort failed'))).toBe(true))
+      expect(warnSpy.mock.calls.some((c: unknown[]) => String(c[0]).includes('best-effort failed'))).toBe(true), { interval: 1 })
   })
 })

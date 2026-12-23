@@ -407,7 +407,7 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
           id: 'ra-off',
           payload: { ok: true, bound: 'loopback' },
         })
-      })
+      }, { interval: 1 })
 
       // LAN 新连接被拒（127.0.0.1 绑定后 LAN 地址不可达，ECONNREFUSED 即确定性拒绝信号）
       await expect(
@@ -566,7 +566,7 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
       const waitAck = async (id: string): Promise<AckPayload> => {
         await vi.waitFor(() => {
           expect(acks.some((a) => a.id === id)).toBe(true)
-        })
+        }, { interval: 1 })
         return acks.find((a) => a.id === id)!.payload
       }
 
@@ -603,7 +603,7 @@ describe('ConnectionManager 远程互连面（desktop-remote-connect M1）', () 
       const waitAck = async (id: string): Promise<AckPayload> => {
         await vi.waitFor(() => {
           expect(acks.some((a) => a.id === id)).toBe(true)
-        })
+        }, { interval: 1 })
         return acks.find((a) => a.id === id)!.payload
       }
 

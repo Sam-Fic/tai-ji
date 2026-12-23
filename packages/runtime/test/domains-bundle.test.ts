@@ -673,11 +673,11 @@ describe('plugin-sandbox-escape', () => {
       expect(dynamicResult?.ok).toBe(true)
 
       const stdout = () => stdoutChunks.join('')
-      await vi.waitFor(() => expect(stdout()).toContain('[escape] sibling loaded'), { timeout: 5000, interval: 100 })
+      await vi.waitFor(() => expect(stdout()).toContain('[escape] sibling loaded'), { timeout: 5000, interval: 1 })
       // node:fs 动态 import 同样被拒（错误文案含被拒 specifier），无泄漏标记
       await vi.waitFor(() => expect(stdout()).toContain("node:fs rejected: Sandbox: import('node:fs') is blocked"), {
         timeout: 5000,
-        interval: 100,
+        interval: 1,
       })
       expect(stdout()).not.toContain('NODE:FS LEAKED')
       child.kill()

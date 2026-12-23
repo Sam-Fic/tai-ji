@@ -974,7 +974,7 @@ describe('命令执行发送段闭环（executeCommand → plugin.commands.invok
       const invokes = notificationsOf(port).filter(n => n.method === COMMAND_RPC_METHODS.invoke)
       expect(invokes).toHaveLength(1)
       expect(invokes[0]!.params).toEqual({ handlerId: 'h1', args: { x: 1 } })
-    })
+    }, { interval: 1 })
 
     await workerReplies('h1', { result: 'result-ok' })
     await expect(pending).resolves.toBe('result-ok')
@@ -984,7 +984,7 @@ describe('命令执行发送段闭环（executeCommand → plugin.commands.invok
     const pending = service.executeCommand('p1', 'cmd1', {})
     await vi.waitFor(() => {
       expect(notificationsOf(port).some(n => n.method === COMMAND_RPC_METHODS.invoke)).toBe(true)
-    })
+    }, { interval: 1 })
 
     await workerReplies('h1', { error: 'handler blew up' })
     await expect(pending).rejects.toThrow('handler blew up')

@@ -334,9 +334,9 @@ describe('syncTraceEntries 编排（触发 → get_entries(since) → traceEntry
       if (since === recorded.data.leafId) return { data: { entries: [deltaEntry], leafId: 'delta-1' } }
       return { data: { entries: [], leafId: 'delta-1' } }
     })
-    traceSync.syncTraceEntries(sid, 'message_end')
+    await traceSync.syncTraceEntries(sid, 'message_end')
 
-    await vi.waitFor(() => expect(publishSpy).toHaveBeenCalledTimes(1))
+    expect(publishSpy).toHaveBeenCalledTimes(1)
     const [pubSid, msg] = publishSpy.mock.calls[0] as [string, ServerMessage]
     expect(pubSid).toBe(sid)
     expect(msg.type).toBe('session.traceEntryAppended')
@@ -349,15 +349,14 @@ describe('syncTraceEntries 编排（触发 → get_entries(since) → traceEntry
 
     // 基线滚动：下次触发用新 leafId；空 delta 不广播（追赶式拉取的正常稳态）
     client.getEntries.mockResolvedValue({ data: { entries: [], leafId: 'delta-1' } })
-    traceSync.syncTraceEntries(sid, 'agent_settled')
-    await vi.waitFor(() => expect(client.getEntries).toHaveBeenLastCalledWith('delta-1'))
-    await new Promise((r) => setTimeout(r, 20))
+    await traceSync.syncTraceEntries(sid, 'agent_settled')
+    expect(client.getEntries).toHaveBeenLastCalledWith('delta-1')
     expect(publishSpy).toHaveBeenCalledTimes(1)
   })
 
-  it('无基线（trace 视图未打开过）→ 增量路径 no-op，不发 RPC 不广播', () => {
+  it('无基线（trace 视图未打开过）→ 增量路径 no-op，不发 RPC 不广播', async () => {
     const { traceSync, publishSpy, client } = makeEnv({ metas: [metaFor('get-entries-1-mixed-kinds')], active: true })
-    traceSync.syncTraceEntries(fixtureSessionId('get-entries-1-mixed-kinds'), 'message_end')
+    await traceSync.syncTraceEntries(fixtureSessionId('get-entries-1-mixed-kinds'), 'message_end')
     expect(client.getEntries).not.toHaveBeenCalled()
     expect(publishSpy).not.toHaveBeenCalled()
   })
@@ -375,10 +374,9 @@ describe('syncTraceEntries 编排（触发 → get_entries(since) → traceEntry
     // 空 session 的 sync：'' 哨兵基线 → 无参全量拉（'' 不下传 pi 当 since），delta 空 =
     // 正常稳态——不抛错、不广播
     client.getEntries.mockClear()
-    traceSync.syncTraceEntries(sid, 'message_end')
-    await vi.waitFor(() => expect(client.getEntries).toHaveBeenCalledTimes(1))
+    await traceSync.syncTraceEntries(sid, 'message_end')
+    expect(client.getEntries).toHaveBeenCalledTimes(1)
     expect(client.getEntries).toHaveBeenLastCalledWith()
-    await new Promise((r) => setTimeout(r, 20))
     expect(publishSpy).not.toHaveBeenCalled()
 
     // session 写入首条 entry 后：sync 无参全量拉 → delta 即全部 entry → 广播 + 基线推进
@@ -387,8 +385,8 @@ describe('syncTraceEntries 编排（触发 → get_entries(since) → traceEntry
       if (since === undefined) return { data: { entries: [firstEntry], leafId: 'first-1' } }
       return { data: { entries: [], leafId: 'first-1' } }
     })
-    traceSync.syncTraceEntries(sid, 'message_end')
-    await vi.waitFor(() => expect(publishSpy).toHaveBeenCalledTimes(1))
+    await traceSync.syncTraceEntries(sid, 'message_end')
+    expect(publishSpy).toHaveBeenCalledTimes(1)
     const [pubSid, msg] = publishSpy.mock.calls[0] as [string, ServerMessage]
     expect(pubSid).toBe(sid)
     expect(msg.type).toBe('session.traceEntryAppended')
@@ -398,9 +396,8 @@ describe('syncTraceEntries 编排（触发 → get_entries(since) → traceEntry
     expect((msg.payload as { leafId: string }).leafId).toBe('first-1')
 
     // 基线已推进为真实 leaf：下次触发走 since 增量（不再无参全量）
-    traceSync.syncTraceEntries(sid, 'agent_settled')
-    await vi.waitFor(() => expect(client.getEntries).toHaveBeenLastCalledWith('first-1'))
-    await new Promise((r) => setTimeout(r, 20))
+    await traceSync.syncTraceEntries(sid, 'agent_settled')
+    expect(client.getEntries).toHaveBeenLastCalledWith('first-1')
     expect(publishSpy).toHaveBeenCalledTimes(1) // 空 delta 不重复广播
   })
 
@@ -417,12 +414,11 @@ describe('syncTraceEntries 编排（触发 → get_entries(since) → traceEntry
       if (since === recorded.data.leafId) return { data: { entries: [deltaEntry], leafId: 'd-1' } }
       return { data: { entries: [], leafId: 'd-1' } }
     })
-    // message_end 与 agent_settled 几乎同时到达（pi 常态时序）
-    traceSync.syncTraceEntries(sid, 'message_end')
-    traceSync.syncTraceEntries(sid, 'agent_settled')
+    // message_end 与 agent_settled 几乎同时到达（pi 常态时序）：返回的链尾 promise 覆盖前段 + 本段
+    void traceSync.syncTraceEntries(sid, 'message_end')
+    await traceSync.syncTraceEntries(sid, 'agent_settled')
 
-    await vi.waitFor(() => expect(client.getEntries).toHaveBeenCalledTimes(3)) // 1 全量 + 2 增量
-    await new Promise((r) => setTimeout(r, 20))
+    expect(client.getEntries).toHaveBeenCalledTimes(3) // 1 全量 + 2 增量
     expect(publishSpy).toHaveBeenCalledTimes(1) // 第二次空 delta 不重复广播
   })
 
@@ -440,13 +436,11 @@ describe('syncTraceEntries 编排（触发 → get_entries(since) → traceEntry
       if (since === undefined) return { data: { entries: [], leafId: 'leaf-new' } }
       throw new Error(`Entry not found: ${since}`)
     })
-    traceSync.syncTraceEntries(sid, 'message_end')
-    await new Promise((r) => setTimeout(r, 20))
+    await traceSync.syncTraceEntries(sid, 'message_end')
     // 不广播错序数据；基线已清 → 后续 sync no-op（无 RPC）
     expect(publishSpy).not.toHaveBeenCalled()
     client.getEntries.mockClear()
-    traceSync.syncTraceEntries(sid, 'agent_settled')
-    await new Promise((r) => setTimeout(r, 20))
+    await traceSync.syncTraceEntries(sid, 'agent_settled')
     expect(client.getEntries).not.toHaveBeenCalled()
   })
 
@@ -465,8 +459,7 @@ describe('syncTraceEntries 编排（触发 → get_entries(since) → traceEntry
     })
     await sync.getTraceEntries('sid-dying')
     pmLive.getClient = vi.fn(() => undefined)
-    sync.syncTraceEntries('sid-dying', 'message_end')
-    await new Promise((r) => setTimeout(r, 20))
+    await sync.syncTraceEntries('sid-dying', 'message_end')
     expect(client2.getEntries).toHaveBeenCalledTimes(1) // 只有建基线的全量拉
     void client
   })
@@ -610,8 +603,7 @@ describe('onSessionDisposed（Facade removeSessionEntry 第 12 步直调）', ()
     traceSync.onSessionDisposed(sid)
     client.getEntries.mockClear()
 
-    traceSync.syncTraceEntries(sid, 'message_end')
-    await new Promise((r) => setTimeout(r, 20))
+    await traceSync.syncTraceEntries(sid, 'message_end')
     expect(client.getEntries).not.toHaveBeenCalled() // 基线已清 → no-op
   })
 
@@ -630,9 +622,9 @@ describe('onSessionDisposed（Facade removeSessionEntry 第 12 步直调）', ()
       return { data: { entries: [{ type: 'message', id: 'b-1' }], leafId: 'b-1' } }
     })
 
-    traceSync.syncTraceEntries(sidB, 'message_end')
-    await vi.waitFor(() => expect(client.getEntries).toHaveBeenCalledWith('leaf0'))
-    await vi.waitFor(() => expect(publishSpy).toHaveBeenCalledTimes(1))
+    await traceSync.syncTraceEntries(sidB, 'message_end')
+    expect(client.getEntries).toHaveBeenCalledWith('leaf0')
+    expect(publishSpy).toHaveBeenCalledTimes(1)
   })
 })
 

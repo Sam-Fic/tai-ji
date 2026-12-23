@@ -22,7 +22,8 @@
  *    单工厂互斥），且被测域（打包态二进制查找）与 holder 通道不同族。
  *
  * 形态：同进程 fake holder server（UDS 回环，helpers/fake-holder-server.ts）走真实
- * socket，事件断言、无 sleep 盲等（waitFor 仅作帧到达的跨 tick 轮询）。
+ * socket，事件断言、无 sleep 盲等（waitFor 挂在 socket data/close/error/end 事件上复检，
+ * 超时仅作失败兜底 deadline）。
  *
  * 运行：cd packages/runtime && npx vitest run src/infra/pi/__tests__/holder-channel.test.ts
  */
@@ -31,7 +32,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Socket } from 'node:net'
+import type { Server, Socket } from 'node:net'
 import {
   HolderSocket,
   holderFatal,
@@ -51,7 +52,73 @@ import {
 import { ProcessManager } from '../process-manager.js'
 import { RpcClient } from '../rpc-client.js'
 import { getSessionStoreDir } from '@taiji/shared/paths'
-import { holderInstance, startFakeHolder, waitFor, type FakeHolderServer } from './helpers/fake-holder-server.js'
+import { holderInstance, startFakeHolder, type FakeHolderServer } from './helpers/fake-holder-server.js'
+
+// ── 事件驱动等待的 socket 活动源（mock node:net 给每个真实 socket 挂事件监听）──
+// 同文件内 fake holder server ↔ HolderSocket/RpcClient 全走真实 UDS，双向收发的事件
+// （data/close/error/end）即确定性完成信号；每批同步事件完成后经 microtask 通知等待者。
+const socketActivity = vi.hoisted(() => ({ listeners: new Set<() => void>() }))
+
+vi.mock('node:net', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:net')>()
+  const notify = (): void => {
+    queueMicrotask(() => {
+      for (const listener of [...socketActivity.listeners]) listener()
+    })
+  }
+  const register = (socket: Socket): void => {
+    socket.on('data', notify)
+    socket.on('close', notify)
+    socket.on('error', notify)
+    socket.on('end', notify)
+  }
+  const createConnection = (...args: unknown[]): Socket => {
+    const socket = (actual.createConnection as (...a: unknown[]) => Socket)(...args)
+    register(socket)
+    return socket
+  }
+  const createServer = (...args: unknown[]): Server => {
+    const server = (actual.createServer as (...a: unknown[]) => Server)(...args)
+    server.on('connection', (socket: Socket) => register(socket))
+    return server
+  }
+  return { ...actual, createConnection, createServer }
+})
+
+/** 等下一批 socket 活动通知（任一方向 data / close / error / end 事件后 resolve）。 */
+function nextSocketActivity(): Promise<void> {
+  return new Promise((resolve) => {
+    const listener = (): void => {
+      socketActivity.listeners.delete(listener)
+      resolve()
+    }
+    socketActivity.listeners.add(listener)
+  })
+}
+
+/**
+ * 事件驱动条件等待：条件成立立即返回；未成立则挂到 socket 活动通知上（任一方向收到
+ * data / close / error / end 事件后复检），满足即 resolve。超时仅作失败兜底 deadline。
+ */
+async function waitFor(cond: () => boolean, what = 'condition', timeoutMs = 5_000): Promise<void> {
+  if (cond()) return
+  await new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout>
+    const check = (): void => {
+      let ok = false
+      try { ok = cond() } catch { ok = false }
+      if (!ok) return
+      clearTimeout(timer)
+      socketActivity.listeners.delete(check)
+      resolve()
+    }
+    timer = setTimeout(() => {
+      socketActivity.listeners.delete(check)
+      reject(new Error(`timeout waiting for ${what}`))
+    }, timeoutMs)
+    socketActivity.listeners.add(check)
+  })
+}
 
 // ── process-manager-holder 原有文件级替身（全文件生效，见头注互斥核查）────────
 // pi 路径探测桩：返回固定不存在路径（dev 转译分支的 ENOENT 失败链入口；holder 用例不 spawn）
@@ -190,9 +257,9 @@ describe('HolderSocket connect/send/next（握手与帧收发）', () => {
     await waitFor(() => sockServer!.allFrames().some((f) => f.type === 'hello'))
     const helloOk = JSON.stringify({ type: 'hello-ok', holderPid: 7, state: 'normal', instances: [] }) + '\n'
     sockServer!.pushRaw(0, helloOk.slice(0, 9))
-    // 两段写入必须作为两个 chunk 到达：同步连写会被内核合并成一个 chunk（同 sendBuffers
-    // gapMs 先例），此处用一拍间隔保证真切片——测的是分帧重组不是时序，非盲等。
-    await new Promise((r) => setTimeout(r, 25))
+    // 两段写入必须作为两个 chunk 到达：同步连写会被内核合并成一个 chunk，此处让出
+    // 一拍事件循环（setImmediate）后再写后半段——测的是分帧重组不是时序。
+    await new Promise<void>((r) => setImmediate(r))
     sockServer!.pushRaw(0, helloOk.slice(9) + JSON.stringify({ type: 'resumed', instanceId: 1 }) + '\n')
     const hello = await connecting
     expect(hello.holderPid).toBe(7)
@@ -462,8 +529,10 @@ describe('HolderChildProcess 帧编排（真实 socket 通道）', () => {
     const child = await spawnViaHolder(spawnRequest(), 'rt-filter')
     const stdoutChunks: string[] = []
     child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk.toString()))
+    const received = nextSocketActivity()
     s.push(0, { type: 'frames', instanceId: 999, from: 0, to: 3, lines: ['alien', ''] })
-    await new Promise((r) => setTimeout(r, 25)) // 一拍事件循环：给误投递留暴露窗口
+    await received // 帧已到客户端（事件驱动，无定时窗）
+    await new Promise<void>((r) => setImmediate(r)) // 一拍事件循环：给误投递留暴露窗口
     expect(stdoutChunks).toEqual([])
     expect(s.allFrames().filter((f) => f.type === 'ack')).toEqual([])
     expect(s.allFrames().filter((f) => f.type === 'checkpoint')).toEqual([])
@@ -519,6 +588,8 @@ describe('HolderChildProcess 帧编排（真实 socket 通道）', () => {
     })
     s.push(0, { type: 'frames', instanceId: 1, from: 0, to: 2, lines: ['line', ''] })
     await waitFor(() => errorSpy.mock.calls.some((c) => String(c[0]).includes('stdout write failed')))
+    // ack 仍按帧编排回发（错误不炸通道）：等 server 收到 ack 事件再断言
+    await waitFor(() => s.allFrames().some((f) => f.type === 'ack'))
     // reportStreamFailure 单参数：前缀 + 原始错误同串留痕
     expect(String(errorSpy.mock.calls.find((c) => String(c[0]).includes('stdout write failed'))?.[0])).toContain('stdout consumer gone')
     expect(s.allFrames().filter((f) => f.type === 'ack')).toHaveLength(1)
@@ -539,7 +610,7 @@ describe('HolderChildProcess 帧编排（真实 socket 通道）', () => {
     expect(errors[0]!.message).toContain('holder socket closed')
     expect(fatalHandled[0]!.message).toContain('holder socket closed')
     // 二次 fatal（socket 已死，close 事件唯一的入口已消费）不再重复通知
-    await new Promise((r) => setTimeout(r, 25))
+    await new Promise<void>((r) => setImmediate(r))
     expect(errors).toHaveLength(1)
     expect(fatalHandled).toHaveLength(1)
   })
@@ -574,7 +645,8 @@ describe('checkpoint 边界契约（dmg-r1-12 回归：checkpoint 必须是完�
   it('批内无完整行 → checkpoint 延迟不回（待完整帧再落），ack 照常推进', async () => {
     const { s, child, stdoutChunks } = await startedChild()
     s.push(0, { type: 'frames', instanceId: 1, from: 0, to: 4, lines: ['abcd'] })
-    await new Promise((r) => setTimeout(r, 25)) // 一拍事件循环：给误发 checkpoint 留暴露窗口
+    await waitFor(() => s.allFrames().some((f) => f.type === 'ack'))
+    await new Promise<void>((r) => setImmediate(r)) // 一拍事件循环：给误发 checkpoint 留暴露窗口
     expect(s.allFrames().find((f) => f.type === 'ack')).toEqual({ type: 'ack', instanceId: 1, offset: 4 })
     expect(s.allFrames().filter((f) => f.type === 'checkpoint')).toEqual([])
     expect(stdoutChunks).toEqual([])

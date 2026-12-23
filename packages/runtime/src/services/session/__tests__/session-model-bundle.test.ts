@@ -388,7 +388,7 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
 
     // 第二笔必须等第一笔落定才开始 setModel（否则刷新会交错）。
     // 注意 activate() 是异步链，setModel 不会在微任务首拍即被调——用条件轮询等它落地。
-    await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(1), { interval: 1 })
 
     releaseFirst?.()
     await expect(first).resolves.toBe('p2/effective-m')
@@ -416,7 +416,7 @@ describe('switchModel — 快照自愈（刷新 + 重试一次）', () => {
     const second = fixture.control.switchModel('s1', 'p1' as ProviderId, 'b')
     const third = fixture.control.switchModel('s1', 'p1' as ProviderId, 'c')
 
-    await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(1))
+    await vi.waitFor(() => expect(setModel).toHaveBeenCalledTimes(1), { interval: 1 })
     releaseFirst?.()
     await expect(first).resolves.toBeDefined()
     await expect(second).resolves.toBeDefined()

@@ -237,7 +237,7 @@ describe('prune wave2 · 端口核对接线（dmg-r4-1 services 下沉）', () =
     const cut = service.snapshot(SID, { checkIdentity: true })
     const before = service.pathVersion(SID)!.n
     service.verifyLeafAfterReply(SID, cut)
-    await vi.waitFor(() => { expect(published.length).toBe(1) })
+    await vi.waitFor(() => { expect(published.length).toBe(1) }, { interval: 1 })
     expect(published[0]!.type).toBe('session.snapshot')
     expect(service.pathVersion(SID)!.n).toBe(before + 1)
   })

@@ -172,7 +172,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
   })
 
   it('首帧非 hello → hello_reject expected_hello + 断连；hello 前沉默超过窗 → 连接被断', async () => {
-    const { server } = await setupServer({ helloTimeoutMs: 300 })
+    const { server } = await setupServer({ helloTimeoutMs: 30 })
 
     const nonHello = new TestAgent(server.listeningSocketPath)
     await nonHello.opened
@@ -183,7 +183,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
 
     const silent = new TestAgent(server.listeningSocketPath)
     await silent.opened
-    await silent.closed // hello 窗 300ms 内无 hello → 服务端断连
+    await silent.closed // hello 窗 30ms 内无 hello → 服务端断连
   })
 
   it('engine_open → spawn 引擎 → engine_opened{pid}；pid 文件形状（runtimePid/instanceId/hostKind）', async () => {
@@ -262,7 +262,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
   it('engine_close 超时（--hang 不退）→ 有界等待后组杀（reason killed_by_control）', async () => {
     const { killed, killGroup } = killGroupRecorder()
     const { agent } = await connectAgent({
-      closeGraceMs: 300,
+      closeGraceMs: 30,
       killGroup,
     })
     const { channelId, pid } = expectOpened(await agent.open(launchSpec({ args: ['--hang'] }), 1))
@@ -288,7 +288,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
 
   it('open 超时：launch 解析挂起 → engine_open_failed engine_open_timeout（占位被超时覆盖）', async () => {
     const { agent } = await connectAgent({
-      openTimeoutMs: 200,
+      openTimeoutMs: 20,
       resolveLaunch: () => new Promise(() => {}), // 永不 resolve：模拟执行器解析挂起
     })
     const result = await agent.open(launchSpec(), 'slow')
@@ -627,8 +627,18 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     // up 出口（out 队列）」的确定性信号（服务端 data 回调内同步完成解析与 writeFrame）
     const engineStdout = server.getChannelForTest(channelId)?.child?.stdout
     expect(engineStdout, 'engine stdout stream must exist').toBeDefined()
-    let stdoutBytesSeen = 0
-    engineStdout!.on('data', (chunk: Buffer) => { stdoutBytesSeen += chunk.length })
+    // 全部 emit 帧进入 up 出口的事件信号（data 流累加达 8MB 即 resolve；无轮询）
+    const emittedBytesThreshold = 8 * 1024 * 1024
+    const allEmitFramesQueued = new Promise<void>((resolve) => {
+      let stdoutBytesSeen = 0
+      const onData = (chunk: Buffer): void => {
+        stdoutBytesSeen += chunk.length
+        if (stdoutBytesSeen < emittedBytesThreshold) return
+        engineStdout!.off('data', onData)
+        resolve()
+      }
+      engineStdout!.on('data', onData)
+    })
 
     // 客户端停止读取 → 服务端 socket 背压；引擎此时发 8MB 帧，全部进入 up 队列
     agent.pause()
@@ -636,7 +646,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     // 全部 emit 帧进入 up 出口后才发 die-now：引擎侧发出即入 server 的 data 回调
     // （同步完成解析与 writeFrame）——engine_closed 的入队时点无论落在 exit 回调哪
     // 一侧都必然排在全部数据帧之后（替代固定 300ms×2 盲等）
-    await waitFor(() => stdoutBytesSeen >= 8 * 1024 * 1024, 'all emit frames consumed into up queue')
+    await allEmitFramesQueued
     agent.sendFrame(channelId, 'die-now') // 引擎退出 → engine_closed 必须在已排队帧之后
     agent.resume()
 
@@ -668,15 +678,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
       launchSpec({ args: ['--emit-lines-on', 'emit-now', '3', String(300 * 1024)] }),
       1,
     ))
+    // overflow 裁决的确定性信号 = 连接级溢出日志（overflowConnection 裁决时必打）——
+    // 先装 spy 再触发（事件驱动：warn 调用即 resolve，无轮询无窗口漏事件）
+    const overflowWarned = new Promise<void>((resolve) => {
+      vi.spyOn(logger, 'warn').mockImplementation((message: string) => {
+        if (message.includes('connection queue overflow')) resolve()
+      })
+    })
     agent.pause()
     agent.sendFrame(channelId, 'emit-now')
-    // overflow 裁决的确定性信号 = 连接级溢出日志（overflowConnection 裁决时必打）——
-    // 裁决已发生再断言「flush 窗口连接仍登记」（替代固定 300ms 盲等；盲等在 CPU 忙时
-    // 会让该断言在裁决前执行、恒真假通过）
-    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-    await vi.waitFor(() => {
-      expect(warnSpy.mock.calls.some((c) => String(c[0]).includes('connection queue overflow'))).toBe(true)
-    }, { interval: 1 })
+    await overflowWarned
     // m-rt-2 关键断言：overflow 后不得立即 destroy——error 帧需先 flush（有界等待），
     // 客户端暂停读取期间连接必须仍登记（回退成「写完即 destroy」时这里已为 0）。
     expect(server.getConnectionCountForTest()).toBe(1)
@@ -745,7 +756,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
   it('m-rt-8：open 超时后迟到 resolveLaunch 失败 → 只回一帧 engine_open_failed', async () => {
     let rejectLaunch!: (reason?: unknown) => void
     const { agent } = await connectAgent({
-      openTimeoutMs: 100,
+      openTimeoutMs: 20,
       resolveLaunch: () => new Promise((_resolve, reject) => { rejectLaunch = reject }),
     })
     const result = await agent.open(launchSpec(), 'late-open')

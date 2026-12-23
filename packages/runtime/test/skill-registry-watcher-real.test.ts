@@ -106,7 +106,7 @@ async function confirmWatcherAlive(watcher: FSWatcher, probeFile: string): Promi
       try {
         await vi.waitFor(() => {
           expect(seen).toBeGreaterThan(before)
-        }, { timeout: HANDSHAKE_EVENT_WAIT_MS, interval: 50 })
+        }, { timeout: HANDSHAKE_EVENT_WAIT_MS, interval: 1 })
         return
       } catch {
         // 静默窗未穿越：本次 touch 的事件被吞，再来一次
@@ -175,7 +175,7 @@ describe.skipIf(
       // 等 watcher 触发（原生事件驱动，亚秒级）；上界 WATCH_DETECT_DEADLINE_MS（CI 抖动缓冲）
       await vi.waitFor(() => {
         expect(events.length).toBeGreaterThan(0)
-      }, { timeout: WATCH_DETECT_DEADLINE_MS, interval: 200 })
+      }, { timeout: WATCH_DETECT_DEADLINE_MS, interval: 1 })
 
       // 核心断言：watcher 触发了 rescan → onChange 收到 global scope 通知
       expect(events[0]).toMatchObject({ scope: 'global', affectedSessionIds: ['sid-w5a'] })
@@ -228,7 +228,7 @@ describe.skipIf(
 
         await vi.waitFor(() => {
           expect(events.length).toBeGreaterThan(0)
-        }, { timeout: WATCH_DETECT_DEADLINE_MS, interval: 200 })
+        }, { timeout: WATCH_DETECT_DEADLINE_MS, interval: 1 })
 
         expect(events[0]).toMatchObject({ scope: 'project', cwd })
         const skills = await reg.getProjectSkills(cwd)

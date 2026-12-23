@@ -110,49 +110,65 @@ type EngineFrame = Record<string, unknown> & { id?: number | string; method?: st
 class ControlHost {
   readonly childPids: number[] = []
   private cursor = 0
-  private responder: NodeJS.Timeout | null = null
+  private unsubscribe: (() => void) | null = null
 
   constructor(private readonly agent: TestAgent) {}
 
   startReverseResponder(): void {
-    this.responder = setInterval(() => {
-      for (; this.cursor < this.agent.frames.length; this.cursor++) {
-        const frame = this.agent.frames[this.cursor]
-        if (frame.kind !== SUBAGENT_CONTROL_FRAME_KINDS.engineFrame) continue
-        const parsed = parseLine(frame.line)
-        if (parsed === null) continue
-        if (typeof parsed.method === 'string' && parsed.method.startsWith('host/')) {
-          if (parsed.method === 'host/childSpawned') {
-            const pid = (parsed.params as { pid?: unknown } | undefined)?.pid
-            if (typeof pid === 'number') this.childPids.push(pid)
-          }
-          // 反向请求必须应答（未应答的 in-flight 请求会走引擎 30s 自灭计时）
-          this.sendRaw({ id: parsed.id, result: { ok: true } })
+    // 新帧到达即触发（事件驱动替代 20ms 轮询）；已有帧先同步处理一次
+    this.unsubscribe = this.agent.onActivity(() => this.pumpReverseRequests())
+    this.pumpReverseRequests()
+  }
+
+  private pumpReverseRequests(): void {
+    for (; this.cursor < this.agent.frames.length; this.cursor++) {
+      const frame = this.agent.frames[this.cursor]
+      if (frame.kind !== SUBAGENT_CONTROL_FRAME_KINDS.engineFrame) continue
+      const parsed = parseLine(frame.line)
+      if (parsed === null) continue
+      if (typeof parsed.method === 'string' && parsed.method.startsWith('host/')) {
+        if (parsed.method === 'host/childSpawned') {
+          const pid = (parsed.params as { pid?: unknown } | undefined)?.pid
+          if (typeof pid === 'number') this.childPids.push(pid)
         }
+        // 反向请求必须应答（未应答的 in-flight 请求会走引擎 30s 自灭计时）
+        this.sendRaw({ id: parsed.id, result: { ok: true } })
       }
-    }, 20)
+    }
   }
 
   stop(): void {
-    if (this.responder !== null) clearInterval(this.responder)
-    this.responder = null
+    this.unsubscribe?.()
+    this.unsubscribe = null
   }
 
   /** 发一条引擎协议请求帧并等其应答（id 关联；应答帧同样是 engine_frame.line）。 */
   async request(frameId: number, method: string, params: unknown, timeoutMs = 30_000): Promise<EngineFrame> {
     this.sendRaw({ id: frameId, method, params })
-    const start = Date.now()
-    for (;;) {
-      for (const frame of this.agent.frames) {
-        if (frame.kind !== SUBAGENT_CONTROL_FRAME_KINDS.engineFrame) continue
-        const parsed = parseLine(frame.line)
-        if (parsed !== null && parsed.id === frameId) return parsed
-      }
-      if (Date.now() - start > timeoutMs) {
-        throw new Error(`timeout waiting for engine response id=${String(frameId)} method=${method}`)
-      }
-      await new Promise((r) => setTimeout(r, 25))
+    const frame = await this.agent.waitForFrame(
+      (f) => {
+        if (f.kind !== SUBAGENT_CONTROL_FRAME_KINDS.engineFrame) return false
+        const parsed = parseLine(f.line)
+        return parsed !== null && parsed.id === frameId
+      },
+      `engine response id=${String(frameId)} method=${method}`,
+      timeoutMs,
+    )
+    return parseLine(frame.line) as EngineFrame
+  }
+
+  /** 等反向通道上报子进程 pid（responder 随新帧事件处理，事件驱动无轮询）。 */
+  async waitForChildPid(timeoutMs = 30_000): Promise<number> {
+    if (this.childPids.length === 0) {
+      await this.agent.waitForFrame(
+        (f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineFrame && String(f.line).includes('host/childSpawned'),
+        'host/childSpawned reverse request',
+        timeoutMs,
+      )
     }
+    const pid = this.childPids[0]
+    if (pid === undefined) throw new Error('host/childSpawned reverse request carried no pid')
+    return pid
   }
 
   sendRaw(payload: unknown): void {
@@ -242,8 +258,7 @@ describe.skipIf(gatedSkip)(
       // 假 pi 子进程 pid 经反向通道到达（真实 spawnEngineChild + 反向请求链）。
       // 不在此断言存活：run 收敛后引擎会立刻收割子进程，反向帧到达与收割的时序
       // 在并行负载下不可控；「确实执行过」由 run 终态内容证明，回收由收尾断言兜底。
-      await waitFor(() => host.childPids.length > 0, 'host/childSpawned reverse request')
-      const childPid = host.childPids[0]
+      const childPid = await host.waitForChildPid()
       expect(childPid).toBeGreaterThan(0)
 
       const run = await runPromise

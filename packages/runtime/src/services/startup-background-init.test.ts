@@ -394,7 +394,7 @@ describe('① 迁移后 zcode provider 镜像触发（S-9，dev-0.11.7-review-re
       await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(
         '[runtime] zcode provider mirror sync after migration failed:',
         expect.any(Error),
-      ))
+      ), { interval: 1 })
       expect(extensionService.migrateBuiltinExtensions).toHaveBeenCalled()
     } finally {
       warn.mockRestore()

@@ -252,7 +252,7 @@ describe('warmup slot 附着失败回退（session-cold-switch-perf §3.1 失败
       sessionId === WARMUP_SLOT_SESSION_ID ? slotClient : firstClient)
     await service.restoreSession(id1)
     // 等补位 spawn 落槽（fire-and-forget；落定信号 = 槽 id 的 createSession 调用已发生）
-    await vi.waitFor(() => expect(createSessionMock).toHaveBeenCalledWith(WARMUP_SLOT_SESSION_ID, expect.anything(), expect.anything()))
+    await vi.waitFor(() => expect(createSessionMock).toHaveBeenCalledWith(WARMUP_SLOT_SESSION_ID, expect.anything(), expect.anything()), { interval: 1 })
 
     // ② 同签名会话冷切：槽命中 → 附着失败 → 回退 spawn 链（respawnClient）完成附着
     const respawnClient = makeMockClient()

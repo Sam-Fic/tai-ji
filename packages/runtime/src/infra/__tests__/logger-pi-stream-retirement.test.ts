@@ -14,8 +14,8 @@
  * 4. writePiCrashLog（写后即 end 的短命 writer）同样摘除
  *
  * 体例对齐 logger-tee-rotation.test.ts：真实 fs + mkdtempSync 自建自删目录（fs-guard
- * 白名单合规）；写流 close 异步，断言前轮询等待；initLogger 会 monkey-patch console，
- * beforeEach 屏蔽 / afterEach 恢复。
+ * 白名单合规）；写流 close 异步，断言前挂在写流事件上事件驱动等待；initLogger 会
+ * monkey-patch console，beforeEach 屏蔽 / afterEach 恢复。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { gunzipSync } from 'node:zlib'
@@ -24,6 +24,27 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 type LoggerModule = typeof import('../logger.js')
+
+// 写流事件源：拦截 createWriteStream 给测试内创建的真实写流挂事件监听（摘除挂在这些
+// 流的 close / 轮转续体 finally 上，事件即确定性完成信号）。
+const streamActivity = vi.hoisted(() => ({ listeners: new Set<() => void>() }))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  const createWriteStream = (...args: unknown[]) => {
+    const stream = (actual.createWriteStream as (...a: unknown[]) => import('node:fs').WriteStream)(...args)
+    const notify = (): void => {
+      queueMicrotask(() => {
+        for (const listener of [...streamActivity.listeners]) listener()
+      })
+    }
+    stream.on('finish', notify)
+    stream.on('close', notify)
+    stream.on('error', notify)
+    return stream
+  }
+  return { ...actual, createWriteStream }
+})
 
 let logger: LoggerModule | undefined
 let dataDir: string
@@ -39,14 +60,29 @@ const originalConsole = {
 const LOG_ENV_KEYS = ['TAIJI_LOG_MAX_BYTES', 'TAIJI_LOG_KEEP_DAYS', 'TAIJI_LOG_LEVEL'] as const
 let savedEnv: Record<string, string | undefined>
 
-/** 轮询直到 predicate 为真（写流 flush / 'close' 事件 / 异步轮转续体时机不定，固定 sleep 不可靠）。 */
+/**
+ * 事件驱动等待 predicate 为真：立即检查；未满足则挂在写流事件（finish/close/error）
+ * 上复检，满足即 resolve。超时仅作失败兜底 deadline。
+ */
 async function waitFor(desc: string, predicate: () => boolean, deadlineMs = 5000): Promise<void> {
-  const deadline = Date.now() + deadlineMs
-  for (;;) {
-    if (predicate()) return
-    if (Date.now() >= deadline) throw new Error(`waitFor timeout (${deadlineMs}ms): ${desc}`)
-    await new Promise((r) => setTimeout(r, 25))
+  const safe = (): boolean => {
+    try { return predicate() } catch { return false }
   }
+  if (safe()) return
+  await new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout>
+    const check = (): void => {
+      if (!safe()) return
+      clearTimeout(timer)
+      streamActivity.listeners.delete(check)
+      resolve()
+    }
+    timer = setTimeout(() => {
+      streamActivity.listeners.delete(check)
+      reject(new Error(`waitFor timeout (${deadlineMs}ms): ${desc}`))
+    }, deadlineMs)
+    streamActivity.listeners.add(check)
+  })
 }
 
 /** 以指定 env 重新加载 logger 模块（MAX_FILE_BYTES 等模块级常量在 import 时读 env）。 */

@@ -293,7 +293,11 @@ export class TraceSync {
    * 规则 7）。“Entry not found”（基线跨进程失效，如 pi 重启）→ 清基线 + warn（下次
    * getTraceEntries 重建，不广播错序数据）。串行链防 burst 重复拉取（见 traceSyncChains）。
    */
-  syncTraceEntries(sessionId: string, trigger: string): void {
+  /**
+   * 返回链尾 promise（调用方缺省忽略——fire-and-forget 语义不变；测试/编排可 await
+   * 取得确定性完成点：本次触发的段及其之前未落定的段全部结算后 resolve，永不 reject）。
+   */
+  syncTraceEntries(sessionId: string, trigger: string): Promise<void> {
     const prev = this.traceSyncChains.get(sessionId) ?? Promise.resolve()
     const next = prev.then(() => this.doSyncTraceEntries(sessionId, trigger)).catch((e: unknown) => {
       // 链段兜底：单次同步失败不断链（diffChain 同款）；错误已在 doSync 内分类处理，
@@ -305,6 +309,7 @@ export class TraceSync {
       // 链尾自清理：settled 且仍是链尾时释放 Map 槽位（burst 期间新段已接管，不误删）
       if (this.traceSyncChains.get(sessionId) === next) this.traceSyncChains.delete(sessionId)
     })
+    return next
   }
 
   private async doSyncTraceEntries(sessionId: string, trigger: string): Promise<void> {

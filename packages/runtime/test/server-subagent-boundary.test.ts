@@ -134,6 +134,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('RuntimeServer message.send marker �
   await server.stop()
   })
 
+  /** auth.result ok 帧即 resolve（本文件用例不依赖 initial state 推送） */
   function connectClient(): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     // 127.0.0.1 显式直连（server 只绑 127.0.0.1）：禁写 ws://localhost——happy-eyeballs 对
@@ -147,17 +148,34 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('RuntimeServer message.send marker �
     ws.on('message', (data) => {
     const msg = JSON.parse(String(data))
     if (msg.type === 'auth.result' && msg.payload?.ok === true) {
-      setTimeout(() => resolve(ws), 100)
+      resolve(ws)
     }
     })
     ws.on('error', reject)
   })
   }
 
-  function sendAndCollect(ws: WebSocket, msg: object): Promise<void> {
-  return new Promise((resolve) => {
+  /** 等带同 id 的回执帧（message.send 恒回带 msg.id 的 message.status 或 error envelope） */
+  function sendAndCollect(ws: WebSocket, msg: { id: string; [key: string]: unknown }): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      ws.off('message', onMessage)
+      ws.off('error', onError)
+    }
+    const onMessage = (data: unknown) => {
+      const frame = JSON.parse(String(data))
+      if (frame.id === msg.id) {
+        cleanup()
+        resolve()
+      }
+    }
+    const onError = (err: Error) => {
+      cleanup()
+      reject(err)
+    }
+    ws.on('message', onMessage)
+    ws.on('error', onError)
     ws.send(JSON.stringify(msg))
-    setTimeout(() => resolve(), 200)
   })
   }
 

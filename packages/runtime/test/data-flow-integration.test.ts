@@ -14,7 +14,7 @@
  *
  * 集成门控说明（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：
  * 整文件真端口 / 真 WebSocket 全链路（createWSFixture 经 startOnFreePort 起真 RuntimeServer
- * + connectClient 真 WS auth 握手 + waitForWs 真实 IO 等待窗），负载下拉长无稳定上界，
+ * + connectClient 真 WS auth 握手 + 帧到达 / mock 调用事件驱动等待），
  * [2026-12-03] 整文件迁入集成组（路径登记 vitest.config.ts INTEGRATION_TESTS）：文件内全部
  * describe 经 describe.skipIf 门控——门关本地默认跳过且不进 main 收集（INTEGRATION_TESTS
  * 成员被 main exclude，门关时 integration project 也不收集 = 零装载），门开真跑
@@ -136,11 +136,15 @@ function waitForMessage(ws: WebSocket, type: string, timeout = 3000): Promise<Re
   })
 }
 
-/** Wait for async handleEvent to flush */
-const flushAsync = () => new Promise<void>(r => setTimeout(r, 0))
+/** 让同步 interpret 之后已排队的 async 续行落定（setImmediate = 下一宏任务相位让渡，非时间等待） */
+const flushAsync = () => new Promise<void>(r => setImmediate(r))
 
-/** Wait for WS message propagation (real I/O needs a few event loop cycles). */
-const waitForWs = () => new Promise<void>(r => setTimeout(r, 50))
+/** 等下一次 extension.ui_response 转发到 pi（mock 被调用即 resolve——替代固定 50ms 等待） */
+function nextSendExtensionUiResponse(): Promise<void> {
+  return new Promise((resolve) => {
+    mockSendExtensionUiResponse.mockImplementationOnce(() => { resolve() })
+  })
+}
 
 /** S1-W1：真实 WS 测试统一 token（ConnectionManager auth 握手，见 ws-listen-hardening.test.ts） */
 const TEST_WS_TOKEN = 'test-ws-token-data-flow'
@@ -315,6 +319,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (E
     })
 
     // 3. 前端通过 WS 发送 extension.ui_response (result=true)
+    const forwarded = nextSendExtensionUiResponse()
     fixture.ws.send(JSON.stringify({
       type: 'extension.ui_response',
       id: 'resp-1',
@@ -327,7 +332,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (E
     }))
 
     // 4. 验证 server 通过 sendExtensionUiResponse 转发到 pi（confirm+true → {id, confirmed:true}）
-    await waitForWs()
+    await forwarded
     expect(fixture.sessionService.getRpcClient).toHaveBeenCalledWith('test-session-1')
     expect(mockSendExtensionUiResponse).toHaveBeenCalledWith('req-confirm-1', true, 'confirm')
   })
@@ -351,6 +356,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (E
     expect(payload.options).toEqual(['Option A', 'Option B'])
 
     // 3. 前端发送 extension.ui_response (result='option1')
+    const forwarded = nextSendExtensionUiResponse()
     fixture.ws.send(JSON.stringify({
       type: 'extension.ui_response',
       id: 'resp-select-1',
@@ -363,7 +369,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (E
     }))
 
     // 4. 验证 server 通过 sendExtensionUiResponse 转发到 pi（select+string → {id, value:'option1'}）
-    await waitForWs()
+    await forwarded
     expect(mockSendExtensionUiResponse).toHaveBeenCalledWith('req-select-1', 'option1', 'select')
   })
 
@@ -380,6 +386,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (E
     expect(fixture.adapterSent).toHaveLength(1)
 
     // 2. 前端发送 cancel (result=false)
+    const forwarded = nextSendExtensionUiResponse()
     fixture.ws.send(JSON.stringify({
       type: 'extension.ui_response',
       id: 'resp-cancel-1',
@@ -392,7 +399,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (E
     }))
 
     // 3. 验证 server 通过 sendExtensionUiResponse 转发到 pi（confirm+false → {id, confirmed:false}）
-    await waitForWs()
+    await forwarded
     expect(mockSendExtensionUiResponse).toHaveBeenCalledWith('req-cancel-1', false, 'confirm')
   })
 
@@ -409,6 +416,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (E
     expect(fixture.adapterSent).toHaveLength(1)
 
     // 2. 前端发送 null
+    const forwarded = nextSendExtensionUiResponse()
     fixture.ws.send(JSON.stringify({
       type: 'extension.ui_response',
       id: 'resp-null-1',
@@ -421,7 +429,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-1: Extension UI 请求-响应 (E
     }))
 
     // 3. 验证 server 通过 sendExtensionUiResponse 转发到 pi（null → {id, cancelled:true}）
-    await waitForWs()
+    await forwarded
     expect(mockSendExtensionUiResponse).toHaveBeenCalledWith('req-null-1', null, 'input')
   })
 })
