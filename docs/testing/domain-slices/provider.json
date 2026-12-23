@@ -44,6 +44,7 @@
     ],
     "shared": [
       "packages/shared/src/provider-label.ts",
+      "packages/shared/src/model-candidates.ts",
       "packages/shared/src/provider-store-paths.ts",
       "packages/shared/src/network-proxy.ts",
       "packages/shared/src/provider.ts",

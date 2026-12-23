@@ -206,6 +206,10 @@ export {
 // 纯函数零 IO，barrel 安全
 export { buildProviderLabelIndex, splitCompositeModelId } from './provider-label'
 export type { CompositeModelIdParts, ProviderLabelRow } from './provider-label'
+// 模型候选过滤/排序单源（provider/model 两级 enabled + scopedModels 白名单过滤与按序重排）：
+// runtime aggregateModelsWithScoped 与 renderer 模型候选同调本函数；纯函数零 IO，barrel 安全
+export { selectModelCandidates } from './model-candidates'
+export type { ModelCandidate } from './model-candidates'
 export { isOptionalField, isPlainRecord, isRecord } from './record-guards'
 // 模型路由域（provider-aggregation U1 契约根：类型全集 + 校验/标记纯函数 SSOT；
 // runtime store 写侧、路由页编排 U9、设置页 U5、选择器 U6、pi 路由扩展 U2 共同 import，

@@ -5,7 +5,11 @@
   - 两个下拉触发器并排一行，菜单在文档流内于字段行下方就地展开（底部取消/确认按钮不被遮盖）；
     选下拉项只改草稿不发 RPC，「确认修改」才经 store.runAction 派发 setModel。
   - 模型支持档位唯一权威 = listProviders 下发的 `supportedLevels`（pi getSupportedThinkingLevels
-    同源产物，禁止前端从 thinkingLevelMap 反推）。支持集为空 → 七档全置灰仅默认可选。
+    同源产物，禁止前端从 thinkingLevelMap 反推）；归一（缺省/空 → 默认五档、非法值过滤、pi 全序）
+    走 core `normalizeSupportedLevels` 单源，不在本组件另建档位派生。草稿模型不在目录
+    （未拉到 / 不在已加载目录）时非默认档置灰仅默认可选。
+  - 模型候选过滤/排序（provider/model 两级 enabled + scopedModels 白名单与序）走 shared
+    `selectModelCandidates` 单源，与 runtime model 聚合同调一份。
   - ADR-0122 ⑨ 不乐观回显：pending 中全控件禁用且 Esc / 外点不关闭；成功才弹一次 info toast
     并关闭；失败保留浮卡与草稿，底部上方 inline 红字错误可改选重试。
 -->
@@ -247,8 +251,12 @@ import { useEventListener } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { Check, ChevronDown, Loader2 } from '@lucide/vue'
 import type { ModelSelection } from '@taiji/shared/workflow-next'
-import { THINKING_LEVELS, isThinkingLevel } from '@taiji/core/domain/composer/thinking-levels'
-import { filterModelCandidates } from '@/lib/model-candidates'
+import { selectModelCandidates } from '@taiji/shared'
+import {
+  THINKING_LEVELS,
+  isThinkingLevel,
+  normalizeSupportedLevels,
+} from '@taiji/core/domain/composer/thinking-levels'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { config } from '@/api'
@@ -271,8 +279,7 @@ interface ModelOption {
   thinkingLevels: string[]
 }
 
-/** supportedLevels 缺省时的过渡回落档（pi 无 map 模型默认五档，非 pi 语义推算） */
-const FALLBACK_REASONING_LEVELS: readonly string[] = ['off', 'minimal', 'low', 'medium', 'high']
+/** supportedLevels 归一单源 = core normalizeSupportedLevels（缺省/空 → 默认五档，非法值过滤，pi 全序） */
 const MIN_CARD_MAX_HEIGHT = 160
 const CARD_BOTTOM_MARGIN = 8
 
@@ -353,17 +360,10 @@ const draftLevelText = computed(() =>
 )
 
 /**
- * 思考等级支持集提取：唯一权威 = runtime 下发的 supportedLevels（空数组原样保留，
- * 对应「支持集为空 7 档全置灰」）；缺省未标注时 reasoning === false 视为不支持思考等级（空集），
- * 其余回落 pi 默认五档——不从 thinkingLevelMap 自算，避免影子推断与 pi 两级门控漂移。
+ * 模型候选过滤/排序走 shared selectModelCandidates 单源（与 runtime model 聚合同调一份，含
+ * 两级 enabled、scopedModels 白名单过滤与按序重排、`:thinkingLevel` 后缀归一）；档位可用集
+ * 走 core normalizeSupportedLevels 单源（不经 thinkingLevelMap 影子推断，不再自建回落表）。
  */
-function supportedThinkingLevelsOf(model: { supportedLevels?: string[]; reasoning?: boolean }): string[] {
-  if (Array.isArray(model.supportedLevels)) {
-    return model.supportedLevels.filter(isThinkingLevel)
-  }
-  if (model.reasoning === false) return []
-  return [...FALLBACK_REASONING_LEVELS]
-}
 
 const currentDraftOption = computed(
   () => modelOptions.value.find((o) => o.provider === draftProvider.value && o.modelId === draftModelId.value) ?? null,
@@ -401,11 +401,11 @@ async function loadProviders(force = false): Promise<void> {
   providersError.value = null
   try {
     const { providers, scopedModels } = await config.listProviders()
-    modelOptions.value = filterModelCandidates(providers, scopedModels).map(({ key, provider, model }) => ({
+    modelOptions.value = selectModelCandidates(providers, scopedModels).map(({ key, provider, model }) => ({
       key,
       provider: provider.id,
       modelId: model.id,
-      thinkingLevels: supportedThinkingLevelsOf(model),
+      thinkingLevels: normalizeSupportedLevels(model.supportedLevels),
     }))
     providersLoaded.value = true
   } catch (e) {

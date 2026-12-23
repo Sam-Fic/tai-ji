@@ -59,7 +59,7 @@ import {
 } from '@/components/panel/workflow-next/__tests__/workflow-next-fixtures'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useWorkflowSetModelStore } from '@/stores/workflow-set-model'
-import { filterModelCandidates } from '@/lib/model-candidates'
+import { selectModelCandidates } from '@taiji/shared'
 import { executeHostThinCommand } from '@/composables/shell/host-thin-commands'
 import { resetModalSurfaceRegistry } from '@/composables/features/app/modal-surface-registry'
 
@@ -2093,7 +2093,7 @@ describe('workflow-next store / set-model popover（默认档并簇）', () => {
     })
 
     describe('思考等级支持集与档位约束', () => {
-      it('不支持档位置灰；切模型不支持当前档自动回默认并提示，手动选档清提示；空支持集仅默认可选', async () => {
+      it('不支持档位置灰；切模型不支持当前档自动回默认并提示，手动选档清提示；空支持集经 core normalizeSupportedLevels 归一默认五档', async () => {
         await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'xhigh' } })])
         await mountHostAndOpen()
 
@@ -2117,7 +2117,11 @@ describe('workflow-next store / set-model popover（默认档并簇）', () => {
         await clickEl('wf-set-model-trigger')
         await clickEl('wf-set-model-option-p-alpha/m-none')
         await clickEl('wf-set-model-level-trigger')
-        for (const level of ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
+        // supportedLevels 空数组经 core normalizeSupportedLevels 归一到默认五档（off..high）
+        for (const level of ['off', 'minimal', 'low', 'medium', 'high']) {
+          expect(isDisabled(`wf-set-model-level-option-${level}`)).toBe(false)
+        }
+        for (const level of ['xhigh', 'max']) {
           expect(isDisabled(`wf-set-model-level-option-${level}`)).toBe(true)
         }
         expect(isDisabled('wf-set-model-level-default')).toBe(false)
@@ -2367,7 +2371,7 @@ describe('workflow-next store / set-model popover（默认档并簇）', () => {
         expect(maybeEl('wf-set-model-option-p-off/m9')).toBeNull()
       })
 
-      it('filterModelCandidates：scopedModels undefined/空数组全放行；带档位后缀白名单精确归一匹配（非子串）', () => {
+      it('selectModelCandidates（shared 单源）：scopedModels undefined/空数组全放行；带档位后缀白名单精确归一匹配（非子串）+ 按 scopedModels 序重排', () => {
         const providers: ProviderInfo[] = [
           {
             id: 'p-a' as ProviderId,
@@ -2390,9 +2394,14 @@ describe('workflow-next store / set-model popover（默认档并簇）', () => {
             models: [{ id: 'm1', enabled: true }],
           },
         ]
-        expect(filterModelCandidates(providers, undefined).map((c) => c.key)).toEqual(['p-a/m1', 'p-a/m1-sub'])
-        expect(filterModelCandidates(providers, []).map((c) => c.key)).toEqual(['p-a/m1', 'p-a/m1-sub'])
-        expect(filterModelCandidates(providers, ['p-a/m1:high', 'p-b/m1']).map((c) => c.key)).toEqual(['p-a/m1'])
+        expect(selectModelCandidates(providers, undefined).map((c) => c.key)).toEqual(['p-a/m1', 'p-a/m1-sub'])
+        expect(selectModelCandidates(providers, []).map((c) => c.key)).toEqual(['p-a/m1', 'p-a/m1-sub'])
+        expect(selectModelCandidates(providers, ['p-a/m1:high', 'p-b/m1']).map((c) => c.key)).toEqual(['p-a/m1'])
+        // 序 = scopedModels 书写序（runtime aggregateModelsWithScoped 同口径）
+        expect(selectModelCandidates(providers, ['p-a/m1-sub:low', 'p-a/m1']).map((c) => c.key)).toEqual([
+          'p-a/m1-sub',
+          'p-a/m1',
+        ])
       })
     })
   })

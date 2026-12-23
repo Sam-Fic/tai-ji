@@ -104,7 +104,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { config } from '@/api'
-import { filterModelCandidates } from '@/lib/model-candidates'
+import { selectModelCandidates } from '@taiji/shared'
 import { useWorkflowNextStore } from '@/stores/workflow-next'
 
 const props = defineProps<{
@@ -166,7 +166,8 @@ async function toggleModelSelect(): Promise<void> {
   if (!modelSelectOpen.value || optionsLoaded) return
   try {
     const { providers, scopedModels } = await config.listProviders()
-    modelOptions.value = filterModelCandidates(providers, scopedModels).map(({ key, provider, model }) => ({
+    // 候选过滤/排序单源 = shared selectModelCandidates（与 runtime model 聚合同调一份）
+    modelOptions.value = selectModelCandidates(providers, scopedModels).map(({ key, provider, model }) => ({
       key,
       label: `${provider.name} / ${model.name ?? model.id}`,
       model: { provider: provider.id, modelId: model.id },
