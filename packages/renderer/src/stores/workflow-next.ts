@@ -120,8 +120,12 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
 
   /**
    * 分区表响应式失效锚（canvas.ts 同款）：工厂分区 Map 非响应式，cleanup（会话删除编排）
-   * 后按 sid 建立的 computed 需要失效信号才重算。读路径读 epoch 建立依赖；写路径由工厂
-   * updateFor 的已删拦截（deletedSids）保证不复活已删分区。
+   * 与分区新建（首拉）两个边沿都需失效信号，按 sid 建立的 computed 才会重算。读路径读
+   * epoch 建立依赖；写路径由工厂 updateFor 的已删拦截（deletedSids）保证不复活已删分区。
+   *
+   * 为何新建边沿也要 bump：读路径走 peekFor（不建分区、不持分区依赖）——分区创建前
+   * 求值过的 computed 只依赖 epoch，新分区对象上的 reactive 写入不在它的依赖集里，
+   * 不 bump 就会永久缓存空 partition 结果。
    */
   const partitionEpoch = ref(0)
   registerSessionCleanup(() => {
@@ -196,6 +200,10 @@ export const useWorkflowNextStore = defineStore('workflowNext', () => {
   /** 拉取执行体（refreshDedup 收敛壳内调用；失败写 loadError 分区、保留旧数据）。 */
   async function performRefresh(sessionId: string): Promise<void> {
     // 写路径（显式 sid）：首拉建分区并置 loading（读路径只读，不物化分区）
+    // 新建分区前 bump 失效锚（同步先于 updateFor，重算时分区已存在并进入依赖集）
+    if (!scoped.hasPartition(sessionId)) {
+      partitionEpoch.value += 1
+    }
     scoped.updateFor(sessionId, (p) => {
       p.loading = true
     })

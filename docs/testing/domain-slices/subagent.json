@@ -105,8 +105,10 @@
     "packages/subagent-core/src/execution/__tests__/model-tiers.test.ts",
     "packages/runtime/src/__tests__/model-tiers-store.test.ts",
     "packages/runtime/src/__tests__/model-tiers-store-behavior.test.ts",
+    "packages/runtime/src/services/workflow-next/__tests__/event-contract-closure.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/run-projection.test.ts",
-    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts"
+    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts",
+    "packages/renderer/src/__tests__/stores/workflow-next-partition-reactivity.test.ts"
   ],
   "sharedBy": {},
   "contracts": [
