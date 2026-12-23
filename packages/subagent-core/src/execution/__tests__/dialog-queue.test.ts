@@ -46,6 +46,10 @@ import {
   type UiRequest,
   type UiResponse,
 } from "../ui/dialog-queue.ts";
+import {
+  _resetCoreSpawnedChildrenMirrorForTest,
+  coreSpawnedChildrenMirror,
+} from "../engine/host/spawned-children.ts";
 
 // ── 类型助手 ────────────────────────────────────────────────
 // UiRequest 最小形状（method + id）。dialog 类：select/confirm/input/editor。
@@ -548,6 +552,24 @@ describe("DialogGlobalQueue — 镜像对账（抗队头阻塞）", () => {
 
     queue.rejectAll(); // 收尾清理，不永挂
     await expect(pNext).resolves.toEqual({ cancelled: true });
+  });
+
+  it("pid 复用：同 pid 一死一活（死项先入表）→ 不判死，活子进程的 dialog 照常弹给人", async () => {
+    // 镜像按 subagentId 建键、已死条目永久留存，pid 只是可复用的诊断字段：
+    // OS 复用 pid 后同一 pid 同时对上旧死条目与复用它的活条目——不能取首个命中判死。
+    try {
+      coreSpawnedChildrenMirror().register("sa-old", { pid: 47_001, killed: true });
+      coreSpawnedChildrenMirror().register("sa-new", { pid: 47_001, killed: false });
+      const queue = new DialogGlobalQueue(); // 缺省谓词 = 生产 core 镜像
+      const handler = vi.fn(async (): Promise<UiResponse> => ({ value: "alive" }));
+
+      const p = queue.enqueue(dialogReq("reuse"), handler, { child: { pid: 47_001 } });
+
+      await expect(p).resolves.toEqual({ value: "alive" });
+      expect(handler).toHaveBeenCalledTimes(1);
+    } finally {
+      _resetCoreSpawnedChildrenMirrorForTest();
+    }
   });
 
   it("childPid 缺失的项不参与对账（查询恒真也不拦）", async () => {
