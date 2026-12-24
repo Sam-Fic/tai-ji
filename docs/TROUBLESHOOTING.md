@@ -703,6 +703,18 @@ grep -o '"error":"No API provider registered for api: [^"]*"' <sessionfile>.json
 
 **若仍出现失败而②无输出**：读通知里的 `outcome` 与同 session 的 `smart-context:log` warn（`same-mode call failed` / `background compaction error` 的 `data.error`），那是失败原因的唯一落点（`errorMessage` 由 pi `lazyStream` 提供，消费方必须读）。
 
+### 47. 单元测试同 worker 连带失败（runtime main project `isolate:false`）
+
+**症状**：单个测试文件失败后，同一 worker 里排在后面的文件莫名红（断言拿到上一文件的模块单例状态 / fake timers 卡住挂死 / env 泄漏），单跑该文件却绿。
+
+**判定**：先看首个红文件是否**模块顶层抛错**（import 体或模块顶层语句 throw）：此时该文件的 `afterAll` 不执行，per-file 复位（`packages/runtime/test/setup/worker-state-reset.ts` 的 `afterAll`）被跳过，残余模块状态可能连带同 worker 后续文件，所以首个红文件本身才是根因（已知缺口，见下）；若首个红文件无顶层抛错，再查它是否未还原 `vi.useFakeTimers()` / `vi.stubEnv` / `vi.stubGlobal` / `vi.resetModules()`。
+
+**恢复**：修复首个红文件的顶层抛错或复位缺失；重跑该文件或全组即可恢复。
+
+**已知缺口**：曾验证「setup 模块顶层也做一次复位（每文件重新 import 兜住上一文件顶层抛错）」可兜住该形态，但顶层 `vi.resetModules()` 在 vitest 4.1.9 下会让 `rpc-client-bundle.test.ts` 等文件卡死，故当前只保留 `afterAll` 复位；遇到顶层抛错先修该文件再重跑全组。
+
+**`process.env` 直写注意**：`vi.unstubAllEnvs()` 只还原 `vi.stubEnv` 注册的键，**不还原 `process.env.KEY = ...` 直接赋值**。新增测试禁止直写 `process.env`（用 `vi.stubEnv`）；必须直写时在自身 `afterEach` / `afterAll` 还原。
+
 ## 环境变量速查
 
 | 变量 | 用途 | 生产默认值 | 开发默认值 |
