@@ -207,6 +207,7 @@ export function assembleRoutableHandlers(deps: AssembleRoutableHandlersDeps): Ro
     pluginMessageHandler: new PluginMessageHandler({
       ...messaging,
       pluginService: deps.pluginService ?? null,
+      publishUiRequestsResolved: deps.publishUiRequestsResolved,
     }),
     subagentMessageHandler: new SubagentMessageHandler({
       ...messaging,

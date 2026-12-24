@@ -1742,6 +1742,7 @@ interface CapturedError {  // oe-exempt:20261027:test:
   code: string
   message: string
   id: string | undefined
+  details?: Record<string, unknown> | undefined
 }
 
 
@@ -1749,6 +1750,7 @@ interface CapturedError {  // oe-exempt:20261027:test:
 function makeHandler(pluginServiceMethods: Record<string, ReturnType<typeof vi.fn>> = {}) {
   const replies: CapturedReply[] = []
   const errors: CapturedError[] = []
+  const publishUiRequestsResolved = vi.fn()
   const pluginService = {
     getDiscoveredPlugins: vi.fn().mockReturnValue([]),
     togglePlugin: vi.fn().mockResolvedValue([]),
@@ -1760,7 +1762,7 @@ function makeHandler(pluginServiceMethods: Record<string, ReturnType<typeof vi.f
     getPluginConfig: vi.fn().mockResolvedValue({}),
     setPluginConfig: vi.fn().mockResolvedValue(undefined),
     installPlugin: vi.fn().mockResolvedValue({ success: true }),
-    handleUiResponse: vi.fn(),
+    handleUiResponse: vi.fn(() => null),
     syncMountPoints: vi.fn(),
     // provider-plugin-access D9 / D8 / U5
     invokePlugin: vi.fn().mockResolvedValue(undefined),
@@ -1771,16 +1773,17 @@ function makeHandler(pluginServiceMethods: Record<string, ReturnType<typeof vi.f
   }
   const ctx = {
     send: vi.fn(),
-    sendError: vi.fn((_ws: unknown, code: string, message: string, id: string | undefined) => {
-      errors.push({ code, message, id })
+    sendError: vi.fn((_ws: unknown, code: string, message: string, id: string | undefined, details?: Record<string, unknown>) => {
+      errors.push({ code, message, id, details })
     }),
     reply: vi.fn((_ws: unknown, id: string | undefined, type: string, payload: Record<string, unknown>) => {
       replies.push({ id, type, payload })
     }),
+    publishUiRequestsResolved,
     pluginService,
   }
   const handler = new PluginMessageHandler(ctx as unknown as ConstructorParameters<typeof PluginMessageHandler>[0])
-  return { replies, errors, handler, pluginService }
+  return { replies, errors, handler, pluginService, publishUiRequestsResolved }
 }
 
 
@@ -1886,11 +1889,44 @@ describe('PluginMessageHandler — 查询/操作类 case', () => {
     expect(pluginService.executeCommand).not.toHaveBeenCalled()
   })
 
-  it('plugin.uiResponse → handleUiResponse(requestId, result) + reply pong {}', async () => {
-    const { replies, handler, pluginService } = makeHandler()
-    await handler.handlePluginMessage(buildMsg('plugin.uiResponse', { requestId: 'req-9', result: { ok: true } }), WS)
+  it('plugin.uiResponse → 命中：handleUiResponse(requestId, result) + 发 responded 终结帧 + reply pong {}', async () => {
+    const { replies, handler, pluginService, publishUiRequestsResolved } = makeHandler({
+      handleUiResponse: vi.fn().mockReturnValue({ requestId: 'req-9', sessionId: 's1' }),
+    })
+    await handler.handlePluginMessage(
+      buildMsg('plugin.uiResponse', { requestId: 'req-9', result: { ok: true }, sessionId: 's1' }),
+      WS,
+    )
     expect(pluginService.handleUiResponse).toHaveBeenCalledWith('req-9', { ok: true })
+    // 同一终结帧出口（与 extension.ui_response 同形）：另一侧壳按 reason='responded' 摘除本地 dialog
+    expect(publishUiRequestsResolved).toHaveBeenCalledTimes(1)
+    expect(publishUiRequestsResolved).toHaveBeenCalledWith('s1', ['req-9'], 'responded')
     expect(replies).toEqual([{ id: 'm1', type: 'pong', payload: {} }])
+  })
+
+  it('plugin.uiResponse 命中且旧客户端未带 sessionId → 终结帧会话键回退广播期固化的 entry.sessionId', async () => {
+    const { replies, handler, publishUiRequestsResolved } = makeHandler({
+      handleUiResponse: vi.fn().mockReturnValue({ requestId: 'req-9', sessionId: 's-legacy' }),
+    })
+    await handler.handlePluginMessage(buildMsg('plugin.uiResponse', { requestId: 'req-9', result: true }), WS)
+    expect(publishUiRequestsResolved).toHaveBeenCalledWith('s-legacy', ['req-9'], 'responded')
+    expect(replies).toEqual([{ id: 'm1', type: 'pong', payload: {} }])
+  })
+
+  it('plugin.uiResponse miss → 回 unknown_request 拒绝错（带会话与 hint，不再静默 pong）', async () => {
+    const { replies, errors, handler, publishUiRequestsResolved } = makeHandler({
+      handleUiResponse: vi.fn().mockReturnValue(null),
+    })
+    await handler.handlePluginMessage(
+      buildMsg('plugin.uiResponse', { requestId: 'req-ghost', result: true, sessionId: 's1' }),
+      WS,
+    )
+    expect(errors).toHaveLength(1)
+    expect(errors[0]).toMatchObject({ code: 'extension_response_unknown_request', id: 'm1' })
+    expect(errors[0]?.details?.sessionId).toBe('s1')
+    expect(typeof errors[0]?.details?.hint).toBe('string')
+    expect(publishUiRequestsResolved).not.toHaveBeenCalled()
+    expect(replies).toHaveLength(0)
   })
 
   it('plugin.mountPoints.sync → syncMountPoints（覆盖式整表）+ reply pong {}', async () => {

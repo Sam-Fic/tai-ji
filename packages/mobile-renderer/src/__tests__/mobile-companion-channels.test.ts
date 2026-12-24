@@ -3,7 +3,8 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
 import FormSheet from '../features/FormSheet.vue'
 import { i18n } from '../i18n'
-import { __testing, errorBarEffects, useMobileDialogRequests, useMobileFormRequests } from '../shell/companion-bridge'
+import { __testing, errorBarEffects, resetCompanionChannelsForExitedSession, useMobileDialogRequests, useMobileFormRequests } from '../shell/companion-bridge'
+import { __testing as toastTesting, toastMessage } from '../shell/toast'
 import { UI_RESPONSE_REJECTED_CODES } from '@taiji/shared'
 import { activeSheet } from '../shell/sheet-manager'
 import { sessionStore } from '../shell/app-runtime'
@@ -324,6 +325,33 @@ describe('移动壳 form 请求链（remote-use-mobile-v2 §6.5 FormSheet 承接
     // 错误条原因提示（不把失效请求提交成成功）
     expect(activeSheet.value).toBeNull()
     expect(wrapper.find('[data-testid="mobile-error-bar"]').exists()).toBe(true)
+  })
+
+  it('requests-invalidated reason=responded（另一平级客户端已作答）→ 静默收层 + 中性 toast，不报「已被撤销」错', async () => {
+    toastTesting.resetToastForTest()
+    try {
+      wrapper = await mountChatView('sid-form')
+      emitFormRequest(BUS, singleChoiceRequest(), 'sid-form')
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).not.toBeNull()
+
+      BUS.emit({
+        kind: 'requests-invalidated',
+        sessionId: 'sid-form',
+        requestIds: ['req-1'],
+        reason: 'responded',
+      })
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).toBeNull()
+      expect(activeSheet.value).toBeNull()
+      // 非失效（另一平级客户端已作答）→ 不弹错误条，只给中性 toast
+      expect(wrapper.find('[data-testid="mobile-error-bar"]').exists()).toBe(false)
+      expect(toastMessage.value).toBe((i18n.global.t as (key: string) => string)('mobile.toast.answeredElsewhere'))
+    } finally {
+      toastTesting.resetToastForTest()
+    }
   })
 
   it('切 session 快照对账：权威 pending 补挂新会话请求；切回空快照剔除（差集剔除）', async () => {
@@ -738,6 +766,26 @@ describe('§6.20 已提交回答回执锚点（pendingAnswerReceipts）', () => 
     })
     await flushPromises()
     expect(mockAppendNotice).not.toHaveBeenCalled()
+  })
+
+  it('exited 分通道重置清待回执登记（resetCompanionChannelsForExitedSession）→ 后续 responded 帧不写通知', async () => {
+    const SID_EXITED = 'sid-receipt-exited'
+    sessionStore.setActiveId(SID_EXITED)
+    emitDialog(SID_EXITED, 'req-exited')
+    const { respond } = useMobileDialogRequests()
+    expect(respond('req-exited', true)).toBe(true)
+
+    resetCompanionChannelsForExitedSession(SID_EXITED)
+
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_EXITED,
+      requestIds: ['req-exited'],
+      reason: 'responded',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).not.toHaveBeenCalled()
+    __testing.mobileDialogQueue.resetFor(SID_EXITED)
   })
 
   it('handleSessionError 拒绝码按 session 清除待回执登记（同会话清、他会话保留）', async () => {

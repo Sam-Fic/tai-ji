@@ -281,7 +281,7 @@ function ensureInvalidatedSubscription(): void {
     if (!e.sessionId) return
     // 摘除前条目捕获 / 逐条摘除 / 桌面扩展段（pendingSend 收口 + btw 草稿清理 + planReview
     // 镜像与 answered 标记）全在 factory invalidate + onInvalidated 钩子
-    formChannel.invalidate(e.sessionId, e.requestIds)
+    formChannel.invalidate(e.sessionId, e.requestIds, e.reason)
   })
 }
 

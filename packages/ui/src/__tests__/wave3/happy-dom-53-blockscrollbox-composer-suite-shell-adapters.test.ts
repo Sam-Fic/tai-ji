@@ -365,13 +365,13 @@ describe('createCompanionDialogAdapters transport（AC6/AC9）', () => {
     bus = new InternalEventBus()
   })
 
-  it('TC7: sendPluginResponse 发 plugin.uiResponse（runtime handleUiResponse 消费）', () => {
+  it('TC7: sendPluginResponse 发 plugin.uiResponse（sessionId 随帧；runtime handleUiResponse 消费）', () => {
     const { transport } = createCompanionDialogAdapters(bus)
-    transport.sendPluginResponse('r1', { value: 'x' })
+    transport.sendPluginResponse('s1', 'r1', { value: 'x' })
     expect(send).toHaveBeenCalledTimes(1)
     expect(send).toHaveBeenCalledWith({
       type: 'plugin.uiResponse',
-      payload: { requestId: 'r1', result: { value: 'x' } },
+      payload: { requestId: 'r1', result: { value: 'x' }, sessionId: 's1' },
     })
   })
 
@@ -405,7 +405,7 @@ describe('createCompanionDialogAdapters transport（AC6/AC9）', () => {
 
     // plugin 通道同语义：未送达 → false + 无 sessionId 提示
     vi.mocked(send).mockReturnValue(false)
-    expect(transport.sendPluginResponse('r-x', { v: 1 })).toBe(false)
+    expect(transport.sendPluginResponse('s1', 'r-x', { v: 1 })).toBe(false)
     expect(notifyNotDelivered).toHaveBeenLastCalledWith()
     unsub()
   })
@@ -468,7 +468,7 @@ describe('requestIdSessions respond 路径删除（G1 / memory-leak-remediation 
     deliverRequest(adapters, 'r2')
     expect(adapters.__testing.probeRequestIdSessionsSize()).toBe(1)
 
-    adapters.transport.sendPluginResponse('r2', { value: 'x' })
+    adapters.transport.sendPluginResponse('s1', 'r2', { value: 'x' })
     expect(adapters.__testing.probeRequestIdSessionsSize()).toBe(0)
   })
 

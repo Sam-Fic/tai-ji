@@ -3,12 +3,15 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, PendingUiTerminationReason } from '@taiji/shared'
+import { PENDING_UI_TERMINATION_REASONS, UI_RESPONSE_REJECTED_CODES } from '@taiji/shared'
 import type { IPluginService } from '../interfaces.js'
 import type { MessageHandlerContext } from './message-context.js'
 
 export interface PluginHandlerContext extends MessageHandlerContext {
   pluginService: IPluginService | null
+  /** 挂起 UI 请求终结帧发布出口（server.publishUiRequestsResolved 薄委托；plugin dialog respond 命中即发 responded 终结帧）。 */
+  publishUiRequestsResolved: (sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason) => void
 }
 
 export class PluginMessageHandler {
@@ -153,7 +156,29 @@ async function handlePluginUiResponse(ctx: PluginHandlerContext, msg: PluginMsgO
   // handleUiResponse 已在 IPluginService 接口声明（interfaces.ts）；顶部 guard 保证非空
   // （提取后经 pluginService 参数显式传递，原 `?.` 的 null 短路不可达，等价改写为直接调用；
   // 原 payload 双重 as 断言由 PluginMsgOf 收窄等价替代——ClientMessageMap SSOT 同形状）。
-  pluginService.handleUiResponse(msg.payload.requestId, msg.payload.result)
+  const { requestId, result, sessionId } = msg.payload
+  const removed = pluginService.handleUiResponse(requestId, result)
+  if (!removed) {
+    // 挂起表 miss（已被应答 / 已终结 / 未知 id）：与 extension.ui_response 同形回拒绝词表
+    // 内的 unknown_request，迟到提交不再静默 pong 吞掉（客户端据此回滚待回执登记）。
+    return ctx.sendError(
+      ws,
+      UI_RESPONSE_REJECTED_CODES.unknownRequest,
+      `Plugin UI response for request ${requestId} has no pending entry (already answered or invalidated)`,
+      msg.id,
+      {
+        ...(sessionId !== undefined ? { sessionId } : {}),
+        hint: '该请求已被应答或已失效：可能另一端已作答，或请求已随插件卸载终结；请刷新会话挂起状态后重试。',
+      },
+    )
+  }
+  // 应答终结帧（reason='responded'）：应答方只摘本地分区，另一侧壳（桌面/移动端平级 WS
+  // 客户端）靠同帧摘除本地 dialog；会话键优先取客户端随帧携带的 sessionId（壳从分区带上），
+  // 旧客户端缺省时回退广播期固化的活跃 sessionId。无 sid 的全局弹窗无会话订阅方，不发帧。
+  const resolvedSessionId = sessionId ?? removed.sessionId
+  if (resolvedSessionId !== undefined) {
+    ctx.publishUiRequestsResolved(resolvedSessionId, [requestId], PENDING_UI_TERMINATION_REASONS.responded)
+  }
   return ctx.reply(ws, msg.id, 'pong', {})
 }
 

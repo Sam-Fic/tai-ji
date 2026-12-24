@@ -228,7 +228,7 @@ export interface CompanionDialogAdapters {
  * - sendPiResponse：复用 sendExtensionUIResponse（extension.ui_response，method 透传，
  *   runtime 按 method 构建 pi 响应格式，AC9）；应答终局无条件调 onPiResponseSettled
  *   （通路级收尾锚点，清在 delivered 判定之前——ADR-0073 D4a）
- * - sendPluginResponse：发 plugin.uiResponse（runtime UiRequestQueue.handleResponse 消费，AC6）
+ * - sendPluginResponse：发 plugin.uiResponse（sessionId 随帧；runtime UiRequestQueue.handleResponse 消费，AC6）
  * - 未送达（false）：表项保留（DialogRequestQueue.respond 见 false 不出队，连接恢复后同
  *   requestId 重发幂等——M1/RD-3#1）+ notifyNotDelivered 壳层提示
  * - [G1] 双通道送达即删反查表项
@@ -264,8 +264,10 @@ export function createUiResponseTransport(options: CompanionDialogAdaptersOption
       requestIdSessions.delete(requestId)
       return true
     },
-    sendPluginResponse(requestId, result) {
-      const delivered = send({ type: 'plugin.uiResponse', payload: { requestId, result } })
+    sendPluginResponse(sessionId, requestId, result) {
+      // sessionId 随帧携带：runtime 用它作 responded 终结帧的会话键与 unknown_request 拒绝错
+      // 路由（否则拒绝错只能走全局错误通路，壳无法按会话回滚待回执登记）。
+      const delivered = send({ type: 'plugin.uiResponse', payload: { requestId, result, sessionId } })
       if (!delivered) {
         options.notifyNotDelivered?.()
         return false

@@ -1643,7 +1643,10 @@ export interface ClientMessageMap {
   'plugin.uiEvent': { pluginId: string; viewId: string; componentId: string; event: string; value: unknown }
   'plugin.config.get': { pluginId: string; key?: string }
   'plugin.config.set': { pluginId: string; key: string; value: unknown }
-  'plugin.uiResponse': { requestId: string; result: unknown }
+  // sessionId 可选：请求所属会话（壳从 dialog 分区的 sessionId 带上）——runtime 用它把
+  // 应答拒绝错（unknown_request）路由回该会话错误通路、并作为 responded 终结帧的会话键；
+  // 旧客户端缺省时 runtime 回退到请求广播期记录的活跃 sessionId。
+  'plugin.uiResponse': { requestId: string; result: unknown; sessionId?: string }
   'plugin.mountPoints.sync': { mountPoints: string[] }
   // plugin.ui.snapshot：拉取插件 UI 快照（headerAction 状态 + 视图树）。无过滤 = 全部
   //（connected 边沿全量恢复）；过滤 = 单分区补拉（ViewHost 挂载缺失自举）。过滤参数

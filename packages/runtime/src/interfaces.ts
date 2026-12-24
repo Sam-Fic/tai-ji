@@ -964,8 +964,8 @@ export interface IPluginService {
   // [B5 触发点收窄 2026-09-15] 原 clearSessionData(sessionId) 条目已删：实装 facade 零调用点
   // （真删除链经模块级 clearRemovedSessionData 分发，见 session-lifecycle.ts delete），
   // 且原签名 sync void 与实现 async 不符（陈旧契约，组 A 顺手修 low 项）。
-  /** Handle UI response from frontend (confirm/select/input dialogs) */
-  handleUiResponse(requestId: string, result: unknown): void
+  /** Handle UI response from frontend (confirm/select/input dialogs). 命中挂起表返回被摘除请求归属（sessionId 供终结帧发布），miss 返回 null。 */
+  handleUiResponse(requestId: string, result: unknown): import('./services/plugin-service/ui-request-queue.js').ResolvedUiRequest | null
 
   /** Install a plugin from an npm package specifier */
   installPlugin(packageSpecifier: string): Promise<import('./services/ports/plugin-installer.js').InstallResult>

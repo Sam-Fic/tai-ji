@@ -5484,9 +5484,12 @@ describe('W08: plugin:uiRequest 经 bus publish（stream）', () => {
     // sid 为 string 时不再全局 broadcast（02 D1-1）
     expect(broker.broadcast).not.toHaveBeenCalled()
 
-    // 收尾：respond 避免悬挂 promise
-    service.handleUiResponse(parsed.payload.requestId, true)
+    // 收尾：respond 命中返回被摘请求归属（sessionId 供 respond 终结帧发布）
+    const resolved = service.handleUiResponse(parsed.payload.requestId, true)
+    expect(resolved).toEqual({ requestId: parsed.payload.requestId, sessionId: 's1' })
     await expect(confirmPromise).resolves.toBe(true)
+    // 重复应答 / 未知 id：miss 返回 null（handler 据此回 unknown_request 拒绍错）
+    expect(service.handleUiResponse(parsed.payload.requestId, true)).toBeNull()
   })
 
   it('无活跃 session（sid undefined）+ bus 装配 → 保持全局 broadcast，bus 零 publish', async () => {
@@ -5510,7 +5513,8 @@ describe('W08: plugin:uiRequest 经 bus publish（stream）', () => {
     expect(bcast.payload.sessionId).toBeUndefined()
     expect(publishSpy).not.toHaveBeenCalled()
 
-    service.handleUiResponse(bcast.payload.requestId, true)
+    // 无活跃 session：respond 命中仍返回归属（无 sessionId 字段——全局弹窗无会话订阅方）
+    expect(service.handleUiResponse(bcast.payload.requestId, true)).toEqual({ requestId: bcast.payload.requestId })
     await expect(confirmPromise).resolves.toBe(true)
   })
 })

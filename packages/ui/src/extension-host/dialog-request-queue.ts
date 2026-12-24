@@ -76,8 +76,8 @@ export interface UiResponseTransport {
    * （M1/RD-3#1：重发同 requestId 幂等，runtime/pi 两侧 pending miss 均静默忽略）。
    */
   sendPiResponse(sessionId: string, requestId: string, method: string, result: boolean | string | null): boolean
-  /** plugin 源回传（runtime UiRequestQueue.handleResponse 消费）。返回语义同 sendPiResponse。 */
-  sendPluginResponse(requestId: string, result: unknown): boolean
+  /** plugin 源回传（runtime UiRequestQueue.handleResponse 消费）。sessionId 随帧携带——runtime 用它作 responded 终结帧的会话键与拒绝错路由；返回语义同 sendPiResponse。 */
+  sendPluginResponse(sessionId: string, requestId: string, result: unknown): boolean
 }
 
 // ── DM1: RequestState（per-session 队列分区状态） ──
@@ -251,7 +251,7 @@ export function createDialogRequestQueue(
 
     const delivered = target.source === 'pi'
       ? transport.sendPiResponse(target.sessionId, target.requestId, target.method, result)
-      : transport.sendPluginResponse(target.requestId, result)
+      : transport.sendPluginResponse(target.sessionId, target.requestId, result)
     if (!delivered) return // 保留请求（pending/responding 不动），供连接恢复后重发
     dequeueByRequestId(sid, requestId)
   }
