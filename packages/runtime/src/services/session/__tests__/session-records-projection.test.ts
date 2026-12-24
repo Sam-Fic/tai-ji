@@ -1264,7 +1264,8 @@ describe('同步预算与异步读入（U3 D3）：快照应答 + 原子收敛 +
   })
 })
 
-// 分片扫描器行为直测（真实 timers——生成器 setTimeout 让出自然执行；不与上方 fake timers 交互）。
+// 分片扫描器行为直测（外层 describe 的 beforeEach 已装 fake timers；生成器片间让出
+// setTimeout(0) 用 advanceTimersByTimeAsync 确定性驱动）。
 describe('scanRecordFamilyInSegments 分片节奏（U3）：软预算行边界停 + 字节级行界', () => {
   function registeredEntry(id: string): Record<string, unknown> {
     return {
@@ -1292,11 +1293,18 @@ describe('scanRecordFamilyInSegments 分片节奏（U3）：软预算行边界�
       expect(whole.entries.length).toBe(7)
 
       const segments: RecordFamilyScanResult[] = []
-      for await (const scan of scanRecordFamilyInSegments(filePath, 0, 500)) {
+      const gen = scanRecordFamilyInSegments(filePath, 0, 500)
+      let next = await gen.next()
+      while (!next.done) {
+        const scan = next.value
         if (scan === null) break
         segments.push(scan)
         if (!scan.hasMore) break
+        const step = gen.next()
+        await vi.advanceTimersByTimeAsync(0)
+        next = await step
       }
+      await gen.return(undefined)
       expect(segments.length).toBeGreaterThan(1)
       expect(segments[segments.length - 1]!.hasMore).toBeFalsy()
       expect(segments[0]!.nextOffset).toBeLessThan(statSync(filePath).size) // 中途片停在行边界

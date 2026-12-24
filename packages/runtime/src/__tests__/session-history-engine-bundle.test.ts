@@ -2036,15 +2036,17 @@ describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03�
     expect(gap).toBe(false)
     // snapshot 只含 stream 类（state 不入 ring），按 seq 顺序
     expect(snapshot.map((m) => m.seq)).toEqual([2, 4, 6])
-    // stateSnapshot 是 5 个 state topic 的 last-value
-    expect(stateSnapshot).toHaveLength(5)
+    // stateSnapshot 是 4 个 state topic 的 last-value（同 topic 多次 publish 只留最新一帧）
+    expect(stateSnapshot).toHaveLength(4)
     expect(stateSnapshot.map((m) => m.type).sort()).toEqual([
       'context.update',
       'session.commands',
       'session.state_changed',
       'session.subagents',
-      'session.state_changed',
     ])
+    const stateChangedFrames = stateSnapshot.filter((m) => m.type === 'session.state_changed')
+    expect(stateChangedFrames).toHaveLength(1)
+    expect(stateChangedFrames[0]!.seq).toBe(8)
     expect(lastSeq).toBe(8)
   })
 
