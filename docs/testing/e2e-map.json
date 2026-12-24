@@ -9066,6 +9066,29 @@
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "acceptance 探针约定三层拆规则的 L2.5 面：七薄壳转发 verify-taiji 技能 runner（剧本实体 model-tiers-*.mjs 登记在技能 scenarios/ 与 features/，技能目录不入库）；七 case 共用同一 dev 实例、资源键 dev-app 串行（acceptance 探针约定）；能力登记面 = verify-taiji capabilities/model-tiers.md + P0-P1-COVERAGE 矩阵行",
       "run": "node e2e/model-tiers/<case>.mjs --repo . --artifacts-dir .run/model-tiers-artifacts/<case>（逐 case 命令见运行目录 acceptance.md case 表）"
+    },
+    {
+      "id": "E2E-INTEG-36",
+      "summary": "tail-reader prune wave2 集成池（segments sidecar 真文件读写族：writeSegmentsMetadata 写入上界 drop-oldest 淘汰 / sidecar mtime+size 读缓存 / 快照 fileChanges 预算 / 确认前沿回收四族，25 用例）——集成门控资产漏 E2E-INTEG 登记致 CI slow-case 默认轨误判红（ubuntu FS 上 600 次原子写 2.4-2.9s），登记后归门控豁免轨",
+      "scope": [
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/runtime/src/services/session/tail-reader-file.ts",
+        "packages/runtime/src/services/session/tail-reader-frame.ts",
+        "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts"
+      ],
+      "layer": "L2",
+      "assets": [
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/tail-reader-prune-wave2.test.ts",
+      "owner": "packages/runtime",
+      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
+      "note": "R2 态 + 集成池登记（mkdtemp 真文件族，test-guard/integration-fs-pool.json 已登记；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。E2E-INTEG-29 同款先例：池文件漏本表 E2E-INTEG 登记，CI slow-case 默认轨按 junit 时长判红（ubuntu runner 上 writeSegmentsMetadata 600 次原子写 2.37→2.90s，本地 mac 0.46s），登记后归门控豁免轨。serial=false（独立 mkdtemp tmp 树族）。"
     }
   ]
 }
