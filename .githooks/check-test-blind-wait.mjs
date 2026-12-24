@@ -44,6 +44,14 @@ const BLIND_WAIT_EXEMPT = {
   // fire-and-forget 微任务让渡 + settleQuiet 静默窗（observe「不产生响应」否定断言）
   'packages/runtime/test/domains-bundle.test.ts':
     'settleQuiet 静默窗 / 10ms 条件轮询 helper（observe 否定断言无确定性完成信号）',
+  // LC-C1 用 1ms 间隔制造真实 worker 线程交错（跨线程回复到达时机无确定性信号，
+  // 不得序列化轮次——否则失去竞态测试意义）；同文件其他等待已事件化
+  'packages/runtime/test/lifecycle-races.test.ts':
+    'LC-C1 1ms 间隔制造真实 worker 线程交错（跨线程回复时机无确定性信号）',
+  // 真 fs.watch：挂载完成无 ready 事件（挂载前事件丢失需重注入轮询）；删/置换后拆
+  // watcher 也无回调信号，只能条件轮询
+  'packages/runtime/test/file-live-fs.integration.test.ts':
+    '真 fs.watch 无 ready/拆 watcher 信号，需重注入式条件轮询（集成门控）',
 }
 
 // 形态 1：resolve 形态盲等（反向引用保证 resolve 变量与 setTimeout 首参一致）

@@ -164,26 +164,36 @@ function makeDescriptor(overrides: Partial<PluginDescriptor> = {}): PluginDescri
   }
 }
 
-/** 轮询等待条件成立（上限 timeoutMs），避免固定 sleep 猜时序 */
-async function waitFor(cond: () => boolean, timeoutMs = 3000): Promise<void> {
-  const start = Date.now()
-  while (!cond()) {
-    if (Date.now() - start > timeoutMs) {
-      throw new Error('waitFor timeout')
-    }
-    await new Promise((r) => setTimeout(r, 25))
-  }
-}
-
 describe('生命周期竞态（lifecycle races）', () => {
   let warnCalls: string[][] = []
   let errorCalls: unknown[][] = []
+  const warnWaiters = new Set<() => void>()
+
+  /** 等 console.warn 累计达 count 次（warn 事件驱动；timeoutMs 仅失败兑底上限）。 */
+  function waitForWarns(count: number, timeoutMs = 3000): Promise<void> {
+    if (warnCalls.length >= count) return Promise.resolve()
+    return new Promise<void>((resolve, reject) => {
+      const onWarn = (): void => {
+        if (warnCalls.length < count) return
+        clearTimeout(timer)
+        warnWaiters.delete(onWarn)
+        resolve()
+      }
+      const timer = setTimeout(() => {
+        warnWaiters.delete(onWarn)
+        reject(new Error(`waitForWarns timeout (${warnCalls.length}/${count})`))
+      }, timeoutMs)
+      warnWaiters.add(onWarn)
+    })
+  }
 
   beforeEach(() => {
     warnCalls = []
     errorCalls = []
+    warnWaiters.clear()
     vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
       warnCalls.push(args.map(String))
+      for (const cb of [...warnWaiters]) cb()
     })
     vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
       errorCalls.push(args)
@@ -465,8 +475,14 @@ describe('生命周期竞态（lifecycle races）', () => {
       expect(host.getWorkerHandleById(workerId)).toBeUndefined()
       expect(host.getWorkerHandle('lc-fatal')).toBeUndefined()
 
-      // 幂等：terminate 触发的 exit(code=1) / 重复 fatal_error 不再触发 crash 回调
-      await new Promise((r) => setTimeout(r, 50))
+      // 幂等：等 terminate 触发的真实 worker exit 事件（其后 exit handler 不再触发 crash 回调）
+      await new Promise<void>((resolve) => {
+        if (worker.threadId === -1) {
+          resolve()
+          return
+        }
+        worker.once('exit', () => resolve())
+      })
       expect(crashes).toHaveLength(1)
     } finally {
       await host.shutdown()
@@ -635,7 +651,7 @@ describe('生命周期竞态（lifecycle races）', () => {
       handle.postMessage({ type: 'send-null' })
       handle.postMessage({ type: 'send-big' })
 
-      await waitFor(() => warnCalls.length >= 2)
+      await waitForWarns(2)
 
       const warns = warnCalls.map(c => String(c[0]))
       expect(warns.some(w => w.includes('discarding malformed message from'))).toBe(true)

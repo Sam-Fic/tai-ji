@@ -10,7 +10,7 @@ import { RuntimeServer } from '../../transport/server.js';
 import type { ClientMessage } from '@taiji/shared';
 import { getDataDir } from '@taiji/shared/paths';
 import { ZCODE_PI_SYNCED_PROVIDER_CONFIG_SEGMENTS } from '@zhushanwen/subagent-engine-sdk';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -677,8 +677,11 @@ describe('zcode-provider-sync', () => {
     it('幂等：同输入二次同步跳写（mtime 不变）', async () => {
       const deps = stepfunDeps()
       await syncZcodeProviders(deps)
+      // 显式回拨 mtime 到可分辨的过去时刻（替代等待文件系统时间戳精度）：
+      // 二次同步若发生写盘，mtime 必与回拨值不同
+      const past = new Date(Date.now() - 60_000)
+      utimesSync(paths.syncedCopyPath, past, past)
       const firstMtime = statSync(paths.syncedCopyPath).mtimeMs
-      await new Promise(resolve => setTimeout(resolve, 10))
       await syncZcodeProviders(deps)
       expect(statSync(paths.syncedCopyPath).mtimeMs).toBe(firstMtime)
     })

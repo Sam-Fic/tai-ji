@@ -12,7 +12,7 @@ import { parseZcodeProviders } from '../parsers/zcode-parser.js';
 import { migrateProviderExtras, readExtrasWithFallback } from '../provider-extras-migration.js';
 import { parseProviders, type ParseResult } from '../provider-parser.js';
 import type { ProviderId } from '@taiji/shared';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -683,12 +683,14 @@ describe('A1-2 幂等（验收 1 后半）', () => {
     expect(first.noOp).toBe(false)
 
     const modelsPath = join(agentDir_m2_m2_z3, 'models.json')
+    // 把两份文件的 mtime 显式回拨到可分辨的过去时刻（替代等待文件系统时间戳精度）：
+    // 二次迁移若发生任何写盘，mtime 必与回拨值不同
+    const past = new Date(Date.now() - 60_000)
+    utimesSync(modelsPath, past, past)
+    utimesSync(extrasPath, past, past)
     const mTimeModels = statSync(modelsPath).mtimeMs
     const mTimeExtras = statSync(extrasPath).mtimeMs
     expect(listBackupFiles()).toHaveLength(1)
-
-    // 等待文件系统时间戳精度（mtime 精度 ms 级，确保潜在写入会改变 mtime）
-    await new Promise(r => setTimeout(r, 20))
 
     const second = await migrateProviderExtras(configStore, extrasStore)
     expect(second.noOp).toBe(true)
