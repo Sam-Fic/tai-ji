@@ -60,7 +60,7 @@ export function atomicReplaceDirSync(tmpDir: string, destDir: string, opts: Atom
     try {
       rmSync(backupDir, { recursive: true, force: true })
     } catch {
-      // 残留清理失败不阻断换代（后续 rename 决定成功与否）
+      void 0 /* 残留清理失败不阻断换代（随后 rename 决定成功与否） */
     }
   }
   const hadOld = existsSync(destDir)
@@ -89,7 +89,7 @@ export async function atomicReplaceDir(tmpDir: string, destDir: string, opts: At
     try {
       await rm(backupDir, { recursive: true, force: true })
     } catch {
-      // 残留清理失败不阻断换代（后续 rename 决定成功与否）
+      void 0 /* 残留清理失败不阻断换代（随后 rename 决定成功与否） */
     }
   }
   const hadOld = existsSync(destDir)
