@@ -21,8 +21,9 @@
  * `.zst.tmp` / 恢复与 purge 解压 `.jsonl.tmp` / 簿记 `.archive.json.tmp`），自愈表按
  * `*.tmp` 统一清收。
  */
-import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { atomicWrite } from '../../utils/fs-utils.js'
 import { regularFileGate, type RegularFileGateRead } from '@zhushanwen/extension-protocol/fs-guard'
 import { encodeCwd, getAttachmentsDir, getImageCacheDir, getSessionArtifactsDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import type { ArchiveLedger } from '@taiji/shared'
@@ -115,25 +116,13 @@ const LEDGER_JSON_INDENT = 2
  * 簿记原子写入（tmp+rename 范式）——archive 域唯一簿记写入口（C-data-11 SSOT 对齐；
  * 服务三写点与自愈补写共用本原语）。
  *
- * C-data-11 豁免声明（不消费 utils/fs-utils atomicWrite 的理由）：本域 tmp 约定 =
- * 目标 + '.tmp'（tmpPathOf），自愈行 6 按 `*.tmp` 后缀统一清收两树残留——固定后缀使
- * 崩溃残留（写中途进程死亡）落进该清理族；fs-utils 的 pid+序号后缀（`.tmp_<pid>_<seq>`）
- * 不以 `.tmp` 结尾，逃逸该族。失败路径清理对齐 atomicWrite 的 catch-unlink 语义：
- * write/rename 失败删 tmp 再原样上抛，重试调用方拿到的错误语义不变。
+ * C-data-11 tmp 约定：本域 tmp = 目标 + '.tmp'（tmpPathOf），自愈行 6 按 `*.tmp` 后缀
+ * 统一清收两树残留——固定后缀使崩溃残留（写中途进程死亡）落进该清理族。atomicWrite 的
+ * 固定 tmp 后缀模式（fixedTmpSuffix）保持该约定，失败路径清理沿用 atomicWrite 的
+ * catch-unlink 语义：write/rename 失败删 tmp 再原样上抛，重试调用方拿到的错误语义不变。
  */
 export function writeLedgerAtomic(ledgerPath: string, ledger: ArchiveLedger): void {
-  const tmp = tmpPathOf(ledgerPath)
-  try {
-    writeFileSync(tmp, `${JSON.stringify(ledger, null, LEDGER_JSON_INDENT)}\n`)
-    renameSync(tmp, ledgerPath)
-  } catch (e: unknown) {
-    try {
-      unlinkSync(tmp)
-    } catch {
-      void 0 // 清理失败不掩盖原错误
-    }
-    throw e
-  }
+  atomicWrite(ledgerPath, `${JSON.stringify(ledger, null, LEDGER_JSON_INDENT)}\n`, { fixedTmpSuffix: '.tmp' })
 }
 
 // ── 簿记扫描（只读；列表 = 扫描派生，不建独立索引，D3）─────────────────────────

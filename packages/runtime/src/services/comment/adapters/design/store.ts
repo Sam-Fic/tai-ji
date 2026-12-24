@@ -125,6 +125,8 @@ export class DesignCommentsStore {
   }
 
   save(threads: CommentThread[]): void {
+    // 原子写留在注入面内（CommentsFs 替身单测按 tmp+rename 调用序断言，且 load 侧按固定
+    // `.tmp` 形态扫残留）——不换 utils atomicWrite。
     // 会话整树已被删除时不得重建（mkdirSync 无守卫会把已删会话目录与 comments.json 复活）
     if (this.fs.sessionRootExists && !this.fs.sessionRootExists(dirname(this.dir))) {
       throw new SessionDeletedError(`会话存储目录已不存在（${dirname(this.dir)}）：会话已删除，停止写入评论`)

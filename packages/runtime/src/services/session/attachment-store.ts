@@ -14,11 +14,11 @@
  * 日志前缀保留 `[session-service]`（G3 行为等价：错误诊断流也是可观察行为，
  * 迁出不改写日志归属——与 quarantineCorruptFile 的 tag 同理）。
  */
-import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, renameSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { ensureDir } from '../../utils/fs-utils.js'
+import { ensureDir, atomicWrite } from '../../utils/fs-utils.js'
 import type { SegmentsMetadataEntry, SegmentsMetadataFile, Segment } from '@taiji/shared'
 import { IMAGE_LIMITS, isMessageId, segmentsEntryMessageId } from '@taiji/shared'
 import { SEGMENTS_SIDECAR_MAX_BYTES, SEGMENTS_SIDECAR_MAX_ENTRIES, SEGMENTS_WRITE_ENTRY_MAX_BYTES } from './chat-log-budgets.js'
@@ -305,25 +305,14 @@ function enforceSegmentsSidecarCaps(file: SegmentsMetadataFile, entryBytes: numb
   return evicted
 }
 
-// atomic 写：临时文件 + rename。POSIX 同文件系统 rename 原子；
-// Windows 目标已存在时 renameSync 抛 EPERM/ENOTEMPTY → unlink 后重试。
+// atomic 写：固定 .tmp 后缀 + rename（read/delete 侧按该后缀约定清理）；
+// Windows 目标已存在时 renameSync 抛 EPERM/ENOTEMPTY → unlink 目标后重试（atomicWrite 选项承载）。
 function writeSegmentsFileAtomic(filePath: string, file: SegmentsMetadataFile): void {
   const JSON_INDENT = 2
-  const tmpPath = filePath + '.tmp'
-  writeFileSync(tmpPath, JSON.stringify(file, null, JSON_INDENT), 'utf-8')
-  try {
-    renameSync(tmpPath, filePath)
-  } catch {
-    // eslint-disable-next-line taste/no-silent-catch -- 目标不存在属预期（首次写入）；非 enoent 也无法恢复（后续 rename 会抛）
-    try { unlinkSync(filePath) } catch { /* 目标不存在，忽略 */ }
-    try {
-      renameSync(tmpPath, filePath)
-    } catch (retryErr) {
-      // eslint-disable-next-line taste/no-silent-catch -- tmpPath 可能已被 rename 消费（并发竞争）；retryErr 才是要抛的真错误
-      try { unlinkSync(tmpPath) } catch { /* tmpPath 可能已被 rename 消费，忽略 */ }
-      throw retryErr
-    }
-  }
+  atomicWrite(filePath, JSON.stringify(file, null, JSON_INDENT), {
+    fixedTmpSuffix: '.tmp',
+    retryRenameAfterUnlink: true,
+  })
 }
 
 /** removeAttachment 的 fileName 合法性断言（路径分隔符 / .. / 控制字符 / 空串）。 */

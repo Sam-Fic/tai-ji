@@ -21,9 +21,9 @@
  * tts-cache/*.wav（可重建缓存）。
  */
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ensureDir } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import type {
   InternalSpeechRequest,
   SanitizedTtsConfig,
@@ -234,9 +234,6 @@ export class TtsService {
   private readonly cacheMaxFiles: number
   private readonly cacheMaxBytes: number
   private readonly cacheRemove: ((filePath: string) => void) | undefined
-  /** 进程内 tmp 序号：同进程多次原子写的 tmp 名互不碰撞（fs-utils 同款语义，二进制版就地实现）。 */
-  private tmpSeq = 0
-
   constructor(options: TtsServiceOptions) {
     this.dataDir = options.dataDir ?? getDataDir()
     this.createDriver = options.createDriver
@@ -314,7 +311,7 @@ export class TtsService {
 
     // ⑦ 原子写 <dataDir>/tts-cache/<hash>.wav（同目录临时文件 + rename）+ 双条件 FIFO 封顶
     this.ensureDirWithMode(cacheDir)
-    this.atomicWrite(filePath, wav)
+    atomicWrite(filePath, wav)
     enforceTtsCacheFifoCap(cacheDir, {
       maxFiles: this.cacheMaxFiles,
       maxBytes: this.cacheMaxBytes,
@@ -603,7 +600,7 @@ export class TtsService {
   /** tts.json 原子写（同目录临时文件 + rename，auth.json 先例——撕裂/半写 JSON 会使朗读与设置页双双失效）。 */
   private writeTtsStore(store: TtsStoreShape): void {
     ensureDir(this.dataDir)
-    this.atomicWrite(this.ttsConfigPath(), JSON.stringify(store, null, TTS_JSON_INDENT_SPACES))
+    atomicWrite(this.ttsConfigPath(), JSON.stringify(store, null, TTS_JSON_INDENT_SPACES))
   }
 
   /** 读 TTS 专属 secret：文件存在且内容 trim 非空才返回（缺文件/空内容 = 未配置 Key）。 */
@@ -646,25 +643,4 @@ export class TtsService {
     }
   }
 
-  /** 原子写（tts.json 与 WAV 缓存共用；string/Buffer 同型——writeFileSync 对 Buffer 输入忽略
-   *  encoding，语义同 fs-utils atomicWrite 的 tmp+rename）。 */
-  private atomicWrite(filePath: string, data: string | Buffer): void {
-    const tmpPath = `${filePath}.tmp_${process.pid}-${this.nextTmpSeq()}`
-    try {
-      writeFileSync(tmpPath, data, 'utf-8')
-      renameSync(tmpPath, filePath)
-    } catch (err) {
-      try {
-        rmSync(tmpPath, { force: true })
-      } catch {
-        void 0 /* 清理失败不掩盖原错误（fs-utils 同款语义） */
-      }
-      throw err
-    }
-  }
-
-  private nextTmpSeq(): number {
-    this.tmpSeq = (this.tmpSeq + 1) % Number.MAX_SAFE_INTEGER
-    return this.tmpSeq
-  }
 }

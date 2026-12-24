@@ -18,7 +18,7 @@
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { zstdCompressSync, zstdDecompressSync, constants as zlibConstants } from 'node:zlib'
 import { basename, join } from 'node:path'
-import { ensureDir } from '../../utils/fs-utils.js'
+import { ensureDir, atomicWrite } from '../../utils/fs-utils.js'
 import type { ArchiveLedger, ArchiveLedgerStaging, ArchiveSummary, SessionPurgeArchiveBatchReply, SessionPurgeBatchEntryResult, SessionSummary } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import { cascadeDeleteSessionContent } from '../session/session-content-cascade.js'
@@ -60,7 +60,6 @@ import {
   readLedgerFile,
   scanLedgers,
   sessionOriginalPath,
-  tmpPathOf,
   writeLedgerAtomic,
 } from './archive-paths.js'
 import type { LocatedLedger } from './archive-paths.js'
@@ -460,10 +459,8 @@ export class ArchiveService {
       params: { [zlibConstants.ZSTD_c_compressionLevel]: 3 },
     })
     const compressedPath = archiveCompressedPath(unitDir, ledger.originalFile)
-    const tmpPath = tmpPathOf(compressedPath)
     try {
-      writeFileSync(tmpPath, compressed)
-      renameSync(tmpPath, compressedPath)
+      atomicWrite(compressedPath, compressed, { fixedTmpSuffix: '.tmp' })
       unlinkSync(plainPath)
       writeLedgerAtomic(archiveLedgerPath(unitDir, ledger.originalFile), {
         ...ledger,
@@ -479,7 +476,7 @@ export class ArchiveService {
       // 触发点 #13 的旧整表广播职责由本帧 + publisher [过渡] 通道承接。
       this.deps.notifyArchivesMeta()
     } catch (e: unknown) {
-      // 残留 tmp 不回滚（自愈行 6 清收）；条目保持 staging 态，自愈行 1 重试。
+      // 写盘失败由 atomicWrite 清理 tmp（自愈行 6 仍兜底历史残片）；条目保持 staging 态，自愈行 1 重试。
       throw new ArchiveError('archive_io_error', `压缩任务写盘失败 (sessionId=${ledger.sessionId}): ${toMessage(e)}`)
     }
     return { sessionId: ledger.sessionId, compressedBytes: compressed.byteLength }
@@ -553,9 +550,7 @@ export class ArchiveService {
     // = 主文件 mtime 降序（scanner lastActiveAt 派生源），恢复的 session 构造性落组内
     // 顶部（§2 目标 4 / §5.1「原项目组顶部」）——零额外置顶机制，语义由单测锚定。
     try {
-      const tmp = tmpPathOf(originalMainPath)
-      writeFileSync(tmp, restoredContent)
-      renameSync(tmp, originalMainPath)
+      atomicWrite(originalMainPath, restoredContent, { fixedTmpSuffix: '.tmp' })
       for (const sidecar of existingSidecars(plainPath)) {
         renameSync(sidecar, originalMainPath + sidecar.slice(plainPath.length))
       }

@@ -60,9 +60,9 @@
  * getDataDir() 动态推导（禁止硬编码绝对路径）+ 模块级单例。单例风格对齐 crash-log：
  * `getRuntimeCheckpointStore()` 懒初始化（生产零新增组合根接线），未写入前零副作用。
  */
-import { readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { ensureDir } from '../../utils/fs-utils.js'
+import { ensureDir, atomicWrite } from '../../utils/fs-utils.js'
 import type { CrashLogWriter } from '@taiji/shared'
 import {
   RUN_CHECKPOINT_FAILED_PREFIX,
@@ -383,19 +383,12 @@ export class RuntimeCheckpointStore {
       this.reportWriteFailure(`serialize failed: ${e instanceof Error ? e.message : String(e)}`)
       return false
     }
-    const tmpPath = `${this.checkpointPath}.tmp`
     try {
       ensureDir(this.dir)
-      writeFileSync(tmpPath, json, 'utf8')
-      renameSync(tmpPath, this.checkpointPath)
+      atomicWrite(this.checkpointPath, json, { fixedTmpSuffix: '.tmp' })
     } catch (e: unknown) {
-      // 写失败时主文件保持上一版（rename 未发生）——消费方读到的是完整旧版而非半截新版本
-      try {
-        unlinkSync(tmpPath)
-      // eslint-disable-next-line taste/no-silent-catch -- tmp 清理由失败路径触发，ENOENT 常态；不阻断降级
-      } catch {
-        // no-op
-      }
+      // 写失败时主文件保持上一版（rename 未发生）——消费方读到的是完整旧版而非半截新版本；
+      // tmp 清理由 atomicWrite 失败路径承担。
       this.reportWriteFailure(`write failed: ${(e as NodeJS.ErrnoException).code ?? e}`)
       return false
     }

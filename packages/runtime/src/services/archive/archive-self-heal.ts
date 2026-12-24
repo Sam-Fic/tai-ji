@@ -15,9 +15,10 @@
  * 独立模块的原因：七行表是纯磁盘事实驱动的恢复逻辑，与服务编排（三操作）变化原因
  * 不同；经 HealContext 注入压缩任务派发口（服务持有在途任务表），不自持状态。
  */
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
 import { join } from 'node:path'
+import { atomicWrite } from '../../utils/fs-utils.js'
 import { encodeCwd, isPiSessionId } from '@taiji/shared/paths'
 import type { ArchiveLedger, ArchiveLedgerStaging } from '@taiji/shared'
 import { extractSessionName, parseSessionHeader } from '../../infra/pi/session-file-utils.js'
@@ -33,7 +34,6 @@ import {
   existingSidecars,
   scanLedgers,
   sessionOriginalPath,
-  tmpPathOf,
   writeLedgerAtomic,
 } from './archive-paths.js'
 
@@ -122,20 +122,9 @@ function healRestoringLedger(ctx: HealContext, l: LocatedLedger): void {
 function restorePlainFromCompressed(ctx: HealContext, l: LocatedLedger, plainPath: string): boolean {
   const compressedPath = archiveCompressedPath(l.unitDir, l.ledger.originalFile)
   if (!existsSync(compressedPath)) return false
-  const tmp = tmpPathOf(plainPath)
   try {
     const restored = zstdDecompressSync(readFileSync(compressedPath))
-    try {
-      writeFileSync(tmp, restored)
-      renameSync(tmp, plainPath)
-    } catch (e: unknown) {
-      try {
-        unlinkSync(tmp)
-      } catch {
-        void 0 // 清理失败不掩盖原错误
-      }
-      throw e
-    }
+    atomicWrite(plainPath, restored, { fixedTmpSuffix: '.tmp' })
   } catch (e: unknown) {
     ctx.warn(`[archive-self-heal] 行1b 解压回明文位失败（条目保持 staging，下次启动重试）(sessionId=${l.ledger.sessionId}): ${toMessage(e)}`)
     return false

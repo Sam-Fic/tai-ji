@@ -11,9 +11,10 @@
 
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { appendFile, mkdir, readFile, rename, truncate, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, truncate } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
+import { atomicWriteAsync } from '../../utils/fs-utils.js'
 import type { LedgerRowType, UsageLedgerRecord, UsageSource } from '@taiji/shared'
 import { LEDGER_ROW_MAX_VERSION, LEDGER_ROW_TYPES } from '@taiji/shared'
 import { getUsageLedgerDir } from '@taiji/shared/paths'
@@ -376,9 +377,7 @@ function buildValidatedCursor(c: ValidatedCursorCore): LedgerCursor {
 export async function writeCursors(cursors: LedgerCursors, env?: NodeJS.ProcessEnv): Promise<void> {
   const { dir, cursors: file } = ledgerPaths(env)
   await mkdir(dir, { recursive: true })
-  const tmp = `${file}.tmp`
-  await writeFile(tmp, JSON.stringify(cursors), 'utf8')
-  await rename(tmp, file)
+  await atomicWriteAsync(file, JSON.stringify(cursors), { fixedTmpSuffix: '.tmp' })
 }
 
 /**

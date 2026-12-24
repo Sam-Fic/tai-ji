@@ -11,16 +11,8 @@
  *
  * 安全约束：文件内容是 OAuth token，权限 0600；任何路径不得打印 credential。
  */
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from 'node:fs'
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { atomicWrite } from '../../utils/fs-utils.js'
 import { withFileLockAsync } from '../../utils/file-lock.js'
 
 /** auth.json 凭据文件权限：0600 = 仅 owner 可读写（文件内容是 OAuth token，见文件头安全约束） */
@@ -85,16 +77,12 @@ function ensureFileExists(filePath: string): void {
  * 但显式 chmod 使权限位不依赖实现细节）。
  */
 function writeFileAtomic(filePath: string, content: string): void {
-  const tmpPath = `${filePath}.tmp`
-  const fd = openSync(tmpPath, 'w', OWNER_READ_WRITE_MODE)
-  try {
-    writeFileSync(fd, content, 'utf-8')
-    fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-  renameSync(tmpPath, filePath)
-  chmodSync(filePath, OWNER_READ_WRITE_MODE)
+  atomicWrite(filePath, content, {
+    fixedTmpSuffix: '.tmp',
+    mode: OWNER_READ_WRITE_MODE,
+    fsync: true,
+    enforceModeAfterRename: true,
+  })
 }
 
 /**

@@ -138,6 +138,75 @@ describe('ensureDir', () => {
   })
 })
 
+describe('atomicWrite 扩展选项', () => {
+  it('Buffer 入参逐字节落盘', () => {
+    const dir = makeTmpDir('fs-utils-buffer-')
+    try {
+      const target = join(dir, 'b.bin')
+      const data = Buffer.from([0, 1, 2, 255, 65])
+      atomicWrite(target, data)
+      expect(readFileSync(target)).toEqual(data)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('fixedTmpSuffix 使用固定 tmp 名并成功 rename；失败路径清理该固定 tmp', () => {
+    const dir = makeTmpDir('fs-utils-fixed-')
+    try {
+      const target = join(dir, 'f.json')
+      atomicWrite(target, 'v1', { fixedTmpSuffix: '.tmp' })
+      expect(readFileSync(target, 'utf-8')).toBe('v1')
+      expect(readdirSync(dir)).toEqual(['f.json'])
+      const occupied = join(dir, 'occupied')
+      mkdirSync(occupied)
+      expect(() => atomicWrite(occupied, 'x', { fixedTmpSuffix: '.tmp' })).toThrow()
+      expect(readdirSync(dir).filter(n => n.endsWith('.tmp'))).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('mode + fsync + exclusive + enforceModeAfterRename：权限位 0600 生效', () => {
+    const dir = makeTmpDir('fs-utils-mode-')
+    try {
+      const target = join(dir, 'secret.json')
+      atomicWrite(target, '{"k":1}', { mode: 0o600, fsync: true, exclusive: true, enforceModeAfterRename: true })
+      expect(readFileSync(target, 'utf-8')).toBe('{"k":1}')
+      expect(statSync(target).mode & 0o777).toBe(0o600)
+      expect(readdirSync(dir)).toEqual(['secret.json'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('retryRenameAfterUnlink：目标为目录时 rename 失败 → 不吞错且清理 tmp', () => {
+    const dir = makeTmpDir('fs-utils-retry-')
+    try {
+      const target = join(dir, 'occupied')
+      mkdirSync(target)
+      expect(() => atomicWrite(target, 'x', { fixedTmpSuffix: '.tmp', retryRenameAfterUnlink: true })).toThrow()
+      expect(readdirSync(dir).filter(n => n.endsWith('.tmp'))).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('atomicWriteAsync 支持 Buffer 与 fixedTmpSuffix / mode', async () => {
+    const dir = makeTmpDir('fs-utils-async-opts-')
+    try {
+      const target = join(dir, 'a.bin')
+      const data = Buffer.from([9, 8, 7])
+      await atomicWriteAsync(target, data, { fixedTmpSuffix: '.tmp', mode: 0o600 })
+      expect(readFileSync(target)).toEqual(data)
+      expect(statSync(target).mode & 0o777).toBe(0o600)
+      expect(readdirSync(dir)).toEqual(['a.bin'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
 // ======================================================================
 // ← src/utils/__tests__/history-reverse-read.test.ts
 // ======================================================================

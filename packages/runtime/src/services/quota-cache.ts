@@ -11,9 +11,9 @@
  * 架构约定 #2：路径用 getDataDir() 动态推导。
  */
 
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { ensureDir } from '../utils/fs-utils.js'
+import { ensureDir, atomicWrite } from '../utils/fs-utils.js'
 import type { NormalizedQuotaRow } from '@taiji/shared'
 import { getQuotaCachePath } from '@taiji/shared/provider-store-paths'
 import { logger } from '../infra/logger.js'
@@ -128,10 +128,8 @@ export class QuotaCache {
       const dir = dirname(this.filePath)
       ensureDir(dir)
 
-      // 原子写：先写 .tmp，再 rename
-      const tmpPath = `${this.filePath}.tmp`
-      writeFileSync(tmpPath, JSON.stringify(cache, null, CACHE_INDENT), 'utf-8')
-      renameSync(tmpPath, this.filePath)
+      // 原子写：固定 .tmp 后缀 + rename（tmp 失败清理由 atomicWrite 承担）
+      atomicWrite(this.filePath, JSON.stringify(cache, null, CACHE_INDENT), { fixedTmpSuffix: '.tmp' })
       // 写盘成功同步内存镜像：此后 getEntry 命中内存零磁盘读，且与磁盘逐字节一致。
       // （写盘失败时不更新内存——内存仍反映最近一次成功持久化的数据，下次 update 重试。）
       this.memoryCache = cache
@@ -139,15 +137,6 @@ export class QuotaCache {
       // 失败不删除旧缓存，只 log（架构约定 #4 落盘）
       const msg = err instanceof Error ? err.message : String(err)
       logger.warn('[quota-cache] failed to write cache', { error: msg })
-      // 清理可能残留的 .tmp 文件
-      try {
-        const tmpPath = `${this.filePath}.tmp`
-        if (existsSync(tmpPath)) unlinkSync(tmpPath)
-      } catch (cleanupErr) {
-        // 清理失败不阻断主流程，仅 debug 记录
-        const cleanupMsg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)
-        logger.debug('[quota-cache] failed to cleanup tmp file', { error: cleanupMsg })
-      }
     }
   }
 
@@ -191,10 +180,8 @@ export class QuotaCache {
         // [W1] 目录推导用 dirname()（Windows 路径分隔符，同 doUpdate）
         const dir = dirname(this.filePath)
         ensureDir(dir)
-        // 原子写：先写 .tmp，再 rename（与 doUpdate 同款）
-        const tmpPath = `${this.filePath}.tmp`
-        writeFileSync(tmpPath, JSON.stringify(cache, null, CACHE_INDENT), 'utf-8')
-        renameSync(tmpPath, this.filePath)
+        // 原子写：固定 .tmp 后缀 + rename（与 doUpdate 同款；tmp 清理由 atomicWrite 承担）
+        atomicWrite(this.filePath, JSON.stringify(cache, null, CACHE_INDENT), { fixedTmpSuffix: '.tmp' })
       }
       // 幂等：条目不存在视为成功（跳过写盘，不落盘文件）。成功路径无条件同步镜像——
       // 删除后「内存=磁盘」口径统一，getEntry 的 miss-reload 不会把已删的行取回；
@@ -206,13 +193,6 @@ export class QuotaCache {
       // 失败不删除旧缓存，只 log（架构约定 #4 落盘，与 doUpdate 同款降级）
       const msg = err instanceof Error ? err.message : String(err)
       logger.warn('[quota-cache] failed to remove cache entry', { error: msg })
-      try {
-        const tmpPath = `${this.filePath}.tmp`
-        if (existsSync(tmpPath)) unlinkSync(tmpPath)
-      } catch (cleanupErr) {
-        const cleanupMsg = cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)
-        logger.debug('[quota-cache] failed to cleanup tmp file', { error: cleanupMsg })
-      }
     }
   }
 }

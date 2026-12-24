@@ -300,7 +300,7 @@ describe('ProviderInstancesStore', () => {
     }
     expect(tmpPaths).toHaveLength(2)
     for (const tmpPath of tmpPaths) {
-      expect(tmpPath).toMatch(new RegExp(`^${filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.tmp-${process.pid}-[0-9a-f]{12}$`))
+      expect(tmpPath).toMatch(new RegExp(`^${filePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.tmp[_-]${process.pid}-[0-9a-f]{12}$`))
     }
     expect(tmpPaths[0]).not.toBe(tmpPaths[1])
     // 每次写：rename 之前本进程至少新增一次 fsync（第 1 次写 ≥1，第 2 次写 > 第 1 次写）

@@ -54,9 +54,9 @@
  * version 恒写 1、读侧不解读。
  */
 import { randomBytes } from 'node:crypto'
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { ensureDir } from '../utils/fs-utils.js'
+import { ensureDir, atomicWrite } from '../utils/fs-utils.js'
 import {
   AGGREGATION_PROVIDER_ID,
   type ProviderInstance,
@@ -152,8 +152,9 @@ const JSON_INDENT = 2
 /** 原子写 tmp 名的随机段字节数：pid + 随机段使同进程多次写、跨进程并发写的 tmp 名互不碰撞（infra/subagent-control/pid-file.ts 同形态）。 */
 const TMP_RANDOM_BYTES = 6
 
-/** 原子写 tmp 家族的文件名形态：`<文件名>.tmp-<pid>-<随机十六进制>`。 */
-const TMP_NAME_RE = /^(.+)\.tmp-(\d+)-([0-9a-f]+)$/
+/** 原子写 tmp 家族的文件名形态：`<文件名>.tmp_<pid>-<随机十六进制>`（`[_-]` 兼容旧版
+ * `.tmp-<pid>-<hex>` 存量残片——写方已统一走 fs-utils.atomicWrite 的 uniqueSuffix）。 */
+const TMP_NAME_RE = /^(.+)\.tmp[_-](\d+)-([0-9a-f]+)$/
 
 /** 控制字符（C0 与 DEL）：身份键含控制字符按 schema 不符拒绝。 */
 const CONTROL_CHARACTERS_RE = /[\u0000-\u001F\u007F]/
@@ -230,25 +231,13 @@ function ensureFileExists(filePath: string): void {
  * 语义不变；清理自身失败只残留一个 tmp，不掩盖原错误）。
  */
 function writeFileAtomic(filePath: string, content: string): void {
-  const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(TMP_RANDOM_BYTES).toString('hex')}`
-  try {
-    const fd = openSync(tmpPath, 'wx', OWNER_READ_WRITE_MODE)
-    try {
-      writeFileSync(fd, content, 'utf-8')
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-    renameSync(tmpPath, filePath)
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath)
-    } catch {
-      void 0 // 清理失败不掩盖原错误
-    }
-    throw error
-  }
-  chmodSync(filePath, OWNER_READ_WRITE_MODE)
+  atomicWrite(filePath, content, {
+    uniqueSuffix: `${String(process.pid)}-${randomBytes(TMP_RANDOM_BYTES).toString('hex')}`,
+    mode: OWNER_READ_WRITE_MODE,
+    fsync: true,
+    exclusive: true,
+    enforceModeAfterRename: true,
+  })
 }
 
 /** pid 存活判定：kill(pid, 0) 空信号探测——ESRCH = 不存在；EPERM = 存在但无权限发信号，同样算存活。 */

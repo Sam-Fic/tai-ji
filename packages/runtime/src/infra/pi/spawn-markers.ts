@@ -208,7 +208,9 @@ export function writeSpawnMarkersFile(
   const finalPath = getSpawnMarkersPath(dataDir)
   // run/ 不存在时自建（recursive 幂等；首启时 <dataDir>/run 尚未产生——先例 control socket 同款）
   fsDeps.mkdirSync(dirname(finalPath), { recursive: true })
-  // tmp 必须与终态文件同目录（跨文件系统 rename 不原子）；名含 pid/时戳/序号防并发 spawn 互撞
+  // tmp 必须与终态文件同目录（跨文件系统 rename 不原子）；名含 pid/时戳/序号防并发 spawn 互撞。
+  // 写序经注入面 fsDeps（替身按调用序断言）且 tmp 名被 TMP_RESIDUE_NAME_RE 清扫族锚定，
+  // 不换 utils atomicWrite。
   const tmpPath = `${finalPath}.tmp-${process.pid}-${Date.now()}-${tmpSeq++}`
   try {
     fsDeps.writeFileSync(tmpPath, `${JSON.stringify([...entries], null, MARKERS_JSON_INDENT)}\n`, { encoding: 'utf-8' })

@@ -11,8 +11,9 @@
  * 拒用，不部分采纳——坏配置的最坏后果是停留在上次可用数据）。
  */
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { atomicWriteAsync } from '../../utils/fs-utils.js'
 import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import { getDataDir } from '@taiji/shared/paths'
 import { getRemoteConfigCachePath } from '@taiji/shared/provider-store-paths'
@@ -149,9 +150,7 @@ function loadCache(domain: RemoteConfigDomain): RemoteCacheEnvelope | null {
 async function persistCache(domain: RemoteConfigDomain, envelope: RemoteCacheEnvelope): Promise<void> {
   const path = remoteCachePath(domain)
   await mkdir(dirname(path), { recursive: true })
-  const tmp = `${path}.tmp`
-  await writeFile(tmp, JSON.stringify(envelope, null, JSON_INDENT), 'utf-8')
-  await rename(tmp, path)
+  await atomicWriteAsync(path, JSON.stringify(envelope, null, JSON_INDENT), { fixedTmpSuffix: '.tmp' })
   cacheSnapshots.set(domain, { mtime: mtimeOf(path), envelope })
 }
 
