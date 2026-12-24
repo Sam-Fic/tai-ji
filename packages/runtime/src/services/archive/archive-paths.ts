@@ -21,8 +21,9 @@
  * `.zst.tmp` / 恢复与 purge 解压 `.jsonl.tmp` / 簿记 `.archive.json.tmp`），自愈表按
  * `*.tmp` 统一清收。
  */
-import { existsSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { regularFileGate, type RegularFileGateRead } from '@zhushanwen/extension-protocol/fs-guard'
 import { encodeCwd, getAttachmentsDir, getImageCacheDir, getSessionArtifactsDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import type { ArchiveLedger } from '@taiji/shared'
 import { parseArchiveLedger } from '@taiji/shared'
@@ -192,14 +193,12 @@ export function scanLedgers(archiveRoot: string, warn: (message: string) => void
       // DR-6：statSync 跟随符号链接（跟仓内同族读点成文先例 session-model-tail-read.ts——
       // 链接到常规文件的簿记按链接目标真实形态判定、照常读；lstat 会把链接本身判非常规
       // 误杀）。坏链接（stat 抛 ENOENT）按既有语义处理：warn + 跳过（磁盘事实保留待人工处置）。
-      let stat
-      try {
-        stat = statSync(ledgerPath)
-      } catch (e: unknown) {
-        warn(`[archive] 簿记不可 stat，跳过（磁盘事实保留，待人工处置）: ${ledgerPath} (${e instanceof Error ? e.message : String(e)})`)
+      const gate: RegularFileGateRead = regularFileGate(ledgerPath)
+      if (gate.kind === 'missing' || gate.kind === 'error') {
+        warn(`[archive] 簿记不可 stat，跳过（磁盘事实保留，待人工处置）: ${ledgerPath} (${gate.kind === 'error' ? gate.reason : 'ENOENT'})`)
         continue
       }
-      if (!stat.isFile()) {
+      if (gate.kind === 'special') {
         warn(`[archive] 簿记非常规文件（可能为 FIFO/目录占位），跳过（绝不进入读链）: ${ledgerPath}`)
         continue
       }

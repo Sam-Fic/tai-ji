@@ -11,9 +11,9 @@
  * 契约对齐源：extension 侧 extensions/shared/llm-shared 的 loadConfig/saveConfig
  * （JSON 2 空格缩进 + 尾换行 + tmp 带 pid+随机段 + lockfile = 目标文件自身 + '.lock'）。
  */
-import { mkdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { withFileLockSync } from '../utils/file-lock.js'
 
 /** JSON 序列化缩进格数（与 extension 侧 llm-shared saveConfig 的 JSON_INDENT 一致）。 */
@@ -59,7 +59,7 @@ export function rmwExtConfigField(
       base = defaultBase()
     }
     apply(base)
-    mkdirSync(dirname(configPath), { recursive: true })
+    ensureDir(dirname(configPath))
     // tmp 唯一化：对端（extension llm-shared saveConfig）写同一文件，其 tmp 已带 pid+随机段；
     // 本侧留固定 .tmp 会与旧版对端碰撞（锁互斥下无害但脏残留），对齐同形态。
     atomicWrite(configPath, `${JSON.stringify(base, null, EXT_CONFIG_JSON_INDENT)}\n`, extConfigTmpSuffix(), mode)

@@ -5,17 +5,8 @@
  * 不依赖通道状态机。
  */
 import { randomBytes } from 'node:crypto'
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from 'node:fs'
+import { ensureDir } from '../../utils/fs-utils.js'
+import { chmodSync, closeSync, existsSync, fsyncSync, openSync, renameSync, unlinkSync, writeSync } from 'node:fs'
 import { toErrorMessage } from '../../utils/errors.js'
 
 /** control 目录/文件权限（D4：run/ 0700，pid 文件 0600）。 */
@@ -30,7 +21,7 @@ const PID_TMP_RANDOM_BYTES = 6
  * 失败 fail-fast：权限面是 socket 的认证边界，早发现优于降级。
  */
 export function ensurePrivateControlDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: CONTROL_DIR_MODE })
+  ensureDir(dir, { mode: CONTROL_DIR_MODE })
   if (process.platform === 'win32') return
   try {
     chmodSync(dir, CONTROL_DIR_MODE)

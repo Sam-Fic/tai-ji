@@ -21,17 +21,9 @@
  * tts-cache/*.wav（可重建缓存）。
  */
 import { createHash } from 'node:crypto'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { chmodSync, existsSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { ensureDir } from '../utils/fs-utils.js'
 import type {
   InternalSpeechRequest,
   SanitizedTtsConfig,
@@ -610,7 +602,7 @@ export class TtsService {
 
   /** tts.json 原子写（同目录临时文件 + rename，auth.json 先例——撕裂/半写 JSON 会使朗读与设置页双双失效）。 */
   private writeTtsStore(store: TtsStoreShape): void {
-    mkdirSync(this.dataDir, { recursive: true })
+    ensureDir(this.dataDir)
     this.atomicWrite(this.ttsConfigPath(), JSON.stringify(store, null, TTS_JSON_INDENT_SPACES))
   }
 
@@ -648,7 +640,7 @@ export class TtsService {
     if (existsSync(dir)) return
     const prevUmask = process.umask(0)
     try {
-      mkdirSync(dir, { recursive: true, mode: SECRET_DIR_MODE })
+      ensureDir(dir, { mode: SECRET_DIR_MODE })
     } finally {
       process.umask(prevUmask)
     }

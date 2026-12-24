@@ -37,8 +37,9 @@
  * 准入与非活跃口径：先校验 runId 与 model，再查 `getClient(sessionId)`（undefined 或
  * `exited === true` 即抛 `Session <sid> not active` 硬拒），不 ensureActive 拉起冷/归档会话进程。
  */
-import { mkdirSync, readFileSync, unlinkSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
+import { ensureDir } from '../../utils/fs-utils.js'
 
 import { getDataDir } from '@taiji/shared/paths'
 import type { ModelSelection, WorkflowRunActionReply } from '@taiji/shared/workflow-next'
@@ -147,7 +148,7 @@ export class WorkflowNextControl {
     const requestId = this.createRequestId()
     const repliesDir = workflowActionRepliesDir(sessionId, this.dataDir)
     const replyPath = workflowActionReplyPath(sessionId, requestId, this.dataDir)
-    mkdirSync(repliesDir, { recursive: true })
+    ensureDir(repliesDir)
 
     try {
       await client.prompt(`${commandText} --__req ${requestId}`)

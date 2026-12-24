@@ -14,10 +14,11 @@
  * 日志前缀保留 `[session-service]`（G3 行为等价：错误诊断流也是可观察行为，
  * 迁出不改写日志归属——与 quarantineCorruptFile 的 tag 同理）。
  */
-import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { ensureDir } from '../../utils/fs-utils.js'
 import type { SegmentsMetadataEntry, SegmentsMetadataFile, Segment } from '@taiji/shared'
 import { IMAGE_LIMITS, isMessageId, segmentsEntryMessageId } from '@taiji/shared'
 import { SEGMENTS_SIDECAR_MAX_BYTES, SEGMENTS_SIDECAR_MAX_ENTRIES, SEGMENTS_WRITE_ENTRY_MAX_BYTES } from './chat-log-budgets.js'
@@ -80,7 +81,7 @@ export class AttachmentStore {
     const sanitized = name.replace(/[/\\:\x00-\x1f]/g, '').trim().replace(extRegExp, '') || 'image'
     try {
       const dir = sessionId ? getAttachmentsDir(sessionId) : tmpdir()
-      if (sessionId) mkdirSync(dir, { recursive: true })
+      if (sessionId) ensureDir(dir)
       const filename = `${randomUUID()}-${sanitized}.${ext}`
       const fullPath = join(dir, filename)
       writeFileSync(fullPath, Buffer.from(base64, 'base64'))
@@ -116,7 +117,7 @@ export class AttachmentStore {
     try {
       // getAttachmentsDir 内已校验 sessionId 字符集（防路径穿越）
       const dir = getAttachmentsDir(sessionId)
-      mkdirSync(dir, { recursive: true })
+      ensureDir(dir)
       const sanitized = fileName.replace(/[/\\:\x00-\x1f]/g, '').trim() || 'image'
       const newPath = join(dir, sanitized)
       // fromPath 白名单：只允许从 OS tmpdir 或目标 session attachments 迁移。
@@ -206,7 +207,7 @@ async function writeSegmentsEntry(sessionId: string, entry: SegmentsMetadataEntr
       throw new Error(`write-segments-metadata entry exceeds ${SEGMENTS_WRITE_ENTRY_MAX_BYTES} bytes (got ${entryBytes})`)
     }
     const dir = getAttachmentsDir(sessionId)
-    mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
     const filePath = join(dir, 'segments.json')
     const file = readSegmentsFileForWrite(filePath)
     // 累计上界只约束「追加新 key」；同 key 覆盖（去重重发）不因存量已满而拒绝。

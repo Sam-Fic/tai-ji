@@ -28,9 +28,10 @@
  * 取保守侧（拒绝双跑）——pid 复用导致的偶发误拒符合保守取向，恢复动作见
  * 拒绝输出与 TROUBLESHOOTING；文件缺失/损坏不阻塞启动（文件非权威）。
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
+import { ensureDir } from '../utils/fs-utils.js'
 import { RUNTIME_INSTANCE_FILE, type RuntimeInstanceRecord } from '@taiji/shared'
 
 // 文件名与记录形状的单一权威在 shared（supervisor port-discoverer 同源消费）；此处
@@ -161,7 +162,7 @@ export function registerRuntimeInstance(dataDir: string, port: number): void {
   const file = path.join(dataDir, RUNTIME_INSTANCE_FILE)
   const tmp = `${file}.${process.pid}.tmp`
   try {
-    mkdirSync(dataDir, { recursive: true })
+    ensureDir(dataDir)
     // 0600 对齐 runtime-token 先例（supervisor spawn 时 0600 写入）
     writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 })
     renameSync(tmp, file)

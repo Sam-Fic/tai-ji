@@ -17,9 +17,10 @@
  * 等价的唯一保真路径——git 自己向上找 repo 的规则覆盖「.bare 命中后遍历提前结束、但更上层
  * 还有普通 repo」的边界（该边界下旧 readGitInfoUncached 同样能解析出分支）。
  */
-import { statSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { execSync } from 'node:child_process'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { IGitRepoResolver, RepoObservation } from '../../services/ports/git-info.js'
 import { buildOutboundChildEnv } from '../spawn-env.js'
 
@@ -88,12 +89,8 @@ export class GitRepoResolver implements IGitRepoResolver {
   /** 探测 dir/.git：目录 → 普通 repo；文件且 gitdir: 前缀 → worktree（gitDir 取指针指向）。 */
   private probeGitAnchor(dir: string): GitAnchor | undefined {
     const gitPath = join(dir, '.git')
-    let stat
-    try {
-      stat = statSync(gitPath)
-    } catch {
-      return undefined
-    }
+    const stat = tryStatOrNull(gitPath)
+    if (!stat) return undefined
     if (stat.isDirectory()) {
       return { isWorktree: false, gitDir: gitPath, headPath: join(gitPath, 'HEAD') }
     }
@@ -123,11 +120,7 @@ export class GitRepoResolver implements IGitRepoResolver {
   }
 
   private probeBare(dir: string): boolean {
-    try {
-      return statSync(join(dir, '.bare')).isDirectory()
-    } catch {
-      return false
-    }
+    return tryStatOrNull(join(dir, '.bare'))?.isDirectory() ?? false
   }
 
   /**

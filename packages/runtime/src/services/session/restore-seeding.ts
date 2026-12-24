@@ -159,14 +159,9 @@ export function normalizeInactiveSessionFileIfNeeded(filePath: string, cwdFellBa
   //（restore 已销毁同 id 会话），同 basename 残留必然 stale，best-effort 清除。
   // 预检分流两路也都过此处（清扫是 readdir+unlink，零内存压力，不随预检跳过）。
   cleanupMigrateResidues(filePath)
-  let size: number
-  try {
-    size = statSync(filePath).size
-  } catch (e) {
-    // ENOENT 等：与原实现 readFileSync 的抛错同语义——restoreSession 的 try/catch
-    //（safeDestroy + rethrow）承接；renameSession 调用点有 existsSync 前置检查不经过此。
-    throw e
-  }
+  // ENOENT 等：与原实现 readFileSync 的抛错同语义——restoreSession 的 try/catch
+  //（safeDestroy + rethrow）承接；renameSession 调用点有 existsSync 前置检查不经过此。
+  const size = statSync(filePath).size
   if (size > READ_PRECHECK_MAX_BYTES) {
     // D5⑤：超阈值 → 最小规范化（不读全文）。warn 含文件大小与原因（失败要出声）。
     console.warn(

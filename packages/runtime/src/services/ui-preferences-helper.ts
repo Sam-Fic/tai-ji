@@ -25,10 +25,10 @@
  * 多窗口同 app = last-write-wins（最后切换语言的窗口权威）：写路径单点、无跨窗广播，
  * 本文件只有 runtime 写（renderer 是客户端），不构成跨进程共享写侧（不进 ADR 跨进程锁表）。
  */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UiLocale } from '@taiji/shared'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { JSON_INDENT, uniqueTmpSuffix } from './app-config-store.js'
 
 /** 读侧缺省值：文件缺失/损坏时回落（extension 侧现状本就是英文文案，故默认 `en-US`）。 */
@@ -83,7 +83,7 @@ export function writeUiPreferences(
   try {
     // 同值短路：值未变不重写（renderer 侧值检查之外的第二道，容忍其他调用方高频推送）。
     if (readUiPreferences(configDir) === locale) return { ok: true }
-    if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
+    ensureDir(configDir)
     const payload = { v: UI_PREFERENCES_VERSION, locale, updatedAt: now }
     atomicWrite(uiPreferencesPath(configDir), JSON.stringify(payload, null, JSON_INDENT), uniqueTmpSuffix())
     return { ok: true }

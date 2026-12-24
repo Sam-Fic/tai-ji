@@ -54,23 +54,9 @@
  * version 恒写 1、读侧不解读。
  */
 import { randomBytes } from 'node:crypto'
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-  type Stats,
-} from 'node:fs'
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { ensureDir } from '../utils/fs-utils.js'
 import {
   AGGREGATION_PROVIDER_ID,
   type ProviderInstance,
@@ -228,7 +214,7 @@ async function withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<
  * 已有条目（含非常规文件）时这里不落盘也不判形态，交给锁内重读 readForWrite 统一拒写。 */
 function ensureFileExists(filePath: string): void {
   const dir = dirname(filePath)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDir(dir)
   if (lstatSync(filePath, { throwIfNoEntry: false }) !== undefined) return
   writeFileSync(filePath, JSON.stringify(EMPTY_FILE, null, JSON_INDENT), { encoding: 'utf-8', mode: OWNER_READ_WRITE_MODE })
   chmodSync(filePath, OWNER_READ_WRITE_MODE)
@@ -453,7 +439,7 @@ function persistDeletePending(path: string, records: InterruptedDeleteRecord[]):
     return
   }
   const dir = dirname(path)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDir(dir)
   writeFileAtomic(path, JSON.stringify({ version: DELETE_PENDING_VERSION, deletes: records }, null, JSON_INDENT))
 }
 
@@ -690,7 +676,7 @@ function readInstancesFile(filePath: string): InstancesRead {
  * 不含存量端点三键（stripLegacyEndpointFields 兜底剥除——正常路径入参已由读侧剥除）。 */
 function writeInternal(filePath: string, file: ProviderInstancesFile): void {
   const dir = dirname(filePath)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDir(dir)
   const instances = file.instances.map(stripLegacyEndpointFields)
   writeFileAtomic(filePath, JSON.stringify({ ...file, instances, version: 1 }, null, JSON_INDENT))
 }

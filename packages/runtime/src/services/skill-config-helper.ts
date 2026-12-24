@@ -9,8 +9,9 @@
  * 移到本模块后 ConfigService 仅保留单行委托，行为 / 签名 / import 路径零变化
  *（复用 worktree-config-helper 的 accessors 注入模式，依赖经 configStore / projectRoot 参数注入）。
  */
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tryStatOrNull } from '../utils/stat-or-null.js'
 import type { SkillInfo, ScannedSkillInfo } from '@taiji/shared'
 import type { IConfigStore } from './ports/config.js'
 import { expandHome } from '../utils/path-utils.js'
@@ -95,9 +96,7 @@ function collectSkillsFromDir(dir: string, byName: Map<string, Array<{ dir: stri
     const names = readdirSync(expanded)
     for (const name of names) {
       const childDir = join(expanded, name)
-      try {
-        if (!statSync(childDir).isDirectory()) continue
-      } catch { continue }
+      if (!tryStatOrNull(childDir)?.isDirectory()) continue
       const childScanned = loadSkillFromDir(join(dir, name))
       if (childScanned) pushSkillSource(byName, join(dir, name), childScanned)
     }

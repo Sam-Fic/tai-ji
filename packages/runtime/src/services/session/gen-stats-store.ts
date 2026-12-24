@@ -36,12 +36,12 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { getDataDir } from '@taiji/shared/paths'
 import type { GenStatsCacheMiss, GenStatsDistribution } from '@taiji/shared'
 import { logger } from '../../infra/logger.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 
 // ── 类型 ─────────────────────────────────────────────────────────────
 
@@ -438,7 +438,7 @@ export function writeDayRecords<T extends GenStatsRecord>(
   filePath: string,
   records: GenStatsDayRecords<T>,
 ): GenStatsDayRecords<T> {
-  mkdirSync(dirname(filePath), { recursive: true })
+  ensureDir(dirname(filePath))
   const persisted = pruneExpiredDays(records)
   atomicWrite(filePath, JSON.stringify(persisted))
   sweepTmpOrphans(dirname(filePath))

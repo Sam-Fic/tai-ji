@@ -6,8 +6,9 @@
  * 原子写临时文件名进程唯一（pid + uuid）；文件 0600 / 目录 0700；会话整树已删时不得重建。
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { ensureDir } from '../../../../utils/fs-utils.js'
 import type { CommentThread } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionCommentsDir } from '@taiji/shared/paths'
 
@@ -34,7 +35,7 @@ const defaultFs: CommentsFs = {
   readFileSync: (p) => readFileSync(p, 'utf8'),
   writeFileSync: (p, c, opts) => writeFileSync(p, c, { encoding: 'utf8', ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) }),
   renameSync,
-  mkdirSync: (p, opts) => mkdirSync(p, { recursive: true, ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) }),
+  mkdirSync: (p, opts) => ensureDir(p, opts?.mode !== undefined ? { mode: opts.mode } : undefined),
   lstatSync: (p) => lstatSync(p),
   readdirSync: (d) => readdirSync(d),
   sessionRootExists: (dir) => existsSync(dir),

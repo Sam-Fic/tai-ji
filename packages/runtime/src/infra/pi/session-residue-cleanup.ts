@@ -10,6 +10,7 @@
 
 import { existsSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { join, dirname, basename } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 
 /**
  * 清扫该 session 文件的 `.tmp-migrate-*.jsonl` 残留（差距复审 suggestion 6）。
@@ -141,9 +142,8 @@ function collectResidueScanDirs(sessionsDir: string): string[] | null {
   try {
     for (const name of readdirSync(sessionsDir)) {
       const entryPath = join(sessionsDir, name)
-      try {
-        if (statSync(entryPath).isDirectory()) dirs.push(entryPath)
-      } catch { void 0 /* 单项 stat 失败跳过，不影响整体清扫 */ }
+      // 单项 stat 失败跳过，不影响整体清扫
+      if (tryStatOrNull(entryPath)?.isDirectory()) dirs.push(entryPath)
     }
   } catch {
     return null

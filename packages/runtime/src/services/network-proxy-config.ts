@@ -19,9 +19,10 @@
  * 手写，零新依赖。归因文案区分「代理不可达」与「代理可达但经代理出站失败」两种失败段，
  * 各附恢复指引。
  */
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import net from 'node:net'
+import { tryStatOrNull } from '../utils/stat-or-null.js'
 import {
   DEFAULT_NETWORK_PROXY_CONFIG,
   NETWORK_PROXY_PROTOCOLS,
@@ -38,7 +39,7 @@ import {
 import { getPiAgentDir } from '../infra/pi/pi-paths.js'
 import { rmwExtConfigField } from './ext-config-rmw.js'
 import { withFileLockSync } from '../utils/file-lock.js'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { forEachReversedLineChunk } from '../utils/history-reverse-read.js'
 
 // ──────────────────────── 常量 ────────────────────────
@@ -256,12 +257,9 @@ function badStatsLine(line: string): null {
  * @returns 是否执行了截断（供「累计」档 truncatedNote 判定）。
  */
 function truncateStatsIfOversized(statsPath: string): boolean {
-  let size: number
-  try {
-    size = statSync(statsPath).size
-  } catch {
-    return false // 文件不存在：无可截断
-  }
+  const statsStat = tryStatOrNull(statsPath)
+  if (!statsStat) return false // 文件不存在：无可截断
+  const size = statsStat.size
   if (size <= STATS_TRUNCATE_THRESHOLD_BYTES) return false
   let truncated = false
   withFileLockSync(statsPath, () => {
@@ -287,7 +285,7 @@ function truncateStatsIfOversized(statsPath: string): boolean {
       if (nl >= 0) text = text.slice(nl + 1)
       else text = ''
       if (stat.size > 0 && !text.endsWith('\n') && text !== '') text = `${text}\n`
-      mkdirSync(dirname(statsPath), { recursive: true })
+      ensureDir(dirname(statsPath))
       atomicWrite(statsPath, text, `truncate_${process.pid}`)
       truncated = true
     } finally {
@@ -347,7 +345,7 @@ export function getNetworkProxyStats(range: NetworkProxyStatsRange): { stats: Ne
 export function resetNetworkProxyStats(): void {
   const statsPath = getNetworkProxyStatsPath()
   withFileLockSync(statsPath, () => {
-    mkdirSync(dirname(statsPath), { recursive: true })
+    ensureDir(dirname(statsPath))
     appendFileSync(statsPath, `${JSON.stringify({ type: 'reset', ts: Date.now() })}\n`)
   })
 }

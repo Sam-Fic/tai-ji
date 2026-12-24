@@ -19,7 +19,8 @@
  * - 预检 stat 失败（含 ENOENT）→ 走原读路径，错误分级由 readFileSync 承担，预检不引入新抛错
  */
 
-import { closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { closeSync, openSync, readFileSync, readSync } from 'node:fs'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import { parseJsonl } from '../../utils/jsonl.js'
 import { isEnoent } from '../../utils/errors.js'
 import { warnOnce } from '../../utils/warn-once.js'
@@ -61,13 +62,8 @@ export function extractRecordsFromSessionFile<T>(
   filePath: string,
   reader: SessionFileExtractionReader<T>,
 ): SessionFileExtraction<T> {
-  let fileSize = -1
-  try {
-    fileSize = statSync(filePath).size
-  } catch {
-    // 预检失败不改变错误契约：fall through 到读路径，由 readFileSync 产生原分级错误
-    fileSize = -1
-  }
+  // 预检失败不改变错误契约：fall through 到读路径，由 readFileSync 产生原分级错误
+  const fileSize = tryStatOrNull(filePath)?.size ?? -1
   if (fileSize > READ_PRECHECK_MAX_BYTES) {
     console.warn(
       `[${reader.warnTag}] session file oversize ` +
@@ -202,12 +198,9 @@ export function scanRecordFamilyEntriesFromSessionFile(
   startOffset = 0,
   opts?: { maxBytes?: number },
 ): RecordFamilyScanResult | null {
-  let size: number
-  try {
-    size = statSync(filePath).size
-  } catch {
-    return { entries: [], nextOffset: startOffset, truncated: false }
-  }
+  const fileStat = tryStatOrNull(filePath)
+  if (!fileStat) return { entries: [], nextOffset: startOffset, truncated: false }
+  const size = fileStat.size
   if (size > READ_PRECHECK_MAX_BYTES) return null
   if (size < startOffset) {
     return { entries: [], nextOffset: 0, truncated: true }

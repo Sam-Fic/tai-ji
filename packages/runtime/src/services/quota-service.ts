@@ -13,8 +13,9 @@
  * 设计文档：docs/architecture/v3-specs/coding-plan-quota/design.md §2.2.3
  */
 
-import { existsSync, readFileSync, mkdirSync, writeFileSync, unlinkSync, chmodSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, unlinkSync, chmodSync } from 'node:fs'
 import { join } from 'node:path'
+import { ensureDir } from '../utils/fs-utils.js'
 import type { NormalizedQuotaRow, ProviderQuotaFetcher, QuotaAuthKind, QuotaCredentialSource, QuotaConfigurePayload, QuotaFetchFailureReason, QuotaFetcherConfig } from '@taiji/shared'
 import { mergeCookieHeader, normalizeCookieHeader, resolveQuotaCredentialSource, resolveQuotaFetcherId, supportsExclusiveCredential } from '@taiji/shared'
 import { mapLegacyWorkspaceParams, normalizeQuotaParams, paramSpecsForFetcher, resolveParamsValue } from './quota-params.js'
@@ -386,7 +387,7 @@ export class QuotaService {
     if (existsSync(this.secretsDir)) return undefined
     const prevUmask = process.umask(0)
     try {
-      mkdirSync(this.secretsDir, { recursive: true, mode: SECRET_DIR_MODE })
+      ensureDir(this.secretsDir, { mode: SECRET_DIR_MODE })
       return undefined
     } catch (err) {
       const msg = toErrorMessage(err)

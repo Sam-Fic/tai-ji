@@ -15,9 +15,10 @@
  * error envelope）；IO 失败映射 archive_io_error；操作中途崩溃由启动自愈归位
  * （archive-self-heal.ts，七行表覆盖全部中间态）。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { zstdCompressSync, zstdDecompressSync, constants as zlibConstants } from 'node:zlib'
 import { basename, join } from 'node:path'
+import { ensureDir } from '../../utils/fs-utils.js'
 import type { ArchiveLedger, ArchiveLedgerStaging, ArchiveSummary, SessionPurgeArchiveBatchReply, SessionPurgeBatchEntryResult, SessionSummary } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
 import { cascadeDeleteSessionContent } from '../session/session-content-cascade.js'
@@ -316,7 +317,7 @@ export class ArchiveService {
   /** 门 3：目标盘写失败（建桶目录失败即映射 archive_io_error——后续搬移/簿记写入同映射）。 */
   private createArchiveUnitDir(unitDir: string): void {
     try {
-      mkdirSync(unitDir, { recursive: true })
+      ensureDir(unitDir)
     } catch (e: unknown) {
       throw new ArchiveError('archive_io_error', `归档目录创建失败: ${unitDir} (${toMessage(e)})`)
     }
@@ -562,7 +563,7 @@ export class ArchiveService {
         const source = archiveAssetDomainDir(unitDir, sessionId, domain)
         if (!existsSync(source)) continue
         const dest = assetDomainSourceDir(sessionId, domain, this.dataDir)
-        mkdirSync(dest, { recursive: true })
+        ensureDir(dest)
         renameSync(source, dest)
       }
     } catch (e: unknown) {

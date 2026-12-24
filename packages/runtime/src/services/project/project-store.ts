@@ -25,7 +25,7 @@
  */
 
 import { join, dirname } from 'node:path'
-import { readFileSync, existsSync, mkdirSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import type { Project, ProjectCommandReply, ProjectStoreState } from '@taiji/shared'
 import {
   DEFAULT_PROJECT_ID,
@@ -34,7 +34,7 @@ import {
   normalizeProjectState,
 } from '@taiji/shared'
 import { quarantineCorruptFile, WriteBackCache } from '../../utils/json-store.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { isEnoent } from '../../utils/errors.js'
 
 const FILE_NAME = 'projects.json'
@@ -318,7 +318,7 @@ export class ProjectStore {
    */
   private persistToFile(data: Map<string, Project>): void {
     const dir = dirname(this.filePath)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
     const state: ProjectStoreFileState = {
       projects: Array.from(data.values()),
       activeProjectId: this.activeProjectId,

@@ -61,8 +61,9 @@
  * 本体都还在，重试删除即达终态）。
  */
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, type Dirent } from 'node:fs'
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, type Dirent } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { ensureDir } from '../../utils/fs-utils.js'
 import {
   SUBAGENT_EVENTS_SUFFIX,
   SUBAGENT_RECORD_CUSTOM_TYPE,
@@ -728,7 +729,7 @@ function stageFamilies(
       const rel = relative(subagentsDir, file)
       const dest = join(stagingDir, rel)
       try {
-        mkdirSync(dirname(dest), { recursive: true })
+        ensureDir(dirname(dest))
         copyFileSync(file, dest)
         staged.entries.push({ treePath: file, stagedPath: dest })
       } catch (e: unknown) {
@@ -762,7 +763,7 @@ function restoreStagedFamilies(
   if (staging === null) return
   for (const entry of staging.entries) {
     try {
-      mkdirSync(dirname(entry.treePath), { recursive: true })
+      ensureDir(dirname(entry.treePath))
       copyFileSync(entry.stagedPath, entry.treePath)
       entry.restored = true
     } catch (e: unknown) {

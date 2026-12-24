@@ -21,8 +21,9 @@
  * 返回扁平数组（每个源一项）。claude 项既有 skillCount 又有 agentCount；
  * codex/pi/zcode 项只有 skillCount。所有项的 providerCount 在 W1 留 undefined。
  */
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { ProviderSource, AgentSource, SourceDetectResult } from '@taiji/shared'
 
 /** skill 文件名（不分大小写匹配）。 */
@@ -124,12 +125,10 @@ function countSkillFiles(dir: string): number {
 
 /** 单条目计数：子目录走递归（子树内部降级 0）、skill.md 计 1、stat 失败跳过。 */
 function countSkillEntry(child: string, name: string): number {
-  try {
-    if (statSync(child).isDirectory()) return countSkillFilesRecursive(child)
-  } catch {
-    // 符号链接断裂/权限等，跳过该条目
-    return 0
-  }
+  const childStat = tryStatOrNull(child)
+  // 符号链接断裂/权限等，跳过该条目
+  if (childStat === null) return 0
+  if (childStat.isDirectory()) return countSkillFilesRecursive(child)
   return name.toLowerCase() === SKILL_FILE_NAME_LOWER ? 1 : 0
 }
 
@@ -145,14 +144,10 @@ function countSkillFilesRecursive(dir: string): number {
   }
   for (const name of names) {
     const child = join(dir, name)
-    let isDir = false
-    try {
-      isDir = statSync(child).isDirectory()
-    } catch {
-      // stat 失败（符号链接断裂/权限等）按跳过处理。
-      continue
-    }
-    if (isDir) {
+    const childStat = tryStatOrNull(child)
+    // stat 失败（符号链接断裂/权限等）按跳过处理。
+    if (childStat === null) continue
+    if (childStat.isDirectory()) {
       count += countSkillFilesRecursive(child)
     } else if (name.toLowerCase() === SKILL_FILE_NAME_LOWER) {
       count += 1
@@ -172,13 +167,9 @@ function countAgentFiles(dir: string): number {
   for (const name of names) {
     if (!name.toLowerCase().endsWith('.md')) continue
     const child = join(dir, name)
-    try {
-      // 只统计文件，不统计名为 *.md 的目录。
-      if (!statSync(child).isDirectory()) count += 1
-    } catch {
-      // stat 失败按跳过处理。
-      continue
-    }
+    const childStat = tryStatOrNull(child)
+    // stat 失败按跳过处理；只统计文件，不统计名为 *.md 的目录。
+    if (childStat !== null && !childStat.isDirectory()) count += 1
   }
   return count
 }

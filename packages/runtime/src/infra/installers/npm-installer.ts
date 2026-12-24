@@ -7,12 +7,13 @@
  * 原理：npm registry API 获取元数据 + HTTP 下载 tarball + tar 解压 +
  * 递归依赖安装（flat node_modules 布局）。
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import http from 'node:http'
 import https from 'node:https'
 import { createGunzip, type Gunzip } from 'node:zlib'
 import crypto from 'node:crypto'
+import { ensureDir } from '../../utils/fs-utils.js'
 import semver from 'semver'
 import { extract as tarExtract } from 'tar'
 import { toErrorMessage } from '../../utils/errors.js'
@@ -495,7 +496,7 @@ async function downloadAndExtract(
   if (existsSync(tmpDir)) {
     rmSync(tmpDir, { recursive: true, force: true })
   }
-  mkdirSync(tmpDir, { recursive: true })
+  ensureDir(tmpDir)
 
   const res = await httpGet(tarballUrl, timeout, deadline, transport)
   const final = await followRedirects(res, timeout, deadline, MAX_REDIRECTS, transport)
@@ -661,7 +662,7 @@ async function installPackageRecursive(
   if (installed.has(name)) return
   installed.add(name)
 
-  mkdirSync(nodeModulesDir, { recursive: true })
+  ensureDir(nodeModulesDir)
 
   // RT-8#3：name 经双向检查后才进 join（后续 rmSync/renameSync 均以 pkgDir 为靶）
   const metadata = await fetchMetadata(name, options?.timeout, deadline, options?.transport)

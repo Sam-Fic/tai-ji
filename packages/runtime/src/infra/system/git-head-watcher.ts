@@ -32,8 +32,9 @@
  * （observe 直带 RepoObservation，type-only import services/ports——不 value import services）。
  * 刷新语义（值变化判定 / 节流 / 广播）不属本模块，经 callbacks 上抛组合根装配的触发器。
  */
-import { watch, statSync } from 'node:fs'
+import { watch } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { RepoObservation } from '../../services/ports/git-info.js'
 
 /** debounce 窗口：首事件起算、窗口内事件合并到到点一次放行（tui WATCH_DEBOUNCE_MS 同构）。 */
@@ -178,11 +179,7 @@ export class GitHeadWatcher {
   /** 探测 gitDir 下是否存在 reftable 目录（reftable 仓库换分支改写 reftable 而非 HEAD）。 */
   private probeReftableDir(gitDir: string): string | undefined {
     const reftableDir = join(gitDir, 'reftable')
-    try {
-      return statSync(reftableDir).isDirectory() ? reftableDir : undefined
-    } catch {
-      return undefined
-    }
+    return tryStatOrNull(reftableDir)?.isDirectory() ? reftableDir : undefined
   }
 
   /** 把 cwd 记入 dir 的受影响集合，dir 尚无 watcher 则挂载（watch 构造抛 → L1）。 */

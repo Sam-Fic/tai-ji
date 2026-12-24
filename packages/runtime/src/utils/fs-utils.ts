@@ -1,5 +1,25 @@
-import { writeFileSync, renameSync, unlinkSync } from 'node:fs'
+import { mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs'
 import { writeFile, rename, unlink } from 'node:fs/promises'
+
+/**
+ * 递归建目录（幂等）：单点替代散落各处的 `mkdirSync(dir, { recursive: true })` 与
+ * `if (!existsSync(dir)) mkdirSync(...)` 冗余守卫（recursive 本身对已存在目录 no-op，
+ * 前置 existsSync 只会引入 TOCTOU 形态）。
+ *
+ * mode 语义同 mkdirSync：只作用于新建的末级目录且受进程 umask 过滤；存量目录不变
+ * （需要强制收敛权限的调用方在之后自行 chmod，如 subagent-control 的 0700 目录）。
+ */
+export interface EnsureDirOptions {
+  mode?: number
+}
+
+export function ensureDir(dir: string, opts?: EnsureDirOptions): void {
+  if (opts?.mode === undefined) {
+    mkdirSync(dir, { recursive: true })
+    return
+  }
+  mkdirSync(dir, { recursive: true, mode: opts.mode })
+}
 
 /**
  * Atomic file write (sync): write to a temp file first, then rename.

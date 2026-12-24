@@ -16,7 +16,7 @@
 // runtime 侧传 shared PI_THINKING_LEVELS（C7 实装词表，值域与 subagent-core THINKING_ORDER
 // 同源同值）。
 
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 import {
@@ -29,7 +29,7 @@ import { readEffectiveModelTiers } from '@zhushanwen/subagent-core'
 import { getPiAgentDir, getSessionModelTiersPath } from '@taiji/shared/paths'
 import { PI_THINKING_LEVELS, type ModelTiersView } from '@taiji/shared'
 
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { withFileLockSync } from '../../utils/file-lock.js'
 
 /** JSON 序列化缩进（ext-config 落盘链同款：2 空格 + 尾换行，跨进程对端可读）。 */
@@ -144,7 +144,7 @@ function writeTiersFile(targetPath: string, input: unknown, readBack: () => Mode
   try {
     withFileLockSync(targetPath, () => {
       // 目录可能不存在（首次写全局表 / 新会话首写覆盖表）——落盘链含 mkdir（C3 样板）。
-      mkdirSync(dirname(targetPath), { recursive: true })
+      ensureDir(dirname(targetPath))
       atomicWrite(targetPath, `${JSON.stringify(result.table, null, MODEL_TIERS_JSON_INDENT)}\n`)
     })
   } catch (err) {

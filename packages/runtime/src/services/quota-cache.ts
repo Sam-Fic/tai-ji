@@ -11,8 +11,9 @@
  * 架构约定 #2：路径用 getDataDir() 动态推导。
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { ensureDir } from '../utils/fs-utils.js'
 import type { NormalizedQuotaRow } from '@taiji/shared'
 import { getQuotaCachePath } from '@taiji/shared/provider-store-paths'
 import { logger } from '../infra/logger.js'
@@ -125,9 +126,7 @@ export class QuotaCache {
       // [W1] 目录推导用 dirname()，修复 Windows 路径分隔符 bug：
       // 旧 substring(0, lastIndexOf('/')) 在 Windows（\ 分隔）下 lastIndexOf('/') 返回 -1 → 空串 → mkdirSync('') EINVAL
       const dir = dirname(this.filePath)
-      if (!existsSync(dir)) {
-        mkdirSync(dir, { recursive: true })
-      }
+      ensureDir(dir)
 
       // 原子写：先写 .tmp，再 rename
       const tmpPath = `${this.filePath}.tmp`
@@ -191,9 +190,7 @@ export class QuotaCache {
         delete cache.providers[providerId]
         // [W1] 目录推导用 dirname()（Windows 路径分隔符，同 doUpdate）
         const dir = dirname(this.filePath)
-        if (!existsSync(dir)) {
-          mkdirSync(dir, { recursive: true })
-        }
+        ensureDir(dir)
         // 原子写：先写 .tmp，再 rename（与 doUpdate 同款）
         const tmpPath = `${this.filePath}.tmp`
         writeFileSync(tmpPath, JSON.stringify(cache, null, CACHE_INDENT), 'utf-8')

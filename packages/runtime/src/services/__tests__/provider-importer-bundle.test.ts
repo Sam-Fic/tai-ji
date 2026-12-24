@@ -15,9 +15,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // ======================================================================
 
 // mock atomicWrite 避免真实磁盘写入
-vi.mock('../../utils/fs-utils.js', () => ({
-  atomicWrite: vi.fn(),
-}))
+vi.mock('../../utils/fs-utils.js', async () => {
+  const fs = await import('node:fs')
+  return {
+    atomicWrite: vi.fn(),
+    ensureDir: (dir: string, opts?: { mode?: number }) => {
+      fs.mkdirSync(dir, { recursive: true, ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) })
+    },
+  }
+})
 
 
 // mock fs 模块，控制 existsSync / readFileSync / mkdirSync

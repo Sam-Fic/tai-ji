@@ -18,8 +18,9 @@
  *    live 求值）。只改目标字段，保留文件内其他字段（enabled/maxTitleLength/thinkingLevel
  *    及未来新增）。RMW / 锁协议走共享基建 ext-config-rmw.ts（单一实现点）。
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { ensureDir } from '../utils/fs-utils.js'
 import type { RenameMode, RenameStyle } from '@taiji/shared'
 import { RENAME_INSTRUCTION_MAX_LENGTH } from '@taiji/shared'
 import { getPiAgentDir } from '../infra/pi/pi-paths.js'
@@ -60,7 +61,7 @@ export function getAutoRenameEnabled(): boolean {
 export function setAutoRenameEnabled(enabled: boolean): void {
   const filePath = getAutoRenameEnabledPath()
   if (enabled) {
-    mkdirSync(dirname(filePath), { recursive: true })
+    ensureDir(dirname(filePath))
     if (!existsSync(filePath)) {
       writeFileSync(filePath, '', 'utf-8')
     }
@@ -86,7 +87,7 @@ export function ensureAutoRenameDefault(): void {
   try {
     const initializedPath = join(getPiAgentDir(), AUTO_RENAME_INITIALIZED_FILE)
     if (existsSync(initializedPath)) return
-    mkdirSync(dirname(initializedPath), { recursive: true })
+    ensureDir(dirname(initializedPath))
     // 标记已初始化（先写标记，再开开关；即使 enabled 写失败，标记已防重复）
     writeFileSync(initializedPath, '', 'utf-8')
     setAutoRenameEnabled(true)

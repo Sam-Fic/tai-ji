@@ -10,9 +10,10 @@
  * 全程 log 不抛错。差异：本模块的数据经域 guard 整体校验后才可落盘（guard 拒绝 = 整体
  * 拒用，不部分采纳——坏配置的最坏后果是停留在上次可用数据）。
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import { getDataDir } from '@taiji/shared/paths'
 import { getRemoteConfigCachePath } from '@taiji/shared/provider-store-paths'
 import { logger } from '../../infra/logger.js'
@@ -126,11 +127,7 @@ function parseCacheFile(domain: RemoteConfigDomain): RemoteCacheEnvelope | null 
 /** mtime（ms），不存在返回 -1。内存缓存失效检测用（外部无写方，理论恒命中——保留对齐
  * 家族模式，成本一次 statSync）。 */
 function mtimeOf(path: string): number {
-  try {
-    return statSync(path).mtimeMs
-  } catch {
-    return -1
-  }
+  return tryStatOrNull(path)?.mtimeMs ?? -1
 }
 
 // @data-owner #68（data-source-registry.md）：remote-config 落盘缓存的读侧内存快照（mtime

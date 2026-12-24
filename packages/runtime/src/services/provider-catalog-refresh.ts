@@ -20,9 +20,10 @@
  * 用户全局 ~/.pi/agent/。全部 IO fail-safe：文件缺失/损坏/网络失败一律回退快照，
  * 不抛错拖垮 Settings。零新依赖（Node 24 全局 fetch），无 tsup noExternal 改动。
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { tryStatOrNull } from '../utils/stat-or-null.js'
 import { getDataDir, getPiAgentDir } from '@taiji/shared/paths'
 import builtinData from '../generated/builtin-providers.json'
 import { logger } from '../infra/logger.js'
@@ -154,11 +155,7 @@ function parseCacheFile(path: string): ParsedCacheFile {
 
 /** 文件 mtime（ms），不存在返回 -1。内存缓存失效检测用。 */
 function mtimeOf(path: string): number {
-  try {
-    return statSync(path).mtimeMs
-  } catch {
-    return -1
-  }
+  return tryStatOrNull(path)?.mtimeMs ?? -1
 }
 
 type OverlaySourceSnapshot = {

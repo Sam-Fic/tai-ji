@@ -31,7 +31,7 @@
  *   同源同值——同一事件回执），payload 携带归属 sessionId。回推派发（client.prompt）
  *   不在本单元（U3 transport）。
  */
-import { existsSync, mkdirSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   ACTION_EVENT_MAP,
@@ -50,7 +50,7 @@ import {
 } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionCanvasesDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import { randomUuid } from '@taiji/core/utils/random-uuid'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import {
   CanvasDomainError,
   applyCreate,
@@ -220,7 +220,7 @@ export class CanvasService {
     }
     const canvasId = applied.state.canvasId
     this.owners.set(canvasId, ownerSessionId)
-    mkdirSync(this.canvasDir(ownerSessionId, canvasId), { recursive: true })
+    ensureDir(this.canvasDir(ownerSessionId, canvasId))
     const persisted = this.persistEvents(ownerSessionId, canvasId, this.withOwner(applied.state, ownerSessionId), applied.events, 0)
     this.states.set(canvasId, persisted.state)
     this.lastSeq.set(canvasId, persisted.seqEnd)
@@ -387,7 +387,7 @@ export class CanvasService {
       lines.push(`${JSON.stringify({ seq, eventId, ...body } satisfies CanvasPersistedEvent)}\n`)
     }
     try {
-      mkdirSync(this.canvasDir(ownerSessionId, canvasId), { recursive: true })
+      ensureDir(this.canvasDir(ownerSessionId, canvasId))
       appendFileSync(this.eventsPath(ownerSessionId, canvasId), lines.join(''), 'utf-8')
     } catch (e: unknown) {
       // 权威写入失败：内存不得超前磁盘——摘除内存镜像（下次查询从磁盘重载），错误上抛。
@@ -551,7 +551,7 @@ export class CanvasService {
 
   private writeExport(ownerSessionId: string, state: CanvasDomainState, params: CanvasExportParams, at: string): string {
     const exportsDir = join(this.canvasDir(ownerSessionId, state.canvasId), 'exports')
-    mkdirSync(exportsDir, { recursive: true })
+    ensureDir(exportsDir)
     const stamp = at.replace(/[:.]/g, '-')
     const fileName = params.target.target === 'planning-doc'
       ? `planning-doc-${stamp}.md`

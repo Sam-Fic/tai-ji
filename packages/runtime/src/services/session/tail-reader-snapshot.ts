@@ -1,5 +1,5 @@
-import { statSync } from 'node:fs'
 import { join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { ConfirmedEntry, FileChangeRecord, InflightSnapshot, Message, NoticeRecord, PathVersion, SegmentsMetadataFile } from '@taiji/shared'
 import { overrideSubagentDirectiveDisplay, resolveNoticeDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, extractLastMessageId } from '@taiji/shared'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出；Node 端从子路径 import
@@ -122,12 +122,8 @@ export function readSegmentsSidecarSync(sessionId: string): { metadata: Segments
 }
 
 function statRegularSidecar(filePath: string): { mtimeMs: number; size: number; isFile(): boolean } | undefined {
-  let stat: { mtimeMs: number; size: number; isFile(): boolean }
-  try {
-    stat = statSync(filePath)
-  } catch {
-    return undefined
-  }
+  const stat = tryStatOrNull(filePath)
+  if (stat === null) return undefined
   if (stat.isFile()) return stat // PRUNE4-RV1-SIDECAR-STAT-GATE
   console.warn(`[tail-reader] segments sidecar is not a regular file, user bubble segments degraded to plain text path=${filePath}`)
   return undefined

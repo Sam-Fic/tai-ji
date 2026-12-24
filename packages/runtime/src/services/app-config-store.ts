@@ -9,9 +9,9 @@
  * 纯函数模块：不持有 ConfigService 实例引用，所有路径经 configDir 参数注入，
  * 避免暴露 ConfigService 的私有方法可见性 + 避免循环依赖。
  */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { quarantineCorruptFile } from '../utils/json-store.js'
 
 /** JSON 序列化缩进（saveAppConfig / setSystemPromptConfig / setTerminalConfig 的 atomicWrite 共用）。 */
@@ -108,7 +108,7 @@ export function saveAppConfig(configDir: string, config: Record<string, unknown>
     }
   }
   try {
-    if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
+    ensureDir(configDir)
     // 用唯一 tmp 后缀避免并发 saveAppConfig 撞固定 .tmp 文件（同 setSystemPromptConfig）。
     atomicWrite(
       join(configDir, 'config.json'),

@@ -60,15 +60,9 @@
  * getDataDir() 动态推导（禁止硬编码绝对路径）+ 模块级单例。单例风格对齐 crash-log：
  * `getRuntimeCheckpointStore()` 懒初始化（生产零新增组合根接线），未写入前零副作用。
  */
-import {
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { ensureDir } from '../../utils/fs-utils.js'
 import type { CrashLogWriter } from '@taiji/shared'
 import {
   RUN_CHECKPOINT_FAILED_PREFIX,
@@ -391,7 +385,7 @@ export class RuntimeCheckpointStore {
     }
     const tmpPath = `${this.checkpointPath}.tmp`
     try {
-      mkdirSync(this.dir, { recursive: true })
+      ensureDir(this.dir)
       writeFileSync(tmpPath, json, 'utf8')
       renameSync(tmpPath, this.checkpointPath)
     } catch (e: unknown) {

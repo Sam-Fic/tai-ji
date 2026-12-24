@@ -28,7 +28,7 @@ import {
 import { logger } from './logger.js'
 import type { SubagentModelSwitchGateway } from '../interfaces.js'
 import type { ScannedSessionMeta } from '../services/ports/session.js'
-import { toErrorMessage } from '../utils/errors.js'
+import { isEnoent, toErrorMessage } from '../utils/errors.js'
 
 /** 结果文件读取的单次预算（uuid 命名 + 请求作用域，文件体 = 单条 JSON 应答，KB 级）。 */
 // eslint-disable-next-line no-magic-numbers -- 预算常数 256KB（256 × 1024，语义见上注）
@@ -82,10 +82,11 @@ type PromptOutcome =
  */
 function readResultFileOnce(filePath: string): string | undefined {
   try {
-    if (!existsSync(filePath)) return undefined
     return readFileSync(filePath, 'utf8').slice(0, RESULT_FILE_MAX_BYTES)
   } catch (e) {
-    logger.warn(`[subagent-model-gateway] result file read failed (${toErrorMessage(e)}): ${filePath}`)
+    if (!isEnoent(e)) {
+      logger.warn(`[subagent-model-gateway] result file read failed (${toErrorMessage(e)}): ${filePath}`)
+    }
     return undefined
   }
 }

@@ -6,9 +6,10 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
 import { basename, join } from 'node:path'
+import { ensureDir } from '../../utils/fs-utils.js'
 import type { ArchiveErrorCode, ArchiveLedger, ArchiveLedgerStaging } from '@taiji/shared'
 import { extractSessionName } from '../../infra/pi/session-file-utils.js'
 import { archiveEntryMachine } from './archive-entry-machine.js'
@@ -82,7 +83,7 @@ export function moveAssetsToUnit(params: {
       const source = assetDomainSourceDir(sessionId, domain, dataDir)
       if (!existsSync(source)) continue
       const dest = archiveAssetDomainDir(unitDir, sessionId, domain)
-      mkdirSync(dest, { recursive: true })
+      ensureDir(dest)
       renameSync(source, dest)
     }
   } catch (e: unknown) {

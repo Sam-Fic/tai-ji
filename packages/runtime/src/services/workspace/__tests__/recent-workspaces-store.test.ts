@@ -117,9 +117,15 @@ describe('RecentWorkspacesStore pin 语义', () => {
 
 describe('recent-workspaces-store', () => {
   // Mock fs-utils atomicWrite to count writes
-  vi.mock('../../../utils/fs-utils.js', () => ({
-    atomicWrite: vi.fn(),
-  }))
+  vi.mock('../../../utils/fs-utils.js', async () => {
+    const fs = await import('node:fs')
+    return {
+      atomicWrite: vi.fn(),
+      ensureDir: (dir: string, opts?: { mode?: number }) => {
+        fs.mkdirSync(dir, { recursive: true, ...(opts?.mode !== undefined ? { mode: opts.mode } : {}) })
+      },
+    }
+  })
 
   // Mock fs to control readFileSync / existsSync / mkdirSync
   vi.mock('node:fs', async () => {

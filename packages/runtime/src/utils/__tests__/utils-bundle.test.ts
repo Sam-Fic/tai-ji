@@ -1,11 +1,12 @@
-import { atomicWrite, atomicWriteAsync } from '../fs-utils.js';
+import { atomicWrite, atomicWriteAsync, ensureDir } from '../fs-utils.js';
+import { lstatOrNull, statOrNull, tryLstatOrNull, tryStatOrNull } from '../stat-or-null.js';
 import { forEachReversedLineChunk } from '../history-reverse-read.js';
 import { cleanupAgedBackupResidue } from '../json-store.js';
 import { parseRuntimeArgs } from '../runtime-args.js';
 import { spawnDataDirContractViolation } from '../runtime-env.js';
 import { _resetWarnOnceForTest, warnOnce } from '../warn-once.js';
 import { BASE_PORT, MAX_PORT } from '@taiji/shared';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
@@ -111,6 +112,31 @@ describe('atomicWriteAsync（RT-3#9 同族）', () => {
   })
 })
 });
+
+describe('ensureDir', () => {
+  it('递归创建多级目录且对已存在目录幂等', () => {
+    const dir = makeTmpDir('fs-utils-ensuredir-')
+    try {
+      const nested = join(dir, 'a', 'b', 'c')
+      ensureDir(nested)
+      expect(statSync(nested).isDirectory()).toBe(true)
+      expect(() => ensureDir(nested)).not.toThrow()
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('mode 只作用于新建目录', () => {
+    const dir = makeTmpDir('fs-utils-ensuredir-mode-')
+    try {
+      const nested = join(dir, 'secret')
+      ensureDir(nested, { mode: 0o700 })
+      expect(statSync(nested).isDirectory()).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
 
 // ======================================================================
 // ← src/utils/__tests__/history-reverse-read.test.ts
@@ -615,3 +641,36 @@ describe('warnOnce（RT-5#6）', () => {
   })
 })
 });
+
+// ======================================================================
+// ← src/utils/__tests__/stat-or-null.test.ts
+// ======================================================================
+
+describe('stat-or-null', () => {
+  it('statOrNull：存在返回 Stats，缺失/非末级 ENOENT 返回 null', () => {
+    const dir = makeTmpDir('stat-or-null-')
+    try {
+      const file = join(dir, 'f.txt')
+      writeFileSync(file, 'x')
+      expect(statOrNull(file)?.isFile()).toBe(true)
+      expect(statOrNull(join(dir, 'missing'))).toBeNull()
+      expect(lstatOrNull(join(dir, 'missing'))).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('tryStatOrNull / tryLstatOrNull：任意失败降级 null', () => {
+    const dir = makeTmpDir('stat-or-null-try-')
+    try {
+      const file = join(dir, 'f.txt')
+      writeFileSync(file, 'x')
+      expect(tryStatOrNull(file)?.isFile()).toBe(true)
+      expect(tryStatOrNull(join(dir, 'missing'))).toBeNull()
+      expect(tryLstatOrNull(join(dir, 'missing'))).toBeNull()
+      expect(tryStatOrNull(join(file, 'not-a-dir'))).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})

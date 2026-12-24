@@ -15,7 +15,7 @@
  * 「域模块自持读写 + ConfigService 单行委托」拆分；本模块同款，纯函数经 configDir
  * 参数注入，可独立单测。
  */
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   QUOTA_CALL_REFRESH_THRESHOLD_DEFAULT,
@@ -23,7 +23,7 @@ import {
   QUOTA_CALL_REFRESH_THRESHOLD_MIN,
   type QuotaCallRefreshConfig,
 } from '@taiji/shared'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { JSON_INDENT, uniqueTmpSuffix } from './app-config-store.js'
 
 /** quota-call-refresh.json 路径（configDir 经参数注入）。 */
@@ -90,7 +90,7 @@ export function setQuotaCallRefreshConfig(configDir: string, config: QuotaCallRe
     }
   }
   try {
-    if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
+    ensureDir(configDir)
     atomicWrite(
       quotaCallRefreshPath(configDir),
       JSON.stringify({ threshold: config.threshold }, null, JSON_INDENT),

@@ -27,9 +27,11 @@
  * 不变，transport/index.ts 组合根经 Facade 委托到达——u-s5 同款形态）。
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isEnoent } from '../../utils/errors.js'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type {
   Subagent,
   SubagentModelOverrideStatus,
@@ -447,11 +449,8 @@ export function encodeDirectiveText(text: string): string {
  * （pi 延迟写入窗口），错误分级由下游承载。
  */
 function isSessionFileOversize(filePath: string): boolean {
-  try {
-    return statSync(filePath).size > READ_PRECHECK_MAX_BYTES
-  } catch {
-    return false
-  }
+  const stat = tryStatOrNull(filePath)
+  return stat !== null && stat.size > READ_PRECHECK_MAX_BYTES
 }
 
 export class SessionRecords {
@@ -763,12 +762,9 @@ export class SessionRecords {
     meta: QuerySessionRef | undefined,
   ): void {
     if (meta === undefined || cache.projection === null) return
-    let size: number
-    try {
-      size = statSync(meta.filePath).size
-    } catch {
-      return
-    }
+    const fileStat = tryStatOrNull(meta.filePath)
+    if (!fileStat) return
+    const size = fileStat.size
     if (size > READ_PRECHECK_MAX_BYTES) return
     const offset = cache.projectionEntryOffset
     if (offset !== null && size < offset) {
@@ -1821,13 +1817,16 @@ export class SessionRecords {
     const resultsFile = join(getSubagentMessageResultsDir(sessionId, getConfigDir()), `${requestId}.json`)
     let raw: string | undefined
     try {
-      if (resultsFile !== undefined && existsSync(resultsFile)) {
+      if (resultsFile !== undefined) {
         raw = readFileSync(resultsFile, 'utf8').slice(0, SUBAGENT_ACTION_RESULT_MAX_BYTES)
       }
     } catch (e) {
       // 降级策略：读失败（权限 / 竞态删改）时 raw 保持 undefined，下方统一按「回执缺失」
-      // 抛分型错误如实上抛（缺失语义与文件不存在的通道级失败同形）；此处只留痕底层 IO 原因。
-      console.warn(`[session-service] subagent action result file read failed: ${toErrorMessage(e)}`)
+      // 抛分型错误如实上抛（缺失语义与文件不存在的通道级失败同形）；此处只留痕底层 IO 原因
+      //（ENOENT = 无回执文件的常态，不 warn）。
+      if (!isEnoent(e)) {
+        console.warn(`[session-service] subagent action result file read failed: ${toErrorMessage(e)}`)
+      }
     } finally {
       if (resultsFile !== undefined) {
         try {

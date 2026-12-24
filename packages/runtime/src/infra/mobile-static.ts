@@ -21,6 +21,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import * as fs from 'node:fs'
 import { basename, extname, join, resolve, sep } from 'node:path'
+import { tryStatOrNull } from '../utils/stat-or-null.js'
 import { errorCodeOf, toErrorMessage } from '../utils/errors.js'
 
 const HTTP_OK = 200
@@ -113,12 +114,7 @@ export function resolveMobileStaticRoot(options: {
     return null
   }
   const distRoot = resolve(options.mobileDist)
-  let isDirectory = false
-  try {
-    isDirectory = fs.statSync(distRoot).isDirectory()
-  } catch {
-    isDirectory = false
-  }
+  const isDirectory = tryStatOrNull(distRoot)?.isDirectory() ?? false
   if (!isDirectory) {
     console.error(
       `[runtime] remote access: 移动壳 dist 目录不存在: ${distRoot}，静态托管面已禁用（WS 与桌面面不受影响）。` +

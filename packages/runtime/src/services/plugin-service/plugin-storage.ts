@@ -1,8 +1,8 @@
-import { mkdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
 import { errorWithCode, isEnoent } from '../../utils/errors.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { quarantineCorruptFile, WriteBackCache } from '../../utils/json-store.js'
 
 // eslint-disable-next-line no-magic-numbers
@@ -28,7 +28,7 @@ export class PluginStorage {
     this.baseDir = baseDir
     this.projectRoot = projectRoot
     const pluginsDir = join(baseDir, 'plugins')
-    mkdirSync(pluginsDir, { recursive: true })
+    ensureDir(pluginsDir)
 
     this.cache = new WriteBackCache<PartitionKey, string, unknown>(
       {
@@ -136,7 +136,7 @@ export class PluginStorage {
   private persistPartition(k: PartitionKey, data: Map<string, unknown>): void {
     const filePath = this.getPartitionFilePath(k)
     const dir = dirname(filePath)
-    mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
     const obj: Record<string, unknown> = {}
     for (const [key, v] of data) obj[key] = v
     const content = JSON.stringify(obj, null, JSON_FORMAT_INDENT)

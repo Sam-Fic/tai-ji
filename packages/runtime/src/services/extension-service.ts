@@ -16,9 +16,10 @@
  * 4. finishInstall() 复制选中到 extensions/ 目录
  * 5. 清理临时目录
  */
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, lstatSync, realpathSync, cpSync, rmSync, mkdtempSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, lstatSync, realpathSync, cpSync, rmSync, mkdtempSync, renameSync } from 'node:fs'
 import { join, resolve, basename, dirname, relative, isAbsolute, delimiter } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+import { ensureDir } from '../utils/fs-utils.js'
 import type { ExtensionInfo } from '@taiji/shared'
 import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions } from '@taiji/shared'
 import semver from 'semver'
@@ -462,9 +463,7 @@ export class ExtensionService {
       const npmDir = this.npmDir
 
       // 确保 npm 目录有 package.json
-      if (!existsSync(npmDir)) {
-        mkdirSync(npmDir, { recursive: true })
-      }
+      ensureDir(npmDir)
       const pkgJsonPath = join(npmDir, 'package.json')
       if (!existsSync(pkgJsonPath)) {
         writeFileSync(pkgJsonPath, JSON.stringify({ private: true }), 'utf-8')
@@ -691,7 +690,7 @@ export class ExtensionService {
     }
 
     const tmpParent = this.tmpDir
-    mkdirSync(tmpParent, { recursive: true })
+    ensureDir(tmpParent)
 
     const tempDir = mkdtempSync(join(tmpParent, DISCOVERY_TEMP_PREFIX))
 
@@ -728,7 +727,7 @@ export class ExtensionService {
    */
   async installGitRepository(url: string): Promise<{ tempDir: string; candidates: ExtensionInfo[] }> {
     const tmpParent = this.tmpDir
-    mkdirSync(tmpParent, { recursive: true })
+    ensureDir(tmpParent)
 
     const tempDir = mkdtempSync(join(tmpParent, DISCOVERY_TEMP_PREFIX))
 
@@ -834,7 +833,7 @@ export class ExtensionService {
     }
 
     const extensionsDir = this.extensionsDir
-    mkdirSync(extensionsDir, { recursive: true })
+    ensureDir(extensionsDir)
 
     // RT-6#1 原子换代：旧实现 rmSync(destDir) 后 cpSync（先毁后写）——中途失败 =
     // 旧扩展不可恢复 + 半目录残留。现改为「cp 到 <destDir>.tmp-<pid>-<ts> → 备份名

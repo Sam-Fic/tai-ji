@@ -15,11 +15,11 @@
 
 import { join, dirname } from 'node:path'
 import { basename } from 'node:path'
-import { readFileSync, existsSync, mkdirSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { RecentWorkspaceRecord } from '@taiji/shared'
 import { quarantineCorruptFile, WriteBackCache } from '../../utils/json-store.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { isEnoent } from '../../utils/errors.js'
 
 const MAX_RECORDS = 6
@@ -172,7 +172,7 @@ export class RecentWorkspacesStore {
    */
   private persistToFile(data: Map<string, RecentWorkspaceRecord>): void {
     const dir = dirname(this.filePath)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
     const records = Array.from(data.values())
     atomicWrite(this.filePath, JSON.stringify(records, null, JSON_INDENT))
   }

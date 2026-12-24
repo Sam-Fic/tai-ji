@@ -18,9 +18,10 @@
  * （最后写者赢）由 flush 前的指纹校验 + .conflict- 备份兜底。勿在此文件加锁。
  */
 
-import { copyFileSync, readFileSync, readdirSync, renameSync, rmSync, mkdirSync, existsSync, statSync, unlinkSync } from 'node:fs'
+import { copyFileSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { atomicWrite } from './fs-utils.js'
+import { tryStatOrNull } from './stat-or-null.js'
+import { atomicWrite, ensureDir } from './fs-utils.js'
 import { isEnoent } from './errors.js'
 
 // ── JsonStore：read-through + revision 指纹校验 + 原子写 ────────────────
@@ -137,7 +138,7 @@ export class JsonStore<T> {
       return
     }
     const dir = dirname(this.path)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
     const json = JSON.stringify(value, null, this.indent)
     atomicWrite(this.path, json)
     this.cache = { value, revision: this.statRevisionSafely() }
@@ -363,9 +364,8 @@ function expandOneLevel(dir: string, seen: Set<string>): string[] {
   try {
     for (const name of readdirSync(dir)) {
       const entryPath = join(dir, name)
-      try {
-        if (statSync(entryPath).isDirectory()) push(entryPath)
-      } catch { void 0 /* 单项 stat 失败跳过 */ }
+      // 单项 stat 失败跳过
+      if (tryStatOrNull(entryPath)?.isDirectory()) push(entryPath)
     }
   } catch { void 0 /* 目录不存在/不可读：no-op（启动链兜底，失败不上抛） */ }
   return out

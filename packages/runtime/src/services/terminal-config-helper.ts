@@ -9,10 +9,10 @@
  * 相关方法，移到本模块后 ConfigService 仅保留单行委托，行为 / 签名 / import 路径零变化
  *（复用 worktree-config-helper 的 accessors 注入模式，纯函数经 configDir 参数注入）。
  */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { TerminalConfig } from '@taiji/shared'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { defaultTerminalConfig, mergeTerminalConfig } from './config-merge-helpers.js'
 import {
   JSON_INDENT,
@@ -61,7 +61,7 @@ export function setTerminalConfig(configDir: string, config: TerminalConfig): { 
   if (!validCursorStyles.includes(config.cursorStyle)) {
     return { ok: false, error: `invalid cursorStyle: ${config.cursorStyle}` }
   }
-  if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
+  ensureDir(configDir)
 
   // 用唯一 tmp 后缀避免并发 setTerminalConfig 撞固定 .tmp 文件（同 setSystemPromptConfig）
   atomicWrite(
