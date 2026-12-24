@@ -1,4 +1,5 @@
 import { closeSync, openSync, readFileSync, statSync } from 'node:fs'
+import { parseJsonl } from '../utils/jsonl.js'
 import { readJsonlTailVerifiableLine } from '../infra/pi/jsonl-tail-read.js'
 import type { ClaimLedger, DeathCause, RespondPayload, RespondTarget, SettleOutcome } from '../services/session/notify-claims.js'
 import { toErrorMessage, isEnoent } from '../utils/errors.js'
@@ -269,15 +270,8 @@ function scanAckEntry(d: Record<string, unknown>, scan: DeliveryLogScan): void {
   if (typeof id === 'string' && id !== '') scan.terminalIds.add(id)
 }
 
-/** 单行 → 投递域条目对象；空行 / 解析失败 / 非对象 / 非投递域条目 → null（伴生噪音不放大）。 */
-function parseDeliveryLogEntry(line: string): Record<string, unknown> | null {
-  if (line.trim() === '') return null
-  let entry: unknown
-  try {
-    entry = JSON.parse(line)
-  } catch {
-    return null
-  }
+/** 已解析条目 → 投递域条目对象；非对象 / 非投递域条目 → null（伴生噪音不放大）。 */
+function asDeliveryLogEntry(entry: unknown): Record<string, unknown> | null {
   if (entry === null || typeof entry !== 'object') return null
   const e = entry as Record<string, unknown>
   if (e['type'] !== 'custom' && e['type'] !== 'custom_message') return null
@@ -291,9 +285,9 @@ function customDataOf(e: Record<string, unknown>): Record<string, unknown> | nul
   return data as Record<string, unknown>
 }
 
-/** 单行分类：解析 + 按条目类型分派到各 scan* 纯函数（分派顺序 = 原实现，行为不变）。 */
-function scanDeliveryLogLine(line: string, targetSessionId: string | undefined, scan: DeliveryLogScan): void {
-  const e = parseDeliveryLogEntry(line)
+/** 条目分类：按条目类型分派到各 scan* 纯函数（分派顺序 = 原实现，行为不变）。 */
+function scanDeliveryLogEntry(entry: unknown, targetSessionId: string | undefined, scan: DeliveryLogScan): void {
+  const e = asDeliveryLogEntry(entry)
   if (e === null) return
   if (e['type'] === 'custom_message') {
     scanCustomMessageEntry(e, scan)
@@ -339,8 +333,8 @@ export function countUndeliveredFromDeliveryLog(
     targetIds: new Set<string>(),
     terminalIds: new Set<string>(),
   }
-  for (const line of text.split('\n')) {
-    scanDeliveryLogLine(line, targetSessionId, scan)
+  for (const entry of parseJsonl(text)) {
+    scanDeliveryLogEntry(entry, targetSessionId, scan)
   }
   return countUndelivered(scan, targetSessionId)
 }

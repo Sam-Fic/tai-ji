@@ -33,6 +33,7 @@
  */
 import { existsSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { parseJsonl } from '../../utils/jsonl.js'
 import {
   ACTION_EVENT_MAP,
   canvasError,
@@ -431,7 +432,8 @@ export class CanvasService {
     if (!existsSync(eventsFile)) return undefined
     // 事件流单次读入（同步段内无并发写，快照锚点校验与重放共用同一份行集——拆两处
     // readFileSync + split 是纯重复计算）。
-    const lines = readFileSync(eventsFile, 'utf-8').split('\n').filter((l) => l.trim() !== '')
+    const rawEvents = readFileSync(eventsFile, 'utf-8')
+    const lines = rawEvents.split('\n').filter((l) => l.trim() !== '')
     let state: CanvasDomainState | undefined
     let anchorSeq = 0
     const snapFile = this.snapshotPath(owner, canvasId)
@@ -454,14 +456,13 @@ export class CanvasService {
       }
     }
     let lastSeq = anchorSeq
-    for (const line of lines) {
-      let ev: CanvasPersistedEvent
-      try {
-        ev = JSON.parse(line) as CanvasPersistedEvent
-      } catch (e: unknown) {
-        // 事件流是唯一权威：行损坏无更高权威可对——fail-fast 暴露，不静默跳过（跳过 = 状态丢失）。
-        throw new Error(`[canvas-service] events.jsonl 行损坏（canvasId=${canvasId}）：${String(e)}`)
-      }
+    // 事件流是唯一权威：行损坏无更高权威可对——fail-fast 暴露，不静默跳过（跳过 = 状态丢失）。
+    const events = parseJsonl(rawEvents, {
+      onMalformedLine: (_line, cause) => {
+        throw new Error(`[canvas-service] events.jsonl 行损坏（canvasId=${canvasId}）：${String(cause)}`)
+      },
+    })
+    for (const ev of events as CanvasPersistedEvent[]) {
       lastSeq = Math.max(lastSeq, ev.seq)
       if (ev.seq <= anchorSeq) continue
       // 附属事件（DirtiedPathMarked / ReviewConverged 等：type 与 ACTION_EVENT_MAP[action]

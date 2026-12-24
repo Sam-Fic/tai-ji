@@ -1,13 +1,14 @@
 import { atomicWrite, atomicWriteAsync, ensureDir } from '../fs-utils.js';
 import { lstatOrNull, statOrNull, tryLstatOrNull, tryStatOrNull } from '../stat-or-null.js';
 import { walkFiles } from '../fs-walk.js';
+import { parseJsonl, readTailChunkFromFd } from '../jsonl.js';
 import { forEachReversedLineChunk } from '../history-reverse-read.js';
 import { cleanupAgedBackupResidue, readJsonFile, readJsonFileSync } from '../json-store.js';
 import { parseRuntimeArgs } from '../runtime-args.js';
 import { spawnDataDirContractViolation } from '../runtime-env.js';
 import { _resetWarnOnceForTest, warnOnce } from '../warn-once.js';
 import { BASE_PORT, MAX_PORT } from '@taiji/shared';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
@@ -814,6 +815,41 @@ describe('fs-walk', () => {
       const files = walkFiles(dir, { followSymlinks: true }).sort()
       expect(files).toEqual([join(dir, 'link.txt'), join(dir, 'real.txt')].sort())
     } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ======================================================================
+// ← src/utils/__tests__/jsonl.test.ts
+// ======================================================================
+
+describe('jsonl', () => {
+  it('parseJsonl：跳过空行与畸形行并把 cause 交给 onMalformedLine', () => {
+    const malformed: Array<{ line: string; isSyntax: boolean }> = []
+    const entries = parseJsonl('{"a":1}\n\nnot-json\n{"b":2}\n', {
+      onMalformedLine: (line, cause) => malformed.push({ line, isSyntax: cause instanceof SyntaxError }),
+    })
+    expect(entries).toEqual([{ a: 1 }, { b: 2 }])
+    expect(malformed).toEqual([{ line: 'not-json', isSyntax: true }])
+  })
+
+  it('readTailChunkFromFd：尾窗切头标记与文本解码', () => {
+    const dir = makeTmpDir('jsonl-tail-')
+    const file = join(dir, 'tail.jsonl')
+    writeFileSync(file, '{"v":1}\n{"v":2}\n')
+    const fd = openSync(file, 'r')
+    try {
+      const size = fstatSync(fd).size
+      const whole = readTailChunkFromFd(fd, size, 1024)
+      expect(whole.truncatedHead).toBe(false)
+      expect(whole.text).toBe('{"v":1}\n{"v":2}\n')
+      const tail = readTailChunkFromFd(fd, size, 8)
+      expect(tail.truncatedHead).toBe(true)
+      expect(tail.text.endsWith('{"v":2}\n')).toBe(true)
+      expect(readTailChunkFromFd(fd, 0, 8)).toEqual({ text: '', truncatedHead: false })
+    } finally {
+      closeSync(fd)
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })

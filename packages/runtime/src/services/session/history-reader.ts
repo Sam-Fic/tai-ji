@@ -243,7 +243,7 @@ async function readEntriesAtOffset(filePath: string, startByte: number, endByte:
     }
     const text = buf.subarray(0, read).toString('utf-8')
     const malformed = makeMalformedLineWatcher(filePath)
-    const entries = filterObjectEntries(text.split('\n').flatMap((line) => (line.trim() === '' ? [] : parseJsonl(line, malformed.opts))))
+    const entries = filterObjectEntries(parseJsonl(text, malformed.opts))
     malformed.report()
     return entries
   } finally {

@@ -19,9 +19,10 @@
  * 手写，零新依赖。归因文案区分「代理不可达」与「代理可达但经代理出站失败」两种失败段，
  * 各附恢复指引。
  */
-import { appendFileSync, closeSync, openSync, readSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, openSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import net from 'node:net'
+import { readTailChunkFromFd } from '../utils/jsonl.js'
 import { readJsonFileSync } from '../utils/json-store.js'
 import { tryStatOrNull } from '../utils/stat-or-null.js'
 import { DEFAULT_NETWORK_PROXY_CONFIG, NETWORK_PROXY_PROTOCOLS, normalizeHostname, validateNetworkProxyConfig, type NetworkProxyConfig, type NetworkProxyProtocol, type NetworkProxyServer, type NetworkProxyStats, type NetworkProxyStatsRange, type NetworkProxyTestResult, type NetworkProxyValidationResult, isPlainRecord } from '@taiji/shared'
@@ -258,17 +259,15 @@ function truncateStatsIfOversized(statsPath: string): boolean {
       // 锁内重检 size（防外层 stat 后对端已追加/截断）
       const stat = statSync(statsPath)
       if (stat.size <= STATS_TRUNCATE_THRESHOLD_BYTES) return
-      const keepLen = Math.min(stat.size, STATS_TAIL_KEEP_BYTES)
-      const buf = Buffer.alloc(keepLen)
-      const readStart = stat.size - keepLen
-      const bytesRead = readSync(fd, buf, 0, keepLen, readStart)
-      let text = buf.subarray(0, bytesRead).toString('utf-8')
-      // 行边界对齐：保留段起点（readStart > 0 恒真——触发前提 size > 5MB > 1MB）切在
+      const tail = readTailChunkFromFd(fd, stat.size, STATS_TAIL_KEEP_BYTES)
+      let text = tail.text
+      // 行边界对齐：保留段起点（truncatedHead 恒真——触发前提 size > 5MB > 1MB）切在
       // 某行中间，丢弃首个 \n（含）前的半行段。整段无换行（单行超 1MB 的损坏形态）时
       // 丢弃全部（宁可多丢一行也不保留残行，readTailBytes INVAR-tail-3 同款取舍）。
-      const nl = text.indexOf('\n')
-      if (nl >= 0) text = text.slice(nl + 1)
-      else text = ''
+      if (tail.truncatedHead) {
+        const nl = text.indexOf('\n')
+        text = nl >= 0 ? text.slice(nl + 1) : ''
+      }
       if (stat.size > 0 && !text.endsWith('\n') && text !== '') text = `${text}\n`
       ensureDir(dirname(statsPath))
       atomicWrite(statsPath, text, `truncate_${process.pid}`)
