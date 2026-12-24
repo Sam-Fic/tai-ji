@@ -36,6 +36,7 @@ import * as path from "node:path";
 
 import { getLogger } from "../core/logger.ts";
 import { toErrorMessage } from "../core/error-message.ts";
+import { GLOBAL_SLOT_KEYS } from "./global-slots.ts";
 
 const logger = getLogger("subagents");
 
@@ -45,8 +46,18 @@ const TMP_MARKER = ".tmp.";
 /** 解析约定 tmp 名：贪婪目标段 + `.tmp.` + pid + `.` + uniq（alnum/-）。 */
 const TMP_NAME_PATTERN = /^(.+)\.tmp\.(\d+)\.[0-9A-Za-z-]+$/;
 
-/** 同进程内 tmp 单调序号（与随机段联合防并发写同目标撞名）。 */
-let tmpSeq = 0;
+/** 同进程内 tmp 单调序号槽（globalThis 持有，跨 dist 主/子入口 bundle 共享计数器）。 */
+type AtomicWriteSeqSlot = { seq: number };
+const ATOMIC_WRITE_SEQ_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.atomicWriteTmpSeq);
+
+function getAtomicWriteSeqSlot(): AtomicWriteSeqSlot {
+  let slot = Reflect.get(globalThis, ATOMIC_WRITE_SEQ_SLOT_KEY) as AtomicWriteSeqSlot | undefined;
+  if (!slot) {
+    slot = { seq: 0 };
+    Reflect.set(globalThis, ATOMIC_WRITE_SEQ_SLOT_KEY, slot);
+  }
+  return slot;
+}
 
 /** 随机段生成参数：base36 编码去掉「0.x」前缀后取 6 字符。 */
 const RAND_RADIX = 36;
@@ -60,9 +71,10 @@ const RAND_SLICE_END = 8;
  * 两个 write 原语内部各自调用（每次写独立 tmp，并发写同目标互不串写）。
  */
 export function atomicTmpPathFor(filePath: string): string {
-  tmpSeq += 1;
+  const slot = getAtomicWriteSeqSlot();
+  slot.seq += 1;
   const rand = Math.random().toString(RAND_RADIX).slice(RAND_SLICE_START, RAND_SLICE_END);
-  return `${filePath}${TMP_MARKER}${process.pid}.${tmpSeq}-${rand}`;
+  return `${filePath}${TMP_MARKER}${process.pid}.${slot.seq}-${rand}`;
 }
 
 /** 约定 tmp 路径的解析视图。 */

@@ -51,13 +51,25 @@ export function runEngineCliEntry(opts: RunEngineCliEntryOptions): void {
     log(level, component, message, data) {
       // stderr 兜底先落（反向通道未就绪/失败时日志不丢）；host/log 为数据范围反向请求
       // （10s 应答分类），失败吞掉——日志侧不能拖垮主链路。
-      // debug 不写 stderr：对齐 logger.ts CONSOLE_SINK 的「debug no-op」语义——
-      // 引擎 stderr 落宿主 [rpc:stderr] 全量 ERROR 级链路，debug 刷屏会淹没真异常
+      // debug/info 不写 stderr：debug 对齐 logger.ts CONSOLE_SINK 的「debug no-op」语义，
+      // info 是托管观测档（宿主侧落 extension-logger 文件日志，EXT_LOG=1 托管恒注入）——
+      // 引擎 stderr 落宿主 [rpc:stderr] 全量 ERROR 级链路，低频观测档刷 stderr 会淹没真异常
       // （常态路径的分级降噪依赖此跳过）；host/log 反向请求仍全级别透传。
-      if (level !== "debug") {
+      if (level === "warn" || level === "error") {
         process.stderr.write(`[${level}] [${component}] ${message}${data !== undefined ? ` ${JSON.stringify(data)}` : ""}\n`);
       }
-      void server.reverseRequest("host/log", { level, component, message }).catch(() => undefined);
+      // data 原样透传：HostLogParams.data 是宿主 dispatchLog 落盘的诊断详情载体——info 级
+      // 托管观测档的 detail（dialog 收/应帧的 id/method/channel/childPid/outcome）只在 data
+      // 里，不带则宿主落盘只剩一行 message；无 data 时不占位（显式 undefined 会被序列化
+      // 成 null 形态的假字段）。
+      void server
+        .reverseRequest("host/log", {
+          level,
+          component,
+          message,
+          ...(data !== undefined ? { data } : {}),
+        })
+        .catch(() => undefined);
     },
   });
 

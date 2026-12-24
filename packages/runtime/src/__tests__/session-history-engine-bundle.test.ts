@@ -2006,7 +2006,7 @@ describe('SessionScanner W15 磁盘占位值来源标记', () => {
 describe('session-message-handler-subscribe', () => {
 describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03）', () => {
   // TC1: R-03 探针——state+stream 混合 session 正常订阅不误报 gap
-  it('TC1: mixed session (5 state + 3 stream) — gap=false, stream-only snapshot, complete stateSnapshot', async () => {
+  it('TC1: mixed session (4 state topics + 3 stream) — gap=false, stream-only snapshot, complete stateSnapshot', async () => {
     const bus = new MessageBus()
     const sid = 's1'
     bus.publish(sid, pushMsg('session.commands', { sessionId: sid, commands: [] })) // seq 1 state
@@ -2015,7 +2015,7 @@ describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03�
     bus.publish(sid, pushMsg('message.tool_call_start', { sessionId: sid, n: 2 })) // seq 4 stream
     bus.publish(sid, pushMsg('session.subagents', { sessionId: sid, subagents: [] })) // seq 5 state
     bus.publish(sid, pushMsg('message.complete', { sessionId: sid, n: 3 })) // seq 6 stream
-    bus.publish(sid, pushMsg('session.workflowUpdate', { sessionId: sid, runId: 'w1' })) // seq 7 state
+    bus.publish(sid, pushMsg('session.state_changed', { sessionId: sid, modelId: 'm1' })) // seq 7 state
     bus.publish(sid, pushMsg('session.state_changed', { sessionId: sid, modelId: 'm1' })) // seq 8 state
 
     const { cap, handler } = makeHandler({ messageBus: bus })
@@ -2036,14 +2036,13 @@ describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03�
     expect(gap).toBe(false)
     // snapshot 只含 stream 类（state 不入 ring），按 seq 顺序
     expect(snapshot.map((m) => m.seq)).toEqual([2, 4, 6])
-    // stateSnapshot 是 5 个 state topic 的 last-value
-    expect(stateSnapshot).toHaveLength(5)
+    // stateSnapshot 是 4 个 state topic 的 last-value（session.state_changed 同 typeKey 覆盖，seq 8 取代 seq 7）
+    expect(stateSnapshot).toHaveLength(4)
     expect(stateSnapshot.map((m) => m.type).sort()).toEqual([
       'context.update',
       'session.commands',
       'session.state_changed',
       'session.subagents',
-      'session.workflowUpdate',
     ])
     expect(lastSeq).toBe(8)
   })

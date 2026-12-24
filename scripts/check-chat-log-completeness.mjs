@@ -400,6 +400,7 @@ const SINGLE_SINK_ROSTER = new Map([
   ['packages/runtime/src/infra/crash-log.ts', '崩溃运行日志（进程诊断行）'],
   ['packages/runtime/src/infra/system/uncaught-policy.ts', 'uncaught 兜底日志'],
   ['packages/runtime/src/infra/subagent-control/pid-file.ts', '子代理 pid 文件'],
+  ['packages/runtime/src/infra/subagent-control/late-stdout-spill.ts', '迟到引擎帧无损外置溢出文件（会话树 logs/ 域诊断副本，帧 params 不进主日志）'],
   ['packages/runtime/src/infra/single-instance-guard.ts', '单实例锁记录'],
   ['packages/runtime/src/infra/pi/spawn-markers.ts', 'pi spawn 标记文件'],
   // pi 会话文件本体产物（fork / 导入 / 迁移 / 归档恢复的产物即新会话文件，非第二副本）

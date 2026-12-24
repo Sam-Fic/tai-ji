@@ -2,8 +2,8 @@
 //
 // session 存储树 artifacts 域目录公式（execution 域单一实现点）。
 //
-// 为什么在 execution 内重声明而不是 import workflow2/storage/spill.ts 的 runArtifactsDir：
-// execution/** 对 workflow2/** 零 import（依赖方向红线——反向已有，execution 是下层）。
+// 为什么在 execution 内重声明而不是 import 旧 run 域存储的 runArtifactsDir：
+// execution/** 对 workflow 域存储零 import（依赖方向红线——反向已有，execution 是下层）。
 // 公式与 shared paths.ts 的 getSessionArtifactsDir 同字面（`getSessionStoreDir(base) +
 // <sid> + "artifacts"`）；pi 子树禁入 '@taiji/shared/paths'（C-proc-26：其 getDataDir
 // env 缺省形态的准入检查在打包态 pi 进程内必抛——spill.ts 头注同款论证），故以

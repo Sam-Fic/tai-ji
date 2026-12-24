@@ -171,7 +171,13 @@ export interface InboundEffects {
    * payload 锚定 protocol SSOT（runtime 改形状时此处编译报错）。
    */
   onAssistantMessageEnd?(sessionId: string, payload: ServerMessageMap['message.message_end']): void
-  onWorkflowUpdate?(sessionId: string, update: ServerMessageMap['session.workflowUpdate']['update']): void
+  /**
+   * [workflow 域重做 next] workflowNext:event 增量帧兜底消费（B6 G6-2b 接线）。
+   * 帧形状锚 protocol SSOT（`{sessionId, runId, seq, event}`）；renderer 消费面只取
+   * `{sessionId, runId, seq}` 调新 store 的 onWorkflowNextFrame（帧只失效、不直写 store）。
+   * 与 session.subagents 同定位：在所有 session（含非活跃）生效，不依赖 per-focus 订阅。
+   */
+  onWorkflowNextFrame?(sessionId: string, payload: ServerMessageMap['workflowNext:event']): void
   onGlobalError?(message: string): void
   /**
    * 带 sessionId、未命中 pending 的 error envelope 兜底（D6b，integrity-hardening §3.6）。
@@ -305,7 +311,7 @@ function dispatchGlobalRouted(
  * hasOwnProperty.call 判定自有键（见 dispatchRouted 内 [Q1-4] 注释）。
  *
  * 收编 effect 类 type（session.exited / message.complete / session.subagents /
- * session.workflowUpdate / error-with-sid）：
+ * workflowNext:event / error-with-sid）：
  * remote-use 的 busy/idle/presence/deleting/deleted 分支未迁入（feat-remote-use 未合并），
  * 由 connection-lifecycle slice 承接（届时作为新条目追加，不修改路由核心）。
  *
@@ -340,7 +346,7 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
   // 恢复发生时 renderer 订阅已被 bus.clearSession 清除，帧主要经 ring 回放到达
   //（dispatchRouted replay 共享 ROUTE_TABLE effects），必须有条目才能触发 effect。
   'session.restored': {
-    // payload 锚定 protocol SSOT（runtime 改形状时此处编译报错，session.workflowUpdate 同款）。
+    // payload 锚定 protocol SSOT（runtime 改形状时此处编译报错，workflowNext:event 同款）。
     sessionEffect(sid, payload, effects) {
       effects.onSessionRestored?.(sid, payload as ServerMessageMap['session.restored'])
     },
@@ -397,13 +403,19 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
       effects.onAssistantMessageEnd?.(sid, payload as ServerMessageMap['message.message_end'])
     },
   },
-  'session.workflowUpdate': {
-    // session.workflowUpdate 兜底：workflow 增量信号触发 loadWorkflows + running 延迟重试，
-    // 同样在所有 session（含非活跃）生效，不依赖 per-focus 订阅。
-    // payload 锚定 protocol SSOT（ServerMessageMap['session.workflowUpdate']，MF-4）：
-    // update.status/runId 必填，runtime 改形状时此处编译报错，不再静默收 undefined。
+  'workflowNext:event': {
+    // workflow 域重做（next）增量帧兜底：run 事件增量信号触发新 store 重取（帧只失效、
+    // 不直写 store，C-data-04），在所有 session（含非活跃）生效，不依赖 per-focus 订阅。
+    // 跳过型检查（D2，对齐 session.subagents）：runId 非空 + seq 为数值才调 effect，
+    // 坏形状跳过 effect 但 dispatch 照常（per-session 订阅者可能自带消费逻辑）。
+    payloadGuard: (payload) => {
+      const p = payload as { runId?: unknown; seq?: unknown }
+      return typeof p.runId === 'string' && p.runId !== '' && typeof p.seq === 'number'
+    },
     sessionEffect(sid, payload, effects) {
-      effects.onWorkflowUpdate?.(sid, (payload as ServerMessageMap['session.workflowUpdate']).update)
+      // payload 锚定 protocol SSOT（ServerMessageMap['workflowNext:event']，MF-4）：
+      // runtime 改帧形状时此处编译报错，不再静默收 undefined。
+      effects.onWorkflowNextFrame?.(sid, payload as ServerMessageMap['workflowNext:event'])
     },
   },
   'error': {
@@ -434,8 +446,10 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
   'extension:widgetGui': { crossSession: true },
   'extension:notify': { crossSession: true },
   'extension.dialog': { crossSession: true }, // 点号：runtime wire 实际格式（见 ROUTE_TABLE 注释）
-  // P2-2 失效链（D-recheck2-1）：非 respond 终结（abort turn / 退出 plan / 回收 / session
-  // 销毁）的挂起 UI 请求失效广播。bridge EXTENSION_HANDLERS 有解析器（归一 'requests-invalidated'
+  // P2-2 失效链（D-recheck2-1）：挂起 UI 请求终结广播——非 respond 终结（abort turn /
+  // 退出 plan / 回收 / session 销毁）与 respond 跨端应答终结（reason='responded'，另一平级
+  // 客户端先作答，另一侧壳按同一失效链摘表单）。bridge EXTENSION_HANDLERS 有解析器（归一
+  // 'requests-invalidated'
   // 事件 → useExtensionUI 摘审批条/表单），但本表此前漏声明——帧只进 session 通道、bridge
   // （onGlobal/onCrossSession 双订阅）永收不到，审批条僵尸 ready 残留。
   'extension:requestsInvalidated': { crossSession: true },

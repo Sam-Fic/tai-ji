@@ -44,10 +44,22 @@ import type { SessionRecordsDeps } from '../session-records.js'
 import {
   SessionRecords,
   RECORD_RECONCILE_SCAN_BUDGET_MS,
+  type RecordEntriesCache,
 } from '../session-records.js'
+import type { Subagent } from '@taiji/shared'
+import type { WorkflowRun } from '@zhushanwen/subagent-core/workflow'
+import { setLogReportSink } from '../log-report-router.js'
+import { WorkflowNextProjection } from '../../workflow-next/run-projection.js'
+import {
+  InMemoryRunLogStore,
+  RUN_ID_A,
+  runCreated,
+  runInterrupted,
+  stepSettled,
+  stepStarted,
+} from '../../workflow-next/__tests__/helpers/in-memory-run-store.js'
 // [event-push-channel] 运行日志推送喂入生产路径路由（SessionRecords 构造期注册 sink）——
 // workflow 域派生信号唯一喂入源（E28 后 workflowRecordEntries 条目不再被扫描）
-import { routeLogReport } from '../log-report-router.js'
 
 /** record-entry 失效防抖窗口（ms）：与 session-records.invalidateRecordEntries 的防抖等值（该域防抖仍在，与标量快照无关）。 */
 const RECORD_ENTRY_DEBOUNCE_MS = 300
@@ -79,7 +91,11 @@ vi.mock('@taiji/shared/paths', async (importOriginal) => {
 // 足够防撞）——目录缺席 = coldReadDomain 静默空读（首建缺省语义），并发 worker 写共享
 // tmp 数据目录的 fixture 对本文件不可见，且无需任何建删清理
 beforeEach(() => { dataDirRef.dir = join(tmpdir(), `session-records-reconcile-void-${process.pid}`) })
-afterEach(() => { dataDirRef.dir = '' })
+afterEach(() => {
+  dataDirRef.dir = ''
+  setLogReportSink(null)
+  vi.restoreAllMocks()
+})
 
 /** get_entries RPC 返回形态（pi GetEntriesResponse：{entries, leafId}）。 */
 type GetEntriesResult = { data?: { entries?: unknown[]; leafId?: string | null } }
@@ -225,50 +241,23 @@ async function seedRound(
   await flushDebounce()
 }
 
-/** workflow run log run 域事件 fixture（与 session-projection-bundle 同形态，v1 信封——v!==1 被解析器拒）。 */
-function wf2Event(fields: Record<string, unknown>): { type: string; ts: number; seq: number; v: number; [key: string]: unknown } {
-  return { v: 1, ts: 1000, ...fields } as { type: string; ts: number; seq: number; v: number; [key: string]: unknown }
-}
-
-/**
- * run 域运行日志推送（生产 event-push-channel 路由）。本文件数据目录 = void 路径
- * （永不创建）：run log 目录定义在投影上但磁盘缺席，seq 从 1 连续的推送免缺口
- * 补读 = 零盘读；推送喂入在 fake timers 下同步完成。
- */
-function pushRunReport(runId: string, events: Array<{ type: string; ts: number; seq: number; [key: string]: unknown }>): void {
-  expect(routeLogReport('s1', { domain: 'run', fileKey: runId, events, sessionId: 's1', emittedAt: 1000 })).toBe(true)
-}
-
-/** workflow 域用例的 sessionStore meta 透传（ensureProjection 找到 meta 才建带事件源投影；filePath 恒不存在 = 冷扫描静默空读）。 */
-function runLogDrivenSessionStore(): Partial<SessionRecordsDeps> {
-  return {
-    sessionStore: { scanSessions: vi.fn(() => [{ id: 's1', filePath: `/nonexistent-reconcile-${process.pid}.jsonl` }]) } as unknown as ISessionStore,
-  }
-}
-
 // ── 发布门换基线（D2：发布判定 = 派生快照 vs 已发布快照）────────────────────
 
 describe('送达水位发布门', () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  it('正常路径首发：三家族帧发布且内容等价（帧形态与水位门前逐一等价）', async () => {
-    // workflow 域换运行日志推送驱动（E28 后 workflowRecordEntries 条目不再被扫描）。
-    const { records, publish, client } = makeRecords(runLogDrivenSessionStore())
+  it('正常路径首发：两家族帧发布且内容等价（帧形态与水位门前逐一等价）', async () => {
+    const { records, publish, client } = makeRecords()
     const fire = registerSession(records)
     await seedRound(records, fire, client, [
       ...subagentRecordEntries('sa-1', 'running', 'e1'),
       planStateEntry(fullPlanData('awaiting'), 'e3'),
     ], 'e3')
-    // run 注册：运行日志推送 run.created（run log 目录 = void 路径，seq 连续免补读零盘读）
-    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/test-flow.js', scriptSource: 'const x = 1', args: {} })])
 
     expect(framesOf(publish, 'session.subagents')).toHaveLength(1)
     expect((framesOf(publish, 'session.subagents')[0][1] as { payload: { subagents: Array<{ subagentId: string }> } }).payload.subagents)
       .toEqual([expect.objectContaining({ subagentId: 'sa-1', status: 'running' })])
-    expect(framesOf(publish, 'session.workflowUpdate')).toHaveLength(1)
-    expect((framesOf(publish, 'session.workflowUpdate')[0][1] as { payload: { update: { runId: string; status: string } } }).payload.update)
-      .toEqual({ runId: 'run-1', status: 'running', reason: undefined })
     expect(framesOf(publish, 'session.planState')).toHaveLength(1)
   })
 
@@ -296,28 +285,6 @@ describe('送达水位发布门', () => {
     records.invalidateRecordEntries('s1', 'subagent-record')
     await flushDebounce()
     expect(publish).toHaveBeenCalledTimes(1)
-  })
-
-  it('workflowUpdate 按差异 run 构造：多 run 仅差异 run 出信号', async () => {
-    // workflow 域换运行日志推送驱动（E28）；meta 透传同「正常路径首发」用例。
-    const { records, publish, client } = makeRecords(runLogDrivenSessionStore())
-    const fire = registerSession(records)
-    await seedRound(records, fire, client, [], 'e0')
-    // 两个新 run 注册：运行日志推送各一条 running 信号
-    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
-    pushRunReport('run-2', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-2', mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
-    expect(framesOf(publish, 'session.workflowUpdate')).toHaveLength(2) // 两个新 run 各一条
-
-    // delta：仅 run-2 翻终态 → 只出 run-2 的信号（run-1 无差异不出）
-    pushRunReport('run-2', [wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
-    const signals = framesOf(publish, 'session.workflowUpdate').map(([, m]) => (m as { payload: { update: { runId: string; status: string; reason?: string } } }).payload.update)
-    expect(signals).toHaveLength(3)
-    expect(signals[2]).toEqual({ runId: 'run-2', status: 'done', reason: 'completed' })
-
-    // [登记 §3.3 迁移] 原「running 中仅步骤数变化（trace +1）也出信号」断言保留语义但换源：
-    // agentCalls 由 run log fold 供源——步骤数/步骤状态维度由运行日志推送（step.started
-    // 等）驱动，entry 通道不可达。该维度由 session-records.test.ts「派生视图驱动信号」用例
-    // （world 装置 + run log 追加子代理终态 → stepStatuses 翻转）覆盖。
   })
 
   it('fullRebuild 内容不变零帧（cursor 自愈全量重新拉取旧形态发冗余帧——A5 已知差异锁定）', async () => {
@@ -470,18 +437,16 @@ describe('A5 反向：无 reload 演进序列', () => {
   afterEach(() => { vi.useRealTimers() })
 
   it('帧只在真实内容变化时发；最终帧 == 派生终态（消费端视图等价）', async () => {
-    // workflow 域换运行日志推送驱动（E28）。
-    const { records, publish, client } = makeRecords(runLogDrivenSessionStore())
+    const { records, publish, client } = makeRecords()
     const fire = registerSession(records)
 
-    // 轮 1：subagent 起跑（entry）+ workflow run 注册（运行日志推送）
+    // 轮 1：subagent 起跑（entry）
     await seedRound(records, fire, client, [
       ...subagentRecordEntries('sa-1', 'running', 'e1'),
     ], 'e1')
-    pushRunReport('run-1', [wf2Event({ type: 'run.created', seq: 1, runId: 'run-1', mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} })])
-    expect(publish).toHaveBeenCalledTimes(2) // subagents 全量帧 + workflow 新 run 信号
+    expect(publish).toHaveBeenCalledTimes(1) // subagents 全量帧
 
-    // 轮 2（增量）：subagent 轮终（result 写入，entry）+ run 终态（运行日志推送）+ plan 进入（entry）
+    // 轮 2（增量）：subagent 轮终（result 写入，entry）+ plan 进入（entry）
     client.getEntries.mockResolvedValue({
       data: { entries: [
         ...subagentRecordEntries('sa-1', 'idle', 'e3', { result: 'round output' }),
@@ -490,10 +455,9 @@ describe('A5 反向：无 reload 演进序列', () => {
     })
     records.invalidateRecordEntries('s1', 'subagent-record')
     await flushDebounce()
-    pushRunReport('run-1', [wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
-    expect(publish).toHaveBeenCalledTimes(5) // +subagents +workflowUpdate +planState 各一
+    expect(publish).toHaveBeenCalledTimes(3) // +subagents +planState 各一
 
-    // 轮 3（增量）：同值重复 entry（新 entryId 同内容）→ 零帧（帧序列为改动前子集：无内容变化必无帧）
+    // 轮 3（增量）：同值重复 entry（新 entryId 同内容）→ 零帧
     client.getEntries.mockResolvedValue({
       data: { entries: [
         ...subagentRecordEntries('sa-1', 'idle', 'e6', { result: 'round output' }),
@@ -502,13 +466,11 @@ describe('A5 反向：无 reload 演进序列', () => {
     })
     records.invalidateRecordEntries('s1', 'subagent-record')
     await flushDebounce()
-    expect(publish).toHaveBeenCalledTimes(5)
+    expect(publish).toHaveBeenCalledTimes(3)
 
     // 消费端最终视图等价：各家族最后帧 == 派生终态
     const lastSubagents = (framesOf(publish, 'session.subagents').at(-1)![1] as { payload: { subagents: Array<{ subagentId: string; status: string; result?: string }> } }).payload.subagents
     expect(lastSubagents).toEqual([expect.objectContaining({ subagentId: 'sa-1', status: 'idle', result: 'round output' })])
-    const lastWf = (framesOf(publish, 'session.workflowUpdate').at(-1)![1] as { payload: { update: { runId: string; status: string; reason?: string } } }).payload.update
-    expect(lastWf).toEqual({ runId: 'run-1', status: 'done', reason: 'completed' })
     const lastPlan = (framesOf(publish, 'session.planState').at(-1)![1] as { payload: { planState: { state: string } } }).payload.planState
     expect(lastPlan.state).toBe('reviewing')
   })
@@ -527,14 +489,11 @@ describe('对账轮同值增量全量比对零帧（profiling 门①·单测半�
     const subEntries = Array.from({ length: 50 }, (_, i) => subagentRecordEntries(`sa-${i}`, 'idle', `e-sub-${i}`, { task: bigTask, result: bigTask })).flat()
     const entries = [...subEntries, planStateEntry(fullPlanData('awaiting'), 'e-plan')]
 
-    const { records, publish, client } = makeRecords(runLogDrivenSessionStore())
+    const { records, publish, client } = makeRecords()
     const fire = registerSession(records)
 
-    // 轮 1：全量拉取 + 20 run log 推送 + 首发布（建立水位）
+    // 轮 1：全量拉取 + 首发布（建立水位）
     await seedRound(records, fire, client, entries, 'e-plan')
-    for (let i = 0; i < 20; i++) {
-      pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
-    }
     expect(publish).toHaveBeenCalled()
 
     // 轮 2（对账，agent_settled 路径）：增量批返回全部同值 entry（新 entryId 同内容）——
@@ -570,18 +529,15 @@ describe.skipIf(
     const subEntries = Array.from({ length: 50 }, (_, i) => subagentRecordEntries(`sa-${i}`, 'idle', `e-sub-${i}`, { task: bigTask, result: bigTask })).flat()
     const entries = [...subEntries, planStateEntry(fullPlanData('awaiting'), 'e-plan')]
 
-    const { records, publish, client } = makeRecords(runLogDrivenSessionStore())
+    const { records, publish, client } = makeRecords()
     recordsUnderTest = records
     const fire = registerSession(records)
 
-    // 轮 1：全量拉取 + 20 run log 推送 + 首发布（建立水位）
+    // 轮 1：全量拉取 + 首发布（建立水位）
     client.getEntries.mockResolvedValue({ data: { entries, leafId: 'e-plan' } })
     fire('s1')
     records.invalidateRecordEntries('s1', 'subagent-record')
     await new Promise<void>((resolve) => { setTimeout(resolve, RECORD_ENTRY_DEBOUNCE_MS + 50) })
-    for (let i = 0; i < 20; i++) {
-      pushRunReport(`run-${i}`, [wf2Event({ type: 'run.created', seq: 1, runId: `run-${i}`, mainSessionId: 's1', workflowName: 'test-flow', displayScriptPath: '/tmp/t.js', scriptSource: 'const x = 1', args: {} }), wf2Event({ type: 'run.settled', seq: 2, outcome: 'done' })])
-    }
     expect(publish).toHaveBeenCalled()
 
     // 轮 2（对账）：增量批返回全部同值 entry（新 entryId 同内容）——merge 全量 + 水位全量
@@ -794,7 +750,7 @@ describe('U6d invalidateDerivedState 撤回失效契约', () => {
 
 // ── E 程序 N1（摘要投影 G1）：派生视图发布后同拍计数回调 ────────────────────
 //
-// publishRecordChanges 尾部在 subagents/workflowUpdate 帧命中后调 notifyCountsChanged
+// publishRecordChanges 尾部在 session.subagents 帧命中后调 notifyCountsChanged
 // （UR-3 置零：计数读口与帧同一派生视图实例，无窗口）。生产 = Facade 闭包转发
 // SessionSummaryPublisher.notifySessionChanged('counts')（publisher 逐字段 diff，无
 // 变化零帧）。纯 mock 装置（本文件既有形态）。
@@ -837,5 +793,164 @@ describe('E 程序 N1：派生视图发布后同拍计数回调', () => {
     // 第二轮同内容（cursor 前进、派生快照不变）→ 零帧 → 计数回调不触发
     await seedRound(records, fire, client, entries, 'e1')
     expect(notifyCountsChanged).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ── workflow-member-running（hasRunningSubagentIds / frontierReleased 联动）──
+
+const SESSION = 'sess-member-1'
+
+afterEach(() => {
+  setLogReportSink(null)
+  vi.restoreAllMocks()
+})
+
+
+
+afterEach(() => {
+  setLogReportSink(null)
+  vi.restoreAllMocks()
+})
+
+function makeMemberRecords(): { records: SessionRecords; put: (sub: Subagent) => void } {
+  const deps: SessionRecordsDeps = {
+    pm: { getClient: vi.fn(() => undefined) } as unknown as IProcessManager,
+    sessionStore: { scanSessions: vi.fn(() => []) } as unknown as ISessionStore,
+    hasSession: () => true,
+    getMessageBus: () => ({ publish: vi.fn() } as unknown as IMessageBus),
+  }
+  const records = new SessionRecords(deps)
+  const ensureCache = (records as unknown as { ensureRecordEntriesCache(sid: string): RecordEntriesCache }).ensureRecordEntriesCache.bind(records)
+  const cache = ensureCache(SESSION)
+  return {
+    records,
+    put: (sub) => { cache.subagents.set(sub.subagentId, sub) },
+  }
+}
+
+function memberSubagent(overrides: Partial<Subagent>): Subagent {
+  return {
+    subagentId: 'sub-1',
+    sessionFile: null,
+    agent: 'general-purpose',
+    slug: 'step-5',
+    task: 'do step 5',
+    status: 'running',
+    origin: 'workflow',
+    parentRunId: RUN_ID_A,
+    stepIndex: 0,
+    ...overrides,
+  }
+}
+
+/** 构造 0..4 已落定、step 5 在跑后 interrupted 的 run 事件流（step 5 name = 'step-5'）。 */
+function frontierAtStep5Events(): ReturnType<typeof runCreated>[] {
+  const events: Array<ReturnType<typeof runCreated>> = [runCreated(1, RUN_ID_A, SESSION)]
+  let seq = 2
+  for (let i = 0; i <= 4; i++) {
+    events.push(stepStarted(seq++, i, 1000 + seq))
+    events.push(stepSettled(seq++, i, 1000 + seq))
+  }
+  events.push(stepStarted(seq++, 5, 1050))
+  events.push(runInterrupted(seq, 1060))
+  return events
+}
+
+function makeProjection(store: InMemoryRunLogStore, records: SessionRecords): WorkflowNextProjection {
+  const projection = new WorkflowNextProjection({
+    io: store,
+    hasRunningSubagentIds: (sid, ids) => records.hasRunningSubagentIds(sid, ids),
+    hasRunningWorkflowSlugs: (sid, runId, slugs) => records.hasRunningWorkflowSlugs(sid, runId, slugs),
+  })
+  return projection
+}
+
+function patchFrontierStepSubagentId(projection: WorkflowNextProjection, subagentId: string | undefined): void {
+  const sessions = (projection as unknown as { sessions: Map<string, Map<string, { run: WorkflowRun }>> }).sessions
+  const state = sessions.get(SESSION)?.get(RUN_ID_A)
+  if (!state) throw new Error('run not cached')
+  const step = state.run.steps[5]
+  if (!step) throw new Error('frontier step missing')
+  if (subagentId === undefined) delete step.subagentId
+  else step.subagentId = subagentId
+}
+
+describe('SessionRecords.hasRunningSubagentIds / hasRunningWorkflowSlugs', () => {
+  it('hasRunningSubagentIds：按 subagentId 精确判 isSubagentRunning，不看 slug / agent / stepIndex', () => {
+    const { records, put } = makeMemberRecords()
+    expect(records.hasRunningSubagentIds(SESSION, ['sub-5'])).toBe(false)
+
+    // 记录 slug 截断且与 step.name 不同、stepIndex=0 旧值，只要 subagentId 命中且在跑即 true
+    put(memberSubagent({ subagentId: 'sub-5', slug: 'step-5-a-very-long-description-label-trunc', stepIndex: 0 }))
+    expect(records.hasRunningSubagentIds(SESSION, ['other-id', 'sub-5'])).toBe(true)
+    expect(records.hasRunningSubagentIds(SESSION, ['sub-1'])).toBe(false)
+
+    // 已停（idle / 带 stopReason 的 running）不算在跑
+    put(memberSubagent({ subagentId: 'sub-5', status: 'idle' }))
+    expect(records.hasRunningSubagentIds(SESSION, ['sub-5'])).toBe(false)
+    put(memberSubagent({ subagentId: 'sub-5', status: 'running', stopReason: 'interrupted' }))
+    expect(records.hasRunningSubagentIds(SESSION, ['sub-5'])).toBe(false)
+
+    // 无缓存分区的会话返回 false 不抛
+    expect(records.hasRunningSubagentIds('sess-no-cache', ['sub-5'])).toBe(false)
+  })
+
+  it('hasRunningWorkflowSlugs：只匹配 parentRunId + 精确 slug，不匹配 agent 类型名；空列表恒 false', () => {
+    const { records, put } = makeMemberRecords()
+    put(memberSubagent({ subagentId: 'sub-2', slug: 'reviewer-label', agent: 'reviewer', stepIndex: 2 }))
+
+    expect(records.hasRunningWorkflowSlugs(SESSION, RUN_ID_A, [])).toBe(false)
+    expect(records.hasRunningWorkflowSlugs(SESSION, RUN_ID_A, ['reviewer'])).toBe(false)
+    expect(records.hasRunningWorkflowSlugs(SESSION, RUN_ID_A, ['reviewer-label'])).toBe(true)
+    expect(records.hasRunningWorkflowSlugs(SESSION, 'wf-other', ['reviewer-label'])).toBe(false)
+    expect(records.hasRunningWorkflowSlugs('sess-no-cache', RUN_ID_A, ['reviewer-label'])).toBe(false)
+  })
+})
+
+describe('WorkflowNextProjection frontierReleased 按 subagentId 精确判定联动', () => {
+  it('step.subagentId 在跑即拦截 resume（哪怕 slug 截断/与 step.name 不一致）；落定后放行', () => {
+    const { records, put } = makeMemberRecords()
+    put(memberSubagent({ subagentId: 'sub-5', slug: 'truncated-other-slug-label', status: 'running' }))
+
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, frontierAtStep5Events())
+    const projection = makeProjection(store, records)
+    projection.listViews(SESSION) // 首次冷读入缓存
+    patchFrontierStepSubagentId(projection, 'sub-5')
+
+    const blocked = projection.listViews(SESSION)[0]!
+    expect(blocked.steps.find((s) => s.stepIndex === 5)?.status).toBe('interrupted')
+    expect(blocked.resumable).toEqual({ resumable: false, code: 'run_already_running', reason: 'frontier_active' })
+    expect(blocked.ops.resume.allowed).toBe(false)
+
+    put(memberSubagent({ subagentId: 'sub-5', slug: 'truncated-other-slug-label', status: 'idle' }))
+    expect(projection.listViews(SESSION)[0]!.resumable).toEqual({ resumable: true })
+  })
+
+  it('无绑定 subagentId 时短 slug 兜底精确比 slug（不匹配 agent 类型名）；长 slug >35 字不误锁同名类型成员', () => {
+    const { records, put } = makeMemberRecords()
+    put(memberSubagent({ subagentId: 'sub-2', slug: 'reviewer-label', agent: 'reviewer', status: 'running' }))
+
+    const store = new InMemoryRunLogStore()
+    store.seed(SESSION, RUN_ID_A, frontierAtStep5Events())
+    const projection = makeProjection(store, records)
+    projection.listViews(SESSION)
+    patchFrontierStepSubagentId(projection, undefined)
+    const sessions = (projection as unknown as { sessions: Map<string, Map<string, { run: WorkflowRun }>> }).sessions
+
+    // 成员 agent 类型名 = 'reviewer' 但 slug = 'reviewer-label'：step.name='reviewer' 不再因 agent 类型名相等误锁
+    sessions.get(SESSION)!.get(RUN_ID_A)!.run.steps[5]!.name = 'reviewer'
+    expect(projection.listViews(SESSION)[0]!.resumable).toEqual({ resumable: true })
+
+    // 成员的 slug 恰好等于 'reviewer'：精确 slug 兜底命中（短 name 且未绑 subagentId）
+    put(memberSubagent({ subagentId: 'sub-2', slug: 'reviewer', agent: 'reviewer', status: 'running' }))
+    expect(projection.listViews(SESSION)[0]!.resumable).toMatchObject({ code: 'run_already_running', reason: 'frontier_active' })
+
+    // 长 name > 35 字（slug 会被截断）且 subagentId 缺失：即便存在同前缀 slug / agent 类型名成员也不据此误锁，交引擎预检
+    const longName = 'a-very-long-workflow-agent-description-that-exceeds-35-chars'
+    put(memberSubagent({ subagentId: 'sub-3', slug: longName.slice(0, 35), agent: longName, status: 'running' }))
+    sessions.get(SESSION)!.get(RUN_ID_A)!.run.steps[5]!.name = longName
+    delete sessions.get(SESSION)!.get(RUN_ID_A)!.run.steps[5]!.subagentId
+    expect(projection.listViews(SESSION)[0]!.resumable).toEqual({ resumable: true })
   })
 })

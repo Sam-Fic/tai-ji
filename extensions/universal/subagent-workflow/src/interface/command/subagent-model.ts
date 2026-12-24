@@ -1,14 +1,15 @@
 // src/interface/command/subagent-model.ts
 //
-// /subagent-model 命令——subagent/workflow run 执行模型切换的宿主触达通道消费端
-// （subagent-model-switch §7.1.1 通道，U6）。内部 RPC 命令：runtime 网关适配器经
+// /subagent-model 命令——chat 域子代理模型切换的宿主触达通道消费端
+// （subagent-model-switch §7.1.1 通道，U6；workflow run 级切换归 workflow_control
+// setModel，不经本命令）。内部 RPC 命令：runtime 网关适配器经
 // client.prompt("/subagent-model <单行JSON>") 短路本 handler（不经主 agent LLM，
 // pi _tryExecuteExtensionCommand 主路径对 / 前缀先行执行）。
 //
 // 通道契约（§7.1.1 四要素）：
-// - 载荷 = 单行 JSON {requestId, subagentId?|runId?, provider, modelId, thinkingLevel?}；
+// - 载荷 = 单行 JSON {requestId, subagentId, provider, modelId, thinkingLevel?}；
 // - 执行 = 本进程直调宿主 setModel 编排（service.setModel，§7.2 单一三步）；
-// - 回执 = 一切结果（SetModelReply 三 scope / 错误 envelope）写结果文件
+// - 回执 = 一切结果（SetModelReply 两 scope / 错误 envelope）写结果文件
 //   `<root>/<rootSid>/subagents/model-switch/<requestId>.json` 后正常返回——**全程不抛**；
 //   runtime 出站点在 handler 返回后读文件一次（写后读，无轮询无监视）。
 // - 结果文件承载 core SetModelReply 形状（scope 判别）——extension 不依赖
@@ -19,7 +20,7 @@
 
 import * as path from "node:path";
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import {
   getSubagentModelSwitchResultsDir,
@@ -64,12 +65,11 @@ type ParsedPayload =
   | { ok: false; requestIdMissing: true }
   | { ok: false; requestIdMissing: false; requestId: string; validationMessage: string };
 
-/** 载荷结构（wire 契约 §7.1.1：subagentId/runId 二选一，provider/modelId 必填）。
- *  字段经逐项 typeof 抽取组装（JSON 边界不落地 unknown 断言）。 */
+/** 载荷结构（wire 契约 §7.1.1：subagentId 必填，provider/modelId 必填；workflow run 级
+ *  切换归 workflow_control setModel，不走本通道）。字段经逐项 typeof 抽取组装。 */
 interface SubagentModelPayload { // oe-exempt:20261006:framework:通道载荷契约形状（单命令单载体，单实现常态）
   requestId: string;
   subagentId?: string;
-  runId?: string;
   provider?: string;
   modelId?: string;
   thinkingLevel?: string;
@@ -102,7 +102,6 @@ function parsePayload(argsStr: string): ParsedPayload {
     requestId,
     // [Batch A 兼容读] 旧 runtime 载荷键 recordId（新键 subagentId；写侧只写新键）
     subagentId: nonEmptyString(obj.subagentId) ?? nonEmptyString(obj.recordId),
-    runId: nonEmptyString(obj.runId),
     provider: nonEmptyString(obj.provider),
     modelId: nonEmptyString(obj.modelId),
     thinkingLevel: nonEmptyString(obj.thinkingLevel),
@@ -116,8 +115,8 @@ function parsePayload(argsStr: string): ParsedPayload {
 
 /** 载荷字段校验（requestId 之外的域内畸形 → envelope invalid_payload 的 message 文案）。 */
 function validatePayload(payload: SubagentModelPayload): string | undefined {
-  if ((payload.subagentId !== undefined) === (payload.runId !== undefined)) {
-    return "payload 需要 subagentId（chat 域）或 runId（workflow run 级）二选一";
+  if (payload.subagentId === undefined) {
+    return "payload 缺 subagentId（chat 域子代理 id；workflow run 级切换用 workflow_control setModel）";
   }
   if (payload.provider === undefined) {
     return "payload 缺 provider（canonical ref 的 provider 段）";
@@ -209,14 +208,12 @@ export async function runSubagentModelRpc(
       return;
     }
 
-    // 目标组装（§6.1 作用域分流）：subagentId → chat 域（getRecordForAction 同 message/close
-    // 的统一入口——含归属校验与冷查）；runId → run 级（终局/成员清单校验在编排步骤①）。
-    let target: ModelSwitchTarget;
-    if (typeof payload.subagentId === "string") {
-      target = { domain: "chat", record: service.chatActions.getRecordForAction(payload.subagentId) };
-    } else {
-      target = { domain: "workflow-run", runId: payload.runId as string };
-    }
+    // 目标组装：subagentId → chat 域（getRecordForAction 同 message/close 的统一入口——
+    // 含归属校验与冷查）；workflow run 级切换归 workflow_control setModel。
+    const target: ModelSwitchTarget = {
+      domain: "chat",
+      record: service.chatActions.getRecordForAction(payload.subagentId as string),
+    };
 
     const thinkingLevel = payload.thinkingLevel as string | undefined;
     const reply: SetModelReply = await service.setModel(
@@ -243,26 +240,6 @@ export async function runSubagentModelRpc(
   }
 }
 
-/** 注册 /subagent-model 命令（内部 RPC 通道，taiji GUI 专用）。 */
-export function registerSubagentModelCommand(pi: ExtensionAPI): void {
-  pi.registerCommand("subagent-model", {
-    description: "Internal RPC: switch subagent/workflow-run model (single-line JSON payload)",
-    handler: async (argsStr: string, ctx: ExtensionCommandContext) => {
-      if (ctx.mode !== "rpc") {
-        ctx.ui.notify("/subagent-model is an internal taiji GUI channel — switch models from the subagent panel", "warning");
-        return;
-      }
-      // 分区键 = 宿主进程当前 session id（信箱与 records/sessions 同一棵根会话树，
-      // session-store-layout-inversion D2/D3）。本命令只在主进程执行（子进程无 /
-      // 命令通道）——sessionManager.getSessionId() 即根会话 id。
-      await runSubagentModelRpc(
-        {
-          getService: getSubagentService,
-          resolveMainSessionId: () => ctx.sessionManager.getSessionId(),
-        },
-        argsStr,
-        ctx,
-      );
-    },
-  });
-}
+// 注册面唯一在 workflow/commands.ts（classifySubagentModelPayload 分流 + /workflows
+// 同根命令装配）；本文件只留 subagentId 域 handler 单实现，不得再出现 registerCommand
+// 第二份定义——pi loader 的 commands.set 是后写覆盖，双注册会让 subagentId 分支静默失效。

@@ -98,7 +98,7 @@ afterEach(() => {
   clearEngines();
 });
 
-/** 覆写 harness deps：getModelService 带 resolveTierRef、getRunRootSessionId 锚定值。 */
+/** 覆写 harness deps：getModelService 带 resolveTierRef、getRunMainSessionId 锚定值。 */
 function harnessWithTiers(): ReturnType<typeof makeDispatchPendingHarness> {
   const h = makeDispatchPendingHarness();
   resolveTierRef = vi.fn((raw: string): ModelTierResolution => ({ kind: "model", ref: raw }));
@@ -118,7 +118,7 @@ function harnessWithTiers(): ReturnType<typeof makeDispatchPendingHarness> {
   };
   (h.deps as { getModelService: WorkflowDispatchDeps["getModelService"] }).getModelService =
     (() => modelService) as unknown as WorkflowDispatchDeps["getModelService"];
-  (h.deps as { getRunRootSessionId: WorkflowDispatchDeps["getRunRootSessionId"] }).getRunRootSessionId =
+  (h.deps as { getRunMainSessionId: WorkflowDispatchDeps["getRunMainSessionId"] }).getRunMainSessionId =
     vi.fn(async () => "root-sess");
   return h;
 }

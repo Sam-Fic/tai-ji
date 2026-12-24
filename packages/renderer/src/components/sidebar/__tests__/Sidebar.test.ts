@@ -94,13 +94,11 @@ vi.mock('@/stores/subagent', () => ({
     loadError: null,
   }),
 }))
-vi.mock('@/stores/workflow', () => ({
-  useWorkflowStore: () => ({
-    recordsOf: () => ({ value: [] }),
-    getRecordsBySession: () => [],
-    isLoading: false,
-    loadError: null,
-    loadWorkflows: vi.fn(() => Promise.resolve()),
+vi.mock('@/stores/workflow-next', () => ({
+  useWorkflowNextStore: () => ({
+    refresh: vi.fn(() => Promise.resolve()),
+    runsOf: () => ({ value: [] }),
+    clearSession: vi.fn(),
   }),
 }))
 vi.mock('@/stores/navigation', () => ({

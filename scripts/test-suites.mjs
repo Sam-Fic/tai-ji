@@ -42,7 +42,6 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/check-capability-allowlist-sync.test.mjs',
   // artifacts+preview+comment 契约静态检查（C-comm-23 machine hook / e2e-map CT1·BR5·HS3 入口）自测；
   // ci.yml scripts guards run 行需同步追加本文件
-  'scripts/__tests__/check-artifact-contract.test.mjs',
   'scripts/__tests__/check-artifact-dir-formula-sync.test.mjs',
   'scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs',
   'scripts/__tests__/pi-env-admission-gate.test.mjs',
@@ -110,6 +109,12 @@ const SCRIPTS_GUARD_FILES = [
   // test-related 派发脚本纯函数单测（realtime-file-refresh 线交付：路径→包归属/分组/fs-pool 读取/输出摘要；
   // ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/test-related.test.mjs',
+  // artifact 契约静态扫描单测（artifact 评审台基建交付：injection-sites/回执桥接面全仓扫描；
+  // 合并收编补登记；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/check-artifact-contract.test.mjs',
+  // 日志级别词表 SSOT 对拍检查单测（branch-review G5：四处比对面各自漂移红 + 缺声明红 +
+  // 集合顺序无关绿；--root fixture；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/check-log-level-ssot.test.mjs',
 ]
 
 /**

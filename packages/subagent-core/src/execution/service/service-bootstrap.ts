@@ -92,8 +92,11 @@ export interface SubagentServiceInit {
     subagentId: string,
   ) => import("./chat-delivery-queue.ts").ChatDeliveryStorePort | undefined;
   /** W2: UI 请求处理回调（ask_user 扩展）。
-   *  签名见 dialog-queue.ts UiRequestHandler：接收 UiRequest，返回 UiResponse。 */
-  uiRequestHandler?: UiRequestHandler;
+   *  签名见 dialog-queue.ts UiRequestHandler：接收 UiRequest，返回 UiResponse。
+   *  三态（与 initSession.uiRequestHandler 同语义，构造期无「不动」语境）：
+   *  值 = 注入；null = 显式清空（headless 宿主设计内不注入 → 缺失态记 headless）；
+   *  undefined = 宿主未接线（缺失态记 unregistered，reverse-router warn + 恢复指引）。 */
+  uiRequestHandler?: UiRequestHandler | null;
 }
 
 // ── 进程单例访问器 ────────────────────────────────────

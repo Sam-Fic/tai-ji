@@ -999,21 +999,19 @@ if echo "$STAGED_FILES" | grep -qE "^packages/subagent-core/workflows/review-fix
 fi
 
 # ============================================================================
-# 2g+. workflow 脚本方言 lint 门禁（workflow-dag-packages-re §2.6 gate D-L）
-#     .githooks/check-workflow-scripts.mjs：仓内 workflow 产物
-#     （packages/subagent-core/workflows/*.js + .agents/workflows/*.js）跑
-#     lintScript 全量规则，_shared/*.cjs 内核只查方言段（纯数据无派发点，构造点
-#     规则不适用），另以 parseWorkflowDag 独立对拍 parse_failed（unsupported
-#     弱结果不拦——阶段 2 解析器重构前查语义会假红）。lint 本体是 subagent-core
-#     TS 源（脚本内经 tsx/esm api 加载）。触发范围 = workflows 产物 / lint 本体
-#     源 / 检查脚本自身（.agents 不入 git 无 staged 路径，触发后全量扫描覆盖）。
+# 2g+. workflow 脚本静态契约门禁（workflow-dag-packages-re §2.6 gate D-L）
+#     .githooks/check-workflow-scripts.mjs：仓内受管 workflow 产物
+#     （packages/subagent-core/workflows/*.js + scripts/workflows/*.js）跑
+#     parseResourceMeta + checkScriptStatic + AsyncFunction 形参构造检查。
+#     规则本体是 subagent-core TS 源（脚本内经 tsx/esm api 加载）。触发范围 =
+#     上述两个受管目录产物 / script-lint 源 / 检查脚本自身（触发后全量扫描覆盖）。
 #     注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兑底）。
 # ============================================================================
 
-# [E28 收口] script-analysis / workflow-dag-parser 方言文件族已拆除——方言 lint 门禁
-# 触发面只剩 script-lint.ts（lintAgentMeta）与 workflows/ 资产。
-WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ packages/subagent-core/src/shared/script-lint.ts .githooks/check-workflow-scripts.mjs)
-if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^packages/subagent-core/src/shared/script-lint\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
+# [E28 收口] script-analysis / workflow-dag-parser 方言文件族已拆除——workflow 门禁
+# 触发面只剩 script-lint.ts（lintAgentMeta）与两个受管 workflows 目录资产。
+WF_SCRIPTS_STAGED=$(git diff --cached --name-only -- packages/subagent-core/workflows/ scripts/workflows/ packages/subagent-core/src/shared/script-lint.ts .githooks/check-workflow-scripts.mjs)
+if echo "$WF_SCRIPTS_STAGED" | grep -qE "^packages/subagent-core/workflows/|^scripts/workflows/|^packages/subagent-core/src/shared/script-lint\.ts$|^\.githooks/check-workflow-scripts\.mjs$"; then
     print_section "[workflow 脚本方言 lint 门禁]"
     if [ ! -f ".githooks/check-workflow-scripts.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 .githooks/check-workflow-scripts.mjs（检查脚本被删除）${NC}"
@@ -2431,6 +2429,28 @@ if echo "$HOST_STRIP_KEYS_STAGED" | grep -qE "^scripts/quality-gates\.mjs$|^test
 fi
 
 # ============================================================================
+# 日志级别词表（LogLevel）单一声明源对拍检查（branch-review G3，2026-12）
+#   四文件变更时触发：scripts/check-log-level-ssot.mjs —— 唯一声明源（SDK logger.ts）
+#   ↔ HostLogParams.level 引用 ↔ core logger re-export ↔ extension-logger 本地副本
+#   （C-ext-04 依赖分层约束免 import，副本由对拍锁）。不设独立 SKIP_* 开关（总开关兜底）。
+# ============================================================================
+
+LOG_LEVEL_SSOT_STAGED=$(git diff --cached --name-only -- packages/subagent-engine-sdk/src/logger.ts packages/subagent-engine-sdk/src/protocol/reverse-channels.ts packages/subagent-core/src/core/logger.ts extensions/shared/extension-logger/src/index.ts scripts/check-log-level-ssot.mjs)
+if echo "$LOG_LEVEL_SSOT_STAGED" | grep -qE "^packages/subagent-engine-sdk/src/logger\.ts$|^packages/subagent-engine-sdk/src/protocol/reverse-channels\.ts$|^packages/subagent-core/src/core/logger\.ts$|^extensions/shared/extension-logger/src/index\.ts$|^scripts/check-log-level-ssot\.mjs$"; then
+    print_section "[日志级别词表 SSOT 对拍检查]"
+    if [ ! -f "scripts/check-log-level-ssot.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-log-level-ssot.mjs（日志级别词表对拍检查缺失）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-log-level-ssot.mjs; then
+        echo -e "${RED}[ERROR] 日志级别词表 LogLevel 四处声明不一致——按上方 ✗ 明细逐条恢复${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 日志级别词表 SSOT 对拍通过${NC}"
+fi
+
+# ============================================================================
 # subagent-service 聚合边界检查（H3/R5，subagent-service-decomposition S3 依赖单向）
 #   staged 命中六聚合（packages/subagent-core/src/execution/service/）或壳
 #   （subagent-service.ts）或检查脚本自身时触发：
@@ -2512,8 +2532,8 @@ fi
 #   判定，不依赖 staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关
 #   （R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
 # ============================================================================
-RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)extensions/universal/session-reader/src/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
-if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/session/|^extensions/universal/(session-reader|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
+RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)packages/runtime/src/services/workflow-next/**' ':(glob)extensions/universal/session-reader/src/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
+if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/(session|workflow-next)/|^extensions/universal/(session-reader|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
     print_section "[改名冻结白名单检查]"
     if [ ! -f "scripts/check-rename-freeze.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-rename-freeze.mjs（B0 检查交付物缺失）${NC}"
@@ -3641,6 +3661,7 @@ echo -e "  ${GREEN}[+]${NC} 零特征共享池健康度检查（三包测试/con
 echo -e "  ${GREEN}[+]${NC} 摘要通道静态防线（E 程序：bus 误入 + config.sessions 广播面白名单，runtime/shared 变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 列表行谓词单源防线（E 程序 G8/M3：判据字面跨包副本拦截，TS 源码变更时触发）"
 echo -e "  ${GREEN}[+]${NC} 改名冻结白名单检查（B0：23 条不可改名项逐条验证冻结名字仍在锚点，锚点路径变更时触发）"
+echo -e "  ${GREEN}[+]${NC} 日志级别词表 SSOT 对拍检查（G3：SDK LogLevel 唯一声明源 ↔ reverse-channels HostLogParams.level ↔ core logger re-export ↔ extension-logger 副本）"
 echo ""
 echo -e "${CYAN}Hook 脚本位置:${NC} .githooks/"
 echo ""

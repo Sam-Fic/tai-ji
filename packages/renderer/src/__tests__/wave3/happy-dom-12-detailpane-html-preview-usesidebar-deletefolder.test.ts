@@ -79,7 +79,6 @@ vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects:
     // selectSession 真实连锁会调这些——补 mock 避免 unhandled rejection（新用例走 selectSession(s3.id) 分支）
     getContext: vi.fn(() => Promise.resolve({})),
     getSubagents: vi.fn(() => Promise.resolve([])),
-    getWorkflows: vi.fn(() => Promise.resolve([])),
   },
 }))
 

@@ -187,7 +187,7 @@ describe("finalizeFailed / finalizeAborted 经收尾单点（workflow origin）"
     const lifecycle = new SubagentLifecycle({
       getWorktreeManager: () => ({}),
       getModelService: () => ({}),
-      getStore: () => ({ settleTurn: vi.fn() }),
+      getStore: () => ({ settleTurn: vi.fn(), trackInFlightFinalize: vi.fn() }),
       getNotifyHost: () => ({}),
       getPi: () => null,
       getSessionsDir: () => os.tmpdir(),

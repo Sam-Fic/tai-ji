@@ -21,7 +21,10 @@
       "packages/shared/src/chat-notice.ts",
       "packages/shared/src/session-list-predicates.ts",
       "packages/shared/src/message-identity.ts",
-      "packages/shared/src/message-identity-last.ts"
+      "packages/shared/src/message-identity-last.ts",
+      "packages/shared/src/details-record.ts",
+      "packages/shared/src/file-changes.ts",
+      "packages/shared/src/notice-custom-types.ts"
     ],
     "runtime": [
       "packages/runtime/probes/chat-log-filelog/**",
@@ -52,12 +55,8 @@
       "packages/runtime/src/services/session/event-interpreter.ts",
       "packages/runtime/src/services/session/events-projection-last-turn.ts",
       "packages/runtime/src/services/session/events-projection.ts",
-      "packages/runtime/src/services/session/events-projection-run2-line.ts",
       "packages/runtime/src/services/session/events-projection-subagent-arbiter.ts",
       "packages/runtime/src/services/session/file-log-service.ts",
-      "packages/runtime/src/services/session/workflow-retention.ts",
-      "packages/runtime/src/services/session/workflow-run-events-projectors.ts",
-      "packages/runtime/src/services/session/workflow2-events-entry.ts",
       "packages/runtime/src/services/session/history-reader.ts",
       "packages/runtime/src/services/session/log-report-router.ts",
       "packages/runtime/src/services/session/launch-params.ts",
@@ -174,6 +173,7 @@
     "packages/runtime/src/__tests__/session-lifecycle-restore-seeding.test.ts",
     "packages/runtime/src/__tests__/session-record-entries.test.ts",
     "packages/runtime/src/services/__tests__/startup-reattach.test.ts",
+    "packages/runtime/src/services/session/__tests__/prompt-template.test.ts",
     "packages/runtime/src/services/session/__tests__/attachment-store.test.ts",
     "packages/runtime/src/services/session/__tests__/broadcast-session-list-fanout.test.ts",
     "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts",
@@ -244,9 +244,7 @@
     "packages/shared/src/__tests__/session.test.ts",
     "packages/ui/src/__tests__/diff-fallback-hunk-lines.test.ts",
     "packages/ui/src/__tests__/turn-trace-prefix-reuse.test.ts",
-    "packages/ui/src/features/chat/**",
-    "packages/runtime/src/services/session/__tests__/outbox-store.test.ts",
-    "packages/runtime/src/services/session/__tests__/prompt-template.test.ts"
+    "packages/ui/src/features/chat/**"
   ],
   "sharedBy": {
     "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [

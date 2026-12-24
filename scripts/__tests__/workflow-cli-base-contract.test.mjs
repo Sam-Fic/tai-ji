@@ -5,15 +5,16 @@
  * 背景：dev-merge-gates 曾漏传 --base（脚本自身回退 merge-base(github/main, HEAD)），把整条 dev 线
  * 未发布内容吃进增量口径（443 笔 / 2h12m vs 显式传值 7m）。本锁防同款回潮。
  *
- * 执行形态双轨：本机 pre-commit 校实时 .agents 实体（worktree 内 .agents 是 symlink）；CI 还原
- * refs/skills-snapshot 副本。两侧都没有该文件（如只在仓内跑且 .agents 缺失）→ SKIP 出声不红。
+ * 锁定源 = 仓内 `packages/subagent-core/workflows/project-src/`（随 git 入库的唯一权威源，
+ * 4 个内置 workflow 由它生成）。不读 `.agents/workflows/src` 旧副本——避免源迁仓内后测试
+ * 仍锁 `.agents` 快照里的旧文件造成假绿。
  */
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..')
-const SRC_DIR = join(REPO_ROOT, '.agents', 'workflows', 'src')
+const SRC_DIR = join(REPO_ROOT, 'packages', 'subagent-core', 'workflows', 'project-src')
 const FILES = {
   'dev-merge-gates.shared.ts': ['changeset-check.mjs', 'quality-gates.mjs'],
   'pr-lifecycle.shared.ts': ['quality-gates.mjs', 'pr-pre-merge.sh', 'coverage-gate.py', 'metrics-gate.py'],
@@ -28,25 +29,14 @@ const MENTIONS = {
 }
 const mentions = (window, script) => MENTIONS[script].some((m) => window.includes(m))
 
-/** 判定与读取同源：内容在模块加载时一次性读出（try-read），available 即「两份都读到」。
- *  此前的 existsSync 判定 + describe body 二次 readFileSync 存在 TOCTOU 形态缺陷——
- *  判定与消费之间文件消失时以 Failed Suites 形态炸（无 it 结论、CI 归因困难）。 */
+// 权威源已入 git：直接读（文件被删/改名时模块加载即抛错红，绝不静默 SKIP 假绿）。
 const srcCache = Object.fromEntries(
-  Object.keys(FILES).map((file) => {
-    let text
-    try {
-      text = readFileSync(join(SRC_DIR, file), 'utf8')
-    } catch {
-      text = undefined
-    }
-    return [file, text]
-  }),
+  Object.keys(FILES).map((file) => [file, readFileSync(join(SRC_DIR, file), 'utf8')]),
 )
-const available = Object.values(srcCache).every((t) => t !== undefined)
 
-describe.skipIf(!available)('G1-2 ③ workflow 共享源 CLI 调用参数契约锁', () => {
-  it('存在性（.agents 实体在场；CI 由 refs/skills-snapshot 还原）', () => {
-    expect(available).toBe(true)
+describe('G1-2 ③ workflow 共享源 CLI 调用参数契约锁', () => {
+  it('权威源文件在仓内 project-src 可读', () => {
+    for (const file of Object.keys(FILES)) expect(srcCache[file].length).toBeGreaterThan(0)
   })
 
   for (const [file, scripts] of Object.entries(FILES)) {

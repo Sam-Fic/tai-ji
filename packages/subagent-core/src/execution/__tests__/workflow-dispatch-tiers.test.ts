@@ -3,8 +3,7 @@
 // 合成单源 = assembly/tier-resolution.ts 的 expandTierResolution（壳 expandTierOrFail
 // 同源复用）；编排接线（opts/execOpts 写回 + 三层 thinkingLevel 序 + catalog 断言前置）
 // 由 B1/B5 真机探针覆盖。本文件锁三类形态：
-//   - tier 命中：model = provider/modelId（无 :level 后缀——内联串合成会与 workflow2
-//     引擎 run 级档位注入竞争，结构体合成是既定形态）；thinkingLevel = 显式 ?? 档位自带；
+//   - tier 命中：model = provider/modelId（无 :level 后缀——内联串合成会与旧 run 级档位注入竞争，结构体合成是既定形态）；thinkingLevel = 显式 ?? 档位自带；
 //   - 显式 thinkingLevel 优先于档位自带值；
 //   - error 决议 throw `<code>: <message>`（B5 成员级失败分项的取证字样）。
 

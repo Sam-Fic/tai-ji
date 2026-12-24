@@ -24,7 +24,36 @@ import {
   type NoAskSlotFn,
 } from '../index'
 
+import {
+  RUN_STATUSES,
+  TERMINAL_RUN_STATUSES,
+  STEP_KINDS,
+  STEP_STATUSES,
+  STEP_SETTLED_OUTCOMES,
+  INTERRUPT_REASONS,
+  WORKFLOW_OP_ERROR_CODES,
+  WORKFLOW_OP_ERROR_REASONS,
+  WORKFLOW_EVENT_TYPES,
+  WORKFLOW_RUN_ACTIONS,
+} from '../workflow-contract'
+
 const valid = { id: 'a', status: 'running', agent: 'x', startedAt: 1 }
+
+describe('workflow-contract 词表常量（跨层契约单源）', () => {
+  it('run/step/中断/错误码/事件/动作词表形状锁定', () => {
+    expect(RUN_STATUSES).toEqual(['running', 'interrupted', 'completed', 'failed', 'cancelled'])
+    expect(TERMINAL_RUN_STATUSES).toEqual(['completed', 'failed', 'cancelled'])
+    expect(STEP_KINDS).toEqual(['agent', 'effect'])
+    expect(STEP_STATUSES).toEqual(['running', 'interrupted', 'done', 'failed', 'cancelled'])
+    expect(STEP_SETTLED_OUTCOMES).toEqual(['done', 'failed'])
+    expect(INTERRUPT_REASONS).toEqual(['user_stop', 'shutdown', 'tree', 'owner_process_exited'])
+    expect(WORKFLOW_OP_ERROR_CODES).toHaveLength(10)
+    expect(WORKFLOW_OP_ERROR_REASONS).toHaveLength(10)
+    expect(WORKFLOW_EVENT_TYPES).toHaveLength(8)
+    expect(WORKFLOW_EVENT_TYPES).toContain('step.bound')
+    expect(WORKFLOW_RUN_ACTIONS).toEqual(['stop', 'discard', 'resume', 'setModel'])
+  })
+})
 
 describe('customType contract assertions', () => {
   it('returns the original value and reports instancePath on violation', () => {

@@ -295,6 +295,7 @@ export default {
       copied: '已复制',
       themeApplied: '主题已切换',
       fontApplied: '字号已切换',
+      answeredElsewhere: '已在其它端处理',
     },
     attachment: {
       'attach': '添加图片',

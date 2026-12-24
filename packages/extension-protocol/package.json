@@ -43,13 +43,13 @@
       "types": "./src/model-ref.ts",
       "import": "./src/model-ref.ts"
     },
+    "./workflow-contract": {
+      "types": "./src/workflow-contract.ts",
+      "import": "./src/workflow-contract.ts"
+    },
     "./fs-guard": {
       "types": "./src/fs-guard-entry.ts",
       "import": "./src/fs-guard-entry.ts"
-    },
-    "./workflow-canvas": {
-      "types": "./src/workflow-canvas-entry.ts",
-      "import": "./src/workflow-canvas-entry.ts"
     }
   },
   "publishConfig": {
@@ -93,13 +93,13 @@
         "types": "./dist/model-ref.d.ts",
         "import": "./dist/model-ref.js"
       },
+      "./workflow-contract": {
+        "types": "./dist/workflow-contract.d.ts",
+        "import": "./dist/workflow-contract.js"
+      },
       "./fs-guard": {
         "types": "./dist/fs-guard-entry.d.ts",
         "import": "./dist/fs-guard-entry.js"
-      },
-      "./workflow-canvas": {
-        "types": "./dist/workflow-canvas-entry.d.ts",
-        "import": "./dist/workflow-canvas-entry.js"
       }
     }
   },

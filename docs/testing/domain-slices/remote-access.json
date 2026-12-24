@@ -85,8 +85,7 @@
     "packages/runtime/src/utils/__tests__/connection-hints.test.ts",
     "packages/shared/src/__tests__/readiness.test.ts",
     "packages/shared/src/__tests__/remote-access.test.ts",
-    "packages/shared/src/__tests__/remote-link.test.ts",
-    "packages/renderer/src/lib/__tests__/remote-mode-handling.test.ts"
+    "packages/shared/src/__tests__/remote-link.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

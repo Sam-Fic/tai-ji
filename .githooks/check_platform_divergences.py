@@ -220,6 +220,11 @@ PLATFORM_SITE_ALLOWLIST = {
         "bash 前台 idle 转后台包装层 win 回落官方原生（POSIX shell 包装脚本无 win 等价，显式 background/白名单不受影响，分歧登记 7.11）",
     ("extensions/universal/base-tool-enhance/src/bash-tool.ts", "platform-literal"):
         "同上站点：win32 字面量与 process.platform 同一分支构造（分歧登记 7.11）",
+    # ── workflow git.exec / proc.exec 进程组信号终止（分歧登记 7.14）──
+    ("extensions/universal/subagent-workflow/src/workflow/effect-registry.ts", "process-platform"):
+        "POSIX 负 pid 进程组信号优先（win32 走 child.kill）：进程组语义非窗口外壳能力可承载（分歧登记 7.14）",
+    ("extensions/universal/subagent-workflow/src/workflow/effect-registry.ts", "platform-literal"):
+        "win32 字面量与上述 process.platform 判断同源（分歧登记 7.14）",
     # ── 一行安装脚本：按 OS 选安装包与安装动作（分歧登记 7.13）──
     ("install.sh", "platform-literal"):
         "安装脚本的 OS 探测（darwin / linux）与包名映射：三系统分发形态不同，无统一安装动作可收敛（分歧登记 7.13）",

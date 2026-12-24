@@ -10,7 +10,7 @@
  *   + 后台任务被抢先取消（D3 第一层——后台路径自身落盘不发该事件，收到即代表其他压缩
  *   抢先落盘）
  * - session_shutdown：后台任务取消（D3 第一层）
- * - session_tree：仅观测告警（D3 rejected：会话内回退不破坏压缩正确性，不取消）
+ * - session_tree：仅观测告警（不取消在途任务；回退分叉切走快照末端时由落盘前 branch-diverged 校验拒绝）
  * - agent_settled：后台压缩自动触发（D4：触发线/互斥/门控/独立熔断判定内聚 manager）
  *   + 越档检查 + marker 持久化（D15）+ 双通道一次性投放（user 即时行 / agent 记 pending）
  * - before_agent_start：agent 通道投递点（checklist / 模型切换 / downshift 三类都在投递
@@ -372,7 +372,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 
 	// ── 后台压缩任务管理（U2：触发判定/互斥/独立熔断/事件取消；U3：续段落盘 + 膨胀段共享读取）──
 	// getState 读当前代容器（state.background），manager 自身跨代存活无需重建。
-	// 落盘续段（U3/D3 第二层/D2/D6）：三项兜底校验 + appendCompaction 直调，落盘成功回调
+	// 落盘续段（U3/D3 第二层/D2/D6）：活跃路径裁剪 + 落盘兜底校验 + appendCompaction 直调，落盘成功回调
 	// 清 firedThresholds（D6 档位重置补偿，与 session_compact 监听共用 resetFiredThresholds），
 	// 收缩校验失败回调写共享膨胀段集合（与同步路径同段不重试同源）。续段跨 await 持有 ctx，
 	// 经下方 isCurrentCtxStale 注入位接 C-pi-17 stale 防线（落盘段内 guardStaleCtx 分诊）。
@@ -502,11 +502,11 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		background.cancelActive(`session_shutdown(${event.reason})`);
 	});
 
-	// session_tree（D3 rejected 论证）：会话内回退不产生语义错位（回退不取消，取消只浪费
-	// 已花生成费用）——仅观测告警
+	// session_tree：不取消在途任务（避免浪费生成费用；同分支内移动快照末端仍是祖先可正常落盘），
+	// 回退分叉切走快照末端时由 persistBackgroundCompaction 的 branch-diverged 校验拒绝落盘
 	pi.on("session_tree", () => {
 		if (state.background.active) {
-			debugLog("session_tree during background compaction: keeping task (rollback does not invalidate snapshot)");
+			debugLog("session_tree during background compaction: keeping task (diverged snapshot checked at persist)");
 		}
 	});
 

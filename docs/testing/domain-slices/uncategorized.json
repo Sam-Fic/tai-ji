@@ -109,7 +109,6 @@
     "packages/runtime/src/services/session/__tests__/session-records.test.ts",
     "packages/runtime/src/services/session/__tests__/session-service-background-task.test.ts",
     "packages/runtime/src/services/session/__tests__/session-service2-bundle.test.ts",
-    "packages/runtime/src/services/session/__tests__/workflow-skill-bundle.test.ts",
     "packages/runtime/src/services/session/session-root-bundle.test.ts",
     "packages/runtime/src/transport/__tests__/transport-bundle-1.test.ts",
     "packages/runtime/src/transport/__tests__/transport-bundle-2.test.ts",
@@ -356,11 +355,6 @@
     "packages/runtime/src/services/session/__tests__/session-service2-bundle.test.ts": [
       "chat",
       "plan"
-    ],
-    "packages/runtime/src/services/session/__tests__/workflow-skill-bundle.test.ts": [
-      "subagent",
-      "plan",
-      "usage"
     ],
     "packages/runtime/src/services/session/__tests__/session-cascade-bundle.test.ts": [
       "chat",

@@ -21,6 +21,17 @@ interface QueuedRequest {
   pluginId: string
   params: Record<string, unknown>
   resolve: (v: unknown) => void
+  /** 广播期解析到的活跃 sessionId（无活跃 session 的全局弹窗 = undefined）——respond 命中时
+   *  随摘除结果返回，供终结帧发布与拒绝错路由（dispatch 后活跃 session 可能已切换，故在
+   *  广播时点固化）。 */
+  sessionId?: string
+}
+
+/** handleResponse 命中结果：被摘除请求的归属（miss = null，不造对象）。 */
+export interface ResolvedUiRequest {
+  requestId: string
+  /** 广播期固化的 sessionId（无活跃 session 的全局弹窗缺省）。 */
+  sessionId?: string
 }
 
 /** 等待前端响应的活跃请求。entry 是请求元数据（pluginId 供呈现侧定位）。 */
@@ -40,7 +51,7 @@ export type UiBroadcastType = 'plugin:uiRequest'
 export type UiBroadcastFn = (
   type: UiBroadcastType,
   payload: { requestId: string; pluginId: string } & Record<string, unknown>,
-) => void
+) => string | undefined
 
 export class UiRequestQueue {
   /** 当前活跃的 UI 请求 ID（串行排队，同一时刻仅一个） */
@@ -96,14 +107,20 @@ export class UiRequestQueue {
     })
   }
 
-  /** 处理前端返回的 UI 响应（供 server.ts / plugin-message-handler 调用） */
-  handleResponse(requestId: string, result: unknown): void {
+  /**
+   * 处理前端返回的 UI 响应（供 server.ts / plugin-message-handler 调用）。
+   * 返回被摘除请求的归属（命中）；miss（已被应答 / 已终结 / 未知 id）返回 null——调用方据此
+   * 回拒绝错，不再静默吞掉迟到提交。
+   */
+  handleResponse(requestId: string, result: unknown): ResolvedUiRequest | null {
     const pending = this.pendingUiRequests.get(requestId)
-    if (!pending) return
+    if (!pending) return null
 
     this.pendingUiRequests.delete(requestId)
     pending.entry.resolve(result)
     this.processNext()
+    const sessionId = pending.entry.sessionId
+    return sessionId !== undefined ? { requestId, sessionId } : { requestId }
   }
 
   /** 发送 UI 请求到前端。 */
@@ -117,7 +134,9 @@ export class UiRequestQueue {
       pluginId: entry.pluginId,
       method: entry.method,
     }
-    this.broadcast('plugin:uiRequest', broadcastPayload)
+    // 广播回调返回其解析到的 sessionId（bus 定向发布键 / 全局广播的活跃 sid）——固化到
+    // 条目上，respond 命中时随摘除结果返回（终结帧发布需要它）。
+    entry.sessionId = this.broadcast('plugin:uiRequest', broadcastPayload)
   }
 
   /** 处理队列中的下一个 UI 请求 */

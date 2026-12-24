@@ -131,7 +131,8 @@ describe('行编辑器（F10：名/模型/思考等级 + 添加/删除；改动�
     // 行渲染（观察者）：名（共用行 data-tier-id 锚）+ 模型显示名（目录命中）+ 配置值正文
     expect(document.body.querySelector('[data-testid="model-tier-row"][data-tier-id="fast"]')).not.toBeNull()
     expect(document.body.querySelector('[data-testid="tier-model-btn-fast"]')!.textContent).toContain('GLM-5.3 Flash')
-    expect(document.body.querySelector('[data-testid="tier-model-btn-fast"]')!.textContent).toContain('zhipu/glm-5-3')
+    // 单行展示：复合串落 title（行内不换行）
+    expect(document.body.querySelector('[data-testid="tier-model-btn-fast"]')!.getAttribute('title')).toBe('zhipu/glm-5-3')
 
     // 使用者：点删除 → 整表覆盖 RPC 收空表 → 回填空态提示（reply 读回终态校准）
     document.body.querySelector<HTMLElement>('[data-testid="tier-del-fast"]')!
@@ -221,7 +222,7 @@ describe('行编辑器（F10：名/模型/思考等级 + 添加/删除；改动�
 
     const modelBtn = document.body.querySelector('[data-testid="tier-model-btn-fast"]')!
     expect(modelBtn.textContent).toContain('模型不可用')
-    expect(modelBtn.textContent).toContain('ghost/gpt-5')
+    expect(modelBtn.getAttribute('title')).toContain('ghost/gpt-5')
     expect(modelBtn.textContent).not.toContain('GPT-5')
   })
 

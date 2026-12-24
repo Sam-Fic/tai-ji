@@ -1797,9 +1797,9 @@ describe('EventInterpreter · W3 onTurnUsage / onTurnFinalize 回调', () => {
 // 「entry_appended 失效 → get_entries(since) 增量重新拉取 → entry 扫描派生缓存」。
 // interpreter 的 workflow 事件流（tool-call-end 发起 running / workflow-result 终态）
 // 直写退役**——降级为失效信号（onRecordEntriesInvalidated）。增量信号帧
-// session.workflowUpdate 的发布归 sessionService 拉取收敛后的状态 diff（含
+// 旧 workflow 增量帧的发布归 sessionService 拉取收敛后的状态 diff（含
 // running/done/reason 语义，见 session-record-entries.test.ts）。
-// U1：workflow tool-call-end → 失效回调（不产 session.workflowUpdate 帧）
+// U1：workflow tool-call-end → 失效回调（不产旧 workflow 增量帧）
 // U2：workflow-result customStart → 失效回调 + customStart 帧照发前端
 // U3：非 workflow tool / 无关 customType 不触发失效
 // U4：W09 快速路径 customType 护栏（带 customType 的 delta 回落完整检查路径）
@@ -1808,13 +1808,11 @@ describe('EventInterpreter · W3 onTurnUsage / onTurnFinalize 回调', () => {
 describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直写退役）', () => {
   let sent: ServerMessage[]
   let invalidations: Array<{ sessionId: string; customType: string }>
-  let runLogReconciles: string[]
   let send: (msg: ServerMessage) => void
 
   beforeEach(() => {
     sent = []
     invalidations = []
-    runLogReconciles = []
     send = (msg) => { sent.push(msg) }
   })
 
@@ -1822,9 +1820,6 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
     return new EventInterpreter(sessionId, {
       send,
       onRecordEntriesInvalidated: (sid, customType) => { invalidations.push({ sessionId: sid, customType }) },
-      // [E28 收口] workflow 域边沿（tool-call-end / workflow-result）换运行日志收敛边沿：
-      // workflow2 不写主会话 workflow-record 条目，失效信号退役，改触发一次事件源核对。
-      onWorkflowRunLogReconcile: (sid) => { runLogReconciles.push(sid) },
     })
   }
 
@@ -1863,29 +1858,21 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
     }
   }
 
-  /** 从 sent 里提取 session.workflowUpdate 消息 */
-  function findWorkflowUpdate(): ServerMessage | undefined {
-    return sent.find((m) => m.type === 'session.workflowUpdate')
-  }
-
-  // ── U1：workflow tool-call-end → 失效回调 ──────────────────────
-  it('U1: workflow tool-call-end → 运行日志收敛边沿（E28 后不再失效 workflow-record），不产 session.workflowUpdate 帧', () => {
+  // ── U1：workflow tool-call-end → 零失效信号 ──────────────────────
+  it('U1: workflow tool-call-end → 零失效信号，不产旧 workflow 增量帧', () => {
     const interpreter = makeInterpreter('sid-wf')
 
     interpreter.interpret([
       workflowEnd({ action: 'run', runId: 'wf-test-001', status: 'running', name: 'deploy-flow' }),
     ])
 
-    // [B11① 尾帧收敛边沿] 工具结束 = 运行日志可能已有新帧的事实边沿 → 事件源核对一次
-    expect(runLogReconciles).toEqual(['sid-wf'])
     expect(invalidations).toEqual([])
-    expect(findWorkflowUpdate()).toBeUndefined()
     // 通用 tool_call_end WS 帧照常产出
     expect(sent.some((m) => m.type === 'message.tool_call_end')).toBe(true)
   })
 
-  // ── U2：workflow-result customStart → 失效回调 + 帧照发 ────────
-  it('U2: workflow-result customStart → 运行日志收敛边沿 + customStart 帧转发前端（完成 turn 注入渲染不受影响）', () => {
+  // ── U2：workflow-result customStart → 帧照发 ────────────────────
+  it('U2: workflow-result customStart → customStart 帧转发前端（完成 turn 注入渲染不受影响）', () => {
     const interpreter = makeInterpreter('sid-wf')
 
     interpreter.interpret([
@@ -1898,13 +1885,10 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
       }),
     ])
 
-    // [B11① 尾帧收敛边沿] 终局通知到达 = 运行日志已有终局帧的确定性事实 → 事件源核对一次
-    expect(runLogReconciles).toEqual(['sid-wf'])
     expect(invalidations).toEqual([])
     const frames = sent.filter((m) => m.type === 'message.customStart')
     expect(frames).toHaveLength(1)
     expect((frames[0]!.payload as { customType?: string }).customType).toBe('workflow-result')
-    expect(findWorkflowUpdate()).toBeUndefined()
   })
 
   // ── U3：检查语义保持 ────────────────────────────────────────────
@@ -1965,7 +1949,7 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
       expect(invalidations).toHaveLength(0)
     })
 
-    it('带 customType 的 text_delta 回落完整检查路径：workflow-result 运行日志收敛边沿生效', () => {
+    it('带 customType 的 text_delta 回落完整检查路径', () => {
       const interpreter = makeInterpreter('sid-wf')
 
       // 模拟未来新增「带 customType 的 delta 产出点」：护栏必须使其绕开快速路径，
@@ -1974,10 +1958,9 @@ describe('EventInterpreter · workflow 事件 → 派生缓存失效（W18 直�
         textDelta({ customType: 'workflow-result', details: { runId: 'wf-guard-1', status: 'done', reason: 'completed' } }),
       ])
 
-      // delta 本身仍被转发（完整路径的 message 分支同样 send）+ 运行日志收敛边沿被触发
+      // delta 本身仍被转发（完整路径的 message 分支同样 send）
       expect(sent).toHaveLength(1)
       expect(sent[0]!.type).toBe('message.text_delta')
-      expect(runLogReconciles).toEqual(['sid-wf'])
       expect(invalidations).toEqual([])
     })
   })

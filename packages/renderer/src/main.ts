@@ -12,7 +12,7 @@ import {
   setImageSourceModeProbe,
   setImageSourceReadPort,
 } from '@taiji/core'
-import { getOverlayControlState, getWorkspaceState, openArtifactOverlay } from '@taiji/core/domain/overlay'
+import { getOverlayControlState, getWorkspaceState } from '@taiji/core/domain/overlay'
 import { resolvePlatform } from './platform/resolve-platform'
 import { initExtensionHostBridge, getExtensionBus } from './composables/shell/useExtensionHostBridge'
 import { initPermissionRequest } from './composables/shell/usePermissionRequest'
@@ -22,10 +22,8 @@ import { installHiddenAnimationPause } from './boot/hidden-animation-pause'
 import { installHeapObserver } from './boot/heap-observer'
 import { deriveCanvasOverlaySnapshot, registerCanvasOverlayBridge } from './composables/use-canvas-sync'
 import { openCanvasTab } from './components/panel/workflow-viz/overlay/workflow-viz-overlay'
-import { getArtifactCachePutPort, getArtifactLoopbackUrlPort, getArtifactPreviewReadPort, getDataDir, getImageCacheWritePort, getImageSourceReadPort } from './lib/ipc'
-import { setArtifactRendererUrlPort, setArtifactRendererContentPort, setArtifactRendererMediaUrlPort, setArtifactOverlayOpener, setArtifactBenchPathOpener, ensureBuiltinArtifactRenderers } from '@taiji/ui/features/artifact'
-import { resolveArtifactPreviewUrl, readArtifactSource, resolveImageSrc } from '@taiji/core/domain/chat'
-import { artifactsRelPathOf } from '@taiji/shared'
+import { getArtifactCachePutPort, getArtifactLoopbackUrlPort, getArtifactPreviewReadPort, getImageCacheWritePort, getImageSourceReadPort } from './lib/ipc'
+import { installArtifactRendererPorts } from './boot/artifact-renderer-ports'
 import './styles/bundled-fonts'
 import './style.css'
 
@@ -66,68 +64,7 @@ setArtifactPreviewPorts({
 })
 
 // artifact 评审台装配（渲染器 URL 端口 + 打开端口 + 卡片按钮端口 + 内置 html/deck 注册）
-ensureBuiltinArtifactRenderers()
-// ADR-0141 getSessionArtifactsDir 公式的 renderer 镜像：`${dataDir}/ext-sessions/<sid>/artifacts/<entry 相对路径>`。
-// shared paths.ts 是 Node-only 模块（shared getDataDir 打包态 pi 进程直接 throw），禁入浏览器 bundle，
-// 故此处保持手拼；段名字面量一致性由 scripts/check-artifact-dir-formula-sync.mjs 对拍机检守护。
-function artifactEntryAbsPath(dataDir: string, sessionId: string, artifactId: string): string {
-  const prefix = `${sessionId}/`
-  const relPath = artifactId.startsWith(prefix) ? artifactId.slice(prefix.length) : artifactId
-  return `${dataDir.replace(/\/$/, '')}/ext-sessions/${sessionId}/artifacts/${relPath}`
-}
-// A10：revision（内容摘要串）→ 稳定正整数（FNV-1a 32 位）。同 revision 同数——
-// resolveArtifactPreviewUrl 的完成缓存与 in-flight 键因此能命中复用（原先全局自增序号使
-// 键恒新，缓存与去重永不生效）；revision 变（内容变）= 新数 → 重拉。仅作 cache-buster 与
-// 缓存键，不引入浏览器侧缓存（loopback no-store 语义不动）。
-const FNV_OFFSET_BASIS = 0x811c9dc5
-const FNV_PRIME = 0x01000193
-function revisionNumberOf(rev: string): number {
-  let h = FNV_OFFSET_BASIS
-  for (let i = 0; i < rev.length; i++) {
-    h ^= rev.charCodeAt(i)
-    h = Math.imul(h, FNV_PRIME)
-  }
-  return h >>> 0
-}
-setArtifactRendererUrlPort(async (artifact, revision, loadId) => {
-  const dataDir = await getDataDir()
-  if (!dataDir) return { ok: false, reason: 'unavailable' }
-  const absPath = artifactEntryAbsPath(dataDir, artifact.sessionId, artifact.artifactId)
-  const res = await resolveArtifactPreviewUrl(artifact.sessionId, absPath, revisionNumberOf(revision))
-  if (!res.ok) return { ok: false, reason: res.reason }
-  const sep = res.url.includes('?') ? '&' : '?'
-  return {
-    ok: true,
-    url: `${res.url}${sep}bridge=1&revision=${encodeURIComponent(revision)}&loadId=${encodeURIComponent(loadId)}`,
-  }
-})
-setArtifactRendererContentPort(async (artifact) => {
-  const dataDir = await getDataDir()
-  if (!dataDir) return { ok: false, reason: 'unavailable' }
-  const absPath = artifactEntryAbsPath(dataDir, artifact.sessionId, artifact.artifactId)
-  try {
-    const { content } = await readArtifactSource(artifact.sessionId, absPath)
-    return { ok: true, content }
-  } catch (e) {
-    const reason = (e as { reason?: string }).reason
-    return { ok: false, reason: reason ?? 'read_failed' }
-  }
-})
-setArtifactRendererMediaUrlPort(async (artifact) => {
-  const dataDir = await getDataDir()
-  if (!dataDir) return { ok: false, reason: 'unavailable' }
-  const absPath = artifactEntryAbsPath(dataDir, artifact.sessionId, artifact.artifactId)
-  // image-source-resolver：本地模式直通 local-file://（img-src CSP 白名单）；远程模式经客户端缓存
-  const url = await resolveImageSrc(artifact.sessionId, absPath)
-  if (!url) return { ok: false, reason: 'unavailable' }
-  return { ok: true, url }
-})
-setArtifactOverlayOpener((key, sessionId) => openArtifactOverlay(key, sessionId))
-setArtifactBenchPathOpener((sessionId, absPath) => {
-  const rel = artifactsRelPathOf(absPath, sessionId)
-  if (!rel) return
-  openArtifactOverlay({ sessionId, providerId: 'file', artifactId: `${sessionId}/${rel}` }, sessionId)
-})
+installArtifactRendererPorts()
 
 // canvas 自动唤起桥装配（problem-solve-canvas §3.1(3)，u-canvas-store）：store/sync 不
 // import overlay 模块，唤起动作与开合态读取经本注入缝接线——openCanvasTab（core 换内容

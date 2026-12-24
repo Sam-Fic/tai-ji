@@ -212,4 +212,10 @@ export interface DeliveryPortHandle { // oe-exempt:20261017:framework:进程级�
   collectRelease(): void;
   /** 挂起条目到达回调订阅（事件驱动唤醒等待器，无轮询）；返回退订函数。 */
   onCollectArrival(cb: () => void): () => void;
+  /**
+   * pending 注销事实已落盘通知（如无投递边沿的 interrupted 注销）：只唤醒在途
+   * collect 等待器复评快照（collectArm 第四态 unregistered-no-entry 结清），自身
+   * 不改等待集、不触碰挂起缓冲；调用方须先落盘 pending:unregister 再调（顺序契约）。
+   */
+  notifyPendingUnregistered(): void;
 }

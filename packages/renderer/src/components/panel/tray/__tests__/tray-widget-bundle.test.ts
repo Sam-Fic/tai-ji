@@ -201,18 +201,6 @@ function makeTask(overrides: Partial<BackgroundTaskEntry> & { taskId: string }):
   }
 }
 
-function makeWorkflow(overrides: Partial<WorkflowRunRecord> & { runId: string }): WorkflowRunRecord {
-  return {
-    scriptName: 'release-flow',
-    slug: 'rel',
-    status: 'done',
-    startedAt: new Date(FIXED_NOW - 60_000).toISOString(),
-    agentCalls: [],
-    stateFilePath: '/data/wf.jsonl',
-    ...overrides,
-  }
-}
-
 /** 子会话 fixture（u7：第 4 件 session kind） */
 function makeChild(overrides: Partial<SessionSummary> & { id: string }): SessionSummary {
   return {

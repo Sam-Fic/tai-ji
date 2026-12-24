@@ -27,7 +27,26 @@
 //   onRespondUndelivered / onRespondDelivered 各钩子注入（未注入 = 空操作）。
 import { getPendingRequests, sendExtensionUIResponse, type ExtensionUIRequest } from '@taiji/core/transport/api/domains/extension'
 import type { DialogRequest } from '@taiji/core'
+import { PENDING_UI_TERMINATION_REASONS, UI_RESPONSE_REJECTED_CODES, isPendingUiTerminationReason, isUiResponseRejectedCode as isSharedUiResponseRejectedCode, type PendingUiTerminationReason, type UiResponseRejectedCode } from '@taiji/shared'
 import { isPlanReviewFrame, isRichInteractionFrame, type PlanReviewFrame } from './form-protocol'
+
+/**
+ * 应答被 runtime 拒绝的两条 error envelope 错误码（双壳失败归因）：词表 SSOT 在
+ * `@taiji/shared` protocol.ts 的 UI_RESPONSE_REJECTED_CODES（runtime 写侧与既有读侧同引一份），
+ * 本模块只透传声明 + 提供包装谓词（双壳消费接口面不变）。
+ *
+ * 为何需要归因：respond 的返回值只证明帧已出站（WS 送出），不等于 runtime 受理。
+ * 旧形态把「已出站」当成功（写「已提交回答」通知 / 置 planReview 已应答标记），
+ * 随后到达的这两类报错与之矛盾。受理成功的真锚点 = 同会话的
+ * requests-invalidated(reason='responded') 帧；两码则经无 msg.id 的 error envelope 到达
+ * （session 错误通路）。壳各自收参后撤回乐观呈现。
+ */
+export { UI_RESPONSE_REJECTED_CODES, type UiResponseRejectedCode }
+
+/** session 错误码是否属「应答未被 runtime 受理」（包装 shared 值域守卫，两码单源） */
+export function isUiResponseRejectedCode(code: unknown): code is UiResponseRejectedCode {
+  return isSharedUiResponseRejectedCode(code)
+}
 
 /**
  * 请求分区容器最小操作面（双壳各自适配）：桌面 = extensionUIStore 四件套；移动 =
@@ -65,10 +84,11 @@ export interface FormRequestChannelOptions { // oe-exempt:20261016:framework:壳
   /** 入帧后钩子（桌面 planReview 镜像同步；适配后、dedup 写入后无条件调用） */
   onIngested?: (sessionId: string, req: ExtensionUIRequest) => void
   /**
-   * 失效摘除后钩子：removed = 摘除前分区中实际被摘除的条目（桌面据此判定 planReview
-   * answered / btw 草稿终结清理 / pendingSend 收口）。
+   * 失效/终结摘除后钩子：removed = 摘除前分区中实际被摘除的条目（桌面据此判定 planReview
+   * answered / btw 草稿终结清理 / pendingSend 收口）；reason = 终结原因词表成员（同一帧型
+   * 区分非 respond 失效与 respond 跨端应答 reason='responded'，壳据此分流呈现）。
    */
-  onInvalidated?: (sessionId: string, requestIds: readonly string[], removed: readonly ExtensionUIRequest[]) => void
+  onInvalidated?: (sessionId: string, requestIds: readonly string[], removed: readonly ExtensionUIRequest[], reason: PendingUiTerminationReason) => void
   /** 快照对账收尾钩子：removedIds = 本次被剔除的旧条目 id（桌面 btw 草稿 diff 清理 + 镜像同步） */
   onSnapshotReconciled?: (sessionId: string, removedIds: readonly string[]) => void
   /**
@@ -93,8 +113,8 @@ export interface FormRequestChannel { // oe-exempt:20261016:framework:form/planR
    * formFilter / planReviewFilter / 恒真，requestId dedup 兜底多实例幂等），移动不传。
    */
   ingest(sessionId: string, request: DialogRequest, filter?: (req: ExtensionUIRequest) => boolean): void
-  /** 失效摘除口（壳 requests-invalidated 订阅 handler 消费） */
-  invalidate(sessionId: string, requestIds: readonly string[]): void
+  /** 失效/终结摘除口（壳 requests-invalidated 订阅 handler 消费）；reason 透传给 onInvalidated（壳按原因分流呈现）。 */
+  invalidate(sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason): void
   /**
    * 快照对账（getPendingRequests 权威 pending 集：差集剔除 + 富交互帧补入）。失败不抛：
    * warn + 立即重试一次（瞬时竞态自愈）；重试仍失败经 onReconcileFailed 外发壳层反馈
@@ -134,13 +154,18 @@ export function createFormRequestChannel(options: FormRequestChannelOptions): Fo
     options.onIngested?.(sessionId, adapted)
   }
 
-  function invalidate(sessionId: string, requestIds: readonly string[]): void {
+  function invalidate(sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason): void {
+    // reason 运行时归一（与 core message-bus-bridge 同源谓词）：词表外 / 缺省 → 'unspecified'，
+    // 消费侧等值比较（responded）不命中、按失效呈现——防不经桥的旁路直发自由串造成误分流。
+    const normalizedReason: PendingUiTerminationReason = isPendingUiTerminationReason(reason)
+      ? reason
+      : PENDING_UI_TERMINATION_REASONS.unspecified
     // 摘除前条目快照（removed 判定的输入；桌面 planReview answered 判据）
     const before = partitions.get(sessionId)
     const ids = new Set(requestIds)
     const removed = before.filter((r) => ids.has(r.requestId))
     partitions.remove(sessionId, requestIds)
-    if (removed.length > 0) options.onInvalidated?.(sessionId, requestIds, removed)
+    if (removed.length > 0) options.onInvalidated?.(sessionId, requestIds, removed, normalizedReason)
   }
 
   function reconcile(sessionId: string, attempt = 0): void {

@@ -14,8 +14,12 @@
  * resolve（回执 = 「已应用」而非「已接收」）。
  */
 
-/** 运行日志两域（单 marker 载荷判别字段——设计 §3.4 D2：两域推送方/接收方/通道语义同构，不拆双 marker）。 */
-export type SubagentLogDomain = 'run' | 'record'
+/**
+ * 运行日志域词表（单 marker 载荷判别字段——设计 §3.4 D2：推送方/接收方/通道语义同构，不拆双 marker）。
+ * - run / record：子代理域运行记录（runtime 子代理 sink 消费）；
+ * - workflow-next：新 workflow 域 run 事件推送（runtime 新投影消费）。
+ */
+export type SubagentLogDomain = 'run' | 'record' | 'workflow-next'
 
 /**
  * 单条运行日志事件（run 域 = run log 行 / 子代理域 = 子代理事件行——域内
@@ -83,13 +87,13 @@ function isSubagentRunLogEvent(v: unknown): v is SubagentRunLogEvent {
 }
 
 /**
- * SubagentLogReport 形状检查：domain 落两域词表、fileKey 非空串、events 逐条
+ * SubagentLogReport 形状检查：domain 落域词表、fileKey 非空串、events 逐条
  * 过信封检查、sessionId 缺席或 string。event-adapter 路由分支消费；非法帧返回
  * false（调用方丢弃，不 fold 不 ack）。
  */
 export function isSubagentLogReport(v: unknown): v is SubagentLogReport {
   if (!isRecord(v)) return false
-  if (v.domain !== 'run' && v.domain !== 'record') return false
+  if (v.domain !== 'run' && v.domain !== 'record' && v.domain !== 'workflow-next') return false
   if (typeof v.fileKey !== 'string' || v.fileKey === '') return false
   if (!Array.isArray(v.events)) return false
   for (const event of v.events) {

@@ -9,7 +9,7 @@
 // computeDegradedCommitSet）已随 fail-fast 改造整体拆除，对应用例一并退役。
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 // inheritCarryoverFields 已单源化进 workflows/src/review-fix-loop.shared.ts（utils.cjs
@@ -103,7 +103,7 @@ function fail(msg: string): never {
 describe("VALID_ARG_KEYS（未知参数 fail-fast 白名单）", () => {
   it("覆盖全部合法参数键（与 review-fix-loop.js 头部 fail 消息列出的合法参数一一对应）", () => {
     expect([...VALID_ARG_KEYS].sort()).toEqual([
-      "_runId", "agents", "aggregatorModel", "autoCommit", "batchNames", "convergeNewIssues",
+      "agents", "aggregatorModel", "autoCommit", "batchNames", "convergeNewIssues",
       "convergeRounds", "fallowScan", "fixAgent", "fixPrompt", "maxFixAttempts", "maxRounds",
       "recheckAfterFix", "reviewPrompt", "skipCleanAgents",
       "stuckThreshold", "target", "targetType",
@@ -189,19 +189,22 @@ describe("buildReviewInstruction", () => {
 // ── base 锁定（RC-6，5.6）：git-diff 场景 run 启动锁定 base commit hash ──
 
 describe("lockReviewBase", () => {
-  it("git-diff + rev-parse 成功 → 返回锁定 hash（TC1）", () => {
-    const run = (cmd: string) => { expect(cmd).toBe("git rev-parse main"); return "abc1234\n"; };
-    const r = lockReviewBase("git-diff", "main", run);
+  it("git-diff + rev-parse 成功 → 返回锁定 hash（TC1）", async () => {
+    const run = (args: string[]) => { expect(args).toEqual(["rev-parse", "main"]); return "abc1234\n"; };
+    const r = await lockReviewBase("git-diff", "main", run);
     expect(r).toEqual({ base: "abc1234", hash: "abc1234" });
   });
-  it("rev-parse 失败 → 降级原 ref、hash 空串（TC2）", () => {
+  it("rev-parse 失败 → 降级原 ref、hash 空串（TC2）", async () => {
     const run = () => { throw new Error("fatal: not a git repository"); };
-    const r = lockReviewBase("git-diff", "main", run);
+    const r = await lockReviewBase("git-diff", "main", run);
     expect(r).toEqual({ base: "main", hash: "" });
   });
-  it("非 git-diff 类型 → 不锁定，原样返回", () => {
-    expect(lockReviewBase("file", "/a/b.md")).toEqual({ base: "/a/b.md", hash: "" });
-    expect(lockReviewBase("dir", "/src")).toEqual({ base: "/src", hash: "" });
+  it("非 git-diff 类型 → 不锁定，原样返回", async () => {
+    expect(await lockReviewBase("file", "/a/b.md")).toEqual({ base: "/a/b.md", hash: "" });
+    expect(await lockReviewBase("dir", "/src")).toEqual({ base: "/src", hash: "" });
+  });
+  it("git-diff 缺 git 执行器适配器 → 显式报错（无内建 Node 通道）", async () => {
+    await expect(lockReviewBase("git-diff", "main")).rejects.toThrow(/注入 git 执行器/);
   });
 });
 
@@ -1483,16 +1486,16 @@ describe("T-3: tracked severity 'unknown' 检查（reconcile 新 ID 不覆盖自
 // ── A5: resolveRunRoot（rfl 仪表 T3，tier-1 §7.5） ─────────────────
 
 describe("A5 resolveRunRoot: 存储根解析（git slug / 非 git cwd / 根不可写降级 / SKILL_DATA_DIR 覆盖）", () => {
-  it("A5 git 目录：toplevel 路径 slug 化为 <home>/.agents/skill-data/review-fix-loop/rfl/<slug>/<runId>，目录已创建", () => {
+  it("A5 git 目录：toplevel 路径 slug 化为 <home>/.agents/skill-data/review-fix-loop/rfl/<slug>/<runId>，目录已创建", async () => {
     const home = mkdtempSync(join(tmpdir(), "rfl-root-home-"));
     try {
       const made: string[] = [];
-      const { root, slug, degraded } = resolveRunRoot({
+      const { root, slug, degraded } = await resolveRunRoot({
         runId: "wf-test-1",
         cwd: "/should/be/ignored/when/git/succeeds",
         homeDir: home,
-        exec: (cmd: string) => {
-          expect(cmd).toBe("git rev-parse --show-toplevel");
+        exec: (args: string[]) => {
+          expect(args).toEqual(["rev-parse", "--show-toplevel"]);
           return "/Users/x/proj/my-repo\n";
         },
         mkdir: (p: string) => { made.push(p); },
@@ -1506,10 +1509,10 @@ describe("A5 resolveRunRoot: 存储根解析（git slug / 非 git cwd / 根不�
     }
   });
 
-  it("A5 非 git 目录（rev-parse 失败）：slug 回退 cwd 路径", () => {
+  it("A5 非 git 目录（rev-parse 失败）：slug 回退 cwd 路径", async () => {
     const home = mkdtempSync(join(tmpdir(), "rfl-root-home-"));
     try {
-      const { root, slug, degraded } = resolveRunRoot({
+      const { root, slug, degraded } = await resolveRunRoot({
         runId: "run-42",
         cwd: "/tmp/plain/docs",
         homeDir: home,
@@ -1524,12 +1527,12 @@ describe("A5 resolveRunRoot: 存储根解析（git slug / 非 git cwd / 根不�
     }
   });
 
-  it("A5 根不可写：降级 tmpDir 并返回 degraded=true（调用方 log WARN）", () => {
+  it("A5 根不可写：降级 tmpDir 并返回 degraded=true（调用方 log WARN）", async () => {
     const home = "/definitely/not/writable/home";
     const fallbackTmp = mkdtempSync(join(tmpdir(), "rfl-root-tmp-"));
     try {
       const made: string[] = [];
-      const { root, degraded } = resolveRunRoot({
+      const { root, degraded } = await resolveRunRoot({
         runId: "wf-test-2",
         cwd: "/anywhere",
         homeDir: home,
@@ -1549,18 +1552,18 @@ describe("A5 resolveRunRoot: 存储根解析（git slug / 非 git cwd / 根不�
     }
   });
 
-  it("A5 真实文件系统集成：默认 mkdir 真建目录，slug 分隔符归一", () => {
+  it("A5 真实文件系统集成：注入 mkdir 适配器真建目录，slug 分隔符归一", async () => {
     const home = mkdtempSync(join(tmpdir(), "rfl-root-real-"));
     try {
-      const { root, degraded } = resolveRunRoot({
+      const { root, degraded } = await resolveRunRoot({
         runId: "wf-real-1",
         cwd: "/Users/x/a b/c",
         homeDir: home,
         exec: () => "/Users/x/a b/c",
+        mkdir: (p: string) => { mkdirSync(p, { recursive: true }); },
       });
       expect(degraded).toBe(false);
       // mkdir recursive 已真实创建（existsSync 验证）
-      const { existsSync } = require("node:fs");
       expect(existsSync(root)).toBe(true);
       expect(root).toContain(join(home, ".agents", "skill-data", "review-fix-loop", "rfl", "Users-x-a b-c", "wf-real-1"));
     } finally {
@@ -1568,10 +1571,10 @@ describe("A5 resolveRunRoot: 存储根解析（git slug / 非 git cwd / 根不�
     }
   });
 
-  it("A5 SKILL_DATA_DIR 非空：作 skill-data 根替代（home 维度不参与）；空串/空白回退缺省根", () => {
+  it("A5 SKILL_DATA_DIR 非空：作 skill-data 根替代（home 维度不参与）；空串/空白回退缺省根", async () => {
     const home = mkdtempSync(join(tmpdir(), "rfl-root-env-"));
     try {
-      const { root } = resolveRunRoot({
+      const { root } = await resolveRunRoot({
         runId: "wf-env-1",
         cwd: "/repo/top",
         homeDir: home,
@@ -1581,7 +1584,7 @@ describe("A5 resolveRunRoot: 存储根解析（git slug / 非 git cwd / 根不�
       });
       expect(root).toBe(join("/custom/data-root", "review-fix-loop", "rfl", "repo-top", "wf-env-1"));
       // 空白值 = 非空判定不通过，回退 <home>/.agents/skill-data
-      const fallback = resolveRunRoot({
+      const fallback = await resolveRunRoot({
         runId: "wf-env-2",
         cwd: "/repo/top",
         homeDir: home,
@@ -2033,11 +2036,24 @@ describe("C4 aggregatorModel 参数（T8 降档）", () => {
     expect(VALID_ARG_KEYS.has("aggregatorModel")).toBe(true);
   });
 
-  it("C4 resolveAggregatorModel：非空字符串 trim 返回；空/缺省回退 fallback", () => {
+  it("C4 resolveAggregatorModel：provider/modelId（可带 :level）trim 返回；空/缺省回退 fallback", () => {
     expect(resolveAggregatorModel("  cheap/model-x  ", "main/model")).toBe("cheap/model-x");
+    expect(resolveAggregatorModel("cheap/model-x:low", "main/model")).toBe("cheap/model-x:low");
     expect(resolveAggregatorModel("", "main/model")).toBe("main/model");
+    expect(resolveAggregatorModel("   ", "main/model")).toBe("main/model");
     expect(resolveAggregatorModel(undefined, "main/model")).toBe("main/model");
     expect(resolveAggregatorModel(undefined, undefined)).toBeUndefined();
+  });
+
+  it("aggregatorModel 无 / 或 provider/id 段缺失 → 抛清晰 provider/modelId 格式与恢复指引", () => {
+    for (const bad of ["bare-model-name", "/model-only", "provider/", "p /m"]) {
+      expect(() => resolveAggregatorModel(bad, "main/model")).toThrow(/provider\/modelId/);
+      expect(() => resolveAggregatorModel(bad, "main/model")).toThrow(/恢复动作/);
+    }
+  });
+
+  it("VALID_ARG_KEYS 不再含内部字段 _runId（引擎只透传纯业务 $ARGS）", () => {
+    expect(VALID_ARG_KEYS.has("_runId")).toBe(false);
   });
 });
 
@@ -3405,32 +3421,44 @@ describe("rotateRunJson（startedAt 轮转归档，§5.1 防覆盖）", () => {
     rename: (src: string, dst: string) => renameSync(src, dst),
   });
 
-  it("无旧 run.json → 不归档（首次写）", () => {
+  it("无旧 run.json → 不归档（首次写）", async () => {
     const p = join(dir, "run.json");
-    expect(rotateRunJson({ runJsonPath: p, startedAt: "s2", ...io() })).toEqual({ archived: false });
+    expect(await rotateRunJson({ runJsonPath: p, startedAt: "s2", ...io() })).toEqual({ archived: false });
   });
-  it("startedAt 相同（resume/运行日志重放）→ 不归档，允许直接覆写", () => {
+  it("startedAt 相同（resume/运行日志重放）→ 不归档，允许直接覆写", async () => {
     const p = join(dir, "run.json");
     writeFileSync(p, JSON.stringify({ startedAt: "s1", terminated: "clean" }), "utf-8");
-    expect(rotateRunJson({ runJsonPath: p, startedAt: "s1", ...io() })).toEqual({ archived: false });
+    expect(await rotateRunJson({ runJsonPath: p, startedAt: "s1", ...io() })).toEqual({ archived: false });
     expect(existsSync(p)).toBe(true);
   });
-  it("startedAt 不同 → 先归档 run-<旧startedAt 冒号换连字符>.json，原路径腾空", () => {
+  it("startedAt 不同 → 先归档 run-<旧startedAt 冒号换连字符>.json，原路径腾空", async () => {
     const p = join(dir, "run.json");
     writeFileSync(p, JSON.stringify({ startedAt: "2026-10-18T09:00:00.000Z", terminated: "stuck" }), "utf-8");
-    const r = rotateRunJson({ runJsonPath: p, startedAt: "2026-10-18T10:00:00.000Z", ...io() });
+    const r = await rotateRunJson({ runJsonPath: p, startedAt: "2026-10-18T10:00:00.000Z", ...io() });
     expect(r.archived).toBe(true);
     expect(r.archivePath).toBe(join(dir, "run-2026-10-18T09-00-00.000Z.json"));
     expect(existsSync(p)).toBe(false);
     expect(JSON.parse(readFileSync(r.archivePath!, "utf-8")).terminated).toBe("stuck");
   });
-  it("旧文件 JSON 损坏 → 按「不同」归档（戳记 unknown，旧数据留档不阻塞新写）", () => {
+  it("旧文件 JSON 损坏 → 按「不同」归档（戳记 unknown，旧数据留档不阻塞新写）", async () => {
     const p = join(dir, "run.json");
     writeFileSync(p, "{corrupt", "utf-8");
-    const r = rotateRunJson({ runJsonPath: p, startedAt: "s2", ...io() });
+    const r = await rotateRunJson({ runJsonPath: p, startedAt: "s2", ...io() });
     expect(r.archived).toBe(true);
     expect(r.archivePath).toBe(join(dir, "run-unknown.json"));
     expect(readFileSync(r.archivePath!, "utf-8")).toBe("{corrupt");
+  });
+  it("rename 适配器为 async（effect 化注入）同样被 await 消化", async () => {
+    const p = join(dir, "run.json");
+    writeFileSync(p, JSON.stringify({ startedAt: "2026-10-18T09:00:00.000Z" }), "utf-8");
+    const r = await rotateRunJson({
+      runJsonPath: p,
+      startedAt: "2026-10-18T10:00:00.000Z",
+      read: (x: string) => readFileSync(x, "utf-8"),
+      rename: async (src: string, dst: string) => { await Promise.resolve(); renameSync(src, dst); },
+    });
+    expect(r.archived).toBe(true);
+    expect(existsSync(p)).toBe(false);
   });
 });
 

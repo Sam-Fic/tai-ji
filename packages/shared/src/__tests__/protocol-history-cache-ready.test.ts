@@ -12,7 +12,8 @@
  * 纯契约层验证；runtime 读取编排（history-reader）与 renderer 消费点引用同一类型定义。
  */
 import { describe, it, expect, expectTypeOf } from 'vitest'
-import { isResyncReason } from '../protocol'
+import { PENDING_UI_TERMINATION_REASONS, UI_RESPONSE_REJECTED_CODES, isPendingUiTerminationReason, isResyncReason, isUiResponseRejectedCode } from '../protocol'
+import type { PendingUiTerminationReason, UiResponseRejectedCode } from '../protocol'
 import type { ChatLogNoticeDiagnostics, ClientMessageMap, FileChangeRecord, InflightSnapshot, NoticeRecord, PathVersion, ResyncReason, ServerMessage, ServerMessageMap, ServerMessageType } from '../protocol'
 // 跨包可达性：index.ts 对 protocol.ts 是显式 allowlist（非 export *），协议联合经包根
 // 入口 re-export（ServerMessageType 在 allowlist 内）——下游消费方按同形状导入。
@@ -117,5 +118,50 @@ describe('isResyncReason 值域判别（chat-log T-c：runtime 归一入口）',
     expect(isResyncReason(42)).toBe(false)
     expect(isResyncReason(null)).toBe(false)
     expect(isResyncReason(undefined)).toBe(false)
+  })
+})
+
+describe('isPendingUiTerminationReason 值域判别（挂起 UI 请求终结原因封闭词表）', () => {
+  it('词表成员逐一放行（含 unspecified 归一落点）', () => {
+    const members: readonly PendingUiTerminationReason[] = [
+      PENDING_UI_TERMINATION_REASONS.turnAborted,
+      PENDING_UI_TERMINATION_REASONS.planAborted,
+      PENDING_UI_TERMINATION_REASONS.sessionDestroyed,
+      PENDING_UI_TERMINATION_REASONS.responded,
+      PENDING_UI_TERMINATION_REASONS.respondUndelivered,
+      PENDING_UI_TERMINATION_REASONS.unspecified,
+    ]
+    for (const value of members) expect(isPendingUiTerminationReason(value)).toBe(true)
+    expect(isPendingUiTerminationReason('unspecified')).toBe(true)
+  })
+
+  it('词表外字符串 / 非串 → false（caller 归一 unspecified）', () => {
+    expect(isPendingUiTerminationReason('unknown')).toBe(false)
+    expect(isPendingUiTerminationReason('session-closed')).toBe(false)
+    expect(isPendingUiTerminationReason('TURN-ABORTED')).toBe(false)
+    expect(isPendingUiTerminationReason('')).toBe(false)
+    expect(isPendingUiTerminationReason(42)).toBe(false)
+    expect(isPendingUiTerminationReason(null)).toBe(false)
+    expect(isPendingUiTerminationReason(undefined)).toBe(false)
+  })
+})
+
+describe('isUiResponseRejectedCode 值域判别（extension.ui_response 受理失败归因词表）', () => {
+  it('词表两码字面量与放行', () => {
+    expect(UI_RESPONSE_REJECTED_CODES.unknownRequest).toBe('extension_response_unknown_request')
+    expect(UI_RESPONSE_REJECTED_CODES.sendFailed).toBe('extension_response_send_failed')
+    const members: readonly UiResponseRejectedCode[] = [
+      'extension_response_unknown_request',
+      'extension_response_send_failed',
+    ]
+    for (const value of members) expect(isUiResponseRejectedCode(value)).toBe(true)
+  })
+
+  it('词表外字符串 / 非串 → false（防自由字符串误判）', () => {
+    expect(isUiResponseRejectedCode('handler_error')).toBe(false)
+    expect(isUiResponseRejectedCode('')).toBe(false)
+    expect(isUiResponseRejectedCode(42)).toBe(false)
+    expect(isUiResponseRejectedCode(null)).toBe(false)
+    expect(isUiResponseRejectedCode(undefined)).toBe(false)
   })
 })

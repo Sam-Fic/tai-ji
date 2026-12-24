@@ -33,7 +33,6 @@ const LAYER_BY_ASSET = {
   'scripts/model-tiers-probe/t2-dispatch-expansion.mjs': 'L2',
   'scripts/model-tiers-probe/t3-session-override.mjs': 'L2',
   'scripts/model-tiers-probe/t4-run-snapshot.mjs': 'L2',
-  'scripts/model-tiers-probe/b1-workflow-entry.mjs': 'L2',
   'scripts/model-tiers-probe/b2-set-model-entry.mjs': 'L2',
   'scripts/model-tiers-probe/b3-managed-session-entry.mjs': 'L2',
   'scripts/model-tiers-probe/b5-tier-not-found.mjs': 'L2',

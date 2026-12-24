@@ -38,7 +38,7 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   writeSegments: vi.fn(),
   getCommands: vi.fn().mockResolvedValue({ commands: [] }),
   getSubagents: vi.fn().mockResolvedValue([]),
-  getWorkflows: vi.fn().mockResolvedValue([]),
+  workflowNextList: vi.fn().mockResolvedValue({ runs: [] }),
 }))
 vi.mock('@/api', async (importActual) => {
   const actual = await importActual<typeof import('@/api')>()
@@ -169,13 +169,13 @@ describe('wave:remove-bandaids: submitFirstMessage 不再主动拉 subagent/work
     expect(sessionApi.getSubagents).not.toHaveBeenCalled()
   })
 
-  it('submitFirstMessage 不调 getWorkflows（workflows 经 streamRing workflowUpdate 增量信号→RPC 闭环）', async () => {
+  it('submitFirstMessage 不调 workflowNextList（workflow 列表经 workflowNext:event 提示→store 拉取闭环）', async () => {
     setupLandingWithSession()
     const flow = useNewTaskFlow()
 
     await flow.submitFirstMessage(textToSegments('hello'))
 
-    expect(sessionApi.getWorkflows).not.toHaveBeenCalled()
+    expect(sessionApi.workflowNextList).not.toHaveBeenCalled()
   })
 
   it('submitFirstMessage 不调 getCommands（commands 经 subscribe stateSnapshot 提供）', async () => {

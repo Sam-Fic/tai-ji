@@ -123,7 +123,7 @@ export const DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS: OutboundFrameGuardOptions = {
 //   delivery.ts 派生视图规则）——载荷双重有界，不登记；未来派生视图放大（preview 放宽 / 窗口取消）
 //   必须登记 LARGE_FIELD_REGISTRY。
 // - session.occupancy / session.state_changed / context.update / session.commands /
-//   session.subagents / session.workflowUpdate / session.stats_update / session.skillNotice /
+//   session.subagents / session.stats_update / session.skillNotice /
 //   session.planState（session-records.ts:545，PlanStateView = requirement 文本 + 产物文档/
 //   挂载技能小清单；requirement 有界前提由 plan extension 写/读两侧 64KB 封顶保障——
 //   extensions/universal/plan/src/state.ts capPlanRequirement）/ backgroundTask:updated /

@@ -38,7 +38,7 @@ import {
 import { expandTierResolution } from "../assembly/tier-resolution.ts";
 
 import type { AgentResult as WorkflowAgentResult, AgentCallOpts } from "../../shared/agent-call-types.ts";
-import { agentLabelOf, isDegeneratePrompt, outcomeToWorkflowResult, restampRecordModel, workflowCallToExecuteOptions, type MutableStampRecord } from "./workflow-dispatch-helpers.ts";
+import { agentLabelOf, isDegeneratePrompt, outcomeToWorkflowResult, restampRecordModel, workflowCallToExecuteOptions } from "./workflow-dispatch-helpers.ts";
 // [D8 派发期对称校验] pi 引擎模型目录分类裁决（创建期同源消费 model-catalog；
 // orchestration → shared 叶子方向，无环）。
 import { assertModelInCatalog } from "../../shared/model-catalog.ts";
@@ -59,6 +59,7 @@ import { scanRunLog } from "../persistence/run-event-log.ts";
 // 消费方直连本模块（过渡期同名 re-export façade 收尾已删）。
 // 池的子代理读经 io 注入（读侧单源），无环。
 import {
+  clearMemberReusePool,
   lookupMemberSubagentId,
   registerMemberRecord,
   type MemberReusePoolIo,
@@ -68,6 +69,7 @@ import {
 import { resumeAnchorOf } from "../assembly/conversation-continuation.ts";
 import { mapToWorkflowAgentResult } from "../assembly/agent-result-mapper.ts";
 import { updateFromEvent } from "../persistence/subagent-execution.ts";
+import { RunRepository } from "../../workflow/persistence/run-repository.ts";
 import { assertTaskShapeSupported } from "../engine/common/capability-gate.ts";
 import type { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
 import { identityEnvelopeOf } from "../engine/port.ts";
@@ -86,7 +88,7 @@ import type { ModelConfigService } from "../assembly/model-config-service.ts";
 // ——与 run-orchestration.resolveIdentityForRoute 同源同层序；routeWorkflowEngine 的
 // globalDefaultEngine 路由输入只定引擎，模型偏好层在本文件 identity 解析点透传）。
 import { readEngineDefaults } from "../assembly/config.ts";
-import type { AgentConfig, ModelInfo } from "../assembly/model-resolver.ts";
+import type { AgentConfig } from "../assembly/model-resolver.ts";
 import type { NotifyHost } from "../notify/notify-host.ts";
 // [R3] ResolvedIdentity 接口本体在 subagent-access.ts（生产者 resolveIdentity 所属聚合），
 // 本聚合单向 type import（D-R3-2 同款非环形态）。
@@ -99,9 +101,6 @@ import { type AgentEvent, type ExecuteOptions } from "../assembly/types.ts";
 // [R6/D-R4-4] 跨两聚合消费的值语义纯量归一常量叶子文件（聚合→支撑文件方向合法）。
 import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
-// [subagent-model-switch §6.6] 用户覆盖记录（意图载体形状，domain 叶子类型）+
-// 解析产物词形拼接（record.model 盖章词形与解析产物同源单点）。
-import type { ModelOverride } from "../domain/subagent-model.ts";
 
 const logger = getLogger("subagents");
 
@@ -165,11 +164,13 @@ export interface WorkflowDispatchDeps {
     groupId?: string,
   ) => Promise<SubagentState>;
   /**
-   * [workflow2 resume 前置核实] 断点成员活态事实读取（记录域唯一事实源）：按 subagentId
+   * [resume 前置核实] 断点成员活态事实读取（记录域唯一事实源）：按 subagentId
    * 读内存执行态。findRunningMembers 据此判「仍在收敛」——只判内存（getMutable），
    * 磁盘 stale-running 交派发链冷查的异进程探针裁决，本查询不越权猜测。
    */
   readonly peekMemberMemory: (subagentId: string) => SubagentState | undefined;
+  /** 在途终态收尾（doFinalizeRecord 尚未跑完）事实查询：可选以兼容直构窄 deps 的测试。 */
+  readonly hasInFlightFinalize?: (subagentId: string) => boolean;
   /** NotifyHost（子代理级 pending:register 注销侧）。 */
   readonly getNotifyHost: () => NotifyHost;
   /** UI streaming sink（内构 background stream 的 widget 通道；SessionBaselines 现读）。 */
@@ -191,6 +192,8 @@ export interface WorkflowDispatchDeps {
   readonly settleOneShotTurn: (record: SubagentState, result: SubagentResult, aborted: boolean) => Promise<void>;
   /** [R3 SubagentLifecycle 显式接口] run 创建期异常收尾（catch swallow 分支）。 */
   readonly finalizeFailed: (record: SubagentState, err: unknown) => Promise<SubagentResult>;
+  /** [SubagentLifecycle] run 关闭/非 running 阻止本次派发时的 abort 收尾（复用 S1 cancelled 语义）。 */
+  readonly finalizeAborted: (record: SubagentState) => Promise<SubagentResult>;
   /** [RunOrchestration 协作回调] 回合资源回收（finally 语义，幂等）。 */
   readonly releaseTurnResources: (
     record: SubagentState,
@@ -206,29 +209,11 @@ export interface WorkflowDispatchDeps {
    */
   readonly resumeMemberRecord: (subagentId: string) => MemberResumeOutcome;
   /**
-   * [subagent-model-switch §6.6②] workflow 域用户覆盖记录读取（键 = parentRunId，
-   * 覆盖作用域 = 一个 run 的剩余执行）。生产装配 = ModelConfigService.getModelOverride
-   * （内存表 + 同步重建闭包单点）。
+   * 按 runId 取 run 归属会话 id（run.created 首事件 mainSessionId，持久化权威字段）。
+   * 仅用于成员档位展开按 run 归属会话查表（防进程切会话后串用新会话档位表）；
+   * 与 run 级模型覆盖无关。undefined = 归属不可知，调用方回落当前会话。
    */
-  readonly getModelOverride: (key: string) => ModelOverride | undefined;
-  /**
-   * [C-P8 成员派发锚定] 按 runId 取 run 归属会话 id（run.created 首帧 rootSessionId，
-   * 持久化权威字段；装配 = persistence/run-event-log 的 wf2RunRootSessionId）。
-   * 档位展开解析键用：run 在途期间进程切会话（standalone pi /new|/resume 可达）后，
-   * 无 sid 直调会解析到新会话的表（快照 Map 与现读都按 sid 分键）——显式传归属 sid
-   * 锁定解析回 run 所属会话（applyDispatchOverride 同径：runId 键经 deps 取 run 侧
-   * 事实）。undefined = 归属不可知（非 wf2 runId / journal 不可达），调用方回落无
-   * sid 形态（既有行为）。
-   */
-  readonly getRunRootSessionId: (runId: string) => Promise<string | undefined>;
-  /**
-   * [subagent-model-switch §6.2 读取规则 / §7.4] workflow 域覆盖的 miss 重建通道
-   * （主 agent 重启后首次派发：内存表 miss → run 事件流折叠产物，latestWorkflow2ModelOverride
-   * 单点——U4a 运行日志覆盖事件的派发侧消费方；resume 不带参数也吃持久化覆盖的
-   * 管线终点）。命中后由装配方回填内存表（回填与折叠同点完成，后续派发内存命中
-   * 不再读运行日志）。异步 = 折叠需读 run 事件流文件。
-   */
-  readonly rebuildRunOverride: (runId: string) => Promise<ModelOverride | undefined>;
+  readonly getRunMainSessionId: (runId: string) => Promise<string | undefined>;
 }
 
 /**
@@ -241,12 +226,12 @@ export class WorkflowDispatch {
   /**
    * [U4 → D6 → D1 Class C] 成员复用绑定的子代理读注入点（本聚合单点装配；scan 经
    * persistence/run-event-log 的 scanRunLog 同源解析，不自建运行日志实例）。
-   * append 通道随 [D6] 绑定消解删除——绑定随 agent-started 事件写入（pump
-   * dispatchAgentCall 链），登记收尾只改内存（member-reuse-pool.registerMemberRecord）。
+   * 登记收尾只改内存（member-reuse-pool.registerMemberRecord）；绑定事实从新域 run log
+   * 的 step 事件折叠重建（foldMemberBindings）。
    */
   private readonly memberReusePoolIo: MemberReusePoolIo = {
     scanEvents: async (runId) => {
-      // 读面 = workflow2 run log（统一保守读；非 wf2 runId 回合法空流）。
+      // 读面 = 新域 workflow run log（统一保守读；非法 runId 回合法空流）。
       const scan = await scanRunLog(runId);
       return scan.events;
     },
@@ -315,9 +300,8 @@ export class WorkflowDispatch {
     // ③ 引擎感知 model 校验（非 pi = validateModelForEngine；pi = D8 派发期对称
     // 校验，详见 resolveWorkflowIdentity）+ identity 解析 +
     // 子代理引擎留痕盖章（详见 stampWorkflowEngineTrace）。
-    // [subagent-model-switch §7.4 派发侧覆写] 用户覆盖在 resolveWorkflowIdentity
-    // 之前覆写调用参数 model（详见 applyDispatchOverride）。
-    await this.applyDispatchOverride(parentRunId, opts, execOpts);
+    // 生效模型由新域引擎在 step.started.model 固化（B4 引擎），派发侧不再读 run 级
+    // 覆盖内存表。
     const identity = await this.resolveWorkflowIdentity(route, opts, execOpts, agentConfig, parentRunId, inheritThinkingLevel);
     this.stampWorkflowEngineTrace(route, execOpts);
 
@@ -339,6 +323,7 @@ export class WorkflowDispatch {
         signal,
         onEvent,
         stream,
+        stepIndex,
       );
       if (revivedResult !== undefined) return revivedResult;
     }
@@ -359,46 +344,26 @@ export class WorkflowDispatch {
       await registerMemberRecord(parentRunId, memberName, record.id, this.memberReusePoolIo);
     }
 
+    // 拿到 subagentId 后、引擎 run 前固化 step.bound（frontier 恢复折叠事实源）；run 已关闭/非 running 时停止本次派发。
+    const bound = await RunRepository.writeStepBound(parentRunId, stepIndex, record.id);
+    if (!bound) {
+      return mapToWorkflowAgentResult(await this.deps.finalizeAborted(record), record.id);
+    }
+
     const effectiveSignal = signal ?? record.controller?.signal;
     return this.runWorkflowEngineTask(record, opts, identity, route.engine, effectiveSignal, onEvent, stream);
   }
 
   /**
-   * [executeWorkflowAgent 阶段拆分] 派发侧覆盖覆写（[subagent-model-switch §7.4 /
-   * §6.6 决策六②]）：用户覆盖在场 → 覆写调用参数 model（覆盖存在时，调用参数中的
-   * 显式 model 也被覆盖——用户覆盖赢，§2 目标 3）。覆写发生在 resolveWorkflowIdentity
-   * 之前：pi 路径的 paramOverride 与非 pi 路径的 engineModel 两个解析输入源同点
-   * 生效，D8 派发期目录校验校验的也是覆盖值。thinkingLevel 在本点不覆写调用参数
-   * ——档位由解析链现役候选链裁决（调用参数显式档位 > 覆盖记录档位 > frontmatter，
-   * §6.2 记录形态），裁决产物（含档位）在 runWorkflowEngineTask 的 taskSpec 组装点
-   * 进执行通道。内存 miss（主 agent 重启后首次派发）经 rebuildRunOverride 从 run
-   * 事件流折叠重建（含内存回填）。原位 mutate opts / execOpts。
-   */
-  private async applyDispatchOverride(
-    parentRunId: string,
-    opts: AgentCallOpts,
-    execOpts: ExecuteOptions,
-  ): Promise<void> {
-    const dispatchOverride =
-      this.deps.getModelOverride(parentRunId) ?? (await this.deps.rebuildRunOverride(parentRunId));
-    if (dispatchOverride === undefined) return;
-    const overrideRef = `${dispatchOverride.ref.provider}/${dispatchOverride.ref.modelId}`;
-    opts.model = overrideRef;
-    execOpts.model = overrideRef;
-  }
-
-  /**
-   * [executeWorkflowAgent 阶段拆分] 成员复用入口分岔（[U4 pi-workflow-run-resource-
-   * model 决策 10]）：命中 revive → 续写回合结果；inFlight → fail-fast 抛错；missing
-   * / 未命中 → 返回 undefined，调用方走新建路径。调用前提 = 路由/预检/identity 的
-   * 同步拒绝序列已在调用方先行完成（D3 顺序红线不受本拆分影响）。
-   */
-  /**
-   * [workflow2 resume 前置核实] 断点成员收敛事实查询：按成员绑定池找子代理，再以
-   * **内存存活态**判「仍在收敛」——本进程持有的 running 子代理恒在内存（archive
-   * 才移出），磁盘 stale-running（崩溃/异进程残留）交派发链冷查的异进程探针裁决，
-   * 本查询不越权猜测（判了就会把可重生的断点永久锁死）。返回仍在收敛的名字子集；
-   * 引擎据此 fail-fast 拒 resume（零计时，成员收敛后重发 resume 即可）。
+   * [resume 前置核实] 断点成员收敛事实查询：按成员绑定池找子代理（不按 stepIndex
+   * 过滤——同名跨步续写复用同一绑定），再以**内存存活态**判「仍在收敛」：存活谓词
+   * 为域占用判据 `status === "running" && stopReason === undefined`（带停因的 running
+   * 是回合落定展示态而非在途；与 resume 链 inFlight 判据同源，但不调用会翻边改写
+   * 记录的 resumeClosed，保持纯查询零副作用）。在途 finalize（已置 idle 但终态收尾未跑完）
+   * 同样判未释放，防止 finalize IO 窗内 resume 撞上旧 finalize 覆写。本进程持有的在途子代理恒在内存
+   *（archive 才移出），磁盘 stale-running（崩溃/异进程残留）交派发链冷查的异进程
+   * 探针裁决，本查询不越权猜测（判了就会把可重生的断点永久锁死）。返回仍在收敛的
+   * 名字子集；引擎据此 fail-fast 拒 resume（零计时，成员收敛后重发 resume 即可）。
    */
   async findRunningMembers(parentRunId: string, names: readonly string[]): Promise<string[]> {
     const running: string[] = [];
@@ -406,9 +371,19 @@ export class WorkflowDispatch {
       const subagentId = await lookupMemberSubagentId(parentRunId, name, this.memberReusePoolIo);
       if (subagentId === undefined) continue;
       const memory = this.deps.peekMemberMemory(subagentId);
-      if (memory !== undefined && memory.status === "running") running.push(name);
+      const inFinalize = this.deps.hasInFlightFinalize?.(subagentId) === true;
+      if (inFinalize || (memory !== undefined && memory.status === "running" && memory.stopReason === undefined))
+        running.push(name);
     }
     return running;
+  }
+
+  /**
+   * run 非 running 边沿释放成员复用内存缓存（纯内存释放；权威绑定在 run log 事件流，
+   * 后续 resume 首次 lookup 会经 ensureLoaded fold 重建，不丢续写绑定）。
+   */
+  clearMemberReusePoolForRun(parentRunId: string): void {
+    void clearMemberReusePool(parentRunId, this.memberReusePoolIo);
   }
 
   private async tryResumeWorkflowMember(
@@ -420,11 +395,17 @@ export class WorkflowDispatch {
     signal: AbortSignal | undefined,
     onEvent?: (event: AgentEvent) => void,
     stream?: AgentStreamSink,
+    stepIndex?: number,
   ): Promise<WorkflowAgentResult | undefined> {
     const memberSubagentId = await lookupMemberSubagentId(parentRunId, memberName, this.memberReusePoolIo);
     if (memberSubagentId === undefined) return undefined;
     const resumed = this.deps.resumeMemberRecord(memberSubagentId);
     if (resumed.kind === "resumed") {
+      // 复用路径同样先把成员绑定写进当前 attempt 的 step.bound 再调引擎 run（在 resume register 前裁决可否跑）。
+      const bound = await RunRepository.writeStepBound(parentRunId, stepIndex, resumed.record.id);
+      if (!bound) {
+        return mapToWorkflowAgentResult(await this.deps.finalizeAborted(resumed.record), resumed.record.id);
+      }
       // [subagent-model-switch §6.6 复活重新盖章] 重派视作新一回合启动：复活命中
       // 后、引擎调用前，以最新解析产物（identity——派发侧覆写已把覆盖写进
       // 解析输入，含第 0 层短路语义）重新盖章 model / thinkingLevel。不变量 1
@@ -648,9 +629,8 @@ export class WorkflowDispatch {
    * 会话语义，不随引擎分叉（B-2：非 pi 路由此前以裸档位名直进引擎翻译层，引擎
    * 侧报「模型不存在」）。仅调用参数显式 model 参与（frontmatter 声明不接受档位
    * 名——现有校验显式拒绝；偏离设计 §3.3 的 agentConfig.model 展开，见偏差登记
-   * D3）；run 级覆盖（applyDispatchOverride 已
-   * 在 resolveWorkflowIdentity 之前覆写为 canonical ref，含 "/"）与具体模型串命中
-   * 透传条件不展开。展开产物 = provider/modelId 写回 opts/execOpts（「展开值入引
+   * D3）；具体模型串命中透传条件不展开。展开产物 = provider/modelId 写回
+   * opts/execOpts（「展开值入引
    * 擎」口径：catalog 断言、identity 解析、record 留痕、spawn 词形全链见展开值；
    * 不带 :level 后缀）。pi 路由防双展开：pi 分支 resolveIdentity → resolveModel
    * 壳（expandTierInOverride）对展开后的具体串按「含 / 透传」直通，无二次查表。
@@ -671,13 +651,9 @@ export class WorkflowDispatch {
   ): Promise<{ trail?: string; miss?: TierMissFallthrough }> {
     if (opts.model === undefined || opts.model.includes("/")) return {};
     const isPiRoute = route.engineId === DEFAULT_ENGINE_ID;
-    // [C-P8 成员派发锚定] 按 run 归属会话解析档位表（R1-N2）：run 在途期间进程
-    // 被切会话（standalone pi /new|/resume 可达）后，无 sid 直调 = 解析到新会话
-    // 的表——显式传 run.created.rootSessionId 锁定解析回 run 所属会话（快照 Map
-    // 与现读同键）。归属不可知（undefined）回落无 sid 形态 = 既有行为。
     const resolution = this.deps.getModelService().resolveTierRef(
       opts.model,
-      await this.deps.getRunRootSessionId(parentRunId),
+      await this.deps.getRunMainSessionId(parentRunId),
     );
     // [model-tiers N1 回退 + 未命中透传] no_tiers / tier_not_found 不展开不拒
     // （判据与理由单源 isAdjudicableTierMiss——该两码只证「不是本会话档位」，不证
@@ -709,76 +685,6 @@ export class WorkflowDispatch {
     if (route.engineId !== DEFAULT_ENGINE_ID) {
       execOpts.engine = route.engineId;
     }
-  }
-
-  /**
-   * [subagent-model-switch §7.4 P9 窗口封住] taskSpec 组装点的覆盖二次咨询（覆盖
-   * 记录表的第二个消费点，非双轨）。命中覆盖时重解析并重盖章，返回生效解析产物
-   * （runCtx.ctxModel 源）；未命中原样返回 identity 产物（现状行为零变化）。
-   *
-   * - pi 路径：resolveModel 第 0 层通道重解析（userOverride 槽）——registry 全等 +
-   *   auth 同链复核，档位候选链含覆盖记录档位（调用参数显式档位最高，§6.2）。覆盖
-   *   值后来失效（模型下架 / 凭据撤销）在此抛错 → 调用方 catch 合成 failed result
-   *   （fail-fast 不降级）。档位不可用不在抛错面内：解析链按四象限钳到同一模型的
-   *   最高可用档（2026-12）。
-   * - 非 pi 引擎（过渡期混合 run）：覆盖值送达引擎的真实通道 = taskSpec.model
-   *   （record.model 重盖章直改 + 下方 taskSpec 组装 `model: record.model` →
-   *   引擎 task.model）；引擎校验已在 identity 解析点对覆写后的 engineModel 完成
-   *   （覆写先于 resolveWorkflowIdentity）。ctxModel 派生值仅补 EngineRunContext 形状
-   *   完备、非 pi 引擎不消费（zcode 出声忽略——zcode-engine warnIgnoredCtxModel，
-   *   F16b「ctxModel 是 pi 链路兜底」）；「引擎侧只消费 provider/id 拼词形、name
-   *   不参与」的表述仅对 pi 引擎成立（pi-engine buildRunIdentityParams——ctxModel →
-   *   spawn model 词形，pi-engine.ts:362-364）。
-   *
-   * 非本域子代理（origin 非 workflow / parentRunId 缺省——runWorkflowEngineTask
-   * 被 SAR 直调占位路径复用时的检查）短路原样返回。
-   */
-  private consultOverrideAtTaskSpec(
-    record: SubagentState,
-    identity: ResolvedIdentity,
-    opts: AgentCallOpts,
-    engine: EnginePort,
-  ): { model: ModelInfo | undefined; thinkingLevel: string | undefined } {
-    if (record.origin !== "workflow" || record.parentRunId === undefined) {
-      return identity.resolved;
-    }
-    const override = this.deps.getModelOverride(record.parentRunId);
-    if (override === undefined) {
-      return identity.resolved;
-    }
-    const overrideRef = `${override.ref.provider}/${override.ref.modelId}`;
-    if (engine.id !== DEFAULT_ENGINE_ID) {
-      // restamp 经引擎翻译面（S-3）：override.ref 是 pi 词汇，record.model 经
-      // buildTaskSpec 直成 taskSpec.model 发引擎——restamp 未经翻译会呈现引擎从未
-      // 收到的 ref。翻译面缺席（成员未实装）时恒等透传，幂等。projected（展示用
-      // ModelInfo）保留 pi 词汇——UI 消费方以 pi 词汇统一展示，翻译只约束 restamp。
-      const engineRef = engine.translateModelRef !== undefined
-        ? engine.translateModelRef(overrideRef)
-        : overrideRef;
-      const projected: ModelInfo = {
-        id: override.ref.modelId,
-        name: override.ref.modelId,
-        provider: override.ref.provider,
-        reasoning: false,
-      };
-      (record as MutableStampRecord).model = engineRef;
-      return {
-        model: projected,
-        thinkingLevel: opts.thinkingLevel ?? identity.resolved.thinkingLevel,
-      };
-    }
-    const resolvedOverride = this.deps.getModelService().resolveModel(
-      identity.agent,
-      opts.thinkingLevel !== undefined ? { thinkingLevel: opts.thinkingLevel } : undefined,
-      undefined,
-      identity.agentConfig,
-      {
-        model: overrideRef,
-        ...(override.thinkingLevel !== undefined ? { thinkingLevel: override.thinkingLevel } : {}),
-      },
-    );
-    restampRecordModel(record, resolvedOverride);
-    return resolvedOverride;
   }
 
   /**
@@ -906,14 +812,8 @@ export class WorkflowDispatch {
         onEvent?.(event);
       };
 
-      // [subagent-model-switch §7.4 P9 窗口封住] taskSpec 组装点二次咨询覆盖记录：
-      // 身份解析到引擎启动之间存在「调用已受理但引擎任务未启动」的异步窗口（含上方
-      // 池排队等待），窗口内的 run 级切换不漏切该调用（前提 P9）——spawn 前最后时刻
-      // 取到最新覆盖，取值与盖章单点完成（§6.6：覆盖值与已盖章值不一致时同步更新
-      // 盖章，不存在「盖章 ≠ 实际启动」的窗口）。命中覆盖时本点同步重盖章
-      // record.model / thinkingLevel（盖章时点定界：「本回合启动前最后取值点定值，
-      // 启动后不变」），ctxModel 与 taskSpec.model 随盖章值同源。
-      const effectiveResolved = this.consultOverrideAtTaskSpec(record, identity, opts, engine);
+      // 生效解析产物由 identity 单源给出（run 级覆盖已归新域引擎，派发侧不再二次咨询）。
+      const effectiveResolved = identity.resolved;
       const runCtx = this.buildRunContext(
         record,
         runSignalSignal,

@@ -26,7 +26,7 @@
  *   提示，其余判据照常）。
  * exit 0 + 末行 shell-static-ok = 全绿；任一判据缺失 exit 1 逐条列出。
  */
-import { readFileSync, existsSync, readdirSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 
@@ -37,19 +37,18 @@ const SHELL = `${OVERLAY_DIR}/WorkflowVizOverlay.vue`
 const SEGMENTED_CONTROL = 'packages/ui/src/primitives/segmented-control/SegmentedControl.vue'
 const ITAB_STRIP = 'packages/renderer/src/components/panel/shared/ItabStrip.vue'
 const PAGES = [
-  `${OVERLAY_DIR}/pages/WorkflowListPage.vue`,
   `${OVERLAY_DIR}/pages/SchedulerPane.vue`,
   `${OVERLAY_DIR}/pages/CanvasListPage.vue`,
   `${OVERLAY_DIR}/pages/CanvasDetailHost.vue`,
 ]
 
-/** overlay 新增 chrome 子目录（model/run）顶层 .vue 清单（S5 判据面；__tests__ 子目录非组件不扫）。 */
-const overlayChromeVues = (dir) =>
-  readdirSync(join(ROOT, dir), { withFileTypes: true })
-    .filter((e) => e.isFile() && e.name.endsWith('.vue'))
-    .map((e) => `${dir}/${e.name}`)
-const MODEL_VUES = overlayChromeVues(`${OVERLAY_DIR}/model`)
-const RUN_VUES = overlayChromeVues(`${OVERLAY_DIR}/run`)
+/** overlay 新增 chrome 子目录（workflow-next 新域 pane）：S5 判据面（字号最小 12px）。 */
+const WORKFLOW_NEXT_DIR = 'packages/renderer/src/components/panel/workflow-next'
+const WORKFLOW_NEXT_VUES = [
+  'WorkflowNextRunList.vue',
+  'WorkflowNextRunDetail.vue',
+  'WorkflowNextActionBar.vue',
+].map((f) => `${WORKFLOW_NEXT_DIR}/${f}`)
 
 const read = (p) => readFileSync(p, 'utf8')
 const has = (text, needle) => text.includes(needle)
@@ -106,16 +105,16 @@ const CHECKS = [
     failReason: 'overlay-close 关闭钮落在 tab 载体（SegmentedControl/ItabStrip）内部，非 tab 兄弟独立可聚焦位',
   },
   {
-    id: 'S4/aria-pressed（运行明细开关）',
-    files: [`${OVERLAY_DIR}/run/InstanceHeader.vue`],
+    id: 'S4/新域 pane 操作条 testid 锚点',
+    files: [`${WORKFLOW_NEXT_DIR}/WorkflowNextActionBar.vue`],
     pass(text) {
-      return has(text, 'aria-pressed')
+      return has(text, 'wf-next-op-') && has(text, 'wf-next-op-error') && has(text, 'run.ops')
     },
-    failReason: 'InstanceHeader 运行明细开关缺 aria-pressed（design F6 明细开关语义）',
+    failReason: 'WorkflowNextActionBar 缺 ops 驱动按钮集（wf-next-op-<op>）或 inline 错误锚点（旧 InstanceHeader aria-pressed 随旧实例页删除）',
   },
   {
     id: 'S5/新增 chrome 无 text-3xs 与 2xs',
-    files: [SHELL, ...PAGES, ...MODEL_VUES, ...RUN_VUES],
+    files: [SHELL, ...PAGES, ...WORKFLOW_NEXT_VUES],
     pass(text) {
       return !has(text, 'text-3xs') && !has(text, 'text-2xs')
     },
@@ -155,25 +154,20 @@ const CHECKS = [
     ],
     pass(text) {
       const keys = [
+        'overlayTitle',
+        'overlayClose',
         'overlayL1Workflow',
         'overlayTabWorkflowList',
         'overlayTabSchedulerList',
         'overlayTabCanvasList',
         'l1TablistAriaLabel',
         'l2TablistAriaLabel',
-        'workflowListTitle',
+        'tabClose',
+        'schedulerListTitle',
+        'canvasListTitle',
         'canvasMustFixTag',
-        'instanceDetailOff',
-        'instanceDetailOn',
-        'legendAriaLabel',
-        'detailAriaLabel',
-        'detailHint',
-        'eventsCount',
-        'agentTabsAriaLabel',
-        'agentPaneCollapse',
-        'modelTerminalTitle',
-        'thinkingTerminalTitle',
-        'thinkingNextDispatchNote',
+        'retry',
+        'workflowNotFound',
       ]
       return keys.every((k) => has(text, k))
     },

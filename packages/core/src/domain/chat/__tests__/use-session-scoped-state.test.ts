@@ -1605,6 +1605,23 @@ describe("use-session-scoped-state [src/foundation/__tests__]", () => {
       expect(result.hasPartition('cycle')).toBe(true)
     })
 
+    it('peekFor 只读零副作用：不存在返回 null 且不惰性建分区；建立后返回同一分区对象', () => {
+      const init = vi.fn(() => ({ v: 0 }))
+      const { result } = runWithScope(() =>
+        useSessionScopedState(ref<string | null>(null), init),
+      )
+
+      expect(result.peekFor('ghost')).toBeNull()
+      expect(init).not.toHaveBeenCalled()
+      expect(result.hasPartition('ghost')).toBe(false)
+
+      result.updateFor('ghost', (s) => { s.v = 7 })
+      const p = result.peekFor('ghost')
+      expect(p).not.toBeNull()
+      expect(p?.v).toBe(7)
+      expect(result.peekFor('ghost')).toBe(p)
+    })
+
     it('先查后清范式（resetFor 前置检查语义）：查询为 false 时跳过写入则不建分区', () => {
       const init = vi.fn(() => ({ v: 0 }))
       const { result } = runWithScope(() =>

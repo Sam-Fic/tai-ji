@@ -5,8 +5,22 @@
 // 与非法形态（非 object/null、类型不符、字面量不符），对齐消费方
 // packages/pi-subagent-cli/src/server.ts 的检查语义。
 
-import { isUiResponse } from "../ui-types.ts";
+import { isDialogMethod, isUiResponse } from "../ui-types.ts";
 import { describe, expect, it } from "vitest";
+
+describe("isDialogMethod：dialog / fire-and-forget 分类 SSOT", () => {
+  it("dialog 类（select/confirm/input/editor）→ true", () => {
+    for (const m of ["select", "confirm", "input", "editor"]) {
+      expect(isDialogMethod(m)).toBe(true);
+    }
+  });
+
+  it("fire-and-forget 类（notify/setStatus/setWidget/setTitle/set_editor_text）与未知 method → false", () => {
+    for (const m of ["notify", "setStatus", "setWidget", "setTitle", "set_editor_text", "futureMethod"]) {
+      expect(isDialogMethod(m)).toBe(false);
+    }
+  });
+});
 
 describe("isUiResponse", () => {
   it("accepts { value: string } (select/input/editor answer)", () => {

@@ -60,16 +60,21 @@ export class SubagentMessageHandler {
       )
       return
     }
-    const { runId } = msg.payload
-    const chatTarget = msg.payload.subagentId
-    // 目标二选一（wire 契约：subagentId 与 runId 二选一，双缺/双给均为畸形帧）
-    if ((chatTarget === undefined) === (runId === undefined)) {
-      const malformedTarget = chatTarget !== undefined ? { subagentId: chatTarget } : { runId }
-      const malformedSessionId = gateway.resolveSessionId(malformedTarget)
+    const payload = msg.payload as {
+      subagentId?: unknown
+      runId?: unknown
+      provider: typeof msg.payload.provider
+      modelId: string
+      thinkingLevel?: string
+    }
+    const chatTarget = typeof payload.subagentId === 'string' && payload.subagentId !== '' ? payload.subagentId : undefined
+    // wire 契约只接 subagentId；携带 runId（含双给）或缺 subagentId 均按畸形帧拒绝。
+    if (chatTarget === undefined || payload.runId !== undefined) {
+      const malformedSessionId = gateway.resolveSessionId(chatTarget !== undefined ? { subagentId: chatTarget } : {})
       this.ctx.sendError(
         ws,
         'invalid_payload',
-        'subagent.setModel 需要 subagentId（chat 域）或 runId（workflow run 级）二选一',
+        'subagent.setModel 只接 subagentId（chat 域子代理）；workflow run 级模型切换请用 session.workflowAction setModel',
         msg.id,
         malformedSessionId !== undefined ? { sessionId: malformedSessionId } : undefined,
       )
@@ -77,18 +82,17 @@ export class SubagentMessageHandler {
     }
     try {
       const reply = await gateway.setModel({
-        ...(chatTarget !== undefined ? { subagentId: chatTarget } : {}),
-        runId,
-        provider: msg.payload.provider,
-        modelId: msg.payload.modelId,
-        ...(msg.payload.thinkingLevel !== undefined ? { thinkingLevel: msg.payload.thinkingLevel } : {}),
+        subagentId: chatTarget,
+        provider: payload.provider,
+        modelId: payload.modelId,
+        ...(payload.thinkingLevel !== undefined ? { thinkingLevel: payload.thinkingLevel } : {}),
       })
       this.ctx.reply(ws, msg.id, 'subagent.modelSet', reply)
     } catch (e) {
       // §5.2 分型错误透传（canonical ref 非法 / 凭据缺失 / 回读失败等，code 由宿主
       // 编排定形）；未知错误回退域内 code。sessionId 经 gateway 解析（会话隔离红线）。
       const code = (e as Error & { code?: string }).code ?? 'subagent_model_switch_failed'
-      const sessionId = gateway.resolveSessionId(chatTarget !== undefined ? { subagentId: chatTarget } : { runId })
+      const sessionId = gateway.resolveSessionId({ subagentId: chatTarget })
       this.ctx.sendError(ws, code, toErrorMessage(e), msg.id, sessionId !== undefined ? { sessionId } : undefined)
     }
   }

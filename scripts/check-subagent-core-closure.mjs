@@ -26,9 +26,9 @@
  *    alias 同理）。
  * 3. 检查点 5：worker 入口模块的 import 子图不含 core/host-services 与
  *    core/notify-ports（worker 内零宿主服务，设计 §5 检查点 5）。worker 入口
- *    集合（读码确认）：① workflows/ 全部脚本——worker 线程内经受控 require
- *    加载（workflow2 沙箱 IIFE 闭包，workerData 首事件 scriptSource 快照为执行体）；
- *    ② workflow2/sandbox/worker-script-builder.ts 构建的 worker 执行体源码
+ *    集合（读码确认）：① workflows/ 全部脚本——worker 线程内加载（workflow 沙箱
+ *    IIFE 闭包，workerData 首事件 scriptSource 快照为执行体）；
+ *    ② workflow/sandbox/worker-script-builder.ts 构建的 worker 执行体源码
  *    （字符串字面量承载）。
  *    [cleanup-legacy] orchestration/ 旧引擎（worker-host eval:true 生成链 /
  *    launcher 主线程编排）已退役。
@@ -292,8 +292,8 @@ for (const root of workerRoots) {
   scanWorkerClosure(root, dirname(root), new Set())
 }
 
-// 3b. worker-script-builder.ts：worker 执行体构建的承载文件（[cleanup-legacy]
-//     自 orchestration/ 迁至 workflow2/sandbox/——新沙箱 IIFE 闭包）。
+// 3b. worker-script-builder.ts：worker 执行体构建的承载文件（workflow 域
+//     沙箱 IIFE 闭包）。
 //     模板源码在字符串字面量里，在 worker 线程执行——其 require 面只允许 node
 //     内置，且禁止任何 host-services / notify-ports / 禁用依赖引用。该文件自身
 //     的真实 import（主线程、type-only）不在 call-form 扫描范围，不误报。
@@ -303,25 +303,30 @@ for (const root of workerRoots) {
 //     不区分模板字面量区段与主线程代码，worker-script-builder.ts 主线程侧未来
 //     若合法 import core/host-services 会误报。修复方向（模板字面量区段提取 +
 //     node 内置放行后的裸名 fail-closed）留待真实用例出现时实施。
-const WSB_REL = 'src/workflow2/sandbox/worker-script-builder.ts'
-const wsbFile = join(CORE_DIR, WSB_REL)
-if (existsSync(wsbFile)) {
-  const text = readFileSync(wsbFile, 'utf-8')
+// workflow 沙箱 worker 执行体构建承载文件（唯一路径）。
+const WSB_RELS = ['src/workflow/sandbox/worker-script-builder.ts']
+let wsbFound = false
+for (const rel of WSB_RELS) {
+  const file = join(CORE_DIR, rel)
+  if (!existsSync(file)) continue
+  wsbFound = true
+  const text = readFileSync(file, 'utf-8')
   for (const spec of extractSpecs(text, [REQUIRE_SPEC_RE, DYNAMIC_SPEC_RE])) {
     const low = spec.toLowerCase()
     if (isNodeBuiltin(spec)) continue
     if (isBanned(spec) || low.includes('host-services') || low.includes('notify-ports')) {
-      fail(`检查点 5 违规: ${WSB_REL} 内联 worker 模板引用 "${spec}"（模板字符串在 worker 线程执行，零宿主服务）`)
+      fail(`检查点 5 违规: ${rel} 内联 worker 模板引用 "${spec}"（模板字符串在 worker 线程执行，零宿主服务）`)
     } else {
-      fail(`检查点 5 违规: ${WSB_REL} 内联 worker 模板 require "${spec}"（模板只能用 node 内置）`)
+      fail(`检查点 5 违规: ${rel} 内联 worker 模板 require "${spec}"（模板只能用 node 内置）`)
     }
   }
   const FROM_HOST_RE = /\bfrom\s*["'][^"']*(?:host-services|notify-ports)/gi
   if (FROM_HOST_RE.test(text)) {
-    fail(`检查点 5 违规: ${WSB_REL} 出现指向 host-services/notify-ports 的 import（内联模板零宿主服务）`)
+    fail(`检查点 5 违规: ${rel} 出现指向 host-services/notify-ports 的 import（内联模板零宿主服务）`)
   }
-} else {
-  fail(`找不到 ${WSB_REL}（worker 模板承载文件被移动？请同步本检查的检查点 5 路径）`)
+}
+if (!wsbFound) {
+  fail(`找不到 worker 模板承载文件（${WSB_RELS.join(' / ')}；请同步本检查的检查点 5 路径）`)
 }
 
 // ── 汇总 ────────────────────────────────────────────────────────────

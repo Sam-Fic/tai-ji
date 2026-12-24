@@ -3,50 +3,38 @@
  * （L2.5 迁组，2026-09-15）。
  *
  * 验证目标：workflow script 里 agent({ model, thinkingLevel: "high" }) 的
- * thinkingLevel 端到端真实生效。观测表面全部是 pi 自己写的文件（零 taiji
- * 代码介入，无日志钩子）：
+ * thinkingLevel 端到端真实生效。观测表面（run log 事件流 + pi 子进程 session JSONL）：
  *
- * - TC1: 主 session JSONL 的 workflow-record v2 条目（registered/settled 派生视图锚，
- *        runId 关联）+ 子代理事件流 agent-started 帧 input（规范化 opts 的
- *        canonical JSON 全文写入）——脚本请求值的现行持久化路径（[D1] 子代理单源，
- *        jsonl-run-store.ts 头注；旧 v1 全量快照条目已停写）
- * - TC2: 子进程 session JSONL 的 thinking_level_change / model_change entry ——
+ * - TC1: `step.started`（kind='agent'）事件的 `model` 字段 = { provider:'faux',
+ *        modelId:'faux-1-reasoning', thinkingLevel:'high' }——run log 文件
+ *        （`<dataDir>/ext-sessions/<sid>/workflow/runs/<runId>.jsonl`）事件流断言
+ * - TC2: 子进程 session JSONL 的 `thinking_level_change` / `model_change` entry ——
  *        pi 收到 --model provider/id:high 后真实落盘的状态（核心，确定性）
- * - TC3: session.workflowUpdate done 信号 + 子进程 JSONL 有 assistant 消息
- *        （faux 演者跑完产出，凭证无关）
+ * - TC3: run 视图 status='completed' + run log 恰一条 `run.settled` 且 outcome='completed'
+ *        + 子进程 JSONL assistant 消息含 PROBE-OK（faux 演员跑完产出，凭证无关）
  *
- * faux 迁组装配：主对话模型 faux/faux-1（settings 预置），faux 响应脚本用
- * model-keyed 对象形态（faux-llm-ext loadScript 的第二种形态）——主进程队列
- * [workflow toolCall → done 文本]（faux-1 槽位）、子进程队列 [PROBE-OK 文本]
- * （faux-1-reasoning 槽位，由 agent() 的 model 选择）。主/子进程共享同一
- * TAIJI_FAUX_SCRIPT（subagent 子进程经 env 透传 + --extension 镜像注入，同此前探针做法）。
+ * 单实例共享：test.describe.serial + beforeAll 只启动一次真实 app、只派发一次探针 run，
+ * 轮询 `session.workflowNextList` 到 completed 后一次拉齐 run log / 子进程
+ * session 文件；TC1–TC3 只做轻量断言（afterAll 统一关 app、等 runtime 退出并清临时目录）。
  *
- * 关键认知（实证 <dataDir>/agent/subagents/<cwd 编码>/sessions/*.jsonl 第 2-3 行）：
+ * 关键认知（pi 子进程 JSONL 落盘格式）：
  * pi 以 --model provider/id:high 启动子进程时，启动即写两个 entry：
  *   {"type":"model_change","provider":"...","modelId":"..."}
  *   {"type":"thinking_level_change","thinkingLevel":"high"}
- * :high 合并后缀只在 spawn args 存在（session-runner.ts:454-459），pi 解析后
- * 拆成独立字段落盘（session-manager.ts appendModelChange/appendThinkingLevelChange）
- * —— 断言必须查独立字段 thinkingLevel:"high"，禁止 grep ":high" 后缀。
- *
- * 文件定位链（[D1] 子代理单源后）：
- * 主 session JSONL（session.create reply 的 sessionFile）
- *   → workflow-record v2 registered 条目的 data.recordPath → record 事件流
- *     （<dataDir>/ext-sessions/<sid>/workflow/runs/<runId>.record.jsonl，ADR-0141 树）
- *   → agent-settled 帧 result.sessionFile → 子进程 session 文件
- *     （缺失时全量扫描 dataDir 下 sessions/*.jsonl 按首行 session.id 匹配，
- *     更健壮）
+ * 断言查独立字段 thinkingLevel:"high"（禁止 grep ":high" 后缀）与行下标顺序。
  */
 import { test, expect } from '@playwright/test'
 import {
   launchRealApp,
   waitForRuntime,
+  waitForExtensionsReady,
   wsRoundTrip,
   openListenWs,
   readRuntimeLogs,
   readPiLogs,
   type FauxStep,
 } from './fixtures/launch-app-real'
+import { cleanupOverlayApp } from './fixtures/overlay-refactor-real-helpers'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -57,64 +45,84 @@ const SAMPLE_PROJECT = path.join(REPO_ROOT, 'e2e', 'fixtures', 'sample-project')
 
 /** 探针脚本名（与 fixture script 的 meta.name 一致） */
 const PROBE_SCRIPT = 'thinkinglevel-probe'
-/** 探针脚本请求的 model（与 fixture script 的 agent() model 一致——faux reasoning 演员，档位含 high） */
-const PROBE_MODEL = 'faux/faux-1-reasoning'
-/** 主对话 prompt（faux 队列步骤 1 直接 toolCall workflow，prompt 仅作 user 消息入 session） */
-const PROBE_PROMPT = `请调用 workflow tool 运行 ${PROBE_SCRIPT} 脚本。`
+/** 探针脚本请求的 model（faux reasoning 演员，档位含 high） */
+const PROBE_PROVIDER = 'faux'
+const PROBE_MODEL_ID = 'faux-1-reasoning'
+/** 主对话 prompt（faux 队列步骤 1 直接 toolCall workflow_run，prompt 仅作 user 消息入 session） */
+const PROBE_PROMPT = `请调用 workflow_run 工具运行 ${PROBE_SCRIPT} 脚本。`
+
+const RUN_COMPLETED_TIMEOUT_MS = 90_000
+const POLL_INTERVAL_MS = 500
+const SUB_FILE_TIMEOUT_MS = 15_000
+
+interface RunSummaryView {
+  runId: string
+  status: string
+}
+
+interface WorkflowEventView {
+  seq: number
+  type: string
+  kind?: string
+  model?: { provider?: string; modelId?: string; thinkingLevel?: string }
+  outcome?: string
+}
+
+interface SessionJsonlEntry {
+  type?: string
+  provider?: string
+  modelId?: string
+  thinkingLevel?: string
+  message?: { role?: string; content?: unknown }
+}
+
+interface SharedProbeContext {
+  page: import('@playwright/test').Page
+  port: number
+  dataDir: string
+  cleanup: () => Promise<void>
+  listenWs: import('ws').default
+  sessionId: string
+  mainSessionFile: string | null
+  runId: string
+  logEvents: WorkflowEventView[]
+  subagentSessionFile: string
+}
 
 /**
  * model-keyed faux 响应脚本（faux-llm-ext loadScript 对象形态）：
- * - faux/faux-1（主进程，settings default）：workflow toolCall（run <probe 绝对路径>）
- *   → toolResult 后的 done 文本
- * - faux/faux-1-reasoning（agent() 子进程，按 --model 选队）：PROBE-OK stop 文本
- *
- * run 的 name 用绝对路径（C5③ getPath 通道）：workflow script 需 @pi-meta 元数据
- * 才进 registry（本 fixture 已带），绝对路径是 not-found 自救指引的同款形态、
- * 对 dataDir 内复制位置最精确。
+ * - faux/faux-1（主进程）：workflow_run toolCall（绝对路径 name）→ 收尾文本
+ * - faux/faux-1-reasoning（agent() 子进程，按 --model 选队）：PROBE-OK 文本
  */
 function buildFauxScript(probePath: string): Record<string, FauxStep[]> {
   return {
     'faux/faux-1': [
-      // D3 工具拆分（tool-declaration-slimming）：legacy 名 workflow 退役 → workflow_run
       { toolCalls: [{ name: 'workflow_run', args: { name: probePath } }] },
       { text: 'workflow 已完成。' },
     ],
-    'faux/faux-1-reasoning': [
+    [`${PROBE_PROVIDER}/${PROBE_MODEL_ID}`]: [
       { text: 'PROBE-OK' },
     ],
   }
 }
 
 /**
- * 预置 dataDir：workflow 探针脚本复制到 user 级 <dataDir>/agent/workflows/。
- * provider/model/npm 扩展目录预置已由 launchRealApp({ faux }) 接管（L2.5 迁组，
- * 凭证无关）；piAgentDir = <dataDir>/agent（runtime pi-paths SSOT）。
- *
- * 不能依赖 project 级 <workspaceRoot>/.pi/workflows/：sample-project 的祖先目录
- * 有 .bare（<workspace>/），findWorkspaceRoot 从 session cwd 向上跳转到
- * workspace 根，project 级扫描路径变成 <workspace>/.pi/workflows/，
- * sample-project 下的 .pi 不会被发现——user 级是唯一可靠路径。
+ * 预置 dataDir：workflow 探针脚本复制到 user 级 `<dataDir>/agent/workflows/`。
+ * sample-project 祖先有 .bare 会致 project 级扫描根漂移，user 级是唯一可靠发现路径。
  */
 function makePresetDataDir(): { dataDir: string; probePath: string } {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-real-workflow-'))
   const probeSrc = path.join(SAMPLE_PROJECT, '.pi', 'workflows', `${PROBE_SCRIPT}.js`)
-  let probePath = probeSrc
-  if (fs.existsSync(probeSrc)) {
-    const userWorkflowsDir = path.join(dataDir, 'agent', 'workflows')
-    fs.mkdirSync(userWorkflowsDir, { recursive: true })
-    probePath = path.join(userWorkflowsDir, `${PROBE_SCRIPT}.js`)
-    fs.copyFileSync(probeSrc, probePath)
-  }
+  if (!fs.existsSync(probeSrc)) throw new Error(`探针脚本 fixture 缺失: ${probeSrc}`)
+  const userWorkflowsDir = path.join(dataDir, 'agent', 'workflows')
+  fs.mkdirSync(userWorkflowsDir, { recursive: true })
+  const probePath = path.join(userWorkflowsDir, `${PROBE_SCRIPT}.js`)
+  fs.copyFileSync(probeSrc, probePath)
   return { dataDir, probePath }
 }
 
-/**
- * 通过 WS 创建 session 并激活。OS 原生目录选择 dialog 不可自动化，
- * TEST-STRATEGY 约定用 WS 直连触发等效业务动作。
- *
- * @returns sessionId + sessionFile（主 session JSONL 路径，pi create 时已确定）
- */
-async function createAndActivateSession(port: number): Promise<{ sessionId: string; sessionFile?: string }> {
+/** 通过 WS 创建 session（真实进程层无需原生目录 dialog）。 */
+async function createSession(port: number): Promise<{ sessionId: string; sessionFile?: string }> {
   const createReply = await wsRoundTrip(port, {
     type: 'session.create',
     id: 'wf-real-create',
@@ -125,15 +133,45 @@ async function createAndActivateSession(port: number): Promise<{ sessionId: stri
   return { sessionId: session.id, sessionFile: session.sessionFile }
 }
 
-/**
- * 递归扫描 dataDir 下所有 sessions/*.jsonl 文件（排除 .finalized 终态文件），
- * 按修改时间倒序返回。
- *
- * 子进程 session 文件布局：<dataDir>/agent/subagents/<encodedCwd>/sessions/
- * <ISO>_<sessionId>.jsonl（encodedCwd 规则见 runtime pi-paths.ts encodeCwd）。
- * 全量递归扫描比精确编码 cwd 更健壮，匹配交给调用方按首行 session.id 精确比对。
- */
-function findSubagentSessionFiles(dataDir: string): string[] {
+let rpcSeq = 0
+
+/** session.workflowNextList RPC 拉取 run 视图数组。 */
+async function listRuns(port: number, sessionId: string): Promise<RunSummaryView[]> {
+  const id = `wf-tl-list-${++rpcSeq}`
+  const reply = await wsRoundTrip(
+    port,
+    { type: 'session.workflowNextList', id, payload: { sessionId } },
+    id,
+  )
+  return (reply.payload?.runs ?? []) as RunSummaryView[]
+}
+
+function runLogFileOf(dataDir: string, sessionId: string, runId: string): string {
+  return path.join(dataDir, 'ext-sessions', sessionId, 'workflow', 'runs', `${runId}.jsonl`)
+}
+
+/** 读 run log JSONL（不可读返回 null；事件行严格解析，残缺尾行跳过供追加期轮询）。 */
+function readRunLogFile(file: string, allowPartialTail = false): WorkflowEventView[] | null {
+  try {
+    const raw = fs.readFileSync(file, 'utf8')
+    const lines = raw.split('\n').filter((l) => l.trim() !== '')
+    const out: WorkflowEventView[] = []
+    for (let i = 0; i < lines.length; i++) {
+      try {
+        out.push(JSON.parse(lines[i]) as WorkflowEventView)
+      } catch (err) {
+        if (allowPartialTail && i === lines.length - 1) break
+        throw err
+      }
+    }
+    return out
+  } catch {
+    return null
+  }
+}
+
+/** 递归扫描 dataDir 下所有 `.jsonl` 文件（排除 .finalized），mtime 新→旧。 */
+function findAllJsonlFiles(dataDir: string): string[] {
   const out: string[] = []
   const walk = (dir: string): void => {
     let entries: fs.Dirent[]
@@ -157,439 +195,204 @@ function findSubagentSessionFiles(dataDir: string): string[] {
   })
 }
 
-/**
- * 定位子进程 session 文件。优先用子代理流 agent-settled 帧的 result.sessionFile
- * （精确绝对路径，[D1] result 全文写入承载）；缺失时 fallback 全量扫描：排除主
- * session 文件 + cwd 为 sample-project + mtime 最新。
- *
- * 注意：不能用 subagentId（sa-<uuid> 是 subagent-workflow 扩展的子代理 id，
- * 非 pi session id——pi 的 session id 是 uuidv7，JSONL 首行 session.id），两者不同源。
- */
-function locateSubagentSessionFile(
-  dataDir: string,
-  settledSessionFile: string | undefined,
-  mainSessionFile: string | null,
-): string | null {
-  if (typeof settledSessionFile === 'string' && fs.existsSync(settledSessionFile)) {
-    return settledSessionFile
+/** 读 pi session JSONL 为 entry 数组（不可读返回 null）。 */
+function readSessionEntries(file: string): SessionJsonlEntry[] | null {
+  try {
+    const raw = fs.readFileSync(file, 'utf8').trim()
+    if (raw === '') return null
+    return raw.split('\n').filter((l) => l.trim() !== '').map((l) => JSON.parse(l) as SessionJsonlEntry)
+  } catch {
+    return null
   }
-  // fallback：非主 session 文件中 cwd 匹配 sample-project 且 mtime 最新
-  const files = findSubagentSessionFiles(dataDir).filter((f) => f !== mainSessionFile)
-  for (const f of files) {
-    try {
-      const first = JSON.parse(fs.readFileSync(f, 'utf8').split('\n')[0])
-      if (first?.cwd === SAMPLE_PROJECT) return f
-    } catch { /* ignore */ }
+}
+
+/**
+ * 在 `<dataDir>` 下递归定位本子代理 session `.jsonl`：排除主 session 文件，按内容含
+ * `type==='model_change'` 且 `modelId==='faux-1-reasoning'` 判定（run log 无 model_change
+ * 事件类型，不会误命中）。
+ */
+function findProbeSubagentSessionFile(dataDir: string, mainSessionFile: string | null): string | null {
+  const mainResolved = mainSessionFile ? path.resolve(mainSessionFile) : null
+  for (const file of findAllJsonlFiles(dataDir)) {
+    if (mainResolved !== null && path.resolve(file) === mainResolved) continue
+    const entries = readSessionEntries(file)
+    if (entries === null) continue
+    if (entries.some((e) => e.type === 'model_change' && e.modelId === PROBE_MODEL_ID)) return file
   }
   return null
 }
 
-/** 读 session 文件全部 entry（每行 JSON.parse）；不可读返回 null */
-function readSessionEntries(file: string): any[] | null {
-  try {
-    return fs.readFileSync(file, 'utf8')
-      .trim().split('\n')
-      .filter((l) => l.trim() !== '')
-      .map((l) => JSON.parse(l))
-  } catch {
-    return null
-  }
-}
-
-/**
- * 主 session JSONL 的 workflow-record v2 条目提取（[D1] 子代理单源后的派生视图锚）。
- *
- * pi 侧落盘形状（workflow-record-entry.ts v2 schema）：主 session 每 run 两条小
- * 条目——registered（`{v:2, kind:"registered", runId, recordPath, ...}`，含 record
- * 流绝对路径锚点）与 settled（`{v:2, kind:"settled", runId, status, ...}`）。唯一
- * 事实源 = recordPath 指向的 record 事件流（`<dataDir>/ext-sessions/<sid>/workflow/runs/
- * <runId>.record.jsonl`，jsonl-run-store.ts 头注），条目本身可随时从 record 重建。
- *
- * 返回 null = 主 session 文件不可读；内层字段 null = 文件可读但对应条目缺失
- * （两者区分诊断）。
- */
-function findWorkflowRecordV2Entries(mainSessionFile: string): {
-  registered: { runId: string; recordPath: string } | null;
-  settled: { runId: string; status: string } | null;
-} | null {
-  let lines: string[]
-  try {
-    lines = fs.readFileSync(mainSessionFile, 'utf-8').trim().split('\n')
-  } catch {
-    return null
-  }
-  let registered: { runId: string; recordPath: string } | null = null
-  let settled: { runId: string; status: string } | null = null
-  for (const line of lines) {
-    try {
-      const entry = JSON.parse(line)
-      if (entry?.customType !== 'workflow-record' || entry?.data?.v !== 2) continue
-      const data = entry.data
-      if (data.kind === 'registered' && typeof data.runId === 'string' && typeof data.recordPath === 'string') {
-        registered = { runId: data.runId, recordPath: data.recordPath }
-      } else if (data.kind === 'settled' && typeof data.runId === 'string') {
-        settled = { runId: data.runId, status: String(data.status) }
-      }
-    } catch { /* 非 JSON 行忽略 */ }
-  }
-  return { registered, settled }
-}
-
-/**
- * record 事件流读取（recordPath 指向的 `<runId>.record.jsonl`，每行一个事件
- * JSON.parse）。不可读/缺失返回 null——子代理流是 [D1] 后唯一事实源，缺失即
- * workflow 数据链断裂（fail，不静默）。
- */
-function readSubagentEvents(recordPath: string): any[] | null {
-  try {
-    return fs.readFileSync(recordPath, 'utf-8')
-      .trim().split('\n')
-      .filter((l) => l.trim() !== '')
-      .map((l) => JSON.parse(l))
-  } catch {
-    return null
-  }
-}
-
-/**
- * 子代理流 agent-started 帧的入参全文解析（`input` 字段 = resolveAgentOpts
- * 规范化后 opts 的 canonical JSON——terminal-actions dispatchAgentStarted 写入；
- * 脚本 agent() 的 model/thinkingLevel 请求值在此可观测）。无 agent-started 帧
- * 返回 null。
- */
-function agentStartedInputOf(recordEvents: any[]): any | null {
-  const started = recordEvents.find((e) => e.type === 'agent-started' && typeof e.input === 'string')
-  if (!started) return null
-  try {
-    return JSON.parse(started.input)
-  } catch {
-    return null
-  }
-}
-
-/**
- * 子代理流 agent-settled 帧的子进程 session 文件路径（`result.sessionFile`——
- * [D1] result 全文写入后兼承载执行树家族链数据源，run-events.ts AgentSettledEvent
- * 注释）。旧 v1 snapshot 的 calls[0].sessionFile 通道随快照删除退役，本字段是
- * 现行唯一精确锚。无携带帧返回 undefined（fallback 全量扫描由调用方承接）。
- */
-function settledSessionFileOf(recordEvents: any[]): string | undefined {
-  const settledWithFile = recordEvents.find(
-    (e) => e.type === 'agent-settled' && typeof e.result?.sessionFile === 'string',
-  )
-  return settledWithFile?.result.sessionFile as string | undefined
-}
-
-/** 失败诊断落盘（文件链断裂时写 /tmp/<tc>-diag.json） */
-function writeDiag(tc: string, dataDir: string, events: any[], extra: Record<string, unknown> = {}): void {
+/** 失败诊断落盘（链路断裂时写 /tmp/<tc>-diag.json）。 */
+function writeDiag(tc: string, dataDir: string, extra: Record<string, unknown> = {}): void {
   fs.writeFileSync(`/tmp/${tc}-diag.json`, JSON.stringify({
-    eventCount: events.length,
-    eventTypes: [...new Set(events.map((e) => e.type))],
-    workflowUpdates: events
-      .filter((e) => e.type === 'session.workflowUpdate')
-      .map((e) => e.payload?.update),
-    toolEvents: events
-      .filter((e) => e.type?.includes('tool_call'))
-      .map((e) => ({ type: e.type, toolName: e.payload?.toolName })),
-    subagentFiles: findSubagentSessionFiles(dataDir).slice(0, 10).map((f) => path.basename(f)),
+    jsonlFiles: findAllJsonlFiles(dataDir).slice(0, 20).map((f) => path.basename(f)),
     runtimeLogsTail: readRuntimeLogs(dataDir).slice(-3000),
     piLogsTail: readPiLogs(dataDir).slice(-2000),
     ...extra,
   }, null, 2))
 }
 
-/**
- * 共用流程：launch → session.create/activate → 开第二 WS 监听 → 发 prompt →
- * 轮询 session.workflowUpdate done 信号。
- *
- * workflow run 完成时 pi-subagent-workflow 发 workflow-result customStart，
- * runtime event-interpreter handleWorkflowResult 广播 session.workflowUpdate
- * {status:'done', runId, reason}（event-interpreter.ts:514-530）。
- * done 到达 = workflow 完整跑完（v2 settled 条目与子代理终局帧已落盘）——TC1/TC2/TC3 都以
- * 它为文件读取触发点。
- *
- * @returns ctx：doneUpdate 为空 = workflow 链路断裂（fail，faux 下无 flaky 容忍）
- */
-async function runProbeWorkflow(tc: string): Promise<{
-  dataDir: string
-  events: any[]
-  doneUpdate: any
-  sessionId: string
-  mainSessionFile: string | null
-  listenWs: import('ws').default | null
-  cleanup: () => Promise<void>
-}> {
-  const { dataDir, probePath } = makePresetDataDir()
-  const { page, cleanup } = await launchRealApp({
-    dataDir,
-    faux: { responses: buildFauxScript(probePath) },
-  })
-  const ctx = {
-    dataDir,
-    events: [] as any[],
-    doneUpdate: undefined as any,
-    sessionId: '',
-    mainSessionFile: null as string | null,
-    listenWs: null as unknown as import('ws').default,
-    cleanup,
-  }
-  try {
-    await expect(page).toHaveTitle(/太极/)
-    const port = await waitForRuntime(dataDir, 30_000)
-    expect(port).toBeGreaterThan(0)
+// ── 共享探针上下文（单实例单 run，三用例串行只读消费） ─────────────────────
 
-    const { sessionId, sessionFile } = await createAndActivateSession(port)
-    ctx.sessionId = sessionId
-    ctx.mainSessionFile = sessionFile ?? null
+let shared: SharedProbeContext | null = null
 
-    // 先开监听 WS 再发 prompt（避免 broadcast 时序竞争）
-    const { ws: listenWs, events } = await openListenWs(port, sessionId)
-    ctx.listenWs = listenWs
-    ctx.events = events
+test.describe.serial('workflow agent() thinkingLevel 端到端', () => {
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    const { dataDir, probePath } = makePresetDataDir()
+    const { page, cleanup } = await launchRealApp({
+      dataDir,
+      faux: { responses: buildFauxScript(probePath) },
+    })
+    let port = 0
+    let listenWs: import('ws').default | null = null
+    try {
+      await expect(page).toHaveTitle(/太极/)
+      port = await waitForRuntime(dataDir, 30_000)
+      expect(port).toBeGreaterThan(0)
+      await waitForExtensionsReady(dataDir)
 
-    await wsRoundTrip(port, {
-      type: 'message.send',
-      id: `${tc}-send`,
-      payload: { sessionId, content: PROBE_PROMPT },
-    }, `${tc}-send`, 30_000)
+      const { sessionId, sessionFile } = await createSession(port)
+      // 先开监听 WS（订阅 session 事件分区）再发 prompt，与真实进程层既有范式一致
+      const listen = await openListenWs(port, sessionId)
+      listenWs = listen.ws
 
-    // 轮询 workflowUpdate done（faux 下整链确定性，90s 余量覆盖 Electron 启动后整链）
-    const deadline = Date.now() + 90_000
-    while (Date.now() < deadline) {
-      const done = ctx.events.find(
-        (e) => e.type === 'session.workflowUpdate' && e.payload?.update?.status === 'done',
-      )
-      if (done) {
-        ctx.doneUpdate = done
-        break
+      await wsRoundTrip(port, {
+        type: 'message.send',
+        id: 'wf-tl-send',
+        payload: { sessionId, content: PROBE_PROMPT },
+      }, 'wf-tl-send', 30_000)
+
+      // 轮询 session.workflowNextList 直到探针 run completed（失败/取消立即报错带诊断）
+      const deadline = Date.now() + RUN_COMPLETED_TIMEOUT_MS
+      let completedRunId = ''
+      while (Date.now() < deadline && completedRunId === '') {
+        const runs = await listRuns(port, sessionId)
+        const completed = runs.find((r) => r.status === 'completed')
+        if (completed) {
+          completedRunId = completed.runId
+          break
+        }
+        const failed = runs.find((r) => r.status === 'failed' || r.status === 'cancelled')
+        if (failed) {
+          throw new Error(`探针 run 提前进入非预期状态 ${failed.status}（runId=${failed.runId}）`)
+        }
+        await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS))
       }
-      await new Promise((r) => setTimeout(r, 1000))
+      if (completedRunId === '') {
+        writeDiag('tc-probe', dataDir, { stage: 'wait-completed', runs: await listRuns(port, sessionId) })
+        throw new Error('workflow 未在 90s 内 completed——未落盘见 /tmp/tc-probe-diag.json')
+      }
+
+      const logEvents = readRunLogFile(runLogFileOf(dataDir, sessionId, completedRunId))
+      expect(logEvents, 'run log 文件应存在且每行均为合法 JSON').toBeTruthy()
+      expect(logEvents!.length, 'run log 事件流应非空').toBeGreaterThan(0)
+
+      // 定位子进程 session JSONL（内容含 model_change faux-1-reasoning）
+      const subDeadline = Date.now() + SUB_FILE_TIMEOUT_MS
+      let subagentSessionFile: string | null = null
+      while (subagentSessionFile === null && Date.now() < subDeadline) {
+        subagentSessionFile = findProbeSubagentSessionFile(dataDir, sessionFile ?? null)
+        if (subagentSessionFile === null) await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS))
+      }
+      if (subagentSessionFile === null) {
+        writeDiag('tc-probe', dataDir, { stage: 'locate-subagent-file', runId: completedRunId })
+      }
+      expect(subagentSessionFile, '应按 model_change faux-1-reasoning 找到子进程 session JSONL').toBeTruthy()
+
+      shared = {
+        page,
+        port,
+        dataDir,
+        cleanup,
+        listenWs,
+        sessionId,
+        mainSessionFile: sessionFile ?? null,
+        runId: completedRunId,
+        logEvents: logEvents!,
+        subagentSessionFile: subagentSessionFile!,
+      }
+    } catch (err) {
+      listenWs?.close()
+      await cleanup()
+      if (!process.env.PLAYWRIGHT_DEBUG_KEEP_DATA) {
+        fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      }
+      throw err
     }
-  } catch (err) {
-    ctx.listenWs?.close()
-    await cleanup()
-    if (!process.env.PLAYWRIGHT_DEBUG_KEEP_DATA) fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    throw err
-  }
-  return ctx
-}
+  })
 
-// ── TC1: 脚本请求值持久化（确定性） ───────────────────────────────
+  test.afterAll(async () => {
+    if (!shared) return
+    await cleanupOverlayApp(
+      { page: shared.page, port: shared.port, dataDir: shared.dataDir, cleanup: shared.cleanup },
+      [() => shared?.listenWs.close()],
+      shared.dataDir,
+    )
+    shared = null
+  })
 
-test('TC1: 子代理流 agent-started 帧 input 含 thinkingLevel/model（脚本请求值 → 子代理单源写入）', async () => {
-  test.setTimeout(150_000)
-  const ctx = await runProbeWorkflow('tc1')
-  try {
-    if (!ctx.doneUpdate) {
-      writeDiag('tc1', ctx.dataDir, ctx.events)
-    }
-    expect(ctx.doneUpdate, 'workflow 应跑完（faux 队列预设 workflow toolCall → done）——未 done 见 /tmp/tc1-diag.json').toBeDefined()
+  // ── TC1: 脚本请求值落 run log step.started.model（确定性） ─────────────────────
 
-    // 主 session JSONL：create reply 的 sessionFile。pi 延迟写入策略下文件可能
-    // 稍后才落盘——workflow 已 done（主 session 有 assistant 消息 + v2 条目
-    // flush 过），轮询等文件出现即可。
-    let mainFile = ctx.mainSessionFile
-    const fileDeadline = Date.now() + 15_000
-    while ((!mainFile || !fs.existsSync(mainFile)) && Date.now() < fileDeadline) {
-      await new Promise((r) => setTimeout(r, 1000))
-    }
-    expect(mainFile, '主 session JSONL 路径应存在（session.created reply）').toBeTruthy()
-    expect(fs.existsSync(mainFile!), '主 session JSONL 文件应已写入').toBe(true)
+  test('TC1: run log step.started 事件 model 含 thinkingLevel=high 与 faux-1-reasoning（脚本请求值 → run log 落账）', () => {
+    const ctx = shared!
+    const events = ctx.logEvents
+    const started = events.find((e) => e.type === 'step.started' && e.kind === 'agent')
+    expect(started, 'run log 应含 kind=agent 的 step.started 事件').toBeTruthy()
+    expect(started!.model?.provider, 'step.started.model.provider').toBe(PROBE_PROVIDER)
+    expect(started!.model?.modelId, 'step.started.model.modelId').toBe(PROBE_MODEL_ID)
+    expect(started!.model?.thinkingLevel, 'step.started.model.thinkingLevel').toBe('high')
+    console.log(`[TC1] 请求值验证通过: runId=${ctx.runId}, model=${PROBE_PROVIDER}/${PROBE_MODEL_ID}, thinkingLevel=high`)
+  })
 
-    // 断言 ①：主 session JSONL 含 workflow-record v2 两条小条目（[D1] 派生视图锚）
-    const rec = findWorkflowRecordV2Entries(mainFile!)
-    if (!rec || !rec.registered || !rec.settled) {
-      writeDiag('tc1', ctx.dataDir, ctx.events, {
-        mainSessionFile: mainFile,
-        mainSessionTail: fs.readFileSync(mainFile!, 'utf-8').split('\n').slice(-10),
-      })
-    }
-    expect(rec, '主 session JSONL 应可读').toBeTruthy()
-    expect(rec!.registered, '主 session JSONL 应含 v2 registered 条目（runId + recordPath 锚点）').toBeTruthy()
-    expect(rec!.registered!.runId, 'registered.runId 应非空').toBeTruthy()
-    expect(rec!.settled, '主 session JSONL 应含 v2 settled 条目（终态 coda 写入）').toBeTruthy()
-    expect(rec!.settled!.runId, 'settled.runId 应与 registered 同 run（runId 关联）').toBe(rec!.registered!.runId)
-    expect(rec!.settled!.status, 'settled.status 应为 done（终局收敛词）').toBe('done')
+  // ── TC2: pi 真实生效值（核心，确定性） ─────────────────────────────────────────
 
-    // 断言 ②：子代理事件流（唯一事实源）的 agent-started 帧 input 含脚本请求值。
-    // input = resolveAgentOpts 规范化后 opts 的 canonical JSON（dispatchAgentStarted
-    // 全文写入）——脚本 agent({model, thinkingLevel}) 的请求值在此可观测。
-    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
-    if (!recordEvents) {
-      writeDiag('tc1', ctx.dataDir, ctx.events, { recordPath: rec!.registered!.recordPath })
-    }
-    expect(recordEvents, `record 事件流应可读（${rec!.registered!.recordPath}）——[D1] 后唯一事实源`).toBeTruthy()
-    expect(recordEvents!.some((e) => e.type === 'run-created'), 'record 流应含 run-created 首帧').toBe(true)
-
-    const startedInput = agentStartedInputOf(recordEvents!)
-    if (!startedInput) {
-      writeDiag('tc1', ctx.dataDir, ctx.events, {
-        recordPath: rec!.registered!.recordPath,
-        subagentEventTypes: recordEvents!.map((e) => e.type),
-      })
-    }
-    expect(startedInput, 'record 流应含 agent-started 帧且 input 可解析').toBeTruthy()
-    expect(startedInput.thinkingLevel, 'agent-started input.thinkingLevel 应为 high（脚本请求值）').toBe('high')
-    expect(startedInput.model, 'agent-started input.model 应与 fixture 一致').toBe(PROBE_MODEL)
-    console.log(`[TC1] 请求值验证通过: model=${startedInput.model}, thinkingLevel=${startedInput.thinkingLevel}, runId=${rec!.registered!.runId}`)
-  } finally {
-    ctx.listenWs?.close()
-    await ctx.cleanup()
-    if (!process.env.PLAYWRIGHT_DEBUG_KEEP_DATA) fs.rmSync(ctx.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  }
-})
-
-// ── TC2: pi 真实生效值（核心，确定性） ─────────────────────────────────
-
-test('TC2: 子进程 JSONL 含 thinking_level_change high + model_change（pi 真实生效）', async () => {
-  test.setTimeout(150_000)
-  const ctx = await runProbeWorkflow('tc2')
-  try {
-    if (!ctx.doneUpdate) {
-      writeDiag('tc2', ctx.dataDir, ctx.events)
-    }
-    expect(ctx.doneUpdate, 'workflow 应跑完（faux 队列预设）——未 done 见 /tmp/tc2-diag.json').toBeDefined()
-
-    // 定位链 1+2（[D1]）：主 session JSONL → v2 registered 条目 → recordPath
-    // → 子代理流 → agent-settled 帧 result.sessionFile
-    let mainFile = ctx.mainSessionFile
-    const fileDeadline = Date.now() + 15_000
-    while ((!mainFile || !fs.existsSync(mainFile)) && Date.now() < fileDeadline) {
-      await new Promise((r) => setTimeout(r, 1000))
-    }
-    expect(mainFile, '主 session JSONL 路径应存在').toBeTruthy()
-    expect(fs.existsSync(mainFile!), '主 session JSONL 文件应已写入').toBe(true)
-
-    const rec = findWorkflowRecordV2Entries(mainFile!)
-    expect(rec?.registered, '主 session JSONL 应含 workflow-record v2 registered 条目（recordPath 锚点）').toBeTruthy()
-    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
-    expect(recordEvents, `record 事件流应可读（${rec!.registered!.recordPath}）`).toBeTruthy()
-    const settledSessionFile = settledSessionFileOf(recordEvents!)
-
-    // 定位链 3：优先 agent-settled 帧 result.sessionFile（pi 子进程 session 文件
-    // 绝对路径，[D1] result 全文写入承载）；缺失时全量扫描排除主 session 取最新
-    const subFile = locateSubagentSessionFile(ctx.dataDir, settledSessionFile, ctx.mainSessionFile)
-    if (!subFile) {
-      const candidates = findSubagentSessionFiles(ctx.dataDir)
-      writeDiag('tc2', ctx.dataDir, ctx.events, {
-        settledSessionFile,
-        candidateCount: candidates.length,
-        candidates: candidates.slice(0, 10).map((f) => path.basename(f)),
-      })
-      console.log(`[TC2] 未找到子进程 session 文件（候选 ${candidates.length} 个），diag → /tmp/tc2-diag.json`)
-    }
-    expect(subFile, '应能找到子进程 session 文件（calls[0].sessionFile 或扫描 fallback）').toBeTruthy()
-
-    // 核心断言：pi 收到 --model faux/faux-1-reasoning:high 后拆成独立字段落盘。
-    // 禁止 grep ":high" 后缀——spawn args 才带后缀，JSONL entry 是独立字段。
-    const entries = readSessionEntries(subFile!)
+  test('TC2: 子进程 JSONL 含 thinking_level_change high + model_change 且顺序正确（pi 真实生效）', () => {
+    const ctx = shared!
+    const entries = readSessionEntries(ctx.subagentSessionFile)
     expect(entries, '子进程 session 文件应可解析').toBeTruthy()
+
     const tlEntries = entries!.filter((e) => e.type === 'thinking_level_change')
     const mcEntries = entries!.filter((e) => e.type === 'model_change')
-    expect(tlEntries.length, '子进程 JSONL 应含 thinking_level_change entry（启动即写）').toBeGreaterThan(0)
-    expect(tlEntries[0].thinkingLevel, 'thinking_level_change.thinkingLevel 应为 high（独立字段）').toBe('high')
+    expect(tlEntries.length, '子进程 JSONL 应含 thinking_level_change entry').toBeGreaterThan(0)
+    expect(tlEntries.some((e) => e.thinkingLevel === 'high'), 'thinking_level_change 应含 thinkingLevel="high"').toBe(true)
     expect(mcEntries.length, '子进程 JSONL 应含 model_change entry').toBeGreaterThan(0)
-    expect(mcEntries[0].provider, 'model_change.provider 应与 fixture model 的 provider 一致').toBe(PROBE_MODEL.split('/')[0])
-    expect(mcEntries[0].modelId, 'model_change.modelId 应与 fixture model 的 id 一致').toBe(PROBE_MODEL.split('/')[1])
-    // 顺序契约（实证第 2-3 行）：model_change 先、thinking_level_change 后
-    const mcIdx = entries!.findIndex((e) => e.type === 'model_change')
+    expect(mcEntries[0].provider, 'model_change.provider 应为 faux').toBe(PROBE_PROVIDER)
+    expect(mcEntries[0].modelId, 'model_change.modelId 应为 faux-1-reasoning').toBe(PROBE_MODEL_ID)
+
+    // 顺序契约：model_change 行下标 < thinking_level_change 行下标
+    const mcIdx = entries!.findIndex((e) => e.type === 'model_change' && e.modelId === PROBE_MODEL_ID)
     const tlIdx = entries!.findIndex((e) => e.type === 'thinking_level_change')
+    expect(mcIdx, '应定位到 faux-1-reasoning 的 model_change 行').toBeGreaterThanOrEqual(0)
+    expect(tlIdx, '应定位到 thinking_level_change 行').toBeGreaterThanOrEqual(0)
     expect(mcIdx, 'model_change 应先于 thinking_level_change 落盘').toBeLessThan(tlIdx)
-    console.log(`[TC2] pi 真实生效值验证通过: ${path.basename(subFile!)}`)
-    console.log(`[TC2]   model_change: ${mcEntries[0].provider}/${mcEntries[0].modelId}`)
-    console.log(`[TC2]   thinking_level_change: ${tlEntries[0].thinkingLevel}`)
-  } finally {
-    ctx.listenWs?.close()
-    await ctx.cleanup()
-    if (!process.env.PLAYWRIGHT_DEBUG_KEEP_DATA) fs.rmSync(ctx.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  }
-})
-
-/**
- * 轮询主 session JSONL 落盘（pi 延迟写入策略：create reply 已给路径但文件稍后才写）。
- * 15s deadline 内每秒查存在性，超时返回最新已知值（存在性断言由调用方继续）。
- */
-async function waitForMainSessionJsonl(mainSessionFile: string | null): Promise<string | null> {
-  let mainFile = mainSessionFile
-  const fileDeadline = Date.now() + 15_000
-  while ((!mainFile || !fs.existsSync(mainFile)) && Date.now() < fileDeadline) {
-    await new Promise((r) => setTimeout(r, 1000))
-  }
-  return mainFile
-}
-
-/** TC3 子进程 session 文件未命中时的诊断（diag 落盘 + 日志；断言由调用方继续）。 */
-function diagnoseMissingSubFileTc3(
-  dataDir: string,
-  events: any[],
-  settledSessionFile: string | undefined,
-  runId: string,
-): void {
-  writeDiag('tc3', dataDir, events, {
-    settledSessionFile,
-    runId,
-    candidates: findSubagentSessionFiles(dataDir).slice(0, 10).map((f) => path.basename(f)),
+    console.log(`[TC2] pi 真实生效值验证通过: ${path.basename(ctx.subagentSessionFile)} (mcIdx=${mcIdx}, tlIdx=${tlIdx})`)
   })
-  console.log(`[TC3] 未找到子进程 session 文件，diag → /tmp/tc3-diag.json`)
-}
 
-/** TC3 核心断言 2：子进程 JSONL 有 assistant 消息（faux 演员跑完产出）。 */
-function assertAssistantMessagesTc3(entries: any[]): any[] {
-  const assistantMsgs = entries.filter(
-    (e) => e.type === 'message' && e.message?.role === 'assistant',
-  )
-  expect(assistantMsgs.length, '子进程 JSONL 应有 assistant 消息（faux 演员跑完产出）').toBeGreaterThan(0)
-  return assistantMsgs
-}
+  // ── TC3: 完整跑通（completed + run.settled + faux 演员产出） ─────────────────────
 
-// ── TC3: 完整跑通（done 信号 + faux 演员产出） ────────────────────
+  test('TC3: run completed + run.settled 恰一条 outcome=completed + 子进程 JSONL assistant 含 PROBE-OK', async () => {
+    const ctx = shared!
+    // 核心断言 1：workflowNextList 该 run status === 'completed'
+    const runs = await listRuns(ctx.port, ctx.sessionId)
+    const runView = runs.find((r) => r.runId === ctx.runId)
+    expect(runView, 'workflowNextList 应含目标 runId').toBeTruthy()
+    expect(runView!.status).toBe('completed')
 
-test('TC3: workflowUpdate done + 子进程 JSONL 有 assistant 消息（完整跑通）', async () => {
-  test.setTimeout(150_000)
-  const ctx = await runProbeWorkflow('tc3')
-  try {
-    if (!ctx.doneUpdate) {
-      writeDiag('tc3', ctx.dataDir, ctx.events)
-    }
-    expect(ctx.doneUpdate, 'workflow 应跑完（faux 队列预设）——未 done 见 /tmp/tc3-diag.json').toBeDefined()
+    // 核心断言 2：run log 恰一条 run.settled 且 outcome='completed'
+    const diskEvents = readRunLogFile(runLogFileOf(ctx.dataDir, ctx.sessionId, ctx.runId))
+    expect(diskEvents, 'run log 文件应完整可读').toBeTruthy()
+    const diskSettled = diskEvents!.filter((e) => e.type === 'run.settled')
+    expect(diskSettled, 'run log 应恰一条 run.settled').toHaveLength(1)
+    expect(diskSettled[0].outcome).toBe('completed')
 
-    // 核心断言 1：session.workflowUpdate done 信号（workflow run 完成广播）
-    const update = ctx.doneUpdate!.payload.update
-    expect(update.runId, 'done 信号应带 runId').toBeTruthy()
-    expect(update.status).toBe('done')
-    console.log(`[TC3] workflowUpdate done 信号到达: runId=${update.runId}, reason=${update.reason ?? '(无)'}`)
-
-    // 核心断言 2：子进程 JSONL 有 assistant 消息（faux 演员跑完产出）
-    // 定位链同 TC2：主 session JSONL → v2 registered 条目 → recordPath → record 流
-    // → agent-settled 帧 result.sessionFile → 全量扫描 fallback
-    const mainFile = await waitForMainSessionJsonl(ctx.mainSessionFile)
-    expect(mainFile, '主 session JSONL 路径应存在').toBeTruthy()
-    expect(fs.existsSync(mainFile!), '主 session JSONL 文件应已写入').toBe(true)
-
-    const rec = findWorkflowRecordV2Entries(mainFile!)
-    expect(rec?.registered, '主 session JSONL 应含 workflow-record v2 registered 条目').toBeTruthy()
-    const runId = rec!.registered!.runId
-    const recordEvents = readSubagentEvents(rec!.registered!.recordPath)
-    expect(recordEvents, `record 事件流应可读（${rec!.registered!.recordPath}）`).toBeTruthy()
-    const settledSessionFile = settledSessionFileOf(recordEvents!)
-
-    // 定位链 3：同 TC2——优先 agent-settled 帧 result.sessionFile，fallback 全量扫描
-    const subFile = locateSubagentSessionFile(ctx.dataDir, settledSessionFile, ctx.mainSessionFile)
-    if (!subFile) {
-      diagnoseMissingSubFileTc3(ctx.dataDir, ctx.events, settledSessionFile, runId)
-    }
-    expect(subFile, '应能找到子进程 session 文件').toBeTruthy()
-
-    const entries = readSessionEntries(subFile!)
+    // 核心断言 3：子进程 JSONL 有 assistant 消息且文本含 PROBE-OK
+    const entries = readSessionEntries(ctx.subagentSessionFile)
     expect(entries, '子进程 session 文件应可解析').toBeTruthy()
-    const assistantMsgs = assertAssistantMessagesTc3(entries!)
-
-    // 增强断言（不强制）：PROBE-OK 回复出现
+    const assistantMsgs = entries!.filter((e) => e.type === 'message' && e.message?.role === 'assistant')
+    expect(assistantMsgs.length, '子进程 JSONL 应有 assistant 消息').toBeGreaterThan(0)
     const allText = assistantMsgs.map((e) => JSON.stringify(e.message?.content ?? '')).join(' ')
-    console.log(`[TC3] workflow 完整跑通: runId=${update.runId}, assistant 消息=${assistantMsgs.length} 条, PROBE-OK 出现=${allText.includes('PROBE-OK')}`)
-  } finally {
-    ctx.listenWs?.close()
-    await ctx.cleanup()
-    if (!process.env.PLAYWRIGHT_DEBUG_KEEP_DATA) fs.rmSync(ctx.dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  }
+    expect(allText.includes('PROBE-OK'), '子进程 assistant 文本应含 PROBE-OK（faux 演员产出）').toBe(true)
+    console.log(`[TC3] workflow 完整跑通: runId=${ctx.runId}, outcome=completed, assistant 消息=${assistantMsgs.length} 条`)
+  })
 })

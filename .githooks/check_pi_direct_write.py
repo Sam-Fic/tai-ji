@@ -220,19 +220,13 @@ ALLOWLIST: dict[str, str] = {
     # 内落合成 pi 会话 JSONL（主会话 + 子代理存储树）与一条带 parentRunId 的 records/*.json，
     # 全部在实例启动前写入（pi 尚未见过），入账走 runtime 真实 ingest 链路；禁触真实数据目录。
     "scripts/probes/statistic-page/real-stats-page.mjs": "statistic-page 真机探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
-    "scripts/probes/workflow-redesign/_lib.mjs": "workflow-redesign 探针：tmp 树内 pi 配置（models/settings）fixture（登记表 §4 ㉖）",
-    "scripts/probes/workflow-redesign/t1-trunk-workflow-e2e.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本 fixture（登记表 §4 ㉖）",
-    "scripts/probes/workflow-redesign/t2-lib.mjs": "workflow-redesign 探针：tmp 树内 pi 配置（models/settings）fixture（登记表 §4 ㉖）",
-    "scripts/probes/workflow-redesign/t2-trunk-batch-abort-e2e.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本 fixture（登记表 §4 ㉖）",
-    "scripts/probes/workflow-redesign/b11-lib.mjs": "workflow-redesign 探针：tmp 树内测试 workflow 脚本与 mock models.json fixture（登记表 §4 ㉖）",
     # 2026-12-17 增补（PR #98 CI sessions-surface 面）：三条测试侧会话路径字面量——
     # 合成 fixture 假路径 / 断言生产路径公式的字面量再现，均非 pi 直写点。
     "packages/renderer/src/__tests__/composables/composable-logic-bundle.test.ts": "composable 逻辑合簇测试：合成会话路径字面量 fixture（假路径 /Users/u/…，非写点）",
     "packages/runtime/test/cwd-observe.test.ts": "cwd 观测测试：COLD_FILE 合成路径字面量 fixture（假路径 /data/…，非写点）",
-    "packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts": "workflow2 恢复测试：断言 artifacts 路径公式（生产公式的字面量再现，非写点）",
     # 2026-12-19 增补（PR #99 CI sessions-surface 面）：usage 统计扫描服务 JSDoc 注释行
     # 提及 getSessionsDir() 目录公式——非写点（文件为只读统计扫描，
-    # frontend-incremental-invariants probe 文件级 SESSIONS_SURFACE_ALLOWLIST 同名登记在案）。
+    # R1 allowlist 同名登记在案）。
     "packages/runtime/src/services/usage/usage-ingest-service.ts": "usage 统计扫描服务：JSDoc 注释行提及会话目录公式（非写点，只读统计扫描）",
     # 2026-12-22 增补（CI sessions-surface 面）：session-reader 只读发现层的存储树路径
     # 公式行（resolveStoreSubagentSessionsDir：<root>/<mainSessionId>/subagents/sessions/，

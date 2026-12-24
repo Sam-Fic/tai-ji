@@ -144,7 +144,7 @@
     <template v-if="activeTab !== null && composerVisible" #composer>
       <Composer :session-id="activeTab" :show-btw="false" subagent />
     </template>
-    <!-- 只读行：无 composer 分支（引擎不支持续聊 chatCapable≠true / agentcall 快照）不渲染
+    <!-- 只读行：无 composer 分支（引擎不支持续聊 chatCapable≠true）不渲染
          composer；已停止但 chatCapable 的实例保留 composer（诊断走上方已停诊断行），
          发送时由 lane 拒绝并弹 err toast（该子代理已停止） -->
     <template v-else-if="activeTab !== null" #statusBand>

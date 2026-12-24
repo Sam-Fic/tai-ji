@@ -218,7 +218,7 @@ function makeVisibilityPorts(): ConnectionPorts {
       onSessionExited: mockEffects,
       onMessageComplete: mockEffects,
       onSubagents: mockEffects,
-      onWorkflowUpdate: mockEffects,
+      onWorkflowNextFrame: mockEffects,
       onGlobalError: mockEffects,
     },
     t: mockT,

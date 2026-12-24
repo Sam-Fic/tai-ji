@@ -197,22 +197,22 @@ cd packages/runtime && npx vitest run test/system-prompt-extension.test.ts test/
 ---
 
 
-> [STALE 2026-09-13] 本文撰写于 subagent-workflow 重构前：档位 A 的 L1 harness（`worker-script-builder.ts` + `worker-script-builder-runtime.test.ts`）已随重构并入 host/injectors 而删除，同名等价物不存在（现行源码见 `extensions/universal/subagent-workflow/src/{host,injectors}/`）。仅保留仍然有效的章节：§2 断言价值层级方法论、§3 档位 C real E2E 结论、§4 pi-mono 参考模式、§5 决策树；原 L1.5 资产 `workflows-e2e.test.ts` 已随旧 workflow 引擎退役——现行 workflow2 引擎的真 Worker + 真全链路覆盖在 `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`（集成池，fake 只在宿主 `dispatchStep` 边界；分层载体见 `packages/subagent-core/TESTING.md`）；L2/L3 = `e2e/workflow-thinkinglevel-real.spec.ts`。
+> **现行源码锚点**：workflow 沙箱与引擎在 `packages/subagent-core/src/workflow/`（`sandbox/{static-check,worker-script-builder,worker-host}.ts`、`engine/{engine,run-driver}.ts`），pi 宿主适配（工具 `workflow_run`/`workflow_control`、五内置 effect、模型端口）在 `extensions/universal/subagent-workflow/src/workflow/`。L1 单测 = `packages/subagent-core/src/workflow/__tests__/{worker-script-builder,worker-host,static-check}.test.ts`（真 Worker 线程 + 静态检查纯函数，默认单测层）；L1.5 = `packages/subagent-core/src/workflow/__tests__/{workflow-engine,sequences-resume,sequences-spill-effects}.test.ts`（真 Worker + 真 run log fs，fake 只在宿主 `WorkflowPorts`，`TAIJI_TEST_INTEGRATION=1` 集成门控）；真实进程层 faux 探针 = `e2e/workflow-thinkinglevel-real.spec.ts`（TC1 run log `step.started.model` / TC2 pi session JSONL 落盘 / TC3 `run.settled` completed + faux `PROBE-OK`，零外部 token）。
 >
-> **定位**：[TEST-STRATEGY.md](../TEST-STRATEGY.md) 的分层 SSOT 覆盖「单元/集成/E2E mock 层/dev 冒烟」，[00-overview.md](./00-overview.md) 覆盖「app 级 real-mode Playwright E2E」。本文补两者之间的空白——**extension（尤其 `extensions/universal/subagent-workflow`）层如何做运行时断言**：从源码字符串断言（L0）一路到真实 LLM（L3）。
+> **定位**：[TEST-STRATEGY.md](../TEST-STRATEGY.md) 的分层 SSOT 覆盖「单元/集成/E2E mock 层/dev 冒烟」，[00-overview.md](./00-overview.md) 覆盖「app 级 real-mode Playwright E2E」。本文补两者之间的空白——**extension（尤其 `extensions/universal/subagent-workflow`）层如何做运行时断言**：从源码字符串断言（L0）到真 Worker（L1）与 faux 真实进程链（L2/L3）。
 >
-> **读者**：给 subagent-workflow（或同类 extension）写测试、想把「降级断言」升级为运行时断言、或要做 real LLM 验证的开发者。
+> **读者**：给 subagent-workflow（或同类 extension）写测试、想把「降级断言」升级为运行时断言、或要验证跨进程模型/档位生效的开发者。
 
 ---
 
 ## 1. 为什么需要这套体系
 
-`extensions/subagent-workflow` 的 workflow 执行走 worker_threads 子进程：主线程 `actionRun` → `RunSpec` → `workerHost.start`（spawn worker）→ worker 内 `buildWorkerScript` 产物执行 → `agent()` 经 `postMessage(agent-call)` 请求主线程 → 主线程 `resolveIdentity`/`resolveModel` → spawn pi 子进程 → 真实 LLM。
+`extensions/universal/subagent-workflow` 的 workflow 执行链：`workflow_run`（绝对路径读源码、冻结 `scriptSource`）→ `WorkflowEngine.start`（meta / 静态检查 / args schema / 模型预检）→ `RunActor` + `RunDriver` → `WorkflowWorkerHost`（`new Worker(buildWorkerScript(payload), { eval: true })`）→ 脚本内 `agent(opts)` / `effect(name, input)` 发 `call` 帧 → `RunDriver` 写 `step.started`（固化生效模型）→ `WorkflowPorts.dispatchAgent`（spawn pi 子进程）或 `runEffect`（宿主 effect 注册表）→ 写 `step.settled` 并按回放序发 `call-result` 信封回 Worker。
 
-这条链路跨 3 个执行域（主线程 / worker 线程 / pi 子进程），每一域都有自己的失败模式。**只在一个域做断言，会漏掉跨域的注入/序列化/作用域 bug**。典型教训：
+这条链路跨多个执行域（pi 扩展进程 / worker 线程 / pi 子进程 / 宿主 effect 进程调用），每一域都有自己的失败模式。**只在一个域做断言，会漏掉跨域的注入/序列化/作用域/模型固化 bug**。典型教训：
 
-- `_safePost` 作用域 bug（定义在 async IIFE 内、IIFE 外的 `.then()/.catch()` 里使用）→ 源码字符串断言全绿，但真实 Worker 每次 return 都 `ReferenceError` → exit code 1 → 所有 workflow 100% 失败。由 `worker-script-builder-runtime.test.ts` 抓住。
-- `$MODEL` 注入写成源码字符串断言（`expect(script).toContain('const $MODEL = ...')`）→ 只证明「生成的源码含这行」，不证明「真实 Worker 拿到 `workerData.model=X` 后产出的 `agent-call.opts.model=X`」。由本次 P3/P4 runtime 升级解决。
+- 源码字符串断言只证明「拼出了预期字符串」，证明不了 `AsyncFunction(...WORKFLOW_FACADE_NAMES, body)` 形参表与 worker 内取值一一对应——必须真跑 `Worker` 看入站/出站帧（`worker-script-builder.test.ts` 同时覆盖纯字符串契约与真 Worker 行为面）。
+- 模型请求值写进 `step.started.model` 不等于 pi 子进程真按该模型与档位落盘——pi 侧真实生效要看子进程 session JSONL 的 `model_change` / `thinking_level_change` 独立字段（`workflow-thinkinglevel-real.spec.ts` TC2）。
 
 **核心原则**：断言越靠近「真实产物」，价值越高；越靠近「源码字符串」，越只能防拼写错误。下文的「价值层级」量化这个梯度。
 
@@ -224,69 +224,66 @@ cd packages/runtime && npx vitest run test/system-prompt-extension.test.ts test/
 
 | 层级 | 断言对象 | 能证明什么 | 抓不住什么 | 本仓库实现 |
 |---|---|---|---|---|
-| **L0** | 生成的源码字符串（`toContain`）| 「拼对字符串」「注入行存在」| 运行时语法错（转义坏）、作用域错、workerData 没传到、序列化失败 | 原 `worker-script-builder.test.ts`（已随重构移除）|
-| **L1** | 真实 Worker 线程的**消息产物**（`agent-call.opts`）| 「`workerData.model` 真的流到 `agent()` 的 `opts.model`」「三分支 fallback 真生效」| pi 是否真用这个 model 调 LLM、RunSpec 构造是否对 | 原 `worker-script-builder-runtime.test.ts`（本文档原主角，已随重构移除，模式见 §3 档位 A）|
-| **L1.5** | 真实 lifecycle + workerHost + RunSpec 全链路（mock 最终 runner）| 「`actionRun(params.model)` → `RunSpec.model` → `workerData.model` → `$MODEL`」完整生产链路 | pi 子进程 + LLM | 原 `workflows-e2e.test.ts`（已随旧引擎退役）；workflow2 对应面 = `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`（真 Worker + 真 运行日志，mock 宿主派发）|
-| **L2** | pi 自己写的**产物文件**（session JSONL 的 `model_change`/`thinking_level_change` entry）| 「pi 收到 `--model p/m:level` 后真实拆字段落盘」「零 taiji 代码介入」| LLM 是否跑完产出 | `e2e/workflow-thinkinglevel-real.spec.ts` TC2 |
-| **L3** | 真实 provider 跑完产出（assistant 消息）| 「完整链路可跑通」「provider 真的接受这个 model」| —（最真实，但慢/flaky/花钱）| `e2e/workflow-thinkinglevel-real.spec.ts` TC3 |
+| **L0** | 生成源码字符串 / 静态检查输出 | 「`WORKFLOW_FACADE_NAMES` 形参一致」「命中禁令规则」| 运行时语法错、作用域错、消息序列化失败 | `static-check.test.ts` + `worker-script-builder.test.ts` 纯字符串断言段 |
+| **L1** | 真实 Worker 线程的**入站/出站消息产物** | 「`$ARGS`/`$CTX` 注入与冻结」「只读 `fs`/`os`/`path` facade」「`require`/`process` 拦截」「`call`/`call-result` 信封透传」| pi 子进程是否按模型跑完 | `worker-script-builder.test.ts` 实机 worker 段 + `worker-host.test.ts`（真 `worker_threads`） |
+| **L1.5** | 真 Worker + `RunDriver` + 真 run log fs（fake 只在 `WorkflowPorts`）| 「`step.started.model` 按优先级固化」「`inputHash` / 回放顺序 / `attempt+1`」「`effect` 幂等键与重放不重跑」| pi 子进程真实解析模型/档位 | `packages/subagent-core/src/workflow/__tests__/{workflow-engine,sequences-resume,sequences-spill-effects}.test.ts`（`TAIJI_TEST_INTEGRATION=1` 集成门控） |
+| **L2** | run log 事件 + pi 自己写的 session JSONL（`model_change`/`thinking_level_change`）| 「引擎固化模型落到 `step.started.model`」「pi 真收到并拆字段落盘、顺序正确」| 最终 assistant 产出内容 | `e2e/workflow-thinkinglevel-real.spec.ts` TC1 / TC2（faux 零 token） |
+| **L3** | 完整进程链跑完的 assistant 产出 | 「workflow_run → 子代理 → run.settled 全链跑通」| —（faux 演员零 token 验证链路；真实 provider 接受度归 `TAIJI_PI_LIVE` 凭证门控用例） | `e2e/workflow-thinkinglevel-real.spec.ts` TC3（断言 `run.settled` `outcome='completed'` + 子代理 assistant 含 `PROBE-OK`） |
 
-**选择原则**：**能确定性地证到 L1，就不停在 L0**（L0 只作防御性补充，不替代 L1）。L1.5 覆盖 RunSpec 构造段（L1 不覆盖）。L2/L3 是 real-mode，留给「跨进程协议透传」「pi 对 CLI 参数的真实消费」这类 L1 无法触及的盲区——但触发依赖 LLM 决策，flaky-skip 容忍。
+**选择原则**：**能确定性地证到 L1，就不停在 L0**（L0 只作防御性补充，不替代 L1）。L1.5 覆盖引擎状态机、run log 与回放链（fake 端口不 spawn pi）。L2/L3 留给「pi 子进程真实解析 `--model p/m:level` 并落盘」「跨进程完整结算」这类单测端口层覆盖不到的盲区——用 faux LLM 演员把触发变成确定性脚本，不做 flaky-skip 容忍。
 
 ---
 
 ## 3. 三档测试模式
 
-### 档位 A · worker-runtime（L1）[已随重构移除]
+### 档位 A · worker-runtime（L1）
 
-原模式：真实起 `node:worker_threads.Worker` 执行生成的 worker 脚本产物，主线程模拟 workflow runtime 回发 `agent-result`，断言 `agent-call` 消息的 `opts`——Worker 边界以内全真（`$MODEL`/`$THINKING_LEVEL` global 注入、`agent()` 三分支 fallback、`postMessage` 序列化），唯一 mock 是主线程回发，完全确定（毫秒级）。harness 为 `runWorker()` 扩展点（给 workerData 加 `model`/`thinkingLevel` 透传）。
+**真实起 `node:worker_threads.Worker` 跑 `buildWorkerScript` 产物（`WorkflowWorkerHost` 承载），主线程扮演 host 回发 `call-result` 信封，断言出入站帧与 Worker 内 facade 行为。**
 
-**该 harness 及其测试文件已随 2026-09 重构删除**（orchestration 层并入 host/injectors），此处保留模式描述供未来重建参照：核心思想是「断言越靠近真实产物越好」——源码字符串断言（L0）只防拼写错误，真实 Worker 消息产物断言（L1）才能抓作用域/序列化/透传 bug（历史教训：`_safePost` 作用域 bug 源码断言全绿但真实 Worker 100% 失败）。若需要重建等价 harness，按现行 `host/` + `injectors/` 结构重新落地。
+- **真实程度**：Worker 线程、AsyncFunction 包装、10 个注入 facade（`$ARGS`/`$CTX` 冻结、只读 `fs`/`os`/`path`、`agent`/`effect` 发 `call` 帧、`require` 拦截与 `process` 移除）全真；唯一 fake 是主线程对 `call` 帧的回包。
+- **确定性**：✅ 完全确定、事件驱动零 sleep，默认单测层运行。
+- **现存实现**：`packages/subagent-core/src/workflow/__tests__/worker-script-builder.test.ts`（生成源码契约 + 真 Worker 行为面）与 `worker-host.test.ts`（Worker 协议与生命周期）。
+- **何时用**：改沙箱 facade、`agent(opts)`/`effect(name, input)` 调用信封、abort 或日志转发时，本档位是首选防线。
 
-### 档位 B · workflow-E2E（L1.5）
+### 档位 B · workflow-engine（L1.5）
 
-**走真实 `actionRun` → `lifecycle.runWorkflow` → `workerHost` → Worker 全链路，唯一 mock 是 `deps.runner`（`AgentRunner` 接口）。**
+**走真实 `WorkflowEngine` / `RunDriver` → `WorkflowWorkerHost` → Worker 全链路 + 真 run log fs，fake 只放在 `WorkflowPorts`（模型解析、agent 派发、effect 执行等宿主端口）。**
 
-- **真实程度**：覆盖「`actionRun` 把 `params.model` 塞进 `RunSpec.model`」+「`worker-host` 把 `spec.model` 透传到 workerData」这两段生产代码。
-- **确定性**：✅ 完全确定（真 lifecycle + 真 JsonlRunStore temp dir，mock runner）。
-- **现存实现**：原 `workflows-e2e.test.ts` 的 `makeMockRunner()` 已随旧引擎退役；workflow2 的同档位形态 = `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`（fake 只放在 `dispatchStep` 宿主派发端口，worker 线程 / 运行日志 落盘 / 状态机全真）。
-- **何时用**：改动涉及 model/thinkingLevel 字段在 actionRun → RunSpec → workerData 的流转时，本档位是回归防线。
+- **真实程度**：覆盖 meta 与静态检查预检、`step.started.model` 模型优先级固化（`modelOverride` > step `model`/`thinkingLevel` > `initialModel` > 宿主缺省）、`inputHash` 与回放顺序、frontier `attempt+1` 重派、effect 幂等键 `runId:stepIndex`、spill 与四变更操作状态机。
+- **确定性**：✅ 完全确定（内存 fake ports + 事件驱动等待，零 sleep）；使用 `mkdtemp` 落 run log 的用例按 `TAIJI_TEST_INTEGRATION=1` 集成门控执行。
+- **现存实现**：`packages/subagent-core/src/workflow/__tests__/{workflow-engine,sequences-resume,sequences-spill-effects,workflow-service}.test.ts`；宿主端口映射（`AgentResult` → 信封、`resolveModel` 端口）单测在 `extensions/universal/subagent-workflow/src/workflow/__tests__/{ports,tools,effect-registry}.test.ts`。
+- **何时用**：改模型优先级、回放/恢复语义、step opts 校验或 effect 端口时必跑。
 
 ---
 
-### 档位 C · real LLM E2E（L2/L3）
+### 档位 C · faux 真实进程 E2E（L2/L3）与真 LLM 凭证门
 
-**真 Electron + 真 runtime + 真 pi 子进程 + 真实 LLM provider。零 mock。** 详见 [00-overview.md](./00-overview.md)。
+**真 Electron + 真 runtime + 真 pi 子进程，LLM 边界由 faux LLM 演员驱动（`launchRealApp({ faux: ... })`），零外部 token。** 详见 [00-overview.md](./00-overview.md)。
 
-- **真实程度**：最真实。断言 pi 自己写的 session JSONL（L2）+ 真实 provider 产出（L3）。
-- **确定性**：❌ flaky（触发依赖 LLM 决策调 tool，不调则 skip + diag 落盘）。
-- **模板**：`e2e/workflow-thinkinglevel-real.spec.ts`（TC1 验 state 请求值 / TC2 验 pi JSONL `thinking_level_change` + `model_change` / TC3 验完整跑通）。
+- **真实程度**：跨进程协议、真 pi CLI 参数解析与 session JSONL 落盘、run log 事件流全真；faux 只替代 provider 的 token 产出。
+- **确定性**：✅ faux toolCall 参数与响应队列脚本化预设，失败即 fail（不做 LLM flaky-skip 容忍）。
+- **探针脚本与模板**：`e2e/workflow-thinkinglevel-real.spec.ts` 搭配 `e2e/fixtures/sample-project/.pi/workflows/thinkinglevel-probe.js`（探针内 `agent({ prompt, model: 'faux/faux-1-reasoning', thinkingLevel: 'high', name: ... })` per-call 声明；`model` 用 `provider/modelId` 全形，脚本内不展开裸档位名）。spec 内模型常量为 `PROBE_MODEL = 'faux/faux-1-reasoning'`（文件内常量，**不读 `PROBE_MODEL` 环境变量**），三个用例共享一次 app 实例与一次 run：
+  - **TC1**：断言 run log `step.started` 事件的 `model` 字段为 `provider='faux'`、`modelId='faux-1-reasoning'`、`thinkingLevel='high'`（引擎按优先级固化进事件，不再依赖 `workflow-record` 条目或 `.record.jsonl`）；
+  - **TC2**：断言子代理 session JSONL 中 `model_change` 先于 `thinking_level_change` 落盘，且 `thinking_level_change.thinkingLevel === 'high'`（pi 真实收到并拆字段，非 grep `:high` 字符串）；
+  - **TC3**：断言 run 完成（`status='completed'`）、run log `run.settled` 事件 `outcome='completed'` 且子代理 session JSONL 的 assistant 消息含 `PROBE-OK`（faux 演员产出，零 token）。
 
-#### run-level override 的 real E2E 限制
+#### run-level override 与模型优先级的覆盖分工
 
-现有 `workflow-thinkinglevel-real.spec.ts` 验证的是 **per-call** override（脚本内 `agent({model, thinkingLevel:"high"})` 显式传）。**run-level override（workflow tool 顶层 `model` 参数）的 real E2E 有固有困难**：
+- `thinkinglevel-real` 验证的是 **per-call step 声明**（脚本内 `agent({ model, thinkingLevel })`）跨 Worker → 引擎 → pi 子进程的落盘链。
+- **run-level 初始模型**（`workflow_run` 顶层 `model`/`thinkingLevel` → `initialModel`）与**运行期覆盖**（`workflow_control` `setModel` → `modelOverride`）在 faux 层同样可确定性测试：faux 队列里直接脚本化 `workflow_run` toolCall 的 `args`（带 `model` 字段）或连续 toolCall `workflow_control` `setModel`，即可断言后续 `step.started.model` 被改写、已落定步骤与历史 `step.started` 不回改——无需依赖真 LLM 是否「愿意带 model 参数」，也不写 `$MODEL`/`$THINKING_LEVEL` 全局 echo 探针（新沙箱无此全局）。
+- 模型优先级合并规则本身优先用档位 B 的 `model-resolve` / `workflow-engine` 测试覆盖；只有验证 `workflow_run` 工具参数塑形（档位名展开 → `ModelSelection`）与 pi 落盘的跨层接缝时才加 real 进程断言。
 
-- run-level `model` 是**主 agent 的自主决策**（它在调 `workflow` tool 时决定是否带 `model` 字段）。强引导 prompt 只能保证「调 workflow」，不能保证「带特定 model 字段」——LLM 可能省略。
-- 因此 run-level override 的 real E2E 触发**不可控**，flaky-skip 概率高。
-
-**可行路径**：
-1. **探针脚本读 `$MODEL`/`$THINKING_LEVEL` global 并 echo**（验证 global 被注入），但这是 worker 内行为，档位 A 已确定性覆盖，real E2E 价值低。
-2. **预设 fixture 让主 agent 必须传 model**（如 workflow 脚本的 usage 文案强引导），但仍依赖 LLM 遵从。
-3. **直接断言档位 A/B 已覆盖的链路**——run-level override 的核心代码（worker-script-builder 注入 + agent() fallback + RunSpec 透传）已被 L1/L1.5 确定性验证；real E2E 只能补「pi 真调 LLM」这最后一段，而那段是 pi 核心职责（非 extension 代码），由 pi 自己的测试 + 现有 thinkingLevel real spec 覆盖。
-
-**结论**：**run-level override 不新增 real E2E spec**（ROI 低）。real E2E 留给 per-call override（已有 spec）和跨进程协议透传类盲区。如需用真实模型（如 `zhipu-coding-plan-router/glm-5.2`）做 smoke，直接复用现有 thinkingLevel spec 改 `PROBE_MODEL` 即可。
-
-#### 用 glm-5.2 做 real smoke（可选）
-
-`zhipu-coding-plan-router/glm-5.2`（reasoning=true，thinkingLevelMap: high→high, xhigh→max）可用于 real smoke。最小步骤：
+#### 运行 thinkingLevel 探针
 
 ```bash
 # 1. real renderer bundle（与 mock bundle 输出冲突，分批 build）
-# 2. 跑现有 thinkingLevel spec（它用 deepseek-router/ds-pro，可改 PROBE_MODEL）
-PROBE_MODEL=zhipu-coding-plan-router/glm-5.2 npx playwright test e2e/workflow-thinkinglevel-real.spec.ts --grep TC2
-# TC2 断言子进程 JSONL 含 model_change（provider=zhipu-coding-plan-router, modelId=glm-5.2）
+# VITE_E2E=true pnpm run build:e2e（前置构建见 00-overview.md Part R-2 §3）
+# 2. 单跑 TC2（也可 --grep TC1 / TC3；整文件跑共享一次实例与一次 run 更高效）
+npx playwright test e2e/workflow-thinkinglevel-real.spec.ts --grep TC2
+# TC2 断言子进程 JSONL 的 model_change 先于 thinking_level_change，且模型/档位与探针脚本请求一致
 ```
 
-> 注意：glm-5.2 的 thinkingLevelMap 无独立 `max` 键，传 `thinkingLevel:"max"` 会被 clamp 到 xhigh（映射 `"max"`）。测 thinkingLevel 用 `"high"` 或 `"xhigh"` 更直接。
+> 若要改用真实模型做 smoke，须改 spec/探针脚本里的模型常量并走对应真 LLM 凭证轨（探针模型需在 faux/真实目录中具备对应 `thinkingLevel` 能力）；`PROBE_MODEL=...` 环境变量前缀无效。真 LLM 回归用 `TAIJI_PI_LIVE` 等凭证门控资产承载，PR/merge/CI 不跑。
 
 ---
 
@@ -317,22 +314,21 @@ PROBE_MODEL=zhipu-coding-plan-router/glm-5.2 npx playwright test e2e/workflow-th
 ## 5. 决策树：何时用哪档
 
 ```
-要验证的代码在 worker 内（globals 注入 / agent() fallback / parallel/pipeline）?
-├─ 是 → 档位 A（worker-runtime，L1）——原 harness 已移除，需按现行 host/injectors 结构重建。
-│       L0 源码断言可作补充防线。
+要验证的代码在 worker 内（10 个 facade 注入 / agent(opts) / effect 信封 / AbortSignal / 沙箱隔离）?
+├─ 是 → 档位 A（worker-runtime，L1）：worker-script-builder.test.ts + worker-host.test.ts（默认单测层）。
+│       L0 静态检查 / 源码字符串断言可作补充防线。
 │
-要验证 RunSpec 构造 / worker-host 透传 / actionRun 字段流转?
-├─ 是 → 档位 B（workflow-E2E，L1.5）。workflow2 形态见 `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`（fake 宿主派发端口）。
+要验证引擎模型优先级 / step.started 固化 / run log / resume 回放 / effect 步骤语义?
+├─ 是 → 档位 B（workflow-engine，L1.5）：workflow-engine / sequences-* 测试（fake WorkflowPorts，集成池按门控跑）。
 │
-要验证跨进程协议透传 / pi 对 CLI 参数的真实消费 / pi 产物文件?
-├─ 是 → 档位 C（real E2E，L2/L3）。参考 workflow-thinkinglevel-real.spec.ts。
-│       注意：run-level override 触发不可控（§3 档位 C），per-call override 才适合。
+要验证跨进程协议透传 / pi 对 --model p/m:level 的真实拆字段落盘 / pi 产物 JSONL / 完整 run 结算?
+├─ 是 → 档位 C（faux 真实进程 E2E，L2/L3）：workflow-thinkinglevel-real.spec.ts（faux 触发确定，零 token）。
 │
-要验证 pi 核心 RPC / spawn 链路（非 extension 代码）?
-└─ 参考 pi-mono RpcClient 模式（§4.3），real-LLM gated。
+要验证真实 provider 接受模型与档位、跑完真实 LLM turn?
+└─ 走 TAIJI_PI_LIVE 等凭证门控的真 LLM spec（不进 PR/merge/CI 门禁）。
 ```
 
-**默认起点**：档位 A。绝大多数 extension 层逻辑（globals 注入、agent() 行为、parallel/pipeline）的最佳性价比都在 L1。只有跨进程/真实 LLM 的盲区才上 L2/L3。
+**默认起点**：档位 A/B。沙箱 facade 与引擎回放逻辑的最佳性价比都在默认单测与集成门控层；只有跨进程 pi 参数/JSONL 消费这类接缝才上 L2/L3 faux 真实进程层。
 
 ---
 
@@ -340,11 +336,9 @@ PROBE_MODEL=zhipu-coding-plan-router/glm-5.2 npx playwright test e2e/workflow-th
 
 | 验证目标 | 档位 | 文件 | 价值层级 |
 |---|---|---|---|
-| run 级派发链（宿主 AgentResult → StepDispatchResult 映射 / 真 Worker 续跑）| B | [`packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts`](../../packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts) + `extensions/universal/subagent-workflow/src/workflow2/__tests__/workflow2-tools-ports-bundle.test.ts`（toDispatchResult 段；原 engine-assembly-ports.test.ts 已并簇，域 A3/A4）| L1.5 |
-| runSpawn（spawn pi 子进程的业务逻辑）| mock spawn | `run-spawn-integration.test.ts` 等（FakeChild）| L0.5（mock 边界 = spawn）|
-| workflow agent() thinkingLevel 端到端（per-call）| C real | `e2e/workflow-thinkinglevel-real.spec.ts` | L2/L3 |
-
-> 原 L1 档位（`worker-script-builder-runtime.test.ts`）已随重构删除，见文头 STALE 注。
+| 沙箱 facade / Worker 消息协议 | A | `packages/subagent-core/src/workflow/__tests__/{worker-script-builder,worker-host}.test.ts` | L1 |
+| resume 回放 / frontier 重派 / effect 幂等键（真 Worker + 真 run log，fake WorkflowPorts）| B | [`packages/subagent-core/src/workflow/__tests__/sequences-resume.test.ts`](../../packages/subagent-core/src/workflow/__tests__/sequences-resume.test.ts)（`TAIJI_TEST_INTEGRATION=1`）+ `extensions/universal/subagent-workflow/src/workflow/__tests__/ports.test.ts` | L1.5 |
+| workflow agent() thinkingLevel 端到端（per-call，faux 零 token）| C faux real | `e2e/workflow-thinkinglevel-real.spec.ts`（模板脚本 `thinkinglevel-probe.js`） | L2/L3 |
 
 ---
 
@@ -352,8 +346,8 @@ PROBE_MODEL=zhipu-coding-plan-router/glm-5.2 npx playwright test e2e/workflow-th
 
 | 文件 | 作用 |
 |---|---|
-| `packages/subagent-core/src/workflow2/__tests__/engine-resume.test.ts` | L1.5 workflow2 真 Worker + 真 运行日志 续跑链路（fake 宿主派发；集成池）|
-| `e2e/workflow-thinkinglevel-real.spec.ts` | L2/L3 real LLM E2E 模板 |
+| `packages/subagent-core/src/workflow/__tests__/sequences-resume.test.ts` | L1.5 workflow 真 Worker + 真 run log 续跑链路（fake 宿主派发端口；`TAIJI_TEST_INTEGRATION=1` 门控）|
+| `e2e/workflow-thinkinglevel-real.spec.ts` + `e2e/fixtures/sample-project/.pi/workflows/thinkinglevel-probe.js` | faux 真实进程层 thinkingLevel 探针模板（L2 run log + pi JSONL / L3 faux assistant 产出） |
 | `e2e/fixtures/launch-app-real.ts` | real-mode Electron launch fixture |
 | `~/GitApp/pi-ecosystem/pi-mono/packages/ai/src/providers/faux.ts` | pi faux provider（mock LLM 边界）|
 | `~/GitApp/pi-ecosystem/pi-mono/packages/agent/src/harness/agent-harness.ts` | pi AgentHarness（生产 agent 驱动器）|

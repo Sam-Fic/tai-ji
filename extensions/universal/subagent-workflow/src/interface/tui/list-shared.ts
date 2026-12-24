@@ -36,7 +36,7 @@ export interface DetailKeyContext {
 }
 
 /** TUI 接口（duck-type：requestRender + terminal.rows）。
- *  terminal.rows 用于全屏框填满 + 详情翻屏步长（同 WorkflowsView.ts:104 cast）。 */
+ *  terminal.rows 用于全屏框填满 + 详情翻屏步长。 */
 export interface TuiLike {
   requestRender(): void;
   terminal: { rows: number };

@@ -509,8 +509,6 @@ export default {
     subagentStopReason: '上一轮为什么停（停因词，仅展示）',
     subagentLoadFailed: '加载失败',
     subagentRetry: '重试',
-    workflowRunning: '运行中',
-    workflowPending: '等待中',
     unreadMessages: '抽屉打开期间有 {count} 条新消息',
     // 后台命令 tab（background-task-sidebar-view D5：drawer bashTask 详情）。
     // 术语裁决（设计 §1）：用户可见命名一律「后台命令」，与 subagent 的「后台任务」区分。
@@ -550,7 +548,6 @@ export default {
       default: '未指定模型——由引擎自身缺省解析',
     },
     modelSwitchFailed: '切换模型失败：{msg}',
-    modelSwitchMemberFailed: '成员 {member} 切换失败（{reason}）——其他成员不受影响',
     bashTaskExitCode: 'exit {code}',
     // reason 五态（D6-en：killed = UI 代杀经 intent 读回；process-exit = 属主 pi 进程退出）
     bashTaskReasonNatural: '自然退出',

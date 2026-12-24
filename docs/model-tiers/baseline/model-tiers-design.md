@@ -15,9 +15,9 @@
 
 | 层 | 位置 | 要点 |
 |---|---|---|
-| 工具参数 | `extensions/universal/subagent-workflow/src/interface/tool/subagent-tool-schema.ts`（`subagent_start` / `subagent_set_model`）、`.../workflow2/tools.ts`（`workflow_run` / resume）、`extensions/universal/session-manager/src/index.ts`（`create_managed_session` / `set_session_model`） | `model` string，`thinkingLevel` 枚举 |
+| 工具参数 | `extensions/universal/subagent-workflow/src/interface/tool/subagent-tool-schema.ts`（`subagent_start` / `subagent_set_model`）、`.../workflow/tools.ts`（`workflow_run` / `workflow_control`）、`extensions/universal/session-manager/src/index.ts`（`create_managed_session` / `set_session_model`） | `model` string，`thinkingLevel` 枚举 |
 | 模型解析咽喉 | `packages/subagent-core/src/execution/assembly/model-resolver.ts` `resolveModel`（四层：userOverride > paramOverride > agentConfig > ctxModel）+ `model-config-service.ts`（持 `sessionId`） | 四象限规则；档位不可用钳到同模型最高可用档 |
-| 校验 | `packages/subagent-core/src/shared/model-catalog.ts` `assertModelInCatalog`、`workflow2/engine/engine.ts:318/451`、`session-manager/src/model-param.ts` | 全等 catalog 命中，假定 `provider/modelId` |
+| 校验 | `packages/subagent-core/src/shared/model-catalog.ts` `assertModelInCatalog`、`workflow/domain/model-resolve.ts` + `workflow/application/workflow-service.ts`、`session-manager/src/model-param.ts` | 全等 catalog 命中，假定 `provider/modelId` |
 | 执行 | `packages/pi-subagent-cli/src/spawn-runner.ts` → `spawn-args.ts` 拼 `--model provider/id[:level]`；zcode 经 `model-ref-translation.ts` | 引擎只认具体模型 |
 | 系统提示注入 | `extensions/taiji/system-prompt/src/index.ts:468` `before_agent_start`（每 run 读盘拼 base → global → capability → append） | 注入通道 = `before_agent_start` 返回 `systemPrompt` 字符串链式累加 |
 | 动态清单范式 | `extensions/universal/subagent-workflow/src/injectors/model-list-injector.ts`（`<available_provider_models>`，每 run 从 `ctx.modelRegistry.getAvailable()` 实时渲染 + `getScopedModels()` 过滤）、`resource-list-injector.ts:257-308`（subagents/workflows 为 session_start 缓存） | 实时 vs 缓存的两种刷新语义都有现成样板；本功能选**每 run 实时**（同 model-list-injector） |
@@ -75,7 +75,7 @@
 | 入口 | 位置 | 做法 |
 |---|---|---|
 | subagent / workflow 派发解析 | `ModelConfigService.resolveModel`（持 `sessionId`） | 调用纯函数 `resolveModel` 前对 `override.model`、`agentConfig.model`、`userOverride.model` 做档位展开；纯函数保持纯 |
-| workflow 创建 / resume 校验 | `workflow2/engine/engine.ts:318/451`、`workflow-dispatch.ts:588/671` | 校验前展开；run 级 model 创建期展开为具体值存储（快照语义） |
+| workflow 创建 / setModel 校验 | `workflow/application/workflow-service.ts`（resolveModel 端口）+ `workflow/domain/model-resolve.ts`（`resolveStepModel`） | 校验前展开；run 级覆盖（`model.overridden`）只影响之后写入的 `step.started`（生效模型在 `step.started.model` 固化） |
 | `subagent_set_model` | subagent-core `model-switch.ts` / model-config-service 用户覆盖记账 | 展开后再写 `ModelOverride`（canonical ref） |
 | session-manager | `extensions/universal/session-manager/src/model-param.ts` | 同一展开函数，展开后再比 available 清单 |
 | 引擎侧 | `model-ref-translation.ts` / `spawn-runner.ts` | 不改 |
@@ -167,7 +167,7 @@
 - **D1 广播键名**（偏离 §3.2）：实际广播键为 `session.modelTiers` / `config.modelTiers`（reply 与广播同形 payload），非本节的 `session.modelTiersChanged` / `config.modelTiersChanged`。理由：reply 读回与广播同步共用同一消息类型与 payload 形态，消费侧以服务端终态校准；独立 `*Changed` 事件类型无消费方，双类型徒增对账面。契约文案锚 docs/model-tiers/api.md §5。
 - **D2 全局默认表路径**（偏离 §1/§3.1）：实际为 `<agentDir>/config/model-tiers.json`（`getPiAgentDir()` 基座，与 providers.json 同目录的 taiji 扩展域配置惯例），非本文的 `<dataDir>/config/model-tiers.json`。CONTEXT.md 与 feature-map 已按 agentDir 口径更新；会话覆盖路径不变（仍在 ext-sessions 树内域）。
 - **D3 frontmatter model 不做档位展开**（偏离 §3.3 接入点表）：实际仅 override.model（调用参数显式指定）与 userOverride.model 两词形展开；agentConfig.model（.md frontmatter 声明）不做档位展开，现有校验对 frontmatter 档位名显式拒绝。理由：frontmatter 是作者静态声明，接受动态会话词汇（档位）会让同一 agent 声明跨会话语义不可预测；档位是调用方会话的词汇，由调用参数显式点名。
-- **D4 展开落点与注入器文件名**（偏离 §3.4/§3.3 接入点表）：run 级 / managed session 的展开落点在工具入口（extension-protocol `expandTierParam`，进程级槽消费）与派发编排（run-orchestration / workflow-dispatch / 壳 expandTierOrFail），非本文锚的 workflow2 `engine.ts` 内；注入器文件名实际为 `model-tiers-injector.ts`，非 `model-tier-list-injector.ts`。理由：工具入口展开才能让「展开值入引擎」成立（引擎 input.model 是首帧存储唯一源，port 只有校验权无替换权）；文件名对齐 injectors 目录既有命名序（model-list-injector → model-tiers-injector）。
+- **D4 展开落点与注入器文件名**（偏离 §3.4/§3.3 接入点表）：run 级 / managed session 的展开落点在工具入口（extension-protocol `expandTierParam`，进程级槽消费）与派发编排（run-orchestration / workflow-dispatch / 壳 expandTierOrFail），非引擎内（现行解析落点 = `workflow/domain/model-resolve.ts` 的 `resolveStepModel`，宿主侧展开仍走端口）；注入器文件名实际为 `model-tiers-injector.ts`，非 `model-tier-list-injector.ts`。理由：工具入口展开才能让「展开值入引擎」成立（引擎 input.model 是首帧存储唯一源，port 只有校验权无替换权）；文件名对齐 injectors 目录既有命名序（model-list-injector → model-tiers-injector）。
 - **D5 错误链裁决**（补充 §3.3 失败语义）：裸 id 档位未命中（no_tiers / tier_not_found，表 valid）不终审——原串透传各域既有 concrete-ref 裁决链（pi 目录断言 / 非 pi 引擎 validateModel / session-manager available 清单），被否决的错误前置档位语境行（可用档位清单 + 恢复动作）；仅 tier_table_invalid 与槽未注册保持终审。理由：不透传会截断既有 Did-you-mean 候选与跨引擎提示错误恢复链（回归基线行为）。契约形态见 docs/model-tiers/api.md §4。
 
 另：run 级快照机制（注入器每 run 发布、派发解析同读，本文章节未及——实施期新增的「下一条消息生效」一致性机制）由源码注释承载（model-config-service / model-tiers-injector），不在本文重复展开。

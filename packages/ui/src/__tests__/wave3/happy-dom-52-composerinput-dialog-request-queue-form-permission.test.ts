@@ -1,4 +1,5 @@
 import { createDialogRequestQueue, type DialogRequest, type DialogRequestQueue, type DialogRequestSource, type UiResponseTransport } from '../../extension-host/dialog-request-queue';
+import { createCompanionDialogAdapters } from '../../extension-host/shell-adapters';
 import { OTHER_VALUE, draftToScheduleFormResult, encodeFormAnswers, formQuestionsOf, initialQuestionState, isPlanReviewFrame, isQuestionAnswered, isRichInteractionFrame, questionKey, scheduleDraftOf, type QuestionState } from '../../extension-host/form-protocol';
 import { createFormRequestChannel, type FormChannelPartitions, type FormRequestChannel, type FormRequestChannelOptions } from '../../extension-host/form-request-channel';
 import { createPermissionRequestController, type PermissionRequestController } from '../../extension-host/permission-request-controller';
@@ -60,6 +61,7 @@ class MockDialogRequestSource implements DialogRequestSource {
   })
 
   requestHandler: ((req: DialogRequest) => void) | null = null
+  onInvalidate = vi.fn((_handler: (sid: string, ids: readonly string[]) => void): (() => void) => vi.fn())
 
   triggerUiRequest(req: Partial<DialogRequest> & { requestId: string; sessionId: string }): void {
     this.requestHandler?.(makeRequest(req))
@@ -187,7 +189,7 @@ describe('DialogRequestQueue', () => {
       expect(transport.sendPiResponse).toHaveBeenCalledTimes(1)
       expect(transport.sendPiResponse).toHaveBeenCalledWith('A', 'r1', 'confirm', true)
       expect(transport.sendPluginResponse).toHaveBeenCalledTimes(1)
-      expect(transport.sendPluginResponse).toHaveBeenCalledWith('r2', 'opt-b')
+      expect(transport.sendPluginResponse).toHaveBeenCalledWith('A', 'r2', 'opt-b')
     } finally {
       scope.stop()
     }
@@ -414,6 +416,102 @@ describe('DialogRequestQueue', () => {
     } finally {
       scope.stop()
     }
+  })
+})
+
+// ======================================================================
+// ← dialog-request-queue-invalidate.test.ts（dialog 通道失效摘除 dmg-r1-5 并簇）
+// ======================================================================
+//
+// 契约：
+// - queue.invalidate(sessionId, requestIds) 按 requestId 精确摘除本分区条目（队首重算 +
+//   pendingCountBySession 计数同步）；分区不存在 / 未知 requestId 均 no-op（不建空分区）。
+// - source.onInvalidate（必填）由队列工厂接入（双壳共享 source 工厂实现它 →
+//   queue 内的 dialog 随另一侧壳应答 / 非 respond 终结同步收起）。
+
+function createInvalidateHarness() {
+  const handlers: {
+    request: ((req: DialogRequest) => void) | null
+    invalidate: ((sid: string, ids: readonly string[]) => void) | null
+  } = { request: null, invalidate: null }
+  const source: DialogRequestSource = {
+    onUiRequest(handler) {
+      handlers.request = handler
+      return () => {}
+    },
+    onInvalidate(handler) {
+      handlers.invalidate = handler
+      return () => {}
+    },
+  }
+  const transport: UiResponseTransport = {
+    sendPiResponse: vi.fn((): boolean => true),
+    sendPluginResponse: vi.fn((): boolean => true),
+  }
+  const sid = ref<string | null>('A')
+  const scope = effectScope()
+  let queue!: DialogRequestQueue
+  scope.run(() => {
+    queue = createDialogRequestQueue(transport, sid, source)
+  })
+  return { queue, handlers, sid, scope }
+}
+
+describe('DialogRequestQueue.invalidate（失效摘除）', () => {
+  it('按 requestId 精确摘除：队首切到剩余条目 + 计数同步 + 移除全部则分区清空', () => {
+    const { queue, handlers, scope } = createInvalidateHarness()
+    try {
+      handlers.request?.(makeRequest({ requestId: 'r1', sessionId: 'A' }))
+      handlers.request?.(makeRequest({ requestId: 'r2', sessionId: 'A' }))
+      expect(queue.currentRequest.value?.requestId).toBe('r1')
+      expect(queue.pendingCountBySession.value.get('A')).toBe(2)
+
+      queue.invalidate('A', ['r1'])
+      expect(queue.currentRequest.value?.requestId).toBe('r2')
+      expect(queue.pendingCount.value).toBe(1)
+      expect(queue.pendingCountBySession.value.get('A')).toBe(1)
+
+      // 幂等 / 未知 id：不抛不抖计数
+      queue.invalidate('A', ['nope'])
+      expect(queue.pendingCount.value).toBe(1)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('分区不存在：no-op 且不建空分区（计数登记表不出现该 sid）', () => {
+    const { queue, scope } = createInvalidateHarness()
+    try {
+      queue.invalidate('B', ['r1'])
+      expect(queue.pendingCountBySession.value.size).toBe(0)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('source.onInvalidate 订阅入队工厂：终结广播直达队列（双壳同一通路）', () => {
+    const { queue, handlers, scope } = createInvalidateHarness()
+    try {
+      handlers.request?.(makeRequest({ requestId: 'r1', sessionId: 'A' }))
+      expect(queue.pendingCount.value).toBe(1)
+      handlers.invalidate?.('A', ['r1'])
+      expect(queue.currentRequest.value).toBeUndefined()
+      expect(queue.pendingCount.value).toBe(0)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('共享 source（shell-adapters）实现 onInvalidate：bus requests-invalidated → 队列摘除', () => {
+    const bus = new InternalEventBus()
+    const adapters = createCompanionDialogAdapters(bus)
+    const seen: Array<[string, readonly string[]]> = []
+    const off = adapters.source.onInvalidate((sid, ids) => seen.push([sid, ids]))
+    bus.emit({ kind: 'requests-invalidated', sessionId: 'A', requestIds: ['r1'], reason: 'responded' })
+    expect(seen).toEqual([['A', ['r1']]])
+    off()
+    bus.emit({ kind: 'requests-invalidated', sessionId: 'A', requestIds: ['r2'], reason: 'turn-aborted' })
+    expect(seen).toHaveLength(1)
   })
 })
 
@@ -694,21 +792,51 @@ describe('ingest：C4 门 + 适配 + filter 第二道闸', () => {
 })
 
 describe('invalidate：removed 捕获 + 摘除', () => {
-  it('按 requestId 摘除；onInvalidated 收到摘除前条目；无命中不触发钩子', () => {
+  it('按 requestId 摘除；onInvalidated 收到摘除前条目与 reason；无命中不触发钩子', () => {
     partitions.add('sid-a', formReq('r1'))
     partitions.add('sid-a', formReq('r2'))
-    const seen: Array<{ ids: readonly string[]; removed: readonly string[] }> = []
+    const seen: Array<{ ids: readonly string[]; removed: readonly string[]; reason: string }> = []
     const c = makeChannel({
-      onInvalidated: (_sid, ids, removed) => seen.push({ ids, removed: removed.map((r) => r.requestId) }),
+      onInvalidated: (_sid, ids, removed, reason) => seen.push({ ids, removed: removed.map((r) => r.requestId), reason }),
     })
 
-    c.invalidate('sid-a', ['r1', 'r-miss'])
+    c.invalidate('sid-a', ['r1', 'r-miss'], 'turn-aborted')
     expect(partitions.get('sid-a').map((r) => r.requestId)).toEqual(['r2'])
-    expect(seen).toEqual([{ ids: ['r1', 'r-miss'], removed: ['r1'] }])
+    expect(seen).toEqual([{ ids: ['r1', 'r-miss'], removed: ['r1'], reason: 'turn-aborted' }])
 
     seen.length = 0
-    c.invalidate('sid-a', ['r-miss']) // 无命中：分区不动、钩子不触发
+    c.invalidate('sid-a', ['r-miss'], 'turn-aborted') // 无命中：分区不动、钩子不触发
     expect(seen).toEqual([])
+  })
+
+  it('responded 失效帧（另一端先应答）：按 requestIds 摘除 + reason 透传；重复帧/应答方自收帧（已摘）零副作用', () => {
+    partitions.add('sid-a', formReq('r1'))
+    const invalidatedCalls: Array<{ ids: string[]; reason: string }> = []
+    const c = makeChannel({
+      onInvalidated: (_sid, ids, _removed, reason) => invalidatedCalls.push({ ids: [...ids], reason }),
+    })
+
+    // reason 透传：壳层按 reason 分流呈现（responded = 跨端应答非失效；turn-aborted 等为失效）
+    c.invalidate('sid-a', ['r1'], 'responded')
+    expect(partitions.get('sid-a')).toHaveLength(0)
+    expect(invalidatedCalls).toEqual([{ ids: ['r1'], reason: 'responded' }])
+
+    // 应答方自收同一帧 / 回放重复帧：removed=0 → 钩子不触发（无 warn 刷屏面）
+    c.invalidate('sid-a', ['r1'], 'responded')
+    expect(invalidatedCalls).toHaveLength(1)
+  })
+
+  it('reason 运行时守卫：词表外/缺省 → 归一 unspecified（与 message-bus-bridge 同源谓词）', () => {
+    partitions.add('sid-a', formReq('r1'))
+    partitions.add('sid-a', formReq('r2'))
+    const reasons: string[] = []
+    const c = makeChannel({
+      onInvalidated: (_sid, _ids, _removed, reason) => reasons.push(reason),
+    })
+
+    c.invalidate('sid-a', ['r1'], 'bogus-reason' as never)
+    c.invalidate('sid-a', ['r2'], undefined as never)
+    expect(reasons).toEqual(['unspecified', 'unspecified'])
   })
 })
 

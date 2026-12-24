@@ -3,7 +3,7 @@
  *
  * taiji GUI 通过 `client.prompt("/subagents cancel <id>")` 等触发生命周期操作，
  * 不经 LLM（pi 的 _tryExecuteExtensionCommand 在 agent loop 前短路）。command handler
- * 在 RPC 模式下用这两个函数解析 action 字符串，分发到对应 service/lifecycle 调用。
+ * 在 RPC 模式下用本模块函数解析 action 字符串，分发到对应 service/lifecycle 调用。
  *
  * 设计为纯函数（无 ctx / service 依赖），便于独立单测，handler 只做薄分发。
  */
@@ -18,27 +18,6 @@ export type SubagentRpcAction =
   | { action: "start"; slug: string; task: string }
   | { action: "start-missing-args"; missing: "slug" | "task" }
   | { action: "noop" };
-
-/** /workflows RPC action 判别联合。 */
-export type WorkflowRpcAction =
-  | { action: "abort"; runId: string }
-  | { action: "resume"; runId: string; model?: string }
-  | { action: "lifecycle-missing-id"; verb: "abort" | "resume" }
-  | { action: "lifecycle-removed"; verb: "pause" }
-  | { action: "noop" };
-
-/**
- * 已移除的 lifecycle verb 集合（pause——run 一次性生命周期化后删除，解析为
- * lifecycle-removed 提示，而非 unknown noop）。resume 不在此列：断点续跑能力
- * 落地后 resume 是一等 action（workflow-run-resume-revision U3「action 词表
- * 适配」覆盖 RPC 通道——taiji GUI 用户经 client.prompt 发 /workflows resume）。
- */
-const REMOVED_LIFECYCLE_VERBS: ReadonlySet<"pause"> = new Set(["pause"]);
-
-/** verb 是否为已移除的 lifecycle action（类型保护，收窄到 "pause"）。 */
-function isRemovedLifecycleVerb(verb: string): verb is "pause" {
-  return REMOVED_LIFECYCLE_VERBS.has(verb as "pause");
-}
 
 /**
  * 还原转义协议（设计 §3.3.3 / 探针 P3）：字面 `\n`（反斜杠 + n 两字符）→ 真实换行、
@@ -138,35 +117,3 @@ export function parseSubagentRpcCommand(argsStr: string): SubagentRpcAction {
   return { action: "noop" };
 }
 
-/**
- * 解析 /workflows RPC 命令字符串。
- *
- * 支持格式：
- * - `abort <runId>` → { action: "abort", runId }
- * - `abort`（无 runId）→ { action: "lifecycle-missing-id", verb: "abort" }
- * - `resume <runId> [model]` → { action: "resume", runId, model? }（断点续跑——与
- *   TUI verb、workflow tool action:"resume" 三通道同语义；model 可选 canonical ref
- *   'provider/modelId[:thinkingLevel]'，落统一覆盖记账——F1-26 后续项）
- * - `resume`（无 runId）→ { action: "lifecycle-missing-id", verb: "resume" }
- * - `pause ...`（已移除的 lifecycle verb，带或不带 runId 均同）→
- *   { action: "lifecycle-removed", verb: "pause" }——removed verb 优先于 missing-id 判定
- *  （提示语义优先：用户应得知能力已删除并获 abort 指引，而非被引导补 runId）
- * - 其他（空 / 未知 action / 无参）→ { action: "noop" }
- */
-export function parseWorkflowRpcCommand(argsStr: string): WorkflowRpcAction {
-  const args = argsStr.trim().split(/\s+/).filter(Boolean);
-  if (args.length === 0) return { action: "noop" };
-
-  const [verb, runId, model] = args;
-  if (isRemovedLifecycleVerb(verb)) {
-    return { action: "lifecycle-removed", verb };
-  }
-  // abort/resume 是 lifecycle verb 现行成员（pause 已移除，见上），直判即可，无需集合机件
-  if (verb === "abort" || verb === "resume") {
-    if (!runId) return { action: "lifecycle-missing-id", verb };
-    return verb === "abort"
-      ? { action: "abort", runId }
-      : { action: "resume", runId, ...(model !== undefined ? { model } : {}) };
-  }
-  return { action: "noop" };
-}

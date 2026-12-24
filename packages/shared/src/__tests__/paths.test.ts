@@ -45,6 +45,7 @@ import {
   getSessionSubagentMessageDir,
   getSessionWorkflowDir,
   getSessionWorkflowRunsDir,
+  getSessionWorkflowActionRepliesDir,
   getSessionModelTiersPath,
   getSessionHistoryIndexFile,
   getUsageLedgerDir,
@@ -181,9 +182,12 @@ describe('session 存储树各域推导函数', () => {
     )
   })
 
-  it('域 10 workflow：getSessionWorkflowDir → <root>/<sid>/workflow + runs 子域', () => {
+  it('域 10 workflow：getSessionWorkflowDir → <root>/<sid>/workflow + runs / action-replies 子域', () => {
     expect(getSessionWorkflowDir(SID, DATA)).toBe(join(DATA, 'ext-sessions', SID, 'workflow'))
     expect(getSessionWorkflowRunsDir(SID, DATA)).toBe(join(DATA, 'ext-sessions', SID, 'workflow', 'runs'))
+    expect(getSessionWorkflowActionRepliesDir(SID, DATA)).toBe(
+      join(DATA, 'ext-sessions', SID, 'workflow', 'action-replies'),
+    )
   })
 
   it('域 11 会话日志：getSessionLogsDir → <root>/<sid>/logs', () => {
@@ -230,6 +234,7 @@ describe('sessionId 穿越拒绝（isPiSessionId 同域校验，非法 id throw�
     getSessionSubagentMessageDir,
     getSessionWorkflowDir,
     getSessionWorkflowRunsDir,
+    getSessionWorkflowActionRepliesDir,
     getSessionHistoryIndexFile,
   ]
 

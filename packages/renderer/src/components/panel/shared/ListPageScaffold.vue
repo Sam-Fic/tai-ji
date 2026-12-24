@@ -3,7 +3,7 @@
 
   结构：页面标题（15px/600）+ 说明（13px mid）+ 动作槽 + 默认槽（四态 / 行列表）。
   外框 padding = px --panel-pad / pt-[20px] / pb-[28px]（4px 栅格字面，替代旧 px-4 pt-5 pb-7
-  隐性 rem 缩放）；消费方：WorkflowListPage / CanvasListPage / SchedulerPane（外框，
+  隐性 rem 缩放）；消费方：CanvasListPage / SchedulerPane（外框，
   插件树内部字号登记例外——spec §4.5）。
 -->
 <script setup lang="ts">

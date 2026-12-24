@@ -84,13 +84,10 @@ export function makeDispatchPendingHarness() {
     outcomeToAgentResult: vi.fn((): SubagentResult => ({ text: "done", turns: 1, durationMs: 1, success: true, sessionId: "sess-1", toolCalls: [] })),
     settleOneShotTurn: vi.fn(async () => {}),
     finalizeFailed: vi.fn(async (): Promise<SubagentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, sessionId: "", toolCalls: [] })),
+    finalizeAborted: vi.fn(async (): Promise<SubagentResult> => ({ text: "", turns: 0, durationMs: 0, success: false, error: "cancelled by user", sessionId: "", toolCalls: [] })),
     releaseTurnResources: vi.fn(),
     resumeMemberRecord: vi.fn((): MemberResumeOutcome => ({ kind: "missing" })),
-    getModelOverride: vi.fn(() => undefined),
-    rebuildRunOverride: vi.fn(async () => undefined),
-    // [C-P8 成员派发锚定] 机械同步：deps 新增必填通道的 fixture 缺省（归属不可知 →
-    // 无 sid 回落形态；生产行为归 subagent-service 装配，本 fixture 不测档位域）。
-    getRunRootSessionId: vi.fn(async () => undefined),
+    getRunMainSessionId: vi.fn(async () => undefined),
   };
   return {
     deps,

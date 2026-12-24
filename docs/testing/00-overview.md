@@ -405,7 +405,7 @@ pnpm run build:e2e   # 或删除 dist/ 强制 globalSetup 重建
 |---|---|---|
 | `e2e/fixtures/launch-app-real.ts` + `waitForRuntime` | **保留代码不删** | 基础设施，未来扩展 real 用例时复用 |
 | `e2e/workspace-real.spec.ts` T4.6 | **保留，标注"需前置 runtime"** | 跨进程持久化——不依赖 LLM 但依赖真实 runtime/文件系统，且手工难以模拟（需两个 app 实例 + WS 直连 + 文件落盘对比） |
-| `e2e/ask-user-real.spec.ts` + `e2e/workflow-thinkinglevel-real.spec.ts` | **自动化 spec（flaky skip 容忍）** | 协议透传 + pi 产物文件断言——见 [00-overview.md](./00-overview.md)。虽然依赖 LLM 触发（flaky 时 skip），但断言表面是确定性的（协议字段 / pi 写的文件），非输出风格 |
+| `e2e/ask-user-real.spec.ts` + `e2e/workflow-thinkinglevel-real.spec.ts` | **自动化 spec（faux LLM 确定性断言，零外部 token）** | 真实 Electron + runtime + pi 进程链，LLM 触发由 `launchRealApp({ faux: ... })` 脚本化驱动，断言表面为确定性协议字段、run log 事件与 pi 写的产物文件（见下文 Part R-2） |
 | 其他 real 场景（RT-01~RT-08） | **走本文档手工执行** | 依赖 LLM/pi 真实执行，结果不可预测，自动化断言无法稳定 |
 | real spec 扩展 | **有明确需求时再加**（参照 11 的 checklist） | 每加一个 real 用例都要维护环境依赖 + LLM 触发 flaky，需评估 ROI |
 
@@ -413,7 +413,7 @@ pnpm run build:e2e   # 或删除 dist/ 强制 globalSetup 重建
 
 一个 real 场景值得写自动化脚本，需同时满足：
 
-1. **断言表面确定性**——可预测、可精确比对。**注意**：触发可以依赖 LLM（flaky 时 skip 容忍），但断言不能依赖 LLM 输出风格（如 thinkingLevel 对输出长度的影响不可断言）；断言 pi 自己写的产物文件（session JSONL entry / workflow state JSONL）是最佳表面（见 11 §6）
+1. **断言表面确定性**——可预测、可精确比对。优先用 faux LLM 脚本化 toolCall 确定性触发（失败即 fail，不做 flaky skip 容忍），断言表面取协议字段、run log 事件 JSONL 或 pi 自己写的 session JSONL（见 Part R-2 §6）；断言不依赖模型自由文本风格
 2. **依赖真实 runtime/文件系统/pi**——mock 层覆盖不了
 3. **手工难以模拟**——如跨进程持久化需要两个 app 实例、真实协议透传需要真 pi 调 tool
 
@@ -647,20 +647,20 @@ pnpm run dev
 |---|---|---|
 | renderer bundle | `VITE_MOCK=true` 构建 | `VITE_MOCK` 不传（real bundle） |
 | runtime / pi | 不起（`TAIJI_MOCK=1`） | 真起（main spawn runtime → runtime spawn pi） |
-| LLM | mock 流式数据 | 真实 provider 调用（慢、flaky） |
-| 断言表面 | mock fixture / 组件 DOM | 真实 WS 广播 / pi 产物文件 / 真实 DOM |
-| 失败处理 | 确定性 | flaky skip + diag 落盘 |
+| LLM | mock 流式数据 | 多数为 faux LLM 演员（`launchRealApp({ faux })`，零外部 token）；真 LLM 由 `TAIJI_PI_LIVE` 等凭证门控用例单独承载 |
+| 断言表面 | mock fixture / 组件 DOM | run log / pi 产物文件（session JSONL、子代理 JSONL）/ 真实 WS 帧 / 真实 DOM |
+| 失败处理 | 确定性 | faux 用例确定性断言（失败即 fail + diag 落盘）；真 LLM 门控用例未授权 skip |
 
-**适用场景**：验证 mock 层覆盖不到的盲区——真实协议透传（如 ask-user 的 `extension.ui_request`）、pi 子进程对 CLI 参数的真实消费（如 `--model x:thinkingLevel` 落盘 `thinking_level_change` entry）、真实 UI 交互闭环。
+**适用场景**：验证 mock 层覆盖不到的盲区——真实协议透传（如 ask-user 的 `extension.dialog` 表单帧）、pi 子进程对模型与档位的真实落盘（`model_change` / `thinking_level_change` entry）、run log 事件流与真实 UI 交互闭环。
 
 ## 2. 现有 spec 清单
 
 | spec | 用例 | 验证目标 | 状态 |
 |---|---|---|---|
-| `e2e/ask-user-real.spec.ts` | A1/A2/A3 | ask-user 协议透传（问题对象无 allowComment）+ form-overlay 真实渲染（Other 保留）+ UI 交互闭环（overlay 关闭 + pi 恢复 turn）。wire 键断言双读 `formQuestions ?? askUserQuestions`（统一表单 form 帧 / legacy 帧双形态，ui-presentation-protocol） | ✅ 3/3（需 LLM；统一表单迁移后按双读断言复跑） |
-| `e2e/workflow-thinkinglevel-real.spec.ts` | TC1/TC2/TC3 | workflow agent() thinkingLevel 端到端：state 请求值 / pi 子进程 thinking_level_change / 完整跑通 | ✅ 3/3（需 LLM） |
+| `e2e/ask-user-real.spec.ts` | A1/A2/A3 | ask-user 协议透传（问题对象无 allowComment）+ form-overlay 真实渲染（Other 保留）+ UI 交互闭环（overlay 关闭 + pi 恢复 turn）。wire 键断言双读 `formQuestions ?? askUserQuestions`（统一表单 form 帧 / legacy 帧双形态，ui-presentation-protocol） | ✅ 3/3（faux LLM 零 token） |
+| `e2e/workflow-thinkinglevel-real.spec.ts` | TC1/TC2/TC3 | workflow `agent()` thinkingLevel 端到端（faux LLM 真实进程层零 token 探针，文件保留 TC1/TC2/TC3 三用例，共享一次实例与一次 run）：TC1 断言 run log `step.started` 事件 `model` 含 `provider='faux'`、`modelId='faux-1-reasoning'`、`thinkingLevel='high'`；TC2 断言子代理 session JSONL 的 `model_change` 先于 `thinking_level_change` 且 `thinkingLevel='high'`；TC3 断言 run 完成（`completed`）、`run.settled` 事件 `outcome='completed'` 且子代理 assistant 消息含 `PROBE-OK`；不依赖 `workflow-record` 条目或 `.record.jsonl` | faux 确定性断言（零外部 token） |
 | `e2e/workspace-real.spec.ts` | 1 | 跨进程持久化 | ✅ 1/1 |
-| `e2e/workflow-disconnect-recovery.spec.ts` | A2 | WS 断开期间 run 完成 → 重连后收敛（传输兜底路径回归，水位结构性不触发场景）：恢复来源双断言 = `session.subscribe` reply 的 stateSnapshot 携带该 run 的 done workflowUpdate last-value 回放帧 + `session.getWorkflows` 主动拉取 RPC 返回终态记录；GUI 收敛（托盘 workflow 条目 data-state 回 idle ≤30s）；重连稳态无重复 done live 帧（断连且无订阅者时 publish 已完成、重连后 diff 恒空） | ✅ 2026-09-19 首跑全绿（reload-closeout-reliability u3b 执行，依赖 u1 送达水位对账已落地）：断连期间 run 完成 → 重连后 stateSnapshot 回放 done 帧 + `session.getWorkflows` 主动拉取终态 + GUI 托盘 data-state=idle ≤30s 收敛 + 稳态无重复 done live 帧 |
+| `e2e/workflow-disconnect-recovery.spec.ts` | A2 | 新域 run 断连恢复：观察者 WS 断开期间 run 仍独立推进并落盘完成；重连后经 `session.workflowNextList` 拉到终态 `status='completed'` 且四个变更操作（`stop`/`discard`/`resume`/`setModel`）在 `ops` 中全部拒绝（`allowed=false`），并经 run log 文件全量读取确认事件 `seq` 从 1 连续递增无缺口；恢复不依赖 `session.workflowUpdate` 帧，也不存在 `stateSnapshot` last-value 回放 | 新域恢复语义断言（faux LLM 零 token） |
 | `e2e/btw-turn-isolation.spec.ts` | S7 | btw 双进程并发不变量（真实进程层）：主 turn 进行中 btw 连发 3 条 → 主 turn 无 abort/无 steer 注入 + 主会话 pi session JSONL 全文不含 btw 内容（滚动检查 = 全文扫描三问哨兵）+ 正面对照（btw 线文件含三问）。L3 真实 LLM 双凭证门（`TAIJI_PI_LIVE=1` + 本机 provider 凭证，缺一 skip 不 fail）；执行侧六要素（触发/预算/事件/断言/失败归档/重试禁令）SSOT = [e2e-map.json](./e2e-map.json) E2E-BTW-01 note，预算旋钮 = 主 prompt 的 bash `sleep 40` | ⬜ 资产已交付未执行（M4-b 剧本骨架，登记 E2E-BTW-01 R2；执行 = 阶段 5 验收 A7 行，空载串行，PR/merge/CI 不跑） |
 
 > [HISTORICAL] skill-reload 族原四 spec（登记 E2E-SKILLRELOAD-01/02/03/04）：2026-09-25 W5 skill 变更→pi reload 编排退役（ADR-0050 退役延伸），01/02/03 的被测对象（reload 非破坏化机制链）不复存在，随编排一并删除（登记同步移除）；04（`e2e/workflow-disconnect-recovery.spec.ts`，断连恢复场景）与 reload 无关保留，域 id E2E-SKILLRELOAD 维持稳定标识。共享装配与断言工具在 `e2e/fixtures/skill-reload-real-helpers.ts`。
@@ -675,11 +675,12 @@ pnpm run dev
 npx playwright test e2e/ask-user-real.spec.ts --grep A1
 npx playwright test e2e/workflow-thinkinglevel-real.spec.ts --grep TC2
 
-# 全量（每个用例独立 launch，约 1.5-3 分钟/用例）
+# 整文件运行（ask-user / thinkinglevel 均走 faux LLM，零外部 token；thinkinglevel 三用例共享一次实例与一次 run）
 npx playwright test e2e/ask-user-real.spec.ts
+npx playwright test e2e/workflow-thinkinglevel-real.spec.ts
 ```
 
-**flaky 处理**：LLM 未按引导调用 tool（ask_user / workflow）→ `test.skip` + `/tmp/<tc>-diag.json` 落盘（事件流、日志尾部）。跑失败的用例重跑一次即可，属预期行为。
+**失败处理**：ask-user 与 workflow-thinkinglevel 的 LLM 触发由 faux 脚本确定（toolCall 参数预设），不做 `test.skip` flaky 容忍；失败即 fail 并落诊断文件（`/tmp/<tc>-diag.json`），先读诊断归因再修，不靠重跑换绿。
 
 ## 4. 通用范式（两个 spec 共用）
 
@@ -749,14 +750,14 @@ async function waitForExtensionsReady(dataDir: string, timeoutMs = 90_000, minCo
 | L0 | `buildSpawnArgs` 纯函数输出 `:level` 后缀 | 单元测试 | 只证明"拼对了字符串" |
 | L1 | 真实 spawn 的 args | 需日志钩子（生产改动） | 证明"args 到了 pi 进程启动点" |
 | **L2** | 子进程 session JSONL 的 `thinking_level_change` entry | **pi 自己写的产物文件（零 taiji 介入）** | **证明"pi 真实收到并落盘"** |
-| L3 | 真实 provider 跑完的产出 | WS done + assistant 消息 | 证明"完整链路可跑通" |
+| L3 | 完整链路跑完的 assistant 产出 | `run.settled` `outcome='completed'` + 子代理 session JSONL assistant 消息（如 `PROBE-OK`） | 证明"完整链路可跑通"（faux 演员零 token 即可证链路；真实 provider 接受度归 `TAIJI_PI_LIVE` 门控用例） |
 
 **要点**：L2 是最佳性价比——断言对象是 pi 的产物（`setThinkingLevel` → `appendThinkingLevelChange` 落盘链路），不需要任何 taiji 日志钩子。且 `:high` 后缀**只在 spawn args 存在**（session-runner 拼 args 处），pi 解析后拆成独立字段落盘——**断言必须查独立字段 `thinkingLevel:"high"`，禁止 grep `:high` 后缀**。
 
 ## 7. 编写新 real spec 的 checklist
 
 - [ ] 前置：确认被测功能在分支源码（非 registry 旧版），makePresetDataDir symlink 分支源码
-- [ ] 触发：WS 强引导 prompt + 第二 WS 监听（先 listen 再 send）+ 120s deadline + flaky skip + diag
+- [ ] 触发：优先 `launchRealApp({ faux })` 脚本化 toolCall 确定性触发（零 token、失败即 fail + diag）；确需真 LLM 的用例挂 `TAIJI_PI_LIVE` 等凭证门
 - [ ] `session.create` 前调用 `waitForExtensionsReady`（防 mandatory install 竞态）
 - [ ] UI 操作前等"连接中"横幅消失（renderer 首次连接 fallback 端口失败 + 指数退避重连，最长 ~30s）
 - [ ] 需要捕获前端出站帧时：先确认 routeWebSocket 可行（Electron 下不可行，见 5.2），否则降级为可观测副作用

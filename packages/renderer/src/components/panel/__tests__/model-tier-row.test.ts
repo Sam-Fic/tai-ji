@@ -198,10 +198,12 @@ describe('ModelTierRow（F9/F15 行编辑器）', () => {
     // 档位名 / 模型名（用户可见 DOM 断言）
     expect(wrapper.find('[data-testid="model-tier-row"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="tier-model-btn-fast"]').text()).toContain('Model One')
-    expect(wrapper.find('[data-testid="tier-model-btn-fast"]').text()).toContain('prov-a/m1')
+    // 单行展示：复合串不占行内文字，落 title
+    expect(wrapper.find('[data-testid="tier-model-btn-fast"]').text()).not.toContain('prov-a/m1')
+    expect(wrapper.find('[data-testid="tier-model-btn-fast"]').attributes('title')).toBe('prov-a/m1')
     expect(wrapper.text()).not.toContain('模型不可用')
     // 缺省档占位（thinkingLevel 缺省 = 派发时最高可用档）
-    expect(wrapper.find('[data-testid="tier-level-btn-fast"]').text()).toContain('默认最高档')
+    expect(wrapper.find('[data-testid="tier-level-btn-fast"]').text()).toContain('默认')
     expect(wrapper.find('[data-testid="tier-del-fast"]').exists()).toBe(true)
   })
 
@@ -211,10 +213,11 @@ describe('ModelTierRow（F9/F15 行编辑器）', () => {
     })
     const modelBtn = wrapper.find('[data-testid="tier-model-btn-ghost"]')
     expect(modelBtn.text()).toContain('模型不可用')
-    expect(modelBtn.text()).toContain('prov-gone/mx')
+    expect(modelBtn.text()).not.toContain('prov-gone/mx')
+    expect(modelBtn.attributes('title')).toContain('prov-gone/mx')
     expect(modelBtn.find('.text-danger').exists()).toBe(true)
     // 思考侧反查不中（provider 不在目录）→ 归一默认五档，缺省占位仍成立
-    expect(wrapper.find('[data-testid="tier-level-btn-ghost"]').text()).toContain('默认最高档')
+    expect(wrapper.find('[data-testid="tier-level-btn-ghost"]').text()).toContain('默认')
   })
 
   it('删除与行编辑上抛：del 点击 emit remove；行 update 事件透传 patch', async () => {
@@ -277,7 +280,7 @@ describe('模型不可用判定（B-3b：无跨 provider 裸 id 回退）', () =
     })
     const modelBtn = wrapper.find('[data-testid="tier-model-btn-fast"]')
     expect(modelBtn.text()).toContain('模型不可用')
-    expect(modelBtn.text()).toContain('ghost/gpt-5')
+    expect(modelBtn.attributes('title')).toContain('ghost/gpt-5')
     // 不回退：裸 id 命中其他 provider 的行名不出现（目录里只有 openai/gpt-5）
     expect(modelBtn.text()).not.toContain('GPT-5')
     expect(modelBtn.find('.text-danger').exists()).toBe(true)
@@ -507,30 +510,32 @@ describe('同名分组全渲染（provider-instance-identity K6 分组 key + K7 
 // ═══════════════════ 下半区：ModelTiersPopover 内容体 + ModelTiersButton 宿主 ═══════════════════
 
 describe('ModelTiersPopover 列表渲染与来源徽标', () => {
-  it('覆盖态（source=session）：按表渲染档位行 + 徽标「本会话覆盖」+ 恢复链接可见 + 无继承提示', () => {
+  it('覆盖态（source=session）：按表渲染档位行 + 标题行「恢复全局」链接可见 + 无全局状态字', () => {
     const actions = makeActions()
     const wrapper = mountPopover(makePartition({ view: sessionView }), actions)
     expect(wrapper.find('[data-testid="model-tiers-popover-body"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('档位')
     const rows = rowsOf(wrapper)
     expect(rows.map((r) => r.getAttribute('data-tier-id'))).toEqual(['fast', 'deep'])
-    expect(wrapper.find('[data-testid="tier-src-badge"]').text()).toContain('本会话覆盖')
-    expect(wrapper.find('[data-testid="tier-restore-inherit"]').exists()).toBe(true)
-    expect(wrapper.text()).not.toContain('全局默认档位表')
+    expect(wrapper.find('[data-testid="tier-restore-inherit"]').text()).toContain('恢复全局')
+    expect(wrapper.text()).not.toContain('全局默认')
     expect(wrapper.find('[data-testid="tier-flash"]').exists()).toBe(false)
+    // 底注与存储路径不进 popover 常态视图
+    expect(wrapper.text()).not.toContain(sessionView.path)
+    expect(wrapper.text()).not.toContain('改动即保存')
   })
 
-  it('继承态（source=global）：徽标「继承全局默认」+ 继承提示可见 + 恢复链接隐藏 + 底注显存储路径', () => {
+  it('继承态（source=global）：标题行显「全局默认」+ 恢复链接隐藏 + 不展示存储路径与底注', () => {
     const actions = makeActions()
     const wrapper = mountPopover(
       makePartition({ view: { ...sessionView, source: 'global' } }),
       actions,
     )
-    expect(wrapper.find('[data-testid="tier-src-badge"]').text()).toContain('继承全局默认')
-    expect(wrapper.text()).toContain('全局默认档位表')
+    expect(wrapper.text()).toContain('全局默认')
     expect(wrapper.find('[data-testid="tier-restore-inherit"]').exists()).toBe(false)
-    const footer = wrapper.find('[data-testid="tier-footer"]')
-    expect(footer.text()).toContain(sessionView.path)
-    expect(footer.text()).toContain('改动即保存')
+    expect(wrapper.find('[data-testid="tier-footer"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain(sessionView.path)
+    expect(wrapper.text()).not.toContain('改动即保存')
   })
 
   it('空表（status=empty）：空态文案替换行列表，添加入口仍在', () => {
@@ -696,12 +701,12 @@ describe('ModelTiersPopover 交互链（stub 层断言 actions 调用）', () =>
     expect(wrapper.find('[data-testid="tier-write-error"]').text()).toContain('保存失败：校验拒绝')
   })
 
-  it('writing 单飞锁：添加入口禁用、行 disabled 透传、底注显「保存中」、恢复链接禁用', () => {
+  it('writing 单飞锁：添加入口禁用、行 disabled 透传、标题行显「保存中」、恢复链接暂隐', () => {
     const wrapper = mountPopover(makePartition({ view: sessionView, writing: true }), makeActions())
     expect(wrapper.find('[data-testid="tier-add-btn"]').attributes('disabled')).toBeDefined()
     expect(rowsOf(wrapper).every((r) => r.getAttribute('data-disabled') === '1')).toBe(true)
-    expect(wrapper.find('[data-testid="tier-footer"]').text()).toContain('保存中')
-    expect(wrapper.find('[data-testid="tier-restore-inherit"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="model-tiers-popover-body"]').text()).toContain('保存中')
+    expect(wrapper.find('[data-testid="tier-restore-inherit"]').exists()).toBe(false)
   })
 })
 

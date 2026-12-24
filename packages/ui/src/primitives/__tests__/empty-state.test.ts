@@ -3,6 +3,10 @@
  *
  * 覆盖：三要素（图标 + 一句说明 + 主行动插槽）渲染结构；description 缺省省略；
  * 用户可见 DOM 断言（图标 svg / 标题文本 / 行动区）。
+ * 并入 StateBlock 桌面档契约（overlay-drawer 方案 C，spec §4.1-6）：variant page/compact
+ * 两档（图标档 / 标题说明字号档 / data-state-block 标记）、kind error（danger 图标 +
+ * fg 标题）、iconClass 覆盖、testId 透传；移动档既有形态（圆形底容器 + --m-* 字号档）
+ * 不回归。
  *
  * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/empty-state.test.ts
  */

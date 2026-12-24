@@ -689,6 +689,20 @@ describe("进程级槽（bindDeliveryPort / getDeliveryPort 稳定代理）", ()
 		_resetDeliveryPortForTest();
 		expect(getDeliveryPort()).toBeUndefined();
 	});
+
+	it("notifyPendingUnregistered 经代理转发到 live 实例，实例 dispose 后迟到调用为安全 no-op", () => {
+		const h1 = makeHost();
+		const bound = bindDeliveryPort(h1.host);
+		const cb = vi.fn();
+		bound.onCollectArrival(cb);
+		bound.notifyPendingUnregistered();
+		expect(cb).toHaveBeenCalledTimes(1);
+
+		bound.dispose();
+		expect(() => bound.notifyPendingUnregistered()).not.toThrow();
+		expect(cb).toHaveBeenCalledTimes(1);
+		_resetDeliveryPortForTest();
+	});
 });
 
 // ─── collect 挂起行为（result-collect 设计 §3.1②；§4 中断形态单测分工）───
@@ -798,6 +812,23 @@ describe("collect 挂起分流与收取（合批多键）", () => {
 		const later = deliverManaged(port, "mg-4", ["k-a"]);
 		expect(later.kind).toBe("accepted");
 		expect(h.sent).toHaveLength(2);
+	});
+
+	it("notifyPendingUnregistered 只唤醒复评：不清等待集、不触挂起缓冲、不改投递分流", () => {
+		const h = makeHost({ entries: [pendingRegister("k-a")] });
+		const port = createPort(h.host);
+		const arrivals = vi.fn();
+		port.onCollectArrival(arrivals);
+		expect(port.collectArm(["k-a"])[0]).toEqual({ id: "k-a", state: "waiting" });
+
+		port.notifyPendingUnregistered();
+		expect(arrivals).toHaveBeenCalledTimes(1);
+		// 未落盘注销 entry 时复评仍是 waiting（Set 幂等），后续 deliver 仍被挂起
+		expect(port.collectArm(["k-a"])[0]?.state).toBe("waiting");
+		expect(deliverManaged(port, "mg-unreg", ["k-a"]).kind).toBe("accepted");
+		expect(h.sent).toHaveLength(0);
+		port.collectRelease();
+		expect(h.sent).toHaveLength(1);
 	});
 
 	it("onCollectArrival 退订后不再触发；到达回调 throw 不向 deliver 传播", () => {

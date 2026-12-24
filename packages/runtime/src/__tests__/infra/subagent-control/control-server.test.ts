@@ -27,8 +27,10 @@ import {
   SUBAGENT_CONTROL_FRAME_KINDS,
   SUBAGENT_CONTROL_CLOSED_REASONS,
 } from '@zhushanwen/subagent-engine-sdk'
+import { getSessionLogsDir } from '@taiji/shared/paths'
 import { isPidAlive, getProcessStartTimeSec } from '../../../utils/protocol-background-task.js'
 import { logger } from '../../../infra/logger.js'
+import { _resetWarnOnceForTest } from '../../../utils/warn-once.js'
 import {
   getControlEnginesDir,
   getControlRunDir,
@@ -694,6 +696,43 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     await agent.closed
   })
 
+  it('m-rt-2 观测：连接级溢出裁决后的 engine frame 丢弃点 warn-once 留痕（不再静默）', async () => {
+    _resetWarnOnceForTest()
+    const { agent } = await connectAgent({
+      channelQueueMaxBytes: 64 * 1024 * 1024,
+      connectionQueueMaxBytes: 512 * 1024,
+    })
+    const { channelId } = expectOpened(await agent.open(
+      // 100 × 10KB 单批：同一条 data 事件的泵循环内跨过连接级聚合上限（512KB）——溢出
+      // 裁决发生在循环中段，剩余已缓冲行在同一 tick 内继续走到 writeUp 早返回（exit
+      // 事件无法插入单 tick），确定性命中丢弃点；事后补帧不可用（裁决同步杀引擎组）。
+      launchSpec({ args: ['--emit-lines-on', 'emit-now', '100', '10240'] }),
+      1,
+    ))
+    agent.pause()
+    agent.sendFrame(channelId, 'emit-now') // 单批 100 × 10KB：同一 data 事件内跨过上限
+    // 溢出裁决日志走 logger.warn（overflowConnection）；warnOnce 丢帧留痕走 console.warn
+    // （runtime warn-once 惯例）——两个出口分别取证
+    const overflowWarnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await vi.waitFor(() => {
+      expect(overflowWarnSpy.mock.calls.some((c) => String(c[0]).includes('connection queue overflow'))).toBe(true)
+    }, { interval: 1 })
+
+    // 溢出裁决点之后的已缓冲行在同一 tick 内被 writeUp 早返回丢弃 + warn-once 留痕
+    //（生产排障断点：subagent ask_user 反向帧恰逢溢出裁决后处理时，此前宿主收不到帧且零留痕）
+    await vi.waitFor(() => {
+      expect(consoleWarnSpy.mock.calls.some((c) => String(c[0]).includes('dropped after connection-level overflow'))).toBe(true)
+    }, { interval: 1 })
+
+    // warn-once 语义：同一连接的丢弃只出声一次（本批剩余行即使继续丢弃也不重复）
+    const dropWarnings = consoleWarnSpy.mock.calls.filter((c) =>
+      String(c[0]).includes('dropped after connection-level overflow'))
+    expect(dropWarnings).toHaveLength(1)
+    expect(String(dropWarnings[0]?.[0])).toContain(`channelId=${channelId}`)
+    agent.destroy()
+  })
+
   it('planner②：opening 占位计入每连接 channel 上限（并发 open 不能绕过）', async () => {
     const { server, agent } = await connectAgent({
       maxChannelsPerConnection: 2,
@@ -739,6 +778,37 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     expect(record.mainSessionId).toBe('sess-root-1')
     if (!isWin32) expect(statSync(pidFile).mode & 0o777).toBe(0o600)
     void channelId
+    agent.destroy()
+  })
+
+  it('迟到 stdout 行（通道终局后到达）：无损外置到会话树 logs 域留痕，不下发 engine_frame', async () => {
+    const { agent, dataDir } = await connectAgent()
+    const { channelId } = expectOpened(await agent.open(launchSpec(), 'late-1'))
+    const engine = engineOf()
+    const framesBefore = agent.engineFrameLines().length
+
+    engine.exitWith(0, null)
+    await agent.waitForFrame(
+      (f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineClosed && f.channelId === channelId,
+      'engine_closed',
+    )
+
+    _resetWarnOnceForTest()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // 丢弃行为不变（通道已终局，转发无消费方）：管道残留的迟到帧在 ctxs 摘除后到达，整行外置
+    const lateLine = JSON.stringify({ id: 'ask-1', method: 'ask_user', channelId, params: { title: '迟到问题文本' } })
+    engine.stdout.emit('data', Buffer.from(`${lateLine}\npartial`, 'utf8'))
+
+    const spillPath = join(getSessionLogsDir('sess-root-1', dataDir), `late-stdout-${channelId}.log`)
+    expect(existsSync(spillPath)).toBe(true)
+    expect(await readFile(spillPath, 'utf-8')).toBe(`${lateLine}\n`)
+    expect(agent.engineFrameLines()).toHaveLength(framesBefore)
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    const message = String(warnSpy.mock.calls[0]?.[0])
+    expect(message).toContain(`arrived after channel closed channelId=${channelId}`)
+    expect(message).toContain(`spilled path=${spillPath}`)
+    expect(message).toContain(`headers=${JSON.stringify({ id: 'ask-1', method: 'ask_user', channelId })}`)
+    expect(message).not.toContain('迟到问题文本')
     agent.destroy()
   })
 

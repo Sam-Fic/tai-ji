@@ -1,8 +1,8 @@
 <template>
   <!--
-    ModelTiersPopover —— 档位 popover 内容体（E18，model-tiers F8/F11/F17）：标题 / 来源徽标 /
-    行列表 / 添加 / 底注 / 恢复链接。结构对齐基准 demo renderTiersPopover
-    （docs/model-tiers/baseline/model-tiers-demo.html）。
+    ModelTiersPopover —— 档位 popover 内容体（E18，model-tiers F8/F11/F17）：标题行（标题 +
+    来源 / 恢复链接）+ 单行行列表 + 新档位。结构对齐方案 A（标题行极简，无副题 / 无继承
+    提示 / 无底注 / 不展示存储路径——路径只在损坏态显式呈现）。
 
     状态源 = useModelTiers 的分区（ModelTiersButton 调用并下传 partition + actions——本组件
     是纯内容体，不另建分区表/订阅，badge 与 popover 内容同源同帧）。三态呈现（E24「UI 跟随
@@ -11,27 +11,27 @@
     - invalid：生效表损坏（view.status=invalid）→ 显式报错路径 + 原因，不回落渲染另一张表（B9 同族）
     - loadError / writeError：拉取/写入失败显式呈现，表保持上次值
   -->
-  <div class="flex flex-col gap-[2px]" data-testid="model-tiers-popover-body">
-    <!-- head：标题 + 来源徽标 + flash（demo .p-head 同构） -->
-    <div class="flex items-start justify-between gap-2 px-2 pt-[6px]">
-      <div class="min-w-0">
-        <div class="flex items-center gap-[6px]">
-          <span class="text-[length:var(--text-xs)] font-medium text-neutral-fg">{{ t('panel.modelTiers.title') }}</span>
-          <span
-            data-testid="tier-src-badge"
-            class="rounded-sm px-[4px] py-[1px] font-mono text-[length:var(--text-3xs)]"
-            :class="isOverride ? 'bg-accent-soft text-accent' : 'bg-surface-hover text-neutral-mid'"
-          >{{ isOverride ? t('panel.modelTiers.sourceSession') : t('panel.modelTiers.sourceGlobal') }}</span>
-          <!-- 「已生效」flash（E24）：写成功事实驱动（writeSeq > seenWriteSeq），零定时器 -->
-          <span
-            v-if="showFlash"
-            data-testid="tier-flash"
-            class="font-mono text-[length:var(--text-3xs)] text-success"
-          >{{ t('panel.modelTiers.flash') }}</span>
-        </div>
-        <!-- 副题（demo .p-sub）：本表的派发语义一句话 -->
-        <p class="mt-[2px] text-[length:var(--text-3xs)] text-neutral-dim">{{ t('panel.modelTiers.subtitle') }}</p>
-      </div>
+  <div class="flex flex-col" data-testid="model-tiers-popover-body">
+    <!-- 标题行：标题 + 右簇（flash / 保存中 / 恢复链接 / 全局默认） -->
+    <div class="flex h-[26px] items-center justify-between gap-2 pl-2 pr-1">
+      <span class="text-[length:var(--text-2xs)] font-medium text-neutral-fg">{{ t('panel.modelTiers.heading') }}</span>
+      <span class="flex items-center gap-[6px] text-[length:var(--text-3xs)] text-neutral-dim">
+        <!-- 「已生效」flash（E24）：写成功事实驱动（writeSeq > seenWriteSeq），零定时器 -->
+        <span
+          v-if="showFlash"
+          data-testid="tier-flash"
+          class="text-success"
+        >{{ t('panel.modelTiers.flash') }}</span>
+        <span v-if="partition.writing">{{ t('panel.modelTiers.writing') }}</span>
+        <Button
+          v-else-if="isOverride"
+          variant="ghost"
+          data-testid="tier-restore-inherit"
+          class="h-auto shrink-0 rounded-sm p-0 text-[length:var(--text-3xs)] font-normal text-neutral-mid hover:bg-transparent hover:text-neutral-fg"
+          @click="onRestore"
+        >{{ t('panel.modelTiers.restoreInherit') }}</Button>
+        <span v-else>{{ t('panel.modelTiers.sourceGlobal') }}</span>
+      </span>
     </div>
 
     <!-- 拉取在途（骨架态：不乐观渲染空表） -->
@@ -53,11 +53,6 @@
     </div>
 
     <template v-else>
-      <!-- 继承态提示（demo .inherit-hint：编辑即复制默认表落会话覆盖） -->
-      <p v-if="!isOverride" class="rounded-sm bg-surface-hover px-2 py-[4px] text-[length:var(--text-3xs)] text-neutral-mid">
-        {{ t('panel.modelTiers.inheritHint') }}
-      </p>
-
       <!-- 行列表（空态文案 / 档位行） -->
       <div v-if="tiers.length === 0" data-testid="tier-empty" class="px-2 py-1 text-[length:var(--text-2xs)] text-neutral-dim">
         {{ t('panel.modelTiers.empty') }}
@@ -110,29 +105,12 @@
         variant="ghost"
         data-testid="tier-add-btn"
         :disabled="partition.writing"
-        class="mx-1 h-[26px] justify-start rounded-sm px-2 text-[length:var(--text-2xs)] text-neutral-mid hover:text-neutral-fg"
+        class="h-[28px] w-full justify-start gap-[6px] rounded-sm px-2 text-[length:var(--text-2xs)] font-normal text-neutral-dim hover:bg-surface-hover hover:text-neutral-fg"
         @click="onAddStart"
       >
-        <Plus class="mr-1 size-[12px]" />{{ t('panel.modelTiers.addTier') }}
+        <Plus class="size-[12px]" />{{ t('panel.modelTiers.addTier') }}
       </Button>
     </template>
-
-    <!-- 底注：改动即保存 + 生效边界；覆盖态 = 恢复继承链接，继承态 = 存储路径（demo .p-foot 同构） -->
-    <div
-      data-testid="tier-footer"
-      class="mt-[2px] flex items-center justify-between gap-2 border-t border-border px-2 pb-[4px] pt-[6px] text-[length:var(--text-3xs)] text-neutral-dim"
-    >
-      <span>{{ partition.writing ? t('panel.modelTiers.writing') : t('panel.modelTiers.footer') }}</span>
-      <Button
-        v-if="isOverride"
-        variant="ghost"
-        data-testid="tier-restore-inherit"
-        class="h-auto shrink-0 rounded-sm p-0 text-[length:var(--text-3xs)] font-normal text-neutral-mid underline-offset-2 hover:bg-transparent hover:text-neutral-fg hover:underline"
-        :disabled="partition.writing"
-        @click="onRestore"
-      >{{ t('panel.modelTiers.restoreInherit') }}</Button>
-      <span v-else-if="partition.view" class="truncate font-mono" :title="partition.view.path">{{ partition.view.path }}</span>
-    </div>
   </div>
 </template>
 
@@ -166,7 +144,7 @@ const { t } = useI18n()
 /** 生效表 tiers（invalid 态无表可渲染，空数组兜底由 viewInvalid 分支先拦） */
 const tiers = computed<ModelTier[]>(() => (props.partition.view && props.partition.view.status !== 'invalid' ? props.partition.view.tiers : []))
 
-/** 来源徽标（E24：source 由会话覆盖文件存在性派生，runtime 读回即真值） */
+/** 覆盖态判据（E24：source 由会话覆盖文件存在性派生，runtime 读回即真值） */
 const isOverride = computed(() => props.partition.view?.source === 'session')
 
 const viewInvalid = computed(() => props.partition.view?.status === 'invalid')

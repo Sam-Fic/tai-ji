@@ -18,7 +18,7 @@
  * - TC9：publish 到非 OPEN（readyState!==1）ws 不发。
  * - TC10：state topic typeKey 覆盖（同 typeKey 新消息覆盖旧）。
  * - TC11：subscribe 返回 stateSnapshot（state topic last-value，含 D5-2 补全的
- *   session.state_changed 与修正的 session.workflowUpdate）。
+ *   session.state_changed）。
  * - D5-1：topicOf 分类表 + miss fallback=stream（R-07）。
  * - D5-1：transient 消息无 seq、不入 ring、不推进 seq 计数。
  * - D5-3/R-03：state+stream 混合 session 正常重连不误报 gap；ring 溢出后 gap=true 全量回放。
@@ -502,14 +502,12 @@ describe('MessageBus', () => {
     const cmds = createMockMessage('session.commands', { commands: [{ name: 'cmd' }] })
     const ctx = createMockMessage('context.update', { usagePercent: 42 })
     const subs = createMockMessage('session.subagents', { subagents: [{ subagentId: 's1' }] })
-    const wfUpdate = createMockMessage('session.workflowUpdate', { runId: 'w1', status: 'running' })
     const stateChanged = createMockMessage('session.state_changed', { modelId: 'm1', thinkingLevel: 'high' })
     const streamMsg = createMockMessage('message.complete', { text: 'stream' })
     bus.publish(sid, createMockMessage('session.commands', { commands: [] })) // 旧 commands，应被覆盖
     bus.publish(sid, cmds)
     bus.publish(sid, ctx)
     bus.publish(sid, subs)
-    bus.publish(sid, wfUpdate)
     bus.publish(sid, stateChanged)
     bus.publish(sid, streamMsg)
 
@@ -518,17 +516,16 @@ describe('MessageBus', () => {
     // snapshot 只含 stream 消息（D5-1：state 类不入 ring）
     expect(snapshot).toHaveLength(1)
     expect(snapshot[0]).toBe(streamMsg)
-    // 全部 7 条 publish 都分配 seq（state+stream 统一计数器）
-    expect(lastSeq).toBe(7)
-    // stateSnapshot 含 5 个 state topic 的最新值（按 typeKey 去重，旧 commands 已被 cmds 覆盖）
-    expect(stateSnapshot).toHaveLength(5)
+    // 全部 6 条 publish 都分配 seq（state+stream 统一计数器）
+    expect(lastSeq).toBe(6)
+    // stateSnapshot 含 4 个 state topic 的最新值（按 typeKey 去重，旧 commands 已被 cmds 覆盖）
+    expect(stateSnapshot).toHaveLength(4)
     // 按 type 检索（不依赖数组顺序）
     const findByType = (type: string): ServerMessage =>
       stateSnapshot.find((m) => m.type === type)!
     expect(findByType('session.commands')).toBe(cmds) // 最新 commands
     expect(findByType('context.update')).toBe(ctx)
     expect(findByType('session.subagents')).toBe(subs)
-    expect(findByType('session.workflowUpdate')).toBe(wfUpdate)
     expect(findByType('session.state_changed')).toBe(stateChanged)
     // streamMsg 不在 stateSnapshot（非 state topic）
     expect(stateSnapshot.find((m) => m.type === 'message.complete')).toBeUndefined()
@@ -561,7 +558,6 @@ describe('MessageBus', () => {
     expect(topicOf('session.commands')).toBe('state')
     expect(topicOf('context.update')).toBe('state')
     expect(topicOf('session.subagents')).toBe('state')
-    expect(topicOf('session.workflowUpdate')).toBe('state')
     expect(topicOf('session.state_changed')).toBe('state')
     // stream 类（抽样）
     expect(topicOf('message.message_start')).toBe('stream')
@@ -731,19 +727,18 @@ describe('MessageBus', () => {
     bus.publish(sid, createMockMessage('message.tool_call_start', { n: 2 })) // seq 4
     bus.publish(sid, createMockMessage('session.subagents', { subagents: [] })) // seq 5
     bus.publish(sid, createMockMessage('message.complete', { n: 3 })) // seq 6
-    bus.publish(sid, createMockMessage('session.workflowUpdate', { runId: 'w1' })) // seq 7
-    bus.publish(sid, createMockMessage('session.state_changed', { modelId: 'm1' })) // seq 8
+    bus.publish(sid, createMockMessage('session.state_changed', { modelId: 'm1' })) // seq 7
 
     const result = bus.subscribe(sid, createMockClient())
 
-    // 旧死 gauge（seqCounter > streamRing.length）在此场景恒真（8 > 3）会误报 gap；
+    // 旧死 gauge（seqCounter > streamRing.length）在此场景恒真（7 > 3）会误报 gap；
     // R-03 后 gap 由 handler 的 fromSeq < ring 最旧 seq 判定——正常重连（fromSeq = lastSeq）不误报。
-    expect(result.lastSeq).toBe(8) // state+stream 统一计数器
+    expect(result.lastSeq).toBe(7) // state+stream 统一计数器
     expect(result.snapshot).toHaveLength(3) // ring 只存 stream 类
-    expect(result.stateSnapshot).toHaveLength(5) // 5 个 state typeKey 的 last-value
+    expect(result.stateSnapshot).toHaveLength(4) // 4 个 state typeKey 的 last-value
     // 模拟 handler 判定（session-message-handler subscribe case 的同构表达式）
     expect(handlerGapFrom(result, result.lastSeq)).toBe(false)
-    // 快照完整：snapshot 是 3 条 stream（按 seq 顺序），stateSnapshot 是 5 条 state 最新值
+    // 快照完整：snapshot 是 3 条 stream（按 seq 顺序），stateSnapshot 是 4 条 state 最新值
     expect(result.snapshot.map((m) => m.seq)).toEqual([2, 4, 6])
     expect(result.snapshot.every((m) => m.type.startsWith('message.'))).toBe(true)
     const stateTypes = result.stateSnapshot.map((m) => m.type).sort()
@@ -752,7 +747,6 @@ describe('MessageBus', () => {
       'session.commands',
       'session.state_changed',
       'session.subagents',
-      'session.workflowUpdate',
     ])
   })
 
