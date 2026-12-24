@@ -10,14 +10,25 @@
  * 形态先例 = module 级单例（event-adapter 写、services 域消费）：
  * 路由不依赖载荷自报 sessionId（连接归属——adapter 以帧所在 pi 连接的 sessionId
  * 路由），消费方 = SessionRecords（构造期注册 sink，applyLogReport 委托到
- * per-session 派生视图）。
+ * per-session 派生视图）与 workflow-next ingestion（domain='workflow-next'）。
  *
- * 无 sink（SessionRecords 未注册 / 测试窄环境）→ applyReport 返回 false：adapter
- * 不回 ack（写侧按 D5 首败 warn + 缓冲丢弃），事件不丢——派生视图创建时 attach()
- * 全量冷读从磁盘收敛。
+ * 无 sink / 消费失败 → routeLogReport 返回 false（event-adapter 不回成功 ACK）。
+ * 旧 run/record 域 false 时不发回包（写侧 D5 折叠，冷读兜底收敛）；workflow-next 域
+ * false 时由 event-adapter 发 LOG_REPORT_NACK（非成功 JSON 回包）让 publisher 立即收终。
  */
 
 import type { SubagentLogReport } from '@zhushanwen/extension-protocol'
+import {
+  WORKFLOW_NEXT_LOG_DOMAIN,
+  routeWorkflowNextReport,
+} from '../workflow-next/event-ingestion.js'
+
+/**
+ * select 通道非成功回包（NACK）：与 LOG_REPORT_ACK（'{"ack":true}'）同为合法 JSON 字符串
+ * 但非 ACK 值——pi select 以 value 立即 resolve，`callMarkerRpc` 返回 `{ ok: true, value }`
+ * 且 `isLogReportAck` 判 false，publisher 立即按未确认折叠而不必等 select 超时窗（2s）。
+ */
+export const LOG_REPORT_NACK = '{"ack":false}' as const
 
 export interface RunLogReportSink { // oe-exempt:20261003:framework:消费方注册的 sink 端口契约（SessionRecords 实现，路由与派生视图解耦的依赖倒置缝）
   /**
@@ -36,11 +47,14 @@ export function setLogReportSink(next: RunLogReportSink | null): void {
 }
 
 /**
- * 报告路由：marker 帧到达后由 event-adapter 调用。返回 true = 已送达消费方并同步
- * 应用（adapter 回 ack）；false = 无消费方（adapter 不 ack，帧仍按已消费处理——
- * marker 帧恒不进翻译/广播）。
+ * 报告路由：marker 帧到达后由 event-adapter 调用。返回 true = 已应用（adapter 回
+ * LOG_REPORT_ACK）；false = 未应用（adapter 对 workflow-next 域回 LOG_REPORT_NACK，
+ * 旧域不发回包；marker 帧恒不进翻译/广播）。
  */
 export function routeLogReport(sessionId: string, report: SubagentLogReport): boolean {
+  // workflow-next 域帧（帧所有权判据 = domain）：整帧归新域 ingestion 且绝不落回旧域
+  // sink（即使未应用返回 false 也不下沉——跨域污染防线）。
+  if (report.domain === WORKFLOW_NEXT_LOG_DOMAIN) return routeWorkflowNextReport(sessionId, report)
   if (sink === null) return false
   return sink.applyLogReport(sessionId, report)
 }

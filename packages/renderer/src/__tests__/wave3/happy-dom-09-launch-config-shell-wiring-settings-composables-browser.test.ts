@@ -50,7 +50,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   setThinkingLevel: vi.fn(async (sessionId: string, level: string) => ({ sessionId, level })),
   getCommands: vi.fn().mockResolvedValue({ commands: [] }),
   getSubagents: vi.fn().mockResolvedValue([]),
-  getWorkflows: vi.fn().mockResolvedValue([]),
 }))
 vi.mock('@taiji/core/transport/api/domains/file', () => ({ tree: vi.fn().mockResolvedValue({}) }))
 vi.mock('@taiji/core/transport/api/domains/git', () => ({ status: vi.fn().mockResolvedValue({}) }))

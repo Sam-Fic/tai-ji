@@ -3,12 +3,17 @@
  *
  * 覆盖：六类白名单（待确认/待回答/出错/重试中/后台/已退出）渲染与配色、
  * 白名单外常态不渲染、缺 label 不渲染、22px/12px 规格。
+ * 并入桌面档（StatusBadge / StatusTag 契约，overlay-drawer 方案 C，spec §4.1-5）：
+ * badge 档（min-h 20px / 12px mono 600 / border + 软底 / 可选 6px 圆点）、tag 档
+ * （11px mono 600 / rounded-xs / 无边框）、tone 语义色映射、testId 透传；移动档回归锚。
+ * 并入 StatusDot（同 spec §6.5 状态原语）：状态→语义色映射、aria-label、尺寸档、tone 直给档。
  *
  * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/status-pill.test.ts
  */
 import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
 import StatusPill from '../status-pill/StatusPill.vue'
+import StatusDot from '../status-dot/StatusDot.vue'
 
 describe('StatusPill（spec §6.5 状态胶囊，六类白名单）', () => {
   it('六类各自渲染 label 与对应语义配色（用户可见文案 + 色双通道）', () => {
@@ -52,7 +57,6 @@ describe('StatusPill（spec §6.5 状态胶囊，六类白名单）', () => {
  *
  * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/status-pill-variant.test.ts
  */
-
 describe('StatusPill badge 档（StatusBadge）', () => {
   it('min-h 20px / 12px mono 600 / rounded-full / border + 软底 + 状态色', () => {
     const w = mount(StatusPill, {
@@ -124,5 +128,58 @@ describe('StatusPill 移动档回归锚（variant 缺省零漂移）', () => {
     expect(w.find('[data-testid="status-badge"]').text()).toContain('完成')
     const legacy = mount(StatusPill, { props: { status: 'done', label: '完成' } })
     expect(legacy.find('span').exists()).toBe(false)
+  })
+})
+
+describe('StatusDot（spec §6.5 状态色点）', () => {
+  it('进行族（streaming/pending/compacting/working）= accent 底 + 脉冲类', () => {
+    for (const status of ['streaming', 'pending', 'compacting', 'working'] as const) {
+      const w = mount(StatusDot, { props: { status, label: '进行中' } })
+      expect(w.classes(), status).toContain('bg-accent')
+      expect(w.classes(), status).toContain('status-dot--pulse')
+    }
+  })
+
+  it('等待族（waiting/retrying）= warn；error = danger；done = success', () => {
+    expect(mount(StatusDot, { props: { status: 'waiting', label: 'x' } }).classes()).toContain('bg-warn')
+    expect(mount(StatusDot, { props: { status: 'retrying', label: 'x' } }).classes()).toContain('bg-warn')
+    expect(mount(StatusDot, { props: { status: 'error', label: 'x' } }).classes()).toContain('bg-danger')
+    expect(mount(StatusDot, { props: { status: 'done', label: 'x' } }).classes()).toContain('bg-success')
+  })
+
+  it('stopped = dim；dead = faint（两者不脉冲）', () => {
+    const stopped = mount(StatusDot, { props: { status: 'stopped', label: 'x' } })
+    const dead = mount(StatusDot, { props: { status: 'dead', label: 'x' } })
+    expect(stopped.classes()).toContain('bg-neutral-dim')
+    expect(dead.classes()).toContain('bg-neutral-faint')
+    expect(stopped.classes()).not.toContain('status-dot--pulse')
+    expect(dead.classes()).not.toContain('status-dot--pulse')
+  })
+
+  it('无文字纯点：label 上 aria-label（spec「颜色 + 文字双通道；无文字的纯点必须带 aria-label」）', () => {
+    const w = mount(StatusDot, { props: { status: 'error', label: '会话出错' } })
+    expect(w.attributes('aria-label')).toBe('会话出错')
+    expect(w.attributes('role')).toBe('img')
+  })
+
+  it('尺寸档：缺省 7px（size-[7px]，方案 C 两档统一），sm = 6px（size-1.5）', () => {
+    expect(mount(StatusDot, { props: { status: 'done', label: 'x' } }).classes()).toContain('size-[7px]')
+    expect(mount(StatusDot, { props: { status: 'done', label: 'x', size: 'sm' } }).classes()).toContain('size-1.5')
+  })
+
+  it('桌面 tone 直给档：中性 opacity 单源（pending 40% / 终态 50%），优先于 status 词表', () => {
+    const pending = mount(StatusDot, { props: { tone: 'neutral-pending', label: 'x' } })
+    expect(pending.classes()).toContain('bg-neutral-dim')
+    expect(pending.classes()).toContain('opacity-40')
+    const terminal = mount(StatusDot, { props: { tone: 'neutral-terminal', label: 'x' } })
+    expect(terminal.classes()).toContain('bg-neutral-dim')
+    expect(terminal.classes()).toContain('opacity-50')
+    const running = mount(StatusDot, { props: { tone: 'accent', label: 'x' } })
+    expect(running.classes()).toContain('bg-accent')
+    expect(running.classes()).toContain('status-dot--pulse')
+    // tone 优先：status=done 但 tone=danger → danger 胜出
+    const override = mount(StatusDot, { props: { status: 'done', tone: 'danger', label: 'x' } })
+    expect(override.classes()).toContain('bg-danger')
+    expect(override.classes()).not.toContain('bg-success')
   })
 })

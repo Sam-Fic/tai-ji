@@ -249,7 +249,7 @@ describe("mock-domains", () => {
       await expect(session.purgeArchiveBatch([])).resolves.toEqual({ results: [], archiveCount: 0 })
     })
 
-    it('getCommands / getContext / getSubagents(s3 fixture) / getWorkflows / 空历史与 stub 动作', async () => {
+    it('getCommands / getContext / getSubagents(s3 fixture) / 空历史与 stub 动作', async () => {
       const cmds = await session.getCommands('s1')
       expect(cmds.commands.length).toBeGreaterThan(0)
       expect((await session.getContext('s1')).usagePercent).toBeDefined()
@@ -259,42 +259,14 @@ describe("mock-domains", () => {
       expect(await session.getSubagents('other')).toEqual({ subagents: [], oversize: undefined, found: true })
       expect(await session.getSubagentHistory('s1', 'a1')).toEqual([])
 
-      expect((await session.getWorkflows('s3')).workflows.length).toBeGreaterThan(0)
-      expect(await session.getWorkflows('other')).toEqual({ workflows: [], oversize: undefined, found: true })
-      // workflow 可视化拉取（G4 锚定补齐成员）：两通道按 runId 查预置表分发（[D8]
-      // workflow-overlay-refine §3.3——事件流与 DAG 均为演员预置成品，mock 内不跑解析器）；
-      // 未登记 runId 恒 record_not_found 负例；两臂恒带 sessionId（C-comm-05，形态对齐 real）
-      const runEvents = await session.getWorkflowRunEvents('s3', 'wf-mock-001')
-      expect(runEvents.runId).toBe('wf-mock-001')
-      expect(runEvents.sessionId).toBe('s3')
-      expect('events' in runEvents && runEvents.events.length).toBeGreaterThan(0)
-      expect(await session.getWorkflowRunEvents('s3', 'other-run')).toEqual({ sessionId: 's3', runId: 'other-run', code: 'record_not_found', message: 'mock 无 record 事件流记录' })
-      // [D8 定稿①] wf-mock-001 同批接 DAG 通道：返回预置成品 DAG（原「DAG 恒 record_not_found」
-      // 断言按新分发改写——降级断言的数据载体移 dag-error 演员，定稿③）
-      const dag001 = await session.getWorkflowDag('s3', 'wf-mock-001')
-      expect(dag001.sessionId).toBe('s3')
-      expect('dag' in dag001 && dag001.dag.nodes.map((n) => n.templateName)).toEqual(['dev-W1', 'review-W1'])
-      // [D8 定稿③] dag-error 演员承载降级断言：错误臂原样透出（原因码 + message）
-      expect(await session.getWorkflowDag('s3', 'wf-mock-dag-error')).toEqual({ sessionId: 's3', runId: 'wf-mock-dag-error', code: 'legacy_format_unsupported', message: 'legacy run (.record.jsonl) is no longer readable' })
-      // 未登记 runId 的 DAG 负例（record_not_found 负例覆盖保留，不随通道分支化改写）
-      expect(await session.getWorkflowDag('s3', 'other-run')).toEqual({ sessionId: 's3', runId: 'other-run', code: 'record_not_found', message: 'mock 无 record 文件基建' })
-      // [D8] 十演员两通道可达对账（冻结清单 = workflow-data.ts 头注释；
-      // u-wf-e2e 按该清单 runId 写断言）——事件流逐演员成功回执、DAG 成功臂或 dag-error 错误臂
-      const actorRunIds = ['wf-mock-running', 'wf-mock-pending', 'wf-mock-failed', 'wf-mock-retrying', 'wf-mock-interrupted', 'wf-mock-dag-error', 'wf-mock-empty-dag', 'wf-mock-wide-phase', 'wf-mock-mismatched-calls']
-      for (const actorId of actorRunIds) {
-        const events = await session.getWorkflowRunEvents('s3', actorId)
-        expect('events' in events, `${actorId} 事件流可达`).toBe(true)
-        const dag = await session.getWorkflowDag('s3', actorId)
-        expect('dag' in dag || dag.code === 'legacy_format_unsupported', `${actorId} DAG 回执可达（成功臂或 dag-error 错误臂）`).toBe(true)
-      }
       // [G4 锚定补齐] 缺失成员 stub：引擎配置视图 / 默认引擎回执回显
       //（engineModels/engineDefaults = engine-provider-unification D5 扩展键，mock 层空表/空偏好）
       expect(await session.getSubagentEngineConfig()).toEqual({ engines: [], defaultEngine: '', engineModels: {}, engineDefaults: {} })
       expect(await session.setSubagentDefaultEngine('eng-x')).toEqual({ engineId: 'eng-x' })
       // D5 per-engine 默认模型写入：回执 = 请求值回显（setSubagentDefaultEngine mock 同模式）
       expect(await session.setSubagentEngineDefaultModel('eng-x', 'prov-a/m-1')).toEqual({ engineId: 'eng-x', modelRef: 'prov-a/m-1' })
-      // workflowAction action 为 'abort' | 'resume'（resume 与 abort 同款 stub resolve——tray-panel-interact §3.3 D4；本用例以 'abort' 字面量调用）
-      await expect(session.workflowAction('s3', 'abort', 'r1')).resolves.toBeUndefined()
+      // workflowAction next 域四动词 stub resolve（stop/discard/resume/setModel）
+      await expect(session.workflowAction('s3', 'stop', 'r1')).resolves.toBeUndefined()
       await expect(session.subagentAction('s3', 'message', { text: 'hi' })).resolves.toBeUndefined()
       await expect(session.handoff('s1', 'ok')).resolves.toBeUndefined()
       // options（modelOverride/thinkingOverride）mock 不仿真（无 HandoffService），签名对齐 resolve
@@ -1057,9 +1029,6 @@ describe("mock-domains", () => {
     it('setModel：恒回已记账型应答（mock 无宿主编排/活进程链，不虚构生效值）', async () => {
       await expect(
         mock.subagent.setModel({ subagentId: 'rec-1', provider: 'prov' as ProviderId, modelId: 'm1' }),
-      ).resolves.toEqual({ kind: 'recorded', note: '已记录，下次执行生效（mock）' })
-      await expect(
-        mock.subagent.setModel({ runId: 'run-1', provider: 'prov' as ProviderId, modelId: 'm1', thinkingLevel: 'high' }),
       ).resolves.toEqual({ kind: 'recorded', note: '已记录，下次执行生效（mock）' })
     })
   })

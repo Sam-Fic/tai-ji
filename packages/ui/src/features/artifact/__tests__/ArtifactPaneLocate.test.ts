@@ -8,6 +8,9 @@
  *   线程不带 orphan；孤儿线程必然伴随产物缺失（tombstone 形态），评论面板槽保留且
  *   孤儿线程不进 canLocateIds（光标默认、点击零 highlight）
  *
+ * 被并入节：ArtifactCommentPanel 挂载测试（U-01 / C-02 / U-09 / U-02 修复回归，
+ * 徽标与动作 i18n 化 / deliveryReason 渲染 / execute 错误条 / 点击定位 / 孤儿分组）。
+ *
  * mock 策略：registry 注册 fake 渲染器（expose highlight spy）；分区经 core
  * writableArtifactPartition 直接置数（零真 RPC——transport send 未接线，refresh 失败
  * 被刷新函数自捕获为 listError，不影响断言面）。
@@ -19,6 +22,7 @@ import type { AnchorResolveItem, AnchorSelection, ArtifactKey, ArtifactRef, Comm
 import { registerArtifactRenderer } from '../registry'
 import { writableArtifactPartition } from '@taiji/core/domain/artifact'
 import ArtifactPane from '../ArtifactPane.vue'
+import ArtifactCommentPanel from '../ArtifactCommentPanel.vue'
 import MediaArtifactRenderer from '../MediaArtifactRenderer.vue'
 import HtmlArtifactRenderer from '../HtmlArtifactRenderer.vue'
 import MarkdownArtifactRenderer from '../MarkdownArtifactRenderer.vue'
@@ -27,7 +31,12 @@ import {
   setArtifactRendererContentPort,
   setArtifactRendererMediaUrlPort,
   setArtifactRendererUrlPort,
+  setArtifactOverlayOpener,
+  openArtifactOverlayViaPort,
+  setArtifactBenchPathOpener,
+  openArtifactBenchFromPath,
 } from '../ports'
+import { ensureBuiltinArtifactRenderers, resolveArtifactRenderer } from '../index'
 import {
   clearMarkdownRenderCacheForSession,
   getCachedMarkdownHtml,
@@ -92,7 +101,6 @@ describe('ArtifactPane 点击定位（F49）', () => {
     const wrapper = mount(ArtifactPane, { props: { artifactKey: KEY, sessionId: SID } })
     // fake 渲染器已按 kind 命中挂载
     expect(wrapper.find('[data-testid="fake-renderer"]').exists()).toBe(true)
-
     await wrapper.find('[data-testid="artifact-thread-locate-th-hit"]').trigger('click')
     expect(highlightSpy).toHaveBeenCalledTimes(1)
     expect(highlightSpy).toHaveBeenCalledWith('#sel')
@@ -283,7 +291,6 @@ describe('MarkdownArtifactRenderer 渲染缓存（A11/B5）', () => {
     expect(first.find('[data-testid="artifact-markdown-body"]').text()).toContain('hello markdown')
     expect(contentPort).toHaveBeenCalledTimes(1)
     first.unmount()
-
     const second = mount(MarkdownArtifactRenderer, { props: { artifact: { ...artifact } } })
     await flushPromises()
     await nextTick()
@@ -303,7 +310,6 @@ describe('MarkdownArtifactRenderer 渲染缓存（A11/B5）', () => {
     await flushPromises()
     await nextTick()
     expect(wrapper.find('[data-testid="artifact-markdown-body"]').text()).toContain('v1')
-
     await wrapper.setProps({ artifact: { ...artifact, revision: 'r2' } })
     await flushPromises()
     await nextTick()
@@ -354,8 +360,186 @@ describe('useArtifactBridge 下行载荷纯化（A9）', () => {
 })
 
 // ── ArtifactCommentPanel 面板形态（自同目录 ArtifactCommentPanel.test.ts 并簇：面板不 import chat/markdown，本文件 markdown stub 不触达；重名顶层标识符加 _m1）──
-import ArtifactCommentPanel from '../ArtifactCommentPanel.vue'
 const SID_m1 = 'sid-panel-test'
+
+
+describe('useArtifactBridge 控制器状态机与校验矩阵', () => {
+  const AID = `${SID}/index.html`
+
+  function makeBridge(opts: { failPost?: boolean } = {}) {
+    const posted: Array<Record<string, unknown>> = []
+    const fakeWindow = {
+      postMessage: (msg: Record<string, unknown>) => {
+        if (opts.failPost) throw new Error('post failed')
+        posted.push(msg)
+      },
+    }
+    const iframe = { contentWindow: fakeWindow } as unknown as HTMLIFrameElement
+    const onHello = vi.fn()
+    const bridge = useArtifactBridge({
+      iframe: () => iframe,
+      artifactId: () => AID,
+      revision: () => 'r1',
+      loadId: () => 'l1',
+      onHello,
+    })
+    const send = (data: Record<string, unknown>, source: unknown = fakeWindow) =>
+      bridge.handleMessage({ source, data } as unknown as MessageEvent)
+    const base = { protocol: 1, artifactId: AID, revision: 'r1', loadId: 'l1' }
+    return { bridge, posted, fakeWindow, iframe, onHello, send, base }
+  }
+
+  it('消息校验：source/protocol/artifactId/revision/loadId 不匹配均丢弃并 warn', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { bridge, send, base } = makeBridge()
+    send({ ...base, type: 'hello', payload: {} }, { other: true })
+    bridge.handleMessage({ source: null, data: {} } as unknown as MessageEvent)
+    send(null as unknown as Record<string, unknown>)
+    send({ ...base, type: 'hello', payload: {}, protocol: 2 })
+    expect(bridge.status.value).toBe('unnegotiated')
+    send({ ...base, artifactId: 'other', type: 'hello', payload: {} })
+    send({ ...base, revision: 'r2', type: 'hello', payload: {} })
+    send({ ...base, loadId: 'l2', type: 'hello', payload: {} })
+    expect(bridge.status.value).toBe('unnegotiated')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('未握手：content-size / element-picked 丢弃；pick / resolveAnchors / highlight 行为', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { bridge, send, posted, base } = makeBridge()
+    send({ ...base, type: 'content-size', payload: { height: 200 } })
+    send({ ...base, type: 'element-picked', payload: { selection: { anchorId: 'a1', anchor: { kind: 'element', selector: '#x' } } } })
+    expect(bridge.height.value).toBe(480)
+    await expect(bridge.pick()).rejects.toThrow('bridge_unnegotiated')
+    expect(await bridge.resolveAnchors([{ anchorId: 'a1', anchor: { kind: 'element', selector: '#x' }, baseRevision: 'r1' }], { currentRevision: 'r1' })).toEqual([
+      { anchorId: 'a1', match: 'lost' },
+    ])
+    bridge.highlight('#x')
+    expect(posted).toHaveLength(0)
+    warn.mockRestore()
+  })
+
+  it('握手后：hello-ack / content-size 高度 / 无 pending 的 pick 与 anchors-resolved 丢弃 / bridge-error', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { bridge, send, posted, onHello, base } = makeBridge()
+    send({ ...base, type: 'hello', payload: { capabilities: ['content-size', 'selection'] } })
+    expect(bridge.negotiated.value).toBe(true)
+    expect(bridge.capabilities.value).toEqual(['content-size', 'selection'])
+    expect(onHello).toHaveBeenCalledTimes(1)
+    expect(posted[0]).toMatchObject({ type: 'hello-ack' })
+    send({ ...base, type: 'content-size', payload: { height: 321 } })
+    expect(bridge.height.value).toBe(321)
+    send({ ...base, type: 'element-picked', payload: { selection: { anchorId: 'a1', anchor: { kind: 'element', selector: '#x' } } } })
+    send({ ...base, type: 'anchors-resolved', payload: { results: [] } })
+    send({ ...base, type: 'bridge-error', payload: { code: 'E1', message: 'boom' } })
+    warn.mockRestore()
+
+    // pick 成功路径 + 重复 pick 拒绝 + cancelPick
+    const p = bridge.pick()
+    expect(posted.some((m) => m.type === 'pick-mode' && (m.payload as { enabled: boolean }).enabled)).toBe(true)
+    await expect(bridge.pick()).rejects.toThrow('pick_already_pending')
+    send({ ...base, type: 'element-picked', payload: { selection: { anchorId: 'a1', anchor: { kind: 'element', selector: '#x' } } } })
+    await expect(p).resolves.toMatchObject({ anchorId: 'a1' })
+    const p2 = bridge.pick()
+    bridge.cancelPick()
+    await expect(p2).rejects.toThrow('pick_cancelled')
+
+    // resolveAnchors 往返 + 异常 match 归一 lost
+    const pending = bridge.resolveAnchors(
+      [{ anchorId: 'a1', anchor: { kind: 'element', selector: '#x' }, baseRevision: 'r1' }],
+      { currentRevision: 'r1' },
+    )
+    const req = posted.find((m) => m.type === 'render-anchors') as { id: string }
+    send({
+      ...base,
+      type: 'anchors-resolved',
+      inReplyTo: req.id,
+      payload: { results: [{ anchorId: 'a1', match: 'anchored', matchedSelector: '#x', rect: { x: 1, y: 2, width: 3, height: 4 } }] },
+    })
+    expect(await pending).toEqual([{ anchorId: 'a1', match: 'anchored', matchedSelector: '#x', rect: { x: 1, y: 2, width: 3, height: 4 } }])
+    bridge.highlight('#x')
+    expect(posted.some((m) => m.type === 'highlight')).toBe(true)
+  })
+
+  it('reset 拒绝在途 pick；postMessage 抛错被 warn 吞掉', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { bridge, send, base } = makeBridge({ failPost: true })
+    send({ ...base, type: 'hello', payload: {} })
+    const pending = bridge.pick()
+    bridge.reset()
+    await expect(pending).rejects.toThrow('bridge_reset')
+    expect(bridge.status.value).toBe('unnegotiated')
+    bridge.highlight('#x')
+    send({ ...base, type: 'hello', payload: {} })
+    bridge.highlight('#x')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+})
+
+describe('artifact ports 与 index 内置注册', () => {
+  afterEach(() => {
+    setArtifactOverlayOpener(null)
+    setArtifactBenchPathOpener(null)
+  })
+
+  it('overlay / bench 端口注入后转发；清空后调用 no-op', () => {
+    const overlay = vi.fn()
+    setArtifactOverlayOpener(overlay)
+    openArtifactOverlayViaPort(KEY, SID)
+    expect(overlay).toHaveBeenCalledWith(KEY, SID)
+    setArtifactOverlayOpener(undefined)
+    expect(() => openArtifactOverlayViaPort(KEY, SID)).not.toThrow()
+    const bench = vi.fn()
+    setArtifactBenchPathOpener(bench)
+    openArtifactBenchFromPath(SID, '/tmp/a.html')
+    expect(bench).toHaveBeenCalledWith(SID, '/tmp/a.html')
+    setArtifactBenchPathOpener(undefined)
+    expect(() => openArtifactBenchFromPath(SID, '/tmp/a.html')).not.toThrow()
+  })
+
+  it('ensureBuiltinArtifactRenderers 幂等注册 html/deck/markdown/svg/image', () => {
+    ensureBuiltinArtifactRenderers()
+    ensureBuiltinArtifactRenderers()
+    for (const kind of ['html', 'deck', 'markdown', 'svg', 'image']) {
+      expect(resolveArtifactRenderer(kind), `kind=${kind}`).not.toBeNull()
+    }
+    expect(resolveArtifactRenderer('html')?.component).toBe(resolveArtifactRenderer('deck')?.component)
+  })
+})
+
+describe('MediaArtifactRenderer 错误/滚动状态分支', () => {
+  afterEach(() => {
+    setArtifactRendererMediaUrlPort(null)
+  })
+
+  it('解析失败 → 错误态；img error → load_failed；reload / saveView / restoreScroll expose 可调', async () => {
+    setArtifactRendererMediaUrlPort(async () => ({ ok: false, reason: 'missing' }))
+    const wrapper = mount(MediaArtifactRenderer, { props: { artifact: makeMediaArtifact() } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="artifact-renderer-error"]').text()).toContain('missing')
+    const vm = wrapper.vm as unknown as { reload: () => void; saveView: () => void; restoreScroll: () => void }
+    vm.saveView()
+    vm.restoreScroll()
+
+    setArtifactRendererMediaUrlPort(async () => ({ ok: true, url: 'local-file:///cache/chart.png?x=1' }))
+    vm.reload()
+    await flushPromises()
+    const img = wrapper.find('[data-testid="artifact-media-img"]')
+    expect(img.attributes('src')).toBe('local-file:///cache/chart.png?x=1&r=d1-r1')
+    await img.trigger('error')
+    expect(wrapper.find('[data-testid="artifact-renderer-error"]').text()).toContain('load_failed')
+    const scroll = wrapper.find('[data-testid="artifact-media-scroll"]')
+    if (scroll.exists()) {
+      ;(scroll.element as HTMLElement).scrollTop = 12
+      await scroll.trigger('scroll')
+    await img.trigger('load')
+    }
+    wrapper.unmount()
+  })
+})
+
 
 /** 与组件 defineProps 对齐的显式 props 类型（组件未导出 props 类型，测试本地镜像） */
 type PanelProps = {
@@ -389,15 +573,13 @@ function makeThread_m1(threadId: string, overrides: Partial<CommentThread & { or
   }
 }
 
-function makeView(overrides: Partial<ThreadView> = {}): ThreadView {
-  return { badgeKey: 'pending_send', pendingResponse: false, turnEndedAfterDelivery: false, actions: [], ...overrides }
+function makeView(overrides: Partial<ThreadView> = {}): ThreadView {  return { badgeKey: 'pending_send', pendingResponse: false, turnEndedAfterDelivery: false, actions: [], ...overrides }
 }
 
 function mountPanel(overrides: Partial<PanelProps> = {}): ReturnType<typeof mount> {
   const props: PanelProps = {
     threads: [makeThread_m1('th-1')],
-    views: { 'th-1': makeView() } as Record<string, ThreadView>,
-    commentError: null,
+    views: { 'th-1': makeView() } as Record<string, ThreadView>,    commentError: null,
     executeError: null,
     draftSelection: null,
     draftBody: '',
@@ -418,8 +600,7 @@ describe('U-01 徽标 / 动作 i18n 化', () => {
 
   it('动作按钮渲染 panel.artifact.action.<id>（不再渲染裸 id）', () => {
     const wrapper = mountPanel({
-      views: { 'th-1': makeView({ badgeKey: 'awaiting_response', actions: [{ id: 'resend' }, { id: 'resolve' }] }) },
-    })
+      views: { 'th-1': makeView({ badgeKey: 'awaiting_response', actions: [{ id: 'resend' }, { id: 'resolve' }] }) },    })
     expect(wrapper.find('[data-testid="artifact-thread-action-resend-th-1"]').text()).toBe('panel.artifact.action.resend')
     expect(wrapper.find('[data-testid="artifact-thread-action-resolve-th-1"]').text()).toBe('panel.artifact.action.resolve')
   })
@@ -428,8 +609,7 @@ describe('U-01 徽标 / 动作 i18n 化', () => {
 describe('C-02 deliveryReason 渲染', () => {
   it('非空时徽标旁渲染（i18n 键 + 原因值）', () => {
     const wrapper = mountPanel({
-      views: { 'th-1': makeView({ badgeKey: 'delivery_rejected', deliveryReason: 'send_unconfirmed' }) },
-    })
+      views: { 'th-1': makeView({ badgeKey: 'delivery_rejected', deliveryReason: 'send_unconfirmed' }) },    })
     const reason = wrapper.find('[data-testid="artifact-thread-reason-th-1"]')
     expect(reason.exists()).toBe(true)
     expect(reason.text()).toContain('panel.artifact.deliveryReason')
@@ -451,7 +631,6 @@ describe('U-09 execute 错误条', () => {
     expect(bar.exists()).toBe(true)
     expect(bar.text()).toContain('deliver_in_progress')
     expect(bar.text()).toContain('等待回执后重试')
-
     const withoutError = mountPanel()
     expect(withoutError.find('[data-testid="artifact-execute-error"]').exists()).toBe(false)
   })
@@ -471,8 +650,7 @@ describe('U-02 点击定位', () => {
 
   it('不可定位线程（孤儿）不 emit、光标默认；lost 线程（不在 canLocateIds）同口径', async () => {
     const wrapper = mountPanel({
-      threads: [makeThread_m1('th-orph', { orphan: true }), makeThread_m1('th-lost', { threadId: 'th-lost' })],
-      canLocateIds: [],
+      threads: [makeThread_m1('th-orph', { orphan: true }), makeThread_m1('th-lost', { threadId: 'th-lost' })],      canLocateIds: [],
     })
     expect(wrapper.find('[data-testid="artifact-thread-th-orph"]').classes()).not.toContain('cursor-pointer')
     await wrapper.find('[data-testid="artifact-thread-th-orph"]').trigger('click')
@@ -492,8 +670,7 @@ describe('孤儿分组 UI 形态保持（CM9 断言面）', () => {
       threads: [
         makeThread_m1('th-n'),
         makeThread_m1('th-o', { orphan: true }),
-        makeThread_m1('th-u', { orphan: 'unknown' }),
-      ],
+        makeThread_m1('th-u', { orphan: 'unknown' }),      ],
       canLocateIds: [],
     })
     expect(wrapper.find('[data-testid="artifact-thread-group-orphan"]').exists()).toBe(true)

@@ -8,7 +8,8 @@
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, Subagent, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput } from '@taiji/shared'
+import type { ModelSelection } from '@taiji/shared/workflow-next'
+import type { SessionSummary, SessionGroup, SessionSurface, Subagent, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput, WorkflowActionVerb } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -353,55 +354,30 @@ export function setSubagentEngineDefaultModel(
 }
 
 /**
- * 获取 session 派生的 workflow 列表（runtime 侧数据源 = events-projection 派生视图，
- * 由 v2 workflow 注册/终态条目 + record 流 fold 得出，见 runtime workflow-extractor）。
- * reply payload 是 { sessionId, workflows, oversize?, found? }——结构化返回（oversize 语义同
- * getSubagents：true = 文件过大列表不可用，恒空数组；found 语义同 getSubagents：false =
- * 会话不在册，store 保留既有分区）。
+ * 触发 workflow 生命周期操作（stop / discard / resume / setModel，词表 WorkflowActionVerb =
+ * WorkflowRunAction）。runtime control 薄转发 /workflows <verb> <runId> --__req <uuid> 到该
+ * 会话 pi 扩展 slash command（不经 LLM），并等 action-replies/<uuid>.json 执行结果回执。
+ * 语义权威在扩展侧 WorkflowService；扩展回执 ok:false（或 prompt 拒绝 / 会话断连）→ runtime
+ * 回 error envelope（透传回执 code/message）→ 本 Promise reject（Error 带 code/message）。
+ * model 仅 setModel 必填：ModelSelection（runtime control 序列化为 canonical ref
+ * 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令）。
  */
-export async function getWorkflows(
+export async function workflowAction(
   sessionId: string,
-): Promise<{ workflows: WorkflowRunRecord[]; oversize?: boolean; found?: boolean }> {
-  return command('session.getWorkflows', { sessionId })
-}
-
-/**
- * 拉取单 run 的子代理事件流原文（workflow-visualization §3.1-4 D4 事件流拉模式通道；
- * 大字段 2KB 截断 + truncatedFields 标注见 WorkflowRunEventEntry）。
- * reply = WorkflowRunEventsReply：成功 { sessionId, runId, events } / 结构化领域回执
- * { sessionId, runId, code, message }（两臂恒带 sessionId——C-comm-05；错误臂不走统一
- * error envelope——code 闭集
- * WorkflowRunEventsErrorCode，renderer 按码分流降级形态）；RPC 通道错误（service 抛错）
- * 另走 error envelope reject，两通道在 renderer 侧归一。
- */
-export async function getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> {
-  return command('session.getWorkflowRunEvents', { sessionId, runId })
-}
-
-/**
- * 拉取单 run 的 DAG 蓝图（workflow-visualization §3.1-5；runtime 调 subagent-core 解析器，
- * 按 runId 内存缓存、仅缓存成功结果——失败不缓存故 parse_failed 可重试）。
- * reply = WorkflowDagReply：成功 { sessionId, runId, dag } / 结构化领域回执
- * { sessionId, runId, code, message }（两臂恒带 sessionId——C-comm-05；错误臂不走统一
- * error envelope——code 闭集 WorkflowDagErrorCode 四枚举，renderer 按
- * 码分流降级形态：parse_failed 给重试解析入口、其余静态指引）；RPC 通道错误（service 抛错）
- * 另走 error envelope reject，两通道在 renderer 侧归一。
- */
-export async function getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
-  return command('session.getWorkflowDag', { sessionId, runId })
-}
-
-/**
- * 触发 workflow 生命周期操作（abort / resume；pause 已随扩展 D-2 一次性生命周期移除）。
- * runtime 经 client.prompt("/workflows <action> <runId>") 调扩展 slash command（不经 LLM）。
- * resume 仅对 interrupted 形态（既有 lifecycle 语义不扩——terminal run 由扩展侧资格校验拒绝）。
- */
-export function workflowAction(
-  sessionId: string,
-  action: 'abort' | 'resume',
+  action: WorkflowActionVerb,
   runId: string,
+  model?: ModelSelection,
 ): Promise<void> {
-  return command('session.workflowAction', { sessionId, action, runId })
+  await command('session.workflowAction', { sessionId, action, runId, ...(model !== undefined ? { model } : {}) })
+}
+
+/**
+ * workflow 域重做（next）run 列表拉取（B5/G5-3 定义、G5-4 消费）：读该会话全部 next 域 run
+ * 的派生视图（含 resumable / ops，渲染按钮集的数据源）。request/reply 同名 payload 消费型；
+ * reply WorkflowNextListReply 恒成功单臂（空会话 = 空列表）。
+ */
+export function workflowNextList(sessionId: string): Promise<ServerMessageMap['session.workflowNextList']> {
+  return command('session.workflowNextList', { sessionId })
 }
 
 /**

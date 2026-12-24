@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 // importOriginal 保留真实模块（含 pure.js 依赖的 estimateTokens），其余覆盖项在后
 vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => ({
 	...(await importOriginal<typeof import("@earendil-works/pi-coding-agent")>()),
-	buildSessionContext: (entries: unknown[]) => ({ messages: [{ role: "user", content: "history" }] }),
+	buildSessionContext: vi.fn((entries: unknown[]) => ({ messages: [{ role: "user", content: "history" }] })),
 	convertToLlm: (messages: unknown[]) => messages,
 	compact: vi.fn(),
 }));
@@ -22,7 +22,13 @@ vi.mock("../pure.js", async (importOriginal) => {
 	};
 });
 
-import { compact as nativeCompact, buildContextEntries, buildSessionProjection, sessionEntryToContextMessages } from "@earendil-works/pi-coding-agent";
+import {
+	compact as nativeCompact,
+	buildContextEntries,
+	buildSessionContext,
+	buildSessionProjection,
+	sessionEntryToContextMessages,
+} from "@earendil-works/pi-coding-agent";
 import type { CompactionResult, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { callSameModelCompaction } from "../llm.js";
 import {
@@ -341,6 +347,23 @@ function getAppendMock(ctx: ExtensionContext): Mock {
 	return (ctx.sessionManager as unknown as { appendCompaction: Mock }).appendCompaction;
 }
 
+/** 带 getLeafId 的分叉 ctx：entries 数组引用共享（push 即模拟同分支新条目），setLeaf 模拟树回退/切分支。 */
+function makeBranchingBgCtx(entries: SessionEntry[], initialLeafId: string | null): {
+	ctx: ExtensionContext;
+	setLeaf: (leafId: string | null) => void;
+} {
+	let leafId = initialLeafId;
+	const ctx = makeBgCtx(entries, { tokens: 190_000, contextWindow: 200_000 });
+	const sm = ctx.sessionManager as unknown as { getLeafId: () => string | null };
+	sm.getLeafId = () => leafId;
+	return {
+		ctx,
+		setLeaf: (next) => {
+			leafId = next;
+		},
+	};
+}
+
 function makeBgManager(
 	bgState: BackgroundCompactionState,
 	config: SmartContextConfig,
@@ -469,6 +492,46 @@ describe("后台压缩准备数据组装（U2 验收①：buildContextEntries �
 			makeUserEntry("e5", "e4", "tail"),
 		];
 		expect(buildBackgroundPreparation(makeBgCtx(entries, TRIGGER_USAGE))).toBeUndefined();
+	});
+	it("活跃路径裁剪（loadPreparationContext + 触发快照）：物理尾是被撤子树 D 时摘要与 branchEntries 只含当前 leaf C 的祖先链", async () => {
+		// 分叉拓扑：e1..e5 公共前缀 → 当前分支 C（c1..c5，leafId=c5）与已撤子树 D（r1→r2）；
+		// 数组物理尾放 r2——未按 leafId 裁剪时 buildContextEntries 会沿物理尾 r2 把 D 组装进摘要
+		const common = sampleEntriesNoCompaction();
+		const c1 = makeUserEntry("c1", "e5", BIG);
+		const c2 = makeAssistantEntry("c2", "c1", BIG);
+		const c3 = makeUserEntry("c3", "c2", BIG);
+		const c4 = makeAssistantEntry("c4", "c3", BIG);
+		const c5 = makeUserEntry("c5", "c4", BIG);
+		const r1 = makeUserEntry("r1", "e5", `REVOKED_BRANCH_MARKER_${BIG}`);
+		const r2 = makeAssistantEntry("r2", "r1", BIG);
+		const entries = [...common, c1, c2, c3, c4, c5, r1, r2];
+		const activeIds = ["e1", "e2", "e3", "e4", "e5", "c1", "c2", "c3", "c4", "c5"];
+		const { ctx } = makeBranchingBgCtx(entries, "c5");
+
+		const prep = buildBackgroundPreparation(ctx);
+		expect(prep).toBeDefined();
+		expect(JSON.stringify(prep!.messagesToSummarize)).not.toContain("REVOKED_BRANCH_MARKER");
+
+		mockedCall.mockResolvedValue({ ok: true, text: "bg summary", usage: { input: 1, output: 2 } });
+		const snapshots: BackgroundTaskSnapshot[] = [];
+		const hook: AfterGenerationHook = (result, snapshot, hookCtx) => {
+			snapshots.push(snapshot);
+			return persistBackgroundCompaction(hookCtx, result, snapshot);
+		};
+		const bgState = createBackgroundCompactionState();
+		const manager = makeBgManager(bgState, normalizeSmartContextConfig({}), hook);
+
+		expect(manager.maybeStart(ctx)).toBe(true);
+		const task = bgState.active!;
+		await task.done;
+
+		expect(snapshots).toHaveLength(1);
+		expect(snapshots[0]!.lastEntryId).toBe("c5");
+		const branchEntriesArg = vi.mocked(buildSessionContext).mock.calls[0]![0] as SessionEntry[];
+		expect(branchEntriesArg.map((e) => e.id)).toEqual(activeIds);
+		expect(getAppendMock(ctx)).toHaveBeenCalledTimes(1);
+		const firstKeptEntryId = getAppendMock(ctx).mock.calls[0]![1] as string;
+		expect(activeIds).toContain(firstKeptEntryId);
 	});
 });
 
@@ -721,10 +784,21 @@ describe("落盘兜底校验器（U3 验收①：RL2 逐项反例 + 通过用例
 			.toEqual({ ok: true });
 	});
 
-	it("通过②b 回退丢弃锚点（session_tree 落盘侧断言）：锚点不在当前 branch、无新 compaction → 落盘放行（V4：回退不取消）", () => {
-		// 回退后 branch = [e1, n1]：锚点 e5 已被丢弃（不在 entries 中），且无抢先 compaction
+	it("分支锚点：跨分支回退切走锚点（lastEntryId 不在当前活跃路径 entries 中）→ branch-diverged", () => {
+		// 回退后活跃分支 = [e1, n1]：触发末端 e5 已离开活跃路径（即使无新增 compaction 也拒绝）
 		const entriesAfterRollback = [makeUserEntry("e1", null, BIG), makeUserEntry("n1", "e1", "continue")];
 		expect(validateBackgroundPersist(makeSnapshot(), entriesAfterRollback, "s1", makeCompactionResult()))
+			.toEqual({ ok: false, reason: "branch-diverged" });
+	});
+
+	it("分支锚点：同分支正常前进（lastEntryId 仍是当前活跃路径祖先、在 entriesNow 中）→ ok", () => {
+		const entriesSameBranch = [...sampleEntriesNoCompaction(), makeUserEntry("n1", "e5", "next turn")];
+		expect(validateBackgroundPersist(makeSnapshot(), entriesSameBranch, "s1", makeCompactionResult()))
+			.toEqual({ ok: true });
+	});
+
+	it("分支锚点：lastEntryId 为空字符串 → 不触发锚点拒绝", () => {
+		expect(validateBackgroundPersist(makeSnapshot({ lastEntryId: "" }), sampleEntriesNoCompaction(), "s1", makeCompactionResult()))
 			.toEqual({ ok: true });
 	});
 
@@ -837,6 +911,58 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		expect(bgState.active).toBeNull();
 		// verdict.reason 原样传出（通知文案分派依据——preempted 下上下文已被较新压缩结果改变）
 		expect(onSettled.mock.calls[0]![0]).toMatchObject({ outcome: "dropped", droppedReason: "preempted" });
+	});
+
+	it("落盘接线（filterActivePath 活跃路径核对）：生成期回退分叉切走 leaf（getEntries 仍含被撤尾条目）→ branch-diverged 拒绝落盘", async () => {
+		const c1 = makeUserEntry("c1", "e2", "rollback branch prompt");
+		const d1 = makeUserEntry("d1", "e5", "revoked physical tail");
+		// 物理序尾条 d1 属被撤子树，但触发时刻 leaf = e5（活跃链 e1..e5）
+		const entries = [...sampleEntriesNoCompaction(), c1, d1];
+		const { ctx, setLeaf } = makeBranchingBgCtx(entries, "e5");
+		const bgState = createBackgroundCompactionState();
+		const onPersisted = vi.fn();
+		const onSettled = vi.fn();
+		const hook: AfterGenerationHook = (result, snapshot, hookCtx) =>
+			persistBackgroundCompaction(hookCtx, result, snapshot, { onPersisted });
+		const manager = makeBgManager(bgState, normalizeSmartContextConfig({}), hook, undefined, onSettled);
+		const gen = holdGeneration();
+
+		expect(manager.maybeStart(ctx)).toBe(true);
+		const task = bgState.active!;
+		// 生成窗口内 session_tree 回退到新分支 C（事件层不取消任务），getEntries 物理内容不变
+		setLeaf("c1");
+		gen.release(true);
+		await task.done;
+
+		expect(getAppendMock(ctx)).not.toHaveBeenCalled();
+		expect(onPersisted).not.toHaveBeenCalled();
+		expect(bgState.failureStreak).toBe(0); // dropped：会话态失效类放弃，不计熔断
+		expect(bgState.active).toBeNull();
+		expect(onSettled.mock.calls[0]![0]).toMatchObject({ outcome: "dropped", droppedReason: "branch-diverged" });
+	});
+
+	it("落盘接线（活跃路径核对不误杀同分支前进）：生成期同分支追加新消息 leaf 前进 → appendCompaction 正常落盘", async () => {
+		const entries = sampleEntriesNoCompaction();
+		const { ctx, setLeaf } = makeBranchingBgCtx(entries, "e5");
+		const bgState = createBackgroundCompactionState();
+		const onSettled = vi.fn();
+		const hook: AfterGenerationHook = (result, snapshot, hookCtx) =>
+			persistBackgroundCompaction(hookCtx, result, snapshot);
+		const manager = makeBgManager(bgState, normalizeSmartContextConfig({}), hook, undefined, onSettled);
+		const gen = holdGeneration();
+
+		expect(manager.maybeStart(ctx)).toBe(true);
+		const task = bgState.active!;
+		// 同分支正常发新消息：leaf 变化但快照末端 e5 仍是新 leaf n1 的祖先
+		entries.push(makeUserEntry("n1", "e5", "user follow-up"));
+		setLeaf("n1");
+		gen.release(true);
+		await task.done;
+
+		expect(getAppendMock(ctx)).toHaveBeenCalledTimes(1);
+		expect(getAppendMock(ctx).mock.calls[0]![1]).toBe("e3");
+		expect(onSettled.mock.calls[0]![0]).toMatchObject({ outcome: "validated" });
+		expect(bgState.failureStreak).toBe(0);
 	});
 
 	it("摘要膨胀（校验③链路）：放弃落盘 + 膨胀段记录回调 + 同段不再触发（共享读取）", async () => {

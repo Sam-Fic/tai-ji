@@ -15,8 +15,8 @@
     （左邻→右邻→固定列表）由 core closeTab 构造性承担；溢出横向滚动 + 激活滚入视野。
   - body 三视图容器（常驻 id 锚供 L1 aria-controls；内容按 L1 挂载/卸载——切走即卸载
     订阅与 tick，资源门控构造性成立）：
-      workflow：有激活 run tab 挂 run/WorkflowInstancePage（非激活 run 不挂载），
-                否则渲染 pages/WorkflowListPage；
+      workflow：有激活 run tab 挂新域 pane WorkflowNextRunDetail（非激活 run 不挂载），
+                否则渲染 WorkflowNextRunList（新域 store 驱动，run 开合锚 = workspace）；
       scheduler：pages/SchedulerPane（ViewHost 承载插件树，empty=placeholder）；
       canvas：有激活画布 tab 挂 pages/CanvasDetailHost（:key 重挂不保活），否则
               pages/CanvasListPage。
@@ -125,13 +125,15 @@
         data-testid="overlay-view-workflow"
       >
         <template v-if="l1 === 'workflow'">
-          <!-- 实例页（非激活 run 不挂载——切 run = 整页卸载，订阅/滚动/明细状态构造性隔离） -->
-          <WorkflowInstancePage
+          <!-- 新域 pane（B6 G6-2b）：run 详情/列表复用 workflow-next 组件；激活 run 锚 =
+               workspace L2 run tab（activeRunIdOf）；非激活 run 不挂载，切 run 经 :key 重建详情子树 -->
+          <WorkflowNextRunDetail
             v-if="activeRunId !== null"
+            :key="`${sessionId}:${activeRunId}`"
             :session-id="sessionId"
             :run-id="activeRunId"
           />
-          <WorkflowListPage v-else :session-id="sessionId" />
+          <WorkflowNextRunList v-else :session-id="sessionId" />
         </template>
       </div>
       <div
@@ -194,8 +196,9 @@ import { Button } from '@/components/ui/button'
 import { SegmentedControl, StatusDot } from '@taiji/ui'
 import ItabStrip from '@/components/panel/shared/ItabStrip.vue'
 import FindBar from '@/components/find/FindBar.vue'
-import WorkflowInstancePage from './run/WorkflowInstancePage.vue'
-import WorkflowListPage from './pages/WorkflowListPage.vue'
+import WorkflowNextRunList from '@/components/panel/workflow-next/WorkflowNextRunList.vue'
+import WorkflowNextRunDetail from '@/components/panel/workflow-next/WorkflowNextRunDetail.vue'
+import { workflowNextStatusTone } from '@/components/panel/workflow-next/workflow-next-status'
 import SchedulerPane from './pages/SchedulerPane.vue'
 import CanvasListPage from './pages/CanvasListPage.vue'
 import CanvasDetailHost from './pages/CanvasDetailHost.vue'
@@ -219,8 +222,8 @@ import { contributionIconComponent } from '@taiji/ui'
 import { HOST_PLUGIN_ID } from '@taiji/core/extension-host'
 import type { OverlayWorkspaceL1 } from '@taiji/core/domain/overlay'
 import { closeCanvasTab as closeCanvasTabRenderer } from '@/composables/use-canvas-sync'
-import { runDotTone, type DotTone } from '@/lib/status-tone'
-import { useWorkflowStore } from '@/stores/workflow'
+import type { DotTone } from '@/lib/status-tone'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { focusComposer, registerOverlayFocusTrapPanel } from '@/composables/features/app/key-orchestrator'
 
 const props = defineProps<{
@@ -296,13 +299,23 @@ function onL1ModelChange(value: string): void {
   switchL1(value as OverlayWorkspaceL1)
 }
 
-// ── run 记录（L2 run tab 标题消歧 / 状态点 / 过期清理的数据源）───────────────────
+// ── run 记录（L2 run tab 标题消歧 / 状态点 / 过期清理 / workflow L1 刷新）────────
 
-const records = computed(() => useWorkflowStore().recordsOf(props.sessionId).value)
+const workflowStore = useWorkflowNextStore()
+const records = computed(() => workflowStore.runsOf(props.sessionId).value)
 
 function recordOf(runId: string) {
   return records.value.find((r) => r.runId === runId) ?? null
 }
+
+// workflow L1 挂载/切 session 时补拉一次（幂等；帧失效驱动的常规重拉经 onWorkflowNextFrame）
+watch(
+  () => [props.open, props.sessionId, l1.value === 'workflow'] as const,
+  ([open, sid, onWorkflow]) => {
+    if (open && onWorkflow && sid !== '') void workflowStore.refresh(sid)
+  },
+  { immediate: true },
+)
 
 // ── L2 tab 视图模型（当前 L1 段的 tabs → 展示形状；标题消歧单源 resolveRunTabTitle）──
 
@@ -329,13 +342,18 @@ const l2Tabs = computed<L2TabView[]>(() => {
     if (isRunTab(raw)) {
       const record = recordOf(raw.runId)
       const openRunIds = new Set(seg.tabs.filter(isRunTab).map((tab) => tab.runId))
-      const siblings = records.value.filter((r) => openRunIds.has(r.runId))
+      const siblings = records.value
+        .filter((r) => openRunIds.has(r.runId))
+        .map((r) => ({ scriptName: r.workflowName, runId: r.runId }))
       return {
         key: raw.key,
-        title: record !== null ? resolveRunTabTitle(record, siblings) : shortId(raw.runId),
+        title:
+          record !== null
+            ? resolveRunTabTitle({ scriptName: record.workflowName, runId: record.runId }, siblings)
+            : shortId(raw.runId),
         fixed: false,
         closable: true,
-        dotTone: runDotTone(record !== null ? record.status : '', record?.outcome),
+        dotTone: record !== null ? workflowNextStatusTone(record.status) : undefined,
         close: () => closeTab(raw.key),
       }
     }

@@ -234,13 +234,26 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 			return;
 		}
 
-		safeAppendEntry(PENDING_UNREGISTER_ENTRY_TYPE, {
+		const appended = safeAppendEntry(PENDING_UNREGISTER_ENTRY_TYPE, {
 			id: parsed.id,
 			reason: parsed.reason,
 			status,
 		});
-
-		debugLog("debug", "listener: pending:unregister appended", { id: parsed.id });
+		if (appended) {
+			// 顺序契约：unregister entry 已同步落盘（readSessionEntries 可见）后才唤醒
+			// collect 等待器，保证其复评 collectArm 第四态能读到本条注销记录。
+			try {
+				getDeliveryPort()?.notifyPendingUnregistered();
+			} catch (err) {
+				logger.debug("[pending-notifications] pending:unregister collect wake failed", {
+					id: parsed.id,
+					error: String(err),
+				});
+			}
+			debugLog("debug", "listener: pending:unregister appended", { id: parsed.id });
+		} else {
+			debugLog("debug", "listener: pending:unregister append failed (stale context), skip collect wake", { id: parsed.id });
+		}
 	}));
 
 	// ── session_start：仅记录当前 session（entries 现算，无状态重建） ─────
@@ -389,7 +402,7 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 		// 终局序列（设计 §3.1③）：consume 取走剩余已到达挂起条目（abort 路径的
 		// 部分收取），collectRelease 解散等待集并把未收挂起条目直通内核 flush（边沿
 		// 即投——攒批窗已删 §3.3.7③，恢复 push）。空等待路径不会走到这里（提前返回）。
-		collected.push(...port.consume());
+		appendCollectedUnique(collected, port.consume());
 		port.collectRelease();
 
 		// type/outcome 缺失回填（字段来源见 backfillCollectFields 注释）。
@@ -430,7 +443,7 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 					// unregistered-no-entry = 第四态无载荷有限信息形态（outcome 由端口
 					// 按结清视图优先 + legacy status 兜底填充、note 说明来源，端口侧
 					// 组装）。两态的 entry 契约在册。
-					buckets.collected.push({ id: snap.id, ...(snap.entry ?? {}) });
+					appendCollectedUnique(buckets.collected, [{ id: snap.id, ...(snap.entry ?? {}) }]);
 					break;
 				case "in-push-pipeline":
 					// 已过分流点、在 push 管线排队待注入：不收取（收取后再注入 = 双重呈现）
@@ -473,8 +486,22 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 				resolve();
 			};
 			const pullArrived = () => {
-				collected.push(...port.consume());
-				const collectedIds = new Set(collected.map((c) => c.id));
+				if (settled) return;
+				appendCollectedUnique(collected, port.consume());
+				let collectedIds = new Set(collected.map((c) => c.id));
+				const remainingIds = waitingIds.filter((id) => !collectedIds.has(id));
+				if (remainingIds.length > 0) {
+					// 注销无投递边沿时复评第四态结清（仍 waiting 的键在端口为 Set 幂等
+					// 登记无副作用；in-push-pipeline / unknown 不虚构收取）。
+					const noEntrySnaps: CollectedEntry[] = [];
+					for (const snap of port.collectArm(remainingIds)) {
+						if (snap.state === "unregistered-no-entry" && !collectedIds.has(snap.id)) {
+							noEntrySnaps.push({ id: snap.id, ...(snap.entry ?? {}) });
+						}
+					}
+					appendCollectedUnique(collected, noEntrySnaps);
+					collectedIds = new Set(collected.map((c) => c.id));
+				}
 				if (waitingIds.every((id) => collectedIds.has(id))) finish();
 			};
 			if (signal?.aborted) {
@@ -609,6 +636,47 @@ export function buildPendingNotificationsSummary(details: {
 	return details.action === "count"
 		? `${details.count} pending operations`
 		: `${details.count} entries listed`;
+}
+
+/** 真载荷判据：content 或 details 任一非 undefined 即携带投递载荷（区别于第四态无载荷纯占位）。 */
+function hasCollectedPayload(entry: CollectedEntry): boolean {
+	return entry.content !== undefined || entry.details !== undefined;
+}
+
+/** 同 id 合并：注销先结清、真投递后到的时序下纯占位与真条目会同 id 并存——真载荷必须胜出并
+ *  丢弃占位假 note（否则「无载荷」说明与真结果一起发给模型）；同形态条目后到非空字段覆盖。 */
+function mergeCollectedEntry(existing: CollectedEntry, incoming: CollectedEntry): CollectedEntry {
+	const existingReal = hasCollectedPayload(existing);
+	const incomingReal = hasCollectedPayload(incoming);
+	if (existingReal !== incomingReal) {
+		// 真载荷一侧胜出；另一侧仅补 type / outcome 两个身份字段
+		const winner = incomingReal ? incoming : existing;
+		const loser = incomingReal ? existing : incoming;
+		const merged: CollectedEntry = { ...winner };
+		if (merged.type === undefined && loser.type !== undefined) merged.type = loser.type;
+		if (merged.outcome === undefined && loser.outcome !== undefined) merged.outcome = loser.outcome;
+		return merged;
+	}
+	const merged: CollectedEntry = { ...existing };
+	if (incoming.type !== undefined) merged.type = incoming.type;
+	if (incoming.outcome !== undefined) merged.outcome = incoming.outcome;
+	if (incoming.content !== undefined) merged.content = incoming.content;
+	if (incoming.details !== undefined) merged.details = incoming.details;
+	if (incoming.note !== undefined) merged.note = incoming.note;
+	return merged;
+}
+
+/** 按 id 去重合并写入 collected（原地修改保持数组引用与既有顺序稳定）。 */
+function appendCollectedUnique(collected: CollectedEntry[], items: readonly CollectedEntry[]): void {
+	for (const item of items) {
+		const index = collected.findIndex((c) => c.id === item.id);
+		if (index === -1) {
+			collected.push(item);
+			continue;
+		}
+		const existing = collected[index];
+		if (existing !== undefined) collected[index] = mergeCollectedEntry(existing, item);
+	}
 }
 
 /** collect_results 结果的可读文本（content 通道：载荷 content 随文本到达 agent，

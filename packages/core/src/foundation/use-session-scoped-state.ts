@@ -26,6 +26,9 @@
  * - `hasPartition(sid)`：只读分区存在性查询（分区表中是否有该 sid 的条目）。供「先查后清」
  *   类重置动作前置检查——不存在则跳过写入，防 updateFor 的惰性建分区把清理动作本身变成
  *   常驻空分区的制造点（remote-use D5/U6 exited 分通道重置，消费方 = DialogRequestQueue.resetFor）
+ * - `peekFor(sid)`：只读分区访问器（不存在返回 null，零副作用不惰性 init）。读路径取分区
+ *   必须走本原语——updateFor 是写语义（不存在即建分区），拿它读会把每次读变成常驻空分区
+ *   的制造点
  * - `cleanup(sid)`：从 Map 移除指定 sid 分区并记入 deletedSids（下次访问重新 init；
  *   重新 init 时出列，此后 updateFor 恢复写入——删除后同 id 重建不丢写）
  * - 切 sid 不丢旧数据（Map 保留），切回恢复
@@ -160,13 +163,14 @@ export function __clearSessionEvictionRegistryForTest(): void {
  *
  * @param sid 响应式 session id（Ref<string|null>），null 表示无活跃 session
  * @param init 新 session 的状态工厂（惰性调用，每 sid 仅一次）
- * @returns { current, update, updateFor, cleanup, isDeleted, hasPartition }
+ * @returns { current, update, updateFor, cleanup, isDeleted, hasPartition, peekFor }
  *   - current: 当前 sid 分区的 computed（null 返回默认实例不写 Map）
  *   - update(updater): 操作当前 sid 分区（读 sid.value 实时值，用于 UI 操作）
  *   - updateFor(targetSid, updater): 显式指定 sid 分区（用于 WS handler 捕获订阅时 sid，防 M1 竞态）
  *   - cleanup(sid): 移除指定 sid 分区
  *   - isDeleted(sid): 查询「已删未重建」态（分区外辅助表的迟到写拦截，见上方契约）
  *   - hasPartition(sid): 只读分区存在性查询（先查后清类重置动作的前置检查，见上方契约）
+ *   - peekFor(sid): 只读分区访问器（不存在返回 null；读路径唯一合法取分区原语）
  */
 export function useSessionScopedState<T>(
   sid: Ref<string | null>,
@@ -180,6 +184,8 @@ export function useSessionScopedState<T>(
   isDeleted: (sid: string) => boolean
   /** 分区存在性查询（remote-use U6）：先查后清类重置动作的前置检查，只读零副作用。 */
   hasPartition: (sid: string) => boolean
+  /** 只读分区访问器：不存在返回 null，零副作用（不惰性 init）；读路径取分区走本原语。 */
+  peekFor: (sid: string) => T | null
   /** 测试钩子：清空所有分区（bump version 触发 current 重算）。生产代码禁止调用。 */
   _clearAllForTest: () => void
 } {
@@ -237,6 +243,17 @@ export function useSessionScopedState<T>(
    */
   function hasPartition(id: string): boolean {
     return partitions.has(id)
+  }
+
+  /**
+   * 只读分区访问器：分区表中该 sid 的条目，不存在返回 null。
+   *
+   * 读路径（computed 视图 / 查询函数）取分区只许走本原语：updateFor 是写语义，对不存在
+   * sid 会惰性 init 并写入 Map——拿它读会把「任意 sid 的一次读取」变成常驻空分区，与
+   * 「不存在返回 null / 不建已删分区」的读侧契约相反。
+   */
+  function peekFor(id: string): T | null {
+    return partitions.get(id) ?? null
   }
 
   // current computed：按 sid.value 查分区。
@@ -319,6 +336,7 @@ export function useSessionScopedState<T>(
     cleanup,
     isDeleted,
     hasPartition,
+    peekFor,
     _clearAllForTest: () => {
       partitions.clear()
       deletedSids.clear()

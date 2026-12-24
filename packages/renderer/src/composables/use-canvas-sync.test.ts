@@ -56,19 +56,6 @@ vi.mock('@taiji/core/transport/api', async (importOriginal) => {
   return { ...actual, command: vi.fn() }
 })
 
-// renderer openCanvasTab（补名用例的入口真实源）依赖 session 域 RPC——mock 替身
-// （bundle 同款两段 mock：域模块替身 + '@/api' 透传替换 session 键）。
-vi.mock('@taiji/core/transport/api/domains/session', () => ({
-  getWorkflows: vi.fn(),
-  getWorkflowRunEvents: vi.fn(),
-  getWorkflowDag: vi.fn(),
-}))
-vi.mock('@/api', async (importActual) => {
-  const actual = await importActual<typeof import('@/api')>()
-  const session = await import('@taiji/core/transport/api/domains/session')
-  return { ...actual, session }
-})
-
 const commandMock = vi.mocked(await import('@taiji/core/transport/api').then((m) => m.command))
 
 const SID = 'sid-a'

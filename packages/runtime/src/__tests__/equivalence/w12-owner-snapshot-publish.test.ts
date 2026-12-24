@@ -5,7 +5,7 @@
  * 验收对照（.taiji-harness/2026-08-19-data-source-governance-p1p4/acceptance/w12-acceptance.md
  * 通过命令 2）：每阶段附「切换前后同场景 stateSnapshot 内容一致」断言——本文件按 5 阶段
  * 分 describe（阶段 1 commands / 2 context.update / 3 state_changed / 4 subagents /
- * 5 workflowUpdate），两层断言：
+ * 5 旧 workflow 增量帧），两层断言：
  * - 等价层：RPC mock 稳定返回权威值时，publish 进 stateSnapshot 的 last-value 与
  *   「切换前口径」（RPC 直连派生视图 / 事件 payload 派生视图）逐字段一致；
  * - 数据源层（证伪影子路径）：播种 fetch 与发布路径 RPC 返回不同值时，last-value ==
@@ -437,28 +437,25 @@ describe('W12 阶段 1：session.commands publish 数据源 = commands 实例快
   })
 })
 
-describe('W12→W18 阶段 5：session.workflowUpdate 数据源 = entry 扫描派生缓存（事件直写退役，mock 事件流）', () => {
-  /** 构造带 send 收集器 + 失效回调收集器 + 运行日志收敛边沿收集器的 EventInterpreter（同阶段 4 模式）。 */
+describe('W12→W18 阶段 5：workflow 旧派生信号退役（事件直写与旧增量帧均退役，mock 事件流）', () => {
+  /** 构造带 send 收集器 + 失效回调收集器的 EventInterpreter。 */
   function makeInterpreter(sessionId: string): {
     interpreter: EventInterpreter
     frames: ServerMessage[]
     invalidations: Array<{ sessionId: string; customType: string }>
-    runLogReconciles: string[]
   } {
     const frames: ServerMessage[] = []
     const invalidations: Array<{ sessionId: string; customType: string }> = []
-    const runLogReconciles: string[] = []
     const interpreter = new EventInterpreter(sessionId, {
       send: (m) => { frames.push(m) },
       onRecordEntriesInvalidated: (sid, customType) => { invalidations.push({ sessionId: sid, customType }) },
-      onWorkflowRunLogReconcile: (sid) => { runLogReconciles.push(sid) },
     })
-    return { interpreter, frames, invalidations, runLogReconciles }
+    return { interpreter, frames, invalidations }
   }
 
-  it('事件直写退役：workflow tool-call-end / workflow-result 走运行日志收敛边沿；record-entry-appended 透传失效回调，都不产 session.workflowUpdate 帧', () => {
+  it('事件直写退役：workflow tool-call-end / workflow-result 不触发旧缓存失效或增量帧；record-entry-appended 透传失效回调', () => {
     const sid = 'w18-wf-retire'
-    const { interpreter, frames, invalidations, runLogReconciles } = makeInterpreter(sid)
+    const { interpreter, frames, invalidations } = makeInterpreter(sid)
     interpreter.interpret([
       {
         kind: 'tool-call-end',
@@ -482,13 +479,12 @@ describe('W12→W18 阶段 5：session.workflowUpdate 数据源 = entry 扫描�
     ])
     interpreter.interpret([{ kind: 'record-entry-appended', customType: 'workflow-record' } as PiTranslatedEvent])
 
+    // 新域投影由 log-report marker（domain='workflow-next'）推送 + workflowNextList RPC 拉取承载，
+    // 旧 workflow 工具边沿 / workflow-result 不再触发 entry 缓存失效；
+    // record-entry-appended 保持 customType 透传（由消费方 invalidateRecordEntries 域门裁决）。
     // 证伪影子路径：事件 payload 不再进任何数据缓存——无 session.workflowUpdate 帧产出
-    expect(frames.filter((m) => m.type === 'session.workflowUpdate')).toHaveLength(0)
-    // [E28 收口] workflow-record 条目失效信号退役：workflow 域边沿换运行日志收敛边沿
-    // （B11①：tool-call-end 与 workflow-result 都是「运行日志已有新帧」的确定性事实，
-    // 触发一次事件源核对）；record-entry-appended 保持任意 customType 透传（消费方
-    // invalidateRecordEntries 三族门内 no-op）。
-    expect(runLogReconciles).toEqual([sid, sid])
+    //（该帧名已从 ServerMessageType 联合移除，比较经 string 化钉保运行时证伪语义）
+    expect(frames.filter((m) => (m as { type: string }).type === 'session.workflowUpdate')).toHaveLength(0)
     expect(invalidations).toEqual([{ sessionId: sid, customType: 'workflow-record' }])
     // workflow-result customStart 帧照常转发前端（完成 turn 注入渲染不受影响）
     expect(frames.some((m) => m.type === 'message.customStart' && (m.payload as { customType?: string }).customType === 'workflow-result')).toBe(true)

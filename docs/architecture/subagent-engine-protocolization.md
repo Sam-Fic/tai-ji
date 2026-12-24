@@ -270,8 +270,10 @@ runtime 进程（GUI 详情页①级读）──spawn（按需 + idle 复用）�
 { "method": "event", "params": { "runId": "...", "seq": 1, "event": { "type": "text_delta", "delta": "..." } } }
 // ④ 反向请求（引擎 → core，**必须应答**）：数据范围类（`host/log`/`streamDelta`/
 //    `host/childSpawned`/`host/childStateChanged`）10s 未答 = 引擎故障 → 杀进程 + 在途 run 失败；
-//    人机交互类（`host/askUser`）**不设统一超时**——core 先回 `{ack:true}`，
-//    结果异步到达；按 ADR-0047「静默 ≠ 卡死」用无进展检测/用户取消，不据此判引擎故障
+//    人机交互类（`host/askUser`）**不设统一超时**——dialog 类请求（select/confirm/
+//    input/editor）core 先回 `{ack:true}`、结果异步到达（fire-and-forget 类只回一帧
+//    终局结果，不先 ack；两侧共用 isDialogMethod 判据）；按 ADR-0047「静默 ≠ 卡死」
+//    用无进展检测/用户取消，不据此判引擎故障
 { "id": "rev-1", "method": "host/askUser", "params": { ... } }
 ```
 

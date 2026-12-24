@@ -32,7 +32,7 @@
  *         btw/<ts>_<线sid>.jsonl(.meta.json)
  *         logs/{pi-<date>.jsonl(.N.gz), pi-crash-<date>.log, signal-forensics-<date>.jsonl}
  *         subagents/{sessions/, records/, model-switch/}
- *         workflow/runs/<runId>.jsonl
+ *         workflow/runs/<runId>.jsonl  workflow/action-replies/<requestId>.json
  *         outbox.json
  *
  * 注意：extensions/npm/tmp 原在旧布局 agent/ 子树下，已迁出到 dataDir 根层（与 skills/agents 对齐）。
@@ -74,6 +74,7 @@ import {
   getSessionSubagentSessionsDir as pureGetSessionSubagentSessionsDir,
   getSessionSubagentsDir as pureGetSessionSubagentsDir,
   getSessionViewPath as pureGetSessionViewPath,
+  getSessionWorkflowActionRepliesDir as pureGetSessionWorkflowActionRepliesDir,
   getSessionWorkflowDir as pureGetSessionWorkflowDir,
   getSessionWorkflowRunsDir as pureGetSessionWorkflowRunsDir,
 } from './session-store-paths'
@@ -427,6 +428,16 @@ export function getSessionWorkflowDir(sessionId: string, dataDir?: string): stri
 /** workflow run 状态记录目录（`<root>/<sessionId>/workflow/runs/`）。 */
 export function getSessionWorkflowRunsDir(sessionId: string, dataDir?: string): string {
   return pureGetSessionWorkflowRunsDir(sessionId, dataDir ?? getDataDir())
+}
+
+/**
+ * workflow 操作结果回执目录（`<root>/<sessionId>/workflow/action-replies/`）。
+ *
+ * @param sessionId 根会话 id（同域校验，非法 throw）
+ * @param dataDir   可选数据根目录（缺省读 getDataDir()，仅 runtime/main 合法）
+ */
+export function getSessionWorkflowActionRepliesDir(sessionId: string, dataDir?: string): string {
+  return pureGetSessionWorkflowActionRepliesDir(sessionId, dataDir ?? getDataDir())
 }
 
 /**

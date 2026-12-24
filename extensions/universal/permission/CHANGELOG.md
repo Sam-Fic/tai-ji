@@ -1,5 +1,11 @@
 # @zhushanwen/pi-permission
 
+## 1.7.5
+
+### Patch Changes
+
+- a4ddf23092: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@2.0.0 → @zhushanwen/extension-protocol@3.0.0, @zhushanwen/pi-extension-logger@0.7.3 → @zhushanwen/pi-extension-logger@0.8.0, @zhushanwen/pi-llm-shared@1.0.2 → @zhushanwen/pi-llm-shared@1.0.3)
+
 ## 1.7.4
 
 ### Patch Changes

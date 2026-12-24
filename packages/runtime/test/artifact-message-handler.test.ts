@@ -11,11 +11,39 @@
  * 模板：session-message-handler.test.ts（cap 收集 + mock ctx）。
  * 运行：cd packages/runtime && npx vitest run test/artifact-message-handler.test.ts
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage } from '@taiji/shared'
 import { ArtifactMessageHandler, type ArtifactHandlerContext } from '../src/transport/artifact-message-handler.js'
 import { ArtifactTicketError } from '../src/services/artifact-service.js'
+const captured = vi.hoisted(() => ({
+  callbacks: null as null | {
+    onMessage: (msg: unknown, ws: unknown) => Promise<void>
+    onDisconnect: (ws: unknown) => void
+  },
+  instances: [] as Array<{ setArtifactHandler: ReturnType<typeof vi.fn> }>,
+}))
+
+vi.mock('../src/transport/connection-manager.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/transport/connection-manager.js')>()
+  class MockConnectionManager {
+    setArtifactHandler: ReturnType<typeof vi.fn>
+    constructor(
+      _port: number,
+      // 捕获边界：只声明本测试消费的两个回调，多余成员（onConnect/sendError）结构上兼容
+      callbacks: { onMessage: (msg: unknown, ws: unknown) => Promise<void>; onDisconnect: (ws: unknown) => void },
+      _authToken: unknown,
+      _options: unknown,
+    ) {
+      captured.callbacks = callbacks
+      this.setArtifactHandler = vi.fn()
+      captured.instances.push(this)
+    }
+  }
+  return { ...actual, ConnectionManager: MockConnectionManager }
+})
+
+import { RuntimeServer } from '../src/transport/server.js'
 
 const SID = '0199aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa'
 
@@ -103,41 +131,7 @@ describe('ArtifactMessageHandler — artifact.ticket 路由（remote-host-parity
   })
 })
 
-// ── RuntimeServer 产物域接线（自同目录 server-artifact-wiring.test.ts 并簇：vi.mock 仅指 connection-manager，ArtifactMessageHandler 模块图零交集；重名顶层标识符加 _m1）──
-
-const captured = vi.hoisted(() => ({
-  callbacks: null as null | {
-    onMessage: (msg: unknown, ws: unknown) => Promise<void>
-    onDisconnect: (ws: unknown) => void
-  },
-  instances: [] as Array<{ setArtifactHandler: ReturnType<typeof vi.fn> }>,
-}))
-
-vi.mock('../src/transport/connection-manager.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/transport/connection-manager.js')>()
-  class MockConnectionManager {
-    setArtifactHandler: ReturnType<typeof vi.fn>
-    constructor(
-      _port: number,
-      // 捕获边界：只声明本测试消费的两个回调，多余成员（onConnect/sendError）结构上兼容
-      callbacks: { onMessage: (msg: unknown, ws: unknown) => Promise<void>; onDisconnect: (ws: unknown) => void },
-      _authToken: unknown,
-      _options: unknown,
-    ) {
-      captured.callbacks = callbacks
-      this.setArtifactHandler = vi.fn()
-      captured.instances.push(this)
-    }
-  }
-  return { ...actual, ConnectionManager: MockConnectionManager }
-})
-
-import { RuntimeServer } from '../src/transport/server.js'
-const SID_m1 = '0199aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa'
-
-function ticketMsg_m1(id = 'm1'): ClientMessage {
-  return { type: 'artifact.ticket', id, payload: { sessionId: SID_m1 } } as unknown as ClientMessage
-}
+// ── server-artifact-wiring（RuntimeServer 产物域接线）────────────────────
 
 /** fake ws：readyState=1（OPEN）让 broker.send 走真实序列化路径，send 收 JSON 帧 */
 function fakeWs() {
@@ -165,8 +159,8 @@ describe('RuntimeServer 产物域接线（remote-host-parity E2-E5）', () => {
     }
     const { callbacks } = makeWiredServer(artifactService)
     const ws = fakeWs()
-    await callbacks.onMessage(ticketMsg_m1(), ws)
-    expect(artifactService.issueTicket).toHaveBeenCalledExactlyOnceWith(SID_m1, 'artifact-conn-1')
+    await callbacks.onMessage(ticketMsg(), ws)
+    expect(artifactService.issueTicket).toHaveBeenCalledExactlyOnceWith(SID, 'artifact-conn-1')
     // 真实 broker 出站帧（reply 契约端到端）
     expect(ws.send).toHaveBeenCalledTimes(1)
     const frame = JSON.parse(vi.mocked(ws.send).mock.calls[0]![0] as string) as { type: string; payload: Record<string, unknown> }
@@ -182,8 +176,8 @@ describe('RuntimeServer 产物域接线（remote-host-parity E2-E5）', () => {
     const { callbacks } = makeWiredServer(artifactService)
     const ws1 = fakeWs()
     // 签发段：ws1 首次见 → seq 1
-    await callbacks.onMessage(ticketMsg_m1(), ws1)
-    expect(artifactService.issueTicket).toHaveBeenCalledWith(SID_m1, 'artifact-conn-1')
+    await callbacks.onMessage(ticketMsg(), ws1)
+    expect(artifactService.issueTicket).toHaveBeenCalledWith(SID, 'artifact-conn-1')
     // 断开段：同 ws 撤销同 key（WeakMap 命中，不产生新序号）
     callbacks.onDisconnect(ws1)
     expect(artifactService.revokeConnection).toHaveBeenCalledExactlyOnceWith('artifact-conn-1')
@@ -205,7 +199,7 @@ describe('RuntimeServer 产物域接线（remote-host-parity E2-E5）', () => {
   it('artifact 未注入（存量测试装配）→ artifact.ticket 落 unknown_type', async () => {
     const { callbacks } = makeWiredServer()
     const ws = fakeWs()
-    await callbacks.onMessage(ticketMsg_m1(), ws)
+    await callbacks.onMessage(ticketMsg(), ws)
     const frame = JSON.parse(vi.mocked(ws.send).mock.calls[0]![0] as string) as { type: string; payload: { code?: string } }
     expect(frame.payload.code).toBe('unknown_type')
   })

@@ -1,18 +1,16 @@
 <template>
   <!--
-    ModelTierRow —— 档位行编辑器（E19，model-tiers F9）：名 / 模型按钮 / 思考按钮 / 删除。
+    ModelTierRow —— 档位行编辑器（E19，model-tiers F9）：档位名 / 模型 / 思考 / 删除，单行。
     composer 档位 popover 与设置页分区（E21 归 settings 枝）共用本行组件——一套行编辑器
-    两处挂载 = 同一交互同一校验。行语言对齐基准 demo tierRowHTML（docs/model-tiers/
-    baseline/model-tiers-demo.html）。
+    两处挂载 = 同一交互同一校验。
 
     行内选择（E20 D2 裁决）：模型侧直接嵌 ModelPickerPanel 纯列表体（自带搜索 + provider
     分组 + 选中勾 + 空态，与 composer 模型下拉同源同款）；思考侧嵌 ThinkingLevelList 纯
     列表体（从 ThinkingLevelPopover 抽出的单源列表，只列该模型 supportedLevels）。两者均为
     reka Popover 嵌套在外层档位 popover 内（嵌套开合风险 R9 已登记，B11 剧本首跑验证）。
 
-    F15「模型不可用」（E23 派生展示）：tier.model 查 renderer 模型目录（settingsStore.models，
-    enabled 过滤后全量）不中 → 名字位显「模型不可用」+ 配置值加注（demo .pick-btn.missing 同款）。
-    纯派生展示不做保存期阻止（派发期报错归 B6）。
+    模型名只占一行（不换行）：显示目录命中的模型名，provider/modelId 复合串落 title
+    （行高固定，避免双行截断叠字）；目录不中 → 「模型不可用」+ 配置值落 title（F15/E23）。
 
     换模型档位三分支（C-9 单源，E20 ②收敛；fix-r2B N3 跨 map 重算）：选中新模型时按原
     thinkingLevel 分派——① 缺省（undefined）→ 保持缺省（patch 不带 thinkingLevel，写侧
@@ -26,11 +24,11 @@
   <div
     data-testid="model-tier-row"
     :data-tier-id="tier.id"
-    class="flex items-center gap-[6px] rounded-sm px-1 py-[2px] hover:bg-surface-hover"
+    class="group flex h-[30px] items-center gap-1 rounded-sm pl-2 pr-[2px] hover:bg-surface-hover"
   >
-    <!-- 档位名（demo .tier-name：mono 小字，超长截断 + title 全名） -->
+    <!-- 档位名（mono 小字，超长截断 + title 全名） -->
     <span
-      class="w-[64px] shrink-0 truncate font-mono text-[length:var(--text-2xs)] text-neutral-mid"
+      class="w-[40px] shrink-0 truncate font-mono text-[length:var(--text-3xs)] text-neutral-mid"
       :title="tier.id"
     >{{ tier.id }}</span>
 
@@ -42,20 +40,14 @@
         :open="modelOpen"
         variant="text"
         :disabled="disabled"
-        class="min-w-0 flex-1 flex-col items-start gap-0 rounded-sm px-2 py-[2px] text-left"
+        class="min-w-0 flex-1 rounded-sm px-1 text-left text-[length:var(--text-2xs)]"
         :data-testid="`tier-model-btn-${tier.id}`"
-        :title="t('panel.modelTiers.pickModel')"
+        :title="modelDisplay.title"
       >
-        <!-- l1：目录命中 = 模型名；目录外 = 「模型不可用」（danger 色，E23） -->
         <span
-          class="w-full truncate text-[length:var(--text-2xs)]"
+          class="w-full truncate"
           :class="modelDisplay.missing ? 'text-danger' : 'text-neutral-fg'"
         >{{ modelDisplay.name }}</span>
-        <!-- l2：命中 = 复合串；目录外 = 配置值加注（demo .l2 同位） -->
-        <span
-          class="w-full truncate text-[length:var(--text-3xs)]"
-          :class="modelDisplay.missing ? 'text-danger-soft' : 'text-neutral-dim'"
-        >{{ modelDisplay.sub }}</span>
       </PopoverTriggerButton>
       <PopoverContent
         side="right"
@@ -82,11 +74,12 @@
         :open="levelOpen"
         variant="text"
         :disabled="disabled"
-        class="shrink-0 rounded-sm px-[6px] text-[length:var(--text-2xs)]"
+        class="shrink-0 gap-[1px] rounded-sm px-[6px] text-[length:var(--text-2xs)] text-neutral-mid"
         :data-testid="`tier-level-btn-${tier.id}`"
         :title="t('panel.modelTiers.pickLevel')"
       >
         {{ levelLabel }}
+        <ChevronDown class="size-[10px] text-neutral-dim" />
       </PopoverTriggerButton>
       <PopoverContent
         side="right"
@@ -103,11 +96,11 @@
       </PopoverContent>
     </Popover>
 
-    <!-- 删除（demo .del-btn 同位；图标用 lucide X） -->
+    <!-- 删除（默认隐藏，行 hover / 键盘聚焦显形） -->
     <Button
       variant="ghost"
       size="icon"
-      class="size-[22px] shrink-0 rounded-sm text-neutral-dim hover:text-danger"
+      class="size-[22px] shrink-0 rounded-sm text-neutral-dim opacity-0 hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
       :data-testid="`tier-del-${tier.id}`"
       :disabled="disabled"
       :title="t('panel.modelTiers.remove')"
@@ -121,7 +114,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { X } from '@lucide/vue'
+import { ChevronDown, X } from '@lucide/vue'
 import { splitCompositeModelId, type ProviderId } from '@taiji/shared'
 import type { ModelTier } from '@zhushanwen/extension-protocol/model-tiers'
 import { getSettingsStore } from '@taiji/core'
@@ -183,14 +176,15 @@ const tierModelInfo = computed(() =>
   ),
 )
 
+/** 单行展示：名字位只放模型名（不换行），复合串 / 配置值统一落 title */
 const modelDisplay = computed(() => {
   if (tierModelInfo.value) {
-    return { missing: false, name: tierModelInfo.value.name, sub: props.tier.model }
+    return { missing: false, name: tierModelInfo.value.name, title: props.tier.model }
   }
   return {
     missing: true,
     name: t('panel.modelTiers.modelMissing'),
-    sub: t('panel.modelTiers.modelMissingSub', { model: props.tier.model }),
+    title: t('panel.modelTiers.modelMissingSub', { model: props.tier.model }),
   }
 })
 
@@ -203,7 +197,7 @@ const tierLevelKey = computed(() =>
   currentThinkingLevelKey(props.tier.thinkingLevel, tierLevelMap.value, tierSupportedLevels.value),
 )
 
-/** 思考按钮 label：有自带档 = 显示名；缺省 = 「默认最高档」占位 */
+/** 思考按钮 label：有自带档 = 显示名；缺省 = 「默认」占位 */
 const levelLabel = computed(() =>
   props.tier.thinkingLevel
     ? getDisplayLabel(tierLevelKey.value, tierLevelMap.value, t)

@@ -258,14 +258,11 @@ const MUTATION_RPC_REGISTRY: readonly MutationRegistryEntry[] = [
     effectiveFields: ['scopedModels'],
   },
   {
-    // subagent.setModel（subagent-model-switch §7.1）：chat 域按 kind 分两型 + run 级聚合
-    // 三组件（reply 'subagent.modelSet' → SubagentSetModelReply 判别联合）。后端可变换请求
-    // 值：引擎命令成功且回读到手的 effective 型才携带生效模型 ref + 生效 thinking 档位；
-    // recorded 记账型（无活进程）不回读、生效值由下次执行推导（协议注释「预告值必然是
-    // 猜测」），消费侧禁乐观写请求值（协议注释「照 model.switch 回执修型（U6）」）。
-    // 生效值断言锚 effective 分支（extractReplyShape 穿透具名引用联合展开后命中字段层）；
-    // recorded / 聚合非 switched 成员无生效值属设计内合法产出（错误信封语义同
-    // config.setCodemodeEnabled / mcp.* ok:false），不在 effectiveFields 断言范围。
+    // subagent.setModel：chat 域按 kind 分两型（reply 'subagent.modelSet' →
+    // SubagentSetModelReply 判别联合）。后端可变换请求值：引擎命令成功且回读到手的
+    // effective 型才携带生效模型 ref + 生效 thinking 档位；recorded 记账型（无活进程）
+    // 不回读、生效值由下次执行推导，消费侧禁乐观写请求值。生效值断言锚 effective 分支
+    //（extractReplyShape 穿透具名引用联合展开后命中字段层）。
     type: 'subagent.setModel',
     branch: 'transformable',
     contract: 'effective-value',
@@ -1007,7 +1004,7 @@ function typeAliasRefMembers(body: string): string[] | null {
 
 
 /** 具名引用穿透展开：type alias 右侧为纯具名引用联合时（如 SubagentSetModelReply =
- *  SubagentChatSetModelReply | SubagentSetModelAggregateReply，chat 两型再指向各自 interface），
+ *  SubagentChatSetModelReply，chat 两型再指向各自 interface），
  *  字段声明在成员类型内，单层 body 提取取不到——递归展开各成员声明体拼接进 shape，
  *  使 effective-value 断言能锚到真实字段层。右侧含内联形状（mcp 两态信封 /
  *  CodemodeSetEnabledResult）或 interface body 的不再展开（字段已在本层，既有条目提取  // oe-exempt:20261027:test:

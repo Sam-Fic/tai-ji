@@ -111,6 +111,9 @@ export const STDERR_TAIL_CHARS = 400;
  * 词表兼容，语义现为通道应答形态分类）：
  * - 数据范围类（host/log / host/streamDelta /
  *   host/childSpawned / host/childStateChanged）：分发 + 回 {ok:true}；
- * - 人机交互类（host/askUser）：core 先回 {ack:true}，结果异步到达。
+ * - 人机交互类（host/askUser）：ack 分岔——dialog 类请求（select/confirm/input/editor，
+ *   判据单源 isDialogMethod）core 先回 {ack:true}，结果异步到达；fire-and-forget 类
+ *   （notify/setStatus/setWidget/setTitle/set_editor_text 及未知 method）只回一帧终局结果
+ *   （其终局 UiResponse 本即 {ack:true}）。
  */
 export type ReverseRequestTimeoutClass = "data-plane" | "interaction";

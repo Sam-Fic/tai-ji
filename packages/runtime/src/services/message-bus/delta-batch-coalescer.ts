@@ -203,7 +203,7 @@ export class DeltaBatchCoalescer {
   }
 
   /**
-   * 拍尾物化一次，再按各连接自己的上一条批 / ack 事实决定发送或扣留。
+   * 拍尾合并一次，再按各连接自己的上一条批 / ack 事实决定发送或扣留。
    * 非 force 时 progress-only 批未达字数阈值则留在待发批（scheduled 复位，下一拍 offer 重新调度）。
    */
   flush(sessionId: string, force = false): void {

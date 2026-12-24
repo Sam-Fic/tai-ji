@@ -1,5 +1,13 @@
 # @zhushanwen/pi-artifact
 
+## 0.2.0
+
+### Minor Changes
+
+- a4ddf23092: 发布产物收敛：`files` 去掉 `src/**/*.ts` 幽灵条目（该目录只剩已并入 `@zhushanwen/extension-protocol` 的契约测试），同步删除 `src/__tests__/marker-contract.test.ts`；运行时代码与工具契约无变化。
+
+- a4ddf23092: 四个 `artifact_*` 工具补 `promptSnippet` 提示句（工具检索面可见）；随包新增 `artifact-ext-config` 技能并登记为 `pi.skills`（`skills/` 随包发布，覆盖通道语义、评论线程出口与排障入口）。
+
 ## 0.1.2
 
 ### Patch Changes

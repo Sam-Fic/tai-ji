@@ -1,17 +1,15 @@
 /**
- * routeInbound effects 装配兜底测试（session.subagents / session.workflowUpdate 终态推送链路；
+ * routeInbound effects 装配兜底测试（session.subagents / workflowNext:event 终态推送链路；
  * 原 session-workflow-update-fallback.test.ts 的 TC2 已并入本文件，同 mock 骨架）。
  *
- * 锁定根因：subagent/workflow 终态推送（session.subagents / session.workflowUpdate）此前只在
+ * 锁定根因：subagent/workflow 终态推送（session.subagents / workflowNext:event）此前只在
  * per-focus 订阅里处理，用户切走 session 即退订 → dispatchSession 静默丢弃
  * → 分区里 running 记录永不更新 → 侧栏菊花永转。修复：routeInbound 兜底，在 dispatchSession 之后
- * 无条件 applyRecords / triggerWorkflowReload（仿 session.exited / message.complete）。
+ * 无条件 applyRecords / onWorkflowNextFrame（仿 session.exited / message.complete）。
  *
  * 验证链路：transport.onMessage 注册的 routeInbound handler 收到终态推送 →
  *   1. subagents 非活跃 session（focus≠A）：applyRecords(A, [done]) → A 分区更新，hasRunning(A)=false
- *   2. workflowUpdate 非活跃 session：终态信号触发 loadWorkflows → 分区 done，hasRunningWorkflow=false
- *   （信号到达即拉一次，running 不再有 500ms 延迟重试——待裁决项 5 根治，构造性时序见
- *   stores/workflow.ts triggerWorkflowReload 的 [时间平抑红线登记]）
+ *   2. workflowNext:event 非活跃 session：帧只失效不直写 store（C-data-04）→ 触发 workflowNextList 重取 → 分区更新（status 终态）
  *
  * mock 策略：vi.hoisted 捕获 ws-client.onMessage 注册的 routeInbound handler，测试向其注入
  * ServerMessage。mock ipc/ws-client 避免 init() 真实连接。mock @/api/domains/session 域函数
@@ -22,7 +20,7 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { ref } from 'vue'
-import type { ServerMessage, SessionGroup, Subagent, WorkflowRunRecord } from '@taiji/shared'
+import type { ServerMessage, SessionGroup, Subagent } from '@taiji/shared'
 
 // vi.hoisted 保证 mock 工厂在模块加载前就绪；resetModules 后重新加载 useConnection 时
 // 仍走同一 mock 工厂（mock 在 hoisted 层注册，不受 resetModules 影响）
@@ -65,13 +63,14 @@ vi.mock('@/lib/ipc', () => ({
   restartRuntime: vi.fn(async () => {}),
 }))
 
-// mock sessionApi（subagent/workflow store 内部 import；getSubagents 首次拉取返回空，
-// getWorkflows 用 vi.fn() 由用例内 mockResolvedValueOnce 控制返回值）
+// mock sessionApi（subagent/workflow-next store 内部 import；getSubagents 首次拉取返回空，
+// workflowNextList 用 vi.fn() 由用例内 mockResolvedValueOnce 控制返回值）
 vi.mock('@taiji/core/transport/api/domains/session', () => ({
   // RT-4#8 起 API 返结构化形状 { subagents, oversize }（store 按此解构）
   getSubagents: vi.fn(async () => ({ subagents: [], oversize: false })),
   getSubagentHistory: vi.fn(async () => []),
-  getWorkflows: vi.fn(),
+  workflowNextList: vi.fn(),
+  workflowAction: vi.fn(),
   // useConnection.ensureDispatcher 经 sessionApi.subscribe 注入 ports（T2 后）
   subscribe: vi.fn(async () => {}),
   unsubscribe: vi.fn(async () => {}),
@@ -91,7 +90,7 @@ let useConnection: typeof import('@/composables/useConnection').useConnection
 let usePanelStore: typeof import('@/stores/panel').usePanelStore
 let useSessionStore: typeof import('@/stores/session').useSessionStore
 let useSubagentStore: typeof import('@/stores/subagent').useSubagentStore
-let useWorkflowStore: typeof import('@/stores/workflow').useWorkflowStore
+let useWorkflowNextStore: typeof import('@/stores/workflow-next').useWorkflowNextStore
 let sessionApi: typeof import('@taiji/core/transport/api/domains/session')
 
 beforeAll(async () => {
@@ -101,7 +100,7 @@ beforeAll(async () => {
   usePanelStore = (await import('@/stores/panel')).usePanelStore
   useSessionStore = (await import('@/stores/session')).useSessionStore
   useSubagentStore = (await import('@/stores/subagent')).useSubagentStore
-  useWorkflowStore = (await import('@/stores/workflow')).useWorkflowStore
+  useWorkflowNextStore = (await import('@/stores/workflow-next')).useWorkflowNextStore
   sessionApi = await import('@taiji/core/transport/api/domains/session')
 }, 60_000) // 冷 transform：worker 负载下超默认 10s 钩子预算（respawn-pending 同模式先例）
 
@@ -189,57 +188,72 @@ describe('session.subagents routeInbound 兜底', () => {
   // （原 TC4「活跃 session 兜底」已删：route-inbound 兜底本就不判焦点，与 TC1 走同一
   // 代码路径产出同一断言，属重复锁面。）
 
-  /** 构造测试 WorkflowRunRecord（最小字段集，覆盖 status 断言） */
-  function makeWorkflow(overrides: Partial<WorkflowRunRecord> = {}): WorkflowRunRecord {
+  /** 构造测试 WorkflowRunView（最小字段集，覆盖 status 断言） */
+  function makeWorkflow(overrides: { runId?: string; status?: 'running' | 'completed' | 'interrupted' } = {}) {
+    const status = overrides.status ?? 'completed'
+    const runId = overrides.runId ?? 'w1'
     return {
-      runId: 'w1',
-      scriptName: 'flow',
-      status: 'done',
-      reason: 'completed',
-      startedAt: '2026-07-10T10:00:00Z',
-      completedAt: '2026-07-10T10:30:00Z',
-      usedTokens: 0,
-      totalCallCount: 0,
-      agentCalls: [],
-      stateFilePath: '/data/w1.jsonl',
-      ...overrides,
+      runId,
+      mainSessionId: 'sess-A',
+      workflowName: 'flow',
+      spec: { args: {}, workspace: '/tmp' },
+      artifactsDir: `/tmp/wf-test/${runId}/artifacts`,
+      runLogPath: `/tmp/wf-test/runs/${runId}.jsonl`,
+      status,
+      owner: status === 'running' ? { pid: 1 } : undefined,
+      ownerAlive: status === 'running',
+      steps: [],
+      seq: 1,
+      createdAt: 0,
+      lastEventTs: 0,
+      elapsed: 0,
+      terminal: status === 'completed',
+      resumable: { resumable: false, code: 'already_terminal' },
+      ops: {
+        stop: { allowed: false },
+        discard: { allowed: false },
+        resume: { allowed: false },
+        setModel: { allowed: false },
+      },
+      usageTotal: { input: 0, output: 0 },
     }
   }
 
-  it('TC2-W 非活跃 session workflow 终态兜底：focus≠A 时 A 的终态信号触发 loadWorkflows 更新分区', async () => {
+  it('TC2-W 非活跃 session workflow 终态兜底：focus≠A 时 A 的帧触发 workflowNextList 重取并更新分区', async () => {
     await initAndConnect()
     expect(mockHolder.routeHandler).not.toBeNull()
 
     const panel = usePanelStore()
-    const workflowStore = useWorkflowStore()
+    const workflowStore = useWorkflowNextStore()
 
     // 焦点为 B（A 非活跃）
     panel.loadSession(panel.panels[0].id, 'sess-B')
 
-    // 预填 A 分区 running workflow（模拟侧栏菊花；applyRecords 已私有化，直写分区 ref）
-    workflowStore.recordsBySession = new Map(workflowStore.recordsBySession).set(
-      'sess-A',
-      [makeWorkflow({ runId: 'w1', status: 'running' })],
-    )
-    expect(workflowStore.hasRunningWorkflow('sess-A')).toBe(true)
+    // 预填 A 分区 running workflow
+    vi.mocked(sessionApi.workflowNextList).mockResolvedValueOnce({ runs: [makeWorkflow({ status: 'running' })] })
+    await workflowStore.refresh('sess-A')
+    expect(workflowStore.runsOf('sess-A').value.some((r) => r.status === 'running')).toBe(true)
 
-    // getWorkflows 返回 done（终态）
-    // RT-4#8 起 API 返结构化形状 { workflows, oversize }（store 按此解构）
-    vi.mocked(sessionApi.getWorkflows).mockResolvedValueOnce({ workflows: [makeWorkflow({ runId: 'w1', status: 'done' })], oversize: false })
+    // 重取返回终态
+    vi.mocked(sessionApi.workflowNextList).mockResolvedValueOnce({ runs: [makeWorkflow({ status: 'completed' })] })
 
-    // 注入 A 的 workflowUpdate 终态信号
+    // 注入 A 的 workflowNext:event 帧（帧只失效不直写 store）
     const msg: ServerMessage = {
-      type: 'session.workflowUpdate',
-      payload: { sessionId: 'sess-A', update: { runId: 'w1', status: 'done' } },
+      type: 'workflowNext:event',
+      payload: {
+        sessionId: 'sess-A',
+        runId: 'w1',
+        seq: 2,
+        event: { seq: 2, ts: 1, type: 'run.settled', outcome: 'completed' },
+      },
     }
     mockHolder.routeHandler!(msg)
 
-    // 等 loadWorkflows RPC flush
+    // 等 workflowNextList RPC flush
     await vi.waitFor(() => {
-      expect(workflowStore.getRecordsBySession('sess-A')[0].status).toBe('done')
+      expect(workflowStore.runsOf('sess-A').value[0]?.status).toBe('completed')
     }, { interval: 1 })
 
-    expect(workflowStore.hasRunningWorkflow('sess-A')).toBe(false)
-    expect(sessionApi.getWorkflows).toHaveBeenCalledWith('sess-A')
+    expect(sessionApi.workflowNextList).toHaveBeenCalledWith('sess-A')
   })
 })

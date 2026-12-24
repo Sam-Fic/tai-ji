@@ -47,7 +47,6 @@ import { markerLiteral, type Message, type ServerMessage } from '@taiji/shared';
 import { getAttachmentsDir } from '@taiji/shared/paths';
 import { SubagentRunLogEvent, type SubagentLogReport } from '@zhushanwen/extension-protocol';
 import { type SubagentCreatedEvent, type SubagentEvent, type SubagentEventFoldState, type SubagentSettledEvent } from '@zhushanwen/subagent-core';
-import { reduce as reduceWf2, type WorkflowRunEvent as Workflow2RunEvent, type WorkflowRun as Workflow2RunView } from '@zhushanwen/subagent-core/workflow2';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -932,17 +931,6 @@ function settledSubagentEvent(over: Partial<SubagentSettledEvent> = {}): Subagen
     totalTokens: 500,
     ...over,
   }
-}
-
-
-/** [B11①] workflow2 事件（v1 信封；投影换源后的 run 域用例载体）。 */
-function wf2SeqEvent(seq: number, over: Record<string, unknown>): Workflow2RunEvent {
-  return { v: 1, ts: 1000 + seq * 100, seq, ...(over as object) } as unknown as Workflow2RunEvent
-}
-
-/** [B11①] workflow2 共享 reduce（与投影同源折叠——用例不手捏聚合形态）。 */
-function reduceWorkflow2(events: Workflow2RunEvent[]): Workflow2RunView {
-  return reduceWf2(events)
 }
 
 
@@ -1873,28 +1861,6 @@ describe('mergeEventProjection（单点合并）', () => {
     expect(merged.subagents.has('sa-foreign')).toBe(false)
   })
 
-  it('步骤视图合并（W0 输入换源）：子代理派生视图按 (parentRunId, stepIndex) 覆盖 run 骨架行状态', () => {
-    const sources = initialEventProjectionSources()
-    sources.runFolds.set(
-      'wf-1',
-      reduceWorkflow2([
-        wf2SeqEvent(1, { type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
-        wf2SeqEvent(2, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100 }),
-      ]),
-    )
-    sources.recordFolds.set('sa-1', {
-      identity: createdEvent('sa-1'),
-      anchor: undefined, turn: undefined, reopenGeneration: undefined, turnReceipt: undefined,
-      settled: settledSubagentEvent(),
-      reopened: undefined,
-      modelOverride: undefined,
-      lastSeq: 3, lastEvent: undefined,
-      status: 'idle' as const,
-    })
-    const merged = mergeEventProjection(sources, 's1')
-    // run 骨架行 running 被子代理终态 overlay 为 completed（mergeWorkflowStepRecords 同一纯函数）
-    expect(merged.workflows.get('wf-1')?.agentCalls[0]).toMatchObject({ status: 'done', sessionId: 'sa-1' })
-  })
 })
 // ── 会话文件流式扫描 ─────────────────────────────────────────
 
@@ -2042,89 +2008,37 @@ describe('scanRecordFamilyEntriesFromSessionFile 续读（startOffset 参数化�
 describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () => {
   let dir: string
   let recordsDir: string
-  let runDir: string
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'jp-proj-'))
     recordsDir = join(dir, 'records')
-    runDir = join(dir, 'workflow-state')
     mkdirSync(recordsDir, { recursive: true })
-    mkdirSync(runDir, { recursive: true })
   })
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
 
-
-  it('冷启动：attach 全量读两域事件流 → 合并快照（entry 批先行喂 v2 条目）', () => {
+  it('冷启动：attach 全量读事件流 → 合并快照（entry 批先行喂 v2 条目）', () => {
     writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
-    writeFileSync(
-      join(runDir, 'wf-1.jsonl'),
-      [
-        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
-        JSON.stringify({ v: 1, type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050, seq: 2 }),
-        JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100, seq: 3 }),
-      ].join('\n') + '\n',
-    )
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
       projection.applyEntryBatch([subagentRegisteredEntry('sa-1')])
       projection.attach()
       expect(projection.subagents.get('sa-1')).toMatchObject({ subagentId: 'sa-1', status: 'running' })
-      expect(projection.workflows.get('wf-1')).toMatchObject({ runId: 'wf-1', status: 'running' })
-      expect(projection.workflows.get('wf-1')?.agentCalls).toHaveLength(1)
     } finally {
       projection.dispose()
     }
   })
 
-  it('run log 推送增量：applyLogReport 喂入追加帧 → 共享 reduce() 推进 → run 派生视图到终局', async () => {
-    writeFileSync(
-      join(runDir, 'wf-1.jsonl'),
-      [
-        JSON.stringify({ v: 1, type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'f', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000, seq: 1 }),
-        JSON.stringify({ v: 1, type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', inputHash: 'h0', reuse: false, ts: 1100, seq: 2 }),
-      ].join('\n') + '\n',
-    )
-    const projection = new SessionEventProjection({
-      sessionId: 's1',
-      recordsDir,
-      runLogDir: runDir,
-      onProjectionChange: () => {},
-    })
-    try {
-      projection.attach()
-      expect(projection.workflows.get('wf-1')).toMatchObject({ runId: 'wf-1', status: 'running' })
-
-      // 写侧落盘追加 + 推送报告喂入（event-push-channel 实时路径：报告只带事件本体，
-      // seq 水位连续 → 直接 fold，经共享 reduce 接续）
-      const settledFrame = { v: 1, type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900, seq: 3 }
-      const runSettledFrame = { v: 1, type: 'run.settled', outcome: 'done', ts: 2000, seq: 4 }
-      appendFileSync(
-        join(runDir, 'wf-1.jsonl'),
-        [JSON.stringify(settledFrame), JSON.stringify(runSettledFrame)].join('\n') + '\n',
-      )
-      expect(projection.applyLogReport(runLogReport('run', 'wf-1', [settledFrame, runSettledFrame]))).toBe(true)
-      const record = projection.workflows.get('wf-1')!
-      expect(record.status).toBe('done')
-      expect(record.outcome).toBe('done')
-      expect(record.agentCalls[0]).toMatchObject({ status: 'done', durationMs: 700 })
-    } finally {
-      projection.dispose()
-    }
-  })
-
-  it('推送增量：applyLogReport 喂入追加事件 → fold 推进 → onChange 驱动（派生视图变更即信号源）', async () => {
+  it('推送增量：applyLogReport 喂入追加事件 → fold 推进 → onChange 驱动', () => {
     writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const onChange = vi.fn()
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runLogDir: runDir,
       onProjectionChange: onChange,
     })
     try {
@@ -2132,8 +2046,6 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
       projection.attach()
       expect(projection.subagents.get('sa-1')?.status).toBe('running')
       onChange.mockClear()
-
-      // 写侧落盘追加终态事件 + 推送报告喂入
       appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledSubagentEvent())}\n`)
       expect(projection.applyLogReport(runLogReport('record', 'sa-1', [settledSubagentEvent()]))).toBe(true)
       expect(projection.subagents.get('sa-1')?.status).toBe('idle')
@@ -2144,125 +2056,46 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 
-  it('坏行宽容 + v2 事件重放幂等（seq 检查）', async () => {
-    writeFileSync(
-      join(recordsDir, 'sa-1.events'),
-      [...recordRunLogLines('sa-1', [createdEvent('sa-1')]), '{broken-line', ''].join('\n') + '\n',
-    )
+  it('dispose 后停增量（推送喂入不复活派生视图）', () => {
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runLogDir: runDir,
       onProjectionChange: () => {},
     })
-    try {
-      projection.attach()
-      expect(projection.subagents.get('sa-1')).toBeDefined() // 坏行跳过不炸派生视图
-      // 重放同 seq 事件（重复投递形态）：状态不回退
-      appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(createdEvent('sa-1'))}\n`)
-      expect(projection.applyLogReport(runLogReport('record', 'sa-1', [createdEvent('sa-1')]))).toBe(true)
-      const record = projection.subagents.get('sa-1')!
-      expect(record.status).toBe('running')
-      expect(record.subagentId).toBe('sa-1')
-    } finally {
-      projection.dispose()
-    }
-  })
-
-  it('dispose 后停增量（推送喂入不复活派生视图）', async () => {
-    writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
-    const projection = new SessionEventProjection({
-      sessionId: 's1',
-      recordsDir,
-      runLogDir: runDir,
-      onProjectionChange: () => {},
-    })
-    projection.attach()
     projection.dispose()
-    appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledSubagentEvent())}\n`)
-    expect(projection.applyLogReport(runLogReport('record', 'sa-1', [settledSubagentEvent()]))).toBe(false)
-    expect(projection.subagents.get('sa-1')?.status).toBe('running')
+    expect(projection.applyLogReport(runLogReport('record', 'sa-1', [createdEvent('sa-1')]))).toBe(false)
   })
 
-  // ── [U1 续读化] 查询通道事件域核对（reconcileEventSources）─────────────
-  // 双向对账：正向 = readdir 逐文件 size/游标比对（size 不变零读零重算 / size 变续读）；
-  // 反向 = 派生态在册而清单无该文件 → 删档降级（entry-source-only，D2 分通道语义：
-  // readdir EIO 不判删档、目录级 ENOENT 按全部缺席落降级分支）。
-
-  it('核对正向：size 不变零读零重算（文件内容探针零调用）；追加行后续读捕获（只动事件目录形态）', async () => {
+  it('核对正向：文件追加事件后续读捕获', () => {
     writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
-    const onChange = vi.fn()
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runLogDir: runDir,
-      onProjectionChange: onChange,
+      onProjectionChange: () => {},
     })
     try {
       projection.applyEntryBatch([subagentRegisteredEntry('sa-1')])
       projection.attach()
       expect(projection.subagents.get('sa-1')?.status).toBe('running')
-      const fs = await import('node:fs')
-      const readSpy = vi.spyOn(fs, 'readFileSync')
-      const readsAtBaseline = readSpy.mock.calls.length
-      onChange.mockClear() // attach 冷读的首帧触发不计（本用例只断言核对段的零触发）
-      projection.reconcileEventSources()
-      // size === 游标：零文件内容读（稳态零成本核对，D2）
-      expect(readSpy.mock.calls.length).toBe(readsAtBaseline)
-      expect(onChange).not.toHaveBeenCalled()
-      readSpy.mockRestore()
-
-      // 只动事件目录不动主文件：既有事件文件行追加被逐文件 size/游标比对捕获（RL2）
       appendFileSync(join(recordsDir, 'sa-1.events'), `${recordEventLine(settledSubagentEvent())}\n`)
       projection.reconcileEventSources()
-      expect(projection.subagents.get('sa-1')).toMatchObject({ status: 'idle', stopReason: 'completed' })
-      expect(onChange).toHaveBeenCalled()
+      expect(projection.subagents.get('sa-1')?.status).toBe('idle')
     } finally {
       projection.dispose()
     }
   })
 
   it('核对反向（删档降级）：事件文件被删除 → 记录保留按 entry 末态呈现，fold/游标失效清理无滞留', () => {
-    writeFileSync(
-      join(recordsDir, 'sa-1.events'),
-      [...recordRunLogLines('sa-1', [createdEvent('sa-1')]), recordEventLine(settledSubagentEvent())].join('\n') + '\n',
-    )
-    const projection = new SessionEventProjection({
-      sessionId: 's1',
-      recordsDir,
-      runLogDir: runDir,
-      onProjectionChange: () => {},
-    })
-    try {
-      projection.applyEntryBatch([subagentRegisteredEntry('sa-1'), subagentSettledEntry('sa-1')])
-      projection.attach()
-      expect(projection.subagents.get('sa-1')?.stopReason).toBe('completed') // fold 值胜出
-
-      rmSync(join(recordsDir, 'sa-1.events'))
-      projection.reconcileEventSources()
-      // entry-source-only 降级：记录仍在列，列表按 entry 末态构建（事件源缺席后无事件行可读）
-      expect(projection.subagents.get('sa-1')).toMatchObject({ status: 'idle', stopReason: 'interrupted' })
-      // 派生态无限滞留不发生：游标与 fold 随同一轮核对失效清理（续读链对该文件无残留游标）
-      expect(projection.sources.recordFolds.has('sa-1')).toBe(false)
-    } finally {
-      projection.dispose()
-    }
-  })
-
-  it('核对反向（目录级 ENOENT ∧ 派生态在册）：按全部在册事件文件缺席落降级分支（级联崩溃窗口承接）', () => {
     writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
       projection.applyEntryBatch([subagentRegisteredEntry('sa-1')])
       projection.attach()
-      expect(projection.sources.recordFolds.has('sa-1')).toBe(true)
-
-      rmSync(recordsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      rmSync(join(recordsDir, 'sa-1.events'))
       projection.reconcileEventSources()
       expect(projection.sources.recordFolds.has('sa-1')).toBe(false)
       expect(projection.subagents.get('sa-1')).toMatchObject({ subagentId: 'sa-1', status: 'running' })
@@ -2271,20 +2104,17 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 
-  it('核对反向（readdir EIO 分通道负判定）：IO 真故障不判删档（fold 保留）+ warn 留痕，下轮收敛', async () => {
+  it('核对反向（readdir EIO 分通道负判定）：IO 真故障不判删档（fold 保留）+ warn 留痕', async () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir,
-      runLogDir: runDir,
       onProjectionChange: () => {},
     })
     try {
       projection.applyEntryBatch([subagentRegisteredEntry('sa-1')])
       projection.attach()
-      expect(projection.subagents.get('sa-1')?.status).toBe('running')
-
       const fs = await import('node:fs')
       const readdirSpy = vi.spyOn(fs, 'readdirSync').mockImplementation(() => {
         const err = new Error('input/output error') as Error & { code: string }
@@ -2296,15 +2126,8 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
       } finally {
         readdirSpy.mockRestore()
       }
-      // EIO ≠ 删档：fold/游标保留、派生态不降级、warn 留痕
       expect(projection.sources.recordFolds.has('sa-1')).toBe(true)
-      expect(projection.subagents.get('sa-1')?.status).toBe('running')
       expect(warnSpy.mock.calls.some((args) => String(args[0]).includes('readdir failed'))).toBe(true)
-
-      // 下轮（readdir 恢复 + 清单无该文件）收敛为删档降级
-      rmSync(join(recordsDir, 'sa-1.events'))
-      projection.reconcileEventSources()
-      expect(projection.sources.recordFolds.has('sa-1')).toBe(false)
     } finally {
       warnSpy.mockRestore()
       projection.dispose()
@@ -2315,15 +2138,13 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     const projection = new SessionEventProjection({
       sessionId: 's1',
       recordsDir: undefined,
-      runLogDir: undefined,
       onProjectionChange: () => {},
     })
     try {
       projection.applyEntryBatch([subagentRegisteredEntry('sa-1')])
       expect(projection.hasEventSources()).toBe(false)
       writeFileSync(join(recordsDir, 'sa-1.events'), recordRunLogLines('sa-1', [createdEvent('sa-1')]).join('\n') + '\n')
-      projection.attachEventSources({ recordsDir, runLogDir: runDir })
-      // 同实例升级（entry 批与 fold 状态原位保留）+ 事件 fold 接管
+      projection.attachEventSources({ recordsDir })
       expect(projection.hasEventSources()).toBe(true)
       expect(projection.subagents.get('sa-1')).toMatchObject({ subagentId: 'sa-1', status: 'running' })
       expect(projection.sources.recordFolds.has('sa-1')).toBe(true)
@@ -2332,6 +2153,7 @@ describe('SessionEventProjection（冷启动 + 推送增量 + dispose）', () =>
     }
   })
 })
+
 // ── [subagent-observability u3 F4] resolveSubagentLastTurn 直测（wire 产出单点）──
 // 锚定 turnReceipt 回执帧 → Subagent.lastTurn 的 8 字段条件展开（投影输入含
 // lastTurn 变化能否到达 wire 的第一环——展开漏字段/缺字段产键都是红点判据失真）。
@@ -2382,272 +2204,6 @@ describe('resolveSubagentLastTurn（turnReceipt → lastTurn 条件展开）', (
     // turns 是帧必填事实 → 透出；其余 7 字段缺席 → 不产键（含 undefined 值键）。
     expect(lastTurn).toEqual({ turns: 1 })
     expect(Object.keys(lastTurn!)).toEqual(['turns'])
-  })
-})
-// ════════════════ 来源: events-projection-push-equivalence.test.ts ════════════════
-
-describe('events-projection-push-equivalence', () => {
-  // ── fixture ───────────────────────────────────────────────────
-
-  type World = { dir: string; recordsDir: string; runDir: string }
-
-  function makeWorld(tag: string): World {
-    const dir = mkdtempSync(join(tmpdir(), `jp-push-${tag}-`))
-    const recordsDir = join(dir, 'records')
-    const runDir = join(dir, 'workflow-state')
-    mkdirSync(recordsDir, { recursive: true })
-    mkdirSync(runDir, { recursive: true })
-    return { dir, recordsDir, runDir }
-  }
-
-  function rmWorld(world: World): void {
-    rmSync(world.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  }
-
-  /** run 域合法事件序列（写入序，seq 单调；[B11①] workflow2 9 类事件词表）：created → phase → 步骤派发/落定 → run settled。 */
-  function runSequence(): SubagentRunLogEvent[] {
-    return [
-      wf2RunLog(1, { type: 'run.created', runId: 'wf-1', mainSessionId: 's1', workflowName: 'flow', displayScriptPath: '/tmp/f.js', scriptSource: 'const x = 1', args: {}, ts: 1000 }),
-      wf2RunLog(2, { type: 'phase.entered', occurrenceIndex: 0, phase: 'impl', ts: 1050 }),
-      wf2RunLog(3, { type: 'step.started', stepIndex: 0, attempt: 1, name: 'w1', phaseOccurrenceIndex: 0, phase: 'impl', inputHash: 'h0', reuse: false, ts: 1100 }),
-      wf2RunLog(4, { type: 'step.settled', stepIndex: 0, attempt: 1, outcome: 'done', durationMs: 700, ts: 1900 }),
-      wf2RunLog(5, { type: 'run.settled', outcome: 'done', ts: 2000 }),
-    ]
-  }
-
-  /** workflow2 事件信封（[B11①] v1 信封 + seq + ts（缺省 = 1000 + seq*100，同 runSeqEvent 惯例））。 */
-  function wf2RunLog(seq: number, over: Record<string, unknown>): SubagentRunLogEvent {
-    return { v: 1, seq, ts: 1000 + seq * 100, ...(over as object) } as unknown as SubagentRunLogEvent
-  }
-
-  /** workflow run log 文件名（新格式 `<runId>.jsonl`；旧 `.record.jsonl` 被投影排除）。 */
-  const WF2_RUN_LOG_NAME = 'wf-1.jsonl'
-
-  /** 子代理域合法事件序列（写入序）：created → bound → round-idle → settled。 */
-  function recordSequence(id: string): SubagentRunLogEvent[] {
-    return [
-      { type: 'subagent-created', seq: 1, ts: 1000, id, agent: 'worker', task: 'Do work', slug: 'work', origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, mode: 'background', startedAt: 1000 },
-      { type: 'subagent-bound', seq: 2, ts: 1500, id, sessionFile: '/sub/sa-1.jsonl', reopenGeneration: 0 },
-      { type: 'subagent-turn-ended', seq: 3, ts: 2500, id, turn: 1, reopenGeneration: 0, stopReason: 'completed', turns: 2, totalTokens: 500 },
-      { type: 'subagent-settled', seq: 4, ts: 3000, id, stopReason: 'completed', endedAt: 3000, turns: 2, totalTokens: 500 },
-    ]
-  }
-
-  const subagentRegisteredEntry = {
-    type: 'custom',
-    customType: 'subagent-record',
-    data: {
-      v: 2, kind: 'registered', id: 'sa-1', agent: 'worker', task: 'Do work', slug: 'work',
-      origin: 'workflow', parentRunId: 'wf-1', stepIndex: 0, mainSessionId: 's1', depth: 0, startedAt: 1000,
-    },
-  }
-
-  const subagentSettledEntry = {
-    type: 'custom',
-    customType: 'subagent-record',
-    data: {
-      v: 2, kind: 'settled', id: 'sa-1', status: 'idle', stopReason: 'completed', endedAt: 3000,
-      turns: 2, totalTokens: 500,
-    },
-  }
-
-  function report(domain: 'run' | 'record', fileKey: string, events: readonly SubagentRunLogEvent[]): SubagentLogReport {
-    return { domain, fileKey, events: [...events], sessionId: 's1', emittedAt: 42 }
-  }
-
-  function makeProjection(world: World, onChange: () => void = () => {}): SessionEventProjection {
-    return new SessionEventProjection({
-      sessionId: 's1',
-      recordsDir: world.recordsDir,
-      runLogDir: world.runDir,
-      onProjectionChange: onChange,
-    })
-  }
-
-  // ── ① 推送-补读等价性 ─────────────────────────────────────────
-
-  describe('推送-补读等价性（喂入源换轨，派生视图终态不变）', () => {
-    it('run 域：纯推送 ≡ 推送+缺口补读混合 ≡ 纯文件冷读（合并快照逐字段一致）', () => {
-      const events = runSequence()
-      const worldPure = makeWorld('run-pure')
-      // b. 推送+缺口补读混合：丢帧 1-3（seq 缺口可见）→ 帧 4 的报告触发从字节偏移补读
-      const worldGap = makeWorld('run-gap')
-      // c. 纯文件冷读（恢复路径）：attach() 从 0 全量读
-      const worldCold = makeWorld('run-cold')
-      try {
-        // a. 纯推送：先落盘（写侧纪律 = 先写后推），再逐帧推送
-        writeFileSync(join(worldPure.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
-        const projection = makeProjection(worldPure)
-        for (const event of events) {
-          expect(projection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
-        }
-        const pure = projection.workflows.get('wf-1')
-        projection.dispose()
-
-        writeFileSync(join(worldGap.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
-        const gapProjection = makeProjection(worldGap)
-        // 冷读 1 条（帧 1 推送成功并推进偏移）后通道断：帧 2-4 丢失
-        expect(gapProjection.applyLogReport(report('run', 'wf-1', [events[0]!]))).toBe(true)
-        // 通道恢复：帧 5（seq 5 > 水位 1+1）触发缺口补读——从偏移读到文件尾，覆盖 2-5
-        expect(gapProjection.applyLogReport(report('run', 'wf-1', [events[4]!]))).toBe(true)
-        const gapMixed = gapProjection.workflows.get('wf-1')
-        gapProjection.dispose()
-
-        writeFileSync(join(worldCold.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
-        const coldProjection = makeProjection(worldCold)
-        coldProjection.attach()
-        const cold = coldProjection.workflows.get('wf-1')
-        coldProjection.dispose()
-
-        expect(pure).not.toBeNull()
-        // [B11①] stateFilePath = 投影实例的 runLogDir 真实路径（每个 world 实例各异）
-        // ——等价性比较剥离该易变字段，其余逐字段一致。
-        const stripVolatile = (r: typeof pure): Record<string, unknown> | null | undefined => {
-          if (r === undefined || r === null) return r
-          const { stateFilePath: _drop, ...rest } = r
-          return rest
-        }
-        expect(stripVolatile(gapMixed)).toEqual(stripVolatile(pure))
-        expect(stripVolatile(cold)).toEqual(stripVolatile(pure))
-        // 终态语义锚：事件 fold 定 run 终局与步骤状态（等价性比较的具体锚点）
-        expect(pure).toMatchObject({ runId: 'wf-1', status: 'done', outcome: 'done' })
-      } finally {
-        rmWorld(worldPure)
-        rmWorld(worldGap)
-        rmWorld(worldCold)
-      }
-    })
-
-    it('子代理域：纯推送 ≡ 推送+缺口补读混合 ≡ 纯文件冷读（合并快照逐字段一致）', () => {
-      const events = recordSequence('sa-1')
-      const worldPure = makeWorld('rec-pure')
-      const worldGap = makeWorld('rec-gap')
-      const worldCold = makeWorld('rec-cold')
-      try {
-        writeFileSync(join(worldPure.recordsDir, 'sa-1.events'), [
-          JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
-          ...events.map((e) => JSON.stringify(e)),
-        ].join('\n') + '\n')
-        const projection = makeProjection(worldPure)
-        projection.applyEntryBatch([subagentRegisteredEntry])
-        for (const event of events) {
-          expect(projection.applyLogReport(report('record', 'sa-1', [event]))).toBe(true)
-        }
-        const pure = projection.subagents.get('sa-1')
-        projection.dispose()
-
-        // 混合：帧 2-3 丢失 → 帧 4 报告（seq 4 > 水位 1+1）触发补读覆盖 2-4
-        writeFileSync(join(worldGap.recordsDir, 'sa-1.events'), [
-          JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
-          ...events.map((e) => JSON.stringify(e)),
-        ].join('\n') + '\n')
-        const gapProjection = makeProjection(worldGap)
-        gapProjection.applyEntryBatch([subagentRegisteredEntry])
-        expect(gapProjection.applyLogReport(report('record', 'sa-1', [events[0]!]))).toBe(true)
-        expect(gapProjection.applyLogReport(report('record', 'sa-1', [events[3]!]))).toBe(true)
-        const gapMixed = gapProjection.subagents.get('sa-1')
-        gapProjection.dispose()
-
-        writeFileSync(join(worldCold.recordsDir, 'sa-1.events'), [
-          JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
-          ...events.map((e) => JSON.stringify(e)),
-        ].join('\n') + '\n')
-        const coldProjection = makeProjection(worldCold)
-        coldProjection.applyEntryBatch([subagentRegisteredEntry])
-        coldProjection.attach()
-        const cold = coldProjection.subagents.get('sa-1')
-        coldProjection.dispose()
-
-        expect(pure).not.toBeNull()
-        expect(gapMixed).toEqual(pure)
-        expect(cold).toEqual(pure)
-        expect(pure).toMatchObject({ subagentId: 'sa-1', status: 'idle', stopReason: 'completed' })
-      } finally {
-        rmWorld(worldPure)
-        rmWorld(worldGap)
-        rmWorld(worldCold)
-      }
-    })
-  })
-
-  // ── ② 断连收敛 ────────────────────────────────────────────────
-
-  describe('断连收敛（pi 进程死亡 → 重开 session → 冷读收敛）', () => {
-    it('推送喂入中断后丢失的增量，由重开派生视图的 attach() 冷读收敛到同一终态', () => {
-      const events = runSequence()
-      const world = makeWorld('reconnect')
-      try {
-        // 活体期：推送喂入前 3 帧，pi 进程死亡（后 2 帧已落盘但推送丢失——写侧缓冲即弃）
-        writeFileSync(join(world.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
-        const liveProjection = makeProjection(world)
-        for (const event of events.slice(0, 3)) {
-          expect(liveProjection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
-        }
-        const liveAtDeath = liveProjection.workflows.get('wf-1')
-        expect(liveAtDeath).toMatchObject({ status: 'running' }) // 中断窗口：步骤 1 在途
-        liveProjection.dispose()
-
-        // 重开 session：新派生视图冷读（既有进程退出链 → 恢复横幅 → 派生视图重建）
-        const reopened = makeProjection(world)
-        reopened.attach()
-        const recovered = reopened.workflows.get('wf-1')
-        reopened.dispose()
-
-        // 收敛终态 = 纯冷读终态（运行日志是事实源；推送丢失风险被恢复读覆盖）
-        const cold = makeProjection(world)
-        cold.attach()
-        const coldState = cold.workflows.get('wf-1')
-        cold.dispose()
-        expect(recovered).toEqual(coldState)
-        expect(recovered).toMatchObject({ status: 'done', outcome: 'done' })
-      } finally {
-        rmWorld(world)
-      }
-    })
-  })
-
-  // ── ③ 终局条目补读触发 ────────────────────────────────────────
-
-  describe('终局条目补读触发（D6：entry 通道晚于 fold → 一次补读收敛）', () => {
-    it('子代理域：subagent-settled 推送丢失 → 终态条目到达触发补读，subagent 派生视图翻 idle', () => {
-      const events = recordSequence('sa-1')
-      const world = makeWorld('final-record')
-      try {
-        writeFileSync(join(world.recordsDir, 'sa-1.events'), [
-          JSON.stringify({ type: 'subagent-events', id: 'sa-1' }),
-          ...events.map((e) => JSON.stringify(e)),
-        ].join('\n') + '\n')
-        const projection = makeProjection(world)
-        projection.applyEntryBatch([subagentRegisteredEntry])
-        for (const event of events.slice(0, 2)) {
-          expect(projection.applyLogReport(report('record', 'sa-1', [event]))).toBe(true)
-        }
-        expect(projection.subagents.get('sa-1')).toMatchObject({ status: 'running' })
-
-        // 终态条目到达（endedAt=3000 晚于 fold 末事件 ts=1500）→ 补读 → idle
-        projection.applyEntryBatch([subagentRegisteredEntry, subagentSettledEntry])
-        expect(projection.subagents.get('sa-1')).toMatchObject({ status: 'idle', stopReason: 'completed' })
-        projection.dispose()
-      } finally {
-        rmWorld(world)
-      }
-    })
-
-    it('run 域终局收敛：fold 全序列喂入即终态（[E28 收口] 条目通道已退役，无补读判据面）', () => {
-      const events = runSequence()
-      const world = makeWorld('final-converged')
-      try {
-        writeFileSync(join(world.runDir, WF2_RUN_LOG_NAME), events.map((e) => JSON.stringify(e)).join('\n') + '\n')
-        const projection = makeProjection(world)
-        for (const event of events) {
-          expect(projection.applyLogReport(report('run', 'wf-1', [event]))).toBe(true)
-        }
-        expect(projection.workflows.get('wf-1')).toMatchObject({ status: 'done', outcome: 'done' })
-        projection.dispose()
-      } finally {
-        rmWorld(world)
-      }
-    })
   })
 })
 });

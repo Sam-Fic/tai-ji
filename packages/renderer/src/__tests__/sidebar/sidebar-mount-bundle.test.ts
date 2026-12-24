@@ -1,4 +1,4 @@
-import { chatComposableModule, commandStoreModule, coreTransportApiModule, fileTreeStoreModule, navigationStoreModule, panelStoreModule, platformShortcutModule, sessionDerivationsModule, sessionStoreModule, sidebarActionMocks, sidebarStoreModule, subagentStoreModule, toastErrorMock, toastModule, useSidebarModule, workflowStoreModule } from '../helpers/sidebar-mount';
+import { chatComposableModule, commandStoreModule, coreTransportApiModule, fileTreeStoreModule, navigationStoreModule, panelStoreModule, platformShortcutModule, sessionDerivationsModule, sessionStoreModule, sidebarActionMocks, sidebarStoreModule, subagentStoreModule, toastErrorMock, toastModule, useSidebarModule, workflowNextStoreModule } from '../helpers/sidebar-mount';
 import ImportSessionDialog from '@/components/sidebar/ImportSessionDialog.vue';
 import SessionList from '@/components/sidebar/SessionList.vue';
 import Sidebar from '@/components/sidebar/Sidebar.vue';
@@ -25,7 +25,7 @@ vi.mock('@/stores/session', () => sessionStoreModule())
 vi.mock('@/stores/fileTree', () => fileTreeStoreModule())
 vi.mock('@/stores/panel', () => panelStoreModule())
 vi.mock('@/stores/subagent', () => subagentStoreModule())
-vi.mock('@/stores/workflow', () => workflowStoreModule())
+vi.mock('@/stores/workflow-next', () => workflowNextStoreModule())
 vi.mock('@/stores/navigation', () => navigationStoreModule())
 vi.mock('@/composables/features/command/useCommandStore', () => commandStoreModule())
 vi.mock('@/composables/features/chat/useChat', () => chatComposableModule())

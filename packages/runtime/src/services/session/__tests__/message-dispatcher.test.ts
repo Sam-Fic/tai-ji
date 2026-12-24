@@ -1337,23 +1337,10 @@ describe('错误码边界（D8）', () => {
 
 // ════════════════ 来源: revoke-probe.test.ts ════════════════
 
-/** workflow run 派生视图的最小形态（组合根 hasRunningWorkflow 推导只读 .records[].status）。 */
+/** workflow run 事实源最小形态（组合根 hasRunningWorkflow 判据只读 status）。 */
 interface WorkflowRunProjection {
   id: string
   status: string
-}
-
-/** mock 子代理派生视图（A9 数据源——形态对齐组合根消费方，不 import session-records）。 */
-interface WorkflowRecordsProjection {
-  getWorkflows(sessionId: string): Promise<{ records: WorkflowRunProjection[] }>
-}
-
-function makeWorkflowRecords(runs: readonly WorkflowRunProjection[]): WorkflowRecordsProjection {
-  return {
-    async getWorkflows() {
-      return { records: [...runs] }
-    },
-  }
 }
 
 /** 派生视图条目 payload 文本（检查式读取——kind text 的 content 字段）。 */
@@ -1377,7 +1364,7 @@ function makeProbeHarness(opts: ProbeHarnessOptions = {}) {
   const invalidateSpy = vi.fn()
   // 撤回信号广播路径 spy（[MF-1-7] deps.notifyEntryInvalidation 注入——生产 = pluginService notify 闭包）
   const signalSpy = vi.fn()
-  const workflowRecords = makeWorkflowRecords(opts.workflowRuns ?? [])
+  const workflowRuns = opts.workflowRuns ?? []
 
   // pi 事件流的 mock 订阅槽（送达回执 message_end 经此注入——D2 第二阶段确认通道）
   let piEventHandler: ((event: unknown) => void) | undefined
@@ -1441,9 +1428,8 @@ function makeProbeHarness(opts: ProbeHarnessOptions = {}) {
   const orchestrator = new RevokeOrchestrator({
     getSession: (sid: string) => (sid === SID ? view : undefined),
     ensureActive: async () => client as unknown as IPiEngine,
-    // 组合根同款推导（session-service 接线逐字一致）——拦截锚是派生视图 running 状态
-    hasRunningWorkflow: async (sid) =>
-      (await workflowRecords.getWorkflows(sid)).records.some((r) => r.status === 'running'),
+    // 组合根同款判据（新域 run log 事实源）——拦截锚是 running 状态本身
+    hasRunningWorkflow: async () => workflowRuns.some((r) => r.status === 'running'),
     invalidateDerivedState: invalidateSpy,
     notifyEntryInvalidation: signalSpy,
     registry: () => registry,

@@ -2,7 +2,7 @@
  * @zhushanwen/subagent-core — 公共 API barrel（D5 定稿 + post-convergence B-2 扩大范围）
  *
  * 公共 API 面 = 本文件导出 + package.json exports 的语义子入口
- * （./engine/paths、./engine/engine-discovery-scan、./workflow2）+ ./workflows/* 资产子入口。
+ * （./engine/paths、./engine/engine-discovery-scan、./workflow）+ ./workflows/* 资产子入口。
  * exports 面即 semver 契约（D5）：收窄不放宽——
  * 新增导出走 minor，本文件刻意不使用 `export *`，逐名列出以使 diff 可审。
  * 内部实现细节（error-recovery / execute-agent-call / worker-script-builder 等
@@ -32,7 +32,7 @@
 // 0.4.0 = 首个公开发布的收敛收尾版本（0.3.0 为 2026-08-30 裁决的跳号占位，永不单独
 // 发布；+ minor changeset 收尾范围落本号）；与 package.json version 的一致性由
 // src/__tests__/smoke.test.ts 动态守护，改版本须两处同步。
-export const CORE_PACKAGE_VERSION = "5.0.0";
+export const CORE_PACKAGE_VERSION = "6.0.0";
 
 // ── 宿主端口接线点（core/）────────────────────────────────────
 // HostServices：dataRoot / log / discoveryRoots 端口 + configureCore 注入；
@@ -204,13 +204,6 @@ export type {
 // 测试消费（与 shared SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES 值级等值断言——词表
 // 扩位漏跟即红），语义见 service/model-switch.ts 常量注释。
 export { ACCOUNTED_SET_MODEL_ERROR_CODES } from "./execution/service/model-switch.ts";
-// [subagent-model-switch] 模型切换 run 级聚合契约（u-foundation 定形，U5 实装）。
-export type {
-  RunModelSwitchAggregateInput,
-  RunSwitchAggregateResult,
-  RunSwitchMemberFailure,
-  RunSwitchMemberState,
-} from "./execution/assembly/types.ts";
 
 // subagent-execution 派生视图函数族：record → 渲染态派生视图（outcome / elapsed / tool
 // calls），interface 渲染层唯一消费入口（live 进度派生视图侧 = SubagentView 派生视图族）。
@@ -293,8 +286,11 @@ export {
 } from "./shared/model-catalog.ts";
 
 // scoped-models 白名单（taiji 设置域 → 派发校验链）：归一化/断言纯函数单源在
-// shared，providers.json 读取（IO）单源在 assembly；runtime 侧
-// aggregateModelsWithScoped 的 Map key 归一化同经 scopedModelKey（跨进程单源）。
+// shared，providers.json 读取（IO）单源在 assembly；现存消费者 = runtime
+// session-model-guards.ts 派发白名单断言 + subagent-core 派发校验 +
+// subagent-workflow 模型清单注入器。模型候选过滤/排序的单源另在
+// @taiji/shared model-candidates.ts selectModelCandidates（内部经
+// extension-protocol/model-ref 的 parseModelRef 归一），不经 scopedModelKey。
 export {
   scopedModelKey,
   assertModelWithinScoped,
@@ -461,7 +457,7 @@ export { splitZcodeModelRef } from "./shared/zcode-model-ref.ts";
 // discoverWorkflows 对称范围，第三宿主「列 agents」入口）。
 export { discoverAgents } from "./execution/assembly/agents-assembly.ts";
 
-// ── workflow 编排（[cleanup-legacy] 旧引擎编排面退役；workflow2 经 ./workflow2 子入口承载，
+// ── workflow 编排（[cleanup-legacy] 旧引擎编排面退役；workflow 域经 ./workflow 子入口承载，
 // 不入 barrel（closure 检查把关））──
 // [cleanup-legacy] 共享域类型出口保留（消费方：renderer/runtime/扩展壳的 run 视图与
 // port 契约）——定义文件在 shared/，经本 barrel 维持既有导入路径。
@@ -502,8 +498,8 @@ export { assertValidGroupId } from "./execution/assembly/subagent-actions-core.t
 // 条目通道消费面退役）。
 
 // workflow 脚本资产面：registry 契约 + 实现（[cleanup-legacy] lintScript /
-// workflow-files / skill-discovery 随 workflow_script 工具退役——runtime 侧静态蓝图
-// 由 workflow2 parseCallSiteSkeleton 承接）。
+// workflow-files / skill-discovery 随 workflow_script 工具退役——脚本静态检查由
+// workflow/sandbox/static-check 承接）。
 export type { WorkflowScriptRegistry } from "./orchestration/models/workflow-script-registry.ts";
 export { WorkflowScriptRegistryImpl } from "./orchestration/workflow-script-registry-impl.ts";
 // WorkflowScript 实体与按路径加载工厂（第三宿主零复刻脚本加载，G3/S5）。
@@ -587,7 +583,7 @@ export { GLOBAL_SLOT_KEYS, type GlobalSlotName } from "./shared/global-slots.ts"
 // 入口态 fail-fast 断言（slug 长度）：tool 入口共用的同一份实现（findings g11a-F2；
 // schema 第一道关卡之外，副作用链之前的运行时第二道）。（assertEntryTimeBudget 已随
 // workflow run 级时间预算机制删除；assertEntryTokenBudget 已随预算词表收口删除——
-// workflow2 无预算原语，TypeBox schema 的 tokens 字段已随运行面移除。）
+// workflow 域无预算原语，TypeBox schema 的 tokens 字段已随运行面移除。）
 export {
   assertSlugWithinLimit,
 } from "./shared/entry-guards.ts";

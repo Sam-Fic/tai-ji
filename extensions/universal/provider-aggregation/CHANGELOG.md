@@ -1,5 +1,11 @@
 # @zhushanwen/pi-provider-aggregation
 
+## 0.4.1
+
+### Patch Changes
+
+- a4ddf23092: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@2.0.0 → @zhushanwen/extension-protocol@3.0.0, @zhushanwen/pi-extension-logger@0.7.3 → @zhushanwen/pi-extension-logger@0.8.0, @zhushanwen/pi-delivery-port@0.6.0 → @zhushanwen/pi-delivery-port@0.7.0, @zhushanwen/subagent-engine-sdk@0.17.0 → @zhushanwen/subagent-engine-sdk@0.18.0)
+
 ## 0.4.0
 
 ### Minor Changes

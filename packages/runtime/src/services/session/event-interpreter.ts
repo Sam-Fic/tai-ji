@@ -40,7 +40,7 @@
  */
 import type { ServerMessage, ServerMessageMap, ServerMessageType } from '@taiji/shared'
 import type { FileChange } from '@taiji/shared'
-import { SUBAGENT_TOOL_NAMES, WORKFLOW_TOOL_NAMES, extractLastMessageId } from '@taiji/shared'
+import { SUBAGENT_TOOL_NAMES, extractLastMessageId } from '@taiji/shared'
 // subagent-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费；
 // workflow-record 词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + 运行日志收敛边沿）
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
@@ -63,10 +63,7 @@ import { refreshCheckpointOnOccupancyEdge } from './crash-forensics-hooks.js'
 import type { SessionManagerAction, CanvasMarkerAction } from '@zhushanwen/extension-protocol'
 // notify 通道 customType 词表单源（extension-protocol，与壳写点同源）；smart-context 落盘信号
 // 词表与 details 判读同源（C1 分界行实时化，扩展写侧同源消费）
-import {
-  SUBAGENT_BG_NOTIFY_CUSTOM_TYPE,
-  WORKFLOW_RESULT_CUSTOM_TYPE,
-} from '@zhushanwen/extension-protocol'
+import { SUBAGENT_BG_NOTIFY_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 import type { IFileChangeDiff } from '../ports/file-change-diff.js'
 import type {
   ForceQuitSource,
@@ -554,18 +551,6 @@ export interface EventInterpreterOptions {
    */
   onRecordReconcile?: (sessionId: string) => void
   /**
-   * [B11① 尾帧收敛边沿] workflow 域运行日志事件源核对回调：workflow-result 通知到达
-   * 与 workflow 工具 tool-call-end 边沿触发（组合根注入 sessionService.reconcileWorkflowRunLog）。
-   *
-   * 为什么需要：run 域事件源（workflow/runs/<runId>.jsonl）只经推送喂入/查询核对两路更新，
-   * 而尾帧推送丢失（log-reporter 半路断包）后投影可能停在缺尾帧的最近一致态——
-   * workflow-result 通知（终局通知到前端）与 workflow 工具结束是「运行日志已有新帧」的
-   * 确定性事实边沿，此刻触发一次 reconcileEventSources() 双向对账即收敛（事件驱动拉取，
-   * 非定时器非推送补偿——ADR-0122 白名单「事件驱动的对账」）。fire-and-forget：同步读盘
-   * 在回调内完成，失败只 warn 不阻塞 interpret 批次。
-   */
-  onWorkflowRunLogReconcile?: (sessionId: string) => void
-  /**
    * 成功 compaction 后触发（归因降噪 2026-09-19；组合根注入 GenStatsService.markContextRewritten）。
    *
    * 语义：上下文被重写过（前缀整体变化）——命中率归因链路首个 0% 样本归为 context-rewrite。
@@ -742,8 +727,8 @@ export class EventInterpreter {
         // 与 subagent-bg-notify / workflow-result 的 payload 检查全部跳过，纯转发。
         // text_delta / thinking_delta 占 streaming 期事件量绝对大头，等价性依据：
         // 两者的 payload 是 { sessionId, delta, contentIndex? }（event-adapter :99-106），
-        // 永不带 customType，跳过的两个检查函数（handleSubagentBgNotify / handleWorkflowResult
-        // 首行 customType 检查）对它们恒 early-return，行为与走 handle 完全一致。
+        // 永不带 customType，跳过的检查函数（handleSubagentBgNotify 首行 customType
+        // 检查）对它们恒 early-return，行为与走 handle 完全一致。
         // 运行时护栏（W09 review 补）：快速路径条件额外要求 payload 无 customType——
         // 未来若新增带 customType 的 delta 产出点，缺此护栏会静默绕过两个检查函数，
         // 此处强制其回落完整 handle 路径。
@@ -955,8 +940,6 @@ export class EventInterpreter {
         this.llmWindows.settleOnMessageEnd(ev.message)
         // subagent bg-notify：更新内存态终态 → 广播 session.subagents
         this.handleSubagentBgNotify(ev.message)
-        // workflow-result（run 完成）：广播 session.workflows 增量信号
-        this.handleWorkflowResult(ev.message)
         return true
       case 'subagent-stream':
         // 路径 A-1：subagent 逐字 streaming → subagent.stream_delta WS 帧
@@ -1340,17 +1323,6 @@ export class EventInterpreter {
     if (SUBAGENT_TOOL_NAMES.has(toolName)) {
       this.opts.onRecordEntriesInvalidated?.(this.sessionId, SUBAGENT_RECORD_CUSTOM_TYPE)
     }
-    if (WORKFLOW_TOOL_NAMES.has(toolName)) {
-      // [B11① 尾帧收敛边沿] workflow 工具结束（发起/status/abort/resume 回执）= 运行日志
-      // 可能有新帧的事实边沿——核对一次事件源（同 handleWorkflowResult 收敛语义）。
-      // （workflow-record 条目失效信号已随 E28 读臂拆除退役——workflow2 不写主会话条目。）
-      try {
-        this.opts.onWorkflowRunLogReconcile?.(this.sessionId)
-      } catch (err) {
-        // best-effort 收敛边沿：单次核对失败不阻断事件主链（下一条边沿/拉取面照常收敛）
-        console.warn(`[event-interpreter] workflow run log reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
-      }
-    }
   }
 
   /** turn-end（agent_end）：转发 message.complete + context.update 回写 + onTurnFinalize（副作用）+ 观测 hook + file_changes ready diff + 清空态。 */
@@ -1487,22 +1459,6 @@ export class EventInterpreter {
     this.opts.onRecordEntriesInvalidated?.(this.sessionId, SUBAGENT_RECORD_CUSTOM_TYPE)
   }
 
-  /**
-   * workflow-result customStart（run 完成通知）→ 派生缓存失效（W18，同 handleSubagentBgNotify
-   * 的退役语义）。customStart WS 帧照常转发前端（完成 turn 注入渲染不受影响）。
-   */
-  private handleWorkflowResult(msg: ServerMessage): void {
-    const payload = msg.payload as { customType?: string } | undefined
-    if (payload?.customType !== WORKFLOW_RESULT_CUSTOM_TYPE) return
-    // [B11① 尾帧收敛边沿] 终局通知到达 = 运行日志已有终局帧的确定性事实——核对一次
-    // 事件源（推送尾帧丢失时由此收敛，不等下一轮查询）。
-    try {
-      this.opts.onWorkflowRunLogReconcile?.(this.sessionId)
-    } catch (err) {
-      // best-effort 收敛边沿：单次核对失败不阻断事件主链（下一条边沿/拉取面照常收敛）
-      console.warn(`[event-interpreter] workflow run log reconcile failed: ${err instanceof Error ? err.message : String(err)}`)
-    }
-  }
 
 
   // ── compaction 生命周期编排已迁 CompactionNotifier（event-interpreter-compaction.ts，T4）──

@@ -1311,22 +1311,58 @@ describe("message-bus-bridge", () => {
         const { emitted } = spyEmit(bus)
         source.emit({
           type: 'extension:requestsInvalidated',
-          payload: { sessionId: 's1', requestIds: ['req-1', 'req-2'], reason: 'session-closed' },
+          payload: { sessionId: 's1', requestIds: ['req-1', 'req-2'], reason: 'session-destroyed' },
         })
         const e = emitted.find((x) => x.kind === 'requests-invalidated')
         expect(e).toBeDefined()
         // 整对象精确匹配：锁定 4 字段形状，多字段/少字段漂移都会红
-        expect(e).toEqual({ kind: 'requests-invalidated', sessionId: 's1', requestIds: ['req-1', 'req-2'], reason: 'session-closed' })
+        expect(e).toEqual({ kind: 'requests-invalidated', sessionId: 's1', requestIds: ['req-1', 'req-2'], reason: 'session-destroyed' })
         expect(emitted.some((x) => x.kind === 'error')).toBe(false)
       })
 
-      it('extension:requestsInvalidated reason 缺省 → "unknown"', () => {
+      it('extension:requestsInvalidated reason 缺省 → 归一为词表成员 "unspecified" 并 warn 留痕', () => {
         const { source, bus } = makeBridge()
         const { emitted } = spyEmit(bus)
-        source.emit({ type: 'extension:requestsInvalidated', payload: { sessionId: 's1', requestIds: ['req-1'] } })
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          source.emit({ type: 'extension:requestsInvalidated', payload: { sessionId: 's1', requestIds: ['req-1'] } })
+          const e = emitted.find((x) => x.kind === 'requests-invalidated')
+          expect(e).toBeDefined()
+          expect(e).toMatchObject({ kind: 'requests-invalidated', requestIds: ['req-1'], reason: 'unspecified' })
+          expect(warn).toHaveBeenCalledTimes(1)
+        } finally {
+          warn.mockRestore()
+        }
+      })
+
+      it('extension:requestsInvalidated reason 词表外（旧帧 / 非规范发送方）→ 显式降级 "unspecified" 并 warn 留痕（不造词表外字面量）', () => {
+        const { source, bus } = makeBridge()
+        const { emitted } = spyEmit(bus)
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          source.emit({
+            type: 'extension:requestsInvalidated',
+            payload: { sessionId: 's1', requestIds: ['req-1'], reason: 'session-closed' },
+          })
+          const e = emitted.find((x) => x.kind === 'requests-invalidated')
+          expect(e).toBeDefined()
+          expect(e).toMatchObject({ kind: 'requests-invalidated', requestIds: ['req-1'], reason: 'unspecified' })
+          expect(warn.mock.calls[0]?.[0]).toContain('session-closed')
+        } finally {
+          warn.mockRestore()
+        }
+      })
+
+      it('extension:requestsInvalidated reason=responded（respond 跨端终结）→ 同帧透传（词表成员，两壳等值比较命中）', () => {
+        const { source, bus } = makeBridge()
+        const { emitted } = spyEmit(bus)
+        source.emit({
+          type: 'extension:requestsInvalidated',
+          payload: { sessionId: 's1', requestIds: ['req-1'], reason: 'responded' },
+        })
         const e = emitted.find((x) => x.kind === 'requests-invalidated')
-        expect(e).toBeDefined()
-        expect(e).toMatchObject({ kind: 'requests-invalidated', requestIds: ['req-1'], reason: 'unknown' })
+        expect(e).toEqual({ kind: 'requests-invalidated', sessionId: 's1', requestIds: ['req-1'], reason: 'responded' })
+        expect(emitted.some((x) => x.kind === 'error')).toBe(false)
       })
 
       it('extension:requestsInvalidated requestIds 非数组 / 含非字符串元素 → error（防御分支，不产半成品事件）', () => {

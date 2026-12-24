@@ -1224,7 +1224,7 @@ WorkflowTab 步骤列表的数据源绑定从「workflow-record 全量快照（6
 
 ### ADR-0176 spec F16 表单超时条款收窄：失效事件消费，不设墙钟（2026-10-25 设计落地，remote-use-mobile-v2 §6.4 + §6.23 断连不清表单请求、时间平抑类逻辑退役）
 
-**决策**：移动端表单/权限请求的「超时」表现全部消费既有失效信号，不新增任何墙钟——extension 域（ask-user/planReview）无超时（runtime 2026-07-16 既有裁决 + 超时默认原则：任务级正常路径禁止自带墙钟超时，「等用户回答」不是时间问题），消费 `extension:requestsInvalidated`（撤销即失效）；plugin 域消费既有真超时事件 `plugin:uiRequestExpired` / `plugin:permissionRequestExpired`（30min，env 可调）。断连不清表单分区（v1 定时清空形态退役）：分区保留作对账基线，重连后 getPendingRequests reconcile 收敛；runtime 重启分支恢复前禁提交（封「旧 runtime 静默忽略已终结 requestId」的假成功窗口），恢复恒经对账完成事件、无定时器。「表单取消回传 null」用既有 `extension.ui_response result:null`。
+**决策**：移动端表单/权限请求的「超时」表现全部消费既有失效信号，不新增任何墙钟——extension 域（ask-user/planReview）无超时（runtime 2026-07-16 既有裁决 + 超时默认原则：任务级正常路径禁止自带墙钟超时，「等用户回答」不是时间问题），消费 `extension:requestsInvalidated`（撤销即失效；respond 跨端应答终结同帧型复用，reason='responded'）；plugin 域消费既有真超时事件 `plugin:uiRequestExpired` / `plugin:permissionRequestExpired`（30min，env 可调）。断连不清表单分区（v1 定时清空形态退役）：分区保留作对账基线，重连后 getPendingRequests reconcile 收敛；runtime 重启分支恢复前禁提交（封旧 requestId 送新 runtime 的假成功窗口；runtime 侧配套对未知 requestId 显式回错 `extension_response_unknown_request` 不静默写 pi），恢复恒经对账完成事件、无定时器。「表单取消回传 null」用既有 `extension.ui_response result:null`。
 
 **否决记录**：为满足 spec F16 字面在移动壳或 runtime 加表单墙钟不采用（违反 runtime 既有裁决 + 超时默认原则——失效本来就是事件，加墙钟是把事件问题换成时间问题）；改 runtime 恢复 extension 超时不采用（改变桌面行为，超出设计范围）。
 
@@ -1725,3 +1725,11 @@ pending 注册表（`pending:register` / `pending:unregister` session entries）
 **行为影响（显式登记、用户已裁决接受）**：升级前存量会话的旧 run 事件详情不再渲染（旧 `.record.jsonl` 读面不存在；`session.getWorkflowRunEvents` / `getWorkflowDag` 对仅存旧文件者返回结构化 `legacy_format_unsupported` 静态指引）；run 列表与终态由 manifest/条目承载不受影响；wf2 引擎本就对旧格式报 `legacy_format_unsupported` 拒读，无信息损失面（旧格式无权威角色）。
 
 **依据**：旧 `.record.jsonl` 已停写且 wf2 引擎拒读（裁决 2=A），读面残留只服务升级前旧 run 详情；一次性 purge + 读面收缩同批防文件滞留与读面悬空。保留项：workflow2 run log（`<runId>.jsonl`，run 态唯一事实源）、子代理 `.events` 事件流、delivery / crash 日志域不动。
+
+### ADR-0222 host/askUser ack 分岔：dialog 两阶段 / fire-and-forget 单帧终局，不保旧引擎兼容（2026-12 修复裁决，fix-subagent-ask-user）
+
+**裁决**：`host/askUser` 应答按请求类别分岔——仅 dialog 类（select/confirm/input/editor，判据单源 = `@zhushanwen/subagent-engine-sdk` 的 `isDialogMethod`）走 ack 两阶段（宿主先回 `{ack:true}`，handler 结果异步补帧②）；fire-and-forget 类（notify/setStatus/setWidget/setTitle/set_editor_text 及未知 method）只回一帧终局结果（其终局 `UiResponse` 本即 `{ack:true}`）。该分岔是**对端同仓的 B 型机制替换**（宿主侧 `@zhushanwen/subagent-core` 与引擎侧 `@zhushanwen/pi-subagent-cli` 同批配对发布），**不保留旧引擎兼容**：`ENGINE_PROTOCOL_VERSION` 仍为 1，不下发能力位、不加版本预检门——旧版引擎包（≤ dev-0.13.16：`settleReverse` 对任意 `{ack:true}` 无条件当第一段、L1 队列全 method 串行）配新宿主时，fire-and-forget 的终局 `{ack:true}` 会被吞成第一段（host/askUser pending 永挂、L1 队首永久阻塞），属**不受支持组合**。
+
+**恢复动作**（fail-visible 归人，ADR-0122 ⑧）：引擎包与宿主同仓同版本演进；出现该组合时把对应 `@zhushanwen/pi-subagent-cli` 升级/重装到与宿主同批版本（重载引擎后恢复），不自动探测、不自动降级。
+
+**依据**：SDK `protocol/reverse-channels.ts` 头注「演进政策（通道域）」——B 型机制替换同批合法，前置条件 = 对端同仓 + ADR 登记（本条目即该登记）；分岔机制与同形碰撞根因见 [docs/todo/subagent-ask-user-silent-hang.md](../todo/subagent-ask-user-silent-hang.md)。

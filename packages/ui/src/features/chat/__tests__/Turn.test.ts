@@ -344,10 +344,54 @@ describe('chat-turn-fold-redesign: 折叠三态（折叠仅末位正文 / 展开
     const area = expanded.find('[data-testid="turn-folded-notices"]')
     expect(area.exists()).toBe(true)
     expect(area.find('[data-testid="turn-folded-notice-subagent"]').exists()).toBe(true)
-    // 行内容 = summary（agent）+ 状态 + 耗时；fullText（result）只进 title 悬停属性
+    // 行内容 = summary（agent）+ 状态 + 耗时；subagent fullText（result）只进 title 悬停属性
     expect(area.text()).toContain('reviewer')
     expect(area.text()).toContain('5s')
     expect(area.find('[title="审计完成"]').exists()).toBe(true)
+  })
+
+  it('workflow 终局收纳明细：展开区副行直接展示 content 错误与 run log 路径；cancelled 状态归中性不标失败色', () => {
+    const failedContent = "Workflow 'flow-x' finished: failed\nError: BOOM_DETAIL\nRun log: /abs/run.jsonl"
+    const cancelledContent = "Workflow 'flow-y' finished: cancelled\nRun log: /abs/cancel.jsonl"
+    const foldedNotices: Message[] = [
+      {
+        id: 'wf-f',
+        role: 'system',
+        content: failedContent,
+        status: 'complete',
+        customType: 'workflow-result',
+        display: false,
+        details: { runId: 'wf-00000000-0000-4000-8000-000000000011', name: 'flow-x', status: 'done', reason: 'failed', outcome: 'failed' },
+        timestamp: NOW,
+      } as Message,
+      {
+        id: 'wf-c',
+        role: 'system',
+        content: cancelledContent,
+        status: 'complete',
+        customType: 'workflow-result',
+        display: false,
+        details: { runId: 'wf-00000000-0000-4000-8000-000000000012', name: 'flow-y', status: 'done', reason: 'aborted', outcome: 'cancelled' },
+        timestamp: NOW,
+      } as Message,
+    ]
+    const expanded = mountTurn({
+      turn: makeTurn({ isStreaming: false, hasFoldable: true, foldedNotices }),
+      turnInFlight: false,
+      isLastTurn: true,
+      isExpanded: () => true,
+    })
+    const rows = expanded.findAll('[data-testid="turn-folded-notice-workflow"]')
+    expect(rows).toHaveLength(2)
+    const failedDetail = rows[0].find('[data-testid="turn-folded-notice-detail"]')
+    expect(failedDetail.exists()).toBe(true)
+    expect(failedDetail.text()).toContain('BOOM_DETAIL')
+    expect(failedDetail.text()).toContain('/abs/run.jsonl')
+    expect(rows[0].find('[data-testid="turn-folded-notice-status"]').classes()).toContain('text-warn')
+
+    const cancelledStatus = rows[1].find('[data-testid="turn-folded-notice-status"]')
+    expect(cancelledStatus.classes()).not.toContain('text-warn')
+    expect(rows[1].find('[data-testid="turn-folded-notice-detail"]').text()).toContain('/abs/cancel.jsonl')
   })
 
   it('折叠↔展开切换（同实例）：v-memo 不吞形态切换，聚合块随开关增删', async () => {

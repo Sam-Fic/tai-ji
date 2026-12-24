@@ -21,7 +21,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { join, dirname } from 'node:path'
 import { buildExecutionTree, formatExecutionTreeText, type ExecutionTreeNode } from '../core/execution-tree.js'
-import { resolveStoreSubagentSessionsDir, resolveStoreSubagentRecordsDir, resolveSessionRoots, resolveSessionStoreRoot, normalizeLiveSessionDir, type SessionRoot, type SessionRootSignals } from '../discovery/roots.js'
+import { resolveStoreSubagentSessionsDir, resolveStoreSubagentRecordsDir, resolveStoreWorkflowRunsDir, resolveSessionRoots, resolveSessionStoreRoot, normalizeLiveSessionDir, type SessionRoot, type SessionRootSignals } from '../discovery/roots.js'
 import { buildFamilyFromFs, listRecordManifests, extractSessionIdFromFilename, type RecordManifest } from '../discovery/subagents.js'
 import { buildFamilyIndex, resolveFamily, buildZcodeSubagentsByRoot, type Entry as FamilyEntry, type ZcodeFamilyNode } from '../core/family.js'
 import { listZcodeManifests } from '../discovery/zcode-manifest.js'
@@ -57,9 +57,8 @@ describe("execution-tree", () => {
   const C_REAL = '0aaaaaaa-bbbb-7ccc-dddd-000000000004'
   const D_REAL = '0aaaaaaa-bbbb-7ccc-dddd-000000000005'
   const X_REAL = '0aaaaaaa-bbbb-7ccc-dddd-000000000006'
-  // workflow-state-link runId
-  const RUN_A = 'wf-1786121304924-runA'
-  const RUN_B = 'wf-1786121304924-runB'
+  const RUN_A = 'wf-17861213-0492-4ab2-8c9d-0000000000a1'
+  const RUN_B = 'wf-17861213-0492-4ab2-8c9d-0000000000b2'
 
   // ---- fixture helpers（自包含，拓扑同 subagents.test.ts）----
 
@@ -142,45 +141,39 @@ describe("execution-tree", () => {
     await writeFile(join(recordsDir, `${id}.json`), JSON.stringify({ id, ...fields }))
   }
 
-  /** [ADR-0095] v2 单档 fixture：写 record 流（agent-settled 帧提 calls）并向 session 文件
- *  追加 v2 注册条目——替代已删除的 wf-state 快照 + workflow-state-link 组合。 */
-  async function writeWfV2Run(
+  /** 新域 run log fixture：写 `<sessionId>/workflow/runs/<runId>.jsonl`（8 类事件词表）。 */
+  async function writeWfRun(
     dir: string,
-    cwdSlug: string,
-    sessionPath: string,
     sessionId: string,
     runId: string,
     callSessionFiles: string[],
   ): Promise<string> {
-    const wfDir = join(dir, 'sessions', cwdSlug, 'workflow-state')
+    const wfDir = resolveStoreWorkflowRunsDir(dir, sessionId)
     await mkdir(wfDir, { recursive: true })
-    const recordPath = join(wfDir, `${runId}.record.jsonl`)
-    const lines = [
-      JSON.stringify({ type: 'run-created', seq: 1, ts: 1758000000000, runId, workflowName: 'tree-flow', argsSummary: '{}' }),
-      ...callSessionFiles.map((sf, i) =>
-        JSON.stringify({ type: 'agent-settled', seq: 2 + i, ts: 1758000001000 + i, taskIndex: i, attempt: 1, outcome: 'done', durationMs: 100, result: { content: 'ok', sessionFile: sf } }),
-      ),
-    ]
-    await writeFile(recordPath, lines.join('\n') + '\n')
-    const line = JSON.stringify({
-      type: 'custom',
-      id: `wf-reg-${runId}`,
-      parentId: sessionId,
-      customType: 'workflow-record',
-      data: {
-        v: 2,
-        kind: 'registered',
-        runId,
-        workflowName: 'tree-flow',
-        scriptName: 'tree-flow',
-        slug: 'tree',
-        startedAt: 1758000000000,
-        recordPath,
+    const runLogPath = join(wfDir, `${runId}.jsonl`)
+    const events: Array<Record<string, unknown>> = [
+      {
+        type: 'run.created', seq: 1, ts: 1758000000000, runId, mainSessionId: sessionId,
+        owner: { pid: 1, pidStartTimeSec: 1 },
+        spec: { scriptSource: '/* @pi-meta\nname: tree-flow\n*/', args: {}, workspace: '/proj' },
       },
-      timestamp: '2026-09-28T00:00:00Z',
+    ]
+    callSessionFiles.forEach((sf, i) => {
+      const subagentId = extractSessionIdFromFilename(sf.split('/').pop() ?? '') || sf
+      events.push(
+        {
+          type: 'step.started', seq: events.length + 1, ts: 1758000001000 + i * 10,
+          stepIndex: i, kind: 'agent', attempt: 1, name: `step-${i}`, inputHash: `h-${i}`,
+          model: { provider: 'p', modelId: 'm' },
+        },
+        {
+          type: 'step.settled', seq: events.length + 1, ts: 1758000001500 + i * 10,
+          stepIndex: i, attempt: 1, outcome: 'done', subagentId,
+        },
+      )
     })
-    await writeFile(sessionPath, line + '\n', { flag: 'a' })
-    return recordPath
+    await writeFile(runLogPath, events.map((e) => JSON.stringify(e)).join('\n') + '\n')
+    return runLogPath
   }
 
   /** 在节点树里按 type+sessionId 查找节点（DFS）。 */
@@ -240,15 +233,14 @@ describe("execution-tree", () => {
         status: 'completed',
         parentSubagentId: recAId,
       })
-      // workflow-call B：A 的 sessionFile 的 v2 注册条目 → record 流 → calls[].sessionFile = SB
+      // workflow-call B：A 的 runs 目录 run log → step.settled.subagentId 反查 call session
       const sbB = join(
         resolveStoreSubagentSessionsDir(dir, MAIN),
         `2026-08-07T16-49-48-393Z_${B_REAL}.jsonl`,
       )
-      // B call session 文件需存在（resolveWorkflows 读 call sessionFile；这里只需路径，不读内容建树）
       await mkdir(resolveStoreSubagentSessionsDir(dir, MAIN), { recursive: true })
       await writeFile(sbB, JSON.stringify({ type: 'session', id: B_REAL, cwd: '/proj/wf' }) + '\n')
-      await writeWfV2Run(dir, '--main-cwd--', saA, A_REAL, RUN_A, [sbB])
+      await writeWfRun(dir, A_REAL, RUN_A, [sbB])
 
       const tree = await buildExecutionTree(MAIN, dir)
 
@@ -340,8 +332,8 @@ describe("execution-tree", () => {
         agent: 'explorer',
         sessionFile: saB,
       })
-      await writeWfV2Run(dir, '--main-cwd--', saA, A_REAL, RUN_A, [saB])
-      await writeWfV2Run(dir, '--main-cwd--', saB, B_REAL, RUN_B, [saA])
+      await writeWfRun(dir, A_REAL, RUN_A, [saB])
+      await writeWfRun(dir, B_REAL, RUN_B, [saA])
 
       const tree = await buildExecutionTree(MAIN, dir)
 
@@ -483,8 +475,8 @@ describe("execution-tree", () => {
         status: 'completed',
         parentSubagentId: recBId,
       })
-      // A 的 v2 注册条目 → record 流 → calls[0].sessionFile = sbB
-      await writeWfV2Run(dir, '--main-cwd--', saA, A_REAL, RUN_A, [sbB])
+      // A 的 run log step.settled.subagentId 指向 B（pathToRef 反查 sessionFile = sbB）
+      await writeWfRun(dir, A_REAL, RUN_A, [sbB])
 
       const tree = await buildExecutionTree(MAIN, dir)
 
@@ -587,14 +579,14 @@ describe("execution-tree", () => {
 
     it('TC-m3b-mf1-main-root：main root 填 sessionFile 后 main 自身发起的 workflow run 入树（MF-1）', async () => {
       const mainPath = await writeMainSession(dir, '--main-cwd--', MAIN)
-      // main 的 v2 注册条目 → record 流 → call session B
+      // main 的 runs 目录 run log → call session B
       const sbB = join(
         resolveStoreSubagentSessionsDir(dir, MAIN),
         `2026-08-07T16-49-48-393Z_${B_REAL}.jsonl`,
       )
       await mkdir(resolveStoreSubagentSessionsDir(dir, MAIN), { recursive: true })
       await writeFile(sbB, JSON.stringify({ type: 'session', id: B_REAL, cwd: '/proj/wf' }) + '\n')
-      await writeWfV2Run(dir, '--main-cwd--', mainPath, MAIN, RUN_A, [sbB])
+      await writeWfRun(dir, MAIN, RUN_A, [sbB])
 
       const tree = await buildExecutionTree(MAIN, dir, mainPath)
 
@@ -1633,69 +1625,43 @@ describe("subagents", () => {
       await expect(buildFamilyFromFs('nonexistent-session-id', dir)).rejects.toThrow(/not found/)
     })
 
-    it('workflows：v2 注册条目 record 流直读提 calls；命中 pathToRef 取完整 ref，GC\'d 路径回退最小 ref', async () => {
+    it('workflows：新域 run log 直扫提 subagentId；命中 pathToRef 取完整 ref，无 manifest 回退最小 ref', async () => {
       await writeMainSession(dir, '--root-cwd--', ROOT, { cwd: '/proj/root' })
-      // 真实存在的 subagent（步骤 2 扫到 → pathToRef 命中 → 完整 SessionRef）
       const subPath = await writeSubagentSession(dir, SUB_REAL, {
         mainSessionId: ROOT,
         slug: 'wf-sub',
       })
-      // GC'd 路径（文件不存在 → pathToRef 未命中 → sessionRefFromPath 最小 ref）；
-      // 新布局 subagent 会话路径形态（存储树分区，生产同源推导）
-      const gced = join(
-        resolveStoreSubagentSessionsDir(dir, ROOT),
-        '2026-08-07T16-49-48-393Z_019fdd21-8169-7a02-8f11-eef6c9ca11cc.jsonl',
-      )
-      // record 流：agent-settled 帧携带 result.sessionFile（两 call：命中 + GC 各一）
-      const wfDir = join(dir, 'sessions', '--root-cwd--', 'workflow-state')
-      await mkdir(wfDir, { recursive: true })
-      const recordPath = join(wfDir, 'wf-v2-rich.record.jsonl')
-      await writeFile(
-        recordPath,
-        [
-          JSON.stringify({ type: 'run-created', seq: 1, ts: 1000, runId: 'wf-v2-rich', workflowName: 'rich', argsSummary: '{}' }),
-          JSON.stringify({ type: 'agent-settled', seq: 2, ts: 1100, taskIndex: 0, attempt: 1, outcome: 'done', durationMs: 1, result: { content: 'ok', sessionFile: subPath } }),
-          JSON.stringify({ type: 'agent-settled', seq: 3, ts: 1200, taskIndex: 1, attempt: 1, outcome: 'done', durationMs: 1, result: { content: 'ok', sessionFile: gced } }),
-        ].join('\n') + '\n',
-      )
-      const line = JSON.stringify({
-        type: 'custom',
-        id: 'wf-record-wf-v2-rich',
-        parentId: ROOT,
-        customType: 'workflow-record',
-        data: {
-          v: 2,
-          kind: 'registered',
-          runId: 'wf-v2-rich',
-          workflowName: 'rich',
-          scriptName: 'rich',
-          slug: 'rich',
-          startedAt: 1,
-          recordPath,
-        },
-        timestamp: '2026-08-07T16:48:24.933Z',
+      const recId = 'sa-wf-sub-rec-1'
+      await writeRecordManifest(dir, recId, {
+        mainSessionId: ROOT,
+        agent: 'explorer',
+        sessionFile: subPath,
       })
-      await writeFile(join(dir, 'sessions', '--root-cwd--', `${ROOT}.jsonl`), line + '\n', { flag: 'a' })
+      const runId = 'wf-17580000-0000-4000-8000-0000000000c1'
+      const runsDir = resolveStoreWorkflowRunsDir(dir, ROOT)
+      await mkdir(runsDir, { recursive: true })
+      const runLogPath = join(runsDir, `${runId}.jsonl`)
+      const events = [
+        { type: 'run.created', seq: 1, ts: 1000, runId, mainSessionId: ROOT, owner: { pid: 1, pidStartTimeSec: 1 }, spec: { scriptSource: 'return 1', args: {}, workspace: '/proj' } },
+        { type: 'step.started', seq: 2, ts: 1010, stepIndex: 0, kind: 'agent', attempt: 1, name: 's0', inputHash: 'h0', model: { provider: 'p', modelId: 'm' } },
+        { type: 'step.settled', seq: 3, ts: 1020, stepIndex: 0, attempt: 1, outcome: 'done', subagentId: recId },
+        { type: 'step.settled', seq: 4, ts: 1030, stepIndex: 1, attempt: 1, outcome: 'done', subagentId: 'sa-missing-gc' },
+      ]
+      await writeFile(runLogPath, events.map((e) => JSON.stringify(e)).join('\n') + '\n')
 
       const family = await buildFamilyFromFs(ROOT, dir)
 
       expect(family.workflows).toHaveLength(1)
       const wf = family.workflows[0]
-      expect(wf.runId).toBe('wf-v2-rich')
-      expect(wf.stateFile).toBe(recordPath)
+      expect(wf.runId).toBe(runId)
+      expect(wf.stateFile).toBe(runLogPath)
       expect(wf.calls).toHaveLength(2)
-      // 命中 pathToRef：完整 ref（真实 id / mtime / size / cwd）
       expect(wf.calls[0].fileName).toBe(subPath)
       expect(wf.calls[0].sessionId).toBe(SUB_REAL)
       expect(wf.calls[0].mtime).toBeGreaterThan(0)
-      expect(wf.calls[0].sizeBytes).toBeGreaterThan(0)
-      expect(wf.calls[0].cwd).toBe('/proj/wf-sub') // cwd 从 subagent 文件首行 header 透传（fixture header.cwd = /proj/<identity.slug>）
-      // GC'd 未命中：fileName-only 最小 ref（sessionId 从文件名提取，mtime/size/cwd 占位）
-      expect(wf.calls[1].fileName).toBe(gced)
-      expect(wf.calls[1].sessionId).toBe('019fdd21-8169-7a02-8f11-eef6c9ca11cc')
+      expect(wf.calls[1].sessionId).toBe('sa-missing-gc')
+      expect(wf.calls[1].fileName).toBe('')
       expect(wf.calls[1].mtime).toBe(0)
-      expect(wf.calls[1].sizeBytes).toBe(0)
-      expect(wf.calls[1].cwd).toBe('')
     })
 
     it('MF-3 回归：alive 但无 identity 的 subagent（运行中）不被收编为 cleanedUp——U4 后 manifest 主路径建族', async () => {

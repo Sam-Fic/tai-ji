@@ -5,6 +5,7 @@ import {
   ARTIFACT_TARGETS,
   ANCHOR_KINDS,
   ARTIFACT_MARKER,
+  ARTIFACT_MARKER_ACTIONS,
   BRIDGE_LIMITS,
   BRIDGE_PROTOCOL,
   PROVIDER_IDS,
@@ -131,5 +132,16 @@ describe('artifact 契约（形状检查与纯函数）', () => {
     expect(isArtifactMarkerPayload({ action: 'comment_respond', params: { verdict: 'adopted' } })).toBe(true)
     expect(isArtifactMarkerPayload({ action: 'comment_respond', params: { verdict: 'nope' } })).toBe(false)
     expect(commentError('invalid_transition', 'recover').code).toBe('invalid_transition')
+  })
+
+  it('四个工具对应四个 marker action 且 snake_case', () => {
+    expect(ARTIFACT_MARKER_ACTIONS).toEqual(['register', 'present', 'comments_list', 'comment_respond'])
+    for (const action of ARTIFACT_MARKER_ACTIONS) {
+      expect(/^[a-z0-9_]+$/.test(`artifact_${action}`)).toBe(true)
+    }
+  })
+
+  it('present 参数支持调用会话缺省（sessionId 省略）', () => {
+    expect(isArtifactMarkerPayload({ action: 'present', params: { key: { providerId: 'file', artifactId: 'index.html' } } })).toBe(true)
   })
 })

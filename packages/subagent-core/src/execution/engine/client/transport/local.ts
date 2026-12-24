@@ -110,8 +110,10 @@ export interface LocalEngineTransportOptions { // oe-exempt:20261018:framework:s
  */
 export class LocalEngineTransport implements EngineTransport {
   private child: ChildProcess | undefined;
-  /** 主动杀标记（close 置位 / open 复位）：孤儿收割跳过 + 泄漏组杀去重的门。 */
+  /** 主动杀标记（close 置位 / open 复位）：孤儿收割跳过的门。 */
   private intentionalKill = false;
+  /** close 已调（不可逆）：阻止在途 open 在 launch 解析后 spawn 出无人收割的引擎进程。 */
+  private closed = false;
   /** 孤儿收割单代一次标记（exit 投影与宿主 teardown 编排双入口的幂等闸）。 */
   private orphanReapDone = false;
   /** onExit 单次派发闸（多终局只回调一次，契约要求由本实现保证）。 */
@@ -154,6 +156,9 @@ export class LocalEngineTransport implements EngineTransport {
    * 归属概念，local 实现忽略；entryPath/args/cwd/envPrefixes 进 spawn 与 env 构建。
    */
   async open(spec: EngineLaunchSpec): Promise<EngineTransportOpenResult> {
+    if (this.closed) {
+      throw new Error(`local engine transport is already closed (engineId=${this.opts.engineId}); refusing to open`);
+    }
     this.intentionalKill = false;
     this.orphanReapDone = false;
     this.exitNotified = false;
@@ -171,6 +176,9 @@ export class LocalEngineTransport implements EngineTransport {
       hostKind: hostKindOf(this.opts.hostKind, baseEnv),
       env: baseEnv,
     });
+    if (this.closed) {
+      throw new Error(`local engine transport closed while resolving launch (engineId=${this.opts.engineId}); spawn skipped`);
+    }
     const env = buildEngineChildEnv(baseEnv, {
       dataDir: this.opts.dataDir,
       engineNode: this.opts.engineNode ?? launch.command,
@@ -190,6 +198,19 @@ export class LocalEngineTransport implements EngineTransport {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;
+    if (this.closed) {
+      // spawn 后复检命中 closed（如 spawn 桩同步重入 close）：立即杀刚 spawn 的进程并清句柄/监听，绝不留活孤儿。
+      this.intentionalKill = true;
+      if (child.pid !== undefined && child.exitCode === null) {
+        killProcessTree(child.pid, "engine transport closed during open", { engineId: this.opts.engineId });
+      }
+      if (this.child === child) this.child = undefined;
+      child.removeAllListeners();
+      child.stdin?.removeAllListeners();
+      child.stdout?.removeAllListeners();
+      child.stderr?.removeAllListeners();
+      throw new Error(`local engine transport closed during open (engineId=${this.opts.engineId}); spawned child killed`);
+    }
     this.wireChild(child);
     if (child.pid !== undefined) {
       this.pidfileWritten = registerEnginePidfile({
@@ -240,6 +261,7 @@ export class LocalEngineTransport implements EngineTransport {
    * reason 可选（EngineClient.killAll 透传排障 reason；契约上无参调用缺省）。
    */
   async close(reason = "engine channel close"): Promise<void> {
+    this.closed = true;
     this.intentionalKill = true;
     const child = this.child;
     if (child !== undefined && child.pid !== undefined && child.exitCode === null) {
@@ -297,8 +319,9 @@ export class LocalEngineTransport implements EngineTransport {
   /**
    * 泄漏组杀兜底（宿主 teardown 编排尾段；幂等）：握手失败路径（版本越界/握手超时/
    * 启动僵死）引擎进程仍活着——必须组杀，否则 crash 重建循环每次 spawn 泄漏一个常驻
-   * 孤儿（测试机实测积累 370+）。主动杀（close 已置 intentionalKill）与进程已死跳过
-   * 重复发信号；句柄清理（child 置空 + 摘除全部监听）无条件执行——摘监听后 exit 投影
+   * 孤儿（测试机实测积累 370+）。进程已死跳过重复发信号；close 已发组杀但子进程尚未退出
+   * （exitCode === null 且 transport 已 close）时同样补杀，不能因 intentionalKill 跳过留下活孤儿。
+   * 句柄清理（child 置空 + 摘除全部监听）无条件执行——摘监听后 exit 投影
    * 不再触发，协议面终局由调用方的同步 teardown 段承担（与既有 killLeakedAliveChild
    * 语义一致）。
    */
@@ -307,7 +330,7 @@ export class LocalEngineTransport implements EngineTransport {
     if (child === undefined) return;
     this.child = undefined;
     const alreadyDead = child.exitCode !== null || child.signalCode !== null;
-    if (!alreadyDead && !this.intentionalKill && child.pid !== undefined) {
+    if (!alreadyDead && (!this.intentionalKill || this.closed) && child.pid !== undefined) {
       killProcessTree(child.pid, detail, { engineId: this.opts.engineId });
     }
     child.removeAllListeners();

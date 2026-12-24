@@ -28,7 +28,6 @@ import { logger } from '../../infra/logger.js'
 const PROJECTION_STATE_TYPES: ReadonlySet<string> = new Set([
   'session.planState',
   'session.subagents',
-  'session.workflowUpdate',
   'session.commands',
 ])
 

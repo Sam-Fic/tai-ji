@@ -3,7 +3,7 @@
  *
  * core use-connection 是 headless（零 store / 零 DOM），入站消息的副作用回调
  * （session.exited / message.complete / session.subagents / session.subagentEntriesAppended /
- * session.workflowUpdate / 全局 error）与 runtime 崩溃清理
+ * workflowNext:event / 全局 error）与 runtime 崩溃清理
  * （finalizeAllStreaming / clearAllPending）统一归位到本层。
  *
  * 本文件是 renderer 层（可 import store），供 useConnection 装配点经
@@ -24,8 +24,9 @@ import { useChatStore } from '@/stores/chat'
 import { useSessionStore } from '@/stores/session'
 import { usePanelStore } from '@/stores/panel'
 import { useExtensionUIStore } from '@/stores/extension-ui'
+import { usePlanStore } from '@/stores/plan-store'
 import { useSubagentStore } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useToast } from '@/composables/useToast'
 import { handleCompletion } from '@/composables/effects/useCompletionNotify'
 import { consumeForcedExit } from '@/composables/effects/forced-exit-marks'
@@ -33,6 +34,7 @@ import { configureChatNoticeText, createLifecycleEffects } from '@taiji/core'
 import type { LifecycleEffects, InboundEffects } from '@taiji/core'
 import { getViewedVids } from '@taiji/core/domain/drawer'
 import { subagentVirtualId } from '@taiji/shared'
+import { isUiResponseRejectedCode } from '@taiji/ui/extension-host'
 import type { PiEntry, PiToolCallEntryForm, ServerMessageMap, Subagent } from '@taiji/shared'
 import { ensureStreamSubscription } from '@/composables/features/chat/useChat'
 import * as monitor from '@/composables/features/model/quota-call-monitor'
@@ -175,6 +177,12 @@ function handleSessionRestoreFailed(
  * session 也可见。
  */
 function handleSessionError(sessionId: string, payload: { code?: string; message?: string }): void {
+  // 应答未被 runtime 受理（请求已终结 / 未送达 pi）：respond 的返回值只代表帧已出站，
+  // 旧路径已在 onRespondDelivered 乐观置起 planReview 「已应答待帧」标记——按事实回滚，
+  // 避免客户端同时呈现「已应答」抑制态与报错。
+  if (isUiResponseRejectedCode(payload.code)) {
+    usePlanStore().clearPlanReviewAnswered(sessionId)
+  }
   const text = t('connection.sessionRequestFailed', { message: payload.message ?? 'Unknown error' })
   useChatStore().markSessionError(sessionId, text)
   useToast().error(text)
@@ -250,9 +258,18 @@ function handleAssistantMessageEnd(sessionId: string, payload: ServerMessageMap[
   monitor.recordProviderCall(sessionId, payload.messageId)
 }
 
-/** 处理 session.workflowUpdate 事件（workflow 增量信号兜底）。update 锚定 protocol SSOT（MF-4）。 */
-function handleWorkflowUpdate(sessionId: string, update: ServerMessageMap['session.workflowUpdate']['update']): void {
-  useWorkflowStore().triggerWorkflowReload(sessionId, update.status ?? 'unknown')
+/**
+ * 处理 workflowNext:event 增量帧（workflow 域重做 next，B6 G6-2b 接线）。
+ * 帧只失效不直写 store（C-data-04）：取窄型 `{sessionId, runId, seq}` 调 store 的
+ * onWorkflowNextFrame 触发该 session 分区重取；event payload 不进 store。
+ * 帧形状锚 protocol SSOT（ServerMessageMap['workflowNext:event']）。
+ */
+function handleWorkflowNextFrame(sessionId: string, payload: ServerMessageMap['workflowNext:event']): void {
+  useWorkflowNextStore().onWorkflowNextFrame({
+    sessionId: payload.sessionId || sessionId,
+    runId: payload.runId,
+    seq: payload.seq,
+  })
 }
 
 /** 全局 error 兜底（无 sessionId 无 id 的 server-push error → toast 提示）。 */
@@ -287,7 +304,7 @@ export function createInboundEffects(): InboundEffects {
     onSubagents: handleSubagents,
     onSubagentEntries: handleSubagentEntries,
     onAssistantMessageEnd: handleAssistantMessageEnd,
-    onWorkflowUpdate: handleWorkflowUpdate,
+    onWorkflowNextFrame: handleWorkflowNextFrame,
     onGlobalError: handleGlobalError,
     onSessionError: handleSessionError,
   }

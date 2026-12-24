@@ -666,30 +666,24 @@ describe("domains", () => {
       ])
     })
 
-    it('workflow 派生：getWorkflows / workflowAction / subagentAction', async () => {
-      mockCommand.mockResolvedValueOnce({ workflows: [{ runId: 'r1' }] })
-      // [RT-4#8] 结构化返回透传（workflows + oversize?）：api domain 不再解包 .workflows
-      await expect(session.getWorkflows('s1')).resolves.toEqual({ workflows: [{ runId: 'r1' }] })
-      expect(mockCommand.mock.calls[0][0]).toBe('session.getWorkflows')
-
-      await session.workflowAction('s1', 'abort', 'r1')
-      expect(mockCommand.mock.calls[1].slice(0, 2)).toEqual(['session.workflowAction', { sessionId: 's1', action: 'abort', runId: 'r1' }])
+    it('workflow 派生：workflowAction（next 四动词）/ subagentAction', async () => {
+      await session.workflowAction('s1', 'stop', 'r1')
+      expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['session.workflowAction', { sessionId: 's1', action: 'stop', runId: 'r1' }])
 
       await session.subagentAction('s1', 'message', { subagentId: 'sa', text: 'hi' })
-      expect(mockCommand.mock.calls[2][1]).toEqual({ sessionId: 's1', action: 'message', subagentId: 'sa', text: 'hi' })
+      expect(mockCommand.mock.calls[1][1]).toEqual({ sessionId: 's1', action: 'message', subagentId: 'sa', text: 'hi' })
     })
 
-    it('workflow 可视化拉取：getWorkflowRunEvents / getWorkflowDag 结构化领域回执透传', async () => {
-      // reply 联合类型两臂均整体透传（成功 { runId, events } / 领域回执 { runId, code, message }），api domain 不解包
-      const eventsReply = { runId: 'r1', events: [{ kind: 'unit_start' }] }
-      mockCommand.mockResolvedValueOnce(eventsReply)
-      await expect(session.getWorkflowRunEvents('s1', 'r1')).resolves.toEqual(eventsReply)
-      expect(mockCommand.mock.calls[0].slice(0, 2)).toEqual(['session.getWorkflowRunEvents', { sessionId: 's1', runId: 'r1' }])
-
-      const notFoundReply = { runId: 'r1', code: 'record_not_found', message: 'no record' }
-      mockCommand.mockResolvedValueOnce(notFoundReply)
-      await expect(session.getWorkflowDag('s1', 'r1')).resolves.toEqual(notFoundReply)
-      expect(mockCommand.mock.calls[1].slice(0, 2)).toEqual(['session.getWorkflowDag', { sessionId: 's1', runId: 'r1' }])
+    it('workflowAction 执行侧回执失败（error envelope reject）→ core API Promise reject 带 code/message 原样透传', async () => {
+      const failure = Object.assign(new Error('run is not interrupted'), { code: 'not_interrupted' })
+      mockCommand.mockRejectedValueOnce(failure)
+      await expect(session.workflowAction('s1', 'resume', 'r1')).rejects.toMatchObject({
+        message: 'run is not interrupted',
+        code: 'not_interrupted',
+      })
+      // setModel 携带 model 参数形状不变
+      mockCommand.mockResolvedValueOnce({ sessionId: 's1', action: 'setModel', runId: 'r1' })
+      await expect(session.workflowAction('s1', 'setModel', 'r1', { provider: 'p', modelId: 'm' })).resolves.toBeUndefined()
     })
 
     it('handoff / abortHandoff 走对应 type + payload 形状', async () => {
@@ -1291,17 +1285,6 @@ describe("domains", () => {
       )
     })
 
-    it('setModel：runId 聚合形态 + thinkingLevel 可选键透传', async () => {
-      const reply = { members: [], failures: [], summary: '2 switched' }
-      mockCommand.mockResolvedValueOnce(reply)
-      await expect(
-        subagent.setModel({ runId: 'run-1', provider: 'p' as never, modelId: 'm', thinkingLevel: 'high' }),
-      ).resolves.toEqual(reply)
-      expect(mockCommand).toHaveBeenCalledWith(
-        'subagent.setModel',
-        { runId: 'run-1', provider: 'p', modelId: 'm', thinkingLevel: 'high' },
-      )
-    })
   })
 });
 

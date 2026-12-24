@@ -402,21 +402,16 @@ export function formatDisplayItem(item: DisplayItem, theme: ThemeLike): string {
 }
 
 // ============================================================
-// Workflow view 格式化（WorkflowsView / detail-content 专用差异段）
+// Workflow 状态徽标与活动/阶段行格式化
 //
-// 自 views/format.ts 并入（D7-① 双轨合并）：workflow 视图特有的 badge/phase/
-// trace 行格式化在此作差异段保留。并入时收敛的同构构件——ThemeLike、
-// formatElapsedSeconds（本文件版含小时分支，>1h 显示 "1h15m" 而非 "75m30s"）、
-// segFillColored、padToVisible（后者已随 C4 迁 ../tui/tui-kit.ts，消费方直接 import）。
+// ThemeLike / formatElapsedSeconds / segFillColored / padToVisible 等共享构件
+// 单源在 ../tui/tui-kit.ts（消费方直接 import）。
 // ============================================================
 
-// ── Workflow view 布局常量 ────────────────────────────────────
+// ── 状态与布局常量 ────────────────────────────────────────────
 
-// views 专属布局常量（SIDEBAR_WIDTH / PROMPT_FOLD_LINES / OUTPUT_TRUNCATE_BYTES /
-// BOX_BORDER_CHARS / BUDGET_TOKENS_DIVISOR / MAX_TOOL_CALLS_DISPLAY）已沉回
-// ../tui/views/view-constants.ts（就近消费方，post-convergence C4）；
 // 终端兜底零件（终端行数兜底、翻页兜底步长）单定义在 ../tui/tui-kit.ts。
-// ELLIPSIS 留此：formatActivityLine / formatPhaseLine（本文件）亦消费，非 views 专属。
+// ELLIPSIS 供 formatActivityLine / formatPhaseLine（本文件）消费。
 export const ELLIPSIS = "\u2026"; // U+2026
 
 /** formatElapsed 的毫秒→秒换算。 */

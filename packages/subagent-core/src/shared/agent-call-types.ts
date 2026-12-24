@@ -276,12 +276,10 @@ export interface AgentResult { // oe-exempt:20261023:framework:执行结果载�
  */
   sessionFile?: string;
  /**
- * [conformance MF-6] 本调用的 subagent record id（§7 M2 顺带项，修 RW §2.1 断链）：
- * workflow2 引擎把它经 StepDispatchResult.memberSubagentId 写进运行日志 step 事件，
- * GUI 成员详情入口（SubagentTab / AgentTabContent / WorkflowVizOverlayHost）据此定位
- * 子代理——此前 AgentResult 不携带子代理 id，写点恒缺席。由 dispatch 链生产点从
- * record.id 透传（非引擎协议字段，纯宿主侧载荷）；缺省 undefined = 旧调用方/失败
- * 早退形态（零迁移）。
+ * [conformance MF-6] 本调用的 subagent 子代理 id：workflow 宿主端口把它作为
+ * AgentDispatchResult.subagentId 透传给引擎，由 step.settled.subagentId 写进新域
+ * 运行日志，GUI 成员详情入口据此定位子代理。由 dispatch 链生产点从 record.id
+ * 透传（非引擎协议字段，纯宿主侧载荷）；缺省 undefined = 旧调用方/失败早退形态。
  */
   subagentId?: string;
  /**

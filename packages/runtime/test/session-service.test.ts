@@ -1809,18 +1809,7 @@ describe('SessionService · Facade', () => {
     }
   }
 
-  describe('workflowAction + subagentAction（扩展 slash command 转发）', () => {
-    it('workflowAction 转发 /workflows <action> <runId> 到 pi prompt', async () => {
-      const { id, client } = await setup.seedSession()
-      vi.mocked(client.prompt).mockClear()
-      await setup.service.workflowAction(id, 'abort', 'wf-run-1')
-      expect(client.prompt).toHaveBeenCalledWith('/workflows abort wf-run-1')
-    })
-
-    it('workflowAction session 不活跃 → throw', async () => {
-      await expect(setup.service.workflowAction('ghost', 'abort', 'wf-x')).rejects.toThrow('not active')
-    })
-
+  describe('subagentAction（扩展 slash command 转发）', () => {
     it('subagentAction cancel 转发 /subagents cancel <subagentId> --req=<uuid> 到 pi prompt', async () => {
       const { id, client } = await setup.seedSession()
       vi.mocked(client.prompt).mockClear()

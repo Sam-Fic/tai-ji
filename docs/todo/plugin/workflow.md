@@ -1,6 +1,6 @@
 # workflow 域全链路现状分析
 
-状态：已失效——分析对象随 workflow2 重构删除（2026-12-15 清查：tool-workflow.ts / tool-workflow-script.ts / workflow-events.ts / jsonl-run-store.ts 等旧编排域文件已全删，文中锚点与行号不再对应任何现存代码；插件化裁决如需重启，以 docs/extensions/subagents/architecture.md §2.1 workflow2 域现状重测后另开登记）
+状态：已失效——分析对象随 workflow2 重构删除（2026-12-15 清查：tool-workflow.ts / tool-workflow-script.ts / workflow-events.ts / jsonl-run-store.ts 等旧编排域文件已全删，文中锚点与行号不再对应任何现存代码；插件化裁决如需重启，以 docs/extensions/subagents/architecture.md §2 workflow 域现状重测后另开登记）
 
 `docs/todo/plugin-pluginization.md` 分域分析之 workflow 分册。逐层实测锚点，判定每个「固定点」性质，给原语表达力评估与有序步骤。行号均为本分支实测。
 

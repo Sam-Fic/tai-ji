@@ -28,7 +28,7 @@ import { NAMESPACE_MISMATCH, validateNamespaceBinding } from '@taiji/shared/plug
 import { errorWithCode } from '../../utils/errors.js'
 import { toConfigKey, fromConfigKey, isConfigKey } from './api/config-api.js'
 import { HookPipeline, OBSERVE_HOOK_TYPES } from './hook-pipeline.js'
-import { UiRequestQueue } from './ui-request-queue.js'
+import { UiRequestQueue, type ResolvedUiRequest } from './ui-request-queue.js'
 import { PermissionStorage } from './plugin-permission-storage.js'
 import { EXTERNAL_PLUGIN_ENABLED, EXTERNAL_PLUGIN_DISABLED, EXTERNAL_PLUGIN_DISABLED_MESSAGE } from './plugin-security.js'
 import { resolveEsmLoaderExecArgv } from './plugin-esm-execargv.js'
@@ -1262,9 +1262,9 @@ export class PluginService implements IPluginService {
   // 经模块级 clearRemovedSessionData 分发，session-lifecycle.ts delete 直调；生存路径
   // exit/forceQuit/restore 清场不清插件数据）。IPluginService 同名条目同批删除。
 
-  /** 处理前端返回的 UI 响应（供 server.ts 调用）。委托 UiRequestQueue。 */
-  handleUiResponse(requestId: string, result: unknown): void {
-    this.uiRequestQueue.handleResponse(requestId, result)
+  /** 处理前端返回的 UI 响应（供 server.ts 调用）。委托 UiRequestQueue；返回命中归属 / null（miss）。 */
+  handleUiResponse(requestId: string, result: unknown): ResolvedUiRequest | null {
+    return this.uiRequestQueue.handleResponse(requestId, result)
   }
 
   private broadcastPluginList(): void {

@@ -3,6 +3,9 @@
  *
  * 覆盖：tablist/tab 语义（role + aria-selected）、选中态类（bg-elevated + shadow-1）、
  * 44px 触控档（--m-tap）、点击切换 emit update:modelValue。
+ * 并入桌面紧凑档（overlay-drawer 方案 C，spec §4.1-3）：compact track（bg-bg-input /
+ * p-[2px] / 圆角 6px）与项（h-7 / 13px / 选中 surface-hover + neutral-fg）、
+ * optionAttrs 逐项透传、方向键循环 + Home/End + 焦点跟随；移动档既有形态零漂移。
  *
  * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/segmented-control.test.ts
  */
@@ -48,8 +51,8 @@ describe('SegmentedControl（spec §6.6 段控）', () => {
     const tabs = w.findAll('[role="tab"]')
     for (const tab of tabs) {
       expect(tab.attributes('aria-selected')).toBe('false')
-      expect(tab.classes()).not.toContain('bg-bg-elevated')
-      expect(tab.classes()).not.toContain('shadow-1')
+    expect(tab.classes()).not.toContain('bg-bg-elevated')
+    expect(tab.classes()).not.toContain('shadow-1')
     }
     // 全 -1 会把段控整体键盘锁死——无选中时锚点落首段（tabindex=0），其余 -1
     expect(tabs[0].attributes('tabindex')).toBe('0')
@@ -70,8 +73,7 @@ describe('SegmentedControl（spec §6.6 段控）', () => {
  * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/segmented-control-compact.test.ts
  */
 
-const OPTIONS_m1 = [
-  { value: 'trace', label: '实例 2' },
+const OPTIONS_m1 = [  { value: 'trace', label: '实例 2' },
   { value: 'events', label: '事件 5' },
   { value: 'timeline', label: '时间线' },
 ]
@@ -86,7 +88,7 @@ describe('SegmentedControl compact 档（spec §4.1-3 内容子段统一）', ()
     const tabs = w.findAll('[role="tab"]')
     for (const tab of tabs) {
       expect(tab.classes()).toContain('h-7')
-      expect(tab.classes()).toContain('text-[length:var(--text-sm)]')
+    expect(tab.classes()).toContain('text-[length:var(--text-sm)]')
       // 移动 44px 触控档不进 compact
       expect(tab.classes()).not.toContain('min-h-[var(--m-tap)]')
     }
@@ -106,8 +108,7 @@ describe('SegmentedControl compact 档（spec §4.1-3 内容子段统一）', ()
     const w = mount(SegmentedControl, {
       props: {
         modelValue: 'trace',
-        options: OPTIONS_m1,
-        label: '明细段',
+        options: OPTIONS_m1,        label: '明细段',
         size: 'compact',
         optionAttrs: (option) => ({
           'data-testid': `run-detail-tab-${option.value}`,

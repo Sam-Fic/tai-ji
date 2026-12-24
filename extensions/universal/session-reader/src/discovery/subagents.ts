@@ -7,7 +7,7 @@ import { buildFamilyIndex, resolveFamily } from '../core/family.js'
 import { listZcodeManifests } from './zcode-manifest.js'
 import { resolveSessionRoots, resolveSessionStoreRoot, resolveStoreSubagentRecordsDir, listSessionStorePartitions, type SessionFileMeta } from './roots.js'
 import { parseSessionHeader, readSessionHeaderFirstLine } from './session-header.js'
-import { resolveWorkflows, resolveWorkflow2Runs, workflow2RunsDirOf } from './workflows.js'
+import { resolveWorkflowRuns, workflowRunsDirOf } from './workflows.js'
 
 /**
  * [M2 discovery] 从文件系统构建某 session 的完整家族（IO 适配层）。
@@ -66,11 +66,8 @@ export async function buildFamilyFromFs(sessionId: string, agentDir: string): Pr
 
   // ---- 6. workflows（enrichRefs 回填已删除，ext-simplify-04 U4/E2：fileName/cwd 占位
   //      零文本读者，family 路径维持 core 层占位空串；富字段的消费者 = formatFamilyText 展示）----
-  // [B11④] workflow run log 发现 ∪ 旧注册条目通道，runId 去重（workflow2 优先）。
-  const wf2Runs = await resolveWorkflow2Runs(workflow2RunsDirOf(agentDir, sessionId), scan.pathToRef)
-  const legacyWfRuns = await resolveWorkflows(sessionId, scan.sessionIdToPath, scan.pathToRef)
-  const seenWfIds = new Set(wf2Runs.map((w) => w.runId))
-  family.workflows = [...wf2Runs, ...legacyWfRuns.filter((w) => !seenWfIds.has(w.runId))]
+  // workflow run log 发现（新域 runs 目录直扫；旧条目通道已随 workflow 域重做删除）。
+  family.workflows = await resolveWorkflowRuns(workflowRunsDirOf(agentDir, sessionId), scan.pathToRef)
 
   return family
 }
@@ -113,7 +110,7 @@ interface FamilyFsScan {
   fileStats: Map<string, { mtime: number; size: number }>
   /** sessionId → 真实文件路径，供 workflows 找目标文件 */
   sessionIdToPath: Map<string, string>
-  /** path → 完整 SessionRef（含真实 cwd/fileName/mtime/size），供 workflow calls 反查 */
+  /** path 或 subagent 记录 id → 完整 SessionRef（含真实 cwd/fileName/mtime/size），供 workflow calls 反查 */
   pathToRef: Map<string, SessionRef>
   /** 已扫描到的 subagent 文件路径集合，供 manifest 孤儿判定（alive 则跳过 manifest） */
   aliveSubPaths: Set<string>
@@ -224,13 +221,16 @@ async function collectSubagentIdentities(
     })
     scan.fileStats.set(realId, { mtime: meta.mtime, size: meta.size })
     scan.sessionIdToPath.set(realId, meta.path)
-    scan.pathToRef.set(meta.path, {
+    const ref: SessionRef = {
       sessionId: realId,
       fileName: meta.path,
       mtime: meta.mtime,
       sizeBytes: meta.size,
       cwd: h.cwd ?? '',
-    })
+    }
+    scan.pathToRef.set(meta.path, ref)
+    scan.pathToRef.set(realId, ref)
+    if (manifest) scan.pathToRef.set(manifest.id, ref)
   }
 }
 
@@ -490,7 +490,7 @@ export async function listRecordManifests(agentDir: string): Promise<RecordManif
 // ============================================================
 //
 // workflow-state 发现链路（resolveWorkflows / extractCallSessionFiles /
-// readRunSnapshot / sessionRefFromPath）已迁至 discovery/workflows.ts（w5 架构归位，
+// run log 发现 / sessionRefFromPath）已迁至 discovery/workflows.ts（w5 架构归位，
 // SSOT §6.3 workflow 与 subagent 发现解耦）。本函数被 find.ts + workflows.ts 共用，
 // 故留原位 export。
 

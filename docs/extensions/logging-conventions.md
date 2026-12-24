@@ -23,13 +23,14 @@ pi 宿主层（`ExtensionAPI` / `ExtensionContext`）**不提供 logger 接口**
 |------|------|------|----------|--------------|--------|
 | **AI 实时** | tool result / block reason（pi 原生） | hook block、tool 执行错误——AI 据此修正行为 | 对话流内 | 是 | session.jsonl (message entry) |
 | **事后排查** | `logger.warn` / `logger.error` → `pi.appendEntry` | 内部降级、竞态、manifest 失败、IO 清理失败 | **否** | **否** | session.jsonl (custom entry) |
+| **托管观测** | `logger.info` → 文件日志 | 低频生命周期 / 人机交互事件（dialog 队列进出、引擎反向通道交互等排障必读事件） | **否** | **否** | `<agentDir>/logs/<extName>-YYYY-MM-DD.log`（`TAIJI_AGENT_EXT_LOG=1` 或 `TAIJI_AGENT_DEBUG=1` 落盘；不进 appendEntry） |
 | **开发者调试** | `logger.debug` → 文件日志 | 开发期深度排查，默认 no-op | **否** | **否** | `~/.pi/agent/logs/<extName>-YYYY-MM-DD.log` |
 | **用户操作反馈** | `ctx.ui.notify`（直接调，不经 logger） | 用户主动触发命令的结果（如 `/workflow list` 执行结果） | 通知区 | 否 | 否 |
 
 ### 关键约束
 
 1. **禁止裸 `console.*` 与 `process.stderr.write` 单通道日志**——raw stderr 在 TUI 下污染 input 区，且 pi 不捕获 extension stderr（落盘语义见「问题背景」），日志一律走 `@zhushanwen/pi-extension-logger`。仅两种形态允许 stderr 直出：logger 自身故障的终极兜底（`system-prompt/src/index.ts` 先例）；terminal 态日志的「stderr 直出 + appendEntry 持久化」双通道（`structured-output/src/loop-gate.ts` `writeTerminatedLog` 先例——持久化由 appendEntry 承担，stderr 只为 taiji tee 即时可见）。存量 stderr 单通道未迁移点：`cache-probe/src/index.ts`、`ext-guards` stale-ctx 降级（`src/index.ts`）——新增代码不得仿写，待后续收敛
-2. **`notify` 只给用户操作反馈**——诊断信息不用 notify（会刷屏），走 `logger.warn`/`error`
+2. **`notify` 只给用户操作反馈**——诊断信息不用 notify（会刷屏），走 `logger.warn`/`error`；低频生命周期观测走 `logger.info`
 3. **tool error 不需要额外 notify**——pi 原生 tool result 已在对话流里显示给用户和 AI，再 notify 是冗余
 4. **hook block reason 不走 logger**——直接 `return { block: true, reason }`，pi 自动作为 tool error 回灌 AI
 
@@ -88,16 +89,22 @@ try {
 
 `getLogger` 返回的 logger 在 `setPiHandle` 注入 pi 后自动生效 appendEntry（闭包读全局实时值，不是创建时的快照）。注入前 `warn`/`error` 降级到文件日志。
 
-### debug 文件日志
+### debug / info 文件日志
 
 默认 no-op。开发期开启：
 
 ```bash
-TAIJI_AGENT_DEBUG=1 pi          # DEBUG 全量：所有用 getLogger 的 extension 都写文件日志
-TAIJI_AGENT_EXT_LOG=1 pi        # INFO 级落盘：debug() 重标 info 写入（taiji 托管环境由 runtime spawn 时注入此变量 + 7 天保留期清理）
+TAIJI_AGENT_DEBUG=1 pi          # DEBUG 全量：所有用 getLogger 的 extension 都写文件日志，level 原样标注
+TAIJI_AGENT_EXT_LOG=1 pi        # INFO 级落盘：info() 原级写入；debug() 重标 info 写入（taiji 托管环境由 runtime spawn 时注入此变量 + 7 天保留期清理）
 ```
 
 日志位置：`~/.pi/agent/logs/<extName>-YYYY-MM-DD.log`（或 `$PI_CODING_AGENT_DIR/logs/`——taiji 隔离环境为 `~/.taiji/agent/logs/`）。
+
+`logger.info(msg, data?)` 是托管观测档的显式写法——低频、排障必读的生命周期 / 人机交互事件（如 dialog 队列进出与裁决结果、引擎反向通道交互、反向请求被丢帧告警）用它，与 `logger.debug` 下的行为差异：
+
+- **始终原级标注 `[info]`**：`TAIJI_AGENT_EXT_LOG=1` 下 `info()` 直接写 `[info]`；`debug()` 在同模式下只为兼容存量调用被重标为 `[info]`。`TAIJI_AGENT_DEBUG=1` 下 `info()` 仍标 `[info]`，`debug()` 标 `[debug]`。两变量同时注入按 `DEBUG` 全量优先。
+- **不进 `pi.appendEntry`**：与 `debug` 同通道；持久化审计只属于 `warn` / `error`（生命周期事件进 session 流是噪音）。
+- **生产语义**：taiji runtime spawn 恒注入 `TAIJI_AGENT_EXT_LOG=1`，`info()` 在托管环境默认落盘；裸 pi 独立用户零磁盘影响。
 
 > **统一开关**：所有 extension 的 debug 开关统一使用 `TAIJI_AGENT_DEBUG=1`（DEBUG 全量）/ `TAIJI_AGENT_EXT_LOG=1`（INFO 级观测档），不要新增 `PI_*_DEBUG` / `PENDING_DEBUG` 这类 per-extension 变量；未接入共享 logger 的 extension 也应读取同一个变量。
 
@@ -134,6 +141,7 @@ pi.registerCommand("my-cmd", async (_args, ctx) => {
 | `console.error("[subagents] X failed:", err)` | `logger.error("X failed", { reason: String(err) })` | appendEntry 持久化 |
 | `console.warn("[subagents] skip Y:", id)` | `logger.warn("skip Y", { id })` | appendEntry 持久化 |
 | `console.debug("[subagents] Z intermediate", detail)` | `logger.debug("Z intermediate", detail)` | 默认 no-op，开发期文件日志 |
+| `console.info("[subagents] queue head", detail)` | `logger.info("queue head", detail)` | 托管观测档：`TAIJI_AGENT_EXT_LOG=1` 落盘 `[info]`，不进 appendEntry |
 | `ctx.ui.notify("[ext] internal error", "warning")` | `logger.error("internal error")` | 诊断信息不刷屏 |
 | `return { block: true, reason: "..." }` | 不变 | hook block 是给 AI 的正确通道 |
 | `ctx.ui.notify("Command done", "info")` | 不变 | 用户操作反馈保留 notify |

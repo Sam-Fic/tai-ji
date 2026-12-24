@@ -965,7 +965,7 @@ Pi 的 extension loader 使用 [jiti](https://github.com/unjs/jiti) 加载 TypeS
 **红线速查**（详释见 logging-conventions「关键约束」）：
 
 1. **禁止一切裸 `console.*`**（`log` / `info` / `warn` / `error`），无论是否本次引入，必须当场直接修复，统一接 `@zhushanwen/pi-extension-logger`
-2. **日志按受众选唯一通道**：AI 实时感知 = tool result / `return { block: true, reason }`；事后排查 = `logger.warn`/`error` → `pi.appendEntry`；开发者调试 = `logger.debug` 文件日志（`TAIJI_AGENT_DEBUG=1` 全量 / `TAIJI_AGENT_EXT_LOG=1` INFO 级）；用户操作反馈 = `ctx.ui.notify`
+2. **日志按受众选唯一通道**：AI 实时感知 = tool result / `return { block: true, reason }`；事后排查 = `logger.warn`/`error` → `pi.appendEntry`；托管观测 = `logger.info` 文件日志（低频生命周期 / 人机交互事件，`TAIJI_AGENT_EXT_LOG=1` 落盘；不进 appendEntry）；开发者调试 = `logger.debug` 文件日志（`TAIJI_AGENT_DEBUG=1` 全量 / `TAIJI_AGENT_EXT_LOG=1` INFO 级）；用户操作反馈 = `ctx.ui.notify`
 3. **禁止新增 per-extension 的 `PI_*_DEBUG` / `<EXT>_DEBUG` 变量**——开关统一走上一条的两个变量
 4. **不可恢复错误用 `throw`**——由 Pi 框架的 `ExtensionRunner.onError()` 捕获并渲染到 TUI，不用 console 输出
 5. 跨 session 异步使用 `ctx.ui.notify` 时，用 `safeNotify()` 包装防 stale context 错误（见 [§11.1](#111-stale-context-检测)）

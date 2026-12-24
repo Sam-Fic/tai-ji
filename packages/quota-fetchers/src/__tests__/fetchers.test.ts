@@ -110,9 +110,10 @@ describe('kimiFetcher', () => {
     expect(await kimiFetcher.fetchQuota('c', 'api-key')).toEqual({ ok: false, reason: 'network' })
   })
 
-  it('shape guard 失败（limits 类型漂移）→ parse', async () => {
+  it('shape guard 失败（limits/usages 类型漂移）→ parse', async () => {
     expect(await fetchOk(kimiFetcher, { limits: 'abc' })).toEqual({ ok: false, reason: 'parse' })
-    expect(await fetchOk(kimiFetcher, { usage: 'abc' })).toEqual({ ok: false, reason: 'parse' })
+    // usage 已退出窗口读取面（仅 requires 存在性），容器漂移断言换 usages（week/month 数据源）
+    expect(await fetchOk(kimiFetcher, { usage: { limit: 1, used: 0 }, usages: 'abc' })).toEqual({ ok: false, reason: 'parse' })
   })
 
   it('limits 与 usage 均缺失 → no-subscription', async () => {
@@ -120,12 +121,17 @@ describe('kimiFetcher', () => {
     expect(await fetchOk(kimiFetcher, { limits: [] })).toEqual({ ok: false, reason: 'no-subscription' })
   })
 
-  it('成功路径：5h + week 绝对量 + month 无限', async () => {
+  it('成功路径：5h 绝对量 + week/month ratio 窗（usages.*，wire 官方口径）', async () => {
     const out = await fetchOk(kimiFetcher, {
       limits: [
         { detail: { limit: 100, remaining: 60, resetTime: '2026-08-23T12:00:00.000Z' } },
       ],
       usage: { limit: 2000, used: 500, resetTime: '2026-08-24T12:00:00.000Z' },
+      usages: {
+        limit_7d: { used_ratio: 0.5, reset_time: '2026-08-30T10:00:00.000Z' },
+        limit_month_total: { used_ratio: 0.25, reset_time: '2026-09-22T10:00:00.000Z' },
+        limit_month_code: { used_ratio: 0.4, reset_time: '2026-09-22T10:00:00.000Z' },
+      },
     })
     expect(out).toEqual({
       ok: true,
@@ -133,8 +139,9 @@ describe('kimiFetcher', () => {
         label: 'Kimi Coding',
         wins: [
           { pct: 40, used: 40, limit: 100, unit: 'requests', resetSec: 7200 },
-          { pct: 25, used: 500, limit: 2000, unit: 'requests', resetSec: 93600 },
-          { pct: null, resetSec: null },
+          { pct: 50, resetSec: 604800 },
+          // month_total 首命中（对齐官方 UI 月额度数值），month_code 兜底不参与
+          { pct: 25, resetSec: 2592000 },
         ],
       },
     })
@@ -161,6 +168,7 @@ describe('kimiFetcher', () => {
     const out = await fetchOk(kimiFetcher, {
       limits: [{ detail: { limit: 100, resetTime: '2026-08-23T12:00:00.000Z' } }],
       usage: { limit: 2000, used: 500 },
+      usages: { limit_7d: { used_ratio: 0.25, reset_time: '2026-08-30T10:00:00.000Z' } },
     })
     expect(out.ok).toBe(true)
     if (out.ok) {
@@ -170,24 +178,41 @@ describe('kimiFetcher', () => {
     }
   })
 
-  it('week 窗口 used 缺失（limit 在）→ INFINITE_WIN（不产 pct=0 假未用）', async () => {
+  it('week 窗口 limit_7d 缺失（5h 在）→ INFINITE_WIN（真 wire 无周字段时整窗隐藏，不产 pct=0 假未用）', async () => {
     const out = await fetchOk(kimiFetcher, {
       limits: [{ detail: { limit: 100, remaining: 60 } }],
       usage: { limit: 2000, resetTime: '2026-08-24T12:00:00.000Z' },
+      usages: { limit_month_total: { used_ratio: 0.25, reset_time: '2026-09-22T10:00:00.000Z' } },
     })
     expect(out.ok).toBe(true)
     if (out.ok) {
       expect(out.data.wins[0]).toMatchObject({ pct: 40 })
       expect(out.data.wins[1]).toEqual({ pct: null, resetSec: null })
+      // month 不受 week 缺失影响
+      expect(out.data.wins[2]).toMatchObject({ pct: 25 })
     }
   })
 
-  // ── wire 形态实测锚点（2026-09-24，api.kimi.com/coding/v1/usages 真响应）──
-  // 真响应的数值字段以**字符串数值**下发（`"100"`）、detail 提供 `used` 而非 `remaining`，
-  // 顶层还有 booster_wallet / usages 等未知字段。曾按「纯 number + remaining 形态」收紧
-  // guard（假想 wire），拒真响应归 parse → 额度查询恒「获取失败」。本组锁定真实形态。
+  it('month 窗口 limit_month_total 缺失 → 回退 limit_month_code（首命中生效）', async () => {
+    const out = await fetchOk(kimiFetcher, {
+      limits: [{ detail: { limit: 100, remaining: 60 } }],
+      usage: { limit: 2000, used: 500 },
+      usages: { limit_month_code: { used_ratio: 0.4, reset_time: '2026-09-22T10:00:00.000Z' } },
+    })
+    expect(out.ok).toBe(true)
+    if (out.ok) {
+      expect(out.data.wins[2]).toMatchObject({ pct: 40, resetSec: 2592000 })
+    }
+  })
 
-  it('真响应形态：字符串数值 + detail.used（无 remaining）→ 正确窗口，未知字段放行', async () => {
+  // ── wire 形态实测锚点（2026-09-24 首采 / 2026-12-22 复采补 usages 月窗，api.kimi.com/coding/v1/usages 真响应）──
+  // 真响应的数值字段以**字符串数值**下发（`"100"`）、detail 提供 `used` 而非 `remaining`；
+  // 顶层还有 booster_wallet / usages 等额外字段（usages.limit_5h/limit_month_* 现为
+  // week/month 窗官方数据源，limit_7d 实测未下发 → week 整窗隐藏）。曾按「纯 number +
+  // remaining 形态」收紧 guard（假想 wire），拒真响应归 parse → 额度查询恒「获取失败」。
+  // 本组锁定真实形态。
+
+  it('真响应形态：字符串数值 + detail.used（无 remaining）+ usages 月窗 → 正确窗口，未知字段放行', async () => {
     const out = await fetchOk(kimiFetcher, {
       usage: { limit: '100', used: '71', remaining: '29', resetTime: '2026-08-24T12:00:00.001143Z' },
       limits: [
@@ -196,22 +221,25 @@ describe('kimiFetcher', () => {
           detail: { limit: '100', used: '100', resetTime: '2026-08-23T12:00:00.001143Z' },
         },
       ],
+      usages: {
+        limit_5h: { used_ratio: 0.1305, reset_time: '2026-08-23T16:48:02Z' },
+        limit_month_total: { used_ratio: 0.2905, reset_time: '2026-12-31T11:48:03Z' },
+        limit_month_code: { used_ratio: 0.2905, reset_time: '2026-12-31T11:48:03Z' },
+      },
       booster_wallet: { id: 'opaque', balance: { amount: '20000000000' } },
     })
-    expect(out).toEqual({
-      ok: true,
-      data: {
-        label: 'Kimi Coding',
-        wins: [
-          { pct: 100, used: 100, limit: 100, unit: 'requests', resetSec: 7200 },
-          { pct: 71, used: 71, limit: 100, unit: 'requests', resetSec: 93600 },
-          { pct: null, resetSec: null },
-        ],
-      },
-    })
+    expect(out.ok).toBe(true)
+    if (!out.ok) return
+    // 5h：limits[0] 绝对量口径不变（usages.limit_5h 同窗共存不参与）
+    expect(out.data.wins[0]).toEqual({ pct: 100, used: 100, limit: 100, unit: 'requests', resetSec: 7200 })
+    // week：真响应无 limit_7d → 整窗隐藏
+    expect(out.data.wins[1]).toEqual({ pct: null, resetSec: null })
+    // month：limit_month_total.used_ratio ×100（浮点直乘不取整，29.049…）
+    expect(out.data.wins[2].pct).toBeCloseTo(29.05, 10)
+    expect(out.data.wins[2].resetSec).toBe(11238483)
   })
 
-  it('used 显式提供时优先于 remaining 折算（两者并存）', async () => {
+  it('used 显式提供时优先于 remaining 折算（两者并存，5h 窗）', async () => {
     const out = await fetchOk(kimiFetcher, {
       limits: [{ detail: { limit: 100, used: 25, remaining: 60 } }],
       usage: { limit: 100, used: 25, remaining: 75 },
@@ -219,7 +247,6 @@ describe('kimiFetcher', () => {
     expect(out.ok).toBe(true)
     if (out.ok) {
       expect(out.data.wins[0]).toMatchObject({ pct: 25, used: 25, limit: 100 })
-      expect(out.data.wins[1]).toMatchObject({ pct: 25, used: 25, limit: 100 })
     }
   })
 
@@ -238,7 +265,8 @@ describe('kimiFetcher', () => {
       usage: {},
     })).toEqual({ ok: false, reason: 'parse' })
     expect(await fetchOk(kimiFetcher, {
-      usage: { limit: 100, used: true },
+      limits: [{ detail: { used: true } }],
+      usage: {},
     })).toEqual({ ok: false, reason: 'parse' })
     expect(await fetchOk(kimiFetcher, {
       limits: [{ detail: { remaining: { value: 1 } } }],
@@ -1503,6 +1531,10 @@ describe('kimiFetcher — A2-1 错误通道 + A2-3 绝对量', () => {
   const kimiBody = {
     limits: [{ detail: { limit: 500, remaining: 375, resetTime: new Date(Date.now() + 3_600_000).toISOString() } }],
     usage: { limit: 2000, used: 500, resetTime: new Date(Date.now() + 86_400_000).toISOString() },
+    usages: {
+      limit_7d: { used_ratio: 0.25, reset_time: new Date(Date.now() + 604_800_000).toISOString() },
+      limit_month_total: { used_ratio: 0.75, reset_time: new Date(Date.now() + 2_592_000_000).toISOString() },
+    },
   }
 
   it('HTTP 401 → reason=unauthorized', async () => {
@@ -1535,24 +1567,24 @@ describe('kimiFetcher — A2-1 错误通道 + A2-3 绝对量', () => {
     expect(outcome).toEqual({ ok: false, reason: 'no-subscription' })
   })
 
-  it('成功：5h/周窗口均输出绝对量 used/limit/unit=requests（数据不再折算 pct 后丢弃）', async () => {
+  it('成功：5h 绝对量 + week/month ratio（usages.* 口径，月窗含于同端点）', async () => {
     mockFetch.mockResolvedValue(jsonResponse(kimiBody))
 
     const outcome = await kimiFetcher.fetchQuota('cred', 'api-key')
 
     expect(outcome.ok).toBe(true)
     if (!outcome.ok) return
-    const [win5h, winWk] = outcome.data.wins
+    const [win5h, winWk, winMonth] = outcome.data.wins
     // 5h：limit=500 remaining=375 → used=125 pct=25
     expect(win5h.pct).toBe(25)
     expect(win5h.used).toBe(125)
     expect(win5h.limit).toBe(500)
     expect(win5h.unit).toBe('requests')
-    // 周：used=500 limit=2000 → pct=25
+    // week/month：limit_7d / limit_month_total 仅 used_ratio（×100），无绝对量字段
     expect(winWk.pct).toBe(25)
-    expect(winWk.used).toBe(500)
-    expect(winWk.limit).toBe(2000)
-    expect(winWk.unit).toBe('requests')
+    expect(winWk.used).toBeUndefined()
+    expect(winMonth.pct).toBe(75)
+    expect(winMonth.used).toBeUndefined()
   })
 
   it('limit=0 的窗口维持 INFINITE（pct=null，无绝对量字段）', async () => {

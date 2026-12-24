@@ -3139,8 +3139,8 @@ describe("tool-handler", () => {
   const WF_CALL = '019w6bbb-0000-7000-b000-000000000002' // workflow call 的目标 session（call-jump）
   const SUB_WF_ROOT = '019w6ccc-0000-7000-b000-000000000003' // 发起 workflow 的 subagent session（MF-2）
 
-  /** workflow2 runId（`wf2-<13 位毫秒时戳>-<12 hex>`；持久化文件名 = `<runId>.jsonl`）。 */
-  const wf2Id = (n: number): string => `wf2-1758000000000-abcdef01234${n}`
+  /** 新域 runId（`wf-<uuid v4>`；持久化文件名 = `<runId>.jsonl`）。 */
+  const wf2Id = (n: number): string => `wf-17580000-0000-4000-8000-${String(n).padStart(12, '0')}`
 
   /** 写 main session（header + 1 条 user 消息，让 outline 有 turn）。返回绝对路径。 */
   async function wfMainSession(
@@ -3165,35 +3165,36 @@ describe("tool-handler", () => {
     return path
   }
 
-  /** [B11④] workflow run log 首帧 run.created（v:1 信封）。 */
+  /** workflow run log 首帧 run.created（新域 8 事件格式；workflowName 经 @pi-meta name 解析）。 */
   function wf2Created(runId: string, workflowName: string, mainSessionId: string = WF_ROOT): Record<string, unknown> {
     return {
-      v: 1, type: 'run.created', seq: 1, ts: 1758000000000, runId, mainSessionId, workflowName,
-      displayScriptPath: `/${workflowName}.js`, scriptSource: 'await agent({ description: "step" })', args: {},
+      type: 'run.created', seq: 1, ts: 1758000000000, runId, mainSessionId,
+      owner: { pid: 1 },
+      spec: { scriptSource: `/* @pi-meta\nname: ${workflowName}\n*/\nawait agent({ description: "step" })`, args: {}, workspace: '/proj' },
     }
   }
 
   function wf2StepStarted(seq: number, stepIndex: number, name: string): Record<string, unknown> {
-    return { v: 1, type: 'step.started', seq, ts: 1758000000000 + seq * 100, stepIndex, attempt: 1, name, inputHash: `h-${stepIndex}`, reuse: false }
+    return {
+      type: 'step.started', seq, ts: 1758000000000 + seq * 100, stepIndex, kind: 'agent', attempt: 1, name,
+      inputHash: `h-${stepIndex}`, model: { provider: 'prov', modelId: 'm1' },
+    }
   }
 
-  /** step.settled：sessionFile 是执行树跳转指针的唯一承载位（信封顶层），result.sessionId 为 call sessionId。 */
+  /** step.settled：subagentId 是成员跳转指针（LLM 经 sa-id 深读）。 */
   function wf2StepSettled(
     seq: number,
     stepIndex: number,
     call: { sessionId?: string; sessionFile?: string },
-    usageTokens = 15,
   ): Record<string, unknown> {
     return {
-      v: 1, type: 'step.settled', seq, ts: 1758000000000 + seq * 500, stepIndex, attempt: 1, outcome: 'done', durationMs: 1400,
-      ...(call.sessionFile !== undefined ? { sessionFile: call.sessionFile } : {}),
-      result: { ok: true, value: 'ok', rawText: 'ok', ...(call.sessionId !== undefined ? { sessionId: call.sessionId } : {}) },
-      usage: { input: 10, output: 5, totalTokens: usageTokens },
+      type: 'step.settled', seq, ts: 1758000000000 + seq * 500, stepIndex, attempt: 1, outcome: 'done',
+      ...(call.sessionId !== undefined ? { subagentId: call.sessionId } : {}),
     }
   }
 
-  function wf2RunSettled(seq: number, outcome = 'done'): Record<string, unknown> {
-    return { v: 1, type: 'run.settled', seq, ts: 1758000002000, outcome }
+  function wf2RunSettled(seq: number, outcome = 'completed'): Record<string, unknown> {
+    return { type: 'run.settled', seq, ts: 1758000002000, outcome }
   }
 
   /** 写 workflow run log（`<dataDir>/ext-sessions/<sessionId>/workflow/runs/<runId>.jsonl`，dataDir = dirname(agentDir)）。 */
@@ -3258,10 +3259,9 @@ describe("tool-handler", () => {
       expect(d.skippedRuns).toBeUndefined()
       expect(d.runs).toHaveLength(1)
       expect(d.runs[0].runId).toBe(runId)
-      expect(d.runs[0].status).toBe('done')
+      expect(d.runs[0].status).toBe('completed')
       expect(d.runs[0].script).toBe('rec-flow')
       expect(d.runs[0].steps).toHaveLength(1)
-      expect(d.runs[0].steps[0].sessionFile).toBe(callSession)
       expect(d.runs[0].steps[0].sessionId).toBe(WF_CALL)
       expect(r.content[0].type).toBe('text')
       expect((r.content[0] as { text: string }).text).toContain(runId)
@@ -3284,7 +3284,7 @@ describe("tool-handler", () => {
       await wf2RunLog(dir, WF_ROOT, intId, [
         wf2Created(intId, 'int-flow'),
         wf2StepStarted(2, 0, 'crashed-step'),
-        { v: 1, type: 'run.interrupted', seq: 3, ts: 1758000009000, cause: 'crash', reason: 'process killed' },
+        { type: 'run.interrupted', seq: 3, ts: 1758000009000, reason: 'shutdown' },
       ])
       const r2 = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const d2 = r2.details as { runs: Array<{ runId: string; status: string }>; skippedRuns?: unknown[] }
@@ -3292,7 +3292,7 @@ describe("tool-handler", () => {
       expect(d2.runs.find((x) => x.runId === intId)?.status).toBe('interrupted')
     })
 
-    it('[B11④][裁决 2=A] 旧格式 .record.jsonl：列表通道不进发现；存量注册条目锚定的旧流进 skippedRuns；按 runId 查询显式 legacy_format_unsupported', async () => {
+    it('旧格式（.record.jsonl 与旧 wf2- runId）：列表不进发现；按 runId 显式查询 legacy_format_unsupported（含无新 run 场景）', async () => {
       const slug = '--wf-legacy--'
       await wfMainSession(dir, slug, WF_ROOT)
       const runsDir = join(dirname(dir), 'ext-sessions', WF_ROOT, 'workflow', 'runs')
@@ -3312,7 +3312,7 @@ describe("tool-handler", () => {
       expect(d0.runs).toEqual([])
       expect(d0.runIds).toEqual([])
 
-      // ② 存量盘上 v2 注册条目（recordPath 锚点指向旧流）：发现链仍列出该 run，但概览显式报不兼容
+      // ② 旧条目通道已随 workflow 域重做删除：存量注册条目不再进发现链（旧流不进列表）
       const sessionPath = join(dir, 'sessions', slug, `${WF_ROOT}.jsonl`)
       await writeFile(
         sessionPath,
@@ -3327,12 +3327,10 @@ describe("tool-handler", () => {
         { flag: 'a' },
       )
       const r1 = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
-      const d1 = r1.details as { runs: unknown[]; runIds: string[]; skippedRuns?: Array<{ runId: string; reason: string }> }
-      // runIds 只收成功渲染的 run（概览契约）；被跳过的 run 只在 skippedRuns 出声
+      const d1 = r1.details as { runs: unknown[]; runIds: string[]; skippedRuns?: unknown[] }
       expect(d1.runIds).toEqual([])
       expect(d1.runs).toEqual([])
-      expect(d1.skippedRuns).toEqual([expect.objectContaining({ runId: 'wf-legacy-1', reason: 'legacy_format_unsupported' })])
-      expect(r1.content[0].text).toContain('legacy_format_unsupported')
+      expect(d1.skippedRuns).toBeUndefined()
 
       // ③ 按 runId 查询仅存旧格式的 run：显式报不兼容（不落「无匹配」泛化提示）
       const r2 = await handleSessionRead({ action: 'workflow', session: WF_ROOT, runId: 'wf-legacy-1' }, { agentDir: dir })
@@ -3343,7 +3341,28 @@ describe("tool-handler", () => {
       expect(r2.content[0].text).not.toContain('无匹配')
     })
 
-    it('TC-w6-single-run：单 run 概览，content 含 run 头行/budget/step，details.runs/runIds 非空', async () => {
+    it('旧 wf2- runId 的 .jsonl 文件：不进发现链；会话内零新 run 时显式查询仍报 legacy_format_unsupported', async () => {
+      const slug = '--wf-legacy-wf2--'
+      await wfMainSession(dir, slug, WF_ROOT)
+      const runsDir = join(dirname(dir), 'ext-sessions', WF_ROOT, 'workflow', 'runs')
+      await mkdir(runsDir, { recursive: true })
+      const oldRunId = 'wf2-1765500000000-abcdefabcdef'
+      await writeFile(
+        join(runsDir, `${oldRunId}.jsonl`),
+        JSON.stringify({ v: 1, type: 'run.created', seq: 1, ts: 1, runId: oldRunId, workflowName: 'old' }) + '\n',
+      )
+
+      const list = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
+      expect((list.details as { runs: unknown[] }).runs).toEqual([])
+
+      const one = await handleSessionRead({ action: 'workflow', session: WF_ROOT, runId: oldRunId }, { agentDir: dir })
+      const d = one.details as { runs: unknown[]; requestedRunId?: string }
+      expect(d.runs).toEqual([])
+      expect(d.requestedRunId).toBe(oldRunId)
+      expect(one.content[0].text).toContain('legacy_format_unsupported')
+    })
+
+    it('TC-w6-single-run：单 run 概览，content 含 run 头行/step，details.runs/runIds 非空', async () => {
       const slug = '--wf-single--'
       await wfMainSession(dir, slug, WF_ROOT)
       const callSession = join(dir, 'sessions', slug, `${WF_CALL}.jsonl`)
@@ -3355,25 +3374,22 @@ describe("tool-handler", () => {
         runs: Array<{
           runId: string
           status: string
-          steps: Array<{ sessionId: string; sessionFile: string }>
+          steps: Array<{ sessionId: string }>
         }>
         runIds: string[]
       }
       expect(d.runs).toHaveLength(1)
       expect(d.runs[0].runId).toBe(runId)
-      expect(d.runs[0].status).toBe('done')
+      expect(d.runs[0].status).toBe('completed')
       expect(d.runs[0].steps).toHaveLength(1)
       expect(d.runs[0].steps[0].sessionId).toBe(WF_CALL)
-      expect(d.runs[0].steps[0].sessionFile).toBe(callSession)
       expect(d.runIds).toEqual([runId])
       // content 含 renderWorkflowOverview 输出
       const text = r.content[0].text
       expect(text).toContain(`run: ${runId}`)
-      expect(text).toContain('[done]')
-      expect(text).toContain('budget:')
+      expect(text).toContain('[completed]')
       expect(text).toContain('#0')
       expect(text).toContain('call=' + WF_CALL.slice(0, 12))
-      expect(text).toContain(callSession)
     })
 
     it('TC-w6-multi-run：多 run 拼接，content 含两段 overview，runs.length===2', async () => {
@@ -3474,7 +3490,7 @@ describe("tool-handler", () => {
       // 第一次：workflow 概览，拿 call sessionId
       const rWf = await handleSessionRead({ action: 'workflow', session: WF_ROOT }, { agentDir: dir })
       const dWf = rWf.details as {
-        runs: Array<{ steps: Array<{ sessionId: string; sessionFile: string }> }>
+        runs: Array<{ steps: Array<{ sessionId: string }> }>
       }
       expect(dWf.runs).toHaveLength(1)
       const callSessionId = dWf.runs[0].steps[0].sessionId

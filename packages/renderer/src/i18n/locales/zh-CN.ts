@@ -20,6 +20,7 @@ import canvas from './zh-CN/canvas'
 import modelTiers from './zh-CN/modelTiers'
 import find from './zh-CN/find'
 import subagent from './zh-CN/subagent'
+import workflowNext from './zh-CN/workflow-next'
 import archive from './zh-CN/archive'
 import piSetup from './zh-CN/piSetup'
 import dirBrowser from './zh-CN/dirBrowser'
@@ -39,7 +40,7 @@ export default {
   // canvas.ts 同款并入（运行时 key = panel.canvas.*——problem-solve-canvas U7 组件文案）；
   // subagent.ts 同款并入（运行时 key = panel.sideDrawer.*——SubagentTab 组件自有文案，
   // 无 ui 组件消费故留守本壳）；sideDrawer 显式浅合并（浅展开会整棵覆盖 ui panel 的
-  // sideDrawer 子树，抹掉 workflowPending 等既有 key）
+  // sideDrawer 子树，抹掉 sideDrawer 既有 key）
   panel: {
     ...panel,
     ...tray,
@@ -48,6 +49,9 @@ export default {
     // modelTiers.ts 只含 modelTiers 子树，展开并入 panel 命名空间（运行时 key =
     // panel.modelTiers.*——model-tiers wave-2 composer 档位入口文案，workflow-viz 同款）
     ...modelTiers,
+    // workflow-next.ts 同款并入（运行时 key = panel.workflowNext.*——workflow 域重做
+    // B5 G5-4 新 overlay 组件族文案）
+    ...workflowNext,
     sideDrawer: { ...panel.sideDrawer, ...subagent.sideDrawer },
   },
   workspace,

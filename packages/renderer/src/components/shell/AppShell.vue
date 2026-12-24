@@ -50,6 +50,8 @@
     <!-- workflow-viz overlay 全局单例容器（workflow-visualization U6/D8）：关闭态壳 v-if
          不渲染（DOM 零痕迹，像素轨基线安全）；盖全屏跨双 pane，绑定发起 pane 的 session。 -->
     <WorkflowVizOverlayHost />
+    <!-- 托盘「改模型」双下拉浮卡全局单例：Teleport body，关态零 DOM，跨 split mode 只此一份。 -->
+    <WorkflowSetModelPopoverHost />
   </div>
 </template>
 
@@ -70,6 +72,7 @@ import AsideRegion from './AsideRegion.vue'
 import SidebarResizeHandle from './SidebarResizeHandle.vue'
 import MainPanel from './MainPanel.vue'
 import WorkflowVizOverlayHost from '@/components/panel/workflow-viz/overlay/WorkflowVizOverlayHost.vue'
+import WorkflowSetModelPopoverHost from '@/components/panel/workflow-next/WorkflowSetModelPopoverHost.vue'
 import RemoteLinkDialog from '@/components/remote-link/RemoteLinkDialog.vue'
 import AsyncErrorFallback from '@/components/ui/AsyncErrorFallback.vue'
 import { createLazyChunkRetry } from '@/components/ui/lazy-chunk-retry'

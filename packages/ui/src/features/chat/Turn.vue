@@ -167,29 +167,22 @@
           <div
             v-for="row in foldedRows"
             :key="`${row.type}:${row.id}`"
-            class="flex items-baseline gap-2 py-[3px] text-[length:var(--text-xs)]"
+            class="flex flex-col py-[3px] text-[length:var(--text-xs)]"
             :data-testid="`turn-folded-notice-${row.type}`"
           >
-            <component
-              :is="FOLDED_TYPE_ICON[row.type]"
-              class="size-[13px] shrink-0 self-center text-neutral-dim"
-              stroke-width="1.6"
-            />
-            <span class="shrink-0 text-neutral-mid">{{ t(FOLDED_TYPE_WORD_KEY[row.type]) }}</span>
-            <span
-              class="min-w-0 flex-1 truncate font-mono text-neutral-dim"
-              :title="row.fullText"
-            >{{ row.summary }}</span>
-            <span
-              class="shrink-0 font-mono tabular-nums"
-              :class="row.outcome === 'failed' ? 'text-warn' : 'text-neutral-dim'"
-              data-testid="turn-folded-notice-status"
-            >{{ foldedStatusText(row, t) }}</span>
-            <span
-              v-if="row.durationMs !== undefined"
-              class="shrink-0 font-mono tabular-nums text-neutral-dim"
-            >{{ formatDurationHms(row.durationMs) }}</span>
-            <span class="ml-1 shrink-0 font-mono text-neutral-faint" data-testid="turn-folded-notice-id">{{ row.id }}</span>
+            <div class="flex items-baseline gap-2">
+              <component :is="FOLDED_TYPE_ICON[row.type]" class="size-[13px] shrink-0 self-center text-neutral-dim" stroke-width="1.6" />
+              <span class="shrink-0 text-neutral-mid">{{ t(FOLDED_TYPE_WORD_KEY[row.type]) }}</span>
+              <span class="min-w-0 flex-1 truncate font-mono text-neutral-dim" :title="row.fullText">{{ row.summary }}</span>
+              <span class="shrink-0 font-mono tabular-nums" :class="row.outcome === 'failed' ? 'text-warn' : 'text-neutral-dim'" data-testid="turn-folded-notice-status">{{ foldedStatusText(row, t) }}</span>
+              <span v-if="row.durationMs !== undefined" class="shrink-0 font-mono tabular-nums text-neutral-dim">{{ formatDurationHms(row.durationMs) }}</span>
+              <span class="ml-1 shrink-0 font-mono text-neutral-faint" data-testid="turn-folded-notice-id">{{ row.id }}</span>
+            </div>
+            <p
+              v-if="foldedNoticeDetailText(row) !== null"
+              class="break-words font-mono text-neutral-dim"
+              data-testid="turn-folded-notice-detail"
+            >{{ foldedNoticeDetailText(row) }}</p>
           </div>
         </div>
         <!-- 单层 v-for 渲染 trace 区单元（正文块 + 聚合块两型）。:key 两型键空间不相交
@@ -298,7 +291,7 @@ import TextRow from './TextRow.vue'
 import ProcessAggregateBlock from './ProcessAggregateBlock.vue'
 import BashOutputBlock from './BashOutputBlock.vue'
 import SystemNotice from './SystemNotice.vue'
-import { FOLDED_TYPE_ICON, FOLDED_TYPE_WORD_KEY, foldedStatusText } from './folded-notice'
+import { FOLDED_TYPE_ICON, FOLDED_TYPE_WORD_KEY, foldedNoticeDetailText, foldedStatusText } from './folded-notice'
 import { useTurnElapsed } from './composables/useTurnElapsed'
 import { formatDurationHms } from './format-utils'
 import { useChatViewDeps, useChatDensity } from './chat-view-deps'

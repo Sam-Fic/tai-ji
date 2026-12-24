@@ -49,7 +49,7 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   getCommands: vi.fn().mockResolvedValue({ commands: [] }),
   // RT-4#8 起 API 返结构化形状 { subagents, oversize }（store 按此解构）
   getSubagents: vi.fn().mockResolvedValue({ subagents: [], oversize: false }),
-  getWorkflows: vi.fn().mockResolvedValue({ workflows: [], oversize: false }),
+  workflowNextList: vi.fn().mockResolvedValue({ runs: [] }),
 }))
 vi.mock('@taiji/core/transport/api/domains/chat', () => ({
   getHistory: mocks.getHistory,
@@ -280,7 +280,7 @@ describe('useSidebar 接缝（TC-1..TC-4）', () => {
   it('TC-5 重连边沿对聚焦 session 重新拉取 subagent/workflow（首连不拉；分区数据刷新用户可见）', async () => {
     const sessionDomain = await import('@taiji/core/transport/api/domains/session')
     const getSubagentsMock = sessionDomain.getSubagents as ReturnType<typeof vi.fn>
-    const getWorkflowsMock = sessionDomain.getWorkflows as ReturnType<typeof vi.fn>
+    const workflowNextListMock = sessionDomain.workflowNextList as ReturnType<typeof vi.fn>
     const record: Subagent = {
       subagentId: 'sa-1',
       sessionFile: null,
@@ -290,7 +290,7 @@ describe('useSidebar 接缝（TC-1..TC-4）', () => {
       status: 'running',
     }
     getSubagentsMock.mockClear()
-    getWorkflowsMock.mockClear()
+    workflowNextListMock.mockClear()
     getSubagentsMock.mockResolvedValueOnce({ subagents: [record], oversize: false })
 
     const sidebar = useSidebar()
@@ -301,18 +301,18 @@ describe('useSidebar 接缝（TC-1..TC-4）', () => {
     notifyConnectedEdge()
     await new Promise((r) => setTimeout(r, 0))
     expect(getSubagentsMock).not.toHaveBeenCalled()
-    expect(getWorkflowsMock).not.toHaveBeenCalled()
+    expect(workflowNextListMock).not.toHaveBeenCalled()
 
     useSessionStore().applySnapshot({ groups: [group([summary('s1')])] })
     await sidebar.selectSession('s1')
     getSubagentsMock.mockClear()
-    getWorkflowsMock.mockClear()
+    workflowNextListMock.mockClear()
 
     // 重连边沿：对聚焦 s1 重新拉取（RPC 直读磁盘，不依赖派生缓存事件）；分区更新 = 侧栏列表数据源
     notifyConnectedEdge()
     await new Promise((r) => setTimeout(r, 0))
     expect(getSubagentsMock).toHaveBeenCalledWith('s1')
-    expect(getWorkflowsMock).toHaveBeenCalledWith('s1')
+    expect(workflowNextListMock).toHaveBeenCalledWith('s1')
     expect(useSubagentStore().getRecordsBySession('s1')).toEqual([record])
   })
 
@@ -347,13 +347,13 @@ describe('selectSession 订阅建立 + 不主动拉列表（remove-bandaids 反�
     expect(mocks.ensureStreamSub).toHaveBeenCalledWith('sess-A', expect.anything(), expect.anything())
   })
 
-  it('selectSession 不调 getSubagents/getWorkflows（stateSnapshot / workflowUpdate 信号提供），多次切换一致', async () => {
+  it('selectSession 不调 getSubagents/workflowNextList（stateSnapshot / workflowNext 帧提供），多次切换一致', async () => {
     const sessionDomain = await import('@taiji/core/transport/api/domains/session')
     const sidebar = useSidebar()
     await sidebar.selectSession('sess-A')
     await sidebar.selectSession('sess-B')
 
     expect(sessionDomain.getSubagents).not.toHaveBeenCalled()
-    expect(sessionDomain.getWorkflows).not.toHaveBeenCalled()
+    expect(sessionDomain.workflowNextList).not.toHaveBeenCalled()
   })
 })

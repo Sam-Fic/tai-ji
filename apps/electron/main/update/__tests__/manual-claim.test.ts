@@ -1,3 +1,11 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tryClaimManualAsset } from '../manual-claim.js'
+import { appendUpdateError } from '../error-log.js'
+import type { UpdateErrorPayload } from '@taiji/shared'
+import { createStartupErrorQueue } from '../startup-error-queue.js'
 /**
  * manual-claim（u3-claim）验收测试：手动产物认领三重校验 + move + preloaded 登记。
  *
@@ -13,10 +21,6 @@
  *
  * 运行：cd apps/electron/main && npx vitest run update/__tests__/
  */
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from 'vitest'
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 
 // ─── 路径重定向 + mock 注入点 ─────────────────────────────────────
 
@@ -61,10 +65,6 @@ vi.mock('node:fs', async (importOriginal) => {
   }
 })
 
-import { tryClaimManualAsset } from '../manual-claim.js'
-import { appendUpdateError } from '../error-log.js'
-import { createStartupErrorQueue } from '../startup-error-queue.js'
-import type { UpdateErrorPayload } from '@taiji/shared'
 
 const appendUpdateErrorMock = vi.mocked(appendUpdateError)
 
@@ -316,8 +316,8 @@ describe('u3-claim preloaded-write tolerance', () => {
   })
 })
 
-// ── startup-error-queue（自同目录独立文件并簇：纯内存队列，不触 node:fs，与本文件 fs mock 无交集）──
-
+// ===== 并入自 startup-error-queue.test.ts（机械合并：test-growth 文件数棘轮）=====
+describe("merged:startup-error-queue.test.ts", () => {
 function rejection(reason: string): UpdateErrorPayload {
   return { stage: 'replacing', message: '', errorCode: `COMPAT_FERRY_REJECTED:${reason}` }
 }
@@ -353,4 +353,5 @@ describe('startup-error-queue：启动相位升级错误补投', () => {
     queue.drain()
     expect(sent).toEqual([rejection('no-update-credential')])
   })
+})
 })

@@ -983,7 +983,7 @@ function scanSessionMeta(filePath: string, degraded?: ScanDegradedStats): Scanne
  * findScannedSessionFileById 等）必须传 force 旁路——pi 是外部进程
  * 写文件，不在显式失效覆盖内，若走 TTL 缓存，刚落盘 session 的查找会在窗口内静默返回
  * 空（05-scan-caching D9-1 审查修正，plan M-3）。[U2 路径解析单点直查 D5]
- * getSubagents / getWorkflows / getPlanState 查询路径已改 resolveQuerySessionRef 直查单点
+ * getSubagents / getPlanState 查询路径已改 resolveQuerySessionRef 直查单点
  * （登记表 → meta 缓存反查、force 仅 miss 回退兜底），getSubagentHistory 经 getSubagents
  * 间接定位——均不再每次传 force。
  */

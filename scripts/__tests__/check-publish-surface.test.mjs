@@ -447,15 +447,15 @@ describe('checkExportsKeyCoverage（检查项 5：顶层 exports 键集 ⊆ publ
   })
   it('缺键子入口 → 红（定性含整体替换与 ERR_PACKAGE_PATH_NOT_EXPORTED）', () => {
     const problems = checkExportsKeyCoverage(
-      { '.': {}, './workflow2': {}, './workflows/*': {} },
+      { '.': {}, './workflow': {}, './workflows/*': {} },
       { '.': {}, './workflows/*': {} },
     )
     expect(problems.length).toBe(1)
-    expect(problems[0]).toContain('"./workflow2" 未被 publishConfig.exports 覆盖')
+    expect(problems[0]).toContain('"./workflow" 未被 publishConfig.exports 覆盖')
     expect(problems[0]).toContain('ERR_PACKAGE_PATH_NOT_EXPORTED')
   })
   it('全覆盖 → 绿；通配键 ./workflows/* 与发布面同形即覆盖', () => {
-    const top = { '.': {}, './engine/paths': {}, './workflow2': {}, './workflows/*': {} }
+    const top = { '.': {}, './engine/paths': {}, './workflow': {}, './workflows/*': {} }
     expect(checkExportsKeyCoverage(top, { ...top })).toEqual([])
   })
   describe('exportsKeyCovers（单星通配覆盖判定）', () => {

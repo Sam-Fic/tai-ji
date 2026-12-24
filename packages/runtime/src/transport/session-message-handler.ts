@@ -3,8 +3,8 @@
  * Extracted from RuntimeServer to reduce file size.
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, WorkflowRunEventsReply, WorkflowDagReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
-import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, buildNoticeFrame, isResyncReason, isMessageId } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, PendingUiTerminationReason, ServerMessage, PlanStateView, SessionSummary, SessionRevokeMessageReply, SessionEditAndResendReply, SessionSurface, SessionGroup, ConfirmedEntry, Message, ServerMessageMap, ResyncReason } from '@taiji/shared'
+import { MESSAGE_BLOCKED_CODE, NOTICE_APPEND_DETAILS_MAX_BYTES, NOTICE_APPEND_LOG_UNAVAILABLE, NOTICE_APPEND_TEXT_MAX_BYTES, NOTICE_APPEND_TOO_LARGE, PENDING_UI_TERMINATION_REASONS, buildNoticeFrame, isResyncReason, isMessageId } from '@taiji/shared'
 
 /**
  * segments 快照登记（MF-1-2 / ADR-0043，delivery.submit 与 editAndResend 成功臂共用）：
@@ -46,7 +46,7 @@ function deliverySubmitPayloadError(
 // 归档域错误码闭集（session-archive 设计 D5，u-rpc-wiring）：envelope code 词表成员判定
 // 用（词表外 string code 不透传），值引用——不手抄字面量。
 import { ARCHIVE_ERROR_CODES } from '@taiji/shared'
-import { getDataDir } from '@taiji/shared/paths'
+import { getDataDir, isPiSessionId } from '@taiji/shared/paths'
 import type { ISessionService } from '../interfaces.js'
 // chat-log 会话日志端口（T-b1）：transport 只经类型消费（实例由 SessionService 门面持有，
 // 经 ctx.chatLog 读取）——runtime-layering §2「transport = 纯路由」；本文件的 services
@@ -91,6 +91,10 @@ import type { BusClient } from '../services/message-bus/types.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import { SessionDeliveryTopic, stripDeliveryMarkers } from './session-delivery-topic.js'
 import { ModelTiersSessionMessageHandler } from './model-tiers-message-handler.js'
+// workflow-next 域 RPC 端口（type-only）：实例由组合根 index.ts 构造并注入 ctx，transport
+// 只做参数提取→调接口→组装响应（runtime-layering §2「transport = 纯路由」，不做业务判定）。
+import type { WorkflowNextControl } from '../services/workflow-next/control.js'
+import type { WorkflowNextQueries } from '../services/workflow-next/run-queries.js'
 import { submitReceiptOf } from '../services/session/message-dispatcher.js'
 // 权威拉取与冷读（W2，session.getState 后端）：按会话 id 的薄查询服务。实例由
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
@@ -128,6 +132,14 @@ export type ArchiveRpcPort = Pick<
   'archive' | 'unarchive' | 'purgeArchive' | 'purgeArchiveBatch' | 'listArchiveEntries'
 >
 
+/**
+ * workflow-next 域 WS 消费端口（B6 切流终态 + B5/G5-3 拉取）：两个 case（session.workflowAction
+ * 与 session.workflowNextList）的调用窄视图（Pick 收窄——动作词表校验归 control.action，
+ * sessionId 形态校验归 handler 参数提取）。实例由组合根 index.ts 构造并注入 ctx，
+ * transport 不再经 services 模块槽值导入。
+ */
+export type WorkflowNextRpcPort = Pick<WorkflowNextControl, 'action'> & Pick<WorkflowNextQueries, 'list'>
+
 /** Interface for server methods needed by this handler */
 export interface SessionHandlerContext extends MessageHandlerContext {
   /**
@@ -143,7 +155,7 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    *   成员不应让 switch 请求失败。
    * - getPlanState（plan 模式重设计 D1⑥）：SessionRecords.getPlanState 冷路径读取
    *   （session-records.ts:510，磁盘 JSONL → scanPlanStateEntries 派生）。SessionService
-   *   已按 workflowAction 同款形态转发（session-service.ts getWorkflows 转发区）；可选成员
+   *   已按 workflowAction 同款形态转发；可选成员
    *   形态对齐 backgroundTasks 先例，缺省仅出现在测试最小 mock 中。
    * - notifySessionActivated（plugin-header-action-modal-points AP-4/u5a relay ①）：
    *   session.switch 成功分支投递激活信号（PluginService 注册回调 → didActivate 定向投递）。
@@ -155,9 +167,6 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    *   @deprecated 通道（v13.1 E 档 V-12 单向）：agent 侧撤回/编辑统一入口 =
    *   message_manage 工具（marker 通道 manage action → MessageManageService）；本 RPC
    *   保留一版供 renderer 调用，handler 不调 message_manage（不反向，避免环）。
-   * - getWorkflowRunEvents / getWorkflowDag（workflow-visualization U3，设计 §3.1-4/§3.1-5）：
-   *   事件流拉取与 DAG 解析两 RPC 的转发侧。可选成员形态对齐 revokeMessage 先例——
-   *   缺省仅出现在测试最小 mock 中，case 内判空走 *_unsupported 防御分支。
    */
   sessionService: ISessionService & {
     readonly backgroundTasks?: BackgroundTaskRpcPort
@@ -176,8 +185,6 @@ export interface SessionHandlerContext extends MessageHandlerContext {
       content: string,
       messageId: string,
     ): Promise<EditResendOutcome>
-    getWorkflowRunEvents?(sessionId: string, runId: string): Promise<WorkflowRunEventsReply>
-    getWorkflowDag?(sessionId: string, runId: string): Promise<WorkflowDagReply>
     /**
      * 会话消息条数（悬停详情卡消息计数）：SessionRecords
      * 路径解析 + session-message-count 流式计数的转发侧。可选成员形态对齐 getPlanState
@@ -233,6 +240,12 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    */
   genStatsService?: GenStatsService
   /**
+   * workflow-next 域 RPC 端口（session.workflowAction / session.workflowNextList）：实例由
+   * 组合根 index.ts 构造并注入（可选成员形态对齐 backgroundTasks / getPlanState 先例——
+   * 缺省仅出现在测试最小 mock 中，case 内判空走 workflow_next_unsupported 防御分支）。
+   */
+  workflowNext?: WorkflowNextRpcPort
+  /**
    * 投递所有权内核注册表（投递所有权内核 D5，u3a）：delivery.* 六 RPC 与 session.delivery
    * state topic（帧装配数据源）共用。组合根经 server.setServices({ delivery }) 注入
    * （与 SessionManagerHandler 同一实例——registry 的 sessionId 单例约束）。
@@ -258,7 +271,7 @@ export interface SessionHandlerContext extends MessageHandlerContext {
   /** 广播一条 ServerMessage 给所有连接（FR-12：fork 后广播 session.forkNotice）。 */
   broadcast(msg: ServerMessage): void
   /** 摘除 session 挂起 UI 请求并广播失效帧（P2-2 失效链；server.invalidatePendingUiRequests 薄委托） */
-  invalidatePendingUiRequests(sessionId: string, reason: string): void
+  invalidatePendingUiRequests(sessionId: string, reason: PendingUiTerminationReason): void
   /**
    * 挂起 UI 请求 requestId 只读集合（fix-mobile-ask-user）：session.subscribe 回放窗口按挂起表
    * 判定 extension.dialog 帧去留的数据源——作答只摘 ExtensionTimeoutManager 挂起单表、不发
@@ -372,14 +385,14 @@ function subscribedWindow(
     }
   }
   // [fix-mobile-ask-user] extension.dialog 请求帧回放过滤（单一事实源 = 挂起单表）：
-  // 作答只摘挂起表（handleExtensionUiResponse → removeRequest）、不发「已作答」帧，ring 中的
-  // 请求帧永不清除——重载（无 fromSeq 全量回放）/ 增量回放原样重发已作答帧，经 core 回放
-  // 管线（route-inbound crossSession + companion-bridge 无条件 ingest）→ 已作答卡片复弹；
-  // 唯一纠偏通道 getPendingRequests 快照对账只在 connected/切会话边沿单次触发，与回放存在
-  // 时序竞争。回放窗口按当前挂起表判定：requestId 不在挂起集的 dialog 帧剔除（payload 缺
-  // requestId 的畸形帧同此判——无登记即无证据挂起）——与 seq 无关，fromSeq 增量/全量两模式
-  // 同样适用；活帧不受影响（publish 前已 registerRequest 登记，live 通路不经本函数）。
-  // 挂起集由调用方传入（纯函数，可测）。
+  // 作答摘挂起表（handleExtensionUiResponse → removeRequest）+ 发布 reason='responded' 终结帧
+  //（另一侧壳同帧摘除），但 ring 中的请求帧本身不清除——重载（无 fromSeq 全量回放）/ 增量
+  // 回放原样重发已作答帧，经 core 回放管线（route-inbound crossSession + companion-bridge
+  // 无条件 ingest）→ 已作答卡片复弹；终结帧本身可安全回放（removeRequest 幂等），请求帧
+  // 不行。纠偏通道除快照对账外，本过滤器按当前挂起表判定：requestId 不在挂起集的 dialog
+  // 帧剔除（payload 缺 requestId 的畸形帧同此判——无登记即无证据挂起）——与 seq 无关，
+  // fromSeq 增量/全量两模式同样适用；活帧不受影响（publish 前已 registerRequest 登记，live
+  // 通路不经本函数）。挂起集由调用方传入（纯函数，可测）。
   snapshot = snapshot.filter((m) => {
     if (m.type !== 'extension.dialog') return true
     const requestId = (m.payload as { requestId?: unknown } | undefined)?.requestId
@@ -634,10 +647,8 @@ export class SessionMessageHandler {
     'session.getSubagentEngineConfig': (msg, ws) => this.handleSessionGetSubagentEngineConfig(msg, ws),
     'session.setSubagentDefaultEngine': (msg, ws) => this.handleSessionSetSubagentDefaultEngine(msg, ws),
     'session.setSubagentEngineDefaultModel': (msg, ws) => this.handleSessionSetSubagentEngineDefaultModel(msg, ws),
-    'session.getWorkflows': (msg, ws) => this.handleSessionGetWorkflows(msg, ws),
-    'session.getWorkflowRunEvents': (msg, ws) => this.handleSessionGetWorkflowRunEvents(msg, ws),
-    'session.getWorkflowDag': (msg, ws) => this.handleSessionGetWorkflowDag(msg, ws),
     'session.workflowAction': (msg, ws) => this.handleSessionWorkflowAction(msg, ws),
+    'session.workflowNextList': (msg, ws) => this.handleSessionWorkflowNextList(msg, ws),
     'session.subagentAction': (msg, ws) => this.handleSessionSubagentAction(msg, ws),
     'session.writeImage': (msg, ws) => this.handleSessionWriteImage(msg, ws),
     'session.migrateImage': (msg, ws) => this.handleSessionMigrateImage(msg, ws),
@@ -1392,59 +1403,34 @@ export class SessionMessageHandler {
     return this.ctx.reply(ws, msg.id, 'session.subagentEngineDefaultModelSet', { engineId, modelRef })
   }
 
-  private async handleSessionGetWorkflows(msg: Extract<ClientMessage, { type: 'session.getWorkflows' }>, ws: WsType): Promise<void> {
-    // [RT-4#8] oversize 透传：语义同 handleSessionGetSubagents。
-    // [待裁决项 4] found 透传：语义同 handleSessionGetSubagents。
-    // [U1-lite D10] batchInProgress 透传：语义同 handleSessionGetSubagents。
-    const { records: workflows, oversize, found, batchInProgress } = await this.ctx.sessionService.getWorkflows(msg.payload.sessionId)
-    return this.ctx.reply(ws, msg.id, 'session.workflows', { sessionId: msg.payload.sessionId, workflows, oversize, found, batchInProgress })
-  }
-
-  // ── workflow 可视化拉取 RPC（workflow-visualization U3，设计 §3.1-4 / §3.1-5）──
-  //
-  // 领域回执不走 error envelope——结构化错误臂（{ sessionId, runId, code, message } 闭集，
-  // sessionId 由 service 构造点注入、两臂恒带——C-comm-05）是
-  // 设计内回执（renderer 按码分流降级形态：record_not_found → 静态指引无重试、
-  // parse_failed → 重试解析入口、暂时性失败 → 错误 + 重试按钮）；判别字段 code。
-  // RPC 通道错误（service throw，如非 ENOENT 的 fs 错误 / scanSessions 失败）走
-  // reportFailure → error envelope；两通道在 renderer 侧经同一错误适配函数归一。
-
-  private async handleSessionGetWorkflowRunEvents(msg: Extract<ClientMessage, { type: 'session.getWorkflowRunEvents' }>, ws: WsType): Promise<void> {
-    const { sessionId, runId } = msg.payload
-    const svc = this.ctx.sessionService
-    if (!svc.getWorkflowRunEvents) {
-      // SessionService 未组装转发（仅测试最小 mock 形态，对齐 getPlanState 防御分支口径）
-      // → 显式报错不留静默。
-      return this.ctx.sendError(ws, 'workflow_run_events_unsupported', 'workflow run events reader not available', msg.id, { sessionId })
-    }
-    try {
-      const reply = await svc.getWorkflowRunEvents(sessionId, runId)
-      return this.ctx.reply(ws, msg.id, 'session.workflowRunEvents', reply)
-    } catch (e) {
-      return this.reportFailure(ws, msg.id, 'workflow_run_events_failed', e, { scope: 'session.getWorkflowRunEvents', sessionId })
-    }
-  }
-
-  private async handleSessionGetWorkflowDag(msg: Extract<ClientMessage, { type: 'session.getWorkflowDag' }>, ws: WsType): Promise<void> {
-    const { sessionId, runId } = msg.payload
-    const svc = this.ctx.sessionService
-    if (!svc.getWorkflowDag) {
-      return this.ctx.sendError(ws, 'workflow_dag_unsupported', 'workflow dag reader not available', msg.id, { sessionId })
-    }
-    try {
-      const reply = await svc.getWorkflowDag(sessionId, runId)
-      return this.ctx.reply(ws, msg.id, 'session.workflowDag', reply)
-    } catch (e) {
-      return this.reportFailure(ws, msg.id, 'workflow_dag_failed', e, { scope: 'session.getWorkflowDag', sessionId })
-    }
-  }
-
-  /** workflow 生命周期操作（tray-panel-interact §3.3 D4：abort 与 resume 同款转发通道——
-   *  action 经 payload 原样透传，runtime 侧零分支；差异全在 session-records的
-   *  `/workflows <action> <runId>` 拼串（命令轮无模型调用，resume 资格归扩展侧）。 */
+  /** workflow 生命周期操作（next 域四动词 stop / discard / resume / setModel）：薄转发到
+   *  该会话 pi 的 /workflows 命令（control.action 带 --__req 结果文件回执）。成功回执 ok:true
+   *  才回 session.workflowActionDone；回执 ok:false / prompt 失败 / 会话断连由 control.action
+   *  抛带 code 的 Error，冒泡 server.ts 中央 catch 转 error envelope（前端 pending reject）。
+   *  transport 只做参数提取→调端口→组装响应（动作词表校验归 control.action）；端口未注入
+   *  （装配异常）走 workflow_next_unsupported 防御分支。 */
   private async handleSessionWorkflowAction(msg: Extract<ClientMessage, { type: 'session.workflowAction' }>, ws: WsType): Promise<void> {
-    await this.ctx.sessionService.workflowAction(msg.payload.sessionId, msg.payload.action, msg.payload.runId)
-    return this.ctx.reply(ws, msg.id, 'session.workflowActionDone', { sessionId: msg.payload.sessionId, action: msg.payload.action, runId: msg.payload.runId })
+    const { sessionId, action, runId, model } = msg.payload
+    const workflowNext = this.ctx.workflowNext
+    if (workflowNext === undefined) {
+      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
+    }
+    await workflowNext.action(sessionId, action, runId, model)
+    return this.ctx.reply(ws, msg.id, 'session.workflowActionDone', { sessionId, action, runId })
+  }
+
+  /** workflow-next 域列表拉取（B5/G5-3）：runtime 只读投影的全量视图（含 ops/resumable 派生）。 */
+  private async handleSessionWorkflowNextList(msg: Extract<ClientMessage, { type: 'session.workflowNextList' }>, ws: WsType): Promise<void> {
+    const { sessionId } = msg.payload
+    // sessionId 入会话存储树路径推导前先过白名单形态校验：非法 id 不发 queries.list、不建内存分区。
+    if (typeof sessionId !== 'string' || !isPiSessionId(sessionId)) {
+      return this.ctx.sendError(ws, 'invalid_params', `session.workflowNextList requires a valid sessionId string (got ${JSON.stringify(sessionId)})`, msg.id, typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : undefined)
+    }
+    const workflowNext = this.ctx.workflowNext
+    if (workflowNext === undefined) {
+      return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
+    }
+    return this.ctx.reply(ws, msg.id, 'session.workflowNextList', workflowNext.list(sessionId))
   }
 
   // ── plan 模式重设计（D1⑥ 冷启动首次拉取 + D5/E9 PlanModeBar 退出命令）──
@@ -2025,10 +2011,10 @@ export class SessionMessageHandler {
     //    补摘无挂起时零成本）。abort 极端失败的其余行为（异常传播、不 reply ack）保持
     //    不变（D6「行为不变、概率不增」）。判别断言见 session-message-handler-plan.test.ts。
     try {
-      this.ctx.invalidatePendingUiRequests(abortSid, 'turn-aborted')
+      this.ctx.invalidatePendingUiRequests(abortSid, PENDING_UI_TERMINATION_REASONS.turnAborted)
       await this.ctx.sessionService.abort(abortSid)
     } finally {
-      this.ctx.invalidatePendingUiRequests(abortSid, 'turn-aborted')
+      this.ctx.invalidatePendingUiRequests(abortSid, PENDING_UI_TERMINATION_REASONS.turnAborted)
     }
     return this.ctx.reply(ws, msg.id, 'message.status', { sessionId: abortSid, status: 'aborted' })
   }

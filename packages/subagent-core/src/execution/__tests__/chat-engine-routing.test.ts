@@ -2006,23 +2006,6 @@ describe("D6 四层优先级：workflow 域（workflow-dispatch）同层序", ()
     fakePi.runs[0]!.settle({ content: "pi wf done" });
     await pending;
   });
-
-  it("S-3 覆盖 restamp 经引擎翻译面：record.model 与 task.model = 引擎原生 ref（不呈现 pi 词汇）", async () => {
-    const { service, nonPi, store, modelService } = makeHarness(undefined, translatedEngineHooks());
-    modelService.setModelOverride("run-s3-ovr", {
-      ref: { provider: "zai-coding-cn", modelId: "glm-5.3-flash" },
-      setAt: Date.now(),
-    });
-    const pending = service.executeWorkflowAgent(baseOpts(), "run-s3-ovr");
-    const ENGINE_REF = `${TRANSLATION_TARGET}/GLM-5.3-FLASH`;
-    await waitForFirstRunModel(nonPi.runs, ENGINE_REF);
-    // 修复前 restamp 直写 pi 词汇 overrideRef（zai-coding-cn/glm-5.3-flash）——
-    // record/task 呈现引擎从未收到的 ref；修复后经 translateModelRef 翻译。
-    const running = store.listRunningMutable();
-    expect(running[0]!.model).toBe(ENGINE_REF);
-    nonPi.runs[0]!.settle();
-    await pending;
-  });
 });
 // 来源段：workflow-agent-dispatch-model-catalog.test.ts
 //

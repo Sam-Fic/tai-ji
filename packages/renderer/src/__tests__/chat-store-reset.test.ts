@@ -28,7 +28,6 @@ import {
   extractMainSessionId,
   useSubagentStore,
 } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
 import { findToolCallOwner, isVirtualKeyOf, markBashError, getExecutingBash } from '@taiji/core'
 import { deriveStatus } from '@/composables/logic/sessionStatus'
 import { useSessionDerivations } from '@/composables/features/chat/useSessionDerivations'
@@ -52,17 +51,6 @@ vi.mock('@/composables/features/sidebar/useSidebar', () => ({
     selectSession: sidebarMock.selectSession,
   }),
 }))
-
-// ── 来源: src/__tests__/stores/m7-virtual-key-cleanup.test.ts ──
-// mock sessionApi（FR-2/FR-5 数据加载用）
-vi.mock('@taiji/core/transport/api/domains/session', () => ({
-  getWorkflows: vi.fn(),
-}))
-vi.mock('@/api', async (importActual) => {
-  const actual = await importActual<typeof import('@/api')>()
-  const session = await import('@taiji/core/transport/api/domains/session')
-  return { ...actual, session }
-})
 
 // ══════════════════════════════════════════════════════════════════════════
 // 节 1/7 — 来源: src/__tests__/chat-store-reset.test.ts

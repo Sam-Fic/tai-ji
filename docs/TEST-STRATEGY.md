@@ -306,6 +306,8 @@ it('首屏渲染：<页面> DOM 含关键交互元素', () => {
 | **subagent/workflow 执行域行为基线** | 执行状态权威收归 runtime 后的行为锚：启动即可见（工具 accepted 后三入口同一 revision 可查，无「扩展 running、runtime 空列表」）、主 session JSONL 无新增执行生命周期条目（条目类型基线清单白名单 diff）、修订号门（拉取回执不覆盖新推送）、通知至少一次且结果工件独立可查 | subagent-workflow-capability-architecture（2026-10-31 登记计划基线；守护测试随交付波次 M1-M5 落地时建立，验收节点 A1-A16 见 impl-plan） | 计划锚：S2 白名单 diff 工具（M0 基线清单单源）+ verify-taiji `p0-subagent-workflow-dispatch.mjs`（工具入口派发、record/run 终态）与 `p0-session-persistence.mjs`（会话与执行状态恢复）——两剧本为仓库外技能资产（`~/.agents/skill-data/verify-taiji/`，L2 dev-flow 触发形态，不进 CI、不登记 e2e-map） |
 | **sync-collect 探针（已退役，R3 归档）** | sync 批机制已随 collect 退役整体删除（2026-09-16）——探针的被测写点（flushBatch 时序、appendBatchFinalizedEntry、finalizeOrphanRecord merge、E1 判定）已不存在，v2/v3 不再可跑，e2e-map 登记已摘除。`scripts/probes/subagent-sync-collect/` 目录（18 文件，含 RESULTS.md 与 v1/v2/v3）已删除（2026-09-16 随 collect 退役清理，git 可追溯）；此处记录退役原因（禁止只删不记）。 | `collect 退役`（u8 文档同步）`[from: subagents-batch-tool-fanout P2.4]` | 探针目录已删除（git 可追溯） |
 
+| **frontend-incremental T1 / T10 历史增量探针（已退役，R3 归档）** | T1 ADR 增量引用扫描与 T10 分支增量不变式扫描（含增量定时器/会话写面 diff）原以固定历史 commit 为基点扫描全仓新增行，却被登记为改动 `store.ts` 或探针自身时触发的 on-diff 规则——在含主干后续提交或 merge 兄弟分支的分支上必把他人代码误计为本分支新增而误红；文件已删除（git 可追溯）。通用防线由 `.githooks/check_pi_direct_write.py`（会话直写）、`E2E-INFLIGHTTIME-01`（时钟伪造禁令）与 `message-bus.test.ts`（DeltaBatchCoalescer per-client ack 单测）承接；`E2E-FINCR-01` 保留无缓存 truncate 与删除清单两项通用静态守卫。 |
+
 ### 等价性测试双轨（真实 LLM turn 基线：开发阶段按改动范围跑）[from: 2026-08-19 data-source-governance]
 
 等价性测试族（`packages/runtime/src/__tests__/equivalence/`，G3 长期回归基线）按「是否发起真实 LLM 调用」分两组：
@@ -440,7 +442,7 @@ taste/no-silent-catch 处理：纯 console.warn 仍报（要求传播/重抛）�
 | `workspace.spec.ts` | R2（3 条） | 触发：改 `workspaceStore` / DirSelectPopover / mockApi.workspace 门面时跑（含 §4「store 必须走 @/api 门面」基线） |
 | `gui-components.spec.ts` | R2（2 条） | 触发：改 `ToolCallDetailPanel.vue` 的 `__gui__` 渲染链（`extractGui` → `GuiComponentRenderer` 分支）时跑。形态现状：chat-flow-process-aggregate D4 后 `Block.vue` 已退役删除，card 经聚合块摘要行→单步行→右抽屉 toolCall tab 面板富渲染（2026-11-28 用户裁决，420px 浮层 `AggregateToolDetailDrawer` 已随之退役删除）；`ToolRow.vue` 已无活跃消费方（休眠：生产链零 import，`tool-block-header` testid 生产渲染链不可达，仅组件级测试 mount 直挂可达）。路径 A ×2 已退役 R3（2026-09-15 清理）：SideDrawer（容器已迁 ui 包更名 DrawerPanel）内 `gui-stats-line` / `gui-list-tree` testid 不存在（widgetGui 渲染链路改版）；git 可追溯 |
 
-**行为 mock 层 real spec（`*-real.spec.ts`，6 个）**：需真实 runtime（不设 TAIJI_MOCK）+ real renderer bundle，其中 ask-user-real / tasks-drawer-real / workflow-thinkinglevel-real 含真实 LLM 调用——**不在此终判**，移交 L2.5（真 pi + faux LLM 调研线）/ L3（触发式回归设计线）终判；倾向初判：models-json-sanitize-real / workspace-real 为凭证无关 real 进程资产（create session 不调 LLM），适合 L2.5 承接（update-cleanup-real 已于 2026-09-15 升级进 CI 固定环节并更名 update-cleanup.spec.ts，见上表；tray-entry-real 归宿见下方真实进程层小节）。
+**真实进程层 real spec（`*-real.spec.ts`，E2E-REAL-01 的 6 个 spec）**：需真实 runtime（不设 TAIJI_MOCK）+ real renderer bundle，LLM 边界全部经 `launchRealApp({ faux: ... })` 由 faux LLM 演员驱动（faux 响应脚本或空响应脚本 `responses: []`），零外部 token、确定性触发。其中 `ask-user-real` / `tasks-drawer-real` / `workflow-thinkinglevel-real` 均不发起真实 provider 请求（`workflow-thinkinglevel-real` 断言 run log `step.started.model`、pi session JSONL 的 `model_change`/`thinking_level_change` 与 faux 子代理 `PROBE-OK` 产出）；这 6 个 spec 归宿均为 R2（按 e2e-map.json E2E-REAL-01 范围触发、空载串行，不进 CI 门禁）。真 LLM 用例由 `TAIJI_PI_LIVE` 等凭证门控的其它 spec（如 `btw-turn-isolation`）承载。
 
 ### 真实进程层 spec 归宿标注（R2 态）
 
@@ -506,7 +508,7 @@ taste/no-silent-catch 处理：纯 console.warn 仍报（要求传播/重抛）�
 E1-E4 三视角集成测试基线（`session-active-state.test.ts`）：
 - 构建者：store.addPendingSend/setCompacting → isActive/isCompacting → deriveStatus 断言
 - 使用者：mount SessionItem/Panel 断言 DOM（composer/landing testid）
-- 观察者：状态点脉冲类 `status-dot--pulse`（`animate-pulse-accent` 已随 keyframes 退役，现行判据 = `packages/ui/src/primitives/__tests__/status-dot.test.ts` 的 `status-dot--pulse`）
+- 观察者：状态点脉冲类 `status-dot--pulse`（`animate-pulse-accent` 已随 keyframes 退役，现行判据 = `packages/ui/src/primitives/__tests__/status-pill.test.ts` 的 `status-dot--pulse`）
 
 ## pi-boundary-reliability [from: pi-boundary-reliability]
 

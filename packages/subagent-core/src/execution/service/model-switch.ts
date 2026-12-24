@@ -9,15 +9,12 @@
 //   ① 校验（全部写入前拦截）：目录存在性（assertModelInCatalog 分类化拒单）+
 //     canonical ref 全等 / 凭据 / thinking 档位（resolveModel 对新模型按现役候选链
 //     完整裁决——预检 = 提前跑一遍未来解析，同一函数同一路径；档位不可用按四象限
-//     钳到同一模型最高可用档，不是拒单）；workflow 域附加
-//     run 非终局 / 非活跃检查（终局与 running 均 fail-fast——running 在零转发零写位
-//     拒绝，写门 run_already_running 只作竞态兜底，dmg-r2-2）。凭据与档位预检对有
-//     活进程与无活进程两条路径统一生效（「无活进程 + 无凭据模型」组合在写入前即
-//     拦截，不留死状态）。
+//     钳到同一模型最高可用档，不是拒单）。凭据与档位预检对有活进程与无活进程两条
+//     路径统一生效（「无活进程 + 无凭据模型」组合在写入前即拦截，不留死状态）。
 //   ② 按状态分流：chat 域有活进程 → capability 预检（不支持转记录 + 提示）→
-//     引擎 setModel 转发 → 回读生效值 → 已生效型应答；workflow run 级 → U5 聚合
-//     （本单元接桩，真实转发联调挂 U3/U5 commit 门补跑）；无活进程 → 记录路径，
-//     已记录型应答。
+//     引擎 setModel 转发 → 回读生效值 → 已生效型应答；无活进程 → 记录路径，
+//     已记录型应答。（workflow run 级模型切换归 workflow 域控制面 workflow_control
+//     setModel 与新域 run log model.overridden 事件，不经本编排。）
 //   ③ 写持久化意图：统一在分流之后，写不写由 §7.2 分型处置表裁决（7 行，见
 //     disposition 分型实现与 model-switch.test.ts 逐行用例）。
 //
@@ -25,9 +22,8 @@
 // （已生效型）与面板标签取引擎回读的生效值——记录不收生效值、生效值不改写记录。
 //
 // 依赖注入形态（R1 打样模式）：deps 全晚绑定闭包语义（装配点 = subagent-service
-// 壳构造）。引擎转发（engineSetModel）与 run 级聚合（runAggregate）的接线通道已由
-// 生产装配注入真实通道（壳侧：EnginePort.setModel 协议转发 + runModelSwitchAggregate
-// 聚合 + run registry fold 终局判定，见 subagent-service.setModel 装配段）。
+// 壳构造）。引擎转发（engineSetModel）的接线通道由生产装配注入真实通道（壳侧：
+// EnginePort.setModel 协议转发，见 subagent-service.setModel 装配段）。
 
 import type {
   ModelRef,
@@ -44,10 +40,6 @@ import { assertModelInCatalog } from "../../shared/model-catalog.ts";
 
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { AgentConfig, ModelInfo } from "../assembly/model-resolver.ts";
-import {
-  type RunModelSwitchAggregateInput,
-  type RunSwitchAggregateResult,
-} from "../assembly/types.ts";
 import type { EnginePort } from "../engine/port.ts";
 import { hasLiveProcessHandle } from "../lifecycle/lifecycle-predicates.ts";
 import type { SubagentState, ModelOverride } from "../domain/subagent-model.ts";
@@ -79,13 +71,10 @@ export type ChatSetModelReply =
  */
 export type SetModelReply =
   | { scope: "chat"; reply: ChatSetModelReply }
-  | { scope: "workflow-run"; aggregate: RunSwitchAggregateResult }
   | { scope: "error"; message: string };
 
-/** setModel 目标（作用域分流判据，§6.1 决策一的作用域分流）。 */
-export type ModelSwitchTarget =
-  | { domain: "chat"; record: SubagentState }
-  | { domain: "workflow-run"; runId: string };
+/** setModel 目标（chat 域 subagent 记录；workflow run 级切换归 workflow 域控制面）。 */
+export type ModelSwitchTarget = { domain: "chat"; record: SubagentState };
 
 // ============================================================
 // 依赖注入范围
@@ -108,9 +97,8 @@ export interface ModelSwitchModelService { // oe-exempt:20261006:framework:类�
 }
 
 /**
- * setModel 编排的依赖注入范围。转发通道（engineSetModel / runAggregate）与 workflow
- * 侧查询（assertRunNotTerminal / listAcceptedMemberRunIds / persistRunOverride）的
- * 生产实装在壳装配段（subagent-service.setModel deps 闭包）。
+ * setModel 编排的依赖注入范围。转发通道（engineSetModel）的生产实装在壳装配段
+ * （subagent-service.setModel deps 闭包）。
  */
 export interface ModelSwitchDeps { // oe-exempt:20261006:framework:setModel 编排依赖注入范围（U3/U5/U4 接线点，端口先立单实现常态）
   /** 模型服务（步骤①校验 + 步骤③内存记录表写入）。 */
@@ -137,39 +125,6 @@ readonly markModelOverride: (record: SubagentState, override: ModelOverride) => 
    *（判别 miss 时按错误应答处置——写 + 错误，不虚构生效值，与处置表不冲突）。
    */
   readonly isEngineNotActiveError: (err: unknown) => boolean;
-  /**
-   * run 级全切聚合通道（签名 = assembly/types RunModelSwitchAggregateInput）。生产
-   * 实装 = runModelSwitchAggregate（U5 聚合函数，壳装配注入 resolveMemberPort 成员
-   * 引擎解析）。run 级意图写入由本编排聚合返回后统一执行（下方步骤③——聚合层
-   * 只做转发与分派，不持持久化回调）。
-   */
-  readonly runAggregate: (input: RunModelSwitchAggregateInput) => Promise<RunSwitchAggregateResult>;
-  /**
-   * workflow run 非终局检查（步骤①附加校验——终局 fail-fast，§7.5「run 已终局」
-   * 行）。生产实装 = run registry fold 终局判定（record fold 唯一权威，无第二判据）；
-   * `void | Promise<void>`：终局判定经 run 事件流扫描（磁盘 IO），编排 await 它——
-   * 异步校验仍在全部写入前完成（步骤①语义不变），终局抛错走 catch 转 error 应答。
-   */
-  readonly assertRunNotTerminal: (runId: string) => void | Promise<void>;
-  /**
-   * workflow run 活跃检查（步骤①附加校验——running fail-fast，dmg-r2-2）：running
-   * 是确定性可判条件，必须在零转发零写的本步骤拒绝——写门 run_already_running 只作
-   * ①③ 间竞态兜底（拖到步骤③报 rejected 时成员已转发、内存覆盖已写，应答与副作用
-   * 矛盾且运行日志未写、重启后覆盖丢失）。生产实装 = run 事件流 fold running 判定
-   * （与 assertRunNotTerminal 同源同点）；`void | Promise<void>`：判定经 run 事件流
-   * 扫描（磁盘 IO），编排 await 它——异步校验仍在全部写入前完成（步骤①语义不变），
-   * 抛错走 catch 转 error 应答。
-   */
-  readonly assertRunNotRunning: (runId: string) => void | Promise<void>;
-  /** run 级已受理成员 runId 全量清单（全量切走的转发，§7.4——不做宿主侧存活预判）。 */
-  readonly listAcceptedMemberRunIds: (runId: string) => string[];
-  /**
-   * run 级覆盖意图持久化（U4a 运行日志覆盖事件——run 事件流是唯一合法持久化写入
-   * 形态）。U4b 接线为真实通道（运行日志 append）。`void | Promise<void>`：编排
-   * await 该结果——持久化失败 reject 上抛转报错应答（§7.5 覆盖持久化行「报错应答；
-   * 内存覆盖仍生效」——内存写先于本调用，reject 不回滚内存表）。
-   */
-  readonly persistRunOverride: (runId: string, override: ModelOverride) => void | Promise<void>;
 }
 
 // ============================================================
@@ -230,9 +185,6 @@ export async function setModel(
 ): Promise<SetModelReply> {
   const validationError = await validateSetModelTarget(deps, target, model, thinkingLevel);
   if (validationError !== undefined) return validationError;
-  if (target.domain === "workflow-run") {
-    return switchWorkflowRunModel(deps, target, model, thinkingLevel);
-  }
   return switchChatModel(deps, target, model, thinkingLevel);
 }
 
@@ -251,35 +203,19 @@ async function validateSetModelTarget(
   const modelService = deps.getModelService();
   const canonical = canonicalRefOf(model);
   const registry = modelService.getModelRegistry();
-  const agentConfig: AgentConfig | undefined =
-    target.domain === "chat" ? modelService.getAgentConfig(target.record.agent) : undefined;
+  const agentConfig: AgentConfig | undefined = modelService.getAgentConfig(target.record.agent);
   try {
     // 目录存在性（分类化拒单——provider_drift / not_found 的修复指引文案，§5.2
     // 第一行）。抛错与下方裁决抛错同经 catch 转 error 应答（fail-fast 应答形态，
     // 校验型失败不写）。
     assertModelInCatalog(canonical, registry, { source: "subagent setModel" });
-    if (target.domain === "workflow-run") {
-      // workflow 域附加校验：run 非终局 + 非 running。终局 fail-fast——不可 resume、
-      // 无未来步骤消费覆盖，§7.5「run 已终局」行；running fail-fast（dmg-r2-2）——
-      // 确定性可判条件必须在零转发零写的本步骤拒绝，写门 run_already_running 降级为
-      // ①③ 间竞态兜底（成员转发在步骤②、内存覆盖在步骤③，迟到的 rejected 应答与
-      // 副作用矛盾）。两者先于 resolveModel 校验（作用域校验优先于模型校验——目标
-      // run 不可切时模型对错无关紧要）。await：判定经 run 事件流（磁盘扫描），异步
-      // 完成仍在全部写入前（步骤①语义不变）。
-      await deps.assertRunNotTerminal(target.runId);
-      await deps.assertRunNotRunning(target.runId);
-    }
     // canonical ref 全等 + 凭据预检 + thinking 档位预检：resolveModel 对新模型按
-    // 现役候选链裁决（预检 = 提前跑一遍未来解析——同一函数同一路径）。预检候选
-    // 链的完整度按域分野（§7.2 步骤①）：chat 域带 agentConfig（frontmatter 档位
-    // 环参与裁决）——「受理时未裁决、下一回合 spawn 才硬失败」的窗口在该域不留；
-    // run 级分支 agentRef 空串、agentConfig 恒 undefined——成员级显式档位
-    // （frontmatter / 脚本调用参数）不在受理预检候选链内，个别成员档位对新模型
-    // 不可用时受理照过、留待派发期第 0 层解析按成员失败分项呈现（§6.1③ 容错
-    // 语义：个别成员失败不升级为整单拒绝）。抛错 = 校验型失败（§5.2 对应行
-    // 文案由裁决函数产出，含候选/可用档位恢复指引）。
+    // 现役候选链裁决（预检 = 提前跑一遍未来解析——同一函数同一路径）。预检带
+    // agentConfig（frontmatter 档位环参与裁决）——「受理时未裁决、下一回合 spawn
+    // 才硬失败」的窗口不留。抛错 = 校验型失败（§5.2 对应行文案由裁决函数产出，
+    // 含候选/可用档位恢复指引）。
     modelService.resolveModel(
-      target.domain === "chat" ? target.record.agent : "",
+      target.record.agent,
       undefined,
       undefined,
       agentConfig,
@@ -302,35 +238,6 @@ function buildModelOverride(model: ModelRef, thinkingLevel?: string): ModelOverr
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     setAt: Date.now(),
   };
-}
-
-/**
- * workflow run 级分流（步骤②聚合转发 + 步骤③写持久化意图）。
- */
-async function switchWorkflowRunModel(
-  deps: ModelSwitchDeps,
-  target: Extract<ModelSwitchTarget, { domain: "workflow-run" }>,
-  model: ModelRef,
-  thinkingLevel?: string,
-): Promise<SetModelReply> {
-  const override = buildModelOverride(model, thinkingLevel);
-  const aggregate = await deps.runAggregate({
-    runId: target.runId,
-    model,
-    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-    memberRunIds: deps.listAcceptedMemberRunIds(target.runId),
-  });
-  // 处置表行 4（run 级聚合个别成员转发失败——以及全员成功行 1 的 run 级面）：
-  // run 级意图恒写（§6.1③「一个成员失败不回滚其他成员」的直接推论；不写则已
-  // 热切成功的成员被下一回合 spawn 旧 argv 压回）。写侧 = 内存表 + U4a 事件载体
-  //（await 持久化结果——失败上抛转报错应答，内存覆盖仍生效，§7.5）。wf2 run 的
-  // running 态已在步骤①拒绝（assertRunNotRunning，dmg-r2-2——零转发零写），写门
-  // run_already_running / already_terminal 保留作 ①③ 间竞态兜底；写侧持有者路由
-  //（dmg-r2-1）：进程内引擎驻留 run（含 interrupted）改道引擎写者，磁盘写门只承接
-  // 非驻留 interrupted 态。
-  deps.getModelService().setModelOverride(target.runId, override);
-  await deps.persistRunOverride(target.runId, override);
-  return { scope: "workflow-run", aggregate };
 }
 
 /**

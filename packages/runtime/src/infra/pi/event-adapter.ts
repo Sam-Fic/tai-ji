@@ -29,7 +29,7 @@ import type { SessionManagerAction } from '@zhushanwen/extension-protocol'
 import type { PiEventListener } from '../../services/ports/pi-engine.js'
 import type { PiTranslatedEvent } from '../../services/session/types.js'
 // [event-push-channel] 运行日志事件报告路由单例：marker 旁路送达派生视图（同款 module 单例形态）
-import { routeLogReport } from '../../services/session/log-report-router.js'
+import { routeLogReport, LOG_REPORT_NACK } from '../../services/session/log-report-router.js'
 import { randomUUID } from 'node:crypto'
 import { stripAnsi, normalizePiToolResult } from './normalize-tool-result.js'
 import { INTERACTIVE_UI_METHOD_SET } from './pi-protocol.js'
@@ -2072,9 +2072,10 @@ export class EventAdapter {
    * 事件派生视图（同步应用 = fold + 缺口补读）→ 应用成功回 LOG_REPORT_ACK
    * （生效回执，D7）。返回 true = 本帧已消费（调用方跳过翻译）。
    *
-   * 坏帧 / 未知 schema → 静默丢弃（仍返回 true，不抛不 ack）：不 ack 使写侧按 D5
-   * 首败 warn 折叠，问题可感知。路由无消费方（sink 未注册 / 派生视图未就绪）→ 不 ack
-   * （同上折叠），事件不丢——派生视图创建时 attach() 冷读从磁盘收敛。永不向调用方抛错。
+   * 未应用（路由返回 false）：workflow-next 域回非成功 LOG_REPORT_NACK（立即 resolve
+   * publisher 的 select，不吊到 select 超时；publisher 按设计弃缓冲不重推，由消费方
+   * 拉列表磁盘 diff 收敛）；旧 run/record 域保持不发回包（写侧 D5 折叠）。
+   * 坏帧 / 未知 schema → 静默丢弃（仍返回 true，不抛不 ack）。永不向调用方抛错。
    */
   private consumeLogReport(event: unknown, client: PiEventClient): boolean {
     if (!isLogReportFrame(event as PiEvent)) return false
@@ -2094,11 +2095,16 @@ export class EventAdapter {
       // 同口径）；report.sessionId 只作在场性判据，不比对——pi session id 与 runtime
       // 会话键是两个 id 空间。
       const applied = routeLogReport(this.sessionId, report)
-      if (!applied) return true // 无消费方：不 ack（写侧失败折叠），冷读兜底收敛
       const requestId = String((event as PiExtensionUiRequestEvent).id ?? '')
-      // 生效回执（D7）：routeLogReport 内同步完成 fold 应用（含缺口补读的同步
-      // 文件读），resolve 即「已应用」。
-      if (requestId !== '') client.sendExtensionUiResponse?.(requestId, LOG_REPORT_ACK, 'select')
+      if (requestId === '') return true
+      if (applied) {
+        // 生效回执（D7）：routeLogReport 内同步完成应用（或幂等已覆盖），resolve 即「已应用」。
+        client.sendExtensionUiResponse?.(requestId, LOG_REPORT_ACK, 'select')
+      } else if (report.domain === 'workflow-next') {
+        // 非成功 ACK（NACK）：publisher 的 isLogReportAck 判 false 立即按未确认折叠，
+        // 不悬挂到 select 超时；事件完整性由拉取侧磁盘 diff 冷读保证。
+        client.sendExtensionUiResponse?.(requestId, LOG_REPORT_NACK, 'select')
+      }
     } catch (err) {
       // 旁路永不干扰翻译/事件流（畸形帧形态 / ack 通道异常仅留诊断）。warn 起步：
       // prod info 级过滤下 debug 不落盘，推送链故障必须可直接排障。

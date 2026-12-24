@@ -23,7 +23,7 @@ import type { WebSocket as WsType } from 'ws';
 
 import type { SubagentModelSwitchGateway } from '../../interfaces.js';
 import type { SubagentHandlerContext } from '../subagent-message-handler.js';
-import type { ImportCandidatesReply, ImportReply, PlanStateView, SubagentSetModelAggregateReply, SubagentSetModelReply, WorkflowDagReply, WorkflowRunEventsReply } from '@taiji/shared';
+import type { ImportCandidatesReply, ImportReply, PlanStateView, SubagentSetModelReply } from '@taiji/shared';
 const SID = 'sess-archive-1'
 
 
@@ -1700,145 +1700,6 @@ describe('SessionMessageHandler message.abort（D6 失效链：invalidate 前置
 });
 
 // ======================================================================
-// ← src/transport/__tests__/session-message-handler-workflow-viz.test.ts
-// ======================================================================
-
-const SID_m6 = 's1'
-
-const RUN_ID = 'run-1'
-
-
-function mockWs_m7() {
-  return { send: vi.fn(), readyState: 1 } as unknown as import('ws').WebSocket
-}
-
-
-function mockContext_m7(sessionService: ISessionService): SessionHandlerContext {
-  return {
-    send: vi.fn(),
-    sendError: vi.fn(),
-    reply: vi.fn(),
-    sessionService,
-    nextPushId: vi.fn(() => 'push-1'),
-    notifySessionChanged: vi.fn(),
-    notifySessionRemoved: vi.fn(),
-    notifySessionsRemoved: vi.fn(),
-    broadcast: vi.fn(),
-    invalidatePendingUiRequests: vi.fn(),
-  }
-}
-
-
-/** sessionService 桩：仅注入本域可选交叉成员（缺省形态 = 端口未组装防御分支）。 */
-function fakeSessionService_m3(overrides: Partial<ISessionService & Record<string, unknown>> = {}): ISessionService {
-  return overrides as unknown as ISessionService
-}
-
-
-function msg_m7(type: string, payload: Record<string, unknown> = {}, id = 'msg-1'): ClientMessage {
-  return { type, payload, id } as unknown as ClientMessage
-}
-
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('session-message-handler-workflow-viz', () => {
-afterEach(() => {
-  vi.restoreAllMocks()
-})
-describe('SessionMessageHandler.handles（workflow-viz 域）', () => {
-  it('认领 session.getWorkflowRunEvents / session.getWorkflowDag 两消息', () => {
-    const handler = new SessionMessageHandler(mockContext_m7(fakeSessionService_m3()))
-    expect(handler.handles).toContain('session.getWorkflowRunEvents')
-    expect(handler.handles).toContain('session.getWorkflowDag')
-  })
-})
-describe('SessionMessageHandler workflow-viz 端口缺省', () => {
-  it('转发未组装 → *_unsupported error envelope（sessionId 必带，防御分支）', async () => {
-    const ctx = mockContext_m7(fakeSessionService_m3())
-    const handler = new SessionMessageHandler(ctx)
-    const ws = mockWs_m7()
-
-    await handler.handleSessionMessage(msg_m7('session.getWorkflowRunEvents', { sessionId: SID_m6, runId: RUN_ID }), ws)
-    await handler.handleSessionMessage(msg_m7('session.getWorkflowDag', { sessionId: SID_m6, runId: RUN_ID }), ws)
-
-    expect(ctx.sendError).toHaveBeenCalledTimes(2)
-    const codes = vi.mocked(ctx.sendError).mock.calls.map((call) => call[1])
-    expect(codes).toEqual(['workflow_run_events_unsupported', 'workflow_dag_unsupported'])
-    for (const call of vi.mocked(ctx.sendError).mock.calls) {
-      expect(call[4]).toEqual({ sessionId: SID_m6 })
-    }
-    expect(ctx.reply).not.toHaveBeenCalled()
-  })
-})
-describe('SessionMessageHandler session.getWorkflowRunEvents', () => {
-  it('成功与结构化错误臂都经 reply 正常返回（领域回执不走 error envelope）', async () => {
-    const eventsReply: WorkflowRunEventsReply = { sessionId: SID_m6, runId: RUN_ID, events: [] }
-    const notFoundReply: WorkflowRunEventsReply = { sessionId: SID_m6, runId: RUN_ID, code: 'record_not_found', message: 'gone' }
-    const svc = fakeSessionService_m3({
-      getWorkflowRunEvents: vi.fn().mockResolvedValueOnce(eventsReply).mockResolvedValueOnce(notFoundReply),
-    })
-    const ctx = mockContext_m7(svc)
-    const handler = new SessionMessageHandler(ctx)
-    const ws = mockWs_m7()
-
-    await handler.handleSessionMessage(msg_m7('session.getWorkflowRunEvents', { sessionId: SID_m6, runId: RUN_ID }, 'm1'), ws)
-    await handler.handleSessionMessage(msg_m7('session.getWorkflowRunEvents', { sessionId: SID_m6, runId: RUN_ID }, 'm2'), ws)
-
-    expect(ctx.sendError).not.toHaveBeenCalled()
-    expect(ctx.reply).toHaveBeenNthCalledWith(1, ws, 'm1', 'session.workflowRunEvents', eventsReply)
-    expect(ctx.reply).toHaveBeenNthCalledWith(2, ws, 'm2', 'session.workflowRunEvents', notFoundReply)
-  })
-
-  it('通道错误：service throw → workflow_run_events_failed error envelope（sessionId 必带）', async () => {
-    const svc = fakeSessionService_m3({
-      getWorkflowRunEvents: vi.fn(async () => { throw new Error('disk unavailable') }),
-    })
-    const ctx = mockContext_m7(svc)
-    const handler = new SessionMessageHandler(ctx)
-    const ws = mockWs_m7()
-
-    await handler.handleSessionMessage(msg_m7('session.getWorkflowRunEvents', { sessionId: SID_m6, runId: RUN_ID }), ws)
-
-    expect(ctx.reply).not.toHaveBeenCalled()
-    expect(ctx.sendError).toHaveBeenCalledTimes(1)
-    expect(ctx.sendError).toHaveBeenCalledWith(ws, 'workflow_run_events_failed', expect.stringContaining('disk unavailable'), 'msg-1', { sessionId: SID_m6 })
-  })
-})
-describe('SessionMessageHandler session.getWorkflowDag', () => {
-  it('成功与结构化错误臂（四码闭集形态）都经 reply 正常返回', async () => {
-    const dagReply: WorkflowDagReply = { sessionId: SID_m6, runId: RUN_ID, dag: { nodes: [], edges: [], phases: [], parallelGroups: [], loops: [] } }
-    const legacyReply: WorkflowDagReply = { sessionId: SID_m6, runId: RUN_ID, code: 'legacy_format_unsupported', message: 'legacy run (.record.jsonl) is no longer readable' }
-    const svc = fakeSessionService_m3({
-      getWorkflowDag: vi.fn().mockResolvedValueOnce(dagReply).mockResolvedValueOnce(legacyReply),
-    })
-    const ctx = mockContext_m7(svc)
-    const handler = new SessionMessageHandler(ctx)
-    const ws = mockWs_m7()
-
-    await handler.handleSessionMessage(msg_m7('session.getWorkflowDag', { sessionId: SID_m6, runId: RUN_ID }, 'm1'), ws)
-    await handler.handleSessionMessage(msg_m7('session.getWorkflowDag', { sessionId: SID_m6, runId: RUN_ID }, 'm2'), ws)
-
-    expect(ctx.sendError).not.toHaveBeenCalled()
-    expect(ctx.reply).toHaveBeenNthCalledWith(1, ws, 'm1', 'session.workflowDag', dagReply)
-    expect(ctx.reply).toHaveBeenNthCalledWith(2, ws, 'm2', 'session.workflowDag', legacyReply)
-  })
-
-  it('通道错误：service throw → workflow_dag_failed error envelope（sessionId 必带）', async () => {
-    const svc = fakeSessionService_m3({
-      getWorkflowDag: vi.fn(async () => { throw new Error('unexpected fs failure') }),
-    })
-    const ctx = mockContext_m7(svc)
-    const handler = new SessionMessageHandler(ctx)
-    const ws = mockWs_m7()
-
-    await handler.handleSessionMessage(msg_m7('session.getWorkflowDag', { sessionId: SID_m6, runId: RUN_ID }), ws)
-
-    expect(ctx.reply).not.toHaveBeenCalled()
-    expect(ctx.sendError).toHaveBeenCalledTimes(1)
-    expect(ctx.sendError).toHaveBeenCalledWith(ws, 'workflow_dag_failed', expect.stringContaining('unexpected fs failure'), 'msg-1', { sessionId: SID_m6 })
-  })
-})
-});
-
 // ======================================================================
 // ← src/transport/__tests__/subagent-message-handler.test.ts
 // ======================================================================
@@ -1940,29 +1801,18 @@ describe('SubagentMessageHandler — subagent.setModel 回执范式', () => {
     expect(payload.effectiveThinkingLevel).toBeUndefined()
   })
 
-  it('run 级聚合应答：三组件（members/failures/summary）原样回执', async () => {
-    const aggregate: SubagentSetModelAggregateReply = {
-      members: [
-        { runId: 'sa-a', state: 'switched', effectiveModel: { provider: 'p', modelId: 'm' }, effectiveThinkingLevel: 'high' },
-        { runId: 'sa-b', state: 'not-active' },
-      ],
-      failures: [],
-      summary: '已切换，未派发步骤生效',
+  it('runId 目标（单给或双给）：invalid_payload 拒绝且指向 workflowAction，不触达 gateway', async () => {
+    for (const payload of [
+      { runId: 'wf-1', provider: 'p', modelId: 'm' },
+      { subagentId: 'sa-1', runId: 'wf-1', provider: 'p', modelId: 'm' },
+    ]) {
+      const gateway = mockGateway()
+      const { ctx, sendError } = mockCtx(gateway)
+      const handler = new SubagentMessageHandler(ctx)
+      await handler.handleSubagentMessage(setModelMsg(payload), mockWs_m8())
+      expect(gateway.setModel).not.toHaveBeenCalled()
+      expect(sendError.mock.calls[0]?.[1]).toBe('invalid_payload')
     }
-    const gateway = mockGateway({ setModel: vi.fn(async () => aggregate satisfies SubagentSetModelReply) })
-    const { ctx, reply } = mockCtx(gateway)
-    const handler = new SubagentMessageHandler(ctx)
-
-    await handler.handleSubagentMessage(
-      setModelMsg({ runId: 'wf-1', provider: 'p', modelId: 'm' }),
-      mockWs_m8(),
-    )
-
-    expect(gateway.setModel).toHaveBeenCalledWith({ runId: 'wf-1', provider: 'p', modelId: 'm' })
-    const payload = reply.mock.calls[0]?.[3] as SubagentSetModelAggregateReply
-    expect(payload.members).toHaveLength(2)
-    expect(payload.failures).toEqual([])
-    expect(payload.summary).toContain('未派发步骤生效')
   })
 
   it('gateway 应答前不回执（无乐观回执——应答到达才写状态的 runtime 半边）', async () => {
@@ -2024,23 +1874,6 @@ describe('SubagentMessageHandler — 错误分型与 sessionId 信封', () => {
     expect(ws).toBeDefined()
   })
 
-  it('run 级目标的错误信封按 runId 解析 sessionId', async () => {
-    const gateway = mockGateway({
-      setModel: vi.fn(async () => {
-        throw new Error('run 已终局，无后续步骤可应用')
-      }),
-      resolveSessionId: vi.fn(({ runId }) => (runId !== undefined ? `session-for-${String(runId)}` : undefined)),
-    })
-    const { ctx, sendError } = mockCtx(gateway)
-    const handler = new SubagentMessageHandler(ctx)
-
-    await handler.handleSubagentMessage(setModelMsg({ runId: 'wf-1', provider: 'p', modelId: 'm' }), mockWs_m8())
-
-    expect(gateway.resolveSessionId).toHaveBeenCalledWith({ runId: 'wf-1' })
-    const details = sendError.mock.calls[0]?.[4] as { sessionId?: string }
-    expect(details.sessionId).toBe('session-for-wf-1')
-  })
-
   it('resolveSessionId 解析不到（undefined）：信封缺省 details 而非带空 sessionId', async () => {
     const gateway = mockGateway({
       setModel: vi.fn(async () => {
@@ -2063,26 +1896,12 @@ describe('SubagentMessageHandler — 错误分型与 sessionId 信封', () => {
 // ── 检查与未接线形态 ─────────────────────────────────────────
 
 describe('SubagentMessageHandler — 目标检查与未接线', () => {
-  it('subagentId 与 runId 双缺：invalid_payload，不触达 gateway', async () => {
+  it('缺 subagentId：invalid_payload，不触达 gateway', async () => {
     const gateway = mockGateway()
     const { ctx, sendError } = mockCtx(gateway)
     const handler = new SubagentMessageHandler(ctx)
 
     await handler.handleSubagentMessage(setModelMsg({ provider: 'p', modelId: 'm' }), mockWs_m8())
-
-    expect(gateway.setModel).not.toHaveBeenCalled()
-    expect(sendError.mock.calls[0]?.[1]).toBe('invalid_payload')
-  })
-
-  it('subagentId 与 runId 双给：invalid_payload，不触达 gateway', async () => {
-    const gateway = mockGateway()
-    const { ctx, sendError } = mockCtx(gateway)
-    const handler = new SubagentMessageHandler(ctx)
-
-    await handler.handleSubagentMessage(
-      setModelMsg({ subagentId: 'sa-1', runId: 'wf-1', provider: 'p', modelId: 'm' }),
-      mockWs_m8(),
-    )
 
     expect(gateway.setModel).not.toHaveBeenCalled()
     expect(sendError.mock.calls[0]?.[1]).toBe('invalid_payload')

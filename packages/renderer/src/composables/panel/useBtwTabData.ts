@@ -44,7 +44,7 @@ import { disposeLruEntry, isVirtualKeyOf } from '@taiji/core'
 import { ensureBtwLineMembership, isKnownBtwLine, noteBtwLinesPulled } from '@/composables/panel/btw-line-membership'
 import { useSessionScopedState } from '@/composables/useSessionScopedState'
 import { useChatStore } from '@/stores/chat'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useSubagentStore } from '@/stores/subagent'
 import {
   getBoundSessionId,
@@ -138,7 +138,7 @@ export function disposeBtwLinePartitions(sessionId: string): void {
       disposeLruEntry(key)
     }
   }
-  useWorkflowStore().clearSession(sessionId)
+  useWorkflowNextStore().clearSession(sessionId)
   useSubagentStore().clearSession(sessionId)
   chat.evictVirtualKey(sessionId)
   disposeLruEntry(sessionId)
@@ -216,7 +216,7 @@ export function respondBtwDialog(
   if (!target) return false // 已终结（失效已撤下）：应答丢弃，确认条随之重派生
   const delivered = target.source === 'pi'
     ? dialogTransport.sendPiResponse(target.sessionId, target.requestId, target.method, result)
-    : dialogTransport.sendPluginResponse(target.requestId, result)
+    : dialogTransport.sendPluginResponse(target.sessionId, target.requestId, result)
   if (!delivered) return false // 保持挂起（transport 已 toast），连接恢复后可重投
   removeBtwDialogReq(sessionId, requestId)
   return true

@@ -173,24 +173,3 @@ export const SLUG_MAX_LENGTH = 35;
  */
 export const GROUP_MAX_MEMBERS = 20;
 
-/**
- * [D1] run log 事件词表（值权威在本文件）。run 事件载荷契约（信封 + 事件
- * 接口 + 运行日志接口形态）同居 shared 层：权威在 `shared/run-event-contracts.ts`，
- * 运行日志实装（`execution/persistence/run-event-log.ts`）按类型同层导入；
- * orchestration/run-events.ts 保留 re-export 壳（状态机 / fold 与 barrel 消费零改动）。
- * 值依赖环检查只拦值边——事件接口的类型导入不构成反向依赖。
- */
-export const RUN_EVENT_TYPES = [
-  "run-created",
-  "phase-started",
-  "agent-started",
-  "agent-settled",
-  "phase-settled",
-  "run-interrupted",
-  "run-resumed",
-  "run-settled",
-  "model-override",
-  "worker-log",
-] as const;
-export type RunEventType = (typeof RUN_EVENT_TYPES)[number];
-

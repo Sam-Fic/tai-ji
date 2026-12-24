@@ -8,9 +8,9 @@
  * - **subagent 后代**：parentSubagentId 精确链挂载（undefined→顶层 main，==父.id→挂父下）。
  *   三级数据源优先级（DM4）：① manifest.parentSubagentId ② identity.data.parentSubagentId
  *   ③ 都缺→undefined（顶层/flat 回退）。旧机制子代理全 undefined→全挂 main（flat-fallback）。
- * - **workflow-call 后代**：指针递归——读 subagent node 的 sessionFile 的 workflow-state-link
- *   → calls[].sessionFile（每个 call 作子 node）→ 递归读 call session 的 workflow-state-link
- *   （嵌套 workflow）。复用 M2 resolveWorkflows/readRunSnapshot 容错（ES4）。
+ * - **workflow-call 后代**：直扫节点 sessionId 的 workflow runs 目录（`<dataDir>/ext-sessions/
+ *   <sid>/workflow/runs/`）→ step.bound / step.settled.subagentId 反查 SessionRef（每个 call 作子 node）→
+ *   递归该 call 的 sessionId 目录（嵌套 workflow）。读失败容错为空集（ES4）。
  * - **鲁棒性**：visited Set 防环（ES1，family.ts:209 seen Set 同构）+ MAX_DEPTH 截断（ES2），
  *   截断标 tree.truncated=true 不抛错，返回部分树。
  *
@@ -26,7 +26,7 @@ import {
   extractSessionIdFromFilename,
   type RecordManifest,
 } from '../discovery/subagents.js'
-import { resolveWorkflows, resolveWorkflow2Runs, workflow2RunsDirOf } from '../discovery/workflows.js'
+import { resolveWorkflowRuns, workflowRunsDirOf } from '../discovery/workflows.js'
 import type { SessionRef, WorkflowRef } from './family.js'
 
 // ============================================================
@@ -47,7 +47,7 @@ export interface ExecutionTreeNode {
   runId?: string
   /** 节点 session.jsonl 绝对路径（深读入口；GC 后可能 undefined） */
   sessionFile?: string
-  /** workflow-call 的 wf-state 文件绝对路径 */
+  /** workflow-call 的 run log 文件绝对路径 */
   stateFile?: string
   /** 0=main，1=直接 subagent/直接 workflow call，2+=嵌套后代 */
   depth: number
@@ -180,14 +180,12 @@ interface BuildContext {
   related: RecordManifest[]
   parentOf: Map<string, string | undefined>
   visitedRecord: Set<string>
-  /** [B11④] workflow2 runs 目录推导根（taiji dataDir；独立 pi 树缺席 = 空发现）。 */
+  /** runs 目录推导根（taiji dataDir；独立 pi 树缺席 = 空发现）。 */
   agentDir: string
   /**
-   * 已作为树节点（main/subagent/workflow-call）展开的 sessionFile 集合。
+   * 已展开节点的会话键（sessionFile 或 run:call:session 键）集合。
    *
-   * 双重职责：①避免 workflow-call 重复创建（同 call session 多次引用）；②环检测——call 循环里
-   * 若 call.sessionFile 已在此集合（某祖先 node 的 session），说明指针成环，标 truncated 跳过（ES1）。
-   * main/subagent node 在 attachWorkflowChildrenOfTree 入口 add；workflow-call node 在创建时 add。
+   * 职责：避免同层重复创建 + 检测指针环（已展开键再次命中时标 truncated 跳过）。
    */
   expandedSessions: Set<string>
   truncated: boolean
@@ -251,80 +249,107 @@ async function attachSubagentChildren(
 }
 
 /**
- * 挂载 workflow-call 后代（指针递归，IF3 TC2）。
+ * 挂载 workflow-call 后代（run log 直扫 + subagentId 反查）。
  *
- * 读 node.sessionFile 的 workflow-state-link（resolveWorkflows）→ 每个 call 作 workflow-call
- * 子 node → 递归读 call session 的 workflow-state-link（嵌套 workflow）。
+ * 扫描 node.sessionId 对应的 workflow runs 目录 → 每个 step call 作 workflow-call 子 node →
+ * 递归 call.sessionId 的 runs 目录（嵌套 workflow）。读失败容错为空集（ES4）。
+ */
+/** 按 ctx.related 建 subagent 记录 id / sessionId 双键反查表（workflow run log 发现的 pathToRef）。 */
+function buildRelatedPathToRef(ctx: BuildContext): Map<string, SessionRef> {
+  const pathToRef = new Map<string, SessionRef>()
+  for (const m of ctx.related) {
+    const sid = extractSessionIdFromFilename(basename(m.sessionFile)) || m.id
+    const ref: SessionRef = { sessionId: sid, fileName: m.sessionFile, mtime: 0, sizeBytes: 0, cwd: '' }
+    pathToRef.set(m.id, ref)
+    pathToRef.set(sid, ref)
+  }
+  return pathToRef
+}
+
+/** 读 runs 目录（读失败容错为空集，ES4）。 */
+async function resolveWorkflowRunsQuiet(runsDir: string, pathToRef: Map<string, SessionRef>): Promise<WorkflowRef[]> {
+  try {
+    return await resolveWorkflowRuns(runsDir, pathToRef)
+  } catch {
+    return [] // 容错（ES4），异常时不中断树
+  }
+}
+
+/** 本节点已有 subagent 直接子节点的 sessionFile 集合（MF-1 跨集合去重）。 */
+function subagentChildSessionFiles(node: ExecutionTreeNode): Set<string> {
+  const files = new Set<string>()
+  for (const c of node.children) {
+    if (c.type === 'subagent' && c.sessionFile) files.add(c.sessionFile)
+  }
+  return files
+}
+
+/**
+ * 挂载单个 wf-call 子节点（MF-1 去重 / ES1 环检测 / MAX_DEPTH 截断 / 递归嵌套 workflow）。
+ */
+async function attachWorkflowCallChild(
+  ctx: BuildContext,
+  node: ExecutionTreeNode,
+  wf: WorkflowRef,
+  call: SessionRef,
+  subagentChildFiles: Set<string>,
+): Promise<void> {
+  // MF-1 dedup：目标 session 已是本节点 subagent 直接子节点 → 跳过（去重，非环）
+  if (call.fileName && subagentChildFiles.has(call.fileName)) return
+  const callKey = call.fileName || `wf:${wf.runId}:${call.sessionId}`
+  // 环检测（ES1）：call session 已是某祖先 node 的 session（指针成环/重复引用）→ 标 truncated 跳过
+  if (ctx.expandedSessions.has(callKey)) {
+    ctx.truncated = true
+    return
+  }
+  ctx.expandedSessions.add(callKey)
+  if (node.depth + 1 > MAX_DEPTH) {
+    ctx.truncated = true
+    return
+  }
+  const child: ExecutionTreeNode = {
+    type: 'workflow-call',
+    sessionId: call.sessionId,
+    runId: wf.runId,
+    stateFile: wf.stateFile,
+    sessionFile: call.fileName,
+    depth: node.depth + 1,
+    mainSessionId: ctx.mainSessionId,
+    children: [],
+  }
+  node.children.push(child)
+  ctx.totalNodes++
+  if (child.depth > ctx.maxDepth) ctx.maxDepth = child.depth
+  // 递归读 call session 的 runs 目录（嵌套 workflow）
+  await attachWorkflowChildren(ctx, child)
+}
+
+/**
+ * 挂载 workflow-call 后代（run log 直扫 + subagentId 反查）。
  *
- * workflow-call 不挂 subagent 后代（parentSubagentId 总指向 subagent 链，TC-m3b-nested-tree
- * 确认 C 挂 A 不挂 B）。复用 resolveWorkflows/readRunSnapshot 容错（ES4，wf-state GC→calls=[]）。
- * expandedSessions 在 call 循环检测环（call.sessionFile 已是某祖先 node 的 session→指针成环，ES1）。
+ * 扫描 node.sessionId 对应的 workflow runs 目录 → 每个 step call 作 workflow-call 子 node →
+ * 递归 call.sessionId 的 runs 目录（嵌套 workflow）。读失败容错为空集（ES4）。
  */
 async function attachWorkflowChildren(ctx: BuildContext, node: ExecutionTreeNode): Promise<void> {
   if (!node.sessionFile) return
-
   if (node.depth >= MAX_DEPTH) {
     ctx.truncated = true
     return
   }
-
-  // resolveWorkflows 需 sessionIdToPath（node.sessionId → sessionFile）；[B11④] workflow2
-  // 运行日志直扫发现并联（runId 去重，workflow2 优先——调用链入边同源合并）。
-  const sessionIdToPath = new Map<string, string>([[node.sessionId, node.sessionFile]])
-  const pathToRef = new Map<string, SessionRef>()
-  const runsDir = workflow2RunsDirOf(ctx.agentDir, node.sessionId)
-  let workflows: WorkflowRef[]
-  try {
-    const wf2Runs = await resolveWorkflow2Runs(runsDir, pathToRef)
-    const legacyRuns = await resolveWorkflows(node.sessionId, sessionIdToPath, pathToRef)
-    const seenIds = new Set(wf2Runs.map((w) => w.runId))
-    workflows = [...wf2Runs, ...legacyRuns.filter((w) => !seenIds.has(w.runId))]
-  } catch {
-    workflows = [] // 容错（ES4），异常时不中断树
-  }
-
+  // workflow run log 直扫发现（按 subagent 记录 id 反查 manifest 得到真实 sessionFile/sessionId）。
+  const workflows = await resolveWorkflowRunsQuiet(
+    workflowRunsDirOf(ctx.agentDir, node.sessionId),
+    buildRelatedPathToRef(ctx),
+  )
   // MF-1 跨集合去重：收集本节点已有的 subagent 直接子节点 sessionFile。call session 在新机制下
   // 同时被 parentSubagentId 链（作 subagent 子节点）与 workflow 指针（作 workflow-call 子节点）命中，
   // 两套去重集合（visitedRecord record id 维度 / expandedSessions sessionFile 维度）键空间不同会双重挂载。
   // 仅对「同一父节点」去重——目标已是本节点 subagent 子节点时跳过 wf-call（非环，不标 truncated）；
   // 不同父节点的交叉引用（如环 A→B→A）不受影响，保留以触发环检测（设计 §4.1 场景 3「每个 call session 只出现一次」）。
-  const subagentChildFiles = new Set<string>()
-  for (const c of node.children) {
-    if (c.type === 'subagent' && c.sessionFile) subagentChildFiles.add(c.sessionFile)
-  }
-
+  const subagentChildFiles = subagentChildSessionFiles(node)
   for (const wf of workflows) {
     for (const call of wf.calls) {
-      // MF-1 dedup：目标 session 已是本节点 subagent 直接子节点 → 跳过（去重，非环）
-      if (call.fileName && subagentChildFiles.has(call.fileName)) continue
-      const callKey = call.fileName || `wf:${wf.runId}:${call.sessionId}`
-      // 环检测（ES1）：call session 已是某祖先 node 的 session（指针成环/重复引用）→ 标 truncated 跳过
-      if (ctx.expandedSessions.has(callKey)) {
-        ctx.truncated = true
-        continue
-      }
-      ctx.expandedSessions.add(callKey)
-
-      if (node.depth + 1 > MAX_DEPTH) {
-        ctx.truncated = true
-        continue
-      }
-
-      const child: ExecutionTreeNode = {
-        type: 'workflow-call',
-        sessionId: call.sessionId,
-        runId: wf.runId,
-        stateFile: wf.stateFile,
-        sessionFile: call.fileName,
-        depth: node.depth + 1,
-        mainSessionId: ctx.mainSessionId,
-        children: [],
-      }
-      node.children.push(child)
-      ctx.totalNodes++
-      if (child.depth > ctx.maxDepth) ctx.maxDepth = child.depth
-      // 递归读 call session 的 workflow-state-link（嵌套 workflow）
-      await attachWorkflowChildren(ctx, child)
+      await attachWorkflowCallChild(ctx, node, wf, call, subagentChildFiles)
     }
   }
 }
