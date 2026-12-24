@@ -189,8 +189,8 @@ describe('evaluateRouteAt 此刻求值（D5 矩阵 UI 预览半边）', () => {
     })
     // 2026-12-24 是周四（dow 3）09:30 = slot 19：周表窗内，但 exclude 判窗外
     expect(evaluateRouteAt(r, { dow: 3, slot: 19 }, { nowDate: '2026-12-24' }).hit).toBeNull()
-    // 同坐标无特殊日期时命中
-    expect(evaluateRouteAt(r, { dow: 3, slot: 19 }).hit?.id).toBe('a')
+    // 同坐标无特殊日期时命中（显式注入非特殊日期，避免墙钟撞上该日期）
+    expect(evaluateRouteAt(r, { dow: 3, slot: 19 }, { nowDate: '2026-12-25' }).hit?.id).toBe('a')
   })
 
   it('特殊日期 include 仅指定区间判窗内，区间外回落周表（D13）', () => {
