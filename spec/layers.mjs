@@ -74,11 +74,11 @@ export const layers = [
         "packages/runtime/src/infra/pi/session-store.ts",
         "packages/runtime/src/__tests__/services/**",
         "packages/runtime/src/services/session/__tests__/tail-reader-*.test.ts",
-        "packages/runtime/src/__tests__/infra/pi/entry-tree-builder.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/entry-tree-builder.test.ts",
         "packages/runtime/src/services/session/__tests__/message-dispatcher.test.ts",
-        "packages/runtime/src/services/session/__tests__/session-tree-snapshot.test.ts",
-        "packages/runtime/src/services/session/__tests__/session-projection-bundle.test.ts",
-        "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts",
+        "packages/runtime/src/services/session/__tests__/session-tree.test.ts",
+        "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts",
       ],
       sourceRefs: ["intent-07", "intent-17", "intent-19"],
     },
@@ -321,9 +321,9 @@ export const layers = [
         "packages/core/src/domain/session/index.ts",
         "scripts/check-session-hidden-surface.mjs",
         "taste-lint/rules/no-chat-ops-in-components.mjs",
-        "packages/runtime/src/services/session/session-root-bundle.test.ts",
-        "packages/runtime/src/transport/session-manager-send-queue.test.ts",
-        "packages/runtime/src/services/__tests__/aggregation-new-route-binding.test.ts",
+        "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts",
+        "packages/runtime/src/transport/__tests__/message-handlers.test.ts",
+        "packages/runtime/src/services/__tests__/quota-model.test.ts",
         "packages/runtime/src/interfaces.ts",
         "packages/runtime/src/__tests__/**",
         "packages/runtime/src/services/session/__tests__/**",
@@ -352,7 +352,7 @@ export const layers = [
 
 // 改动范围白名单（路径段级；规格目录自动计入，此处显式列出便于范围呈报）
 // 为什么不是整个 packages/ 与 scripts/：tree-plant 注释基线扫描器不解析正则字面量，仓库既有若干
-// 含引号正则的文件（services/scanners/skill-scanner.ts、pi-store-bundle.test.ts、scripts/check-*.mjs
+// 含引号正则的文件（services/scanners/skill-scanner.ts、pi-store.part3.real.test.ts、scripts/check-*.mjs
 // 等）会被误报「字符串字面量未终止」使 root 红；任务根收窄到本次真实改动面，排除这些无关文件。
 // 规格目录 spec 由门禁自动计入，不在此重复声明（声明了会被要求节点 writes 认领）。
 export const taskRoots = [ // oe-exempt:20261220:framework:tree-plant 规格导出由外部 gate.mjs 动态加载
@@ -369,8 +369,8 @@ export const taskRoots = [ // oe-exempt:20261220:framework:tree-plant 规格导�
   "packages/runtime/src/infra/pi/session-model-tail-read.ts",
   "packages/runtime/src/infra/pi/jsonl-tail-read.ts",
   "packages/runtime/src/infra/pi/pi-rejection.ts",
-  "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts",
-  "packages/runtime/src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts",
+  "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts",
+  "packages/runtime/src/infra/pi/__tests__/pi-store.part5.real.test.ts",
   "packages/runtime/src/index.ts",
   "packages/runtime/src/interfaces.ts",
   "packages/runtime/test/",

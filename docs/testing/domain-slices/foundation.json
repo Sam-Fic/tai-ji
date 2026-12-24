@@ -131,31 +131,15 @@
     "packages/extension-protocol/src/pending-entries.test.ts",
     "packages/extension-protocol/src/system-notices/**",
     "packages/pi-rpc/src/__tests__/**",
-    "packages/runtime/src/__tests__/crash-forensics-logger.test.ts",
-    "packages/runtime/src/__tests__/infra/pi/entry-tree-builder.test.ts",
-    "packages/runtime/src/__tests__/infra/pi/rpc-client-activity-bundle.test.ts",
-    "packages/runtime/src/__tests__/logger-rotation.test.ts",
-    "packages/runtime/src/__tests__/logger.test.ts",
-    "packages/runtime/src/__tests__/rpc-client-bundle.test.ts",
     "packages/runtime/src/infra/__tests__/**",
-    "packages/runtime/src/infra/infra-root-bundle.test.ts",
+    "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts",
     "packages/runtime/src/infra/pi/__tests__/**",
-    "packages/runtime/src/infra/pi/__tests__/default-model-aggregation.test.ts",
-    "packages/runtime/src/infra/pi/argv-redact.test.ts",
+    "packages/runtime/src/services/__tests__/pending.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part16.real.test.ts",
+    "packages/runtime/src/services/__tests__/skill-registry-watcher-real.real.test.ts",
     "packages/runtime/src/services/message-bus/**",
-    "packages/runtime/src/services/scanners/__tests__/scanner-degraded-warn.test.ts",
-    "packages/runtime/src/utils/__tests__/utils-bundle.test.ts",
-    "packages/runtime/test/json-store.test.ts",
-    "packages/runtime/test/npm-installer-fetch-versions.test.ts",
-    "packages/runtime/test/npm-installer-tarball-stall.test.ts",
-    "packages/runtime/test/pending.test.ts",
+    "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts",
     "packages/runtime/test/route-coverage.test.ts",
-    "packages/runtime/test/rpc-client-args-bundle.test.ts",
-    "packages/runtime/test/rpc-server-bundle.test.ts",
-    "packages/runtime/test/skill-paths.test.ts",
-    "packages/runtime/test/skill-registry-fallback-rescan.test.ts",
-    "packages/runtime/test/skill-registry-watcher-real.test.ts",
-    "packages/runtime/test/skill-registry.test.ts",
     "packages/shared/src/__tests__/constants.test.ts",
     "packages/shared/src/__tests__/crash-log-schema.test.ts",
     "packages/shared/src/__tests__/display-name.test.ts",
@@ -174,42 +158,153 @@
     "packages/ui/src/__tests__/form-protocol.test.ts",
     "packages/ui/src/primitives/__tests__/Tooltip.test.ts",
     "packages/ui/src/primitives/__tests__/button-variants.test.ts",
+    "packages/ui/src/primitives/__tests__/empty-state-variant.test.ts",
     "packages/ui/src/primitives/__tests__/empty-state.test.ts",
     "packages/ui/src/primitives/__tests__/inline-notice.test.ts",
+    "packages/ui/src/primitives/__tests__/pane-head.test.ts",
+    "packages/ui/src/primitives/__tests__/segmented-control-compact.test.ts",
     "packages/ui/src/primitives/__tests__/segmented-control.test.ts",
     "packages/ui/src/primitives/__tests__/sheet.test.ts",
     "packages/ui/src/primitives/__tests__/skeleton.test.ts",
     "packages/ui/src/primitives/__tests__/status-dot.test.ts",
+    "packages/ui/src/primitives/__tests__/status-pill-variant.test.ts",
     "packages/ui/src/primitives/__tests__/status-pill.test.ts",
-    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts",
-    "packages/ui/src/primitives/__tests__/empty-state-variant.test.ts",
-    "packages/ui/src/primitives/__tests__/pane-head.test.ts",
-    "packages/ui/src/primitives/__tests__/segmented-control-compact.test.ts",
-    "packages/ui/src/primitives/__tests__/status-pill-variant.test.ts"
+    "packages/ui/src/primitives/popover/__tests__/PopoverContent.test.ts"
   ],
   "sharedBy": {
-    "packages/runtime/src/__tests__/rpc-client-bundle.test.ts": [
-      "chat"
-    ],
-    "packages/runtime/src/infra/__tests__/infra-bundle.test.ts": [
-      "provider"
-    ],
-    "packages/runtime/src/utils/__tests__/utils-bundle.test.ts": [
-      "chat"
-    ],
-    "packages/runtime/src/infra/pi/__tests__/pi-store-bundle.test.ts": [
-      "provider",
-      "settings"
-    ],
-    "packages/runtime/test/rpc-client-args-bundle.test.ts": [
-      "preset",
-      "settings"
-    ],
     "packages/core/src/transport/api/__tests__/errors.test.ts": [
       "plugin",
       "settings",
       "worktree",
       "uncategorized"
+    ],
+    "packages/runtime/src/infra/__tests__/infra-root.test.ts": [
+      "host",
+      "provider"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/process-manager.test.ts": [
+      "host"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/process-manager.part2.test.ts": [
+      "host"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/rpc-client.test.ts": [
+      "chat",
+      "host"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/rpc-client.part2.test.ts": [
+      "chat"
+    ],
+    "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts": [
+      "chat",
+      "plugin"
+    ],
+    "packages/runtime/src/infra/__tests__/logger.real.test.ts": [
+      "chat",
+      "import"
+    ],
+    "packages/runtime/src/infra/__tests__/logger.part3.real.test.ts": [
+      "host"
+    ],
+    "packages/runtime/src/infra/__tests__/infra.real.test.ts": [
+      "host",
+      "plugin"
+    ],
+    "packages/runtime/src/infra/__tests__/infra.part2.real.test.ts": [
+      "subagent"
+    ],
+    "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts": [
+      "plugin",
+      "settings"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-store.part2.real.test.ts": [
+      "plugin",
+      "settings"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts": [
+      "host",
+      "plugin",
+      "provider",
+      "settings"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-store.part4.real.test.ts": [
+      "chat",
+      "extension-host",
+      "host",
+      "preset",
+      "provider",
+      "settings",
+      "subagent"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.part2.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.part3.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.part4.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.part5.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.part6.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.part7.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.part8.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-adapter.part9.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/pi-rpc.real.test.ts": [
+      "chat",
+      "import",
+      "preset",
+      "settings"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/session-files.real.test.ts": [
+      "git"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/session-files.part2.real.test.ts": [
+      "git"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/session-files.part3.real.test.ts": [
+      "git"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/session-files.part4.real.test.ts": [
+      "git"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/session-files.part5.real.test.ts": [
+      "git"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/session-files.part7.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/infra/pi/__tests__/session-files.part8.real.test.ts": [
+      "chat",
+      "preset"
+    ],
+    "packages/runtime/src/services/__tests__/services-misc.part16.real.test.ts": [
+      "workspace"
+    ],
+    "packages/runtime/src/services/message-bus/__tests__/message-bus.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/services/message-bus/__tests__/message-bus.part2.real.test.ts": [
+      "plugin"
+    ],
+    "packages/runtime/src/services/message-bus/__tests__/message-bus.part3.real.test.ts": [
+      "plugin"
     ]
   },
   "contracts": [

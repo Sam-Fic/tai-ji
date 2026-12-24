@@ -39,18 +39,19 @@ const BLIND_WAIT_EXEMPT = {
   'apps/electron/main/test/updater.test.ts': 'waitFor helper 条件轮询间隔（updater-script-integration 并入产物后随迁，round5-g）',
   'apps/electron/main/test/updater.e2e.test.ts': 'waitFor helper 条件轮询间隔（e2e 三段拆分随迁，同 updater.test.ts 先例）',
   // WS 心跳真实间隔（跨多个节拍保活断言）+ pre-auth 负向断言分片采样（TEST-STRATEGY 异步等待写法）
-  'packages/runtime/src/transport/__tests__/connection-manager-remote-link.test.ts':
+  'packages/runtime/src/transport/__tests__/connection-manager.test.ts':
     '心跳真实间隔等待 + （无完成信号）负向断言 5×10ms 分片采样',
-  // fire-and-forget 微任务让渡 + settleQuiet 静默窗（observe「不产生响应」否定断言）
-  'packages/runtime/test/domains-bundle.test.ts':
-    'settleQuiet 静默窗 / 10ms 条件轮询 helper（observe 否定断言无确定性完成信号）',
+  // observe 否定断言无确定性完成信号：fire-and-forget notification 后的 10ms 微任务让渡
+  // （D2-2 observe notification 用例，原 domains-bundle 同族）
+  'packages/runtime/src/services/plugin-service/__tests__/plugin.part4.real.test.ts':
+    '10ms fire-and-forget 微任务让渡（observe 否定断言无确定性完成信号）',
   // LC-C1 用 1ms 间隔制造真实 worker 线程交错（跨线程回复到达时机无确定性信号，
   // 不得序列化轮次——否则失去竞态测试意义）；同文件其他等待已事件化
-  'packages/runtime/test/lifecycle-races.test.ts':
+  'packages/runtime/src/services/__tests__/services-misc.part18.real.test.ts':
     'LC-C1 1ms 间隔制造真实 worker 线程交错（跨线程回复时机无确定性信号）',
   // 真 fs.watch：挂载完成无 ready 事件（挂载前事件丢失需重注入轮询）；删/置换后拆
   // watcher 也无回调信号，只能条件轮询
-  'packages/runtime/test/file-live-fs.integration.test.ts':
+  'packages/runtime/src/services/__tests__/file-live-fs.integration.test.ts':
     '真 fs.watch 无 ready/拆 watcher 信号，需重注入式条件轮询（集成门控）',
 }
 

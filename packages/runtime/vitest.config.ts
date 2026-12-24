@@ -130,32 +130,29 @@ const INTEGRATION_TESTS = [
   'src/__tests__/equivalence/delivery-compaction-window-e2e.test.ts',
   'src/__tests__/equivalence/completion-backflow-e2e.test.ts',
   'src/__tests__/equivalence/thinking-level-effective-e2e.test.ts',
-  'src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts',
-  'test/skill-registry-watcher-real.test.ts',
+  'src/infra/pi/__tests__/pi-store.part5.real.test.ts',
+  'src/services/__tests__/skill-registry-watcher-real.real.test.ts',
   // 2026-10-27 测试范围收缩（round6 wave2）：真进程 / 真 socket / 真 PTY 的整文件门控族。
-  // 本批 5 个文件内每条用例都包了 describe.skipIf，故不进 INTEGRATION_UNGATED_CARRIERS。
-  'src/__tests__/infra/subagent-control/control-server.test.ts',
+  // 本批文件内每条用例都包了 describe.skipIf，故不进 INTEGRATION_UNGATED_CARRIERS。
   'test/server-subagent.test.ts',
-  'test/server-subagent-boundary.test.ts',
   'test/cli-error-envelope.integration.test.ts',
-  'src/services/terminal/__tests__/terminal-service.test.ts',
+  'src/services/terminal/__tests__/terminal-service.real.test.ts',
   // 2026-12-03 真端口/真 socket 用例迁集成门控批次：data-flow 全链路文件整文件迁入
   //（真 RuntimeServer 端口 + 真 WS auth 握手 + 真实 IO 等待窗，负载下拉长无稳定上界）；
   // 文件内全部 describe 已包 describe.skipIf，故不进 INTEGRATION_UNGATED_CARRIERS。
   'test/data-flow-integration.test.ts',
-  // 2026-12-04 fs-pool 首轮 env=1 全包运行并发踩踏批次：两文件单独跑全绿、全包并行红，
+  // 2026-12-04 fs-pool 首轮 env=1 全包运行并发踩踏批次：单独跑全绿、全包并行红，
   // 属套件内并发干扰（非测试/产品缺陷），按文件级集成组登记进本表走 integration 通道。
-  // 两文件同时是 test-guard/integration-fs-pool.json 在册成员（工厂级门控排除：门控关闭
+  // 同时是 test-guard/integration-fs-pool.json 在册成员（工厂级门控排除：门控关闭
   // 时各 project exclude 注入、不收集），按 docs/TEST-STRATEGY.md「真文件系统测试池」节
   // 豁免 e2e-map 逐条登记，不受本表头 e2e-map 登记义务约束。
-  'src/__tests__/wiring-bundle.test.ts',
-  'src/services/__tests__/provider-instances-store.test.ts',
+  'src/services/__tests__/provider-instances-store.real.test.ts',
   // file.listDir 真实 IO（remote-host-parity F4）：真 FsExecutor + 真磁盘（隐藏目录/chmod 000
   // 解除/2001 真文件截断/symlink 不 follow），整文件 describe.skipIf 门控（不入 UNGATED_CARRIERS）。
-  'test/file-listdir-real-io.test.ts',
+  'src/services/__tests__/file-listdir-real-io.test.ts',
   // file.readBinary 真实 IO（remote-host-parity F18/F19）：真 FsExecutor + 真磁盘（归属根
   // realpath 归一 /tmp 劈叉、存储树域实际路径、IfChanged 真实字节），同款整文件门控。
-  'test/file-readbinary-real-io.test.ts',
+  'src/services/__tests__/file-readbinary-real-io.test.ts',
 ] as const
 
 /**
@@ -172,13 +169,12 @@ const INTEGRATION_TESTS = [
  */
 const INTEGRATION_UNGATED_CARRIERS = [
   'src/__tests__/equivalence/usage-queue-commands-invalidation.test.ts',
-  // 2026-12-04 fs-pool 首轮批次（与 INTEGRATION_TESTS 尾部两成员同批）：两文件内含
+  // 2026-12-04 fs-pool 首轮批次（与 INTEGRATION_TESTS 尾部成员同批）：文件内含
   // 未包门控的裸 it 用例，按 check-integration-carriers 的载体登记义务登记本表。
-  // 注意：两文件同为 fs-pool 在册成员，门控关闭时工厂级 exclude（integration-fs-pool
+  // 注意：文件同为 fs-pool 在册成员，门控关闭时工厂级 exclude（integration-fs-pool
   // 全表注入各 project）优先于本表 include → 实际不收集（「单测只留 mock 型」裁决的
   // 既定行为），本登记只满足成员表-载体表自洽，不改变门控关闭档收集面。
-  'src/__tests__/wiring-bundle.test.ts',
-  'src/services/__tests__/provider-instances-store.test.ts',
+  'src/services/__tests__/provider-instances-store.real.test.ts',
 ] as const
 
 /**

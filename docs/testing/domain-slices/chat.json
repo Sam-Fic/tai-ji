@@ -158,71 +158,46 @@
     "packages/renderer/src/composables/panel/__tests__/stream-hotpath-ref-stability.test.ts",
     "packages/renderer/src/composables/panel/__tests__/use-message-stream-rail-freeze-reset.test.ts",
     "packages/renderer/src/composables/panel/__tests__/useChatViewDeps.test.ts",
-    "packages/runtime/src/__tests__/delivery-records-count-contract.test.ts",
     "packages/runtime/src/__tests__/equivalence/uds-delivery-e2e.test.ts",
-    "packages/runtime/src/__tests__/event-interpreter.test.ts",
-    "packages/runtime/src/__tests__/message-dispatcher-send-rejection.test.ts",
-    "packages/runtime/src/__tests__/model-switch-history.test.ts",
-    "packages/runtime/src/__tests__/replicated-state.test.ts",
-    "packages/runtime/src/__tests__/session-delivery-registry.test.ts",
-    "packages/runtime/src/__tests__/session-history-engine-bundle.test.ts",
-    "packages/runtime/src/__tests__/session-lifecycle-restore-seeding.test.ts",
-    "packages/runtime/src/__tests__/session-record-entries.test.ts",
-    "packages/runtime/src/services/__tests__/startup-reattach.test.ts",
+    "packages/runtime/src/services/__tests__/provider-store.part2.real.test.ts",
+    "packages/runtime/src/services/__tests__/provider-store.real.test.ts",
+    "packages/runtime/src/services/__tests__/replicated-state.test.ts",
+    "packages/runtime/src/services/__tests__/services-bundle.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.real.test.ts",
+    "packages/runtime/src/services/scanners/__tests__/scan-pi-sessions.test.ts",
     "packages/runtime/src/services/session/__tests__/attachment-store.test.ts",
-    "packages/runtime/src/services/session/__tests__/broadcast-session-list-fanout.test.ts",
-    "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts",
-    "packages/runtime/src/services/session/__tests__/edit-resend-orchestrator.test.ts",
-    "packages/runtime/src/services/session/__tests__/events-projection-batch.test.ts",
-    "packages/runtime/src/services/session/__tests__/history-bundle.test.ts",
+    "packages/runtime/src/services/session/__tests__/event-interpreter.test.ts",
     "packages/runtime/src/services/session/__tests__/message-dispatcher.test.ts",
-    "packages/runtime/src/services/session/__tests__/message-manage-service.test.ts",
-    "packages/runtime/src/services/session/__tests__/occupancy-checkpoint-edge.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-content-cascade.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-delivery-commands.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-delivery-edit.test.ts",
+    "packages/runtime/src/services/session/__tests__/prompt-template.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-delivery.part2.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-delivery.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-delivery.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-history.part6.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-history.part7.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part10.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part11.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part2.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part3.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part4.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part5.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part6.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part7.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part9.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.real.test.ts",
     "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-lifecycle2-bundle.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-model-bundle.test.ts",
     "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-records-reconcile.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-service-edit-resend.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-state-projection.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-summary-channel.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-tree-snapshot.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-turn-machine.test.ts",
-    "packages/runtime/src/services/session/__tests__/tail-reader-model-baseline.test.ts",
-    "packages/runtime/src/services/session/__tests__/tail-reader-prune-final.test.ts",
-    "packages/runtime/src/services/session/__tests__/tail-reader-prune-round2.test.ts",
-    "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave1.test.ts",
-    "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts",
-    "packages/runtime/src/services/session/__tests__/tail-reader-system-pairing.test.ts",
-    "packages/runtime/src/services/session/__tests__/turn-index-store.test.ts",
-    "packages/runtime/src/services/session/event-interpreter-block-tracker.test.ts",
-    "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts",
-    "packages/runtime/src/transport/__tests__/session-message-handler-subscribe.test.ts",
-    "packages/runtime/test/rpc-client-timeout-contract.test.ts",
-    "packages/runtime/test/scan-cache-merge.test.ts",
-    "packages/runtime/test/scan-pi-sessions-cache.test.ts",
-    "packages/runtime/test/scan-pi-sessions-readdir.test.ts",
-    "packages/runtime/test/server-subagent-boundary.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-projection.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-records.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-scan.part2.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-scan.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-service.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-tree.test.ts",
+    "packages/runtime/src/transport/__tests__/session-message-handler.test.ts",
+    "packages/runtime/src/transport/__tests__/transport.real.test.ts",
     "packages/runtime/test/server-subagent.test.ts",
-    "packages/runtime/test/session-history-force.test.ts",
-    "packages/runtime/test/session-lifecycle-attach.test.ts",
-    "packages/runtime/test/session-lifecycle-bundle.test.ts",
-    "packages/runtime/test/session-lifecycle-create-fork-anchor.test.ts",
-    "packages/runtime/test/session-lifecycle-preset.test.ts",
-    "packages/runtime/test/session-lifecycle-w5.test.ts",
-    "packages/runtime/test/session-message-handler.test.ts",
-    "packages/runtime/test/session-restore-shortcircuit.test.ts",
-    "packages/runtime/test/session-scanner-bundle.test.ts",
-    "packages/runtime/test/session-scanner-preset.test.ts",
-    "packages/runtime/test/session-service-bundle.test.ts",
-    "packages/runtime/test/session-service-fork-scan-count.test.ts",
-    "packages/runtime/test/session-service-w3.test.ts",
-    "packages/runtime/test/session-service.test.ts",
-    "packages/runtime/test/user-stopped-convergence.test.ts",
     "packages/session-delivery/tests/**",
     "packages/shared/src/__tests__/local-file-url.test.ts",
     "packages/shared/src/__tests__/message-identity.test.ts",
@@ -239,23 +214,9 @@
     "packages/shared/src/__tests__/session.test.ts",
     "packages/ui/src/__tests__/diff-fallback-hunk-lines.test.ts",
     "packages/ui/src/__tests__/turn-trace-prefix-reuse.test.ts",
-    "packages/ui/src/features/chat/**",
-    "packages/runtime/src/services/session/__tests__/outbox-store.test.ts",
-    "packages/runtime/src/services/session/__tests__/prompt-template.test.ts"
+    "packages/ui/src/features/chat/**"
   ],
   "sharedBy": {
-    "packages/runtime/src/services/session/__tests__/session-locate-single-source.test.ts": [
-      "file-tree"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-model-bundle.test.ts": [
-      "provider"
-    ],
-    "packages/runtime/test/session-lifecycle-preset.test.ts": [
-      "preset"
-    ],
-    "packages/runtime/test/session-scanner-preset.test.ts": [
-      "preset"
-    ],
     "packages/renderer/src/composables/effects/__tests__/useMessageEffects.test.ts": [
       "subagent"
     ],
@@ -265,6 +226,88 @@
     "packages/shared/src/__tests__/message.test.ts": [
       "chat",
       "subagent"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts": [
+      "preset"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-records.test.ts": [
+      "subagent"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-tree.test.ts": [
+      "session-manager"
+    ],
+    "packages/runtime/src/services/__tests__/provider-store.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/__tests__/provider-store.part2.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/__tests__/services-misc.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part2.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part3.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part4.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part5.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part6.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part7.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part9.real.test.ts": [
+      "plugin",
+      "subagent"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part10.real.test.ts": [
+      "plan",
+      "session-manager"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts": [
+      "file-tree",
+      "session-manager"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts": [
+      "btw",
+      "plan",
+      "subagent"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts": [
+      "plan",
+      "subagent",
+      "usage"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-history.part6.real.test.ts": [
+      "subagent",
+      "usage"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-history.part7.real.test.ts": [
+      "provider",
+      "subagent"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-scan.part2.real.test.ts": [
+      "uncategorized"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-delivery.real.test.ts": [
+      "import"
+    ],
+    "packages/runtime/src/services/__tests__/services-bundle.real.test.ts": [
+      "provider"
+    ],
+    "packages/runtime/src/transport/__tests__/transport.real.test.ts": [
+      "import",
+      "plugin"
     ]
   },
   "contracts": [

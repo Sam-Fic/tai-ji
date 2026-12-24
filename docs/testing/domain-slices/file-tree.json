@@ -37,26 +37,28 @@
     ]
   },
   "tests": [
+    "packages/renderer/src/__tests__/composables/file-tree-live-invalidation.test.ts",
     "packages/renderer/src/__tests__/composables/queue-detail-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/use-file-tree-bundle.test.ts",
     "packages/renderer/src/__tests__/stores/fileTree-keyed-isolation.test.ts",
-    "packages/runtime/test/cwd-observe.test.ts",
-    "packages/renderer/src/__tests__/composables/file-tree-live-invalidation.test.ts",
-    "packages/renderer/src/composables/features/file-tree/__tests__/detail-pane-live-reload.test.ts",
-    "packages/renderer/src/composables/features/file-tree/__tests__/git-panel-live-refresh.test.ts",
     "packages/renderer/src/components/panel/__tests__/command-doc-live-reload.test.ts",
     "packages/renderer/src/components/panel/plan/__tests__/plan-docs-live-reload.test.ts",
-    "packages/runtime/test/background-task-output-watch.test.ts",
-    "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts",
+    "packages/renderer/src/composables/features/file-tree/__tests__/detail-pane-live-reload.test.ts",
+    "packages/renderer/src/composables/features/file-tree/__tests__/git-panel-live-refresh.test.ts",
     "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts",
-    "packages/runtime/test/file-live-fs.integration.test.ts",
-    "packages/runtime/src/infra/system/file-watchers.test.ts",
-    "packages/runtime/test/file-listdir.test.ts",
-    "packages/runtime/test/file-listdir-real-io.test.ts",
-    "packages/runtime/test/file-readbinary.test.ts",
-    "packages/runtime/test/file-readbinary-real-io.test.ts"
+    "packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts",
+    "packages/runtime/src/infra/system/__tests__/system.test.ts",
+    "packages/runtime/src/services/__tests__/file-listdir-real-io.test.ts",
+    "packages/runtime/src/services/__tests__/file-live-fs.integration.test.ts",
+    "packages/runtime/src/services/__tests__/file-readbinary-real-io.test.ts",
+    "packages/runtime/src/services/__tests__/file-service.test.ts",
+    "packages/runtime/src/services/background-task/__tests__/background-task.test.ts"
   ],
-  "sharedBy": {},
+  "sharedBy": {
+    "packages/runtime/src/infra/system/__tests__/system.test.ts": [
+      "host"
+    ]
+  },
   "contracts": [],
   "e2eRules": []
 }

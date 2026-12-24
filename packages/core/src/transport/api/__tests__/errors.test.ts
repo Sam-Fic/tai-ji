@@ -1332,7 +1332,7 @@ describe("errors", () => {
 });
 
 // ======== 来源：plugin-domain-rpc.test.ts（provider-plugin-access D9 / D8 / U5，验收⑤「core domain 方法」段） ========
-// runtime 注册与 reply 组装由 packages/runtime/test/plugin-rpc-bundle.test.ts /
+// runtime 注册与 reply 组装由 packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts /
 // plugin-commands-executor-timeout.test.ts 承载；本段只验 renderer 侧发帧契约（两侧合起来 = RPC 往返）。
 describe("pluginDomainRpc", () => {
   beforeEach(() => {

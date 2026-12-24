@@ -2613,7 +2613,7 @@ export type BtwForkState =
 // `XxxMutationReply` interface，生效值/回显字段**类型必需、不 optional**（编译期强制）。
 // 乐观/回执两分支裁决标准与新 mutation 接入检查单见 docs/adr/decisions.md（ADR-0065 条目）；
 // 清单检查（新增 mutation 不入 MUTATION_RPC_REGISTRY 即测试红）在
-// packages/runtime/src/__tests__/wiring-bundle.test.ts。
+// packages/runtime/src/transport/__tests__/transport.real.test.ts。
 //
 // 分支一（后端可变换请求值——pi 钳制/pattern 换模，reply 生效值是显示态唯一合法来源）：
 
@@ -2663,7 +2663,7 @@ export type SubagentChatSetModelReply = SubagentSetModelEffectiveReply | Subagen
  * 失败（生效状态未知或未写）。机制权威 = subagent-core model-switch.ts catch 分支
  * 处置表（core 侧登记载体 = ACCOUNTED_SET_MODEL_ERROR_CODES 导出常量）；本词表扩位
  * 须与该表同批（词表登记注释同款纪律），**对账测试锚** =
- * packages/runtime/src/infra/subagent-model-gateway.test.ts 的
+ * packages/runtime/src/infra/__tests__/infra.part2.real.test.ts 的
  * 「core ↔ shared setModel 对账」（词表值级等值断言——core 扩码本词表漏跟即红）。
  */
 export const SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES = [

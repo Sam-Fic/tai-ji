@@ -1,314 +1,189 @@
 /**
- * session-lifecycle：同被测对象多测试文件合并产物（round5-g 测试提速整合）。
- * 来源（各来源节以基名 describe 包裹，节内顶层 hook/helper 随节下沉）：
- *   - session-lifecycle.test.ts
- *   - session-artifact-cascade.test.ts
- *   - session-lifecycle-rename-inactive.test.ts
- *   - session-lifecycle-thinking.test.ts
- *   - session-lifecycle-w11.test.ts
- * 运行：cd packages/runtime && TAIJI_SKIP_REAL_PI=1 npx vitest run src/services/session/__tests__/session-lifecycle.test.ts
+ * session-lifecycle 同被测对象多测试文件合并产物（P5 落盘）。
+ * 来源：
+ *   - test/session-lifecycle-bundle.test.ts
+ *   - test/session-lifecycle-create-fork-anchor.test.ts
+ *   - test/session-lifecycle-preset.test.ts
+ *   - test/session-lifecycle-w5.test.ts
+ *
+ * 合并口径：vi.mock 统一到文件顶层（node:fs / node:fs/promises / session-fork /
+ * session-file-utils / pi-paths / trash）；各来源顶层 hook 收进各自 describe 作用域；
+ * 重名 helper 改名（makeAnchorEnv / makeW5Mocks）。用例名与断言逐字保留。
  */
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { type SessionSummary, BatchDeleteResult } from '@taiji/shared';
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
+import type { IEventAdapter } from '../../../interfaces.js';
+import type { IConfigStore } from '../../ports/config.js';
+import { type IProcessManager, IPiEngine } from '../../ports/pi-engine.js';
+import { type ISessionStore, ScannedSessionMeta } from '../../ports/session.js';
+import type { PresetResolution } from '../../preset-service.js';
+import type { WorkspaceService } from '../../workspace/workspace-service.js';
+import { stripSessionEndEntries } from '../restore-seeding.js';
+import { type ILifecycleSessionOps, ISessionRegisterDeps } from '../session-internal.js';
+import { SessionLifecycle, setMigrationGate } from '../session-lifecycle.js';
+import type { IManagedSessionView } from '../types.js';
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
-import type { ServerMessage, SessionSummary } from '@taiji/shared'
-import { getSessionArtifactsDir } from '@taiji/shared/paths'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { IEventAdapter } from '../../../interfaces.js'
-import type { IConfigStore } from '../../ports/config.js'
-import type { IPiEngine, IProcessManager } from '../../ports/pi-engine.js'
-import type { ISessionStore } from '../../ports/session.js'
-import type { WorkspaceService } from '../../workspace/workspace-service.js'
-import { CREATE_IDEMPOTENCY_MAX_ENTRIES, CreateIdempotencyRegistry } from '../create-idempotency.js'
-import type { ILifecycleSessionOps, ISessionRegisterDeps } from '../session-internal.js'
-import { SessionLifecycle, setMigrationGate } from '../session-lifecycle.js'
-import { RunLogWriter, currentExecutionOwner } from '@zhushanwen/subagent-core/workflow'
-import { countRunningWorkflowRuns, hasRunningWorkflowRun, listBlockingWorkflowRuns, listRunningWorkflowRuns } from '../workflow-run-facts.js'
-import type { IManagedSessionView, ScannedSession } from '../types.js'
-
-
-// ════════════════ 来源(主产物): session-lifecycle.test.ts ════════════════
-/**
- * SessionLifecycle 合并测试（create 幂等 / label 持久化分流 / registerSession 三件套 /
- * surface 落地管道）。
- *
- * 来源（分节注释见内）：
- * - session-lifecycle-create-idempotency（create clientUuid 幂等 + CreateIdempotencyRegistry）
- * - session-lifecycle-create-label（create label 持久化分流 A'）
- * - session-lifecycle-register（registerSession 三件套 S3 写点归位）
- * - session-lifecycle-surface（W3 surface 落地 + §5-W3 完成判据④）
- *
- * 簇内其余成员（restore-seeding / item13-w5-behavior / deletebycwd / test 根
- * session-lifecycle）未并入：见 round5-g 执行报告复筛记录。
- *
- * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/session-lifecycle.test.ts
- */
-
-beforeEach(() => {
-  vi.clearAllMocks()
+// ── 合并 mock：node:fs（existsSync 默认委托真实实现，测试按需接管；其余返确定性无害值）──
+const fsMock = vi.hoisted(() => ({ existsSync: vi.fn((_path: string): boolean => true) }))
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  fsMock.existsSync.mockImplementation((path: string) => actual.existsSync(path))
+  return {
+    ...actual,
+    existsSync: fsMock.existsSync,
+    readFileSync: vi.fn(() => '{"type":"session","id":"s1"}\n'),
+    writeFileSync: vi.fn(),
+    unlinkSync: vi.fn(),
+    mkdirSync: vi.fn(),
+    statSync: vi.fn(() => ({ size: 100, mtimeMs: 0 })),
+    readdirSync: vi.fn(() => []),
+    rmSync: vi.fn(),
+  }
 })
 
-// ════════════════ 来源: session-lifecycle-create-idempotency.test.ts ════════════════
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...actual, unlink: vi.fn(async () => {}) }
+})
 
-/** 构造最小 create 环境：每次 spawn 产唯一 pi session id（建号数经 id 集合断言）。 */
-function makeIdempotencyCreateEnv(opts?: { failGetStateOnce?: boolean }) {
-  let seq = 0
-  let failNextGetState = opts?.failGetStateOnce ?? false
-  const setSessionName = vi.fn(async (_name: string) => ({ success: true }))
-  const pm = {
-    createSession: vi.fn(async () => {
-      seq += 1
-      const sid = `pi-sid-${seq}`
-      return {
-        exited: false,
-        getState: vi.fn(async () => {
-          if (failNextGetState) {
-            failNextGetState = false
-            throw new Error('get_state boom')
-          }
-          return { sessionId: sid, sessionFile: '/tmp/s.jsonl' }
-        }),
-        setSessionName,
-      }
+// session-fork：createForkedSessionFile + resolveEntryIdByTimestamp 双双可观察
+//（默认返回值在锚定源 / preset 源各自的 beforeEach 设置）
+const forkMock = vi.hoisted(() => ({
+  createForkedSessionFile: vi.fn(),
+  resolveEntryIdByTimestamp: vi.fn(),
+}))
+vi.mock('../session-fork.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../session-fork.js')>()
+  return {
+    ...actual,
+    createForkedSessionFile: forkMock.createForkedSessionFile,
+    resolveEntryIdByTimestamp: forkMock.resolveEntryIdByTimestamp,
+  }
+})
+
+// cleanupMigrateResidues 锚定 session-file-utils 路径 mock（与生产 import 锚点一致）
+const sidecarMock = vi.hoisted(() => ({
+  cleanupMigrateResidues: vi.fn(),
+}))
+vi.mock('../../../infra/pi/session-file-utils.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/pi/session-file-utils.js')>()
+  return {
+    ...actual,
+    cleanupMigrateResidues: sidecarMock.cleanupMigrateResidues,
+  }
+})
+
+// pi-paths：fork/delete 路径固定假路径（fs/trash 已 mock，无真实 IO）
+vi.mock('../../../infra/pi/pi-paths.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../infra/pi/pi-paths.js')>()
+  return {
+    ...actual,
+    getSessionsDir: () => '/tmp/sessions',
+    getPiAgentDir: () => '/tmp/agent',
+  }
+})
+
+// D5 整树软删通道：真实 trash 会调系统 trash CLI（Finder），测试环境不可达——两条通道一并 mock
+vi.mock('../../../infra/system/trash.js', () => ({
+  trash: vi.fn(async () => {}),
+  trashDirectory: vi.fn(async () => {}),
+}))
+
+// ======================================================================
+// ← test/session-lifecycle-bundle.test.ts
+// ======================================================================
+// ── Mock 协作者 ────────────────────────────────────────────────────
+
+interface MockClient {
+  getState: MockInstance<() => Promise<Record<string, unknown> | undefined>>
+  switchSession: MockInstance<(sessionPath: string) => Promise<void>>
+  setSessionName: MockInstance<(name: string) => Promise<unknown>>
+}
+
+
+function makeClient(overrides: Partial<MockClient> = {}): MockClient {
+  return {
+    getState: vi.fn<() => Promise<Record<string, unknown> | undefined>>().mockResolvedValue({
+      sessionId: 'pi-session-1',
+      sessionFile: '/tmp/session.jsonl',
     }),
-    rekey: vi.fn(),
-    destroySession: vi.fn(async () => undefined),
-    getClient: vi.fn(() => undefined),
-  } as unknown as IProcessManager
+    switchSession: vi.fn<(sessionPath: string) => Promise<void>>().mockResolvedValue(undefined),
+    setSessionName: vi.fn<(name: string) => Promise<unknown>>().mockResolvedValue(undefined),
+    ...overrides,
+  }
+}
+
+
+function makeSessionView(overrides: Partial<IManagedSessionView> = {}): IManagedSessionView {
+  return {
+    id: 'sid-1',
+    cwd: '/repo',
+    label: 'test-session',
+    modelId: 'p/m',
+    createdAt: 1,
+    lastActiveAt: 1,
+    tokenCount: 0,
+    inputTokens: 0,
+        bashRunToken: undefined,
+    ...overrides,
+  }
+}
+
+
+function makeEnv() {
+  const clientMap = new Map<string, MockClient>()
+  const sessionMap = new Map<string, IManagedSessionView>()
 
   const svc: ILifecycleSessionOps = {
-    getExtensionPaths: vi.fn(async () => []),
-    getSkillPaths: vi.fn(() => []),
+    getExtensionPaths: vi.fn(async () => [] as string[]),
+    getSkillPaths: vi.fn(() => [] as string[]),
     getReplaceSystemPrompt: vi.fn(() => undefined),
-    toSummary: vi.fn((s: { id: string; label: string; cwd: string }): SessionSummary => ({
-      id: s.id, label: s.label, cwd: s.cwd, status: 'active' as const,
+    getLaunchPresetOptions: vi.fn(async () => undefined),
+    toSummary: vi.fn((s: IManagedSessionView): SessionSummary => ({
+      id: s.id, label: s.label, cwd: s.cwd, status: 'active',
       lastActiveAt: 1,
     })),
-    notifySessionCreated: vi.fn(),
     findScannedSession: vi.fn(() => undefined),
-    getLaunchPresetOptions: vi.fn(async () => undefined),
+    notifySessionCreated: vi.fn(),
+    // S2 ISP 化：结构性满足 lifecycle 窄接口（10 方法 = 消费方实际用到的全部），无强转
     fetchAndBroadcastContext: vi.fn(async () => undefined),
     removeSessionEntry: vi.fn(),
     getActiveSummaries: vi.fn(() => []),
   }
 
-  const configStore = { getDefaultModel: vi.fn(() => 'prov/model') } as unknown as IConfigStore
-  const sessionStore = {
-    refreshAll: vi.fn(),
-    invalidateScanCache: vi.fn(),
-    persistPresetBinding: vi.fn(),
-    persistProjectBinding: vi.fn(),
-    persistAgentBinding: vi.fn(),
-  } as unknown as ISessionStore
-  const workspaceService = { record: vi.fn() } as unknown as WorkspaceService
-  const registerDeps: ISessionRegisterDeps = {
-    adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }) as unknown as IEventAdapter,
-    getMessageBus: () => null,
-    broadcastGlobal: () => {},
-  }
-
-  const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspaceService, registerDeps)
-  return { lifecycle, pm }
-}
-
-/** 供 registry 单元用的可辨识 summary。 */
-function summaryOf(id: string): SessionSummary {
-  return {
-    id, label: 'L', cwd: '/w', status: 'idle',
-    lastActiveAt: 1,
-  }
-}
-
-describe('create clientUuid 幂等（发现 B，SessionLifecycle 集成）', () => {
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it('① 顺序重试：同 uuid 两次 create → 同一 session，只 spawn 一次、只建一号', async () => {
-    const { lifecycle, pm } = makeIdempotencyCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'cidem-seq-'))
-
-    const s1 = await lifecycle.create(cwd, 'L', { clientUuid: 'u-seq-1' })
-    const s2 = await lifecycle.create(cwd, 'L', { clientUuid: 'u-seq-1' })
-
-    expect(pm.createSession).toHaveBeenCalledTimes(1)
-    expect(s2.id).toBe(s1.id)
-    // 只建一号：sessions Map 恰含唯一 id（无重复/幽灵条目）
-    expect([...lifecycle.keys()]).toEqual([s1.id])
-  })
-
-  it('① 并发 in-flight：同 uuid 双发 → 共用同一在途创建，只 spawn 一次', async () => {
-    const { lifecycle, pm } = makeIdempotencyCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'cidem-conc-'))
-
-    const [a, b] = await Promise.all([
-      lifecycle.create(cwd, 'L', { clientUuid: 'u-conc-1' }),
-      lifecycle.create(cwd, 'L', { clientUuid: 'u-conc-1' }),
-    ])
-
-    expect(pm.createSession).toHaveBeenCalledTimes(1)
-    expect(a.id).toBe(b.id)
-    expect([...lifecycle.keys()]).toEqual([a.id])
-  })
-
-  it('② 不同 uuid / 无 uuid → 各自独立创建（回归：uuid 缺省行为与旧版一致）', async () => {
-    const { lifecycle, pm } = makeIdempotencyCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'cidem-distinct-'))
-
-    const a = await lifecycle.create(cwd, 'L', { clientUuid: 'u-a' })
-    const b = await lifecycle.create(cwd, 'L', { clientUuid: 'u-b' })
-    const c = await lifecycle.create(cwd, 'L')
-    const d = await lifecycle.create(cwd, 'L')
-
-    expect(pm.createSession).toHaveBeenCalledTimes(4)
-    expect(new Set([a.id, b.id, c.id, d.id]).size).toBe(4)
-    expect([...lifecycle.keys()]).toHaveLength(4)
-  })
-
-  it('③ 同 uuid 重试恒复用已落定结果（进程生命周期内有效）', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const { lifecycle, pm } = makeIdempotencyCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'cidem-ttl-'))
-
-    const s1 = await lifecycle.create(cwd, 'L', { clientUuid: 'u-ttl-1' })
-    const reused = await lifecycle.create(cwd, 'L', { clientUuid: 'u-ttl-1' })
-    expect(reused.id).toBe(s1.id)
-    expect(pm.createSession).toHaveBeenCalledTimes(1)
-
-    // 时间推进不失效（无 TTL——保留表只受容量上限约束）
-    vi.setSystemTime(Date.now() + 10 * 60 * 1000)
-    const again = await lifecycle.create(cwd, 'L', { clientUuid: 'u-ttl-1' })
-    expect(again.id).toBe(s1.id)
-    expect(pm.createSession).toHaveBeenCalledTimes(1)
-  })
-
-  it('补：create 失败即清登记——同 uuid 重试重新创建（失败不缓存）', async () => {
-    const { lifecycle, pm } = makeIdempotencyCreateEnv({ failGetStateOnce: true })
-    const cwd = mkdtempSync(join(tmpdir(), 'cidem-fail-'))
-
-    await expect(lifecycle.create(cwd, 'L', { clientUuid: 'u-fail-1' })).rejects.toThrow(
-      'Failed to get session state from pi',
-    )
-    // 失败分支 safeDestroy 清场（错误清理路径，M3/readBackCreateState 契约）
-    expect(pm.destroySession).toHaveBeenCalledTimes(1)
-
-    const s = await lifecycle.create(cwd, 'L', { clientUuid: 'u-fail-1' })
-    expect(pm.createSession).toHaveBeenCalledTimes(2)
-    expect(s.id).toBe('pi-sid-2')
-    expect([...lifecycle.keys()]).toEqual(['pi-sid-2'])
-  })
-})
-
-describe('CreateIdempotencyRegistry 回收策略（登记清单有界）', () => {
-  afterEach(() => {
-    vi.useRealTimers()
-  })
-
-  it('in-flight 共用同一 Promise（exec 恰一次），落定后重试复用', async () => {
-    const registry = new CreateIdempotencyRegistry()
-    let resolveExec!: (s: SessionSummary) => void
-    const exec = vi.fn(
-      () => new Promise<SessionSummary>((resolve) => { resolveExec = resolve }),
-    )
-
-    const p1 = registry.run('k1', exec)
-    const p2 = registry.run('k1', exec)
-    expect(exec).toHaveBeenCalledTimes(1)
-    resolveExec(summaryOf('s1'))
-    // 同一 Promise 实例（不只是等值结果）
-    expect(p2).toBe(p1)
-    await expect(p1).resolves.toEqual(summaryOf('s1'))
-    expect(registry.size).toBe(1)
-  })
-
-  it('失败即清：reject 后登记移除，同 key 重试执行新创建', async () => {
-    const registry = new CreateIdempotencyRegistry()
-    const failing = vi.fn(() => Promise.reject(new Error('spawn boom')))
-
-    await expect(registry.run('k2', failing)).rejects.toThrow('spawn boom')
-    expect(registry.size).toBe(0)
-
-    const ok = vi.fn(() => Promise.resolve(summaryOf('s2')))
-    await expect(registry.run('k2', ok)).resolves.toEqual(summaryOf('s2'))
-    expect(ok).toHaveBeenCalledTimes(1)
-  })
-
-  it('成功记录无时间过期：时间推进后同 key 重试仍命中缓存', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] })
-    const registry = new CreateIdempotencyRegistry()
-    const exec = vi.fn(() => Promise.resolve(summaryOf('s3')))
-
-    await registry.run('k3', exec)
-    expect(registry.size).toBe(1)
-
-    vi.setSystemTime(Date.now() + 10 * 60 * 1000)
-    await registry.run('k3', exec)
-    expect(exec).toHaveBeenCalledTimes(1)
-    expect(registry.size).toBe(1)
-  })
-
-  it('容量上限：超 MAX_ENTRIES 驱逐最老（Map 插入序），被驱逐 key 重试退化为新建', async () => {
-    const registry = new CreateIdempotencyRegistry()
-    const exec = vi.fn(() => Promise.resolve(summaryOf('s')))
-
-    for (let i = 0; i < CREATE_IDEMPOTENCY_MAX_ENTRIES + 1; i++) {
-      await registry.run(`k-${i}`, exec)
-    }
-    expect(registry.size).toBe(CREATE_IDEMPOTENCY_MAX_ENTRIES)
-
-    // 最老（k-0）已被驱逐 → 重新执行；最新（k-MAX）仍在 → 命中缓存不再执行
-    const callsBefore = exec.mock.calls.length
-    await registry.run('k-0', exec)
-    expect(exec.mock.calls.length).toBe(callsBefore + 1)
-    await registry.run(`k-${CREATE_IDEMPOTENCY_MAX_ENTRIES}`, exec)
-    expect(exec.mock.calls.length).toBe(callsBefore + 1)
-  })
-})
-
-// ════════════════ 来源: session-lifecycle-create-label.test.ts ════════════════
-
-/** 构造最小 create 环境：pi client 只需 getState/setSessionName，svc mock 全链路。 */
-function makeLabelCreateEnv() {
-  const setSessionName = vi.fn(async (_name: string) => ({ success: true }))
-  const client = {
-    getState: vi.fn(async () => ({ sessionId: 'pi-sid-1', sessionFile: '/tmp/s.jsonl' })),
-    setSessionName,
-  }
   const pm = {
-    createSession: vi.fn(async () => client),
-    rekey: vi.fn(),
-    destroySession: vi.fn(async () => undefined),
-    getClient: vi.fn(() => client),
+    createSession: vi.fn(async (id: string) => {
+      const client = makeClient()
+      clientMap.set(id, client)
+      return client
+    }),
+    destroySession: vi.fn(async () => {}),
+    getClient: vi.fn((id: string) => clientMap.get(id)),
+    getSessionIdByClient: vi.fn(() => undefined),
+    hasClient: vi.fn(() => false),
+    rekey: vi.fn((oldId: string, newId: string) => {
+      const c = clientMap.get(oldId)
+      if (c) { clientMap.delete(oldId); clientMap.set(newId, c) }
+    }),
+    onSessionExit: vi.fn(() => {}),
+    destroyAll: vi.fn(async () => {}),
+    withEphemeralPi: vi.fn(async <T>(_sessionFile: string, fn: (c: IPiEngine) => Promise<T>) =>
+      fn(makeClient() as unknown as IPiEngine)),
   } as unknown as IProcessManager
 
-  // S2 ISP 化：结构性满足 lifecycle 窄接口，无强转；getExtensionPaths 改 async /
-  // toSummary 补必填字段系消强转后暴露的形状修复。S3 写点归位：注册走真
-  // registerSession（svc.initializeManagedSession 已从接口移除）。
-  const svc: ILifecycleSessionOps = {
-    getExtensionPaths: vi.fn(async () => []),
-    getSkillPaths: vi.fn(() => []),
-    getReplaceSystemPrompt: vi.fn(() => undefined),
-    toSummary: vi.fn(() => ({
-      id: 'pi-sid-1', label: 'L', cwd: '/w', status: 'active' as const,
-      lastActiveAt: 1, modelId: 'prov/model', tokenCount: 0,
-    })),
-    notifySessionCreated: vi.fn(),
-    findScannedSession: vi.fn(() => undefined),
-    getLaunchPresetOptions: vi.fn(async () => undefined),
-    fetchAndBroadcastContext: vi.fn(async () => undefined),
-    removeSessionEntry: vi.fn(),
-    getActiveSummaries: vi.fn(() => []),
-  }
+  const configStore = {
+    getDefaultModel: vi.fn(() => ({ provider: 'p', modelId: 'm' })),
+  } as unknown as IConfigStore
 
-  const configStore = { getDefaultModel: vi.fn(() => 'prov/model') } as unknown as IConfigStore
   const sessionStore = {
     refreshAll: vi.fn(),
     invalidateScanCache: vi.fn(),
     persistPresetBinding: vi.fn(),
     persistProjectBinding: vi.fn(),
-    persistAgentBinding: vi.fn(),
   } as unknown as ISessionStore
+
   const workspaceService = { record: vi.fn() } as unknown as WorkspaceService
 
   // S3 写点归位：注册走真 registerSession（svc.initializeManagedSession 已从接口移除），
@@ -320,284 +195,475 @@ function makeLabelCreateEnv() {
   }
 
   const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspaceService, registerDeps)
-  return { lifecycle, setSessionName }
-}
 
-describe('SessionLifecycle.create label 持久化分流（A\')', () => {
-  it('A\' 核心：默认（前端派生预览名）不调 setSessionName，预览名只进内存 label（display-only）', async () => {
-    const { lifecycle, setSessionName } = makeLabelCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'aprime-create-'))
-
-    await lifecycle.create(cwd, '修复登录bu…')
-
-    // 持久化零调用——pi 内存 sessionName 保持空，auto-rename 防覆盖检查照常通过
-    expect(setSessionName).not.toHaveBeenCalled()
-    // display 不回归：内存 session.label 仍是预览名（侧栏当前会话显示不变）。
-    // S3 迁移：断言观察点从 svc.initializeManagedSession 传参随迁为真 registerSession
-    // 的注册结果（Map 记录字段），断言语义不变。
-    const session = lifecycle.get('pi-sid-1')
-    expect(session?.label).toBe('修复登录bu…')
-    expect(session?.cwd).toBe(cwd)
-    expect(session?.sessionFilePath).toBe('/tmp/s.jsonl')
-  })
-
-  it('persistLabel=true（handoff/agent-managed 语义名）→ setSessionName(label) 恰调一次', async () => {
-    const { lifecycle, setSessionName } = makeLabelCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'aprime-persist-'))
-
-    await lifecycle.create(cwd, 'handoff from src', { persistLabel: true })
-
-    expect(setSessionName).toHaveBeenCalledTimes(1)
-    expect(setSessionName).toHaveBeenCalledWith('handoff from src')
-  })
-
-  it('persistLabel=true 但 label undefined → no-op（agent 未传 label 的 managed session）', async () => {
-    const { lifecycle, setSessionName } = makeLabelCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'aprime-nolabel-'))
-
-    await lifecycle.create(cwd, undefined, { persistLabel: true })
-
-    expect(setSessionName).not.toHaveBeenCalled()
-  })
-
-  it('setSessionName RPC reject → 不阻断 create（best-effort 降级，label 留内存显示）', async () => {
-    const { lifecycle, setSessionName } = makeLabelCreateEnv()
-    setSessionName.mockRejectedValueOnce(new Error('rpc down'))
-    const cwd = mkdtempSync(join(tmpdir(), 'aprime-rpcfail-'))
-
-    const summary = await lifecycle.create(cwd, 'handoff from src', { persistLabel: true })
-
-    expect(setSessionName).toHaveBeenCalledTimes(1)
-    expect(summary).toMatchObject({ id: 'pi-sid-1' })
-  })
-})
-
-// ════════════════ 来源: session-lifecycle-register.test.ts ════════════════
-
-function makeRegisterTestEnv() {
-  const svc: ILifecycleSessionOps = {
-    getExtensionPaths: vi.fn(async () => []),
-    getSkillPaths: vi.fn(() => []),
-    getReplaceSystemPrompt: vi.fn(() => undefined),
-    getLaunchPresetOptions: vi.fn(async () => undefined),
-    toSummary: vi.fn(),
-    notifySessionCreated: vi.fn(),
-    findScannedSession: vi.fn(() => undefined),
-    fetchAndBroadcastContext: vi.fn(async () => undefined),
-    removeSessionEntry: vi.fn(),
-    getActiveSummaries: vi.fn(() => []),
-  }
-  const pm = {} as unknown as IProcessManager
-  const configStore = {
-    getDefaultModel: vi.fn(() => ({ provider: 'p', modelId: 'm' })),
-  } as unknown as IConfigStore
-  const sessionStore = {} as unknown as ISessionStore
-  const workspaceService = {} as unknown as WorkspaceService
-
-  const attach = vi.fn()
-  const detach = vi.fn()
-  let capturedSend: ((msg: ServerMessage) => void) | undefined
-  const adapterFactory = vi.fn((_id: string, send: (msg: ServerMessage) => void) => {
-    capturedSend = send
-    return { attach, detach } as unknown as IEventAdapter
-  })
-  const busPublish = vi.fn()
-  const broadcastGlobal = vi.fn()
-  const registerDeps: ISessionRegisterDeps = {
-    adapterFactory,
-    getMessageBus: () => ({ publish: busPublish }) as never,
-    broadcastGlobal,
-  }
-
-  const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspaceService, registerDeps)
   return {
-    lifecycle, svc, configStore, attach, detach, adapterFactory,
-    busPublish, broadcastGlobal,
-    getSend: () => capturedSend,
-    client: {} as unknown as IPiEngine,
+    lifecycle, svc, pm, sessionStore, clientMap, sessionMap,
+    mountActive: (id: string, client: MockClient, session?: IManagedSessionView) => {
+      clientMap.set(id, client)
+      sessionMap.set(id, session ?? makeSessionView({ id }))
+    },
   }
 }
 
-describe('SessionLifecycle.registerSession（S3 写点归位）', () => {
-  it('注册成功：构造完整 session 记录（含 adapter 句柄 + modelOverride 优先）并返回', async () => {
-    const env = makeRegisterTestEnv()
-    const session = await env.lifecycle.registerSession(
-      's1', env.client, '/repo', '测试', '/repo/s1.jsonl', 'parent-1', 'entry-9', 'ov/m1',
-    )
-    expect(session).toMatchObject({
-      id: 's1', cwd: '/repo', label: '测试', modelId: 'ov/m1',
-      sessionFilePath: '/repo/s1.jsonl', surface: 'sidebar',
-      parentSession: 'parent-1', forkEntryId: 'entry-9',
-    })
-    expect(session.adapter).toBeDefined()
-    // adapter 经 adapterFactory 装配并 attach（#8 G1：cwd 透传工厂）
-    expect(env.adapterFactory).toHaveBeenCalledWith('s1', expect.any(Function), '/repo')
-    expect(env.attach).toHaveBeenCalledWith(env.client)
-  })
 
-  it('注册成功：无 modelOverride 时 fallback configStore 默认模型', async () => {
-    const env = makeRegisterTestEnv()
-    const session = await env.lifecycle.registerSession('s2', env.client, '/repo', 't')
-    expect(session.modelId).toBe('p/m')
-  })
+type Env = ReturnType<typeof makeEnv>
 
-  it('Map 写入：ISessionRegistry 只读侧（get/has/keys/values）可见新条目', async () => {
-    const env = makeRegisterTestEnv()
-    await env.lifecycle.registerSession('s3', env.client, '/repo', 't')
-    expect(env.lifecycle.has('s3')).toBe(true)
-    expect(env.lifecycle.get('s3')?.id).toBe('s3')
-    expect(Array.from(env.lifecycle.keys())).toEqual(['s3'])
-    expect(Array.from(env.lifecycle.values()).map((s) => s.id)).toEqual(['s3'])
-  })
 
-  it('onSessionRegistered 同步直发：sessions.set 先于扇出，无 microtask 延迟', async () => {
-    const env = makeRegisterTestEnv()
-    let visibleDuringEmit: boolean | undefined
-    env.lifecycle.onSessionRegistered((id) => {
-      // 订阅者执行时 Map 条目已写入（set → emit 顺序）且未延迟到微任务
-      visibleDuringEmit = env.lifecycle.has(id)
-    })
-    // 刻意不 await：同步直发 = registerSession 返回的 promise 落定前扇出已完成
-    const pending = env.lifecycle.registerSession('s4', env.client, '/repo', 't')
-    expect(visibleDuringEmit).toBe(true)
-    await pending
-  })
+// ════════════════ 来源: session-lifecycle-deletebycwd.test.ts ════════════════
 
-  it('onSessionRegistered 多订阅者按注册顺序扇出', async () => {
-    const env = makeRegisterTestEnv()
-    const order: string[] = []
-    env.lifecycle.onSessionRegistered(() => { order.push('first') })
-    env.lifecycle.onSessionRegistered(() => { order.push('second') })
-    await env.lifecycle.registerSession('s5', env.client, '/repo', 't')
-    expect(order).toEqual(['first', 'second'])
-  })
-
-  it('扇出异常直接传播：订阅者 throw → registerSession reject，中断后续订阅者，Map 条目已写入', async () => {
-    const env = makeRegisterTestEnv()
-    env.lifecycle.onSessionRegistered(() => { throw new Error('subscriber boom') })
-    const after = vi.fn()
-    env.lifecycle.onSessionRegistered(after)
-
-    await expect(env.lifecycle.registerSession('s6', env.client, '/repo', 't')).rejects.toThrow('subscriber boom')
-
-    // 不设异常隔离：第一个订阅者异常中断后续（顺序调用语义，与迁移前 Facade 体内
-    // registerReplicatedStates → ensureRecordEntriesCache 顺序调用等价）
-    expect(after).not.toHaveBeenCalled()
-    // sessions.set 先于扇出（迁移前行为：内联注册序列抛错时 Map 已写入）
-    expect(env.lifecycle.has('s6')).toBe(true)
-  })
-
-  it('send 闭包窄依赖：带 sid payload 走 bus publish，无 sid 走 broadcastGlobal 兜底', async () => {
-    const env = makeRegisterTestEnv()
-    await env.lifecycle.registerSession('s7', env.client, '/repo', 't')
-    const send = env.getSend()
-    expect(send).toBeDefined()
-
-    const withSid: ServerMessage = { type: 'message.delta', payload: { sessionId: 's7' } } as unknown as ServerMessage
-    send!(withSid)
-    expect(env.busPublish).toHaveBeenCalledWith('s7', withSid)
-    // send 闭包自身不触达 broadcastGlobal（带 sid 走 publish）。注：registerSession 汇聚点
-    // 原 session.surfaces 全局广播（W4a 判别器通道）已随 W4b 收编按协议收缩删除——
-    // 抑制类判别改读 session.list {surface:'btw'} 拉取缓存（设计 §5-W4b 四步之③）。
-    expect(env.broadcastGlobal.mock.calls).toEqual([])
-
-    const noSid: ServerMessage = { type: 'message.delta', payload: {} } as unknown as ServerMessage
-    send!(noSid)
-    expect(env.broadcastGlobal).toHaveBeenCalledWith(noSid)
-  })
-
-  it('removeEntry 纯删除：Map 条目消失，不触发任何订阅/通知', async () => {
-    const env = makeRegisterTestEnv()
-    const registered = vi.fn()
-    env.lifecycle.onSessionRegistered(registered)
-    await env.lifecycle.registerSession('s9', env.client, '/repo', 't')
-    registered.mockClear()
-
-    env.lifecycle.removeEntry('s9')
-
-    expect(env.lifecycle.has('s9')).toBe(false)
-    expect(env.svc.removeSessionEntry).not.toHaveBeenCalled() // 销毁 9 步编排不经此处
-    expect(registered).not.toHaveBeenCalled() // 纯删除不发事件（设计 D2② 第 ② 步）
-  })
-
-  it('clear 纯清空（destroyAll shutdown 路径）：不触发订阅、不触发 dispose 通知', async () => {
-    const env = makeRegisterTestEnv()
-    const registered = vi.fn()
-    env.lifecycle.onSessionRegistered(registered)
-    await env.lifecycle.registerSession('s10', env.client, '/repo', 't')
-    await env.lifecycle.registerSession('s11', env.client, '/repo', 't')
-    registered.mockClear()
-
-    env.lifecycle.clear()
-
-    expect(Array.from(env.lifecycle.keys())).toEqual([])
-    expect(registered).not.toHaveBeenCalled()
-  })
-})
-
-// ════════════════ 来源: session-lifecycle-surface.test.ts ════════════════
-
-function makeSurfaceRegisterEnv() {
+/**
+ * 构造 lifecycle + delete spy + 注入 mock。
+ * delete spy 默认 resolve（成功）；用例可按 id 判定 reject 模拟部分失败。
+ */
+function makeDeleteByCwdHarness(deleteImpl?: (id: string) => Promise<void>) {
+  const workspace = { record: vi.fn() } as unknown as WorkspaceService
+  const pm = {} as unknown as IProcessManager
+  const configStore = {} as unknown as IConfigStore
+  const sessionStore = {
+    scanSessions: vi.fn((): ScannedSessionMeta[] => []),
+    refreshAll: vi.fn(),
+  } as unknown as ISessionStore
+  // S2 ISP 化：结构性满足 lifecycle 窄接口（10 方法），无强转；deleteByCwd 只真实消费
+  // getActiveSummaries（delete 被下方 spy 覆盖，不走其余成员），空 vi.fn 仅为满足接口侧
   const svc: ILifecycleSessionOps = {
-    getExtensionPaths: vi.fn(async () => []),
-    getSkillPaths: vi.fn(() => []),
-    getReplaceSystemPrompt: vi.fn(() => undefined),
-    getLaunchPresetOptions: vi.fn(async () => undefined),
+    getActiveSummaries: vi.fn((): SessionSummary[] => []),
     toSummary: vi.fn(),
-    notifySessionCreated: vi.fn(),
-    findScannedSession: vi.fn(() => undefined),
-    fetchAndBroadcastContext: vi.fn(async () => undefined),
+    findScannedSession: vi.fn(),
+    getSkillPaths: vi.fn(),
+    getExtensionPaths: vi.fn(),
+    getReplaceSystemPrompt: vi.fn(),
+    getLaunchPresetOptions: vi.fn(),
+    fetchAndBroadcastContext: vi.fn(),
     removeSessionEntry: vi.fn(),
-    getActiveSummaries: vi.fn(() => []),
+    notifySessionCreated: vi.fn(),
   }
-  const configStore = {
-    getDefaultModel: vi.fn(() => ({ provider: 'p', modelId: 'm' })),
-  } as unknown as IConfigStore
+
+  // S3 写点归位：注册走真 registerSession（svc.initializeManagedSession 已从接口移除），
+  // 装配依赖注入 fake adapterFactory。
   const registerDeps: ISessionRegisterDeps = {
     adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }) as unknown as IEventAdapter,
     getMessageBus: () => null,
     broadcastGlobal: () => {},
   }
-  const lifecycle = new SessionLifecycle(
-    svc, {} as unknown as IProcessManager, configStore,
-    {} as unknown as ISessionStore, {} as unknown as WorkspaceService, registerDeps,
+
+  const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspace, registerDeps)
+  // spyOn 实例方法 delete，覆盖真实文件/trash/unlink 路径，专注 deleteByCwd 聚合逻辑。
+  const deleteSpy = vi.spyOn(lifecycle, 'delete').mockImplementation(
+    deleteImpl ?? (async () => {}),
   )
-  return { lifecycle, client: {} as unknown as import('../../ports/pi-engine.js').IPiEngine }
+  return { lifecycle, svc, sessionStore, deleteSpy }
 }
 
-/** create 链路环境（全协作者 mock + 真 registerSession 编排；fs 落点 = mkdtemp tmp）。 */
-function makeSurfaceCreateEnv() {
-  let seq = 0
-  const setSessionName = vi.fn(async (_name: string) => ({ success: true }))
+// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
+describe('session-lifecycle', () => {
+// ── Tests ─────────────────────────────────────────────────────────
+
+describe('SessionLifecycle · F1/F2 失败路径', () => {
+  let env: Env
+  let consoleWarnSpy: ReturnType<typeof vi.spyOn>
+  let existsSyncMock: MockInstance<(path: string) => boolean>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    setMigrationGate(Promise.resolve())
+    env = makeEnv()
+    consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    existsSyncMock = vi.mocked(existsSync)
+  })
+
+  afterEach(() => {
+    consoleWarnSpy.mockRestore()
+    setMigrationGate(Promise.resolve())
+  })
+
+  // ── F7 (remote-host-parity): cwd 不存在 → 显式 cwd_not_found 零创建（原 INV-7 静默降级已退役）
+  describe('F7: cwd 不存在时显式报错 cwd_not_found（零创建，不回退 homedir）', () => {
+    it('cwd 不存在时抛 cwd_not_found，不创建 session', async () => {
+      const nonExistentCwd = '/tmp/non-existent-dir-taiji-test'
+      // 模拟 cwd 不存在
+      existsSyncMock.mockImplementation((path: string) => {
+        if (path === nonExistentCwd) return false
+        return true
+      })
+
+      await expect(env.lifecycle.create(nonExistentCwd, 'test-session')).rejects.toMatchObject({
+        code: 'cwd_not_found',
+        message: expect.stringContaining(nonExistentCwd),
+      })
+      // 零创建：无 spawn、无 Map 注册（sessionMap 在 makeEnv 闭包内，经 keys 断言等价观察点）
+      expect(env.pm.createSession).not.toHaveBeenCalled()
+    })
+
+    it('cwd 为空字符串时保持 homedir 兼容（E7 两空场景，非跨机回退拦截面）', async () => {
+      existsSyncMock.mockImplementation(() => true)
+
+      const summary = await env.lifecycle.create('', 'test-session')
+      expect(summary.cwd).toBe(homedir())
+    })
+
+    it('cwd 存在时不抛错，保持原值', async () => {
+      const validCwd = '/tmp/valid-dir-taiji-test'
+      existsSyncMock.mockImplementation((path: string) => {
+        return path === validCwd || path === process.cwd()
+      })
+
+      const summary = await env.lifecycle.create(validCwd, 'test-session')
+      expect(summary.cwd).toBe(validCwd)
+    })
+  })
+
+  // ── F2: cwd 空串/未指定/存在的宿主默认语义（E7 两空场景保持） ─────
+  describe('F2: cwd 空字符串/未指定时宿主默认目录语义保持', () => {
+    it('cwd 为空字符串时使用 homedir（E7 两空场景，专属 warn）', async () => {
+      const emptyCwd = ''
+      existsSyncMock.mockImplementation(() => true)
+
+      const summary = await env.lifecycle.create(emptyCwd, 'test-session')
+
+      // session.cwd 应为 homedir（宿主默认目录语义）
+      expect(summary.cwd).toBe(homedir())
+      // 应输出空串场景专属警告
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('create cwd is empty'),
+      )
+    })
+
+    it('cwd 为 undefined 时使用 process.cwd()（内部入口缺省，存在则保持）', async () => {
+      existsSyncMock.mockImplementation(() => true)
+
+      const summary = await env.lifecycle.create(undefined, 'test-session')
+
+      // session.cwd 应为 runtime 进程 cwd
+      expect(summary.cwd).toBe(process.cwd())
+    })
+
+    it('cwd 存在时保持原值，不输出降级警告', async () => {
+      const validCwd = '/tmp/valid-dir-taiji-test'
+      existsSyncMock.mockImplementation(() => true)
+
+      const summary = await env.lifecycle.create(validCwd, 'test-session')
+
+      // session.cwd 应保持原值
+      expect(summary.cwd).toBe(validCwd)
+      // 不应输出空串场景警告
+      expect(consoleWarnSpy).not.toHaveBeenCalledWith(
+        expect.stringContaining('create cwd is empty'),
+      )
+    })
+  })
+})
+describe('W1: SessionLifecycle.deleteByCwd — folder 维度批量删除', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('W1TC1 串行删除 + 部分失败聚合', async () => {
+    // scanSessions: s1/s2（persisted）；getActiveSummaries: s3（active，未 flush 的边界场景）
+    const { lifecycle, svc, sessionStore, deleteSpy } = makeDeleteByCwdHarness()
+    ;(sessionStore.scanSessions as ReturnType<typeof vi.fn>).mockReturnValue([
+      { id: 's1', cwd: '/p', filePath: '/p/s1.jsonl' } as ScannedSessionMeta,
+      { id: 's2', cwd: '/p', filePath: '/p/s2.jsonl' } as ScannedSessionMeta,
+    ])
+    ;(svc.getActiveSummaries as ReturnType<typeof vi.fn>).mockReturnValue([
+      { id: 's3', cwd: '/p' } as SessionSummary,
+    ])
+    // Set 插入顺序：先 active 的 s3，再 scan 的 s1/s2 → 循环顺序 s3, s1, s2
+    deleteSpy.mockImplementation(async (id: string) => {
+      if (id === 's2') throw new Error('EPERM')
+    })
+
+    const result: BatchDeleteResult = await lifecycle.deleteByCwd('/p')
+
+    // 失败聚合（不中断循环）
+    expect(result.cwd).toBe('/p')
+    expect(result.failed).toEqual([{ sessionId: 's2', error: 'EPERM' }])
+    // deleted 含 s1/s3（不依赖顺序）
+    expect(result.deleted).toHaveLength(2)
+    expect(result.deleted).toEqual(expect.arrayContaining(['s1', 's3']))
+    expect(result.deleted).not.toContain('s2')
+    // delete 被调 3 次（每个 session 一次，失败的也调）
+    expect(deleteSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it('W1TC2 空 folder 幂等', async () => {
+    const { lifecycle, sessionStore, svc, deleteSpy } = makeDeleteByCwdHarness()
+    ;(sessionStore.scanSessions as ReturnType<typeof vi.fn>).mockReturnValue([
+      { id: 'x', cwd: '/other', filePath: '/other/x.jsonl' } as ScannedSessionMeta,
+    ])
+    ;(svc.getActiveSummaries as ReturnType<typeof vi.fn>).mockReturnValue([])
+
+    const result = await lifecycle.deleteByCwd('/empty')
+
+    expect(result).toEqual({ cwd: '/empty', deleted: [], failed: [] })
+    expect(deleteSpy).not.toHaveBeenCalled()
+  })
+
+  it('W1TC3 active + scanned 去重', async () => {
+    // s3 同时出现在 active（getActiveSummaries）和 persisted（scanSessions）→ Set 去重为 1 个
+    const { lifecycle, svc, sessionStore, deleteSpy } = makeDeleteByCwdHarness()
+    ;(sessionStore.scanSessions as ReturnType<typeof vi.fn>).mockReturnValue([
+      { id: 's3', cwd: '/p', filePath: '/p/s3.jsonl' } as ScannedSessionMeta,
+    ])
+    ;(svc.getActiveSummaries as ReturnType<typeof vi.fn>).mockReturnValue([
+      { id: 's3', cwd: '/p' } as SessionSummary,
+    ])
+
+    const result = await lifecycle.deleteByCwd('/p')
+
+    expect(deleteSpy).toHaveBeenCalledTimes(1)
+    expect(deleteSpy).toHaveBeenCalledWith('s3')
+    expect(result).toEqual({ cwd: '/p', deleted: ['s3'], failed: [] })
+  })
+
+  it('W11：header cwd 为死路径的 session，deleteByCwd(死路径) 命中（真实历史值匹配）', async () => {
+    // W11（patchSessionCwd 迁 tmp 管线）后的扫描侧消费边界：源文件 header 永久保持
+    // 死路径 cwd（pi append 不重写 header），deleteByCwd 按扫描条目的真实历史 cwd 命中——
+    // 旧方案（restore 时 patch 成 home）下 deleteByCwd(死路径) 不会命中。此用例锁定
+    // 「按真实历史值删除」的接受行为（plan W11 步骤 5 / 验收 4 扫描侧断言）。
+    const deadCwd = '/gone/worktree-abc'
+    const { lifecycle, svc, sessionStore, deleteSpy } = makeDeleteByCwdHarness()
+    ;(sessionStore.scanSessions as ReturnType<typeof vi.fn>).mockReturnValue([
+      { id: 'dead-cwd-1', cwd: deadCwd, filePath: '/gone/worktree-abc/dead-cwd-1.jsonl' } as ScannedSessionMeta,
+    ])
+    ;(svc.getActiveSummaries as ReturnType<typeof vi.fn>).mockReturnValue([])
+
+    const result = await lifecycle.deleteByCwd(deadCwd)
+
+    expect(deleteSpy).toHaveBeenCalledWith('dead-cwd-1')
+    expect(result.deleted).toEqual(['dead-cwd-1'])
+    // deleteByCwd(home) 不再命中该 session（home 是旧方案的修补值，死路径才是真实历史值）
+    deleteSpy.mockClear()
+    const byHome = await lifecycle.deleteByCwd(homedir())
+    expect(deleteSpy).not.toHaveBeenCalled()
+    expect(byHome.deleted).toEqual([])
+  })
+
+  it('W1TC1b 全部 reject → deleted=[] 且 failed 含全部，循环不中断', async () => {
+    // setup：folder('/p') 下 2 session（s1, s2），delete spy 对两者都 mockRejectedValue
+    const { lifecycle, svc, sessionStore, deleteSpy } = makeDeleteByCwdHarness()
+    ;(sessionStore.scanSessions as ReturnType<typeof vi.fn>).mockReturnValue([
+      { id: 's1', cwd: '/p', filePath: '/p/s1.jsonl' } as ScannedSessionMeta,
+      { id: 's2', cwd: '/p', filePath: '/p/s2.jsonl' } as ScannedSessionMeta,
+    ])
+    ;(svc.getActiveSummaries as ReturnType<typeof vi.fn>).mockReturnValue([])
+    deleteSpy.mockRejectedValue(new Error('EPERM'))
+
+    const result: BatchDeleteResult = await lifecycle.deleteByCwd('/p')
+
+    // 全失败：deleted=[]，failed 包含全部 session（continue 语义，第一个失败不阻断第二个）
+    expect(result.cwd).toBe('/p')
+    expect(result.deleted).toEqual([])
+    expect(result.failed).toHaveLength(2)
+    expect(result.failed).toEqual([
+      { sessionId: 's1', error: 'EPERM' },
+      { sessionId: 's2', error: 'EPERM' },
+    ])
+    // delete 被调 2 次（每个 session 一次，第一个失败不阻断第二个）
+    expect(deleteSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('W1TC4 持久化枚举走 force 旁路 TTL——TTL 窗口内刚落盘 session 不漏删', async () => {
+    // 回归防护（W26 审查修正）：deleteByCwd 是写语义彻底清理，scanSessions 必须传
+    // { force: true } 绕过目录 TTL 快照——快照漏掉刚落盘 session → 漏删；快照含已删条目
+    // → delete 内 findScannedSession 找不到 → Session not found → 误报 failed。
+    const { lifecycle, svc, sessionStore, deleteSpy } = makeDeleteByCwdHarness()
+    ;(sessionStore.scanSessions as ReturnType<typeof vi.fn>).mockReturnValue([
+      { id: 's-fresh', cwd: '/p', filePath: '/p/s-fresh.jsonl' } as ScannedSessionMeta,
+    ])
+    ;(svc.getActiveSummaries as ReturnType<typeof vi.fn>).mockReturnValue([])
+
+    const result = await lifecycle.deleteByCwd('/p')
+
+    // 枚举必须走 force（若回退 TTL 快照，本用例语义即破坏——漏删/误报）
+    expect(sessionStore.scanSessions).toHaveBeenCalledWith({ force: true })
+    // 刚落盘 session 被枚举并删除，无 failed 误报
+    expect(deleteSpy).toHaveBeenCalledWith('s-fresh')
+    expect(result).toEqual({ cwd: '/p', deleted: ['s-fresh'], failed: [] })
+  })
+})
+});
+
+// ======================================================================
+// ← test/session-lifecycle-strip-session-end.test.ts
+// ======================================================================
+
+// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
+describe('session-lifecycle-strip-session-end', () => {
+describe('W9: stripSessionEndEntries', () => {
+  it('剔除含 "type":"session_end" 的行，保留其他行（双引号 JSON.stringify 格式）', () => {
+    const input = [
+      JSON.stringify({ type: 'session', id: 's1', cwd: '/x', timestamp: '2026-01-01T00:00:00.000Z' }),
+      JSON.stringify({ type: 'message', id: 'm1', message: { role: 'user', content: 'hi' }, timestamp: '2026-01-01T00:00:01.000Z' }),
+      JSON.stringify({ type: 'session_end', outcome: 'done', reason: 'end_turn', timestamp: '2026-01-01T00:00:02.000Z' }),
+      JSON.stringify({ type: 'message', id: 'm2', message: { role: 'assistant', content: 'bye' }, timestamp: '2026-01-01T00:00:03.000Z' }),
+    ].join('\n') + '\n'
+
+    const result = stripSessionEndEntries(input)
+    const lines = result.split('\n').filter((l) => l !== '')
+    expect(lines).toHaveLength(3)
+    // session_end 行被剔除
+    expect(lines.find((l) => l.includes('session_end'))).toBeUndefined()
+    // 其他行保留（含 type）
+    expect(JSON.parse(lines[0]).type).toBe('session')
+    expect(JSON.parse(lines[1]).type).toBe('message')
+    expect(JSON.parse(lines[1]).id).toBe('m1')
+    expect(JSON.parse(lines[2]).type).toBe('message')
+    expect(JSON.parse(lines[2]).id).toBe('m2')
+    // 末尾保留换行（pi _persist 期望每行 \n 结尾）
+    expect(result.endsWith('\n')).toBe(true)
+  })
+
+  it('容忍 "type": "session_end" 带空格变体', () => {
+    const input = [
+      '{"type": "session", "id": "s1"}',
+      '{"type": "session_end", "outcome": "stopped"}',
+      '{"type": "message", "id": "m1"}',
+    ].join('\n') + '\n'
+
+    const result = stripSessionEndEntries(input)
+    const lines = result.split('\n').filter((l) => l !== '')
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain('"session"')
+    expect(lines[1]).toContain('"message"')
+  })
+
+  it('容忍单引号变体（手写或非 JSON.stringify 来源）', () => {
+    const input = [
+      "{'type':'session','id':'s1'}",
+      "{'type':'session_end','outcome':'done'}",
+      "{'type':'message','id':'m1'}",
+    ].join('\n') + '\n'
+
+    const result = stripSessionEndEntries(input)
+    const lines = result.split('\n').filter((l) => l !== '')
+    expect(lines).toHaveLength(2)
+    expect(lines.find((l) => l.includes('session_end'))).toBeUndefined()
+  })
+
+  it('无 session_end 行时原样返回（含末尾换行）', () => {
+    const input = [
+      '{"type":"session","id":"s1"}',
+      '{"type":"message","id":"m1"}',
+    ].join('\n') + '\n'
+
+    const result = stripSessionEndEntries(input)
+    // 内容等价（剔除空串后再 join 等价于原行集 + 末尾 \n）
+    expect(result.split('\n').filter((l) => l !== '')).toEqual([
+      '{"type":"session","id":"s1"}',
+      '{"type":"message","id":"m1"}',
+    ])
+    expect(result.endsWith('\n')).toBe(true)
+  })
+
+  it('多行 session_end 全部剔除（容错：异常多次写入场景）', () => {
+    const input = [
+      '{"type":"session","id":"s1"}',
+      '{"type":"session_end","outcome":"done"}',
+      '{"type":"session_end","outcome":"stopped"}',
+      '{"type":"session_end","outcome":"error"}',
+      '{"type":"message","id":"m1"}',
+    ].join('\n') + '\n'
+
+    const result = stripSessionEndEntries(input)
+    const lines = result.split('\n').filter((l) => l !== '')
+    expect(lines).toHaveLength(2)
+    expect(lines.filter((l) => l.includes('session_end'))).toHaveLength(0)
+  })
+
+  it('只含 session_end 的文件 → 返回空串（不残留换行）', () => {
+    const input = '{"type":"session_end","outcome":"done"}\n'
+    const result = stripSessionEndEntries(input)
+    expect(result).toBe('')
+  })
+
+  it('空串输入 → 返回空串', () => {
+    expect(stripSessionEndEntries('')).toBe('')
+  })
+
+  it('不误剔除 type 含 session_end 子串但非完整 type 字段（如 "type":"message_session_end_xxx"）', () => {
+    // 正则要求完整 "type":"session_end"，故 message_session_end_xxx 不应被剔除
+    const input = [
+      '{"type":"session","id":"s1"}',
+      '{"type":"message_session_end_xxx","id":"weird"}',
+    ].join('\n') + '\n'
+
+    const result = stripSessionEndEntries(input)
+    const lines = result.split('\n').filter((l) => l !== '')
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toContain('message_session_end_xxx')
+  })
+
+  it('保留 session_end 行内其他字段不会污染判断（outcome/reason 含 session_end 字样也按整行剔除）', () => {
+    const input = [
+      '{"type":"session","id":"s1"}',
+      '{"type":"session_end","outcome":"done","reason":"contained session_end in reason"}',
+    ].join('\n') + '\n'
+
+    const result = stripSessionEndEntries(input)
+    const lines = result.split('\n').filter((l) => l !== '')
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toContain('"session"')
+  })
+})
+});
+
+// ======================================================================
+// ← test/session-lifecycle-create-fork-anchor.test.ts
+// ======================================================================
+
+interface ClientOverrides {
+  getState?: () => Promise<Record<string, unknown> | undefined>
+  setSessionName?: (name: string) => Promise<unknown>
+}
+
+function makeAnchorEnv(opts: {
+  /** createSession 产出的 client 形态（每次调用新建，clientMap 收集） */
+  clientOverrides?: ClientOverrides
+  /** registerSession 装配依赖 adapterFactory 抛错（触发 create 的 M3 catch） */
+  adapterFactoryThrows?: boolean
+  resolution?: PresetResolution | undefined
+} = {}) {
+  const clientMap = new Map<string, Record<string, unknown>>()
+  // [W2 语义] 最近一次 switchSession 实参（真实 pi 行为：switch_session 永久重绑写目标）
+  const lastSwitchTarget = { value: undefined as string | undefined }
+  const makeClient = (): Record<string, unknown> => ({
+    // getState 的 sessionFile 跟随最近一次 switchSession 实参——未切换过 = spawn 初值
+    getState: vi.fn(opts.clientOverrides?.getState ?? (async () => ({
+      sessionId: 'pi-s1',
+      sessionFile: lastSwitchTarget.value ?? '/tmp/pi.jsonl',
+    }))),
+    switchSession: vi.fn(async (p: string) => { lastSwitchTarget.value = p }),
+    setSessionName: vi.fn(opts.clientOverrides?.setSessionName ?? (async () => undefined)),
+    prompt: vi.fn(async () => ({})),
+  })
+
   const pm = {
-    createSession: vi.fn(async () => {
-      seq += 1
-      const sid = `pi-sid-${seq}`
-      return {
-        exited: false,
-        getState: vi.fn(async () => ({ sessionId: sid, sessionFile: '/tmp/s.jsonl' })),
-        setSessionName,
-      }
+    createSession: vi.fn(async (id: string) => {
+      const client = makeClient()
+      clientMap.set(id, client)
+      return client
     }),
     rekey: vi.fn(),
-    destroySession: vi.fn(async () => undefined),
-    getClient: vi.fn(() => undefined),
+    destroySession: vi.fn(async () => {}),
   } as unknown as IProcessManager
+
   const svc: ILifecycleSessionOps = {
-    getExtensionPaths: vi.fn(async () => []),
-    getSkillPaths: vi.fn(() => []),
+    getExtensionPaths: vi.fn(async () => [] as string[]),
+    getSkillPaths: vi.fn(() => [] as string[]),
     getReplaceSystemPrompt: vi.fn(() => undefined),
-    toSummary: vi.fn((s: { id: string; label: string; cwd: string }): SessionSummary => ({
-      id: s.id, label: s.label, cwd: s.cwd, status: 'active' as const, lastActiveAt: 1,
+    getLaunchPresetOptions: vi.fn(async () => opts.resolution),
+    toSummary: vi.fn((s: IManagedSessionView): SessionSummary => ({
+      id: s.id, label: s.label, cwd: s.cwd, status: 'active', lastActiveAt: 1,
     })),
     notifySessionCreated: vi.fn(),
     findScannedSession: vi.fn(() => undefined),
-    getLaunchPresetOptions: vi.fn(async () => undefined),
     fetchAndBroadcastContext: vi.fn(async () => undefined),
     removeSessionEntry: vi.fn(),
     getActiveSummaries: vi.fn(() => []),
   }
-  const configStore = { getDefaultModel: vi.fn(() => 'prov/model') } as unknown as IConfigStore
+
+  const configStore = {
+    getDefaultModel: vi.fn(() => ({ provider: 'p', modelId: 'm' })),
+  } as unknown as IConfigStore
+
   const sessionStore = {
     refreshAll: vi.fn(),
     invalidateScanCache: vi.fn(),
@@ -605,1149 +671,702 @@ function makeSurfaceCreateEnv() {
     persistProjectBinding: vi.fn(),
     persistAgentBinding: vi.fn(),
   } as unknown as ISessionStore
+
   const workspaceService = { record: vi.fn() } as unknown as WorkspaceService
+
+  const registerDeps: ISessionRegisterDeps = {
+    adapterFactory: () => {
+      if (opts.adapterFactoryThrows) throw new Error('init failed')
+      return { attach: vi.fn(), detach: vi.fn() } as unknown as IEventAdapter
+    },
+    getMessageBus: () => null,
+    broadcastGlobal: () => {},
+  }
+
+  const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspaceService, registerDeps)
+  return { lifecycle, svc, pm, sessionStore, workspaceService, clientMap, lastSwitchTarget }
+}
+
+describe('create 特征锚定（复杂度债务偿还 W3）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fsMock.existsSync.mockReturnValue(true)
+    setMigrationGate(Promise.resolve())
+    forkMock.createForkedSessionFile.mockResolvedValue({ filePath: '/fake/sessions/forked.jsonl', sessionId: 'forked-id' })
+    forkMock.resolveEntryIdByTimestamp.mockResolvedValue('resolved-entry-1')
+  })
+  it('A1: getState 抛错 → 「Failed to get session state from pi: <原因>」+ safeDestroy(tempId) + 不通知创建', async () => {
+    const { lifecycle, pm, svc } = makeAnchorEnv({
+      clientOverrides: { getState: async () => { throw new Error('rpc boom') } },
+    })
+
+    await expect(lifecycle.create('/repo', 'label')).rejects.toThrow('Failed to get session state from pi: rpc boom')
+    // safeDestroy 目标是内部 tempId（错误发生在 rekey 之前，pi id 'pi-s1' 不可达）
+    expect(pm.destroySession).toHaveBeenCalledTimes(1)
+    expect(pm.destroySession).not.toHaveBeenCalledWith('pi-s1')
+    // 错误路径不触发创建收敛点
+    expect(svc.notifySessionCreated).not.toHaveBeenCalled()
+  })
+
+  it('A2: pi 未返回 sessionId → 「pi did not return a session ID」+ safeDestroy(tempId)', async () => {
+    const { lifecycle, pm } = makeAnchorEnv({
+      clientOverrides: { getState: async () => ({ sessionId: '', sessionFile: undefined }) },
+    })
+
+    await expect(lifecycle.create('/repo', 'label')).rejects.toThrow('pi did not return a session ID')
+    expect(pm.destroySession).toHaveBeenCalledTimes(1)
+  })
+
+  it('A3: registerSession 失败（adapterFactory 抛错）→ 原错误 rethrow + safeDestroy 用 pi 真实 id（M3 僵尸进程防护）', async () => {
+    const { lifecycle, pm } = makeAnchorEnv({ adapterFactoryThrows: true })
+
+    await expect(lifecycle.create('/repo', 'label')).rejects.toThrow('init failed')
+    // 清理目标是真实 pi id（已 rekey），不是 tempId
+    expect(pm.destroySession).toHaveBeenCalledWith('pi-s1')
+  })
+
+  it('A4: pi 异常未返回 sessionFile（undefined）→ 全部 sidecar persist 零调用（无路径可落盘）', async () => {
+    const { lifecycle, sessionStore } = makeAnchorEnv({
+      clientOverrides: { getState: async () => ({ sessionId: 'pi-s1', sessionFile: undefined }) },
+    })
+
+    await lifecycle.create('/repo', 'label', {
+      presetId: 'preset-1',
+      projectId: 'proj-1',
+      spawnSource: 'agent',
+      parentAgentSessionId: 'pa-1',
+    })
+
+    // 时序锚定：sessionFilePath undefined（pi 异常）→ 第一层检查跳过所有 sidecar 写点。
+    // 注意与 pi 延迟写入窗口区分：窗口内路径有值、文件未 flush，V9-④ 从根源修复后 preset/
+    // project/agent 照常落盘（skipJsonlExistsGuard 放行，见 A5b）；本用例是「无路径」
+    // 的异常时序，两层检查（truthy 检查）语义保持。
+    expect(sessionStore.persistPresetBinding).not.toHaveBeenCalled()
+    expect(sessionStore.persistProjectBinding).not.toHaveBeenCalled()
+    expect(sessionStore.persistAgentBinding).not.toHaveBeenCalled()
+    // 内存链路照常：refreshAll（scan 合并兜底）与创建通知不缺位
+    expect(sessionStore.refreshAll).toHaveBeenCalled()
+  })
+
+  it('A5: sessionFile 已落盘 + projectId/spawnSource → persistProjectBinding / persistAgentBinding 精确传参', async () => {
+    const { lifecycle, sessionStore } = makeAnchorEnv()
+
+    await lifecycle.create('/repo', 'label', {
+      projectId: 'proj-1',
+      spawnSource: 'agent',
+      parentAgentSessionId: 'pa-1',
+    })
+
+    expect(sessionStore.persistProjectBinding).toHaveBeenCalledWith('/tmp/pi.jsonl', 'proj-1', { skipJsonlExistsGuard: true })
+    expect(sessionStore.persistAgentBinding).toHaveBeenCalledWith('/tmp/pi.jsonl', 'agent', 'pa-1', { skipJsonlExistsGuard: true })
+  })
+
+  it('A5b: V9-④ 从根源修复——create 路径（sessionFilePath 有值）三绑定 persist 携 skipJsonlExistsGuard 放行 existsSync 检查', async () => {
+    const { lifecycle, sessionStore } = makeAnchorEnv()
+
+    await lifecycle.create('/repo', 'label', {
+      presetId: 'preset-1',
+      projectId: 'proj-1',
+      spawnSource: 'agent',
+      parentAgentSessionId: 'pa-1',
+    })
+
+    // pi 延迟写入窗口（.jsonl 未 flush）：create 写点是 preset/agent 的唯一持久化时机
+    //（无 turn-end 补偿），必须以 trusted create 语义放行检查直接落盘，否则重启后
+    // preset 绑定永久回退 builtin:full / agent badge 丢失。
+    expect(sessionStore.persistPresetBinding).toHaveBeenCalledWith('/tmp/pi.jsonl', 'preset-1', { skipJsonlExistsGuard: true })
+    expect(sessionStore.persistProjectBinding).toHaveBeenCalledWith('/tmp/pi.jsonl', 'proj-1', { skipJsonlExistsGuard: true })
+    expect(sessionStore.persistAgentBinding).toHaveBeenCalledWith('/tmp/pi.jsonl', 'agent', 'pa-1', { skipJsonlExistsGuard: true })
+    // [U8a W4] model 写点已退役——初始模型信息由 pi 对话落 JSONL + 扫描反向读提供，
+    // 此处不再断言任何 model sidecar 落盘。
+  })
+
+  it('A6: persistLabel=true → setSessionName RPC 持久化；缺省（display-only 派生名）不调 RPC', async () => {
+    const { lifecycle, clientMap } = makeAnchorEnv()
+
+    await lifecycle.create('/repo', 'derived-preview', { persistLabel: true })
+    // clientMap 键是 create 时的 tempId（rekey 只改 pm 内部键）——取唯一 client 断言
+    const clientAfter = [...clientMap.values()][0] as { setSessionName: ReturnType<typeof vi.fn> }
+    expect(clientAfter.setSessionName).toHaveBeenCalledWith('derived-preview')
+
+    const env2 = makeAnchorEnv()
+    await env2.lifecycle.create('/repo', 'derived-preview-2')
+    const client2 = [...env2.clientMap.values()][0] as { setSessionName: ReturnType<typeof vi.fn> }
+    expect(client2.setSessionName).not.toHaveBeenCalled()
+  })
+
+  // remote-host-parity 移动链回归锚：本用例锁 create 全链 id 归一（spawn tempId → 读回
+  // piSessionId → rekey 归一 → registry 键/回执 id = piSessionId）。对话流
+  // subscribe/broadcast 的 sessionId 源自 registry 键，会话树名随 rekey 迁移到同 id——
+  // 任一环改用 tempId 即「树名 ≠ 广播 id」双轨，移动端 html 预览（按对话流 sid 锚定
+  // artifacts）构造性 not_found。
+  it('A7: pi 真实 id ≠ tempId → pm.rekey(tempId, piId)（进程句柄重绑）', async () => {
+    const { lifecycle, pm } = makeAnchorEnv({
+      clientOverrides: { getState: async () => ({ sessionId: 'pi-real-1', sessionFile: undefined }) },
+    })
+
+    const created = await lifecycle.create('/repo', 'label')
+    expect(pm.rekey).toHaveBeenCalledTimes(1)
+    const [oldId, newId] = (pm.rekey as ReturnType<typeof vi.fn>).mock.calls[0] as [string, string]
+    expect(newId).toBe('pi-real-1')
+    expect(oldId).not.toBe('pi-real-1') // oldId 是内部 tempId（uuid 形态）
+    // 注册进 Map 的键是真实 pi id
+    expect(lifecycle.has('pi-real-1')).toBe(true)
+    // create 回执 id = 同一 id（移动壳 setActiveId/useChat.send 以它锚定对话流）
+    expect(created.id).toBe('pi-real-1')
+  })
+})
+
+describe('forkSession 特征锚定（复杂度债务偿还 W3）', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fsMock.existsSync.mockReturnValue(true)
+    setMigrationGate(Promise.resolve())
+    forkMock.createForkedSessionFile.mockResolvedValue({ filePath: '/fake/sessions/forked.jsonl', sessionId: 'forked-id' })
+    forkMock.resolveEntryIdByTimestamp.mockResolvedValue('resolved-entry-1')
+  })
+  function mockSource(svc: ILifecycleSessionOps, overrides: Record<string, unknown> = {}): void {
+    ;(svc.findScannedSession as ReturnType<typeof vi.fn>).mockReturnValue({
+      id: 'src', filePath: '/fake/src.jsonl', cwd: '/repo', name: 'src', launchPresetId: undefined,
+      ...overrides,
+    })
+  }
+
+  it('A8: fromPiEntryId 缺失 → 按 timestamp+role 解析（resolveEntryIdByTimestamp 收源文件路径与匹配参数）', async () => {
+    const { lifecycle, svc, pm } = makeAnchorEnv()
+    mockSource(svc)
+
+    await lifecycle.forkSession('src', undefined, true, 'forked', {
+      fromMessageTimestamp: 1723500000000,
+      fromMessageRole: 'user',
+    })
+
+    expect(forkMock.resolveEntryIdByTimestamp).toHaveBeenCalledWith('/fake/src.jsonl', 1723500000000, 'user')
+    // 解析出的 entryId 作为 fork 锚点贯穿 createForkedSessionFile（实参与 resolveEntryId 返回值一致）
+    const forkArgs = forkMock.createForkedSessionFile.mock.calls[0] as unknown[]
+    expect(forkArgs[1]).toBe('resolved-entry-1')
+    expect(forkArgs[4]).toBe('resolved-entry-1')
+    expect(pm.createSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('A9: C-RL-6 优先级——options.modelOverride 覆盖 preset.modelOverride（Landing Chip > preset）', async () => {
+    const resolution = {
+      extensionPaths: [], skillPaths: [], toolArgs: {}, flags: {},
+      modelOverride: 'preset-model', thinkingLevel: undefined,
+    } as unknown as PresetResolution
+    const { lifecycle, svc, pm } = makeAnchorEnv({ resolution })
+    mockSource(svc)
+
+    await lifecycle.forkSession('src', 'entry1', true, 'forked', { modelOverride: 'landing-model' })
+    let opts = (pm.createSession as ReturnType<typeof vi.fn>).mock.calls[0]![2] as Record<string, unknown>
+    expect(opts.model).toBe('landing-model')
+
+    // 无 override → 仅继承源 preset（旧行为）
+    const env2 = makeAnchorEnv({ resolution })
+    mockSource(env2.svc)
+    await env2.lifecycle.forkSession('src', 'entry1', true, 'forked')
+    opts = (env2.pm.createSession as ReturnType<typeof vi.fn>).mock.calls[0]![2] as Record<string, unknown>
+    expect(opts.model).toBe('preset-model')
+  })
+
+  it('A10: projectId 继承优先级——active 内存态 > 扫描 sidecar 值（W-RT-5 同模式）', async () => {
+    const { lifecycle, svc, sessionStore } = makeAnchorEnv()
+    mockSource(svc, { projectId: 'sidecar-proj' })
+    // 源 session active 且内存态带 projectId（延迟写入窗口的内存兜底形态）
+    await lifecycle.registerSession('src', {} as unknown as IPiEngine, '/repo', 'src')
+    const record = lifecycle.get('src') as unknown as { projectId?: string }
+    record.projectId = 'mem-proj'
+
+    await lifecycle.forkSession('src', 'entry1', true, 'forked')
+    expect(sessionStore.persistProjectBinding).toHaveBeenCalledWith('/fake/sessions/forked.jsonl', 'mem-proj')
+
+    // 无 active（源未注册）→ fallback 扫描 sidecar 值
+    const env2 = makeAnchorEnv()
+    mockSource(env2.svc, { projectId: 'sidecar-proj' })
+    await env2.lifecycle.forkSession('src', 'entry1', true, 'forked')
+    expect(env2.sessionStore.persistProjectBinding).toHaveBeenCalledWith('/fake/sessions/forked.jsonl', 'sidecar-proj')
+  })
+
+  // ── D6 源生效值继承档（state-truth-sync C5 / ⛔ 探针 P4）──
+  // 链 = `staging override > 源 session 当前生效值 > 源 preset > 全局默认`。
+  // 源真值读取 = 活跃内存实例 meta > 扫描 meta 反向读 JSONL 值（resolveForkSourceEffectiveBinding）。
+  describe('D6 源生效值继承档（P4 三类源 + 继承档序）', () => {
+    /** fork 一次并取 pi createSession options（第三参）。 */
+    async function forkOnce(
+      env: ReturnType<typeof makeAnchorEnv>,
+      options?: { modelOverride?: string; thinkingOverride?: string },
+    ): Promise<Record<string, unknown>> {
+      await env.lifecycle.forkSession('src', 'entry1', true, 'forked', options)
+      expect(env.pm.createSession).toHaveBeenCalledTimes(1)
+      return (env.pm.createSession as ReturnType<typeof vi.fn>).mock.calls[0]![2] as Record<string, unknown>
+    }
+
+    /** 注册活跃源实例并直写生效值（switchModel/setThinkingLevel 直写内存实例的形态）。 */
+    async function registerActiveSource(
+      env: ReturnType<typeof makeAnchorEnv>,
+      meta: { modelId?: string; thinkingLevel?: string },
+    ): Promise<void> {
+      await env.lifecycle.registerSession('src', {} as unknown as IPiEngine, '/repo', 'src')
+      const record = env.lifecycle.get('src') as unknown as { modelId?: string; thinkingLevel?: string }
+      record.modelId = meta.modelId
+      record.thinkingLevel = meta.thinkingLevel
+    }
+
+    it('P4① 活跃源（内存实例有 meta）→ 继承 modelId + thinkingLevel（spawn options + hydrate 两面）', async () => {
+      const env = makeAnchorEnv()
+      mockSource(env.svc)
+      await registerActiveSource(env, { modelId: 'mem/flash', thinkingLevel: 'high' })
+
+      const opts = await forkOnce(env)
+
+      // pi spawn options（override 档产物）
+      expect(opts.model).toBe('mem/flash')
+      expect(opts.thinkingLevel).toBe('high')
+      // 目标 5 hydrate：新 session meta（registerSession modelOverride 播种，与 staging
+      // override 路径同构）。[U8a W5] sidecar 落盘断言已删——fork 继承持久层 = 产物 JSONL
+      // path 上的 model_change / assistant entry，反向读可见断言落
+      // session-lifecycle-gate.test.ts（真实 createForkedSessionFile 产物）。
+      expect(env.lifecycle.get('forked-id')?.modelId).toBe('mem/flash')
+      expect((env.lifecycle.get('forked-id') as unknown as { thinkingLevel?: string }).thinkingLevel).toBe('high')
+    })
+
+    it('P4② pi 已退出源（扫描 meta 有值）→ 继承扫描值', async () => {
+      const env = makeAnchorEnv()
+      // 无内存实例（源 pi 已退出/未恢复），source 来自 findScannedSession（反向读 JSONL 真值）
+      mockSource(env.svc, { modelId: 'side/flash', thinkingLevel: 'medium' })
+
+      const opts = await forkOnce(env)
+
+      expect(opts.model).toBe('side/flash')
+      expect(opts.thinkingLevel).toBe('medium')
+    })
+
+    it('P4③ 「切模→死→直接 fork」陈旧窗口源（sidecar 是旧值）→ 读到的就是旧值（D6 已接受代价，不修不挡）', async () => {
+      // 场景：源切到 side/flash 后 pi 死亡（未 restore），sidecar 仍停留切模前旧值——
+      // fork 不触发源 restore 自愈，读到旧值即继承旧值（残留风险 P4 声明内行为；
+      // 恢复路径 = fork 后 chip 改选。严格优于现状：现状恒落 preset/默认档）
+      const env = makeAnchorEnv()
+      mockSource(env.svc, { modelId: 'stale/model', thinkingLevel: 'low' })
+
+      const opts = await forkOnce(env)
+
+      expect(opts.model).toBe('stale/model')
+      expect(opts.thinkingLevel).toBe('low')
+    })
+
+    it('E9: 源真值不可读（无 sidecar 且实例不在内存）→ 回落源 preset 档（现行为，不劣化）', async () => {
+      const resolution = {
+        extensionPaths: [], skillPaths: [], toolArgs: {}, flags: {},
+        modelOverride: 'preset-model', thinkingLevel: 'low',
+      } as unknown as PresetResolution
+      const env = makeAnchorEnv({ resolution })
+      mockSource(env.svc) // 无 modelId/thinkingLevel（老会话无 sidecar）
+
+      const opts = await forkOnce(env)
+
+      expect(opts.model).toBe('preset-model')
+      expect(opts.thinkingLevel).toBe('low')
+    })
+
+    it('档序: staging override > 源生效值——fork-ask 暂存值优先（ADR-0056 行为不变）', async () => {
+      const env = makeAnchorEnv()
+      mockSource(env.svc, { modelId: 'side/flash', thinkingLevel: 'high' })
+
+      const opts = await forkOnce(env, { modelOverride: 'staging/m', thinkingOverride: 'low' })
+
+      expect(opts.model).toBe('staging/m')
+      expect(opts.thinkingLevel).toBe('low')
+    })
+
+    it('空串归一: 活跃实例 modelId 空串占位（restore 播种形态）不吞档——字段级回落 sidecar 扫描值', async () => {
+      const env = makeAnchorEnv()
+      mockSource(env.svc, { modelId: 'side/flash', thinkingLevel: 'medium' })
+      await registerActiveSource(env, { modelId: '', thinkingLevel: undefined })
+
+      const opts = await forkOnce(env)
+
+      // ''/undefined 不得以 nullish 检查漏网短路吞掉扫描 meta 档（nonEmptyStr 归一）
+      expect(opts.model).toBe('side/flash')
+      expect(opts.thinkingLevel).toBe('medium')
+    })
+  })
+})
+
+// ======================================================================
+// ← test/session-lifecycle-preset.test.ts
+// ======================================================================
+
+function makeResolution(overrides: Partial<PresetResolution> = {}): PresetResolution {
+  return {
+    extensionPaths: ['/ext/builtin.js'],
+    skillPaths: [],
+    toolArgs: { tools: ['read', 'grep'] },
+    flags: { noSkills: false, noContextFiles: false },
+    modelOverride: undefined,
+    thinkingLevel: undefined,
+    ...overrides,
+  }
+}
+
+function makeMocks(opts: {
+  resolution?: PresetResolution | undefined
+  launchPresetOptionsImpl?: (presetId: string, cwd: string) => Promise<PresetResolution | undefined>
+} = {}) {
+  const recordFn = vi.fn()
+  const workspace = { record: recordFn } as unknown as WorkspaceService
+
+  // [W2 语义变更] mock getState 的 sessionFile 跟随最近一次 switchSession 实参——真实 pi
+  // 行为（switch_session 后 get_state.sessionFile 即写目标，ADR-0063 I1）；未 switch 过时
+  // 保持原固定值（create 路径 pi 新 session 延迟写入窗口的 mock 语义，tc1-tc4 依赖）。
+  // session-lifecycle 的 attach 断言依赖该语义（原固定假路径会被判 I1 分裂）。
+  let lastSwitchTarget: string | undefined
+  const client = {
+    getState: vi.fn(async () => ({ sessionId: 'pi-s1', sessionFile: lastSwitchTarget ?? '/tmp/pi.jsonl' })),
+    switchSession: vi.fn(async (p: string) => { lastSwitchTarget = p }),
+    prompt: vi.fn(async () => ({})),
+  } as unknown as IPiEngine
+
+  const createSessionMock = vi.fn(async (_id: string, _cwd: string, _options?: Record<string, unknown>) => client)
+  const pm = {
+    createSession: createSessionMock,
+    rekey: vi.fn(),
+    destroySession: vi.fn(async () => {}),
+    // D5② 短路预检读点（session-dead-structural-fixes）：undefined = 无 client → 不短路 → 全流程。
+    getClient: vi.fn(() => undefined),
+  } as unknown as IProcessManager
+
+  const session = { id: 'pi-s1', cwd: '/repo', sessionFilePath: '/tmp/pi.jsonl' } as IManagedSessionView
+
+  const defaultLaunchImpl = opts.launchPresetOptionsImpl ?? (async (presetId: string) => {
+    void presetId
+    return opts.resolution
+  })
+
+  const svc: ILifecycleSessionOps = {
+    getExtensionPaths: vi.fn(async () => ['/default/ext']),
+    getSkillPaths: vi.fn(() => ['/default/skill']),
+    getReplaceSystemPrompt: vi.fn(() => undefined),
+    getLaunchPresetOptions: vi.fn(defaultLaunchImpl),
+    toSummary: vi.fn((): SessionSummary => ({
+      id: session.id, cwd: session.cwd, label: 'repo', status: 'idle', lastActiveAt: 1,
+    })),
+    // S3-W2：创建入口收敛点（lifecycle 三处 return 前调用）
+    notifySessionCreated: vi.fn(),
+    findScannedSession: vi.fn(() => undefined),
+    fetchAndBroadcastContext: vi.fn(async () => undefined),
+    removeSessionEntry: vi.fn(),
+    // S2 ISP 化：结构性满足 lifecycle 窄接口（10 方法 = 消费方实际用到的全部），无强转
+    getActiveSummaries: vi.fn(() => []),
+  }
+
+  const configStore = {
+    getDefaultModel: vi.fn(() => ({ provider: 'p', modelId: 'm' })),
+  } as unknown as IConfigStore
+
+  const persistPresetBindingFn = vi.fn()
+  const sessionStore = {
+    refreshAll: vi.fn(),
+    // W26（D9-1）：delete/fork/rename 路径新增目录 TTL 缓存失效调用点（ISessionStore 接口新成员）
+    invalidateScanCache: vi.fn(),
+    persistPresetBinding: persistPresetBindingFn,
+    trash: vi.fn(),
+    // D5 整树软删（ISessionStore.trashDirectory）：本文件 fs 全 mock（tc8 只断言
+    // .preset.json unlink 调用），stub no-op 即可——树删落盘效果由 cascade 测试族真跑覆盖。
+    trashDirectory: vi.fn(async () => {}),
+    invalidateMetaCache: vi.fn(),
+  } as unknown as ISessionStore
+
+  // S3 写点归位：注册走真 registerSession（svc.initializeManagedSession 已从接口移除），
+  // 装配依赖注入 fake adapterFactory。
   const registerDeps: ISessionRegisterDeps = {
     adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }) as unknown as IEventAdapter,
     getMessageBus: () => null,
     broadcastGlobal: () => {},
   }
-  const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspaceService, registerDeps)
-  return { lifecycle, workspaceService }
+
+  const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspace, registerDeps)
+  return { lifecycle, recordFn, createSessionMock, session, svc, persistPresetBindingFn, sessionStore }
 }
 
-describe('W3 surface 落地：registerSession 尾部参数（不动既有位置参数顺序）', () => {
-  it('缺省 surface → 记录 surface=sidebar（主会话默认态）', async () => {
-    const { lifecycle, client } = makeSurfaceRegisterEnv()
-    const session = await lifecycle.registerSession('s-default', client, '/repo', 't')
-    expect(session.surface).toBe('sidebar')
-    // ISessionRegistry 只读侧回读（W5 :649 判据切换后的取数形态预演）
-    expect(lifecycle.get('s-default')?.surface).toBe('sidebar')
+describe('session-lifecycle preset integration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fsMock.existsSync.mockReturnValue(true)
+    forkMock.createForkedSessionFile.mockResolvedValue({ filePath: '/tmp/forked.jsonl', sessionId: 'forked-id' })
   })
 
-  it('显式传 btw → 记录 surface=btw', async () => {
-    const { lifecycle, client } = makeSurfaceRegisterEnv()
-    const session = await lifecycle.registerSession(
-      'line-1', client, '/repo', 't', '/repo/line-1.jsonl',
-      undefined, undefined, undefined, undefined, undefined, 'btw',
-    )
-    expect(session.surface).toBe('btw')
-    expect(lifecycle.get('line-1')).toMatchObject({ surface: 'btw' })
-  })
+  // ── create ──
 
-  it('既有 10 位置参数调用形态不受影响（W5 hidden 形参删除后尾部缺省 = sidebar）', async () => {
-    const { lifecycle, client } = makeSurfaceRegisterEnv()
-    const session = await lifecycle.registerSession(
-      's-legacy', client, '/repo', 't', '/repo/s.jsonl',
-      'parent-1', 'entry-9', 'ov/m1', { modelId: 'x/y', thinkingLevel: 'high' }, ['/ext/a.js'],
-    )
-    expect(session).toMatchObject({
-      id: 's-legacy', parentSession: 'parent-1', forkEntryId: 'entry-9',
-      modelId: 'x/y', thinkingLevel: 'high', surface: 'sidebar',
+  it('tc1: create 带 presetId → createSession options 含 preset 字段 + persistPresetBinding 调用', async () => {
+    const resolution = makeResolution({
+      toolArgs: { tools: ['read', 'grep'] },
+      flags: { noSkills: true, noContextFiles: true },
+      modelOverride: 'preset-model',
     })
-  })
-})
+    const { lifecycle, createSessionMock, persistPresetBindingFn, svc } = makeMocks({ resolution })
 
-describe('W3 create 链路 surface 管道（§5-W3 完成判据④）', () => {
-  it('createNew(cwd, label)（生产主路径不传 surface）→ 注册表记录 surface=sidebar', async () => {
-    const { lifecycle } = makeSurfaceCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'w3-surface-create-'))
+    await lifecycle.create('/repo', 'label', { presetId: 'builtin:readonly' })
 
-    const summary = await lifecycle.create(cwd, 't')
-
-    expect(summary.id).toMatch(/^pi-sid-/)
-    // §5-W3 ④：runtime 层 create 后回读注册表记录断言 surface === 'sidebar'
-    expect(lifecycle.get(summary.id)?.surface).toBe('sidebar')
-  })
-
-  it('createNew(cwd, label, { surface: "btw" }) → 管道透传到注册表记录（W5 :649 取数来源）', async () => {
-    const { lifecycle } = makeSurfaceCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'w3-surface-btw-'))
-
-    const summary = await lifecycle.create(cwd, 't', { surface: 'btw' })
-
-    expect(lifecycle.get(summary.id)?.surface).toBe('btw')
+    expect(svc.getLaunchPresetOptions).toHaveBeenCalledWith('builtin:readonly', '/repo')
+    expect(createSessionMock).toHaveBeenCalledTimes(1)
+    const opts = createSessionMock.mock.calls[0]![2]!
+    expect(opts.tools).toEqual(['read', 'grep'])
+    expect(opts.noSkills).toBe(true)
+    expect(opts.noContextFiles).toBe(true)
+    expect(opts.model).toBe('preset-model')
+    expect(opts.extensionPaths).toEqual(['/ext/builtin.js'])
+    // persistPresetBinding 写 sidecar（V9-④ 从根源修复：create 路径携 skipJsonlExistsGuard 放行检查）
+    expect(persistPresetBindingFn).toHaveBeenCalledWith('/tmp/pi.jsonl', 'builtin:readonly', { skipJsonlExistsGuard: true })
   })
 
-  it('验收项 13 三态：createNew 工作区历史判据（:649 切 surface === "sidebar" 后）', async () => {
-    const { lifecycle, workspaceService } = makeSurfaceCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'w5-workspace-history-'))
+  it('tc2: create 无 presetId → fallback 现有逻辑，不调 getLaunchPresetOptions', async () => {
+    const { lifecycle, createSessionMock, persistPresetBindingFn, svc } = makeMocks()
 
-    // ① surface:'btw' → 不记录工作区历史（btw 线 cwd = 主会话 cwd，记录会污染最近工作区列表）
-    await lifecycle.create(cwd, 't', { surface: 'btw' })
-    expect(workspaceService.record).not.toHaveBeenCalled()
+    await lifecycle.create('/repo', 'label')
 
-    // ② surface:'sidebar' → 记录
-    await lifecycle.create(cwd, 't2', { surface: 'sidebar' })
-    expect(workspaceService.record).toHaveBeenCalledWith(cwd)
-
-    // ③ 不传 surface（生产主路径）→ 仍记录（防「谓词改读 options 后生产路径静默停记」）
-    vi.mocked(workspaceService.record).mockClear()
-    await lifecycle.create(cwd, 't3')
-    expect(workspaceService.record).toHaveBeenCalledWith(cwd)
+    expect(svc.getLaunchPresetOptions).not.toHaveBeenCalled()
+    expect(persistPresetBindingFn).not.toHaveBeenCalled()
+    const opts = createSessionMock.mock.calls[0]![2]!
+    expect(opts.extensionPaths).toEqual(['/default/ext'])
+    expect(opts.skillPaths).toEqual(['/default/skill'])
+    // 不含 preset 字段
+    expect(opts.tools).toBeUndefined()
+    expect(opts.noSkills).toBeUndefined()
   })
 
-  it('判据取数来源 = 注册后记录（lifecycle.get(id).surface），不读 options', async () => {
-    const { lifecycle, workspaceService } = makeSurfaceCreateEnv()
-    const cwd = mkdtempSync(join(tmpdir(), 'w5-workspace-source-'))
+  it('tc3: create Landing Chip 优先级：modelOverride/thinkingOverride 覆盖 preset 字段（C-RL-6）', async () => {
+    const resolution = makeResolution({
+      modelOverride: 'preset-model',
+      thinkingLevel: 'medium',
+    })
+    const { lifecycle, createSessionMock } = makeMocks({ resolution })
 
-    // 注册后记录由 registerSession 管道保证有值：create 缺省 'sidebar' → 记录工作区历史。
-    // 若误改为读 options?.surface，本用例（生产主路径不传 options.surface）会静默停记。
-    const summary = await lifecycle.create(cwd, 't')
-    expect(lifecycle.get(summary.id)?.surface).toBe('sidebar')
-    expect(workspaceService.record).toHaveBeenCalledWith(cwd)
+    await lifecycle.create('/repo', 'label', {
+      presetId: 'p1',
+      modelOverride: 'landing-model',
+      thinkingOverride: 'high',
+    })
+
+    const opts = createSessionMock.mock.calls[0]![2]!
+    // Landing 传入赢过 preset 字段
+    expect(opts.model).toBe('landing-model')
+    expect(opts.thinkingLevel).toBe('high')
   })
-})
 
-// ════════════════ 来源: session-artifact-cascade.test.ts ════════════════
-describe('session-artifact-cascade', () => {
-  /**
-   * 删会话产物目录随整树回收单测（chat-html-support §6.7 D7 回收① / §8.2 S8⑥）。
-   *
-   * 锁定：`SessionLifecycle.delete`（scanned 分支）删除后，产物目录
-   * `<root>/<sessionId>/artifacts/`（session 存储树域 2，shared `getSessionArtifactsDir`
-   * 公式推导）随整树软删（trashSessionTree）不再存在于数据目录；重复删除幂等不抛。
-   *
-   * 形态对齐 `src/__tests__/session-file-utils-sidecar.test.ts` 的 delete 驱动 harness
-   * （trash mock，真实驱动生命周期删链）。产物目录经 shared 公式推导落在 globalSetup
-   * 固定的 tmp 数据目录内（仓规测试红线：禁触碰真实数据目录）。
-   *
-   * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/session-artifact-cascade.test.ts
-   */
+  it('tc4: create getLaunchPresetOptions 返回 undefined → fallback 现有逻辑，不抛错', async () => {
+    const { lifecycle, createSessionMock, persistPresetBindingFn, svc } = makeMocks({
+      launchPresetOptionsImpl: async () => undefined,
+    })
 
-  /** 唯一 sessionId（文件名形态 `<sid>.jsonl`，解析值 = 全名 → 产物目录名可预期）。 */
-  function uniqueSid(): string {
-    return 'artifactcascade' + Math.random().toString(36).slice(2, 10)
-  }
+    await lifecycle.create('/repo', 'label', { presetId: 'deleted-preset' })
 
-  function makeLifecycle(sid: string, filePath: string, cwd: string): SessionLifecycle {
-    const svc = {
-      findScannedSession: vi.fn(() => ({
-        id: sid,
-        filePath,
-        cwd,
-        timestamp: new Date().toISOString(),
-        name: 'test',
-        outcome: null,
-        lastModified: Date.now(),
-        size: 100,
-      })),
-      removeSessionEntry: vi.fn(),
-    } as unknown as ILifecycleSessionOps
-    const sessionStore = {
-      trash: vi.fn(async () => {}),
-      // 整树软删 port（D5）：mock 以 rmSync 模拟「目录移入废纸篓」的盘上终态——本测试锚定
-      // 「删会话后产物目录不在盘上」；trash 落点语义（废纸篓可恢复）归 infra trash 通道自身覆盖。
-      trashDirectory: vi.fn(async (dirPath: string) => {
-        rmSync(dirPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      }),
-      invalidateMetaCache: vi.fn(),
-      invalidateScanCache: vi.fn(),
-      refreshAll: vi.fn(),
-    } as unknown as ISessionStore
-    const registerDeps = {
-      adapterFactory: vi.fn(),
-      getMessageBus: vi.fn(() => null),
-      broadcastGlobal: vi.fn(),
-    } as unknown as ISessionRegisterDeps
-    return new SessionLifecycle(
+    expect(svc.getLaunchPresetOptions).toHaveBeenCalledWith('deleted-preset', '/repo')
+    const opts = createSessionMock.mock.calls[0]![2]!
+    // fallback 到 svc 默认
+    expect(opts.extensionPaths).toEqual(['/default/ext'])
+    expect(opts.skillPaths).toEqual(['/default/skill'])
+    expect(opts.tools).toBeUndefined()
+    // presetId 传入值仍写 sidecar（create 路径放行检查，同 tc1）
+    expect(persistPresetBindingFn).toHaveBeenCalledWith('/tmp/pi.jsonl', 'deleted-preset', { skipJsonlExistsGuard: true })
+  })
+
+  // ── restoreSession ──
+
+  it('tc5: restoreSession 用 target.launchPresetId 读 preset 覆盖 options，sidecar 不清理', async () => {
+    const resolution = makeResolution({ toolArgs: { excludeTools: ['bash'] } })
+    const { lifecycle, createSessionMock, svc, sessionStore } = makeMocks({ resolution })
+    const unlinkMock = (await import('node:fs')).unlinkSync as unknown as ReturnType<typeof vi.fn>
+    unlinkMock.mockClear()
+
+    // findScannedSession 返回带 launchPresetId 的 target
+    ;(svc.findScannedSession as ReturnType<typeof vi.fn>).mockReturnValue({
+      id: 's1', filePath: '/tmp/s1.jsonl', cwd: '/repo', name: 's1',
+      launchPresetId: 'builtin:readonly',
+    })
+
+    await lifecycle.restoreSession('s1')
+
+    expect(svc.getLaunchPresetOptions).toHaveBeenCalledWith('builtin:readonly', '/repo')
+    const opts = createSessionMock.mock.calls[0]![2]!
+    expect(opts.excludeTools).toEqual(['bash'])
+    // .preset.json sidecar 不被 unlink（preset 是 launch 配置不是终态）
+    const presetUnlinks = unlinkMock.mock.calls.filter(c => String(c[0]).endsWith('.preset.json'))
+    expect(presetUnlinks).toHaveLength(0)
+  })
+
+  it('tc6: restoreSession target.launchPresetId undefined → builtin:full 兜底（FR-10）', async () => {
+    const { lifecycle, svc } = makeMocks({ resolution: makeResolution() })
+
+    ;(svc.findScannedSession as ReturnType<typeof vi.fn>).mockReturnValue({
+      id: 's1', filePath: '/tmp/s1.jsonl', cwd: '/repo', name: 's1',
+      launchPresetId: undefined,
+    })
+
+    await lifecycle.restoreSession('s1')
+
+    expect(svc.getLaunchPresetOptions).toHaveBeenCalledWith('builtin:full', '/repo')
+  })
+
+  // ── forkSession ──
+
+  it('tc7: forkSession 继承 source.launchPresetId + forkedFilePath 写新 sidecar', async () => {
+    const resolution = makeResolution({ toolArgs: { noTools: true } })
+    const { lifecycle, createSessionMock, svc, persistPresetBindingFn } = makeMocks({ resolution })
+
+    ;(svc.findScannedSession as ReturnType<typeof vi.fn>).mockReturnValue({
+      id: 'src', filePath: '/tmp/src.jsonl', cwd: '/repo', name: 'src',
+      launchPresetId: 'builtin:readonly',
+    })
+
+    await lifecycle.forkSession('src', 'entry1', false, 'forked')
+
+    expect(svc.getLaunchPresetOptions).toHaveBeenCalledWith('builtin:readonly', '/repo')
+    const opts = createSessionMock.mock.calls[0]![2]!
+    expect(opts.noTools).toBe(true)
+    // forkedFilePath 写新 sidecar
+    expect(persistPresetBindingFn).toHaveBeenCalledWith('/tmp/forked.jsonl', 'builtin:readonly')
+  })
+
+  // ── delete ──
+
+  it('tc8: delete 清理 .preset.json sidecar（active + 非 active 两路径）', async () => {
+    const { lifecycle, sessionStore } = makeMocks()
+    const unlinkMock = (await import('node:fs')).unlinkSync as unknown as ReturnType<typeof vi.fn>
+    unlinkMock.mockClear()
+
+    // active 路径：session 存在（S3 迁移：delete 判定读 lifecycle 自持 Map——真
+    // registerSession 注册 s1，不再 stub svc.getSession）
+    const { svc } = makeMocks()
+    const lifecycle2 = new SessionLifecycle(
       svc,
-      {} as unknown as IProcessManager,
-      {} as unknown as IConfigStore,
+      { destroySession: vi.fn(async () => {}) } as unknown as IProcessManager,
+      { getDefaultModel: vi.fn(() => ({ provider: 'p', modelId: 'm' })) } as unknown as IConfigStore,
       sessionStore,
-      {} as unknown as WorkspaceService,
-      registerDeps,
-    )
-  }
-
-  /**
-   * 级联删除用例骨架：建 tmp 会话文件 + （seedArtifactDir 时）产物目录树 → 断言种子在位 →
-   * 驱动 `SessionLifecycle.delete` → 用例断言 → finally 双清理（workDir + 产物目录）。
-   * 产物目录经 shared 公式推导（globalSetup 固定的 tmp 数据目录内，不触真实数据目录）。
-   */
-  async function withCascadeFixture(
-    seedArtifactDir: boolean,
-    run: (ctx: { sid: string; filePath: string; artifactDir: string; lifecycle: SessionLifecycle }) => Promise<void>,
-  ): Promise<void> {
-    const sid = uniqueSid()
-    const workDir = mkdtempSync(join(tmpdir(), 'taiji-artifact-cascade-'))
-    const filePath = join(workDir, `${sid}.jsonl`)
-    writeFileSync(filePath, '{"type":"session"}\n')
-    const artifactDir = getSessionArtifactsDir(sid)
-    if (seedArtifactDir) {
-      mkdirSync(join(artifactDir, 'assets'), { recursive: true })
-      writeFileSync(join(artifactDir, 'report.html'), '<html/>')
-      writeFileSync(join(artifactDir, 'assets', 'app.js'), 'console.log(1)')
-      expect(existsSync(artifactDir)).toBe(true)
-    }
-
-    try {
-      const lifecycle = makeLifecycle(sid, filePath, workDir)
-      await run({ sid, filePath, artifactDir, lifecycle })
-    } finally {
-      rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      rmSync(artifactDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    }
-  }
-
-  describe('SessionLifecycle.delete —— 产物目录随整树回收', () => {
-    it('删会话 → 存储树内 `<root>/<sid>/artifacts/` 消失（随整树软删）', async () => {
-      await withCascadeFixture(true, async ({ sid, artifactDir, lifecycle }) => {
-        await lifecycle.delete(sid)
-        expect(existsSync(artifactDir)).toBe(false)
-      })
-    })
-
-    it('重复删除幂等：产物目录已不存在时 delete 不抛', async () => {
-      await withCascadeFixture(false, async ({ sid, artifactDir, lifecycle }) => {
-        await lifecycle.delete(sid) // 首次：目录本就不存在（幂等 no-op）
-        await lifecycle.delete(sid) // 再次：仍不抛
-        expect(existsSync(artifactDir)).toBe(false)
-      })
-    })
-  })
-});
-
-// ════════════════ 来源: session-lifecycle-rename-inactive.test.ts ════════════════
-describe('session-lifecycle-rename-inactive', () => {
-  /**
-   * SessionLifecycle.renameSession 非活跃分支（p1p4-closure W1：D3 未命中 throw +
-   * findings #4 死 cwd 降级）测试。
-   *
-   * Mock 策略沿用 session-lifecycle-gate.test.ts 的 makeEnv 形态：svc/pm/sessionStore
-   * 全 mock，直接 new SessionLifecycle。pm.withEphemeralPi mock 在「附着瞬间」（fn 执行前）
-   * 读目标文件——归一化（若有）必须已发生在附着前，据此断言附着时看到的文件状态。
-   * 真实 spawn/RPC 行为归 process-manager-ephemeral.test.ts 与 P1 行为级验收，此处锁
-   * renameSession 的编排契约：
-   * - 未命中（findScannedSession undefined）→ reject，错误含 sessionId 与恢复指引（D3）
-   * - 死 cwd fixture → 附着前归一化：header cwd → homedir、session_end strip、路径不变
-   * - 正常 fixture（cwd 活、无 session_end）→ 零变换：附着时字节与 mtime 不变
-   *
-   * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/session-lifecycle-rename-inactive.test.ts
-   */
-
-  /**
-   * 构造最小 lifecycle 环境（renameSession 非活跃分支路径）：svc 只需
-   * findScannedSession；pm 只需 withEphemeralPi（附着瞬间读文件供断言）。
-   */
-  function makeEnv(scanned?: ScannedSession) {
-    // S2 ISP 化：结构性满足 lifecycle 窄接口（10 方法 = 实际消费方），无强转。
-    // 本测试路径只真实消费 findScannedSession，其余空 vi.fn 仅为满足接口侧
-    const svc: ILifecycleSessionOps = {
-      findScannedSession: vi.fn(() => scanned ?? undefined),
-      toSummary: vi.fn(),
-      getSkillPaths: vi.fn(),
-      getExtensionPaths: vi.fn(),
-      getReplaceSystemPrompt: vi.fn(),
-      getLaunchPresetOptions: vi.fn(),
-      fetchAndBroadcastContext: vi.fn(),
-      removeSessionEntry: vi.fn(),
-      notifySessionCreated: vi.fn(),
-      getActiveSummaries: vi.fn(),
-    }
-    const setSessionName = vi.fn(async (_name: string) => ({ success: true }))
-    let attachedContent: string | null = null
-    const withEphemeralPi = vi.fn(async (sessionFile: string, fn: (client: unknown) => Promise<unknown>) => {
-      // 附着瞬间快照：归一化（若发生）必须已落盘，此处看到的即 pi 将附着的文件状态
-      attachedContent = readFileSync(sessionFile, 'utf-8')
-      return fn({ setSessionName })
-    })
-    const pm = { withEphemeralPi } as unknown as IProcessManager
-    const configStore = {} as unknown as IConfigStore
-    const sessionStore = {
-      refreshAll: vi.fn(),
-      invalidateScanCache: vi.fn(),
-    } as unknown as ISessionStore
-    const workspaceService = {} as unknown as WorkspaceService
-
-    // S3 写点归位：注册走真 registerSession（svc.initializeManagedSession 已从接口移除），
-    // 装配依赖注入 fake adapterFactory。
-    const registerDeps: ISessionRegisterDeps = {
-      adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }) as unknown as IEventAdapter,
-      getMessageBus: () => null,
-      broadcastGlobal: () => {},
-    }
-
-    const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspaceService, registerDeps)
-    return { svc, lifecycle, withEphemeralPi, setSessionName, getAttachedContent: () => attachedContent }
-  }
-
-  /** 写最小 session JSONL fixture（header + 一条 user message，可选尾部 session_end 行）。 */
-  function writeFixture(dir: string, cwd: string, opts?: { sessionEnd?: boolean }): string {
-    const filePath = join(dir, 's-rename.jsonl')
-    const lines = [
-      JSON.stringify({ type: 'session', version: 3, id: 's-rename', timestamp: '2026-08-19T01:00:00.000Z', cwd }),
-      JSON.stringify({ type: 'message', id: 'u1', parentId: null, timestamp: '2026-08-19T01:00:01.000Z', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }),
-    ]
-    if (opts?.sessionEnd) {
-      lines.push(JSON.stringify({ type: 'session_end', timestamp: '2026-08-19T01:00:02.000Z' }))
-    }
-    writeFileSync(filePath, lines.join('\n') + '\n', 'utf-8')
-    return filePath
-  }
-
-  function makeScanned(cwd: string, filePath: string): ScannedSession {
-    return { id: 's-rename', cwd, filePath, name: null, launchPresetId: undefined } as ScannedSession
-  }
-
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
-
-  describe('SessionLifecycle.renameSession 非活跃分支（p1p4-closure W1）', () => {
-    it('D3：findScannedSession 未命中 → reject，错误含 sessionId 字面值与恢复指引，不附着', async () => {
-      const { lifecycle, withEphemeralPi } = makeEnv()
-
-      await expect(lifecycle.renameSession('s-missing', 'new-name'))
-        .rejects.toThrow(/s-missing/)
-      await expect(lifecycle.renameSession('s-missing', 'new-name'))
-        .rejects.toThrow(/refresh the sidebar and verify the session still exists/)
-      expect(withEphemeralPi).not.toHaveBeenCalled()
-    })
-
-    it('findings #4：死 cwd fixture → 附着前归一化（header cwd → homedir、session_end strip），附着原路径且无新文件，setSessionName 被调', async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'w1-rename-deadcwd-'))
-      // 死 cwd：不 mkdir 的子路径（模拟 worktree 清理后残留 header）
-      const deadCwd = join(dir, 'gone-worktree')
-      const filePath = writeFixture(dir, deadCwd, { sessionEnd: true })
-      const beforeFiles = readdirSync(dir).sort()
-      const { lifecycle, withEphemeralPi, setSessionName, getAttachedContent } = makeEnv(makeScanned(deadCwd, filePath))
-
-      await lifecycle.renameSession('s-rename', 'renamed-name')
-
-      // 附着瞬间（归一化后）文件状态：header cwd 归一化为 homedir、session_end 已剔除、正文保留
-      const attached = getAttachedContent()
-      expect(attached).not.toBeNull()
-      const header = JSON.parse((attached as string).split('\n')[0])
-      expect(header.cwd).toBe(homedir())
-      expect(attached).not.toContain('session_end')
-      expect(attached).toContain('"u1"')
-      // 附着目标 = 原文件路径；目录内无新文件产生（tmp-migrate 临时名已被 rename-over 消费）
-      expect(withEphemeralPi).toHaveBeenCalledTimes(1)
-      expect(withEphemeralPi.mock.calls[0][0]).toBe(filePath)
-      expect(readdirSync(dir).sort()).toEqual(beforeFiles)
-      // mock 链路等价断言：RPC 以新名在附着的 client 上执行
-      expect(setSessionName).toHaveBeenCalledTimes(1)
-      expect(setSessionName).toHaveBeenCalledWith('renamed-name')
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    })
-
-    it('正常 fixture（cwd 活、无 session_end）→ 零变换：附着时与完成后文件字节、mtime 均不变', async () => {
-      const dir = mkdtempSync(join(tmpdir(), 'w1-rename-normal-'))
-      const filePath = writeFixture(dir, dir)
-      const before = readFileSync(filePath)
-      const beforeMtime = statSync(filePath).mtimeMs
-      const { lifecycle, setSessionName, getAttachedContent } = makeEnv(makeScanned(dir, filePath))
-
-      await lifecycle.renameSession('s-rename', 'renamed-name')
-
-      // 附着瞬间零变换：pi 将附着的文件与 fixture 字节一致
-      expect(getAttachedContent()).toBe(before.toString('utf-8'))
-      // 完成后仍未被改写（无归一化写盘、mock 链路不写文件）
-      expect(readFileSync(filePath).equals(before)).toBe(true)
-      expect(statSync(filePath).mtimeMs).toBe(beforeMtime)
-      expect(setSessionName).toHaveBeenCalledTimes(1)
-      expect(setSessionName).toHaveBeenCalledWith('renamed-name')
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    })
-  })
-});
-
-// ════════════════ 来源: session-lifecycle-thinking.test.ts ════════════════
-describe('session-lifecycle-thinking', () => {
-  /**
-   * SessionLifecycle thinking 值域校验测试（W2 值域 SSOT 派生，A-03 回归）。
-   *
-   * 锁定三条语义：
-   * - VALID_THINKING_LEVELS = shared PI_THINKING_LEVELS 全集（7 值含 'max'）——
-   *   'max' 必须通过校验并透传到 spawn 参数（A-03：曾缺 max 被 silent drop，
-   *   composer 最高档实际永不生效）。
-   * - 全集任一值经 create → pm.createSession options.thinkingLevel 原样透传。
-   * - 非法值 warn 后丢弃（不透传 thinkingLevel 字段）——pi 对非法 --thinking 不报错
-   *   （仅 warning diagnostic 后照常以缺省档启动），非法档位必须在宿主入口层拦下。
-   *
-   * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/session-lifecycle-thinking.test.ts
-   */
-
-  function makeSummary(id: string): SessionSummary {
-    return { id, label: 'test', cwd: '/tmp', status: 'idle', lastActiveAt: Date.now() }
-  }
-
-  function makeEnv() {
-    // S2 ISP 化：结构性满足 lifecycle 窄接口（10 方法 = 实际消费方），无强转
-    const svc: ILifecycleSessionOps = {
-      getExtensionPaths: vi.fn(async () => []),
-      getSkillPaths: vi.fn(() => []),
-      getReplaceSystemPrompt: vi.fn(() => undefined),
-      getLaunchPresetOptions: vi.fn(async () => undefined),
-      toSummary: vi.fn((s: IManagedSessionView) => makeSummary(s.id)),
-      notifySessionCreated: vi.fn(),
-      findScannedSession: vi.fn(() => undefined),
-      removeSessionEntry: vi.fn(),
-      fetchAndBroadcastContext: vi.fn(async () => undefined),
-      getActiveSummaries: vi.fn(() => []),
-    }
-    const client = {
-      getState: vi.fn(async () => ({ sessionId: 'sess-1', sessionFile: undefined })),
-      setSessionName: vi.fn(async () => undefined),
-    }
-    // 独立持有 createSession 的 vi.fn 引用：pm 整体 cast 成 IProcessManager 后 .mock 属性
-    // 类型不可见，断言需经此引用读取 spawn 参数。
-    const createSession = vi.fn(async (_id: string, _cwd: string, _opts?: unknown) => client)
-    const pm = {
-      createSession,
-      rekey: vi.fn(),
-      destroySession: vi.fn(async () => undefined),
-    } as unknown as IProcessManager
-    const configStore = {
-      getDefaultModel: vi.fn(() => ({ provider: 'test-provider', modelId: 'test-model' })),
-    } as unknown as IConfigStore
-    const sessionStore = {
-      refreshAll: vi.fn(),
-      invalidateScanCache: vi.fn(),
-      persistPresetBinding: vi.fn(),
-      persistProjectBinding: vi.fn(),
-    } as unknown as ISessionStore
-    const workspaceService = { record: vi.fn() } as unknown as WorkspaceService
-    // S3 写点归位：注册走真 registerSession（svc.initializeManagedSession 已从接口移除），
-    // 装配依赖注入 fake adapterFactory。
-    const registerDeps: ISessionRegisterDeps = {
-      adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }) as unknown as IEventAdapter,
-      getMessageBus: () => null,
-      broadcastGlobal: () => {},
-    }
-
-    const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspaceService, registerDeps)
-    return { svc, createSession, lifecycle }
-  }
-
-  beforeEach(() => {
-    vi.clearAllMocks()
-    setMigrationGate(Promise.resolve())
-  })
-
-  afterEach(() => {
-    setMigrationGate(Promise.resolve())
-  })
-
-  describe('thinking 值域校验（W2 A-03：max 全通）', () => {
-    it('create + thinkingOverride="max" → spawn 参数 thinkingLevel === "max"（核心回归）', async () => {
-      const { lifecycle, createSession } = makeEnv()
-      const cwd = mkdtempSync(join(tmpdir(), 'w2-think-max-'))
-      await lifecycle.create(cwd, 't', { thinkingOverride: 'max' })
-      const options = createSession.mock.calls[0][2] as { thinkingLevel?: string }
-      expect(options.thinkingLevel).toBe('max')
-      rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    })
-
-    it.each(['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])(
-      '全集值 "%s" 都透传（VALID_THINKING_LEVELS = shared PI_THINKING_LEVELS）',
-      async (level) => {
-        const { lifecycle, createSession } = makeEnv()
-        const cwd = mkdtempSync(join(tmpdir(), `w2-think-${level}-`))
-        await lifecycle.create(cwd, 't', { thinkingOverride: level })
-        const options = createSession.mock.calls[0][2] as { thinkingLevel?: string }
-        expect(options.thinkingLevel).toBe(level)
-        rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      { record: vi.fn() } as unknown as WorkspaceService,
+      {
+        adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }) as unknown as IEventAdapter,
+        getMessageBus: () => null,
+        broadcastGlobal: () => {},
       },
     )
+    await lifecycle2.registerSession('s1', {} as unknown as IPiEngine, '/repo', 's1', '/tmp/s1.jsonl')
 
-    it('preset resolution.thinkingLevel="max"（无 override）也透传', async () => {
-      const { lifecycle, createSession, svc } = makeEnv()
-      svc.getLaunchPresetOptions = vi.fn(async () => ({
-        toolArgs: {}, flags: {}, thinkingLevel: 'max',
-      })) as never
-      const cwd = mkdtempSync(join(tmpdir(), 'w2-think-preset-'))
-      await lifecycle.create(cwd, 't', { presetId: 'builtin:full' })
-      const options = createSession.mock.calls[0][2] as { thinkingLevel?: string }
-      expect(options.thinkingLevel).toBe('max')
-      rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    await lifecycle2.delete('s1')
+
+    // .preset.json 被 unlink
+    const presetUnlink = unlinkMock.mock.calls.find(c => String(c[0]).endsWith('.preset.json'))
+    expect(presetUnlink).toBeDefined()
+
+    // 非 active 路径
+    unlinkMock.mockClear()
+    ;(svc.findScannedSession as ReturnType<typeof vi.fn>).mockReturnValue({
+      id: 's2', filePath: '/tmp/s2.jsonl', cwd: '/repo',
     })
 
-    it('非法值 warn 后丢弃（spawn 参数无 thinkingLevel 字段；pi 不报错故必须在宿主拦）', async () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-      try {
-        const { lifecycle, createSession } = makeEnv()
-        const cwd = mkdtempSync(join(tmpdir(), 'w2-think-bogus-'))
-        await lifecycle.create(cwd, 't', { thinkingOverride: 'ultra' })
-        const options = createSession.mock.calls[0][2] as { thinkingLevel?: string }
-        expect(options.thinkingLevel).toBeUndefined()
-        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('ultra'))
-        rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      } finally {
-        warnSpy.mockRestore()
-      }
-    })
+    await lifecycle2.delete('s2')
 
-    it('Landing override 优先于 preset 字段（C-RL-6）：override=max preset=high → max', async () => {
-      const { lifecycle, createSession, svc } = makeEnv()
-      svc.getLaunchPresetOptions = vi.fn(async () => ({
-        toolArgs: {}, flags: {}, thinkingLevel: 'high',
-      })) as never
-      const cwd = mkdtempSync(join(tmpdir(), 'w2-think-prio-'))
-      await lifecycle.create(cwd, 't', { presetId: 'builtin:full', thinkingOverride: 'max' })
-      const options = createSession.mock.calls[0][2] as { thinkingLevel?: string }
-      expect(options.thinkingLevel).toBe('max')
-      rmSync(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    })
+    const presetUnlink2 = unlinkMock.mock.calls.find(c => String(c[0]).endsWith('.preset.json'))
+    expect(presetUnlink2).toBeDefined()
   })
-});
-
-// ════════════════ 来源: session-lifecycle-w11.test.ts ════════════════
-describe('session-lifecycle-w11', () => {
-  /**
-   * SessionLifecycle.restoreSession 的 cwd fallback 落点测试（W11 引入，W1 语义变更）。
-   *
-   * [W1 语义变更：直附着正式文件]（restore-fork-attach-fix）：原「读源文件 → strip →
-   * 对 tmp 首行 header 应用 fallback → 写 $TMPDIR → switchSession(tmp) → unlink tmp」
-   * 管线已整体删除——pi switch_session 永久重绑读写目标（pi-mono session-manager.ts
-   * setSessionFile），附着 tmp 后每轮写按路径重建的 tmp 孤儿文件，原会话文件永不更新。
-   *
-   * 现行语义（F2/F3 分流）：
-   * - cwd 活 + 无 session_end 行（F2）：switchSession 直接收 target.filePath，源文件零写
-   * - cwd 死路径（F3）：spawn cwd 降级 homedir + 原文件被原地归一化——首行 header.cwd
-   *   持久化为 homedir（W11「源文件 header 永久保持旧 cwd」声明已被 W1 取代）
-   * - cwd 死 + 含 session_end 行（F3）：strip 与 cwd fallback 两种变换都发生在原文件上
-   *
-   * 运行：cd packages/runtime && npx vitest run test/session-lifecycle-w11.test.ts
-   */
-
-
-  function makeSummary(id: string): SessionSummary {
-    return { id, label: 'test', cwd: '/tmp', status: 'idle', lastActiveAt: Date.now() }
-  }
-
-  /** switchSession mock：记录 pi 实际收到的附着路径（W1 后 = 原文件路径本身）。 */
-  function makeEnv() {
-    const switchCalls: string[] = []
-    const client = {
-      getState: vi.fn(async () => ({ sessionId: 's-1' })),
-      switchSession: vi.fn(async (sessionPath: string) => {
-        switchCalls.push(sessionPath)
-      }),
-    }
-    // S3 写点归位：注册走真 registerSession（svc.initializeManagedSession 已从接口移除），
-    // 装配依赖注入 fake adapterFactory。
-    const svc: ILifecycleSessionOps = {
-      getExtensionPaths: vi.fn(async () => [] as string[]),
-      getSkillPaths: vi.fn(() => [] as string[]),
-      getReplaceSystemPrompt: vi.fn(() => undefined),
-      getLaunchPresetOptions: vi.fn(async () => undefined),
-      toSummary: vi.fn(() => makeSummary('s-restore')),
-      findScannedSession: vi.fn(() => undefined),
-      removeSessionEntry: vi.fn(),
-      fetchAndBroadcastContext: vi.fn(async () => undefined),
-      notifySessionCreated: vi.fn(),
-      // S2 ISP 化：结构性满足 lifecycle 窄接口（S3 后 10 方法 = 消费方实际用到的全部），无强转
-      getActiveSummaries: vi.fn(() => []),
-    }
-    const pm = {
-      createSession: vi.fn(async () => client),
-      destroySession: vi.fn(async () => undefined),
-      // D5② 短路预检读点（session-dead-structural-fixes）：undefined = 无 client → 不短路 → 全流程。
-      getClient: vi.fn(() => undefined),
-    } as unknown as IProcessManager
-    const configStore = {
-      getDefaultModel: vi.fn(() => ({ provider: 'p', modelId: 'm' })),
-    } as unknown as IConfigStore
-    const sessionStore = {
-      refreshAll: vi.fn(),
-      invalidateScanCache: vi.fn(),
-    } as unknown as ISessionStore
-    const workspaceService = { record: vi.fn() } as unknown as WorkspaceService
-    const registerDeps: ISessionRegisterDeps = {
-      adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }) as unknown as IEventAdapter,
-      getMessageBus: () => null,
-      broadcastGlobal: () => {},
-    }
-
-    const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspaceService, registerDeps)
-    return { lifecycle, svc, pm, switchCalls }
-  }
-
-  /** 构造一个含 session header + 消息 entry 的 JSONL 文本。 */
-  function makeJsonl(cwd: string, opts: { sessionEnd?: boolean } = {}): string {
-    const lines = [
-      JSON.stringify({ type: 'session', version: 3, id: 's-restore', timestamp: '2026-08-16T01:00:00.000Z', cwd }),
-      JSON.stringify({ type: 'message', id: 'u1', parentId: null, timestamp: '2026-08-16T01:00:01.000Z', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } }),
-    ]
-    if (opts.sessionEnd) {
-      lines.push(JSON.stringify({ type: 'session_end', outcome: 'done', timestamp: '2026-08-16T01:00:02.000Z' }))
-    }
-    return lines.join('\n') + '\n'
-  }
-
-  describe('restoreSession cwd fallback 落点（W11 → W1 直附着正式文件）', () => {
-    let dir: string
-    let env: ReturnType<typeof makeEnv>
-    let filePath: string
-
-    beforeEach(() => {
-      vi.clearAllMocks()
-      setMigrationGate(Promise.resolve())
-      env = makeEnv()
-      dir = mkdtempSync(join(tmpdir(), 'w11-restore-'))
-      filePath = join(dir, 'session.jsonl')
-    })
-
-    afterEach(() => {
-      setMigrationGate(Promise.resolve())
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    })
-
-    function mountTarget(cwd: string): void {
-      const target: ScannedSession = {
-        id: 's-restore', cwd, filePath, name: 'restored', launchPresetId: undefined,
-      } as ScannedSession
-      ;(env.svc.findScannedSession as ReturnType<typeof vi.fn>).mockReturnValue(target)
-    }
-
-    it('死路径 cwd（F3）：spawn cwd 降级 homedir，原文件 header.cwd 被归一化为 homedir', async () => {
-      const deadCwd = join(dir, 'deleted-worktree')
-      writeFileSync(filePath, makeJsonl(deadCwd))
-      mountTarget(deadCwd)
-
-      await env.lifecycle.restoreSession('s-restore')
-
-      // spawn cwd 降级 homedir（C8：cwdFellBack 时 spawn cwd = homedir）
-      expect(env.pm.createSession).toHaveBeenCalledWith('s-restore', homedir(), expect.anything())
-      // pi 附着原路径（W1 语义变更：不再附着 $TMPDIR tmp 文件）
-      expect(env.switchCalls).toEqual([filePath])
-      // [W1 语义变更] 原文件被 F3 归一化原地覆盖：header.cwd 持久化为 homedir
-      const after = readFileSync(filePath, 'utf-8')
-      const header = JSON.parse(after.split('\n')[0]!)
-      expect(header.cwd).toBe(homedir())
-      // 消息 entry 保留
-      expect(after).toContain('"u1"')
-      // 目录无 .tmp-migrate- 临时名残留（rename 已原子完成）
-      expect(readdirSync(dir).filter(f => f.includes('.tmp-migrate-'))).toEqual([])
-    })
-
-    it('活路径 cwd（F2）：header.cwd 保持原值，源文件零写（与迁移前一致）', async () => {
-      const liveCwd = dir
-      const original = makeJsonl(liveCwd)
-      writeFileSync(filePath, original)
-      mountTarget(liveCwd)
-
-      await env.lifecycle.restoreSession('s-restore')
-
-      expect(env.pm.createSession).toHaveBeenCalledWith('s-restore', liveCwd, expect.anything())
-      expect(env.switchCalls).toEqual([filePath])
-      expect(readFileSync(filePath, 'utf-8')).toBe(original)
-    })
-
-    it('死路径 cwd + 历史含 session_end 行（F3）：strip 与 cwd fallback 组合生效', async () => {
-      const deadCwd = join(dir, 'another-deleted')
-      writeFileSync(filePath, makeJsonl(deadCwd, { sessionEnd: true }))
-      mountTarget(deadCwd)
-
-      await env.lifecycle.restoreSession('s-restore')
-
-      const after = readFileSync(filePath, 'utf-8')
-      // session_end 行被 strip（防 pi _buildIndex 树索引污染，W9 动机经 W1 复核保留）
-      expect(after).not.toContain('session_end')
-      // 首行 header cwd 已降级并持久化在原文件
-      const header = JSON.parse(after.split('\n')[0]!)
-      expect(header.cwd).toBe(homedir())
-      // 消息 entry 保留
-      expect(after).toContain('"u1"')
-      expect(env.switchCalls).toEqual([filePath])
-    })
-  })
-});
+})
 
 // ======================================================================
-// ← src/services/session/__tests__/session-delete-index-race.test.ts
+// ← test/session-lifecycle-w5.test.ts
 // ======================================================================
 
-/**
- * session 真删除挂点三入口竞态测试（turn-boundary-index RL5 / 设计 D5，u-lifecycle）。
- *
- * 覆盖（任务书验收①②③④）：lifecycle.delete / btw closeLine / archive purgeArchive
- * 三条真删除路径各自——
- * - 在途首次构建被取消（挂点在整树删除原语之前转发，提交段复检必然晚于标记：删除入口
- *   的挂点调用点先于本次构建第一个 IO 完成回调——同步段直接到达（delete / closeLine）
- *   或经 serialize 首个微任务到达（purgeArchive），均构造性先于 IO 回调）；
- * - 被取消的 session.history 请求按现有 ENOENT 空页语义收尾并记录警告；
- * - 删除后无 history-index 写回（取消标记拒绝无 await 提交段 + 整树 trash 回收）；
- * - 内存 LRU 清理（A 段 store 直测钉行为；三入口用例经挂点转发放大同一方法链）；
- *   purgeArchive 一例专门验证不经 removeSessionEntry（销毁链 onSessionDisposed 不触发）
- *   时内存索引也由该挂点清理。
- * 对照（验收③）：pi 进程退出（onSessionDisposed）只清内存索引，读取不取消、结果完整。
- *
- * 隔离纪律：索引与线树写删目标全部落在 useTmpDataDir 注入的 $TAIJI_AGENT_DATA_DIR
- * （fs-guard 白名单）内的 mkdtemp 目录，自建自删；reader 自持 store 经生产推导
- * getSessionHistoryIndexFile 落在隔离 dataDir（转发链真实形态——不注入 indexFileOf）。
- * 背景任务收殓 mock（真实现含 spawnSync ps，禁子进程红线）。
- */
+function makeW5Mocks() {
+  const recordFn = vi.fn()
+  const workspace = { record: recordFn } as unknown as WorkspaceService
 
-// 本节 import 增量（其余与文件头部 import 集合重合，已去重）
-import { encodeCwd, getSessionHistoryIndexFile, getSessionStoreDir } from '@taiji/shared/paths'
-import { useTmpDataDir } from './helpers/btw-harness.js'
-import { SessionHistoryReader } from '../history-reader.js'
-import { convertPiHistory } from '../../../infra/pi/message-converter.js'
-import { scanTurnBoundariesForward, verifyTurnBoundaries } from '../../../infra/pi/turn-index-scanner.js'
-import { TurnIndexStore } from '../turn-index-store.js'
-import { BtwService } from '../btw-service.js'
-import type { BtwLineRecord, BtwServiceDeps } from '../btw-service.js'
-import { ArchiveService } from '../../archive/archive-service.js'
-import type { ArchiveServiceDeps } from '../../archive/archive-service.js'
-import type { MockInstance } from 'vitest'
+  const client = {
+    getState: vi.fn(async () => ({ sessionId: 'pi-s1', sessionFile: '/tmp/pi.jsonl' })),
+    prompt: vi.fn(async () => ({})),
+  } as unknown as IPiEngine
 
-// 收殓 mock（真实现 spawnSync ps——测试红线禁真子进程；lifecycle scanned 分支的 cascade
-// 与 archive fixture 的 deps 都会经此收殓，统一 mock 掉）
-vi.mock('../background-task-reaper.js', () => ({
-  reapSessionBackgroundTasks: vi.fn(async () => undefined),
-}))
+  const pm = {
+    createSession: vi.fn(async () => client),
+    rekey: vi.fn(),
+    destroySession: vi.fn(async () => {}),
+  } as unknown as IProcessManager
 
-// tombstone 登记钉成可观测 spy（session-lifecycle 内 clearRemovedSessionDataForDelete
-// 与 archive purge 步骤 2 都经此模块；真实实现在 session-data-store，此处只验时序）
-const sessionDataStore = vi.hoisted(() => ({ calls: [] as string[] }))
-vi.mock('../../plugin-service/session-data-store.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../plugin-service/session-data-store.js')>()
-  return {
-    ...actual,
-    clearRemovedSessionData: vi.fn((sessionId: string) => {
-      sessionDataStore.calls.push(`tombstone:${sessionId}`)
-    }),
+  // S3 迁移：注册走真 registerSession——sessionCwd（可能已降级）原样存入注册记录的 cwd；
+  // toSummary 透传记录 cwd，保证 summary.cwd 反映真实降级结果（原 stub initializeManagedSession
+  // 回写 session.cwd 的等价观察链）。
+  const svc: ILifecycleSessionOps = {
+    getExtensionPaths: vi.fn(async () => []),
+    getSkillPaths: vi.fn(() => []),
+    getReplaceSystemPrompt: vi.fn(() => undefined),
+    toSummary: vi.fn((s: IManagedSessionView): SessionSummary => ({
+      id: s.id, cwd: s.cwd, label: 'repo', status: 'idle', lastActiveAt: 1,
+    })),
+    // S3-W2：创建入口收敛点（lifecycle 三处 return 前调用）
+    notifySessionCreated: vi.fn(),
+    // S2 ISP 化：结构性满足 lifecycle 窄接口（10 方法 = 消费方实际用到的全部），无强转
+    getLaunchPresetOptions: vi.fn(async () => undefined),
+    findScannedSession: vi.fn(() => undefined),
+    removeSessionEntry: vi.fn(),
+    fetchAndBroadcastContext: vi.fn(async () => undefined),
+    getActiveSummaries: vi.fn(() => []),
   }
-})
 
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('session-delete-index-race', () => {
-let root = ''
-let restoreDataDir: () => void
-let warnSpy: MockInstance
+  const configStore = {
+    getDefaultModel: vi.fn(() => ({ provider: 'p', modelId: 'm' })),
+  } as unknown as IConfigStore
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'session-delete-index-race-'))
-  restoreDataDir = useTmpDataDir()
-  warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-})
+  const sessionStore = { refreshAll: vi.fn() } as unknown as ISessionStore
 
-afterEach(() => {
-  warnSpy.mockRestore()
-  restoreDataDir()
-  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-})
+  // S3 写点归位：注册走真 registerSession（svc.initializeManagedSession 已从接口移除），
+  // 装配依赖注入 fake adapterFactory。
+  const registerDeps: ISessionRegisterDeps = {
+    adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }) as unknown as IEventAdapter,
+    getMessageBus: () => null,
+    broadcastGlobal: () => {},
+  }
 
-// ── 共享 fixture ─────────────────────────────────────────────────────────────
-
-const LINE_ID = 'line-race-0001'
-
-/**
- * 扫描 port 生产同源装配（组合根 index.ts 同款同名函数简写——store 索引构建与 reader
- * 窗口校验经构造注入，测试直 import infra 装配同源行为）。
- */
-const scanner = { scanTurnBoundariesForward, verifyTurnBoundaries }
-
-function userJson(id: string, content: string): string {
-  return JSON.stringify({ type: 'message', id, message: { role: 'user', content } })
+  const lifecycle = new SessionLifecycle(svc, pm, configStore, sessionStore, workspace, registerDeps)
+  return { lifecycle, recordFn, pm }
 }
 
-function assistantJson(content: string): string {
-  return JSON.stringify({ type: 'message', message: { role: 'assistant', content } })
-}
+describe('W5: session-lifecycle create 子代理调用（homedir 过滤归位 service 层）', () => {
+  beforeEach(() => vi.clearAllMocks())
 
-/** 建一个含两个 user turn 的线 JSONL（btw 线路径的读取目标；内容合法可解析）。 */
-function writeLineJsonl(dir: string): string {
-  const file = join(dir, `${LINE_ID}.jsonl`)
-  writeFileSync(file, [
-    JSON.stringify({ type: 'session', id: LINE_ID, cwd: '/proj/race', timestamp: '2026-01-01T00:00:00.000Z' }),
-    userJson('u1', 'first'),
-    assistantJson('reply-a'),
-    userJson('u2', 'second'),
-    assistantJson('reply-b'),
-  ].join('\n') + '\n')
-  return file
-}
-
-/**
- * 构造走 btw 线路径的 reader（主会话定位恒 miss——三入口用例的读取目标全部是线文件，
- * reader 自持 store 的索引落 $TAIJI_AGENT_DATA_DIR 推导路径 = 隔离目录内）。
- */
-function makeReader(lineFile: string): SessionHistoryReader {
-  return new SessionHistoryReader({
-    pm: { getClient: () => undefined } as unknown as IProcessManager,
-    // convertHistory 委托 infra 真实现（对照例走完整转换链，消息断言才有内容意义）
-    sessionStore: {
-      scanSessions: () => [],
-      convertHistory: (raw: unknown[], entryIds?: string[]) => convertPiHistory(raw, entryIds),
-    } as unknown as ISessionStore,
-    resolveBtwThreadFile: (sessionId) => (sessionId === LINE_ID ? lineFile : undefined),
-    scanner,
-  })
-}
-
-/** 索引文件落点（生产推导 = 隔离 dataDir/ext-sessions/<sid>/history-index/turns.json）。 */
-const indexFileOf = (sessionId: string): string => getSessionHistoryIndexFile(sessionId)
-
-describe('A. TurnIndexStore 挂点行为单点（LRU 清理与竞态收尾）', () => {
-  let store: TurnIndexStore
-  let lineFile: string
-
-  beforeEach(() => {
-    // store 直测注入 indexFileOf（落本用例 mkdtemp 根）；与 reader 段的生产推导隔离互补
-    store = new TurnIndexStore({ indexFileOf: (sid) => join(root, 'idx', sid, 'history-index', 'turns.json'), scanner })
-    lineFile = writeLineJsonl(root)
+  it('cwd 未降级（existsSync=true）→ workspaceService.record 被调用，参数为 cwd', async () => {
+    fsMock.existsSync.mockReturnValue(true)
+    const { lifecycle, recordFn } = makeW5Mocks()
+    await lifecycle.create('/my/repo', 'repo')
+    expect(recordFn).toHaveBeenCalledTimes(1)
+    expect(recordFn).toHaveBeenCalledWith('/my/repo')
   })
 
-  it('onSessionDeleted 清理内存 LRU（挂点行为单点直断言）', async () => {
-    await store.ensureFresh(LINE_ID, lineFile)
-    expect(store.hasMemoryIndex(LINE_ID)).toBe(true)
-    store.onSessionDeleted(LINE_ID)
-    expect(store.hasMemoryIndex(LINE_ID)).toBe(false)
+  it('cwd 降级到 homedir（existsSync=false）→ 子代理仍被调用，参数为 homedir（过滤由 service 层负责）', async () => {
+    fsMock.existsSync.mockImplementation((p?: string) => p === homedir())
+    const { lifecycle, recordFn } = makeW5Mocks()
+    await lifecycle.create('', 'empty-select')
+    // [方案A] 空串（E7 两空场景）落 homedir，lifecycle 子代理（service 层 homedir 检查负责过滤）
+    expect(recordFn).toHaveBeenCalledTimes(1)
+    expect(recordFn).toHaveBeenCalledWith(homedir())
   })
 
-  it('竞态收尾：删除标记先设、构建后完成——内存条目不复活、无写回、请求 warn 空页', async () => {
-    const pending = store.ensureFresh(LINE_ID, lineFile)
-    // 同步落标记：提交段复检在 await 链之后执行，必然晚于本调用（构造性时序）
-    store.onSessionDeleted(LINE_ID)
-    expect(await pending).toBeNull()
-    // touchMemory 不感知标记——竞态收尾清理必须回收构建后完成复活的内存条目
-    expect(store.hasMemoryIndex(LINE_ID)).toBe(false)
-    expect(existsSync(join(root, 'idx', LINE_ID, 'history-index', 'turns.json'))).toBe(false)
-    expect(existsSync(join(root, 'idx', LINE_ID, 'history-index', 'turns.json.tmp'))).toBe(false)
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('已真删除'))
-  })
-})
-
-describe('B. SessionHistoryReader 挂点委托（转发链端到端）+ 普通销毁对照', () => {
-  it('在途首次构建被取消：请求按 ENOENT 空页并 warn，无 history-index 写回', async () => {
-    const lineFile = writeLineJsonl(root)
-    const reader = makeReader(lineFile)
-    const pending = reader.getHistory(LINE_ID)
-    // 挂点转发：doGetHistory 同步段让出在首个 IO await——标记必然先于提交段复检
-    reader.onSessionDeleted(LINE_ID)
-    const result = await pending
-    expect(result.messages).toEqual([])
-    expect(result.truncated).toBe(false)
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('已真删除'))
-    expect(existsSync(indexFileOf(LINE_ID))).toBe(false)
-    expect(existsSync(indexFileOf(LINE_ID) + '.tmp')).toBe(false)
-    // 删除后再请求：标记命中直接空页（不复活索引、不残留 LRU 条目的可观察形态）
-    const again = await reader.getHistory(LINE_ID)
-    expect(again.messages).toEqual([])
-  })
-
-  it('对照（验收③保留断言）：onSessionDisposed（pi 进程退出）不取消读取，结果完整返回', async () => {
-    const lineFile = writeLineJsonl(root)
-    const reader = makeReader(lineFile)
-    const pending = reader.getHistory(LINE_ID)
-    reader.onSessionDisposed(LINE_ID)
-    const result = await pending
-    // 构建照常完成：两个 user turn 的消息窗口完整返回（含索引落盘——普通销毁不拒提交）
-    expect(result.messages.length).toBeGreaterThan(0)
-    expect(existsSync(indexFileOf(LINE_ID))).toBe(true)
-  })
-})
-
-// ── C 段：lifecycle.delete 挂点接线 ─────────────────────────────────────────
-
-describe('C. lifecycle.delete 挂点（scanned 分支，整树 trash 之前）', () => {
-  function makeLifecycleHarness(lineFile: string, reader: SessionHistoryReader): { lifecycle: SessionLifecycle; calls: string[] } {
-    const calls: string[] = []
-    const svc = {
-      findScannedSession: (sid: string) =>
-        sid === LINE_ID ? { id: LINE_ID, filePath: lineFile, cwd: '/proj/race', name: 'race', timestamp: '2026-01-01T00:00:00.000Z', size: 1, lastModified: 1 } : undefined,
-      // 生产链路同构：svc 可选成员 → SessionService.onSessionDeleted → historyReader 转发。
-      // 测试内直接转发 reader.onSessionDeleted（同一条 reader→自持 store 链）。
-      onSessionDeleted: (sid: string) => {
-        calls.push(`deleted:${sid}`)
-        reader.onSessionDeleted(sid)
-      },
-    } as unknown as ILifecycleSessionOps
-    const sessionStore = {
-      trash: async (p: string) => {
-        calls.push(`trash:${p}`)
-        rmSync(p, { force: true, maxRetries: 5, retryDelay: 20 })
-      },
-      trashDirectory: async (d: string) => {
-        calls.push(`treeTrash:${d}`)
-        rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      },
-      invalidateMetaCache: () => {},
-      invalidateScanCache: () => {
-        calls.push('invalidateScan')
-      },
-      refreshAll: () => {},
-    } as unknown as ISessionStore
-    const registerDeps = {
-      adapterFactory: vi.fn(),
-      getMessageBus: () => null,
-      broadcastGlobal: vi.fn(),
-    } as unknown as ISessionRegisterDeps
-    const lifecycle = new SessionLifecycle(svc, {} as never, {} as never, sessionStore, {} as never, registerDeps)
-    return { lifecycle, calls }
-  }
-
-  it('在途构建 × delete 并发：挂点在整树 trash 前转发取消，请求空页 + warn + 无写回 + 树内无索引残留', async () => {
-    const lineFile = writeLineJsonl(root)
-    const reader = makeReader(lineFile)
-    const { lifecycle, calls } = makeLifecycleHarness(lineFile, reader)
-    // 线树目录（索引落点所在树 = getSessionStoreDir()/<sid>，即 cascade 的整树 trash 对象）
-    const lineTree = join(getSessionStoreDir(), LINE_ID)
-    mkdirSync(join(lineTree, 'attachments'), { recursive: true })
-    writeFileSync(join(lineTree, 'attachments', 'paste-1.png'), 'png')
-
-    const pending = reader.getHistory(LINE_ID)
-    // delete 开头到挂点行全同步（生成中门 → userStopped 清理 → 死亡处置 → btw 判别 miss
-    // → 挂点）——标记先于在途构建的提交段复检（构造性时序）
-    await lifecycle.delete(LINE_ID)
-    const result = await pending
-
-    // 挂点在整树 trash 之前被调用（calls 序）
-    expect(calls.indexOf(`deleted:${LINE_ID}`)).toBeGreaterThanOrEqual(0)
-    expect(calls.indexOf(`deleted:${LINE_ID}`)).toBeLessThan(calls.findIndex((c) => c.startsWith('treeTrash:')))
-    // 取消生效：空页 + warn
-    expect(result.messages).toEqual([])
-    expect(result.truncated).toBe(false)
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('已真删除'))
-    // 无写回 + 整树回收（索引目录随线树消失，无 history-index 残留）
-    expect(existsSync(indexFileOf(LINE_ID))).toBe(false)
-    expect(existsSync(lineTree)).toBe(false)
-  })
-})
-
-// ── D 段：btw closeLine 挂点接线 ────────────────────────────────────────────
-
-describe('D. btw closeLine 挂点（线树 trashDirectory 之前）', () => {
-  function makeBtwHarness(lineFile: string, reader: SessionHistoryReader): { svc: BtwService; calls: string[] } {
-    const calls: string[] = []
-    const svc = new BtwService({
-      processes: {
-        createSession: vi.fn(),
-        destroySession: vi.fn(async () => undefined),
-        rekey: vi.fn(),
-        getClient: () => undefined,
-      },
-      buildLineSpawnOptions: vi.fn(async () => ({ env: {} })),
-      registerSession: vi.fn(async () => undefined),
-      resolveMainSessionFile: () => undefined,
-      trashDirectory: async (d: string) => {
-        calls.push(`treeTrash:${d}`)
-        rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      },
-      resolvePiCommand: () => 'pi',
-      // 生产链路同构：BtwServiceDeps 可选成员（组合根注入闭包）→ SessionService → reader 转发
-      onSessionDeleted: (sid: string) => {
-        calls.push(`deleted:${sid}`)
-        reader.onSessionDeleted(sid)
-      },
-    } as unknown as BtwServiceDeps)
-    // 预置注册表条目（closeLine 消费面：进程已亡、线文件 = 在途构建的读取目标）
-    const rec: BtwLineRecord = {
-      piSessionId: LINE_ID,
-      mainSid: 'main-race-0001',
-      cwd: '/proj/race',
-      label: 'race-line',
-      threadDir: root,
-      sessionFilePath: lineFile,
-      snapshotKind: 'forked',
-      surface: 'btw',
-      createdAt: 0,
-      pendingInteraction: false,
-      contractRounds: 1,
-      client: undefined,
-    }
-    ;(svc as unknown as { registry: Map<string, BtwLineRecord> }).registry.set(LINE_ID, rec)
-    return { svc, calls }
-  }
-
-  it('在途构建 × closeLine 并发：挂点在线树 trash 前转发取消，请求空页 + warn + 线树整删', async () => {
-    const lineFile = writeLineJsonl(root)
-    const reader = makeReader(lineFile)
-    const { svc, calls } = makeBtwHarness(lineFile, reader)
-    const lineTree = join(getSessionStoreDir(), LINE_ID)
-    mkdirSync(lineTree, { recursive: true })
-
-    const pending = reader.getHistory(LINE_ID)
-    // closeLine 到挂点行全同步（registry 命中 → 条目摘除 → client 无 → 终结扇出 → 文件段
-    // 跳过 → resolveLineTreeDir → 挂点）——标记先于提交段复检（构造性时序）
-    await svc.closeLine(LINE_ID)
-    const result = await pending
-
-    expect(calls.indexOf(`deleted:${LINE_ID}`)).toBeGreaterThanOrEqual(0)
-    expect(calls.indexOf(`deleted:${LINE_ID}`)).toBeLessThan(calls.findIndex((c) => c.startsWith('treeTrash:')))
-    expect(result.messages).toEqual([])
-    expect(result.truncated).toBe(false)
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('已真删除'))
-    expect(existsSync(indexFileOf(LINE_ID))).toBe(false)
-    expect(existsSync(lineTree)).toBe(false)
-    expect(await svc.closeLine(LINE_ID)).toBe(false) // 并发双删幂等形态
-  })
-})
-
-// ── E 段：archive purgeArchive 挂点接线（不经 removeSessionEntry 的 LRU 专门验证）──
-
-describe('E. purgeArchive 挂点（tombstone 同段次序、cascade 之前；LRU 由挂点清理的专门验证）', () => {
-  /** staging 态归档单元 fixture（簿记 + 明文枚举源；cascade 正常链可达整树 trash）。 */
-  function seedStagingLedger(dataDir: string, lineFile: string): { archiveRoot: string; unitDir: string } {
-    const archiveRoot = join(dataDir, 'agent', 'archive')
-    const cwd = '/proj/race'
-    const unitDir = join(archiveRoot, encodeCwd(cwd))
-    mkdirSync(unitDir, { recursive: true })
-    const originalFile = `2026-10-20T00-00-00-000Z_${LINE_ID}.jsonl`
-    writeFileSync(join(unitDir, originalFile), readLineFile(lineFile))
-    const ledger = {
-      sessionId: LINE_ID,
-      name: `会话-${LINE_ID}`,
-      originalFile,
-      cwd,
-      archivedAt: '2026-10-20T00:00:00.000Z',
-      rawBytes: 1,
-      status: 'staging',
-      summary: null,
-    }
-    writeFileSync(join(unitDir, `${originalFile}.archive.json`), `${JSON.stringify(ledger, null, 2)}\n`)
-    return { archiveRoot, unitDir }
-  }
-
-  function readLineFile(lineFile: string): string {
-    return readFileSync(lineFile, 'utf-8')
-  }
-
-  it('在途构建 × purgeArchive 并发：挂点在 tombstone 后 cascade 前转发取消；不经 removeSessionEntry 时 LRU 也由挂点清理', async () => {
-    const lineFile = writeLineJsonl(root)
-    const reader = makeReader(lineFile)
-    const dataDir = process.env.TAIJI_AGENT_DATA_DIR
-    if (dataDir === undefined) throw new Error('useTmpDataDir must have set TAIJI_AGENT_DATA_DIR')
-    const { archiveRoot } = seedStagingLedger(dataDir, lineFile)
-    const calls: string[] = []
-    const removeSessionEntry = vi.fn()
-    const service = new ArchiveService({
-      isGenerating: () => false,
-      getActiveSession: () => undefined,
-      findScannedSession: () => undefined,
-      disposeUserStopped: () => {
-        calls.push('userStopped')
-      },
-      fireArchiveDisposition: () => {
-        calls.push('archiveDisp')
-      },
-      closeAllBtwLines: async () => [],
-      detachSession: () => {},
-      destroyPiSession: async () => {},
-      removeSessionEntry: (sid: string) => {
-        removeSessionEntry(sid)
-      },
-      reapBackgroundTasks: async () => undefined,
-      clearRemovedSessionData: () => {
-        calls.push(`tombstone:${LINE_ID}`)
-      },
-      // 生产链路同构：ArchiveServiceDeps 可选成员（组合根注入闭包）→ SessionService → reader
-      onSessionDeleted: (sid: string) => {
-        calls.push(`deleted:${sid}`)
-        reader.onSessionDeleted(sid)
-      },
-      unbindCanvas: () => {},
-      trash: async (p: string) => {
-        calls.push(`trash:${p}`)
-        rmSync(p, { force: true, maxRetries: 5, retryDelay: 20 })
-      },
-      trashDirectory: async (d: string) => {
-        calls.push(`treeTrash:${d}`)
-        rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      },
-      invalidateScanCache: () => {},
-      notifySessionRemoved: () => {},
-      notifySessionChanged: () => {},
-      notifyArchivesMeta: () => {},
-      getSessionSummary: () => undefined,
-      warn: () => {},
-    }, {
-      dataDir,
-      archiveRoot,
-      agentDir: join(dataDir, 'agent'),
-      sessionsRoot: join(dataDir, 'agent', 'sessions'),
+  it('显式 cwd 不存在（existsSync=false）→ cwd_not_found 零创建，子代理不触达（F7）', async () => {
+    fsMock.existsSync.mockReturnValue(false)
+    const { lifecycle, recordFn } = makeW5Mocks()
+    await expect(lifecycle.create('/deleted/path', 'deleted')).rejects.toMatchObject({
+      code: 'cwd_not_found',
     })
+    expect(recordFn).not.toHaveBeenCalled()
+  })
 
-    // 非活跃形态：purge 前先让索引建立并有在途构建——pending 挂在首个 IO await 上。
-    // 线树目录预置（cascade 段 3 有 existsSync 门——目录不在场时整树软删按目标态达成
-    // 跳过，时序断言会失去 treeTrash 锚点）。
-    const lineTree = join(getSessionStoreDir(), LINE_ID)
-    mkdirSync(lineTree, { recursive: true })
-    const pending = reader.getHistory(LINE_ID)
-    // purgeArchive 经 serialize 首个微任务执行 runPurge：步骤 1 簿记门 → 步骤 2 tombstone
-    // → 步骤 2.5 挂点（转发取消标记）——微任务先于在途构建的 IO 完成回调（构造性时序）
-    const purge = service.purgeArchive(LINE_ID)
-    const [result, purgeReply] = await Promise.all([pending, purge])
+  it('surface=btw 的 create → 子代理不被调用（W5 工作区历史判据切换，回归防护）', async () => {
+    fsMock.existsSync.mockReturnValue(true)
+    const { lifecycle, recordFn } = makeW5Mocks()
+    await lifecycle.create('/repo', 'repo', { surface: 'btw' })
+    expect(recordFn).not.toHaveBeenCalled()
+  })
 
-    // purge 链不经销毁链：removeSessionEntry 未被调用——内存索引 LRU 只能由挂点清理
-    expect(removeSessionEntry).not.toHaveBeenCalled()
-    // 挂点被调恰一次且次序 = tombstone 之后、整树 trash 之前（与步骤 2 同段次序）
-    expect(calls.filter((c) => c === `deleted:${LINE_ID}`)).toHaveLength(1)
-    expect(calls.indexOf(`tombstone:${LINE_ID}`)).toBeLessThan(calls.indexOf(`deleted:${LINE_ID}`))
-    expect(calls.indexOf(`deleted:${LINE_ID}`)).toBeLessThan(calls.findIndex((c) => c.startsWith('treeTrash:')))
-    // 取消生效：请求空页 + warn
-    expect(result.messages).toEqual([])
-    expect(result.truncated).toBe(false)
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('已真删除'))
-    // 无写回 + 整树回收（storeRoot = dataDir/ext-sessions，索引目录随会话树消失）
-    expect(existsSync(indexFileOf(LINE_ID))).toBe(false)
-    expect(existsSync(lineTree)).toBe(false)
-    // purge reply 终态（无 keep-all 保守保留）
-    expect(purgeReply.keptSubagentsDir).toBeUndefined()
-    expect(archiveRoot.length).toBeGreaterThan(0)
+  it('surface 缺省（生产主路径）→ 子代理被调用', async () => {
+    fsMock.existsSync.mockReturnValue(true)
+    const { lifecycle, recordFn } = makeW5Mocks()
+    await lifecycle.create('/repo', 'repo')
+    expect(recordFn).toHaveBeenCalledWith('/repo')
   })
 })
-
-describe('workflow-run-facts（新域 run log 事实源 + owner 活性）', () => {
-  it('只计 status=running 且过滤非法 runId；删除拦截仅排除 owner dead 的 running', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'wf-run-facts-'))
-    try {
-      const sid = 'owner-sid-1'
-      const runsDir = join(dir, 'ext-sessions', sid, 'workflow', 'runs')
-      mkdirSync(runsDir, { recursive: true })
-      const aliveId = 'wf-17000000-0000-4000-8000-000000000001'
-      const deadId = 'wf-17000000-0000-4000-8000-000000000002'
-      const stoppedId = 'wf-17000000-0000-4000-8000-000000000003'
-
-      const seed = (runId: string, extra: Array<{ type: 'run.interrupted'; reason: 'user_stop' } | { type: 'run.settled'; outcome: 'completed' }>, owner = currentExecutionOwner()) => {
-        const writer = new RunLogWriter(join(runsDir, `${runId}.jsonl`), 1)
-        writer.append({ type: 'run.created', runId, mainSessionId: sid, owner, spec: { scriptSource: 'return 1', args: {}, workspace: '/tmp' } })
-        for (const ev of extra) writer.append(ev)
-        writer.close()
-      }
-      seed(aliveId, [])
-      seed(deadId, [], { pid: 99999999, pidStartTimeSec: 1 })
-      seed(stoppedId, [{ type: 'run.interrupted', reason: 'user_stop' }])
-      // 旧格式 wf2- runId 与非 jsonl 文件均不入枚举
-      writeFileSync(join(runsDir, 'wf2-legacy.jsonl'), '{}\n')
-      writeFileSync(join(runsDir, `${aliveId}.lock`), '')
-
-      // P1-7：撤回/计数与删除门同口径排除 ownerAlive==='dead' 残留（deadId 不计入）
-      expect(hasRunningWorkflowRun(sid, dir)).toBe(true)
-      expect(countRunningWorkflowRuns(sid, dir)).toBe(1)
-      expect(listBlockingWorkflowRuns(sid, dir).map((f) => f.runId)).toEqual([aliveId])
-
-      // 仅 owner dead 的 running 残留时：hasRunningWorkflowRun 为 false、计数为 0（listRunningWorkflowRuns 原始磁盘 running 仍含它）
-      const deadOnlySid = 'owner-sid-dead-only'
-      const deadOnlyRunsDir = join(dir, 'ext-sessions', deadOnlySid, 'workflow', 'runs')
-      mkdirSync(deadOnlyRunsDir, { recursive: true })
-      const writer = new RunLogWriter(join(deadOnlyRunsDir, `${deadId}.jsonl`), 1)
-      writer.append({ type: 'run.created', runId: deadId, mainSessionId: deadOnlySid, owner: { pid: 99999999, pidStartTimeSec: 1 }, spec: { scriptSource: 'return 1', args: {}, workspace: '/tmp' } })
-      writer.close()
-      expect(hasRunningWorkflowRun(deadOnlySid, dir)).toBe(false)
-      expect(countRunningWorkflowRuns(deadOnlySid, dir)).toBe(0)
-      expect(listRunningWorkflowRuns(deadOnlySid, dir).map((f) => f.runId)).toEqual([deadId])
-    } finally {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-    }
-  })
-
-  it('P1-8：裸跑无 TAIJI_AGENT_DATA_DIR 时缺省回落 getDataDir() 而非抛 core_host_not_configured', () => {
-    const prev = process.env.TAIJI_AGENT_DATA_DIR
-    try {
-      delete process.env.TAIJI_AGENT_DATA_DIR
-      const sid = `nonexistent-p18-sid-${process.pid}`
-      // 缺省目录下该随机 sid 无 runs 目录 → ENOENT 归 [] 而不抛 host_not_configured
-      expect(listRunningWorkflowRuns(sid)).toEqual([])
-      expect(countRunningWorkflowRuns(sid)).toBe(0)
-      expect(hasRunningWorkflowRun(sid)).toBe(false)
-    } finally {
-      if (prev !== undefined) process.env.TAIJI_AGENT_DATA_DIR = prev
-      else delete process.env.TAIJI_AGENT_DATA_DIR
-    }
-  })
-})
-});

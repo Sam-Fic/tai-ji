@@ -403,7 +403,7 @@ bash scripts/validate-runtime-bundle.sh    # 作为第 7 步自动运行（pre-c
 
 1. **权限审批等待无人唤醒 —— 已修复**（2026-08-16，`fix(runtime): wake pending plugin permission approvals on approve`）。
    - **修复前实证**（保留作历史）：sandbox 插件声明 permissions 时，boot 激活的 30s 等待（`PluginActivator.waitForPermissionApproval`）只能超时——`resolvePermissionApproval` 全仓无调用方，`PluginService.approvePermissions` 只 grant 不 resolve 该 pending；且等待期间 approvePermissions 触发的 re-activate 因 ACTIVATING 幂等检查 no-op。实测 boot 后台初始化被阻塞 30s（`plugins=30007.5ms`）。
-   - **修复内容**：① `approvePermissions` grant 后调 `activator.resolvePermissionApproval(pluginId, true)` 唤醒挂起中的激活；② `revokePermissions` 对挂起 pending resolve(false)（拒绝走既有失败路径 UNLOADED）；③ `activatePlugin` 幂等检查重构为 in-flight 真幂等（重入返回同一 promise，approvePermissions 可 await 到被唤醒激活的完成，不再被 no-op 吞）；④ `deactivatePlugin` 清 pending + 权限等待醒来后校验状态仍为 ACTIVATING（防「批准后快速 disable 复活」「卸载后幽灵 setState」）。单测 `packages/runtime/test/plugin-permission-approval-wake.test.ts`；真实验收：批准后激活完成 93ms、boot plugins 步骤 582.6ms（均对比修复前 30007.5ms）。
+   - **修复内容**：① `approvePermissions` grant 后调 `activator.resolvePermissionApproval(pluginId, true)` 唤醒挂起中的激活；② `revokePermissions` 对挂起 pending resolve(false)（拒绝走既有失败路径 UNLOADED）；③ `activatePlugin` 幂等检查重构为 in-flight 真幂等（重入返回同一 promise，approvePermissions 可 await 到被唤醒激活的完成，不再被 no-op 吞）；④ `deactivatePlugin` 清 pending + 权限等待醒来后校验状态仍为 ACTIVATING（防「批准后快速 disable 复活」「卸载后幽灵 setState」）。单测 `packages/runtime/src/services/__tests__/services-misc.part18.real.test.ts`；真实验收：批准后激活完成 93ms、boot plugins 步骤 582.6ms（均对比修复前 30007.5ms）。
 2. **plugin.toggle 停用后的协议状态**：UNLOADED 映射为 `discovered`（`mapStateForProtocol`），非 `inactive`。脚本断言按 `status ≠ active && enabled=false` 表述，不锁具体值。
 
 ## 5. 排查指南
@@ -411,7 +411,7 @@ bash scripts/validate-runtime-bundle.sh    # 作为第 7 步自动运行（pre-c
 | 症状 | 定位 |
 |------|------|
 | A1/A2 失败（不激活） | 看 `[FAIL]` 指向的 runtime stdout 中 `plugin-process` / `plugin-host-process` 行；`ERR_MODULE_NOT_FOUND` = F1 类回归（fork loader），`PERMISSION_DENIED` = 权限预批准失效 |
-| A3 失败（scheduler-manager 缺失） | 先手工跑 `bash scripts/prepare-builtin-plugins.sh`；仍缺失查 `plugin-registry.ts` 的 `resolveBuiltinPluginsDir` 候选探测（两形态单测在 `packages/runtime/test/plugin-registry-bundle.test.ts` TC-1-09/10/11） |
+| A3 失败（scheduler-manager 缺失） | 先手工跑 `bash scripts/prepare-builtin-plugins.sh`；仍缺失查 `plugin-registry.ts` 的 `resolveBuiltinPluginsDir` 候选探测（两形态单测在 `packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts` TC-1-09/10/11） |
 | D 步无 hook 日志行 | 查 `message-dispatcher` 的 hook 时序（hook 必须先于 ensureActive）；fake session 的 error envelope 属预期，不算失败 |
 | E 步失败（批准后不激活/超 10s） | 查 `PluginService.approvePermissions` 是否调 `activator.resolvePermissionApproval(pluginId, true)`、`PluginActivator.activatePlugin` 的 in-flight 幂等是否被删（回归特征：E2 耗时逼近 30000ms = 干等超时路径复活） |
 | 脚本起不来 | `tsx 不可解析` → `pnpm install`；`node < 22` → 升级 node；端口占用 → 脚本自动重试 10 个随机端口，仍失败查 `lsof -nP -i :41000-43999` |
