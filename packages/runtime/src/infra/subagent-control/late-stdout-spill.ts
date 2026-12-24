@@ -5,16 +5,23 @@
  * 外置而非截断：整行原样写溢出文件（不丢数据），runtime 主日志只记路径 + 字节数 + 协议头
  * 字段白名单（id/method/channelId）——帧 params 含 askUser title/question、text_delta 等
  * 载荷，不得进 runtime 主日志。
+ *
+ * 落点在会话存储树 logs/ 域（ADR-0141）：写入内容是会话内容（帧 params），不能留在
+ * <dataDir>/run/ 平铺面；随树落点后回收无独立清理机制——删会话整树进废纸篓 / 非 mac
+ * 递归删即覆盖（保留期 = 会话保留期）。mainSessionId 缺失/非法（getSessionLogsDir 同域
+ * 校验抛错）时 reportLateStdout 降级为 warn 摘要，不落别处（不把会话内容写到树外）。
  */
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { getControlRunDir } from './paths.js'
-import { ensurePrivateControlDir } from './pid-file.js'
+import { getSessionLogsDir } from '@taiji/shared/paths'
 import { warnOnce } from '../../utils/warn-once.js'
 import { toErrorMessage } from '../../utils/errors.js'
 
-/** 溢出目录名（<dataDir>/run/<name>/，0700）。 */
-const LATE_STDOUT_OVERFLOW_DIR_NAME = 'subagent-control-late-stdout'
+/** 溢出文件名前缀（树内 logs/ 域，与 pi-<date>.jsonl / signal-forensics-*.jsonl 同目录）。 */
+const LATE_STDOUT_FILE_PREFIX = 'late-stdout-'
+
+/** 溢出目录权限（0700；与 control 目录同档）。 */
+const LATE_STDOUT_DIR_MODE = 0o700
 
 /** 溢出文件名安全字符集（channelId 是 runtime 自生成，仍做文件名收窄双保险）。 */
 const LATE_STDOUT_FILE_SAFE_RE = /[^a-zA-Z0-9._-]/g
@@ -46,12 +53,13 @@ export function lateStdoutHeaderSummary(line: string): string {
  */
 export function spillLateStdoutLines(
   dataDir: string,
+  mainSessionId: string,
   channelId: string,
   lines: string[],
 ): { path: string; bytes: number } {
-  const dir = join(getControlRunDir(dataDir), LATE_STDOUT_OVERFLOW_DIR_NAME)
-  ensurePrivateControlDir(dir)
-  const file = join(dir, `${channelId.replace(LATE_STDOUT_FILE_SAFE_RE, '_')}.log`)
+  const dir = getSessionLogsDir(mainSessionId, dataDir)
+  mkdirSync(dir, { recursive: true, mode: LATE_STDOUT_DIR_MODE })
+  const file = join(dir, `${LATE_STDOUT_FILE_PREFIX}${channelId.replace(LATE_STDOUT_FILE_SAFE_RE, '_')}.log`)
   const payload = lines.map((line) => `${line}\n`).join('')
   const bytes = Buffer.byteLength(payload, 'utf8')
   appendFileSync(file, payload, { encoding: 'utf8', mode: 0o600 })
@@ -62,7 +70,12 @@ export function spillLateStdoutLines(
  * 切出并外置 buffer 内全部完整迟到行，留痕 warn-once（per channel）；返回剩余未成行尾段。
  * 消费已切出的行只避免缓冲复写与无界增长，不改「通道已终局、转发无消费方」的丢弃语义。
  */
-export function reportLateStdout(dataDir: string, channelId: string, buffered: string): string {
+export function reportLateStdout(
+  dataDir: string,
+  mainSessionId: string,
+  channelId: string,
+  buffered: string,
+): string {
   const lines: string[] = []
   let nl = buffered.indexOf('\n')
   let rest = buffered
@@ -75,7 +88,7 @@ export function reportLateStdout(dataDir: string, channelId: string, buffered: s
   const headers = lines.map(lateStdoutHeaderSummary).join(' ')
   const prefix = `[subagent-control] engine stdout line arrived after channel closed channelId=${channelId}`
   try {
-    const spilled = spillLateStdoutLines(dataDir, channelId, lines)
+    const spilled = spillLateStdoutLines(dataDir, mainSessionId, channelId, lines)
     warnOnce(`subagent-control:late-stdout:${channelId}`, `${prefix}; spilled path=${spilled.path} bytes=${String(spilled.bytes)} headers=${headers}`)
   } catch (e) {
     warnOnce(`subagent-control:late-stdout:${channelId}`, `${prefix}; spill failed: ${toErrorMessage(e)} headers=${headers}`)

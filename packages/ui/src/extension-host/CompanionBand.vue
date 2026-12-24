@@ -29,6 +29,7 @@ import {
 } from './companion-band-source'
 import type { OverlayState } from './companion-band-source'
 import { registerUiModalSurface } from '../modal-surface-registrar'
+import { EXTENSION_INTERACT_METHODS } from '@taiji/shared'
 import { Button } from '../primitives/button'
 import { Input } from '../primitives/input'
 import { Textarea } from '../primitives/textarea'
@@ -64,14 +65,15 @@ if (queue && registerQueueHandle) registerQueueHandle(queue)
 
 const currentRequest = computed(() => queue?.currentRequest.value)
 
-// 已知 method 集合（ERR3 判定用）
-const KNOWN_METHODS = ['confirm', 'select', 'input', 'editor'] as const
+// 已知 method 集合（ERR3 判定用）——引用 shared 单一源，禁本地手抄数组
+const isKnownMethodName = (m: string): boolean =>
+  (EXTENSION_INTERACT_METHODS as readonly string[]).includes(m)
 
 // 未知 method（ERR3）：watch 记录 console.warn（模板不做副作用调用）
 watch(
   () => currentRequest.value?.method,
   (m) => {
-    if (m && !KNOWN_METHODS.includes(m as (typeof KNOWN_METHODS)[number])) {
+    if (m && !isKnownMethodName(m)) {
       console.warn('[CompanionBand] unknown dialog method:', m)
     }
   },
@@ -84,7 +86,7 @@ const sidForOverlay = computed<string | undefined>(() => props.sessionId ?? unde
 /** 已知 method（ERR3 判定，控制 minimize chrome 显隐：未知 method 纯只读不显控制） */
 const isKnownMethod = computed(() => {
   const m = currentRequest.value?.method
-  return m !== undefined && KNOWN_METHODS.includes(m as (typeof KNOWN_METHODS)[number])
+  return m !== undefined && isKnownMethodName(m)
 })
 
 /**

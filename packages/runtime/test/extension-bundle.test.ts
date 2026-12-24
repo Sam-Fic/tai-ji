@@ -498,14 +498,14 @@ describe('ExtensionMessageHandler 分发路由（W1 表驱动重构回归锚定�
   describe('extension.ui_response 两路（无 client/正常转发）', () => {
     // [pi1-disposition-chat-flow D7②] bridge 请求短路用例随 plugin-bridge 退役删除（拦截分支已删）。
 
-    it('无活跃 client → 清理 pending + sendError(handler_error, "No active session for extension response: s1")', async () => {
+    it('无活跃 client → 清理 pending + sendError(extension_response_send_failed, "No active session for extension response: s1")', async () => {
       const { ctx, cap, handler, extensionTimeoutMgr } = makeHandler({ getRpcClient: vi.fn().mockReturnValue(undefined) })
       await handler.handleExtensionMessage(msg('extension.ui_response', { sessionId: 's1', requestId: 'r1', method: 'confirm', result: true }), WS)
       expect(extensionTimeoutMgr.removeRequest).toHaveBeenCalledWith('r1')
       expect(cap.errors).toHaveLength(1)
       expect(cap.errors[0]).toMatchObject({
         id: 'm1',
-        code: 'handler_error',
+        code: 'extension_response_send_failed',
         message: 'No active session for extension response: s1',
         details: { sessionId: 's1' },
       })

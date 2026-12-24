@@ -4,7 +4,7 @@
  */
 import type { WebSocket as WsType } from 'ws'
 import type { ClientMessage, ClientMessageType, PendingUiTerminationReason } from '@taiji/shared'
-import { PENDING_UI_TERMINATION_REASONS } from '@taiji/shared'
+import { PENDING_UI_TERMINATION_REASONS, UI_RESPONSE_REJECTED_CODES } from '@taiji/shared'
 import type { ISessionService, IExtensionService } from '../interfaces.js'
 import type { ExtensionTimeoutManager } from '../services/extension-timeout-manager.js'
 import { ExtensionInstallError } from '../services/extension-service.js'
@@ -103,7 +103,15 @@ export class ExtensionMessageHandler {
       // 单数据源 = 挂起表（表摘除即广播，双侧同步收起，不等对账）。
       const removed = this.ctx.clearExtensionTimeout(requestId)
       if (removed) this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.respondUndelivered)
-      return this.ctx.sendError(ws, 'handler_error', `No active session for extension response: ${extSid}`, msg.id, { sessionId: extSid })
+      // 无活跃 client = pi 不可达，回拒绝词表内的 sendFailed（与 sendRaw 失败分支同码）：
+      // 客户端靠 isUiResponseRejectedCode 识别该错误并回滚乐观态（审批条抑制 / 待回执登记）。
+      return this.ctx.sendError(
+        ws,
+        UI_RESPONSE_REJECTED_CODES.sendFailed,
+        `No active session for extension response: ${extSid}`,
+        msg.id,
+        { sessionId: extSid, hint: '回复未送达 pi（进程不在或写入失败），该请求已终结；请检查会话状态后重试操作。' },
+      )
     }
     // N2 respond 口：摘除先行（原来在 sendExtensionUiResponse 之后）。顺序契约依据：pi 事件
     // 的翻译出口 dialogRequestEvents（event-adapter）先产 extension-ui 登记事件
@@ -118,7 +126,7 @@ export class ExtensionMessageHandler {
     if (!registered) {
       return this.ctx.sendError(
         ws,
-        'extension_response_unknown_request',
+        UI_RESPONSE_REJECTED_CODES.unknownRequest,
         `Extension response for request ${requestId} has no pending entry (already answered or invalidated)`,
         msg.id,
         { sessionId: extSid, hint: '该请求已被应答或已失效：可能另一端已作答，或请求已随回合中止/会话销毁终结；请刷新会话挂起状态后重试。' },
@@ -136,7 +144,7 @@ export class ExtensionMessageHandler {
       this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.respondUndelivered)
       return this.ctx.sendError(
         ws,
-        'extension_response_send_failed',
+        UI_RESPONSE_REJECTED_CODES.sendFailed,
         `Extension response for request ${requestId} was not delivered to pi (process not running or stdin write failed)`,
         msg.id,
         { sessionId: extSid, hint: '回复未送达 pi（进程不在或写入失败），该请求已终结；请检查会话状态后重试操作。' },

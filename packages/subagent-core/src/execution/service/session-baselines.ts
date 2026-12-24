@@ -29,7 +29,7 @@ import { getLogger } from "../../core/logger.ts";
 import type { ExtensionMode } from "../assembly/host-mode.ts";
 import type { DialogGlobalQueue, UiRequestHandler } from "../ui/dialog-queue.ts";
 import { ExecutionNestingContext } from "../engine/common/nesting-guard.ts";
-import { setHostUiRequestEndpoint } from "../engine/host/host-ui-endpoint.ts";
+import { syncHostUiRequestEndpoint } from "../engine/host/host-ui-endpoint.ts";
 import type { PiLike } from "../notify/notify-host.ts";
 import type { StreamSink } from "../assembly/stream-sink.ts";
 import { UiRequestObservability } from "../ui/ui-request-observability.ts";
@@ -155,8 +155,9 @@ export interface SessionBaselinesDeps {
 export interface SessionBaselinesCtorInit {
   /** 宿主进程 cwd（rootCwd env 推导的兜底值，见 rootCwd 字段注释 [MF-3]）。 */
   cwd: string;
-  /** 进程级 UI 请求 handler 初值（session 级覆盖走 initSession.uiRequestHandler）。 */
-  uiRequestHandler?: UiRequestHandler;
+  /** 进程级 UI 请求 handler 初值（session 级覆盖走 initSession.uiRequestHandler）。
+   *  三态同 init.uiRequestHandler：null = 显式清空（headless）；undefined = 未接线。 */
+  uiRequestHandler?: UiRequestHandler | null;
 }
 
 /**
@@ -244,7 +245,7 @@ export class SessionBaselines {
 
   constructor(init: SessionBaselinesCtorInit, deps: SessionBaselinesDeps) {
     this.deps = deps;
-    this.uiRequestHandler = init.uiRequestHandler;
+    this.uiRequestHandler = init.uiRequestHandler ?? undefined;
     // [MF-3] rootCwd env 推导随字段迁入（原壳构造器逻辑逐行等价）：读 env PI_SUBAGENT_ROOT_CWD
     // （根进程无 env → init.cwd）。sessions 与子代理两套目录必须同源（同一 rootCwd），
     // 否则 enc 段不变量断裂（只改其一会让同子代理的 session 文件与 manifest 分落两段，
@@ -321,10 +322,7 @@ export class SessionBaselines {
       this.uiRequestHandler = init.uiRequestHandler ?? undefined;
       // [W6 R3 MF-A] session 级覆盖同步进壳侧应答端登记（三态：null = 显式清空 = headless
       // 设计内不注入——缺失态记为 headless 让 reverse-router 走 debug 而非 warn；undefined 不入此分支）。
-      setHostUiRequestEndpoint(
-        this.uiRequestHandler,
-        init.uiRequestHandler === null ? "headless" : "unregistered",
-      );
+      syncHostUiRequestEndpoint(init.uiRequestHandler);
     }
     // SR-4：注入 L2 dialog 队列（child close 清理路径）。undefined 时 buildSessionRunnerContext
     // 透传 undefined，session-runner onClose 跳过 L2 清理（仅清 L1，保留旧行为）。
@@ -493,6 +491,7 @@ export class SessionBaselines {
   }
 }
 
-/** 构造期 UI handler 初值类型（= SubagentServiceInit.uiRequestHandler 的同构窄类型；
+/** 构造期 UI handler 初值类型（= SubagentServiceInit.uiRequestHandler 归一化后的窄类型；
+ *  入口构造期对 null 做 `?? undefined` 归一（缺失态判定已在写点取原始三态值），
  *  聚合不 import 壳 Init 接口，结构等价由构造点同语句保证）。 */
 type SubagentServiceInitUiRequestHandler = UiRequestHandler | undefined;

@@ -27,12 +27,13 @@
 //   onRespondUndelivered / onRespondDelivered 各钩子注入（未注入 = 空操作）。
 import { getPendingRequests, sendExtensionUIResponse, type ExtensionUIRequest } from '@taiji/core/transport/api/domains/extension'
 import type { DialogRequest } from '@taiji/core'
+import { UI_RESPONSE_REJECTED_CODES, isUiResponseRejectedCode as isSharedUiResponseRejectedCode, type UiResponseRejectedCode } from '@taiji/shared'
 import { isPlanReviewFrame, isRichInteractionFrame, type PlanReviewFrame } from './form-protocol'
 
 /**
- * 应答被 runtime 拒绝的两条 error envelope 错误码（双壳失败归因单源）：
- * - unknownRequest：挂起表无该 requestId（已被另一端应答 / 已失效 / 会话销毁）；
- * - sendFailed：pi 不可达（进程不在或 stdin 写失败），请求同样已终结。
+ * 应答被 runtime 拒绝的两条 error envelope 错误码（双壳失败归因）：词表 SSOT 在
+ * `@taiji/shared` protocol.ts 的 UI_RESPONSE_REJECTED_CODES（runtime 写侧与既有读侧同引一份），
+ * 本模块只透传声明 + 提供包装谓词（双壳消费接口面不变）。
  *
  * 为何需要归因：respond 的返回值只证明帧已出站（WS 送出），不等于 runtime 受理。
  * 旧形态把「已出站」当成功（写「已提交回答」通知 / 置 planReview 已应答标记），
@@ -40,17 +41,11 @@ import { isPlanReviewFrame, isRichInteractionFrame, type PlanReviewFrame } from 
  * requests-invalidated(reason='responded') 帧；两码则经无 msg.id 的 error envelope 到达
  * （session 错误通路）。壳各自收参后撤回乐观呈现。
  */
-export const UI_RESPONSE_REJECTED_CODES = {
-  unknownRequest: 'extension_response_unknown_request',
-  sendFailed: 'extension_response_send_failed',
-} as const
+export { UI_RESPONSE_REJECTED_CODES, type UiResponseRejectedCode }
 
-export type UiResponseRejectedCode =
-  (typeof UI_RESPONSE_REJECTED_CODES)[keyof typeof UI_RESPONSE_REJECTED_CODES]
-
-/** session 错误码是否属「应答未被 runtime 受理」（值域限定两码，防自由字符串误判） */
+/** session 错误码是否属「应答未被 runtime 受理」（包装 shared 值域守卫，两码单源） */
 export function isUiResponseRejectedCode(code: unknown): code is UiResponseRejectedCode {
-  return code === UI_RESPONSE_REJECTED_CODES.unknownRequest || code === UI_RESPONSE_REJECTED_CODES.sendFailed
+  return isSharedUiResponseRejectedCode(code)
 }
 
 /**

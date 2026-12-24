@@ -57,6 +57,18 @@ export function setHostUiRequestEndpoint(
   slot.missingWarned.clear();
 }
 
+/** 三态 handler 值（null / undefined / 值）→ 槽写点的唯一映射（构造期 init 与 initSession
+ *  两处写点共用单源，防两处各自手写缺失态判定漂移）：
+ *  - null = 显式清空 = headless（宿主设计内不注入 → debug，不 warn）；
+ *  - undefined = 未接线 = unregistered（GUI 接线缺口 → warn + 恢复指引）；
+ *  - 值 = 注入（absence 槽置 unregistered，handler 在场时无意义）。 */
+export function syncHostUiRequestEndpoint(uiRequestHandler: UiRequestHandler | null | undefined): void {
+  setHostUiRequestEndpoint(
+    uiRequestHandler ?? undefined,
+    uiRequestHandler === null ? "headless" : "unregistered",
+  );
+}
+
 /** 读壳侧应答端（reverse-router host/askUser 消费时现读；undefined → 引擎收 {unsupported:true} 自行降级）。 */
 export function getHostUiRequestEndpoint(): UiRequestHandler | undefined {
   return endpointSlot().handler;

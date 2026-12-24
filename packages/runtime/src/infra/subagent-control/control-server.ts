@@ -1030,10 +1030,12 @@ export class SubagentControlServer {
       let nl = stdoutBuffer.indexOf('\n')
       // [观测] channel 已被裁决移除（ctxs 摘除）后的迟到 stdout 行此前静默丢弃——生产排障
       // 断点（如 subagent ask_user 反向帧恰逢通道关闭，宿主既不转发也无留痕）。
-      // 整行无损外置到 run 目录溢出文件，日志只记路径 / 字节数 / 协议头白名单摘要；
-      // 不改变丢弃行为（通道已终局，转发无消费方），但消费已切出的行避免缓冲复写。
+      // 整行无损外置到会话存储树的 logs/ 域（ext-sessions/<mainSessionId>/logs/，随
+      // 会话删除回收；帧 params 是会话内容，不得落树外的 run/），日志只记路径 /
+      // 字节数 / 协议头白名单摘要；不改变丢弃行为（通道已终局，转发无消费方），但
+      // 消费已切出的行避免缓冲复写。
       if (nl !== -1 && !conn.destroyed && !this.ctxs.has(channelId)) {
-        stdoutBuffer = reportLateStdout(this.dataDir, channelId, stdoutBuffer)
+        stdoutBuffer = reportLateStdout(this.dataDir, rec.mainSessionId, channelId, stdoutBuffer)
         nl = stdoutBuffer.indexOf('\n')
       }
       while (nl !== -1 && !conn.destroyed && this.ctxs.has(channelId)) {

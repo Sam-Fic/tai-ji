@@ -4,7 +4,7 @@
  * 契约：
  * - queue.invalidate(sessionId, requestIds) 按 requestId 精确摘除本分区条目（队首重算 +
  *   pendingCountBySession 计数同步）；分区不存在 / 未知 requestId 均 no-op（不建空分区）。
- * - source.onInvalidate 可选订阅由队列工厂接入（双壳共享 source 工厂实现它 →
+ * - source.onInvalidate（必填）由队列工厂接入（双壳共享 source 工厂实现它 →
  *   queue 内的 dialog 随另一侧壳应答 / 非 respond 终结同步收起）。
  */
 import { describe, it, expect, vi } from 'vitest'
@@ -100,10 +100,10 @@ describe('DialogRequestQueue.invalidate（失效摘除）', () => {
     const bus = new InternalEventBus()
     const adapters = createCompanionDialogAdapters(bus)
     const seen: Array<[string, readonly string[]]> = []
-    const off = adapters.source.onInvalidate?.((sid, ids) => seen.push([sid, ids]))
+    const off = adapters.source.onInvalidate((sid, ids) => seen.push([sid, ids]))
     bus.emit({ kind: 'requests-invalidated', sessionId: 'A', requestIds: ['r1'], reason: 'responded' })
     expect(seen).toEqual([['A', ['r1']]])
-    off?.()
+    off()
     bus.emit({ kind: 'requests-invalidated', sessionId: 'A', requestIds: ['r2'], reason: 'turn-aborted' })
     expect(seen).toHaveLength(1)
   })

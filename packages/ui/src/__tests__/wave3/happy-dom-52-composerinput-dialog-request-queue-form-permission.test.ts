@@ -60,6 +60,7 @@ class MockDialogRequestSource implements DialogRequestSource {
   })
 
   requestHandler: ((req: DialogRequest) => void) | null = null
+  onInvalidate = vi.fn((_handler: (sid: string, ids: readonly string[]) => void): (() => void) => vi.fn())
 
   triggerUiRequest(req: Partial<DialogRequest> & { requestId: string; sessionId: string }): void {
     this.requestHandler?.(makeRequest(req))

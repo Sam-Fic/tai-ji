@@ -22,6 +22,7 @@ import {
   registerSessionCleanup,
   useSessionScopedState,
 } from '@taiji/core/foundation/use-session-scoped-state'
+import type { ExtensionInteractMethod } from '@taiji/shared'
 
 // ── IF1: DialogRequest（统一内部协议，bridge → queue 的契约，ui 包本地定义） ──
 
@@ -37,7 +38,8 @@ export interface DialogRequest {
   sessionId: string
   /** 全局唯一（pi 侧由 runtime 生成，plugin 侧由 runtime UiRequestQueue 生成，两族天然不冲突） */
   requestId: string
-  method: 'confirm' | 'select' | 'input' | 'editor'
+  /** dialog 方法词表（SSOT = @taiji/shared EXTENSION_INTERACT_METHODS，禁本地手抄副本） */
+  method: ExtensionInteractMethod
   title?: string
   message?: string
   options?: DialogRequestOption[]
@@ -58,10 +60,11 @@ export interface DialogRequestSource {
    * 订阅挂起请求终结广播（壳 source 把 bus 'requests-invalidated' 适配成它）。
    * 终结源 = 另一侧壳先作答（reason='responded'）与非 respond 终结（回合中止 /
    * 退出 plan / 会话销毁）——队列靠本通路同步收起普通 dialog，否则另一侧已答完的
-   * dialog 仍挂屏，用户点击才收到「请求已终结」报错。可选：未提供 = 该壳不接失效链
-   *（队列仍可经 invalidate 显式摘除）。
+   * dialog 仍挂屏，用户点击才收到「请求已终结」报错。
+   * 必填：漏接失效链无运行期症状、只有另一侧已答完的 dialog 仍挂屏这一远场表现，
+   * 故由类型强制（新壳实现 source 时漏写即编译红）。
    */
-  onInvalidate?(handler: (sessionId: string, requestIds: readonly string[]) => void): () => void
+  onInvalidate(handler: (sessionId: string, requestIds: readonly string[]) => void): () => void
 }
 
 // ── DM2: UiResponseTransport（响应回传注入接口，壳提供实现，单测传 mock） ──
@@ -211,14 +214,14 @@ export function createDialogRequestQueue(
 
   // ── 订阅（M1 竞态修复：handler 捕获事件 sid，updateFor 写入事件所属分区） ──
   const unsubUiRequest = source.onUiRequest(enqueue)
-  // 终结广播订阅（跨端应答同步收起的唯一入口；source 未提供 = 该壳不接失效链）
-  const unsubInvalidate = source.onInvalidate?.((sid, ids) => invalidate(sid, ids))
+  // 终结广播订阅（跨端应答同步收起的唯一入口；onInvalidate 必填，无「该壳不接」分支）
+  const unsubInvalidate = source.onInvalidate((sid, ids) => invalidate(sid, ids))
 
   // scope dispose 退订（防 listener 翻倍，项目规则 #2）；计数清理注册同点反注册
   // （无 scope 上下文时 onScopeDispose 落空、条目保留，与 useSessionScopedState 同语义）
   onScopeDispose(() => {
     unsubUiRequest()
-    unsubInvalidate?.()
+    unsubInvalidate()
     unregisterCountCleanup()
   })
 

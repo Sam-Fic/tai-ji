@@ -3143,9 +3143,38 @@ export const PENDING_UI_TERMINATION_REASONS = {
   responded: 'responded',
   /** 应答无法送达 pi（无活跃 client / stdin 写失败，请求同样已终结）。 */
   respondUndelivered: 'respond_undelivered',
+  /** 原因未标注或词表外（旧 runtime 帧 / 非规范发送方）：core bridge 守卫归一落点，
+   *  消费侧等值比较一律不命中（不写「已提交回答」回执、不置已应答标记）。 */
+  unspecified: 'unspecified',
 } as const
 export type PendingUiTerminationReason =
   (typeof PENDING_UI_TERMINATION_REASONS)[keyof typeof PENDING_UI_TERMINATION_REASONS]
+
+/** 值域判别（core bridge 归一入口，对齐 isResyncReason 先例；词表外/缺省由调用方归一到 'unspecified' 并 warn 留痕）。 */
+export function isPendingUiTerminationReason(value: unknown): value is PendingUiTerminationReason {
+  return typeof value === 'string' && (Object.values(PENDING_UI_TERMINATION_REASONS) as readonly string[]).includes(value)
+}
+
+/**
+ * 应答被 runtime 拒绝的两条 error envelope 错误码（extension.ui_response 受理失败归因词表 SSOT）。
+ *
+ * - unknownRequest：挂起表无该 requestId（已被另一端应答 / 已失效 / 会话销毁）；
+ * - sendFailed：pi 不可达（进程不在或 stdin 写失败），请求同样已终结。
+ *
+ * 写侧（runtime extension-message-handler）与读侧（@taiji/ui isUiResponseRejectedCode，
+ * 双壳失败归因与乐观回滚的判别点）同引本表，跨层禁手抄字面量。
+ */
+export const UI_RESPONSE_REJECTED_CODES = {
+  unknownRequest: 'extension_response_unknown_request',
+  sendFailed: 'extension_response_send_failed',
+} as const
+export type UiResponseRejectedCode =
+  (typeof UI_RESPONSE_REJECTED_CODES)[keyof typeof UI_RESPONSE_REJECTED_CODES]
+
+/** 值域判别（读侧谓词单源：限定本表两码，防自由字符串误判）。 */
+export function isUiResponseRejectedCode(code: unknown): code is UiResponseRejectedCode {
+  return code === UI_RESPONSE_REJECTED_CODES.unknownRequest || code === UI_RESPONSE_REJECTED_CODES.sendFailed
+}
 
 /** delta_batch 内的单块增量（偏移门控：block.len === from 才追加，否则丢弃等权威体）。 */
 export interface Delta {

@@ -193,7 +193,7 @@ describe('pendingUi 四口挂钩（T9 / E 程序 N2）——四边沿各发一�
     server.registerExtensionTimeout('s1', 'req-1', 'select', { dialogKind: 'select' })
     publisher.notifySessionChanged.mockClear()
 
-    const { handler } = makeExtensionHandler(server, sessionService)
+    const { handler, sendError } = makeExtensionHandler(server, sessionService)
     await handler.handleExtensionMessage(uiResponseMsg('s1', 'req-1'), {} as never)
 
     expect(server.getPendingUiRequests('s1')).toHaveLength(0)
@@ -203,6 +203,9 @@ describe('pendingUi 四口挂钩（T9 / E 程序 N2）——四边沿各发一�
     expect(bus.publish).toHaveBeenCalledTimes(1)
     const frame = bus.publish.mock.calls[0]?.[1] as { type: string; payload: Record<string, unknown> }
     expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'respond_undelivered' })
+    // 无活跃 client = pi 不可达：错误码必须落在应答拒绝词表内（否则客户端乐观态不回滚）
+    expect(sendError).toHaveBeenCalledTimes(1)
+    expect(sendError.mock.calls[0]?.[1]).toBe('extension_response_send_failed')
   })
 
   it('③ 失效口 invalidatePendingForSession：摘清单非空才发；空表重入零帧', () => {

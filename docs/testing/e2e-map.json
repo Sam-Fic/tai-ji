@@ -8526,13 +8526,18 @@
       "id": "E2E-PIPE-40",
       "summary": "日志级别词表（LogLevel）单一声明源对拍检查：SDK logger.ts 为唯一声明源 ↔ HostLogParams.level 引用 LogLevel ↔ core logger 从 SDK re-export ↔ extension-logger 本地副本值集逐项一致，漂移即红灯",
       "scope": [
-        "scripts/check-log-level-ssot.mjs"
+        "scripts/check-log-level-ssot.mjs",
+        "scripts/__tests__/check-log-level-ssot.test.mjs"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "script",
           "ref": "scripts/check-log-level-ssot.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-log-level-ssot.test.mjs"
         }
       ],
       "trigger": "on-diff",
@@ -8540,7 +8545,7 @@
       "run": "node scripts/check-log-level-ssot.mjs",
       "owner": "scripts/",
       "authority": "scripts/check-log-level-ssot.mjs",
-      "note": "R2 态：规则本体在代码单源（SDK logger.ts 的 LogLevel 联合；四处副本对拍约束见脚本头注释），pre-commit 接线在 .githooks/install-hooks.sh 日志级别词表段，不设独立 SKIP_* 开关。"
+      "note": "R2 态：规则本体在代码单源（SDK logger.ts 的 LogLevel 联合；四处副本对拍约束见脚本头注释），pre-commit 接线在 .githooks/install-hooks.sh 日志级别词表段，不设独立 SKIP_* 开关。单测（--root fixture × spawnSync）覆盖四处各自漂移红 / 缺声明红 / 集合顺序无关绿，证明检查非恒绿。"
     },
     {
       "id": "E2E-BATCH-16",
