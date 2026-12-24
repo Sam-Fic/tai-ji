@@ -56,6 +56,7 @@
 import { randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { isPidAlive } from '../utils/pid-alive.js'
 import { ensureDir, atomicWrite } from '../utils/fs-utils.js'
 import {
   AGGREGATION_PROVIDER_ID,
@@ -240,16 +241,6 @@ function writeFileAtomic(filePath: string, content: string): void {
   })
 }
 
-/** pid 存活判定：kill(pid, 0) 空信号探测——ESRCH = 不存在；EPERM = 存在但无权限发信号，同样算存活。 */
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
 /**
  * 残留判定（进程存活是事实查询，不按文件年龄推测）：固定名 tmp（固定名时代的遗留，现行
  * 写法不再产出）恒为残留；唯一名 tmp 的写方进程已死或 pid 段非法即为残留；写方进程仍
@@ -261,7 +252,7 @@ function isStaleTmp(name: string, fileBase: string): boolean {
   if (!match || match[1] !== fileBase) return false
   const pid = Number(match[2])
   if (!Number.isSafeInteger(pid) || pid < 1) return true
-  return pid !== process.pid && !isProcessAlive(pid)
+  return pid !== process.pid && !isPidAlive(pid)
 }
 
 /**

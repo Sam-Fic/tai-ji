@@ -53,6 +53,7 @@
  * 查看路径无关；查看链路直读文件后槽仅服务「首开即发消息」场景）。观察数据 =
  * 既有 [warmup] slot outcome 四态日志 + restore-timing 分段日志。
  */
+import { isPidAlive } from '../../utils/pid-alive.js'
 import type { IPiEngine } from '../ports/pi-engine.js'
 import { isStartupReattachActive } from '../startup-reattach.js'
 import { toErrorMessage } from '../../utils/errors.js'
@@ -121,19 +122,14 @@ interface WarmupSlotEntry extends WarmupSlotSpawned { // oe-exempt:20261029:fram
 }
 
 /**
- * 存在性探活：exited 标记（进程死亡事件的同步标志）+ pid 存活检查（process.kill(pid, 0)
+ * 存在性探活：exited 标记（进程死亡事件的同步标志）+ pid 存活检查（isPidAlive：kill(pid, 0)
  * 信号零探测：ESRCH = 不存在，EPERM = 存在但无权限发信号即活）。同步原语，无挂起风险。
  */
 export function isPiProcessAlive(client: Pick<IPiEngine, 'exited' | 'pid'>): boolean {
   if (client.exited) return false
   const pid = client.pid
   if (pid === null) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'EPERM'
-  }
+  return isPidAlive(pid)
 }
 
 export class WarmupPiSlot {

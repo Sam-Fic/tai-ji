@@ -31,6 +31,7 @@
 import { readFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
+import { isPidAlive as defaultIsPidAlive } from '../utils/pid-alive.js'
 import { ensureDir, atomicWrite } from '../utils/fs-utils.js'
 import { RUNTIME_INSTANCE_FILE, type RuntimeInstanceRecord } from '@taiji/shared'
 
@@ -138,16 +139,6 @@ export async function probeSingleInstance(
     }
   }
   return { blocked: false }
-}
-
-/** pid 存活判定：kill(pid, 0) 空信号探测（EPERM = 存在但无权限，也算活）。 */
-function defaultIsPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM'
-  }
 }
 
 /**
