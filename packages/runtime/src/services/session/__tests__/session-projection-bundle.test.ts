@@ -237,18 +237,6 @@ function purgeInput(p: Pool, enumerationSource?: string) {
 // ← 并入自投递记录崩溃恢复用例（真 registry + 真磁盘 store，波 4）
 // ======================================================================
 
-/** 短轮询等待（谓词命中即返；超时 2s 显式失败，防静默悬挂）。 */
-async function until<T>(predicate: () => T | undefined | null, label: string): Promise<T> {
-  const start = Date.now()
-  for (;;) {
-    const value = predicate()
-    if (value !== undefined && value !== null) return value
-    if (Date.now() - start > 2_000) throw new Error(`until timeout: ${label}`)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
-}
-
-
 const TEXT_A = 'undelivered crash msg'
 const TEXT_B = 'already delivered msg'
 const TEXT_C = 'revoke after restart msg'
@@ -631,11 +619,8 @@ describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）',
     const b = r1.submit('s1', { content: TEXT_B })
     expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([a.messageId, b.messageId])
     // 两条都受理出站（on-accept：mock prompt 立即受理 → in-flight，未送达即「崩溃」）
-    // 谓词内每次重取 entries（视图为调用时点快照，闭包持有会冻结旧态）
-    await until(
-      () => ((r1.entries('s1')?.active.filter((e) => e.attempted === true).length ?? 0) === 2 ? true : undefined),
-      'both in-flight',
-    )
+    await r1.flushOutbox('s1')
+    expect(r1.entries('s1')?.active.filter((e) => e.attempted === true).length).toBe(2)
     expect(client1.promptCalls.length).toBe(2)
     r1.disposeAll()
 
@@ -648,12 +633,9 @@ describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）',
     // r1 派发期 markDispatchingIfIdle 留下的 turn='dispatching' 会让启动校验走 busy deferred
     // 早退（无 agent_settled 边沿的 mock 链永不复位）——崩溃恢复语义 = 回到 idle 再对账
     h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
-    await r2.verifyOutboxOnStartup('s1') // restore 后启动校验对账 → 同 id 重发计划落盘 + 重发
+    await r2.verifyOutboxOnStartup('s1') // restore 后启动校验对账 → 同 id 重发计划落盘 + 重发（含出站落定）
     // A：未送达 → 重新入队（on-accept 立即出站 → in-flight）
-    await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === a.messageId && e.attempted === true) ? true : undefined),
-      'A requeued',
-    )
+    expect(r2.entries('s1')?.active.some((e) => e.id === a.messageId && e.attempted === true)).toBe(true)
     // B：已送达 → 清账不重投（kernel active 无 B、outbox pending 只剩 A）
     expect(r2.entries('s1')?.active.some((e) => e.id === b.messageId)).toBe(false)
     expect(h.outboxStore.load('s1').pending.map((m) => m.messageId)).toEqual([a.messageId])
@@ -669,17 +651,12 @@ describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）',
     h.clients.set('s1', client1)
     const r1 = createSessionDeliveryRegistry(h.deps)
     const a = r1.submit('s1', { content: TEXT_A })
-    await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === a.messageId && e.attempted === true) ? true : undefined),
-      'A in-flight',
-    )
+    await r1.flushOutbox('s1')
+    expect(r1.entries('s1')?.active.some((e) => e.id === a.messageId && e.attempted === true)).toBe(true)
 
     // 送达回执：message_end(user) 命中裸标记 → delivered 清账（outbox pending 移除 + kernel 确认）
     client1.emitMessageEnd(`${TEXT_A}\n${markerLiteral(a.messageId)}`)
-    await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === a.messageId) ? undefined : true),
-      'A delivered (left active set)',
-    )
+    expect(r1.entries('s1')?.active.some((e) => e.id === a.messageId)).toBe(false)
     expect(h.outboxStore.load('s1').pending).toEqual([])
 
     // 重启语义：共享 outbox store 读同一「磁盘」态——已清账条目不复活、零重投
@@ -688,7 +665,6 @@ describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）',
     const r2 = createSessionDeliveryRegistry(h.deps)
     r2.getOrCreateDelivery('s1')
     await r2.verifyOutboxOnStartup('s1')
-    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(client2.promptCalls.some((c) => c.text.includes(TEXT_A))).toBe(false)
   })
 
@@ -699,10 +675,8 @@ describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）',
     h.clients.set('s1', client1)
     const r1 = createSessionDeliveryRegistry(h.deps)
     const c = r1.submit('s1', { content: TEXT_C })
-    await until(
-      () => (r1.entries('s1')?.active.some((e) => e.id === c.messageId && e.attempted === true) ? true : undefined),
-      'C in-flight',
-    )
+    await r1.flushOutbox('s1')
+    expect(r1.entries('s1')?.active.some((e) => e.id === c.messageId && e.attempted === true)).toBe(true)
     // segments 快照补记（outbox record meta 跨重启存活）
     const segments = [
       { type: 'text', text: 'seg-alpha' },
@@ -721,10 +695,7 @@ describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）',
     // 同场景 1：清掉 r1 派发期遗留的 dispatching 占用（mock 链无 settled 边沿复位）
     h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
     await r2.verifyOutboxOnStartup('s1')
-    await until(
-      () => (r2.entries('s1')?.active.some((e) => e.id === c.messageId && e.attempted === true) ? true : undefined),
-      'C requeued',
-    )
+    expect(r2.entries('s1')?.active.some((e) => e.id === c.messageId && e.attempted === true)).toBe(true)
 
     // 重启后撤销：clear_queue 收回路径（steering 命中标记）→ cancelled + segments 回填
     client2.cleared = { steering: [`${TEXT_C}\n${markerLiteral(c.messageId)}`], followUp: [] }
@@ -740,7 +711,6 @@ describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）',
     const r3 = createSessionDeliveryRegistry(h.deps)
     r3.getOrCreateDelivery('s1')
     await r3.verifyOutboxOnStartup('s1')
-    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(client3.promptCalls.some((c2) => c2.text.includes(TEXT_C))).toBe(false)
   })
 
@@ -761,7 +731,6 @@ describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）',
     // 内核构造（outbox 播种）不炸
     expect(() => r1.getOrCreateDelivery('sid-1')).not.toThrow()
     await expect(r1.verifyOutboxOnStartup('sid-1')).resolves.toBeUndefined()
-    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(client.promptCalls).toEqual([])
   })
 })

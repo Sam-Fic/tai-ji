@@ -523,13 +523,13 @@ describe('SessionService · W3 E2：完整 pi 事件流集成', () => {
         usage: { input: 163418, output: 82, totalTokens: 163500 },
       }],
     })
-    // flush 异步 hook（tool-call-* 是 void this.handle...）
-    await new Promise<void>(r => setTimeout(r, 10))
+    // flush 异步 hook（tool-call-* 是 void this.handle...）——微任务排空至落定
+    await flushDelivery()
 
     // W10：事件只失效——usage 实例 markDirty 后防抖（真 timers 300ms）未到点，显式 refetch
     // 让快照收敛权威值（模拟防抖到点的拉取），再断言派生读点。
     service2.getScalarReplicatedStates(piSid)?.usage.refetch()
-    await new Promise<void>(r => setTimeout(r, 10))
+    await flushDelivery()
 
     // ── 断言终态（3 个副作用全迁移后应满足）──
     const finalSummary = service2.getSummary(piSid)

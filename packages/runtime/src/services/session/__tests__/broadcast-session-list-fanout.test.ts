@@ -56,16 +56,6 @@ import type { ServerMessage, SessionStatus, SessionSummary } from '@taiji/shared
 import type { IManagedSessionView } from '../types.js'
 import type { IPiEngine, IProcessManager } from '../../ports/pi-engine.js'
 
-/** 短轮询等待（谓词命中即返；超时 2s 显式失败，防静默悬挂）。 */
-async function until(predicate: () => boolean, label: string): Promise<void> {
-  const start = Date.now()
-  for (;;) {
-    if (predicate()) return
-    if (Date.now() - start > 2_000) throw new Error(`until timeout: ${label}`)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
-}
-
 /** MockPiClient：registry 消费的 IPiEngine 窄接口替身（prompt 立即受理）。 */
 class MockPiClient {
   eventListener: ((event: unknown) => void) | undefined
@@ -176,32 +166,41 @@ function makeDeliveryEnv(harness: PublisherHarness) {
 
 describe('§6.3 fallback 写点①（契约平移）：prompt 受理每边沿一帧 upsert、消息活动零重播', () => {
   it('两条 prompt 受理 = 恰好两次 upsert（lastActiveAt 推进 → diff 命中）', async () => {
-    const harness = makePublisherHarness()
-    const { registry } = makeDeliveryEnv(harness)
-    registry.submit('s1', { content: 'first prompt' })
-    await until(() => harness.summaryFrames().length >= 1, 'first accept upsert')
-    expect(harness.summaryFrames()).toHaveLength(1)
-    expect(harness.summaryFrames()[0]!.payload.sessionId).toBe('s1')
+    // 时钟受控推进（Date.now spy）：lastActiveAt 两次受理间可分辨
+    let now = Date.now()
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      const harness = makePublisherHarness()
+      const { registry } = makeDeliveryEnv(harness)
+      registry.submit('s1', { content: 'first prompt' })
+      await registry.flushOutbox('s1')
+      expect(harness.summaryFrames()).toHaveLength(1)
+      expect(harness.summaryFrames()[0]!.payload.sessionId).toBe('s1')
 
-    registry.submit('s1', { content: 'second prompt' })
-    await until(() => harness.summaryFrames().length >= 2, 'second accept upsert')
-    expect(harness.summaryFrames()).toHaveLength(2)
-    registry.disposeAll()
+      // lastActiveAt 推进（时间前进 1ms → diff 命中）
+      now += 1
+      registry.submit('s1', { content: 'second prompt' })
+      await registry.flushOutbox('s1')
+      expect(harness.summaryFrames()).toHaveLength(2)
+      registry.disposeAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 
   it('受理后的 pi 消息事件链不触发 upsert（无逐帧重播）', async () => {
     const harness = makePublisherHarness()
     const { registry, client } = makeDeliveryEnv(harness)
     registry.submit('s1', { content: 'streaming prompt' })
-    await until(() => harness.summaryFrames().length >= 1, 'accept upsert')
+    await registry.flushOutbox('s1')
     // 模拟回合推进的 pi 事件流：事件链无任何摘要边沿——upsert 只发生在受理与终态两个
     // 事件边界（turn 维 occupancy 转移不进列表谓词，design 显式不做表登记）。
     client.eventListener?.({ type: 'message_start', message: { role: 'assistant', content: [] } })
     client.eventListener?.({ type: 'message_update', message: { role: 'assistant', content: [] } })
     client.eventListener?.({ type: 'message_end', message: { role: 'assistant', content: [] } })
     client.eventListener?.({ type: 'agent_end', stopReason: 'turnEnd' })
-    // microtask 排空后仍停在受理那一帧
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    // 在途链排空后仍停在受理那一帧
+    await registry.flushOutbox('s1')
     expect(harness.summaryFrames()).toHaveLength(1)
     registry.disposeAll()
   })
@@ -219,7 +218,8 @@ describe('§6.3 fallback 写点①（契约平移）：prompt 受理每边沿一
     }
     const registry = createSessionDeliveryRegistry(deps)
     registry.submit('s1', { content: 'legacy assembly' })
-    await until(() => registry.entries('s1')?.active.every((e) => e.attempted === true) ?? false, 'attempted in-flight')
+    await registry.flushOutbox('s1')
+    expect(registry.entries('s1')?.active.every((e) => e.attempted === true) ?? false).toBe(true)
     registry.disposeAll()
   })
 })
