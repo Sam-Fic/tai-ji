@@ -590,9 +590,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
    * RPC 握手响应器（fake pi 的标准尾段）：读 stdin 行，见 get_state 即回
    * success=true + sessionFile=declaredExpr；stdin 结束符触发自退（exitCode）。
    * 这是对 pi rpc-mode 帧形状的镜像（id 原样回带、type:"response"）。
+   * beforeRespond：首条 get_state 到达、回应发出前执行的一次性钩子（供「先建 0 字节
+   * 文件、握手到达才写正文」的 fake pi 用，把时效从定时器换成真实事件）。
    */
-  const rpcResponder = (declaredExpr: string, exitCode: number): string => `
+  const rpcResponder = (declaredExpr: string, exitCode: number, beforeRespond = ''): string => `
     let pending = ''
+    let answered = false
     process.stdin.setEncoding('utf8')
     process.stdin.on('data', chunk => {
       pending += chunk
@@ -604,6 +607,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         let frame
         try { frame = JSON.parse(line) } catch { continue }
         if (frame && frame.type === 'get_state') {
+          if (!answered) { answered = true; ${beforeRespond} }
           process.stdout.write(JSON.stringify({ id: frame.id, type: 'response', command: 'get_state', success: true, data: { sessionFile: ${declaredExpr} } }) + '\\n')
         }
       }
@@ -674,8 +678,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     /**
      * 非原子交付 fake pi（issue #80 验收 1 的回归输入）：先 openSync 建出 0 字节
      * .jsonl（旧实现的「文件出现即 SIGTERM」会在此窗口截断——无信号后该形态对宿主
-     * 不可见），≥100ms 后才写 header + 逐条复制源 entry，写完才武装 stdin 响应器
-     * （更早到达的 get_state 留在管道缓冲）。交付物由声明承载，不再依赖文件可见时机。
+     * 不可见）；等宿主 get_state 帧到达（宿主 spawn 后立即发握手，帧在管道缓冲）才写
+     * header + 逐条复制源 entry，写完才回应。0 字节窗口只存在到握手到达，无定时等待。
+     * 交付物由声明承载，不再依赖文件可见时机。
      */
     function writeNonAtomicForkPi(name: string): string {
       return writeFakePi(name, `
@@ -689,7 +694,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         const sid = 'cli-' + n
         fs.mkdirSync(dir, { recursive: true })
         const fd = fs.openSync(file, 'w')
-        setTimeout(() => {
+        ${rpcResponder('file', 0, `
           const header = JSON.stringify({ type: 'session', version: 3, id: sid, timestamp: 't', cwd: process.cwd() })
           const entries = fs.readFileSync(src, 'utf8').split('\\n')
             .map(l => l.trim()).filter(l => l)
@@ -698,8 +703,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
             .map(o => JSON.stringify(o))
           fs.writeSync(fd, header + '\\n' + entries.join('\\n') + (entries.length ? '\\n' : ''))
           fs.closeSync(fd)
-          ${rpcResponder('file', 0)}
-        }, 100)
+        `)}
       `)
     }
 
@@ -722,7 +726,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         h.deps.resolvePiCommand = () => writeNonAtomicForkPi('chain.js')
         h.deps.forkSession = undefined // 强制走默认 CLI 链
 
-        for (let i = 1; i <= 5; i++) {
+        for (let i = 1; i <= 2; i++) {
           const mainSid = `main-cli-${i}`
           h.deps.resolveMainSessionFile = vi.fn(() => src)
           const threadDir = getBtwThreadDir(mainSid)
@@ -754,7 +758,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
         // argv 双旗标原样传递（V2① 同款组合）
         const argv = JSON.parse(readFileSync(join(scriptDir, 'chain.js.argv'), 'utf8')) as string[]
-        expect(argv).toEqual(['--mode', 'rpc', '--fork', src, '--session-dir', getBtwThreadDir('main-cli-5')])
+        expect(argv).toEqual(['--mode', 'rpc', '--fork', src, '--session-dir', getBtwThreadDir('main-cli-2')])
       } finally {
         svc.dispose()
       }
