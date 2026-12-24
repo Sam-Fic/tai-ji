@@ -7,8 +7,8 @@ import { scanPlanStateEntries } from '../../services/session/plan-state-extracto
 import { spawnPiFixture, type PiFixture, type PiRpcResponse } from './pi-fixture.js';
 import type { PlanStateView } from '@taiji/shared';
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
@@ -580,7 +580,26 @@ const CONTRACT_EVENT_TYPES = [
   'queue_update',
   'message_end',
   'entry_appended',
-] as const satisfies readonly PiEvent['type'][]
+] as const satisfies readonly PiEvent['type'][];
+
+/**
+ * pi binary 版本（漂移归因证据）：沿 binary 实际路径向上找 package.json 读取 version，
+ * 避免为一行日志 spawn 子进程；路径不在 npm 包布局内时回退 `--version`。
+ */
+function readPiBinaryVersion(piPath: string): string {
+  let dir = dirname(realpathSync(piPath));
+  for (let depth = 0; depth < 6; depth++) {
+    const pkgPath = join(dir, 'package.json');
+    if (existsSync(pkgPath)) {
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as { version?: unknown };
+      if (typeof pkg.version === 'string') return pkg.version;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return execSync(`"${piPath}" --version`, { encoding: 'utf-8' }).trim();
+}
 
 
 // ── ① RPC 命令范围：契约命令 union + reply 形状 guard（编译期穷举）──────────────
@@ -738,22 +757,34 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   () => {
   let fixture: PiFixture | null = null
 
+  // 文件/describe 级进程复用（替代逐用例 spawn）：两用例共用一份 faux 脚本队列——① 全程
+  // 无 prompt 不消费步骤，② 的 prompt 消费唯一步骤，故各自单独跑与同 process 顺序跑结果等价。
+  // 模型取 reasoning 演员（② 的 thinking-level 二档互切前提；① 纯 RPC 面无模型依赖）。
+  beforeAll(async () => {
+    fixture = await spawnPiFixture({
+      model: 'faux/faux-1-reasoning',
+      fauxResponses: [{ text: 'w25-contract' }],
+    })
+  }, 420_000)
+
+  // 失败兜底：上一条用例遗留的在途 turn 先 abort+drain，防毒死共享进程的后续用例
   afterEach(async () => {
-    if (fixture) {
-      await fixture.dispose()
-      fixture = null
-    }
+    await fixture?.recover()
+  })
+
+  afterAll(async () => {
+    await fixture?.dispose()
+    fixture = null
   })
 
   it(
     '① RPC 命令范围：五个契约命令全部可调 + reply 形状 guard 全过（无 LLM 调用，空 session）',
     { timeout: TEST_TIMEOUT_MS_m2 },
     async () => {
-      // faux 层空队列：本用例全程无 LLM turn（纯 RPC 面），队列耗尽即报错是意外 turn 的 fail-fast
-      const fx = await spawnPiFixture({ fauxResponses: [] })
-      fixture = fx
+      // 本用例全程无 LLM turn（纯 RPC 面）；空会话边界断言先于 ②（声明顺序执行）
+      const fx = fixture!
       // 契约锁定的 binary 版本证据（漂移归因用）
-      const piVersion = execSync(`"${fx.piPath}" --version`, { encoding: 'utf-8' }).trim()
+      const piVersion = readPiBinaryVersion(fx.piPath)
       console.log(`[W25 contract] pi binary: ${fx.piPath} (${piVersion})`)
 
       const commands: ContractRpcCommand[] = [
@@ -787,9 +818,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       )
       expect(freshTypes.has('message')).toBe(false)
       expect(typeof boundaryData.leafId).toBe('string')
-
-      await fx.dispose()
-      fixture = null
     },
   )
 
@@ -797,14 +825,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     '② 事件范围五事件真实发射 + D5 固化（N 事件 0 条 message 载体 entry_appended）+ ③ entry 面穷举',
     { timeout: TEST_TIMEOUT_MS_m2 },
     async () => {
-      // faux 层 reasoning 演员（thinking-level 二档互切的确定性前提）；一轮 turn 的
-      // 响应由脚本固定
-      const fx = await spawnPiFixture({ model: 'faux/faux-1-reasoning', fauxResponses: [{ text: 'w25-contract' }] })
-      fixture = fx
+      const fx = fixture!
+      // 共享进程：事件断言只覆盖本用例产生的事件（切片隔离上一条用例的事件流）
+      const eventStart = fx.markEvents()
+      const scopedEvents = () => fx.collectEvents().slice(eventStart)
 
       // ── 事件 1：session_info_changed（set_session_name RPC 触发）──
       await fx.sendCommand('set_session_name', { name: 'w25-event-face' })
-      const sessionInfo = await fx.waitForEvent((e) => e.type === 'session_info_changed')
+      const sessionInfo = await fx.waitForEvent((e) => e.type === 'session_info_changed', { since: eventStart })
       expect(sessionInfo.name).toBe('w25-event-face')
 
       // ── 事件 2：thinking_level_changed（set_thinking_level 实际变更才发射，pi 源码
@@ -817,12 +845,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // ['off','minimal','low','medium','high']，faux-llm-ext 注册点），二档互切必产生实际变更
       const targetLevel = currentLevel === 'off' ? 'low' : 'off'
       await fx.sendCommand('set_thinking_level', { level: targetLevel })
-      const thinking = await fx.waitForEvent((e) => e.type === 'thinking_level_changed')
+      const thinking = await fx.waitForEvent((e) => e.type === 'thinking_level_changed', { since: eventStart })
       expect(thinking.level).toBe(targetLevel)
 
       // ── 事件 3：message_end（真实 prompt 对话，user + assistant 各至少一条）──
       await fx.runTurn({ message: 'Reply with exactly the word: w25-contract' }, TURN_TIMEOUT_MS_m2)
-      const messageEnds = fx.collectEvents((e) => e.type === 'message_end')
+      const messageEnds = scopedEvents().filter((e) => e.type === 'message_end')
       expect(messageEnds.length).toBeGreaterThanOrEqual(2)
       const messageEndRoles = messageEnds.map((e) => e.message?.role)
       expect(messageEndRoles).toContain('user')
@@ -830,13 +858,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
       // ── 事件 4：queue_update（steer 入队触发；放在 prompt 之后，避免排队消息注入对话）──
       await fx.sendCommand('steer', { message: 'w25-queue-probe' })
-      const queue = await fx.waitForEvent((e) => e.type === 'queue_update')
+      const queue = await fx.waitForEvent((e) => e.type === 'queue_update', { since: eventStart })
       expect(queue.steering).toContain('w25-queue-probe')
 
       // 事件范围核验完成：契约清单除 entry_appended（下方 D5 负向断言）外全部实测出现
       for (const t of CONTRACT_EVENT_TYPES) {
         if (t === 'entry_appended') continue
-        expect(fx.collectEvents((e) => e.type === t).length).toBeGreaterThan(0)
+        expect(scopedEvents().filter((e) => e.type === t).length).toBeGreaterThan(0)
       }
 
       // ── D5 固化（交付物 2）：message entry 不经 entry_appended 广播是当前契约。
@@ -847,10 +875,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       //    fixture 虽锁定无 --extension 参数，pi 全局扩展发现仍会加载 ~/.pi/agent 下已装扩展
       //    （如实测环境的 cache-probe），其 appendEntry 的 custom 载体广播属 extension 行为，
       //    不构成上游 message 语义漂移——A/B 对照（0.84.1 vs 0.84.4）确认 pi 两侧均未补发。
-      const allEvents = fx.collectEvents()
+      const allEvents = scopedEvents()
       expect(allEvents.length).toBeGreaterThanOrEqual(10) // 非空转检查（实测 ~25+）
-      const messageEntryAppended = fx
-        .collectEvents((e) => e.type === 'entry_appended')
+      const messageEntryAppended = allEvents
+        .filter((e) => e.type === 'entry_appended')
         .filter((e) => (e['entry'] as Record<string, unknown> | undefined)?.['type'] === 'message')
       expect(messageEntryAppended).toHaveLength(0)
 
@@ -882,9 +910,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         `[W25 contract] D5 固化证据：${allEvents.length} 事件 0 条 entry_appended | ` +
         `get_entries ${entries.length} 条（类型：${[...observedTypes].join(', ')}）`,
       )
-
-      await fx.dispose()
-      fixture = null
     },
   )
 })
