@@ -44,6 +44,22 @@ interface PackageMetadata {
   versions: Record<string, VersionManifest>
 }
 
+/**
+ * HTTP GET 请求句柄最小面（node:http.ClientRequest 结构兼容）：调用方只消费 error 监听与
+ * destroy（请求窗口 timer 到点 destroy 报错）。
+ */
+export interface NpmHttpGetRequest {
+  on(event: 'error', listener: (err: Error) => void): unknown
+  destroy(err?: Error): void
+}
+
+/**
+ * HTTP GET 传输注入点：向 url 发 GET，响应头到达时回调 res。默认实现 = node:https/http 真实
+ * 请求；测试注入可控响应流（慢速 / 停滞等形态）。请求窗口窗口与 body/stall/budget 定时器仍由
+ * 调用方（npm-installer）持有，注入不改变任何定时器语义。
+ */
+export type NpmHttpGetTransport = (url: string, onResponse: (res: http.IncomingMessage) => void) => NpmHttpGetRequest
+
 export interface NpmInstallOptions {
   /** 单请求窗口（ms）：connect/header 等待、body 读取、下载无进展（stall）检测共用
    * 的单阶段窗口。语义是「无进展检测」，慢速但持续的合法下载不会被它终止。 */
@@ -59,6 +75,8 @@ export interface NpmInstallOptions {
    * 预算属于远程网络调用超时白名单（ADR-0190 例外①），非任务级墙钟判死。
    */
   budgetMs?: number
+  /** 测试注入：替换实际网络 GET 传输（缺省 node:https/http 真实请求）。 */
+  transport?: NpmHttpGetTransport
 }
 
 /**
@@ -167,19 +185,29 @@ function requestWindowMs(timeout: number | undefined, deadline: number | undefin
   return Math.min(perRequest, deadline - Date.now())
 }
 
-function httpGet(url: string, timeout?: number, deadline?: number): Promise<http.IncomingMessage> {
+/** 默认传输（真实网络）：按 URL 协议选 node:https / node:http。 */
+const defaultTransport: NpmHttpGetTransport = (url, onResponse) => {
+  const client = url.startsWith('https') ? https : http
+  return client.get(url, onResponse)
+}
+
+function httpGet(
+  url: string,
+  timeout?: number,
+  deadline?: number,
+  transport: NpmHttpGetTransport = defaultTransport,
+): Promise<http.IncomingMessage> {
   return new Promise((resolve, reject) => {
-    const client = url.startsWith('https') ? https : http
     const ms = requestWindowMs(timeout, deadline)
     if (ms <= 0) {
       reject(budgetExhaustedError())
       return
     }
 
-    // req 先于 timer 创建：timer 回调引用 req。若顺序颠倒（timer 先建），client.get
+    // req 先于 timer 创建：timer 回调引用 req。若顺序颠倒（timer 先建），transport
     // 同步抛（如 ERR_INVALID_URL）时 req 永不赋值，泄漏的 timer 到点回调访问 TDZ 中的
     // req 抛 ReferenceError → uncaughtException（进程级风险）。
-    const req = client.get(url, (res) => {
+    const req = transport(url, (res) => {
       clearTimeout(timer)
       resolve(res)
     })
@@ -199,6 +227,7 @@ async function followRedirects(
   timeout?: number,
   deadline?: number,
   remaining = MAX_REDIRECTS,
+  transport?: NpmHttpGetTransport,
 ): Promise<http.IncomingMessage> {
   const status = res.statusCode ?? 0
   if (status >= HTTP_REDIRECT_LOW && status <= HTTP_REDIRECT_HIGH && status !== HTTP_NOT_MODIFIED) {
@@ -212,15 +241,20 @@ async function followRedirects(
     }
     // SSRF: 校验重定向目标
     validateUrlHost(location)
-    const next = await httpGet(location, timeout, deadline)
-    return followRedirects(next, timeout, deadline, remaining - 1)
+    const next = await httpGet(location, timeout, deadline, transport)
+    return followRedirects(next, timeout, deadline, remaining - 1, transport)
   }
   return res
 }
 
-async function fetchJson<T>(url: string, timeout?: number, deadline?: number): Promise<T> {
-  const res = await httpGet(url, timeout, deadline)
-  const final = await followRedirects(res, timeout, deadline)
+async function fetchJson<T>(
+  url: string,
+  timeout?: number,
+  deadline?: number,
+  transport?: NpmHttpGetTransport,
+): Promise<T> {
+  const res = await httpGet(url, timeout, deadline, transport)
+  const final = await followRedirects(res, timeout, deadline, MAX_REDIRECTS, transport)
 
   if (final.statusCode === HTTP_NOT_FOUND) {
     throw new NpmInstallError('not_found', `Package not found (${HTTP_NOT_FOUND})`)
@@ -343,12 +377,17 @@ function parseSpec(spec: string): { name: string; range?: string } {
   return { name: spec.slice(0, atIdx), range: spec.slice(atIdx + 1) }
 }
 
-async function fetchMetadata(name: string, timeout?: number, deadline?: number): Promise<PackageMetadata> {
+async function fetchMetadata(
+  name: string,
+  timeout?: number,
+  deadline?: number,
+  transport?: NpmHttpGetTransport,
+): Promise<PackageMetadata> {
   // RT-8#3：name 进 registry URL 前先过白名单（覆盖 install/tarball/latest 三个入口）
   validateNpmName(name)
   const registry = getRegistry()
   const url = `${registry}/${encodePackageName(name)}`
-  return fetchJson<PackageMetadata>(url, timeout, deadline)
+  return fetchJson<PackageMetadata>(url, timeout, deadline, transport)
 }
 
 function resolveVersion(metadata: PackageMetadata, range?: string): string {
@@ -446,6 +485,7 @@ async function downloadAndExtract(
   packageName: string,
   timeout?: number,
   deadline?: number,
+  transport?: NpmHttpGetTransport,
 ): Promise<void> {
   // SSRF: 校验 tarball URL
   validateUrlHost(tarballUrl)
@@ -457,8 +497,8 @@ async function downloadAndExtract(
   }
   mkdirSync(tmpDir, { recursive: true })
 
-  const res = await httpGet(tarballUrl, timeout, deadline)
-  const final = await followRedirects(res, timeout, deadline)
+  const res = await httpGet(tarballUrl, timeout, deadline, transport)
+  const final = await followRedirects(res, timeout, deadline, MAX_REDIRECTS, transport)
 
   if (final.statusCode !== HTTP_OK) {
     rmSync(tmpDir, { recursive: true, force: true })
@@ -624,7 +664,7 @@ async function installPackageRecursive(
   mkdirSync(nodeModulesDir, { recursive: true })
 
   // RT-8#3：name 经双向检查后才进 join（后续 rmSync/renameSync 均以 pkgDir 为靶）
-  const metadata = await fetchMetadata(name, options?.timeout, deadline)
+  const metadata = await fetchMetadata(name, options?.timeout, deadline, options?.transport)
   const version = resolveVersion(metadata, range)
   const manifest = metadata.versions[version]
 
@@ -635,7 +675,7 @@ async function installPackageRecursive(
   // 目标目录（scoped 包需创建 @scope/ 子目录）
   const pkgDir = guardedPackageDir(name, nodeModulesDir)
 
-  await downloadAndExtract(manifest.dist.tarball, pkgDir, manifest.dist, name, options?.timeout, deadline)
+  await downloadAndExtract(manifest.dist.tarball, pkgDir, manifest.dist, name, options?.timeout, deadline, options?.transport)
 
   // 递归安装 dependencies（仅生产依赖，跳过 peer/dev/optional）
   const deps = manifest.dependencies ?? {}
@@ -659,8 +699,9 @@ async function installPackageRecursive(
 export async function fetchLatestVersion(
   pkgName: string,
   timeout?: number,
+  transport?: NpmHttpGetTransport,
 ): Promise<string> {
-  const metadata = await fetchMetadata(pkgName, timeout)
+  const metadata = await fetchMetadata(pkgName, timeout, undefined, transport)
   const latest = metadata['dist-tags'].latest
   if (!latest) {
     throw new NpmInstallError('not_found', `No latest version found for ${pkgName}`)
@@ -676,8 +717,9 @@ export async function fetchLatestVersion(
 export async function fetchPackageVersions(
   pkgName: string,
   timeout?: number,
+  transport?: NpmHttpGetTransport,
 ): Promise<{ versions: string[]; latest: string }> {
-  const metadata = await fetchMetadata(pkgName, timeout)
+  const metadata = await fetchMetadata(pkgName, timeout, undefined, transport)
   const latest = metadata['dist-tags'].latest
   if (!latest) {
     throw new NpmInstallError('not_found', `No latest version found for ${pkgName}`)
@@ -739,7 +781,7 @@ export async function downloadPackageTarball(
 ): Promise<{ name: string; version: string }> {
   const { name, range } = parseSpec(spec)
   const deadline = options?.budgetMs !== undefined ? Date.now() + options.budgetMs : undefined
-  const metadata = await fetchMetadata(name, options?.timeout, deadline)
+  const metadata = await fetchMetadata(name, options?.timeout, deadline, options?.transport)
   const version = resolveVersion(metadata, range)
   const manifest = metadata.versions[version]
 
@@ -747,7 +789,7 @@ export async function downloadPackageTarball(
     throw new NpmInstallError('not_found', `Version ${version} not found for ${name}`)
   }
 
-  await downloadAndExtract(manifest.dist.tarball, targetDir, manifest.dist, name, options?.timeout, deadline)
+  await downloadAndExtract(manifest.dist.tarball, targetDir, manifest.dist, name, options?.timeout, deadline, options?.transport)
 
   return { name, version }
 }

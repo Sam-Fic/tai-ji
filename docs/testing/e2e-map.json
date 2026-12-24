@@ -3228,7 +3228,7 @@
     },
     {
       "id": "E2E-INTEG-16",
-      "summary": "npm-installer 安装器组：真实 TCP/TLS trickle 限速传输不误杀 + timeout 旋钮真窗（TAIJI_TEST_INTEGRATION 门控）+ fetchPackageVersions 版本元数据（本地 TLS registry，默认组直跑）",
+      "summary": "npm-installer 安装器组：注入传输可控 trickle 限速流不误杀 + timeout 旋钮真窗（TAIJI_TEST_INTEGRATION 门控）+ fetchPackageVersions 版本元数据（注入传输，默认组直跑）",
       "scope": [
         "packages/runtime/src/infra/installers/npm-installer.ts"
       ],
@@ -3248,7 +3248,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/npm-installer-tarball-stall.test.ts test/npm-installer-fetch-versions.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = npm 安装器 diff 命中。断言本质 = stall timer 在真实持续数据流下不误杀 + 超时旋钮真窗触发（stall 窗口语义 4 条 fake timers 面与 complete 回归 2 条留默认组）；serial=真 的理由 = 真实 ~1s 限速传输依赖网络栈墙钟。fetch-versions 资产 = fetchPackageVersions 版本下拉数据源（本地 TLS registry 回 metadata JSON，loopback 毫秒级确定性，3 用例全默认组无门控）。"
+      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = npm 安装器 diff 命中。断言本质 = stall timer 在持续数据流下不误杀 + 超时旋钮真窗触发（stall 窗口语义 4 条 fake timers 面与 complete 回归 2 条留默认组；故障注入经 NpmInstallOptions.transport 注入可控响应流，真实定时器旋钮语义不变）；serial=真 的理由 = 真实 ~1s 限速传输依赖真实定时器墙钟。fetch-versions 资产 = fetchPackageVersions 版本下拉数据源（注入传输回 metadata JSON，毫秒级确定性，3 用例全默认组无门控）。"
     },
     {
       "id": "E2E-INTEG-17",
@@ -5645,7 +5645,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/extension-upgrade-budget.test.ts test/npm-installer-tarball-stall.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
-      "note": "R2 态：npm 安装器/升级链 diff 命中时跑。budget 用例 = fake timers 推进预算窗口（默认组快用例）；接线用例 = fake installer 捕获 installNpm opts 断言 timeout+budgetMs 同传。tarball stall 文件同 scope 复跑（默认组 6 条快用例，门控 3 条 skip 不拖时）。serial=false：无真实传输依赖，loopback header 到达有 flushIo 确定性等待。"
+      "note": "R2 态：npm 安装器/升级链 diff 命中时跑。budget 用例 = fake timers 推进预算窗口（默认组快用例）；接线用例 = fake installer 捕获 installNpm opts 断言 timeout+budgetMs 同传。tarball stall 文件同 scope 复跑（默认组 6 条快用例，门控 3 条 skip 不拖时）。serial=false：无真实网络依赖（注入传输响应流），header 到达有 flushIo 确定性等待。"
     },
     {
       "id": "E2E-ACCEPT-01",

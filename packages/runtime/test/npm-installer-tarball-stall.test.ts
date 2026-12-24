@@ -2,44 +2,47 @@
  * npm-installer tarball 下载 stall 兜底单测（timeout-audit-hygiene-batch u-h3）。
  *
  * 设计依据：timeout-audit 原设计 §3.3（D3-1~D3-4）+ §4.3 V3（文档已删除、git 可追溯）。
- * 故障注入 = 本地 HTTPS 服务器真实 TCP 语义（非 mock 下载逻辑）：
+ * 故障注入 = 经 NpmInstallOptions.transport 注入的可控响应流（零真网络/零 TLS 服务器）：
  * - stall-after-header：发 header 后不发 body（V3-1 原挂死场景）
  * - stall-after-bytes：发部分 body 后停发（中途断流，gunzip 已挂载）
  * - trickle：限速分段发送完整 tarball（V3-2 慢速合法下载，验证不误杀）
  *
- * SSRF 校验（validateUrlHost）强制 tarball URL 必须 https + 非纯 IP host，故本地
- * 服务器走 TLS：自签证书 fixture + 测试进程 NODE_TLS_REJECT_UNAUTHORIZED=0。
+ * SSRF 校验（validateUrlHost）强制 URL 必须 https + 非纯 IP host，故 registry 用
+ * https://registry.test 形态的假域名（transport 被注入后不做真实 DNS/TCP/TLS 请求）。
  *
- * timer 惯例：stall 触发窗口用 fake timers 验证默认 60s（D3-2）；不误杀 / timeout
- * 旋钮连通用真实短定时器（经 options.timeout 传入小值，D3-2 单旋钮语义）。
+ * timer 惯例（真实定时器语义不变）：stall 触发窗口用 fake timers 验证默认 60s（D3-2）；
+ * 不误杀 / timeout 旋钮连通用真实短定时器（经 options.timeout 传入小值，D3-2 单旋钮语义）；
+ * 分块节奏由传输侧的 setTimeout 驱动（fake timers 下随 advanceTimersByTimeAsync 推进）。
  *
- * 集成门控（2026-10-22 单测层极端测试整治）：「不误杀与旋钮」组的 3 条依赖真实
- * TCP/TLS 传输完成（trickle 限速 ~0.5s 真实传输 / 真实短定时器触发），传输墙钟在满载下
- * 无确定性完成信号可等（判据第三档）——经 TAIJI_TEST_INTEGRATION 门控（SSOT =
+ * 集成门控（2026-10-22 单测层极端测试整治）：「不误杀与旋钮」组的 3 条依赖真实定时器
+ * 驱动传输（trickle 限速 ~0.5s 真实传输 / 真实短定时器触发），墙钟在满载下无确定性完成
+ * 信号可等（判据第三档）——经 TAIJI_TEST_INTEGRATION 门控（SSOT =
  * test-guard/integration-gate.ts）本地默认跳过；stall 窗口触发语义（fake timers 推进
  * 60s 窗口）与完整成功路径回归保留本地默认组。
  *
  * 运行：cd packages/runtime && npx vitest run test/npm-installer-tarball-stall.test.ts
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
-import https from 'node:https'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import type { AddressInfo } from 'node:net'
+import type { IncomingMessage } from 'node:http'
+import { PassThrough } from 'node:stream'
+import { join } from 'node:path'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import zlib from 'node:zlib'
 import crypto from 'node:crypto'
 import * as tar from 'tar'
-import { installPackage, NpmInstallError } from '../src/infra/installers/npm-installer.js'
+import {
+  installPackage,
+  NpmInstallError,
+  type NpmHttpGetRequest,
+  type NpmHttpGetTransport,
+} from '../src/infra/installers/npm-installer.js'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts'
 
-// ── 证书 fixture（自签 localhost，仅测试用）────────────────────────────
-const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'test-localhost-cert')
-const TLS_OPTIONS = {
-  key: readFileSync(join(FIXTURE_DIR, 'key.pem')),
-  cert: readFileSync(join(FIXTURE_DIR, 'cert.pem')),
-}
+/** 假 registry 域名（https + 含字母 host：validateUrlHost 放行；不产生真实网络请求）。 */
+const TEST_REGISTRY = 'https://registry.test'
+const METADATA_URL = `${TEST_REGISTRY}/fake-pkg`
+const TARBALL_URL = `${TEST_REGISTRY}/fake-pkg-1.0.0.tgz`
 
 // ── tarball fixture：真实 gzip+tar 包（index.js 用随机内容防 gzip 压缩，
 //    保证 trickle 分段时长足以超过测试 timeout 窗口）──────────────────────
@@ -66,7 +69,7 @@ function buildPackageTarball(): { gzip: Buffer; integrity: string } {
 
 const tarball = buildPackageTarball()
 
-// ── 本地 registry/tarball 服务器 ──────────────────────────────────────
+// ── 可控传输（响应流 = PassThrough 模拟 IncomingMessage 的流语义）─────────
 type TarballBehavior = 'complete' | 'trickle' | 'trickle-slow' | 'stall-after-header' | 'stall-after-bytes'
 
 const TRICKLE_CHUNK = 2048
@@ -76,99 +79,127 @@ const TRICKLE_INTERVAL_MS = 40
 // （真实 IO 在 fake timer 间隙的 yield 中跑完，机器负载决定胜负 → 偶现假绿/假红）
 const TRICKLE_SLOW_INTERVAL_MS = 200
 
-let server: https.Server
-let baseUrl: string
+interface FakeResponse extends PassThrough {
+  statusCode: number
+  headers: Record<string, string>
+}
+
 let behavior: TarballBehavior
 let withIntegrity: boolean
 let nodeModulesDir: string
-let originalRegistry: string | undefined
 let resolveTarballRequested!: () => void
 let tarballRequested!: Promise<void>
 let resolveTarballClosed!: () => void
 let tarballClosed!: Promise<void>
+/** 未关闭的响应流（stall destroy 后应为 0——原 getConnections()===0 的无句柄泄漏断言）。 */
+let openResponses: Set<FakeResponse>
 
-async function startServer(): Promise<void> {
-  tarballRequested = new Promise<void>((r) => { resolveTarballRequested = r })
-  tarballClosed = new Promise<void>((r) => { resolveTarballClosed = r })
-  server = https.createServer(TLS_OPTIONS, (req, res) => {
-    if (req.url === '/fake-pkg') {
-      const dist: { tarball: string; integrity?: string } = { tarball: `${baseUrl}/fake-pkg-1.0.0.tgz` }
+function makeResponse(statusCode: number): FakeResponse {
+  const res = new PassThrough() as FakeResponse
+  res.statusCode = statusCode
+  res.headers = {}
+  return res
+}
+
+/** 传输侧发出的 GET 请求句柄（error 监听 + destroy→error 同 http.ClientRequest 语义）。 */
+function makeRequest(onDestroy: (err: Error) => void): NpmHttpGetRequest {
+  const errorListeners: Array<(err: Error) => void> = []
+  const req: NpmHttpGetRequest = {
+    on(event, listener) {
+      if (event === 'error') errorListeners.push(listener)
+      return req
+    },
+    destroy(err) {
+      const e = err ?? new Error('request destroyed')
+      for (const listener of errorListeners) listener(e)
+      onDestroy(e)
+    },
+  }
+  return req
+}
+
+/** 由传输行为驱动 tarball 响应体（完整 / 分块限速 / 发头后停 / 中途停）。 */
+function driveTarballBody(res: FakeResponse): void {
+  res.headers = { 'content-length': String(tarball.gzip.length) }
+  switch (behavior) {
+    case 'complete':
+      res.end(tarball.gzip)
+      return
+    case 'trickle':
+    case 'trickle-slow': {
+      // 限速分段发送：总时长（chunk 数 × 间隔）显著超过测试 timeout 窗口，
+      // 安装若成功即证明 stall timer 被持续 data 刷新而非「传输太快未触发」
+      const interval = behavior === 'trickle-slow' ? TRICKLE_SLOW_INTERVAL_MS : TRICKLE_INTERVAL_MS
+      let offset = 0
+      const sendChunk = (): void => {
+        if (res.destroyed) return
+        if (offset >= tarball.gzip.length) {
+          res.end()
+          return
+        }
+        const end = Math.min(offset + TRICKLE_CHUNK, tarball.gzip.length)
+        res.write(tarball.gzip.subarray(offset, end))
+        offset = end
+        setTimeout(sendChunk, interval)
+      }
+      sendChunk()
+      return
+    }
+    case 'stall-after-header':
+      // 发 header 后零 body，流挂住不 end（原 F3 挂死场景）
+      return
+    case 'stall-after-bytes':
+      // 中途断流：发部分 body 后停发，流挂住不 end
+      res.write(tarball.gzip.subarray(0, Math.min(2048, tarball.gzip.length)))
+      return
+  }
+}
+
+/** 注入式 GET 传输：按 URL 返回 metadata / tarball 响应流（onResponse 异步回调同真实网络）。 */
+function createTransport(): NpmHttpGetTransport {
+  return (url, onResponse) => {
+    const respondAsync = (res: FakeResponse): void => {
+      openResponses.add(res)
+      res.on('close', () => { openResponses.delete(res) })
+      // onResponse 异步回调：httpGet 在 transport() 返回后才初始化请求窗口 timer（同步回调会踩 TDZ）
+      queueMicrotask(() => onResponse(res as unknown as IncomingMessage))
+    }
+    if (url === METADATA_URL) {
+      const dist: { tarball: string; integrity?: string } = { tarball: TARBALL_URL }
       if (withIntegrity) dist.integrity = tarball.integrity
-      res.writeHead(200, { 'content-type': 'application/json' })
+      const res = makeResponse(200)
+      res.headers = { 'content-type': 'application/json' }
       res.end(JSON.stringify({
         'dist-tags': { latest: '1.0.0' },
         versions: {
           '1.0.0': { version: '1.0.0', dist, dependencies: {} },
         },
       }))
-      return
+      respondAsync(res)
+      return makeRequest(() => res.destroy(new Error('request aborted')))
     }
-    if (req.url === '/fake-pkg-1.0.0.tgz') {
+    if (url === TARBALL_URL) {
       resolveTarballRequested()
+      const res = makeResponse(200)
       res.on('close', resolveTarballClosed)
-      switch (behavior) {
-        case 'complete':
-          res.writeHead(200, { 'content-length': tarball.gzip.length })
-          res.end(tarball.gzip)
-          return
-        case 'trickle':
-        case 'trickle-slow': {
-          // 限速分段发送：总时长（chunk 数 × 间隔）显著超过测试 timeout 窗口，
-          // 安装若成功即证明 stall timer 被持续 data 刷新而非「传输太快未触发」
-          const interval = behavior === 'trickle-slow' ? TRICKLE_SLOW_INTERVAL_MS : TRICKLE_INTERVAL_MS
-          res.writeHead(200, { 'content-length': tarball.gzip.length })
-          let offset = 0
-          const sendChunk = (): void => {
-            if (res.destroyed) return
-            if (offset >= tarball.gzip.length) {
-              res.end()
-              return
-            }
-            const end = Math.min(offset + TRICKLE_CHUNK, tarball.gzip.length)
-            res.write(tarball.gzip.subarray(offset, end))
-            offset = end
-            setTimeout(sendChunk, interval)
-          }
-          sendChunk()
-          return
-        }
-        case 'stall-after-header':
-          // 发 header 后零 body，连接挂住不 end（原 F3 挂死场景）
-          res.writeHead(200, { 'content-length': tarball.gzip.length })
-          res.flushHeaders()
-          return
-        case 'stall-after-bytes':
-          // 中途断流：发部分 body 后停发，连接挂住不 end
-          res.writeHead(200, { 'content-length': tarball.gzip.length })
-          res.write(tarball.gzip.subarray(0, Math.min(2048, tarball.gzip.length)))
-          return
-      }
+      driveTarballBody(res)
+      respondAsync(res)
+      return makeRequest(() => res.destroy(new Error('request aborted')))
     }
-    res.writeHead(404)
-    res.end('not found')
-  })
-  // 显式绑 127.0.0.1 单栈：不指定 host 会绑成 [::] 双栈，端口号互斥面扩到 v4+v6 两栈，
-  // 满载下跨 worker 端口撞号率放大（同族修复见 server-extension.test.ts connectClient 注释）。
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  // 连接串必须保持 localhost 域名（不可改 127.0.0.1）：installPackage 的 SSRF 校验
-  // validateUrlHost 拦纯 IP host（127.0.0.1 命中私网段 /^127\./），IP 直连会被 Blocked private IP 拒绝。
-  baseUrl = `https://localhost:${(server.address() as AddressInfo).port}`
+    const notFound = makeResponse(404)
+    notFound.end('not found')
+    respondAsync(notFound)
+    return makeRequest(() => notFound.destroy(new Error('request aborted')))
+  }
 }
 
-function closeServer(): Promise<void> {
-  return new Promise((resolve) => {
-    server.closeAllConnections()
-    server.close(() => resolve())
-  })
+let transport: NpmHttpGetTransport
+
+function getConnections(): number {
+  return openResponses.size
 }
 
-function getConnections(): Promise<number> {
-  return new Promise((resolve, reject) =>
-    server.getConnections((err, count) => (err ? reject(err) : resolve(count))),
-  )
-}
-
-/** fake timers 下推进真实 IO（setImmediate 未被 fake）：等 loopback header 到达客户端 */
+/** fake timers 下推进异步链（setImmediate 未被 fake）：让假传输回调推进到 stall/budget timer 已注册 */
 async function flushIo(): Promise<void> {
   for (let i = 0; i < 8; i++) await new Promise<void>((r) => setImmediate(r))
 }
@@ -185,7 +216,6 @@ const unhandled: unknown[] = []
 const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
 
 beforeAll(() => {
-  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'
   process.on('unhandledRejection', onUnhandled)
   process.on('uncaughtException', onUnhandled)
 })
@@ -198,20 +228,20 @@ afterAll(async () => {
   expect(unhandled).toEqual([])
 })
 
-beforeEach(async () => {
+beforeEach(() => {
   behavior = 'complete'
   withIntegrity = true
-  originalRegistry = process.env.NPM_CONFIG_REGISTRY
   nodeModulesDir = mkdtempSync(join(tmpdir(), 'stall-test-nm-'))
-  await startServer()
-  process.env.NPM_CONFIG_REGISTRY = baseUrl
+  tarballRequested = new Promise<void>((r) => { resolveTarballRequested = r })
+  tarballClosed = new Promise<void>((r) => { resolveTarballClosed = r })
+  openResponses = new Set()
+  transport = createTransport()
+  vi.stubEnv('NPM_CONFIG_REGISTRY', TEST_REGISTRY)
 })
 
-afterEach(async () => {
+afterEach(() => {
   vi.useRealTimers()
-  await closeServer()
-  if (originalRegistry === undefined) delete process.env.NPM_CONFIG_REGISTRY
-  else process.env.NPM_CONFIG_REGISTRY = originalRegistry
+  vi.unstubAllEnvs()
   rmSync(nodeModulesDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 
@@ -220,7 +250,7 @@ describe('tarball stall 兜底 — 触发路径（默认 60s 窗口，fake timer
   // no-op catch 占位（派生 promise 为 fulfilled 态），避免 unhandledRejection 噪声；
   // 断言仍走原 promise
   const installForStall = (): { promise: Promise<void> } => {
-    const promise = installPackage('fake-pkg', nodeModulesDir)
+    const promise = installPackage('fake-pkg', nodeModulesDir, { transport })
     promise.catch(() => {})
     return { promise }
   }
@@ -230,8 +260,8 @@ describe('tarball stall 兜底 — 触发路径（默认 60s 窗口，fake timer
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const { promise } = installForStall()
-    await tarballRequested // 请求到达服务器（header 已 writeHead + flushHeaders）
-    await flushIo() // header 经 loopback 到达客户端 → stall timer 已启动
+    await tarballRequested // 请求到达传输（header 已就绪）
+    await flushIo() // header 经传输到达客户端 → stall timer 已启动
     await vi.advanceTimersByTimeAsync(60_000)
     vi.useRealTimers()
 
@@ -239,9 +269,9 @@ describe('tarball stall 兜底 — 触发路径（默认 60s 窗口，fake timer
     await expect(promise).rejects.toMatchObject({ code: 'network' })
     await expect(promise).rejects.toThrow(/no data received for 60000ms \(stalled connection\)/)
 
-    // 流被 destroy：server 侧连接已被客户端终止（无句柄泄漏）
+    // 流被 destroy：传输侧响应流已关闭（无句柄泄漏）
     await withTimeout(tarballClosed, 1000)
-    expect(await getConnections()).toBe(0)
+    expect(getConnections()).toBe(0)
 
     // 失败的 tmp 目录被清理、目标目录不出现半成品
     expect(existsSync(join(nodeModulesDir, 'fake-pkg.tmp'))).toBe(false)
@@ -264,7 +294,7 @@ describe('tarball stall 兜底 — 触发路径（默认 60s 窗口，fake timer
     await expect(promise).rejects.toThrow(/stalled connection/)
 
     await withTimeout(tarballClosed, 1000)
-    expect(await getConnections()).toBe(0)
+    expect(getConnections()).toBe(0)
     expect(existsSync(join(nodeModulesDir, 'fake-pkg.tmp'))).toBe(false)
   })
 
@@ -275,7 +305,7 @@ describe('tarball stall 兜底 — 触发路径（默认 60s 窗口，fake timer
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     const { promise } = installForStall()
     await tarballRequested
-    await flushIo() // 部分 body 也经 loopback 到达，gunzip 已被 pipe 挂载
+    await flushIo() // 部分 body 也经传输到达，gunzip 已被 pipe 挂载
     await vi.advanceTimersByTimeAsync(60_000)
     vi.useRealTimers()
 
@@ -286,7 +316,7 @@ describe('tarball stall 兜底 — 触发路径（默认 60s 窗口，fake timer
     await expect(promise).rejects.toThrow(/stalled connection/)
 
     await withTimeout(tarballClosed, 1000)
-    expect(await getConnections()).toBe(0)
+    expect(getConnections()).toBe(0)
     expect(existsSync(join(nodeModulesDir, 'fake-pkg.tmp'))).toBe(false)
   })
 
@@ -320,7 +350,7 @@ describe.skipIf(
     // gzip 后 ~26KB（24KB 随机 hex 压缩后实测 26265-26300B，20 次分布 ±0.13%）/
     // 2KB 块 × 13 chunks 每 40ms ≈ 480ms 总时长 > 300ms 窗口——
     // 成功即证明 stall timer 被每个 data chunk 持续刷新（非总墙钟语义）
-    await expect(installPackage('fake-pkg', nodeModulesDir, { timeout: 300 })).resolves.toBeUndefined()
+    await expect(installPackage('fake-pkg', nodeModulesDir, { timeout: 300, transport })).resolves.toBeUndefined()
 
     const pkgJson = JSON.parse(readFileSync(join(nodeModulesDir, 'fake-pkg', 'package.json'), 'utf-8'))
     expect(pkgJson.name).toBe('fake-pkg')
@@ -332,7 +362,7 @@ describe.skipIf(
     behavior = 'trickle'
     withIntegrity = true
 
-    await expect(installPackage('fake-pkg', nodeModulesDir, { timeout: 300 })).resolves.toBeUndefined()
+    await expect(installPackage('fake-pkg', nodeModulesDir, { timeout: 300, transport })).resolves.toBeUndefined()
 
     expect(existsSync(join(nodeModulesDir, 'fake-pkg', 'package.json'))).toBe(true)
     expect(existsSync(join(nodeModulesDir, 'fake-pkg.tmp'))).toBe(false)
@@ -343,7 +373,7 @@ describe.skipIf(
     withIntegrity = true
 
     // 真实定时器 250ms 触发；若旋钮未接入 stall 窗口则需等 60s → 用例超时失败
-    const promise = installPackage('fake-pkg', nodeModulesDir, { timeout: 250 })
+    const promise = installPackage('fake-pkg', nodeModulesDir, { timeout: 250, transport })
     await expect(promise).rejects.toBeInstanceOf(NpmInstallError)
     await expect(promise).rejects.toMatchObject({ code: 'network' })
     await expect(promise).rejects.toThrow(/no data received for 250ms/)
@@ -364,10 +394,10 @@ describe('网络预算兜底（budgetMs 总上界，fake timers）', () => {
     // trickle-slow（200ms/2KB）：500ms 推进窗口内最多 2 个 chunk（≈4KB ≪ content-length
     // 26KB），数据在预算拍点前不可能传满 → final 不会 'end' → 成功 resolve 路径被排除，
     // reject 为唯一 settle 路径（trickle 40ms 节奏 ~480ms 传完，会与 budget 拍点竞速，偶现假绿）
-    const promise = installPackage('fake-pkg', nodeModulesDir, { timeout: 300_000, budgetMs: 500 })
+    const promise = installPackage('fake-pkg', nodeModulesDir, { timeout: 300_000, budgetMs: 500, transport })
     promise.catch(() => {})
     await tarballRequested
-    await flushIo() // header 经 loopback 到达，stall/budget timer 均已启动
+    await flushIo() // header 经传输到达，stall/budget timer 均已启动
     await vi.advanceTimersByTimeAsync(500)
     vi.useRealTimers()
 
@@ -384,7 +414,7 @@ describe('既有安装成功路径回归（stall 兜底不破坏正常流）', (
     behavior = 'complete'
     withIntegrity = true
 
-    await expect(installPackage('fake-pkg', nodeModulesDir)).resolves.toBeUndefined()
+    await expect(installPackage('fake-pkg', nodeModulesDir, { transport })).resolves.toBeUndefined()
 
     const pkgJson = JSON.parse(readFileSync(join(nodeModulesDir, 'fake-pkg', 'package.json'), 'utf-8'))
     expect(pkgJson.name).toBe('fake-pkg')
@@ -397,10 +427,11 @@ describe('既有安装成功路径回归（stall 兜底不破坏正常流）', (
     behavior = 'complete'
     withIntegrity = false
 
-    await expect(installPackage('fake-pkg', nodeModulesDir)).resolves.toBeUndefined()
+    await expect(installPackage('fake-pkg', nodeModulesDir, { transport })).resolves.toBeUndefined()
 
     const pkgJson = JSON.parse(readFileSync(join(nodeModulesDir, 'fake-pkg', 'package.json'), 'utf-8'))
     expect(pkgJson.name).toBe('fake-pkg')
+    expect(pkgJson.version).toBe('1.0.0')
     expect(existsSync(join(nodeModulesDir, 'fake-pkg', 'index.js'))).toBe(true)
     expect(existsSync(join(nodeModulesDir, 'fake-pkg.tmp'))).toBe(false)
   })
