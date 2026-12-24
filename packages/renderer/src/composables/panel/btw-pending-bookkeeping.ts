@@ -30,7 +30,8 @@
  * - 应答：store 族在 extensionUIStore 出队（useExtensionUI.respond）；dialog 族走
  *   respondBtwDialog（useBtwTabData——送达才出队，未送达保持挂起可重试）；
  * - 失效：事件帧一路单入口 `invalidateBtwRequests`（bus 'requests-invalidated'——runtime
- *   非 respond 终结的单一出口，订阅壳薄委托）：逐条撤下 dialog 渲染载荷 + 行内提示置位。
+ *   终结广播的单一出口（非 respond 终结与 respond 跨端应答 reason='responded' 同帧型），
+ *   订阅壳薄委托）：逐条撤下 dialog 渲染载荷 + 行内提示置位。
  *   store 族挂起的失效出账在 extensionUIStore（useExtensionUI invalidated 订阅
  *   removeRequest），不经本簿记。失效通道只有事件帧：runtime 单独重启（renderer 存活）时
  *   其 pending 内存表清零、空清单不广播失效帧，dialog 族遗留渲染载荷无失效通道——已接受
@@ -43,12 +44,14 @@
  * 无超时语义：本簿记不含任何墙钟（D8——pi 源 dialog 无超时，plugin 超时撤窗契约不套用）。
  */
 import { reactive } from 'vue'
+import { EXTENSION_INTERACT_METHODS } from '@taiji/shared'
 import type { InternalEvent } from '@taiji/core'
 import type { DialogRequest } from '@taiji/ui/extension-host'
 import { useExtensionUIStore } from '@/stores/extension-ui'
 
-/** D8 简单 dialog 方法集（权限审批 ctx.ui.select 同通道，不单设路由） */
-const BTW_DIALOG_METHODS: readonly string[] = ['confirm', 'select', 'input', 'editor']
+// D8 简单 dialog 方法集（权限审批 ctx.ui.select 同通道，不单设路由）——
+// 引用 shared 单一源（禁本地手抄数组：shared 扩型时副本静默落后 → 新 dialog 不入账）
+const BTW_DIALOG_METHODS: readonly string[] = EXTENSION_INTERACT_METHODS
 
 /** dialog 族渲染载荷 FIFO（requestId dedup；确认条按 receivedAt 与 store 族合并排序） */
 // taste:allow-no-data-owner W24-EX（btw-question M3-c 行内豁免，registry §4 ⑧ 已落定（2026-09-22））：dialog 族渲染载荷 FIFO（非 GUI 数据本体——GUI 呈现副本归确认条实例态）

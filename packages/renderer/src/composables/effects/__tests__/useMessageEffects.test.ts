@@ -45,6 +45,7 @@ const storeMocks = vi.hoisted(() => ({
   panels: [] as Array<{ id: string; sessionId: string | null }>,
   activePanelId: 'root-panel',
   toastError: vi.fn(),
+  clearPlanReviewAnswered: vi.fn(),
   handleCompletion: vi.fn(),
   ensureStreamSubscription: vi.fn(),
   recordProviderCall: vi.fn(),
@@ -87,6 +88,9 @@ vi.mock('@/stores/workflow-next', () => ({
 }))
 vi.mock('@/composables/useToast', () => ({
   useToast: () => ({ error: storeMocks.toastError }),
+}))
+vi.mock('@/stores/plan-store', () => ({
+  usePlanStore: () => ({ clearPlanReviewAnswered: storeMocks.clearPlanReviewAnswered }),
 }))
 vi.mock('@/composables/effects/useCompletionNotify', () => ({
   handleCompletion: storeMocks.handleCompletion,
@@ -357,6 +361,15 @@ describe('createInboundEffects（§11.4 InboundEffects 接线）', () => {
     // zh-CN 默认 locale：i18n 前缀 + 透传 runtime message
     expect(storeMocks.markSessionError).toHaveBeenCalledWith('s1', '会话请求失败：No active session for extension response: s1')
     expect(storeMocks.toastError).toHaveBeenCalledWith('会话请求失败：No active session for extension response: s1')
+    // 非拒绝词表错误码：不触发乐观态回滚
+    expect(storeMocks.clearPlanReviewAnswered).not.toHaveBeenCalled()
+  })
+
+  it('onSessionError 带应答拒绝错误码（无活跃 client 分支重归类为 extension_response_send_failed）→ 回滚乐观态 clearPlanReviewAnswered', () => {
+    effects.onSessionError!('s1', { code: 'extension_response_send_failed', message: 'No active session for extension response: s1' })
+
+    expect(storeMocks.clearPlanReviewAnswered).toHaveBeenCalledWith('s1')
+    expect(storeMocks.markSessionError).toHaveBeenCalledWith('s1', '会话请求失败：No active session for extension response: s1')
   })
 })
 

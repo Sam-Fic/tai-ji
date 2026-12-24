@@ -1,3 +1,12 @@
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
+import type { ImageCacheWriteImage } from '@taiji/shared'
+import { getImageSourceReadPort, getArtifactPreviewReadPort, getImageCacheWritePort, getArtifactCachePutPort, getArtifactLoopbackUrlPort, localFileRead } from '@/lib/ipc'
+import { readBinary, readBinaryIfChanged } from '@taiji/core/transport/api/domains/file'
+import { REMOTE_HANDLING_HINTS, guardRemoteHandling, remoteHandlingActive, type RemoteHandlingHintKind } from '../remote-mode-handling'
+const coreState = vi.hoisted(() => ({ remote: false }))
+vi.mock('@taiji/core', () => ({
+  isRemoteProxyMode: () => coreState.remote,
+}))
 /**
  * lib/ipc 产物 / 图片 port 工厂单测（remote-host-parity E9/E10/E15/F18）。
  *
@@ -14,8 +23,6 @@
  * `api` 捕获 stub（api 在模块 import 时刻一次性读取，静态 import 场景恒无 IPC）。
  * 运行：cd packages/renderer && npx vitest run src/lib/__tests__/ipc.test.ts
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { ImageCacheWriteImage } from '@taiji/shared'
 
 vi.mock('@taiji/core/transport/api/domains/file', () => ({
   readBinary: vi.fn(async (_sessionId: string, path: string) => ({
@@ -32,15 +39,6 @@ vi.mock('@taiji/core/transport/api/domains/file', () => ({
   ),
 }))
 
-import {
-  getImageSourceReadPort,
-  getArtifactPreviewReadPort,
-  getImageCacheWritePort,
-  getArtifactCachePutPort,
-  getArtifactLoopbackUrlPort,
-  localFileRead,
-} from '@/lib/ipc'
-import { readBinary, readBinaryIfChanged } from '@taiji/core/transport/api/domains/file'
 
 const SID = '0199aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa'
 
@@ -127,4 +125,54 @@ describe('electronAPI 通道 port（无 IPC = undefined，core 侧 no-op/显式�
     await expect(ipc.localFileRead('/abs/path')).resolves.toEqual({ content: 'body', reason: 'whitelisted' })
     expect(localFileReadInvoke).toHaveBeenCalledWith('/abs/path')
   })
+})
+
+// ===== 并入自 remote-mode-handling.test.ts（机械合并：test-growth 文件数棘轮）=====
+describe("merged:remote-mode-handling.test.ts", () => {
+// remote-mode-handling seam 单测（remote-host-parity F25–F32 seam 判据 + 提示键登记）。
+//
+// lib 纯函数单测同目录归并：@taiji/core 仅 seam 图消费，本图零 core 依赖（vi.mock 打断）。
+
+
+
+
+
+const ALL_KINDS = Object.keys(REMOTE_HANDLING_HINTS) as RemoteHandlingHintKind[]
+
+describe('remote-mode-handling seam（F25–F32 判据 + 提示键登记）', () => {
+  beforeEach(() => {
+    coreState.remote = false
+  })
+
+  it('本地模式：guard 恒 false 且零通知，remoteHandlingActive false（调用方行为不变）', () => {
+    const notify = vi.fn()
+    for (const kind of ALL_KINDS) {
+      expect(guardRemoteHandling(kind, notify)).toBe(false)
+    }
+    expect(notify).not.toHaveBeenCalled()
+    expect(remoteHandlingActive()).toBe(false)
+  })
+
+  it('远程模式：guard 返回 true 并以登记键回调（九键逐一），remoteHandlingActive true', () => {
+    coreState.remote = true
+    const notify = vi.fn()
+    for (const kind of ALL_KINDS) {
+      notify.mockClear()
+      expect(guardRemoteHandling(kind, notify)).toBe(true)
+      expect(notify).toHaveBeenCalledTimes(1)
+      expect(notify).toHaveBeenCalledWith(REMOTE_HANDLING_HINTS[kind])
+    }
+    expect(remoteHandlingActive()).toBe(true)
+  })
+
+  it('登记表 keyspace 全部落在 remoteMode.* 命名空间（文案键对账锚）', () => {
+    for (const key of Object.values(REMOTE_HANDLING_HINTS)) {
+      expect(key.startsWith('remoteMode.')).toBe(true)
+    }
+    // 九个处置点一个不少（F25–F32 = exportLocalOnly / speakDisabled / attachPickGuide /
+    // extensionDirInstall / oauthCallback / quotaCookieRefresh / importScanHost /
+    // importScanLocal / revealDisabled）
+    expect(ALL_KINDS).toHaveLength(9)
+  })
+})
 })

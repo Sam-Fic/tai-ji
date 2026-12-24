@@ -1337,7 +1337,7 @@ describe("server", () => {
       await expect(p2).resolves.toEqual({ ok: true });
     });
 
-    it("ack 两阶段（R9-2）：{ack:true} 不终结等待，最终帧才 settle", async () => {
+    it("ack 两阶段（R9-2）：dialog 类 host/askUser 的 {ack:true} 不终结等待，最终帧才 settle", async () => {
       const { server, sink } = makeServer();
       const p = server.reverseRequest("host/askUser", { runId: "r", request: { method: "select", id: "1" } });
       await sink.waitFor((f) => f.id === "rev-1", "rev-1");
@@ -1355,6 +1355,20 @@ describe("server", () => {
       // 第二段：最终结果帧 → settle
       server.handleFrame({ id: "rev-1", result: { value: "picked" } });
       await expect(p).resolves.toEqual({ value: "picked" });
+    });
+
+    it("fire-and-forget 的 host/askUser（setStatus）：唯一 {ack:true} 即终局 UiResponse，直接 settle（不当第一段 ack）", async () => {
+      const { server, sink } = makeServer();
+      const p = server.reverseRequest("host/askUser", {
+        runId: "r",
+        request: { method: "setStatus", id: "s1", statusKey: "todo" },
+      });
+      await sink.waitFor((f) => f.id === "rev-1", "rev-1");
+
+      // 宿主对非 dialog 只回一帧 {ack:true}（终局）——若被当第一段 ack，pending 永挂，
+      // 引擎 L1 FIFO 队首永久阻塞，后续 ask_user select 永不转发（2026-12 静默挂起根因）
+      server.handleFrame({ id: "rev-1", result: { ack: true } });
+      await expect(p).resolves.toEqual({ ack: true });
     });
 
     it("error 应答 → reject（文案含 rejected 前缀与结构化 error 帧）", async () => {

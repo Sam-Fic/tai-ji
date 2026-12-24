@@ -181,11 +181,12 @@ const formChannel = createFormRequestChannel({
   onIngested: (sid) => syncPlanReviewWindow(sid),
   onInvalidated: (sid, requestIds, removed) => {
     // D1 invalidated 锚点（form-hang-fix）：runtime 非 respond 终结（plan-aborted /
-    // turn-aborted / session-destroyed 三类触发源，runtime 侧单一出口）均无后续 turn 预期，pendingSend 等
-    // message_start 必然空等——按帧 sid 收口。clearPendingSend 幂等，与 message_start /
-    // respond 锚点并发竞争无副作用。chatStore 现取：本订阅是模块级单例、生命周期跨
-    // Panel 实例（首个使用者挂上后永驻），事件到达时点 pinia 必已 active（与
-    // formPartitions.get 的现取同模式），现取安全。
+    // turn-aborted / session-destroyed 三类触发源）与 respond 跨端应答（reason='responded'，
+    // 另一侧壳收到后本钩子同样触发——均已无后续本侧 turn 预期或已由应答方 pi turn 接管）
+    // 均无后续本侧 turn 预期，pendingSend 等 message_start 必然空等——按帧 sid 收口。
+    // clearPendingSend 幂等，与 message_start / respond 锚点并发竞争无副作用。chatStore
+    // 现取：本订阅是模块级单例、生命周期跨 Panel 实例（首个使用者挂上后永驻），事件到达时点
+    // pinia 必已 active（与 formPartitions.get 的现取同模式），现取安全。
     useChatStore().clearPendingSend(sid)
     // D7⑤ 终结清理（失效支）：挂起终结后对应分键草稿即删（切走切回不丢 ≠ 终结后残留）
     clearBtwBarDrafts(sid, requestIds)
@@ -213,6 +214,9 @@ const formChannel = createFormRequestChannel({
     // 同步镜像，幂等）。
     syncPlanReviewWindow(sid)
     if (isPlanReviewRequest(target)) usePlanStore().markPlanReviewAnswered(sid)
+    // 注：本处置标只证明帧已出站（WS OPEN）；runtime 若回 extension_response_unknown_request /
+    // _send_failed（不经本钩子，走 session 错误通路），由 useMessageEffects.handleSessionError
+    // 调 planStore.clearPlanReviewAnswered 回滚。
     // D1 分型锚点（form-hang-fix）：cancel 型（result === null——Esc / 取消按钮 / cancel()
     // 同链）送达后 pi 无后续 turn 事件预期，pendingSend 等 message_start 必然空等（假忙
     // 窗口病灶）——送达即收口。提交型（result !== null）不清：pi 起 turn，pendingSend
@@ -232,8 +236,10 @@ const formChannel = createFormRequestChannel({
 })
 
 // ── 挂起请求失效广播订阅（P2-2 失效链，模块级单订阅永驻）──
-// runtime 在非 respond 路径终结挂起（abort turn / 退出 plan / session 销毁）时
-// 广播 extension:requestsInvalidated → core bridge 归一为 'requests-invalidated' 事件。
+// runtime 终结挂起（非 respond：abort turn / 退出 plan / session 销毁；respond：另一平级
+// 客户端先应答，reason='responded'——双壳是直连 runtime WS 的平级独立客户端，应答方的
+// 「已作答」只在本地分区摘除，另一侧靠本帧同步收起表单）时广播 extension:requestsInvalidated
+// → core bridge 归一为 'requests-invalidated' 事件。
 // 收到即按帧摘除（factory invalidate：先捕获摘除前条目再摘，桌面扩展段在 onInvalidated
 // 钩子）：审批条/表单随之消失，消除「僵尸 ready 点击静默无效」残留。摘除按 requestId
 // 精确且幂等，多实例/重复帧无副作用。

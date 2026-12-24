@@ -292,9 +292,10 @@ describe("extension-logger", () => {
 			rmSync(tmpAgentDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 		});
 
-		it("均未注入时 no-op：debug/warn/error 调用后 logs 目录都不创建（裸 pi 用户零磁盘影响）", () => {
+		it("均未注入时 no-op：debug/info/warn/error 调用后 logs 目录都不创建（裸 pi 用户零磁盘影响）", () => {
 			const logger = createLogger("bare-ext", pi);
 			logger.debug("d");
+			logger.info("i");
 			logger.warn("w");
 			logger.error("e");
 			expect(existsSync(join(tmpAgentDir, "logs"))).toBe(false);
@@ -315,6 +316,23 @@ describe("extension-logger", () => {
 			expect(content).toContain("session maintenance ran");
 			expect(content).toContain('"session":"s-1"');
 			// debug 仍不走 appendEntry（EXT_LOG 只改落盘档位，不改通道路由）
+			expect(appendSpy).not.toHaveBeenCalled();
+		});
+
+		it("仅 TAIJI_AGENT_EXT_LOG=1：info 调用以 info 级落盘（含 data），不走 appendEntry", () => {
+			process.env.TAIJI_AGENT_EXT_LOG = "1";
+			vi.setSystemTime(new Date("2026-08-01T12:34:56.789Z"));
+
+			const logger = createLogger("extlog-info", pi);
+			logger.info("dialog queue settle", { id: "r1", outcome: "cancelled" });
+
+			const logFile = join(tmpAgentDir, "logs", "extlog-info-2026-08-01.log");
+			expect(existsSync(logFile)).toBe(true);
+			const content = readFileSync(logFile, "utf8");
+			expect(content).toContain("[info]");
+			expect(content).toContain("dialog queue settle");
+			expect(content).toContain('"outcome":"cancelled"');
+			// info 是托管观测档（文件日志），不进 appendEntry（session 流审计通道）
 			expect(appendSpy).not.toHaveBeenCalled();
 		});
 

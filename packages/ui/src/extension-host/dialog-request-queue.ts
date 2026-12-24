@@ -22,6 +22,7 @@ import {
   registerSessionCleanup,
   useSessionScopedState,
 } from '@taiji/core/foundation/use-session-scoped-state'
+import type { ExtensionInteractMethod } from '@taiji/shared'
 
 // ── IF1: DialogRequest（统一内部协议，bridge → queue 的契约，ui 包本地定义） ──
 
@@ -37,7 +38,8 @@ export interface DialogRequest {
   sessionId: string
   /** 全局唯一（pi 侧由 runtime 生成，plugin 侧由 runtime UiRequestQueue 生成，两族天然不冲突） */
   requestId: string
-  method: 'confirm' | 'select' | 'input' | 'editor'
+  /** dialog 方法词表（SSOT = @taiji/shared EXTENSION_INTERACT_METHODS，禁本地手抄副本） */
+  method: ExtensionInteractMethod
   title?: string
   message?: string
   options?: DialogRequestOption[]
@@ -54,6 +56,15 @@ export interface DialogRequest {
 export interface DialogRequestSource {
   /** 订阅 ui-request 事件（S2 InternalEventBus ui-request 的适配入口）。返回退订函数 */
   onUiRequest(handler: (req: DialogRequest) => void): () => void
+  /**
+   * 订阅挂起请求终结广播（壳 source 把 bus 'requests-invalidated' 适配成它）。
+   * 终结源 = 另一侧壳先作答（reason='responded'）与非 respond 终结（回合中止 /
+   * 退出 plan / 会话销毁）——队列靠本通路同步收起普通 dialog，否则另一侧已答完的
+   * dialog 仍挂屏，用户点击才收到「请求已终结」报错。
+   * 必填：漏接失效链无运行期症状、只有另一侧已答完的 dialog 仍挂屏这一远场表现，
+   * 故由类型强制（新壳实现 source 时漏写即编译红）。
+   */
+  onInvalidate(handler: (sessionId: string, requestIds: readonly string[]) => void): () => void
 }
 
 // ── DM2: UiResponseTransport（响应回传注入接口，壳提供实现，单测传 mock） ──
@@ -105,6 +116,11 @@ export interface DialogRequestQueue {
   respond(requestId: string, result: boolean | string | null): void
   /** 用户取消（等价 respond(requestId, null)） */
   cancel(requestId: string): void
+  /**
+   * 外部终结摘除（requests-invalidated 广播）：按 requestId 集合摘除指定分区的条目。
+   * 幂等；空清单或分区不存在（无待摘条目）no-op 不建分区；计数登记同步递减。
+   */
+  invalidate(sessionId: string, requestIds: readonly string[]): void
   /**
    * 清空指定 session 分区内容（pending/responding 写入空态；remote-use D5/U6 exited 分通道重置）。
    *
@@ -163,10 +179,10 @@ export function createDialogRequestQueue(
     if (count) shiftPendingCount(sid, -count)
   })
 
-  // ── 出队工具：按 requestId 精确移除（不假设队首）+ 刷新队首 ──
-  function dequeueByRequestId(sid: string, requestId: string): void {
+  // ── 出队工具：按 requestId 集合精确移除（不假设队首）+ 刷新队首 ──
+  function removeByRequestIds(sid: string, ids: ReadonlySet<string>): void {
     state.updateFor(sid, (s) => {
-      const next = s.pending.filter((r) => r.requestId !== requestId)
+      const next = s.pending.filter((r) => !ids.has(r.requestId))
       if (next.length === s.pending.length) return // 无目标：静默忽略（ERR1），不触发响应性
       const removed = s.pending.length - next.length
       s.pending = next
@@ -174,6 +190,10 @@ export function createDialogRequestQueue(
       // 计数登记与分区同步递减（实际移除才调——ERR1 早退分支不触）
       shiftPendingCount(sid, -removed)
     })
+  }
+
+  function dequeueByRequestId(sid: string, requestId: string): void {
+    removeByRequestIds(sid, new Set([requestId]))
   }
 
   // ── 入队：requestId dedup 单一入口（ERR2） ──
@@ -194,11 +214,14 @@ export function createDialogRequestQueue(
 
   // ── 订阅（M1 竞态修复：handler 捕获事件 sid，updateFor 写入事件所属分区） ──
   const unsubUiRequest = source.onUiRequest(enqueue)
+  // 终结广播订阅（跨端应答同步收起的唯一入口；onInvalidate 必填，无「该壳不接」分支）
+  const unsubInvalidate = source.onInvalidate((sid, ids) => invalidate(sid, ids))
 
   // scope dispose 退订（防 listener 翻倍，项目规则 #2）；计数清理注册同点反注册
   // （无 scope 上下文时 onScopeDispose 落空、条目保留，与 useSessionScopedState 同语义）
   onScopeDispose(() => {
     unsubUiRequest()
+    unsubInvalidate()
     unregisterCountCleanup()
   })
 
@@ -238,6 +261,14 @@ export function createDialogRequestQueue(
     respond(requestId, null)
   }
 
+  /** 外部终结摘除（requests-invalidated）：分区不存在则 no-op（updateFor 会惰性建分区，
+   *  照搬会让终结广播本身制造常驻空分区，与 resetFor 同款前置检查） */
+  function invalidate(sid: string, requestIds: readonly string[]): void {
+    if (!sid || requestIds.length === 0) return
+    if (!state.hasPartition(sid)) return
+    removeByRequestIds(sid, new Set(requestIds))
+  }
+
   /** 当前 session 是否有匹配的 pending 请求（filter 可选；非响应式查询） */
   function hasRequest(filter?: (r: DialogRequest) => boolean): boolean {
     const pending = current.value.pending
@@ -265,6 +296,7 @@ export function createDialogRequestQueue(
     hasRequest,
     respond,
     cancel,
+    invalidate,
     resetFor,
   }
 }

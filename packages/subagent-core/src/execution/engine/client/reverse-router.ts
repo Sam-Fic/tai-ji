@@ -7,27 +7,39 @@
 // 的时间窗已删——分发异常经 sendResponse 链与进程退出链自然收口）：
 //   - 快答数据范围（host/log / host/streamDelta /
 //     host/childSpawned / host/childStateChanged）：分发 + 回 {ok:true}；
-//   - 人机交互通道（host/askUser）：ack 两阶段——收即回 {ack:true}，
-//     handler 结果异步补帧②；未注入 handler → {unsupported:true}；
+//   - 人机交互通道（host/askUser）：ack 分岔——仅 dialog 类请求（select/confirm/
+//     input/editor，判据单源 isDialogMethod）走 ack 两阶段（收即回 {ack:true}，
+//     handler 结果异步补帧②）；fire-and-forget 类只发一帧终局结果（其终局
+//     UiResponse 本即 {ack:true}）；未注入 handler → {unsupported:true}；
 //   - 未知 host/* 通道 → {unsupported:true}（引擎自行降级，不重试）。
 //     [permission 通道退役 2026-09-13] 原 host/permission 分支已删（两引擎
 //     permissionMode=native 零 emit、core 零注入）。
 
 import {
-  getLogger,
+  isDialogMethod,
   REVERSE_CHANNEL_TIMEOUT_CLASS,
   type HostAskUserParams,
   type HostChildSpawnedParams,
   type HostChildStateChangedParams,
   type HostLogParams,
   type HostStreamDeltaParams,
+  type LogLevel,
   type UiRequest,
 } from "@zhushanwen/subagent-engine-sdk";
 
 import type { SpawnedChildrenMirror } from "./mirror.ts";
 import type { RunRoute } from "./engine-client.ts";
-import { getHostUiRequestEndpoint } from "../host/host-ui-endpoint.ts";
+import {
+  getHostUiRequestEndpoint,
+  getHostUiRequestEndpointAbsence,
+  markHostUiRequestEndpointMissingWarned,
+} from "../host/host-ui-endpoint.ts";
+import { getLogger } from "../../../core/logger.ts";
 
+/** 唯一日志出口 = core facade（级别只作过滤、不作 sink 分岔）：宿主壳（pi-host）桥
+ *  extension-logger——debug/info 落文件日志（TAIJI_AGENT_EXT_LOG=1 托管恒注入即落盘），
+ *  warn/error 走 appendEntry 审计通道。SDK facade 在本进程（core）无注入 sink，其缺省
+ *  console 出口把 warn/error 打到宿主 stderr、与同模块 info 不在同一可诊断通道。 */
 const logger = getLogger("subagents");
 
 /** 路由器依赖范围（EngineClient 注入；全部单向引用，无回环持有）。 */
@@ -62,10 +74,21 @@ export function routeReverseRequest(deps: ReverseRouterDeps, frame: { id: string
 }
 
 /**
- * 人机交互通道 ack 两阶段（R9-2）：先回 {ack:true}，handler 结果异步补帧②。
- * **不计时**——已 ack 的等待属人机交互异步等待，不参与任何 in-flight 超时；
- * handler 永不 resolve（用户不答）也不判引擎故障。handler 抛错兜底
- * {cancelled:true}（dialog-queue 应答链同款语义）。
+ * 人机交互通道 ack 两阶段（R9-2）：只对 dialog 类请求（select/confirm/input/editor）
+ * 先回 `{ack:true}`，handler 结果异步补帧②。**不计时**——已 ack 的等待属人机交互异步
+ * 等待，不参与任何 in-flight 超时；handler 永不 resolve（用户不答）也不判引擎故障。
+ * handler 抛错兜底 `{cancelled:true}`（dialog-queue 应答链同款语义）。
+ *
+ * fire-and-forget 类（notify/setStatus/setWidget/setTitle/set_editor_text 及未知
+ * method）不走两阶段：只发一帧终局结果（handler 转发后回 `{ack:true}`）。它们子进程
+ * output() 完即返回、不等响应（pi 1.8.0 实装锚点：node_modules/@earendil-works/
+ * pi-coding-agent/dist/modes/rpc/rpc-mode.js:92-101 notify / :106-115 setStatus /
+ * :128-141 setWidget / :148-156 setTitle / :165-173 set_editor_text 只 output()，
+ * 不注册 pending；dialog 类走 createDialogPromise :52-84 注册 pending 等回包），
+ * 若也先发第一段 `{ack:true}`，其终局 UiResponse 正是同形的 `{ack:true}`，引擎侧
+ * settleReverse 无法区分（两帧都当「第一段 ack」）——host/askUser pending 永挂、
+ * 引擎 L1 FIFO 队首永久阻塞，后续 dialog 请求（含 ask_user select）永不转发
+ * （2026-12 subagent ask_user 生产静默挂起根因）。
  */
 function handleInteractionRequest<P>(
   deps: ReverseRouterDeps,
@@ -74,16 +97,37 @@ function handleInteractionRequest<P>(
   extract: (params: unknown) => P,
 ): void {
   if (handler === undefined) {
+    // 未注入应答端分两类（host-ui-endpoint 槽的缺失态）：
+    //  - headless：设计内不注入（ui-request-handler-factory 返回 undefined → 壳传 null），
+    //    降级到 {unsupported:true} 是预期形态，debug 留档（不打 warn，不刷屏）；
+    //  - unregistered：GUI 宿主接线缺口（生产曾静默：引擎收 unsupported 自行降级、宿主侧
+    //    零留痕——subagent ask_user 生产静默挂起排障的关键缺口之一）。warn-once（按
+    //    engineId 去重，headless 下每次 setStatus/setWidget 逐请求告警的刷屏根除）+ 恢复指引。
+    if (getHostUiRequestEndpointAbsence() === "headless") {
+      logger.debug(
+        `[engine-client:${deps.engineId}] ${frame.method} headless host has no ui handler (by design), ` +
+          `answering {unsupported:true} (frameId=${frame.id})`,
+      );
+    } else if (markHostUiRequestEndpointMissingWarned(deps.engineId)) {
+      logger.warn(
+        `[engine-client:${deps.engineId}] ${frame.method} no host handler bound, answering {unsupported:true} ` +
+          `(frameId=${frame.id}); recovery: check that subagent-workflow session_start initSession ` +
+          `injected the uiRequestHandler (setHostUiRequestEndpoint)`,
+      );
+    }
     deps.sendResponse(frame.id, { unsupported: true });
     return;
   }
-  deps.sendResponse(frame.id, { ack: true });
   let input: P;
   try {
     input = extract(frame.params);
   } catch {
     deps.sendResponse(frame.id, { cancelled: true });
     return;
+  }
+  const method = (input as { method?: unknown } | null)?.method;
+  if (typeof method === "string" && isDialogMethod(method)) {
+    deps.sendResponse(frame.id, { ack: true });
   }
   void (async () => {
     try {
@@ -138,8 +182,22 @@ async function dispatchDataPlane(deps: ReverseRouterDeps, method: string, params
   await DATA_PLANE_HANDLERS[method]?.(deps, params);
 }
 
+const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
+
+function isLogLevel(v: unknown): v is LogLevel {
+  return typeof v === "string" && (LOG_LEVELS as readonly string[]).includes(v);
+}
+
 function dispatchLog(deps: ReverseRouterDeps, p: HostLogParams): void {
-  logger[p.level](`[engine:${p.component}] ${p.message}`, p.data);
+  // 全级别同一 core facade sink（级别只作过滤，见文件头 logger 注释）。
+  // level 是跨版本引擎发来的 wire 值，可能落在四值词表外——直接当方法名索引会
+  // undefined 调用 TypeError；归一落 warn，日志文本保留原 level 字面量供排查。
+  const text = `[engine:${p.component}] ${p.message}`;
+  if (!isLogLevel(p.level)) {
+    logger.warn(`${text} (unknown level: ${String(p.level)})`, p.data);
+    return;
+  }
+  logger[p.level](text, p.data);
 }
 
 async function dispatchStreamDelta(deps: ReverseRouterDeps, p: HostStreamDeltaParams): Promise<void> {

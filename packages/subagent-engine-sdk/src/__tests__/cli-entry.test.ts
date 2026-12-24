@@ -4,7 +4,8 @@
 // debug 级不写 stderr（对齐 logger.ts CONSOLE_SINK 的「debug no-op」语义——引擎
 // stderr 落宿主 [rpc:stderr] 全量 console.error 链路，debug 刷屏会淹没真异常，
 // 常态路径的分级降噪依赖此跳过），warn/error 照旧落 stderr；host/log 反向请求
-// 全级别透传（level 随行，宿主侧自行分级——stderr 跳过不削减宿主可观测范围）。
+// 全级别透传（level 随行，宿主侧自行分级——stderr 跳过不削减宿主可观测范围），
+// 且 data 原样进载荷（宿主 dispatchLog 落盘诊断详情靠它）。
 // 子进程真进程形态（非 in-process spy）：sink 写的是子进程 process.stderr，必须
 // 经真实 stdio 管道取证；probe 脚本 tmpdir 自写自删（fs-guard 白名单）。
 
@@ -31,6 +32,7 @@ import { runEngineCliEntry } from ${JSON.stringify(`${SRC_URL_BASE}cli-entry.ts`
 import { getLogger } from ${JSON.stringify(`${SRC_URL_BASE}logger.ts`)};
 
 const reverseLevels = [];
+const reverseData = [];
 runEngineCliEntry({
   component: "sink-probe",
   server: {
@@ -38,6 +40,7 @@ runEngineCliEntry({
     reverseRequest(method, params) {
       if (method === "host/log" && params && typeof params.level === "string") {
         reverseLevels.push(params.level);
+        if (params.data !== undefined) reverseData.push(params.data);
       }
       return Promise.resolve({ ok: true });
     },
@@ -45,6 +48,7 @@ runEngineCliEntry({
 });
 const logger = getLogger("sink-probe");
 logger.debug("probe-debug-line");
+logger.info("probe-info-line", { detail: { id: "probe-1" } });
 logger.warn("probe-warn-line");
 logger.error("probe-error-line");
 // host/log 反向请求异步派发（microtask 链），让事件环跑一拍再回报。回报后由
@@ -52,6 +56,7 @@ logger.error("probe-error-line");
 // 落 stderr；子进程自关 stdin 对 pipe 形态不产生 EOF，宿主侧关才是真实链路）。
 setTimeout(() => {
   process.stdout.write("REVERSE " + JSON.stringify(reverseLevels) + "\\n");
+  process.stdout.write("REVERSE_DATA " + JSON.stringify(reverseData) + "\\n");
 }, 50);
 `;
 
@@ -121,9 +126,12 @@ describe("runEngineCliEntry logger sink：debug 不写 stderr（CONSOLE_SINK 语
     // warn/error 照旧落 stderr（兜底不丢）
     expect(stderr).toContain("[warn] [sink-probe] probe-warn-line");
     expect(stderr).toContain("[error] [sink-probe] probe-error-line");
-    // debug 不落 stderr：显式打点 + rl close 留痕两条路径都要静默
+    // debug/info 不落 stderr：显式打点 + rl close 留痕两条路径都要静默（info 是托管观测档，
+    // 经 host/log 落宿主 extension-logger 文件日志）
     expect(stderr).not.toContain("[debug]");
     expect(stderr).not.toContain("probe-debug-line");
+    expect(stderr).not.toContain("[info]");
+    expect(stderr).not.toContain("probe-info-line");
     expect(stderr).not.toContain("stdin closed");
 
     // host/log 反向请求全级别透传（debug 仍上报宿主，只是不刷 stderr）
@@ -135,7 +143,18 @@ describe("runEngineCliEntry logger sink：debug 不写 stderr（CONSOLE_SINK 语
       (reverseLine ?? "").slice("REVERSE ".length),
     );
     expect(Array.isArray(parsed)).toBe(true);
-    expect(parsed).toEqual(["debug", "warn", "error"]);
+    expect(parsed).toEqual(["debug", "info", "warn", "error"]);
+
+    // host/log 载荷携带 data（HostLogParams.data）：宿主 dispatchLog 靠它落诊断详情
+    // （如 dialog 收/应帧的 detail），不带则宿主日志只剩一行 message。
+    const reverseDataLine = stdout
+      .split("\n")
+      .find((l: string) => l.startsWith("REVERSE_DATA "));
+    expect(reverseDataLine).toBeDefined();
+    const parsedData: unknown = JSON.parse(
+      (reverseDataLine ?? "").slice("REVERSE_DATA ".length),
+    );
+    expect(parsedData).toEqual([{ detail: { id: "probe-1" } }]);
   });
 });
 
@@ -175,27 +194,41 @@ describe("runEngineCliEntry logger sink：in-process 插桩覆盖路径", () => 
       runEngineCliEntry({ component: "sink-probe-inproc", server: fakeServer });
       const logger = getLogger("sink-probe-inproc");
       logger.debug("inproc-debug-line");
+      logger.info("inproc-info-line", { detail: { id: "req-1", method: "select", outcome: "received" } });
       logger.warn("inproc-warn-line");
       logger.error("inproc-error-line");
     } finally {
       process.stderr.write = originalWrite;
     }
 
-    // debug 不落 stderr（降噪）；warn/error 照旧落 stderr（兜底不丢）。
+    // debug/info 不落 stderr（降噪）；warn/error 照旧落 stderr（兜底不丢）。
     const stderrText = captured.join("");
     expect(stderrText).not.toContain("[debug]");
     expect(stderrText).not.toContain("inproc-debug-line");
+    expect(stderrText).not.toContain("[info]");
+    expect(stderrText).not.toContain("inproc-info-line");
     expect(stderrText).toContain("[warn] [sink-probe-inproc] inproc-warn-line");
     expect(stderrText).toContain("[error] [sink-probe-inproc] inproc-error-line");
 
     // host/log 反向请求同步发起、应答异步（microtask），等一拍再取证全级别透传。
     await Promise.resolve();
     const hostLog = reverseCalls.filter((c) => c.method === "host/log");
-    expect(hostLog).toHaveLength(3);
+    expect(hostLog).toHaveLength(4);
     expect(hostLog.map((c) => (c.params as { level: string }).level)).toEqual([
       "debug",
+      "info",
       "warn",
       "error",
     ]);
+
+    // data 透传：info 帧的 detail 必须原样进 host/log 载荷（宿主 dispatchLog 落盘详情源）；
+    // 无 data 的调用不带 data 键（缺省 undefined 不占位）。
+    expect(hostLog[1].params).toEqual({
+      level: "info",
+      component: "sink-probe-inproc",
+      message: "inproc-info-line",
+      data: { detail: { id: "req-1", method: "select", outcome: "received" } },
+    });
+    expect("data" in (hostLog[0].params as object)).toBe(false);
   });
 });

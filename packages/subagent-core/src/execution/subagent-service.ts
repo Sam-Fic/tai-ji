@@ -18,7 +18,10 @@ import type { ExecutionNestingContext } from "./engine/common/nesting-guard.ts";
 // [R4] mergeRunSignals / executeOptionsToEngineTaskSpec / SLUG_MAX_LENGTH / 运行日志接线 /
 // capability 预检等消费已随 R4 域迁 service/run-orchestration.ts +
 // service/workflow-dispatch.ts——壳内零消费（机制注释随消费主体迁移）。
-import { setHostUiRequestEndpoint } from "./engine/host/host-ui-endpoint.ts";
+import {
+  setHostUiRequestEndpoint,
+  syncHostUiRequestEndpoint,
+} from "./engine/host/host-ui-endpoint.ts";
 import { disposeWorkflowWindowEngineState } from "./engine/routing.ts";
 // [W6 宿主侧下沉 → W3 纯镜像] killAll / killRecord / register 三函数经
 // spawnedChildren 状态镜像公共部分（engine/host/spawned-children.ts）——子进程活在
@@ -313,8 +316,10 @@ export class SubagentService {
       },
     );
     // [W6 R3 MF-A] 壳侧应答端登记：cli 形态引擎经 host/askUser 反向请求消费（discovery
-    // portFactory 构造 EngineClient 时读取该登记）。
-    setHostUiRequestEndpoint(init.uiRequestHandler);
+    // portFactory 构造 EngineClient 时读取该登记）。三态映射走 syncHostUiRequestEndpoint
+    // 单源（init.uiRequestHandler === null → 缺失态 headless，构造期直构 headless 不当
+    // GUI 接线缺口告警）。
+    syncHostUiRequestEndpoint(init.uiRequestHandler);
     // 用户裁决：子代理并发不限制（maxConcurrent 配置参数已删除）——池恒立即放行。
     this.pool = new UnlimitedConcurrencyPool();
     this.worktreeManager = new WorktreeManager(this.modelService.getAgentDir());

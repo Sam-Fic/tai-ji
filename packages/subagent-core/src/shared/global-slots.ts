@@ -85,7 +85,7 @@ export const GLOBAL_SLOT_KEYS = {
   engineDataDirWarnState: "@zhushanwen/subagent-core.engineDataDirWarnState",
   /** engineDiscoveryLoadedIds：历史发现装载的引擎 id 集（execution/engine/engine-discovery-scan.ts）。 */
   engineDiscoveryLoadedIds: "@zhushanwen/subagent-core.engineDiscoveryLoadedIds",
-  /** activeDialogQueueRef：子进程退出通知的活动对话队列指针（execution/ui/dialog-queue.ts）。 */
+  /** activeDialogQueueRef：子进程退出通知的活动对话队列指针（execution/ui/child-exit-notifier.ts）。 */
   activeDialogQueueRef: "@zhushanwen/subagent-core.activeDialogQueueRef",
   /** atomicWriteTmpSeq：原子写 tmp 同进程单调序号（src/shared/atomic-write.ts）。 */
   atomicWriteTmpSeq: "@zhushanwen/subagent-core.atomicWriteTmpSeq",

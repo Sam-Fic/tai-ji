@@ -104,12 +104,10 @@ function onSheetSubmit(payload: { requestId: string; result: string | boolean })
     ? respondDialogRequest(payload.requestId, payload.result)
     : respondFormRequest(payload.requestId, payload.result)
   formRespondFailedId.value = delivered ? null : payload.requestId
-  if (delivered) {
-    closeSheet()
-    // §6.20「已提交回答」流内通知（回执成功点插入；三源请求分区键 = 活跃会话）
-    const sid = activeSessionId.value
-    if (sid) appendActionNotice(sid, t('mobile.notices.answerSubmitted'))
-  }
+  if (delivered) closeSheet()
+  // §6.20「已提交回答」流内通知不在此写：delivered 只证明帧已出站（WS OPEN），不等于
+  // runtime 受理（仍可能回 extension_response_unknown_request / _send_failed）——
+  // 通知改由成功回执锚点写（companion-bridge：requests-invalidated reason='responded'）。
 }
 
 /** FormSheet 取消（回传 result:null——送达即请求终结收层；未送达保留可重试 + 错误行） */

@@ -50,7 +50,6 @@
     "packages/shared/src/__tests__/artifact-bridge.test.ts",
     "packages/runtime/src/__tests__/artifact-file-provider.test.ts",
     "packages/runtime/src/__tests__/comment-design-adapter.test.ts",
-    "extensions/taiji/artifact/src/__tests__/marker-contract.test.ts",
     "extensions/taiji/artifact/src/__tests__/tool-registration.test.ts",
     "packages/runtime/src/__tests__/artifact-feature-message-handler.test.ts",
     "packages/core/src/domain/artifact/__tests__/artifact-store.test.ts",

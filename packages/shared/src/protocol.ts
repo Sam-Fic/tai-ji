@@ -3123,6 +3123,59 @@ export type ResyncReason = (typeof RESYNC_REASONS)[number]
 export function isResyncReason(value: unknown): value is ResyncReason {
   return typeof value === 'string' && (RESYNC_REASONS as readonly string[]).includes(value)
 }
+
+/**
+ * 挂起 UI 请求终结原因（'extension:requestsInvalidated'.reason 的封闭词表 SSOT）。
+ *
+ * 值域是双壳失效链的共享事实：runtime 生产（respond 终结 / abort / 退出 plan / 会话销毁）
+ * → core bridge 透传 → 桌面 renderer 与移动壳按同一失效链摘除挂起表单。此前 reason 是
+ * 自由字符串、字面量散落 runtime 三文件，新增终结路径易手抄漂移——收编为常量表，发帧侧
+ * 引用成员，wire 类型收窄为成员联合（词表外值不可进帧）。
+ */
+export const PENDING_UI_TERMINATION_REASONS = {
+  /** 回合中止（message.status abort 前置 / finally 补摘）。 */
+  turnAborted: 'turn-aborted',
+  /** 退出 plan 模式（setOnPlanAborted 回调）。 */
+  planAborted: 'plan-aborted',
+  /** 会话销毁（删除 / 进程退出 / restore 清场，setOnSessionDestroyed 汇聚清理）。 */
+  sessionDestroyed: 'session-destroyed',
+  /** 应答已送达 pi（respond 成功终结，另一侧壳同步收起表单）。 */
+  responded: 'responded',
+  /** 应答无法送达 pi（无活跃 client / stdin 写失败，请求同样已终结）。 */
+  respondUndelivered: 'respond-undelivered',
+  /** 原因未标注或词表外（旧 runtime 帧 / 非规范发送方）：core bridge 守卫归一落点，
+   *  消费侧等值比较一律不命中（不写「已提交回答」回执、不置已应答标记）。 */
+  unspecified: 'unspecified',
+} as const
+export type PendingUiTerminationReason =
+  (typeof PENDING_UI_TERMINATION_REASONS)[keyof typeof PENDING_UI_TERMINATION_REASONS]
+
+/** 值域判别（core bridge 归一入口，对齐 isResyncReason 先例；词表外/缺省由调用方归一到 'unspecified' 并 warn 留痕）。 */
+export function isPendingUiTerminationReason(value: unknown): value is PendingUiTerminationReason {
+  return typeof value === 'string' && (Object.values(PENDING_UI_TERMINATION_REASONS) as readonly string[]).includes(value)
+}
+
+/**
+ * 应答被 runtime 拒绝的两条 error envelope 错误码（extension.ui_response 受理失败归因词表 SSOT）。
+ *
+ * - unknownRequest：挂起表无该 requestId（已被另一端应答 / 已失效 / 会话销毁）；
+ * - sendFailed：pi 不可达（进程不在或 stdin 写失败），请求同样已终结。
+ *
+ * 写侧（runtime extension-message-handler）与读侧（@taiji/ui isUiResponseRejectedCode，
+ * 双壳失败归因与乐观回滚的判别点）同引本表，跨层禁手抄字面量。
+ */
+export const UI_RESPONSE_REJECTED_CODES = {
+  unknownRequest: 'extension_response_unknown_request',
+  sendFailed: 'extension_response_send_failed',
+} as const
+export type UiResponseRejectedCode =
+  (typeof UI_RESPONSE_REJECTED_CODES)[keyof typeof UI_RESPONSE_REJECTED_CODES]
+
+/** 值域判别（读侧谓词单源：限定本表两码，防自由字符串误判）。 */
+export function isUiResponseRejectedCode(code: unknown): code is UiResponseRejectedCode {
+  return code === UI_RESPONSE_REJECTED_CODES.unknownRequest || code === UI_RESPONSE_REJECTED_CODES.sendFailed
+}
+
 /** delta_batch 内的单块增量（偏移门控：block.len === from 才追加，否则丢弃等权威体）。 */
 export interface Delta {
   key: string
@@ -3371,10 +3424,11 @@ export interface ServerMessageMapBase {
   'extension:widgetGui': { sessionId: string; widgetKey: string; gui: unknown }
   // extension notify（pi fire-and-forget 通知，前端渲染为 toast）
   'extension:notify': { sessionId: string; message: string; level: 'info' | 'warn' | 'error' }
-  // 挂起 UI 请求失效广播（P2-2 失效链）：abort turn / 退出 plan / 回收等非 respond 路径
-  // 摘除 runtime pending 缓存时推给 renderer——renderer 按帧移除本屏对应请求（审批条/
-  // 表单），消除「僵尸 ready 审批条点击静默无效」的残留窗口
-  'extension:requestsInvalidated': { sessionId: string; requestIds: string[]; reason: string }
+  // 挂起 UI 请求失效/终结广播（P2-2 失效链）：abort turn / 退出 plan / 回收等非 respond
+  // 路径与 respond 终结（responded / respond-undelivered）摘除 runtime pending 缓存时推给
+  // 各壳——按帧移除本屏对应请求（审批条/表单），消除「僵尸 ready 审批条点击静默无效」的
+  // 残留窗口；reason 值域 = PENDING_UI_TERMINATION_REASONS 封闭词表（见其注释）。
+  'extension:requestsInvalidated': { sessionId: string; requestIds: string[]; reason: PendingUiTerminationReason }
   // extension.dialog：交互对话框请求（dialogKind ∈ select/confirm/input/editor 四变体 + 富交互标志）。
   // pi1-disposition-chat-flow D6：pi 词汇止点于 event-adapter——帧判别字段 dialogKind 是 taiji
   // 自有词表（值域与 pi method 同形、权威在 taiji 侧，复用 ExtensionInteractMethod 类型承载），

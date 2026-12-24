@@ -7,19 +7,26 @@
  * 磁盘镜像用注入 sink 断言字节与 end 生命周期，另有 logger 初始化形态的真 fs 用例
  * 锚定 `pi-subagent-<date>-<subagentId>.jsonl` 命名。
  */
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { ServerMessage } from '@taiji/shared'
+import { getSessionLogsDir } from '@taiji/shared/paths'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import {
+  lateStdoutHeaderSummary,
+  reportLateStdout,
+  spillLateStdoutLines,
+} from '../../../infra/subagent-control/late-stdout-spill.js'
 import {
   SubagentMirrorHub,
   isMirrorSeqContinuous,
   parseRawMirrorLine,
 } from '../../../infra/subagent-control/mirror.js'
 import { SubagentTee } from '../../../infra/subagent-control/subagent-tee.js'
+import { _resetWarnOnceForTest } from '../../../utils/warn-once.js'
 
 const MAIN_SID = 'sess-mirror-main'
 const REC = 'rec-mirror-1'
@@ -442,5 +449,104 @@ describe('磁盘镜像命名（logger 初始化形态）', () => {
     } finally {
       await loggerMod.closeLogger()
     }
+  })
+})
+
+/** 建独立 dataDir 并登记清理（外置落点在 <dataDir>/ext-sessions/<sid>/logs/）。 */
+function makeSpillDataDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'late-stdout-'))
+  tmpDirs.push(dir)
+  return dir
+}
+
+describe('late-stdout-spill：迟到 stdout 行协议头摘要 / 无损外置 / reportLateStdout', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('lateStdoutHeaderSummary：字段白名单只取 id/method/channelId（字符串与数字），params 不进摘要；非 JSON / 非对象归类', () => {
+    expect(lateStdoutHeaderSummary(JSON.stringify({ id: 'r1', method: 'ask_user', channelId: 'ch-1', params: { title: '敏感载荷' } })))
+      .toBe(JSON.stringify({ id: 'r1', method: 'ask_user', channelId: 'ch-1' }))
+    expect(lateStdoutHeaderSummary(JSON.stringify({ id: 7, method: 'm', channelId: 42 })))
+      .toBe(JSON.stringify({ id: 7, method: 'm', channelId: 42 }))
+    // 非白名单类型字段丢弃（对象/布尔/null）；仅保留下来的 method 仍出摘要
+    expect(lateStdoutHeaderSummary(JSON.stringify({ id: { nested: true }, method: 3, channelId: null, params: { x: 1 } })))
+      .toBe(JSON.stringify({ method: 3 }))
+    expect(lateStdoutHeaderSummary('not json')).toBe('unparseable')
+    expect(lateStdoutHeaderSummary('null')).toBe('non-object')
+    expect(lateStdoutHeaderSummary('[1,2]')).toBe('non-object')
+    expect(lateStdoutHeaderSummary('"str"')).toBe('non-object')
+  })
+
+  it('spillLateStdoutLines：整行追加写会话树 logs/ 域（不截断），返回路径与字节数；channelId 文件名收窄', () => {
+    const dataDir = makeSpillDataDir()
+    const lines = [JSON.stringify({ id: 'a', params: { title: '秘密' } }), 'not json']
+    const spilled = spillLateStdoutLines(dataDir, MAIN_SID, 'ch/weird:id', lines)
+    expect(spilled.path).toBe(join(getSessionLogsDir(MAIN_SID, dataDir), 'late-stdout-ch_weird_id.log'))
+    const payload = `${lines.join('\n')}\n`
+    expect(spilled.bytes).toBe(Buffer.byteLength(payload, 'utf8'))
+    expect(readFileSync(spilled.path, 'utf8')).toBe(payload)
+
+    // 追加语义：第二次外置接在同一文件尾部，不覆盖已有行
+    const again = spillLateStdoutLines(dataDir, MAIN_SID, 'ch/weird:id', ['second'])
+    expect(again.path).toBe(spilled.path)
+    expect(again.bytes).toBe(Buffer.byteLength('second\n', 'utf8'))
+    expect(readFileSync(spilled.path, 'utf8')).toBe(`${payload}second\n`)
+  })
+
+  it('reportLateStdout：无完整行 → 原样返回缓冲，不落盘不告警', () => {
+    const dataDir = makeSpillDataDir()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    _resetWarnOnceForTest()
+
+    expect(reportLateStdout(dataDir, MAIN_SID, 'ch-none', 'partial-line')).toBe('partial-line')
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(existsSync(getSessionLogsDir(MAIN_SID, dataDir))).toBe(false)
+  })
+
+  it('reportLateStdout：切出完整行 → 无损外置 + warn-once 记路径/字节数/协议头摘要（params 不入日志），尾段返回', () => {
+    const dataDir = makeSpillDataDir()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    _resetWarnOnceForTest()
+    const line1 = JSON.stringify({ id: 'ask-1', method: 'ask_user', channelId: 'ch-late', params: { title: '敏感问题文本' } })
+    const line2 = 'plain-non-json'
+
+    const rest = reportLateStdout(dataDir, MAIN_SID, 'ch-late', `${line1}\n${line2}\ntail-partial`)
+
+    expect(rest).toBe('tail-partial')
+    const spillPath = join(getSessionLogsDir(MAIN_SID, dataDir), 'late-stdout-ch-late.log')
+    expect(readFileSync(spillPath, 'utf8')).toBe(`${line1}\n${line2}\n`)
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    const message = String(warnSpy.mock.calls[0]?.[0])
+    expect(message).toContain('arrived after channel closed channelId=ch-late')
+    expect(message).toContain(`spilled path=${spillPath}`)
+    expect(message).toContain(`bytes=${String(Buffer.byteLength(`${line1}\n${line2}\n`, 'utf8'))}`)
+    expect(message).toContain(`headers=${JSON.stringify({ id: 'ask-1', method: 'ask_user', channelId: 'ch-late' })} unparseable`)
+    expect(message).not.toContain('敏感问题文本')
+
+    // warn-once per channel：同通道再来迟到行仍外置，但主日志不重复出声
+    const second = reportLateStdout(dataDir, MAIN_SID, 'ch-late', 'next-line\n')
+    expect(second).toBe('')
+    expect(readFileSync(spillPath, 'utf8')).toBe(`${line1}\n${line2}\nnext-line\n`)
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('reportLateStdout：落盘失败（mainSessionId 非法）→ 降级 warn 摘要、不落树外、不抛错', () => {
+    const dataDir = makeSpillDataDir()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    _resetWarnOnceForTest()
+    const line = JSON.stringify({ id: 'x', method: 'ask_user', channelId: 'ch-bad', params: { title: '秘密载荷' } })
+
+    const rest = reportLateStdout(dataDir, 'bad/id', 'ch-bad', `${line}\npartial`)
+
+    expect(rest).toBe('partial')
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    const message = String(warnSpy.mock.calls[0]?.[0])
+    expect(message).toContain('spill failed:')
+    expect(message).toContain('invalid sessionId')
+    expect(message).toContain(`headers=${JSON.stringify({ id: 'x', method: 'ask_user', channelId: 'ch-bad' })}`)
+    expect(message).not.toContain('秘密载荷')
+    // 不落别处：树外没有任何目录被创建
+    expect(existsSync(join(dataDir, 'ext-sessions'))).toBe(false)
   })
 })

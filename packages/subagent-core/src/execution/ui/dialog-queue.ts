@@ -22,10 +22,43 @@
 
 import { isDialogMethod } from "./ui-interaction-model.ts";
 import { getLogger } from "../../core/logger.ts";
-import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
+import { coreSpawnedChildrenMirror } from "../engine/host/spawned-children.ts";
 
 /** L2 队列可观测日志（与 ui-request-handler-factory 同 component 惯例）。 */
 const logger = getLogger("subagents");
+
+/**
+ * dialog 项的 child 死亡事实源（注入点，可单测）。语义：
+ *   - 返回 true ⟺ 镜像**有该 pid 记录且全部已置死**（引擎上报 exited/killed）→ 队列可安全
+ *     settle cancelled（死子进程的 dialog 不该再占串行位/弹给人）；
+ *   - 返回 false ⟺ 镜像无该 pid 记录（未上报/未知），或该 pid 还有未置死记录 →
+ *     **fail-open 不动，不猜**（事实驱动 ADR-0122：状态判定来源严格递减，无事实不决策）。
+ *
+ * 缺省实现读 core 侧进程级镜像（coreSpawnedChildrenMirror）：host/childStateChanged
+ * exited、宿主侧杀链（killRecordChildWithEscalation）与整体置死（markAllSpawnedChildrenDead）
+ * 都落该镜像的 killed 位，并在置死时经 notifyChildProcessExited 发退出通知（根因侧事件
+ * 通道）；本谓词只作「事件已到但该队列没被登记为活跃」等漏网情形下的安全网。
+ * import 方向：本文件 → host/spawned-children（无回边）→ child-exit-notifier（无回边，
+ * 镜像侧通知也引它，故它独立成中立件而非住本文件）。
+ */
+export type ChildExitedPredicate = (pid: number) => boolean;
+
+/**
+ * pid 是 OS 可复用的编号而非唯一身份：镜像按 subagentId 建键、已死条目永久留存，
+ * 故同一 pid 可能同时对上「旧子进程已死条目」与「复用该 pid 的新活条目」。取首个 pid
+ * 命中即判死会把活子进程的 dialog 静默取消（用户看不到 ask_user 表单），因此要扫全部
+ * 同 pid 条目：命中任一未置死条目即该 pid 仍活着 → false；全命中均置死才 true；无命中
+ * 仍 fail-open false。
+ */
+function defaultChildExitedPredicate(pid: number): boolean {
+  let hasDeadEntry = false;
+  for (const entry of coreSpawnedChildrenMirror().snapshot()) {
+    if (entry.pid !== pid) continue;
+    if (!entry.killed) return false;
+    hasDeadEntry = true;
+  }
+  return hasDeadEntry;
+}
 
 /**
  * dialog req.timeout 合法域判定（单一权威源，A2-3）：合法正数（finite 且 > 0）才参与
@@ -93,6 +126,10 @@ interface QueueItem {
  * 语义保证：
  *   - FIFO 串行：前一个 handler settle 后才处理下一个
  *   - SR-4：rejectChildDialogs(child) 把该 child 的 pending 全部 resolve 为 {cancelled:true}
+ *   - 镜像对账（抗队头阻塞）：入队时对 current、取队首时对队首项，按注入的 child 死亡
+ *     事实源（缺省 core 镜像）对已置死子进程的 dialog 直接 settle {cancelled:true}——
+ *     镜像无记录不动（fail-open，不猜）。两个对账点都不自行调 processNext，推进仍归
+ *     settleItem（#19 单一推进点）
  *   - handler 抛错兜底：catch → {cancelled:true} → 继续下一个（队列不卡死）
  *   - 无时间上界（队列级 30min 判取消已随时间机制删除）：dialog 挂到用户响应、
  *     child close（SR-4）或 session 结束（rejectAll）；「等用户无限久」是恢复后的语义。
@@ -115,6 +152,12 @@ export class DialogGlobalQueue {
   /** 正在处理的项（handler 已调、未 settle）。用于 rejectChildDialogs 取消占位中的 dialog。 */
   private current: QueueItem | undefined;
   private processing = false;
+  /** child 死亡事实源（构造注入；缺省读 core 镜像）。 */
+  private readonly childExited: ChildExitedPredicate;
+
+  constructor(childExited: ChildExitedPredicate = defaultChildExitedPredicate) {
+    this.childExited = childExited;
+  }
 
   /**
    * 入队一个 UI 请求，返回 Promise<UiResponse>。
@@ -155,11 +198,36 @@ export class DialogGlobalQueue {
         childPid: opts?.child?.pid,
         settled: false,
       });
-      logger.debug("dialog queue enqueue", {
-        detail: { id: req.id, channel: req.channel, method: req.method, depth: this.queue.length },
+      logger.info("dialog queue enqueue", {
+        detail: {
+          id: req.id,
+          channel: req.channel,
+          method: req.method,
+          childPid: opts?.child?.pid,
+          depth: this.queue.length,
+        },
       });
+      // 入队时对账：current 若是镜像已置死子进程的 dialog（安全网：置死侧已发
+      // notifyChildProcessExited，漏网时——如本队列未登记为活跃队列——仍在此按镜像事实
+      // 释放），不让新请求排在一个永不定 settle 的僵尸后面。
+      this.reconcileZombieCurrent();
       void this.processNext();
     });
+  }
+
+  /**
+   * 入队时对账：current 的 childPid 在镜像已置死 → settle {cancelled:true} 释放。
+   * 释放推进仍走 settleItem（#19 单一推进点），本方法不自行调 processNext。
+   * 镜像无该 pid 记录 / current 无 childPid → 不动（fail-open，不猜）。
+   */
+  private reconcileZombieCurrent(): void {
+    const current = this.current;
+    if (current === undefined || current.childPid === undefined) return;
+    if (!this.childExited(current.childPid)) return;
+    logger.info("dialog queue zombie current released by mirror", {
+      detail: { id: current.req.id, childPid: current.childPid, method: current.req.method },
+    });
+    this.settleItem(current, { cancelled: true }, "child-exited-by-mirror");
   }
 
   /**
@@ -172,15 +240,18 @@ export class DialogGlobalQueue {
    * 的 current（handler 等用户输入卡死）时，processNext 的 `await item.handler` 永不 resume，
    * 尾部不会执行；只有 settleItem 里的 processNext 才能打破死锁，推进下一个。
    */
-  private settleItem(item: QueueItem, resp: UiResponse): void {
+  private settleItem(item: QueueItem, resp: UiResponse, reason?: string): void {
     if (item.settled) return;
     item.settled = true;
     item.resolve(resp);
-    logger.debug("dialog queue settle", {
+    logger.info("dialog queue settle", {
       detail: {
         id: item.req.id,
         channel: item.req.channel,
+        method: item.req.method,
+        childPid: item.childPid,
         outcome: describeUiResponseOutcome(resp),
+        ...(reason !== undefined ? { reason } : {}),
         wasCurrent: this.current === item,
         remaining: this.queue.length,
       },
@@ -234,7 +305,7 @@ export class DialogGlobalQueue {
       this.settleItem(item, { cancelled: true });
     }
     if (currentMatched || matched.length > 0) {
-      logger.debug("dialog queue reject child dialogs", {
+      logger.info("dialog queue reject child dialogs", {
         detail: { pid: child.pid, cancelledCount: (currentMatched ? 1 : 0) + matched.length },
       });
     }
@@ -259,8 +330,24 @@ export class DialogGlobalQueue {
     this.processing = true;
     const item = this.queue.shift()!;
     this.current = item;
-    logger.debug("dialog queue head start", {
-      detail: { id: item.req.id, channel: item.req.channel, method: item.req.method, waitingBehind: this.queue.length },
+    // 队首对账：该 childPid 在镜像已全部置死 → 不调 handler 直接 settle cancelled
+    //（死了的子进程的 dialog 不该再弹给人）。current 已置位，settleItem 会清状态并
+    // 推进下一个（#19 单一推进点语义不变）。镜像无记录 / 该 pid 还有活条目 → 不动（fail-open）。
+    if (item.childPid !== undefined && this.childExited(item.childPid)) {
+      logger.info("dialog queue head skipped (child exited by mirror)", {
+        detail: { id: item.req.id, childPid: item.childPid, method: item.req.method },
+      });
+      this.settleItem(item, { cancelled: true }, "child-exited-by-mirror");
+      return;
+    }
+    logger.info("dialog queue head start", {
+      detail: {
+        id: item.req.id,
+        channel: item.req.channel,
+        method: item.req.method,
+        childPid: item.childPid,
+        waitingBehind: this.queue.length,
+      },
     });
     try {
       const resp = await item.handler(item.req);
@@ -304,7 +391,7 @@ export class DialogGlobalQueue {
       this.settleItem(item, { cancelled: true });
     }
     if (currentMatched || items.length > 0) {
-      logger.debug("dialog queue reject all", {
+      logger.info("dialog queue reject all", {
         detail: { cancelledCount: (currentMatched ? 1 : 0) + items.length },
       });
     }
@@ -331,50 +418,13 @@ export class DialogGlobalQueue {
 // ============================================================
 // 活跃队列登记 + 子进程退出取消（SR-4 接线的宿主侧触达面）
 // ============================================================
+//
+// 槽与通知原语住 child-exit-notifier.ts（中立件）：本文件读 core 镜像、镜像置死位又
+// 要发本文件的退出通知，互指成环——两侧改引中立件，本文件只做对外再导出（既有导入
+// 路径不变）。
 
-/**
- * 进程级活跃 dialog 队列（生产单实例：宿主壳创建后经 createUiRequestHandlerForMode
- * 传入，登记点在该工厂内——壳侧无需额外接线）。
- *
- * 为什么需要模块级登记：队列实例由宿主壳持有（它是跨子进程的全局串行队列），而
- * 「子进程退出」信号从 core 的引擎镜像层（SpawnedChildrenMirror）到达——两者之间
- * 没有实例引用链，模块级登记点是交界面（对齐 host-ui-endpoint 的
- * setHostUiRequestEndpoint 先例）。
- */
-type ActiveDialogQueueSlot = { current: DialogGlobalQueue | undefined };
-const ACTIVE_DIALOG_QUEUE_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.activeDialogQueueRef);
-
-function getActiveDialogQueueSlot(): ActiveDialogQueueSlot {
-  let slot = Reflect.get(globalThis, ACTIVE_DIALOG_QUEUE_SLOT_KEY) as ActiveDialogQueueSlot | undefined;
-  if (!slot) {
-    slot = { current: undefined };
-    Reflect.set(globalThis, ACTIVE_DIALOG_QUEUE_SLOT_KEY, slot);
-  }
-  return slot;
-}
-
-/** 登记活跃队列（createUiRequestHandlerForMode 调用；undefined = 注销）。 */
-export function registerActiveDialogQueue(queue: DialogGlobalQueue | undefined): void {
-  getActiveDialogQueueSlot().current = queue;
-}
-
-/**
- * 子进程退出通知：取消该 pid 的全部挂起 dialog（current + 排队项，经
- * rejectChildDialogs 的既有语义）。
- *
- * 调用点 = 引擎镜像层（SpawnedChildrenMirror 的 exited 分支与 killAll 整体置死）。
- * 语义 = SR-4 原设计「child close → 取消其 pending」在协议化架构下的落点：宿主不再
- * 持有 pi 子进程句柄，改由引擎经 host/childStateChanged 上报，本函数是消费端——
- * 未接线的后果是「子进程已死、宿主仍占着队列串行位等应答」（挂到 session 结束
- * rejectAll 才释放——延迟清理，非死锁）。
- *
- * 未登记队列（headless / 无 UI 通道宿主）或该 pid 无 pending 时 no-op。
- */
-export function notifyChildProcessExited(pid: number): void {
-  getActiveDialogQueueSlot().current?.rejectChildDialogs({ pid });
-}
-
-/** 测试钩子：读当前登记队列（undefined = 未登记）。 */
-export function _getActiveDialogQueueForTest(): DialogGlobalQueue | undefined {
-  return getActiveDialogQueueSlot().current;
-}
+export {
+  registerActiveDialogQueue,
+  notifyChildProcessExited,
+  _getActiveDialogQueueForTest,
+} from "./child-exit-notifier.ts";

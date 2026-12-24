@@ -384,7 +384,7 @@ async function obsCloseExecution(outcome) {
     await obsEmit("execution", null, "end", outcome);
 }
 const OBS_LAYER_SHA256 = "176ef8dfb549fe0d7e783035a9ede755e1d95b973914324958b6d13935244ee3"; // 构建注入：公共观测层安装位源（~/.agents/scripts/workflow-observability.shared.ts）内容 sha256，setup 首步现算比对
-const SKILL_VERSION = "merge-561c98ca"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
+const SKILL_VERSION = "merge-be191807"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
 // merge.shared.ts — merge skill 九阶段合并发布流程的单 workflow 公共体（zcode+pi 双平台单源）
 // 单源在 packages/subagent-core/workflows/project-src/，经 packages/subagent-core/scripts/build-project-workflows.mjs 拼接生成：
 //   zcode = .agents/workflows/merge.dwf.ts（薄壳同步）；pi = 本仓 scripts/workflows/merge.js（勿手工维护产物，不进 npm 包与 <available_workflows>）。
@@ -574,6 +574,19 @@ const runLogDir = `${wsRoot}/.tmp/merge-workflow`;
     }
 }
 log(`环境：workspace=${wsRoot}；feature=${branchName}`);
+// 仓库标识从 main worktree 的 github remote 推导（单一来源；脚本内不写死 slug 字面量——
+// 仓库改名/迁移时漏改勾子会静默指向旧仓库，scripts/__tests__/check-repo-literal.test.mjs 护栏）。
+function parseGithubRepoSlug(remoteUrl) {
+    const m = /github\.com[/:]([^/\s]+\/[^/\s]+)/.exec(remoteUrl.trim());
+    if (m === null)
+        return "";
+    return m[1].replace(/\.git$/, "").replace(/\/+$/, "");
+}
+const repoRemote = await runAt(mainWt, "git", ["remote", "get-url", "github"], 30_000);
+const repoSlug = parseGithubRepoSlug(repoRemote.stdout);
+if (repoSlug === "") {
+    await failObs("setup-failure", `无法从 main worktree 的 github remote 推导仓库标识（exit ${repoRemote.exitCode}：${(repoRemote.stderr || repoRemote.stdout).trim() || "（空）"}）。恢复：核对 main worktree 的 github remote 配置后重新发起`);
+}
 let failure = null;
 const stages = {};
 const rescueLog = [];
@@ -586,7 +599,7 @@ let e2eNote = "（未执行）";
 // （空串 = 未产生：README 已是目标版本或未执行到 6.5.2）
 let readmeDiffNote = "";
 let npmHandoff = { detected: false, detail: "（未执行）" };
-const prUrl = () => (prNumber > 0 ? `https://github.com/zhushanwen321/tai-ji/pull/${prNumber}` : "");
+const prUrl = () => (prNumber > 0 ? `https://github.com/${repoSlug}/pull/${prNumber}` : "");
 async function execCmd(spec) {
     wt = spec.cwd === "main" ? mainWt : featWt;
     const logFile = spec.logName !== undefined ? `${runLogDir}/${spec.logName}.log` : "";
@@ -753,7 +766,7 @@ ${tailLines(failureText, 60)}
         return `${head}
 场景：阶段 3.5 版本校验（check-version-bump.sh）报「版本不匹配」。工作目录 = ${mainWt}。
 允许动作仅限非破坏恢复：
-- 若此前被手动 bump 过版本：cd ${mainWt} && pnpm version <最新正式 release 版本号> --no-git-tag-version 回退（最新正式 release 用 gh release view --repo zhushanwen321/tai-ji --json tagName 查询；两个 package.json 都需回退时另一个在 apps/electron 下同样执行）。
+- 若此前被手动 bump 过版本：cd ${mainWt} && pnpm version <最新正式 release 版本号> --no-git-tag-version 回退（最新正式 release 用 gh release view --repo ${repoSlug} --json tagName 查询；两个 package.json 都需回退时另一个在 apps/electron 下同样执行）。
 - prerelease（-beta.N）占用目标版本号、pre-release 测试未还原等其余情形：不得自行处置，返回 escalate 并写明现象。
 失败输出尾部：
 ${tailLines(failureText, 40)}
@@ -1065,9 +1078,9 @@ await step("post-merge-ci", async () => {
             // = 放行判定与事实不符（CI 可能晚于 30s 轮询窗口触发），停回人工判定 run 结论
             if (!r.text.includes("未检测到 CI workflow"))
                 return;
-            const runs = await execCmd({ cwd: "main", argv: ["gh", "run", "list", "--commit", mergeSha, "--repo", "zhushanwen321/tai-ji", "--limit", "10", "--json", "databaseId,status,conclusion"], timeoutMs: 60_000 });
+            const runs = await execCmd({ cwd: "main", argv: ["gh", "run", "list", "--commit", mergeSha, "--repo", repoSlug, "--limit", "10", "--json", "databaseId,status,conclusion"], timeoutMs: 60_000 });
             if (runs.exitCode !== 0) {
-                throw new Escalation(`wait-for-ci 以「未检测到 CI」放行，但补验的 gh run list 查询失败（网络/限流/登录态）——无法确认放行成立：${tailLines(runs.text, 10)}\n恢复：人工 gh run list --commit ${mergeSha} --repo zhushanwen321/tai-ji 核查后重跑本 step`);
+                throw new Escalation(`wait-for-ci 以「未检测到 CI」放行，但补验的 gh run list 查询失败（网络/限流/登录态）——无法确认放行成立：${tailLines(runs.text, 10)}\n恢复：人工 gh run list --commit ${mergeSha} --repo ${repoSlug} 核查后重跑本 step`);
             }
             const trimmed = runs.text.trim();
             if (trimmed !== "[]" && trimmed !== "") {
@@ -1125,9 +1138,9 @@ await step("bump-release", async () => {
         // 历史形态中间态检查（非 dev 命名回退路径保持原语义）；「release not found」=
         // 仓库尚无任何正式 release（首次发布场景），属正常无基线——与 check-version-bump.sh
         // 的同类语义一致
-        const latest = await execCmd({ cwd: "main", argv: ["gh", "release", "view", "--repo", "zhushanwen321/tai-ji", "--json", "tagName", "-q", ".tagName"], timeoutMs: 60_000 });
+        const latest = await execCmd({ cwd: "main", argv: ["gh", "release", "view", "--repo", repoSlug, "--json", "tagName", "-q", ".tagName"], timeoutMs: 60_000 });
         if (latest.exitCode !== 0 && !latest.text.includes("release not found")) {
-            throw new Escalation(`幂等预检：最新 release 基线查询失败（gh，网络/限流/登录态），无法判定版本中间态：\n${tailLines(latest.text, 10)}\n恢复：gh 恢复后重跑本 step（自查：cd ${mainWt} && gh release view --repo zhushanwen321/tai-ji --json tagName -q .tagName）`);
+            throw new Escalation(`幂等预检：最新 release 基线查询失败（gh，网络/限流/登录态），无法判定版本中间态：\n${tailLines(latest.text, 10)}\n恢复：gh 恢复后重跑本 step（自查：cd ${mainWt} && gh release view --repo ${repoSlug} --json tagName -q .tagName）`);
         }
         const latestTag = latest.exitCode === 0 ? latest.text.trim() : "";
         if (latestTag !== "" && latestTag !== `v${v0}`) {
@@ -1223,7 +1236,7 @@ phase("npm 发布检测");
 await step("npm-detect", async () => {
     // 4N 移交检测（辅助披露步——失败降级为 unknown 并在终态醒目披露，不阻塞主链；
     // 检测遗漏的代价 = 主 agent 人工核查，不是发布错误）
-    const mc = await execCmd({ cwd: "main", argv: ["gh", "pr", "view", String(prNumber), "--repo", "zhushanwen321/tai-ji", "--json", "mergeCommit", "-q", ".mergeCommit.oid"], timeoutMs: 60_000 });
+    const mc = await execCmd({ cwd: "main", argv: ["gh", "pr", "view", String(prNumber), "--repo", repoSlug, "--json", "mergeCommit", "-q", ".mergeCommit.oid"], timeoutMs: 60_000 });
     const mergeCommit = mc.exitCode === 0 ? mc.text.trim() : "";
     if (mergeCommit === "") {
         npmHandoff = { detected: false, detail: `PR merge commit 查询失败——extensions 改动检测未完成，主 agent 必须人工核查是否需要 4N（gh pr view ${prNumber} --json mergeCommit）` };
@@ -1320,11 +1333,11 @@ ${commits}
     if (!drafted) {
         throw new Escalation(`Release Notes 三次产出均未通过机器校验：${lastErr}\n恢复：主 agent 按两级规范手写双语 notes 后 gh release edit ${tag} --notes-file <文件>，然后重新发起 + skipSteps 含 notes`);
     }
-    const edit = await execCmd({ cwd: "main", argv: ["gh", "release", "edit", tag, "--repo", "zhushanwen321/tai-ji", "--notes-file", notesFile], timeoutMs: 120_000 });
+    const edit = await execCmd({ cwd: "main", argv: ["gh", "release", "edit", tag, "--repo", repoSlug, "--notes-file", notesFile], timeoutMs: 120_000 });
     if (edit.exitCode !== 0) {
         throw new Escalation(`gh release edit 失败：${tailLines(edit.text, 15)}\n恢复：cd ${mainWt} && gh release edit ${tag} --notes-file ${notesFile}`);
     }
-    const url = await execCmd({ cwd: "main", argv: ["gh", "release", "view", tag, "--repo", "zhushanwen321/tai-ji", "--json", "url", "-q", ".url"], timeoutMs: 60_000 });
+    const url = await execCmd({ cwd: "main", argv: ["gh", "release", "view", tag, "--repo", repoSlug, "--json", "url", "-q", ".url"], timeoutMs: 60_000 });
     releaseUrl = url.exitCode === 0 ? url.text.trim() : "";
     log(`Release Notes 已写入（双语标记 + emoji 校验通过）：${releaseUrl || tag}`);
 });

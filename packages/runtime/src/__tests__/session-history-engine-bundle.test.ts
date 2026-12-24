@@ -2006,7 +2006,7 @@ describe('SessionScanner W15 磁盘占位值来源标记', () => {
 describe('session-message-handler-subscribe', () => {
 describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03）', () => {
   // TC1: R-03 探针——state+stream 混合 session 正常订阅不误报 gap
-  it('TC1: mixed session (5 state + 3 stream) — gap=false, stream-only snapshot, complete stateSnapshot', async () => {
+  it('TC1: mixed session (4 state topics + 3 stream) — gap=false, stream-only snapshot, complete stateSnapshot', async () => {
     const bus = new MessageBus()
     const sid = 's1'
     bus.publish(sid, pushMsg('session.commands', { sessionId: sid, commands: [] })) // seq 1 state
@@ -2036,8 +2036,7 @@ describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03�
     expect(gap).toBe(false)
     // snapshot 只含 stream 类（state 不入 ring），按 seq 顺序
     expect(snapshot.map((m) => m.seq)).toEqual([2, 4, 6])
-    // stateSnapshot 是 4 个 state typeKey 的 last-value（两条 session.state_changed
-    // 同 typeKey 覆盖为一条——同 message-bus TC11 契约）
+    // stateSnapshot 是 4 个 state topic 的 last-value（session.state_changed 同 typeKey 覆盖，seq 8 取代 seq 7）
     expect(stateSnapshot).toHaveLength(4)
     expect(stateSnapshot.map((m) => m.type).sort()).toEqual([
       'context.update',

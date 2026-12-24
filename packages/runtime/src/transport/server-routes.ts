@@ -5,7 +5,7 @@
  * 与原 RuntimeServer 内部方法保持严格等价。
  */
 import type { WebSocket as WsType } from 'ws'
-import type { ClientMessage, ClientMessageType, ServerMessage } from '@taiji/shared'
+import type { ClientMessage, ClientMessageType, PendingUiTerminationReason, ServerMessage } from '@taiji/shared'
 import type { ISessionService, IExtensionService, IPluginService } from '../interfaces.js'
 import type { GitService } from '../services/git-service.js'
 import type { FileService } from '../services/file-service.js'
@@ -77,7 +77,9 @@ export type AssembleRoutableHandlersDeps = {
   messageBus?: IMessageBus
   extensionTimeoutMgr: ExtensionTimeoutManager
   /** N2 respond 口（pendingUi 四口）：server.clearExtensionTimeout 薄委托（摘除命中才发摘要 upsert）。 */
-  clearExtensionTimeout: (requestId: string) => void
+  clearExtensionTimeout: (requestId: string) => boolean
+  /** 挂起 UI 请求终结帧发布出口（server.publishUiRequestsResolved 薄委托；只发帧不回投 pi）。 */
+  publishUiRequestsResolved: (sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason) => void
   nextPushId: () => string
   broadcast: (msg: ServerMessage) => void
   broadcastProviderList: () => void
@@ -200,6 +202,7 @@ export function assembleRoutableHandlers(deps: AssembleRoutableHandlersDeps): Ro
       extensionService: deps.extensionService,
       extensionTimeoutMgr: deps.extensionTimeoutMgr,
       clearExtensionTimeout: deps.clearExtensionTimeout,
+      publishUiRequestsResolved: deps.publishUiRequestsResolved,
     }),
     pluginMessageHandler: new PluginMessageHandler({
       ...messaging,

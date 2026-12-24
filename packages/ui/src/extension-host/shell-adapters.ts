@@ -32,6 +32,7 @@ import type {
   DialogRequestSource,
   UiResponseTransport,
 } from './companion-band-source'
+import { EXTENSION_INTERACT_METHODS } from '@taiji/shared'
 import type { ExtensionInteractMethod, ServerMessage } from '@taiji/shared'
 import { onCrossSession, onGlobal } from '@taiji/core/transport/api'
 import { send } from '@taiji/core/transport/ws-client'
@@ -87,10 +88,9 @@ type UiRequestEvent = Extract<InternalEvent, { kind: 'ui-request' }>
 
 // ── 类型检查（索引签名字段收窄，禁止 any 断言） ──────────────────────
 
-const DIALOG_METHODS: readonly DialogRequest['method'][] = ['confirm', 'select', 'input', 'editor']
-
+// dialog 方法词表引用 shared 单一源（禁本地手抄数组：shared 扩型时副本静默落后）
 function isDialogMethod(v: unknown): v is DialogRequest['method'] {
-  return typeof v === 'string' && (DIALOG_METHODS as readonly string[]).includes(v)
+  return typeof v === 'string' && (EXTENSION_INTERACT_METHODS as readonly string[]).includes(v)
 }
 
 /** options 对象形状检查：{ label: string, value: string, description?: string } */
@@ -166,9 +166,7 @@ export function convertToDialogRequest(e: UiRequestEvent): DialogRequest {
 
 /** method 收窄到 ExtensionInteractMethod（form 类请求已被 C4 过滤，不会到达回传通道） */
 function toInteractMethod(method: string): ExtensionInteractMethod {
-  return method === 'confirm' || method === 'select' || method === 'input' || method === 'editor'
-    ? method
-    : 'input' // 兜底对齐 core parseUiRequest 的 kind 兜底语义
+  return isDialogMethod(method) ? method : 'input' // 兜底对齐 core parseUiRequest 的 kind 兜底语义
 }
 
 // ── 壳层能力注入点（回调可选，未注入 = 空操作）────────────────────────
@@ -303,6 +301,15 @@ export function createCompanionDialogAdapters(
         // G1 反查表：同一 requestId 重复投递（实时帧 + 快照双源）幂等覆盖
         requestIdSessions.set(e.request.requestId, e.sessionId)
         handler(convertToDialogRequest(e))
+      })
+    },
+    onInvalidate(handler) {
+      // 挂起请求终结帧 → 普通 dialog 队列摘除（跨端应答同步收起的双壳单点）：
+      // 另一侧壳先作答（reason='responded'）或回合中止/退出 plan/会话销毁时 runtime
+      // 广播终结帧——不接本通道则已终结 dialog 仍挂屏，用户点击才得 unknown_request 报错。
+      return bus.on('requests-invalidated', (e) => {
+        if (!e.sessionId) return
+        handler(e.sessionId, e.requestIds)
       })
     },
   }

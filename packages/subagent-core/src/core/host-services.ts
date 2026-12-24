@@ -131,7 +131,10 @@ const NULL_HOST: HostServices = {
       else console.error(line, data);
       return;
     }
-    if (level === "warn") {
+    if (level === "warn" || level === "info") {
+      // info 也落 console.warn（stderr）：缺省出口无 INFO 文件落点，丢掉等于不可观测；
+      // 禁 console.log（stdout）——rpc 模式宿主进程的 stdout 是协议通道，非协议字节入
+      // stdout 会污染帧流。生产宿主（pi-host 桥）configureCore 后 info 改落文件日志。
       if (data === undefined) console.warn(line);
       else console.warn(line, data);
       return;

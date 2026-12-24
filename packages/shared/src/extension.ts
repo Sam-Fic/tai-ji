@@ -27,7 +27,8 @@ export const EXTENSION_EVENTS = {
  * notify 不在此列——它是 fire-and-forget（pi 不等回复），走独立 extension:notify WS 帧 + toast 渲染。
  * setStatus/setWidget/set_editor_text 也不在此列——它们走独立分支，不产 dialog 帧。
  */
-export type ExtensionInteractMethod = 'confirm' | 'select' | 'input' | 'editor'
+export const EXTENSION_INTERACT_METHODS = ['confirm', 'select', 'input', 'editor'] as const
+export type ExtensionInteractMethod = (typeof EXTENSION_INTERACT_METHODS)[number]
 
 export interface ExtensionInfo {
   name: string

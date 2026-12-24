@@ -110,6 +110,9 @@ const SCRIPTS_GUARD_FILES = [
   // artifact 契约静态扫描单测（artifact 评审台基建交付：injection-sites/回执桥接面全仓扫描；
   // 合并收编补登记；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/check-artifact-contract.test.mjs',
+  // 日志级别词表 SSOT 对拍检查单测（branch-review G5：四处比对面各自漂移红 + 缺声明红 +
+  // 集合顺序无关绿；--root fixture；ci.yml scripts guards run 行需同步追加本文件）
+  'scripts/__tests__/check-log-level-ssot.test.mjs',
 ]
 
 /**

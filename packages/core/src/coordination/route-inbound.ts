@@ -446,8 +446,10 @@ export const ROUTE_TABLE: Record<string, RouteTableEntry> = {
   'extension:widgetGui': { crossSession: true },
   'extension:notify': { crossSession: true },
   'extension.dialog': { crossSession: true }, // 点号：runtime wire 实际格式（见 ROUTE_TABLE 注释）
-  // P2-2 失效链（D-recheck2-1）：非 respond 终结（abort turn / 退出 plan / 回收 / session
-  // 销毁）的挂起 UI 请求失效广播。bridge EXTENSION_HANDLERS 有解析器（归一 'requests-invalidated'
+  // P2-2 失效链（D-recheck2-1）：挂起 UI 请求终结广播——非 respond 终结（abort turn /
+  // 退出 plan / 回收 / session 销毁）与 respond 跨端应答终结（reason='responded'，另一平级
+  // 客户端先作答，另一侧壳按同一失效链摘表单）。bridge EXTENSION_HANDLERS 有解析器（归一
+  // 'requests-invalidated'
   // 事件 → useExtensionUI 摘审批条/表单），但本表此前漏声明——帧只进 session 通道、bridge
   // （onGlobal/onCrossSession 双订阅）永收不到，审批条僵尸 ready 残留。
   'extension:requestsInvalidated': { crossSession: true },

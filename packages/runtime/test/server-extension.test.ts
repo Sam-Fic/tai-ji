@@ -255,6 +255,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
   describe('extension.ui_response', () => {
     it('forwards ui_response to pi via sendExtensionUiResponse with confirm format', async () => {
       const client = await connectClient()
+      server.registerExtensionTimeout('sess-1', 'req-1', 'confirm', {})
 
       ws.send(JSON.stringify({
         type: 'extension.ui_response',
@@ -280,6 +281,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
 
     it('handles string result as value format (select/input/editor)', async () => {
       await connectClient()
+      server.registerExtensionTimeout('sess-1', 'req-2', 'select', {})
 
       ws.send(JSON.stringify({
         type: 'extension.ui_response',
@@ -303,6 +305,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
 
     it('handles null result as cancelled format', async () => {
       await connectClient()
+      server.registerExtensionTimeout('sess-1', 'req-3', 'select', {})
 
       ws.send(JSON.stringify({
         type: 'extension.ui_response',
@@ -342,7 +345,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
 
       const errMsg = await errorPromise
       expect(errMsg.payload).toMatchObject({
-        code: 'handler_error',
+        code: 'extension_response_send_failed',
+        message: 'No active session for extension response: unknown-session',
         sessionId: 'unknown-session',
       })
     })

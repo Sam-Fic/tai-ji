@@ -45,12 +45,20 @@ export interface PiLike {
 	appendEntry?(customType: string, data?: unknown): void;
 }
 
-/** 日志级别。debug = 开发调试；info = TAIJI_AGENT_EXT_LOG 模式下 debug() 的落盘标注；warn/error = 内部降级与失败（事后排查价值）。 */
+/**
+ * 日志级别。debug = 开发调试；info = 托管观测档（低频生命周期/人机交互事件，
+ * TAIJI_AGENT_EXT_LOG=1 落盘；taiji runtime spawn 恒注入该变量，生产即落盘）；
+ * warn/error = 内部降级与失败（事后排查价值）。
+ *
+ * 值集 SSOT = @zhushanwen/subagent-engine-sdk 的 LogLevel（本包受 C-ext-04 依赖分层约束
+ * 不跨包 import，保留本地副本；副本漂移由 scripts/check-log-level-ssot.mjs 对拍拦截）。
+ */
 type LogLevel = "debug" | "info" | "warn" | "error";
 
 /**
  * Extension logger 接口。方法名即语义——不做运行时 level filtering（pi 不支持，
- * 自建太重）。warn/error 走 appendEntry 持久化；debug 默认 no-op。
+ * 自建太重）。info 默认 no-op（TAIJI_AGENT_EXT_LOG=1 / DEBUG=1 时落文件日志，
+ * 不进 appendEntry）；warn/error 走 appendEntry 持久化；debug 默认 no-op。
  */
 export interface ExtensionLogger {
 	/**
@@ -59,6 +67,13 @@ export interface ExtensionLogger {
 	 * 不进 appendEntry。
 	 */
 	debug(msg: string, data?: unknown): void;
+	/**
+	 * 托管观测档信息（低频、排障必读的生命周期事件，如 dialog 队列进出/引擎
+	 * 反向通道交互）。默认 no-op；TAIJI_AGENT_EXT_LOG=1（taiji runtime spawn 恒注入）
+	 * 或 DEBUG=1 时落文件日志（info 级标注），不进 appendEntry（那是 warn/error 的
+	 * 审计通道，生命周期事件进 session 流属噪音）。
+	 */
+	info(msg: string, data?: unknown): void;
 	/** 内部降级/竞态/IO 失败——appendEntry 持久化，不显 TUI，不进 LLM。 */
 	warn(msg: string, data?: unknown): void;
 	/** 同 warn，语义更严重（关键步骤失败但仍继续）。 */
@@ -126,6 +141,11 @@ export function createLogger(extName: string, pi?: PiLike): ExtensionLogger {
 	const logger: ExtensionLogger = {
 		debug(msg: string, data?: unknown): void {
 			fileLog(extName, "debug", msg, data);
+		},
+		info(msg: string, data?: unknown): void {
+			// 托管观测档：只落文件日志（EXT_LOG=1/DEBUG=1 即写），不进 appendEntry——
+			// 与 debug 同通道、比 debug 高一档的常开可见性（taiji 托管环境恒落盘）。
+			fileLog(extName, "info", msg, data);
 		},
 		warn(msg: string, data?: unknown): void {
 			const piResolved = resolvePi();

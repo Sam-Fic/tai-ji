@@ -455,12 +455,12 @@ describe("route-inbound", () => {
       const dispatcher = configureRouteInbound(ports, effects)
       dispatcher({
         type: 'error',
-        payload: { code: 'handler_error', message: 'No active session for extension response: s1', sessionId: 's1' },
+        payload: { code: 'extension_response_send_failed', message: 'No active session for extension response: s1', sessionId: 's1' },
       } as unknown as ServerMessage)
       // session 通道仍分发（订阅者可见），effect 兜底保证无订阅者也不丢
       expect(ports.events.dispatchSession).toHaveBeenCalledTimes(1)
       expect(effects.onSessionError).toHaveBeenCalledWith('s1', {
-        code: 'handler_error',
+        code: 'extension_response_send_failed',
         message: 'No active session for extension response: s1',
       })
       expect(ports.events.dispatchGlobal).not.toHaveBeenCalled()
