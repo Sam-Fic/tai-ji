@@ -21,8 +21,8 @@
  * 双终态 delivered（送达回执 message_end(user) 标记命中，D2 第二阶段）。
  *
  * 出站路径事实（两条都在压缩结束后出站，第二条的落点由 pi 当时状态决定，两条路径都合法）：
- * - pi 仍在 turn 1（faux TPS 节流制造流式窗口）→ prompt 带 steer 入 pi 队列 → turn 边界
- *   注入（v3 受理即出站的同一分支）；
+ * - pi 仍在 turn 1（确定性门闩：流停在 done 之前直到测试释放）→ prompt 带 steer 入 pi 队列 → turn 边界
+ *   注入（v3 受理即出站的同一分支）；验收固定走前者：两条出站受理完成后才释放门闩；
  * - pi 已 idle → 直投开新 turn。
  * 断言只锚终态（顺序 / 唯一性 / 标记 / delivered），不锚中间路径——投递路径是 pi 状态函数。
  *
@@ -69,10 +69,8 @@ const MARK_B = 'COMPACT-WINDOW-B:'
 // shared MSG_ID_TAG_RE 派生）只认 uuid 段 + m-<base36>-<seq> 双形态——非 uuid 字面量的
 // 出站标记被 extractMarkerIds 判 0，message_end 回执命中通道失明，条目永挂 in-flight
 //（断言第 7 步 tombstone 恒空）。
-/** turn 1 的 faux 节流（tokens/s）：计数序列 ≈ 25 tokens → 25/18 ≈ 1.4s 流式窗口，覆盖
- *  flush 两次出站的间隔（第二条出站时 pi 大概率仍在 turn 1 → 走 D6 steer 重试分支；
- *  断言只锚终态，窗口时长不参与断言） */
-const FAUX_TPS = '18'
+/** turn 1 的确定性门闩名：流停在 done 之前，两条出站均在门闩内完成，断言不依赖窗口时长 */
+const LONG_TASK_LATCH = 'long-task'
 /** turn 1 的 faux 回复文本（计数序列——断言只锚 user entry 与标记，回复内容不参与） */
 const LONG_TASK_TEXT = Array.from({ length: 36 }, (_, i) => String(i + 1)).join('\n')
 /** turn 2 的 faux 回复（定局标记，run 尾部边沿锚点） */
@@ -119,12 +117,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
     let registry: ReturnType<typeof createSessionDeliveryRegistry> | undefined
     try {
       // ── 1. 真实 pi rpc 子进程（目标 session，fixture 不负责建目录）──
-      process.env.TAIJI_FAUX_TPS = FAUX_TPS
       const targetDir = join(dataRoot, 'target')
       mkdirSync(targetDir, { recursive: true })
       targetFx = await spawnPiFixture({
         sessionDir: targetDir,
-        fauxResponses: [{ text: LONG_TASK_TEXT }, { text: ACK_TEXT }],
+        fauxResponses: [{ text: LONG_TASK_TEXT, latch: LONG_TASK_LATCH }, { text: ACK_TEXT }],
       })
 
       const state = await targetFx.sendCommand('get_state')
@@ -133,6 +130,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
 
       // ── 2. 驱动器组装最小 runtime 组合（真 registry + 真内核）──
       const view = makeView(targetSessionId!, targetFx.sessionDir, 'cw-target')
+
+      // 压缩窗口硬阻挡（确定性）：pi 在压缩期间硬拒绝 prompt（agent-session.js:1498-1500），
+      // 适配器在 view.occupancy.compacting 为真时把 prompt 停在 gate 上直到测试侧释放。
+      // 否则提交→prompt 只是异步微任务竞速，「压缩中零投递」断言会偶发被抢先（V1 既有 flake）。
+      let releaseCompactionGate: () => void = () => {}
+      const compactionGate = new Promise<void>((resolve) => {
+        releaseCompactionGate = resolve
+      })
 
       // 事件订阅：pi 事件流 → ①settled 边沿（内核 flush 触发点）②client.onEvent 订阅者
       // （送达回执 message_end(user) 的转发侧）。
@@ -156,6 +161,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
           if (sid !== targetSessionId) throw new Error(`unexpected ensureActive target: ${sid}`)
           clientAdapter ??= {
             prompt: async (content: string, _sessionId?: string, streamingBehavior?: 'steer' | 'followUp') => {
+              if (view.occupancy?.compacting === true) await compactionGate
               const resp = await targetFx!.sendCommand('prompt', {
                 message: content,
                 ...(streamingBehavior ? { streamingBehavior } : {}),
@@ -223,6 +229,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       applySessionOccupancyTransition(view, null, 'idle')
       for (const cb of [...settledCbs]) cb(targetSessionId!)
       await registry.reconcile(targetSessionId!, 'compaction-end')
+      // 释放压缩阻挡 → 等两条出站受理完成（prompt 均已抵达 pi：第二条落入 turn 1 的 steer 队列）
+      releaseCompactionGate()
+      await registry.flushOutbox(targetSessionId!)
+      // 门闩内断言已完：释放 turn 1 使其收尾，steer 消息在 turn 边界注入
+      targetFx.releaseLatch(LONG_TASK_LATCH)
 
       // ── 6. 按序必达：两条 user entry 各恰好一次、顺序与提交序一致、各带裸标记 ──
       const readUserTexts = async (): Promise<string[]> => {
@@ -266,7 +277,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       pump?.()
       registry?.disposeAll()
       await targetFx?.dispose().catch(() => {})
-      delete process.env.TAIJI_FAUX_TPS
       rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
