@@ -336,6 +336,18 @@
     {
       "file": "message-identity-last.ts",
       "purpose": "投递身份末标记提取消费契约（message-identity 伴生，产生面文件保持锁定）：确认/定位读链统一取出站文本最后一个标记（权威标记恒末附），用户正文内嵌伪造标记字面恒在真标记之前，末命中构造性防遮蔽（prune G2-P1/G3-P2）。"
+    },
+    {
+      "file": "details-record.ts",
+      "purpose": "custom details 防御收窄原语（message.ts 与 notice-custom-types.ts 共用的 details→Record 单源收窄；max-lines 拆分产物，单一来源禁第二副本）。"
+    },
+    {
+      "file": "file-changes.ts",
+      "purpose": "Flow-2 代码变更审查数据契约（FileChange/FileChangeStatus/ChangeSetStatus 词表与类型单源；core chat store 与 ui ChangeSetCard 两包消费，max-lines 自 message.ts 拆分，经 message.ts 转发导出保持 import 路径不变）。"
+    },
+    {
+      "file": "notice-custom-types.ts",
+      "purpose": "system-notice 通道身份常量/词表与 notice-display 判别解析家族（resolveNoticeDisplay/parseSubagentDirective/parseRespawnNoticeVariant 等；core reducer 与 renderer/ui 两包消费，max-lines 自 message.ts 拆分，经 message.ts 转发导出保持 import 路径不变）。"
     }
   ]
 }

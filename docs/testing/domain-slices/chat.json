@@ -21,7 +21,10 @@
       "packages/shared/src/chat-notice.ts",
       "packages/shared/src/session-list-predicates.ts",
       "packages/shared/src/message-identity.ts",
-      "packages/shared/src/message-identity-last.ts"
+      "packages/shared/src/message-identity-last.ts",
+      "packages/shared/src/details-record.ts",
+      "packages/shared/src/file-changes.ts",
+      "packages/shared/src/notice-custom-types.ts"
     ],
     "runtime": [
       "packages/runtime/probes/chat-log-filelog/**",

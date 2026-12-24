@@ -88,7 +88,7 @@ import type { ModelConfigService } from "../assembly/model-config-service.ts";
 // ——与 run-orchestration.resolveIdentityForRoute 同源同层序；routeWorkflowEngine 的
 // globalDefaultEngine 路由输入只定引擎，模型偏好层在本文件 identity 解析点透传）。
 import { readEngineDefaults } from "../assembly/config.ts";
-import type { AgentConfig, ModelInfo } from "../assembly/model-resolver.ts";
+import type { AgentConfig } from "../assembly/model-resolver.ts";
 import type { NotifyHost } from "../notify/notify-host.ts";
 // [R3] ResolvedIdentity 接口本体在 subagent-access.ts（生产者 resolveIdentity 所属聚合），
 // 本聚合单向 type import（D-R3-2 同款非环形态）。
