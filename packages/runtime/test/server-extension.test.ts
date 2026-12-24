@@ -345,7 +345,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
 
       const errMsg = await errorPromise
       expect(errMsg.payload).toMatchObject({
-        code: 'handler_error',
+        code: 'extension_response_send_failed',
+        message: 'No active session for extension response: unknown-session',
         sessionId: 'unknown-session',
       })
     })

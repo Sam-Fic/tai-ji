@@ -38,7 +38,6 @@
     "packages/runtime/src/transport/__tests__/server-pending-ui-summary-notify.test.ts",
     "packages/core/src/extension-host/**",
     "packages/ui/src/extension-host/__tests__/ViewHost.test.ts",
-    "packages/ui/src/__tests__/dialog-request-queue-invalidate.test.ts",
     "packages/renderer/src/__tests__/composables/useExtensionUI.test.ts"
   ],
   "sharedBy": {},
