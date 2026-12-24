@@ -1,5 +1,11 @@
 # @zhushanwen/pi-plan
 
+## 1.4.4
+
+### Patch Changes
+
+- a4ddf23092: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@2.0.0 → @zhushanwen/extension-protocol@3.0.0, @zhushanwen/pi-exec-skills@0.2.6 → @zhushanwen/pi-exec-skills@0.2.7, @zhushanwen/pi-extension-logger@0.7.3 → @zhushanwen/pi-extension-logger@0.8.0, @zhushanwen/pi-llm-shared@1.0.2 → @zhushanwen/pi-llm-shared@1.0.3, @zhushanwen/pi-goal@0.18.4 → @zhushanwen/pi-goal@0.18.5)
+
 ## 1.4.3
 
 ### Patch Changes

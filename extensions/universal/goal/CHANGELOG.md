@@ -1,5 +1,11 @@
 # @zhushanwen/pi-goal
 
+## 0.18.5
+
+### Patch Changes
+
+- a4ddf23092: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@2.0.0 → @zhushanwen/extension-protocol@3.0.0, @zhushanwen/pi-extension-logger@0.7.3 → @zhushanwen/pi-extension-logger@0.8.0, @zhushanwen/pi-pending-notifications@0.12.10 → @zhushanwen/pi-pending-notifications@0.13.0)
+
 ## 0.18.4
 
 ### Patch Changes

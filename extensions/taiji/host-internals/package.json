@@ -1,6 +1,7 @@
 {
   "name": "@zhushanwen/pi-host-internals",
-  "version": "2.0.0",  "description": "taiji extension for Pi — internal host protocol facilities: host commands (system prompt fetch, session tree nav, cross-session send bridge) and LLM context filtering of delivery markers",
+  "version": "2.0.1",
+  "description": "taiji extension for Pi — internal host protocol facilities: host commands (system prompt fetch, session tree nav, cross-session send bridge) and LLM context filtering of delivery markers",
   "type": "module",
   "main": "src/index.ts",
   "taiji": {

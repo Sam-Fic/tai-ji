@@ -1,5 +1,11 @@
 # @zhushanwen/pi-retry-rules
 
+## 0.2.8
+
+### Patch Changes
+
+- a4ddf23092: chore: refresh dependency range (triggered by @zhushanwen/pi-extension-logger@0.7.3 → @zhushanwen/pi-extension-logger@0.8.0, @zhushanwen/pi-llm-shared@1.0.2 → @zhushanwen/pi-llm-shared@1.0.3)
+
 ## 0.2.7
 
 ### Patch Changes
