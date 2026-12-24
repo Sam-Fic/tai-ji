@@ -31,7 +31,7 @@
  * 改动范围触发时真跑）。P1 模型恢复用例的演员替换：CLI 默认 = faux/faux-1、
  * 切换目标 = faux/faux-1-reasoning（被测语义「CLI model 恒优先于 entry 恢复」不变）。
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -63,6 +63,12 @@ const TURN_TIMEOUT_MS = 420_000
 const SWITCH_TIMEOUT_MS = 120_000
 /** 用例总超时 = 多次冷启动 + 多轮 LLM turn + 多次 RPC + dispose 的和再留余量（2× TURN 裕度） */
 const TEST_TIMEOUT_MS = 900_000
+
+/** faux 层模型恢复演员：CLI 默认 = faux/faux-1、切换目标 = 同 provider 兄弟 faux/faux-1-reasoning */
+const FAUX_DEFAULT_PROVIDER = 'faux'
+const FAUX_DEFAULT_MODEL_ID = 'faux-1'
+const FAUX_SWITCHED_PROVIDER = 'faux'
+const FAUX_SWITCHED_MODEL_ID = 'faux-1-reasoning'
 
 /** 文件层 entry 最小形态（loadEntriesFromFile 的 taiji 侧等价读取：逐行 JSON.parse） */
 interface SessionFileEntry {
@@ -139,22 +145,14 @@ function waitSessionHeaderFlushed(filePath: string, timeoutMs = 15_000): void {
   }
 }
 
-async function seedSessionFile(workDir: string, fileName: string, marker: string): Promise<string> {
-  // faux 层：种子轮回复由脚本固定（marker 即脚本文本，prompt 原文逐字落盘的断言锚不变）
-  let fx = await spawnPiFixture({ fauxResponses: [{ text: marker }] })
-  try {
-    await fx.runTurn({ message: `Reply with exactly the word: ${marker}` }, TURN_TIMEOUT_MS)
-    const state = await fx.sendCommand('get_state')
-    const srcFile = state.data?.sessionFile
-    if (typeof srcFile !== 'string') throw new Error(`get_state.sessionFile missing after seeded turn (marker: ${marker})`)
-    waitSessionHeaderFlushed(srcFile)
-    const target = join(workDir, fileName)
-    const raw = readFileSync(srcFile, 'utf-8')
-    writeFileSync(target, applyHeaderCwdFallback(raw, workDir))
-    return target
-  } finally {
-    await fx.dispose()
-  }
+/**
+ * 把一次 seed 产出的会话文件内容物化到调用方 workDir（header cwd 归一到 workDir：fixture
+ * sessionDir 在 seed 进程 dispose 后即删，死 cwd 会使下一次附着 throw MissingSessionCwdError）。
+ */
+function materializeSeedFile(seedRaw: string, workDir: string, fileName: string): string {
+  const target = join(workDir, fileName)
+  writeFileSync(target, applyHeaderCwdFallback(seedRaw, workDir))
+  return target
 }
 
 /**
@@ -188,10 +186,60 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   () => {
   let fixture: PiFixture | null = null
 
+  // ── 文件级共享 seed（1 次 spawn 产出 restore/fork/model 三份种子内容）──
+  // 原实现 restore/fork/model 三个用例各自 spawn 一次 seed（3 次同构 spawn）；改为 beforeAll
+  // 单进程三轮产出：前两轮 → seedRaw（restore/fork 用例各自物化到自身 workDir，文件互不
+  // 污染）；第三轮 + set_model → modelSeedRaw（模型恢复用例的种子）。sharedFixture 在种子
+  // 生成后保留，供 attach 断言行为 / I1 契约两个空队列短用例复用（原各自 spawn，现共享）。
+  let sharedFixture: PiFixture | null = null
+  let sharedAttachDir = ''
+  let seedRaw = ''
+  let modelSeedRaw = ''
+  let modelSeedState: Record<string, unknown> | undefined
+  let modelSeedChangeEntries: SessionFileEntry[] = []
+
+  beforeAll(async () => {
+    sharedFixture = await spawnPiFixture({
+      fauxResponses: [{ text: 'attach-seed' }, { text: 'attach-fork-seed' }, { text: 'model-seed' }],
+    })
+    // restore / fork 种子：同源两轮，各含一个 marker（两个用例的 marker 断言分别在各自
+    // 物化 copy 上命中；逐 entry 类型 / 增长守恒断言语义不变）。
+    await sharedFixture.runTurn({ message: 'Reply with exactly the word: attach-seed' }, TURN_TIMEOUT_MS)
+    await sharedFixture.runTurn({ message: 'Reply with exactly the word: attach-fork-seed' }, TURN_TIMEOUT_MS)
+    const stateAfterSeed = await sharedFixture.sendCommand('get_state')
+    const srcFile = stateAfterSeed.data?.sessionFile
+    if (typeof srcFile !== 'string') throw new Error('get_state.sessionFile missing after seeded turns')
+    waitSessionHeaderFlushed(srcFile)
+    seedRaw = readFileSync(srcFile, 'utf-8')
+    // 模型恢复种子：同进程续一轮 + set_model（model_change 原生 entry 落盘，附着恢复的数据源）
+    await sharedFixture.runTurn({ message: 'Reply with exactly the word: model-seed' }, TURN_TIMEOUT_MS)
+    await sharedFixture.sendCommand('set_model', {
+      provider: FAUX_SWITCHED_PROVIDER,
+      modelId: FAUX_SWITCHED_MODEL_ID,
+    })
+    const stateAfterModel = await sharedFixture.sendCommand('get_state')
+    modelSeedState = stateAfterModel.data
+    modelSeedChangeEntries = readSessionEntries(srcFile).filter((e) => e.type === 'model_change')
+    modelSeedRaw = readFileSync(srcFile, 'utf-8')
+    // 共享空文件目录：attach 断言行为 / I1 契约用例的空文件均放此处，afterAll 统一清理
+    sharedAttachDir = mkdtempSync(join(tmpdir(), 'attach-equiv-assert-'))
+  })
+
   afterEach(async () => {
     if (fixture) {
       await fixture.dispose()
       fixture = null
+    }
+  })
+
+  afterAll(async () => {
+    if (sharedFixture) {
+      await sharedFixture.dispose()
+      sharedFixture = null
+    }
+    if (sharedAttachDir !== '') {
+      rmSync(sharedAttachDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      sharedAttachDir = ''
     }
   })
 
@@ -202,7 +250,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const workDir = mkdtempSync(join(tmpdir(), 'attach-equiv-restore-'))
       try {
         // ── 阶段 1：真实生成既有会话文件（= sessions 目录内的正式文件 / 登记路径）──
-        const targetFile = await seedSessionFile(workDir, 'restored-session.jsonl', 'attach-seed')
+        const targetFile = materializeSeedFile(seedRaw, workDir, 'restored-session.jsonl')
         const header = readSessionEntries(targetFile)[0]
         expect(header?.type).toBe('session')
         const seedCount = readSessionEntries(targetFile).length
@@ -281,7 +329,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const workDir = mkdtempSync(join(tmpdir(), 'attach-equiv-fork-'))
       try {
         // ── 阶段 1：真实源会话 ──
-        const sourceFile = await seedSessionFile(workDir, 'fork-source.jsonl', 'attach-fork-seed')
+        const sourceFile = materializeSeedFile(seedRaw, workDir, 'fork-source.jsonl')
         const sourceEntries = readSessionEntries(sourceFile)
         // fork 点 = 源文件最后一条 message entry（includeFrom=true 保留全历史）
         let forkEntryId: string | undefined
@@ -351,52 +399,45 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     'attach 断言行为：真实附着后错误期望必 throw（含双路径与恢复指引）；resolve 词法归一 / symlink 形态实测',
     { timeout: TEST_TIMEOUT_MS },
     async () => {
-      const workDir = mkdtempSync(join(tmpdir(), 'attach-equiv-assert-'))
-      try {
-        // 空文件（0 字节）可被 pi 附着：setSessionFile 对 size===0 文件初始化 session header
-        //（pi-mono session-manager.ts:817-826 loadEntriesFromFile 空文件分支）
-        const fileA = join(workDir, 'case-a.jsonl')
-        writeFileSync(fileA, '')
-        let fx: PiFixture | null = await spawnPiFixture({ fauxResponses: [] })
-        fixture = fx
-        await fx.sendCommand('switch_session', { sessionPath: fileA }, SWITCH_TIMEOUT_MS)
-        const client = fixtureStateClient(fx)
+      // 复用 beforeAll 共享进程（空队列短用例；原实现单独 spawn）：附着目标为共享目录内空文件
+      //（目录由 afterAll 统一清理）
+      // 空文件（0 字节）可被 pi 附着：setSessionFile 对 size===0 文件初始化 session header
+      //（pi-mono session-manager.ts:817-826 loadEntriesFromFile 空文件分支）
+      const fileA = join(sharedAttachDir, 'case-a.jsonl')
+      writeFileSync(fileA, '')
+      const fx = sharedFixture
+      if (!fx) throw new Error('shared attach fixture not initialized')
+      await fx.sendCommand('switch_session', { sessionPath: fileA }, SWITCH_TIMEOUT_MS)
+      const client = fixtureStateClient(fx)
 
-        // 自洽基线：真实 switchSession(A) 后以 A 断言 → pass（双侧同源，resolve 归一后相等）
-        await assertPiSessionFile(client, fileA, 'c2-self')
+      // 自洽基线：真实 switchSession(A) 后以 A 断言 → pass（双侧同源，resolve 归一后相等）
+      await assertPiSessionFile(client, fileA, 'c2-self')
 
-        // 真实附着 A 后以错误期望 B 调 helper → throw；错误信息含 A（pi 原样回报）、B、恢复指引
-        const fileB = join(workDir, 'case-b.jsonl')
-        const mismatch: unknown = await assertPiSessionFile(client, fileB, 'c2-mismatch').then(
-          () => null,
-          (e: unknown) => e,
-        )
-        expect(mismatch).toBeInstanceOf(Error)
-        const msg = mismatch instanceof Error ? mismatch.message : String(mismatch)
-        expect(msg).toContain(fileA)
-        expect(msg).toContain(fileB)
-        expect(msg).toContain('恢复指引')
+      // 真实附着 A 后以错误期望 B 调 helper → throw；错误信息含 A（pi 原样回报）、B、恢复指引
+      const fileB = join(sharedAttachDir, 'case-b.jsonl')
+      const mismatch: unknown = await assertPiSessionFile(client, fileB, 'c2-mismatch').then(
+        () => null,
+        (e: unknown) => e,
+      )
+      expect(mismatch).toBeInstanceOf(Error)
+      const msg = mismatch instanceof Error ? mismatch.message : String(mismatch)
+      expect(msg).toContain(fileA)
+      expect(msg).toContain(fileB)
+      expect(msg).toContain('恢复指引')
 
-        // resolve 词法归一实测：同文件的冗余段变体（/x/../x/...）resolve 后与 A 相等 → pass
-        const dir = dirname(fileA)
-        const redundant = join(dir, '..', basename(dir), basename(fileA))
-        expect(resolve(redundant)).toBe(resolve(fileA))
-        await assertPiSessionFile(client, redundant, 'c2-lexical-normalize')
+      // resolve 词法归一实测：同文件的冗余段变体（/x/../x/...）resolve 后与 A 相等 → pass
+      const dir = dirname(fileA)
+      const redundant = join(dir, '..', basename(dir), basename(fileA))
+      expect(resolve(redundant)).toBe(resolve(fileA))
+      await assertPiSessionFile(client, redundant, 'c2-lexical-normalize')
 
-        // /var vs /private/var 实测（macOS tmpdir 天然 /var/folders/... 形态）：pi 侧
-        // resolvePath 不展开 symlink、原样回报 /var 形态；以 realpath（/private/var 形态）
-        // 作期望 → resolve 归一后仍不等 → throw（symlink 视角分裂就是要 fail loud 的路径
-        // 管理分裂，不误归一）。非 macOS（无此 symlink 形态差异）跳过本断言。
-        const realPath = realpathSync(fileA)
-        if (realPath !== fileA) {
-          await expect(assertPiSessionFile(client, realPath, 'c2-symlink-split')).rejects.toThrow('[attach-mismatch]')
-        }
-
-        await fx.dispose()
-        fixture = null
-        fx = null
-      } finally {
-        rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      // /var vs /private/var 实测（macOS tmpdir 天然 /var/folders/... 形态）：pi 侧
+      // resolvePath 不展开 symlink、原样回报 /var 形态；以 realpath（/private/var 形态）
+      // 作期望 → resolve 归一后仍不等 → throw（symlink 视角分裂就是要 fail loud 的路径
+      // 管理分裂，不误归一）。非 macOS（无此 symlink 形态差异）跳过本断言。
+      const realPath = realpathSync(fileA)
+      if (realPath !== fileA) {
+        await expect(assertPiSessionFile(client, realPath, 'c2-symlink-split')).rejects.toThrow('[attach-mismatch]')
       }
     },
   )
@@ -409,30 +450,19 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 字段时 console.warn 后跳过断言。护栏有效性依赖 pi 持续提供该字段；本用例在契约层
       // 锁定「附着成功 ⇒ sessionFile 为非空 string」，未来 pi 升级改字段名/形态时此处先红，
       // 静默跳过分支的前提被拦截（护栏失效的报警器）。
-      const workDir = mkdtempSync(join(tmpdir(), 'attach-equiv-contract-'))
-      try {
-        // 空文件可被 pi 附着并初始化 header（同第三用例的先例口径）
-        const fileA = join(workDir, 'contract.jsonl')
-        writeFileSync(fileA, '')
-        let fx: PiFixture | null = await spawnPiFixture({ fauxResponses: [] })
-        fixture = fx
-        try {
-          await fx.sendCommand('switch_session', { sessionPath: fileA }, SWITCH_TIMEOUT_MS)
-          const state = await fx.sendCommand('get_state')
-          // 断言强度刻意非 truthy：''（空串）或非 string 形态（null/undefined/对象）都要红
-          const sessionFile: unknown = state.data?.sessionFile
-          expect(typeof sessionFile).toBe('string')
-          expect((sessionFile as string).length).toBeGreaterThan(0)
-          // 附着绑定语义自证：回报路径就是附着目标（resolve 词法归一口径，同 assertPiSessionFile）
-          expect(resolve(sessionFile as string)).toBe(resolve(fileA))
-        } finally {
-          await fx.dispose()
-          fixture = null
-          fx = null
-        }
-      } finally {
-        rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-      }
+      // 空文件可被 pi 附着并初始化 header（同第三用例的先例口径）；复用共享进程
+      const fileA = join(sharedAttachDir, 'contract.jsonl')
+      writeFileSync(fileA, '')
+      const fx = sharedFixture
+      if (!fx) throw new Error('shared attach fixture not initialized')
+      await fx.sendCommand('switch_session', { sessionPath: fileA }, SWITCH_TIMEOUT_MS)
+      const state = await fx.sendCommand('get_state')
+      // 断言强度刻意非 truthy：''（空串）或非 string 形态（null/undefined/对象）都要红
+      const sessionFile: unknown = state.data?.sessionFile
+      expect(typeof sessionFile).toBe('string')
+      expect((sessionFile as string).length).toBeGreaterThan(0)
+      // 附着绑定语义自证：回报路径就是附着目标（resolve 词法归一口径，同 assertPiSessionFile）
+      expect(resolve(sessionFile as string)).toBe(resolve(fileA))
     },
   )
 
@@ -450,36 +480,21 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // 切换目标 = 同 provider 兄弟 faux/faux-1-reasoning（真实模型的
       // 确定性等价演员；被测优先级语义不变）。set_model 参数 = 裸 provider + 裸 modelId
       //（broadcast-getstate.test.ts 同款口径）
-      const [defProvider, defModelId] = ['faux', 'faux-1']
-      const targetProvider = 'faux'
-      const targetModelId = 'faux-1-reasoning'
+      const [defProvider, defModelId] = [FAUX_DEFAULT_PROVIDER, FAUX_DEFAULT_MODEL_ID]
+      const targetProvider = FAUX_SWITCHED_PROVIDER
+      const targetModelId = FAUX_SWITCHED_MODEL_ID
       const workDir = mkdtempSync(join(tmpdir(), 'attach-equiv-model-'))
       try {
-        // ── 阶段 1：默认模型会话 + 一轮真实对话（session 落盘）+ set_model 切换 ──
-        let targetFile: string | undefined
-        let fx1: PiFixture | null = await spawnPiFixture({ fauxResponses: [{ text: 'model-seed' }] })
-        fixture = fx1
-        try {
-          await fx1.runTurn({ message: 'Reply with exactly the word: model-seed' }, TURN_TIMEOUT_MS)
-          await fx1.sendCommand('set_model', { provider: targetProvider, modelId: targetModelId })
-          const state1 = await fx1.sendCommand('get_state')
-          const model1 = state1.data?.model as { provider?: string; id?: string } | undefined
-          expect(model1?.provider).toBe(targetProvider)
-          expect(model1?.id).toBe(targetModelId)
-          const srcFile = state1.data?.sessionFile
-          if (typeof srcFile !== 'string') throw new Error('get_state.sessionFile missing after set_model')
-          // model_change 原生 entry 已落盘（W1a：pi setModel 自写；附着恢复的数据源）
-          const changeEntries = readSessionEntries(srcFile).filter((e) => e.type === 'model_change')
-          expect(changeEntries.length).toBeGreaterThanOrEqual(1)
-          expect(JSON.stringify(changeEntries)).toContain(targetModelId)
-          // 复制到 workDir + cwd 归一（seedSessionFile 同款：fixture sessionDir 即将被删）
-          targetFile = join(workDir, 'model-restore-session.jsonl')
-          writeFileSync(targetFile, applyHeaderCwdFallback(readFileSync(srcFile, 'utf-8'), workDir))
-        } finally {
-          await fx1.dispose()
-          fixture = null
-          fx1 = null
-        }
+        // ── 阶段 1：种子（beforeAll 共享 seed 进程产出：默认模型会话 + 一轮真实对话 + set_model 切换）──
+        const model1 = modelSeedState?.model as { provider?: string; id?: string } | undefined
+        expect(model1?.provider).toBe(targetProvider)
+        expect(model1?.id).toBe(targetModelId)
+        // model_change 原生 entry 已落盘（W1a：pi setModel 自写；附着恢复的数据源）
+        const changeEntries = modelSeedChangeEntries
+        expect(changeEntries.length).toBeGreaterThanOrEqual(1)
+        expect(JSON.stringify(changeEntries)).toContain(targetModelId)
+        // 物化到 workDir（header cwd 归一：seed 进程 sessionDir 已随 dispose 删除）
+        const targetFile: string = materializeSeedFile(modelSeedRaw, workDir, 'model-restore-session.jsonl')
 
         // ── 阶段 2：无 CLI --model 附着（= P1 修复后的生产 spawn 形态）→ entry 终态恢复 ──
         // （faux 层 model:null = 不拼 --model——空 agentDir 下 pi 以 model=unknown 占位
@@ -505,7 +520,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
           let fx2: PiFixture | null = await spawnPiFixture({ model: null, fauxResponses: [] })
           fixture = fx2
           try {
-            await fx2.sendCommand('switch_session', { sessionPath: targetFile! }, SWITCH_TIMEOUT_MS)
+            await fx2.sendCommand('switch_session', { sessionPath: targetFile }, SWITCH_TIMEOUT_MS)
             const state2 = await fx2.sendCommand('get_state')
             const model2 = state2.data?.model as { provider?: string; id?: string } | undefined
             if (model2?.provider === targetProvider && model2?.id === targetModelId) {
@@ -529,7 +544,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         let fx3: PiFixture | null = await spawnPiFixture({ fauxResponses: [] })
         fixture = fx3
         try {
-          await fx3.sendCommand('switch_session', { sessionPath: targetFile! }, SWITCH_TIMEOUT_MS)
+          await fx3.sendCommand('switch_session', { sessionPath: targetFile }, SWITCH_TIMEOUT_MS)
           const state3 = await fx3.sendCommand('get_state')
           const model3 = state3.data?.model as { provider?: string; id?: string } | undefined
           expect(model3?.provider).toBe(defProvider)
