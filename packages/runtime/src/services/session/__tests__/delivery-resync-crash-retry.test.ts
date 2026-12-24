@@ -145,7 +145,6 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     await r1.verifyOutboxOnStartup('s1')
-    await new Promise((resolve) => setTimeout(resolve, 20))
 
     // 恢复触发证据：同 id 重发出站（ensureActive 已在 warmup 拉活）
     const resent = client2.promptCalls.slice(warmupPrompts)
@@ -168,7 +167,6 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     await r1.verifyOutboxOnStartup('s1')
-    await new Promise((resolve) => setTimeout(resolve, 20))
 
     expect(client2.promptCalls.length).toBe(warmupPrompts)
     expect(h.outboxStore.load('s1').pending).toHaveLength(0)
@@ -182,7 +180,6 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     const r1 = createSessionDeliveryRegistry(h.deps)
 
     await r1.verifyOutboxOnStartup('s1')
-    await new Promise((resolve) => setTimeout(resolve, 20))
 
     expect(h.ensureActiveCalls).toEqual(['s1'])
     expect(h.outboxStore.load('s1').pending).toHaveLength(1)
@@ -198,14 +195,13 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     // 先出站一条使 client 附着 watchClient（transcript 探测通道就绪）
     h.outboxStore.save('s1', { pending: [], lastDelivered: null })
     const seeded = r1.submit('s1', { content: 'warmup' })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await r1.flushOutbox('s1')
     expect(seeded.state).toBe('pending')
     view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     // 模拟崩溃遗留 + settled 边沿（deferredVerify → 重查）
     h.outboxStore.save('s1', { pending: [pendingRecord()], lastDelivered: null })
     await r1.verifyOutboxOnStartup('s1')
-    await new Promise((resolve) => setTimeout(resolve, 20))
     expect(h.outboxStore.load('s1').pending).toHaveLength(0)
     void view
   })
@@ -221,7 +217,6 @@ describe('崩溃断连后启动校验恢复（verifyOutboxOnStartup）', () => {
     h.viewOf('s1').occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false } as IManagedSessionView['occupancy']
 
     await r1.verifyOutboxOnStartup('s1')
-    await new Promise((resolve) => setTimeout(resolve, 20))
 
     const deduped = await r1.resync('s1', [MESSAGE_ID])
     // 在队条目（outbox pending）不入 deduped——队列状态由 session.delivery 帧承载；
