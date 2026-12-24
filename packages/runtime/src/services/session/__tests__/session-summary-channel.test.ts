@@ -18,7 +18,7 @@ import type { IScannerSessionOps } from '../session-internal.js'
 import type { ISessionStore } from '../../ports/session.js'
 import { mkdirSync, rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { parseCommandArgs, substituteArgs, expandPromptTemplateIfNeeded } from '../prompt-template.js'
+import { parseCommandArgs, substituteArgs, expandPromptTemplateIfNeeded } from '../../../infra/pi/prompt-template.js'
 import { createOutboxStore } from '../outbox-store.js'
 import { createEmptyOutboxState } from '@zhushanwen/session-delivery'
 /**
