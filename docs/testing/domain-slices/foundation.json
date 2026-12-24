@@ -139,7 +139,6 @@
     "packages/runtime/src/services/message-bus/**",
     "packages/runtime/src/services/scanners/__tests__/scanner-degraded-warn.test.ts",
     "packages/runtime/src/utils/__tests__/utils-bundle.test.ts",
-    "packages/runtime/test/helpers/free-port.test.ts",
     "packages/runtime/test/json-store.test.ts",
     "packages/runtime/test/npm-installer-fetch-versions.test.ts",
     "packages/runtime/test/npm-installer-tarball-stall.test.ts",

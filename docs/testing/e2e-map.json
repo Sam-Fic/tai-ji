@@ -4402,7 +4402,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/server-subagent.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 文件级集成组成员（2026-10-27 测试范围收缩：真 WS server 每例 startOnFreePort + setTimeout 兜底窗，整文件登记 runtime vitest.config.ts INTEGRATION_TESTS，文件内全用例 describe.skipIf 包裹；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，本地不设 env 时文件不被收集）。触发条件 = scope 内 message.send 转发链任一 diff 命中。断言本质 = WebSocket 连接上的 sendMessage 原文转发（全文相等，强于「不含 marker」）。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
+      "note": "R2 态 + 文件级集成组成员（2026-10-27 测试范围收缩：真 WS server 每例 listen(0) + server.listeningPort 读回 + setTimeout 兜底窗，整文件登记 runtime vitest.config.ts INTEGRATION_TESTS，文件内全用例 describe.skipIf 包裹；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，本地不设 env 时文件不被收集）。触发条件 = scope 内 message.send 转发链任一 diff 命中。断言本质 = WebSocket 连接上的 sendMessage 原文转发（全文相等，强于「不含 marker」）。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
     },
     {
       "id": "E2E-INTEG-55",

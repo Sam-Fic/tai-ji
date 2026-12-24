@@ -39,7 +39,6 @@ import { McpMessageHandler, type McpHandlerContext } from '../src/transport/mcp-
 import { RuntimeServer } from '../src/transport/server.js';
 import { SettingsMessageHandler, type SettingsHandlerContext } from '../src/transport/settings-message-handler.js';
 import { flushDelivery } from './helpers/flush-delivery.js';
-import { startOnFreePort } from './helpers/free-port.js';
 import { createMockSessionServiceClass } from './helpers/service-mocks.js';
 import { MAX_WS_PAYLOAD_BYTES, ServerMessage, type ClientMessage, type McpListResult, type McpMutationResult, type McpServerEntry, type McpServerEntryValue, type McpTestHandle, type SessionSummary } from '@taiji/shared';
 import type { NonSharedBuffer } from 'node:buffer';
@@ -827,18 +826,17 @@ const TEST_TOKEN = 'sec-u2-token-0123456789abcdef'
 
 
 /** 起一个最小 ConnectionManager（onMessage/onConnect 全 mock，只测传输层行为）。
- * EADDRINUSE 韧性：经 startOnFreePort 撞端口自动换号重试（helpers/free-port.ts）。 */
+ * listen(0) 由内核分配空闲端口（无 TOCTOU 取号竞态），实际端口经 conn.listeningPort 读回。 */
 async function startManager(token: string | null): Promise<{ conn: ConnectionManager; port: number; onMessage: ReturnType<typeof vi.fn>; onConnect: ReturnType<typeof vi.fn> }> {
   const onMessage = vi.fn().mockResolvedValue(undefined)
   const onConnect = vi.fn()
-  const { instance: conn, port } = await startOnFreePort(
-    (p) => new ConnectionManager(p, {
-      onConnect,
-      onMessage,
-      sendError: vi.fn(),
-    }, token),
-  )
-  return { conn, port, onMessage, onConnect }
+  const conn = new ConnectionManager(0, {
+    onConnect,
+    onMessage,
+    sendError: vi.fn(),
+  }, token)
+  await conn.start()
+  return { conn, port: conn.listeningPort, onMessage, onConnect }
 }
 
 
@@ -2386,7 +2384,7 @@ describe('SEC-U2 WS transport hardening (loopback + maxPayload + auth handshake)
 
   it('SEC-U2 pre-auth 丢弃告警连接级频控——同一连接第二条非 auth 消息不再 warn', async () => {
     // code-harden P2：10s 握手窗口内逐条 warn 可刷屏，改为每连接只 warn 首条。
-    // 断言按消息内容过滤计数（free-port helper 撞端口重试会 warn，不计入）。
+    // 断言按消息内容过滤计数（连接建立/停止的其它 warn 不计入）。
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const { conn, port } = await startManager(TEST_TOKEN)

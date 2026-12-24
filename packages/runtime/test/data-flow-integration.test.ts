@@ -13,7 +13,7 @@
  * - DF-5: Extension 启用/禁用
  *
  * 集成门控说明（TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts）：
- * 整文件真端口 / 真 WebSocket 全链路（createWSFixture 经 startOnFreePort 起真 RuntimeServer
+ * 整文件真端口 / 真 WebSocket 全链路（createWSFixture 以 listen(0) 起真 RuntimeServer
  * + connectClient 真 WS auth 握手 + 帧到达 / mock 调用事件驱动等待），
  * [2026-12-03] 整文件迁入集成组（路径登记 vitest.config.ts INTEGRATION_TESTS）：文件内全部
  * describe 经 describe.skipIf 门控——门关本地默认跳过且不进 main 收集（INTEGRATION_TESTS
@@ -107,7 +107,6 @@ vi.mock('../src/infra/system/trash.js', () => createMockTrashModule())
 import { RuntimeServer } from '../src/transport/server.js'
 import { EventAdapter } from '../src/infra/pi/event-adapter.js'
 import { createEventAdapter } from './helpers/event-adapter-test-fixture.js'
-import { startOnFreePort } from './helpers/free-port.js'
 import { SessionService } from '../src/services/session/session-service.js'
 import { ConfigService } from '../src/services/config-service.js'
 import { PiConfigStore } from '../src/infra/pi/pi-config-store.js'
@@ -218,25 +217,17 @@ interface WSFixture {
 }
 
 async function createWSFixture(extensionService?: object): Promise<WSFixture> {
-  // EADDRINUSE 韧性：端口在 RuntimeServer 构造函数绑定，重试需整体重建（startOnFreePort 语义）。
-  // sessionService 经 refs 容器从 factory 带出，保证 fixture 返回的引用 = server 实际持有的实例
-  //（后续 vi.mocked(sessionService.getRpcClient) mock 的必须是同一个实例）。
-  const refs: { svc?: SessionService } = {}
-  const started = await startOnFreePort((p) => {
-    const server = new RuntimeServer(p, '/tmp/test-project', TEST_WS_TOKEN)
-    const svc = new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never)
-    refs.svc = svc
-    server.setServices(
-      svc,
-      new ConfigService('/tmp', new PiConfigStore()),
-      new ModelService(new ModelApiDiscoverer()),
-      { extension: extensionService as never | undefined },
-    )
-    return server
-  })
-  const { instance: server, port } = started
-  const sessionService = refs.svc
-  if (!sessionService) throw new Error('unreachable: startOnFreePort factory always assigns refs.svc')
+  // listen(0) 由内核分配空闲端口（无 TOCTOU 取号竞态），实际端口经 server.listeningPort 读回。
+  const server = new RuntimeServer(0, '/tmp/test-project', TEST_WS_TOKEN)
+  const sessionService = new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never)
+  server.setServices(
+    sessionService,
+    new ConfigService('/tmp', new PiConfigStore()),
+    new ModelService(new ModelApiDiscoverer()),
+    { extension: extensionService as never | undefined },
+  )
+  await server.start()
+  const port = server.listeningPort
 
   const ws = await connectClient(port)
 
@@ -617,7 +608,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-4: Extension 列表管理${INTEG
     mockSendRaw.mockClear()
     mockSendExtensionUiResponse.mockClear()
 
-    // EADDRINUSE 韧性：端口在 RuntimeServer 构造函数绑定，重试需整体重建（startOnFreePort 语义）
+    // listen(0) 由内核分配空闲端口（无 TOCTOU 取号竞态），实际端口经 server.listeningPort 读回。
     mockExtensionService = {
       scanExtensions: vi.fn().mockResolvedValue([
         { name: 'ext-a', version: '1.0.0', description: 'Extension A', path: '/path/a', enabled: true },
@@ -628,18 +619,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-4: Extension 列表管理${INTEG
       getExtensionPaths: vi.fn().mockResolvedValue([]),
     }
 
-    const started = await startOnFreePort((p) => {
-      const s = new RuntimeServer(p, '/tmp/test-project', TEST_WS_TOKEN)
-      s.setServices(
-        new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never),
-        new ConfigService('/tmp', new PiConfigStore()),
-        new ModelService(new ModelApiDiscoverer()),
-        { extension: mockExtensionService as never },
-      )
-      return s
-    })
-    server = started.instance
-    ws = await connectClient(started.port, { awaitExtensionsPush: true })
+    const s = new RuntimeServer(0, '/tmp/test-project', TEST_WS_TOKEN)
+    s.setServices(
+      new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never),
+      new ConfigService('/tmp', new PiConfigStore()),
+      new ModelService(new ModelApiDiscoverer()),
+      { extension: mockExtensionService as never },
+    )
+    await s.start()
+    server = s
+    ws = await connectClient(s.listeningPort, { awaitExtensionsPush: true })
   })
 
   afterEach(async () => {
@@ -678,17 +667,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-4: Extension 列表管理${INTEG
   })
 
   it('ExtensionService 为 null → 返回空列表', async () => {
-    const started2 = await startOnFreePort((p) => {
-      const s = new RuntimeServer(p, '/tmp/test-project', TEST_WS_TOKEN)
-      s.setServices(
-        new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never),
-        new ConfigService('/tmp', new PiConfigStore()),
-        new ModelService(new ModelApiDiscoverer()),
-      )
-      return s
-    })
-    const server2 = started2.instance
-    const ws2 = await connectClient(started2.port)
+    const server2 = new RuntimeServer(0, '/tmp/test-project', TEST_WS_TOKEN)
+    server2.setServices(
+      new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never),
+      new ConfigService('/tmp', new PiConfigStore()),
+      new ModelService(new ModelApiDiscoverer()),
+    )
+    await server2.start()
+    const ws2 = await connectClient(server2.listeningPort)
 
     const responsePromise = waitForMessage(ws2, 'config.extensions')
 
@@ -726,7 +712,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-5: Extension 启用/禁用${INTE
     mockSendRaw.mockClear()
     mockSendExtensionUiResponse.mockClear()
 
-    // EADDRINUSE 韧性：端口在 RuntimeServer 构造函数绑定，重试需整体重建（startOnFreePort 语义）
+    // listen(0) 由内核分配空闲端口（无 TOCTOU 取号竞态），实际端口经 server.listeningPort 读回。
     mockExtensionService = {
       scanExtensions: vi.fn().mockResolvedValue([
         { name: 'ext-a', version: '1.0.0', description: 'Extension A', path: '/path/a', enabled: false },
@@ -736,18 +722,16 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-5: Extension 启用/禁用${INTE
       getExtensionPaths: vi.fn().mockResolvedValue([]),
     }
 
-    const started = await startOnFreePort((p) => {
-      const s = new RuntimeServer(p, '/tmp/test-project', TEST_WS_TOKEN)
-      s.setServices(
-        new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never),
-        new ConfigService('/tmp', new PiConfigStore()),
-        new ModelService(new ModelApiDiscoverer()),
-        { extension: mockExtensionService as never },
-      )
-      return s
-    })
-    server = started.instance
-    ws = await connectClient(started.port, { awaitExtensionsPush: true })
+    const s = new RuntimeServer(0, '/tmp/test-project', TEST_WS_TOKEN)
+    s.setServices(
+      new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never),
+      new ConfigService('/tmp', new PiConfigStore()),
+      new ModelService(new ModelApiDiscoverer()),
+      { extension: mockExtensionService as never },
+    )
+    await s.start()
+    server = s
+    ws = await connectClient(s.listeningPort, { awaitExtensionsPush: true })
   })
 
   afterEach(async () => {
@@ -782,17 +766,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`DF-5: Extension 启用/禁用${INTE
   })
 
   it('ExtensionService 为 null → 返回 error', async () => {
-    const started2 = await startOnFreePort((p) => {
-      const s = new RuntimeServer(p, '/tmp/test-project', TEST_WS_TOKEN)
-      s.setServices(
-        new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never),
-        new ConfigService('/tmp', new PiConfigStore()),
-        new ModelService(new ModelApiDiscoverer()),
-      )
-      return s
-    })
-    const server2 = started2.instance
-    const ws2 = await connectClient(started2.port)
+    const server2 = new RuntimeServer(0, '/tmp/test-project', TEST_WS_TOKEN)
+    server2.setServices(
+      new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never),
+      new ConfigService('/tmp', new PiConfigStore()),
+      new ModelService(new ModelApiDiscoverer()),
+    )
+    await server2.start()
+    const ws2 = await connectClient(server2.listeningPort)
 
     const errorPromise = waitForMessage(ws2, 'error')
 

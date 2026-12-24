@@ -314,7 +314,6 @@
       "test/extension-upgrade-budget.test.ts",
       "test/file-listdir.test.ts",
       "test/file-readbinary.test.ts",
-      "test/helpers/free-port.test.ts",
       "test/new-task/new-task-bundle.test.ts",
       "test/pending.test.ts",
       "test/route-coverage.test.ts",

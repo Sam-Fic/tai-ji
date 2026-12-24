@@ -15,7 +15,6 @@ import {
   mockPiPathsModule,
   createMockTrashModule,
 } from './helpers/service-mocks.js'
-import { startOnFreePort } from './helpers/free-port.js'
 
 // IGitInfoReader 桩：SessionService 被 vi.mock 整体替换（构造参数不被使用），仅满足构造签名。
 const noopGitInfoReader: IGitInfoReader = { readGitInfo: () => undefined, pruneStaleCache: () => {} }
@@ -183,28 +182,25 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
     mockInstallLocalDirectory.mockClear()
     mockInstallGitRepository.mockClear()
     mockFinishInstall.mockClear()
-    // EADDRINUSE 韧性：端口在 RuntimeServer 构造函数绑定，重试需整体重建（startOnFreePort 语义）。
-    // sessionService 经闭包赋值到外层变量，重试重建时同步替换。
-    const started = await startOnFreePort((p) => {
-      const s = new RuntimeServer(p, '/tmp/test-project', TEST_WS_TOKEN)
-      sessionService = new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never)
-      s.setServices(
-        sessionService,
-        new ConfigService('/tmp', new PiConfigStore()),
-        new ModelService(new ModelApiDiscoverer()),
-        {
-          extension: new ExtensionService({
-            settingsDir: new PiConfigStore().getPiAgentDir(),
-            installer: new NpmGitInstaller(),
-            resolver: new ExtensionResolver({ settingsDir: new PiConfigStore().getPiAgentDir() }),
-            extensionSettings: new PiExtensionSettings(new PiConfigStore().getPiAgentDir()),
-          }),
-        },
-      )
-      return s
-    })
-    server = started.instance
-    port = started.port
+    // listen(0) 由内核分配空闲端口（无 TOCTOU 取号竞态），实际端口经 server.listeningPort 读回。
+    const s = new RuntimeServer(0, '/tmp/test-project', TEST_WS_TOKEN)
+    sessionService = new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, noopGitInfoReader, {} as never)
+    s.setServices(
+      sessionService,
+      new ConfigService('/tmp', new PiConfigStore()),
+      new ModelService(new ModelApiDiscoverer()),
+      {
+        extension: new ExtensionService({
+          settingsDir: new PiConfigStore().getPiAgentDir(),
+          installer: new NpmGitInstaller(),
+          resolver: new ExtensionResolver({ settingsDir: new PiConfigStore().getPiAgentDir() }),
+          extensionSettings: new PiExtensionSettings(new PiConfigStore().getPiAgentDir()),
+        }),
+      },
+    )
+    await s.start()
+    server = s
+    port = s.listeningPort
   })
 
   afterEach(async () => {
@@ -220,8 +216,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`RuntimeServer: extension message ro
     return new Promise((resolve, reject) => {
       // 127.0.0.1 显式直连：server 只绑 127.0.0.1（ConnectionManager.start 的 listen 参数）。
       // 禁止写 ws://localhost——Node happy-eyeballs 对 localhost 竞速 ::1，机器上任一
-      // [::1]:<port> 的 v6only listener（dev Vite、各类本地工具 server）与本测试 getFreePort
-      // 取到的端口号撞号时（v6only 与 127.0.0.1 同端口可合法共存，kernel 不互斥），连接会
+      // [::1]:<port> 的 v6only listener（dev Vite、各类本地工具 server）与本测试
+      // listen(0) 取到的端口号撞号时（v6only 与 127.0.0.1 同端口可合法共存，kernel 不互斥），连接会
       // 错连到外部进程并被 RST（实测复现：error [ECONNRESET] read ECONNRESET）——满载下
       // 端口 churn 放大撞号率，单跑近零，即本文件曾发的满载 flake。
       ws = new WebSocket(`ws://127.0.0.1:${port}`)

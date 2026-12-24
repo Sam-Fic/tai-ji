@@ -14,7 +14,6 @@ import {
   mockPiPathsModule,
   createMockTrashModule,
 } from './helpers/service-mocks.js'
-import { startOnFreePort } from './helpers/free-port.js'
 
 /**
  * message.send marker 通道废弃 — 边界 / 敌意 payload 回归（composer 四符号设计 D2）。
@@ -112,19 +111,17 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('RuntimeServer message.send marker �
 
   beforeEach(async () => {
   sendMessageMock.mockClear()
-  // EADDRINUSE 韧性：端口在 RuntimeServer 构造函数绑定，重试需整体重建（startOnFreePort 语义）
-  const started = await startOnFreePort((p) => {
-    const s = new RuntimeServer(p, '/tmp/test-project', TEST_WS_TOKEN)
-    s.setServices(
-      new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, { readGitInfo: () => undefined, pruneStaleCache: () => {} } as never, {} as never),
-      new ConfigService('/tmp', new PiConfigStore()),
-      new ModelService(new ModelApiDiscoverer()),
-      { extension: {} as never },
-    )
-    return s
-  })
-  server = started.instance
-  port = started.port
+  // listen(0) 由内核分配空闲端口（无 TOCTOU 取号竞态），实际端口经 server.listeningPort 读回。
+  const s = new RuntimeServer(0, '/tmp/test-project', TEST_WS_TOKEN)
+  s.setServices(
+    new SessionService({} as never, {} as never, {} as never, '/tmp', {} as never, {} as never, {} as never, { readGitInfo: () => undefined, pruneStaleCache: () => {} } as never, {} as never),
+    new ConfigService('/tmp', new PiConfigStore()),
+    new ModelService(new ModelApiDiscoverer()),
+    { extension: {} as never },
+  )
+  await s.start()
+  server = s
+  port = s.listeningPort
   })
 
   afterEach(async () => {
