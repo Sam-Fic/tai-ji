@@ -150,7 +150,8 @@ export interface PiFixtureOptions {
    *   agentDir——faux auth 恒无凭据，空目录是凭证无关的直接证明）；
    * - model 强制 FAUX_MODEL（'faux/faux-1'，覆盖 options.model——结构上排除误指定真实模型）；
    * - 步骤 JSON 写入临时 agentDir，--extension 注入 ../fixtures/faux-llm-ext.ts，
-   *   spawn env 增 TAIJI_FAUX_SCRIPT（TAIJI_FAUX_TPS 流控经 process.env 透传）；
+   *   spawn env 增 TAIJI_FAUX_SCRIPT 与 TAIJI_FAUX_LATCH_DIR（门闩释放目录 = 同
+   *   agentDir；TAIJI_FAUX_TPS 流控经 process.env 透传）；
    * - 冷启动默认上限提高到 15s（jiti 冷编译 extension + 满并行负载；显式传值则取 max）。
    * 引用方以 describe.skipIf(!FAUX_PI_READY) 包裹。
    */
@@ -199,6 +200,9 @@ export interface PiFixture {
   kill9(): void
   /** 等进程退出（kill9 后；超时抛错） */
   waitForExit(timeoutMs?: number): Promise<void>
+  /** 释放脚本步骤上的确定性门闩（ScriptedStep.latch 同名）：该步的 faux 流此前停在
+   * done 之前，释放后继续收尾（正常 done 或 abort 合成）。幂等；仅 faux 层可用。 */
+  releaseLatch(name: string): void
 }
 
 // PI_PATH / detectPi 已下沉 ./pi-environment.ts（叶子模块，解与 real-pi-gate 的循环依赖；
@@ -239,6 +243,10 @@ export const FAUX_PI_READY: boolean = FAUX_PI_SKIP_REASON === null
  * 见 faux-llm-ext.ts loadScript）——PiFixtureOptions.fauxResponses 恒为数组形态。
  */
 export interface ScriptedStep {
+  /** 确定性门闩名（[A-Za-z0-9_-]+）：声明后本步 faux 流在内容事件全部产出后、done 之前
+   * 停住，直到测试调 PiFixture.releaseLatch(name)。用于制造「turn 在跑」的确定性前提，
+   * 替代 TAIJI_FAUX_TPS 固定速率窗口；未声明 = 行为与既有步骤逐字节一致。 */
+  latch?: string
   /** thinking content block（fauxThinking）；与 text 可共存 */
   thinking?: string
   /** text content block；undefined = 不产出 text block（纯 toolCall 步骤） */
@@ -350,13 +358,19 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
   // agent dir 隔离（见文件头）：与 sessionDir 分开建目录，dispose 各自清理。
   // 真实层 = 凭证文件拷贝（扩展不可见）；faux 层 = 空目录 + 响应脚本 JSON（凭证无关）。
   const agentDir = mkdtempSync(join(tmpdir(), 'pi-equiv-agent-'))
-  let fauxScriptEnv: { TAIJI_FAUX_SCRIPT?: string } = {}
+  let fauxScriptEnv: { TAIJI_FAUX_SCRIPT?: string; TAIJI_FAUX_LATCH_DIR?: string } = {}
   if (fauxMode) {
+    for (const step of options.fauxResponses ?? []) {
+      if (step.latch !== undefined && !/^[A-Za-z0-9_-]+$/.test(step.latch)) {
+        throw new Error(`ScriptedStep.latch 名称非法：${JSON.stringify(step.latch)}（只允许 [A-Za-z0-9_-]+）`)
+      }
+    }
     // 脚本落 agentDir：pi 对该目录只读特定文件名（auth/models/settings），faux-responses.json
-    // 不在读侧，无扫描副作用；dispose 随 agentDir 一并清理
+    // 不在读侧，无扫描副作用；dispose 随 agentDir 一并清理。
+    // 门闩释放信号 = 同目录下 latch-<name> 文件（extension 用 fs.watch 事件监听，无轮询）。
     const scriptPath = join(agentDir, 'faux-responses.json')
     writeFileSync(scriptPath, JSON.stringify(options.fauxResponses))
-    fauxScriptEnv = { TAIJI_FAUX_SCRIPT: scriptPath }
+    fauxScriptEnv = { TAIJI_FAUX_SCRIPT: scriptPath, TAIJI_FAUX_LATCH_DIR: agentDir }
   } else if (realGate) {
     realGate.copyCredentialFiles(realGate.piAgentDir(), agentDir)
   }
@@ -700,6 +714,14 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     throw new Error(`pi 冷启动就绪等待失败（上限 ${coldStartTimeoutMs}ms${unparseableNote}）：${e instanceof Error ? e.message : String(e)}`)
   }
 
+  const releaseLatch = (name: string): void => {
+    if (!fauxMode) throw new Error('releaseLatch 仅 faux 层可用（spawnPiFixture 未传 fauxResponses）')
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) {
+      throw new Error(`releaseLatch 名称非法：${JSON.stringify(name)}（只允许 [A-Za-z0-9_-]+）`)
+    }
+    writeFileSync(join(agentDir, `latch-${name}`), 'released')
+  }
+
   return {
     piPath: PI_PATH,
     sessionDir,
@@ -717,5 +739,6 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     dispose,
     kill9,
     waitForExit,
+    releaseLatch,
   }
 }
