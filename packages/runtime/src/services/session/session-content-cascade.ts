@@ -63,6 +63,7 @@
 
 import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, type Dirent } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { walkFiles } from '../../utils/fs-walk.js'
 import { isStrictlyUnder } from '../../utils/path-utils.js'
 import { ensureDir } from '../../utils/fs-utils.js'
 import {
@@ -686,24 +687,7 @@ function listDirFiles(dir: string): string[] {
 
 /** 目录树全量文件列举（递归；ENOENT = 从未落盘的合法空态跳过；其余读取失败上抛由调用方判）。 */
 function listAllFilesRecursively(dir: string): string[] {
-  const files: string[] = []
-  const stack: string[] = [dir]
-  while (stack.length > 0) {
-    const current = stack.pop() as string
-    let entries: Dirent[]
-    try {
-      entries = readdirSync(current, { withFileTypes: true })
-    } catch (e: unknown) {
-      if (isEnoent(e)) continue
-      throw e
-    }
-    for (const entry of entries) {
-      const entryPath = join(current, entry.name)
-      if (entry.isDirectory()) stack.push(entryPath)
-      else if (entry.isFile()) files.push(entryPath)
-    }
-  }
-  return files
+  return walkFiles(dir, { skipDirOn: isEnoent })
 }
 
 /**

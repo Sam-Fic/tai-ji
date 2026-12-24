@@ -1,12 +1,13 @@
 import { atomicWrite, atomicWriteAsync, ensureDir } from '../fs-utils.js';
 import { lstatOrNull, statOrNull, tryLstatOrNull, tryStatOrNull } from '../stat-or-null.js';
+import { walkFiles } from '../fs-walk.js';
 import { forEachReversedLineChunk } from '../history-reverse-read.js';
 import { cleanupAgedBackupResidue, readJsonFile, readJsonFileSync } from '../json-store.js';
 import { parseRuntimeArgs } from '../runtime-args.js';
 import { spawnDataDirContractViolation } from '../runtime-env.js';
 import { _resetWarnOnceForTest, warnOnce } from '../warn-once.js';
 import { BASE_PORT, MAX_PORT } from '@taiji/shared';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
@@ -777,6 +778,41 @@ describe('json-store readJsonFile', () => {
       expect(await readJsonFile(join(dir, 'missing.json'))).toEqual({ kind: 'missing' })
       const corrupt = await readJsonFile(bad)
       expect(corrupt.kind).toBe('corrupt')
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ======================================================================
+// ← src/utils/__tests__/fs-walk.test.ts
+// ======================================================================
+
+describe('fs-walk', () => {
+  it('递归列举普通文件；默认不跟随符号链接；缺失目录抛 ENOENT', () => {
+    const dir = makeTmpDir('fs-walk-')
+    try {
+      mkdirSync(join(dir, 'a', 'b'), { recursive: true })
+      writeFileSync(join(dir, 'top.txt'), '1')
+      writeFileSync(join(dir, 'a', 'mid.txt'), '2')
+      writeFileSync(join(dir, 'a', 'b', 'deep.txt'), '3')
+      symlinkSync(join(dir, 'top.txt'), join(dir, 'link.txt'))
+      const files = walkFiles(dir).sort()
+      expect(files).toEqual([join(dir, 'a', 'b', 'deep.txt'), join(dir, 'a', 'mid.txt'), join(dir, 'top.txt')])
+      expect(() => walkFiles(join(dir, 'missing'))).toThrow()
+      expect(walkFiles(join(dir, 'missing'), { skipDirOn: () => true })).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('followSymlinks 跟随符号链接文件', () => {
+    const dir = makeTmpDir('fs-walk-follow-')
+    try {
+      writeFileSync(join(dir, 'real.txt'), '1')
+      symlinkSync(join(dir, 'real.txt'), join(dir, 'link.txt'))
+      const files = walkFiles(dir, { followSymlinks: true }).sort()
+      expect(files).toEqual([join(dir, 'link.txt'), join(dir, 'real.txt')].sort())
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

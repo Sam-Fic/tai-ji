@@ -22,7 +22,8 @@
  * codex/pi/zcode 项只有 skillCount。所有项的 providerCount 在 W1 留 undefined。
  */
 import { existsSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { walkFiles } from '../../utils/fs-walk.js'
 import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { ProviderSource, AgentSource, SourceDetectResult } from '@taiji/shared'
 
@@ -115,45 +116,17 @@ function detectSkillOnlySource(source: ProviderSource, skillDir: string): Source
  */
 function countSkillFiles(dir: string): number {
   if (!existsSync(dir)) return 0
-  const names = readdirSync(dir)
-  let count = 0
-  for (const name of names) {
-    count += countSkillEntry(join(dir, name), name)
-  }
-  return count
-}
-
-/** 单条目计数：子目录走递归（子树内部降级 0）、skill.md 计 1、stat 失败跳过。 */
-function countSkillEntry(child: string, name: string): number {
-  const childStat = tryStatOrNull(child)
-  // 符号链接断裂/权限等，跳过该条目
-  if (childStat === null) return 0
-  if (childStat.isDirectory()) return countSkillFilesRecursive(child)
-  return name.toLowerCase() === SKILL_FILE_NAME_LOWER ? 1 : 0
+  // 顶层可读性是硬要求（顶层不可读上抛 → detect 层转 error 字段）
+  readdirSync(dir)
+  return countSkillFilesRecursive(dir)
 }
 
 /** countSkillFiles 的子树递归实现（子目录层级）：任何 readdir/stat 异常按 0 处理该子树
- *  （局部降级——子树不可读只影响该子树计数，不掩盖顶层不可读）。 */
+ *  （局部降级——子树不可读只影响该子树计数，不掩盖顶层不可读）。
+ *  followSymlinks = 与旧 statSync 判定一致：符号链接指向目录照常下钻、指向 SKILL.md 计 1。 */
 function countSkillFilesRecursive(dir: string): number {
-  let count = 0
-  let names: string[]
-  try {
-    names = readdirSync(dir)
-  } catch {
-    return 0
-  }
-  for (const name of names) {
-    const child = join(dir, name)
-    const childStat = tryStatOrNull(child)
-    // stat 失败（符号链接断裂/权限等）按跳过处理。
-    if (childStat === null) continue
-    if (childStat.isDirectory()) {
-      count += countSkillFilesRecursive(child)
-    } else if (name.toLowerCase() === SKILL_FILE_NAME_LOWER) {
-      count += 1
-    }
-  }
-  return count
+  return walkFiles(dir, { followSymlinks: true, skipDirOn: () => true })
+    .filter((filePath) => basename(filePath).toLowerCase() === SKILL_FILE_NAME_LOWER).length
 }
 
 /**
@@ -162,13 +135,16 @@ function countSkillFilesRecursive(dir: string): number {
  */
 function countAgentFiles(dir: string): number {
   if (!existsSync(dir)) return 0
-  const names = readdirSync(dir)
   let count = 0
-  for (const name of names) {
-    if (!name.toLowerCase().endsWith('.md')) continue
-    const child = join(dir, name)
-    const childStat = tryStatOrNull(child)
-    // stat 失败按跳过处理；只统计文件，不统计名为 *.md 的目录。
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.name.toLowerCase().endsWith('.md')) continue
+    if (entry.isDirectory()) continue
+    if (entry.isFile()) {
+      count += 1
+      continue
+    }
+    // 其他形态（含符号链接）：stat 跟随判定；stat 失败按跳过处理；只统计文件。
+    const childStat = tryStatOrNull(join(dir, entry.name))
     if (childStat !== null && !childStat.isDirectory()) count += 1
   }
   return count

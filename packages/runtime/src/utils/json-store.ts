@@ -408,10 +408,12 @@ function expandOneLevel(dir: string, seen: Set<string>): string[] {
   }
   push(dir)
   try {
-    for (const name of readdirSync(dir)) {
-      const entryPath = join(dir, name)
-      // 单项 stat 失败跳过
-      if (tryStatOrNull(entryPath)?.isDirectory()) push(entryPath)
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const entryPath = join(dir, entry.name)
+      // 跟随符号链接判定目录（statSync 语义，与旧实现一致）；stat 失败跳过
+      const isDir = entry.isDirectory()
+        || (entry.isSymbolicLink() && (tryStatOrNull(entryPath)?.isDirectory() ?? false))
+      if (isDir) push(entryPath)
     }
   } catch { void 0 /* 目录不存在/不可读：no-op（启动链兜底，失败不上抛） */ }
   return out

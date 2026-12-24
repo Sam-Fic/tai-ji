@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
+import { walkFiles } from '../../../utils/fs-walk.js'
 import { ensureDir, atomicWrite } from '../../../utils/fs-utils.js'
 
 import {
@@ -58,17 +59,7 @@ const defaultFs: ArtifactProviderFs = {
   },
   async walkFiles(root) {
     if (!existsSync(root)) return []
-    const out: string[] = []
-    const walk = (dir: string): void => {
-      for (const ent of readdirSync(dir, { withFileTypes: true })) {
-        const p = join(dir, ent.name)
-        if (ent.isSymbolicLink()) continue
-        if (ent.isDirectory()) walk(p)
-        else if (ent.isFile()) out.push(p)
-      }
-    }
-    walk(root)
-    return out
+    return walkFiles(root)
   },
   async readFile(absPath) {
     return new Uint8Array(await readFile(absPath))

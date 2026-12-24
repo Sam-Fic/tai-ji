@@ -91,6 +91,7 @@
       "packages/runtime/src/utils/json-store.ts",
       "packages/runtime/src/utils/stat-or-null.ts",
       "packages/runtime/src/utils/pid-alive.ts",
+      "packages/runtime/src/utils/fs-walk.ts",
       "packages/runtime/test/setup/worker-state-reset.ts"
     ]
   },

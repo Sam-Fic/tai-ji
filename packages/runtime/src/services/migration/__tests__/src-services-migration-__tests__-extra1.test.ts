@@ -1055,12 +1055,23 @@ function buildFs(filesystem: Record<string, FsEntry>): void {
     const norm = String(p)
     return Object.prototype.hasOwnProperty.call(filesystem, norm)
   })
-  // readdirSync：返回目录的 children（非目录抛错）
-  vi.mocked(fs.readdirSync).mockImplementation((((p: unknown) => {
+  // readdirSync：返回目录的 children（非目录抛错）；withFileTypes 时按登记表给出 dirent 形态
+  vi.mocked(fs.readdirSync).mockImplementation((((p: unknown, opts?: { withFileTypes?: boolean }) => {
     const norm = String(p)
     const entry = filesystem[norm]
-    if (entry?.type === 'dir') return entry.children
-    throw new Error(`readdirSync: not a directory: ${norm}`)
+    if (entry?.type !== 'dir') throw new Error(`readdirSync: not a directory: ${norm}`)
+    if (opts?.withFileTypes === true) {
+      return entry.children.map((name) => {
+        const child = filesystem[`${norm}/${name}`]
+        return {
+          name,
+          isDirectory: () => child?.type === 'dir',
+          isFile: () => child?.type === 'file',
+          isSymbolicLink: () => false,
+        }
+      })
+    }
+    return entry.children
   }) as unknown as typeof fs.readdirSync))
   // statSync：返回带 isDirectory() 的对象。文件标记为 file，目录标记为 dir。
   // 未登记 path 视为文件（不应在测试中发生）。
