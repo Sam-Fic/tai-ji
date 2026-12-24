@@ -59,7 +59,6 @@ export function atomicReplaceDirSync(tmpDir: string, destDir: string, opts: Atom
   if (opts.clearBackupFirst === true) {
     try {
       rmSync(backupDir, { recursive: true, force: true })
-    // eslint-disable-next-line taste/no-silent-catch -- 残留清理尽力而为；随后 rename 会给出真实结局
     } catch {
       // 残留清理失败不阻断换代（后续 rename 决定成功与否）
     }
@@ -89,7 +88,6 @@ export async function atomicReplaceDir(tmpDir: string, destDir: string, opts: At
   if (opts.clearBackupFirst === true) {
     try {
       await rm(backupDir, { recursive: true, force: true })
-    // eslint-disable-next-line taste/no-silent-catch -- 残留清理尽力而为；随后 rename 会给出真实结局
     } catch {
       // 残留清理失败不阻断换代（后续 rename 决定成功与否）
     }
