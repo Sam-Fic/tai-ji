@@ -111,27 +111,11 @@ function contentToText(content: unknown): string {
   return ''
 }
 
-/** 轮询等待（事件/状态谓词；超时以最后一次快照报错——禁固定 sleep） */
-async function waitUntil(
-  predicate: () => Promise<boolean> | boolean,
-  timeoutMs: number,
-  describeState: () => Promise<string> | string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() > deadline) {
-      throw new Error(`waitUntil timeout (${timeoutMs}ms)：${await describeState()}`)
-    }
-    await new Promise((r) => setTimeout(r, 100))
-  }
-}
-
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux pi${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   it('V1 压缩中提交两条 → 压缩窗口零投递 → 压缩结束按序逐条到达（标记确认 + delivered）', { timeout: 150_000 }, async () => {
     const dataRoot = mkdtempSync(join(tmpdir(), 'cw-delivery-'))
     let targetFx: PiFixture | undefined
-    let pump: ReturnType<typeof setInterval> | undefined
+    let pump: (() => void) | undefined
     let registry: ReturnType<typeof createSessionDeliveryRegistry> | undefined
     try {
       // ── 1. 真实 pi rpc 子进程（目标 session，fixture 不负责建目录）──
@@ -150,23 +134,17 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       // ── 2. 驱动器组装最小 runtime 组合（真 registry + 真内核）──
       const view = makeView(targetSessionId!, targetFx.sessionDir, 'cw-target')
 
-      // 事件泵：pi 事件流 → ①settled 边沿（内核 flush 触发点）②client.onEvent 订阅者
-      // （送达回执 message_end(user) 的转发侧——pi-fixture 是拉取式，故轮询转发）。
-      // 50ms 轮询与 fixture waitForEvent 的 EVENT_POLL_INTERVAL_MS 同构（事件边沿驱动）。
+      // 事件订阅：pi 事件流 → ①settled 边沿（内核 flush 触发点）②client.onEvent 订阅者
+      // （送达回执 message_end(user) 的转发侧）。
       const settledCbs: Array<(sid: string) => void> = []
       const clientEventSubs = new Set<(event: unknown) => void>()
-      let lastSeenEventIdx = 0
-      pump = setInterval(() => {
-        const all = targetFx!.collectEvents()
-        for (; lastSeenEventIdx < all.length; lastSeenEventIdx++) {
-          const ev = all[lastSeenEventIdx]!
-          for (const cb of [...clientEventSubs]) cb(ev)
-          if (ev.type === 'agent_settled') {
-            applySessionOccupancyTransition(view, null, 'idle')
-            for (const cb of [...settledCbs]) cb(targetSessionId!)
-          }
+      pump = targetFx.onEvent((ev) => {
+        for (const cb of [...clientEventSubs]) cb(ev)
+        if (ev.type === 'agent_settled') {
+          applySessionOccupancyTransition(view, null, 'idle')
+          for (const cb of [...settledCbs]) cb(targetSessionId!)
         }
-      }, 50)
+      })
 
       // 适配器单例：生产 ensureActive 返回池内缓存句柄（同实例）——测试同样必须复用同一对象，
       // 否则每次返回新字面量会被 watchClient 判为「pi handle changed（respawned）」→ 触发
@@ -253,13 +231,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
           .filter((e) => e.type === 'message' && e.message?.role === 'user')
           .map((e) => contentToText(e.message?.content))
       }
-      await waitUntil(
-        async () => {
-          const texts = await readUserTexts()
-          return texts.some((t) => t.includes(MARK_A)) && texts.some((t) => t.includes(MARK_B))
-        },
-        STEP_TIMEOUT_MS,
-        async () => `transcript user entries = ${JSON.stringify(await readUserTexts())}／内核 depth=${handle.depth()}`,
+      await targetFx.waitForEvent(
+        (e) => e.type === 'message_end' && e.message?.role === 'user' && contentToText(e.message?.content).includes(MARK_A),
+        { timeoutMs: STEP_TIMEOUT_MS },
+      )
+      await targetFx.waitForEvent(
+        (e) => e.type === 'message_end' && e.message?.role === 'user' && contentToText(e.message?.content).includes(MARK_B),
+        { timeoutMs: STEP_TIMEOUT_MS },
       )
 
       const texts = await readUserTexts()
@@ -280,19 +258,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       expect(texts[idxB], '第二条应带自己的出站裸标记').toContain(`<!--taiji:msg:${idB}-->`)
 
       // ── 7. 内核条目终态 delivered（送达回执 message_end(user) 标记命中，D2 第二阶段）──
-      await waitUntil(
-        () => {
-          const full = handle.entriesFull()
-          return [idA, idB].every((id) => !full.active.some((e) => e.id === id))
-        },
-        STEP_TIMEOUT_MS,
-        () => `内核条目未离场：${JSON.stringify(handle.entriesFull().active)}`,
-      )
+      // message_end(user) 事件已经事件订阅同步派发至 registry watchClient → 条目已离场
       const full = handle.entriesFull()
       expect(full.active, '两条送达后不留活跃条目').toHaveLength(0)
       expect(handle.depth(), '投递完成后内核队列清空').toBe(0)
     } finally {
-      if (pump !== undefined) clearInterval(pump)
+      pump?.()
       registry?.disposeAll()
       await targetFx?.dispose().catch(() => {})
       delete process.env.TAIJI_FAUX_TPS

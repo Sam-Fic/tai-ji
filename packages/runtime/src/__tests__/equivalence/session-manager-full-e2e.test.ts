@@ -1115,7 +1115,7 @@ interface SfiChain {
  * 替身）→ 发起方 pi（真扩展 + faux LLM）→ SessionService 内存替身（目标 = 用户创建会话
  * spawnSource 'user'；列表替身可注入）→ 真 delivery registry + ensureActive 垫片
  * （prompt 转投目标 pi stdin）→ 真 handler + EventInterpreter，发起方 stdout 的 marker
- * ui_request 经 50ms pump 增量喂入（工具调用阻塞等 select 响应，必须边 turn 边喂）。
+ * ui_request 经事件订阅增量喂入（工具调用阻塞等 select 响应，必须边 turn 边喂）。
  */
 async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
   const targetDir = mkdtempSync(join(tmpdir(), 'sfi-target-'))
@@ -1284,11 +1284,10 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
     })
 
     const fedIds = new Set<string>()
-    let feeding = false
-    const drainMarkers = async (): Promise<void> => {
-      if (feeding) return
-      feeding = true
-      try {
+    let drainChain: Promise<void> = Promise.resolve()
+    const drainMarkers = (): Promise<void> => {
+      // 串行化：并发调用（事件触发 / 测试显式）接力执行，后一次总能看见前一次处理后的新事件
+      drainChain = drainChain.then(async () => {
         for (;;) {
           const pending = initiatorFx.collectEvents(
             (e) =>
@@ -1304,16 +1303,16 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
             await handling
           }
         }
-      } finally {
-        feeding = false
-      }
+      })
+      return drainChain
     }
-    const pump = setInterval(() => {
-      void drainMarkers()
-    }, 50)
+    // 事件驱动增量喂入（新 marker 到达即排空；无周期泵）
+    const unsubscribeMarkers = initiatorFx.onEvent((ev) => {
+      if (ev.type === 'extension_ui_request' && ev.title === SESSION_MANAGER_MARKER) void drainMarkers()
+    })
 
     const cleanup = async (): Promise<void> => {
-      clearInterval(pump)
+      unsubscribeMarkers()
       claims.dispose()
       await initiatorFx.dispose().catch(() => {})
       await target.dispose().catch(() => {})
@@ -1590,11 +1589,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       const watchEvt = await chain.initiator.waitForEvent((e) => markerActionOf(e) === 'watch', { timeoutMs: SFI_STEP_TIMEOUT_MS })
       const watchNotifyId = markerPayloadOf(watchEvt)?.params?.notifyId
       expect(typeof watchNotifyId, 'watch 请求应携带 notifyId').toBe('string')
-      for (;;) {
-        await chain.drainMarkers()
-        if (chain.claims.getClaim(chain.initiatorSessionId, watchNotifyId as string)?.watchId !== undefined) break
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
+      await chain.drainMarkers()
+      expect(chain.claims.getClaim(chain.initiatorSessionId, watchNotifyId as string)?.watchId).toBeDefined()
 
       // 目标回合真机终态事实
       await chain.target.waitForEvent((e) => e.type === 'agent_settled', { timeoutMs: SFI_STEP_TIMEOUT_MS })

@@ -107,18 +107,12 @@ function contentToText(content: unknown): string {
     .join('')
 }
 
-/** 轮询等待（事件/状态谓词；超时以最后一次快照报错——禁固定 sleep） */
-async function waitUntil(
-  predicate: () => Promise<boolean> | boolean,
-  timeoutMs: number,
-  describeState: () => Promise<string> | string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() > deadline) throw new Error(`waitUntil timeout (${timeoutMs}ms)：${await describeState()}`)
-    await new Promise((r) => setTimeout(r, 100))
-  }
+/** 等待 pi 产出一条含指定文本的 assistant message_end（faux 响应到达 = 本轮 user 消息已落盘）。 */
+async function waitAssistantReply(fx: PiFixture, needle: string): Promise<void> {
+  await fx.waitForEvent(
+    (e) => e.type === 'message_end' && e.message?.role === 'assistant' && contentToText(e.message?.content).includes(needle),
+    { timeoutMs: STEP_TIMEOUT_MS },
+  )
 }
 
 /** 投递记录文件（e2e 每个 case 自己一个目录）。 */
@@ -194,18 +188,13 @@ function makePiRegistry(opts: {
   const view = makeView(opts.sessionId, opts.cwd)
   const settledCbs: Array<(sid: string) => void> = []
   const clientEventSubs = new Set<(event: unknown) => void>()
-  let lastSeenEventIdx = 0
-  const pump = setInterval(() => {
-    const all = opts.fx.collectEvents()
-    for (; lastSeenEventIdx < all.length; lastSeenEventIdx++) {
-      const ev = all[lastSeenEventIdx]!
-      for (const cb of [...clientEventSubs]) cb(ev)
-      if (ev.type === 'agent_settled') {
-        applySessionOccupancyTransition(view, null, 'idle')
-        for (const cb of [...settledCbs]) cb(opts.sessionId)
-      }
+  const unsubscribeEvents = opts.fx.onEvent((ev) => {
+    for (const cb of [...clientEventSubs]) cb(ev)
+    if (ev.type === 'agent_settled') {
+      applySessionOccupancyTransition(view, null, 'idle')
+      for (const cb of [...settledCbs]) cb(opts.sessionId)
     }
-  }, 50)
+  })
 
   // pi client 适配器（registry 与 R 组真编排共享同一 ensureActive 通道）
   const clientAdapter = {
@@ -312,7 +301,7 @@ function makePiRegistry(opts: {
       throw new Error('R 组真机不驱动 landed edit（既有编排自有测试覆盖）')
     },
   })
-  return { registry, view, manage, ensureActive, sendSystemCommand, dispose: () => clearInterval(pump) }
+  return { registry, view, manage, ensureActive, sendSystemCommand, dispose: () => unsubscribeEvents() }
 }
 
 /** 会话记录（pi JSONL）user 条目全文列表。 */
@@ -344,19 +333,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const receipt = h.registry.submit(sessionId, { content: MARK })
         expect(receipt.state).toBe('pending')
 
-        // 真 pi transcript 命中（标记随正文落盘）
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
+        // 真 pi transcript 命中（标记随正文落盘）：assistant 响应到达 = user 消息已持久化
+        await waitAssistantReply(fx, 'ACK-T1')
+        expect((await transcriptUserTexts(fx)).some((t) => t.includes(MARK))).toBe(true)
 
         // message_end 回执（真 pi 事件经 watchClient → confirmByMessageEnd）→ pending 清账
-        await waitUntil(
-          () => !(h!.registry.entries(sessionId)?.active.some((e) => e.id === receipt.messageId) ?? false),
-          STEP_TIMEOUT_MS,
-          () => `kernel active = ${JSON.stringify(h!.registry.entries(sessionId)?.active)}`,
-        )
+        expect(h.registry.entries(sessionId)?.active.some((e) => e.id === receipt.messageId) ?? false).toBe(false)
         expect(h.registry.countUnsettled(sessionId)).toBe(0)
 
         // 重启语义（同 registry 启动校验）：pending 已清 → 零重投、不双投
@@ -414,11 +396,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         await h.registry.verifyOutboxOnStartup(sessionId2)
 
         // 恰好一次（补投不翻倍）
-        await waitUntil(
-          () => countUserEntriesContaining(fx2!, MARK).then((n) => n >= 1),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx2!))}`,
-        )
+        await waitAssistantReply(fx2, 'ACK-T2-RESTART')
         expect(await countUserEntriesContaining(fx2, MARK)).toBe(1)
       } finally {
         h?.dispose()
@@ -444,16 +422,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const outbox = memOutboxStore()
         h = makePiRegistry({ fx, sessionId, outboxStore: outbox, cwd: fx.sessionDir })
         const receipt = h.registry.submit(sessionId, { content: MARK })
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
-        await waitUntil(
-          () => outbox.load(sessionId).pending.length === 0,
-          STEP_TIMEOUT_MS,
-          () => `outbox pending = ${JSON.stringify(outbox.load(sessionId))}`,
-        )
+        await waitAssistantReply(fx, 'ACK-T3')
+        expect((await transcriptUserTexts(fx)).some((t) => t.includes(MARK))).toBe(true)
+        expect(outbox.load(sessionId).pending).toEqual([])
         expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
 
         // 已送达后崩
@@ -473,7 +444,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(sessionId2).toBe(sessionId)
         h = makePiRegistry({ fx: fx2, sessionId: sessionId2, outboxStore: outbox, cwd: fx2.sessionDir })
         await h.registry.verifyOutboxOnStartup(sessionId2)
-        await new Promise((resolve) => setTimeout(resolve, 200))
         expect(await countUserEntriesContaining(fx2, MARK)).toBe(1) // 不补投
       } finally {
         h?.dispose()
@@ -574,11 +544,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(stopReason ?? 'stop').not.toBe('aborted')
 
         // settled 边沿 → 内核 flush → 补投并入下一批（会话记录新 user 条目，位于长任务之后）
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
+        await waitAssistantReply(fx, 'ACK-T7')
         const texts = await transcriptUserTexts(fx)
         const longIdx = texts.findIndex((t) => t.includes('Count from 1 to 40'))
         const probeIdx = texts.findIndex((t) => t.includes(MARK))
@@ -858,25 +824,21 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const promptResp = await fx.sendCommand('prompt', { message: fullTask }, STEP_TIMEOUT_MS)
         expect(promptResp.success).toBe(true)
         const sessionFile = await sessionFileOf(fx)
-        await waitUntil(
-          () => {
-            const lines = readFileSync(sessionFile, 'utf8').split('\n').filter((l) => l.trim() !== '')
-            return lines.some((l) => {
-              try {
-                const entry = JSON.parse(l) as { type?: string; message?: { role?: string; content?: unknown } }
-                return (
-                  entry.type === 'message' &&
-                  entry.message?.role === 'user' &&
-                  contentToText(entry.message?.content).includes(fullTask)
-                )
-              } catch {
-                return false
-              }
-            })
-          },
-          STEP_TIMEOUT_MS,
-          () => `sessionFile=${sessionFile}`,
-        )
+        await waitAssistantReply(fx, 'ACK-D7')
+        const lines = readFileSync(sessionFile, 'utf8').split('\n').filter((l) => l.trim() !== '')
+        const found = lines.some((l) => {
+          try {
+            const entry = JSON.parse(l) as { type?: string; message?: { role?: string; content?: unknown } }
+            return (
+              entry.type === 'message' &&
+              entry.message?.role === 'user' &&
+              contentToText(entry.message?.content).includes(fullTask)
+            )
+          } catch {
+            return false
+          }
+        })
+        expect(found, `sessionFile=${sessionFile}`).toBe(true)
       } finally {
         await fx?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

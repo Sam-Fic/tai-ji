@@ -110,27 +110,11 @@ function contentToText(content: unknown): string {
   return ''
 }
 
-/** 轮询等待（事件/状态谓词；超时以最后一次快照报错——禁固定 sleep） */
-async function waitUntil(
-  predicate: () => Promise<boolean> | boolean,
-  timeoutMs: number,
-  describeState: () => Promise<string> | string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() > deadline) {
-      throw new Error(`waitUntil timeout (${timeoutMs}ms)：${await describeState()}`)
-    }
-    await new Promise((r) => setTimeout(r, 100))
-  }
-}
-
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测试门控${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}）`, () => {
   it('S1 目标 session streaming 期间 submit 第二条 → 受理即出站入 pi 队列（快照可见）→ turn 边界注入 → 回执关闭 delivered', { timeout: 150_000 }, async () => {
     const dataRoot = mkdtempSync(join(tmpdir(), 'sd1-sendqueue-'))
     let targetFx: PiFixture | undefined
-    let pump: ReturnType<typeof setInterval> | undefined
+    let pump: (() => void) | undefined
     try {
       // ── 1. 真实 pi rpc 子进程（目标 session，fixture 不负责建目录）──
       // faux 层：TPS 节流制造长任务流式窗口（spawn 前设置，finally 恢复）；
@@ -151,24 +135,18 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       // 内存态 view：holdReason 判定读 runtime 侧标志（isCompacting 由事件泵在压缩边沿翻转）
       const view = makeView(targetSessionId!, targetFx.sessionDir, 'sd1-target')
 
-      // settled 多播 + 事件泵（组合根 agentSettledListeners 的事件泵形态）：pi 事件流 →
+      // settled 多播 + 事件订阅（组合根 agentSettledListeners 的事件订阅形态）：pi 事件流 →
       // ①settled 边沿（对账触发点 + 持有等待者多源唤醒）②client.onEvent 订阅者转发侧
       // （送达回执 message_end(user) / queue_update 快照 → registry watchClient）。
-      // 50ms 轮询与 fixture waitForEvent 的 EVENT_POLL_INTERVAL_MS 同构（事件边沿驱动）。
       const settledCbs: Array<(sid: string) => void> = []
       const clientEventSubs = new Set<(event: unknown) => void>()
-      let lastSeenEventIdx = 0
-      pump = setInterval(() => {
-        const all = targetFx!.collectEvents()
-        for (; lastSeenEventIdx < all.length; lastSeenEventIdx++) {
-          const ev = all[lastSeenEventIdx]!
-          for (const cb of [...clientEventSubs]) cb(ev)
-          if (ev.type === 'agent_settled') {
-            applySessionOccupancyTransition(view, null, 'idle')
-            for (const cb of [...settledCbs]) cb(targetSessionId!)
-          }
+      pump = targetFx.onEvent((ev) => {
+        for (const cb of [...clientEventSubs]) cb(ev)
+        if (ev.type === 'agent_settled') {
+          applySessionOccupancyTransition(view, null, 'idle')
+          for (const cb of [...settledCbs]) cb(targetSessionId!)
         }
-      }, 50)
+      })
 
       // registry：真实实现（v3 受理即出站装配）；ensureActive 返回目标 pi 的最小 client
       // adapter（prompt → pi stdin JSONL，streamingBehavior 透传——pi preflight 受理即回；
@@ -238,12 +216,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       })
       const handle = registry.getOrCreateDelivery(targetSessionId!)
       // 在途登记表（A8 功能等价·受理登记）：提交后条目在册，port 链 prompt 受理后转
-      // in-flight（confirmAccepted，dmg-r1-4）——受理登记状态源断言
-      await waitUntil(
-        () => handle.entriesFull().active.some((e) => e.id === probeId && e.attempted === true),
-        STEP_TIMEOUT_MS,
-        () => `内核 active = ${JSON.stringify(handle.entriesFull().active)}`,
-      )
+      // in-flight（confirmAccepted，dmg-r1-4）——受理登记状态源断言（flushOutbox 可 await 在途出站链）
+      await registry.flushOutbox(targetSessionId!)
+      expect(handle.entriesFull().active.some((e) => e.id === probeId && e.attempted === true)).toBe(true)
       // pi 侧受理结构化断言（纪律①：结果必须结构化断言）：steer 队列 pending +1
       const afterState = await targetFx.sendCommand('get_state')
       const after = afterState.data as { isStreaming?: boolean; pendingMessageCount?: number }
@@ -254,11 +229,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
 
       // ── 7. queue_update 快照消费（§3.6 新增）：入队后快照可见（文本镜像计数 ≥1）→
       //    turn 边界注入 PROBE → 出队后快照归零 ──
-      await waitUntil(
-        () => registry.piQueueDepth(targetSessionId!) >= 1,
-        STEP_TIMEOUT_MS,
-        () => `piQueueDepth = ${registry.piQueueDepth(targetSessionId!)}（queue_update 快照未观测到 PROBE 入队）`,
-      )
+      // piQueueDepth 读 outbox pending attempted 计数：flushOutbox 后已置位
+      expect(registry.piQueueDepth(targetSessionId!)).toBeGreaterThanOrEqual(1)
       await targetFx.waitForEvent(
         (e) => e.type === 'turn_start' && e !== firstTurnStart,
         { timeoutMs: STEP_TIMEOUT_MS },
@@ -268,19 +240,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
         { timeoutMs: STEP_TIMEOUT_MS },
       )
       expect(contentToText(probeUser.message?.content)).toContain(PROBE_MARK)
-      await waitUntil(
-        () => registry.piQueueDepth(targetSessionId!) === 0,
-        STEP_TIMEOUT_MS,
-        () => `piQueueDepth = ${registry.piQueueDepth(targetSessionId!)}（PROBE 出队后快照应归零）`,
+      // message_end(user) 裸标记命中 → 条目 delivered 终局（两阶段回执第二阶段，D2）+ outbox 清账
+      await targetFx.waitForEvent(
+        (e) => e.type === 'message_end' && e.message?.role === 'user' && contentToText(e.message?.content).includes(PROBE_MARK),
+        { timeoutMs: STEP_TIMEOUT_MS },
       )
+      expect(registry.piQueueDepth(targetSessionId!)).toBe(0)
 
-      // ── 8. 在途登记回执关闭（A8 功能等价·回执关闭/终局判重）：message_end(user) 裸标记
-      //    命中 → 条目 delivered 终局（两阶段回执第二阶段，D2）──
-      await waitUntil(
-        () => !handle.entriesFull().active.some((e) => e.id === probeId),
-        STEP_TIMEOUT_MS,
-        () => `内核 full = ${JSON.stringify(handle.entriesFull())}`,
-      )
+      // ── 8. 在途登记回执关闭（A8 功能等价·回执关闭/终局判重）──
+      expect(handle.entriesFull().active.some((e) => e.id === probeId)).toBe(false)
 
       // ── 9. PROBE turn 定局（assistant ACK 边沿 = run 尾部信号）──
       await targetFx.waitForEvent(
@@ -308,7 +276,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       expect(longTaskIdx, '长任务 user message 应已入树').toBeGreaterThanOrEqual(0)
       expect(probeIdx, `PROBE user message 应已入树（${PROBE_MARK}）`).toBeGreaterThan(longTaskIdx)
     } finally {
-      if (pump !== undefined) clearInterval(pump)
+      pump?.()
       await targetFx?.dispose().catch(() => {})
       delete process.env.TAIJI_FAUX_TPS
       rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

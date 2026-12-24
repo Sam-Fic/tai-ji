@@ -79,8 +79,6 @@ const KILL_TIMEOUT_MS = 2_000
 const STDERR_BUFFER_MAX_LINES = 50
 const STDERR_TAIL_LINES = 10
 const UNPARSEABLE_BUFFER_MAX_LINES = 20
-/** waitForEvent 的事件轮询间隔（events 数组无推送通知，靠定时重查） */
-const EVENT_POLL_INTERVAL_MS = 50
 
 /** pi AgentMessage 的宽形态（等价性断言做整体 deep equal，只声明消费到的字段） */
 export interface PiAgentMessage {
@@ -170,7 +168,9 @@ export interface PiFixture {
   writeLine(line: string): void
   /** 收集至今的事件流快照（可选谓词过滤）；实时累积快照的唯一来源 */
   collectEvents(predicate?: (event: PiStreamEvent) => boolean): PiStreamEvent[]
-  /** 轮询等待首条命中谓词的事件（进程提前退出时 reject）。第二参数为选项对象：
+  /** 事件到达回调（同步派发，返回取消订阅函数）——消费方以事件驱动替代轮询。 */
+  onEvent(cb: (event: PiStreamEvent) => void): () => void
+  /** 等待首条命中谓词的事件（订阅式，无轮询；进程提前退出时 reject）。第二参数为选项对象：
    * since 为事件数组下标，只匹配下标之后的事件（事件游标/新鲜度语义，设计 D3）；
    * 缺省（undefined）保持全量历史匹配语义——刻意不翻转默认：快 turn 可能在
    * sendCommand resolve 与 waitForEvent 调用之间的毫秒级窗口内完成，默认语义翻转会让
@@ -392,6 +392,12 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
 
   const pending = new Map<string, PendingEntry>()
   const events: PiStreamEvent[] = []
+  const eventSubs = new Set<(event: PiStreamEvent) => void>()
+  const busyWaiters = new Set<() => void>()
+  const exitSubs = new Set<() => void>()
+  const notifyExit = (): void => {
+    for (const cb of [...exitSubs]) cb()
+  }
   // turn 生命周期状态（设计 D1）：busy 状态机——prompt 的 ack 到达置位，本轮 agent_end 清态。
   // 用事件游标推导而非 get_state 轮询 isStreaming：ack 与 streaming 翻真正先后是未实测时序断言，
   // 且每 prompt 多一轮 RPC 往返；fixture 本就全量收事件，游标判定零额外 IPC。
@@ -420,10 +426,12 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
   proc.on('error', (err) => {
     exited = true
     rejectAll(new Error(`pi spawn error: ${err.message}`))
+    notifyExit()
   })
   proc.on('exit', (code) => {
     exited = true
     rejectAll(new Error(`pi process exited with code ${code}${stderrTail()}`))
+    notifyExit()
   })
   proc.stderr?.on('data', (chunk: Buffer) => {
     const text = chunk.toString().trimEnd()
@@ -466,7 +474,9 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
       if (busy && idx >= turnStartIdx && event.type === 'agent_end') {
         busy = false
         turnStartIdx = -1
+        for (const waiter of [...busyWaiters]) waiter()
       }
+      for (const cb of [...eventSubs]) cb(event)
     }
   })
 
@@ -508,6 +518,24 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
       })
     })
 
+  /** 等 busy 清态（agent_end 事件驱动；deadline 仅作失败兜底上限）。 */
+  const waitBusyClear = (deadline: number): Promise<void> => {
+    if (!busy) return Promise.resolve()
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        busyWaiters.delete(waiter)
+        resolve()
+      }
+      const waiter = (): void => finish()
+      const timer = setTimeout(finish, Math.max(0, deadline - Date.now()))
+      busyWaiters.add(waiter)
+    })
+  }
+
   /** abort 在途 turn 并等待 drain 至清态（护栏超时与 recover 共用的兜底层）。 */
   const abortDrain = async (drainTimeoutMs: number): Promise<void> => {
     try {
@@ -515,20 +543,14 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     } catch {
       // 进程可能已退出/abort 已被处理：尽力而为，drain 循环会给出最终判定
     }
-    const deadline = Date.now() + drainTimeoutMs
-    while (busy && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, EVENT_POLL_INTERVAL_MS))
-    }
+    await waitBusyClear(Date.now() + drainTimeoutMs)
   }
 
   /** busy 护栏（G1 本体）：busy=false 直接放行零开销（P-guard-noop by construction）；
    * busy 超预算先 abort 再重试一次（D2），仍 busy 则抛带证据与恢复指引的错误。 */
   const waitIdleGuard = async (): Promise<void> => {
     if (!busy) return
-    const deadline = Date.now() + commandTimeoutMs
-    while (busy && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, EVENT_POLL_INTERVAL_MS))
-    }
+    await waitBusyClear(Date.now() + commandTimeoutMs)
     if (!busy) return
     await abortDrain(commandTimeoutMs)
     if (busy) {
@@ -561,33 +583,45 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
   ): Promise<PiStreamEvent> => {
     const timeoutMs = opts.timeoutMs ?? commandTimeoutMs
     const since = opts.since ?? 0
-    return new Promise((resolve, reject) => {
-      const startedAt = Date.now()
-      const poll = (): void => {
-        // since 游标：只匹配下标之后的事件（D3 新鲜度语义）；缺省 0 = 既有全量匹配语义不变
-        let found: PiStreamEvent | undefined
-        for (let i = since; i < events.length; i++) {
-          if (predicate(events[i]!)) {
-            found = events[i]
-            break
-          }
-        }
-        if (found) {
-          resolve(found)
-          return
-        }
-        if (exited) {
-          reject(new Error(`pi exited while waiting for event${stderrTail()}`))
-          return
-        }
-        if (Date.now() - startedAt >= timeoutMs) {
-          reject(new Error(`timed out after ${timeoutMs}ms waiting for event; seen types: ${[...new Set(events.map((e) => e.type))].join(', ') || '(none)'}`))
-          return
-        }
-        setTimeout(poll, EVENT_POLL_INTERVAL_MS)
+    // since 游标：只匹配下标之后的事件（D3 新鲜度语义）；缺省 0 = 既有全量匹配语义不变
+    const scanFrom = (from: number): PiStreamEvent | undefined => {
+      for (let i = from; i < events.length; i++) {
+        if (predicate(events[i]!)) return events[i]
       }
-      poll()
+      return undefined
+    }
+    const pre = scanFrom(since)
+    if (pre !== undefined) return Promise.resolve(pre)
+    if (exited) return Promise.reject(new Error(`pi exited while waiting for event${stderrTail()}`))
+    return new Promise((resolve, reject) => {
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        eventSubs.delete(onEvent)
+        exitSubs.delete(onExit)
+      }
+      const onEvent = (event: PiStreamEvent): void => {
+        if (!predicate(event)) return
+        cleanup()
+        resolve(event)
+      }
+      const onExit = (): void => {
+        cleanup()
+        reject(new Error(`pi exited while waiting for event${stderrTail()}`))
+      }
+      const timer = setTimeout(() => {
+        cleanup()
+        reject(new Error(`timed out after ${timeoutMs}ms waiting for event; seen types: ${[...new Set(events.map((e) => e.type))].join(', ') || '(none)'}`))
+      }, timeoutMs)
+      eventSubs.add(onEvent)
+      exitSubs.add(onExit)
     })
+  }
+
+  const onEvent = (cb: (event: PiStreamEvent) => void): (() => void) => {
+    eventSubs.add(cb)
+    return () => {
+      eventSubs.delete(cb)
+    }
   }
 
   /** 当前事件下标打点：markEvents() 触发动作 … waitForEvent(…, { since: 打点 }) 三步组合的游标原语 */
@@ -675,6 +709,7 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     sendCommand,
     writeLine,
     collectEvents,
+    onEvent,
     waitForEvent,
     markEvents,
     runTurn,
