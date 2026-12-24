@@ -27,6 +27,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { stripBom } from '../../utils/bom.js'
 import {
   buildSkillDataBlockExpansions,
   buildSkillDataBlockFallback,
@@ -123,11 +124,6 @@ export interface SkillInjectionResult {
 //（skills.js loadSkillFromFile 的 parseFrontmatter catch → skill:null，不进扫描集），
 // 展开阶段不可达，故镜像无需 yaml 依赖（解析成功性由 pi 侧保证，本函数只做文本剥离）。
 
-/** stripBom 镜像（dist/utils/text.js splitBom/stripBom）：剥前导 U+FEFF。 */
-function stripBomPi(content: string): string {
-  return content.startsWith('\uFEFF') ? content.slice(1) : content
-}
-
 /** frontmatter 开界符长度（`---`，起点偏移与开界判定共用）。 */
 const FRONTMATTER_DELIM_LEN = 3
 /** 行首闭界符长度（`\n---`，slice 越过闭界的偏移）。 */
@@ -142,7 +138,7 @@ const FRONTMATTER_CLOSED_DELIM_LEN = 4
  * 共用同一 stripFrontmatter 镜像，防双处镜像各自漂移）。
  */
 export function stripFrontmatterPi(content: string): string {
-  const normalized = stripBomPi(content).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  const normalized = stripBom(content).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
   if (!normalized.startsWith('---')) return normalized
   const endIndex = normalized.indexOf('\n---', FRONTMATTER_DELIM_LEN)
   if (endIndex === -1) return normalized

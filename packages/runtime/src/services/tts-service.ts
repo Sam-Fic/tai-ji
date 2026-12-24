@@ -21,8 +21,9 @@
  * tts-cache/*.wav（可重建缓存）。
  */
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeSecretFileInPlace } from '../utils/secret-write.js'
 import { readJsonFileSync } from '../utils/json-store.js'
 import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import type {
@@ -613,10 +614,7 @@ export class TtsService {
   }
 
   private writeSecretFile(providerId: TtsProviderId, key: string): void {
-    const path = this.secretPath(providerId)
-    writeFileSync(path, key, { encoding: 'utf-8', mode: SECRET_FILE_MODE })
-    // chmod 后置：覆盖已存在文件时 mode 选项不生效（quota 范式）
-    chmodSync(path, SECRET_FILE_MODE)
+    writeSecretFileInPlace(this.secretPath(providerId), key, SECRET_FILE_MODE)
   }
 
   /** secret 删除（幂等：文件不存在视为成功；预检是 TOCTOU，直接 unlink 按 ENOENT 判定）。 */

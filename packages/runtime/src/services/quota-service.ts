@@ -13,8 +13,9 @@
  * 设计文档：docs/architecture/v3-specs/coding-plan-quota/design.md §2.2.3
  */
 
-import { existsSync, readFileSync, writeFileSync, unlinkSync, chmodSync } from 'node:fs'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeSecretFileInPlace } from '../utils/secret-write.js'
 import { ensureDir } from '../utils/fs-utils.js'
 import type { NormalizedQuotaRow, ProviderQuotaFetcher, QuotaAuthKind, QuotaCredentialSource, QuotaConfigurePayload, QuotaFetchFailureReason, QuotaFetcherConfig } from '@taiji/shared'
 import { mergeCookieHeader, normalizeCookieHeader, resolveQuotaCredentialSource, resolveQuotaFetcherId, supportsExclusiveCredential } from '@taiji/shared'
@@ -933,21 +934,11 @@ export class QuotaService {
   }
 
   /**
-   * [W4] 写入 secret 文件并设 0o600 权限。
-   *
-   * cookie/apiKey 是敏感凭证，文件权限应为 0600（仅属主可读写）。
-   * writeFileSync 的 mode 选项仅在创建新文件时生效且被 umask 过滤，故临时清零 umask +
-   * 用 chmodSync 后置强制设权限（已存在文件覆盖内容后 mode 不变，也需后置设）。
+   * [W4] 写入 secret 文件并设 0o600 权限（统一走 utils/secret-write 的就地写封装：
+   * 写 + chmod 兜底；就地写尊重目标文件只读保护——只读时写失败保留旧值）。
    */
   private writeSecretFile(filePath: string, content: string): void {
-    const prevUmask = process.umask(0)
-    try {
-      writeFileSync(filePath, content, { encoding: 'utf-8', mode: SECRET_FILE_MODE })
-      // mode 选项对新文件且 umask=0 时已生效；chmodSync 后置保证已存在文件被覆盖后权限正确
-      chmodSync(filePath, SECRET_FILE_MODE)
-    } finally {
-      process.umask(prevUmask)
-    }
+    writeSecretFileInPlace(filePath, content, SECRET_FILE_MODE)
   }
 
   /** cookie 文件路径：`<dataDir>/secrets/<providerId>-cookie.txt`（公式单源

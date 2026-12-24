@@ -93,6 +93,8 @@
       "packages/runtime/src/utils/pid-alive.ts",
       "packages/runtime/src/utils/fs-walk.ts",
       "packages/runtime/src/utils/atomic-replace-dir.ts",
+      "packages/runtime/src/utils/secret-write.ts",
+      "packages/runtime/src/utils/bom.ts",
       "packages/runtime/test/setup/worker-state-reset.ts"
     ]
   },

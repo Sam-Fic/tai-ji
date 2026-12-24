@@ -3,6 +3,8 @@ import { lstatOrNull, statOrNull, tryLstatOrNull, tryStatOrNull } from '../stat-
 import { walkFiles } from '../fs-walk.js';
 import { parseJsonl, readTailChunkFromFd } from '../jsonl.js';
 import { atomicReplaceDir, atomicReplaceDirSync } from '../atomic-replace-dir.js';
+import { SECRET_FILE_MODE, writeSecretFile } from '../secret-write.js';
+import { stripBom } from '../bom.js';
 import { forEachReversedLineChunk } from '../history-reverse-read.js';
 import { cleanupAgedBackupResidue, readJsonFile, readJsonFileSync } from '../json-store.js';
 import { parseRuntimeArgs } from '../runtime-args.js';
@@ -909,5 +911,40 @@ describe('atomic-replace-dir', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
+  })
+})
+
+// ======================================================================
+// ← src/utils/__tests__/secret-write.test.ts
+// ======================================================================
+
+describe('secret-write', () => {
+  it('writeSecretFile：0600 权限落盘，覆盖已存在文件后权限位仍为 0600', () => {
+    const dir = makeTmpDir('secret-write-')
+    try {
+      const target = join(dir, 'secret.txt')
+      writeFileSync(target, 'old')
+      writeSecretFile(target, 'new-value')
+      expect(readFileSync(target, 'utf-8')).toBe('new-value')
+      expect(statSync(target).mode & 0o777).toBe(SECRET_FILE_MODE)
+      writeSecretFile(target, Buffer.from([1, 2, 3]))
+      expect(readFileSync(target)).toEqual(Buffer.from([1, 2, 3]))
+      expect(statSync(target).mode & 0o777).toBe(0o600)
+      expect(readdirSync(dir)).toEqual(['secret.txt'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ======================================================================
+// ← src/utils/__tests__/bom.test.ts
+// ======================================================================
+
+describe('bom', () => {
+  it('stripBom：剥前导 U+FEFF，无 BOM / 空串原样返回', () => {
+    expect(stripBom('\uFEFF{"a":1}')).toBe('{"a":1}')
+    expect(stripBom('{"a":1}')).toBe('{"a":1}')
+    expect(stripBom('')).toBe('')
   })
 })

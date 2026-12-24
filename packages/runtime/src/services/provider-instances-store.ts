@@ -54,10 +54,12 @@
  * version 恒写 1、读侧不解读。
  */
 import { randomBytes } from 'node:crypto'
-import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync, type Stats } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { stripBom } from '../utils/bom.js'
+import { writeSecretFile, writeSecretFileInPlace } from '../utils/secret-write.js'
 import { isPidAlive } from '../utils/pid-alive.js'
-import { ensureDir, atomicWrite } from '../utils/fs-utils.js'
+import { ensureDir } from '../utils/fs-utils.js'
 import {
   AGGREGATION_PROVIDER_ID,
   type ProviderInstance,
@@ -160,8 +162,6 @@ const TMP_NAME_RE = /^(.+)\.tmp[_-](\d+)-([0-9a-f]+)$/
 /** 控制字符（C0 与 DEL）：身份键含控制字符按 schema 不符拒绝。 */
 const CONTROL_CHARACTERS_RE = /[\u0000-\u001F\u007F]/
 
-/** UTF-8 BOM 的码点：文件开头的 BOM 在解析前剥除（见 parseInstances）。 */
-const BYTE_ORDER_MARK = 0xFEFF
 
 /** 可选字段的声明类型：缺字段 = 默认值；字段出现则必须是声明类型（null 不算缺省）。 */
 const OPTIONAL_FIELD_TYPES: ReadonlyArray<readonly [field: string, expected: string]> = [
@@ -218,8 +218,7 @@ function ensureFileExists(filePath: string): void {
   const dir = dirname(filePath)
   ensureDir(dir)
   if (lstatSync(filePath, { throwIfNoEntry: false }) !== undefined) return
-  writeFileSync(filePath, JSON.stringify(EMPTY_FILE, null, JSON_INDENT), { encoding: 'utf-8', mode: OWNER_READ_WRITE_MODE })
-  chmodSync(filePath, OWNER_READ_WRITE_MODE)
+  writeSecretFileInPlace(filePath, JSON.stringify(EMPTY_FILE, null, JSON_INDENT), OWNER_READ_WRITE_MODE)
 }
 
 /**
@@ -232,12 +231,11 @@ function ensureFileExists(filePath: string): void {
  * 语义不变；清理自身失败只残留一个 tmp，不掩盖原错误）。
  */
 function writeFileAtomic(filePath: string, content: string): void {
-  atomicWrite(filePath, content, {
+  writeSecretFile(filePath, content, {
     uniqueSuffix: `${String(process.pid)}-${randomBytes(TMP_RANDOM_BYTES).toString('hex')}`,
     mode: OWNER_READ_WRITE_MODE,
     fsync: true,
     exclusive: true,
-    enforceModeAfterRename: true,
   })
 }
 
@@ -472,7 +470,7 @@ function warnCorrupt(filePath: string, reason: string): InstancesReadProblem {
  * store 写入的文件不带 BOM）。pi 侧实例桥读同一文件，同样剥除——两侧判定不分叉。
  */
 function parseInstances(raw: string, filePath: string): InstancesRead {
-  const text = raw.charCodeAt(0) === BYTE_ORDER_MARK ? raw.slice(1) : raw
+  const text = stripBom(raw)
   let parsed: unknown
   try {
     parsed = text.trim() === '' ? EMPTY_FILE : JSON.parse(text)
