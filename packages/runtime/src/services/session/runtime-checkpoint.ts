@@ -60,8 +60,9 @@
  * getDataDir() 动态推导（禁止硬编码绝对路径）+ 模块级单例。单例风格对齐 crash-log：
  * `getRuntimeCheckpointStore()` 懒初始化（生产零新增组合根接线），未写入前零副作用。
  */
-import { readFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { readdirSync, renameSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { readJsonFileSync } from '../../utils/json-store.js'
 import { ensureDir, atomicWrite } from '../../utils/fs-utils.js'
 import type { CrashLogWriter } from '@taiji/shared'
 import {
@@ -264,14 +265,13 @@ export class RuntimeCheckpointStore {
    * 退既有 lazy 恢复，不抛异常——checkpoint 是恢复增强，损坏不得升级为启动失败）。
    */
   read(): RuntimeCheckpointFile | undefined {
-    let raw: string
-    try {
-      raw = readFileSync(this.checkpointPath, 'utf8')
-    } catch {
-      return undefined // ENOENT = 无快照（常态：clean exit 已删 / 首次启动）
+    const read = readJsonFileSync(this.checkpointPath)
+    if (read.kind === 'missing') return undefined // ENOENT = 无快照（常态：clean exit 已删 / 首次启动）
+    if (read.kind === 'corrupt' && !(read.cause instanceof SyntaxError)) {
+      return undefined // 读失败（权限等）= 无快照（既有语义：不登记不隔离）
     }
     try {
-      return parseCheckpointFile(raw)
+      return parseCheckpointValue(read.kind === 'corrupt' ? read.cause : read.value, read.kind === 'corrupt')
     } catch (e: unknown) {
       this.reportCorruptOnce(e)
       // 失败现场：把损坏文件移出主位（可能被后续真 unclean 误配对复活旧清单）
@@ -498,8 +498,9 @@ export function getRuntimeCheckpointStore(): RuntimeCheckpointStore {
  * 只做结构性校验（version / sessions 数组 / 每条的 piSessionId），字段级缺失按可空语义
  * 归一——「不知道 ≠ 没打点」同样适用于消费侧。
  */
-function parseCheckpointFile(raw: string): RuntimeCheckpointFile {
-  const parsed: unknown = JSON.parse(raw)
+/** 解析 checkpoint 内容（已解析的 JSON 值；syntaxError 直通抛出，供调用方走损坏登记/隔离）。 */
+function parseCheckpointValue(parsed: unknown, syntaxError: boolean): RuntimeCheckpointFile {
+  if (syntaxError) throw parsed
   if (typeof parsed !== 'object' || parsed === null) throw new Error('checkpoint root is not an object')
   const root = parsed as { version?: unknown; updatedAt?: unknown; sessions?: unknown }
   if (!Array.isArray(root.sessions)) throw new Error('checkpoint sessions is not an array')

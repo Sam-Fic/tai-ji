@@ -15,11 +15,11 @@
  * 单例语义：sessionMetaCache / scanDirCache 全仓唯一实例（ESM 模块只加载一次），
  * 迁移不是复制；file-utils 经 re-export 维持原导出路径，消费方 import 无感。
  */
-import { existsSync, lstatSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { isEnoent, toErrorMessage } from '../../utils/errors.js'
 import { specialFileKindOf } from '@zhushanwen/extension-protocol/fs-guard'
-import { quarantineCorruptFile } from '../../utils/json-store.js'
+import { quarantineCorruptFile, readJsonFileSync } from '../../utils/json-store.js'
 import type { ScannedSessionMeta } from './session-file-utils.js'
 
 // [C05-3 2c] 非常规文件形态可读名词（warn 上报含形态）：词表 = extension-protocol fs-guard
@@ -225,24 +225,18 @@ export function readBindingSidecar<T>(sidecarPath: string, decode: (binding: unk
     }
     return undefined
   }
-  let raw: string
-  try {
-    raw = readFileSync(sidecarPath, 'utf-8')
-  } catch (e) {
-    if (!isEnoent(e)) {
-      warnSidecarDegradedOnce(sidecarPath, `sidecar read failed (${toErrorMessage(e)})`)
+  const read = readJsonFileSync(sidecarPath)
+  if (read.kind === 'missing') return undefined
+  if (read.kind === 'corrupt') {
+    if (read.cause instanceof SyntaxError) {
+      warnSidecarDegradedOnce(sidecarPath, `sidecar JSON corrupt (${toErrorMessage(read.cause)})`)
+      quarantineCorruptFile(sidecarPath, { tag: 'session-binding-sidecar-io', reason: 'sidecar JSON parse failed', cause: read.cause })
+    } else {
+      warnSidecarDegradedOnce(sidecarPath, `sidecar read failed (${toErrorMessage(read.cause)})`)
     }
     return undefined
   }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch (e) {
-    warnSidecarDegradedOnce(sidecarPath, `sidecar JSON corrupt (${toErrorMessage(e)})`)
-    quarantineCorruptFile(sidecarPath, { tag: 'session-binding-sidecar-io', reason: 'sidecar JSON parse failed', cause: e })
-    return undefined
-  }
-  const decoded = decode(parsed)
+  const decoded = decode(read.value)
   if (decoded === undefined) {
     warnSidecarDegradedOnce(sidecarPath, 'sidecar decoded shape rejected (guard failed)')
   }

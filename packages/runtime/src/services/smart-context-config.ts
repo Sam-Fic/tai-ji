@@ -13,8 +13,9 @@
  * - GUI 快照 = 其中 5 个 GUI 可编辑字段的扁平视图（C3 独立压缩设置页起 ratio 入快照，
  *   见接口注）。
  */
-import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { isPlainRecord } from '@taiji/shared'
+import { readJsonFileSync } from '../utils/json-store.js'
 import { getPiAgentDir } from '../infra/pi/pi-paths.js'
 import { extractRefString, rmwExtConfigField } from './ext-config-rmw.js'
 
@@ -131,21 +132,17 @@ function smartContextDefaults(): SmartContextConfigSnapshot {
  * （与 extension normalizeSmartContextConfig 的回退语义一致）。不抛错（容错处理，与 getRenameModel 一致）。
  */
 export function getSmartContextConfig(): SmartContextConfigSnapshot {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(getSmartContextConfigPath(), 'utf-8'))
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return smartContextDefaults()
-    }
-    const r = parsed as Record<string, unknown>
-    return {
-      enabled: typeof r['enabled'] === 'boolean' ? r['enabled'] : true,
-      compactModel: extractRefString(r, 'compactModel'),
-      reminderThresholds: normalizeThresholds(r['reminderThresholds']),
-      excludedModels: normalizeExcludedModels(r['excludedModels']),
-      autoCompactThresholdRatio: normalizeAutoCompactThresholdRatio(r['autoCompactThresholdRatio']),
-    }
-  } catch {
+  const read = readJsonFileSync(getSmartContextConfigPath())
+  if (read.kind !== 'ok' || !isPlainRecord(read.value)) {
     return smartContextDefaults()
+  }
+  const r = read.value
+  return {
+    enabled: typeof r['enabled'] === 'boolean' ? r['enabled'] : true,
+    compactModel: extractRefString(r, 'compactModel'),
+    reminderThresholds: normalizeThresholds(r['reminderThresholds']),
+    excludedModels: normalizeExcludedModels(r['excludedModels']),
+    autoCompactThresholdRatio: normalizeAutoCompactThresholdRatio(r['autoCompactThresholdRatio']),
   }
 }
 

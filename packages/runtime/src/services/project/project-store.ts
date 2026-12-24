@@ -25,17 +25,15 @@
  */
 
 import { join, dirname } from 'node:path'
-import { readFileSync, existsSync } from 'node:fs'
-import type { Project, ProjectCommandReply, ProjectStoreState } from '@taiji/shared'
+import { isPlainRecord, type Project, type ProjectCommandReply, type ProjectStoreState } from '@taiji/shared'
 import {
   DEFAULT_PROJECT_ID,
   isDefaultProjectOf,
   makeDefaultProject,
   normalizeProjectState,
 } from '@taiji/shared'
-import { quarantineCorruptFile, WriteBackCache } from '../../utils/json-store.js'
+import { quarantineCorruptFile, WriteBackCache, readJsonFileSync } from '../../utils/json-store.js'
 import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
-import { isEnoent } from '../../utils/errors.js'
 
 const FILE_NAME = 'projects.json'
 const JSON_INDENT = 2
@@ -279,37 +277,34 @@ export class ProjectStore {
    * revision 一并读入（存量无该字段按 0）。
    */
   private loadFromFile(): Map<string, Project> {
-    try {
-      if (!existsSync(this.filePath)) return new Map()
-      const raw = readFileSync(this.filePath, 'utf-8')
-      const parsed = JSON.parse(raw) as ProjectStoreFileState
-      if (!parsed || !Array.isArray(parsed.projects)) return new Map()
-      this.activeProjectId = typeof parsed.activeProjectId === 'string' ? parsed.activeProjectId : ''
-      this.revision =
-        typeof parsed.revision === 'number' && Number.isInteger(parsed.revision) && parsed.revision >= 0
-          ? parsed.revision
-          : 0
-      const map = new Map<string, Project>()
-      for (const p of parsed.projects) {
-        if (p && typeof p.id === 'string' && p.id) {
-          map.set(p.id, p)
-        }
-      }
-      return map
-    } catch (e) {
-      // ENOENT（首启无文件）静默返空；损坏必须隔离（对齐 JsonStore D1c 与
-      // session-data-store/plugin-storage 同款）：静默空 Map 时 loadRevision = 损坏文件
-      // 指纹，下一次 flush 指纹比对判「未变」→ 不触发冲突备份直接覆写，项目列表
-      // 原始内容无痕丢失。quarantine 后 flush 走 ENOENT 放行重建，损坏数据保留
-      // .corrupt-<ts> 副本供人工恢复。
-      if (isEnoent(e)) return new Map()
+    const read = readJsonFileSync(this.filePath)
+    if (read.kind === 'missing') return new Map()
+    if (read.kind === 'corrupt') {
+      // 损坏必须隔离（对齐 JsonStore D1c 与 session-data-store/plugin-storage 同款）：
+      // 静默空 Map 时 loadRevision = 损坏文件指纹，下一次 flush 指纹比对判「未变」→
+      // 不触发冲突备份直接覆写，项目列表原始内容无痕丢失。quarantine 后 flush 走 ENOENT
+      // 放行重建，损坏数据保留 .corrupt-<ts> 副本供人工恢复。
       quarantineCorruptFile(this.filePath, {
         tag: 'project-store',
         reason: 'store file corrupt/unreadable',
-        cause: e,
+        cause: read.cause,
       })
       return new Map()
     }
+    if (!isPlainRecord(read.value) || !Array.isArray(read.value['projects'])) return new Map()
+    const parsed = read.value as unknown as ProjectStoreFileState
+    this.activeProjectId = typeof parsed.activeProjectId === 'string' ? parsed.activeProjectId : ''
+    this.revision =
+      typeof parsed.revision === 'number' && Number.isInteger(parsed.revision) && parsed.revision >= 0
+        ? parsed.revision
+        : 0
+    const map = new Map<string, Project>()
+    for (const p of parsed.projects) {
+      if (p && typeof p.id === 'string' && p.id) {
+        map.set(p.id, p)
+      }
+    }
+    return map
   }
 
   /**

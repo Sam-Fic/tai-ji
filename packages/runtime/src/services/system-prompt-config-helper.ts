@@ -9,8 +9,8 @@
  * 相关方法，移到本模块后 ConfigService 仅保留单行委托，行为 / 签名 / import 路径零变化
  *（复用 worktree-config-helper 的 accessors 注入模式，纯函数经 configDir 参数注入）。
  */
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readJsonFileSync } from '../utils/json-store.js'
 import { SYSTEM_PROMPT_MAX_LENGTH, type SystemPromptConfig } from '@taiji/shared'
 import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { defaultSystemPromptConfig, mergeSystemPromptConfig } from './config-merge-helpers.js'
@@ -26,17 +26,10 @@ function systemPromptPath(configDir: string): string {
  * 纯函数：configDir 经参数注入（原 ConfigService.getSystemPromptConfig 逐字搬迁）。
  */
 export function getSystemPromptConfig(configDir: string): { config: SystemPromptConfig; corrupted: boolean } {
-  const cp = systemPromptPath(configDir)
-  if (!existsSync(cp)) {
-    return { config: defaultSystemPromptConfig(), corrupted: false }
-  }
-  let raw: unknown
-  try {
-    raw = JSON.parse(readFileSync(cp, 'utf-8'))
-  } catch {
-    return { config: defaultSystemPromptConfig(), corrupted: true }
-  }
-  return { config: mergeSystemPromptConfig(raw), corrupted: false }
+  const read = readJsonFileSync(systemPromptPath(configDir))
+  if (read.kind === 'missing') return { config: defaultSystemPromptConfig(), corrupted: false }
+  if (read.kind === 'corrupt') return { config: defaultSystemPromptConfig(), corrupted: true }
+  return { config: mergeSystemPromptConfig(read.value), corrupted: false }
 }
 
 /**

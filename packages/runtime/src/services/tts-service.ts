@@ -23,6 +23,7 @@
 import { createHash } from 'node:crypto'
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readJsonFileSync } from '../utils/json-store.js'
 import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import type {
   InternalSpeechRequest,
@@ -577,24 +578,20 @@ export class TtsService {
   /** 读 tts.json：missing / parse 失败均回默认骨架（parse 失败由调用方记日志并按未配置处置）。 */
   private readTtsStore(): { store: TtsStoreShape; parseFailed: boolean } {
     const skeleton: TtsStoreShape = { activeProvider: DEFAULT_ACTIVE_PROVIDER, providers: {} }
-    const path = this.ttsConfigPath()
-    if (!existsSync(path)) return { store: skeleton, parseFailed: false }
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'))
-      if (!isPlainObject(parsed)) return { store: skeleton, parseFailed: true }
-      const store: TtsStoreShape = {
-        activeProvider: isTtsProviderId(parsed.activeProvider) ? parsed.activeProvider : DEFAULT_ACTIVE_PROVIDER,
-        providers: {},
-      }
-      if (isPlainObject(parsed.providers)) {
-        for (const id of TTS_PROVIDER_IDS) {
-          if (parsed.providers[id] !== undefined) store.providers[id] = parsed.providers[id] as TtsConfig
-        }
-      }
-      return { store, parseFailed: false }
-    } catch {
-      return { store: skeleton, parseFailed: true }
+    const read = readJsonFileSync(this.ttsConfigPath())
+    if (read.kind === 'missing') return { store: skeleton, parseFailed: false }
+    if (read.kind === 'corrupt' || !isPlainObject(read.value)) return { store: skeleton, parseFailed: true }
+    const parsed = read.value
+    const store: TtsStoreShape = {
+      activeProvider: isTtsProviderId(parsed.activeProvider) ? parsed.activeProvider : DEFAULT_ACTIVE_PROVIDER,
+      providers: {},
     }
+    if (isPlainObject(parsed.providers)) {
+      for (const id of TTS_PROVIDER_IDS) {
+        if (parsed.providers[id] !== undefined) store.providers[id] = parsed.providers[id] as TtsConfig
+      }
+    }
+    return { store, parseFailed: false }
   }
 
   /** tts.json 原子写（同目录临时文件 + rename，auth.json 先例——撕裂/半写 JSON 会使朗读与设置页双双失效）。 */

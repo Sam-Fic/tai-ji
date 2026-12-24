@@ -11,8 +11,9 @@
  * 契约对齐源：extension 侧 extensions/shared/llm-shared 的 loadConfig/saveConfig
  * （JSON 2 空格缩进 + 尾换行 + tmp 带 pid+随机段 + lockfile = 目标文件自身 + '.lock'）。
  */
-import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { isPlainRecord } from '@taiji/shared'
+import { readJsonFileSync } from '../utils/json-store.js'
 import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { withFileLockSync } from '../utils/file-lock.js'
 
@@ -49,15 +50,10 @@ export function rmwExtConfigField(
   mode?: number,
 ): void {
   withFileLockSync(configPath, () => {
-    let base: Record<string, unknown>
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf-8'))
-      base = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-        ? { ...(parsed as Record<string, unknown>) }
-        : defaultBase()
-    } catch {
-      base = defaultBase()
-    }
+    const read = readJsonFileSync(configPath)
+    const base: Record<string, unknown> = read.kind === 'ok' && isPlainRecord(read.value)
+      ? { ...read.value }
+      : defaultBase()
     apply(base)
     ensureDir(dirname(configPath))
     // tmp 唯一化：对端（extension llm-shared saveConfig）写同一文件，其 tmp 已带 pid+随机段；

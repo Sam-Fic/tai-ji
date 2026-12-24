@@ -14,9 +14,10 @@ import { createReadStream } from 'node:fs'
 import { appendFile, mkdir, readFile, truncate } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
+import { readJsonFile } from '../../utils/json-store.js'
 import { atomicWriteAsync } from '../../utils/fs-utils.js'
 import type { LedgerRowType, UsageLedgerRecord, UsageSource } from '@taiji/shared'
-import { LEDGER_ROW_MAX_VERSION, LEDGER_ROW_TYPES } from '@taiji/shared'
+import { isPlainRecord, LEDGER_ROW_MAX_VERSION, LEDGER_ROW_TYPES } from '@taiji/shared'
 import { getUsageLedgerDir } from '@taiji/shared/paths'
 
 /**
@@ -290,14 +291,9 @@ export async function truncateTail(truncateTo: number, env?: NodeJS.ProcessEnv):
  */
 export async function readCursors(env?: NodeJS.ProcessEnv): Promise<LedgerCursors> {
   const { cursors } = ledgerPaths(env)
-  try {
-    const raw = await readFile(cursors, 'utf8')
-    const parsed = JSON.parse(raw) as unknown
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return collectValidCursors(parsed as Record<string, unknown>)
-  } catch {
-    return {}
-  }
+  const read = await readJsonFile(cursors)
+  if (read.kind !== 'ok' || !isPlainRecord(read.value)) return {}
+  return collectValidCursors(read.value)
 }
 
 /** 游标表收集：逐条目校验后入表（保留键原样透传；非法条目丢弃）。 */

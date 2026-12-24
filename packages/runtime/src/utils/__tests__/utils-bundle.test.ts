@@ -1,7 +1,7 @@
 import { atomicWrite, atomicWriteAsync, ensureDir } from '../fs-utils.js';
 import { lstatOrNull, statOrNull, tryLstatOrNull, tryStatOrNull } from '../stat-or-null.js';
 import { forEachReversedLineChunk } from '../history-reverse-read.js';
-import { cleanupAgedBackupResidue } from '../json-store.js';
+import { cleanupAgedBackupResidue, readJsonFile, readJsonFileSync } from '../json-store.js';
 import { parseRuntimeArgs } from '../runtime-args.js';
 import { spawnDataDirContractViolation } from '../runtime-env.js';
 import { _resetWarnOnceForTest, warnOnce } from '../warn-once.js';
@@ -738,6 +738,45 @@ describe('stat-or-null', () => {
       expect(tryStatOrNull(join(dir, 'missing'))).toBeNull()
       expect(tryLstatOrNull(join(dir, 'missing'))).toBeNull()
       expect(tryStatOrNull(join(file, 'not-a-dir'))).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ======================================================================
+// ← src/utils/__tests__/json-store-read.test.ts
+// ======================================================================
+
+describe('json-store readJsonFile', () => {
+  it('readJsonFileSync 三态：ok / missing / corrupt（坏 JSON 带 cause）', () => {
+    const dir = makeTmpDir('json-read-')
+    try {
+      const good = join(dir, 'good.json')
+      writeFileSync(good, '{"a":1}')
+      const bad = join(dir, 'bad.json')
+      writeFileSync(bad, '{{{')
+      expect(readJsonFileSync(good)).toEqual({ kind: 'ok', value: { a: 1 } })
+      expect(readJsonFileSync(join(dir, 'missing.json'))).toEqual({ kind: 'missing' })
+      const corrupt = readJsonFileSync(bad)
+      expect(corrupt.kind).toBe('corrupt')
+      if (corrupt.kind === 'corrupt') expect(corrupt.cause).toBeInstanceOf(SyntaxError)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('readJsonFile（async）三态与同步版一致', async () => {
+    const dir = makeTmpDir('json-read-async-')
+    try {
+      const good = join(dir, 'good.json')
+      writeFileSync(good, '{"b":2}')
+      const bad = join(dir, 'bad.json')
+      writeFileSync(bad, '{{{')
+      expect(await readJsonFile(good)).toEqual({ kind: 'ok', value: { b: 2 } })
+      expect(await readJsonFile(join(dir, 'missing.json'))).toEqual({ kind: 'missing' })
+      const corrupt = await readJsonFile(bad)
+      expect(corrupt.kind).toBe('corrupt')
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }

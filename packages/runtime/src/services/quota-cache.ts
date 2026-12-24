@@ -11,8 +11,9 @@
  * 架构约定 #2：路径用 getDataDir() 动态推导。
  */
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { readJsonFileSync } from '../utils/json-store.js'
 import { ensureDir, atomicWrite } from '../utils/fs-utils.js'
 import type { NormalizedQuotaRow } from '@taiji/shared'
 import { getQuotaCachePath } from '@taiji/shared/provider-store-paths'
@@ -50,20 +51,21 @@ export class QuotaCache {
 
   /** 读取缓存（文件不存在返回空对象）。 */
   read(): QuotaCacheFile {
-    try {
-      if (!existsSync(this.filePath)) return { providers: {} }
-      const raw = readFileSync(this.filePath, 'utf-8')
-      const parsed = JSON.parse(raw) as QuotaCacheFile
-      if (!parsed || typeof parsed !== 'object' || !parsed.providers) {
-        return { providers: {} }
-      }
-      return parsed
-    } catch (err) {
+    // 缺失短路（不付一次读失败的系统调用）：内存层冷启/首写路径的磁盘探针口径由调用方验证
+    if (!existsSync(this.filePath)) return { providers: {} }
+    const read = readJsonFileSync(this.filePath)
+    if (read.kind === 'missing') return { providers: {} }
+    if (read.kind === 'corrupt') {
       // 读取失败不阻断流程（返回空缓存），但必须 log（架构约定 #4 落盘，禁止静默 catch）
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = read.cause instanceof Error ? read.cause.message : String(read.cause)
       logger.debug('[quota-cache] failed to read cache file', { error: msg })
       return { providers: {} }
     }
+    const parsed = read.value as QuotaCacheFile
+    if (!parsed || typeof parsed !== 'object' || !parsed.providers) {
+      return { providers: {} }
+    }
+    return parsed
   }
 
   /** 读取单个 provider 的缓存（内存层优先，命中零磁盘读）。 */

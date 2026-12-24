@@ -9,8 +9,8 @@
  * 相关方法，移到本模块后 ConfigService 仅保留单行委托，行为 / 签名 / import 路径零变化
  *（复用 worktree-config-helper 的 accessors 注入模式，纯函数经 configDir 参数注入）。
  */
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readJsonFileSync } from '../utils/json-store.js'
 import type { TerminalConfig } from '@taiji/shared'
 import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { defaultTerminalConfig, mergeTerminalConfig } from './config-merge-helpers.js'
@@ -32,17 +32,10 @@ function terminalPath(configDir: string): string {
  * 纯函数：configDir 经参数注入（原 ConfigService.getTerminalConfig 逐字搬迁）。
  */
 export function getTerminalConfig(configDir: string): { config: TerminalConfig; corrupted: boolean } {
-  const tp = terminalPath(configDir)
-  if (!existsSync(tp)) {
-    return { config: defaultTerminalConfig(), corrupted: false }
-  }
-  let raw: unknown
-  try {
-    raw = JSON.parse(readFileSync(tp, 'utf-8'))
-  } catch {
-    return { config: defaultTerminalConfig(), corrupted: true }
-  }
-  return { config: mergeTerminalConfig(raw), corrupted: false }
+  const read = readJsonFileSync(terminalPath(configDir))
+  if (read.kind === 'missing') return { config: defaultTerminalConfig(), corrupted: false }
+  if (read.kind === 'corrupt') return { config: defaultTerminalConfig(), corrupted: true }
+  return { config: mergeTerminalConfig(read.value), corrupted: false }
 }
 
 /**

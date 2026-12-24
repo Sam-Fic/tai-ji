@@ -20,9 +20,9 @@
  * 用户全局 ~/.pi/agent/。全部 IO fail-safe：文件缺失/损坏/网络失败一律回退快照，
  * 不抛错拖垮 Settings。零新依赖（Node 24 全局 fetch），无 tsup noExternal 改动。
  */
-import { existsSync, readFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { readJsonFileSync } from '../utils/json-store.js'
 import { atomicWriteAsync } from '../utils/fs-utils.js'
 import { tryStatOrNull } from '../utils/stat-or-null.js'
 import { getDataDir, getPiAgentDir } from '@taiji/shared/paths'
@@ -137,8 +137,10 @@ function parseCacheFile(path: string): ParsedCacheFile {
     return { entries: {}, corrupt: true }
   }
   try {
-    if (!existsSync(path)) return { entries: {}, corrupt: false }
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'))
+    const read = readJsonFileSync(path)
+    if (read.kind === 'missing') return { entries: {}, corrupt: false }
+    if (read.kind === 'corrupt') return markCorrupt()
+    const parsed: unknown = read.value
     if (typeof parsed !== 'object' || parsed === null) return markCorrupt()
     // 自刷缓存带 version 包装；pi store 是顶层 providerId 分桶——两者取 entries 语义一致
     const entries = (parsed as { entries?: unknown }).entries ?? parsed

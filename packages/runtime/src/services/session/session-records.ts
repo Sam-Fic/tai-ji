@@ -27,9 +27,10 @@
  * 不变，transport/index.ts 组合根经 Facade 委托到达——u-s5 同款形态）。
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, unlinkSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { readJsonFileSync } from '../../utils/json-store.js'
 import { isEnoent } from '../../utils/errors.js'
 import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type {
@@ -38,7 +39,7 @@ import type {
   PlanStateView,
   PlanDocMeta,
 } from '@taiji/shared'
-import { isSubagentRunning } from '@taiji/shared'
+import { isPlainRecord, isSubagentRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；旧 workflow-子代理词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
 import {
@@ -383,14 +384,8 @@ function withConfigLock<T>(configPath: string, fn: () => T): T {
  * docstring 先例；非对象形态属实现遗漏，D5 单元补齐）。
  */
 function readConfigJsonForRmw(configPath: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf8'))
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {}
-  } catch {
-    return {}
-  }
+  const read = readJsonFileSync(configPath)
+  return read.kind === 'ok' && isPlainRecord(read.value) ? read.value : {}
 }
 
 /**

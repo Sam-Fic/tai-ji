@@ -19,23 +19,12 @@
  * 手写，零新依赖。归因文案区分「代理不可达」与「代理可达但经代理出站失败」两种失败段，
  * 各附恢复指引。
  */
-import { appendFileSync, closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, openSync, readSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import net from 'node:net'
+import { readJsonFileSync } from '../utils/json-store.js'
 import { tryStatOrNull } from '../utils/stat-or-null.js'
-import {
-  DEFAULT_NETWORK_PROXY_CONFIG,
-  NETWORK_PROXY_PROTOCOLS,
-  normalizeHostname,
-  validateNetworkProxyConfig,
-  type NetworkProxyConfig,
-  type NetworkProxyProtocol,
-  type NetworkProxyServer,
-  type NetworkProxyStats,
-  type NetworkProxyStatsRange,
-  type NetworkProxyTestResult,
-  type NetworkProxyValidationResult,
-} from '@taiji/shared'
+import { DEFAULT_NETWORK_PROXY_CONFIG, NETWORK_PROXY_PROTOCOLS, normalizeHostname, validateNetworkProxyConfig, type NetworkProxyConfig, type NetworkProxyProtocol, type NetworkProxyServer, type NetworkProxyStats, type NetworkProxyStatsRange, type NetworkProxyTestResult, type NetworkProxyValidationResult, isPlainRecord } from '@taiji/shared'
 import { getPiAgentDir } from '../infra/pi/pi-paths.js'
 import { rmwExtConfigField } from './ext-config-rmw.js'
 import { withFileLockSync } from '../utils/file-lock.js'
@@ -149,22 +138,18 @@ function dedupeHostList(entries: string[]): string[] {
  * 回退语义一致）。不抛错（防御性读侧，getSmartContextConfig 同款）。
  */
 export function getNetworkProxyConfig(): NetworkProxyConfig {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(getNetworkProxyConfigPath(), 'utf-8'))
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return networkProxyDefaultBase() as unknown as NetworkProxyConfig
-    }
-    const r = parsed as Record<string, unknown>
-    return {
-      enabled: typeof r['enabled'] === 'boolean' ? r['enabled'] : DEFAULT_NETWORK_PROXY_CONFIG.enabled,
-      proxy: normalizeProxyServer(r['proxy']),
-      noProxy: normalizeHostList(r['noProxy']),
-      rules: normalizeHostList(r['rules']),
-      // 后加字段：旧配置文件无此键（undefined 非数组）→ normalizeHostList 回空数组
-      ipv4Only: normalizeHostList(r['ipv4Only']),
-    }
-  } catch {
+  const read = readJsonFileSync(getNetworkProxyConfigPath())
+  if (read.kind !== 'ok' || !isPlainRecord(read.value)) {
     return networkProxyDefaultBase() as unknown as NetworkProxyConfig
+  }
+  const r = read.value
+  return {
+    enabled: typeof r['enabled'] === 'boolean' ? r['enabled'] : DEFAULT_NETWORK_PROXY_CONFIG.enabled,
+    proxy: normalizeProxyServer(r['proxy']),
+    noProxy: normalizeHostList(r['noProxy']),
+    rules: normalizeHostList(r['rules']),
+    // 后加字段：旧配置文件无此键（undefined 非数组）→ normalizeHostList 回空数组
+    ipv4Only: normalizeHostList(r['ipv4Only']),
   }
 }
 
