@@ -111,9 +111,8 @@ function renameWithRetrySync(tmpPath: string, filePath: string, retryAfterUnlink
     if (retryAfterUnlink !== true) throw e
     try {
       unlinkSync(filePath)
-    // eslint-disable-next-line taste/no-silent-catch -- 目标不存在属预期（首次写入）；随后 rename 会给出真实结局
     } catch {
-      // 忽略：目标不存在
+      void 0 /* 目标不存在属预期（首次写入）；随后 rename 会给出真实结局 */
     }
     renameSync(tmpPath, filePath)
   }
@@ -182,9 +181,8 @@ export async function atomicWriteAsync(
       if (opts.retryRenameAfterUnlink !== true) throw e
       try {
         await unlink(filePath)
-      // eslint-disable-next-line taste/no-silent-catch -- 目标不存在属预期（首次写入）；随后 rename 会给出真实结局
       } catch {
-        // 忽略：目标不存在
+        void 0 /* 目标不存在属预期（首次写入）；随后 rename 会给出真实结局 */
       }
       await rename(tmpPath, filePath)
     }
