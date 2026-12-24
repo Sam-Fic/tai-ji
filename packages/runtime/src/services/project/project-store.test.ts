@@ -11,7 +11,7 @@
  *
  * 运行命令：cd packages/runtime && npx vitest run src/services/project
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -44,6 +44,7 @@ function expectCommandRejection(p: Promise<unknown>, code: string): Promise<void
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   if (tmpRoot) {
     rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     tmpRoot = ''
@@ -160,27 +161,30 @@ describe('ProjectStore 命令串行队列', () => {
 
 describe('ProjectStore 归一化读时修复（不改盘）', () => {
   it('失配文件 load 返回修复视图，前后文件字节一致（含 debounce 窗口后复查）', async () => {
-    const { store, dir } = newStore()
-    const path = fixtureFile(dir, {
-      // 失配形态：activeProjectId 指向不存在的 project + nameless 默认项缺失
-      projects: [{ id: 'p1', name: 'alpha', lastUsedAt: 10 }],
-      activeProjectId: 'ghost-id',
-    })
-    const bytesBefore = readFile(path)
+    // debounce 窗口（flushMs=500）用假时钟推进：负向断言（无写盘）确定性验证
+    vi.useFakeTimers()
+    try {
+      const { store, dir } = newStore()
+      const path = fixtureFile(dir, {
+        // 失配形态：activeProjectId 指向不存在的 project + nameless 默认项缺失
+        projects: [{ id: 'p1', name: 'alpha', lastUsedAt: 10 }],
+        activeProjectId: 'ghost-id',
+      })
+      const bytesBefore = readFile(path)
 
-    const view = store.load()
-    // 视图已修复：默认项补插 + activeProjectId 回退链（nameless 默认项命中）
-    expect(view.projects[0]).toMatchObject({ id: DEFAULT_PROJECT_ID, name: '' })
-    expect(view.activeProjectId).toBe(DEFAULT_PROJECT_ID)
-    expect(view.projects.some((p) => p.id === 'p1')).toBe(true)
+      const view = store.load()
+      // 视图已修复：默认项补插 + activeProjectId 回退链（nameless 默认项命中）
+      expect(view.projects[0]).toMatchObject({ id: DEFAULT_PROJECT_ID, name: '' })
+      expect(view.activeProjectId).toBe(DEFAULT_PROJECT_ID)
+      expect(view.projects.some((p) => p.id === 'p1')).toBe(true)
 
-    // 读时修复不写盘：字节一致（cache 无 dirty → 无 debounce flush）。
-    // 负向断言按分片采样形态覆盖 flushMs=500 的 debounce 窗口（每片断言一次，
-    // 规避单次长 sleep 的盲等形态：CPU 忙时事件循环延迟会吃掉 sleep 余量）
-    expect(readFile(path)).toBe(bytesBefore)
-    for (let i = 0; i < 24; i++) {
-      await new Promise((r) => setTimeout(r, 25))
+      // 读时修复不写盘：字节一致（cache 无 dirty → 无 debounce flush）——
+      // 推进越过 flushMs=500 的 debounce 窗口后仍无写盘
       expect(readFile(path)).toBe(bytesBefore)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(readFile(path)).toBe(bytesBefore)
+    } finally {
+      vi.useRealTimers()
     }
   })
 

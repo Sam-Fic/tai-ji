@@ -266,7 +266,6 @@
       "src/services/migration/parsers/__tests__/parsers-bundle.test.ts",
       "src/services/plugin-service/__tests__/plugin-disabled-registry.test.ts",
       "src/services/plugin-service/__tests__/plugin-info-mapper.test.ts",
-      "src/services/project/project-store.test.ts",
       "src/services/remote-config/__tests__/remote-config-bundle.test.ts",
       "src/services/scanners/__tests__/scanner-degraded-warn.test.ts",
       "src/services/services-root-bundle.test.ts",

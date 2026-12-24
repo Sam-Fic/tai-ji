@@ -648,21 +648,31 @@ describe('WriteBackCache', () => {
 
   describe('debounce', () => {
     it('schedules flush after flushMs', async () => {
-      const cache = new WriteBackCache(makeBacking(tmpDir), { flushMs: 30 })
-      cache.set('p1', 'a', 1)
-      expect(existsSync(join(tmpDir, 'parts', 'p1.json'))).toBe(false)
-      await new Promise(resolve => setTimeout(resolve, 80))
-      expect(readPart(tmpDir, 'p1')).toEqual({ a: 1 })
+      vi.useFakeTimers()
+      try {
+        const cache = new WriteBackCache(makeBacking(tmpDir), { flushMs: 30 })
+        cache.set('p1', 'a', 1)
+        expect(existsSync(join(tmpDir, 'parts', 'p1.json'))).toBe(false)
+        await vi.advanceTimersByTimeAsync(30)
+        expect(readPart(tmpDir, 'p1')).toEqual({ a: 1 })
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('debounces rapid writes into one flush', async () => {
-      const cache = new WriteBackCache(makeBacking(tmpDir), { flushMs: 40 })
-      cache.set('p1', 'a', 1)
-      await new Promise(resolve => setTimeout(resolve, 20))
-      cache.set('p1', 'b', 2)
-      await new Promise(resolve => setTimeout(resolve, 80))
-      // 两次写合并成一次 flush
-      expect(readPart(tmpDir, 'p1')).toEqual({ a: 1, b: 2 })
+      vi.useFakeTimers()
+      try {
+        const cache = new WriteBackCache(makeBacking(tmpDir), { flushMs: 40 })
+        cache.set('p1', 'a', 1)
+        await vi.advanceTimersByTimeAsync(20)
+        cache.set('p1', 'b', 2)
+        await vi.advanceTimersByTimeAsync(80)
+        // 两次写合并成一次 flush
+        expect(readPart(tmpDir, 'p1')).toEqual({ a: 1, b: 2 })
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 })

@@ -516,12 +516,17 @@ describe.skipIf(
     recordsUnderTest = records
     const fire = registerSession(records)
 
-    // 轮 1：全量拉取 + 首发布（建立水位）
+    // 轮 1：全量拉取 + 首发布（建立水位）——debounce 段用假时钟推进（性能水位段仍真 timers）
     client.getEntries.mockResolvedValue({ data: { entries, leafId: 'e-plan' } })
-    fire('s1')
-    records.invalidateRecordEntries('s1', 'subagent-record')
-    await new Promise<void>((resolve) => { setTimeout(resolve, RECORD_ENTRY_DEBOUNCE_MS + 50) })
-    expect(publish).toHaveBeenCalled()
+    vi.useFakeTimers()
+    try {
+      fire('s1')
+      records.invalidateRecordEntries('s1', 'subagent-record')
+      await flushDebounce()
+      expect(publish).toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
 
     // 轮 2（对账）：增量批返回全部同值 entry（新 entryId 同内容）——merge 全量 + 水位全量
     // 比对 + 零帧输出 = 单轮对账最重形态（稳态 diff 路径全走、无 publish 兜底）
