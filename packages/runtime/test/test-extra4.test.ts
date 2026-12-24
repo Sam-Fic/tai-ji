@@ -370,23 +370,28 @@ describe('pi-settings-store', () => {
         // 该行出现（独立行缓冲检测叠加在上方 ring buffer 监听旁，防单行跨 data 事件被拆）。
         // 子进程写入在 release 之前。
         let childStdoutRemainder = ''
-        let childSignaledLock = false
+        let signalLock!: () => void
+        const lockSignaled = new Promise<'locked'>((resolve) => { signalLock = () => resolve('locked') })
+        const childExit = new Promise<number>((resolve) => child.on('exit', (code) => resolve(code ?? -1)))
         child.stdout?.on('data', (chunk: Buffer) => {
           childStdoutRemainder += chunk.toString()
           const lines = childStdoutRemainder.split('\n')
           childStdoutRemainder = lines.pop() ?? ''
-          if (lines.some((line) => line.trim() === 'LOCKED')) childSignaledLock = true
+          if (lines.some((line) => line.trim() === 'LOCKED')) signalLock()
         })
         const waitChildHoldsLock = async (): Promise<void> => {
-          const deadline = Date.now() + 10_000
-          while (Date.now() < deadline && !childSignaledLock) {
-            if (child.exitCode !== null) {
-              throw new Error(`child exited (code ${child.exitCode}) before holding lock${failureContext()}`)
-            }
-            await new Promise((r) => setTimeout(r, 2))
+          let timer: ReturnType<typeof setTimeout> | undefined
+          const timeout = new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), 10_000)
+          })
+          try {
+            const outcome = await Promise.race([lockSignaled, childExit.then((code) => ({ code })), timeout])
+            if (outcome === 'locked') return
+            if (outcome === 'timeout') throw new Error(`child did not signal LOCKED within 10s${failureContext()}`)
+            throw new Error(`child exited (code ${outcome.code}) before holding lock${failureContext()}`)
+          } finally {
+            clearTimeout(timer)
           }
-          if (childSignaledLock) return
-          throw new Error(`child did not signal LOCKED within 10s${failureContext()}`)
         }
         await waitChildHoldsLock()
         // 终态（ADR-0188 file-lock 无等待改写）：持锁窗内的写入请求 fail-fast 抛 ELOCKED
@@ -401,7 +406,6 @@ describe('pi-settings-store', () => {
         expect(readSettings().defaultModel).toBe('pi-child')
         expect(readSettings().packages).toEqual(['p1']) // 主进程的放弃写入未落盘
         // 子进程释放锁后（exit），主进程恢复正常写入
-        const childExit = new Promise<number>((resolve) => child.on('exit', (code) => resolve(code ?? -1)))
         const exitCode = await childExit
         expect(exitCode).toBe(0) // 子进程自然释放退出（无锁争用残留）
         updateSettingsFields('extension', s => { s.packages = ['p2'] })
@@ -1554,21 +1558,19 @@ describe('wave:runtime-wiring · TC8 session.commands 激活发布（W12 快照�
       { readGitInfo: () => undefined, pruneStaleCache: () => {} } as never, {} as never,
     )
     service.setMessageBus(messageBus)
+    // publish 事件钩子：收到 session.commands 帧即 resolve（快照应用 onApplied 同步发布）
+    let resolveCommandsPublished!: () => void
+    const commandsPublished = new Promise<void>((resolve) => { resolveCommandsPublished = resolve })
+    vi.mocked(messageBus.publish).mockImplementation((_sessionId, msg) => {
+      if ((msg as { type?: string }).type === 'session.commands') resolveCommandsPublished()
+    })
 
     // W12：旧 fetchAndBroadcastCommands（RPC 直连 publish）已删——激活发布 = initializeManagedSession
-    // 注册播种 refetch → commands 快照应用 → fetchCommandsSnapshot 挂钩（setTimeout 0 宏任务）
-    // 读快照发布（publishCommandsSnapshot 有 sessions.has 防护，须经真实 session 建立路径）。
+    // 注册播种 refetch → commands 快照应用 → onApplied 挂钩同步发布 session.commands。
     await service.initializeManagedSession('s-cmd', { getCommands: fakeClient.getCommands } as never, '/tmp', 't')
-    // 播种 fetch 是 fire-and-forget（微任务链 applySnapshot），挂钩宏任务在其后——轮询等
-    // publish 落地（全量并行负载下固定 sleep 不可靠，2s 上限兜底）。等待条件必须是
-    // commands 帧本身而非「任意 publish」：registerSession 现含 occupancy idle 宣告帧
-    // （Gate B V6b 修复），任意帧出现 ≠ 播种链宏任务完成。
-    const deadline = Date.now() + 2_000
-    const hasCommandsPublish = () =>
-      vi.mocked(messageBus.publish).mock.calls.some((c) => c[1].type === 'session.commands')
-    while (!hasCommandsPublish() && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 10))
-    }
+    // 等待条件必须是 commands 帧本身而非「任意 publish」：registerSession 现含 occupancy idle
+    // 宣告帧（Gate B V6b 修复），任意帧出现 ≠ 播种链完成。
+    await commandsPublished
 
     // session.commands 单通道（wave:perf-w09 D1-2）：只 bus.publish，broadcast 路径已删。
     // payload 数据源 = commands 实例快照（W12），值与 mock RPC 返回逐字段一致。

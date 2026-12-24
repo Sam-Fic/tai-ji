@@ -409,13 +409,15 @@ describe('AuthService.cancel', () => {
     const deps = makeDeps()
     const svc = new AuthService(deps)
     let signal: AbortSignal | undefined
+    let releaseOldFlow!: () => void
+    const oldFlowGate = new Promise<void>((resolve) => { releaseOldFlow = resolve })
     vi.mocked(runOAuthLogin).mockImplementation(async (_id, _cfg, _hooks, sig) => {
       signal = sig
       return new Promise<OAuthCredential>((_resolve, reject) => {
         sig?.addEventListener('abort', () => {
           // 模拟 abort 沿异步链延迟传播（真实场景 cancel 落在 set() 的 proper-lockfile
-          // 锁等待期，旧 flow 的 finally 要等锁释放后才执行）
-          setTimeout(() => reject(new Error('Login cancelled')), 5)
+          // 锁等待期，旧 flow 的 finally 要等锁释放后才执行）——deferred gate 受控释放
+          void oldFlowGate.then(() => reject(new Error('Login cancelled')))
         })
       })
     })
@@ -426,9 +428,10 @@ describe('AuthService.cancel', () => {
     // cancel 同步清条目后立即 re-login：新 controller 入 Map（ABA 的 B 状态）
     expect(svc.login('xai')).toEqual({ started: true })
 
-    // 等旧 flow 的 abort 传播完成、finally 已执行（旧条目已被 cancel 同步删除，
-    // 此处 finally 执行的是对 Map 的第二次访问）
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    // 放行旧 flow 的 abort 传播，并让渡一轮宏任务（reject → catch → finally 微任务链走完；
+    // 旧条目已被 cancel 同步删除，此处 finally 执行的是对 Map 的第二次访问）
+    releaseOldFlow()
+    await new Promise<void>((resolve) => setImmediate(resolve))
 
     // 关键断言：旧 finally 不得删除新 flow 条目——新 flow 必须仍可取消。
     // 无身份检查时旧 finally 会把新条目一并删除，此处返回 cancelled:false，测试失败。

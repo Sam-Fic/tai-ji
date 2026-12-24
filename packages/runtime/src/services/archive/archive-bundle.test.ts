@@ -101,6 +101,8 @@ interface Fixture {  // oe-exempt:20261020:wip:归档域测试 fixture 形态类
   writeMainFile(sid: string, cwd: string, opts?: { name?: string; extraLines?: string[]; sidecars?: string[] }): string
   /** 建附件域源目录（ext-sessions 存储树内）。 */
   seedAssetDomain(sid: string, domain: string): string
+  /** 等 archivesMeta 通知累计达到 target 次（压缩开始/完成各一次；timeoutMs 仅失败兑底）。 */
+  waitArchivesMeta(target: number, timeoutMs?: number): Promise<void>
 }
 
 
@@ -125,6 +127,7 @@ function makeFixture_m2(opts?: { failTrashFor?: string }): Fixture {
   const scanned = new Map<string, { cwd: string; filePath: string }>()
   const active = new Map<string, { cwd: string; sessionFilePath?: string }>()
   const summaries = new Map<string, SessionSummary>()
+  const metaWaiters = new Set<() => void>()
   let generating: string | null = null
 
   const deps: ArchiveServiceDeps = {
@@ -166,7 +169,10 @@ function makeFixture_m2(opts?: { failTrashFor?: string }): Fixture {
     notifySessionRemoved: (sessionId, reason, archiveCount) => { calls.push(`removed:${reason}:${archiveCount ?? '-'}`) },
     notifySessionsRemoved: (sessionIds, reason, archiveCount) => { calls.push(`removedBatch:${sessionIds.length}:${reason}:${archiveCount ?? '-'}`) },
     notifySessionChanged: (sessionId, meta) => { calls.push(`upsert:${meta?.archiveCount ?? '-'}`) },
-    notifyArchivesMeta: () => { calls.push('archivesMeta') },
+    notifyArchivesMeta: () => {
+      calls.push('archivesMeta')
+      for (const cb of [...metaWaiters]) cb()
+    },
     // 读回链真实化（生产接线语义，index.ts 组装根同构）：活跃 summaries Map 优先
     // （模拟 sessionService.getSummary 的 lifecycle Map 读取），miss 走持久化扫描侧
     // 构造（扫 sessions/ 树按 header.id 定位 + 名称尾读）——恢复态（非活跃）session
@@ -178,6 +184,23 @@ function makeFixture_m2(opts?: { failTrashFor?: string }): Fixture {
 
   const fixture: Fixture = {
     root, dataDir, agentDir, sessionsRoot, archiveRoot, storeRoot, service, calls, warnings, trashed, treeTrashed,
+    waitArchivesMeta: (target, timeoutMs = 5_000) => {
+      const count = (): number => calls.filter((c) => c === 'archivesMeta').length
+      if (count() >= target) return Promise.resolve()
+      return new Promise<void>((resolve, reject) => {
+        const check = (): void => {
+          if (count() < target) return
+          clearTimeout(timer)
+          metaWaiters.delete(check)
+          resolve()
+        }
+        const timer = setTimeout(() => {
+          metaWaiters.delete(check)
+          reject(new Error(`压缩任务超时未完成（archivesMeta 未达 ${target} 次）`))
+        }, timeoutMs)
+        metaWaiters.add(check)
+      })
+    },
     registerScanned: (sid, cwd, filePath) => { scanned.set(sid, { cwd, filePath }) },
     registerActive: (sid, cwd, sessionFilePath) => { active.set(sid, { cwd, sessionFilePath }) },
     setGenerating: (sid) => { generating = sid },
@@ -261,17 +284,17 @@ function readJson(path: string): Record<string, unknown> {
 }
 
 
-/** 归档 + 等待后台压缩任务完成（fixture 内便捷口——轮询簿记 status）。 */
+/** 归档 + 等待后台压缩任务完成（fixture 内便捷口——等完成边沿 archivesMeta 通知）。 */
 async function archiveAndCompress(f: Fixture, sid: string): Promise<string> {
+  const metaBefore = f.calls.filter((c) => c === 'archivesMeta').length
   await f.service.archive(sid)
+  // 压缩开始（queueCompressionIfMain）+ 压缩完成（runCompression 末）各一次 archivesMeta
+  await f.waitArchivesMeta(metaBefore + 2)
   const unitDir = join(f.archiveRoot, ENC_A)
   const ledgerPath = join(unitDir, `2026-10-20T00-00-00-000Z_${sid}.jsonl.archive.json`)
-  for (let i = 0; i < 100; i++) {
-    const ledger = readJson(ledgerPath)
-    if (ledger.status === 'archived') return ledgerPath
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
-  throw new Error(`压缩任务超时未完成 (sessionId=${sid})`)
+  const ledger = readJson(ledgerPath)
+  if (ledger.status !== 'archived') throw new Error(`压缩任务未达 archived 态 (sessionId=${sid}, status=${String(ledger.status)})`)
+  return ledgerPath
 }
 
 
@@ -686,8 +709,9 @@ describe('ArchiveService.archive', () => {
     // 活跃退场照常（teardown 不因空归档跳过）+ 成功侧摘要 removed。
     expect(f.calls).toContain(`destroy:${sid}`)
     expect(f.calls).toContain('removed:archived:1')
-    // 压缩任务不派发：短暂让渡后无 .zst、无压缩域 warn、簿记保持 staging 稳定态。
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    // 压缩任务不派发：让渡一轮 setImmediate（若存在已排队的压缩任务，此时必已执行）后
+    // 无 .zst、无压缩域 warn、簿记保持 staging 稳定态。
+    await new Promise<void>((resolve) => setImmediate(resolve))
     expect(existsSync(join(unitDir, `${fileName}.zst`))).toBe(false)
     expect(f.warnings.filter((w) => w.includes('压缩'))).toEqual([])
     expect(readJson(join(unitDir, `${fileName}.archive.json`)).status).toBe('staging')

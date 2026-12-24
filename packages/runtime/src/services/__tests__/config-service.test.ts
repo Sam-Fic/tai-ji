@@ -19,6 +19,7 @@ import type { AuthStorage, CredentialWriter } from '../auth/auth-storage.js'
 import { ConfigService } from '../config-service.js'
 import type { IConfigStore } from '../ports/config.js'
 import { listQuotaPresets } from '../quota-providers/index.js'
+import { flushDelivery } from '../../../test/helpers/flush-delivery.js'
 
 describe('config-service-catalog', () => {
 /**
@@ -123,11 +124,13 @@ describe('M5-01: setProvider catalog 分支（真实 isCatalogProvider，不 moc
   it('MF-1：catalog provider 保存 apiKey 时 await 落盘后才 upsertProvider（防 stale 广播）', async () => {
     // 复现生产缺陷：fire-and-forget 时 setProvider 同步返回，handler 立即 broadcastProviderList
     // 裸读 auth.json——withFileLock 尚未落盘 → catalog 瞬时显示 not_configured。修复（await）后
-    // 写返回时凭据已落盘。构造带延迟的写，验证 await 完成后才生效。
+    // 写返回时凭据已落盘。构造受控挂起的写（deferred gate）：验证 await 挂起直到写入完成。
+    let releaseWrite!: () => void
+    const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve })
     let setDone = false
     const writer = {
       saveCredential: vi.fn(async (_id: string, _cred: unknown) => {
-        await new Promise(r => setTimeout(r, 5))
+        await writeGate
         setDone = true
       }),
     }
@@ -135,9 +138,15 @@ describe('M5-01: setProvider catalog 分支（真实 isCatalogProvider，不 moc
     const svc = new ConfigService('/tmp/project', store, makeAuth())
     svc.setCredentialWriter(writer)
 
-    await svc.setProvider('anthropic', { apiKey: 'sk-secret' })
+    let settled = false
+    const pending = svc.setProvider('anthropic', { apiKey: 'sk-secret' }).then(() => { settled = true })
+    await flushDelivery(30)
+    // 写未放行前 setProvider 不得返回（fire-and-forget 时此处已 settle）
+    expect(settled).toBe(false)
+    releaseWrite()
+    await pending
 
-    // await 返回时写已完成（fire-and-forget 会因 5ms 延迟未完成）
+    // await 返回时写已完成
     expect(setDone).toBe(true)
     expect(writer.saveCredential).toHaveBeenCalledWith('anthropic', { type: 'api_key', key: 'sk-secret' })
   })

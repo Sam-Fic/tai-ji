@@ -181,6 +181,8 @@ describe('DesignCommentAdapter / CommentService（内存 store）', () => {
   it('CommentService per-session 顺序队列 + 测试钩子冲突 / 幂等 / 未知 adapter', async () => {
     const fs = new MemCommentsFs()
     const order: string[] = []
+    let resolveSendDone!: () => void
+    const sendDone = new Promise<void>((resolve) => { resolveSendDone = resolve })
     const adapter = new DesignCommentAdapter({
       dataDir: '/virtual',
       fs,
@@ -188,6 +190,7 @@ describe('DesignCommentAdapter / CommentService（内存 store）', () => {
         order.push(`start:${deliveryId}`)
         await new Promise((r) => setTimeout(r, 0))
         order.push(`end:${deliveryId}`)
+        resolveSendDone()
         return { ok: true }
       },
     })
@@ -206,8 +209,8 @@ describe('DesignCommentAdapter / CommentService（内存 store）', () => {
     const rejectedCount = [r1, r2].filter((r) => 'error' in r && r.error.code === 'deliver_in_progress').length
     expect(acceptedCount).toBe(1)
     expect(rejectedCount).toBe(1)
-    // 下游发送在受理返回后异步完成（挂起不占死队列）：等发送落定再核对顺序
-    for (let i = 0; i < 50 && order.length < 2; i++) await new Promise((r) => setTimeout(r, 2))
+    // 下游发送在受理返回后异步完成（挂起不占死队列）：等发送完成信号再核对顺序
+    await sendDone
     expect(order).toHaveLength(2)
     expect(order.filter((x) => x.startsWith('start:'))).toHaveLength(1)
     expect(order.filter((x) => x.startsWith('end:'))).toHaveLength(1)
@@ -258,9 +261,13 @@ describe('M-01 存储写同序（dispatched 回写入队 + 崩溃恢复不落盘
     const markDone = new Promise<void>((r) => {
       markSettled = r
     })
+    let resolveDispatchedEnqueued!: () => void
+    const dispatchedEnqueued = new Promise<void>((resolve) => { resolveDispatchedEnqueued = resolve })
     adapter.setMarkDispatchedSink(
-      (sessionId, threadId, deliveryId) =>
-        svc.markDispatched(adapter.providerId, sessionId, threadId, deliveryId).finally(markSettled),
+      (sessionId, threadId, deliveryId) => {
+        resolveDispatchedEnqueued()
+        return svc.markDispatched(adapter.providerId, sessionId, threadId, deliveryId).finally(markSettled)
+      },
     )
 
     const add1 = await svc.execute(SID, { type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b1' })
@@ -284,15 +291,18 @@ describe('M-01 存储写同序（dispatched 回写入队 + 崩溃恢复不落盘
     const revGate = new Promise<void>((r) => {
       releaseRev = r
     })
+    let resolveRevEntered!: () => void
+    const revEntered = new Promise<void>((resolve) => { resolveRevEntered = resolve })
     adapter.setRevisionResolver(async () => {
+      resolveRevEntered()
       await revGate
       return 'r2'
     })
     const add2Promise = svc.execute(SID, { type: 'add', key: KEY, anchor: { kind: 'element', selector: '#b' }, body: 'b2' })
-    await new Promise((r) => setTimeout(r, 10))
+    await revEntered // add2 已进入 revisionOf 并卡在 revGate
 
     releaseSend() // 发送受理 → dispatched 回调入队（排在 in-flight add2 之后）
-    await new Promise((r) => setTimeout(r, 10))
+    await dispatchedEnqueued
     releaseRev() // add2 完成 save
     const add2 = await add2Promise
     if (!('thread' in add2)) throw new Error('add2 failed')

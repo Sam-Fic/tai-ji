@@ -28,6 +28,7 @@ import { ProviderImportPreview, ProviderImportResult, SourceDetectResult, type A
 import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, readdirSync, rm, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { flushDelivery } from '../../../test/helpers/flush-delivery.js';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -2261,17 +2262,19 @@ describe('config-service-removebykind', () => {
     })
 
     it('回归：catalog 删除 await 凭据清理完成，返回后 listProviders 即不含该 provider（修复广播 stale）', async () => {
-      // 模拟真实 AuthStorage.remove 的异步性：withFileLock 获锁有延迟，
-      // fire-and-forget 时凭据未即时落盘。本测试构造带延迟的 remove，验证 removeProviderByKind
-      // await 其完成才返回 → 返回后 listProviders 立即反映凭据已清（广播拿到的就是干净列表）。
+      // 模拟真实 AuthStorage.remove 的异步性：withFileLock 获锁有延迟。本测试构造受控挂起的
+      // remove（deferred gate）：验证 removeProviderByKind await 其完成才返回 → 返回后
+      // listProviders 立即反映凭据已清（广播拿到的就是干净列表）。
       const credentialIds = new Set<string>(['openai'])
+      let releaseRemove!: () => void
+      const removeGate = new Promise<void>((resolve) => { releaseRemove = resolve })
       const auth = {
         listCredentialIds: vi.fn(() => [...credentialIds]),
         hasCredentialSync: vi.fn((id: string) => credentialIds.has(id)),
         // resolver 同步判定读条目内容（RX2-01 收口）：每次调用现算，remove 后集合变化随之反映
         getAllSync: vi.fn(() => Object.fromEntries([...credentialIds].map(id => [id, { type: 'api_key', key: 'k' }]))),
         remove: vi.fn(async (id: string) => {
-          await new Promise(r => setTimeout(r, 5))
+          await removeGate
           credentialIds.delete(id)
         }),
         set: vi.fn().mockResolvedValue(undefined),
@@ -2291,10 +2294,15 @@ describe('config-service-removebykind', () => {
       // 删除前：openai 凭据在 auth.json → listProviders catalog 聚合显示
       expect(svc.listProviders().some(p => p.id === 'openai')).toBe(true)
 
-      await svc.removeProviderByKind('openai', 'catalog')
+      let settled = false
+      const pending = svc.removeProviderByKind('openai', 'catalog').then(() => { settled = true })
+      await flushDelivery(30)
+      // 凭据清理未放行前 removeProviderByKind 不得返回（fire-and-forget 时此处已 settle）
+      expect(settled).toBe(false)
+      releaseRemove()
+      await pending
 
       // 关键回归断言：await 返回时凭据已清，listProviders 不再显示 openai。
-      // 若改回 fire-and-forget，此断言失败（凭据 5ms 后才删，返回后立即查仍在）。
       expect(svc.listProviders().some(p => p.id === 'openai')).toBe(false)
     })
 

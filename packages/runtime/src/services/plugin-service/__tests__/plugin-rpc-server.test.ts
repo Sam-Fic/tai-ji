@@ -551,12 +551,11 @@ describe('plugin-api-extended', () => {
       assert.ok(regCall)
       const handlerId = (regCall.params as Record<string, unknown>).handlerId as string
 
-      // 模拟通知
+      // 模拟通知（dispatchHandler 同步派发 → handler 同步调用）
       const notifHandler = mockClient.onNotificationHandlers.get('plugin.sessions.didCreate')
       assert.ok(notifHandler)
       notifHandler({ handlerId, session: { id: 's3', label: 'S3', cwd: '/tmp', status: 'active', createdAt: 500, lastActiveAt: 500 } })
 
-      await new Promise(resolve => setTimeout(resolve, 10))
       assert.strictEqual(collected.length, 1)
       assert.strictEqual(collected[0].id, 's3')
 
@@ -1044,8 +1043,8 @@ describe('plugin-api-extended', () => {
 
     it('rootPath and name are cached from RPC on creation', async () => {
       const api = createWorkspaceApi(mockClient, 'test-plugin')
-      // 等待 RPC 缓存
-      await new Promise(resolve => setTimeout(resolve, 20))
+      // 等初始化 RPC 缓存（fire-and-forget 微任务链）：让渡一轮宏任务即已落定
+      await new Promise<void>((resolve) => setImmediate(resolve))
       assert.strictEqual(api.rootPath, '/test/workspace')
       assert.strictEqual(api.name, 'workspace')
     })

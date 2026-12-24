@@ -422,23 +422,13 @@ describe('磁盘镜像命名（logger 初始化形态）', () => {
       hub.ingestBytes('ch-log', Buffer.from(encodeFrame(REC, 0, line), 'utf8'))
       hub.disposeChannel('ch-log')
 
-      // 写流异步落盘：轮询等待内容就绪（与 logger 单测同款）。
+      // 写流异步落盘：closeLogger 结束写流并等 'close'（缓冲已 flush 落盘）——确定性等待
+      await loggerMod.closeLogger()
       const logsDir = join(dir, 'logs')
-      let files: string[] = []
-      let content = ''
-      const deadline = Date.now() + 5000
-      for (;;) {
-        files = readdirSync(logsDir).filter((f) => f.startsWith('pi-subagent-'))
-        if (files.length === 1) {
-          content = readFileSync(join(logsDir, files[0]), 'utf8')
-          if (content === `${line}\n`) break
-        }
-        if (Date.now() > deadline) break
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
+      const files = readdirSync(logsDir).filter((f) => f.startsWith('pi-subagent-'))
       expect(files).toHaveLength(1)
       expect(files[0]).toMatch(new RegExp(`^pi-subagent-\\d{4}-\\d{2}-\\d{2}-${REC}\\.jsonl$`))
-      expect(content).toBe(`${line}\n`)
+      expect(readFileSync(join(logsDir, files[0]), 'utf8')).toBe(`${line}\n`)
     } finally {
       await loggerMod.closeLogger()
     }
