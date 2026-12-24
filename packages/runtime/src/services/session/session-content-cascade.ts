@@ -62,7 +62,8 @@
  */
 
 import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, type Dirent } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { isStrictlyUnder } from '../../utils/path-utils.js'
 import { ensureDir } from '../../utils/fs-utils.js'
 import {
   SUBAGENT_EVENTS_SUFFIX,
@@ -825,14 +826,6 @@ function purgeSchedulerShardInCascade(
 }
 
 // ── 守卫 helpers ──────────────────────────────────────────────────────────────
-
-/** child 是否严格落在 parent 树内（resolve 归一 + 同前缀 + 非自身；session-records.ts 同式先例）。 */
-function isStrictlyUnder(parent: string, child: string): boolean {
-  const p = resolve(parent)
-  const c = resolve(child)
-  if (p === c || !isAbsolute(child)) return false
-  return c.startsWith(p + sep)
-}
 
 function toMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)

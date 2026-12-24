@@ -63,7 +63,8 @@
  *   迁出符号在下方「导出面保持」块原样 re-export，外部 import 路径零改动。
  */
 import { existsSync, readdirSync, rmSync } from 'node:fs'
-import { basename, join, sep } from 'node:path'
+import { basename, join } from 'node:path'
+import { isStrictlyUnder } from '../../utils/path-utils.js'
 import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { SessionSurface } from '@taiji/shared'
 import { getSessionBtwDir, getSessionStoreDir } from '@taiji/shared/paths'
@@ -310,8 +311,7 @@ function resolveLineTreeDir(piSessionId: string): string {
  * 本地化为本形态（补账文件退役归删除编排收敛单元，本文件不再 import 它）。
  */
 function isInsideSessionBtwDir(target: string, mainSid: string): boolean {
-  const dir = getSessionBtwDir(mainSid)
-  return target.startsWith(dir + sep)
+  return isStrictlyUnder(getSessionBtwDir(mainSid), target)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

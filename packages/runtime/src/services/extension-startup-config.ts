@@ -30,6 +30,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { isUnderOrEqual } from '../utils/path-utils.js'
 import { ensureDir } from '../utils/fs-utils.js'
 import { logger } from '../infra/logger.js'
 
@@ -139,8 +140,9 @@ export function ensureDeclaredStartupConfigs(
   for (const entry of readDeclaredStartupConfigs(extensionPaths)) {
     // resolve 后必须仍在 agentDir 内（path 校验的双保险：join 结果理论上已在界内，
     // 此处防御性复核，防止未来校验逻辑变动引入逃逸）
+    const agentRoot = resolve(agentDir)
     const target = resolve(join(agentDir, entry.path))
-    if (target !== resolve(agentDir) && !target.startsWith(resolve(agentDir) + sep)) {
+    if (!isUnderOrEqual(agentRoot, target)) {
       report.failed++
       logger.warn(`[extension-startup-config] path escapes agentDir, rejected: ${entry.source} -> ${entry.path}`)
       continue

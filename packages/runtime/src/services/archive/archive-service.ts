@@ -18,6 +18,7 @@
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { zstdCompressSync, zstdDecompressSync, constants as zlibConstants } from 'node:zlib'
 import { basename, join } from 'node:path'
+import { canonicalizePath } from '../../utils/path-utils.js'
 import { ensureDir, atomicWrite } from '../../utils/fs-utils.js'
 import type { ArchiveLedger, ArchiveLedgerStaging, ArchiveSummary, SessionPurgeArchiveBatchReply, SessionPurgeBatchEntryResult, SessionSummary } from '@taiji/shared'
 import { getSessionStoreDir } from '@taiji/shared/paths'
@@ -38,7 +39,6 @@ import {
   disposeArchiveUnit,
   moveAssetsToUnit,
   readVerifiedRestoreContent,
-  realpathOrSelf,
   rollbackEventOf,
   sha256Hex,
   toArchiveMessage as toMessage,
@@ -298,7 +298,7 @@ export class ArchiveService {
     // sessionOriginalPath 按簿记 cwd 原样推导（realpath 后存），两侧同编码即往返一致。
     // cwd 已被删除（worktree 清理）时 realpath ENOENT——保持原样（无可对齐的分桶真值，
     // 编码维持调用方事实）。
-    const cwd = realpathOrSelf(rawCwd)
+    const cwd = canonicalizePath(rawCwd)
     return { cwd, locatedMainPath, originalFile: basename(locatedMainPath), isActive: active !== undefined }
   }
 

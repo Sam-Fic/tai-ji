@@ -20,7 +20,8 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import * as fs from 'node:fs'
-import { basename, extname, join, resolve, sep } from 'node:path'
+import { basename, extname, join, resolve } from 'node:path'
+import { isUnderOrEqual } from '../utils/path-utils.js'
 import { tryStatOrNull } from '../utils/stat-or-null.js'
 import { errorCodeOf, toErrorMessage } from '../utils/errors.js'
 
@@ -76,7 +77,7 @@ export function resolveMobileStaticPath(distRoot: string, pathname: string): str
   if (decoded.includes('\0')) return null
   if (!decoded.startsWith('/')) return null
   const resolved = resolve(distRoot, `.${decoded}`)
-  if (resolved !== distRoot && !resolved.startsWith(distRoot + sep)) return null
+  if (!isUnderOrEqual(distRoot, resolved)) return null
   return resolved
 }
 

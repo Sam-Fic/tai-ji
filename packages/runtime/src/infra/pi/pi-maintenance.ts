@@ -8,7 +8,8 @@
  *   泄漏到 pi 全局目录的相对路径清理（架构约定 #1 taiji/pi 数据隔离）
  */
 import { cpSync, existsSync } from 'node:fs'
-import { join, resolve as pathResolve, sep } from 'node:path'
+import { join, resolve as pathResolve } from 'node:path'
+import { isStrictlyUnder } from '../../utils/path-utils.js'
 import { getDataDir } from '@taiji/shared/paths'
 import { isPackaged } from '../../utils/runtime-env.js'
 import { getPiAgentDir, getExtensionsDir } from './pi-paths.js'
@@ -91,7 +92,7 @@ export function getPiGlobalAgentDir(): string {
 export function isLeakedPackage(pkg: string): boolean {
   if (!pkg.startsWith('../')) return false
   const resolved = pathResolve(getPiAgentDir(), pkg)
-  return resolved.startsWith(getPiGlobalAgentDir() + sep)
+  return isStrictlyUnder(getPiGlobalAgentDir(), resolved)
 }
 
 /**

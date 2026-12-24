@@ -41,7 +41,8 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
+import { isUnderOrEqual } from '../../utils/path-utils.js'
 import { getConfigDir } from './pi-paths.js'
 
 /** 清单文件名（<dataDir>/run/pi-spawn-markers.json）。 */
@@ -133,11 +134,10 @@ function toSlashPath(value: string): string {
   return value.split('\\').join('/')
 }
 
-/** 值是否位于 root 子树内（词法判定；root 自身也算命中）。 */
+/** 值是否位于 root 子树内（词法判定；root 自身也算命中；两侧须为绝对路径）。 */
 function isPathUnder(value: string, root: string): boolean {
   if (!isAbsolute(value) || !isAbsolute(root)) return false
-  const rel = relative(root, value)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  return isUnderOrEqual(root, value)
 }
 
 /**
