@@ -27,6 +27,7 @@ import {
   SUBAGENT_CONTROL_FRAME_KINDS,
   SUBAGENT_CONTROL_CLOSED_REASONS,
 } from '@zhushanwen/subagent-engine-sdk'
+import { getSessionLogsDir } from '@taiji/shared/paths'
 import { isPidAlive, getProcessStartTimeSec } from '../../../utils/protocol-background-task.js'
 import { logger } from '../../../infra/logger.js'
 import { _resetWarnOnceForTest } from '../../../utils/warn-once.js'
@@ -777,6 +778,37 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('subagent-control server：协议与
     expect(record.mainSessionId).toBe('sess-root-1')
     if (!isWin32) expect(statSync(pidFile).mode & 0o777).toBe(0o600)
     void channelId
+    agent.destroy()
+  })
+
+  it('迟到 stdout 行（通道终局后到达）：无损外置到会话树 logs 域留痕，不下发 engine_frame', async () => {
+    const { agent, dataDir } = await connectAgent()
+    const { channelId } = expectOpened(await agent.open(launchSpec(), 'late-1'))
+    const engine = engineOf()
+    const framesBefore = agent.engineFrameLines().length
+
+    engine.exitWith(0, null)
+    await agent.waitForFrame(
+      (f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.engineClosed && f.channelId === channelId,
+      'engine_closed',
+    )
+
+    _resetWarnOnceForTest()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // 丢弃行为不变（通道已终局，转发无消费方）：管道残留的迟到帧在 ctxs 摘除后到达，整行外置
+    const lateLine = JSON.stringify({ id: 'ask-1', method: 'ask_user', channelId, params: { title: '迟到问题文本' } })
+    engine.stdout.emit('data', Buffer.from(`${lateLine}\npartial`, 'utf8'))
+
+    const spillPath = join(getSessionLogsDir('sess-root-1', dataDir), `late-stdout-${channelId}.log`)
+    expect(existsSync(spillPath)).toBe(true)
+    expect(await readFile(spillPath, 'utf-8')).toBe(`${lateLine}\n`)
+    expect(agent.engineFrameLines()).toHaveLength(framesBefore)
+    expect(warnSpy).toHaveBeenCalledTimes(1)
+    const message = String(warnSpy.mock.calls[0]?.[0])
+    expect(message).toContain(`arrived after channel closed channelId=${channelId}`)
+    expect(message).toContain(`spilled path=${spillPath}`)
+    expect(message).toContain(`headers=${JSON.stringify({ id: 'ask-1', method: 'ask_user', channelId })}`)
+    expect(message).not.toContain('迟到问题文本')
     agent.destroy()
   })
 

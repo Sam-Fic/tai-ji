@@ -222,6 +222,28 @@ describe('pendingUi 四口挂钩（T9 / E 程序 N2）——四边沿各发一�
     expect(publisher.notifySessionChanged).toHaveBeenCalledTimes(1) // 空清单不发（N2 第四口守卫）
   })
 
+  it('⑤ plan-aborted 回调接线：sessionService.setOnPlanAborted 回调 → invalidatePendingUiRequests(sessionId, plan-aborted)', () => {
+    const publisher = makePublisher()
+    const client = { sendExtensionUiResponse: vi.fn(() => true) }
+    const { server, sessionService, bus } = makeServer(publisher, client)
+    server.registerExtensionTimeout('s1', 'req-1', 'select', { dialogKind: 'select' })
+    publisher.notifySessionChanged.mockClear()
+
+    // 生产接线点：setServices 向 sessionService 注册 onPlanAborted 回调（abortPlan 成功后上抛至此）
+    const setOnPlanAborted = (sessionService as unknown as { setOnPlanAborted: ReturnType<typeof vi.fn> }).setOnPlanAborted
+    expect(setOnPlanAborted).toHaveBeenCalledTimes(1)
+    const onPlanAborted = setOnPlanAborted.mock.calls[0]?.[0] as (sessionId: string) => void
+    onPlanAborted('s1')
+
+    expect(server.getPendingUiRequests('s1')).toHaveLength(0)
+    expect(publisher.notifySessionChanged).toHaveBeenCalledTimes(1)
+    expect(publisher.notifySessionChanged).toHaveBeenCalledWith('s1', 'pending-ui')
+    expect(client.sendExtensionUiResponse).toHaveBeenCalledWith('req-1', null, 'select')
+    const frame = bus.publish.mock.calls[0]?.[1] as { type: string; payload: Record<string, unknown> }
+    expect(frame.type).toBe('extension:requestsInvalidated')
+    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'plan-aborted' })
+  })
+
   it('④ 会话清理口 clearForSession：清理即发（计数 →0）', () => {
     const publisher = makePublisher()
     const { server } = makeServer(publisher, undefined)
