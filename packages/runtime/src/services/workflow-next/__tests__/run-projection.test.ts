@@ -28,6 +28,7 @@ import {
   workflowActionReplyPath,
   workflowRunLogPath,
   workflowRunSpillDir,
+  workflowRunsDir,
   type WorkflowRunEvent,
 } from '@zhushanwen/subagent-core/workflow'
 import type { SubagentLogReport } from '@zhushanwen/extension-protocol'
@@ -280,6 +281,45 @@ describe('WorkflowNextProjection：P1-1 拉为主磁盘 size 水位收敛', () =
     const projection = new WorkflowNextProjection({ io: createWorkflowNextProjectionIo() }) // 不显式传 dataDir，走缺省 getDataDir() 路径推导
     const sid = `nonexistent-p18-proj-${process.pid}`
     expect(projection.listViews(sid)).toEqual([])
+  })
+})
+
+describe('projection-io 真实 fs 实装（readdir/stat/readRunLogEventsWithBytes）', () => {
+  it('目录枚举按 isWorkflowRunId 白名单过滤；readEvents/statSize 读真实 run log；缺目录返回空/undefined', () => {
+    const base = makeTempDataDir()
+    const sid = 'sess-proj-io'
+    const io = createWorkflowNextProjectionIo(base)
+    expect(io.listRunIds(sid)).toEqual([])
+    expect(io.statSize(sid, RUN_ID_A)).toBeUndefined()
+
+    const runsDir = workflowRunsDir(sid, base)
+    mkdirSync(runsDir, { recursive: true })
+    const events = standardLog(RUN_ID_A, sid)
+    const text = events.map((e) => JSON.stringify(e)).join('\n') + '\n'
+    writeFileSync(workflowRunLogPath(sid, RUN_ID_A, base), text, 'utf8')
+    writeFileSync(join(runsDir, 'notes.txt'), 'x', 'utf8')
+    writeFileSync(join(runsDir, `${LEGACY_WF2_RUN_ID}.jsonl`), '', 'utf8')
+    writeFileSync(join(runsDir, 'wf-not-a-uuid.jsonl'), '', 'utf8')
+
+    expect(io.listRunIds(sid)).toEqual([RUN_ID_A])
+    const cold = io.readEvents(sid, RUN_ID_A)
+    expect(cold.events).toEqual(events)
+    expect(cold.consumedBytes).toBe(Buffer.byteLength(text, 'utf8'))
+    expect(io.statSize(sid, RUN_ID_A)).toBe(Buffer.byteLength(text, 'utf8'))
+  })
+
+  it('非 ENOENT（路径中间是文件）：listRunIds warn 并抛出，statSize warn 后降级 undefined', () => {
+    const base = makeTempDataDir()
+    const blocker = join(base, 'not-a-dir')
+    writeFileSync(blocker, 'x', 'utf8')
+    const io = createWorkflowNextProjectionIo(blocker)
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    expect(() => io.listRunIds(SESSION)).toThrow()
+    expect(warn).toHaveBeenCalled()
+    warn.mockClear()
+    expect(io.statSize(SESSION, RUN_ID_A)).toBeUndefined()
+    expect(warn).toHaveBeenCalled()
   })
 })
 
