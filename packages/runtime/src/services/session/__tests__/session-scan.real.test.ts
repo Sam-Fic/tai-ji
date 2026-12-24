@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/turn-index-scanner.ts, src/services/session/attachment-store.ts, src/services/session/chat-log-binding.ts, src/services/session/chat-log-budgets.ts, src/services/session/event-interpreter-block-tracker.ts, src/services/session/event-interpreter-inflight-tracker.ts, src/services/session/file-log-service.ts, src/services/session/history-reader.ts, src/services/session/session-leaf-verify.ts, src/services/session/tail-reader-file-index.ts, src/services/session/tail-reader-file.ts, src/services/session/tail-reader-frame.ts, src/services/session/tail-reader-registry.ts, src/services/session/tail-reader-snapshot.ts, src/services/session/tail-reader.ts, src/transport/session-message-handler.ts */
 /**
  * session 扫描 / 尾读器真 IO 测试（P5 落盘，bucket B57 part 1）。
  *

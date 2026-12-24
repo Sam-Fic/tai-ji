@@ -1,3 +1,4 @@
+/** @real-impl src/infra/artifact-http.ts, src/infra/pi/pi-paths.ts, src/infra/pi/session-file-utils.ts, src/infra/system/trash.ts, src/services/artifact-service.ts, src/services/extension-filter.ts, src/services/extension-service.ts, src/services/extension-timeout-manager.ts, src/services/ports/installer.ts, src/services/skill-registry.ts, src/transport/extension-message-handler.ts, src/transport/message-broker.ts */
 /**
  * services-misc 合并目标 part 17（gated 真实文件系统层，源：test/skill-registry-fallback-rescan.test.ts、
  * test/artifact-ownership-fs.test.ts、test/preset-sidecar-io.test.ts、test/extension-bundle.test.ts）。

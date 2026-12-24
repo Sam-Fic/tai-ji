@@ -9,7 +9,9 @@
  *      skipIf(...INTEGRATION_TESTS_ENABLED...) 实际门控包裹调用（仅 import 门控符号
  *      不免检——P1-6 绕过 C 收紧；门控符号载体 = test-guard/integration-gate.ts 或
  *      包内 local 副本）。判据第③档：真进程面必须挂 TAIJI_TEST_INTEGRATION 门控
- *      （或登记 EXEMPT 说明合法例外）。
+ *      （或登记 EXEMPT 说明合法例外）。文件头 @real-impl 块注释注解与集成
+ *      门控同等地位（P6 真测：默认档不收集、pnpm test:real / real-tests-map 调度，
+ *      注解合法性由 scripts/check-real-tests-map.mjs 校验）——scanHits 直接免检。
  *   X2 显式 timeout ≥5000ms —— `(test)?Timeout[:=]` 数值 ≥5000（含下划线数字 30_000）。
  *      预算膨胀是负载症状的止痛药；需要的不是预算，是确定性化或挂门控。
  *   X3 vi.waitFor 显式 timeout ≥1000ms —— 等待窗口无完成信号保证，1000ms 以上即第③档形态。
@@ -241,6 +243,10 @@ const UNAMBIGUOUS_CALL_RE = /\b(spawnSync|execFileSync)\s*\(/
 // 门控 describe/test 块内的信号）不做：regex 解析不了块平衡，同文件门控区间外的
 // 信号仍随整文件放行——与一阶引用边界同级的概率防线。
 const GATED_WRAP_RE = /skipIf\s*\((?:[^()]|\([^()]*\))*?INTEGRATION_TESTS_ENABLED/
+// P6 真测 sanctioned：只认文件头部首个块注释内的 @real-impl 注解（原始 text 检测——
+// flattenWithMap 不剥注释，但注解判定按「文件头」语义限定在首个块注释，正文注释里
+// 的 @real-impl 不构成免检）。与 GATED_WRAP_RE 同等地位，命中即整文件免检。
+const REAL_IMPL_HEADER_RE = /^\s*\/\*\*([\s\S]*?)\*\//
 const TIMEOUT_RE = /\b(?:test)?[Tt]imeout\s*[:=]\s*(\d[\d_]*)/g
 const WAITFOR_TIMEOUT_RE = /waitFor\((?:[^()]|\([^()]*\))*?timeout\s*:\s*(\d[\d_]*)/g
 const PERF_RE = /\bperformance\.now\s*\(|\bprocess\.hrtime\b/
@@ -617,6 +623,8 @@ function scanHits(rel) {
   const abs = resolve(PROJECT_ROOT, rel)
   if (!existsSync(abs)) return []
   const text = readFileSync(abs, 'utf8')
+  const headerMatch = REAL_IMPL_HEADER_RE.exec(text)
+  if (headerMatch !== null && /@real-impl\b/.test(headerMatch[1])) return []
   const { flat, map } = flattenWithMap(text)
   // 门控免检 = 存在 skipIf(...INTEGRATION_TESTS_ENABLED...) 实际门控包裹调用（仅
   // import 门控符号不满足——P1-6 绕过 C 收紧）

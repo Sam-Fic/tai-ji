@@ -1,3 +1,4 @@
+/** @real-impl src/infra/fs-executor.ts, src/infra/system/cwd-watcher.ts, src/infra/system/output-file-watcher.ts, src/services/file-error.ts, src/services/file-service.ts */
 /**
  * 实时刷新 watcher / 读路径的真实文件系统集成测试（TAIJI_TEST_INTEGRATION 门控）。
  *

@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/session-file-utils.ts, src/interfaces.ts, src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/ports/session.ts, src/services/session/crash-forensics-hooks.ts, src/services/session/event-interpreter.ts, src/services/session/events-projection.ts, src/services/session/gen-stats-service.ts, src/services/session/gen-stats-store.ts, src/services/session/runtime-checkpoint.ts, src/services/session/trace-sync.ts, src/services/session/types.ts, src/services/startup-reattach.ts */
 /**
  * session-history.part6.real.test.ts（gated）— P5 落盘产物（机械合入）。
  *

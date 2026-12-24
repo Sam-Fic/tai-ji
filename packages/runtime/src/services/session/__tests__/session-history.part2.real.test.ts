@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/message-converter.ts, src/infra/pi/session-file-utils.ts, src/services/ports/session.ts, src/services/session/session-service.ts, src/services/session/subagent-status.ts */
 // 机械合并产物（源文件见节横幅）；源 = test/domains-bundle.test.ts（subagent-service-engine-route / subagent-status / occupancy-runtime 节）。
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'

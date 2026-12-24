@@ -1,3 +1,4 @@
+/** @real-impl src/infra/crash-log.ts, src/services/message-bus/message-bus.ts, src/services/message-bus/outbound-frame-registry.ts, src/services/message-bus/types.ts, src/services/session/plan-state-extractor.ts, src/transport/message-broker.ts */
 /**
  * message-bus 合并测试文件（机械合并产物，B44 第 3/3 部）。
  *

@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-paths.ts, src/services/network-proxy-config.ts, src/utils/fs-utils.ts */
 import { getPiAgentDir } from '../../infra/pi/pi-paths.js';
 import { atomicWrite } from '../../utils/fs-utils.js';
 import { getNetworkProxyConfig, setNetworkProxyConfig } from '../network-proxy-config.js';

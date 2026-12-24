@@ -1,3 +1,4 @@
+/** @real-impl src/infra/installers/npm-installer.ts */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

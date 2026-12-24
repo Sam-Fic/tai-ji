@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-paths.ts, src/infra/pi/session-file-external-scan.ts, src/infra/pi/session-file-utils.ts, src/infra/pi/session-residue-cleanup.ts, src/infra/pi/turn-index-scanner.ts, src/utils/history-reverse-read.ts */
 /**
  * P5 落盘：session-files.real 聚合分片（part7/8）——机械合并产物，各节用例逐字迁自只读源文件。
  * 来源：session-model-reverse-read.test.ts / session-residue-cleanup.test.ts /

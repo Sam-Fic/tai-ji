@@ -1,3 +1,4 @@
+/** @real-impl src/infra/installers/extension-resolver.ts, src/infra/installers/npm-git-installer.ts, src/infra/installers/npm-installer.ts, src/infra/pi/pi-extension-settings.ts, src/infra/pi/pi-settings-store.ts, src/services/extension-service.ts, src/services/ports/config.ts, src/transport/connection-manager.ts */
 /**
  * services-misc 合并目标 part 13（gated 真实进程层，源：test/mcp-codemode-bundle.test.ts 的
  * extension-service / SEC-U2 WS transport hardening / fs-executor-listdir 节）。

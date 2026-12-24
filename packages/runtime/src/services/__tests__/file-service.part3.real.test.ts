@@ -1,3 +1,4 @@
+/** @real-impl src/infra/fs-executor.ts, src/interfaces.ts, src/services/file-error.ts, src/services/file-service.ts, src/services/ports/file-executor.ts, src/transport/file-message-handler.ts */
 import { FsExecutor } from '../../infra/fs-executor.js';
 import type { ISessionService } from '../../interfaces.js';
 import { FileError } from '../file-error.js';

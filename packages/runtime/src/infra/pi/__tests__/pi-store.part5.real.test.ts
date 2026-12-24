@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/services/ports/pi-engine.ts, src/services/session/skill-injector.ts */
 /**
  * PS-24 探针：pi /skill: 展开格式 vs taiji skill-injector 展开输出 golden diff
  * （composer-multi-skill-injection D5 检查 / 验收场景 8）。

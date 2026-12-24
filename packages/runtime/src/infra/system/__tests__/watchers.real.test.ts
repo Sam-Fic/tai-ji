@@ -1,3 +1,4 @@
+/** @real-impl src/infra/git/git-status-parser.ts, src/infra/pi/file-change-diff-adapter.ts, src/infra/pi/file-change-reconciler.ts, src/infra/system/git-head-watcher.ts, src/services/git/git-state-service.ts, src/services/git/repo-observer.ts, src/services/ports/git-executor.ts, src/services/ports/git-info.ts */
 /**
  * B29 落盘 part1（gated，real）：watchers 真机/门控组。
  * 来源：

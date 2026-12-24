@@ -1,3 +1,4 @@
+/** @real-impl src/services/plugin-service/hook-api.ts, src/services/plugin-service/plugin-rpc-client.ts, src/services/plugin-service/plugin-rpc-server.ts, src/services/plugin-service/plugin-types.ts */
 /**
  * plugin 合并目标 part 2/15（源：test/domains-bundle.test.ts）：
  * - plugin-sandbox-process-guards：MF-1 initSandbox process 检查（process.kill / process.ppid）

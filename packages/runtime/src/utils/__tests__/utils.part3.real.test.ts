@@ -1,3 +1,4 @@
+/** @real-impl src/utils/atomic-replace-dir.ts, src/utils/bom.ts, src/utils/fs-utils.ts, src/utils/fs-walk.ts, src/utils/history-reverse-read.ts, src/utils/json-store.ts, src/utils/jsonl.ts, src/utils/path-utils.ts, src/utils/runtime-args.ts, src/utils/runtime-env.ts, src/utils/secret-write.ts, src/utils/stat-or-null.ts, src/utils/warn-once.ts */
 /**
  * utils 纯函数单测合并目标（part 3）。
  *

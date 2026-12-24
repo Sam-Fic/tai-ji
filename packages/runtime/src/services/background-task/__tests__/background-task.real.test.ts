@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/event-adapter.ts, src/infra/pi/pi-paths.ts, src/services/background-task/background-task-service.ts, src/services/background-task/output-tail.ts, src/services/background-task/process-probe.ts, src/services/reap-orphan-pi.ts, src/services/session/background-task-reaper.ts, src/services/session/session-service.ts, src/services/startup-background-init.ts, src/utils/file-lock.ts */
 /**
  * BackgroundTaskService / reaper / event-adapter / output-tail / process-probe 合并测试文件
  * （机械合并产物；外层 describe = 源文件基名，节内 hooks 收进各自 describe 保持源作用域等价）。

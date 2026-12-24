@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/session-file-utils.ts */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

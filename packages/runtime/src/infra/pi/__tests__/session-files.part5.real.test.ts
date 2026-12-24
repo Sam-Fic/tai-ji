@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/session-file-utils.ts, src/services/file-error.ts, src/services/file-service.ts, src/services/git-service.ts, src/services/git/git-state-service.ts, src/services/git/repo-observer.ts, src/services/ports/file-executor.ts, src/services/ports/git-executor.ts */
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

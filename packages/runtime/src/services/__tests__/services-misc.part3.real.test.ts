@@ -1,3 +1,4 @@
+/** @real-impl src/services/scanners/skill-scanner.ts, src/services/skill-dir-config.ts */
 /**
  * services-misc 合并目标 part 3（gated / real 分片）。
  *

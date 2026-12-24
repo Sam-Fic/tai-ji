@@ -1,3 +1,4 @@
+/** @real-impl src/infra/fs/ignore-parser.ts, src/infra/remote-access.ts, src/infra/single-instance-guard.ts */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { execSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'

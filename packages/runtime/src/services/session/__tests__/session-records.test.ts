@@ -13,7 +13,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ServerMessage, Subagent } from '@taiji/shared'
-import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../../test-guard/integration-gate.ts'
 import { SessionService } from '../session-service.js'
 import { MessageBus } from '../../message-bus/message-bus.js'
 import type { IMessageBroker } from '../../../interfaces.js'
@@ -21,7 +20,7 @@ import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IPiEngine, IProcessManager } from '../../ports/pi-engine.js'
 import type { ISessionStore } from '../../ports/session.js'
 import type { BusClient } from '../../message-bus/types.js'
-import { SessionRecords, RECORD_RECONCILE_SCAN_BUDGET_MS, type RecordEntriesCache, type SessionRecordsDeps } from '../session-records.js'
+import { SessionRecords, type RecordEntriesCache, type SessionRecordsDeps } from '../session-records.js'
 import { readActivePiEntries } from '../session-pi-entries.js'
 import { setLogReportSink } from '../log-report-router.js'
 import { WorkflowNextProjection } from '../../workflow-next/run-projection.js'
@@ -1190,7 +1189,7 @@ describe('A5 反向：无 reload 演进序列', () => {
 })
 
 // ── profiling 门①·单测半场：对账轮同值增量最重形态零帧（fake timers）──────────
-// 性能水位断言（单轮 ≤100ms）已拆到下方集成门控 describe——单测只测逻辑正确性。
+// 性能水位断言（单轮 ≤100ms）在集成门控文件 session-records.real.test.ts 中——单测只测逻辑正确性。
 
 describe('对账轮同值增量全量比对零帧（profiling 门①·单测半场）', () => {
   beforeEach(() => { dataDirRef.dir = join(tmpdir(), `session-records-reconcile-void-${process.pid}`) })
@@ -1222,59 +1221,6 @@ describe('对账轮同值增量全量比对零帧（profiling 门①·单测半�
 
     expect(client.getEntries).toHaveBeenCalledWith('e-plan') // 增量路径确认
     expect(publish.mock.calls.length).toBe(framesBefore) // 全量比对后 diff 空（零帧）
-  })
-})
-
-// ── profiling 门①·性能水位半场（real timers）——集成门控，本地默认跳过 ─────────
-
-describe.skipIf(
-  !INTEGRATION_TESTS_ENABLED,
-)(`profiling 门①：单轮对账耗时水位（real timers，性能预算归集成组）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
-  beforeEach(() => { dataDirRef.dir = join(tmpdir(), `session-records-reconcile-void-${process.pid}`) })
-  afterEach(() => { dataDirRef.dir = '' })
-  let recordsUnderTest: SessionRecords | null = null
-
-  afterEach(() => {
-    // 清理：dispose 域内 session 停掉（unref 的）定时对账 timer
-    recordsUnderTest?.onSessionDisposed('s1')
-    recordsUnderTest = null
-  })
-
-  it('稳态单轮对账 ≤100ms/session/轮（faux 规模：50 subagent×2KB + 20 workflow + plan 全量比对）', async () => {
-    // workflow 域换运行日志推送驱动（E28）：20 个 run 注册走推送，entry 通道只携 subagent + plan。
-    const bigTask = 'x'.repeat(2048)
-    const subEntries = Array.from({ length: 50 }, (_, i) => subagentRecordEntries(`sa-${i}`, 'idle', `e-sub-${i}`, { task: bigTask, result: bigTask })).flat()
-    const entries = [...subEntries, planStateEntry(fullPlanData('awaiting'), 'e-plan')]
-
-    const { records, publish, client } = makeRecords()
-    recordsUnderTest = records
-    const fire = registerSession(records)
-
-    // 轮 1：全量拉取 + 首发布（建立水位）——debounce 段用假时钟推进（性能水位段仍真 timers）
-    client.getEntries.mockResolvedValue({ data: { entries, leafId: 'e-plan' } })
-    vi.useFakeTimers()
-    try {
-      fire('s1')
-      records.invalidateRecordEntries('s1', 'subagent-record')
-      await flushDebounce()
-      expect(publish).toHaveBeenCalled()
-    } finally {
-      vi.useRealTimers()
-    }
-
-    // 轮 2（对账）：增量批返回全部同值 entry（新 entryId 同内容）——merge 全量 + 水位全量
-    // 比对 + 零帧输出 = 单轮对账最重形态（稳态 diff 路径全走、无 publish 兜底）
-    const sameValueDelta = entries.map((e) => ({ ...(e as Record<string, unknown>), id: `${(e as { id: string }).id}-r2` }))
-    client.getEntries.mockResolvedValue({ data: { entries: sameValueDelta, leafId: 'e-plan-r2' } })
-    const framesBefore = publish.mock.calls.length
-    const t0 = performance.now()
-    records.reconcileRecordEntries('s1')
-    await new Promise<void>((resolve) => { setImmediate(resolve) })
-    const elapsedMs = performance.now() - t0
-
-    expect(client.getEntries).toHaveBeenCalledWith('e-plan') // 增量路径确认
-    expect(publish.mock.calls.length).toBe(framesBefore) // 全量比对后 diff 空（零帧）
-    expect(elapsedMs).toBeLessThan(RECORD_RECONCILE_SCAN_BUDGET_MS)
   })
 })
 

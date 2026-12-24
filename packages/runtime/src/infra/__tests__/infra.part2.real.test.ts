@@ -1,3 +1,4 @@
+/** @real-impl src/infra/logger.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/rpc-client.ts, src/infra/pi/spawn-markers.ts, src/infra/subagent-model-gateway.ts, src/infra/system/trash.ts, src/services/ports/session.ts, src/transport/subagent-message-handler.ts */
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach, beforeEach } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'

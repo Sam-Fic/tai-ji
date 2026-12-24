@@ -1,3 +1,4 @@
+/** @real-impl src/services/workspace/recent-workspaces-store.ts, src/services/workspace/workspace-service.ts */
 import type { RecentWorkspacesStore } from '../workspace/recent-workspaces-store.js';
 import { WorkspaceService } from '../workspace/workspace-service.js';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

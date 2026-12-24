@@ -1,3 +1,4 @@
+/** @real-impl src/services/plugin-service/pkg-root.ts, src/services/plugin-service/plugin-sandbox.ts */
 /**
  * plugin 合并目标 part 1/15（源：test/domains-bundle.test.ts）：
  * - plugin-sandbox-bundle：plugin-sandbox（Task 2: Worker Sandbox / plugin-sandbox-escape）

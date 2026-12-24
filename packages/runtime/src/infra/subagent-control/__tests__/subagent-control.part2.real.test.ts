@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/infra/subagent-control/fake-engine.ts, src/__tests__/infra/subagent-control/test-helpers.ts, src/infra/logger.ts, src/infra/pi/session-store.ts, src/infra/subagent-control/control-server.ts, src/infra/subagent-control/mirror.ts, src/infra/subagent-control/paths.ts, src/infra/subagent-control/subagent-tee.ts, src/services/session-history.ts, src/utils/protocol-background-task.ts */
 /**
  * B29 落盘 part2（gated，real）：subagent-control 真/协议组。
  * 来源（整文件迁入；基名 describe 保留）：

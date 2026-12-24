@@ -1,3 +1,4 @@
+/** @real-impl src/services/skill-registry.ts */
 /**
  * SkillRegistry watcher 真实 fs 集成测试（real chokidar，不 mock）。
  *

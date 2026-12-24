@@ -1,3 +1,4 @@
+/** @real-impl src/cli/commands.ts, src/cli/port-discovery.ts, src/cli/ws-client.ts, src/utils/warn-once.ts */
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'

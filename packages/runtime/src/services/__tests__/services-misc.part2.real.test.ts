@@ -1,3 +1,4 @@
+/** @real-impl src/services/project/project-store.ts, src/services/scanners/agent-scanner.ts */
 /**
  * services-misc 合并目标 part 2（gated / real 分片）。
  *

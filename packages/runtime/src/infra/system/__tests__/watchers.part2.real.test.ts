@@ -1,3 +1,4 @@
+/** @real-impl src/infra/system/git-info-reader.ts, src/infra/system/git-repo-resolver.ts, src/services/git/repo-observer.ts, src/services/ports/git-info.ts, src/services/worktree/workspace-detector.ts */
 /**
  * B29 落盘 part2（gated，real）：system/worktree 观测组。
  * 来源（整文件迁入；基名 describe 保留）：

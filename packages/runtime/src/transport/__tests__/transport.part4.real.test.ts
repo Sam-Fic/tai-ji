@@ -1,3 +1,4 @@
+/** @real-impl src/infra/model-connection-tester.ts, src/interfaces.ts, src/services/config-service.ts, src/services/mcp-servers-service.ts, src/transport/settings-message-handler.ts */
 /**
  * transport 合并目标 part 4（gated / real 分片；源：test/domains-bundle.test.ts
  * settings-systemprompt-bundle 节：SettingsMessageHandler system-prompt routes、

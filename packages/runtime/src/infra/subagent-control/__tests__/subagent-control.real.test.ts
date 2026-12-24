@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/infra/subagent-control/fake-engine.ts, src/__tests__/infra/subagent-control/test-helpers.ts, src/infra/logger.ts, src/infra/subagent-control/channel-registry.ts, src/infra/subagent-control/control-server.ts, src/infra/subagent-control/down-queue.ts, src/infra/subagent-control/engine-launch-env.ts, src/infra/subagent-control/frames.ts, src/infra/subagent-control/mirror.ts, src/infra/subagent-control/paths.ts, src/infra/subagent-control/subagent-tee.ts, src/infra/subagent-control/sweep.ts, src/utils/protocol-background-task.ts */
 /**
  * P5 落盘：subagent-control.real 聚合分片（part1/2）——机械合并产物，各节用例逐字迁自只读源文件。
  * 来源：src/__tests__/infra/subagent-control/subagent-control-bundle.test.ts /

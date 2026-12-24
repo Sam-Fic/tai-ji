@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/services/session/event-interpreter.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/types.ts */
 /**
  * 统一投递 send 队列真机 e2e（u5a 改写：v3 受理即出站语义）— 统一消息投递重构设计 §3.6 /
  * §3.2 支撑事实①②的机器化。改写自 sd-u5 S1（v2「busy 排队（queued 语义）」断言）：

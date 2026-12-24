@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-config-store.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/pi-settings-store.ts, src/services/migration/provider-extras-migration.ts, src/services/model-capability.ts, src/services/ports/config.ts, src/services/ports/provider-credential-resolver.ts, src/services/provider-config-helper.ts, src/services/provider-extras-store.ts */
 /**
  * provider-config-helper 读视图/注入派生族测试机械合并产物（同目录合并，零 vi.mock）。
  *

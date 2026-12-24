@@ -1,3 +1,4 @@
+/** @real-impl src/services/message-bus/message-bus.ts, src/services/terminal/terminal-service.ts */
 /**
  * TerminalService 单元测试（Phase 2 V2.1）。
  *

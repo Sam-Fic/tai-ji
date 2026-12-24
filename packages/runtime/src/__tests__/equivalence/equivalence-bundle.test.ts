@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-protocol.ts, src/services/session/event-interpreter.ts, src/services/session/plan-state-extractor.ts */
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../test-guard/integration-gate.ts';
 import { applyEntry, createInitialChatViewState, replayEntries, type ChatViewState, type PiEntry } from '../../../../core/src/domain/chat/apply-entry.js';
 import { translate } from '../../infra/pi/event-adapter.js';

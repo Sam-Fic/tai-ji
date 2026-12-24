@@ -9,6 +9,7 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/vitest-run.mjs",
+    "test:real": "TAIJI_TEST_INTEGRATION=1 TAIJI_REAL_TESTS_ALL=1 TAIJI_SKIP_REAL_PI=1 node scripts/vitest-run.mjs",
     "test:equivalence": "vitest run src/__tests__/equivalence/"
   },
   "dependencies": {

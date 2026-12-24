@@ -1,0 +1,1786 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-24T15:42:17.640Z",
+  "files": [
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/infra/pi/session-attach-assert.ts",
+        "packages/runtime/src/infra/pi/session-binding-sidecars.ts",
+        "packages/runtime/src/services/session/restore-seeding.ts",
+        "packages/runtime/src/services/session/session-fork.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/broadcast-getstate.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/infra/stream-end-await.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/message-bus/types.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/event-interpreter-settled-delay.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/replicated-state.ts",
+        "packages/runtime/src/services/session/replicated-states.config.ts",
+        "packages/runtime/src/services/workflow-next/control.ts",
+        "packages/runtime/src/services/workflow-next/run-projection.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/chaos.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/completion-backflow-e2e.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/infra/pi/jsonl-tail-read.ts",
+        "packages/runtime/src/infra/pi/session-file-streaming.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/services/archive/archive-unit-io.ts",
+        "packages/runtime/src/services/plugin-service/plugin-hot-reload.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/notify-claims.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/prompt-template.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/transport/session-manager-handler.ts",
+        "packages/runtime/src/transport/session-manager-query-helpers.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/delivery-compaction-window-e2e.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/types.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/equivalence-bundle.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/plan-state-extractor.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/send-queue-e2e.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/types.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/session-manager-full-e2e.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/__tests__/equivalence/real-pi-gate.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/archive/archive-service.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/notify-claims.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/transport/session-manager-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/thinking-level-effective-e2e.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/session-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/uds-delivery-e2e.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/message-manage-service.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/revoke-orchestrator.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-tree-snapshot.ts",
+        "packages/runtime/src/services/session/types.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/__tests__/equivalence/usage-queue-commands-invalidation.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/replicated-state.ts",
+        "packages/runtime/src/services/session/replicated-states.config.ts",
+        "packages/runtime/src/services/session/session-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/cli/__tests__/cli.real.test.ts",
+      "impl": [
+        "packages/runtime/src/cli/commands.ts",
+        "packages/runtime/src/cli/port-discovery.ts",
+        "packages/runtime/src/cli/ws-client.ts",
+        "packages/runtime/src/utils/warn-once.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/__tests__/infra.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/infra/pi/spawn-markers.ts",
+        "packages/runtime/src/infra/subagent-model-gateway.ts",
+        "packages/runtime/src/infra/system/trash.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/transport/subagent-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/__tests__/infra.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/fs/ignore-parser.ts",
+        "packages/runtime/src/infra/remote-access.ts",
+        "packages/runtime/src/infra/single-instance-guard.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/__tests__/logger.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/crash-log.ts",
+        "packages/runtime/src/infra/logger.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/__tests__/logger.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/system/uncaught-policy.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/__tests__/logger.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/crash-log.ts",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/subagent-control/outbound-queue.ts",
+        "packages/runtime/src/infra/subagent-control/pid-file.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/session-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/installers/npm-installer.ts",
+        "packages/runtime/src/utils/path-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/installers/npm-installer.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/installers/npm-installer.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-rpc.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/crash-correlation.ts",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/holder-process.ts",
+        "packages/runtime/src/infra/pi/holder-socket.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/infra/pi/session-attach-assert.ts",
+        "packages/runtime/src/infra/pi/session-binding-sidecar-io.ts",
+        "packages/runtime/src/infra/pi/session-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-rpc.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/generated/builtin-providers.json",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/discovery-store.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/infra/spawn-env.ts",
+        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
+        "packages/runtime/src/services/provider-instances-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-rpc.part4.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/find-pi-executable.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-rpc.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/utils/runtime-env.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-store.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/model-connection-tester.ts",
+        "packages/runtime/src/infra/pi/pi-codemode-settings.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/services/agent-config-helper.ts",
+        "packages/runtime/src/services/migration/source-detector.ts",
+        "packages/runtime/src/services/skill-config-helper.ts",
+        "packages/runtime/src/transport/settings-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/generated/builtin-providers.json",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/agent-crud.ts",
+        "packages/runtime/src/infra/pi/discovery-store.ts",
+        "packages/runtime/src/infra/pi/find-pi-executable.ts",
+        "packages/runtime/src/infra/pi/pi-codemode-settings.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-extension-settings.ts",
+        "packages/runtime/src/infra/pi/pi-maintenance.ts",
+        "packages/runtime/src/infra/pi/pi-mcp-probe.ts",
+        "packages/runtime/src/infra/pi/pi-mcp-servers.ts",
+        "packages/runtime/src/infra/pi/pi-mcp-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-retry-settings.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/infra/pi/pi-skill-paths.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/auth/device-code-flow.ts",
+        "packages/runtime/src/services/auth/provider-credential-resolver.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/ports/codemode-settings.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts",
+        "packages/runtime/src/utils/errors.ts",
+        "packages/runtime/src/utils/json-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-store.part4.real.test.ts",
+      "impl": [
+        "packages/runtime/src/generated/builtin-providers.json",
+        "packages/runtime/src/infra/installers/extension-resolver.ts",
+        "packages/runtime/src/infra/installers/npm-git-installer.ts",
+        "packages/runtime/src/infra/installers/npm-installer.ts",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/discovery-store.ts",
+        "packages/runtime/src/infra/pi/find-pi-executable.ts",
+        "packages/runtime/src/infra/pi/message-converter.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-extension-settings.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/system/trash.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/app-config-store.ts",
+        "packages/runtime/src/services/archive/archive-service.ts",
+        "packages/runtime/src/services/auth/auth-service.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/auth/provider-credential-resolver.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/message-bus/types.ts",
+        "packages/runtime/src/services/model-service.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/installer.ts",
+        "packages/runtime/src/services/ports/model.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/preset-service.ts",
+        "packages/runtime/src/services/provider-extras-store.ts",
+        "packages/runtime/src/services/quota-service.ts",
+        "packages/runtime/src/services/session-history.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/transport/config-preferences-message-handler.ts",
+        "packages/runtime/src/transport/connection-manager.ts",
+        "packages/runtime/src/transport/preset-message-handler.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/src/transport/settings-message-handler.ts",
+        "packages/runtime/src/transport/tool-permissions-message-handler.ts",
+        "packages/runtime/src/utils/errors.ts",
+        "packages/runtime/src/utils/file-lock.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-store.part5.real.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/equivalence/pi-fixture.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/skill-injector.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/discovery-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/session-files.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/session-files.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/session-files.part4.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/session-files.part5.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/file-error.ts",
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/services/git-service.ts",
+        "packages/runtime/src/services/git/git-state-service.ts",
+        "packages/runtime/src/services/git/repo-observer.ts",
+        "packages/runtime/src/services/ports/file-executor.ts",
+        "packages/runtime/src/services/ports/git-executor.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/session-files.part6.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/file-change-reconciler.ts",
+        "packages/runtime/src/infra/pi/session-file-regular.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-model-tail-read.ts",
+        "packages/runtime/src/utils/history-reverse-read.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/session-files.part7.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-file-external-scan.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-residue-cleanup.ts",
+        "packages/runtime/src/infra/pi/turn-index-scanner.ts",
+        "packages/runtime/src/utils/history-reverse-read.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/session-files.part8.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/scanners/scanner-base.ts",
+        "packages/runtime/src/services/session/session-fork.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-scanner.ts",
+        "packages/runtime/src/utils/jsonl.ts",
+        "packages/runtime/src/utils/warn-once.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/pi/__tests__/session-files.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/infra/subagent-control/fake-engine.ts",
+        "packages/runtime/src/__tests__/infra/subagent-control/test-helpers.ts",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/subagent-control/control-server.ts",
+        "packages/runtime/src/infra/subagent-control/mirror.ts",
+        "packages/runtime/src/infra/subagent-control/paths.ts",
+        "packages/runtime/src/infra/subagent-control/subagent-tee.ts",
+        "packages/runtime/src/services/session-history.ts",
+        "packages/runtime/src/utils/protocol-background-task.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts",
+      "impl": [
+        "packages/runtime/src/__tests__/infra/subagent-control/fake-engine.ts",
+        "packages/runtime/src/__tests__/infra/subagent-control/test-helpers.ts",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/subagent-control/channel-registry.ts",
+        "packages/runtime/src/infra/subagent-control/control-server.ts",
+        "packages/runtime/src/infra/subagent-control/down-queue.ts",
+        "packages/runtime/src/infra/subagent-control/engine-launch-env.ts",
+        "packages/runtime/src/infra/subagent-control/frames.ts",
+        "packages/runtime/src/infra/subagent-control/mirror.ts",
+        "packages/runtime/src/infra/subagent-control/paths.ts",
+        "packages/runtime/src/infra/subagent-control/subagent-tee.ts",
+        "packages/runtime/src/infra/subagent-control/sweep.ts",
+        "packages/runtime/src/utils/protocol-background-task.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/system/__tests__/watchers.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/system/git-info-reader.ts",
+        "packages/runtime/src/infra/system/git-repo-resolver.ts",
+        "packages/runtime/src/services/git/repo-observer.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/worktree/workspace-detector.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/infra/system/__tests__/watchers.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/git/git-status-parser.ts",
+        "packages/runtime/src/infra/pi/file-change-diff-adapter.ts",
+        "packages/runtime/src/infra/pi/file-change-reconciler.ts",
+        "packages/runtime/src/infra/system/git-head-watcher.ts",
+        "packages/runtime/src/services/git/git-state-service.ts",
+        "packages/runtime/src/services/git/repo-observer.ts",
+        "packages/runtime/src/services/ports/git-executor.ts",
+        "packages/runtime/src/services/ports/git-info.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/file-listdir-real-io.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/fs-executor.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/file-error.ts",
+        "packages/runtime/src/services/file-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/file-live-fs.integration.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/fs-executor.ts",
+        "packages/runtime/src/infra/system/cwd-watcher.ts",
+        "packages/runtime/src/infra/system/output-file-watcher.ts",
+        "packages/runtime/src/services/file-error.ts",
+        "packages/runtime/src/services/file-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/file-readbinary-real-io.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/fs-executor.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/file-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/file-service.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/fs-executor.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/file-error.ts",
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/services/ports/file-executor.ts",
+        "packages/runtime/src/transport/file-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/provider-config.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/tts/index.ts",
+        "packages/runtime/src/services/auth/auth-service.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/auth/provider-credential-resolver.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
+        "packages/runtime/src/services/ports/tts.ts",
+        "packages/runtime/src/services/provider-config-helper.ts",
+        "packages/runtime/src/services/provider-extras-store.ts",
+        "packages/runtime/src/services/provider-header-redaction.ts",
+        "packages/runtime/src/services/quota-call-refresh-config-helper.ts",
+        "packages/runtime/src/services/quota-providers/index.ts",
+        "packages/runtime/src/services/quota-service.ts",
+        "packages/runtime/src/services/smart-context-config.ts",
+        "packages/runtime/src/services/tts-audio.ts",
+        "packages/runtime/src/services/tts-service.ts",
+        "packages/runtime/src/transport/tts-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/provider-config.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/services/migration/provider-extras-migration.ts",
+        "packages/runtime/src/services/model-capability.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
+        "packages/runtime/src/services/provider-config-helper.ts",
+        "packages/runtime/src/services/provider-extras-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/provider-config.real.test.ts",
+      "impl": [
+        "packages/runtime/src/generated/builtin-providers.json",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/auth/provider-credential-resolver.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/model-tiers/model-tiers-store.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/provider-catalog-refresh.ts",
+        "packages/runtime/src/services/provider-catalog.ts",
+        "packages/runtime/src/services/quota-providers/index.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/provider-instances-store.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/provider-instances-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/provider-store.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-provider-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/provider-store.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/generated/builtin-providers.json",
+        "packages/runtime/src/infra/installers/extension-resolver.ts",
+        "packages/runtime/src/infra/model-connection-tester.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/auth/provider-credential-resolver.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/llm-retry-config-helper.ts",
+        "packages/runtime/src/services/migration/parsers/__tests__/fixtures/pi-auth.json",
+        "packages/runtime/src/services/migration/parsers/__tests__/fixtures/pi-models.json",
+        "packages/runtime/src/services/migration/preview-cache.ts",
+        "packages/runtime/src/services/migration/provider-importer.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-server.ts",
+        "packages/runtime/src/services/plugin-service/plugin-types.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/extension-settings.ts",
+        "packages/runtime/src/services/ports/installer.ts",
+        "packages/runtime/src/services/ports/llm-retry-settings.ts",
+        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
+        "packages/runtime/src/services/provider-catalog.ts",
+        "packages/runtime/src/services/provider-config-helper.ts",
+        "packages/runtime/src/services/provider-extras-store.ts",
+        "packages/runtime/src/services/provider-instances-service.ts",
+        "packages/runtime/src/services/provider-instances-store.ts",
+        "packages/runtime/src/services/provider-write-proxy.ts",
+        "packages/runtime/src/services/quota-service.ts",
+        "packages/runtime/src/services/zcode-provider-sync-wiring.ts",
+        "packages/runtime/src/services/zcode-provider-sync.ts",
+        "packages/runtime/src/transport/settings-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/provider-store.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-provider-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/quota-usage.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/services/auth/auth-service.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/auth/provider-credential-resolver.ts",
+        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
+        "packages/runtime/src/services/provider-extras-store.ts",
+        "packages/runtime/src/services/quota-cache.ts",
+        "packages/runtime/src/services/quota-providers/index.ts",
+        "packages/runtime/src/services/quota-service.ts",
+        "packages/runtime/src/services/usage/usage-zcode-source.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/quota-usage.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/installers/extension-resolver.ts",
+        "packages/runtime/src/infra/installers/npm-git-installer.ts",
+        "packages/runtime/src/infra/installers/npm-installer.ts",
+        "packages/runtime/src/infra/model-api-discoverer.ts",
+        "packages/runtime/src/infra/pi/pi-extension-settings.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/model-service.ts",
+        "packages/runtime/src/services/ports/model.ts",
+        "packages/runtime/src/services/quota-cache.ts",
+        "packages/runtime/src/services/session/replicated-state.ts",
+        "packages/runtime/src/services/session/replicated-states.config.ts",
+        "packages/runtime/src/transport/extension-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/quota-usage.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
+        "packages/runtime/src/services/quota-service.ts",
+        "packages/runtime/src/services/usage/usage-ingest-service.ts",
+        "packages/runtime/src/services/usage/usage-ledger-store.ts",
+        "packages/runtime/src/services/usage/usage-session-extractor.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-bundle.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/artifact/providers/file-artifact-provider.ts",
+        "packages/runtime/src/services/ports/model-connection-tester.ts",
+        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
+        "packages/runtime/src/services/provider-catalog.ts",
+        "packages/runtime/src/services/skill-registry.ts",
+        "packages/runtime/src/services/zcode-provider-sync-wiring.ts",
+        "packages/runtime/src/services/zcode-provider-sync.ts",
+        "packages/runtime/src/transport/server.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part13.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/installers/extension-resolver.ts",
+        "packages/runtime/src/infra/installers/npm-git-installer.ts",
+        "packages/runtime/src/infra/installers/npm-installer.ts",
+        "packages/runtime/src/infra/pi/pi-extension-settings.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/transport/connection-manager.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part15.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/services/canvas/__tests__/canvas-helpers.ts",
+        "packages/runtime/src/services/canvas/canvas-domain.ts",
+        "packages/runtime/src/services/canvas/canvas-export.ts",
+        "packages/runtime/src/services/canvas/canvas-service.ts",
+        "packages/runtime/src/services/workspace/recent-workspaces-store.ts",
+        "packages/runtime/src/transport/workspace-message-handler.ts",
+        "packages/runtime/src/utils/fs-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part16.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/installers/npm-installer.ts",
+        "packages/runtime/src/infra/pi/holder-process.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/project/project-store.ts",
+        "packages/runtime/src/services/scanners/scanner-base.ts",
+        "packages/runtime/src/services/scanners/skill-scanner.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/skill-registry.ts",
+        "packages/runtime/src/utils/warn-once.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part17.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/artifact-http.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/system/trash.ts",
+        "packages/runtime/src/services/artifact-service.ts",
+        "packages/runtime/src/services/extension-filter.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/extension-timeout-manager.ts",
+        "packages/runtime/src/services/ports/installer.ts",
+        "packages/runtime/src/services/skill-registry.ts",
+        "packages/runtime/src/transport/extension-message-handler.ts",
+        "packages/runtime/src/transport/message-broker.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part18.real.test.ts",
+      "impl": [
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/plugin-service/plugin-activator.ts",
+        "packages/runtime/src/services/plugin-service/plugin-bootstrap.ts",
+        "packages/runtime/src/services/plugin-service/plugin-catalog.ts",
+        "packages/runtime/src/services/plugin-service/plugin-host-process.ts",
+        "packages/runtime/src/services/plugin-service/plugin-host.ts",
+        "packages/runtime/src/services/plugin-service/plugin-permission.ts",
+        "packages/runtime/src/services/plugin-service/plugin-registry.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-server.ts",
+        "packages/runtime/src/services/plugin-service/plugin-service.ts",
+        "packages/runtime/src/services/plugin-service/plugin-types.ts",
+        "packages/runtime/src/services/ports/extension-settings.ts",
+        "packages/runtime/src/services/ports/installer.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part19.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/network-proxy-config.ts",
+        "packages/runtime/src/services/plugin-service/plugin-service.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/skill-registry.ts",
+        "packages/runtime/src/services/startup-background-init.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/project/project-store.ts",
+        "packages/runtime/src/services/scanners/agent-scanner.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/scanners/skill-scanner.ts",
+        "packages/runtime/src/services/skill-dir-config.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/workspace/recent-workspaces-store.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part6.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/services/network-proxy-config.ts",
+        "packages/runtime/src/utils/fs-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part8.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/services/network-proxy-config.ts",
+        "packages/runtime/src/transport/settings-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/extension-startup-config.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/skill-registry-watcher-real.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/skill-registry.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/archive/__tests__/archive.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/services/archive/archive-entry-machine.ts",
+        "packages/runtime/src/services/archive/archive-fixture.ts",
+        "packages/runtime/src/services/archive/archive-paths.ts",
+        "packages/runtime/src/services/archive/archive-self-heal.ts",
+        "packages/runtime/src/services/archive/archive-service.ts",
+        "packages/runtime/src/services/archive/summary-extractor.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-scanner.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/auth/__tests__/auth.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/services/auth/auth-service.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/auth/callback-server.ts",
+        "packages/runtime/src/services/auth/oauth-flow.ts",
+        "packages/runtime/src/services/auth/pkce.ts",
+        "packages/runtime/src/services/auth/provider-credential-resolver.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/ports/config.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/background-task/__tests__/background-task.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/services/background-task/background-task-service.ts",
+        "packages/runtime/src/services/background-task/output-tail.ts",
+        "packages/runtime/src/services/background-task/process-probe.ts",
+        "packages/runtime/src/services/reap-orphan-pi.ts",
+        "packages/runtime/src/services/session/background-task-reaper.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/startup-background-init.ts",
+        "packages/runtime/src/utils/file-lock.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/message-bus/__tests__/message-bus.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/crash-log.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/message-bus/outbound-frame-registry.ts",
+        "packages/runtime/src/services/message-bus/types.ts",
+        "packages/runtime/src/services/session/plan-state-extractor.ts",
+        "packages/runtime/src/transport/message-broker.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/migration/__tests__/migration.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/migration/legacy-provider-migration.ts",
+        "packages/runtime/src/services/migration/parsers/__tests__/fixtures/claude-settings.json",
+        "packages/runtime/src/services/migration/parsers/__tests__/fixtures/pi-auth.json",
+        "packages/runtime/src/services/migration/parsers/__tests__/fixtures/pi-models-gemini-only.json",
+        "packages/runtime/src/services/migration/parsers/__tests__/fixtures/pi-models.json",
+        "packages/runtime/src/services/migration/parsers/__tests__/fixtures/zcode-config.json",
+        "packages/runtime/src/services/migration/parsers/claude-parser.ts",
+        "packages/runtime/src/services/migration/parsers/codex-parser.ts",
+        "packages/runtime/src/services/migration/parsers/pi-parser.ts",
+        "packages/runtime/src/services/migration/parsers/zcode-parser.ts",
+        "packages/runtime/src/services/migration/provider-extras-migration.ts",
+        "packages/runtime/src/services/migration/provider-parser.ts",
+        "packages/runtime/src/services/provider-catalog.ts",
+        "packages/runtime/src/services/provider-extras-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/plugin-service/__tests__/plugin.part11.real.test.ts",
+      "impl": [
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/plugin-service/plugin-entry-invalidation-dispatch.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-server.ts",
+        "packages/runtime/src/services/plugin-service/plugin-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/installers/npm-installer.ts",
+        "packages/runtime/src/infra/installers/plugin-installer-adapter.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/plugin-service/api/commands-api.ts",
+        "packages/runtime/src/services/plugin-service/api/session-api.ts",
+        "packages/runtime/src/services/plugin-service/api/ui-api.ts",
+        "packages/runtime/src/services/plugin-service/api/views-api.ts",
+        "packages/runtime/src/services/plugin-service/installed-store.ts",
+        "packages/runtime/src/services/plugin-service/plugin-activator.ts",
+        "packages/runtime/src/services/plugin-service/plugin-api-freeze.ts",
+        "packages/runtime/src/services/plugin-service/plugin-fs-guard.ts",
+        "packages/runtime/src/services/plugin-service/plugin-host.ts",
+        "packages/runtime/src/services/plugin-service/plugin-permission-storage.ts",
+        "packages/runtime/src/services/plugin-service/plugin-permission.ts",
+        "packages/runtime/src/services/plugin-service/plugin-registry.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-client.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-server.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-setup.ts",
+        "packages/runtime/src/services/plugin-service/plugin-security.ts",
+        "packages/runtime/src/services/plugin-service/plugin-service.ts",
+        "packages/runtime/src/services/plugin-service/plugin-storage.ts",
+        "packages/runtime/src/services/plugin-service/plugin-types.ts",
+        "packages/runtime/src/services/plugin-service/plugin-ui-snapshot-store.ts",
+        "packages/runtime/src/services/plugin-service/plugin-version-checker.ts",
+        "packages/runtime/src/services/plugin-service/session-data-store.ts",
+        "packages/runtime/src/services/plugin-service/tool-api.ts",
+        "packages/runtime/src/services/ports/plugin-installer.ts",
+        "packages/runtime/src/services/provider-write-proxy.ts",
+        "packages/runtime/src/services/remote-config/remote-config-fetch.ts",
+        "packages/runtime/src/transport/plugin-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/plugin-service/__tests__/plugin.part14.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/plugin-service/api/agent-api.ts",
+        "packages/runtime/src/services/plugin-service/api/commands-api.ts",
+        "packages/runtime/src/services/plugin-service/api/commands-executor.ts",
+        "packages/runtime/src/services/plugin-service/api/config-api.ts",
+        "packages/runtime/src/services/plugin-service/api/session-api.ts",
+        "packages/runtime/src/services/plugin-service/api/session-data-api.ts",
+        "packages/runtime/src/services/plugin-service/api/storage-api.ts",
+        "packages/runtime/src/services/plugin-service/api/ui-api.ts",
+        "packages/runtime/src/services/plugin-service/api/workspace-api.ts",
+        "packages/runtime/src/services/plugin-service/hook-pipeline.ts",
+        "packages/runtime/src/services/plugin-service/installed-store.ts",
+        "packages/runtime/src/services/plugin-service/plugin-entry-invalidation-dispatch.ts",
+        "packages/runtime/src/services/plugin-service/plugin-fs-guard.ts",
+        "packages/runtime/src/services/plugin-service/plugin-host-process.ts",
+        "packages/runtime/src/services/plugin-service/plugin-host.ts",
+        "packages/runtime/src/services/plugin-service/plugin-registry.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-client.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-server.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-setup.ts",
+        "packages/runtime/src/services/plugin-service/plugin-service.ts",
+        "packages/runtime/src/services/plugin-service/plugin-storage.ts",
+        "packages/runtime/src/services/plugin-service/plugin-types.ts",
+        "packages/runtime/src/services/plugin-service/plugin-ui-snapshot-store.ts",
+        "packages/runtime/src/services/plugin-service/session-data-store.ts",
+        "packages/runtime/src/services/plugin-service/worker-stderr-collector.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/utils/async/pending-tracker.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/plugin-service/__tests__/plugin.part15.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/crash-log.ts",
+        "packages/runtime/src/services/plugin-service/plugin-host-process.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-server.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/plugin-service/__tests__/plugin.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/plugin-service/hook-api.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-client.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-server.ts",
+        "packages/runtime/src/services/plugin-service/plugin-types.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/plugin-service/__tests__/plugin.part8.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/plugin-service/hook-api.ts",
+        "packages/runtime/src/services/plugin-service/plugin-bootstrap.ts",
+        "packages/runtime/src/services/plugin-service/plugin-host.ts",
+        "packages/runtime/src/services/plugin-service/plugin-registry.ts",
+        "packages/runtime/src/services/plugin-service/plugin-service.ts",
+        "packages/runtime/src/services/plugin-service/plugin-types.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/plugin-service/__tests__/plugin.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/plugin-service/pkg-root.ts",
+        "packages/runtime/src/services/plugin-service/plugin-sandbox.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/remote-config/__tests__/remote-config.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/provider-config-helper.ts",
+        "packages/runtime/src/services/provider-extra-model-sync.ts",
+        "packages/runtime/src/services/provider-extras-store.ts",
+        "packages/runtime/src/services/remote-config/remote-config-fetch.ts",
+        "packages/runtime/src/services/remote-config/remote-provider-metadata.ts",
+        "packages/runtime/src/services/remote-config/remote-provider-sync.ts",
+        "packages/runtime/src/services/remote-config/remote-provider-templates.ts",
+        "packages/runtime/src/services/remote-config/remote-retry-rules.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-delivery.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/session/notify-claims.ts",
+        "packages/runtime/src/transport/session-manager-notify-bridge.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-delivery.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/message-dispatcher.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-history.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/message-converter.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/subagent-status.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/crash-log.ts",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/message-converter.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/infra/pi/session-binding-fields.ts",
+        "packages/runtime/src/infra/pi/session-file-locator.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/pi/turn-index-scanner.ts",
+        "packages/runtime/src/infra/pi/turn-index-types.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/message-bus/types.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/session-history.ts",
+        "packages/runtime/src/services/session/background-task-reaper.ts",
+        "packages/runtime/src/services/session/btw-service.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/events-projection-last-turn.ts",
+        "packages/runtime/src/services/session/events-projection.ts",
+        "packages/runtime/src/services/session/history-reader.ts",
+        "packages/runtime/src/services/session/log-report-router.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/projection-bus-view.ts",
+        "packages/runtime/src/services/session/replicated-state.ts",
+        "packages/runtime/src/services/session/replicated-states.config.ts",
+        "packages/runtime/src/services/session/runtime-checkpoint.ts",
+        "packages/runtime/src/services/session/session-content-cascade.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-entry-removal.ts",
+        "packages/runtime/src/services/session/session-file-extraction.ts",
+        "packages/runtime/src/services/session/session-fork.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-message-count.ts",
+        "packages/runtime/src/services/session/session-records.ts",
+        "packages/runtime/src/services/session/session-rename-fanout.ts",
+        "packages/runtime/src/services/session/session-scanner.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/session-state-projection.ts",
+        "packages/runtime/src/services/session/session-state-query.ts",
+        "packages/runtime/src/services/session/skill-injector.ts",
+        "packages/runtime/src/services/session/subagent-extractor.ts",
+        "packages/runtime/src/services/session/trace-sync.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/src/utils/warn-once.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/pi/turn-index-scanner.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/session-history.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/gen-stats-service.ts",
+        "packages/runtime/src/services/session/gen-stats-store.ts",
+        "packages/runtime/src/services/session/history-reader.ts",
+        "packages/runtime/src/services/session/log-report-router.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-file-extraction.ts",
+        "packages/runtime/src/services/session/session-records.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/session-state-projection.ts",
+        "packages/runtime/src/services/session/skill-injector.ts",
+        "packages/runtime/src/services/session/subagent-engine-history.ts",
+        "packages/runtime/src/services/session/subagent-extractor.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/transport/session-manager-handler.ts",
+        "packages/runtime/src/transport/session-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-history.part6.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/session/crash-forensics-hooks.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/events-projection.ts",
+        "packages/runtime/src/services/session/gen-stats-service.ts",
+        "packages/runtime/src/services/session/gen-stats-store.ts",
+        "packages/runtime/src/services/session/runtime-checkpoint.ts",
+        "packages/runtime/src/services/session/trace-sync.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/startup-reattach.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-history.part7.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/message-converter.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/infra/pi/session-entry-mapper.ts",
+        "packages/runtime/src/infra/pi/session-model-tail-read.ts",
+        "packages/runtime/src/infra/pi/turn-index-scanner.ts",
+        "packages/runtime/src/infra/pi/turn-index-types.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/extension-settings.ts",
+        "packages/runtime/src/services/ports/installer.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/preset-service.ts",
+        "packages/runtime/src/services/session-history.ts",
+        "packages/runtime/src/services/session/launch-params.ts",
+        "packages/runtime/src/services/session/model-override-query.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-model-control.ts",
+        "packages/runtime/src/services/session/session-model-guards.ts",
+        "packages/runtime/src/services/session/session-state-projection.ts",
+        "packages/runtime/src/services/session/subagent-engine-history.ts",
+        "packages/runtime/src/services/session/turn-index-store.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts",
+        "packages/runtime/src/utils/errors.ts",
+        "packages/runtime/src/utils/history-reverse-read.ts",
+        "packages/runtime/src/utils/path-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-history.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/message-converter.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/session/session-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part10.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/entry-tree-builder.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/pi/turn-index-scanner.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/archive/archive-paths.ts",
+        "packages/runtime/src/services/archive/archive-service.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/plugin-service/session-data-store.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/ports/turn-index-scanner.ts",
+        "packages/runtime/src/services/session-history.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/message-dispatcher.ts",
+        "packages/runtime/src/services/session/notify-claims.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/restore-seeding.ts",
+        "packages/runtime/src/services/session/runtime-checkpoint.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-mutation-guard.ts",
+        "packages/runtime/src/services/session/session-records.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/session/warmup-pi-slot.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts",
+        "packages/runtime/src/transport/session-manager-handler.ts",
+        "packages/runtime/src/utils/errors.ts",
+        "packages/runtime/src/utils/history-reverse-read.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part11.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/entry-tree-builder.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/message-converter.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/system/trash.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/plugin-service/plugin-service.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/session-history.ts",
+        "packages/runtime/src/services/session/background-task-reaper.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/runtime-checkpoint.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/warmup-pi-slot.ts",
+        "packages/runtime/src/services/skill-registry.ts",
+        "packages/runtime/src/services/startup-background-init.ts",
+        "packages/runtime/src/services/startup-reattach.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part12.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/crash-log.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/system/trash.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/canvas/canvas-service.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/plugin-service/session-data-store.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/preset-service.ts",
+        "packages/runtime/src/services/session/background-task-reaper.ts",
+        "packages/runtime/src/services/session/btw-fork-exec.ts",
+        "packages/runtime/src/services/session/btw-line-spawn-options.ts",
+        "packages/runtime/src/services/session/btw-service.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/runtime-checkpoint.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-entry-removal.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-scanner.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/skill-injector.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/terminal/terminal-service.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts",
+        "packages/runtime/src/utils/protocol-scheduler-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-file-locator.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/system/trash.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/file-service.ts",
+        "packages/runtime/src/services/plugin-service/session-data-store.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/preset-service.ts",
+        "packages/runtime/src/services/session/background-task-reaper.ts",
+        "packages/runtime/src/services/session/btw-service.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/launch-params.ts",
+        "packages/runtime/src/services/session/notify-claims.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/scheduler-shard-purge.ts",
+        "packages/runtime/src/services/session/session-content-cascade.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-entry-removal.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-list-query.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/session-state-query.ts",
+        "packages/runtime/src/services/session/session-summary.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts",
+        "packages/runtime/src/transport/session-manager-handler.ts",
+        "packages/runtime/src/utils/errors.ts",
+        "packages/runtime/src/utils/protocol-scheduler-store.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part14.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/crash-log.ts",
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/spawn-markers.ts",
+        "packages/runtime/src/services/reap-orphan-pi.ts",
+        "packages/runtime/src/services/rename-session-config.ts",
+        "packages/runtime/src/services/ui-preferences-helper.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-maintenance.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-binding-fields.ts",
+        "packages/runtime/src/services/session/import-service.ts",
+        "packages/runtime/src/services/session/import-source-external-file.ts",
+        "packages/runtime/src/services/session/import-source.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-maintenance.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/services/plugin-service/session-data-store.ts",
+        "packages/runtime/src/services/session/import-service.ts",
+        "packages/runtime/src/services/session/import-source-external-file.ts",
+        "packages/runtime/src/services/session/import-source.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part4.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/import-source-zcode.ts",
+        "packages/runtime/src/services/session/import-source.ts",
+        "packages/runtime/src/services/session/message-dispatcher.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part7.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/engine-roots.ts",
+        "packages/runtime/src/services/session/message-dispatcher.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part8.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/engine-roots.ts",
+        "packages/runtime/src/services/session/message-dispatcher.ts",
+        "packages/runtime/src/services/session/outbox-store.ts",
+        "packages/runtime/src/services/session/session-delivery-registry.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-lifecycle.part9.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/find-pi-executable.ts",
+        "packages/runtime/src/infra/pi/message-converter.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/infra/pi/turn-index-scanner.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/archive/archive-service.ts",
+        "packages/runtime/src/services/auth/auth-storage.ts",
+        "packages/runtime/src/services/auth/provider-credential-resolver.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/plugin-service/api/agent-api.ts",
+        "packages/runtime/src/services/plugin-service/api/commands-api.ts",
+        "packages/runtime/src/services/plugin-service/api/config-api.ts",
+        "packages/runtime/src/services/plugin-service/api/notify-api.ts",
+        "packages/runtime/src/services/plugin-service/api/session-api.ts",
+        "packages/runtime/src/services/plugin-service/api/session-data-api.ts",
+        "packages/runtime/src/services/plugin-service/api/storage-api.ts",
+        "packages/runtime/src/services/plugin-service/api/ui-api.ts",
+        "packages/runtime/src/services/plugin-service/api/views-api.ts",
+        "packages/runtime/src/services/plugin-service/api/workspace-api.ts",
+        "packages/runtime/src/services/plugin-service/hook-api.ts",
+        "packages/runtime/src/services/plugin-service/plugin-bootstrap.ts",
+        "packages/runtime/src/services/plugin-service/plugin-host-actions.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-server.ts",
+        "packages/runtime/src/services/plugin-service/plugin-rpc-setup.ts",
+        "packages/runtime/src/services/plugin-service/plugin-service.ts",
+        "packages/runtime/src/services/plugin-service/plugin-types.ts",
+        "packages/runtime/src/services/plugin-service/session-data-store.ts",
+        "packages/runtime/src/services/plugin-service/tool-api.ts",
+        "packages/runtime/src/services/plugin-service/validation.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/reap-orphan-pi.ts",
+        "packages/runtime/src/services/session/btw-service.ts",
+        "packages/runtime/src/services/session/create-idempotency.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/history-reader.ts",
+        "packages/runtime/src/services/session/message-dispatcher.ts",
+        "packages/runtime/src/services/session/session-fork.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/turn-index-store.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/session/workflow-run-facts.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/src/utils/jsonl.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-records.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/services/session/session-records.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-scan.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/pi-paths.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/session-history.ts",
+        "packages/runtime/src/services/session/attachment-store.ts",
+        "packages/runtime/src/services/session/background-task-reaper.ts",
+        "packages/runtime/src/services/session/chat-log-budgets.ts",
+        "packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts",
+        "packages/runtime/src/services/session/file-log-service.ts",
+        "packages/runtime/src/services/session/session-leaf-verify.ts",
+        "packages/runtime/src/services/session/tail-reader-file.ts",
+        "packages/runtime/src/services/session/tail-reader-registry.ts",
+        "packages/runtime/src/services/session/tail-reader-scan.ts",
+        "packages/runtime/src/services/session/tail-reader-snapshot.ts",
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/runtime/src/transport/session-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-scan.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/turn-index-scanner.ts",
+        "packages/runtime/src/services/session/attachment-store.ts",
+        "packages/runtime/src/services/session/chat-log-binding.ts",
+        "packages/runtime/src/services/session/chat-log-budgets.ts",
+        "packages/runtime/src/services/session/event-interpreter-block-tracker.ts",
+        "packages/runtime/src/services/session/event-interpreter-inflight-tracker.ts",
+        "packages/runtime/src/services/session/file-log-service.ts",
+        "packages/runtime/src/services/session/history-reader.ts",
+        "packages/runtime/src/services/session/session-leaf-verify.ts",
+        "packages/runtime/src/services/session/tail-reader-file-index.ts",
+        "packages/runtime/src/services/session/tail-reader-file.ts",
+        "packages/runtime/src/services/session/tail-reader-frame.ts",
+        "packages/runtime/src/services/session/tail-reader-registry.ts",
+        "packages/runtime/src/services/session/tail-reader-snapshot.ts",
+        "packages/runtime/src/services/session/tail-reader.ts",
+        "packages/runtime/src/transport/session-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/terminal/__tests__/terminal-service.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/terminal/terminal-service.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/transport/__tests__/handler-settings.real.test.ts",
+      "impl": [
+        "packages/runtime/src/transport/connection-manager.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/transport/__tests__/transport.part4.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/model-connection-tester.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/mcp-servers-service.ts",
+        "packages/runtime/src/transport/settings-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts",
+      "impl": [
+        "packages/runtime/src/transport/settings-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/transport/__tests__/transport.part6.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/mobile-static.ts",
+        "packages/runtime/src/infra/remote-access.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/canvas/canvas-service.ts",
+        "packages/runtime/src/services/extension-timeout-manager.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/message-bus/types.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/session/btw-service.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/transport/btw-message-handler.ts",
+        "packages/runtime/src/transport/connection-manager.ts",
+        "packages/runtime/src/transport/extension-message-handler.ts",
+        "packages/runtime/src/transport/message-broker.ts",
+        "packages/runtime/src/transport/server.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/src/transport/usage-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/transport/__tests__/transport.part7.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/installers/extension-resolver.ts",
+        "packages/runtime/src/infra/installers/npm-git-installer.ts",
+        "packages/runtime/src/infra/model-api-discoverer.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/infra/pi/pi-extension-settings.ts",
+        "packages/runtime/src/infra/pi/pi-protocol.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/archive/archive-service.ts",
+        "packages/runtime/src/services/background-task/background-task-service.ts",
+        "packages/runtime/src/services/canvas/canvas-service.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/extension-service.ts",
+        "packages/runtime/src/services/model-service.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/provider-credential-resolver.ts",
+        "packages/runtime/src/services/project/project-store.ts",
+        "packages/runtime/src/services/quota-providers/index.ts",
+        "packages/runtime/src/services/quota-service.ts",
+        "packages/runtime/src/services/session/event-interpreter.ts",
+        "packages/runtime/src/services/session/import-service.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/services/session/session-state-query.ts",
+        "packages/runtime/src/services/ui-preferences-helper.ts",
+        "packages/runtime/src/transport/canvas-message-handler.ts",
+        "packages/runtime/src/transport/config-preferences-message-handler.ts",
+        "packages/runtime/src/transport/model-message-handler.ts",
+        "packages/runtime/src/transport/oauth-message-handler.ts",
+        "packages/runtime/src/transport/project-message-handler.ts",
+        "packages/runtime/src/transport/provider-message-handler.ts",
+        "packages/runtime/src/transport/quota-message-handler.ts",
+        "packages/runtime/src/transport/server.ts",
+        "packages/runtime/src/transport/session-message-handler.ts",
+        "packages/runtime/src/transport/settings-message-handler.ts",
+        "packages/runtime/src/transport/subagent-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts",
+      "impl": [
+        "packages/runtime/src/utils/atomic-replace-dir.ts",
+        "packages/runtime/src/utils/bom.ts",
+        "packages/runtime/src/utils/fs-utils.ts",
+        "packages/runtime/src/utils/fs-walk.ts",
+        "packages/runtime/src/utils/history-reverse-read.ts",
+        "packages/runtime/src/utils/json-store.ts",
+        "packages/runtime/src/utils/jsonl.ts",
+        "packages/runtime/src/utils/path-utils.ts",
+        "packages/runtime/src/utils/runtime-args.ts",
+        "packages/runtime/src/utils/runtime-env.ts",
+        "packages/runtime/src/utils/secret-write.ts",
+        "packages/runtime/src/utils/stat-or-null.ts",
+        "packages/runtime/src/utils/warn-once.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/test/acceptance/acceptance.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/logger.ts",
+        "packages/runtime/src/infra/pi/process-manager.ts",
+        "packages/runtime/src/infra/pi/rpc-client.ts",
+        "packages/runtime/src/infra/pi/session-file-locator.ts",
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/infra/pi/session-store.ts",
+        "packages/runtime/src/interfaces.ts",
+        "packages/runtime/src/services/message-bus/message-bus.ts",
+        "packages/runtime/src/services/ports/config.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/ports/pi-engine.ts",
+        "packages/runtime/src/services/ports/session.ts",
+        "packages/runtime/src/services/session/btw-service.ts",
+        "packages/runtime/src/services/session/replicated-state.ts",
+        "packages/runtime/src/services/session/replicated-states.config.ts",
+        "packages/runtime/src/services/session/session-internal.ts",
+        "packages/runtime/src/services/session/session-lifecycle.ts",
+        "packages/runtime/src/services/session/session-list-query.ts",
+        "packages/runtime/src/services/session/session-scanner.ts",
+        "packages/runtime/src/services/session/session-state-projection.ts",
+        "packages/runtime/src/services/session/session-state-query.ts",
+        "packages/runtime/src/services/session/types.ts",
+        "packages/runtime/src/services/workspace/workspace-service.ts",
+        "packages/runtime/src/transport/session-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/test/cli-error-envelope.integration.test.ts",
+      "impl": [
+        "packages/runtime/src/cli/index.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/test/data-flow-integration.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/model-api-discoverer.ts",
+        "packages/runtime/src/infra/pi/event-adapter.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/model-service.ts",
+        "packages/runtime/src/services/ports/git-info.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/transport/server.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/test/server-subagent.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/model-api-discoverer.ts",
+        "packages/runtime/src/infra/pi/pi-config-store.ts",
+        "packages/runtime/src/services/config-service.ts",
+        "packages/runtime/src/services/model-service.ts",
+        "packages/runtime/src/services/session/session-service.ts",
+        "packages/runtime/src/transport/server.ts"
+      ]
+    }
+  ]
+}

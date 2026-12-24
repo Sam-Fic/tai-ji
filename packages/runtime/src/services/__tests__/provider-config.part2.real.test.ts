@@ -1,3 +1,4 @@
+/** @real-impl src/infra/logger.ts, src/infra/pi/pi-provider-store.ts, src/infra/tts/index.ts, src/services/auth/auth-service.ts, src/services/auth/auth-storage.ts, src/services/auth/provider-credential-resolver.ts, src/services/config-service.ts, src/services/ports/config.ts, src/services/ports/provider-credential-resolver.ts, src/services/ports/tts.ts, src/services/provider-config-helper.ts, src/services/provider-extras-store.ts, src/services/provider-header-redaction.ts, src/services/quota-call-refresh-config-helper.ts, src/services/quota-providers/index.ts, src/services/quota-service.ts, src/services/smart-context-config.ts, src/services/tts-audio.ts, src/services/tts-service.ts, src/transport/tts-message-handler.ts */
 /**
  * provider-config（真实 IO，gated）。
  *

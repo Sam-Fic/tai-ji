@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/__tests__/equivalence/real-pi-gate.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-protocol.ts, src/infra/pi/session-file-utils.ts, src/interfaces.ts, src/services/archive/archive-service.ts, src/services/session/event-interpreter.ts, src/services/session/notify-claims.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-lifecycle.ts, src/services/session/types.ts, src/transport/session-manager-handler.ts */
 /**
  * session-manager 全链路 e2e（faux 层 mock 化单测 7 条 + 真 LLM 层 3 条）— 设计文档
  * §7.2 场景 1 + §7.3 重启恢复 + §4 场景 9（watch 开表/晚 respond/静默，D2/D4 watch

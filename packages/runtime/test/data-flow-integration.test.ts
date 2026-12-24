@@ -1,3 +1,4 @@
+/** @real-impl src/infra/model-api-discoverer.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-config-store.ts, src/services/config-service.ts, src/services/model-service.ts, src/services/ports/git-info.ts, src/services/session/session-service.ts, src/transport/server.ts */
 /**
  * Data Flow Integration Tests
  *

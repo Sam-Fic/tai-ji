@@ -1,3 +1,4 @@
+/** @real-impl src/interfaces.ts, src/services/plugin-service/plugin-entry-invalidation-dispatch.ts, src/services/plugin-service/plugin-rpc-server.ts, src/services/plugin-service/plugin-service.ts */
 /**
  * plugin.part11.real.test.ts —— Entry 失效定向投递 + 四路清理接线 + 组合根两路注入。
  *

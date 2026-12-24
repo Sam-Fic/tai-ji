@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-provider-store.ts */
 /**
  * provider-store part 2（sanitize-invalid-providers：空壳 provider 判定 / 自愈 / U6③ 模型项清洗；真实文件系统 IO，gated）。
  *

@@ -1,3 +1,4 @@
+/** @real-impl src/infra/logger.ts, src/infra/pi/pi-paths.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/process-manager.ts, src/infra/pi/rpc-client.ts, src/utils/runtime-env.ts */
 /**
  * pi-rpc.real.test.ts（gated）— P5 落盘产物（机械合入）。
  *

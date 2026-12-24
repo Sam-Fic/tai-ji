@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-protocol.ts, src/services/session/event-interpreter.ts */
 /**
  * W22 混沌注入等价性用例（data-source-governance P4.1，G3 长期回归基线）。
  *

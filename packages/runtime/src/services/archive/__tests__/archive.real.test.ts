@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-paths.ts, src/infra/pi/session-file-utils.ts, src/infra/pi/session-store.ts, src/services/archive/archive-entry-machine.ts, src/services/archive/archive-fixture.ts, src/services/archive/archive-paths.ts, src/services/archive/archive-self-heal.ts, src/services/archive/archive-service.ts, src/services/archive/summary-extractor.ts, src/services/ports/git-info.ts, src/services/session/session-internal.ts, src/services/session/session-lifecycle.ts, src/services/session/session-scanner.ts */
 /**
  * archive 合并目标（gated 真实进程层 / 真实 IO；源：src/services/archive/archive-bundle.test.ts 全文）。
  *

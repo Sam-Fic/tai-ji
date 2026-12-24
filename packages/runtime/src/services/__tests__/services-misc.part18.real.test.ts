@@ -1,3 +1,4 @@
+/** @real-impl src/interfaces.ts, src/services/extension-service.ts, src/services/plugin-service/plugin-activator.ts, src/services/plugin-service/plugin-bootstrap.ts, src/services/plugin-service/plugin-catalog.ts, src/services/plugin-service/plugin-host-process.ts, src/services/plugin-service/plugin-host.ts, src/services/plugin-service/plugin-permission.ts, src/services/plugin-service/plugin-registry.ts, src/services/plugin-service/plugin-rpc-server.ts, src/services/plugin-service/plugin-service.ts, src/services/plugin-service/plugin-types.ts, src/services/ports/extension-settings.ts, src/services/ports/installer.ts */
 /**
  * services-misc 合并目标 part 18（gated 真实文件系统层，源：test/extension-upgrade-budget.test.ts、
  * test/lifecycle-races.test.ts、test/plugin-catalog.test.ts、

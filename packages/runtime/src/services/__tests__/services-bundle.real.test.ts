@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-provider-store.ts, src/interfaces.ts, src/services/artifact/providers/file-artifact-provider.ts, src/services/ports/model-connection-tester.ts, src/services/ports/provider-credential-resolver.ts, src/services/provider-catalog.ts, src/services/skill-registry.ts, src/services/zcode-provider-sync-wiring.ts, src/services/zcode-provider-sync.ts, src/transport/server.ts */
 /**
  * services 兜底真 fs 族（gated）：源单元 src/__tests__/services/services-bundle.test.ts
  * 1:1 改名迁入（bucket B35；路径深度不变，内容逐字保留）。源文件保持原位不删。

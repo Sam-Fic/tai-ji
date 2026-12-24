@@ -1,3 +1,4 @@
+/** @real-impl src/infra/mobile-static.ts, src/infra/remote-access.ts, src/interfaces.ts, src/services/canvas/canvas-service.ts, src/services/extension-timeout-manager.ts, src/services/message-bus/message-bus.ts, src/services/message-bus/types.ts, src/services/ports/pi-engine.ts, src/services/session/btw-service.ts, src/services/session/event-interpreter.ts, src/services/session/session-service.ts, src/transport/btw-message-handler.ts, src/transport/connection-manager.ts, src/transport/extension-message-handler.ts, src/transport/message-broker.ts, src/transport/server.ts, src/transport/session-message-handler.ts, src/transport/usage-message-handler.ts */
 /**
  * transport 域合并测试文件（part 6/7）
  *

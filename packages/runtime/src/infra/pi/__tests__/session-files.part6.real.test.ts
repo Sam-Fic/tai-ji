@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/file-change-reconciler.ts, src/infra/pi/session-file-regular.ts, src/infra/pi/session-file-utils.ts, src/infra/pi/session-model-tail-read.ts, src/utils/history-reverse-read.ts */
 // part6 合并目标：file-change-reconciler / session-file-regular / session-file-utils-find-last-entry / session-file-utils-header-version
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'

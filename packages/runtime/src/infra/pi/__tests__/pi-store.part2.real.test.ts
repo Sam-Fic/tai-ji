@@ -1,3 +1,4 @@
+/** @real-impl src/infra/model-connection-tester.ts, src/infra/pi/pi-codemode-settings.ts, src/infra/pi/pi-settings-store.ts, src/services/agent-config-helper.ts, src/services/migration/source-detector.ts, src/services/skill-config-helper.ts, src/transport/settings-message-handler.ts */
 /**
  * pi-store 合并目标 part 2（codemode 域：codemode-message-handler / codemode-settings-service）。
  *

@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-provider-store.ts */
 /**
  * provider-store 合并目标 part 1（pi-provider-store：clean-leaked-packages 族）。
  *

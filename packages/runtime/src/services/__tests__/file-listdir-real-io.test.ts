@@ -1,3 +1,4 @@
+/** @real-impl src/infra/fs-executor.ts, src/interfaces.ts, src/services/file-error.ts, src/services/file-service.ts */
 /**
  * file.listDir 真实 IO 集成测试（remote-host-parity F4，LD1–LD4 真机行为的仓内承接）。
  *

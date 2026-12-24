@@ -1,3 +1,4 @@
+/** @real-impl src/cli/index.ts */
 /**
  * RT-8#1 CLI 不判 error 回包修复验证（code-harden 审计批次 2，验收①）：
  * ws-client `msg.id===id` 即 resolve(payload)，而 broker sendError 的 error envelope

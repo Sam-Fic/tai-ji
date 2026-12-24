@@ -1,3 +1,4 @@
+/** @real-impl src/infra/crash-correlation.ts, src/infra/logger.ts, src/infra/pi/holder-process.ts, src/infra/pi/holder-socket.ts, src/infra/pi/pi-paths.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/process-manager.ts, src/infra/pi/rpc-client.ts, src/infra/pi/session-attach-assert.ts, src/infra/pi/session-binding-sidecar-io.ts, src/infra/pi/session-store.ts */
 /**
  * pi-rpc.part2.real.test.ts（gated）— P5 落盘产物（机械合入）。
  *

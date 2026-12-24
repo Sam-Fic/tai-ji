@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/rpc-client.ts, src/interfaces.ts, src/services/plugin-service/hook-api.ts, src/services/plugin-service/plugin-bootstrap.ts, src/services/plugin-service/plugin-host.ts, src/services/plugin-service/plugin-registry.ts, src/services/plugin-service/plugin-service.ts, src/services/plugin-service/plugin-types.ts */
 /**
  * plugin 合并目标 part 8/15（源：test/domains-bundle.test.ts）：
  * - plugin-hook-bridge：EventAdapter: onHookExecute callback / PluginService: registerSendMessageHook

@@ -1,3 +1,4 @@
+/** @real-impl src/infra/crash-log.ts, src/infra/logger.ts */
 /**
  * logger / crash-log / pi 流注册表摘除（真实 IO，gated）。
  *

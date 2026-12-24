@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-paths.ts, src/services/network-proxy-config.ts, src/transport/settings-message-handler.ts */
 import { describe, expect, it, vi } from 'vitest'
 import type { ClientMessage, NetworkProxyConfig, ServerMessage } from '@taiji/shared'
 import { SettingsMessageHandler, type SettingsHandlerContext } from '../../transport/settings-message-handler.js'

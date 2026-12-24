@@ -1,3 +1,4 @@
+/** @real-impl src/infra/installers/npm-installer.ts, src/infra/pi/holder-process.ts, src/infra/pi/pi-config-store.ts, src/infra/pi/pi-paths.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/pi-settings-store.ts, src/infra/pi/process-manager.ts, src/infra/pi/rpc-client.ts, src/infra/pi/session-file-utils.ts, src/infra/pi/session-store.ts, src/services/ports/git-info.ts, src/services/project/project-store.ts, src/services/scanners/scanner-base.ts, src/services/scanners/skill-scanner.ts, src/services/session/session-service.ts, src/services/skill-registry.ts, src/utils/warn-once.ts */
 /**
  * services-misc 合并目标 part 16（gated 真实文件系统层，源：src/services/project/project-store.test.ts、
  * src/services/scanners/__tests__/scanner-degraded-warn.test.ts、test/skill-paths.test.ts、

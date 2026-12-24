@@ -1,3 +1,4 @@
+/** @real-impl src/services/session/notify-claims.ts, src/transport/session-manager-notify-bridge.ts */
 /**
  * session-manager-notify-bridge 纯函数族单测（消息域收敛波次的传输映射层）。
  *

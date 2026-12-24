@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-paths.ts, src/services/canvas/__tests__/canvas-helpers.ts, src/services/canvas/canvas-domain.ts, src/services/canvas/canvas-export.ts, src/services/canvas/canvas-service.ts, src/services/workspace/recent-workspaces-store.ts, src/transport/workspace-message-handler.ts, src/utils/fs-utils.ts */
 /**
  * services-misc 合并目标 part 15（gated 真实进程层，源：test/mcp-codemode-bundle.test.ts 的
  * workspace-message-handler 节 + src/services/canvas/__tests__/canvas-invariants.test.ts +

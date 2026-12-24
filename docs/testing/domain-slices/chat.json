@@ -190,6 +190,7 @@
     "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts",
     "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
     "packages/runtime/src/services/session/__tests__/session-projection.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-records.real.test.ts",
     "packages/runtime/src/services/session/__tests__/session-records.test.ts",
     "packages/runtime/src/services/session/__tests__/session-scan.part2.real.test.ts",
     "packages/runtime/src/services/session/__tests__/session-scan.real.test.ts",
@@ -220,33 +221,46 @@
     "packages/renderer/src/composables/effects/__tests__/useMessageEffects.test.ts": [
       "subagent"
     ],
-    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts": [
-      "provider"
-    ],
-    "packages/shared/src/__tests__/message.test.ts": [
-      "chat",
-      "subagent"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts": [
-      "preset"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-records.test.ts": [
-      "subagent"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-tree.test.ts": [
-      "session-manager"
+    "packages/runtime/src/services/__tests__/provider-store.part2.real.test.ts": [
+      "import"
     ],
     "packages/runtime/src/services/__tests__/provider-store.real.test.ts": [
       "import"
     ],
-    "packages/runtime/src/services/__tests__/provider-store.part2.real.test.ts": [
-      "import"
+    "packages/runtime/src/services/__tests__/services-bundle.real.test.ts": [
+      "provider"
     ],
     "packages/runtime/src/services/__tests__/services-misc.real.test.ts": [
       "import"
     ],
-    "packages/runtime/src/services/session/__tests__/session-lifecycle.real.test.ts": [
+    "packages/runtime/src/services/session/__tests__/session-delivery.real.test.ts": [
       "import"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts": [
+      "btw",
+      "plan",
+      "subagent"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts": [
+      "plan",
+      "subagent",
+      "usage"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-history.part6.real.test.ts": [
+      "subagent",
+      "usage"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-history.part7.real.test.ts": [
+      "provider",
+      "subagent"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part10.real.test.ts": [
+      "plan",
+      "session-manager"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts": [
+      "file-tree",
+      "session-manager"
     ],
     "packages/runtime/src/services/session/__tests__/session-lifecycle.part2.real.test.ts": [
       "import"
@@ -270,44 +284,34 @@
       "plugin",
       "subagent"
     ],
-    "packages/runtime/src/services/session/__tests__/session-lifecycle.part10.real.test.ts": [
-      "plan",
-      "session-manager"
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.real.test.ts": [
+      "import"
     ],
-    "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts": [
-      "file-tree",
-      "session-manager"
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts": [
+      "preset"
     ],
-    "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts": [
-      "btw",
-      "plan",
+    "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts": [
+      "provider"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-records.real.test.ts": [
       "subagent"
     ],
-    "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts": [
-      "plan",
-      "subagent",
-      "usage"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-history.part6.real.test.ts": [
-      "subagent",
-      "usage"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-history.part7.real.test.ts": [
-      "provider",
+    "packages/runtime/src/services/session/__tests__/session-records.test.ts": [
       "subagent"
     ],
     "packages/runtime/src/services/session/__tests__/session-scan.part2.real.test.ts": [
       "uncategorized"
     ],
-    "packages/runtime/src/services/session/__tests__/session-delivery.real.test.ts": [
-      "import"
-    ],
-    "packages/runtime/src/services/__tests__/services-bundle.real.test.ts": [
-      "provider"
+    "packages/runtime/src/services/session/__tests__/session-tree.test.ts": [
+      "session-manager"
     ],
     "packages/runtime/src/transport/__tests__/transport.real.test.ts": [
       "import",
       "plugin"
+    ],
+    "packages/shared/src/__tests__/message.test.ts": [
+      "chat",
+      "subagent"
     ]
   },
   "contracts": [

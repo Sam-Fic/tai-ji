@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-protocol.ts, src/infra/stream-end-await.ts, src/services/message-bus/message-bus.ts, src/services/message-bus/types.ts, src/services/ports/pi-engine.ts, src/services/session/event-interpreter-settled-delay.ts, src/services/session/event-interpreter.ts, src/services/session/replicated-state.ts, src/services/session/replicated-states.config.ts, src/services/workflow-next/control.ts, src/services/workflow-next/run-projection.ts */
 /**
  * W22 broadcast ≡ get_state 等价性用例（data-source-governance P4.1，G3 长期回归基线）。
  *

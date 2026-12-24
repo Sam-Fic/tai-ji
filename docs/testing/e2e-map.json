@@ -3875,12 +3875,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/session/__tests__/session-records.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-records.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-records.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-records.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = scope 内对账轮（record reconcile）链任一 diff 命中。断言本质 = 稳态同值增量的对账轮耗时水位（「零帧输出」逻辑断言已 fake timers 化留默认组；生产代码另有 >100ms warn 红线兜底）；serial=真 的理由 = real timers 性能水位断言在并行组无稳定上界。"
@@ -7665,18 +7665,18 @@
       "id": "E2E-INTEG-86",
       "summary": "handler-settings-bundle connection-manager.stop 子节（真 socket）",
       "scope": [
-        "packages/runtime/src/transport/__tests__/handler-settings.test.ts"
+        "packages/runtime/src/transport/__tests__/handler-settings.real.test.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/transport/__tests__/handler-settings.test.ts"
+          "ref": "packages/runtime/src/transport/__tests__/handler-settings.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/transport/__tests__/handler-settings.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/transport/__tests__/handler-settings.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；同 bundle 内 10 条 fakeWs 纯 mock 用例留默认组，仅真 socket 子节门控；门关 90 过 2 跳、门开 92 全绿。"
@@ -10168,6 +10168,46 @@
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "acceptance 探针约定三层拆规则的 L2.5 面：七薄壳转发 verify-taiji 技能 runner（剧本实体 model-tiers-*.mjs 登记在技能 scenarios/ 与 features/，技能目录不入库）；七 case 共用同一 dev 实例、资源键 dev-app 串行（acceptance 探针约定）；能力登记面 = verify-taiji capabilities/model-tiers.md + P0-P1-COVERAGE 矩阵行",
       "run": "node e2e/model-tiers/<case>.mjs --repo . --artifacts-dir .run/model-tiers-artifacts/<case>（逐 case 命令见运行目录 acceptance.md case 表）"
+    },
+    {
+      "id": "E2E-PIPE-40",
+      "summary": "runtime 真实现测试机制（@real-impl 注解 SSOT + 生成 / 校验 / 按 diff 选择脚本）：真测文件头注解 → docs/testing/real-tests-map.json → 默认档不收集 / 按 diff 选跑 / 全量 test:real",
+      "scope": [
+        "scripts/gen-real-tests-map.mjs",
+        "scripts/check-real-tests-map.mjs",
+        "scripts/select-real-tests.mjs",
+        "scripts/lib/real-tests-core.mjs",
+        "docs/testing/real-tests-map.json"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/gen-real-tests-map.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/check-real-tests-map.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/select-real-tests.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/lib/real-tests-core.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "docs/testing/real-tests-map.json"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-real-tests-map.mjs && node scripts/select-real-tests.mjs --base HEAD --json >/dev/null",
+      "owner": "scripts/",
+      "authority": "docs/TEST-STRATEGY.md#真实现测试real-impl-注解与按-diff-选择",
+      "note": "R2 态（P6 2026-12-24）：测试基建脚本（非运行时机制）；map 校验 6 条（路径存在 / import 图内 / 隔离层反向覆盖 / 正向发现漏注解 / map 缺失 fail-fast / map 过期双向），选择器按 changed ∩ 实现 + 反向 import 闭包选真测。pre-commit（install-hooks.sh）+ CI invariants + PR test-runtime selector 消费；恢复 = 重生成 map 并同 commit 提交。"
     }
   ]
 }

@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/services/session/event-interpreter.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/types.ts */
 /**
  * 压缩窗口投递 equivalence e2e（投递所有权内核 V1 的机器化形态，A1 的 L3 形态；u5a 起
  * 承载 v3 受理即出站下的 compaction 持有行为——统一消息投递重构设计「compaction 持有

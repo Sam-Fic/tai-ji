@@ -1,3 +1,4 @@
+/** @real-impl src/infra/crash-log.ts, src/infra/logger.ts, src/infra/pi/pi-paths.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/process-manager.ts, src/infra/subagent-control/outbound-queue.ts, src/infra/subagent-control/pid-file.ts, src/interfaces.ts, src/services/ports/pi-engine.ts, src/services/session/session-service.ts */
 /**
  * 运行日志单例 / 崩溃取证 / 崩溃日志生命周期事件接线（真实 IO，gated）。
  *

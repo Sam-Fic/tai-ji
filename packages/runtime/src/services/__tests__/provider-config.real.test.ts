@@ -1,3 +1,4 @@
+/** @real-impl src/generated/builtin-providers.json, src/infra/pi/pi-provider-store.ts, src/infra/pi/pi-settings-store.ts, src/services/auth/auth-storage.ts, src/services/auth/provider-credential-resolver.ts, src/services/config-service.ts, src/services/model-tiers/model-tiers-store.ts, src/services/ports/config.ts, src/services/provider-catalog-refresh.ts, src/services/provider-catalog.ts, src/services/quota-providers/index.ts */
 /**
  * provider-config（真实 IO，gated）。
  *

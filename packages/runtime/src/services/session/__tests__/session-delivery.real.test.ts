@@ -1,3 +1,4 @@
+/** @real-impl src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/session/message-dispatcher.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-internal.ts, src/services/session/types.ts, src/services/workspace/workspace-service.ts */
 /**
  * session-delivery 交付域（message-dispatcher bus 集成 / forceQuit 编排 / bash 执行链）
  * 与跨包投递记录键空间契约。

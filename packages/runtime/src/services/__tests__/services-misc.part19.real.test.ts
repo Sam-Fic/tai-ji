@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-config-store.ts, src/infra/pi/pi-paths.ts, src/infra/pi/process-manager.ts, src/infra/pi/session-file-utils.ts, src/services/auth/auth-storage.ts, src/services/extension-service.ts, src/services/network-proxy-config.ts, src/services/plugin-service/plugin-service.ts, src/services/session/session-lifecycle.ts, src/services/skill-registry.ts, src/services/startup-background-init.ts */
 /**
  * services-misc 合并目标 part 19（gated 真实进程层 / 真实 IO；源：src/services/startup-background-init.test.ts
  * 与 test/network-proxy-stats.test.ts 全文，含各自文件头）。

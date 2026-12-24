@@ -1,3 +1,4 @@
+/** @real-impl src/services/ports/provider-credential-resolver.ts, src/services/quota-service.ts, src/services/usage/usage-ingest-service.ts, src/services/usage/usage-ledger-store.ts, src/services/usage/usage-session-extractor.ts */
 /**
  * quota / usage 链路（真实文件系统 IO，gated）。
  *

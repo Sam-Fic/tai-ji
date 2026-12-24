@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/infra/pi/session-attach-assert.ts, src/infra/pi/session-binding-sidecars.ts, src/services/session/restore-seeding.ts, src/services/session/session-fork.ts */
 /**
  * W2 生命周期等价测试（restore-fork-attach-fix F4，不变量 I3 持久性屏障）。
  *

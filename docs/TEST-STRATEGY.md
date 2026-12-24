@@ -95,8 +95,8 @@ node scripts/verify-scheduler-e2e.cjs
 | 档 | 入口 | 内容 | 何时跑 |
 |----|------|------|--------|
 | 日常档（默认） | `pnpm test`（= `node scripts/run-daily-tests.mjs`） | 按域分流：diff → 受影响域（选择器与 `select-affected-domain` 同源纯函数，含契约闭包与 sharedBy）→ foundation/host 基础池 core 快集（92 文件；runtime / electron-main / renderer / mobile-renderer 四重包的池文件默认排除、命中对应池时升级全量，分级依据见脚本 `POOL_SLOW_PREFIXES` 注释）∪ 命中功能域全量；无变更 / 无命中仅基础池 core；广播载体（`_meta.json` broadcastCarriers）命中输出建议全量提示；junit 聚合判定退出码 | 日常开发每次验证（迭代中 / 提交前）；diff base 口径（--base > 分支 upstream > dev-X.Y.Z 远端副本 > github/main）与参数见 `node scripts/run-daily-tests.mjs --help` |
-| 全量档 | `pnpm test:all`（三段式：`test:small` 10 小包 concurrency=3 → `test:mid` 5 中包（ui / mobile-renderer / core / zcode-subagent-cli / electron）concurrency=2 → `test:heavy` 3 大包（subagent-core / runtime / renderer）串行；段内包级并发与分段依据 = 10 核机包级并发实测，见「测试耗时优化方法」节） | 全量单测层：逻辑层 + mock 冒烟，真进程 / 真 IO 用例默认跳过（门控关闭），挂载渲染重型文件默认排除（域触发档承接） | 发布前 / 日常档广播载体命中后的全量回归 / 需要全量兜底的场景；CI 各 test job 按包分 job 同口径直跑（`TAIJI_SKIP_REAL_PI=1`，不经根入口） |
-| 重型档 | `pnpm test:integration` | 与全量档同一三段调度与包内测试集合，带 `TAIJI_TEST_INTEGRATION=1`：runtime integration 组（`packages/runtime/vitest.config.ts` 的 INTEGRATION_TESTS 表）真跑 + 各包 `describe.skipIf` 门控用例真跑 | 改动触及集成门控资产时：`node scripts/select-affected-e2e.mjs --base <ref>` 命中 `E2E-INTEG-*` 规则即跑对应子集（单文件触发形态 = e2e-map 各规则的 run 命令），全量口径 = 本入口 |
+| 全量档 | `pnpm test:all`（三段式：`test:small` 10 小包 concurrency=3 → `test:mid` 5 中包（ui / mobile-renderer / core / zcode-subagent-cli / electron）concurrency=2 → `test:heavy` 3 大包（subagent-core / runtime / renderer）串行；段内包级并发与分段依据 = 10 核机包级并发实测，见「测试耗时优化方法」节） | 全量单测层：逻辑层 + mock 冒烟，runtime 真测文件由 `docs/testing/real-tests-map.json` 从默认档不收集，真进程 / 真 IO 用例默认跳过（门控关闭），挂载渲染重型文件默认排除（域触发档承接） | 发布前 / 日常档广播载体命中后的全量回归 / 需要全量兜底的场景；CI 各 test job 按包分 job 同口径直跑（`TAIJI_SKIP_REAL_PI=1`，不经根入口） |
+| 重型档 | `pnpm test:integration`（runtime 全量真测另见 `pnpm test:real`） | 与全量档同一三段调度与包内测试集合，带 `TAIJI_TEST_INTEGRATION=1`：runtime 真测文件由 `docs/testing/real-tests-map.json` 登记（`@real-impl` 注解驱动；默认不收集，选择模式 `TAIJI_REAL_TESTS_FILES` / `TAIJI_REAL_TESTS_ALL=1` 控制）真跑 + 各包 `describe.skipIf` 门控用例真跑 | 改动触及集成门控资产时：`node scripts/select-real-tests.mjs --base <ref>` / `node scripts/select-affected-e2e.mjs --base <ref>` 命中即跑对应子集（单文件触发形态 = e2e-map 各规则的 run 命令），全量口径 = 本入口或 `pnpm test:real` |
 | 域触发档 | `pnpm test:domain <域>`（= `node scripts/run-domain-tests.mjs <domain>`；`--domains` 列域） | 挂载渲染重型用例按功能域触发：设 `TAIJI_TEST_DOMAIN` 取消默认档排除 + 显式文件清单精确选中，单域秒级 | 改动命中某功能域的挂载渲染文件时跑该域；全量渲染回归 = 逐域跑或临时清空排除（不回流默认档） |
 
 **与早期耗时目标的口径映射**：早期「第二类」对应现在的全量档；早期「第一类」对应重型档与独立 E2E 资产的合集，不等于单独某条命令。「重型档墙钟 − 全量档墙钟」只能用于归因门控用例新增的工作量，不能当作第一类总耗时。比较目标与优化收益时必须先固定档位、测试范围和负载窗口。
@@ -159,6 +159,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 4. **分逻辑 commit**：登记套用 / 测试文件迁移 / 登记表与快照同步分开成笔，防单笔混装后无法回溯归属与门禁拦截时的暂存污染。
 
 常规 pr-cr-fix / dev-merge 流程不含本协议（e2e-map 在流程内只做 select-affected-e2e 披露，不执行命令）；CI 的 e2e-on-diff job 是 on-diff 规则命令的持续执行形态，但只覆盖当次 diff 命中的规则——战役批量改动的规则必须在收口点主动全量 dry-run，不等 CI 逐条撞。
+
+### 真实现测试（@real-impl 注解与按 diff 选择）
+
+真测（依赖真实 IO / 真进程 / 真端口 / 真挂钟，旧称集成门控组）在 runtime 以文件级注解接入：测试文件首行 `/** @real-impl src/..., src/... */` 声明被测实现（runtime 相对路径）；`node scripts/gen-real-tests-map.mjs` 汇总生成 `docs/testing/real-tests-map.json`（SSOT），`node scripts/check-real-tests-map.mjs` 校验（路径存在 / import 图内 / 隔离层反向覆盖 / 正向发现漏注解 / map 缺失 fail-fast / map 过期双向；动态 spawn 与隔离层无覆盖走脚本白名单）。`packages/runtime/vitest.config.ts` 据 map 将真测文件从默认档 main exclude，`pnpm test` 默认不收集真测文件。
+
+- **按 diff 选跑**：`node scripts/select-real-tests.mjs --base <ref>` 输出应跑真测清单（changed ∩ 实现 + 反向 import 闭包；ports/interfaces/vitest.config/test-guard/shared 变更兜底全选）。PR CI 由 `Select real tests (PR diff)` 步按 base 计算，写入 `TAIJI_TEST_INTEGRATION=1` + `TAIJI_REAL_TESTS_FILES` 选跑；`main` push 由 `test-runtime-real-fallback` job 全量兜底。
+- **全量真测**：`pnpm test:real`（runtime：`TAIJI_TEST_INTEGRATION=1 TAIJI_REAL_TESTS_ALL=1 TAIJI_SKIP_REAL_PI=1 node packages/runtime/scripts/vitest-run.mjs`）。
+- **混合文件拆分**：默认档 mock 用例与 gated 真测同文件时，必须拆出 `*.real.test.ts` 并各自注解；真测文件默认不收集，不再依赖文件内 `describe.skipIf` 跳过（同文件内小段用例级门控保留用于过渡）。
+- **变更义务**：新增真测 / 修改真实现后必须重生成 map 并过 check；pre-commit 已接入（staged 命中 runtime 测试 / config / 真测脚本 / map 时运行 check；改动 runtime 生产源码打印选择器提示）。
 
 ### 新写测试判据（单测层只测逻辑、高负载下也极快）
 

@@ -1,3 +1,4 @@
+/** @real-impl src/infra/crash-log.ts, src/services/plugin-service/plugin-host-process.ts, src/services/plugin-service/plugin-rpc-server.ts */
 /**
  * plugin part 15（gated 真实进程层，P5 落盘合并目标）。
  * 来源（同目录合并，相对路径不变）：

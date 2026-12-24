@@ -1,3 +1,4 @@
+/** @real-impl src/infra/installers/extension-resolver.ts, src/infra/installers/npm-git-installer.ts, src/infra/installers/npm-installer.ts, src/infra/model-api-discoverer.ts, src/infra/pi/pi-extension-settings.ts, src/infra/pi/pi-settings-store.ts, src/interfaces.ts, src/services/extension-service.ts, src/services/model-service.ts, src/services/ports/model.ts, src/services/quota-cache.ts, src/services/session/replicated-state.ts, src/services/session/replicated-states.config.ts, src/transport/extension-message-handler.ts */
 /**
  * quota / usage 链路 part 3/3（gated）：源单元 test/quota-model-bundle.test.ts 机械迁入
  * （bucket B35；仅相对 import 深度重算，内容逐字保留）。源文件保持原位不删。

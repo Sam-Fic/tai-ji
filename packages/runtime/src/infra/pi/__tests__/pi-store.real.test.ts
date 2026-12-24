@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/discovery-store.ts */
 /**
  * pi-store 合并目标 part 1（discovery-store：v1→v2 迁移 / 写入过滤 / 外部变更可见性）。
  *

@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/services/ports/pi-engine.ts, src/services/session/event-interpreter.ts, src/services/session/message-manage-service.ts, src/services/session/outbox-store.ts, src/services/session/revoke-orchestrator.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-tree-snapshot.ts, src/services/session/types.ts */
 /**
  * 投递语义统一（unified-delivery-semantics）波 1 真机 e2e —— trunk 组。
  *

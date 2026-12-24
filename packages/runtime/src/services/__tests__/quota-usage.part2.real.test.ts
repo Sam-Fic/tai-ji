@@ -1,3 +1,4 @@
+/** @real-impl src/infra/logger.ts, src/infra/pi/pi-config-store.ts, src/infra/pi/pi-provider-store.ts, src/services/auth/auth-service.ts, src/services/auth/auth-storage.ts, src/services/auth/provider-credential-resolver.ts, src/services/ports/provider-credential-resolver.ts, src/services/provider-extras-store.ts, src/services/quota-cache.ts, src/services/quota-providers/index.ts, src/services/quota-service.ts, src/services/usage/usage-zcode-source.ts */
 /**
  * quota / usage 链路（真实文件系统 IO，gated）——part 2/3。
  *

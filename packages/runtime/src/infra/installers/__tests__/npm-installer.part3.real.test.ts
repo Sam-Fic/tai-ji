@@ -1,3 +1,4 @@
+/** @real-impl src/infra/installers/npm-installer.ts */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import type { IncomingMessage } from 'node:http'
 import { PassThrough } from 'node:stream'

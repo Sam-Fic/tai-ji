@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-paths.ts, src/infra/pi/session-file-utils.ts, src/services/ports/git-info.ts, src/services/ports/session.ts, src/services/scanners/scanner-base.ts, src/services/session/session-fork.ts, src/services/session/session-internal.ts, src/services/session/session-scanner.ts, src/utils/jsonl.ts, src/utils/warn-once.ts */
 /**
  * P5 落盘：session-files.real 聚合分片（part7/8）——机械合并产物，各节用例逐字迁自只读源文件。
  * 来源：test/scan-cache-merge.test.ts / test/scan-pi-sessions-cache.test.ts /

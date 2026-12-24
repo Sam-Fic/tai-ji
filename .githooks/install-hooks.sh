@@ -2833,6 +2833,38 @@ fi
 echo -e "${GREEN}[OK] 单测层极端形态检查通过${NC}"
 
 # ============================================================================
+# 真测 map 一致性检查（P6 @real-impl 注解 ↔ docs/testing/real-tests-map.json）
+#   staged 命中 packages/runtime/ 下 .test.ts、runtime vitest.config.ts、真测工具链
+#   脚本（gen/check/select/lib）或 map 本体时触发：node scripts/check-real-tests-map.mjs
+#   ——注解路径存在性 / 静态 import 闭包覆盖 / 隔离层反向覆盖 / 漏注解 / map 漂移。
+#   runtime 生产源码（非测试、非 __tests__/）变更时额外打印选测提示（不阻断）：
+#   node scripts/select-real-tests.mjs --base main 或 pnpm test:real。
+#   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
+# ============================================================================
+
+REAL_TESTS_MAP_STAGED=$(git diff --cached --name-only -- packages/runtime docs/testing/real-tests-map.json scripts/gen-real-tests-map.mjs scripts/check-real-tests-map.mjs scripts/select-real-tests.mjs scripts/lib/real-tests-core.mjs)
+if echo "$REAL_TESTS_MAP_STAGED" | grep -qE '^packages/runtime/.*\.test\.ts$|^packages/runtime/vitest\.config\.ts$|^scripts/gen-real-tests-map\.mjs$|^scripts/check-real-tests-map\.mjs$|^scripts/select-real-tests\.mjs$|^scripts/lib/real-tests-core\.mjs$|^docs/testing/real-tests-map\.json$'; then
+    print_section "[真测 map 一致性检查]"
+    if [ ! -f "scripts/check-real-tests-map.mjs" ]; then
+        echo -e "${RED}[ERROR] 找不到 scripts/check-real-tests-map.mjs（检查脚本被删除）${NC}"
+        exit 1
+    fi
+    if ! node scripts/check-real-tests-map.mjs; then
+        echo -e "${RED}[ERROR] 真测 map 一致性检查失败——@real-impl 注解与 docs/testing/real-tests-map.json 不一致，按上方明细修正（或运行 node scripts/gen-real-tests-map.mjs 重生成）后重试${NC}"
+        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+        exit 1
+    fi
+    echo -e "${GREEN}[OK] 真测 map 一致性检查通过${NC}"
+else
+    echo -e "${GREEN}[OK] 无真测相关变更，跳过真测 map 一致性检查${NC}"
+fi
+
+REAL_IMPL_SRC_STAGED=$(git diff --cached --name-only -- packages/runtime/src)
+if echo "$REAL_IMPL_SRC_STAGED" | grep -qE '^packages/runtime/src/' && echo "$REAL_IMPL_SRC_STAGED" | grep -qvE '/__tests__/|\.test\.|\.spec\.'; then
+    echo -e "${BLUE}[INFO] 真实现变更：可运行 node scripts/select-real-tests.mjs --base main 查看应跑真测，或 pnpm test:real 跑全量（仅提示，不阻断）${NC}"
+fi
+
+# ============================================================================
 # Provider 凭据读取单通道检查（C-proc-14/15，catalog-provider-field-authority §3.3 D3/D6）
 #   packages/runtime/src 有变更时触发：scripts/check-provider-credential-reads.mjs
 #   检查 A——凭据直查禁令（getApiKeyForProvider / readAuthCredentials /
@@ -3624,6 +3656,7 @@ echo -e "  ${GREEN}[+]${NC} 文档-代码符号漂移检查（C-proc-10：①符
 echo -e "  ${GREEN}[+]${NC} 消息流滚动跟随链路检查（C-state-11：滚动到底唯一原语 + 禁 findItemIndex(scrollSize) 模式）"
 echo -e "  ${GREEN}[+]${NC} 测试 flake 卫生检查（F5 scripts.test --no-bail + F3 recursive 删除 maxRetries）"
 echo -e "  ${GREEN}[+]${NC} 单测层极端形态检查（staged 测试文件：真进程未挂门控 / timeout≥5s / waitFor≥1s / 性能断言素材；EXEMPT 逐条登记）"
+echo -e "  ${GREEN}[+]${NC} 真测 map 一致性检查（@real-impl 注解 ↔ docs/testing/real-tests-map.json；runtime 测试/配置/真测工具链变更时触发，生产源码变更时提示选测命令）"
 echo -e "  ${GREEN}[+]${NC} Provider 凭据读取单通道检查（runtime 变更时触发：凭据直查禁令 + upsertProvider 直调清单，C-proc-14/15）"
 echo -e "  ${GREEN}[+]${NC} 数据布局字面量检查（C-pi-14：pi/ 兄弟布局引用回流拦截，豁免集中 LAYOUT_LITERAL_EXEMPT）"
 echo -e "  ${GREEN}[+]${NC} e2e-map SSOT 结构校验（登记表 + 调度脚本变更时触发：结构/幽灵 asset 强校验 + select 匹配逻辑单测）"

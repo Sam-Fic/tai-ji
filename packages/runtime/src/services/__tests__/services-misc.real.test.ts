@@ -1,3 +1,4 @@
+/** @real-impl src/services/extension-startup-config.ts */
 /**
  * services-misc 合并目标 part 1（gated / real 分片）。
  *

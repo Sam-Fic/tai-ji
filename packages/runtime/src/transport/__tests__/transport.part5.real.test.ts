@@ -1,3 +1,4 @@
+/** @real-impl src/transport/settings-message-handler.ts */
 /**
  * transport 合并目标 part 5（gated / real 分片；源：test/domains-bundle.test.ts
  * system-prompt-extension 节 + test/mcp-codemode-bundle.test.ts retry-rules 节）。

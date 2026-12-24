@@ -1,3 +1,4 @@
+/** @real-impl src/infra/logger.ts, src/services/ports/config.ts, src/services/provider-config-helper.ts, src/services/provider-extra-model-sync.ts, src/services/provider-extras-store.ts, src/services/remote-config/remote-config-fetch.ts, src/services/remote-config/remote-provider-metadata.ts, src/services/remote-config/remote-provider-sync.ts, src/services/remote-config/remote-provider-templates.ts, src/services/remote-config/remote-retry-rules.ts */
 /**
  * remote-config 家族合并产物（remote-config-fetch 双源拉取 / remote-provider-metadata
  * 附加段元数据 / remote-provider-sync 清单 sync / remote-retry-rules 域 /

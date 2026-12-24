@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/find-pi-executable.ts */
 /**
  * findPiExecutable 打包态查找分支单测（findPackagedPi：runtime-cache → PATH → 抛错指引）。
  *

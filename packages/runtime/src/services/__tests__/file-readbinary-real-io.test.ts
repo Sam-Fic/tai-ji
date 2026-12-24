@@ -1,3 +1,4 @@
+/** @real-impl src/infra/fs-executor.ts, src/interfaces.ts, src/services/file-service.ts */
 /**
  * file.readBinary / readBinaryIfChanged 真实 IO 集成测试（remote-host-parity F18/F19，
  * IMG1/IMG2 真机行为的仓内承接）。

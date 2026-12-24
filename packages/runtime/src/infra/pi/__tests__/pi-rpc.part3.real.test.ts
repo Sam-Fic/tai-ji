@@ -1,3 +1,4 @@
+/** @real-impl src/generated/builtin-providers.json, src/infra/logger.ts, src/infra/pi/discovery-store.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/pi-settings-store.ts, src/infra/pi/rpc-client.ts, src/infra/spawn-env.ts, src/services/ports/provider-credential-resolver.ts, src/services/provider-instances-store.ts */
 /**
  * pi-rpc.part3.real.test.ts（gated）— P5 落盘产物（机械合入）。
  *

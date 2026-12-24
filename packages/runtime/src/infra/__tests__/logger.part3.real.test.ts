@@ -1,3 +1,4 @@
+/** @real-impl src/infra/logger.ts, src/infra/system/uncaught-policy.ts */
 /**
  * pi tee size 轮转 / uncaught-policy 分级与逃逸取证（真实 IO，gated）。
  *

@@ -1,3 +1,4 @@
+/** @real-impl src/infra/model-api-discoverer.ts, src/infra/pi/pi-config-store.ts, src/services/config-service.ts, src/services/model-service.ts, src/services/session/session-service.ts, src/transport/server.ts */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { INTEGRATION_TESTS_ENABLED } from '../../../test-guard/integration-gate.ts'
 import { WebSocket } from 'ws'

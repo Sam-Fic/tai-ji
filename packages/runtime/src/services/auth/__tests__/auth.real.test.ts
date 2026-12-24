@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-config-store.ts, src/infra/pi/pi-provider-store.ts, src/services/auth/auth-service.ts, src/services/auth/auth-storage.ts, src/services/auth/callback-server.ts, src/services/auth/oauth-flow.ts, src/services/auth/pkce.ts, src/services/auth/provider-credential-resolver.ts, src/services/config-service.ts, src/services/ports/config.ts */
 import { PiConfigStore } from '../../../infra/pi/pi-config-store.js';
 import { setModelsPath } from '../../../infra/pi/pi-provider-store.js';
 import { ConfigService } from '../../config-service.js';

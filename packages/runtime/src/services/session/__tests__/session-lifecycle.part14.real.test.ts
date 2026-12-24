@@ -1,3 +1,4 @@
+/** @real-impl src/infra/crash-log.ts, src/infra/logger.ts, src/infra/pi/spawn-markers.ts, src/services/reap-orphan-pi.ts, src/services/rename-session-config.ts, src/services/ui-preferences-helper.ts */
 /**
  * session-lifecycle 真 IO 测试分卷（P5 落盘，bucket B57 part 14）。
  *

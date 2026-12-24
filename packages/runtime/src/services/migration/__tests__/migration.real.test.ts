@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-config-store.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/pi-settings-store.ts, src/services/auth/auth-storage.ts, src/services/migration/legacy-provider-migration.ts, src/services/migration/parsers/__tests__/fixtures/claude-settings.json, src/services/migration/parsers/__tests__/fixtures/pi-auth.json, src/services/migration/parsers/__tests__/fixtures/pi-models-gemini-only.json, src/services/migration/parsers/__tests__/fixtures/pi-models.json, src/services/migration/parsers/__tests__/fixtures/zcode-config.json, src/services/migration/parsers/claude-parser.ts, src/services/migration/parsers/codex-parser.ts, src/services/migration/parsers/pi-parser.ts, src/services/migration/parsers/zcode-parser.ts, src/services/migration/provider-extras-migration.ts, src/services/migration/provider-parser.ts, src/services/provider-catalog.ts, src/services/provider-extras-store.ts */
 /**
  * migration 合并测试文件（机械合并产物，B44）。
  *

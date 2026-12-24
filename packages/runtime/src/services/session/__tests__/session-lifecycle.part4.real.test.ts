@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/pi-paths.ts, src/infra/pi/session-file-utils.ts, src/services/message-bus/message-bus.ts, src/services/ports/pi-engine.ts, src/services/session/import-source-zcode.ts, src/services/session/import-source.ts, src/services/session/message-dispatcher.ts, src/services/session/session-internal.ts, src/services/session/types.ts, src/services/workspace/workspace-service.ts */
 // 机械合并产物（跨目录合并，相对路径已重算）；源文件见各节横幅。
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
