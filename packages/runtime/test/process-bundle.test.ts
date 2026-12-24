@@ -350,6 +350,10 @@ describe('W1/L5: forkSession 失败后清理孤儿 fork 文件', () => {
     })
   })
 
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
   it('switchSession 失败 → unlink forkedFilePath（清孤儿文件）', async () => {
     const { lifecycle } = makeLifecycle({ switchFails: true })
     await expect(

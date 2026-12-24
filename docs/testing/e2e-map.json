@@ -4811,7 +4811,8 @@
       "scope": [
         "scripts/check-integration-carriers.mjs",
         "packages/runtime/vitest.config.ts",
-        "test-guard/integration-gate.ts"
+        "test-guard/integration-gate.ts",
+        "packages/runtime/test/setup/**"
       ],
       "layer": "L1",
       "assets": [

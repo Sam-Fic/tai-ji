@@ -228,8 +228,13 @@ export default taijiTestConfig({
         // 主组：除串行尾组（real-pi / integration-serial）与 integration 门控组登记文件外
         // 的全部测试，默认满并行。与 integration 同 groupOrder（0）且同 maxWorkers 策略
         // （都不设显式值）→ 两者文件在同一 worker 池混跑（见文件头调度契约）。
+        // isolate:false + worker-state-reset setupFile（D10）：单 test worker 内复用模块图与
+        // worker 进程，靠 setup 文件的 afterAll 每文件复位状态（fake timers / env /
+        // globals / module registry）；integration 与串行尾组保持默认 isolate:true。
         test: guardProjectSetup({
           name: 'main',
+          isolate: false,
+          setupFiles: ['./test/setup/worker-state-reset.ts'],
           include: ['test/**/*.test.ts', 'src/**/*.test.ts', 'scripts/**/*.test.ts'],
           exclude: [...defaultExclude, ...REAL_PI_TESTS, ...INTEGRATION_TESTS, ...INTEGRATION_SERIAL_TESTS],
         }),

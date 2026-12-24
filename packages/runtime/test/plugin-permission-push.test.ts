@@ -10,7 +10,7 @@
  * 运行命令: pnpm --filter @taiji/runtime run test -- test/plugin-permission-push.test.ts
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 import { PluginActivator } from '../src/services/plugin-service/plugin-activator.js'
 import type { PluginHost as ActivatorHost } from '../src/services/plugin-service/plugin-activator.js'
@@ -67,6 +67,10 @@ function createMockHost(
 describe('Permission Push', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('should trigger onPermissionRequest when unapproved permissions exist', async () => {
