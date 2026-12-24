@@ -3142,7 +3142,7 @@ export const PENDING_UI_TERMINATION_REASONS = {
   /** 应答已送达 pi（respond 成功终结，另一侧壳同步收起表单）。 */
   responded: 'responded',
   /** 应答无法送达 pi（无活跃 client / stdin 写失败，请求同样已终结）。 */
-  respondUndelivered: 'respond_undelivered',
+  respondUndelivered: 'respond-undelivered',
   /** 原因未标注或词表外（旧 runtime 帧 / 非规范发送方）：core bridge 守卫归一落点，
    *  消费侧等值比较一律不命中（不写「已提交回答」回执、不置已应答标记）。 */
   unspecified: 'unspecified',
@@ -3425,7 +3425,7 @@ export interface ServerMessageMapBase {
   // extension notify（pi fire-and-forget 通知，前端渲染为 toast）
   'extension:notify': { sessionId: string; message: string; level: 'info' | 'warn' | 'error' }
   // 挂起 UI 请求失效/终结广播（P2-2 失效链）：abort turn / 退出 plan / 回收等非 respond
-  // 路径与 respond 终结（responded / respond_undelivered）摘除 runtime pending 缓存时推给
+  // 路径与 respond 终结（responded / respond-undelivered）摘除 runtime pending 缓存时推给
   // 各壳——按帧移除本屏对应请求（审批条/表单），消除「僵尸 ready 审批条点击静默无效」的
   // 残留窗口；reason 值域 = PENDING_UI_TERMINATION_REASONS 封闭词表（见其注释）。
   'extension:requestsInvalidated': { sessionId: string; requestIds: string[]; reason: PendingUiTerminationReason }

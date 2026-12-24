@@ -139,7 +139,7 @@ export class ExtensionMessageHandler {
     // D6b onSessionError 兜底进消息流 + toast，用户作答不再石沉大海）。
     const delivered = client.sendExtensionUiResponse(requestId, extResult ?? null, method)
     if (!delivered) {
-      // 请求已终结（挂起表上一步已摘）→ 同样发布终结帧（reason='respond_undelivered'）：
+      // 请求已终结（挂起表上一步已摘）→ 同样发布终结帧（reason='respond-undelivered'）：
       // 单数据源 = 挂起表，表摘除即广播，另一侧壳同步收起（否则等对账才消失）。
       this.ctx.publishUiRequestsResolved(extSid, [requestId], PENDING_UI_TERMINATION_REASONS.respondUndelivered)
       return this.ctx.sendError(

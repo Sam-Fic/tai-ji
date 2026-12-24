@@ -616,6 +616,22 @@ describe("engine-client", () => {
       expect(infoText).toContain("[engine:fake-comp] log-line-info");
       await client.dispose();
     });
+
+    it("host/log 词表外 level → 归一 warn 且文本保留原 level，不抛 TypeError", async () => {
+      const coreWarnSpy = vi.spyOn(coreGetLogger("subagents"), "warn").mockImplementation(() => {});
+      const client = new ScriptedEngineClient({
+        runActions: [
+          { op: "log", level: "verbose-unknown", component: "fake-comp", message: "log-line-weird" },
+        ],
+      });
+      await client.ensureConnected();
+      await requestRun1(client);
+      expect(client.currentState).toBe("ready");
+      const warnText = coreWarnSpy.mock.calls.map((args) => args.map(String).join(" ")).join("\n");
+      expect(warnText).toContain("[engine:fake-comp] log-line-weird");
+      expect(warnText).toContain("verbose-unknown");
+      await client.dispose();
+    });
   });
 
   describe("stdout 非 NDJSON 行（客户端半；半行残片上限在 transport-local 桩层）", () => {

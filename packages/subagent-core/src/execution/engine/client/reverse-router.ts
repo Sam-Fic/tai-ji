@@ -16,12 +16,14 @@
 //     permissionMode=native 零 emit、core 零注入）。
 
 import {
+  isDialogMethod,
   REVERSE_CHANNEL_TIMEOUT_CLASS,
   type HostAskUserParams,
   type HostChildSpawnedParams,
   type HostChildStateChangedParams,
   type HostLogParams,
   type HostStreamDeltaParams,
+  type LogLevel,
   type UiRequest,
 } from "@zhushanwen/subagent-engine-sdk";
 
@@ -32,7 +34,6 @@ import {
   getHostUiRequestEndpointAbsence,
   markHostUiRequestEndpointMissingWarned,
 } from "../host/host-ui-endpoint.ts";
-import { isDialogMethod } from "../../ui/ui-interaction-model.ts";
 import { getLogger } from "../../../core/logger.ts";
 
 /** 唯一日志出口 = core facade（级别只作过滤、不作 sink 分岔）：宿主壳（pi-host）桥
@@ -181,9 +182,22 @@ async function dispatchDataPlane(deps: ReverseRouterDeps, method: string, params
   await DATA_PLANE_HANDLERS[method]?.(deps, params);
 }
 
+const LOG_LEVELS: readonly LogLevel[] = ["debug", "info", "warn", "error"];
+
+function isLogLevel(v: unknown): v is LogLevel {
+  return typeof v === "string" && (LOG_LEVELS as readonly string[]).includes(v);
+}
+
 function dispatchLog(deps: ReverseRouterDeps, p: HostLogParams): void {
   // 全级别同一 core facade sink（级别只作过滤，见文件头 logger 注释）。
-  logger[p.level](`[engine:${p.component}] ${p.message}`, p.data);
+  // level 是跨版本引擎发来的 wire 值，可能落在四值词表外——直接当方法名索引会
+  // undefined 调用 TypeError；归一落 warn，日志文本保留原 level 字面量供排查。
+  const text = `[engine:${p.component}] ${p.message}`;
+  if (!isLogLevel(p.level)) {
+    logger.warn(`${text} (unknown level: ${String(p.level)})`, p.data);
+    return;
+  }
+  logger[p.level](text, p.data);
 }
 
 async function dispatchStreamDelta(deps: ReverseRouterDeps, p: HostStreamDeltaParams): Promise<void> {

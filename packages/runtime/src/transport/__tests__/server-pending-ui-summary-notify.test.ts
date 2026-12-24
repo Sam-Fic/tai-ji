@@ -202,7 +202,7 @@ describe('pendingUi 四口挂钩（T9 / E 程序 N2）——四边沿各发一�
     // 单数据源 = 挂起表：表摘除即广播终结帧（另一侧壳同步收起）
     expect(bus.publish).toHaveBeenCalledTimes(1)
     const frame = bus.publish.mock.calls[0]?.[1] as { type: string; payload: Record<string, unknown> }
-    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'respond_undelivered' })
+    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'respond-undelivered' })
     // 无活跃 client = pi 不可达：错误码必须落在应答拒绝词表内（否则客户端乐观态不回滚）
     expect(sendError).toHaveBeenCalledTimes(1)
     expect(sendError.mock.calls[0]?.[1]).toBe('extension_response_send_failed')
@@ -264,7 +264,7 @@ describe('pendingUi 四口挂钩（T9 / E 程序 N2）——四边沿各发一�
 // 应答成功原只摘 runtime 挂起表 + 应答方本地分区，另一侧壳收不到任何帧、表单悬挂。
 // 现契约：请求在挂起表被摘除（终结）即向该 session 全部订阅者发布终结帧（复用
 // extension:requestsInvalidated 帧型，走 messageBus.publish 入 ring 可回放）——成功应答
-// reason='responded'，应答无法送达 pi（无活跃 client / sendRaw 失败）reason='respond_undelivered'
+// reason='responded'，应答无法送达 pi（无活跃 client / sendRaw 失败）reason='respond-undelivered'
 // （单数据源 = 挂起表：表摘除即广播，另一侧壳同步收起）；未知/已终结 requestId 不写 pi
 //（旧实现静默写入被 pi 忽略，客户端表面成功——迟到提交无声丢失），显式回
 // extension_response_unknown_request。
@@ -305,7 +305,7 @@ describe('respond 终结帧 + 未知 requestId 回错', () => {
     expect(bus.publish).not.toHaveBeenCalled()
   })
 
-  it('③ respond sendRaw 失败（delivered=false）：请求已终结即发终结帧（respond_undelivered），另一侧壳同步收起', async () => {
+  it('③ respond sendRaw 失败（delivered=false）：请求已终结即发终结帧（respond-undelivered），另一侧壳同步收起', async () => {
     const publisher = makePublisher()
     const client = { sendExtensionUiResponse: vi.fn(() => false) }
     const { server, sessionService, bus } = makeServer(publisher, client)
@@ -318,7 +318,7 @@ describe('respond 终结帧 + 未知 requestId 回错', () => {
     expect(bus.publish).toHaveBeenCalledTimes(1)
     const frame = bus.publish.mock.calls[0]?.[1] as { type: string; payload: Record<string, unknown> }
     expect(frame.type).toBe('extension:requestsInvalidated')
-    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'respond_undelivered' })
+    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'respond-undelivered' })
   })
 })
 

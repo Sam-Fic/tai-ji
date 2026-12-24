@@ -17,7 +17,7 @@
 定案（2026-12 裁决落地）：runtime `extension.ui_response` 处理路径以挂起单表为唯一登记证据（pi 事件翻译出口先产登记事件再产广播帧，客户端可见的请求必已登记），respond 落空（挂起表 miss）即未知/已终结：
 
 - 不写 pi，回带码 error envelope `extension_response_unknown_request`（含 sessionId 与可操作 hint「该请求已被应答或已失效」）；该帧无 msg.id（respond 是 fire-and-forget），经 route-inbound onSessionError 兜底进消息流 + toast——迟到提交/重放旧 id 不再静默假成功。
-- respond 终结（挂起表摘除即发）：成功 reason:'responded'，应答无法送达 pi（无活跃 client / sendRaw 失败）reason:'respond_undelivered'；复用 `extension:requestsInvalidated` 帧型，走 messageBus.publish 入 ring 可回放——桌面 renderer 与移动端是直连 runtime WS 的平级独立客户端，另一侧壳按同一失效链摘除本地表单，双侧同步收起（单数据源 = 挂起表）。
+- respond 终结（挂起表摘除即发）：成功 reason:'responded'，应答无法送达 pi（无活跃 client / sendRaw 失败）reason:'respond-undelivered'；复用 `extension:requestsInvalidated` 帧型，走 messageBus.publish 入 ring 可回放——桌面 renderer 与移动端是直连 runtime WS 的平级独立客户端，另一侧壳按同一失效链摘除本地表单，双侧同步收起（单数据源 = 挂起表）。
 
 T3b 真机实测边界（2026-12-05）：WS 非 OPEN 的提交（重启已生效、WS 已断）：respond 返 false → FormSheet 内联错误行（`form-sheet-respond-error`）+ 不关层 + 无「已提交回答」——此形态已封（T3b ⑥ 断言通过）。
 

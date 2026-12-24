@@ -1,8 +1,8 @@
 ---
-"@zhushanwen/subagent-core": patch
+"@zhushanwen/subagent-core": minor
 "@zhushanwen/pi-subagent-cli": patch
-"@zhushanwen/subagent-engine-sdk": patch
-"@zhushanwen/pi-extension-logger": patch
+"@zhushanwen/subagent-engine-sdk": minor
+"@zhushanwen/pi-extension-logger": minor
 "@zhushanwen/pi-subagent-workflow": patch
 ---
 
@@ -14,4 +14,4 @@ Fix subagent ask_user silent hang and add observability:
 - `DialogGlobalQueue` reconciles against the spawned-children mirror at enqueue and head-start so dialogs of exited children settle `cancelled` instead of blocking the queue (unknown pid stays untouched, fail-open).
 - Observability: dialog queue lifecycle logs (enqueue / head start / settle with outcome and reason / reject child / reject all) raised to the managed `info` level; `CoreLogger`/`LogLevel`/`ExtensionLogger` gain `info`; engine `host/log` info frames route to the host logger; `handleInteractionRequest` warns when no host handler is bound; control-server warns once on dropped frames; engine UI request queue logs dialog arrival and response outcome shape (no payload content).
 
-Breaking type surface for external implementers: `CoreLogger` (from `@zhushanwen/subagent-engine-sdk`) and `ExtensionLogger` (from `@zhushanwen/pi-extension-logger`) gain a required `info(msg, data?)` method, and the `LogLevel` union plus `HostLogParams.level` are widened to include `"info"`. In-repo implementations are updated in this change, but out-of-repo classes that structurally implement these interfaces (or exhaustively switch on `LogLevel` with a `never` check) will fail to compile until they add `info`. All packages are currently declared `patch`; the bump level for these two packages may warrant `minor` — flagged for maintainer review, not changed here.
+Minor bump for `@zhushanwen/subagent-engine-sdk`, `@zhushanwen/pi-extension-logger`, and `@zhushanwen/subagent-core` (barrel re-exports `LogLevel` / `CoreLogger`): `CoreLogger` and `ExtensionLogger` gain a required `info(msg, data?)` method, and the `LogLevel` union plus `HostLogParams.level` are widened to include `"info"`. In-repo implementations are updated in this change, but out-of-repo classes that structurally implement these interfaces (or exhaustively switch on `LogLevel` with a `never` check) will fail to compile until they add `info`.

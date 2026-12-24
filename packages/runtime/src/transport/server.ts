@@ -771,7 +771,7 @@ export class RuntimeServer implements IMessageBroker {
    * - invalidatePendingUiRequests：非 respond 终结（abort turn / 退出 plan / session 销毁），
    *   reason 携带终结原因；
    * - handleExtensionUiResponse：respond 终结（挂起表摘除即发）——reason='responded'（答案
-   *   送达 pi）或 'respond_undelivered'（无活跃 client / sendRaw 失败，请求同样已终结）。
+   *   送达 pi）或 'respond-undelivered'（无活跃 client / sendRaw 失败，请求同样已终结）。
    *   桌面 renderer 与移动端 mobile-renderer 是直连 runtime WS 的平级独立客户端，应答方的
    *   「已作答」只在本地分区摘除，另一侧壳收不到任何帧、表单悬挂（双侧表单不同步根修）。
    *   终结帧让另一侧按同一失效链摘除本地表单（单数据源 = 挂起表，表摘除即广播）。
