@@ -44,7 +44,7 @@
     "@intlify/message-compiler": "10.0.8",
     "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-vue": "^6",
-    "@vitest/coverage-v8": "^4.1.9",
+    "@vitest/coverage-v8": "^4.1.12",
     "@vue/compiler-dom": "^3.5.39",
     "@vue/compiler-sfc": "^3.5.39",
     "@vue/test-utils": "^2.4.10",
@@ -54,7 +54,7 @@
     "postcss": "^8",
     "tailwindcss": "^3.4",
     "vite": "^8.0.11",
-    "vitest": "^4.1.6",
+    "vitest": "^4.1.12",
     "vue-tsc": "^2"
   }
 }

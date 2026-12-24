@@ -38,8 +38,8 @@
     "@earendil-works/pi-coding-agent": "^1.8.0"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "^4.1.9",
-    "vitest": "^4.1.8"
+    "@vitest/coverage-v8": "^4.1.12",
+    "vitest": "^4.1.12"
   },
   "dependencies": {
     "@zhushanwen/pi-ext-guards": "workspace:*",
