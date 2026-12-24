@@ -25,7 +25,9 @@
  *
  * 环境约定照抄 equivalence 族（pi-fixture.ts）。faux LLM 层（L2.5 迁组）：被测语义是
  * 「受理即出站入 pi 队列 → turn 边界注入 → 队列快照归零 → 送达回执关闭」，非模型智能
- * ——长任务的「长」由 TAIJI_FAUX_TPS 节流制造，PROBE turn 的 ACK 回复由脚本固定。
+ * ——长任务的「在跑」由确定性门闩（ScriptedStep.latch：流在 done 前停住，测试侧
+ * releaseLatch 释放）制造，不再用 TAIJI_FAUX_TPS 固定速率窗；PROBE turn 的 ACK 回复由
+ * 脚本固定。
  * 门控 = 集成测试门控 TAIJI_TEST_INTEGRATION（SSOT = test-guard/integration-gate.ts：
  * 本地默认跳过、CI 或按改动范围触发时真跑）。
  *
@@ -71,11 +73,9 @@ const PROBE_MARK = 'PROBE-SD1:'
 const ACK_MARK = 'SD1-ACK'
 /** PROBE 的 clientUuid（真 uuid 形态：出站裸标记身份判据只认 uuid 段，registry 侧
  * message_end 回执命中通道依赖它；compaction e2e 同款约束） */
-/** 长任务的 faux 节流（tokens/s）：1..40 数字串 ≈ 28 tokens → 28/20 ≈ 1.4s 流式窗口（窗口
- *  宽度 ≈ token/TPS，对「get_state 结构化断言 + submit + pendingMessageCount 复查 + 队列快照
- *  观察」的测试侧动作保持 >10x 余量）——busy 前提（isStreaming）与 steer 入队断言要求这些
- *  动作全部落在窗口内，窗口须远宽于注入动作 */
-const FAUX_TPS = '20'
+/** 长任务 turn 的确定性门闩名：流停在 done 之前直到测试侧释放（busy 前提与 steer 入队
+ *  动作都在门闩内完成，不依赖固定速率窗口宽度；释放点在 PROBE 入队断言之后） */
+const LONG_TASK_LATCH = 'long-task'
 /** 长任务的 faux 回复文本（计数序列——断言只锚 user entry 与 PROBE/ACK，回复内容不参与） */
 const LONG_TASK_TEXT = Array.from({ length: 40 }, (_, i) => String(i + 1)).join('\n')
 
@@ -117,14 +117,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
     let pump: (() => void) | undefined
     try {
       // ── 1. 真实 pi rpc 子进程（目标 session，fixture 不负责建目录）──
-      // faux 层：TPS 节流制造长任务流式窗口（spawn 前设置，finally 恢复）；
-      // 队列 = [长计数文本（turn 1）, PROBE turn 的 ACK 回复（turn 2）]
-      process.env.TAIJI_FAUX_TPS = FAUX_TPS
+      // faux 层：确定性门闩制造长任务「在跑」前提（流停在 done 之前直到测试释放）；
+      // 队列 = [长计数文本（turn 1，latch）, PROBE turn 的 ACK 回复（turn 2）]
       const targetDir = join(dataRoot, 'target')
       mkdirSync(targetDir, { recursive: true })
       targetFx = await spawnPiFixture({
         sessionDir: targetDir,
-        fauxResponses: [{ text: LONG_TASK_TEXT }, { text: ACK_MARK }],
+        fauxResponses: [{ text: LONG_TASK_TEXT, latch: LONG_TASK_LATCH }, { text: ACK_MARK }],
       })
 
       const state = await targetFx.sendCommand('get_state')
@@ -231,6 +230,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
       //    turn 边界注入 PROBE → 出队后快照归零 ──
       // piQueueDepth 读 outbox pending attempted 计数：flushOutbox 后已置位
       expect(registry.piQueueDepth(targetSessionId!)).toBeGreaterThanOrEqual(1)
+      // 门闩内断言语义全部走完：释放长任务 turn 让其收尾，PROBE 在 turn 边界注入
+      targetFx.releaseLatch(LONG_TASK_LATCH)
       await targetFx.waitForEvent(
         (e) => e.type === 'turn_start' && e !== firstTurnStart,
         { timeoutMs: STEP_TIMEOUT_MS },
@@ -278,7 +279,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`send queue e2e faux pi（集成测�
     } finally {
       pump?.()
       await targetFx?.dispose().catch(() => {})
-      delete process.env.TAIJI_FAUX_TPS
       rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
