@@ -101,7 +101,6 @@ describe('ArtifactPane 点击定位（F49）', () => {
     const wrapper = mount(ArtifactPane, { props: { artifactKey: KEY, sessionId: SID } })
     // fake 渲染器已按 kind 命中挂载
     expect(wrapper.find('[data-testid="fake-renderer"]').exists()).toBe(true)
-
     await wrapper.find('[data-testid="artifact-thread-locate-th-hit"]').trigger('click')
     expect(highlightSpy).toHaveBeenCalledTimes(1)
     expect(highlightSpy).toHaveBeenCalledWith('#sel')
@@ -292,7 +291,6 @@ describe('MarkdownArtifactRenderer 渲染缓存（A11/B5）', () => {
     expect(first.find('[data-testid="artifact-markdown-body"]').text()).toContain('hello markdown')
     expect(contentPort).toHaveBeenCalledTimes(1)
     first.unmount()
-
     const second = mount(MarkdownArtifactRenderer, { props: { artifact: { ...artifact } } })
     await flushPromises()
     await nextTick()
@@ -312,7 +310,6 @@ describe('MarkdownArtifactRenderer 渲染缓存（A11/B5）', () => {
     await flushPromises()
     await nextTick()
     expect(wrapper.find('[data-testid="artifact-markdown-body"]').text()).toContain('v1')
-
     await wrapper.setProps({ artifact: { ...artifact, revision: 'r2' } })
     await flushPromises()
     await nextTick()
@@ -361,6 +358,9 @@ describe('useArtifactBridge 下行载荷纯化（A9）', () => {
     expect(last.payload.items[0].anchor.kind).toBe('element')
   })
 })
+
+// ── ArtifactCommentPanel 面板形态（自同目录 ArtifactCommentPanel.test.ts 并簇：面板不 import chat/markdown，本文件 markdown stub 不触达；重名顶层标识符加 _m1）──
+const SID_m1 = 'sid-panel-test'
 
 
 describe('useArtifactBridge 控制器状态机与校验矩阵', () => {
@@ -441,7 +441,6 @@ describe('useArtifactBridge 控制器状态机与校验矩阵', () => {
     await expect(bridge.pick()).rejects.toThrow('pick_already_pending')
     send({ ...base, type: 'element-picked', payload: { selection: { anchorId: 'a1', anchor: { kind: 'element', selector: '#x' } } } })
     await expect(p).resolves.toMatchObject({ anchorId: 'a1' })
-
     const p2 = bridge.pick()
     bridge.cancelPick()
     await expect(p2).rejects.toThrow('pick_cancelled')
@@ -492,7 +491,6 @@ describe('artifact ports 与 index 内置注册', () => {
     expect(overlay).toHaveBeenCalledWith(KEY, SID)
     setArtifactOverlayOpener(undefined)
     expect(() => openArtifactOverlayViaPort(KEY, SID)).not.toThrow()
-
     const bench = vi.fn()
     setArtifactBenchPathOpener(bench)
     openArtifactBenchFromPath(SID, '/tmp/a.html')
@@ -532,21 +530,16 @@ describe('MediaArtifactRenderer 错误/滚动状态分支', () => {
     expect(img.attributes('src')).toBe('local-file:///cache/chart.png?x=1&r=d1-r1')
     await img.trigger('error')
     expect(wrapper.find('[data-testid="artifact-renderer-error"]').text()).toContain('load_failed')
-
     const scroll = wrapper.find('[data-testid="artifact-media-scroll"]')
     if (scroll.exists()) {
       ;(scroll.element as HTMLElement).scrollTop = 12
       await scroll.trigger('scroll')
-      await img.trigger('load')
+    await img.trigger('load')
     }
     wrapper.unmount()
   })
 })
 
-// ======================================================================
-// ← ArtifactCommentPanel.test.ts（机械合并）
-// ======================================================================
-const PANEL_SID = 'sid-panel-test'
 
 /** 与组件 defineProps 对齐的显式 props 类型（组件未导出 props 类型，测试本地镜像） */
 type PanelProps = {
@@ -560,11 +553,11 @@ type PanelProps = {
   canLocateIds: string[]
 }
 
-function makePanelThread(threadId: string, overrides: Partial<CommentThread & { orphan: boolean | 'unknown' }> = {}): CommentThread & { orphan: boolean | 'unknown' } {
+function makeThread_m1(threadId: string, overrides: Partial<CommentThread & { orphan: boolean | 'unknown' }> = {}): CommentThread & { orphan: boolean | 'unknown' } {
   return {
-    sessionId: PANEL_SID,
+    sessionId: SID_m1,
     providerId: 'file',
-    artifactId: `${PANEL_SID}/index.html`,
+    artifactId: `${SID_m1}/index.html`,
     threadId,
     anchor: { kind: 'element', selector: '#sel' },
     baseRevision: 'r1',
@@ -580,15 +573,13 @@ function makePanelThread(threadId: string, overrides: Partial<CommentThread & { 
   }
 }
 
-function makePanelView(overrides: Partial<ThreadView> = {}): ThreadView {
-  return { badgeKey: 'pending_send', pendingResponse: false, turnEndedAfterDelivery: false, actions: [], ...overrides }
+function makeView(overrides: Partial<ThreadView> = {}): ThreadView {  return { badgeKey: 'pending_send', pendingResponse: false, turnEndedAfterDelivery: false, actions: [], ...overrides }
 }
 
 function mountPanel(overrides: Partial<PanelProps> = {}): ReturnType<typeof mount> {
   const props: PanelProps = {
-    threads: [makePanelThread('th-1')],
-    views: { 'th-1': makePanelView() } as Record<string, ThreadView>,
-    commentError: null,
+    threads: [makeThread_m1('th-1')],
+    views: { 'th-1': makeView() } as Record<string, ThreadView>,    commentError: null,
     executeError: null,
     draftSelection: null,
     draftBody: '',
@@ -599,9 +590,9 @@ function mountPanel(overrides: Partial<PanelProps> = {}): ReturnType<typeof moun
   return mount(ArtifactCommentPanel, { props })
 }
 
-describe('ArtifactCommentPanel U-01 徽标 / 动作 i18n 化', () => {
+describe('U-01 徽标 / 动作 i18n 化', () => {
   it('徽标渲染 panel.artifact.badge.<badgeKey>（不再渲染中文字面量）', () => {
-    const wrapper = mountPanel({ views: { 'th-1': makePanelView({ badgeKey: 'delivering' }) } })
+    const wrapper = mountPanel({ views: { 'th-1': makeView({ badgeKey: 'delivering' }) } })
     const badge = wrapper.find('[data-testid="artifact-thread-badge-th-1"]')
     expect(badge.exists()).toBe(true)
     expect(badge.text()).toBe('panel.artifact.badge.delivering')
@@ -609,18 +600,16 @@ describe('ArtifactCommentPanel U-01 徽标 / 动作 i18n 化', () => {
 
   it('动作按钮渲染 panel.artifact.action.<id>（不再渲染裸 id）', () => {
     const wrapper = mountPanel({
-      views: { 'th-1': makePanelView({ badgeKey: 'awaiting_response', actions: [{ id: 'resend' }, { id: 'resolve' }] }) },
-    })
+      views: { 'th-1': makeView({ badgeKey: 'awaiting_response', actions: [{ id: 'resend' }, { id: 'resolve' }] }) },    })
     expect(wrapper.find('[data-testid="artifact-thread-action-resend-th-1"]').text()).toBe('panel.artifact.action.resend')
     expect(wrapper.find('[data-testid="artifact-thread-action-resolve-th-1"]').text()).toBe('panel.artifact.action.resolve')
   })
 })
 
-describe('ArtifactCommentPanel C-02 deliveryReason 渲染', () => {
+describe('C-02 deliveryReason 渲染', () => {
   it('非空时徽标旁渲染（i18n 键 + 原因值）', () => {
     const wrapper = mountPanel({
-      views: { 'th-1': makePanelView({ badgeKey: 'delivery_rejected', deliveryReason: 'send_unconfirmed' }) },
-    })
+      views: { 'th-1': makeView({ badgeKey: 'delivery_rejected', deliveryReason: 'send_unconfirmed' }) },    })
     const reason = wrapper.find('[data-testid="artifact-thread-reason-th-1"]')
     expect(reason.exists()).toBe(true)
     expect(reason.text()).toContain('panel.artifact.deliveryReason')
@@ -633,7 +622,7 @@ describe('ArtifactCommentPanel C-02 deliveryReason 渲染', () => {
   })
 })
 
-describe('ArtifactCommentPanel U-09 execute 错误条', () => {
+describe('U-09 execute 错误条', () => {
   it('executeError 非空渲染 code + recover；null 不渲染', () => {
     const withError = mountPanel({
       executeError: { code: 'deliver_in_progress', recover: '等待回执后重试', at: 1, seq: 1 },
@@ -642,13 +631,12 @@ describe('ArtifactCommentPanel U-09 execute 错误条', () => {
     expect(bar.exists()).toBe(true)
     expect(bar.text()).toContain('deliver_in_progress')
     expect(bar.text()).toContain('等待回执后重试')
-
     const withoutError = mountPanel()
     expect(withoutError.find('[data-testid="artifact-execute-error"]').exists()).toBe(false)
   })
 })
 
-describe('ArtifactCommentPanel U-02 点击定位', () => {
+describe('U-02 点击定位', () => {
   it('可定位线程卡点击 emit locate（单 payload：thread + element 锚 selector）+ cursor-pointer', async () => {
     const wrapper = mountPanel({ canLocateIds: ['th-1'] })
     const card = wrapper.find('[data-testid="artifact-thread-th-1"]')
@@ -662,8 +650,7 @@ describe('ArtifactCommentPanel U-02 点击定位', () => {
 
   it('不可定位线程（孤儿）不 emit、光标默认；lost 线程（不在 canLocateIds）同口径', async () => {
     const wrapper = mountPanel({
-      threads: [makePanelThread('th-orph', { orphan: true }), makePanelThread('th-lost', { threadId: 'th-lost' })],
-      canLocateIds: [],
+      threads: [makeThread_m1('th-orph', { orphan: true }), makeThread_m1('th-lost', { threadId: 'th-lost' })],      canLocateIds: [],
     })
     expect(wrapper.find('[data-testid="artifact-thread-th-orph"]').classes()).not.toContain('cursor-pointer')
     await wrapper.find('[data-testid="artifact-thread-th-orph"]').trigger('click')
@@ -677,14 +664,13 @@ describe('ArtifactCommentPanel U-02 点击定位', () => {
   })
 })
 
-describe('ArtifactCommentPanel 孤儿分组 UI 形态保持（CM9 断言面）', () => {
+describe('孤儿分组 UI 形态保持（CM9 断言面）', () => {
   it('orphan / unknown 线程进各自分组头，正常线程不进', () => {
     const wrapper = mountPanel({
       threads: [
-        makePanelThread('th-n'),
-        makePanelThread('th-o', { orphan: true }),
-        makePanelThread('th-u', { orphan: 'unknown' }),
-      ],
+        makeThread_m1('th-n'),
+        makeThread_m1('th-o', { orphan: true }),
+        makeThread_m1('th-u', { orphan: 'unknown' }),      ],
       canLocateIds: [],
     })
     expect(wrapper.find('[data-testid="artifact-thread-group-orphan"]').exists()).toBe(true)

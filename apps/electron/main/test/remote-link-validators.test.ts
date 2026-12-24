@@ -1,7 +1,7 @@
 /**
  * rl:* 输入校验单测（validators 纯函数）。
  *
- * 覆盖：parseRlConnectInput（子代理 / direct 两形态 + 非法形态拒绝）、
+ * 覆盖：parseRlConnectInput（record / direct 两形态 + 非法形态拒绝）、
  * parseRlHostsSaveInput（新建 token 必填在校验层拒绝；token 形态 64-hex 判据）、
  * parseRlHostsRemoveInput、host/port/token 判据函数与长度上界。
  *

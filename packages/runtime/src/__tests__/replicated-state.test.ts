@@ -205,6 +205,30 @@ describe('ReplicatedState', () => {
         warn.mockRestore()
       }
     })
+
+    it('dispose 后在途 fetch 的迟到成功：静默丢弃（不应用快照、不触发 onApplied）', async () => {
+      const onApplied = vi.fn()
+      const { rs, fetch } = createState({ onApplied })
+      await seedSnapshot(rs, fetch, { sessionName: 'A' })
+      expect(onApplied).toHaveBeenCalledTimes(1)
+      onApplied.mockClear()
+
+      let resolveFetch!: (value: SessionState) => void
+      fetch.mockImplementationOnce(
+        () =>
+          new Promise<SessionState>((resolve) => {
+            resolveFetch = resolve
+          }),
+      )
+      rs.refetch() // fetch 在途（挂起未决，dispose 无法取消）
+      rs.dispose()
+
+      resolveFetch({ sessionName: 'late' }) // dispose 之后在途 promise 才成功
+      await vi.advanceTimersByTimeAsync(1)
+
+      expect(onApplied).not.toHaveBeenCalled()
+      expect(rs.get()).toEqual({ sessionName: 'A' })
+    })
   })
 
   describe('在途失效不丢（epoch 检查）', () => {

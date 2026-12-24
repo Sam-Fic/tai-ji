@@ -8,9 +8,9 @@
 //
 // 挂起判定 = compaction 事件标记（session_before_compact → 置位；session_compact /
 // session_compact_failed → 复位）：标记 true 时整缓冲挂起（落盘已完成，等待只是注入
-// 时机的悬置），边沿复位 + 唤醒重放。标记不查 host.isIdle()——isIdle 复合了「run
-// 活跃」与「compaction 进行中」两态，run 活跃必须放行（sendMessage 入 pi steer 队列
-// 不拒；挂起会让通知等到 settled 边沿甚至永不唤醒），只有 compaction 期间才须挂起
+// 时机的悬置），边沿复位 + 唤醒重放。端口不暴露 isIdle（宿主无空闲查询）——「run
+// 活跃」与「compaction 进行中」两态只由本标记承载，run 活跃必须放行（sendMessage 入
+// pi steer 队列不拒；挂起会让通知等到 settled 边沿甚至永不唤醒），只有 compaction 期间才须挂起
 //
 //
 // ── collect 挂起行为（result-collect 设计 §3.1②）──────────────
@@ -386,9 +386,9 @@ function createPortInstance(host: DeliveryPortHost): DeliveryPortInstance {
   /**
    * compaction 挂起标记（§3.8 提交侧等待的唯一判定源）：事件标记承载——
    * session_before_compact 置位 / session_compact / session_compact_failed 复位。
-   * 不查 host.isIdle()：isIdle 复合「run 活跃」（须放行——sendMessage 入 pi steer
-   * 队列不拒）与「compaction 进行中」（须挂起——triggerTurn 分支会与 compaction
-   * 并发起新 run）两态，复合语义会误挂 run 活跃期的通知（run 结束不产生
+   * 端口不暴露 isIdle（宿主无空闲查询）：run 活跃（须放行——sendMessage 入 pi steer
+   * 队列不拒）与 compaction 进行中（须挂起——triggerTurn 分支会与 compaction
+   * 并发起新 run）两态分开，复合空闲语义会误挂 run 活跃期的通知（run 结束不产生
    * session_compact，挂起成员可能永不唤醒）。
    */
   let compacting = false;

@@ -15,11 +15,10 @@
  * 运行：cd packages/runtime && npx vitest run src/transport/session-manager-send-queue.test.ts
  */
 
-import type { SyncOutboxStorage } from '../services/session/outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -384,7 +383,7 @@ describe('A5-d7-sideeffects-vitest: D7 保留的置位副作用在 port.send 成
     expect(h.view.occupancy.turn).toBe('dispatching')
     expect(h.view.lastActiveAt).toBeGreaterThanOrEqual(before)
     expect(h.calls).toEqual(expect.arrayContaining(['record:/test/workspace']))
-    // 顺序：ensureActive → prompt → 子代理（副作用后于 prompt 受理）
+    // 顺序：ensureActive → prompt → record（副作用后于 prompt 受理）
     expect(h.calls.indexOf('prompt')).toBeLessThan(h.calls.indexOf('record:/test/workspace'))
   })
 

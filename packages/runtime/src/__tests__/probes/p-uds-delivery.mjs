@@ -265,7 +265,7 @@ async function attach(h, sid = 's1') {
 
 /**
  * 探针内置 id 空间：投递身份必须是合法 uuid 形态（MSG_ID_TAG_RE 身份段 = uuid 或
- * `m-<base36>-<seq>` 收养形态）——随意构造 'u-t4-子代理' 会让裸标记不被识别，
+ * `m-<base36>-<seq>` 收养形态）——随意构造 'u-t4-record' 会让裸标记不被识别，
  * 拆段/判重全部退化为「无 id」形态（判据失真）。
  */
 function uid(seq) {
@@ -776,7 +776,7 @@ async function udsB1() {
 async function udsB2() {
   const legacyTerminalId = uid(0xb2a)
   const freshId = uid(0xb2b)
-  // 历史文件形态：子代理 + 旧 ack 行（写侧已不产生 ack 行，直接构造落盘）
+  // 历史文件形态：record + 旧 ack 行（写侧已不产生 ack 行，直接构造落盘）
   mkdirSync(recordsDir('b2'), { recursive: true })
   appendFileSync(
     recordsFile('b2'),
@@ -824,7 +824,7 @@ function makeTurn(text) {
 }
 
 /**
- * 最小合法 subagent 子代理（字段集与 core createSubagentState 同形）。
+ * 最小合法 subagent record（字段集与 core createSubagentState 同形）。
  *
  * 不 import core 的 createSubagentState：保持内核 barrel 导出面最小（D2/D5 的验收面
  * 只依赖投影函数与重建函数）；字段漂移由探针运行时失败显式上报。
@@ -993,10 +993,10 @@ async function udsD2() {
  * UDS-D5：结果可重建。
  *
  * 三轮执行走真实轮终落盘（startTurn / settleTurn）：每轮 content 按
- * 生产规则产出（collectOutcome 的 content = getFullText(子代理)），轮终写入
+ * 生产规则产出（collectOutcome 的 content = getFullText(record)），轮终写入
  * record.result；最后 endedAt + archive → 真实 settleViaRunLog 写出父会话
  * settled entry（result 全文唯一落点）。断言：
- *   rebuildResult(子代理) === settledEntry.result（逐字）且包含首轮正文（非末条）。
+ *   rebuildResult(record) === settledEntry.result（逐字）且包含首轮正文（非末条）。
  * 反例对照：只留末轮文本的缓存值与重建值不相等（断言有牙）。
  */
 async function udsD5() {

@@ -332,7 +332,7 @@ async function resolveSaIdRoute(
   const candidates = await liveSessionCandidateFiles(agentDir, liveSessionDir)
   const anchor = await findZcodeEntryAnchor(candidates, session)
   if (anchor === undefined) {
-    // 兜底失败的两类归因（§3.4 第 0 段，场景 5 ②）：候选里有该 sa-id 的子代理 entry
+    // 兜底失败的两类归因（§3.4 第 0 段，场景 5 ②）：候选里有该 sa-id 的 record entry
     // 但锚不完整 → zcode_anchor_missing（缺失键名进结构化日志——engineHandle 整体
     // 缺席/缺 sessionId/缺 dbPath 归因不同）；完全无该 sa-id → zcode_record_not_found。
     // findZcodeEntryAnchor 契约是「锚或 not-found」不分归因，分类只在罕见失败路径补
@@ -449,7 +449,7 @@ function resolveBySessionPath(session: string): ResolveResult {
 }
 
 /**
- * 形态②：sa-id 前缀 → 子代理 manifest 精确反查，sessionId=sessionFile header id
+ * 形态②：sa-id 前缀 → record manifest 精确反查，sessionId=sessionFile header id
  *（禁止降级 record.id——sa- 形态不可当 sessionId，CQ3 决策）。批量调用方传预取列表
  *（S3：避免逐 id 全量重扫）；单 id 调用点现场扫一次。
  */
@@ -1136,7 +1136,7 @@ interface SkippedRun {
  * workflow：workflow run 概览（design §3.4 workflow，m2 IF-doWorkflow）。
  *
  * 流程：① resolveSessionId（multi 走 disambiguate）→ ② 读目标 session 的 workflow 条目三档
- * 发现链（v2 注册条目子代理流主源 > v1 快照 > 旧 workflow-state-link 指针）
+ * 发现链（v2 注册条目 record 流主源 > v1 快照 > 旧 workflow-state-link 指针）
  * → ③ 无 run → ES-wf-no-runs（提示+👉family，不抛错）→ ④ runId 过滤，无匹配 →
  * ES-wf-runid-not-found（列候选+👉，不抛错）→ ⑤ 逐 run readRunSnapshot+parseRunSnapshot，
  * 不可读/不可解析 → skippedRuns（不中断其他 run，ES-wf-snapshot-read-fail/unparseable）
@@ -1155,7 +1155,7 @@ interface SkippedRun {
  * 三形态复用：sessionId/绝对路径/sa-id 均可深读，TC-wf-step-sessionfile-link）。
  */
 
-/** [doWorkflow 拆分] 单 run 概览产出（⑤⑥ 的逐 run 半边）：子代理流直读档与快照档分流，
+/** [doWorkflow 拆分] 单 run 概览产出（⑤⑥ 的逐 run 半边）：record 流直读档与快照档分流，
  * 产出聚合进 ctx 四容器（runs/runIds/skippedRuns/contentParts）。 */
 async function renderSingleWorkflowRun(
   wf: WorkflowRef,

@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createDelivery } from '../src/delivery.js'
 import { DeliveryAckPersistError, DeliveryPersistFailedError, DeliveryReclaimError } from '../src/errors.js'
+import type { SendReceipt } from '../src/types.js'
 import { MemoryDeliveryStore, customMsg, makeMockPort, textMsg } from './helpers.js'
 
 function silenceWarn(): void {
@@ -203,6 +204,33 @@ describe('首败留队并上报（DeliveryFailurePolicy 收敛单语义）', () 
     port.receipts.push(undefined)
     handle.flush()
     expect(port.sendCalls).toHaveLength(2)
+  })
+
+  it('deferred 保持队列位：后提交条目不得在释放边沿插队（提交序 FIFO）', async () => {
+    silenceWarn()
+    const port = makeMockPort()
+    const handle = createDelivery(port)
+    // 首条受理悬挂（异步出站形态：回执未回期间后提交条目不出站）
+    let releaseA: (receipt: SendReceipt) => void = () => {}
+    port.receipts.push(
+      new Promise<SendReceipt>((resolve) => {
+        releaseA = resolve
+      }),
+    )
+    handle.send(textMsg('a'), { id: 'a' })
+    handle.send(textMsg('b'), { id: 'b' })
+    expect(port.sendCalls.map((c) => c.msg.payload.content)).toEqual(['a'])
+
+    // a deferred（通道整体关闭的设计内等待）：条目保持队首位，不 demote
+    releaseA({ accepted: false, deferred: 'compaction-wait' })
+    // 微任务排空（悬挂回执的 then 链；深度 1，双 await 余量）
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // 释放边沿（窗口结束 flush）：按提交序重提 a → b；旧实现 demote 会给出 b 先于 a
+    port.receipts.push(undefined, undefined)
+    handle.flush()
+    expect(port.sendCalls.map((c) => c.msg.payload.content)).toEqual(['a', 'a', 'b'])
   })
 })
 

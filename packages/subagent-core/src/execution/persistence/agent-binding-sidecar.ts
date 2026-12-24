@@ -88,7 +88,7 @@ function readSessionHeaderId(sessionFile: string): string | undefined {
 }
 
 /**
- * subagent 子代理的角色标记 sidecar 写点（spawn 链补齐，runtime managed 路径之外的
+ * subagent record 的角色标记 sidecar 写点（spawn 链补齐，runtime managed 路径之外的
  * 唯一生产写点）。
  *
  * @param 子代理已回填 sessionFile 的 pi 子代理（zcode 子代理无 sessionFile，天然跳过）

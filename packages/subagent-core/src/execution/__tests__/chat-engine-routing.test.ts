@@ -385,7 +385,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     vi.unstubAllEnvs();
   });
 
-  it("[D5] 全缺省 pi 子代理：engine===undefined 且 entry JSON 不含 engine 键", async () => {
+  it("[D5] 全缺省 pi record：engine===undefined 且 entry JSON 不含 engine 键", async () => {
     const { service, piEngine } = setup(agentDir);
     const handle = await service.execute(baseOpts(agentDir));
     await vi.waitFor(() => expect(piEngine.runs.length).toBe(1), { interval: 1 });
@@ -436,7 +436,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
 
   it("[D3-④] zcode + maxTurns → 同步拒绝（子代理创建前，不产生孤儿子代理）——旧形态的 engine.run 内异步拒绝废弃", async () => {
     // 旧形态：Service 层预检不查 maxTurns → 子代理创建 + kickOffEngineRun（已删）→
-    // zcode run 内硬编码 shape 检查 throw → failed 子代理（异步化）。
+    // zcode run 内硬编码 shape 检查 throw → failed record（异步化）。
     // D3-④ 检查点钉死后：capabilities.maxTurns 位驱动，子代理创建前同步 throw。
     const { service, zcode } = setup(agentDir);
     const err = await service
@@ -468,7 +468,7 @@ describe("chat 工具域引擎路由分叉（U0：D4/D5/D10）", () => {
     await expect(service.execute(baseOpts(agentDir, { worktree: true }))).resolves.toBeTypeOf("object");
   });
 
-  it("[fork × sessionFile 豁免] fork 派发不预写 sessionFile（pi fork 分支忽略 --session）：子代理/handle/wire ctx 三点无锚；非 fork fresh 派发保持发起即已知", async () => {
+  it("[fork × sessionFile 豁免] fork 派发不预写 sessionFile（pi fork 分支忽略 --session）：record/handle/wire ctx 三点无锚；非 fork fresh 派发保持发起即已知", async () => {
     const { service, piEngine } = setup(agentDir);
     // 对照组：fresh 派发 → record.sessionFile 创建期预写（<agentDir> 树内路径）+ wire ctx 携带
     const plain = await service.execute(baseOpts(agentDir, {}));
@@ -813,7 +813,7 @@ describe("chat 引擎分支 U2：probe 失败 / engineHandle", () => {
     const entryJson = JSON.stringify(v2SettledEntry(rec!));
     expect(entryJson).not.toContain("engineHandle");
     expect(entryJson).not.toMatch(/"engine"/);
-    // pi.appendEntry 上的子代理 entry 同形态（register 写点）
+    // pi.appendEntry 上的 record entry 同形态（register 写点）
     const entry = lastRecordEntry(pi);
     expect(entry?.engine).toBeUndefined();
     expect(entry?.engineHandle).toBeUndefined();
@@ -966,7 +966,7 @@ function usePerWindowGateway(ports: FakeWindowEnginePort[]): { created: () => nu
   return { created: () => created };
 }
 
-/** running 子代理（chat 域 Continuation 回合载体的最小形态）。 */
+/** running record（chat 域 Continuation 回合载体的最小形态）。 */
 function makeRunningRecord(id: string): SubagentState {
   const record = createSubagentState(id, {
     agent: "general-purpose",
@@ -1772,7 +1772,7 @@ describe("engine-ref-translation：chat 域派发期翻译", () => {
     clearEngines();
     vi.restoreAllMocks();
   });
-  it("显式 model 经翻译盖章：子代理/task 均为引擎原生 ref（UI 跟随事实）", async () => {
+  it("显式 model 经翻译盖章：record/task 均为引擎原生 ref（UI 跟随事实）", async () => {
     const { service, nonPi, store } = makeHarness(undefined, translatedEngineHooks());
     const handle = await service.execute({
       task: "d6 translate explicit",
@@ -2006,7 +2006,6 @@ describe("D6 四层优先级：workflow 域（workflow-dispatch）同层序", ()
     fakePi.runs[0]!.settle({ content: "pi wf done" });
     await pending;
   });
-
 });
 // 来源段：workflow-agent-dispatch-model-catalog.test.ts
 //
@@ -2279,7 +2278,7 @@ describe("ChatRounds steer 接线（subagent-message-steer）", () => {
     }
   });
 
-  it("replayQueuedChatDeliveries：持有承诺的 idle 子代理 → 补投派发 + 兑现", async () => {
+  it("replayQueuedChatDeliveries：持有承诺的 idle record → 补投派发 + 兑现", async () => {
     registerEngine("pi", () => new FakeWindowEnginePort("pi-registry"));
     const ports: FakeWindowEnginePort[] = [];
     usePerWindowGateway(ports);

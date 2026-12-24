@@ -48,6 +48,15 @@ describe('StatusPill（spec §6.5 状态胶囊，六类白名单）', () => {
   })
 })
 
+// ── StatusPill variant 契约（自同目录 status-pill-variant.test.ts 并簇）──
+/**
+ * StatusPill 桌面档（StatusBadge / StatusTag 契约）测试（overlay-drawer 方案 C，spec §4.1-5）。
+ *
+ * 覆盖：badge 档（min-h 20px / 12px mono 600 / border + 软底 / 可选 6px 圆点）、
+ * tag 档（11px mono 600 / rounded-xs / 无边框）、tone 语义色映射、testId 透传。
+ *
+ * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/status-pill-variant.test.ts
+ */
 describe('StatusPill badge 档（StatusBadge）', () => {
   it('min-h 20px / 12px mono 600 / rounded-full / border + 软底 + 状态色', () => {
     const w = mount(StatusPill, {

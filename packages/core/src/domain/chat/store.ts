@@ -1397,7 +1397,7 @@ export function createChatStore(options: ChatStoreOptions = {}) {
     temporaryToolTimes: Map<string, { startTime?: number; endTime?: number }>,
   ): void {
     // [W1/E12 确认路径增量] 基线从 sortedOrdinals 直接展开（免全排序）；累积态跨确认
-    // 增量维护（applyEntry copy-on-write 不 mutate 传入容器，子代理/mark 均产新引用）。
+    // 增量维护（applyEntry copy-on-write 不 mutate 传入容器，record/mark 均产新引用）。
     const previous = orderedPersistentMessages(st)
     const state: ChatViewState = {
       messages: previous,

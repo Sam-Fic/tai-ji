@@ -81,7 +81,7 @@ export interface LedgerReadResult { // oe-exempt:20261202:framework:账本契约
 /**
  * 记录形状校验：只有带 `t`（已知行型）与 `k`（去重键）的 JSON 才是账本记录。
  *
- * 为什么必须校验而不是「parse 成功就收」：`{"not-a-子代理":1}` 是合法 JSON，
+ * 为什么必须校验而不是「parse 成功就收」：`{"not-a-record":1}` 是合法 JSON，
  * 但收进聚合会让下游按未知 `t` 分发时报错或静默错算。未知行型（未来版本新增）
  * 一律跳过并计数，旧读侧不被新数据打崩。
  */

@@ -557,7 +557,7 @@
   },
   {
     "id": "PS-27",
-    "claim": "skill 展开模板与 frontmatter 剥离行为的静态逐字形态（B1 静态锚，补 PS-24 动态 golden probe 的 CI 缺口——TAIJI_SKIP_REAL_PI=1 下 PS-24 恒 skip）：①agent-session.js _expandSkillCommand 的 block 模板源码行 `<skill name=\"${skill.name}\" location=\"${skill.filePath}\">\\nReferences are relative to ${skill.baseDir}.\\n\\n${body}\\n</skill>` 与 args 拼接 `args ? \\`${skillBlock}\\n\\n${args}\\` : skillBlock`；body = stripFrontmatter(content).trim()（双 trim）；未命中 skill 原样透传；②utils/frontmatter.js extractFrontmatter 的剥离行为关键行：normalizeNewlines(stripBom(content)) → startsWith('---') 开界 → indexOf('\\n---', 3) 闭界 → body = slice(endIndex + 4).trim()，无 frontmatter/无闭界原文返回，stripFrontmatter = parseFrontmatter().body 直通；③taiji 镜像（runtime skill-injector.ts）的 block 模板行与 stripFrontmatterPi 关键行与 pi dist 同骨架（变量名差异不影响骨架子串）。任一锚改形 = pi 升级改展开格式/剥离行为，静态锚在 CI 即红（凭证无关），不再依赖本地 REAL_PI 环境才能发现",
+    "claim": "skill 展开模板与 frontmatter 剥离行为的静态逐字形态（B1 静态锚，补 PS-24 动态 golden probe 的 CI 缺口——TAIJI_SKIP_REAL_PI=1 下 PS-24 恒 skip）：①agent-session.js _expandSkillCommand 的 block 模板源码行 `<skill name=\"${skill.name}\" location=\"${skill.filePath}\">\\nReferences are relative to ${skill.baseDir}.\\n\\n${body}\\n</skill>` 与 args 拼接 `args ? \\`${skillBlock}\\n\\n${args}\\` : skillBlock`；body = stripFrontmatter(content).trim()（双 trim）；未命中 skill 原样透传；②utils/frontmatter.js extractFrontmatter 的剥离行为关键行：normalizeNewlines(stripBom(content)) → startsWith('---') 开界 → indexOf('\\n---', 3) 闭界 → body = slice(endIndex + 4).trim()，无 frontmatter/无闭界原文返回，stripFrontmatter = parseFrontmatter().body 直通；③taiji 镜像的 block 模板行（runtime services/session/skill-injector.ts）与 stripFrontmatterPi 关键行（runtime utils/pi-frontmatter.ts，services/infra 双消费方共享）与 pi dist 同骨架（变量名差异不影响骨架子串）。任一锚改形 = pi 升级改展开格式/剥离行为，静态锚在 CI 即红（凭证无关），不再依赖本地 REAL_PI 环境才能发现",
     "piAnchor": [
       {
         "pkg": "pi-coding-agent",
@@ -2619,8 +2619,9 @@
       }
     ],
     "guard": {
-      "type": "observe",
-      "note": "静态语义登记（无探针）：展开格式 golden 探针既有形态 = pi-semantics-skill-expansion-golden.test.ts（/skill: 展开格式，PS-24）；模板吞参为源码可读纯函数语义，pi 升级时人工复核 prompt-templates.js substituteArgs 占位符词表，探针断言归 l7-tests-and-probes 补"
+      "type": "probe",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts",
+      "note": "镜像对拍探针：infra/pi/prompt-template.ts 的 parseCommandArgs / substituteArgs 逐输入对拍 node_modules 实装 dist/core/prompt-templates.js（pi 升级改占位符词表或引号解析即红）；/skill: 展开格式 golden 另见 pi-semantics-skill-expansion-golden.test.ts（PS-24）"
     },
     "verifiedWith": "1.8.0"
   }

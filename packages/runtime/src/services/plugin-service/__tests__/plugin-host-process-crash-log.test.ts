@@ -1,5 +1,5 @@
 /**
- * plugin-host fork 宿主 → 崩溃崩溃日志 plugin-worker crash 事件接线测试（crash-forensics-
+ * plugin-host fork 宿主 → 崩溃日志 plugin-worker crash 事件接线测试（crash-forensics-
  * and-watchdog §3.3 D1 plugin-worker crash 行，实施单元 u1d2）。
  *
  * 锁定（验收条款逐条对照）：
@@ -111,7 +111,7 @@ function readCrashLogRecords(): Array<Record<string, unknown>> {
     .map(l => JSON.parse(l) as Record<string, unknown>)
 }
 
-describe('plugin-host-process → 崩溃崩溃日志 plugin-worker crash 事件（D1 矩阵 plugin-worker crash 行）', () => {
+describe('plugin-host-process → 崩溃日志 plugin-worker crash 事件（D1 矩阵 plugin-worker crash 行）', () => {
   it('③ 异常退出（exit code 3）：一条 crash 事件，含 exitCode/processId/pid/pluginIds', async () => {
     initCrashLog(dataDir)
     // fork 已桩化，bootstrap 文件不会被执行；占位路径仅用于短路 resolveAndValidateFile 链

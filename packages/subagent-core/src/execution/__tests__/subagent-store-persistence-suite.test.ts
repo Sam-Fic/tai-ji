@@ -749,7 +749,7 @@ describe("terminal-write-latency", () => {
         fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
       });
 
-      // 采样口径与历史系列可比：fresh 子代理（无 endedAt，register 后直接
+      // 采样口径与历史系列可比：fresh record（无 endedAt，register 后直接
       // markFinalized）——计时窗内每次迭代的真实同步写 = 终态 manifest
       // writeAtomicFileSync（register 的事件面写在计时窗外）。
       it(`markFinalized N=${SAMPLE_COUNT} 采样：P99/p50/max 落输出（水位追踪，无阈值断言）`, async () => {
@@ -2046,7 +2046,7 @@ describe("dispose-manifest-recovery", () => {
       expect(fs.existsSync(manifestFile)).toBe(true);
       // [U5] 编排性关闭 = settle + 收尾写入运行日志记录（不终态化）：settleOut 派生视图——
       // [u-arch / §3.4 方案 A] 收起概念删除后 legacy status 恒 "running"（可续聊
-      // 子代理 = 旧 reader 视角的活跃成员）+ executionStatus = idle（两态权威词）双写。
+      // record = 旧 reader 视角的活跃成员）+ executionStatus = idle（两态权威词）双写。
       const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf-8")) as Record<string, unknown>;
       expect(manifest.status).toBe("running");
       expect(manifest.closedReason).toBeUndefined();

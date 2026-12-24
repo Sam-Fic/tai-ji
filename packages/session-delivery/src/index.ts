@@ -82,6 +82,7 @@ export {
   upsertPending,
   removePending,
   markAttempted,
+  markLastError,
   markDeliveredSlot,
   clearDeliveredSlot,
   type OutboxPresence,

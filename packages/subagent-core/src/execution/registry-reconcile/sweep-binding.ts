@@ -75,7 +75,7 @@ export interface ReconcileSweepBinding { // oe-exempt:20260928:framework:sweep �
 
 /**
  * 注册对账 sweep（发射点枚举⑤）：对「本 session register entry × 对应
- * 子代理/run ∈ 终态集 ∪ 已离场/不存在」差集补发 unregister——appendEntry 权威落盘
+ * record/run ∈ 终态集 ∪ 已离场/不存在」差集补发 unregister——appendEntry 权威落盘
  * （唯一写路径，不经 emit——写法论证见 reconcile-sweep.ts 头注）。[F2] 判据按类型
  * 分流：subagent 走 SubagentStore，workflow/畸形走共享判定核（findRunSettlementEvidence——[W2/V1 D6] 判据源改接运行日志/manifest 终态证据），
  * bash 无收尾通道保守跳过（显式偏差 impl-plan §5）。触发点 = initSession（session

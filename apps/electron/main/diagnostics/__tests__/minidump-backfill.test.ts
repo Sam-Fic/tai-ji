@@ -28,7 +28,7 @@
 import { closeSync, constants as fsConstants, existsSync, openSync, readdirSync, readSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import type { CrashRunLogEvent, CrashLogWriter } from '@taiji/shared'
 import {
   PTYPE_MAX_CHARS,
@@ -44,6 +44,18 @@ import {
   realFs,
 } from '../minidump-backfill.js'
 import type { MinidumpBackfillFsOps, MinidumpFileReadPrimitives } from '../minidump-backfill.js'
+import {
+  forgetWebContents,
+  noteRendererHeapSample,
+  noteRendererProcessForWebContents,
+  noteRendererSessionId,
+  readLastKnownRendererPid,
+  readLastRendererHeapSample,
+  readLastRendererSessionId,
+  readRendererProcUptimeMs,
+  _resetRendererForensicsRegistryForTest,
+} from '../renderer-forensics-registry.js'
+import type { RendererHeapSample } from '@taiji/shared'
 
 // ── 合成 minidump buffer 构造（F-04-1：Crashpad SimpleStringDictionary 实际布局）────
 
@@ -1378,5 +1390,67 @@ describe('F-04-1 + P-08-1 真实 dump 对拍（只读扫 crash-dumps/pending，�
       '| total:', REAL_DUMP_NAMES.length,
       '| foreign:', foreign,
     )
+  })
+})
+
+// ── renderer-forensics-registry（自同目录独立文件并簇：无 mock 依赖，注册表单例经 _reset 隔离）──
+const SAMPLE: RendererHeapSample = {
+  at: '2026-11-30T00:00:00Z',
+  trigger: 'window-focus',
+  usedJSHeapSize: 100,
+  jsHeapSizeLimit: 1000,
+}
+
+describe('renderer-forensics-registry', () => {
+  beforeEach(() => {
+    _resetRendererForensicsRegistryForTest()
+  })
+
+  it('最近 sessionId：登记后可读，未登记为 null（不知道 ≠ 没打点）', () => {
+    expect(readLastRendererSessionId(1)).toBeNull()
+    noteRendererSessionId(1, 'sid-a')
+    expect(readLastRendererSessionId(1)).toBe('sid-a')
+    noteRendererSessionId(1, 'sid-b')
+    expect(readLastRendererSessionId(1)).toBe('sid-b')
+    expect(readLastRendererSessionId(2)).toBeNull()
+  })
+
+  it('最近一拍堆采样：last-writer-wins 只留一拍，未上报 null', () => {
+    expect(readLastRendererHeapSample(3)).toBeNull()
+    const first = { ...SAMPLE, trigger: 'session-switch' as const }
+    noteRendererHeapSample(3, first)
+    expect(readLastRendererHeapSample(3)).toEqual(first)
+    noteRendererHeapSample(3, SAMPLE)
+    expect(readLastRendererHeapSample(3)).toEqual(SAMPLE)
+  })
+
+  it('进程首现：webContents 加载完成登记 OS pid（首现幂等，同 pid 不被覆盖）；崩溃后按 webContents 回查 pid 与存活时长；非法 pid 拒登记', () => {
+    // 未登记：全 null
+    expect(readLastKnownRendererPid(9)).toBeNull()
+    expect(readRendererProcUptimeMs(9)).toBeNull()
+    // 非法 pid（崩溃后 getOSProcessId 返 0 的形态）拒登记
+    noteRendererProcessForWebContents(9, 0)
+    expect(readLastKnownRendererPid(9)).toBeNull()
+    // 正常登记后可回查
+    noteRendererProcessForWebContents(9, 4242)
+    expect(readLastKnownRendererPid(9)).toBe(4242)
+    const first = readRendererProcUptimeMs(9)
+    expect(first).not.toBeNull()
+    expect(first as number).toBeGreaterThanOrEqual(0)
+    // 同 pid 再登记（reload）不覆盖首现：存活时长继续增长而非重置
+    noteRendererProcessForWebContents(9, 4242)
+    expect(readRendererProcUptimeMs(9) as number).toBeGreaterThanOrEqual(first as number)
+  })
+
+  it('forgetWebContents：清该 webContents 三张表，不影响其他 id', () => {
+    noteRendererSessionId(4, 'sid-x')
+    noteRendererHeapSample(4, SAMPLE)
+    noteRendererProcessForWebContents(4, 777)
+    noteRendererSessionId(5, 'sid-y')
+    forgetWebContents(4)
+    expect(readLastRendererSessionId(4)).toBeNull()
+    expect(readLastRendererHeapSample(4)).toBeNull()
+    expect(readLastKnownRendererPid(4)).toBeNull()
+    expect(readLastRendererSessionId(5)).toBe('sid-y')
   })
 })

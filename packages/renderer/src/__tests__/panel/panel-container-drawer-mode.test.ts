@@ -278,8 +278,8 @@ describe('drawer-tab 注册表契约（L1 全量收敛点，display-containers �
     expect(L1_DRAWER_TABS).not.toContain('doc')
     expect(L1_DRAWER_TABS).not.toContain('detail')
     // 注册表形状机器锚（§8.2：右 8/底 1/浮 5——doc/detail 合并为 files；workflow 走浮层；
-    // [2026-10-25] 浮层补齐 scheduler/canvas 与 OverlayContent 4 成员一致；[2026-11-28] toolCall 追加；
-    // browser 专属壳追加入册 → 5 员）
+    // [2026-10-25] 浮层补齐 scheduler/canvas；[2026-11-28] toolCall 追加（右抽屉第 8 员）；
+    // [2026-12] artifact 浮层追入（artifact trunk，与 BUILTIN_OVERLAY_KINDS 5 成员一致））
     expect(RIGHT_DRAWER_REGISTRY).toHaveLength(8)
     expect(BOTTOM_DRAWER_REGISTRY).toHaveLength(1)
     expect(OVERLAY_REGISTRY).toHaveLength(5)

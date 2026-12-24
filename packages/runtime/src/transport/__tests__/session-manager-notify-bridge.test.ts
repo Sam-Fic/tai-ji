@@ -34,7 +34,7 @@ import {
   settleClaimsOnDeath,
   toWatchRespondPayload,
 } from '../session-manager-notify-bridge.js'
-import type { ClaimLedger, RespondTarget } from '../../services/session/notify-claims.js'
+import { createClaimLedger, type ClaimLedger, type RespondTarget } from '../../services/session/notify-claims.js'
 import type { SessionManagerWatchRespondPayload } from '@zhushanwen/extension-protocol'
 
 const tmpRoots: string[] = []
@@ -128,6 +128,17 @@ describe('extractSettleOutcomeFor（四步 fail-visible 读链）', () => {
   it('无 claims / 无 sessionFile → null（不发声不冒充）', () => {
     expect(extractSettleOutcomeFor(claimsStub({ hasClaimsOf: false }), 's1', summary('/tmp/x'), () => 'done')).toBeNull()
     expect(extractSettleOutcomeFor(claimsStub(), 's1', undefined, () => 'done')).toBeNull()
+  })
+
+  it('MF-3-1 重试边沿：settled 带 watch 且 respond 失败留册 → hasClaimsOf 仍放行，读到真实 error outcome', () => {
+    const ledger = createClaimLedger()
+    ledger.arm({ parentSid: 'p1', notifyId: 'n1', kind: 'claim', sessionId: 's1' })
+    ledger.markInjected('p1', 'n1')
+    ledger.openWatch('p1', 'n1', 'w1')
+    expect(ledger.settle('s1', 'error').targets).toHaveLength(1)
+    expect(ledger.onRespond('p1', 'n1', false)).toBe('kept')
+    const file = tmpJsonlFile([JSON.stringify({ type: 'session' })])
+    expect(extractSettleOutcomeFor(ledger, 's1', summary(file), () => 'error')).toBe('error')
   })
 
   it('outcome 非 null → 透传（done/error/stopped）', () => {

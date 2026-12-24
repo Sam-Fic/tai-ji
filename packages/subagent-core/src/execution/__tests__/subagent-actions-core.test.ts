@@ -227,7 +227,7 @@ describe("⛔4 recordToListItem（终态映射，快照 = pi-sw 实测）", () =
     expect(recordToListItem(makeRec({ id: "bg-s2", status: "idle" })).status).toBe("idle");
   });
 
-  it("running 子代理 → item（displayAgentName 短名 + duration 实时）", () => {
+  it("running record → item（displayAgentName 短名 + duration 实时）", () => {
     expect(
       recordToListItem(
         makeRec({
@@ -255,7 +255,7 @@ describe("⛔4 recordToListItem（终态映射，快照 = pi-sw 实测）", () =
     });
   });
 
-  it("closed 子代理：outcome 一等直读 + duration = (endedAt - startedAt)/1000", () => {
+  it("closed record：outcome 一等直读 + duration = (endedAt - startedAt)/1000", () => {
     expect(
       recordToListItem(
         makeRec({
@@ -496,7 +496,7 @@ describe("⛔4 listHandler（limit 夹紧 + 过滤 + enrich，快照 = pi-sw 实
       },
     });
     expect(collectRecords).toHaveBeenCalledWith(20, "all", false);
-    // light 子代理（getFullRecord undefined）回退原样派生视图
+    // light record（getFullRecord undefined）回退原样派生视图
     expect(getFullRecord).toHaveBeenCalledWith("bg-2");
   });
 
@@ -616,7 +616,7 @@ describe("⛔4 cancelHandler（检查 + 归属判定 + CAS 失败映射，快照
     });
   });
 
-  it("[modeless 波1] cancel 语义统一：子代理（running）→ service.cancel 打断在途回合（无 close 别名归档）", async () => {
+  it("[modeless 波1] cancel 语义统一：record（running）→ service.cancel 打断在途回合（无 close 别名归档）", async () => {
     const closeSubagent = vi.fn(async () => {});
     const r = await cancelHandler(
       makeService({
@@ -946,7 +946,7 @@ describe("⛔4 closeHandler（v13.1 D1 close 四行回执：忙时拒绝 / 归�
     });
   });
 
-  it("force:true / 缺省 false → closeSubagent(子代理, force) 透传 + closed:true", async () => {
+  it("force:true / 缺省 false → closeSubagent(record, force) 透传 + closed:true", async () => {
     const record = makeExecRecord({ id: "bg-1" });
     const closeForce = vi.fn(async () => ({ closed: true as const }));
     const r1 = await closeHandler(
@@ -1674,7 +1674,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
   // 删除：collectMode 字段已出子代理（message 资格只看引擎能力轴，sync 成员身份迁
   // 登记态且跨重启不复活），被锁的水合行为是 main 设计上有意移除的。
 
-  it("[P4-① ⛔ two-state-convergence U4] 回合结束 idle 子代理（settleTurn 产物：idle + .state 落定 + 无 closedReason）跨重启 readopt：wasClosed=true 三件套全量 + transition 恰一条 + .state 删除", () => {
+  it("[P4-① ⛔ two-state-convergence U4] 回合结束 idle record（settleTurn 产物：idle + .state 落定 + 无 closedReason）跨重启 readopt：wasClosed=true 三件套全量 + transition 恰一条 + .state 删除", () => {
     // U4 写侧翻边后正常回合结束 = idle 形态落盘（stopReason=completed + .state 落定
     // {status:"idle",reason:"completed"}，closedReason 无、endedAt 无）——跨重启
     // message 冷查链 wasClosed = status!=='running' = true 路径，与旧 closed 可重连
@@ -1930,7 +1930,7 @@ describe("[D4-③] coldLookupForAction 冷查/复活链", () => {
     const deps = makeDeps({ disk: [makeFound({ sessionFile: undefined })] });
 
     // acquire 失败 = 双写风险敞口，禁止 best-effort 吞错续跑（§3.4/D3c——旧形态
-    // 「跳过 sidecar 翻转、重生照常完成」随回边收编消灭：无锚点的 running 子代理
+    // 「跳过 sidecar 翻转、重生照常完成」随回边收编消灭：无锚点的 running record
     // 缺跨进程写权声明，正是 D3 要防的事故形态入口）。
     expect(() => coldLookupForAction(deps, "sa-cold-1", true)).toThrow(/no sessionFile anchor/);
     expect(vi.mocked(deps.register)).not.toHaveBeenCalled();
@@ -2132,7 +2132,7 @@ describe("[U6] transcriptAnchorOf / isAnchorResolvable 引擎分派", () => {
     const record = coldLookupForAction(deps, "sa-cold-1", true)!;
     // engine 域（identity）：消费方 resolveRoundEnginePort 分派依据，缺省即错投 pi
     expect(record.engine).toBe("zcode");
-    // engineHandle 域（run 后回填的引擎定位符）：子代理 → SubagentView 派生视图 / 锚派生
+    // engineHandle 域（run 后回填的引擎定位符）：record → SubagentView 派生视图 / 锚派生
     // 单源（transcriptAnchorOf 消费方），重建后须在场
     expect(record.engineHandle).toBe(engineHandle);
     // pi 候选缺省形态不破坏：engine/engineHandle 均 undefined 透传为 undefined
@@ -2629,7 +2629,7 @@ describe("[U4 / §3.2.3] 万物可续矩阵：closedReason × message + 唯一�
   // ── ③ reopen 降级：锚失效 + message ─────────────────────────────────────
 
   it("锚失效（内存 idle 子代理的 transcript 被回收）+ message → markReopened：round 归零 + epoch+1 + stopReason=reopened + 新锚 binding + 摘要注入 + resume:undefined", async () => {
-    // 场景构造：冷查重建（内存 idle 子代理，锚文件在盘）→ 删除 transcript 文件
+    // 场景构造：冷查重建（内存 idle record，锚文件在盘）→ 删除 transcript 文件
     //（模拟 30 天 GC 回收）→ message。可达性说明：子代理出内存 + 文件被删 = 冷查
     // 找不到（磁盘重建源 = jsonl/manifest）——「锚失效 + message」的现实触发范围 =
     // 子代理仍在内存（或 manifest 源重建）而 transcript 被回收。

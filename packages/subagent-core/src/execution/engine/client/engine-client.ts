@@ -696,7 +696,7 @@ export class EngineClient {
 
   /** cancel 受理帧；终态收敛由调用方（RemoteEngine）等 run 应答。 */
   async cancelRun(subagentId: string, reason: string): Promise<void> {
-    // wire 帧键 runId 冻结（B0-13b）；值 = 子代理 id（subagentId 局部名）。
+    // wire 帧键 runId 冻结（B0-13b）；值 = record id（subagentId 局部名）。
     await this.request("cancel", { runId: subagentId, reason });
   }
 

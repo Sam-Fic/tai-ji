@@ -513,7 +513,7 @@ describe("session_start 差集重放", () => {
 		expect(h.sent).toHaveLength(0);
 	});
 
-	it("v1 记录集存量重放：notifyId 映射 id、通道映射、子代理→details；分组放行外部通道逐条", () => {
+	it("v1 记录集存量重放：notifyId 映射 id、通道映射、record→details；分组放行外部通道逐条", () => {
 		const h = makeHost({
 			entries: [
 				{ type: "custom", customType: V1_OUTBOX_CUSTOM_TYPE, data: { v: 1, notifyId: "leg-1", content: "legacy body", record: { notifyId: "leg-1" } } },

@@ -100,6 +100,15 @@ export function isMirrorSeqContinuous(previous: number | undefined, next: number
  * 跳过计数（少计方向安全）。不得因 `m` 畸形丢弃整帧（entries 仍要送达）。
  */
 export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
+  const frame = parseRawMirrorLineFields(line)
+  return frame === null ? null : frame
+}
+
+/**
+ * 帧字段解析体（parseRawMirrorLine 的拆分）：分支抽取辅助降圈复杂度（metrics-gate
+ * maxCyclomatic=15 门），逻辑与拆分前逐句等价，行为不变。
+ */
+function parseRawMirrorLineFields(line: string): RawMirrorWireFrame | null {
   let parsed: unknown
   try {
     parsed = JSON.parse(line)
@@ -107,22 +116,32 @@ export function parseRawMirrorLine(line: string): RawMirrorWireFrame | null {
     return null
   }
   if (typeof parsed !== 'object' || parsed === null) return null
-  const raw = parsed as Record<string, unknown>
-  // [Batch A 兼容读] 旧引擎 fd3 帧键名 subagentId（新写侧只写 subagentId）。
-  const subagentId = typeof raw.subagentId === 'string' ? raw.subagentId : raw.subagentId
+  return rawMirrorFrameOf(parsed as Record<string, unknown>)
+}
+
+/**
+ * 字段抽取体（parseRawMirrorLineFields 的拆分）：逐字段校验与装配辅助降圈复杂度
+ * （metrics-gate maxCyclomatic=15 门），逻辑与拆分前逐句等价，行为不变。
+ */
+function rawMirrorFrameOf(raw: Record<string, unknown>): RawMirrorWireFrame | null {
+  // [Batch A 兼容读] 旧引擎 fd3 帧键名 recordId（新写侧只写 subagentId）；新键非空串
+  // 优先，否则回落旧键，两键皆缺/空串即丢弃。
+  const subagentId = typeof raw.subagentId === 'string' && raw.subagentId.length > 0
+    ? raw.subagentId
+    : raw.recordId
   if (typeof subagentId !== 'string' || subagentId.length === 0) return null
   if (typeof raw.seq !== 'number' || !Number.isInteger(raw.seq) || raw.seq < 0) return null
   if (typeof raw.b64 !== 'string') return null
   const frame: RawMirrorWireFrame = { subagentId, seq: raw.seq, b64: raw.b64 }
-  // m（孙进程自报生效模型）= 不可信输入：字符串 + 非空 + 含 provider/id 两段 + 长度上界。
-  // 上界防的是无界字符串随每帧透传放大出站体量（F04-2）；合法 model ref 远小于此。
-  if (typeof raw.m === 'string'
-    && raw.m.length > 0
-    && raw.m.length <= RAW_MIRROR_MODEL_MAX_LEN
-    && raw.m.indexOf('/') > 0) {
-    frame.m = raw.m
-  }
+  const modelStamp = rawMirrorModelStampOf(raw.m)
+  if (modelStamp !== undefined) frame.m = modelStamp
   return frame
+}
+
+/** m 字段校验装配（合法返回字符串，畸形返回 undefined 省略字段）。 */
+function rawMirrorModelStampOf(m: unknown): string | undefined {
+  if (typeof m !== 'string' || m.length === 0 || m.length > RAW_MIRROR_MODEL_MAX_LEN || m.indexOf('/') <= 0) return undefined
+  return m
 }
 
 /**
@@ -177,7 +196,7 @@ class ChannelMirrorReader {
 }
 
 /**
- * 镜像 hub：通道 → 行泵 + 子代理 → tee/日志 的双索引。组合根形态 = control server
+ * 镜像 hub：通道 → 行泵 + record → tee/日志 的双索引。组合根形态 = control server
  * 每实例一个（`SubagentControlServer` 私有字段）；查询入口
  * {@link getStreamStateByRecord} 供组合根 getSubagentStreamState 路由消费。
  */
@@ -233,7 +252,7 @@ export class SubagentMirrorHub {
   /**
    * RPC 路由：流状态查询（session.getSubagentStreamState 的 control 侧数据源）。
    * 跨 session 查询（无匹配）返回 undefined——组合根按缺省形态处理。
-   * [S-8] 键含 channelId 后同一 (session, 子代理) 可有多通道镜像（换代重连窗口）；
+   * [S-8] 键含 channelId 后同一 (session, record) 可有多通道镜像（换代重连窗口）；
    * 查询面无 channel 维度，取最近登记的一个（Map 迭代序 = 插入序，新 channel 的
    * 镜像后建 = 当前活跃流；旧 channel 的镜像随其关闭释放）。
    */

@@ -36,7 +36,7 @@ describe("execution-tree", () => {
  * M3b U7 buildExecutionTree 单测（design m3b 6 testCases）。
  *
  * 测试框架 vitest（禁止 node:test/tsx）。fixture 自包含（mkdtemp 临时目录），复用
- * subagents.test.ts 验证过的 fixture 拓扑（main session + subagent session + 子代理 manifest
+ * subagents.test.ts 验证过的 fixture 拓扑（main session + subagent session + records manifest
  * + workflow-state 文件 + workflow-state-link）。
  *
  * 覆盖：
@@ -348,7 +348,7 @@ describe("execution-tree", () => {
       expect(nodeA!.children.some((c) => c.type === 'workflow-call')).toBe(true)
     })
 
-    it('TC-m3b-single-node：无 subagent 子代理、无 workflow → 单节点树（ES5）', async () => {
+    it('TC-m3b-single-node：无 subagent record、无 workflow → 单节点树（ES5）', async () => {
       await writeMainSession(dir, '--main-cwd--', MAIN)
 
       const tree = await buildExecutionTree(MAIN, dir)
@@ -579,7 +579,7 @@ describe("execution-tree", () => {
 
     it('TC-m3b-mf1-main-root：main root 填 sessionFile 后 main 自身发起的 workflow run 入树（MF-1）', async () => {
       const mainPath = await writeMainSession(dir, '--main-cwd--', MAIN)
-      // main 的 v2 注册条目 → 子代理流 → call session B
+      // main 的 runs 目录 run log → call session B
       const sbB = join(
         resolveStoreSubagentSessionsDir(dir, MAIN),
         `2026-08-07T16-49-48-393Z_${B_REAL}.jsonl`,

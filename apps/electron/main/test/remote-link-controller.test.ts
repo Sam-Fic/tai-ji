@@ -159,7 +159,7 @@ describe('RemoteLinkController', () => {
     expect(portPayloads[portPayloads.length - 1]!.mode).toBe('remote-proxy')
   })
 
-  it('子代理 connect：按存档连（token 不进 renderer 载荷）+ 成功回写 lastConnectedAt', async () => {
+  it('record connect：按存档连（token 不进 renderer 载荷）+ 成功回写 lastConnectedAt', async () => {
     await runtime.start()
     const view = controller.hosts.save({ name: '存档主机', host: '127.0.0.1', port: runtime.port, token: REMOTE_TOKEN })
 

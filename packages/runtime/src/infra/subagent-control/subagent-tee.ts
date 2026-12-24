@@ -62,7 +62,7 @@ export type SubagentTeePublish = (sessionId: string, msg: ServerMessage) => void
 export type SubagentTeeOptions = {
   /** 主 session id（帧归属 + bus 路由键）；M3 下 = control 通道的 mainSessionId。 */
   mainSessionId: string
-  /** 子代理 id（虚拟分区第三段；镜像帧按 subagentId 归属）。 */
+  /** record id（虚拟分区第三段；镜像帧按 subagentId 归属）。 */
   subagentId: string
   /** WS 帧发布（组合根注入 messageBus.publish 的定向包装）。 */
   publish: SubagentTeePublish

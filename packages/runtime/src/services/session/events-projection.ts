@@ -6,7 +6,7 @@
  * - entry 源：主 session 条目（v2 注册/终态两条小条目）——
  *   活跃会话经既有 get_entries 游标通道喂入（applyEntryBatch），冷会话经
  *   scanRecordFamilyEntriesFromSessionFile 流式扫描喂入（同一入口）；
- * - 事件源：子代理事件文件（`<recordsDir>/<sa-id>.events`）——两条喂入路径：
+ * - 事件源：record 事件文件（`<recordsDir>/<sa-id>.events`）——两条喂入路径：
  *   ① 推送（实时路径）：运行日志写入方（subagent-core，pi 扩展进程内）在落盘
  *      提交点经 select marker 通道推报告（SubagentLogReport），经 event-adapter
  *      旁路 → log-report-router → applyLogReport 喂入。per 文件持两个水位
@@ -27,7 +27,7 @@
  * 拉取，非定时器、非推送补偿；同一条目时点只触发一次——attempted 水位防重复）。
  *
  * workflow run 域投影已随 workflow 域重做（B6）迁出：run 事件流与视图归
- * services/workflow-next（新域 run log + 领域 apply/replay 复用），本模块只服务子代理
+ * services/workflow-next（新域 run log + 领域 apply/replay 复用），本模块只服务 record
  * 记录域。
  *
  * 流式读上界（32MB 预检退役为旧格式兼容路径专属的对应面）：新路径的会话文件
@@ -59,7 +59,7 @@ import { scanRecordFamilyInSegments } from './session-file-extraction.js'
 // 形态），不再重复形状校验。
 
 /** v2 条目族扫描结果（entry 源的 v2 半边；workflow 条目不再有任何消费面）。 */
-export interface V2EntryScan { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface V2EntryScan { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   subagentRegistered: Map<string, SubagentRegisteredEntryData>
   subagentSettled: Map<string, SubagentSettledEntryData>
 }
@@ -81,7 +81,7 @@ function scanSubagentV2Entry(data: unknown, result: V2EntryScan): void {
  *
  * 同 id 后到覆盖（append-only 语义：注册条目恰一条、终态条目收编补写同形态）。
  * 词表外形态（future-v / unknown-kind）静默跳过——坏行宽容，不炸投影。
- * （workflow-子代理域半边已随 E28 读臂拆除退役——该 customType 条目不再被扫描。）
+ * （workflow-record 域半边已随 E28 读臂拆除退役——该 customType 条目不再被扫描。）
  */
 export function scanV2RecordEntries(entries: readonly unknown[]): V2EntryScan {
   const result: V2EntryScan = {
@@ -102,10 +102,10 @@ export function scanV2RecordEntries(entries: readonly unknown[]): V2EntryScan {
 import { projectV2Subagent } from './events-projection-subagent-arbiter.js'
 export { projectV2Subagent } from './events-projection-subagent-arbiter.js'
 
-export interface EventProjectionSources { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+export interface EventProjectionSources { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   v2SubagentRegistered: Map<string, SubagentRegisteredEntryData>
   v2SubagentSettled: Map<string, SubagentSettledEntryData>
-  /** 子代理事件文件 fold（sa-id → 当前态）。 */
+  /** record 事件文件 fold（sa-id → 当前态）。 */
   recordFolds: Map<string, SubagentEventFoldState>
 }
 
@@ -122,12 +122,12 @@ export function initialEventProjectionSources(): EventProjectionSources {
  * 双源单点合并（纯函数）：sources → 合并快照。
  *
  * - v2 subagent：事件 fold 的 subagent-created.mainSessionId === sessionId 才进
- *   投影（子代理目录按 mainSessionId 分区——布局反转后每会话独立子目录，
- *   mainSessionId 是子代理域 session 归属权威）；v2 注册条目在 applyEntryBatch
+ *   投影（records 目录按 mainSessionId 分区——布局反转后每会话独立子目录，
+ *   mainSessionId 是record 域 session 归属权威）；v2 注册条目在 applyEntryBatch
  *   摄入侧按 mainSessionId 过滤（目录级隔离之外的防串会话双保险，保留）；终态条目
  *   与 事件 fold 的会话归属分别信任 append-only 文件同源性（注册先行）与
  *   subagent-created.mainSessionId 合并侧过滤（终态条目不携 mainSessionId）；
- * workflow run 投影已迁出至 services/workflow-next；本函数只合并子代理域快照。
+ * workflow run 投影已迁出至 services/workflow-next；本函数只合并 record 域快照。
  */
 export function mergeEventProjection(
   sources: EventProjectionSources,
@@ -183,8 +183,8 @@ function deleteStaleKeys<K>(map: Map<K, unknown>, stale: (key: K) => boolean): b
   return deleted
 }
 
-export interface SessionEventProjectionOptions { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
-  /** 本会话 id（子代理域 mainSessionId 过滤的归属键）。 */
+export interface SessionEventProjectionOptions { // oe-exempt:20260929:framework:workflow/record 协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
+  /** 本会话 id（record 域 mainSessionId 过滤的归属键）。 */
   sessionId: string
   /** record 事件文件目录（`<root>/<sessionId>/subagents/records/`，推导源 = getSubagentRecordsDir / shared getSessionSubagentRecordsDir，mainSessionId 分区）；undefined = 无 事件源（entry-only 降级形态）。 */
   recordsDir: string | undefined
@@ -273,7 +273,7 @@ export class SessionEventProjection {
    * entry 批应用（v2 条目分类 → 源持有态；fullRebuild = 游标全量重拉，entry 源
    * 整体重置为新基线，事件源不动——事件流 是事实源，不随 entry 游标自愈重置）。
    *
-   * v2 注册条目按 mainSessionId 定界摄入（子代理目录按 mainSessionId 分区——
+   * v2 注册条目按 mainSessionId 定界摄入（records 目录按 mainSessionId 分区——
    * 布局反转后每会话独立子目录，注册条目是本会话实体登记簿；摄入过滤保留为
    * 防串会话双保险）；终态条目/快照不携 mainSessionId，信任 append-only 文件
    * 归属（同文件内注册先行）。
@@ -316,7 +316,7 @@ export class SessionEventProjection {
   }
 
   /**
-   * [U1 续读化 D1/D2] 查询通道事件域核对（双向对账；查询核对入口在 session-子代理
+   * [U1 续读化 D1/D2] 查询通道事件域核对（双向对账；查询核对入口在 session-records
    * reconcileProjectionOnQuery，主文件 size/游标核对与事件域核对在查询轮内同批执行——
    * 事件目录核对独立于主文件信号，「只动事件目录不动主文件」的跨实例写盘形态由此捕获）。
    *
@@ -561,7 +561,7 @@ export class SessionEventProjection {
    * （run 域终局事件由新域 run log 直接消费，无 entry 通道兜底语义。）
    */
   private checkFinalEntryCatchup(): void {
-    // 子代理域：终态条目在场而 fold 缺 subagent-settled 事件（子代理域同构判据）
+    // record 域：终态条目在场而 fold 缺 subagent-settled 事件（record 域同构判据）
     this.sources.v2SubagentSettled.forEach((entry, id) => {
       const fold = this.sources.recordFolds.get(id)
       if (fold === undefined || this.recordsDir === undefined) return
@@ -596,7 +596,7 @@ export class SessionEventProjection {
 
   /**
    * [U3 异步整建通道] 旁路分片构建一个全新实例（截断重建后台化的实现半边；调度与
-   * 原子切换在 session-子代理的异步读入任务）。
+   * 原子切换在 session-records 的异步读入任务）。
    *
    * - entry 源：从 0 起按片续扫（每片 ≤ segmentBudgetBytes，异步读盘经 fs.promises
    *   完成、await 即让出事件循环，分片节奏单源 = scanRecordFamilyInSegments）；每片
@@ -608,7 +608,7 @@ export class SessionEventProjection {
    * - 返回 promise：resolve = 构建完成（entryOffset = 游标；主文件超界 null = oversize
    *   回落语义，与 buildProjection 一致；planEntries = 扫描产出内的 plan-state 条目收集
    *   ——[U5 plan 冷路径归一 D6] 截断重写后 plan 派生的喂数：重写文件 = pi 内存条目全集，
-   *   派生消费方在 session-子代理原子切换点，实例本体不持 plan（plan 家族不进派生视图）），
+   *   派生消费方在 session-records 原子切换点，实例本体不持 plan（plan 家族不进派生视图）），
    *   实例未接线发布——调用方核对缓存身份后原子切换；reject = 构建期读失败（游标未动、
    *   旧实例未动——调用方 warn 一条，恢复由下一次查询触发的核对重新调度，零重试定时器，
    *   ADR-0122）。
@@ -663,7 +663,7 @@ export class SessionEventProjection {
 /**
  * [U5 plan 冷路径归一 D6] 扫描产出内 plan-state 条目的宽松收集（customType 粗滤，解析
  * 后的严格判定与派生归 scanPlanStateEntries 单源）：plan 家族不进派生视图（applyEntryBatch
- * 对未知 customType 零处理），收集仅为把续读链扫描产出上浮给 session-子代理的 plan 派生
+ * 对未知 customType 零处理），收集仅为把续读链扫描产出上浮给 session-records 的 plan 派生
  * 挂点（首建/截断整建两处全量语义喂数）。
  */
 function collectPlanStateEntries(entries: readonly unknown[], into: unknown[]): void {

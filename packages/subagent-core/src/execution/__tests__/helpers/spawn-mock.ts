@@ -193,7 +193,7 @@ export function mockSessionFileExists(
   mockExistsSync.mockImplementation((p: unknown) => String(p) === sessionFilePath);
 }
 
-// ── 子代理 / opts / ctx 构造（3 文件一致的最小合法形状）──
+// ── record / opts / ctx 构造（3 文件一致的最小合法形状）──
 
 /** 构造最小合法的 SubagentState（runSpawn 入参）。 */
 export function makeRecord(id = "run-1") {

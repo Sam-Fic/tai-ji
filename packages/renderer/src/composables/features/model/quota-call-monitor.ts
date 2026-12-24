@@ -210,7 +210,7 @@ export function recordProviderCall(sessionId: string, messageId?: string): void 
  * 无需去重：该帧是 state-no-key topic（不入 ring、无回放，A4 已核实）。
  *
  * @param mainSessionId 帧归属主会话（仅调试留痕，不参与归属判定）
- * @param subagentId 子代理 id（仅调试留痕）
+ * @param subagentId record id（仅调试留痕）
  * @param model 帧 model 字段（可缺席）
  * @param entries 帧 entries
  */

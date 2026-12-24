@@ -1,5 +1,5 @@
 // tray-widget-test-fixtures.ts —— 托盘件三测试文件（tray-widget-buttons / workflow-tray-widget /
-// interface/gui/tray-widget）共用的 fixture 单点：子代理 fixture（真 SubagentView 形状）、
+// interface/gui/tray-widget）共用的 fixture 单点：record fixture（真 SubagentView 形状）、
 // tab-bar 树解包辅助、段纯 list-tree 结构断言、推送点 mock 注册。
 //
 // 本模块**不得值导入 @zhushanwen/subagent-core**：interface/gui/tray-widget.test 整体 mock
@@ -59,7 +59,7 @@ export type ActionBarItem = GuiComponentProps["action-bar"]["items"][number];
  */
 export const TRAY_TEST_LOCALE: UiLocale = "zh-CN";
 
-/** 子代理 fixture（字段见 core assembly/types.ts SubagentView；三测试文件单点）。 */
+/** record fixture（字段见 core assembly/types.ts SubagentView；三测试文件单点）。 */
 export function makeRecord(over: Partial<SubagentView> = {}): SubagentView {
   return {
     id: "rec-1",
@@ -86,7 +86,7 @@ export function makeRecord(over: Partial<SubagentView> = {}): SubagentView {
   } as SubagentView;
 }
 
-/** failed 子代理 fixture：失败轮（failedTurnOf 命中——failure 存在且非 user.cancelled）。 */
+/** failed record fixture：失败轮（failedTurnOf 命中——failure 存在且非 user.cancelled）。 */
 export function makeFailedRecord(over: Partial<SubagentView> = {}): SubagentView {
   return makeRecord({
     id: "rec-fail",

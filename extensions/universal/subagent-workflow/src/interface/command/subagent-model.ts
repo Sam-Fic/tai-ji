@@ -34,7 +34,7 @@ import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 const logger = getLogger("subagents");
 
 /**
- * requestId 文件名白名单：`[\w-]{1,128}`（与 core 子代理 id 白名单同式——防路径穿越；
+ * requestId 文件名白名单：`[\w-]{1,128}`（与 core record id 白名单同式——防路径穿越；
  * 生产源 = runtime randomUUID，字符集 ⊆ 白名单，本式仅防御畸形通道输入）。
  */
 const REQUEST_ID_PATTERN = /^[\w-]{1,128}$/;

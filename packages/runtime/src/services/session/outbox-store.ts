@@ -1,16 +1,15 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import {
   createEmptyOutboxState,
-  OUTBOX_FILE_NAME,
   type OutboxMessage,
   type OutboxPresenceProbe,
   type OutboxState,
+  type OutboxStorage,
 } from '@zhushanwen/session-delivery'
 import { isRegularFileSync, specialFileKindOf } from '@zhushanwen/extension-protocol/fs-guard'
 import { extractLastMessageId, isMessageId } from '@taiji/shared'
-import { getSessionStoreDir } from '@taiji/shared/paths'
-import { assertPiSessionId } from '@taiji/shared/session-store-paths'
+import { getSessionOutboxPath } from '@taiji/shared/paths'
 import { isEnoent } from '../../utils/errors.js'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { quarantineCorruptFile } from '../../utils/json-store.js'
@@ -21,27 +20,19 @@ import { piContentText } from '../../infra/pi/pi-protocol.js'
  * 纯函数，本文件只管磁盘 IO 与存在性探测的最小接线。
  */
 
-/** 同步形态的 outbox 存储端口（契约 OutboxStorage 的同步版；调用方要 Promise 形态自行包一层）。 */
-export interface SyncOutboxStorage { // oe-exempt:20261221:wip:L2 存储层先行交付，消费方在 L3 startup-wiring
-  load(sessionId: string): OutboxState
-  save(sessionId: string, state: OutboxState): void
-}
+const OUTBOX_JSON_INDENT_SPACES = 2
 
-export interface OutboxStoreOptions { // oe-exempt:20261221:wip:L2 存储层先行交付，消费方在 L3 startup-wiring
+export interface OutboxStoreOptions {
   /** 数据根目录（测试注入）；缺省 getDataDir() 推导。 */
   dataDir?: string
 }
 
 /**
- * 每 session 一个 outbox.json（session 存储树镜像推导，ADR-0141；paths.ts 具名函数
- * 正式登记留 L6）。load：缺失/损坏 → 隔离留底 + 空态不抛；save：tmp+rename 原子写，
- * 失败上抛由调用方显式上报。
+ * 每 session 一个 outbox.json（路径单源 = shared getSessionOutboxPath，ADR-0141）。
+ * load：缺失/损坏 → 隔离留底 + 空态不抛；save：tmp+rename 原子写，失败上抛由调用方显式上报。
  */
-export function createOutboxStore(options: OutboxStoreOptions = {}): SyncOutboxStorage { // oe-exempt:20261221:wip:L2 存储层先行交付，消费方在 L3 startup-wiring
-  const outboxFileOf = (sessionId: string): string => {
-    assertPiSessionId(sessionId)
-    return join(getSessionStoreDir(options.dataDir), sessionId, OUTBOX_FILE_NAME)
-  }
+export function createOutboxStore(options: OutboxStoreOptions = {}): OutboxStorage {
+  const outboxFileOf = (sessionId: string): string => getSessionOutboxPath(sessionId, options.dataDir)
   return {
     load(sessionId) {
       const file = outboxFileOf(sessionId)
@@ -71,14 +62,23 @@ export function createOutboxStore(options: OutboxStoreOptions = {}): SyncOutboxS
       const file = outboxFileOf(sessionId)
       const dir = dirname(file)
       if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-      atomicWrite(file, JSON.stringify(state, null, 2))
+      atomicWrite(file, JSON.stringify(state, null, OUTBOX_JSON_INDENT_SPACES))
     },
   }
+}
+
+function isOutboxImageShape(value: unknown): value is { data: string; mimeType: string } {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const i = value as Record<string, unknown>
+  return typeof i['data'] === 'string' && typeof i['mimeType'] === 'string'
 }
 
 function isOutboxMessageShape(value: unknown): value is OutboxMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const m = value as Record<string, unknown>
+  if (m['images'] !== undefined) {
+    if (!Array.isArray(m['images']) || !m['images'].every(isOutboxImageShape)) return false
+  }
   return (
     isMessageId(m['messageId']) &&
     typeof m['content'] === 'string' &&
@@ -96,7 +96,7 @@ function isOutboxStateShape(value: unknown): value is OutboxState {
   return last === null || isOutboxMessageShape(last)
 }
 
-export interface OutboxPresenceProbeOptions { // oe-exempt:20261221:wip:L2 存储层先行交付，消费方在 L3 startup-wiring
+export interface OutboxPresenceProbeOptions {
   /** 活跃 pi entries 读取（调用方绑定 pm/sessionId；pi 不可用返回 undefined，同 readActivePiEntries）。 */
   readActivePiEntries: () => Promise<{ entries: readonly unknown[] } | undefined>
 }
@@ -106,7 +106,7 @@ export interface OutboxPresenceProbeOptions { // oe-exempt:20261221:wip:L2 存�
  * present/absent；pi 不可用（client 缺失/查询抛错）→ 恒 unknown，调用方走 deferred
  * 等事件边沿（不设时间窗）。
  */
-export async function createOutboxPresenceProbe(options: OutboxPresenceProbeOptions): Promise<OutboxPresenceProbe> { // oe-exempt:20261221:wip:L2 存储层先行交付，消费方在 L3 startup-wiring
+export async function createOutboxPresenceProbe(options: OutboxPresenceProbeOptions): Promise<OutboxPresenceProbe> {
   const delivered = await deliveredMessageIdsOf(options.readActivePiEntries)
   if (delivered === null) return () => 'unknown'
   return (messageId) => (delivered.has(messageId) ? 'present' : 'absent')

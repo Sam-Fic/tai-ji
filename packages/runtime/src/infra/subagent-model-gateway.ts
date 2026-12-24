@@ -352,11 +352,11 @@ function parseTruncatedAnchorLine(
   }
 }
 
-/** created 帧判定：行解析产物是对象且 type 命中现行/旧名判别集（多行流里非 created 行由调用方跳过）。 */
-function isCreatedFrame(parsed: unknown, createdType: string, legacyCreatedType?: string): boolean {
+/** created 帧判定：行解析产物是对象且 type 命中 created 帧名（多行流里非 created 行由调用方跳过）。 */
+function isCreatedFrame(parsed: unknown, createdType: string): boolean {
   if (!isObject(parsed)) return false
   const t = (parsed as { type?: unknown }).type
-  return t === createdType || (legacyCreatedType !== undefined && t === legacyCreatedType)
+  return t === createdType
 }
 
 /** created 帧的 mainSessionId 提取（非空字符串才有效；缺失/空串归无锚）。 */
@@ -367,11 +367,10 @@ function anchorMainSessionId(parsed: unknown): string | undefined {
 }
 
 const SUBAGENT_CREATED_TYPE = 'subagent-created'
-const LEGACY_SUBAGENT_CREATED_TYPE = 'record-created'
 
 /**
  * 子代理事件文件的 created 帧 mainSessionId 读取（会话归属精确判定锚）。按
- * subagent-created（兼容旧名 record-created）过滤多行扫描取值，不假设固定行号。
+ * subagent-created 过滤多行扫描取值，不假设固定行号。
  * 只读文件头 4KB 窗口；created 帧行超窗时（task 全文在锚字段之前）按行尾补读延伸
  * 该行后正常 parse；坏行 warn 留痕后归无锚。
  */
@@ -395,7 +394,7 @@ function readEventsMainSessionId(eventsFile: string): string | undefined {
         SUBAGENT_CREATED_TYPE,
         eventsFile,
       )
-      if (parsed !== undefined && isCreatedFrame(parsed, SUBAGENT_CREATED_TYPE, LEGACY_SUBAGENT_CREATED_TYPE)) {
+      if (parsed !== undefined && isCreatedFrame(parsed, SUBAGENT_CREATED_TYPE)) {
         return anchorMainSessionId(parsed)
       }
     }

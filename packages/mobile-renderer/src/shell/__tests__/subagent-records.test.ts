@@ -106,7 +106,7 @@ describe('subagent 记录分区（A9/U15）', () => {
 
 // ══════════════════════════════ run-band.test.ts 并入区（2026-12-16 fold）══════════════════════════════
 //
-// RunBand 呈现测试（taiji mobile v3 spec §9.3.2/§9.3.3 run-in-chat 枚）——本文件头注释原载「分区写读逻辑在 shell/__tests__/subagent-records.test.ts」，呈现面与分区域并入同一宿主，用例逐字保留（子代理 fixture 复用宿主逐字同形实现）。
+// RunBand 呈现测试（taiji mobile v3 spec §9.3.2/§9.3.3 run-in-chat 枚）——本文件头注释原载「分区写读逻辑在 shell/__tests__/subagent-records.test.ts」，呈现面与分区域并入同一宿主，用例逐字保留（record fixture 复用宿主逐字同形实现）。
 
 
 

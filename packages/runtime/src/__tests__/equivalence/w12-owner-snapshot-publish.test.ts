@@ -482,6 +482,8 @@ describe('W12→W18 阶段 5：workflow 旧派生信号退役（事件直写与�
     // 新域投影由 log-report marker（domain='workflow-next'）推送 + workflowNextList RPC 拉取承载，
     // 旧 workflow 工具边沿 / workflow-result 不再触发 entry 缓存失效；
     // record-entry-appended 保持 customType 透传（由消费方 invalidateRecordEntries 域门裁决）。
+    // 证伪影子路径：事件 payload 不再进任何数据缓存——无 session.workflowUpdate 帧产出
+    expect(frames.filter((m) => m.type === 'session.workflowUpdate')).toHaveLength(0)
     expect(invalidations).toEqual([{ sessionId: sid, customType: 'workflow-record' }])
     // workflow-result customStart 帧照常转发前端（完成 turn 注入渲染不受影响）
     expect(frames.some((m) => m.type === 'message.customStart' && (m.payload as { customType?: string }).customType === 'workflow-result')).toBe(true)

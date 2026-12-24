@@ -75,7 +75,7 @@ const SAMPLE_RESULT: SubagentResult = {
 // createSubagentState
 // ============================================================
 describe("createSubagentState", () => {
-  it("creates a 子代理 with identity fields frozen and defaults", () => {
+  it("creates a record with identity fields frozen and defaults", () => {
     const r = createSubagentState("r1", {
       agent: "reviewer",
       model: "m1",
@@ -230,7 +230,7 @@ describe("updateFromEvent", () => {
       expect(r.turns[0]?.text).toBe("turn 1 text");
     });
 
-    it("turn_end closes turn and 子代理 closedTs (real wall-clock)", () => {
+    it("turn_end closes turn and records closedTs (real wall-clock)", () => {
       const r = makeRecord();
       updateFromEvent(r, { type: "text_delta", delta: "partial" });
       const before = Date.now();
@@ -416,7 +416,7 @@ describe("updateFromEvent", () => {
 // getEventLog — 派生事件序列
 // ============================================================
 describe("getEventLog", () => {
-  it("returns empty array for fresh 子代理 (empty turn, not closed)", () => {
+  it("returns empty array for fresh record (empty turn, not closed)", () => {
     const r = makeRecord();
     expect(getEventLog(r)).toEqual([]);
   });
@@ -579,7 +579,7 @@ describe("getCurrentActivity", () => {
 // getFullText — 聚合文本
 // ============================================================
 describe("getFullText", () => {
-  it("returns empty string for fresh 子代理", () => {
+  it("returns empty string for fresh record", () => {
     const r = makeRecord();
     expect(getFullText(r)).toBe("");
   });
@@ -766,13 +766,13 @@ describe("markReconstructedStatus", () => {
     expect(r.status).toBe("idle");
   });
 
-  it("can set closed on running 子代理", () => {
+  it("can set closed on running record", () => {
     const r = { status: "running" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");
   });
 
-  it("can re-set closed on closed 子代理 (reconstruction override)", () => {
+  it("can re-set closed on closed record (reconstruction override)", () => {
     const r = { status: "idle" as const };
     markReconstructedStatus(r, "idle");
     expect(r.status).toBe("idle");

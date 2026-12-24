@@ -286,7 +286,7 @@ watch(() => props.open, (open) => {
 
 // ── 表单 ↔ 代码互转 ──
 
-/** 行式 KEY=VALUE 文本 → 子代理；格式错行行号收集（1 起） */
+/** 行式 KEY=VALUE 文本 → Record；格式错行行号收集（1 起） */
 function parseKvText(text: string): { pairs: Record<string, string>; badLines: number[] } {
   const pairs: Record<string, string> = {}
   const badLines: number[] = []

@@ -137,7 +137,7 @@ export class SubagentsListComponent implements Component {
     this.animTimer = timer;
   }
 
-  /** 是否有 running 子代理（动画 timer 据此决定是否刷新）。 */
+  /** 是否有 running record（动画 timer 据此决定是否刷新）。 */
   hasRunning(): boolean {
     return this.collectRecordsFrame().some((r) => r.status === "running");
   }

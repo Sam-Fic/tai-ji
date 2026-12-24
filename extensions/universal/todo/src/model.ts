@@ -66,7 +66,7 @@ const LEGACY_STATUS: Record<string, ValidStatus> = {
 
 /** 旧格式迁移：verifying → in_progress，failed → pending，cancelled → completed（历史三态化降级），done:boolean → status */
 export function migrateTodo(raw: unknown): Todo {
-	// raw 是任意旧格式数据（兼容 done:boolean 等历史结构），以子代理方式安全访问字段
+	// raw 是任意旧格式数据（兼容 done:boolean 等历史结构），以 Record 方式安全访问字段
 	// 检查：null/原始类型（typeof null === 'object'，必须显式排除 null）→ 明确报错而非混淆的 TypeError
 	if (raw === null || typeof raw !== "object") {
 		throw new TypeError(

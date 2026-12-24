@@ -94,7 +94,7 @@ describe("cross-package-subagent-core", () => {
   }
 }
 
-/** 种子成员子代理（真实 SubagentStore.reportSubagent 入参——序列化/落盘/扫描
+/** 种子成员 record（真实 SubagentStore.reportSubagent 入参——序列化/落盘/扫描
  *  三层真实；字段形状同 subagent-core sync-collect-recovery.test.ts memberRecord）。 */
 function memberRecord(overrides: Partial<SubagentView> & { id: string }): SubagentView {
   return {
@@ -192,7 +192,7 @@ describe('跨包集成：subagent-core 重建 manifest → session-reader result
   }
 
   /** 子 session 文件：header + user 任务 + assistant 正文（message entries 是
-   *  result action 的提取源）+ identity/子代理 entry（orphan 覆写重建的数据锚，
+   *  result action 的提取源）+ identity/record entry（orphan 覆写重建的数据锚，
    *  形态同 subagent-core W1 用例）——**不写**三 sidecar，保证恢复走
    *  finalizeOrphanRecord 真实路径。 */
   function writeChildSessionFile(m: MemberSeed): string {
@@ -226,7 +226,7 @@ describe('跨包集成：subagent-core 重建 manifest → session-reader result
         data: { id: m.id, agent: '/agents/worker.md', mode: 'background', task: 'cross-package task', startedAt: 1000, mainSessionId: ROOT_SESSION, depth: 0 },
       }),
       JSON.stringify({
-        // 登记 §3.3：主/子文件条目范围 = v2 注册条（身份域；运行态事实源在子代理事件文件）。
+        // 登记 §3.3：主/子文件条目范围 = v2 注册条（身份域；运行态事实源在 record 事件文件）。
         type: 'custom', id: `cid-${m.id}-2`, parentId: `cid-${m.id}-1`, timestamp: ts,
         customType: 'subagent-record',
         data: {
@@ -252,7 +252,7 @@ describe('跨包集成：subagent-core 重建 manifest → session-reader result
     seed(memberRecord({ id: m.id, sessionFile: childFile, model: m.model, status: 'idle', result: m.resultText }))
   }
 
-  /** 子代理 → v2 条目族（注册恒在场；非 running 再补终态条）。 */
+  /** record → v2 条目族（注册恒在场；非 running 再补终态条）。 */
   function v2Entries(record: SubagentView): Array<Record<string, unknown>> {
     const registered = {
       v: 2, kind: 'registered', id: record.id, agent: record.agent, task: record.task, slug: record.slug,
@@ -319,7 +319,7 @@ describe('跨包集成：subagent-core 重建 manifest → session-reader result
       sessionFile: childFiles.get('sa-cross-1'),
     })
 
-    // session-reader 侧：sa- id 反查（v1 此处报「无匹配子代理」——manifest 惰性不落盘）
+    // session-reader 侧：sa- id 反查（v1 此处报「无匹配 record」——manifest 惰性不落盘）
     const r = await handleSessionRead({ action: 'result', session: 'sa-cross-1' }, { agentDir })
     // 同源语义：跨 assistant message "\n\n" join、thinking 块排除——与 record.result 逐字节一致
     expect(r.content[0]?.text).toBe(resultText)
@@ -499,7 +499,7 @@ describe("rebuild-manifest-dual-write", () => {
     })
 
     it('惰性通道：查询结果（collectRecords）补建的 manifest 同样可被本包读取派生视图', async () => {
-      // 不经终态写侧（无 manifest 初始形态）：磁盘子代理只有 identity + 无 sidecar
+      // 不经终态写侧（无 manifest 初始形态）：磁盘 record 只有 identity + 无 sidecar
       // → 查询触发惰性补建。
       const store = new SubagentStore(() => sessionsDir, undefined, undefined, () => recordsDir)
       expect(store.collectRecords(10).map((r) => r.id)).toContain('sa-dw')
@@ -547,7 +547,7 @@ describe("entry-anchor", () => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
   })
 
-  /** subagent-record custom entry 行（顶层 id = entry id；data.id = 子代理 id 即 sa-id）。 */
+  /** subagent-record custom entry 行（顶层 id = entry id；data.id = record id 即 sa-id）。 */
   function recordLine(
     entryId: string,
     saId: string,
@@ -647,7 +647,7 @@ describe("entry-anchor", () => {
     })
   }
 
-  /** 缺 dbPath 的 sessionRef（pi 子代理形态：只有 sessionId 单键）。 */
+  /** 缺 dbPath 的 sessionRef（pi record 形态：只有 sessionId 单键）。 */
   const REF_NO_DBPATH = { sessionId: 'sess-pi-x' }
 
   /** 缺 sessionId 的 sessionRef（半键）。 */
@@ -832,7 +832,7 @@ describe("entry-anchor", () => {
   })
 
   describe('无关条目不命中', () => {
-    it('非 subagent-record 的 custom entry、id 不匹配的子代理均跳过', async () => {
+    it('非 subagent-record 的 custom entry、id 不匹配的 record 均跳过', async () => {
       const todoLine = JSON.stringify({
         type: 'custom',
         customType: 'todo',

@@ -309,7 +309,7 @@ describe('holder state machine', () => {
     expect(finished).toBe(false)
   })
 
-  it('rejects an attach whose version differs from the in-memory ferry 子代理', () => {
+  it('rejects an attach whose version differs from the in-memory ferry record', () => {
     const dir = temp()
     const pidFile = new PidFileWriter(join(dir, 'run', 'pi-holder.json'))
     const frames: unknown[] = []

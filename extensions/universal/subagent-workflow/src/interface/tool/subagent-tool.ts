@@ -310,7 +310,7 @@ CRITICAL — executionMode "sequential": multiple \`subagent_start\` calls in th
     // direct 常驻（2026-12 用户裁决）：“模型不对”是任务进行中的即时纠偏需求，
     // 检索一轮再激活等于中断任务；且新增能力模型不知道存在就不会去检索。
     promptSnippet: "Change a subagent's model and thinking depth",
-    description: `Change the model and thinking depth of a subagent record (subagentId).
+    description: `Change the model and thinking depth of a subagent (subagentId).
 
 Rules:\n- model is required; an unknown model fails before anything changes.\n- omit thinkingLevel → the model's highest available level.\n- a thinkingLevel the model does not support → that model's highest available level.\n\nEffect:\n- Running subagent: the model switches immediately. The thinking level is RECORDED and applies to the next run — the reply reports the live thinking level separately when it differs.\n- Idle/finished subagent: both are recorded and apply to the next run (send it a message to start one).\n- For a whole workflow run use workflow_control setModel instead.\n\n## Example\n{"subagentId":"sa-...","model":"deepseek/deepseek-v4-pro","thinkingLevel":"high"}`,
     promptGuidelines: [

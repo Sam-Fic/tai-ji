@@ -1,5 +1,18 @@
 # @zhushanwen/pi-subagent-workflow
 
+## 12.0.0
+
+### Major Changes
+
+- a5be546086: 跟随子代理协议术语统一（journal→run log、rootSessionId→mainSessionId），breaking：旧导出移除、不保留别名。
+
+  导出改名：
+  - `JournalReporter`→`LogReporter`、`JournalReporterOpts`→`LogReporterOpts`、`createJournalReporter`→`createLogReporter`
+  - `JournalViewBuffer`→`RunLogViewBuffer`、`BufferedJournalEvent`→`BufferedRunLogEvent`、`Workflow2JournalSubscriber`→`Workflow2RunLogSubscriber`、`subscribeWorkflow2JournalEvents`→`subscribeWorkflow2RunLogEvents`
+  - `resolveRootSessionId`→`resolveMainSessionId`、`requireRootSessionId`→`requireMainSessionId`、`bindRootSessionId`→`bindMainSessionId`、`unbindRootSessionId`→`unbindMainSessionId`
+
+- a5be546086: Dispatch tools accept model tier ids: `workflow_run`, `workflow_control(resume)` and subagent model params expand `<available_model_tiers>` tier ids to the configured model + thinking level; each run injects an `available_model_tiers` system-prompt segment listing the session's effective tier table.
+
 ## 11.0.3
 
 ### Patch Changes

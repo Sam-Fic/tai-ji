@@ -129,16 +129,18 @@ export class HolderSupervisor {
     }
   }
 
-  /** holder bundle 路径（packaged = app.asar.unpacked，dev = app.getAppPath()/dist）。 */
-  private holderBundlePath(): string {
+  /** holder bundle 绝对路径解析 + 存在性门禁（packaged = asar.unpacked staged 产物；dev = 仓库 dist）。 */
+  private resolveHolderBundle(): string {
     const resourcesPath = this.options.resourcesPath ?? process.resourcesPath
-    return this.packaged
+    const bundle = this.packaged
       ? path.join(resourcesPath, 'app.asar.unpacked', 'dist', 'pi-holder', 'index.cjs')
       : path.join(app.getAppPath(), 'dist', 'pi-holder', 'index.cjs')
+    if (!existsSync(bundle)) throw new Error(`holder bundle not found at ${bundle}`)
+    return bundle
   }
 
-  /** holder 子进程 env（出站契约净化 + holder 自有变量）。 */
-  private holderEnv(): NodeJS.ProcessEnv {
+  /** holder 子进程 env（buildOutboundChildEnv 出站契约 + holder 角色注入）。 */
+  private buildHolderEnv(): NodeJS.ProcessEnv {
     return buildOutboundChildEnv({
       parentEnv: process.env,
       extras: {
@@ -155,47 +157,51 @@ export class HolderSupervisor {
   }
 
   /**
-   * holder stderr 通道（F1/E3，G2）：packaged 形态返回 holder 自持日志文件的 fd（main 的副本
-   * 由调用方 spawn 后即关），dev 形态返回 inherit 直通；日志文件打不开（EACCES 等）降级
-   * 'ignore' 并留痕，不拖垮 holder 启动（dmg-r1-4）。
+   * stderr sink 决议（读者连续性 F1/E3，G2）：packaged 形态 stdio 第三项直写 holder 自持
+   * 日志文件（openHolderStderrFile：上一代改名 .1 → openSync 'w' 0600），读者唯一归 holder：
+   * 升级渡口交接后旧 main 死亡不再能杀死 stderr，EPIPE 结构性不可能。dev 形态 'inherit'
+   * 直通终端（与旧「dev 不开 sink 直通」语义等价且更前置）。文件级写失败（ENOSPC/EIO/EBADF）
+   * 由守卫 A（holder/index.ts installStdioErrorGuard）兼底；日志文件打不开（EACCES 等）
+   * 降级 'ignore' 并留痕，不拖垮 holder 启动（dmg-r1-4）。
    */
-  private holderStderrStdio(logsDir: string): { fd?: number; stdio: 'ignore' | 'inherit' } {
+  private resolveStderrSink(logsDir: string): { fd: number | undefined; fallback: 'ignore' | 'inherit' } {
     const stderrOpen = this.packaged ? openHolderStderrFile(logsDir) : null
     if (stderrOpen?.kind === 'degraded') {
       // 日志通道不可用不得拖垮 holder 核心能力（dmg-r1-4）：降级 stdio ignore，留痕
       // logsDir + errno，holder 继续启动（否则 attach 链硬失败 → runtime 直连，丢跨升级保活）。
       mainLogger.warn(`[main] holder stderr log unavailable, degrading stdio to ignore: logsDir=${logsDir} errno=${stderrOpen.errno} (${stderrOpen.message})`)
     }
-    if (stderrOpen?.kind === 'fd') return { fd: stderrOpen.fd, stdio: 'ignore' }
-    return { stdio: this.packaged ? 'ignore' : 'inherit' }
+    return {
+      fd: stderrOpen?.kind === 'fd' ? stderrOpen.fd : undefined,
+      fallback: this.packaged ? 'ignore' : 'inherit',
+    }
+  }
+
+  /** spawn 参数装配（packaged/dev 两形态；args 两端同形——差异只在 execPath 与 cwd）。 */
+  private holderSpawnSpec(bundle: string): { execPath: string; args: string[]; cwd: string } {
+    return {
+      execPath: this.packaged ? (this.options.execPath ?? process.execPath) : process.execPath,
+      args: [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir],
+      cwd: this.packaged ? (this.options.resourcesPath ?? process.resourcesPath) : app.getAppPath(),
+    }
   }
 
   private async start(): Promise<void> {
     mkdirSync(path.dirname(this.pidFilePath), { recursive: true })
-    const execPath = this.options.execPath ?? process.execPath
-    const resourcesPath = this.options.resourcesPath ?? process.resourcesPath
-    const bundle = this.holderBundlePath()
-    if (!existsSync(bundle)) throw new Error(`holder bundle not found at ${bundle}`)
-    // 详见 holderStderrStdio 注释（stderr 读者连续性 / 降级语义）。
-    const { fd: stderrFd, stdio: stderrStdio } = this.holderStderrStdio(path.join(this.dataDir, 'logs'))
-    const spawnArgs = [bundle, '--socket', this.socketPath, '--pid-file', this.pidFilePath, '--data-dir', this.dataDir]
+    const bundle = this.resolveHolderBundle()
+    const env = this.buildHolderEnv()
+    const logsDir = path.join(this.dataDir, 'logs')
+    const sink = this.resolveStderrSink(logsDir)
     // spawn 同步 throw（参数校验等）时 fd 副本关闭不可达 → main 泄漏无主 fd：spawn 与
     // closeSync 收进同一 try/finally（P6，card-05/3 第三调用点失败注入）。
     let child: ReturnType<typeof spawn>
     try {
-      child = (this.options.spawn ?? spawn)(
-        this.packaged ? execPath : process.execPath,
-        spawnArgs,
-        {
-          cwd: this.packaged ? resourcesPath : app.getAppPath(),
-          env: this.holderEnv(),
-          stdio: ['pipe', 'ignore', stderrFd ?? stderrStdio],
-        },
-      )
+      const spec = this.holderSpawnSpec(bundle)
+      child = (this.options.spawn ?? spawn)(spec.execPath, spec.args, { cwd: spec.cwd, env, stdio: ['pipe', 'ignore', sink.fd ?? sink.fallback] })
     } finally {
       // spawn 已同步复制 fd 进子进程（成功时）：main 的副本立即关闭（读者唯一性，E3），
       // main 不再持有任何 stderr 读端或 sink。
-      if (stderrFd !== undefined) closeSync(stderrFd)
+      if (sink.fd !== undefined) closeSync(sink.fd)
     }
     this.child = child as unknown as ChildProcessWithoutNullStreams
     child.once('error', error => console.error(`[main] holder spawn error: ${error.message}`))

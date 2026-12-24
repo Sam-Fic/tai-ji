@@ -33,7 +33,7 @@ export type NotifyOutcome = 'success' | 'failed' | 'neutral'
  * 「N 个后台任务完成 · M 失败 ●●● · 26m03s」的四类信息一一对应本结构字段。
  */
 export interface NotifySummary {
-  /** 去重后子代理数（single→1 / batch→items.length / workflow-result→1） */
+  /** 去重后 record 数（single→1 / batch→items.length / workflow-result→1） */
   count: number
   /** 去重后判失败数 */
   failedCount: number
@@ -62,7 +62,7 @@ interface NotifyRecordEntry {
 /** 隐藏通知消息的展开结果：子代理列表 + 消息级解析失败计数 */
 interface NotifyExtraction {
   records: NotifyRecordEntry[]
-  /** 消息级 parse null（details 缺失/畸形：旧 session / 第三方写入）——不产出子代理、
+  /** 消息级 parse null（details 缺失/畸形：旧 session / 第三方写入）——不产出 record、
    *  不计入 count，只增 neutralCount（D5）。 */
   unparsed: number
 }
@@ -247,7 +247,7 @@ export interface FoldedNoticeRow {
   endReason?: 'natural' | 'timeout'
   /** 耗时 ms（bash / subagent 有；workflow / managed / quota-watch 无时间字段 → undefined 不显） */
   durationMs?: number
-  /** 任务身份（bash taskId / subagent 子代理 id / workflow runId / managed notifyId /
+  /** 任务身份（bash taskId / subagent record id / workflow runId / managed notifyId /
    *  quota-watch sessionId） */
   id: string
 }

@@ -101,7 +101,7 @@ export interface ReconcileSweepDeps {
 export interface ReconcileSweepResult {
   /** 补发 unregister 的注册 id。 */
   reconciled: string[];
-  /** 差集内但判据为活跃（子代理/run running）而保守跳过的注册 id。 */
+  /** 差集内但判据为活跃（record/run running）而保守跳过的注册 id。 */
   skippedActive: string[];
   /** 差集内无收尾通道而保守跳过的注册 id（bash；或 deps 未注入 workflow 判据时
    *  的 workflow/未知类型——显式偏差面，见文件头注 bash 段）。 */
@@ -141,7 +141,7 @@ export function runReconcileSweep(deps: ReconcileSweepDeps): ReconcileSweepResul
 /**
  * 差集单条对账（保守性分流 [F2]）：按注册类型选收尾判据——subagent 走子代理差集；
  * workflow/畸形（normalizePendingType 归 workflow 偏好）走 workflow run 判据；bash 无
- * 子代理/store 可查，保守跳过（显式偏差，头注 bash 段）。
+ * record/store 可查，保守跳过（显式偏差，头注 bash 段）。
  */
 function sweepSingleRegister(
   deps: ReconcileSweepDeps,

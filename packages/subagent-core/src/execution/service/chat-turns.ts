@@ -383,7 +383,7 @@ export class ChatTurns {
    *
    * [H2 Gate B 修复] live reducer 喂入（runWorkflowEngineTask observedEvent 同款）：
    * W3 删 inproc pi 引擎时，原 engines/pi/session-runner.ts agentEvent 出口的
-   * updateFromEvent(子代理, event) 一并消失——chat 回合（Continuation）与 tool
+   * updateFromEvent(record, event) 一并消失——chat 回合（Continuation）与 tool
    * one-shot 在 live 通路零喂入，record.turns/totalTokens 恒 0（agent-event-reducer /
    * session-view-service 重放路径反而保真，live ≡ replay 契约被破坏）。此处恢复：
    * reducer 与重放路径同源（C5 守护），事件序 = 引擎协议事件序，message_end(usage)
@@ -619,7 +619,7 @@ export class ChatTurns {
           this.deps.getStore().startTurn(rec.id);
         },
         // [U5 / §3.2.5] worktree 绑定丢失自动重建（三失败形态在 outcome 判别联合内）。
-        // [S5 修复] repoPath 传进程 cwd——与 create() 的 mainCwd 同源（子代理/session/
+        // [S5 修复] repoPath 传进程 cwd——与 create() 的 mainCwd 同源（record/session/
         // binding 全按 encodeCwd(cwd) 物理分区，扫得到子代理的进程 cwd 必与创建时
         // 一致）；reconstruct 不再依赖注册表反查（收尾 cleanup 已删条目）。
         rebuildWorktree: (rec) =>

@@ -18,11 +18,10 @@
  * 运行：cd packages/runtime && npx vitest run src/services/session/__tests__/message-manage-service.test.ts
  */
 
-import type { SyncOutboxStorage } from '../outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),

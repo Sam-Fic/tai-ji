@@ -419,7 +419,7 @@ describe('Landing project chip + 默认会话入口（归属项目选择 wave 20
     expect(flowMock.closeOverlay).toHaveBeenCalled()
   })
 
-  it('DirSelectPopover emit select-default → flow.selectWorkspace(defaultSessionDir, { 子代理: false })（固定入口不计最近工作区 LRU）', async () => {
+  it('DirSelectPopover emit select-default → flow.selectWorkspace(defaultSessionDir, { record: false })（固定入口不计最近工作区 LRU）', async () => {
     depsMock.defaultSessionDir.value = '/data/defaultSession'
     const wrapper = mount(Landing, {
       props: { sessionId: null, currentCwd: null },

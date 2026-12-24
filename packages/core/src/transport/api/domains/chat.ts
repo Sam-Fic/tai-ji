@@ -55,7 +55,7 @@ export interface HistoryResult {
   inflight?: InflightSnapshot
   /**
    * 提示记录段（afterOrdinal 升序）：notice 不产 entry，快照整体替换会抹掉投影里的
-   * 提示行——applySnapshot 在替换后按序应用（复用 notice-子代理单源投影，key 幂等）。
+   * 提示行——applySnapshot 在替换后按序应用（复用 notice-record 单源投影，key 幂等）。
    */
   notices?: NoticeRecord[]
   /**
@@ -197,8 +197,9 @@ export function submitDelivery(
  * 「树内回退 + 重发」单 RPC（runtime EditResendOrchestrator 编排，与 delivery.edit 在途
  * 条目原位编辑是两个功能，Q3）。targetId = 被编辑 user 消息 id 原样（live messageId /
  * pi entryId 双空间，分派定位在 runtime）；content = 编辑后文本；messageId = 本次编辑
- * 的新消息 id（[消息域重构] wire 字段名 clientUuid 已收口；领域 id 由 runtime 签发，
- * 本地只生成一次形态合规的占位 uuid 供 wire 校验，权威 id 以 reply.submit.messageId 为准）。
+ * 的新消息 id（[消息域重构] wire 字段名 clientUuid 已收口；本地生成一个形态合规的 uuid
+ * 供 wire 校验，registry submit 对合法 clientUuid 沿用为领域 id——reply.submit.messageId
+ * 回传同一值；非法/缺失时 runtime 签发）。
  * reply 判别字段 edited：成功臂 submit 与 delivery.submit reply 同构；失败臂 error 复用
  * 撤回六码闭集 + content-blocked + reason 短句。segments 缺省不带键；images 不在 payload。
  */

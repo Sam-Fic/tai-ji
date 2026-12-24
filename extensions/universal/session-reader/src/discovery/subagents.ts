@@ -32,7 +32,7 @@ import { resolveWorkflowRuns, workflowRunsDirOf } from './workflows.js'
  * @throws sessionId 不在任意 main session header → Error（M3 tool-adapter 层转 F1 恢复指引）
  */
 export async function buildFamilyFromFs(sessionId: string, agentDir: string): Promise<Family> {
-  // ---- 0. 子代理 manifest 索引（U4：sessionFile → manifest，供 alive 扫描查富字段）----
+  // ---- 0. record manifest 索引（U4：sessionFile → manifest，供 alive 扫描查富字段）----
   // manifest 主路径：alive 文件的 meta.path 命中索引 → 透 task/slug/model/status/sessionFile 全字段。
   // 索引未命中（场景 A：嵌套 subagent 的 manifest 不在当前 agentDir，11.5%）走 P-fallback 回退 identity。
   const manifests = await listRecordManifests(agentDir)
@@ -235,7 +235,7 @@ async function collectSubagentIdentities(
 }
 
 /**
- * 步骤 3：子代理 manifest → 孤儿（cleanedUp，ES-orphan-manifest）。
+ * 步骤 3：records manifest → 孤儿（cleanedUp，ES-orphan-manifest）。
  * manifest 由终态 finalize / sync 批落标出口写入（创建时不写），.jsonl 被 GC 后仍
  * 残留。alive 的（sessionFile 已在步骤 2
  * 扫到）跳过；未扫到的 = 文件已 GC → 孤儿。用 manifest 完整富字段填 SubagentRef，
@@ -381,7 +381,7 @@ function parseTailIdentityLine(line: string): TailIdentity | undefined {
 }
 
 // ============================================================
-// 子代理 manifest（孤儿 / cleanedUp 来源）
+// records manifest（孤儿 / cleanedUp 来源）
 // ============================================================
 
 export interface RecordManifest {

@@ -17,8 +17,7 @@ import type { SkillInjector } from '../skill-injector.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IManagedSessionView } from '../types.js'
 import type { IPiEngine } from '../../ports/pi-engine.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
-import type { SyncOutboxStorage } from '../outbox-store.js'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 interface HarnessOptions {
   /** client.prompt 的返回（disposition 接线）。 */
@@ -52,7 +51,7 @@ function makeHarness(opts: HarnessOptions = {}) {
   const injector = { inject } as unknown as SkillInjector
   const settledCbs: Array<(sid: string) => void> = []
   const outboxStates = new Map<string, OutboxState>()
-  const outboxStore: SyncOutboxStorage = {
+  const outboxStore: OutboxStorage = {
     load: (sid) => outboxStates.get(sid) ?? createEmptyOutboxState(),
     save: (sid, state) => {
       outboxStates.set(sid, state)

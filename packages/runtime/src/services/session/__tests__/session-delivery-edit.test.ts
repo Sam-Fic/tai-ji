@@ -21,14 +21,13 @@ import type { SkillInjector } from '../skill-injector.js'
 import type { IMessageBus } from '../../message-bus/message-bus.js'
 import type { IManagedSessionView } from '../types.js'
 import type { IPiEngine } from '../../ports/pi-engine.js'
-import type { SyncOutboxStorage } from '../outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 const PI_COMPACTING_MSG =
   'Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),

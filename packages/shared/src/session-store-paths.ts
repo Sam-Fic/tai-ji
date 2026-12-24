@@ -201,10 +201,24 @@ export function getSessionSubagentMessageDir(sessionId: string, dataDir: string)
 }
 
 /**
+ * 消息 outbox 文件（`<root>/<sessionId>/outbox.json`，域 13）。
+ *
+ * 未送达消息的唯一持久形态（磁盘契约单源 = @zhushanwen/session-delivery 的
+ * OUTBOX_FILE_NAME；字面量一致性由 scripts/check-artifact-dir-formula-sync.mjs 对拍）。
+ *
+ * @param sessionId 会话 id（同域校验，非法 throw）
+ * @param dataDir   数据根目录（必传，见 getSessionStoreDir）
+ */
+export function getSessionOutboxPath(sessionId: string, dataDir: string): string {
+  assertPiSessionId(sessionId)
+  return join(getSessionStoreDir(dataDir), sessionId, 'outbox.json')
+}
+
+/**
  * workflow 运行状态目录（`<root>/<sessionId>/workflow/`，域 10）。
  *
- * run 状态记录落 `<root>/<sessionId>/workflow/runs/<runId>.jsonl`；分区键 =
- * mainSessionId（run 创建记录字段）。
+ * run 日志落 `<root>/<sessionId>/workflow/runs/<runId>.jsonl`（runs 目录见
+ * getSessionWorkflowRunsDir）；分区键 = mainSessionId（run 创建记录字段）。
  *
  * @param sessionId 根会话 id（同域校验，非法 throw）
  * @param dataDir   数据根目录（必传，见 getSessionStoreDir）

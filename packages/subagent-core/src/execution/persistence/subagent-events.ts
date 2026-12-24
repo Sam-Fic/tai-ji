@@ -1,11 +1,11 @@
 // src/execution/persistence/subagent-events.ts
 //
-// W1 [D3]：subagent 子代理事件文件词表与 fold 单源。
+// W1 [D3]：subagent record 事件文件词表与 fold 单源。
 //
 // 为什么需要它：subagent 状态此前写六个介质（子 session jsonl / .state /
 // .binding / .alive / 主 session 全量快照 entry / manifest+index），无事件
 // 流——「事实源介质数 = 1」的 W1 目标要求 subagent 域有一个与 run 侧
-// `<runId>.events.jsonl` 同构的事件文件作为唯一事实源（设计 w1-run-子代理-
+// `<runId>.events.jsonl` 同构的事件文件作为唯一事实源（设计 w1-run-record-
 // run-log-authority §3.3 D3 候选二裁决：独立事件文件、子 session 只做渲染源）。
 //
 // 本模块承载（契约层，写点接线归 U2a / 读侧消费归 U3）：
@@ -38,6 +38,7 @@ import { getLogger } from "../../core/logger.ts";
 // [§3.1.3 基座单源] append/scan 实现在 shared/jsonl-event-stream.ts（与 run log
 // 共用同一实现体，差异经策略注入——本文件只提供子代理域策略）。
 import { JsonlEventStream } from "../../shared/jsonl-event-stream.ts";
+import { normalizeLegacyMainParentKeys } from "./subagent-legacy-keys.ts";
 // [subagent-observability u3] 回合落定事实字段类型（FailureCause/AgentUsageTotal 权威
 // = SDK 协议词表家址——type-only 引用零运行时依赖）。
 import type { AgentUsageTotal, FailureCause } from "@zhushanwen/subagent-engine-sdk";
@@ -98,7 +99,7 @@ export function subagentEventsPath(recordsDir: string, id: string): string {
 }
 
 /**
- * 子代理 id 白名单：`[\w-]`（字母数字下划线短横线）+ 长度 ≤128。
+ * record id 白名单：`[\w-]`（字母数字下划线短横线）+ 长度 ≤128。
  *
  * 与 worktree-manager 的本地 SAFE_ID_RE 同式（本模块不 import 它——那会拖入
  * worktree 层依赖边；两处同式漂移由本注释锚定）。subagent id 生产源 =
@@ -138,7 +139,7 @@ const LEGACY_SUBAGENT_EVENTS_HEADER_TYPE = "record-events";
  */
 export interface SubagentEventHeader { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: typeof SUBAGENT_EVENTS_HEADER_TYPE;
-  /** 子代理 id（= 文件主名 sa-id）。 */
+  /** record id（= 文件主名 sa-id）。 */
   id: string;
 }
 
@@ -158,7 +159,7 @@ export function isSubagentEventHeader(value: unknown): value is SubagentEventHea
 /**
  * 行级头行判定（readEventTail 的 isHeader 注入用——值级判定 isSubagentEventHeader
  * 的行级包装：parse 失败/空行/非头行均 false）。头行命中后 readEventTail 静默跳过
- * 不计坏行，子代理 `.events` 文件每次冷读不再产出「skipped 1 bad lines」误报。
+ * 不计坏行，record `.events` 文件每次冷读不再产出「skipped 1 bad lines」误报。
  */
 export function isSubagentEventHeaderLine(line: string): boolean {
   const trimmed = line.trim();
@@ -179,7 +180,7 @@ export function isSubagentEventHeaderLine(line: string): boolean {
  *  created（创建即知）与 turn-ended / settled（晚知）的锚字段；存量 `.events` 里
  *  的旧 bound 行经 {@link RETIRED_SUBAGENT_EVENT_TYPES} 读侧折算（词表不含退役名、
  *  写侧永不产出——SubagentEventInput 类型层构造性保证）。
- *  [Batch D 改名] 词根子代理-* → subagent-*；旧名（三代）经 LEGACY 映射读侧归一。
+ *  [Batch D 改名] 词根 record-* → subagent-*；旧名（三代）经 LEGACY 映射读侧归一。
  *  词表成员的增删须先改设计 D3 映射表再动此词表。 */
 export const SUBAGENT_EVENT_TYPES = [
   "subagent-created",
@@ -211,7 +212,7 @@ export type RetiredSubagentEventType = (typeof RETIRED_SUBAGENT_EVENT_TYPES)[num
  *   [unified-delivery-semantics v13.1 波 7] `record-round-*` → `record-execution-*`；
  *   [Batch B 改名 2026-12] `record-execution-*` → `record-turn-*`（回合统一 turn，
  *   execution 不再作为回合词）；
- *   [Batch D 改名 2026-12] `子代理-*` 本体 → `subagent-*`（事件词根统一 subagent）。
+ *   [Batch D 改名 2026-12] `record-*` 本体 → `subagent-*`（事件词根统一 subagent）。
  * 映射表扁平化到现行名（旧名 → 现行名直达），模块私有——读侧唯一入口是下方同名归一
  * 函数（存量磁盘 events 文件的归一点在**行解析层**（parseSubagentEventLine）：旧名事件
  * 读入时归一为新名词表（磁盘旧事件零改写，fold/比较面只见新词）。写侧只写新名
@@ -282,7 +283,7 @@ export interface SubagentEventAnchor {
  */
 export interface SubagentCreatedEvent extends SubagentEventEnvelope { // oe-exempt:20260929:framework:workflow/子代理协议契约类型——ports 类型契约先行、单实现常态（dev-0.10.5 已验收代码 merge 带入）
   type: "subagent-created";
-  /** 子代理 id（= 文件主名 sa-id）。 */
+  /** record id（= 文件主名 sa-id）。 */
   id: string;
   agent: string;
   task: string;
@@ -586,7 +587,7 @@ const RETIRED_SUBAGENT_EVENT_TYPE_SET: ReadonlySet<string> = new Set(RETIRED_SUB
  * 载荷形状损坏由 fold/消费方各自的检查承接）。
  *
  * [v13.1 波 7 + Batch B/D 改名兼容] 旧名 `record-round-*` / `record-execution-*` /
- * `子代理-*` 本体（三代，逐键见 LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP）在本层归一为新名
+ * `record-*` 本体（三代，逐键见 LEGACY_SUBAGENT_EVENT_TYPE_ALIAS_MAP）在本层归一为新名
  * 词表——磁盘旧事件零改写，下游（fold / 比较面）只见新词；归一产物是新对象
  * （不突变入参）。载荷键旧名（`round`/`outcome`/`lastAbandonedRound`）同层归一为新键
  * （Batch B「旧名读侧兼容」）；`epoch` 旧键按裁决读侧忽略（不映射，见 C-5 裁决登记）。
@@ -680,29 +681,16 @@ function normalizeLegacyPayloadKeys(event: SubagentEvent): SubagentEvent {
 
 /**
  * [Batch A 兼容读] 旧事件流事件键名兼容：subagent-created 事件的 mainSessionId /
- * parentSubagentId 在旧落盘文件中写作 rootSessionId / parentRecordId。写侧只写新键，
+ * parentSubagentId 在旧落盘文件中写作 rootSessionId / parentRecordId。归一实现单源
+ * = subagent-legacy-keys.ts（与 v2 注册条目同款键演化共用一份映射）。写侧只写新键，
  * 读侧在行解析层归一（磁盘旧事件零改写，fold / 消费方只见新键）。
  */
 function normalizeLegacyCreatedEvent(event: SubagentEvent): SubagentEvent {
   if (event.type !== "subagent-created") return event;
   const raw = event as unknown as Record<string, unknown>;
-  const legacyMain = raw.rootSessionId;
-  const legacyParent = raw.parentRecordId;
-  if (legacyMain === undefined && legacyParent === undefined) return event;
-  const { rootSessionId: _root, parentRecordId: _parent, ...rest } = raw;
-  void _root;
-  void _parent;
-  const mainSessionId = typeof raw.mainSessionId === "string"
-    ? raw.mainSessionId
-    : typeof legacyMain === "string" ? legacyMain : "";
-  const parentSubagentId = typeof raw.parentSubagentId === "string"
-    ? raw.parentSubagentId
-    : typeof legacyParent === "string" ? legacyParent : undefined;
-  return {
-    ...rest,
-    mainSessionId,
-    ...(parentSubagentId !== undefined ? { parentSubagentId } : {}),
-  } as unknown as SubagentEvent;
+  const normalized = normalizeLegacyMainParentKeys(raw);
+  if (normalized === undefined) return event;
+  return normalized as unknown as SubagentEvent;
 }
 
 /**

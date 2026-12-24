@@ -11,13 +11,13 @@
  *
  * env 卫生：数据目录为探针自建 tmp（selfCleanEnv），不触碰真实 ~/.taiji。
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync, utimesSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { cleanup, isAlive, selfCleanEnv, until } from './lib/probe-env.mjs'
 import { buildHolderBundle, electronBinary, packModule, HOLDER_BUNDLE } from './lib/probe-build.mjs'
-import { HolderRpc, PI_SIM_PATH, waitHolderReady } from './lib/probe-holder.mjs'
+import { HolderRpc, PI_SIM_PATH } from './lib/probe-holder.mjs'
 
 const MARKER = 'PROBE-SF-STDERR-MARKER'
 

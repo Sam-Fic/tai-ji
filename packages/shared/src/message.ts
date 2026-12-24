@@ -140,10 +140,10 @@ export interface SubagentDirectiveData {
 }
 
 // ── details 对象检查（防御解析器族共用）────────────────────────────
-/** details 收窄为子代理：非对象形态（null / 原始类型 / 数组）→ null（防御性解析，不信任运行时形状）。 */
+/** details 收窄为 Record：非对象形态（null / 原始类型 / 数组）→ null（防御性解析，不信任运行时形状）。 */
 function asDetailsRecord(details: unknown): Record<string, unknown> | null {
   if (!details || typeof details !== 'object' || Array.isArray(details)) return null
-  // as 安全性：上方 typeof + Array.isArray 检查已排除全部非子代理形态。
+  // as 安全性：上方 typeof + Array.isArray 检查已排除全部非 Record 形态。
   return details as Record<string, unknown>
 }
 
@@ -199,7 +199,7 @@ export const PI_RESPAWN_NOTICE_CUSTOM_TYPE = 'pi-respawn-notice'
 
 /**
  * skill 注入提示行 customType（notice{kind:'skill'} 记录的投影载体）。投影方（core
- * notice-子代理）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
+ * notice-record）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
  * 禁字面量漂移；不进 system-notices 登记表：core 记录投影的 customType，不经 pi
  * sendMessage/appendEntry 通道（同表头 liveOnly 排除口径）。
  */
@@ -637,7 +637,7 @@ function renamedNumberFieldWriter(
   }
 }
 
-/** 可选字段拷贝表：数组顺序 = 子代理属性写入顺序（JSON.stringify 序列化依赖属性序，重排即 WS 帧/落盘字节漂移） */
+/** 可选字段拷贝表：数组顺序 = record 属性写入顺序（JSON.stringify 序列化依赖属性序，重排即 WS 帧/落盘字节漂移） */
 const OPTIONAL_RECORD_FIELD_WRITERS: ReadonlyArray<RecordFieldWriter> = [
   stringFieldWriter('model'),
   stringFieldWriter('result'),
@@ -842,7 +842,7 @@ export interface WorkflowResultNotify {
  *
  * 失败分级（D5，消费侧落点不同）：
  * - runId 缺失 / 非 string / 空串 → null：去重键不可得，消费侧落「消息级」中性
- *   （不产出子代理、只增 neutralCount）
+ *   （不产出 record、只增 neutralCount）
  * - outcome 为 done / failed / cancelled（deliverSettlement 直写）→ 优先按 outcome 映射
  *   （done→completed / failed→failed / cancelled→neutral）
  * - outcome 缺席或其余值 → 回退 reason 映射；reason 也缺失 / 词表外 → outcome:'neutral'
@@ -895,7 +895,7 @@ type QuotaWatchFinishReasonValue =
   | 'no-result'
 
 /**
- * reason → 三态判定镜像表（子代理穷尽性由编译器强制）：recovered（提前检测到窗口翻新）
+ * reason → 三态判定镜像表（Record 穷尽性由编译器强制）：recovered（提前检测到窗口翻新）
  * 与 deadline（等到截止时刻窗口翻新后退出）= 等待成功结束；terminated = 用户主动取消
  * （中性，不冒充成败）；其余四值为失败收尾 → failed。
  */
@@ -931,7 +931,7 @@ export interface QuotaWatchFinishedNotify {
  *
  * 失败分级（workflow-result 同口径）：
  * - sessionId / providerId 任一缺失 / 非串 / 空串 → null：身份不可得，消费侧落
- *   「消息级」中性（不产出子代理、只增 neutralCount）
+ *   「消息级」中性（不产出 record、只增 neutralCount）
  * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性（不静默当成功）
  */
 export function parseQuotaWatchFinishedNotify(details: unknown): QuotaWatchFinishedNotify | null {
@@ -1002,10 +1002,11 @@ function asGroupNotifyMemberStatus(v: unknown): SubagentGroupNotifyMember['statu
   return v === 'ok' || v === 'failed' || v === 'cancelled' ? v : null
 }
 
-/** 成员必需数值段（epoch/round/chars/lineStart/lineEnd/index）——任一缺失即 null。 */
+/** 成员必需数值段（世代/回合/chars/lineStart/lineEnd/index）——任一缺失即 null。 */
 function groupNotifyMemberNumbers(m: Record<string, unknown>) {
-  const reopenGeneration = asRecordNumber(m.reopenGeneration)
-  const turn = asRecordNumber(m.turn)
+  // [Batch C-5/B-3 兼容读] 旧落盘通知的世代/回合键写作 epoch/round：新键优先、旧键回落。
+  const reopenGeneration = asRecordNumber(m.reopenGeneration) ?? asRecordNumber(m.epoch)
+  const turn = asRecordNumber(m.turn) ?? asRecordNumber(m.round)
   const chars = asRecordNumber(m.chars)
   const lineStart = asRecordNumber(m.lineStart)
   const lineEnd = asRecordNumber(m.lineEnd)

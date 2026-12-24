@@ -91,7 +91,7 @@ export function formatElapsedSeconds(seconds: number): string {
 const SHORT_ID_SYNC_SEGMENTS = 2;
 /** background id 取前 N 段（bg/${tag}/${seq}）。 */
 const SHORT_ID_BG_SEGMENTS = 3;
-/** subagent 子代理 id 的 `sa-` 前缀（前缀后接 UUID）。 */
+/** subagent record id 的 `sa-` 前缀（前缀后接 UUID）。 */
 const SA_ID_PREFIX = "sa-";
 /** formatToolCall bash 分支 command 预览截断长度（字符）。 */
 const BASH_PREVIEW_MAX_CHARS = 60;

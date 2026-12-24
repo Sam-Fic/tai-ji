@@ -192,7 +192,7 @@ function createSendPhaseDerived(deps: {
     const sid = deps.sessionIdRef.value
     if (!sid) return IDLE_SESSION_PHASE // landing（无 session）无 occupancy 记录 → 全 idle
     // subagent 通道：占用只有「轮在飞 = generating」一态（无 bash/compacting/settling
-    // 维度；occupancy 帧对虚拟 id 无投影，事实源 = subagent 子代理流状态）。
+    // 维度；occupancy 帧对虚拟 id 无投影，事实源 = subagent record 流状态）。
     if (deps.isSubagentLane.value) {
       return deps.laneStreaming.value ? { ...IDLE_SESSION_PHASE, turn: 'generating' as const } : IDLE_SESSION_PHASE
     }

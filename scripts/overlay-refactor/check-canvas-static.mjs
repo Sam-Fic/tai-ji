@@ -27,8 +27,6 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8')
 const has = (text, needle) => text.includes(needle)
-// PaneHead/ListPageScaffold 等子组件经 test-id prop 透传到根 data-testid，两种字面量等价。
-const hasTestId = (text, id) => has(text, `data-testid="${id}"`) || has(text, `test-id="${id}"`)
 
 const OVERLAY_DIR = 'packages/renderer/src/components/panel/workflow-viz/overlay'
 
@@ -39,11 +37,15 @@ const CHECKS = [
     pass(text) {
       // 编排能力不删：头部工具条（标题/阶段/绑定徽标）+ 画布图 + 详情三面板 + 9 类 op
       // 对话框单实例 + 审查/收敛/导出动作 + canvasId 重挂与错误重试（F15 不重画边界；
-      // 字号/tab a11y 按 F30 裁决补齐，由 T6 真机覆盖）
+      // 字号/tab a11y 按 F30 裁决补齐，由 T6 真机覆盖）。方案 C 后头部经 PaneHead 载体、
+      // 阶段徽标经 StatusPill 载体（testId prop → DOM data-testid 渲染链在 @taiji/ui，
+      // testid 值不变故 e2e 契约不受影响）——锚载体接线 + testid 值
       return (
-        hasTestId(text, 'canvas-pane-header') &&
-        hasTestId(text, 'canvas-pane-title') &&
-        hasTestId(text, 'canvas-phase-badge') &&
+        has(text, '<PaneHead') &&
+        has(text, 'test-id="canvas-pane-header"') &&
+        has(text, 'data-testid="canvas-pane-title"') &&
+        has(text, '<StatusPill') &&
+        has(text, 'test-id="canvas-phase-badge"') &&
         has(text, 'CanvasBindingBadge') &&
         has(text, '<CanvasGraph') &&
         has(text, '<CanvasDetailPanel') &&
@@ -219,7 +221,7 @@ const CHECKS = [
     id: 'B14-10/TrayCanvasPanel 新建表单保留',
     files: ['packages/renderer/src/components/panel/tray/TrayCanvasPanel.vue'],
     pass(text) {
-      return hasTestId(text, 'tray-canvas-form') && has(text, 'panel.tray.canvas.form.')
+      return has(text, 'data-testid="tray-canvas-form"') && has(text, 'panel.tray.canvas.form.')
     },
     failReason: 'TrayCanvasPanel 新建表单缺失（画布新建入口仅 composer 托盘表单——overlay 不新增新建按钮，表单必须保留）',
   },
@@ -227,10 +229,14 @@ const CHECKS = [
     id: 'B14-11/列表三态 + 详情承载覆盖',
     files: [`${OVERLAY_DIR}/pages/CanvasListPage.vue`],
     pass(text) {
+      // 三态承载（loading/error/empty 互斥分形）经方案 C EmptyState page 档（testId
+      // prop → DOM data-testid 渲染链在 @taiji/ui，testid 值不变）——锚载体 + 三态
+      // testid 值；阶段标签 canvasPhaseOfEntry 单源 + 待修复计数 canvasMustFixTag 不删
       return (
-        hasTestId(text, 'canvas-list-loading') &&
-        hasTestId(text, 'canvas-list-error') &&
-        hasTestId(text, 'canvas-list-empty') &&
+        has(text, '<EmptyState') &&
+        has(text, 'test-id="canvas-list-loading"') &&
+        has(text, 'test-id="canvas-list-error"') &&
+        has(text, 'test-id="canvas-list-empty"') &&
         has(text, 'canvasPhaseOfEntry') &&
         has(text, 'canvasMustFixTag')
       )

@@ -34,7 +34,7 @@ export type { SpawnRunParams };
  *   - forkDepth：引擎自身 env 原值（root 侧一次设定，链上不变）；
  *   - parentSubagentId：引擎自身 env 的 selfSubagentId（嵌套时引擎自己也是某个 run 的
  *     子进程，那正是本次子进程的父子代理 id）；
- *   - mode：继承引擎自身 env（嵌套场景），缺席缺省 "background"（子代理子代理的
+ *   - mode：继承引擎自身 env（嵌套场景），缺席缺省 "background"（子代理 record 的
  *     常规形态；壳读者对非法值同款兜底）；
  *   - worktree：引擎自身 env 或本次 run 声明任一为真即写 "true"。
  *   - slug / startedAt：引擎无从得知（子代理级字段，协议未携带）→ 不写；壳读者

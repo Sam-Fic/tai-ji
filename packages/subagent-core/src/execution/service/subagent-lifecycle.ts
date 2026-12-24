@@ -284,7 +284,7 @@ export class SubagentLifecycle {
     await this.archiveIdleRecord(record);
     // [AB-01] 计数键 = 目标会话 id（record.sessionFile 派生，sessionIdOfPiSessionFile
     // 单源）：投递记录文件按目标 sessionId 命名，record.id 键永远读不到真实文件（把
-    // 「未知」谎报成 0）。无 sessionFile（zcode 子代理 / pi spawn 窗未回填）= pending
+    // 「未知」谎报成 0）。无 sessionFile（zcode record / pi spawn 窗未回填）= pending
     // 不可知 → 省略（不回落 record.id——回落即重犯键空间错位）。
     // [subagent-message-steer] 本通道分量（record.id 键承诺队列）与主通道分量各自
     // 未知不虚构 0，都在场时求和（两类未结清承诺同报）。
@@ -375,7 +375,7 @@ export class SubagentLifecycle {
 
   // ── 域 #17 取消 ──
 
-  /** 取消 background 子代理（[U5] cancel = 暂停这一回合：中断 + settle + 放弃回合标记，
+  /** 取消 background record（[U5] cancel = 暂停这一回合：中断 + settle + 放弃回合标记，
    *  不终态化）。false = 子代理非 running（无在途回合可中断——idle/已收尾态）。 */
   cancel(id: string): boolean {
     this.deps.assertReady();
@@ -385,7 +385,7 @@ export class SubagentLifecycle {
   }
 
   /**
-   * 取消 background 子代理——[U5 / §3.2.5 cancel 行] 新语义：abort 当前回合（Continuation
+   * 取消 background record——[U5 / §3.2.5 cancel 行] 新语义：abort 当前回合（Continuation
    * D2 打断编排）→ settle 为 idle + stopReason=interrupted → **置放弃回合标记**
    * lastAbandonedTurn={reopenGeneration, turn}（通知 gate ②判据，随 settle 的 binding 快照
    * 持久化）。**不再终态化**（旧 CAS closed+cancelled + `.state` cancelled tombstone +

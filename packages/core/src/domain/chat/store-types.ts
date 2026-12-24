@@ -17,7 +17,7 @@ export interface SnapshotMeta {
   pending?: Message[]
   /** W 时刻在飞块全量体 + 运行中工具输出尾窗 */
   inflight?: InflightSnapshot
-  /** 提示记录段（按 afterOrdinal 升序；替换后按序重投影，core notice-子代理单点）。 */
+  /** 提示记录段（按 afterOrdinal 升序；替换后按序重投影，core notice-record 单点）。 */
   notices?: NoticeRecord[]
   /** 变更集记录段（按 afterOrdinal 升序；替换后按序重投影，core file_changes 单点）。 */
   fileChanges?: FileChangeRecord[]

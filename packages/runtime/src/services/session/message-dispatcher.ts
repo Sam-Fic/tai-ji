@@ -53,7 +53,7 @@ import type { SessionDeliveryRegistry, DeliverySubmitResult } from './session-de
 import type { DeliveryIntent } from '@zhushanwen/session-delivery'
 import type { DeliveryFrameEntry, SendPromptReason } from '@taiji/shared'
 import { BashDispatcher, type InternalBashDispatchReceipt } from './bash-dispatcher.js'
-import { expandPromptTemplateIfNeeded } from './prompt-template.js'
+import { expandPromptTemplateIfNeeded } from '../../infra/pi/prompt-template.js'
 
 /**
  * abort 发起方分型（U2 修复）：userStopped 拦截链复用 abort 完整链时区分「用户操作」

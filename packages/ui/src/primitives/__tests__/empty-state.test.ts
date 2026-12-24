@@ -38,6 +38,17 @@ describe('EmptyState（spec §6.7 空态三要素）', () => {
   })
 })
 
+// ── EmptyState variant/kind 契约（自同目录 empty-state-variant.test.ts 并簇；AlertCircle/Loader2 import 已并入顶部）──
+/**
+ * EmptyState StateBlock 契约测试（overlay-drawer 方案 C，spec §4.1-6）+ 移动档回归锚。
+ *
+ * 覆盖：variant page/compact 两档（图标档 / 标题说明字号档 / data-state-block 标记）、
+ * kind error（danger 图标 + fg 标题）、iconClass 覆盖、testId 透传；移动档既有形态
+ * （圆形底容器 + --m-* 字号档）不回归。
+ *
+ * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/empty-state-variant.test.ts
+ */
+
 describe('EmptyState StateBlock 桌面档（spec §4.1-6）', () => {
   it('page 档：icon 24px 档 + 标题 13px 档 + 说明 12px 档 + data-state-block="page"', () => {
     const w = mount(EmptyState, {

@@ -8,9 +8,11 @@ check('data-source-registry 删 user-key-registry 登记行', !dsr.includes('use
 check('data-source-registry 删 morph/直标簿记登记', !dsr.includes('morphSegmentsBySession') && !dsr.includes('shownDirectMarkerIds'))
 const ps = read('docs/pi-semantics.json')
 check('pi-semantics PS-26/109 重写：不再引用 msg-id-mapper', !ps.includes('msg-id-mapper'))
-check('pi-semantics 覆盖新 pi 语义（transformContext / 模板展开）', ps.includes('transformContext') || ps.includes('prompt-templates'))
+check('pi-semantics 覆盖 transformContext 语义', ps.includes('transformContext'))
+check('pi-semantics 覆盖模板展开语义（prompt-templates）', ps.includes('prompt-templates'))
 const ctx = read('docs/CONTEXT.md')
-check('CONTEXT 投递词条收敛（旧两阶段回执/三档凭据词条至少退场一个）', !ctx.includes('两阶段回执') || !ctx.includes('送达凭据三档'))
+check('CONTEXT 投递词条收敛：旧「两阶段回执」词条已退场', !ctx.includes('两阶段回执'))
+check('CONTEXT 投递词条收敛：「送达凭据三档」词条已退场', !ctx.includes('送达凭据三档'))
 const e2eMap = read('docs/testing/e2e-map.json')
 check('e2e-map 不再引用 msg-id-mapper', !e2eMap.includes('msg-id-mapper'))
 

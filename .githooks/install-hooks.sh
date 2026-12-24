@@ -3372,7 +3372,8 @@ fi
 #   staged 命中任一登记定义文件或检查脚本自身时触发：
 #   scripts/check-cross-process-literals.mjs —— 断言六组跨进程契约串的全部
 #   生产定义点同串：'<!--taiji:msg:'（shared message-identity 单源 ×
-#   host-internals 扩展 marker-context-filter 窄镜像）与 'taiji:revoked' /
+#   host-internals 扩展 marker-context-filter 与 provider-aggregation quota-watch
+#   command 两处窄镜像）与 'taiji:revoked' /
 #   'taiji:edited'（revoke-orchestrator 或 shared/protocol.ts × host-internals 扩展的
 #   host-commands 模块）；
 #   'taiji' / 'in-flight' / 'reverted-to:'（remote-access /health 自报 app 标识
@@ -3388,9 +3389,9 @@ fi
 #   总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-CROSS_PROC_LIT_PATHS="packages/shared/src/message-identity.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/host-commands.ts extensions/taiji/host-internals/src/marker-context-filter.ts scripts/check-cross-process-literals.mjs"
+CROSS_PROC_LIT_PATHS="packages/shared/src/message-identity.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/host-commands.ts extensions/taiji/host-internals/src/marker-context-filter.ts extensions/universal/provider-aggregation/src/quota-watch/command.ts scripts/check-cross-process-literals.mjs"
 CROSS_PROC_LIT_STAGED=$(git diff --cached --name-only -- $CROSS_PROC_LIT_PATHS)
-if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/shared/src/message-identity\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^extensions/taiji/host-internals/src/marker-context-filter\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
+if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/shared/src/message-identity\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^extensions/taiji/host-internals/src/marker-context-filter\.ts$|^extensions/universal/provider-aggregation/src/quota-watch/command\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
     print_section "[跨进程契约字面量对账]"
     if [ ! -f "scripts/check-cross-process-literals.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-cross-process-literals.mjs（检查脚本被删除）${NC}"

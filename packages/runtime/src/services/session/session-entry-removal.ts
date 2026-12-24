@@ -22,7 +22,7 @@
  *   9. onSessionDestroyedHandlers 扇出（S3-W2/D6a 回调列表，含插件 didDestroy 投递——
  *       fire-and-forget 语义由各 handler 自持）
  *   10. 后台任务收殓（fire-and-forget）+ watched 退订（D8③）
- *   11. 四域 onSessionDisposed（historyReader → traceSync → projection → 子代理，停
+ *   11. 四域 onSessionDisposed（historyReader → traceSync → projection → records，停
  *       各域定时器/基线；顺序无相互依赖，维持迁移前书写序）
  *   12. MessageBus.clearSession（ring buffer + 订阅者集合清理；幂等）
  *
@@ -80,7 +80,7 @@ export interface SessionEntryRemovalDeps {
   disposeTraceSync: (sessionId: string) => void
   /** W7/W8/W12：per-session 实例组销毁 + state_changed diff 基线清理。 */
   disposeProjection: (sessionId: string) => void
-  /** W18：子代理 entry 派生缓存销毁（停防抖定时器）。 */
+  /** W18：record entry 派生缓存销毁（停防抖定时器）。 */
   disposeRecords: (sessionId: string) => void
   /** wave:runtime-wiring（GAP1）：MessageBus 该 session 状态清理（幂等，未注入时 no-op）。 */
   clearMessageBusSession: (sessionId: string) => void
@@ -243,7 +243,7 @@ export class SessionEntryRemovalOrchestrator {
     runDestroyStepIsolated('projection.onSessionDisposed', sessionId, () => {
       this.deps.disposeProjection(sessionId)
     })
-    // W18：销毁子代理 entry 派生缓存（同汇聚点）。停防抖定时器（在途 inflight 的拉取
+    // W18：销毁 record entry 派生缓存（同汇聚点）。停防抖定时器（在途 inflight 的拉取
     // 完成后 applyRecordEntries 的 hasSession 检查拦住发布，不复活已清 bus 条目）。S6 起
     // 清理随域迁入子代理（onSessionDisposed 直调形态，traceSync/projection 同款）。
     runDestroyStepIsolated('records.onSessionDisposed', sessionId, () => {

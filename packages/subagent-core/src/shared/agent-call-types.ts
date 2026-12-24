@@ -344,7 +344,7 @@ export interface ExecutionTraceNode { // oe-exempt:20261023:framework:追踪节�
   sessionFile?: string;
 }
 
-// [H2 W3] `live?: SubagentState` 字段已删除（设计 subagent-workflow-子代理-
+// [H2 W3] `live?: SubagentState` 字段已删除（设计 subagent-workflow-record-
 // unification.md D2：trace node 的 live 字段删除，只保留 result 终态摘要）。运行期
 // 实时进度改由 views 经 store 查询 collectRecordsByParentRunId(parentRunId) 订阅
 // 真实子代理（origin:"workflow"），不再经 pump 旁路 progress 子代理挂载。

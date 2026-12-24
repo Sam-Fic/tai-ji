@@ -4,7 +4,7 @@
 // （机制登记 docs/CONTEXT.md「fork 一次性提示（fork-notice）」词条 + registry.ts
 // subagent-fork-notice 行）。
 //
-// 问题：taiji 的 fork 是两个 pi 进程，主会话在跑的 subagent 子代理归主进程所有，
+// 问题：taiji 的 fork 是两个 pi 进程，主会话在跑的 subagent record 归主进程所有，
 // fork 侧永远收不到它们的完成通知（跳交付只管子代理拆树，不告诉 fork 侧模型
 // 「别等了」）。本 injector 在 fork 会话的每个 run 起手检查一次：是 fork 且还没注入过
 // → 经 before_agent_start 返回 message 注入一条 display:false 上下文提示。

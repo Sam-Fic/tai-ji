@@ -1,5 +1,5 @@
 /**
- * 通用record形状守卫（unknown → Record<string, unknown> 收窄）。
+ * 通用 record 形状守卫（unknown → Record<string, unknown> 收窄）。
  *
  * 为什么驻留 shared：这些是纯形状校验，零领域语义——只回答「这个 unknown 是不是对象」。
  * 消费方跨三个层：能力层（quota-fetchers 的 wire 解析）、runtime 域（remote-config 的
@@ -15,7 +15,7 @@
  *   字段级 guard 语义——防 `"500"` 等字符串数值被静默接受产错数据）。仅用于 wire 形态
  *   已实测稳定的字段；数值字段的宽松归一（数值串也接受）另有 `numericField` 族。
  *
- * 注：`quota-presets.ts` 的 `isOptionalPrimitiveField(子代理, key, type)` 是三参数
+ * 注：`quota-presets.ts` 的 `isOptionalPrimitiveField(record, key, type)` 是三参数
  * 访问器形态（取键再校验），不是本文件的 `isOptionalField(value, kind)`（值直接校验）；
  * 两者签名不同，勿合并。
  */

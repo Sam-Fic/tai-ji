@@ -1396,7 +1396,7 @@ export class SessionMessageHandler {
   }
 
   // engine-provider-unification D5：per-engine 默认模型偏好写入（写入校验 + 同锁 RMW 在
-  // session-子代理；reply 回显 engineId/modelRef——mutation 分支二原样存储）
+  // session-records；reply 回显 engineId/modelRef——mutation 分支二原样存储）
   private async handleSessionSetSubagentEngineDefaultModel(msg: Extract<ClientMessage, { type: 'session.setSubagentEngineDefaultModel' }>, ws: WsType): Promise<void> {
     const { engineId, modelRef } = msg.payload
     await this.ctx.sessionService.setSubagentEngineDefaultModel(engineId, modelRef)
@@ -2164,9 +2164,11 @@ export class SessionMessageHandler {
     // 权威源 = session.delivery 全量快照帧（last-value 单源，重连 session.subscribe 的
     // 首配快照 + onChange 增量帧）；同 id 重发幂等由 registry 按 messageId 在册判定
     // （新 id 即新消息），本 reply 只带当前仍 pending 的条目 id 供调用方对账本地残留。
-    const handle = registry.getDelivery(sessionId)
-    const deduped = handle
-      ? handle.projection().entries.filter((e) => e.state === 'pending').map((e) => e.id)
+    // 合并投影（outbox pending 全量 ∪ 内核 active 去重）：deferredVerify 窗内 outbox-only pending
+    // 也在队列区，只取内核 projection() 会漏报；无 runtime 时退内核 handle 快照。
+    const projection = registry.deliveryProjection(sessionId) ?? registry.getDelivery(sessionId)?.projection()
+    const deduped = projection
+      ? projection.entries.filter((e) => e.state === 'pending').map((e) => e.id)
       : []
     return this.ctx.reply(ws, msg.id, 'delivery.resync', { sessionId, deduped })
   }

@@ -1,9 +1,9 @@
 
-import { createOutboxStore, type SyncOutboxStorage } from '../outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createOutboxStore } from '../outbox-store.js'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 
 /** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
-function memOutboxStore(): SyncOutboxStorage {
+function memOutboxStore(): OutboxStorage {
   const states = new Map<string, OutboxState>()
   return {
     load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
@@ -603,7 +603,7 @@ describe('③ purge 重试中间态：幂等零报错 + keep-all 对已删残树
 })
 });
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('delivery-子代理-crash-recovery', () => {
+describe('delivery-records-crash-recovery', () => {
 describe('outbox 崩溃恢复（波 4，mock 全链；消息域收敛口径）', () => {
   // 持久权威 = outbox store（submit 受理即写盘的耐久承诺；内存 Map 跨 registry 实例共享 =
   // 「磁盘留存」崩溃语义，对齐 delivery-resync-crash-retry.test.ts 同款替身）。消息身份
@@ -1336,7 +1336,7 @@ describe('events-projection', () => {
 // ── run log 行解析与 fold ─────────────────────────────────
 
 describe('scanV2RecordEntries', () => {
-  it('registered/settled 分类收集；v1 与 future-v 跳过；workflow-子代理条目不再扫描（[E28 收口] 条目通道消费面退役）', () => {
+  it('registered/settled 分类收集；v1 与 future-v 跳过；workflow-record 条目不再扫描（[E28 收口] 条目通道消费面退役）', () => {
     const scan = scanV2RecordEntries([
       subagentRegisteredEntry('sa-1'),
       subagentSettledEntry('sa-1'),
@@ -1886,7 +1886,7 @@ describe('scanRecordFamilyEntriesFromSessionFile（冷启动流式 entry 源）'
     const entries = scan.entries
     const types = entries.map((e) => (e as { type?: string }).type)
     // 命中：session + 2 个子代理族条目（对话行 m0 不含线索被排除；m1 填充行同；
-    // workflow-子代理行不再收集——[E28 收口] 行预过滤 hints 摘除该族）
+    // workflow-record 行不再收集——[E28 收口] 行预过滤 hints 摘除该族）
     expect(types.filter((t) => t === 'message')).toHaveLength(1)
     expect(types.filter((t) => t === 'session')).toHaveLength(1)
     expect(types.filter((t) => t === 'custom')).toHaveLength(2)

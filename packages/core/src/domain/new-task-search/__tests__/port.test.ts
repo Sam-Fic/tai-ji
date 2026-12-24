@@ -91,7 +91,7 @@ describe("last-used-model", () => {
     __resetLastUsedModelForTesting()
   })
 
-  describe('last-used-model · 基本 lookup/子代理', () => {
+  describe('last-used-model · 基本 lookup/record', () => {
     it('未加载时 lookup 返回 undefined', () => {
       expect(lookup()).toBeUndefined()
     })

@@ -197,7 +197,7 @@ interface BuildContext {
  * 挂载 subagent 后代（parentSubagentId 精确链 + flat 回退）。
  *
  * 挂载条件（任一）：
- * - parentSubagentId === nodeSubagentId（精确链：node 是父 subagent 子代理）
+ * - parentSubagentId === nodeSubagentId（精确链：node 是父 subagent record）
  * - node.type==='main' && parentSubagentId===undefined（顶层 subagent：父是 main；含 flat 回退）
  *
  * 旧机制子代理全 parentSubagentId===undefined → 全挂 main（flat-fallback 的体现）。
@@ -343,7 +343,7 @@ async function attachWorkflowChildren(ctx: BuildContext, node: ExecutionTreeNode
   )
   // MF-1 跨集合去重：收集本节点已有的 subagent 直接子节点 sessionFile。call session 在新机制下
   // 同时被 parentSubagentId 链（作 subagent 子节点）与 workflow 指针（作 workflow-call 子节点）命中，
-  // 两套去重集合（visitedRecord 子代理 id 维度 / expandedSessions sessionFile 维度）键空间不同会双重挂载。
+  // 两套去重集合（visitedRecord record id 维度 / expandedSessions sessionFile 维度）键空间不同会双重挂载。
   // 仅对「同一父节点」去重——目标已是本节点 subagent 子节点时跳过 wf-call（非环，不标 truncated）；
   // 不同父节点的交叉引用（如环 A→B→A）不受影响，保留以触发环检测（设计 §4.1 场景 3「每个 call session 只出现一次」）。
   const subagentChildFiles = subagentChildSessionFiles(node)

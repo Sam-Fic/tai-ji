@@ -27,7 +27,7 @@ export interface EngineHandleView {
 }
 
 /**
- * 历史读取输入的子代理快照（消费字段级子集，不绑定 runtime 的完整
+ * 历史读取输入的 record 快照（消费字段级子集，不绑定 runtime 的完整
  * Subagent 形状——core 不 import workspace private 类型）。
  * engine / engineHandle 是不可信源（JSONL 文本派生），由 extractEngineId /
  * parseEngineHandle 检查式消费。
@@ -99,7 +99,7 @@ function isPlainRecord(v: unknown): v is Record<string, unknown> {
  * engineHandle 唯一检查（D1 双检查收敛点）。
  * 语义取收敛前 extractor 侧的严格版（两份 guard 此前已在「sessionRef 含非 string 值」
  * 维度分叉：extractor 整体拒绝、history 侧逐键过滤——收敛选整体拒绝，坏形状不进
- * 子代理，读侧按缺 handle 降级 outcome-only，两侧行为范围等价落点都是降级）：
+ * record，读侧按缺 handle 降级 outcome-only，两侧行为范围等价落点都是降级）：
  * - sessionRef 非 plain object 或含非 string 值 → undefined（整体拒绝）
  * [Batch C-8] poolKey 检查删除（恒 'shared'；旧 handle 的 poolKey 键读侧忽略）。
  * [引擎运行日志退役] eventsPath 解析删除（旧 handle 的多余键结构化忽略）。

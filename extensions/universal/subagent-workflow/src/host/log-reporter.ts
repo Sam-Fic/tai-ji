@@ -9,7 +9,7 @@
 // 链路：core 运行日志落盘提交点（run 域 terminal-actions / 子代理域 subagent-store
 // 族）→ notifyLogAppended（同步回调）→ 本 reporter（事件按 (domain, fileKey)
 // 分组合并 → select 通道帧，title = SUBAGENT_LOG_MARKER）→ runtime event-adapter
-// marker 路由 → session-子代理派生视图（applyLogReport）。
+// marker 路由 → session-records派生视图（applyLogReport）。
 //
 // 语义（设计 §3.3）：单帧报告覆盖一个文件（fileKey 单数）；事件 = 刚落盘的行对象
 // （seq 已分配），不做水位协商——去重与缺口判定归消费方（fold seq 单调检查构造性

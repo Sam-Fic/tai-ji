@@ -292,7 +292,7 @@ describe("setupSessionLifecycle — bootstrap seam（设计 §3.1）", () => {
     expect(Object.keys(identityEntry!.data as object)).not.toContain("mode");
   });
 
-  it("fork 派发形态：fork 链 env 注入 → identity entry 照常写入（子代理 id 匹配键完整——宿主 B2 identity 反查回填的命中依据）", async () => {
+  it("fork 派发形态：fork 链 env 注入 → identity entry 照常写入（record id 匹配键完整——宿主 B2 identity 反查回填的命中依据）", async () => {
     // [B2 identity 反查回填] fork 派发不预写 record.sessionFile（pi fork 分支忽略
     // --session），宿主读取链按 identity custom entry 的子代理 id 反查闭合空窗——
     // 本用例锁定 fork 派发与普通派发同走 appendSubagentIdentityEntry 写入链（判据

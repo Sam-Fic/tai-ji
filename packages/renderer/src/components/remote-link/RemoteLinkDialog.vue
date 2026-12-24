@@ -325,7 +325,7 @@ watch(dialogOpen, (open) => {
   const record = dialogPreset.value?.record
   if (record) {
     connectingTarget.value = `${record.name} (${record.host}:${record.port})`
-    void startConnect({ subagentId: record.id })
+    void startConnect({ recordId: record.id })
   }
 })
 
@@ -437,7 +437,7 @@ async function startConnect(payload: Parameters<typeof connect>[0]): Promise<voi
 function onRetry(): void {
   if (failureKind.value === 'version-incompatible') return // 重连不可能收敛，不给重试
   if (presetRecord.value !== null) {
-    void startConnect({ subagentId: presetRecord.value.id })
+    void startConnect({ recordId: presetRecord.value.id })
     return
   }
   void onSubmitForm()

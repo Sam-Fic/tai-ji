@@ -29,8 +29,7 @@ export function registerMarkerContextFilter(pi: ExtensionAPI): void {
         return { ...message, summary: stripped } as typeof message;
       }
       if (!("content" in message)) return message;
-      const { content } = message;
-      if (content === undefined) return message;
+      const { content } = message;      if (content === undefined) return message;
       if (typeof content === "string") {
         const stripped = content.replace(MARKER_STRIP_RE, "");
         if (stripped === content) return message;

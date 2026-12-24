@@ -1,5 +1,11 @@
 # @zhushanwen/zcode-session-source
 
+## 0.2.17
+
+### Patch Changes
+
+- a5be546086: chore: refresh dependency range (triggered by @zhushanwen/subagent-engine-sdk@0.16.0 → @zhushanwen/subagent-engine-sdk@0.17.0)
+
 ## 0.2.16
 
 ### Patch Changes

@@ -45,7 +45,7 @@
  * 数据树（`~/.taiji`）内时 `--apply` 还须显式 `--allow-prod`（C-proc-26「prod 只能被显式声明
  * 触达」）；dry-run 只读不改任何数据，prod 树亦不禁读（打印醒目提示）。
  *
- * 点检记录（§7 项 14 ④）：`--子代理 <path>` 落 JSON，逐条标注每个一级目录的三条件判定与证据
+ * 点检记录（§7 项 14 ④）：`--record <path>` 落 JSON，逐条标注每个一级目录的三条件判定与证据
  * （形态 / mtime 主语与取值 / id 集合成员性），删除清单在点检时求值一次后冻结；验收方据记录
  * 独立复算「删除集 = 三条件命中的存量全集」（等号形态，漏删与多删都红），不采信脚本自报分类。
  *
@@ -56,8 +56,8 @@
  * mkdtemp，假 homeDir 注入。
  *
  * 用法：
- *   node scripts/sweep-orphan-session-dirs.mjs [--data-dir <path>] [--子代理 <path>] [--json]
- *   node scripts/sweep-orphan-session-dirs.mjs --apply [--allow-prod] [--子代理 <path>] [--json]
+ *   node scripts/sweep-orphan-session-dirs.mjs [--data-dir <path>] [--record <path>] [--json]
+ *   node scripts/sweep-orphan-session-dirs.mjs --apply [--allow-prod] [--record <path>] [--json]
  *   node scripts/sweep-orphan-session-dirs.mjs --selftest
  */
 

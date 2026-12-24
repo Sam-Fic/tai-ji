@@ -4,7 +4,7 @@
 // ① create_managed_session：协议载荷透传（payload.params.model）+ 前置校验在 select
 //    通道往返**之前**拦掉未命中模型（不产生 runtime 调用、不创建会话）+ 校验数据源
 //    是 ctx.modelRegistry（含聚合路由条目）+ details.summary 折叠态带模型；
-// ② set_session_model：四象限解析产物进 wire（provider/modelId 拆分 + 档位餡制）/
+// ② set_session_model：四象限解析产物进 wire（provider/modelId 拆分 + 档位钳制）/
 //    sessionId 缺省 = 发起会话自己 / 目录全等校验零 runtime 往返 / 回包摘要读回生效值。
 // 两工具 ctx 消费面不同，各自保留本地 harness（合桶会改 create 无 model 时的继承语义）。
 //

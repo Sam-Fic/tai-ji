@@ -19,7 +19,7 @@ const logger = getLogger("subagents");
 export interface SubagentManifest {
   id: string;
   mainSessionId: string;
-  /** 直接父 subagent 子代理 ID（层级树构建用）。顶层子代理缺失（undefined）。M3a 补字段。 */
+  /** 直接父 subagent record ID（层级树构建用）。顶层子代理缺失（undefined）。M3a 补字段。 */
   parentSubagentId?: string;
   /**
    * agent 名。[Batch C-7 改名] 磁盘键 agentName → agent：写侧只写新键，旧 manifest
@@ -50,7 +50,7 @@ export interface SubagentManifest {
    */
   executionStatus?: SubagentStatus;
   /**
-   * [U8 / B-restart manifest 契约范围] 实际执行引擎 id（引擎域下行）。zcode 子代理
+   * [U8 / B-restart manifest 契约范围] 实际执行引擎 id（引擎域下行）。zcode record
    * 无子 session 文件（磁盘扫描缺员），manifest 是其重启可见性的兜底承载——
    * 缺 engine 域则 manifest 源派生视图丢引擎身份，U8b 与重启恢复无法路由读链。
    * 缺省 = pi。旧版 session-reader 未知字段跳过，无破坏。
@@ -201,9 +201,10 @@ function parseManifest(value: unknown): SubagentManifest | null {
   ) {
     return null;
   }
-  const { rootSessionId: _root, parentRecordId: _parent, agent: _agentName, ...rest } = v;
+  const { rootSessionId: _root, parentRecordId: _parent, agent: _agent, agentName: _agentName, ...rest } = v;
   void _root;
   void _parent;
+  void _agent;
   void _agentName;
   return {
     ...rest,
@@ -220,7 +221,7 @@ export class ManifestStore {
    */
   private readonly getDir: () => string;
 
-  /** [perf] per-file 缓存：file → { stamp, 子代理 }。子代理=null 表示「已解析但非法」（缓存
+  /** [perf] per-file 缓存：file → { stamp, record }。record=null 表示「已解析但非法」（缓存
    *  负结果避免反复 parse 损坏文件）。stat 戳变化（writeManifest tmp→rename 后 mtime/size 变）
    *  自动失效；删除的文件在下次扫描时修剪。 */
   private readonly cache = new Map<string, { stamp: Stamp; record: SubagentManifest | null }>();

@@ -28,7 +28,7 @@ const logger = getLogger("subagents");
  * session_before_switch(reason:"new") + session_shutdown(reason:"new")，从不触发
  * before_tree。后果双向：/new 级联是死代码；普通 /tree 分支导航反而误杀全部活跃
  * subagent。现 /new 改挂 session_before_switch(reason==="new")，before_tree handler
- * 移除（/tree 是同 session 内导航，子代理/子进程归属不变，无级联关闭诉求）。
+ * 移除（/tree 是同 session 内导航，record/子进程归属不变，无级联关闭诉求）。
  */
 export function setupSubagentsCascadeEvents(pi: ExtensionAPI): void {
   pi.on("session_before_fork", (_event, _ctx) => {

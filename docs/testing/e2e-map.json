@@ -461,7 +461,7 @@
     },
     {
       "id": "E2E-SKILLRELOAD-04",
-      "summary": "workflow 断连恢复（A2）：WS 断开期间 run 完成 → 重连后主动拉取恢复 + GUI 收敛（真实 app + faux LLM 演员）",
+      "summary": "workflow 断连恢复（A2）：WS 断开期间 run 完成 → 重连后 stateSnapshot 回放/主动拉取恢复 + GUI 收敛（真实 app + faux LLM 演员）",
       "scope": [
         "packages/runtime/src/infra/pi/event-adapter.ts",
         "packages/runtime/src/services/session/**",
@@ -486,7 +486,7 @@
       "run": "npx playwright test e2e/workflow-disconnect-recovery.spec.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
-      "note": "R2 归宿（reload-closeout-reliability §4 A2）。传输兜底路径回归非水位证明：断连下 publish 正常完成推进水位、重连后 diff 恒空（水位结构性不触发），恢复来自主动拉取兜底——恢复断言 = session.workflowNextList 主动拉取 RPC 取回该 run 终态列表 + run log 文件全量读取核对 seq 连续无缺口（renderer WS 重连主动拉取 workflowNextList 同款）；无 session.workflowUpdate 帧。GUI 收敛以托盘 workflow widget 呼吸点 tray-widget-pulse 收敛锚定。断连载体 = spec 自备 WS 客户端（与 renderer 同协议范围：auth + subscribe）；不强制 renderer 侧断网（CDP emulateNetworkConditions 在 Electron e2e 未经验证）。与 01/02/03 同 faux/L2.5 裁决与执行前置。scope 含 event-adapter.ts。real 族 spec 发现通道 = playwright.config.ts electron-real project（REAL_TRACK_SPECS testMatch；mock/real 构建产物同 outDir 互斥由 assertRealRendererBundle fail-fast 把守）"
+      "note": "R2 归宿（来源设计 reload-closeout-reliability §4 A2，reload-closeout-reliability 流水线 u3a 编写 / u3b 执行）。传输兜底路径回归非水位证明：断连下 publish 正常完成推进水位、重连后 diff 恒空（水位结构性不触发），恢复只能来自既有传输兜底——恢复来源双断言 = session.subscribe reply.stateSnapshot 携带 done workflowUpdate last-value 回放帧（message-bus state topic 写快照 + subscribe 回放既有机制）+ session.getWorkflows 主动拉取 RPC 终态记录（renderer WS 重连主动拉取同款）。断连载体 = spec 自备 WS 客户端（与 renderer 同协议范围：auth + subscribe + 回放消费）；不强制 renderer 侧断网（CDP emulateNetworkConditions 在 Electron e2e 未经验证，不押注未验证工具行为），GUI 收敛以托盘 data-state idle 终态断言锚定。稳态 16s 窗断言无重复 done live 帧（A3 单测锁定结构属性的 e2e 面）。与 01/02/03 同 faux/L2.5 裁决与执行前置。scope 含 event-adapter.ts（record-reconcile 触发接线必经链）。；[2026-10-01 D5 终态同步] real 族 spec 发现通道 = playwright.config.ts electron-real project（REAL_TRACK_SPECS testMatch；electron project testIgnore 已排除 真实进程层——mock/real 构建产物同 outDir 互斥由 assertRealRendererBundle fail-fast 把守）"
     },
     {
       "id": "E2E-EQUIV-01",
@@ -2454,7 +2454,7 @@
     },
     {
       "id": "E2E-PIPE-18",
-      "summary": "SubagentModelSource 双侧值域对拍单测（dev-0.11.4 S-9）：shared 联合+SUBAGENT_MODEL_SOURCE_ALL 元组 ↔ subagent-core 本地副本联合+SUBAGENT_MODEL_SOURCES 元组——编译期双向类型兼容断言（tsc）+ 运行时清单逐项比对（vitest），任一侧增删值即红；core 不依赖 @taiji/shared（副本边界同款）",
+      "summary": "SubagentModelSource 双侧值域对拍单测（dev-0.11.4 S-9）：shared 联合+SUBAGENT_MODEL_SOURCE_ALL 元组 ↔ subagent-core 本地副本联合+SUBAGENT_MODEL_SOURCES 元组——编译期双向类型兼容断言（tsc）+ 运行时清单逐项比对（vitest），任一侧增删值即红；core 不依赖 @taiji/shared（workflow-dag-parser 同款副本边界）",
       "scope": [
         "packages/shared/src/subagent.ts",
         "packages/subagent-core/src/execution/domain/subagent-model.ts",
@@ -3811,7 +3811,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/extension-protocol/src/extensions/session-manager/validation.test.ts"
+          "ref": "packages/extension-protocol/src/extensions/session-manager/session-manager.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -7416,7 +7416,7 @@
         "packages/runtime/src/services/session/tail-reader-snapshot.ts",
         "packages/runtime/src/services/session/tail-reader-file-index.ts",
         "packages/runtime/src/services/session/tail-reader-types.ts",
-        "packages/runtime/src/services/session/user-key-registry.ts",
+        "packages/shared/src/message-identity.ts",
         "packages/runtime/src/services/session/event-interpreter.ts",
         "packages/runtime/src/services/session/message-dispatcher.ts",
         "packages/runtime/src/services/session/session-delivery-registry.ts",
@@ -7470,7 +7470,7 @@
       "run": "cd packages/runtime && node --import tsx probes/chat-log-filelog/sample-rounding.mts && node --import tsx probes/chat-log-filelog/user-key.mts && node --import tsx probes/chat-log-filelog/resync-diagnostics.mts && node --import tsx probes/chat-log-filelog/tail-reader.mts && node --import tsx probes/chat-log-filelog/cursor-page-contract.mts && node --import tsx probes/chat-log-filelog/pi-semantics-filelog.mts",
       "owner": "packages/runtime/src/services/session",
       "authority": "docs/chat-log-filelog/acceptance.md",
-      "note": "R1 轻量探针簇，零 Electron、零 token。覆盖采样舍入边界、U1 live/reload user key 摘要队列、F-S4 四入口诊断字段与无正文、F-C5 生产 push/leaf 读取策略、cursor reply→core prepend 集成、F-R4 pi 语义。F-N1 真机预算归 E2E-CHATLOG-13。"
+      "note": "R1 轻量探针簇，零 Electron、零 token。覆盖采样舍入边界、U1 live/reload 消息身份（marker messageId 提取，含 legacy u- 归一与末标记语义）、F-S4 四入口诊断字段与无正文、F-C5 生产 push/leaf 读取策略、cursor reply→core prepend 集成、F-R4 pi 语义。F-N1 真机预算归 E2E-CHATLOG-13。"
     },
     {
       "id": "E2E-CHATLOG-16",
@@ -8333,10 +8333,12 @@
         "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue",
         "packages/renderer/src/composables/features/sidebar/**",
         "packages/runtime/src/infra/system/output-file-watcher.ts",
+        "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts",
         "packages/runtime/src/infra/system/file-watchers.test.ts",
         "packages/runtime/src/services/background-task/**",
         "packages/runtime/src/transport/session-message-handler.ts",
-        "packages/runtime/test/file-live-fs.integration.test.ts"
+        "packages/runtime/test/file-live-fs.integration.test.ts",
+        "packages/runtime/test/session-message-handler.test.ts"
       ],
       "layer": "L2.5",
       "assets": [
@@ -8450,7 +8452,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/session-message-handler.test.ts"
+          "ref": "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts"
         },
         {
           "kind": "spec",
@@ -8483,6 +8485,10 @@
         {
           "kind": "spec",
           "ref": "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/test/session-message-handler.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -8548,13 +8554,15 @@
     },
     {
       "id": "E2E-BATCH-16",
-      "summary": "workflow 派发成员事实与窗口引擎生命周期单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集）+ 同名成员 inFlight fail-fast + MF-6 record id 三出口透传 + run 窗口引擎释放与 resume 懒重建对账——L1 单测资产登记防漏",
+      "summary": "workflow 派发成员事实单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集；idle / record 不可达 / 未命中排除）+ 同名成员 inFlight fail-fast（并行同名 / resume 重派双成因恢复指引）+ MF-6 record id 三出口透传（成功 / 池获取失败早退 / 引擎死亡 swallow）——L1 单测资产登记防漏；helpers 纯映射单测（restampRecordModel / outcomeToWorkflowResult / present / isDegeneratePrompt / agentLabelOf / workflowCallToExecuteOptions）同域并登记",
       "scope": [
         "packages/subagent-core/src/execution/service/workflow-dispatch.ts",
         "packages/subagent-core/src/execution/service/member-reuse-pool.ts",
         "packages/subagent-core/src/execution/subagent-service.ts",
         "packages/subagent-core/src/execution/__tests__/workflow-window-release.test.ts",
-        "packages/subagent-core/src/execution/__tests__/inflight-finalize-guard.test.ts"
+        "packages/subagent-core/src/execution/__tests__/inflight-finalize-guard.test.ts",
+        "packages/subagent-core/src/execution/service/workflow-dispatch-helpers.ts",
+        "packages/subagent-core/src/execution/__tests__/workflow-dispatch-helpers.test.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -8569,14 +8577,18 @@
         {
           "kind": "spec",
           "ref": "packages/subagent-core/src/execution/__tests__/inflight-finalize-guard.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-helpers.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts src/execution/__tests__/workflow-window-release.test.ts src/execution/__tests__/inflight-finalize-guard.test.ts",
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts src/execution/__tests__/workflow-window-release.test.ts src/execution/__tests__/inflight-finalize-guard.test.ts src/execution/__tests__/workflow-dispatch-helpers.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
-      "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。mock 型 harness（workflow-dispatch-pending-harness + registerMemberRecord 注入式 io），零 mkdtemp 零门控——纯单测池资产。触发条件 = workflow-dispatch 派发链 / 成员复用绑定池任一 diff。断言本质 = resume 前置核实只判内存存活态（磁盘 stale-running 不越权猜测）+ 在途 finalize 未落定拒判 frontier 释放/拒 resume 翻活 + inFlight 同名唯一 fail-fast 零 spawn + record.id 随结果透传（运行日志 step 帧 subagentId 数据源）。"
+      "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。mock 型 harness（workflow-dispatch-pending-harness + registerMemberRecord 注入式 io），零 mkdtemp 零门控——纯单测池资产。触发条件 = workflow-dispatch 派发链 / 成员复用绑定池任一 diff。断言本质 = resume 前置核实只判内存存活态（磁盘 stale-running 不越权猜测）+ inFlight 同名唯一 fail-fast 零 spawn + record.id 随结果透传（运行日志 step 帧 memberSubagentId 数据源）。"
     },
     {
       "id": "E2E-INFLIGHTTIME-01",

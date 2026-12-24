@@ -12,7 +12,7 @@
  *   不再产生拒绝广播、不再拦提交（排队取代拒绝，D5），消息由内核在册持有。
  *
  * 本文件是「busy 退役断言」与 dispatcher 投递错误路径的唯一归宿（原 message-dispatcher-precheck.test.ts
- * 的独有断言已收编：prompt 失败 isGenerating 复位并入投递失败用例、workspace.record降级单列；
+ * 的独有断言已收编：prompt 失败 isGenerating 复位并入投递失败用例、workspace.record 降级单列；
  * send-rejection 侧同构用例已删除，仅存 clientUuid 透传用例）。
  *
  * 来源（分节注释见内）：
@@ -52,12 +52,11 @@ import {
 } from '../model-snapshot-refresh.js'
 import { readActivePiEntries } from '../session-pi-entries.js'
 import { publishSkillNotices } from '../skill-notice-publisher.js'
-import type { SyncOutboxStorage } from '../outbox-store.js'
-import { createEmptyOutboxState, type OutboxState } from '@zhushanwen/session-delivery'
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
 import { extractMessageId } from '@taiji/shared'
 
 /** 内存 outbox store 替身（registry deps 必需项；测读 outbox 断言面时经 harness 透出）。 */
-function makeMemOutboxStore(): SyncOutboxStorage & { states: Map<string, OutboxState> } {
+function makeMemOutboxStore(): OutboxStorage & { states: Map<string, OutboxState> } {
   const states = new Map<string, OutboxState>()
   return {
     states,
@@ -99,7 +98,7 @@ interface HarnessOptions {
   sessionByClient?: Partial<IManagedSessionView>
   /** [CP6 移植] deps.getSession 的返回视图（收尾窗回调重查/置位断言用；缺省同 session）。 */
   sessionView?: unknown
-  /** workspace.record同步抛错（best-effort 副作用的降级路径用例注入）。 */
+  /** workspace.record 同步抛错（best-effort 副作用的降级路径用例注入）。 */
   recordWorkspaceError?: Error
 }
 
@@ -340,7 +339,7 @@ describe('MessageDispatcher × 内核出站交接（u2）', () => {
     expect(h.session.occupancy?.turn).toBe('idle')
   })
 
-  it('workspace.record抛同步异常 → 注册表 best-effort catch（warn 留痕）+ 投递不受阻（原 precheck W6 收编）', async () => {
+  it('workspace.record 抛同步异常 → 注册表 best-effort catch（warn 留痕）+ 投递不受阻（原 precheck W6 收编）', async () => {
     const h = makeHarness({ recordWorkspaceError: new Error('cache boom') })
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {

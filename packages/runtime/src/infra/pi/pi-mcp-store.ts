@@ -401,7 +401,7 @@ function buildFormConfig(existing: unknown, fields: McpFormFields): Record<strin
   return next
 }
 
-/** 单键包装形态判定：{ [key]: 子代理 } 且恰一个键。 */
+/** 单键包装形态判定：{ [key]: record } 且恰一个键。 */
 function unwrapSingleEntry(parsed: unknown): { name: string; config: unknown } | null {
   if (!isPlainRecord(parsed)) return null
   const keys = Object.keys(parsed)

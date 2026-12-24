@@ -28,7 +28,6 @@ import type { StartGroupReceipt } from "./types.ts";
 import type { ModelInfo } from "./model-resolver.ts";
 import type { SubagentService } from "../subagent-service.ts";
 import { displayAgentName } from "../../shared/agent-ref.ts";
-import type { SubagentStatus } from "../domain/subagent-types.ts";
 import type { SubagentState } from "../domain/subagent-model.ts";
 import type { BgResponse, CancelResponse, CloseResponse, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentLastTurnView, SubagentView } from "./types.ts";
 import { CLOSE_BUSY_HINT } from "./types.ts";
@@ -256,7 +255,7 @@ export function foreignLiveInstanceMessage(id: string, pid: number, sessionFile:
  * message 拒绝时的可行动文案分流（[U4 / §3.2.3 万物可续] 缩型）。
  *
  * [U4] 形态枚举分流消亡：旧七种文案（deliberately closed / reconnectable+fork-from
- * 指引 / 异树 fork-from 指引）随「万物可续」删除——任何 idle 子代理（无论旧终态
+ * 指引 / 异树 fork-from 指引）随「万物可续」删除——任何 idle record（无论旧终态
  * 遗留位 closedReason 为何值）都可同 id 续聊；锚失效不拒绝，走 markReopened 自动
  * 带历史重开（reopen 降级，§3.2.3——无需用户操作）。剩余可达拒绝情形收敛为：
  *   1. ReopenDeniedError（worktree 绑定丢失 / 异进程活实例）→ 原样透传（自带
@@ -495,7 +494,7 @@ export async function startHandler(
  * list 数据源（诚实声明）：
  * collectRecords(limit, statusFilter, includeWorkflow) 合并内存(running) + 磁盘(重建)。
  * 磁盘源天然跨 session 可见——/new /resume /fork 后前 session 的终态子代理仍在
- * sessions 目录里（直到 GC）。内存源仅当前 session 的 running 子代理。
+ * sessions 目录里（直到 GC）。内存源仅当前 session 的 running record。
  * [H2 W1] origin==="workflow" 的子代理默认过滤（D1①），includeWorkflow:true 放行。
  */
 export function listHandler(
@@ -513,7 +512,7 @@ export function listHandler(
   // [MF-4] 组查询语义 = 全成员含已落定 + 截断前过滤：group 过滤绕过默认 running
   // filter（组员已交付即落定，running-only 会把组查成「不存在」），并以 MAX_LIST_LIMIT
   // 上限取数、组过滤后再截 limit（collectRecords 的 slice(limit) 在组过滤之前，直接
-  // 传 limit 会把窗外组员截丢——组员与全子代理流同序竞争窗口）。组员上限
+  // 传 limit 会把窗外组员截丢——组员与全 record 流同序竞争窗口）。组员上限
   // GROUP_MAX_MEMBERS=20 ≤ MAX_LIST_LIMIT=100，单组查询窗口充分；多组并存致非本组
   // 子代理挤爆 100 窗的极端形态由后续 store 层 groupId 过滤参数承接（当前不下沉）。
   const groupFilter = input?.groupId;
@@ -560,10 +559,10 @@ export async function cancelHandler(
   const id = input?.subagentId?.trim();
   if (!id) throw new Error("cancelParam.subagentId is required for action:'cancel'");
 
-  // step 1: id 不存在（findRecord 只查内存 running 子代理，不从 session.jsonl 重建）
+  // step 1: id 不存在（findRecord 只查内存 running record，不从 session.jsonl 重建）
   const rec = service.queries.findRecord(id);
   if (!rec) {
-    // 全树可见后，list/completion 可能列出其他进程（父/兄弟）的 running 子代理
+    // 全树可见后，list/completion 可能列出其他进程（父/兄弟）的 running record
     //（collectRecords 扫共享 sessionsDir 按 mainSessionId 过滤，跨进程互相可见），而 cancel
     // 只作用于本进程内存子代理。区分两种失败，避免「may have finished」误导（该子代理正
     // 被列出且未 finished，只是不属于本进程内存）。仅文案区分，不改 cancel 作用域。
@@ -579,7 +578,7 @@ export async function cancelHandler(
   }
   // [Batch B-4] mode 消费分支删除：ExecutionMode 退役后唯一形态即 background——
   // 原 rec.mode !== "background" 拒绝分支恒不触发，收编删除（controller 检查保留）。
-  // [modeless 波1] cancel 语义统一：cancel = 打断在途回合 + settle interrupted（子代理
+  // [modeless 波1] cancel 语义统一：cancel = 打断在途回合 + settle interrupted（record
   // 留 idle 可续聊，不收尾——旧 chatMode 子代理的 close(force:true) 别名分支随
   // chatMode 消亡删除：cancel 不是收尾动作，收尾写入运行日志记录归 close action）。
   // step 3: service.cancel boolean（list-view 契约不变）；false = 已终态（CAS 抢锁失败）。
@@ -843,7 +842,7 @@ function assertAndLookupForkFromSource(service: SubagentService, id: string): Su
   }
 
   // 检查 6（[U4] 锚判据化；[R5] zcode 形态已在检查 3 早分流，到达此处必为 pi
-  // 子代理）：锚不可解析（字段缺失 = entry-born 从未开跑；
+  // record）：锚不可解析（字段缺失 = entry-born 从未开跑；
   // 文件不在 = transcript 被回收）→ fork-from「继承历史」语义空洞。不硬拒 start
   // fresh，引导 message 的 reopen 语义（同 id 重开 + 历史摘要自动注入）。
   const sessionFile = source.sessionFile;

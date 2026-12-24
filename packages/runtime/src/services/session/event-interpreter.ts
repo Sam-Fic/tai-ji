@@ -42,7 +42,7 @@ import type { ServerMessage, ServerMessageMap, ServerMessageType } from '@taiji/
 import type { FileChange } from '@taiji/shared'
 import { SUBAGENT_TOOL_NAMES, extractLastMessageId } from '@taiji/shared'
 // subagent-record 词表单源 core（与 subagent-extractor/event-adapter 同源消费；
-// workflow-子代理词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + 运行日志收敛边沿）
+// workflow-record 词表随 E28 读臂拆除退役，失效链只剩 subagent 域 + 运行日志收敛边沿）
 import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@zhushanwen/subagent-core'
 // [chat-flow-consistency D1] occupancy turn 维声明式状态机基建（ADR-0152 第 5 条承接）
 import { defineStateMachine } from '@zhushanwen/state-machine'
@@ -558,7 +558,7 @@ export interface EventInterpreterOptions {
    */
   onCompactionContextRewritten?: (sessionId: string) => void
   /**
-   * W18（data-source-governance P3.1）：自描述子代理 entry 到达 → subagent/workflow/plan
+   * W18（data-source-governance P3.1）：自描述 record entry 到达 → subagent/workflow/plan
    * 派生缓存失效。组合根注入 sessionService.invalidateRecordEntries——markDirty + 防抖
    * get_entries(since) 增量重新拉取。数据写路径唯一 = 运行日志派生视图重算（[W1 / D6] applyEntryBatch
    * 双源单点合并，session-records.ts 模块头「数据写路径唯一」同口径；派生 Map 是派生视图
@@ -633,7 +633,7 @@ const HANDLED_EVENT_KINDS: Record<PiTranslatedEvent['kind'], true> = {
 
 function assertTranslatedEventHandled(ev: PiTranslatedEvent): void {
   // 运行时恒 no-op（登记表全键覆盖，属性读取无副作用；类型外 kind 的兜底 warn 在
-  // handleMetaEvent default）。函数存在仅为激活登记表的子代理键集穷尽检查。
+  // handleMetaEvent default）。函数存在仅为激活登记表的Record 键集穷尽检查。
   void HANDLED_EVENT_KINDS[ev.kind]
 }
 
@@ -949,7 +949,7 @@ export class EventInterpreter {
         })
         return true
       case 'record-entry-appended':
-        // W18：自描述子代理 entry 到达 → 派生缓存失效（sessionService 防抖增量重新拉取）。
+        // W18：自描述 record entry 到达 → 派生缓存失效（sessionService 防抖增量重新拉取）。
         // 事件 payload 不进数据缓存——数据写路径唯一 = 运行日志派生视图重算（[W1 / D6]，
         // 上方 onRecordEntriesInvalidated JSDoc 同口径）。
         this.opts.onRecordEntriesInvalidated?.(this.sessionId, ev.customType)
@@ -1202,7 +1202,7 @@ export class EventInterpreter {
             input = hookResult.transformedData
           } else {
             // hook 返回畸形改写值（非 plain object）→ 丢弃改写保原始 input（type-safety：
-            // entry.arguments 契约是子代理，畸形值不得以谎报类型进 wire 帧）
+            // entry.arguments 契约是 Record，畸形值不得以谎报类型进 wire 帧）
             console.warn(
               `[event-interpreter] onBeforeToolCall hook returned non-object transformedData for ${toolName} (${toolCallId}), discarding rewrite`,
             )
@@ -1418,7 +1418,7 @@ export class EventInterpreter {
           sessionId: this.sessionId,
           // [dmg-r1-2] 记录键：filelog 折叠以该键 upsert 变更集记录（core handleHintFileChanges
           // 读 key，缺省回退 messageId）。messageId 是宿主消息 live key（message_start 的
-          // a-uuid），即记录身份与卡片挂载宿主的同一 id；快照侧 tail-reader-子代理同读
+          // a-uuid），即记录身份与卡片挂载宿主的同一 id；快照侧 tail-reader-records同读
           // key ?? messageId，live 与快照两条通路键一致。
           key: messageId,
           messageId,

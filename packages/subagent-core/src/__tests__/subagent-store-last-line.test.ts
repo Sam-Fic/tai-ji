@@ -213,10 +213,10 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     fs.rmSync(rootDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("should recover orphan 子代理 from manifest when session.jsonl is missing", async () => {
+  it("should recover orphan records from manifest when session.jsonl is missing", async () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
 
-    // Write a manifest 子代理 (simulating a subagent that crashed before writing session.jsonl)
+    // Write a manifest record (simulating a subagent that crashed before writing session.jsonl)
     await manifestStore.writeManifest({
       id: "orphan-1",
       mainSessionId: "session-main",
@@ -236,7 +236,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     expect(records[0].endedAt).toBe(2000);
   });
 
-  it("should not duplicate 子代理 already recovered from session.jsonl", async () => {
+  it("should not duplicate records already recovered from session.jsonl", async () => {
     // Create a session.jsonl with an identity entry (simulating successful reconstruction)
     const sessionId = "existing-session";
     const timestamp = "2026-07-18T12-00-00-000Z";
@@ -255,7 +255,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
       },
     }) + "\n");
 
-    // Also write a manifest for the same 子代理
+    // Also write a manifest for the same record
     await manifestStore.writeManifest({
       id: "existing-1",
       mainSessionId: "session-main",
@@ -269,12 +269,12 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
     const records = store.collectRecords(100, "all", "session-main");
 
-    // Should have exactly 1 子代理 (no duplication)
+    // Should have exactly 1 record (no duplication)
     const matching = records.filter((r) => r.id === "existing-1");
     expect(matching).toHaveLength(1);
   });
 
-  it("should filter manifest 子代理 by mainSessionId", async () => {
+  it("should filter manifest records by mainSessionId", async () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
 
     await manifestStore.writeManifest({
@@ -372,10 +372,10 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
     expect(records[0].status).toBe("idle");
   });
 
-  it("in-memory 子代理 should take priority over manifest 子代理", async () => {
+  it("in-memory records should take priority over manifest records", async () => {
     const store = new SubagentStore(() => sessionsDir, manifestStore);
 
-    // Register a running 子代理 in memory
+    // Register a running record in memory
     await store.register({
       id: "memory-record",
       agent: "worker",
@@ -411,7 +411,7 @@ describe("FR-8: Orphan Recovery from Manifest", () => {
 
     const records = store.collectRecords(100, "all", "session-main");
     expect(records).toHaveLength(1);
-    // Memory 子代理 should win
+    // Memory record should win
     expect(records[0].status).toBe("running");
     expect(records[0].agent).toBe("worker");
   });
@@ -715,7 +715,7 @@ describe("TC-2: collectRecords 返回全树（含深层）", () => {
     const ROOT_SESSION = "root-filter-001";
     const store = new SubagentStore(() => tmpDir);
 
-    // 3 条磁盘 idle 子代理（SP-2: 无 sidecar → 旧 idle，v4 B-1 重建为 running）
+    // 3 条磁盘 idle record（SP-2: 无 sidecar → 旧 idle，v4 B-1 重建为 running）
     writeSessionJsonl(path.join(tmpDir, "a.jsonl"), {
       id: "sa-a", agent: "worker", task: "task A", startedAt: 1000,
       mainSessionId: ROOT_SESSION, depth: 0,

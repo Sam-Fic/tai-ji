@@ -4,7 +4,7 @@
  * **数据源与构造规则**（⛔实施期门 P1 的回放资产，禁放宽断言）：
  * 原始主 session JSONL（renderer 契约源）在提取时已被清理（`~/.taiji/agent/sessions/
  * --…-feat-optimize-memory-leak--/` 目录为空），无法逐条重放 entry 序列。fixture 按
- * two-state-convergence §2.1 主审实测的「最后快照」形态分布构造（39 子代理 id =
+ * two-state-convergence §2.1 主审实测的「最后快照」形态分布构造（39 record id =
  * 8 chat 轮终幽灵 + 29 one-shot 轮终 + 2 中断收尾；观察时点 2 条真在跑的 id 已被
  * 其后到轮终 entry 覆盖，不占独立行——同 id 后到覆盖语义），并以存活旁证交叉锚定：
  * `agent/subagents/<cwd>/records/` 恰有 39 个 mainSessionId=01a09f83 的 record 快照

@@ -4,7 +4,6 @@ import { BashOutputBlock, ImageThumb, ToolResultImages } from '@taiji/ui'
 import { _resetImageCacheForTest, setImageCacheWritePort, truncateToUtf8Prefix } from '@taiji/core/domain/chat'
 import type { Message } from '@taiji/shared'
 import { mockChatProvide } from './helpers'
-import { MAX_STREAM_LINES, streamTailView } from '../streaming-fence-tail'
 
 const DISPLAY_MAX_BYTES = 64 * 1024
 const TRUNCATION_MARKER = 'panel.message.bashOutputTruncated'
@@ -148,12 +147,14 @@ describe('BashOutputBlock 展示预算', () => {
   })
 })
 
-// ======================================================================
-// ← streaming-fence-tail.test.ts（机械合并）
-// 流式期未闭合代码块的尾部视窗纯函数（thinking-liveness 后续「机制 1」）：
-// 取 content 尾部最多 maxLines 行；不足则全量、omitted=0；maxLines ≤ 0 不呈现任何行。
-// ======================================================================
-const tailLines = (n: number): string => Array.from({ length: n }, (_, i) => `l${i + 1}`).join('\n')
+// ── streamTailView 流式尾窗（自同目录 streaming-fence-tail.test.ts 并簇：同为聊天输出预算域纯函数）──
+/**
+ * streaming-fence-tail（thinking-liveness 后续「机制 1」）：流式期未闭合代码块的尾部视窗纯函数。
+ * 契约：取 content 尾部最多 maxLines 行；不足则全量、omitted=0；maxLines ≤ 0 不呈现任何行。
+ */
+import { MAX_STREAM_LINES, streamTailView } from '../streaming-fence-tail'
+
+const lines = (n: number): string => Array.from({ length: n }, (_, i) => `l${i + 1}`).join('\n')
 
 describe('streamTailView', () => {
   it('空串 / 不足上限 → 全量呈现，omitted = 0', () => {
@@ -168,7 +169,7 @@ describe('streamTailView', () => {
   })
 
   it('长代码：视窗 = 最后 maxLines 行（每帧 layout 成本有上界），omitted 为省略行数', () => {
-    const content = tailLines(2000)
+    const content = lines(2000)
     const v = streamTailView(content, MAX_STREAM_LINES)
     expect(v.omitted).toBe(2000 - MAX_STREAM_LINES)
     expect(v.text.split('\n')).toHaveLength(MAX_STREAM_LINES)

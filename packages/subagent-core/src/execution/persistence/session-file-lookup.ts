@@ -21,7 +21,7 @@ import { readIdentityHeader, readIdentityTail } from "./session-reconstructor.ts
  * @param sessionDir 目标目录（getSubagentSessionDir(mainSessionId)——与创建点路径公式
  *        同源；fork 派发的文件由 pi 启动期立即创建（forkFrom 同步写盘），identity
  *         entry 由子进程 session_start hook 落——spawn 后反查即可命中）。
- * @param subagentId 子代理 id（identity entry 的 data.id 匹配键）。
+ * @param subagentId record id（identity entry 的 data.id 匹配键）。
  * @returns 匹配到的 session 文件绝对路径；目录不可读 / 无匹配返回 undefined（不抛，
  *          不重试不轮询——调用方按需触发，未命中保持诚实未知）。
  */

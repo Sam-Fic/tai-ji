@@ -1,5 +1,5 @@
 /**
- * W5 → F7（remote-host-parity）演进：session-lifecycle create 的 workspace.record调用面。
+ * W5 → F7（remote-host-parity）演进：session-lifecycle create 的 workspace.record 调用面。
  *
  * [F7 重写] 原「create cwd 不存在时静默降级 homedir」已退役（T002 配套必改 2）——
  * resolveCreateCwd 对显式路径不命中 existsSync 改抛 cwd_not_found（零创建、子代理不触达）；
@@ -101,7 +101,7 @@ describe('W5: session-lifecycle create 子代理调用（homedir 过滤归位 se
     fsMock.existsSync.mockImplementation((p?: string) => p === homedir())
     const { lifecycle, recordFn } = makeMocks()
     await lifecycle.create('', 'empty-select')
-    // [方案A] 空串（E7 两空场景）落 homedir，lifecycle 子代理（service 层 homedir 检查负责过滤）
+    // [方案A] 空串（E7 两空场景）落 homedir，lifecycle record（service 层 homedir 检查负责过滤）
     expect(recordFn).toHaveBeenCalledTimes(1)
     expect(recordFn).toHaveBeenCalledWith(homedir())
   })

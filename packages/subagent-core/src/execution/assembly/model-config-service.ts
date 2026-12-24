@@ -124,7 +124,7 @@ export class ModelConfigService {
   private _ctxThinking: string | undefined;
   /**
    * [subagent-model-switch §6.2] chat 域用户覆盖记账内存表（进程内当前意图）。
-   * 键 = chat 域 subagent 子代理 id（workflow run 级覆盖已随 workflow 域重做移除——
+   * 键 = chat 域 subagent record id（workflow run 级覆盖已随 workflow 域重做移除——
    * run 级模型由新域 run log 的 model.overridden 事件承载，不经本表）。
    * 持久化权威 = chat 域 record.modelOverride 事件，本表是「进程内当前意图」的读侧
    * （设计读取规则：解析第 0 层读宿主内存表；内存 miss 按域重建）——写入点 = setModel

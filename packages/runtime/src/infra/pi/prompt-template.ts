@@ -9,8 +9,8 @@
  * 镜像 pi prompt-templates（锚点 @earendil-works/pi-coding-agent 1.8.0
  * dist/core/prompt-templates.js）：parseCommandArgs / substituteArgs 逐字窄镜像。
  * 镜像而非 import 的原因与 skill-injector 的 pi 镜像同款：pi 包 exports 白名单不放出
- * 深路径，包根 import 会把 TUI 全量依赖拖进 tsup bundle。golden 探针防漂移归 L7
- * （spec/probes 与 pi 实装 diff）。
+ * 深路径，包根 import 会把 TUI 全量依赖拖进 tsup bundle。golden 探针（对拍 node_modules
+ * 实装 dist/core/prompt-templates.js）= pi-semantics-bundle-3.test.ts（PS-119 段）。
  *
  * 模板清单/路径 = client.getCommands() 的 source:'prompt' 条目（sourceInfo?.path 指向
  * .md 模板文件，正文 = stripFrontmatter 后的 body）。展开时机 = dispatcher 受理段
@@ -18,7 +18,7 @@
  * 未命中 / 文件读取失败 fail-open 返回原文（按普通消息投递，不丢消息）。
  */
 import { readFileSync } from 'node:fs'
-import { stripFrontmatterPi } from './skill-injector.js'
+import { stripFrontmatterPi } from '../../utils/pi-frontmatter.js'
 
 /**
  * Parse command arguments respecting quoted strings (bash-style)

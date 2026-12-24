@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Probe, rmRf } from "./harness.mjs";
+import { ASSEMBLY_FAILURE_EXIT, JSON_PRINT_INDENT, Probe, rmRf } from "./harness.mjs";
 import { ModelConfigService } from "../../packages/subagent-core/src/execution/assembly/model-config-service.ts";
 import { readEffectiveModelTiers } from "../../packages/subagent-core/src/execution/assembly/model-tiers.ts";
 
@@ -24,7 +24,7 @@ function writeGlobalTiers(tiers) {
   mkdirSync(join(agentDir, "config"), { recursive: true });
   writeFileSync(
     join(agentDir, "config", "model-tiers.json"),
-    JSON.stringify({ version: 1, tiers }, null, 2),
+    JSON.stringify({ version: 1, tiers }, null, JSON_PRINT_INDENT),
   );
 }
 
@@ -103,5 +103,5 @@ main()
     console.error(`[b22] assembly failure (exit 2): ${err?.stack ?? err}`);
     console.log(`RESULT fail=${probe.fail + 1} pass=${probe.pass}`);
     if (dataDir) rmRf(dataDir);
-    process.exit(2);
+    process.exit(ASSEMBLY_FAILURE_EXIT);
   });

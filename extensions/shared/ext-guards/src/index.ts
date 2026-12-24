@@ -97,7 +97,7 @@ export function toErrorMessage(e: unknown): string {
 }
 
 /**
- * 判断 value 是否为非 null、非数组的 object（`子代理` 语义本义：可按字符串键安全取值）。
+ * 判断 value 是否为非 null、非数组的 object（`Record` 语义本义：可按字符串键安全取值）。
  *
  * canonical 来自 ext-simplify-17 D3（排数组严版，设计文档
  * docs/architecture/ext-simplify-17-shared-extraction.md §3.1）。

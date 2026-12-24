@@ -199,7 +199,7 @@ ALLOWLIST: dict[str, str] = {
     "scripts/usage-ledger/probe-budget.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-clear.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-cursor-corrupt.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
-  "scripts/model-tiers-probe/b16-delete-session.ts": "model-tiers B16 删会话级联探针：tmp 树内合成 session 夹具 + 会话覆盖表/旁域文件预置三写点（登记表 §4 ㉗）",
+    "scripts/model-tiers-probe/b16-delete-session.ts": "model-tiers B16 删会话级联探针：tmp 树内合成 session 夹具 + 会话覆盖表/旁域文件预置三写点（登记表 §4 ㉗）",
     "scripts/usage-ledger/probe-ingest-main.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-ledger-idempotent.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
     "scripts/usage-ledger/probe-quantile-math.mjs": "usage-ledger 探针：tmp 树内合成 session 夹具（登记表 §4 ㉔）",
@@ -228,6 +228,12 @@ ALLOWLIST: dict[str, str] = {
     # 提及 getSessionsDir() 目录公式——非写点（文件为只读统计扫描，
     # R1 allowlist 同名登记在案）。
     "packages/runtime/src/services/usage/usage-ingest-service.ts": "usage 统计扫描服务：JSDoc 注释行提及会话目录公式（非写点，只读统计扫描）",
+    # 2026-12-22 增补（CI sessions-surface 面）：session-reader 只读发现层的存储树路径
+    # 公式行（resolveStoreSubagentSessionsDir：<root>/<mainSessionId>/subagents/sessions/，
+    # shared getSessionStoreDir 同公式镜像，对拍机检锚点 check-artifact-dir-formula-sync）——
+    # 零写调用的读侧路径推导（探针扫描①命中 = join 参数 agentDir 与 'sessions' 字面量同现），
+    # 非 pi 直写点（§4 ⑦ 同族非写点注记）。
+    "extensions/universal/session-reader/src/discovery/roots.ts": "session-reader 存储树路径公式（只读发现层，非写点）",
 }
 
 # ---------------------------------------------------------------------------

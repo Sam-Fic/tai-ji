@@ -106,7 +106,7 @@ const reconcileRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {})
 const turnSettledRecord = (id: string, extra: Partial<ReconcileNotifyRecord> = {}): ReconcileNotifyRecord =>
   reconcileRecord(id, { status: "idle", closedReason: undefined, stopReason: "stop", ...extra });
 
-/** 静态对账事实源（子代理 / entries 直给，调用计数可断言）。 */
+/** 静态对账事实源（records / entries 直给，调用计数可断言）。 */
 function makeSource(records: ReconcileNotifyRecord[], entries: unknown[] = []) {
   return {
     listReconcileRecords: vi.fn(() => records),

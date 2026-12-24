@@ -2,7 +2,7 @@
 //
 // 锁定 subagent 文件族目录公式契约（[session-store-layout-inversion D2/D3]）：
 // 分区键 = mainSessionId，落点 = session 存储树 `<root>/<mainSessionId>/subagents/`。
-// sessions / 子代理 / model-switch 三目录同树（同一 mainSessionId 分区），随会话删除
+// sessions / records / model-switch 三目录同树（同一 mainSessionId 分区），随会话删除
 // 整树回收；漂移会导致同一子代理的三族文件分落两棵树（GC/重建互相找不到）。
 import * as path from "node:path";
 
@@ -85,7 +85,7 @@ describe("getSubagentSessionDir", () => {
 });
 
 describe("getSubagentRecordsDir", () => {
-  it("returns <root>/<mainSessionId>/subagents/子代理", () => {
+  it("returns <root>/<mainSessionId>/subagents/records", () => {
     const result = getSubagentRecordsDir(SID, DATA_DIR);
     expect(result).toBe(path.join(getSessionStoreDir(DATA_DIR), SID, "subagents", "records"));
   });

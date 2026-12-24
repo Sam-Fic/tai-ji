@@ -1,6 +1,6 @@
 import type { Message, Segment, SegmentsMetadataFile } from '@taiji/shared'
 import { extractLastMessageId } from '@taiji/shared'
-import type { PiSessionEntry, PiHistoryToolResult, PiSessionCustomEntry } from './pi-protocol.js'
+import type { PiSessionEntry, PiHistoryToolResult } from './pi-protocol.js'
 import { convertPiHistory } from './message-converter.js'
 import { applyEntryEndTimes, computeActivePathEntries, mapSessionEntries } from './session-entry-mapper.js'
 

@@ -1,6 +1,6 @@
 {
   "name": "@zhushanwen/session-delivery",
-  "version": "2.3.2",
+  "version": "3.0.0",
   "description": "Session message delivery kernel: zero-pi-dependency strategy layer for accept-time single-message dispatch, delivery-ack anchors, outbox persistence contract and startup slot verification",
   "main": "src/index.ts",
   "module": "src/index.ts",

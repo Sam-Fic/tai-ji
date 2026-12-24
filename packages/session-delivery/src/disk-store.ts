@@ -21,9 +21,9 @@
  * - `{"t":"ok","id":...,"at":...}`：已证实行（写点 markOk 已随重放退役）——仅由
  *   历史文件产生，读侧折叠进 okIds（可丢加速索引：折叠只填 okIds 不删子代理）。
  *
- * 读取 = 全量行序重放（后行覆盖前行）：子代理建记录 / settled·ack 进终局集 / discard
- * 进弃置集 / meta 并入记录 meta / ok 进已证实集。同 id 先 discard 后子代理 = 记录复活
- * （新承诺覆盖弃置）；同 id 先 settled 后子代理 = 判重保持（终局集不撤销——宁可误吞
+ * 读取 = 全量行序重放（后行覆盖前行）：record 建记录 / settled·ack 进终局集 / discard
+ * 进弃置集 / meta 并入记录 meta / ok 进已证实集。同 id 先 discard 后 record = 记录复活
+ * （新承诺覆盖弃置）；同 id 先 settled 后 record = 判重保持（终局集不撤销——宁可误吞
  * 不误重投）。
  *
  * 目录改名兼容：目录 `delivery-outbox/` → `delivery-records/` 的迁移由装配方负责

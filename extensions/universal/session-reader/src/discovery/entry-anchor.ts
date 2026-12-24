@@ -52,7 +52,7 @@ const SUBAGENT_RECORD_ENTRY_V2 = 2
  *   **锚只取自终态条**：registered 条目不携带 engineHandle，且设计 D1 裁决
  *   「sessionRef 双键取自终态条」；kind 非法 = unknown-kind 跳过。v1 全量快照形态
  *   已随兼容层删除，不再命中，2026-09-30 登记 §3.3）；
- * - `data.id === saId`（子代理 id 即 sa-id，subagent-access.ts `sa-${uuid}`）
+ * - `data.id === saId`（record id 即 sa-id，subagent-access.ts `sa-${uuid}`）
  * - `engineHandle.sessionRef.sessionId` / `.dbPath` 均为非空 string（F8 双键齐判据的
  *   锚字段部分；pi 子代理的 sessionRef 无 dbPath → 天然不命中，无需 engine 判别）
  */

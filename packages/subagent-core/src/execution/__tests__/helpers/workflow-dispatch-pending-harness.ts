@@ -45,7 +45,7 @@ export function makeWorkflowRecord(id: string, parentRunId = PARENT_RUN_ID): Sub
 }
 
 /** 出生/复活两用例共用的 WorkflowDispatch 直构夹具（行为零变化的原两份 makeDeps）。
- *  返回形状由实现推断（deps / dispatch / 子代理 / 两个登记捕获桩），消费方只解构。 */
+ *  返回形状由实现推断（deps / dispatch / record / 两个登记捕获桩），消费方只解构。 */
 export function makeDispatchPendingHarness() {
   const identity: ResolvedIdentity = {
     agent: "general-purpose",

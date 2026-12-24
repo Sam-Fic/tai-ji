@@ -36,7 +36,7 @@ export interface ChatLogSnapshotView {
   lastModel?: { provider: string; modelId: string }
   inflight: InflightSnapshot
   pending?: Message[]
-  /** 提示记录段（快照整体替换后按序重投影，core notice-子代理单点应用）。 */
+  /** 提示记录段（快照整体替换后按序重投影，core notice-record 单点应用）。 */
   notices: NoticeRecord[]
   /** notice 累计字节预算裁剪诊断（droppedCount > 0 表示快照显式省略了记录）。 */
   noticeDiagnostics: ChatLogNoticeDiagnostics

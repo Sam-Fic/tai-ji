@@ -15,7 +15,7 @@
 /** 右抽屉 tab 位（容器扩展点统一设计 §7.2「容器类型去枚举」）：从编译期联合降为开放字符串。
  * 去枚举原因：tab 位是 ContentSlotRegistry 的开放容器位（插件声明 drawer.tab 后派生出新成员，
  * 封闭联合无法表达）；终态成员集合由运行时已知值常量 + 注册表派生视图承接，内置 8 员 =
- * RIGHT_DRAWER_TAB_IDS（git 变更集 / files 文件 / subagent 子代理只读对话流 / bashTask 后台命令详情
+ * RIGHT_DRAWER_TAB_IDS（git 变更集 / files 文件 / subagent record 只读对话流 / bashTask 后台命令详情
  * / plan 计划文档 / btw 旁路线 / trace session-trace 条目详情 / toolCall 工具调用）。
  * 旧 doc/detail 入口与 activeTab 由 coordination / content-slots 归一为 files（不保留独立 tab 位）。
  * workflow 不入右抽屉（[2026-10-19 用户裁决] drawer workflow tab 删除，workflow 唯一入口 =

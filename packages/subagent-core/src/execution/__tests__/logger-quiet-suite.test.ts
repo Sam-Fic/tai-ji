@@ -4757,7 +4757,7 @@ describe("[UF-1] subagent-store 据事件流折叠重建（跨重启空内存场
     //    是打破负缓存的信号源）。
     expect(fs.existsSync(`${file}${BINDING_SIDECAR_EXT}`)).toBe(false);
 
-    // ④ 除名内存源（archive 对 running 子代理 = 纯内存除名，零写侧），让末次扫描
+    // ④ 除名内存源（archive 对 running record = 纯内存除名，零写侧），让末次扫描
     //    只走磁盘层：反查命中 → 打破负缓存 → 正常探测重建 → 可见。
     store.archive(rec);
     const records = store.collectRecords(10, "all", undefined);
@@ -5052,7 +5052,7 @@ describe("[W0 / D1] binding 载荷 stepIndex（生产构造点）与折叠重建
     expect(payload.stepIndex).toBe(12);
     expect(payload.origin).toBe("workflow");
     expect(payload.parentRunId).toBe("wf-run-step");
-    // 无 stepIndex 子代理（tool 来源 / 旧调用方）→ 载荷 undefined（序列化自然缺省）
+    // 无 stepIndex record（tool 来源 / 旧调用方）→ 载荷 undefined（序列化自然缺省）
     const toolRecord = createSubagentState("sa-step-none", {
       agent: "general-purpose",
       model: "prov/model-1",
@@ -5553,7 +5553,7 @@ describe("SubagentService", () => {
       return Reflect.get(service, "store") as SubagentStore;
     }
 
-    /** 构造一个 running background 子代理（带 controller）并注册到 store。 */
+    /** 构造一个 running background record（带 controller）并注册到 store。 */
     async function registerRunningBackground(service: SubagentService, id: string): Promise<SubagentState> {
       const controller = new AbortController();
       const record = createSubagentState(id, {
@@ -5570,7 +5570,7 @@ describe("SubagentService", () => {
       return record;
     }
 
-    /** 构造一个 running sync 子代理（无 controller）并注册到 store。 */
+    /** 构造一个 running sync record（无 controller）并注册到 store。 */
     async function registerRunningSync(service: SubagentService, id: string): Promise<SubagentState> {
       const record = createSubagentState(id, {
         agent: "general-purpose",
@@ -5603,7 +5603,7 @@ describe("SubagentService", () => {
       return record;
     }
 
-    it("dispose 时有 running background 子代理 → controller 被 abort", async () => {
+    it("dispose 时有 running background record → controller 被 abort", async () => {
       const service = new SubagentService({ cwd: agentDir, modelService });
       service.initSession({ pi: makePi(), sessionId: "s1" });
 
@@ -5618,7 +5618,7 @@ describe("SubagentService", () => {
       expect(record.controller!.signal.aborted).toBe(true);
     });
 
-    it("dispose 时无 running 子代理 → 不报错，正常清理", async () => {
+    it("dispose 时无 running record → 不报错，正常清理", async () => {
       const service = new SubagentService({ cwd: agentDir, modelService });
       service.initSession({ pi: makePi(), sessionId: "s1" });
 
@@ -5643,7 +5643,7 @@ describe("SubagentService", () => {
       expect(record.controller!.signal.aborted).toBe(true);
     });
 
-    it("sync 子代理（无 controller）→ dispose 跳过（不因 undefined controller 出错）", async () => {
+    it("sync record（无 controller）→ dispose 跳过（不因 undefined controller 出错）", async () => {
       const service = new SubagentService({ cwd: agentDir, modelService });
       service.initSession({ pi: makePi(), sessionId: "s1" });
 
@@ -5790,7 +5790,7 @@ describe("SubagentService", () => {
       return Reflect.get(service, "store") as SubagentStore;
     }
 
-    /** 手动构造 running background 子代理（带 controller）并注册到 store（绕过 execute/spawn）。 */
+    /** 手动构造 running background record（带 controller）并注册到 store（绕过 execute/spawn）。 */
     async function injectRunningBackground(service: SubagentService, id: string): Promise<SubagentState> {
       const controller = new AbortController();
       const record = createSubagentState(id, {
@@ -5863,7 +5863,7 @@ describe("SubagentService", () => {
     // ── T-NFR-8 dispose emit pending:unregister(reason=failed) ──
     //
     // [T2 AC-4.3 双重记录一致性] 进程退出时 running 子代理随 detached promise 丢弃，
-    // finalizeRecord 不会再跑。dispose 中为每个 running 子代理 emit pending:unregister，
+    // finalizeRecord 不会再跑。dispose 中为每个 running record emit pending:unregister，
     // 让 pending-notifications 清理 registry entry，避免两侧状态不一致。
     // 此组验证该 emit 路径。
 
@@ -5905,7 +5905,7 @@ describe("SubagentService", () => {
       const unregisterCalls = pi.events.emit.mock.calls.filter(
         (call: unknown[]) => call[0] === "pending:unregister",
       );
-      // 只有 2 个 running 子代理 emit，终态的 bg-done 不 emit
+      // 只有 2 个 running record emit，终态的 bg-done 不 emit
       expect(unregisterCalls).toHaveLength(2);
       // 确认终态子代理未被 emit
       expect(pi.events.emit).not.toHaveBeenCalledWith(
@@ -6022,7 +6022,7 @@ describe("[§1.4 (a)] pi 绑定作废（dispose 收尾 + 显式作废转发）",
 
 
 
-/** chatMode idle 子代理（第一回合已完成，等待续聊）。sessionFile 由调用方覆盖为 agentDir 下路径。 */
+/** chatMode idle record（第一回合已完成，等待续聊）。sessionFile 由调用方覆盖为 agentDir 下路径。 */
 function makeIdleRecord(id = "sa-chat"): SubagentState {
   const record = createSubagentState(id, {
     agent: "general-purpose",
@@ -6517,7 +6517,7 @@ interface ParentGuardInternals { // oe-exempt:20261205:framework:测试夹具 in
   };
 }
 
-/** 构造一个 chatMode idle 子代理（message/close action 的典型目标态）。 */
+/** 构造一个 chatMode idle record（message/close action 的典型目标态）。 */
 function makeRecord(
   id: string,
   mainSessionId: string,
@@ -7255,7 +7255,7 @@ afterEach(() => {
     // settle → notifyComplete），子代理留 store。旧 hasRunningBackground 按
     // mode==="background" 计数 → 对该子代理恒 true → notify 恒挂 60s 合并窗口，
     // 主 agent 的续聊回复固定延迟 60s（G1 失效）。修复后排除 isIdle（timer armed）
-    // 子代理 → 立即 flush。
+    // record → 立即 flush。
     const handle = await service.execute({ task: "do something", slug: "test" });
     await vi.waitFor(() => expect(fake.runs).toHaveLength(1), { interval: 1 });
     fake.runs[0]!.settle({ content: "first-round-done" });
@@ -7523,7 +7523,7 @@ afterEach(() => {
     expect(h.pi?.appended ?? []).toHaveLength(0);
   });
 
-  it("活跃 subagent 子代理（内存 running）→ 不补注销（误注销活跃子代理的回归钉）", () => {
+  it("活跃 subagent record（内存 running）→ 不补注销（误注销活跃子代理的回归钉）", () => {
     setup();
     writeRegister("bg-live", "subagent");
     const h = makeBinding({ sessionFile });
@@ -7533,7 +7533,7 @@ afterEach(() => {
     expect(h.pi?.emitted ?? []).toHaveLength(0);
   });
 
-  it("活跃 subagent 子代理（仅磁盘 running）→ 不补注销", () => {
+  it("活跃 subagent record（仅磁盘 running）→ 不补注销", () => {
     setup();
     writeRegister("bg-disk", "subagent");
     const h = makeBinding({ sessionFile });
@@ -7542,7 +7542,7 @@ afterEach(() => {
     expect(h.pi?.appended ?? []).toHaveLength(0);
   });
 
-  it("终态 subagent 子代理（内存 closed，closedReason 有值）→ 差集补发注销（reason 直传 closedReason，status 经 mapReasonToStatus）", () => {
+  it("终态 subagent record（内存 closed，closedReason 有值）→ 差集补发注销（reason 直传 closedReason，status 经 mapReasonToStatus）", () => {
     setup();
     writeRegister("bg-done", "subagent");
     const h = makeBinding({ sessionFile });
@@ -7555,7 +7555,7 @@ afterEach(() => {
     expect(h.pi?.emitted ?? []).toHaveLength(0);
   });
 
-  it("终态 subagent 子代理（磁盘 idle+closedReason，桥接判据命中）→ 补发注销（reason 透传 closedReason；[subagent-observability §3.3.11④] 词表外值 status 落 unknown fail-visible）", () => {
+  it("终态 subagent record（磁盘 idle+closedReason，桥接判据命中）→ 补发注销（reason 透传 closedReason；[subagent-observability §3.3.11④] 词表外值 status 落 unknown fail-visible）", () => {
     setup();
     writeRegister("bg-old", "subagent");
     const h = makeBinding({ sessionFile });

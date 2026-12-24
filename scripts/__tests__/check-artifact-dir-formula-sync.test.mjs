@@ -246,6 +246,7 @@ const sharedStorePathsSrc = ({
   bgTasksSegment = 'background-tasks',
   viewFileSegment = 'session-view.md',
   subagentsSegment = 'subagents',
+  outboxFile = 'outbox.json',
 } = {}) =>
   [
     `export const ${STORE_SEGMENT_CONST} = '${storeSegment}'`,
@@ -282,6 +283,12 @@ const sharedStorePathsSrc = ({
           ``,
         ]
       : []),
+    // 第十二组（outbox 文件路径公式，MF-1-16）对拍权威函数
+    `export function getSessionOutboxPath(sessionId: string, dataDir?: string): string {`,
+    `  assertPiSessionId(sessionId)`,
+    `  return join(getSessionStoreDir(dataDir), sessionId, '${outboxFile}')`,
+    `}`,
+    ``,
   ].join('\n')
 
 const mirrorSystemPromptSrc = ({
@@ -453,7 +460,7 @@ const runtimeArchivePathsSrc = () =>
     ``,
   ].join('\n')
 
-// 第十二组（域 artifacts renderer 镜像）fixture：artifact-renderer-ports.ts artifactEntryAbsPath 模板字面量
+// 第十三组（域 artifacts renderer 镜像）fixture：artifact-renderer-ports.ts artifactEntryAbsPath 模板字面量
 // 裸字面量形态（浏览器 bundle 不能 import Node-only shared paths）。
 const rendererMainSrc = ({ storeSegment = 'ext-sessions', artifactsSegment = 'artifacts' } = {}) =>
   [
@@ -543,6 +550,20 @@ const coreSpillSrc = ({ reexport = true } = {}) =>
       : [`export { spillFilePath }`, ``]),
   ].join('\n')
 
+// 第十二组（outbox 文件路径公式，MF-1-16）fixture：契约文件名常量 + runtime outbox-store
+// （消费方必须经 shared getSessionOutboxPath，不得内联 join/OUTBOX_FILE_NAME）。
+const outboxContractSrc = ({ fileName = 'outbox.json' } = {}) =>
+  [`export const OUTBOX_FILE_NAME = '${fileName}'`, ``].join('\n')
+
+const runtimeOutboxStoreSrc = ({ useShared = true, inlineFormula = false } = {}) =>
+  [
+    `import { getSessionOutboxPath } from '@taiji/shared/paths'`,
+    ``,
+    ...(useShared ? [`export function outboxFileOf(sessionId: string, dataDir?: string): string {`, `  return getSessionOutboxPath(sessionId, dataDir)`, `}`] : []),
+    ...(inlineFormula ? [`function legacy(sessionId: string, dataDir: string) { return join(getSessionStoreDir(dataDir), sessionId, OUTBOX_FILE_NAME) }`] : []),
+    ``,
+  ].join('\n')
+
 /**
  * tmp mirror 工厂：目录布局对齐守卫 ROOT 相对路径（packages/shared/src、extensions/taiji/
  * system-prompt/src、packages/runtime/src/infra/pi、extensions/universal/base-tool-enhance/
@@ -551,7 +572,7 @@ const coreSpillSrc = ({ reexport = true } = {}) =>
  * overrides 覆盖任一侧公式（漂移注入点），missing 指定不落盘的文件。root/落盘/清理/
  * 守卫副本装置见 guard-mirror.mjs。
  */
-function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {}, srRoots = {}, sharedArchive = {}, srLedger = {}, runtimeArchive = {}, rendererRef = {}, rendererMain = {}, retryRules = {}, retryRulesEngine = {}, llmShared = {}, retryRulesPkg = {}, psp = {}, coreArtifacts = {}, spill = {}, missing = [] } = {}) {
+function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {}, srRoots = {}, sharedArchive = {}, srLedger = {}, runtimeArchive = {}, rendererRef = {}, rendererMain = {}, retryRules = {}, retryRulesEngine = {}, llmShared = {}, retryRulesPkg = {}, psp = {}, coreArtifacts = {}, spill = {}, outboxContract = {}, outboxStore = {}, missing = [] } = {}) {
   return makeGuardMirror({
     prefix: 'artifact-formula-fx-',
     files: {
@@ -574,6 +595,8 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
       'packages/extension-protocol/src/provider-store-paths.ts': providerStorePathsSrc(psp),
       'packages/subagent-core/src/execution/assembly/session-artifacts-dir.ts': coreSessionArtifactsDirSrc(coreArtifacts),
       'packages/subagent-core/src/workflow/persistence/paths.ts': coreSpillSrc(spill),
+      'packages/session-delivery/src/outbox.ts': outboxContractSrc(outboxContract),
+      'packages/runtime/src/services/session/outbox-store.ts': runtimeOutboxStoreSrc(outboxStore)
     },
     missing,
     script: SCRIPT,
@@ -624,9 +647,36 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
       // 第十一组（域 2，M2 组交付文件公式单点）：subagent-core artifacts 公式 + spill 薄壳
       expect(r.stdout).toContain(`域 2 artifacts 域段一致（'artifacts'，shared ${SHARED_FN} ↔ subagent-core sessionArtifactsDir）`)
       expect(r.stdout).toContain('域 2 workflow 持久化 paths 保持 workflowRunSpillDir re-export（公式单源，禁第二份 artifacts 字面量）')
-      // 第十二组（域 artifacts renderer 镜像）：artifact-renderer-ports.ts artifactEntryAbsPath 模板字面量
+      // 第十三组（域 artifacts renderer 镜像）：artifact-renderer-ports.ts artifactEntryAbsPath 模板字面量
       expect(r.stdout).toContain(`域 artifacts renderer 存储树根段一致（'ext-sessions'，shared ↔ renderer artifact-renderer-ports.ts 镜像）`)
       expect(r.stdout).toContain(`域 artifacts renderer 域段一致（'artifacts'，shared ${SHARED_FN} ↔ renderer artifact-renderer-ports.ts 镜像）`)
+      // 第十二组（outbox 文件路径公式，MF-1-16）
+      expect(r.stdout).toContain(`outbox 文件名一致（'outbox.json'，shared getSessionOutboxPath ↔ 契约 OUTBOX_FILE_NAME）`)
+      expect(r.stdout).toContain('runtime outbox-store 经 shared getSessionOutboxPath 推导（无旁路公式）')
+      expect(r.stdout).toContain('runtime outbox-store 零内联公式残留')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('漂移红（第十二组 outbox 文件名与契约常量不一致）→ exit 1，报双侧值', () => {
+    const fx = makeMirror({ outboxContract: { fileName: 'outbox-v2.json' } })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain("outbox 文件名漂移: shared='outbox.json' vs 契约='outbox-v2.json'")
+      expect(r.stderr).toContain('恢复动作')
+    } finally {
+      fx.cleanup()
+    }
+  })
+
+  it('漂移红（第十二组 runtime outbox-store 内联公式残留）→ exit 1', () => {
+    const fx = makeMirror({ outboxStore: { inlineFormula: true } })
+    try {
+      const r = fx.run()
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('runtime outbox-store 仍含内联公式残留')
     } finally {
       fx.cleanup()
     }

@@ -14,7 +14,7 @@ import type { IWorktreeService } from '../services/ports/worktree-service.js'
 export interface WorkspaceHandlerContext extends MessageHandlerContext {
   workspaceService: WorkspaceService
   /**
-   * worktree 域服务（可选）：workspace.record时后台 prefetch 默认远端。server 注入；
+   * worktree 域服务（可选）：workspace.record 时后台 prefetch 默认远端。server 注入；
    * 未注入（防御/测试）跳过，子代理主流程不受影响。
    */
   worktreeService?: IWorktreeService | null

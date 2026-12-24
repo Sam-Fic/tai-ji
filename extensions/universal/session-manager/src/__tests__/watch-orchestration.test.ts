@@ -315,7 +315,7 @@ describe("watch 应答 → 即时子代理（settle 路径）", () => {
 		// 即时 flush：首笔应答立即投递（无攒批窗延迟）
 		expect(delivered).toHaveLength(1);
 		const call = delivered[0]!;
-		expect(call.id).toBe(id1); // 子代理幂等键 = 本笔 notifyId（port.deliver 的 id）
+		expect(call.id).toBe(id1); // record 幂等键 = 本笔 notifyId（port.deliver 的 id）
 		expect(call.content).toBe(
 			'Managed session "child-1" (child-1) finished with status "completed". (fulfills 2 requests)',
 		);

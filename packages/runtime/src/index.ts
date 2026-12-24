@@ -1182,8 +1182,8 @@ async function main(): Promise<void> {
       onTraceSync: (sid, trigger) => {
         sessionService.syncTraceEntries(sid, trigger)
       },
-      // W18（data-source-governance P3.1）：自描述子代理 entry（subagent-record /
-      // 子代理）到达 → 派生缓存失效。sessionService 同
+      // W18（data-source-governance P3.1）：自描述 record entry（subagent-record /
+      // workflow-record）到达 → 派生缓存失效。sessionService 同
       // thinkingLevelState 的延迟解析模式（createAdapter 闭包先于 sessionService 构造，
       // 调用发生在 session 创建后，引用恒就绪）。
       onRecordEntriesInvalidated: (sid, customType) => {
@@ -1313,6 +1313,12 @@ async function main(): Promise<void> {
     // [消息域 L3] 保留：旧磁盘记录只读兼容层（close 回执 countUnsettledOf 计数与子代理
     // chat promise 域读侧），与 outbox 两态持久层并存，不承载未送达语义。
     createDeliveryStore: (sid) => createDiskDeliveryStoreForSession(sid),
+    // [消息域 L3] outbox 存储装配：未送达消息的唯一持久形态（每 session 一个 outbox.json，
+    // pending 数组 + lastDelivered 单槽）。单实例注入（load/save 自带 sessionId 参数）；
+    // registry 侧 verifyOutboxOnStartup 内部消费（takeStartupPlan 单槽校验 +
+    // createOutboxPresenceProbe pi entries 存在性探测），restore 完成边沿触发（session-service
+    // respawn restore 内核尾部）。
+    outboxStore: createOutboxStore(),
     // artifact 评论投递回执桥：delivered/非 checked rejected 按评论块裸标记回查 deliveryId；
     // checked 路径 rejected 经 registry onDeliveryRejected 直接带 id 桥入。
     onSettledMessage: (sid, msg, outcome) => {
@@ -1323,12 +1329,6 @@ async function main(): Promise<void> {
     onDeliveryRejected: (sid, deliveryId, reason) => {
       void commentService.onDeliveryRejected(sid, deliveryId, reason)
     },
-    // [消息域 L3] outbox 存储装配：未送达消息的唯一持久形态（每 session 一个 outbox.json，
-    // pending 数组 + lastDelivered 单槽）。单实例注入（load/save 自带 sessionId 参数）；
-    // registry 侧 verifyOutboxOnStartup 内部消费（takeStartupPlan 单槽校验 +
-    // createOutboxPresenceProbe pi entries 存在性探测），restore 完成边沿触发（session-service
-    // respawn restore 内核尾部）。
-    outboxStore: createOutboxStore(),
     // [A2 D-A2-2] skillNotice 广播通道（deliverText 注入的 notice 发布用）；组合根
     // messageBus 恒就绪，getter 形态与 SessionRecordsDeps 装配同款。
     getMessageBus: () => messageBus,

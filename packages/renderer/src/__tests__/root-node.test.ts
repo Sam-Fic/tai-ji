@@ -1548,7 +1548,7 @@ describe('workspaceStore.load 降级（T3.4）', () => {
 })
 
 describe('workspaceStore.record（热更新）', () => {
-  it('record(cwd) → 调 api.record并用返回的最新records覆盖 store', async () => {
+  it('record(cwd) → 调 api.record 并用返回的最新 records覆盖 store', async () => {
     const fresh = [mkRecord('/new', 400), mkRecord('/repo-a', 300)]
     mockRecord.mockResolvedValue(fresh)
     const store = useWorkspaceStore()
@@ -1558,7 +1558,7 @@ describe('workspaceStore.record（热更新）', () => {
     expect(store.defaultCwd).toBe('/new')
   })
 
-  it('子代理 RPC reject → 静默降级不抛（不阻断选目录流程）', async () => {
+  it('record RPC reject → 静默降级不抛（不阻断选目录流程）', async () => {
     mockRecord.mockRejectedValue(new Error('RPC timeout'))
     const store = useWorkspaceStore()
     // 不抛

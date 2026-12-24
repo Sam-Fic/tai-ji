@@ -11,20 +11,23 @@ import {
   DiskStoreReadError,
   type CustomPayload,
   type DeliveryEntriesFull,
+  type DeliveryEntriesProjection,
+  type DeliveryEntry,
   type DeliveryEntryStatus,
   type DeliveryHandleV2,
   type DeliveryIntent,
   type DeliveryLane,
   type DeliveryMessage,
   type DeliveryMeta,
-  type DeliveryPayload,
   type DiskDeliveryStore,
   type DiskStoreLoadAllResult,
   type OutboxIntent,
   type OutboxMessage,
   type OutboxState,
+  type OutboxStorage,
   createEmptyOutboxState,
   markAttempted,
+  markLastError,
   markDeliveredSlot,
   removePending,
   takeStartupPlan,
@@ -38,7 +41,6 @@ import {
   extractLastMessageId,
   isActiveTurnPhase,
   isMessageId,
-  markerLiteral,
 } from '@taiji/shared'
 import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 import { getDataDir } from '@taiji/shared/paths'
@@ -52,7 +54,8 @@ import { applySessionOccupancyTransition, userStoppedGate } from './event-interp
 import { piContentText } from '../../infra/pi/pi-protocol.js'
 import type { InputDisposition } from '../../infra/pi/pi-protocol.js'
 import { classifyPromptRejection, type PromptRejectionReason } from '../../infra/pi/pi-rejection.js'
-import { createOutboxPresenceProbe, type SyncOutboxStorage } from './outbox-store.js'
+import { createOutboxPresenceProbe } from './outbox-store.js'
+import { attachSegmentsSidecar } from './attachment-store.js'
 
 export interface SessionDeliveryDeps {
   getSession(sessionId: string): IManagedSessionView | undefined
@@ -63,7 +66,7 @@ export interface SessionDeliveryDeps {
   getWatermark?(sessionId: string): number | undefined
   notifySummaryUpsert?(sessionId: string): void
   createDeliveryStore?(sessionId: string): DiskDeliveryStore | undefined
-  outboxStore: SyncOutboxStorage
+  outboxStore: OutboxStorage
   onSettledMessage?: (sessionId: string, msg: DeliveryMessage, outcome: 'delivered' | 'rejected') => void
   /** checked 路径投递失败桥（此层持有 deliveryId；artifact 评论域回执来源）。 */
   onDeliveryRejected?: (sessionId: string, deliveryId: string, reason: string) => void
@@ -148,6 +151,7 @@ export function createDiskDeliveryStoreForSession(sessionId: string): DiskDelive
 export interface DeliverySubmitInput {
   content: string
   images?: Array<{ data: string; mimeType: string }>
+  /** 合法形态（裸 uuid 或 legacy u-<uuid>）沿用为领域 messageId；缺省/非法则 runtime 签发。 */
   clientUuid?: string
   intent?: DeliveryIntent
 }
@@ -260,8 +264,13 @@ export interface SessionDeliveryRegistry {
   peek(sessionId: string, clientUuid: string): DeliveryPeekOutcome | undefined
   edit(sessionId: string, clientUuid: string, input: DeliveryEditInput): Promise<DeliveryEditOutcome>
   drain(sessionId: string): Array<{ clientUuid: string; content: string; segments?: Segment[] }>
-  resync(sessionId: string, clientUuids: readonly string[]): Promise<string[]>
   entries(sessionId: string): DeliveryEntriesFull | undefined
+  /**
+   * 队列区帧数据源（session.delivery topic 唯一取数口）：outbox pending 全量 ∪ 内核
+   * active（按 messageId 去重，attempted/lastError 以 outbox 记录为准）+ delivered 窗口。
+   * 覆盖 flushOutbox 在 deferredVerify 窗跳过发送的已受理记录（内核 active 不含它们）。
+   */
+  deliveryProjection(sessionId: string): DeliveryEntriesProjection | undefined
   onRuntimeCreated?(cb: (sessionId: string) => void): () => void
   piQueueDepth(sessionId: string): number
   sendDirect(sessionId: string, content: string, meta?: DeliveryMeta): Promise<void>
@@ -303,7 +312,9 @@ function customDeliveryIdOf(details: unknown): string | undefined {
   return typeof d.deliveryId === 'string' && d.deliveryId !== '' ? d.deliveryId : undefined
 }
 
-const DELIVERY_CLIENT_ID_RE = new RegExp(`^(?:u-)?${MESSAGE_ID_UUID_SEGMENT}$`, 'i')
+// 严格小写（无 i 旗标，与 shared isMessageId 同口径）：大写形态会被 isMessageId / 末标记提取 /
+// outbox 形状门拒收，接受它只会与 bareMarkerId（只剥小写 u-）失配。
+const DELIVERY_CLIENT_ID_RE = new RegExp(`^(?:u-)?${MESSAGE_ID_UUID_SEGMENT}$`)
 
 export function isDeliveryClientId(value: unknown): value is string {
   return typeof value === 'string' && DELIVERY_CLIENT_ID_RE.test(value)
@@ -330,7 +341,8 @@ function deliveryIntentOf(intent: OutboxIntent): DeliveryIntent {
 }
 
 function imagesOfRecord(record: OutboxMessage): Array<{ data: string; mimeType: string }> {
-  const raw = record.meta?.['images']
+  // 显式字段优先；存量记录 meta.images 只读兼容回落
+  const raw = record.images !== undefined ? record.images : record.meta?.['images']
   if (!Array.isArray(raw)) return []
   return raw.filter(
     (i): i is { data: string; mimeType: string } =>
@@ -370,6 +382,8 @@ interface RegistryRuntimeState {
   client?: IPiEngine
   unsubClient?: () => void
   unsubSettled?: () => void
+  /** pi 队列文本快照（queue_update 帧；cancel 前置判据：目标末标记不在队即不调 clear_queue）。 */
+  queueTexts?: string[]
   revoking: boolean
   deferredVerify: boolean
   verifying: boolean
@@ -404,14 +418,23 @@ export function createSessionDeliveryRegistry(
       : null
   }
 
+  /**
+   * outbox 写盘单点。约定：**跨 await 的调用方必须先 fresh load**（`deps.outboxStore.load(sessionId)`）
+   * 再用新快照构造 next —— 用 await 前快照整写回会抹掉在途期间的并发 submit / 送达确认。
+   */
   function applyOutbox(sessionId: string, prev: OutboxState, next: OutboxState): void {
     if (JSON.stringify(prev) === JSON.stringify(next)) return
     deps.outboxStore.save(sessionId, next)
   }
 
-  function markOutboxAttempted(sessionId: string, messageId: string, lastError?: string): void {
+  function markOutboxAttempted(sessionId: string, messageId: string): void {
     const prev = deps.outboxStore.load(sessionId)
-    applyOutbox(sessionId, prev, markAttempted(prev, messageId, lastError))
+    applyOutbox(sessionId, prev, markAttempted(prev, messageId))
+  }
+
+  function markOutboxFailed(sessionId: string, messageId: string, lastError: string): void {
+    const prev = deps.outboxStore.load(sessionId)
+    applyOutbox(sessionId, prev, markLastError(prev, messageId, lastError))
   }
 
   function markDispatchingIfIdle(sessionId: string): void {
@@ -474,16 +497,6 @@ export function createSessionDeliveryRegistry(
     }
   }
 
-  function confirmDeliveredOf(sessionId: string, messageId: string): void {
-    const rt = runtimes.get(sessionId)
-    if (!rt || rt.disposed) return
-    const prev = deps.outboxStore.load(sessionId)
-    if (prev.pending.some((m) => m.messageId === messageId)) {
-      applyOutbox(sessionId, prev, markDeliveredSlot(prev, messageId))
-    }
-    rt.handle.confirmDelivered(messageId)
-  }
-
   function confirmHandledOf(sessionId: string, messageId: string): void {
     const rt = runtimes.get(sessionId)
     if (!rt || rt.disposed) return
@@ -527,21 +540,41 @@ export function createSessionDeliveryRegistry(
       const e = event as {
         type?: unknown
         message?: { role?: unknown; content?: unknown; customType?: unknown; details?: unknown }
+        steering?: unknown
+        followUp?: unknown
       }
       if (e.type === 'message_end') {
         confirmByMessageEnd(sessionId, e.message)
       } else if (e.type === 'compaction_end') {
         flushOutbox(sessionId)
         runtimes.get(sessionId)?.handle.flush()
+      } else if (e.type === 'queue_update') {
+        // pi 队列文本快照（cancel 前置判据输入；事件未到时保持 undefined → 回落 clearQueue 判定）
+        const strings = (v: unknown): string[] =>
+          Array.isArray(v) ? v.filter((t): t is string => typeof t === 'string') : []
+        state.queueTexts = [...strings(e.steering), ...strings(e.followUp)]
       }
     })
     if (changed) {
+      // 句柄换代 = 旧 pi 队列快照作废（陈旧 queueTexts 会让 cancel 前置判据误判「不在队」）
+      state.queueTexts = undefined
       warn('pi handle changed (respawned) — outbox startup verify, sid=', sessionId)
       void verifyOutboxOnStartupOf(sessionId)
     }
   }
 
   // ── 出站交接（port.send 的实现侧） ────────────────────────────────────────
+
+  /**
+   * 出站条目在册检查（取消在途窗口封口）：cancelEntryOf 对未 attempted 条目直接删
+   * outbox + 内核 cancel（条目离场）；在途 sendTextOutbound 每个 await 之后按同一
+   * 事实源（内核 active 条目集）重查，已撤销则直接返回不再出站。
+   */
+  function isLiveDeliveryEntry(sessionId: string, messageId: string | undefined): boolean {
+    if (messageId === undefined) return true
+    const rt = runtimes.get(sessionId)
+    return rt !== undefined && rt.handle.entriesFull().active.some((e) => e.id === messageId)
+  }
 
   async function sendTextOutbound(
     sessionId: string,
@@ -554,38 +587,64 @@ export function createSessionDeliveryRegistry(
     const messageId = textDeliveryIdOf(msg)
     userStoppedGate.consumeForExplicitDelivery(sessionId)
     const client = await deps.ensureActive(sessionId)
+    if (!isLiveDeliveryEntry(sessionId, messageId)) return { accepted: true }
     watchClient(sessionId, state, client)
     const injection = await injector.inject(client, payload.content, deps.getSession(sessionId)?.cwd)
+    if (!isLiveDeliveryEntry(sessionId, messageId)) return { accepted: true }
     const outboundText = messageId !== undefined ? appendMessageMarker(injection.text, messageId) : injection.text
     markDispatchingIfIdle(sessionId)
-    let disposition: InputDisposition | undefined
-    try {
-      const res = (await client.prompt(outboundText, payload.images, behavior)) as { disposition?: InputDisposition } | undefined
-      disposition = res?.disposition
-    } catch (e) {
-      settleDispatching(sessionId, 'reject-other')
-      if (messageId !== undefined && classifyBusyRejection(e) === 'compacting') {
-        warn('prompt rejected (compaction in progress) — retained pending, resend same id at compaction_end edge, sid=', sessionId, 'id=', messageId)
-        markOutboxAttempted(sessionId, messageId)
-        return { accepted: false, deferred: 'compaction-wait' }
-      }
-      if (messageId !== undefined) {
-        const lastError = errorMessageOf(e)
-        markOutboxAttempted(sessionId, messageId, lastError)
-        warn('delivery failed (retained pending, retry same id), sid=', sessionId, 'id=', messageId, lastError)
-        deps.onDeliveryRejected?.(sessionId, messageId, lastError)
-      }
-      throw e
-    }
+    const disposition = await promptOutboundWithCancelGate(sessionId, client, outboundText, payload, behavior, messageId)
+    if (disposition.cancelledWindow) return { accepted: true }
+    if (disposition.deferred) return { accepted: false, deferred: 'compaction-wait' }
+    if (disposition.threw) throw disposition.threw
     anchorDispatchAccepted(sessionId, msg)
     if (messageId !== undefined) {
       markOutboxAttempted(sessionId, messageId)
-      if (disposition === 'handled') confirmHandledOf(sessionId, messageId)
+      if (disposition.disposition === 'handled') confirmHandledOf(sessionId, messageId)
     }
     publishSkillNotices(deps.getMessageBus(), sessionId, outboundText, injection.notices, deps.getWatermark?.(sessionId), messageId ?? undefined)
     markSessionActive(sessionId)
     notifySummaryUpsertSafe(sessionId)
     return { accepted: true }
+  }
+
+  /**
+   * prompt 段拆出（sendTextOutbound 圈复杂度达标，metrics-gate maxCyclomatic=15）：
+   * ①prompt 在途 ②busy 拒绝分流 ③失败留痕三支的判定封装；行为与拆分前逐句等价
+   * （含每个 await 后的取消在途窗口重查）。
+   */
+  async function promptOutboundWithCancelGate(
+    sessionId: string,
+    client: ReturnType<typeof deps.ensureActive> extends Promise<infer T> ? T : never,
+    outboundText: string,
+    payload: { content: string; images?: Array<{ data: string; mimeType: string }> },
+    behavior: ReturnType<typeof toStreamingBehavior>,
+    messageId: string | undefined,
+  ): Promise<
+    | { cancelledWindow: true; deferred?: false; threw?: undefined; disposition?: undefined }
+    | { cancelledWindow?: false; deferred: true; threw?: undefined; disposition?: undefined }
+    | { cancelledWindow?: false; deferred?: false; threw: unknown; disposition?: undefined }
+    | { cancelledWindow?: false; deferred?: false; threw?: undefined; disposition: InputDisposition | undefined }
+  > {
+    try {
+      const res = (await client.prompt(outboundText, payload.images, behavior)) as { disposition?: InputDisposition } | undefined
+      if (!isLiveDeliveryEntry(sessionId, messageId)) return { cancelledWindow: true }
+      return { disposition: res?.disposition }
+    } catch (e) {
+      settleDispatching(sessionId, 'reject-other')
+      if (!isLiveDeliveryEntry(sessionId, messageId)) return { cancelledWindow: true }
+      if (messageId !== undefined && classifyBusyRejection(e) === 'compacting') {
+        warn('prompt rejected (compaction in progress) — retained pending, resend same id at compaction_end edge, sid=', sessionId, 'id=', messageId)
+        // 未交 pi（deferred）: attempted 保持 false（拒绝不算已交）
+        return { deferred: true }
+      }
+      if (messageId !== undefined) {
+        const lastError = errorMessageOf(e)
+        markOutboxFailed(sessionId, messageId, lastError)
+        warn('delivery failed (retained pending, retry same id), sid=', sessionId, 'id=', messageId, lastError)
+      }
+      return { threw: e }
+    }
   }
 
   async function sendCustomOutbound(
@@ -619,7 +678,6 @@ export function createSessionDeliveryRegistry(
         warn('custom send rejected (compaction in progress) — retained queued, retry at compaction_end edge, sid=', sessionId)
         return { accepted: false, deferred: 'compaction-wait' }
       }
-      deps.onDeliveryRejected?.(sessionId, detailsId, errorMessageOf(e))
       throw e
     }
     anchorDispatchAccepted(sessionId, msg)
@@ -705,6 +763,15 @@ export function createSessionDeliveryRegistry(
         deps.onSettledMessage?.(sessionId, msg, outcome)
         if (outcome === 'rejected') {
           warn('kernel delivery rejected (first-failure stop, retained pending), sid=', sessionId, failureLogPreview(msg))
+          // checked 路径投递失败桥（artifact 评论域回执）：评论投递的 deliveryId 只在
+          // custom payload details 上，text 回查不可达——本分支是消息域失败语义
+          //（first-failure stop + retained pending）下唯一的失败通知点，checked 桥在此
+          // 与 text 路径（onSettledMessage rejected）同点通知；重试 delivered 时评论域
+          // 经 onDeliveryReceipt 回执状态机收敛。
+          if (msg.payload.kind === 'custom') {
+            const deliveryId = customDeliveryIdOf(msg.payload.details)
+            if (deliveryId !== undefined) deps.onDeliveryRejected?.(sessionId, deliveryId, 'delivery rejected (first failure, may retry)')
+          }
         }
       },
     })
@@ -770,6 +837,55 @@ export function createSessionDeliveryRegistry(
     }
   }
 
+  /**
+   * clear_queue 全收后重投非目标文本（cancel 已收回 pi 整个队列）：
+   * - 命中 outbox 待送达记录（按末标记归身份）→ 删内核旧条目 + attempted 置回 false，
+   *   由 flushOutbox 同 id 重投（保留 images/intent，走同一出站装配）；
+   * - 非 outbox 归属文本（扩展直注等）→ 按原队列行为原样回注，不丢弃。
+   */
+  async function reinjectClearedTexts(
+    sessionId: string,
+    rt: SessionRuntime,
+    cleared: { steering: string[]; followUp: string[] },
+    excludeIds: ReadonlySet<string>,
+  ): Promise<void> {
+    const queues: Array<{ texts: readonly string[]; behavior: 'steer' | 'followUp' }> = [
+      { texts: cleared.steering, behavior: 'steer' },
+      { texts: cleared.followUp, behavior: 'followUp' },
+    ]
+    let requeued = false
+    for (const { texts, behavior } of queues) {
+      for (const text of texts) {
+        if (typeof text !== 'string' || text === '') continue
+        const markerId = extractLastMessageId(text)
+        if (markerId !== null && excludeIds.has(markerId)) continue
+        if (markerId !== null && isMessageId(markerId)) {
+          const state = deps.outboxStore.load(sessionId)
+          const record = state.pending.find((m) => m.messageId === markerId)
+          if (record !== undefined) {
+            const next: OutboxMessage = { ...record, attempted: false }
+            delete next.lastError
+            applyOutbox(sessionId, state, upsertPending(state, next))
+            try {
+              rt.handle.cancel(markerId)
+            } catch (e) {
+              warn('cancel: requeue kernel entry reclaim failed, sid=', sessionId, markerId, e)
+            }
+            requeued = true
+            continue
+          }
+        }
+        try {
+          await rt.client?.prompt(text, undefined, behavior)
+        } catch (e) {
+          warn('cancel: reinject of cleared non-outbox text failed, sid=', sessionId, e)
+        }
+      }
+    }
+    if (requeued) flushOutbox(sessionId)
+    rt.handle.flush()
+  }
+
   async function cancelEntryOf(sessionId: string, clientUuid: string): Promise<DeliveryCancelOutcome> {
     const rt = runtimes.get(sessionId)
     if (!rt) return { cancelled: false, reason: 'session delivery unknown' }
@@ -778,43 +894,55 @@ export function createSessionDeliveryRegistry(
     const state = deps.outboxStore.load(sessionId)
     const record = state.pending.find((m) => m.messageId === id)
     if (record === undefined) return { cancelled: false, reason: 'not found' }
-    try {
-      rt.handle.cancel(id)
-    } catch (e) {
-      warn('cancel: kernel entry reclaim failed (kept in-memory projection), sid=', sessionId, id, e)
-    }
-    if (record.attempted !== true) {
-      applyOutbox(sessionId, state, removePending(state, id))
-      const primitive = queuePrimitive(rt.client)
-      if (primitive) {
-        void primitive.clearQueue().catch((e: unknown) => warn('cancel: clear_queue failed, sid=', sessionId, e))
-      }
-      return {
-        cancelled: true,
-        content: record.content,
-        ...(record.segments !== undefined && record.segments.length > 0 ? { segments: record.segments as Segment[] } : {}),
-      }
-    }
-    const needle = markerLiteral(id)
-    let recalled = false
-    const primitive = queuePrimitive(rt.client)
-    if (primitive) {
-      try {
-        const cleared = await primitive.clearQueue()
-        recalled = [...cleared.steering, ...cleared.followUp].some((t) => typeof t === 'string' && t.includes(needle))
-      } catch (e) {
-        warn('cancel: clear_queue failed, sid=', sessionId, e)
-      }
-    }
-    if (!recalled) {
-      return { cancelled: false, reason: 'handed to pi and not recalled — revoke via delivered-layer tree rewind (session.revokeMessage)' }
-    }
-    applyOutbox(sessionId, state, removePending(state, id))
-    return {
+    const recalledOutcome = (): DeliveryCancelOutcome => ({
       cancelled: true,
       content: record.content,
       ...(record.segments !== undefined && record.segments.length > 0 ? { segments: record.segments as Segment[] } : {}),
+    })
+    // 未入队（从未交 pi / 明确失败）：本地直删，不触碰 pi 队列（clear_queue 会连带清掉别的消息）
+    if (record.attempted !== true || record.lastError !== undefined) {
+      applyOutbox(sessionId, state, removePending(state, id))
+      try {
+        rt.handle.cancel(id)
+      } catch (e) {
+        warn('cancel: kernel entry reclaim failed (kept in-memory projection), sid=', sessionId, id, e)
+      }
+      return recalledOutcome()
     }
+    // 已交 pi：先按 pi 队列快照（queue_update）判目标是否在队；不在队则不清队列
+    //（clear_queue 会连带清掉其它排队文本与 extension 直注的 custom 消息且无法回注），
+    // 快照缺席时回落 clear_queue 全收 → 按末标记分拣；未命中 = 不可撤，内核条目与 outbox 均不动
+    const matchesTarget = (t: string): boolean => extractLastMessageId(t) === id
+    const primitive = queuePrimitive(rt.client)
+    const notRecalled = (): DeliveryCancelOutcome => ({
+      cancelled: false,
+      reason: 'handed to pi and not recalled — revoke via delivered-layer tree rewind (session.revokeMessage)',
+    })
+    if (!primitive) return notRecalled()
+    if (rt.queueTexts !== undefined && !rt.queueTexts.some(matchesTarget)) return notRecalled()
+    let cleared: { steering: string[]; followUp: string[] }
+    try {
+      cleared = await primitive.clearQueue()
+    } catch (e) {
+      warn('cancel: clear_queue failed, sid=', sessionId, e)
+      return notRecalled()
+    }
+    const recalled = [...cleared.steering, ...cleared.followUp].some(
+      (t) => typeof t === 'string' && matchesTarget(t),
+    )
+    if (recalled) {
+      // await 后 fresh load（见 applyOutbox 约定）：clearQueue 在途期间可能并发 submit / 送达确认
+      const fresh = deps.outboxStore.load(sessionId)
+      applyOutbox(sessionId, fresh, removePending(fresh, id))
+      try {
+        rt.handle.cancel(id)
+      } catch (e) {
+        warn('cancel: kernel entry reclaim failed (kept in-memory projection), sid=', sessionId, id, e)
+      }
+    }
+    // 其余被全收的文本必须重投（否则滞留丢失）；目标命中时排除目标自身
+    await reinjectClearedTexts(sessionId, rt, cleared, new Set(recalled ? [id] : []))
+    return recalled ? recalledOutcome() : notRecalled()
   }
 
   function editEntryOf(sessionId: string, clientUuid: string, input: DeliveryEditInput): DeliveryEditOutcome {
@@ -839,6 +967,13 @@ export function createSessionDeliveryRegistry(
     delete next.lastError
     if (input.segments !== undefined) next.segments = input.segments
     applyOutbox(sessionId, state, upsertPending(state, next))
+    // segments 变更同步刷新 sidecar（与 attachSegments 同款 fire-and-forget，写失败 warn 不阻断 edit）；
+    // 空数组同 attachSegments 早退语义（不写 sidecar）
+    if (input.segments !== undefined && input.segments.length > 0) {
+      void attachSegmentsSidecar(sessionId, id, input.segments).catch((e: unknown) =>
+        warn('edit: segments sidecar write failed (non-blocking), sid=', sessionId, 'id=', id, e),
+      )
+    }
     rt.handle.flush()
     return { edited: true }
   }
@@ -1005,6 +1140,39 @@ export function createSessionDeliveryRegistry(
     return pending === undefined ? { closed: true } : { closed: true, pending }
   }
 
+  /**
+   * 队列区帧派生视图（outbox pending 全量 ∪ 内核 active 去重 + delivered 窗口）：
+   * flushOutbox 在 deferredVerify 窗会跳过 attempted 记录（不发内核），只取内核 projection()
+   * 会把这类已受理消息漏出队列区。内核 active 条目原样保留（字段即内核真值），
+   * outbox-only 记录按提交序补在 pending 尾部（attempted/lastError 取 outbox 记录）。
+   */
+  function mergedProjectionOf(sessionId: string): DeliveryEntriesProjection | undefined {
+    const rt = runtimes.get(sessionId)
+    if (!rt) return undefined
+    const base = rt.handle.projection()
+    const outbox = deps.outboxStore.load(sessionId)
+    const seenIds = new Set<string>(base.entries.map((e) => e.id))
+    const pendingEntries: DeliveryEntry[] = base.entries.filter((e) => e.state === 'pending')
+    const lane = laneOf(viewOf(sessionId))
+    for (const record of sortPending(outbox)) {
+      if (seenIds.has(record.messageId)) continue
+      const images = imagesOfRecord(record)
+      pendingEntries.push({
+        id: record.messageId,
+        state: 'pending',
+        lane,
+        intent: deliveryIntentOf(record.intent),
+        payload: { kind: 'text', content: record.content, ...(images.length > 0 ? { images } : {}) },
+        createdAt: record.createdAt,
+        updatedAt: record.createdAt,
+        attempted: record.attempted,
+        ...(record.lastError !== undefined ? { lastError: record.lastError } : {}),
+      })
+    }
+    const delivered = base.entries.filter((e) => e.state === 'delivered')
+    return { entries: [...pendingEntries, ...delivered] }
+  }
+
   const registry: SessionDeliveryRegistry = {
     getOrCreateDelivery(sessionId) {
       return ensureRuntime(sessionId).handle
@@ -1024,6 +1192,11 @@ export function createSessionDeliveryRegistry(
       const record = state.pending.find((m) => m.messageId === id)
       if (record === undefined) return
       applyOutbox(sessionId, state, upsertPending(state, { ...record, segments }))
+      // segments.json sidecar 唯一写入口（重开/历史读链按 messageId 回填 badge）：fire-and-forget，
+      // 写失败 warn 不阻断投递（badge 回填是增强面非投递正确性）
+      void attachSegmentsSidecar(sessionId, record.messageId, segments).catch((e: unknown) =>
+        warn('attachSegments: sidecar write failed (non-blocking), sid=', sessionId, 'id=', record.messageId, e),
+      )
     },
     submit(sessionId, input) {
       if (deps.isSessionArchived?.(sessionId) === true) {
@@ -1032,7 +1205,11 @@ export function createSessionDeliveryRegistry(
       if (viewOf(sessionId) === undefined) {
         throw new Error(`submit refused: session not registered (sid=${sessionId})`)
       }
-      const messageId = randomUUID()
+      // 合法 clientUuid（editAndResend 等调用方签发）沿用为领域 id；否则 runtime 签发
+      const messageId =
+        input.clientUuid !== undefined && isDeliveryClientId(input.clientUuid)
+          ? bareMarkerId(input.clientUuid)
+          : randomUUID()
       const intent = input.intent ?? 'interrupt-at-turn-boundary'
       const record: OutboxMessage = {
         messageId,
@@ -1040,7 +1217,7 @@ export function createSessionDeliveryRegistry(
         intent: toStreamingBehavior(intent),
         createdAt: Date.now(),
         attempted: false,
-        ...(input.images !== undefined && input.images.length > 0 ? { meta: { images: input.images } } : {}),
+        ...(input.images !== undefined && input.images.length > 0 ? { images: input.images } : {}),
       }
       const prev = deps.outboxStore.load(sessionId)
       applyOutbox(sessionId, prev, upsertPending(prev, record))
@@ -1074,6 +1251,8 @@ export function createSessionDeliveryRegistry(
         content: m.content,
         ...(m.segments !== undefined && m.segments.length > 0 ? { segments: m.segments as Segment[] } : {}),
       }))
+      // outbox 先置空再撤内核条目（帧装配读 outbox：反序会让 onChange 帧仍带旧 pending）
+      if (viewOf(sessionId) !== undefined) deps.outboxStore.save(sessionId, createEmptyOutboxState())
       for (const entry of [...rt.handle.entriesFull().active]) {
         try {
           rt.handle.cancel(entry.id)
@@ -1081,32 +1260,17 @@ export function createSessionDeliveryRegistry(
           if (!(e instanceof DeliveryReclaimError)) warn('drain: kernel cancel failed, sid=', sessionId, entry.id, e)
         }
       }
-      if (viewOf(sessionId) !== undefined) deps.outboxStore.save(sessionId, createEmptyOutboxState())
       const primitive = queuePrimitive(rt.client)
       if (primitive) {
         void primitive.clearQueue().catch((e: unknown) => warn('drain: clear_queue failed, sid=', sessionId, e))
       }
       return drafts
     },
-    async resync(sessionId, clientUuids) {
-      const rt = runtimes.get(sessionId)
-      if (!rt) return []
-      const state = deps.outboxStore.load(sessionId)
-      const pendingIds = new Set(state.pending.map((m) => m.messageId))
-      const probe = await createOutboxPresenceProbe({ readActivePiEntries: readActivePiEntriesOf(rt) })
-      const deduped: string[] = []
-      for (const clientUuid of clientUuids) {
-        const id = bareMarkerId(clientUuid)
-        if (!isMessageId(id)) continue
-        if (pendingIds.has(id)) continue
-        if (probe(id) === 'present') deduped.push(id)
-        else warn('resync: id not in outbox nor pi entries (kept on renderer), sid=', sessionId, id)
-      }
-      flushOutbox(sessionId)
-      return [...new Set(deduped)]
-    },
     entries(sessionId) {
       return runtimes.get(sessionId)?.handle.entriesFull()
+    },
+    deliveryProjection(sessionId) {
+      return mergedProjectionOf(sessionId)
     },
     piQueueDepth(sessionId) {
       const state = deps.outboxStore.load(sessionId)

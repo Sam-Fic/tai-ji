@@ -968,7 +968,7 @@ describe("model-thinking", () => {
     it('W1/切走已记忆模型：回包链两次 store 写之间的错配 flush 零写入，记忆双向保持', async () => {
       const h = mountCrossWrite()
       // 切走 X → Y：回包 applyLiveState({modelId:'p/Y'})，level 仍 'l'（X 纪元遗留——
-      // 旧 watch 在此 flush 写record(p/Y,'low') 污染，已结构性不可能）
+      // 旧 watch 在此 flush 写 record(p/Y,'low') 污染，已结构性不可能）
       const p = h.result.onModelSelect({ modelId: 'Y', provider: 'p' as ProviderId })
       h.pending[0].applyAndResolve('p/Y')
       await nextTick()
@@ -994,7 +994,7 @@ describe("model-thinking", () => {
       await nextTick()
       await p1
       // 切回 Y → X：回包 applyLiveState({modelId:'p/X'})，level 仍 'x'（Y 纪元的 max value——
-      // 旧 watch 在此 flush 写record(p/X,'max')，即真实 app 观测的 mem[flash] 被改写为 max）
+      // 旧 watch 在此 flush 写 record(p/X,'max')，即真实 app 观测的 mem[flash] 被改写为 max）
       const p2 = h.result.onModelSelect({ modelId: 'X', provider: 'p' as ProviderId })
       h.pending[1].applyAndResolve('p/X')
       await nextTick()
@@ -1024,7 +1024,7 @@ describe("model-thinking", () => {
       // 切 X → Y：armed={p/Y} 设立，switchModel RPC 在途（不 resolve——模型回包未到）
       const p = h.result.onModelSelect({ modelId: 'Y', provider: 'p' as ProviderId })
       // pi setModel 归一档位独立帧先落：store=(p/X,'x')（旧模型×新档位——
-      // 旧第三形态检查在此拦record(p/X,'max')，现结构性无记录路径）
+      // 旧第三形态检查在此拦 record(p/X,'max')，现结构性无记录路径）
       h.sessionRef.value = { modelId: 'p/X', thinkingLevel: 'x' }
       await nextTick()
       expect(lookup('p/X')).toBe('low')

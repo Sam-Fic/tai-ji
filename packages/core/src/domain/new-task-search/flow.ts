@@ -146,7 +146,7 @@ export type NewTaskFlowDepsWithLaunch = NewTaskFlowDeps & {
 }
 
 /**
- * workspace.record单一入口模式分流工厂（remote-host-parity F6/E17，T002 配套必改 1）。
+ * workspace.record 单一入口模式分流工厂（remote-host-parity F6/E17，T002 配套必改 1）。
  *
  * 三个记录调用点（dir-select.selectWorkspace / dir-select.confirmDirBrowser（远程浏览器确认）/
  * flow.adoptWorktreeCwd）全部经返回的 recordPort 收口，分流在本层单点实现：
@@ -746,7 +746,7 @@ export function useNewTaskFlow(deps: NewTaskFlowDepsWithLaunch) {
     pendingCwd.value = cwd
     // 热更新最近工作区列表（对齐 selectWorkspace：子代理写 runtime，刷新回补 store）。
     // F6 分流：路径来自远程 worktree.create 成功回执 = 主机已建，先登记再经单一入口
-    // 子代理（远程态必记录）。
+    // record（远程态必记录）。
     markRemoteKnownCwd(cwd)
     void workspaceStateSplit.record(cwd)
   }

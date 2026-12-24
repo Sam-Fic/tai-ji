@@ -335,7 +335,7 @@ export default [
   // 615 > 520 同型提额至 620（异步整建与投影实例生命周期同链内聚；静默门依赖实例
   // 私有喂入门状态，拆出需公开内部门语义，不拆）。
   // [U5 plan 冷路径归一 D6] buildInSegments planEntries 收集上浮（截断整建场景 plan
-  // 派生的喂数：收集在扫描产出消费点、派生在 session-子代理切换点——实例本体不持
+  // 派生的喂数：收集在扫描产出消费点、派生在 session-records 切换点——实例本体不持
   // plan，上浮是唯一不出实例边界的形态）净增 ~13 行代码，624 > 620 微超即提额至 640。
   {
     files: ['packages/runtime/src/services/session/events-projection.ts'],
@@ -444,7 +444,7 @@ export default [
       'max-lines': 'off',
     },
   },
-  // [HISTORICAL] session-records.ts 是子代理域唯一聚合中心（W18 派生缓存族 + 磁盘读侧/
+  // [HISTORICAL] session-records.ts 是 record 域唯一聚合中心（W18 派生缓存族 + 磁盘读侧/
   // 动作/引擎配置，冷热同源共用同一份 scan 派生代码——拆开会造成派生逻辑双份）。
   // 2026-09-19 reload-closeout D2 送达水位机制入列（发布门换基线 + 对账两条路径 + 定时器）
   // 时代码行越过 500。与 event-adapter 等 override 同型，拆分属独立重构任务。
@@ -483,14 +483,14 @@ export default [
       'max-lines': 'off',
     },
   },
-  // [H4 子代理持久化收敛 / D7 检查分级] store 外禁 import 子代理写点函数——
+  // [H4 record 持久化收敛 / D7 检查分级] store 外禁 import record 写点函数——
   // eslint no-restricted-imports 是模块边界一级拦截（新增写者在 import 面即报错），
   // grep 门（scripts/check-record-write-surface.mjs）降为文本级兜底（拦类方法调用
   // 与字面量写形态）。写点唯一入口 = RecordStore（packages/subagent-core/src/
   // execution/persistence/subagent-store.ts，豁免）；测试文件豁免（mock/替身形态非生产写点）。
   // 边界登记：manifest 写点是 ManifestStore 实例方法（writeManifest）——import 层
   // 拦不住（装配点构造合法），该面由 grep 门 R1 兜底；writeBinding /
-  // updateBinding（UF-1 绑定 sidecar）不在子代理终态写点收敛范围，不拦。
+  // updateBinding（UF-1 绑定 sidecar）不在 record 终态写点收敛范围，不拦。
   // barrel（packages/subagent-core/src/index.ts）零导出本组写函数，对外公开的符号不外泄。
   {
     files: ['packages/subagent-core/src/**/*.ts'],
@@ -877,10 +877,10 @@ export default [
       'max-lines': ['warn', { max: 1000, skipBlankLines: true, skipComments: true }],
     },
   },
-  // [H4 子代理持久化收敛] subagent-store 三轴拆分（2026-09-13 落地）：store 保留容器 +
+  // [H4 record 持久化收敛] subagent-store 三轴拆分（2026-09-13 落地）：store 保留容器 +
   // 意图原语的对外接口 + 有状态扫描（原 1450 提额过渡废止，现折算 677 → max 800 余量）；
   // 终态原语轴（subagent-store-terminal.ts，折算 275）与轮次簿记轴
-  // （subagent-store-rounds.ts，折算 101）在 500 基线内不设 override；重建与派生视图轴
+  // （subagent-store-turns.ts，折算 101）在 500 基线内不设 override；重建与派生视图轴
   // （subagent-store-rebuild.ts，折算 539）超 500 基线——纯派生视图/重建规则聚合（buildRecord
   // 单规则 + entry 重建族 + manifest 读写派生视图 + 缓存戳类型），按 u-2a 同款过渡设
   // max 700。D7 写点约束不变：七名写函数调用字面只留在 subagent-store.ts（轴文件经

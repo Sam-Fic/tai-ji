@@ -114,11 +114,11 @@ export const SubagentManageParams = Type.Object({
   // action:"list" → listParam OPTIONAL (all fields optional, defaults apply). Ignored by other actions.
   listParam: Type.Optional(Type.Object({
     includeFinished: Type.Optional(Type.Boolean({
-      description: "Include finished (done/failed/cancelled) records. Default false (running only).",
+      description: "Include finished (done/failed/cancelled) subagents. Default false (running only).",
     })),
     includeWorkflow: Type.Optional(Type.Boolean({
       description:
-        "Include workflow-dispatched records. Default false; pair with includeFinished:true for finished ones.",
+        "Include workflow-dispatched subagents. Default false; pair with includeFinished:true for finished ones.",
     })),
     // [subagent-domain-redesign §6.1 M2] 组过滤：只列出该组成员（组只含 tool 来源，
     // G3——includeWorkflow 缺省 false 不影响本过滤）。入参与 start `group` 参数同名值域
@@ -146,7 +146,7 @@ export const SubagentManageParams = Type.Object({
   // 才 abort 当前执行后归档（未结清投递不自动取消，回执附 pending:N）。
   closeParam: Type.Optional(Type.Object({
     subagentId: Type.String({
-      description: "REQUIRED for action:'close'. The subagentId to close (running or idle). Archives the record: hidden from list, recoverable, not terminal.",
+      description: "REQUIRED for action:'close'. The subagentId to close (running or idle). Archives the subagent: hidden from list, recoverable, not terminal.",
     }),
     force: Type.Optional(Type.Boolean({
       description:
@@ -200,7 +200,7 @@ export const SubagentMessageParams = Type.Object({
   // reopen）由 core forkFromHandler 检查链文案承载（D1，同 messageParam），此处不重复。
   forkFromParam: Type.Optional(Type.Object({
     sourceSubagentId: Type.String({
-      description: "REQUIRED for action:'fork-from'. The OLD subagentId whose history the new subagent inherits (pi engines only). Works for any idle record (disconnected, finished, or closed).",
+      description: "REQUIRED for action:'fork-from'. The OLD subagentId whose history the new subagent inherits (pi engines only). Works for any idle subagent (disconnected, finished, or closed).",
     }),
     prompt: Type.Optional(Type.String({
       description: "Continuation instruction. Omitted = standard handover frame (reconstruct done/remaining, continue). Whitespace-only treated as omitted.",
@@ -225,7 +225,7 @@ export const SubagentMessageParams = Type.Object({
 export const SubagentSetModelParams = Type.Object({
   subagentId: Type.String({
     description:
-      "Target subagent record id (from subagent_start / subagent_manage list). " +
+      "Target subagent id (from subagent_start / subagent_manage list). " +
       "Required. For workflow runs use workflow_control setModel instead.",
   }),
   model: Type.String({

@@ -150,7 +150,7 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
    */
   readonly groupId?: string;
   /**
-   * [组交付覆盖位判据输入] 直接父 subagent 子代理 id（SubagentView.
+   * [组交付覆盖位判据输入] 直接父 subagent record id（SubagentView.
    * parentSubagentId 同源透传）——isGroupMemberOfOwnBaseline 的 G4 比对段。
    */
   readonly parentSubagentId?: string;
@@ -163,7 +163,7 @@ export interface ReconcileNotifyRecord { // oe-exempt:20261101:wip:共享判据�
    * reopenGeneration 直读；磁盘重建源读 `.events` 事件流 fold（subagent-reopened /
    * subagent-turn-started 与 created 携带世代，旧 bound 行第四代兼容读折算同槽位；
    * 事件流是唯一事实源；旧事件 `epoch` 键读侧忽略 → 同义归 0）。主 session entry 源与 manifest 源不携带该字段
-   * ——两源只补「扫描缺员的 zcode 子代理」与「重建失败 orphan」，这些形态缺省按
+   * ——两源只补「扫描缺员的 zcode record」与「重建失败 orphan」，这些形态缺省按
    * 世代 0 语义退化 = 旧格式裸 id 键，行为与透传前一致（不引入新缺陷）。
    */
   readonly reopenGeneration?: number;
@@ -325,7 +325,7 @@ function indexGenerationKey(index: NotifyGenerationIndex, key: unknown, gen: num
  * 判定通道两条，任一命中即收：details.notifyId（主路径 payload 携带，notifier notify
  * 定值）/ details.deliveryId（port 受理时统一写入 details 的送达凭据键——与
  * envelope.id 同值）。世代 = details.reopenGeneration（payload 透传）。刻意不用 content 文本
- * 兜底、不收 details.id（子代理 id）：
+ * 兜底、不收 details.id（record id）：
  * content 内的子代理 id 文本会让回合条目误命中终态键 → 漏补投。痕迹收集宁滥勿缺
  * （多收集 → 该键漏补投，方向保守——反向误判才产生双投）。
  *

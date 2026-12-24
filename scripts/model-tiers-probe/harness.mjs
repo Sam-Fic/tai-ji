@@ -23,6 +23,11 @@ export function repoRoot() {
   throw new Error('probe must run with cwd = repo root (node_modules/.bin/pi not found)')
 }
 
+/** 探针退出码 2 = 装配失败（探针体启动前的基建错误，独立于 finish() 的 0/1 断言分码）。 */
+export const ASSEMBLY_FAILURE_EXIT = 2
+/** JSON.stringify 落盘缩进（夹具文件可读形态）。 */
+export const JSON_PRINT_INDENT = 2
+
 // 探针自身可能跑在 taiji 派发的进程里（bash env 继承 TAIJI_AGENT_DATA_DIR=真实
 // 数据目录 / PI_SUBAGENT_SELF_RECORD_ID=本会话 record）：进程级直接删除这两个键，
 // 断掉一切继承泄漏链（spawn 显式给的值不受影响）。探针本体不读这两个 env。

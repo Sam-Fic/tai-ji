@@ -226,7 +226,7 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
     expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
   })
 
-  it('降级：提示条可见（i18n 文案锚 + role=status），读口查询键 = (虚拟 id, 子代理 id)', async () => {
+  it('降级：提示条可见（i18n 文案锚 + role=status），读口查询键 = (虚拟 id, record id)', async () => {
     degradedRef.value = true
     const wrapper = mountTab()
     await nextTick()

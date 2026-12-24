@@ -23,7 +23,9 @@
  * 自动重试——ADR-0122）；失败回合不主动 pump（防同步失败循环）。
  *
  * deferred 语义（设计内等待，DeliveryDeferReason）：`{accepted:false, deferred}` =
- * 消息从未注入底层通道，不计首败——条目留队（移队尾等重提）、checked waiter 按
+ * 消息从未注入底层通道，不计首败——条目留队且**保持队列位**（deferred 是通道整体关闭
+ * 的设计内等待——压缩窗 pi 硬拒绝一切 prompt，不存在可插队的旁路；移队尾会让后提交
+ * 条目在释放边沿先出站，破坏提交序 FIFO）、checked waiter 按
  * 「受理未知按成功」resolve（不挂死 promise）、非 checked 条目零通知。
  *
  * 判重（收敛为一级）：显式 id 命中在途条目即吞。跨重启幂等归 outbox 记录
@@ -219,7 +221,8 @@ export function createDelivery(
     return activeIndex.get(e.id) === e
   }
 
-  /** 失败/deferred 条目移到队尾（让位后续条目；留队条目的重投仍事件驱动）。 */
+  /** 首败条目移到队尾（让位后续条目；留队条目的重投仍事件驱动）。deferred 条目**不走**
+   * 本函数——保持队列位是释放边沿按提交序重提的前提（见 onSendDeferred）。 */
   function demote(e: KernelEntry): void {
     const idx = active.indexOf(e)
     if (idx === -1) return
@@ -347,11 +350,11 @@ export function createDelivery(
 
   /**
    * 设计内等待收尾：port.send 返回 `{ accepted: false, deferred }`（消息从未注入底层
-   * 通道）时，不计首败——条目留在原位等投递端下一边沿重提（窗口结束的 flush 承诺
-   * 重投）、checked waiter 按「受理未知按成功」resolve（不挂死）、非 checked 条目
-   * 零通知。本回合不主动 pump：提交窗未结束时重投必再次被 hold（同步循环）。
-   * 不移队尾（与失败分流）：设计内等待期间窗口内所有条目都不可投，移队尾会把后提交的
-   * 条目顶到前面，窗口结束 flush 时按错序投递（V1「压缩中发送按序必达」不变量）。
+   * 通道）时，不计首败——条目留队且保持队列位（等投递端下一边沿重提，窗口结束的 flush
+   * 承诺重投；不移队尾：deferred 是通道整体关闭的设计内等待，队首保持 = 释放边沿按
+   * 提交序重提，移队尾会让后提交条目插队）、checked waiter 按「受理未知按成功」resolve
+   * （不挂死）、非 checked 条目零通知。本回合不主动 pump：提交窗未结束时重投必再次
+   * 被 hold（同步循环）。
    */
   function onSendDeferred(e: KernelEntry, reason: DeliveryDeferReason): void {
     if (disposed) return
@@ -366,9 +369,9 @@ export function createDelivery(
   }
 
   // ─── pump：在途空闲时取下一条可投条目 ─────────────────────
-  /** checked（挂起受理确认）优先直投，其余 FIFO（失败/deferred 条目已移队尾让位）。
-   * attempted 条目（已交通道待回执，原 delivering 态语义）不参与重投——再次投递
-   * 会与在途文本双投。 */
+  /** checked（挂起受理确认）优先直投，其余 FIFO（首败条目已移队尾让位；deferred 条目
+   * 保持队列位——窗口结束的边沿按提交序重提）。attempted 条目（已交通道待回执，原
+   * delivering 态语义）不参与重投——再次投递会与在途文本双投。 */
   function nextDispatchable(): KernelEntry | undefined {
     for (const e of active) {
       if (e.acceptWaiter !== undefined && e.attempted !== true) return e

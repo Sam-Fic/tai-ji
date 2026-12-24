@@ -1590,7 +1590,7 @@ describe("streaming-state-machine", () => {
       sm.applySubagentStreamChunk(VID2, RID, 1, 0, 'a')
       sm.applySubagentStreamChunk(VID_OTHER, RID, 1, 0, 'a')
 
-      sm.clearSubagentChunkState(VID) // 子代理/分区级：整 vid 名下
+      sm.clearSubagentChunkState(VID) // record/分区级：整 vid 名下
       expect(sm._chunkPartitionsForTest.has(VID)).toBe(false)
 
       sm.clearSubagentChunkStateForSession('s1') // session 级：按三段式中段归属

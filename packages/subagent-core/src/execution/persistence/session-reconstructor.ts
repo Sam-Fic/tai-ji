@@ -154,7 +154,7 @@ interface SubagentIdentityFields {
   startedAt: number;
   /** 根 Pi session ID（session 隔离过滤用）。旧文件可能缺失。 */
   mainSessionId: string | undefined;
-  /** 直接父 subagent 子代理 ID。旧文件缺失 → undefined（顶层）。 */
+  /** 直接父 subagent record ID。旧文件缺失 → undefined（顶层）。 */
   parentSubagentId: string | undefined;
   /** subagent 递归深度。旧文件缺失 → 0（顶层）。 */
   depth: number;

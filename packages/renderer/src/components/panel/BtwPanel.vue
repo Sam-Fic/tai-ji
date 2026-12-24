@@ -84,8 +84,8 @@
 
     <!-- 有线：chip 行（线列表）+ 当前线会话区。
          drawer-restyle F8：接入统一二级 tab 载体 ItabStrip（条 44 + 底 hairline + 横滚；
-         chip 项高 30 / mono 12 / 圆角 6 / border + bg-input；选中 surface-hover + border-strong +
-         neutral-fg；pending 待处理点 6px warn 在项内）；右簇固定「新建提问」钮 28px
+         chip 项高 30 / mono 12 / 圆角 6 / border + bg-input；选中 surface-hover + border-border +
+         neutral-fg（〔2026-12-20〕旧 border-strong 选中边退役）；pending 待处理点 6px warn 在项内）；右簇固定「新建提问」钮 28px
          （在滚动区外恒在可视区）。real 线无关闭动作，不渲染关闭叉。 -->
     <template v-else-if="state.threads.length > 0">
       <ItabStrip

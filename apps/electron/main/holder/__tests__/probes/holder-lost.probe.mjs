@@ -16,7 +16,7 @@
  *
  * env 卫生：数据目录为探针自建 tmp（selfCleanEnv），不触碰真实 ~/.taiji。
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { cleanup, isAlive, selfCleanEnv, until } from './lib/probe-env.mjs'
@@ -52,7 +52,7 @@ function injectFerryState(child, dir) {
   writeFileSync(join(updateDir, 'update-result.json'), JSON.stringify({ status: 'done', version: MAIN_VERSION }), { mode: 0o600 })
 }
 
-function makeSupervisor({ HolderSupervisor, MIN }, { dataDir, resourcesPath, bundleBroken = false }) {
+function makeSupervisor({ HolderSupervisor }, { dataDir, resourcesPath, bundleBroken = false }) {
   if (bundleBroken) {
     // bundle 存在但内容损坏：spawn 起 holder 后立即崩（就绪前退出形态，区别于 bundle 缺失的同步 throw）。
     const brokenDir = join(resourcesPath, 'app.asar.unpacked', 'dist', 'pi-holder')
@@ -143,8 +143,8 @@ async function runAdopt({ HolderSupervisor, MIN }) {
 }
 
 async function runSpawned({ HolderSupervisor, MIN }) {
-  const bundle = buildHolderBundle()
-  const electronBin = electronBinary()
+  // bundle 构建是本函数的必要前置：产物供 stageResources symlink 与轮 A/B attach spawn 消费。
+  buildHolderBundle()
   selfCleanEnv('holder-hl2-spawned-')
   delete process.env.TAIJI_APP_VERSION
   const workDir = mkdtempSync(join(tmpdir(), 'holder-hl2-work-'))

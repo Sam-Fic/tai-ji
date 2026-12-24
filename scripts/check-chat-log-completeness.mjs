@@ -8,7 +8,7 @@
  *     case 全集（apply-entry.ts dispatchEntry / dispatchMessageEntry）↔ 确认路径（尾读直通
  *     分类 tail-reader-scan.ts + 配对谓词 tail-reader-frame.ts）——未映射即红；
  *  ② 提示/失效帧类型集合：notice kind 值域（shared protocol message.notice 行，wire SSOT）
- *     ↔ core notice-子代理投影词表；构造侧 ChatNoticeRecordPayload 从 protocol 派生（不手抄
+ *     ↔ core notice-record 投影词表；构造侧 ChatNoticeRecordPayload 从 protocol 派生（不手抄
  *     词表，漂移由 shared typecheck 拦截），机检断言该派生关系在场；失效帧（file_changes /
  *     changeSetInvalidated）在场；
  *  ③ 对话流可显示内容（`--display-surface`）：docs/chat-log-filelog/api.md 对账表 32 行逐行
@@ -216,7 +216,7 @@ function checkEntryTypeCompleteness() {
 }
 
 // ── ② 提示/失效帧类型集合 ────────────────────────────────────────────────────
-// notice kind 值域：shared protocol（wire SSOT）↔ core notice-子代理投影词表。构造侧
+// notice kind 值域：shared protocol（wire SSOT）↔ core notice-record 投影词表。构造侧
 // ChatNoticeRecordPayload 不再手抄词表——类型从 protocol 的 ServerMessageMap['message.notice']
 // 派生（Omit 掉帧级 sessionId / key），kind 值域与 wire SSOT 同源；手抄副本回流即红，
 // 类型层漂移由 shared tsc --noEmit 拦截。失效帧 = file_changes + changeSetInvalidated
@@ -432,8 +432,9 @@ const SINGLE_SINK_ROSTER = new Map([
   ['packages/runtime/src/services/auth/auth-storage.ts', 'auth 存储'],
   ['packages/runtime/src/services/worktree/worktree-service.ts', 'worktree git 配置'],
   ['packages/runtime/src/services/canvas/canvas-service.ts', 'canvas 事件 JSONL（canvas 域）'],
-  ['packages/runtime/src/services/artifact/providers/file-artifact-provider.ts', 'artifact 附件/产物 manifest 与文件（文件产物原子写，非会话 entry）'],
-  ['packages/runtime/src/services/comment/adapters/design/store.ts', '设计评论 store JSON（评论批注数据，非会话 entry/消息正文）'],
+  // design 域产物与评论存储（artifact / comment 波次；内容均非 entry / 消息正文）
+  ['packages/runtime/src/services/artifact/providers/file-artifact-provider.ts', 'design 产物源 artifacts 树写点（artifact 文件 + manifest 元数据，tmp+rename）'],
+  ['packages/runtime/src/services/comment/adapters/design/store.ts', 'design 评论私有存储 comments.json（评论线程数据，tmp+rename，0600）'],
 ])
 
 function checkSingleFactSink() {

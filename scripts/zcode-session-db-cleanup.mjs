@@ -28,7 +28,7 @@ import * as os from "node:os";
 /** I2 时间戳容差（ms）。权威值：impl-plan §2.5 I2；counts.sql ④⑤ 的 10000 字面量指向此处。 */
 export const I2_TOLERANCE_MS = 10_000;
 
-/** 子代理 entry 的 customType（与 subagent-core subagent-entry.ts SUBAGENT_RECORD_CUSTOM_TYPE 同值）。 */
+/** record entry 的 customType（与 subagent-core subagent-entry.ts SUBAGENT_RECORD_CUSTOM_TYPE 同值）。 */
 export const SUBAGENT_RECORD_CUSTOM_TYPE = "subagent-record";
 
 /**

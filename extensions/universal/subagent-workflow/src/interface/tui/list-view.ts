@@ -131,7 +131,7 @@ export async function createSubagentsView(
       };
 
       // 订阅 store 变化 → invalidate + requestRender（store 驱动重渲）。
-      // 必须 invalidate：render 命中 width×rows 缓存会返回旧行——最后一个 running 子代理
+      // 必须 invalidate：render 命中 width×rows 缓存会返回旧行——最后一个 running record
       // 完成、且无其他 running 时 animTimer 不再 invalidate（hasRunning=false 提前返回），
       // 导致 running→done 状态翻转永不重绘。invalidateFn 在 component 创建后绑定。
       // holder：onChange 注册时 component 尚未创建，用 ref 延后绑定 invalidate

@@ -301,7 +301,7 @@ export class RemoteEngine implements EnginePort {
       assertGateCapabilitiesMatched(this.id, this.opts.manifest.capabilities, answeredCaps);
     }
 
-    // [B5 泛词消歧 A8] wire 寻址键 = 子代理 id（sa-*）：局部名 subagentId 与
+    // [B5 泛词消歧 A8] wire 寻址键 = record id（sa-*）：局部名 subagentId 与
     // wire 字面量 runId 区隔（键位镜像一致性——wire 帧键冻结 B0-13b）。
     const subagentId = ctx.subagentId;
     const runParams = buildRunParams(task, ctx, subagentId);
@@ -419,7 +419,7 @@ function isTransientRunFailure(err: unknown): boolean {
 
 /** run 帧 wire 载荷（EngineClient.request("run") 入参形态）。 */
 interface WireRunParams {
-  /** wire 帧键 runId 冻结（B0-13b）；值 = 子代理 id。 */
+  /** wire 帧键 runId 冻结（B0-13b）；值 = record id。 */
   runId: string;
   task: SdkAgentCallOpts;
   ctx: {

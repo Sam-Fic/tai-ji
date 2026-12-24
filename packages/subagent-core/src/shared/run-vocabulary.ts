@@ -99,7 +99,7 @@ export type WorkflowSettlementOutcome = (typeof ALL_RUN_OUTCOMES)[number];
  *
  * interrupted_abandoned / idle-evicted 同族保留（解析词表纪律）：历史写入方
  * （abandon 7 天窗终局化 / 30 天内存回收机制）已随 [D9] 与 ADR-0081 退役归零，
- * append-only 子代理流的存量事件携带该值，删值破坏历史事件解析——成员保留，
+ * append-only record 流的存量事件携带该值，删值破坏历史事件解析——成员保留，
  * 无新写入方。
  */
 export type RunErrorCode =
@@ -153,7 +153,7 @@ export type ResolvedSettlementReason = SettlementReason | "unknown";
  * 历史值 20 偏紧——描述性 slug 如 "audit-structured-output"（23）/ "fix-subagent-wf-tools"（21）
  * 会撞上限，放宽到 35 兼顾「短到能塞进 TUI 标题行」与「容纳合理描述性 kebab-case 名」。
  * 放本文件的原因：约束对象是 AgentCallOpts.description（slug 的源字段，见下方 slug 派生说明），
- * 与字段同文件；subagent-actions-core（slug 校验）、subagent-service（子代理 slug 截断）
+ * 与字段同文件；subagent-actions-core（slug 校验）、subagent-service（record slug 截断）
  * 与壳侧 tool schema maxLength 共享引用。
  */
 export const SLUG_MAX_LENGTH = 35;

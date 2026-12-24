@@ -38,7 +38,7 @@ import type {
 } from '@taiji/shared'
 import { isSubagentRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
-// subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；旧 workflow-子代理词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
+// subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；旧 workflow-record 词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
 import {
   SUBAGENT_RECORD_CUSTOM_TYPE,
   getSubagentRecordsDir,
@@ -137,7 +137,7 @@ const QUERY_SYNC_BUDGET_MS = 8
 const QUERY_SYNC_BUDGET_BYTES = QUERY_SYNC_BUDGET_MS * QUERY_BUDGET_THROUGHPUT_KB_PER_MS * BYTES_PER_KB
 
 /**
- * W18：per-session 子代理 entry 派生缓存（subagent 列表的 runtime 侧 owner）。
+ * W18：per-session record entry 派生缓存（subagent 列表的 runtime 侧 owner）。
  *
  * 三路径（父文档 §3.1 失效-重新拉取模式）：
  * - 初始态：cursor = null → 首次失效触发全量 get_entries 拉取，扫描结果整体建缓存。
@@ -242,7 +242,7 @@ type RecordPublishSource = RecordRefreshTrigger | 'event-projection' | 'async-re
 type AsyncReconcileKind = 'truncate-rebuild' | 'oversize-increment'
 
 /**
- * [RT-4#8] getSubagents 的读侧结果：子代理 + oversize 降级标志。
+ * [RT-4#8] getSubagents 的读侧结果：records + oversize 降级标志。
  * oversize=true（session 文件 >32MB 预检阈值）时子代理恒空数组——「列表不可用」
  * 与「无记录」显式分形，transport reply 透传 oversize 供 renderer 面板显示降级提示。
  *
@@ -456,7 +456,7 @@ function isSessionFileOversize(filePath: string): boolean {
 
 export class SessionRecords {
   /**
-   * W18（data-source-governance P3.1）：per-session 子代理 entry 派生缓存——subagent /
+   * W18（data-source-governance P3.1）：per-session record entry 派生缓存——subagent /
    * workflow 列表的唯一 runtime 数据持有（entry 扫描结果纯派生，事件 payload 永不直写）。
    * 注册点 subscribe（onSessionRegistered，与 replicatedStates 同汇聚），销毁点
    * onSessionDisposed（清防抖定时器）。
@@ -503,14 +503,14 @@ export class SessionRecords {
       // 失效实现复用 invalidateProjectionAfterImport（同一失效动作单点——注册边界
       // 布防与导入落地布防是同一动作的两个触发场景）。
       this.invalidateProjectionAfterImport(sessionId)
-      // W18：注册子代理 entry 派生缓存（不播种——首个 entry_appended 失效时全量拉取；
+      // W18：注册 record entry 派生缓存（不播种——首个 entry_appended 失效时全量拉取；
       // 激活后 renderer 的初始列表由 getSubagents RPC 磁盘扫描承接，同 scan 函数）。
       this.ensureRecordEntriesCache(sessionId)
     })
   }
 
   /**
-   * W18：自描述子代理 entry 失效信号唯一入口（interpreter 经组合根注入；entry_appended
+   * W18：自描述 record entry 失效信号唯一入口（interpreter 经组合根注入；entry_appended
    * 主信号 + subagent 事件兜底信号都汇于此）。
    *
    * 只做失效（防抖调度 markDirty 等价），事件 payload 不进数据缓存。防抖窗口内多次失效
@@ -634,7 +634,7 @@ export class SessionRecords {
     )
   }
 
-  /** 取/建 per-session 子代理 entry 派生缓存（subscribe 注册点调用；水位随 cache 新建为空）。 */
+  /** 取/建 per-session record entry 派生缓存（subscribe 注册点调用；水位随 cache 新建为空）。 */
   private ensureRecordEntriesCache(sessionId: string): RecordEntriesCache {
     const existing = this.recordEntriesCaches.get(sessionId)
     if (existing) return existing
@@ -667,7 +667,7 @@ export class SessionRecords {
    * 两源幂等、次序不敏感；活跃会话的 get_entries 游标通道继续增量喂 entry 源。
    *
    * 目录派生（[session-store-layout-inversion D2/D3]）：两域分区键同为当前 sid
-   * ——子代理 = core getSubagentRecordsDir(sessionId)、run log = core
+   * ——records = core getSubagentRecordsDir(sessionId)、run log = core
    * 新域 run log 目录（`<root>/<sid>/workflow/runs/`，pi 壳
    * JsonlRunStore 同源布局）。读侧定档 = 按当前会话过滤（分区键即当前 sid）。
    * 旧形态「run log = 会话文件所在目录的 workflow-state」随 cwd 分区布局退役，
@@ -1337,7 +1337,7 @@ export class SessionRecords {
    * 冲掉，故两出口统一过本函数。同步实现（尾块文件读 + 同步查询），满足 live 发布
    * 路径的同步约束。无增强项时返回原数组引用（零拷贝快路径）。
    *
-   * current 恒从原始records[i] 出发（enhanced 的惰性 slice 只覆盖到首个命中索引
+   * current 恒从原始 records[i] 出发（enhanced 的惰性 slice 只覆盖到首个命中索引
    * 之前，enhanced[i] 在本轮写入前必为空洞——曾读它当基值，命中项之后的子代理
    * 被原样写 undefined / 展开丢光原字段）。同款「惰性 slice + 全索引写」模式在
    * 旧 run 详情增强链已删；本处为子代理增强唯一实装
@@ -1878,7 +1878,7 @@ export class SessionRecords {
   // ── 销毁清理（Facade removeSessionEntry 第 12 步直调，与 TraceSync/SessionStateProjection.onSessionDisposed 并列）──
 
   /**
-   * W18：销毁子代理 entry 派生缓存（主动删 + 进程退出汇聚点）。停防抖定时器
+   * W18：销毁 record entry 派生缓存（主动删 + 进程退出汇聚点）。停防抖定时器
    * （在途 inflight 的拉取完成后 applyRecordEntries 的 hasSession 检查拦住发布，
    * 不复活已清 bus 条目）。[reload-closeout D2] 送达水位随 cache 同批清理（对账定时器
    * 已随 ADR-0122 退役，无起停需清理）。
@@ -1906,7 +1906,7 @@ export class SessionRecords {
  * [MF-1] 派生 null（本批/本次扫描窗口内无 plan-state entry）按 isFullRebuild 分流——
  * JSONL append-only 下 entry 不会消失，「null = entry 被清空」的收敛只对全量重建路径
  * 合法（全集扫描即新真值）；增量批（cursor delta）的 null 仅表示本批无 plan 新信息
- * （subagent 子代理 entry 触发的重新拉取批必然不含 plan entry），必须保持基线，
+ * （subagent record entry 触发的重新拉取批必然不含 plan entry），必须保持基线，
  * 否则活跃 plan 的 GUI（PlanModeBar/产物面板）会被无关子代理增量重新拉取静默打回未激活。
  * 派生非 null 恒写基线。发布与否由水位门判定（planStateDiffersFromPublished：基线归
  * null 的收敛 = 已发布 View ↔ null 的水位差异，自然触发缺省 View 收敛帧）。
@@ -2018,7 +2018,7 @@ function planDocListEquals(a: PlanDocMeta[] | undefined, b: PlanDocMeta[] | unde
 }
 
 /**
- * W18：Subagent 逐字段相等判定（子代理 entry 派生缓存的发布 diff 基线）。
+ * W18：Subagent 逐字段相等判定（record entry 派生缓存的发布 diff 基线）。
  * 结构固定（shared Subagent），逐字段比对而非 JSON.stringify（顺序无关、无序列化抖动）。
  * origin 在比对面（R3-1②）：活子代理的 origin 实际不变，但本函数管 publish 去重——
  * 派生视图白名单新增/演化字段时漏比对会静默吞掉 publish diff，补齐防未来字段漏更。
@@ -2102,7 +2102,7 @@ function recordStateEquals(a: Subagent, b: Subagent): boolean {
 }
 
 /**
- * [engine 域浅比较] string 子代理键值逐一比对（键序无关——sessionRef 是引擎自定义
+ * [engine 域浅比较] string Record 键值逐一比对（键序无关——sessionRef 是引擎自定义
  * 键集合，两轮解析的键插入序不保证稳定，禁 JSON.stringify 全量比较）。
  */
 function stringRecordEquals(a: Record<string, string>, b: Record<string, string>): boolean {

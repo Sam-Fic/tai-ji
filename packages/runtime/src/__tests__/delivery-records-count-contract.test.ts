@@ -1,4 +1,4 @@
-// delivery-子代理-count-contract.test.ts — [AB-01] 跨包键空间契约对拍（runtime 写侧 ↔
+// delivery-records-count-contract.test.ts — [AB-01] 跨包键空间契约对拍（runtime 写侧 ↔
 // extension 宿主读侧）。
 //
 // 缺陷背景（AB-01 must-fix）：扩展宿主 close 回执的 pending:N 计数原以 record.id

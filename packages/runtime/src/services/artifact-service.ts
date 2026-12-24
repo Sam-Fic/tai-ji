@@ -103,7 +103,7 @@ export function decodeArtifactRelPath(encodedRel: string): { ok: true; decoded: 
 }
 
 export class ArtifactService {
-  /** ticket → 子代理（单一索引；撤销/轮换/过期都在这张表上收口）。 */
+  /** ticket → record（单一索引；撤销/轮换/过期都在这张表上收口）。 */
   private readonly tickets = new Map<string, ArtifactTicketRecord>()
   /** connectionId → 该连接签发的全部 ticket（WS 断开批量撤销索引）。 */
   private readonly ticketsByConnection = new Map<string, Set<string>>()

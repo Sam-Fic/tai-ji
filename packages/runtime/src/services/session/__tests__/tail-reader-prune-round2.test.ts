@@ -1,8 +1,8 @@
 /**
  * prune round 2 回归（.run/prune-review-findings.json RV-* 条目的仓内锁定）：
  * RV-1 / RV-4 / RV-5 / RV-6 / RV-7 / RV-8 / RV-9 / RV-10 / RV-13 / RV-14。
- * RV-2 锁定在 tail-reader-prune-wave2.test.ts（A2-4 两条件回收，RV2-5/RV2-6 口径），RV-3 锁定在
- * extensions/taiji/host-internals/src/__tests__/msg-id-mapper.test.ts（摘要捕获 + 幽灵清除）。
+ * RV-2 锁定在 tail-reader-prune-wave2.test.ts（A2-4 两条件回收，RV2-5/RV2-6 口径），RV-3 旧
+ * msg-id-mapper 用例已随该模块删除退役。
  * mutation 锚 = 各源文件 PRUNE4-RV*- 标记注释；摘除任一保护行须转红（复跑清单见
  * .run/prune-review-probes.json 与 .run/tree-plant/chat-log-filelog/exec/prune-round2-report.md）。
  */
@@ -19,6 +19,15 @@ import { verifySessionLeafAfterReply } from '../session-leaf-verify.js'
 import { AttachmentStore } from '../attachment-store.js'
 import { SEGMENTS_SIDECAR_MAX_ENTRIES } from '../chat-log-budgets.js'
 import { readSegmentsSidecarSync } from '../tail-reader-snapshot.js'
+
+// RV-10 drop-oldest 语义与上限数值无关（触顶判定→淘汰最旧→写入恒成功→条数守恒）：测试用小
+// 上限等价触发，避免 512 条 × 全文件重写（每条写入 O(n) 全量序列化）把用例推过慢用例门禁线。
+// 仅覆写本常量，其余 budgets 导出保留实值；消费方（attachment-store / file-log-service）经
+// 模块解析拿到同一覆写值。
+vi.mock('../chat-log-budgets.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../chat-log-budgets.js')>()
+  return { ...actual, SEGMENTS_SIDECAR_MAX_ENTRIES: 50 }
+})
 import { initializeTailFile, readTailFileIdentityInfo, selectWindowEntries, TAIL_READ_INLINE_MAX_BYTES } from '../tail-reader-file.js'
 import { selectIndexWindow } from '../history-reader.js'
 import type { TailReaderDeps, TailReaderSnapshot } from '../tail-reader.js'
@@ -279,7 +288,7 @@ describe('prune round2 · RV-9 logDump 读失败回错误形态', () => {
 })
 
 describe('prune round2 · RV-10 sidecar 累计触顶 drop-oldest', () => {
-  it('超过登记上限（512 条）后新条目淘汰最旧写入：写入恒成功，条数守恒，淘汰 warn 落日志且回执带 evicted', async () => {
+  it('超过登记上限后新条目淘汰最旧写入：写入恒成功，条数守恒，淘汰 warn 落日志且回执带 evicted', async () => {
     process.env.TAIJI_AGENT_DATA_DIR = root
     const sid = '66666666-6666-4666-8666-666666666610'
     const store = new AttachmentStore({ trashFile: async () => {} })

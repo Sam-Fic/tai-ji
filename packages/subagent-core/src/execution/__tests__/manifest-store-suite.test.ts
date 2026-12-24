@@ -3,7 +3,7 @@
 // [round5-g 合并产物] manifest-store.ts 持久化测试簇四合一，来源：
 // - manifest-parentid.test.ts（parentSubagentId 落盘/向后兼容）
 // - manifest-store-tmp-recovery.test.ts（sweepTmpFiles 静默删除 + listAllSync 分通道）
-// - 子代理-cwd-isolation.test.ts（mainSessionId 树物理隔离）
+// - records-cwd-isolation.test.ts（mainSessionId 树物理隔离）
 // - run-terminal-manifest.test.ts（run 级终局派生视图写读）
 
 import * as fs from "node:fs";
@@ -138,6 +138,32 @@ describe("ManifestStore — parentSubagentId 落盘 (M3a)", () => {
       "utf-8",
     );
     expect(await store.readManifest("rec-minimal")).not.toBeNull();
+  });
+
+  // ── [Batch C-7/A 兼容读] 旧键 agentName/rootSessionId/parentRecordId 归一后不再泄露旧键 ──
+  it("旧 manifest 键归一：agentName/rootSessionId/parentRecordId → 新键，旧键不残留在归一产物", async () => {
+    const legacy = {
+      id: "rec-legacy-keys",
+      rootSessionId: "session-main",
+      agentName: "worker",
+      parentRecordId: "sa-parent-legacy",
+      status: "closed",
+      createdAt: 4000,
+    };
+    fs.writeFileSync(
+      path.join(tmpDir, "rec-legacy-keys.json"),
+      JSON.stringify(legacy),
+      "utf-8",
+    );
+    const readBack = await store.readManifest("rec-legacy-keys");
+    expect(readBack).not.toBeNull();
+    expect(readBack?.mainSessionId).toBe("session-main");
+    expect(readBack?.agent).toBe("worker");
+    expect(readBack?.parentSubagentId).toBe("sa-parent-legacy");
+    const raw = readBack as unknown as Record<string, unknown>;
+    expect("agentName" in raw).toBe(false);
+    expect("rootSessionId" in raw).toBe(false);
+    expect("parentRecordId" in raw).toBe(false);
   });
 });
 
@@ -282,9 +308,9 @@ describe("[A11] listAllSync 目录读失败分通道", () => {
   });
 });
 
-// ══════ 来源: 子代理-cwd-isolation.test.ts ══════
+// ══════ 来源: records-cwd-isolation.test.ts ══════
 
-// src/__tests__/子代理-cwd-isolation.test.ts
+// src/__tests__/records-cwd-isolation.test.ts
 //
 // T5（F1 端到端补充）：验证子代理目录分区物理隔离——不同归属会话（mainSessionId）
 // 的 manifest 互相不可见：一个会话树的 ManifestStore 读不到另一棵树的 manifest。
@@ -324,7 +350,7 @@ function writeManifest(recordsDir: string, id: string): string {
   return filePath;
 }
 
-describe("[F1/T5] 子代理 mainSessionId tree physical isolation", () => {
+describe("[F1/T5] records mainSessionId tree physical isolation", () => {
   it("ManifestStore bound to session tree A cannot read tree B's manifest (physical isolation)", () => {
     const sidA = "sid-iso-tree-a";
     const sidB = "sid-iso-tree-b";

@@ -194,7 +194,7 @@ export async function doFinalizeRecord(
   await cleanupWorktreeIfBound(deps, record);
 
   // pending-notifications：终态注销（只记 registry 状态，通知由 BgNotifier 发）
-  // [W4 发射点枚举归属①] 注销合法发射点枚举（设计 D2）第 ① 处：subagent 子代理
+  // [W4 发射点枚举归属①] 注销合法发射点枚举（设计 D2）第 ① 处：subagent record
   // 终态化（finalizeRecord 路径）。其余合法发射点：② = store
   // .settleTurn 簿记⑧（U5 收尾后编排层无直发；setPendingUnregister →
   // emitPendingUnregister 唯一发射）；③ workflow run 终局写入（dispatch 链

@@ -47,7 +47,7 @@ export function mapToWorkflowAgentResult(
     durationMs: r.durationMs,
     sessionId: r.sessionId,
     sessionFile: r.sessionFile,
-    // [conformance MF-6] 子代理 id 透传（GUI 成员详情入口的定位键）。
+    // [conformance MF-6] record id 透传（GUI 成员详情入口的定位键）。
     ...(subagentId !== undefined ? { subagentId } : {}),
     usage: r.usage ? mapUsage(r.usage, r.turns) : undefined,
     toolCalls: r.toolCalls ? mapToolCalls(r.toolCalls) : undefined,

@@ -17,7 +17,7 @@
  *    第 n 条 register（祖传第 1 条即 1），注销上界 = 该注销落盘时点此 id 已登记过的
  *    世数，覆盖判据 = 上界 ≥ 世号。
  *
- * 为什么必须有已申报档：subagent 子代理 / workflow run 的 id 在**复活续跑**（终态翻活：
+ * 为什么必须有已申报档：subagent record / workflow run 的 id 在**复活续跑**（终态翻活：
  * 冷查复活 / workflow 同名成员复用 / run resume）时不变——同一个运行实体重新登记。
  * 全局抵消化让差集永久漏计这些运行中实体，goal 的 agent_end 防线据此放行 continuation，
  * 形成「有空闲就催、催了又停不下来」的死循环（2026-12 事故根因）。

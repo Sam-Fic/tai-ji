@@ -230,6 +230,8 @@ export class ReplicatedState<T> {
     const epochAtStart = this.invalidationEpoch
     try {
       const raw = await this.config.fetchSnapshot()
+      // dispose 后在途 fetch 的迟到成功：与迟到失败同口径静默丢弃（不应用快照、不发布）。
+      if (this.disposed) return
       const normalized = normalizeWireSnapshot(raw, this.config.fieldsNullSemantics)
       this.applySnapshot(normalized, epochAtStart)
     } catch (e: unknown) {

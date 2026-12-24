@@ -89,7 +89,7 @@ export interface FamilyIndex {
  * 权威承接，列表视图保持廉价是本判据的设计核心）。
  */
 export interface ZcodeFamilyNode {
-  /** 子代理 id（= sa-id，manifest 文件名 stem）。作 SubagentRef.sessionId（pi 孤儿链同款：entry.id = manifest.id） */
+  /** record id（= sa-id，manifest 文件名 stem）。作 SubagentRef.sessionId（pi 孤儿链同款：entry.id = manifest.id） */
   id: string
   /** subagent 的发起 session id（subagentsByRoot 挂载键，与 pi identity.data.mainSessionId 同语义） */
   mainSessionId: string

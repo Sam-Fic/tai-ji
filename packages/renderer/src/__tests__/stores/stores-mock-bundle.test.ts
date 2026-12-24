@@ -312,7 +312,7 @@ describe('subagent store — clearSubagents', () => {
 
       store.clearSubagents()
 
-      // 子代理 + loading/error + oversize 全清
+      // records + loading/error + oversize 全清
       expect(store.getRecordsBySession('session-2')).toEqual([])
       expect(store.getRecordsBySession('session-4')).toEqual([])
       expect(store.isLoadingOf('session-4')).toBe(false)

@@ -161,7 +161,7 @@ function subagentRecordEntry(
 }
 
 /**
- * 自描述 workflow-子代理 entry 族（W1 v2：注册条目恒有 + 非 running 时终态条目）。
+ * 自描述 workflow-record entry 族（W1 v2：注册条目恒有 + 非 running 时终态条目）。
  *
  * [E28 收口] 该 customType 条目已无任何读侧消费面（workflow 域持久化收敛新域 run log
  * 单文件运行日志，条目扫描随旧读臂拆除退役）——本 helper 现役用途 = 退役锁锚：
@@ -356,7 +356,7 @@ describe('refreshRecordEntries：拉取与发布', () => {
   beforeEach(() => { vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
-  // 「全量路径：有变化才发布」用例已并入 session-子代理-reconcile.test.ts「送达水位发布门」
+  // 「全量路径：有变化才发布」用例已并入 session-records-reconcile.test.ts「送达水位发布门」
   // （严格超集：三家族帧 + 内容等价），此处不重复。
 
 // 「同值重复 entry 不重复发布」用例与 session-子代理-reconcile.test.ts
@@ -761,7 +761,7 @@ describe('磁盘读侧（scanSessions → extractor 真实执行）', () => {
 
   it('getSubagents：session 不在扫描结果返回 []', async () => {
     const { records } = makeRecords()
-    // [RT-4#8] 结构化返回（子代理 + oversize）：无扫描命中 = 空列表且非 oversize
+    // [RT-4#8] 结构化返回（records + oversize）：无扫描命中 = 空列表且非 oversize
     // [U1-lite D10] additive batchInProgress 字段进严格 toEqual 期望
     expect(await records.getSubagents('s-none')).toEqual({ records: [], oversize: false, found: false, batchInProgress: false })
   })
@@ -1058,7 +1058,7 @@ describe('subagentAction：命令转发', () => {
 
 describe('引擎配置（getPiAgentDir 重定向临时目录，锁与原子写真实执行）', () => {
   beforeEach(() => {
-    piAgentDirRef.dir = mkdtempSync(join(tmpdir(), 'session-子代理-engines-'))
+    piAgentDirRef.dir = mkdtempSync(join(tmpdir(), 'session-records-engines-'))
     mkdirSync(join(piAgentDirRef.dir, 'subagents'), { recursive: true })
   })
   afterEach(() => { piAgentDirRef.dir = '' })
@@ -1696,7 +1696,7 @@ function subagentSettledV2(id: string): Record<string, unknown> {
   }
 }
 
-/** v2 workflow-子代理注册条目 entry。 */
+/** v2 workflow-record 注册条目 entry。 */
 function workflowRegisteredV2(runId: string, recordPath: string): Record<string, unknown> {
   return {
     type: 'custom', customType: 'workflow-record', id: 'e-w1', parentId: null,

@@ -112,7 +112,7 @@ export interface NotifyHost {
   emitPendingResumeRegister(record: SubagentState): void;
   /** pending-notifications 注销（原模块函数 emitPendingUnregister）。 */
   emitPendingUnregister(id: string, reason: string): void;
-  /** 子代理 → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
+  /** record → BgNotifyRecord 映射（notifyComplete/notifyClosed 与 Continuation
    *  成功回合直发通道共用；检查放行逻辑单一权威在本文件）。 */
   toNotifyRecord(record: SubagentState): BgNotifyRecord | undefined;
   /** 单条直发——已越过 toNotifyRecord 检查的成品通知（Continuation 失败回合直投）。 */
@@ -264,7 +264,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
     pi.on?.("agent_settled", () => runReconcile("agent_settled"));
   };
 
-  /** 子代理 → BgNotifyRecord（notifier.notify 入参映射，内部不外露）。
+  /** record → BgNotifyRecord（notifier.notify 入参映射，内部不外露）。
    *  v4 B-1：检查放行 closed（终态，含 cancelled）、idle（对话模式回合完成，notify 主 agent G1）
    *  或 isResumable（running + 无活进程——SP-5 one-shot 成功完成 / MF-6 失败回合回退）。
    *  正在执行（running + 活进程 + 非 timer-armed）返回 undefined（调用方 notifyComplete 跳过）。
@@ -356,7 +356,7 @@ export function createNotifyHost(deps: NotifyHostDeps): NotifyHost {
   };
 
   return {
-    /** background 完成回注（子代理 → BgNotifyRecord 映射 + notifier.notify）。
+    /** background 完成回注（record → BgNotifyRecord 映射 + notifier.notify）。
      *  正在执行（running + 活进程 + 非 timer-armed）静默跳过——notify 只对 closed
      *  （legacy 终态遗留）或回合结束收尾 idle（[modeless 波1] 全子代理：回合完成 /
      *  失败回合回退）有意义。SP-1: closed 统一终态（done/failed/crashed 合并），

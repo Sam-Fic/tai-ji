@@ -56,7 +56,7 @@ describe('arm 与幂等门', () => {
     const batch = l.settle(S, 'done')
     expect(batch.fulfilled.map((v) => v.notifyId)).toEqual(['n1'])
     armClaim(l, 'lt', { kind: 'lifetime' })
-    expect(l.settle(S, 'done').fulfilled.map((v) => v.notifyId)).toEqual(['n1'])
+    expect(l.settle(S, 'done').fulfilled.map((v) => v.notifyId)).toEqual([])
   })
 
   it('disarmDeliveryFailed 摘除映射（受理失败原子回滚）', () => {
@@ -127,8 +127,9 @@ describe('settle / abort / death 批', () => {
     const t = oneTarget(batch.targets)
     expect(t.payload).toEqual({ type: 'settled', outcome: 'error', settleSeq: 1, fulfills: 2 })
     expect(t.notifyId).toBe('b')
-    expect(l.hasClaimsOf(S)).toBe(false)
-    expect(l.settle(S, 'done').fulfilled.map((v) => v.notifyId)).toEqual(['a', 'b'])
+    // b = settled 且带 watch（respond 未回执前仍属 settle 候选）→ hasClaimsOf 与 settle 候选同源为 true
+    expect(l.hasClaimsOf(S)).toBe(true)
+    expect(l.settle(S, 'done').fulfilled.map((v) => v.notifyId)).toEqual(['b'])
   })
 
   it('abortClaims 只清发起方自己的 claim（card-08-1）；有 watch 登记素材、无 watch 即摘', () => {
@@ -216,7 +217,7 @@ describe('respond 回执与父死亡', () => {
 })
 
 describe('hasClaimsOf 与 count', () => {
-  it('hasClaimsOf：已派发未登记素材 = true；未派发 / 已登记素材 / lifetime = false', () => {
+  it('hasClaimsOf 与 settle 候选同源：已派发未登记素材 = true；settled 且带 watch（respond 失败待重试）= true；未派发 / settled 无 watch / lifetime = false', () => {
     const l = makeLedger()
     armClaim(l, 'n1')
     expect(l.hasClaimsOf(S)).toBe(false)
@@ -224,8 +225,30 @@ describe('hasClaimsOf 与 count', () => {
     expect(l.hasClaimsOf(S)).toBe(true)
     l.settle(S, 'done')
     expect(l.hasClaimsOf(S)).toBe(false)
+    // settled 且 watch 已挂 = settle 重试边沿候选（respond 失败留册，必须仍被 hasClaimsOf 识别）
+    l.openWatch(P, 'n1', 'w1')
+    expect(l.hasClaimsOf(S)).toBe(true)
+    // respond 成功回执摘除记录后回落 false
+    expect(l.onRespond(P, 'n1', true)).toBe('deleted')
+    expect(l.hasClaimsOf(S)).toBe(false)
     armClaim(l, 'lt', { kind: 'lifetime' })
     l.markInjected(P, 'lt')
+    expect(l.hasClaimsOf(S)).toBe(false)
+  })
+
+  it('MF-3-1：首轮 error + respond false（respond 失败待重试）→ 次轮 settle 仍取到 error outcome（不是 completed）', () => {
+    const l = makeLedger()
+    armClaim(l, 'n1')
+    l.markInjected(P, 'n1')
+    l.openWatch(P, 'n1', 'w1')
+    const first = l.settle(S, 'error')
+    expect(oneTarget(first.targets).payload).toMatchObject({ type: 'settled', outcome: 'error' })
+    expect(l.onRespond(P, 'n1', false)).toBe('kept')
+    // 重试边沿：extractSettleOutcomeFor 首行 hasClaimsOf 门必须放行，否则 outcome 取 null → completed
+    expect(l.hasClaimsOf(S)).toBe(true)
+    const retry = l.settle(S, 'error')
+    expect(oneTarget(retry.targets).payload).toMatchObject({ type: 'settled', outcome: 'error' })
+    expect(l.onRespond(P, 'n1', true)).toBe('deleted')
     expect(l.hasClaimsOf(S)).toBe(false)
   })
 

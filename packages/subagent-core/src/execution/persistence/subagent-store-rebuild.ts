@@ -34,7 +34,7 @@ import type {
 import { abandonedTurnMarkFromDiskMark } from "./subagent-events.ts";
 import type { SubagentEventAnchor, SubagentEventFoldState, SubagentModelOverrideEvent } from "./subagent-events.ts";
 import type { SubagentManifest } from "./manifest-store.ts";
-// [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：子代理 →
+// [U7 / §3.2.6 引擎中立锚] transcriptAnchorOf（cold-lookup 导出接口）：record →
 // transcript 锚的派生单点（显式 transcriptRef 优先 / zcode engineHandle.sessionRef
 // 单源 / pi sessionFile 载体）——settleSession/markResumed 的锚分派消费它，与
 // isAnchorResolvable / Continuation resumeAnchor 同源防三处判据漂移。cold-lookup 对
@@ -60,7 +60,7 @@ const logger = getLogger("subagents");
  * [R4/D6-③ 空串归一] 水合读侧的 model 空串 → 缺席归一（禁空串哨兵纪律覆盖持久化
  * 读写两侧）：写侧（R4 起）record.model 缺席恒为 undefined，但存量磁盘数据与新链
  * 的防御机制侧可能残留 ""（旧写侧「仅满足非可选类型」的 `?? ""` 产物）——空串若回流进
- * 子代理，taskSpecWithModel 对 `""` 仍带键，引擎侧「压掉 defaultModelSelection」
+ * record，taskSpecWithModel 对 `""` 仍带键，引擎侧「压掉 defaultModelSelection」
  * 会经空串路径静默回归。四处水合点（entry 派生视图 / manifest 派生视图 / 孤儿合并 / binding
  * 检查）统一归一。
  */
@@ -454,7 +454,7 @@ function isValidModelOverrideShape(
 }
 
 /**
- * ModelOverride 规范拷贝单点（子代理/fold/manifest 各载体间的字段级复制——thinkingLevel
+ * ModelOverride 规范拷贝单点（record/fold/manifest 各载体间的字段级复制——thinkingLevel
  * 缺省不落键，消费方 `'thinkingLevel' in obj` 判定与序列化键集恒定）。此前 fold→light 补
  * 派生视图 / 终态 manifest / derived manifest / 水合四处手写同构 spread，收拢防第三处副本漂移。
  */
@@ -973,7 +973,7 @@ export function terminalManifestRecord(record: SubagentState): SubagentManifest 
  *      workflow D7 例外族（旧监督器放弃支已随 924ace33f 清退））→
  *      cancelled（reason='cancelled'）/ closed 二分；
  *   2. 其余（running / 回合之间 idle（settleSession 无 closedReason）/ close 收尾
- *      子代理）→ running
+ *      record）→ running
  *      （session-reader 视角的活跃成员，§3.2.8 行为变化声明：可续聊子代理 =
  *      活跃会话——settle/回合结束后 stopReason=interrupted/completed/failed 的子代理
  *      也映射 running，
