@@ -7,12 +7,13 @@
  * 原理：npm registry API 获取元数据 + HTTP 下载 tarball + tar 解压 +
  * 递归依赖安装（flat node_modules 布局）。
  */
-import { existsSync, readFileSync, rmSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import http from 'node:http'
 import https from 'node:https'
 import { createGunzip, type Gunzip } from 'node:zlib'
 import crypto from 'node:crypto'
+import { atomicReplaceDirSync } from '../../utils/atomic-replace-dir.js'
 import { ensureDir } from '../../utils/fs-utils.js'
 import semver from 'semver'
 import { extract as tarExtract } from 'tar'
@@ -615,11 +616,10 @@ async function downloadAndExtract(
       })
     }
 
-    // 解压成功，原子替换目标目录
-    if (existsSync(targetDir)) {
-      rmSync(targetDir, { recursive: true, force: true })
-    }
-    renameSync(tmpDir, targetDir)
+    // 解压成功，原子替换目标目录（旧版本经备份名中转，失败回滚——非先毁后写）
+    atomicReplaceDirSync(tmpDir, targetDir, {
+      backupDir: `${targetDir}.old-${process.pid}-${Date.now()}`,
+    })
   } catch (e) {
     clearStallTimer()
     clearBudgetTimer()

@@ -16,9 +16,10 @@
  * 4. finishInstall() 复制选中到 extensions/ 目录
  * 5. 清理临时目录
  */
-import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, lstatSync, realpathSync, cpSync, rmSync, mkdtempSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, lstatSync, realpathSync, cpSync, rmSync, mkdtempSync } from 'node:fs'
 import { join, resolve, basename, dirname, relative, isAbsolute, delimiter } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+import { atomicReplaceDirSync } from '../utils/atomic-replace-dir.js'
 import { ensureDir } from '../utils/fs-utils.js'
 import type { ExtensionInfo } from '@taiji/shared'
 import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions } from '@taiji/shared'
@@ -885,33 +886,12 @@ export class ExtensionService {
    * - 删备份失败：换代已成功，仅磁盘残留，best-effort 告警不上报。
    */
   private replaceDirAtomically(tmpDir: string, destDir: string, backupDir: string): void {
-    const hadOld = existsSync(destDir)
-    if (hadOld) {
-      renameSync(destDir, backupDir)
-    }
-    try {
-      renameSync(tmpDir, destDir)
-    } catch (e) {
-      if (hadOld) {
-        try {
-          renameSync(backupDir, destDir)
-        } catch (restoreErr) {
-          throw new Error(
-            `atomic replace failed and restore also failed: destDir=${destDir}, `
-            + `old version preserved at ${backupDir} (${toErrorMessage(restoreErr)}); `
-            + `original error: ${toErrorMessage(e)}`,
-          )
-        }
-      }
-      throw e
-    }
-    if (hadOld) {
-      try {
-        rmSync(backupDir, { recursive: true, force: true })
-      } catch (cleanupErr) {
+    atomicReplaceDirSync(tmpDir, destDir, {
+      backupDir,
+      onCleanupError: (cleanupErr) => {
         log.warn(`[extension-service] failed to cleanup backup dir ${backupDir}: ${toErrorMessage(cleanupErr)}`)
-      }
-    }
+      },
+    })
   }
 
   /**

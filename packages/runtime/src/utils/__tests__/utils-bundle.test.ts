@@ -2,6 +2,7 @@ import { atomicWrite, atomicWriteAsync, ensureDir } from '../fs-utils.js';
 import { lstatOrNull, statOrNull, tryLstatOrNull, tryStatOrNull } from '../stat-or-null.js';
 import { walkFiles } from '../fs-walk.js';
 import { parseJsonl, readTailChunkFromFd } from '../jsonl.js';
+import { atomicReplaceDir, atomicReplaceDirSync } from '../atomic-replace-dir.js';
 import { forEachReversedLineChunk } from '../history-reverse-read.js';
 import { cleanupAgedBackupResidue, readJsonFile, readJsonFileSync } from '../json-store.js';
 import { parseRuntimeArgs } from '../runtime-args.js';
@@ -850,6 +851,62 @@ describe('jsonl', () => {
       expect(readTailChunkFromFd(fd, 0, 8)).toEqual({ text: '', truncatedHead: false })
     } finally {
       closeSync(fd)
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ======================================================================
+// ← src/utils/__tests__/atomic-replace-dir.test.ts
+// ======================================================================
+
+describe('atomic-replace-dir', () => {
+  it('atomicReplaceDirSync：旧目录经备份中转，新目录就位且备份被清理', () => {
+    const dir = makeTmpDir('replace-dir-')
+    try {
+      const dest = join(dir, 'dest')
+      const tmp = join(dir, 'tmp')
+      mkdirSync(dest)
+      mkdirSync(tmp)
+      writeFileSync(join(dest, 'old.txt'), 'old')
+      writeFileSync(join(tmp, 'new.txt'), 'new')
+      const backup = join(dir, 'dest.old')
+      atomicReplaceDirSync(tmp, dest, { backupDir: backup })
+      expect(readdirSync(dest)).toEqual(['new.txt'])
+      expect(existsSync(backup)).toBe(false)
+      expect(existsSync(tmp)).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('atomicReplaceDirSync：removeBackup=false 保留旧目录（供后续回滚）', () => {
+    const dir = makeTmpDir('replace-dir-keep-')
+    try {
+      const dest = join(dir, 'dest')
+      const tmp = join(dir, 'tmp')
+      mkdirSync(dest)
+      mkdirSync(tmp)
+      writeFileSync(join(dest, 'old.txt'), 'old')
+      const backup = join(dir, 'dest.replacing')
+      atomicReplaceDirSync(tmp, dest, { backupDir: backup, removeBackup: false })
+      expect(readdirSync(dest)).toEqual([])
+      expect(readdirSync(backup)).toEqual(['old.txt'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('atomicReplaceDir：异步版替换成功（目标不存在时直接就位）', async () => {
+    const dir = makeTmpDir('replace-dir-async-')
+    try {
+      const dest = join(dir, 'dest')
+      const tmp = join(dir, 'tmp')
+      mkdirSync(tmp)
+      writeFileSync(join(tmp, 'new.txt'), 'new')
+      await atomicReplaceDir(tmp, dest, { backupDir: join(dir, 'dest.old') })
+      expect(readdirSync(dest)).toEqual(['new.txt'])
+    } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
