@@ -290,7 +290,8 @@ describe('projection-io 真实 fs 实装（readdir/stat/readRunLogEventsWithByte
     const sid = 'sess-proj-io'
     const io = createWorkflowNextProjectionIo(base)
     expect(io.listRunIds(sid)).toEqual([])
-    expect(io.statSize(sid, RUN_ID_A)).toBeUndefined()
+    expect(typeof io.statSize).toBe('function')
+    expect(io.statSize?.(sid, RUN_ID_A)).toBeUndefined()
 
     const runsDir = workflowRunsDir(sid, base)
     mkdirSync(runsDir, { recursive: true })
@@ -305,7 +306,7 @@ describe('projection-io 真实 fs 实装（readdir/stat/readRunLogEventsWithByte
     const cold = io.readEvents(sid, RUN_ID_A)
     expect(cold.events).toEqual(events)
     expect(cold.consumedBytes).toBe(Buffer.byteLength(text, 'utf8'))
-    expect(io.statSize(sid, RUN_ID_A)).toBe(Buffer.byteLength(text, 'utf8'))
+    expect(io.statSize?.(sid, RUN_ID_A)).toBe(Buffer.byteLength(text, 'utf8'))
   })
 
   it('非 ENOENT（路径中间是文件）：listRunIds warn 并抛出，statSize warn 后降级 undefined', () => {
@@ -318,7 +319,7 @@ describe('projection-io 真实 fs 实装（readdir/stat/readRunLogEventsWithByte
     expect(() => io.listRunIds(SESSION)).toThrow()
     expect(warn).toHaveBeenCalled()
     warn.mockClear()
-    expect(io.statSize(SESSION, RUN_ID_A)).toBeUndefined()
+    expect(io.statSize?.(SESSION, RUN_ID_A)).toBeUndefined()
     expect(warn).toHaveBeenCalled()
   })
 })
