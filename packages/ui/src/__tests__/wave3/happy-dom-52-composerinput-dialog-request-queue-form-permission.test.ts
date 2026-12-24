@@ -825,6 +825,19 @@ describe('invalidate：removed 捕获 + 摘除', () => {
     c.invalidate('sid-a', ['r1'], 'responded')
     expect(invalidatedCalls).toHaveLength(1)
   })
+
+  it('reason 运行时守卫：词表外/缺省 → 归一 unspecified（与 message-bus-bridge 同源谓词）', () => {
+    partitions.add('sid-a', formReq('r1'))
+    partitions.add('sid-a', formReq('r2'))
+    const reasons: string[] = []
+    const c = makeChannel({
+      onInvalidated: (_sid, _ids, _removed, reason) => reasons.push(reason),
+    })
+
+    c.invalidate('sid-a', ['r1'], 'bogus-reason' as never)
+    c.invalidate('sid-a', ['r2'], undefined as never)
+    expect(reasons).toEqual(['unspecified', 'unspecified'])
+  })
 })
 
 describe('reconcile：快照差集剔除 + 富交互补入', () => {

@@ -157,6 +157,9 @@ async function handlePluginUiResponse(ctx: PluginHandlerContext, msg: PluginMsgO
   // （提取后经 pluginService 参数显式传递，原 `?.` 的 null 短路不可达，等价改写为直接调用；
   // 原 payload 双重 as 断言由 PluginMsgOf 收窄等价替代——ClientMessageMap SSOT 同形状）。
   const { requestId, result, sessionId } = msg.payload
+  // 客户端随帧 sessionId 只作两类受限用途：miss 错误路由 / 权威缺失时兼容兜底；非法值
+  // （非串 / 空串）一律当缺省（防脏 sessionId 进 messageBus.publish 建脏桶）。
+  const clientSessionId = typeof sessionId === 'string' && sessionId !== '' ? sessionId : undefined
   const removed = pluginService.handleUiResponse(requestId, result)
   if (!removed) {
     // 挂起表 miss（已被应答 / 已终结 / 未知 id）：与 extension.ui_response 同形回拒绝词表
@@ -167,15 +170,23 @@ async function handlePluginUiResponse(ctx: PluginHandlerContext, msg: PluginMsgO
       `Plugin UI response for request ${requestId} has no pending entry (already answered or invalidated)`,
       msg.id,
       {
-        ...(sessionId !== undefined ? { sessionId } : {}),
+        ...(clientSessionId !== undefined ? { sessionId: clientSessionId } : {}),
         hint: '该请求已被应答或已失效：可能另一端已作答，或请求已随插件卸载终结；请刷新会话挂起状态后重试。',
       },
     )
   }
   // 应答终结帧（reason='responded'）：应答方只摘本地分区，另一侧壳（桌面/移动端平级 WS
-  // 客户端）靠同帧摘除本地 dialog；会话键优先取客户端随帧携带的 sessionId（壳从分区带上），
-  // 旧客户端缺省时回退广播期固化的活跃 sessionId。无 sid 的全局弹窗无会话订阅方，不发帧。
-  const resolvedSessionId = sessionId ?? removed.sessionId
+  // 客户端）靠同帧摘除本地 dialog。会话键服务端权威优先：广播期固化的 removed.sessionId
+  // 是唯一可信归属（客户端值不得覆盖，否则可把帧发到别人会话分区 / 真实会话收不到帧）；
+  // 两者不等时留痕并只用权威值。旧兼容：权威缺失（广播期无 sid 的全局弹窗）时才回退
+  // 客户端 sid。最终 sid 再做串/非空守卫，不合法则不发帧（无会话订阅方可发）。
+  if (clientSessionId !== undefined && clientSessionId !== removed.sessionId) {
+    console.warn(
+      `[plugin-handler] plugin.uiResponse sessionId mismatch for request ${requestId}: client=${clientSessionId} authoritative=${String(removed.sessionId)} — using server-side sessionId`,
+    )
+  }
+  const candidateSessionId = removed.sessionId ?? clientSessionId
+  const resolvedSessionId = typeof candidateSessionId === 'string' && candidateSessionId !== '' ? candidateSessionId : undefined
   if (resolvedSessionId !== undefined) {
     ctx.publishUiRequestsResolved(resolvedSessionId, [requestId], PENDING_UI_TERMINATION_REASONS.responded)
   }

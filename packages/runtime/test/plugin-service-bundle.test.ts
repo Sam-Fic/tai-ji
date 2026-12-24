@@ -1913,6 +1913,37 @@ describe('PluginMessageHandler — 查询/操作类 case', () => {
     expect(replies).toEqual([{ id: 'm1', type: 'pong', payload: {} }])
   })
 
+  it('plugin.uiResponse 命中：客户端 sessionId 与服务端权威不一致 → 只用权威分区发帧 + warn 留痕', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { replies, handler, publishUiRequestsResolved } = makeHandler({
+        handleUiResponse: vi.fn().mockReturnValue({ requestId: 'req-9', sessionId: 's-auth' }),
+      })
+      await handler.handlePluginMessage(
+        buildMsg('plugin.uiResponse', { requestId: 'req-9', result: true, sessionId: 's-forged' }),
+        WS,
+      )
+      expect(publishUiRequestsResolved).toHaveBeenCalledTimes(1)
+      expect(publishUiRequestsResolved).toHaveBeenCalledWith('s-auth', ['req-9'], 'responded')
+      expect(warnSpy.mock.calls.some((args) => String(args[0]).includes('sessionId mismatch'))).toBe(true)
+      expect(replies).toEqual([{ id: 'm1', type: 'pong', payload: {} }])
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('plugin.uiResponse 命中：非法/空缺 sid 守卫——空串客户端 sid 且权威缺失 → 不发终结帧（不建脏 sessionId 桶）', async () => {
+    const { replies, handler, publishUiRequestsResolved } = makeHandler({
+      handleUiResponse: vi.fn().mockReturnValue({ requestId: 'req-9' }),
+    })
+    await handler.handlePluginMessage(
+      buildMsg('plugin.uiResponse', { requestId: 'req-9', result: true, sessionId: '' }),
+      WS,
+    )
+    expect(publishUiRequestsResolved).not.toHaveBeenCalled()
+    expect(replies).toEqual([{ id: 'm1', type: 'pong', payload: {} }])
+  })
+
   it('plugin.uiResponse miss → 回 unknown_request 拒绝错（带会话与 hint，不再静默 pong）', async () => {
     const { replies, errors, handler, publishUiRequestsResolved } = makeHandler({
       handleUiResponse: vi.fn().mockReturnValue(null),
@@ -1927,6 +1958,19 @@ describe('PluginMessageHandler — 查询/操作类 case', () => {
     expect(typeof errors[0]?.details?.hint).toBe('string')
     expect(publishUiRequestsResolved).not.toHaveBeenCalled()
     expect(replies).toHaveLength(0)
+  })
+
+  it('plugin.uiResponse miss：空串/非串客户端 sessionId 不进错误详情（守卫退化）', async () => {
+    const { errors, handler } = makeHandler({
+      handleUiResponse: vi.fn().mockReturnValue(null),
+    })
+    await handler.handlePluginMessage(
+      buildMsg('plugin.uiResponse', { requestId: 'req-ghost', result: true, sessionId: '' }),
+      WS,
+    )
+    expect(errors).toHaveLength(1)
+    expect(errors[0]?.code).toBe('extension_response_unknown_request')
+    expect(errors[0]?.details?.sessionId).toBeUndefined()
   })
 
   it('plugin.mountPoints.sync → syncMountPoints（覆盖式整表）+ reply pong {}', async () => {

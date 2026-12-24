@@ -31,7 +31,8 @@
  *   respondBtwDialog（useBtwTabData——送达才出队，未送达保持挂起可重试）；
  * - 失效：事件帧一路单入口 `invalidateBtwRequests`（bus 'requests-invalidated'——runtime
  *   终结广播的单一出口（非 respond 终结与 respond 跨端应答 reason='responded' 同帧型），
- *   订阅壳薄委托）：逐条撤下 dialog 渲染载荷 + 行内提示置位。
+ *   订阅壳薄委托）：逐条撤下 dialog 渲染载荷；行内「请求已失效」提示只看非 respond 终结
+ *   （reason='responded' 是另一本端已作答，不置失效提示）。
  *   store 族挂起的失效出账在 extensionUIStore（useExtensionUI invalidated 订阅
  *   removeRequest），不经本簿记。失效通道只有事件帧：runtime 单独重启（renderer 存活）时
  *   其 pending 内存表清零、空清单不广播失效帧，dialog 族遗留渲染载荷无失效通道——已接受
@@ -44,7 +45,7 @@
  * 无超时语义：本簿记不含任何墙钟（D8——pi 源 dialog 无超时，plugin 超时撤窗契约不套用）。
  */
 import { reactive } from 'vue'
-import { EXTENSION_INTERACT_METHODS } from '@taiji/shared'
+import { EXTENSION_INTERACT_METHODS, PENDING_UI_TERMINATION_REASONS } from '@taiji/shared'
 import type { InternalEvent } from '@taiji/core'
 import type { DialogRequest } from '@taiji/ui/extension-host'
 import { useExtensionUIStore } from '@/stores/extension-ui'
@@ -119,7 +120,9 @@ export function invalidateBtwRequests(
   const list = dialogReqsBySessionId.get(sessionId)
   if (!list?.some((d) => stale.has(d.requestId))) return
   setBtwDialogReqs(sessionId, list.filter((d) => !stale.has(d.requestId)))
-  expiredNoticeBySessionId.set(sessionId, reason)
+  // 跨端应答（responded）不是失效：只撤载荷不置「请求已失效」提示（与移动壳 reason 分流同口径）；
+  // 其余 reason（turn-aborted / plan-aborted / session-destroyed / unspecified）保留失效提示。
+  if (reason !== PENDING_UI_TERMINATION_REASONS.responded) expiredNoticeBySessionId.set(sessionId, reason)
 }
 
 /** 该 btw 线是否「待处理」（badge 待处理态派生公式两分量，D8 SSOT） */

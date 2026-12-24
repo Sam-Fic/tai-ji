@@ -269,6 +269,20 @@ function toMobileFormRequest(sid: string, request: FormFrameSource): ExtensionUI
 }
 
 // 通道装配（算法在 factory；呈现类钩子居本模块——错误条/诊断留痕是移动壳裁决）
+// requests-invalidated 处理瞬时捕获：invalidate 前抓「该会话当前展示请求 id」（form 队首 +
+// planReview 队首），供 onInvalidated 判定被摘的是否展示中请求；factory invalidate 同步
+// 回调、用完即清，非跨事件缓存（唯一写点 = 下方 bus 订阅）。
+let invalidatedDisplayedRequestIds: ReadonlySet<string> | null = null
+
+function captureDisplayedRequestIds(sessionId: string): ReadonlySet<string> {
+  const ids = new Set<string>()
+  const formHead = formChannel.firstFormRequest(sessionId)
+  if (formHead) ids.add(formHead.requestId)
+  const planHead = formChannel.planReviewRequests(sessionId)[0]
+  if (planHead) ids.add(planHead.requestId)
+  return ids
+}
+
 const formChannel = createFormRequestChannel({
   partitions: formPartitions,
   // 热帧与快照帧同一适配器（FormFrameSource 是两源结构交集，见上）
@@ -299,22 +313,30 @@ const formChannel = createFormRequestChannel({
   onInvalidated: (sid, _requestIds, removed, reason) => {
     // 请求失效呈现联动（§6.4/§7.1）：当前会话的 form/planReview 请求被撤销 → 关 Sheet +
     // 原因提示。factory 回调时分区条目已摘除（remove 先于回调），「呈现中 requestId 命中
-    // 失效集」不可查——按 sid 命中判定（activeSessionId 匹配 ∧ form 槽打开）：呈现面渲染
-    // 即当前会话挂起请求，失效即呈现面变化；多请求挂起时非队首失效也收层（用户重开即见
-    // 剩余请求，提示语义仍真——过宽面登记于此）。正常作答路径不走本回调（respond 送达
-    // 摘除 ≠ invalidate），「提交成功误报失效」不可能。
-    // reason 分流：responded = 另一平级客户端已作答（非失效）→ 静默收层 + 中性 toast
-    // （不报「已被撤销」错误）；其余（turn-aborted / plan-aborted / session-destroyed /
-    // unspecified）保持错误条原因提示。
+    // 失效集」不可查——按 sid 命中判定（activeSessionId 匹配 ∧ form 槽打开）；展示中请求 id
+    // 由 invalidate 前瞬时捕获提供（invalidatedDisplayedRequestIds），见下方 bus 订阅。
+    // 正常作答路径不走本回调（respond 送达摘除 ≠ invalidate），「提交成功误报失效」不可能。
+    // reason 分流：responded = 另一平级客户端已作答（非失效）→ 仅在「被摘的是当前展示请求」
+    // （或无展示请求可判）时才收层 + 中性 toast；非队首被答（展示请求仍挂起）不收层不提示，
+    // 避免误断言；无法判断（旁路调用）保守只收层不 toast。其余 reason（turn-aborted /
+    // plan-aborted / session-destroyed / unspecified）保持关层 + 错误条原因提示。
     if (activeSheet.value !== 'form') return
-    if (removed.length > 0 && sid === activeSessionId.value) {
-      closeSheet()
-      if (reason === PENDING_UI_TERMINATION_REASONS.responded) {
-        showToast(t('mobile.toast.answeredElsewhere'))
-      } else {
-        showErrorBar(t('mobile.sheet.requestInvalidated'))
+    if (!(removed.length > 0 && sid === activeSessionId.value)) return
+    if (reason === PENDING_UI_TERMINATION_REASONS.responded) {
+      const displayed = invalidatedDisplayedRequestIds
+      if (displayed === null) {
+        closeSheet()
+        return
       }
+      const displayedRemoved = removed.some((r) => displayed.has(r.requestId))
+      if (displayed.size === 0 || displayedRemoved) {
+        closeSheet()
+        showToast(t('mobile.toast.answeredElsewhere'))
+      }
+      return
     }
+    closeSheet()
+    showErrorBar(t('mobile.sheet.requestInvalidated'))
   },
 })
 
@@ -345,7 +367,13 @@ void bus.on('requests-invalidated', (e) => {
   if (!e.sessionId) return
   // dialog 队列的失效摘除走 source 契约（createCompanionDialogAdapters 的 source.onInvalidate
   // → queue.invalidate，双壳同一路径）；本处理器只管 form 通道 + 应答回执。
-  formChannel.invalidate(e.sessionId, e.requestIds, e.reason)
+  // 展示请求 id 捕获（try/finally 保证异常也不残留）：invalidate 同步触发 onInvalidated 读它。
+  invalidatedDisplayedRequestIds = captureDisplayedRequestIds(e.sessionId)
+  try {
+    formChannel.invalidate(e.sessionId, e.requestIds, e.reason)
+  } finally {
+    invalidatedDisplayedRequestIds = null
+  }
   // §6.20「已提交回答」流内通知（回执锚点）：仅本次提交的 requestId 被 runtime 以
   // reason='responded' 终结（答案已送进 pi）才写；他端应答 / 撤窗等其它 reason 不写，
   // 被拒回错已由 handleSessionError 清登记（不写通知）+ 错误条呈现。

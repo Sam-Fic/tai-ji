@@ -292,7 +292,7 @@ export default {
       copied: 'Copied',
       themeApplied: 'Theme updated',
       fontApplied: 'Font size updated',
-      answeredElsewhere: 'Answered on another device',
+      answeredElsewhere: 'Handled on another device',
     },
     attachment: {
       'attach': 'Add image',

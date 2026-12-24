@@ -12,8 +12,9 @@
  * 装配形态沿用 server-ui-invalidation.test.ts 的最小 mock services 先例；该文件
  * （失效信令闭环）已并入本文件尾段，test-growth files 棘轮。
  */
-import type { IConfigService, IModelService, ISessionService } from '../../interfaces.js'
+import type { IConfigService, IModelService, IPluginService, ISessionService } from '../../interfaces.js'
 import type { IMessageBus } from '../../services/message-bus/message-bus-interface.js'
+import { MessageBus } from '../../services/message-bus/message-bus.js'
 import type { IModelConnectionTester } from '../../services/ports/model-connection-tester.js'
 import type { IProviderCredentialResolver } from '../../services/ports/provider-credential-resolver.js'
 import type { SkillRegistry } from '../../services/skill-registry.js'
@@ -319,6 +320,94 @@ describe('respond 终结帧 + 未知 requestId 回错', () => {
     const frame = bus.publish.mock.calls[0]?.[1] as { type: string; payload: Record<string, unknown> }
     expect(frame.type).toBe('extension:requestsInvalidated')
     expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-1'], reason: 'respond-undelivered' })
+  })
+})
+
+describe('plugin.uiResponse 终结帧与拒绍错（RuntimeServer 路由装配 + 真 bus + 真 broker 信封）', () => {
+  /** 真 RuntimeServer 装配（带 pluginService 走 assembleRoutableHandlers → server-routes 接线）；
+   *  bus 用真 MessageBus（seq/ring 语义真实）——验证 plugin 源终结帧与 extension 源同出口。 */
+  function makePluginServer(handleUiResponse: ReturnType<typeof vi.fn>) {
+    const bus = new MessageBus()
+    const { sessionService, configService, modelService } = makeServerServices(undefined)
+    const server = new RuntimeServer(0, '/mock-project-root', 'token')
+    server.setMessageBus(bus)
+    server.setServices(sessionService, configService, modelService, {
+      plugin: { handleUiResponse } as unknown as IPluginService,
+      skillRegistry: {} as SkillRegistry,
+      providerCredentialResolver: {} as IProviderCredentialResolver,
+      connectionTester: {} as IModelConnectionTester,
+    })
+    const routes = (server as unknown as {
+      routes: Map<string, (msg: ClientMessage, ws: unknown) => Promise<unknown> | unknown>
+    }).routes
+    return { server, bus, route: routes.get('plugin.uiResponse')! }
+  }
+
+  function makeSink() {
+    const sent: string[] = []
+    return { readyState: 1, bufferedAmount: 0, send: (data: string) => { sent.push(data) }, sent }
+  }
+
+  it('命中：经 server 路由装配发布 extension:requestsInvalidated(responded) 到权威会话 bus 分区（含 seq/ring 回放）', async () => {
+    const handleUiResponse = vi.fn().mockReturnValue({ requestId: 'req-p', sessionId: 's1' })
+    const { bus, route } = makePluginServer(handleUiResponse)
+    const sink = makeSink()
+    bus.subscribe('s1', sink)
+
+    await route({ type: 'plugin.uiResponse', payload: { requestId: 'req-p', result: true, sessionId: 's1' } }, makeSink())
+
+    expect(handleUiResponse).toHaveBeenCalledWith('req-p', true)
+    expect(sink.sent).toHaveLength(1)
+    const frame = JSON.parse(sink.sent[0]!) as { type: string; seq?: number; payload: Record<string, unknown> }
+    expect(frame.type).toBe('extension:requestsInvalidated')
+    expect(frame.payload).toEqual({ sessionId: 's1', requestIds: ['req-p'], reason: 'responded' })
+    expect(typeof frame.seq).toBe('number')
+    // 入 ring：后订阅者回放快照可见同一终结帧（断连重连可恢复）
+    const late = bus.subscribe('s1', makeSink())
+    expect(late.snapshot.some((m) => m.type === 'extension:requestsInvalidated')).toBe(true)
+  })
+
+  it('命中但客户端 sessionId 与权威不一致：帧只发权威分区，伪造会话零帧', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const handleUiResponse = vi.fn().mockReturnValue({ requestId: 'req-p', sessionId: 's-auth' })
+      const { bus, route } = makePluginServer(handleUiResponse)
+      const authSink = makeSink()
+      const forgedSink = makeSink()
+      bus.subscribe('s-auth', authSink)
+      bus.subscribe('s-forged', forgedSink)
+
+      await route(
+        { type: 'plugin.uiResponse', payload: { requestId: 'req-p', result: true, sessionId: 's-forged' } },
+        makeSink(),
+      )
+
+      expect(authSink.sent).toHaveLength(1)
+      expect(forgedSink.sent).toHaveLength(0)
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('miss：经真 broker 回 error envelope，sessionId 落 payload 顶层（core onSessionError 可路由）', async () => {
+    const handleUiResponse = vi.fn().mockReturnValue(null)
+    const { bus, route } = makePluginServer(handleUiResponse)
+    const publishSpy = vi.spyOn(bus, 'publish')
+    const sink = makeSink()
+
+    await route(
+      { type: 'plugin.uiResponse', payload: { requestId: 'req-ghost', result: true, sessionId: 's1' } },
+      sink,
+    )
+
+    expect(publishSpy).not.toHaveBeenCalled()
+    expect(sink.sent).toHaveLength(1)
+    const envelope = JSON.parse(sink.sent[0]!) as { type: string; payload: Record<string, unknown> }
+    expect(envelope.type).toBe('error')
+    expect(envelope.payload.code).toBe('extension_response_unknown_request')
+    // 顶层 sessionId（非 details 内）——core dispatchRouted 以 payload.sessionId 路由 sessionEffect
+    expect(envelope.payload.sessionId).toBe('s1')
+    expect(typeof (envelope.payload.details as { hint?: unknown } | undefined)?.hint).toBe('string')
   })
 })
 

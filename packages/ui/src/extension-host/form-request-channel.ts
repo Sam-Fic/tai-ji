@@ -27,7 +27,7 @@
 //   onRespondUndelivered / onRespondDelivered 各钩子注入（未注入 = 空操作）。
 import { getPendingRequests, sendExtensionUIResponse, type ExtensionUIRequest } from '@taiji/core/transport/api/domains/extension'
 import type { DialogRequest } from '@taiji/core'
-import { UI_RESPONSE_REJECTED_CODES, isUiResponseRejectedCode as isSharedUiResponseRejectedCode, type PendingUiTerminationReason, type UiResponseRejectedCode } from '@taiji/shared'
+import { PENDING_UI_TERMINATION_REASONS, UI_RESPONSE_REJECTED_CODES, isPendingUiTerminationReason, isUiResponseRejectedCode as isSharedUiResponseRejectedCode, type PendingUiTerminationReason, type UiResponseRejectedCode } from '@taiji/shared'
 import { isPlanReviewFrame, isRichInteractionFrame, type PlanReviewFrame } from './form-protocol'
 
 /**
@@ -155,12 +155,17 @@ export function createFormRequestChannel(options: FormRequestChannelOptions): Fo
   }
 
   function invalidate(sessionId: string, requestIds: readonly string[], reason: PendingUiTerminationReason): void {
+    // reason 运行时归一（与 core message-bus-bridge 同源谓词）：词表外 / 缺省 → 'unspecified'，
+    // 消费侧等值比较（responded）不命中、按失效呈现——防不经桥的旁路直发自由串造成误分流。
+    const normalizedReason: PendingUiTerminationReason = isPendingUiTerminationReason(reason)
+      ? reason
+      : PENDING_UI_TERMINATION_REASONS.unspecified
     // 摘除前条目快照（removed 判定的输入；桌面 planReview answered 判据）
     const before = partitions.get(sessionId)
     const ids = new Set(requestIds)
     const removed = before.filter((r) => ids.has(r.requestId))
     partitions.remove(sessionId, requestIds)
-    if (removed.length > 0) options.onInvalidated?.(sessionId, requestIds, removed, reason)
+    if (removed.length > 0) options.onInvalidated?.(sessionId, requestIds, removed, normalizedReason)
   }
 
   function reconcile(sessionId: string, attempt = 0): void {

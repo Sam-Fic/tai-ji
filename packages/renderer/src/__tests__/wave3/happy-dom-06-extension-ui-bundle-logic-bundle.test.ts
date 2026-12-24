@@ -179,7 +179,7 @@ describe('useBtwTabData（use-btw-tab-data 合并节）', () => {
     // session.list {surface:'btw'} 拉取缓存成员判别（btw-line-membership）——本文件用例线
     // id（t*/line-*）按线预热（等价于抽屉打开时的拉取产物喂入）。
     __resetBtwLineMembershipForTest()
-    noteBtwLinesPulled(['t1', 't2', 't3', 't4', 't5'])
+    noteBtwLinesPulled(['t1', 't2', 't3', 't4', 't5', 't6'])
   })
 
   describe('挂载/切会话主动拉取（broadcast 时序竞争规则：必拉不依赖广播）', () => {
@@ -500,6 +500,19 @@ describe('useBtwTabData（use-btw-tab-data 合并节）', () => {
       // 未知 vid / 空 FIFO：no-op 不抛、无副作用
       expect(() => invalidateBtwRequests('t-none', ['x'], 'turn-aborted')).not.toThrow()
       expect(btwExpiredNoticeOf('t-none')).toBeNull()
+    })
+
+    it('事件路 responded（另一本端已作答）：撤下 dialog 载荷 + badge 熄灭，不置「请求已失效」提示', () => {
+      seedPending('t6', 'r6')
+      getExtensionBus().emit({
+        kind: 'requests-invalidated',
+        sessionId: 't6',
+        requestIds: ['r6'],
+        reason: 'responded',
+      } as never)
+      expect(btwExpiredNoticeOf('t6')).toBeNull() // 跨端应答非失效：不置失效提示
+      expect(firstBtwDialogReq('t6')).toBeUndefined() // dialog 渲染载荷仍同步撤下
+      expect(isBtwPending('t6')).toBe(false) // badge 派生自动回落
     })
 
     it('清除支：新请求顶掉既有失效提示（表单重新可达）', () => {

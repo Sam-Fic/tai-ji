@@ -354,6 +354,47 @@ describe('移动壳 form 请求链（remote-use-mobile-v2 §6.5 FormSheet 承接
     }
   })
 
+  it('requests-invalidated reason=responded 非队首被答：展示请求仍挂起 → 不收层不 toast；队首被答才收层 + toast', async () => {
+    toastTesting.resetToastForTest()
+    try {
+      wrapper = await mountChatView('sid-form')
+      emitFormRequest(BUS, singleChoiceRequest(), 'sid-form') // req-1 队首（展示中）
+      emitFormRequest(BUS, { requestId: 'req-2', ...singleChoiceRequest() }, 'sid-form')
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).not.toBeNull()
+
+      // 非队首 req-2 被其它端作答：req-1 仍展示中 → 不收层、不弹 toast、不报错
+      BUS.emit({
+        kind: 'requests-invalidated',
+        sessionId: 'sid-form',
+        requestIds: ['req-2'],
+        reason: 'responded',
+      })
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).not.toBeNull()
+      expect(activeSheet.value).toBe('form')
+      expect(toastMessage.value).toBeNull()
+      expect(wrapper.find('[data-testid="mobile-error-bar"]').exists()).toBe(false)
+
+      // 队首 req-1 被其它端作答：展示请求被摘 → 收层 + 中性 toast
+      BUS.emit({
+        kind: 'requests-invalidated',
+        sessionId: 'sid-form',
+        requestIds: ['req-1'],
+        reason: 'responded',
+      })
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).toBeNull()
+      expect(activeSheet.value).toBeNull()
+      expect(toastMessage.value).toBe((i18n.global.t as (key: string) => string)('mobile.toast.answeredElsewhere'))
+    } finally {
+      toastTesting.resetToastForTest()
+    }
+  })
+
   it('切 session 快照对账：权威 pending 补挂新会话请求；切回空快照剔除（差集剔除）', async () => {
     wrapper = await mountChatView('sid-a')
 
