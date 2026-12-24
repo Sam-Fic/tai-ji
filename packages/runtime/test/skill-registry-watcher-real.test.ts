@@ -12,9 +12,10 @@
  * 契约的回归检查。
  * 2026-12-09 独立复现（Node v24）：缺陷形态为「订阅静默窗」——chokidar 'ready' 后底层 fs.watch 对
  * 「watch 时已非空的目录」的后续变更整窗静默（探针矩阵：watch 后 0/50ms 变更 6/6 全丢、300ms
- * 残余 1/3 丢，空目录稳定）；'ready' 不再是充分前置。测试侧修法 = confirmWatcherAlive 探针握手
- * （事件确认穿越静默窗，实测收到过任一事件的 watcher 后续稳定 10/10），断言本体不变——握手对
- * 轮询与原生事件两模式同为确定性前置；产品侧同缺陷已由 darwin 轮询（WATCH_OPTIONS）处置。
+ * 残余 1/3 丢，空目录稳定）；'ready' 不再是充分前置。产品侧同缺陷已由 darwin 轮询（WATCH_OPTIONS）
+ * 处置。本测试经 watchOptions 注入显式短轮询（usePolling + interval 50ms）——轮询的 stat 扫描只可能
+ * 迟到、不可能丢事件，故原「探针 touch 握手（confirmWatcherAlive）」随注入落地退役；等待改事件驱动
+ * （onChange 到达即 resolve），WATCH_DETECT_DEADLINE_MS 仅作失败兜底 deadline。断言本体不变。
  *
  * 本文件不 mock chokidar（顶层的 vi.mock('chokidar') 仅作用于 skill-registry.test.ts 同文件作用域，
  * 独立 test 文件默认走真实 chokidar），用真实磁盘 + 跨进程 spawn 创建 skill 子目录，验证 onChange 被触发。
@@ -28,7 +29,7 @@
  *
  * 运行：TAIJI_TEST_INTEGRATION=1 npx vitest run test/skill-registry-watcher-real.test.ts
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -46,17 +47,10 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../
 const WATCH_DETECT_DEADLINE_MS = 12000
 
 /**
- * fs.watch 订阅存活确认（probe touch 握手）参数。
- *
- * [2026-12-09 实测根因] chokidar v4 已无 fsevents 绑定，macOS 退化为 Node fs.watch（Node v24）；
- * 对「watch 时已非空的目录」，chokidar 'ready' 之后底层订阅存在静默窗——后续变更事件整窗静默
- * （探针矩阵：watch 后 0/50ms 变更 6/6 全丢、300ms 残余 1/3 丢；空目录则稳定）。
- * 'ready' 只证明初始扫描完成，不证明底层订阅已生效——它不是「新建子目录必触发」的充分前置。
- * 实测「收到过任一事件的 watcher 后续事件稳定」（握手 10/10），故以探针事件穿越静默窗。
+ * 注入 chokidar 短轮询选项：轮询（usePolling）对「新建子目录」只可能迟到、不可能丢事件
+ * （fs.watch 静默窗形态见文件头），故无需探针握手即可等事件本身；50ms 间隔让事件到达亚秒级。
  */
-const HANDSHAKE_MAX_TOUCHES = 20
-/** 单次探针 touch 的事件确认等待（原生 all 事件亚秒级到达，400ms ≈ 4x 余量）。 */
-const HANDSHAKE_EVENT_WAIT_MS = 400
+const TEST_WATCH_OPTIONS = { usePolling: true, interval: 50, binaryInterval: 50 } as const
 
 /**
  * 简易 scanFn：把 skill 容器目录下的子目录当作 skill 返回（每个含 SKILL.md 的子目录一项）。
@@ -88,34 +82,25 @@ function createSkillSubdir(parentDir: string, skillName: string): void {
 }
 
 /**
- * fs.watch 订阅存活确认：对已有 skill 文件做无害 touch（改 mtime 不写内容），等 chokidar
- * 首个原生 all 事件。事件到手 = 底层订阅已生效，其后的「新建子目录 → rescan」断言不再踩
- * 订阅静默窗。事件确认等待（非墙钟盲等）：每次 touch 后短轮询，未穿越静默窗则再 touch。
- *
- * 必须在注册 onChange 之前调用：握手事件会经 debounce → rescan → notify 链触发 onChange，
- * 注册后调用会把握手通知混进 events 数组，污染「events[0] 来自新建子目录」的断言。
+ * 事件驱动等待 + 失败兜底 deadline：signal（onChange 到达）先 resolve 即返回；
+ * WATCH_DETECT_DEADLINE_MS 到点只判失败（不是等待窗，事件亚秒级到达）。
  */
-async function confirmWatcherAlive(watcher: FSWatcher, probeFile: string): Promise<void> {
-  let seen = 0
-  const onAll = () => { seen += 1 }
-  watcher.on('all', onAll)
-  try {
-    for (let i = 0; i < HANDSHAKE_MAX_TOUCHES; i++) {
-      const before = seen
-      spawnSync('touch', [probeFile])
-      try {
-        await vi.waitFor(() => {
-          expect(seen).toBeGreaterThan(before)
-        }, { timeout: HANDSHAKE_EVENT_WAIT_MS, interval: 1 })
-        return
-      } catch {
-        // 静默窗未穿越：本次 touch 的事件被吞，再来一次
-      }
-    }
-    throw new Error(`watcher subscription never confirmed after ${HANDSHAKE_MAX_TOUCHES} probe touches (fs.watch silent window not crossed)`)
-  } finally {
-    watcher.off('all', onAll)
-  }
+function waitForEvent(signal: Promise<void>, label: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label}: watcher event not arrived within ${WATCH_DETECT_DEADLINE_MS}ms`))
+    }, WATCH_DETECT_DEADLINE_MS)
+    signal.then(
+      () => {
+        clearTimeout(timer)
+        resolve()
+      },
+      (err: unknown) => {
+        clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
 }
 
 describe.skipIf(
@@ -144,6 +129,7 @@ describe.skipIf(
       configDir: '/cfg',
       sessionService: { getActiveSessionIds: () => ['sid-w5a'] } as never,
       _scanFn: makeScanFn(skillDir),
+      watchOptions: TEST_WATCH_OPTIONS,
     } as never)
     try {
       await reg.initGlobal()
@@ -161,21 +147,20 @@ describe.skipIf(
         globalWatcher!.once('error', reject)
       })
 
-      // 'ready' 不证明底层 fs.watch 订阅已生效（macOS 订阅静默窗，见 confirmWatcherAlive）：
-      // 以探针事件确认订阅存活，再注册 onChange 与断言目标变更。
-      await confirmWatcherAlive(globalWatcher!, join(skillDir, 'existing-skill', 'SKILL.md'))
-
-      // 注册 onChange：捕获 watcher 触发的 rescan 通知（置于握手后，events 不含握手通知）
+      // 注册 onChange：事件到达即 resolve（等待源 = 通知本身）；events 捕获通知供断言
       const events: Array<{ scope: string; affectedSessionIds: string[] }> = []
-      reg.onChange(e => events.push({ scope: e.scope, affectedSessionIds: e.affectedSessionIds }))
+      let signalChange!: () => void
+      const changed = new Promise<void>((resolve) => { signalChange = resolve })
+      reg.onChange(e => {
+        events.push({ scope: e.scope, affectedSessionIds: e.affectedSessionIds })
+        signalChange()
+      })
 
       // 跨进程新建 skill 子目录（不经 settings，模拟用户直接磁盘操作）
       createSkillSubdir(skillDir, 'new-skill-w5a')
 
-      // 等 watcher 触发（原生事件驱动，亚秒级）；上界 WATCH_DETECT_DEADLINE_MS（CI 抖动缓冲）
-      await vi.waitFor(() => {
-        expect(events.length).toBeGreaterThan(0)
-      }, { timeout: WATCH_DETECT_DEADLINE_MS, interval: 1 })
+      // 等 watcher 触发（事件驱动，亚秒级）；WATCH_DETECT_DEADLINE_MS 仅作失败兜底 deadline
+      await waitForEvent(changed, 'W5a global onChange')
 
       // 核心断言：watcher 触发了 rescan → onChange 收到 global scope 通知
       expect(events[0]).toMatchObject({ scope: 'global', affectedSessionIds: ['sid-w5a'] })
@@ -192,7 +177,7 @@ describe.skipIf(
     const cwd = mkdtempSync(join(tmpdir(), 'skill-reg-w5b-cwd-'))
     const projectSkillDir = join(cwd, '.taiji', 'skills')
     mkdirSync(projectSkillDir, { recursive: true })
-    // 预置一个已存在项目 skill：握手探针文件 + 让 watch 初始非空（与 W5a 对称）
+    // 预置一个已存在项目 skill：让 watch 初始非空（与 W5a 对称）
     mkdirSync(join(projectSkillDir, 'existing-proj-skill'), { recursive: true })
     writeFileSync(join(projectSkillDir, 'existing-proj-skill', 'SKILL.md'), '---\nname: existing-proj-skill\n---\nbody\n')
     try {
@@ -204,6 +189,7 @@ describe.skipIf(
           getSessionCwd: (sid: string) => (sid === 'sid-w5b' ? cwd : undefined),
         } as never,
         _scanFn: makeScanFn(projectSkillDir),
+        watchOptions: TEST_WATCH_OPTIONS,
       } as never)
       try {
         await reg.getProjectSkills(cwd)
@@ -217,18 +203,18 @@ describe.skipIf(
           projectWatcher!.once('error', reject)
         })
 
-        // 同 W5a：'ready' 后以探针事件确认订阅存活（onChange 注册前置到握手后，见 helper 注释）
-        await confirmWatcherAlive(projectWatcher!, join(projectSkillDir, 'existing-proj-skill', 'SKILL.md'))
-
         const events: Array<{ scope: string; cwd?: string }> = []
-        reg.onChange(e => events.push({ scope: e.scope, cwd: e.cwd }))
+        let signalChange!: () => void
+        const changed = new Promise<void>((resolve) => { signalChange = resolve })
+        reg.onChange(e => {
+          events.push({ scope: e.scope, cwd: e.cwd })
+          signalChange()
+        })
 
         // 跨进程新建项目 skill 子目录
         createSkillSubdir(projectSkillDir, 'new-proj-skill')
 
-        await vi.waitFor(() => {
-          expect(events.length).toBeGreaterThan(0)
-        }, { timeout: WATCH_DETECT_DEADLINE_MS, interval: 1 })
+        await waitForEvent(changed, 'W5b project onChange')
 
         expect(events[0]).toMatchObject({ scope: 'project', cwd })
         const skills = await reg.getProjectSkills(cwd)
