@@ -79,7 +79,7 @@ import { canonicalizePath, isStrictlyUnder, isUnderOrEqual } from '../src/utils/
 import { type WsSender, createEventAdapter, type EventAdapterOptions } from './helpers/event-adapter-test-fixture.js';
 import { flushDelivery } from './helpers/flush-delivery.js';
 import { createMockSessionServiceClass } from './helpers/service-mocks.js';
-import { createTsxPathsTsconfig, type TsxPathsTsconfig } from './helpers/tsx-fork-tsconfig.js';
+import { createPrebundledPluginBootstrapFork, type PrebundledPluginBootstrapFork } from './helpers/tsx-fork-tsconfig.js';
 import { DEFAULT_DISCOVERY_CONFIG, DEFAULT_NETWORK_PROXY_CONFIG, PRESET_EXTENSION_DIRS, READ_PRECHECK_MAX_BYTES, type ServerMessage, ServerMessageUnion, type SkillDirConfig, type ClientMessage, type NetworkProxyConfig, type PluginEventPayload, validateNetworkProxyConfig } from '@taiji/shared';
 import { getDataDir } from '@taiji/shared/paths';
 import { ASK_USER_MARKER, SESSION_MANAGER_MARKER, UI_FORM_MARKER } from '@zhushanwen/extension-protocol';
@@ -153,22 +153,35 @@ interface GuardResult {  // oe-exempt:20261027:test:
 }
 
 
-/** 临时 tsconfig（fork env TSX_TSCONFIG_PATH）：绕开 extension-protocol exports 缺 require 条件，见 helper 注释 */
-let tsxTsconfig: TsxPathsTsconfig | null = null
+/** 预打包 plugin-bootstrap 装配：同文件 5 次 fork 共用一次 esbuild 构建（见 helper 注释） */
+let prebundledFork: PrebundledPluginBootstrapFork | null = null
+
+beforeAll(async () => {
+  prebundledFork = await createPrebundledPluginBootstrapFork()
+})
+
+afterAll(() => {
+  prebundledFork?.dispose()
+  prebundledFork = null
+})
+
+function getPrebundledFork(): PrebundledPluginBootstrapFork {
+  if (!prebundledFork) throw new Error('plugin-bootstrap 预打包未初始化（文件级 beforeAll 未执行）')
+  return prebundledFork
+}
 
 
 /**
  * 在隔离 CJS 子进程中运行 fixture，返回 stdout 解析的 GuardResult。
  *
- * execArgv ['--import','tsx'] 让 tsx 注册 CJS hook，fixture 得以 require() 加载
- * plugin-bootstrap.ts 源码（与生产 tsup CJS 产物 require 语义一致）。
+ * fork 子进程纯 node 加载预打包的 plugin-bootstrap CJS（同生产 tsup CJS 产物 require
+ * 语义；重定向脚本见 helper 注释），无需 tsx 注册链（全局 process 污染随进程退出丢弃）。
  */
 function runFixture(): Promise<GuardResult> {
   return new Promise((resolveP, reject) => {
     const child = fork(FIXTURE, [], {
       execPath: process.execPath,
-      execArgv: ['--import', 'tsx'],
-      env: { ...process.env, TSX_TSCONFIG_PATH: tsxTsconfig?.tsconfigPath },
+      execArgv: getPrebundledFork().execArgv,
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     })
     let stdout = ''
@@ -990,73 +1003,67 @@ describe('plugin-sandbox-escape', () => {
     const RUNTIME_ROOT = join(__dirname, '..')
 
     it('initSandbox 读 TAIJI_PLUGIN_ALLOWED_MODULES → https 放行 / fs / vm 拒', async () => {
-      const tsxTsconfig = createTsxPathsTsconfig()
-      try {
-        const workDir = mkdtempSync(join(tmpdir(), 'f19-cjs-cap-'))
-        const pluginDir = join(workDir, 'plugin')
-        mkdirSync(pluginDir)
-        const fixturePath = join(workDir, 'fixture.cjs')
-        writeFileSync(
-          fixturePath,
-          [
-            "'use strict'",
-            '// F1-9 fixture：initSandbox（env 已注入放行清单）→ 逐模块 try require 回传结果',
-            `const { initSandbox } = require(${JSON.stringify(PLUGIN_BOOTSTRAP_TS)})`,
-            `initSandbox(${JSON.stringify(pluginDir)})`,
-            'const tryRequire = (name) => {',
-            '  try { require(name); return "ok" }',
-            '  catch (e) { return e && e.code === "PERMISSION_DENIED" ? "PERMISSION_DENIED" : "other:" + String(e && e.code) }',
-            '}',
-            'process.stdout.write("F19_RESULT:" + JSON.stringify({',
-            '  https: tryRequire("https"),',
-            '  fs: tryRequire("fs"),',
-            '  vm: tryRequire("vm"),',
-            '  os: tryRequire("os"),',
-            '}))',
-            '',
-          ].join('\n'),
-        )
+      const workDir = mkdtempSync(join(tmpdir(), 'f19-cjs-cap-'))
+      const pluginDir = join(workDir, 'plugin')
+      mkdirSync(pluginDir)
+      const fixturePath = join(workDir, 'fixture.cjs')
+      writeFileSync(
+        fixturePath,
+        [
+          "'use strict'",
+          '// F1-9 fixture：initSandbox（env 已注入放行清单）→ 逐模块 try require 回传结果',
+          `const { initSandbox } = require(${JSON.stringify(PLUGIN_BOOTSTRAP_TS)})`,
+          `initSandbox(${JSON.stringify(pluginDir)})`,
+          'const tryRequire = (name) => {',
+          '  try { require(name); return "ok" }',
+          '  catch (e) { return e && e.code === "PERMISSION_DENIED" ? "PERMISSION_DENIED" : "other:" + String(e && e.code) }',
+          '}',
+          'process.stdout.write("F19_RESULT:" + JSON.stringify({',
+          '  https: tryRequire("https"),',
+          '  fs: tryRequire("fs"),',
+          '  vm: tryRequire("vm"),',
+          '  os: tryRequire("os"),',
+          '}))',
+          '',
+        ].join('\n'),
+      )
 
-        const result = await new Promise<Record<string, string>>((resolveP, reject) => {
-          const child = fork(fixturePath, [], {
-            execPath: process.execPath,
-            execArgv: ['--import', 'tsx'],
-            cwd: RUNTIME_ROOT,
-            env: {
-              ...process.env,
-              TSX_TSCONFIG_PATH: tsxTsconfig.tsconfigPath,
-              // 宿主注入形态：JSON 数组字符串（buildPluginCapabilityForkEnv 编码）
-              TAIJI_PLUGIN_ALLOWED_MODULES: JSON.stringify(['http', 'https', 'net', 'dns', 'tls']),
-            },
-            stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-          })
-          let stdout = ''
-          let stderr = ''
-          child.stdout?.on('data', (d: Buffer) => { stdout += d.toString() })
-          child.stderr?.on('data', (d: Buffer) => { stderr += d.toString() })
-          child.on('error', reject)
-          child.on('close', (code) => {
-            const line = stdout.split('\n').find((l) => l.startsWith('F19_RESULT:'))
-            if (code !== 0 || !line) {
-              reject(new Error(`fixture exited ${code}. stdout=${stdout} stderr=${stderr}`))
-              return
-            }
-            try {
-              resolveP(JSON.parse(line.slice('F19_RESULT:'.length)) as Record<string, string>)
-            } catch (e) {
-              reject(new Error(`fixture result parse failed: ${(e as Error).message}`))
-            }
-          })
+      const result = await new Promise<Record<string, string>>((resolveP, reject) => {
+        const child = fork(fixturePath, [], {
+          execPath: process.execPath,
+          execArgv: getPrebundledFork().execArgv,
+          cwd: RUNTIME_ROOT,
+          env: {
+            ...process.env,
+            // 宿主注入形态：JSON 数组字符串（buildPluginCapabilityForkEnv 编码）
+            TAIJI_PLUGIN_ALLOWED_MODULES: JSON.stringify(['http', 'https', 'net', 'dns', 'tls']),
+          },
+          stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         })
-        rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+        let stdout = ''
+        let stderr = ''
+        child.stdout?.on('data', (d: Buffer) => { stdout += d.toString() })
+        child.stderr?.on('data', (d: Buffer) => { stderr += d.toString() })
+        child.on('error', reject)
+        child.on('close', (code) => {
+          const line = stdout.split('\n').find((l) => l.startsWith('F19_RESULT:'))
+          if (code !== 0 || !line) {
+            reject(new Error(`fixture exited ${code}. stdout=${stdout} stderr=${stderr}`))
+            return
+          }
+          try {
+            resolveP(JSON.parse(line.slice('F19_RESULT:'.length)) as Record<string, string>)
+          } catch (e) {
+            reject(new Error(`fixture result parse failed: ${(e as Error).message}`))
+          }
+        })
+      })
+      rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 
-        expect(result.https).toBe('ok')
-        expect(result.fs).toBe('PERMISSION_DENIED')
-        expect(result.vm).toBe('PERMISSION_DENIED')
+      expect(result.https).toBe('ok')
+      expect(result.fs).toBe('PERMISSION_DENIED')
+      expect(result.vm).toBe('PERMISSION_DENIED')
         expect(result.os).toBe('ok')
-      } finally {
-        tsxTsconfig.dispose()
-      }
     }, 30_000)
   })
 
@@ -1100,7 +1107,6 @@ describe('plugin-sandbox-escape', () => {
       fixtureBody: string,
       setup?: (homeDir: string) => Record<string, string>,
     ): Promise<Record<string, string>> {
-      const tsxTsconfig = createTsxPathsTsconfig()
       let workDir = ''
       let homeDir = ''
       let forkEnv: Record<string, string> = {}
@@ -1117,11 +1123,10 @@ describe('plugin-sandbox-escape', () => {
         return await new Promise<Record<string, string>>((resolveP, reject) => {
           const child = fork(fixturePath, [], {
             execPath: process.execPath,
-            execArgv: ['--import', 'tsx'],
+            execArgv: getPrebundledFork().execArgv,
             cwd: RUNTIME_ROOT,
             env: {
               ...process.env,
-              TSX_TSCONFIG_PATH: tsxTsconfig.tsconfigPath,
               ...forkEnv,
             },
             stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -1145,7 +1150,6 @@ describe('plugin-sandbox-escape', () => {
           })
         })
       } finally {
-        tsxTsconfig.dispose()
         if (workDir) rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
         if (homeDir) rmSync(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
       }
@@ -1234,27 +1238,29 @@ describe('plugin-sandbox-process-guards', () => {
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   `MF-1: initSandbox process 检查（process.kill / process.ppid）${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
   () => {
-  // 临时 tsconfig 生命周期 = describe 级（mkdtemp 自建自删，测试红线）
+  // 两条用例共用一次 fork：同 fixture 同配置，fixture 一次产出 killBlocked / ppid
+  // 两个断言量（省一次 fork；两份断言各自完整保留）
+  let fixtureResult: Promise<GuardResult> | null = null
   beforeAll(() => {
-    tsxTsconfig = createTsxPathsTsconfig()
+    fixtureResult = runFixture()
   })
-  afterAll(() => {
-    tsxTsconfig?.dispose()
-    tsxTsconfig = null
-  })
-  // 超时登记（用例级门控后仅集成组真跑时生效）：真实 fork 子进程 + execArgv
-  // ['--import','tsx'] 注册链，CI 满并行下冷启可达数秒超 vitest 默认 5s testTimeout；
-  // 本地实测 0.25s——15s 是 CI 负载余量非真实耗时，且只作用于门控开启后的集成组。
+  function getFixtureResult(): Promise<GuardResult> {
+    if (!fixtureResult) throw new Error('MF-1 fixture 未启动（beforeAll 未执行）')
+    return fixtureResult
+  }
+  // 超时登记（用例级门控后仅集成组真跑时生效）：真实 fork 子进程，CI 满并行下
+  // 冷启可达数秒超 vitest 默认 5s testTimeout；15s 是 CI 负载余量非真实耗时，
+  // 且只作用于门控开启后的集成组。
   it('process.kill 被封堵 → 抛 PERMISSION_DENIED（阻断 DoS 向量）', async () => {
-    const result = await runFixture()
+    const result = await getFixtureResult()
     // MF-2 核心防护：sandbox 插件 process.kill(process.ppid,'SIGKILL') 必须被拦截
     expect(result.killBlocked).toBe(true)
     expect(result.killErrorCode).toBe('PERMISSION_DENIED')
   }, 15000)
 
-  // 超时登记同上（同一 fork + tsx 注册链，15s = CI 负载余量，本地实测 0.25s）
+  // 超时登记同上（同一 fork，15s = CI 负载余量）
   it('process.ppid 被屏蔽 → undefined（阻断父进程 PID 定位）', async () => {
-    const result = await runFixture()
+    const result = await getFixtureResult()
     expect(result.ppidMasked).toBe(true)
     expect(result.ppidValue).toBeNull()
   }, 15000)
