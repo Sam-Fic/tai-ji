@@ -453,7 +453,7 @@ const runtimeArchivePathsSrc = () =>
     ``,
   ].join('\n')
 
-// 第十二组（域 artifacts renderer 镜像）fixture：main.ts artifactEntryAbsPath 模板字面量
+// 第十二组（域 artifacts renderer 镜像）fixture：artifact-renderer-ports.ts artifactEntryAbsPath 模板字面量
 // 裸字面量形态（浏览器 bundle 不能 import Node-only shared paths）。
 const rendererMainSrc = ({ storeSegment = 'ext-sessions', artifactsSegment = 'artifacts' } = {}) =>
   [
@@ -566,7 +566,7 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
       'extensions/universal/session-reader/src/discovery/archive-ledger.ts': srArchiveLedgerSrc(srLedger),
       'packages/runtime/src/services/archive/archive-paths.ts': runtimeArchivePathsSrc(runtimeArchive),
       'packages/renderer/src/components/archive/agent-reference-format.ts': rendererArchiveReferenceSrc(rendererRef),
-      'packages/renderer/src/main.ts': rendererMainSrc(rendererMain),
+      'packages/renderer/src/boot/artifact-renderer-ports.ts': rendererMainSrc(rendererMain),
       'packages/runtime/src/services/remote-config/remote-retry-rules.ts': runtimeRetryRulesSrc(retryRules),
       'packages/pi-subagent-cli/src/retry-rules-classification.ts': engineRetryRulesSrc(retryRulesEngine),
       'extensions/shared/llm-shared/src/config.ts': llmSharedConfigSrc(llmShared),
@@ -624,9 +624,9 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
       // 第十一组（域 2，M2 组交付文件公式单点）：subagent-core artifacts 公式 + spill 薄壳
       expect(r.stdout).toContain(`域 2 artifacts 域段一致（'artifacts'，shared ${SHARED_FN} ↔ subagent-core sessionArtifactsDir）`)
       expect(r.stdout).toContain('域 2 workflow 持久化 paths 保持 workflowRunSpillDir re-export（公式单源，禁第二份 artifacts 字面量）')
-      // 第十二组（域 artifacts renderer 镜像）：main.ts artifactEntryAbsPath 模板字面量
-      expect(r.stdout).toContain(`域 artifacts renderer 存储树根段一致（'ext-sessions'，shared ↔ renderer main.ts 镜像）`)
-      expect(r.stdout).toContain(`域 artifacts renderer 域段一致（'artifacts'，shared ${SHARED_FN} ↔ renderer main.ts 镜像）`)
+      // 第十二组（域 artifacts renderer 镜像）：artifact-renderer-ports.ts artifactEntryAbsPath 模板字面量
+      expect(r.stdout).toContain(`域 artifacts renderer 存储树根段一致（'ext-sessions'，shared ↔ renderer artifact-renderer-ports.ts 镜像）`)
+      expect(r.stdout).toContain(`域 artifacts renderer 域段一致（'artifacts'，shared ${SHARED_FN} ↔ renderer artifact-renderer-ports.ts 镜像）`)
     } finally {
       fx.cleanup()
     }

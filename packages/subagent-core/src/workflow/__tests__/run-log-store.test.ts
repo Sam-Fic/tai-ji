@@ -39,6 +39,10 @@ import {
   type PendingRunLogEvent,
 } from "../persistence/run-log-store.ts";
 import {
+  decodeWorkflowModelArg,
+  encodeWorkflowModelArg,
+  workflowActionRepliesDir,
+  workflowActionReplyPath,
   workflowRunLockPath,
   workflowRunLogPath,
   workflowRunsDir,
@@ -214,11 +218,24 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run-log store（真文件�
       expect(err2.message).toContain("expected seq 2, got 3");
     });
 
-    it("首帧缺失：空文件 / 首事件非 run.created → first_frame_missing；首帧 seq≠1 → seq_gap", () => {
+    it("零终止行（0 字节 / 整文件即残余尾）→ missing（不报 first_frame_missing），且零写盘", () => {
       mkdirSync(dirname(logPath), { recursive: true });
       writeFileSync(logPath, "", "utf8");
-      expect(captureError(() => readRunLogEvents(logPath)).kind).toBe("first_frame_missing");
+      const empty = captureError(() => readRunLogEvents(logPath));
+      expect(empty.kind).toBe("missing");
+      expect(empty.message).toContain(logPath);
+      expect(readFileSync(logPath, "utf8")).toBe("");
 
+      const torn = '{"seq":1,"ts":1001,"type":"run.created","runId":"wf-0b6c';
+      writeFileSync(logPath, torn, "utf8");
+      const tornErr = captureError(() => readRunLogEventsWithBytes(logPath));
+      expect(tornErr.kind).toBe("missing");
+      expect(tornErr.message).toContain(logPath);
+      expect(readFileSync(logPath, "utf8")).toBe(torn);
+    });
+
+    it("首帧缺失：首事件非 run.created → first_frame_missing；首帧 seq≠1 → seq_gap", () => {
+      mkdirSync(dirname(logPath), { recursive: true });
       const events = createdEvents();
       writeEvents([{ ...(events[1] as WorkflowRunEvent), seq: 1 } as WorkflowRunEvent]);
       expect(captureError(() => readRunLogEvents(logPath)).kind).toBe("first_frame_missing");
@@ -353,6 +370,27 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run-log store（真文件�
       const err = captureError(() => repairRunLogTail(logPath));
       expect(err.kind).toBe("mid_corruption");
       expect(readFileSync(logPath, "utf8")).toBe(raw);
+    });
+
+    it("0 字节文件（零完整事件行）→ 删除残缺文件，文件不再存在、按 missing 读", () => {
+      mkdirSync(dirname(logPath), { recursive: true });
+      writeFileSync(logPath, "", "utf8");
+      expect(repairRunLogTail(logPath)).toEqual({ droppedBytes: 0 });
+      expect(existsSync(logPath)).toBe(false);
+      expect(captureError(() => readRunLogEvents(logPath)).kind).toBe("missing");
+    });
+
+    it("仅半行 run.created 撕裂文件（首帧未落地）→ 整文件即残余尾，删除并报字节数；runId 可重建", () => {
+      const torn = '{"seq":1,"ts":1001,"type":"run.created","runId":"wf-0b6c0a9e-0f0e-4f4f-9a9a-0123456789ab"';
+      mkdirSync(dirname(logPath), { recursive: true });
+      writeFileSync(logPath, torn, "utf8");
+      expect(repairRunLogTail(logPath)).toEqual({ droppedBytes: Buffer.byteLength(torn, "utf8") });
+      expect(existsSync(logPath)).toBe(false);
+      expect(captureError(() => readRunLogEvents(logPath)).kind).toBe("missing");
+
+      const events = createdEvents();
+      appendRunLogEvent(logPath, events[0] as WorkflowRunEvent);
+      expect(readRunLogEvents(logPath)).toEqual([events[0]]);
     });
 
     it("前缀 seq 断档 → seq_gap 硬拒（不截）", () => {
@@ -507,5 +545,66 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`workflow run-log store（真文件�
       expect(() => new RunLogWriter(logPath, 0)).toThrow(/positive integer/);
       expect(() => new RunLogWriter(logPath, 1.5)).toThrow(/positive integer/);
     });
+  });
+});
+
+describe("persistence/paths 公式与编解码", () => {
+  it("workflowRunsDir / workflowRunLogPath / workflowRunLockPath 落 session 树内", () => {
+    const runsDir = workflowRunsDir(SESSION_ID, dir);
+    expect(runsDir).toContain(join("ext-sessions", SESSION_ID, "workflow", "runs"));
+    const logPath = workflowRunLogPath(SESSION_ID, RUN_ID, dir);
+    expect(logPath).toBe(join(runsDir, `${RUN_ID}.jsonl`));
+    expect(workflowRunLockPath(logPath)).toBe(`${logPath}.lock`);
+    expect(workflowRunLogPath(SESSION_ID, RUN_ID).length).toBeGreaterThan(0);
+  });
+
+  it("workflowRunLogPath 拒绝非 wf-<uuid v4> 的 runId（路径穿越防线）", () => {
+    for (const bad of ["../evil", "wf-not-uuid", "", "wf-0b6c0a9e-0f0e-4f4f-9a9a-0123456789ab/../x"]) {
+      expect(() => workflowRunLogPath(SESSION_ID, bad, dir), `runId=${JSON.stringify(bad)}`).toThrow(/invalid workflow runId/);
+    }
+  });
+
+  it("workflowActionRepliesDir / workflowActionReplyPath：回执目录在 workflow 域下，requestId 白名单校验", () => {
+    expect(workflowActionRepliesDir(SESSION_ID, dir)).toBe(
+      join(dir, "ext-sessions", SESSION_ID, "workflow", "action-replies"),
+    );
+    expect(workflowActionReplyPath(SESSION_ID, "req-12345678", dir)).toBe(
+      join(workflowActionRepliesDir(SESSION_ID, dir), "req-12345678.json"),
+    );
+    expect(workflowActionReplyPath(SESSION_ID, "A1b2C3d4-E5f6", dir)).toContain("A1b2C3d4-E5f6.json");
+    for (const bad of ["short", "has space value", "../x".repeat(4), "a/b/c/d/e"]) {
+      expect(() => workflowActionReplyPath(SESSION_ID, bad, dir), `requestId=${JSON.stringify(bad)}`).toThrow(
+        /invalid workflow action requestId/,
+      );
+    }
+  });
+
+  it("encodeWorkflowModelArg / decodeWorkflowModelArg 往返；thinkingLevel 可选保留", () => {
+    const basic = encodeWorkflowModelArg({ provider: "prov", modelId: "m/1" });
+    expect(decodeWorkflowModelArg(basic)).toEqual({ provider: "prov", modelId: "m/1" });
+    const withLevel = encodeWorkflowModelArg({ provider: "prov", modelId: "m:high", thinkingLevel: "high" });
+    expect(decodeWorkflowModelArg(withLevel)).toEqual({ provider: "prov", modelId: "m:high", thinkingLevel: "high" });
+    expect(basic).toMatch(/^[A-Za-z0-9_-]+$/);
+  });
+
+  it("encode 拒绝非法形状；decode 拒绝非法 token / JSON / 形状", () => {
+    const invalidModels: unknown[] = [
+      null,
+      [],
+      "string",
+      { provider: "", modelId: "m" },
+      { provider: "p", modelId: "  " },
+      { provider: "p", modelId: "m", thinkingLevel: "has space" },
+    ];
+    for (const bad of invalidModels) {
+      expect(() => encodeWorkflowModelArg(bad as never)).toThrow(/invalid|must be a JSON object/);
+    }
+    expect(() => decodeWorkflowModelArg("not base64url!")).toThrow(/not valid base64url/);
+    const badJson = Buffer.from("{oops", "utf8").toString("base64url");
+    expect(() => decodeWorkflowModelArg(badJson)).toThrow(/not valid JSON/);
+    const badShape = Buffer.from(JSON.stringify({ provider: "", modelId: "m" }), "utf8").toString("base64url");
+    expect(() => decodeWorkflowModelArg(badShape)).toThrow(/invalid model provider/);
+    const badObj = Buffer.from(JSON.stringify([1, 2]), "utf8").toString("base64url");
+    expect(() => decodeWorkflowModelArg(badObj)).toThrow(/must be a JSON object/);
   });
 });

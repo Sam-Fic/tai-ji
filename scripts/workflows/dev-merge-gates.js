@@ -263,20 +263,26 @@ const SCHEMA_BY_KEY = {
 
 // ── 沙箱公共宿主适配（构建期拼入；副作用只经 effect()，读通道用只读 fs facade）──
 // proc.exec 返回 { exitCode, stdout, stderr, timedOut }；未显式传 timeoutMs 时不带墙钟超时（ADR-0190）。
-async function runProc(cmd, argsArr, opts) {
+/** proc.exec 入参归一：cmd/args 字符串化，可选 cwd/timeoutMs/env 仅合法值上 wire。 */
+function buildProcExecInput(cmd, argsArr, opts) {
   const input = { cmd: String(cmd), args: Array.isArray(argsArr) ? argsArr.map((a) => String(a)) : [] };
   if (opts && typeof opts.cwd === "string" && opts.cwd !== "") input.cwd = opts.cwd;
   if (opts && typeof opts.timeoutMs === "number" && opts.timeoutMs > 0 && Number.isFinite(opts.timeoutMs)) {
     input.timeoutMs = opts.timeoutMs;
   }
   if (opts && opts.env && typeof opts.env === "object") input.env = opts.env;
-  const r = await effect("proc.exec", input);
-  if (!r || r.ok !== true || !r.value) {
-    const code = r && r.error && typeof r.error.code === "string" ? r.error.code : "effect_failed";
-    const message = r && r.error && typeof r.error.message === "string" ? r.error.message : "proc.exec failed without an error message";
-    return { exitCode: code === "aborted" ? 130 : 1, stdout: "", stderr: `[${code}] ${message}\n` };
-  }
-  const v = r.value;
+  return input;
+}
+
+/** effect 失败回执 → 统一 proc 结果形态（aborted → 130，其余 1）。 */
+function procFailureResult(r) {
+  const code = r && r.error && typeof r.error.code === "string" ? r.error.code : "effect_failed";
+  const message = r && r.error && typeof r.error.message === "string" ? r.error.message : "proc.exec failed without an error message";
+  return { exitCode: code === "aborted" ? 130 : 1, stdout: "", stderr: `[${code}] ${message}\n` };
+}
+
+/** effect 成功回执 → 统一 proc 结果形态（超时补 [timeout] 注记）。 */
+function procValueResult(v, cmd) {
   const timedOut = v.timedOut === true;
   const exitCode = timedOut ? 124 : (typeof v.exitCode === "number" ? v.exitCode : 1);
   const stderrText = typeof v.stderr === "string" ? v.stderr : "";
@@ -286,6 +292,12 @@ async function runProc(cmd, argsArr, opts) {
     stdout: typeof v.stdout === "string" ? v.stdout : "",
     stderr: stderrText + timeoutNote,
   };
+}
+
+async function runProc(cmd, argsArr, opts) {
+  const r = await effect("proc.exec", buildProcExecInput(cmd, argsArr, opts));
+  if (!r || r.ok !== true || !r.value) return procFailureResult(r);
+  return procValueResult(r.value, cmd);
 }
 
 async function runCmd(cmd, argsArr, timeoutMs, cwd) {
@@ -519,7 +531,7 @@ async function obsCloseExecution(outcome) {
     await obsEmit("execution", null, "end", outcome);
 }
 const OBS_LAYER_SHA256 = "176ef8dfb549fe0d7e783035a9ede755e1d95b973914324958b6d13935244ee3"; // 构建注入：公共观测层安装位源（~/.agents/scripts/workflow-observability.shared.ts）内容 sha256，setup 首步现算比对
-const SKILL_VERSION = "dev-merge-gates-88893066"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
+const SKILL_VERSION = "dev-merge-gates-20a02216"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
 // dev-merge-gates — 质量门禁与分支审查 workflow 单源公共体（zcode+pi 双平台单源）
 // 单源在 packages/subagent-core/workflows/project-src/，经 packages/subagent-core/scripts/build-project-workflows.mjs 生成：
 //   zcode = .agents/workflows/dev-merge-gates.dwf.ts（薄壳同步）；pi = 本仓 scripts/workflows/dev-merge-gates.js（勿手工维护产物，不进 npm 包与 <available_workflows>）。
@@ -710,6 +722,7 @@ class TerminalError extends Error {
 }
 // unverified/downgraded 披露去重键（聚合裁决不进修复队列的条目跨轮不重复登记）
 const disclosedNonEvidence = new Set();
+const RECON_STATUSES = new Set(["fixed", "not-fixed", "regressed", "escalate", "dispute-upheld", "dispute-overturned"]);
 // ── 身份对齐（对齐 review-fix-loop L1/L2）：L1 精确 id 命中（带标题检查防编号撞车）；
 //    L2 标题归一唯一命中（只折叠空白不剥标点——归一越激进误合并越高；过短标题
 //    <5 单位不参与，CJK 计 2）；非唯一/无命中 → 新条目 ──
@@ -972,98 +985,462 @@ async function runStep(id, fn) {
         return null;
     }
 }
+// ── 顶层装配与收尾辅助（main 只保留编排，complexity 门禁按函数计） ──
+async function attachObsHome() {
+    const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);
+    if (obsHomeRes.exitCode === 0 && obsHomeRes.stdout.trim() !== "")
+        obsAttachHome(obsHomeRes.stdout.trim());
+}
+// B-1 探针判定（拆出 main：probe 块须留在 main 内供 pi 构建期整块剥离）
+async function failObsHashCheck(actual, exitCode, stderr) {
+    if (actual === "") {
+        // 探针未产出判定（探针脚本全路径兜底，exit 非零且无输出 = node 未执行——引擎
+        // PATH 无 node 时 spawn ENOENT，2026-10-12 v-zcode 实测 existsViaNode 同族形态）。
+        // 报 node 不可执行，不落入「观测层源缺失」误报——源在盘只是无从校验时同文案
+        // 会带偏恢复方向
+        log(`[setup] 观测层源 hash 探针未产出判定（node exit ${exitCode}：${(stderr.trim() || "无 stderr").slice(0, 120)}）——引擎 PATH 无 node 时本探针必然如此。恢复：确认宿主 node 可用后重新发起`);
+        await failObs("setup-failure", `观测层源 hash 探针未产出判定（node exit ${exitCode}：${(stderr.trim() || "无 stderr").slice(0, 120)}）——引擎 PATH 无 node 时本探针必然如此。恢复：确认宿主 node 可用后重新发起`);
+    }
+    if (actual === "missing") {
+        const detail = "观测层源文件缺失（安装位 ~/.agents/scripts/workflow-observability.shared.ts）";
+        log(`[setup] ${detail}——观测层源已更新而本 workflow 产物未重建。恢复：node .agents/workflows/scripts/build-workflows.mjs 后重新发起`);
+        await failObs("setup-failure", `${detail}——观测层源已更新而本 workflow 产物未重建。恢复：node .agents/workflows/scripts/build-workflows.mjs 后重新发起`);
+    }
+    const detail = `观测层源现算 sha256=${actual.slice(0, 12)}… ≠ 产物内嵌 ${OBS_LAYER_SHA256.slice(0, 12)}…`;
+    log(`[setup] ${detail}——观测层源已更新而本 workflow 产物未重建。恢复：node .agents/workflows/scripts/build-workflows.mjs 后重新发起`);
+    await failObs("setup-failure", `${detail}——观测层源已更新而本 workflow 产物未重建。恢复：node .agents/workflows/scripts/build-workflows.mjs 后重新发起`);
+}
+function isBlankArgValue(v) {
+    return v === undefined || v === null || v === "" || (typeof v === "string" && v.trim() === "");
+}
+async function validateArgKeys() {
+    for (const key of Object.keys(args)) {
+        if (!VALID_ARG_KEYS.has(key)) {
+            await failObs("invalid-args", `未知参数: ${key}（合法参数: ${[...VALID_ARG_KEYS].join("/")}）`);
+        }
+    }
+}
+// base 必填：缺省静默回退 merge-base(github/main, HEAD) 曾把整条 dev 线未发布内容吃进增量口径
+// （实测 443 笔 / 2h12m vs 显式传值 7m）。与 dev-merge/SKILL.md 的 [MANDATORY] base 对齐，
+// 入口参数校验层拦——仓内脚本的 --base 校验拦不住 workflow 在调脚本前自己塞一个「合法非空」值。
+async function validateBaseArg() {
+    if (isBlankArgValue(args.base)) {
+        await failObs("invalid-args", `参数 base 必填且须为非空 ref 名（收到 ${JSON.stringify(args.base) ?? "undefined"}）——传目标集成分支名（如 dev-0.11.16）或其 commit；不再静默回退 merge-base(github/main, HEAD)`);
+    }
+    if (typeof args.base !== "string") {
+        await failObs("invalid-args", `参数 base 非法：${String(args.base)}（应为非空 ref 名）`);
+    }
+}
+async function resolveMaxRoundsArg() {
+    const rawMaxRounds = args.maxRounds;
+    if (rawMaxRounds !== undefined && (typeof rawMaxRounds !== "number" || !Number.isFinite(rawMaxRounds) || rawMaxRounds < 1)) {
+        await failObs("invalid-args", `参数 maxRounds 非法：${String(rawMaxRounds)}（应为 ≥1 的数字，上界 50 自动截断）`);
+    }
+    return typeof rawMaxRounds === "number" && rawMaxRounds >= 1
+        ? Math.min(50, Math.floor(rawMaxRounds))
+        : 10;
+}
+// 存在性探针（D-1 前移）：前缀合法但路径不存在/不是目录的参数，原本要到首个 git 调用
+// 才以 cd 失败爆出且 stderr 归因模糊——在参数校验段直接 fail-fast。bash test 直查
+// 不依赖 node（node 未就绪时探针仍须可判定）；不经 runSh——runSh 会先 cd 进该路径，
+// 路径不存在时探针自身失真。路径经 shellQuote 内嵌（参数来自 args，引号闭合后无
+// 注入面）；未传 worktree（空串）不探
+async function probeWorktreePath(rawWorktree) {
+    const probeScript = `if [ -d ${shellQuote(rawWorktree)} ]; then echo dir; elif [ -e ${shellQuote(rawWorktree)} ]; then echo file; else echo missing; fi`;
+    const p = await world.run("bash", ["-c", probeScript]);
+    const shape = p.exitCode === 0 ? p.stdout.trim() : "";
+    if (shape === "missing") {
+        await failObs("invalid-args", `worktree 参数指向不存在的路径：${rawWorktree}（常见成因：路径写错 / 该 worktree 已被 cleanup）。恢复：ls <workspace 根> 核对后重新发起`);
+    }
+    if (shape === "file") {
+        await failObs("invalid-args", `参数 worktree 指向的路径不是目录：${rawWorktree}（应为 feat worktree 目录路径）。恢复：ls <workspace 根> 核对后重新发起`);
+    }
+}
+async function validateWorktreeArg() {
+    const rawWorktree = typeof args.worktree === "string" ? args.worktree.trim() : "";
+    if (rawWorktree !== "" && !rawWorktree.startsWith("/")) {
+        await failObs("invalid-args", `参数 worktree 非法：${rawWorktree}（应为 feat worktree 绝对路径；宿主会话目录不是该 worktree 时必传）`);
+    }
+    wt = rawWorktree;
+    if (rawWorktree !== "")
+        await probeWorktreePath(rawWorktree);
+}
+// ── 参数窄化 + 白名单（fail-fast；自顶层移入——failObs 需 await，return main() 形态
+//    的顶层不可 await）──
+async function validateArgsAndApply() {
+    await validateArgKeys();
+    await validateBaseArg();
+    const maxRounds = await resolveMaxRoundsArg();
+    await validateWorktreeArg();
+    return maxRounds;
+}
+async function existsViaNode(path) {
+    const r = await runNode(["-e", EXISTS, path]);
+    return r.exitCode === 0;
+}
+// porcelain 过滤 .review/.tmp（脚本自持目录），与 pr-lifecycle dirtyWorktree 同源
+async function dirtyFiles() {
+    const st = await runSh("git", ["status", "--porcelain"]);
+    if (st.exitCode !== 0) {
+        throw new Error(`git status --porcelain 失败（exit ${st.exitCode}）：${st.stderr.trim() || "无 stderr"}；确认 cwd 是有效 git 仓库`);
+    }
+    return st.stdout
+        .split("\n")
+        .map((s) => s.trimEnd())
+        .filter(Boolean)
+        .map((line) => {
+        let p = line.slice(3).trim().replace(/^"|"$/g, "");
+        const arrow = p.indexOf(" -> ");
+        if (arrow >= 0)
+            p = p.slice(arrow + 4).trim().replace(/^"|"$/g, "");
+        return p;
+    })
+        .filter((p) => !p.startsWith(".review/") && !p.startsWith(".tmp/"));
+}
+async function mapBatch(list, limit, fn) {
+    const out = [];
+    for (let i = 0; i < list.length; i += limit) {
+        out.push(...(await Promise.all(list.slice(i, i + limit).map(fn))));
+    }
+    return out;
+}
+// ── 终态收尾（main 只做编排；summary/terminal/落盘各自成函数） ──
+function computeTerminalState() {
+    const fail = failure;
+    const br = brResult;
+    const BR_FAILED = new Set(["needs-human", "stuck", "max-rounds", "review-failure", "aggregator-failure", "fix-failure"]);
+    const brFailed = br !== null && BR_FAILED.has(br.terminated);
+    const ok = fail === null && !brFailed;
+    return { fail, br, brFailed, ok };
+}
+function formatGatesSummary(fail) {
+    const state = gatesStatus ?? (fail?.step === "gates" ? "failed" : "未执行");
+    const cs = changeset === null ? "" : ` / changeset=${changeset.status}${changeset.action ? `(${changeset.action})` : ""}`;
+    return `- gates: ${state}${cs}`;
+}
+function formatBrSummary(br, fail) {
+    const state = br ? br.terminated : fail?.step === "branch-review" ? "failed" : "未执行";
+    const detail = br ? `（${br.rounds} 轮，报告 ${br.runDir ?? "无"}）` : "";
+    return `- branch-review: ${state}${detail}`;
+}
+function formatDisclosuresLine() {
+    return disclosures.length ? `- 披露清单:\n${disclosures.map((d) => `  - ${d.item}: ${d.reason}`).join("\n")}` : "- 披露清单: 无";
+}
+function formatRemainingLine(br) {
+    if (br === null || br.remaining.length === 0)
+        return "";
+    return `- remaining:\n${br.remaining.map((r) => `  - ${r.id}（${r.severity}，${r.status}）${r.title}\n    files: ${r.files.join("、")}${r.deferredReason ? `\n    deferred: ${r.deferredReason}` : ""}`).join("\n")}`;
+}
+function formatDisputedLine(br) {
+    if (br === null || br.disputed.length === 0)
+        return "";
+    return `- disputed:\n${br.disputed.map((r) => `  - ${r.id}（${r.severity}）${r.title}\n    evidence: ${r.evidence}`).join("\n")}`;
+}
+function formatDeferredCommitsLine(br) {
+    if (br === null || br.deferredCommits.length === 0)
+        return "";
+    return `- deferredCommits（组级提交待办，逐组判定补提交或还原后再进第 2 步）:\n${br.deferredCommits.map((d) => `  - 第 ${d.round} 轮组 ${d.group}（${d.files.length} 文件）: ${tailLines(d.error, 2)}`).join("\n")}`;
+}
+function formatSweptLine(br) {
+    if (br === null || br.sweptFiles.length === 0)
+        return "";
+    return `- sweptFiles（终态清扫已提交）: ${br.sweptFiles.join("、")}`;
+}
+function formatTerminalTailLine(fail, br) {
+    return fail ? `\n> ${fail.error}` : br ? `\n> ${br.message}` : "";
+}
+function formatNextStepLine(ok) {
+    return ok ? "\n> 下一步：dev-merge 第 1.8 步传播检查（check-line-propagation + cross-branch-overlap 交集呈报，软提示呈报用户裁决后）→ 第 2 步合并（dev-merge.sh merge）" : "";
+}
+function buildSummaryLines(fail, br, ok) {
+    return [
+        `# dev-merge 前置两步：${ok ? "done" : "failed"}`,
+        "",
+        formatGatesSummary(fail),
+        formatBrSummary(br, fail),
+        fail ? `- failedStep: **${fail.step}**` : "",
+        formatDisclosuresLine(),
+        formatRemainingLine(br),
+        formatDisputedLine(br),
+        formatDeferredCommitsLine(br),
+        formatSweptLine(br),
+        formatTerminalTailLine(fail, br),
+        formatNextStepLine(ok),
+    ].filter((l) => l !== "");
+}
+function summaryArtifactTitle(ok, fail, br) {
+    return ok ? "dev-merge 前置两步完成" : `dev-merge 前置两步失败：${fail?.step ?? br?.terminated ?? "未知"}`;
+}
+function summaryArtifactDescription(ok, fail, br) {
+    const text = ok
+        ? (br?.message ?? "gates 与 branch-review 完成")
+        : (fail?.error.split("\n")[0] ?? br?.message ?? "失败");
+    return text.slice(0, 500);
+}
+async function emitTerminalSummary(lines, ok, fail, br) {
+    try {
+        await artifact.markdown("summary", lines.join("\n"), {
+            title: summaryArtifactTitle(ok, fail, br),
+            description: summaryArtifactDescription(ok, fail, br),
+            primary: true,
+        });
+    }
+    catch {
+        log("WARN: 终态摘要 artifact 发布失败（不影响流程结果）");
+    }
+}
+function failedStepOf(fail, brFailed) {
+    return fail?.step ?? (brFailed ? "branch-review" : "unknown");
+}
+function terminatedOf(brFailed, br) {
+    return brFailed && br !== null ? br.terminated : null;
+}
+function failedErrorOf(fail, br) {
+    return fail?.error ?? (br !== null ? br.message : "未知失败");
+}
+function failedRecoveryOf(fail, br) {
+    return fail
+        ? "按 error 中指引处置后重新发起本 workflow（CreateWorkflow path 指向 .agents/workflows/dev-merge-gates.dwf.ts）；run 被中断（非 failed）时优先 ResumeWorkflowRun。CR 门语义：不进 dev-merge 合并"
+        : `branch-review 终态 ${br !== null ? br.terminated : "unknown"}——按 dev-merge SKILL 1.7 CR 门语义按失败处置（不进合并），处置 remaining/disputed 清单后重新发起本 workflow`;
+}
+function buildFailedTerminal(fail, br, brFailed) {
+    return {
+        status: "failed",
+        failedStep: failedStepOf(fail, brFailed),
+        terminated: terminatedOf(brFailed, br),
+        gates: gatesStatus,
+        changeset,
+        disclosures,
+        rounds: br?.rounds ?? 0,
+        runDir: br?.runDir ?? null,
+        remaining: br?.remaining ?? [],
+        disputed: br?.disputed ?? [],
+        deferredCommits: br?.deferredCommits ?? [],
+        sweptFiles: br?.sweptFiles ?? [],
+        ledgerFile: br?.ledgerFile ?? null,
+        error: failedErrorOf(fail, br),
+        recovery: failedRecoveryOf(fail, br),
+    };
+}
+function buildDoneTerminal(br) {
+    return {
+        status: "done",
+        gates: gatesStatus,
+        changeset,
+        terminated: br !== null ? br.terminated : null,
+        rounds: br?.rounds ?? 0,
+        runDir: br?.runDir ?? null,
+        disclosures,
+        remaining: br?.remaining ?? [],
+        deferredCommits: br?.deferredCommits ?? [],
+        sweptFiles: br?.sweptFiles ?? [],
+        ledgerFile: br?.ledgerFile ?? null,
+        nextAction: "继续 dev-merge 第 1.8 步：目标集成线传播检查（check-line-propagation.mjs --target HEAD）+ cross-branch-overlap.mjs 兄弟线交集呈报，软提示呈报用户线粒度裁决后进第 2 步合并（dev-merge.sh merge <dev-branch>）",
+    };
+}
+function buildTerminalDoc(ok, fail, br, brFailed) {
+    return ok ? buildDoneTerminal(br) : buildFailedTerminal(fail, br, brFailed);
+}
+// terminal.json 落盘（终态审计原始证据自包含，不依赖发起 run 的会话存活与转述；
+// 与 ledger.json 同层同通道，仅 branch-review 已启动时有 runDir）
+async function writeTerminalJson(br, terminal) {
+    if (br === null || br.runDir === null)
+        return;
+    try {
+        const tPath = `${br.runDir}/terminal.json`;
+        const w = await runNode(["-e", WRITE_DOC, tPath, JSON.stringify(terminal, null, 1)]);
+        if (w.exitCode !== 0) {
+            log(`WARN: terminal.json 落盘失败（不影响流程结果，终态审计上下文缺失）：${tailLines(`${w.stderr}\n${w.stdout}`, 3)}`);
+        }
+        else {
+            log(`terminal.json 已落盘：${tPath}`);
+        }
+    }
+    catch (e) {
+        log(`WARN: terminal.json 落盘异常（不影响流程结果）：${e instanceof Error ? e.message : String(e)}`);
+    }
+}
+function parseSmokeJson(sm) {
+    try {
+        // catch 分支必 throw，此处实指非空载荷；as 非 null 形态让控制流收窄生效
+        return JSON.parse(sm.stdout);
+    }
+    catch {
+        throw new Error(`pi-extension-smoke --json 输出解析失败：\n${tailLines(`${sm.stderr}\n${sm.stdout}`, 15)}\n按输出处置后重新发起本 workflow`);
+    }
+}
+function parseChangesetJson(cs) {
+    if (cs.exitCode === 2) {
+        throw new Error(`changeset-check exit 2（用法/环境错误，不自动重试）：\n${tailLines(`${cs.stderr}\n${cs.stdout}`, 15)}\n按输出处置后重新发起本 workflow`);
+    }
+    if (cs.exitCode !== 0 && cs.exitCode !== 1) {
+        throw new Error(`changeset-check exit ${cs.exitCode}（工具错误）：\n${tailLines(`${cs.stderr}\n${cs.stdout}`, 15)}\n按输出处置后重新发起本 workflow`);
+    }
+    try {
+        return JSON.parse(cs.stdout);
+    }
+    catch {
+        throw new Error(`changeset-check --json 输出解析失败：${tailLines(cs.stdout, 10)}`);
+    }
+}
+function extractUnversionableFiles(csJson) {
+    return (Array.isArray(csJson.unversionable) ? csJson.unversionable : [])
+        .map((u) => (u && typeof u === "object" && typeof u.file === "string" ? u.file : ""))
+        .filter(Boolean);
+}
+function gatesLockConflictMessage(owner) {
+    const ownerText = owner ? `pid=${String(owner.pid ?? "?")} started=${String(owner.started ?? "?")} command=${String(owner.command ?? "（未记录）")}` : "（门脚本未报持锁方详情）";
+    return `[gates] quality-gates 锁冲突：另一会话正持本 worktree 的门禁锁（${ownerText}）。恢复：等该会话的门禁完成通知后重新发起；确认属孤儿后按 pid 精准终止再发起——不自动重试、不盲等`;
+}
+function gatesExitTwoHead(last, err) {
+    return err && nonEmptyStr(err.message) !== "" ? String(err.message) : `（无 error.message，回退原始输出末 15 行）\n${tailLines(`${last.stderr}\n${last.stdout}`, 15)}`;
+}
+function gatesExitTwoMissing(err) {
+    return err && strArr(err.missing).length > 0 ? `缺失：\n${strArr(err.missing).map((m) => `  ${m}`).join("\n")}` : "";
+}
+function gatesExitTwoRecover(err) {
+    return err && nonEmptyStr(err.recover) !== "" ? `恢复：${String(err.recover)}` : "";
+}
+function gatesExitTwoDetail(err) {
+    return err && nonEmptyStr(err.detail) !== "" ? `detail：\n${tailLines(String(err.detail), 30)}` : "";
+}
+function handleGatesExitTwo(last, lastJson) {
+    const err = lastJson?.error ?? null;
+    // 锁冲突判定 = 结构化字段（quality-gates exit 2 的 error.lockConflict），不对文本做证据搜索。
+    // 同 worktree 存在多个合法 quality-gates 入口（主循环 / fixer 验证 / 主会话手动），锁语义 =
+    // 撞活锁立即冲突退出（时间机制删除裁决，无等待窗）。
+    // 锁冲突一次上报即止（ADR-0122 ⑦ 内核不建自动重试）：旧形态无间隔重试 5 次（每次 = gates 启动 +
+    // 撞锁退出的秒级耗时），既拿不到锁也遮蔽持锁方信息，还诱发手写 sleep 抢锁。持锁方详情由
+    // quality-gates 的 error.lockOwner 自报（pid/started/command），调用方据此排期或确认孤儿后精准终止。
+    if (err?.lockConflict === true) {
+        const owner = err.lockOwner;
+        throw new Error(gatesLockConflictMessage(owner));
+    }
+    throw new Error([
+        `quality-gates exit 2（用法/环境错误，不自动重试）：`,
+        gatesExitTwoHead(last, err),
+        gatesExitTwoMissing(err),
+        gatesExitTwoRecover(err),
+        gatesExitTwoDetail(err),
+        `按上述指明的缺失路径/恢复动作处置（py 实体缺失恢复通道 = refs/skills-snapshot 备份 ref），处理后重新发起本 workflow`,
+    ]
+        .filter((l) => l !== "")
+        .join("\n"));
+}
+function isTestPath(f) {
+    return /(^|\/)(__tests__|tests?)\/|(\.test\.|\.spec\.)/.test(f);
+}
+async function collectBranchDiff(base) {
+    // 触及非测试源码判定（SKILL 1.7 触发条件：未触及源码 → 披露跳过；测试文件与 .md 文档不计入）
+    const df = await runSh("git", ["diff", `${base}...HEAD`, "--name-only"]);
+    if (df.exitCode !== 0) {
+        throw new Error(`git diff ${base}...HEAD --name-only 失败（exit ${df.exitCode}）：${df.stderr.trim()}——确认 base ref 有效后重新发起`);
+    }
+    const allFiles = df.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+    const sourceFiles = allFiles.filter((f) => !isTestPath(f) && !f.endsWith(".md"));
+    return { allFiles, sourceFiles };
+}
+// 约束动态加载（SKILL 1.7 第 1 步；失败按 CR 门语义终止，不降级空跑）
+async function loadReviewConstraints(base) {
+    const sc = await runNode(["scripts/select-constraints.mjs", "--base", base]);
+    if (sc.exitCode !== 0) {
+        throw new Error(`select-constraints 失败（exit ${sc.exitCode}）：${tailLines(`${sc.stderr}\n${sc.stdout}`, 10)}\n先恢复约束加载（脚本/权限/git 状态）再重新发起本 workflow`);
+    }
+}
+// 维度组装：恒派 3 + 触发 3（路径判定谓词与 SKILL 1.7 同款）
+function computeReviewDims(allFiles) {
+    const dims = [...ALWAYS_DIMS];
+    for (const rule of TRIGGER_RULES) {
+        if (allFiles.some((f) => rule.re.test(f)))
+            dims.push(rule.dim);
+    }
+    return dims;
+}
+async function existsUnderHome(rel) {
+    const r = await runNode(["-e", EXISTS_UNDER_HOME, rel]);
+    return r.exitCode === 0;
+}
+// agent 定义在盘性检查（.agents 实体缺失/滞后时 fail-fast 指明路径，不静默变维）
+async function assertReviewAgentDefinitions(dims) {
+    for (const dim of dims) {
+        const p = `${AGENT_DIR}/review-${dim}.md`;
+        if (!(await existsViaNode(p))) {
+            throw new Error(`review agent 定义缺失：${p}——.agents 实体缺失或滞后，恢复通道 = refs/skills-snapshot 备份 ref；恢复后重新发起本 workflow`);
+        }
+    }
+}
+// 通用判据技能在盘检查（agent 定义「通用判据 read 引用」节声明的技能；缺失 fail-fast
+// 指明路径——静默降级为无判据审查会让口径悄悄变窄，比失败更危险）
+async function assertReviewSkillFiles(dims) {
+    for (const dim of dims) {
+        for (const rel of AGENT_SKILLS[dim] ?? []) {
+            if (!(await existsUnderHome(`.agents/skills/${rel}`))) {
+                throw new Error(`维度 ${dim} 引用的通用判据技能缺失：~/.agents/skills/${rel}——先恢复该用户级技能后重新发起本 workflow；禁止在无判据状态下继续审查`);
+            }
+        }
+    }
+}
+async function resolveHeadTopic() {
+    const headRes = await runSh("git", ["rev-parse", "--short", "HEAD"]);
+    return `dmg-${headRes.exitCode === 0 ? headRes.stdout.trim() : "run"}`;
+}
+// 报告根（skill-data，impl-spec §2.1）：projectRoot 取 git toplevel（在 worktree 根发起；
+// realpath 由 slug 探针内部规范化，解析失败报错不静默）
+async function resolveProjectTop() {
+    const reportTopRes = await runSh("git", ["rev-parse", "--show-toplevel"]);
+    if (reportTopRes.exitCode !== 0 || reportTopRes.stdout.trim() === "") {
+        // 归因拆分（D-1）：worktree 未传且 git 报「not a git repository」= 宿主会话目录绑
+        // workspace 根（bare 容器非 git 仓库）且漏传参数——与「cwd 在仓库内但解析失败」
+        // 根因与恢复动作都不同，报错拆开写（基线登记归类：git 工具 stderr 错误信号归因，
+        // format-validation，非 agent 输出证据搜索）
+        if (wt === "" && /not a git repository/i.test(reportTopRes.stderr)) {
+            throw new Error("宿主会话目录不是 git 仓库（workspace 根形态）且未传 worktree 参数。恢复：CreateWorkflow args.worktree = <feat worktree 绝对路径> 后重新发起（pi 宿主对应 workflow run --args worktree=<feat worktree 绝对路径>）");
+        }
+        throw new Error(`无法解析项目根（git rev-parse --show-toplevel 失败，exit ${reportTopRes.exitCode}）：${reportTopRes.stderr.trim() || "无 stderr"}；确认在 worktree 根发起后重新发起`);
+    }
+    return reportTopRes.stdout.trim();
+}
+async function resolveSkillDataBase(projectTop) {
+    const reportHomeRes = await runNode(["-e", NODE_HOME]);
+    const reportSlugRes = await runNode(["-e", NODE_PROJECT_SLUG, projectTop]);
+    const reportHome = reportHomeRes.exitCode === 0 ? reportHomeRes.stdout.trim() : "";
+    const reportSlug = reportSlugRes.exitCode === 0 ? reportSlugRes.stdout.trim() : "";
+    if (reportHome === "" || !/^.+-[0-9a-f]{8}$/.test(reportSlug)) {
+        throw new Error(`skillDataDir 探针失败（home=${reportHome || "未解析"}，slug=${reportSlug || "未解析"}）：报告根无法落定。` +
+            `恢复动作：确认 node 可执行后重新发起。探针明细：home exit=${reportHomeRes.exitCode} ${reportHomeRes.stderr.trim()}；slug exit=${reportSlugRes.exitCode} ${reportSlugRes.stderr.trim()}`);
+    }
+    return { reportHome, reportSlug };
+}
+// ── run.json 元数据（统一 run manifest 终态落盘用；git 探针失败降级空串——分析侧按
+// 缺字段处理，不阻塞主流程）──
+async function resolveRunMetadata(base) {
+    const brMetaRes = await runSh("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const runBranch = brMetaRes.exitCode === 0 ? brMetaRes.stdout.trim() : "";
+    const headMetaRes = await runSh("git", ["rev-parse", "HEAD"]);
+    const runHeadCommit = headMetaRes.exitCode === 0 ? headMetaRes.stdout.trim() : "";
+    // baseCommit 解析为 hash（base 可能是显式 ref 名；解析失败降级 base 字面量）
+    const baseHashRes = await runSh("git", ["rev-parse", base]);
+    const baseCommit = baseHashRes.exitCode === 0 ? baseHashRes.stdout.trim() : base;
+    // startedAt（run.json 轮转归档判据；探针结果经 journal 记录，resume/重放值稳定）
+    const runNowRes = await runNode(["-e", NODE_ISO_NOW]);
+    const startedAt = runNowRes.exitCode === 0 ? runNowRes.stdout.trim() : "";
+    return { runBranch, runHeadCommit, baseCommit, startedAt };
+}
 async function main() {
     // 观测启用（O 区形态层）：main 最前——已传合法观测 ID 的执行（含参数校验失败早退）
     // 都有 execution 边界（合法性校验在 initObservation 内，告警并关闭不 fail-fast）
     obsCtx = initObservation("dev-merge", "gates+branch-review", null); // skill=所属 skill 名；stage=本 workflow 承载的两流程阶段（统计按 skill/stage 筛选，引擎名不进事件）
     // 观测 home 装配先于参数校验（invalid-args 等早退边界可落盘；探针失败降级为
     // 「路径未装配」告警，不阻断业务）；execution start 紧随其后
-    {
-        const obsHomeRes = await runNode(["-e", "process.stdout.write(require('os').homedir())"]);
-        if (obsHomeRes.exitCode === 0 && obsHomeRes.stdout.trim() !== "")
-            obsAttachHome(obsHomeRes.stdout.trim());
-    }
+    await attachObsHome();
     await obsEmit("execution", null, "start", null);
     // B-1 跨仓产物过期防线（setup 首步）：公共观测层（~/.agents/scripts/
     // workflow-observability.shared.ts，zsw 仓安装 symlink）在构建期全文拼入产物——源更新
     // 而产物未重建时，产物内嵌的还是旧观测层语义。现算源 sha256 与构建器注入的
     // OBS_LAYER_SHA256 常量比对，不一致即终止（重建后重新发起），不静默带旧层跑。
-        // ── 参数窄化 + 白名单（fail-fast；自顶层移入——failObs 需 await，return main() 形态
-    //    的顶层不可 await）──
-    for (const key of Object.keys(args)) {
-        if (!VALID_ARG_KEYS.has(key)) {
-            await failObs("invalid-args", `未知参数: ${key}（合法参数: ${[...VALID_ARG_KEYS].join("/")}）`);
-        }
-    }
-    // base 必填：缺省静默回退 merge-base(github/main, HEAD) 曾把整条 dev 线未发布内容吃进增量口径
-    // （实测 443 笔 / 2h12m vs 显式传值 7m）。与 dev-merge/SKILL.md 的 [MANDATORY] base 对齐，
-    // 入口参数校验层拦——仓内脚本的 --base 校验拦不住 workflow 在调脚本前自己塞一个「合法非空」值。
-    if (args.base === undefined || args.base === null || args.base === "" || (typeof args.base === "string" && args.base.trim() === "")) {
-        await failObs("invalid-args", `参数 base 必填且须为非空 ref 名（收到 ${JSON.stringify(args.base) ?? "undefined"}）——传目标集成分支名（如 dev-0.11.16）或其 commit；不再静默回退 merge-base(github/main, HEAD)`);
-    }
-    if (typeof args.base !== "string") {
-        await failObs("invalid-args", `参数 base 非法：${String(args.base)}（应为非空 ref 名）`);
-    }
-    const rawMaxRounds = args.maxRounds;
-    if (rawMaxRounds !== undefined && (typeof rawMaxRounds !== "number" || !Number.isFinite(rawMaxRounds) || rawMaxRounds < 1)) {
-        await failObs("invalid-args", `参数 maxRounds 非法：${String(rawMaxRounds)}（应为 ≥1 的数字，上界 50 自动截断）`);
-    }
-    const maxRounds = typeof rawMaxRounds === "number" && rawMaxRounds >= 1
-        ? Math.min(50, Math.floor(rawMaxRounds))
-        : 10;
-    const rawWorktree = typeof args.worktree === "string" ? args.worktree.trim() : "";
-    if (rawWorktree !== "" && !rawWorktree.startsWith("/")) {
-        await failObs("invalid-args", `参数 worktree 非法：${rawWorktree}（应为 feat worktree 绝对路径；宿主会话目录不是该 worktree 时必传）`);
-    }
-    wt = rawWorktree;
-    // 存在性探针（D-1 前移）：前缀合法但路径不存在/不是目录的参数，原本要到首个 git 调用
-    // 才以 cd 失败爆出且 stderr 归因模糊——在参数校验段直接 fail-fast。bash test 直查
-    // 不依赖 node（node 未就绪时探针仍须可判定）；不经 runSh——runSh 会先 cd 进该路径，
-    // 路径不存在时探针自身失真。路径经 shellQuote 内嵌（参数来自 args，引号闭合后无
-    // 注入面）；未传 worktree（空串）不探
-    if (rawWorktree !== "") {
-        const probeScript = `if [ -d ${shellQuote(rawWorktree)} ]; then echo dir; elif [ -e ${shellQuote(rawWorktree)} ]; then echo file; else echo missing; fi`;
-        const p = await world.run("bash", ["-c", probeScript]);
-        const shape = p.exitCode === 0 ? p.stdout.trim() : "";
-        if (shape === "missing") {
-            await failObs("invalid-args", `worktree 参数指向不存在的路径：${rawWorktree}（常见成因：路径写错 / 该 worktree 已被 cleanup）。恢复：ls <workspace 根> 核对后重新发起`);
-        }
-        if (shape === "file") {
-            await failObs("invalid-args", `参数 worktree 指向的路径不是目录：${rawWorktree}（应为 feat worktree 目录路径）。恢复：ls <workspace 根> 核对后重新发起`);
-        }
-    }
+        const maxRounds = await validateArgsAndApply();
     report({ stage: "start", base: args.base });
     // （观测 home 装配与 execution start 已在参数校验前完成）
-    async function existsViaNode(path) {
-        const r = await runNode(["-e", EXISTS, path]);
-        return r.exitCode === 0;
-    }
-    // porcelain 过滤 .review/.tmp（脚本自持目录），与 pr-lifecycle dirtyWorktree 同源
-    async function dirtyFiles() {
-        const st = await runSh("git", ["status", "--porcelain"]);
-        if (st.exitCode !== 0) {
-            throw new Error(`git status --porcelain 失败（exit ${st.exitCode}）：${st.stderr.trim() || "无 stderr"}；确认 cwd 是有效 git 仓库`);
-        }
-        return st.stdout
-            .split("\n")
-            .map((s) => s.trimEnd())
-            .filter(Boolean)
-            .map((line) => {
-            let p = line.slice(3).trim().replace(/^"|"$/g, "");
-            const arrow = p.indexOf(" -> ");
-            if (arrow >= 0)
-                p = p.slice(arrow + 4).trim().replace(/^"|"$/g, "");
-            return p;
-        })
-            .filter((p) => !p.startsWith(".review/") && !p.startsWith(".tmp/"));
-    }
-    async function mapBatch(list, limit, fn) {
-        const out = [];
-        for (let i = 0; i < list.length; i += limit) {
-            out.push(...(await Promise.all(list.slice(i, i + limit).map(fn))));
-        }
-        return out;
-    }
     // ── 统一提交 + commit 拦截三分类路由（改造点 1；提升至 main() 作用域——branch-review 修复
     //    组 / gates 残留 / changeset 残留 / 终态清扫四处复用）──
     // committer 红线不变：不改文件内容 / 不跳过检查 / 不提交清单外文件；content 类它只申报，
@@ -1080,76 +1457,75 @@ async function main() {
         const repairedAll = [];
         // actor 名带调用语境 tag（gates/changeset/sweep/br 各自的轮次计数器都从 1 起，裸 r<轮>
         // 跨语境必撞 DuplicateActorName——2026-10-02 D3 真机验收实证）
+        function validateCommitReport(cand, batch) {
+            if (!isRecord(cand) || !Array.isArray(cand.groups))
+                throw new Error("返回非对象或 groups 非数组");
+            for (const b of batch) {
+                const rec = cand.groups.find((g) => String(g?.group ?? "") === b.group);
+                if (!rec)
+                    throw new Error(`groups 缺组 ${b.group}（必须覆盖提交计划全部组）`);
+                if (rec.committed !== true && rec.committed !== false)
+                    throw new Error(`组 ${b.group} committed 非布尔`);
+                if (rec.committed === false) {
+                    const kind = String(rec.errorKind ?? "");
+                    if (kind !== "env" && kind !== "content" && kind !== "blocked")
+                        throw new Error(`组 ${b.group} committed=false 但 errorKind 非法（${kind || "缺"}——须为 env|content|blocked）`);
+                    if (nonEmptyStr(String(rec.errorDetail ?? "")) === "")
+                        throw new Error(`组 ${b.group} committed=false 但 errorDetail 为空（须填报错原文）`);
+                }
+            }
+            return cand;
+        }
         // committer 调用 + 结构化校验（回注失败原因重试一次——CR 门现行语义形态，仍败 fix-failure）
-        async function askCommitter(batch, note) {
-            let cr = null;
-            let lastWhy = "";
-            for (let attempt = 1; attempt <= 2 && cr === null; attempt++) {
-                const retryNote = attempt > 1
-                    ? ["", `上一次返回被判为无效（原因：${lastWhy}）。按实际执行结果重新输出有效 JSON；未成功提交的组如实申报 committed=false。`]
-                    : [];
-                try {
-                    const cand = await (async () => {
-                        const __wfAskPromptArg = ([
-                            `workflow dev-merge-gates 第 ${round} 轮——修复已完成，由你统一执行提交（修复 agent 不自行 commit，防并行 git 锁竞争）。${note}`,
-                            "",
-                            "提交计划（按序逐组执行，每组一笔独立 commit）：",
-                            JSON.stringify(batch, null, 1),
-                            "",
-                            "执行要求：",
-                            '1. 每组：git add -- <组内全部文件> && git commit -m "<该组 message>"。只 add 清单内文件，禁止 git add -A / git add .。',
-                            "2. commit 失败时读完整报错输出，按三分类申报 errorKind（分类判据）：",
-                            '   - "env"：报错写明的恢复动作是环境命令（如包管理器存储路径修复），不需要改任何文件——执行该恢复动作后重试该组 commit；恢复动作逐条记入 envActions（做了什么、为什么）。',
-                            '   - "content"：恢复需要修改仓库内文件（补登记、补配套改动）且报错写明了具体动作——不执行、不改任何文件，该组申报 committed=false + errorKind="content"（workflow 派补修 fixer 按报错原文补全后重试）。',
-                            '   - "blocked"：其余一切（需改检查器本体 / 报错不可读 / env 或 content 处置后仍失败）——申报 committed=false + errorKind="blocked"。',
-                            "3. 红线（违反即整轮失败）：禁止 git commit --no-verify 与任何 SKIP_* 跳过变量；禁止修改任何文件内容（包括为让检查通过而改代码/测试/检查脚本）；禁止提交计划外的文件；content/blocked 类如实申报，绝不绕过。",
-                            '4. 返回严格 JSON：{ "groups": [ { "group": "G1", "committed": true, "errorKind": "none", "errorDetail": "" } ], "envActions": [ "..." ] }——groups 必须覆盖提交计划全部组；committed=true 时 errorKind="none"、errorDetail 空串；committed=false 时 errorKind 必填 "env"|"content"|"blocked" 之一，errorDetail 必填提交前检查报错原文（≤4000 字符，不要写摘要——content 类补修与 blocked 类呈报都依赖原文）。',
-                            ...retryNote,
-                        ].join("\n"));
-                        const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
-                        const __wfAskRaw = await agent({ name: `dmg-committer-${opts.tag ?? "br"}-r${round}`, prompt: "你是提交执行员：只执行指定的 git add / git commit 与提交前检查报错中写明的环境恢复命令；绝不修改任何文件内容，绝不跳过检查，绝不提交清单外的文件。无法靠环境恢复解决的失败如实申报，绝不绕过。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。", schema: SCHEMA_BY_KEY["CommitReport"] });
-                        return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
-                    })();
-                    if (!isRecord(cand) || !Array.isArray(cand.groups))
-                        throw new Error("返回非对象或 groups 非数组");
-                    for (const b of batch) {
-                        const rec = cand.groups.find((g) => String(g?.group ?? "") === b.group);
-                        if (!rec)
-                            throw new Error(`groups 缺组 ${b.group}（必须覆盖提交计划全部组）`);
-                        if (rec.committed !== true && rec.committed !== false)
-                            throw new Error(`组 ${b.group} committed 非布尔`);
-                        if (rec.committed === false) {
-                            const kind = String(rec.errorKind ?? "");
-                            if (kind !== "env" && kind !== "content" && kind !== "blocked")
-                                throw new Error(`组 ${b.group} committed=false 但 errorKind 非法（${kind || "缺"}——须为 env|content|blocked）`);
-                            if (nonEmptyStr(String(rec.errorDetail ?? "")) === "")
-                                throw new Error(`组 ${b.group} committed=false 但 errorDetail 为空（须填报错原文）`);
-                        }
-                    }
-                    cr = cand;
-                }
-                catch (e) {
-                    lastWhy = e instanceof Error ? e.message : String(e);
-                }
-                if (cr === null && attempt === 1)
-                    log(`[commit] 第 ${round} 轮提交 agent 结构化返回无效（${lastWhy}），回注失败原因重试一次`);
+        async function askCommitterAttempt(batch, note, attempt, lastWhy) {
+            const retryNote = attempt > 1
+                ? ["", `上一次返回被判为无效（原因：${lastWhy}）。按实际执行结果重新输出有效 JSON；未成功提交的组如实申报 committed=false。`]
+                : [];
+            try {
+                const cand = await (async () => {
+                    const __wfAskPromptArg = ([
+                        `workflow dev-merge-gates 第 ${round} 轮——修复已完成，由你统一执行提交（修复 agent 不自行 commit，防并行 git 锁竞争）。${note}`,
+                        "",
+                        "提交计划（按序逐组执行，每组一笔独立 commit）：",
+                        JSON.stringify(batch, null, 1),
+                        "",
+                        "执行要求：",
+                        '1. 每组：git add -- <组内全部文件> && git commit -m "<该组 message>"。只 add 清单内文件，禁止 git add -A / git add .。',
+                        "2. commit 失败时读完整报错输出，按三分类申报 errorKind（分类判据）：",
+                        '   - "env"：报错写明的恢复动作是环境命令（如包管理器存储路径修复），不需要改任何文件——执行该恢复动作后重试该组 commit；恢复动作逐条记入 envActions（做了什么、为什么）。',
+                        '   - "content"：恢复需要修改仓库内文件（补登记、补配套改动）且报错写明了具体动作——不执行、不改任何文件，该组申报 committed=false + errorKind="content"（workflow 派补修 fixer 按报错原文补全后重试）。',
+                        '   - "blocked"：其余一切（需改检查器本体 / 报错不可读 / env 或 content 处置后仍失败）——申报 committed=false + errorKind="blocked"。',
+                        "3. 红线（违反即整轮失败）：禁止 git commit --no-verify 与任何 SKIP_* 跳过变量；禁止修改任何文件内容（包括为让检查通过而改代码/测试/检查脚本）；禁止提交计划外的文件；content/blocked 类如实申报，绝不绕过。",
+                        '4. 返回严格 JSON：{ "groups": [ { "group": "G1", "committed": true, "errorKind": "none", "errorDetail": "" } ], "envActions": [ "..." ] }——groups 必须覆盖提交计划全部组；committed=true 时 errorKind="none"、errorDetail 空串；committed=false 时 errorKind 必填 "env"|"content"|"blocked" 之一，errorDetail 必填提交前检查报错原文（≤4000 字符，不要写摘要——content 类补修与 blocked 类呈报都依赖原文）。',
+                        ...retryNote,
+                    ].join("\n"));
+                    const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
+                    const __wfAskRaw = await agent({ name: `dmg-committer-${opts.tag ?? "br"}-r${round}`, prompt: "你是提交执行员：只执行指定的 git add / git commit 与提交前检查报错中写明的环境恢复命令；绝不修改任何文件内容，绝不跳过检查，绝不提交清单外的文件。无法靠环境恢复解决的失败如实申报，绝不绕过。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。", schema: SCHEMA_BY_KEY["CommitReport"] });
+                    return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
+                })();
+                return { cr: validateCommitReport(cand, batch), lastWhy };
             }
-            if (cr === null) {
-                // 盘上合成（2026-12-16 实证补路）：committer 返回通道被收尾文字污染时，按 git status
-                // 逐组事实推导——组内文件全部干净 = 已提交（none）；仍有脏文件 = 无法分类，如实报
-                // blocked + 说明（走 deferredCommits → needs-human 人工裁决，不猜 env/content）。
-                const derivedGroups = [];
-                for (const b of batch) {
-                    const st = await runSh("git", ["status", "--porcelain", "--", ...b.files]);
-                    const dirty = nonEmptyStr(st.stdout.trim()) !== "";
-                    derivedGroups.push(dirty
-                        ? { group: b.group, committed: false, errorKind: "blocked", errorDetail: "盘上合成：committer 返回通道污染且该组文件仍在工作区（git status 非空）——无法区分 env/content，人工判定" }
-                        : { group: b.group, committed: true, errorKind: "none", errorDetail: "" });
-                }
-                const notAllCommitted = derivedGroups.some((g) => g.committed !== true);
-                log(`[commit] 第 ${round} 轮提交 agent 结构化返回无效（${lastWhy}），盘上合成按 git status 推导（${notAllCommitted ? "存在未提交组，blocked 升人工" : "全部组已干净 → 全 committed"}）`);
-                cr = { groups: derivedGroups, envActions: [] };
+            catch (e) {
+                return { cr: null, lastWhy: e instanceof Error ? e.message : String(e) };
             }
+        }
+        async function deriveCommitReportFromDisk(batch, lastWhy) {
+            // 盘上合成（2026-12-16 实证补路）：committer 返回通道被收尾文字污染时，按 git status
+            // 逐组事实推导——组内文件全部干净 = 已提交（none）；仍有脏文件 = 无法分类，如实报
+            // blocked + 说明（走 deferredCommits → needs-human 人工裁决，不猜 env/content）。
+            const derivedGroups = [];
+            for (const b of batch) {
+                const st = await runSh("git", ["status", "--porcelain", "--", ...b.files]);
+                const dirty = nonEmptyStr(st.stdout.trim()) !== "";
+                derivedGroups.push(dirty
+                    ? { group: b.group, committed: false, errorKind: "blocked", errorDetail: "盘上合成：committer 返回通道污染且该组文件仍在工作区（git status 非空）——无法区分 env/content，人工判定" }
+                    : { group: b.group, committed: true, errorKind: "none", errorDetail: "" });
+            }
+            const notAllCommitted = derivedGroups.some((g) => g.committed !== true);
+            log(`[commit] 第 ${round} 轮提交 agent 结构化返回无效（${lastWhy}），盘上合成按 git status 推导（${notAllCommitted ? "存在未提交组，blocked 升人工" : "全部组已干净 → 全 committed"}）`);
+            return { groups: derivedGroups, envActions: [] };
+        }
+        function applyCommitReport(cr) {
             for (const a of strArr(cr.envActions)) {
                 disclosures.push({ item: `commit-env-r${round}`, reason: `提交 agent 环境恢复动作：${a}` });
             }
@@ -1161,6 +1537,20 @@ async function main() {
                 });
             }
         }
+        async function askCommitter(batch, note) {
+            let cr = null;
+            let lastWhy = "";
+            for (let attempt = 1; attempt <= 2 && cr === null; attempt++) {
+                const outcome = await askCommitterAttempt(batch, note, attempt, lastWhy);
+                cr = outcome.cr;
+                lastWhy = outcome.lastWhy;
+                if (cr === null && attempt === 1)
+                    log(`[commit] 第 ${round} 轮提交 agent 结构化返回无效（${lastWhy}），回注失败原因重试一次`);
+            }
+            if (cr === null)
+                cr = await deriveCommitReportFromDisk(batch, lastWhy);
+            applyCommitReport(cr);
+        }
         await askCommitter(plan.map((p) => ({ group: p.group, files: planOf.get(p.group).files, message: p.message })), "");
         // content 类统一后置补修（决策 7：相交归属规则需要完整组清单——全部组 commit 尝试完成后再补修，
         // 串行化消除组间混提）
@@ -1168,18 +1558,21 @@ async function main() {
         // （按 committer 契约该形态只应是违约申报——env 处置后仍失败应报 blocked），一律视同
         // blocked 走 blocked 返回值，处置由调用方按语境决定（br 转待办 deferredCommits / gates、
         // changeset throw 终止 / 终态清扫改判 needs-human），error 摘要注明违约兜底
-        for (const p of plan) {
-            const first = results.get(p.group);
-            if (first !== undefined && !first.committed && first.errorKind !== "content") {
-                blocked.push({
-                    group: p.group,
-                    files: planOf.get(p.group).files,
-                    error: first.errorKind === "env"
-                        ? `违约申报 env，已按 blocked 兜底走 blocked 返回值，处置由调用方按语境决定（按契约 env 处置后仍失败应报 blocked）；报错首行：${tailLines(first.errorDetail, 1)}`
-                        : `初判 blocked，走 blocked 返回值，处置由调用方按语境决定；报错首行：${tailLines(first.errorDetail, 1)}`,
-                });
+        function collectNonContentBlocked() {
+            for (const p of plan) {
+                const first = results.get(p.group);
+                if (first !== undefined && !first.committed && first.errorKind !== "content") {
+                    blocked.push({
+                        group: p.group,
+                        files: planOf.get(p.group).files,
+                        error: first.errorKind === "env"
+                            ? `违约申报 env，已按 blocked 兜底走 blocked 返回值，处置由调用方按语境决定（按契约 env 处置后仍失败应报 blocked）；报错首行：${tailLines(first.errorDetail, 1)}`
+                            : `初判 blocked，走 blocked 返回值，处置由调用方按语境决定；报错首行：${tailLines(first.errorDetail, 1)}`,
+                    });
+                }
             }
         }
+        collectNonContentBlocked();
         const contentQueue = plan.filter((p) => results.get(p.group)?.errorKind === "content").map((p) => p.group);
         const repairTries = new Map();
         // 各组补修涉及文件跨尝试累计（失败披露条目的「全部补修涉及文件」来源——单次尝试的
@@ -1244,28 +1637,18 @@ async function main() {
             }
             return v;
         }
-        while (contentQueue.length > 0 && queueGuard-- > 0) {
-            const gid = contentQueue[0];
-            const tries = repairTries.get(gid) ?? 0;
-            if (tries >= MAX_COMMIT_REPAIRS) {
-                // 超限转 blocked 路由（与 committer 申报的 blocked 同通道：处置由调用方按语境决定）
-                contentQueue.shift();
-                const overDetail = results.get(gid)?.errorDetail ?? "";
-                blocked.push({
-                    group: gid,
-                    files: planOf.get(gid).files,
-                    error: `content 类补修 ${MAX_COMMIT_REPAIRS} 次仍被拦截，走 blocked 返回值，处置由调用方按语境决定；末次报错首行：${tailLines(overDetail, 1)}`,
-                });
-                pushRepairFailDisclosure(gid, repairFilesByGroup.get(gid) ?? [], overDetail, `补修超限（${MAX_COMMIT_REPAIRS} 次）转 blocked 路由`);
-                continue;
-            }
-            const cur = planOf.get(gid);
-            const detail = results.get(gid)?.errorDetail ?? "";
-            const before = new Set(await dirtyFiles());
-            const repair = await askRepairFixer(gid, detail);
-            repairTries.set(gid, tries + 1);
-            const actualNew = (await dirtyFiles()).filter((f) => !before.has(f));
-            const declared = strArr(repair.repairedFiles);
+        // 超限转 blocked 路由（与 committer 申报的 blocked 同通道：处置由调用方按语境决定）
+        function blockRepairOverLimit(gid) {
+            contentQueue.shift();
+            const overDetail = results.get(gid)?.errorDetail ?? "";
+            blocked.push({
+                group: gid,
+                files: planOf.get(gid).files,
+                error: `content 类补修 ${MAX_COMMIT_REPAIRS} 次仍被拦截，走 blocked 返回值，处置由调用方按语境决定；末次报错首行：${tailLines(overDetail, 1)}`,
+            });
+            pushRepairFailDisclosure(gid, repairFilesByGroup.get(gid) ?? [], overDetail, `补修超限（${MAX_COMMIT_REPAIRS} 次）转 blocked 路由`);
+        }
+        function recordRepairArtifacts(gid, repair, declared, actualNew) {
             const undeclared = actualNew.filter((f) => !declared.includes(f));
             if (undeclared.length > 0) {
                 disclosures.push({
@@ -1282,13 +1665,12 @@ async function main() {
                 if (!groupAcc.includes(f))
                     groupAcc.push(f);
             repairFilesByGroup.set(gid, groupAcc);
-            // 补修说明（fixer note）非空时随该次补修披露条目带出（成功与仍拦两条路径），保证补修说明有处可查
-            const repairNote = nonEmptyStr(repair.note);
-            const noteSuffix = repairNote !== "" ? `；补修说明：${repairNote}` : "";
-            // 相交归属：与其他组提交计划或待办组登记文件相交 → 并入相交组（同一文件的工作区改动无法
-            // 按组拆分，直接 add 会把别组改动吞进本组 commit）；相交组也是 content 失败组时其补修与
-            // 重试先于本组，相交组已成功提交或为待办组时按归属处理、无时序前提
-            const receivedBy = new Set();
+            return { allRepaired, repairNote: nonEmptyStr(repair.note) };
+        }
+        // 相交归属：与其他组提交计划或待办组登记文件相交 → 并入相交组（同一文件的工作区改动无法
+        // 按组拆分，直接 add 会把别组改动吞进本组 commit）；相交组也是 content 失败组时其补修与
+        // 重试先于本组，相交组已成功提交或为待办组时按归属处理、无时序前提
+        function assignRepairedFiles(gid, cur, allRepaired, receivedBy) {
             let deferredToOther = false;
             for (const f of allRepaired) {
                 const owner = plan.find((p) => p.group !== gid && planOf.get(p.group).files.includes(f));
@@ -1315,19 +1697,21 @@ async function main() {
                 if (!cur.files.includes(f))
                     cur.files.push(f);
             }
-            if (deferredToOther) {
-                // 相交组先行：本组挪到最后一个接收组之后（否则本组重试时登记既不在 staged 也不在
-                // HEAD，白耗一轮补修上限）
-                contentQueue.shift();
-                let lastIdx = -1;
-                for (let i = 0; i < contentQueue.length; i++) {
-                    if (receivedBy.has(contentQueue[i]))
-                        lastIdx = i;
-                }
-                contentQueue.splice(lastIdx + 1, 0, gid);
-                log(`[commit] 组 ${gid} 补修文件归入未重试的相交组，相交组先行（队列：${contentQueue.join("→")}）`);
-                continue;
+            return deferredToOther;
+        }
+        function requeueAfterOtherGroup(gid, receivedBy) {
+            // 相交组先行：本组挪到最后一个接收组之后（否则本组重试时登记既不在 staged 也不在
+            // HEAD，白耗一轮补修上限）
+            contentQueue.shift();
+            let lastIdx = -1;
+            for (let i = 0; i < contentQueue.length; i++) {
+                if (receivedBy.has(contentQueue[i]))
+                    lastIdx = i;
             }
+            contentQueue.splice(lastIdx + 1, 0, gid);
+            log(`[commit] 组 ${gid} 补修文件归入未重试的相交组，相交组先行（队列：${contentQueue.join("→")}）`);
+        }
+        async function retryRepairedGroup(gid, cur, allRepaired, detail, noteSuffix, repairNote) {
             // 清单并入后重试（补修文件必须进 staged——e2e-map 等登记门禁按 --staged 模式只查暂存
             // 内容，登记文件不进 staged 则门禁原样再拦，补修等于白做）
             await askCommitter([{ group: gid, files: cur.files, message: cur.message }], `（组 ${gid} 补修重试第 ${repairTries.get(gid)} 次——上轮拦截报错已按 content 类补全）`);
@@ -1352,13 +1736,44 @@ async function main() {
                 blocked.push({ group: gid, files: cur.files, error: `补修重试后 committer 申报 ${res.errorKind}：${tailLines(res.errorDetail, 3)}` });
             }
         }
-        while (contentQueue.length > 0) {
-            // queueGuard 耗尽的余组（归属互指成环兜底）——按 blocked 路由，不静默
-            const gid = contentQueue.shift();
-            const loopDetail = results.get(gid)?.errorDetail ?? "";
-            blocked.push({ group: gid, files: planOf.get(gid).files, error: `补修队列处理上限耗尽（归属互指成环兜底），走 blocked 返回值，处置由调用方按语境决定；末次报错首行：${tailLines(loopDetail, 1)}` });
-            pushRepairFailDisclosure(gid, repairFilesByGroup.get(gid) ?? [], loopDetail, "成环兜底转 blocked 路由");
+        async function processContentRepairs() {
+            while (contentQueue.length > 0 && queueGuard-- > 0) {
+                const gid = contentQueue[0];
+                const tries = repairTries.get(gid) ?? 0;
+                if (tries >= MAX_COMMIT_REPAIRS) {
+                    blockRepairOverLimit(gid);
+                    continue;
+                }
+                const cur = planOf.get(gid);
+                const detail = results.get(gid)?.errorDetail ?? "";
+                const before = new Set(await dirtyFiles());
+                const repair = await askRepairFixer(gid, detail);
+                repairTries.set(gid, tries + 1);
+                const actualNew = (await dirtyFiles()).filter((f) => !before.has(f));
+                const declared = strArr(repair.repairedFiles);
+                const { allRepaired, repairNote } = recordRepairArtifacts(gid, repair, declared, actualNew);
+                // 补修说明（fixer note）非空时随该次补修披露条目带出（成功与仍拦两条路径），保证补修说明有处可查
+                const noteSuffix = repairNote !== "" ? `；补修说明：${repairNote}` : "";
+                const receivedBy = new Set();
+                const deferredToOther = assignRepairedFiles(gid, cur, allRepaired, receivedBy);
+                if (deferredToOther) {
+                    requeueAfterOtherGroup(gid, receivedBy);
+                    continue;
+                }
+                await retryRepairedGroup(gid, cur, allRepaired, detail, noteSuffix, repairNote);
+            }
         }
+        function drainExhaustedQueue() {
+            while (contentQueue.length > 0) {
+                // queueGuard 耗尽的余组（归属互指成环兜底）——按 blocked 路由，不静默
+                const gid = contentQueue.shift();
+                const loopDetail = results.get(gid)?.errorDetail ?? "";
+                blocked.push({ group: gid, files: planOf.get(gid).files, error: `补修队列处理上限耗尽（归属互指成环兜底），走 blocked 返回值，处置由调用方按语境决定；末次报错首行：${tailLines(loopDetail, 1)}` });
+                pushRepairFailDisclosure(gid, repairFilesByGroup.get(gid) ?? [], loopDetail, "成环兜底转 blocked 路由");
+            }
+        }
+        await processContentRepairs();
+        drainExhaustedQueue();
         return { blocked, reservedHits, repairedFiles: repairedAll };
     }
     // ════════════ step 1：gates（质量门聚合 + changeset 前置） ════════════
@@ -1398,19 +1813,40 @@ async function main() {
         if (!(await existsViaNode(SMOKE_SCRIPT))) {
             throw new Error(`pi-extension-smoke 脚本不存在：${SMOKE_SCRIPT}（skill 实体损坏或 worktree 内 .agents symlink 断裂）。恢复：检查 workspace 根 .agents/skills/dev-merge/scripts/ 完整性后重新发起本 workflow`);
         }
+        async function runSmokeRoundFix(round, failDetail) {
+            const reply = await (async () => {
+                const __wfAskPromptArg = ([
+                    `workflow dev-merge-gates 第 ${round} 轮 pi extension 启动冒烟失败（${SMOKE_SCRIPT}），失败明细：`,
+                    failDetail,
+                    "",
+                    `需要全量输出时可自行重跑：node ${SMOKE_SCRIPT} --json。`,
+                    "",
+                    "要求：",
+                    "1. 修复失败涉及的全部问题（package.json main 声明指向缺失文件 → 修声明或补文件；入口加载期报错 → 修对应源码），只改与失败直接相关的文件。",
+                    `2. 修完自行 commit：git add <显式路径> && git commit -m "fix: dev-merge extension smoke round ${round}"。`,
+                    "3. 禁止 git add -A / git add .（会把工作区无关改动一起提交）。",
+                    "4. 修不完的部分在回复中明确说明，不要静默跳过。",
+                ].join("\n"));
+                const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
+                const __wfAskRaw = await agent({ name: `dmg-smoke-fix-r${round}`, prompt: "你是 gate 修复工程师：只修失败输出直接相关的问题，修完自行 commit（显式路径），禁止 git add -A / git add .。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。" });
+                return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
+            })();
+            log(`[gates] 第 ${round} 轮 smoke fixer 回复（末 20 行）：\n${tailLines(typeof reply === "string" ? reply : "", 20)}`);
+            const dirt = await dirtyFiles();
+            if (dirt.length > 0) {
+                const uc = await runUnifiedCommit([{ group: "smoke-residual", files: dirt, message: "fix: dev-merge extension smoke residual" }], round, { tag: "smoke" });
+                if (uc.blocked.length > 0) {
+                    throw new Error(`smoke fixer 返回后的残留改动统一提交处置后仍失败：\n${uc.blocked.map((b) => `${b.group}: ${tailLines(b.error, 3)}`).join("\n")}\n残留文件：\n${dirt.join("\n")}\n人工检查后显式路径 commit 或还原，再重新发起本 workflow`);
+                }
+                log(`[gates] 第 ${round} 轮 smoke fixer 残留 ${dirt.length} 文件经统一提交 agent 三分类处置入库`);
+            }
+        }
         // branch 声明（E32 方案 iii）：真实冒烟质量闸修复分支——声明拓扑零运行时事件，
         await branch("pi 冒烟修复分支", async () => {
             const smokeRoundFails = [];
             for (let round = 1; round <= MAX_GATE_ROUNDS; round++) {
                 const sm = await runNode([SMOKE_SCRIPT, "--json"], { timeoutMs: 300_000 });
-                let smJson = null;
-                try {
-                    // catch 分支必 throw，此处实指非空载荷；as 非 null 形态让控制流收窄生效
-                    smJson = JSON.parse(sm.stdout);
-                }
-                catch {
-                    throw new Error(`pi-extension-smoke --json 输出解析失败：\n${tailLines(`${sm.stderr}\n${sm.stdout}`, 15)}\n按输出处置后重新发起本 workflow`);
-                }
+                const smJson = parseSmokeJson(sm);
                 const smStatus = typeof smJson.status === "string" ? smJson.status : "";
                 if (sm.exitCode === 2) {
                     throw new Error(`pi-extension-smoke exit 2（用法/环境错误，不自动重试）：\n${tailLines(`${sm.stderr}\n${sm.stdout}`, 15)}\n按输出的恢复动作处置后重新发起本 workflow`);
@@ -1435,32 +1871,7 @@ async function main() {
                         `人工修复对应 extension 包并 commit 后重新发起本 workflow（冒烟面对已 commit 的改动正常判定）`,
                     ].join("\n"));
                 }
-                const reply = await (async () => {
-                    const __wfAskPromptArg = ([
-                        `workflow dev-merge-gates 第 ${round} 轮 pi extension 启动冒烟失败（${SMOKE_SCRIPT}），失败明细：`,
-                        failDetail,
-                        "",
-                        `需要全量输出时可自行重跑：node ${SMOKE_SCRIPT} --json。`,
-                        "",
-                        "要求：",
-                        "1. 修复失败涉及的全部问题（package.json main 声明指向缺失文件 → 修声明或补文件；入口加载期报错 → 修对应源码），只改与失败直接相关的文件。",
-                        `2. 修完自行 commit：git add <显式路径> && git commit -m "fix: dev-merge extension smoke round ${round}"。`,
-                        "3. 禁止 git add -A / git add .（会把工作区无关改动一起提交）。",
-                        "4. 修不完的部分在回复中明确说明，不要静默跳过。",
-                    ].join("\n"));
-                    const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
-                    const __wfAskRaw = await agent({ name: `dmg-smoke-fix-r${round}`, prompt: "你是 gate 修复工程师：只修失败输出直接相关的问题，修完自行 commit（显式路径），禁止 git add -A / git add .。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。" });
-                    return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
-                })();
-                log(`[gates] 第 ${round} 轮 smoke fixer 回复（末 20 行）：\n${tailLines(typeof reply === "string" ? reply : "", 20)}`);
-                const dirt = await dirtyFiles();
-                if (dirt.length > 0) {
-                    const uc = await runUnifiedCommit([{ group: "smoke-residual", files: dirt, message: "fix: dev-merge extension smoke residual" }], round, { tag: "smoke" });
-                    if (uc.blocked.length > 0) {
-                        throw new Error(`smoke fixer 返回后的残留改动统一提交处置后仍失败：\n${uc.blocked.map((b) => `${b.group}: ${tailLines(b.error, 3)}`).join("\n")}\n残留文件：\n${dirt.join("\n")}\n人工检查后显式路径 commit 或还原，再重新发起本 workflow`);
-                    }
-                    log(`[gates] 第 ${round} 轮 smoke fixer 残留 ${dirt.length} 文件经统一提交 agent 三分类处置入库`);
-                }
+                await runSmokeRoundFix(round, failDetail);
             }
         });
         // changeset 检查（与 quality-gates 同批落盘的独立脚本；缺失时同款检查披露）
@@ -1484,60 +1895,137 @@ async function main() {
         let csSettledStatus = "";
         const csSkipReasons = [];
         const csRoundMissing = [];
+        function parseChangesetSkipReasons(v) {
+            return (Array.isArray(v.skipReasons) ? v.skipReasons : []).map((r) => {
+                // 类型注解统一两分支（裸 {} 字面量分支上访问 .pkg 会被窄化为 {} 报编译错）
+                const rec = isRecord(r) ? r : {};
+                const pkg = typeof rec.pkg === "string" ? rec.pkg.trim() : "";
+                const reason = typeof rec.reason === "string" ? rec.reason.trim() : "";
+                if (pkg === "" || reason === "") {
+                    throw new Error(`changeset 起草 agent 的 skipReasons 条目非法（须为 {pkg, reason} 且均非空，pkg 与缺失清单包名一致）——人工核对后重新发起本 workflow`);
+                }
+                return { pkg, reason };
+            });
+        }
+        function validateChangesetVerdict(v) {
+            if (!isRecord(v) || (v.action !== "draft" && v.action !== "no-release")) {
+                throw new Error(`changeset 起草 agent 结构化返回非法（action 必须为 draft | no-release）——按失败处置，人工检查 .changeset/ 与 git log 后重新发起本 workflow`);
+            }
+            if (v.action === "draft" && strArr(v.files).length === 0) {
+                // draft 申报必须列已 commit 的 changeset 文件（no-release 不适用此校验）
+                throw new Error(`changeset 起草 agent 声称 draft 但未列任何文件——人工核对 .changeset/ 与 git log 后重新发起本 workflow`);
+            }
+            // skipReasons 结构校验（pkg/reason 字段化——引擎按 pkg 对账 missing 清单，不从
+            // 申报文本拆包名；格式不合规 fail-fast 回喂，pkg 缺失会让收敛判定空转满轮次）
+            const roundSkips = parseChangesetSkipReasons(v);
+            if (v.action === "no-release" && roundSkips.length === 0) {
+                throw new Error(`changeset 起草 agent 声称 no-release 但未列任何跳过理由——非发布改动跳过必须列明理由（披露义务），人工补核后重新发起本 workflow`);
+            }
+            return roundSkips;
+        }
+        async function runInvalidChangesetRepair(round, csJson, badFiles) {
+            // 漏修点补齐（获批源缺陷修复，对齐 drafter 同款形态）：带明确 persona 的结构化
+            // ask + 返回值校验消费，不再裸两字符串 agent（旧引擎下返回普通句柄、修复结果
+            // 被静默丢弃）。不得复用 drafter——drafter 的 ChangesetVerdict 契约
+            // （draft/no-release + skipReasons）与本处修复语义（drop/fixed）不同。
+            const repairReport = await (async () => {
+                const __wfAskPromptArg = (`workflow dev-merge-gates changeset 无效声明修复第 ${round} 轮：以下 .changeset/*.md 声明了 private/ignore 包（${badFiles.join("、") || "见下方 lines"}），changeset-check 按 Gate-1a.5 判 fail 阻断。\n脚本输出（权威）：\n${wrapUntrusted(strArr(csJson.lines).join("\n"))}\n\n处置：逐文件核对声明包是否在 scripts/changeset-versionable.mjs 的可发布集合内——不可发布则删除该包声明（文件只剩无效声明时整文件删除）；确属可发布但漏登记则按 Gate-1a.5 流程处理。写完自行 commit：git add <显式路径> && git commit -m "chore: drop unversionable changeset declarations"。禁止 git add -A。返回严格 JSON：{ "action": "drop"|"fixed", "files": [改动的 .changeset 路径] }`);
+                const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
+                const __wfAskRaw = await agent({ name: "dmg-changeset-draft", prompt: "你是 changeset 无效声明修复工程师：按 changeset-check 报错处置 .changeset/ 内的 private/ignore 无效声明，逐文件核对可发布集合后删改，分类判断必须有 diff 证据，不弹窗问用户。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。", schema: SCHEMA_BY_KEY["ChangesetRepairReport"] });
+                return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
+            })();
+            // 返回值校验 + 消费（action/files 写入 csDraftedFiles 后才继续；非法结果给可操作错误）
+            const reportRec = isRecord(repairReport) ? repairReport : {};
+            const repairAction = typeof reportRec.action === "string" ? reportRec.action : "";
+            const repairFiles = strArr(reportRec.files);
+            if (repairAction !== "drop" && repairAction !== "fixed") {
+                throw new Error(`changeset 无效声明修复 agent 返回非法（action 必须为 drop | fixed，实际 ${JSON.stringify(reportRec.action)}）——人工核对 .changeset/ 与 git log 后重新发起本 workflow`);
+            }
+            if (repairFiles.length === 0) {
+                throw new Error(`changeset 无效声明修复 agent 声称 ${repairAction} 但未列任何改动文件——人工核对 .changeset/ 与 git log 后重新发起本 workflow`);
+            }
+            for (const f of repairFiles) {
+                if (!csDraftedFiles.includes(f))
+                    csDraftedFiles.push(f);
+            }
+            log(`[gates] changeset 无效声明修复完成（${repairAction}）：${repairFiles.join("、")}`);
+        }
+        function buildChangesetDraftPrompt(round, remaining, csJson, csSkippedPkgs) {
+            // 派起草 agent（不弹窗问用户，理由列明）；第 2 轮起只处理剩余缺口，不翻已有裁决
+            const promptLines = [
+                `workflow dev-merge-gates changeset 起草第 ${round} 轮：以下包 diff 触及 extensions/**/src/** 但缺 .changeset/*.md：${remaining.join("、")}`,
+                "脚本输出（权威 WARN 文案）：",
+                wrapUntrusted(strArr(csJson.lines).join("\n")),
+                "",
+                `对每个缺失包读该包在 git diff ${base}...HEAD 的改动后分类：`,
+                "1. 实质改动（对外语义变化：tool/command schema、导出面、行为、配置契约）→ 在 .changeset/ 起草（文件名用小写连字符短标识），frontmatter 列该包名 + 按语义选 patch/minor，正文一句面向用户的变化说明（即理由）；写完自行 commit：git add <显式路径> && git commit -m \"chore: draft changesets for dev-merge gates\"。",
+                "2. 非发布改动（纯注释/文档/无对外语义变化的内部整理）→ 不起草。",
+                "3. 全部起草或全部有跳过理由后返回严格 JSON：{ \"action\": \"draft\"|\"no-release\", \"files\": [本轮已 commit 的 .changeset/*.md 路径]（本轮有起草时）, \"skipReasons\": [{\"pkg\": \"包名\", \"reason\": \"原因 + 证据\"}]（本轮跳过的包逐条列明；pkg 必须与缺失清单中的包名完全一致——引擎按它对账） }。",
+                "4. 禁止 git add -A / git add .。",
+            ];
+            if (round > 1) {
+                promptLines.push("", `前几轮结论（不要重复处理、不要翻案）：已起草并 commit 的文件：${csDraftedFiles.join("、") || "（无）"}；已判定跳过的包：${[...csSkippedPkgs].join("、") || "（无）"}。本轮只处理上面列出的剩余缺失包。`);
+            }
+            return promptLines.join("\n");
+        }
+        async function commitChangesetResidual(round) {
+            const dirt2 = await dirtyFiles();
+            if (dirt2.length > 0) {
+                // 脏区降级（改造点 3）：同 gates——统一提交 agent 三分类处置，全部失败才按现行语义终止
+                const uc = await runUnifiedCommit([{ group: "changeset-residual", files: dirt2, message: "chore: changeset residual" }], round, { tag: "changeset" });
+                if (uc.blocked.length > 0) {
+                    throw new Error(`changeset 起草 agent 返回后的残留改动统一提交处置后仍失败：\n${uc.blocked.map((b) => `${b.group}: ${tailLines(b.error, 3)}`).join("\n")}\n残留文件：\n${dirt2.join("\n")}\n人工显式路径 commit 或还原后重新发起本 workflow`);
+                }
+                log(`[gates] changeset 第 ${round} 轮起草残留 ${dirt2.length} 文件经统一提交 agent 三分类处置入库`);
+            }
+        }
+        function recordChangesetDraft(round, v, roundSkips, csSkippedPkgs) {
+            for (const f of strArr(v.files)) {
+                if (!csDraftedFiles.includes(f))
+                    csDraftedFiles.push(f);
+            }
+            for (const r of roundSkips) {
+                const display = `${r.pkg}: ${r.reason}`;
+                if (!csSkipReasons.includes(display))
+                    csSkipReasons.push(display);
+                csSkippedPkgs.add(r.pkg);
+            }
+            log(`[gates] changeset 第 ${round} 轮起草完成：起草 ${strArr(v.files).length} 文件、跳过 ${roundSkips.length} 包，下一轮重跑检查复核`);
+        }
+        function finalizeChangesetGate() {
+            if (!csSettled) {
+                throw new Error([
+                    `changeset-check 经 ${MAX_GATE_ROUNDS} 轮起草复核循环仍未收敛。历轮 missing：`,
+                    csRoundMissing.join("；"),
+                    "人工核对 .changeset/ 与 git log 后重新发起本 workflow",
+                ].join("\n"));
+            }
+            changeset = {
+                status: csSettledStatus,
+                ...(csDraftedFiles.length > 0 || csSkipReasons.length > 0
+                    ? { action: csDraftedFiles.length > 0 ? "draft" : "no-release", files: csDraftedFiles, skipReasons: csSkipReasons }
+                    : {}),
+            };
+            if (csDraftedFiles.length > 0 || csSkipReasons.length > 0) {
+                log(`[gates] changeset WARN 处置完成：action=${csDraftedFiles.length > 0 ? "draft" : "no-release"}${csDraftedFiles.length > 0 ? ` files=${csDraftedFiles.join("、")}` : ` 跳过理由 ${csSkipReasons.length} 条`}`);
+            }
+        }
         await branch("changeset 起草分支", async () => {
             const csSkippedPkgs = new Set();
             for (let round = 1; round <= MAX_GATE_ROUNDS; round++) {
                 // --base 显式透传（与 SKILL.md「changeset-check 按 base 增量」一致）：漏传时脚本自身回退
                 // merge-base(github/main, HEAD)，与 gates 阶段已校验的 base 口径分叉
                 const cs = await runNode([CHANGESET_SCRIPT, "--base", base, "--json"]);
-                if (cs.exitCode === 2) {
-                    throw new Error(`changeset-check exit 2（用法/环境错误，不自动重试）：\n${tailLines(`${cs.stderr}\n${cs.stdout}`, 15)}\n按输出处置后重新发起本 workflow`);
-                }
-                if (cs.exitCode !== 0 && cs.exitCode !== 1) {
-                    throw new Error(`changeset-check exit ${cs.exitCode}（工具错误）：\n${tailLines(`${cs.stderr}\n${cs.stdout}`, 15)}\n按输出处置后重新发起本 workflow`);
-                }
-                let csJson;
-                try {
-                    csJson = JSON.parse(cs.stdout);
-                }
-                catch {
-                    throw new Error(`changeset-check --json 输出解析失败：${tailLines(cs.stdout, 10)}`);
-                }
+                const csJson = parseChangesetJson(cs);
                 const csStatus = csJson.status ?? "skip";
                 // exit 1 + status=fail = .changeset/ 声明了 private/ignore 包（无效声明，阻断）——这是可修复的内容错误，
                 // 不是工具错误：交起草 agent 按 lines 删改无效声明，与缺 changeset 走同一修复子循环（SKILL.md 契约）。
                 if (cs.exitCode === 1 && csStatus === "fail") {
-                    const badFiles = (Array.isArray(csJson.unversionable) ? csJson.unversionable : [])
-                        .map((u) => (u && typeof u === "object" && typeof u.file === "string" ? u.file : ""))
-                        .filter(Boolean);
+                    const badFiles = extractUnversionableFiles(csJson);
                     csRoundMissing.push(`第 ${round} 轮 无效声明：${badFiles.join("、") || "（见 lines）"}`);
                     if (round === MAX_GATE_ROUNDS)
                         break;
-                    // 漏修点补齐（获批源缺陷修复，对齐 drafter 同款形态）：带明确 persona 的结构化
-                    // ask + 返回值校验消费，不再裸两字符串 agent（旧引擎下返回普通句柄、修复结果
-                    // 被静默丢弃）。不得复用 L1186 drafter——drafter 的 ChangesetVerdict 契约
-                    // （draft/no-release + skipReasons）与本处修复语义（drop/fixed）不同。
-                    const repairReport = await (async () => {
-                        const __wfAskPromptArg = (`workflow dev-merge-gates changeset 无效声明修复第 ${round} 轮：以下 .changeset/*.md 声明了 private/ignore 包（${badFiles.join("、") || "见下方 lines"}），changeset-check 按 Gate-1a.5 判 fail 阻断。\n脚本输出（权威）：\n${wrapUntrusted(strArr(csJson.lines).join("\n"))}\n\n处置：逐文件核对声明包是否在 scripts/changeset-versionable.mjs 的可发布集合内——不可发布则删除该包声明（文件只剩无效声明时整文件删除）；确属可发布但漏登记则按 Gate-1a.5 流程处理。写完自行 commit：git add <显式路径> && git commit -m "chore: drop unversionable changeset declarations"。禁止 git add -A。返回严格 JSON：{ "action": "drop"|"fixed", "files": [改动的 .changeset 路径] }`);
-                        const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
-                        const __wfAskRaw = await agent({ name: "dmg-changeset-draft", prompt: "你是 changeset 无效声明修复工程师：按 changeset-check 报错处置 .changeset/ 内的 private/ignore 无效声明，逐文件核对可发布集合后删改，分类判断必须有 diff 证据，不弹窗问用户。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。", schema: SCHEMA_BY_KEY["ChangesetRepairReport"] });
-                        return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
-                    })();
-                    // 返回值校验 + 消费（action/files 写入 csDraftedFiles 后才继续；非法结果给可操作错误）
-                    const reportRec = isRecord(repairReport) ? repairReport : {};
-                    const repairAction = typeof reportRec.action === "string" ? reportRec.action : "";
-                    const repairFiles = strArr(reportRec.files);
-                    if (repairAction !== "drop" && repairAction !== "fixed") {
-                        throw new Error(`changeset 无效声明修复 agent 返回非法（action 必须为 drop | fixed，实际 ${JSON.stringify(reportRec.action)}）——人工核对 .changeset/ 与 git log 后重新发起本 workflow`);
-                    }
-                    if (repairFiles.length === 0) {
-                        throw new Error(`changeset 无效声明修复 agent 声称 ${repairAction} 但未列任何改动文件——人工核对 .changeset/ 与 git log 后重新发起本 workflow`);
-                    }
-                    for (const f of repairFiles) {
-                        if (!csDraftedFiles.includes(f))
-                            csDraftedFiles.push(f);
-                    }
-                    log(`[gates] changeset 无效声明修复完成（${repairAction}）：${repairFiles.join("、")}`);
+                    await runInvalidChangesetRepair(round, csJson, badFiles);
                     continue;
                 }
                 if (csStatus !== "warn") {
@@ -1560,87 +2048,18 @@ async function main() {
                 }
                 if (round === MAX_GATE_ROUNDS)
                     break; // 末轮只检查不修复（对齐 gates 修复子循环）
-                // 派起草 agent（不弹窗问用户，理由列明）；第 2 轮起只处理剩余缺口，不翻已有裁决
-                const promptLines = [
-                    `workflow dev-merge-gates changeset 起草第 ${round} 轮：以下包 diff 触及 extensions/**/src/** 但缺 .changeset/*.md：${remaining.join("、")}`,
-                    "脚本输出（权威 WARN 文案）：",
-                    wrapUntrusted(strArr(csJson.lines).join("\n")),
-                    "",
-                    `对每个缺失包读该包在 git diff ${base}...HEAD 的改动后分类：`,
-                    "1. 实质改动（对外语义变化：tool/command schema、导出面、行为、配置契约）→ 在 .changeset/ 起草（文件名用小写连字符短标识），frontmatter 列该包名 + 按语义选 patch/minor，正文一句面向用户的变化说明（即理由）；写完自行 commit：git add <显式路径> && git commit -m \"chore: draft changesets for dev-merge gates\"。",
-                    "2. 非发布改动（纯注释/文档/无对外语义变化的内部整理）→ 不起草。",
-                    "3. 全部起草或全部有跳过理由后返回严格 JSON：{ \"action\": \"draft\"|\"no-release\", \"files\": [本轮已 commit 的 .changeset/*.md 路径]（本轮有起草时）, \"skipReasons\": [{\"pkg\": \"包名\", \"reason\": \"原因 + 证据\"}]（本轮跳过的包逐条列明；pkg 必须与缺失清单中的包名完全一致——引擎按它对账） }。",
-                    "4. 禁止 git add -A / git add .。",
-                ];
-                if (round > 1) {
-                    promptLines.push("", `前几轮结论（不要重复处理、不要翻案）：已起草并 commit 的文件：${csDraftedFiles.join("、") || "（无）"}；已判定跳过的包：${[...csSkippedPkgs].join("、") || "（无）"}。本轮只处理上面列出的剩余缺失包。`);
-                }
                 const v = await (async () => {
-                    const __wfAskPromptArg = (promptLines.join("\n"));
+                    const __wfAskPromptArg = (buildChangesetDraftPrompt(round, remaining, csJson, csSkippedPkgs));
                     const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
                     const __wfAskRaw = await agent({ name: "dmg-changeset-draft", prompt: "你是 changeset 起草工程师：按 Gate-1a.5 同款分类逻辑处置 changeset 缺失，分类判断必须有 diff 证据，不弹窗问用户。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。", schema: SCHEMA_BY_KEY["ChangesetVerdict"] });
                     return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
                 })();
-                if (!isRecord(v) || (v.action !== "draft" && v.action !== "no-release")) {
-                    throw new Error(`changeset 起草 agent 结构化返回非法（action 必须为 draft | no-release）——按失败处置，人工检查 .changeset/ 与 git log 后重新发起本 workflow`);
-                }
-                if (v.action === "draft" && strArr(v.files).length === 0) {
-                    // draft 申报必须列已 commit 的 changeset 文件（no-release 不适用此校验）
-                    throw new Error(`changeset 起草 agent 声称 draft 但未列任何文件——人工核对 .changeset/ 与 git log 后重新发起本 workflow`);
-                }
-                // skipReasons 结构校验（pkg/reason 字段化——引擎按 pkg 对账 missing 清单，不从
-                // 申报文本拆包名；格式不合规 fail-fast 回喂，pkg 缺失会让收敛判定空转满轮次）
-                const roundSkips = (Array.isArray(v.skipReasons) ? v.skipReasons : []).map((r) => {
-                    // 类型注解统一两分支（裸 {} 字面量分支上访问 .pkg 会被窄化为 {} 报编译错）
-                    const rec = isRecord(r) ? r : {};
-                    const pkg = typeof rec.pkg === "string" ? rec.pkg.trim() : "";
-                    const reason = typeof rec.reason === "string" ? rec.reason.trim() : "";
-                    if (pkg === "" || reason === "") {
-                        throw new Error(`changeset 起草 agent 的 skipReasons 条目非法（须为 {pkg, reason} 且均非空，pkg 与缺失清单包名一致）——人工核对后重新发起本 workflow`);
-                    }
-                    return { pkg, reason };
-                });
-                if (v.action === "no-release" && roundSkips.length === 0) {
-                    throw new Error(`changeset 起草 agent 声称 no-release 但未列任何跳过理由——非发布改动跳过必须列明理由（披露义务），人工补核后重新发起本 workflow`);
-                }
-                const dirt2 = await dirtyFiles();
-                if (dirt2.length > 0) {
-                    // 脏区降级（改造点 3）：同 gates——统一提交 agent 三分类处置，全部失败才按现行语义终止
-                    const uc = await runUnifiedCommit([{ group: "changeset-residual", files: dirt2, message: "chore: changeset residual" }], round, { tag: "changeset" });
-                    if (uc.blocked.length > 0) {
-                        throw new Error(`changeset 起草 agent 返回后的残留改动统一提交处置后仍失败：\n${uc.blocked.map((b) => `${b.group}: ${tailLines(b.error, 3)}`).join("\n")}\n残留文件：\n${dirt2.join("\n")}\n人工显式路径 commit 或还原后重新发起本 workflow`);
-                    }
-                    log(`[gates] changeset 第 ${round} 轮起草残留 ${dirt2.length} 文件经统一提交 agent 三分类处置入库`);
-                }
-                for (const f of strArr(v.files)) {
-                    if (!csDraftedFiles.includes(f))
-                        csDraftedFiles.push(f);
-                }
-                for (const r of roundSkips) {
-                    const display = `${r.pkg}: ${r.reason}`;
-                    if (!csSkipReasons.includes(display))
-                        csSkipReasons.push(display);
-                    csSkippedPkgs.add(r.pkg);
-                }
-                log(`[gates] changeset 第 ${round} 轮起草完成：起草 ${strArr(v.files).length} 文件、跳过 ${roundSkips.length} 包，下一轮重跑检查复核`);
+                const roundSkips = validateChangesetVerdict(v);
+                await commitChangesetResidual(round);
+                recordChangesetDraft(round, v, roundSkips, csSkippedPkgs);
             }
         });
-        if (!csSettled) {
-            throw new Error([
-                `changeset-check 经 ${MAX_GATE_ROUNDS} 轮起草复核循环仍未收敛。历轮 missing：`,
-                csRoundMissing.join("；"),
-                "人工核对 .changeset/ 与 git log 后重新发起本 workflow",
-            ].join("\n"));
-        }
-        changeset = {
-            status: csSettledStatus,
-            ...(csDraftedFiles.length > 0 || csSkipReasons.length > 0
-                ? { action: csDraftedFiles.length > 0 ? "draft" : "no-release", files: csDraftedFiles, skipReasons: csSkipReasons }
-                : {}),
-        };
-        if (csDraftedFiles.length > 0 || csSkipReasons.length > 0) {
-            log(`[gates] changeset WARN 处置完成：action=${csDraftedFiles.length > 0 ? "draft" : "no-release"}${csDraftedFiles.length > 0 ? ` files=${csDraftedFiles.join("、")}` : ` 跳过理由 ${csSkipReasons.length} 条`}`);
-        }
+        finalizeChangesetGate();
         // 质量门聚合（--json：失败摘要按门组装——每个 FAIL 门一行状态 + detail 每门独立
         // 截断（test-growth 保留 1000 行，其余 30 行），全部 FAIL 门可见；exit 2 的 error 按 message/missing/recover/detail
         // 分离呈报，detail 单独截断不与头部共用尾部窗口）：FAIL → fixer 修复重跑 ≤3 轮
@@ -1655,113 +2074,160 @@ async function main() {
         let rerunScopeText = "全量";
         let failGroups = [];
         let fixFromSha = null;
+        async function prepareGatesRerunScope(round) {
+            // 复跑口径：round=1 恒全量；round>1 经 gate-scope-map 决策 --only 集
+            if (round === 1) {
+                rerunOnly = null;
+                rerunScopeText = "全量";
+            }
+            else {
+                const scope = await resolveOnlyScope(failGroups, fixFromSha, base);
+                rerunOnly = scope.only;
+                rerunScopeText = scope.text;
+                log(`[gates] 第 ${round} 轮复跑口径：${rerunScopeText}`);
+            }
+        }
+        function shortCircuitGrowthNeedsHuman(lastJson) {
+            // test-growth 独立消费（P1-7/P1-8 修补）：needs-human 短路先于一切 exit 码分支——
+            // 混合失败轮里只要 test-growth 标需人工裁决，整轮即短路交人工（不烧 fixer 轮）
+            const growth0 = growthGateRecord(lastJson);
+            if (growth0 !== null && growth0.status === "FAIL" && growthDetailNeedsHuman(growth0.detail)) {
+                throw growthNeedsHumanError(growth0.detail);
+            }
+        }
+        function shortCircuitRunnerEnvFailure(lastJson) {
+            // runner 环境态失败短路（先于 fixer 派发，含最后一轮）：test 门 detail 含 run-unit-tests
+            // 环境态特征行 = 失败主体在 runner 层，fixer 修代码无意义或被禁止——同 test-growth
+            // needs-human 同款整轮短路交人工，不烧 fixer 轮。
+            const envGate = runnerEnvFailGate(lastJson);
+            if (envGate !== null) {
+                throw runnerEnvNeedsHumanError(envGate, nonEmptyStr(failGateRecords(lastJson).find((g) => String(g.name ?? "?") === envGate)?.detail));
+            }
+        }
+        function handleGatesExitZero(round, last, lastJson) {
+            // exit 0 = 无 FAIL 门；test-growth 的 SKIP 计在其中（SKIP 不计 FAIL 但也不是 PASS）——
+            // PASS / 无记录（旧版脚本）直接收；SKIP 定向复跑一次（--only test-growth），仍 SKIP =
+            // 门未执行独立披露，复跑转 FAIL 转下方修复分支
+            const rec = growthGateRecord(lastJson);
+            if (rec === null) {
+                if (rerunOnly !== null && !rerunOnly.includes("test-growth")) {
+                    // 定向复跑未选 test-growth：门记录缺失是定向口径的预期形态（上一轮已判、
+                    // fixer 改动经 gate-scope-map 判定不影响该门），非旧版脚本——不伪造门读数，
+                    // 披露沿用上轮判定后照常收敛
+                    disclosures.push({ item: "test-growth", reason: `定向复跑（${rerunScopeText}）未选 test-growth，门未在本轮执行——沿用上一轮判定` });
+                    log("[gates] test-growth 不在本轮定向复跑集，沿用上一轮判定");
+                    gatesStatus = "pass";
+                    return true;
+                }
+                disclosures.push({ item: "test-growth", reason: "quality-gates 输出无 test-growth 门记录（旧版脚本未含门接线），增长快照门未执行——不当 PASS 处理并披露" });
+                log("[gates] test-growth 门记录缺失（旧版脚本），门未执行——独立披露");
+                gatesStatus = "pass";
+                return true;
+            }
+            if (rec.status === "PASS") {
+                gatesStatus = "pass";
+                return true;
+            }
+            if (rec.status === "SKIP") {
+                // SKIP = 门未执行（快照缺失 / 未校准 / 机器型号不符等静态前置不满足），不是 PASS、不是瞬时态：
+                // v3 CPU 口径已退役负载型 SKIP，自动复跑一次没有任何语义收益（ADR-0122 ⑦ 内核不建自动重试）。
+                // 独立披露、其余门全绿照常放行——修复运行条件（补快照 / 校准轮）或经校准轮登记基线由人裁决。
+                disclosures.push({
+                    item: "test-growth",
+                    reason: `增长快照门未执行（SKIP：${tailLines(nonEmptyStr(rec.detail) || "（无 detail）", 2)}）——不当 PASS 处理，按披露原因修复运行条件（补快照 / 校准轮）或经校准轮登记基线（见 dev-merge SKILL「增长快照门禁」节）`,
+                });
+                log("[gates] test-growth SKIP → 门未执行，独立披露（其余门全绿照常放行；不自动复跑）");
+                gatesStatus = "pass";
+                return true;
+            }
+            // 契约外形态（exit 0 与 FAIL 记录并存——脚本语义违约）：fail-safe 按失败处置
+            lastSummary = gatesFailSummary(lastJson, `${last.stderr}\n${last.stdout}`);
+            roundFailGateNames.push(`第 ${round} 轮（复跑口径：${rerunScopeText}）FAIL 门：test-growth（exit 0 与 FAIL 记录并存，脚本语义违约）`);
+            return false;
+        }
+        function handleGatesOtherExit(round, last, lastJson) {
+            lastSummary = gatesFailSummary(lastJson, `${last.stderr}\n${last.stdout}`);
+            roundFailGateNames.push(`第 ${round} 轮（复跑口径：${rerunScopeText}）FAIL 门：${failGateRecords(lastJson).map((g) => String(g.name ?? "?")).join("、") || "（解析失败）"}`);
+        }
+        async function runGateFixerRound(round, beforeSha) {
+            const reply = await (async () => {
+                const __wfAskPromptArg = ([
+                    `workflow dev-merge-gates 第 ${round} 轮质量门失败（quality-gates --side dev-merge，base=${base}），失败门与详情（每门 detail 已截断）：`,
+                    lastSummary,
+                    "",
+                    `禁止运行 scripts/quality-gates.mjs（含 --only 形态）：主循环统一跑它，你并发跑会互撞 worktree 互斥锁令整轮 workflow 失败（2026-12-09 三杀实证）。验证用与失败直接相关的具体检查命令（单测文件级 / 单包 tsc / 具体门脚本）。`,
+                    "",
+                    "要求：",
+                    "1. 修复上述失败门的全部问题，只改与失败直接相关的文件。",
+                    `2. 修完自行 commit：git add <显式路径> && git commit -m "fix: dev-merge gates round ${round}"。`,
+                    "3. 禁止 git add -A / git add .（会把工作区无关改动一起提交）。",
+                    "4. 修不完的部分在回复中明确说明，不要静默跳过。",
+                    `5. 禁止执行 test-growth 门的 --accept / --calibrate 参数，禁止修改 ${GROWTH_SNAPSHOT_REL}（快照基线只许校准轮经用户裁决更新；触及快照的提交会被机械检查判 workflow 失败）。`,
+                    "6. 集成门控用例红（coverage-gate 测量运行带 TAIJI_TEST_INTEGRATION=1，集成红与单测红同轨暴露）与单测红同轨同责：禁止以 skip / 改门控 / 删断言方式消除失败——正面修法 = 修实现或把断言对齐现行契约（2026-12-04 用户裁决 H）。",
+                ].join("\n"));
+                const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
+                const __wfAskRaw = await agent({ name: `dmg-gate-fix-r${round}`, prompt: "你是 gate 修复工程师：只修失败输出直接相关的问题，修完自行 commit（显式路径），禁止 git add -A / git add .。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。" });
+                return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
+            })();
+            log(`[gates] 第 ${round} 轮 gate fixer 回复（末 20 行）：\n${tailLines(typeof reply === "string" ? reply : "", 20)}`);
+            const dirt = await dirtyFiles();
+            if (dirt.length > 0) {
+                // 脏区降级（改造点 3）：交统一提交 agent 三分类处置一笔 residual commit；三分类全部
+                // 失败才按现行语义终止（有界罕见路径）
+                const uc = await runUnifiedCommit([{ group: "gates-residual", files: dirt, message: "fix: dev-merge gates residual" }], round, { tag: "gates" });
+                if (uc.blocked.length > 0) {
+                    throw new Error(`gate fixer 返回后的残留改动统一提交处置后仍失败：\n${uc.blocked.map((b) => `${b.group}: ${tailLines(b.error, 3)}`).join("\n")}\n残留文件：\n${dirt.join("\n")}\n人工检查后显式路径 commit 或还原，再重新发起本 workflow`);
+                }
+                log(`[gates] 第 ${round} 轮 gate fixer 残留 ${dirt.length} 文件经统一提交 agent 三分类处置入库`);
+            }
+            // 机械防放宽（F5'.1）：fixer 残留已统一提交入库，核查本区间提交是否触及快照
+            //（触及即本 workflow 失败；本 workflow 发起前预检保证干净区，无「残留不提交」通道，
+            // 提交区间核查全覆盖；工作区通道由发起前预检承担）
+            await guardGrowthSnapshotCommits(beforeSha);
+        }
+        function reportGatesConvergence() {
+            if (gatesStatus === null) {
+                throw new Error([
+                    `quality-gates 经 ${MAX_GATE_ROUNDS} 轮修复子循环仍未通过。历轮摘要：${roundFailGateNames.join("；")}。`,
+                    `末轮失败明细（按门分组）：`,
+                    lastSummary,
+                    `人工修复并 commit 后重新发起本 workflow（gate 面对已 commit 的改动正常判定）`,
+                ].join("\n"));
+            }
+            // 收据复用披露（G2-2）：聚合成一行并入 gates 收敛文案；无 reused 命中零变化
+            const reusedNames = [...gatesReused.entries()].filter(([, reused]) => reused).map(([name]) => name);
+            const reuseLine = reusedNames.length > 0
+                ? `复用 ${reusedNames.length} 门（${reusedNames.join("、")}）——收据命中，本轮链内未重跑（G2-2 门禁收据）`
+                : "";
+            if (reuseLine !== "")
+                disclosures.push({ item: "gates", reason: reuseLine });
+            log(`[gates] quality-gates 全绿（base=${base}）${reuseLine === "" ? "" : `；${reuseLine}`}`);
+        }
         // branch 声明（E32 方案 iii）：质量门 FAIL→fixer 修复重跑分支——
         await branch("质量门修复分支", async () => {
             for (let round = 1; round <= MAX_GATE_ROUNDS; round++) {
                 // timeoutMs 必设：quality-gates 全量（typecheck 三处 + 增量 coverage + metrics）
                 // 真机耗时在分钟级，300s 默认上限会把正常执行误判为超时拒绝（连续两跑实证）。
-                // 复跑口径：round=1 恒全量；round>1 经 gate-scope-map 决策 --only 集。三元两分支
-                // 都显式含 --side/--base/--json（定向只追加 --only，既有参数一个不丢）
-                if (round === 1) {
-                    rerunOnly = null;
-                    rerunScopeText = "全量";
-                }
-                else {
-                    const scope = await resolveOnlyScope(failGroups, fixFromSha, base);
-                    rerunOnly = scope.only;
-                    rerunScopeText = scope.text;
-                    log(`[gates] 第 ${round} 轮复跑口径：${rerunScopeText}`);
-                }
                 // 三元收敛在 runNode 调用行的参数窗口内（workflow-cli-base-contract 锁按调用行 +
                 // 后 3 行识别 quality-gates 调用点并校验 --base 在场）
+                await prepareGatesRerunScope(round);
                 const last = await runNode(rerunOnly === null
                     ? [GATES_SCRIPT, "--side", "dev-merge", "--base", base, "--json"]
                     : [GATES_SCRIPT, "--side", "dev-merge", "--base", base, "--only", rerunOnly.join(","), "--json"], { timeoutMs: 1_800_000 });
                 const lastJson = parseGatesJson(last.stdout);
                 noteGateReuse(lastJson, gatesReused);
-                // test-growth 独立消费（P1-7/P1-8 修补）：needs-human 短路先于一切 exit 码分支——
-                // 混合失败轮里只要 test-growth 标需人工裁决，整轮即短路交人工（不烧 fixer 轮）
-                const growth0 = growthGateRecord(lastJson);
-                if (growth0 !== null && growth0.status === "FAIL" && growthDetailNeedsHuman(growth0.detail)) {
-                    throw growthNeedsHumanError(growth0.detail);
-                }
+                shortCircuitGrowthNeedsHuman(lastJson);
                 if (last.exitCode === 0) {
-                    // exit 0 = 无 FAIL 门；test-growth 的 SKIP 计在其中（SKIP 不计 FAIL 但也不是 PASS）——
-                    // PASS / 无记录（旧版脚本）直接收；SKIP 定向复跑一次（--only test-growth），仍 SKIP =
-                    // 门未执行独立披露，复跑转 FAIL 转下方修复分支
-                    const rec = growthGateRecord(lastJson);
-                    if (rec === null) {
-                        if (rerunOnly !== null && !rerunOnly.includes("test-growth")) {
-                            // 定向复跑未选 test-growth：门记录缺失是定向口径的预期形态（上一轮已判、
-                            // fixer 改动经 gate-scope-map 判定不影响该门），非旧版脚本——不伪造门读数，
-                            // 披露沿用上轮判定后照常收敛
-                            disclosures.push({ item: "test-growth", reason: `定向复跑（${rerunScopeText}）未选 test-growth，门未在本轮执行——沿用上一轮判定` });
-                            log("[gates] test-growth 不在本轮定向复跑集，沿用上一轮判定");
-                            gatesStatus = "pass";
-                            break;
-                        }
-                        disclosures.push({ item: "test-growth", reason: "quality-gates 输出无 test-growth 门记录（旧版脚本未含门接线），增长快照门未执行——不当 PASS 处理并披露" });
-                        log("[gates] test-growth 门记录缺失（旧版脚本），门未执行——独立披露");
-                        gatesStatus = "pass";
+                    if (handleGatesExitZero(round, last, lastJson))
                         break;
-                    }
-                    if (rec.status === "PASS") {
-                        gatesStatus = "pass";
-                        break;
-                    }
-                    if (rec.status === "SKIP") {
-                        // SKIP = 门未执行（快照缺失 / 未校准 / 机器型号不符等静态前置不满足），不是 PASS、不是瞬时态：
-                        // v3 CPU 口径已退役负载型 SKIP，自动复跑一次没有任何语义收益（ADR-0122 ⑦ 内核不建自动重试）。
-                        // 独立披露、其余门全绿照常放行——修复运行条件（补快照 / 校准轮）或经校准轮登记基线由人裁决。
-                        disclosures.push({
-                            item: "test-growth",
-                            reason: `增长快照门未执行（SKIP：${tailLines(nonEmptyStr(rec.detail) || "（无 detail）", 2)}）——不当 PASS 处理，按披露原因修复运行条件（补快照 / 校准轮）或经校准轮登记基线（见 dev-merge SKILL「增长快照门禁」节）`,
-                        });
-                        log("[gates] test-growth SKIP → 门未执行，独立披露（其余门全绿照常放行；不自动复跑）");
-                        gatesStatus = "pass";
-                        break;
-                    }
-                    else {
-                        // 契约外形态（exit 0 与 FAIL 记录并存——脚本语义违约）：fail-safe 按失败处置
-                        lastSummary = gatesFailSummary(lastJson, `${last.stderr}\n${last.stdout}`);
-                        roundFailGateNames.push(`第 ${round} 轮（复跑口径：${rerunScopeText}）FAIL 门：test-growth（exit 0 与 FAIL 记录并存，脚本语义违约）`);
-                    }
                 }
                 else if (last.exitCode === 2) {
-                    const err = lastJson?.error ?? null;
-                    // 锁冲突判定 = 结构化字段（quality-gates exit 2 的 error.lockConflict），不对文本做证据搜索。
-                    // 同 worktree 存在多个合法 quality-gates 入口（主循环 / fixer 验证 / 主会话手动），锁语义 =
-                    // 撞活锁立即冲突退出（时间机制删除裁决，无等待窗）。
-                    // 锁冲突一次上报即止（ADR-0122 ⑦ 内核不建自动重试）：旧形态无间隔重试 5 次（每次 = gates 启动 +
-                    // 撞锁退出的秒级耗时），既拿不到锁也遮蔽持锁方信息，还诱发手写 sleep 抢锁。持锁方详情由
-                    // quality-gates 的 error.lockOwner 自报（pid/started/command），调用方据此排期或确认孤儿后精准终止。
-                    if (err?.lockConflict === true) {
-                        const owner = err.lockOwner;
-                        const ownerText = owner ? `pid=${String(owner.pid ?? "?")} started=${String(owner.started ?? "?")} command=${String(owner.command ?? "（未记录）")}` : "（门脚本未报持锁方详情）";
-                        throw new Error(`[gates] quality-gates 锁冲突：另一会话正持本 worktree 的门禁锁（${ownerText}）。恢复：等该会话的门禁完成通知后重新发起；确认属孤儿后按 pid 精准终止再发起——不自动重试、不盲等`);
-                    }
-                    throw new Error([
-                        `quality-gates exit 2（用法/环境错误，不自动重试）：`,
-                        err && nonEmptyStr(err.message) !== "" ? String(err.message) : `（无 error.message，回退原始输出末 15 行）\n${tailLines(`${last.stderr}\n${last.stdout}`, 15)}`,
-                        err && strArr(err.missing).length > 0 ? `缺失：\n${strArr(err.missing).map((m) => `  ${m}`).join("\n")}` : "",
-                        err && nonEmptyStr(err.recover) !== "" ? `恢复：${String(err.recover)}` : "",
-                        err && nonEmptyStr(err.detail) !== "" ? `detail：\n${tailLines(String(err.detail), 30)}` : "",
-                        `按上述指明的缺失路径/恢复动作处置（py 实体缺失恢复通道 = refs/skills-snapshot 备份 ref），处理后重新发起本 workflow`,
-                    ]
-                        .filter((l) => l !== "")
-                        .join("\n"));
+                    handleGatesExitTwo(last, lastJson);
                 }
                 else {
-                    lastSummary = gatesFailSummary(lastJson, `${last.stderr}\n${last.stdout}`);
-                    roundFailGateNames.push(`第 ${round} 轮（复跑口径：${rerunScopeText}）FAIL 门：${failGateRecords(lastJson).map((g) => String(g.name ?? "?")).join("、") || "（解析失败）"}`);
+                    handleGatesOtherExit(round, last, lastJson);
                 }
-                // runner 环境态失败短路（先于 fixer 派发，含最后一轮）：test 门 detail 含 run-unit-tests
-                // 环境态特征行 = 失败主体在 runner 层，fixer 修代码无意义或被禁止——同 test-growth
-                // needs-human 同款整轮短路交人工，不烧 fixer 轮。
-                const envGate = runnerEnvFailGate(lastJson);
-                if (envGate !== null) {
-                    throw runnerEnvNeedsHumanError(envGate, nonEmptyStr(failGateRecords(lastJson).find((g) => String(g.name ?? "?") === envGate)?.detail));
-                }
+                shortCircuitRunnerEnvFailure(lastJson);
                 if (round === MAX_GATE_ROUNDS)
                     break;
                 // 下一轮定向复跑输入采集：本轮 FAIL 门记录 → 组名归一（契约外 / 解析失败形态同样
@@ -1772,71 +2238,16 @@ async function main() {
                 // 同一锚兼作定向复跑区间起点：下一轮 gate-scope-map 的 --from-sha（其
                 // fromSha..HEAD diff 即 fixer 本轮实际落盘的改动路径）
                 fixFromSha = beforeSha;
-                const reply = await (async () => {
-                    const __wfAskPromptArg = ([
-                        `workflow dev-merge-gates 第 ${round} 轮质量门失败（quality-gates --side dev-merge，base=${base}），失败门与详情（每门 detail 已截断）：`,
-                        lastSummary,
-                        "",
-                        `禁止运行 scripts/quality-gates.mjs（含 --only 形态）：主循环统一跑它，你并发跑会互撞 worktree 互斥锁令整轮 workflow 失败（2026-12-09 三杀实证）。验证用与失败直接相关的具体检查命令（单测文件级 / 单包 tsc / 具体门脚本）。`,
-                        "",
-                        "要求：",
-                        "1. 修复上述失败门的全部问题，只改与失败直接相关的文件。",
-                        `2. 修完自行 commit：git add <显式路径> && git commit -m "fix: dev-merge gates round ${round}"。`,
-                        "3. 禁止 git add -A / git add .（会把工作区无关改动一起提交）。",
-                        "4. 修不完的部分在回复中明确说明，不要静默跳过。",
-                        `5. 禁止执行 test-growth 门的 --accept / --calibrate 参数，禁止修改 ${GROWTH_SNAPSHOT_REL}（快照基线只许校准轮经用户裁决更新；触及快照的提交会被机械检查判 workflow 失败）。`,
-                        "6. 集成门控用例红（coverage-gate 测量运行带 TAIJI_TEST_INTEGRATION=1，集成红与单测红同轨暴露）与单测红同轨同责：禁止以 skip / 改门控 / 删断言方式消除失败——正面修法 = 修实现或把断言对齐现行契约（2026-12-04 用户裁决 H）。",
-                    ].join("\n"));
-                    const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\n") : __wfAskPromptArg;
-                    const __wfAskRaw = await agent({ name: `dmg-gate-fix-r${round}`, prompt: "你是 gate 修复工程师：只修失败输出直接相关的问题，修完自行 commit（显式路径），禁止 git add -A / git add .。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。" });
-                    return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
-                })();
-                log(`[gates] 第 ${round} 轮 gate fixer 回复（末 20 行）：\n${tailLines(typeof reply === "string" ? reply : "", 20)}`);
-                const dirt = await dirtyFiles();
-                if (dirt.length > 0) {
-                    // 脏区降级（改造点 3）：交统一提交 agent 三分类处置一笔 residual commit；三分类全部
-                    // 失败才按现行语义终止（有界罕见路径）
-                    const uc = await runUnifiedCommit([{ group: "gates-residual", files: dirt, message: "fix: dev-merge gates residual" }], round, { tag: "gates" });
-                    if (uc.blocked.length > 0) {
-                        throw new Error(`gate fixer 返回后的残留改动统一提交处置后仍失败：\n${uc.blocked.map((b) => `${b.group}: ${tailLines(b.error, 3)}`).join("\n")}\n残留文件：\n${dirt.join("\n")}\n人工检查后显式路径 commit 或还原，再重新发起本 workflow`);
-                    }
-                    log(`[gates] 第 ${round} 轮 gate fixer 残留 ${dirt.length} 文件经统一提交 agent 三分类处置入库`);
-                }
-                // 机械防放宽（F5'.1）：fixer 残留已统一提交入库，核查本区间提交是否触及快照
-                //（触及即本 workflow 失败；本 workflow 发起前预检保证干净区，无「残留不提交」通道，
-                // 提交区间核查全覆盖；工作区通道由发起前预检承担）
-                await guardGrowthSnapshotCommits(beforeSha);
+                await runGateFixerRound(round, beforeSha);
             }
         });
-        if (gatesStatus === null) {
-            throw new Error([
-                `quality-gates 经 ${MAX_GATE_ROUNDS} 轮修复子循环仍未通过。历轮摘要：${roundFailGateNames.join("；")}。`,
-                `末轮失败明细（按门分组）：`,
-                lastSummary,
-                `人工修复并 commit 后重新发起本 workflow（gate 面对已 commit 的改动正常判定）`,
-            ].join("\n"));
-        }
-        // 收据复用披露（G2-2）：聚合成一行并入 gates 收敛文案；无 reused 命中零变化
-        const reusedNames = [...gatesReused.entries()].filter(([, reused]) => reused).map(([name]) => name);
-        const reuseLine = reusedNames.length > 0
-            ? `复用 ${reusedNames.length} 门（${reusedNames.join("、")}）——收据命中，本轮链内未重跑（G2-2 门禁收据）`
-            : "";
-        if (reuseLine !== "")
-            disclosures.push({ item: "gates", reason: reuseLine });
-        log(`[gates] quality-gates 全绿（base=${base}）${reuseLine === "" ? "" : `；${reuseLine}`}`);
+        reportGatesConvergence();
     });
     // ════════════ step 2：branch-review（分支横切审查 3+3 维） ════════════
     phase("branch-review（分支横切审查）");
     report({ stage: "branch-review" });
     await runStep("branch-review", async () => {
-        // 触及非测试源码判定（SKILL 1.7 触发条件：未触及源码 → 披露跳过；测试文件与 .md 文档不计入）
-        const df = await runSh("git", ["diff", `${base}...HEAD`, "--name-only"]);
-        if (df.exitCode !== 0) {
-            throw new Error(`git diff ${base}...HEAD --name-only 失败（exit ${df.exitCode}）：${df.stderr.trim()}——确认 base ref 有效后重新发起`);
-        }
-        const allFiles = df.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
-        const isTestPath = (f) => /(^|\/)(__tests__|tests?)\/|(\.test\.|\.spec\.)/.test(f);
-        const sourceFiles = allFiles.filter((f) => !isTestPath(f) && !f.endsWith(".md"));
+        const { allFiles, sourceFiles } = await collectBranchDiff(base);
         if (sourceFiles.length === 0) {
             const msg = `分支 diff 未触及非测试源码（${allFiles.length} 个文件全为测试/文档外围改动），按 dev-merge SKILL 1.7 触发条件跳过 branch-review 并披露`;
             brResult = { terminated: "skipped", rounds: 0, runDir: null, remaining: [], disputed: [], deferredCommits: [], sweptFiles: [], ledgerFile: null, message: msg };
@@ -1844,80 +2255,17 @@ async function main() {
             log(`[branch-review] ${msg}`);
             return;
         }
-        // 约束动态加载（SKILL 1.7 第 1 步；失败按 CR 门语义终止，不降级空跑）
-        const sc = await runNode(["scripts/select-constraints.mjs", "--base", base]);
-        if (sc.exitCode !== 0) {
-            throw new Error(`select-constraints 失败（exit ${sc.exitCode}）：${tailLines(`${sc.stderr}\n${sc.stdout}`, 10)}\n先恢复约束加载（脚本/权限/git 状态）再重新发起本 workflow`);
-        }
-        // 维度组装：恒派 3 + 触发 3（路径判定谓词与 SKILL 1.7 同款）
-        const dims = [...ALWAYS_DIMS];
-        for (const rule of TRIGGER_RULES) {
-            if (allFiles.some((f) => rule.re.test(f)))
-                dims.push(rule.dim);
-        }
+        await loadReviewConstraints(base);
+        const dims = computeReviewDims(allFiles);
         log(`[branch-review] 维度 ${dims.join("、")}（恒派 ${ALWAYS_DIMS.length} + 触发 ${dims.length - ALWAYS_DIMS.length}）；diff 文件 ${allFiles.length} 个（非测试源码 ${sourceFiles.length}）`);
-        // agent 定义在盘性检查（.agents 实体缺失/滞后时 fail-fast 指明路径，不静默变维）
-        for (const dim of dims) {
-            const p = `${AGENT_DIR}/review-${dim}.md`;
-            if (!(await existsViaNode(p))) {
-                throw new Error(`review agent 定义缺失：${p}——.agents 实体缺失或滞后，恢复通道 = refs/skills-snapshot 备份 ref；恢复后重新发起本 workflow`);
-            }
-        }
-        // 通用判据技能在盘检查（agent 定义「通用判据 read 引用」节声明的技能；缺失 fail-fast
-        // 指明路径——静默降级为无判据审查会让口径悄悄变窄，比失败更危险）
-        async function existsUnderHome(rel) {
-            const r = await runNode(["-e", EXISTS_UNDER_HOME, rel]);
-            return r.exitCode === 0;
-        }
-        for (const dim of dims) {
-            for (const rel of AGENT_SKILLS[dim] ?? []) {
-                if (!(await existsUnderHome(`.agents/skills/${rel}`))) {
-                    throw new Error(`维度 ${dim} 引用的通用判据技能缺失：~/.agents/skills/${rel}——先恢复该用户级技能后重新发起本 workflow；禁止在无判据状态下继续审查`);
-                }
-            }
-        }
-        const headRes = await runSh("git", ["rev-parse", "--short", "HEAD"]);
-        const topic = `dmg-${headRes.exitCode === 0 ? headRes.stdout.trim() : "run"}`;
-        // 报告根（skill-data，impl-spec §2.1）：projectRoot 取 git toplevel（在 worktree 根发起；
-        // realpath 由 slug 探针内部规范化，解析失败报错不静默）
-        const reportTopRes = await runSh("git", ["rev-parse", "--show-toplevel"]);
-        if (reportTopRes.exitCode !== 0 || reportTopRes.stdout.trim() === "") {
-            // 归因拆分（D-1）：worktree 未传且 git 报「not a git repository」= 宿主会话目录绑
-            // workspace 根（bare 容器非 git 仓库）且漏传参数——与「cwd 在仓库内但解析失败」
-            // 根因与恢复动作都不同，报错拆开写（基线登记归类：git 工具 stderr 错误信号归因，
-            // format-validation，非 agent 输出证据搜索）
-            if (wt === "" && /not a git repository/i.test(reportTopRes.stderr)) {
-                throw new Error("宿主会话目录不是 git 仓库（workspace 根形态）且未传 worktree 参数。恢复：CreateWorkflow args.worktree = <feat worktree 绝对路径> 后重新发起（pi 宿主对应 workflow run --args worktree=<feat worktree 绝对路径>）");
-            }
-            throw new Error(`无法解析项目根（git rev-parse --show-toplevel 失败，exit ${reportTopRes.exitCode}）：${reportTopRes.stderr.trim() || "无 stderr"}；确认在 worktree 根发起后重新发起`);
-        }
-        const reportHomeRes = await runNode(["-e", NODE_HOME]);
-        const reportSlugRes = await runNode(["-e", NODE_PROJECT_SLUG, reportTopRes.stdout.trim()]);
-        const reportHome = reportHomeRes.exitCode === 0 ? reportHomeRes.stdout.trim() : "";
-        const reportSlug = reportSlugRes.exitCode === 0 ? reportSlugRes.stdout.trim() : "";
-        if (reportHome === "" || !/^.+-[0-9a-f]{8}$/.test(reportSlug)) {
-            throw new Error(`skillDataDir 探针失败（home=${reportHome || "未解析"}，slug=${reportSlug || "未解析"}）：报告根无法落定。` +
-                `恢复动作：确认 node 可执行后重新发起。探针明细：home exit=${reportHomeRes.exitCode} ${reportHomeRes.stderr.trim()}；slug exit=${reportSlugRes.exitCode} ${reportSlugRes.stderr.trim()}`);
-        }
-        const REPORT_ROOT = `${reportHome}/.agents/skill-data/dev-merge/${reportSlug}`;
-        // 约束清单消费根（pr-review 段，原项目内 .review/；reviewer 按段内 constraints.md 核对）
+        await assertReviewAgentDefinitions(dims);
+        await assertReviewSkillFiles(dims);
+        const topic = await resolveHeadTopic();
+        const runProjectRoot = await resolveProjectTop();
+        const { reportHome, reportSlug } = await resolveSkillDataBase(runProjectRoot);
         const prReviewDir = `${reportHome}/.agents/skill-data/pr-review/${reportSlug}`;
-        const runDir = `${REPORT_ROOT}/${topic}`;
-        // ── run.json 元数据（统一 run manifest 终态落盘用；git 探针失败降级空串——分析侧按
-        // 缺字段处理，不阻塞主流程）──
-        // projectRoot 与 worktreePath 同值（git toplevel：worktree 场景即本 run 的工作树绝对
-        // 路径，R4 多 worktree 并行的区分依据）
-        const runProjectRoot = reportTopRes.stdout.trim();
-        const brMetaRes = await runSh("git", ["rev-parse", "--abbrev-ref", "HEAD"]);
-        const runBranch = brMetaRes.exitCode === 0 ? brMetaRes.stdout.trim() : "";
-        const headMetaRes = await runSh("git", ["rev-parse", "HEAD"]);
-        const runHeadCommit = headMetaRes.exitCode === 0 ? headMetaRes.stdout.trim() : "";
-        // baseCommit 解析为 hash（base 可能是显式 ref 名；解析失败降级 base 字面量）
-        const baseHashRes = await runSh("git", ["rev-parse", base]);
-        const baseCommit = baseHashRes.exitCode === 0 ? baseHashRes.stdout.trim() : base;
-        // startedAt（run.json 轮转归档判据；探针结果经 journal 记录，resume/重放值稳定）
-        const runNowRes = await runNode(["-e", NODE_ISO_NOW]);
-        const startedAt = runNowRes.exitCode === 0 ? runNowRes.stdout.trim() : "";
+        const runDir = `${reportHome}/.agents/skill-data/dev-merge/${reportSlug}/${topic}`;
+        const { runBranch, runHeadCommit, baseCommit, startedAt } = await resolveRunMetadata(base);
         // mustFixTrajectory：逐轮活跃 must-fix 计数序列（该循环词表 must-fix = critical+major，
         // 见 activeMustFix 口径；与 run.json/final 消费侧同源）。推点 = 每轮聚合裁决后的活跃
         // 计数；失败终态轮无聚合数据不推
@@ -2055,66 +2403,105 @@ async function main() {
         // fixer 申报（fix-claimed）不算修复，须下轮 reviewer 对账亲自核实
         const activeMustFix = () => records.filter((r) => (r.status === "open" || r.status === "fix-claimed") && (r.severity === "critical" || r.severity === "major"));
         // reviewer 结构化校验（错误描述返回式，"" = 通过——供重试循环把失败原因回注给同一 agent）
-        function validateReviewerVerdict(cand, round, activeAll) {
+        function isValidNonNegNumber(x) {
+            return typeof x === "number" && Number.isFinite(x) && x >= 0;
+        }
+        function validateIssueInput(it) {
+            if (!isRecord(it))
+                return "issues 元素非对象";
+            const severity = it.severity;
+            if (severity !== "critical" && severity !== "major" && severity !== "minor")
+                return `severity 非法：${String(severity)}`;
+            if (strArr(it.files).length === 0)
+                return `问题「${nonEmptyStr(it.title) || "无标题"}」未列文件`;
+            if (nonEmptyStr(it.evidence) === "" || nonEmptyStr(it.guidance) === "")
+                return "evidence/guidance 为空";
+            return "";
+        }
+        function validateVerdictCore(cand) {
             if (!isRecord(cand))
                 return "返回非对象";
             if (nonEmptyStr(cand.reportFile) === "")
                 return "reportFile 为空";
-            if (typeof cand.mustFix !== "number" || !Number.isFinite(cand.mustFix) || cand.mustFix < 0)
+            if (!isValidNonNegNumber(cand.mustFix))
                 return "mustFix 非非负数字";
-            if (typeof cand.suggestion !== "number" || !Number.isFinite(cand.suggestion) || cand.suggestion < 0)
+            if (!isValidNonNegNumber(cand.suggestion))
                 return "suggestion 非非负数字";
             if (!Array.isArray(cand.issues))
                 return "issues 非数组";
             for (const it of cand.issues) {
-                if (!isRecord(it))
-                    return "issues 元素非对象";
-                const severity = it.severity;
-                if (severity !== "critical" && severity !== "major" && severity !== "minor")
-                    return `severity 非法：${String(severity)}`;
-                if (strArr(it.files).length === 0)
-                    return `问题「${nonEmptyStr(it.title) || "无标题"}」未列文件`;
-                if (nonEmptyStr(it.evidence) === "" || nonEmptyStr(it.guidance) === "")
-                    return "evidence/guidance 为空";
+                const why = validateIssueInput(it);
+                if (why !== "")
+                    return why;
             }
             const mf = cand.issues.filter((i) => i.severity !== "minor").length;
             const sg = cand.issues.length - mf;
             if (cand.mustFix !== mf || cand.suggestion !== sg)
                 return `mustFix/suggestion 与 issues 计数不一致（声明 ${cand.mustFix}/${cand.suggestion}，实际 ${mf}/${sg}）`;
+            return "";
+        }
+        function validateReconciliationCoverage(cand, activeAll) {
+            if (!Array.isArray(cand.reconciliation))
+                return "R2+ 缺 reconciliation 数组";
+            const answered = new Set(cand.reconciliation.map((e) => normIssueId(isRecord(e) ? e.prevId : "")));
+            for (const r of activeAll) {
+                if (!answered.has(normIssueId(r.id)))
+                    return `对账缺条：${r.id} 未申报`;
+            }
+            // 申述核实必答：disputed 条目必须给出 dispute 结论（维持/推翻），否则申述核实轮空转
+            const disputedNow = records.filter((r) => r.status === "disputed");
+            const disputeAnswered = new Set(cand.reconciliation
+                .filter((e) => isRecord(e) && (e.status === "dispute-upheld" || e.status === "dispute-overturned"))
+                .map((e) => normIssueId(isRecord(e) ? e.prevId : "")));
+            for (const r of disputedNow) {
+                if (!disputeAnswered.has(normIssueId(r.id)))
+                    return `申述核实缺条：${r.id} 未申报 dispute 结论（dispute-upheld / dispute-overturned 二选一）`;
+            }
+            return "";
+        }
+        function validateReconEntryStatus(e) {
+            if (!RECON_STATUSES.has(e.status)) {
+                return `reconciliation status 非法：${String(e.status)}`;
+            }
+            if (e.status === "fixed" && nonEmptyStr(e.evidence) === "")
+                return `fixed 申报缺证据：${String(e.prevId)}`;
+            return "";
+        }
+        function validateReconEntryDispute(e, disputedNow) {
+            if (e.status !== "dispute-upheld" && e.status !== "dispute-overturned")
+                return "";
+            if (nonEmptyStr(e.evidence) === "")
+                return `dispute 申报缺亲自核实依据：${String(e.prevId)}`;
+            const target = disputedNow.find((r) => normIssueId(r.id) === normIssueId(e.prevId));
+            if (!target)
+                return `dispute 申报引用非申述中条目：${String(e.prevId)}（dispute 两态仅对 disputed 清单条目生效）`;
+            return "";
+        }
+        function validateReconciliationEntries(cand) {
+            const disputedNow = records.filter((r) => r.status === "disputed");
+            for (const e of cand.reconciliation) {
+                if (!isRecord(e))
+                    return "reconciliation 元素非对象";
+                const statusWhy = validateReconEntryStatus(e);
+                if (statusWhy !== "")
+                    return statusWhy;
+                const disputeWhy = validateReconEntryDispute(e, disputedNow);
+                if (disputeWhy !== "")
+                    return disputeWhy;
+            }
+            return "";
+        }
+        function validateReviewerVerdict(cand, round, activeAll) {
+            const coreWhy = validateVerdictCore(cand);
+            if (coreWhy !== "")
+                return coreWhy;
             if (round >= 2) {
-                if (!Array.isArray(cand.reconciliation))
-                    return "R2+ 缺 reconciliation 数组";
-                const answered = new Set(cand.reconciliation.map((e) => normIssueId(isRecord(e) ? e.prevId : "")));
-                for (const r of activeAll) {
-                    if (!answered.has(normIssueId(r.id)))
-                        return `对账缺条：${r.id} 未申报`;
-                }
-                // 申述核实必答：disputed 条目必须给出 dispute 结论（维持/推翻），否则申述核实轮空转
-                const disputedNow = records.filter((r) => r.status === "disputed");
-                const disputeAnswered = new Set(cand.reconciliation
-                    .filter((e) => isRecord(e) && (e.status === "dispute-upheld" || e.status === "dispute-overturned"))
-                    .map((e) => normIssueId(isRecord(e) ? e.prevId : "")));
-                for (const r of disputedNow) {
-                    if (!disputeAnswered.has(normIssueId(r.id)))
-                        return `申述核实缺条：${r.id} 未申报 dispute 结论（dispute-upheld / dispute-overturned 二选一）`;
-                }
-                for (const e of cand.reconciliation) {
-                    if (!isRecord(e))
-                        return "reconciliation 元素非对象";
-                    if (e.status !== "fixed" && e.status !== "not-fixed" && e.status !== "regressed" && e.status !== "escalate"
-                        && e.status !== "dispute-upheld" && e.status !== "dispute-overturned") {
-                        return `reconciliation status 非法：${String(e.status)}`;
-                    }
-                    if (e.status === "fixed" && nonEmptyStr(e.evidence) === "")
-                        return `fixed 申报缺证据：${String(e.prevId)}`;
-                    if (e.status === "dispute-upheld" || e.status === "dispute-overturned") {
-                        if (nonEmptyStr(e.evidence) === "")
-                            return `dispute 申报缺亲自核实依据：${String(e.prevId)}`;
-                        const target = disputedNow.find((r) => normIssueId(r.id) === normIssueId(e.prevId));
-                        if (!target)
-                            return `dispute 申报引用非申述中条目：${String(e.prevId)}（dispute 两态仅对 disputed 清单条目生效）`;
-                    }
-                }
+                const covWhy = validateReconciliationCoverage(cand, activeAll);
+                if (covWhy !== "")
+                    return covWhy;
+                const entryWhy = validateReconciliationEntries(cand);
+                if (entryWhy !== "")
+                    return entryWhy;
             }
             return "";
         }
@@ -2209,77 +2596,101 @@ async function main() {
          * downgraded 披露行（不在分组表 → adjudication=downgraded 只披露不修，与下游过滤语义一致）。
          * 结构性失败（列数不足 / 分组引用未知 id / 零表格 / 非 minor 严重度行）→ null，fail-closed 不变。
          */
+        function parseAggTable(raw, header, skipHeaderCell) {
+            const normCell = (c) => c.replace(/\*/g, "").trim();
+            const seg = raw.split(header)[1] ?? "";
+            const rows = [];
+            for (const line of seg.split("\n").slice(1)) {
+                const t = line.trim();
+                if (!t.startsWith("|")) {
+                    if (rows.length > 0)
+                        break;
+                    continue;
+                }
+                const cells = t.split("|").slice(1, -1).map(normCell);
+                if (cells.every((c) => /^-{2,}$/.test(c)))
+                    continue; // 分隔行
+                if (cells[0].replace(/\s/g, "") === skipHeaderCell)
+                    continue; // 列名行（容粗体）
+                rows.push(cells);
+            }
+            return rows;
+        }
+        function resolveIssueCells(rawCells) {
+            // 前 4 列（id/severity/dim/files）不含裸 "|"，末列 = guidance；中间全部并回 evidence
+            const cells = rawCells.length === 6
+                ? rawCells
+                : rawCells.length > 6
+                    ? [...rawCells.slice(0, 4), rawCells.slice(4, rawCells.length - 1).join("|"), rawCells[rawCells.length - 1]]
+                    : null;
+            if (!cells || cells.length !== 6)
+                return null;
+            return cells;
+        }
+        function parseAggIssueRow(rawCells) {
+            const cells = resolveIssueCells(rawCells);
+            if (cells === null)
+                return null;
+            const [id, severity, sourceDim, files, evidence, guidance] = cells;
+            if (!id || !severity || !files || !evidence || !guidance)
+                return null;
+            if (severity !== "minor")
+                return null;
+            return {
+                id,
+                title: `（盘上合成）${evidence.slice(0, 60)}`,
+                severity: "minor",
+                files: files.split(/[;；]/).map((f) => f.trim()).filter(Boolean),
+                evidence,
+                guidance,
+                adjudication: "evidence",
+                sourceDims: sourceDim.split(/\s*\+\s*/).filter(Boolean),
+            };
+        }
+        function resolveGroupCells(rawCells) {
+            const cells = rawCells.length === 4
+                ? rawCells
+                : rawCells.length > 4
+                    ? [...rawCells.slice(0, 3), rawCells.slice(3).join("|")]
+                    : null;
+            if (!cells || cells.length !== 4)
+                return null;
+            return cells;
+        }
+        function parseAggGroupRow(rawCells) {
+            const cells = resolveGroupCells(rawCells);
+            if (cells === null)
+                return null;
+            const [gid, issueIds, files, note] = cells;
+            if (!gid || !issueIds)
+                return null;
+            return {
+                id: gid,
+                issueIds: issueIds.split(/[,，、]/).map((x) => x.trim()).filter(Boolean),
+                files: (files ?? "").split(/[;；]/).map((f) => f.trim()).filter(Boolean),
+                note: note ?? "",
+            };
+        }
         function synthesizeAggregationFromReport(path) {
             try {
                 const raw = fs.readFileSync(path, "utf8");
                 if (!raw.includes("## 问题表") || !raw.includes("## 修复分组表"))
                     return null;
-                const normCell = (c) => c.replace(/\*/g, "").trim();
-                const parseTable = (header, skipHeaderCell) => {
-                    const seg = raw.split(header)[1] ?? "";
-                    const rows = [];
-                    for (const line of seg.split("\n").slice(1)) {
-                        const t = line.trim();
-                        if (!t.startsWith("|")) {
-                            if (rows.length > 0)
-                                break;
-                            continue;
-                        }
-                        const cells = t.split("|").slice(1, -1).map(normCell);
-                        if (cells.every((c) => /^-{2,}$/.test(c)))
-                            continue; // 分隔行
-                        if (cells[0].replace(/\s/g, "") === skipHeaderCell)
-                            continue; // 列名行（容粗体）
-                        rows.push(cells);
-                    }
-                    return rows;
-                };
                 const issues = [];
-                for (const rawCells of parseTable("## 问题表", "ID")) {
-                    // 前 4 列（id/severity/dim/files）不含裸 "|"，末列 = guidance；中间全部并回 evidence
-                    const cells = rawCells.length === 6
-                        ? rawCells
-                        : rawCells.length > 6
-                            ? [...rawCells.slice(0, 4), rawCells.slice(4, rawCells.length - 1).join("|"), rawCells[rawCells.length - 1]]
-                            : null;
-                    if (!cells || cells.length !== 6)
+                for (const rawCells of parseAggTable(raw, "## 问题表", "ID")) {
+                    const issue = parseAggIssueRow(rawCells);
+                    if (issue === null)
                         return null;
-                    const [id, severity, sourceDim, files, evidence, guidance] = cells;
-                    if (!id || !severity || !files || !evidence || !guidance)
-                        return null;
-                    if (severity !== "minor")
-                        return null;
-                    issues.push({
-                        id,
-                        title: `（盘上合成）${evidence.slice(0, 60)}`,
-                        severity: "minor",
-                        files: files.split(/[;；]/).map((f) => f.trim()).filter(Boolean),
-                        evidence,
-                        guidance,
-                        adjudication: "evidence",
-                        sourceDims: sourceDim.split(/\s*\+\s*/).filter(Boolean),
-                    });
+                    issues.push(issue);
                 }
                 if (issues.length === 0)
                     return null;
                 const groups = [];
-                for (const rawCells of parseTable("## 修复分组表", "组ID")) {
-                    const cells = rawCells.length === 4
-                        ? rawCells
-                        : rawCells.length > 4
-                            ? [...rawCells.slice(0, 3), rawCells.slice(3).join("|")]
-                            : null;
-                    if (!cells || cells.length !== 4)
+                for (const rawCells of parseAggTable(raw, "## 修复分组表", "组ID")) {
+                    const group = parseAggGroupRow(rawCells);
+                    if (group === null)
                         return null;
-                    const [gid, issueIds, files, note] = cells;
-                    if (!gid || !issueIds)
-                        return null;
-                    groups.push({
-                        id: gid,
-                        issueIds: issueIds.split(/[,，、]/).map((x) => x.trim()).filter(Boolean),
-                        files: (files ?? "").split(/[;；]/).map((f) => f.trim()).filter(Boolean),
-                        note: note ?? "",
-                    });
+                    groups.push(group);
                 }
                 if (groups.length === 0)
                     return null;
@@ -2302,9 +2713,8 @@ async function main() {
                 return null;
             }
         }
-        async function runAggregator(round, verdicts, activeBefore) {
-            const reportPath = `${runDir}/round-${round}/aggregated.md`;
-            const aggPrompt = [
+        function buildAggregatorPrompt(round, verdicts, activeBefore, reportPath) {
+            return [
                 `dev-merge-gates branch-review 第 ${round} 轮评审聚合裁决。`,
                 "",
                 `输入：本轮全部维度报告在 ${runDir}/round-${round}/ 目录下（共 ${verdicts.length} 份：${verdicts.map((x) => `review-${x.dim}.md`).join("、")}）。逐份 Read——各维度的审查结果与修复指南（guidance）全部在文档里。`,
@@ -2326,6 +2736,32 @@ async function main() {
             ]
                 .filter(Boolean)
                 .join("\n");
+        }
+        function validateAggregationCandidate(candidate) {
+            if (!isRecord(candidate))
+                throw new Error("返回非对象");
+            if (nonEmptyStr(candidate.reportFile) === "")
+                throw new Error("reportFile 为空");
+            if (!Array.isArray(candidate.issues))
+                throw new Error("issues 非数组");
+            if (candidate.groups !== undefined && candidate.groups !== null && !Array.isArray(candidate.groups))
+                throw new Error("groups 非数组且非空值");
+            return candidate;
+        }
+        function fallbackAggregationFromReport(round, reportPath, aggErr) {
+            // 盘上聚合报告合成（2026-12-16 实证补路）：与 reviewer 兜底同型——flash 模型收尾文字污染
+            // ask 返回，但聚合语义工作已落盘。从报告「问题表」「修复分组表」两个 md 表格结构化解析
+            // （聚合员自己的序列化，非文本猜测）；任一环节解析不出 → 仍走 fail-closed 终态。
+            const aggFallback = synthesizeAggregationFromReport(reportPath);
+            if (aggFallback !== null) {
+                log(`[branch-review] 第 ${round} 轮聚合返回无效（${aggErr}），聚合报告已在盘且表格解析完整 → 盘上合成（${aggFallback.issues.length} issues / ${(aggFallback.groups ?? []).length} groups）`);
+                return aggFallback;
+            }
+            return null;
+        }
+        async function runAggregator(round, verdicts, activeBefore) {
+            const reportPath = `${runDir}/round-${round}/aggregated.md`;
+            const aggPrompt = buildAggregatorPrompt(round, verdicts, activeBefore, reportPath);
             // 失败防御（对齐 review-fix-loop）：聚合失败最常见形态是报告已写好 + 结构化返回畸形，
             // 同一 agent 重试一次并把上次失败原因回注（不盲重试）；仍败 → aggregator-failure
             // fail-closed——禁止从聚合报告文本解析降级（结构化丢失会把真实残留判成假收敛）
@@ -2342,15 +2778,7 @@ async function main() {
                         const __wfAskRaw = await agent({ name: `dmg-aggregator-r${round}`, prompt: "你是评审聚合裁决员：跨维度合并去重、证据裁决从严（无实证不进修复队列）、跨轮身份判定准确、修复分组遵循组内相关/组间独立；只读报告与代码，不改代码。" + "\n\n" + __wfAskPrompt + "\n\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。", schema: SCHEMA_BY_KEY["Aggregation"] });
                         return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };
                     })();
-                    if (!isRecord(candidate))
-                        throw new Error("返回非对象");
-                    if (nonEmptyStr(candidate.reportFile) === "")
-                        throw new Error("reportFile 为空");
-                    if (!Array.isArray(candidate.issues))
-                        throw new Error("issues 非数组");
-                    if (candidate.groups !== undefined && candidate.groups !== null && !Array.isArray(candidate.groups))
-                        throw new Error("groups 非数组且非空值");
-                    agg = candidate;
+                    agg = validateAggregationCandidate(candidate);
                 }
                 catch (e) {
                     aggErr = e instanceof Error ? e.message : String(e);
@@ -2358,16 +2786,8 @@ async function main() {
                         log(`[branch-review] 第 ${round} 轮聚合返回无效（${aggErr}），回注失败原因重试一次`);
                 }
             }
-            if (!agg) {
-                // 盘上聚合报告合成（2026-12-16 实证补路）：与 reviewer 兜底同型——flash 模型收尾文字污染
-                // ask 返回，但聚合语义工作已落盘。从报告「问题表」「修复分组表」两个 md 表格结构化解析
-                // （聚合员自己的序列化，非文本猜测）；任一环节解析不出 → 仍走 fail-closed 终态。
-                const aggFallback = synthesizeAggregationFromReport(reportPath);
-                if (aggFallback !== null) {
-                    log(`[branch-review] 第 ${round} 轮聚合返回无效（${aggErr}），聚合报告已在盘且表格解析完整 → 盘上合成（${aggFallback.issues.length} issues / ${(aggFallback.groups ?? []).length} groups）`);
-                    agg = aggFallback;
-                }
-            }
+            if (!agg)
+                agg = fallbackAggregationFromReport(round, reportPath, aggErr);
             if (!agg) {
                 throw new TerminalError("aggregator-failure", `第 ${round} 轮聚合失败（重试后仍败）：${aggErr}——fail-closed：不从聚合报告文本解析降级（会把真实残留判成假收敛）；人工检查聚合报告与模型输出后重新发起本 workflow（报告目录 ${runDir}）`);
             }
@@ -2380,48 +2800,47 @@ async function main() {
         async function rebuildLedger(round, agg, verdicts) {
             // 各维度对账申报合并（同条目多维度申报冲突取保守：regressed > not-fixed > 全员
             // fixed 带证据；escalate 只对 deferred 生效，单独通道处理）
-            const claims = new Map();
-            for (const { v } of verdicts) {
-                for (const e of (v.reconciliation ?? [])) {
-                    if (!isRecord(e))
-                        continue;
-                    const key = normIssueId(e.prevId);
-                    const list = claims.get(key) ?? [];
-                    list.push({ status: String(e.status ?? ""), evidence: nonEmptyStr(e.evidence) });
-                    claims.set(key, list);
+            function collectReconciliationClaims() {
+                const claims = new Map();
+                for (const { v } of verdicts) {
+                    for (const e of (v.reconciliation ?? [])) {
+                        if (!isRecord(e))
+                            continue;
+                        const key = normIssueId(e.prevId);
+                        const list = claims.get(key) ?? [];
+                        list.push({ status: String(e.status ?? ""), evidence: nonEmptyStr(e.evidence) });
+                        claims.set(key, list);
+                    }
                 }
+                return claims;
             }
+            const claims = collectReconciliationClaims();
             const next = [];
             let seq = 0;
-            for (const raw of agg.issues) {
-                const i = raw;
-                if (!isRecord(i))
-                    continue;
-                if (i.adjudication !== "evidence") {
-                    // unverified/downgraded：披露不进修复队列（防蒸发；跨轮按标题归一去重登记）
-                    const title = nonEmptyStr(i.title);
-                    const key = `${String(i.adjudication)}:${normalizeTitle(title)}`;
-                    if (title !== "" && !disclosedNonEvidence.has(key)) {
-                        disclosedNonEvidence.add(key);
-                        disclosures.push({ item: `non-evidence（${String(i.adjudication)}）`, reason: `聚合裁决不进修复队列：${title}${nonEmptyStr(i.note) !== "" ? `——${nonEmptyStr(i.note)}` : ""}（详见 ${agg.reportFile}）` });
-                    }
-                    continue;
+            function recordNonEvidenceIssue(i) {
+                if (i.adjudication === "evidence")
+                    return false;
+                // unverified/downgraded：披露不进修复队列（防蒸发；跨轮按标题归一去重登记）
+                const title = nonEmptyStr(i.title);
+                const key = `${String(i.adjudication)}:${normalizeTitle(title)}`;
+                if (title !== "" && !disclosedNonEvidence.has(key)) {
+                    disclosedNonEvidence.add(key);
+                    disclosures.push({ item: `non-evidence（${String(i.adjudication)}）`, reason: `聚合裁决不进修复队列：${title}${nonEmptyStr(i.note) !== "" ? `——${nonEmptyStr(i.note)}` : ""}（详见 ${agg.reportFile}）` });
                 }
-                const files = strArr(i.files);
-                const severity = i.severity === "critical" || i.severity === "major" || i.severity === "minor" ? i.severity : null;
-                if (files.length === 0 || severity === null) {
-                    log(`WARN: [branch-review] 聚合 evidence 条目「${nonEmptyStr(i.title) || "无标题"}」缺 files 或 severity 非法——跳过（下轮重报兜底）`);
-                    continue;
-                }
-                // 身份对齐（2026-11-04 结构化改造）：唯一判据 = 聚合条目申报的 id 等值命中
-                // （continuesId 语义——上轮活跃清单已注入聚合 prompt，延续必须复用原 id），
-                // 第二锚 = files 集合交集（机器可复算的结构化位置核验，替代旧标题前缀互含兼容
-                // 检查——旧判据对「不同问题标题相似」误合并、「同问题换措辞」双开两个方向都有
-                // 误判面）。id 命中但零文件交集 = 疑似编号撞车，拒绝沿用按新条目处理（WARN 呈
-                // 现，聚合器下轮申报修正）；旧 L2「无 id 按标题归一唯一命中自动合并」的猜通道
-                // 退役——无 id 申报一律新条目，猜错的两类代价（误合并漏修 / 双开拖收敛）都比
-                // 显式申报的成本高
-                const claimedId = nonEmptyStr(i.id);
+                return true;
+            }
+            function resolveAggSeverity(severity) {
+                return severity === "critical" || severity === "major" || severity === "minor" ? severity : null;
+            }
+            // 身份对齐（2026-11-04 结构化改造）：唯一判据 = 聚合条目申报的 id 等值命中
+            // （continuesId 语义——上轮活跃清单已注入聚合 prompt，延续必须复用原 id），
+            // 第二锚 = files 集合交集（机器可复算的结构化位置核验，替代旧标题前缀互含兼容
+            // 检查——旧判据对「不同问题标题相似」误合并、「同问题换措辞」双开两个方向都有
+            // 误判面）。id 命中但零文件交集 = 疑似编号撞车，拒绝沿用按新条目处理（WARN 呈
+            // 现，聚合器下轮申报修正）；旧 L2「无 id 按标题归一唯一命中自动合并」的猜通道
+            // 退役——无 id 申报一律新条目，猜错的两类代价（误合并漏修 / 双开拖收敛）都比
+            // 显式申报的成本高
+            function findPrevRecord(claimedId, files) {
                 let prev = claimedId !== "" ? records.find((p) => normIssueId(p.id) === normIssueId(claimedId)) : undefined;
                 if (prev && prev.files.filter((f) => files.includes(f)).length === 0 && prev.files.length > 0 && files.length > 0) {
                     log(`[branch-review] 身份对齐：${claimedId} 命中问题清单 ${prev.id} 但文件集零交集（清单 [${prev.files.join("、")}] vs 本轮 [${files.join("、")}]）——疑似编号撞车，拒绝沿用按新条目处理`);
@@ -2430,39 +2849,35 @@ async function main() {
                 if (prev !== undefined) {
                     log(`[branch-review] 身份对齐：${claimedId} 沿用问题清单条目 ${prev.id}（id 等值 + 文件集交集第二锚通过）`);
                 }
-                if (prev !== undefined && next.includes(prev)) {
-                    // 同一条目本轮已被并入（聚合器重复申报同 id / 同标题 L2 双命中）——跳过防问题清单双份
-                    continue;
+                return prev;
+            }
+            function updateExistingRecord(prev, i, files, severity) {
+                prev.title = nonEmptyStr(i.title) !== "" ? nonEmptyStr(i.title) : prev.title;
+                prev.severity = severity;
+                prev.files = files;
+                prev.evidence = nonEmptyStr(i.evidence) !== "" ? nonEmptyStr(i.evidence) : prev.evidence;
+                prev.guidance = nonEmptyStr(i.guidance) !== "" ? nonEmptyStr(i.guidance) : prev.guidance;
+                const sd = strArr(i.sourceDims).filter((d) => !prev.sourceDims.includes(d));
+                prev.sourceDims = [...prev.sourceDims, ...sd];
+                if (prev.status === "fixed" || prev.status === "no-fix") {
+                    // 已确认修复 / 申述撤销关闭的条目被重报 = 复发或审查员重新主张：回 open 计顽固
+                    // （对齐 review-fix-loop MF-2；no-fix 复活后 fixer 受申述上限约束，只能修复或 defer）
+                    const prevClosedStatus = prev.status;
+                    prev.status = "open";
+                    prev.regressed = true;
+                    prev.uncleanRounds += 1;
+                    log(`[branch-review] ${prev.id} ${prevClosedStatus === "no-fix" ? "已撤销关闭（no-fix）" : "已修复"}条目被重报 → 复发回 open`);
                 }
-                if (prev) {
-                    prev.title = nonEmptyStr(i.title) !== "" ? nonEmptyStr(i.title) : prev.title;
-                    prev.severity = severity;
-                    prev.files = files;
-                    prev.evidence = nonEmptyStr(i.evidence) !== "" ? nonEmptyStr(i.evidence) : prev.evidence;
-                    prev.guidance = nonEmptyStr(i.guidance) !== "" ? nonEmptyStr(i.guidance) : prev.guidance;
-                    const sd = strArr(i.sourceDims).filter((d) => !prev.sourceDims.includes(d));
-                    prev.sourceDims = [...prev.sourceDims, ...sd];
-                    if (prev.status === "fixed" || prev.status === "no-fix") {
-                        // 已确认修复 / 申述撤销关闭的条目被重报 = 复发或审查员重新主张：回 open 计顽固
-                        // （对齐 review-fix-loop MF-2；no-fix 复活后 fixer 受申述上限约束，只能修复或 defer）
-                        const prevClosedStatus = prev.status;
-                        prev.status = "open";
-                        prev.regressed = true;
-                        prev.uncleanRounds += 1;
-                        log(`[branch-review] ${prev.id} ${prevClosedStatus === "no-fix" ? "已撤销关闭（no-fix）" : "已修复"}条目被重报 → 复发回 open`);
-                    }
-                    // deferred 不经聚合重报复活（唯一复活入口 = reviewer 对账申报 escalate）；
-                    // disputed / fix-claimed / open 保持原状态，等对账套用块裁决
-                    next.push(prev);
-                    continue;
-                }
-                seq += 1;
+                // deferred 不经聚合重报复活（唯一复活入口 = reviewer 对账申报 escalate）；
+                // disputed / fix-claimed / open 保持原状态，等对账套用块裁决
+            }
+            function buildNewRecord(i, claimedId, files, severity, roundNo, seqNo) {
                 // id 复用检查：LLM 自报 id 与问题清单现有 id 撞车（或 L1 检查拒绝后残留）时强制新 id，
                 // 防新建 open 条目把旧条目（deferred/disputed/fixed）挤出问题清单
                 const idOk = claimedId !== "" && !records.some((p) => p.id === claimedId) && !next.some((p) => p.id === claimedId);
                 const sourceDims = strArr(i.sourceDims);
-                next.push({
-                    id: idOk ? claimedId : `dmg-r${round}-${seq}`,
+                return {
+                    id: idOk ? claimedId : `dmg-r${roundNo}-${seqNo}`,
                     dimension: sourceDims[0] ?? dims[0],
                     title: nonEmptyStr(i.title),
                     severity,
@@ -2472,38 +2887,36 @@ async function main() {
                     status: "open",
                     uncleanRounds: 0,
                     sourceDims: sourceDims.length > 0 ? sourceDims : [...dims],
-                });
+                };
             }
-            // 问题清单保真：旧活跃条目（open/fix-claimed）本轮聚合漏报 → 保留（重建式合并会静默
-            // 丢条目，丢失 = 假收敛）；对账全员 fixed 带证据的条目关闭交给下方套用块统一处理
-            const consumed = new Set(next.map((r) => r.id));
-            for (const old of records) {
-                if (old.status !== "open" && old.status !== "fix-claimed")
-                    continue;
-                if (consumed.has(old.id))
-                    continue;
-                const cs = claims.get(normIssueId(old.id)) ?? [];
-                const allFixed = cs.length > 0 && cs.every((c) => c.status === "fixed" && c.evidence !== "");
-                if (!allFixed)
-                    log(`WARN: [branch-review] 问题清单条目 ${old.id} 本轮聚合漏报——保留（防静默丢失）`);
-                next.push(old);
+            function preserveMissingActive() {
+                // 问题清单保真：旧活跃条目（open/fix-claimed）本轮聚合漏报 → 保留（重建式合并会静默
+                // 丢条目，丢失 = 假收敛）；对账全员 fixed 带证据的条目关闭交给下方套用块统一处理
+                const consumed = new Set(next.map((r) => r.id));
+                for (const old of records) {
+                    if (old.status !== "open" && old.status !== "fix-claimed")
+                        continue;
+                    if (consumed.has(old.id))
+                        continue;
+                    const cs = claims.get(normIssueId(old.id)) ?? [];
+                    const allFixed = cs.length > 0 && cs.every((c) => c.status === "fixed" && c.evidence !== "");
+                    if (!allFixed)
+                        log(`WARN: [branch-review] 问题清单条目 ${old.id} 本轮聚合漏报——保留（防静默丢失）`);
+                    next.push(old);
+                }
             }
-            // deferred/disputed 跨轮保留：deferred 等 reviewer 对注入清单申报 escalate（唯一
-            // 复活入口），disputed 等 finishBr 收集升 needs-human——不要求聚合覆盖
-            for (const old of records) {
-                if (old.status !== "deferred" && old.status !== "disputed")
-                    continue;
-                if (next.some((r) => r.id === old.id))
-                    continue;
-                next.push(old);
+            function preserveDeferredDisputed() {
+                // deferred/disputed 跨轮保留：deferred 等 reviewer 对注入清单申报 escalate（唯一
+                // 复活入口），disputed 等 finishBr 收集升 needs-human——不要求聚合覆盖
+                for (const old of records) {
+                    if (old.status !== "deferred" && old.status !== "disputed")
+                        continue;
+                    if (next.some((r) => r.id === old.id))
+                        continue;
+                    next.push(old);
+                }
             }
-            // 对账申报套用（verify-first：fixed 须全员带证据才采信；冲突取保守不采信乐观申报）
-            for (const it of next) {
-                if (it.status !== "open" && it.status !== "fix-claimed")
-                    continue;
-                const cs = (claims.get(normIssueId(it.id)) ?? []).filter((c) => c.status !== "escalate");
-                if (cs.length === 0)
-                    continue;
+            function applyReconForRecord(it, cs) {
                 const regressed = cs.find((c) => c.status === "regressed");
                 const notFixed = cs.find((c) => c.status === "not-fixed");
                 if (regressed !== undefined || notFixed !== undefined) {
@@ -2530,30 +2943,33 @@ async function main() {
                     log(`WARN: [branch-review] ${it.id} 对账申报不一致（${cs.map((c) => c.status).join("/")}）→ 保守按未清处理`);
                 }
             }
-            // escalate 套用：deferred 唯一复活通道（聚合重报不复活；仅对 deferred 生效）
-            for (const [key, cs] of claims) {
-                if (!cs.some((c) => c.status === "escalate"))
-                    continue;
-                const it = next.find((r) => normIssueId(r.id) === key);
-                if (it && it.status === "deferred") {
-                    it.status = "open";
-                    it.uncleanRounds = 0;
-                    it.regressed = false;
-                    it.deferredReason = undefined;
-                    log(`[branch-review] escalate 复活：${it.id}（${it.title}）——reviewer 申报上下文已变，重回修复队列`);
+            function applyReconciliationClaims() {
+                // 对账申报套用（verify-first：fixed 须全员带证据才采信；冲突取保守不采信乐观申报）
+                for (const it of next) {
+                    if (it.status !== "open" && it.status !== "fix-claimed")
+                        continue;
+                    const cs = (claims.get(normIssueId(it.id)) ?? []).filter((c) => c.status !== "escalate");
+                    if (cs.length === 0)
+                        continue;
+                    applyReconForRecord(it, cs);
                 }
             }
-            // 申述核实套用：disputed 条目的 reviewer 裁决（verify-first 与 fixed 核实同款——
-            // 维持/推翻都须附亲自核实依据，结构化校验已强制）。保守方向 = finding 不丢：任一
-            // 维持或证据不全 → 回 open 修复；全员推翻且带证据 → finding 撤销关闭（no-fix）。
-            // 两轮核实均维持 = 定性争议（机械手段穷尽）→ disputeExhausted，保持 disputed 随
-            // needs-human 终态交人工——申述不能无限次豁免修复义务，人也不该裁读码能定案的分歧
-            for (const it of next) {
-                if (it.status !== "disputed")
-                    continue;
-                const cs = (claims.get(normIssueId(it.id)) ?? []).filter((c) => c.status === "dispute-upheld" || c.status === "dispute-overturned");
-                if (cs.length === 0)
-                    continue;
+            function applyEscalations() {
+                // escalate 套用：deferred 唯一复活通道（聚合重报不复活；仅对 deferred 生效）
+                for (const [key, cs] of claims) {
+                    if (!cs.some((c) => c.status === "escalate"))
+                        continue;
+                    const it = next.find((r) => normIssueId(r.id) === key);
+                    if (it && it.status === "deferred") {
+                        it.status = "open";
+                        it.uncleanRounds = 0;
+                        it.regressed = false;
+                        it.deferredReason = undefined;
+                        log(`[branch-review] escalate 复活：${it.id}（${it.title}）——reviewer 申报上下文已变，重回修复队列`);
+                    }
+                }
+            }
+            function applyDisputeForRecord(it, cs) {
                 it.disputeCycles = (it.disputeCycles ?? 0) + 1;
                 const upheld = cs.find((c) => c.status === "dispute-upheld");
                 const allOverturned = cs.every((c) => c.status === "dispute-overturned" && nonEmptyStr(c.evidence) !== "");
@@ -2576,24 +2992,73 @@ async function main() {
                     log(`[branch-review] ${it.id} 申述核实：反证成立 → finding 撤销关闭（no-fix，核实依据落档 ledger）`);
                 }
             }
+            function applyDisputeRulings() {
+                // 申述核实套用：disputed 条目的 reviewer 裁决（verify-first 与 fixed 核实同款——
+                // 维持/推翻都须附亲自核实依据，结构化校验已强制）。保守方向 = finding 不丢：任一
+                // 维持或证据不全 → 回 open 修复；全员推翻且带证据 → finding 撤销关闭（no-fix）。
+                // 两轮核实均维持 = 定性争议（机械手段穷尽）→ disputeExhausted，保持 disputed 随
+                // needs-human 终态交人工——申述不能无限次豁免修复义务，人也不该裁读码能定案的分歧
+                for (const it of next) {
+                    if (it.status !== "disputed")
+                        continue;
+                    const cs = (claims.get(normIssueId(it.id)) ?? []).filter((c) => c.status === "dispute-upheld" || c.status === "dispute-overturned");
+                    if (cs.length === 0)
+                        continue;
+                    applyDisputeForRecord(it, cs);
+                }
+            }
+            async function persistLedger() {
+                // ledger.json 落盘（改造点 4）：问题清单持久化——run 终止后留审计与主 agent 处置失败终态
+                // 的上下文（G5）；不做 run 内续跑（决策 4：轮次/条目 id/对账状态恢复语义复杂且无需求证据）
+                try {
+                    const ledgerPath = `${runDir}/ledger.json`;
+                    const w = await runNode(["-e", WRITE_DOC, ledgerPath, JSON.stringify({ round, records }, null, 1)]);
+                    if (w.exitCode !== 0) {
+                        log(`WARN: [branch-review] ledger.json 落盘失败（不影响流程结果，审计上下文缺失）：${tailLines(`${w.stderr}\n${w.stdout}`, 3)}`);
+                    }
+                    else {
+                        ledgerOnDisk = true;
+                        log(`[branch-review] ledger.json 已落盘（第 ${round} 轮，${records.length} 条）：${ledgerPath}`);
+                    }
+                }
+                catch (e) {
+                    log(`WARN: [branch-review] ledger.json 落盘异常（不影响流程结果）：${e instanceof Error ? e.message : String(e)}`);
+                }
+            }
+            for (const raw of agg.issues) {
+                const i = raw;
+                if (!isRecord(i))
+                    continue;
+                if (recordNonEvidenceIssue(i))
+                    continue;
+                const files = strArr(i.files);
+                const severity = resolveAggSeverity(i.severity);
+                if (files.length === 0 || severity === null) {
+                    log(`WARN: [branch-review] 聚合 evidence 条目「${nonEmptyStr(i.title) || "无标题"}」缺 files 或 severity 非法——跳过（下轮重报兜底）`);
+                    continue;
+                }
+                const claimedId = nonEmptyStr(i.id);
+                const prev = findPrevRecord(claimedId, files);
+                if (prev !== undefined && next.includes(prev)) {
+                    // 同一条目本轮已被并入（聚合器重复申报同 id / 同标题 L2 双命中）——跳过防问题清单双份
+                    continue;
+                }
+                if (prev) {
+                    updateExistingRecord(prev, i, files, severity);
+                    next.push(prev);
+                    continue;
+                }
+                seq += 1;
+                next.push(buildNewRecord(i, claimedId, files, severity, round, seq));
+            }
+            preserveMissingActive();
+            preserveDeferredDisputed();
+            applyReconciliationClaims();
+            applyEscalations();
+            applyDisputeRulings();
             records.length = 0;
             records.push(...next);
-            // ledger.json 落盘（改造点 4）：问题清单持久化——run 终止后留审计与主 agent 处置失败终态
-            // 的上下文（G5）；不做 run 内续跑（决策 4：轮次/条目 id/对账状态恢复语义复杂且无需求证据）
-            try {
-                const ledgerPath = `${runDir}/ledger.json`;
-                const w = await runNode(["-e", WRITE_DOC, ledgerPath, JSON.stringify({ round, records }, null, 1)]);
-                if (w.exitCode !== 0) {
-                    log(`WARN: [branch-review] ledger.json 落盘失败（不影响流程结果，审计上下文缺失）：${tailLines(`${w.stderr}\n${w.stdout}`, 3)}`);
-                }
-                else {
-                    ledgerOnDisk = true;
-                    log(`[branch-review] ledger.json 已落盘（第 ${round} 轮，${records.length} 条）：${ledgerPath}`);
-                }
-            }
-            catch (e) {
-                log(`WARN: [branch-review] ledger.json 落盘异常（不影响流程结果）：${e instanceof Error ? e.message : String(e)}`);
-            }
+            await persistLedger();
         }
         // per-fixer 任务文档（工作流从问题清单数据确定性渲染——聚合 guidance 与修复历史直达
         // fixer；每条目带 uncleanRounds 与上轮对账结论 + lastReconEvidence，fixer 知道上轮
@@ -2625,16 +3090,23 @@ async function main() {
         async function runFixGroups(groups, round, aggReportFile) {
             const groupRecsOf = (g) => records.filter((r) => g.issueIds.includes(r.id));
             // 先渲染全部 per-fixer 任务文档（与派发组严格一致；k 为全局组序号）
-            for (let gi = 0; gi < groups.length; gi++) {
-                const g = groups[gi];
-                const docPath = `${runDir}/round-${round}/aggregate-4-fixer-${gi + 1}.md`;
-                const w = await runNode(["-e", WRITE_DOC, docPath, renderFixerDoc(g, groupRecsOf(g))]);
-                if (w.exitCode !== 0) {
-                    throw new TerminalError("fix-failure", `per-fixer 任务文档写盘失败（${docPath}，exit ${w.exitCode}）：${tailLines(`${w.stderr}\n${w.stdout}`, 10)}——处置后重新发起本 workflow`);
+            async function writeFixerDocs() {
+                for (let gi = 0; gi < groups.length; gi++) {
+                    const g = groups[gi];
+                    const docPath = `${runDir}/round-${round}/aggregate-4-fixer-${gi + 1}.md`;
+                    const w = await runNode(["-e", WRITE_DOC, docPath, renderFixerDoc(g, groupRecsOf(g))]);
+                    if (w.exitCode !== 0) {
+                        throw new TerminalError("fix-failure", `per-fixer 任务文档写盘失败（${docPath}，exit ${w.exitCode}）：${tailLines(`${w.stderr}\n${w.stdout}`, 10)}——处置后重新发起本 workflow`);
+                    }
                 }
             }
-            const indexed = groups.map((g, i) => ({ g, k: i + 1 }));
-            const reports = await mapBatch(indexed, FIXER_CONCURRENCY, async ({ g, k }) => {
+            function isFixReportShape(rawReport) {
+                return (isRecord(rawReport) &&
+                    Array.isArray(rawReport.fixes) &&
+                    rawReport.fixes.length > 0 &&
+                    rawReport.fixes.every((f) => isRecord(f) && nonEmptyStr(String(f.id ?? "")) !== ""));
+            }
+            async function dispatchFixGroup(g, k) {
                 const docPath = `${runDir}/round-${round}/aggregate-4-fixer-${k}.md`;
                 const rawReport = await (async () => {
                     const __wfAskPromptArg = ([
@@ -2658,11 +3130,7 @@ async function main() {
                 // 申报（fix-claimed 语义——申报不等于已修，下轮 reviewer 对账亲自核实后才 fixed；
                 // 若 fixer 实际没修完，下轮对账自然翻出，不放大权限）。disputed/deferred 无法从盘上
                 // 推导，置空（有真实申报诉求时正常返回通道通常可用）。
-                const shapeOk = isRecord(rawReport) &&
-                    Array.isArray(rawReport.fixes) &&
-                    rawReport.fixes.length > 0 &&
-                    rawReport.fixes.every((f) => isRecord(f) && nonEmptyStr(String(f.id ?? "")) !== "");
-                if (shapeOk)
+                if (isFixReportShape(rawReport))
                     return rawReport;
                 log(`[branch-review] 修复组 ${g.id} 第 ${round} 轮返回无效（返回通道污染形态）→ 盘上合成全修复申报（${g.issueIds.length} 条 / ${g.files.length} 文件），下轮对账核实`);
                 return {
@@ -2671,19 +3139,9 @@ async function main() {
                     deferred: [],
                     commitMessage: `fix(branch-review): round-${round} group ${g.id}（盘上合成申报）`,
                 };
-            });
-            // 结构化校验（fix-failure 定向终态）+ 问题清单更新
-            for (let gi = 0; gi < groups.length; gi++) {
-                const g = groups[gi];
-                const v = reports[gi];
-                const groupRecs = groupRecsOf(g);
-                const bad = (why) => new TerminalError("fix-failure", `修复组 ${g.id} 第 ${round} 轮结构化返回非法（${why}）——改动可能留在工作区，人工检查 git status 后重新发起本 workflow`);
-                if (!isRecord(v))
-                    throw bad("返回非对象");
-                if (!Array.isArray(v.fixes))
-                    throw bad("fixes 非数组");
-                const activeIds = new Set(g.issueIds.map((id) => normIssueId(id)));
-                for (const f of v.fixes) {
+            }
+            function validateFixEntries(fixes, activeIds, bad) {
+                for (const f of fixes) {
                     if (!isRecord(f))
                         throw bad("fixes 元素非对象");
                     if (!activeIds.has(normIssueId(f.id)))
@@ -2691,7 +3149,9 @@ async function main() {
                     if (strArr(f.affectedFiles).length === 0)
                         throw bad(`fix ${String(f.id)} 未申报 affectedFiles（工作流无法统一 commit）`);
                 }
-                for (const d of (v.disputed ?? [])) {
+            }
+            function applyDisputedEntries(disputed, groupRecs, bad) {
+                for (const d of disputed) {
                     if (!isRecord(d))
                         throw bad("disputed 元素非对象");
                     const rec = groupRecs.find((r) => normIssueId(r.id) === normIssueId(d.id));
@@ -2706,7 +3166,9 @@ async function main() {
                     rec.status = "disputed";
                     rec.disputeEvidence = ev;
                 }
-                for (const d of (v.deferred ?? [])) {
+            }
+            function applyDeferredEntries(deferred, groupRecs, bad) {
+                for (const d of deferred) {
                     if (!isRecord(d))
                         throw bad("deferred 元素非对象");
                     const rec = groupRecs.find((r) => normIssueId(r.id) === normIssueId(d.id));
@@ -2720,6 +3182,26 @@ async function main() {
                     rec.status = "deferred";
                     rec.deferredReason = reason;
                 }
+            }
+            function assertNonMinorHandled(groupRecs, bad) {
+                // 问题清单硬校验：活跃 critical/major 必须进 fixes 或 disputed（对齐 review-fix-loop ES3
+                // 硬校验精神——非 minor 不许无声消失）
+                for (const r of groupRecs) {
+                    if (r.severity !== "minor" && r.status === "open") {
+                        throw bad(`critical/major ${r.id} 未进 fixes[]/disputed[]——按失败处置（不许无声消失）`);
+                    }
+                }
+            }
+            function validateFixGroupReport(g, v, groupRecs, roundNo) {
+                const bad = (why) => new TerminalError("fix-failure", `修复组 ${g.id} 第 ${roundNo} 轮结构化返回非法（${why}）——改动可能留在工作区，人工检查 git status 后重新发起本 workflow`);
+                if (!isRecord(v))
+                    throw bad("返回非对象");
+                if (!Array.isArray(v.fixes))
+                    throw bad("fixes 非数组");
+                const activeIds = new Set(g.issueIds.map((id) => normIssueId(id)));
+                validateFixEntries(v.fixes, activeIds, bad);
+                applyDisputedEntries((v.disputed ?? []), groupRecs, bad);
+                applyDeferredEntries((v.deferred ?? []), groupRecs, bad);
                 const fixedIds = new Set(v.fixes.map((f) => normIssueId(f.id)));
                 for (const r of groupRecs) {
                     if (fixedIds.has(normIssueId(r.id))) {
@@ -2730,33 +3212,21 @@ async function main() {
                 for (const f of v.fixes) {
                     log(`[branch-review] fix 申报 ${normIssueId(f.id)}：${nonEmptyStr(f.description) !== "" ? nonEmptyStr(f.description) : "（无描述）"}`);
                 }
-                // 问题清单硬校验：活跃 critical/major 必须进 fixes 或 disputed（对齐 review-fix-loop ES3
-                // 硬校验精神——非 minor 不许无声消失）
-                for (const r of groupRecs) {
-                    if (r.severity !== "minor" && r.status === "open") {
-                        throw bad(`critical/major ${r.id} 未进 fixes[]/disputed[]——按失败处置（不许无声消失）`);
-                    }
-                }
+                assertNonMinorHandled(groupRecs, bad);
             }
             // 组级提交计划（affectedFiles 清洗保持确定性脚本：每项取首个空白分隔 token——
             // 「path.md（中文说明…）」形态的说明文字进 pathspec 会 fatal 128；existsSync 预过滤：
             // 修完被挪走/删除的路径不进 pathspec）。提交动作交给提交 agent（见 runUnifiedCommit）
-            const commitPlan = [];
-            // 前轮提交待办组登记文件（跨轮过滤依据；本轮 blocked 条目在 runUnifiedCommit 返回后才
-            // 登记，此处天然只含前轮条目）
-            const deferredFiles = new Set(deferredCommits.flatMap((d) => d.files));
-            for (let gi = 0; gi < groups.length; gi++) {
-                const g = groups[gi];
-                const v = reports[gi];
-                const groupRecs = groupRecsOf(g);
+            function collectFixTokens(fixes) {
                 const tokens = [];
-                for (const raw of [...new Set(v.fixes.flatMap((f) => strArr(f.affectedFiles)))]) {
+                for (const raw of [...new Set(fixes.flatMap((f) => strArr(f.affectedFiles)))]) {
                     const p = raw.split(/\s+/)[0] ?? "";
                     if (p !== "" && !tokens.includes(p))
                         tokens.push(p);
                 }
-                if (tokens.length === 0)
-                    continue;
+                return tokens;
+            }
+            async function splitExistingFiles(tokens) {
                 const files = [];
                 const skipped = [];
                 for (const p of tokens) {
@@ -2765,53 +3235,68 @@ async function main() {
                     else
                         skipped.push(p);
                 }
+                return { files, skipped };
+            }
+            function findOutOfScopeFiles(files, groupRecs) {
+                const groupFiles = new Set(groupRecs.flatMap((r) => r.files));
+                return files.filter((p) => !groupFiles.has(p));
+            }
+            // 越界差集披露：申报文件不在组内条目 files 清单内 → 警示 + 披露（人工复核是否越界）
+            function discloseOutOfScope(g, outside, roundNo) {
+                if (outside.length === 0)
+                    return;
+                const reason = `修复组 ${g.id}（第 ${roundNo} 轮）申报了组内条目 files 清单之外的文件：${outside.join("、")}——人工复核是否越界改动`;
+                log(`WARN: [branch-review] ${reason}`);
+                disclosures.push({ item: `fix-${g.id}-r${roundNo}-out-of-scope`, reason });
+            }
+            // 跨轮待办文件过滤（与 runUnifiedCommit 补修循环 reserved 防护同款语义，设计 §4.1 相交
+            // 归属 / §2 G2 防脱节目标）：前轮待办组文件上的遗留工作区改动与本轮新修复同文件时无法
+            // 按组拆分，直接 add 会把待办组遗留改动吞进本组 commit——制造「deferredCommits 列该
+            // 文件为待办、git 已（对该文件）干净」的清单与实物脱节。被过滤文件留工作区归待办，
+            // WARN 披露
+            function filterReservedFiles(g, files, deferredFiles, roundNo) {
+                const reservedFiles = files.filter((p) => deferredFiles.has(p));
+                if (reservedFiles.length === 0)
+                    return;
+                for (let ri = files.length - 1; ri >= 0; ri--) {
+                    if (deferredFiles.has(files[ri]))
+                        files.splice(ri, 1);
+                }
+                const reason = `修复组 ${g.id}（第 ${roundNo} 轮）申报文件与前轮提交待办组登记文件相交：${reservedFiles.join("、")}——归待办（留工作区随 deferredCommits 处置，不进本轮 commit，防待办组遗留改动被吞进本组提交）`;
+                log(`WARN: [branch-review] ${reason}`);
+                disclosures.push({ item: `commit-plan-reserved-r${roundNo}-${g.id}`, reason });
+            }
+            async function buildCommitPlanForGroup(g, v, groupRecs, roundNo, deferredFiles) {
+                const tokens = collectFixTokens(v.fixes);
+                if (tokens.length === 0)
+                    return null;
+                const { files, skipped } = await splitExistingFiles(tokens);
                 if (skipped.length > 0) {
                     log(`WARN: [branch-review] 组 ${g.id} affectedFiles 含不存在路径已跳过（改动留工作区，下轮 review 以 git diff 可见）：${skipped.join("、")}`);
                 }
-                // 越界差集披露：申报文件不在组内条目 files 清单内 → 警示 + 披露（人工复核是否越界）
-                const groupFiles = new Set(groupRecs.flatMap((r) => r.files));
-                const outside = files.filter((p) => !groupFiles.has(p));
-                if (outside.length > 0) {
-                    const reason = `修复组 ${g.id}（第 ${round} 轮）申报了组内条目 files 清单之外的文件：${outside.join("、")}——人工复核是否越界改动`;
-                    log(`WARN: [branch-review] ${reason}`);
-                    disclosures.push({ item: `fix-${g.id}-r${round}-out-of-scope`, reason });
-                }
-                // 跨轮待办文件过滤（与 runUnifiedCommit 补修循环 reserved 防护同款语义，设计 §4.1 相交
-                // 归属 / §2 G2 防脱节目标）：前轮待办组文件上的遗留工作区改动与本轮新修复同文件时无法
-                // 按组拆分，直接 add 会把待办组遗留改动吞进本组 commit——制造「deferredCommits 列该
-                // 文件为待办、git 已（对该文件）干净」的清单与实物脱节。被过滤文件留工作区归待办，
-                // WARN 披露
-                const reservedFiles = files.filter((p) => deferredFiles.has(p));
-                if (reservedFiles.length > 0) {
-                    for (let ri = files.length - 1; ri >= 0; ri--) {
-                        if (deferredFiles.has(files[ri]))
-                            files.splice(ri, 1);
-                    }
-                    const reason = `修复组 ${g.id}（第 ${round} 轮）申报文件与前轮提交待办组登记文件相交：${reservedFiles.join("、")}——归待办（留工作区随 deferredCommits 处置，不进本轮 commit，防待办组遗留改动被吞进本组提交）`;
-                    log(`WARN: [branch-review] ${reason}`);
-                    disclosures.push({ item: `commit-plan-reserved-r${round}-${g.id}`, reason });
-                }
+                const outside = findOutOfScopeFiles(files, groupRecs);
+                discloseOutOfScope(g, outside, roundNo);
+                filterReservedFiles(g, files, deferredFiles, roundNo);
                 if (files.length === 0)
-                    continue;
+                    return null;
                 for (const p of [...files, ...skipped, ...outside])
                     attributableFiles.add(p);
-                const msg = nonEmptyStr(v.commitMessage) !== "" ? nonEmptyStr(v.commitMessage) : `fix(branch-review): round ${round} ${g.id}`;
-                commitPlan.push({ group: g.id, files, message: msg });
+                const msg = nonEmptyStr(v.commitMessage) !== "" ? nonEmptyStr(v.commitMessage) : `fix(branch-review): round ${roundNo} ${g.id}`;
+                return { group: g.id, files, message: msg };
             }
-            if (commitPlan.length > 0) {
-                const uc = await runUnifiedCommit(commitPlan, round, { reservedFiles: deferredCommits.flatMap((d) => d.files), tag: "br" });
+            function applyUnifiedCommitResult(uc, roundNo, groupsAll) {
                 for (const f of uc.repairedFiles)
                     attributableFiles.add(f);
                 for (const f of uc.reservedHits) {
                     const reason = `补修文件与待办组登记文件相交，归待办（随 deferredCommits 处置，不进本轮 commit）：${f}`;
                     log(`[branch-review] ${reason}`);
-                    disclosures.push({ item: `commit-repair-reserved-r${round}`, reason });
+                    disclosures.push({ item: `commit-repair-reserved-r${roundNo}`, reason });
                 }
                 // blocked 转待办（改造点 1）：组内全部条目置 commitBlocked 标记（代码改动留工作区，
                 // 下轮 reviewer 两路覆盖可见、可核实；修复分组输入排除）——不抛 TerminalError，
                 // 其余组照常，循环继续
                 for (const b of uc.blocked) {
-                    const bg = groups.find((g) => g.id === b.group);
+                    const bg = groupsAll.find((g) => g.id === b.group);
                     if (bg !== undefined) {
                         // 组内全部条目一律置 commitBlocked（不区分 status）：未被 fixer 认领的 open 条目
                         // （minor 等）同属被拦组，漏标会照常进下轮修复分组——白付一轮重修再撞同一拦截
@@ -2819,10 +3304,10 @@ async function main() {
                             r.commitBlocked = true;
                         }
                     }
-                    deferredCommits.push({ round, group: b.group, files: b.files, error: tailLines(b.error, 3) });
-                    const reason = `修复组 ${b.group} 第 ${round} 轮 commit 三分类处置后仍失败，转提交待办（不终止 run）：files=${b.files.join("、")}；报错摘要：${tailLines(b.error, 3)}`;
+                    deferredCommits.push({ round: roundNo, group: b.group, files: b.files, error: tailLines(b.error, 3) });
+                    const reason = `修复组 ${b.group} 第 ${roundNo} 轮 commit 三分类处置后仍失败，转提交待办（不终止 run）：files=${b.files.join("、")}；报错摘要：${tailLines(b.error, 3)}`;
                     log(`WARN: [branch-review] ${reason}`);
-                    disclosures.push({ item: `commit-blocked-r${round}-${b.group}`, reason });
+                    disclosures.push({ item: `commit-blocked-r${roundNo}-${b.group}`, reason });
                 }
             }
             // 止损检查降级（改造点 3，依赖改造点 2 两路覆盖先行——可见性先于容忍度）：fixer 未申报的
@@ -2830,13 +3315,90 @@ async function main() {
             // 逐文件披露供核对。无主改动不喂归属对账集合（fixer 未申报 ≠ 可归责，终态清扫时按无主处置）。
             // blocked 组文件已申报过（affectedFiles 进过提交计划），只是 commit 被拦留在暂存区/工作区
             // ——由 commit-blocked-r<轮>-<组> 披露与 deferredCommits 终态字段承载，不计入「未申报」
-            const deferredFilesNow = new Set(deferredCommits.flatMap((d) => d.files));
-            const nowDirt = (await dirtyFiles()).filter((f) => !deferredFilesNow.has(f));
-            if (nowDirt.length > 0) {
-                const reason = `fixer 返回后存在未申报且未提交的改动（WARN 留工作区，不终止；下轮 reviewer 两路覆盖可见后处置）：\n${nowDirt.join("\n")}`;
-                log(`WARN: [branch-review] ${reason}`);
-                disclosures.push({ item: `unreported-residual-r${round}`, reason });
+            async function reportUnreportedResidual(roundNo) {
+                const deferredFilesNow = new Set(deferredCommits.flatMap((d) => d.files));
+                const nowDirt = (await dirtyFiles()).filter((f) => !deferredFilesNow.has(f));
+                if (nowDirt.length > 0) {
+                    const reason = `fixer 返回后存在未申报且未提交的改动（WARN 留工作区，不终止；下轮 reviewer 两路覆盖可见后处置）：\n${nowDirt.join("\n")}`;
+                    log(`WARN: [branch-review] ${reason}`);
+                    disclosures.push({ item: `unreported-residual-r${roundNo}`, reason });
+                }
             }
+            await writeFixerDocs();
+            const indexed = groups.map((g, i) => ({ g, k: i + 1 }));
+            const reports = await mapBatch(indexed, FIXER_CONCURRENCY, async ({ g, k }) => dispatchFixGroup(g, k));
+            // 结构化校验（fix-failure 定向终态）+ 问题清单更新
+            for (let gi = 0; gi < groups.length; gi++) {
+                const g = groups[gi];
+                validateFixGroupReport(g, reports[gi], groupRecsOf(g), round);
+            }
+            const commitPlan = [];
+            // 前轮提交待办组登记文件（跨轮过滤依据；本轮 blocked 条目在 runUnifiedCommit 返回后才
+            // 登记，此处天然只含前轮条目）
+            const deferredFiles = new Set(deferredCommits.flatMap((d) => d.files));
+            for (let gi = 0; gi < groups.length; gi++) {
+                const g = groups[gi];
+                const plan = await buildCommitPlanForGroup(g, reports[gi], groupRecsOf(g), round, deferredFiles);
+                if (plan !== null)
+                    commitPlan.push(plan);
+            }
+            if (commitPlan.length > 0) {
+                const uc = await runUnifiedCommit(commitPlan, round, { reservedFiles: deferredCommits.flatMap((d) => d.files), tag: "br" });
+                applyUnifiedCommitResult(uc, round, groups);
+            }
+            await reportUnreportedResidual(round);
+        }
+        function computeActiveDims(roundNo, activeAll, pendingDisputes) {
+            return roundNo === 1 ? dims : [...new Set([...activeAll, ...pendingDisputes].flatMap((r) => (r.sourceDims.length > 0 ? r.sourceDims : [r.dimension])))];
+        }
+        function reportRoundProgress(roundNo, active, agg) {
+            log(`[branch-review] 第 ${roundNo} 轮后：活跃 must-fix ${active.length} 条${active.length > 0 ? `（${active.map((r) => r.id).join("、")}）` : ""}；聚合报告 ${agg.reportFile}`);
+            mustFixTrajectory.push(active.length);
+            report({ stage: "branch-review", round: roundNo, activeMustFix: active.length, openAll: records.filter((r) => r.status === "open").length, fixClaimed: records.filter((r) => r.status === "fix-claimed").length, deferredCommits: deferredCommits.length });
+        }
+        async function handleBlockedBroken(roundNo) {
+            // commitBlocked 条目仍处 open（对账未过回 open，或被拦组内本就未被 fixer 认领的条目）
+            // → 立即升 needs-human（改造点 1 防无效重修）：代码未修好或未修且提交持续被拦，不再
+            // 自动重修——每轮 fixer + 全维度审查的循环浪费；人工处置后重新发起
+            const blockedBroken = records.filter((r) => r.commitBlocked === true && r.status === "open");
+            if (blockedBroken.length === 0)
+                return false;
+            brResult = await finishBr("needs-human", roundNo, `提交待办组条目对账未通过（${blockedBroken.map((r) => r.id).join("、")}）——不再自动重修，人工处置后重新发起本 workflow；提交待办见 deferredCommits`);
+            return true;
+        }
+        async function handleConvergenceExit(roundNo) {
+            // 申述核实优先于收敛：must-fix 已清但存在待核实申述时不退出——下一轮 reviewer
+            // 对账亲自核实（无修复组纯核实轮，disputed 维度已并入 activeDims）；无下轮
+            // （round = maxRounds）才落收敛出口、申述随 needs-human 终态带出人工
+            const disputesToVerify = records.filter((r) => r.status === "disputed");
+            if (disputesToVerify.length > 0 && roundNo < maxRounds) {
+                log(`[branch-review] must-fix 已清，待核实申述 ${disputesToVerify.length} 条（${disputesToVerify.map((r) => r.id).join("、")}）——不收敛，第 ${roundNo + 1} 轮 reviewer 对账核实`);
+                await obsEmit("round", roundNo, "end", null);
+                return "continue";
+            }
+            // 终态清扫（改造点 3）：收敛出口前显式路径提交全部可归责残留（两条过滤）；失败出口
+            //（max-rounds / stuck / 定向终态）不清扫——保留现场供人工归因
+            const sweep = await sweepResidual(roundNo);
+            sweptFiles.push(...sweep.swept);
+            let exitMsg = `must-fix 全修循环收敛（${roundNo} 轮；报告目录 ${runDir}）；minor 残余随分支带走（SKILL 1.7 终态处置）`;
+            if (sweep.swept.length > 0)
+                exitMsg += `；终态清扫 ${sweep.swept.length} 文件一笔 residual sweep 提交（sweptFiles 披露）`;
+            if (sweep.left.length > 0)
+                exitMsg += `；清扫排除/无主残留 ${sweep.left.length} 项留工作区（披露清单逐项列明）`;
+            if (sweep.failed) {
+                brResult = await finishBr("needs-human", roundNo, `${exitMsg}；终态清扫 commit 处置失败，残留人工处置后再进第 2 步合并`);
+            }
+            else {
+                brResult = await finishBr(roundNo === 1 ? "clean" : "converged", roundNo, exitMsg);
+            }
+            return "break";
+        }
+        async function handleStuckExit(roundNo, active, stuckCountNow) {
+            if (stuckCountNow < STUCK_THRESHOLD)
+                return false;
+            const stubborn = active.filter((r) => r.uncleanRounds >= 2);
+            brResult = await finishBr("stuck", roundNo, `连续 ${stuckCountNow} 轮 must-fix 不降（${active.map((r) => r.id).join("、")}）${stubborn.length > 0 ? `；顽固条目（≥2 轮未清，优先人工裁决）：${stubborn.map((r) => r.id).join("、")}` : ""}——常见根因：修复互相打架 / 定性争议；人工处置后重新发起`);
+            return true;
         }
         // ── review→aggregate→fix 循环 ──
         let round = 0;
@@ -2853,7 +3415,7 @@ async function main() {
                     const activeAll = records.filter((r) => r.status === "open" || r.status === "fix-claimed");
                     // disputed 条目参与维度派发：must-fix 已清的纯申述核实轮不因维度集为空而跳过审查
                     const pendingDisputes = records.filter((r) => r.status === "disputed");
-                    const activeDims = round === 1 ? dims : [...new Set([...activeAll, ...pendingDisputes].flatMap((r) => (r.sourceDims.length > 0 ? r.sourceDims : [r.dimension])))];
+                    const activeDims = computeActiveDims(round, activeAll, pendingDisputes);
                     // phase 名须编译期字面量：循环体复用同名 marker = GUI 单节点；轮次/维度信息归 log/report（下方两行已承载）
                     phase("branch-review 审查修复循环（每轮重审活跃维度）");
                     await obsBegin("review", round);
@@ -2868,44 +3430,15 @@ async function main() {
                     const agg = await runAggregator(round, verdicts, activeAll);
                     await rebuildLedger(round, agg, verdicts);
                     await obsEnd("aggregate", round);
-                    // commitBlocked 条目仍处 open（对账未过回 open，或被拦组内本就未被 fixer 认领的条目）
-                    // → 立即升 needs-human（改造点 1 防无效重修）：代码未修好或未修且提交持续被拦，不再
-                    // 自动重修——每轮 fixer + 全维度审查的循环浪费；人工处置后重新发起
-                    const blockedBroken = records.filter((r) => r.commitBlocked === true && r.status === "open");
-                    if (blockedBroken.length > 0) {
-                        brResult = await finishBr("needs-human", round, `提交待办组条目对账未通过（${blockedBroken.map((r) => r.id).join("、")}）——不再自动重修，人工处置后重新发起本 workflow；提交待办见 deferredCommits`);
+                    if (await handleBlockedBroken(round))
                         break;
-                    }
                     const active = activeMustFix();
-                    log(`[branch-review] 第 ${round} 轮后：活跃 must-fix ${active.length} 条${active.length > 0 ? `（${active.map((r) => r.id).join("、")}）` : ""}；聚合报告 ${agg.reportFile}`);
-                    mustFixTrajectory.push(active.length);
-                    report({ stage: "branch-review", round, activeMustFix: active.length, openAll: records.filter((r) => r.status === "open").length, fixClaimed: records.filter((r) => r.status === "fix-claimed").length, deferredCommits: deferredCommits.length });
+                    reportRoundProgress(round, active, agg);
                     if (active.length === 0) {
-                        // 申述核实优先于收敛：must-fix 已清但存在待核实申述时不退出——下一轮 reviewer
-                        // 对账亲自核实（无修复组纯核实轮，disputed 维度已并入 activeDims）；无下轮
-                        // （round = maxRounds）才落收敛出口、申述随 needs-human 终态带出人工
-                        const disputesToVerify = records.filter((r) => r.status === "disputed");
-                        if (disputesToVerify.length > 0 && round < maxRounds) {
-                            log(`[branch-review] must-fix 已清，待核实申述 ${disputesToVerify.length} 条（${disputesToVerify.map((r) => r.id).join("、")}）——不收敛，第 ${round + 1} 轮 reviewer 对账核实`);
-                            await obsEmit("round", round, "end", null);
-                            continue;
-                        }
-                        // 终态清扫（改造点 3）：收敛出口前显式路径提交全部可归责残留（两条过滤）；失败出口
-                        //（max-rounds / stuck / 定向终态）不清扫——保留现场供人工归因
-                        const sweep = await sweepResidual(round);
-                        sweptFiles.push(...sweep.swept);
-                        let exitMsg = `must-fix 全修循环收敛（${round} 轮；报告目录 ${runDir}）；minor 残余随分支带走（SKILL 1.7 终态处置）`;
-                        if (sweep.swept.length > 0)
-                            exitMsg += `；终态清扫 ${sweep.swept.length} 文件一笔 residual sweep 提交（sweptFiles 披露）`;
-                        if (sweep.left.length > 0)
-                            exitMsg += `；清扫排除/无主残留 ${sweep.left.length} 项留工作区（披露清单逐项列明）`;
-                        if (sweep.failed) {
-                            brResult = await finishBr("needs-human", round, `${exitMsg}；终态清扫 commit 处置失败，残留人工处置后再进第 2 步合并`);
-                        }
-                        else {
-                            brResult = await finishBr(round === 1 ? "clean" : "converged", round, exitMsg);
-                        }
-                        break;
+                        const outcome = await handleConvergenceExit(round);
+                        if (outcome === "break")
+                            break;
+                        continue;
                     }
                     if (round === maxRounds) {
                         brResult = await finishBr("max-rounds", round, `轮次上限 ${maxRounds} 耗尽仍有 ${active.length} 条 must-fix 活跃——残留见 remaining 字段；人工处置后重新发起本 workflow，按 SKILL 1.7 CR 门语义不进合并`);
@@ -2913,11 +3446,8 @@ async function main() {
                     }
                     stuckCount = active.length >= prevActive ? stuckCount + 1 : 0;
                     prevActive = active.length;
-                    if (stuckCount >= STUCK_THRESHOLD) {
-                        const stubborn = active.filter((r) => r.uncleanRounds >= 2);
-                        brResult = await finishBr("stuck", round, `连续 ${stuckCount} 轮 must-fix 不降（${active.map((r) => r.id).join("、")}）${stubborn.length > 0 ? `；顽固条目（≥2 轮未清，优先人工裁决）：${stubborn.map((r) => r.id).join("、")}` : ""}——常见根因：修复互相打架 / 定性争议；人工处置后重新发起`);
+                    if (await handleStuckExit(round, active, stuckCount))
                         break;
-                    }
                     // 修复分组输入 = 全部 open 条目（含 minor——用户裁决：minor 随组一并修，改动量
                     // 过大才允许 deferred；收敛判定与分组输入职责拆开，收敛仍只看 critical/major），
                     // 排除 commitBlocked 条目（改造点 1 防无效重修）：不再自动派 fixer 重修同一批文件
@@ -2949,99 +3479,14 @@ async function main() {
         }
     });
     // ════════════ 终态 ════════════
-    const fail = failure;
-    const br = brResult;
-    const BR_FAILED = new Set(["needs-human", "stuck", "max-rounds", "review-failure", "aggregator-failure", "fix-failure"]);
-    const brFailed = br !== null && BR_FAILED.has(br.terminated);
-    const ok = fail === null && !brFailed;
+    const { fail, br, brFailed, ok } = computeTerminalState();
     report({ stage: "terminal", status: ok ? "done" : "failed", failedStep: fail?.step ?? null, branchReview: br?.terminated ?? null });
-    const summaryLines = [
-        `# dev-merge 前置两步：${ok ? "done" : "failed"}`,
-        "",
-        `- gates: ${gatesStatus ?? (fail?.step === "gates" ? "failed" : "未执行")}${changeset ? ` / changeset=${changeset.status}${changeset.action ? `(${changeset.action})` : ""}` : ""}`,
-        `- branch-review: ${br ? br.terminated : fail?.step === "branch-review" ? "failed" : "未执行"}${br ? `（${br.rounds} 轮，报告 ${br.runDir ?? "无"}）` : ""}`,
-        fail ? `- failedStep: **${fail.step}**` : "",
-        disclosures.length ? `- 披露清单:\n${disclosures.map((d) => `  - ${d.item}: ${d.reason}`).join("\n")}` : "- 披露清单: 无",
-        br && br.remaining.length
-            ? `- remaining:\n${br.remaining.map((r) => `  - ${r.id}（${r.severity}，${r.status}）${r.title}\n    files: ${r.files.join("、")}${r.deferredReason ? `\n    deferred: ${r.deferredReason}` : ""}`).join("\n")}`
-            : "",
-        br && br.disputed.length
-            ? `- disputed:\n${br.disputed.map((r) => `  - ${r.id}（${r.severity}）${r.title}\n    evidence: ${r.evidence}`).join("\n")}`
-            : "",
-        br && br.deferredCommits.length
-            ? `- deferredCommits（组级提交待办，逐组判定补提交或还原后再进第 2 步）:\n${br.deferredCommits.map((d) => `  - 第 ${d.round} 轮组 ${d.group}（${d.files.length} 文件）: ${tailLines(d.error, 2)}`).join("\n")}`
-            : "",
-        br && br.sweptFiles.length ? `- sweptFiles（终态清扫已提交）: ${br.sweptFiles.join("、")}` : "",
-        fail ? `\n> ${fail.error}` : br ? `\n> ${br.message}` : "",
-        ok ? "\n> 下一步：dev-merge 第 1.8 步传播检查（check-line-propagation + cross-branch-overlap 交集呈报，软提示呈报用户裁决后）→ 第 2 步合并（dev-merge.sh merge）" : "",
-    ].filter((l) => l !== "");
-    try {
-        await artifact.markdown("summary", summaryLines.join("\n"), {
-            title: ok ? "dev-merge 前置两步完成" : `dev-merge 前置两步失败：${fail?.step ?? br?.terminated ?? "未知"}`,
-            description: (ok ? br?.message ?? "gates 与 branch-review 完成" : fail?.error.split("\n")[0] ?? br?.message ?? "失败").slice(0, 500),
-            primary: true,
-        });
-    }
-    catch {
-        log("WARN: 终态摘要 artifact 发布失败（不影响流程结果）");
-    }
+    const summaryLines = buildSummaryLines(fail, br, ok);
+    await emitTerminalSummary(summaryLines, ok, fail, br);
     // 终态统一补记（O 区）：给打开中的 step 补 end + execution end（带 outcome 终态词）
     await obsCloseExecution(ok ? "done" : "failed");
-    let terminal;
-    if (!ok) {
-        terminal = {
-            status: "failed",
-            failedStep: fail?.step ?? (brFailed ? "branch-review" : "unknown"),
-            terminated: brFailed && br !== null ? br.terminated : null,
-            gates: gatesStatus,
-            changeset,
-            disclosures,
-            rounds: br?.rounds ?? 0,
-            runDir: br?.runDir ?? null,
-            remaining: br?.remaining ?? [],
-            disputed: br?.disputed ?? [],
-            deferredCommits: br?.deferredCommits ?? [],
-            sweptFiles: br?.sweptFiles ?? [],
-            ledgerFile: br?.ledgerFile ?? null,
-            error: fail?.error ?? (br !== null ? br.message : "未知失败"),
-            recovery: fail
-                ? "按 error 中指引处置后重新发起本 workflow（CreateWorkflow path 指向 .agents/workflows/dev-merge-gates.dwf.ts）；run 被中断（非 failed）时优先 ResumeWorkflowRun。CR 门语义：不进 dev-merge 合并"
-                : `branch-review 终态 ${br !== null ? br.terminated : "unknown"}——按 dev-merge SKILL 1.7 CR 门语义按失败处置（不进合并），处置 remaining/disputed 清单后重新发起本 workflow`,
-        };
-    }
-    else {
-        terminal = {
-            status: "done",
-            gates: gatesStatus,
-            changeset,
-            terminated: br !== null ? br.terminated : null,
-            rounds: br?.rounds ?? 0,
-            runDir: br?.runDir ?? null,
-            disclosures,
-            remaining: br?.remaining ?? [],
-            deferredCommits: br?.deferredCommits ?? [],
-            sweptFiles: br?.sweptFiles ?? [],
-            ledgerFile: br?.ledgerFile ?? null,
-            nextAction: "继续 dev-merge 第 1.8 步：目标集成线传播检查（check-line-propagation.mjs --target HEAD）+ cross-branch-overlap.mjs 兄弟线交集呈报，软提示呈报用户线粒度裁决后进第 2 步合并（dev-merge.sh merge <dev-branch>）",
-        };
-    }
-    // terminal.json 落盘（终态审计原始证据自包含，不依赖发起 run 的会话存活与转述；
-    // 与 ledger.json 同层同通道，仅 branch-review 已启动时有 runDir）
-    if (br !== null && br.runDir !== null) {
-        try {
-            const tPath = `${br.runDir}/terminal.json`;
-            const w = await runNode(["-e", WRITE_DOC, tPath, JSON.stringify(terminal, null, 1)]);
-            if (w.exitCode !== 0) {
-                log(`WARN: terminal.json 落盘失败（不影响流程结果，终态审计上下文缺失）：${tailLines(`${w.stderr}\n${w.stdout}`, 3)}`);
-            }
-            else {
-                log(`terminal.json 已落盘：${tPath}`);
-            }
-        }
-        catch (e) {
-            log(`WARN: terminal.json 落盘异常（不影响流程结果）：${e instanceof Error ? e.message : String(e)}`);
-        }
-    }
+    const terminal = buildTerminalDoc(ok, fail, br, brFailed);
+    await writeTerminalJson(br, terminal);
     return terminal;
 }
 return main();

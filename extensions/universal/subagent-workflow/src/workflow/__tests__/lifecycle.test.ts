@@ -381,6 +381,26 @@ describe("hooks / lastEngine 基线播种与清理", () => {
     expect(scheduleTrayPush).toHaveBeenCalled();
   });
 
+  it("session_start 绑定 mainSessionId 之后才调度托盘首推（调度时绑定已可读）", async () => {
+    const boundAtPush: string[] = [];
+    const scheduleTrayPush = vi.fn(() => {
+      boundAtPush.push(requireMainSessionId());
+    });
+    const { handlers } = setupHarness({
+      deps: {
+        assembleSession: async () => {
+          await Promise.resolve();
+          return undefined;
+        },
+        hooks: { scheduleTrayPush },
+      },
+    });
+    const { ctx } = makeCtx();
+    await fire(handlers, "session_start", { reason: "start" }, ctx);
+    expect(scheduleTrayPush).toHaveBeenCalled();
+    expect(boundAtPush[0]).toBe(SID);
+  });
+
   it("session_start 用装配结果 result.sessionId + result.lastEngine 播种基线；reload shutdown 保留，非 reload shutdown 删除", async () => {
     const { ctx } = makeCtx();
     const result = {

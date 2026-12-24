@@ -26,10 +26,13 @@ import { dictionaryKeys, t } from "../../i18n.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { WorkflowService } from "@zhushanwen/subagent-core/workflow";
 import {
+	attachWorkflowNextTray,
 	attachWorkflowNextTrayLifecycle,
 	buildWorkflowNextTrayContent,
 	detachWorkflowNextTray,
+	pushWorkflowNextTray,
 	rowActionsOf,
+	scheduleWorkflowNextTrayPush,
 	WORKFLOW_NEXT_TRAY_VIEW_ID,
 } from "../tray.ts";
 import type { WorkflowNextDomainDeps, WorkflowRunView } from "../tools.ts";
@@ -313,7 +316,6 @@ describe("attachWorkflowNextTrayLifecycle", () => {
 
 		// list 失败 → 推上次快照（非 undefined 清屏）。
 		list.mockRejectedValueOnce(new Error("corrupt run log"));
-		const { scheduleWorkflowNextTrayPush } = await import("../tray.ts");
 		scheduleWorkflowNextTrayPush();
 		await flushMicrotasks();
 		expect(trayWidgetMocks.setWidgetDual).toHaveBeenCalledTimes(2);
@@ -325,6 +327,52 @@ describe("attachWorkflowNextTrayLifecycle", () => {
 		await handlers.get("session_start")![0]!({}, fakeTrayCtx);
 		await flushMicrotasks();
 		expect(trayWidgetMocks.setWidgetDual).toHaveBeenLastCalledWith(expect.anything(), WORKFLOW_NEXT_TRAY_VIEW_ID, undefined);
+	});
+});
+
+// ── stale ctx 检查（C-pi-17）─────────────────────────────────────────────
+
+describe("pushWorkflowNextTray 跨 await 的 stale ctx 防线", () => {
+	it("await 期间 detach（session_shutdown）→ 旧代 ctx 不推送，stale 静默降级 warn 留痕", async () => {
+		let resolveList!: (views: WorkflowRunView[]) => void;
+		const pending = new Promise<WorkflowRunView[]>((resolve) => {
+			resolveList = resolve;
+		});
+		const deps: WorkflowNextDomainDeps = {
+			getService: () => ({ list: vi.fn(() => pending) }) as unknown as WorkflowService,
+			getMainSessionId: () => "root-sess",
+			resolveModel: () => ({ model: undefined, tierTrail: undefined }),
+		};
+		attachWorkflowNextTray(fakeTrayCtx, deps);
+		const inflight = pushWorkflowNextTray();
+		await Promise.resolve();
+		detachWorkflowNextTray();
+		resolveList([makeView()]);
+		await inflight;
+		await flushMicrotasks();
+		expect(trayWidgetMocks.setWidgetDual).not.toHaveBeenCalled();
+		expect(trayWidgetMocks.instance.warn).toHaveBeenCalledWith("[workflow-next-tray] widget push skipped (stale ctx)");
+	});
+
+	it("setWidgetDual 抛 stale 文案错误 → 静默降级（不当作推送失败）；非 stale 错误 → 失败 warn 留痕", async () => {
+		const deps = makeDeps([makeView()]);
+		const { api, handlers } = fakePi();
+		attachWorkflowNextTrayLifecycle(api, deps);
+		trayWidgetMocks.setWidgetDual.mockImplementation(() => {
+			throw new Error("This extension ctx is stale after session replacement or reload.");
+		});
+		await handlers.get("session_start")![0]!({}, fakeTrayCtx);
+		await flushMicrotasks();
+		expect(trayWidgetMocks.instance.warn).toHaveBeenCalledWith("[workflow-next-tray] widget push skipped (stale ctx)");
+		expect(trayWidgetMocks.instance.warn).not.toHaveBeenCalledWith(expect.stringContaining("widget push failed"));
+
+		trayWidgetMocks.instance.warn.mockReset();
+		trayWidgetMocks.setWidgetDual.mockImplementation(() => {
+			throw new Error("boom");
+		});
+		scheduleWorkflowNextTrayPush();
+		await flushMicrotasks();
+		expect(trayWidgetMocks.instance.warn).toHaveBeenCalledWith(expect.stringContaining("widget push failed"));
 	});
 });
 

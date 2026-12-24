@@ -61,6 +61,16 @@ describe('artifact-bridge 纯函数', () => {
     expect(notes.manifest?.kind).toBe('svg')
   })
 
+  it('显式 manifest.supportingFiles 命中：只保留存在于文件集且去重的支撑文件', () => {
+    const files = ['demo.html', 'demo.css', 'extra.js', 'other.html']
+    const manifests = new Map<string, unknown>([
+      ['demo.html.artifact.json', JSON.stringify({ schemaVersion: 1, kind: 'html', entry: 'demo.html', supportingFiles: ['demo.html', 'demo.css', 'ghost.txt', 'demo.css'] })],
+    ])
+    const out = discoverWithManifests(files, manifests)
+    const demo = out.find((o) => o.entry === 'demo.html')!
+    expect(demo.supportingFiles).toEqual(['demo.css', 'demo.html'])
+  })
+
   it('内容摘要与路径 / mtime 无关且对内容敏感', () => {
     const enc = new TextEncoder()
     const a = computeContentDigest([{ path: 'index.html', bytes: enc.encode('<p>a</p>') }])
@@ -88,8 +98,8 @@ describe('artifact-bridge 运行时桥脚本（bridge.ts × DOM 桩）', () => {
     textContent: string
     outerHTML: string
     getAttribute: (name: string) => string | null
-    removeAttribute: () => void
-    setAttribute: () => void
+    removeAttribute: (name: string) => void
+    setAttribute: (name: string, value: string) => void
     getBoundingClientRect: () => { x: number; y: number; width: number; height: number }
   }
 
@@ -184,5 +194,135 @@ describe('artifact-bridge 运行时桥脚本（bridge.ts × DOM 桩）', () => {
     expect(byId.get('a-bare')).toEqual({ anchorId: 'a-bare', match: 'lost' })
     // 空 textContent 元素不入索引：查空串不误命中
     expect(allEls.map((e) => e.textContent)).toContain('')
+  })
+
+  it('hello-ack 触发 reportSize；highlight 设置/清理属性且忽略非法选择器', async () => {
+    const posted: unknown[] = []
+    const parent = { postMessage: (msg: unknown) => { posted.push(msg) } }
+    const listeners = new Map<string, (ev: unknown) => void>()
+    const attrs = new Map<string, string>()
+    const target = makeEl('target')
+    target.setAttribute = (name: string, value: string) => { attrs.set(name, value) }
+    target.removeAttribute = () => { attrs.delete('data-tj-highlight') }
+    const documentStub = {
+      currentScript: { getAttribute: (name: string) => (name === 'data-tj-bridge' ? JSON.stringify(CONFIG) : null) },
+      readyState: 'complete',
+      head: { appendChild: () => {} },
+      body: { scrollHeight: 321, offsetHeight: 0 },
+      documentElement: { scrollHeight: 0 },
+      createElement: () => ({ textContent: '' }),
+      querySelector: () => null,
+      querySelectorAll: (sel: string) => {
+        if (sel === '[data-tj-highlight="1"]') return [target]
+        if (sel === '#hit') return [target]
+        if (sel === '###') throw new Error('invalid selector')
+        return []
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+    const windowStub = {
+      parent,
+      addEventListener: (type: string, fn: (ev: unknown) => void) => { listeners.set(`win:${type}`, fn) },
+    }
+    vi.stubGlobal('document', documentStub)
+    vi.stubGlobal('window', windowStub)
+    await import('../artifact-bridge/bridge')
+    const onMessage = listeners.get('win:message')!
+    onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'hello-ack' } })
+    expect(posted.find((p) => (p as { type?: string }).type === 'content-size')).toMatchObject({ payload: { height: 321 } })
+    onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'highlight', payload: { selector: '#hit' } } })
+    expect(attrs.get('data-tj-highlight')).toBe('1')
+    onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'highlight', payload: { selector: '###' } } })
+    expect(attrs.has('data-tj-highlight')).toBe(false)
+    onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'highlight', payload: {} } })
+  })
+
+  it('render-anchors：非法选择器按 lost 处理；pick-mode 启用后点击产出 element-picked', async () => {
+    const posted: unknown[] = []
+    const parent = { postMessage: (msg: unknown) => { posted.push(msg) } }
+    const chatListeners = new Map<string, (ev: unknown) => void>()
+    const winListeners = new Map<string, (ev: unknown) => void>()
+    const leaf = makeEl('leaf')
+    const parentEl = makeEl('parent')
+    leaf.parentElement = parentEl as unknown as null
+    parentEl.children = [leaf, makeEl('sibling')]
+    const documentStub = {
+      currentScript: { getAttribute: (name: string) => (name === 'data-tj-bridge' ? JSON.stringify(CONFIG) : null) },
+      readyState: 'complete',
+      head: { appendChild: () => {} },
+      body: { scrollHeight: 10, offsetHeight: 10 },
+      documentElement: { scrollHeight: 10 },
+      createElement: () => ({ textContent: '' }),
+      querySelector: (sel: string) => { if (sel === '###') throw new Error('bad selector'); return null },
+      querySelectorAll: (sel: string) => (sel === '###' ? (() => { throw new Error('bad selector') })() : []),
+      addEventListener: (type: string, fn: (ev: unknown) => void) => { if (type === 'click') chatListeners.set(type, fn) },
+      removeEventListener: (type: string) => { chatListeners.delete(type) },
+    }
+    const windowStub = {
+      parent,
+      addEventListener: (type: string, fn: (ev: unknown) => void) => { winListeners.set(type, fn) },
+    }
+    vi.stubGlobal('document', documentStub)
+    vi.stubGlobal('window', windowStub)
+    await import('../artifact-bridge/bridge')
+    const onMessage = winListeners.get('message')!
+    onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'render-anchors', payload: { items: [{ anchorId: 'a-bad', anchor: { kind: 'element', selector: '###' } }] } } })
+    const resolved = posted.find((p) => (p as { type?: string }).type === 'anchors-resolved') as { payload: { results: Array<{ match: string }> } }
+    expect(resolved.payload.results[0]!.match).toBe('lost')
+    onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'pick-mode', payload: { enabled: true } } })
+    const click = chatListeners.get('click')!
+    expect(click).toBeDefined()
+    click({ preventDefault: () => {}, stopPropagation: () => {}, target: leaf })
+    const picked = posted.find((p) => (p as { type?: string }).type === 'element-picked') as { payload: { selection: { anchorId: string; anchor: { selector: string; text?: string } } } }
+    expect(picked.payload.selection.anchorId).toMatch(/^el-/)
+    expect(picked.payload.selection.anchor.selector).toContain(':nth-of-type(1)')
+    expect(picked.payload.selection.anchor.text).toBe('leaf')
+    // 关闭 pick-mode 不抛错且移除监听
+    onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'pick-mode', payload: { enabled: false } } })
+  })
+
+  it('bridge cfg 非法 JSON / postMessage 抛错 / ResizeObserver 装配均不抛', async () => {
+    const winListeners = new Map<string, (ev: unknown) => void>()
+    let observed = 0
+    class FakeResizeObserver {
+      observe = () => { observed += 1 }
+    }
+    const badCfgDoc = {
+      currentScript: { getAttribute: () => '{not-json' },
+      readyState: 'loading',
+      head: { appendChild: () => {} },
+      body: { scrollHeight: 1, offsetHeight: 1 },
+      documentElement: { scrollHeight: 1 },
+      createElement: () => ({ textContent: '' }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+    vi.stubGlobal('document', badCfgDoc)
+    vi.stubGlobal('window', { parent: {}, addEventListener: (t: string, f: (ev: unknown) => void) => { winListeners.set(t, f) } })
+    await import('../artifact-bridge/bridge')
+    expect(winListeners.has('message')).toBe(false)
+
+    vi.resetModules()
+    const throwingParent = { postMessage: () => { throw new Error('host gone'); } }
+    const goodDoc = {
+      currentScript: { getAttribute: () => JSON.stringify(CONFIG) },
+      readyState: 'complete',
+      head: { appendChild: () => {} },
+      body: { scrollHeight: 1, offsetHeight: 1 },
+      documentElement: { scrollHeight: 1 },
+      createElement: () => ({ textContent: '' }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+    vi.stubGlobal('document', goodDoc)
+    vi.stubGlobal('window', { parent: throwingParent, addEventListener: () => {} })
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver)
+    await import('../artifact-bridge/bridge')
+    expect(observed).toBe(1)
   })
 })

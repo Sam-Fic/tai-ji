@@ -178,6 +178,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
           if (sid !== targetSessionId) throw new Error(`unexpected ensureActive target: ${sid}`)
           clientAdapter ??= {
             prompt: async (content: string, _sessionId?: string, streamingBehavior?: 'steer' | 'followUp') => {
+              // 压缩持有由 pi 侧拒绝驱动（TOCTOU，现行契约）：真实 pi 在压缩中硬拒绝 prompt，
+              // 本用例的压缩窗口由 view.occupancy.compacting 构造（faux pi 本身不压缩），
+              // 故由此处按同一拒绝文案复现 pi 的硬拒绝——不然后台出站会穿透压缩窗口。
+              if (view.occupancy?.compacting === true) {
+                throw new Error('Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.')
+              }
               const resp = await targetFx!.sendCommand('prompt', {
                 message: content,
                 ...(streamingBehavior ? { streamingBehavior } : {}),

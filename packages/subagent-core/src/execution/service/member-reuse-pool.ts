@@ -2,8 +2,8 @@
 //
 // [D1 拆边 Class C 第 4 步] 自 `orchestration/member-reuse-pool.ts` 整体下沉（同一批
 // 消除 `service/workflow-dispatch` → 编排层的值反向边）。依赖范围核查结论 = 可下沉：
-// 值依赖只有 `core/logger`（叶子），类型依赖只有 shared/run-event-contracts 的
-// `WorkflowRunEvent`（事件载荷契约权威在 shared 层，按类型导入，类型边编译期擦除）；模块本体是子代理流的 fold + runId 分区内存表，零编排状态机
+// 值依赖只有 `core/logger`（叶子），类型依赖只有 workflow/domain/events 的
+// `WorkflowRunEvent`（run log 事件形状单源 = 契约包 `WorkflowEvent`，按类型导入，类型边编译期擦除）；模块本体是子代理流的 fold + runId 分区内存表，零编排状态机
 // 语义、除 io 注入的子代理读外零 IO / 零时钟依赖，不把状态机语义带进下层。编排侧
 // 消费方（terminal-actions / worker-message-pump / 成员复用池测试）直连本模块——
 // 过渡期曾保留同名 re-export façade，收尾已删。
@@ -38,16 +38,25 @@
 // 测试）。
 
 import { getLogger } from "../../core/logger.ts";
-// 事件载荷接口单源（D1 组 2 下沉：权威在 shared/run-event-contracts.ts，消费方按类型导入）。
-import type { WorkflowRunEvent } from "../../shared/run-event-contracts.ts";
-// 新域 workflow 事件形状（run log 的绑定事实落在 step.bound.subagentId 与兜底 step.settled.subagentId，
-// 名字来自 step.started 的 stepIndex → name 映射）。
-import type { WorkflowRunEvent as WorkflowRunLogEvent } from "../../workflow/domain/events.ts";
+// run log 事件形状唯一来源（workflow/domain/events.ts → 契约包 WorkflowEvent；绑定事实落在
+// step.bound.subagentId 与兜底 step.settled.subagentId，名字来自 step.started 的 stepIndex → name 映射）。
+import type { WorkflowRunEvent } from "../../workflow/domain/events.ts";
 
 const logger = getLogger("member-reuse-pool");
 
-/** 绑定折叠可消费的两种事件流形状（旧子代理流 ∪ 新域 run log 流，type 词表不相交）。 */
-export type MemberReuseScanEvent = WorkflowRunEvent | WorkflowRunLogEvent;
+/**
+ * 旧子代理事件流 `agent-started` 兼容形状（已退役 run 词表的唯一残留消费面）。
+ * 为什么只立窄结构而不引整份旧词表：fold 只读 agent（名字）与 memberSubagentId（绑定）
+ * 两个字段，引整份 legacy 联合会把它再带进构建面、与现行 `WorkflowRunEvent` 形成第二套词表。
+ */
+interface LegacyAgentStartedBindingEvent {
+  type: "agent-started";
+  agent: string;
+  memberSubagentId?: string;
+}
+
+/** 绑定折叠可消费的事件形状（run log 流 + 旧子代理流 agent-started 的窄兼容形）。 */
+export type MemberReuseScanEvent = WorkflowRunEvent | LegacyAgentStartedBindingEvent;
 
 /**
  * 子代理读注入点（[D6] 收窄：原 appendEvent 通道随 member-pool 词表成员删除——

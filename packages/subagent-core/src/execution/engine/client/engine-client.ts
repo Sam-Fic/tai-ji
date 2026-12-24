@@ -468,6 +468,45 @@ export class EngineClient {
     );
   }
 
+  /**
+   * 启动期清扫（每实例一次；仅 local transport——runtime 模式无 pidfile/reaper，验收③）：
+   * 宿主崩溃残留的同 id 引擎孤儿 + 陈旧 pidfile。
+   */
+  private sweepStalePidfilesOnce(): void {
+    if (this.pidfileSwept) return;
+    this.pidfileSwept = true;
+    const local = this.localTransport;
+    if (local === undefined) return;
+    const sweep = local.sweepStalePidfiles();
+    if (sweep.killed.length > 0) {
+      logger.warn(
+        `[engine-client:${this.engineId}] startup sweep killed stale orphan engine pids: ${sweep.killed.join(",")}`,
+      );
+    }
+    for (const removed of sweep.removed) {
+      logger.debug(`[engine-client:${this.engineId}] swept stale pidfile ${removed.file}: ${removed.reason}`);
+    }
+  }
+
+  /**
+   * 连接失败的对外错误收口（[ADR-0122] 单次失败即显式上报 + 标记不可用，无自动重建）：
+   * transport 错误码白名单原样 preserve（不包装成 engine_crashed）：runtime 通道的
+   * transport_unavailable/lost/open_timeout/frame_too_large/backpressure_overflow 与协议
+   * 版本越界同属「错误即语义」面（impl-plan u-m3-local 验收②）；其余（含 engine_not_found
+   * 等启动解析错误）维持既有 engine_crashed 包装。
+   */
+  private connectFailureOf(err: unknown): EngineSdkError {
+    const preserved = err instanceof EngineSdkError && (isPreservedConnectErrorCode(err.code) || isPreservedControlCrash(err));
+    if (preserved) return err;
+    const failure = err instanceof Error ? err : new Error(String(err));
+    return new EngineSdkError(
+      "engine_crashed",
+      `engine "${this.engineId}" failed to start: ${failure.message}`,
+      "Fix or reinstall the engine package, then restart the host. The engine stays "
+        + "unavailable until the next host start.",
+    );
+  }
+
   private async connectOnce(): Promise<void> {
     if (this.disposeRequested || this.state === "disposed") {
       throw this.disposedError();
@@ -485,23 +524,7 @@ export class EngineClient {
       // [M3] 传输面错误订阅（runtime 实现提供）：连接死亡 / 通道级 error 帧以具体码
       // 收口在途请求（D5/D8，不包装 engine_crashed）。local 实现缺席。
       transport.onTransportError?.((err) => this.onTransportError(err));
-      // 启动期清扫（每实例一次；仅 local transport——runtime 模式无 pidfile/reaper，
-      // 验收③）：宿主崩溃残留的同 id 引擎孤儿 + 陈旧 pidfile。
-      if (!this.pidfileSwept) {
-        this.pidfileSwept = true;
-        const local = this.localTransport;
-        if (local !== undefined) {
-          const sweep = local.sweepStalePidfiles();
-          if (sweep.killed.length > 0) {
-            logger.warn(
-              `[engine-client:${this.engineId}] startup sweep killed stale orphan engine pids: ${sweep.killed.join(",")}`,
-            );
-          }
-          for (const removed of sweep.removed) {
-            logger.debug(`[engine-client:${this.engineId}] swept stale pidfile ${removed.file}: ${removed.reason}`);
-          }
-        }
-      }
+      this.sweepStalePidfilesOnce();
 
       await this.spawnAndInitialize(transport);
       if (this.disposeRequested || this.disposed) {
@@ -514,21 +537,7 @@ export class EngineClient {
         this.state = "disposed";
         throw this.disposedError();
       }
-      // [ADR-0122] 单次失败即显式上报 + 标记不可用（无自动重建）。
-      // transport 错误码白名单原样 preserve（不包装成 engine_crashed）：runtime
-      // 通道的 transport_unavailable/lost/open_timeout/frame_too_large/backpressure_overflow
-      // 与协议版本越界同属「错误即语义」面（impl-plan u-m3-local 验收②）；其余
-      // （含 engine_not_found 等启动解析错误）维持既有 engine_crashed 包装。
-      const failure = err instanceof Error ? err : new Error(String(err));
-      const unavailable =
-        err instanceof EngineSdkError && (isPreservedConnectErrorCode(err.code) || isPreservedControlCrash(err))
-          ? err
-          : new EngineSdkError(
-            "engine_crashed",
-            `engine "${this.engineId}" failed to start: ${failure.message}`,
-            "Fix or reinstall the engine package, then restart the host. The engine stays "
-              + "unavailable until the next host start.",
-          );
+      const unavailable = this.connectFailureOf(err);
       this.markUnavailable(unavailable);
       throw unavailable;
     }

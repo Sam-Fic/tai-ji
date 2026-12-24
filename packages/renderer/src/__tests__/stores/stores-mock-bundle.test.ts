@@ -6,7 +6,7 @@
  *  - subagent（subagent store 全行为集 + streaming 订阅生命周期，44 例）
  *  - fileTree（round5 产物：fileTree store 结构/git overlay/徽章 + B/M 系 chat 联动，46 例）
  *  - list-load-error（三列表加载错误态，4 例）
- *  [B6 G6-2b 删旧] 原 workflow store 并簇节随 stores/workflow.ts 删除（新域 store 单测 = stores/workflow-next.test.ts）。
+ *  [B6 G6-2b 删旧] 原 workflow store 并簇节随 stores/workflow.ts 删除（新域 store 单测并簇于 workflow-next-panes.test.ts）。
  *
  * mock 注册与互斥核查（四源 mock 统一）：
  *  - session domain 深路径：subagent/list-load 砍成员工厂 → 统一为成员并集工厂

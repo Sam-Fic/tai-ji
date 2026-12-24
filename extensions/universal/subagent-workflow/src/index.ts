@@ -200,6 +200,8 @@ function mountWorkflowNextDomain(pi: ExtensionAPI): void {
   };
   registerWorkflowNextTools(pi, deps);
   registerWorkflowNextCommands(pi, deps);
+  // 托盘 attach 只绑 ctx（不自推首帧）；首帧推送由下方 lifecycle 在 mainSessionId
+  // 绑定完成后经 hooks.scheduleTrayPush 触发（注册序不承载首推时序）。
   attachWorkflowNextTrayLifecycle(pi, deps);
   // G5-1 lifecycle：session_start 探活/补投对账 + shutdown 中断；hooks = 托盘
   // 边沿束（G5-1 端口包装层经槽调 scheduleTrayPush → 本组托盘微任务合并重推）。

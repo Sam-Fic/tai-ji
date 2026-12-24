@@ -310,7 +310,7 @@ describe('BtwPanel 首屏冒烟与线列表（观察者 + 使用者）', () => {
     expect(chip1.attributes('aria-selected')).toBe('true')
     // ui-replica M5：chip 形态对齐 demo .itab 胶囊（选中 border + surface-hover 底 + fg；
     // 2026-10-14 全族迁移：旧 border-strong + bg-bg-elevated 浮层档退役，选中态 = solid hover tone）
-    expect(chip1.classes()).toContain('border-border-strong')
+    expect(chip1.classes()).toContain('border-border')
     expect(chip1.classes()).toContain('bg-surface-hover')
     expect(chip1.classes()).toContain('text-neutral-fg')
     expect(useBtwSelection().selectedBtwSessionId.value).toBe('pi-1')

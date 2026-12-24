@@ -465,7 +465,7 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
       const wrapper = await mountDetailPane()
       const head = wrapper.find('[data-testid="detail-head"]')
       expect(head.exists()).toBe(true)
-      expect(head.classes()).toEqual(expect.arrayContaining(['min-h-[42px]', 'border-b', 'border-hairline']))
+      expect(head.classes()).toEqual(expect.arrayContaining(['h-[var(--panel-head-h)]', 'border-b', 'border-hairline']))
       expect(wrapper.find('[data-testid="detail-filename"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="detail-copy-filename"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="detail-path-tooltip"]').exists()).toBe(false)

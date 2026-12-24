@@ -91,6 +91,51 @@ function unknownKey(keys: string[]): string | null {
   return null;
 }
 
+/** 单 check 的字符串字段读取（缺省 null；类型/空串错误落 errors）。 */
+function checkStrField(o: Record<string, unknown>, key: string, i: number, errors: string[]): string | null {
+  const v = o[key];
+  if (v === undefined || v === null) return null;
+  if (typeof v !== "string" || v.trim() === "") {
+    errors.push("checks[" + i + "]." + key + " 必须是非空字符串");
+    return null;
+  }
+  return v.trim();
+}
+
+/** 必填字段 + gitDir 适用范围校验（错误落 errors）。 */
+function validateCheckSpec(spec: CheckSpec, type: string, i: number, errors: string[]): void {
+  for (const req of CHECK_REQUIRED[type]) {
+    if (spec[req as "branch" | "target" | "path" | "text"] === undefined) {
+      errors.push("checks[" + i + "]（" + type + "）缺必填参数 " + req);
+    }
+  }
+  if (spec.gitDir !== undefined && type !== "git-ancestor") {
+    errors.push("checks[" + i + "].gitDir 仅 git-ancestor 原语支持（路径类原语不走 git）");
+  }
+}
+
+/** 单 check 项的解析与校验（非法项落 errors 并返回 null）。 */
+function parseCheckItem(item: unknown, i: number, errors: string[]): CheckSpec | null {
+  if (item === null || typeof item !== "object" || Array.isArray(item)) {
+    errors.push("checks[" + i + "] 必须是对象");
+    return null;
+  }
+  const o = item as Record<string, unknown>;
+  const type = typeof o.type === "string" ? o.type : "";
+  if (!CHECK_TYPES.has(type)) {
+    errors.push("checks[" + i + "].type「" + (type || "<缺失>") + "」不在原语词表（合法：" + [...CHECK_TYPES].join("、") + "）；新原语的扩展方式见 AGENTS.md 场景路由 wait-until 条目");
+    return null;
+  }
+  const spec: CheckSpec = { type };
+  spec.branch = checkStrField(o, "branch", i, errors) ?? undefined;
+  spec.target = checkStrField(o, "target", i, errors) ?? undefined;
+  spec.path = checkStrField(o, "path", i, errors) ?? undefined;
+  spec.text = checkStrField(o, "text", i, errors) ?? undefined;
+  spec.gitDir = checkStrField(o, "gitDir", i, errors) ?? undefined;
+  validateCheckSpec(spec, type, i, errors);
+  return spec;
+}
+
 function parseChecks(raw: unknown): { ok: true; checks: CheckSpec[] } | { ok: false; error: string } {
   let arr: unknown[];
   if (Array.isArray(raw)) {
@@ -111,40 +156,8 @@ function parseChecks(raw: unknown): { ok: true; checks: CheckSpec[] } | { ok: fa
   const errors: string[] = [];
   const checks: CheckSpec[] = [];
   arr.forEach((item, i) => {
-    if (item === null || typeof item !== "object" || Array.isArray(item)) {
-      errors.push("checks[" + i + "] 必须是对象");
-      return;
-    }
-    const o = item as Record<string, unknown>;
-    const type = typeof o.type === "string" ? o.type : "";
-    if (!CHECK_TYPES.has(type)) {
-      errors.push("checks[" + i + "].type「" + (type || "<缺失>") + "」不在原语词表（合法：" + [...CHECK_TYPES].join("、") + "）；新原语的扩展方式见 AGENTS.md 场景路由 wait-until 条目");
-      return;
-    }
-    const spec: CheckSpec = { type };
-    const getStr = (key: string): string | null => {
-      const v = o[key];
-      if (v === undefined || v === null) return null;
-      if (typeof v !== "string" || v.trim() === "") {
-        errors.push("checks[" + i + "]." + key + " 必须是非空字符串");
-        return null;
-      }
-      return v.trim();
-    };
-    spec.branch = getStr("branch") ?? undefined;
-    spec.target = getStr("target") ?? undefined;
-    spec.path = getStr("path") ?? undefined;
-    spec.text = getStr("text") ?? undefined;
-    spec.gitDir = getStr("gitDir") ?? undefined;
-    for (const req of CHECK_REQUIRED[type]) {
-      if (spec[req as "branch" | "target" | "path" | "text"] === undefined) {
-        errors.push("checks[" + i + "]（" + type + "）缺必填参数 " + req);
-      }
-    }
-    if (spec.gitDir !== undefined && type !== "git-ancestor") {
-      errors.push("checks[" + i + "].gitDir 仅 git-ancestor 原语支持（路径类原语不走 git）");
-    }
-    checks.push(spec);
+    const spec = parseCheckItem(item, i, errors);
+    if (spec !== null) checks.push(spec);
   });
   if (errors.length > 0) {
     return { ok: false, error: errors.join("；") };
@@ -173,49 +186,41 @@ function clip(text: string, max: number): string {
   return t.length > max ? t.slice(0, max) + "…" : t;
 }
 
-async function runCheck(spec: CheckSpec): Promise<CheckOutcome> {
-  const dirArgs = spec.gitDir ? ["--git-dir=" + spec.gitDir] : [];
-  if (spec.type === "git-ancestor") {
-    const branch = String(spec.branch);
-    const target = String(spec.target);
-    const cmd = "git merge-base --is-ancestor " + branch + " " + target;
-    const r = await runIn(["git", ...dirArgs, "merge-base", "--is-ancestor", branch, target]);
-    if (r.exitCode === 0) {
-      return { met: true, state: "met", evidence: cmd + " 退出码 0（已并入）" };
-    }
-    if (r.exitCode === 1) {
-      return { met: false, state: "unmet", evidence: cmd + " 退出码 1（尚未并入）" };
-    }
-    // 非 0/1：分支或目标 ref 可能已随收尾删除，用 rev-parse 区分
-    const rev = await runIn(["git", ...dirArgs, "rev-parse", "--verify", "refs/heads/" + branch]);
-    if (rev.exitCode !== 0) {
-      return { met: true, state: "met-gone", evidence: cmd + " 退出码 " + r.exitCode + " 且分支 " + branch + " 已不存在（rev-parse 退出码 " + rev.exitCode + "）——按随收尾清理满足" };
-    }
-    return { met: false, state: "invalid", evidence: cmd + " 退出码 " + r.exitCode + " 且分支仍在——异常形态：" + clip(r.stderr, 160) };
+/** git-ancestor 原语：退出码 0/1 直判，其余用 rev-parse 区分「分支已随收尾删除」与异常。 */
+async function runGitAncestorCheck(spec: CheckSpec, dirArgs: string[]): Promise<CheckOutcome> {
+  const branch = String(spec.branch);
+  const target = String(spec.target);
+  const cmd = "git merge-base --is-ancestor " + branch + " " + target;
+  const r = await runIn(["git", ...dirArgs, "merge-base", "--is-ancestor", branch, target]);
+  if (r.exitCode === 0) {
+    return { met: true, state: "met", evidence: cmd + " 退出码 0（已并入）" };
   }
-  if (spec.type === "dir-absent" || spec.type === "dir-present") {
-    const expectAbsent = spec.type === "dir-absent";
-    const r = await runIn(["test", "-d", String(spec.path)]);
-    const exists = r.exitCode === 0;
-    const met = expectAbsent ? !exists : exists;
-    return {
-      met,
-      state: met ? "met" : "unmet",
-      evidence: "test -d " + spec.path + " 退出码 " + r.exitCode + "（" + (exists ? "目录存在" : "目录不存在") + "）",
-    };
+  if (r.exitCode === 1) {
+    return { met: false, state: "unmet", evidence: cmd + " 退出码 1（尚未并入）" };
   }
-  if (spec.type === "file-absent" || spec.type === "file-present") {
-    const expectAbsent = spec.type === "file-absent";
-    const r = await runIn(["test", "-f", String(spec.path)]);
-    const exists = r.exitCode === 0;
-    const met = expectAbsent ? !exists : exists;
-    return {
-      met,
-      state: met ? "met" : "unmet",
-      evidence: "test -f " + spec.path + " 退出码 " + r.exitCode + "（" + (exists ? "文件存在" : "文件不存在") + "）",
-    };
+  // 非 0/1：分支或目标 ref 可能已随收尾删除，用 rev-parse 区分
+  const rev = await runIn(["git", ...dirArgs, "rev-parse", "--verify", "refs/heads/" + branch]);
+  if (rev.exitCode !== 0) {
+    return { met: true, state: "met-gone", evidence: cmd + " 退出码 " + r.exitCode + " 且分支 " + branch + " 已不存在（rev-parse 退出码 " + rev.exitCode + "）——按随收尾清理满足" };
   }
-  // file-contains：grep -F 固定串匹配（语义限定单行子串，多行 pattern 不支持）
+  return { met: false, state: "invalid", evidence: cmd + " 退出码 " + r.exitCode + " 且分支仍在——异常形态：" + clip(r.stderr, 160) };
+}
+
+/** 路径存在性原语（dir-absent / dir-present / file-absent / file-present 同一形态）。 */
+async function runPresenceCheck(spec: CheckSpec, testFlag: string, subject: string): Promise<CheckOutcome> {
+  const expectAbsent = spec.type === "dir-absent" || spec.type === "file-absent";
+  const r = await runIn(["test", testFlag, String(spec.path)]);
+  const exists = r.exitCode === 0;
+  const met = expectAbsent ? !exists : exists;
+  return {
+    met,
+    state: met ? "met" : "unmet",
+    evidence: "test " + testFlag + " " + spec.path + " 退出码 " + r.exitCode + "（" + (exists ? subject + "存在" : subject + "不存在") + "）",
+  };
+}
+
+/** file-contains：grep -F 固定串匹配（语义限定单行子串，多行 pattern 不支持）。 */
+async function runFileContainsCheck(spec: CheckSpec): Promise<CheckOutcome> {
   const r = await runIn(["grep", "-F", "-q", "--", String(spec.text), String(spec.path)]);
   const containsMet = r.exitCode === 0;
   return {
@@ -223,6 +228,14 @@ async function runCheck(spec: CheckSpec): Promise<CheckOutcome> {
     state: containsMet ? "met" : "unmet",
     evidence: "grep -F -q -- <text> " + spec.path + " 退出码 " + r.exitCode + (r.exitCode === 2 ? "（" + clip(r.stderr, 160) + "）" : ""),
   };
+}
+
+async function runCheck(spec: CheckSpec): Promise<CheckOutcome> {
+  const dirArgs = spec.gitDir ? ["--git-dir=" + spec.gitDir] : [];
+  if (spec.type === "git-ancestor") return runGitAncestorCheck(spec, dirArgs);
+  if (spec.type === "dir-absent" || spec.type === "dir-present") return runPresenceCheck(spec, "-d", "目录");
+  if (spec.type === "file-absent" || spec.type === "file-present") return runPresenceCheck(spec, "-f", "文件");
+  return runFileContainsCheck(spec);
 }
 
 function checkLabel(spec: CheckSpec): string {

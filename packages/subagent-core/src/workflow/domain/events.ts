@@ -4,6 +4,12 @@
  * 设计 SSOT：docs/architecture/workflow-domain-redesign.md §3.2（事件表）、§4（状态机）。
  * 信封只有 `{ seq, ts, type, ...载荷 }`——无格式版本字段 v（D13）；seq 从 1 严格 +1。
  *
+ * 形状单源 = `@zhushanwen/extension-protocol/workflow-contract` 的 `WorkflowEvent`（wire 契约
+ * 与 run log 条目本就是同一形状）：本文件只做重导出，并把 8 个成员名从判别联合 Extract 出来
+ * 作为别名保留（既有消费方与 barrel 导出名不变）。为什么不再逐字段写一份：两处声明会静默
+ * 分叉——字段加在契约侧时 core 侧按旧形状读写，类型层没有任何信号。互指派锁见
+ * `src/workflow/__tests__/event-contract-closure.test.ts` 与 runtime 侧同款闭包锁。
+ *
  * 载荷字段纪律（§3.2 逐条对齐）：
  * - `step.started.model` 必填（模型只在 step.started 固化，I8）；`step.started` 含
  *   kind / attempt / name / phase? / inputHash。
@@ -18,109 +24,40 @@
  */
 
 import type {
-  ExecutionOwner,
-  InterruptReason,
-  ModelSelection,
-  RunSettledOutcome,
-  SpillRef,
-  StepKind,
-  StepOutcomeEnvelope,
-  StepSettledOutcome,
-  TokenCounters,
-  WorkflowRunSpec,
-} from "./types.ts";
+  WorkflowEvent,
+  WorkflowEventEnvelope as ProtocolEventEnvelope,
+} from "@zhushanwen/extension-protocol/workflow-contract";
 
 /** 8 类领域事件词表（判别联合的 type 值域单源）。 */
-export { WORKFLOW_EVENT_TYPES } from "@taiji/shared/workflow-next";
-export type { WorkflowEventType } from "@taiji/shared/workflow-next";
+export { WORKFLOW_EVENT_TYPES } from "@zhushanwen/extension-protocol/workflow-contract";
+export type { WorkflowEventType } from "@zhushanwen/extension-protocol/workflow-contract";
 
 /** 事件信封公共头（无 v；seq 从 1 严格 +1）。 */
-export interface WorkflowEventEnvelope { // oe-exempt:20261221:framework:B1 跨层契约类型（单实现常态）
-  seq: number;
-  ts: number;
-}
+export type WorkflowEventEnvelope = ProtocolEventEnvelope;
 
 /** 首事件：冻结 spec、建立 owner、初始化实体（status=running，steps 空）。 */
-export type RunCreatedEvent = WorkflowEventEnvelope & {
-  type: "run.created";
-  runId: string;
-  mainSessionId: string;
-  owner: ExecutionOwner;
-  spec: WorkflowRunSpec;
-};
+export type RunCreatedEvent = Extract<WorkflowEvent, { type: "run.created" }>;
 
-/**
- * 步骤开始：attempt=1 新建 step（stepIndex===当前步数）；attempt>1 必须是 frontier
- * 且 inputHash 与上一 attempt 相同（I5）。model 必填（I8 固化点）。
- */
-export type StepStartedEvent = WorkflowEventEnvelope & {
-  type: "step.started";
-  stepIndex: number;
-  kind: StepKind;
-  attempt: number;
-  name: string;
-  phase?: string;
-  inputHash: string;
-  model: ModelSelection;
-};
+/** 步骤开始：attempt=1 新建 step；attempt>1 须 frontier 且 inputHash 与上一 attempt 相同（I5）。 */
+export type StepStartedEvent = Extract<WorkflowEvent, { type: "step.started" }>;
 
-/**
- * 步骤绑定：子代理 record 创建/复用取得 subagentId 后、引擎 run 前落盘；只写未落定且
- * attempt 匹配的 step.subagentId（旧 attempt 迟到绑定 no-op，见 apply.ts）。
- */
-export type StepBoundEvent = WorkflowEventEnvelope & {
-  type: "step.bound";
-  stepIndex: number;
-  attempt: number;
-  subagentId: string;
-};
+/** 步骤绑定：子代理 record 取得 subagentId 后、引擎 run 前落盘（旧 attempt 迟到绑定 no-op）。 */
+export type StepBoundEvent = Extract<WorkflowEvent, { type: "step.bound" }>;
 
-/** 步骤落定：必须匹配当前 (stepIndex, attempt) 且该步 running；outcome 仅 done | failed。 */
-export type StepSettledEvent = WorkflowEventEnvelope & {
-  type: "step.settled";
-  stepIndex: number;
-  attempt: number;
-  outcome: StepSettledOutcome;
-  result?: StepOutcomeEnvelope;
-  spill?: SpillRef;
-  subagentId?: string;
-  usage?: TokenCounters;
-};
+/** 步骤落定：匹配当前 (stepIndex, attempt) 且该步 running；outcome 仅 done | failed。 */
+export type StepSettledEvent = Extract<WorkflowEvent, { type: "step.settled" }>;
 
-/** run 级模型覆盖（整替；running / interrupted 均可写；只影响之后写入的 step.started）。 */
-export type ModelOverriddenEvent = WorkflowEventEnvelope & {
-  type: "model.overridden";
-  model: ModelSelection;
-};
+/** run 级模型覆盖（整替；只影响之后写入的 step.started）。 */
+export type ModelOverriddenEvent = Extract<WorkflowEvent, { type: "model.overridden" }>;
 
 /** 中断（stop / shutdown / tree / 崩溃收编）：清 owner，所有 running 步骤 → interrupted。 */
-export type RunInterruptedEvent = WorkflowEventEnvelope & {
-  type: "run.interrupted";
-  reason: InterruptReason;
-};
+export type RunInterruptedEvent = Extract<WorkflowEvent, { type: "run.interrupted" }>;
 
 /** 续跑：status=running、更新 owner；已落定步骤回放，frontier 以 attempt+1 重派。 */
-export type RunResumedEvent = WorkflowEventEnvelope & {
-  type: "run.resumed";
-  owner: ExecutionOwner;
-};
+export type RunResumedEvent = Extract<WorkflowEvent, { type: "run.resumed" }>;
 
 /** 终局结算：status=outcome（终态）；清 owner；未终态步骤 → cancelled。 */
-export type RunSettledEvent = WorkflowEventEnvelope & {
-  type: "run.settled";
-  outcome: RunSettledOutcome;
-  result?: unknown;
-  resultSpill?: SpillRef;
-  error?: string;
-};
+export type RunSettledEvent = Extract<WorkflowEvent, { type: "run.settled" }>;
 
-/** 8 类领域事件判别联合（run log 单行条目形状）。 */
-export type WorkflowRunEvent =
-  | RunCreatedEvent
-  | StepStartedEvent
-  | StepBoundEvent
-  | StepSettledEvent
-  | ModelOverriddenEvent
-  | RunInterruptedEvent
-  | RunResumedEvent
-  | RunSettledEvent;
+/** 8 类领域事件判别联合（run log 单行条目形状）；= 契约包 `WorkflowEvent` 的别名。 */
+export type WorkflowRunEvent = WorkflowEvent;

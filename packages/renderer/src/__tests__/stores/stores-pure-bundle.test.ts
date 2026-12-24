@@ -1,7 +1,7 @@
 /**
  * stores 纯链路域合并产物（round 6 renderer 测试压缩）：三文件同产物，环境默认
  * （happy-dom；sidebar-store 需 localStorage，extension-ui / fileTree-projection 原默认）。
- * 三文件全零 vi.mock（真 Pinia store + 真门面装配链），无 mock 互斥。
+ * 前三节全零 vi.mock（真 Pinia store + 真门面装配链）。
  *
  * 并入来源（基名）：
  *  - sidebar-store（折叠态两事实源合成 + 持久化，7 例）
@@ -9,14 +9,25 @@
  *  - fileTree-projection（projectVisibleRows 投影等价性/性能量级，20 例）
  *  - subagent-wire-frame（test-growth 文件数并簇：subagent stream 帧读侧 subagentId→subagentId
  *    双键兼容 B4，5 例；纯 vi.fn 注入无模块 mock，池内零特征不变）
+ *  - workflow-next store + set-model popover（33 例；默认档收集，未登记 domain-map）：
+ *    '@/api' 与 '@/composables/useToast' 模块 mock 为文件级（对前三节无影响：'@/api' 工厂
+ *    基于 importActual 展开，仅覆写 session.workflowNextList / workflowAction /
+ *    subagentAction 与 config.listProviders）。
  *
  * 各文件级 beforeEach（pinia 重置 + sidebar 的 localStorage 清键）已下沉进各自 describe。
  *
  * 运行：cd packages/renderer && TAIJI_SKIP_REAL_PI=1 npx vitest run src/__tests__/stores/stores-pure-bundle.test.ts
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { createPinia, setActivePinia } from 'pinia'
-import { computed, nextTick } from 'vue'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { createPinia, setActivePinia, type Pinia } from 'pinia'
+import { computed, nextTick, ref } from 'vue'
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { bindDrawerSessionId } from '@taiji/core/domain/drawer'
+import {
+  __clearSessionCleanupRegistryForTest,
+  triggerSessionCleanups,
+} from '@taiji/core/foundation/use-session-scoped-state'
+import { resetWorkspace } from '@taiji/core/domain/overlay'
 import { useSidebarStore } from '@/stores/sidebar'
 import { useExtensionUIStore } from '@/stores/extension-ui'
 import { useSessionStore } from '@/stores/session'
@@ -31,7 +42,26 @@ import {
 } from '@/stores/fileTree'
 import { nodeMatchesFilter } from '@/composables/logic/file-tree-utils'
 import { applyChunkFrame, applyDegradedFrame, applyDeltaFrame } from '@/stores/subagent'
-import type { FileNode, GitFileStatus, SessionGroup, PiLaunchPreset } from '@taiji/shared'
+import type {
+  FileNode,
+  GitFileStatus,
+  PiLaunchPreset,
+  ProviderId,
+  ProviderInfo,
+  SessionGroup,
+} from '@taiji/shared'
+import type { WorkflowRunView } from '@taiji/shared/workflow-next'
+import WorkflowNextActionBar from '@/components/panel/workflow-next/WorkflowNextActionBar.vue'
+import WorkflowSetModelPopoverHost from '@/components/panel/workflow-next/WorkflowSetModelPopoverHost.vue'
+import {
+  makeRunView,
+  OPS_RUNNING,
+} from '@/components/panel/workflow-next/__tests__/workflow-next-fixtures'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
+import { useWorkflowSetModelStore } from '@/stores/workflow-set-model'
+import { selectModelCandidates } from '@taiji/shared'
+import { executeHostThinCommand } from '@/composables/shell/host-thin-commands'
+import { resetModalSurfaceRegistry } from '@/composables/features/app/modal-surface-registry'
 
 // ═══════════ 来源节：sidebar-store ═══════════
 
@@ -1354,5 +1384,1025 @@ describe('subagent stream 帧读侧 — wire subagentId→subagentId 双键兼�
     const { ctx, chunkOps } = makeCtx()
     applyChunkFrame({ type: 'subagent.stream_chunk', payload: { subagentId: 'sa-other', subagentId: 'sa-other' } }, ctx as Ctx)
     expect(chunkOps.applyChunk).not.toHaveBeenCalled()
+  })
+})
+
+// ═══════════ 来源节：workflow-next store + set-model popover（默认档，未登记 domain-map）═══════════
+
+const api = vi.hoisted(() => {
+  const session = {
+    workflowNextList: vi.fn(),
+    workflowAction: vi.fn(),
+    subagentAction: vi.fn(),
+  }
+  const config = {
+    listProviders: vi.fn(),
+  }
+  return { session, config }
+})
+
+const toast = vi.hoisted(() => ({
+  info: vi.fn(),
+  error: vi.fn(),
+  warning: vi.fn(),
+}))
+
+// 工厂基于 importActual 展开：本节只覆写 workflow 相关成员，不改本文件前三节的真实门面装配链
+vi.mock('@/api', async (importActual) => {
+  const actual = await importActual<typeof import('@/api')>()
+  return {
+    ...actual,
+    session: { ...actual.session, ...api.session },
+    config: { ...actual.config, ...api.config },
+  }
+})
+vi.mock('@/composables/useToast', () => ({
+  useToast: () => toast,
+}))
+
+describe('workflow-next store / set-model popover（默认档并簇）', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    resetWorkspace('')
+    vi.clearAllMocks()
+    api.session.workflowNextList.mockResolvedValue({ runs: [] })
+    api.session.workflowAction.mockResolvedValue(undefined)
+    api.config.listProviders.mockResolvedValue({
+      providers: [
+        {
+          id: 'acme',
+          name: 'Acme',
+          apiKeySet: true,
+          status: 'connected',
+          enabled: true,
+          models: [
+            { id: 'm1', name: 'M1', enabled: true },
+            { id: 'm2', name: 'M2', enabled: true },
+          ],
+        },
+      ],
+      scopedModels: undefined as string[] | undefined,
+    })
+  })
+
+  afterEach(() => {
+    __clearSessionCleanupRegistryForTest()
+  })
+  // ── workflow-next store（并簇自 src/stores/workflow-next.test.ts）──
+
+  describe('workflow-next store：拉取写分区（唯一写入口 = workflowNextList reply）', () => {
+    it('refresh 拉取写 runs 与 byRun 索引；facet 随拉取翻转', async () => {
+      const view = makeRunView({ runId: 'run-a', status: 'interrupted' })
+      api.session.workflowNextList.mockResolvedValue({ runs: [view] })
+      const store = useWorkflowNextStore()
+
+      const loadingDuring = vi.fn()
+      const pending = store.refresh('s1').then(() => {
+        // settle 后 loading 复位
+        expect(store.isLoadingOf('s1').value).toBe(false)
+      })
+      loadingDuring(store.isLoadingOf('s1').value)
+
+      await pending
+      expect(api.session.workflowNextList).toHaveBeenCalledWith('s1')
+      expect(store.runsOf('s1').value).toEqual([view])
+      // reactive 分区容器内的视图对象以 proxy 读出：按值断言（引用相等不成立）
+      expect(store.runViewOf('s1', 'run-a').value).toEqual(view)
+      expect(store.runViewOf('s1', 'missing').value).toBeNull()
+      expect(store.isLoadedOf('s1').value).toBe(true)
+      expect(store.loadErrorOf('s1').value).toBeNull()
+    })
+
+    it('per-session 隔离：双 session 分区互不串（ADR-0049）', async () => {
+      const viewA = makeRunView({ runId: 'run-a' })
+      const viewB = makeRunView({ runId: 'run-b' })
+      api.session.workflowNextList.mockImplementation((sid: string) =>
+        Promise.resolve({ runs: sid === 's1' ? [viewA] : [viewB] }),
+      )
+      const store = useWorkflowNextStore()
+
+      await Promise.all([store.refresh('s1'), store.refresh('s2')])
+
+      expect(store.runsOf('s1').value).toEqual([viewA])
+      expect(store.runsOf('s2').value).toEqual([viewB])
+      expect(store.runViewOf('s1', 'run-b').value).toBeNull()
+      expect(store.runViewOf('s2', 'run-a').value).toBeNull()
+    })
+
+    it('拉取失败：loadError 留痕 + 旧分区数据保留（不覆盖）', async () => {
+      const view = makeRunView({ runId: 'run-a' })
+      api.session.workflowNextList.mockResolvedValueOnce({ runs: [view] })
+      api.session.workflowNextList.mockRejectedValueOnce(new Error('rpc down'))
+      const store = useWorkflowNextStore()
+      await store.refresh('s1')
+      expect(store.runsOf('s1').value).toEqual([view])
+
+      await store.refresh('s1')
+
+      expect(store.loadErrorOf('s1').value).toBe('rpc down')
+      expect(store.runsOf('s1').value).toEqual([view])
+      expect(store.isLoadedOf('s1').value).toBe(true)
+    })
+  })
+
+  describe('workflow-next store：帧失效 → 重取（C-data-04 事件只失效）', () => {
+    it('onWorkflowNextFrame 不直写数据：重取 reply 到达前分区保持旧值', async () => {
+      const stale = makeRunView({ runId: 'run-a', seq: 1 })
+      api.session.workflowNextList.mockResolvedValue({ runs: [stale] })
+      const store = useWorkflowNextStore()
+      await store.refresh('s1')
+
+      // 新 reply（帧指向的更新后状态）——延迟 resolve 证明帧到达本身不写分区
+      const fresh = makeRunView({ runId: 'run-a', seq: 2, status: 'completed' })
+      let resolveList!: (reply: { runs: unknown[] }) => void
+      api.session.workflowNextList.mockImplementationOnce(
+        () => new Promise((resolve) => (resolveList = resolve)),
+      )
+      store.onWorkflowNextFrame({ sessionId: 's1', runId: 'run-a', seq: 2 })
+      await flushPromises()
+      // 帧已处理、reply 未到：分区仍是旧值（帧内容不进 store）
+      expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+      expect(store.runsOf('s1').value).toEqual([stale])
+
+      resolveList({ runs: [fresh] })
+      await flushPromises()
+      expect(store.runsOf('s1').value).toEqual([fresh])
+      expect(store.runViewOf('s1', 'run-a').value).toEqual(fresh)
+    })
+
+    it('帧密集到达：在途合并 + settle 后 trailing 补拉收敛（多次触发合并为一次补拉）', async () => {
+      const first = makeRunView({ runId: 'run-a', seq: 1 })
+      const second = makeRunView({ runId: 'run-a', seq: 2 })
+      let resolveFirst!: (reply: { runs: unknown[] }) => void
+      api.session.workflowNextList
+        .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+        .mockResolvedValueOnce({ runs: [second] })
+      const store = useWorkflowNextStore()
+
+      const inFlight = store.refresh('s1')
+      // 在途期间两帧到达：合并为同一个 trailing 标记（集合成员资格），不另起 RPC
+      store.onWorkflowNextFrame({ sessionId: 's1', runId: 'run-a', seq: 2 })
+      store.onWorkflowNextFrame({ sessionId: 's1', runId: 'run-a', seq: 3 })
+      expect(api.session.workflowNextList).toHaveBeenCalledTimes(1)
+
+      resolveFirst({ runs: [first] })
+      await inFlight
+      // settle 后 trailing 补拉一轮（一次，非每帧一次）→ 收敛到最新（dedup 的 settle 清理
+      // 注册先于调用方 continuation，await inFlight 期间补拉可能已写入，不锚中间值）
+      await flushPromises()
+      await flushPromises()
+      expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+      expect(store.runsOf('s1').value).toEqual([second])
+    })
+
+    it('G5-3 已落盘直调：reply 带 sessionId 时仅消费 runs（sessionId 不进分区）', async () => {
+      const view = makeRunView({ runId: 'run-a' })
+      // 落盘 wire 契约 WorkflowNextListReply = { sessionId, runs }：store 只取 runs 整表
+      api.session.workflowNextList.mockResolvedValue({ sessionId: 's1', runs: [view] })
+      const store = useWorkflowNextStore()
+
+      await store.refresh('s1')
+      expect(store.runsOf('s1').value).toEqual([view])
+    })
+  })
+
+  describe('workflow-next store：控制面 runAction', () => {
+    it('冻结动词透传 + 成功后重取该 session', async () => {
+      const view = makeRunView({ runId: 'run-a', status: 'interrupted' })
+      api.session.workflowNextList.mockResolvedValue({ runs: [view] })
+      api.session.workflowAction.mockResolvedValue(undefined)
+      const store = useWorkflowNextStore()
+      await store.refresh('s1')
+
+      await store.runAction('s1', 'stop', 'run-a')
+      expect(api.session.workflowAction).toHaveBeenCalledWith('s1', 'stop', 'run-a', undefined)
+
+      await store.runAction('s1', 'setModel', 'run-a', { provider: 'acme', modelId: 'm9' })
+      expect(api.session.workflowAction).toHaveBeenCalledWith('s1', 'setModel', 'run-a', {
+        provider: 'acme',
+        modelId: 'm9',
+      })
+      // 每次成功后重取（workflowNextList 再各调一次）
+      expect(api.session.workflowNextList).toHaveBeenCalledTimes(3)
+    })
+
+    it('派发失败：仍触发一次 refresh 重取，原 error 原样 reject 给调用方', async () => {
+      const view = makeRunView({ runId: 'run-a' })
+      api.session.workflowNextList.mockResolvedValue({ runs: [view] })
+      const actionError = new Error('run_already_running')
+      api.session.workflowAction.mockRejectedValue(actionError)
+      const store = useWorkflowNextStore()
+      await store.refresh('s1')
+
+      await expect(store.runAction('s1', 'discard', 'run-a')).rejects.toBe(actionError)
+      // 首拉 + 失败后 finally 重取各一次；重取成功不改 loadError
+      expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+      expect(api.session.workflowNextList).toHaveBeenLastCalledWith('s1')
+      expect(store.loadErrorOf('s1').value).toBeNull()
+    })
+
+    it('派发失败且失败后的 refresh 也失败：原 sendWorkflowNextAction 错误不被覆盖', async () => {
+      const view = makeRunView({ runId: 'run-a' })
+      api.session.workflowNextList.mockResolvedValueOnce({ runs: [view] })
+      const actionError = new Error('lock_held: owner alive')
+      api.session.workflowAction.mockRejectedValue(actionError)
+      const store = useWorkflowNextStore()
+      await store.refresh('s1')
+      api.session.workflowNextList.mockRejectedValueOnce(new Error('workflowNextList offline'))
+
+      await expect(store.runAction('s1', 'discard', 'run-a')).rejects.toBe(actionError)
+      await flushPromises()
+      expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+      expect(store.loadErrorOf('s1').value).toBe('workflowNextList offline')
+    })
+
+    it('runAction 不 await 重取：list RPC 未回时动作已 settle，list 晚到后写分区；动作失败也立即 reject 不等 list', async () => {
+      const initial = makeRunView({ runId: 'run-a', status: 'interrupted' })
+      api.session.workflowNextList.mockResolvedValueOnce({ runs: [initial] })
+      const store = useWorkflowNextStore()
+      await store.refresh('s1')
+
+      let resolveList!: (reply: { runs: WorkflowRunView[] }) => void
+      api.session.workflowNextList.mockImplementationOnce(
+        () => new Promise<{ runs: WorkflowRunView[] }>((resolve) => { resolveList = resolve }),
+      )
+      api.session.workflowAction.mockResolvedValue(undefined)
+
+      // list 仍 pending，runAction 已成功 settle（动作回执/toast/loading 复位不绑 list）
+      await store.runAction('s1', 'resume', 'run-a')
+      expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+      expect(store.runViewOf('s1', 'run-a').value?.status).toBe('interrupted')
+
+      resolveList({ runs: [makeRunView({ runId: 'run-a', status: 'running' })] })
+      await flushPromises()
+      expect(store.runViewOf('s1', 'run-a').value?.status).toBe('running')
+
+      let rejectList!: (err: Error) => void
+      api.session.workflowNextList.mockImplementationOnce(
+        () => new Promise<{ runs: WorkflowRunView[] }>((_resolve, reject) => { rejectList = reject }),
+      )
+      const actionError = new Error('lock_held')
+      api.session.workflowAction.mockRejectedValue(actionError)
+
+      await expect(store.runAction('s1', 'stop', 'run-a')).rejects.toBe(actionError)
+      rejectList(new Error('list later failed'))
+      await flushPromises()
+      expect(store.loadErrorOf('s1').value).toBe('list later failed')
+    })
+  })
+
+  describe('workflow-next store：会话删除 cleanup（triggerSessionCleanups）', () => {
+    it('cleanup 后分区清空 + 迟到的 reply 不复活分区（僵尸写拦截）', async () => {
+      const view = makeRunView({ runId: 'run-a' })
+      let resolveList!: (reply: { runs: unknown[] }) => void
+      api.session.workflowNextList
+        .mockImplementationOnce(() => new Promise((resolve) => (resolveList = resolve)))
+        .mockResolvedValueOnce({ runs: [view] })
+      const store = useWorkflowNextStore()
+      const inFlight = store.refresh('s1')
+
+      triggerSessionCleanups('s1')
+      expect(store.runsOf('s1').value).toEqual([])
+      expect(store.runViewOf('s1', 'run-a').value).toBeNull()
+
+      // 迟到 reply：updateFor 已删拦截 → 不复活分区；后续拉取照常发起但写入仍被拦
+      // （会话删除不可逆，同 sid 恒写拦截——ADR-0049 D-B2-1 的删除语义）
+      resolveList({ runs: [view] })
+      await inFlight
+      expect(store.runsOf('s1').value).toEqual([])
+
+      await store.refresh('s1')
+      expect(api.session.workflowNextList).toHaveBeenCalledTimes(2)
+      expect(store.runsOf('s1').value).toEqual([])
+    })
+  })
+
+  describe('workflow-next store：clearSession 显式清理（btw 线终结路径）', () => {
+    it('clearSession 清分区 + 迟到 reply 不复活分区（与 triggerSessionCleanups 同语义，幂等）', async () => {
+      const view = makeRunView({ runId: 'run-a' })
+      api.session.workflowNextList.mockResolvedValueOnce({ runs: [view] })
+      const store = useWorkflowNextStore()
+      await store.refresh('s1')
+      expect(store.runsOf('s1').value).toEqual([view])
+
+      store.clearSession('s1')
+      expect(store.runsOf('s1').value).toEqual([])
+      expect(store.runViewOf('s1', 'run-a').value).toBeNull()
+
+      // 幂等：二次调用不抛；已删分区迟到拉取不复活
+      store.clearSession('s1')
+      await store.refresh('s1')
+      expect(store.runsOf('s1').value).toEqual([])
+    })
+  })
+
+
+  // ── WorkflowSetModelPopover / 薄命令接管 / Host 挂载（并簇自 workflow-set-model-popover.test.ts）──
+  describe('workflow-next set-model popover：薄命令接管与浮卡挂载', () => {
+    const POP_SID = 'sess-pop-1'
+    const RUN_ID = 'wf-00000000-0000-4000-8000-00000000ab01'
+    const POPOVER_SELECTOR = '[data-testid="wf-set-model-popover"]'
+
+    function deferred<T>() {
+      let resolve!: (value: T | PromiseLike<T>) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    let pinia: Pinia
+    let wrappers: VueWrapper[] = []
+
+    const PROVIDERS_FIXTURE = {
+      providers: [
+        {
+          id: 'p-alpha',
+          name: 'Alpha',
+          apiKeySet: true,
+          status: 'connected',
+          enabled: true,
+          models: [
+            {
+              id: 'm-all',
+              supportedLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+            },
+            { id: 'm-mid', supportedLevels: ['off', 'low', 'medium', 'high'] },
+            { id: 'm-none', supportedLevels: [] },
+          ],
+        },
+        {
+          id: 'p-beta',
+          name: 'Beta',
+          apiKeySet: true,
+          status: 'connected',
+          enabled: true,
+          models: [{ id: 'm-two', supportedLevels: ['off', 'high'] }],
+        },
+      ],
+      scopedModels: undefined as string[] | undefined,
+    }
+
+    function allByTestId(testid: string): HTMLElement[] {
+      return Array.from(document.body.querySelectorAll<HTMLElement>('[data-testid]')).filter(
+        (el) => el.getAttribute('data-testid') === testid,
+      )
+    }
+
+    function maybeEl(testid: string): HTMLElement | null {
+      return allByTestId(testid)[0] ?? null
+    }
+
+    function el(testid: string): HTMLElement {
+      const found = maybeEl(testid)
+      if (!found) throw new Error(`Missing element with data-testid=${testid}`)
+      return found
+    }
+
+    function isDisabled(testid: string): boolean {
+      const node = el(testid)
+      if (!(node instanceof HTMLButtonElement)) throw new Error(`${testid} is not a button`)
+      return node.disabled
+    }
+
+    async function clickEl(testid: string): Promise<void> {
+      el(testid).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      await flushPromises()
+    }
+
+    async function seedRuns(runs: WorkflowRunView[]): Promise<void> {
+      api.session.workflowNextList.mockResolvedValue({ runs })
+      await useWorkflowNextStore().refresh(POP_SID)
+    }
+
+    async function mountHostAndOpen(sessionId = POP_SID, runId = RUN_ID): Promise<VueWrapper> {
+      const wrapper = mount(WorkflowSetModelPopoverHost, {
+        global: { plugins: [pinia] },
+      })
+      wrappers.push(wrapper)
+      await executeHostThinCommand('taiji.workflowSetModel', { sessionId, runId })
+      await flushPromises()
+      return wrapper
+    }
+
+    beforeEach(() => {
+      pinia = createPinia()
+      setActivePinia(pinia)
+      wrappers = []
+      vi.clearAllMocks()
+      bindDrawerSessionId(ref<string | null>(POP_SID))
+      api.session.workflowNextList.mockResolvedValue({ runs: [] })
+      api.session.workflowAction.mockResolvedValue(undefined)
+      api.session.subagentAction.mockResolvedValue(undefined)
+      api.config.listProviders.mockResolvedValue(PROVIDERS_FIXTURE)
+    })
+
+    afterEach(async () => {
+      for (const wrapper of wrappers) wrapper.unmount()
+      wrappers = []
+      document.body.innerHTML = ''
+      resetModalSurfaceRegistry()
+      bindDrawerSessionId(ref<string | null>(null))
+      __clearSessionCleanupRegistryForTest()
+    })
+
+    describe('薄命令接管与浮卡挂载/定位', () => {
+      it('taiji.workflowSetModel 不发 RPC、不弹成功 toast，打开 Popover 并锚定 tray 内聚焦按钮', async () => {
+        await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' } })])
+
+        const panel = document.createElement('div')
+        panel.setAttribute('data-testid', 'tray-panel')
+        const triggerButton = document.createElement('button')
+        triggerButton.textContent = '改模型'
+        panel.appendChild(triggerButton)
+        document.body.appendChild(panel)
+        triggerButton.getBoundingClientRect = () => ({
+          x: 500, y: 100, top: 100, left: 500, right: 560, bottom: 126, width: 60, height: 26,
+          toJSON: () => ({}),
+        })
+        triggerButton.focus()
+
+        const ok = await executeHostThinCommand('taiji.workflowSetModel', { runId: RUN_ID })
+        expect(ok).toBe(true)
+        const wrapper = mount(WorkflowSetModelPopoverHost, { global: { plugins: [pinia] } })
+        wrappers.push(wrapper)
+        await flushPromises()
+        await nextTick()
+
+        expect(api.session.workflowAction).not.toHaveBeenCalled()
+        expect(toast.info).not.toHaveBeenCalled()
+        expect(el('wf-set-model-popover').textContent).toContain('切换模型与思考等级')
+        expect(el('wf-set-model-current').textContent).toContain('p-alpha/m-all (high)')
+        expect(el('wf-set-model-popover').style.left).toBe(`${560 - 352}px`)
+        expect(el('wf-set-model-popover').style.top).toBe(`${126 + 6}px`)
+      })
+
+      it('args.sessionId 显式给定且 drawer 未绑定会话时仍按目标 sessionId 打开；同时只开一个浮卡', async () => {
+        bindDrawerSessionId(ref<string | null>(null))
+        await mountHostAndOpen('sess-explicit', 'run-a')
+        expect(document.body.querySelectorAll(POPOVER_SELECTOR)).toHaveLength(1)
+        expect(useWorkflowSetModelStore().sessionId).toBe('sess-explicit')
+
+        useWorkflowSetModelStore().openForRun('sess-explicit', 'run-b', { rect: null, element: null })
+        await flushPromises()
+        expect(document.body.querySelectorAll(POPOVER_SELECTOR)).toHaveLength(1)
+        expect(useWorkflowSetModelStore().runId).toBe('run-b')
+      })
+
+      it('workflow 四薄命令 preferArgsSessionId：bound 为 A、args.sessionId 为 B 时 RPC/popover 与 toast 全部归 B', async () => {
+        const boundA = 'sess-bound-A'
+        const targetB = 'sess-btw-B'
+        bindDrawerSessionId(ref<string | null>(boundA))
+
+        await expect(executeHostThinCommand('taiji.workflowAbort', { sessionId: targetB, runId: 'run-abort' })).resolves.toBe(true)
+        expect(api.session.workflowAction).toHaveBeenLastCalledWith(targetB, 'stop', 'run-abort')
+        expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: targetB })
+
+        await expect(executeHostThinCommand('taiji.workflowResume', { sessionId: targetB, runId: 'run-resume' })).resolves.toBe(true)
+        expect(api.session.workflowAction).toHaveBeenLastCalledWith(targetB, 'resume', 'run-resume')
+        expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: targetB })
+
+        await expect(executeHostThinCommand('taiji.workflowDiscard', { sessionId: targetB, runId: 'run-discard' })).resolves.toBe(true)
+        expect(api.session.workflowAction).toHaveBeenLastCalledWith(targetB, 'discard', 'run-discard', undefined)
+        expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: targetB })
+
+        expect(api.session.workflowAction).toHaveBeenCalledTimes(3)
+        await expect(executeHostThinCommand('taiji.workflowSetModel', { sessionId: targetB, runId: 'run-setm' })).resolves.toBe(true)
+        const popStore = useWorkflowSetModelStore()
+        expect(popStore.isOpen).toBe(true)
+        expect(popStore.sessionId).toBe(targetB)
+        expect(popStore.runId).toBe('run-setm')
+        expect(api.session.workflowAction).toHaveBeenCalledTimes(3)
+
+        // 失败 toast 同样归 B，且原错重抛
+        api.session.workflowAction.mockRejectedValueOnce(new Error('lock_held'))
+        await expect(executeHostThinCommand('taiji.workflowAbort', { sessionId: targetB, runId: 'run-fail' })).rejects.toThrow('lock_held')
+        expect(toast.error).toHaveBeenLastCalledWith(expect.stringContaining('lock_held'), { sessionId: targetB })
+      })
+
+      it('workflow 薄命令 args 无 sessionId 时回落 bound A；bound 为 null 但 args.sessionId 存在时仍定位 B', async () => {
+        const boundA = 'sess-bound-A'
+        bindDrawerSessionId(ref<string | null>(boundA))
+
+        await executeHostThinCommand('taiji.workflowAbort', { runId: 'r1' })
+        expect(api.session.workflowAction).toHaveBeenLastCalledWith(boundA, 'stop', 'r1')
+        expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: boundA })
+
+        await executeHostThinCommand('taiji.workflowResume', { runId: 'r2' })
+        expect(api.session.workflowAction).toHaveBeenLastCalledWith(boundA, 'resume', 'r2')
+
+        await executeHostThinCommand('taiji.workflowDiscard', { runId: 'r3' })
+        expect(api.session.workflowAction).toHaveBeenLastCalledWith(boundA, 'discard', 'r3', undefined)
+
+        await executeHostThinCommand('taiji.workflowSetModel', { runId: 'r4' })
+        expect(useWorkflowSetModelStore().sessionId).toBe(boundA)
+
+        // bound 为 null：显式 args.sessionId 仍直达（abort/resume/discard 与 setModel 一致）
+        bindDrawerSessionId(ref<string | null>(null))
+        await executeHostThinCommand('taiji.workflowAbort', { sessionId: 'sess-only-args', runId: 'r5' })
+        expect(api.session.workflowAction).toHaveBeenLastCalledWith('sess-only-args', 'stop', 'r5')
+        expect(toast.info).toHaveBeenLastCalledWith(expect.any(String), { sessionId: 'sess-only-args' })
+
+        await executeHostThinCommand('taiji.workflowSetModel', { sessionId: 'sess-only-args', runId: 'r6' })
+        expect(useWorkflowSetModelStore().sessionId).toBe('sess-only-args')
+
+        // 两侧都缺失：不发 RPC，弹 noTargetSession 错误
+        vi.clearAllMocks()
+        await executeHostThinCommand('taiji.workflowAbort', { runId: 'r7' })
+        expect(api.session.workflowAction).not.toHaveBeenCalled()
+        expect(toast.error).toHaveBeenCalledTimes(1)
+      })
+
+      it('非 workflow 薄命令（subagentCancel）不受 preferArgsSessionId 影响：仍只认 boundSessionId', async () => {
+        const boundA = 'sess-bound-A'
+        const targetB = 'sess-btw-B'
+        bindDrawerSessionId(ref<string | null>(boundA))
+
+        await executeHostThinCommand('taiji.subagentCancel', { subagentId: 'sub-9', sessionId: targetB })
+        expect(api.session.subagentAction).toHaveBeenCalledTimes(1)
+        expect(api.session.subagentAction).toHaveBeenCalledWith(boundA, 'cancel', { subagentId: 'sub-9' })
+        expect(toast.info).toHaveBeenCalledWith(expect.any(String), { sessionId: boundA })
+
+        bindDrawerSessionId(ref<string | null>(null))
+        await executeHostThinCommand('taiji.subagentCancel', { subagentId: 'sub-10', sessionId: targetB })
+        expect(api.session.subagentAction).toHaveBeenCalledTimes(1)
+        expect(toast.error).toHaveBeenCalledTimes(1)
+      })
+
+      it('非 setModel 薄命令不打开 Popover；ops.setModel.allowed=false 时操作条不渲染 setModel 按钮', async () => {
+        const ok = await executeHostThinCommand('taiji.workflowAbort', { runId: RUN_ID })
+        expect(ok).toBe(true)
+        expect(api.session.workflowAction).toHaveBeenCalledWith(POP_SID, 'stop', RUN_ID)
+        expect(useWorkflowSetModelStore().isOpen).toBe(false)
+
+        const runningView = makeRunView({
+          status: 'running',
+          ops: {
+            ...OPS_RUNNING,
+            setModel: { allowed: false, code: 'run_already_running', reason: 'owner_alive' },
+          },
+        })
+        expect(runningView.ops.setModel.allowed).toBe(false)
+        const bar = mount(WorkflowNextActionBar, {
+          props: { sessionId: POP_SID, run: runningView },
+          global: { plugins: [pinia] },
+        })
+        wrappers.push(bar)
+        expect(bar.find('[data-testid="wf-next-op-setModel"]').exists()).toBe(false)
+        expect(document.body.querySelector(POPOVER_SELECTOR)).toBeNull()
+      })
+    })
+
+    describe('草稿选择、确认载荷与确认后回执', () => {
+      it('初始确认禁用；选模型/档位只改草稿不发 RPC；确认带显式 thinkingLevel 并成功后关闭+toast 一次', async () => {
+        await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' } })])
+        await mountHostAndOpen()
+
+        expect(isDisabled('wf-set-model-confirm')).toBe(true)
+        expect(el('wf-set-model-hint').textContent).toContain('尚未改动选择')
+        expect(toast.info).not.toHaveBeenCalled()
+
+        await clickEl('wf-set-model-trigger')
+        expect(api.config.listProviders).toHaveBeenCalledTimes(1)
+        await clickEl('wf-set-model-option-p-alpha/m-mid')
+        expect(el('wf-set-model-trigger').textContent).toContain('m-mid')
+        expect(el('wf-set-model-provider').textContent).toBe('p-alpha')
+        expect(maybeEl('wf-set-model-menu')).toBeNull()
+
+        await clickEl('wf-set-model-level-trigger')
+        await clickEl('wf-set-model-level-option-medium')
+        expect(el('wf-set-model-level-trigger').textContent).toContain('中 (medium)')
+        expect(maybeEl('wf-set-model-level-menu')).toBeNull()
+        expect(isDisabled('wf-set-model-confirm')).toBe(false)
+        expect(el('wf-set-model-hint').textContent).toContain('确认后立即生效')
+        expect(api.session.workflowAction).not.toHaveBeenCalled()
+
+        await clickEl('wf-set-model-confirm')
+        expect(api.session.workflowAction).toHaveBeenCalledTimes(1)
+        expect(api.session.workflowAction).toHaveBeenCalledWith(POP_SID, 'setModel', RUN_ID, {
+          provider: 'p-alpha',
+          modelId: 'm-mid',
+          thinkingLevel: 'medium',
+        })
+        expect(maybeEl('wf-set-model-popover')).toBeNull()
+        expect(toast.info).toHaveBeenCalledTimes(1)
+        expect(toast.info).toHaveBeenCalledWith(expect.stringContaining(RUN_ID), { sessionId: POP_SID })
+        expect(toast.error).not.toHaveBeenCalled()
+      })
+
+      it('选择默认档时确认载荷不带 thinkingLevel 字段', async () => {
+        await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' } })])
+        await mountHostAndOpen()
+
+        await clickEl('wf-set-model-level-trigger')
+        await clickEl('wf-set-model-level-default')
+        expect(el('wf-set-model-level-trigger').textContent).toContain('默认')
+        expect(isDisabled('wf-set-model-confirm')).toBe(false)
+        await clickEl('wf-set-model-confirm')
+
+        expect(api.session.workflowAction).toHaveBeenCalledTimes(1)
+        expect(api.session.workflowAction.mock.calls[0]).toStrictEqual([
+          POP_SID,
+          'setModel',
+          RUN_ID,
+          { provider: 'p-alpha', modelId: 'm-all' },
+        ])
+        expect(maybeEl('wf-set-model-popover')).toBeNull()
+        expect(toast.info).toHaveBeenCalledTimes(1)
+      })
+
+      it('RPC 失败：不弹成功 toast、浮卡保留、草稿保留并显示 inline 错误；改选后可重试成功', async () => {
+        await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' } })])
+        await mountHostAndOpen()
+
+        api.session.workflowAction.mockRejectedValueOnce(new Error('lock_held: owner alive'))
+        await clickEl('wf-set-model-level-trigger')
+        await clickEl('wf-set-model-level-option-low')
+        await clickEl('wf-set-model-confirm')
+
+        expect(maybeEl('wf-set-model-popover')).not.toBeNull()
+        expect(el('wf-set-model-error').textContent).toContain('操作失败：')
+        expect(el('wf-set-model-error').textContent).toContain('lock_held: owner alive')
+        expect(el('wf-set-model-level-trigger').textContent).toContain('低 (low)')
+        expect(toast.info).not.toHaveBeenCalled()
+        expect(isDisabled('wf-set-model-trigger')).toBe(false)
+        expect(isDisabled('wf-set-model-level-trigger')).toBe(false)
+        expect(isDisabled('wf-set-model-confirm')).toBe(false)
+
+        await clickEl('wf-set-model-level-trigger')
+        await clickEl('wf-set-model-level-option-medium')
+        await clickEl('wf-set-model-confirm')
+        expect(api.session.workflowAction).toHaveBeenCalledTimes(2)
+        expect(maybeEl('wf-set-model-popover')).toBeNull()
+        expect(toast.info).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('冷启动 refresh 与草稿回填', () => {
+      it('store 分区未预填时 onMounted 触发 refresh，拉到 run 后回填当前模型与档位；用户改选后确认可用且不被后续 refresh 覆盖', async () => {
+        const coldView = makeRunView({
+          runId: RUN_ID,
+          modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' },
+        })
+        expect(useWorkflowNextStore().isLoadedOf(POP_SID).value).toBe(false)
+        api.session.workflowNextList.mockResolvedValue({ runs: [coldView] })
+
+        await mountHostAndOpen()
+
+        expect(api.session.workflowNextList).toHaveBeenCalledWith(POP_SID)
+        expect(useWorkflowNextStore().isLoadedOf(POP_SID).value).toBe(true)
+        expect(el('wf-set-model-provider').textContent).toBe('p-alpha')
+        expect(el('wf-set-model-trigger').textContent).toContain('m-all')
+        expect(el('wf-set-model-level-trigger').textContent).toContain('高 (high)')
+        expect(isDisabled('wf-set-model-confirm')).toBe(true)
+
+        await clickEl('wf-set-model-trigger')
+        await clickEl('wf-set-model-option-p-beta/m-two')
+        expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+        expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+        expect(isDisabled('wf-set-model-confirm')).toBe(false)
+
+        await useWorkflowNextStore().refresh(POP_SID)
+        await flushPromises()
+        expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+        expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+        expect(isDisabled('wf-set-model-confirm')).toBe(false)
+      })
+
+      it('冷启动回落 spec.initialModel（含 thinkingLevel）回填草稿', async () => {
+        const coldView = makeRunView({
+          runId: RUN_ID,
+          modelOverride: undefined,
+          spec: {
+            args: {},
+            workspace: '/tmp/workspace',
+            initialModel: { provider: 'p-alpha', modelId: 'm-mid', thinkingLevel: 'medium' },
+          },
+        })
+        api.session.workflowNextList.mockResolvedValue({ runs: [coldView] })
+
+        await mountHostAndOpen()
+
+        expect(el('wf-set-model-provider').textContent).toBe('p-alpha')
+        expect(el('wf-set-model-trigger').textContent).toContain('m-mid')
+        expect(el('wf-set-model-level-trigger').textContent).toContain('中 (medium)')
+        expect(isDisabled('wf-set-model-confirm')).toBe(true)
+      })
+    })
+
+    describe('思考等级支持集与档位约束', () => {
+      it('不支持档位置灰；切模型不支持当前档自动回默认并提示，手动选档清提示；空支持集经 core normalizeSupportedLevels 归一默认五档', async () => {
+        await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'xhigh' } })])
+        await mountHostAndOpen()
+
+        await clickEl('wf-set-model-trigger')
+        await clickEl('wf-set-model-option-p-alpha/m-mid')
+        expect(el('wf-set-model-warn').textContent).toContain('新模型不支持「极高」思考等级，已自动切回默认')
+        expect(el('wf-set-model-level-trigger').textContent).toContain('默认')
+
+        await clickEl('wf-set-model-level-trigger')
+        expect(isDisabled('wf-set-model-level-option-minimal')).toBe(true)
+        expect(isDisabled('wf-set-model-level-option-xhigh')).toBe(true)
+        expect(isDisabled('wf-set-model-level-option-max')).toBe(true)
+        expect(el('wf-set-model-level-option-minimal').textContent).toContain('该模型不支持')
+        expect(isDisabled('wf-set-model-level-option-high')).toBe(false)
+        expect(isDisabled('wf-set-model-level-default')).toBe(false)
+
+        await clickEl('wf-set-model-level-option-medium')
+        expect(maybeEl('wf-set-model-warn')).toBeNull()
+        expect(el('wf-set-model-level-trigger').textContent).toContain('中 (medium)')
+
+        await clickEl('wf-set-model-trigger')
+        await clickEl('wf-set-model-option-p-alpha/m-none')
+        await clickEl('wf-set-model-level-trigger')
+        // supportedLevels 空数组经 core normalizeSupportedLevels 归一到默认五档（off..high）
+        for (const level of ['off', 'minimal', 'low', 'medium', 'high']) {
+          expect(isDisabled(`wf-set-model-level-option-${level}`)).toBe(false)
+        }
+        for (const level of ['xhigh', 'max']) {
+          expect(isDisabled(`wf-set-model-level-option-${level}`)).toBe(true)
+        }
+        expect(isDisabled('wf-set-model-level-default')).toBe(false)
+      })
+
+      it('listProviders 拉取失败 inline 显示错误并可显式重试', async () => {
+        await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-alpha', modelId: 'm-all' } })])
+        api.config.listProviders.mockRejectedValueOnce(new Error('config offline'))
+        await mountHostAndOpen()
+
+        await clickEl('wf-set-model-trigger')
+        expect(el('wf-set-model-providers-error').textContent).toContain('config offline')
+        expect(el('wf-set-model-menu').textContent).not.toContain('m-all')
+
+        await clickEl('wf-set-model-providers-retry')
+        expect(api.config.listProviders).toHaveBeenCalledTimes(2)
+        expect(maybeEl('wf-set-model-providers-error')).toBeNull()
+        expect(maybeEl('wf-set-model-option-p-alpha/m-all')).not.toBeNull()
+      })
+    })
+
+    describe('pending 门禁与关闭规则', () => {
+      it('pending 中触发器/取消/确认全禁用且 Esc 与外点不关浮卡；未 pending 时 Esc 与外点可关', async () => {
+        await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' } })])
+        const actionBox: { resolve?: () => void } = {}
+        api.session.workflowAction.mockImplementationOnce(() => new Promise<void>((resolve) => {
+          actionBox.resolve = resolve
+        }))
+        await mountHostAndOpen()
+
+        await clickEl('wf-set-model-level-trigger')
+        await clickEl('wf-set-model-level-option-medium')
+        await clickEl('wf-set-model-confirm')
+        // 确认点击后微任务已推进到 runAction 挂起点，pending 为 true
+        expect(isDisabled('wf-set-model-trigger')).toBe(true)
+        expect(isDisabled('wf-set-model-level-trigger')).toBe(true)
+        expect(isDisabled('wf-set-model-cancel')).toBe(true)
+        expect(isDisabled('wf-set-model-confirm')).toBe(true)
+        expect(el('wf-set-model-confirm').textContent).toContain('正在修改...')
+
+        document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await flushPromises()
+        expect(maybeEl('wf-set-model-popover')).not.toBeNull()
+
+        expect(actionBox.resolve).toBeDefined()
+        actionBox.resolve?.()
+        await flushPromises()
+        expect(maybeEl('wf-set-model-popover')).toBeNull()
+
+        // 重新打开后（非 pending）：Esc 关闭
+        await executeHostThinCommand('taiji.workflowSetModel', { runId: RUN_ID })
+        await flushPromises()
+        expect(maybeEl('wf-set-model-popover')).not.toBeNull()
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        await flushPromises()
+        expect(maybeEl('wf-set-model-popover')).toBeNull()
+
+        // 再次打开：浮卡外部 pointerdown 关闭
+        await executeHostThinCommand('taiji.workflowSetModel', { runId: RUN_ID })
+        await flushPromises()
+        document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+        await flushPromises()
+        expect(maybeEl('wf-set-model-popover')).toBeNull()
+      })
+    })
+
+    describe('草稿快照同步、档位冷拉取与模型候选过滤（第二轮修复）', () => {
+      it('refresh 返回前先开档位菜单点「默认」：草稿不锁空，refresh 返回后正常回填且可改档确认', async () => {
+        const listDeferred = deferred<{ runs: WorkflowRunView[] }>()
+        const coldView = makeRunView({
+          runId: RUN_ID,
+          modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' },
+        })
+        api.session.workflowNextList.mockImplementationOnce(() => listDeferred.promise)
+
+        await mountHostAndOpen()
+        expect(el('wf-set-model-provider').textContent).toBe('')
+        expect(isDisabled('wf-set-model-confirm')).toBe(true)
+
+        await clickEl('wf-set-model-level-trigger')
+        expect(api.config.listProviders).toHaveBeenCalledTimes(1)
+        // 草稿模型未回填时非默认档不假可点，「默认」可点
+        expect(isDisabled('wf-set-model-level-option-high')).toBe(true)
+        expect(isDisabled('wf-set-model-level-default')).toBe(false)
+        await clickEl('wf-set-model-level-default')
+
+        listDeferred.resolve({ runs: [coldView] })
+        await flushPromises()
+        expect(el('wf-set-model-provider').textContent).toBe('p-alpha')
+        expect(el('wf-set-model-trigger').textContent).toContain('m-all')
+        expect(el('wf-set-model-level-trigger').textContent).toContain('高 (high)')
+        expect(isDisabled('wf-set-model-confirm')).toBe(true)
+
+        // 回填后改选支持档可正常确认（未永久锁空/假脏）
+        await clickEl('wf-set-model-level-trigger')
+        await clickEl('wf-set-model-level-option-low')
+        expect(isDisabled('wf-set-model-confirm')).toBe(false)
+        await clickEl('wf-set-model-confirm')
+        expect(api.session.workflowAction).toHaveBeenCalledWith(POP_SID, 'setModel', RUN_ID, {
+          provider: 'p-alpha',
+          modelId: 'm-all',
+          thinkingLevel: 'low',
+        })
+      })
+
+      it('预填缓存 A、refresh 拉回新 B：draft 跟随更新为 B 且不假脏（确认钮不误开）', async () => {
+        const viewA = makeRunView({
+          runId: RUN_ID,
+          modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' },
+        })
+        const viewB = makeRunView({
+          runId: RUN_ID,
+          modelOverride: { provider: 'p-beta', modelId: 'm-two', thinkingLevel: 'off' },
+        })
+        await seedRuns([viewA])
+        api.session.workflowNextList.mockResolvedValue({ runs: [viewB] })
+
+        await mountHostAndOpen()
+        expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+        expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+        expect(el('wf-set-model-level-trigger').textContent).toContain('关 (off)')
+        expect(el('wf-set-model-current').textContent).toContain('p-beta/m-two')
+        expect(el('wf-set-model-hint').textContent).toContain('尚未改动选择')
+        expect(isDisabled('wf-set-model-confirm')).toBe(true)
+      })
+
+      it('用户手动改草稿后偏离上次同步快照：外部 currentModel 再变不覆盖用户草稿', async () => {
+        const viewA = makeRunView({
+          runId: RUN_ID,
+          modelOverride: { provider: 'p-alpha', modelId: 'm-all', thinkingLevel: 'high' },
+        })
+        const viewC = makeRunView({
+          runId: RUN_ID,
+          modelOverride: { provider: 'p-alpha', modelId: 'm-mid', thinkingLevel: 'low' },
+        })
+        await seedRuns([viewA])
+        await mountHostAndOpen()
+
+        await clickEl('wf-set-model-trigger')
+        await clickEl('wf-set-model-option-p-beta/m-two')
+        expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+
+        api.session.workflowNextList.mockResolvedValue({ runs: [viewC] })
+        await useWorkflowNextStore().refresh(POP_SID)
+        await flushPromises()
+
+        expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+        expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+        expect(isDisabled('wf-set-model-confirm')).toBe(false)
+      })
+
+      it('currentModel 缺 modelOverride 与 initialModel 时回落末步执行模型展示并回填', async () => {
+        const view = makeRunView({
+          runId: RUN_ID,
+          modelOverride: undefined,
+          spec: { args: {}, workspace: '/tmp/workspace' },
+          steps: [
+            {
+              stepIndex: 0, kind: 'agent', attempt: 1, name: 's0', inputHash: 'h0',
+              status: 'done', startedAt: 1, model: { provider: 'p-alpha', modelId: 'm-all' },
+            },
+            {
+              stepIndex: 1, kind: 'agent', attempt: 1, name: 's1', inputHash: 'h1',
+              status: 'running', startedAt: 2, model: { provider: 'p-beta', modelId: 'm-two', thinkingLevel: 'high' },
+            },
+          ],
+        })
+        api.session.workflowNextList.mockResolvedValue({ runs: [view] })
+        await mountHostAndOpen()
+
+        expect(el('wf-set-model-current').textContent).toContain('p-beta/m-two (high)')
+        expect(el('wf-set-model-provider').textContent).toBe('p-beta')
+        expect(el('wf-set-model-trigger').textContent).toContain('m-two')
+      })
+
+      it('不先开模型菜单直接开档位菜单：触发 loadProviders，目录在途与未知模型下非默认档不假可点', async () => {
+        const providersDeferred = deferred<typeof PROVIDERS_FIXTURE>()
+        api.config.listProviders.mockImplementationOnce(() => providersDeferred.promise)
+        await seedRuns([makeRunView({
+          runId: RUN_ID,
+          modelOverride: { provider: 'p-alpha', modelId: 'm-mid', thinkingLevel: 'medium' },
+        })])
+        await mountHostAndOpen()
+
+        await clickEl('wf-set-model-level-trigger')
+        expect(api.config.listProviders).toHaveBeenCalledTimes(1)
+        expect(maybeEl('wf-set-model-level-loading')).not.toBeNull()
+        expect(isDisabled('wf-set-model-level-option-high')).toBe(true)
+        expect(isDisabled('wf-set-model-level-option-off')).toBe(true)
+        expect(isDisabled('wf-set-model-level-default')).toBe(false)
+
+        providersDeferred.resolve(PROVIDERS_FIXTURE)
+        await flushPromises()
+        expect(maybeEl('wf-set-model-level-loading')).toBeNull()
+        expect(isDisabled('wf-set-model-level-option-high')).toBe(false)
+        expect(isDisabled('wf-set-model-level-option-xhigh')).toBe(true)
+
+        // 草稿模型不在已加载目录中（option === null）：非默认档不盲返 true，默认仍可选
+        useWorkflowSetModelStore().close()
+        const ghostView = makeRunView({
+          runId: RUN_ID,
+          modelOverride: { provider: 'p-ghost', modelId: 'm-ghost', thinkingLevel: 'high' },
+        })
+        await seedRuns([ghostView])
+        await mountHostAndOpen()
+        await clickEl('wf-set-model-level-trigger')
+        expect(api.config.listProviders).toHaveBeenCalledTimes(2)
+        expect(isDisabled('wf-set-model-level-option-high')).toBe(true)
+        expect(isDisabled('wf-set-model-level-option-off')).toBe(true)
+        expect(isDisabled('wf-set-model-level-default')).toBe(false)
+      })
+
+      it('Popover 模型候选按 provider.enabled + model.enabled + scopedModels 过滤', async () => {
+        api.config.listProviders.mockResolvedValueOnce({
+          providers: [
+            {
+              id: 'p-on',
+              name: 'On',
+              apiKeySet: true,
+              status: 'connected',
+              enabled: true,
+              models: [
+                { id: 'm1', name: 'M1', supportedLevels: ['off', 'high'] },
+                { id: 'm2', name: 'M2', enabled: false, supportedLevels: ['off', 'high'] },
+                { id: 'm3', name: 'M3', supportedLevels: ['off', 'high'] },
+              ],
+            },
+            {
+              id: 'p-off',
+              name: 'Off',
+              apiKeySet: true,
+              status: 'connected',
+              enabled: false,
+              models: [{ id: 'm9', name: 'M9', supportedLevels: ['off', 'high'] }],
+            },
+          ],
+          scopedModels: ['p-on/m1:high', 'p-on/m2', 'p-off/m9'],
+        })
+        await seedRuns([makeRunView({ runId: RUN_ID, modelOverride: { provider: 'p-on', modelId: 'm1' } })])
+        await mountHostAndOpen()
+
+        await clickEl('wf-set-model-trigger')
+        expect(maybeEl('wf-set-model-option-p-on/m1')).not.toBeNull()
+        expect(maybeEl('wf-set-model-option-p-on/m2')).toBeNull()
+        expect(maybeEl('wf-set-model-option-p-on/m3')).toBeNull()
+        expect(maybeEl('wf-set-model-option-p-off/m9')).toBeNull()
+      })
+
+      it('selectModelCandidates（shared 单源）：scopedModels undefined/空数组全放行；带档位后缀白名单精确归一匹配（非子串）+ 按 scopedModels 序重排', () => {
+        const providers: ProviderInfo[] = [
+          {
+            id: 'p-a' as ProviderId,
+            name: 'A',
+            apiKeySet: true,
+            status: 'connected',
+            enabled: true,
+            models: [
+              { id: 'm1', enabled: true },
+              { id: 'm2', enabled: false },
+              { id: 'm1-sub', enabled: true },
+            ],
+          },
+          {
+            id: 'p-b' as ProviderId,
+            name: 'B',
+            apiKeySet: true,
+            status: 'connected',
+            enabled: false,
+            models: [{ id: 'm1', enabled: true }],
+          },
+        ]
+        expect(selectModelCandidates(providers, undefined).map((c) => c.key)).toEqual(['p-a/m1', 'p-a/m1-sub'])
+        expect(selectModelCandidates(providers, []).map((c) => c.key)).toEqual(['p-a/m1', 'p-a/m1-sub'])
+        expect(selectModelCandidates(providers, ['p-a/m1:high', 'p-b/m1']).map((c) => c.key)).toEqual(['p-a/m1'])
+        // 序 = scopedModels 书写序（runtime aggregateModelsWithScoped 同口径）
+        expect(selectModelCandidates(providers, ['p-a/m1-sub:low', 'p-a/m1']).map((c) => c.key)).toEqual([
+          'p-a/m1-sub',
+          'p-a/m1',
+        ])
+      })
+    })
   })
 })

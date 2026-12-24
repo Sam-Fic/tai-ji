@@ -7607,7 +7607,7 @@
       "run": "node .githooks/check-workflow-scripts.mjs && pnpm --filter @zhushanwen/subagent-core exec vitest run src/__tests__/project-builtin-workflows.test.ts src/__tests__/builtin-workflow-params-node.test.ts",
       "owner": "workflow-dag-redesign",
       "authority": "docs/TEST-STRATEGY.md#测试分层与mock判据（静态契约本体代码单源 = packages/subagent-core/src/workflow/sandbox/static-check.ts 的 checkScriptStatic）",
-      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（内置沙箱脚本产物全量 checkScriptStatic 零违规 + parseResourceMeta 元数据合法 + AsyncFunction 构造通过）；进程内同族门禁 = workflow 域 start 前置 / 回放校验的 checkScriptStatic（红灯用例在 core 包 workflow/__tests__/static-check.test.ts 与 builtin-script-static.test.ts，不经本对账）"
+      "note": "判定唯一源 = .githooks/check-workflow-scripts.mjs（内置沙箱脚本产物全量 checkScriptStatic 零违规 + parseResourceMeta 元数据合法 + AsyncFunction 构造通过）；进程内同族门禁 = workflow 域 start 前置 / 回放校验的 checkScriptStatic（红灯用例在 core 包 workflow/__tests__/static-check.test.ts，不经本对账）"
     },
     {
       "id": "E2E-INTEG-97",
@@ -7775,8 +7775,7 @@
         "packages/runtime/test/artifact-ownership.test.ts",
         "packages/runtime/test/artifact-http.test.ts",
         "packages/runtime/test/artifact-ownership-fs.test.ts",
-        "packages/runtime/test/artifact-message-handler.test.ts",
-        "packages/runtime/test/server-artifact-wiring.test.ts"
+        "packages/runtime/test/artifact-message-handler.test.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -7799,15 +7798,11 @@
         {
           "kind": "spec",
           "ref": "packages/runtime/test/artifact-message-handler.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/server-artifact-wiring.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/artifact-ticket.test.ts test/artifact-ownership.test.ts test/artifact-http.test.ts test/artifact-ownership-fs.test.ts test/artifact-message-handler.test.ts test/server-artifact-wiring.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/artifact-ticket.test.ts test/artifact-ownership.test.ts test/artifact-http.test.ts test/artifact-ownership-fs.test.ts test/artifact-message-handler.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 EP1–EP5 五段由验收探针（运行目录 run/probes/ep-endpoint.mjs + 五薄壳）承接，仓内仓外双层"
@@ -7818,14 +7813,14 @@
       "scope": [
         "packages/runtime/src/services/file-service.ts",
         "packages/runtime/src/transport/file-message-handler.ts",
-        "packages/runtime/test/file-readbinary.test.ts",
+        "packages/runtime/test/file-listdir.test.ts",
         "packages/runtime/test/file-readbinary-real-io.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/file-readbinary.test.ts"
+          "ref": "packages/runtime/test/file-listdir.test.ts"
         },
         {
           "kind": "spec",
@@ -7834,7 +7829,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/file-readbinary.test.ts test/file-readbinary-real-io.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/file-listdir.test.ts test/file-readbinary-real-io.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 IMG1/IMG2 由验收探针（运行目录 run/probes/img-readbinary-contract.mjs / img-ifchanged.mjs）承接，仓内仓外双层"
@@ -8338,7 +8333,6 @@
         "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue",
         "packages/renderer/src/composables/features/sidebar/**",
         "packages/runtime/src/infra/system/output-file-watcher.ts",
-        "packages/runtime/test/background-task-output-watch.test.ts",
         "packages/runtime/src/infra/system/file-watchers.test.ts",
         "packages/runtime/src/services/background-task/**",
         "packages/runtime/src/transport/session-message-handler.ts",
@@ -8456,7 +8450,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/background-task-output-watch.test.ts"
+          "ref": "packages/runtime/test/session-message-handler.test.ts"
         },
         {
           "kind": "spec",

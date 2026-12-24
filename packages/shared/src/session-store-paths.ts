@@ -220,6 +220,20 @@ export function getSessionWorkflowRunsDir(sessionId: string, dataDir: string): s
 }
 
 /**
+ * workflow 操作结果回执目录（`<root>/<sessionId>/workflow/action-replies/`，域 10 子域）。
+ *
+ * session.workflowAction 经 `/workflows` slash 命令注入 pi 后的同步结果回执落点：
+ * 写方（pi 进程内 subagent-workflow 扩展）tmp+rename 原子写，读方（runtime
+ * WorkflowNextControl）读一次即删；随会话树整树回收。
+ *
+ * @param sessionId 根会话 id（同域校验，非法 throw）
+ * @param dataDir   数据根目录（必传，见 getSessionStoreDir）
+ */
+export function getSessionWorkflowActionRepliesDir(sessionId: string, dataDir: string): string {
+  return join(getSessionWorkflowDir(sessionId, dataDir), 'action-replies')
+}
+
+/**
  * 评论存储目录（`<root>/<sessionId>/comments/`，域 12）。
  *
  * design 默认 CommentAdapter 的私有 store（comments.json）落点；随 session 整树回收。

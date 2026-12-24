@@ -27,7 +27,7 @@ import {
 } from "@zhushanwen/extension-protocol";
 import type { GuiComponentProps } from "@zhushanwen/extension-protocol";
 import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { guardStaleCtx, toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 import { t, readUiLocale, type UiLocale } from "../i18n.ts";
 import { buildDualSegmentTrayWidget } from "../interface/gui/tray-widget-dual-segment.ts";
@@ -199,17 +199,48 @@ let trayCtx: ExtensionContext | null = null;
 let trayDeps: WorkflowNextDomainDeps | null = null;
 let flushScheduled = false;
 let firstFailureLogged = false;
-/** 按 session 缓存上次成功读取的视图（读失败时保留上次快照，不推空清屏；shutdown 清理）。 */
-const lastGoodViewsBySession = new Map<string, WorkflowRunView[]>();
+/** 按 session 缓存上次成功读取的视图（读失败时保留上次快照，不推空清屏；shutdown 清理）。
+ * 登记：docs/architecture/data-source-registry.md #136（权威源 / 写点 / 清理语义以该条目为准）。 */
+const lastGoodViewsBySession = new Map<string, WorkflowRunView[]>(); // @data-owner #136
+
+/** 已绑定的 mainSessionId；未绑定（session_start 绑定边沿尚未到）返回 undefined。 */
+function boundSessionIdOf(deps: WorkflowNextDomainDeps): string | undefined {
+	try {
+		return deps.getMainSessionId();
+	} catch {
+		return undefined;
+	}
+}
 
 /** 单次推送（绝对投影——service.list 即当前真值）。 */
 export async function pushWorkflowNextTray(): Promise<void> {
-	if (trayCtx === null || trayDeps === null) return;
+	const ctx = trayCtx;
+	const deps = trayDeps;
+	if (ctx === null || deps === null) return;
+	// 未绑定 = 无会话归属事实（session_start 绑定边沿尚未到）：跳过推送而不是推空清屏——
+	// 空集投影会摘掉托盘（reload 后 interrupted run 的 resume 按钮随之消失）。
+	const sessionId = boundSessionIdOf(deps);
+	if (sessionId === undefined) {
+		logger.debug("[workflow-next-tray] widget push skipped (main session not bound yet)");
+		return;
+	}
 	const locale = readUiLocale();
-	const views = await readViewsSafe(trayDeps);
+	const views = await readViewsSafe(deps, sessionId);
+	// 跨 await 持有的 ctx 可能已换代或被 detach（session_shutdown 置 null / 新 session 覆盖）：
+	// 旧代 ctx 一律丢弃（C-pi-17 接入，语义登记见 ext-guards/docs/stale-ctx-audit.md §4）。
 	try {
-		setWidgetDual(trayCtx as GuiContext, WORKFLOW_NEXT_TRAY_VIEW_ID, buildWorkflowNextTrayContent(views, locale));
-		firstFailureLogged = false;
+		const pushed = guardStaleCtx(
+			() => {
+				setWidgetDual(ctx as GuiContext, WORKFLOW_NEXT_TRAY_VIEW_ID, buildWorkflowNextTrayContent(views, locale));
+				return true;
+			},
+			{
+				label: "subagent-workflow:workflow-next-tray",
+				isCtxStale: () => trayCtx !== ctx,
+				onStale: () => logger.warn("[workflow-next-tray] widget push skipped (stale ctx)"),
+			},
+		);
+		if (pushed === true) firstFailureLogged = false;
 	} catch (err) {
 		if (!firstFailureLogged) {
 			firstFailureLogged = true;
@@ -218,16 +249,14 @@ export async function pushWorkflowNextTray(): Promise<void> {
 	}
 }
 
-/** 投影读取（装配/绑定缺失或 list 失败 → 有快照保留快照，无快照空集留痕；不反噬推送链）。 */
-async function readViewsSafe(deps: WorkflowNextDomainDeps): Promise<WorkflowRunView[]> {
-	let sessionId: string | undefined;
+/** 投影读取（装配/list 失败 → 有快照保留快照，无快照空集留痕；不反噬推送链）。 */
+async function readViewsSafe(deps: WorkflowNextDomainDeps, sessionId: string): Promise<WorkflowRunView[]> {
 	try {
-		sessionId = deps.getMainSessionId();
 		const views = await deps.getService().list(sessionId);
 		lastGoodViewsBySession.set(sessionId, views);
 		return views;
 	} catch (err) {
-		const cached = sessionId !== undefined ? lastGoodViewsBySession.get(sessionId) : undefined;
+		const cached = lastGoodViewsBySession.get(sessionId);
 		if (cached !== undefined) {
 			logger.warn(
 				`[workflow-next-tray] projection read failed; retaining last good snapshot (${cached.length} runs): ${toErrorMessage(err)}`,
@@ -249,11 +278,20 @@ export function scheduleWorkflowNextTrayPush(): void {
 	});
 }
 
-/** session_start 边沿绑定（reload 后新 ctx 覆盖）。 */
+/**
+ * session_start 边沿绑定（reload 后新 ctx 覆盖）。
+ *
+ * 首帧推送挂 mainSessionId 绑定之后（跨模块顺序契约）：绑定由 G5-1 lifecycle 的
+ * session_start handler 完成，本 handler 先注册先执行但不得抢先推送（未绑定时读投影
+ * 恒失败 → 推空清屏）。本函数只在绑定已可用时（绑定先于 attach 的注册序）调度首推；
+ * 常规顺序下由 lifecycle 绑定完成后经 hooks.scheduleTrayPush 触发。
+ */
 export function attachWorkflowNextTray(ctx: ExtensionContext, deps: WorkflowNextDomainDeps): void {
 	trayCtx = ctx;
 	trayDeps = deps;
-	scheduleWorkflowNextTrayPush();
+	if (boundSessionIdOf(deps) !== undefined) {
+		scheduleWorkflowNextTrayPush();
+	}
 }
 
 /** session_shutdown 边沿解绑（stale ctx 防推）并清理快照缓存。 */
@@ -264,9 +302,10 @@ export function detachWorkflowNextTray(): void {
 }
 
 /**
- * 托盘生命周期挂点（mountWorkflowNextDomain 消费）：session_start attach + 首推；
+ * 托盘生命周期挂点（mountWorkflowNextDomain 消费）：session_start attach；
  * session_shutdown detach。推送数据经 deps 注入（G5-1 装配槽），与 G5-1 lifecycle
- * 的 session_start handler 并存（多 handler 注册幂等安全）。
+ * 的 session_start handler 并存（多 handler 注册幂等安全）；首帧推送由 lifecycle 在
+ * mainSessionId 绑定完成后经 hooks.scheduleTrayPush 触发（见 attachWorkflowNextTray）。
  */
 export function attachWorkflowNextTrayLifecycle(pi: ExtensionAPI, deps: WorkflowNextDomainDeps): void {
 	pi.on("session_start", async (_event, ctx) => {

@@ -101,7 +101,7 @@
  * 【第十一组断言（域 2 subagent-core 侧，M2 组交付文件公式单点）】……（详见下方符号区）
  *
  * 【第十二组断言（域 artifacts renderer 镜像）】renderer 评审台端口装配（
- * packages/renderer/src/main.ts 的 artifactEntryAbsPath）自述「shared paths.ts 是
+ * packages/renderer/src/boot/artifact-renderer-ports.ts 的 artifactEntryAbsPath）自述「shared paths.ts 是
  * Node-only 模块禁入浏览器 bundle，故保持手拼」的裸字面量镜像（树根段 'ext-sessions' +
  * artifacts 域段，模板字面量形态）。对拍两轴 ↔ shared：树根段 ↔ SESSION_STORE_DIR_SEGMENT；
  * artifacts 域段 ↔ getSessionArtifactsDir 的 join 段。任一漂移 = renderer 预览 / 图片 / 内容
@@ -266,7 +266,7 @@ export const PSP_QUOTA_WATCH_DIR_FN_ANCHOR = 'export function getQuotaWatchDir'
 
 // ── 第十二组对拍（域 artifacts renderer 镜像）符号 ───────────────────
 /** renderer 评审台端口装配源文件（artifactEntryAbsPath 手拼公式单点）。 */
-export const RENDERER_MAIN_SRC = join(ROOT, 'packages', 'renderer', 'src', 'main.ts')
+export const RENDERER_ARTIFACT_PORTS_SRC = join(ROOT, 'packages', 'renderer', 'src', 'boot', 'artifact-renderer-ports.ts')
 /** 镜像侧公式函数块锚点（三端口共用的手拼 helper）。 */
 export const RENDERER_ARTIFACT_ENTRY_FN_ANCHOR = 'function artifactEntryAbsPath'
 
@@ -1490,7 +1490,7 @@ function compareProviderStorePaths(storeText, pspText, sharedStoreSegment, share
 }
 
 /**
- * ⑫ renderer 评审台端口公式对拍（域 artifacts renderer 镜像）：main.ts 的
+ * ⑫ renderer 评审台端口公式对拍（域 artifacts renderer 镜像）：artifact-renderer-ports.ts 的
  * artifactEntryAbsPath 手拼模板字面量（shared paths.ts Node-only 禁入浏览器 bundle）的
  * 树根段 / artifacts 域段与 shared 逐字一致——三端口（预览 URL / 内容读取 / 图片 URL）
  * 共用该公式，漂移 = renderer 全部产物路径指向不存在目录（预览 404 / 图片加载失败）。
@@ -1505,19 +1505,19 @@ function compareRendererArtifactEntry(storeText, sharedArtifactsSegment, rendere
   exitIfFailed('域 artifacts renderer 公式对拍：字面量提取失败，按上方 ✗ 修复后重跑')
 
   if (segs.value.storeSegment === extractConstLiteral(storeText, STORE_SEGMENT_CONST).value) {
-    ok(`域 artifacts renderer 存储树根段一致（'${segs.value.storeSegment}'，shared ↔ renderer main.ts 镜像）`)
+    ok(`域 artifacts renderer 存储树根段一致（'${segs.value.storeSegment}'，shared ↔ renderer artifact-renderer-ports.ts 镜像）`)
   } else {
     fail(
       `域 artifacts renderer 存储树根段漂移: shared='${extractConstLiteral(storeText, STORE_SEGMENT_CONST).value}' vs 镜像='${segs.value.storeSegment}'` +
-        `——恢复动作：人工核对 ${SHARED_STORE_SRC} 的 ${STORE_SEGMENT_CONST} 与 ${RENDERER_MAIN_SRC} 的 ${RENDERER_ARTIFACT_ENTRY_FN_ANCHOR}`,
+        `——恢复动作：人工核对 ${SHARED_STORE_SRC} 的 ${STORE_SEGMENT_CONST} 与 ${RENDERER_ARTIFACT_PORTS_SRC} 的 ${RENDERER_ARTIFACT_ENTRY_FN_ANCHOR}`,
     )
   }
   if (segs.value.artifactsSegment === sharedArtifactsSegment) {
-    ok(`域 artifacts renderer 域段一致（'${segs.value.artifactsSegment}'，shared ${SHARED_FN} ↔ renderer main.ts 镜像）`)
+    ok(`域 artifacts renderer 域段一致（'${segs.value.artifactsSegment}'，shared ${SHARED_FN} ↔ renderer artifact-renderer-ports.ts 镜像）`)
   } else {
     fail(
       `域 artifacts renderer 域段漂移: shared='${sharedArtifactsSegment}' vs 镜像='${segs.value.artifactsSegment}'` +
-        `——恢复动作：人工核对 ${SHARED_PATHS_SRC} 的 ${SHARED_FN} 与 ${RENDERER_MAIN_SRC} 的 ${RENDERER_ARTIFACT_ENTRY_FN_ANCHOR}`,
+        `——恢复动作：人工核对 ${SHARED_PATHS_SRC} 的 ${SHARED_FN} 与 ${RENDERER_ARTIFACT_PORTS_SRC} 的 ${RENDERER_ARTIFACT_ENTRY_FN_ANCHOR}`,
     )
   }
 }
@@ -1542,7 +1542,7 @@ function main() {
     [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],
     [CORE_SESSION_ARTIFACTS_DIR_SRC, 'subagent-core session-artifacts-dir 源文件'],
     [CORE_SPILL_SRC, 'subagent-core workflow persistence paths 源文件'],
-    [RENDERER_MAIN_SRC, 'renderer main 源文件'],
+    [RENDERER_ARTIFACT_PORTS_SRC, 'renderer artifact-renderer-ports 源文件'],
   ])
 
   const { sharedBlock, mirrorBlock } = extractFormulaBlocksOrFail(sharedText, mirrorText)
@@ -1563,7 +1563,7 @@ function main() {
   compareRendererArtifactEntry(storeText, lits.sharedSegment.value, rendererMainText)
 
   guardExit(
-    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕+ 域 2 subagent-core artifacts 公式〔段名/workflowRunSpillDir re-export 单源〕+ renderer main.ts artifacts 公式镜像〔树根段/域段〕逐字一致）',
+    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕+ 域 2 subagent-core artifacts 公式〔段名/workflowRunSpillDir re-export 单源〕+ renderer artifact-renderer-ports.ts artifacts 公式镜像〔树根段/域段〕逐字一致）',
     '产物目录公式对拍未通过，按上方 ✗ 明细修复后重跑（每条报错自带恢复动作）',
   )
 }

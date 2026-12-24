@@ -303,6 +303,63 @@ function normalizeDirKey(dir: string, pathApi: PlatformPath, isWin: boolean): st
  * 工作流子进程（proc.exec / git.exec 含 pre-commit hooks）统一环境契约。
  * 不 mutate baseEnv；extraEnv 最后叠加，调用方显式传入的键视为其显式意图。
  */
+/** 回退候选目录（nvm / volta / 平台包管理器路径）：纯 fs 判定不入 shell 探针。 */
+function nodeBinFallbackCandidates(
+  isWin: boolean,
+  pathApi: PlatformPath,
+  baseEnv: NodeJS.ProcessEnv,
+  options: WorkflowChildEnvOptions,
+  isNodeBinDir: (dir: string) => boolean,
+): string[] {
+  const candidates: string[] = [];
+  if (isWin) {
+    const programFiles = options.programFiles ?? baseEnv.ProgramFiles;
+    const programFilesX86 = options.programFilesX86 ?? baseEnv["ProgramFiles(x86)"];
+    if (programFiles) candidates.push(pathApi.join(programFiles, "nodejs"));
+    if (programFilesX86) candidates.push(pathApi.join(programFilesX86, "nodejs"));
+    return candidates;
+  }
+  const homeDir = options.homeDir ?? baseEnv.HOME ?? homedir();
+  if (homeDir) {
+    const listVersions = options.listDir ?? ((dir: string): string[] => readdirSync(dir));
+    const nvmBinDir = findNvmNodeBinDir(homeDir, pathApi, listVersions, isNodeBinDir);
+    if (nvmBinDir !== undefined) candidates.push(nvmBinDir);
+    candidates.push(pathApi.join(homeDir, ".volta", "bin"));
+  }
+  candidates.push("/opt/homebrew/bin", "/usr/local/bin");
+  return candidates;
+}
+
+/** 定位真 node bin 目录（PATH 内命中优先，未命中回退候选目录）。 */
+function resolveNodeBinDir(
+  rawEntries: string[],
+  isWin: boolean,
+  pathApi: PlatformPath,
+  baseEnv: NodeJS.ProcessEnv,
+  options: WorkflowChildEnvOptions,
+  isNodeBinDir: (dir: string) => boolean,
+): string | undefined {
+  const hit = rawEntries.find((entry) => isNodeBinDir(entry));
+  if (hit !== undefined) return hit;
+  // 纯 fs 判定真 node bin 目录，禁 spawn shell 探针；找不到不伪造 wrapper、不拿 Electron 冒充 node。
+  return nodeBinFallbackCandidates(isWin, pathApi, baseEnv, options, isNodeBinDir).find((dir) => isNodeBinDir(dir));
+}
+
+/** 去掉 Electron-as-node 变量（只供宿主引擎内部跑 JS 用，泄漏给业务子进程 / git hooks 会让
+ *  git / pnpm / electron 走错二进制）。 */
+function stripHostEngineEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const cleanBase: NodeJS.ProcessEnv = { ...baseEnv };
+  delete cleanBase.ELECTRON_RUN_AS_NODE;
+  delete cleanBase.TAIJI_AGENT_ENGINE_NODE;
+  delete cleanBase.ELECTRON_NO_ASAR;
+  delete cleanBase.ELECTRON_OVERRIDE_DIST_PATH;
+  return cleanBase;
+}
+
+/**
+ * 工作流子进程（proc.exec / git.exec 含 pre-commit hooks）统一环境契约。
+ * 不 mutate baseEnv；extraEnv 最后叠加，调用方显式传入的键视为其显式意图。
+ */
 export function buildWorkflowChildEnv(
   baseEnv: NodeJS.ProcessEnv = process.env,
   extraEnv?: Record<string, string>,
@@ -314,13 +371,7 @@ export function buildWorkflowChildEnv(
   const delimiter = pathApi.delimiter;
   const pathKey = isWin && baseEnv.PATH === undefined && baseEnv.Path !== undefined ? "Path" : "PATH";
 
-  // Electron-as-node 变量只供宿主引擎内部跑 JS 用，泄漏给业务子进程 / git hooks 会让
-  // git / pnpm / electron 走错二进制（把 Electron 当纯 Node 运行或 require('electron') 失真）。
-  const cleanBase: NodeJS.ProcessEnv = { ...baseEnv };
-  delete cleanBase.ELECTRON_RUN_AS_NODE;
-  delete cleanBase.TAIJI_AGENT_ENGINE_NODE;
-  delete cleanBase.ELECTRON_NO_ASAR;
-  delete cleanBase.ELECTRON_OVERRIDE_DIST_PATH;
+  const cleanBase = stripHostEngineEnv(baseEnv);
 
   const originalPath = baseEnv[pathKey];
   const rawEntries = (originalPath ?? "").split(delimiter).filter((entry) => entry.length > 0);
@@ -328,27 +379,7 @@ export function buildWorkflowChildEnv(
     options.isNodeBinDir ??
     createDefaultIsNodeBinDir(platform, baseEnv.TAIJI_AGENT_ENGINE_NODE, pathApi);
 
-  // 纯 fs 判定真 node bin 目录，禁 spawn shell 探针；找不到不伪造 wrapper、不拿 Electron 冒充 node。
-  let nodeBinDir = rawEntries.find((entry) => isNodeBinDir(entry));
-  if (nodeBinDir === undefined) {
-    const fallbackCandidates: string[] = [];
-    if (!isWin) {
-      const homeDir = options.homeDir ?? baseEnv.HOME ?? homedir();
-      if (homeDir) {
-        const listVersions = options.listDir ?? ((dir: string): string[] => readdirSync(dir));
-        const nvmBinDir = findNvmNodeBinDir(homeDir, pathApi, listVersions, isNodeBinDir);
-        if (nvmBinDir !== undefined) fallbackCandidates.push(nvmBinDir);
-        fallbackCandidates.push(pathApi.join(homeDir, ".volta", "bin"));
-      }
-      fallbackCandidates.push("/opt/homebrew/bin", "/usr/local/bin");
-    } else {
-      const programFiles = options.programFiles ?? baseEnv.ProgramFiles;
-      const programFilesX86 = options.programFilesX86 ?? baseEnv["ProgramFiles(x86)"];
-      if (programFiles) fallbackCandidates.push(pathApi.join(programFiles, "nodejs"));
-      if (programFilesX86) fallbackCandidates.push(pathApi.join(programFilesX86, "nodejs"));
-    }
-    nodeBinDir = fallbackCandidates.find((dir) => isNodeBinDir(dir));
-  }
+  const nodeBinDir = resolveNodeBinDir(rawEntries, isWin, pathApi, baseEnv, options, isNodeBinDir);
 
   if (nodeBinDir !== undefined) {
     const targetKey = normalizeDirKey(nodeBinDir, pathApi, isWin);
@@ -527,6 +558,51 @@ type ProcExecResult = { exitCode: number; stdout: string; stderr: string; timedO
  * （到点 SIGTERM 进程组，不延迟 SIGKILL）；启动失败返回 exitCode 2（ENOENT）/ 1（其它 spawn
  * 错误）结果对象而非 throw，供脚本 world.run 同构消费。
  */
+/** timeoutMs 字段校验与正有限值归一（非正/非有限视为不设超时）。 */
+function resolveProcExecTimeout(timeoutRaw: unknown): number | undefined {
+  if (timeoutRaw === undefined) return undefined;
+  if (typeof timeoutRaw !== "number") {
+    throw invalidInput("proc.exec", `字段 "timeoutMs" 必须是 number，实际收到 ${describeValue(timeoutRaw)}`);
+  }
+  return Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : undefined;
+}
+
+/** spawn 失败结果对象（ENOENT → exitCode 2，其它 → 1）。 */
+function spawnFailureResult(cmd: string, error: NodeJS.ErrnoException): ProcExecResult {
+  if (isNodeErrorCode(error, "ENOENT")) {
+    return {
+      exitCode: 2,
+      stdout: "",
+      stderr: `[cmd-missing] 命令不存在: ${cmd}（不在 PATH）\n`,
+      timedOut: false,
+    };
+  }
+  return {
+    exitCode: 1,
+    stdout: "",
+    stderr: `[spawn-error] ${error.message}\n`,
+    timedOut: false,
+  };
+}
+
+function spawnOutcomeToProcResult(
+  result: Exclude<Awaited<ReturnType<typeof spawnAndCollect>>, { kind: "spawn-error" }>,
+): ProcExecResult {
+  return {
+    exitCode: result.timedOut ? PROC_TIMEOUT_EXIT_CODE : (result.code ?? -1),
+    stdout: result.stdout,
+    stderr: result.stderr + (result.timedOut ? "\n[timeout] 子进程超时被终止\n" : ""),
+    timedOut: result.timedOut,
+  };
+}
+
+/**
+ * proc.exec：{ cmd, args?, cwd?, timeoutMs?, env? } → { exitCode, stdout, stderr, timedOut }。
+ * 纯 argv 无 shell；cwd 相对路径以 ctx.workspace 为基 resolve（缺省 ctx.workspace）；env 经
+ * buildWorkflowChildEnv 统一净化并补真 node bin 目录后叠加 extraEnv；仅正有限 timeoutMs 生效
+ * （到点 SIGTERM 进程组，不延迟 SIGKILL）；启动失败返回 exitCode 2（ENOENT）/ 1（其它 spawn
+ * 错误）结果对象而非 throw，供脚本 world.run 同构消费。
+ */
 async function procExec(input: unknown, ctx: EffectContext): Promise<ProcExecResult> {
   const record = requireRecordInput(input, "proc.exec");
   const cmd = requireNonEmptyStringField(record, "cmd", "proc.exec");
@@ -534,24 +610,18 @@ async function procExec(input: unknown, ctx: EffectContext): Promise<ProcExecRes
   if (argsRaw !== undefined && !isStringArray(argsRaw)) {
     throw invalidInput("proc.exec", `字段 "args" 必须是字符串数组，实际收到 ${describeValue(argsRaw)}`);
   }
-  const args = argsRaw ?? [];
   const cwdRaw = record.cwd;
   if (cwdRaw !== undefined && typeof cwdRaw !== "string") {
     throw invalidInput("proc.exec", `字段 "cwd" 必须是 string，实际收到 ${describeValue(cwdRaw)}`);
   }
-  const timeoutRaw = record.timeoutMs;
-  if (timeoutRaw !== undefined && typeof timeoutRaw !== "number") {
-    throw invalidInput("proc.exec", `字段 "timeoutMs" 必须是 number，实际收到 ${describeValue(timeoutRaw)}`);
-  }
-  const timeoutMs =
-    typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : undefined;
+  const timeoutMs = resolveProcExecTimeout(record.timeoutMs);
   const extraEnv = requireOptionalEnv(record.env);
   if (ctx.signal.aborted) {
     throw new EffectHandlerError("aborted", "proc.exec 在中止状态下拒绝启动（ctx.signal 已 aborted）");
   }
   const result = await spawnAndCollect({
     command: cmd,
-    args,
+    args: argsRaw ?? [],
     options: {
       cwd: cwdRaw !== undefined ? resolveEffectPath(ctx.workspace, cwdRaw) : ctx.workspace,
       stdio: ["ignore", "pipe", "pipe"],
@@ -562,28 +632,7 @@ async function procExec(input: unknown, ctx: EffectContext): Promise<ProcExecRes
     signal: ctx.signal,
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
   });
-  if (result.kind === "spawn-error") {
-    if (isNodeErrorCode(result.error, "ENOENT")) {
-      return {
-        exitCode: 2,
-        stdout: "",
-        stderr: `[cmd-missing] 命令不存在: ${cmd}（不在 PATH）\n`,
-        timedOut: false,
-      };
-    }
-    return {
-      exitCode: 1,
-      stdout: "",
-      stderr: `[spawn-error] ${result.error.message}\n`,
-      timedOut: false,
-    };
-  }
-  return {
-    exitCode: result.timedOut ? PROC_TIMEOUT_EXIT_CODE : (result.code ?? -1),
-    stdout: result.stdout,
-    stderr: result.stderr + (result.timedOut ? "\n[timeout] 子进程超时被终止\n" : ""),
-    timedOut: result.timedOut,
-  };
+  return result.kind === "spawn-error" ? spawnFailureResult(cmd, result.error) : spawnOutcomeToProcResult(result);
 }
 
 /** env.get：{ name } → { value: string | null }（读 process.env，缺失返 null）。 */

@@ -91,8 +91,10 @@ import type { BusClient } from '../services/message-bus/types.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 import { SessionDeliveryTopic, stripDeliveryMarkers } from './session-delivery-topic.js'
 import { ModelTiersSessionMessageHandler } from './model-tiers-message-handler.js'
-import { getWorkflowNextServices } from '../services/workflow-next/event-ingestion.js'
-import { WORKFLOW_NEXT_CONTROL_ACTIONS, type WorkflowNextControlAction } from '../services/workflow-next/control.js'
+// workflow-next 域 RPC 端口（type-only）：实例由组合根 index.ts 构造并注入 ctx，transport
+// 只做参数提取→调接口→组装响应（runtime-layering §2「transport = 纯路由」，不做业务判定）。
+import type { WorkflowNextControl } from '../services/workflow-next/control.js'
+import type { WorkflowNextQueries } from '../services/workflow-next/run-queries.js'
 import { submitReceiptOf } from '../services/session/message-dispatcher.js'
 // 权威拉取与冷读（W2，session.getState 后端）：按会话 id 的薄查询服务。实例由
 // SessionStateProjection 构造期创建并经模块槽 getSessionStateQuery 绑定（构造依赖
@@ -129,6 +131,14 @@ export type ArchiveRpcPort = Pick<
   ArchiveService,
   'archive' | 'unarchive' | 'purgeArchive' | 'purgeArchiveBatch' | 'listArchiveEntries'
 >
+
+/**
+ * workflow-next 域 WS 消费端口（B6 切流终态 + B5/G5-3 拉取）：两个 case（session.workflowAction
+ * 与 session.workflowNextList）的调用窄视图（Pick 收窄——动作词表校验归 control.action，
+ * sessionId 形态校验归 handler 参数提取）。实例由组合根 index.ts 构造并注入 ctx，
+ * transport 不再经 services 模块槽值导入。
+ */
+export type WorkflowNextRpcPort = Pick<WorkflowNextControl, 'action'> & Pick<WorkflowNextQueries, 'list'>
 
 /** Interface for server methods needed by this handler */
 export interface SessionHandlerContext extends MessageHandlerContext {
@@ -229,6 +239,12 @@ export interface SessionHandlerContext extends MessageHandlerContext {
    * 可选：未注入时该 case 报 unsupported（组合根保证注入）。
    */
   genStatsService?: GenStatsService
+  /**
+   * workflow-next 域 RPC 端口（session.workflowAction / session.workflowNextList）：实例由
+   * 组合根 index.ts 构造并注入（可选成员形态对齐 backgroundTasks / getPlanState 先例——
+   * 缺省仅出现在测试最小 mock 中，case 内判空走 workflow_next_unsupported 防御分支）。
+   */
+  workflowNext?: WorkflowNextRpcPort
   /**
    * 投递所有权内核注册表（投递所有权内核 D5，u3a）：delivery.* 六 RPC 与 session.delivery
    * state topic（帧装配数据源）共用。组合根经 server.setServices({ delivery }) 注入
@@ -1391,17 +1407,15 @@ export class SessionMessageHandler {
    *  该会话 pi 的 /workflows 命令（control.action 带 --__req 结果文件回执）。成功回执 ok:true
    *  才回 session.workflowActionDone；回执 ok:false / prompt 失败 / 会话断连由 control.action
    *  抛带 code 的 Error，冒泡 server.ts 中央 catch 转 error envelope（前端 pending reject）。
-   *  services 缺失（装配异常）走 workflow_next_unsupported 防御分支。 */
+   *  transport 只做参数提取→调端口→组装响应（动作词表校验归 control.action）；端口未注入
+   *  （装配异常）走 workflow_next_unsupported 防御分支。 */
   private async handleSessionWorkflowAction(msg: Extract<ClientMessage, { type: 'session.workflowAction' }>, ws: WsType): Promise<void> {
     const { sessionId, action, runId, model } = msg.payload
-    if (!(WORKFLOW_NEXT_CONTROL_ACTIONS as readonly string[]).includes(action)) {
-      return this.ctx.sendError(ws, 'invalid_params', `unknown workflow action ${JSON.stringify(action)}; expected one of ${WORKFLOW_NEXT_CONTROL_ACTIONS.join('|')}`, msg.id, { sessionId })
-    }
-    const services = getWorkflowNextServices()
-    if (services === null) {
+    const workflowNext = this.ctx.workflowNext
+    if (workflowNext === undefined) {
       return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
     }
-    await services.control.action(sessionId, action as WorkflowNextControlAction, runId, model)
+    await workflowNext.action(sessionId, action, runId, model)
     return this.ctx.reply(ws, msg.id, 'session.workflowActionDone', { sessionId, action, runId })
   }
 
@@ -1412,11 +1426,11 @@ export class SessionMessageHandler {
     if (typeof sessionId !== 'string' || !isPiSessionId(sessionId)) {
       return this.ctx.sendError(ws, 'invalid_params', `session.workflowNextList requires a valid sessionId string (got ${JSON.stringify(sessionId)})`, msg.id, typeof sessionId === 'string' && sessionId !== '' ? { sessionId } : undefined)
     }
-    const services = getWorkflowNextServices()
-    if (services === null) {
+    const workflowNext = this.ctx.workflowNext
+    if (workflowNext === undefined) {
       return this.ctx.sendError(ws, 'workflow_next_unsupported', 'workflow-next services not assembled (runtime wiring missing)', msg.id, { sessionId })
     }
-    return this.ctx.reply(ws, msg.id, 'session.workflowNextList', services.queries.list(sessionId))
+    return this.ctx.reply(ws, msg.id, 'session.workflowNextList', workflowNext.list(sessionId))
   }
 
   // ── plan 模式重设计（D1⑥ 冷启动首次拉取 + D5/E9 PlanModeBar 退出命令）──

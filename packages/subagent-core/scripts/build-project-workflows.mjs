@@ -300,69 +300,71 @@ export function translateNativeAsk(src, schemaKeys, name, opts = {}) {
     return { nameText: textOf(ctorCall.arguments[0]), personaText: textOf(ctorCall.arguments[1]) };
   };
 
-  const visit = (node) => {
-    if (isAskCall(node)) {
-      const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
-      const receiver = node.expression.expression;
-      let nameText;
-      let personaText;
-      if (ts.isIdentifier(receiver)) {
-        const decl = resolveVariableDeclaration(sf, receiver);
-        if (decl === undefined) fail(line, `ask 接收方 ${receiver.text} 解析不到词法绑定的 const/let 声明（动态句柄或参数遮蔽）`);
-        if (decl === "ambiguous") fail(line, `ask 接收方 ${receiver.text} 同层作用域存在多个同名声明，绑定不唯一`);
-        let entry = consumedBindings.get(decl);
-        if (entry === undefined) {
-          let ctorCall;
-          if (decl.initializer !== undefined) {
-            if (!isAgentConstructorCall(decl.initializer)) fail(line, `句柄 ${receiver.text} 初始化器非 agent(n, p) constructor 形态`);
-            ctorCall = decl.initializer;
-            const secondWrite = findAssignmentToBinding(decl);
-            if (secondWrite !== undefined) fail(line, `句柄 ${receiver.text} 同一词法绑定存在第二个 constructor 写点（初始化器 + 赋值）`);
-          } else {
-            const assigns = collectAssignmentsToBinding(decl);
-            if (assigns.length === 0) fail(line, `无初始化声明 ${receiver.text} 无同块赋值可配对（声明-赋值不能唯一配对）`);
-            if (assigns.length > 1) fail(line, `无初始化声明 ${receiver.text} 存在 ${assigns.length} 个赋值写点，不能唯一配对`);
-            const assign = assigns[0];
-            if (!ts.isExpressionStatement(assign.parent)) fail(line, `声明-赋值写点宿主非独立语句（${receiver.text}）——形态契约外`);
-            if (scopeOwnerOf(assign) !== scopeOwnerOf(decl.parent)) fail(line, `声明-赋值配对跨块（${receiver.text}）——仅支持同一块内配对`);
-            ctorCall = assign.right;
-            edits.push(removalEditOf(assign.parent));
-          }
-          entry = { handleName: receiver.text, ctorCall };
-          consumedBindings.set(decl, entry);
-          edits.push(removalEditOf(getDeclarationStatement(decl)));
-        }
-        ({ nameText, personaText } = namePersonaOf(entry.ctorCall, line));
-      } else if (isAgentConstructorCall(receiver)) {
-        ({ nameText, personaText } = namePersonaOf(receiver, line));
-      } else {
-        fail(line, `ask 接收方既非词法句柄也非直接 agent(n, p) 链式调用，无法静态翻译`);
-      }
-
-      let typeText;
-      let schemaSnippet;
-      let promptText;
-      if (node.typeArguments !== undefined && node.typeArguments.length > 0) {
-        if (node.typeArguments.length !== 1) fail(line, `ask 类型参数 > 1 个`);
-        typeText = src.slice(node.typeArguments[0].getStart(sf), node.typeArguments[0].getEnd());
-        if (node.arguments.length !== 1) fail(line, `带 typeKey 的 ask 实参必须恰为 1 个（prompt）`);
-        promptText = textOf(node.arguments[0]);
-      } else if (node.arguments.length === 2 && ts.isStringLiteral(node.arguments[0])) {
-        typeText = node.arguments[0].text;
-        promptText = textOf(node.arguments[1]);
-      } else if (node.arguments.length === 1) {
-        promptText = textOf(node.arguments[0]);
-      } else {
-        fail(line, `ask 实参形态不在契约内（${node.arguments.length} 参；支持 .ask<T>(prompt) / .ask(prompt) / .ask("Key", prompt)）`);
-      }
-      schemaSnippet = resolveSchemaFor(typeText, line);
-
-      const replacement = `(async () => {\n  const __wfAskPromptArg = (${promptText});\n` +
-        `  const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\\n") : __wfAskPromptArg;\n` +
-        `  const __wfAskRaw = await agent({ name: ${nameText}, prompt: ${personaText} + "\\n\\n" + __wfAskPrompt + "\\n\\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。"${schemaSnippet} });\n` +
-        `  return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };\n})()`;
-      edits.push({ start: node.getStart(sf), end: node.getEnd(), text: replacement });
+  // 句柄形态二选一：词法绑定句柄（解析其 constructor 调用并登记移除编辑）或直接 agent(n, p) 链式调用
+  const resolveAskTarget = (receiver, line) => {
+    if (!ts.isIdentifier(receiver)) {
+      if (isAgentConstructorCall(receiver)) return namePersonaOf(receiver, line);
+      fail(line, `ask 接收方既非词法句柄也非直接 agent(n, p) 链式调用，无法静态翻译`);
     }
+    const decl = resolveVariableDeclaration(sf, receiver);
+    if (decl === undefined) fail(line, `ask 接收方 ${receiver.text} 解析不到词法绑定的 const/let 声明（动态句柄或参数遮蔽）`);
+    if (decl === "ambiguous") fail(line, `ask 接收方 ${receiver.text} 同层作用域存在多个同名声明，绑定不唯一`);
+    let entry = consumedBindings.get(decl);
+    if (entry !== undefined) return namePersonaOf(entry.ctorCall, line);
+    const ctorCall = resolveHandleCtorCall(receiver, decl, line);
+    entry = { handleName: receiver.text, ctorCall };
+    consumedBindings.set(decl, entry);
+    edits.push(removalEditOf(getDeclarationStatement(decl)));
+    return namePersonaOf(entry.ctorCall, line);
+  };
+
+  // 句柄 constructor 写点：有初始化器 = 初始化器（校验唯一写点）；无初始化器 = 唯一同块赋值写点
+  const resolveHandleCtorCall = (receiver, decl, line) => {
+    if (decl.initializer !== undefined) {
+      if (!isAgentConstructorCall(decl.initializer)) fail(line, `句柄 ${receiver.text} 初始化器非 agent(n, p) constructor 形态`);
+      const secondWrite = findAssignmentToBinding(decl);
+      if (secondWrite !== undefined) fail(line, `句柄 ${receiver.text} 同一词法绑定存在第二个 constructor 写点（初始化器 + 赋值）`);
+      return decl.initializer;
+    }
+    const assigns = collectAssignmentsToBinding(decl);
+    if (assigns.length === 0) fail(line, `无初始化声明 ${receiver.text} 无同块赋值可配对（声明-赋值不能唯一配对）`);
+    if (assigns.length > 1) fail(line, `无初始化声明 ${receiver.text} 存在 ${assigns.length} 个赋值写点，不能唯一配对`);
+    const assign = assigns[0];
+    if (!ts.isExpressionStatement(assign.parent)) fail(line, `声明-赋值写点宿主非独立语句（${receiver.text}）——形态契约外`);
+    if (scopeOwnerOf(assign) !== scopeOwnerOf(decl.parent)) fail(line, `声明-赋值配对跨块（${receiver.text}）——仅支持同一块内配对`);
+    edits.push(removalEditOf(assign.parent));
+    return assign.right;
+  };
+
+  // ask 实参形态三选一：.ask<T>(prompt) / .ask("Key", prompt) / .ask(prompt)
+  const resolveAskPrompt = (node, line) => {
+    if (node.typeArguments !== undefined && node.typeArguments.length > 0) {
+      if (node.typeArguments.length !== 1) fail(line, `ask 类型参数 > 1 个`);
+      const typeText = src.slice(node.typeArguments[0].getStart(sf), node.typeArguments[0].getEnd());
+      if (node.arguments.length !== 1) fail(line, `带 typeKey 的 ask 实参必须恰为 1 个（prompt）`);
+      return { typeText, promptText: textOf(node.arguments[0]) };
+    }
+    if (node.arguments.length === 2 && ts.isStringLiteral(node.arguments[0])) {
+      return { typeText: node.arguments[0].text, promptText: textOf(node.arguments[1]) };
+    }
+    if (node.arguments.length === 1) return { typeText: undefined, promptText: textOf(node.arguments[0]) };
+    fail(line, `ask 实参形态不在契约内（${node.arguments.length} 参；支持 .ask<T>(prompt) / .ask(prompt) / .ask("Key", prompt)）`);
+  };
+
+  const translateAskCall = (node) => {
+    const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line;
+    const { nameText, personaText } = resolveAskTarget(node.expression.expression, line);
+    const { typeText, promptText } = resolveAskPrompt(node, line);
+    const schemaSnippet = resolveSchemaFor(typeText, line);
+    const replacement = `(async () => {\n  const __wfAskPromptArg = (${promptText});\n` +
+      `  const __wfAskPrompt = Array.isArray(__wfAskPromptArg) ? __wfAskPromptArg.join("\\n") : __wfAskPromptArg;\n` +
+      `  const __wfAskRaw = await agent({ name: ${nameText}, prompt: ${personaText} + "\\n\\n" + __wfAskPrompt + "\\n\\n提交契约（无例外）：以 structured_output 工具调用提交最终 JSON；该调用必须是本回合最后一个动作——调用后立即结束回合，不再输出任何文字 / 总结 / 复述。"${schemaSnippet} });\n` +
+      `  return __wfAskRaw.ok === true ? __wfAskRaw.value : { __invalidAsk: (__wfAskRaw.error && typeof __wfAskRaw.error.code === "string" ? __wfAskRaw.error.code : "step_failed") + ": " + (__wfAskRaw.error && typeof __wfAskRaw.error.message === "string" ? __wfAskRaw.error.message : "step failed without an error message") };\n})()`;
+    edits.push({ start: node.getStart(sf), end: node.getEnd(), text: replacement });
+  };
+
+  const visit = (node) => {
+    if (isAskCall(node)) translateAskCall(node);
     ts.forEachChild(node, visit);
   };
   visit(sf);
@@ -503,8 +505,8 @@ function assertNoLocalPath(content, label) {
   }
 }
 
-function assertPiModuleAndFacadeContract(piOut, name) {
-  const sf = parseSourceAst(piOut, `${name}.js`, ts.ScriptKind.JS);
+/** 顶层声明名收集 + 模块语法（import/export）位置扫描。 */
+function collectTopLevelDecls(sf) {
   const moduleSyntax = [];
   const topDecls = [];
   for (const st of sf.statements) {
@@ -515,10 +517,18 @@ function assertPiModuleAndFacadeContract(piOut, name) {
       for (const d of st.declarationList.declarations) {
         if (ts.isIdentifier(d.name)) topDecls.push(d.name.text);
       }
-    } else if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name !== undefined) {
+      continue;
+    }
+    if ((ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st)) && st.name !== undefined) {
       topDecls.push(st.name.text);
     }
   }
+  return { moduleSyntax, topDecls };
+}
+
+function assertPiModuleAndFacadeContract(piOut, name) {
+  const sf = parseSourceAst(piOut, `${name}.js`, ts.ScriptKind.JS);
+  const { moduleSyntax, topDecls } = collectTopLevelDecls(sf);
   if (moduleSyntax.length > 0) {
     throw new Error(`${name}: pi 产物含 import/export 语句（沙箱单文件脚本禁止模块声明）`);
   }
@@ -539,30 +549,30 @@ function assertPiModuleAndFacadeContract(piOut, name) {
   assertNoLocalPath(piOut, `${name}.js`);
 }
 
-function checkObservationContract(name, shared, obsLayer, zcOut, piOut, errors) {
-  const stageHits = [...shared.matchAll(/initObservation\("([^"]+)",\s*"([^"]+)"/g)];
-  if (stageHits.length === 0) {
-    if (name !== "wait-until") errors.push(`${name}: 缺少 initObservation 接入（仅 NO_AGENT 机器检查型 workflow 允许未接入）`);
-    return;
-  }
-  const stageSet = new Set(stageHits.map((m) => m[2]));
+/** 观测 step 调用点提取（字面 obsBegin/withStage 优先，其次 const STEP_IDS 数组）。 */
+function obsStepExtractor(text) {
+  const literal = [...text.matchAll(/\b(?:obsBegin|withStage)\("([A-Za-z0-9-]+)"/g)].map((m) => m[1]);
+  if (literal.length > 0) return literal.sort();
+  const arr = text.match(/const STEP_IDS = \[([^\]]*)\]/);
+  if (arr !== null) return [...arr[1].matchAll(/"([A-Za-z0-9-]+)"/g)].map((m) => m[1]).sort();
+  return [];
+}
+
+/** 词表核对（stage / step 集合 + skill）。 */
+function checkObservationVocab(name, stageHits, stageSet, sharedSteps, errors) {
   for (const m of stageHits) {
     if (!OBS_SKILLS.has(m[1])) errors.push(`${name}: 观测 skill「${m[1]}」不在词表`);
   }
-  const stepExtractor = (text) => {
-    const literal = [...text.matchAll(/\b(?:obsBegin|withStage)\("([A-Za-z0-9-]+)"/g)].map((m) => m[1]);
-    if (literal.length > 0) return literal.sort();
-    const arr = text.match(/const STEP_IDS = \[([^\]]*)\]/);
-    if (arr !== null) return [...arr[1].matchAll(/"([A-Za-z0-9-]+)"/g)].map((m) => m[1]).sort();
-    return [];
-  };
-  const sharedSteps = stepExtractor(shared);
   for (const st of stageSet) {
     if (!OBS_STAGES.has(st)) errors.push(`${name}: 观测 stage「${st}」不在词表`);
   }
   for (const s of sharedSteps) {
     if (!OBS_STEPS.has(s)) errors.push(`${name}: 观测 step「${s}」不在词表`);
   }
+}
+
+/** 观测边界事件与终态出口 + 事件契约字段 + obsSafeId 正则一致性核对。 */
+function checkObservationContractFields(name, shared, obsLayer, sharedSteps, errors) {
   if (!sharedSteps.includes("execution") && !/obsEmit\("execution"/.test(shared)) {
     errors.push(`${name}: 观测已接入但无 execution 级边界事件`);
   }
@@ -576,11 +586,21 @@ function checkObservationContract(name, shared, obsLayer, zcOut, piOut, errors) 
   if (idRule(obsLayer) !== OBS_SAFE_ID_RULE) {
     errors.push(`${name}: 观测层 obsSafeId 正则与仓内契约 ${OBS_SAFE_ID_RULE} 不一致（实际 ${idRule(obsLayer) || "未提取"}）`);
   }
-  const zcSteps = stepExtractor(zcOut);
-  const piSteps = stepExtractor(piOut);
+}
+
+function checkObservationContract(name, shared, obsLayer, zcOut, piOut, errors) {
+  const stageHits = [...shared.matchAll(/initObservation\("([^"]+)",\s*"([^"]+)"/g)];
+  if (stageHits.length === 0) {
+    if (name !== "wait-until") errors.push(`${name}: 缺少 initObservation 接入（仅 NO_AGENT 机器检查型 workflow 允许未接入）`);
+    return;
+  }
+  const stageSet = new Set(stageHits.map((m) => m[2]));
+  const sharedSteps = obsStepExtractor(shared);
+  checkObservationVocab(name, stageHits, stageSet, sharedSteps, errors);
+  checkObservationContractFields(name, shared, obsLayer, sharedSteps, errors);
   const sameSet = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
-  if (!sameSet(sharedSteps, zcSteps)) errors.push(`${name}: zcode 产物观测步骤调用点与 shared 不一致`);
-  if (!sameSet(sharedSteps, piSteps)) errors.push(`${name}: pi 产物观测步骤调用点与 shared 不一致`);
+  if (!sameSet(sharedSteps, obsStepExtractor(zcOut))) errors.push(`${name}: zcode 产物观测步骤调用点与 shared 不一致`);
+  if (!sameSet(sharedSteps, obsStepExtractor(piOut))) errors.push(`${name}: pi 产物观测步骤调用点与 shared 不一致`);
 }
 
 function preparePiShared(shared, name) {

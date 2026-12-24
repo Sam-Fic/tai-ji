@@ -170,6 +170,11 @@ import { WorkflowNextProjection } from './services/workflow-next/run-projection.
 import { WorkflowNextQueries } from './services/workflow-next/run-queries.js'
 import { WorkflowNextControl } from './services/workflow-next/control.js'
 import { setWorkflowNextServices } from './services/workflow-next/event-ingestion.js'
+// workflow-next 域的 IO 实装（C-comm-03：services 层零 node:fs，投影/控制面 IO 端口由
+// 组合根装配 infra 实装；transport 的 RPC 端口类型取 handle 边界声明）。
+import { createWorkflowNextProjectionIo } from './infra/workflow-next/projection-io.js'
+import { createWorkflowNextActionReplyIo } from './infra/workflow-next/action-reply-io.js'
+import type { WorkflowNextRpcPort } from './transport/session-message-handler.js'
 import { getAppVersion } from './services/plugin-service/plugin-version-checker.js'
 import { FsExecutor } from './infra/fs-executor.js'
 import { RecentWorkspacesStore } from './services/workspace/recent-workspaces-store.js'
@@ -1596,10 +1601,14 @@ async function main(): Promise<void> {
   // ── workflow-next 域装配（B6 切流终态 + P0-2/P1-8/P1-10 接线）：恒注册只读投影、推送
   // ingestion 与控制面。全部显式传 getDataDir()（裸跑无 TAIJI_AGENT_DATA_DIR 也不回落宿主
   // core_host_not_configured）；ops 非活跃门控 = pm.getClient(sessionId) !== undefined。
+  // RPC 端口（workflowNextRpc）经 setServices 注入 transport ctx（runtime-layering §2：
+  // transport 不以值导入碰 services 模块槽）。
+  let workflowNextRpc: WorkflowNextRpcPort | undefined
   {
     const dataDir = getDataDir()
     const workflowNextProjection = new WorkflowNextProjection({
       dataDir,
+      io: createWorkflowNextProjectionIo(dataDir),
       isSessionActive: (sessionId) => {
         const client = pm.getClient(sessionId)
         return client !== undefined && !client.exited
@@ -1625,15 +1634,22 @@ async function main(): Promise<void> {
           },
         ),
     })
+    const workflowNextQueries = new WorkflowNextQueries({ projection: workflowNextProjection })
+    const workflowNextControl = new WorkflowNextControl({
+      getClient: (sessionId) => pm.getClient(sessionId),
+      replyIo: createWorkflowNextActionReplyIo(),
+      dataDir,
+    })
     setWorkflowNextServices({
       projection: workflowNextProjection,
-      queries: new WorkflowNextQueries({ projection: workflowNextProjection }),
-      control: new WorkflowNextControl({
-        getClient: (sessionId) => pm.getClient(sessionId),
-        dataDir,
-      }),
+      queries: workflowNextQueries,
+      control: workflowNextControl,
       publish: (sessionId, message) => messageBus.publish(sessionId, message),
     })
+    workflowNextRpc = {
+      action: workflowNextControl.action.bind(workflowNextControl),
+      list: workflowNextQueries.list.bind(workflowNextQueries),
+    }
     sessionService.setOnSessionDestroyed((summary) => {
       workflowNextProjection.dropSession(summary.id)
     })
@@ -2027,6 +2043,9 @@ async function main(): Promise<void> {
     // [subagent-model-switch U6] subagent.setModel 路由依赖（§7.1.1 通道生产适配器，
     // 上方构造；缺席时 handler 恒回 unwired 可操作错误的兜底自此不可达）。
     subagentModelSwitchGateway,
+    // workflow-next 域 RPC 端口（上方 workflow-next 块装配的 control.action / queries.list；
+    // transport 只做参数提取→调接口→组装响应）。
+    workflowNext: workflowNextRpc,
   })
 
   // Graceful shutdown on signals

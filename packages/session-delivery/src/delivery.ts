@@ -347,9 +347,11 @@ export function createDelivery(
 
   /**
    * 设计内等待收尾：port.send 返回 `{ accepted: false, deferred }`（消息从未注入底层
-   * 通道）时，不计首败——条目留队（移队尾等投递端下一边沿重提，窗口结束的 flush 承诺
+   * 通道）时，不计首败——条目留在原位等投递端下一边沿重提（窗口结束的 flush 承诺
    * 重投）、checked waiter 按「受理未知按成功」resolve（不挂死）、非 checked 条目
    * 零通知。本回合不主动 pump：提交窗未结束时重投必再次被 hold（同步循环）。
+   * 不移队尾（与失败分流）：设计内等待期间窗口内所有条目都不可投，移队尾会把后提交的
+   * 条目顶到前面，窗口结束 flush 时按错序投递（V1「压缩中发送按序必达」不变量）。
    */
   function onSendDeferred(e: KernelEntry, reason: DeliveryDeferReason): void {
     if (disposed) return
@@ -358,7 +360,6 @@ export function createDelivery(
       e.acceptWaiter = undefined
       waiter.resolve()
     }
-    if (inRegistry(e)) demote(e)
     warn(
       `port.send deferred (designed-in wait, reason=${reason}); entry stays queued for next dispatch edge`,
     )

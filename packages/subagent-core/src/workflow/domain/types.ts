@@ -10,7 +10,7 @@
  * displayScriptPath/declaredPhases/executionId、run 级 usageTotal 存储字段等）不得回加。
  * 不设任何硬截断常量（D10/I9：不设条数 / 字符上限，大结果走 spill 无损外置）。
  *
- * 错误码 / 原因词表单源 = shared workflow-next（core 经 `@taiji/shared/workflow-next`
+ * 错误码 / 原因词表单源 = @zhushanwen/extension-protocol/workflow-contract（core 经该
  * 子路径引用），本文件只引用不重定义。
  */
 
@@ -27,9 +27,9 @@ import type {
   WorkflowOpErrorCode,
   WorkflowOpErrorReason,
   WorkflowRunSpec,
-} from "@taiji/shared/workflow-next";
+} from "@zhushanwen/extension-protocol/workflow-contract";
 
-// 词表与值对象的单源 = shared workflow-next（core 经子路径引用并重导出，禁两处各写一份）。
+// 词表与值对象的单源 = @zhushanwen/extension-protocol/workflow-contract（core 经子路径引用并重导出，禁两处各写一份）。
 export {
   RUN_STATUSES,
   TERMINAL_RUN_STATUSES,
@@ -37,7 +37,7 @@ export {
   STEP_STATUSES,
   STEP_SETTLED_OUTCOMES,
   INTERRUPT_REASONS,
-} from "@taiji/shared/workflow-next";
+} from "@zhushanwen/extension-protocol/workflow-contract";
 export type {
   RunStatus,
   TerminalRunStatus,
@@ -53,7 +53,7 @@ export type {
   SpillRef,
   StepOutcomeEnvelope,
   WorkflowRunSpec,
-} from "@taiji/shared/workflow-next";
+} from "@zhushanwen/extension-protocol/workflow-contract";
 
 /** owner 活性判定三态（isOwnerAlive 返回值；unknown = fail-closed 不猜测）。 */
 export type OwnerLiveness = "alive" | "dead" | "unknown";

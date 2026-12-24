@@ -30,10 +30,14 @@
       "packages/extension-protocol/src/extensions/subagent-notify/**",
       "packages/extension-protocol/src/extensions/subagent-projection/**",
       "packages/extension-protocol/src/model-tiers.ts",
-      "packages/extension-protocol/src/model-ref.ts"
+      "packages/extension-protocol/src/model-ref.ts",
+      "packages/extension-protocol/src/workflow-contract.ts"
     ],
     "runtime": [
       "packages/runtime/src/infra/subagent-control/**",
+      "packages/runtime/src/infra/workflow-next/**",
+      "packages/runtime/src/services/ports/workflow-next-action-reply-io.ts",
+      "packages/runtime/src/services/ports/workflow-next-projection-io.ts",
       "packages/runtime/src/transport/subagent-message-handler.ts",
       "packages/runtime/src/services/session/subagent-extractor.ts",
       "packages/runtime/src/services/session/subagent-status.ts",
@@ -50,7 +54,6 @@
       "packages/renderer/src/components/panel/SubagentTab.vue",
       "packages/renderer/src/components/panel/workflow-viz/**",
       "packages/renderer/src/stores/workflow-next.ts",
-      "packages/renderer/src/stores/workflow-next.test.ts",
       "packages/renderer/src/stores/workflow-set-model.ts",
       "packages/renderer/src/components/panel/workflow-next/**",
       "packages/renderer/src/i18n/locales/en-US/workflow-next.ts",
@@ -86,7 +89,6 @@
     "packages/runtime/src/__tests__/subagent-engine-history.test.ts",
     "packages/runtime/src/infra/subagent-model-gateway.test.ts",
     "packages/runtime/src/services/session/__tests__/session-service-subagent-stream-state.test.ts",
-    "packages/runtime/src/services/session/__tests__/workflow-member-running.test.ts",
     "packages/runtime/src/services/session/__tests__/trace-sync.test.ts",
     "packages/runtime/src/transport/__tests__/server-vid-guard.test.ts",
     "packages/runtime/test/subagent-extractor.test.ts",
@@ -94,6 +96,7 @@
     "packages/shared/src/__tests__/subagent.test.ts",
     "packages/shared/src/__tests__/vid-rpc-gate.test.ts",
     "packages/shared/src/__tests__/virtual-session-id.test.ts",
+    "packages/shared/src/__tests__/workflow-next.test.ts",
     "packages/subagent-core/src/**",
     "packages/subagent-engine-sdk/src/**",
     "packages/zcode-subagent-cli/src/**",
@@ -102,13 +105,10 @@
     "packages/subagent-core/src/execution/__tests__/model-tiers.test.ts",
     "packages/runtime/src/__tests__/model-tiers-store.test.ts",
     "packages/runtime/src/__tests__/model-tiers-store-behavior.test.ts",
-    "packages/renderer/src/stores/workflow-next.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/control.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/event-ingestion.test.ts",
+    "packages/runtime/src/services/workflow-next/__tests__/event-contract-closure.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/run-projection.test.ts",
-    "packages/runtime/src/services/workflow-next/__tests__/run-queries.test.ts",
     "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts",
-    "packages/renderer/src/components/panel/workflow-next/__tests__/workflow-set-model-popover.test.ts"
+    "packages/renderer/src/__tests__/stores/workflow-next-partition-reactivity.test.ts"
   ],
   "sharedBy": {},
   "contracts": [

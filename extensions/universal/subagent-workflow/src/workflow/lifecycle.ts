@@ -44,8 +44,9 @@ import { deleteLastEngineBaseline, setLastEngineBaseline } from "./engine-baseli
 
 const logger = getLogger("workflow-next-lifecycle");
 
-/** 通知对账的进程内已投递窗（本进程去重；跨进程幂等由 delivery-port notifyId 承接）。 */
-const notifiedRunIds = new Set<string>();
+/** 通知对账的进程内已投递窗（本进程去重；跨进程幂等由 delivery-port notifyId 承接）。
+ * 登记：docs/architecture/data-source-registry.md #138（权威源 / 写点 / 清理语义以该条目为准）。 */
+const notifiedRunIds = new Set<string>(); // @data-owner #138
 
 /** 生命周期装配 seam：生产缺省 = session-lifecycle 全量装配；测试注入 no-op 驱动探活/清理链。 */
 export interface WorkflowNextLifecycleDeps { // oe-exempt:20261221:framework:生命周期装配依赖注入契约（测试 seam 先立，单实现常态）
@@ -82,6 +83,9 @@ export function setupWorkflowNextLifecycle(pi: ExtensionAPI, deps: WorkflowNextL
       });
     }
     bindMainSessionIdOf(ctx);
+    // 首帧托盘推送挂绑定之后（托盘 attach handler 先注册先执行但不自推；绑定前读投影
+    // 无会话归属事实）。
+    processSlot().hooks?.scheduleTrayPush();
     if (assembledResult && assembledResult.lastEngine !== undefined) {
       setLastEngineBaseline(assembledResult.sessionId, assembledResult.lastEngine);
     }

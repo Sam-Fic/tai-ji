@@ -6,7 +6,7 @@ import { PiAgentEndEvent, PiAgentSettledEvent, PiEntryAppendedEvent, PiHistoryMe
 import { applyEntryEndTimes, computeActivePathEntries, mapSessionEntries } from '../session-entry-mapper.js';
 import { expectCompleteMessage } from './event-adapter-test-helpers';
 import type { Message } from '@taiji/shared';
-import { LOG_REPORT_ACK, SUBAGENT_LOG_MARKER, type SubagentLogReport } from '@zhushanwen/extension-protocol';
+import { ARTIFACT_MARKER, LOG_REPORT_ACK, SUBAGENT_LOG_MARKER, type SubagentLogReport } from '@zhushanwen/extension-protocol';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
@@ -1521,3 +1521,293 @@ describe('mapSessionEntries leafId 参数（活跃路径裁剪接入，message-r
 })
 });
 });
+
+
+// ======================================================================
+// coverage: 容器边界翻译 / 旁路异常隔离 / DEBUG 原始事件日志
+// ======================================================================
+describe('translate 边界分支（toolcall_end 缺锚点 / widget 清除 / error / compaction 生命周期）', () => {
+  it('toolcall_end 缺 toolCall.id 或缺 contentIndex → noop（顺序锚点不产出）', () => {
+    const noToolCall = translate(
+      { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', contentIndex: 0 } } as unknown as PiEvent,
+      'sid-edge',
+    )
+    expect(noToolCall).toEqual([{ kind: 'noop' }])
+    const noIndex = translate(
+      { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', toolCall: { type: 'toolCall', id: 'tc-1' } } } as unknown as PiEvent,
+      'sid-edge',
+    )
+    expect(noIndex).toEqual([{ kind: 'noop' }])
+  })
+
+  it('setWidget 空 widgetLines → extension:widgetGui gui:null（清除语义）', () => {
+    const events = translate(
+      { type: 'extension_ui_request', method: 'setWidget', widgetKey: 'w-clear' } as unknown as PiEvent,
+      'sid-widget',
+    )
+    expect(events).toEqual([
+      {
+        kind: 'message',
+        message: { type: 'extension:widgetGui', payload: { sessionId: 'sid-widget', widgetKey: 'w-clear', gui: null } },
+      },
+    ])
+  })
+
+  it('error 事件透传为 message.error（sessionId + message）', () => {
+    const events = translate({ type: 'error', message: 'provider boom' } as unknown as PiEvent, 'sid-err')
+    expect(events).toEqual([
+      { kind: 'message', message: { type: 'message.error', payload: { sessionId: 'sid-err', message: 'provider boom' } } },
+    ])
+  })
+
+  it('compaction_start / compaction_end 产出 compaction 生命周期中间事件（errorMessage 可选透传）', () => {
+    expect(translate({ type: 'compaction_start', reason: 'manual' } as unknown as PiEvent, 'sid-c')).toEqual([
+      { kind: 'compaction-start', reason: 'manual' },
+    ])
+    const end = translate(
+      {
+        type: 'compaction_end',
+        reason: 'threshold',
+        result: { summary: 's', tokensBefore: 10, estimatedTokensAfter: 5 },
+        aborted: false,
+        errorMessage: 'boom',
+      } as unknown as PiEvent,
+      'sid-c',
+    )
+    expect(end).toEqual([
+      {
+        kind: 'compaction-end',
+        reason: 'threshold',
+        result: { summary: 's', tokensBefore: 10, estimatedTokensAfter: 5 },
+        aborted: false,
+        errorMessage: 'boom',
+      },
+    ])
+    const endNoErr = translate(
+      { type: 'compaction_end', reason: 'manual', result: undefined, aborted: true } as unknown as PiEvent,
+      'sid-c',
+    )
+    expect(endNoErr).toEqual([{ kind: 'compaction-end', reason: 'manual', result: undefined, aborted: true }])
+  })
+
+  it('DEBUG_PI_EVENTS=1 时打印原始事件全貌（含循环引用降级日志）', async () => {
+    const prev = process.env.TAIJI_DEBUG_PI_EVENTS
+    process.env.TAIJI_DEBUG_PI_EVENTS = '1'
+    try {
+      vi.resetModules()
+      const mod = await import('../event-adapter.js')
+      const logs: string[] = []
+      const spy = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+        logs.push(args.map(String).join(' '))
+      })
+      try {
+        mod.translate({ type: 'agent_start' } as unknown as Parameters<typeof mod.translate>[0], 'sid-debug')
+        const cyclic: Record<string, unknown> = { type: 'agent_start' }
+        cyclic.self = cyclic
+        mod.translate(cyclic as unknown as Parameters<typeof mod.translate>[0], 'sid-debug')
+      } finally {
+        spy.mockRestore()
+      }
+      expect(logs.some((l) => l.includes('[PiEvent:raw] type=agent_start sid=sid-debug'))).toBe(true)
+      expect(logs.some((l) => l.includes('(JSON.stringify failed)'))).toBe(true)
+    } finally {
+      if (prev === undefined) delete process.env.TAIJI_DEBUG_PI_EVENTS
+      else process.env.TAIJI_DEBUG_PI_EVENTS = prev
+      vi.resetModules()
+    }
+  })
+})
+
+describe('EventAdapter 旁路与异常隔离（artifact marker / reconcile / background / log-report / interpret）', () => {
+  function attachWith(clientOverrides: Partial<PiEventClient> = {}) {
+    const interpret = vi.fn()
+    let listener: ((e: unknown) => void) | undefined
+    const client: PiEventClient = {
+      onEvent: (l) => {
+        listener = l
+        return () => undefined
+      },
+      ...clientOverrides,
+    }
+    return {
+      interpret,
+      client,
+      emit: (event: unknown) => listener?.(event),
+    }
+  }
+
+  it('ARTIFACT_MARKER select 帧旁路：合法 payload 透传 action/params；畸形 payload 归 __malformed__；均不进翻译', () => {
+    const requests: Array<{ requestId: string; sessionId: string; action: string; params: Record<string, unknown> }> = []
+    const interpret = vi.fn()
+    let listener: ((e: unknown) => void) | undefined
+    const client: PiEventClient = {
+      onEvent: (l) => {
+        listener = l
+        return () => undefined
+      },
+    }
+    const adapter = new EventAdapter('sid-art', interpret, undefined, undefined, undefined, (requestId, sessionId, action, params) => {
+      requests.push({ requestId, sessionId, action, params })
+    })
+    adapter.attach(client)
+    const emit = (e: unknown) => listener?.(e)
+
+    emit({
+      type: 'extension_ui_request',
+      method: 'select',
+      id: 'req-art-1',
+      title: ARTIFACT_MARKER,
+      options: [JSON.stringify({ action: 'present', params: { key: { providerId: 'file', artifactId: 'index.html' } } })],
+    })
+    expect(requests).toEqual([
+      { requestId: 'req-art-1', sessionId: 'sid-art', action: 'present', params: { key: { providerId: 'file', artifactId: 'index.html' } } },
+    ])
+
+    emit({
+      type: 'extension_ui_request',
+      method: 'select',
+      id: 'req-art-2',
+      title: ARTIFACT_MARKER,
+      options: [JSON.stringify({ action: 'register', params: {} })],
+    })
+    expect(requests[1]).toEqual({ requestId: 'req-art-2', sessionId: 'sid-art', action: '__malformed__', params: {} })
+    expect(interpret).not.toHaveBeenCalled()
+
+    // 非 marker select（其它 title）不进入 artifact marker 旁路 → 照常翻译并进入 interpret
+    emit({ type: 'extension_ui_request', method: 'select', id: 'req-other', title: 'other-marker', options: ['x'] })
+    expect(requests).toHaveLength(2)
+    expect(interpret).toHaveBeenCalledTimes(1)
+  })
+
+  it('artifact 对账边沿：tool_execution_end / background-bash message_start 触发 reconcile；检查异常仅 warn', () => {
+    const reconcileCalls: string[] = []
+    const interpret = vi.fn()
+    let listener: ((e: unknown) => void) | undefined
+    const client: PiEventClient = {
+      onEvent: (l) => {
+        listener = l
+        return () => undefined
+      },
+    }
+    const adapter = new EventAdapter('sid-rec', interpret, undefined, undefined, (sid) => reconcileCalls.push(sid))
+    adapter.attach(client)
+    const emit = (e: unknown) => listener?.(e)
+
+    emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'read', result: {}, isError: false })
+    emit({ type: 'message_start', message: { role: 'custom', customType: 'background-bash', content: 'x' } })
+    emit({ type: 'agent_start' })
+    expect(reconcileCalls).toEqual(['sid-rec', 'sid-rec'])
+
+    // 边沿检查抛错：warn 留痕且不干扰事件流
+    const warns: string[] = []
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warns.push(args.map(String).join(' '))
+    })
+    let throwOnce = true
+    const flaky = {
+      get type(): string {
+        if (throwOnce) {
+          throwOnce = false
+          throw new Error('malformed event shape')
+        }
+        return 'agent_start'
+      },
+    }
+    try {
+      expect(() => emit(flaky)).not.toThrow()
+    } finally {
+      warnSpy.mockRestore()
+    }
+    expect(warns.some((w) => w.includes('artifact reconcile edge check failed'))).toBe(true)
+  })
+
+  it('后台任务旁路检查抛错 → warn 留痕且不干扰事件流', () => {
+    const activity = vi.fn()
+    const interpret = vi.fn()
+    let listener: ((e: unknown) => void) | undefined
+    const client: PiEventClient = {
+      onEvent: (l) => {
+        listener = l
+        return () => undefined
+      },
+    }
+    const adapter = new EventAdapter('sid-bg', interpret, activity)
+    adapter.attach(client)
+    const warns: string[] = []
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warns.push(args.map(String).join(' '))
+    })
+    let throwOnce = true
+    const flaky = {
+      get type(): string {
+        if (throwOnce) {
+          throwOnce = false
+          throw new Error('background event shape')
+        }
+        return 'agent_start'
+      },
+    }
+    try {
+      expect(() => listener?.(flaky)).not.toThrow()
+    } finally {
+      warnSpy.mockRestore()
+    }
+    expect(warns.some((w) => w.includes('background-task activity bypass check failed'))).toBe(true)
+    expect(activity).not.toHaveBeenCalled()
+  })
+
+  it('interpret 抛错被隔离（logInterpretFailure 留痕，订阅存活后续事件照常投递）', () => {
+    const interpret = vi.fn(() => {
+      throw new Error('interpret boom')
+    })
+    let listener: ((e: unknown) => void) | undefined
+    const client: PiEventClient = {
+      onEvent: (l) => {
+        listener = l
+        return () => undefined
+      },
+    }
+    const adapter = new EventAdapter('sid-int', interpret)
+    adapter.attach(client)
+    const errors: string[] = []
+    const errSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(' '))
+    })
+    try {
+      expect(() => listener?.({ type: 'agent_start' })).not.toThrow()
+      expect(() => listener?.({ type: 'agent_start' })).not.toThrow()
+    } finally {
+      errSpy.mockRestore()
+    }
+    expect(interpret).toHaveBeenCalledTimes(2)
+    expect(errors.some((l) => l.includes('[EventAdapter] interpret error (isolated; stream continues)'))).toBe(true)
+  })
+
+  it('log-report 旁路 ack 通道异常 → warn 留痕，帧仍被消费不进翻译', () => {
+    makeSink(true)
+    const interpret = vi.fn()
+    let listener: ((e: unknown) => void) | undefined
+    const client: PiEventClient = {
+      onEvent: (l) => {
+        listener = l
+        return () => undefined
+      },
+      sendExtensionUiResponse: () => {
+        throw new Error('ack channel down')
+      },
+    }
+    const adapter = new EventAdapter('sid-log-catch', interpret)
+    adapter.attach(client)
+    const warns: string[] = []
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: unknown[]) => {
+      warns.push(args.map(String).join(' '))
+    })
+    try {
+      expect(() => listener?.(reportFrame(validReport(), 'req-ack-fail'))).not.toThrow()
+    } finally {
+      warnSpy.mockRestore()
+    }
+    expect(warns.some((w) => w.includes('subagent-log bypass failed'))).toBe(true)
+    expect(interpret).not.toHaveBeenCalled()
+  })
+})

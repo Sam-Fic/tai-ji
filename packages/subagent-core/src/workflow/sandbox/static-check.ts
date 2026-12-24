@@ -256,34 +256,43 @@ const FACADE_NAME_SET: ReadonlySet<string> = new Set(WORKFLOW_FACADE_NAMES);
  */
 function collectPatternIdentifiers(pattern: acorn.Pattern | null | undefined, out: acorn.Identifier[]): void {
   if (pattern === null || pattern === undefined) return;
-  switch (pattern.type) {
-    case "Identifier":
-      out.push(pattern);
-      return;
-    case "ObjectPattern":
-      for (const prop of pattern.properties) {
-        if (prop.type === "Property") {
-          if (prop.value.type !== "MemberExpression") {
-            collectPatternIdentifiers(prop.value as acorn.Pattern, out);
-          }
-        } else if (prop.type === "RestElement") {
-          collectPatternIdentifiers(prop.argument, out);
-        }
-      }
-      return;
-    case "ArrayPattern":
-      for (const element of pattern.elements) {
-        if (element !== null && element.type !== "MemberExpression") collectPatternIdentifiers(element, out);
-      }
-      return;
-    case "AssignmentPattern":
-      if (pattern.left.type !== "MemberExpression") collectPatternIdentifiers(pattern.left, out);
-      return;
-    case "RestElement":
-      if (pattern.argument.type !== "MemberExpression") collectPatternIdentifiers(pattern.argument, out);
-      return;
-    default:
-      return;
+  if (pattern.type === "Identifier") {
+    out.push(pattern);
+    return;
+  }
+  if (pattern.type === "ObjectPattern") {
+    collectObjectPatternIdentifiers(pattern, out);
+    return;
+  }
+  if (pattern.type === "ArrayPattern") {
+    collectArrayPatternIdentifiers(pattern, out);
+    return;
+  }
+  if (pattern.type === "AssignmentPattern") {
+    if (pattern.left.type !== "MemberExpression") collectPatternIdentifiers(pattern.left as acorn.Pattern, out);
+    return;
+  }
+  if (pattern.type === "RestElement") {
+    if (pattern.argument.type !== "MemberExpression") collectPatternIdentifiers(pattern.argument as acorn.Pattern, out);
+  }
+}
+
+function collectObjectPatternIdentifiers(pattern: acorn.ObjectPattern, out: acorn.Identifier[]): void {
+  for (const prop of pattern.properties) {
+    if (prop.type === "RestElement") {
+      collectPatternIdentifiers(prop.argument as acorn.Pattern | null | undefined, out);
+      continue;
+    }
+    if (prop.type !== "Property") continue;
+    if (prop.value.type !== "MemberExpression") collectPatternIdentifiers(prop.value as acorn.Pattern, out);
+  }
+}
+
+function collectArrayPatternIdentifiers(pattern: acorn.ArrayPattern, out: acorn.Identifier[]): void {
+  for (const element of pattern.elements) {
+    if (element !== null && element !== undefined && element.type !== "MemberExpression") {
+      collectPatternIdentifiers(element as acorn.Pattern, out);
+    }
   }
 }
 
@@ -322,6 +331,61 @@ function collectTopLevelFacadeShadow(
 
 // ── 节点级判定 ───────────────────────────────────────────────────────────────
 
+/** 单节点类型 → 违规收集处理器表（值 = 写 out 的纯判定）。 */
+type NodeViolationCollector = (
+  node: acorn.Node,
+  parent: acorn.Node | undefined,
+  parentKey: string | undefined,
+  source: string,
+  out: ScriptStaticViolation[],
+) => void;
+
+function collectExportDeclarationViolation(node: acorn.Node, source: string, out: ScriptStaticViolation[]): void {
+  const label = node.type === "ExportDefaultDeclaration" ? "export default" : "export";
+  out.push(violationAt("import_export", label, node.start, source));
+}
+
+function collectTopLevelOnlyViolation(
+  node: acorn.Node,
+  parent: acorn.Node | undefined,
+  source: string,
+  out: ScriptStaticViolation[],
+): void {
+  if (parent?.type !== "Program") return;
+  collectTopLevelFacadeShadow(
+    node as acorn.VariableDeclaration | acorn.FunctionDeclaration | acorn.ClassDeclaration,
+    source,
+    out,
+  );
+}
+
+const NODE_VIOLATION_COLLECTORS: Readonly<Record<string, NodeViolationCollector>> = {
+  ImportExpression: (node, _parent, _parentKey, source, out) => {
+    out.push(violationAt("dynamic_import", "import()", node.start, source));
+  },
+  ImportDeclaration: (node, _parent, _parentKey, source, out) => {
+    out.push(violationAt("import_export", `import from ${JSON.stringify((node as acorn.ImportDeclaration).source.value)}`, node.start, source));
+  },
+  ExportNamedDeclaration: (node, _parent, _parentKey, source, out) => collectExportDeclarationViolation(node, source, out),
+  ExportDefaultDeclaration: (node, _parent, _parentKey, source, out) => collectExportDeclarationViolation(node, source, out),
+  ExportAllDeclaration: (node, _parent, _parentKey, source, out) => collectExportDeclarationViolation(node, source, out),
+  VariableDeclaration: (node, parent, _parentKey, source, out) => collectTopLevelOnlyViolation(node, parent, source, out),
+  FunctionDeclaration: (node, parent, _parentKey, source, out) => collectTopLevelOnlyViolation(node, parent, source, out),
+  ClassDeclaration: (node, parent, _parentKey, source, out) => collectTopLevelOnlyViolation(node, parent, source, out),
+  NewExpression: (node, _parent, _parentKey, source, out) => {
+    collectNewExpressionViolations(node as acorn.NewExpression, source, out);
+  },
+  CallExpression: (node, _parent, _parentKey, source, out) => {
+    collectCallExpressionViolations(node as acorn.CallExpression, source, out);
+  },
+  MemberExpression: (node, parent, parentKey, source, out) => {
+    collectMemberExpressionViolations(node as acorn.MemberExpression, parent, parentKey, source, out);
+  },
+  Identifier: (node, parent, parentKey, source, out) => {
+    collectIdentifierViolations(node as acorn.Identifier, parent, parentKey, source, out);
+  },
+};
+
 function collectNodeViolations(
   node: acorn.Node,
   parent: acorn.Node | undefined,
@@ -329,46 +393,8 @@ function collectNodeViolations(
   source: string,
   out: ScriptStaticViolation[],
 ): void {
-  switch (node.type) {
-    case "ImportExpression":
-      out.push(violationAt("dynamic_import", "import()", node.start, source));
-      break;
-    case "ImportDeclaration":
-      out.push(violationAt("import_export", `import from ${JSON.stringify((node as acorn.ImportDeclaration).source.value)}`, node.start, source));
-      break;
-    case "ExportNamedDeclaration":
-    case "ExportDefaultDeclaration":
-    case "ExportAllDeclaration": {
-      const label = node.type === "ExportDefaultDeclaration" ? "export default" : "export";
-      out.push(violationAt("import_export", label, node.start, source));
-      break;
-    }
-    case "VariableDeclaration":
-      if (parent?.type === "Program") {
-        collectTopLevelFacadeShadow(node as acorn.VariableDeclaration, source, out);
-      }
-      break;
-    case "FunctionDeclaration":
-    case "ClassDeclaration":
-      if (parent?.type === "Program") {
-        collectTopLevelFacadeShadow(node as acorn.FunctionDeclaration | acorn.ClassDeclaration, source, out);
-      }
-      break;
-    case "NewExpression":
-      collectNewExpressionViolations(node as acorn.NewExpression, source, out);
-      break;
-    case "CallExpression":
-      collectCallExpressionViolations(node as acorn.CallExpression, source, out);
-      break;
-    case "MemberExpression":
-      collectMemberExpressionViolations(node as acorn.MemberExpression, parent, parentKey, source, out);
-      break;
-    case "Identifier":
-      collectIdentifierViolations(node as acorn.Identifier, parent, parentKey, source, out);
-      break;
-    default:
-      break;
-  }
+  const collector = NODE_VIOLATION_COLLECTORS[node.type];
+  if (collector !== undefined) collector(node, parent, parentKey, source, out);
 }
 
 /** `new Date(...)`：构造调用一律拦（时间来源只能是 $CTX.createdAt）。 */

@@ -2036,14 +2036,14 @@ describe('SessionMessageHandler —— session.subscribe gap 判定（D5-3/R-03�
     expect(gap).toBe(false)
     // snapshot 只含 stream 类（state 不入 ring），按 seq 顺序
     expect(snapshot.map((m) => m.seq)).toEqual([2, 4, 6])
-    // stateSnapshot 是 5 个 state topic 的 last-value
-    expect(stateSnapshot).toHaveLength(5)
+    // stateSnapshot 是 4 个 state typeKey 的 last-value（两条 session.state_changed
+    // 同 typeKey 覆盖为一条——同 message-bus TC11 契约）
+    expect(stateSnapshot).toHaveLength(4)
     expect(stateSnapshot.map((m) => m.type).sort()).toEqual([
       'context.update',
       'session.commands',
       'session.state_changed',
       'session.subagents',
-      'session.state_changed',
     ])
     expect(lastSeq).toBe(8)
   })

@@ -648,16 +648,13 @@ function hasCollectedPayload(entry: CollectedEntry): boolean {
 function mergeCollectedEntry(existing: CollectedEntry, incoming: CollectedEntry): CollectedEntry {
 	const existingReal = hasCollectedPayload(existing);
 	const incomingReal = hasCollectedPayload(incoming);
-	if (incomingReal && !existingReal) {
-		const merged: CollectedEntry = { ...incoming };
-		if (merged.type === undefined && existing.type !== undefined) merged.type = existing.type;
-		if (merged.outcome === undefined && existing.outcome !== undefined) merged.outcome = existing.outcome;
-		return merged;
-	}
-	if (!incomingReal && existingReal) {
-		const merged: CollectedEntry = { ...existing };
-		if (merged.type === undefined && incoming.type !== undefined) merged.type = incoming.type;
-		if (merged.outcome === undefined && incoming.outcome !== undefined) merged.outcome = incoming.outcome;
+	if (existingReal !== incomingReal) {
+		// 真载荷一侧胜出；另一侧仅补 type / outcome 两个身份字段
+		const winner = incomingReal ? incoming : existing;
+		const loser = incomingReal ? existing : incoming;
+		const merged: CollectedEntry = { ...winner };
+		if (merged.type === undefined && loser.type !== undefined) merged.type = loser.type;
+		if (merged.outcome === undefined && loser.outcome !== undefined) merged.outcome = loser.outcome;
 		return merged;
 	}
 	const merged: CollectedEntry = { ...existing };

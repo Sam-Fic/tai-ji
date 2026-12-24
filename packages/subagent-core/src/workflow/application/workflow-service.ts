@@ -13,7 +13,7 @@
  *   WorkflowOpError 原样透传；非法枚举 → invalid_params。其余未识别错误兜底 corrupt_run_log（闭集内）。
  */
 
-import type { WorkflowRunView } from "@taiji/shared/workflow-next";
+import type { WorkflowRunView } from "@zhushanwen/extension-protocol/workflow-contract";
 
 import {
   IllegalTransitionError,

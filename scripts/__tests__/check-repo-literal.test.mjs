@@ -19,6 +19,7 @@ const ALLOW = new Set([
   '.agents/skills/merge/_lib/repo.sh', // skill shell 侧单一来源本体
   'scripts/verify-plugin-contract.sh', // 镜像断言 runtime 源码常量（plugin-bootstrap 的 issues URL）
   '.agents/skills/verify-taiji/scenarios/p1-plugin-a15-manifest-unreachable.mjs', // 场景 fixture，镜像 runtime 输出
+  'scripts/workflows/merge.js', // workflow 沙箱产物（单源 packages/subagent-core/workflows/project-src/merge.shared.ts）：无 Node/模块解析能力，slug 内联于 gh/URL 调用与提示文案
 ])
 
 const SCAN_DIRS = ['scripts', '.agents/skills']

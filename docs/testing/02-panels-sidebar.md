@@ -1142,7 +1142,7 @@ AI 把 bash 命令转后台执行后，任务落在 per-session registry.json。
 - **列表**（现行 = composer 任务托盘的 bash 面板；原 = Sidebar plugins tab →「后台命令」L2 tab，已退役）：两桶筛选（运行中/已结束 + 计数，默认运行中；无「全部」桶）、两行式 item（状态 icon + 命令 + 耗时 / pid · exit）、running 行行内两段式终止（✕ → ✓）、点击行开 drawer；
 - **drawer 详情**（bashTask tab，第 8 tab）：命令全文（可复制）、元信息行（taskId · pid · 开始 · 时长 · exit · reason）、输出尾部（事件驱动跟随：outputWatch 订阅 + outputChanged / updated 帧边沿重拉）、两段式终止按钮 + 回执分支 toast。
 
-数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播）+ 输出观测订阅（`backgroundTask.outputWatch` / `outputUnwatch` → infra `OutputFileWatcher` fs.watch → `backgroundTask:outputChanged` 提示帧）；renderer `useBackgroundTasks` per-session 分区 + 模块级输出订阅 refCount。测试框架（vitest 用例，均在默认档执行）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts` + 输出订阅/帧边沿 `packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts`；runtime 侧 `packages/runtime/src/infra/system/file-watchers.test.ts` + `packages/runtime/test/background-task-output-watch.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
+数据链路：runtime `BackgroundTaskService` 直读 registry（拉取 RPC + 变更广播）+ 输出观测订阅（`backgroundTask.outputWatch` / `outputUnwatch` → infra `OutputFileWatcher` fs.watch → `backgroundTask:outputChanged` 提示帧）；renderer `useBackgroundTasks` per-session 分区 + 模块级输出订阅 refCount。测试框架（vitest 用例，均在默认档执行）：drawer 侧 `packages/renderer/src/__tests__/components/background-task-detail-panel.test.ts` + 输出订阅/帧边沿 `packages/renderer/src/composables/features/sidebar/__tests__/use-background-task-output.test.ts`；runtime 侧 `packages/runtime/src/infra/system/file-watchers.test.ts` + `packages/runtime/test/session-message-handler.test.ts`；列表侧原组件测试文件（background-task-list-view.test.ts，renderer 组件测试目录下）已随视图退役删除，现行列表/计数断言 = `packages/renderer/src/__tests__/panel/tray/`（tray-native-panel / useTrayCounts）。
 
 ## §2 组件结构概述
 
@@ -1252,7 +1252,7 @@ ForkGroup（当前会话的「本会话的分支」折叠区）已整体退役�
 
 > 浮层信息架构 = 两层 tab：L1 四段（工作流 `workflow` / 定时任务 `scheduler` / 画布 `canvas` / 产物 `artifact`，段集 = `deriveOverlayTabSegments` 注册表派生）+ 唯一关闭钮；L2 每 L1 固定列表 tab（不可关：`wf:list` / `sch:list` / `cv:list` / `art:view`）+ 可关闭 run / 画布详情 tab（`run:<runId>` / `canvas:<canvasId>`）。L1/L2 tab 态单一事实源 = core workspace（`packages/core/src/domain/overlay/workspace.ts`，关闭与回退规则在 core `closeTab`）。入口 = 托盘 workflow 行 / scheduler 快捷卡 / 托盘画布行 / 画布创建自动唤起；plugin 内容与浏览器走独立内容位（不进 workflow 壳 L1 段集）。
 >
-> **组件测试**：overlay 壳与 L1/L2 接线 = `overlay/__tests__/workflow-viz-overlay-bundle.test.ts`；workflow 新域列表/详情/操作条 pane = `packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts`；workflow-next store = `packages/renderer/src/stores/workflow-next.test.ts`；派生消费 = `src/__tests__/panel/workflow-viz-overlay-derivation.test.ts`；画布 store = `packages/renderer/src/stores/canvas.test.ts`；画布 testid 全量见 [testids-canvas.md](./testids-canvas.md)。
+> **组件测试**：overlay 壳与 L1/L2 接线 = `overlay/__tests__/workflow-viz-overlay-bundle.test.ts`；workflow 新域列表/详情/操作条 pane = `packages/renderer/src/components/panel/workflow-next/__tests__/workflow-next-panes.test.ts`；workflow-next store + WorkflowSetModelPopover = `packages/renderer/src/__tests__/stores/stores-pure-bundle.test.ts`；派生消费 = `src/__tests__/panel/workflow-viz-overlay-derivation.test.ts`；画布 store = `packages/renderer/src/stores/canvas.test.ts`；画布 testid 全量见 [testids-canvas.md](./testids-canvas.md)。
 
 **testid 清单**（锚 = 组件 template / test-id 透传的 data-testid 属性）：
 

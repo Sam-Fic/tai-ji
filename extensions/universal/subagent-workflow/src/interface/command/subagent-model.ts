@@ -1,7 +1,8 @@
 // src/interface/command/subagent-model.ts
 //
-// /subagent-model 命令——subagent/workflow run 执行模型切换的宿主触达通道消费端
-// （subagent-model-switch §7.1.1 通道，U6）。内部 RPC 命令：runtime 网关适配器经
+// /subagent-model 命令——chat 域子代理模型切换的宿主触达通道消费端
+// （subagent-model-switch §7.1.1 通道，U6；workflow run 级切换归 workflow_control
+// setModel，不经本命令）。内部 RPC 命令：runtime 网关适配器经
 // client.prompt("/subagent-model <单行JSON>") 短路本 handler（不经主 agent LLM，
 // pi _tryExecuteExtensionCommand 主路径对 / 前缀先行执行）。
 //
@@ -19,7 +20,7 @@
 
 import * as path from "node:path";
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import {
   getSubagentModelSwitchResultsDir,
@@ -239,26 +240,6 @@ export async function runSubagentModelRpc(
   }
 }
 
-/** 注册 /subagent-model 命令（内部 RPC 通道，taiji GUI 专用）。 */
-export function registerSubagentModelCommand(pi: ExtensionAPI): void {
-  pi.registerCommand("subagent-model", {
-    description: "Internal RPC: switch subagent model (single-line JSON payload)",
-    handler: async (argsStr: string, ctx: ExtensionCommandContext) => {
-      if (ctx.mode !== "rpc") {
-        ctx.ui.notify("/subagent-model is an internal taiji GUI channel — switch models from the subagent panel", "warning");
-        return;
-      }
-      // 分区键 = 宿主进程当前 session id（信箱与 records/sessions 同一棵根会话树，
-      // session-store-layout-inversion D2/D3）。本命令只在主进程执行（子进程无 /
-      // 命令通道）——sessionManager.getSessionId() 即根会话 id。
-      await runSubagentModelRpc(
-        {
-          getService: getSubagentService,
-          resolveMainSessionId: () => ctx.sessionManager.getSessionId(),
-        },
-        argsStr,
-        ctx,
-      );
-    },
-  });
-}
+// 注册面唯一在 workflow/commands.ts（classifySubagentModelPayload 分流 + /workflows
+// 同根命令装配）；本文件只留 subagentId 域 handler 单实现，不得再出现 registerCommand
+// 第二份定义——pi loader 的 commands.set 是后写覆盖，双注册会让 subagentId 分支静默失效。

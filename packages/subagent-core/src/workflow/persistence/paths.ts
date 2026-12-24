@@ -17,7 +17,10 @@
 import { Buffer } from "node:buffer";
 import { join } from "node:path";
 
-import { getSessionWorkflowDir, getSessionWorkflowRunsDir } from "@taiji/shared/session-store-paths";
+import {
+  getSessionWorkflowActionRepliesDir,
+  getSessionWorkflowRunsDir,
+} from "@taiji/shared/session-store-paths";
 
 import { resolveSessionStoreBase } from "../../execution/assembly/store-base.ts";
 import { WorkflowOpError } from "../application/errors.ts";
@@ -58,9 +61,11 @@ export function workflowRunLockPath(runLogPath: string): string {
  *
  * 用途：session.workflowAction 经 /workflows 命令注入 pi 后的执行结果回执（P1-1 接线），
  * 归属 `workflow` 域子目录，随 session 存储树整树回收（ADR-0141）。
+ * 公式单源在 shared getSessionWorkflowActionRepliesDir（sessionId 过 isPiSessionId 同域
+ * 校验，非法 sid throw = 路径穿越防线），本函数只做 dataDir 根解析转发。
  */
 export function workflowActionRepliesDir(mainSessionId: string, dataDir?: string): string {
-  return join(getSessionWorkflowDir(mainSessionId, resolveSessionStoreBase(dataDir)), "action-replies");
+  return getSessionWorkflowActionRepliesDir(mainSessionId, resolveSessionStoreBase(dataDir));
 }
 
 /**

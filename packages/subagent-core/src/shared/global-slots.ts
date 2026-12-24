@@ -70,6 +70,15 @@ export const GLOBAL_SLOT_KEYS = {
    * 必须跨模块世代存活（reload 保活 = 槽内 engine/actor 存续，同进程 reload 不产生生命周期事件）。
    */
   workflowNextAssembly: "@zhushanwen/subagent-core.workflowNextAssembly",
+  /**
+   * workflowNextEventPublisher：workflow 域运行事件发布器的世代态与待 ACK 缓冲
+   * （extension `workflow/event-publisher.ts`）。
+   *
+   * 为什么必须进程级：reload 后引擎经 workflowNextAssembly 槽保活不重建，旧引擎持有
+   * 的是旧世代模块实例的 publish 闭包；世代态若住模块级，新世代 attach 只写新模块实例，
+   * 旧引擎读到的恒是 detach 后置 null 的旧 activeCtx → workflowNext:event 静默全丢。
+   */
+  workflowNextEventPublisher: "@zhushanwen/subagent-core.workflowNextEventPublisher",
   /** loggerFacadeCache：core logger facade 缓存（src/core/logger.ts；跨 bundle 共享引用稳定）。 */
   loggerFacadeCache: "@zhushanwen/subagent-core.loggerFacadeCache",
   /** engineDataDirWarnState：engine dataRoot 回落 warn-once 标记（execution/engine/common/data-dir.ts）。 */

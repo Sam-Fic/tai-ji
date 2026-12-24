@@ -47,6 +47,7 @@ import type { CommentService } from '../services/comment/comment-service.js'
 import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
 import { SessionMessageHandler } from './session-message-handler.js'
+import type { WorkflowNextRpcPort } from './session-message-handler.js'
 import { SessionManagerHandler } from './session-manager-handler.js'
 import { countUndeliveredFromDeliveryLog } from './session-manager-notify-bridge.js'
 // problem-solve-canvas U3：canvas 装配（CanvasService 构造封装在 canvas-assembly.ts）
@@ -211,6 +212,13 @@ export interface RuntimeServerOptionalServices {
    * 入口已在，错误指向 U2/U5 接线而非路由失败）。
    */
   subagentModelSwitchGateway?: SubagentModelSwitchGateway
+  /**
+   * workflow-next 域 RPC 端口（session.workflowAction / session.workflowNextList）：组合根
+   * index.ts 构造 projection / control / queries 实例后注入（runtime-layering §2：transport
+   * 不以值导入碰 services 模块槽，端口由组合根注入）。可选：未注入时两 case 走
+   * workflow_next_unsupported 防御分支（存量测试装配缺省）。
+   */
+  workflowNext?: WorkflowNextRpcPort
 }
 
 /**
@@ -495,6 +503,9 @@ export class RuntimeServer implements IMessageBroker {
       // 归档域（session-archive u-rpc-wiring）：三 RPC + config.archives + config.sessions
       // 响应 archiveCount 路由依赖；未注入时四 case 走 archive_unsupported 防御分支。
       archiveService: this.archiveService,
+      // workflow-next 域（B6/B5）：session.workflowAction / session.workflowNextList 的 RPC
+      // 端口（组合根构造 control / queries 后注入；未注入走 workflow_next_unsupported）。
+      workflowNext: optional.workflowNext,
       // wave:runtime-wiring：注入 MessageBus 供 session.subscribe/unsubscribe RPC 用。
       messageBus: this.messageBus,
       nextPushId: () => this.broker.nextPushId(),
