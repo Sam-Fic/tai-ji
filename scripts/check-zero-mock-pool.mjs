@@ -4,10 +4,10 @@
  *
  * 机制背景（同负载 A/B 实证，测量纪律见 docs/TEST-STRATEGY.md「测试耗时优化方法」）：默认档测试按「零特征文件 →
  * 共享池（isolate:false，模块图与 worker 进程跨文件复用）；其余文件 → 隔离池
- * （isolate:true，每文件新进程）」分池执行。subagent-core / core / zcode-subagent-cli
- * 三包已接线（config 消费本表）；runtime / renderer 两包「已登记未接线」（候选清单与
- * 判据在册、config 不消费——A/B 实证接线为净负收益，占比与依据见 POOL_PKGS 注释）。
- * 共享池的准入判据是文件不含 mock / 共享可变状态硬特征——本脚本是该判据的唯一派生实现
+ * （isolate:true，每文件新进程）」分池执行。subagent-core / core / zcode-subagent-cli /
+ * shared / subagent-engine-sdk 五包已接线（config 消费本表）；runtime / renderer 两包
+ * 「已登记未接线」（候选清单与判据在册、config 不消费——A/B 实证接线为净负收益，占比与
+ * 依据见 POOL_PKGS 注释）。共享池的准入判据是文件不含 mock / 共享可变状态硬特征——本脚本是该判据的唯一派生实现
  * （登记表只存结果，判据逻辑只在此处）。
  *
  * 四层判据（与 reeval 同源）：
@@ -30,7 +30,7 @@
  *      用例名守恒）才能提交。
  *
  * 检查项（默认模式，红灯 = exit 1）：
- *   G1 结构：登记表 packages 覆盖五包、条目为字符串数组；
+ *   G1 结构：登记表 packages 覆盖七包、条目为字符串数组；
  *   G2 存在性：登记文件必须在盘上（改名/删除未同步登记 → 红）；
  *   G3 特征复扫：登记进池的文件命中任一静态特征 → 红（防静默污染：给池内文件新增
  *      vi.mock 等特征会让它在共享 worker 里污染同池邻居）；
@@ -69,6 +69,8 @@ const POOL_PKGS = [
   { name: 'subagent-core', scanDirs: ['src'] },
   { name: 'core', scanDirs: ['src'] },
   { name: 'zcode-subagent-cli', scanDirs: ['src', 'test'] },
+  { name: 'shared', scanDirs: ['__tests__', 'src'] },
+  { name: 'subagent-engine-sdk', scanDirs: ['src', 'test'] },
   { name: 'runtime', scanDirs: ['src', 'test', 'scripts'], wired: false },
   { name: 'renderer', scanDirs: ['src'], wired: false },
 ]
@@ -225,6 +227,17 @@ function mainPoolExcludes(pkg) {
     }
     return out
   }
+  if (pkg.name === 'shared' || pkg.name === 'subagent-engine-sdk') {
+    // 判据 3 的 fs-pool 对齐（2026-12 W3 接线起对本两包生效）：integration-fs-pool.json
+    // 登记成员（真文件系统协作测试，门控 TAIJI_TEST_INTEGRATION）默认档被
+    // guardProjectSetup 的 FS_POOL_EXCLUDE 排除——默认档不收集的文件不是共享池候选：
+    // 漏剔 = 池清单死条目；门控档 FS_POOL_EXCLUDE 清空后它会落进 isolate:false 共享态
+    // 执行，违背判据 2「门控文件保持隔离执行」。已接线三包（subagent-core/core/
+    // zcode-subagent-cli）与 fs-pool 的存量交集是同族缺口（门控关闭时为死条目、无害），
+    // 未在本接线批次收编——统一收编须按维护契约给三包补两轮动态验证，另行任务处理。
+    const map = JSON.parse(readFileSync(path.join(ROOT, 'test-guard/integration-fs-pool.json'), 'utf-8'))
+    return new Set(map.packages?.[`packages/${pkg.name}`] ?? [])
+  }
   return new Set()
 }
 
@@ -299,7 +312,7 @@ if (process.argv.includes('--update')) {
   writeFileSync(REGISTRY_PATH, JSON.stringify(next, null, 2) + '\n')
   const counts = POOL_PKGS.map((pkg) => `${pkg.name}:${next.packages[pkg.name].length}`).join(' ')
   console.log(`[zero-mock-pool] 登记表已按派生结果重写（${counts}；dynamicExclusions ${dynamicExclusions.length} 条保留）`)
-  console.log('[zero-mock-pool] 提交前必跑：已接线包（当前 subagent-core / core / zcode-subagent-cli）各两轮全量（TAIJI_SKIP_REAL_PI=1 pnpm test）全绿 + junit 用例名守恒')
+  console.log('[zero-mock-pool] 提交前必跑：已接线包（当前 subagent-core / core / zcode-subagent-cli / shared / subagent-engine-sdk）各两轮全量（TAIJI_SKIP_REAL_PI=1 pnpm test）全绿 + junit 用例名守恒')
   process.exit(0)
 }
 
@@ -367,7 +380,7 @@ for (const entry of dynamicExclusions) {
   }
   const pkg = POOL_PKGS.find((p) => entry.file.startsWith(`packages/${p.name}/`))
   if (!pkg) {
-    failures.push(`G5 动态出场条目 "${entry.file}" 不在池化五包内——登记错位。[FIX] 移除或改到正确包`)
+    failures.push(`G5 动态出场条目 "${entry.file}" 不在池化七包内——登记错位。[FIX] 移除或改到正确包`)
     continue
   }
   const rel = entry.file.slice(`packages/${pkg.name}/`.length)
