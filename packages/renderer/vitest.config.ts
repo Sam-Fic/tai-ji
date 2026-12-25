@@ -66,6 +66,14 @@ export default taijiTestConfig({
         },
       },
     },
+    // 持久化 transform 缓存（vitest 4.1.12 experimental.fsModuleCache）：主进程 Vite transform
+    // （TS/SFC 编译）结果按「源码内容 + config 文件内容 + 环境/别名/插件名」sha1 落盘
+    // node_modules/.experimental-vitest-cache，跨运行复用，lockfile 变更自动清空。为什么接：
+    // vmThreads 池下 A/B 交替 3+3 轮（同窗口、进程树 CPU user+sys）before 64.7 s（62.8–68.4）
+    // → after 56.7 s（55.8–57.6），−12.3%，transform 段 7.0–7.9 s → 1.4–1.8 s；首轮冷缓存
+    // 66.7 s（写盘，≈ 持平 before），CI 冷缓存无收益。正确性：全绿 ×4 + 文件乱序 seed 一轮 +
+    // junit parity 零差异。回退 = 删这一行。口径与逐包登记见 docs/testing/test-duration-optimization.md「fsModuleCache」节。
+    experimental: { fsModuleCache: true },
     // coverage gate（方法论见 docs/TEST-STRATEGY.md §7「覆盖率与 coverage gate」）。
     // 测量域 = 全量档（--coverage 运行不套挂载排除，见 isCoverageRun 注释）。
     // 2026-08-20 重校准：PR #185 大量重构扩大全量分母，旧基线（2026-06 S3-W1：Stmts72.34/Branch61.79/

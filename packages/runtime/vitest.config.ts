@@ -290,6 +290,13 @@ export default taijiTestConfig({
     // 2825 cases / skipped 3 与 forks 及改前基线逐一相等），跨文件 env 隔离由
     // Worker env 逐线程拷贝语义保持（见上方安全前提）。回退条件：任一遍红、两遍结果
     // 不一致或 CPU 负增益（R10）。
+    // 持久化 transform 缓存（vitest 4.1.12 experimental.fsModuleCache；根级声明，四 project 继承，
+    // 不动池结构；机制与口径见 packages/renderer/vitest.config.ts 同项注释）。为什么接：threads
+    // 四 project 形态下 A/B 交替 3+3 轮进程树 CPU user+sys before 11.59 s（11.45–11.66）→ after
+    // 8.38 s（8.31–8.48），−27.7%，transform 段 3.9–4.1 s → 0.5 s；首轮冷缓存 11.87 s（≈ 持平
+    // before），CI 冷缓存无收益。正确性：全绿 ×3 + junit parity 零差异。回退 = 删这一行。
+    // 逐包登记见 docs/testing/test-duration-optimization.md「fsModuleCache」节。
+    experimental: { fsModuleCache: true },
     projects: [
       {
         // 主组：除串行尾组（real-pi / integration-serial）与 integration 门控组登记文件外

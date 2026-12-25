@@ -106,6 +106,7 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 
 - fs-guard 的 `TAIJI_AGENT_DATA_DIR` 固定槽挂 `globalThis`，vm 下每文件全新 → 漂移检测永不命中；`process.env` 却跨文件共享（isolate:false 的同类泄漏在 vm 下防御失效）。默认档 0 个测试文件触碰该 env，属潜在而非现行；判定方式与测试方法见 [TROUBLESHOOTING #48](../TROUBLESHOOTING.md)。`env-purity` setup 每文件在新上下文重跑，仍生效。
 - `packages/core/src/testing/settings-transport-stub.ts` 默认桩仍 `structuredClone(tiers)`（Proxy 载荷路径在默认档未命中，未改）；新写跨 realm 测试若把 reactive 载荷喂给该桩，先按规则 3 物化。
+- realm 扫描根限定 renderer/ui 两包 src（`check-realm-type-checks.mjs`）：`packages/core`/`packages/shared` 在 renderer 测试中是 externalized 依赖，跑在宿主 realm（realm 一致，`instanceof` 可靠）；危险类只存在于被 alias 内联进 VM 上下文求值的源码。若未来把 core/shared 源码改为 vitest 内联求值（alias 指向源码或非 externalized），须同批把扫描根扩到对应包并对 `packages/core/src/transport/ws-client.ts` 的 `data instanceof ArrayBuffer` 做同款修。
 - 垫片只补访问器 setter，不改 happy-dom 内部读路径（`this.navigator` 等原值不变）；非 vm 池自判 no-op（`process.env.VITEST_VM_POOL`），换回 forks / threads 不需要动它。
 
 **验证纪律**：切换池或改垫片后 ≥3 个 `--sequence.shuffle.files` 种子与改前逐用例 parity（`scripts/check-test-junit-parity.mjs --allow-relocation`）；红集逐字稳定且单文件复跑同红 = realm 语义问题，红集随顺序漂移 = 跨文件泄漏（vm 下不应出现，出现先查 `process.env`）。
@@ -128,5 +129,13 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 
 | 包 | 池形态 | CPU 关 → 开（热缓存） | Δ | 裁决 |
 |----|--------|----------------------|---|------|
+| renderer | vmThreads mw2 | 64.70 → 56.74 | −12.3% | 接 |
+| subagent-core | threads 3 project | 11.09 → 9.59 | −13.5% | 接 |
+| core | threads 2 project | 12.64 → 10.64 | −15.9% | 接 |
+| runtime | threads 4 project | 11.59 → 8.38 | −27.7% | 接 |
+| pi-subagent-cli | threads | 2.37 → 2.04 | −13.9% | 接 |
+| apps/electron（`test:main` 入口） | threads 4 project | 8.80 → 7.80 | −11.4% | 接 |
+
+缓存失效语义（实测）：缓存键含 vitest config 文件内容——单 config 包（renderer / pi-subagent-cli）编辑 config 即整体失效重付冷价；projects 型包（subagent-core / core / runtime / electron）根 config 编辑不失效。另：`apps/electron/vitest.config.ts`（cwd 兜底挂载点，非 `pnpm test` 入口）未测未接；mobile-renderer 等其余包未做 A/B，触达时按本节口径补测。
 
 **回退**：删 `experimental.fsModuleCache`（缓存目录可直接删，无其他状态）。
