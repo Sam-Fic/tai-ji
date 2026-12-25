@@ -15,6 +15,7 @@
 | [visual/vlm-prompt-template.md](./visual/vlm-prompt-template.md) | VLM 视觉验证派发模板（TEST-STRATEGY 引用的 SSOT，独立不并入） | — |
 | [render-sampling.md](./render-sampling.md) | 渲染采样管道（基线采集/真机验收共用：CDP 连接/选择器/注入/等待信号/DOM 采样脚本资产 + 清单表；采样前必读，禁现场重写管道） | 2026-09-19 markdown HTML 支持验收脚本提炼 |
 | [perf-probes.md](./perf-probes.md) | 真机性能测量工具族（CPU profile / GPU trace / TTFT 采集探针 + 离线复算 + 门禁；harness 连接/拒绝纪律单源；原始采集物不入库 + 归档 md5 对账；perf 报告复算前必读） | 2026-11-25 feat-cpu-gpu-performance 分支 probes/ 收编登记（branch-review dmg-r1-4） |
+| [test-duration-optimization.md](./test-duration-optimization.md) | 测试耗时优化实操手册（runtime 改造提炼：测量口径 / @real-impl 分层收集 / isolate:false 单池复位 / 事件驱动等待 / 装配收敛 / growth gate 防劣化 / vitest 升级检查单；方法论与勿重开判据 = TEST-STRATEGY「测试耗时优化方法」节） | 2026-12-24 runtime 测试提速改造收尾提炼 |
 | [testids-plan.md](./testids-plan.md) | 计划面 data-testid 清单（PlanModeBar / PlanReviewBar / PlanDocsPanel / PlanCommentPopover 四组件；验收剧本 patterns.mjs 锚源） | 2026-09-24 U4b 建账（plan-mode-state-machine） |
 | [testids-canvas.md](./testids-canvas.md) | 画布面 data-testid 清单（CanvasPane / CanvasGraph / CanvasNodeCard / CanvasNodeDetail / CanvasDetailPanel / CanvasArgStrip / CanvasReviewPanel / CanvasExportPanel / CanvasOpDialog / CanvasBindingBadge / TrayCanvasPanel 11 组件） | 2026-10-15 建账（problem-solve-canvas D5 终态同步 F1-27） |
 
