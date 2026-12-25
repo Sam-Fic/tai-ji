@@ -4389,7 +4389,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/electron run test:main test/updater.test.ts",
       "owner": "apps/electron",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组（legacy 池），快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）（现仅一段门控 describe：linux mv 段（4 例，无 hdiutil 依赖、CI ubuntu 可跑）；mac 真链三段（端到端/中断注入/磁盘满 P10，14 例）已整段保形拆出至独立文件 test/updater.e2e.test.ts 并独立 live 池（可手动以 --project '!live' 排除；当前全量入口 test:main 未接该旗标，env 未设时收集即 skip 的 14 条计数仍进全量输出——test:main 同时是带文件参数真跑 live 资产的唯一正确入口，接旗标会堵死该入口），走 TAIJI_E2E_UPDATER E2E 档，登记 = E2E-UPDATER-01；本文件保留单测层 bash -n 语法 3 条 + CLI 工具可用性 2 条 + mock 模板断言 12 条）。触发条件 = 升级脚本本体 diff 命中。断言本质 = 升级脚本对真实 bash 的组合行为（门控用例断言体零改动，文件级 60s 预算只辖门控组）；serial=真 的理由 = 真 bash 子进程与真实等待窗，重执行用例 1-5s。run 命令唯一正确入口 = test:main script（vitest 直跑因 config 上浮 no tests found，见 TEST-STRATEGY.md 已知坑）。CI test-main job 已带 env=1（mac 真链段在独立 live 池文件内、CI 不设 E2E env 不跑，属 E2E 档语义）。"
+      "note": "R2 态 + 用例级门控（文件留 main 默认组（legacy 池），快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）（现仅一段门控 describe：linux mv 段（4 例，无 hdiutil 依赖、CI ubuntu 可跑）；mac 真链三段（端到端/中断注入/磁盘满 P10，13 例）已整段保形拆出至独立文件 test/updater.e2e.test.ts 并独立 live 池（可手动以 --project '!live' 排除；当前全量入口 test:main 未接该旗标，env 未设时收集即 skip 的 13 条计数仍进全量输出——test:main 同时是带文件参数真跑 live 资产的唯一正确入口，接旗标会堵死该入口），走 TAIJI_E2E_UPDATER E2E 档，登记 = E2E-UPDATER-01；本文件保留单测层 bash -n 语法 3 条 + CLI 工具可用性 2 条 + mock 模板断言 12 条）。触发条件 = 升级脚本本体 diff 命中。断言本质 = 升级脚本对真实 bash 的组合行为（门控用例断言体零改动，文件级 60s 预算只辖门控组）；serial=真 的理由 = 真 bash 子进程与真实等待窗，重执行用例 1-5s。run 命令唯一正确入口 = test:main script（vitest 直跑因 config 上浮 no tests found，见 TEST-STRATEGY.md 已知坑）。CI test-main job 已带 env=1（mac 真链段在独立 live 池文件内、CI 不设 E2E env 不跑，属 E2E 档语义）。"
     },
     {
       "id": "E2E-PIPE-20",
@@ -6253,7 +6253,7 @@
       "run": "TAIJI_E2E_UPDATER=1 pnpm --filter @taiji/electron run test:main test/updater.e2e.test.ts",
       "owner": "apps/electron",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + E2E 档（与 E2E-INTEG-53 同被测模块不同文件不同档：53 走 TAIJI_TEST_INTEGRATION 随 CI test-main job 常驻，本条门控 = TAIJI_E2E_UPDATER、CI 不设该 env 故不跑，升级脚本本体 diff 命中或手动跑）。mac 真链三段（端到端 / 中断注入 / 磁盘满 P10，14 例）已自 updater.test.ts 整段保形拆出为独立文件并独立 live 池（apps/electron/main/vitest.config.ts）：可手动以 --project '!live' 排除该池（当前全量入口 test:main 未接该旗标，env 未设时收集即 skip 的 14 条计数仍进全量输出——test:main 同时是本条 run 命令的唯一正确入口，接旗标会堵死带文件参数的真跑），显式路径 / E2E 档全文件跑不受影响；同被测模块的 linux mv 段与 mock 段留 updater.test.ts（随 53 的集成门控）。run 命令唯一正确入口 = test:main script（同 53）。断言本质 = 升级脚本对真实 DMG / 磁盘卷 / bash 的组合行为（含 P10 的 S4 ditto 落 staging 撞 ENOSPC 失败路径，四断言一条不减）；serial=真 的理由 = 真 hdiutil/ditto/bash 子进程 + 挂载点生命周期，重执行用例 3-30s。档位语义登记 = docs/TEST-STRATEGY.md「集成测试门控约定」节 E2E 档段。"
+      "note": "R2 态 + E2E 档（与 E2E-INTEG-53 同被测模块不同文件不同档：53 走 TAIJI_TEST_INTEGRATION 随 CI test-main job 常驻，本条门控 = TAIJI_E2E_UPDATER、CI 不设该 env 故不跑，升级脚本本体 diff 命中或手动跑）。mac 真链三段（端到端 / 中断注入 / 磁盘满 P10，13 例）已自 updater.test.ts 整段保形拆出为独立文件并独立 live 池（apps/electron/main/vitest.config.ts）：可手动以 --project '!live' 排除该池（当前全量入口 test:main 未接该旗标，env 未设时收集即 skip 的 13 条计数仍进全量输出——test:main 同时是本条 run 命令的唯一正确入口，接旗标会堵死带文件参数的真跑），显式路径 / E2E 档全文件跑不受影响；同被测模块的 linux mv 段与 mock 段留 updater.test.ts（随 53 的集成门控）。run 命令唯一正确入口 = test:main script（同 53）。断言本质 = 升级脚本对真实 DMG / 磁盘卷 / bash 的组合行为（含 P10 的 S4 ditto 落 staging 撞 ENOSPC 失败路径，四断言一条不减）；serial=真 的理由 = 真 hdiutil/ditto/bash 子进程 + 挂载点生命周期，重执行用例 3-30s。档位语义登记 = docs/TEST-STRATEGY.md「集成测试门控约定」节 E2E 档段。"
     },
     {
       "id": "E2E-NPM-01",
@@ -10168,6 +10168,28 @@
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "acceptance 探针约定三层拆规则的 L2.5 面：七薄壳转发 verify-taiji 技能 runner（剧本实体 model-tiers-*.mjs 登记在技能 scenarios/ 与 features/，技能目录不入库）；七 case 共用同一 dev 实例、资源键 dev-app 串行（acceptance 探针约定）；能力登记面 = verify-taiji capabilities/model-tiers.md + P0-P1-COVERAGE 矩阵行",
       "run": "node e2e/model-tiers/<case>.mjs --repo . --artifacts-dir .run/model-tiers-artifacts/<case>（逐 case 命令见运行目录 acceptance.md case 表）"
+    },
+    {
+      "id": "E2E-PIPE-41",
+      "summary": "realm 敏感类型 instanceof 静态扫描（vmThreads 跨 realm 防线：renderer/ui 源码 `instanceof` 用于 ArrayBuffer/TypedArray 族/File/Blob 等 26 类型词表即红，剥注释与字符串，文件级 ALLOWLIST 豁免；vm 池下宿主 realm 对象跨 realm 判型恒 false，正例判型 = Object.prototype.toString）",
+      "scope": [
+        ".githooks/check-realm-type-checks.mjs",
+        "packages/renderer/src/**",
+        "packages/ui/src/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": ".githooks/check-realm-type-checks.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node .githooks/check-realm-type-checks.mjs",
+      "owner": ".githooks/",
+      "authority": "docs/testing/test-duration-optimization.md",
+      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（0.10 段，路径前缀预筛 renderer/ui src + 脚本自身，接线 SSOT = .githooks/install-hooks.sh；无独立 SKIP 走 SKIP_ALL_CHECKS）；本表 run = 自含冒烟（与 pre-commit 同一命令，全量 1261 文件 0.33s）。词表成员在脚本 TYPE_PATTERNS 登记表登记并同步注释；豁免在脚本文件级 ALLOWLIST（逐条带理由）。补登原因（2026-12-25 vmThreads 采纳批）：新脚本落入 .githooks 看护目录，零登记被 e2e-map --staged 门禁拦截，随修复同批补登"
     },
     {
       "id": "E2E-PIPE-40",

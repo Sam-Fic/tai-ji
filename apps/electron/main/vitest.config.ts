@@ -40,7 +40,7 @@ import { taijiTestConfig, GLOBAL_SETUP_PATH, guardProjectSetup, fsPoolExclude } 
 //   真实数据目录 fail-fast）对 legacy 池仍生效。
 // - live：TAIJI_E2E_UPDATER 手动门资产（test/updater.e2e.test.ts，mac 真链三段：真
 //   hdiutil/ditto/bash 全链、env 未设时整段 skip）。独立成池使全量门禁可用
-//   --project '!live' 排除（env 未设时收集即 skip 的 14 条计数不再进门禁输出；显式
+//   --project '!live' 排除（env 未设时收集即 skip 的 13 条计数不再进门禁输出；显式
 //   路径 / E2E 档全文件跑不受影响——legacy 池已 exclude 该文件防跨池重复收集）。
 //   注意：package.json 的 test:main 入口未接该旗标——它同时是带文件参数真跑 live
 //   资产的唯一正确入口（vitest 直跑因 config 上浮 no tests found，见 TEST-STRATEGY.md），

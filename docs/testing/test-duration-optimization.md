@@ -1,6 +1,6 @@
 # 测试耗时优化实操手册（runtime 改造提炼）
 
-> 定位：[TEST-STRATEGY.md「测试耗时优化方法（现行）」](../TEST-STRATEGY.md) 的实操层。那节回答「用什么方法、为什么有效、哪些方向勿重开」；本文记录 `packages/runtime` 已完成改造中每项手段的**具体做法、机制落点、坑与验证口径**，供其他包复用时对照（差异见 §8）。测试质量判据（测什么、断言强度、垃圾模式）与耗时诊断方法论（耗时去向表 / 固定成本表 / 优化手段判据）见外部 test-quality skill（场景 E = `references/duration-optimization.md`）；本文只管「本仓机制怎么落地」。
+> 定位：[TEST-STRATEGY.md「测试耗时优化方法（现行）」](../TEST-STRATEGY.md) 的实操层。那节回答「用什么方法、为什么有效、哪些方向勿重开」；本文记录 `packages/runtime` 改造与 `packages/renderer` 池切换中每项手段的**具体做法、机制落点、坑与验证口径**，供其他包复用时对照（差异见 §8，选池决策表见 §9）。测试质量判据（测什么、断言强度、垃圾模式）与耗时诊断方法论（耗时去向表 / 固定成本表 / 优化手段判据）见外部 test-quality skill（场景 E = `references/duration-optimization.md`）；本文只管「本仓机制怎么落地」。
 
 ## 1. 测量口径（改造前后必须同口径）
 
@@ -13,7 +13,7 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
   | sed -E 's/.*classname="([^"]*)" name="([^"]*)" time="([0-9.]+)".*/\3s \1 > \2/' | sort -rn | head -15
 ```
 
-4. 同负载 A/B：同一机器窗口交替跑改前改后，多轮取中位数；±3s 级端到端单轮无鉴别力。慢文件先单文件复跑，区分负载型超时与真实回归。
+4. A/B 用交替配对设计（E0/E1/E0/E1 交错），多对取配对差均值；CPU 口径负载一阶无关，**不等待负载/静默窗**，每轮只记录起始 load1 作备注（漂移负载成为配对因子）。±3s 级端到端单轮无鉴别力。慢文件先单文件复跑，区分负载型超时与真实回归。
 5. 全仓入口 `scripts/run-unit-tests.mjs` 已内置 CPU 预算判定（`CPU_BUDGET_SECONDS`）；`scripts/test-growth-gate.mjs` 的 `cpuSeconds` 同口径（rusage user+sys）。
 
 ## 2. 分层收集：真测默认不跑（@real-impl 机制）
@@ -41,7 +41,7 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 5. `vi.mock` 命中文件（mock 工厂依赖隔离的模块图）不适合共享执行环境；runtime 的处理是真测/mock 重文件留在隔离形态或拆分，共享面只收非 mock 文件。
 6. **验证纪律**：落地后 ≥3 个 shuffle 种子与改前逐用例 parity；门控全开档全绿 + junit 用例数守恒。
 
-**适用边界**：DOM 驻留环境（renderer/happy-dom mount 测试）不适用——失败不收敛已裁决关闭，勿重开（判据见 TEST-STRATEGY「性能优化方向判据」）。node 纯逻辑包可直接套。
+**适用边界**：本形态只适用 node 纯逻辑包的零特征文件（§9 决策表）。裸 `isolate:false` 在 DOM 驻留包（happy-dom mount）已证伪——外置包原生 ESM 缓存跨文件存活，每轮 1–21 文件非确定红、与文件顺序相关，修不完；DOM 包的复用形态 = vmThreads（§9）。判据见 TEST-STRATEGY「性能优化方向判据」，勿重开。
 
 ## 4. 等待事件驱动化 + fake timers
 
@@ -76,6 +76,57 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 ## 8. 推广到其他包的差异
 
 1. 先做 §1 的成本实测（五项成本分布因包而异：前端包无 spawn 族、CLI 包无真测层）——量级否决优先，静态省额 <0.1s 不立项。
-2. `isolate:false` 单池复位对 node 纯逻辑包直接套；DOM mount 包已被既有裁决关闭，勿重开；零特征共享池有占比门槛（~10% 占比时接线净亏，重新接线判据见 `docs/testing/zero-mock-pool.json` `_meta`）。
+2. 按包类型选池（决策表见 §9）：node 纯逻辑包选零特征共享池（`isolate:false`，有占比门槛：~10% 占比时接线净亏，重新接线判据见 `docs/testing/zero-mock-pool.json` `_meta`）；DOM mount 包选 vmThreads（裸 `isolate:false` 已证伪，勿重开）。
 3. 共享面改动（vitest 版本、`test-guard/factory.ts`、runner 脚本）全仓一处生效，属独立裁决项。
 4. 红线不变：不 mock 被测对象（装配代价可换内存实现，被测对象必须留真测）；禁盲等；禁压阈值换绿灯；增长门无逃生口。
+
+## 9. vm 池（vmThreads）与 realm 规则
+
+**收益锚点**（`packages/renderer` 默认档，162 文件 / 3934 用例，交错配对均值）：CPU 140.4 → 73.2 s（−47.9%）；runner 口径（threads mw2 → vmThreads mw2）113 → 62 s（−45%）。来源分段：env 段 −91%、setup 段 −45%、import 段 −40%、transform 段不变。接线 = `packages/renderer/vitest.config.ts`（`pool: 'vmThreads'` + setupFiles 首项垫片）+ `packages/renderer/package.json` test 脚本的 `NODE_OPTIONS=--max-old-space-size=6144` 前缀。
+
+**语义**：每个测试文件得到全新 happy-dom `Window`（直接作全局对象，不是 forks / threads 池的 `GlobalWindow + populateGlobal`）+ 全新 VM 上下文（内建类 `Object` / `Array` / `ArrayBuffer` 等按文件各有一份）+ 全新模块求值；worker 线程按文件复用（vitest 对 vm 池强制 `isolate=false`，`canReuse()` 恒真，runner 跨环境复用）。**唯一跨文件存活的东西 = `process.env`**（vitest 把宿主 `process` 原样挂进上下文，`context.process = process`）。
+
+**内存画像**（vm 池的属性，与 DOM 库轻重无关）：峰值 RSS 6.9–10.6 GB（forks 1.1–1.3 GB），滞留 ≈40–70 MB/文件/worker、按处理过的文件数累积、与 worker 数无关。三条事实决定解法形态：① `poolOptions.vmThreads.memoryLimit` **不是护栏**——按 `heapUsed` 判定，RSS 10 GB 时仍 <1 GB，从不触发回收；② `poolOptions.vmThreads.execArgv: ['--max-old-space-size=…']` 被 Node 拒绝（`ERR_WORKER_INVALID_EXEC_ARGV`，vitest 静默剥除）；③ 唯一杠杆 = 进程级 `NODE_OPTIONS=--max-old-space-size≥6000`（worker 继承）。worker isolate 默认上限 4288 MB 在 ≈81 文件/worker（mw2）下 OOM；压到 3072 MB 能跑完但 CPU 收益缩成 −24%（频繁 GC 吃掉一半）。两个无效项都不要写进 config。
+
+**realm 三规则**（每文件一个新 realm，宿主侧产物落宿主 realm；试点红集 3 文件 / 15 用例全部出自这三条，修后 162 / 3934 全绿；机器防线 = `.githooks/check-realm-type-checks.mjs`，pre-commit 扫 renderer / ui 两包源码与测试）：
+
+1. **跨 realm 敏感判型禁 `instanceof`**。敏感类型 = 操作数常由宿主侧构造的类型族：`ArrayBuffer` / `SharedArrayBuffer` / `DataView` / TypedArray 族 / `File` / `Blob` / `FormData` / `ImageData` / `MessagePort` / `ReadableStream` 等。例：happy-dom `FileReader` 在宿主 realm 构造 `ArrayBuffer`，VM 内 `buf instanceof ArrayBuffer` 恒 false（先例 = `packages/renderer/src/composables/panel/useImageAttachment.ts` 的 `isArrayBuffer()`）。改法：`Object.prototype.toString.call(x) === '[object ArrayBuffer]'`（toStringTag 不依赖构造所属 realm）。
+2. **happy-dom `Window` 的 12 个只读访问器**（`top` / `history` / `navigator` / `screen` / `sessionStorage` / `localStorage` / `opener` / `scrollX` / `pageXOffset` / `scrollY` / `pageYOffset` / `CSS`）**在 vm 下不可直接赋值覆盖**（只有 getter；forks 下 `populateGlobal` 装的 setter 让 `globalThis.CSS = {...}` 生效，vm 下静默失效）。垫片 `packages/renderer/src/__tests__/vitest-vm-window-overrides-setup.ts` 统一补了自有层与 `BrowserWindow.prototype` 层的 setter，让存量测试的直接赋值继续生效。新测试的全局覆写一律 `vi.stubGlobal('CSS', …)` + `afterEach` `vi.unstubAllGlobals()`，不靠直接赋值（它的生效依赖垫片存在），更不得用 `Object.defineProperty` / 改原型访问器绕过垫片。
+3. **`structuredClone` 载荷必须 realm-plain**。vitest 给 VM 注入的 `structuredClone` 是宿主函数，产物落宿主 realm（`v8.deserialize` 同样，JSON 往返才落 VM realm）；Vue 3.5 的数组插装把宿主 realm 数组的方法当作「用户覆写」走 `toReactive(result)` 回退，`rows.value.map(...)` 产物变 reactive Proxy，再被 `structuredClone` 即抛 `DataCloneError`。跨 realm 传参用 `Array.from(x)` / 展开物化（`x.map(t => ({ ...t }))`），不要对 reactive 载荷克隆（先 `toRaw` 也行）。
+
+**按包类型选池**：
+
+| 包形态 | 选池 | 理由 |
+|--------|------|------|
+| DOM 驻留（happy-dom mount，renderer / ui） | vmThreads + 垫片 setupFile + `NODE_OPTIONS` 堆上限 | 每文件新 Window 隔离语义成立；forks 每文件付整份 env / setup / import |
+| node 纯逻辑（core / shared / subagent-core / zcode-subagent-cli / subagent-engine-sdk） | 零特征共享池（`isolate:false`，登记表 `docs/testing/zero-mock-pool.json`） | 单 realm、无 DOM，模块图复用无 realm 代价；占比门槛与准入见 §3 / §8 |
+| 真进程 spawn（runtime 真 pi / 真 bash） | 门控档（`@real-impl` / 集成门控），默认档零 spawn | spawn 成本与等待窗口不是装载成本，池选择无关 |
+
+**已知边界**：
+
+- fs-guard 的 `TAIJI_AGENT_DATA_DIR` 固定槽挂 `globalThis`，vm 下每文件全新 → 漂移检测永不命中；`process.env` 却跨文件共享（isolate:false 的同类泄漏在 vm 下防御失效）。默认档 0 个测试文件触碰该 env，属潜在而非现行；判定方式与测试方法见 [TROUBLESHOOTING #48](../TROUBLESHOOTING.md)。`env-purity` setup 每文件在新上下文重跑，仍生效。
+- `packages/core/src/testing/settings-transport-stub.ts` 默认桩仍 `structuredClone(tiers)`（Proxy 载荷路径在默认档未命中，未改）；新写跨 realm 测试若把 reactive 载荷喂给该桩，先按规则 3 物化。
+- 垫片只补访问器 setter，不改 happy-dom 内部读路径（`this.navigator` 等原值不变）；非 vm 池自判 no-op（`process.env.VITEST_VM_POOL`），换回 forks / threads 不需要动它。
+
+**验证纪律**：切换池或改垫片后 ≥3 个 `--sequence.shuffle.files` 种子与改前逐用例 parity（`scripts/check-test-junit-parity.mjs --allow-relocation`）；红集逐字稳定且单文件复跑同红 = realm 语义问题，红集随顺序漂移 = 跨文件泄漏（vm 下不应出现，出现先查 `process.env`）。
+
+**回退**：删 `pool: 'vmThreads'` 与 test 脚本的 `NODE_OPTIONS` 前缀，垫片 setupFile 保留无害。
+
+## 10. fsModuleCache
+
+**是什么**：`test.experimental.fsModuleCache: true`（vitest 4.1.12 实验项）把 transform 产物按源文件 hash 落盘到 `node_modules/.experimental-vitest-cache`（gitignored），下一轮跳过 transform。首跑付全价并写缓存；源文件改动按 hash 失效。
+
+**采纳口径**（2026-12-25 用户裁决）：**逐包 A/B，CPU 收益 ≥5% 才接**。测量规则：
+
+1. 在该包现行池形态下测（renderer = vmThreads；isolate:true 口径的数据不外推——池与缓存可能交互）。
+2. 交替配对（关 / 开 / 关 / 开），CPU 口径（§1.4），热缓存轮 = 预跑一轮后的第二轮起；两轮全绿 + junit 用例守恒。
+3. **CI 冷缓存不计入收益**：CI 每轮无缓存持久化，首跑付全价还多付写缓存，CI 收益 ≈ 0；fsModuleCache 只优化本地重复跑。收益 <5% 或只在家用热缓存成立的包不接。
+
+**extensions 不接的原因**：`extensions:test` 逐包独立 vitest 进程，单包实测 −17% CPU（transform −78%，缓存 83 MB），但 CI 每轮冷缓存重付 → CI 收益 ≈ 0，本地收益要按包各维护一份缓存；不为 extensions 单独立项。
+
+**各包登记**（未填 = 该包未做 A/B，不接；填了「接」的包 config 必须带 `experimental.fsModuleCache: true`）：
+
+| 包 | 池形态 | CPU 关 → 开（热缓存） | Δ | 裁决 |
+|----|--------|----------------------|---|------|
+
+**回退**：删 `experimental.fsModuleCache`（缓存目录可直接删，无其他状态）。
