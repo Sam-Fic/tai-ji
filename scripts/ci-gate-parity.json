@@ -365,7 +365,7 @@
     },
     "test-extensions::Materialize .agents from skills snapshot": {
       "kind": "infra",
-      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 物化（本地 worktree 经 symlink 直达实体）"
+      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 还原（本地 worktree 经 symlink 直达实体）"
     },
     "test-extensions::Prepare builtin extensions (staged bundles)": {
       "kind": "infra",
@@ -463,7 +463,7 @@
     },
     "invariants::Materialize .agents from skills snapshot": {
       "kind": "infra",
-      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 物化"
+      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 还原"
     },
     "invariants::Structure wiring check (non-workspace packages)": {
       "kind": "local",
@@ -785,7 +785,7 @@
           "anchor": "check-workflow-scripts.mjs"
         }
       ],
-      "note": "workflow-dag-packages-re §2.6 四门禁位之一；pre-commit 2g+ 段按 staged 触发（.agents 不入 git 无 staged 路径，触发后全量扫描覆盖），CI 全量等价拦截（D7 通则）；.agents 源经 skills snapshot 物化，物化失败仅跳过该源"
+      "note": "workflow-dag-packages-re §2.6 四门禁位之一；pre-commit 2g+ 段按 staged 触发（.agents 不入 git 无 staged 路径，触发后全量扫描覆盖），CI 全量等价拦截（D7 通则）；.agents 源经 skills snapshot 还原，还原失败仅跳过该源"
     },
     "invariants::History read-model anti-regression guard (RL1)": {
       "kind": "local",
@@ -816,7 +816,7 @@
     },
     "e2e-on-diff::Materialize .agents from skills snapshot": {
       "kind": "infra",
-      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 物化（本地 worktree 经 symlink 直达实体）；E2E-WFBASE-01 等消费共享产物 rule 依赖本物化"
+      "reason": ".agents 实体脱离 git 跟踪，CI 从 skills-snapshot ref 还原（本地 worktree 经 symlink 直达实体）；E2E-WFBASE-01 等消费共享产物 rule 依赖本还原步骤"
     },
     "e2e-on-diff::Validate e2e-map (ci field contract)": {
       "kind": "local",

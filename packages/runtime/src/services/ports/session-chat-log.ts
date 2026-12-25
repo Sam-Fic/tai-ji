@@ -30,7 +30,7 @@ export interface ChatLogSnapshotView {
   truncated: boolean
   loadedTurns: number
   totalTurnsEstimate: number
-  /** 活跃路径窗口折叠 + 在途物化后的消息页 */
+  /** 活跃路径窗口折叠 + 在途落盘后的消息页 */
   messages: Message[]
   /** [chat-flow-v2 M3] 窗口前最近一条 model_change 的生效模型（模型切换行 reducer 基线；缺省 = 无）。 */
   lastModel?: { provider: string; modelId: string }

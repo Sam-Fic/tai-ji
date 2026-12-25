@@ -7,7 +7,7 @@
  * 形状对齐 wave plan：IF2（InternalEvent union）/ DM3（payload 类型）/ DM1（ContributionRecord）/
  * s1 schema v2（PluginContributes，对齐 packages/plugin-sdk/src/types.ts 的 PluginContributes v2）。
  */
-import type { HeaderActionUpdatePayload } from '@taiji/shared'
+import type { HeaderActionUpdatePayload, PendingUiTerminationReason } from '@taiji/shared'
 
 // ── InternalEvent union（IF2）────────────────────────────────────────
 
@@ -110,7 +110,7 @@ export type InternalEvent =
   //（Provider 页挂载位，分区键并入 widget.pluginId）。两字段恰好其一。
   | { kind: 'extension-widget'; sessionId?: string; mountId?: string; widget: WidgetPayload }
   | { kind: 'extension-notify'; sessionId?: string; notification: NotificationPayload }
-  | { kind: 'requests-invalidated'; sessionId?: string; requestIds: string[]; reason: string } // 挂起 UI 请求失效广播（P2-2）
+  | { kind: 'requests-invalidated'; sessionId?: string; requestIds: string[]; reason: PendingUiTerminationReason } // 挂起 UI 请求失效广播（P2-2）；reason 值域 = shared PENDING_UI_TERMINATION_REASONS（bridge 守卫归一，词表外落 'unspecified'）
   | { kind: 'session-destroyed'; sessionId: string }
   | { kind: 'plugin:headerActionUpdate'; headerAction: HeaderActionUpdatePayload } // S→C 徽标更新帧（AP-1，u4a bridge 接线）
   | { kind: 'unregistered-mount-point'; pluginId: string; contributionId: string; expectedMountPoint: string }

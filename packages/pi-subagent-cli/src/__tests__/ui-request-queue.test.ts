@@ -16,6 +16,8 @@ import { PassThrough } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getLogger } from "@zhushanwen/subagent-engine-sdk";
+
 import {
   createUiRequestQueue,
   type UiRequest,
@@ -132,6 +134,67 @@ describe("UI 请求队列", () => {
   });
 });
 
+// ── 观测档日志（subagent ask_user 生产静默挂起批次）：dialog 类请求到达/回写各记
+// 一条 info（id/method/channel/childPid + outcome 形状；不打印 value 内容与用户问题
+// 内容）；fire-and-forget（notify/setStatus）高频展示类维持 debug 不刷 INFO 观测档。
+
+describe("UI 请求队列 — 观测档日志", () => {
+  function makeResolvingHandler(result: UiResponse): UiRequestHandler {
+    return (req: UiRequest) => {
+      void req;
+      return Promise.resolve(result);
+    };
+  }
+
+  /** 从 info 调用第二参（unknown）收窄 detail 对象（避免 any / 断言穿层）。 */
+  function detailOf(call: readonly unknown[] | undefined): Record<string, unknown> {
+    const data = call?.[1];
+    if (typeof data === "object" && data !== null && "detail" in data) {
+      const detail = (data as { detail?: unknown }).detail;
+      if (typeof detail === "object" && detail !== null) return detail as Record<string, unknown>;
+    }
+    return {};
+  }
+
+  it("dialog 请求：收到与回写各记一条 info，payload 含 id/method/childPid/outcome 且不含问题内容", async () => {
+    const infoSpy = vi.spyOn(getLogger("subagents"), "info").mockImplementation(() => {});
+    infoSpy.mockClear(); // spyOn 同一单例跨用例累积（本文件无 restoreAllMocks），先清历史
+    const child = makeFakeChild();
+    const enqueue = createUiRequestQueue(child, { uiRequestHandler: makeResolvingHandler({ value: "secret-answer" }) });
+
+    enqueue("r1", makeSelectReq("机密问题文本"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    const received = infoSpy.mock.calls.find(([msg]) => msg === "[subagents] ui request received");
+    const responded = infoSpy.mock.calls.find(([msg]) => msg === "[subagents] ui request respond");
+    expect(received, "dialog 请求到达应记 info").toBeDefined();
+    expect(responded, "dialog 回写应记 info").toBeDefined();
+    expect(detailOf(received)).toMatchObject({ id: "r1", method: "select", childPid: 10001 });
+    expect(detailOf(responded)).toMatchObject({ id: "r1", method: "select", outcome: "value" });
+    // 不打印 value 内容与用户问题内容（日志脱敏锚）
+    const allInfoText = JSON.stringify(infoSpy.mock.calls);
+    expect(allInfoText).not.toContain("secret-answer");
+    expect(allInfoText).not.toContain("机密问题文本");
+  });
+
+  it("cancelled 回写记 outcome=cancelled；fire-and-forget（notify）不记 info", async () => {
+    const infoSpy = vi.spyOn(getLogger("subagents"), "info").mockImplementation(() => {});
+    infoSpy.mockClear(); // spyOn 同一单例跨用例累积，先清历史
+    const child = makeFakeChild();
+    const enqueue = createUiRequestQueue(child, { uiRequestHandler: makeResolvingHandler({ cancelled: true }) });
+
+    enqueue("r1", makeSelectReq("Q1"));
+    await vi.advanceTimersByTimeAsync(0);
+    const responded = infoSpy.mock.calls.find(([msg]) => msg === "[subagents] ui request respond");
+    expect(detailOf(responded)).toMatchObject({ outcome: "cancelled" });
+
+    infoSpy.mockClear();
+    enqueue("r2", { method: "notify", message: "status line" } as unknown as Parameters<typeof enqueue>[1]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(infoSpy).not.toHaveBeenCalled();
+  });
+});
+
 // ── LC-3/T2⑦ 验收⑤：timeout 字段透传链路（L1 队列 → handler 段）──
 // 下游段（handler → dialogQueue 消费）由 dialog-queue.test.ts / ui-request-handler-factory.test.ts 锁死。
 
@@ -161,6 +224,55 @@ describe("UI 请求队列 — timeout 字段透传（LC-3/T2⑦）", () => {
 // 13 个 method-specific 字段的复制语义：typed 检查字段（string/number/array）验型通过才复制、
 // presence-only 字段（statusText/widgetLines/widgetPlacement）仅 in 检查直赋、缺失字段不复制。
 // 协议形状来自 JSON 反序列化，坏类型运行时可达——用例以 as unknown as 构造越界形状做防御锁定。
+
+describe("UI 请求队列 — fire-and-forget 不占串行队首", () => {
+  it("dialog（select）未 resolve 时，fire-and-forget（notify/setStatus）立即派发不排队", async () => {
+    const called: string[] = [];
+    const child = makeFakeChild();
+    const enqueue = createUiRequestQueue(child, {
+      uiRequestHandler: (req: UiRequest) => {
+        called.push(req.method);
+        if (req.method === "select") return new Promise<UiResponse>(() => {});
+        return Promise.resolve<UiResponse>({ ack: true });
+      },
+    });
+
+    enqueue("r1", makeSelectReq("Q1")); // dialog 挂起占位
+    enqueue("r2", { method: "setWidget", widgetKey: "todo" } as unknown as Parameters<typeof enqueue>[1]);
+    enqueue("r3", { method: "notify", message: "m" } as unknown as Parameters<typeof enqueue>[1]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    // 旧实现：select 占着队列 processing，fire-and-forget 永远排在后面（若其 host/askUser
+    // 往返挂住，select 永不能弹出；2026-12 subagent ask_user 静默挂起安全网）
+    expect(called).toEqual(["select", "setWidget", "notify"]);
+  });
+
+  it("dialog 类仍按 FIFO 串行（confirm 排在挂起的 select 之后），不被绕队破坏", async () => {
+    const called: string[] = [];
+    const child = makeFakeChild();
+    let resolveFirst: (v: UiResponse) => void = () => {};
+    const enqueue = createUiRequestQueue(child, {
+      uiRequestHandler: (req: UiRequest) => {
+        called.push(req.method);
+        if (req.id === "r1") {
+          return new Promise<UiResponse>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return Promise.resolve<UiResponse>({ confirmed: true });
+      },
+    });
+
+    enqueue("r1", { method: "select", title: "Q1", options: ["a"] });
+    enqueue("r2", { method: "confirm", title: "Q2", message: "m" });
+    await vi.advanceTimersByTimeAsync(0);
+    // confirm 未开始（dialog 类串行）
+    expect(called).toEqual(["select"]);
+    resolveFirst({ value: "a" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(called).toEqual(["select", "confirm"]);
+  });
+});
 
 describe("UI 请求队列 — method-specific 字段复制（extractMethodFields 链路）", () => {
   function makeQueue(handler: UiRequestHandler): { enqueue: ReturnType<typeof createUiRequestQueue> } {

@@ -17,8 +17,8 @@
 //
 // 断言与验证点的对应（入口计数 ⟹ 内层副作用 ≤1 的构造性蕴含）：
 //   ① syncEnginesFile 写 = 1（engines.json 写发生在函数内部，入口 =1 ⟹ 写 ≤1）
-//   ⑧ startEngineJournalGcTimer = 1（确定性触发接线在函数内部：首调即扫 + 24h
-//     复扫定时器不属双派发观测点；范围 = 引擎 journal，会话下挂内容回收归级联）
+//   ⑧ startEngineArtifactGcTimer = 1（确定性触发接线在函数内部：首调即扫 + 24h
+//     复扫定时器不属双派发观测点；范围 = 引擎运行日志，会话下挂内容回收归级联）
 //   ⑨ recoverManifestTmpFiles = 1（promote/unlink 在函数内部）
 //   ⑩ WorktreeManager.scan = 1（git/rm 进程操作在方法内部）
 //   ⑫ rebuildIndexes = 1（[U4c/G1] manifest 补缺/索引重建写发生在函数内部）
@@ -58,7 +58,7 @@ const {
     mockSyncEnginesFile: vi.fn(),
     // ⑩ worktree reaper 扫描
     mockScan: vi.fn(),
-    // ⑧ 引擎 journal GC 定时器（确定性触发接线：启动扫一次 + 24h 复扫）
+    // ⑧ 引擎运行日志 GC 定时器（确定性触发接线：启动扫一次 + 24h 复扫）
     mockStartGcTimer: vi.fn(),
     // ⑨ manifest tmp 恢复
     mockRecoverManifestTmpFiles: vi.fn(async () => ({ deleted: 0, recovered: 0 })),
@@ -90,9 +90,9 @@ vi.mock("@zhushanwen/subagent-core/execution/worktree/worktree-manager.ts", () =
   },
 }));
 
-// ⑧ 引擎 journal GC 定时器（会话下挂内容回收已归删主会话级联，2026-10-12 裁决）
-vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-journal-gc.ts", () => ({
-  startEngineJournalGcTimer: mockStartGcTimer,
+// ⑧ 引擎运行日志 GC 定时器（会话下挂内容回收已归删主会话级联，2026-10-12 裁决）
+vi.mock("@zhushanwen/subagent-core/execution/persistence/engine-artifact-gc.ts", () => ({
+  startEngineArtifactGcTimer: mockStartGcTimer,
 }));
 
 // [④ 通知账本 bind 随波 2 账本退役] session_start 的账本装配/恢复钩子已删除——
@@ -168,6 +168,7 @@ function createMockPi(): {
   appendEntryCalls: Array<{ customType: string; data: unknown }>;
   toolRegistrations: string[];
   commandRegistrations: string[];
+  registeredEvents: string[];
   getSessionStartHandler: () => ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
 } {
   let sessionStartHandler: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
@@ -175,6 +176,7 @@ function createMockPi(): {
   const appendEntryCalls: Array<{ customType: string; data: unknown }> = [];
   const toolRegistrations: string[] = [];
   const commandRegistrations: string[] = [];
+  const registeredEvents: string[] = [];
   const events = {
     emit(channel: string, data: unknown): void {
       emits.push({ channel, data });
@@ -187,6 +189,7 @@ function createMockPi(): {
     get(_target, prop: string | symbol): unknown {
       if (prop === "on") {
         return (event: string, handler: (...args: unknown[]) => unknown) => {
+          registeredEvents.push(event);
           if (event === "session_start") {
             sessionStartHandler = handler as (event: unknown, ctx: unknown) => Promise<void>;
           }
@@ -219,6 +222,7 @@ function createMockPi(): {
     appendEntryCalls,
     toolRegistrations,
     commandRegistrations,
+    registeredEvents,
     getSessionStartHandler: () => sessionStartHandler,
   };
 }
@@ -255,7 +259,7 @@ function createMockCtx(): Record<string, unknown> {
 // ── tests ──
 
 describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）", () => {
-  it("双派发下四项跨 session 副作用操作各执行 1 次（[cleanup-legacy] recoverCrashedRuns 随旧引擎退役，启动收编归 workflow2 startupSweep）", async () => {
+  it("双派发下四项跨 session 副作用操作各执行 1 次（[cleanup-legacy] recoverCrashedRuns 随旧引擎退役，启动收编归 workflow next 探活链）", async () => {
     const { pi, getSessionStartHandler } = createMockPi();
     subagentsExtension(pi);
     // factory 体内有一次无检查的 syncEnginesFile（U7b，模块加载期兜底，u-audit 范围外）
@@ -279,10 +283,10 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
 
   it("防误伤（子进程形态）：③identity appendEntry 每 session_start 执行（双派发 ×2）且不装配派发件", async () => {
     // ③ identity 只在子进程 env 注入时写（主进程跳过）——注入后双派发应 ×2
-    process.env.PI_SUBAGENT_SELF_RECORD_ID = "rec-once-1";
+    process.env.PI_SUBAGENT_SELF_SUBAGENT_ID = "rec-once-1";
     process.env.PI_SUBAGENT_AGENT = "reviewer";
     try {
-      const { pi, appendEntryCalls, toolRegistrations, commandRegistrations, getSessionStartHandler } =
+      const { pi, appendEntryCalls, toolRegistrations, commandRegistrations, registeredEvents, getSessionStartHandler } =
         createMockPi();
       subagentsExtension(pi);
       vi.clearAllMocks();
@@ -300,10 +304,13 @@ describe("session_start 双派发幂等检查（oncePerProcess，u-audit-fix）"
       // 嵌套派发从能力上不存在（宿主形态的 ⑥ 断言见下一用例）
       expect(toolRegistrations).toHaveLength(0);
       expect(commandRegistrations).toHaveLength(0);
+      // 唯一注册的事件是子进程 identity 的 session_start——同时锁定「不注册工具（含 workflow_run/
+      // workflow_control）+ 不挂 <available_workflows> 的 before_agent_start 注入器」
+      expect(registeredEvents).toEqual(["session_start"]);
       expect(mockInitSession).not.toHaveBeenCalled();
       expect(mockInitModel).not.toHaveBeenCalled();
     } finally {
-      delete process.env.PI_SUBAGENT_SELF_RECORD_ID;
+      delete process.env.PI_SUBAGENT_SELF_SUBAGENT_ID;
       delete process.env.PI_SUBAGENT_AGENT;
     }
   });

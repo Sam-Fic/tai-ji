@@ -210,7 +210,7 @@ export function useNewTaskFlow() {
       record: (cwd) => workspaceStore.record(cwd),
     },
     // remote-host-parity E19/F5：连接模式判据端口（快照 mode === 'remote-proxy'，core 单一读口）。
-    // dir-select openDirDialog 分流 + flow record 分流均经此端口消费，协议字段零改动。
+    // dir-select openDirDialog 分流 + flow 子代理分流均经此端口消费，协议字段零改动。
     connectionMode: {
       isRemoteProxy: () => isRemoteProxyMode(),
     },

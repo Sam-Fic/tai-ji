@@ -100,8 +100,8 @@
  *
  * 【第十一组断言（域 2 subagent-core 侧，M2 组交付文件公式单点）】……（详见下方符号区）
  *
- * 【第十二组断言（域 artifacts renderer 镜像）】renderer 评审台端口装配（
- * packages/renderer/src/main.ts 的 artifactEntryAbsPath）自述「shared paths.ts 是
+ * 【第十三组断言（域 artifacts renderer 镜像）】renderer 评审台端口装配（
+ * packages/renderer/src/boot/artifact-renderer-ports.ts 的 artifactEntryAbsPath）自述「shared paths.ts 是
  * Node-only 模块禁入浏览器 bundle，故保持手拼」的裸字面量镜像（树根段 'ext-sessions' +
  * artifacts 域段，模板字面量形态）。对拍两轴 ↔ shared：树根段 ↔ SESSION_STORE_DIR_SEGMENT；
  * artifacts 域段 ↔ getSessionArtifactsDir 的 join 段。任一漂移 = renderer 预览 / 图片 / 内容
@@ -245,16 +245,18 @@ export const RETRY_RULES_STARTUP_CONFIG_PATH = 'taiji.startupConfig[0].path'
 export const PROVIDER_STORE_PATHS_SRC = join(ROOT, 'packages', 'extension-protocol', 'src', 'provider-store-paths.ts')
 
 // ── 第十一组对拍（域 2 subagent-core 侧，M2 组交付文件公式单点）符号 ─────────
-/** execution 域 artifacts 公式实现体（sessionArtifactsDir；与 spill.ts re-export 单源）。 */
+/** execution 域 artifacts 公式实现体（sessionArtifactsDir；与 workflow 持久化 paths 的 spill 推导 re-export 单源）。 */
 export const CORE_SESSION_ARTIFACTS_DIR_SRC = join(
   ROOT, 'packages', 'subagent-core', 'src', 'execution', 'assembly', 'session-artifacts-dir.ts',
 )
-/** workflow spill 薄壳（re-export 保持 runArtifactsDir 导出名——runtime 侧零改动）。 */
-export const CORE_SPILL_SRC = join(ROOT, 'packages', 'subagent-core', 'src', 'workflow2', 'storage', 'spill.ts')
+/** workflow 持久化 paths（re-export 保持 workflowRunSpillDir 导出名——spill 落点与产物目录同一公式）。 */
+export const CORE_SPILL_SRC = join(
+  ROOT, 'packages', 'subagent-core', 'src', 'workflow', 'persistence', 'paths.ts',
+)
 /** core 侧公式函数块锚点。 */
 export const CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR = 'export function sessionArtifactsDir'
 /** spill re-export 判据片段（导出名保持 + 单源 re-export 形态）。 */
-export const CORE_SPILL_REEXPORT_SNIPPET = 'sessionArtifactsDir as runArtifactsDir'
+export const CORE_SPILL_REEXPORT_SNIPPET = 'sessionArtifactsDir as workflowRunSpillDir'
 /** 镜像侧树根段常量名（与 shared SESSION_STORE_DIR_SEGMENT 同字面）。 */
 export const PSP_STORE_SEGMENT_CONST = 'SESSION_STORE_DIRNAME'
 /** 镜像侧 sessionId 校验函数块锚点（正则所在函数）。 */
@@ -262,11 +264,20 @@ export const PSP_ASSERT_FN_ANCHOR = 'function assertPiSessionId'
 /** 镜像侧守望目录公式函数块锚点（树根段常量的消费点，防常量保留而公式重写字面量）。 */
 export const PSP_QUOTA_WATCH_DIR_FN_ANCHOR = 'export function getQuotaWatchDir'
 
-// ── 第十二组对拍（域 artifacts renderer 镜像）符号 ───────────────────
+// ── 第十三组对拍（域 artifacts renderer 镜像）符号 ───────────────────
 /** renderer 评审台端口装配源文件（artifactEntryAbsPath 手拼公式单点）。 */
-export const RENDERER_MAIN_SRC = join(ROOT, 'packages', 'renderer', 'src', 'main.ts')
+export const RENDERER_ARTIFACT_PORTS_SRC = join(ROOT, 'packages', 'renderer', 'src', 'boot', 'artifact-renderer-ports.ts')
 /** 镜像侧公式函数块锚点（三端口共用的手拼 helper）。 */
 export const RENDERER_ARTIFACT_ENTRY_FN_ANCHOR = 'function artifactEntryAbsPath'
+// ── 第十二组对拍（outbox 文件路径公式，MF-1-16）符号 ──────────────
+/** shared 侧 outbox 文件路径函数（域段对拍权威）。 */
+export const SHARED_OUTBOX_FN = 'getSessionOutboxPath'
+/** 磁盘契约常量源（outbox 文件名唯一契约声明）。 */
+export const OUTBOX_CONTRACT_SRC = join(ROOT, 'packages', 'session-delivery', 'src', 'outbox.ts')
+/** 契约包 outbox 文件名常量名。 */
+export const OUTBOX_FILE_CONST = 'OUTBOX_FILE_NAME'
+/** runtime outbox 存储源文件（消费方：必须经 shared 函数推导，禁内联公式）。 */
+export const RUNTIME_OUTBOX_STORE_SRC = join(ROOT, 'packages', 'runtime', 'src', 'services', 'session', 'outbox-store.ts')
 
 /** 函数体截取锚点（含 `export function` 前缀，避免匹配到调用点）。 */
 const SHARED_ANCHOR = `export function ${SHARED_FN}`
@@ -362,7 +373,7 @@ export function pspUsesStoreSegmentConst(blockText) {
   return /joinPath\([^,]+,\s*SESSION_STORE_DIRNAME\s*,\s*sessionId\s*,\s*QUOTA_WATCH_DIRNAME\)/.test(blockText)
 }
 
-// ── 第十二组（域 artifacts renderer 镜像）提取器：main.ts 模板字面量裸字面量形态
+// ── 第十三组（域 artifacts renderer 镜像）提取器：artifact-renderer-ports.ts 模板字面量裸字面量形态
 //（非常量声明；镜像公式结构变化时提取失败一律 fail，防对拍面静默失效）。
 
 /**
@@ -834,7 +845,7 @@ function selfTestCases(assert) {
   selfTestRendererArtifactEntry(assert)
 }
 
-/** 第十二组（域 artifacts renderer 镜像）纯函数自检：main.ts 模板字面量双段提取。 */
+/** 第十三组（域 artifacts renderer 镜像）纯函数自检：artifact-renderer-ports.ts 模板字面量双段提取。 */
 function selfTestRendererArtifactEntry(assert) {
   const sharedText = `export const SESSION_STORE_DIR_SEGMENT = 'ext-sessions'
 
@@ -1488,7 +1499,7 @@ function compareProviderStorePaths(storeText, pspText, sharedStoreSegment, share
 }
 
 /**
- * ⑫ renderer 评审台端口公式对拍（域 artifacts renderer 镜像）：main.ts 的
+ * ⑫ renderer 评审台端口公式对拍（域 artifacts renderer 镜像）：artifact-renderer-ports.ts 的
  * artifactEntryAbsPath 手拼模板字面量（shared paths.ts Node-only 禁入浏览器 bundle）的
  * 树根段 / artifacts 域段与 shared 逐字一致——三端口（预览 URL / 内容读取 / 图片 URL）
  * 共用该公式，漂移 = renderer 全部产物路径指向不存在目录（预览 404 / 图片加载失败）。
@@ -1503,25 +1514,25 @@ function compareRendererArtifactEntry(storeText, sharedArtifactsSegment, rendere
   exitIfFailed('域 artifacts renderer 公式对拍：字面量提取失败，按上方 ✗ 修复后重跑')
 
   if (segs.value.storeSegment === extractConstLiteral(storeText, STORE_SEGMENT_CONST).value) {
-    ok(`域 artifacts renderer 存储树根段一致（'${segs.value.storeSegment}'，shared ↔ renderer main.ts 镜像）`)
+    ok(`域 artifacts renderer 存储树根段一致（'${segs.value.storeSegment}'，shared ↔ renderer artifact-renderer-ports.ts 镜像）`)
   } else {
     fail(
       `域 artifacts renderer 存储树根段漂移: shared='${extractConstLiteral(storeText, STORE_SEGMENT_CONST).value}' vs 镜像='${segs.value.storeSegment}'` +
-        `——恢复动作：人工核对 ${SHARED_STORE_SRC} 的 ${STORE_SEGMENT_CONST} 与 ${RENDERER_MAIN_SRC} 的 ${RENDERER_ARTIFACT_ENTRY_FN_ANCHOR}`,
+        `——恢复动作：人工核对 ${SHARED_STORE_SRC} 的 ${STORE_SEGMENT_CONST} 与 ${RENDERER_ARTIFACT_PORTS_SRC} 的 ${RENDERER_ARTIFACT_ENTRY_FN_ANCHOR}`,
     )
   }
   if (segs.value.artifactsSegment === sharedArtifactsSegment) {
-    ok(`域 artifacts renderer 域段一致（'${segs.value.artifactsSegment}'，shared ${SHARED_FN} ↔ renderer main.ts 镜像）`)
+    ok(`域 artifacts renderer 域段一致（'${segs.value.artifactsSegment}'，shared ${SHARED_FN} ↔ renderer artifact-renderer-ports.ts 镜像）`)
   } else {
     fail(
       `域 artifacts renderer 域段漂移: shared='${sharedArtifactsSegment}' vs 镜像='${segs.value.artifactsSegment}'` +
-        `——恢复动作：人工核对 ${SHARED_PATHS_SRC} 的 ${SHARED_FN} 与 ${RENDERER_MAIN_SRC} 的 ${RENDERER_ARTIFACT_ENTRY_FN_ANCHOR}`,
+        `——恢复动作：人工核对 ${SHARED_PATHS_SRC} 的 ${SHARED_FN} 与 ${RENDERER_ARTIFACT_PORTS_SRC} 的 ${RENDERER_ARTIFACT_ENTRY_FN_ANCHOR}`,
     )
   }
 }
 
 function main() {
-  const [sharedText, storeText, mirrorText, runtimeText, registryText, handlerText, rootsText, ledgerText, runtimePathsText, sharedSchemaText, rendererText, retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText, providerStorePathsText, coreArtifactsText, coreSpillText, rendererMainText] = readSourcesOrFail([
+  const [sharedText, storeText, mirrorText, runtimeText, registryText, handlerText, rootsText, ledgerText, runtimePathsText, sharedSchemaText, rendererText, retryRulesRuntimeText, retryRulesEngineText, llmSharedText, retryRulesPkgJsonText, providerStorePathsText, coreArtifactsText, coreSpillText, rendererMainText, outboxContractText, runtimeOutboxStoreText] = readSourcesOrFail([
     [SHARED_PATHS_SRC, 'shared paths 源文件'],
     [SHARED_STORE_SRC, 'shared session-store-paths 源文件'],
     [SYSTEM_PROMPT_SRC, 'system-prompt 源文件'],
@@ -1539,8 +1550,10 @@ function main() {
     [RETRY_RULES_EXT_PKG_JSON, 'retry-rules extension package.json'],
     [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],
     [CORE_SESSION_ARTIFACTS_DIR_SRC, 'subagent-core session-artifacts-dir 源文件'],
-    [CORE_SPILL_SRC, 'subagent-core workflow2 spill 源文件'],
-    [RENDERER_MAIN_SRC, 'renderer main 源文件'],
+    [CORE_SPILL_SRC, 'subagent-core workflow persistence paths 源文件'],
+    [RENDERER_ARTIFACT_PORTS_SRC, 'renderer artifact-renderer-ports 源文件'],
+    [OUTBOX_CONTRACT_SRC, 'session-delivery outbox 契约源文件'],
+    [RUNTIME_OUTBOX_STORE_SRC, 'runtime outbox-store 源文件']
   ])
 
   const { sharedBlock, mirrorBlock } = extractFormulaBlocksOrFail(sharedText, mirrorText)
@@ -1559,22 +1572,23 @@ function main() {
   compareProviderStorePaths(storeText, providerStorePathsText, lits.sharedStoreSegment.value, lits.sharedRegex.value)
   compareSubagentCoreArtifactsFormula(lits.sharedSegment.value, coreArtifactsText, coreSpillText)
   compareRendererArtifactEntry(storeText, lits.sharedSegment.value, rendererMainText)
+  compareOutboxFormula(storeText, outboxContractText, runtimeOutboxStoreText)
 
   guardExit(
-    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕+ 域 2 subagent-core artifacts 公式〔段名/spill re-export 单源〕+ renderer main.ts artifacts 公式镜像〔树根段/域段〕逐字一致）',
+    '✓ 产物目录公式对拍通过（域段 + 存储树根段 + sessionId 校验正则三方 + pi 会话树段 + 域 5 registry 镜像 + 域 6 session-view 镜像 + 域 9 discovery 镜像 + 域 10 归档镜像〔目录名/后缀/sessionId 正则/schema 字段级/D7 四字面〕+ retry-rules 路径公式四处〔config 段/文件段/startupConfig path〕+ 域 11 守望目录公式镜像〔树根段/sessionId 正则第四方〕+ 域 2 subagent-core artifacts 公式〔段名/workflowRunSpillDir re-export 单源〕+ 第十三组 renderer artifact-renderer-ports.ts artifacts 公式镜像〔树根段/域段〕+ 第十二组 outbox 文件路径公式〔文件名/旁路公式〕逐字一致）',
     '产物目录公式对拍未通过，按上方 ✗ 明细修复后重跑（每条报错自带恢复动作）',
   )
 }
 
 function compareSubagentCoreArtifactsFormula(sharedArtifactsSegment, coreText, spillText) {
-  // 域段字面量（core 侧双引号形态）：join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), rootSessionId, "artifacts")
+  // 域段字面量（core 侧双引号形态）：join(getSessionStoreDir(resolveSessionStoreBase(dataDir)), mainSessionId, "artifacts")
   const coreBlock = extractFunctionBlock(coreText, CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR)
   if (coreBlock.error) fail(`core ${CORE_SESSION_ARTIFACTS_DIR_FN_ANCHOR} 提取失败: ${coreBlock.error}`)
   exitIfFailed('域 2 subagent-core artifacts 公式对拍：函数块提取失败，按上方 ✗ 修复后重跑')
-  const m = coreBlock.text.match(/join\(getSessionStoreDir\((?:[^()]|\([^()]*\))*\),\s*rootSessionId,\s*(['"])([^'"]+)\1\)/)
+  const m = coreBlock.text.match(/join\(getSessionStoreDir\((?:[^()]|\([^()]*\))*\),\s*mainSessionId,\s*(['"])([^'"]+)\1\)/)
   if (!m) {
     fail(
-      `域 2 core 侧公式形态漂移：sessionArtifactsDir 内未找到 join(getSessionStoreDir(...), rootSessionId, '<域段>') 形态——恢复动作：人工核对 ${CORE_SESSION_ARTIFACTS_DIR_SRC} 的公式（段名改写须经本守卫对拍 shared 侧确认）`,
+      `域 2 core 侧公式形态漂移：sessionArtifactsDir 内未找到 join(getSessionStoreDir(...), mainSessionId, '<域段>') 形态——恢复动作：人工核对 ${CORE_SESSION_ARTIFACTS_DIR_SRC} 的公式（段名改写须经本守卫对拍 shared 侧确认）`,
     )
     return
   }
@@ -1587,11 +1601,51 @@ function compareSubagentCoreArtifactsFormula(sharedArtifactsSegment, coreText, s
     )
   }
   if (spillText.includes(CORE_SPILL_REEXPORT_SNIPPET)) {
-    ok('域 2 spill 薄壳保持 runArtifactsDir re-export（公式单源，runtime 消费侧零改动）')
+    ok('域 2 workflow 持久化 paths 保持 workflowRunSpillDir re-export（公式单源，禁第二份 artifacts 字面量）')
   } else {
     fail(
-      `域 2 spill 薄壳漂移：${CORE_SPILL_SRC} 未保持 sessionArtifactsDir as runArtifactsDir re-export——恢复动作：spill 公式改经 re-export，禁第二份字面量实现`,
+      `域 2 workflow spill re-export 漂移：${CORE_SPILL_SRC} 未保持 ${CORE_SPILL_REEXPORT_SNIPPET} re-export——恢复动作：spill 公式改经 re-export，禁第二份字面量实现`,
     )
+  }
+}
+
+/**
+ * ⑫ outbox 文件路径公式对拍（MF-1-16）：shared getSessionOutboxPath 的 join 末段 ↔
+ * session-delivery 磁盘契约常量 OUTBOX_FILE_NAME（文件名单源）↔ runtime outbox-store
+ * 经 shared 函数推导（不得再内联 join(getSessionStoreDir…, sessionId, OUTBOX_FILE_NAME)）。
+ */
+function compareOutboxFormula(storeText, outboxContractText, runtimeOutboxStoreText) {
+  const sharedBlock = extractFunctionBlock(storeText, `export function ${SHARED_OUTBOX_FN}`)
+  if (sharedBlock.error) fail(`shared ${SHARED_OUTBOX_FN} 函数块提取失败: ${sharedBlock.error}`)
+  exitIfFailed('outbox 路径公式对拍：shared 函数块提取失败，按上方 ✗ 修复后重跑')
+  const joinSeg = extractJoinSegment(sharedBlock.text)
+  const contractFile = extractConstLiteral(outboxContractText, OUTBOX_FILE_CONST)
+  if (joinSeg.error) fail(`shared ${SHARED_OUTBOX_FN} 域段提取失败: ${joinSeg.error}`)
+  if (contractFile.error) fail(`契约 ${OUTBOX_FILE_CONST} 提取失败: ${contractFile.error}`)
+  exitIfFailed('outbox 路径公式对拍：字面量提取失败，按上方 ✗ 修复后重跑')
+  if (joinSeg.value === contractFile.value) {
+    ok(`outbox 文件名一致（'${joinSeg.value}'，shared ${SHARED_OUTBOX_FN} ↔ 契约 ${OUTBOX_FILE_CONST}）`)
+  } else {
+    fail(
+      `outbox 文件名漂移: shared='${joinSeg.value}' vs 契约='${contractFile.value}'` +
+        `——恢复动作：人工核对 ${SHARED_STORE_SRC} 的 ${SHARED_OUTBOX_FN} 与 ${OUTBOX_CONTRACT_SRC} 的 ${OUTBOX_FILE_CONST}`,
+    )
+  }
+  if (runtimeOutboxStoreText.includes(`${SHARED_OUTBOX_FN}(`)) {
+    ok(`runtime outbox-store 经 shared ${SHARED_OUTBOX_FN} 推导（无旁路公式）`)
+  } else {
+    fail(
+      `runtime outbox-store 未经 shared ${SHARED_OUTBOX_FN} 推导` +
+        `——恢复动作：改为 getSessionOutboxPath(sessionId, dataDir)（${RUNTIME_OUTBOX_STORE_SRC}）`,
+    )
+  }
+  if (runtimeOutboxStoreText.includes('OUTBOX_FILE_NAME') || runtimeOutboxStoreText.includes('join(getSessionStoreDir')) {
+    fail(
+      `runtime outbox-store 仍含内联公式残留（OUTBOX_FILE_NAME / join(getSessionStoreDir…）` +
+        `——恢复动作：删内联 join，只留 shared ${SHARED_OUTBOX_FN} 调用（${RUNTIME_OUTBOX_STORE_SRC}）`,
+    )
+  } else {
+    ok('runtime outbox-store 零内联公式残留')
   }
 }
 

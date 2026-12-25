@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * measure-edge-frames —— session-summary-channel T16 性能度量探针（E 程序「会话摘要投影 +
- * 增量通道」验收 acceptance T16 行；度量方法沿用 scripts/probes/frontend-incremental-invariants
- * 的真机采集骨架）。
+ * 增量通道」验收 acceptance T16 行；真机采集骨架）。
  *
  * 真机驱动三类边沿（mock-http 零 token 通道：subagent 孙进程只有这条可达通道），从
  * 协议客户端 WS 侧统计 session.summary 增量帧的帧数与字节数，对照 acceptance 性能预期：

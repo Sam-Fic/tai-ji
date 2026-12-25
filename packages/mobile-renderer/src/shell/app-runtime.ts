@@ -24,6 +24,7 @@ import {
   evictLruWithUnsubscribe,
   getPlatform,
   setGapHistoryRefreshPort,
+  SESSION_CREATE_IDEMPOTENCY_KEY,
 } from '@taiji/core'
 import type {
   ChatApiPort,
@@ -48,7 +49,7 @@ import { clearQueueEdit, startQueueEdit, type QueueEditAnchorPartition, type Que
 // 拖进每个测试文件的模块图（dev-merge 质量门 CPU 棘轮 2026-12-08：顶层 import 装载开销排查项）。
 import { historyWindowFromReply, snapshotMetaFromReply } from '@taiji/core/domain/chat/truncated-window'
 import { showErrorBar } from './error-bar'
-import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, ServerMessageMap, SessionSummary, SubagentRecord } from '@taiji/shared'
+import type { DeliveryCancelReply, DeliveryEditReply, DeliveryPeekReply, DeliveryResyncReply, DeliverySubmitReply, ModelInfo, NoticeRecord, ProjectStoreState, ProviderId, Segment, ServerMessageMap, SessionSummary, Subagent } from '@taiji/shared'
 import { normalizeContent } from '@taiji/shared'
 import { i18n } from '../i18n'
 
@@ -59,25 +60,23 @@ const t = i18n.global.t as (key: string, params?: Record<string, unknown>) => st
 
 /** ChatApiPort 实现：方法引用稳定（模块级函数），组装一次复用 */
 const chatApiPort: ChatApiPort = {
-  // 端口适配：ChatApiPort.send 无 images 概念（web 移动壳无 Cmd+V 富呈现落盘通路），
-  // options.clientUuid（session-occupancy D2）经第 4 参透传（对齐桌面 chatApiPort 形态）
+  // 端口适配：ChatApiPort.send 无 images 概念（web 移动壳无 Cmd+V 富呈现落盘通路）。
+  // 消息域收敛：message.send 不再携旧键，端口成员为协议镜像保留（对齐桌面形态）。
   send: (sid, text, options) => chatApi.send(sid, text, undefined, options),
   // [投递所有权内核 u3b] 统一提交入口（delivery.submit）：lane（direct/steer/queued）由
-  // runtime 内核判定——壳只提交不判定。旧 steer/followUp 客户端封装随 u3b 退役，busy/
-  // compacting 期提交由内核排队承接（原本地 defer 队列 flush 的「首条 send 其余 steer」
-  // 语义由内核 lane 判定同义接管）。
-  submitDelivery: (sid, content, clientUuid, images, segments) =>
-    chatApi.submitDelivery(sid, content, clientUuid, images, segments),
+  // runtime 内核判定——壳只提交不判定。消息身份（messageId）由 runtime 生成并随回执返回。
+  submitDelivery: (sid, content, images, segments, intent) =>
+    chatApi.submitDelivery(sid, content, images, segments, intent),
   // `@` 定向消息分流实现在 session 域（session.subagentAction RPC），经端口暴露给发送链路
   subagentAction: (sid, action, params) => sessionApi.subagentAction(sid, action, params),
   // 撤回已送达消息（session.revokeMessage RPC，消息撤回 D2）：实现在 session 域，
   // 经端口暴露给 useChat.revokeMessage 的已送达分支（与 subagentAction 的跨域暴露同理）
   revokeMessage: (sid, targetId) => sessionApi.revokeMessage(sid, targetId),
   // [edit-resend] 树回退路径 RPC（session.editAndResend，chat 域实现；桌面 chatApiPort 同款装配）
-  editAndResend: (sid, targetId, content, clientUuid, segments) =>
-    chatApi.editAndResend(sid, targetId, content, clientUuid, segments),
+  editAndResend: (sid, targetId, content, segments) =>
+    chatApi.editAndResend(sid, targetId, content, segments),
   // 撤回在途条目（delivery.cancel RPC，内核 D6 统一入口的在途路由路径）
-  cancelDelivery: (sid, clientUuid) => chatApi.cancelDelivery(sid, clientUuid),
+  cancelDelivery: (sid, messageId) => chatApi.cancelDelivery(sid, messageId),
   abort: chatApi.abort,
   compactBackground: chatApi.compactBackground,
   bash: chatApi.bash,
@@ -92,10 +91,10 @@ const chatApiPort: ChatApiPort = {
 const sessionApiPort: SessionApiPort = {
   list: () => sessionApi.list(),
   switchSession: (id) => sessionApi.switchSession(id),
-  // 第 7 参 clientUuid = create 幂等键透传（remote-use A17/U18：per-open 黏滞槽，
+  // 第 7 参 createIdempotencyKey = create 幂等键透传（remote-use A17/U18：per-open 黏滞槽，
   // 生成/重置在 NewTaskSheet，本端口只逐参透传——此前缺参致移动创建流无幂等键）
-  create: (cwd, label, presetId, projectId, modelOverride, thinkingOverride, clientUuid) =>
-    sessionApi.create(cwd, label, presetId, projectId, modelOverride, thinkingOverride, clientUuid),
+  create: (cwd, label, presetId, projectId, modelOverride, thinkingOverride, createIdempotencyKey) =>
+    sessionApi.create(cwd, label, presetId, projectId, modelOverride, thinkingOverride, createIdempotencyKey),
   rename: (id, label) => sessionApi.rename(id, label),
   remove: (id) => sessionApi.remove(id),
   // [u-renderer-entry] 归档 RPC 透传（SessionApiPort 必选成员；移动壳无归档 UI 入口，
@@ -157,7 +156,7 @@ const liveStateStore = createSessionLiveState()
 // 触发的死代码，静默积压反成新风险。
 
 /** 提交链路共享的通道 deps 基座（buildUseChatDeps spread 后补专属字段） */
-type CoreChannelDeps = Pick<UseChatDeps, 'chatApi' | 'writeSegments' | 'toast' | 't'>
+type CoreChannelDeps = Pick<UseChatDeps, 'chatApi' | 'toast' | 't'>
 
 // core toast 通道的移动呈现（remote-use A7/U14 接线）：单点定义、两处注入共用
 // （coreChannelDeps 与 subDeps 引同一对象，防 toast 通道漂移回 console）。error/warning
@@ -173,7 +172,6 @@ const errorBarToast: UseChatDeps['toast'] = {
 function coreChannelDeps(): CoreChannelDeps {
   return {
     chatApi: chatApiPort,
-    writeSegments: (payload) => sessionApi.writeSegments(payload),
     toast: errorBarToast,
     t,
   }
@@ -321,7 +319,6 @@ const useSessionInstance = createUseSession({
     clearExtensionHost: noop,
     evictChat: (sid) => chatStore.evictSessionWithVirtual(sid),
     evictVirtualKeys: noop,
-    clearAgentCallMapping: noop,
     disposeChat: (sid) => useChatInstance.disposeSession(sid),
     invalidateStatus: noop,
     browserDestroy: noop,
@@ -346,10 +343,10 @@ export interface MobileNewTaskInput {
   firstMessage: string
   /**
    * 创建幂等键（remote-use A17/U18，per-open 黏滞槽）：同一「新建任务」意图的失败重试
-   * 复用同键，runtime 按 clientUuid 幂等返回已建 session（弱网超时重试不双建）。生成与
+   * 复用同键，runtime 按 createIdempotencyKey 幂等返回已建 session（弱网超时重试不双建）。生成与
    * 重置（提交成功/关闭）由表单层按意图生命周期负责——本函数只透传 createSessionFlow。
    */
-  clientUuid?: string
+  createIdempotencyKey?: string
   /**
    * 归属 project id（remote-use-mobile-v2 §6.12 NewTaskSheet 项目 chip 选中透传；
    * 缺省 = 未归类走默认项目兜底，与手输路径同语义）。
@@ -380,7 +377,7 @@ export async function createMobileTask(input: MobileNewTaskInput): Promise<Sessi
     {
       cwd,
       segments,
-      clientUuid: input.clientUuid,
+      [SESSION_CREATE_IDEMPOTENCY_KEY]: input.createIdempotencyKey,
       // §6.12 项目 chip 选中归属（D14 创建时归属语义；缺省 undefined = 默认项目兜底）
       projectId: input.projectId,
     },
@@ -447,30 +444,44 @@ export function fetchSessionContext(sid: string): Promise<{ usagePercent?: numbe
 
 /**
  * 队列条目取消（remote-use D7/U10）：delivery.cancel RPC 透传（本文件 chatApiPort
- * 已接线的同一出口，QueueStrip 组件消费方）——内核收回-重投/不可撤判定全在 runtime
+ * 已接线的同一出口，QueueSheet 消费方）——内核收回-重投/不可撤判定全在 runtime
  * 单点，壳只透传 reply。
  */
-export function cancelDelivery(sessionId: string, clientUuid: string): Promise<DeliveryCancelReply> {
-  return chatApiPort.cancelDelivery(sessionId, clientUuid)
+export function cancelDelivery(sessionId: string, messageId: string): Promise<DeliveryCancelReply> {
+  return chatApiPort.cancelDelivery(sessionId, messageId)
 }
 
 /**
- * 条目全文取回（chat-flow-consistency D6）：✎ 编辑预填只读通道（QueueStrip 消费）。
+ * 统一提交（delivery.submit，失败行重试「同内容重新提交」的壳侧出口，QueueSheet 消费）：
+ * lane 由 runtime 内核判定，回执携带 runtime 生成的 messageId（新 id 即新消息，幂等
+ * 不由前端承诺）。直调 core transport chat 域（与 cancelDelivery/peekDelivery 透传形态平行）。
+ */
+export function submitDelivery(
+  sessionId: string,
+  content: string,
+  images?: Array<{ data: string; mimeType: string }>,
+  segments?: Segment[],
+): Promise<DeliverySubmitReply> {
+  return chatApi.submitDelivery(sessionId, content, images, segments)
+}
+
+/**
+ * 条目全文取回（chat-flow-consistency D6）：✎ 编辑预填只读通道（QueueSheet 消费）。
  * 直调 core transport chat 域（chatApiPort 无 peek/edit 成员——端口面不扩，移动壳直引
  * 与 cancelDelivery 透传形态平行）。
  */
-export function peekDelivery(sessionId: string, clientUuid: string): Promise<DeliveryPeekReply> {
-  return chatApi.peekDelivery(sessionId, clientUuid)
+export function peekDelivery(sessionId: string, messageId: string): Promise<DeliveryPeekReply> {
+  return chatApi.peekDelivery(sessionId, messageId)
 }
 
 /** 原位编辑（chat-flow-consistency D6）：发送侧替换条目内容且排队位置保持不变（Composer 消费）。 */
 export function editDelivery(
   sessionId: string,
-  clientUuid: string,
+  messageId: string,
   content: string,
   segments?: Segment[],
 ): Promise<DeliveryEditReply> {
-  return chatApi.editDelivery(sessionId, clientUuid, content, segments)
+  return chatApi.editDelivery(sessionId, messageId, content, segments)
 }
 
 /**
@@ -483,7 +494,8 @@ export function editDelivery(
 export const composerInjectionStore = createComposerInjectionStore()
 
 // ── 队列编辑锚定（chat-flow-consistency D6 移动壳最小形态）────────────────────────
-// 锚定 = 队列条目 ✎ 编辑时草稿记住来源条目 id，发送走 delivery.edit 原位替换。分区实现
+// 锚定 = 队列条目 ✎ 编辑时草稿记住来源条目 id（runtime messageId），发送走 delivery.edit
+// 原位替换。分区实现
 // 沿 turnExpansionMap 同款（模块级 Map + registerSessionCleanup——桌面是 useSessionScopedState
 // 分区，平台差异在容器、判定逻辑 core queue-edit-anchor 双壳同源）。会话删除随 cleanup 清理
 //（Q4 裁决 1：锚定随草稿分区存活，切走留在分区、切回恢复）。
@@ -499,19 +511,19 @@ registerSessionCleanup((sid) => {
 function anchorPartitionOf(sid: string): QueueEditAnchorPartition {
   let p = queueEditAnchorMap.get(sid)
   if (!p) {
-    // 分区对象必须 reactive（桌面 useQueueEditAnchor 的 anchorState 同款）：QueueStrip 的
-    // 编辑提示条 computed（queueEditAnchorOf 消费）与离场自动解除 watch 依赖 clientUuid
+    // 分区对象必须 reactive（桌面 useQueueEditAnchor 的 anchorState 同款）：QueueSheet 的
+    // 编辑提示条 computed（queueEditAnchorOf 消费）与离场自动解除 watch 依赖 messageId
     // 读写的响应式追踪——普通对象下锚定写入不触发重渲染/重算，提示条永不显示、离场
     // 解除失效（编辑态对用户不可见 = D6 契约在移动壳失效）。
-    p = reactive<QueueEditAnchorPartition>({ clientUuid: null })
+    p = reactive<QueueEditAnchorPartition>({ messageId: null })
     queueEditAnchorMap.set(sid, p)
   }
   return p
 }
 
 /** ✎ 编辑登记（单锚定不变式：started / already-editing-same / conflict——Q4 三裁决）。 */
-export function beginQueueEdit(sid: string, clientUuid: string): QueueEditStartOutcome {
-  return startQueueEdit(anchorPartitionOf(sid), clientUuid)
+export function beginQueueEdit(sid: string, messageId: string): QueueEditStartOutcome {
+  return startQueueEdit(anchorPartitionOf(sid), messageId)
 }
 
 /** 解除锚定（放弃编辑 / 发送完成 / 条目离场共用）。 */
@@ -521,7 +533,7 @@ export function clearQueueEditFor(sid: string): void {
 
 /** 当前锚定的条目 id（null = 非编辑态；Composer 发送分流读口）。 */
 export function queueEditAnchorOf(sid: string): string | null {
-  return anchorPartitionOf(sid).clientUuid
+  return anchorPartitionOf(sid).messageId
 }
 
 /**
@@ -754,11 +766,12 @@ export async function appendActionNotice(sessionId: string, text: string): Promi
 }
 
 /**
- * 队列条目失败重报（§6.22 failed 重试，QueueStrip v2 消费方）：delivery.resync RPC 透传
- * （core transport chat 域既有封装；clientUuid 幂等去重在 runtime 单点，壳只透传）。
+ * pending 投影拉取（消息域收敛语义对齐）：delivery.resync reply = 当前仍 pending 的条目
+ * 投影——对账/判重语义已退役（条目状态权威源 = session.delivery 全量快照帧），本透传仅
+ * 保留壳侧 RPC 面（core transport chat 域既有封装），不再承担重试语义。
  */
-export function resyncDelivery(sessionId: string, clientUuids: string[]): Promise<DeliveryResyncReply> {
-  return chatApi.resyncDelivery(sessionId, clientUuids)
+export function resyncDelivery(sessionId: string, messageIds: string[]): Promise<DeliveryResyncReply> {
+  return chatApi.resyncDelivery(sessionId, messageIds)
 }
 
 // ── [u-sheets] Sheet 域 RPC 透传段（remote-use-mobile-v2 §6.5/§6.10/§6.12；组件层不直连
@@ -816,7 +829,7 @@ export function fetchSessionCommands(sessionId: string): Promise<Array<{ name: s
 }
 
 /** 子代理清单拉取（§6.10/§7.2 SubagentSheet 列表态；found=false = 会话不在册，调用方保留既有数据） */
-export function fetchSubagents(sessionId: string): Promise<{ subagents: SubagentRecord[]; oversize?: boolean; found?: boolean }> {
+export function fetchSubagents(sessionId: string): Promise<{ subagents: Subagent[]; oversize?: boolean; found?: boolean }> {
   return sessionApi.getSubagents(sessionId)
 }
 

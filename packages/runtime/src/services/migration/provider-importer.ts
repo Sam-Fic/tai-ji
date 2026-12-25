@@ -348,7 +348,7 @@ function upsertProviderViaPolicy(provider: ParsedProvider): ProviderImportedItem
     } = provider
     const kind: ProviderWriteKind = isCatalogProvider(_sourceName) ? 'catalog' : 'custom'
     const merged: Record<string, unknown> = { ...rest }
-    // models 归一为自由 record（载体入参形态）：spread 出匿名对象类型才具隐式索引签名
+    // models 归一为自由子代理（载体入参形态）：spread 出匿名对象类型才具隐式索引签名
     const modelEntries = models?.map((m) => ({ ...m }))
     // 防线载体（设计 D1④）：source='import' 时 catalog 的 provider 级 api/baseUrl 一律剥除
     // （导入数据不是用户在 UI 显式设置的网关，不产生隐形网关）；空串转译同 settings 路径。
@@ -360,7 +360,7 @@ function upsertProviderViaPolicy(provider: ParsedProvider): ProviderImportedItem
       _sourceName,
     )
     if (skipUpsert) {
-      // 防线③ 不物化空壳：剥除/转译后无实质字段（八字段全缺）→ 不落盘。
+      // 防线③ 不写入空壳：剥除/转译后无实质字段（八字段全缺）→ 不落盘。
       // catalog 在 credentialWriter 未注入时 API key 本也无处安放（宁丢不写错位）——
       // imported 状态语义只对真实落盘成立，故报 failed 并引导经 UI 配置凭据。
       return {
@@ -472,7 +472,7 @@ async function applyOrphanWithTemplate(
       upsertProvider(oc.providerId, merged as PiProviderConfig)
       return { id: oc.providerId, name: oc.providerId, status: 'imported' }
     }
-    // 模板无实质字段（八字段全缺）→ 不物化空壳，也不谎报 imported
+    // 模板无实质字段（八字段全缺）→ 不写入空壳，也不谎报 imported
     return { id: oc.providerId, name: oc.providerId, status: 'failed', reason: 'nothing to import' }
   } catch (e) {
     return {

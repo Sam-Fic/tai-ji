@@ -11,7 +11,7 @@
 // 锁的测法（判据三档之①：同步逻辑）：shared/file-lock 的 acquireLockSync 以确定性
 // 互斥桩替换（见下方 lockStub）——锁获取/释放事件与失败形态由此变为可同步断言的
 // 逻辑。锁协议本体（mkdir 原子性 / 属主死亡 CAS 接管）不属本层：由
-// workflow2/__tests__/file-lock.test.ts 的跨进程真锁集成测试承载。
+// file-lock 跨进程真锁集成测试承载。
 
 import * as fs from "node:fs";
 import * as os from "node:os";

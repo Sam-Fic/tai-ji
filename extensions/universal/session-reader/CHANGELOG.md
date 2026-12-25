@@ -1,5 +1,17 @@
 # @zhushanwen/pi-session-reader
 
+## 0.18.0
+
+### Minor Changes
+
+- a4ddf23092: workflow 读面切换 workflow-next：发现链改为 runs 目录运行日志直扫（`<dataDir>/ext-sessions/<mainSessionId>/workflow/runs/`），tool-handler 与 discovery 对齐新契约；旧 workflow2 注册条目读面退役（workflow2 引擎会话的 runs 目录不再被误读）。
+
+## 0.17.0
+
+### Minor Changes
+
+- a5be546086: workflow 运行日志术语统一：parseWorkflow2RunLogStream、isWorkflow2RunLogPath 等导出改名，并新增旧 manifest 键（rootSessionId、parentRecordId）自动兼容读。
+
 ## 0.16.3
 
 ### Patch Changes

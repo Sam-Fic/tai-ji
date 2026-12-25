@@ -8,8 +8,8 @@
 
 ### A1 rebuild 静默少员（组对账读侧宽容无上报）
 
-- 锚点：`packages/subagent-core/src/execution/notify/group-tracker.ts:360-410` `rebuildGroupMembers`——读失败（ENOENT/权限）、坏行、无 groupId、parentRecordId 不匹配全部静默 `continue`（:358 注释自述「漏员不炸对账」）。
-- 风险：组交付判定对丢文件/坏帧成员静默少员，缺员组可能被当「全员已交付」提前结清；无显式上报通道（违反事实驱动⑧「失败显式上报」的张力点）。
+- 锚点：`packages/subagent-core/src/execution/notify/group-tracker.ts:360-410` `rebuildGroupMembers`——读失败（ENOENT/权限）、坏行、无 groupId、parentSubagentId 不匹配全部静默 `continue`（:358 注释自述「漏员不炸对账」）。
+- 风险：组交付判定对丢文件/坏事件成员静默少员，缺员组可能被当「全员已交付」提前结清；无显式上报通道（违反事实驱动⑧「失败显式上报」的张力点）。
 - 处置方向（需裁决）：读侧失败计数 + 交付载荷携带「少员」事实，或裁决宽容边界的显式登记。
 
 ### A2 port 重取补偿（rejected 后重取端口单次重提）
@@ -24,7 +24,7 @@
 
 ### A4 markReopened 不发射组边沿
 
-- 锚点：`packages/subagent-core/src/execution/persistence/record-store.ts:682` `emitMemberEdge` 调用面 = register / archived / round-started / round-idle / settled / settled-out 六种；reopen（`record-store-terminal.ts` markReopenedImpl，record-reopened 帧写点）不发边沿。
+- 锚点：`packages/subagent-core/src/execution/persistence/subagent-store.ts:682` `emitMemberEdge` 调用面 = register / archived / round-started / round-idle / settled / settled-out 六种；reopen（`subagent-store-terminal.ts` markReopenedImpl，subagent-reopened 事件写点）不发边沿。
 - 风险：组内成员 reopen 后组对账只靠 session_start 兜底边沿，实时面少一次 upsert 触发（due 判定延迟到下一边沿）。
 - 处置方向：边沿枚举加 "reopened" 并接 group-tracker upsert 消费，或裁决 reopen 归 register 族语义（复用现有边沿）。
 
@@ -54,11 +54,11 @@
 
 ### B6 U5 收尾弱点（S6 剩余）
 
-`packages/subagent-core/src/execution/__tests__/record-created-write-failure.test.ts:242` `rejects.toThrow()` 无 pattern（任何 reject 都绿）；`chat-rounds.ts:615` / `record-store-terminal.ts:241` 的 register 不 await，依赖「冷路径磁盘必有创建帧」假设（legacy 无帧形态未核实）。
+`packages/subagent-core/src/execution/__tests__/subagent-created-write-failure.test.ts:242` `rejects.toThrow()` 无 pattern（任何 reject 都绿）；`chat-rounds.ts:615` / `subagent-store-terminal.ts:241` 的 register 不 await，依赖「冷路径磁盘必有创建事件」假设（legacy 无事件形态未核实）。
 
 ### B7 冷路径组身份端到端缺用例（S7 剩余）
 
-`group-tracker-fs.test.ts` 用手写 created 帧 JSON 直灌 fold，缺「真 `store.register` 带 groupId → `rebuildGroupMembers` 读出」端到端用例；G5 指纹对 undefined epoch/round 无归一直接用例（生产 `?? 0` 兜住，低风险）。
+`group-tracker-fs.test.ts` 用手写 created 事件 JSON 直灌 fold，缺「真 `store.register` 带 groupId → `rebuildGroupMembers` 读出」端到端用例；G5 指纹对 undefined epoch/round 无归一直接用例（生产 `?? 0` 兜住，低风险）。
 
 ### B8 parseSubagentGroupNotifyDetails 零用例（S8）
 
@@ -76,7 +76,7 @@ M2 提交（3b45ae519）夹带 `eslint.config.mjs` max-lines 520→545，commit 
 
 ### C1 改名批次验证口径未机器化（S5）
 
-「必跑面」应含 chat-engine-routing / conversation-continuation / logger-quiet-suite（本轮 21 红全部集中在这三个文件，验收口径未覆盖）；夹具扫描口径应扩为 `\} as (Partial<)?SubagentSession\b`（单 cast 族）而非只 `as unknown as`。两口径均为流程约定，暂以本条目承载；若后续出现改名批次配套机器检查，应落进检查脚本（约定进代码原则）而非停留在登记。
+「必跑面」应含 chat-engine-routing / conversation-continuation / logger-quiet-suite（本轮 21 红全部集中在这三个文件，验收口径未覆盖）；夹具扫描口径应扩为 `\} as (Partial<)?SubagentState\b`（单 cast 族）而非只 `as unknown as`。两口径均为流程约定，暂以本条目承载；若后续出现改名批次配套机器检查，应落进检查脚本（约定进代码原则）而非停留在登记。
 
 ### C2 e2e-map 一致性未对账（S6）
 
@@ -92,5 +92,5 @@ M2 提交（3b45ae519）夹带 `eslint.config.mjs` max-lines 520→545，commit 
 
 ### D2 install-hooks.sh 摘要行同步未提交（:2464 / :3496）
 
-- 锚点：`.githooks/install-hooks.sh` :2464（record 写点检查 ERROR 文案 `RecordStore`→`SubagentRecordStore`）/ :3496（改名冻结白名单摘要 22 条→23 条）——两处与本批 B/C/D 同源的暂存半边已存在，但该文件被并发会话整片持有（工作树另有组身份契约检查段未暂存），按暂存保护纪律整文件排除出本 commit。
+- 锚点：`.githooks/install-hooks.sh` :2464（record 写点检查 ERROR 文案 `RecordStore`→`SubagentStore`）/ :3496（改名冻结白名单摘要 22 条→23 条）——两处与本批 B/C/D 同源的暂存半边已存在，但该文件被并发会话整片持有（工作树另有组身份契约检查段未暂存），按暂存保护纪律整文件排除出本 commit。
 - 处置：待并发会话组身份契约改动落定提交后，两处清扫随其后 commit 重做暂存带上。

@@ -88,7 +88,7 @@ async function assertBaseline(ctx, dataDir) {
     actual: opened ? '可见' : '导航失败（3 次重试后）',
   })
   const instancesFile = instancesFilePath(dataDir)
-  ev.assert('C: 基线 provider-instances.json 不在场（空态不物化）', !readRaw(instancesFile), {
+  ev.assert('C: 基线 provider-instances.json 不在场（空态不落盘）', !readRaw(instancesFile), {
     channel: 'C',
     expected: '文件不存在',
     actual: readRaw(instancesFile) === null ? '不存在' : '存在',
@@ -179,7 +179,7 @@ export async function run(ctx) {
   const page = await ctx.instance.page()
   const gotchas = [
     'anthropic 快照 authMode=both 且 envVars 非空 → QuickSetup 默认 env；实例凭据承载形态须显式切明文（auth-option-plaintext）',
-    'provider-instances.json 首启不落盘（读路径不物化文件）——基线断言 = 文件不存在，创建后才恰 2 条',
+    'provider-instances.json 首启不落盘（读路径不落盘文件）——基线断言 = 文件不存在，创建后才恰 2 条',
   ]
 
   // ── 基线：实例文件不存在 + scopedModels 记账（零自动写入的对照面） ──

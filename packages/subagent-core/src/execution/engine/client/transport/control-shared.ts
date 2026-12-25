@@ -39,17 +39,17 @@ export type ControlChannelHandlers = {
   onStderr?: (chunk: string) => void;
 };
 
-/** engine_open 归属键（rootSessionId 必填非空；parentRecordId/depth/recordId 可选携带）。 */
+/** engine_open 归属键（mainSessionId 必填非空；parentSubagentId/depth/subagentId 可选携带）。 */
 export type ControlChannelIdentity = {
-  rootSessionId: string;
-  parentRecordId?: string;
+  mainSessionId: string;
+  parentSubagentId?: string;
   depth?: number;
   /**
-   * [S-10] 本通道的自申报 record id（launch.recordId wire 扩展，channel 树父链挂点）。
-   * 值源 = run 的 record 锚（ctx.resume?.recordId ?? ctx.taskId）；probe 先行建立的
-   * 通道缺席（无树挂点，收割依赖结构性兜底）。见 types.ts EngineLaunchSpec.recordId。
+   * [S-10] 本通道的自申报子代理 id（launch.subagentId wire 扩展，channel 树父链挂点）。
+   * 值源 = run 的子代理锚（ctx.resume?.subagentId ?? ctx.subagentId）；probe 先行建立的
+   * 通道缺席（无树挂点，收割依赖结构性兜底）。见 types.ts EngineLaunchSpec.subagentId。
    */
-  recordId?: string;
+  subagentId?: string;
 };
 
 /** openChannel 结果（channelId 是 control 层内部键，RuntimeEngineTransport 不外泄）。 */
@@ -64,11 +64,11 @@ export type RuntimeControlClientOptions = {
   hostKind: string;
   /**
    * 连接绑定的根 session id（共享复用键的组成部分，R2A-N1）：runtime 在一个连接上以
-   * 首个 engine_open 固定 conn.rootSessionId，后续不同根的 open 一律 `session` 拒绝——
-   * 因此「同 socket 一条连接」的共享单位必须细化到 (socketPath, rootSessionId)。
+   * 首个 engine_open 固定 conn.mainSessionId，后续不同根的 open 一律 `session` 拒绝——
+   * 因此「同 socket 一条连接」的共享单位必须细化到 (socketPath, mainSessionId)。
    * 缺省（直接构造，不经 acquireRuntimeControlClient）= 不登记共享表。
    */
-  rootSessionId?: string;
+  mainSessionId?: string;
   maxFrameBytes?: number;
   channelQueueMaxBytes?: number;
   channelQueueMaxFrames?: number;
@@ -83,11 +83,11 @@ export function makeTransportError(code: string, detail: string): EngineSdkError
 }
 
 /**
- * 共享键（(socketPath, rootSessionId)；根缺失 = 空串桶）。[R2A-N1] 根必须参与复用键：
+ * 共享键（(socketPath, mainSessionId)；根缺失 = 空串桶）。[R2A-N1] 根必须参与复用键：
  * runtime 一条连接只服务一个根（首 open 定根、无重置点），见 control-client 共享表注释。
  */
-export function controlClientKey(socketPath: string, rootSessionId: string | undefined): string {
-  return `${socketPath}\u0000${rootSessionId ?? ""}`;
+export function controlClientKey(socketPath: string, mainSessionId: string | undefined): string {
+  return `${socketPath}\u0000${mainSessionId ?? ""}`;
 }
 
 /**

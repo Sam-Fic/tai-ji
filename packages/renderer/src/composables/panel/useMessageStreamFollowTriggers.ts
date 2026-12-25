@@ -284,7 +284,7 @@ export function useMessageStreamFollowTriggers(deps: MessageStreamFollowTriggerD
   // [chat-flow-consistency F1] 判据 = 本 session 提交序号递增（提交事实在产生处标记——
   // chat store submitSeqs 分区，submitNewMessage 受理确认单点 +1，send / followUp /
   // editAndResend 三通路共同上提点）。替代旧「尾部新增 user 消息」watch（已删除）：后者
-  // 被 morph 回执重建（user-delivery 复用原 clientUuid 尾插）与外来直发命中，把上翻阅读
+  // 被送达确认重建（user message_end 帧按 messageId 命中本地气泡）与外来直发命中，把上翻阅读
   // 中的用户强拉回底——序号不动即不触发，回执重建后的新回合内容对贴底用户照常
   // 跟随、对脱离用户不滚（INVAR-M4-2′ guard 管住「到来的内容不扯人」）。
   // 递减不触发（session 切换读到另一分区的更小值——切回动作自身已有 followToBottom(true)）。

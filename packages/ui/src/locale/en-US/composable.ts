@@ -1,6 +1,6 @@
 export default {
   sendFailed: 'Failed to send message: {msg}',
-  // vid RPC gate rejection (session_vid_rejected): subagent/agentcall snapshot views are
+  // vid RPC gate rejection (session_vid_rejected): subagent snapshot views are
   // read-only; action RPCs (edit-resend / revoke) are rejected by the vid gate — point the
   // user back to the main session view instead of a generic failure toast.
   vidViewReadonly: 'This view is a read-only snapshot; perform this action in the main session view',
@@ -13,10 +13,6 @@ export default {
   compactStarted: 'Background compaction started; keep chatting — a result notice will arrive when it finishes.',
   compactStartFailed: 'Failed to start background compaction: {msg}',
   bashFailed: 'Failed to run bash: {msg}',
-  // [prune RV2-12] segments sidecar cap eviction (drop-oldest) visible diagnostic: the oldest
-  // structured segments will no longer be backfilled after reopen (badges degrade to placeholder
-  // text) — toast once per session on first eviction; later evictions in the same session only log
-  segmentsSidecarEvicted: 'This session reached the local structured-message record limit; the oldest {count} were evicted. Older image / file badges will no longer be restored after reopening the session',
   // [U5 message revoke D8] revoke orchestration toasts (D8 spec table is the presentation SSOT;
   // keys map 1:1 to core useChat REVOKE_ERROR_TOAST_KEYS) + pending-cancel leg and RPC failures
   revokeFailed: 'Revoke failed: {msg}',

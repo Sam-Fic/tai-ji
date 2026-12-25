@@ -68,10 +68,12 @@ import { collectWindowsTreeKillTargets, trackEngineChildPid } from './engine-chi
 import { SubagentMirrorHub, type MirrorPublish } from './mirror.js'
 import { ConnectionOutboundQueue } from './outbound-queue.js'
 import { ensurePrivateControlDir, writeEnginePidFileAtomically } from './pid-file.js'
+import { reportLateStdout } from './late-stdout-spill.js'
 import type { SubagentTeeStreamState } from './subagent-tee.js'
 import { killEngineGroup } from './process-kill.js'
 import { probeListenPathBeforeBind, sweepLegacyRelayChildren, sweepOrphanEnginePids, sweepStaleControlSockets } from './sweep.js'
 import { logger } from '../logger.js'
+import { warnOnce } from '../../utils/warn-once.js'
 import { findPiExecutable } from '../pi/find-pi-executable.js'
 import { isPidAlive, getProcessStartTimeSec } from '../../utils/protocol-background-task.js'
 import { toErrorMessage } from '../../utils/errors.js'
@@ -196,7 +198,7 @@ type ConnState = {
   decoder: StringDecoder
   helloDone: boolean
   /** 连接归属根会话（第一个 engine_open 确定；后续不一致 → engine_open_failed session）。 */
-  rootSessionId: string | null
+  mainSessionId: string | null
   destroyed: boolean
   buffer: string
   bufferBytes: number
@@ -355,11 +357,11 @@ export class SubagentControlServer {
 
   /**
    * [M3 D6] 流状态查询（session.getSubagentStreamState 的 control 侧数据源）：按
-   * `(rootSessionId, recordId)` 索引读 mirror tee 快照；未登记/跨 session → undefined
+   * `(mainSessionId, subagentId)` 索引读 mirror tee 快照；未登记/跨 session → undefined
    * （组合根按缺省 found:false 处理）。
    */
-  getStreamStateByRecord(sessionId: string, recordId: string): SubagentTeeStreamState | undefined {
-    return this.mirror.getStreamStateByRecord(sessionId, recordId)
+  getStreamStateByRecord(sessionId: string, subagentId: string): SubagentTeeStreamState | undefined {
+    return this.mirror.getStreamStateByRecord(sessionId, subagentId)
   }
 
   // ── 生命周期 ────────────────────────────────────────────────────────────────
@@ -445,7 +447,7 @@ export class SubagentControlServer {
     for (const conn of [...this.conns.values()]) {
       this.destroyConnection(conn, 'runtime_shutdown')
     }
-    // 兜底：异常顺序下可能残留未随连接释放的 record/行泵（disposeChannel/disposeAll 幂等）
+    // 兜底：异常顺序下可能残留未随连接释放的子代理/行泵（disposeChannel/disposeAll 幂等）
     this.mirror.disposeAll()
     await new Promise<void>((resolve) => {
       if (this.server === null) {
@@ -474,7 +476,7 @@ export class SubagentControlServer {
       socket,
       decoder: new StringDecoder('utf8'),
       helloDone: false,
-      rootSessionId: null,
+      mainSessionId: null,
       destroyed: false,
       buffer: '',
       bufferBytes: 0,
@@ -673,11 +675,11 @@ export class SubagentControlServer {
   private handleEngineOpen(conn: ConnState, frame: ControlEngineOpenFrame): void {
     const spec = frame.launch
     // 归属校验：第一个 open 确定连接根会话，后续不一致显式失败（D5）
-    if (conn.rootSessionId === null) {
-      conn.rootSessionId = spec.rootSessionId
-    } else if (conn.rootSessionId !== spec.rootSessionId) {
+    if (conn.mainSessionId === null) {
+      conn.mainSessionId = spec.mainSessionId
+    } else if (conn.mainSessionId !== spec.mainSessionId) {
       this.replyOpenFailed(conn, frame.id, CONTROL_FRAME_ERROR_CODES.sessionMismatch,
-        `root session mismatch: connection bound to ${conn.rootSessionId}, open carried ${spec.rootSessionId}`,
+        `root session mismatch: connection bound to ${conn.mainSessionId}, open carried ${spec.mainSessionId}`,
         'One control connection serves one root session; open a new connection for another session.')
       return
     }
@@ -738,7 +740,7 @@ export class SubagentControlServer {
       piExecutable: this.piExecutable,
       piDir: this.piDir,
       controlSocket: this.socketPath,
-      rootSessionId: spec.rootSessionId,
+      mainSessionId: spec.mainSessionId,
       rawMirror: true,
     })
 
@@ -824,16 +826,16 @@ export class SubagentControlServer {
   private openChannel(conn: ConnState, opening: PendingOpen, child: ChildProcess): void {
     const spec = opening.spec
     const channelId = `ch-${++this.channelSeq}`
-    const pidFile = getEnginePidFilePath(spec.rootSessionId, spec.engineId, channelId, this.dataDir)
+    const pidFile = getEnginePidFilePath(spec.mainSessionId, spec.engineId, channelId, this.dataDir)
     const rec = this.registry.register({
       channelId,
       connectionId: conn.id,
       engineId: spec.engineId,
       openKey: opening.key,
-      rootSessionId: spec.rootSessionId,
-      parentRecordId: spec.parentRecordId ?? null,
+      mainSessionId: spec.mainSessionId,
+      parentSubagentId: spec.parentSubagentId ?? null,
       depth: spec.depth ?? null,
-      recordId: spec.recordId ?? null,
+      subagentId: spec.subagentId ?? null,
       pidFile,
     })
     rec.state = 'open'
@@ -854,8 +856,8 @@ export class SubagentControlServer {
     })
     logger.info(
       `[subagent-control] engine opened channelId=${channelId} engineId=${spec.engineId} `
-      + `pid=${String(child.pid)} rootSessionId=${spec.rootSessionId} `
-      + `parentRecordId=${spec.parentRecordId ?? '-'} depth=${String(spec.depth ?? '-')}`,
+      + `pid=${String(child.pid)} mainSessionId=${spec.mainSessionId} `
+      + `parentSubagentId=${spec.parentSubagentId ?? '-'} depth=${String(spec.depth ?? '-')}`,
     )
     this.attachChildWiring(ctx)
   }
@@ -901,8 +903,8 @@ export class SubagentControlServer {
         pid: child.pid ?? null,
         spawnedAt: Date.now(),
         engineId: spec.engineId,
-        rootSessionId: spec.rootSessionId,
-        parentRecordId: spec.parentRecordId ?? null,
+        mainSessionId: spec.mainSessionId,
+        parentSubagentId: spec.parentSubagentId ?? null,
         depth: spec.depth ?? null,
         runtimePid: process.pid,
         runtimePidStartSec: cachedRuntimePidStartSec(),
@@ -1026,6 +1028,16 @@ export class SubagentControlServer {
     child.stdout?.on('data', (chunk: Buffer) => {
       stdoutBuffer += stdoutDecoder.write(chunk)
       let nl = stdoutBuffer.indexOf('\n')
+      // [观测] channel 已被裁决移除（ctxs 摘除）后的迟到 stdout 行此前静默丢弃——生产排障
+      // 断点（如 subagent ask_user 反向帧恰逢通道关闭，宿主既不转发也无留痕）。
+      // 整行无损外置到会话存储树的 logs/ 域（ext-sessions/<mainSessionId>/logs/，随
+      // 会话删除回收；帧 params 是会话内容，不得落树外的 run/），日志只记路径 /
+      // 字节数 / 协议头白名单摘要；不改变丢弃行为（通道已终局，转发无消费方），但
+      // 消费已切出的行避免缓冲复写。
+      if (nl !== -1 && !conn.destroyed && !this.ctxs.has(channelId)) {
+        stdoutBuffer = reportLateStdout(this.dataDir, rec.mainSessionId, channelId, stdoutBuffer)
+        nl = stdoutBuffer.indexOf('\n')
+      }
       while (nl !== -1 && !conn.destroyed && this.ctxs.has(channelId)) {
         const line = stdoutBuffer.slice(0, nl)
         stdoutBuffer = stdoutBuffer.slice(nl + 1)
@@ -1073,7 +1085,7 @@ export class SubagentControlServer {
     if (mirrorStream !== null && mirrorStream !== undefined
       && typeof (mirrorStream as NodeJS.ReadableStream).on === 'function') {
       const readable = mirrorStream as NodeJS.ReadableStream
-      this.mirror.openChannel(channelId, rec.rootSessionId)
+      this.mirror.openChannel(channelId, rec.mainSessionId)
       readable.on('data', (chunk: Buffer) => {
         this.mirror.ingestBytes(channelId, chunk)
       })
@@ -1147,7 +1159,13 @@ export class SubagentControlServer {
   // ── up 方向写出（socket 背压：per-channel + 连接聚合双上限）──────────────────
 
   private writeUp(conn: ConnState, ctx: ChannelCtx, frame: Record<string, unknown>): void {
-    if (conn.out.hasOverflowed) return // 连接级溢出已裁决：数据面帧不再入队（控制帧仍按 FIFO 收尾）
+    if (conn.out.hasOverflowed) {
+      // [观测] 连接级溢出裁决后的数据面帧此前静默丢弃——生产排障断点（如 subagent ask_user
+      // 反向帧恰逢溢出裁决后到达，宿主收不到帧且无任何留痕）。warn-once（per 连接）留痕，
+      // 不改变丢弃行为（溢出裁决后队列已不可靠，丢弃是既定语义）。
+      warnOnce(`subagent-control:up-drop-overflow:${conn.id}`, `[subagent-control] engine frame dropped after connection-level overflow channelId=${ctx.rec.channelId} connId=${conn.id}`)
+      return // 连接级溢出已裁决：数据面帧不再入队（控制帧仍按 FIFO 收尾）
+    }
     const line = `${JSON.stringify(frame)}\n`
     const bytes = Buffer.byteLength(line, 'utf8')
     if (ctx.pendingUpBytes + bytes > this.channelQueueMaxBytes
@@ -1235,8 +1253,8 @@ export class SubagentControlServer {
       ctx.closeTimer = null
     }
     logger.warn(`[subagent-control] kill decision action=terminate_channel channelId=${ctx.rec.channelId} `
-      + `engineId=${ctx.rec.engineId} pid=${String(ctx.rec.pid)} rootSessionId=${ctx.rec.rootSessionId} `
-      + `parentRecordId=${ctx.rec.parentRecordId ?? '-'} reason=${why}`)
+      + `engineId=${ctx.rec.engineId} pid=${String(ctx.rec.pid)} mainSessionId=${ctx.rec.mainSessionId} `
+      + `parentSubagentId=${ctx.rec.parentSubagentId ?? '-'} reason=${why}`)
     this.killChannelGroup(ctx, `terminate channelId=${ctx.rec.channelId} (${why})`)
     if (ctx.exitSeen) {
       this.finalizeClosed(ctx, null, null, reason)
@@ -1257,7 +1275,7 @@ export class SubagentControlServer {
     }
     // down 队列随通道终结释放：连接级聚合计数同步扣减（迟到 drain 不再回调本通道）。
     ctx.down.dispose()
-    // 递归树杀（D4：父通道关闭/被杀 → 递归杀子通道引擎组；登记面 = recordId→parentRecordId）
+    // 递归树杀（D4：父通道关闭/被杀 → 递归杀子通道引擎组；登记面 = subagentId→parentSubagentId）
     for (const childId of this.registry.findDescendantIds(rec.channelId)) {
       const childCtx = this.ctxs.get(childId)
       if (childCtx === undefined) continue
@@ -1265,7 +1283,7 @@ export class SubagentControlServer {
     }
     this.registry.remove(rec.channelId)
     this.ctxs.delete(rec.channelId)
-    // [M3 D6] 镜像读取侧释放：channel 行泵 + 该通道全部 record 的 tee/磁盘日志
+    // [M3 D6] 镜像读取侧释放：channel 行泵 + 该通道全部子代理的 tee/磁盘日志
     this.mirror.disposeChannel(rec.channelId)
     if (ctx.exitSeen) {
       try {
@@ -1321,7 +1339,7 @@ export class SubagentControlServer {
       const ctx = this.ctxs.get(rec.channelId)
       if (ctx === undefined) continue
       this.terminateChannel(ctx, SUBAGENT_CONTROL_CLOSED_REASONS.killedByControl, `connection_closed:${why}`)
-      // 镜像读取侧立即释放（record 仍在内部条目清单 = exit 未达，finalizeClosed 延后——本通道
+      // 镜像读取侧立即释放（子代理仍在内部条目清单 = exit 未达，finalizeClosed 延后——本通道
       // 的 fd3 已随 socket 死亡失去消费方，不得残留；disposeChannel 幂等）。
       this.mirror.disposeChannel(rec.channelId)
     }
@@ -1390,7 +1408,7 @@ export function getActiveControlServer(): SubagentControlServer | undefined {
  *
  * 降级语义：server 未激活 → 空对象（spread 无副作用，extension 侧
  * isControlEnvActive 判缺失回落 local transport）。ROOT_SESSION_ID 是宿主侧初值/兜底：
- * 连接归属的权威 = engine_open 帧携带的 rootSessionId（spec 显式值优先，D5），本键
+ * 连接归属的权威 = engine_open 帧携带的 mainSessionId（spec 显式值优先，D5），本键
  * 只在 engine_open 未显式携带时被 transport 回落消费。create 路径的 sessionId 参数
  * 可能是 spawn 时刻的 temp id（pi 就绪后 rekey 不更新已 spawn 的进程 env），因此
  * 真实根会话须由调用方经 spec 显式传递。
@@ -1402,7 +1420,7 @@ export function getControlSpawnEnv(sessionId?: string): Record<string, string> {
     TAIJI_SUBAGENT_CONTROL_SOCKET: socketPath,
   }
   if (sessionId !== undefined && sessionId.length > 0) {
-    env.TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID = sessionId
+    env.TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID = sessionId
   }
   return env
 }

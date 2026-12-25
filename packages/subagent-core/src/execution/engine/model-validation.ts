@@ -7,11 +7,11 @@
 // 背景（§2.2 双重错配）：model 校验曾固定用 pi registry 且时机在引擎路由之前——
 // zcode 合法模型被误导性拒绝（F2-A）、pi 模型过校验后到 zcode 执行期才炸（F2-B）。
 // 修复定案：校验源 = 目标引擎 registry（EnginePort.validateModel 可选能力部分），时机 =
-// 路由之后的派发同步期（record 创建前，不产生孤儿 record）。
+// 路由之后的派发同步期（子代理创建前，不产生孤儿子代理）。
 //
-// [W3 契约变更②放宽（协议化）] 「record 创建前拒绝」不再绝对：manifest `modelCatalog`
+// [W3 契约变更②放宽（协议化）] 「子代理创建前拒绝」不再绝对：manifest `modelCatalog`
 // 声明 `dynamic:true` 时，未命中 ref 放行（运行期以引擎为权威，失败 = engine_model_mismatch
-// + record 标 failed）；仅 `dynamic:false` 的静态目录保持同步拒（engine_model_unknown）。
+// + 子代理标 failed）；仅 `dynamic:false` 的静态目录保持同步拒（engine_model_unknown）。
 // 成员形态映射（cli 形态）：manifest 省略 modelCatalog → validateModel 成员不实现
 // （本入口 :63 `typeof !== "function"` 分支 → 跳过校验恒放行）。
 //
@@ -109,7 +109,7 @@ class EngineModelMismatchError extends Error {
  *   期校验兜底的现状语义，未来引擎零强制接入）。
  * - 裁决产物空白 = 引擎裁决「缺席/CLI 缺省解析」（zcode 空串语义）——回落显式输入
  *   的归一拆分；双缺席（undefined/空白）返回 undefined = record.model 条件留空
- *   （R4/D6-② 禁空串哨兵，原 record-access 侧的防御回落语义内聚到本单点）。
+ *   （R4/D6-② 禁空串哨兵，原 subagent-access 侧的防御回落语义内聚到本单点）。
  *
  * @param engine   路由解析出的目标引擎
  * @param modelRef 显式 model（调用参数或 agent .md frontmatter；undefined = 引擎缺省语义）

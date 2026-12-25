@@ -55,7 +55,7 @@ export interface ContentRepairCtx { // oe-exempt:20261023:framework:双平台单
   initialErr: string;
   /** 进入子循环前那次 commit 的 exit code（终态文案用） */
   initialExitCode: number;
-  /** 重跑同一条 commit（命令与参数与首次完全一致——zcode 侧 journal 重放确定性） */
+  /** 重跑同一条 commit（命令与参数与首次完全一致——zcode 侧运行日志重放确定性） */
   retryCommit(): Promise<CmdResult>;
   /** git add -- <paths>（补修文件必须进 staged：e2e-map 等登记门禁按 --staged 模式只查暂存内容） */
   stageFiles(paths: string[]): Promise<CmdResult>;

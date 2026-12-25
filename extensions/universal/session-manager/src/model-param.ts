@@ -239,3 +239,18 @@ export function resolveSwitchLaunch(input: {
 			: maxThinkingForModel(info),
 	}
 }
+
+// ============================================================
+// 档位展开接线守卫（E14 单一钩子；进程级槽消费 = extension-protocol expandTierParam）
+// ============================================================
+
+/**
+ * 档位参数载体守卫：registerSessionTool execute 骨架对九工具共用，仅
+ * create_managed_session / set_session_model 携带 model 位——运行时字段判别承担
+ * Static&lt;S&gt; 泛型到结构体形入口的窄化（in + Reflect 读，无裸结构断言——
+ * taste/no-unsafe-cast：全可选 as 等于无校验）。
+ */
+export function hasTierParam(params: object): params is { model?: string; thinkingLevel?: string } {
+	return typeof Reflect.get(params, 'model') === 'string'
+		|| typeof Reflect.get(params, 'thinkingLevel') === 'string'
+}

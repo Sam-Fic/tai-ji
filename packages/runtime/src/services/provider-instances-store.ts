@@ -208,8 +208,8 @@ const EMPTY_FILE: ProviderInstancesFile = { version: 1, instances: [] }
 
 /**
  * 跨进程写锁：锁协议单点在 utils/file-lock.ts 的 withFileLockAsync（extras-store /
- * auth-storage 同模式）。锁前 ensureFileExists 物化空结构（写路径专用；读路径不持锁
- * 不物化文件）。
+ * auth-storage 同模式）。锁前 ensureFileExists 创建空结构（写路径专用；读路径不持锁
+ * 不落盘文件）。
  */
 async function withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
   return withFileLockAsync(
@@ -219,13 +219,13 @@ async function withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<
   )
 }
 
-/** 锁前保证文件存在（0600；对齐 auth-storage / extras-store 的 ensure 惯例——物化空
+/** 锁前保证文件存在（0600；对齐 auth-storage / extras-store 的 ensure 惯例——落盘空
  * 结构是对齐统一锁惯例而非加锁前置条件）。同时确保父目录存在。
  *
- * 物化前先以 lstat 判「路径上没有任何条目」——这是写路径的第一次 open，与读路径同一
+ * 落盘前先以 lstat 判「路径上没有任何条目」——这是写路径的第一次 open，与读路径同一
  * 判法（lstat 不跟随 symlink）。为什么不用 existsSync：它跟随链接，悬空链接（目标尚不
  * 存在）被判成「文件不存在」，随后的 writeFileSync 沿链接在目标位置凭空建出文件。路径上
- * 已有条目（含非常规文件）时这里不物化也不判形态，交给锁内重读 readForWrite 统一拒写。 */
+ * 已有条目（含非常规文件）时这里不落盘也不判形态，交给锁内重读 readForWrite 统一拒写。 */
 function ensureFileExists(filePath: string): void {
   const dir = dirname(filePath)
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
@@ -305,7 +305,7 @@ function sweepStaleTmpFiles(filePath: string, holdsSecret: boolean = true): numb
   try {
     names = readdirSync(dir)
   } catch {
-    // 目录不存在（从未写过）或不可读：无残留可回收，读路径不物化任何东西
+    // 目录不存在（从未写过）或不可读：无残留可回收，读路径不落盘任何东西
     return 0
   }
   let removed = 0
@@ -666,9 +666,9 @@ function convergeFileMode(filePath: string, stat: Stats): void {
 }
 
 /**
- * 读并解析 provider-instances.json（同步、不持锁、不物化——先例 AuthStorage 读路径）。
+ * 读并解析 provider-instances.json（同步、不持锁、不落盘——先例 AuthStorage 读路径）。
  * 路径上没有条目按空结构（lstat 不跟随 symlink：悬空链接同样算「有条目」，走非常规文件
- * 降级——existsSync 会把它判成不存在，写路径随之把链接当成可物化的空位）；非常规文件与
+ * 降级——existsSync 会把它判成不存在，写路径随之把链接当成可落盘的空位）；非常规文件与
  * 读报错走 unreadableRead 降级（理由见文件头）；常规文件权限过宽先收敛到 0600
  * （convergeFileMode，失败不阻断读）。
  */
@@ -813,7 +813,7 @@ export class ProviderInstancesStore {
    * 锁内（addWithId）读到 auth.json 占用、顺延到下一序号；创建先落：通用写入在这里被拒。
    * 锁内读的是写路径同一份判定（readForWrite）：损坏 / 不可读一律拒绝，不按空实例集放行——空集
    * 证明不了 id 未被占用，放行后落盘的通用凭据在文件修复那一刻遮蔽同 id 实例（文案见
-   * instanceStoreDegradedError）。加锁不物化实例文件（无实例文件时不产生文件，同 remove）。
+   * instanceStoreDegradedError）。加锁不落盘实例文件（无实例文件时不产生文件，同 remove）。
    * write 内不得再碰实例文件——锁不可重入（嵌套取锁 ELOCKED）；auth.json 自身的文件锁在
    * write 内获取，锁序恒为「实例文件 → auth.json」，反向嵌套的路径不存在。
    */
@@ -861,7 +861,7 @@ export class ProviderInstancesStore {
 
   /**
    * RMW 删除实例条目（删除链步骤 ①）。幂等：条目不存在时跳过写；文件不存在时直接
-   * 返回（不物化 provider-instances.json——对齐 AuthStorage.remove 的「无内容不产生
+   * 返回（不落盘 provider-instances.json——对齐 AuthStorage.remove 的「无内容不产生
    * 文件」语义）。返回是否实际删除了条目。
    */
   async remove(id: string): Promise<boolean> {

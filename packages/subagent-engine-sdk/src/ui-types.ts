@@ -9,8 +9,22 @@
 // "@zhushanwen/subagent-engine-sdk"`，§2.7 MF-X2 既定决策，引用切换归 W2/W7）；
 // 双向可赋值断言挂 core typecheck 断言族。
 //
-// 协议消费方：反向通道 host/askUser 的载荷携带 UiRequest（reverse-channels.ts），
-// 两阶段结果 = UiResponse（ack 先行、结果异步到达，R9-2）。
+// 协议消费方：反向通道 host/askUser 的载荷携带 UiRequest（reverse-channels.ts）；应答
+// 形态 = UiResponse，走 ack 分岔：dialog 类请求（select/confirm/input/editor，判据单源
+// = isDialogMethod）ack 两阶段（先 {ack:true}、结果异步到达，R9-2）；fire-and-forget 类
+// （notify/setStatus/setWidget/setTitle/set_editor_text 及未知 method）只回一帧终局结果，
+// 其终局 UiResponse 本即 {ack:true}。
+//
+// pi 侧交互模型判据出处（自 core ui-interaction-model.ts 迁入本 SSOT；pi 1.8.0 实装
+// node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/rpc-mode.js）：
+//   - dialog 类 select/confirm/input/editor（:89-91 select/confirm/input、:179-198 editor）
+//     走 createDialogPromise（:52-84）：注册 pendingExtensionRequests（:75-81）并
+//     output() extension_ui_request（:82），等 extension_ui_response 回包才 resolve；
+//     不回包则 Promise 永挂。unknown id 的 extension_ui_response 直接 return 忽略
+//     （:624-636：命中 pending 才 resolve）。
+//   - fire-and-forget 类 notify（:92-101）/ setStatus（:106-115）/ setWidget（:128-141）/
+//     setTitle（:148-156）/ set_editor_text（:165-173）只 output() 完即返回，不注册
+//     pending、不等响应。
 
 /** Pi extension_ui_request 的方法枚举（dialog + fire-and-forget 两类）。
  *  dialog 类：select/confirm/input/editor（占输入焦点，等响应）。
@@ -74,7 +88,7 @@ export interface UiRequest {
  *  - {value}: select/input/editor 的答案
  *  - {confirmed}: confirm 的答案
  *  - {cancelled}: 取消（child close / handler 抛错 / 用户取消）
- *  - {ack}: fire-and-forget（当前不透传到 TUI，留作协议完整） */
+ *  - {ack}: dialog 第一段受理 ack 与 fire-and-forget 终局结果共用此形状（当前不透传到 TUI） */
 export type UiResponse =
   | { value: string }
   | { confirmed: boolean }
@@ -93,6 +107,31 @@ export function isUiResponse(value: unknown): value is UiResponse {
     v.cancelled === true ||
     v.ack === true
   );
+}
+
+/** dialog 类 method 集合：占输入焦点、等用户响应；宿主的 ack 两阶段握手与主进程 L2
+ *  串行队列只对 dialog 类生效。fire-and-forget 类（notify/setStatus/setWidget/setTitle/
+ *  set_editor_text 及未知 method）子进程 output() 完即返回，不等响应——pi 1.8.0 实装
+ *  锚点见本文件头注（rpc-mode.js:52-84 / :92-101 / :106-115 / :128-141 / :148-156 /
+ *  :165-173 / :624-636）。
+ *  与 @taiji/shared 的 ExtensionInteractMethod 同集由跨包测试锁定
+ *  （packages/subagent-core src/execution/__tests__/ui-interaction-model.test.ts
+ *  「DIALOG_METHODS 跨包 SSOT 对拍」组），shared 扩型漏同步即红。 */
+export const DIALOG_METHODS: ReadonlySet<string> = new Set([
+  "select",
+  "confirm",
+  "input",
+  "editor",
+]);
+
+/** 判断 method 是否为 dialog 类（占输入焦点，等用户响应）。
+ *
+ *  SSOT：宿主侧（reverse-router 的 ack 两阶段分岔、dialog-queue 排队、ui-request-handler-factory
+ *  透传判定）与引擎侧（pi-subagent-cli 的 L1 队列是否串行、host/askUser pending 是否按两阶段
+ *  登记）共用本判据——两侧判据不一致会让 `{ack:true}` 的「两阶段第一段 ack」与 fire-and-forget
+ *  的终局应答同形碰撞（2026-12 subagent ask_user 生产静默挂起根因）。 */
+export function isDialogMethod(method: string): boolean {
+  return DIALOG_METHODS.has(method);
 }
 
 /** UI 请求 handler 签名（单函数，按 req.method 内部路由）。

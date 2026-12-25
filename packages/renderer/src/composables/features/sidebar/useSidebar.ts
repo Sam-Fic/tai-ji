@@ -67,11 +67,11 @@ import { useWorkspaceStore } from '@/stores/workspace'
 import { useFileTree } from '@/composables/features/file-tree/useFileTree'
 import { useFileTreeStore } from '@/stores/fileTree'
 import { useSubagentStore } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 // [可视化 U6/D11⑤] overlay 关闭编排（deleteSession 级联经 SessionCleanupHooks.closeWorkflowOverlay）
 import { closeWorkflowVizOverlayForSession } from '@/components/panel/workflow-viz/overlay/workflow-viz-overlay'
 // [M4-a / btw-question D4 消费方①] deleteSession 级联的前端路径：枚举/处置/清映射三函数
-//（与 m7/agentcall 的 evictVirtualKeys 先例同构，登记结构在 useBtwTabData）。
+//（登记结构在 useBtwTabData）。
 import { getBtwSessionIdsByMain, clearBtwVirtualKeyMapping, disposeBtwLinePartitions } from '@/composables/panel/useBtwTabData'
 import { useExtensionUIStore } from '@/stores/extension-ui'
 import { useChat, ensureStreamSubscription } from '@/composables/features/chat/useChat'
@@ -200,7 +200,11 @@ export function useSidebar() {
     // [U7] clearBoundPanelOverlays 已随 overlay 移除从 SessionCleanupHooks 接口删除。
     clearFileTree: (sid) => useFileTreeStore().clearSession(sid),
     clearSubagent: (sid) => useSubagentStore().clearSession(sid),
-    clearWorkflow: (sid) => useWorkflowStore().clearSession(sid),
+    // [B6 G6-2b] 新域 workflow-next 分区清理自注册（stores/workflow-next.ts 的
+    // registerSessionCleanup + useSessionScopedState 工厂 cleanup），由 cleanupSessionState
+    // 末端的 triggerSessionCleanups 统一收口；本 hook 保留（SessionCleanupHooks 必选成员）
+    // 但不另做动作，避免双份清理编排。
+    clearWorkflow: () => {},
     clearExtensionUI: (sid) => useExtensionUIStore().clearSession(sid),
     // M1-03：extension-host scoped map 分区（ViewHostStore/OverlayLifecycle）
     // 只订阅 session-destroyed bus 事件（该事件无生产者），经 bus 显式 emit 触发分区 cleanup
@@ -208,19 +212,14 @@ export function useSidebar() {
     evictChat: (sid) => chat.evictSessionWithVirtual(sid),
     // [U7] clearSubagentTombstones 已随 overlay tombstone 移除从接口删除。
     evictVirtualKeys: (sid) => {
-      const workflowStore = useWorkflowStore()
-      for (const acsVirtualId of workflowStore.getAgentCallVirtualIdsByMain(sid)) {
-        chat.evictVirtualKey(acsVirtualId)
-      }
       // [M4-a / btw-question D4 消费方① + D9④ 清派生键] deleteSession 级联的前端路径：
       // **枚举先于清映射**（顺序约束）——主会话名下全部 btw 线逐线处置（线分区 +
-      // 派生 subagent/agentcall 键 + 两 store 记录分区，单入口幂等），随后清反查表
+      // 派生 subagent 键 + 两 store 记录分区，单入口幂等），随后清反查表
       //（主已删，映射无意义）。runtime 半边（杀线进程 + 删线目录）在 session-lifecycle
       // 的级联支线；失效路径（闲置回收/进程亡）不进本路径——分区保留待重载链回填（D9④）。
       for (const lineSessionId of getBtwSessionIdsByMain(sid)) disposeBtwLinePartitions(lineSessionId)
       clearBtwVirtualKeyMapping(sid)
     },
-    clearAgentCallMapping: (sid) => useWorkflowStore().clearAgentCallMapping(sid),
     // [投递所有权内核 u3c / ADR-0049 范围修订] 队列区 per-session 分区的销毁编排**收窄**：
     // 旧 defer 队列（useCompactQueue 经 useSessionScopedState 注册的 registerSessionCleanup）
     // 已随其退役从编排清单消失；现役队列状态 = 内核 session.delivery 派生视图，清理点在 core
@@ -583,7 +582,7 @@ export function useSidebar() {
     label: 'focused-workflows',
     refresh: () => {
       const sid = focusedSessionId.value
-      if (sid) void useWorkflowStore().loadWorkflows(sid)
+      if (sid) void useWorkflowNextStore().refresh(sid)
     },
   })
   registerAuxiliaryRefresh({

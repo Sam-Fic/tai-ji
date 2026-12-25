@@ -74,7 +74,7 @@ function createMockPi(label, options = {}) {
 		registerCommand: () => {},
 		on: () => () => {},
 		appendEntry: () => {
-			if (options.notifyUnavailable) throw new Error("probe: session journal unwritable (forced)");
+			if (options.notifyUnavailable) throw new Error("probe: session run log unwritable (forced)");
 		},
 		events: { emit: () => {}, on: () => () => {} },
 		sendMessage: () => {

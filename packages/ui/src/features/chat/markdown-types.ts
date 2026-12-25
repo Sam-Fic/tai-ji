@@ -11,9 +11,11 @@
  *   被预览 HTML 文件的路径字符串（fence info 首词 = 'html-preview'，单行路径；绝对路径直用、
  *   相对路径按 resourceBaseDir ?? sessionCwdOf(sessionId) 矩阵解析）。容器 DOM 由
  *   HtmlPreviewInline 组件产出，**不进 v-html / DOMPurify 信任槽**——纯路径载荷。
- * - streaming-fence 段（D-5 增量渲染，W22 协议 / W23 消费）：未结束 fence 的流式占位
+ * - streaming-fence 段（D-5 增量渲染，W22 协议 / W23 消费）：未结束 fence 的流式态
  *   ——content 为 fence 内已到达源码，lang 为语言名，mermaid 标记是否 mermaid fence；
- *   占位 UI（语言名 + spinner 行）由 MarkdownRenderer 特殊渲染
+ *   UI 由 MarkdownRenderer 分流：代码 fence → StreamingFenceBlock（已到达源码纯文本实时呈现 +
+ *   语言名 + spinner，尾部视窗 MAX_STREAM_LINES 行；机制 1：此前只画 spinner，整块代码在闭合 /
+ *   complete 才涌出），html-preview 未结束 fence → spinner 占位（半截路径无可读内容）
  *
  * segId 是 D-5 增量渲染的段稳定键（renderIncremental 首次产出时分配，前缀段跨帧不变），
  * 渲染树 v-for 按 segId 取 key（全量渲染路径不携带，undefined）。

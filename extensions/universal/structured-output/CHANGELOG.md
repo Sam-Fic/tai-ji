@@ -1,5 +1,11 @@
 # @zhushanwen/pi-structured-output
 
+## 6.5.3
+
+### Patch Changes
+
+- a4ddf23092: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@2.0.0 → @zhushanwen/extension-protocol@3.0.0)
+
 ## 6.5.2
 
 ### Patch Changes

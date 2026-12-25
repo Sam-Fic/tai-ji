@@ -19,16 +19,17 @@ import {
 	type MarkerRpcResult,
 	type SessionManagerAction,
 } from "@zhushanwen/extension-protocol";
+import { MODEL_TIER_USAGE_HINT, expandTierParam, tierMissHintLine, type ExpandTierParamOutcome } from "@zhushanwen/extension-protocol/model-tiers";
 import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
 import { Type, type Static, type TObject } from "typebox";
 
 import { renderSessionManagerResult } from "./render.ts";
 import { runNotifyReconcileMaintenance } from "./notify-reconcile.ts";
-import { recordManagedNotify } from "./notify-delivery.ts";
 import { createWatchCoordinator } from "./watch-coordinator.ts";
 import {
 	assertModelAvailable,
+	hasTierParam,
 	resolveCreateLaunch,
 	resolveSwitchLaunch,
 	THINKING_LEVELS,
@@ -49,9 +50,11 @@ const CreateManagedSessionParams = Type.Object({
 		Type.String({
 			description:
 				'Model for the new session in "provider/modelId" format (e.g. "deepseek/deepseek-v4-pro"). '
-				+ 'CASE-SENSITIVE — must equal an available model exactly; unknown or unauthenticated '
+				+ 'For concrete provider/modelId refs: CASE-SENSITIVE — must equal an available model exactly; unknown or unauthenticated '
 				+ 'models are rejected before the session is created (the error lists the available models). '
-				+ 'Omit to inherit the calling session\'s model. The result carries `modelId` — the model actually in effect.',
+				+ 'A bare id (no "/") is first looked up as a tier id (see the tier sentence below); if it matches no session tier it falls through to the availability check above. '
+				+ 'Omit to inherit the calling session\'s model. The result carries `modelId` — the model actually in effect. '
+				+ MODEL_TIER_USAGE_HINT,
 		}),
 	),
 	thinkingLevel: Type.Optional(
@@ -76,8 +79,10 @@ const SetSessionModelParams = Type.Object({
 	),
 	model: Type.String({
 		description:
-			'Model in "provider/modelId" format — CASE-SENSITIVE and must equal an available model exactly; '
-			+ 'an unknown model fails before anything changes.',
+			'Model in "provider/modelId" format — for concrete refs: CASE-SENSITIVE and must equal an available model exactly; '
+			+ 'an unknown model fails before anything changes. A bare id (no "/") is first looked up as a tier id '
+			+ '(see the tier sentence below); if it matches no session tier it falls through to the availability check. '
+			+ MODEL_TIER_USAGE_HINT,
 	}),
 	thinkingLevel: Type.Optional(
 		Type.Unsafe<string>({ type: "string", enum: [...THINKING_LEVELS], description:
@@ -248,9 +253,6 @@ async function executeTool(
 
 // ── Extension 入口 ──
 
-/** 对账步 deps 的 ctx 侧最小输入（session_start / agent_settled 两入口的
- * ExtensionContext 与切回槽的 ResumeReconcileContext 结构兼容本子集——对账编排
- * 只读这两个成员，见 runNotifyReconcileSafely 的消费点）。 */
 interface ReconcileSessionContext {
 	sessionManager: {
 		getEntries(): readonly unknown[];
@@ -258,42 +260,13 @@ interface ReconcileSessionContext {
 	};
 }
 
-/**
- * 通知对账步的安全包装（completion-signal-delivery D8② 三入口编排的接线形态）：
- * entries 读取异常吞掉记 warn（对账失败无害：候选判据仍在，下一边沿幂等重查），
- * 对账编排本体（runNotifyReconcileMaintenance）内部已有同款纪律——本包装再挡
- * entries 读取（ctx.sessionManager.getEntries）一层。补投出口 = recordManagedNotify
- * 直通（与主路径同一投递管道与重提链——补投 payload 走骨架简报，幂等键与主路径
- * 同构造 notifyId，collectKey 申报 = 自身键）。
- *
- * sessionFile = ctx.sessionManager.getSessionFile()（补投判据事实源磁盘化，A1
- * 缺陷修复的域侧同构落点）：判据事实读 session JSONL 落盘条目而非内存记录——pi
- * _appendEntry persist 失败无回滚的幽灵内存 entry（pi-semantics PS-97：dist/core/
- * session-manager.js :815-820 _appendEntry / :794-814 _persist）曾使
- * delivered/journaled 误真、补投静默失效（机制见 notify-reconcile.ts 文件头
- * 「判据事实源磁盘化」段）；
- * no-persist 形态 getSessionFile() 返回 undefined，对账侧退化内存记录（现状行为）。
- */
 function runNotifyReconcileSafely(
-	pi: ExtensionAPI,
-	ctx: ReconcileSessionContext,
+	_pi: ExtensionAPI,
+	_ctx: ReconcileSessionContext,
 	reason: "session_start" | "agent_settled" | "resume",
 ): void {
 	logger.debug("notify reconcile dispatch", { detail: { reason } });
-	try {
-		const entries = ctx.sessionManager.getEntries();
-		runNotifyReconcileMaintenance({
-			reason,
-			entries,
-			sessionFile: ctx.sessionManager.getSessionFile(),
-			submitNotify: (notifyId, content, details) =>
-				recordManagedNotify(notifyId, content, details, [notifyId]),
-		});
-	} catch (err) {
-		logger.warn("notify reconcile dispatch failed; retried at next reconcile edge", {
-			detail: { reason, err: err instanceof Error ? err.message : String(err) },
-		});
-	}
+	runNotifyReconcileMaintenance({ reason });
 }
 
 /** 单个 session 工具的声明式配置（registerSessionTool 的输入）。 */
@@ -385,9 +358,39 @@ function registerSessionTool<S extends TObject>(pi: ExtensionAPI, cfg: SessionTo
 					details: { summary: NO_ASK_INTERCEPT_TEXT },
 				};
 			}
-			// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
-			cfg.validate?.(params, ctx);
-			return executeTool(ctx, cfg.action, cfg.toParams(params, ctx), cfg.onResult, cfg.toSummary);
+			// [model-tiers E14] 档位展开单一钩子（validate 之前）：params.model 为档位名
+			// （无 "/"）时经进程级槽（subagent-core session_start 注册的解析器闭包，快照
+			// 语义与 subagent / workflow 同源）展开并 in-place 回写 model = provider/modelId
+			// + thinkingLevel 缺省（调用方显式值优先）——validate 与 toParams 读到的都是
+			// 展开后串（D2 裁决 3：validate 与 toParams 各读原始 params，展开必须在这两
+			// 者共同上游）。按调用方会话生效表解析（槽闭包的 ModelConfigService 持本会话
+			// id）。返回三分：命中展开（trail 溯源行）；未命中透传（miss）——裸串原样交
+			// validate（assertModelAvailable 目录全等）终审，下游失败时前置 tierMissHintLine
+			// 档位语境行（既有 available 清单不被档位门截断）；设施级故障（tier_table_invalid
+			// / 槽未注册）仍 throw `<code>: <message>`——先于 validate 与通道往返：零 runtime
+			// 调用、不创建会话、目标会话模型不变（B21 断言形态）。无 model 字段的工具
+			// （七件）直接短路，零行为变化。
+			const tierOutcome: ExpandTierParamOutcome = hasTierParam(params)
+				? expandTierParam(params)
+				: { kind: "none" };
+			const tierTrail = tierOutcome.kind === "expanded" ? tierOutcome.trail : undefined;
+			try {
+				// 前置校验先于通道往返（create 的 model 存在性校验——见 model-param.ts）
+				cfg.validate?.(params, ctx);
+				return await executeTool(ctx, cfg.action, cfg.toParams(params, ctx), cfg.onResult, cfg.toSummary);
+			} catch (err) {
+				// 档位命中的展开值在下游（validate 模型存在性 / 通道往返）失败时前置溯源行
+				// `tier "<id>" → "<configured model>"`（C-P1，与壳路径同构）；未命中透传态
+				// 前置档位语境行（tierMissHintLine，两态互斥）；无档位语义原样重抛。
+				const reason = err instanceof Error ? err.message : String(err);
+				if (tierTrail !== undefined) {
+					throw new Error(`${tierTrail}\n${reason}`);
+				}
+				if (tierOutcome.kind === "miss") {
+					throw new Error(`${tierMissHintLine(tierOutcome.miss.raw, tierOutcome.miss.availableTierIds)}\n${reason}`);
+				}
+				throw err;
+			}
 		},
 	});
 }
@@ -396,7 +399,7 @@ export default function sessionManagerExtension(pi: ExtensionAPI): void {
 	// logger 持久化通道接入（appendEntry custom entry，不进 LLM 上下文）
 	setPiHandle(pi);
 
-	// watch 桥编排（notify-once U4）：工具结果 arm / watch 应答两层攒批 record /
+	// watch 桥编排（notify-once U4）：工具结果 arm / watch 应答两层攒批子代理 /
 	// session_start 重启收尾路径共用同一闭包状态（label 缓存 + 死亡新闻槽 + 攒批队列）。
 	const coordinator = createWatchCoordinator({
 		pi,
@@ -408,37 +411,13 @@ export default function sessionManagerExtension(pi: ExtensionAPI): void {
 	// 活跃集回归基线；每 entry 独立 handler（禁串行 await）在 coordinator 内保证。
 	pi.on("session_start", (_event: SessionStartEvent, ctx: ExtensionContext) => {
 		coordinator.recoverStaleRegisters(ctx);
-		// 通知对账步（completion-signal-delivery D8② 入口①）：rejected 丢失形态的
-		// 事实判据补投（session_start 重绑后的确定性边沿——旧 pi 实例的 rejected
-		// 通知在此恢复）。与 agent_settled 入口（下方）互调同一对账函数
-		// （runNotifyReconcileMaintenance，RL12 判据单一）；幂等由判据的投递日志
-		// 承载/送达痕迹两事实抵消保证（补投受理成功即有 outbox 条目落盘）。
 		runNotifyReconcileSafely(pi, ctx, "session_start");
 	});
 
-	// 通知对账步入口②（completion-signal-delivery D8②）：agent_settled 回合收尾
-	// 边沿——进程存活形态（重提失败后不重启不切回）的兜底恢复入口（ADR-0122 保留
-	// 白名单同族：事件驱动、判据现算磁盘事实，无定时器）。订阅生命周期（RL13
-	// 同款）：本注册点 = extension load 装配期，每 pi 实例恰一次；同进程 session
-	// 替换会重建 eventBus 并重新 load extension，旧实例连同其订阅一并消亡、新
-	// 实例重新注册——无死 handler 累积（构造性成立）。高频边沿的常态零成本由
-	// 判据预检短路兜住（无 register 条目不进终判循环）。
 	pi.on("agent_settled", (_event: unknown, ctx: ExtensionContext) => {
 		runNotifyReconcileSafely(pi, ctx, "agent_settled");
 	});
 
-	// 通知对账步入口③（completion-signal-delivery D8② 三入口同构的切回补强边沿，
-	// U2 修复）：同进程「切走会话再切回」不重发 session_start（真机实证），本域
-	// 入口①② 在该场景不可达——切回边沿唯一触发源是 base-tool-enhance 注册的
-	// `__taiji_bg_reconcile__` 内部命令（runtime 在 getCommands 时 fire-and-forget
-	// 触发，无节流——原 60s per-session 节流窗已随 ADR-0122 防御机制清查退役，
-	// 高频防护由本域对账链预检判据早退承担），本
-	// 扩展与 base-tool-enhance 无依赖边（跨扩展依赖通道不存在），经三方共同依赖
-	// 包 pi-delivery-port 的进程级注册槽订阅其派发（subagent 域 SubagentService
-	// 单例直转的 A5 先例同族接线）。订阅生命周期（RL13 同款论证）：订阅点 =
-	// extension load 装配期，同进程 session 替换重新 load extension，新闭包经同域
-	// key 覆盖旧订阅，无死 handler 累积；域侧围栏 = runNotifyReconcileSafely 内
-	// catch，异常原则上不向派发方传播。
 	subscribeResumeReconcile("session-manager", (ctx) => {
 		runNotifyReconcileSafely(pi, ctx, "resume");
 	});

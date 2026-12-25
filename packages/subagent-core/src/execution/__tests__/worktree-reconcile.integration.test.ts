@@ -831,7 +831,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 //     宿主进程死亡；消费方对 degrade-reopen 不接收 handle → 每续轮重复重建）；
 //   - [1.3] create 遇陈旧 git 元数据（`<repo>/.git/worktrees/<branch>` 登记 +
 //     残留分支仍在）→ prune → 删残留分支 → 重试成功（修复前恒抛
-//     `a branch named '<b>' already exists`，同 recordId 永久卡死）；
+//     `a branch named '<b>' already exists`，同 subagentId 永久卡死）；
 //   - [1.3] reconstruct 遇陈旧登记 → prune → 重试成功，且既有分支存活
 //     （既有分支是重建依据，恢复链不删）。
 //

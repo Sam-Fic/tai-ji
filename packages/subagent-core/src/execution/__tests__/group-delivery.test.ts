@@ -45,7 +45,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
       "sa-bad": { error: "engine exploded", slug: "bad-slug", agent: "worker" },
     });
     const outcome = deliverGroupResult(
-      { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-ok", slug: "ok-slug" }), fact({ id: "sa-bad", slug: "bad-slug", stopReason: "error", round: 0 })] },
+      { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-ok", slug: "ok-slug" }), fact({ id: "sa-bad", slug: "bad-slug", stopReason: "error", turn: 0 })] },
       deps,
     );
     expect(outcome.receipt).toBe("accepted");
@@ -69,20 +69,20 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
   });
 
   it("[conformance MF-2] 回合 1 失败 + 续聊回合 2 成功 → 交付 status 非 failed、文件无 error 节", () => {
-    // 两态模型下的成员事实：回合 2 续聊成功——error 已被 startRound 清空（不落键）、
+    // 两态模型下的成员事实：回合 2 续聊成功——error 已被 startTurn 清空（不落键）、
     // lastRound 是成功回合（无 failure）。修复前的 `error ?? lastError` 回退把该成员
     // 永远判 failed（文件 error 节 / 通知 status / GUI 红点三处连带）；修复后判据
     // 只读本交付回合事实，且 deps 窄面已结构性移除 lastError 键（回退通道编译不过）。
     const deps = makeDeps(dir, {
       "sa-recover": {
         result: bodyOf(2, "recovered"),
-        lastRound: { failure: undefined },
+        lastTurn: { failure: undefined },
         slug: "recover-slug",
         agent: "worker",
       },
     });
     const outcome = deliverGroupResult(
-      { groupId: "g-recover", delivery: 1, notifyId: "group-done:g-recover:fp1", members: [fact({ id: "sa-recover", round: 2 })] },
+      { groupId: "g-recover", delivery: 1, notifyId: "group-done:g-recover:fp1", members: [fact({ id: "sa-recover", turn: 2 })] },
       deps,
     );
     expect(outcome.receipt).toBe("accepted");
@@ -97,18 +97,18 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
   });
 
   it("[conformance MF-2] 磁盘源形态：error 缺席 + lastRound.failure.raw 在场 → failed 且 error 节带分类原文", () => {
-    // lastRound.failure.raw 是失败文本在磁盘重建源的可靠落点（error 不落盘，startRound
+    // lastRound.failure.raw 是失败文本在磁盘重建源的可靠落点（error 不落盘，startTurn
     // 清空后无痕）——判据的第二事实源，与上一用例（成功回合无 failure → ok）构成正反两向。
     const deps = makeDeps(dir, {
       "sa-failed": {
         result: "",
-        lastRound: { failure: { raw: "engine crashed mid-round" } },
+        lastTurn: { failure: { raw: "engine crashed mid-round" } },
         slug: "failed-slug",
         agent: "worker",
       },
     });
     const outcome = deliverGroupResult(
-      { groupId: "g-diskfail", delivery: 1, notifyId: "group-done:g-diskfail:fp1", members: [fact({ id: "sa-failed", round: 1 })] },
+      { groupId: "g-diskfail", delivery: 1, notifyId: "group-done:g-diskfail:fp1", members: [fact({ id: "sa-failed", turn: 1 })] },
       deps,
     );
     expect(outcome.receipt).toBe("accepted");
@@ -122,7 +122,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
   it("追加交付产生新文件、旧文件字节不变（§8 判据 6）", () => {
     const deps = makeDeps(dir, { "sa-a": { result: "first" } });
     deliverGroupResult(
-      { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-a", round: 1 })] },
+      { groupId: "g1", delivery: 1, notifyId: "group-done:g1:fp1", members: [fact({ id: "sa-a", turn: 1 })] },
       deps,
     );
     const file1 = groupResultFilePath(dir, "g1", 1);
@@ -130,7 +130,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
     // 账本记入首次交付（covered）后追加成员 → 第二次交付。
     const ledger = [{
       customType: "subagent-group-notify",
-      details: { groupId: "g1", members: [{ subagentId: "sa-a", epoch: 0, round: 1 }] },
+      details: { groupId: "g1", members: [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }] },
     }];
     const trackerDeps = {
       fullRecordOf: (id: string) => (id === "sa-b" ? { result: "second" } : { result: "first" }),
@@ -140,7 +140,7 @@ describe("deliverGroupResult（真 FS 写 + 假 port）", () => {
       sendDirectFallback: () => {},
     };
     deliverGroupResult(
-      { groupId: "g1", delivery: 2, notifyId: "group-done:g1:fp2", members: [fact({ id: "sa-a", round: 1 }), fact({ id: "sa-b", round: 1 })] },
+      { groupId: "g1", delivery: 2, notifyId: "group-done:g1:fp2", members: [fact({ id: "sa-a", turn: 1 }), fact({ id: "sa-b", turn: 1 })] },
       { ...trackerDeps, readLedgerEntries: () => ledger } as GroupDeliveryDeps,
     );
     const file2 = groupResultFilePath(dir, "g1", 2);

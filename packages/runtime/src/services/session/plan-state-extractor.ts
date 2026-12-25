@@ -7,7 +7,7 @@
  * 产出——buildProjection 首建 / 续读核对增量 / 异步续读 / 截断整建 / applyRecordEntries
  * live 拉取五挂点，见 session-records.ts）共用同一份代码——live ≡ reload 由「派生代码唯一 + 读路径归一」
  * 构造性保证（session-records.ts:64-79 同款「数据写路径唯一 = entry 扫描」不变量；
- * 独立全文读路径已随 D6 退役——getPlanState 不再独立解析文件，与 getSubagents/getWorkflows
+ * 独立全文读路径已随 D6 退役——getPlanState 不再独立解析文件，与 getSubagents
  * 同走统一续读链）。
  *
  * 派生语义 = 读 session **活跃路径内最后一条**合法 plan-state entry（extension 侧
@@ -20,7 +20,7 @@
  * 活跃路径裁剪需要的全量 parent 链构造不出来——冷启动派生走 scanPlanStateEntries 缺省
  * 分支（不传 leafId = 全集逆序取首）。与非撤回形态的全文裁剪语义等价（plan entry 写入时
  * parentId=当时 leaf，非撤回下文件序末条 plan entry 恒在活跃链上）；pi branch 撤回（纯内存
- * leaf 指针、不落盘，pi 1.0.0 session-manager.js branch 实锚）后仅写对话/record 族条目、
+ * leaf 指针、不落盘，pi 1.0.0 session-manager.js branch 实锚）后仅写对话/子代理族条目、
  * 未再进 plan 模式即冷启动查看的形态，冷启动派生会短暂显示被撤残影——激活会话后 live
  * 全量轮（pi 内存 leafId）恒正确裁剪并经水位补帧修正。全文读形态在「撤回后无写入」形态
  * 同有残影（文件尾 leaf 链含被撤条目），本边界是续读产物子集下的收窄而非新增缺口。

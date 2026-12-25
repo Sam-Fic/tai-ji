@@ -9,7 +9,7 @@
  *    互不覆盖，且链上 FIFO（remove 后紧跟的 update 同 pid 不会被删）；
  * ② memoryCache 同步删——flush 后 getEntry 的内存命中与 miss-reload 两个方向都
  *    不再供旧值（只删磁盘 → 内存镜像继续供旧值；只删内存 → miss-reload 从磁盘还原）；
- * ③ 幂等——条目不存在视为成功，且不物化 quota-cache.json。
+ * ③ 幂等——条目不存在视为成功，且不落盘 quota-cache.json。
  *
  * 项目红线：测试禁触真实数据目录——写删目标 mkdtempSync 自建自删。
  *
@@ -53,7 +53,7 @@ function makeRow(label: string): NormalizedQuotaRow {
   }
 }
 
-/** 读磁盘侧 providers 键集合（文件不存在返回 undefined，断言「不物化」用）。 */
+/** 读磁盘侧 providers 键集合（文件不存在返回 undefined，断言「不落盘」用）。 */
 function readDiskProviderIds(): string[] | undefined {
   if (!existsSync(cachePath)) return undefined
   return Object.keys(JSON.parse(readFileSync(cachePath, 'utf-8')).providers)
@@ -135,12 +135,12 @@ describe('QuotaCache.removeEntry — 语义② memoryCache 同步删（两方向
 })
 
 describe('QuotaCache.removeEntry — 语义③ 幂等', () => {
-  it('条目不存在时调用成功且不物化 quota-cache.json', async () => {
+  it('条目不存在时调用成功且不落盘 quota-cache.json', async () => {
     cache.removeEntry('never-existed')
     await flushWriteChain()
 
     expect(cache.getEntry('never-existed')).toBeNull()
-    // 读路径不物化文件（对齐 TaijiProviderStore.delete 的「无内容不产生文件」语义）
+    // 读路径不落盘文件（对齐 TaijiProviderStore.delete 的「无内容不产生文件」语义）
     expect(existsSync(cachePath)).toBe(false)
   })
 
@@ -156,7 +156,7 @@ describe('QuotaCache.removeEntry — 语义③ 幂等', () => {
     await flushWriteChain()
 
     expect(cache.getEntry('p-once')).toBeNull()
-    // 文件已物化（曾有条目），幂等删除后 providers 为空对象而非删除文件
+    // 文件已落盘（曾有条目），幂等删除后 providers 为空对象而非删除文件
     expect(readDiskProviderIds()).toEqual([])
   })
 })

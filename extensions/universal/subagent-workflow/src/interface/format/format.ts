@@ -15,7 +15,7 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 import { firstContentText } from "@zhushanwen/extension-protocol";
 
-import type { AgentEventLogEntry, DisplayItem, SubagentExecutionStatus } from "@zhushanwen/subagent-core";
+import type { AgentEventLogEntry, DisplayItem, SubagentStatus } from "@zhushanwen/subagent-core";
 import { DEFAULT_AGENT_NAME } from "@zhushanwen/subagent-core";
 import type { ExecutionTraceNode, ToolCallEntry } from "@zhushanwen/subagent-core";
 import { displayAgentName } from "@zhushanwen/subagent-core";
@@ -99,7 +99,7 @@ const BASH_PREVIEW_MAX_CHARS = 60;
 const ARGS_PREVIEW_MAX_CHARS = 50;
 
 /**
- * 从完整 record id 提取短编号用于列表展示.
+ * 从完整子代理 id 提取短编号用于列表展示.
  *
  * id 格式:
  *   - subagent:   `sa-<uuid>`                   (如 sa-550e8400-e29b-41d4-a716-446655440000)
@@ -135,10 +135,10 @@ export function shortId(id: string): string {
  * running | idle 两态，终态概念删除——旧 closed 分支（v4 B-1 统一终态 ✓ success 色）
  * 迁移为 idle（已收尾/等续聊，语义上「上一轮有产出」保留 ✓ success 色；stopReason
  * 派生词的渲染细化归 U8 派生视图范围）。签名兼容 BgNotifyRecord 的通知词汇 "closed"
- * （通知文案载体的本地类型不受 SubagentExecutionStatus 两态约束，桥接映射同 idle）。
+ * （通知文案载体的本地类型不受 SubagentStatus 两态约束，桥接映射同 idle）。
  */
 export function statusGlyph(
-  status: SubagentExecutionStatus | "closed",
+  status: SubagentStatus | "closed",
 ): { icon: string | undefined; color: string } {
   switch (status) {
     case "running":
@@ -402,21 +402,16 @@ export function formatDisplayItem(item: DisplayItem, theme: ThemeLike): string {
 }
 
 // ============================================================
-// Workflow view 格式化（WorkflowsView / detail-content 专用差异段）
+// Workflow 状态徽标与活动/阶段行格式化
 //
-// 自 views/format.ts 并入（D7-① 双轨合并）：workflow 视图特有的 badge/phase/
-// trace 行格式化在此作差异段保留。并入时收敛的同构构件——ThemeLike、
-// formatElapsedSeconds（本文件版含小时分支，>1h 显示 "1h15m" 而非 "75m30s"）、
-// segFillColored、padToVisible（后者已随 C4 迁 ../tui/tui-kit.ts，消费方直接 import）。
+// ThemeLike / formatElapsedSeconds / segFillColored / padToVisible 等共享构件
+// 单源在 ../tui/tui-kit.ts（消费方直接 import）。
 // ============================================================
 
-// ── Workflow view 布局常量 ────────────────────────────────────
+// ── 状态与布局常量 ────────────────────────────────────────────
 
-// views 专属布局常量（SIDEBAR_WIDTH / PROMPT_FOLD_LINES / OUTPUT_TRUNCATE_BYTES /
-// BOX_BORDER_CHARS / BUDGET_TOKENS_DIVISOR / MAX_TOOL_CALLS_DISPLAY）已沉回
-// ../tui/views/view-constants.ts（就近消费方，post-convergence C4）；
 // 终端兜底零件（终端行数兜底、翻页兜底步长）单定义在 ../tui/tui-kit.ts。
-// ELLIPSIS 留此：formatActivityLine / formatPhaseLine（本文件）亦消费，非 views 专属。
+// ELLIPSIS 供 formatActivityLine / formatPhaseLine（本文件）消费。
 export const ELLIPSIS = "\u2026"; // U+2026
 
 /** formatElapsed 的毫秒→秒换算。 */
@@ -610,7 +605,7 @@ export interface PhaseGroup {
   nodes: ExecutionTraceNode[];
   doneCount: number;
   /**
-   * [D3] phase 状态机态的展示位：true = phase-settled 转移已写入 journal 记录（fold 派生视图
+   * [D3] phase 状态机态的展示位：true = phase-settled 转移已写入运行日志记录（fold 派生视图
    * settledAt 有值）。注入折叠派生视图时读派生视图（权威）；未注入（活体聚合 trace 的
    * 既有调用形态）回落「组内全部节点 completed」推导——两者的同源性由测试
    * 断言钉住（同一事件流喂两侧恒等）。

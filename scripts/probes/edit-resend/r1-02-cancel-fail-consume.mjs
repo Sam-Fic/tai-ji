@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 /**
- * R1-02 wave-3 翻转探针（复审探针 r1-02-cancel-persist-failed-outbound 的修复语义版）：
- * 编排 finally 消费 cancel 结果——撤销未兑现（终局记录落盘失败）时 reply 升级不确定族
- * nav-failed + 防御性失效（invalidateDerived + notifyEntryInvalidation = UI 重拉收敛触发源）。
+ * R1-02 翻转探针（受理后置契约版）：受理是编排最后一步，信号终态码（extension-missing /
+ * pi-reclaimed）在受理之前失败——零受理零出站零派生态失效，finally 无受理条目可撤
+ *（旧「编排 finally 消费 cancel 结果 → 撤销未兑现升级 nav-failed」族随受理后置退役）。
  *
- * 注入点不变：cancel 的终局记录落盘（DeliveryStore.ack）抛 DeliveryAckPersistError——条目
- * parkAsFailed 留守 active 集，hold 释放后 deliverOne 续走。该出站残余为内核 persist 失败期
- * 既有暴露面（登记取舍，见 design 显式不做表 card-05/3 行），本探针如实断言残余仍在：
- * 编排侧的可见面收敛（回执不再自述确定态 + 重拉触发）是部分修的交付面。
+ * 注入点仍保留：旧 DeliveryStore.ack 落盘失败注入（ackFail）已不可达（无受理步，零 ack），
+ * 两种注入下行为同构。
  *
  * 运行（cwd = packages/runtime）：
  *   pnpm exec tsx ../../scripts/probes/edit-resend/r1-02-cancel-fail-consume.mjs
@@ -78,6 +76,11 @@ function build({ ackFail }) {
     hasTerminal: (id) => terminal.has(id),
   }
   const messageBus = { publish: (_sid, msg) => published.push(msg) }
+  const outboxMem = new Map()
+  const outboxStore = {
+    load: (sid) => outboxMem.get(sid) ?? { pending: [], lastDelivered: null },
+    save: (sid, state) => { outboxMem.set(sid, state) },
+  }
   const registry = createSessionDeliveryRegistry(
     {
       getSession: (sid) => (sid === SID ? view : undefined),
@@ -86,6 +89,7 @@ function build({ ackFail }) {
       recordWorkspace: () => {},
       getMessageBus: () => messageBus,
       createDeliveryStore: () => store,
+      outboxStore,
     },
     { inject: async (_c, text) => ({ text, notices: [] }) },
   )
@@ -102,10 +106,15 @@ function build({ ackFail }) {
     sendSystemCommand: (sid, line, req) => dispatcher.sendSystemCommand(sid, line, req),
     sendMessage: (sid, content, images, clientUuid) => dispatcher.sendMessage(sid, content, images, clientUuid),
   })
+  // 两态内核（outbox pending + 内核 active）：终态无 tombstone 分区，absent = 两处均无条目
   const stateOf = () => {
+    const id = EDIT_UUID.startsWith('u-') ? EDIT_UUID.slice(2) : EDIT_UUID
     const full = registry.entries(SID)
-    const a = full?.active.find((e) => e.id === EDIT_UUID)?.state
-    return a ? `active:${a}` : `final:${full?.tombstones.find((t) => t.id === EDIT_UUID)?.state ?? 'absent'}`
+    const a = full?.active.find((e) => e.id === id)?.state
+    if (a) return `active:${a}`
+    const pending = outboxMem.get(SID)?.pending?.find((m) => m.messageId === id)
+    if (pending !== undefined) return pending.lastError !== undefined ? 'outbox:failed' : 'outbox:pending'
+    return 'final:absent'
   }
   return { SID, tree, promptCalls, published, invalidations, registry, orchestrator, stateOf, records }
 }
@@ -122,31 +131,20 @@ async function run(ackFail) {
   return { h, reply, outbound, warns, invalidations: h.invalidations, records: h.records }
 }
 
-// ── 对照：store 健康（撤销成功）───────────────────────────────────────────────
-{
-  const { h, reply, outbound, invalidations } = await run(false)
-  check('对照：reply edited:false / extension-missing（撤销成功时失败点自述成立）', reply?.ok === false && reply?.error === 'extension-missing', reply)
-  check('对照：受理条目撤销成功 → final:cancelled，零出站',
-    h.stateOf() === 'final:cancelled' && outbound.length === 0, { state: h.stateOf(), outbound: outbound.length })
-  check('对照：撤销成功路径不触发防御性失效（升级逻辑不误伤）', invalidations.length === 0, invalidations)
-  h.registry.dispose(h.SID)
-}
-
-// ── 注入：终局记录落盘失败（撤销未兑现）──────────────────────────────────────
-{
-  const { h, reply, outbound, invalidations, warns } = await run(true)
-  info('reply', reply)
-  info('entry-state', h.stateOf())
-  info('invalidations', invalidations)
-  check('注入：cancel 未兑现 warn 留痕', warns.some((w) => w.includes('accepted entry not cancelled')), warns.filter((w) => w.includes('cancel')))
-  check('注入：reply 升级不确定族 nav-failed（不再自述 extension-missing 确定态，R1-02 翻转点）',
-    reply?.ok === false && reply?.error === 'nav-failed', reply)
-  check('注入：防御性失效已触发（invalidateDerived + notifyEntryInvalidation = UI 重拉收敛触发源）',
-    invalidations.includes('invalidateDerivedState:' + h.SID) && invalidations.includes('notifyEntryInvalidation:' + h.SID), invalidations)
-  check('注入：条目 failed 留守 active（登记残余的内核形态如实呈现）', h.stateOf() === 'active:failed', { state: h.stateOf() })
-  check('注入：出站残余仍发生（内核 persist 失败期出站不可阻——登记取舍，编排侧无出站闸）',
-    outbound.length === 1, { outbound: outbound.length })
-  check('注入：磁盘 outbox 仍留未终局记录（重启重放会再投一次——登记残余同面）', h.records.has(EDIT_UUID), [...h.records.keys()])
+// ── 对照 / 注入：信号终态码 extension-missing 均在受理之前失败，两形态行为同构 ────────
+for (const ackFail of [false, true]) {
+  const label = ackFail ? '注入' : '对照'
+  const { h, reply, outbound, invalidations, warns, records } = await run(ackFail)
+  info(`${label}-reply`, reply)
+  info(`${label}-entry-state`, h.stateOf())
+  info(`${label}-invalidations`, invalidations)
+  check(`${label}：reply edited:false / extension-missing（信令终态码原样透传）`,
+    reply?.ok === false && reply?.error === 'extension-missing', reply)
+  check(`${label}：零受理（outbox 与内核均无编辑稿条目）+ 零出站`,
+    h.stateOf() === 'final:absent' && outbound.length === 0, { state: h.stateOf(), outbound: outbound.length })
+  check(`${label}：零派生态失效（失败点在复核与失效段之前）`, invalidations.length === 0, invalidations)
+  check(`${label}：零 ack 触达（受理步未到，旧 DeliveryStore 注入不可达）`,
+    records.size === 0 && warns.every((w) => !w.includes('accepted entry not cancelled')), { records: [...records.keys()], warns })
   h.registry.dispose(h.SID)
 }
 

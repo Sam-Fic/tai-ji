@@ -23,43 +23,20 @@ import type {
 } from '@taiji/shared'
 import {
   ASSISTANT_ERROR_FALLBACK_TEXT,
+  extractLastMessageId,
   findSkillDataBlockRange,
   formatTurnErrorPresentation,
   HANDOFF_PROMPT_TEMPLATE,
-  MSG_ID_TAG_BARE_RE,
   parseSkillMarkers,
   parseSkillsFallbackBlocks,
+  stripMarkers,
   textToSegments,
 } from '@taiji/shared'
 
 import { deriveToolResultOutputs, isLooseRecord, isPlainRecord, parseDiffStat } from './apply-entry-utils'
 
-/**
- * [簇 A2] defer 队列 flush 投递确认标记正则（submitQueuedEntry 附加的形态）。
- *
- * 裸 uuid v4 形态（entry.id = crypto.randomUUID()，无 u- 前缀）——与 u- 前缀的 clientUuid
- * 标记（submitSegments / host-internals msg-id-mapper 模块 TAG_MATCH 族，`u-[0-9a-fA-F-]{36}`）id 空间互斥：
- * uuid 字符集不含字母 u，本正则结构上不可能命中 u- 标记（反之 TAG_MATCH 也不命中裸标记
- * ——msg-id-mapper 模块 input hook 不剥裸标记，标记经 pi prompt / steer 通路全程存活、落盘与
- * 回流文本携带标记——已锚定 PS-26 + 探针 pi-semantics-defer-marker-survival：prompt()
- * input hook 是 pi 唯一文本 transform 面且 steer 通路零 hook，回流文本携带 →
- * user-delivery ①a 按 id 确认出队）。全文搜索（标记在 skill 展开块拼接 /
- * BeforeSend hook 改写后可能不在文本尾）。
- *
- * 消费方（两处显示剥除，一律走下方全局派生形态 DEFER_FLUSH_MARKER_RE_GLOBAL，禁复制
- * 字面量）：① convertMessageBody user 派生视图剥标记（下方，live 帧 / reload 重放同点——
- * 显示层不暴露实现标记，剥后派生文本 = 投递原文 = confirmDelivery overlay 文本，同一条
- * 消息的两侧视图同源同值）；② effects/user-delivery 纯文本降级分支的整帧剥标记入流。
- *
- * [MF-1-11 → msg-pipeline-debloat D5-1] 正则本体 = @taiji/shared 的
- * MSG_ID_TAG_BARE_RE 单份常量（uuid 段经 MSG_ID_UUID_SEGMENT 单点构造，捕获组 1 = 裸
- * uuid）；runtime entry-tree-builder 同 import 该常量，无双侧派生器与同步纪律。
- */
-export const DEFER_FLUSH_MARKER_RE_GLOBAL = new RegExp(
-  MSG_ID_TAG_BARE_RE.source,
-  `${MSG_ID_TAG_BARE_RE.flags}g`,
-)
-
+// [消息域重构] 投递标记剥除与身份提取统一消费 shared message-identity 单源（stripMarkers
+// DEFER_FLUSH_MARKER_RE_GLOBAL 已删，显示剥除与 id 派生共用同一实现，禁再手写标记正则。
 // ── user 消息 skill 标记反解析（D7 兜底通道，三链路共用 SSOT；R4 升级三形态）────────
 
 /**
@@ -468,17 +445,22 @@ export function convertMessageBody(
 
   const msg = buildMessage(body, entryId, baseId, fallbackTs, acc)
 
+  // [消息域重构] user 消息 id 优先 marker 提取的 messageId（runtime 生成，live key 同源）：
+  // 重开/快照读链与 live filelog 确认 key 收敛同一 id 空间（撤回定位 / skill notice 锚定 /
+  // segments 回填的结构前提——旧实现重开侧 id = pi entryId，live 侧 = messageId，双空间
+  // 漂移已随双键映射链删除）。无标记条目（外来直发 / 旧会话）保持 entryId 派生。
   // For user messages, resolve skill markers back to segments（D7 兜底通道）。
   // content 统一为 Segment[]：命中 taiji 私有标记 / pi 原生 block 时产出交错的
   // text + skill + text + …（标记前后正文全保留），无命中时 textToSegments 纯 text。
   if (body.role === 'user' && acc.textContent) {
-    // [簇 A2] 先剥 defer flush 确认标记再反解析：标记只服务 user-delivery ①a 身份确认
-    //（直接读 pi 原始 entry，不经本派生视图），显示层不暴露。live 帧与 reload 重放同经本点
-    // → live ≡ reload 构造性保持；剥后派生文本 = 条目原文 = confirmDelivery 的 appendUser
-    // overlay 文本（不剥则带标记派生文本 vs 无标记 overlay 失配，同一条消息两侧视图不同值）。
+    // 先用 shared stripMarkers 剥投递标记再反解析（唯一剥除实现，含 legacy u-/m- 形态）：
+    // 显示层不暴露实现标记。live 帧与 reload 重放同经本点 → live ≡ reload 构造性保持；
+    // 剥后派生文本 = 确认链「无气泡则 append」臂同一变换（同一条消息两侧视图同源同值）。
     // skill 块解析在剥后进行——标记在文本尾附加，不影响块区间。
-    const deliveryText = acc.textContent.replace(DEFER_FLUSH_MARKER_RE_GLOBAL, '').trimEnd()
+    const deliveryText = stripMarkers(acc.textContent).trimEnd()
     msg.content = parseSkillBlock(deliveryText) ?? textToSegments(deliveryText)
+    const markerMessageId = extractLastMessageId(acc.textContent)
+    if (markerMessageId !== null) msg.id = markerMessageId
   }
   return msg
 }

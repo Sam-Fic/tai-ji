@@ -457,7 +457,7 @@ function buildCatalogProviderInfo(
  * 判定链）：显式 models override 是模型选择——条目按 id 在 base **定义集**里解析并折叠
  * （条目是模型选择，端点与协议只能从定义折叠；taiji 两侧同一策略：runtime
  * resolveInstanceModels 与 pi 侧实例桥 foldOverrideEntries 都按 id 丢弃并 warn。pi 对
- * config.models 逐条物化、不按定义集过滤、不告警——见 provider-composer.js:189-196），
+ * config.models 逐条写入、不按定义集过滤、不告警——见 provider-composer.js:189-196），
  * 解析不到的条目丢弃，全部丢弃视同缺省；缺省 = 该实例在 pi 执行侧的可执行集（G8），
  * 取数单点 getInstanceVisibleModels 按实例注册形态分型——**同 id 实例**（id === instanceOf）
  * 在 pi 里省略 models = 真继承 base 组合定义（内置目录 ⊕ pi.dev 目录 ⊕ models.json），故取
@@ -1068,7 +1068,7 @@ export interface ProviderWritePolicyResult {
   gatewayToSet?: string
   /** catalog + 显式空串 baseUrl（带键）= 清除网关：调用方据此清 extras.gatewayBaseUrl 标记。 */
   gatewayToClear?: boolean
-  /** 无实质字段（pi 空壳判定八字段全缺）：调用方据此跳过 upsertProvider，不物化空壳条目。 */
+  /** 无实质字段（pi 空壳判定八字段全缺）：调用方据此跳过 upsertProvider，不写入空壳条目。 */
   skipUpsert?: boolean
   /**
    * 被丢弃的非法模型项描述（U6②：「id 类毒化」的**可见性**承载）。
@@ -1111,7 +1111,7 @@ function translateModelSchemaFields(model: Record<string, unknown>, providerId: 
 }
 
 /**
- * 「实质字段」判定（防线③ 不物化空壳）：pi 空壳判定八字段任一在场即非空壳。
+ * 「实质字段」判定（防线③ 不写入空壳）：pi 空壳判定八字段任一在场即非空壳。
  * 字段集与语义对齐 pi-provider-repair.isInvalidProvider（infra/pi 层，services 不可 import
  * ——C-comm-03 分层约束，故此处本地复刻；该判定改动须两侧同步）。
  * 与 pi 判定同构：models 需非空数组、modelOverrides 需非空对象、authHeader 用
@@ -1291,7 +1291,7 @@ function applyModelsWritePolicy(
 /**
  * 防线载体共享纯函数（设计 D1「防线载体（结构约束）」段）——防线②③ 的核心转译逻辑单点：
  * 空串转译（provider 级 name/baseUrl/apiKey/api + 模型级 id/name/api/baseUrl）+ catalog
- * 分体系语义（type 忽略 / baseUrl 网关写入·清除 / 不物化空壳）。
+ * 分体系语义（type 忽略 / baseUrl 网关写入·清除 / 不写入空壳）。
  *
  * setProvider 与 importer 两条写入路径共用（importer 直调 infra upsertProvider，不经过
  * setProvider——防线落在写入点而非某个调用方）。
@@ -1322,7 +1322,7 @@ export function applyProviderWritePolicy(
 ): ProviderWritePolicyResult {
   const result: ProviderWritePolicyResult = { merged }
 
-  // 字段族调度（顺序契约：apiKey → name → baseUrl → api → models → 不物化空壳判定——与拆分前
+  // 字段族调度（顺序契约：apiKey → name → baseUrl → api → models → 不写入空壳判定——与拆分前
   // 逐字段处理顺序一致；空壳判定必须看到全部字段族与 models 的装配结果）
   applyApiKeyWritePolicy(merged, data, kind)
   applyNameWritePolicy(merged, data, providerId)
@@ -1334,7 +1334,7 @@ export function applyProviderWritePolicy(
   applyApiWritePolicy(merged, data, kind, source, providerId)
   applyModelsWritePolicy(merged, data, providerId, result)
 
-  // ── 不物化空壳（防线③）：剥除/清除后八字段全缺 → 产出跳过 upsert 信号（对既有条目是
+  // ── 不写入空壳（防线③）：剥除/清除后八字段全缺 → 产出跳过 upsert 信号（对既有条目是
   //    no-op 而非删除——调用方跳过 upsert 即可，盘上旧条目保持原状，对齐 M5-01「宁丢不写错位」）──
   if (!hasSubstantiveProviderFields(merged)) {
     console.warn(`[config-service] skipped empty provider entry ${providerId}`)
@@ -1351,7 +1351,7 @@ export function applyProviderWritePolicy(
  *
  * baseUrl/name/apiKey/api 的空串转译与 catalog 分体系语义不在本函数——统一委托共享载体
  * applyProviderWritePolicy，由 setProvider 在 models 装配**之后**调用一次（载体做
- * 「不物化空壳」判定时需要看到 headers/authHeader 与装配完成的 merged.models）。
+ * 「不写入空壳」判定时需要看到 headers/authHeader 与装配完成的 merged.models）。
  * 本函数保持在载体调用之前执行，保证 headers/authHeader 对判定可见。
  */
 function applyProviderHeaderFields(
@@ -1638,7 +1638,7 @@ function persistGatewayMarker(
 }
 
 /**
- * 防线③① 不物化**新**空壳判定（从 setProvider 提取）：新建（existingConfig === undefined）且八
+ * 防线③① 不写入**新**空壳判定（从 setProvider 提取）：新建（existingConfig === undefined）且八
  * 字段全缺 → 跳过 upsert，不产生 models.json 条目（对齐 M5-01「宁丢不写错位」）。既有条目一律
  * upsert（剥除/清除必须落盘，详见 setProvider 调用点注释）。
  */
@@ -1675,7 +1675,7 @@ function clearGatewayMarker(
  * 边界1（wave3 TC5 / C2）不受 skipUpsert 影响：catalog 定义在 pi 内置 catalog，无
  * models.json 条目时 provider 依然存在可用（内置定义 + auth.json 凭据），`<id>/*`
  * 不是死引用；且检查幂等（pattern 已存在 no-op），首次配置凭据的 catalog 用户不能因
- * 「不物化条目」而漏启用。条件/检查见 quota-auto-enable.ts。
+ * 「不写入条目」而漏启用。条件/检查见 quota-auto-enable.ts。
  */
 async function provisionNewProvider(
   configStore: IConfigStore,
@@ -1875,7 +1875,7 @@ export async function setProvider(
   if (gatewayFlush) await gatewayFlush
   let result: UpsertProviderResult = {}
   // 防线③ 语义（设计 D1③）——两层必须分清：
-  //  ① 不物化**新**空壳：新建（existingConfig === undefined）且八字段全缺 → 跳过 upsert，
+  //  ① 不写入**新**空壳：新建（existingConfig === undefined）且八字段全缺 → 跳过 upsert，
   //     不产生 models.json 条目（对齐 M5-01「宁丢不写错位」）。载体已 warn
   //     `skipped empty provider entry`。
   //  ② 既有条目的剥除/清除**必须落盘**：既有条目一律 upsert。载体已把 merged 剥除干净
@@ -2048,7 +2048,7 @@ export async function cleanAuthCredential(
  * - 返回 boolean 失败信号（D12/改动 5）：true = 条目已删或本就不存在（幂等成功），
  *   false = IO 异常未确认删除。调用方 cleanDeleteTail 据此决定是否继续清 quota 副产物。
  *   未注入 extras 通道时同样返回 false——无法确认标记已清，按排序约束取保守方向。
- * - 幂等：条目不存在时跳过写、文件不存在不物化（TaijiProviderStore.delete 保证）。
+ * - 幂等：条目不存在时跳过写、文件不存在不落盘（TaijiProviderStore.delete 保证）。
  */
 async function cleanProviderExtras(
   extrasStore: ProviderExtrasDeleter | undefined,

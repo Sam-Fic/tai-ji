@@ -2,7 +2,7 @@
 //
 // 协议化 spawn 执行器（W7，impl-plan §2.7）——runSpawn 的引擎侧本体迁移。
 //
-// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord（现名 SubagentSession）
+// core engines/pi/session-runner.ts 的 runSpawn 在壳进程内直接操纵 ExecutionRecord（现名 SubagentState）
 // session-pending 等宿主编排件；协议化后引擎进程内只保留
 // 「spawn pi 子进程 + stdout pump + 事件翻译 + UI 请求发射 + 结果收集」，宿主侧
 // 记录由 core 经 `event` 通知与 host/* 反向通道完成（W8 宿主接线 / W10 conformance
@@ -10,13 +10,13 @@
 //
 //   - 子进程 spawn 必经 SDK spawnEngineChild（detached:false / 子 stdin 自有 pipe，
 //     W10 静态断言目标）+ buildOutboundChildEnv（deny 键剥除）；
-//   - 事件经 SdkEvent → AgentEvent 翻译（spawn-args 纯函数）→ SDK journal-replay
+//   - 事件经 SdkEvent → AgentEvent 翻译（spawn-args 纯函数）→ SDK agent-event-reducer
 //     reducer 累积（ReplayRecordView——core updateFromEvent 的 SDK 下沉副本）；
 //   - extension_ui_request 经 ui-request-queue FIFO → host/askUser 反向请求
 //     （ack 两阶段，R9-2 语义；handler 缺失时本地去重告警 + cancelled）；
 //   - childSpawned / childStateChanged 上报（core 镜像数据源）。
 //
-// 保留在 core 的面（deviations 登记）：record 状态回写与续聊回合派发
+// 保留在 core 的面（deviations 登记）：子代理状态回写与续聊回合派发
 // （ConversationContinuation）在 core 侧。回合执行与 agent_settled 回合结束已由
 // 本包承载（[modeless 波2] agent_end 回合收敛不 kill + agent_settled resolve 并收割
 // 是唯一语义；[H1 U5] 原 chat-session 会话管理器已删除——续聊 = 新 run + resume
@@ -94,14 +94,12 @@ const logger = getLogger("session-runner");
 export interface SpawnRunCallbacks {
   /** AgentEvent 出口（→ `event` 通知，runId + 单调 seq 由 server 层组装）。 */
   onEvent: (event: AgentEvent) => void;
-  /** sessionFile/sessionId 就绪回填（→ host/handleReady）。 */
-  onHandleReady?: (partial: { sessionRef: Record<string, string> }) => void;
   /** 一次性子进程 pid 上报（→ host/childSpawned）。 */
-  onChildSpawned?: (pid: number, recordId: string) => void;
+  onChildSpawned?: (pid: number, subagentId: string) => void;
   /** 子进程状态变更（→ host/childStateChanged；killed 必含）。 */
   onChildStateChanged?: (p: {
     pid: number;
-    recordId: string;
+    subagentId: string;
     state: "running" | "exited";
     killed: boolean;
     exitCode?: number;
@@ -115,18 +113,20 @@ export interface SpawnRunCallbacks {
 
 /** runSpawnOnce 的入参（协议 EngineRunParams 的引擎侧还原形态）。 */
 export interface SpawnRunParams {
-  /** record 锚（= run.params.runId）。 */
-  recordId: string;
+  /** 子代理锚（= run.params.runId）。 */
+  subagentId: string;
   /** 完整 task 文本（含 schema 指令——协议 task.prompt）。 */
   task: string;
   /** agent 名（slug 派生 + prompt 临时文件名）。 */
-  agentName: string;
+  agent: string;
   /** canonical "provider/id"（缺省回落 pi 自身解析）。 */
   model: string | undefined;
   /** thinking level 白名单字面量（协议 ctx 透传）。 */
   thinkingLevel?: string;
   /** subagent session 目录（--session-dir）。 */
   sessionDir: string;
+  /** 宿主派发即确定的 fresh session 文件绝对路径（--session <path>；无 resume 锚时生效）。 */
+  sessionFile?: string;
   /** spawn cwd。 */
   cwd: string;
   /**
@@ -142,7 +142,7 @@ export interface SpawnRunParams {
   /** 中断信号（协议 cancel → server 层 AbortController）。 */
   signal?: AbortSignal;
   /** 根 session id（协议 ctx 还原；嵌套引擎 engine_open 归属键）。 */
-  sessionRootId?: string;
+  mainSessionId?: string;
   /** 追加 system prompt 片段（agent body 之外的调用方片段）。 */
   appendSystemPrompt?: string[];
   /** skill 路径（--skill 多值）。 */
@@ -159,7 +159,7 @@ export interface SpawnRunParams {
    */
   extensionPaths?: string[];
   /**
-   * [D4] record 身份信封（协议 ctx.identity 的还原）——整封写进子进程身份 env 的
+   * [D4] 子代理身份信封（协议 ctx.identity 的还原）——整封写进子进程身份 env 的
    * slug / startedAt / mode 三键；缺省不写，壳读者按回落语义工作。
    */
   identity?: {
@@ -173,7 +173,7 @@ export interface SpawnRunParams {
    * fail-open 不拦截）。快照语义：派发后主会话模式变化不回写本 run。
    */
   noAsk?: boolean;
-  /** resume 目标 session 文件（冷续写：--session 续写原文件）。 */
+  /** resume 目标 session 文件（冷续写：--session 续写原文件；优先于 fresh sessionFile）。 */
   resumeSessionFile?: string;
 }
 
@@ -182,7 +182,7 @@ export interface SpawnRunResult extends Omit<CollectedOutcome, "sessionId"> {
   /** 会话头身份（header / get_state 握手回填；全 miss 时 undefined）。 */
   sessionId: string | undefined;
   /**
-   * [D5 诊断引用写入 journal 记录] 失败时子进程 stderr tee 文件绝对路径（成功缺省）。语义与
+   * [D5 诊断引用写入运行日志记录] 失败时子进程 stderr tee 文件绝对路径（成功缺省）。语义与
    * 上报判据见 AgentOutcome.stderrTeePath（SDK contract-types——本字段是其引擎侧
    * 装配源，经 pi-engine toOutcome 透传上协议）。
    */
@@ -330,7 +330,7 @@ function attachStderrTee(child: ChildProcess): { path: string; close(): void } |
   return stderrTee;
 }
 
-/** [D3 协议版 P6] 武装回执上报（仅 schema 任务；宿主 reducer 对本事件 no-op，记录归 run 事件 journal）。 */
+/** [D3 协议版 P6] 武装回执上报（仅 schema 任务；宿主 reducer 对本事件 no-op，记录归 run 事件运行日志）。 */
 function reportSchemaEnforcementArmed(params: SpawnRunParams, callbacks: SpawnRunCallbacks): void {
   if (params.schema !== undefined) {
     callbacks.onEvent({
@@ -386,7 +386,7 @@ function sendPromptWithAck(
  * 副本重开）+ 三判据过期清理（同前缀 + pid 已死 + mtime 过期）。失败情形全部静默
  * 降级（取证侧不拖垮任务主通道——调用方对无 tee 形态 resume 排空防背压）。
  *
- * 返回 path（[D5 诊断引用写入 journal 记录] 失败时随终态应答上报宿主的取证文件指针）——路径在
+ * 返回 path（[D5 诊断引用写入运行日志记录] 失败时随终态应答上报宿主的取证文件指针）——路径在
  * tee 创建时即确定（stderrLogPathFor 纯派生），与懒打开时机无关：零字节 tee（子进程
  * 未写 stderr）也是合法诊断引用（「无 stderr 产出」本身是证据）。
  */
@@ -457,7 +457,7 @@ async function writeAppendPromptFile(params: SpawnRunParams) {
   if (params.maxTurns && params.maxTurns > 0) appendParts.push(WRAP_UP_HINT);
   if (params.appendSystemPrompt) appendParts.push(...params.appendSystemPrompt);
   return appendParts.length > 0
-    ? await writePromptToTempFile(params.agentName, appendParts.join("\n\n"))
+    ? await writePromptToTempFile(params.agent, appendParts.join("\n\n"))
     : undefined;
 }
 
@@ -552,7 +552,7 @@ function collectRunResult(
   // 成功边界（agent_settled 到达）已按回合清零 record.turnCount（SP-9）——收集前
   // 以 resolve 时刻快照恢复真实回合数（成功 run 的 outcome.turns/usage.turns 不为
   // 0；[P5 统计] 快照已按失败尝试排除）；失败路径 agent_settled 未到达，快照
-  // 缺省，record 值即真实值。
+  // 缺省，子代理值即真实值。
   if (runEnd.settledTurnCount !== undefined) record.turnCount = runEnd.settledTurnCount;
   // [M2 D3] 送达失败分支优先：tracker 已结算（timeout/lost → engine_prompt_not_delivered；
   // rejected → engine_prompt_rejected），退出码只是杀链后果（SIGKILL → 137），
@@ -563,12 +563,12 @@ function collectRunResult(
   const terminalErrorFact = resolveTerminalErrorFact(runEnd, params);
   const { success, error } = deriveRunVerdict(record, runEnd, exitCode, ackFailure, terminalErrorFact);
   if (ackFailure !== undefined) {
-    // 送达失败路径同时发 error 事件（设计 §3.4.2：让 journal 有记录；既有退出码
+    // 送达失败路径同时发 error 事件（设计 §3.4.2：让运行日志有记录；既有退出码
     // 失败不加发，行为不变）。
     callbacks.onEvent({ type: "error", message: error ?? "prompt delivery failed" });
   }
   const outcome = collectOutcome(record, buildCollectOutcomeArgs(runEnd, identity, params, startTime, success, error, terminalErrorFact));
-  // [D5 诊断引用写入 journal 记录] 失败时随终态应答上报 stderr tee 路径（引擎应答 failed /
+  // [D5 诊断引用写入运行日志记录] 失败时随终态应答上报 stderr tee 路径（引擎应答 failed /
   // 进程异常退出路径的共同汇聚点 = outcome.error 非空；成功不报——诊断引用只在
   // 失败语义下有意义）。tee 缺席（无 stderr / dataDir 不可解析 / pid 缺失）= 字段
   // 缺省，宿主按「无取证指针」消费。
@@ -722,7 +722,7 @@ function buildCollectOutcomeArgs(
  * 失败构造（collectOutcome，与中途 abort 的 143 路径同形），错误文案取宿主 cancel
  * 通道的既有措辞——server.ts `cancel` → `Error("cancelled by host: <reason>")`，经
  * `signal.reason` 承载（不新造错误码）；reason 缺失/非 Error/空串时回落同口径固定
- * 文案。不 emit error 事件（取消无失败面，事件/镜像面零产出）。宿主侧 record 的
+ * 文案。不 emit error 事件（取消无失败面，事件/镜像面零产出）。宿主侧子代理的
  * cancelled 终态判定基于自身 signal 事实（terminal-actions 的 aborted 参数），本
  * 结果只承载引擎侧终态载荷。
  */
@@ -756,14 +756,14 @@ export async function runSpawnOnce(
   // [quota-call-refresh §G2] 生效模型 stamp 播种（双写之一，另一处 = identity 同步监听
   // 路径的 get_state 应答，取先生效者）：值 = 本 run 的 canonical 请求模型
   // （pi 路由恒有值，见 requireCanonicalModelRef）——run 启动即持有，不等握手回包。
-  // 注册表条目跨 run 保留（record 复用时接续，不在此处重置）。
-  setRecordModel(params.recordId, `${modelRef.provider}/${modelRef.id}`);
+  // 注册表条目跨 run 保留（子代理复用时接续，不在此处重置）。
+  setRecordModel(params.subagentId, `${modelRef.provider}/${modelRef.id}`);
   // [M2 D3] prompt 回执 tracker（spawn 成功后装配；finally 必达 dispose——正常
   // 完成 / 异常 / 取消三路都经过）。
   let ackTracker: PromptAckTracker | undefined;
   // [M3 D6] fd3 raw mirror 写入器（env 宣告才创建；per-run，finally 必达 dispose
-  // ——fd 属引擎进程不关闭，跨 run 复用）。seq 归属 recordId（进程级计数器）：
-  // workflow 成员复用导致同 recordId 再次 run 时序号接续，不从 0 重开。
+  // ——fd 属引擎进程不关闭，跨 run 复用）。seq 归属 subagentId（进程级计数器）：
+  // workflow 成员复用导致同 subagentId 再次 run 时序号接续，不从 0 重开。
   let rawMirror: RawMirrorWriter | undefined;
 
   // prepare 期校验已前置（见 requireCanonicalModelRef）：model 缺失在临时文件创建前
@@ -792,7 +792,9 @@ export async function runSpawnOnce(
       agentTools: params.agentTools,
       appendSystemPromptPath: tempFile?.filePath,
       sessionDir: params.sessionDir,
-      sessionFile: params.resumeSessionFile,
+      // resume 锚优先（续写原文件）；fresh run 用宿主派发即生成的绝对路径
+      // （--session <path>：pi 对不存在路径新建并保留显式路径，发起即知 sessionFile）。
+      sessionFile: params.resumeSessionFile ?? params.sessionFile,
       forkSource: params.forkSource,
       skillPaths: params.skillPaths,
       extensionPaths: params.extensionPaths,
@@ -828,7 +830,7 @@ export async function runSpawnOnce(
     });
     // [M3 D6] fd3 镜像写入器：与主解析链同一数据源（stdout 原始 Buffer tap，接线见
     // wireChildStdoutPump）；env 未宣告时 undefined（零 fd3 触点，既有路径不变）。
-    rawMirror = createFd3RawMirrorWriter({ recordId: params.recordId, env: process.env });
+    rawMirror = createFd3RawMirrorWriter({ subagentId: params.subagentId, env: process.env });
 
     // [U1 归并 + kill-chain-architecture §3.3] 杀链切 pi-rpc killPiProcess（SIGKILL
     // 直杀 + 三值判别，与 runtime 主链路同源）。成功两类（signal-delivered /
@@ -836,7 +838,7 @@ export async function runSpawnOnce(
     // settle 通道落终态（settleExitAsKillFailed：killFailed 事实位 + exitPromise
     // 立即 settle，幂等门吸收赛跑）——杀不死的进程永不发 close，等事件 = run 永悬挂。
     const killChild = (): void => {
-      void killPiProcess(child).catch((err) => settleExitAsKillFailed({ child, recordId: params.recordId, runEnd }, err));
+      void killPiProcess(child).catch((err) => settleExitAsKillFailed({ child, subagentId: params.subagentId, runEnd }, err));
     };
     // agent_settled 收割（[modeless 波2] 唯一终结语义）：回合结束（真空闲）resolve 后的
     // 主动 kill，close 带信号但语义是成功（退出码口径与旧 core 收尸等待一致：code ?? 0
@@ -848,16 +850,21 @@ export async function runSpawnOnce(
     // 身份写入口先行装配：stdout pump 的 get_state 应答回填与握手共用同一 tracker。
     // [quota-call-refresh §G2] get_state 应答带生效模型时回写 stamp：挂在
     // applyGetStateFields 单点，握手 `.then` 与 stdout 响应行同步路径共用同一写点。
-    const identity = createSessionIdentityTracker(params.sessionDir, callbacks, (fields) => {
-      const ref = modelRefOfSnapshot(fields)
-      if (ref !== undefined) setRecordModel(params.recordId, ref);
-    });
+    const explicitSessionFile = params.resumeSessionFile ?? params.sessionFile;
+    const identity = createSessionIdentityTracker(
+      params.sessionDir,
+      (fields) => {
+        const ref = modelRefOfSnapshot(fields)
+        if (ref !== undefined) setRecordModel(params.subagentId, ref);
+      },
+      explicitSessionFile,
+    );
     // [M2 D3] prompt 送达回执 tracker + 诊断计数器：prompt response 是唯一成功
     // 回执；onFailure = 记录 runEnd.promptAckFailure + 杀链（SIGKILL 直杀，run 以
     // 失败 outcome 收尾，终态文案带诊断快照）。（原零输出看门狗已随时间机制删除。）
     const runCounters = createPromptRunCounters();
     ackTracker = createPromptAckTracker({
-      recordId: params.recordId,
+      subagentId: params.subagentId,
       diagnostics: () => ({
         pid: child.pid,
         bytesWritten: runCounters.bytesWritten,
@@ -885,13 +892,13 @@ export async function runSpawnOnce(
     // 无消费方（pipe 出来即弃，写满会背压卡死子进程）——tee 到实例维度文件
     // <engineDataDir>/logs/pi-task-stderr-<pid>.log（懒打开 + 尺寸轮转 + 三判据
     // 过期清理）；dataDir 不可解析（宿主未注入且无 fallback）时仅排空防背压。
-    // [D5 诊断引用写入 journal 记录] tee 路径捕获：失败时随终态应答上报宿主（见 collectOutcome
+    // [D5 诊断引用写入运行日志记录] tee 路径捕获：失败时随终态应答上报宿主（见 collectOutcome
     // 消费点）。
     const stderrTee = attachStderrTee(child);
 
     // 3. 镜像上报（childSpawned 先行——未收上报前宿主 = 无句柄）+ 引擎侧记录
-    registerActiveChild(params.recordId, child);
-    reportChildSpawned(child, params.recordId, callbacks);
+    registerActiveChild(params.subagentId, child);
+    reportChildSpawned(child, params.subagentId, callbacks);
 
     // [D3 协议版 P6] 武装回执上报：武装断言（本函数上方）通过 + 孙进程 spawn 成功
     //（spawnEngineChild 同步抛错即失败，成功返回 = 「孙进程启动确认」的最强可得
@@ -899,7 +906,7 @@ export async function runSpawnOnce(
     // 协议版上报 = 宿主的独立信号源（监控信号不与施控同源）：宿主等待窗据此判定
     // 武装链路活性，防「断言代码自身失效/被绕过」的自证盲区。仅 schema 任务上报
     // （本包是 native 引擎，capability 分流已由断言前置；无 schema 任务无武装面，
-    // 上报零语义）。宿主 reducer 对本事件 no-op（C3 第④步），记录归 run 事件 journal。
+    // 上报零语义）。宿主 reducer 对本事件 no-op（C3 第④步），记录归 run 事件运行日志。
     reportSchemaEnforcementArmed(params, callbacks);
 
     // 4. UI 请求队列（host/askUser 两阶段等待体注入）
@@ -911,7 +918,7 @@ export async function runSpawnOnce(
     // 见 spawn-run-pump.ts；get_state 监听表随 identity tracker 持有）
     const exitPromise = wireChildStdoutPump({
       child,
-      recordId: params.recordId,
+      subagentId: params.subagentId,
       callbacks,
       identity,
       handleSdkEvent,
@@ -927,7 +934,7 @@ export async function runSpawnOnce(
     //    先于 prompt 发出：续聊回合的 idle 相位 anchor 与 run 应答 handle 都需要
     //    sessionFile，身份先知再驱动回合（stdout 流序保证握手应答先于回合结束事件）。
     //    身份回填主体在 identity 的响应行同步路径（见 spawn-run-pump.ts 头注），此处
-    //    仅兜底超时重试回合拿到的新值（同值去重，不重发 handleReady）。
+    //    仅兜底超时重试回合拿到的新值（同值去重）。
     void performGetStateHandshake(child, identity.addStateListener).then((r) => {
       // [quota-call-refresh §G2] stamp 播种的握手腿：applyGetStateFields 内含 stamp 写点
       // （createSessionIdentityTracker 的 onStateAnswer 单点）——握手 `.then` 与 stdout

@@ -1,14 +1,11 @@
 /**
- * 虚拟 session ID 工厂 —— subagent / agent call 对话流在 chatStore.messages Map 中的 key 约定。
+ * 虚拟 session ID 工厂 —— subagent 对话流在 chatStore.messages Map 中的 key 约定。
  *
  * 这是跨层协议级约定（runtime session-service / renderer store / ui chat 块 / drawer tab 都消费），
  * 故归属 shared（平台无关 SSOT）。store（renderer）与 ui 组件均从此 import，禁止重复定义。
  *
- * 两种结构（W4a 身份统一后）：
- * - subagent 三段式 `subagent:<mainSessionId>:<subagentId>`：chat-lru 的 isVirtualKeyOf 据此前缀
- *   联动清理；MessageStream.forceWorking 据此判定 running 强制 streaming 显示。
- * - agent call 两段式 `agentcall:<agentCallSessionId>`：快照只读视图，不带 mainSession 命名空间，
- *   清理走 workflowStore.mainSessionAgentCalls 映射（isVirtualKeyOf 不覆盖此前缀）。
+ * 唯一结构：subagent 三段式 `subagent:<mainSessionId>:<subagentId>`：chat-lru 的 isVirtualKeyOf
+ * 据此前缀联动清理；MessageStream.forceWorking 据此判定 running 强制 streaming 显示。
  *
  * **btw 两段式（`btw:<piSessionId>`）已随 W4a 身份统一退役**：btw 线是 runtime 注册的真会话，
  * 以 pi 真实会话 id 作唯一键（注册表 / bus / chatStore 分区 / 磁盘同一 id）——虚拟 id 工厂
@@ -89,26 +86,6 @@ export function extractMainSessionId(virtualId: string): string {
   return rest.slice(0, rest.indexOf(':'))
 }
 
-// ── agent call 两段式 ──
-
-/** agent call 虚拟 session ID 前缀 */
-export const AGENTCALL_PREFIX = 'agentcall:'
-
-/** 构造 agent call 虚拟 session ID：`agentcall:<sessionId>` */
-export function agentCallVirtualId(sessionId: string): string {
-  return `${AGENTCALL_PREFIX}${sessionId}`
-}
-
-/** 判断 sessionId 是否为 agent call 虚拟 session */
-export function isAgentCallVirtualId(sessionId: string): boolean {
-  return sessionId.startsWith(AGENTCALL_PREFIX)
-}
-
-/** 从 agent call 虚拟 session ID 提取 agent call 的 pi session ID */
-export function extractAgentCallSessionId(virtualId: string): string {
-  return virtualId.slice(AGENTCALL_PREFIX.length)
-}
-
 // ── 虚拟 id → 底层真实 session id 解析（renderer 数据链进 runtime RPC 前的规整）──
 
 /**
@@ -116,24 +93,20 @@ export function extractAgentCallSessionId(virtualId: string): string {
  *
  * 背景（fileSearch vid 修复，方案 A）：runtime file.search 等服务只登记真实 pi session
  * （sessionService.getSummary 查 lifecycle 注册表），虚拟 id 直传必 session_not_found。
- * 「vid 只做前端路由 key，需要真实 id 的 RPC 由调用方先解析」是现行契约（agentcall D4
- * 先例：历史拉取走 getAgentCallHistory(mainSid, acsId) 显式双参数）——本函数是该解析的
+ * 「vid 只做前端路由 key，需要真实 id 的 RPC 由调用方先解析」是现行契约——本函数是该解析的
  * 跨层单一实现（renderer useChatViewDeps / sessionCwdOf 等数据链消费）。
  *
- * 规则（W4a 键统一后）：
+ * 规则：
  * - 真实 id（无冒号）→ 原样返回（直通）
- * - `subagent:<mainSid>:<subId>` → mainSid（三段式自带归属命名空间，ownerSessionId 不消费）
- * - `agentcall:<acsId>` → ownerSessionId（两段式无归属命名空间，挂载链显式传入；
- *   acsId 是 agent call 自身的 subagent session id，不在 runtime session 注册表）
+ * - `subagent:<mainSid>:<subId>` → mainSid（三段式自带归属命名空间）
  * - 其余带冒号的未知形态 → undefined（fail-safe：不把未知 vid 传给 runtime RPC）
  *
  * **btw 分支已随 W4a 身份统一删除**：btw 线以 pi 真实会话 id 注册（无 `btw:` 前缀第二套
  * 键），线的 id 本身就是真实 id、直通本函数第一分支——映射即 extract 的旧 btw 分支
  * （`btw:<piSid>` → piSid）失去服务对象。
  */
-export function resolveVirtualSessionId(virtualId: string, ownerSessionId?: string): string | undefined {
+export function resolveVirtualSessionId(virtualId: string): string | undefined {
   if (!virtualId.includes(':')) return virtualId
   if (isSubagentVirtualId(virtualId)) return extractMainSessionId(virtualId)
-  if (isAgentCallVirtualId(virtualId)) return ownerSessionId || undefined
   return undefined
 }

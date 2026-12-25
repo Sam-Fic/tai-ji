@@ -5,7 +5,7 @@ export const WorkflowResultProducerSchema = Type.Object({ // oe-exempt:20261201:
   reason: Type.Union([Type.Literal('completed'), Type.Literal('failed'), Type.Literal('aborted'), Type.Literal('budget_limited'), Type.Literal('time_limited'), Type.Literal('partially_succeeded')]), traceLength: Type.Number(), notifyId: Type.String({ minLength: 1 }),
   outcome: Type.Union([Type.Literal('done'), Type.Literal('failed'), Type.Literal('cancelled'), Type.Literal('time_limited'), Type.Literal('partially_succeeded')]),
   errorCode: Type.Optional(Type.String()),
-  resultSummary: Type.Optional(Type.String()), artifactsDir: Type.Optional(Type.String()), eventsJournalPath: Type.Optional(Type.String()),
+  resultSummary: Type.Optional(Type.String()), artifactsDir: Type.Optional(Type.String()), runLogPath: Type.Optional(Type.String()),
   failedMembers: Type.Optional(Type.Array(Type.Object({ taskIndex: Type.Number(), cause: Type.String() }, { additionalProperties: false }))),
   partialMembers: Type.Optional(Type.Array(Type.Object({ taskIndex: Type.Number(), missing: Type.Array(Type.String()) }, { additionalProperties: false }))),
 }, { additionalProperties: false })
@@ -13,7 +13,7 @@ export const WorkflowResultSchema = Type.Object({ // oe-exempt:20261201:framewor
   runId: Type.String({ minLength: 1 }), name: Type.Optional(Type.String()), status: Type.Optional(Type.String()),
   reason: Type.Optional(Type.String()), traceLength: Type.Optional(Type.Number()), notifyId: Type.Optional(Type.String({ minLength: 1 })),
   outcome: Type.Optional(Type.Union([Type.Literal('done'), Type.Literal('failed'), Type.Literal('cancelled'), Type.Literal('time_limited'), Type.Literal('partially_succeeded')])),
-  errorCode: Type.Optional(Type.String()), resultSummary: Type.Optional(Type.String()), artifactsDir: Type.Optional(Type.String()), eventsJournalPath: Type.Optional(Type.String()),
+  errorCode: Type.Optional(Type.String()), resultSummary: Type.Optional(Type.String()), artifactsDir: Type.Optional(Type.String()), runLogPath: Type.Optional(Type.String()),
   failedMembers: Type.Optional(Type.Array(Type.Object({ taskIndex: Type.Number(), cause: Type.String() }, { additionalProperties: false }))),
   partialMembers: Type.Optional(Type.Array(Type.Object({ taskIndex: Type.Number(), missing: Type.Array(Type.String()) }, { additionalProperties: false }))),
 }, { additionalProperties: false })

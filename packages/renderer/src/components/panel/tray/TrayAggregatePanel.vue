@@ -82,6 +82,7 @@
               :meta="widget.entry.meta"
               :plugin-id="widget.entry.pluginId"
               :gui-tree="widget.entry.guiTree"
+              :session-id="sessionId"
             />
           </div>
         </section>

@@ -62,6 +62,12 @@ describe("buildCompactFailureNotice / buildCompactFailureDetails（失败不静�
 		expect(details.reason).not.toContain("上下文保持原样");
 	});
 
+	it("dropped（分支回退/切换 branch-diverged）：详情说明分支已变、未写入当前分支，不声称「上下文保持原样」", () => {
+		const details = buildCompactFailureDetails({ outcome: "dropped", droppedReason: "branch-diverged" });
+		expect(details.reason).toContain("回退或切换了分支");
+		expect(details.reason).not.toContain("上下文保持原样");
+	});
+
 	it("dropped（写入接口不可用）：上下文确实未被触碰，如实声明保持原样", () => {
 		const details = buildCompactFailureDetails({ outcome: "dropped", droppedReason: "persist-unavailable" });
 		expect(details.reason).toContain("写入接口不可用");
@@ -100,7 +106,7 @@ describe("buildCompactFailureNotice / buildCompactFailureDetails（失败不静�
 	it("未达熔断：empty/error 详情带重试指引；inflated/dropped（含各细分）不带", () => {
 		expect(buildCompactFailureDetails({ outcome: "empty", failureStreak: 1 }).advice).toContain("重试");
 		expect(buildCompactFailureDetails({ outcome: "inflated" }).advice).not.toContain("重试");
-		for (const droppedReason of ["preempted", "session-mismatch", "persist-unavailable"] as const) {
+		for (const droppedReason of ["preempted", "session-mismatch", "branch-diverged", "persist-unavailable"] as const) {
 			expect(buildCompactFailureDetails({ outcome: "dropped", droppedReason }).advice).not.toContain("重试");
 		}
 		expect(buildCompactFailureDetails({ outcome: "dropped" }).advice).not.toContain("重试");

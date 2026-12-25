@@ -231,7 +231,7 @@ describe("dir-select", () => {
       expect(useNewTaskFlowState().state.value).toBe('dir-popover')
     })
 
-    it('TC-10b: selectWorkspace cwd 未变 → noop 仅关 popover（record 不调）', async () => {
+    it('TC-10b: selectWorkspace cwd 未变 → noop 仅关 popover（子代理不调）', async () => {
       const deps = makeDeps()
       const dirSelect = makeDirSelect(deps, () => '/same')
       transition('landing')
@@ -2166,7 +2166,7 @@ describe("launch-config-equivalence", () => {
       expect(code).not.toMatch(/localAuthored/)
     })
 
-    it('记录路径结构性无 watch：全部 watch 注册段零 record 族调用（「生效即记录」watch 复发即红）', () => {
+    it('记录路径结构性无 watch：全部 watch 注册段零子代理族调用（「生效即记录」watch 复发即红）', () => {
       const spans = watchSpans(code)
       // 扫描器健全性：至少存在换绑清 armed 的合法 watch（若零命中说明扫描器失效=检查空转）
       expect(spans.length).toBeGreaterThanOrEqual(1)
@@ -2335,7 +2335,7 @@ describe('workspace.record 单一入口模式分流（F6，经 flow 装配）', 
     return { deps, record }
   }
 
-  it('远程态：confirmDirBrowser（浏览器确认）→ record；selectWorkspace（最近列表）→ 不 record', async () => {
+  it('远程态：confirmDirBrowser（浏览器确认）→ 子代理；selectWorkspace（最近列表）→ 不子代理', async () => {
     const remote = makeRemoteFlag(true)
     const { deps, record } = makeFlowDeps(remote)
     const flow = useNewTaskFlow(deps)

@@ -122,7 +122,7 @@ function extractDisposition(data: unknown): "started" | "queued" | "handled" | u
  * 直杀，run 以失败 outcome 收尾）；`diagnostics` = 闭包读 pump/写侧计数。
  */
 export function createPromptAckTracker(opts: {
-  recordId: string;
+  subagentId: string;
   diagnostics: () => PromptAckDiagnostics;
   onFailure: (result: PromptAckResult) => void;
   /**
@@ -135,7 +135,7 @@ export function createPromptAckTracker(opts: {
    */
   onHandled?: () => void;
 }): PromptAckTracker {
-  const { recordId, diagnostics, onFailure } = opts;
+  const { subagentId, diagnostics, onFailure } = opts;
 
   let state: "pending" | "settled" | "disposed" = "pending";
   let pendingId: string | undefined;
@@ -153,7 +153,7 @@ export function createPromptAckTracker(opts: {
   const warnLatePromptResponse = (id: string | undefined, command: string): void => {
     if (state !== "disposed" && command === "prompt" && id !== undefined && id === pendingId) {
       logger.warn(
-        `[prompt-ack] ${recordId} late prompt response after settle (ignored): id=${id}`,
+        `[prompt-ack] ${subagentId} late prompt response after settle (ignored): id=${id}`,
       );
     }
   };
@@ -161,7 +161,7 @@ export function createPromptAckTracker(opts: {
   /** acked 日志：started / queued / handled 都是「pi 已受理」（D3 不采用只认 started）。 */
   const logPromptAcked = (disposition: "started" | "queued" | "handled" | undefined): void => {
     logger.debug(
-      `[prompt-ack] ${recordId} prompt acked` +
+      `[prompt-ack] ${subagentId} prompt acked` +
         `${disposition !== undefined ? ` (disposition=${disposition})` : ""}`,
     );
   };
@@ -174,12 +174,12 @@ export function createPromptAckTracker(opts: {
   return {
     register(id) {
       if (state !== "pending") {
-        logger.warn(`[prompt-ack] ${recordId} register after ${state} (ignored): id=${id}`);
+        logger.warn(`[prompt-ack] ${subagentId} register after ${state} (ignored): id=${id}`);
         return;
       }
       if (pendingId !== undefined) {
         // 每 run 只有一次 prompt 投递；重复登记是装配错误，响亮留痕后以最新为准
-        logger.warn(`[prompt-ack] ${recordId} duplicate register (replacing): old=${pendingId} new=${id}`);
+        logger.warn(`[prompt-ack] ${subagentId} duplicate register (replacing): old=${pendingId} new=${id}`);
       }
       pendingId = id;
     },
@@ -202,7 +202,7 @@ export function createPromptAckTracker(opts: {
         return;
       }
       const detail = rejectionDetail(error);
-      logger.warn(`[prompt-ack] ${recordId} prompt rejected by pi: ${detail}`);
+      logger.warn(`[prompt-ack] ${subagentId} prompt rejected by pi: ${detail}`);
       settle({ kind: "rejected", detail });
     },
 
@@ -212,7 +212,7 @@ export function createPromptAckTracker(opts: {
       const bound = boundDetail(detail);
       const summary =
         `${reason}: ${bound}; diagnostics: ${formatDiagnostics(d)}`;
-      logger.warn(`[prompt-ack] ${recordId} prompt delivery lost (failNow): ${summary}`);
+      logger.warn(`[prompt-ack] ${subagentId} prompt delivery lost (failNow): ${summary}`);
       settle({ kind: "lost", reason, detail: summary });
     },
 

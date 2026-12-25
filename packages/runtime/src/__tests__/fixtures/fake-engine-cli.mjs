@@ -83,7 +83,7 @@ if (has('--spawn-child')) {
     process.stdout.write(`${JSON.stringify({
       id: 'rev-child-1',
       method: 'host/childSpawned',
-      params: { pid: child.pid, recordId: 'rec-1' },
+      params: { pid: child.pid, subagentId: 'rec-1' },
     })}\n`)
   }
 }

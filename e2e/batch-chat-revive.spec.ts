@@ -4,7 +4,7 @@
  *
  * 场景（chat 域，与 workflow 域 batch-window-lifecycle 对称）：GUI 定向通道
  * session.subagentAction（runtime 短路 /subagents 命令直达扩展，不经 LLM）——
- *  1. start 派一个 chat subagent（成员任务带 bash sleep）→ 轮完成 record 转 idle；
+ *  1. start 派一个 chat subagent（成员任务带 bash sleep）→ 轮完成子代理转 idle；
  *  2. A5/V5 断言①：idle 后 pi 薄壳退出（ps 计数回落基线——chat 轮 idle 收尾链
  *     finalizeRoundToIdle 追加的窗口 dispose，u3 接线）；
  *  3. message（@ chip 同通道）发续聊 → 断言②：新薄壳 respawn ≤5s（「revive 到首个
@@ -190,7 +190,7 @@ test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写�
     // ── 预热 turn（主 session JSONL 首次 flush 触发）：pi session 延迟写入——首条
     // assistant 消息前文件不存在（AGENTS.md pi session 规则）。subagentAction 通道
     // 不经主 LLM，若不先产生一轮主对话，主 session 文件不落盘 → getSubagents 派生视图
-    // （entry 游标 + journal tail 读 JSONL）恒空。真实用户场景 = 先有对话再派
+    // （entry 游标 + 运行日志 tail 读 JSONL）恒空。真实用户场景 = 先有对话再派
     // subagent，预热 turn 与之同构。 ──
     const warmReply = await wsRoundTrip(port, {
       type: 'message.send',
@@ -215,7 +215,7 @@ test('CR (batch real): chat 轮 idle 薄壳退出（V5①）+ revive 冷续写�
     }, 'cr-start', 30_000)
     expect(startReply.type, 'start action 应被受理').not.toBe('error')
 
-    // 轮 1 完成：record 转 idle
+    // 轮 1 完成：子代理转 idle
     const idle1 = await waitUntil(async () => {
       const items = await getSubagents(port, sid).catch(() => [])
       return items.find((i) => i.slug === WORKER_SLUG && i.status === 'idle')

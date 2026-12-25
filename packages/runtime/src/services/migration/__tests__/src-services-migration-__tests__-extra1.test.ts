@@ -596,7 +596,7 @@ describe('provider-importer', () => {
   // 背景：importer 不经过 setProvider（直调 infra upsertProvider），防线必须落在写入点
   // ——两条 upsert 路径都在 upsert 前调 applyProviderWritePolicy(kind, source='import')。
   // 覆盖：catalog 源端 provider 级 api/baseUrl 剥除（不产生隐形网关）+ apiKey 不写 +
-  // 空串转译生效 + 剥除后无实质字段不物化空壳。
+  // 空串转译生效 + 剥除后无实质字段不写入空壳。
 
   it('D1④-catalog: 主路径对 catalog 源端 provider 级 api/baseUrl 不落盘（source=import 剥除）+ apiKey 不写 models.json', async () => {
     vi.mocked(isCatalogProvider).mockReturnValue(true)
@@ -655,7 +655,7 @@ describe('provider-importer', () => {
     expect(JSON.stringify(config)).not.toMatch(/:\s*""/)
   })
 
-  it('D1③: 主路径 catalog 条目剥除后无实质字段 → 不物化空壳（upsert 不被调用 + 条目 failed）', async () => {
+  it('D1③: 主路径 catalog 条目剥除后无实质字段 → 不写入空壳（upsert 不被调用 + 条目 failed）', async () => {
     vi.mocked(isCatalogProvider).mockReturnValue(true)
     vi.mocked(parseProviders).mockReturnValue(result([
       fp({

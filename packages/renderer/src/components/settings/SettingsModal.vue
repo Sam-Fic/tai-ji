@@ -188,6 +188,9 @@
               <SystemPromptPage v-else-if="view === 'system-prompt'" />
               <RenameSessionPage v-else-if="view === 'rename-session'" />
               <SmartContextCompactionPage v-else-if="view === 'smart-context-compaction'" />
+              <!-- 模型档位页（model-tiers 域）：全局默认表行编辑器 + 会话覆盖状态（F10/F11）；
+                   数据自加载（transport.getModelTiers 首拉 + onModelTiers 广播校准），无路由视图依赖 -->
+              <ModelTiersSettings v-else-if="view === 'modelTiers'" />
               <TerminalPage v-else-if="view === 'terminal'" :is-active="activeView === 'terminal'" />
               <McpSection v-else-if="view === 'mcp'" />
               <PiPresetsPage v-else-if="view === 'preset'" />
@@ -239,6 +242,7 @@ import SystemPage from './system/SystemPage.vue'
 import SystemPromptPage from './system/SystemPromptPage.vue'
 import RenameSessionPage from './rename-session/RenameSessionPage.vue'
 import SmartContextCompactionPage from './smart-context/SmartContextCompactionPage.vue'
+import ModelTiersSettings from './ModelTiersSettings.vue'
 import TerminalPage from './terminal/TerminalPage.vue'
 import McpSection from './mcp/McpSection.vue'
 import WorktreePage from './worktree/WorktreePage.vue'
@@ -251,7 +255,7 @@ import AppearancePage from './appearance/AppearancePage.vue'
 import NetworkPage from './network/NetworkPage.vue'
 
 /**
- * nav 分组数据源（容器扩展点统一 §6.1/U8）：容器位注册表派生（内置 19 项为注册表初始项，
+ * nav 分组数据源（容器扩展点统一 §6.1/U8）：容器位注册表派生（内置 20 项为注册表初始项，
  * lib/content-slots.ts 登记；插件声明的 settings.section 项按 group 字段归组、无组归
  * 「其他」），此处只做展示塑形（分组头文案 / 分区键 / label / icon 组件解析）。
  * [HISTORICAL] 曾为 navGroups as const 静态三分组 17 项（demo NAV_GROUPS 形态），分区

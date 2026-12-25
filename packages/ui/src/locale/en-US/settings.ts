@@ -16,6 +16,8 @@ export default {
     provider: 'Provider',
     providerDesc: 'Configure model providers and API keys',
     modelRoute: 'Model Routing',
+    modelTiers: 'Model Tiers',
+    modelTiersDesc: 'Global default tier table: applies unless a session overrides it; dispatch passes tier ids only',
     skill: 'Skill',
     skillDesc: 'Manage Skill load paths and sources',
     agent: 'Subagents',
@@ -836,6 +838,31 @@ export default {
     inlineGridNote: 'Green = windows when this endpoint is routable; the grid is coverage preview only — actual hits still follow endpoint order',
     noticeText: 'Simple mode is the default for most cases: pick a provider and model, tap the supported thinking levels as tags, and multiple endpoints simply fall back in order. Conditions, timelines and special dates are only needed in advanced mode. Thinking levels follow the seven pi runtime levels off / minimal / low / medium / high / xhigh / max — there is no "auto" level, and unsupported levels are greyed out.',
   },
+  // ── Model Tiers page (ModelTiersSettings, model-tiers domain; global default table editor + session override status) ──
+  modelTiers: {
+    defaultTableCard: 'Default tiers',
+    emptyTable: 'No global default tiers yet. Use "Add tier" below to define the first one.',
+    addTier: 'Add tier',
+    namePlaceholder: 'Tier id (custom, e.g. fast / deep)',
+    confirmAdd: 'Add',
+    cancelAdd: 'Cancel',
+    errNamePattern: 'Tier id must start with a lowercase letter and contain only a-z 0-9 _ -, 2–24 characters (no "/" or ":")',
+    errNameDuplicate: 'Tier id already exists: {id}',
+    saveFailed: 'Save failed: {reason}',
+    loadFailed: 'Failed to read the tier table: {reason}',
+    retry: 'Retry',
+    corruptTitle: 'Tier table is corrupt',
+    corruptHint: 'The file exists but cannot be parsed (no fallback to the other table — both sides must see the same table). Repair or rewrite the file, then retry.',
+    storageNote: 'Storage: {path} (runtime is the sole writer) · Changes save immediately; sessions without an override pick them up on the next message.',
+    // Session override status card (F11: two-state badge + reset-to-inherit link; source derives from override file existence, not persisted)
+    sessionCardTitle: 'Current session',
+    badgeGlobal: 'Inheriting global default',
+    badgeOverride: 'Session override',
+    resetOverride: 'Reset to global default',
+    resetHint: 'Deletes this session\'s override file and returns to following the global default table.',
+    effectiveNote: 'Changes save immediately · effective on the next message',
+    sessionStatusError: 'Failed to read this session\'s tier status: {reason}',
+  },
   // ── Extension page (ExtensionPage) ──
   extension: {
     // RD-4#11: explicit note when getDataDir read fails (do not masquerade as the real path)
@@ -1060,7 +1087,7 @@ export default {
     //    itself is shared DIAGNOSTIC_EXPORT_PRIVACY_NOTICE, intentionally not i18n'd) ──
     diagnosticsTitle: 'Diagnostics',
     diagnosticsExportLabel: 'Export diagnostics bundle',
-    diagnosticsExportDesc: 'Pack crash journal and log tails into a zip (contains local paths and session identifiers); you choose where to save it, for troubleshooting only',
+    diagnosticsExportDesc: 'Pack crash log and log tails into a zip (contains local paths and session identifiers); you choose where to save it, for troubleshooting only',
     diagnosticsExportBtn: 'Export Diagnostics',
     diagnosticsConfirmTitle: 'Export diagnostics bundle',
     diagnosticsConfirmExport: 'Export',

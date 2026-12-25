@@ -3,7 +3,7 @@
  *
  * 唯一拼装点：`isOpen ∧ activeTab ∈ {'subagent','btw'} ∧ 选中 id` 三分量复合谓词。
  * 三个跨域消费方**只准读本文件**，禁止各处自行拼装三分量（任何拼装漂移 = 查看中的
- * btw 线 / agentcall 分区被静默驱逐（数据丢失类回归）或回放误停）：
+ * btw 线 / subagent 分区被静默驱逐（数据丢失类回归）或回放误停）：
  *   ① getViewedVids（chat LRU 驱逐豁免，selection/viewed-vids.ts）——per-sid 读；
  *   ② btw-replay 触发范围（renderer stores/btw-replay.ts）——useViewedBtwSession 响应式读；
  *   ③ useBtwTabData 视口命中（renderer composables/panel/useBtwTabData.ts）——
@@ -45,7 +45,7 @@ export function viewedBtwSessionFor(sid: string): string | null {
 }
 
 /**
- * per-sid 读：该会话「正在查看」的 subagent/agentcall 虚拟 id（getViewedVids 的 B9 豁免分支）。
+ * per-sid 读：该会话「正在查看」的 subagent 虚拟 id（getViewedVids 的 B9 豁免分支）。
  */
 export function viewedSubagentVidFor(sid: string): string | null {
   const gate = readDrawerControlFor<ControlGate>(sid, (c) => ({ isOpen: c.isOpen, activeTab: c.activeTab }))

@@ -13,14 +13,14 @@
 // Sheet 内容经 reka portal 渲染到 document.body（document 查询，form-sheet.test 同款）。
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import SubagentSheet from '../SubagentSheet.vue'
 import { i18n } from '../../i18n'
 import type { MobileSubagentHistoryMessage } from '../../shell/app-runtime'
 
 const { fetchSubagentsMock, fetchHistoryMock, stopSubagentMock, appendNoticeMock, showErrorBarMock } =
   vi.hoisted(() => ({
-    fetchSubagentsMock: vi.fn<() => Promise<{ subagents: SubagentRecord[]; oversize?: boolean; found?: boolean }>>(),
+    fetchSubagentsMock: vi.fn<() => Promise<{ subagents: Subagent[]; oversize?: boolean; found?: boolean }>>(),
     fetchHistoryMock: vi.fn<() => Promise<MobileSubagentHistoryMessage[]>>(),
     stopSubagentMock: vi.fn<() => Promise<void>>(),
     appendNoticeMock: vi.fn<(sessionId: string, text: string) => void>(),
@@ -45,7 +45,7 @@ vi.mock('../../shell/error-bar', async (importOriginal) => {
 
 const SID = 'sid-subagent-sheet'
 
-function record(overrides: Partial<SubagentRecord> & { subagentId: string }): SubagentRecord {
+function record(overrides: Partial<Subagent> & { subagentId: string }): Subagent {
   return {
     sessionFile: null,
     agent: 'general-purpose',

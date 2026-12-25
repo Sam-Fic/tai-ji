@@ -50,17 +50,17 @@ const BORDER_CHARS = 2;
 const MIN_BORDER_WIDTH = BORDER_CHARS + INNER_PAD_TOTAL + 1;
 
 /**
- * record 域轮终 outcome 子集（[W2 D5] 单源 WorkflowSettlementOutcome 收窄别名——interrupted 只由
- * run 收编/回收路径写入，record 轮终构造性不可达）。本文件原经 core 的
+ * 子代理域轮终 outcome 子集（[W2 D5] 单源 WorkflowSettlementOutcome 收窄别名——interrupted 只由
+ * run 收编/回收路径写入，子代理轮终构造性不可达）。本文件原经 core 的
  * SubagentOutcome 消费同值联合；[D2]（workflow-run-resume-revision）WorkflowSettlementOutcome
  * 词表重构后 Exclude 派生失效（interrupted 已移出），本域改独立实体字面量、与
- * core execution/assembly/types.ts 的 SubagentOutcome 三值同构（record 域终局
+ * core execution/assembly/types.ts 的 SubagentOutcome 三值同构（子代理域终局
  * 形态不含 run 级 time_limited）。
  */
 type RecordOutcome = "completed" | "failed" | "cancelled";
 
 /**
- * background 完成通知的 record 形态（从 message.details 提取）。
+ * background 完成通知的子代理形态（从 message.details 提取）。
  * notifier.ts 构造，本文件防御性解析。
  */
 interface BgNotifyRecord {
@@ -206,7 +206,7 @@ function sanitizeAnsiForBg(text: string): string {
 // ============================================================
 
 /**
- * 渲染单条 record 为多行文本（纯视觉文本，不含边框/背景——由 BorderedBgBox 包裹）。
+ * 渲染单条子代理为多行文本（纯视觉文本，不含边框/背景——由 BorderedBgBox 包裹）。
  *
  * 格式（两行）：
  *   第 1 行（标题）：✓/✗/■ glyph + agent + model + 状态描述 + shortId
@@ -217,9 +217,9 @@ function sanitizeAnsiForBg(text: string): string {
  */
 /**
  * 标题行组装（renderRecordLines 拆出）：glyph 与 verb 只读 outcome 分流 + model 段
- * （空则省略，向后兼容旧 record）。
+ * （空则省略，向后兼容旧子代理）。
  *
- * [§2.2 通知字形修复] 字形与 verb 同源、只读 outcome：终态 record 的 status 恒为
+ * [§2.2 通知字形修复] 字形与 verb 同源、只读 outcome：终态子代理的 status 恒为
  * "closed"（statusGlyph 对 closed 返回 ✓ success），此前失败通知会画绿勾 + "failed"
  * 文案自相矛盾。running 记录（无 outcome）仍走 statusGlyph。
  */
@@ -232,7 +232,7 @@ function recordHeadLine(record: BgNotifyRecord, outcome: RecordOutcome, t: Theme
         : statusGlyph(record.status);
   const icon = glyph.icon ?? "•";
   const agent = truncLine(displayAgentName(record.agent), AGENT_MAX_WIDTH);
-  // model 段：agent 后、状态描述前，accent 色。空则省略（向后兼容旧 record）。
+  // model 段：agent 后、状态描述前，accent 色。空则省略（向后兼容旧子代理）。
   const modelPart = record.model
     ? ` ${t.fg("dim", "·")} ${t.fg("accent", truncLine(record.model, MODEL_MAX_WIDTH))}`
     : "";
@@ -264,7 +264,7 @@ function closedBodyLines(record: BgNotifyRecord, outcome: RecordOutcome, t: Them
 }
 
 /**
- * 渲染单条 record 为多行文本（纯视觉文本，不含边框/背景——由 BorderedBgBox 包裹）。
+ * 渲染单条子代理为多行文本（纯视觉文本，不含边框/背景——由 BorderedBgBox 包裹）。
  *
  * 格式（两行）：
  *   第 1 行（标题）：✓/✗/■ glyph + agent + model + 状态描述 + shortId

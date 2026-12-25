@@ -38,12 +38,12 @@ export async function run(ctx) {
   const { protocol, ev, log, dataDir } = ctx
   const gotchas = [
     'runner 的 verify-* 数据目录每次 runId 全新重建 = --fresh 等效形态；收尾 runner 自动删除',
-    'provider-instances.json 缺失 = 常态（读路径不物化文件，写路径才 ensure）——boot 后文件仍应不存在',
+    'provider-instances.json 缺失 = 常态（读路径不落盘文件，写路径才 ensure）——boot 后文件仍应不存在',
   ]
 
-  // 1) 空态：文件不在场（boot 不物化）
+  // 1) 空态：文件不在场（boot 不落盘）
   const fileAbsent = !fs.existsSync(instancesFilePath(dataDir))
-  ev.assert('C: boot 后 provider-instances.json 不在场（空态不物化）', fileAbsent, {
+  ev.assert('C: boot 后 provider-instances.json 不在场（空态不落盘）', fileAbsent, {
     channel: 'C',
     expected: '文件不存在',
     actual: fileAbsent ? '不存在' : `存在（${instancesFilePath(dataDir)}）`,

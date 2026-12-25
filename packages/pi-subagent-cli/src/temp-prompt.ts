@@ -28,11 +28,11 @@ export interface TempPromptFile {
  * 目录用 mkdtemp 保证唯一，无需额外锁。
  */
 export async function writePromptToTempFile(
-  agentName: string,
+  agent: string,
   prompt: string,
 ): Promise<TempPromptFile> {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "pi-subagent-"));
-  const safeName = agentName.replace(/[^\w.-]+/g, "_");
+  const safeName = agent.replace(/[^\w.-]+/g, "_");
   const filePath = path.join(dir, `prompt-${safeName}.md`);
   await fs.promises.writeFile(filePath, prompt, { encoding: "utf-8", mode: 0o600 });
   return { dir, filePath };

@@ -429,7 +429,7 @@ describe('pi 流 size 轮转（2026-09 日志膨胀修复）', () => {
     subagentLog.end()
     await logger.closeLogger()
 
-    // subagent 文件名携带 recordId 非 sessionId（无直接归属形态）→ 留全局 <dataDir>/logs/ 不入树（D7 豁免）
+    // subagent 文件名携带 subagentId 非 sessionId（无直接归属形态）→ 留全局 <dataDir>/logs/ 不入树（D7 豁免）
     const globalPiFiles = readdirSync(logsDir()).filter((n) => n.startsWith('pi-subagent-')).sort()
     expect(globalPiFiles.filter((n) => n.endsWith('.1.gz'))).toHaveLength(1)
     const gzName = globalPiFiles.find((n) => n.endsWith('.1.gz'))!

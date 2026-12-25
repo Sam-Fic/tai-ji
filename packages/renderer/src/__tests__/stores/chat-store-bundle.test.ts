@@ -447,7 +447,7 @@ describe('finalizeSession reason→终态映射', () => {
   it('errorText 不合并到非 assistant 消息', () => {
     const store = useChatStore()
     const sid = 's-no-merge'
-    store.appendUser(sid, '用户提问')
+    store.appendUser(sid, '用户提问', 'm-no-merge-1')
     store.applyMessageEvent(sid, {
       type: 'message.message_start',
       payload: { sessionId: sid, messageId: 'a1' },
@@ -762,14 +762,14 @@ describe('isGenerating 派生 scan（D-005）', () => {
   it('只有 user 消息（无 streaming）isGenerating=false', () => {
     const store = useChatStore()
     const sid = 's3'
-    store.appendUser(sid, 'hi')
+    store.appendUser(sid, 'hi', 'm-gen-1')
     expect(store.isGenerating(sid)).toBe(false)
   })
 
   it('多条 message，只要有 1 条 streaming 就 isGenerating=true', () => {
     const store = useChatStore()
     const sid = 's4'
-    store.appendUser(sid, 'q1')
+    store.appendUser(sid, 'q1', 'm-multi-1')
     store.hydrate(sid, [
       ...(store.getMessages(sid)),
       { id: 'old', role: 'assistant', content: 'done', status: 'complete', timestamp: 1 },

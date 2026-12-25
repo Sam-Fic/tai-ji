@@ -2,9 +2,9 @@
 //
 // 结果收集器（W7 迁 pi 包，core engines/pi/output-collector.ts 的协议化改写）。
 //
-// 差异（协议化裁决，deviations 登记）：core 版从 SubagentSession 派生
+// 差异（协议化裁决，deviations 登记）：core 版从 SubagentState 派生
 // （getFullText/getAllToolCalls/getTotalUsage）；本包的累积器是 SDK
-// journal-replay 的 ReplayRecordView（同一 reducer 的 SDK 下沉副本）——
+// agent-event-reducer 的 ReplayRecordView（同一 reducer 的 SDK 下沉副本）——
 // 派生逻辑在本文件内自持等价实现（turns 聚合），AgentResult 域类型改 SDK
 // AgentOutcome 的载荷子集。失败分诊词表与三态归因逐字保留（产出侧单点）。
 
@@ -96,7 +96,7 @@ export function isEngineSpawnDeliveryErrorMsg(msg: string | undefined): boolean 
  * 改由收尾边沿结构化事实一次产出（classifyFailureCause → FailureCause 判别联合），
  * 本函数不再参与 outcome 生产路径。保留导出 = 存量跨包测试（subagent-core
  * execute-agent-call.test.ts）仍 import 其词表谓词；全量删除随设计 §3.4 枚举清理项
- * （RunErrorCode failureKind 成员族与 record 侧 failureKind 字段同批清理）执行。
+ * （RunErrorCode failureKind 成员族与子代理侧 failureKind 字段同批清理）执行。
  */
 export function classifyFailureKind(
   msg: string | undefined,
@@ -396,7 +396,7 @@ export function describeKillFailure(err: unknown): string {
 // Result 收集
 // ============================================================
 
-/** collectOutcome 的入参（session 身份 + 执行控制字段，执行内容从 record 读）。 */
+/** collectOutcome 的入参（session 身份 + 执行控制字段，执行内容从子代理读）。 */
 export interface CollectResultArgs {
   startTime: number;
   success: boolean;
@@ -430,7 +430,7 @@ export interface CollectResultArgs {
   /**
    * [P5 统计] 最终尝试的 turns 切片基（auto_retry_start 边界处的 turns 数）：
    * usage 聚合只取切片之后的 turns——回合落定 usage 记最终尝试值，失败尝试 usage
-   * 不再静默计入（可经 record 事件流查询）。undefined = 无重试，全量聚合。
+   * 不再静默计入（可经子代理事件流查询）。undefined = 无重试，全量聚合。
    */
   finalAttemptTurnBase?: number;
   /** [P5 统计] auto_retry_start 帧计数（重试波次，随 outcome 上报可见）。 */
@@ -440,7 +440,7 @@ export interface CollectResultArgs {
 /** structured-output tool 名（与 structured-output 扩展 TOOL_NAME 一致）。 */
 const STRUCTURED_OUTPUT_TOOL = "structured_output";
 /**
- * 旧名（连字符，工具命名规范改下划线前的注册名）。识别旧 run 的 session/journal
+ * 旧名（连字符，工具命名规范改下划线前的注册名）。识别旧 run 的 session/运行日志
  * 重放记录（resume / 结果补收路径读到的 toolCall.toolName 是旧名）——只用于
  * 读侧兼容识别，不再有任何新产出去写这个值。
  */
@@ -531,7 +531,7 @@ function summarizeToolContent(content: unknown): string {
     : summary;
 }
 
-// ── ReplayRecordView 派生（core execution-record 同名派生的等价实现） ──
+// ── ReplayRecordView 派生（core subagent-execution 同名派生的等价实现） ──
 
 /** 全量 assistant 文本（turns[].text 以空行 join，与 core getFullText 语义一致）。
  *  [unified-delivery-semantics D5] core 侧结果重建单点 = `rebuildResult`（同规则：

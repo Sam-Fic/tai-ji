@@ -6,7 +6,7 @@
  * 层归属：Shared（无 Pi 依赖，仅 SLUG_MAX_LENGTH 一个既有单源）。
  *（原 assertEntryTimeBudget / MAX_TIMER_DELAY_MS 已随 workflow run 级时间预算
  * 机制删除；assertEntryTokenBudget 已随预算词表收口删除——tokens 预算面随
- * workflow2 运行面退役，入口无 tokens 字段可断。）
+ * workflow 域重设计，入口无 tokens 字段可断。）
  */
 
 import { SLUG_MAX_LENGTH } from "./run-vocabulary.ts";

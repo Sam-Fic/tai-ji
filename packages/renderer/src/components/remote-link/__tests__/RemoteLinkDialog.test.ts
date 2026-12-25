@@ -412,7 +412,7 @@ describe('连接在途时收起对话框即断开', () => {
   it("管理远程主机深链：openSettings 注入 remote-access（E5 后唯一存活分区 id，DR-7/DR-8 变异锚）", async () => {
     const openSettingsSpy = vi.fn()
     provideOverrides.openSettings = openSettingsSpy
-    // manage 按钮的渲染条件 = presetRecord !== null 且 panel==='error'（record 直连失败后
+    // manage 按钮的渲染条件 = presetRecord !== null 且 panel==='error'（子代理直连失败后
     // 的错误面板 footer：retry + manage）。ipc.rlConnect mock 挂起后回失败回执驱动 error 态。
     const handle = hangConnect()
     const record = {

@@ -17,8 +17,15 @@
  * 运行：cd packages/renderer && TAIJI_SKIP_REAL_PI=1 npx vitest run src/__tests__/panel/tray/tray-widget-panel-disconnect.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { computed, defineComponent, h, provide } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
+import type { GuiComponent, HostContainerAction } from '@zhushanwen/extension-protocol'
+import {
+  CONTAINER_NAVIGATION_KEY,
+  VIEW_SCOPE_SESSION_KEY,
+  type ContainerNavigationExecutor,
+} from '@taiji/ui/rendering-protocol'
 import TrayWidgetPanel from '@/components/panel/tray/TrayWidgetPanel.vue'
 import { ansiLine } from './tray-view-host-mock'
 import zhTray from '@/i18n/locales/zh-CN/tray'
@@ -133,5 +140,54 @@ describe('TrayWidgetPanel 挂载语义（AX3：无 entry 无图标 / 空树零 D
     expect(wrapper.find('[data-testid="tray-widget-panel-title"]').text()).toBe('legacy-widget')
     expect(wrapper.find('[data-testid="tray-widget-panel-label"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="tray-widget-disconnect-banner"]').exists()).toBe(true)
+  })
+})
+
+describe('TrayWidgetPanel 视图会话注入（托盘点击锚定条目所属会话而非焦点会话）', () => {
+  const hostAction: HostContainerAction = { kind: 'drawer', tabId: 'probe.tab' }
+  const treeWithAction: GuiComponent[] = [
+    {
+      type: 'action-bar',
+      props: { items: [{ id: 'open-1', label: '打开详情', hostAction }] },
+    } as GuiComponent,
+  ]
+
+  function mountWithOuterSession(traySessionId?: string) {
+    const navigate = vi.fn()
+    const nav: ContainerNavigationExecutor = { navigate }
+    const Host = defineComponent({
+      setup() {
+        // 外层（drawer 焦点会话）已注入主会话 id：未传 sessionId 时不得被覆盖丢失
+        provide(VIEW_SCOPE_SESSION_KEY, computed(() => 'main-session-id'))
+        return () => h(TrayWidgetPanel, {
+          viewId: 'probe-widget',
+          guiTree: treeWithAction,
+          ...(traySessionId !== undefined ? { sessionId: traySessionId } : {}),
+        })
+      },
+    })
+    const mounted = mount(Host, {
+      global: { provide: { [CONTAINER_NAVIGATION_KEY as symbol]: nav } },
+    })
+    return { mounted, navigate }
+  }
+
+  it('托盘 sessionId = 线 id、外层焦点会话 = 主会话 id → 行点击导航收到线 sessionId', async () => {
+    const { mounted, navigate } = mountWithOuterSession('btw-line-session-id')
+    wrapper = mounted
+    await flushPromises()
+
+    await wrapper.find('[data-testid="gui-action-bar-item-open-1"]').trigger('click')
+    expect(navigate).toHaveBeenCalledTimes(1)
+    expect(navigate).toHaveBeenCalledWith(hostAction, { viewSessionId: 'btw-line-session-id' })
+  })
+
+  it('未传 sessionId → 回落外层已注入的视图会话源（不被 undefined 覆盖）', async () => {
+    const { mounted, navigate } = mountWithOuterSession()
+    wrapper = mounted
+    await flushPromises()
+
+    await wrapper.find('[data-testid="gui-action-bar-item-open-1"]').trigger('click')
+    expect(navigate).toHaveBeenCalledWith(hostAction, { viewSessionId: 'main-session-id' })
   })
 })

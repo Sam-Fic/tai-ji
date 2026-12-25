@@ -119,16 +119,19 @@ export const RECEIPT_GATE_SPECS = {
     artifactRel: null,
     artifactGlobs: ['apps/electron/resources/extensions/**', 'apps/electron/resources/engines/**'],
   },
-  // scripts-guards：直扫 .agents 脱离 git 的 workflow/skill 实体。规格的
-  // .agents/skills/**/*.{sh,mjs,ts,js} 展开为四条后缀 glob（fs.globSync 不支持 brace）；
-  // 不含 .md——verify-taiji 单目录 6.1MB 文档会让凭证频繁击穿（规格「指纹范围收窄」）
+  // scripts-guards：直扫 .agents 脱离 git 的 skill 实体与仓内 workflow 产物（旧
+  // .agents/workflows/{*.js,src/*.shared.ts} 已迁入仓内 scripts/workflows 与
+  // packages/subagent-core/workflows/project-src）；规格的 .agents/skills/**/*.{sh,mjs,ts,js}
+  // 展开为四条后缀 glob（fs.globSync 不支持 brace）；不含 .md——verify-taiji 单目录 6.1MB
+  // 文档会让凭证频繁击穿（规格「指纹范围收窄」）
   'test-suite:scripts-guards': {
     baseRelevant: false,
     modes: ['full'],
     inputs: [
       ...TEST_SUITE_BASE_INPUTS,
-      '.agents/workflows/*.js',
-      '.agents/workflows/src/*.shared.ts',
+      'scripts/workflows/*.js',
+      'packages/subagent-core/workflows/*.js',
+      'packages/subagent-core/workflows/project-src/*.shared.ts',
       '.agents/skills/**/*.sh',
       '.agents/skills/**/*.mjs',
       '.agents/skills/**/*.ts',

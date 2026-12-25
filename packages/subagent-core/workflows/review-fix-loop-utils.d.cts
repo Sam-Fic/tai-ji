@@ -57,8 +57,8 @@ export declare function buildReviewInstruction(targetType: string, target: strin
 export declare function lockReviewBase(
   targetType: string,
   target: string,
-  run?: (cmd: string) => string,
-): { base: string; hash: string };
+  run?: (args: string[]) => string | Promise<string>,
+): Promise<{ base: string; hash: string }>;
 export declare function buildScopedRecheckPrompt(args: {
   header?: string;
   round?: number;
@@ -194,10 +194,10 @@ export declare function resolveRunRoot(opts: {
   cwd?: string;
   homeDir?: string;
   tmpDir?: string;
-  exec?: (cmd: string) => string;
-  mkdir?: (p: string) => void;
+  exec?: (args: string[]) => string | Promise<string>;
+  mkdir?: (p: string) => void | Promise<void>;
   env?: Record<string, string | undefined>;
-}): { root: string; slug: string; degraded: boolean; [key: string]: unknown };
+}): Promise<{ root: string; slug: string; degraded: boolean; [key: string]: unknown }>;
 export declare function computeOrigin(
   entry: { [key: string]: unknown },
   opts: { lastModifiedFiles?: string[]; fixImpactFiles?: string[] },
@@ -418,8 +418,8 @@ export declare function rotateRunJson(opts: {
   runJsonPath: string;
   startedAt: string;
   read: (p: string) => string;
-  rename: (src: string, dst: string) => void;
-}): { archived: boolean; archivePath?: string };
+  rename: (src: string, dst: string) => void | Promise<void>;
+}): Promise<{ archived: boolean; archivePath?: string }>;
 export declare function buildFinalDoc(
   result: Record<string, unknown>,
   extras: { issues?: Record<string, unknown>; mustFixTrajectory?: Array<number | null> },

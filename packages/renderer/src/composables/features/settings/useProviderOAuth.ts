@@ -163,7 +163,7 @@ export function useProviderOAuth(options: ProviderOauthInputs): ProviderOauthMod
    * auth.success 收尾（编辑体来源）：持久化 authMethod='oauth' + 刷新 OAuth presence。
    * 只传 authMethod（防线⑤ 设计 D1）：name/type/baseUrl 是 ProviderInfo 的展示派生值/快照
    * artifact，回传会把 artifact 冻进 models.json override；authMethod 落 providers.json extras，
-   * 凭据由 pi OAuth flow 写 auth.json，runtime 侧「不物化空壳」防线保证该调用不产生 models.json
+   * 凭据由 pi OAuth flow 写 auth.json，runtime 侧「不写入空壳」防线保证该调用不产生 models.json
    * 条目。quicksetup 来源直接返回（保存时才落 authMethod）。
    */
   async function onOAuthAuthorized(providerId: string): Promise<void> {

@@ -7,7 +7,7 @@
  * - **isRunningProjection**——占用谓词，全仓「真在跑」唯一出处（G2）：hasRunning /
  *   isStreamingSubagent（stores/subagent）均为本 re-export 的 import wrapper（U2
  *   判据单一化），消费方（subagent 抽屉 tab 等）同源消费，不漂移。
- * - **failureCauseLabel / failureCauseToneClass**——轮收条失败分类展示 helper
+ * - **failureCauseLabel / failureCauseToneClass**——轮回执失败分类展示 helper
  *   （subagent-observability §3.4 u8），SubagentTab 消费：label 判据在 protocol
  *   单点，tone（CSS 类名）是 renderer 特有展示、留在本模块。
  *
@@ -27,7 +27,7 @@
 import type { FailureCause } from '@taiji/shared'
 import { failureCauseLabel, isRunningProjection } from '@zhushanwen/extension-protocol'
 
-// [dmg-r1-4 判据下沉] isRunningProjection / failedRoundOf / failureCauseLabel 的
+// [dmg-r1-4 判据下沉] isRunningProjection / failedTurnOf / failureCauseLabel 的
 // 实现单点已下沉 @zhushanwen/extension-protocol（extensions/subagent-projection/
 // predicates.ts）——插件侧托盘 widget（subagent-workflow interface/gui/tray-widget.ts）
 // 与本模块 import 同一实现，镜像手抄退役。本模块保留宿主侧消费锚点（下方 re-export）
@@ -47,7 +47,7 @@ export { failureCauseLabel, isRunningProjection }
  *   subagent-bucket.test 的覆盖矩阵，插件侧托盘 widget 消费同一实现，同批生效。
  */
 
-// ── 轮收条失败分类展示 helper（subagent-observability §3.4 u8）────────────────
+// ── 轮回执失败分类展示 helper（subagent-observability §3.4 u8）────────────────
 // SubagentTab 标题栏的展示判据（label 判据 protocol 单点、tone 归本模块，消费方经
 // 本模块同源 import，防重复实现漂移）。
 // 原与托盘行共用的消费面已随 §6.6/U9 托盘件迁移收窄到抽屉 tab 单消费方。

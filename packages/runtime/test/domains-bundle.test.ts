@@ -1,3 +1,16 @@
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../test-guard/integration-gate.ts';
 import { normalizePiToolResult as coreNormalize } from '../../core/src/domain/chat/apply-entry-utils.js';
 import { compileIgnoreRules, matchPath, type IgnoreMatcher } from '../src/infra/fs/ignore-parser.js';
@@ -50,8 +63,6 @@ import { SessionLifecycle } from '../src/services/session/session-lifecycle.js';
 import { SessionService } from '../src/services/session/session-service.js';
 import { normalizeSubagentStatus } from '../src/services/session/subagent-status.js';
 import { SessionOccupancyTransition, type IManagedSessionView, type SessionOccupancy } from '../src/services/session/types.js';
-import { extractWorkflowsFromSessionFile } from '../src/services/session/workflow-extractor.js';
-import { WorkflowRunEventsReader } from '../src/services/session/workflow-run-events-reader.js';
 import { PRESET_AGENT_DIRS, PRESET_SKILL_DIRS, buildDirConfigs } from '../src/services/skill-dir-config.js';
 import type { SkillRegistry } from '../src/services/skill-registry.js';
 import type { RecentWorkspacesStore } from '../src/services/workspace/recent-workspaces-store.js';
@@ -68,7 +79,7 @@ import { type WsSender, createEventAdapter, type EventAdapterOptions } from './h
 import { flushDelivery } from './helpers/flush-delivery.js';
 import { createMockSessionServiceClass } from './helpers/service-mocks.js';
 import { createTsxPathsTsconfig, type TsxPathsTsconfig } from './helpers/tsx-fork-tsconfig.js';
-import { DEFAULT_DISCOVERY_CONFIG, DEFAULT_NETWORK_PROXY_CONFIG, PRESET_EXTENSION_DIRS, READ_PRECHECK_MAX_BYTES, type ServerMessage, ServerMessageUnion, type SkillDirConfig, WORKFLOW_RUN_EVENT_TRUNCATE_BYTES, WorkflowRunOutcome, WorkflowRunStatus, type ClientMessage, type NetworkProxyConfig, type PluginEventPayload, type WorkflowRunEventsReply, validateNetworkProxyConfig } from '@taiji/shared';
+import { DEFAULT_DISCOVERY_CONFIG, DEFAULT_NETWORK_PROXY_CONFIG, PRESET_EXTENSION_DIRS, READ_PRECHECK_MAX_BYTES, type ServerMessage, ServerMessageUnion, type SkillDirConfig, type ClientMessage, type NetworkProxyConfig, type PluginEventPayload, validateNetworkProxyConfig } from '@taiji/shared';
 import { getDataDir } from '@taiji/shared/paths';
 import { ASK_USER_MARKER, SESSION_MANAGER_MARKER, UI_FORM_MARKER } from '@zhushanwen/extension-protocol';
 import { fork } from 'node:child_process';
@@ -76,6 +87,19 @@ import { existsSync, mkdirSync, mkdtemp, mkdtempSync, readFileSync, realpathSync
 import { createRequire } from 'node:module';
 import net, { AddressInfo } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
+
+// skill-dir 测试的家目录隔离通道：本 vitest 环境里 `process.env.HOME = x` 赋值**不回写
+// native environ**（实测：赋值后 os.homedir() 仍返回真实家目录，node -e 同赋值则生效）——
+// env-stub 方案结构性失效。改走可包装 homedir（vi.mock 文件级，其余 os 成员原样透传；
+// current=undefined 时回落真实值，模块顶层求值与其他域测试零波及）。
+const homedirOverride = vi.hoisted(() => ({ current: undefined as string | undefined }))
+vi.mock('node:os', async (importActual) => {
+  const actual = await importActual<typeof import('node:os')>()
+  return {
+    ...actual,
+    homedir: () => homedirOverride.current ?? actual.homedir(),
+  }
+})
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -2670,7 +2694,7 @@ describe('ServerMessageBroker broadcast 哨兵豁免清单（AP-2）', () => {
     const msg = {
       type,
       id: 'push_exempt',
-      payload: { pluginId: 'p1', sessionId: 's1', state: 'open', epoch: 1 },
+      payload: { pluginId: 'p1', sessionId: 's1', state: 'open', reopenGeneration: 1 },
     } as unknown as Parameters<BrokerType['broadcast']>[0]
 
     expect(() => broker.broadcast(msg)).not.toThrow()
@@ -5459,9 +5483,12 @@ describe('W08: plugin:uiRequest 经 bus publish（stream）', () => {
     // sid 为 string 时不再全局 broadcast（02 D1-1）
     expect(broker.broadcast).not.toHaveBeenCalled()
 
-    // 收尾：respond 避免悬挂 promise
-    service.handleUiResponse(parsed.payload.requestId, true)
+    // 收尾：respond 命中返回被摘请求归属（sessionId 供 respond 终结帧发布）
+    const resolved = service.handleUiResponse(parsed.payload.requestId, true)
+    expect(resolved).toEqual({ requestId: parsed.payload.requestId, sessionId: 's1' })
     await expect(confirmPromise).resolves.toBe(true)
+    // 重复应答 / 未知 id：miss 返回 null（handler 据此回 unknown_request 拒绍错）
+    expect(service.handleUiResponse(parsed.payload.requestId, true)).toBeNull()
   })
 
   it('无活跃 session（sid undefined）+ bus 装配 → 保持全局 broadcast，bus 零 publish', async () => {
@@ -5485,7 +5512,8 @@ describe('W08: plugin:uiRequest 经 bus publish（stream）', () => {
     expect(bcast.payload.sessionId).toBeUndefined()
     expect(publishSpy).not.toHaveBeenCalled()
 
-    service.handleUiResponse(bcast.payload.requestId, true)
+    // 无活跃 session：respond 命中仍返回归属（无 sessionId 字段——全局弹窗无会话订阅方）
+    expect(service.handleUiResponse(bcast.payload.requestId, true)).toEqual({ requestId: bcast.payload.requestId })
     await expect(confirmPromise).resolves.toBe(true)
   })
 })
@@ -5936,11 +5964,10 @@ describe('skill-dir-config buildDirConfigs', () => {
   })
 
   it('~ 路径展开后存在则保留为 enabled（确定性，不依赖测试机环境）', () => {
-    // fs-guard：家目录在白名单外不可写。HOME 临时指向 tmp——expandHome 经 os.homedir()
-    // 动态读 $HOME，`~` 展开语义原样保留（展开结果落在 fakeHome 下）。
-    const realHome = process.env.HOME
+    // 家目录隔离走 homedirOverride（env-stub 在本 vitest 环境不回写 native environ，
+    // 见文件头 mock 注释）；fakeHome 落 tmpdir = fs-guard 白名单内可写。
     const fakeHome = mkdtempSync(join(tmpdir(), 'skill-home-'))
-    process.env.HOME = fakeHome
+    homedirOverride.current = fakeHome
     try {
       const tmpHomeSubdir = mkdtempSync(join(fakeHome, '.skill-test-'))
       const tildePath = '~/' + basename(tmpHomeSubdir)
@@ -5949,7 +5976,7 @@ describe('skill-dir-config buildDirConfigs', () => {
       expect(enabled.map(c => c.path)).toContain(tildePath)
       expect(enabled.map(c => c.path)).not.toContain('/path/a')
     } finally {
-      process.env.HOME = realHome
+      homedirOverride.current = undefined
       // fakeHome 递归删除已覆盖其下 fixture，无需单独清理 tmpHomeSubdir
       rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
@@ -6067,16 +6094,16 @@ describe('discovery-store setSkillDirs 脏数据写入过滤（v2 SkillDirConfig
   })
 
   it('preset 成员即使不存在也保留（推荐候选语义，豁免 existsSync）；已移出预设的路径按普通绝对路径过滤', () => {
-    // HOME 隔离：本机真实 ~/.pi/agent/skills 若存在，pi 路径会因「存在」而保留，测不出
-    // 「非成员被过滤」语义（2026-10-29 CI 实发）——pi 路径已移出预设（taiji/pi 数据隔离）
-    const realHome = process.env.HOME
+    // 家目录隔离走 homedirOverride（env-stub 在本 vitest 环境不回写 native environ）：
+    // 本机真实 ~/.pi/agent/skills 若在，pi 路径会因「存在」而保留，测不出「非成员被
+    // 过滤」语义（2026-10-29 CI 实发）——pi 路径已移出预设（taiji/pi 数据隔离）
     const fakeHome = mkdtempSync(join(tmpdir(), 'skill-home-preset-'))
-    process.env.HOME = fakeHome
+    homedirOverride.current = fakeHome
     try {
       setSkillDirs([glob_m2('~/.agents/skills'), glob_m2('~/.pi/agent/skills'), glob_m2('/path/a')])
       expect(getSkillDirs()).toEqual(['~/.agents/skills'])
     } finally {
-      process.env.HOME = realHome
+      homedirOverride.current = undefined
       rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
@@ -6087,17 +6114,16 @@ describe('discovery-store setSkillDirs 脏数据写入过滤（v2 SkillDirConfig
   })
 
   it('~ 展开后存在的路径保留（确定性，不依赖测试机）', () => {
-    // 同上：HOME 临时指向 tmp（fs-guard 白名单），~ 展开语义保留
-    const realHome = process.env.HOME
+    // 同上：家目录隔离走 homedirOverride，fakeHome 落 tmpdir（fs-guard 白名单），~ 展开语义保留
     const fakeHome = mkdtempSync(join(tmpdir(), 'skill-home-set-'))
-    process.env.HOME = fakeHome
+    homedirOverride.current = fakeHome
     try {
       const tmpHomeSubdir = mkdtempSync(join(fakeHome, '.skill-settest-'))
       const tildePath = '~/' + basename(tmpHomeSubdir)
       setSkillDirs([glob_m2(tildePath), glob_m2('/path/a')])
       expect(getSkillDirs()).toEqual([tildePath])
     } finally {
-      process.env.HOME = realHome
+      homedirOverride.current = undefined
       // fakeHome 递归删除已覆盖其下 fixture，无需单独清理 tmpHomeSubdir
       rmSync(fakeHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
@@ -7123,135 +7149,24 @@ describe('path-utils', () => {
 });
 
 // ======================================================================
-// ← workflow-subagent-bundle.test.ts
-// ======================================================================
-
-// ======================================================================
-// ← test/workflow-outcome-vocab-parity.test.ts
-// ======================================================================
-
-/** shared WorkflowRunOutcome 词表成员（编译期 satisfies 锚定 shared 类型——词表收窄即此处编译红）。 */
-const SHARED_WORKFLOW_RUN_OUTCOMES = [
-  'done',
-  'failed',
-  'cancelled',
-  'partially_succeeded',
-] as const satisfies readonly WorkflowRunOutcome[]
-
-
-// ======================================================================
-// ← test/workflow-run-events-reader.test.ts
-// ======================================================================
-
-let tmpDataDir: string
-
-
-let savedEnv: string | undefined
-
-
-let recordPath: string
-
-
-const SID = 'sess-reader'
-
-
-const RUN_ID = 'wf-run-1'
-
-
-/** 全词表事件 fixture（workflow2 9 类事件，v:1 信封；seq 严格递增 1..9，ts 递增 epoch ms）。 */
-const FULL_STREAM_LINES: Array<Record<string, unknown>> = [
-  {
-    v: 1,
-    type: 'run.created',
-    seq: 1,
-    ts: 1000,
-    runId: RUN_ID,
-    rootSessionId: SID,
-    workflowName: 'demo-wf',
-    args: { k: 'v' },
-    model: 'prov/m1',
-    scriptSource: 'await agent({ description: "a1" })',
-    displayScriptPath: '/scripts',
-  },
-  { v: 1, type: 'phase.entered', seq: 2, ts: 1001, occurrenceIndex: 0, phase: 'p1' },
-  {
-    v: 1,
-    type: 'step.started',
-    seq: 3,
-    ts: 1002,
-    stepIndex: 0,
-    attempt: 1,
-    name: 'a1',
-    phase: 'p1',
-    callSiteId: 1,
-    inputHash: 'h1',
-    reuse: false,
-    memberRecordId: 'rec-1',
-  },
-  {
-    v: 1,
-    type: 'step.settled',
-    seq: 4,
-    ts: 1004,
-    stepIndex: 0,
-    attempt: 1,
-    outcome: 'failed',
-    durationMs: 42,
-    error: 'unknown',
-    memberRecordId: 'rec-1',
-    result: { ok: false },
-  },
-  { v: 1, type: 'run.logged', seq: 5, ts: 1005, level: 'warn', message: 'boom', phase: 'p1' },
-  {
-    v: 1,
-    type: 'model.overridden',
-    seq: 6,
-    ts: 1006,
-    provider: 'p1',
-    modelId: 'm9',
-    thinkingLevel: 'high',
-  },
-  { v: 1, type: 'run.interrupted', seq: 7, ts: 1007, cause: 'crash', reason: 'host restart' },
-  { v: 1, type: 'run.resumed', seq: 8, ts: 1008, host: 'hostA', replayCount: 2, model: 'prov/m2' },
-  {
-    v: 1,
-    type: 'run.settled',
-    seq: 9,
-    ts: 1009,
-    outcome: 'failed',
-    error: 'budget_limited',
-    result: { status: 'error' },
-    failedSteps: [{ stepIndex: 0, name: 'a1', error: 'unknown' }],
-  },
-]
-
-
-// ======================================================================
-// ← test/workflow-status-vocab-parity.test.ts
-// ======================================================================
-
-/** shared WorkflowRunStatus 词表成员（编译期 satisfies 锚定 shared 类型）。 */
-
-
-// ======================================================================
 // ← test/subagent-service.test.ts
 // ======================================================================
 
 /**
  * W3 测试：SessionService.getSubagents + getSubagentHistory
  *
- * [W1 / D6 读侧换源] subagent 列表数据源 = journal 派生视图的 entry 源（v2
+ * [W1 / D6 读侧换源] subagent 列表数据源 = 运行日志派生视图的 entry 源（v2
  * subagent-record 注册 + 终态条目对），不再是 legacy toolCall/toolResult 配对。
  *
  * 用真实临时文件验证端到端链路：
  * 1. 构造主 session JSONL（含 v2 subagent-record 注册/终态条目对）
  * 2. 构造 subagent JSONL（含 user + assistant message）
  * 3. mock sessionStore.scanSessions 返回主 session 元信息
- * 4. 调 getSubagents → 验证 SubagentRecord[]
+ * 4. 调 getSubagents → 验证 Subagent[]
  * 5. 调 getSubagentHistory → 验证 Message[]
  */
 
-/** 主 session id（v2 注册条目的 rootSessionId 归属键须与之一致）。 */
+/** 主 session id（v2 注册条目的 mainSessionId 归属键须与之一致）。 */
 const MAIN_SESSION_ID = 'main-sess-id'
 
 
@@ -7306,7 +7221,7 @@ function createMockPm() {
 
 
 /**
- * v2 注册条目（W1 [D1] 身份域：id/agent/task/slug/origin/rootSessionId/depth/startedAt）。
+ * v2 注册条目（W1 [D1] 身份域：id/agent/task/slug/origin/mainSessionId/depth/startedAt）。
  * 覆盖键经 overrides 传入（各用例身份不同）。
  */
 function v2RegisteredEntry(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -7324,7 +7239,7 @@ function v2RegisteredEntry(overrides: Record<string, unknown> = {}): Record<stri
       task: 'Review code',
       slug: 'review-code',
       origin: 'tool',
-      rootSessionId: MAIN_SESSION_ID,
+      mainSessionId: MAIN_SESSION_ID,
       depth: 0,
       startedAt: 1756000000000,
       ...overrides,
@@ -7421,7 +7336,7 @@ function createSvc(tempDir: string): SessionService {
 
 
 /**
- * v2 注册条目 JSONL 行（W1 [D1] 身份域；rootSessionId 是派生视图摄入侧的会话归属键）。
+ * v2 注册条目 JSONL 行（W1 [D1] 身份域；mainSessionId 是派生视图摄入侧的会话归属键）。
  * engine/engineHandle 不在本条目——v2 契约把它们放在终态条目（settled 行）。
  */
 function subagentRegisteredEntry(extra: Record<string, unknown> = {}): string {
@@ -7439,7 +7354,7 @@ function subagentRegisteredEntry(extra: Record<string, unknown> = {}): string {
       task: 'routed task',
       slug: 'rev',
       origin: 'tool',
-      rootSessionId: MAIN_SESSION_ID_m2,
+      mainSessionId: MAIN_SESSION_ID_m2,
       depth: 0,
       startedAt: 1756000000000,
       ...extra,
@@ -7471,253 +7386,6 @@ function subagentSettledEntry(extra: Record<string, unknown> = {}): string {
   })
 }
 
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('workflow-subagent-bundle', () => {
-describe('workflow-extractor', () => {
-/**
- * workflow-extractor 测试（[ADR-0095] v1 读侧删除后的骨架契约）。
- *
- * 提取器已不再从 entry 派生 WorkflowRunRecord（workflow 列表唯一数据源 =
- * events-projection 的 record 流 fold + v2 注册/终态条目）——本文件锚定
- * session-file-extraction 共享骨架的读失败分级与预检语义，以及「历史格式条目
- * （v1 快照 / v2 条目 / workflow-state-link 指针）恒不产出」的删除回归。
- */
-describe('extractWorkflowsFromSessionFile', () => {
-  let tempDir: string
-
-  beforeEach(() => {
-    tempDir = mkdtempSync(join(tmpdir(), 'workflow-test-'))
-  })
-
-  afterEach(() => {
-    rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-  })
-
-  it('边界：主 session 文件不存在返回空数组', () => {
-    const { records: result, oversize } = extractWorkflowsFromSessionFile(join(tempDir, 'no-such-file.jsonl'))
-    expect(result).toEqual([])
-    // ENOENT 走原读路径（stat 预检失败不引入新抛错/新标记）——非降级形态
-    expect(oversize).toBe(false)
-  })
-
-  it('[G3] READ_PRECHECK 预检：>32MB 降级返回空列表 + oversize 标记（不读全文）', () => {
-    const sessionFile = join(tempDir, 'oversize-main-session.jsonl')
-    // 阈值 + 1B 超限（READ_PRECHECK_MAX_BYTES = 32MB，shared SSOT——导入引用而非写死，
-    // 阈值调整时本用例跟随）
-    writeFileSync(sessionFile, 'x'.repeat(READ_PRECHECK_MAX_BYTES + 1))
-
-    const { records, oversize } = extractWorkflowsFromSessionFile(sessionFile)
-
-    // 降级契约：不读全文 → 记录空列表 + oversize 正交标记（侧栏面板据此显示「会话过大」）
-    expect(oversize).toBe(true)
-    expect(records).toEqual([])
-  })
-
-  it('[G3] 预检阈值内（<32MB）正常读取：oversize=false', () => {
-    const sessionFile = join(tempDir, 'normal-main-session.jsonl')
-    writeFileSync(sessionFile, JSON.stringify({ type: 'session', id: 'main-sess', cwd: '/proj' }) + '\n')
-
-    const { records, oversize } = extractWorkflowsFromSessionFile(sessionFile)
-
-    expect(oversize).toBe(false)
-    expect(records).toEqual([])
-  })
-
-  // [ADR-0095] 删除回归：历史格式条目（workflow-record v1 全量快照 / v2 注册条目 /
-  // workflow-state-link 指针）一律不派生 records——v1 读侧删除后冷路径恒空，
-  // 历史 run 从本提取器数据范围退空即预期行为（列表数据源 = events-projection 派生视图）。
-  it('历史格式条目（v1 快照 / v2 条目 / state-link 指针）恒不产出 records', () => {
-    const snapshot = {
-      v: 'wf-run-v2',
-      runId: 'wf-hist',
-      spec: { scriptName: 'hist-flow', description: 'test' },
-      state: { status: 'running', budget: { usedTokens: 1, usedCost: 0, totalCallCount: 1 }, calls: [], trace: [] },
-      meta: { startedAt: '2026-08-19T00:00:00Z' },
-    }
-    const entries = [
-      { type: 'session', version: 3, id: 'main-sess', cwd: '/proj', timestamp: '2026-07-10T10:00:00Z' },
-      {
-        type: 'custom',
-        customType: 'workflow-record',
-        data: { v: 1, snapshot, updatedAt: '2026-08-19T00:00:01Z' },
-      },
-      {
-        type: 'custom',
-        customType: 'workflow-record',
-        data: { v: 2, kind: 'registered', runId: 'wf-hist', recordPath: '/abs/wf-hist.record.jsonl' },
-      },
-      {
-        type: 'custom',
-        customType: 'workflow-state-link',
-        data: { runId: 'wf-hist', path: '/abs/wf-hist.jsonl', updatedAt: '2026-07-10T10:01:00Z' },
-      },
-    ]
-    const sessionFile = join(tempDir, 'main-session.jsonl')
-    writeFileSync(sessionFile, entries.map((e) => JSON.stringify(e)).join('\n') + '\n')
-
-    const { records } = extractWorkflowsFromSessionFile(sessionFile)
-    expect(records).toEqual([])
-  })
-})
-});
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('workflow-outcome-vocab-parity', () => {
-describe('outcome 词表双包值级等价（[W2 D5] core ≡ shared）', () => {
-  it('shared 词表成员闭集（四值；time_limited 已随词表收口退役——ADR-0190 后墙钟超时终局不存在）', () => {
-    expect([...SHARED_WORKFLOW_RUN_OUTCOMES].sort()).toEqual(['cancelled', 'done', 'failed', 'partially_succeeded'])
-    expect(SHARED_WORKFLOW_RUN_OUTCOMES).not.toContain('time_limited')
-    // [D2] interrupted 已移出 outcome（入 status 三态）——词表不含
-    expect(SHARED_WORKFLOW_RUN_OUTCOMES).not.toContain('interrupted')
-  })
-
-  it('四值全表快照（词表扩缩值时本用例红——同步显式重审；time_limited 已随词表收口退役）', () => {
-    expect([...SHARED_WORKFLOW_RUN_OUTCOMES].sort()).toEqual([
-      'cancelled',
-      'done',
-      'failed',
-      'partially_succeeded',
-    ])
-  })
-})
-});
-// wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('workflow-run-events-reader', () => {
-beforeEach(() => {
-  tmpDataDir = mkdtempSync(join(tmpdir(), 'wf-run-events-reader-'))
-  savedEnv = process.env.TAIJI_AGENT_DATA_DIR
-  process.env.TAIJI_AGENT_DATA_DIR = tmpDataDir
-  mkdirSync(getPiAgentDir(), { recursive: true })
-  recordPath = join(getPiAgentDir(), 'wf-run-1.jsonl')
-})
-afterEach(() => {
-  if (savedEnv === undefined) delete process.env.TAIJI_AGENT_DATA_DIR
-  else process.env.TAIJI_AGENT_DATA_DIR = savedEnv
-  rmSync(tmpDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
-})
-describe('WorkflowRunEventsReader.readRunEvents 读侧派生视图', () => {
-  it('全词表闭集：workflow2 9 类事件逐型映射，载荷字段透传 + 信封 ts/seq 保留；坏行与空行跳过不计', () => {
-    const body = FULL_STREAM_LINES.map((e) => JSON.stringify(e)).join('\n')
-    writeFileSync(recordPath, `${body}\nnot-json\n\n`, 'utf-8')
-
-    const reader = new WorkflowRunEventsReader()
-    const reply = reader.readRunEvents(SID, RUN_ID, recordPath) as WorkflowRunEventsReply
-
-    expect(reply.sessionId).toBe(SID)
-    expect(reply.runId).toBe(RUN_ID)
-    if (!('events' in reply)) throw new Error(`expected events reply, got ${JSON.stringify(reply)}`)
-    // 坏行（非 JSON）与空行宽容跳过：9 帧全词表恰 9 条。
-    expect(reply.events).toHaveLength(FULL_STREAM_LINES.length)
-
-    const byType = (t: string) => reply.events.find((e) => e.type === t)
-
-    // 逐型钉住投影形态（projectWorkflow2EventEntry 的字段搬运面）。
-    expect(byType('run-created')).toEqual({
-      type: 'run-created',
-      ts: 1000,
-      seq: 1,
-      runId: RUN_ID,
-      workflowName: 'demo-wf',
-      argsSummary: '{"k":"v"}',
-      args: '{"k":"v"}',
-      model: 'prov/m1',
-      scriptSource: 'await agent({ description: "a1" })',
-      scriptPath: '/scripts',
-    })
-    expect(byType('phase-started')).toEqual({ type: 'phase-started', ts: 1001, seq: 2, phase: 'p1' })
-    // step.started：callSiteId 1 → 首帧骨架调用点坐标（await agent 形态 line 1 / column 7）
-    expect(byType('agent-started')).toEqual({
-      type: 'agent-started',
-      ts: 1002,
-      seq: 3,
-      taskIndex: 0,
-      agentName: 'a1',
-      attempt: 1,
-      phase: 'p1',
-      memberRecordId: 'rec-1',
-      callSite: { line: 1, column: 7 },
-    })
-    // step.settled：result 序列化为 JSON 文本；error → errorCode
-    expect(byType('agent-settled')).toEqual({
-      type: 'agent-settled',
-      ts: 1004,
-      seq: 4,
-      taskIndex: 0,
-      attempt: 1,
-      outcome: 'failed',
-      durationMs: 42,
-      errorCode: 'unknown',
-      result: '{"ok":false}',
-    })
-    expect(byType('worker-log')).toEqual({ type: 'worker-log', ts: 1005, seq: 5, entry: { level: 'warn', message: 'boom' } })
-    expect(byType('model-override')).toEqual({
-      type: 'model-override',
-      ts: 1006,
-      seq: 6,
-      model: { provider: 'p1', modelId: 'm9' },
-      thinkingLevel: 'high',
-    })
-    // run.interrupted：cause → errorCode；reason 透传
-    expect(byType('run-interrupted')).toEqual({ type: 'run-interrupted', ts: 1007, seq: 7, errorCode: 'crash', reason: 'host restart' })
-    // run.resumed：replayCount 进 reason 摘要位
-    expect(byType('run-resumed')).toEqual({
-      type: 'run-resumed',
-      ts: 1008,
-      seq: 8,
-      host: 'hostA',
-      model: 'prov/m2',
-      reason: 'replay=2',
-    })
-    // run.settled：脚本非正常终局标签经 reason 透出；failedSteps → failedMembers；artifactsDir 恒空串
-    expect(byType('run-settled')).toEqual({
-      type: 'run-settled',
-      ts: 1009,
-      seq: 9,
-      outcome: 'failed',
-      errorCode: 'budget_limited',
-      reason: 'status=error',
-      artifactsDir: '',
-      failedMembers: [{ taskIndex: 0, cause: 'unknown' }],
-    })
-
-    // 小载荷无截断 → truncatedFields 键不造。
-    for (const entry of reply.events) {
-      expect(entry.truncatedFields).toBeUndefined()
-    }
-  })
-
-  it('大字段截断：args/scriptSource 按 WORKFLOW_RUN_EVENT_TRUNCATE_BYTES 字节上限截断并标注，多字节字符不切坏', () => {
-    const bigSource = 'a'.repeat(WORKFLOW_RUN_EVENT_TRUNCATE_BYTES * 2)
-    const cjkArgs = { k: '汉'.repeat(1000) } // 序列化后 ≈3KB > 2KB 上限，且全多字节
-    const created = {
-      v: 1,
-      type: 'run.created',
-      seq: 1,
-      ts: 1000,
-      runId: RUN_ID,
-      workflowName: 'big-wf',
-      args: cjkArgs,
-      scriptSource: bigSource,
-    }
-    writeFileSync(recordPath, `${JSON.stringify(created)}\n`, 'utf-8')
-
-    const reader = new WorkflowRunEventsReader()
-    const reply = reader.readRunEvents(SID, RUN_ID, recordPath) as WorkflowRunEventsReply
-    if (!('events' in reply)) throw new Error(`expected events reply, got ${JSON.stringify(reply)}`)
-    const entry = reply.events[0]
-    if (entry.type !== 'run-created') throw new Error('expected run-created entry')
-
-    // 截断白名单标注：args 先于 scriptSource（projectRunCreated 截断序）。
-    expect(entry.truncatedFields).toEqual(['args', 'scriptSource'])
-    // scriptSource 为 ASCII：截断值 = 精确字节上限。
-    expect(entry.scriptSource?.length).toBe(WORKFLOW_RUN_EVENT_TRUNCATE_BYTES)
-    // args 多字节：截断值不超上限且不产非法 UTF-8（序列化不变 U+FFFD）。
-    expect(entry.args).toBeDefined()
-    const argsBytes = Buffer.byteLength(entry.args ?? '', 'utf8')
-    expect(argsBytes).toBeLessThanOrEqual(WORKFLOW_RUN_EVENT_TRUNCATE_BYTES)
-    expect(entry.args?.includes('\uFFFD')).toBe(false)
-  })
-})
-});
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
 describe('subagent-service', () => {
@@ -7906,7 +7574,7 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
   beforeEach(() => {
     tempDir = mkdtempSync(join(tmpdir(), 'sa-route-'))
     // session-service 的 getDataDir() 读 TAIJI_AGENT_DATA_DIR——隔离到 tempDir，
-    // journal 前缀白名单按该 dataDir 推导
+    // 运行日志前缀白名单按该 dataDir 推导
     prevDataDir = process.env.TAIJI_AGENT_DATA_DIR
     process.env.TAIJI_AGENT_DATA_DIR = tempDir
     writeFileSync(
@@ -7937,33 +7605,6 @@ describe('SessionService.getSubagentHistory engine routing (P5)', () => {
     expect(messages[0]?.role).toBe('user')
     expect(messages[0]?.content).toBe('routed task')
     expect(messages[1]?.content).toBe('routed outcome')
-  })
-
-  it('routes zcode record to journal tier when journal exists inside engines root', async () => {
-    const poolDir = join(tempDir, 'engines', 'zcode', 'reviewer')
-    mkdirSync(poolDir, { recursive: true })
-    const eventsPath = join(poolDir, 'journal-bg-route-1.jsonl')
-    writeFileSync(
-      eventsPath,
-      [
-        JSON.stringify({ v: 1, ts: 1, taskId: 'bg-route-1', engineId: 'zcode', seq: 0, event: { type: 'text_delta', delta: 'journal answer' } }),
-        JSON.stringify({ v: 1, ts: 2, taskId: 'bg-route-1', engineId: 'zcode', seq: 1, event: { type: 'turn_end' } }),
-      ].join('\n') + '\n',
-      'utf-8',
-    )
-    writeFileSync(
-      join(tempDir, 'main.jsonl'),
-      `${subagentRegisteredEntry()}\n${subagentSettledEntry({
-        engine: 'zcode',
-        engineHandle: { poolKey: 'reviewer', sessionRef: { dbPath: '.zcode/cli/db/db.sqlite', sessionId: 's1' }, eventsPath },
-      })}\n`,
-      { flag: 'a' },
-    )
-
-    const { messages } = await createSvc(tempDir).getSubagentHistory(MAIN_SESSION_ID_m2, 'bg-route-1')
-
-    expect(messages[1]?.role).toBe('assistant')
-    expect(messages[1]?.content).toBe('journal answer')
   })
 
   it('keeps pi records on the existing JSONL chain (sessionFile missing → [])', async () => {
@@ -8098,7 +7739,6 @@ describe('normalizeSubagentStatus（[U6] 两态直出 + legacy 展示位合成�
     expect(warnSpy).not.toHaveBeenCalled()
   })
 })
-});
 });
 
 // ======================================================================
@@ -11069,6 +10709,7 @@ describe('MessageDispatcher occupancy 挂点', () => {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: (cwd) => workspace.record(cwd),
       getMessageBus: () => ({ publish } as unknown as IMessageBus),
+      outboxStore: memOutboxStore(),
     })
     cleanupRegistry = () => registry.disposeAll()
     const dispatcher = new MessageDispatcher(svc, pm, workspace, { publish } as unknown as IMessageBus)
@@ -11118,9 +10759,10 @@ describe('MessageDispatcher occupancy 挂点', () => {
     // 退役路径：send.rejected 广播（排队取代拒绝，D5）
     expect(frameTypes(publish)).not.toContain('send.rejected')
     expect(frameTypes(publish)).not.toContain('message.error') // busy 类拒绝不进错误气泡
-    // 迁移侧（§3.4 错误规格表「压缩中 direct 投递撞 Cannot submit...」行）：条目回 queued，
-    // compaction_end 后再投——持有而非失败/丢弃（D6 适配器 catch 面处置）
-    expect(registry.entries('s1')?.active[0]).toMatchObject({ state: 'queued' })
+    // 迁移侧（§3.4 错误规格表「压缩中 direct 投递撞 Cannot submit...」行）：条目留守
+    // （compaction_end 后再投——持有而非失败/丢弃，D6 适配器 catch 面处置）；条目状态
+    // 词表 = outbox pending（消息域收敛口径）
+    expect(registry.entries('s1')?.active[0]).toMatchObject({ state: 'pending' })
     // 帧序（[RT-4#10] 合并收尾）：投递路径起始写 dispatching → busy 类拒绝在 registry
     // promptAwaitingCompaction（classifyBusyRejection 分型）内复位 idle + 置
     // piCompactingBlocked（持有等 compaction_end）——显式收尾帧序列，而非旧的「零帧」
@@ -11132,14 +10774,14 @@ describe('MessageDispatcher occupancy 挂点', () => {
     expect(session.occupancy?.turn ?? 'idle').not.toBe('dispatching')
   })
 
-  it('#8b prompt 抛非 busy 错（auth 失败）→ message.error 保留（受理失败出口）+ 零 dispatching 置位（D-18）', async () => {
+  it('#8b prompt 抛非 busy 错（auth 失败）→ 零 message.error（首败上报改道 send envelope）+ 零 dispatching 置位（D-18）', async () => {
     const { dispatcher, publish, session } = makeDispatcher({ promptError: new Error('auth failed') })
     const result = await dispatcher.sendMessage('s1', 'hello')
     await flushDelivery()
-    // 受理口径（D9⑤）：提交成功返回；失败经内核失败出口异步广播（原 result.blocked=true 失真）
+    // 受理口径（D9⑤）：提交成功返回；消息域收敛后出站首败 = 承诺保留 outbox（lastError
+    // 落档）+ 启动校验同 id 重投，上报面 = send RPC envelope，不走 message.error 广播
     expect(result.blocked).toBe(false)
-    expect(frameTypes(publish)).toContain('message.error')
-    expect(String(publishedByType(publish, 'message.error')?.payload.message)).toContain('auth failed')
+    expect(frameTypes(publish)).not.toContain('message.error')
     // 帧序（[RT-4#10] 合并收尾）：投递路径起始写 dispatching → 非 busy 真失败由投递路径 catch 面
     // 收敛回 idle（不卡 dispatching）；原断言意图保留：终态不得停留 dispatching
     expect(occupancyFrames(publish)).toEqual([
@@ -11254,6 +10896,7 @@ describe('MessageDispatcher occupancy 挂点', () => {
       subscribeAgentSettled: () => () => {},
       recordWorkspace: (cwd) => workspace.record(cwd),
       getMessageBus: () => null,
+      outboxStore: memOutboxStore(),
     })
     cleanupRegistry = () => registry.disposeAll()
     const dispatcher = new MessageDispatcher(svc, { getClient: vi.fn(() => client) } as unknown as IProcessManager, workspace, undefined)
@@ -12873,9 +12516,9 @@ function makeHandler_m3() {
 
   const ctx = {
     send: vi.fn(),
-    // payload 用 unknown（非 Record<string, unknown>）：reply<T> 泛型让 payload 收窄为
+    // payload 用 unknown（非Record<string, unknown>）：reply<T> 泛型让 payload 收窄为
     // ServerMessageMap[T] union，组 A 把无 index signature 的 SkillCacheInvalidatedPayload 加进 union 后，
-    // 该 union 不再可赋值给 Record<string, unknown>（tsc 报 index signature 缺失）。unknown 类型安全
+    // 该 union 不再可赋值给Record<string, unknown>（tsc 报 index signature 缺失）。unknown 类型安全
     // （不假装知道 payload 形状），replies.push 不受影响（数组元素类型含 unknown）。
     reply: vi.fn((_ws: unknown, id: string | undefined, type: string, payload: unknown) => {
       replies.push({ id, type, payload })

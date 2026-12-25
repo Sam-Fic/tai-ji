@@ -82,7 +82,9 @@ export interface ReverseRequestFrame {
 export type ReverseResponseResult =
   /** 数据范围类：处理确认。 */
   | { ok: true }
-  /** 人机交互类（askUser）两阶段第一阶段：已受理，结果异步到达（R9-2）。 */
+  /** 共用形状：dialog 类请求（select/confirm/input/editor，判据 isDialogMethod）ack 两阶段
+   *  的第一段受理 ack（结果异步到达，R9-2）；fire-and-forget 类（notify/setStatus/setWidget/
+   *  setTitle/set_editor_text 及未知 method）的终局 UiResponse 本即 {ack:true}（只此一帧）。 */
   | { ack: true }
   /** 未实现或宿主未知的通道（宽容语义③：由 askUser 语境泛化到全通道——宿主对未知 host/* 通道回 unsupported，引擎自行降级）。 */
   | { unsupported: true };

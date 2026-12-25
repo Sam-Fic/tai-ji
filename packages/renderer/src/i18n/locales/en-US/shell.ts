@@ -13,7 +13,7 @@ export default {
   // info toast echoes the target id on success (terminal interaction sample / V3/V4
   // "toast receipt appears"); a rejection surfaces via useToast (reason + recovery
   // guidance). Neither path writes row state or flips optimistically (source of
-  // truth = extension SubagentRecordStore re-push).
+  // truth = extension SubagentStore re-push).
   hostCommand: {
     cancelDone: 'Canceled {target}',
     retryDone: 'Redispatched {target}',
@@ -23,6 +23,10 @@ export default {
     retryFailed: 'Retry failed: {error}. Retry in the session that owns this subagent',
     abortFailed: 'Abort failed: {error}. Retry in the session that owns this workflow',
     resumeFailed: 'Resume failed: {error}. Retry in the session that owns this workflow',
+    wfDiscardDone: 'Discarded workflow {target}',
+    wfDiscardFailed: 'Discard failed: {error}. Retry in the session that owns this workflow',
+    wfSetModelDone: 'Model set for workflow {target}',
+    wfSetModelFailed: 'Set model failed: {error}. Retry in the session that owns this workflow',
     noTargetSession: 'Action not performed: no target session found. Open a session and try again',
     missingArg: 'Button is missing the {param} argument (extension declaration)',
   },

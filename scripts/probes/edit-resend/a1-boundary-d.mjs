@@ -8,9 +8,9 @@
  *   D-before  卡住条目在信令前恢复并出站 → turn 置 dispatching（session 已忙）→ 信令前二次
  *              空闲复查命中 → busy 拒绝，零信令零树操作零投递（修复前形态 = nav 照发、M2 被
  *              树回退带离活跃链且静默消失）。
- *   D-after   卡住条目在 nav 之后、编辑稿之前出站（登记形态）→ 落在新 leaf 活跃链上，但内核
- *              条目态 = cancelled → 界面回滚气泡、模型看到文本（live ≠ reload，wave-2 文档
- *              登记面，非本探针裁决域）。
+ *   D-after   卡住条目在 nav 之后、编辑稿受理之后出站（登记形态）→ 落在新 leaf 活跃链上（晚于
+ *              编辑稿），且条目已离册（cancel 步作废）而模型仍看到文本（live ≠ reload，wave-2
+ *              文档登记面，非本探针裁决域）。
  *
  * 运行（cwd 任意）：
  *   cd <repo>/packages/runtime && pnpm exec tsx ../../scripts/probes/edit-resend/a1-boundary-d.mjs
@@ -44,10 +44,10 @@ async function releaseStuckFirst(g1, g2, h) {
   g2.resolve()
 }
 
-/** ③b 先放编排：nav 先回退，再放卡住条目（登记形态）。 */
+/** ③b 先放编排：nav 先回退，再放卡住条目（登记形态）——卡住条目在信令之后、受理之前恢复出站。 */
 async function releaseOrchestratorFirst(g2, g1, h) {
   g2.resolve()
-  await waitFor(() => h.stepLog.includes('nav-signal') && h.stepLog.includes('submit'))
+  await waitFor(() => h.stepLog.includes('nav-signal'))
   g1.resolve()
 }
 
@@ -63,16 +63,16 @@ function assertBeforeCase(h, reply, m2Entry, chain, navIdx, editIdx, navOccupanc
   check('D-before: nav 从未发出（occupancyAtPrompt 无 nav 记录）', navOccupancy === undefined, navOccupancy)
 }
 
-/** D-after 断言臂：登记形态（cancel 后出站仍发生）的顺序与终态面。 */
+/** D-after 断言臂：登记形态（cancel 后出站仍发生）的顺序与终态面（受理后置：编辑稿先出站、卡片条目后到）。 */
 function assertAfterCase(h, reply, m2Entry, editEntry, chain, navIdx, m2Idx, editIdx) {
   check('D-after: 编辑重发 reply ok（登记形态不受修复影响）', reply?.ok === true, JSON.stringify(reply))
-  check('D-after: prompt 序（nav → M2 → 编辑稿）', navIdx < m2Idx && m2Idx < editIdx, { m2Idx, navIdx, editIdx })
-  check('D-after: M2 内核最终态 cancelled（cancel 步作废而其出站仍会发生——登记的既有暴露面）',
-    h.stateOf(M2_UUID) === 'final:cancelled', h.stateOf(M2_UUID))
-  check('D-after: M2 在活跃链上且先于编辑稿（登记形态：顺序被破）', !!m2Entry && chain.includes(m2Entry.id) && chain.indexOf(m2Entry.id) < chain.indexOf(editEntry?.id),
+  check('D-after: prompt 序（nav → 编辑稿 → M2）', navIdx < editIdx && editIdx < m2Idx, { m2Idx, navIdx, editIdx })
+  check('D-after: M2 条目已离册（cancel 步作废）而其出站仍会发生——登记的既有暴露面',
+    h.stateOf(M2_UUID) === 'final:absent', h.stateOf(M2_UUID))
+  check('D-after: M2 在活跃链上且晚于编辑稿（登记形态：顺序被破）', !!m2Entry && chain.includes(m2Entry.id) && chain.indexOf(editEntry?.id) < chain.indexOf(m2Entry.id),
     { chain })
   check('D-after: 编辑稿落在活跃链上', !!editEntry && chain.includes(editEntry.id), { parentId: editEntry?.parentId, chain })
-  check('D-after: M2 文本在活跃链（模型可见）而内核态 cancelled（界面回滚）→ live ≠ reload', h.stateOf(M2_UUID) === 'final:cancelled' && chain.includes(m2Entry?.id))
+  check('D-after: M2 文本在活跃链（模型可见）而内核/outbox 均无条目 → live ≠ reload', h.stateOf(M2_UUID) === 'final:absent' && chain.includes(m2Entry?.id))
 }
 
 async function runScenario(order) {

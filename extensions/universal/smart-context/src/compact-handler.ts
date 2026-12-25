@@ -23,11 +23,12 @@
  * - 状态机（终态形态）：session 级「空闲 ⇄ 进行中」单态互斥，生成→校验→落盘是进行中内
  *   连续序列（无「已生成未落盘」独立态）；任务自持 AbortController。
  * - 事件取消（D3 第一层，SI4）：session_start(new/resume/fork) / session_shutdown /
- *   session_compact 到达即取消任务放弃结果；session_tree 仅观测告警（回退不取消）；
+ *   session_compact 到达即取消任务放弃结果；session_tree 仅观测告警（不取消在途任务，
+ *   回退分叉切走快照末端时由落盘前 branch-diverged 校验拒绝）；
  *   session_start(startup/reload) 不取消（reload 使扩展工厂重跑、内存态自清）。
  * - 落盘兜底校验 + appendCompaction 直调 + 档位重置补偿（U3：D3 第二层 / D2 / D6）：
- *   validateBackgroundPersist 三项校验（sessionId 一致 / 无被抢先 compaction / 收缩校验）
- *   任一失败放弃落盘；persistBackgroundCompaction 直调 sessionManager.appendCompaction
+ *   validateBackgroundPersist 校验（sessionId 一致 / 无被抢先 compaction / 快照末端仍在
+ *   当前活跃路径 / 收缩校验）任一失败放弃落盘；persistBackgroundCompaction 直调 sessionManager.appendCompaction
  *   （local 形状声明 + 存在性探测，fromHook=true 与同步接管一致）；落盘成功经回调清
  *   firedThresholds（D6，与 session_compact 监听共用）。落盘段跨 await 持有 ctx，整体包
  *   guardStaleCtx（C-pi-17：stale 放弃落盘回报 dropped、不递增熔断计数）。
@@ -67,6 +68,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { guardStaleCtx, isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
 import { createLogger } from "@zhushanwen/pi-extension-logger";
 import { resolveModel } from "@zhushanwen/pi-llm-shared";
+import { filterActivePath } from "@zhushanwen/pi-session-path";
 import { readFileSync } from "node:fs";
 
 import { callSameModelCompaction, projectTools } from "./llm.js";
@@ -111,16 +113,14 @@ export function createTakeoverState(): TakeoverState {
 export interface BackgroundTaskSnapshot {
 	/** 触发时刻 sessionId（D3 第二层校验①：落盘时须与触发时刻一致）。 */
 	sessionId: string;
-	/** 触发快照末端条目 id（观测/遗留字段：生产逻辑零消费——校验②由 compactionIds 集合判定承担，见其注释；测试快照断言在用）。 */
+	/** 触发快照在活跃路径上的末端条目 id：落盘时须仍在当前活跃路径内（同分支正常前进仍是祖先；回退分叉切走则拒绝落盘）。 */
 	lastEntryId: string;
 	/** 触发时刻上下文用量（观测/遗留字段：生产逻辑零消费——启动日志与触发线判定均取 launchTask 入参 usageTokens；语义以 preparation.tokensBefore 为准）。 */
 	tokens: number;
 	/**
-	 * 触发时刻 branch 上全部 compaction entry id（D3 第二层校验②的已知集合）：
-	 * 校验②落地为「当前 branch 上出现未知 id 的 compaction = 被抢先」——锚点条目可定位时
-	 * 与「快照末端之后区间扫描」等价（锚点之前的公共前缀条目 id 全部已知）；锚点被
-	 * navigateTree 回退丢弃时（V4：回退不取消、结果应正常落盘）区间无定义，集合判定
-	 * 是它的时序无关自然延伸（runlog U3 决策 A1）。
+	 * 触发时刻活跃路径上全部 compaction entry id（校验②的已知集合）：
+	 * 校验②落地为「当前活跃路径上出现未知 id 的 compaction = 被抢先」——时序无关的
+	 * 集合判定（被撤子树上的 compaction 已经 filterActivePath 裁剪，不进入该集合判定）。
 	 */
 	compactionIds: string[];
 	/**
@@ -176,14 +176,16 @@ export function isAutoCompactTriggered(tokens: number, contextWindow: number, ra
 
 /**
  * dropped 终局的细分原因（通知文案分派用）：dropped 本身只说明「本次结果未落盘」，不说明
- * 上下文是否被动过——preempted / session-mismatch 下上下文已被另一轮压缩或新会话改变，
- * 通知不得再声称「上下文保持原样」。
+ * 上下文是否被动过——preempted / session-mismatch / branch-diverged 下上下文已被另一轮压缩、
+ * 新会话或分支切换改变，通知不得再声称「上下文保持原样」。
  */
 export type DroppedReason =
 	/** 会话已切换（兜底校验① 或 stale ctx 代际防线命中）：本次结果未落盘，原会话不受影响。 */
 	| "session-mismatch"
 	/** 被其他压缩抢先：另一轮压缩已落盘，上下文已使用较新的压缩结果。 */
 	| "preempted"
+	/** 分支回退/切换：触发快照末端已离开当前活跃路径，结果未落盘、当前分支未写入本次摘要。 */
+	| "branch-diverged"
 	/** appendCompaction 写入接口不可用（RL3 探测失败）：结果未落盘，上下文保持原样。 */
 	| "persist-unavailable";
 
@@ -237,8 +239,8 @@ export interface BackgroundTaskSettlement {
 		/** 生成异常 → 失败通知（递增点③）。 */
 		| "error";
 	/**
-	 * outcome=dropped 时携带：放弃原因（通知文案分派——preempted / session-mismatch 下
-	 * 上下文已被另一轮压缩或新会话改变，通知不得声称「上下文保持原样」）。
+	 * outcome=dropped 时携带：放弃原因（通知文案分派——preempted / session-mismatch / branch-diverged 下
+	 * 上下文已被另一轮压缩、新会话或分支切换改变，通知不得声称「上下文保持原样」）。
 	 */
 	droppedReason?: DroppedReason;
 	/** 本次任务的模式（完成通知展示「压缩前后 token 数与模式」，D6）。 */
@@ -267,8 +269,10 @@ export interface BackgroundTaskSettlement {
 export type PersistCheckFailure =
 	/** 校验①：sessionId 与触发时刻不一致（会话已替换的兜底对账）。 */
 	| "session-mismatch"
-	/** 校验②：快照已知集合之外出现 compaction entry（被抢先压缩）。 */
+	/** 校验②：当前活跃路径上、快照已知集合之外出现 compaction entry（被抢先压缩）。 */
 	| "preempted"
+	/** 分支锚点校验：snapshot.lastEntryId 非空但已不在当前活跃路径 entriesNow 内（回退/切分支分叉）。 */
+	| "branch-diverged"
 	/** 校验③：摘要膨胀（isSummaryInflated，压缩无净收益）。 */
 	| "summary-inflated";
 
@@ -277,10 +281,11 @@ export type PersistCheckVerdict = { ok: true } | { ok: false; reason: PersistChe
 
 /**
  * 落盘兜底校验器（D3 第二层，覆盖事件取消与落盘之间的竞态窗口）：纯函数、可穷举单测（RL2）。
- * 三项任一失败放弃落盘、等下轮触发：
+ * entriesNow 语义 = 调用方经 filterActivePath 裁剪的当前活跃路径 entries。以下校验任一失败放弃落盘：
  * ①sessionId 与触发时刻一致（防御性——taiji 每 session 独立进程下无自然触发场景，护栏 pi 裸跑形态）；
- * ②当前 branch 上无快照已知集合之外的 compaction entry（被抢先的时序无关判定，runlog U3 决策 A1——
- *   锚点可定位时等价于「快照末端之后区间扫描」，锚点被回退丢弃时集合判定仍可裁决）；
+ * ②当前活跃路径 entriesNow 上无快照已知集合之外的 compaction entry（被抢先的时序无关判定）；
+ * 分支锚点校验：snapshot.lastEntryId 非空时须存在于 entriesNow——同分支正常前进时触发末端仍是
+ *   当前 leaf 祖先（放行），回退/切换分支将其切进被撤子树时（branch-diverged）拒绝跨分支落盘；
  * ③收缩校验 isSummaryInflated（SI6：摘要 token ≥ 被压段 token 即放弃，分母取触发快照预计算值）。
  */
 export function validateBackgroundPersist(
@@ -293,11 +298,15 @@ export function validateBackgroundPersist(
 	if (sessionIdNow !== snapshot.sessionId) {
 		return { ok: false, reason: "session-mismatch" };
 	}
-	// ②被抢先压缩：未知 id 的 compaction 必为触发后新增（触发时刻 branch 上的已知集合之外）
+	// ②被抢先压缩：当前活跃路径上未知 id 的 compaction 必为触发后新增（快照已知集合之外）
 	for (const entry of entriesNow) {
 		if (entry.type === "compaction" && !snapshot.compactionIds.includes(entry.id)) {
 			return { ok: false, reason: "preempted" };
 		}
+	}
+	// 分支锚点校验：触发末端离开当前活跃路径（回退/切分支分叉）→ 拒绝；同分支前进不受影响
+	if (snapshot.lastEntryId !== "" && !entriesNow.some((e) => e.id === snapshot.lastEntryId)) {
+		return { ok: false, reason: "branch-diverged" };
 	}
 	// ③收缩校验：摘要不小于被压段 → 落盘使上下文不降反升，放弃（膨胀段记录由调用方经回调共享）
 	const summaryTokens = estimateTextTokens(result.summary);
@@ -371,7 +380,7 @@ export function estimatePostCompactionTokens(ctx: ExtensionContext): number | un
 }
 
 /**
- * 落盘续段（U3 主体：存在性探测 → 三项兜底校验 → appendCompaction 直调 → 补偿回调）。
+ * 落盘续段（U3 主体：存在性探测 → 活跃路径裁剪与兜底校验 → appendCompaction 直调 → 补偿回调）。
  *
  * 探测（RL3）：`typeof === "function"` 存在性探测，缺失放弃落盘、记日志、不抛错（观察级依赖
  * UD1/UD8 的运行时对账；maybeStart 另有前置探测省生成费用，两处语义不同见其注释）。
@@ -404,10 +413,10 @@ export async function persistBackgroundCompaction(
 				return { outcome: "dropped", reason: "persist-unavailable" };
 			}
 
-			// D3 第二层：三项兜底校验（entriesNow 与 appendCompaction 之间无 await——单线程事件循环
+			// D3 第二层：活跃路径裁剪 + 兜底校验（entriesNow 与 appendCompaction 之间无 await——单线程事件循环
 			// 同步帧内连续执行，校验与落盘之间构造性无竞态）
 			const sessionIdNow = ctx.sessionManager.getSessionId();
-			const entriesNow = ctx.sessionManager.getEntries();
+			const entriesNow = filterActivePath(ctx.sessionManager);
 			const verdict = validateBackgroundPersist(snapshot, entriesNow, sessionIdNow, result);
 			if (!verdict.ok) {
 				if (verdict.reason === "summary-inflated") {
@@ -419,7 +428,7 @@ export async function persistBackgroundCompaction(
 					return "inflated";
 				}
 				debugLog(`background compaction persist rejected: ${verdict.reason} (sessionId=${snapshot.sessionId})`);
-				// 此处 reason 已 narrow 为 session-mismatch | preempted（summary-inflated 上面已分支）
+				// 此处 reason 已 narrow 为 session-mismatch | preempted | branch-diverged（summary-inflated 上面已分支）
 				return { outcome: "dropped", reason: verdict.reason };
 			}
 
@@ -596,7 +605,7 @@ export function buildBackgroundPreparation(
 function loadPreparationContext(ctx: ExtensionContext) {
 	let entries: readonly SessionEntry[];
 	try {
-		entries = ctx.sessionManager.getEntries();
+		entries = filterActivePath(ctx.sessionManager);
 	} catch (error) {
 		debugLog(`background preparation: entries read failed: ${toErrorMessage(error)}`);
 		return undefined;
@@ -727,7 +736,7 @@ export function createBackgroundCompactionManager(
 		const state = getState();
 		if (state.active) return false;
 
-		const entriesTail = ctx.sessionManager.getEntries();
+		const entriesTail = filterActivePath(ctx.sessionManager);
 		const snapshot: BackgroundTaskSnapshot = {
 			sessionId: ctx.sessionManager.getSessionId(),
 			lastEntryId: entriesTail[entriesTail.length - 1]?.id ?? "",
@@ -740,7 +749,7 @@ export function createBackgroundCompactionManager(
 		const abort = new AbortController();
 		const input: GenerationInput = {
 			preparation,
-			// 触发时刻快照（SI3）：branch 条目流随 preparation 组装自同一 entries 视图
+			// 触发时刻快照（SI3）：branch 条目流为当前活跃路径快照，与 preparation 同源裁剪
 			branchEntries: [...entriesTail],
 			customInstructions,
 			signal: abort.signal,

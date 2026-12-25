@@ -105,7 +105,7 @@ type EngineFrame = Record<string, unknown> & { id?: number | string; method?: st
 
 /**
  * 经 control 通道扮演引擎宿主：发送 engine-protocol 正向请求帧、应答反向请求
- * （host/* 反向通道是真实引擎生命周期的一部分：childSpawned/handleReady/streamDelta…）。
+ * （host/* 反向通道是真实引擎生命周期的一部分：childSpawned/streamDelta…）。
  */
 class ControlHost {
   readonly childPids: number[] = []
@@ -208,7 +208,7 @@ describe.skipIf(gatedSkip)(
         args: [],
         cwd: dataDir,
         envPrefixes: ['PI_'],
-        rootSessionId: ROOT_SID,
+        mainSessionId: ROOT_SID,
       }),
       'real-open',
     ))
@@ -236,7 +236,7 @@ describe.skipIf(gatedSkip)(
           cwd: dataDir,
           sessionDir: join(dataDir, 'subagent-sessions'),
           model: 'fake-provider/fake-model',
-          sessionRootId: ROOT_SID,
+          mainSessionId: ROOT_SID,
         },
       }, 45_000)
       // 假 pi 子进程 pid 经反向通道到达（真实 spawnEngineChild + 反向请求链）。
@@ -253,7 +253,7 @@ describe.skipIf(gatedSkip)(
         outcome: { content: string; usage?: { input: number } }
       }
       expect(runResult.handle.engineId).toBe('pi')
-      expect(runResult.handle.sessionRef.recordId).toBe('run-real-engine-1')
+      expect(runResult.handle.sessionRef.subagentId).toBe('run-real-engine-1')
       expect(runResult.outcome.content).toContain('real-engine-ok')
       expect(runResult.outcome.usage?.input).toBeGreaterThan(0)
 
@@ -276,11 +276,11 @@ describe.skipIf(gatedSkip)(
     }
   })
 
-  it('同通道连续两 run 同 recordId → seq 跨 run 接续（第二轮不判 degraded，live 流持续）', { timeout: 120_000 }, async () => {
-    // 回归 R2-B-U-1（真实写侧 → 真实读取侧）：workflow 成员复用会让同一 recordId 在
+  it('同通道连续两 run 同 subagentId → seq 跨 run 接续（第二轮不判 degraded，live 流持续）', { timeout: 120_000 }, async () => {
+    // 回归 R2-B-U-1（真实写侧 → 真实读取侧）：workflow 成员复用会让同一 subagentId 在
     // 后续 run 再次派发。写侧 seq 若 per-run 重置，读取侧 RecordMirror（生命周期 =
     // 通道/引擎进程）会把第二轮首帧判为空洞并永久停发 live 流。这里两轮 run 共用
-    // resume.recordId，断言 live chunk 持续增长且从未 degraded。
+    // resume.subagentId，断言 live chunk 持续增长且从未 degraded。
     const dataDir = await makeTmpDir('real-engine-reuse-')
     tmpDirs.push(dataDir)
     const fakePiDir = join(dataDir, 'fake-pi-bin')
@@ -305,7 +305,7 @@ describe.skipIf(gatedSkip)(
     await agent.opened
     agent.hello('real-engine-reuse-hello')
 
-    const reuseRecordId = 'rec-workflow-member-reuse'
+    const reuseSubagentId = 'rec-workflow-member-reuse'
     const opened = expectOpened(await agent.open(
       launchSpec({
         engineId: 'pi',
@@ -313,7 +313,7 @@ describe.skipIf(gatedSkip)(
         args: [],
         cwd: dataDir,
         envPrefixes: ['PI_'],
-        rootSessionId: ROOT_SID,
+        mainSessionId: ROOT_SID,
       }),
       'reuse-open',
     ))
@@ -329,9 +329,9 @@ describe.skipIf(gatedSkip)(
         cwd: dataDir,
         sessionDir: join(dataDir, 'subagent-sessions'),
         model: 'fake-provider/fake-model',
-        sessionRootId: ROOT_SID,
+        mainSessionId: ROOT_SID,
       },
-      resume: { recordId: reuseRecordId },
+      resume: { subagentId: reuseSubagentId },
     }, 45_000)
 
     try {
@@ -342,16 +342,16 @@ describe.skipIf(gatedSkip)(
       })
       expect(init.error).toBeUndefined()
 
-      // 第一轮 run：镜像 record 建立，live chunk 到达。假 pi 每轮固定发 2 条
+      // 第一轮 run：镜像子代理建立，live chunk 到达。假 pi 每轮固定发 2 条
       // text_delta（fixture 契约）；等满 2 条再取水位，排除「第一轮 fd3 帧迟到」
       // 被误算成第二轮产出的可能。
       const run1 = await runOnce('run-reuse-1', 10)
       expect(run1.error).toBeUndefined()
       await waitFor(() => chunkCount() >= 2, 'live chunks from first run')
       const chunksAfterRun1 = chunkCount()
-      expect(server.getStreamStateByRecord(ROOT_SID, reuseRecordId)?.degraded).toBeUndefined()
+      expect(server.getStreamStateByRecord(ROOT_SID, reuseSubagentId)?.degraded).toBeUndefined()
 
-      // 第二轮 run：同 recordId 再次派发——写侧 seq 接续，读取侧不得判 degraded；
+      // 第二轮 run：同 subagentId 再次派发——写侧 seq 接续，读取侧不得判 degraded；
       // 再等满 2 条增量 = 第二轮确实持续发布 live 流。
       const run2 = await runOnce('run-reuse-2', 11)
       expect(run2.error).toBeUndefined()
@@ -359,7 +359,7 @@ describe.skipIf(gatedSkip)(
         () => chunkCount() >= chunksAfterRun1 + 2,
         'live chunks continue on second run',
       )
-      expect(server.getStreamStateByRecord(ROOT_SID, reuseRecordId)?.degraded).toBeUndefined()
+      expect(server.getStreamStateByRecord(ROOT_SID, reuseSubagentId)?.degraded).toBeUndefined()
 
       // 收尾：dispose + engine_close → 真实引擎进程树回收
       const dispose = await host.request(3, 'dispose', {})

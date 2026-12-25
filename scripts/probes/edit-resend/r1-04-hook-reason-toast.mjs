@@ -66,7 +66,6 @@ function buildHarness({ editAndResendImpl }) {
   }
   const deps = {
     chatApi,
-    writeSegments: async () => undefined,
     getChatStore: () => chat,
     getSessionStore: () => ({ applySnapshot: () => {}, revive: () => {} }),
     getLiveStateStore: () => ({ applyLiveState: () => {}, liveStateOf: () => undefined, removeLiveState: () => {} }),

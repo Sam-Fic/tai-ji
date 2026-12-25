@@ -7,8 +7,9 @@
  *  ② WatchFetchFailureReason ↔ shared QuotaFetchFailureReason（九值词表）+ 派生表
  *    FETCH_FAILURE_REASONS 经 isFailureFetchReason 对联合词表全覆盖
  *  ③ command.ts GUI_DELIVERY_MARKER_TOKEN（投递标记 token 剥离镜像，SSOT = shared
- *    message.ts MSG_ID_TAG_RE）：骨架同构 + shared 全部身份形态（u- 前缀 / 裸 uuid /
- *    内核收养 m- / i 旗标大写 hex）被镜像整串命中——漏配 = GUI 传参多出一个 token（T1）
+ *    message-identity.ts MESSAGE_MARKER_PREFIX/SUFFIX + MESSAGE_ID_UUID_SEGMENT）：常量
+ *    与 uuid 段逐字同源 + 构造正则骨架（全串锚定，legacy u- 前缀只读兼容 + i 旗标
+ *    大小写归一；非 uuid 形态不剥）——漏配新形态 = GUI 传参多出一个 token（T1）
  *  ④ QUOTA_WATCH_CLI_FILENAME 产物文件名三处字面量（dmg-r2-6：TS 常量、
  *    bundle-extensions.mjs QUOTA_WATCH_CLI_OUTFILE、verify-staged-extensions.mjs
  *    EXTENSION_CLI_PRODUCTS 曾各自登记无对拍——TS 侧改值时既有 mjs 成对校验不红，
@@ -29,8 +30,6 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { MSG_ID_TAG_RE } from '@taiji/shared'
-
 import { isFailureFetchReason } from '../quota-watch/protocol.ts'
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
@@ -42,6 +41,7 @@ const QUOTA_WATCH_CONSTANTS_SRC = join(REPO_ROOT, 'extensions', 'universal', 'pr
 const BUNDLE_SCRIPT_SRC = join(REPO_ROOT, 'scripts', 'bundle-extensions.mjs')
 const VERIFY_STAGED_SCRIPT_SRC = join(REPO_ROOT, 'scripts', 'verify-staged-extensions.mjs')
 const SHARED_MESSAGE_SRC = join(REPO_ROOT, 'packages', 'shared', 'src', 'message.ts')
+const SHARED_IDENTITY_SRC = join(REPO_ROOT, 'packages', 'shared', 'src', 'message-identity.ts')
 const QUOTA_WATCH_CONTRACT_SRC = join(REPO_ROOT, 'packages', 'extension-protocol', 'src', 'contracts', 'quota-watch__finished.ts')
 
 /**
@@ -61,11 +61,36 @@ function extractUnionLiterals(src: string, label: string, typeName: string): str
   return literals
 }
 
-/** 从 command.ts 源文本提取 GUI_DELIVERY_MARKER_TOKEN 正则字面量（无旗标单行形态）。 */
-function extractMarkerTokenRegex(src: string): RegExp {
-  const m = src.match(/const GUI_DELIVERY_MARKER_TOKEN = (\/.*\/)\s*$/m)
-  if (!m) throw new Error('command.ts: 未找到 const GUI_DELIVERY_MARKER_TOKEN = /…/ 声明（改名 / 形态变化？）')
-  return new RegExp(m[1].slice(1, -1))
+/** 从 command.ts 源文本提取投递标记窄镜像（前后缀/uuid 段常量 + 构造正则模板与旗标）。 */
+function extractMarkerMirror(src: string): { prefix: string; suffix: string; segment: string; pattern: string; flags: string } {
+  const constLiteral = (name: string): string => {
+    const m = src.match(new RegExp(`const ${name} = '([^']+)'`))
+    if (!m) throw new Error(`command.ts: 未找到 const ${name} = '…' 声明（改名 / 形态变化？）`)
+    return m[1]!
+  }
+  const built = src.match(/const GUI_DELIVERY_MARKER_TOKEN = new RegExp\(\s*`([^`]+)`,\s*'([a-z]*)',?\s*\)/)
+  if (!built) throw new Error('command.ts: 未找到 const GUI_DELIVERY_MARKER_TOKEN = new RegExp(`…`, flags) 声明（改名 / 形态变化？）')
+  return {
+    prefix: constLiteral('MESSAGE_MARKER_PREFIX'),
+    suffix: constLiteral('MESSAGE_MARKER_SUFFIX'),
+    segment: constLiteral('MESSAGE_ID_UUID_SEGMENT'),
+    pattern: built[1]!,
+    flags: built[2]!,
+  }
+}
+
+/** 从 message-identity.ts 提取导出常量字面量（前后缀 SSOT）。 */
+function extractIdentityConst(src: string, name: string): string {
+  const m = src.match(new RegExp(`export const ${name} = '([^']+)'`))
+  if (!m) throw new Error(`message-identity.ts: 未找到 ${name} 字面量声明（改名 / 形态变化？）`)
+  return m[1]!
+}
+
+/** 从 message-identity.ts 提取 MESSAGE_ID_UUID_SEGMENT 段字面量（新单形态 uuid 段 SSOT）。 */
+function extractUuidSegmentFromIdentity(src: string): string {
+  const m = src.match(/export const MESSAGE_ID_UUID_SEGMENT = '([^']+)'/)
+  if (!m) throw new Error('message-identity.ts: 未找到 MESSAGE_ID_UUID_SEGMENT 字面量声明（改名 / 形态变化？）')
+  return m[1]
 }
 
 /** 从 quota-watch-constants.ts 提取 QUOTA_WATCH_CLI_FILENAME 单引号字面量（轴④）。 */
@@ -127,25 +152,34 @@ describe('quota-watch 跨进程词表 parity（dmg-r1-6）', () => {
     expect(isFailureFetchReason('no-such-reason')).toBe(false)
   })
 
-  it('③ command.ts 投递标记 token 镜像：骨架同构 + 覆盖 shared MSG_ID_TAG_RE 全部身份形态', () => {
-    const mirror = extractMarkerTokenRegex(commandSrc)
-    // 骨架同构：镜像锚定全串（tokenize 逐 token 判定），两端字面骨架与 shared 同源
-    expect(mirror.source.startsWith('^<!--taiji:msg:')).toBe(true)
-    expect(mirror.source.endsWith('-->$')).toBe(true)
-    expect(MSG_ID_TAG_RE.source.startsWith('<!--taiji:msg:')).toBe(true)
-    expect(MSG_ID_TAG_RE.source.endsWith('-->')).toBe(true)
-    // shared 承认的每个身份形态都必须被镜像整串命中（漏配 = 标记未被剥离，GUI 传参
-    // 多出一个 token，T1 真机实证的回归面）
+  it('③ command.ts 投递标记 token 窄镜像：常量与 shared message-identity 同源 + legacy u- 兼容', () => {
+    const mirror = extractMarkerMirror(commandSrc)
+    const identitySrc = readFileSync(SHARED_IDENTITY_SRC, 'utf8')
+    // 骨架同构：窄镜像前后缀常量逐字 = shared 单源（前缀字面量另由 check-cross-process-literals 登记）
+    expect(mirror.prefix).toBe(extractIdentityConst(identitySrc, 'MESSAGE_MARKER_PREFIX'))
+    expect(mirror.suffix).toBe(extractIdentityConst(identitySrc, 'MESSAGE_MARKER_SUFFIX'))
+    // uuid 段逐字 = shared 单形态段
+    expect(mirror.segment).toBe(extractUuidSegmentFromIdentity(identitySrc))
+    // 构造正则 = 常量拼接（全串锚定）；legacy u- 前缀与大小写归一进形态
+    expect(mirror.pattern).toBe('^${MESSAGE_MARKER_PREFIX}(?:u-)?${MESSAGE_ID_UUID_SEGMENT}${MESSAGE_MARKER_SUFFIX}$')
+    expect(mirror.flags).toBe('i')
+    const re = new RegExp(
+      mirror.pattern
+        .replace('${MESSAGE_MARKER_PREFIX}', mirror.prefix)
+        .replace('${MESSAGE_ID_UUID_SEGMENT}', mirror.segment)
+        .replace('${MESSAGE_MARKER_SUFFIX}', mirror.suffix),
+      mirror.flags,
+    )
     const uuid = '0f1e2d3c-4b5a-4978-8796-aabbccddeeff'
-    for (const marker of [
-      `<!--taiji:msg:u-${uuid}-->`,
-      `<!--taiji:msg:${uuid}-->`,
-      `<!--taiji:msg:m-ab12cd-34ef-->`,
-      `<!--taiji:msg:U-${uuid.toUpperCase()}-->`,
-    ]) {
-      expect(MSG_ID_TAG_RE.test(marker)).toBe(true)
-      expect(mirror.test(marker)).toBe(true)
-    }
+    // 新单形态（裸 uuid，GUI 唯一产生形态）整串命中（漏配 = 标记未被剥离，GUI 传参
+    // 多出一个 token，T1 真机实证的回归面）
+    expect(re.test(`<!--taiji:msg:${uuid}-->`)).toBe(true)
+    // legacy u- 前缀形态只读兼容（旧会话文本仍带它，同样剥离）；i 旗标容忍历史大写 hex
+    expect(re.test(`<!--taiji:msg:u-${uuid}-->`)).toBe(true)
+    expect(re.test(`<!--taiji:msg:${uuid.toUpperCase()}-->`)).toBe(true)
+    // 非 uuid 形态（旧 m- 收养）不剥；全串锚定（尾随字符不命中）
+    expect(re.test('<!--taiji:msg:m-ab12cd-34ef-->')).toBe(false)
+    expect(re.test(`<!--taiji:msg:${uuid}--> extra`)).toBe(false)
   })
 })
 

@@ -238,7 +238,7 @@ export interface CompactFailureNoticeInput {
 	outcome: "inflated" | "dropped" | "empty" | "error";
 	/**
 	 * outcome=dropped 时的细分原因（compact-handler 透传）：按实际终局分文案——
-	 * preempted / session-mismatch 下上下文已被另一轮压缩或新会话改变，不得声称「上下文保持原样」。
+	 * preempted / session-mismatch / branch-diverged 下上下文已被另一轮压缩、会话切换或分支回退改变，不得声称「上下文保持原样」。
 	 */
 	droppedReason?: DroppedReason;
 	/** outcome=error 时的错误消息。 */
@@ -252,7 +252,7 @@ export interface CompactFailureNoticeInput {
 /**
  * 失败原因行（按终局给短语与恢复动作）。「上下文保持原样」不是各终局共同的不变量——
  * 只对确认未触碰上下文的终局声明（inflated / empty / error / persist-unavailable）；
- * preempted / session-mismatch 下上下文已被另一轮压缩或新会话改变，文案如实描述发生了什么。
+ * preempted / session-mismatch / branch-diverged 下上下文已被另一轮压缩、会话切换或分支回退改变，文案如实描述发生了什么。
  */
 function compactFailureReasonLine(input: CompactFailureNoticeInput): string {
 	switch (input.outcome) {
@@ -264,6 +264,8 @@ function compactFailureReasonLine(input: CompactFailureNoticeInput): string {
 					return "后台压缩已放弃：另一轮压缩已先行落盘，上下文已使用该较新的压缩结果，本次结果未再写入。";
 				case "session-mismatch":
 					return "后台压缩已放弃：生成期间会话已切换，本次结果未落盘；当前会话的上下文不受本次压缩影响。";
+				case "branch-diverged":
+					return "后台压缩已放弃：生成期间会话回退或切换了分支，本次基于原分支的结果未落盘；当前分支上下文不受本次压缩影响。";
 				case "persist-unavailable":
 					return "后台压缩已放弃：会话存储的压缩写入接口不可用，结果未落盘，上下文保持原样。";
 				default:

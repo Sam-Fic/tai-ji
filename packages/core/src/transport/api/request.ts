@@ -18,7 +18,7 @@ import { send } from '../ws-client'
 import { notDeliveredError } from '../errors'
 
 /**
- * vid 门（shared vid-rpc-gate）：所有 RPC 必经 command，虚拟会话 id（subagent:/agentcall:，
+ * vid 门（shared vid-rpc-gate）：所有 RPC 必经 command，虚拟会话 id（subagent:，
  * 前端路由 key）在此统一拦截——可解析查询类改写为归属真实会话 id，其余 fail-fast。
  * 契约与登记清单（VID_RESOLVABLE_RPC）见 shared 模块头。真实 id 直通零干预；
  * mock 层不经 command 无此防护（mock 无 vid 场景）。

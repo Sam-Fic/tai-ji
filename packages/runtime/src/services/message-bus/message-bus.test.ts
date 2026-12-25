@@ -18,7 +18,7 @@
  * - TC9：publish 到非 OPEN（readyState!==1）ws 不发。
  * - TC10：state topic typeKey 覆盖（同 typeKey 新消息覆盖旧）。
  * - TC11：subscribe 返回 stateSnapshot（state topic last-value，含 D5-2 补全的
- *   session.state_changed 与修正的 session.workflowUpdate）。
+ *   session.state_changed）。
  * - D5-1：topicOf 分类表 + miss fallback=stream（R-07）。
  * - D5-1：transient 消息无 seq、不入 ring、不推进 seq 计数。
  * - D5-3/R-03：state+stream 混合 session 正常重连不误报 gap；ring 溢出后 gap=true 全量回放。
@@ -502,14 +502,12 @@ describe('MessageBus', () => {
     const cmds = createMockMessage('session.commands', { commands: [{ name: 'cmd' }] })
     const ctx = createMockMessage('context.update', { usagePercent: 42 })
     const subs = createMockMessage('session.subagents', { subagents: [{ subagentId: 's1' }] })
-    const wfUpdate = createMockMessage('session.workflowUpdate', { runId: 'w1', status: 'running' })
     const stateChanged = createMockMessage('session.state_changed', { modelId: 'm1', thinkingLevel: 'high' })
     const streamMsg = createMockMessage('message.complete', { text: 'stream' })
     bus.publish(sid, createMockMessage('session.commands', { commands: [] })) // 旧 commands，应被覆盖
     bus.publish(sid, cmds)
     bus.publish(sid, ctx)
     bus.publish(sid, subs)
-    bus.publish(sid, wfUpdate)
     bus.publish(sid, stateChanged)
     bus.publish(sid, streamMsg)
 
@@ -518,17 +516,16 @@ describe('MessageBus', () => {
     // snapshot 只含 stream 消息（D5-1：state 类不入 ring）
     expect(snapshot).toHaveLength(1)
     expect(snapshot[0]).toBe(streamMsg)
-    // 全部 7 条 publish 都分配 seq（state+stream 统一计数器）
-    expect(lastSeq).toBe(7)
-    // stateSnapshot 含 5 个 state topic 的最新值（按 typeKey 去重，旧 commands 已被 cmds 覆盖）
-    expect(stateSnapshot).toHaveLength(5)
+    // 全部 6 条 publish 都分配 seq（state+stream 统一计数器）
+    expect(lastSeq).toBe(6)
+    // stateSnapshot 含 4 个 state topic 的最新值（按 typeKey 去重，旧 commands 已被 cmds 覆盖）
+    expect(stateSnapshot).toHaveLength(4)
     // 按 type 检索（不依赖数组顺序）
     const findByType = (type: string): ServerMessage =>
       stateSnapshot.find((m) => m.type === type)!
     expect(findByType('session.commands')).toBe(cmds) // 最新 commands
     expect(findByType('context.update')).toBe(ctx)
     expect(findByType('session.subagents')).toBe(subs)
-    expect(findByType('session.workflowUpdate')).toBe(wfUpdate)
     expect(findByType('session.state_changed')).toBe(stateChanged)
     // streamMsg 不在 stateSnapshot（非 state topic）
     expect(stateSnapshot.find((m) => m.type === 'message.complete')).toBeUndefined()
@@ -561,7 +558,6 @@ describe('MessageBus', () => {
     expect(topicOf('session.commands')).toBe('state')
     expect(topicOf('context.update')).toBe('state')
     expect(topicOf('session.subagents')).toBe('state')
-    expect(topicOf('session.workflowUpdate')).toBe('state')
     expect(topicOf('session.state_changed')).toBe('state')
     // stream 类（抽样）
     expect(topicOf('message.message_start')).toBe('stream')
@@ -731,19 +727,18 @@ describe('MessageBus', () => {
     bus.publish(sid, createMockMessage('message.tool_call_start', { n: 2 })) // seq 4
     bus.publish(sid, createMockMessage('session.subagents', { subagents: [] })) // seq 5
     bus.publish(sid, createMockMessage('message.complete', { n: 3 })) // seq 6
-    bus.publish(sid, createMockMessage('session.workflowUpdate', { runId: 'w1' })) // seq 7
-    bus.publish(sid, createMockMessage('session.state_changed', { modelId: 'm1' })) // seq 8
+    bus.publish(sid, createMockMessage('session.state_changed', { modelId: 'm1' })) // seq 7
 
     const result = bus.subscribe(sid, createMockClient())
 
-    // 旧死 gauge（seqCounter > streamRing.length）在此场景恒真（8 > 3）会误报 gap；
+    // 旧死 gauge（seqCounter > streamRing.length）在此场景恒真（7 > 3）会误报 gap；
     // R-03 后 gap 由 handler 的 fromSeq < ring 最旧 seq 判定——正常重连（fromSeq = lastSeq）不误报。
-    expect(result.lastSeq).toBe(8) // state+stream 统一计数器
+    expect(result.lastSeq).toBe(7) // state+stream 统一计数器
     expect(result.snapshot).toHaveLength(3) // ring 只存 stream 类
-    expect(result.stateSnapshot).toHaveLength(5) // 5 个 state typeKey 的 last-value
+    expect(result.stateSnapshot).toHaveLength(4) // 4 个 state typeKey 的 last-value
     // 模拟 handler 判定（session-message-handler subscribe case 的同构表达式）
     expect(handlerGapFrom(result, result.lastSeq)).toBe(false)
-    // 快照完整：snapshot 是 3 条 stream（按 seq 顺序），stateSnapshot 是 5 条 state 最新值
+    // 快照完整：snapshot 是 3 条 stream（按 seq 顺序），stateSnapshot 是 4 条 state 最新值
     expect(result.snapshot.map((m) => m.seq)).toEqual([2, 4, 6])
     expect(result.snapshot.every((m) => m.type.startsWith('message.'))).toBe(true)
     const stateTypes = result.stateSnapshot.map((m) => m.type).sort()
@@ -752,7 +747,6 @@ describe('MessageBus', () => {
       'session.commands',
       'session.state_changed',
       'session.subagents',
-      'session.workflowUpdate',
     ])
   })
 
@@ -1090,12 +1084,15 @@ interface CoalescerRecorder { // oe-exempt:20261130:framework:ports/DI 契约接
   selective: Array<{ pick: (c: object) => ServerMessage }>
   targeted: Array<{ client: object; frame: ServerMessage }>
   observed: string[]
+  /** 最近一次经 broadcast 出站的帧（progress 累计口径断言用） */
+  lastFrame?: ServerMessage
 }
+const batchPayload = (f?: ServerMessage) => (f?.payload ?? {}) as { deltas?: unknown[]; progress?: unknown[] }
 
 function makeCoalescerHost(epoch = 3, seq = 0) {
-  const rec: CoalescerRecorder = { broadcast: [], selective: [], targeted: [], observed: [] }
+  const rec: CoalescerRecorder = { broadcast: [], selective: [], targeted: [], observed: [], lastFrame: undefined }
   const host = {
-    broadcast: (sid: string, frame: ServerMessage) => { rec.broadcast.push(frame.type) },
+    broadcast: (sid: string, frame: ServerMessage) => { rec.broadcast.push(frame.type); rec.lastFrame = frame },
     broadcastSelective: (sid: string, pick: (c: object) => ServerMessage) => { rec.selective.push({ pick }) },
     sendTo: (_sid: string, client: object, frame: ServerMessage) => { rec.targeted.push({ client, frame }) },
     observe: (sid: string, frame: ServerMessage) => { rec.observed.push(frame.type) },
@@ -1206,7 +1203,8 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
       subscribersOf: () => subscribers,
       seqOf: () => 0,
     }
-    const c = new DeltaBatchCoalescer(host)
+    // 阈值关闭：本例验证 body 订阅按 key 隔离，不验证 progress 字数阈值延迟
+    const c = new DeltaBatchCoalescer(host, 0)
     c.subscribeBody('s1', wsA, 'a-1', 0)
     c.registerSubscriber('s1', wsA, 0)
     c.acknowledge('s1', 0, wsA)
@@ -1225,7 +1223,8 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
       broadcastSelective: () => { throw new Error('selective path not expected') },
       observe: () => {}, subscribersOf: () => [a, b], seqOf: () => 0,
     }
-    const c = new DeltaBatchCoalescer(host)
+    // 阈值关闭：本例验证无订阅时全量 thinking delta 出站，不验证字数阈值延迟
+    const c = new DeltaBatchCoalescer(host, 0)
     c.registerSubscriber('s1', a, 0)
     c.registerSubscriber('s1', b, 0)
     c.acknowledge('s1', 0, a)
@@ -1240,11 +1239,120 @@ describe('DeltaBatchCoalescer 同拍合并', () => {
 
   it('无订阅时单 payload 快路（w09 TC-V1：一帧一次 stringify）', async () => {
     const { host, rec } = makeCoalescerHost()
-    const c = new DeltaBatchCoalescer(host)
+    // 阈值关闭：本例验证 stringify 次数，不验证字数阈值延迟
+    const c = new DeltaBatchCoalescer(host, 0)
     c.offer('s1', { key: 'a-1', contentIndex: 0, type: 'thinking', from: 0, text: 't' })
     await drainCoalescer()
     expect(rec.broadcast).toEqual(['message.delta_batch'])
     expect(rec.selective).toEqual([])
+  })
+})
+
+describe('DeltaBatchCoalescer progress-only 字数阈值延迟（thinking-liveness）', () => {
+  const think = (from: number, text: string, bytes?: number) => ({ key: 'a-1', contentIndex: 0, type: 'thinking' as const, from, text, ...(bytes !== undefined ? { bytes } : {}) })
+
+  it('未达阈值不出站；跨拍累加到阈值出一帧，progress.chars / bytes 为块内累计值', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host, 32)
+    c.offer('s1', think(0, '中文'))
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual([])
+    c.offer('s1', think(2, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaa')) // 累计 31 字
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual([])
+    c.offer('s1', think(31, 'bb')) // 累计 33 字 ≥ 32
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+    const frame = batchPayload(rec.lastFrame)
+    // bytes 回退口径 = 本批文本字节数（'中文' 6 + 29 + 2），三拍并成一批故等于块累计
+    expect(frame.progress).toEqual([{ key: 'a-1', contentIndex: 0, chars: 33, bytes: 37 }])
+    // 三条 delta 全在这一帧里（偏移锚连续）
+    expect(frame.deltas).toHaveLength(3)
+  })
+
+  it('批内出现 text delta 立即出站（正文流式不能等）', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host, 32)
+    c.offer('s1', think(0, 't'))
+    c.offer('s1', coalescerTextDelta('a-1', 0, 'x'))
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+  })
+
+  it('有人订阅该块正文（用户在读）→ 不延迟，按拍出站', async () => {
+    const wsA = { id: 'ws-a' }
+    const { host, rec } = makeCoalescerHost()
+    host.subscribersOf = () => [wsA]
+    const c = new DeltaBatchCoalescer(host, 32)
+    c.subscribeBody('s1', wsA, 'a-1', 0)
+    c.registerSubscriber('s1', wsA, 0)
+    c.acknowledge('s1', 0, wsA)
+    c.offer('s1', think(0, 't'))
+    await drainCoalescer()
+    expect(rec.targeted).toHaveLength(1)
+    expect(batchPayload(rec.targeted[0]!.frame).deltas).toHaveLength(1)
+  })
+
+  it('flushBefore 强刷不足阈值的 progress-only 批（非 delta 帧前顺序保证不变）', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host, 32)
+    c.offer('s1', think(0, 'tt'))
+    c.flushBefore('s1')
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+  })
+
+  it('阈值 0 = 每拍出站（旧行为）；dispose 丢弃延迟中的批', async () => {
+    const off = makeCoalescerHost()
+    new DeltaBatchCoalescer(off.host, 0).offer('s1', think(0, 't'))
+    await drainCoalescer()
+    expect(off.rec.broadcast).toEqual(['message.delta_batch'])
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host, 32)
+    c.offer('s1', think(0, 't'))
+    c.dispose('s1')
+    c.flushBefore('s1')
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual([])
+  })
+
+  it('bytes 取自 PendingDelta.bytes（tracker 累计口径），缺省回退本批字节数', async () => {
+    const withBytes = makeCoalescerHost()
+    const c1 = new DeltaBatchCoalescer(withBytes.host, 0)
+    c1.offer('s1', think(0, '中文', 6))
+    c1.offer('s1', think(2, 'a', 7))
+    await drainCoalescer()
+    expect(batchPayload(withBytes.rec.lastFrame).progress).toEqual([{ key: 'a-1', contentIndex: 0, chars: 3, bytes: 7 }])
+    const noBytes = makeCoalescerHost()
+    const c2 = new DeltaBatchCoalescer(noBytes.host, 0)
+    c2.offer('s1', think(0, '中文'))
+    await drainCoalescer()
+    expect(batchPayload(noBytes.rec.lastFrame).progress).toEqual([{ key: 'a-1', contentIndex: 0, chars: 2, bytes: 6 }])
+  })
+
+  it('默认阈值 10 字（与收端心跳衰减窗 HEARTBEAT_MS 同源约束）：9 字不出站，累计 10 字出站', async () => {
+    const { host, rec } = makeCoalescerHost()
+    const c = new DeltaBatchCoalescer(host)
+    c.offer('s1', think(0, '123456789'))
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual([])
+    c.offer('s1', think(9, '0'))
+    await drainCoalescer()
+    expect(rec.broadcast).toEqual(['message.delta_batch'])
+  })
+
+  it('扣留放行保留块内累计 bytes（不落到本批字节回退，progress 不重复）', async () => {
+    const { host, rec, primeLegacy } = makeConflationHost(1)
+    const c = new DeltaBatchCoalescer(host, 0)
+    primeLegacy(c)
+    // 前文已有 6 字节时 tracker 给的累计 bytes = 8，而本拍文本 'ab' 只有 2 字节。
+    c.offer('s1', think(2, 'ab', 8))
+    await drainCoalescer()
+    expect(rec.frames).toEqual([])
+    c.acknowledge('s1', 1)
+    expect(rec.frames).toHaveLength(1)
+    expect(batchPayload(rec.frames[0]!).progress).toEqual([{ key: 'a-1', contentIndex: 0, chars: 4, bytes: 8 }])
   })
 })
 

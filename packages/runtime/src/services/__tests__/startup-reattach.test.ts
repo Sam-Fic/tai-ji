@@ -6,7 +6,7 @@
  * - **A3 live 孤儿未收割完不 spawn**：收割 promise 未 resolve 时编排不启动 restore（假收割
  *   promise 控制时序）；收割 promise 意外 reject → 全部候选跳过退 lazy + 删 checkpoint
  *   （宁 lazy 不双持的防御侧）。
- * - **A5 reattach-skipped 逐 session**：staleness 命中 / restore 失败各自产生一条 journal
+ * - **A5 reattach-skipped 逐 session**：staleness 命中 / restore 失败各自产生一条运行日志
  *   记录（sessionId/reason 断言）。
  * - **A6 checkpoint 删除属主**：全部尝试完后文件被删（含全跳过/零候选/无 checkpoint 形态）。
  * - **组合根挂点**：index.ts 源码顺序断言——runStartupReattach 在 await server.start() 之后
@@ -21,7 +21,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { CrashJournalEvent, CrashJournalWriter } from '@taiji/shared'
+import type { CrashRunLogEvent, CrashLogWriter } from '@taiji/shared'
 import { RUN_CHECKPOINT_FILENAME as CHECKPOINT_FILENAME } from '@taiji/shared/paths'
 import { RuntimeCheckpointStore } from '../session/runtime-checkpoint.js'
 import type { RuntimeCheckpointEntry } from '../session/runtime-checkpoint.js'
@@ -76,8 +76,8 @@ function entry(overrides: Partial<RuntimeCheckpointEntry>): RuntimeCheckpointEnt
 
 interface Harness {
   store: RuntimeCheckpointStore
-  events: CrashJournalEvent[]
-  journal: CrashJournalWriter
+  events: CrashRunLogEvent[]
+  runLog: CrashLogWriter
   /** restore spy（vi.fn 实例，断言 toHaveBeenCalled* 直接可用）。 */
   restore: (sessionId: string) => Promise<unknown>
   checkpointPath: string
@@ -87,16 +87,16 @@ interface Harness {
 }
 
 function makeHarness(): Harness {
-  const events: CrashJournalEvent[] = []
-  const journal: CrashJournalWriter = { append: (e) => { events.push(e) } }
-  const store = new RuntimeCheckpointStore({ dir: runDir, now: () => T0, journal })
+  const events: CrashRunLogEvent[] = []
+  const runLog: CrashLogWriter = { append: (e) => { events.push(e) } }
+  const store = new RuntimeCheckpointStore({ dir: runDir, now: () => T0, runLog })
   let settleHarvest: () => void = () => {}
   const harvestPromise = new Promise<void>((resolve) => { settleHarvest = resolve })
   const restore = vi.fn(async (_sessionId: string) => undefined)
   return {
     store,
     events,
-    journal,
+    runLog,
     restore,
     checkpointPath: join(runDir, CHECKPOINT_FILENAME),
     settleHarvest,
@@ -113,10 +113,10 @@ function makeDeps(h: Harness, overrides: Partial<StartupReattachDeps> = {}): Sta
   }
 }
 
-/** 编排选项基线：journal/checkpoint 注入 + 文件存在性恒真（非 staleness 用例的探针免建真实文件）。 */
+/** 编排选项基线：运行日志/checkpoint 注入 + 文件存在性恒真（非 staleness 用例的探针免建真实文件）。 */
 function makeOptions(h: Harness, overrides: Partial<StartupReattachOptions> = {}): StartupReattachOptions {
   return {
-    journal: h.journal,
+    runLog: h.runLog,
     checkpoint: h.store,
     fileExists: () => true,
     ...overrides,
@@ -138,7 +138,7 @@ function seed(h: Harness, entries: RuntimeCheckpointEntry[]): void {
   }
 }
 
-function skipEvents(events: CrashJournalEvent[]): CrashJournalEvent[] {
+function skipEvents(events: CrashRunLogEvent[]): CrashRunLogEvent[] {
   return events.filter((e) => e.event === 'reattach-skipped')
 }
 
@@ -191,7 +191,7 @@ describe('A3 收割等待（P9 消灭双持）', () => {
 })
 
 // ─────────────────────────────────────────────────────────────────────────────
-// A5 reattach-skipped 逐 session journal 记录
+// A5 reattach-skipped 逐 session 运行日志记录
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('A5 reattach-skipped 事件（逐 session 一条）', () => {

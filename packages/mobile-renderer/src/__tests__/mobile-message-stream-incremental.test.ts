@@ -336,8 +336,8 @@ describe('组件级接线（真实 store 流式帧 → renderItems → Virtualiz
   })
 
   it('切 session：各自内容独立渲染不串台（分区隔离的用户可见面）', async () => {
-    chatStore.appendUser(SID, [{ type: 'text', text: '甲会话提问' }])
-    chatStore.appendUser('sid-incr-comp-b', [{ type: 'text', text: '乙会话提问' }])
+    chatStore.appendUser(SID, [{ type: 'text', text: '甲会话提问' }], 'm-incr-1')
+    chatStore.appendUser('sid-incr-comp-b', [{ type: 'text', text: '乙会话提问' }], 'm-incr-2')
     const wrapper = mountStream(SID)
     await flushPromises()
     expect(wrapper.text()).toContain('甲会话提问')

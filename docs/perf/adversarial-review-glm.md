@@ -28,7 +28,7 @@
 |---|---|---|---|---|---|
 | +0..10s | 71–100% | 27%（首 1.3s 为 Profiler.start 的大 delta） | 0 | — | 空闲（session restore / 等待） |
 | +10..50s（阶段 A） | 55–68% | 8–12% | 24–34% | truncate/stripMarkdown/previewText 从 0 **线性**增长到 ~0.09/5s；scrollTo ~0.2/5s；sync ≈ 0.0001/s；DOMPurify.sanitize ≈ 0 | **流式前 ~60%**：fence 未闭合，代码块只是一行 `typescript` 占位，**DOM 很小**；成本主要是对全文的 O(n) 派生 + 跟底 scrollTo |
-| +50..55s | 21% | 4% | 74% | findNextMatchSync 1.16s（shiki） | **fence 闭合 → 600 行代码块一次性高亮 + 物化** |
+| +50..55s | 21% | 4% | 74% | findNextMatchSync 1.16s（shiki） | **fence 闭合 → 600 行代码块一次性高亮 + 落盘** |
 | +55..80s（阶段 B） | **0–1%** | **19–41%** | 57–80% | truncate/stripMarkdown/previewText **跳到 ~0.2/5s 且持平**；sync 0.08–0.28/5s；DOMPurify 出现 | **流式后 40%**：DOM 变大（高亮代码块进前缀缓存），(program) 翻 3 倍 |
 | +80..82.7s | 100% | 0 | 0 | — | 流结束 |
 
@@ -119,7 +119,7 @@ runtime profile 时间线：+10..15s 一个 **32% busy 的突发**（ruleMatches
 
 - **ApplyBackpressure ≠ 「帧生产快于显示的积压」**：`CALayerTreeCoordinator::ApplyBackpressure::GL` 是 GPU 主线程阻塞等待上一帧被显示（p50 16.0ms = 一个 vsync）。它出现说明 GPU 在**等显示**，是 vsync 节流的正常形态；把它记为「饱和运行」是把 sleep 记成 work。真正的 GPU 主线程工作（raster 5.9s + 命令缓冲/绘制 ≈ 5s）占窗 32%。
 - **Present 12.02s 与 #1 是同一 12 秒**（660 次 Present ↔ 660 次 ApplyBackpressure::GL，一一嵌套）——榜上 #1/#2 重复计分。
-- **「raster = 文本增量失效 + 代码块 + blur backdrop」无证据**：trace 只覆盖 fence 闭合前（占位期，DOM 很小），代码块根本没物化；`Layerize` 0.83s 是整个窗的全部层化成本，无法从中分出 blur。GPU-6/7 对 EdgeFade 的 GPU 归因在本次数据里**不可证**。
+- **「raster = 文本增量失效 + 代码块 + blur backdrop」无证据**：trace 只覆盖 fence 闭合前（占位期，DOM 很小），代码块根本没落盘；`Layerize` 0.83s 是整个窗的全部层化成本，无法从中分出 blur。GPU-6/7 对 EdgeFade 的 GPU 归因在本次数据里**不可证**。
 - **「(idle)/(program)」**：报告对 (program) 13.1s 零解释。它在 V8 profile 里是 `(root)` 的直接子节点（`node-parents.mjs`：distinct chains = 1），即 **采样时栈上没有任何 JS 帧、VM 状态又不是 IDLE/GC** 的样本——在 renderer 主线程上对应「非 JS 的原生工作 / 嵌入器调 V8 API」；它随阶段 B（大 DOM）从 10% 跳到 34–41%，与原生渲染/布局工作量同步变化，而 trace 侧 `devtools.timeline` 只能解释主线程 6.81s/33.67s（20%），说明 **V8 CPU profile 既看不到 Blink 布局/绘制（在 (idle) 或 (program) 里），trace 的 timeline 类别也没开全**——两套工具都没覆盖主线程原生渲染这一大块。(program) 应在报告中显式登记为「未归因的 16%（阶段 B 34–41%）」而不是从占用率里抹掉。
 
 ### C2. UserBubble 每 delta 重渲染的根因——诊断正确，但量级与解法都有更优

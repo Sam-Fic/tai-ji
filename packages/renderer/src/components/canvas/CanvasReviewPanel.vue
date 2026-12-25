@@ -10,12 +10,11 @@
 <template>
   <div class="flex flex-col gap-3" data-testid="canvas-review-panel">
     <template v-if="state.review === null">
-      <p class="text-[length:var(--text-xs)] leading-relaxed text-neutral-mid" data-testid="canvas-review-empty">
-        {{ t('panel.canvas.reviewEmpty') }}
-      </p>
-      <Button variant="default" size="sm" class="self-start" data-testid="canvas-review-request" @click="emit('request-review')">
-        {{ t('panel.canvas.reviewRequest') }}
-      </Button>
+      <EmptyState :icon="ShieldQuestion" :title="t('panel.canvas.reviewEmpty')" variant="compact" test-id="canvas-review-empty">
+        <Button variant="default" size="sm" class="self-start" data-testid="canvas-review-request" @click="emit('request-review')">
+          {{ t('panel.canvas.reviewRequest') }}
+        </Button>
+      </EmptyState>
     </template>
 
     <template v-else>
@@ -50,7 +49,7 @@
         class="flex flex-col gap-1.5 border-t border-hairline pt-2.5"
         :data-testid="`canvas-review-round-${group.round}`"
       >
-        <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">
+        <p class="font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">
           {{ t('panel.canvas.reviewRoundTitle', { round: group.round }) }}
         </p>
         <div
@@ -99,6 +98,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CanvasState, ReviewEntry, ReviewReportStatus } from '@zhushanwen/extension-protocol'
+import { ShieldQuestion } from '@lucide/vue'
+import { EmptyState } from '@taiji/ui'
 import { Button } from '@/components/ui/button'
 import type { CanvasOpKind } from './canvas-ops'
 

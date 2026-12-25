@@ -15,7 +15,7 @@ import { executeOptionsToEngineTaskSpec } from "../host-task-spec.ts";
 import type { ExecuteOptions } from "../../assembly/types.ts";
 
 function baseOpts(): ExecuteOptions {
-  return { taskPrompt: "do work", slug: "map-test" };
+  return { task: "do work", slug: "map-test" };
 }
 
 describe("executeOptionsToEngineTaskSpec（ExecuteOptions → AgentCallOpts 直译）", () => {

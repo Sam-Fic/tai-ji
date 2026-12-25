@@ -7,7 +7,7 @@
  * 消费零改动。
  */
 import type { SessionViewSnapshot } from '@taiji/shared'
-import type { ChatApiPort, WriteSegmentsFn } from './api-port'
+import type { ChatApiPort } from './api-port'
 import type { ChatStoreInstance } from './store'
 // AC10：跨域只经公开 index API（禁相对路径跨域 import）
 import type { SessionLiveState } from '@taiji/core/domain/session'
@@ -80,17 +80,16 @@ export interface EnsureStreamSubDeps {
  * createUseChat factory 的依赖注入接口。
  *
  * - chatApi：chat 域后端唯一通道（IF6 ChatApiPort）
- * - writeSegments：写 segments.json sidecar（session 域 RPC，useChat 消费者）
  * - getChatStore/getSessionStore/getLiveStateStore：getter 函数（延迟调用，规避 pinia/composable
  *   必须在 setup 上下文调用的约束；factory 调用时机与 store 实例化解耦）
  * - getLiveStateStore：状态层（会话运行时状态按 id 寄存；W1 起 modelId/thinkingLevel 的
  *   唯一写入口，写入路径与导航列表无关）
  * - toast/t：壳层 UI/i18n 注入（core 不绑 toast/i18n 实现）
  * [投递所有权内核 u3b] getCompactQueue 成员已随 defer 队列状态机退役摘除。
+ * [消息域重构] writeSegments 注入面已摘除（RPC 退役：sidecar 归 runtime 受理时直写）。
  */
 export interface UseChatDeps {
   chatApi: ChatApiPort
-  writeSegments: WriteSegmentsFn
   getChatStore: () => ChatStoreInstance
   getSessionStore: () => SessionStoreLike
   /** 状态层（会话运行时状态按 id 寄存）：session.* 状态帧的唯一落点（W1） */

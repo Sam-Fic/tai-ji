@@ -16,7 +16,7 @@
 import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import type { CrashJournalSystemReport } from '@taiji/shared'
+import type { CrashLogSystemReport } from '@taiji/shared'
 
 /** 已知退出码 → 语义提示（提示非诊断；未登记值返回 null，不猜）。 */
 const EXIT_CODE_HINTS: Record<number, string> = {
@@ -59,7 +59,7 @@ const HEADER_READ_BYTES = 2048
 export function findLatestSystemReport(
   processId: number | null | undefined,
   deps?: { homeDir?: string },
-): CrashJournalSystemReport | null {
+): CrashLogSystemReport | null {
   if (process.platform !== 'darwin') return null
   if (typeof processId !== 'number' || !Number.isFinite(processId)) return null
   try {

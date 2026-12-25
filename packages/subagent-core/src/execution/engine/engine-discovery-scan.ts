@@ -29,6 +29,8 @@
 
 import * as path from "node:path";
 
+import { GLOBAL_SLOT_KEYS } from "../../shared/global-slots.ts";
+
 import { CONSERVATIVE_CAPABILITIES } from "./engine-manifest.ts";
 import {
   canExecute,
@@ -159,10 +161,20 @@ export function scanEngines(opts: DiscoverEnginesOptions): DiscoveryScanResult {
 }
 
 /**
- * 历史发现装载的引擎 id 集（模块级；供 syncEnginesFile 派生视图生成时从注册表快照剔除
- * 历史装载——派生视图逻辑与装载逻辑同 bundle 闭包，无跨模块实例副本问题）。
+ * 历史发现装载的引擎 id 集（globalThis 槽；供 syncEnginesFile 派生视图生成时从注册表快照剔除
+ * 历史装载——跨 dist 主/子入口 bundle 共享同一集合，避免装载写在一侧、派生读在另一侧）。
  */
-const loadedDiscoveryIdSet = new Set<string>();
+type LoadedDiscoverySlot = { ids: Set<string> };
+const LOADED_DISCOVERY_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.engineDiscoveryLoadedIds);
+
+function getLoadedDiscoverySlot(): LoadedDiscoverySlot {
+  let slot = Reflect.get(globalThis, LOADED_DISCOVERY_SLOT_KEY) as LoadedDiscoverySlot | undefined;
+  if (!slot) {
+    slot = { ids: new Set<string>() };
+    Reflect.set(globalThis, LOADED_DISCOVERY_SLOT_KEY, slot);
+  }
+  return slot;
+}
 
 /**
  * 扫描 + 装载：descriptor 经 registerEngineDescriptor 进注册表（幂等覆盖——重复扫描
@@ -174,7 +186,7 @@ export function discoverAndRegisterEngines(opts: DiscoverEnginesOptions): Discov
   for (const entry of result.discovered) {
     const existed = hasEngine(entry.id);
     registerEngineDescriptor(entry.id, entry.descriptor);
-    loadedDiscoveryIdSet.add(entry.id);
+    getLoadedDiscoverySlot().ids.add(entry.id);
     if (existed) {
       logger.debug(
         `[engine-discovery] engine '${entry.id}' descriptor overwritten in registry ` +
@@ -189,7 +201,7 @@ export function discoverAndRegisterEngines(opts: DiscoverEnginesOptions): Discov
  * 历史发现装载的引擎 id 快照（派生视图源计算消费方，见 engine-discovery.ts）。
  */
 export function loadedDiscoveryIds(): string[] {
-  return [...loadedDiscoveryIdSet];
+  return [...getLoadedDiscoverySlot().ids];
 }
 
 /**
@@ -204,7 +216,7 @@ export function ensureEngineDiscovered(id: string, opts: DiscoverEnginesOptions)
 }
 
 /**
- * 引擎续聊（conversation）能力派生——「这个引擎的 record 能否接收 GUI composer 输入」
+ * 引擎续聊（conversation）能力派生——「这个引擎的子代理能否接收 GUI composer 输入」
  * 的单一判据。GUI 侧 composer 可见性按本派生位出（subagent-composer），不按引擎 id
  * 硬编码；宿主编排 message 资格门（engineSupportsConversation）消费同一能力轴，
  * 两侧判据同源（manifest capabilities），不产生声明漂移。
@@ -224,7 +236,7 @@ export function engineConversationCapable(engineId: string | undefined): boolean
  * 引擎模型翻译表读侧（[engine-ref-translation D5] 声明表的宿主投影辅助，与
  * engineConversationCapable 同族的 descriptor 派生位）：manifest `modelTranslation`
  * 声明（pi 词汇 provider 段 → 本引擎原生 provider 段）原样透出，供宿主侧做反向
- * 显示翻译（引擎原生 ref → pi 词汇——record 盖章值是翻译后 ref，展示链全程 pi
+ * 显示翻译（引擎原生 ref → pi 词汇——子代理盖章值是翻译后 ref，展示链全程 pi
  * 词汇，消费方 = runtime run 详情增强的注入侧）。
  *
  * 判定：descriptor.cli 的 manifest 快照表原样返回（引用透传，表不可变约定与

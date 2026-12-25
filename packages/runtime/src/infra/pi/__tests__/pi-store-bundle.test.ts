@@ -1418,14 +1418,14 @@ describe('既有坏条目保留与合并', () => {
     expect(after.mcpServers['newer']).toEqual({ command: 'n' })
   })
 
-  it('record 形坏条目（缺传输但有外键）经表单编辑补全后外键保留（合并底生效）', () => {
+  it('子代理形坏条目（缺传输但有外键）经表单编辑补全后外键保留（合并底生效）', () => {
     useFile({ mcpServers: { broken: { timeout: 5 } } })
     expect(() => updateMcpServer('broken', stdio('fixed', { description: 'repaired' }))).not.toThrow()
     const snap = readMcpServers()
     expect(snap.servers[0]!.config).toEqual({ timeout: 5, command: 'fixed', description: 'repaired' })
   })
 
-  it('非 record 坏条目经表单编辑 = 以空为底重建（修复坏条目的正当通道）', () => {
+  it('非子代理坏条目经表单编辑 = 以空为底重建（修复坏条目的正当通道）', () => {
     useFile({ mcpServers: { weird: 'oops' } })
     expect(() => updateMcpServer('weird', stdio('fixed'))).not.toThrow()
     const snap = readMcpServers()

@@ -15,15 +15,15 @@
  *
  *     回填驱动口径（重启 vs 直驱）：生产回填点在 main 启动单次扫描（main.ts ④，
  *     实例生命周期由调用方管理，探针不重启实例），降级为「node 直驱 backfillMinidumpSummaries
- *     对 tmp pendingDir+journal 跑一遍」——子进程 `node --import tsx` import 真实模块
+ *     对 tmp pendingDir+运行日志跑一遍」——子进程 `node --import tsx` import 真实模块
  *     apps/electron/main/diagnostics/minidump-backfill.ts（依赖仅 node:fs/path，
- *     @taiji/shared 为 type-only import 不落运行时），journal writer 以生产
- *     CrashJournalFileWriter.append 的行形态逐字段对齐（单行 JSON.stringify + ts 缺省补
- *     ISO 时刻，apps/electron/main/logs/crash-journal.ts）。断言 tmp journal 新增行
+ *     @taiji/shared 为 type-only import 不落运行时），运行日志 writer 以生产
+ *     CrashLogFileWriter.append 的行形态逐字段对齐（单行 JSON.stringify + ts 缺省补
+ *     ISO 时刻，apps/electron/main/logs/crash-log.ts）。断言 tmp 运行日志新增行
  *     event=crash、reason=oom、minidumpSummary.v8OomLocation / pid / ptype / layer 与
- *     合成真值逐字往返。回填幂等（已回填文件名从 journal 读集合跳过），本探针 dump 名
+ *     合成真值逐字往返。回填幂等（已回填文件名从运行日志读集合跳过），本探针 dump 名
  *     唯一带 probe-t17-synthetic 标记；tmp 目录在 finally 整树清理（P-08-4：合成 crash
- *     行不落实例真 journal——pid=探针进程的合成行与真实崩溃行无差别，永久留存 = 取证
+ *     行不落实例真运行日志——pid=探针进程的合成行与真实崩溃行无差别，永久留存 = 取证
  *     面污染）。
  *
  * 前置（验收流程保证，探针不起实例、不杀进程）：dev 实例运行中；本探针不需要 faux
@@ -144,25 +144,25 @@ function makeHeapSampleWatcher (dataDir) {
 class RefusalError extends Error {}
 
 /** 回填子进程脚本：import 真实 minidump-backfill.ts（TS 由 --import tsx 编译），
- *  journal writer 与生产 CrashJournalFileWriter.append 行形态逐字段对齐。 */
+ *  运行日志 writer 与生产 CrashLogFileWriter.append 行形态逐字段对齐。 */
 const BACKFILL_CHILD_SOURCE = `import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 const mod = await import(process.env.T17_MODULE_URL)
-const journalPath = process.env.T17_JOURNAL_PATH
-mkdirSync(dirname(journalPath), { recursive: true })
-const journal = { append (e) {
+const runLogPath = process.env.T17_RUN_LOG_PATH
+mkdirSync(dirname(runLogPath), { recursive: true })
+const run log = { append (e) {
   const normalized = e.ts ? e : { ...e, ts: new Date().toISOString() }
-  appendFileSync(journalPath, JSON.stringify(normalized) + '\\n')
+  appendFileSync(runLogPath, JSON.stringify(normalized) + '\\n')
 } }
 const appended = mod.backfillMinidumpSummaries({
   pendingDir: process.env.T17_PENDING_DIR,
-  journalPath,
-  journal,
+  runLogPath,
+  run log,
 })
 console.log('T17_BACKFILL_APPENDED=' + appended.appended)
 `
 
-function runBackfillChild (repoRoot, pendingDir, journalPath) {
+function runBackfillChild (repoRoot, pendingDir, runLogPath) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 't17-backfill-'))
   const childPath = path.join(tmpDir, 'run.mjs')
   fs.writeFileSync(childPath, BACKFILL_CHILD_SOURCE)
@@ -171,7 +171,7 @@ function runBackfillChild (repoRoot, pendingDir, journalPath) {
     cwd: repoRoot,
     encoding: 'utf8',
     timeout: timeoutMs,
-    env: { ...process.env, T17_MODULE_URL: moduleUrl, T17_PENDING_DIR: pendingDir, T17_JOURNAL_PATH: journalPath },
+    env: { ...process.env, T17_MODULE_URL: moduleUrl, T17_PENDING_DIR: pendingDir, T17_RUN_LOG_PATH: runLogPath },
   })
   const cleanup = () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch { /* tmp 残留无害 */ } }
   if (r.error || r.status !== 0) {
@@ -188,8 +188,8 @@ function runBackfillChild (repoRoot, pendingDir, journalPath) {
   return Number(mark[1])
 }
 
-function journalLines (journalPath) {
-  try { return fs.readFileSync(journalPath, 'utf8').split('\n').filter((l) => l.trim().length > 0) } catch { return [] }
+function runLogLines (runLogPath) {
+  try { return fs.readFileSync(runLogPath, 'utf8').split('\n').filter((l) => l.trim().length > 0) } catch { return [] }
 }
 
 // ── 主流程 ──────────────────────────────────────────────────────────────────
@@ -275,33 +275,33 @@ console.log(`[t17] heap-sample 行字段齐全：workingSetSizeKB=${sample.meta.
   + `lruTrackedCount=${sample.meta.lruTrackedCount} totalMessages=${sample.meta.totalMessages}`)
 
 // ② minidump 启动回填：合成 .dmp（形态 A 主夹具 + 形态 B 第二夹具）→ 真实模块直驱 →
-// tmp 隔离 pendingDir/journal 新行断言（P-08-4：不再碰实例数据目录——原实现写真
+// tmp 隔离 pendingDir/运行日志新行断言（P-08-4：不再碰实例数据目录——原实现写真
 // pendingDir 并把合成 crash 行永久留在真 crashes/main.jsonl，pid=探针进程的合成行与
-// 真实崩溃行无差别 = 取证面污染）。两夹具共用同一 tmp journal：第二夹具回填时
-// backfillMinidumpSummaries 从 journal 已有行读幂等集（真 journal 回读语义的 tmp 复刻），
+// 真实崩溃行无差别 = 取证面污染）。两夹具共用同一 tmp 运行日志：第二夹具回填时
+// backfillMinidumpSummaries 从运行日志已有行读幂等集（真运行日志回读语义的 tmp 复刻），
 // 新 dump 名仍被回填。
 const backfillTmp = fs.mkdtempSync(path.join(os.tmpdir(), 't17-backfill-'))
 const pendingDir = path.join(backfillTmp, 'crash-dumps', 'pending')
-const journalPath = path.join(backfillTmp, 'logs', 'crashes', 'main.jsonl')
+const runLogPath = path.join(backfillTmp, 'logs', 'crashes', 'main.jsonl')
 fs.mkdirSync(pendingDir, { recursive: true })
 
-/** 单夹具回填断言：写入 → 直驱回填 → tmp journal 新增行与合成真值逐字段比对。 */
+/** 单夹具回填断言：写入 → 直驱回填 → tmp 运行日志新增行与合成真值逐字段比对。 */
 function runBackfillCase (variantLabel, dump) {
-  const linesBefore = journalLines(journalPath).length
+  const linesBefore = runLogLines(runLogPath).length
   const dumpPath = path.join(pendingDir, dump.name)
   fs.writeFileSync(dumpPath, dump.buffer)
   let appended
   try {
-    appended = runBackfillChild(repoRoot, pendingDir, journalPath)
+    appended = runBackfillChild(repoRoot, pendingDir, runLogPath)
   } finally {
     try { fs.rmSync(dumpPath, { force: true }) } catch { /* tmp 整树在出口再清一遍 */ }
   }
-  const newLines = journalLines(journalPath).slice(linesBefore)
+  const newLines = runLogLines(runLogPath).slice(linesBefore)
   const hit = newLines
     .map((l) => { try { return JSON.parse(l) } catch { return null } })
     .find((e) => e?.minidumpSummary?.file === dump.name)
   if (appended < 1 || !hit) {
-    throw new Error(`[t17] journal 未出现 ${variantLabel} 夹具的回填行（appended=${appended}，新增 ${newLines.length} 行）`)
+    throw new Error(`[t17] 运行日志未出现 ${variantLabel} 夹具的回填行（appended=${appended}，新增 ${newLines.length} 行）`)
   }
   const expect = dump.expect
   const summary = hit.minidumpSummary
@@ -320,7 +320,7 @@ function runBackfillCase (variantLabel, dump) {
   if (problems.length > 0) {
     throw new Error(`[t17] ${variantLabel} 回填行字段不符：${problems.join('; ')} 行=${JSON.stringify(hit).slice(0, 400)}`)
   }
-  console.log(`[t17] ${variantLabel} 回填行断言过：${dump.name} → tmp journal ${hit.event}/${hit.reason}/${hit.layer} ptype/pid/v8OomLocation/v8OomStackHead 逐字往返`)
+  console.log(`[t17] ${variantLabel} 回填行断言过：${dump.name} → tmp 运行日志 ${hit.event}/${hit.reason}/${hit.layer} ptype/pid/v8OomLocation/v8OomStackHead 逐字往返`)
 }
 
 const t17Stack = 'at probe-t17 (fake.js:7:1)'
@@ -338,7 +338,7 @@ try {
     }),
     name: `probe-t17-synthetic-aligned-${Date.now().toString(36)}.dmp`,
   })
-  // 第二夹具：形态 B（文本 k=v，同一 tmp journal —— 幂等集回读语义在 tmp 复刻）
+  // 第二夹具：形态 B（文本 k=v，同一 tmp 运行日志 —— 幂等集回读语义在 tmp 复刻）
   runBackfillCase('形态B文本', {
     ...buildTextMinidump({
       ptype: 'renderer',
@@ -351,14 +351,14 @@ try {
 } catch (err) {
   backfillFailed = err
 } finally {
-  // tmp 隔离目录整树清理（合成 dump 与合成 journal 行都不留痕——P-08-4 收尾纪律）
+  // tmp 隔离目录整树清理（合成 dump 与合成运行日志行都不留痕——P-08-4 收尾纪律）
   fs.rmSync(backfillTmp, { recursive: true, force: true })
 }
 if (backfillFailed) {
   console.error(backfillFailed.message)
   process.exit(backfillFailed instanceof RefusalError ? 3 : 1)
 }
-console.log(`[t17] 回填段零实例写入：pendingDir/journal 均在 tmp（${backfillTmp} 已清理），实例真 journal 未被触碰`)
+console.log(`[t17] 回填段零实例写入：pendingDir/运行日志均在 tmp（${backfillTmp} 已清理），实例真运行日志未被触碰`)
 
 cdp.close()
 rt.ws.close()

@@ -17,7 +17,7 @@
  *   [HISTORICAL] 原 60s 滑窗 ≤3 次自动 reload 熔断已删）
  *
  * 依赖方向：window-factory → electron + input-validators + main/interfaces（type-only）
- *   + logs/main-logger（render-process-gone 详情落盘，u3）+ logs/crash-journal（renderer
+ *   + logs/main-logger（render-process-gone 详情落盘，u3）+ logs/crash-log（renderer
  *   事件登记清单，crash-forensics D1）
  *   + logs/renderer-console-handler（console-message 落盘监听，renderer-console-persist U2）
  */
@@ -28,7 +28,7 @@ import { app, BrowserWindow, screen, shell } from 'electron'
 import type { WindowOptions } from '../interfaces.js'
 import { isAllowedAppNavigation, isValidExternalUrl } from '../gateway/input-validators.js'
 import { mainLogger } from '../logs/main-logger.js'
-import { crashJournal } from '../logs/crash-journal.js'
+import { crashLog } from '../logs/crash-log.js'
 import { handleRendererConsoleMessage, isRendererConsoleDisabled } from '../logs/renderer-console-handler.js'
 import { getDataDir } from '@taiji/shared/paths'
 import { SHORTCUT } from '@taiji/shared'
@@ -236,7 +236,7 @@ function showStaticErrorPage(
 
   // 崩溃登记：错误页进入（事件链「crash → error-page-entered → (用户点重试) recovered」
   // 在 main.jsonl 单文件内回答「崩了 / 停了多久 / 怎么恢复」，fix-renderer-crash-recovery F2）
-  crashJournal.append({ layer: 'renderer', event: 'error-page-entered', sessionId, reason: null })
+  crashLog.append({ layer: 'renderer', event: 'error-page-entered', sessionId, reason: null })
 
   const isE2E = process.env.TAIJI_E2E === '1'
   const query = buildErrorPageQuery(logsDir, retryUrl)
@@ -284,7 +284,7 @@ function showStaticErrorPage(
     // 重试导航 = renderer 恢复，回自绘 chrome 接管（mac 系统按钮重新隐藏）
     errorPageWindows.delete(win)
     if (process.platform === 'darwin') win.setWindowButtonVisibility(false)
-    crashJournal.append({
+    crashLog.append({
       layer: 'renderer',
       event: 'recovered',
       sessionId,
@@ -538,9 +538,9 @@ export async function createWindow(
     // RenderProcessGoneDetails 枚举（'oom' 真实存在——renderer OOM 可与普通崩溃
     // 'crashed' 在登记清单区分；评估器 #9 数 crash、#10 按 reason 分类）。
     // 字段显式挑选（不 spread crashMeta——windowId/detectedAt 只属 mainLogger 行，
-    // journal 行字段集以 shared schema 登记为准）。扩展字段在 shared
-    // crash-journal-schema 扩展字段登记区登记。
-    crashJournal.append({
+    // 崩溃日志行字段集以 shared schema 登记为准）。扩展字段在 shared
+    // crash-log-schema 扩展字段登记区登记。
+    crashLog.append({
       layer: 'renderer',
       event: 'crash',
       sessionId: crashMeta.sessionId,
@@ -577,14 +577,14 @@ export async function createWindow(
   // 重复记行，卡死↔恢复循环每次各记一行；窗口销毁后监听器与闭包标记随 webContents
   // 一起回收，无需清理。main 侧此前无 webContents unresponsive 处理器（C-proc-12
   // 只覆盖 render-process-gone 崩溃恢复链），本挂点为纯新增，不改变既有行为。
-  let unresponsiveJournaled = false
+  let unresponsiveDeliveryLogged = false
   win.webContents.on('unresponsive', () => {
-    if (unresponsiveJournaled) return
-    unresponsiveJournaled = true
-    crashJournal.append({ layer: 'renderer', event: 'unresponsive', reason: 'renderer-unresponsive' })
+    if (unresponsiveDeliveryLogged) return
+    unresponsiveDeliveryLogged = true
+    crashLog.append({ layer: 'renderer', event: 'unresponsive', reason: 'renderer-unresponsive' })
   })
   win.webContents.on('responsive', () => {
-    unresponsiveJournaled = false
+    unresponsiveDeliveryLogged = false
   })
 
   // 容器快捷键窗口级拦截（display-containers §7.5 + ADR-0200 默认菜单 accelerator 接管清单）：

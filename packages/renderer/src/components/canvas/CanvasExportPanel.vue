@@ -16,7 +16,7 @@
   <div class="flex flex-col gap-3" data-testid="canvas-export-panel">
     <!-- 收敛门禁区 -->
     <section class="flex flex-col gap-1.5 rounded-sm border border-hairline p-2.5" data-testid="canvas-export-gates">
-      <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.gatesTitle') }}</p>
+      <p class="font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.gatesTitle') }}</p>
       <p
         v-for="gate in gates"
         :key="gate.key"
@@ -86,10 +86,8 @@
 
     <!-- 执行清单（实时派生视图；dispatch 后即时更新标注） -->
     <section class="flex flex-col gap-1.5 border-t border-hairline pt-2.5">
-      <p class="font-mono text-[length:var(--text-xs)] font-semibold uppercase tracking-wide text-neutral-dim">{{ t('panel.canvas.executionList') }}</p>
-      <p v-if="leaves.length === 0" class="text-[length:var(--text-xs)] text-neutral-faint" data-testid="canvas-execution-empty">
-        {{ t('panel.canvas.executionEmpty') }}
-      </p>
+      <p class="font-mono text-[length:var(--text-xs)] font-semibold text-neutral-dim">{{ t('panel.canvas.executionList') }}</p>
+      <EmptyState v-if="leaves.length === 0" :icon="ListX" :title="t('panel.canvas.executionEmpty')" variant="compact" test-id="canvas-execution-empty" />
       <div
         v-for="leaf in leaves"
         :key="leaf.id"
@@ -130,6 +128,8 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ListX } from '@lucide/vue'
+import { EmptyState } from '@taiji/ui'
 import { useI18n } from 'vue-i18n'
 import type { CanvasExportTarget, CanvasNode, CanvasState } from '@zhushanwen/extension-protocol'
 import { Button } from '@/components/ui/button'

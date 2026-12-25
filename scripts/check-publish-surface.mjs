@@ -35,8 +35,8 @@
  *    零网络 fail-closed；外部依赖（ajv 等）registry 存在性零网络不可验，不纳入。
  * 5. exports 键集 ⊆ publishConfig.exports 键集（workflow-redesign 收尾批新增）：
  *    npm publish 时 publishConfig.exports 整体替换顶层 exports——替换面缺键的
- *    子入口在 npm 安装态 ERR_PACKAGE_PATH_NOT_EXPORTED（subagent-core ./workflow2
- *    事故形态）；通配键按 Node exports 模式语义兼容。
+ *    子入口在 npm 安装态 ERR_PACKAGE_PATH_NOT_EXPORTED（subagent-core ./workflow
+ *    等子入口形态）；通配键按 Node exports 模式语义兼容。
  *
  * 体积估算 warning（不红，设计 D7 机器回显）：files 条目磁盘求和超 5MB 输出
  * warning，提示触发 D7 重审——重审触发不靠发布者人眼看 npm pack 输出。
@@ -571,8 +571,8 @@ function exportsKeyCovers(pattern, key) {
 /**
  * 检查项 5：npm publish 时 publishConfig.exports 整体替换顶层 exports（npm docs
  * 语义，双形包的 npm 面载体）——替换面键集必须覆盖顶层声明的全部子入口，否则该
- * 子入口在 npm 安装态 ERR_PACKAGE_PATH_NOT_EXPORTED（subagent-core ./workflow2 与
- * extension-protocol ./aggregation 两例同型事故的机器防线）。通配键按
+ * 子入口在 npm 安装态 ERR_PACKAGE_PATH_NOT_EXPORTED（subagent-core ./workflow 与
+ * extension-protocol ./aggregation 等子入口同型事故的机器防线）。通配键按
  * exportsKeyCovers 语义兼容（./workflows/* 与发布面同形即覆盖）。publishConfig
  * 无 exports 键 = 无替换发生（顶层 exports 原样发布），不参与本检查。
  */

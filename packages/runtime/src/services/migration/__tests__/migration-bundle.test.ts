@@ -552,7 +552,7 @@ function readModelsRaw_m2_m2_z3(): Record<string, Record<string, unknown>> {
 
 
 function readExtrasRaw(): Record<string, unknown> {
-  // 文件不存在 = 空扩展数据（TaijiProviderStore 读路径不物化文件）
+  // 文件不存在 = 空扩展数据（TaijiProviderStore 读路径不落盘文件）
   if (!existsSync(extrasPath)) return {}
   return JSON.parse(readFileSync(extrasPath, 'utf-8')).providers
 }

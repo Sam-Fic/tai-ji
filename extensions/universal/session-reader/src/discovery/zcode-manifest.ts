@@ -10,7 +10,7 @@ import type { ZcodeFamilyNode } from '../core/family.js'
  * zcode manifest 直读与枚举（design session-reader-shared-core §3.1 第①步 / D5 / D5-1）。
  *
  * 背景（F21）：pi 路径的 `isRecordManifest` 三必填含 `sessionFile`，而 zcode manifest
- * 落盘时该键被 JSON.stringify 丢弃（subagent-core record-store-rebuild.ts:665/725 派生视图
+ * 落盘时该键被 JSON.stringify 丢弃（subagent-core subagent-store-rebuild.ts:665/725 派生视图
  * 照写 `sessionFile: undefined`）→ `listRecordManifests` 对 zcode manifest 恒返回 []。
  * 本单元另开一条**不经过该检查**的独立路径：
  * - **定点直读**（`readZcodeManifest`）：manifest 文件名由 sa-id 完全确定（写侧
@@ -25,14 +25,14 @@ import type { ZcodeFamilyNode } from '../core/family.js'
  * `listRecordManifests`（subagents.ts）一行不改——pi manifest 仍走原扫描路径，本单元
  * 的谓词**不走** isRecordManifest。判别规则与 runtime `transcriptAnchorOf` 同构
  * （F8：`engine === 'zcode'` 第一判据 + sessionRef 双键齐）。用 `engine` 判别而非
- * 「engineHandle 存在性」的理由见 D5 不采用项 ②（pi record 提升后 engineHandle 仍持久化，
+ * 「engineHandle 存在性」的理由见 D5 不采用项 ②（pi 子代理提升后 engineHandle 仍持久化，
  * 存在性判别会误路由）。
  */
 
 /**
  * zcode manifest 的读取记录（枚举产出，family 消费）。
  *
- * 富字段（slug/task/model/status/agentName）从 manifest 顶层透传（旧 manifest 缺省
+ * 富字段（slug/task/model/status/agent[视图字段]；raw 键 agentName 为 zcode CLI 落盘词）从 manifest 顶层透传（旧 manifest 缺省
  * → undefined）；slug 的 `m.slug ?? m.agentName ?? ''` 兜底在枚举组装时完成（与 pi
  * 孤儿链 appendOrphanIdentities 同款，core 层直接透传）。
  */
@@ -44,7 +44,7 @@ export interface ZcodeManifestRecord extends ZcodeFamilyNode {
 /**
  * anchor-missing 的缺失键归因（§3.4：缺失键名进结构化日志——engineHandle 整体缺席 /
  * 缺 sessionRef / 缺 sessionId / 缺 dbPath 归因不同：整体缺席多为旧版本产物，缺
- * sessionId 多为引擎未回调 onHandleReady，缺 dbPath 多为写侧截断）。entry 兜底侧
+ * sessionId 多为引擎未回传回合锚（handle.data.sessionRef），缺 dbPath 多为写侧截断）。entry 兜底侧
  * 的同构分类（tool-handler classifyIncompleteEntryAnchor）复用本类型单源。
  */
 export type ZcodeAnchorMissingReason =
@@ -83,7 +83,7 @@ function isZcodeEngine(m: ManifestJson): boolean {
 
 /**
  * 第二判据：`engineHandle.sessionRef` 双键（sessionId/dbPath）均为非空 string → 锚。
- * （F8 判据的锚字段部分；pi record 的 sessionRef 无 dbPath → 天然不齐。）
+ * （F8 判据的锚字段部分；pi 子代理的 sessionRef 无 dbPath → 天然不齐。）
  */
 function zcodeAnchorOf(m: ManifestJson): ZcodeAnchor | undefined {
   const handle = asObject(m.engineHandle)
@@ -145,14 +145,18 @@ function toZcodeManifestRecord(m: ManifestJson): ZcodeManifestRecord | undefined
   const anchor = zcodeAnchorOf(m)
   if (!anchor) return undefined
   if (typeof m.id !== 'string' || m.id === '') return undefined
-  if (typeof m.rootSessionId !== 'string' || m.rootSessionId === '') return undefined
+  // [Batch A 兼容读] 旧 manifest 键 rootSessionId（新键 mainSessionId）
+  const mainSessionId = typeof m.mainSessionId === 'string'
+    ? m.mainSessionId
+    : typeof m.rootSessionId === 'string' ? m.rootSessionId : undefined
+  if (mainSessionId === undefined || mainSessionId === '') return undefined
   const rich = richFieldsOf(m)
   const slug = typeof m.slug === 'string' ? m.slug : (rich.agentName ?? '')
   return {
     id: m.id,
-    rootSessionId: m.rootSessionId,
+    mainSessionId,
     slug,
-    agentName: rich.agentName,
+    agent: rich.agentName,
     task: rich.task,
     model: rich.model,
     status: rich.status,
@@ -164,10 +168,10 @@ function toZcodeManifestRecord(m: ManifestJson): ZcodeManifestRecord | undefined
 
 /**
  * [session-store-layout-inversion D6/单新根] zcode manifest 读侧 = session 存储树分区
- * 固定位置 `<root>/<rootSessionId>/subagents/records/`（根推导与分区枚举复用 roots.ts
+ * 固定位置 `<root>/<mainSessionId>/subagents/records/`（根推导与分区枚举复用 roots.ts
  * 的 resolveSessionStoreRoot / listSessionStorePartitions——同包单源防漂移）。旧布局
  * `<agentDir>/subagents/<cwdSlug>/records/` 不再读写（D6 存量不迁移不读取——旧 zcode
- * record 从 agent 面消失是 D6 取舍清单明示项）。
+ * 子代理从 agent 面消失是 D6 取舍清单明示项）。
  */
 const SUBAGENTS_DIR = 'subagents'
 const RECORDS_DIR = 'records'
@@ -229,7 +233,7 @@ interface DirentLike {
 /**
  * zcode manifest 全量枚举（family 用，D5-1 的节点列表来源）：扫
  * `<agentDir>/subagents/<cwd>/records/` 全部 .json，逐条 JSON.parse + 谓词过滤
- * （engine==='zcode' ∧ sessionRef 双键齐 ∧ id/rootSessionId 非空 string），
+ * （engine==='zcode' ∧ sessionRef 双键齐 ∧ id/mainSessionId 非空 string），
  * 只返回 zcode 形态——**pi manifest 与坏 JSON 直接跳过，不走 isRecordManifest
  * （那条链零改动）**。每个返回记录已携带 dbFileExists（statSync 预计算）。
  *

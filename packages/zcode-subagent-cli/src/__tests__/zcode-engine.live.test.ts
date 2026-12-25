@@ -8,7 +8,7 @@
 // 公网可达）；换机器跑时用 env 覆盖为本机可用模型。共享宿主 HOME + 隔离会话库形态
 // （2026-09 会话库隔离）：HOME 仍为真实宿主值（凭据/插件/MCP 继承不变），会话写入
 // <engineDataDir>/engines/zcode/session-db/db.sqlite（taiji 独占，不进 ZCode GUI
-// 侧边栏）；journal/引擎数据落 /tmp（跑完由本文件 afterAll 清理）。
+// 侧边栏）；运行日志/引擎数据落 /tmp（跑完由本文件 afterAll 清理）。
 
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -69,7 +69,7 @@ describe.skipIf(!LIVE)("ZcodeEngine 端到端真机（app-server 常驻，共享
           additionalProperties: false,
         },
       },
-      { taskId: "sa-live-appserver", onEvent: (e) => events.push(e) },
+      { subagentId: "sa-live-appserver", onEvent: (e) => events.push(e) },
     );
 
     // C2：outcome 正确
@@ -105,7 +105,7 @@ describe.skipIf(!LIVE)("ZcodeEngine 端到端真机（app-server 常驻，共享
         model: E2E_MODEL,
         cwd: AS_WORK_CWD,
       },
-      { taskId: "sa-live-appserver-abort", signal: controller.signal },
+      { subagentId: "sa-live-appserver-abort", signal: controller.signal },
     );
     // 等 send 已发（会话在途），再中途 abort——覆盖 stop 链而非 pre-abort 短路
     await new Promise((r) => setTimeout(r, 4_000));
@@ -123,7 +123,7 @@ describe.skipIf(!LIVE)("ZcodeEngine 端到端真机（app-server 常驻，共享
     // 崩溃/中止后下一任务自动重建或复用（不变量 4 同路径）——abort 不污染常驻进程
     const second = await engine.run(
       { prompt: "Reply with the single word: ok", description: "e2e-appserver-after-abort", model: E2E_MODEL, cwd: AS_WORK_CWD },
-      { taskId: "sa-live-appserver-after-abort" },
+      { subagentId: "sa-live-appserver-after-abort" },
     );
     expect(second.outcome.error).toBeUndefined();
     expect(second.outcome.content.trim().length).toBeGreaterThan(0);

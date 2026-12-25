@@ -69,7 +69,6 @@ vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects:
     // loadSubagents/loadWorkflows 也在首发路径内。给空返回避免 unhandled rejection。
     getCommands: vi.fn().mockResolvedValue({ commands: [] }),
     getSubagents: vi.fn().mockResolvedValue([]),
-    getWorkflows: vi.fn().mockResolvedValue([]),
     // wave:runtime-patch W2：migrateImage 走 @/api（从 @/lib/ipc 迁来）。默认 resolve(undefined)（非迁移路径）。
     migrateImage: migrateCtrl.migrateSessionImage,
   },
@@ -198,7 +197,7 @@ describe('选目录链路（selectWorkspace / openDirDialog，#5）', () => {
 })
 
 describe('worktree 创建回灌（adoptWorktreeCwd，fix-new-worktree-not-switch）', () => {
-  it('T-WT.1 创建成功即回灌：worktree-modal 态写 pendingCwd 不 transition（成功屏期间 state 不变），record 热更新，关 overlay 后保持', async () => {
+  it('T-WT.1 创建成功即回灌：worktree-modal 态写 pendingCwd 不 transition（成功屏期间 state 不变），子代理热更新，关 overlay 后保持', async () => {
     setGroups([mkSession({ id: 'old', cwd: '/ws', lastActiveAt: 1 })])
     const flow = useNewTaskFlow()
     await flow.startFlow()
@@ -217,7 +216,7 @@ describe('worktree 创建回灌（adoptWorktreeCwd，fix-new-worktree-not-switch
     expect(flow.currentCwd.value).toBe('/ws/new-wt')
   })
 
-  it('T-WT.2 检查：非 worktree-modal 态 noop；同值 noop（不重复 record）', async () => {
+  it('T-WT.2 检查：非 worktree-modal 态 noop；同值 noop（不重复子代理）', async () => {
     setGroups([mkSession({ id: 'old', cwd: '/ws', lastActiveAt: 1 })])
     const flow = useNewTaskFlow()
     await flow.startFlow()

@@ -776,11 +776,11 @@ describe('session-manager send 通路受理清旧终态（session-manager-send-s
     await handler.handle('req-sm-2', 'parent-1', 'send', { sessionId: 's12', prompt: 'continue' })
     // 失败回包走 error + hint（hint 恢复指引），旧终态原样保留。v13.1 D9 失败文案 =
     // 受理留队 + 补投指引的长版（原文案以子串面锁：故障根因 target unreachable 仍在场）；
-    // [E2] agent 面向文案全英文：error 主体 = accepted and queued + replay reconciliation。
+    // [E2] agent 面向文案全英文：error 主体 = accepted and queued + startup verification 同 id 重投。
     const payload = JSON.parse(respond.mock.calls[0][2] as string) as Record<string, unknown>
     expect(payload['error']).toContain('target unreachable')
     expect(payload['error']).toContain('delivery accepted and queued')
-    expect(payload['error']).toContain('redelivery is owned by replay reconciliation')
+    expect(payload['error']).toContain('redelivered by startup verification')
     expect(payload['hint']).toContain('do not resend')
     expect(sessionStore.extractSessionOutcome(filePath)).toBe('stopped')
   })

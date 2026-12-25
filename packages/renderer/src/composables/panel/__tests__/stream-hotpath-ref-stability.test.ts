@@ -51,13 +51,13 @@ function systemMessage(id: string): Message {
   return { id, role: 'system', content: 'bash', status: 'complete', timestamp: 3 }
 }
 
-function skillNoticeMessage(id: string, reason: string, skills: string[], clientUuid?: string): Message {
+function skillNoticeMessage(id: string, reason: string, skills: string[], messageId?: string): Message {
   return {
     id,
     role: 'system',
     customType: SKILL_NOTICE_CUSTOM_TYPE,
     content: '',
-    details: { reason, skills, ...(clientUuid !== undefined ? { clientUuid } : {}) },
+    details: { reason, skills, ...(messageId !== undefined ? { messageId } : {}) },
     display: false,
     status: 'complete',
     timestamp: 4,
@@ -125,7 +125,7 @@ describe('createStableSkillNoticeEntries（H2 引用稳定派生）', () => {
     expect(after[0]).toBe(before[0])
     expect(after[1]).toBe(before[1])
     expect(after[2]).toBe(before[2])
-    expect(after[3]).toEqual({ id: 'n4', clientUuid: 'u9', reason: 'mapping_unavailable', skills: ['gamma'] })
+    expect(after[3]).toEqual({ id: 'n4', messageId: 'u9', reason: 'mapping_unavailable', skills: ['gamma'] })
   })
 
   it('skill-notice 消息被移除 → 数组收缩；reason 畸形消息不产出行且不破坏稳定性', () => {

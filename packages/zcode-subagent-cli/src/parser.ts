@@ -86,7 +86,7 @@ export interface ZcodeTerminalPayload {
   usage?: ExecutionAgentUsage;
   /** 终态层 usage（orchestration 版 AgentUsage——AgentOutcome.usage 用）。 */
   outcomeUsage?: OutcomeAgentUsage;
-  /** projection.turnCount（gui/record 的轮数参考；解析不出则缺省）。 */
+  /** projection.turnCount（gui/子代理的轮数参考；解析不出则缺省）。 */
   turnCount?: number;
 }
 

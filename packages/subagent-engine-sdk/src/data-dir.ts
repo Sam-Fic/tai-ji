@@ -47,10 +47,10 @@ export function resetDataDirWarnForTests(): void {
 }
 
 /**
- * 解析引擎数据目录（journal 落盘 / 隔离池的根）：
+ * 解析引擎数据目录（运行日志落盘 / 隔离池的根）：
  *   1. env[TAIJI_AGENT_DATA_DIR]（宿主注入，权威通道）；
  *   2. 缺失 + opts.fallbackDataRoot 显式传入（宿主解析过的数据根）→ 用之 + warn 一次
- *      （非权威通道回退必须可观测——journal 落点变化不留静默漂移）；
+ *      （非权威通道回退必须可观测——运行日志落点变化不留静默漂移）；
  *   3. 两者皆缺 → 抛错（engine_not_found 语义：错误含 env 名、期望值示例与恢复动作；
  *      impl-plan §2.9「缺 env 且无注入 → 显式报错（附期望路径）」）。
  *
@@ -77,7 +77,7 @@ export function resolveEngineDataDir(
     getWarnedSlot().current = true;
     const warn = opts.warn ?? defaultWarn;
     warn(
-      `[engine-data-dir] ${TAIJI_DATA_DIR_ENV} is not set; engine journal/pool fall back to the injected data root ` +
+      `[engine-data-dir] ${TAIJI_DATA_DIR_ENV} is not set; engine event log/pool fall back to the injected data root ` +
         `(${fallback}). The taiji host normally injects this env — if you are running inside taiji, ` +
         `check the runtime spawn env; standalone installs intentionally use the injected root.`,
     );

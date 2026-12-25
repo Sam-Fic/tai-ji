@@ -1,11 +1,17 @@
 /**
- * RevokeOrchestrator — 消息撤回六步编排（message-revoke 设计 §3.3 D2 的 runtime 落点）。
+ * RevokeOrchestrator — 消息撤回编排（message-revoke 设计 §3.3 D2 的 runtime 落点）。
  *
  * 职责：`session.revokeMessage {sessionId, targetId}` 的领域编排——入口同步临界区（置位
- * revoking + 空闲/互斥检查）→ cancel 全部 active（D4）→ 定位 entryId（targetId 双形态
- * 分派）→ 信令前校验（幂等判定 + 顺取 expectedParentId）→ sendSystemCommand 触发
- * pi navigateTree + prompt resolve 后 get_entries 校验 → 派生态失效（校验通过后，
- * 时序契约见 acquireTargetContext 的派生态失效时序注释）→ reply（D2 ⑥/D7/D8）。
+ * revoking + 空闲/互斥检查）→ 定位 entryId（targetId 双形态分派）→ 信令前校验（幂等判定 +
+ * 顺取 expectedParentId）→ sendSystemCommand 触发 pi navigateTree + prompt resolve 后
+ * get_entries 复核一次 → 派生态失效（校验通过后，时序契约见 acquireTargetContext 的派生态
+ * 失效时序注释）→ reply（D2 ⑥/D7/D8）。
+ *
+ * [与 registry 收回逻辑合流（消息域两态内核）] 编排不再做逐条 cancel 收回（旧 D4 全量清扫
+ * 已删——registry 单条撤销通道（delivery.cancel / message_manage pending revoke）的语义
+ * 已是「删 pending + 尽力 clear_queue」，编排层再逐条重复同一管道属双写）。条目处置归位：
+ * 已 delivered 条目随树回退离开活跃路径（append-only 文件原行仍在，仅离链，无需收回）；
+ * 排队（pending）条目的撤销归 registry 单条撤销通道按需显式发起，撤销编排不再代清扫。
  *
  * 树语义纯函数（readTreeSnapshot / walkActiveChain / locateTarget / 空闲判定 / 复核三判定）
  * 已搬至共享模块 session-tree-snapshot.ts（edit-resend 设计表 1 A-rt-class：两个编排各持
@@ -44,6 +50,9 @@ import type { SystemCommandOutcome } from './message-dispatcher.js'
  * 本文件与 host-commands.ts 双文件（E-24），抽纯函数时字面量生产点保持原位。
  */
 export const REVOKED_SIGNAL_CUSTOM_TYPE = 'taiji:revoked'
+
+/** legacy wire targetId 的 `u-` 前缀（乐观气泡 id 词形）：剥除后按裸 uuid messageId 定位。 */
+const LEGACY_CLIENT_UUID_PREFIX = 'u-'
 
 /** 编排依赖（窄注入，测试可 mock；组合根在 session-service 装配）。 */
 export interface RevokeOrchestratorDeps {
@@ -114,9 +123,6 @@ export class RevokeOrchestrator {
         return { sessionId, revoked: false, error: 'workflow-running' }
       }
 
-      // ── ② 内核 active 条目全量 cancel（D4：等价 exclude=全部，走既有 cancel 管道）────
-      await this.cancelAllActiveEntries(registry, sessionId)
-
       // ── 数据范围拉活 + ③ 定位 + ④ 信令前校验（含全部前置终态分支）────────────────
       const prelude = await this.acquireTargetContext(sessionId, targetId)
       if (!('client' in prelude)) return prelude // 前置终态（busy 码族 / no-mapping / 幂等 revoked）
@@ -162,7 +168,7 @@ export class RevokeOrchestrator {
   }
 
   /**
-   * ② 后数据范围前置段：拉活 + 一次 get_entries（③④ 共用——设计 D2 ③「同一次
+   * ④ 前数据范围前置段：拉活 + 一次 get_entries（③④ 共用——设计 D2 ③「同一次
    * get_entries」）+ ③ 定位 + ④ 信令前校验。返回上下文（含 ④ 校验取出的
    * expectedParentId）或前置终态 reply（拉活失败 pi-reclaimed / 读失败 nav-failed /
    * 定位失败与不在活跃链 no-mapping / 幂等已撤 revoked:true）——调用方按 `'client' in`
@@ -192,7 +198,11 @@ export class RevokeOrchestrator {
     }
 
     // ── ③ 定位目标 entryId ─────────────────────────────────────────────────────
-    const located = locateTarget(before, targetId)
+    // [身份换源 mid-state] wire targetId 兼容 legacy `u-<uuid>` 词形（renderer 乐观气泡 id）：
+    // locateTarget 锚定面只认裸 uuid messageId（isMessageId），u- 前缀在此剥除后进定位；
+    // 非 uuid 形态（pi entryId 直用）不受影响。L4 协议 messageId 换源后随 wire 词形一并退役。
+    const locateId = targetId.startsWith(LEGACY_CLIENT_UUID_PREFIX) ? targetId.slice(LEGACY_CLIENT_UUID_PREFIX.length) : targetId
+    const located = locateTarget(before, locateId)
     if (!located) return { sessionId, revoked: false, error: 'no-mapping' }
 
     // ── 派生态失效时序（不在信令前触发——后置到⑤ 校验通过后的失效点）──────────────
@@ -262,10 +272,10 @@ export class RevokeOrchestrator {
   }
 
   /**
- * 派生态失效 + 撤回信号广播（恒配对入口——全部失效点唯一走此处，结构性杜绝单路径）：
- * SessionRecords 全量重算路径（invalidateDerivedState）与插件镜像重建路径（经
+   * 派生态失效 + 撤回信号广播（恒配对入口——全部失效点唯一走此处，结构性杜绝单路径）：
+   * SessionRecords 全量重算路径（invalidateDerivedState）与插件镜像重建路径（经
    * deps.notifyEntryInvalidation 注入回调广播 REVOKED_SIGNAL_CUSTOM_TYPE）消费同一
-   * 「活跃路径已变更」事实，只失效 records 路径会
+   * 「活跃路径已变更」事实，只失效子代理路径会
    * 复现 scheduler-manager 面板残留缺陷（插件镜像折叠输入含被撤子树 op）。调用点 =
    * ④ 幂等分支 + ⑤ post-signal 三防御分支 + ⑤′ 确认点——均为树回退已确认或防御性
    * 不确定态，广播的镜像重建幂等（重新拉取经 readEntries 活跃路径过滤，树未回退时收敛到
@@ -274,33 +284,6 @@ export class RevokeOrchestrator {
   private invalidateDerived(sessionId: string): void {
     this.deps.invalidateDerivedState(sessionId)
     this.deps.notifyEntryInvalidation(sessionId)
-  }
-
-  /**
-   * ② 内核 active 条目全量作废（D4）：空闲前置（①）下内核 active 条目必然晚于撤回点
-   * 提交（早于 M 的已按 FIFO 先行 drain），无需位置感知——逐条走既有 cancel 管道
-   * （等价 exclude=全部）。
-   *
-   * 草稿抑制（D2 ②）：cancel 管道的草稿回填通道 = delivery.cancel RPC reply 的 content
-   * 字段——编排直调 registry.cancel 不产生该 reply，被作废条目的原文回填结构性不发生
-   * （撤回 reply 只带 M 原文，草稿终态唯一焦点 = M，防双回填竞争）。降级整批形态不在此
-   * 处理（整批 entry 同一管道 cancel，切条还原归 renderer D7 两层规则）。
-   *
-   * 单条失败不阻断撤回主链：不可撤形态（已进 transcript 的「已投递不可撤」）随树回退
-   * 移出活跃路径，无害——warn 留痕（非静默吞）。
-   */
-  private async cancelAllActiveEntries(registry: SessionDeliveryRegistry, sessionId: string): Promise<void> {
-    const ids = (registry.entries(sessionId)?.active ?? []).map((e) => e.id)
-    for (const id of ids) {
-      try {
-        const outcome = await registry.cancel(sessionId, id)
-        if (!outcome.cancelled) {
-          warn(`active entry not cancelled (delivered form leaves active path via tree rewind), sid=${sessionId}, id=${id}, reason=${outcome.reason ?? 'unknown'}`)
-        }
-      } catch (e) {
-        warn(`active entry cancel threw (continuing), sid=${sessionId}, id=${id}`, e)
-      }
-    }
   }
 }
 

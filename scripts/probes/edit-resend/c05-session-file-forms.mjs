@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 攻击探针 card-05（特殊文件与环境形态）——真 pi 1.0.0 + 仓内 host-internals。
+ * 攻击探针 card-05（特殊文件与环境形态）——真 pi 1.8.0 + 仓内 host-internals。
  *
  * 攻击面：session JSONL 异常形态下，编辑重发回退（`__taiji_nav__ <id> taiji:edited`）的持久化锚
  * 是否仍成立（G06：label 锚落盘使重启后回退不复活；T2 哨兵 REWIND_SURVIVES_RESTART）。
@@ -9,7 +9,7 @@
  *   T2  文件头 BOM → 重启 → 回退 → 再重启 → 回退是否复活
  *   T3  活跃链中部垃圾行（非 JSON）→ 重启 → get_entries → taiji readTreeSnapshot/walkActiveChain
  *       判定（chain-broken → 编排 nav-failed 不发信令）
- *   T4  session 文件只读（chmod 444）→ 回退信令 → 内存树 vs 文件分叉 → 再重启 → 回退复活
+ *   T4  session 文件只读（chmod 444）→ 编排复核以 pi 内存树为权威（无盘面增信）→ 内存回退成功即放行、文件零触碰
  *
  * 运行：node scripts/probes/edit-resend/c05-session-file-forms.mjs
  *
@@ -86,8 +86,8 @@ function buildOrchestrator(rig, pi, view) {
       cancel: async () => ({ cancelled: true }),
     }),
     sendSystemCommand: async (_sid, cmd) => { await pi.call('prompt', { message: cmd }); return { kind: 'sent' } },
-    // c2：合成受理回执（内核受理语义；出站在生产由 revoking hold 挂起，替身不出站）
-    sendMessage: async (_sid, _content, _images, clientUuid) => ({ blocked: false, receipt: { clientUuid, state: 'queued', lane: 'direct' } }),
+    // 合成受理回执（内核受理语义）
+    sendMessage: async (_sid, _content, _images, clientUuid) => ({ blocked: false, receipt: { messageId: clientUuid, clientUuid, state: 'queued', lane: 'direct' } }),
   })
   return { orch, outboundPrompts, client }
 }
@@ -108,7 +108,7 @@ function buildOrchestrator(rig, pi, view) {
     const v = await navAndVerify(rig, pi, ids.U2.id)
     const verdict = chainHas(v.data, ids.U2) ? 'target-on-chain' : 'ok'
     fact('T1_EDIT_LAST_USER', `prompt=${JSON.stringify(v.r.data)} extErr=${JSON.stringify(v.extErr)} verdict=${verdict}`)
-    obs('T1_TRUNCATED_TAIL_EDIT_LAST_USER_FAIL_CLOSED', verdict !== 'ok', `verdict=${verdict}（leaf===U2 → navigateTree 同 id no-op → nav-failed）`)
+    obs('T1_TRUNCATED_TAIL_EDIT_LAST_USER_REWOUND', verdict === 'ok', `verdict=${verdict}（pi 1.8.0：navigateTree 目标=leaf 时仍回退到目标父节点并追加 label 锚）`)
     // 命令通道形态：目标 = 非叶 user（U1）→ navigateTree 执行 → label 追加到残行之后
     const v2 = await navAndVerify(rig, pi, ids.U1.id)
     const lastLine = tailLines(ids.file).at(-1)
@@ -219,14 +219,14 @@ function buildOrchestrator(rig, pi, view) {
     chmodSync(file, 0o444)
     const sizeBefore = statSync(file).size
     pi = await rig.start(['--session', file])
-    // P-05-01 wave-1 修复验证先行（编排驱动，只读文件的原始内存树）：复核段盘面验证发现
-    // 锚未落盘 → nav-failed + 防御性失效，不投递（修复前形态 = edited:true 假成功）
+    // 编排驱动（只读文件的原始内存树）：盘面增信已删——复核以 pi 内存树为权威（信令 resolve
+    // 后 get_entries），编排不读 session 文件：内存回退成功即放行，只读文件零触碰。
     {
-      const { orch, outboundPrompts } = buildOrchestrator(rig, pi, { id: 'probe-c05', cwd: rig.projectDir, label: 'p', modelId: 'mock-1', createdAt: 1, lastActiveAt: 1, tokenCount: 0, occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false }, sessionFilePath: file })
+      const { orch } = buildOrchestrator(rig, pi, { id: 'probe-c05', cwd: rig.projectDir, label: 'p', modelId: 'mock-1', createdAt: 1, lastActiveAt: 1, tokenCount: 0, occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false }, sessionFilePath: file })
       const out = await orch.editAndResend('probe-c05', ids.U2.id, 'SHOULD-NEVER-SEND-T4', 'u-t4a0000-0000-4000-8000-000000000000')
       const sizeAfterOrch = statSync(file).size
-      obs('T4_ORCH_ANCHOR_MISSING_NAV_FAILED', out?.ok === false && out?.error === 'nav-failed' && out?.reason === 'label anchor missing from session file tail', `reply=${JSON.stringify(out)} file ${sizeBefore}→${sizeAfterOrch}`)
-      obs('T4_ORCH_ZERO_SEND_FILE_UNTOUCHED', outboundPrompts.length === 0 && sizeAfterOrch === sizeBefore, `outbound=${outboundPrompts.length} file ${sizeBefore}→${sizeAfterOrch}`)
+      obs('T4_ORCH_RELY_ON_PI_MEMORY', out?.ok === true, `reply=${JSON.stringify(out)} file ${sizeBefore}→${sizeAfterOrch}`)
+      obs('T4_ORCH_FILE_UNTOUCHED', sizeAfterOrch === sizeBefore, `file ${sizeBefore}→${sizeAfterOrch}`)
     }
     // raw 信令层事实（非产品路径；只读文件下 pi 内存树成功而落盘失败的既有形态）
     const v = await navAndVerify(rig, pi, ids.U2.id)

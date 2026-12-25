@@ -86,7 +86,7 @@ function noopReport() {
   }
 }
 
-/** 构造 helper 依赖：全部 spy，record 调用序。 */
+/** 构造 helper 依赖：全部 spy，子代理调用序。 */
 function makeDeps() {
   const calls: string[] = []
   const extensionService = {

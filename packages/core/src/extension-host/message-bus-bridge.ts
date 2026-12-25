@@ -54,7 +54,8 @@ import type { InternalEvent } from './types'
 import type { InternalEventBus } from './internal-event-bus'
 import type { PluginMessageSource, IncomingPluginMessage } from './plugin-message-source'
 import { COMPOSER_TRAY_PLACEMENT } from './content-slot-registry'
-import { pluginViewScopeFromWire } from '@taiji/shared'
+import { PENDING_UI_TERMINATION_REASONS, isPendingUiTerminationReason, pluginViewScopeFromWire } from '@taiji/shared'
+import type { PendingUiTerminationReason } from '@taiji/shared'
 
 // ── 窄化工具（模块私有，不 export）────────────────────────────────
 
@@ -356,11 +357,21 @@ function parseExtensionRequestsInvalidated(msg: IncomingPluginMessage): Internal
   if (!payload) return null
   const requestIds = asStringArray(payload.requestIds)
   if (requestIds === null) return null
+  // 值域守卫归一（对齐 isResyncReason 先例）：词表外/缺省不猜原因、不造词表外字面量，
+  // 显式降级到 'unspecified' 并 warn 留痕（invalidate 本体只看 requestIds，不受影响）。
+  const rawReason = payload.reason
+  let reason: PendingUiTerminationReason
+  if (isPendingUiTerminationReason(rawReason)) {
+    reason = rawReason
+  } else {
+    reason = PENDING_UI_TERMINATION_REASONS.unspecified
+    console.warn(`[message-bus-bridge] extension:requestsInvalidated reason out of vocabulary (${String(rawReason)}) → normalized to '${reason}'`)
+  }
   return {
     kind: 'requests-invalidated',
     sessionId: resolveSessionId(msg, payload),
     requestIds,
-    reason: asOptionalString(payload.reason) ?? 'unknown',
+    reason,
   }
 }
 

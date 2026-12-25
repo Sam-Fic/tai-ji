@@ -515,7 +515,7 @@ describe('fetchCurrentSystemPrompt 编排（常驻扩展现取通道）', () => 
     await expect(traceSync.fetchCurrentSystemPrompt(SID)).rejects.toMatchObject({ code: 'session_busy' })
   })
 
-  it('成功路径：发命令 → ensurePromptBaseline 全量建基线 → 单次 since 拉取命中 custom entry → 返回值 + journal 增量广播 + 基线滚动', async () => {
+  it('成功路径：发命令 → ensurePromptBaseline 全量建基线 → 单次 since 拉取命中 custom entry → 返回值 + 运行日志增量广播 + 基线滚动', async () => {
     const { traceSync, client, publishSpy } = makeEnv({ active: true })
     mockPromptFlow(client)
 
@@ -532,7 +532,7 @@ describe('fetchCurrentSystemPrompt 编排（常驻扩展现取通道）', () => 
       charCount: 11,
       fetchedAt: '2026-08-20T10:00:00.000Z',
     })
-    // journal 增量：traceEntryAppended 广播（含 sessionId，规则 7）带现取 entry
+    // 运行日志增量：traceEntryAppended 广播（含 sessionId，规则 7）带现取 entry
     const push = publishSpy.mock.calls.find(([, m]) => (m as ServerMessage).type === 'session.traceEntryAppended')
     expect(push).toBeDefined()
     const payload = (push?.[1] as { payload: { sessionId: string; entries: unknown[]; leafId: string | null } }).payload

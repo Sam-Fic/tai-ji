@@ -4,8 +4,8 @@
  *
  * 覆盖（相对仓库根 grep 源码，输出精确含 consumers-ok）：
  *  1. overlayTab ref 与关闭复位 watch 删除（workflow-viz-overlay.ts）
- *  2. Host 壳开合改 workspace 判据（isOverlayShellOpen 读 current.kind==='workspace'，
- *     不再走 deriveOverlayHostedKinds）
+ *  2. Host 壳开合读 workspace 判据（isOverlayShellOpen 锚 core isOpen + workspace 家族 kind：
+ *     workspace 主体 / artifact 共壳；不消费 deriveOverlayHostedKinds）
  *  3. openOverlayContent 的 scheduler/workflow 分支走 openOverlayWorkspace（core coordination）
  *  4. closeOverlayForSession 按 workspace.sessionId / payload.sessionId 判据（core coordination）
  *  5. main.ts canvas 桥快照读 workspace + L1/激活画布映射
@@ -48,10 +48,21 @@ const CHECKS = [
     id: 'C2/Host workspace 判据',
     files: ['packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizOverlayHost.vue'],
     pass(text) {
-      return has(text, "overlayContent.value?.kind === 'workspace'") && !/deriveOverlayHostedKinds\s*\(/.test(text)
+      // 判据锚 isOverlayShellOpen computed 本体（到下一个顶层 const），不认全文件任意出现：
+      // 壳开合 = core isOpen + workspace 家族 kind（workspace 主体；artifact 复用本壳，
+      // 词表 OverlayContentKind / core payload 同源），browser/plugin 各归专属壳不在判据内。
+      const start = text.indexOf('const isOverlayShellOpen')
+      if (start === -1) return false
+      const next = text.indexOf('\nconst ', start + 1)
+      const body = text.slice(start, next === -1 ? undefined : next)
+      return (
+        body.includes('overlayOpen.value') &&
+        body.includes("kind === 'workspace'") &&
+        !/deriveOverlayHostedKinds\s*\(/.test(text)
+      )
     },
     failReason:
-      'WorkflowVizOverlayHost.vue 未改读 current.kind===\'workspace\'（或仍消费 deriveOverlayHostedKinds）——isOverlayShellOpen 须为 isOpen && kind===workspace',
+      'WorkflowVizOverlayHost.vue 的 isOverlayShellOpen 未锚定 core isOpen + workspace 家族 kind 判据（workspace / artifact 共壳）或仍消费 deriveOverlayHostedKinds',
   },
   {
     id: 'C3/openOverlayContent 走 openOverlayWorkspace',

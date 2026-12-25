@@ -268,7 +268,7 @@ describe("zcode-routing", () => {
   // fixture 骨架（mkdtemp 自建自删）：root/agent = agentDir（dirname = dataDir）、
   // root/engines/zcode/session-db/db.sqlite = 隔离库（白名单精确命中）、
   // root/live-sessions = liveSessionDir（entry 兜底候选根）、
-  // root/agent/sessions = main 默认根（family/rootSession 视图的 header 来源）。
+  // root/agent/sessions = main 默认根（family/mainSession 视图的 header 来源）。
   //
   // 行集非平凡性：sess_aaa（ZASENTINEL）与 sess_bbb（ZBSENTINEL + ZZQFIXTURE +
   // toolCall 对 + compaction part）两个可区分行集——「取首条/合并/读错行集」的
@@ -421,13 +421,13 @@ describe("zcode-routing", () => {
     saId: string,
     opts: { sessionRef?: Record<string, string>; omitEngineHandle?: boolean; engine?: string | true } = {},
   ): void {
-    // [session-store-layout-inversion D6/单新根] records 读侧 = 存储树分区固定位置
+    // [session-store-layout-inversion D6/单新根] 子代理读侧 = 存储树分区固定位置
     // <root>/<rootSid>/subagents/records/（旧根 <agentDir>/subagents 不再读写）。
     const recordsDir = join(dirname(agentDir), 'ext-sessions', ROOT_SESSION, 'subagents', 'records')
     mkdirSync(recordsDir, { recursive: true })
     const m: Record<string, unknown> = {
       id: saId,
-      rootSessionId: ROOT_SESSION,
+      mainSessionId: ROOT_SESSION,
       agentName: 'worker',
       task: 'fixture task',
       status: 'running',
@@ -458,7 +458,7 @@ describe("zcode-routing", () => {
 
   /**
  * pi 形态的 subagent-record custom entry 行（回归 A1 instrument）：engine 键缺省 +
- * sessionRef 无 dbPath——subagent-core record-entry.ts 的 pi 派生视图形态（engineHandle
+ * sessionRef 无 dbPath——subagent-core subagent-entry.ts 的 pi 派生视图形态（engineHandle
  * 可选、sessionRef 整体透传不枚举内部键；最小可信子集，跨包漂移由 entry-anchor.test 检查）。
  */
   function piRecordLine(entryId: string, saId: string): string {
@@ -496,8 +496,8 @@ describe("zcode-routing", () => {
     writeFileSync(join(liveDir, 'main-session.jsonl'), [HEADER_LINE, USER_LINE, ...lines].join('\n') + '\n', 'utf8')
   }
 
-  /** main 默认根的 root session（family/rootSessionId 视图的 byId 素材）。 */
-  function writeRootSessionFile(): void {
+  /** main 默认根的 root session（family/mainSessionId 视图的 byId 素材）。 */
+  function writeMainSessionFile(): void {
     const sessionsDir = join(agentDir, 'sessions')
     mkdirSync(sessionsDir, { recursive: true })
     writeFileSync(
@@ -527,7 +527,7 @@ describe("zcode-routing", () => {
       join(recordsDir, 'sa-pi-1.json'),
       JSON.stringify({
         id: 'sa-pi-1',
-        rootSessionId: ROOT_SESSION,
+        mainSessionId: ROOT_SESSION,
         agentName: 'pi-agent',
         sessionFile: piSession,
         slug: 'pi-sub',
@@ -556,7 +556,7 @@ describe("zcode-routing", () => {
       // 而非 ZASENTINEL = 走了 manifest 主路径（entry 兜底未被进入的输出级证据）
       writeZcodeManifest(SA_M)
       writeLiveMainSession([recordLine('e1', SA_M, { sessionId: SESS_A, dbPath })])
-      writeRootSessionFile()
+      writeMainSessionFile()
     })
 
     it('outline：读到 manifest 锚的 sess_bbb（ZBSENTINEL 在，ZASENTINEL 不在），两轮 T001/T002', async () => {
@@ -696,7 +696,7 @@ describe("zcode-routing", () => {
 
     it('③b pi 形态 entry（engine 缺省、sessionRef 无 dbPath）在场 + manifest 缺位 → zcode_record_not_found（engine 判别防误归因 anchor_missing）', async () => {
       // 回归 A1：pi record register() 先于 manifest settle 的窗口——manifest 缺位 +
-      // entry 为 pi 形态。pi record 不是「旧版本 zcode 产物」（导入对话框指引不适用），
+      // entry 为 pi 形态。pi 子代理不是「旧版本 zcode 产物」（导入对话框指引不适用），
       // 必须落 zcode_record_not_found；误归因 missing-dbPath → zcode_anchor_missing 即红。
       createZcodeDb(dbPath, '0.16.5', [sessBRows()])
       writeLiveMainSession([piRecordLine('e-pi-1', SA_M)])
@@ -848,10 +848,10 @@ describe("zcode-routing", () => {
     beforeEach(() => {
       createZcodeDb(dbPath, '0.16.5', [sessBRows()])
       writeZcodeManifest(SA_M)
-      writeRootSessionFile()
+      writeMainSessionFile()
     })
 
-    it('sa-id family：zcode 路由 → rootSessionId 视图，subagents 含 zcode 节点且 cleanedUp=false', async () => {
+    it('sa-id family：zcode 路由 → mainSessionId 视图，subagents 含 zcode 节点且 cleanedUp=false', async () => {
       const r = await handleSessionRead({ action: 'family', session: SA_M }, signals())
       const text = r.content[0]?.text ?? ''
       expect(text).toContain(SA_M)
@@ -860,18 +860,18 @@ describe("zcode-routing", () => {
       expect(node?.cleanedUp).toBe(false) // 库可达态（D5-1：锚可解析 ∧ 库文件存在）
     })
 
-    it('sa-id family recursive=true：rootSessionId 反查回填 fileName → 树 main root 填真实 session 路径（MF-1 链路）', async () => {
+    it('sa-id family recursive=true：mainSessionId 反查回填 fileName → 树 main root 填真实 session 路径（MF-1 链路）', async () => {
       const r = await handleSessionRead({ action: 'family', session: SA_M, recursive: true }, signals())
       const tree = (
         r.details as { tree: { root: { type: string; sessionId: string; sessionFile?: string } } }
       ).tree
       expect(tree.root.type).toBe('main')
       expect(tree.root.sessionId).toBe(ROOT_SESSION)
-      // 反查命中默认根的 root session 文件（writeRootSessionFile 落的路径），非空串占位
+      // 反查命中默认根的 root session 文件（writeMainSessionFile 落的路径），非空串占位
       expect(tree.root.sessionFile).toBe(join(agentDir, 'sessions', `1700000000000_${ROOT_SESSION}.jsonl`))
     })
 
-    it('rootSessionId family：buildFamilyFromFs 接线后 zcode 节点进列表（真实 family action 输出）', async () => {
+    it('mainSessionId family：buildFamilyFromFs 接线后 zcode 节点进列表（真实 family action 输出）', async () => {
       const r = await handleSessionRead({ action: 'family', session: ROOT_SESSION }, signals())
       const family = r.details as { subagents: Array<{ sessionId: string; cleanedUp?: boolean }> }
       expect(family.subagents.map((s) => s.sessionId)).toContain(SA_M)

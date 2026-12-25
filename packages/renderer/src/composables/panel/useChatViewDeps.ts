@@ -21,7 +21,7 @@
  * - useSideDrawer（open）→ openDrawer
  * - useFileTreeStore（selectFile）→ onFileClick
  * - useFileSearch（load）+ collectFilePaths/collectBasenames → loadFileCandidates + renderMarkdown env；
- *   虚拟 id（subagent:/agentcall:/btw:）先经 shared resolveVirtualSessionId 解析到真实 session id
+ *   虚拟 id（subagent:）先经 shared resolveVirtualSessionId 解析到真实 session id
  *   再发起 file.search（runtime 只登记真实 pi session，vid 直传必 session_not_found——fileSearch vid 修复）
  * - renderMarkdownSegments（@taiji/ui/features/chat/markdown，D10 渲染链下沉，含 shiki 高亮 +
  *   路径链接化 + copyLabel 文案注入）→ renderMarkdown
@@ -97,10 +97,6 @@ export function useChatViewDeps(
   sessionId: Ref<string>,
   override?: {
     resourceBaseDir?: ComputedRef<string | undefined>
-    /** 虚拟 id 归属真实 session（agentcall 两段式 vid 无 mainSid 命名空间，挂载链显式传入——
-     *  MessageStream mainSessionId prop 一跳；subagent:/btw: vid 自带归属，不消费本字段）。
-     *  缺失时 agentcall vid 无 cwd 数据源 → 白名单空集 + 不发起必失败的 file.search。 */
-    mainSessionId?: ComputedRef<string | undefined>
   },
 ): ChatViewDeps {
   const { t } = useI18n()
@@ -116,10 +112,8 @@ export function useChatViewDeps(
   const { load: loadFileCandidates } = useFileSearch()
 
   /** vid → 真实 session id（shared resolveVirtualSessionId，跨层 SSOT）：file.search 与
-   *  cwd 查询只认真实 pi session，vid 直传必 session_not_found。ownerSid 是挂载链显式
-   *  传入的归属 session（agentcall 专属；读 .value 保持响应式，owner 切换后解析跟随）。 */
-  const ownerSid = override?.mainSessionId
-  const realSidOf = (sid: string): string | undefined => resolveVirtualSessionId(sid, ownerSid?.value)
+   *  cwd 查询只认真实 pi session，vid 直传必 session_not_found。 */
+  const realSidOf = (sid: string): string | undefined => resolveVirtualSessionId(sid)
 
   /** 当前 session 的本地文件白名单（filePaths 含 / 路径 + localFiles 裸 basename）。
    *  对齐旧 MarkdownRenderer 的 refreshLocalFiles：sessionId 变化重新 load（无缓存，
@@ -136,9 +130,9 @@ export function useChatViewDeps(
     }
     const realSid = realSidOf(sid)
     if (!realSid) {
-      // 虚拟 id 无归属 session（agentcall 挂载链未传 mainSessionId 等未知形态）→ 无 cwd
-      // 数据源，白名单空集（该视图 markdown 路径降级纯文本）。不发必失败的 file.search
-      // （修复前每次挂载打一发 session_not_found 的 fileSearch warn——fileSearch vid 修复）。
+      // 虚拟 id 无归属 session（未知形态）→ 无 cwd 数据源，白名单空集（该视图 markdown
+      // 路径降级纯文本）。不发必失败的 file.search（修复前每次挂载打一发
+      // session_not_found 的 fileSearch warn——fileSearch vid 修复）。
       filePaths.value = new Set()
       localFiles.value = new Set()
       return

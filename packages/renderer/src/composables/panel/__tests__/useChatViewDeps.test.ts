@@ -113,7 +113,6 @@ function assemble(
   sid: ReturnType<typeof ref<string>>,
   override?: {
     resourceBaseDir?: ComputedRef<string | undefined>
-    mainSessionId?: ComputedRef<string | undefined>
   },
 ) {
   scope = effectScope()
@@ -381,20 +380,8 @@ describe('useChatViewDeps — turn settled 白名单刷新（agent 落盘文件�
 })
 
 describe('useChatViewDeps — 虚拟 id 解析（fileSearch vid 修复：需要真实 id 的 RPC 调用方先解析）', () => {
-  it('agentcall vid + mainSessionId override → file.search 收到真实归属 sid（非 vid）', async () => {
-    mockLoad.mockResolvedValue([fileNode('f.md', '/proj-a/f.md')])
-    const deps = assemble(ref('agentcall:acs-1'), { mainSessionId: computed(() => 's1') })
-    await flushPromises()
-    expect(mockLoad).toHaveBeenCalledWith('s1')
-    // 白名单与 resourceBaseDir 都按归属 session 落位（不再降级空集/undefined）
-    await deps.renderMarkdown('after-load')
-    const env = mockRenderMarkdownSegments.mock.calls.at(-1)![1] as { filePaths: Set<string>; resourceBaseDir?: string }
-    expect(env.filePaths.has('/proj-a/f.md')).toBe(true)
-    expect(env.resourceBaseDir).toBe('/home/demo/project-a')
-  })
-
-  it('agentcall vid 无 override → 不发起必失败的 file.search（零 RPC 零 warn）+ 白名单空集', async () => {
-    const deps = assemble(ref('agentcall:acs-1'))
+  it('未知虚拟 id → 不发起必失败的 file.search（零 RPC 零 warn）+ 白名单空集', async () => {
+    const deps = assemble(ref('weird:vid'))
     await flushPromises()
     expect(mockLoad).not.toHaveBeenCalled()
     await deps.renderMarkdown('degraded')
@@ -403,7 +390,7 @@ describe('useChatViewDeps — 虚拟 id 解析（fileSearch vid 修复：需要�
     expect(env.resourceBaseDir).toBeUndefined()
   })
 
-  it('subagent 三段式 vid → 从 vid 自解析 mainSid 发起 file.search（无需 override）', async () => {
+  it('subagent 三段式 vid → 从 vid 自解析 mainSid 发起 file.search', async () => {
     const deps = assemble(ref('subagent:s1:sub-1'))
     await flushPromises()
     expect(mockLoad).toHaveBeenCalledWith('s1')
@@ -426,21 +413,12 @@ describe('useChatViewDeps — 虚拟 id 解析（fileSearch vid 修复：需要�
   })
 
   it('deps.sessionCwdOf 对 vid 解析后查 cwd（MarkdownRenderer ④路点击消费方）', () => {
-    const deps = assemble(ref('s1'), { mainSessionId: computed(() => 's1') })
+    const deps = assemble(ref('s1'))
     expect(deps.sessionCwdOf?.('subagent:s1:sub-9')).toBe('/home/demo/project-a')
-    expect(deps.sessionCwdOf?.('agentcall:acs-1')).toBe('/home/demo/project-a')
+    // 未知虚拟 id 不解析归属（fail-safe）
+    expect(deps.sessionCwdOf?.('weird:vid')).toBeUndefined()
     // W4a：btw 线 id 即真实 session id，直通查 cwd（旧 `btw:<piSid>` 两段式已退役）
     expect(deps.sessionCwdOf?.('s2')).toBe('/home/demo/project-b')
-    // agentcall vid 一律解析到挂载链 owner（第二段 acsId 不参与归属判定——同视图分区共享归属）
-    expect(deps.sessionCwdOf?.('agentcall:other')).toBe('/home/demo/project-a')
-  })
-
-  it('mainSessionId override 响应式：owner 变化后解析跟随（sessionCwdOf 读 .value）', () => {
-    const owner = ref('s1')
-    const deps = assemble(ref('agentcall:acs-1'), { mainSessionId: computed(() => owner.value) })
-    expect(deps.sessionCwdOf?.('agentcall:acs-1')).toBe('/home/demo/project-a')
-    owner.value = 's2'
-    expect(deps.sessionCwdOf?.('agentcall:acs-1')).toBe('/home/demo/project-b')
   })
 })
 

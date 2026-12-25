@@ -13,20 +13,19 @@ const { loggerMock } = vi.hoisted(() => ({
 vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
 import { listHandler, MAX_LIST_LIMIT, DEFAULT_LIST_LIMIT } from "../assembly/subagent-actions-core.ts";
-import type { SubagentRecordView, SubagentListItem } from "../assembly/types.ts";
+import type { SubagentView, SubagentListItem } from "../assembly/types.ts";
 import type { SubagentService } from "../subagent-service.ts";
 
-function makeRec(over: Partial<SubagentRecordView> = {}): SubagentRecordView {
+function makeRec(over: Partial<SubagentView> = {}): SubagentView {
   return {
     id: "sa-x",
     agent: "worker",
     task: "t",
     slug: "s",
     status: "running",
-    mode: "background",
     startedAt: 1000,
-    rootSessionId: "root-A",
-    parentRecordId: undefined,
+    mainSessionId: "root-A",
+    parentSubagentId: undefined,
     depth: 0,
     endedAt: undefined,
     turns: 1,
@@ -37,14 +36,14 @@ function makeRec(over: Partial<SubagentRecordView> = {}): SubagentRecordView {
     displayItems: [],
     sessionFile: "sess-1.jsonl",
     ...over,
-  } as SubagentRecordView;
+  } as SubagentView;
 }
 
 function makeService(collectRecords: ReturnType<typeof vi.fn>): SubagentService {
   return {
     queries: {
       collectRecords,
-      getFullRecord: vi.fn(() => undefined as SubagentRecordView | undefined),
+      getFullRecord: vi.fn(() => undefined as SubagentView | undefined),
       findRecord: vi.fn(() => undefined),
       lookupRecordAnyState: vi.fn(() => undefined),
       onChange: vi.fn(() => () => {}),
@@ -60,7 +59,7 @@ describe("listHandler 组查询语义（MF-4）", () => {
     const records = [
       makeRec({ id: "sa-run", groupId: "g1", status: "running", startedAt: 3 }),
       makeRec({ id: "sa-done", groupId: "g1", status: "idle", endedAt: 5, startedAt: 2 }),
-      // 他组 record（验证过滤正确性）。
+      // 他组子代理（验证过滤正确性）。
       makeRec({ id: "sa-other", groupId: "g2", status: "idle", endedAt: 6, startedAt: 1 }),
     ];
     const collectRecords = vi.fn(() => records);
@@ -70,8 +69,8 @@ describe("listHandler 组查询语义（MF-4）", () => {
     expect(collectRecords).toHaveBeenCalledWith(MAX_LIST_LIMIT, "all", false);
   });
 
-  it("limit 小于成员数 → 组员不被他组 record 挤丢（组过滤在截断前）", () => {
-    // 大量他组 record 占满窗口（模拟 limit 截断形态），目标组 3 员在窗口尾部。
+  it("limit 小于成员数 → 组员不被他组子代理挤丢（组过滤在截断前）", () => {
+    // 大量他组子代理占满窗口（模拟 limit 截断形态），目标组 3 员在窗口尾部。
     const crowd = Array.from({ length: 10 }, (_, i) => makeRec({ id: `sa-c${i}`, groupId: `g-crowd-${i}`, status: "idle", endedAt: 9, startedAt: 100 + i }));
     const members = [
       makeRec({ id: "sa-m1", groupId: "g1", status: "idle", endedAt: 8, startedAt: 3 }),
@@ -86,7 +85,7 @@ describe("listHandler 组查询语义（MF-4）", () => {
   });
 
   it("缺省（无 groupId）行为不回归：running filter + limit 直传", () => {
-    const collectRecords = vi.fn(() => [] as SubagentRecordView[]);
+    const collectRecords = vi.fn(() => [] as SubagentView[]);
     listHandler(makeService(collectRecords), undefined);
     expect(collectRecords).toHaveBeenCalledWith(DEFAULT_LIST_LIMIT, "running", false);
     expect(DEFAULT_LIST_LIMIT).toBe(20);

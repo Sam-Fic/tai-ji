@@ -380,7 +380,7 @@ function setOrDelete(target: Record<string, unknown>, key: string, value: unknow
  * 使表单保存的文件形态与 pi CLI 写出形态一致。enabled 仅 false 落键（缺省启用）。
  */
 function buildFormConfig(existing: unknown, fields: McpFormFields): Record<string, unknown> {
-  // 底：既有条目对象（非 record 坏条目编辑 = 以空为底重建，是修复坏条目的正当通道）
+  // 底：既有条目对象（非子代理坏条目编辑 = 以空为底重建，是修复坏条目的正当通道）
   const next: Record<string, unknown> = isPlainRecord(existing) ? { ...existing } : {}
   for (const key of FORM_TRANSPORT_KEYS) delete next[key]
   delete next.type
@@ -412,11 +412,11 @@ function unwrapSingleEntry(parsed: unknown): { name: string; config: unknown } |
 
 /**
  * 代码模式添加（D7 添加态名称来源，写死）：必须是单键包装 { "名称": {...} }。
- * 裸/包装形态的区分特征 = 顶层值是否为 record（裸条目值对象的值是字段值——字符串/
- * 数组/标量；包装形态的值是服务器名到配置对象的映射）：全 record 值的多键对象 =
- * 多条目粘贴（单条目形态拦截）；含非 record 值（含 0 键空对象）= 裸条目值对象
+ * 裸/包装形态的区分特征 = 顶层值是否为子代理（裸条目值对象的值是字段值——字符串/
+ * 数组/标量；包装形态的值是服务器名到配置对象的映射）：全子代理值的多键对象 =
+ * 多条目粘贴（单条目形态拦截）；含非子代理值（含 0 键空对象）= 裸条目值对象
  * 拦截（名称是聚合唯一键，裸形态无键名可取——解析层照常接受输入，拒绝发生在
- * 保存校验层）。非 record 顶层（数组/标量）同按裸形态拦截。
+ * 保存校验层）。非子代理顶层（数组/标量）同按裸形态拦截。
  */
 function addEntryFromCode(parsed: unknown): { name: string; config: unknown } {
   const unwrapped = unwrapSingleEntry(parsed)

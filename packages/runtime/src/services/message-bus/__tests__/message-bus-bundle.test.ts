@@ -1,4 +1,4 @@
-import { closeCrashJournal, initCrashJournal } from '../../../infra/crash-journal.js';
+import { closeCrashLog, initCrashLog } from '../../../infra/crash-log.js';
 import { ServerMessageBroker } from '../../../transport/message-broker.js';
 import { scanPlanStateEntries } from '../../session/plan-state-extractor.js';
 import { MessageBus, STATE_NO_KEY_TOPICS, STATE_TYPE_KEY_MAP, STATE_TYPE_KEY_PAYLOAD_DERIVED, TOPIC_TABLE } from '../message-bus.js';
@@ -17,7 +17,7 @@ import { WebSocket } from 'ws';
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
 
 // ======================================================================
-// ← src/services/message-bus/__tests__/crash-journal-wiring.test.ts
+// ← src/services/message-bus/__tests__/crash-log-wiring.test.ts
 // ======================================================================
 
 import type { BrokerServices } from '../../../transport/message-broker.js';
@@ -31,14 +31,14 @@ let dataDir: string
 
 
 function initDataDir(): string {
-  dataDir = mkdtempSync(join(tmpdir(), 'frame-journal-wiring-'))
+  dataDir = mkdtempSync(join(tmpdir(), 'frame-run-log-wiring-'))
   createdDirs.push(dataDir)
   return dataDir
 }
 
 
 /** 读 runtime.jsonl 全部行并逐行 JSON.parse（不存在返回空数组）。 */
-function readJournalRecords(dir: string): Array<Record<string, unknown>> {
+function readRunLogRecords(dir: string): Array<Record<string, unknown>> {
   const p = join(dir, 'logs', 'crashes', 'runtime.jsonl')
   if (!existsSync(p)) return []
   return readFileSync(p, 'utf8')
@@ -98,14 +98,14 @@ const mockServices = {
 } as unknown as BrokerServices
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('crash-journal-wiring', () => {
+describe('crash-log-wiring', () => {
 afterEach(async () => {
   vi.restoreAllMocks()
-  // close 清空单例 → 下一用例 initCrashJournal 指向新 tmpdir（??= 幂等语义要求先清）
-  await closeCrashJournal()
+  // close 清空单例 → 下一用例 initCrashLog 指向新 tmpdir（??= 幂等语义要求先清）
+  await closeCrashLog()
 })
 afterAll(() => {
-  // maxRetries+retryDelay（crash-journal.test.ts 同款）：teardown 与在途异步写竞争吞瞬态
+  // maxRetries+retryDelay（crash-log.test.ts 同款）：teardown 与在途异步写竞争吞瞬态
   for (const dir of createdDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 // ── push 通路（MessageBus.publish） ────────────────────────────────
@@ -113,7 +113,7 @@ afterAll(() => {
 describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
   it('告警档帧 → frame-truncated(reason=warn-tier)；消息原样广播 seq 正常（双写不改变检查行为）', async () => {
     const dir = initDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const bus = new MessageBus(100, SMALL_OPTS)
     const ws = makeClient()
@@ -129,8 +129,8 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
     expect(received[0]?.seq).toBe(1)
     expect((received[0]?.payload as { note: string }).note).toBe(big)
 
-    await closeCrashJournal()
-    const records = readJournalRecords(dir)
+    await closeCrashLog()
+    const records = readRunLogRecords(dir)
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ layer: 'runtime', event: 'frame-truncated', reason: 'warn-tier', sessionId: 's1' })
     const detail = JSON.parse(records[0]!.detailDigest as string) as Record<string, unknown>
@@ -141,7 +141,7 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
 
   it('截断档帧 → frame-truncated(reason=trunc-tier)；截断仍截断（截断版广播，digest 含 bytesBefore/After/fieldPaths）', async () => {
     const dir = initDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const bus = new MessageBus(100, SMALL_OPTS)
     const ws = makeClient()
@@ -157,8 +157,8 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
     const content = (received[0]?.payload as { entry: { message: { content: Array<{ text: string }> } } }).entry.message.content
     expect(content[0]?.text).toContain('已在传输层截断')
 
-    await closeCrashJournal()
-    const records = readJournalRecords(dir)
+    await closeCrashLog()
+    const records = readRunLogRecords(dir)
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ layer: 'runtime', event: 'frame-truncated', reason: 'trunc-tier', sessionId: 's1' })
     const detail = JSON.parse(records[0]!.detailDigest as string) as Record<string, unknown>
@@ -171,7 +171,7 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
 
   it('注册表 miss → registry-miss(reason=registry_miss)；仍走原分支（不占 seq 不广播，后续 seq 连续）', async () => {
     const dir = initDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const bus = new MessageBus(100, SMALL_OPTS)
@@ -187,8 +187,8 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
     const received = sentMessages(ws)
     expect(received.map((m) => m.seq)).toEqual([1, 2])
 
-    await closeCrashJournal()
-    const records = readJournalRecords(dir)
+    await closeCrashLog()
+    const records = readRunLogRecords(dir)
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ layer: 'runtime', event: 'registry-miss', reason: 'registry_miss', sessionId: 's1' })
     const detail = JSON.parse(records[0]!.detailDigest as string) as Record<string, unknown>
@@ -201,7 +201,7 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
 
   it('替换后仍超限 → registry-miss(reason=still_oversize_after_truncate)（两 miss 形态按 reason 区分）', async () => {
     const dir = initDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const bus = new MessageBus(100, SMALL_OPTS)
@@ -222,8 +222,8 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
     } as unknown as ServerMessage
     bus.publish('s1', msg)
 
-    await closeCrashJournal()
-    const records = readJournalRecords(dir)
+    await closeCrashLog()
+    const records = readRunLogRecords(dir)
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ event: 'registry-miss', reason: 'still_oversize_after_truncate', sessionId: 's1' })
   })
@@ -233,7 +233,7 @@ describe('MessageBus.publish 条件信号事件接线（u1e）', () => {
 describe('ServerMessageBroker.reply 条件信号事件接线（u1e）', () => {
   it('reply 超限 → frame-truncated(reason=trunc-tier)；错误 envelope 形态不变（type:id:code 保留）', async () => {
     const dir = initDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const ws = makeWsClient()
     const broker = new ServerMessageBroker({ clients: new Set([ws]) }, mockServices, { warnBytes: 1024, truncateBytes: 4096 })
@@ -248,8 +248,8 @@ describe('ServerMessageBroker.reply 条件信号事件接线（u1e）', () => {
     expect(sent.payload.code).toBe('payload_too_large')
     expect(sent.payload.message).toContain('加载更早')
 
-    await closeCrashJournal()
-    const records = readJournalRecords(dir)
+    await closeCrashLog()
+    const records = readRunLogRecords(dir)
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ layer: 'runtime', event: 'frame-truncated', reason: 'trunc-tier', sessionId: 's1' })
     const detail = JSON.parse(records[0]!.detailDigest as string) as Record<string, unknown>
@@ -260,7 +260,7 @@ describe('ServerMessageBroker.reply 条件信号事件接线（u1e）', () => {
 
   it('reply 告警档 → frame-truncated(reason=warn-tier)；reply 原样送达（双写不改变行为）', async () => {
     const dir = initDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const ws = makeWsClient()
     const broker = new ServerMessageBroker({ clients: new Set([ws]) }, mockServices, { warnBytes: 1024, truncateBytes: 4096 })
@@ -273,8 +273,8 @@ describe('ServerMessageBroker.reply 条件信号事件接线（u1e）', () => {
     expect(sent.type).toBe('message.error')
     expect(sent.payload.message).toBe('y'.repeat(2000))
 
-    await closeCrashJournal()
-    const records = readJournalRecords(dir)
+    await closeCrashLog()
+    const records = readRunLogRecords(dir)
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ event: 'frame-truncated', reason: 'warn-tier', sessionId: 's1' })
     const detail = JSON.parse(records[0]!.detailDigest as string) as Record<string, unknown>
@@ -283,7 +283,7 @@ describe('ServerMessageBroker.reply 条件信号事件接线（u1e）', () => {
 
   it('payload 无 sessionId 的 reply → 事件 sessionId=null（schema 字段可空契约）', async () => {
     const dir = initDataDir()
-    initCrashJournal(dir)
+    initCrashLog(dir)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const ws = makeWsClient()
     const broker = new ServerMessageBroker({ clients: new Set([ws]) }, mockServices, { warnBytes: 1024, truncateBytes: 4096 })
@@ -291,8 +291,8 @@ describe('ServerMessageBroker.reply 条件信号事件接线（u1e）', () => {
     // payload 无 sessionId 的超限 reply：事件照记，sessionId 落 null
     broker.reply(ws, 'req-8', 'message.error', { message: 'x'.repeat(5000) } as never)
 
-    await closeCrashJournal()
-    const records = readJournalRecords(dir)
+    await closeCrashLog()
+    const records = readRunLogRecords(dir)
     expect(records).toHaveLength(1)
     expect(records[0]).toMatchObject({ event: 'frame-truncated', reason: 'trunc-tier' })
     expect(records[0]!.sessionId ?? null).toBeNull()
@@ -300,9 +300,9 @@ describe('ServerMessageBroker.reply 条件信号事件接线（u1e）', () => {
 })
 // ── best-effort 契约 ───────────────────────────────────────────────
 
-describe('journal 未初始化（no-op 单例）时挂点零影响', () => {
-  it('不 init journal：告警/截断/miss/reply 全部挂点不抛，检查行为照旧', () => {
-    initDataDir() // 只建目录，不 initCrashJournal
+describe('运行日志未初始化（no-op 单例）时挂点零影响', () => {
+  it('不 init 运行日志：告警/截断/miss/reply 全部挂点不抛，检查行为照旧', () => {
+    initDataDir() // 只建目录，不 initCrashLog
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
 
@@ -323,7 +323,7 @@ describe('journal 未初始化（no-op 单例）时挂点零影响', () => {
     expect(() => broker.reply(ws2, 'req-1', 'message.error', { sessionId: 's1', message: 'x'.repeat(5000) })).not.toThrow()
     expect(wsSent(ws2)).toHaveLength(1)
 
-    // journal 文件不存在（no-op writer 未产生任何写入）
+    // 运行日志文件不存在（no-op writer 未产生任何写入）
     expect(existsSync(join(dataDir, 'logs', 'crashes'))).toBe(false)
   })
 })
@@ -893,14 +893,14 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
     expect(warnSpy).toHaveBeenCalledOnce() // replaced 也记一条大帧告警
   })
 
-  it('record 类占位形态：tool_call_start 的 arguments 超限 → 类型保持 record {truncated,reason,originalBytes}', () => {
+  it('子代理类占位形态：tool_call_start 的 arguments 超限 → 类型保持子代理 {truncated,reason,originalBytes}', () => {
     const msg = makeToolCallStartFrame({ content: 'w'.repeat(5000), file_path: '/tmp/a.txt' })
     const r = guardOutboundPushFrame(msg, 's1', SMALL_OPTS_m2)
     expect(r.action).toBe('replaced')
     if (r.action !== 'replaced') return
     expect(r.fieldPaths).toEqual(['payload.entry.arguments'])
     const args = (r.message.payload as { entry: { arguments: Record<string, unknown> } }).entry.arguments
-    // record 契约保持：仍是 plain object，不谎报为其他类型
+    // 子代理契约保持：仍是 plain object，不谎报为其他类型
     expect(typeof args).toBe('object')
     expect(args['truncated']).toBe(true)
     expect(args['reason']).toBe('payload_too_large')
@@ -913,7 +913,7 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
   it('array-string 类占位形态：subagent.stream_delta 的 lines 超限 → [占位字符串]（元素与原元素同型）', () => {
     const msg: ServerMessage = {
       type: 'subagent.stream_delta',
-      payload: { sessionId: 's1', recordId: 'r1', lines: ['x'.repeat(5000)] },
+      payload: { sessionId: 's1', subagentId: 'r1', lines: ['x'.repeat(5000)] },
     }
     const r = guardOutboundPushFrame(msg, 's1', SMALL_OPTS_m2)
     expect(r.action).toBe('replaced')
@@ -931,7 +931,7 @@ describe('guardOutboundPushFrame（push 通路检查纯函数）', () => {
     // 消费端表现为 deltaSeq 跳号，走 session.getSubagentStreamState 拉取恢复。
     const msg: ServerMessage = {
       type: 'subagent.stream_chunk',
-      payload: { sessionId: 's1', recordId: 'r1', msgSeq: 1, deltaSeq: 7, delta: 'x'.repeat(5000) },
+      payload: { sessionId: 's1', subagentId: 'r1', msgSeq: 1, deltaSeq: 7, delta: 'x'.repeat(5000) },
     }
     const r = guardOutboundPushFrame(msg, 's1', SMALL_OPTS_m2)
     expect(r.action).toBe('dropped')

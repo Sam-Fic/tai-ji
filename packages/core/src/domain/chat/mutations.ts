@@ -24,7 +24,7 @@ export type MessagesRef = { value: Map<string, ShallowRef<Message[]>> }
 
 /**
  * 写入：同 sid 替换该分区内层 ref（外层 Map 引用不变，恒等稳定）；
- * 首次建 key（含 subagent:* 与 agentcall:* 虚拟 session 动态 id）替换外层 Map
+ * 首次建 key（含 subagent:* 虚拟 session 动态 id）替换外层 Map
  * （增删 session 是外层 Map 替换的唯一触发点）。
  */
 export function commitMessages(

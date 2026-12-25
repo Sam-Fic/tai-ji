@@ -524,7 +524,7 @@ function leafVerification(): void {
         },
       }
       return verifySessionLeafAfterReply('probe', cut, fallbackDeps).then(async () => {
-        equal(fallbackCalls, ['right', 'root'], 'Entry not found retries last pi entry once')
+        equal(fallbackCalls, ['right', undefined], 'Entry not found falls back to one cursorless full pull')
         equal(published.length, 1, 'successful fallback does not publish navigation snapshot')
         const originalWarn = console.warn
         const rpcWarnings: unknown[][] = []

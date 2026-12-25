@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { CompatContractViolation } from '@zhushanwen/extension-protocol/contracts'
-import { createDeliveryPort } from '../delivery-port'
+import { createPort } from '../delivery-port'
 import type { DeliveryPortHost } from '../types'
 
 function host(): DeliveryPortHost {
   return {
-    appendEntry: vi.fn(), readSessionEntries: () => [], isIdle: () => true, sendMessage: vi.fn(),
+    appendEntry: vi.fn(), readSessionEntries: () => [], sessionId: () => 's-1', sendMessage: vi.fn(),
     onMessageEnd: () => () => {}, onAgentSettled: () => () => {}, onSessionBeforeCompact: () => () => {},
     onSessionCompact: () => () => {}, onSessionCompactFailed: () => () => {},
     logger: { warn: vi.fn(), debug: vi.fn() },
@@ -15,7 +15,7 @@ function host(): DeliveryPortHost {
 describe('delivery-port producer assertion', () => {
   it('rejects before outbox, dedupe and deliveryId injection', () => {
     const h = host()
-    const port = createDeliveryPort(h)
+    const port = createPort(h)
     const envelope = { id: 'same', payload: { kind: 'custom' as const, customType: 'subagent-bg-notify', content: 'x', display: true, details: { id: 'a', status: 'paused', agent: 'x', startedAt: 1 } } }
     expect(() => port.deliver(envelope)).toThrowError(CompatContractViolation)
     expect(h.appendEntry).not.toHaveBeenCalled()

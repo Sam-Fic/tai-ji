@@ -285,7 +285,7 @@ export class ContributionRegistry {
    * 按 placement 查询视图贡献（IF1，视图宿主消费入口）。
    * viewId=contributionId，title 缺省回退 contributionId，icon 恒 undefined——
    * record.view 形状（types.ts）未含 icon，声明侧 PluginContributesView.icon 到本通道
-   * 的透传缺位（§7.2「parseViewContributions 透传新字段」的 record 扩形未实施）；
+   * 的透传缺位（§7.2「parseViewContributions 透传新字段」的子代理扩形未实施）；
    * 图标统一解析入口 = failure-degradation 的 resolveContributionIcon（§6.13），
    * 消费单元直接以声明数据调它，不经本摘要。
    */

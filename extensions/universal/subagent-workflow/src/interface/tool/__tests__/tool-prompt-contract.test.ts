@@ -194,7 +194,7 @@ describe("subagent-actions", () => {
   		};
   		const item = parsed.listResponse.items[0]!;
   		expect(item.outcome).toBe("failed");
-  		// 旧字段保留（向后兼容）。[U2 两态] status 是 SubagentExecutionStatus（running|idle）。
+  		// 旧字段保留（向后兼容）。[U2 两态] status 是 SubagentStatus（running|idle）。
   		expect(item.status).toBe("idle");
   		expect(item.state).toBe("idle");
   		expect(item.mode).toBe("background");
@@ -203,7 +203,7 @@ describe("subagent-actions", () => {
   	});
 
   	// [U3 C-outcome] start bgResponse：旧字段保留；outcome 为契约完备位，start 时点
-  	// record 未终态恒 undefined（JSON.stringify 落键省略），终态成败经 list items 披露。
+  	// 子代理未终态恒 undefined（JSON.stringify 落键省略），终态成败经 list items 披露。
   	it("[U3] start bgResponse JSON：status/mode/message 旧字段保留，outcome 起点为 undefined", () => {
   		const r = adapter({
   			action: "start",
@@ -352,10 +352,10 @@ describe("tool-prompt-contract", () => {
   const SUBAGENT_TOOL_SRC = readFileSync(join(__dirname, "../subagent-tool.ts"), "utf-8");
 
   // [cleanup-legacy] tool-workflow.ts / tool-workflow-script.ts / tool-subagents.ts
-  // 已随旧引擎工具面退役；workflow_run / workflow_control 的注册面
-  // 锚改读 workflow2/tools.ts（新引擎唯一注册点；subagent_batch 已随 M3 退役）。
-  const WF2_TOOLS_SRC = readFileSync(
-    join(__dirname, "../../../workflow2/tools.ts"),
+  // 已随旧引擎工具面退役；workflow_run / workflow_control 的注册面锚读
+  // workflow/tools.ts（新域唯一注册点；subagent_batch 已随 M3 退役）。
+  const WF_TOOLS_SRC = readFileSync(
+    join(__dirname, "../../../workflow/tools.ts"),
     "utf-8",
   );
 
@@ -458,7 +458,7 @@ describe("tool-prompt-contract", () => {
     // 不在声明侧（验落定款③除外项）。旧调用形态 action:"start" 同属拆分前结构指引。
     const DECLARATION_SOURCES: Array<[string, string]> = [
       ["subagent-tool.ts", SUBAGENT_TOOL_SRC],
-      ["workflow2/tools.ts", WF2_TOOLS_SRC],
+      ["workflow/tools.ts", WF_TOOLS_SRC],
       ["subagent-list-injector.ts", SUBAGENT_LIST_INJECTOR_SRC],
       ["workflow-list-injector.ts", WORKFLOW_LIST_INJECTOR_SRC],
     ];
@@ -488,7 +488,7 @@ describe("tool-prompt-contract", () => {
       }
       // 锚词不带引号段：subagent_batch 已随 subagent-domain-redesign M3 退役，
       // 注册面零残留（负向契约锚注册面结构性形态——头注退役说明非模型可见文案，不在此列）。
-      expect(WF2_TOOLS_SRC).not.toContain('name: "subagent_batch"');
+      expect(WF_TOOLS_SRC).not.toContain('name: "subagent_batch"');
       expect(SUBAGENT_LIST_INJECTOR_SRC).not.toContain("subagent_batch");
     });
   });
@@ -536,7 +536,7 @@ describe("tool-prompt-contract", () => {
  *      落位点，"subagentId":"sa- id 格式锚随之迁移）
  *  B2  manage/message promptGuidelines 使用纪律锚：manage 含 "Never guess" + list 先行
  *      调用形状（subagent_start 侧 A6 的本工具落点）；message 含 session tree 归属
- *      纪律（nested 经其 parent——归属检查 record-access 直接父校验的模型可见范围）
+ *      纪律（nested 经其 parent——归属检查 subagent-access 直接父校验的模型可见范围）
  *  B3  schema subagentId 说明含忙时受理/复活副作用（"accepted and queued" /
  *      "delivered as a steer" / "starts a new round"）——必填字段说明是模型填参必读
  *      内容，[subagent-message-steer] R10 改裁决起在途执行 = 受理入队 + steer 送达
@@ -644,7 +644,7 @@ describe("tool-prompt-contract", () => {
       expect(description).toContain('{"action":"list"');
       expect(description).toContain('{"action":"cancel","cancelParam":{"subagentId":"sa-');
       expect(description).toContain('{"action":"close","closeParam":{"subagentId":"sa-');
-      // A6 id 格式锚落位：sa-<uuid> 连字符（弱模型照抄示例，sa_ 下划线永远匹配不到真实 record）
+      // A6 id 格式锚落位：sa-<uuid> 连字符（弱模型照抄示例，sa_ 下划线永远匹配不到真实子代理）
       expect(description).toContain('"subagentId":"sa-');
       expect(description).not.toContain('"sa_');
     });
@@ -742,36 +742,36 @@ describe("tool-prompt-contract", () => {
   // workflow_run / workflow_control promptGuidelines（原 workflow-tool-prompt.test.ts）
   // ══════════════════════════════════════════════════════════════
 
-  describe("workflow_run / workflow_control 声明契约（[cleanup-legacy] 锚 workflow2/tools.ts）", () => {
+  describe("workflow_run / workflow_control 声明契约（[cleanup-legacy] 锚 workflow/tools.ts）", () => {
     it("workflow_run 注册面：promptGuidelines 指向 read location（参数知识单源 = @pi-meta）", () => {
-      expect(WF2_TOOLS_SRC).toContain("read the <location> script for @pi-meta parameters before passing args");
+      expect(WF_TOOLS_SRC).toContain("read the <location> script for @pi-meta parameters before passing args");
     });
 
     it("workflow_run promptGuidelines 零旧方言模板枚举（chain/parallel 等随物种退役）", () => {
-      expect(WF2_TOOLS_SRC).not.toContain("chain (sequential");
-      expect(WF2_TOOLS_SRC).not.toContain("batch1..batchN");
-      expect(WF2_TOOLS_SRC).not.toContain("chain/parallel/scatter-gather/map-reduce");
+      expect(WF_TOOLS_SRC).not.toContain("chain (sequential");
+      expect(WF_TOOLS_SRC).not.toContain("batch1..batchN");
+      expect(WF_TOOLS_SRC).not.toContain("chain/parallel/scatter-gather/map-reduce");
     });
 
-    it("workflow_control 三 action 词表：status / abort / resume（resume 仅 interrupted 形态）", () => {
-      expect(WF2_TOOLS_SRC).toContain('Type.Literal("status"), Type.Literal("abort"), Type.Literal("resume")');
-      expect(WF2_TOOLS_SRC).toContain("resume an interrupted run from its frozen first-frame source");
+    it("workflow_control 动词词表：status / list / stop / discard / resume / setModel（abort 已拆 stop+discard）", () => {
+      expect(WF_TOOLS_SRC).toContain('const CONTROL_ACTIONS = ["status", "list", "stop", "discard", "resume", "setModel"] as const;');
+      expect(WF_TOOLS_SRC).toContain("resume: restart an interrupted run from its frozen source");
     });
 
     it("workflow_script 工具负存在（B13：注册面零 workflow_script）", () => {
-      expect(WF2_TOOLS_SRC).not.toContain('name: "workflow_script"');
-      expect(WF2_TOOLS_SRC).not.toContain("workflow_script");
+      expect(WF_TOOLS_SRC).not.toContain('name: "workflow_script"');
+      expect(WF_TOOLS_SRC).not.toContain("workflow_script");
     });
 
-    it("跨工具勿等待纪律：workflow2 注册面零 poll/bash sleep 教唆", () => {
-      expect(WF2_TOOLS_SRC).not.toContain("bash sleep or poll status");
+    it("跨工具勿等待纪律：workflow 注册面零 poll/bash sleep 教唆", () => {
+      expect(WF_TOOLS_SRC).not.toContain("bash sleep or poll status");
       expect(SUBAGENT_LIST_INJECTOR_SRC).toContain("busy-wait, or poll");
       expect(SUBAGENT_LIST_INJECTOR_SRC).toContain("explicitly requests a limit");
       expect(SUBAGENT_LIST_INJECTOR_SRC).toContain("inherit the main agent's model");
     });
 
-    it("time 参数负锚（run 级时间预算机制删除）：workflow2 注册面不复活 time 参数", () => {
-      expect(WF2_TOOLS_SRC).not.toMatch(/\btime:\s*Type\./);
+    it("time 参数负锚（run 级时间预算机制删除）：workflow 注册面不复活 time 参数", () => {
+      expect(WF_TOOLS_SRC).not.toMatch(/\btime:\s*Type\./);
     });
 
     it("workflow 注入段指路 workflow_run（D3 新名）", () => {

@@ -20,7 +20,7 @@ import { drawerSessionKey } from '../control'
 
 /** subagent 选中态（per-session 分区） */
 export interface SubagentSelectionState { // oe-exempt:20261003:framework:类型契约先行——selection 分区契约，renderer 消费方即本批 D1 单元
-  /** subagent tab 当前展示的 subagent 虚拟 id（`subagent:<mainSid>:<subId>` 或 `agentcall:<acsId>`，由调用方算好传入）；null=未选中（subagent tab 显空态） */
+  /** subagent tab 当前展示的 subagent 虚拟 id（`subagent:<mainSid>:<subId>`，由调用方算好传入）；null=未选中（subagent tab 显空态） */
   selectedSubagentId: string | null
 }
 
@@ -48,7 +48,7 @@ export function useSubagentSelection(): {
 
 /**
  * 设置 subagent tab 视图（D4）：记录选中的 subagent 虚拟 id。
- * virtualId 由调用方算好（subagentVirtualId/agentCallVirtualId），core 不感知 id 结构。
+ * virtualId 由调用方算好（subagentVirtualId），core 不感知 id 结构。
  * 切 tab + 开 drawer 的编排在 coordination.openSubagent（本函数只写选中态）。
  */
 export function setSubagentView(virtualId: string): void {

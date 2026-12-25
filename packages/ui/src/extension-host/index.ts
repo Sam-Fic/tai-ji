@@ -72,6 +72,9 @@ export { createDialogRequestQueue } from './dialog-request-queue'
 export {
   createFormRequestChannel,
   bindSessionFormActions,
+  UI_RESPONSE_REJECTED_CODES,
+  isUiResponseRejectedCode,
+  type UiResponseRejectedCode,
   type FormChannelPartitions,
   type FormRequestChannel,
   type FormRequestChannelOptions,

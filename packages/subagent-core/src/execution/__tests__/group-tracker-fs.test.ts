@@ -21,21 +21,20 @@ import { configureNotifyDomain, resetNotifyDomainForTests, type DeliveryPortHand
 import { createGroupTracker, runGroupSessionReconcile } from "../notify/group-assembly.ts";
 import { rebuildGroupMembers } from "../notify/group-tracker.ts";
 import { groupCollectId } from "../domain/group-types.ts";
-import type { SubagentRecordView } from "../assembly/types.ts";
+import type { SubagentView } from "../assembly/types.ts";
 import { edgeRec, makeTracker } from "./group-tracker-fixtures.ts";
 
-/** 成员全文假体（createGroupTracker deps 的 fullRecordOf 面 = SubagentRecordView）。 */
-function fullRec(id: string, over: Partial<SubagentRecordView> = {}): SubagentRecordView {
+/** 成员全文假体（createGroupTracker deps 的 fullRecordOf 面 = SubagentView）。 */
+function fullRec(id: string, over: Partial<SubagentView> = {}): SubagentView {
   return {
     id,
     agent: "w",
     task: "t",
     slug: id,
     status: "idle",
-    mode: "background",
     startedAt: 1000,
-    rootSessionId: "sess-current",
-    parentRecordId: undefined,
+    mainSessionId: "sess-current",
+    parentSubagentId: undefined,
     depth: 0,
     endedAt: undefined,
     turns: 1,
@@ -46,24 +45,24 @@ function fullRec(id: string, over: Partial<SubagentRecordView> = {}): SubagentRe
     displayItems: [],
     sessionFile: "sess-1.jsonl",
     ...over,
-  } as SubagentRecordView;
+  } as SubagentView;
 }
 
 describe("rebuildGroupMembers（fold 重建，真 FS）", () => {
-  it("带 groupId 帧按归属入表；崩溃即空闲（fold running → idle + interrupted-by-restart）", async () => {
+  it("带 groupId 事件按归属入表；崩溃即空闲（fold running → idle + interrupted-by-restart）", async () => {
     const { writeFileSync } = await import("node:fs");
     const dir = mkdtempSync(join(tmpdir(), "grp-rebuild-"));
     try {
       const created = (id: string, groupId: string | undefined, parent?: string) => JSON.stringify({
-        type: "record-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
-        origin: "tool", rootSessionId: "s", depth: 0, mode: "background", startedAt: 1000,
+        type: "subagent-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
+        origin: "tool", mainSessionId: "s", depth: 0, startedAt: 1000,
         ...(groupId !== undefined ? { groupId } : {}),
-        ...(parent !== undefined ? { parentRecordId: parent } : {}),
+        ...(parent !== undefined ? { parentSubagentId: parent } : {}),
       });
-      const idle = (id: string) => JSON.stringify({ type: "record-execution-idle", seq: 2, ts: 2000, id, round: 1, stopReason: "stop" });
-      const running = (id: string) => JSON.stringify({ type: "record-execution-started", seq: 3, ts: 3000, id, round: 1, epoch: 0 });
-      // 完成回合后被收终（settled 帧在后）：fold 同持 roundIdle(stop) 与 settled(interrupted)。
-      const settled = (id: string, seq: number) => JSON.stringify({ type: "record-settled", seq, ts: 4000, id, stopReason: "interrupted", endedAt: 4000, turns: 1, totalTokens: 10 });
+      const idle = (id: string) => JSON.stringify({ type: "subagent-turn-ended", seq: 2, ts: 2000, id, turn: 1, stopReason: "stop" });
+      const running = (id: string) => JSON.stringify({ type: "subagent-turn-started", seq: 3, ts: 3000, id, turn: 1, reopenGeneration: 0 });
+      // 完成回合后被收终（settled 事件在后）：fold 同持 roundIdle(stop) 与 settled(interrupted)。
+      const settled = (id: string, seq: number) => JSON.stringify({ type: "subagent-settled", seq, ts: 4000, id, stopReason: "interrupted", endedAt: 4000, turns: 1, totalTokens: 10 });
       writeFileSync(join(dir, "sa-a.events"), [created("sa-a", "g1"), idle("sa-a")].join("\n"));
       writeFileSync(join(dir, "sa-b.events"), [created("sa-b", "g1"), idle("sa-b"), running("sa-b")].join("\n"));
       writeFileSync(join(dir, "sa-c.events"), [created("sa-c", undefined)].join("\n"));
@@ -75,14 +74,14 @@ describe("rebuildGroupMembers（fold 重建，真 FS）", () => {
       const members = rebuilt.get("g1")!;
       expect(members.map((m) => m.id).sort()).toEqual(["sa-a", "sa-b", "sa-e"]);
       const a = members.find((m) => m.id === "sa-a")!;
-      expect(a).toMatchObject({ status: "idle", round: 1, stopReason: "stop" });
+      expect(a).toMatchObject({ status: "idle", turn: 1, stopReason: "stop" });
       const b = members.find((m) => m.id === "sa-b")!;
       // fold running = 本世代在途回合已死 → 崩溃即空闲 + restart 停因（显式上报）。
-      expect(b).toMatchObject({ status: "idle", round: 1, stopReason: "interrupted-by-restart" });
+      expect(b).toMatchObject({ status: "idle", turn: 1, stopReason: "interrupted-by-restart" });
       // [攻击轮 A2] 停因优先级：settled（收终）优先于 roundIdle（过程）——完成回合后
-      // 中断的成员报中断停因，不是被过程帧伪装成 ok。
+      // 中断的成员报中断停因，不是被过程事件伪装成 ok。
       const e = members.find((m) => m.id === "sa-e")!;
-      expect(e).toMatchObject({ status: "idle", round: 1, stopReason: "interrupted" });
+      expect(e).toMatchObject({ status: "idle", turn: 1, stopReason: "interrupted" });
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
     }
@@ -95,15 +94,15 @@ describe("runGroupSessionReconcile（装配行为，真 FS fold）", () => {
     const dir = mkdtempSync(join(tmpdir(), "grp-reconcile-"));
     try {
       const created = (id: string, groupId: string) => JSON.stringify({
-        type: "record-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
-        origin: "tool", rootSessionId: "s", depth: 0, mode: "background", startedAt: 1000, groupId,
+        type: "subagent-created", seq: 1, ts: 1000, id, agent: "w", task: "t", slug: id,
+        origin: "tool", mainSessionId: "s", depth: 0, startedAt: 1000, groupId,
       });
-      const idle = (id: string) => JSON.stringify({ type: "record-execution-idle", seq: 2, ts: 2000, id, round: 1, stopReason: "stop" });
+      const idle = (id: string) => JSON.stringify({ type: "subagent-turn-ended", seq: 2, ts: 2000, id, turn: 1, stopReason: "stop" });
       writeFileSync(join(dir, "sa-a.events"), [created("sa-a", "g1"), idle("sa-a")].join("\n"));
 
       // ① 未 covered → 对账补投（唯一非边沿入口；deliver 假体不写账本 → ②仍 due）。
       const first = makeTracker([], undefined);
-      runGroupSessionReconcile(first.tracker, { recordsDir: () => dir, baselineRecordId: () => undefined });
+      runGroupSessionReconcile(first.tracker, { recordsDir: () => dir, baselineSubagentId: () => undefined });
       expect(first.deliveries).toHaveLength(1);
       expect(first.deliveries[0]).toMatchObject({ groupId: "g1", delivery: 1 });
       expect(first.deliveries[0].members.map((m) => m.id)).toEqual(["sa-a"]);
@@ -111,9 +110,9 @@ describe("runGroupSessionReconcile（装配行为，真 FS fold）", () => {
       // ② 账本 covered（notify 条目）→ 对账不重投。
       const covered = makeTracker([{
         customType: "subagent-group-notify",
-        details: { groupId: "g1", members: [{ subagentId: "sa-a", epoch: 0, round: 1 }] },
+        details: { groupId: "g1", members: [{ subagentId: "sa-a", reopenGeneration: 0, turn: 1 }] },
       }]);
-      runGroupSessionReconcile(covered.tracker, { recordsDir: () => dir, baselineRecordId: () => undefined });
+      runGroupSessionReconcile(covered.tracker, { recordsDir: () => dir, baselineSubagentId: () => undefined });
       expect(covered.deliveries).toHaveLength(0);
 
       // ③ 装配窗外异常（recordsDir 未定位 throw）→ 对账不挂（tracker 零触碰）。
@@ -122,7 +121,7 @@ describe("runGroupSessionReconcile（装配行为，真 FS fold）", () => {
           recordsDir: () => {
             throw new Error("records dir unavailable");
           },
-          baselineRecordId: () => undefined,
+          baselineSubagentId: () => undefined,
         }),
       ).not.toThrow();
     } finally {
@@ -162,14 +161,14 @@ describe("createGroupTracker（交付面接线，真 FS 文件 + 假 port）", (
   it("边沿 due → 文件写 artifactsDir + collectKey 申报组键 + unregisterPending 收到 groupCollectId 映射（MF-5 装配链）", () => {
     const unregistered: Array<{ id: string; reason: string }> = [];
     const tracker = createGroupTracker({
-      baselineRecordId: () => undefined,
+      baselineSubagentId: () => undefined,
       readLedgerEntries: () => [],
       fullRecordOf: (id) => (id === "sa-a" ? fullRec("sa-a", { result: "member body" }) : undefined),
       artifactsDir: () => dir,
       unregisterPending: (id, reason) => unregistered.push({ id, reason }),
       getPi: () => null,
     });
-    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", executionPhase: "idle", roundIndex: 1 }), "round-idle");
+    tracker.onMemberEdge(edgeRec({ id: "sa-a", groupId: "g1", status: "idle", turnIndex: 1 }), "turn-ended");
 
     // 文件写盘（交付主通道）+ port 载荷申报 collectKey = groupCollectId("g1")。
     expect(existsSync(join(dir, "subagent-group-g1-1.md"))).toBe(true);

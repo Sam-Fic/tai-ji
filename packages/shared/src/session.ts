@@ -129,13 +129,13 @@ export interface SessionSummary {
   parentAgentSessionId?: string
   /**
    * 后台运行中 subagent 计数（E 程序摘要投影 G1，session.subagents 帧同源派生视图：
-   * isSubagentRecordRunning 判据命中数）。optional 兼容旧消费方；磁盘扫描条目缺省
+   * isSubagentRunning 判据命中数）。optional 兼容旧消费方；磁盘扫描条目缺省
    * （注册表不在册 = 无后台工作），读侧按 0 处理（isSessionListRunning 谓词单源）。
    */
   runningSubagents?: number
   /**
-   * 后台运行中 workflow 计数（同上，session.workflowUpdate 帧同源派生视图：
-   * isWorkflowRecordRunning 判据命中数，interrupted 暂停态不计）。
+   * 后台运行中 workflow 计数（runtime 读新域 run log 事实源：status==='running' 的
+   * run 数，interrupted 暂停态不计）。
    */
   runningWorkflows?: number
   /**

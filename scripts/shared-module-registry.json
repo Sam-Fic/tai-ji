@@ -22,7 +22,7 @@
       "purpose": "Shared constants used by both runtime (Node.js) and renderer (Electron)."
     },
     {
-      "file": "crash-journal-schema.ts",
+      "file": "crash-log-schema.ts",
       "purpose": "崩溃条目清单事件 Schema SSOT（docs/architecture/crash-forensics-and-watchdog.md §3.3 D1）。"
     },
     {
@@ -116,6 +116,10 @@
     {
       "file": "migration.ts",
       "purpose": "迁移功能（从其他 agent 迁移配置）共享类型。"
+    },
+    {
+      "file": "model-candidates.ts",
+      "purpose": "模型候选（provider × model 扁平条目）过滤与排序 —— runtime 与 renderer 的唯一实现（跨包契约：两处消费方同调一份，防 scopedModels 序重排口径漂移）。"
     },
     {
       "file": "network-proxy.ts",
@@ -247,7 +251,7 @@
     },
     {
       "file": "session-list-predicates.ts",
-      "purpose": "会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus（registry/scanner 双路径同源合成 + M2 dead 分支）/ isSessionListRunning / hasPendingUiAsk / isWorkflowRecordRunning 为本体，isSubagentRecordRunning 经 re-export extension-protocol isRunningProjection 承接（M3 方向修正：extension-protocol 禁依赖 private 包 @taiji/shared）。runtime publisher、core、双壳共同 import 防副本漂移；副本拦截 = scripts/check-session-predicate-single-source.mjs。"
+      "purpose": "会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus（registry/scanner 双路径同源合成 + M2 dead 分支）/ isSessionListRunning / hasPendingUiAsk / isWorkflowRecordRunning 为本体，isSubagentRunning 经 re-export extension-protocol isRunningProjection 承接（M3 方向修正：extension-protocol 禁依赖 private 包 @taiji/shared）。runtime publisher、core、双壳共同 import 防副本漂移；副本拦截 = scripts/check-session-predicate-single-source.mjs。"
     },
     {
       "file": "session-occupancy.ts",
@@ -318,16 +322,32 @@
       "purpose": "虚拟 session ID 工厂 —— subagent / agent call 对话流在 chatStore.messages Map 中的 key 约定。"
     },
     {
-      "file": "workflow-dag.ts",
-      "purpose": "Workflow DAG 跨侧运行时常量单源：未标注 phase 调用点的缺省分区名 WORKFLOW_DAG_DEFAULT_PHASE 与模板名变量段合成标记 WORKFLOW_DAG_VAR_MARKER，产出侧解析器（subagent-core workflow-dag-parser，npm 发布包经 subpath 消费）与展示层（renderer dag/layout）共用同一标记，杜绝跨侧手抄漂移。"
-    },
-    {
-      "file": "workflow.ts",
-      "purpose": "Workflow 数据模型 —— runtime 派生视图链的 shared 消费契约。"
+      "file": "workflow-next.ts",
+      "purpose": "workflow 域重做（next）契约转发桶：形状 / 词表 SSOT 在已发布包 @zhushanwen/extension-protocol/workflow-contract（run 派生视图、事件 / 命令 DTO、错误码与原因词表），本文件保留 @taiji/shared 子出口形态。"
     },
     {
       "file": "workspace.ts",
       "purpose": "RecentWorkspaceRecord — 最近工作区记录 DTO"
+    },
+    {
+      "file": "message-identity.ts",
+      "purpose": "消息身份契约（设计锁定）：单形态 marker 构造/提取/剥离（含 legacy 只读）与 isMessageId 形态校验的单一权威源，跨 shared/runtime/core/renderer 共用。"
+    },
+    {
+      "file": "message-identity-last.ts",
+      "purpose": "投递身份末标记提取消费契约（message-identity 伴生，产生面文件保持锁定）：确认/定位读链统一取出站文本最后一个标记（权威标记恒末附），用户正文内嵌伪造标记字面恒在真标记之前，末命中构造性防遮蔽（prune G2-P1/G3-P2）。"
+    },
+    {
+      "file": "details-record.ts",
+      "purpose": "custom details 防御收窄原语（message.ts 与 notice-custom-types.ts 共用的 details→Record 单源收窄；max-lines 拆分产物，单一来源禁第二副本）。"
+    },
+    {
+      "file": "file-changes.ts",
+      "purpose": "Flow-2 代码变更审查数据契约（FileChange/FileChangeStatus/ChangeSetStatus 词表与类型单源；core chat store 与 ui ChangeSetCard 两包消费，max-lines 自 message.ts 拆分，经 message.ts 转发导出保持 import 路径不变）。"
+    },
+    {
+      "file": "notice-custom-types.ts",
+      "purpose": "system-notice 通道身份常量/词表与 notice-display 判别解析家族（resolveNoticeDisplay/parseSubagentDirective/parseRespawnNoticeVariant 等；core reducer 与 renderer/ui 两包消费，max-lines 自 message.ts 拆分，经 message.ts 转发导出保持 import 路径不变）。"
     }
   ]
 }

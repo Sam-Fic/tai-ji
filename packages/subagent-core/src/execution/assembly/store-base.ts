@@ -10,7 +10,7 @@
 // bundle 禁含准入检查标记）。存储树公式本体 import 自纯公式模块
 // '@taiji/shared/session-store-paths'（零 env 读写），base 一律经本文件解析。
 //
-// base 通道 = 既有 getEngineDataDir（与 engine journal 同一通道）：显式 dataDir 优先
+// base 通道 = 既有 getEngineDataDir（与 engine event log 同一通道）：显式 dataDir 优先
 // → env TAIJI_AGENT_DATA_DIR（taiji 宿主注入，dev/打包两形态都恒在场）→ 宿主数据根
 // （getHostServices().dataRoot()，pi 壳 = getAgentDir()——独立 pi 用户不漂目录）。
 

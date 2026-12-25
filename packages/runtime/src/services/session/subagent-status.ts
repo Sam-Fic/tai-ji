@@ -26,14 +26,14 @@ export interface NormalizedSubagentStatus {
   /** 归一后的占用两态 */
   status: SubagentStatus
   /**
-   * legacy 值归一合成的展示停因（SubagentRecord.stopReason 下行）：done 族 →
+   * legacy 值归一合成的展示停因（Subagent.stopReason 下行）：done 族 →
    * 'completed' / failed|crashed → 'failed' / cancelled → 'cancelled' / closed →
    * deriveClosedDisplay 派生映射（closed→'completed' / failed→'failed' /
    * cancelled→'cancelled'，D5「deriveClosedDisplay 改 stopReason 派生」）。
    * 桥接第五归一不合成——存量 entry 自带 A-lite 展示位（completed/failed）。
    */
   derivedStopReason?: string
-  /** legacy closed 归一保留的 L2 诊断位（SubagentRecord.closedReason 下行，§3.2.9 登记第 1 条另行退役） */
+  /** legacy closed 归一保留的 L2 诊断位（Subagent.closedReason 下行，§3.2.9 登记第 1 条另行退役） */
   derivedClosedReason?: string
 }
 

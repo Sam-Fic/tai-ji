@@ -76,7 +76,7 @@ export type RendererHeapSampleTrigger = 'session-switch' | 'history-loaded' | 'w
  *
  * 采样时机 = 事件边界（session 切换完成 / session.history 加载完成 / 窗口重新聚焦），
  * main 侧落 mainLogger + 记入 per-webContents 最近一拍，供 render-process-gone 取证
- * （crashJournal lastHeapSample）回答「崩之前堆水位多少」。字段全部可选——
+ * （crashLog lastHeapSample）回答「崩之前堆水位多少」。字段全部可选——
  * performance.memory 缺失 / pinia 未激活时各自省略（不知道 ≠ 没打点）。
  */
 export interface RendererHeapSample {
@@ -107,9 +107,9 @@ export interface RendererHeapSample {
   // 优先经 core chat getDiagnosticsCounts() 读口取值（W2-G1 提供）；读口缺席/形态
   // 不符时 renderer 降级实算前三字段。字段全可选——读口与降级都拿不到的维度省略
   // （「不知道 ≠ 没打点」）。
-  /** 主会话分区数（非 subagent:/agentcall: 前缀的分区，≈ 主 LRU 占用）。 */
+  /** 主会话分区数（非 subagent: 前缀的分区，≈ 主 LRU 占用）。 */
   mainPartitionCount?: number
-  /** 虚拟分区数（subagent:/agentcall: 前缀，独立 LRU 上限约束）。 */
+  /** 虚拟分区数（subagent: 前缀，独立 LRU 上限约束）。 */
   virtualPartitionCount?: number
   /** fold 状态存量（core SessionFoldState Map，含未 hydrate 的状态残留观测）。 */
   foldStateCount?: number

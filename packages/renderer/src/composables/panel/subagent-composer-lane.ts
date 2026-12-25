@@ -33,7 +33,7 @@ const tFn = i18n.global.t as (key: string, params?: Record<string, unknown>) => 
 export interface SubagentComposerLane { // oe-exempt:20261018:framework:通道端口（composable 返回契约，DI 单实现常态——lane 是唯一生产实装，测试经模块 mock 消费）
   /** 当前 sessionId 是否落在 subagent 通道（三段式虚拟 id） */
   isLane: ComputedRef<boolean>
-  /** 目标 record 是否有轮次在途（占用相位派生源；sendButtonState stop 态 + 视觉 accent） */
+  /** 目标子代理是否有轮次在途（占用相位派生源；sendButtonState stop 态 + 视觉 accent） */
   isStreaming: ComputedRef<boolean>
   /** 发送（subagentAction message）；true = 已受理，false = 失败（toast 已在本通道完成） */
   send: (segments: Segment[]) => Promise<boolean>
@@ -60,10 +60,9 @@ export function isSubagentStopped(
 
 /**
  * SubagentTab composer 挂载门（chatCapable 判据单点，组件行数治理外移）：三段式虚拟 id
- * （chat 域 record，有实时流）∧ 引擎声明续聊能力（chatCapable——runtime 投影层按引擎
+ * （chat 域子代理，有实时流）∧ 引擎声明续聊能力（chatCapable——runtime 投影层按引擎
  * manifest conversation 能力位派生，与宿主 message 资格门同轴同源；undefined = 未刷新的
- * 旧帧按不支持处理）。agentcall 快照视图（两段式，D4 只读裁决）与不支持引擎返回 false
- * （只读行）。
+ * 旧帧按不支持处理）。不支持引擎返回 false（只读行）。
  *
  * 已停止实例仍渲染 composer：发送门在 lane.send 的 isSubagentStopped 判据（G9/F21 向已停止
  * 实例发送 → err toast「该子代理已停止」，不触达 RPC）——挂载门若在此先摘掉 composer，
@@ -145,7 +144,7 @@ interface ChatTerminals { // oe-exempt:20261018:framework:useChat 动作族结�
 
 /** 通道感知终端族（composer-shell 各 deps 注入点直接消费）。 */
 export interface LaneAwareTerminals { // oe-exempt:20261018:framework:通道终端族契约（composer-shell deps 注入点，DI 单实现常态——包装体 wireSubagentLaneTerminals 是唯一实装）
-  /** 通道感知活跃视图：lane = record 在途；主通道 = isActive 原值透传 */
+  /** 通道感知活跃视图：lane = 子代理在途；主通道 = isActive 原值透传 */
   activeView: ComputedRef<boolean>
   send: ChatTerminals['send']
   followUp: ChatTerminals['followUp']

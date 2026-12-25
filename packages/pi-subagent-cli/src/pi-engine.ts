@@ -11,11 +11,10 @@
 //     --session 续写原文件；agent_settled resolve + 收割——D7）。U5 起 registry 本体
 //     与 interact 控制范围已删除（续聊不经 interact——deliverChatMessage 面 = U2 建
 //     ConversationContinuation 后的 run 域派发）；
-//   - 宿主编排侧（executeAndAwait / record 状态回写 / idle 定时器）→ core
+//   - 宿主编排侧（executeAndAwait / 子代理状态回写 / idle 定时器）→ core
 //     （W3 改线消费本引擎的事件范围）；
-//   - read：①级 pi 原生读取依赖 core session-reconstructor（§2.7「保持 core」），
-//     引擎包 read 走 ②级 journal 重放（SDK journal-replay）→ ③级 outcome-only
-//     降级链（deviations 登记：①级留在 core 侧过渡期链路，W10 conformance 定夺）。
+//   - read：无自有会话存储——降级链终端 outcome-only（引擎运行日志退役后无②级
+//     重放；pi 子代理历史生产链走 runtime sessionFile JSONL 直读，不经本方法）。
 //
 // capabilities 与 core PiEngine.capabilities() 逐位一致（manifest 快照同源）。
 
@@ -53,14 +52,12 @@ import {
   type SpawnRunResult,
   runSpawnOnce,
 } from "./spawn-runner.ts";
-import { replayJournalToSessionView } from "./read-fallback.ts";
-
 const logger = getLogger("pi-engine");
 
 /** PiEngine 构造依赖。 */
 export interface PiEngineDeps {
   /**
-   * 数据根（journal 重放的锚 + run 前置 fail-fast 校验对象）。来源 = 显式注入
+   * 数据根（run 前置 fail-fast 校验对象）。来源 = 显式注入
    * 或 env TAIJI_AGENT_DATA_DIR——注意协议 initialize 的 hostInfo.dataRoot 引擎**不
    * 消费**（initialize 仅版本协商 + capabilities 应答）；权威 session 目录也不由
    * 它推导（ctx.sessionDir 宿主注入，Option C）。缺失时 run 报错
@@ -166,16 +163,15 @@ export class PiEngine implements EnginePort {
   /** run 的引擎侧实现：协议 EngineRunParams → spawn-runner 单次执行（chat 回合 = run 派发
    * 形态，[H1 U3] 不再经 ChatSessionRegistry——见 buildRunParams）。
    *
-   * run 期间事件经 ctx.onEvent（server 层 → `event` 通知）；session 身份经
-   * ctx.onHandleReady（→ host/handleReady）；子进程 pid/状态经镜像回调上报。
+   * run 期间事件经 ctx.onEvent（server 层 → `event` 通知）；session 身份经 run
+   * 应答 handle.sessionRef 回传；子进程 pid/状态经镜像回调上报。
    * 抛错语义（core PiEngine.run ①）：prepare 期失败 reject，不产生 handle。 */
   async run(task: AgentCallOpts, ctx: EngineRunContext): Promise<{ handle: EngineHandle; outcome: AgentOutcome }> {
     // dataRoot 前置 fail-fast（缺失即 engine_not_found，prepare 期 reject 不产生
     // handle）。dataDir 本身不参与 sessionDir 推导——session 目录唯一源 = 宿主注入
     // ctx.sessionDir（Option C）。
     resolveEngineDataRootOrThrow(this.deps.dataDir);
-    // [池抽象降级 2026-09-13] 原 onPoolResolved 恒值声明已随 poolKey 协议范围退役删除
-    //（journal 固定落 engines/pi/shared/，宿主侧路径构造即终值）。
+    // [池抽象降级 2026-09-13] 原 onPoolResolved 恒值声明已随 poolKey 协议范围退役删除。
 
     const cwd = task.cwd ?? process.cwd();
     const spawn = this.deps.spawnRunner ?? runSpawnOnce;
@@ -183,17 +179,14 @@ export class PiEngine implements EnginePort {
       buildRunParams(task, ctx, cwd),
       buildRunCallbacks(ctx, this.askUserHandler),
     );
-    return buildEngineRunResult(ctx.resume?.recordId ?? ctx.taskId, result);
+    return buildEngineRunResult(ctx.resume?.subagentId ?? ctx.subagentId, result);
   }
 
   /**
-   * read 三级降级（协议化形态）：②级 journal 重放（SDK journal-replay 纯派生视图）
-   * → ③级 outcome-only。①级 pi 原生读取（session-reconstructor）按 §2.7 保持
-   * core，不随迁（deviations 登记）。
+   * read：pi 无自有会话存储——恒 outcome-only（引擎运行日志退役后无②级重放；
+   * pi 子代理历史生产链走 runtime sessionFile JSONL 直读，不经本方法）。
    */
-  async read(handle: EngineHandle): Promise<SessionView> {
-    const journaled = replayJournalToSessionView(handle, PI_ENGINE_ID);
-    if (journaled !== undefined) return journaled;
+  async read(_handle: EngineHandle): Promise<SessionView> {
     return { engineId: PI_ENGINE_ID, turns: [], source: "outcome-only" };
   }
 
@@ -295,7 +288,7 @@ function resolveEngineDataRootOrThrow(explicit: string | undefined): string {
 
 /** run 的 spawn 入参还原（协议 EngineRunParams → SpawnRunParams；首回合与续聊回合
  * 共用同一派发形态——[H1 U3/U6] chat-run 统一 + resume 键为唯一会话形态键，设计 §3.3 D6/D7）：
- *   - record 锚：续聊回合 = ctx.resume.recordId（childSpawned 帧的关联键），
+ *   - 子代理锚：续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
  *     首回合 = runId；
  *   - resume 锚点穿透：ctx.resume.resume.sessionRef.sessionFile → resumeSessionFile →
  *     spawn-args `--session` 续写原文件（首回合无锚点 = 新建）。 */
@@ -309,7 +302,7 @@ function buildRunParams(
   // [Option C 协议化] session 目录唯一源 = 宿主注入 ctx.sessionDir（宿主
   // getSubagentSessionDir 推导，恒有值上 wire；server 版本门禁结构性排除旧宿主）。
   // 缺失 = 宿主接线错误，fail-fast 不猜——自推导目录与宿主布局不等价，产出的
-  // session 文件与 .record-binding 会落到宿主冷查扫描根之外（读取期才暴露）。
+  // session 文件与 .binding 绑定 sidecar 会落到宿主冷查扫描根之外（读取期才暴露）。
   const sessionDir = ctx.sessionDir;
   if (sessionDir === undefined || sessionDir === "") {
     throw missingSessionDirError();
@@ -319,6 +312,9 @@ function buildRunParams(
     ...buildRunIdentityParams(task, ctx, resumeParams !== undefined),
     ...buildRunOptionalFlags(task, ctx),
     sessionDir,
+    // 宿主派发即确定的 fresh session 文件路径（record.sessionFile）：无 resume 锚时
+    // spawn-args 以 --session <path> 新建并保留显式路径（发起即知 sessionFile）。
+    ...(ctx.sessionFile !== undefined ? { sessionFile: ctx.sessionFile } : {}),
     cwd,
     ...buildRunResumeFlags(resumeFile),
   };
@@ -332,7 +328,7 @@ function missingSessionDirError(): EngineSdkError {
     "pi-subagent-cli run requires ctx.sessionDir (the authoritative subagent session directory injected by the host per-run), but it is missing on this run's ctx",
     "The host must derive and inject ctx.sessionDir on every run (host getSubagentSessionDir, wired through the protocol run.params.ctx). "
       + "The engine does not fall back to a self-derived directory: derived paths sit outside the host's session scan roots, so session files "
-      + "and .record-binding markers would become invisible to host reads. Fix the host wiring, then re-dispatch the run.",
+      + "and .binding markers (legacy .record-binding) would become invisible to host reads. Fix the host wiring, then re-dispatch the run.",
   );
 }
 
@@ -344,17 +340,17 @@ function resolveResumeSessionFile(resumeParams: EngineRunContext["resume"]): str
     : refString(resumeParams.resume?.sessionRef ?? {}, "sessionFile");
 }
 
-/** 身份域：record 锚（续聊回合 = ctx.resume.recordId（childSpawned 帧的关联键），
+/** 身份域：子代理锚（续聊回合 = ctx.resume.subagentId（childSpawned 帧的关联键），
  * 首回合 = runId）+ agent 名 + canonical model。hasResume 决定 agent 兜底名
  * （续聊回合 chat-agent / 首回合 workflow-agent）。 */
 function buildRunIdentityParams(
   task: AgentCallOpts,
   ctx: EngineRunContext,
   hasResume: boolean,
-): Pick<SpawnRunParams, "recordId" | "agentName" | "model"> {
+): Pick<SpawnRunParams, "subagentId" | "agent" | "model"> {
   return {
-    recordId: ctx.resume?.recordId ?? ctx.taskId,
-    agentName: task.description ?? task.agent ?? (hasResume ? "chat-agent" : "workflow-agent"),
+    subagentId: ctx.resume?.subagentId ?? ctx.subagentId,
+    agent: task.description ?? task.agent ?? (hasResume ? "chat-agent" : "workflow-agent"),
     model: ctx.ctxModel !== undefined
       ? `${(ctx.ctxModel as EngineCtxModel).provider}/${(ctx.ctxModel as EngineCtxModel).id}`
       : task.model,
@@ -377,11 +373,11 @@ function buildRunOptionalFlags(task: AgentCallOpts, ctx: EngineRunContext): Part
     // 互不相交（fork-from 无 resume 键——宿主保证，续写走 resumeSessionFile）。
     ...(task.forkSource !== undefined ? { forkSource: task.forkSource } : {}),
     // [F6] 根 session id 透传（嵌套引擎 engine_open 归属键；undefined 不挂键）。
-    ...(ctx.sessionRootId !== undefined ? { sessionRootId: ctx.sessionRootId } : {}),
+    ...(ctx.mainSessionId !== undefined ? { mainSessionId: ctx.mainSessionId } : {}),
     // [D2 扩展加载显式化] 孙进程扩展路径集透传（协议 ctx 还原 → spawn-args 逐项拼
     // --extension；undefined 不挂键 = 不拼）。
     ...(ctx.extensionPaths !== undefined ? { extensionPaths: ctx.extensionPaths } : {}),
-    // [D4] record 身份信封透传（spawn-runner 据此写子进程身份 env；undefined 不挂键）
+    // [D4] 子代理身份信封透传（spawn-runner 据此写子进程身份 env；undefined 不挂键）
     ...(ctx.identity !== undefined ? { identity: ctx.identity } : {}),
     // [no-ask 孙进程快照] 全托管派发时刻快照透传（spawn-runner 据此写子进程 env
     // TAIJI_AGENT_NO_ASK=1；仅 true 挂键，false 不产生拦截面）。
@@ -405,7 +401,6 @@ function buildRunCallbacks(
 ): SpawnRunCallbacks {
   return {
     onEvent: (event: AgentEvent) => ctx.onEvent?.(event),
-    onHandleReady: (partial) => ctx.onHandleReady?.(partial),
     onChildSpawned: (pid) => {
       ctx.onChildSpawned?.({ pid, killed: false });
     },
@@ -423,7 +418,7 @@ function buildRunCallbacks(
 
 /** EngineHandle + AgentOutcome 应答装配（一次性 run 与 chat 回合共用应答形态）。 */
 function buildEngineRunResult(
-  recordId: string,
+  subagentId: string,
   result: SpawnRunResult,
 ): { handle: EngineHandle; outcome: AgentOutcome } {
   return {
@@ -432,7 +427,7 @@ function buildEngineRunResult(
         v: 1,
         engineId: PI_ENGINE_ID,
         sessionRef: {
-          recordId,
+          subagentId,
           ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
           ...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
         },
@@ -459,7 +454,7 @@ function toOutcome(result: SpawnRunResult): AgentOutcome {
     ...(result.error !== undefined ? { error: result.error } : {}),
     ...(result.sessionId !== undefined ? { sessionId: result.sessionId } : {}),
     ...(result.sessionFile !== undefined ? { sessionFile: result.sessionFile } : {}),
-    // [D5 诊断引用写入 journal 记录] 失败伴随的 stderr tee 路径透传上协议（spawn-runner 装配，
+    // [D5 诊断引用写入运行日志记录] 失败伴随的 stderr tee 路径透传上协议（spawn-runner 装配，
     // 判据见 AgentOutcome.stderrTeePath 注释）。
     ...(result.stderrTeePath !== undefined ? { stderrTeePath: result.stderrTeePath } : {}),
     // [subagent-observability §3.3.3] 回合结束停因引擎原值透传上协议（CollectedOutcome

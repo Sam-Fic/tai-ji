@@ -10,7 +10,7 @@
 //   - D-R4-4：PRIORITY_BACKGROUND / MS_PER_SECOND / SECONDS_PER_MINUTE 原在
 //     run-orchestration.ts 与 workflow-dispatch.ts 各自重复声明（R4 预授权零 import
 //     约束下的值语义纯量），本单元归一。
-//   - D-R3-2：ENV_SELF_RECORD_ID 原声明在 session-baselines.ts，record-access.ts
+//   - D-R3-2：ENV_SELF_SUBAGENT_ID 原声明在 session-baselines.ts，subagent-access.ts
 //     的单向 import 登记为 R5 登记清单合法边①，本单元归位后该边删除。
 
 import { SUBAGENT_IDENTITY_ENV } from "@zhushanwen/subagent-engine-sdk";
@@ -22,9 +22,9 @@ export const PRIORITY_BACKGROUND = 1000;
 export const MS_PER_SECOND = 1000;
 export const SECONDS_PER_MINUTE = 60;
 
-/** 子进程自身 record id 的跨进程身份贯穿 env 名（父进程 spawn 子进程时注入，子进程
+/** 子进程自身子代理 id 的跨进程身份贯穿 env 名（父进程 spawn 子进程时注入，子进程
  *  initSession / recoverOrphansIfRootProcess 读取）。env 族机制全貌与兄弟常量
- *  （ENV_ROOT_SESSION_ID / ENV_DEPTH / ENV_ROOT_CWD，消费主体在聚合内）见
+ *  （ENV_MAIN_SESSION_ID / ENV_DEPTH / ENV_ROOT_CWD，消费主体在聚合内）见
  *  session-baselines.ts。 */
 /** [§2.7] 键名单源 = SDK `identity-env.ts`（引擎写入方与 core 读者共用同一常量表）。 */
-export const ENV_SELF_RECORD_ID = SUBAGENT_IDENTITY_ENV.selfRecordId;
+export const ENV_SELF_SUBAGENT_ID = SUBAGENT_IDENTITY_ENV.selfSubagentId;

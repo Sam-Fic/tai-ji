@@ -118,6 +118,14 @@ export interface ComposerDensitySlots {
    * 无截断态）。**恒不为 `absent`** —— 切模型/切档位是底栏核心动作，任何宽度保留可点入口。
    */
   readonly modelThinking: 'expanded' | 'aggregated'
+  /**
+   * 档位入口（model-tiers F8，E22）：`expanded` 图标 + 「档位」文案 + 档位数 badge /
+   * `aggregated` 收窄为图标 + badge（与模型/思考聚合同级，fit 级 3 触发——不新增 fit 级与序号，
+   * 复用 `COMPOSER_FIT_LEVEL_MODEL_AGGREGATE`）。**恒不为 `absent`** —— 档位表是派发模型的唯一
+   * 用户入口（G4），任何宽度保留可点入口；形态域沿用既有 expanded/aggregated 两值
+   * （「图标 only」即 aggregated，见 E22 D2 核实注记）。
+   */
+  readonly modelTiers: 'expanded' | 'aggregated'
 }
 
 /** fit 退化级（0–L3）。 */
@@ -201,6 +209,9 @@ export function resolveComposerDensity(
         : 'expanded',
     // 序 3：模型 + 思考。L3 起聚合；否则完整形态（模型名恒完整，无中间截断态）；恒不缺席。
     modelThinking: fitLevel >= COMPOSER_FIT_LEVEL_MODEL_AGGREGATE ? 'aggregated' : 'expanded',
+    // 档位入口（E22）：与模型/思考聚合同级触发（fit 级 3），不新增 fit 级与序号；
+    // aggregated = 收窄为图标 + badge（badge 是档位数信息位，聚合态保留——入口语义不丢）；恒不缺席。
+    modelTiers: fitLevel >= COMPOSER_FIT_LEVEL_MODEL_AGGREGATE ? 'aggregated' : 'expanded',
   }
 
   return {

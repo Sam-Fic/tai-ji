@@ -6,12 +6,12 @@
 //     协议字段承载——agent 名→label / slug→subLabel / 失败分类→subLabel，取消/重试挂行内
 //     actions 槽，不再推兄弟 action-bar 块）；
 //     树形对账用例锁定旧 label 拼接信息逐项映射到新字段不丢（RL5：§6.6 风险②
-//     「lastRound.failure 不得静默丢弃」——失败分类的原语承载位 = subLabel + status 圆点）；
+//     「lastTurn.failure 不得静默丢弃」——失败分类的原语承载位 = subLabel + status 圆点）；
 //     text 臂（TUI）自行组装完整拼接文本 `[state] agent · slug · 失败分类`——GUI 拆字段
 //     后 TUI 与 GUI 信息量等价（D8 TUI 文本臂语义）；
 //     badge/progress.label 条件 = running>0 才推（demo v3 角标规则——红色 0 根因即推送侧
 //     0 照推），progress.current/total 恒保留（面板 head 计数回落「0/2」）；
-//     行 action.hostAction 声明（M2 入口复活：drawer → ui.subagent + params.recordId，
+//     行 action.hostAction 声明（M2 入口复活：drawer → ui.subagent + params.subagentId，
 //     逐行取该行 record.id——AX2「面板交互能力与目标容器等价」的入口半边）；
 //   ②构建者——分桶判据（占用谓词镜像）/ 空记录清屏 / 推送器 attach 初始推送 +
 //     onChange 事件驱动重推（微任务合并）+ detach 退订；
@@ -20,7 +20,7 @@
 // 判据单点：本文件的占用/失败判据与 renderer lib/subagent-bucket 同源——判据本体
 // 在 @zhushanwen/extension-protocol（extensions/subagent-projection/predicates.ts），
 // 两侧 import 同一实现（[dmg-r1-4] 下沉，镜像手抄退役），词表扩值评估两侧同批
-// （shared/core record 词表纪律不变）。
+// （shared/core 子代理词表纪律不变）。
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -52,7 +52,7 @@ import {
   segmentItems,
   trayWidgetMocks,
 } from "../../../__tests__/tray-widget-test-fixtures.ts";
-import type { SubagentRecordView } from "@zhushanwen/subagent-core";
+import type { SubagentView } from "@zhushanwen/subagent-core";
 import {
   SUBAGENT_TRAY_VIEW_ID,
   buildSubagentTrayWidget,
@@ -61,7 +61,7 @@ import {
 
 /** subagent 托盘 widget 构造（中文文案 locale 固定）。推送器路径的 locale 由推送时读取
  *  决定（en-US 缺省），其标题断言按该口径单独断言。 */
-function buildWidget(records: readonly SubagentRecordView[]): ReturnType<typeof buildSubagentTrayWidget> {
+function buildWidget(records: readonly SubagentView[]): ReturnType<typeof buildSubagentTrayWidget> {
   return buildSubagentTrayWidget(records, TRAY_TEST_LOCALE);
 }
 
@@ -99,7 +99,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         id: "r-fail",
         status: "idle",
         stopReason: "error",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
@@ -132,11 +132,11 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
             label: "取消",
             kind: "danger",
             commandId: "taiji.subagentCancel",
-            args: { recordId: "r-run" },
+            args: { subagentId: "r-run" },
             confirm: "确认取消？",
           },
         ],
-        action: { hostAction: { kind: "drawer", tabId: "ui.subagent", params: { recordId: "r-run" } } },
+        action: { hostAction: { kind: "drawer", tabId: "ui.subagent", params: { subagentId: "r-run" } } },
       },
     ]);
     expect(endedItems).toEqual([
@@ -146,7 +146,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         status: "done",
         depth: 0,
         subLabel: "wrk",
-        action: { hostAction: { kind: "drawer", tabId: "ui.subagent", params: { recordId: "r-end" } } },
+        action: { hostAction: { kind: "drawer", tabId: "ui.subagent", params: { subagentId: "r-end" } } },
       },
     ]);
   });
@@ -176,21 +176,21 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
     expect(endedItems[0].fullLabel).toBe(ref);
   });
 
-  it("行 action.hostAction：drawer → ui.subagent + params.recordId = 该行 record.id（M2 入口复活）", () => {
+  it("行 action.hostAction：drawer → ui.subagent + params.subagentId = 该行 record.id（M2 入口复活）", () => {
     const result = buildWidget([
       makeRecord({ id: "rec-alpha", agent: "reviewer", slug: "rev", status: "running", stopReason: undefined }),
       makeRecord({ id: "rec-beta", agent: "worker", slug: "wrk", status: "idle" }),
     ]);
-    // 两段行同权可点（进行中与已结束都能查看对话流）；recordId 逐行取该行 record.id
+    // 两段行同权可点（进行中与已结束都能查看对话流）；subagentId 逐行取该行 record.id
     expect(rowHostAction(segmentItems(result!.gui.component, 0)[0])).toEqual({
       kind: "drawer",
       tabId: "ui.subagent",
-      params: { recordId: "rec-alpha" },
+      params: { subagentId: "rec-alpha" },
     });
     expect(rowHostAction(segmentItems(result!.gui.component, 1)[0])).toEqual({
       kind: "drawer",
       tabId: "ui.subagent",
-      params: { recordId: "rec-beta" },
+      params: { subagentId: "rec-beta" },
     });
     // 行 action 只声明导航、不声明 commandId（导航不经命令链，与 action-bar item 的两条路径互斥）
     for (const segment of [0, 1]) {
@@ -209,7 +209,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         id: "r2",
         status: "idle",
         stopReason: "error",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
@@ -226,7 +226,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         slug: "rev",
         status: "idle",
         stopReason: "aborted",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "aborted",
           failure: { class: "harness", kind: "turn_budget_exhausted", retryable: false, raw: "budget" },
         },
@@ -248,7 +248,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         slug: "wrk",
         status: "idle",
         stopReason: "aborted",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "aborted",
           failure: { class: "user", kind: "cancelled", retryable: false, raw: "user aborted" },
         },
@@ -261,7 +261,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
     expect(result?.gui.meta?.status).toBe("done");
   });
 
-  it("占用判据（protocol 单点）：running + 轮收条停因（stopReason 已写）落已结束段（「轮收条已写 = 本轮不在途」）", () => {
+  it("占用判据（protocol 单点）：running + 轮回执停因（stopReason 已写）落已结束段（「轮回执已写 = 本轮不在途」）", () => {
     const result = buildWidget([
       makeRecord({ id: "r-dead", status: "running", stopReason: "failed" }),
       makeRecord({ id: "r-live", status: "running", stopReason: undefined }),
@@ -279,7 +279,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         slug: "rev",
         status: "idle",
         stopReason: "error",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
@@ -312,7 +312,7 @@ describe("buildSubagentTrayWidget 树构造（纯函数）", () => {
         slug: "wrk",
         status: "idle",
         stopReason: "error",
-        lastRound: {
+        lastTurn: {
           engineStopReason: "error",
           failure: { class: "provider", kind: "rate_limited", retryable: "conditional", raw: "rpm 101/100" },
         },
@@ -333,7 +333,7 @@ describe("createSubagentTrayWidgetPusher 推送器", () => {
     return { mode: "rpc", hasUI: true, sessionManager: { getSessionId: () => "s-1" } };
   }
 
-  function wireService(records: SubagentRecordView[]) {
+  function wireService(records: SubagentView[]) {
     const listeners = new Set<() => void>();
     const collect = vi.fn(() => records);
     const onChange = vi.fn((listener: () => void) => {

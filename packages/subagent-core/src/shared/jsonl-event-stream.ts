@@ -1,16 +1,16 @@
 // src/shared/jsonl-event-stream.ts
 //
-// [§3.1.3 双份基座收敛] 泛型 JSONL 事件 journal 基座——append（seq 单调分配）/ scan
+// [§3.1.3 双份基座收敛] 泛型 JSONL 事件运行日志基座——append（seq 单调分配）/ scan
 // （宽容解析 + 坏行计数）的唯一实现。
 //
-// 为什么需要：record 事件文件（`<sa-id>.events`）与 run journal（`<runId>.record.jsonl`）
+// 为什么需要：record 事件文件（`<sa-id>.events`）与 run log（`<runId>.record.jsonl`）
 // 此前各持一份约 90 行的 append+scan 实现，正文高度同构，差异只在四类契约点——两处
 // 分别演化时，seq 分配纪律 / 坏行宽容度 / ENOENT 语义会各自漂移。
 //
 // 差异经策略注入（本文件零域知识）：
 //   - pathFor：文件路径构造（含各自的 id 白名单校验——非法 id 在此抛错）；
-//   - headerFor / isHeader：可选首行头行（record 域有，run 域无）；
-//   - parseLine：行校验器（各自的词表与信封判据——record 要求 seq 必填、run 容忍
+//   - headerFor / isHeader：可选首行头行（子代理域有，run 域无）；
+//   - parseLine：行校验器（各自的词表与信封判据——子代理要求 seq 必填、run 容忍
 //     存量无 seq 行）；
 //   - scanWarn：坏行 warn 文案（各自的日志标签与计数字段名）。
 //
@@ -20,7 +20,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-/** 泛型 journal 的域策略（各域唯一实装点提供）。 */
+/** 泛型运行日志的域策略（各域唯一实装点提供）。 */
 export interface JsonlEventStreamStrategy<TInput, TEvent extends { seq?: number }> { // oe-exempt:20260930:framework:shared 泛型基座的策略注入契约——record / run 两域各提供一份策略对象（两个真实变体），基座只此一个泛型实现属参数化 seam 常态，非单实现投机抽象
   /** id → 文件绝对路径（须一并做该域的 id 白名单校验，非法即抛）。 */
   pathFor(id: string): string;
@@ -43,7 +43,7 @@ function isNodeErrorCode(error: unknown, code: string): boolean {
 }
 
 /**
- * 文件形态的 JSONL 事件 journal（append / scan）。
+ * 文件形态的 JSONL 事件运行日志（append / scan）。
  *
  * append 契约：id 显式传参（文件定位不依赖事件形态）；seq 分配权在本实装内
  *（末水位 + 1，跨实例正确性靠首 append 探测文件尾，不靠进程内缓存）；文件不存在时
@@ -51,10 +51,10 @@ function isNodeErrorCode(error: unknown, code: string): boolean {
  *
  * 为什么同步落盘（域策略无关的共同理由）：事件流是取证证据——「事件流停止前的尾部
  * 事件是什么」是待恢复判读（注册表派生视图相）的唯一依据，批写缓冲随进程死亡丢掉的恰好
- * 是尾部事件；实测每 run 2-20 条（2026-09-26，29 个真实 run journal），微秒级追加
+ * 是尾部事件；实测每 run 2-20 条（2026-09-26，29 个真实 run log），微秒级追加
  * 成本不构成吞吐压力。接口保持 Promise 形态（两域接口契约），实装内同步完成。
  *
- * scan 契约：文件不存在 = 空 journal（ENOENT 静默）；坏行跳过并计数（warn 留证）——
+ * scan 契约：文件不存在 = 空运行日志（ENOENT 静默）；坏行跳过并计数（warn 留证）——
  * 失效模式是保守可诊断，不炸整个派生视图。
  */
 export class JsonlEventStream<TInput extends object, TEvent extends { seq?: number }> {
@@ -71,7 +71,7 @@ export class JsonlEventStream<TInput extends object, TEvent extends { seq?: numb
     const filePath = this.strategy.pathFor(id);
     // 惰性一次：目录缺失自建（recursive 幂等），scan 侧不建目录（只读）。目录锚
     // pathFor 产物（而非构造期固定值）——目录随 session 切换晚绑定推导的域
-    //（record 事件文件随 rootSessionId 树）切换后新目录照常确保，无需重建 journal。
+    //（子代理事件文件随 mainSessionId 树）切换后新目录照常确保，无需重建运行日志。
     const parentDir = dirname(filePath);
     if (this.ensuredDir !== parentDir) {
       mkdirSync(parentDir, { recursive: true });
@@ -99,7 +99,7 @@ export class JsonlEventStream<TInput extends object, TEvent extends { seq?: numb
     const { events, malformed } = this.scanFile(filePath);
     if (malformed > 0) {
       const message = this.strategy.scanWarn?.(filePath, malformed, id)
-        ?? `jsonl event journal scan：跳过 ${malformed} 个坏行（文件=${filePath}）`;
+        ?? `jsonl event 运行日志 scan：跳过 ${malformed} 个坏行（文件=${filePath}）`;
       this.strategy.warn(message, { id, malformed });
     }
     return events;

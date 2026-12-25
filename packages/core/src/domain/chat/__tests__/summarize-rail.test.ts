@@ -156,7 +156,7 @@ describe('summarizeAssistantForRailWithSource 来源对齐（B-harden 冻结判�
   })
 })
 
-describe('streamingRailAnchor 流式冻结锚点（B1：块级规则，不物化全文）', () => {
+describe('streamingRailAnchor 流式冻结锚点（B1：块级规则，不拼接全文）', () => {
   /** anchor 专用构造：content 形态自由（string / segment 数组） */
   function anchorTurn (assistants: unknown[]): MessageTurn {
     return { index: 0, user: null, assistants, isStreaming: true, hasFoldable: false } as MessageTurn

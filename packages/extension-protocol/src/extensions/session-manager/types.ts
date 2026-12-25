@@ -511,7 +511,7 @@ export interface SessionManagerWatchRespondPayload {
   sessionId?: string
   /** death 批身份（per session 递增；同一死亡事件循环 respond 时 runtime 直供） */
   deathSeq?: number
-  /** settle 批身份（per session 递增；批身份 = settleSeq/deathSeq——同批身份才合一条 record） */
+  /** settle 批身份（per session 递增；批身份 = settleSeq/deathSeq——同批身份才合一条子代理） */
   settleSeq?: number
   /** 本批兑现总笔数（同批每条应答携带同值）；death 侧 = 同 deathSeq 的 claim 数（D3 合批口径，runtime 直供，死亡/结果新闻正文消费 fulfills N） */
   fulfillsN?: number
@@ -528,7 +528,7 @@ export interface SessionManagerWatchRespondPayload {
 
 /**
  * watch respond payload 运行时检查（extension 读侧不信任外部格式——AGENTS 关键规则 5）：
- * null（旧 runtime 象限）/ 非 record / reason 缺失、非 string 或词表外 / 可选 meta
+ * null（旧 runtime 象限）/ 非子代理 / reason 缺失、非 string 或词表外 / 可选 meta
  * 类型不符 → false（可选字段缺席一律放行——含 sessionFilePath）。消费方对 false 与
  * null 同路折叠静默 unregister（fail-safe：未知 reason 不得落 default 误标）。
  */

@@ -63,9 +63,9 @@ import {
   listRecordManifests,
   type RecordManifest,
 } from './discovery/subagents.js'
-import { readRunSnapshot, resolveWorkflows, isWorkflow2JournalPath, resolveWorkflow2Runs, workflow2RunsDirOf } from './discovery/workflows.js'
+import { isWorkflowRunLogPath, resolveWorkflowRuns, workflowRunsDirOf } from './discovery/workflows.js'
 import { parseSessionFile, type ParseResult } from '@zhushanwen/session-core'
-import { parseRunSnapshot, parseWorkflow2JournalStream, renderWorkflowOverview, type WorkflowOverview } from './core/workflow.js'
+import { parseWorkflowRunLogStream, renderWorkflowOverview, type WorkflowOverview } from './core/workflow.js'
 import { buildTreeView } from './core/tree.js'
 import { segmentTurns } from './core/turns.js'
 import { renderOutline, renderExpand, renderDetail, type OutlineOptions } from './core/render.js'
@@ -211,7 +211,7 @@ export type ResolveResult =
       /**
        * 内容源路径。pi = session .jsonl 绝对路径；zcode 路由命中（非 family）= 会话库
        * .sqlite 绝对路径（loadParsed 按 zcodeAnchor 分流，safeParse 不会以此路径开
-       * JSONL）；zcode family 路由 = rootSessionId 反查的 .jsonl 路径（反查未命中为
+       * JSONL）；zcode family 路由 = mainSessionId 反查的 .jsonl 路径（反查未命中为
        * 空串——仅作树构建 sessionFile 用途，buildExecutionTree 侧归一为 undefined）。
        */
       fileName: string
@@ -247,7 +247,7 @@ function expandHome(p: string): string {
 
 /**
  * 把 session 参数解析到唯一完整 id（design §6.1 M0 + U2/U3）。三形态各拆独立解析器：
- * resolveBySessionPath（① 绝对路径/~）→ resolveByRecordId（② sa- 前缀）→ resolveByFragment（③ 片段）。
+ * resolveBySessionPath（① 绝对路径/~）→ resolveBySubagentId（② sa- 前缀）→ resolveByFragment（③ 片段）。
  * 错误契约（U3）：① 文件不存在/非 .jsonl/header 读不出 → F6 风格；② sessionFile GC → ES1（manifest 元数据 + 👉）；
  * sa-id 0/>1 命中 → ES2（👉 family）。仅用于 family/outline/expand/detail/search/export/extract/workflow/result
  *（find 自行调 findSessions，零匹配时返回空 + 提示，不抛错；doctor 为环境自检，无 session 解析）。
@@ -299,7 +299,7 @@ async function resolveSessionId(
  *   命中即止）：`{kind:'zcode'}` → zcode 读链；`{kind:'anchor-missing'}` →
  *   `zcode_anchor_missing`。
  * ② `{kind:'not-zcode'}` → **pi 现路径零改动承接**：pi manifest 有命中即走既有
- *   `resolveByRecordId`（engine 缺省/'pi' 形态，行为与今天逐字节一致）。
+ *   `resolveBySubagentId`（engine 缺省/'pi' 形态，行为与今天逐字节一致）。
  * ③ pi 无命中（今天此处直接 ES2）→ entry 兜底（§3.5 第②层，仅 liveSessionDir 内，
  *   越界显式失败）：命中 → zcode 读链；未命中 → `zcode_record_not_found` + 👉
  *  （§3.4：sa-id 语境的统一错误范围——F14 agent 唯一持有的 id 就是 sa-id，指引动作
@@ -325,7 +325,7 @@ async function resolveSaIdRoute(
   // not-zcode：pi manifest 命中 → 现路径（同一 manifests 传入，不二次扫描）
   const manifests = prefetchedManifests ?? (await listRecordManifests(agentDir))
   if (manifests.some((m) => m.id === session)) {
-    return resolveByRecordId(session, agentDir, manifests)
+    return resolveBySubagentId(session, agentDir, manifests)
   }
   // entry 兜底（§3.5 第②层）：候选 = liveSessionDir 内主 session 文件（第一梯队
   // 只在 liveSessionDir 内做，根内全扫不做——越界显式失败）
@@ -381,12 +381,12 @@ async function liveSessionCandidateFiles(
 
 /**
  * zcode 锚 → ResolveResult（路由命中后的 action 分叉）：
- * - family：以**发起 session（rootSessionId）**为家族视图入口——zcode 会话无 JSONL
- *   文件，buildFamilyFromFs 的 byId 索引查不到锚 sessionId；zcode 节点按 rootSessionId
- *   挂载（D5-1），rootSessionId 视图即「该 subagent 的后代与关联」（§3.4 指引语义）。
- *   rootSessionId 取自 `listZcodeManifests` 枚举（readZcodeManifest 直读信号只携带锚，
- *   不携带 rootSessionId——family 是低频 action，枚举一次可接受）。fileName 按完整
- *   rootSessionId 反查其 .jsonl 路径回填（MF-1 链路：recursive 树 main root 填
+ * - family：以**发起 session（mainSessionId）**为家族视图入口——zcode 会话无 JSONL
+ *   文件，buildFamilyFromFs 的 byId 索引查不到锚 sessionId；zcode 节点按 mainSessionId
+ *   挂载（D5-1），mainSessionId 视图即「该 subagent 的后代与关联」（§3.4 指引语义）。
+ *   mainSessionId 取自 `listZcodeManifests` 枚举（readZcodeManifest 直读信号只携带锚，
+ *   不携带 mainSessionId——family 是低频 action，枚举一次可接受）。fileName 按完整
+ *   mainSessionId 反查其 .jsonl 路径回填（MF-1 链路：recursive 树 main root 填
  *   sessionFile 后才能读到该 session 自身发起的 workflow run）；反查未命中（文件已
  *   GC）回退空串（buildExecutionTree 侧归一为 undefined，树退化为无 sessionFile
  *   root，不伪造路径）。
@@ -402,14 +402,14 @@ async function resolveZcodeRoute(
 ): Promise<ResolveResult> {
   if (action === 'family') {
     const zcodeNodes = await listZcodeManifests(agentDir)
-    const rootSessionId = zcodeNodes.find((n) => n.id === saId)?.rootSessionId
+    const mainSessionId = zcodeNodes.find((n) => n.id === saId)?.mainSessionId
     // 枚举未含该 id（直读命中与枚举之间 manifest 被迁移的极端窗口）→ 退回锚 sessionId，
     // 后续 byId 查不到走既有 not-found 错误范围（不静默伪造家族）
-    if (rootSessionId === undefined) {
+    if (mainSessionId === undefined) {
       return { kind: 'ok', sessionId: anchor.sessionId, fileName: '' }
     }
-    const rootFile = await findSessionFileById(rootSessionId, agentDir, liveSessionDir)
-    return { kind: 'ok', sessionId: rootSessionId, fileName: rootFile ?? '' }
+    const rootFile = await findSessionFileById(mainSessionId, agentDir, liveSessionDir)
+    return { kind: 'ok', sessionId: mainSessionId, fileName: rootFile ?? '' }
   }
   return { kind: 'ok', sessionId: anchor.sessionId, fileName: anchor.dbPath, zcodeAnchor: anchor }
 }
@@ -453,7 +453,7 @@ function resolveBySessionPath(session: string): ResolveResult {
  *（禁止降级 record.id——sa- 形态不可当 sessionId，CQ3 决策）。批量调用方传预取列表
  *（S3：避免逐 id 全量重扫）；单 id 调用点现场扫一次。
  */
-async function resolveByRecordId(session: string, agentDir: string, prefetchedManifests: RecordManifest[] | undefined): Promise<ResolveResult> {
+async function resolveBySubagentId(session: string, agentDir: string, prefetchedManifests: RecordManifest[] | undefined): Promise<ResolveResult> {
   const manifests = prefetchedManifests ?? (await listRecordManifests(agentDir))
   const hits = manifests.filter((m) => m.id === session)
   if (hits.length === 0) {
@@ -939,7 +939,7 @@ async function doSearch(
 /** export full 模式的 entry 分隔线（'=' 重复）宽度。 */
 const EXPORT_SEPARATOR_LEN = 40
 
-/** export：物化摘要到 <dataDir>/ext-sessions/<id>/session-view.md（session-store-layout-inversion 域 6；文件名去 sid——sid 已在路径）。 */
+/** export：把摘要落盘到 <dataDir>/ext-sessions/<id>/session-view.md（session-store-layout-inversion 域 6；文件名去 sid——sid 已在路径）。 */
 async function doExport(
   params: SessionReadParams,
   agentDir: string,
@@ -1113,7 +1113,7 @@ async function doExtract(
 }
 
 // ===========================================================================
-// workflow action（w6：消费 w5 的 readRunSnapshot/parseRunSnapshot/renderWorkflowOverview）
+// workflow action（消费 discovery/workflows 的 run log 发现 + core/workflow 的流解析与渲染）
 // ===========================================================================
 
 /** doWorkflow 的 details 结构（ES-wf-no-runs/runid-not-found/snapshot-* 错误契约的具体类型）。 */
@@ -1166,12 +1166,8 @@ async function renderSingleWorkflowRun(
     contentParts: string[]
   },
 ): Promise<void> {
-  // [D16③] 概览链换源分流：① workflow2 journal（`<runId>.jsonl`，B11④）→ 直读流经
-  // parseWorkflow2JournalStream 概览（三态 status；step.settled.sessionFile 保跳转指针）；
-  // ② 旧 `.record.jsonl`（裁决 2=A 一刀切）→ 显式报不兼容（不解析不静默）；③ 其余
-  // stateFile（v1 快照档空串 / 旧指针档 link path）走原快照链。
-  if (isWorkflow2JournalPath(wf.stateFile)) {
-    await renderRunFromWorkflow2Journal(wf, ctx)
+  if (isWorkflowRunLogPath(wf.stateFile)) {
+    await renderRunFromRunLog(wf, ctx)
     return
   }
   if (wf.stateFile.endsWith('.record.jsonl')) {
@@ -1183,25 +1179,11 @@ async function renderSingleWorkflowRun(
     )
     return
   }
-  const snap = await readRunSnapshot(wf.stateFile)
-  if (snap === undefined) {
-    // ES-wf-snapshot-read-fail：文件不存在/读失败/全行不可解析 → 跳过，不中断其他 run
-    skipRun(ctx, wf, 'snapshot-unreadable', '快照不可读')
-    return
-  }
-  const overview = parseRunSnapshot(snap, wf.runId, wf.stateFile)
-  if (overview === null) {
-    // ES-wf-snapshot-unparseable：对象既非 NEW 也非 OLD → 跳过
-    skipRun(ctx, wf, 'snapshot-unparseable', '快照格式不可识别')
-    return
-  }
-  ctx.runs.push(overview)
-  ctx.runIds.push(wf.runId)
-  ctx.contentParts.push(renderWorkflowOverview(overview))
+  skipRun(ctx, wf, 'snapshot-unreadable', '运行日志不可读')
 }
 
-/** [renderSingleWorkflowRun 拆分] workflow2 journal 直读档（读失败 → 空流解析，running 兜底不 skipped）。 */
-async function renderRunFromWorkflow2Journal(
+/** [renderSingleWorkflowRun 拆分] workflow run log 直读档（读失败 → 空流解析，running 兜底不 skipped）。 */
+async function renderRunFromRunLog(
   wf: WorkflowRef,
   ctx: {
     runs: WorkflowOverview[]
@@ -1216,7 +1198,7 @@ async function renderRunFromWorkflow2Journal(
   } catch {
     content = undefined // 流被清理/不可读 → 空流解析（running 兜底，不 skipped）
   }
-  const overview = parseWorkflow2JournalStream(content, wf.runId, wf.stateFile)
+  const overview = parseWorkflowRunLogStream(content, wf.runId, wf.stateFile)
   ctx.runs.push(overview)
   ctx.runIds.push(wf.runId)
   ctx.contentParts.push(renderWorkflowOverview(overview))
@@ -1236,6 +1218,73 @@ function skipRun(
 ): void {
   ctx.skippedRuns.push({ runId: wf.runId, stateFile: wf.stateFile, reason })
   ctx.contentParts.push(`run ${wf.runId}: ${label}（stateFile=${wf.stateFile}）已跳过`)
+}
+
+/** runId 是否不含路径分隔与上跳段（legacy 直读路径拼装的安全前置）。 */
+function isPlainRunIdSegment(runId: string): boolean {
+  return !runId.includes('/') && !runId.includes('\\') && !runId.includes('..')
+}
+
+/**
+ * per-id 显式查询命中旧格式（`.record.jsonl` 或旧 `wf2-` runId `.jsonl`）：优先于空列表早退
+ * 报 legacy_format_unsupported，不落「无 run / 无匹配」泛化提示。未命中返回 null。
+ */
+function legacyRequestedRunResult(
+  requestedRunId: string | undefined,
+  allRunIds: string[],
+  agentDir: string,
+  sessionId: string,
+): ToolResult | null {
+  if (requestedRunId === undefined || allRunIds.includes(requestedRunId)) return null
+  if (!isPlainRunIdSegment(requestedRunId)) return null
+  const runsDir = workflowRunsDirOf(agentDir, sessionId)
+  const isLegacyFile =
+    existsSync(join(runsDir, `${requestedRunId}.record.jsonl`)) ||
+    (requestedRunId.startsWith('wf2-') && existsSync(join(runsDir, `${requestedRunId}.jsonl`)))
+  if (!isLegacyFile) return null
+  const text =
+    `run ${requestedRunId}: legacy_format_unsupported——旧格式 run（.record.jsonl / wf2-）已不支持读取（D12 无历史兼容）。` +
+    `👉 新格式 run 的数据文件为 wf-<uuid>.jsonl（同目录）；该旧 run 仅能从其成员会话直接深读。`
+  const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
+  return { content: [{ type: 'text', text }], details }
+}
+
+/** ③ ES-wf-no-runs：session 未发起任何 workflow run 的提示结果（不抛错）。 */
+function noWorkflowRunsResult(sessionId: string): ToolResult {
+  const text =
+    `session ${sessionId} 无 workflow run。\n` +
+    `👉 用 session_read { action:'family' } 查该 session 的 subagent 后代，或确认 session 是否发起过 workflow。`
+  const details: WorkflowDetails = { runs: [], runIds: [], sessionId }
+  return { content: [{ type: 'text', text }], details }
+}
+
+/** ES-wf-runid-not-found：列出可用 runId + 👉（不抛错，与 F2 多匹配消歧同构）。 */
+function runIdNotFoundResult(requestedRunId: string, allRunIds: string[]): ToolResult {
+  const lines = allRunIds.map((rid) => `  ${rid}`).join('\n')
+  const text =
+    `runId "${requestedRunId}" 无匹配。可用 runId：\n${lines}\n` +
+    `👉 用上述完整 runId 重试，或不传 runId 看全部 run 概览。`
+  const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
+  return { content: [{ type: 'text', text }], details }
+}
+
+/** 读 run log 事件流 → 解析 → 渲染的逐 run 结果汇总（全部 run 都跳过时带兜底 👉）。 */
+function assembleWorkflowRunsResult(
+  runs: WorkflowOverview[],
+  runIds: string[],
+  skippedRuns: SkippedRun[],
+  contentParts: string[],
+  requestedRunId: string | undefined,
+): ToolResult {
+  const details: WorkflowDetails = { runs, runIds }
+  if (requestedRunId !== undefined) details.requestedRunId = requestedRunId
+  if (skippedRuns.length > 0) details.skippedRuns = skippedRuns
+  // 全部 run 都跳过的兜底提示（ES-wf-snapshot-read-fail 末段）
+  const text =
+    runs.length === 0
+      ? contentParts.join('\n') + `\n👉 检查 stateFile 或用 session_read { action:'family' } 看 call session 直接深读。`
+      : contentParts.join('\n\n')
+  return { content: [{ type: 'text', text }], details }
 }
 
 async function doWorkflow(
@@ -1260,60 +1309,32 @@ async function doWorkflow(
     // main-only byId 索引（对 subagent 抛「session not found in family index」）。
     // resolveWorkflows 自身容错（读失败返回 []），「session 真不存在」的 F 级契约已由
     // resolveSessionId 保证（kind==='ok' 前已 existsSync/扫描校验）。
-    const sessionIdToPath = new Map<string, string>([[resolved.sessionId, resolved.fileName]])
     const pathToRef = new Map<string, SessionRef>()
-    // [B11④] workflow2 journal 发现（`<runId>.jsonl` 直扫）∪ 旧注册条目通道，runId 去重
-    // （workflow2 优先）；旧格式（仅存 .record.jsonl）不进发现链——按 runId 显式查询时
-    // 走 ⑤ 的 legacy 显式报不兼容分支。
-    const wf2Runs = await resolveWorkflow2Runs(workflow2RunsDirOf(agentDir, resolved.sessionId), pathToRef)
-    const legacyRuns = await resolveWorkflows(resolved.sessionId, sessionIdToPath, pathToRef)
-    const seenRunIds = new Set(wf2Runs.map((w) => w.runId))
-    workflows = [...wf2Runs, ...legacyRuns.filter((w) => !seenRunIds.has(w.runId))]
+    // workflow run log 发现（新域 runs 目录直扫；旧格式 .record.jsonl 不入发现链——
+    // 按 runId 显式查询时走 ⑤ 的 legacy 显式报不兼容分支）。
+    workflows = await resolveWorkflowRuns(workflowRunsDirOf(agentDir, resolved.sessionId), pathToRef)
   } catch (e) {
     throw err(
       `读取 workflow run 失败：${resolved.sessionId}（${toErrorMessage(e)}）。👉 检查 session 或用 find 重新定位。`,
     )
   }
   const allRunIds = workflows.map((w) => w.runId)
-
-  // ③ ES-wf-no-runs：session 未发起任何 workflow run（不抛错，返提示+👉family）
-  if (workflows.length === 0) {
-    const text =
-      `session ${resolved.sessionId} 无 workflow run。\n` +
-      `👉 用 session_read { action:'family' } 查该 session 的 subagent 后代，或确认 session 是否发起过 workflow。`
-    const details: WorkflowDetails = { runs: [], runIds: [], sessionId: resolved.sessionId }
-    return { content: [{ type: 'text', text }], details }
-  }
-
-  // ④ runId 过滤（可选，多 run 消歧）
   const requestedRunId =
     params.runId !== undefined && params.runId.trim() !== '' ? params.runId.trim() : undefined
+
+  const legacyResult = legacyRequestedRunResult(requestedRunId, allRunIds, agentDir, resolved.sessionId)
+  if (legacyResult !== null) return legacyResult
+
+  if (workflows.length === 0) return noWorkflowRunsResult(resolved.sessionId)
+
+  // ④ runId 过滤（可选，多 run 消歧）
   let selected: WorkflowRef[] = workflows
   if (requestedRunId !== undefined) {
     selected = workflows.filter((w) => w.runId === requestedRunId)
-    if (selected.length === 0) {
-      // [B11④ 裁决 2=A] per-id 查询命中仅存旧格式的 run（workflow/runs/ 下只有
-      // `<runId>.record.jsonl`，无新格式 `<runId>.jsonl`）→ 显式报不兼容（可操作
-      // 错误指路新格式），不落「无匹配」泛化提示。
-      const legacyPath = join(workflow2RunsDirOf(agentDir, resolved.sessionId), `${requestedRunId}.record.jsonl`)
-      if (existsSync(legacyPath)) {
-        const text =
-          `run ${requestedRunId}: legacy_format_unsupported——旧格式（.record.jsonl）已移除，不再支持读取。` +
-          `👉 新格式 run 的数据文件为 <runId>.jsonl（同目录）；该旧 run 仅能从其成员会话直接深读。`
-        const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
-        return { content: [{ type: 'text', text }], details }
-      }
-      // ES-wf-runid-not-found：列出可用 runId + 👉（不抛错，与 F2 多匹配消歧同构）
-      const lines = allRunIds.map((rid) => `  ${rid}`).join('\n')
-      const text =
-        `runId "${requestedRunId}" 无匹配。可用 runId：\n${lines}\n` +
-        `👉 用上述完整 runId 重试，或不传 runId 看全部 run 概览。`
-      const details: WorkflowDetails = { runs: [], runIds: allRunIds, requestedRunId }
-      return { content: [{ type: 'text', text }], details }
-    }
+    if (selected.length === 0) return runIdNotFoundResult(requestedRunId, allRunIds)
   }
 
-  // ⑤⑥ 逐 run 读 snapshot → parse → render
+  // ⑤⑥ 逐 run 读 run log 事件流 → 解析 → 渲染
   const runs: WorkflowOverview[] = []
   const runIds: string[] = []
   const skippedRuns: SkippedRun[] = []
@@ -1322,22 +1343,7 @@ async function doWorkflow(
   for (const wf of selected) {
     await renderSingleWorkflowRun(wf, { runs, runIds, skippedRuns, contentParts })
   }
-
-  const details: WorkflowDetails = { runs, runIds }
-  if (requestedRunId !== undefined) details.requestedRunId = requestedRunId
-  if (skippedRuns.length > 0) details.skippedRuns = skippedRuns
-
-  // 全部 run 都跳过的兜底提示（ES-wf-snapshot-read-fail 末段）
-  let text: string
-  if (runs.length === 0) {
-    text =
-      contentParts.join('\n') +
-      `\n👉 检查 stateFile 或用 session_read { action:'family' } 看 call session 直接深读。`
-  } else {
-    text = contentParts.join('\n\n')
-  }
-
-  return { content: [{ type: 'text', text }], details }
+  return assembleWorkflowRunsResult(runs, runIds, skippedRuns, contentParts, requestedRunId)
 }
 
 // ===========================================================================

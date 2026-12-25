@@ -34,7 +34,7 @@ export const ARCHIVE_LEDGER_STATUSES = [
   'archived',
 ] as const satisfies readonly ArchiveLedgerStatus[]
 
-/** 反向完备编译锁（范式同 crash-journal-schema）：联合扩值漏改元组时 tsc 红。 */
+/** 反向完备编译锁（范式同 crash-log-schema）：联合扩值漏改元组时 tsc 红。 */
 type _ArchiveLedgerStatusCoversAll = [ArchiveLedgerStatus] extends [
   (typeof ARCHIVE_LEDGER_STATUSES)[number],
 ]

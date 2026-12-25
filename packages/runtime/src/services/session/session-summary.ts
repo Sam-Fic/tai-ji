@@ -30,7 +30,7 @@ export interface SessionSummaryProjectionExtras {
   exited?: boolean
   /** 后台 subagent 运行计数（session.subagents 帧同源派生视图）。 */
   runningSubagents?: number
-  /** 后台 workflow 运行计数（session.workflowUpdate 帧同源派生视图）。 */
+  /** 后台 workflow 运行计数（新域 run log 磁盘事实源：status==='running' 的 run 数）。 */
   runningWorkflows?: number
   /** 挂起待答 UI 请求计数（ExtensionTimeoutManager 挂起单表只读快照）。 */
   pendingUiRequests?: number

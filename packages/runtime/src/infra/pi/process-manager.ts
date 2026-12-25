@@ -18,7 +18,7 @@ import { findPiExecutable } from './find-pi-executable.js'
 // M3（relay-spawn-transport §3.3 D4）：control env 注入（socket + root session 初值）
 // ——server 未激活时返回空对象（extension 侧 isControlEnvActive 判缺失回落 local transport）。
 import { getControlSpawnEnv } from '../subagent-control/control-server.js'
-import { getCrashJournal } from '../crash-journal.js'
+import { getCrashLog } from '../crash-log.js'
 // W9（设计 §3.7 Electron 打包态）：staged 引擎根推导 + pi 子进程注入（ROOTS +
 // 打包态执行器两键）；构造期补齐 runtime 自身发现逻辑的 L1 env（打包态无 node_modules）
 import {
@@ -246,7 +246,7 @@ export class ProcessManager implements IProcessManager {
    *
    * - PATH：pi 可执行文件所在目录前置（spawn('pi', ...) 解析）。
    * - TAIJI_AGENT_DATA_DIR 显式注入：pi 主会话进程内的 extension（subagent-workflow
-   *   engine 层 journal/隔离池）需要与 runtime 同源的 dataDir。dev 模式下 Electron
+   *   engine 层运行日志/隔离池）需要与 runtime 同源的 dataDir。dev 模式下 Electron
    *   已设置该 env、经 TAIJI_ 白名单透传成立；prod 默认路径（~/.taiji）下 runtime
    *   进程 env 没有该变量（shared getDataDir 缺省时不写 env），透传链断——故此处
    *   用 getConfigDir()（读同一 env + 同一缺省）显式补齐。
@@ -339,13 +339,13 @@ export class ProcessManager implements IProcessManager {
   async destroySession(sessionId: string): Promise<void> {
     const proc = this.processes.get(sessionId)
     if (!proc) return
-    // D1 journal（crash-forensics §3.3 D1 写入点矩阵 shutdown 行）：pi 计划内终止在杀链发起处
+    // D1 运行日志（crash-forensics §3.3 D1 写入点矩阵 shutdown 行）：pi 计划内终止在杀链发起处
     // 与杀链动作同点双写（reason=planned——附录 A #16 以这些 kill 发起事件的时间窗排除
     // 计划内 SIGTERM）。不能挂 exit handler：本方法已先行删 processes/clientToId，exit 回调
     // 反查无条目静默返回（抑制语义），挂错点事件永不产生（与 deleted 行同机理）。
     // `!proc` 检查天然幂等去重：重复调用/无条目不产生事件。destroyAll 逐 session 经本方法
     // 到达同一挂点，无需单独双写。append 为 fire-and-forget，不阻塞杀链。
-    getCrashJournal().append({ layer: 'pi', event: 'shutdown', reason: 'planned', sessionId })
+    getCrashLog().append({ layer: 'pi', event: 'shutdown', reason: 'planned', sessionId })
     // Remove from maps first to prevent exitCallback from triggering,
     // but keep a reference so we can kill after removal.
     // kill() 成功路径（signal-delivered / already-dead）resolve；失败（进程仍活，

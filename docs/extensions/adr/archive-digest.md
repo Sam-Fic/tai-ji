@@ -6,7 +6,7 @@
 
 > **目录定位边界**：本目录是 pi extension 域的**历史 ADR 系列**（pi-ext-NNN 编号，源自旧 taiji-pi-extensions 仓迁移），与全局 [docs/adr/](../../adr/)（NNNN 编号）是两套体系。新 ADR 一律进全局 `docs/adr/`（规则见 [architecture/README.md](../../architecture/README.md)「ADR 规范」），本目录只维护存量、不再新增。
 
-> 注意：本目录早期 ADR 描述的 `subagent-workflow` 源码结构（record-store / session-reconstructor / resource-discovery.ts 等模块）已随引擎化重构演进为 host / injectors / interface 分层 + jsonl-run-store 持久化，文中「代码已消亡」均指现行树中无对应实现，git 历史可追溯。
+> 注意：本目录早期 ADR 描述的 `subagent-workflow` 源码结构（subagent-store / session-reconstructor / resource-discovery.ts 等模块）已随引擎化重构演进为 host / injectors / interface 分层 + jsonl-run-store 持久化，文中「代码已消亡」均指现行树中无对应实现，git 历史可追溯。
 
 <a id="pi-ext-001"></a>
 ### ADR-001：Subagent 架构与使用模型（superseded：决策 1、3）
@@ -86,7 +86,7 @@
 <a id="pi-ext-027"></a>
 ### ADR-027：Subagent 执行记录与会话持久化 L1+L2（Accepted；L1 history.jsonl 已废弃）
 - 结论：执行记录与会话内容持久化到 `~/.pi/agent/subagents/<encoded-cwd>/` 与主 session 物理隔离；L1 history.jsonl 后被废弃（session.jsonl 是唯一 source of truth），L2 会话持久化（SessionManager.create 落盘 + 详情回看 + 30 天 TTL GC）有效；明确不做运行中 background agent 跨进程恢复（L3）。
-- 去向：历史实现（record-store / session-reconstructor）已随 subagent-workflow 引擎化重构演进，现行持久化 = `extensions/universal/subagent-workflow/src/jsonl-run-store.ts`（WorkflowRun 聚合根 JSONL + pi session entry 快照）；身份解耦演进见 pi-ext-034/035。
+- 去向：历史实现（subagent-store / session-reconstructor）已随 subagent-workflow 引擎化重构演进，现行持久化 = `extensions/universal/subagent-workflow/src/jsonl-run-store.ts`（WorkflowRun 聚合根 JSONL + pi session entry 快照）；身份解耦演进见 pi-ext-034/035。
 
 <a id="pi-ext-029"></a>
 ### ADR-029：全流程 Workflow 接管 coding-execute + per-call cwd + worktree 编排（Partially superseded）

@@ -62,6 +62,10 @@
       "types": "./src/tailwind-preset.ts",
       "import": "./src/tailwind-preset.ts",
       "default": "./src/tailwind-preset.ts"
+    },
+    "./workflow-next": {
+      "types": "./src/workflow-next.ts",
+      "import": "./src/workflow-next.ts"
     }
   },
   "scripts": {

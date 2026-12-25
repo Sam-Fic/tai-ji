@@ -1,8 +1,8 @@
 /**
- * crash-forensics journal 登记挂点域（自 session-service.ts 行为保持抽取，max-lines 门禁）：
+ * crash-forensics 崩溃日志登记挂点域（自 session-service.ts 行为保持抽取，max-lines 门禁）：
  * D3 checkpoint 在 session 生命周期（attach / reclaim）上的挂点
- * + D1 crash journal detailDigest 格式化——同属 crash-forensics-and-watchdog §3.3
- * journal 登记设施族，不依赖 SessionService 其余状态，参数化后模块级化。
+ * + D1 crash log detailDigest 格式化——同属 crash-forensics-and-watchdog §3.3
+ * 崩溃日志登记设施族，不依赖 SessionService 其余状态，参数化后模块级化。
  *
  * Facade 保留一行调用（订阅注册时序契约不变：组装根内先 projection → records →
  * reconciler → 本域 checkpoint 订阅（原 D5 mirror 订阅已随 inflight-mirror 模块
@@ -29,7 +29,7 @@ export interface CrashLedgerHooksDeps {
  * 形态**——respawn 成功即 pi 重新附着，无需在 restore 链路另设挂点（单一收敛点 = 无双写）。
  * 元数据取既有读侧：filePath/occupancy 来自 lifecycle 条目，lastActivityAt 取 pi client
  * 空闲信号（u1a，attach 瞬间读不到则用本模块时钟兜底），lastViewedAt 取 per-sid 查看表。
- * journal 登记/checkpoint 是旁路设施，本订阅体自带异常隔离（异常不外抛——否则会打断
+ * 崩溃日志登记/checkpoint 是旁路设施，本订阅体自带异常隔离（异常不外抛——否则会打断
  * registerSession 主链，把旁路故障放大成创建/恢复失败）。
  */
 export function registerCrashLedgerAttachHooks(
@@ -123,7 +123,7 @@ export function dropCrashLedgersOnReclaim(sessionId: string): void {
   }
 }
 
-/** journal detailDigest 内嵌上限（设计 D1：「末 10 行 stderr 摘要内嵌（≤2KB）」）。 */
+/** 崩溃日志 detailDigest 内嵌上限（设计 D1：「末 10 行 stderr 摘要内嵌（≤2KB）」）。 */
 const CRASH_DETAIL_DIGEST_MAX_CHARS = 2048
 
 /**

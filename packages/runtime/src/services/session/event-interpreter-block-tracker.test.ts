@@ -21,7 +21,7 @@ describe('BlockTextTracker accumulate', () => {
   it('新块首 delta 返回偏移锚 from=0（key = 归属消息 id）', () => {
     const tracker = new BlockTextTracker()
     tracker.reset('msg-1')
-    expect(tracker.accumulate('text', 2, 'he')).toEqual({ key: 'msg-1', from: 0 })
+    expect(tracker.accumulate('text', 2, 'he')).toEqual({ key: 'msg-1', from: 0, bytes: 2 })
     expect(tracker.owner).toBe('msg-1')
   })
 
@@ -29,16 +29,26 @@ describe('BlockTextTracker accumulate', () => {
     const tracker = new BlockTextTracker()
     tracker.reset('msg-1')
     tracker.accumulate('text', 0, 'he')
-    expect(tracker.accumulate('text', 0, 'llo')).toEqual({ key: 'msg-1', from: 2 })
-    expect(tracker.accumulate('text', 0, '!')).toEqual({ key: 'msg-1', from: 5 })
+    expect(tracker.accumulate('text', 0, 'llo')).toEqual({ key: 'msg-1', from: 2, bytes: 5 })
+    expect(tracker.accumulate('text', 0, '!')).toEqual({ key: 'msg-1', from: 5, bytes: 6 })
+  })
+
+  it('bytes = 块内累计 UTF-8 字节数（与 from 的字符偏移独立；thinking-liveness progress 口径）', () => {
+    const tracker = new BlockTextTracker()
+    tracker.reset('msg-1')
+    expect(tracker.accumulate('thinking', 0, '中文')).toEqual({ key: 'msg-1', from: 0, bytes: 6 })
+    expect(tracker.accumulate('thinking', 0, 'a')).toEqual({ key: 'msg-1', from: 2, bytes: 7 })
+    // 闭合即清：同 slot 重开从 0 起算
+    expect(tracker.close('thinking', 0)).toEqual({ contentIndex: 0, text: '中文a' })
+    expect(tracker.accumulate('thinking', 0, 'b')).toEqual({ key: 'msg-1', from: 0, bytes: 1 })
   })
 
   it('contentIndex undefined 归并到 slot 0（不同显式块互不串）', () => {
     const tracker = new BlockTextTracker()
     tracker.reset('msg-1')
     tracker.accumulate('text', undefined, 'a')
-    expect(tracker.accumulate('text', 0, 'b')).toEqual({ key: 'msg-1', from: 1 })
-    expect(tracker.accumulate('text', 1, 'c')).toEqual({ key: 'msg-1', from: 0 })
+    expect(tracker.accumulate('text', 0, 'b')).toEqual({ key: 'msg-1', from: 1, bytes: 2 })
+    expect(tracker.accumulate('text', 1, 'c')).toEqual({ key: 'msg-1', from: 0, bytes: 1 })
   })
 
   it('thinking 新块登记 FIFO 开启序（openThinking）；text 不登记', () => {
@@ -162,14 +172,14 @@ describe('BlockTextTracker.accumulate', () => {
   it('新块首 delta：from 0；contentIndex 缺省落 slot 0', () => {
     const t = new BlockTextTracker()
     t.reset('m1')
-    expect(t.accumulate('text', undefined, 'abc')).toEqual({ key: 'm1', from: 0 })
-    expect(t.accumulate('text', 0, 'def')).toEqual({ key: 'm1', from: 3 })
+    expect(t.accumulate('text', undefined, 'abc')).toEqual({ key: 'm1', from: 0, bytes: 3 })
+    expect(t.accumulate('text', 0, 'def')).toEqual({ key: 'm1', from: 3, bytes: 6 })
   })
 
   it('thinking 首块入 FIFO：from 0 且 slot 登记', () => {
     const t = new BlockTextTracker()
     t.reset('m1')
-    expect(t.accumulate('thinking', 2, 'th')).toEqual({ key: 'm1', from: 0 })
+    expect(t.accumulate('thinking', 2, 'th')).toEqual({ key: 'm1', from: 0, bytes: 2 })
     // FIFO 消费验证：contentIndex 缺省 close 取到 slot 2
     expect(t.close('thinking', undefined)).toEqual({ contentIndex: 2, text: 'th' })
   })

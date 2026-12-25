@@ -113,11 +113,13 @@ export interface UiRequestBroadcastDeps {
  * 永不弹出。wave:perf-w08（02 文档 D1-1）：sid 为 string 且 bus 已装配 → bus.publish(sid)
  * 定向发布（plugin:uiRequest 归 stream 类，分配 seq + 入 ring 可回放），不再 broadcast；
  * sid undefined（无活跃 session 的弹窗仍须必达全部连接）或 bus 未装配 → 保持全局广播。
+ *
+ * 返回值 = 本次解析到的 sid（UiRequestQueue 把它固化到条目上，respond 命中时供终结帧发布）。
  */
 export function createUiRequestBroadcastFn(deps: UiRequestBroadcastDeps): (
   type: UiBroadcastType,
   payload: { requestId: string; pluginId: string } & Record<string, unknown>,
-) => void {
+) => string | undefined {
   return (type, payload) => {
     const sid = deps.resolveActiveSessionId()
     const fullPayload = { ...payload, sessionId: sid }
@@ -131,8 +133,9 @@ export function createUiRequestBroadcastFn(deps: UiRequestBroadcastDeps): (
         id: `ui_${payload.requestId}`,
         payload: fullPayload,
       })
-      return
+      return sid
     }
     deps.broadcastOrBroker(type, `ui_${payload.requestId}`, fullPayload)
+    return sid
   }
 }

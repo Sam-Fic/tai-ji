@@ -204,7 +204,7 @@ def check_env_literal_mirrors() -> list[str]:
     if l0_infra_keys is None:
         errors.append('[ERROR] SDK env.ts 未定义 ENGINE_ENV_L0_INFRA_KEYS，规则 3 A2 无法锚定')
     else:
-        for const_name in ['CONTROL_ENV_SOCKET', 'CONTROL_ENV_ROOT_SESSION_ID']:
+        for const_name in ['CONTROL_ENV_SOCKET', 'CONTROL_ENV_MAIN_SESSION_ID']:
             expected = _extract_string_const(read(control_env), const_name) if control_env.exists() else None
             if expected is None:
                 errors.append(

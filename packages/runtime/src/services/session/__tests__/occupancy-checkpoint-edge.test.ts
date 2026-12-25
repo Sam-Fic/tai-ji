@@ -22,7 +22,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { CrashJournalEvent, CrashJournalWriter } from '@taiji/shared'
+import type { CrashRunLogEvent, CrashLogWriter } from '@taiji/shared'
 import { RUN_CHECKPOINT_FILENAME as CHECKPOINT_FILENAME } from '@taiji/shared/paths'
 import { runStartupReattach, type StartupReattachDeps, type StartupReattachOptions } from '../../startup-reattach.js'
 import { applySessionOccupancyTransition, IDLE_SESSION_OCCUPANCY } from '../event-interpreter.js'
@@ -47,9 +47,9 @@ beforeEach(() => {
   vi.useFakeTimers({ now: T0 })
   runDir = mkdtempSync(join(tmpdir(), 'occupancy-checkpoint-edge-'))
   createdDirs.push(runDir)
-  const events: CrashJournalEvent[] = []
-  const journal: CrashJournalWriter = { append: (e) => { events.push(e) } }
-  store = initRuntimeCheckpointStore({ dir: runDir, now: () => T0, journal })
+  const events: CrashRunLogEvent[] = []
+  const runLog: CrashLogWriter = { append: (e) => { events.push(e) } }
+  store = initRuntimeCheckpointStore({ dir: runDir, now: () => T0, runLog })
   // 跨用例隔离：清内存清单 + 删磁盘主文件（reset 不动磁盘——磁盘残留会让 read() 读到上一用例清单）
   store.reset()
   rmSync(join(runDir, CHECKPOINT_FILENAME), { force: true })
@@ -189,7 +189,7 @@ describe('occupancy 转移边沿 → checkpoint 占用快照刷新（fix-chat-fl
     const deps: StartupReattachDeps = { restore, waitForOrphanReap: async () => {} }
     const options: StartupReattachOptions = {
       checkpoint: store,
-      journal: { append: () => {} },
+      runLog: { append: () => {} },
       fileExists: () => true,
     }
     const report = await runStartupReattach(deps, options)

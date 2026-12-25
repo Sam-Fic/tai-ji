@@ -106,10 +106,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)('file-live 真实 fs 集成（门控
     const w = new CwdWatcher({ onCwdChanged: (frame) => frames.push({ changes: frame.changes }) })
     try {
       w.observe('s-wt', wt)
-      writeFileSync(join(wt, 'a.txt'), 'a2\n')
-      git(wt, 'add', 'a.txt')
-      await waitFor(
+      // 重注入式等待（fs.watch 挂载完成前的事件会丢，同本文件其余用例）：每次重写工作树文件再 add，
+      // 保证 index 内容真的变化、git 必然重写 index
+      let n = 1
+      await waitForAction(
         () => frames.some((f) => f.changes.some((c) => c.path === '.git/index')),
+        () => {
+          writeFileSync(join(wt, 'a.txt'), `a${++n}\n`)
+          git(wt, 'add', 'a.txt')
+        },
         'worktree git add 产出的 .git/index 帧',
       )
     } finally {

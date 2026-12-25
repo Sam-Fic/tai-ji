@@ -184,7 +184,7 @@ export function sanitizeEngineDefaults(
  * per-turn 引擎感知检测器（挂 before_agent_start）刷新，settings 保存（RPC 写盘）
  * 后活跃 session 的派发读不到新值，「保存 → 回当前会话派发」走不通（设计 D6，
  * 检查点④核实结论见 runlog）。读取三态归一：ok → sanitize 后偏好；absent/failed
- * → {}（偏好层降级为无偏好，create 帧省略 model 键走引擎缺省；「配置读失败须拒绝
+ * → {}（偏好层降级为无偏好，create 事件省略 model 键走引擎缺省；「配置读失败须拒绝
  * 派发」的 chokepoint 已由 ModelConfigService.assertGlobalConfigReadable 在引擎
  * 路由链承担，本函数不重复拦截——坏 JSON 时刻的模型偏好按缺省派发不产生静默
  * 引擎替换）。读失败时 readGlobalConfig 已落 warn，此处不静默。

@@ -117,7 +117,7 @@ export function buildManagedNotifyContent(params: ManagedNotifyContentParams): s
  * completed→success / failed→failed / 其余 neutral，D9）。其余字段为诊断冗余。
  */
 export interface ManagedNotifyDetails {
-	/** 本批 record 的幂等键 = 批内首个响应的 notifyId（≤1 record/批由合批边界保证） */
+	/** 本批子代理的幂等键 = 批内首个响应的 notifyId（≤1 子代理/批由合批边界保证） */
 	notifyId: string;
 	/**
 	 * managed 子会话 id（主路径 = watch 应答 payload 回带）。completion-signal-delivery

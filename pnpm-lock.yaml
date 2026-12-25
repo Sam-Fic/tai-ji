@@ -911,6 +911,9 @@ importers:
       '@zhushanwen/pi-llm-shared':
         specifier: workspace:*
         version: link:../../shared/llm-shared
+      '@zhushanwen/pi-session-path':
+        specifier: workspace:*
+        version: link:../../shared/session-path
       typebox:
         specifier: 1.3.27
         version: 1.3.27

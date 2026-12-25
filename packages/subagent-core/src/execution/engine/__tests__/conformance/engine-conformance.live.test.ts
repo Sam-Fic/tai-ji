@@ -91,7 +91,7 @@ describe.skipIf(!LIVE)("conformance run 层（协议客户端 × 引擎包 CLI�
     try {
       const events: AgentEvent[] = [];
       const task = { prompt: "Reply with the single word: ok", description: "live-c2", model, cwd: os.tmpdir() };
-      const ctx: EngineRunContext = { taskId: "sa-live-pi-c2", onEvent: (e) => events.push(e) };
+      const ctx: EngineRunContext = { subagentId: "sa-live-pi-c2", onEvent: (e) => events.push(e) };
       const { outcome } = await engine.run(task, ctx);
       expect(outcome.error).toBeUndefined();
       expect(outcome.content.trim().length).toBeGreaterThan(0);
@@ -141,11 +141,11 @@ describe.skipIf(!LIVE)("conformance run 层（协议客户端 × 引擎包 CLI�
       //    热切成功路径的结构化应答侧由 pi-subagent-cli model-switch-control 单测
       //    承担，此处钉住协议 wire 面的请求-错误帧闭环）。
       const task = { prompt: "Reply with the single word: ok", description: "live-setmodel", model, cwd: os.tmpdir() };
-      const ctx: EngineRunContext = { taskId: "sa-live-pi-setmodel", onEvent: () => {} };
+      const ctx: EngineRunContext = { subagentId: "sa-live-pi-setmodel", onEvent: () => {} };
       const { outcome } = await engine.run(task, ctx);
       expect(outcome.error).toBeUndefined();
       await expect(
-        engine.setModel({ runId: ctx.taskId, model: { provider, modelId } }),
+        engine.setModel({ runId: ctx.subagentId, model: { provider, modelId } }),
       ).rejects.toMatchObject({ code: SET_MODEL_NOT_ACTIVE_CODE });
     } finally {
       await engine.dispose();
@@ -171,7 +171,7 @@ describe.skipIf(!LIVE)("conformance run 层（协议客户端 × 引擎包 CLI�
     const events: AgentEvent[] = [];
     const { outcome } = await engine.run(
       { prompt: "Reply with the single word: ok", description: "live-appserver-c2", model, cwd: "/tmp" },
-      { taskId: "sa-live-zcode-appserver", onEvent: (e) => events.push(e) },
+      { subagentId: "sa-live-zcode-appserver", onEvent: (e) => events.push(e) },
     );
     expect(outcome.error).toBeUndefined();
     expect(outcome.content.trim().length).toBeGreaterThan(0);

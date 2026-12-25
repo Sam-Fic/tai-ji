@@ -72,22 +72,22 @@
  * 存在且非空（§11.11）；本降级只覆盖异常态（首启前 / 磁盘故障 / 人为删除）。
  *
  * 处置：SIGKILL 直杀（ADR-0122：kill 族 grace 优雅退出窗退役，含 lstart 复用复验）——原
- * SIGKILL；每条记日志，失败仅记日志 + 崩溃 journal reap-failed 事件不抛（收殓是 best-effort
+ * SIGKILL；每条记日志，失败仅记日志 + 崩溃运行日志 reap-failed 事件不抛（收殓是 best-effort
  * 兜底，不允许阻塞或击穿启动）。幂等：重复执行只是再扫一遍进程表。
  */
 import { execFile } from 'node:child_process'
-import type { CrashJournalEvent } from '@taiji/shared'
+import type { CrashRunLogEvent } from '@taiji/shared'
 // spawn argv 判据常量同引（startup 设计 §7.2「孤儿收割判据单源」）：判据①②的 flag 形态
 // 与值承载 flag 名与 pi-rpc spawn 构造共用同一组常量——构造侧改 flag 时本判据同步失效
 // 的窗口被对账测试锁住（services-root-bundle spawn argv 判据对账段）。
 import { PI_SPAWN_MODE_ARGS, PI_SPAWN_NO_EXTENSIONS, PI_SPAWN_SKILL_FLAG, PI_SPAWN_EXTENSION_FLAG } from '@zhushanwen/pi-rpc'
-import { getCrashJournal } from '../infra/crash-journal.js'
+import { getCrashLog } from '../infra/crash-log.js'
 import { redactArgvLine } from '../infra/pi/argv-redact.js'
 import type { SpawnMarkerEntry } from '../infra/pi/spawn-markers.js'
 
 /**
- * reaped journal 行使用 schema 登记的扩展字段 pid/ppid（偏差 #32③：扩展字段登记 SSOT =
- * shared crash-journal-schema.ts CrashJournalEvent，本地不再重复声明）。设计 D1 矩阵
+ * reaped 运行日志行使用 schema 登记的扩展字段 pid/ppid（偏差 #32③：扩展字段登记 SSOT =
+ * shared crash-log-schema.ts CrashRunLogEvent，本地不再重复声明）。设计 D1 矩阵
  * reaped 行验收要求「pid + argv/ppid 判据摘要」可机器消费——pid/ppid 走结构化字段
  * （评估器计数与归因不解析文本），argv 摘要走既有 detailDigest（≤2KB 内嵌，schema 无
  * argv 对应字段）。writer 以 spread 序列化，扩展字段原样落盘 JSONL。
@@ -398,11 +398,11 @@ function resolveReapedSessionIds(
  * 本函数不抛（全路径 catch 或降级返回），调用方可安全 fire-and-forget。
  */
 /**
- * 逐孤儿处置 + journal 双写（crash-forensics §3.3 D1）：SIGKILL 直杀逐 pid 执行，
+ * 逐孤儿处置 + 运行日志双写（crash-forensics §3.3 D1）：SIGKILL 直杀逐 pid 执行，
  * reaped / reap-failed 两类事件挂处置结果处（事件名语义 = 已收殓 / 处置失败，防误记）。
- * journal best-effort（writer append 自吞错不向收殓链传播）。
+ * 运行日志 best-effort（writer append 自吞错不向收殓链传播）。
  */
-async function reapOrphansWithJournal(
+async function reapOrphansWithRunLog(
   orphans: PsRow[],
   deps: {
     signal: (pid: number, signal: 'SIGKILL') => void
@@ -415,30 +415,30 @@ async function reapOrphansWithJournal(
     const ok = await killOrphan(row, deps.signal, deps.readProcessStartTime)
     if (ok) {
       reaped.push(row.pid)
-      // journal 双写（crash-forensics §3.3 D1 reaped 行：杀链判据命中处置成功处，与既有
+      // 运行日志双写（crash-forensics §3.3 D1 reaped 行：杀链判据命中处置成功处，与既有
       // 逐 pid 处置日志同点）。挂在 ok 分支而非发现处：事件名语义 = 已收殓，处置失败
       // 进 failed 不记 reaped（防误记）。best-effort：writer append 自吞错不向收殓链传播。
       // 经中间变量传入（扩展字段过 schema 闭接口的 excess property check）。
-      const journalEvent: CrashJournalEvent = {
+      const runLogEvent: CrashRunLogEvent = {
         layer: 'pi',
         event: 'reaped',
         pid: row.pid,
         ppid: row.ppid,
         detailDigest: `argv matches spawn marker list (--mode rpc + --no-extensions + staged extension/skill value) AND ppid=1; argv: ${argvSummary(row.command)}`,
       }
-      getCrashJournal().append(journalEvent)
+      getCrashLog().append(runLogEvent)
     } else {
       failed.push(row.pid)
-      // journal 双写（reap-failed 行，与 reaped 同 schema 同挂点阶段）：处置失败率可机器
+      // 运行日志双写（reap-failed 行，与 reaped 同 schema 同挂点阶段）：处置失败率可机器
       // 对账（评估器按 event 计数），失败原因进 detailDigest。best-effort 同 reaped 行。
-      const journalEvent: CrashJournalEvent = {
+      const runLogEvent: CrashRunLogEvent = {
         layer: 'pi',
         event: 'reap-failed',
         pid: row.pid,
         ppid: row.ppid,
         detailDigest: `orphan matched spawn marker list + ppid=1 but disposal failed (signal error, non-ESRCH); argv: ${argvSummary(row.command)}`,
       }
-      getCrashJournal().append(journalEvent)
+      getCrashLog().append(runLogEvent)
     }
   }
   return { reaped, failed }
@@ -498,7 +498,7 @@ export async function reapOrphanPiProcesses(options: ReapOrphanOptions): Promise
     targets: orphans.map(r => ({ pid: r.pid, ppid: r.ppid })),
     reason: 'argv matches spawn marker list (--mode rpc + --no-extensions + staged extension/skill value) AND ppid=1 (parent runtime dead, orphan reparented to init)',
   })
-  const { reaped, failed } = await reapOrphansWithJournal(orphans, {
+  const { reaped, failed } = await reapOrphansWithRunLog(orphans, {
     signal, readProcessStartTime,
   })
   result.reaped = reaped

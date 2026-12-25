@@ -33,6 +33,9 @@ import {
   activeCanvasIdOf,
   runTabKey,
   canvasTabKey,
+  openArtifactTab,
+  activeArtifactKeyOf,
+  ARTIFACT_TAB_KEY,
   isCanvasDetailTab,
   WORKFLOW_LIST_TAB_KEY,
   SCHEDULER_LIST_TAB_KEY,
@@ -433,3 +436,31 @@ describe('resolveRunTabTitle（同名消歧：scriptName · slug，slug 同追�
 function viSpyWarn() {
   return vi.spyOn(console, 'warn').mockImplementation(() => {})
 }
+
+describe('artifact 评审台 L1（openArtifactTab / activeArtifactKeyOf）', () => {
+  it('有效 key：切 L1=artifact + 固定 tab 激活 + 记录 artifactKey', () => {
+    openArtifactTab({ sessionId: 'sess-a', providerId: 'file', artifactId: 'art-1' })
+    const ws = getWorkspaceState()
+    expect(ws.l1).toBe('artifact')
+    expect(ws.l2.artifact.activeKey).toBe(ARTIFACT_TAB_KEY)
+    expect(activeArtifactKeyOf(ws)).toEqual({ sessionId: 'sess-a', providerId: 'file', artifactId: 'art-1' })
+  })
+
+  it('空白字段 no-op；l1 非 artifact 时 activeArtifactKeyOf 返回 null', () => {
+    openArtifactTab({ sessionId: ' ', providerId: 'file', artifactId: 'art-1' })
+    openArtifactTab({ sessionId: 'sess-a', providerId: 'file', artifactId: '' })
+    expect(getWorkspaceState().l1).toBe('workflow')
+    openArtifactTab({ sessionId: 'sess-a', providerId: 'file', artifactId: 'art-1' })
+    const ws = getWorkspaceState()
+    expect(activeArtifactKeyOf({ ...ws, l1: 'workflow' })).toBeNull()
+  })
+
+  it('reset 清空 artifact 段与 artifactKey（保留固定 tab）', () => {
+    openArtifactTab({ sessionId: 'sess-a', providerId: 'file', artifactId: 'art-1' })
+    resetWorkspace('')
+    const ws = getWorkspaceState()
+    expect(ws.l1).toBe('workflow')
+    expect(ws.artifactKey).toBeNull()
+    expect(ws.l2.artifact.tabs.map((t) => t.key)).toEqual([ARTIFACT_TAB_KEY])
+  })
+})

@@ -363,7 +363,7 @@ describe('ChatViewDeps provide 完整性（全部必需字段由 MobileMessageSt
   })
 
   it('provide 后 ChatView 子树渲染无 inject 抛错（含 Turn 渲染）', async () => {
-    chatStore.appendUser(SID, [{ type: 'text', text: 'hello mobile' }])
+    chatStore.appendUser(SID, [{ type: 'text', text: 'hello mobile' }], 'm-shell-1')
     const wrapper = mountStream(SID)
     await flushPromises()
     // inject 缺失时 useChatViewDeps() 在 setup 期直接抛错——mount 成功 + 子树锚点在 DOM 即证明 provide 完整
@@ -376,7 +376,7 @@ describe('ChatViewDeps provide 完整性（全部必需字段由 MobileMessageSt
 
   it('copyLabel 注入：代码块复制按钮 title 来自 ui locale composable.copyLabel（i18n 单源）', async () => {
     const copyLabel = i18n.global.t('composable.copyLabel')
-    chatStore.appendUser(SID, [{ type: 'text', text: '```js\nconst a = 1\n```' }])
+    chatStore.appendUser(SID, [{ type: 'text', text: '```js\nconst a = 1\n```' }], 'm-shell-2')
     const wrapper = mountStream(SID)
     // 渲染链含 shiki 高亮（异步 chunk），轮询等复制按钮（title bake 进代码块 HTML）出现
     await vi.waitFor(() => {

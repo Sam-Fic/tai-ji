@@ -194,7 +194,7 @@ function pushInteractiveWidget(mock: MockWidgetSource): void {
             label: 'reviewer · rev',
             status: 'running',
             depth: 0,
-            action: { hostAction: { kind: 'drawer', tabId: 'ui.subagent', params: { recordId: 'r-1' } } },
+            action: { hostAction: { kind: 'drawer', tabId: 'ui.subagent', params: { subagentId: 'r-1' } } },
           },
         ],
       },
@@ -202,7 +202,7 @@ function pushInteractiveWidget(mock: MockWidgetSource): void {
     {
       type: 'action-bar',
       props: {
-        items: [{ id: 'cancel-r-1', label: '取消', kind: 'danger', commandId: 'taiji.subagentCancel', args: { recordId: 'r-1' } }],
+        items: [{ id: 'cancel-r-1', label: '取消', kind: 'danger', commandId: 'taiji.subagentCancel', args: { subagentId: 'r-1' } }],
       },
     },
     ansiLine('body'),

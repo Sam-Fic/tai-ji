@@ -1,31 +1,3 @@
-/**
- * SessionManagerHandler — 处理 agent-managed session 请求。
- *
- * pi extension 通过 select 通道 + SESSION_MANAGER_MARKER 发送 session 管理请求，
- * runtime event-adapter 检测 marker 后路由到本 handler 的 handle() 方法。
- *
- * 11 个 action：create / send / history / status / list / abort / delete / archive /
- * watch（notify-once D2/D6；delete/archive 终局双 action 见 session-manager-archive-delete U3）/
- * manage（v13.1 E 档 message_manage 工具面转发，执行体 = MessageManageService）/
- * setModel（2026-12 set_session_model 工具面：switchModel + setThinkingLevel 串联）。
- * 响应通过 sendExtensionUiResponse 回写 pi（select value 通道）。
- *
- * notify-once 桥接（设计 U3）：本 handler 是债权状态机（ClaimLedger）的受理侧——
- * send/create 受理点 arm、watch 单键寻址路由（fail-closed / wait / catch-up 三分支）、
- * handleAbort 入口同步抹除、respond 前二次存在性校验；state→协议 reason 的词形映射
- * （toWatchRespondPayload）、respond 回执循环（deliverRespondTargets）与终局死亡收尾序列
- * （settleClaimsOnDeath）以导出函数形态供组合根 index.ts 共用（settle/death 路径），
- * 保证映射与收尾序列各自单点。
- *
- * [架构备注，PR #189 review] 本 handler 承载业务编排（存在性门 / list 组装（合并/检索/
- * 分页/发起方维度计数）/ history tailTurns 截断；notify-once 导出助手 collectStderrTail /
- * toWatchRespondPayload /
- * deliverRespondTargets / settleClaimsOnDeath 供组合根 index.ts 反向 import 共用，及
- * node:crypto randomUUID 的 lifetimeNotifyId 生成），与 transport「纯路由」定义有偏差；
- * 迁移 services/session/（interface 经 ports 暴露）是既定方向、待后续 wave——助手与
- * node:crypto 依赖随迁，组合根消费方同步消失。当前留在 transport 与 Quota/Preset handler
- * 先例一致。
- */
 import { randomUUID } from 'node:crypto'
 import type { ISessionService } from '../interfaces.js'
 import type { SessionSummary } from '@taiji/shared'
@@ -173,12 +145,8 @@ export interface SessionManagerHandlerOptions {
   /** 摘要增量 upsert（E 程序触发点 #9：agent-managed create 后单会话帧；publisher diff
    * 无变化零帧） */
   notifySessionChanged: (sessionId: string) => void
-  /**
-   * 通知债权状态机（notify-once U2/U3，组合根 index.ts 构造后经 server 注入）。
-   * **可选 = 停用语义**：缺席（存量测试 / 退化装配）时不 arm、willNotify 恒 false、
-   * watch 走 fail-closed 'cancelled'（旧 runtime 兼容象限的静默降级形态），undeliveredResults 恒 0。
-   */
   claims?: ClaimLedger
+  readUndelivered?: (parentSessionId: string, targetSessionId?: string) => number
   /**
    * 归档服务（session-manager-archive-delete U3，组合根构造后经 server.setServices
    * optional.archive → assembleSessionManagerHandler 注入）：archive action 的执行体。
@@ -265,6 +233,10 @@ export class SessionManagerHandler {
       this.opts.sessionService.getSession(sessionId)?.sessionFilePath ??
       undefined
     )
+  }
+
+  private undeliveredResults(parentSessionId: string, targetSessionId?: string): number {
+    return this.opts.readUndelivered?.(parentSessionId, targetSessionId) ?? 0
   }
 
   /**
@@ -693,7 +665,7 @@ export class SessionManagerHandler {
         // 同名双写缓存字段（IManagedSessionView.modelId；summary 本就只覆盖活跃会话，
         // getSession 同范围，值与原派生逐字一致）。
         modelId: this.opts.sessionService.getSession(sessionId)?.modelId || undefined,
-        undeliveredResults: this.opts.claims?.undeliveredCount(sessionId, parentSessionId) ?? 0,
+        undeliveredResults: this.undeliveredResults(parentSessionId, sessionId),
       }
     }
     // 内存查无 → 磁盘扫描回退（冷会话：扫描态 status，modelId 缺省）
@@ -701,7 +673,7 @@ export class SessionManagerHandler {
     if (scanned) {
       return {
         status: scanned.status,
-        undeliveredResults: this.opts.claims?.undeliveredCount(sessionId, parentSessionId) ?? 0,
+        undeliveredResults: this.undeliveredResults(parentSessionId, sessionId),
       }
     }
     return { status: 'not_found', undeliveredResults: 0 }
@@ -738,7 +710,7 @@ export class SessionManagerHandler {
       scanEntries: this.listScanEntries(),
       archiveService: this.opts.archiveService,
       listParams: params,
-      undeliveredResults: this.opts.claims?.undeliveredCountForParent(parentSessionId) ?? 0,
+      undeliveredResults: this.undeliveredResults(parentSessionId),
     })
   }
 

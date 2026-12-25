@@ -574,50 +574,53 @@ describe.skipIf(SKIP_REASON_m2_m2_m2_m2 !== '')(
       expect(drain, 'PS-26 漂移：getSteeringMessages 不再原样返回 steeringQueue.drain()——drain 面出现变换，复核 agent.js createLoopConfig').not.toBeNull()
     })
 
-    it('taiji 两侧标记正则互斥（行为验证）：裸 uuid 不被 msg-id-mapper TAG_MATCH 命中，u- 标记不被 DEFER_FLUSH_MARKER_RE 命中', () => {
-      // [MF-1-11 → msg-pipeline-debloat D5-1] uuid 段 SSOT = shared message.ts 的
-      // MSG_ID_UUID_SEGMENT 单处字面量，三形态正则（MSG_ID_TAG_RE / MSG_ID_TAG_BARE_RE /
-      // BARE_UUID_RE）全部由其构造；core/runtime 派生器已删（直接 import shared 常量）。
-      // 探针保持源码直读（不 import 生产模块，独立性不变）：提取 segment 重建裸形态正则，
-      // 行为断言与生产消费方（DEFER_FLUSH_MARKER_RE / DEFER_MARKER_RE）等价。
-      const sharedSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'shared', 'src', 'message.ts'), 'utf-8')
+    it('taiji 标记身份面单源对齐（message-identity 单源 + LLM 视野过滤）', () => {
+      // [消息域身份契约] uuid 段 SSOT = shared message-identity.ts 的
+      // MESSAGE_ID_UUID_SEGMENT 单处字面量；提取/构造/剥离单源（extractMessageId /
+      // markerLiteral / stripMarkers），core/runtime 派生面零手写模式段。
+      // 标记随文本落盘全程存活（会话文件谁都不剥），LLM 视野过滤归 host-internals
+      // marker-context-filter 窄镜像。
+      // 探针保持源码直读（不 import 生产模块，独立性不变）：提取 segment 重建正则，
+      // 行为断言与生产消费方等价。
+      const identitySrc = readFileSync(join(REPO_ROOT as string, 'packages', 'shared', 'src', 'message-identity.ts'), 'utf-8')
+      const messageSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'shared', 'src', 'message.ts'), 'utf-8')
       const coreSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'core', 'src', 'domain', 'chat', 'apply-entry-convert.ts'), 'utf-8')
       const rtSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'runtime', 'src', 'infra', 'pi', 'entry-tree-builder.ts'), 'utf-8')
-      const extSrc = readFileSync(join(REPO_ROOT as string, 'extensions', 'taiji', 'host-internals', 'src', 'msg-id-mapper.ts'), 'utf-8')
-      const segmentDef = /const MSG_ID_UUID_SEGMENT = '(.+?)'/.exec(sharedSrc)
-      const tagMatchDef = /const TAG_MATCH = \/(.+?)\/([a-z]*)\r?\n/.exec(extSrc)
-      expect(segmentDef, 'shared MSG_ID_UUID_SEGMENT 字面量提取失败——复核 packages/shared/src/message.ts').not.toBeNull()
-      expect(tagMatchDef, 'extension TAG_MATCH 字面量提取失败——复核 host-internals/src/msg-id-mapper.ts').not.toBeNull()
-      // [MF-1-11] uuid 模式段手写体全仓单处：shared message.ts 只允许 MSG_ID_UUID_SEGMENT
-      // 一处（出现 2 次 = 三形态外又冒出手写体新问题点）；core/runtime 零残留（残留 =
-      // 派生器回退或新问题点）
-      expect(sharedSrc.match(/\[0-9a-f\]\{8\}/g)?.length, 'shared message.ts uuid 模式段手写体超出 MSG_ID_UUID_SEGMENT 单点').toBe(1)
-      expect(/\[0-9a-f\]\{8\}/.test(coreSrc), 'core apply-entry-convert 残留手写 uuid 模式段——D5-1 SSOT 回退').toBe(false)
-      expect(/\[0-9a-f\]\{8\}/.test(rtSrc), 'runtime entry-tree-builder 残留手写 uuid 模式段——D5-1 SSOT 回退').toBe(false)
-      const deferRe = new RegExp(`<!--taiji:msg:(${segmentDef![1]})-->`, 'i')
-      const tagMatchRe = new RegExp(tagMatchDef![1], tagMatchDef![2])
-      // TAG_STRIP（msg-id-mapper 的剥离正则）必须仍是 u- 前缀形态（input hook 只剥 u- 标记的依据）
-      expect(
-        /const TAG_STRIP = \/<!--taiji:msg:u-\[0-9a-fA-F-\]\{36\}-->\/g/.test(extSrc),
-        'PS-26 关联漂移：msg-id-mapper TAG_STRIP 不再是 u- 前缀专属形态——若扩为同剥裸标记，core ①a 提取自回流原文的可达性断链，须先探针论证再改',
-      ).toBe(true)
+      const extSrc = readFileSync(join(REPO_ROOT as string, 'extensions', 'taiji', 'host-internals', 'src', 'marker-context-filter.ts'), 'utf-8')
+      const segmentDef = /export const MESSAGE_ID_UUID_SEGMENT = '(.+?)'/.exec(identitySrc)
+      expect(segmentDef, 'shared MESSAGE_ID_UUID_SEGMENT 字面量提取失败——复核 packages/shared/src/message-identity.ts').not.toBeNull()
+      // [MF-1-11] uuid 模式段手写体全仓单点：message-identity.ts 恰 1 处；message.ts /
+      // core apply-entry-convert / runtime entry-tree-builder 零残留（残留 = 派生器回退
+      // 或新问题点）
+      expect(identitySrc.match(/\[0-9a-f\]\{8\}/g)?.length, 'shared message-identity.ts uuid 模式段手写体超出 MESSAGE_ID_UUID_SEGMENT 单点').toBe(1)
+      expect(/\[0-9a-f\]\{8\}/.test(messageSrc), 'shared message.ts 残留手写 uuid 模式段——身份段未随契约换源清理').toBe(false)
+      expect(/\[0-9a-f\]\{8\}/.test(coreSrc), 'core apply-entry-convert 残留手写 uuid 模式段——SSOT 回退').toBe(false)
+      expect(/\[0-9a-f\]\{8\}/.test(rtSrc), 'runtime entry-tree-builder 残留手写 uuid 模式段——SSOT 回退').toBe(false)
 
+      // 提取面行为对齐（重建 EXTRACT_MESSAGE_ID_RE：新单形态裸 uuid + legacy `u-` 前缀
+      // 只读兼容，i 旗标容忍历史大写 hex）；收养 `m-` 形态不在 uuid 提取面（只读兼容
+      // 归消费侧宽松剥除面，不进身份判定）。
+      const extractRe = new RegExp(`<!--taiji:msg:(?:u-)?(${segmentDef![1]})-->`, 'i')
       const bareUuid = '3f2a1b4c-5d6e-4f7a-8b9c-0d1e2f3a4b5c'
-      const bareText = `queue text\n<!--taiji:msg:${bareUuid}-->`
-      const uText = `prompt text\n<!--taiji:msg:u-${bareUuid}-->`
-      // 裸标记：defer ①a 命中（提取 id），TAG_MATCH 不命中（input hook 不 strip → 全程存活）
-      expect(bareText.match(deferRe)?.[1], '裸标记未被 DEFER_FLUSH_MARKER_RE 命中——core ①a 提取失效').toBe(bareUuid)
-      expect(tagMatchRe.test(bareText), '裸标记被 msg-id-mapper TAG_MATCH 命中——互斥论证失效，input hook 将 strip 裸标记，①a 断链').toBe(false)
-      // u- 标记：TAG_MATCH 命中（既有映射机制不受影响），DEFER 不命中（id 空间互斥，不误确认）
-      expect(uText.match(tagMatchRe)?.[1], 'u- 标记未被 TAG_MATCH 命中——msg-id-mapper 既有机制回归').toBe(`u-${bareUuid}`)
-      expect(deferRe.test(uText), 'u- 标记被 DEFER_FLUSH_MARKER_RE 命中——id 空间互斥论证失效，u- 标记会被误当 defer 确认').toBe(false)
-      // [MF-1-11] 等价断言样例集（派生裸形态 ≡ 原手写体行为核对）：entry-tree-builder
-      // test case D1 同款 deferId 提取样例 + i 旗标大写形态 + 畸形标记不命中
-      const d1Uuid = '3f2504e0-4f89-41d3-9a0c-0305e82c3301'
-      expect(`排队消息正文\n<!--taiji:msg:${d1Uuid}-->`.match(deferRe)?.[1]).toBe(d1Uuid)
+      expect(`queue text <!--taiji:msg:${bareUuid}-->`.match(extractRe)?.[1], '裸标记未被提取正则命中——出站单形态提取失效').toBe(bareUuid)
+      expect(`prompt text\n<!--taiji:msg:u-${bareUuid}-->`.match(extractRe)?.[1], 'legacy u- 标记未被提取正则命中——只读兼容断裂').toBe(bareUuid)
       const upper = '3F2504E0-4F89-41D3-9A0C-0305E82C3301'
-      expect(`<!--taiji:msg:${upper}-->`.match(deferRe)?.[1]).toBe(upper)
-      expect('<!--taiji:msg:not-a-uuid-->'.match(deferRe)).toBeNull()
+      expect(`<!--taiji:msg:${upper}-->`.match(extractRe)?.[1]).toBe(upper)
+      expect('<!--taiji:msg:not-a-uuid-->'.match(extractRe)).toBeNull()
+      expect('<!--taiji:msg:m-lz3k00-7-->'.match(extractRe)).toBeNull()
+
+      // LLM 视野过滤（marker-context-filter 窄镜像源码重建）：剥体宽松 `[^>]*`（识别面
+      // 必须超集于产生面——新单形态 / legacy u- / 旧 m- / 残缺形态全剥），只剥紧邻单个
+      // 前导分隔符（空格或换行）；会话文件本体不剥（标记是跨 pi 边界唯一身份载体）。
+      const prefixDef = /const MESSAGE_MARKER_PREFIX = "(.+?)"/.exec(extSrc)
+      const suffixDef = /const MESSAGE_MARKER_SUFFIX = "(.+?)"/.exec(extSrc)
+      expect(prefixDef, 'marker-context-filter MESSAGE_MARKER_PREFIX 窄镜像缺失').not.toBeNull()
+      expect(suffixDef, 'marker-context-filter MESSAGE_MARKER_SUFFIX 窄镜像缺失').not.toBeNull()
+      expect(extSrc.includes('[^>]*'), 'marker-context-filter 剥体不再是宽松形态——识别面收严将漏剥历史形态标记').toBe(true)
+      const stripRe = new RegExp(`[ \\n]?${prefixDef![1]}[^>]*${suffixDef![1]}`, 'g')
+      expect(`原文 <!--taiji:msg:${bareUuid}-->`.replace(stripRe, '')).toBe('原文')
+      expect(`原文\n<!--taiji:msg:u-${bareUuid}-->`.replace(stripRe, '')).toBe('原文')
+      expect('残缺 <!--taiji:msg:whatever-->'.replace(stripRe, '')).toBe('残缺')
     })
   },
 )

@@ -96,7 +96,7 @@ export class AuthService implements IAuthService {
   /**
    * 退出登录（B-1 场景 C）：移除 auth.json 中该 provider 的凭证。
    * 先 cancel 进行中 flow（防 remove 后 flow 完成把新凭证写回）。幂等：无凭证时
-   * authStorage.remove 本身 no-op（且不物化空 auth.json）。
+   * authStorage.remove 本身 no-op（且不落盘空 auth.json）。
    */
   async logout(providerId: string): Promise<void> {
     this.cancel(providerId)

@@ -19,6 +19,7 @@ import { ManagedSessionNotifyContract as Contract19 } from "./managed-session-no
 import { ExtensionLogMemberReusePoolContract as Contract20 } from "./member-reuse-pool__log"
 import { ExtensionLogMigrateConfigContract as Contract21 } from "./migrate-config__log"
 import { ExtensionLogModelResolverContract as Contract22 } from "./model-resolver__log"
+import { ExtensionLogModelConfigContract as Contract22b } from "./model-config__log"
 import { ExtensionLogNetworkProxyContract as Contract23 } from "./network-proxy__log"
 import { ExtensionLogPendingNotificationsContract as Contract24 } from "./pending-notifications__log"
 import { PendingRegisterContract as Contract25 } from "./pending__register"
@@ -28,10 +29,8 @@ import { ExtensionLogPiArtifactContract as Contract100 } from "./pi-artifact__lo
 import { ExtensionLogPiDeliveryPortContract as Contract28 } from "./pi-delivery-port__log"
 import { ExtensionLogPiEngineCliContract as Contract29 } from "./pi-engine-cli__log"
 import { ExtensionLogPiEngineQueryContract as Contract30 } from "./pi-engine-query__log"
-import { ExtensionLogPiEngineReadFallbackContract as Contract31 } from "./pi-engine/read-fallback__log"
 import { ExtensionLogPiEngineContract as Contract32 } from "./pi-engine__log"
 import { ExtensionLogPiExecSkillsContract as Contract33 } from "./pi-exec-skills__log"
-import { ExtensionLogPiHostRunStoreContract as Contract34 } from "./pi-host-run-store__log"
 import { ExtensionLogPiHostContract as Contract35 } from "./pi-host__log"
 import { ExtensionLogPiPermissionAstContract as Contract36 } from "./pi-permission/ast__log"
 import { ExtensionLogPiPermissionContract as Contract37 } from "./pi-permission__log"
@@ -45,12 +44,11 @@ import { ExtensionLogProviderAggregationContract as Contract45 } from "./provide
 import { ExtensionLogProviderLiveSyncContract as Contract46 } from "./provider-live-sync__log"
 import { QuotaWatchFinishedContract as Contract93 } from "./quota-watch__finished"
 import { ExtensionLogRawMirrorContract as Contract47 } from "./raw-mirror__log"
-import { ExtensionLogRecordEventJournalContract as Contract48 } from "./record-event-journal__log"
+import { ExtensionLogRecordEventsContract as Contract48 } from "./record-events__log"
 import { RenameSessionContract as Contract49 } from "./rename-session"
 import { ExtensionLogRenameSessionContract as Contract50 } from "./rename-session__log"
 import { ExtensionLogRetryRulesContract as Contract51 } from "./retry-rules__log"
-import { ExtensionLogRunEventDispatchContract as Contract52 } from "./run-event-dispatch__log"
-import { ExtensionLogRunEventJournalContract as Contract53 } from "./run-event-journal__log"
+import { ExtensionLogRunEventLogContract as Contract53 } from "./run-event-log__log"
 import { ExtensionLogRunStateEvidenceContract as Contract55 } from "./run-state-evidence__log"
 import { ExtensionLogSchedulerContract as Contract56 } from "./scheduler__log"
 import { ExtensionLogSessionManagerContract as Contract57 } from "./session-manager__log"
@@ -69,16 +67,13 @@ import { SubagentForkNoticeContract as Contract99 } from "./subagent-fork-notice
 import { SubagentDirectiveContract as Contract68 } from "./subagent-directive"
 import { SubagentEngineChangedContract as Contract69 } from "./subagent-engine-changed"
 import { SubagentIdentityContract as Contract70 } from "./subagent-identity"
-import { SubagentRecordEntryContract as Contract71 } from "./subagent-record"
-import { ExtensionLogWorkflow2TrayContract as Contract97 } from "./workflow2-tray__log"
+import { SubagentEntryContract as Contract71 } from "./subagent-record"
 import { SubagentManifestInvalidStatusContract as Contract73 } from "./subagent__manifest-invalid-status"
 import { SubagentManifestWriteFailedContract as Contract74 } from "./subagent__manifest-write-failed"
 import { SubagentStateWriteFailedContract as Contract75 } from "./subagent__state-write-failed"
 import { SubagentWorktreeRebuildConflictContract as Contract76 } from "./subagent__worktree-rebuild-conflict"
 import { ExtensionLogSubagentsContract as Contract77 } from "./subagents__log"
-import { ExtensionLogTaijiClientMsgIdMapperContract as Contract78 } from "./taiji-client-msg-id-mapper__log"
 import { ExtensionLogTaijiSystemPromptExtensionContract as Contract79 } from "./taiji-system-prompt-extension__log"
-import { TaijiClientMsgIdContract as Contract80 } from "./taiji.client-msg-id"
 import { TaijiCurrentSystemPromptContract as Contract81 } from "./taiji__current-system-prompt"
 import { TaijiSystemPromptContract as Contract83 } from "./taiji__system-prompt"
 import { TodoContextContract as Contract84 } from "./todo-context"
@@ -118,6 +113,7 @@ export const CONTRACTS = {
   'member-reuse-pool:log': { ...Contract20, id: 'member-reuse-pool:log' },
   'migrate-config:log': { ...Contract21, id: 'migrate-config:log' },
   'model-resolver:log': { ...Contract22, id: 'model-resolver:log' },
+  'model-config:log': { ...Contract22b, id: 'model-config:log' },
   'network-proxy:log': { ...Contract23, id: 'network-proxy:log' },
   'pending-notifications:log': { ...Contract24, id: 'pending-notifications:log' },
   'pending:register': { ...Contract25, id: 'pending:register' },
@@ -127,10 +123,8 @@ export const CONTRACTS = {
   'pi-delivery-port:log': { ...Contract28, id: 'pi-delivery-port:log' },
   'pi-engine-cli:log': { ...Contract29, id: 'pi-engine-cli:log' },
   'pi-engine-query:log': { ...Contract30, id: 'pi-engine-query:log' },
-  'pi-engine/read-fallback:log': { ...Contract31, id: 'pi-engine/read-fallback:log' },
   'pi-engine:log': { ...Contract32, id: 'pi-engine:log' },
   'pi-exec-skills:log': { ...Contract33, id: 'pi-exec-skills:log' },
-  'pi-host-run-store:log': { ...Contract34, id: 'pi-host-run-store:log' },
   'pi-host:log': { ...Contract35, id: 'pi-host:log' },
   'pi-permission/ast:log': { ...Contract36, id: 'pi-permission/ast:log' },
   'pi-permission:log': { ...Contract37, id: 'pi-permission:log' },
@@ -146,12 +140,11 @@ export const CONTRACTS = {
   'skill-notice': { ...Contract96, id: 'skill-notice' },
   'quota-watch:hint': { ...Contract94, id: 'quota-watch:hint' },
   'raw-mirror:log': { ...Contract47, id: 'raw-mirror:log' },
-  'record-event-journal:log': { ...Contract48, id: 'record-event-journal:log' },
+  'record-events:log': { ...Contract48, id: 'record-events:log' },
   'rename-session': { ...Contract49, id: 'rename-session' },
   'rename-session:log': { ...Contract50, id: 'rename-session:log' },
   'retry-rules:log': { ...Contract51, id: 'retry-rules:log' },
-  'run-event-dispatch:log': { ...Contract52, id: 'run-event-dispatch:log' },
-  'run-event-journal:log': { ...Contract53, id: 'run-event-journal:log' },
+  'run-event-log:log': { ...Contract53, id: 'run-event-log:log' },
   'run-state-evidence:log': { ...Contract55, id: 'run-state-evidence:log' },
   'scheduler:log': { ...Contract56, id: 'scheduler:log' },
   'session-manager:log': { ...Contract57, id: 'session-manager:log' },
@@ -176,27 +169,26 @@ export const CONTRACTS = {
   'subagent:state-write-failed': { ...Contract75, id: 'subagent:state-write-failed' },
   'subagent:worktree-rebuild-conflict': { ...Contract76, id: 'subagent:worktree-rebuild-conflict' },
   'subagents:log': { ...Contract77, id: 'subagents:log' },
-  'taiji-client-msg-id-mapper:log': { ...Contract78, id: 'taiji-client-msg-id-mapper:log' },
   'taiji-system-prompt-extension:log': { ...Contract79, id: 'taiji-system-prompt-extension:log' },
-  'taiji.client-msg-id': { ...Contract80, id: 'taiji.client-msg-id' },
   'taiji:current-system-prompt': { ...Contract81, id: 'taiji:current-system-prompt' },
   'taiji:system-prompt': { ...Contract83, id: 'taiji:system-prompt' },
   'todo-context': { ...Contract84, id: 'todo-context' },
   'todo:log': { ...Contract85, id: 'todo:log' },
   'unified-hooks:tool-error': { ...Contract87, id: 'unified-hooks:tool-error' },
+  'workflow-next-effects:log': { ...Contract101, id: 'workflow-next-effects:log' },
   'workflow-record': { ...Contract88, id: 'workflow-record' },
   'workflow-result': { ...Contract89, id: 'workflow-result' },
   // [E28 收口] 'workflow-state-link' 契约项已随生产面归零移除（workflow-record-entry
   // 读侧分类族拆除后零生产消费——session-reader 旧指针链已不识别该条目，wire 字面量
   // 只存于历史盘上数据，按解析词表纪律不再登记活性契约）。
-  'workflow2-tools:log': { ...ContractW2_Workflow2Tools, id: 'workflow2-tools:log' },
-  'workflow2-lifecycle:log': { ...ContractW2_Workflow2Lifecycle, id: 'workflow2-lifecycle:log' },
-  'workflow2-commands:log': { ...ContractW2_Workflow2Commands, id: 'workflow2-commands:log' },
-  'workflow2-tui:log': { ...ContractW2_Workflow2Tui, id: 'workflow2-tui:log' },
-  'workflow2:log': { ...ContractW2_Workflow2, id: 'workflow2:log' },
   'zcode-import:compaction': { ...Contract92, id: 'zcode-import:compaction' },
   'session-manager:cross-session-send': { ...Contract95, id: 'session-manager:cross-session-send' },
-  'workflow2-tray:log': { ...Contract97, id: 'workflow2-tray:log' },
+  'workflow-next:log': { ...ContractWorkflowNext, id: 'workflow-next:log' },
+  'workflow-next-commands:log': { ...ContractWorkflowNextCommands, id: 'workflow-next-commands:log' },
+  'workflow-next-event-publisher:log': { ...ContractWorkflowNextEventPublisher, id: 'workflow-next-event-publisher:log' },
+  'workflow-next-lifecycle:log': { ...ContractWorkflowNextLifecycle, id: 'workflow-next-lifecycle:log' },
+  'workflow-next-tools:log': { ...ContractWorkflowNextTools, id: 'workflow-next-tools:log' },
+  'workflow-next-tray:log': { ...ContractWorkflowNextTray, id: 'workflow-next-tray:log' },
 } as const
 
 export type ContractCustomType = keyof typeof CONTRACTS
@@ -210,11 +202,13 @@ export type ExtensionLogName = ExtensionLogCustomType extends `${infer Name}:log
 import { CompatContractViolation, assertDetails } from './assert-core'
 import { COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES } from './complete-notify'
 import type { CompleteNotifyContract } from './complete-notify'
-import { ExtensionLogWorkflow2Contract as ContractW2_Workflow2 } from "./workflow2__log"
-import { ExtensionLogWorkflow2CommandsContract as ContractW2_Workflow2Commands } from "./workflow2_commands__log"
-import { ExtensionLogWorkflow2TuiContract as ContractW2_Workflow2Tui } from "./workflow2_tui__log"
-import { ExtensionLogWorkflow2LifecycleContract as ContractW2_Workflow2Lifecycle } from "./workflow2_lifecycle__log"
-import { ExtensionLogWorkflow2ToolsContract as ContractW2_Workflow2Tools } from "./workflow2_tools__log"
+import { ExtensionLogWorkflowNextContract as ContractWorkflowNext } from "./workflow-next__log"
+import { ExtensionLogWorkflowNextCommandsContract as ContractWorkflowNextCommands } from "./workflow-next_commands__log"
+import { ExtensionLogWorkflowNextEventPublisherContract as ContractWorkflowNextEventPublisher } from "./workflow-next_event_publisher__log"
+import { ExtensionLogWorkflowNextLifecycleContract as ContractWorkflowNextLifecycle } from "./workflow-next_lifecycle__log"
+import { ExtensionLogWorkflowNextToolsContract as ContractWorkflowNextTools } from "./workflow-next_tools__log"
+import { ExtensionLogWorkflowNextTrayContract as ContractWorkflowNextTray } from "./workflow-next_tray__log"
+import { ExtensionLogWorkflowNextEffectsContract as Contract101 } from "./workflow-next-effects__log"
 export { CompatContractViolation, assertDetails, COMPLETE_NOTIFY_CONTRACTS, COMPLETE_NOTIFY_CUSTOM_TYPES }
 export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE } from './session-manager-cross-send'
 export type { CompleteNotifyContract }

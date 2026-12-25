@@ -3,17 +3,18 @@
  * （W8 宿主接线，设计 §3.6 宿主侧 / impl-plan §2.8）。
  *
  * [W8 前] 本文件是「core session-view-service 三级降级链」的薄调用（①引擎原生
- * reader ②journal ③outcome-only，①级 = core 内建 zcode sqlite 直读）。
+ * reader ②运行日志 ③outcome-only，①级 = core 内建 zcode sqlite 直读）。
  *
  * [W8 起] runtime 成为协议客户端（D9 反转：runtime 不再 import 引擎实现直读）：
  * 三级发现（TAIJI_AGENT_ENGINE_ROOTS + node 解析 + config.json；engines.json 仅 GUI
  * 派生视图不作发现源）装载 cli descriptor → 按需 spawn 引擎 CLI 调协议 read（idle 复用
- * 5min，回收层 dispose 上界 3s 超时即杀）→ 失败降②级 journal（降级 warn 留痕；
+ * 5min，回收层 dispose 上界 3s 超时即杀）→ 失败降 outcome-only（降级 warn 留痕；
  * SessionView.source 契约是 GUI 标注数据源，字段透出归 GUI 消费方）。
+ * [引擎运行日志退役] 原②级运行日志降级已删，降级链两级：协议 read → outcome-only。
  *
  * 接线形态：runtime 把「协议 read」注册为引擎原生 reader（registerNativeSessionReader，
  * 覆盖 core 内建 zcode reader——仅本进程，pi 扩展宿主进程不受影响），core
- * readSubagentHistoryMessages 的三级降级链与 SessionView → HistoryMessage 派生
+ * readSubagentHistoryMessages 的两级降级链与 SessionView → HistoryMessage 派生
  * 原样复用，runtime 零派生代码。
  *
  * 实例管理（设计 §3.6「runtime 侧引擎进程的生命周期」）：
@@ -29,7 +30,7 @@
  * pi 的历史读取不经过本文件：session-records.getSubagentHistory 的 pi 分支保持现有
  * JSONL 直读链（getHistoryFromFilePath），A1 守护。
  */
-import type { SubagentRecord, Message } from '@taiji/shared'
+import type { Subagent, Message } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 import {
   readSubagentHistoryMessages,
@@ -67,7 +68,7 @@ const wiredProtocolReaders = new Set<string>()
 /** 宿主接线 once 标记（补扫参数 slot 装载）。 */
 let wiringDone = false
 
-/** 三级发现的 runtime 参数（与 session-records 冷启动回退同源——单一 hostKind/agentDir/dataDir 口径）。 */
+/** 三级发现的 runtime 参数（与 session-records冷启动回退同源——单一 hostKind/agentDir/dataDir 口径）。 */
 function runtimeDiscoveryOptions(): { hostKind: string; agentDir: string; dataDir: string } {
   return { hostKind: 'runtime', agentDir: getPiAgentDir(), dataDir: getDataDir() }
 }
@@ -124,23 +125,22 @@ function ensureProtocolEntry(engineId: string): RuntimeEngineEntry | undefined {
 
 /**
  * 协议 read ①级 reader（引擎原生 reader 形态）：返回 undefined = 本级不可达
- * （发现失败 / 协议失败）→ core 链自动降②级 journal（SessionView.source 契约的
+ * （发现失败 / 协议失败）→ core 链自动落 outcome-only（SessionView.source 契约的
  * 降级标注数据源；降级事实经 warn 留痕供重审触发观测——设计 §3.6「详情页延迟 > 1s
  * 或降级率 > 5%」）。
  */
-// [池抽象降级 2026-09-13] 协议 EngineHandleData 已删 poolKey 字段——本函数参数的
-// poolKey 是持久化 record 形状（EngineHandleView）的成员，不再上 wire。
+// [池抽象降级 2026-09-13] 协议 EngineHandleData 已删 poolKey 字段；
+// [Batch C-8] 持久化 record 形状的 poolKey 字段同批删除（读侧不再检查非空）；
+// [引擎运行日志退役] eventsPath 字段同批删除。
 function protocolReadTier(engineId: string): (handle: {
   sessionRef: Record<string, string>
-  eventsPath?: string
-  poolKey: string
 }, dataDir: string) => Promise<SessionView | undefined> {
   return async (handle) => {
     const entry = ensureProtocolEntry(engineId)
     if (entry === undefined) {
       console.warn(
         `[subagent-engine-history] engine '${engineId}' not discovered by runtime three-tier ` +
-          `scan — protocol read unavailable, degrading to journal tier`,
+          `scan — protocol read unavailable, degrading to outcome-only`,
       )
       return undefined
     }
@@ -150,14 +150,13 @@ function protocolReadTier(engineId: string): (handle: {
           v: 1,
           engineId,
           sessionRef: handle.sessionRef,
-          ...(handle.eventsPath !== undefined ? { eventsPath: handle.eventsPath } : {}),
           adapterVersion: 'runtime-protocol-read',
         },
       })
     } catch (err) {
       console.warn(
         `[subagent-engine-history] engine '${engineId}' protocol read failed, degrading to ` +
-          `journal tier: ${toErrorMessage(err)}`,
+          `outcome-only: ${toErrorMessage(err)}`,
       )
       return undefined
     }
@@ -212,7 +211,7 @@ export function disposeRuntimeEngineClients(): Promise<void> {
  * pi。非 trim 透传（空白 id 在 core 编排层 reader registry miss 落③级，与收敛前
  * 行为等价）。
  */
-export function extractRecordEngine(record: SubagentRecord): string {
+export function extractRecordEngine(record: Subagent): string {
   // 单一裁决点委派 core：engine 缺失且无原生引擎锚 → pi 缺省（存量零迁移）；
   // 缺失但带原生锚（engineHandle.sessionRef 非空）→ 抛 RecordEngineIdentityError。
   // 本地复刻一份「缺省即 pi」会让损坏 record 在此先被判成 pi，core 侧检查永不触达。
@@ -220,7 +219,7 @@ export function extractRecordEngine(record: SubagentRecord): string {
 }
 
 /**
- * 非 pi record 的历史详情读取（runtime ①级 = 协议 read → ②journal → ③outcome）。
+ * 非 pi record 的历史详情读取（runtime ①级 = 协议 read → outcome-only）。
  *
  * 每级读取失败留 warn/debug 日志、不因「读不到」崩溃；但「record 身份域损坏」
  * （有原生引擎锚却无 engine）会抛 RecordEngineIdentityError —— 那是数据损坏，不是
@@ -232,10 +231,10 @@ export function extractRecordEngine(record: SubagentRecord): string {
  * 类型检查守护。
  *
  * @param record  record 快照（engine/engineHandle 为不可信源，core 链检查消费）
- * @param dataDir taiji 数据根（getDataDir() 产物；协议 read.dataDir 与 journal/
+ * @param dataDir taiji 数据根（getDataDir() 产物；协议 read.dataDir 与
  *                dbPath 白名单经同一份 paths.ts 布局 SSOT 推导，禁自拼）
  */
-export async function readEngineSubagentHistory(record: SubagentRecord, dataDir: string): Promise<Message[]> {
+export async function readEngineSubagentHistory(record: Subagent, dataDir: string): Promise<Message[]> {
   ensureRuntimeEngineWiring()
   const engineId = extractRecordEngine(record)
   if (engineId !== DEFAULT_SUBAGENT_ENGINE) ensureProtocolReaderFor(engineId)
@@ -258,7 +257,7 @@ export interface SessionModelChangeEntry {
  * JSONL 尾读/解析原语与 pi entry 类型词汇（C-comm-02 持有点纪律——services 层不持
  * pi 词汇）收敛在 infra，活跃路径裁剪随既有骨架统一（分支文件下物理尾逆读会命中
  * 被撤子树的 model_change，与该 session 真实生效值漂移）；census §6 N16 登记读者
- * 归类。本函数只保留消费方契约（导出名/签名/返回形状不变，session-records 与
+ * 归类。本函数只保留消费方契约（导出名/签名/返回形状不变，session-records与
  * 直测零改动）。
  *
  * 仅 pi 引擎成员调用（非 pi 成员无 pi session 文件，调用方以 extractRecordEngine 判定）。

@@ -151,7 +151,7 @@ describe("BgNotifier 主路径 — port.deliver（envelope 构造 + flush 转发
     notifier.dispose();
   });
 
-  it("notify → port.deliver：id = notifyId（裸 id 形态），payload 走默认通道 + details 携带 record；host.sendMessage 零调用", () => {
+  it("notify → port.deliver：id = notifyId（裸 id 形态），payload 走默认通道 + details 携带子代理；host.sendMessage 零调用", () => {
     notifier.notify(notifyRecord("bg-test-1"));
 
     expect(fake.envelopes).toHaveLength(1);
@@ -221,10 +221,10 @@ describe("BgNotifier collectKey 申报 — 该操作世代的第一个通知", (
   });
 
   it("首轮通知（round 推进后 =1）申报 collectKey: [id]；后续轮次（round≥2）不申报", () => {
-    // 首个轮终通知：settleRound 轮终簿记先于通知发出（finalizeRoundOutcome 内
+    // 首个轮终通知：settleTurn 轮终簿记先于通知发出（finalizeRoundOutcome 内
     // round 0/undefined → 1），notifier 收到的 record.round = 1。
-    notifier.notify(notifyRecord("bg-collect-1", { round: 1 }));
-    notifier.notify(notifyRecord("bg-collect-1", { round: 2 }));
+    notifier.notify(notifyRecord("bg-collect-1", { turn: 1 }));
+    notifier.notify(notifyRecord("bg-collect-1", { turn: 2 }));
 
     expect(fake.envelopes).toHaveLength(2);
     expect(fake.envelopes[0]!.opts).toMatchObject({ collectKey: ["bg-collect-1"] });
@@ -238,8 +238,8 @@ describe("BgNotifier collectKey 申报 — 该操作世代的第一个通知", (
   });
 
   it("reopen 新世代（epoch+1、round 归零后首轮 round=1）重新申报", () => {
-    notifier.notify(notifyRecord("bg-collect-re", { epoch: 0, round: 1 }));
-    notifier.notify(notifyRecord("bg-collect-re", { epoch: 1, round: 1 }));
+    notifier.notify(notifyRecord("bg-collect-re", { reopenGeneration: 0, turn: 1 }));
+    notifier.notify(notifyRecord("bg-collect-re", { reopenGeneration: 1, turn: 1 }));
 
     expect(fake.envelopes).toHaveLength(2);
     expect(fake.envelopes[0]!.opts).toMatchObject({ collectKey: ["bg-collect-re"] });
@@ -247,7 +247,7 @@ describe("BgNotifier collectKey 申报 — 该操作世代的第一个通知", (
   });
 
   it("dedupKey 派生通知（drain 丢弃等）不申报——非世代主身份、非终态信号", () => {
-    notifier.notify(notifyRecord("bg-collect-drain", { round: 1, dedupKey: "bg-collect-drain:1:drain-drop" }));
+    notifier.notify(notifyRecord("bg-collect-drain", { turn: 1, dedupKey: "bg-collect-drain:1:drain-drop" }));
 
     expect(fake.envelopes[0]!.opts).not.toHaveProperty("collectKey");
   });
@@ -328,11 +328,11 @@ describe("BgNotifier dedup 按轮次（G1 决策 9：对话模式豁免——key
 
   it("对话模式：同 id 不同 round 的两次 notify 不互相吞（round 参与幂等键）", () => {
     notifier.notify({
-      id: "sa-chat", status: "running", agent: "w", round: 1, result: "round1",
+      id: "sa-chat", status: "running", agent: "w", turn: 1, result: "round1",
       startedAt: 1, endedAt: 2,
     });
     notifier.notify({
-      id: "sa-chat", status: "running", agent: "w", round: 2, result: "round2",
+      id: "sa-chat", status: "running", agent: "w", turn: 2, result: "round2",
       startedAt: 3, endedAt: 4,
     });
 
@@ -342,11 +342,11 @@ describe("BgNotifier dedup 按轮次（G1 决策 9：对话模式豁免——key
 
   it("同 id 同 round 第二次被 port 幂等判重吞（防重复通知）", () => {
     notifier.notify({
-      id: "sa-dup", status: "running", agent: "w", round: 1, result: "r",
+      id: "sa-dup", status: "running", agent: "w", turn: 1, result: "r",
       startedAt: 1, endedAt: 2,
     });
     notifier.notify({
-      id: "sa-dup", status: "running", agent: "w", round: 1, result: "r",
+      id: "sa-dup", status: "running", agent: "w", turn: 1, result: "r",
       startedAt: 3, endedAt: 4,
     });
 
@@ -365,7 +365,7 @@ describe("BgNotifier dedup 按轮次（G1 决策 9：对话模式豁免——key
 
   it("[U5] 无轮形态（close 收尾提示清 round）epoch>0 → key=`id:epoch`：不同 epoch 不互吞，同 key 仍吞", () => {
     notifier.notify(notifyRecord("sa-epoch", { result: "close@0" }));
-    notifier.notify(notifyRecord("sa-epoch", { result: "close@1", epoch: 1 }));
+    notifier.notify(notifyRecord("sa-epoch", { result: "close@1", reopenGeneration: 1 }));
 
     // 两条不同 key（裸 id vs id:1）都受理，details 携带各自 notifyId
     expect(fake.envelopes).toHaveLength(2);
@@ -373,7 +373,7 @@ describe("BgNotifier dedup 按轮次（G1 决策 9：对话模式豁免——key
     expect(fake.envelopes[1]!.payload.details).toMatchObject({ notifyId: "sa-epoch:1" });
 
     // 同 key（同 epoch）重复仍被端口判重吞——幂等去重语义不因 epoch 段放宽
-    notifier.notify(notifyRecord("sa-epoch", { result: "again@1", epoch: 1 }));
+    notifier.notify(notifyRecord("sa-epoch", { result: "again@1", reopenGeneration: 1 }));
     expect(fake.envelopes).toHaveLength(2);
   });
 });
@@ -381,7 +381,7 @@ describe("BgNotifier dedup 按轮次（G1 决策 9：对话模式豁免——key
 // ─── port 缺席降级留痕（诊断计数 + 量级限流） ────────────────────────────────
 
 describe("BgNotifier — port 缺席直发降级留痕（warn 限流：首次 + 量级跨越）", () => {
-  it("降级 warn 首条触发；后续 notify / revive 在同量级内不刷（降级代价：无判重无耐久）", () => {
+  it("降级 warn 首条触发；后续 notify / resume 在同量级内不刷（降级代价：无判重无耐久）", () => {
     const host = makeMockHost();
     const notifier = createNotifier(host);
     notifier.notify(notifyRecord("sa-lw-1"));
@@ -395,7 +395,7 @@ describe("BgNotifier — port 缺席直发降级留痕（warn 限流：首次 + 
 
     // revive 不复位计数：装配级降级事实一次留痕即可定位，新生命周期不重复刷
     notifier.dispose();
-    notifier.revive();
+    notifier.resume();
     notifier.notify(notifyRecord("sa-lw-4"));
     expect(host.sendMessageCalls).toHaveLength(4);
     expect(loggerMock.warn).toHaveBeenCalledTimes(1);
@@ -428,13 +428,13 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
 
   it("running（轮次通知）+ sessionFile → 末尾追加 \\n\\n 空行分隔的指针行（§3.3.7① 事实化文案）", () => {
     notifier.notify({
-      id: "sa-ptr-1", status: "running", agent: "w", round: 1, result: "round1 text",
+      id: "sa-ptr-1", status: "running", agent: "w", turn: 1, result: "round1 text",
       sessionFile: "/tmp/sessions/child-1.jsonl",
       startedAt: 1, endedAt: 2,
     });
 
     expect(sentContent()).toBe(
-      'Subagent "w" (sa-ptr-1) round 1 completed. Reply:\nround1 text' +
+      'Subagent "w" (sa-ptr-1) turn 1 completed. Reply:\nround1 text' +
       "\n\nFull transcript: /tmp/sessions/child-1.jsonl",
     );
   });
@@ -467,11 +467,11 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
 
   it("sessionFile 缺失 → 省略整行（running 通知正文与无指针形态逐字节一致）", () => {
     notifier.notify({
-      id: "sa-ptr-4", status: "running", agent: "w", round: 2, result: "round2 text",
+      id: "sa-ptr-4", status: "running", agent: "w", turn: 2, result: "round2 text",
       startedAt: 1, endedAt: 2,
     });
 
-    expect(sentContent()).toBe('Subagent "w" (sa-ptr-4) round 2 completed. Reply:\nround2 text');
+    expect(sentContent()).toBe('Subagent "w" (sa-ptr-4) turn 2 completed. Reply:\nround2 text');
   });
 
   it("cancelled → 不追加指针行（即使 sessionFile 有值）", () => {
@@ -532,7 +532,7 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
     );
   });
 
-  it("[U3] details payload 物化 outcome：closed 入参缺省时按 deriveSettlementOutcome 兜底填充", () => {
+  it("[U3] details payload 定值 outcome：closed 入参缺省时按 deriveSettlementOutcome 兜底填充", () => {
     notifier.notify({
       id: "sa-u3-mat", status: "closed", closedReason: "gc", agent: "w",
       error: "boom",
@@ -540,29 +540,29 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
     });
 
     expect(host.sendMessageCalls).toHaveLength(1);
-    const msg = host.sendMessageCalls[0]!.message as { details?: { outcome?: string } };
-    expect(msg.details?.outcome).toBe("failed");
+    const msg = host.sendMessageCalls[0]!.message as { details?: { turnOutcome?: string } };
+    expect(msg.details?.turnOutcome).toBe("failed");
   });
 
-  it("[U3] 显式 outcome 优先于 closedReason 兜底（一等字段直读）", () => {
+  it("[U3] 显式 turnOutcome 优先于 closedReason 兜底（一等字段直读）", () => {
     notifier.notify({
       id: "sa-u3-explicit", status: "closed", closedReason: "gc", agent: "w",
-      outcome: "cancelled",
+      turnOutcome: "cancelled",
       startedAt: 1, endedAt: 2,
     });
 
     expect(sentContent()).toBe('Subagent "w" (sa-u3-explicit) cancelled.');
   });
 
-  it("[U3] running（轮次通知）不物化 outcome（终态语义不适用活跃态）", () => {
+  it("[U3] running（轮次通知）不定值 turnOutcome（终态语义不适用活跃态）", () => {
     notifier.notify({
-      id: "sa-u3-round", status: "running", agent: "w", round: 1, result: "r1",
+      id: "sa-u3-round", status: "running", agent: "w", turn: 1, result: "r1",
       startedAt: 1, endedAt: 2,
     });
 
     expect(host.sendMessageCalls).toHaveLength(1);
-    const msg = host.sendMessageCalls[0]!.message as { details?: { outcome?: string } };
-    expect(msg.details?.outcome).toBeUndefined();
+    const msg = host.sendMessageCalls[0]!.message as { details?: { turnOutcome?: string } };
+    expect(msg.details?.turnOutcome).toBeUndefined();
   });
 
   it("one-shot（sessionFile 未透传 → undefined）→ closed 通知与改造前逐字节一致（基线常量锚定）", () => {
@@ -575,9 +575,9 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
     expect(sentContent()).toBe('Subagent "worker" (sa-ptr-7) completed. Result:\ndone');
   });
 
-  it("[C-2] closed + totalRounds（chatMode close 终态通知）→ 文案附轮次统计 after N rounds", () => {
+  it("[C-2] closed + totalRounds（chatMode close 终态通知）→ 文案附轮次统计 after N turns", () => {
     notifier.notify({
-      id: "sa-rounds-1", status: "closed", agent: "w", totalRounds: 3, result: "",
+      id: "sa-rounds-1", status: "closed", agent: "w", totalTurns: 3, result: "",
       sessionFile: "/tmp/sessions/child-rounds.jsonl",
       startedAt: 1, endedAt: 2,
     });
@@ -585,7 +585,7 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
     // 设计 D2 路径①：closed 分支文案附轮次统计 + sessionFile 提示；
     // 路径②正文空串（idle close）形态也走本分支（result 空串非 nullish，不触发 (empty)）
     expect(sentContent()).toBe(
-      'Subagent "w" (sa-rounds-1) completed after 3 rounds. Result:\n' +
+      'Subagent "w" (sa-rounds-1) completed after 3 turns. Result:\n' +
       "\n\nFull transcript: /tmp/sessions/child-rounds.jsonl",
     );
   });
@@ -597,7 +597,7 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
       startedAt: 1, endedAt: 2,
     });
 
-    // one-shot record 无轮次语义（totalRounds 不设置）——G4：文案不含统计
+    // one-shot 子代理无轮次语义（totalRounds 不设置）——G4：文案不含统计
     expect(sentContent()).toBe(
       'Subagent "w" (sa-rounds-2) completed. Result:\ndone' +
       "\n\nFull transcript: /tmp/sessions/child-oneshot.jsonl",
@@ -605,9 +605,9 @@ describe("BgNotifier buildLlmContent 指针行（wave2：chatMode sessionFile �
   });
 });
 
-// ─── dispose / revive 生命周期 ────────────────────────────────────────────────
+// ─── dispose / resume 生命周期 ────────────────────────────────────────────────
 
-describe("BgNotifier — dispose / revive 生命周期（port 形态：无内核 handle 重建义务）", () => {
+describe("BgNotifier — dispose / resume 生命周期（port 形态：无内核 handle 重建义务）", () => {
   let fake: ReturnType<typeof makeFakePort>;
   let host: ReturnType<typeof makeMockHost>;
   let notifier: BgNotifier;
@@ -623,7 +623,7 @@ describe("BgNotifier — dispose / revive 生命周期（port 形态：无内核
     notifier.dispose();
   });
 
-  it("dispose → notify 静默丢弃 → revive → notify 恢复受理", () => {
+  it("dispose → notify 静默丢弃 → resume → notify 恢复受理", () => {
     notifier.notify(notifyRecord("bg-revive-1"));
     expect(fake.envelopes).toHaveLength(1);
 
@@ -636,17 +636,17 @@ describe("BgNotifier — dispose / revive 生命周期（port 形态：无内核
 
     // /resume /fork /new 后的 revive：直发 handle 无状态、port 单例与 notifier
     // 生命周期解耦——复位外层标志即恢复受理
-    notifier.revive();
+    notifier.resume();
     notifier.notify(notifyRecord("bg-revive-3"));
 
     expect(fake.envelopes).toHaveLength(2);
     expect(fake.envelopes[1]!.payload.content).toContain("bg-revive-3");
   });
 
-  it("revive 后同 id 重复通知被 port 幂等判重吞（投递日志判重不随 notifier 生命周期重置——幂等语义增强）", () => {
+  it("resume 后同 id 重复通知被 port 幂等判重吞（投递日志判重不随 notifier 生命周期重置——幂等语义增强）", () => {
     notifier.notify(notifyRecord("bg-revive-dup", { result: "r1" }));
     notifier.dispose();
-    notifier.revive();
+    notifier.resume();
     // 同 id 第二次：port seenIds 与 notifier 生命周期解耦，恒被吞（幂等正确性
     // 优于旧内核 LRU 逐出后的可再入形态）
     notifier.notify(notifyRecord("bg-revive-dup", { result: "r2" }));
@@ -707,12 +707,12 @@ function makeHost(): NotifierHost {
 }
 
 /** 轮次通知基底（running 形态——轮终通知载荷）。 */
-function roundRecord(overrides: Partial<BgNotifyRecord> = {}): BgNotifyRecord {
+function turnRecord(overrides: Partial<BgNotifyRecord> = {}): BgNotifyRecord {
   return {
     id: "sa-round-1",
     status: "running",
     agent: "w",
-    round: 3,
+    turn: 3,
     result: "round text",
     startedAt: 1,
     endedAt: 2,
@@ -747,10 +747,10 @@ function countOccurrences(haystack: string, needle: string): number {
 }
 
   it("③ 失败轮：失败摘要 + FailureCause 点拼 + 恢复指引；transcript 指针在场", () => {
-    notifier.notify(roundRecord({
+    notifier.notify(turnRecord({
       result: "",
       error: "429 too many requests",
-      lastRoundFailure: { class: "provider", kind: "rate_limited", retryable: "conditional", retryAfterMs: 1200, raw: "429 too many requests" },
+      lastTurnFailure: { class: "provider", kind: "rate_limited", retryable: "conditional", retryAfterMs: 1200, raw: "429 too many requests" },
       sessionFile: "/tmp/s.jsonl",
     }));
     const content = sentContent();
@@ -767,9 +767,9 @@ function countOccurrences(haystack: string, needle: string): number {
   });
 
   it("② 中止轮（user.cancelled）：「本轮被中止」+ 来源；无 transcript 指针", () => {
-    notifier.notify(roundRecord({
+    notifier.notify(turnRecord({
       result: "",
-      lastRoundFailure: { class: "user", kind: "cancelled", retryable: false, raw: "user abort" },
+      lastTurnFailure: { class: "user", kind: "cancelled", retryable: false, raw: "user abort" },
       sessionFile: "/tmp/s.jsonl",
     }));
     const content = sentContent();
@@ -779,16 +779,16 @@ function countOccurrences(haystack: string, needle: string): number {
   });
 
   it("② 中止轮迁移期回落（aborted 停因、无 failure 分类事实）：维持取消文案", () => {
-    notifier.notify(roundRecord({ result: "", lastRoundStopReason: "aborted" }));
+    notifier.notify(turnRecord({ result: "", lastTurnStopReason: "aborted" }));
     expect(sentContent()).toContain("was aborted (aborted)");
   });
 
   it("取消支判据事实优先：aborted 停因但带 engine 失败分类 → 走失败分支全文案（分类与恢复指引不丢，§3.3.7①）", () => {
-    notifier.notify(roundRecord({
+    notifier.notify(turnRecord({
       result: "",
       error: "engine aborted abnormally",
-      lastRoundStopReason: "aborted",
-      lastRoundFailure: { class: "engine", kind: "engine_aborted", retryable: false, raw: "engine aborted abnormally" },
+      lastTurnStopReason: "aborted",
+      lastTurnFailure: { class: "engine", kind: "engine_aborted", retryable: false, raw: "engine aborted abnormally" },
       sessionFile: "/tmp/s.jsonl",
     }));
     const content = sentContent();
@@ -803,9 +803,9 @@ function countOccurrences(haystack: string, needle: string): number {
   });
 
   it("③' 迁移期回落（轮失败、分类事实缺席）：失败摘要 + 恢复指引恰好一段（error 原文不嵌尾）", () => {
-    // settleRoundFailed 载荷 error = 失败摘要原文（指引由五分支尾部单点承载）——
+    // settleTurnFailed 载荷 error = 失败摘要原文（指引由五分支尾部单点承载）——
     // 本支若 error 嵌尾即 FAILURE_RECOVERY_TAIL 双拼，单次计数是双拼防线锚。
-    notifier.notify(roundRecord({
+    notifier.notify(turnRecord({
       result: "",
       error: "round did not complete: engine_crashed: child died",
       sessionFile: "/tmp/s.jsonl",
@@ -817,9 +817,9 @@ function countOccurrences(haystack: string, needle: string): number {
   });
 
   it("① 被接管轮（promptDisposition=handled）：接管事实——引擎未执行，无成败词", () => {
-    notifier.notify(roundRecord({
+    notifier.notify(turnRecord({
       result: "",
-      lastRoundDisposition: "handled",
+      lastTurnDisposition: "handled",
       sessionFile: "/tmp/s.jsonl",
     }));
     const content = sentContent();
@@ -830,17 +830,17 @@ function countOccurrences(haystack: string, needle: string): number {
   });
 
   it("④ 正常轮空正文：「本轮完成，无文本输出」简短事实（UC-15——不告警不谎报）", () => {
-    notifier.notify(roundRecord({ result: "" }));
+    notifier.notify(turnRecord({ result: "" }));
     const content = sentContent();
     expect(content).toContain("completed with no text output");
     expect(content).not.toContain("finished a round");
   });
 
-  it("⑤ 正常轮：结果正文 + round 标签（多轮与 one-shot 同形）", () => {
-    notifier.notify(roundRecord({ round: 3, result: "round text", sessionFile: "/tmp/s.jsonl" }));
+  it("⑤ 正常轮：结果正文 + turn 标签（多轮与 one-shot 同形）", () => {
+    notifier.notify(turnRecord({ turn: 3, result: "round text", sessionFile: "/tmp/s.jsonl" }));
     const content = sentContent();
     expect(content).toBe(
-      'Subagent "w" (sa-round-1) round 3 completed. Reply:\nround text' +
+      'Subagent "w" (sa-round-1) turn 3 completed. Reply:\nround text' +
       "\n\nFull transcript: /tmp/s.jsonl",
     );
   });
@@ -848,13 +848,13 @@ function countOccurrences(haystack: string, needle: string): number {
   it("回归锚：任何分支都不再产出 `finished a round` 硬编码文案", () => {
     const samples: Array<Partial<BgNotifyRecord>> = [
       { result: "ok" },
-      { result: "", lastRoundFailure: { class: "provider", kind: "rate_limited", retryable: "conditional", retryAfterMs: 1, raw: "429" } },
-      { result: "", lastRoundStopReason: "aborted" },
-      { result: "", lastRoundDisposition: "handled" },
+      { result: "", lastTurnFailure: { class: "provider", kind: "rate_limited", retryable: "conditional", retryAfterMs: 1, raw: "429" } },
+      { result: "", lastTurnStopReason: "aborted" },
+      { result: "", lastTurnDisposition: "handled" },
       { result: "" },
     ];
     for (const overrides of samples) {
-      notifier.notify(roundRecord(overrides));
+      notifier.notify(turnRecord(overrides));
     }
     expect(fake.contents).toHaveLength(samples.length);
     for (const content of fake.contents) {
@@ -863,13 +863,13 @@ function countOccurrences(haystack: string, needle: string): number {
   });
 });
 
-describe("[§3.3.7①] 迁移期回落：轮收条缺席（无轮事实字段）回落正常轮形态", () => {
+describe("[§3.3.7①] 迁移期回落：轮回执缺席（无轮事实字段）回落正常轮形态", () => {
   it("无 lastRound 事实 + result 有值 → 正常轮文案（不误判失败/中止）", () => {
     resetNotifyDomainForTests();
     const fake = makeContentProbePort();
     configureNotifyDomain({ getDeliveryPort: () => fake.handle as never });
     const notifier = createNotifier(makeHost());
-    notifier.notify(roundRecord({ result: "legacy reply" }));
+    notifier.notify(turnRecord({ result: "legacy reply" }));
     expect(fake.contents[0]).toContain("completed. Reply:\nlegacy reply");
     notifier.dispose();
   });

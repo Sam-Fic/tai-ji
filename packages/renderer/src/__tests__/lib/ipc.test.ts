@@ -382,3 +382,173 @@ describe('lib/ipc remote-link 封装（desktop-remote-connect M1 renderer 流）
     await expect(ipc.rlHostsRemove({ id: 'r1' })).rejects.toThrow('远程连接仅在桌面应用中可用')
   })
 })
+
+// ── renderer 薄模块单测（并簇登记：renderer 测试文件数增量为零，放本文件承载）───────
+// status-tone：状态语义色映射单源；stores/artifact：per-session 薄包装；boot/artifact-renderer-ports：
+// artifact 评审台端口装配（依赖注入替身全分支）。
+describe('status-tone 映射单源', () => {
+  it('runDotTone：running 强调 / 终态成败 / pending 40% / 其余中性', async () => {
+    const { runDotTone } = await import('@/lib/status-tone')
+    expect(runDotTone('running')).toBe('accent')
+    expect(runDotTone('done', 'done')).toBe('success')
+    expect(runDotTone('done', 'failed')).toBe('danger')
+    expect(runDotTone('pending')).toBe('neutral-pending')
+    expect(runDotTone('done')).toBe('neutral-terminal')
+  })
+
+  it('canvasPhaseTone：growing/reviewing/converged/未知', async () => {
+    const { canvasPhaseTone } = await import('@/lib/status-tone')
+    expect(canvasPhaseTone('growing')).toBe('accent')
+    expect(canvasPhaseTone('reviewing')).toBe('warn')
+    expect(canvasPhaseTone('converged')).toBe('success')
+    expect(canvasPhaseTone('other')).toBe('neutral')
+  })
+})
+
+describe('stores/artifact 薄包装', () => {
+  it('useArtifactStore：分区派生 + 无 sid 时 refresh 为 no-op，有 sid 时走域刷新', async () => {
+    const { ref } = await import('vue')
+    const { useArtifactStore } = await import('@/stores/artifact')
+    const sidRef = ref<string | null | undefined>(null)
+    const store = useArtifactStore(sidRef)
+    expect(store.partition.value).toBeNull()
+    expect(store.artifacts.value).toEqual([])
+    expect(store.threads.value).toEqual([])
+    expect(store.views.value).toEqual({})
+    await expect(store.refreshArtifacts()).resolves.toBeUndefined()
+    await expect(store.refreshComments()).resolves.toBeUndefined()
+    sidRef.value = 'renderer-thin-module-sid'
+    expect(store.partition.value).not.toBeNull()
+    await store.refreshArtifacts()
+    await store.refreshComments()
+  })
+})
+
+describe('boot/artifact-renderer-ports 端口装配', () => {
+  it('artifactEntryAbsPath：带 sessionId 前缀按相对路径拼，尾斜杠归一', async () => {
+    const { artifactEntryAbsPath } = await import('@/boot/artifact-renderer-ports')
+    expect(artifactEntryAbsPath('/data', 's1', 's1/a/index.html')).toBe('/data/ext-sessions/s1/artifacts/a/index.html')
+    expect(artifactEntryAbsPath('/data/', 's1', 'plain.md')).toBe('/data/ext-sessions/s1/artifacts/plain.md')
+  })
+
+  it('revisionNumberOf：FNV-1a 稳定正整数（同输入同数、不同输入不同数）', async () => {
+    const { revisionNumberOf } = await import('@/boot/artifact-renderer-ports')
+    const a = revisionNumberOf('rev-1')
+    expect(a).toBe(revisionNumberOf('rev-1'))
+    expect(a).not.toBe(revisionNumberOf('rev-2'))
+    expect(Number.isInteger(a) && a >= 0).toBe(true)
+  })
+
+  it('urlPort：无 dataDir → unavailable；预览解析失败透传 reason；成功拼 bridge 参数（含已有 ? 场景）', async () => {
+    const { createArtifactRendererPorts } = await import('@/boot/artifact-renderer-ports')
+    const deps = {
+      getDataDir: vi.fn<() => Promise<string>>().mockResolvedValue(''),
+      resolveArtifactPreviewUrl: vi.fn(),
+      readArtifactSource: vi.fn(),
+      resolveImageSrc: vi.fn(),
+      openArtifactOverlay: vi.fn(),
+    }
+    const ports = createArtifactRendererPorts(deps as never)
+    const artifact = { sessionId: 's1', providerId: 'file', artifactId: 's1/a.html' } as never
+    expect(await ports.urlPort(artifact, 'r1', 'l1')).toEqual({ ok: false, reason: 'unavailable' })
+    deps.getDataDir.mockResolvedValue('/data')
+    deps.resolveArtifactPreviewUrl.mockResolvedValue({ ok: false, reason: 'not_found' })
+    expect(await ports.urlPort(artifact, 'r1', 'l1')).toEqual({ ok: false, reason: 'not_found' })
+    deps.resolveArtifactPreviewUrl.mockResolvedValue({ ok: true, url: 'http://127.0.0.1:9/p?x=1' })
+    const ok = await ports.urlPort(artifact, 'r 1', 'l 1')
+    expect(ok).toMatchObject({ ok: true })
+    if (ok.ok) {
+      expect(ok.url).toContain('&bridge=1')
+      expect(ok.url).toContain('revision=r%201')
+      expect(ok.url).toContain('loadId=l%201')
+    }
+    deps.resolveArtifactPreviewUrl.mockResolvedValue({ ok: true, url: 'http://127.0.0.1:9/p' })
+    const ok2 = await ports.urlPort(artifact, 'r1', 'l1')
+    if (ok2.ok) expect(ok2.url).toContain('?bridge=1')
+  })
+
+  it('contentPort：无 dataDir → unavailable；读取成功返 content；失败透传 reason 或缺省 read_failed', async () => {
+    const { createArtifactRendererPorts } = await import('@/boot/artifact-renderer-ports')
+    const deps = {
+      getDataDir: vi.fn<() => Promise<string>>().mockResolvedValue(''),
+      resolveArtifactPreviewUrl: vi.fn(),
+      readArtifactSource: vi.fn(),
+      resolveImageSrc: vi.fn(),
+      openArtifactOverlay: vi.fn(),
+    }
+    const ports = createArtifactRendererPorts(deps as never)
+    const artifact = { sessionId: 's1', providerId: 'file', artifactId: 's1/a.html' } as never
+    expect(await ports.contentPort(artifact)).toEqual({ ok: false, reason: 'unavailable' })
+    deps.getDataDir.mockResolvedValue('/data')
+    deps.readArtifactSource.mockResolvedValue({ content: 'hello' })
+    expect(await ports.contentPort(artifact)).toEqual({ ok: true, content: 'hello' })
+    deps.readArtifactSource.mockRejectedValue({ reason: 'missing' })
+    expect(await ports.contentPort(artifact)).toEqual({ ok: false, reason: 'missing' })
+    deps.readArtifactSource.mockRejectedValue(new Error('boom'))
+    expect(await ports.contentPort(artifact)).toEqual({ ok: false, reason: 'read_failed' })
+  })
+
+  it('mediaUrlPort / overlayOpener / benchPathOpener：不可用与成功两路', async () => {
+    const { createArtifactRendererPorts } = await import('@/boot/artifact-renderer-ports')
+    const deps = {
+      getDataDir: vi.fn<() => Promise<string>>().mockResolvedValue(''),
+      resolveArtifactPreviewUrl: vi.fn(),
+      readArtifactSource: vi.fn(),
+      resolveImageSrc: vi.fn(),
+      openArtifactOverlay: vi.fn(),
+    }
+    const ports = createArtifactRendererPorts(deps as never)
+    const artifact = { sessionId: 's1', providerId: 'file', artifactId: 's1/a.png' } as never
+    expect(await ports.mediaUrlPort(artifact)).toEqual({ ok: false, reason: 'unavailable' })
+    deps.getDataDir.mockResolvedValue('/data')
+    deps.resolveImageSrc.mockResolvedValue(null)
+    expect(await ports.mediaUrlPort(artifact)).toEqual({ ok: false, reason: 'unavailable' })
+    deps.resolveImageSrc.mockResolvedValue('local-file:///x.png')
+    expect(await ports.mediaUrlPort(artifact)).toEqual({ ok: true, url: 'local-file:///x.png' })
+    ports.overlayOpener({ sessionId: 's1', providerId: 'file', artifactId: 's1/a.html' } as never, 's1')
+    expect(deps.openArtifactOverlay).toHaveBeenCalledTimes(1)
+    ports.benchPathOpener('s1', '/not/in/artifacts.txt')
+    expect(deps.openArtifactOverlay).toHaveBeenCalledTimes(1)
+    ports.benchPathOpener('s1', '/data/ext-sessions/s1/artifacts/a.html')
+    expect(deps.openArtifactOverlay).toHaveBeenCalledTimes(2)
+  })
+
+  it('installArtifactRendererPorts：生产装配点可调用（注册端口 + 内置渲染器）', async () => {
+    const { installArtifactRendererPorts } = await import('@/boot/artifact-renderer-ports')
+    expect(() => installArtifactRendererPorts()).not.toThrow()
+  })
+})
+
+describe('composables/use-artifact-sync 编排', () => {
+  it('present 广播 → 归属会话自动唤起；updated/comment 广播触发刷新；关闭后打标不再唤起重开', async () => {
+    const { effectScope, ref, nextTick } = await import('vue')
+    const { useArtifactSync } = await import('@/composables/use-artifact-sync')
+    const { dispatchCrossSession } = await import('@taiji/core/transport/api')
+    const { getOverlayControlState } = await import('@taiji/core/domain/overlay')
+    const { isArtifactClosedByUser } = await import('@/stores/artifact')
+
+    const sid = 's-artifact-sync-1'
+    const key = { sessionId: sid, providerId: 'file', artifactId: `${sid}/a.html` }
+    const scope = effectScope()
+    scope.run(() => useArtifactSync(ref(sid)))
+
+    // artifact.updated / comment.updated 分支：只触发域刷新（错误由域内吞）
+    dispatchCrossSession({ type: 'artifact.updated', payload: { sessionId: sid } } as never)
+    dispatchCrossSession({ type: 'comment.updated', payload: { sessionId: sid } } as never)
+    // 归属会话 present → 自动唤起 artifact 浮层
+    dispatchCrossSession({ type: 'artifact.present', payload: { key } } as never)
+    await nextTick()
+    expect(getOverlayControlState().isOpen).toBe(true)
+    expect(getOverlayControlState().current?.kind).toBe('artifact')
+    // 用户关闭浮层 → 打 closed 标记（watch sync 闭包覆盖）
+    const { closeOverlay } = await import('@taiji/core/domain/overlay')
+    closeOverlay()
+    await nextTick()
+    expect(isArtifactClosedByUser(sid, key)).toBe(true)
+    // 已关闭的 key 再次 present → 不再自动唤起
+    dispatchCrossSession({ type: 'artifact.present', payload: { key } } as never)
+    await nextTick()
+    expect(getOverlayControlState().isOpen).toBe(false)
+    scope.stop()
+  })
+})

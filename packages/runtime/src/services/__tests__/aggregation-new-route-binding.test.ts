@@ -103,10 +103,10 @@ describe('aggregation-new-route-binding（A8/RL8 运行时序列）', () => {
 
     // —— ③ 未重载会话：pi 进程只注册了 A，set_model B 被拒 ——
     const session = { modelId: 'old/x', thinkingLevel: 'medium' } as unknown as IManagedSessionView
+    // message-domain 单快照改造：modelId + thinkingLevel 合并 scalars 单快照实例
     const states = {
-      modelId: { markDirty: vi.fn() },
+      scalars: { markDirty: vi.fn() },
       usage: { markDirty: vi.fn() },
-      thinkingLevel: { markDirty: vi.fn() },
     } as unknown as SessionReplicatedStates
     const client = {
       setModel: vi.fn(async (provider: string, modelId: string) => {

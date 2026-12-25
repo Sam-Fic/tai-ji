@@ -39,7 +39,7 @@ type AuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasC
 function makeStore() {
   return {
     // 无既有 models.json 条目（catalog 定义来自 pi 内置 catalog，条目只是可选 override）——
-    // 用于验证防线③「不物化**新**空壳」：apiKey 归 auth.json 后 models.json 无条目可写
+    // 用于验证防线③「不写入**新**空壳」：apiKey 归 auth.json 后 models.json 无条目可写
     getProviderConfig: vi.fn(() => undefined),
     upsertProvider: vi.fn(() => ({})),
     // 无既有条目 → existingConfig === undefined → setProvider 末尾走白名单检查（新建语义）
@@ -64,7 +64,7 @@ function makeCredentialWriter(): CredentialWriter & { saveCredential: ReturnType
 }
 
 describe('M5-01: setProvider catalog 分支（真实 isCatalogProvider，不 mock）', () => {
-  it('catalog provider（anthropic）保存 apiKey → 只写 auth.json，不物化 models.json 条目', async () => {
+  it('catalog provider（anthropic）保存 apiKey → 只写 auth.json，不落盘 models.json 条目', async () => {
     const store = makeStore()
     const auth = makeAuth()
     const writer = makeCredentialWriter()
@@ -75,7 +75,7 @@ describe('M5-01: setProvider catalog 分支（真实 isCatalogProvider，不 moc
 
     // catalog 凭据归 auth.json（pi-alignment 决策 1）；A1-4 收敛后经 credentialWriter
     expect(writer.saveCredential).toHaveBeenCalledWith('anthropic', { type: 'api_key', key: 'sk-secret' })
-    // 防线③（不物化新空壳）：models.json 无既有条目 + apiKey 归 auth.json → 不产生条目
+    // 防线③（不写入新空壳）：models.json 无既有条目 + apiKey 归 auth.json → 不产生条目
     // （凭据只归 auth.json 0600，不写 0644 明文 models.json；G5 迁移的安全动机）
     expect(store.upsertProvider).not.toHaveBeenCalled()
   })
@@ -112,7 +112,7 @@ describe('M5-01: setProvider catalog 分支（真实 isCatalogProvider，不 moc
     expect(merged.apiKey).toBe('sk-x')
   })
 
-  it('catalog provider + 未注入 credentialWriter → 不抛错，不物化 models.json 条目（凭据无处安放宁丢不写错位）', () => {
+  it('catalog provider + 未注入 credentialWriter → 不抛错，不落盘 models.json 条目（凭据无处安放宁丢不写错位）', () => {
     const store = makeStore()
     const svc = new ConfigService('/tmp/project', store)
 

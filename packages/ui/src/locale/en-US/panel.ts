@@ -236,6 +236,7 @@ export default {
     aggRowFailed: 'failed',
     // [chat-log perf-batch P4] char-count suffix for the streaming thinking progress chip
     thinkingProgressChars: 'chars',
+    streamingFenceTruncated: '{n} earlier lines arrived; full block shows when complete',
     // No detail host (MF-12): the mobile shell has no right drawer — hover hint shown while
     // the process-card member row is in its explicit disabled state
     aggToolRowNoDetail: 'No details on mobile',
@@ -521,8 +522,6 @@ export default {
     subagentStopReason: 'Why the last round stopped (display only)',
     subagentLoadFailed: 'Load failed',
     subagentRetry: 'Retry',
-    workflowRunning: 'Running',
-    workflowPending: 'Pending',
     unreadMessages: '{count} new messages while drawer was open',
     // Background commands tab (background-task-sidebar-view D5: drawer bashTask detail).
     // Term ruling (design §1): user-visible naming is "background commands", distinct from
@@ -565,7 +564,6 @@ export default {
       default: 'No model specified — resolved by the engine default',
     },
     modelSwitchFailed: 'Model switch failed: {msg}',
-    modelSwitchMemberFailed: 'Member {member} switch failed ({reason}) — other members unaffected',
     bashTaskExitCode: 'exit {code}',
     // reason five states (D6-en: killed = stopped from UI via intent read-back; process-exit =
     // owner pi process exited)

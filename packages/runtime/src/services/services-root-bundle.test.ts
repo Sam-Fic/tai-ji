@@ -1,4 +1,4 @@
-import { closeCrashJournal, initCrashJournal } from '../infra/crash-journal.js';
+import { closeCrashLog, initCrashLog } from '../infra/crash-log.js';
 import { logger } from '../infra/logger.js';
 import { getSpawnMarkersPath, readSpawnMarkerList } from '../infra/pi/spawn-markers.js';
 import { findOrphanPiRows, matchesOwnPiArgv, parsePsOutput, reapOrphanPiProcesses, tokenizeArgv, type PsRow, type ReapOrphanOptions } from './reap-orphan-pi.js';
@@ -15,7 +15,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 // 机械合并产物（同目录合并，vi.mock 相对路径不变）；源文件见各节横幅。重名顶层标识符已加 _mN 后缀。
 
 // ======================================================================
-// ← src/services/reap-orphan-pi.journal.test.ts
+// ← src/services/reap-orphan-pi.run log.test.ts
 // ======================================================================
 
 import type { RenameMode } from '@taiji/shared';
@@ -56,7 +56,7 @@ function psStdout(rows: PsRow[]): string {
 }
 
 
-/** SIGKILL no-op 注入（journal 测试不真发信号；ESRCH 形态见各用例 override）。 */
+/** SIGKILL no-op 注入（运行日志测试不真发信号；ESRCH 形态见各用例 override）。 */
 function noopSignal(): ReapOrphanOptions['signal'] {
   return () => {}
 }
@@ -74,8 +74,8 @@ function makeOptions(rows: PsRow[], overrides?: Partial<ReapOrphanOptions>): Rea
 }
 
 
-/** 读 journal 活跃档全部行（不存在 = 零事件）。 */
-function readJournalRecords(): Array<Record<string, unknown>> {
+/** 读运行日志活跃档全部行（不存在 = 零事件）。 */
+function readRunLogRecords(): Array<Record<string, unknown>> {
   const p = join(dataDir, 'logs', 'crashes', 'runtime.jsonl')
   if (!existsSync(p)) return []
   return readFileSync(p, 'utf8')
@@ -85,9 +85,9 @@ function readJournalRecords(): Array<Record<string, unknown>> {
 }
 
 // wave3 包装：本段原文件顶层语句收进 describe 作用域（顶层 hook 不再外溢到同文件其他来源的用例）
-describe('reap-orphan-pi.journal', () => {
+describe('reap-orphan-pi.run-log', () => {
 beforeEach(() => {
-  dataDir = mkdtempSync(join(tmpdir(), 'reap-journal-'))
+  dataDir = mkdtempSync(join(tmpdir(), 'reap-run-log-'))
   createdDirs.push(dataDir)
 })
 afterAll(() => {
@@ -95,16 +95,16 @@ afterAll(() => {
   // ENOTEMPTY 瞬态重试（pre-commit flake 卫生检查硬要求）
   for (const dir of createdDirs) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
-describe('reap-orphan-pi → 崩溃 journal reaped 事件（D1 矩阵 reaped 行）', () => {
+describe('reap-orphan-pi → 崩溃运行日志 reaped 事件（D1 矩阵 reaped 行）', () => {
   it('① 判据命中且处置成功：一条 reaped 事件，含 pid/ppid 与 argv 判据摘要', async () => {
-    initCrashJournal(dataDir)
+    initCrashLog(dataDir)
     const result = await reapOrphanPiProcesses(makeOptions([
       row(501, 1, piCmd()),
     ]))
-    await closeCrashJournal()
+    await closeCrashLog()
 
     expect(result.reaped).toEqual([501])
-    const records = readJournalRecords()
+    const records = readRunLogRecords()
     expect(records).toHaveLength(1)
     const rec = records[0]!
     expect(rec.layer).toBe('pi')
@@ -120,45 +120,45 @@ describe('reap-orphan-pi → 崩溃 journal reaped 事件（D1 矩阵 reaped 行
     expect(digest).toContain('--mode rpc')
   })
 
-  it('④ 防误记：判据未命中（ppid=并存实例 pid / marker 清单外值）→ 零 journal 事件', async () => {
-    initCrashJournal(dataDir)
+  it('④ 防误记：判据未命中（ppid=并存实例 pid / marker 清单外值）→ 零运行日志事件', async () => {
+    initCrashLog(dataDir)
     const result = await reapOrphanPiProcesses(makeOptions([
       row(601, 40842, piCmd()), // 另一合法实例的活跃 pi（ppid=对方 runtime）
       row(602, 1, piCmd('/Users/other/other-ext')), // 其他实例清单外的 pi（argv marker 不匹配）
     ]))
-    await closeCrashJournal()
+    await closeCrashLog()
 
     expect(result.reaped).toEqual([])
     expect(result.failed).toEqual([])
-    expect(readJournalRecords()).toEqual([])
+    expect(readRunLogRecords()).toEqual([])
   })
 
   it('④ 防误记：混合命中 + 自有子进程（ppid=ownPid 被防线②排除）→ 仅命中者产生事件', async () => {
-    initCrashJournal(dataDir)
+    initCrashLog(dataDir)
     const result = await reapOrphanPiProcesses(makeOptions([
       row(701, OWN_PID, piCmd()), // 本 runtime 活跃子代（不杀）
       row(702, 1, piCmd()), // 真孤儿
     ]))
-    await closeCrashJournal()
+    await closeCrashLog()
 
     expect(result.reaped).toEqual([702])
-    const records = readJournalRecords()
+    const records = readRunLogRecords()
     expect(records).toHaveLength(1)
     expect(records[0]!.pid).toBe(702)
   })
 
-  it('④ 处置失败（SIGKILL 抛非 ESRCH）→ 进 failed，journal 记 reap-failed（不记 reaped）', async () => {
-    initCrashJournal(dataDir)
+  it('④ 处置失败（SIGKILL 抛非 ESRCH）→ 进 failed，运行日志记 reap-failed（不记 reaped）', async () => {
+    initCrashLog(dataDir)
     const boom = new Error('operation not permitted')
     const result = await reapOrphanPiProcesses(makeOptions(
       [row(801, 1, piCmd())],
       { signal: () => { throw boom } },
     ))
-    await closeCrashJournal()
+    await closeCrashLog()
 
     expect(result.reaped).toEqual([])
     expect(result.failed).toEqual([801])
-    const records = readJournalRecords()
+    const records = readRunLogRecords()
     expect(records).toHaveLength(1)
     const rec = records[0]!
     expect(rec.event).toBe('reap-failed')
@@ -169,15 +169,15 @@ describe('reap-orphan-pi → 崩溃 journal reaped 事件（D1 矩阵 reaped 行
   })
 
   it('多孤儿逐一记事件：每 pid 一条，事件 pid 集与 reaped 结果一致', async () => {
-    initCrashJournal(dataDir)
+    initCrashLog(dataDir)
     const result = await reapOrphanPiProcesses(makeOptions([
       row(901, 1, piCmd()),
       row(902, 1, piCmd()),
     ]))
-    await closeCrashJournal()
+    await closeCrashLog()
 
     expect(result.reaped).toEqual([901, 902])
-    const records = readJournalRecords()
+    const records = readRunLogRecords()
     expect(records.map(r => r.pid)).toEqual([901, 902])
     for (const rec of records) {
       expect(rec.event).toBe('reaped')

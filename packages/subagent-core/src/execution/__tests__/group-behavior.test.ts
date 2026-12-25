@@ -1,7 +1,7 @@
 // src/execution/__tests__/group-behavior.test.ts
 //
 // [subagent-domain-redesign §6.1/§6.2 M2] 行为面规格：G3 fail-fast（workflow 成员带组
-// throw，零 record 副作用）/ groupId 值域校验单点 / 成员静默漏斗扩（组员不发成员级
+// throw，零子代理副作用）/ groupId 值域校验单点 / 成员静默漏斗扩（组员不发成员级
 // 通知）/ pending 登记路由单漏斗（组员改走 group:<id> 组级）。全 mock（注入 deps 假体）。
 
 import { describe, expect, it, vi } from "vitest";
@@ -13,11 +13,11 @@ vi.mock("../../core/logger.ts", () => ({ getLogger: () => loggerMock }));
 
 import { createNotifyHost, type PiLike } from "../notify/notify-host.ts";
 import { assertValidGroupId, startHandler } from "../assembly/subagent-actions-core.ts";
-import { RecordAccess } from "../service/record-access.ts";
-import { createSubagentSession } from "../persistence/execution-record.ts";
-import type { SubagentSession } from "../domain/record-model.ts";
+import { SubagentAccess } from "../service/subagent-access.ts";
+import { createSubagentState } from "../persistence/subagent-execution.ts";
+import type { SubagentState } from "../domain/subagent-model.ts";
 import { GROUP_MAX_MEMBERS } from "../../shared/run-vocabulary.ts";
-import { PENDING_REGISTER_ENTRY_TYPE, PENDING_REVIVE_EPOCH_KEY } from "@zhushanwen/extension-protocol";
+import { PENDING_REGISTER_ENTRY_TYPE, PENDING_RESUMED_KEY } from "@zhushanwen/extension-protocol";
 
 // ── assertValidGroupId 值域 ────────────────────────────────────────────────
 
@@ -49,15 +49,15 @@ describe("assertValidGroupId（startHandler 入口单点）", () => {
 
 // ── G3 fail-fast（createRegisteredRecord 双收即 throw）────────────────────
 
-/** RecordAccess 最小 deps 假体（仅 createRegisteredRecord 路径触达面；非空类型位给
+/** SubagentAccess 最小 deps 假体（仅 createRegisteredRecord 路径触达面；非空类型位给
  *  dummy 值——本路径不触达）。 */
-function makeRecordAccess(register: ReturnType<typeof vi.fn>): RecordAccess {
-  return new RecordAccess({
+function makeRecordAccess(register: ReturnType<typeof vi.fn>): SubagentAccess {
+  return new SubagentAccess({
     assertReady: () => {},
     getStore: () => ({ register }) as never,
     getManifestStore: () => ({}) as never,
     getModelService: () => ({}) as never,
-    getSessionRootId: () => null,
+    getMainSessionId: () => null,
     getSessionId: () => null,
     getMainSessionFile: () => undefined,
     getExecNesting: () => ({ current: () => undefined, baseline: () => null }) as never,
@@ -73,11 +73,11 @@ function identity() {
 }
 
 describe("G3：组只对 tool 来源开放", () => {
-  it("originFields × groupId 双收 → throw，零 record 副作用（零 register 调用）", async () => {
+  it("originFields × groupId 双收 → throw，零子代理副作用（零 register 调用）", async () => {
     const register = vi.fn();
     const access = makeRecordAccess(register);
     await expect(
-      access.createRegisteredRecord(identity(), { taskPrompt: "t", slug: "s" }, "background", { origin: "workflow", parentRunId: "wf-1" }, "g1"),
+      access.createRegisteredRecord(identity(), { task: "t", slug: "s" }, { origin: "workflow", parentRunId: "wf-1" }, "g1"),
     ).rejects.toThrow(/G3 invariant violation/);
     expect(register).not.toHaveBeenCalled();
   });
@@ -87,8 +87,7 @@ describe("G3：组只对 tool 来源开放", () => {
     const access = makeRecordAccess(register);
     const record = await access.createRegisteredRecord(
       identity(),
-      { taskPrompt: "t", slug: "s" },
-      "background",
+      { task: "t", slug: "s" },
       { origin: "workflow", parentRunId: "wf-1", stepIndex: 0 },
     );
     expect(register).toHaveBeenCalledTimes(1);
@@ -99,7 +98,7 @@ describe("G3：组只对 tool 来源开放", () => {
   it("groupId 无 originFields → 放行（tool 组成员路径）", async () => {
     const register = vi.fn().mockResolvedValue(undefined);
     const access = makeRecordAccess(register);
-    const record = await access.createRegisteredRecord(identity(), { taskPrompt: "t", slug: "s" }, "background", undefined, "g1");
+    const record = await access.createRegisteredRecord(identity(), { task: "t", slug: "s" }, undefined, "g1");
     expect(register).toHaveBeenCalledTimes(1);
     expect(record.groupId).toBe("g1");
     expect(record.origin).toBeUndefined();
@@ -125,20 +124,19 @@ function makePi() {
   return { pi, emitted, sent };
 }
 
-function makeRecord(over: Partial<SubagentSession>): SubagentSession {
-  // executionPhase/status 不走 identity 参数面（出生构造恒 running）——测试用 MutableRecord
+function makeRecord(over: Partial<SubagentState>): SubagentState {
+  // status 不走 identity 参数面（出生构造恒 running）——测试用 MutableRecord
   // 映射覆写（与 store 写点同款形态），避免 identity 参数面静默吞键。
-  const { executionPhase, ...rest } = over;
-  const record = createSubagentSession("sa-x", {
+  const { status, ...rest } = over;
+  const record = createSubagentState("sa-x", {
     agent: "worker",
-    mode: "background",
-    taskPrompt: "t",
+    task: "t",
     slug: "s",
     startedAt: 1000,
     ...rest,
   });
-  if (executionPhase !== undefined) {
-    (record as { -readonly [K in keyof SubagentSession]: SubagentSession[K] }).executionPhase = executionPhase;
+  if (status !== undefined) {
+    (record as { -readonly [K in keyof SubagentState]: SubagentState[K] }).status = status;
   }
   return record;
 }
@@ -147,14 +145,14 @@ describe("成员静默漏斗（toNotifyRecord 单漏斗扩）", () => {
   it("组员 → undefined（不发成员级通知；组交付是唯一出口）", () => {
     const { pi } = makePi();
     const host = createNotifyHost({ getPi: () => pi, getIsIdle: () => () => true });
-    const member = makeRecord({ executionPhase: "idle", groupId: "g1", roundIndex: 1 });
+    const member = makeRecord({ status: "idle", groupId: "g1", turnIndex: 1 });
     expect(host.toNotifyRecord(member)).toBeUndefined();
   });
 
   it("无组成员 idle → 照常放行（旧路径零迁移）", () => {
     const { pi } = makePi();
     const host = createNotifyHost({ getPi: () => pi, getIsIdle: () => () => true });
-    const plain = makeRecord({ executionPhase: "idle", roundIndex: 1 });
+    const plain = makeRecord({ status: "idle", turnIndex: 1 });
     expect(host.toNotifyRecord(plain)).toBeDefined();
   });
 
@@ -163,9 +161,9 @@ describe("成员静默漏斗（toNotifyRecord 单漏斗扩）", () => {
     const host = createNotifyHost({
       getPi: () => pi,
       getIsIdle: () => () => true,
-      getBaselineRecordId: () => "sa-root",
+      getBaselineSubagentId: () => "sa-root",
     });
-    const member = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-root", roundIndex: 1 });
+    const member = makeRecord({ status: "idle", groupId: "g1", parentSubagentId: "sa-root", turnIndex: 1 });
     expect(host.toNotifyRecord(member)).toBeUndefined();
   });
 
@@ -174,9 +172,9 @@ describe("成员静默漏斗（toNotifyRecord 单漏斗扩）", () => {
     const host = createNotifyHost({
       getPi: () => pi,
       getIsIdle: () => () => true,
-      getBaselineRecordId: () => "sa-root",
+      getBaselineSubagentId: () => "sa-root",
     });
-    const foreign = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-other", roundIndex: 1 });
+    const foreign = makeRecord({ status: "idle", groupId: "g1", parentSubagentId: "sa-other", turnIndex: 1 });
     const notify = host.toNotifyRecord(foreign);
     expect(notify).toBeDefined();
     expect(notify?.status).toBe("running");
@@ -187,9 +185,9 @@ describe("成员静默漏斗（toNotifyRecord 单漏斗扩）", () => {
     const host = createNotifyHost({
       getPi: () => pi,
       getIsIdle: () => () => true,
-      getBaselineRecordId: () => "sa-root",
+      getBaselineSubagentId: () => "sa-root",
     });
-    const foreign = makeRecord({ executionPhase: "idle", groupId: "g1", parentRecordId: "sa-other" });
+    const foreign = makeRecord({ status: "idle", groupId: "g1", parentSubagentId: "sa-other" });
     // closedReason 不在 identity 参数面（出生构造不携带）——MutableRecord 覆写与
     // executionPhase 同款形态，构造 isLegacyClosedSettled 命中形态。
     (foreign as { -readonly [K in keyof typeof foreign]: typeof foreign[K] }).closedReason = "user-close";
@@ -207,7 +205,7 @@ describe("pending 登记路由单漏斗（组员改走组级）", () => {
     expect(emitted).toHaveLength(1);
     expect(emitted[0].channel).toBe(PENDING_REGISTER_ENTRY_TYPE);
     expect(emitted[0].data).toMatchObject({ id: "group:g1", type: "subagent", name: "g1" });
-    expect(emitted[0].data[PENDING_REVIVE_EPOCH_KEY]).toBe(true);
+    expect(emitted[0].data[PENDING_RESUMED_KEY]).toBe(true);
   });
 
   it("emitPendingRegisterForRecord：无组 → 既有成员登记（id + agent 名）", () => {
@@ -216,16 +214,16 @@ describe("pending 登记路由单漏斗（组员改走组级）", () => {
     host.emitPendingRegisterForRecord(makeRecord({}));
     expect(emitted).toHaveLength(1);
     expect(emitted[0].data).toMatchObject({ id: "sa-x", type: "subagent" });
-    expect(emitted[0].data[PENDING_REVIVE_EPOCH_KEY]).toBeUndefined();
+    expect(emitted[0].data[PENDING_RESUMED_KEY]).toBeUndefined();
   });
 
-  it("emitPendingReviveRegister：组员续聊 → 组级复活登记（交付后重激活面）", () => {
+  it("emitPendingResumeRegister：组员续聊 → 组级复活登记（交付后重激活面）", () => {
     const { pi, emitted } = makePi();
     const host = createNotifyHost({ getPi: () => pi, getIsIdle: () => () => true });
-    host.emitPendingReviveRegister(makeRecord({ groupId: "g1" }));
+    host.emitPendingResumeRegister(makeRecord({ groupId: "g1" }));
     expect(emitted).toHaveLength(1);
     expect(emitted[0].data).toMatchObject({ id: "group:g1", type: "subagent", name: "g1" });
-    expect(emitted[0].data[PENDING_REVIVE_EPOCH_KEY]).toBe(true);
+    expect(emitted[0].data[PENDING_RESUMED_KEY]).toBe(true);
   });
 });
 
@@ -248,7 +246,6 @@ describe("startHandler 组上限（派发前 throw，零副作用）", () => {
 
   it("未达上限 → execute 正常透传 groupId（回执带组段）", async () => {
     const handle = {
-      mode: "background",
       subagentId: "sa-new",
       sessionFile: undefined,
       details: { slug: "s", model: undefined },
@@ -270,7 +267,7 @@ describe("startHandler 组上限（派发前 throw，零副作用）", () => {
   });
 
   it("无组路径回执无组段（键省略，JSON 零迁移）", async () => {
-    const handle = { mode: "background", subagentId: "sa-new", sessionFile: undefined, details: { slug: "s", model: undefined } };
+    const handle = { subagentId: "sa-new", sessionFile: undefined, details: { slug: "s", model: undefined } };
     const execute = vi.fn().mockResolvedValue(handle);
     const service = { execute } as unknown as Parameters<typeof startHandler>[0];
     const result = await startHandler(service, { task: "t", slug: "s" }, undefined);

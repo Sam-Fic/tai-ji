@@ -28,7 +28,7 @@ describe("[C-U4] fd3 不可用：告警一次 + 后续 run 不重复建流", () 
     for (let i = 0; i < 15; i += 1) {
       writers.push(
         createFd3RawMirrorWriter({
-          recordId: `rec-fd3-off-${i}`,
+          subagentId: `rec-fd3-off-${i}`,
           env: { [RAW_MIRROR_ENV_VAR]: "1" },
           warn: (message) => warns.push(message),
         }),

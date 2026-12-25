@@ -561,6 +561,23 @@ export const usePlanStore = defineStore('plan', () => {
   }
 
   /**
+   * 已应答标记复位（应答未被 runtime 受理时的回滚路径）：respond 的返回值只证明帧已
+   * 出站（WS 送出），runtime 回错（extension_response_unknown_request /
+   * extension_response_send_failed）说明本端应答未被受理——旧路径在 onRespondDelivered
+   * 乐观置起的「已应答待帧」抑制标记必须撤掉（否则客户端一边报错一边处于「已应答」
+   * 抑制态）。复位后由真值（挂起镜像 / 后续状态帧）重估 degraded 组合。
+   * 幂等（未置起时 no-op，不建空分区语义与 markPlanReviewAnswered 同形）。
+   */
+  function clearPlanReviewAnswered(sessionId: string): void {
+    if (!sessionId) return
+    scoped.updateFor(sessionId, (p) => {
+      if (!p.reviewAckMarked) return
+      clearAckMark(p)
+      evalReviewWindow(p)
+    })
+  }
+
+  /**
    * 双源冷读路径拉取对账（显式拉取动作；[ADR-0112] 原 10s 抑制窗到期的自动触发器已删，生产路径
    * 无自动调用——保留导出供显式对账场景与测试）：`session.getPlanState` +
    * `getPendingRequests` 双查询——「事实上无挂起」必须查询而非断言。
@@ -712,6 +729,7 @@ export const usePlanStore = defineStore('plan', () => {
     coldReconcilePlanReview,
     setPlanReviewPending,
     markPlanReviewAnswered,
+    clearPlanReviewAnswered,
     beginPlanReviewNudge,
     markPlanReviewNudgeTurnStart,
     setPlanReviewNudgeError,

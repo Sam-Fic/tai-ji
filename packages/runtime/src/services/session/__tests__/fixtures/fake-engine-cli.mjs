@@ -28,7 +28,7 @@ const SPAWN_LOG = process.env.FAKE_SPAWN_LOG ?? ''
 // env 回显白名单：只回传测试断言的协议范围键（fixture 不做通用 env 转发）。
 const ENV_ECHO_KEYS = [
   'TAIJI_SUBAGENT_CONTROL_SOCKET',
-  'TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID',
+  'TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID',
   'TAIJI_AGENT_DATA_DIR',
 ]
 

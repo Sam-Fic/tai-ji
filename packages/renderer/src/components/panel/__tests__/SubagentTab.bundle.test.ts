@@ -9,7 +9,7 @@
  *  - SubagentTab.tabs（二级 tab 编排，8 例）
  *
  * mock 注册与互斥核查（三源归一）：
- *  - drawer domain / stores(subagent·panel·workflow·chat) / ModelSelectPopover /
+ *  - drawer domain / stores(subagent·panel·chat) / ModelSelectPopover /
  *    ui/popover 五路成员子集 → 统一并集工厂；ModelSelectPopover 取 model-label 的
  *    富形态（含 model-select-stub testid，degraded/tabs 节断言不触富形态差异面）。
  *  - subagent store 的 getRecordsBySession：三源各自 fixture → 共享 subagentRecordsList
@@ -19,12 +19,11 @@
  *    → 统一 getter 形（共享 panelFocusedSid，各节 beforeEach 重播 'main-1'）。
  *  - chat store 的 isSubagentStreamDegraded：degraded 记录版 → 统一记录版共享
  *    degradedRef/degradedQueries（model-label/tabs 节 beforeEach 重播 false）。
- *  - workflow store：model-label 的 workflowRecordsFixture 形 → 统一共享
- *    workflowRecordsFixture（degraded/tabs 节 beforeEach 清空）。
  *  - 三源逐字相同：MessageStream stub / useSubagentTabData / vue-i18n（t→key +
  *    createI18n 桩）。
  *  - 各节 beforeEach 增补的重播行（panelFocusedSid / degradedRef /
- *    subagentRecordsList / workflowRecordsFixture）见各节内注释。
+ *    subagentRecordsList）见各节内注释。
+ *  [B6 G6-2b 删旧] 旧 '@/stores/workflow' mock 与 workflowRecordsFixture 随旧 store 删除。
  *
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=subagent TAIJI_SKIP_REAL_PI=1 npx vitest run src/components/panel/__tests__/SubagentTab.bundle.test.ts（本文件登记在 domain-map.json subagent 域，默认档被排除）
  */
@@ -40,8 +39,8 @@ import { openSubagent, clearSubagentSelection } from '@taiji/core/domain/drawer'
 // ── 共享 fixture（三节各按 beforeEach 重播）──
 /** 降级位 fixture（chat store 读口闭包在测试内改值，computed 追踪） */
 const degradedRef = ref(false)
-/** 读口查询记录：断言组件传对了 (virtualId, recordId) */
-const degradedQueries: Array<{ virtualId: string; recordId: string }> = []
+/** 读口查询记录：断言组件传对了 (virtualId, subagentId) */
+const degradedQueries: Array<{ virtualId: string; subagentId: string }> = []
 const drawerState = {
   selectedSubagentId: ref<string | null>('subagent:main-1:sa-1'),
 }
@@ -49,7 +48,6 @@ const panelFocusedSid = ref<string | null>('main-1')
 const drawerTabsFixture = reactive({ tabs: [] as string[], active: null as string | null, lastClosed: null as string | null })
 // 各节动态取数闭包（节内 fixture 变量被用例重赋值时工厂仍取到新值——闭包晚绑定）
 let recordsListDyn: () => Array<Record<string, unknown>> = () => []
-let workflowRecordsFixture: Array<Record<string, unknown>> = []
 // tab 方法桩 = 模级共享实例（useSubagentStore() 每次调用返回新对象，fn 内联在工厂里
 // 会逐调用新建、调用计数不可断言——空串早退用例需跨调用断言 store 编排零触发）。
 const openDrawerTabMock = vi.fn((_sid: string, vid: string) => {
@@ -102,8 +100,8 @@ vi.mock('@/stores/panel', () => ({
 // ── chat store readers 面（core 流状态机的 degraded 位；记录版共享）──
 vi.mock('@/stores/chat', () => ({
   useChatStore: () => ({
-    isSubagentStreamDegraded: (virtualId: string, recordId: string) => {
-      degradedQueries.push({ virtualId, recordId })
+    isSubagentStreamDegraded: (virtualId: string, subagentId: string) => {
+      degradedQueries.push({ virtualId, subagentId })
       return degradedRef.value
     },
   }),
@@ -121,14 +119,6 @@ vi.mock('@/stores/subagent', async (importOriginal) => {
       activateDrawerTab: activateDrawerTabMock,
       closeDrawerTab: closeDrawerTabMock,
     }),
-  }
-})
-
-vi.mock('@/stores/workflow', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/stores/workflow')>()
-  return {
-    ...actual,
-    useWorkflowStore: () => ({ getRecordsBySession: () => workflowRecordsFixture }),
   }
 })
 
@@ -221,7 +211,6 @@ beforeEach(() => {
   degradedQueries.length = 0
   // 合并产物增补：共享 fixture 重播（原文件为工厂内联常量/ref）
   panelFocusedSid.value = 'main-1'
-  workflowRecordsFixture.length = 0
   recordsListDyn = () => [subagentRecordFixture]
   drawerTabsFixture.tabs = []
   drawerTabsFixture.active = null
@@ -247,7 +236,7 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
     expect(bar.text()).toContain('panel.sideDrawer.subagentStreamDegraded')
     expect(bar.attributes('role')).toBe('status')
 
-    expect(degradedQueries.at(-1)).toEqual({ virtualId: VIDEO_ID, recordId: 'sa-1' })
+    expect(degradedQueries.at(-1)).toEqual({ virtualId: VIDEO_ID, subagentId: 'sa-1' })
   })
 
   it('降级恢复：读口回落 false → 提示条消失（响应式重算，非首帧快照）', async () => {
@@ -261,15 +250,6 @@ describe('SubagentTab live 流降级提示条（M3 D6）', () => {
     expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(false)
   })
 
-  it('agentcall 快照视图无 live 流：降级位为真也不显示提示条', async () => {
-    degradedRef.value = true
-    drawerState.selectedSubagentId.value = 'agentcall:acs-1'
-    const wrapper = mountTab()
-    await nextTick()
-
-    expect(wrapper.find(`[data-testid="${DEGRADED_TESTID}"]`).exists()).toBe(false)
-    expect(wrapper.find('[data-testid="message-stream-stub"]').exists()).toBe(true)
-  })
 })
 })
 
@@ -362,7 +342,6 @@ beforeEach(() => {
   panelFocusedSid.value = 'main-1'
   // 合并产物增补：共享 fixture 重播（原 recordsFixture 模块级初始 3 条，正文零字段引用）
   degradedRef.value = false
-  workflowRecordsFixture.length = 0
   recordsListDyn = () => [subagentRecordFixture]
   drawerTabsFixture.tabs = []
   drawerTabsFixture.active = null
@@ -526,32 +505,6 @@ describe('SubagentTab 二级 tab 编排（subagent-detail-tabs）', () => {
     expect(wrapper.findComponent({ name: 'HoverCopy' }).props('text')).toBe(agentRef)
     // 长路径不进行内 DOM（窄 tab 不被挤爆）
     expect(tabName.text()).not.toContain('/Applications')
-  })
-
-  it('agentcall 域同款短名化：call.agent 为路径时 tab 显示 basename', async () => {
-    workflowRecordsFixture = [
-      {
-        runId: 'wf-1',
-        scriptName: 'flow',
-        status: 'running',
-        startedAt: '2026-10-06T00:00:00Z',
-        agentCalls: [
-          {
-            id: 0,
-            agent: '/abs/agents/reviewer.md',
-            status: 'running',
-            sessionId: 'sa-wf-1',
-            memberRecordId: 'sa-wf-1',
-          },
-        ],
-      },
-    ]
-    drawerState.selectedSubagentId.value = 'agentcall:sa-wf-1'
-    const wrapper = mountTab()
-    await nextTick()
-    await nextTick()
-    await nextTick()
-    expect(wrapper.find('[data-testid="drawer-subagent-tab-label-0"]').text()).toBe('reviewer')
   })
 
   it('F19 最近关闭恢复：关闭最后一个 tab 后空态出现「重新打开 <最近关闭的>」，点击恢复并激活', async () => {

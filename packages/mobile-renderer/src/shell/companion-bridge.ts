@@ -39,7 +39,7 @@
 // plugin 源 plugin.uiResponse（ws send）、审批源 plugin.approvePermissions/denyPermissions。
 import { computed, effectScope, reactive, ref, watch, type ComputedRef, type Ref } from 'vue'
 import { InternalEventBus, MessageBusBridge } from '@taiji/core/extension-host'
-import type { ExtensionInteractMethod } from '@taiji/shared'
+import { PENDING_UI_TERMINATION_REASONS, type ExtensionInteractMethod } from '@taiji/shared'
 import {
   bindSessionFormActions,
   createCompanionDialogAdapters,
@@ -47,15 +47,17 @@ import {
   createFormRequestChannel,
   createPermissionRequestController,
   createWsPluginMessageSource,
+  isUiResponseRejectedCode,
   type FormChannelPartitions,
 } from '@taiji/ui/extension-host'
 import type { DialogRequest, DialogRequestQueue, PermissionTransport, PermissionRequestState } from '@taiji/ui/extension-host'
 import type { ExtensionUIRequest } from '@taiji/core/transport/api/domains/extension'
 import { registerSessionCleanup } from '@taiji/core/foundation/use-session-scoped-state'
-import { activeSessionId, chatStore, sessionList } from './app-runtime'
+import { activeSessionId, appendActionNotice, chatStore, sessionList } from './app-runtime'
 import { activeSheet, closeSheet } from './sheet-manager'
 import { registerOverlayPendingReader } from './sessions-runtime'
 import { showErrorBar, __testing as errorBarTesting } from './error-bar'
+import { showToast } from './toast'
 import { summarizePendingTodos, type PendingTodoSummary } from '../features/pending-todos'
 import { i18n } from '../i18n'
 
@@ -78,6 +80,7 @@ export const __testing = {
   /** form 通道跨用例隔离：清空 per-session 分区（模块级 Map，防请求残留泄漏到后续用例） */
   resetFormRequestsForTest(): void {
     formRequestsBySid.clear()
+    pendingAnswerReceipts.clear()
   },
   /** 错误条跨用例隔离：清空单槽文本（error-bar 模块级单例 ref，防错误残留泄漏到后续用例） */
   resetErrorBarForTest(): void {
@@ -110,6 +113,9 @@ export const __testing = {
  * 错误条置顶保证切走的 session 也可感知。
  */
 function handleSessionError(sessionId: string, payload: { code?: string; message?: string }): void {
+  // 应答未被 runtime 受理（已终结 / 未送达 pi）：撤下待回执的提交登记——成功通知只由
+  // requests-invalidated(reason='responded') 回执写（见下方回执锚点段），不呈现双反馈。
+  if (isUiResponseRejectedCode(payload.code)) clearPendingAnswerReceipts(sessionId)
   const text = t('connection.sessionRequestFailed', { message: payload.message ?? 'Unknown error' })
   chatStore.markSessionError(sessionId, text)
   showErrorBar(text)
@@ -191,8 +197,9 @@ export function useMobilePermissionRequest(): PermissionRequestState {
 //   视图按 activeSessionId 派生渲染；快照对账由 useMobileFormRequests 在 sid 变化与连接
 //   恢复边沿两处触发（factory reconcile）；
 // - 无 sid 的 ui-request 跳过（C2；同帧 dialog 通道已 warn，此处不重复告警）；
-// - 失效链 requests-invalidated（turn abort / session 销毁等非 respond 终结）按
-//   requestId 摘除（factory invalidate）。
+// - 失效链 requests-invalidated（非 respond 终结：turn abort / 退出 plan / session 销毁；
+//   respond 跨端应答：另一客户端先作答，reason='responded'）按 requestId 摘除（factory
+//   invalidate；幂等，应答方自收帧 removed=0 为 no-op）。
 
 /**
  * per-session form/planReview 请求分区（requestId 全局唯一，跨分区无重叠）。
@@ -262,6 +269,20 @@ function toMobileFormRequest(sid: string, request: FormFrameSource): ExtensionUI
 }
 
 // 通道装配（算法在 factory；呈现类钩子居本模块——错误条/诊断留痕是移动壳裁决）
+// requests-invalidated 处理瞬时捕获：invalidate 前抓「该会话当前展示请求 id」（form 队首 +
+// planReview 队首），供 onInvalidated 判定被摘的是否展示中请求；factory invalidate 同步
+// 回调、用完即清，非跨事件缓存（唯一写点 = 下方 bus 订阅）。
+let invalidatedDisplayedRequestIds: ReadonlySet<string> | null = null
+
+function captureDisplayedRequestIds(sessionId: string): ReadonlySet<string> {
+  const ids = new Set<string>()
+  const formHead = formChannel.firstFormRequest(sessionId)
+  if (formHead) ids.add(formHead.requestId)
+  const planHead = formChannel.planReviewRequests(sessionId)[0]
+  if (planHead) ids.add(planHead.requestId)
+  return ids
+}
+
 const formChannel = createFormRequestChannel({
   partitions: formPartitions,
   // 热帧与快照帧同一适配器（FormFrameSource 是两源结构交集，见上）
@@ -289,20 +310,53 @@ const formChannel = createFormRequestChannel({
     // 再次触发 reconcile（事件驱动重试，无定时器）。
     showErrorBar(t('mobile.errorBar.reconcileFailed'))
   },
-  onInvalidated: (sid, _requestIds, removed) => {
+  onInvalidated: (sid, _requestIds, removed, reason) => {
     // 请求失效呈现联动（§6.4/§7.1）：当前会话的 form/planReview 请求被撤销 → 关 Sheet +
     // 原因提示。factory 回调时分区条目已摘除（remove 先于回调），「呈现中 requestId 命中
-    // 失效集」不可查——按 sid 命中判定（activeSessionId 匹配 ∧ form 槽打开）：呈现面渲染
-    // 即当前会话挂起请求，失效即呈现面变化；多请求挂起时非队首失效也收层（用户重开即见
-    // 剩余请求，提示语义仍真——过宽面登记于此）。正常作答路径不走本回调（respond 送达
-    // 摘除 ≠ invalidate），「提交成功误报失效」不可能。
+    // 失效集」不可查——按 sid 命中判定（activeSessionId 匹配 ∧ form 槽打开）；展示中请求 id
+    // 由 invalidate 前瞬时捕获提供（invalidatedDisplayedRequestIds），见下方 bus 订阅。
+    // 正常作答路径不走本回调（respond 送达摘除 ≠ invalidate），「提交成功误报失效」不可能。
+    // reason 分流：responded = 另一平级客户端已作答（非失效）→ 仅在「被摘的是当前展示请求」
+    // （或无展示请求可判）时才收层 + 中性 toast；非队首被答（展示请求仍挂起）不收层不提示，
+    // 避免误断言；无法判断（旁路调用）保守只收层不 toast。其余 reason（turn-aborted /
+    // plan-aborted / session-destroyed / unspecified）保持关层 + 错误条原因提示。
     if (activeSheet.value !== 'form') return
-    if (removed.length > 0 && sid === activeSessionId.value) {
-      closeSheet()
-      showErrorBar(t('mobile.sheet.requestInvalidated'))
+    if (!(removed.length > 0 && sid === activeSessionId.value)) return
+    if (reason === PENDING_UI_TERMINATION_REASONS.responded) {
+      const displayed = invalidatedDisplayedRequestIds
+      if (displayed === null) {
+        closeSheet()
+        return
+      }
+      const displayedRemoved = removed.some((r) => displayed.has(r.requestId))
+      if (displayed.size === 0 || displayedRemoved) {
+        closeSheet()
+        showToast(t('mobile.toast.answeredElsewhere'))
+      }
+      return
     }
+    closeSheet()
+    showErrorBar(t('mobile.sheet.requestInvalidated'))
   },
 })
+
+// ── §6.20「已提交回答」通知的回执锚点 ───────────────────────────
+//
+// WS 送出（sendExtensionUIResponse / plugin.uiResponse 返回 true）只证帧已出站，不等于
+// runtime 受理：请求已被应答或失效 → extension_response_unknown_request；pi 不可达 →
+// extension_response_send_failed。旧实现以「已出站」即写成功通知，随后到来的报错与之
+// 矛盾（用户同时看到「已提交」与错误）。受理成功的真事实锚点 = runtime 在应答真正送进
+// pi 后广播的 extension:requestsInvalidated(reason='responded')（与另一侧壳收表单同一帧）。
+// 故：提交型（result !== null）登记 requestId，收到 responded 回执才写通知；被拒由
+// handleSessionError 清登记。
+// @data-owner #53 —— 挂起请求应答待回执登记（与 formRequestsBySid 同域瞬态索引）
+const pendingAnswerReceipts = new Map<string, string>() // requestId → sessionId
+
+function clearPendingAnswerReceipts(sessionId: string): void {
+  for (const [rid, sid] of pendingAnswerReceipts) {
+    if (sid === sessionId) pendingAnswerReceipts.delete(rid)
+  }
+}
 
 // 永驻订阅（模块级单次注册）：C4 门在 factory ingest 内（form ∨ planReview 放行）
 void bus.on('ui-request', (e) => {
@@ -311,7 +365,25 @@ void bus.on('ui-request', (e) => {
 })
 void bus.on('requests-invalidated', (e) => {
   if (!e.sessionId) return
-  formChannel.invalidate(e.sessionId, e.requestIds)
+  // dialog 队列的失效摘除走 source 契约（createCompanionDialogAdapters 的 source.onInvalidate
+  // → queue.invalidate，双壳同一路径）；本处理器只管 form 通道 + 应答回执。
+  // 展示请求 id 捕获（try/finally 保证异常也不残留）：invalidate 同步触发 onInvalidated 读它。
+  invalidatedDisplayedRequestIds = captureDisplayedRequestIds(e.sessionId)
+  try {
+    formChannel.invalidate(e.sessionId, e.requestIds, e.reason)
+  } finally {
+    invalidatedDisplayedRequestIds = null
+  }
+  // §6.20「已提交回答」流内通知（回执锚点）：仅本次提交的 requestId 被 runtime 以
+  // reason='responded' 终结（答案已送进 pi）才写；他端应答 / 撤窗等其它 reason 不写，
+  // 被拒回错已由 handleSessionError 清登记（不写通知）+ 错误条呈现。
+  let confirmed = false
+  for (const id of e.requestIds) {
+    if (!pendingAnswerReceipts.has(id)) continue
+    pendingAnswerReceipts.delete(id)
+    if (e.reason === PENDING_UI_TERMINATION_REASONS.responded) confirmed = true
+  }
+  if (confirmed) appendActionNotice(e.sessionId, t('mobile.notices.answerSubmitted'))
 })
 
 // ── §6.23 断连不清表单请求（A 级）：reason 分流 + 提交挂起（v2 改造段）────────────
@@ -372,6 +444,7 @@ function clearFormRequestsForSession(sid: string): void {
 // （deletedSids 迟到写拦截会吞恢复期新请求）；新增请求类 per-session 通道须两处各登记一条
 // （exited 分通道重置 + 本注册表），D9② 白名单登记该扩展义务。
 registerSessionCleanup(clearFormRequestsForSession)
+registerSessionCleanup(clearPendingAnswerReceipts)
 
 /**
  * exited 分通道重置出口（bootstrap onSessionExited 壳扩展段消费）：dialog resetFor +
@@ -380,6 +453,7 @@ registerSessionCleanup(clearFormRequestsForSession)
 export function resetCompanionChannelsForExitedSession(sid: string): void {
   mobileDialogQueue.resetFor(sid)
   clearFormRequestsForSession(sid)
+  clearPendingAnswerReceipts(sid)
 }
 
 export type MobileFormRequests = {
@@ -433,7 +507,13 @@ export function useMobileDialogRequests(): MobileDialogRequests {
       mobileDialogQueue.respond(requestId, result)
       // queue.respond 返回 void（送达与否体现在请求是否出队）；送达判定经呈现面收敛——
       // 已出队 = 送达（未送达保留语义在 queue 内部）。
-      return !mobileDialogQueue.hasRequest((r) => r.requestId === requestId)
+      const delivered = !mobileDialogQueue.hasRequest((r) => r.requestId === requestId)
+      // 提交型登记待回执（取消 result=null 不发「已提交回答」通知，不登记）
+      if (delivered && result !== null) {
+        const sid = activeSessionId.value
+        if (sid) pendingAnswerReceipts.set(requestId, sid)
+      }
+      return delivered
     },
     cancel: (requestId) => mobileDialogQueue.cancel(requestId),
   }
@@ -472,6 +552,14 @@ export function useMobileFormRequests(sessionId: Ref<string | null>): MobileForm
   // App 编排消费（false → FormSheet 内联错误行，回传失败不静默）。
   const actions = bindSessionFormActions(formChannel, () => sessionId.value)
 
+  function respond(requestId: string, result: boolean | string | null): boolean {
+    const delivered = actions.respond(requestId, result)
+    const sid = sessionId.value
+    // 提交型登记待回执（§6.20 已提交回答通知的回执锚点在 bus 终结帧订阅）
+    if (delivered && result !== null && sid) pendingAnswerReceipts.set(requestId, sid)
+    return delivered
+  }
+
   // §6.23 恢复链去合取化（窗口①）：连接恢复边沿的对账入口不依赖 sid 置位——活跃 sid
   // 照常对账（分区为空也拉快照，挂起解除主路径），另对在场分区逐个对账（restart 置挂起
   // 时用户可能停留在会话列表、activeSessionId 为 null，若只对账活跃 sid 则
@@ -486,7 +574,7 @@ export function useMobileFormRequests(sessionId: Ref<string | null>): MobileForm
     }
   }
 
-  return { currentFormRequest, currentPlanReviewRequest, respond: actions.respond, cancel: actions.cancel, reconcileNow }
+  return { currentFormRequest, currentPlanReviewRequest, respond, cancel: actions.cancel, reconcileNow }
 }
 
 // ── §6.18 待办聚合读口段（待处理同源唯一入口：会话行状态 pill 与聊天条共用）────────

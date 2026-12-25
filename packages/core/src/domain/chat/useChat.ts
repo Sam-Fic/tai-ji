@@ -19,7 +19,7 @@
  * abort：调 api.chat.abort（方法存在，中断流转 DEFERRED G-025）。
  */
 import type { Segment, ServerMessage, ServerMessageUnion, MessageBlockedCode } from '@taiji/shared'
-import { segmentsToPrompt, restoreRevokedDraft, markerLiteral, MESSAGE_BLOCKED_CODE, VID_RPC_REJECTED_CODE } from '@taiji/shared'
+import { segmentsToPrompt, restoreRevokedDraft, MESSAGE_BLOCKED_CODE, VID_RPC_REJECTED_CODE } from '@taiji/shared'
 import {
   subscribeSession,
   subscribeSessionFromOrdinal,
@@ -36,14 +36,12 @@ import { disposeImageCacheForSession } from './image-cache'
 import { disposeImageSourceForSession } from './image-source-resolver'
 import { disposeArtifactPreviewForSession } from './artifact-preview'
 import { toErrorMessage } from '../../utils/error-message'
-import { issueMessageClientUuid } from './message-client-uuid'
 import type { EnsureStreamSubDeps, SessionLiveStateLike, SessionStoreLike, UseChatDeps } from './use-chat-types'
 import type { DeliveryFrameEntry, DeliveryCancelReply, DeliverySubmitReply } from './api-port'
 import type { RevokeMessageErrorCode } from '@taiji/shared'
 import { createDevOnceFrameWarn } from './effects/registry'
 import {
   replaceDeliveryProjection,
-  captureMorphSegments,
   clearDeliveryProjection,
   resetDeliveryProjectionForTest,
   findDeliveryEntry,
@@ -211,41 +209,10 @@ const BLOCKED_CLASSIFIED_CODE: MessageBlockedCode = MESSAGE_BLOCKED_CODE
 const bashTerminalFrameCounts = new Map<string, number>()
 
 /**
- * [pi1-disposition-chat-flow U2①② / D1③⑤] 本地提交的命令条目登记表（sid → clientUuid →
- * 派生视图在场标记）。登记点 = submitNewMessage 收到受理回执 `isCommand === true`（内核 D2 识别
- * 结果随回执返回，U1⑨）。登记成员 = 唯一「永无 message_end 标记回执」的条目族（命令条目
- * D2② 不注标出站），其气泡终局只可能来自两路：
- * - 终局通知 session.deliveryHandled（D1③，主路径）→ handleSessionDeliveryHandled 静默清除；
- * - 通知丢失（断线窗口）/ runtime 重启（tombstone 内存态丢失 D14①）→ 孤儿对账兜底（D1⑤，
- *   判据 =「曾经在场」+ 终态双分支「不在派生视图 ∨ delivered 终态在场」）。
+ * [消息域重构退役] handledDeliveryTargets 命令条目登记表家族已删除：命令短路终局 =
+ * prompt 响应（delivery.submit 回执 isCommand + pi 回合事件正常入流），前端不再登记、
+ * 不再消费 session.deliveryHandled 终局通知（协议事件已删）、不再做孤儿对账。
  *
- * 操作域刻意收窄为登记在册的命令条目：普通消息条目终局必有 transcript 痕迹，气泡去留由
- * 回执链管（direct 原位保留 / morph 段重建入流）——孤儿对账若操作普通条目，会在「快照帧
- * 先于 message_end 回执到达」窗口把已送达的气泡清掉且降级入流被 direct 投递路径豁免，构成
- * 文本丢失。命令条目撤销后清除恒正确（cancel 成功 → 内核删条目 → 下一帧「不在派生视图」
- * 分支清气泡，原文已回填草稿；cancel 竞态落败 → delivered 在场 → 命令已执行，清气泡同样
- * 正确），故无需单独的「本端取消中」豁免集合。
- *
- * 成员删除点：handled 通知 / 孤儿清除 / disposeSession / resetChatModuleStateForTest。
- * 生命周期上界 = 命令条目终局即摘除，无长会话膨胀形态。
- */
-// taste:allow-no-data-owner W24-EX-C（进程内流程状态——命令条目终局登记，无 GUI 直接消费方；
-// 登记于登记表 §4 ⑧ W24-EX-C 条目，队列条目本体归主表 #6 派生视图/内核）
-const handledDeliveryTargets = new Map<string, Map<string, { seenInProjection: boolean }>>()
-
-/** 登记一个本地提交的命令条目（submitNewMessage 受理回执 isCommand 时调）。 */
-function registerHandledDeliveryTarget(sid: string, clientUuid: string): void {
-  let partition = handledDeliveryTargets.get(sid)
-  if (!partition) {
-    partition = new Map()
-    handledDeliveryTargets.set(sid, partition)
-  }
-  // 受理回执晚于首帧快照到达的时序差形态（广播路径快于 RPC reply）：派生视图已有该条目时直接
-  // 补记「曾经在场」，防首帧证据丢失使孤儿判定保守悬挂一轮。
-  partition.set(clientUuid, { seenInProjection: findDeliveryEntry(sid, clientUuid) !== undefined })
-}
-
-/**
  * [pi1-disposition-chat-flow U2③ / D10③] extension.error 命令来源 toast 的同 key 限频窗：
  * 同 key（extensionName + error 文本）弹出后 60s 内不重复弹。量级取 goal 循环事故回合间隔
  * （2026-09-08：64 分钟约 320 回合 ≈ 12s/回合）的数倍，覆盖命令循环重试刷屏形态（D10③；
@@ -255,23 +222,13 @@ export const EXTENSION_COMMAND_ERROR_RATE_LIMIT_MS = 60_000
 
 /** 同 key 最近弹出时刻（key = extensionName + '\n' + error 文本，不含 sessionId——同 key
  * 跨 session 去重，D10③「同 key（extensionName + error 文本）」）。过期条目在写入前惰性
- * 清扫（无定时器，对齐 user-delivery morphSegmentsBySession TTL 先例）。清理挂点：
+ * 清扫（无定时器，对齐 user-delivery 旧 TTL 清扫先例）。清理挂点：
  * resetChatModuleStateForTest（测试隔离，与同文件其余模块级 Map 同模式）。
  */
 // taste:allow-no-data-owner W24-EX-C（进程内流程状态——toast 展示层限频时刻，非数据一致性
 // 事实；错误数据本体已逐条完整留痕 runtime 日志 + extension.error WS 消息，D10③ 时间平抑登记；
 // 登记于登记表 §4 ⑧ W24-EX-C 条目）
 const extensionCommandErrorLastShownAt = new Map<string, number>()
-
-/**
- * [prune RV2-12] segments sidecar 淘汰可见诊断的每会话一次去重（sessionId 集合）：淘汰是
- * 有界降级（最旧条目让位新条目），连发写入会连续触发回执——toast 只在该会话首次淘汰时弹，
- * 结构化 warn 每次都留痕。清理挂点：resetChatModuleStateForTest（与同文件其余模块级集合
- * 同模式）。
- */
-// taste:allow-no-data-owner W24-EX-B（模块级单例 UI 瞬态——toast 首次淘汰去重集合，
-// 非数据一致性事实；登记于登记表 §4 ⑧ 豁免清单 segmentsSidecarEvictionWarned 行，dmg-r1-10）
-const segmentsSidecarEvictionWarned = new Set<string>()
 
 /**
  * [RD-1#9 / R1-B12 双轨收敛] 未列 session.* 帧类型的一次性 dev warn（观测补齐，非行为变更）。
@@ -322,16 +279,12 @@ export function resetChatModuleStateForTest(): void {
   // [消息投递可靠性 A-bash] 清 bash 终态帧观测计数（残留计数会让下一用例的 sendBash
   // 误判「本次窗口已见终态」，错误地抑制失败提示）
   bashTerminalFrameCounts.clear()
-  // [pi1-disposition-chat-flow U2] 清命令条目登记表 + extension.error 限频表（残留成员会把
-  // 上一用例的命令条目/限频状态带进下一用例的 handled/孤儿对账/toast 断言）
-  handledDeliveryTargets.clear()
+  // [pi1-disposition-chat-flow U2] 清 extension.error 限频表（残留成员会把上一用例的限频状态
+  // 带进下一用例的 toast 断言）
   extensionCommandErrorLastShownAt.clear()
-  // [prune RV2-12] 清 sidecar 淘汰可见诊断去重集合（残留成员会让下一用例的「首次淘汰弹
-  // toast」断言因上一用例已弹过而静默失效）
-  segmentsSidecarEvictionWarned.clear()
   // [u4d] 截断窗口状态随 chat store per-instance，无需模块级 reset
-  // [投递所有权内核 u3b] 清内核派生视图 + morph 段（测试间不 reset 会把上一用例的
-  // session.delivery 派生视图带进下一用例的回执/morph 断言）
+  // [投递所有权内核 u3b] 清内核派生视图（测试间不 reset 会把上一用例的
+  // session.delivery 派生视图带进下一用例的回执断言）
   resetDeliveryProjectionForTest()
   // wave:renderer-subscribe：重置 MessageBus 订阅状态（subscriptionStates 模块级 Map）。
   // 与 streamSubscriptions 同理——测试间不 reset 会泄漏到下一用例
@@ -361,93 +314,11 @@ export function resetChatModuleStateForTest(): void {
  */
 
 /**
- * [pi1-disposition-chat-flow U2② / D1⑤] 孤儿对账——handled 终局通知丢失后的静默清除兜底。
- *
- * 触发范围：session.delivery 快照帧到达（含断线重连 stateSnapshot 回放，同一 handler 路径）。
- * 判据（三条同时成立才清除，操作域 = handledDeliveryTargets 登记在册的命令条目）：
- * ①「曾经在场」正向证据（seenInProjection——曾出现在此前任一帧派生视图；受理窗口内快照不含
- *   新条目属正常态，无此条件的「不在派生视图即清除」会在连发场景误清未受理气泡，设计 V8 反向）；
- * ② 终态判据双分支：已不在当前派生视图（runtime 重启 tombstone 内存态丢失 D14①），或在当前
- *   派生视图中呈 delivered 终态（tombstone 仍在 50 条 delivered 窗口内——通知丢失 + runtime
- *   存活的重连形态 D14①b）；
- * ③ 操作域已在登记点收窄为命令条目（见 handledDeliveryTargets 注——普通条目由回执链管，
- *   不进本判据）。
- *
- * 与下方 morph 循环是同函数相邻分支（impl-plan U2 检查点）：对账只清登记在册的命令条目、
- * morph 只处理非 direct 投递路径的活跃条目，操作域互斥不重叠。
- * 清除动作 = finalizeHandledEntry（handled 同形态静默清除：移除乐观气泡 + 清 dispatching
- * 占位（clearPendingSend，纯 Set 操作）+ 递减在途计数，无错误提示 D1④）。
+ * [消息域重构退役] 孤儿对账家族已删（旧登记表读取与投影对账）
+ * 与 session.deliveryHandled 终局通知消费（handleSessionDeliveryHandled / finalizeHandledEntry）
+ * 已随命令条目登记表整体删除：命令短路终局 = prompt 响应（pi 回合事件正常入流），
+ * 无独立收尾凭据、无孤儿形态；协议事件 session.deliveryHandled 已删。
  */
-function reconcileHandledOrphans(
-  sid: string,
-  chat: ChatStoreInstance,
-  entries: DeliveryFrameEntry[],
-): void {
-  const partition = handledDeliveryTargets.get(sid)
-  if (!partition || partition.size === 0) return
-  const projectionIds = new Set(entries.map((e) => e.clientUuid))
-  for (const [clientUuid, mark] of partition) {
-    if (!mark.seenInProjection) continue
-    const inProjection = projectionIds.has(clientUuid)
-    if (inProjection) {
-      const state = entries.find((e) => e.clientUuid === clientUuid)?.state
-      if (state !== 'delivered') continue
-    }
-    // 双分支命中：不在派生视图（分支 A）∨ delivered 终态在场（分支 B）
-    partition.delete(clientUuid)
-    if (partition.size === 0) handledDeliveryTargets.delete(sid)
-    finalizeHandledEntry(sid, clientUuid, chat)
-  }
-}
-
-/** [D1⑤] 「曾经在场」证据标记（派生视图替换点记录）：本帧 entries 命中的登记成员置位，
- * 供后续帧孤儿判定。本帧不计入本帧判定（reconcileHandledOrphans 先于本函数执行）——
- * 「曾出现在此前任一帧派生视图」的严格语义，首见即 delivered 的帧保守不清（悬挂至下一帧，
- * 误清零风险优先，D1⑤ 保守方向）。 */
-function markHandledTargetsSeenInProjection(sid: string, entries: DeliveryFrameEntry[]): void {
-  const partition = handledDeliveryTargets.get(sid)
-  if (!partition || partition.size === 0) return
-  for (const entry of entries) {
-    const mark = partition.get(entry.clientUuid)
-    if (mark) mark.seenInProjection = true
-  }
-}
-
-/**
- * [pi1-disposition-chat-flow U2① / D1③④] session.deliveryHandled 终局通知消费：命令条目
- * 被 pi 接管（handled disposition）后内核一对一通知，前端按 handled 同形态静默清除——
- * 回滚三件套（移除乐观气泡 + 清 dispatching 占位（clearPendingSend，纯 Set 操作）+ 递减
- * 在途计数），**无错误提示**（handled =
- * 命令已执行，非失败形态；执行结果经 pi 回合事件正常入流）。
- * 只对登记在册成员动作：外来命令条目（plugin send_to_session / 收养等无本地乐观面的提交）
- * 无气泡可移除、无记账可回收，误动 clearPendingSend/decrementInflight 会误伤同 session
- * 其他在途提交。
- * [ADR-0049] per-session 隔离：payload.sessionId 校验（对齐 handleSubagentDirective 防御层）。
- */
-function handleSessionDeliveryHandled(
-  sid: string,
-  chat: ChatStoreInstance,
-  msg: ServerMessage<'session.deliveryHandled'>,
-): void {
-  if (msg.payload.sessionId !== sid) return
-  const partition = handledDeliveryTargets.get(sid)
-  if (!partition?.has(msg.payload.clientUuid)) return
-  partition.delete(msg.payload.clientUuid)
-  if (partition.size === 0) handledDeliveryTargets.delete(sid)
-  finalizeHandledEntry(sid, msg.payload.clientUuid, chat)
-}
-
-/**
- * [D1④] handled 形态静默清除三件套（U2① 终局通知与 U2② 孤儿对账共用，「按 handled 同
- * 形态」的单一实现）：① 移除乐观气泡（truncateFrom 幂等：已 morph / 不存在的 id no-op）；
- * ② 清 dispatching 占位（clearPendingSend，纯 Set 操作）；③ 递减在途计数（钳制幂等）。
- * 无错误提示（handled = 命令已执行的正常终局）。
- */
-function finalizeHandledEntry(sid: string, clientUuid: string, chat: ChatStoreInstance): void {
-  chat.truncateFrom(sid, clientUuid, true)
-  chat.clearPendingSend(sid)
-  chat.decrementInflight(sid, 1)
-}
 
 /**
  * [pi1-disposition-chat-flow U2③ / D10③] extension.error 帧消费——命令失败 toast（白名单
@@ -491,57 +362,21 @@ function handleExtensionErrorFrame(
 
 /**
  * [投递所有权内核 u3b / D7] session.delivery 帧消费（state topic 全量快照，last-value）：
- * ① 派生视图整体替换（effects/user-delivery 模块级 ref，队列区/气泡 morph 的单一数据源，
- * u3c QueueBubble 单源化消费）；② 乐观气泡 morph 编排——非 direct 投递路径（steer/queued）的
- * 活跃条目（queued/in-flight/failed）命中有乐观气泡时：气泡移出对话流（truncateFrom）+
- * 原始 segments 捕获（送达回执时按原段按序入流，不降级纯文本）+ dispatching 占位回收。
- * direct 投递路径气泡保持待确认（送达回执经 message_end ① 标记匹配抵消占位，D7「既有
- * inflightCounts 抵消机制保留服务 direct」）；delivered 条目无 morph 面（其 transcript
- * 权威由 reducer 喂入，回执/快照两侧幂等）。
- * [pi1-disposition-chat-flow U2②] 派生视图替换后插入孤儿对账相邻分支 + 「曾经在场」证据标记
- * （见 reconcileHandledOrphans / markHandledTargetsSeenInProjection）。
- *
- * 倒序 morph：多条连发气泡在流内连续尾排，truncateFrom(inclusive) 会截掉其后内容——
- * 从最后一条起逐条截，防前条 morph 误删后条气泡（气泡恒尾排：appendUser 尾插 +
- * morph 即移除，流内不残留中间气泡）。
+ * 形态检查 + 派生视图整体替换（effects/user-delivery 模块级 ref，队列区的单一数据源）。
+ * [消息域重构退役] 乐观气泡 morph 编排已删除：队列条目按 delivery 帧派生展示，不再把
+ * 对话流气泡移出/回建（steer/queued 气泡由受理回执后的 message_end 确认链收口，随
+ * l4-core-fold 的 user-delivery/registry 收缩）。
  */
 function handleSessionDelivery(
   sid: string,
-  chat: ChatStoreInstance,
   msg: ServerMessage<'session.delivery'>,
 ): void {
-  // 形态检查（对齐 registry A5 形态门控）：entries 非数组 = 坏帧，整体丢弃——先派生视图替换
-  // 后 morph 的两段消费在坏帧上会产生「派生视图已换、morph 未做」的半更新，检查前置于两段之前。
+  // 形态检查（对齐 registry A5 形态门控）：entries 非数组 = 坏帧，整体丢弃——派生视图
+  // 替换是本帧唯一消费，坏帧不替换（保留上一帧全量快照，last-value 单源不破）。
   const rawEntries: unknown = msg.payload.entries
   if (!Array.isArray(rawEntries)) return
   const entries = rawEntries as DeliveryFrameEntry[]
   replaceDeliveryProjection(sid, entries)
-  // [U2② / D1⑤] 孤儿对账（handled 通知丢失兜底）→ 本帧证据标记——先判定后标记，
-  // 「曾经在场」不含本帧（严格「此前任一帧」语义）；两分支与下方 morph 循环操作域互斥。
-  reconcileHandledOrphans(sid, chat, entries)
-  markHandledTargetsSeenInProjection(sid, entries)
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i]!
-    // direct → 待确认气泡保持；delivered → transcript 权威已入流（reducer），无 morph 面
-    if (entry.lane === 'direct' || entry.state === 'delivered') continue
-    const bubble = chat.getMessages(sid).find((m) => m.id === entry.clientUuid)
-    if (!bubble || bubble.role !== 'user') continue
-    // 乐观气泡移出对话流（气泡 id = clientUuid，appendUser 契约；truncateFrom 幂等：
-    // 已 morph/不存在的 id no-op）
-    chat.truncateFrom(sid, entry.clientUuid, true)
-    // 捕获原始 segments（user 气泡 content 承载 Segment[]——appendUser 契约），供送达
-    // 回执按原段入流；宽形态防御（异常帧 content 非数组时包 text 单段，可见性不丢）。
-    captureMorphSegments(
-      sid,
-      entry.clientUuid,
-      Array.isArray(bubble.content)
-        ? (bubble.content as unknown as Segment[])
-        : [{ type: 'text', text: String(bubble.content ?? '') }],
-    )
-    // morph = 非 direct 投递路径：无「本条即将触发 message_start」的 dispatching 空窗，
-    // 乐观占位立即回收（direct 投递路径占位仍由 message_start 自动清）
-    chat.clearPendingSend(sid)
-  }
 }
 
 /**
@@ -630,10 +465,17 @@ async function handleRevokeMessage(
  * 已由 runtime 剥标记——WS handler 链统一剥除，回填直用不经 restoreRevokedDraft）。
  * 竞态落败（cancelled=false = 点击瞬间已注入）→ 指引转已送达层撤回，不静默。
  */
-async function handleCancelPendingDelivery(sid: string, clientUuid: string, chat: ChatStoreInstance, deps: UseChatDeps): Promise<void> {
+/**
+ * [U5 消息撤回 D6] 在途撤回路径：delivery.cancel + reply 消费（cancel reply 的 content
+ * 已由 runtime 剥标记——WS handler 链统一剥除，回填直用不经 restoreRevokedDraft）。
+ * 竞态落败（cancelled=false = 点击瞬间已注入）→ 指引转已送达层撤回，不静默。
+ * [消息域重构] 参数语义：messageId = runtime 签发的领域消息 id（撤回/编辑 target 与
+ * 气泡 id 同空间）。
+ */
+async function handleCancelPendingDelivery(sid: string, messageId: string, chat: ChatStoreInstance, deps: UseChatDeps): Promise<void> {
   let reply: DeliveryCancelReply
   try {
-    reply = await deps.chatApi.cancelDelivery(sid, clientUuid)
+    reply = await deps.chatApi.cancelDelivery(sid, messageId)
   } catch (e) {
     const msg = toErrorMessage(e)
     deps.toast.error(deps.t('composable.revokeCancelFailed', { msg }))
@@ -649,14 +491,13 @@ async function handleCancelPendingDelivery(sid: string, clientUuid: string, chat
     deps.toast.error(deps.t('composable.revokeRestoreContentMissing'))
     return
   }
-  // [filelog M1 取消臂] cancelled:true 且契约校验通过 = 收回已成——执行与 finalizeHandledEntry
-  // 同款三步：① 移除气泡（真删含 localUser 登记——防规则 3 同 key 到达复活已取消气泡；
-  // 非 filelog 分区该调用 no-op，气泡由下方既有路径承载）② 清 dispatching 占位
-  // （clearPendingSend）③ 递减在途计数。此前取消后既不移除气泡也不递减计数——气泡滞留
-  // （下一帧投影重建复活）+ inflight 确认基线泄漏。
-  chat.removeLocalUserMessage(sid, clientUuid, 'delete')
+  // [filelog M1 取消臂] cancelled:true 且契约校验通过 = 收回已成：① 移除气泡（真删含
+  // localUser 登记——防规则 3 同 key 到达复活已取消气泡；非 filelog 分区该调用 no-op，
+  // 气泡由下方既有路径承载）② 清 dispatching 占位（clearPendingSend）。
+  // [消息域重构] 在途计数递减已退役（inflightCounts 手工计数随队列投影按 delivery 帧
+  // 派生整体删除）。
+  chat.removeLocalUserMessage(sid, messageId, 'delete')
   chat.clearPendingSend(sid)
-  chat.decrementInflight(sid, 1)
   // [MF-1-2] 撤回入口的草稿回填为纯文本：composerInjection 通道是单值 text 语义（四符号
   // 体系三互斥 schema，无 segments 承载位），chips 完整恢复的通道是队列区 restoreToDraft
   // （composer-shell，restoreSegments 同款）；本路径保留文本回填不降级可见性。
@@ -671,42 +512,34 @@ async function handleCancelPendingDelivery(sid: string, clientUuid: string, chat
 
 /**
  * [edit-resend] 受理后记账（send 与 editAndResend 两通路共用——原 submitNewMessage 尾段
- * 原样上提为模块级单源，行为逐字节不变；handleSessionDelivery 同款模块级形态，chat 经参
- * 注入）：受理确认到达 → 气泡上屏 + 占位记账（此后送达回执 message_end(user) ① 标记匹配
- * 抵消，D7 direct 投递路径抵消机制保留）。极端时序检查：message_end 送达回执先于 submit
- * reply 到达（reply 与事件帧异通道无顺序契约）时派生视图已 delivered——气泡照常上屏（事实
- * 成立），跳过 inflight 记账（回执已消费，记账永无抵消配额——泄漏）。判定谓词复用
- * findDeliveryEntry 单一实现（[MF-1-4] 禁内联 find 漂移）。
+ * 原样上提为模块级单源；[消息域重构] 提交链 = submitDelivery → 回执 messageId →
+ * appendUser(messageId)：气泡 id = runtime 签发 messageId，后续撤回/编辑 target 同源）：
+ * 受理确认到达 → 气泡上屏 + dispatching 占位（message_start 到达自动清）。
+ * [消息域退役面] inflight 手工计数与命令条目登记已删：队列区状态按 session.delivery 帧
+ * 派生；命令短路终局 = prompt 响应（pi 回合事件正常入流），无独立收尾凭据。
  */
 function applyAcceptedSubmit(
   chat: ChatStoreInstance,
   sid: string,
   segments: Segment[],
-  clientUuid: string,
+  messageId: string,
   reply: DeliverySubmitReply,
 ): void {
-  chat.appendUser(sid, segments, clientUuid)
+  chat.appendUser(sid, segments, messageId)
   // [chat-flow-consistency F1] 提交序号 +1（提交事实在产生处标记）：submitNewMessage 是
   // send / editAndResend 通路的共同上提点（F-D 提交编排单点），此处递增即覆盖全部
   // 用户提交路径。对话流滚动跟随的 force 回底 watch 消费本序号（不再从「尾部新增 user
-  // 消息」数据变化推断）——morph 回执重建 / 外来直发复用 user 消息身份尾插但不动本序号，
-  // 不再误触发强拉回底。递增置于受理确认后（与气泡上屏同点），RPC 失败路径不产生序号。
+  // 消息」数据变化推断）——外来直发复用 user 消息身份尾插但不动本序号，不再误触发强拉回底。
+  // 递增置于受理确认后（与气泡上屏同点），RPC 失败路径不产生序号。
   chat.bumpSubmitSeq(sid)
-  if (findDeliveryEntry(sid, clientUuid)?.state !== 'delivered') {
-    chat.incrementInflight(sid, 1)
-  }
   // dispatching 空窗占位（填 isGenerating 空窗，让停止按钮/输入可用性立即翻转）：
-  // message_start 到达自动清；非 direct 投递路径由 session.delivery 帧的 morph 编排回收；
-  // 命令挂起（handled disposition 交互挂起等）由 session.deliveryHandled 终局清
-  //（U2①）——事件驱动收尾，无墙钟兜底（ADR-0122）。
+  // message_start 到达自动清；无 turn 回流的通路（pi 扩展命令同步执行等）由 session.occupancy
+  // 全 idle 帧兜底清（事件驱动收尾，无墙钟兜底——ADR-0122）。
   chat.addPendingSend(sid)
-  // [pi1-disposition-chat-flow U2⑤] 命令条目登记（受理回执 isCommand，内核 D2 识别结果）：
-  // handled 通知/孤儿对账的操作域（命令条目 = 永无 message_end 回执的唯一条目族，见
-  // handledDeliveryTargets 注）；收尾凭据 = session.deliveryHandled 终局通知（U2①）或
-  // 命令失败 toast（U2③）。isCommand 缺省（旧 runtime）= 普通消息，链路零变化。
-  // （原 U2⑤ 30s 空窗计时器豁免随计时器整体退役——ADR-0122 时间平抑红线，收尾全事件驱动。）
+  // [消息域重构] reply.isCommand 只作受理事实留痕（命令短路不建 outbox 不写 marker，
+  // 终局 = prompt 响应），不再登记命令条目终局操作域。
   if (reply.isCommand === true) {
-    registerHandledDeliveryTarget(sid, clientUuid)
+    console.log(`[useChat] command short-circuit accepted (terminal = prompt response), sid=${sid}, id=${messageId}`)
   }
 }
 
@@ -1064,14 +897,9 @@ function handleSessionFrame(
       handleSessionOccupancy(sid, chat, msg)
       break
     }
-    // [投递所有权内核 u3b / D7] 内核条目状态快照：队列区/气泡 morph 的单一数据源
+    // [投递所有权内核 u3b / D7] 内核条目状态快照：队列区的单一数据源（派生视图替换）
     case 'session.delivery': {
-      handleSessionDelivery(sid, chat, msg)
-      break
-    }
-    // [pi1-disposition-chat-flow U2① / D1③] handled 终局通知：命令条目静默清除
-    case 'session.deliveryHandled': {
-      handleSessionDeliveryHandled(sid, chat, msg)
+      handleSessionDelivery(sid, msg)
       break
     }
     // [pi1-disposition-chat-flow U2③ / D10③] extension.error 白名单放行（最小通路）：
@@ -1233,63 +1061,11 @@ export function ensureStreamSubscription(
  */
 
 /**
- * 提交文本/段准备（send 与 editAndResend 两通路共享的单源构造——edit-resend 提取；
- * handleSessionDelivery 同款模块级形态，deps 经参注入）：needsBackfill 谓词判定 +
- * segments.json sidecar 写入（fire-and-forget）+ msg-id-mapper 标记尾附。返回标记后
- * 文本与 needsBackfill（调用方据后者决定 segments 快照是否上网）。
- *
- * 最小写入：纯文本消息（全部 segment 为 text）跳过 sidecar + 标记——重开时 textToSegments
- * 降级与结构化回填渲染等价，只有非纯文本段（image/file/skill/mention/handoff）的 badge
- * 依赖映射回填。谓词对未知新类型默认保留写入（≠ text/slash 即写），失败方向安全。
- * 不变式：sidecar 条目存在 ⟺ 映射 custom entry 存在（两侧同谓词门控）。
- * [D4-d] slash 段（命令 chip）计入纯文本——无 badge 还原需求：UserBubble 已按归位序把
- * slash 段渲染为 `/name` 纯文本，与 reload 侧 textToSegments(归位文本) 同形（live ≡ reload），
- * 故不为此引入 sidecar 写入。本谓词同时门控 sidecar 写入与 custom entry 标记
- *（[HISTORICAL] defer 重放路径 submitQueuedEntry 的同款谓词已随其退役）。
+ * [消息域重构退役] prepareSubmitPayload 已删除：needsBackfill 谓词、segments.json sidecar
+ * 写入（写 sidecar 的 session 域 RPC 已退役，runtime 受理时直写）与 marker 拼装（msg-id-mapper
+ * 映射链退役，出站标记归 runtime 出站层统一附加）全部移除；提交文本 = segmentsToPrompt
+ * 产物原样，segments 快照随 delivery.submit 载荷上网。
  */
-function prepareSubmitPayload(
-  deps: UseChatDeps,
-  sessionId: string,
-  segments: Segment[],
-  clientUuid: string,
-  promptText: string,
-): { markedPromptText: string; needsBackfill: boolean } {
-  const needsBackfill = segments.some((s) => s.type !== 'text' && s.type !== 'slash')
-  // 写 segments.json sidecar（重开 session 时回填 image/file badge 用）。
-  // 异步 fire-and-forget：失败 console.warn 不阻断（sidecar 丢失只是降级为占位文本，非硬错误）。
-  // landing 态 session 尚未创建时（sessionId 为占位）不写——submitFirstMessage 在 session.create 后
-  // 调 chat.send，send 内部 appendUser 用已创建的 newSid，故调用方收到的 sessionId 恒有效。
-  // [prune RV2-12] 回执消费：sidecar 上界 drop-oldest（evicted > 0）= 最旧结构化段重载不再
-  // 回填（badge 退化占位文本）——升级为可见诊断（toast.warning，每会话一次防刷屏 + 结构化
-  // warn 留痕），不再只落 runtime 日志。
-  if (needsBackfill && sessionId) {
-    deps
-      .writeSegments({
-        sessionId,
-        entry: { clientUuid, segments, timestamp: Date.now() },
-      })
-      .then((receipt) => {
-        if (receipt === undefined || receipt === null) return
-        const evicted = typeof receipt.evicted === 'number' ? receipt.evicted : 0
-        if (evicted <= 0) return
-        const reason = typeof receipt.reason === 'string' ? receipt.reason : 'unknown'
-        console.warn(`[useChat] segments sidecar evicted oldest entries (badge backfill degraded) sessionId=${sessionId} evicted=${evicted} reason=${reason}`)
-        if (segmentsSidecarEvictionWarned.has(sessionId)) return
-        segmentsSidecarEvictionWarned.add(sessionId)
-        deps.toast.warning(deps.t('composable.segmentsSidecarEvicted', { count: evicted })) // PRUNE5-RV2-12-VISIBLE-DIAG
-      })
-      .catch((e) => console.warn('[useChat] writeSegments failed:', e))
-  }
-  // 加 HTML 注释标记：pi extension 的 input hook 会剥离它（LLM 看不到），并建立
-  // clientUuid ↔ userEntryId 映射（重开时按映射回填 segments）。纯文本轮不拼标记，
-  // extension input hook 见不到标记即不写映射 custom entry（自然 no-op）。
-  // 标记格式严格：`<!--taiji:msg:<uuid>-->`，uuid 是 clientUuid 完整值（u-<uuid>），
-  // 与 extension TAG 正则（u-[0-9a-fA-F-]{36}）+ segments.json clientUuid key 严格一致。
-  // [u3b] 本标记只服务 msg-id-mapper 模块映射回填（D8：与内核出站裸标记双标记共存，已登记）；
-  // 投递身份的裸标记由内核出站侧统一附加。
-  const markedPromptText = needsBackfill ? `${promptText}\n${markerLiteral(clientUuid)}` : promptText
-  return { markedPromptText, needsBackfill }
-}
 
 /**
  * [chat-log perf-batch P4] 思考链按需拉正文（ChatViewDeps.subscribeBody 的壳侧装配源）。
@@ -1328,7 +1104,7 @@ async function subscribeBody(
  * [TD1] factory + wrapper 模式（对齐 w4 createChatStore）：core 不绑 renderer 跨域依赖，
  * 全经 UseChatDeps 注入。renderer useChat() 薄包装注入 deps，20 消费方零 churn。
  *
- * @param deps 依赖注入（chatApi/writeSegments/getChatStore/getSessionStore/toast/t）
+ * @param deps 依赖注入（chatApi/getChatStore/getSessionStore/getLiveStateStore/toast/t）
  * @returns send/followUp/abort/compactBackground/editAndResend/loadMoreHistory/
  *          hasMoreHistory/disposeSession/sendBash/abortBash
  */
@@ -1344,56 +1120,42 @@ export function createUseChat(deps: UseChatDeps) {
   }
 
   /**
-   * 统一提交编排器：把 segments 转成 promptText 并经 delivery.submit 提交（u3b/D1）。
+   * 统一提交编排器：把 segments 经 delivery.submit 提交（u3b/D1；[消息域重构] 提交链 =
+   * submitDelivery → 回执 messageId → appendUser(messageId)——消息身份由 runtime 签发，
+   * renderer 不再预发号）。
    *
-   * 调用方负责：appendUser / pendingSend 等乐观状态编排已上提至 submitNewMessage
-   * （send/followUp/editAndResend 三通路共享）。submitSegments 只管「文本化 +
-   * 提交」核心步骤：
-   *   1. segmentsToPrompt（pi prompt 文本，原文保真，image 段产出裸路径）
-   *   2. 写 segments.json sidecar（clientUuid 关联，重开时回填 badge）——仅非纯文本消息
-   *   3. chatApi.submitDelivery(promptText + clientUuid 标记, clientUuid)——内核出站
-   *      裸标记由 runtime 出站侧统一附加（u3b 契约：标记 id = clientUuid 的裸 uuid 形态），
-   *      renderer 不再拼投递确认标记（defer 时代的簇 A2 拼标记退役）
+   * 调用方负责：受理回执后的气泡上屏已收敛至 applyAcceptedSubmit（send/followUp/
+   * editAndResend 三通路共享）。本函数只管「提交」核心步骤：
+   *   1. segmentsToPrompt 已由调用方预算（唯一调用点 submitNewMessage 恒传）
+   *   2. chatApi.submitDelivery(promptText, segments, intent)——segments 快照随载荷上网，
+   *      runtime 受理时直写 sidecar；出站标记由 runtime 出站层统一附加
    *
-   * 图片走路径模式（对齐 pi TUI）：路径已在 promptText 里（segmentsToText 产出裸路径），
-   * LLM 自己调 read 工具读（vision/非 vision 模型都能处理）。不传 images base64 字段。
+   * 图片走路径模式（对齐 pi TUI）：路径已在 promptText 里，LLM 自己调 read 工具读。
+   * 不传 images base64 字段。
    *
    * @param sessionId           目标 session
    * @param segments            结构化 segments（含 image/file/text/skill/mention）
-   * @param clientUuid          提交前生成的 user message id（`u-<uuid>`），受理确认后
-   *                            同 id 上屏气泡（appendUser 显式 id 入参）。用作 segments.json
-   *                            主键 + prompt 标记 uuid（建立 clientUuid ↔
-   *                            pi userEntryId 映射，extension input hook 剥标记后写 custom
-   *                            entry）+ delivery.submit 条目 id（回执/morph/resync 判重锚）
    * @param precomputedPromptText 调用方已算过的 segmentsToPrompt(segments)（非空白——调用方
-   *                            !text.trim() 检查保证）。必传：唯一调用点 submitNewMessage
-   *                            恒传；原「缺省时内部兜底重算」的分支无运行时命中且会掩盖
-   *                            调用方契约违反（S4 修复目的即消除重复计算），已删。
-   * @returns 受理回执 DeliverySubmitReply（[pi1-disposition-chat-flow U2⑤] 调用方消费
-   *                            isCommand 命令标志登记命令条目终局操作域；原 pendingSend
-   *                            计时器豁免随 30s 空窗 timer 退役）。
+   *                            !text.trim() 检查保证）。必传。
+   * @returns 受理回执 DeliverySubmitReply（调用方消费 reply.messageId 上屏气泡）。
    */
   async function submitSegments(
     sessionId: string,
     segments: Segment[],
-    clientUuid: string,
     precomputedPromptText: string,
     /** 投递意图（B1：followUp 通路传 'after-run'——内核按意图派生投递时机，steer 语义走缺省） */
     intent?: 'interrupt-at-turn-boundary' | 'after-run',
   ): Promise<DeliverySubmitReply> {
-    const { markedPromptText, needsBackfill } = prepareSubmitPayload(deps, sessionId, segments, clientUuid, precomputedPromptText)
-    // 图片走路径模式（对齐 pi TUI）：路径已在 promptText 里（segmentsToText 产出裸路径），
-    // LLM 自己调 read 工具读。不传 images base64 字段。
-    // [u3b/D1] 统一提交：chatApi.send → chatApi.submitDelivery——lane 判定移交 runtime 内核，
-    // reply 仅受理确认，权威状态演进经 session.delivery 状态帧（handleSessionDelivery 消费）。
-    // [MF-1-2 / ADR-0043] segments 快照随提交上网（仅富消息——与 sidecar 写入同一 needsBackfill
-    // 谓词门控）：runtime 按 clientUuid 持有，cancel/drain 回草稿时随全文返回（chips 完整恢复）。
+    // 图片走路径模式（对齐 pi TUI）：路径已在 promptText 里，LLM 自己调 read 工具读。
+    // 不传 images base64 字段。
+    // [u3b/D1] 统一提交：lane 判定移交 runtime 内核，reply 携带 runtime 签发的 messageId；
+    // 权威状态演进经 session.delivery 状态帧（handleSessionDelivery 消费）。segments 快照
+    // 随载荷上网（ADR-0043）：runtime 受理时直写 sidecar，cancel/drain 回草稿时随全文返回。
     return await deps.chatApi.submitDelivery(
       sessionId,
-      markedPromptText,
-      clientUuid,
+      precomputedPromptText,
       undefined,
-      needsBackfill ? segments : undefined,
+      segments,
       intent,
     )
   }
@@ -1412,24 +1174,17 @@ export function createUseChat(deps: UseChatDeps) {
    *
    * 返回 clientUuid（= 乐观气泡 id = 内核条目 id），供调用方断言/对账。
    */
-  async function submitNewMessage(sid: string, segments: Segment[], promptText: string, clientUuidOverride?: string, intent?: 'interrupt-at-turn-boundary' | 'after-run'): Promise<string> {
-    // clientUuid 前移生成（u-<uuid>）：作为 submitSegments 的条目 id（session.delivery 帧 /
-    // 送达回执标记 / morph 的身份锚 + clientUuid ↔ pi userEntryId 映射），受理确认后同一 id
-    // 上屏气泡（appendUser 显式 id 入参，气泡 id = 内核条目 id 契约不变）。
-    // 发号走 issueMessageClientUuid 单点（P-06-03 wave-2.5）：内部经 randomUuid
-    // secure-context 安全包装——移动壳经 LAN http 访问时 isSecureContext=false，
-    // 直调 crypto.randomUUID 为 undefined 抛 TypeError → send 恒 false（移动端「未送达」）。
-    // [remote-use-mobile-v2 §7.1 发送幂等口径一] clientUuidOverride：调用方可注入幂等键
-    // （「未送达重发」复用失败尝试的 uuid，runtime 按 clientUuid 幂等防已受理回执丢失双发）；
-    // 缺省 undefined = 既有生成路径逐字节不变（桌面消费方零改动）。注入值须为 `u-<uuid>`
-    // 形态（与 runtime 签发入口 isMessageClientUuid 校验同谓词），由调用方（壳层 Composer）
-    // 以 randomUuid 构造，形态失配在 wire 边界拒收。
-    const clientUuid = clientUuidOverride ?? issueMessageClientUuid()
+  async function submitNewMessage(sid: string, segments: Segment[], promptText: string, intent?: 'interrupt-at-turn-boundary' | 'after-run'): Promise<string> {
+    // [消息域重构] 提交链 = submitDelivery → 回执 messageId → appendUser(messageId)：
+    // 消息身份由 runtime 签发（intent-07），renderer 不再预发号（u- 发号器已删）；受理回执
+    // 的 messageId 同拍上屏气泡（气泡 id = 领域 id），后续撤回/编辑 target 同源。
+    // [HISTORICAL] 发号器本地生成的理由（移动壳 LAN http 下 crypto.randomUUID 缺席）已随
+    // 发号器删除消亡——renderer 侧不再有任何 id 生成路径。
     ensureStreamSubscription(sid, chat, session, subDeps)
-    // S4：复用调用方算过的 promptText，避免 submitSegments 内部再调一次 segmentsToPrompt。
-    const reply = await submitSegments(sid, segments, clientUuid, promptText, intent)
-    applyAcceptedSubmit(chat, sid, segments, clientUuid, reply)
-    return clientUuid
+    // S4：复用调用方算过的 promptText，避免内部再调一次 segmentsToPrompt。
+    const reply = await submitSegments(sid, segments, promptText, intent)
+    applyAcceptedSubmit(chat, sid, segments, reply.messageId, reply)
+    return reply.messageId
   }
 
   /**
@@ -1451,12 +1206,10 @@ export function createUseChat(deps: UseChatDeps) {
    *
    * 显式接收 sessionId：双 panel 下 Composer 各自有独立 sessionId（panel leaf 绑定），
    * send 目标由调用方传入，不读全局 session.activeId（否则 standby panel 发消息会串到 active panel）。
-   *
-   * [remote-use-mobile-v2 §7.1] options.clientUuid（可选）：调用方注入幂等键——「未送达重发」
-   * 复用失败尝试的 uuid（runtime 按 clientUuid 幂等，防已受理回执丢失导致双投）；缺省 undefined
-   * = 内部生成（既有路径，桌面消费方零改动）。注入值须 `u-<uuid>` 形态（调用方以 randomUuid 构造）。
+   * [消息域重构] options.clientUuid 幂等键注入面已删：消息身份由 runtime 签发，无客户端
+   * 幂等键（回执丢失重发按新消息，已知取舍——design-decisions §1 exclusions 7）。
    */
-  async function send(sessionId: string, segments: Segment[], options?: { clientUuid?: string }): Promise<boolean> {
+  async function send(sessionId: string, segments: Segment[]): Promise<boolean> {
     const sid = sessionId
     if (segments.length === 0) return true
     // `@` 定向分流（composer-symbol-system §3.3.4/§3.3.7）：含 subagent 段的消息改走
@@ -1483,7 +1236,7 @@ export function createUseChat(deps: UseChatDeps) {
     // 错误气泡（乐观回滚已由 submitNewMessage catch 完成）——再弹 toast 属同一失败
     // 双提示，抑制；transport 级（断连/超时/未知码）保守 toast 兜底。
     try {
-      await submitNewMessage(sid, segments, promptText, options?.clientUuid)
+      await submitNewMessage(sid, segments, promptText)
       return true
     } catch (e) {
       if (isTransportLevelFailure(e, [BLOCKED_CLASSIFIED_CODE])) {
@@ -1540,7 +1293,7 @@ export function createUseChat(deps: UseChatDeps) {
     ensureStreamSubscription(sid, chat, session, subDeps)
     try {
       if (subagentSeg.subagentId) {
-        // 已开 subagent 追问（§3.1.3 场景 1）：message 定向，subagentId 是浮层选中 record id
+        // 已开 subagent 追问（§3.1.3 场景 1）：message 定向，subagentId 是浮层选中子代理 id
         await deps.chatApi.subagentAction(sid, 'message', {
           subagentId: subagentSeg.subagentId,
           text,
@@ -1575,7 +1328,7 @@ export function createUseChat(deps: UseChatDeps) {
    *
    * 显式接收 sessionId：与 send 同理，per-panel 隔离。
    */
-  async function followUp(sessionId: string, segments: Segment[], clientUuid?: string): Promise<boolean> {
+  async function followUp(sessionId: string, segments: Segment[]): Promise<boolean> {
     const sid = sessionId
     if (segments.length === 0) return true
     const promptText = segmentsToPrompt(segments)
@@ -1583,14 +1336,13 @@ export function createUseChat(deps: UseChatDeps) {
 
     // 非活跃（含空窗期）退化为普通发送，避免 Alt+⏎ 死键（失败信号原样透传 send 契约）
     if (!chat.isActive(sid)) {
-      return send(sid, segments, clientUuid !== undefined ? { clientUuid } : undefined)
+      return send(sid, segments)
     }
 
     try {
       // B1：followUp 意图透传内核（'after-run' = 本轮停处延展，结束后另起一轮）——
       // u3b 统一提交后这是 followUp 通路与 send 的唯一行为差（修复桌面 Alt+Enter 死键）。
-      // clientUuid 透传（S2-FOLLOWUP：幂等键跟随 send 契约，回执丢失重发不双投）
-      await submitNewMessage(sid, segments, promptText, clientUuid, 'after-run')
+      await submitNewMessage(sid, segments, promptText, 'after-run')
       return true
     } catch (e) {
       // toast 抑制判别同 send（D4-2）：message_blocked = runtime 已广播错误气泡，
@@ -1800,35 +1552,34 @@ export function createUseChat(deps: UseChatDeps) {
    *
    * 显式接收 sessionId：编辑可发生在非 active 的 standby panel，不能依赖全局 activeId。
    *
-   * 孤立 sidecar 条目：editAndResend 写新 clientUuid 条目，旧消息（truncateFrom 截断的）
-   * 的 sidecar 条目残留。不影响功能（重开按 piEntryId→clientUuid 精确匹配，孤立条目不引用），
-   * 占少量磁盘（~200B/条）。完整清理随 session 删除/压缩统一治理（YAGNI，不在本函数做）。
+   * 孤立 sidecar 条目：editAndResend 受理后 runtime 以新 messageId 写 sidecar 新条目，旧消息
+   * （truncateFrom 截断的）的 sidecar 条目残留。不影响功能（重开按 messageId/piEntryId 精确
+   * 匹配，孤立条目不引用），占少量磁盘（~200B/条）。完整清理随 session 删除/压缩统一治理
+   * （YAGNI，不在本函数做）。
    */
   async function editAndResend(sessionId: string, userMessageId: string, segments: Segment[]): Promise<boolean> {
     const promptText = segmentsToPrompt(segments)
     if (!promptText.trim() || chat.isActive(sessionId)) return true
-    // 双态路由判定（[MF-1-4] findDeliveryEntry 单一实现，撤回 D6 路由同款谓词）
+    // 双态路由判定（[MF-1-4] findDeliveryEntry 单一实现，撤回 D6 路由同款谓词；target 语义
+    // = runtime messageId / pi entryId 双空间，[消息域重构] live 态已统一为 messageId）
     const pendingEntry = findDeliveryEntry(sessionId, userMessageId)
     if (pendingEntry && pendingEntry.state !== 'delivered') {
       return editAndResendPendingTarget(sessionId, userMessageId, segments, promptText)
     }
     // ── 树回退路径（已送达 / 无内核条目目标）────────────────────────────────────
     ensureStreamSubscription(sessionId, chat, session, subDeps)
-    // 乐观截断（P1：RPC 发出前同步切片——成功路径与现状 submitNewMessage 序列同构，不引入
+    // 乐观截断（P1：RPC 发出前同步切片——成功路径与 submitNewMessage 序列同构，不引入
     // reply/事件竞态；reply 与 message_end(user) 异通道无顺序契约，reply 后截断可能切掉已
     // 入流的新 user）
     chat.truncateFrom(sessionId, userMessageId, true)
-    // 新消息 clientUuid（内核条目 id / 出站标记身份源，与 send 同源生成）
-    const clientUuid = issueMessageClientUuid()
-    // 段准备与 send 同源（sidecar + msg-id-mapper 标记，富消息重开 badge 回填不降级）
-    const { markedPromptText, needsBackfill } = prepareSubmitPayload(deps, sessionId, segments, clientUuid, promptText)
     try {
+      // [消息域重构] 新消息 id 由 runtime 签发：RPC 不再传本地生成的 clientUuid，受理回执
+      // reply.submit.messageId 即新气泡 id（与 send 通路同源）。
       const reply = await deps.chatApi.editAndResend(
         sessionId,
         userMessageId,
-        markedPromptText,
-        clientUuid,
-        needsBackfill ? segments : undefined,
+        promptText,
+        segments,
       )
       if (!reply.edited) {
         // 领域失败臂（busy / no-mapping / extension-missing / nav-failed / pi-reclaimed /
@@ -1837,9 +1588,8 @@ export function createUseChat(deps: UseChatDeps) {
         await convergeEditResendReplyFailure(reply, sessionId, chat, deps, promptText)
         return false
       }
-      // 成功：受理记账（applyAcceptedSubmit 与 send 共用单源；reply.submit 是 delivery.submit
-      // 同构受理回执，isCommand 命令登记等语义自动继承）
-      applyAcceptedSubmit(chat, sessionId, segments, clientUuid, reply.submit)
+      // 成功：受理记账（applyAcceptedSubmit 与 send 共用单源；气泡 id = reply.submit.messageId）
+      applyAcceptedSubmit(chat, sessionId, segments, reply.submit.messageId, reply.submit)
       // 成功后一次 reconcileHistory（A-01-03 wave-1 修复，数据驱动收敛）：乐观截断后并发二次
       // 编辑的 busy 收敛重拉可能早于首次回退落盘，把旧消息按陈旧基线补回分区（界面显示模型
       // 看不到的旧消息）。成功路径原本无收敛点（下次切会话/重开才收敛）——reply 到达即重拉
@@ -2005,13 +1755,11 @@ export function createUseChat(deps: UseChatDeps) {
       streamSubscriptions.delete(sessionId)
     }
     // [u4d] 截断窗口状态由下方 chat.disposeSession 内统一清理（store 分区），无需单独清
-    // [投递所有权内核 u3b] 清内核派生视图 + morph 段（session 已销毁，帧/回执不再有意义）
+    // [投递所有权内核 u3b] 清内核派生视图 + derived view（session 已销毁，帧/回执不再有意义）
     clearDeliveryProjection(sessionId)
     // [消息投递可靠性 A-bash] 帧观测计数随 session 销毁回收（防 Map 永久增长 + 跨 session 误判）
     bashTerminalFrameCounts.delete(sessionId)
-    // [pi1-disposition-chat-flow U2] 命令条目登记表随 session 销毁回收（session 已删除，
-    // handled/孤儿清除不再有意义）
-    handledDeliveryTargets.delete(sessionId)
+    // [消息域重构退役] 命令条目登记表随 session 销毁回收的清理点已随登记表删除。
     // wave:renderer-subscribe：清除 MessageBus 订阅状态（SubscriptionState）。
     // 与 streamSubscriptions.delete 配对——session 删除后若不清，routeInbound 的 gap 检测
     // 仍会读残留 state（lastSeenSeq 基线 stale），且 Map 永久增长。
@@ -2113,7 +1861,7 @@ function readPartitionKeys(chat: ChatStoreInstance): Set<string> {
  * 逐个删除全同步），单线程同步执行内无并发窗口，差集即被驱逐集合（含联动驱逐的派生键）。
  * [缺陷 A 修复确认] 未 touch 主分区（无 sessionLastAccessed 记录）现按 lastAccessed=0
  * 最旧候选参与淘汰——差集自动覆盖这类分区（驱逐发生 → before 有、after 无），退订与
- * 停发 RPC 对它们同样生效，无需本函数额外判定。派生键（subagent:/agentcall: 前缀）无订阅
+ * 停发 RPC 对它们同样生效，无需本函数额外判定。派生键（subagent: 前缀）无订阅
  * 簿记（ensureStreamSubscription 只以真实 sid 调用），跳过——簿记失效是 no-op，退订是纯冗余 RPC。
  *
  * 与 disposeSession（删除路径）的分工：disposeSession 走 clearSubscription 全清（session

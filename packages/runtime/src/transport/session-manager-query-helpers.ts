@@ -39,7 +39,7 @@ export const MESSAGE_MANAGE_MISSING_ERROR =
 const SEND_REJECTED_HINT =
   'delivery rejected — nothing was queued (no promise created); resolve the cause, then resending the same content is safe'
 const SEND_QUEUED_HINT =
-  'delivery promise kept in queue; redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content, it would be delivered twice'
+  'delivery promise kept in outbox; redelivery is owned by outbox startup verification (same-id resend) — do not resend the same content, it would be created as a new message'
 
 const CROSS_SEND_SOURCE_LABEL_MAX_CHARS = 200
 
@@ -128,9 +128,9 @@ export function formatSendDispatchFailure(params: {
     if (armedNotifyId !== undefined) claims?.disarmDeliveryFailed(parentSessionId, armedNotifyId)
     return { error: TARGET_NOT_FOUND_ERROR, hint: TARGET_NOT_FOUND_HINT }
   }
-  console.warn('[session-manager] send dispatch failed; promise kept for replay (D9), sid=', sessionId, message)
+  console.warn('[session-manager] send dispatch failed; promise kept in outbox, sid=', sessionId, message)
   return {
-    error: `delivery accepted and queued, outbound send failed (${message}); redelivery is owned by replay reconciliation (process restart / session_start delta) — do not resend the same content (it would be delivered twice)`,
+    error: `delivery accepted and queued, outbound send failed (${message}); the pending record persists in the outbox and is redelivered by startup verification (same id) — do not resend the same content (it would be created as a new message)`,
     hint: SEND_QUEUED_HINT,
   }
 }

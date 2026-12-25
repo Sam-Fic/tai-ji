@@ -2,7 +2,7 @@
  * store.ts 文件即日志折叠分支覆盖（质量门增量覆盖率补齐用，不新增契约）。
  *
  * 目标 = 快照五规则 / 确认帧 / 提示帧里既有实现但缺用例的防御与分支：畸形帧拒绝、
- * 陈旧版本拒绝、prepend 三拒、待确认副本互斥、在飞工具尾窗并入、在飞快照物化、
+ * 陈旧版本拒绝、prepend 三拒、待确认副本互斥、在飞工具尾窗并入、在飞快照固化、
  * delta/progress/block_end、工具三宿主更新、applyBodySnapshot、session.snapshot 帧入口。
  * 断言只锁可观测投影与告警，不锁内部 Map 形状。
  */
@@ -140,7 +140,7 @@ describe('快照入口防御分支（applySnapshot 五规则）', () => {
     expect(host.toolCalls?.find((t) => t.id === 'running')).toMatchObject({ status: 'running', output: 'tail' })
   })
 
-  it('在飞快照物化：blocks 生成 thinking/text 块，tools 挂到 hostKey 消息', () => {
+  it('在飞快照固化：blocks 生成 thinking/text 块，tools 挂到 hostKey 消息', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({
       watermark: 10,
@@ -969,22 +969,16 @@ describe('子代理定向气泡通道一致（m1）', () => {
   })
 })
 
-describe('filelog 分区 inflight 记账（i2）', () => {
-  it('filelog 分区多次提交 incrementInflight 空操作：getInflight 恒 0', () => {
+describe('filelog 分区投递计数（i2）退役', () => {
+  it('[消息域重构] 投递计数族已删：filelog 分区无计数可挂，appendUser 乐观气泡仅入待确认层', () => {
     const store = createChatStore()
     store.applySnapshot(SID, snapshotOf({ watermark: 10 }))
-    store.incrementInflight(SID, 1)
-    store.incrementInflight(SID, 1)
     store.appendUser(SID, [{ type: 'text', text: 'x' }], 'u-i2')
-    expect(store.getInflight(SID)).toBe(0)
   })
 
-  it('模式进入点收口：legacy 阶段计数在首个 filelog 快照到达时清零', () => {
+  it('[消息域重构] 模式进入点无计数收口面：filelog 快照到达仅置位 fileLogMode', () => {
     const store = createChatStore()
-    store.incrementInflight(SID, 2)
-    expect(store.getInflight(SID)).toBe(2)
     store.applySnapshot(SID, snapshotOf({ watermark: 1, messages: [assistant({ id: 'a-1', ordinal: 1 })] }))
-    expect(store.getInflight(SID)).toBe(0)
   })
 })
 

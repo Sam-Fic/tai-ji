@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import { SESSION_MANAGER_MARKER } from './marker'
 import { ASK_USER_MARKER } from '../ask-user/marker'
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { createRequire } from 'node:module'
+import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../test-guard/integration-gate'
 import { GUI_WIDGET_MARKER } from '../../core/markers'
 import type {
   SessionManagerAction,
@@ -315,5 +320,41 @@ describe('U2 delete/archive params 检查（isSessionIdParams 同形态）', () 
   it('多余字段放行（对齐 abort 检查现状形态：仅 watch 是封闭单键）', () => {
     expect(isSessionManagerDeleteParams({ sessionId: 'child-1', extra: 'x' })).toBe(true)
     expect(isSessionManagerArchiveParams({ sessionId: 'child-1', extra: 'x' })).toBe(true)
+  })
+})
+
+const PKG_DIR = resolve(__dirname, '../../..')
+const INDEX_TS = resolve(PKG_DIR, 'src/index.ts')
+const require = createRequire(import.meta.url)
+const NODE = process.execPath
+const TSC_BIN = require.resolve('typescript/bin/tsc')
+
+/**
+ * U1-A1: marker 常量 + 请求/结果 schema 类型 + 审计 entry schema 单一 SSOT
+ *
+ * 验证：
+ * 1. tsc --noEmit 编译通过——挂集成门控（TAIJI_TEST_INTEGRATION）：整包编译属
+ *    「测试内跑编译器」（整治判据 e 类，docs/TEST-STRATEGY.md「新写测试判据」节），
+ *    且本包无其他机器承载（`extensions:typecheck` 只覆盖 extensions/ 目录、
+ *    CI typecheck job 无本包步骤），删除会失去唯一类型门禁，故保留但本地默认跳过
+ * 2. index.ts 导出 SESSION_MANAGER_MARKER（纯逻辑，默认组常驻）
+ */
+describe('U1-A1 marker 常量 + 请求/结果 schema 类型 + 审计 entry schema 单一 SSOT', () => {
+  it.skipIf(!INTEGRATION_TESTS_ENABLED)(
+    `U1-A1 tsc --noEmit 编译通过${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`,
+    () => {
+      expect(() => {
+        execFileSync(NODE, [TSC_BIN, '--noEmit'], {
+          cwd: PKG_DIR,
+          stdio: 'pipe',
+        })
+      }).not.toThrow()
+    },
+    30_000,
+  )
+
+  it('U1-A1 index.ts 导出 SESSION_MANAGER_MARKER', () => {
+    const content = readFileSync(INDEX_TS, 'utf-8')
+    expect(content).toContain('SESSION_MANAGER_MARKER')
   })
 })

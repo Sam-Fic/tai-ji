@@ -39,11 +39,13 @@
  *   node scripts/test-growth-gate.mjs --calibrate [--rounds <n>] [--only <pkg,...>]
  *   node scripts/test-growth-gate.mjs --check-snapshot --base <ref>
  *
- * --accept（上调放宽）语义：必须与 --reason（裁决理由）和 --accept-keys（指定包）组合，
- * 由用户裁决后人工执行（形态见 AGENTS.md 测试节）；效果 = 把指定包条目覆写为本次测量
+ * --accept 语义：必须与 --reason（裁决理由）和 --accept-keys（指定包）组合，由执行 agent
+ * 人工执行（形态见 AGENTS.md 测试节）；效果 = 把指定包条目覆写为本次测量
  * （cpuSeconds.range 字段置 0，阈值回落地板口径）并追加 _meta.updates 留痕。常规运行
  * （无 accept）不写快照；首见包 / 零收集转非零判 FAIL 并输出一行 `needs-human: <原因>`
- * （跨仓 workflow 据此短路 fixer），不自动登记基线。
+ * （跨仓 workflow 据此短路 fixer），门自身不自动登记基线。登记与放宽的裁决分野：首见包
+ * 登记 = 建基线非放宽，执行 agent 确认该包测试耗时已正面收敛后直接执行（2026-12-22
+ * 裁决，不逐次问用户）；既有包基线上调 = 真放宽，须用户裁决。
  *
  * --calibrate（校准轮，生成/续测基线快照；与 --base / --accept 族 / --check-snapshot 互斥）：
  *   清单 = 全部带 test script 的 workspace 包（前缀族与 packageForFile 同源）；逐包 N 连测
@@ -112,7 +114,7 @@ const COLLECTION_ENV_KEYS = ['TAIJI_TEST_INTEGRATION', 'TAIJI_TEST_DOMAIN']
 
 // quality-gates 接线消费：从门输出区分 PASS 与 SKIP（exit 0 的两种语义）
 export const STATUS_RE = /^\[test-growth-gate\] status=(PASS|SKIP|FAIL)/m
-// needs-human 标记：首见包 / 零收集转非零等需人工裁决类 FAIL；跨仓 workflow 据此短路 fixer
+// needs-human 标记：非修复 agent 可解类 FAIL；跨仓 workflow 据此短路 fixer——首见包由执行 agent 正面登记基线后重跑（2026-12-22 裁决），零收集转非零需人工裁决
 export const NEEDS_HUMAN_RE = /^\[test-growth-gate\] needs-human: /m
 
 // 放宽指引统一措辞：只给语义与去向，不给可复制命令（防自动化 agent 自抄自放宽）
@@ -848,13 +850,13 @@ function selectGatePackages(deps, changedFiles, line) {
   return { selected, noScriptPkgs, toMeasure }
 }
 
-/** 需人工裁决判定：零收集登记漂移 / 首见包无基线；有基线则阈值判定。 */
+/** 非 fixer 可解判定：零收集登记漂移（需人工裁决）/ 首见包无基线（执行 agent 正面登记基线，2026-12-22 裁决）；有基线则阈值判定。 */
 function needsHumanOrJudge(pkg, current, baseline, skipRegistered) {
   if (skipRegistered.has(pkg)) {
     return { needsHuman: `包 ${pkg} 校准时登记零收集（_meta.skipPkgs），本轮出现非零收集——收集集合漂移，需人工裁决` }
   }
   if (!baseline) {
-    return { needsHuman: `首见包 ${pkg} 无基线条目（快照无记录）——增长门不自动登记基线，需人工裁决` }
+    return { needsHuman: `首见包 ${pkg} 无基线条目（快照无记录）——由执行 agent 正面登记基线（先确认该包测试耗时已正面收敛，明显浪费先优化再登记；建基线非放宽，2026-12-22 裁决不逐次问用户），登记并 commit 快照后重跑本门；禁止并走/删除测试规避登记` }
   }
   return { judge: judgePackage(current, baseline) }
 }

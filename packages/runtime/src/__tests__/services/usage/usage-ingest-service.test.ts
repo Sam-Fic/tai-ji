@@ -144,7 +144,7 @@ describe('ingestSync subagent 源（存储树现役布局，DG-MF-1）', () => {
     )
     writeFileSync(
       join(recordsDir, 'run.json'),
-      JSON.stringify({ createdAt: 1796100000000, parentRunId: 'wf-1', rootSessionId: SID }),
+      JSON.stringify({ createdAt: 1796100000000, parentRunId: 'wf-1', mainSessionId: SID }),
     )
     const r = await ingestSync()
     expect(r.counters.appended).toBeGreaterThanOrEqual(1)

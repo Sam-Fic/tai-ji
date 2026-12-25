@@ -215,8 +215,8 @@ describe('ActivityStrip · 四类状态各自渲染（P1）', () => {
 
 describe('ActivityStrip · 横线分隔行族形态（compacting 降级回归 + D3 增强规格 / A4+A7）', () => {
   /** 构造派生视图条目（lane/state 双维决定是否计入待发 chip） */
-  function entry(clientUuid: string, state: DeliveryFrameEntry['state'], lane: DeliveryFrameEntry['lane']): DeliveryFrameEntry {
-    return { clientUuid, preview: clientUuid, state, lane }
+  function entry(messageId: string, state: DeliveryFrameEntry['state'], lane: DeliveryFrameEntry['lane']): DeliveryFrameEntry {
+    return { messageId, preview: messageId, state, lane }
   }
 
   it('compacting 行降级回归横线分隔行族：content-col/system-notice 保留、无通栏带痕迹、两条渐隐横线', async () => {
@@ -399,7 +399,7 @@ describe('ActivityStrip × MessageStream 集成 · 迁移收尾（P4）', () => 
     const wrapper = await mountStream(SID)
     const chat = useChatStore()
     // 制造 dispatching 空窗的对话流形态：user 已入流（空 turn，assistants=[]）、message_start 未到
-    chat.appendUser(SID, [{ type: 'text', text: '刚发出的消息' }])
+    chat.appendUser(SID, [{ type: 'text', text: '刚发出的消息' }], 'm-activity-1')
     chat.setOccupancy(SID, { turn: 'dispatching', compacting: false, bash: false })
     await nextTick()
     await nextTick()

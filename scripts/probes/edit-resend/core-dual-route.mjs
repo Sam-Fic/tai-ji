@@ -64,11 +64,11 @@ function buildHarness({ deliveryEntries = [] } = {}) {
     },
     editAndResend: async (...args) => {
       calls.editAndResend.push(args)
-      return { sessionId: sid, edited: true, submit: { clientUuid: 'u-tree', state: 'in-flight', lane: 'direct' } }
+      return { sessionId: sid, edited: true, submit: { messageId: 'u-tree', state: 'in-flight', lane: 'direct' } }
     },
     submitDelivery: async (...args) => {
       calls.submitDelivery.push(args)
-      return { clientUuid: 'u-resend', state: 'in-flight', lane: 'direct' }
+      return { messageId: 'u-resend', state: 'in-flight', lane: 'direct' }
     },
     getHistory: async () => ({ messages: [], truncated: false, loadedTurns: 1, totalTurnsEstimate: 1 }),
     streamSubscribe: (s, h) => {
@@ -78,7 +78,6 @@ function buildHarness({ deliveryEntries = [] } = {}) {
   }
   const deps = {
     chatApi,
-    writeSegments: async () => undefined,
     getChatStore: () => chat,
     getSessionStore: () => ({ applySnapshot: () => {}, revive: () => {} }),
     getLiveStateStore: () => ({ applyLiveState: () => {}, liveStateOf: () => undefined, removeLiveState: () => {} }),
@@ -106,7 +105,7 @@ function buildHarness({ deliveryEntries = [] } = {}) {
   return {
     sid, chat, calls, submitEdit, dispose,
     partitionText: () => JSON.stringify(chat.getMessages(sid)),
-    inflight: () => chat.getInflight(sid),
+    pendingSend: () => chat.isPendingSend(sid),
   }
 }
 
@@ -124,7 +123,7 @@ function buildHarness({ deliveryEntries = [] } = {}) {
     const result = await h.submitEdit()
     const cancelCalled = h.calls.cancel.length === 1 && h.calls.cancel[0].clientUuid === TARGET_UUID
     const treeRpcNotCalled = h.calls.editAndResend.length === 0
-    const normalSendAccepted = h.calls.submitDelivery.length === 1 && h.inflight() === 1
+    const normalSendAccepted = h.calls.submitDelivery.length === 1 && h.pendingSend() === true
     perState.push({ state: st.state, result: result === true, cancelCalled, treeRpcNotCalled, normalSendAccepted })
     h.dispose()
     resetChatModuleStateForTest()
@@ -147,8 +146,8 @@ function buildHarness({ deliveryEntries = [] } = {}) {
       && h.calls.editAndResend[0][0] === h.sid
       && h.calls.editAndResend[0][2] === `EDITED-MSG-9d2f 编辑后的文本`
     const cancelNotCalled = h.calls.cancel.length === 0
-    // 树回退路径成功臂：applyAcceptedSubmit 受理记账（新气泡上屏 + inflight 记账）
-    const accepted = h.inflight() === 1
+    // 树回退路径成功臂：applyAcceptedSubmit 受理记账（新气泡上屏 + pendingSend 记账）
+    const accepted = h.pendingSend() === true
     perVariant.push({ label: v.label, result: result === true, treeRpcCalled, cancelNotCalled, accepted })
     h.dispose()
     resetChatModuleStateForTest()

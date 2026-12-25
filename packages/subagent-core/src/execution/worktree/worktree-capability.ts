@@ -3,21 +3,21 @@
 // worktree 隔离能力（设计 v13.1「附加能力：worktree 隔离」）——挂点三口契约 + 现有
 // WorktreeManager 的适配实现。
 //
-// 为什么是「能力」而不是 record 字段：隔离是 spawn 的**可选附加能力**，随会话不随执行。
+// 为什么是「能力」而不是子代理字段：隔离是 spawn 的**可选附加能力**，随会话不随执行。
 // 现状把三件生命周期动作散在派发段（create + 回填 record.worktreeHandle）、终态收尾
-// （finalize-record Step0/3b 的 collectPatch + cleanup）与归档链（archiveWorktreeResources）
-// 里，record 因此被迫持有 worktreeHandle/patchFile/hadWorktree 三个内存字段。本文件的
+// （subagent-finalize Step0/3b 的 collectPatch + cleanup）与归档链（archiveWorktreeResources）
+// 里，子代理因此被迫持有 worktreeHandle/patchFile/hadWorktree 三个内存字段。本文件的
 // 契约把「谁决定、谁执行、按什么顺序」收进一个模块，调用方只拿 cwd 与两个边沿回调：
 //
 //   workingDirOf(sessionId)                   执行目录（创建 / 复用 / 重建）
 //   onExecutionSettled(sessionId, stopReason) 执行落定（patch 存档 + 保留/清理的唯一决策点）
 //   release(sessionId)                        归档自清理（patch 前移序 + 清理 + 解绑）
 //
-// 本波只落契约与适配器，**不改 record 字段、不改现有消费方**（迁移随 C 档拆解波次执行）；
+// 本波只落契约与适配器，**不改子代理字段、不改现有消费方**（迁移随 C 档拆解波次执行）；
 // 适配器语义对齐现有三处实现，使迁移是「换调用点」而不是「改语义」。
 //
 // 状态自持（设计原文）：「曾有隔离」的持久事实 = 会话 identity 条目的 worktree 标志，
-// 由调用方注入读取（本模块不碰 record / 不碰持久化格式）；运行期绑定（sessionId →
+// 由调用方注入读取（本模块不碰子代理 / 不碰持久化格式）；运行期绑定（sessionId →
 // handle）在本模块内存表自持，跨重启 / 归档恢复由 `reconstruct` 自查重建。
 
 import { bestEffort } from "../assembly/best-effort.ts";
@@ -28,7 +28,7 @@ import type { WorktreeRebuildOutcome } from "./worktree-manager.ts";
  * worktree 隔离能力的挂点契约（设计 v13.1 三口）。
  *
  * 键 = sessionId（C 档单 id 收敛前实现键即 record.id——两者同值，见 run/impact 开放点 5）。
- * 三个方法都不接收 record：能力不读模型字段，只吃 sessionId 与（落定时的）停止原因。
+ * 三个方法都不接收子代理：能力不读模型字段，只吃 sessionId 与（落定时的）停止原因。
  */
 export interface WorktreeCapability { // oe-exempt:20261209:wip:设计 v13.1「worktree 隔离」三口挂点契约本体——消费方接线随波 3（D1/C 档拆解）执行，届时按第二实现形态复核是否仍需独立接口
   /**

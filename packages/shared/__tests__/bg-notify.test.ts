@@ -89,14 +89,14 @@ describe('parseBgNotifyDetails', () => {
     expect(rec.endedAt).toBeUndefined()
     expect(rec.patchFile).toBeUndefined()
     expect(rec.closedReason).toBeUndefined()
-    expect(rec.round).toBeUndefined()
+    expect(rec.turn).toBeUndefined()
   })
 
-  it('running 状态（对话模式轮次完成）+ round 字段正常解析', () => {
-    const runningRecord = { id: 'r1', status: 'running', agent: 'coder', startedAt: 100, round: 3, result: 'Round 3 done.' }
+  it('running 状态（对话模式轮次完成）+ turn 字段正常解析', () => {
+    const runningRecord = { id: 'r1', status: 'running', agent: 'coder', startedAt: 100, turn: 3, result: 'Round 3 done.' }
     const rec = parseBgNotifyDetails(runningRecord) as BgNotifyRecord
     expect(rec.status).toBe('running')
-    expect(rec.round).toBe(3)
+    expect(rec.turn).toBe(3)
     expect(rec.result).toBe('Round 3 done.')
     expect(rec.closedReason).toBeUndefined()
   })
@@ -129,7 +129,7 @@ describe('parseBgNotifyDetails', () => {
       endedAt: 'later',
       patchFile: {},
       closedReason: true,
-      round: '3',
+      turn: '3',
     }) as BgNotifyRecord
     expect(rec.model).toBeUndefined()
     expect(rec.result).toBeUndefined()
@@ -137,7 +137,7 @@ describe('parseBgNotifyDetails', () => {
     expect(rec.endedAt).toBeUndefined()
     expect(rec.patchFile).toBeUndefined()
     expect(rec.closedReason).toBeUndefined()
-    expect(rec.round).toBeUndefined()
+    expect(rec.turn).toBeUndefined()
   })
 
   it('record 属性写入顺序锁定（JSON.stringify 依赖属性序，重排即 WS 帧/落盘字节漂移）', () => {
@@ -152,8 +152,8 @@ describe('parseBgNotifyDetails', () => {
       endedAt: 2,
       patchFile: 'p',
       closedReason: 'c',
-      outcome: 'failed',
-      round: 1,
+      turnOutcome: 'failed',
+      turn: 1,
       notifyId: 'x',
     }) as BgNotifyRecord
     expect(Object.keys(rec)).toEqual([
@@ -167,26 +167,26 @@ describe('parseBgNotifyDetails', () => {
       'endedAt',
       'patchFile',
       'closedReason',
-      'outcome',
-      'round',
+      'turnOutcome',
+  'turn',
       'notifyId',
     ])
   })
 
-  it('closed 通知的 outcome / notifyId 写侧字段透传（与 subagent-core notifier 实装对齐）', () => {
+  it('closed 通知的 turnOutcome / notifyId 写侧字段透传（与 subagent-core notifier 实装对齐）', () => {
     const rec = parseBgNotifyDetails({
       id: 'r3',
       status: 'closed',
       agent: 'coder',
       startedAt: 100,
       closedReason: 'gc',
-      outcome: 'failed',
-      round: 2,
+      turnOutcome: 'failed',
+      turn: 2,
       notifyId: 'r3:2',
     }) as BgNotifyRecord
-    expect(rec.outcome).toBe('failed')
+    expect(rec.turnOutcome).toBe('failed')
     expect(rec.notifyId).toBe('r3:2')
-    expect(rec.round).toBe(2)
+    expect(rec.turn).toBe(2)
   })
 
   it('outcome 非法值 → 不写入（字面量校验 === 链与联合对齐）；running 通知语义上无 outcome', () => {
@@ -195,8 +195,8 @@ describe('parseBgNotifyDetails', () => {
       status: 'closed',
       agent: 'coder',
       startedAt: 100,
-      outcome: 'succeeded',
+      turnOutcome: 'succeeded',
     }) as BgNotifyRecord
-    expect(rec.outcome).toBeUndefined()
+    expect(rec.turnOutcome).toBeUndefined()
   })
 })

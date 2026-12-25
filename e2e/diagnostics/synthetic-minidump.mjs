@@ -16,7 +16,7 @@
  * 运行，不 import 产品测试代码）。
  *
  * 每个生成函数返回 { buffer, expect }：buffer 是合成 dump 字节；expect 是合成真值
- * （写入注解的原值 + 按回填模块推导规则的 journal 行字段期望），断言侧与回填行
+ * （写入注解的原值 + 按回填模块推导规则的运行日志行字段期望），断言侧与回填行
  * minidumpSummary / layer / reason 逐字段比对——不只断「有回填」（P-07-2）。
  * layer 推导规则（minidump-backfill.ts，ptype 注解在场时）：ptype === 'browser' →
  * 'main'，否则 'renderer'，layerBasis 不写；reason：v8OomLocation 在场 → 'oom'。
@@ -50,7 +50,7 @@ function annotationEntry (key, value, padByte = 0) {
 }
 
 /**
- * journal 行字段期望（回填模块的推导规则，与 minidump-backfill.ts 同步维护）：
+ * 运行日志行字段期望（回填模块的推导规则，与 minidump-backfill.ts 同步维护）：
  * layer 由 ptype 派生（'browser' → 'main'，其余 → 'renderer'）；reason 由
  * v8OomLocation 在场性派生（在场 → 'oom'，缺席 → 'minidump'）。
  */
@@ -88,7 +88,7 @@ export function buildAlignedMinidump ({ ptype, pid, oomLocation, oomStack, padBy
 
 /**
  * 形态 B 合成 dump（文本 k=v 第二夹具）。每个键起于行边界（前一字节 \n < 0x20 或文件头），
- * 值读到下一控制字符；注入值不含控制字符（journal 断言逐字往返的前提）。
+ * 值读到下一控制字符；注入值不含控制字符（运行日志断言逐字往返的前提）。
  */
 export function buildTextMinidump ({ ptype, pid, oomLocation, oomStack } = {}) {
   requireArgs({ ptype, pid, oomLocation, oomStack })

@@ -24,8 +24,8 @@
  * session 归属存 runtime sidecar `<sessionFile>.project.json`（磁盘权威，删除 session
  * 归属自动消失，fork 继承父归属）。
  *
- * 历史背景：早期实现把 Workspace 物化成 Project.workspaces[]（目录集合）并用 cwd 匹配
- * 过滤 session，后按用户语义修正为 session 直接关联。教训：展示聚合概念不要物化成模型。
+ * 历史背景：早期实现把 Workspace 固化成 Project.workspaces[]（目录集合）并用 cwd 匹配
+ * 过滤 session，后按用户语义修正为 session 直接关联。教训：展示聚合概念不要固化成模型。
  */
 export interface Project {
   id: string

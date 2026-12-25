@@ -31,7 +31,7 @@ import {
 	type WorkflowEntry,
 } from "@zhushanwen/subagent-core";
 
-import { collapseToSingleLine } from "../workflow2/untrusted-text.ts";
+import { collapseToSingleLine } from "../workflow/untrusted-text.ts";
 import { createResourceListInjector } from "./resource-list-injector.ts";
 
 /**

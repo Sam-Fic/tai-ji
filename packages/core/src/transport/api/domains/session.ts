@@ -8,7 +8,8 @@
  * 注：ServerMessage(id) → pending.resolve 的回灌由 features 层 dispatcher 串联（Wave 3）。
  *      mock 模式下不走本域（api/index 切到 mock 门面）。
  */
-import type { SessionSummary, SessionGroup, SessionSurface, SubagentRecord, WorkflowRunRecord, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, WorkflowRunEventsReply, WorkflowDagReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason } from '@taiji/shared'
+import type { ModelSelection } from '@taiji/shared/workflow-next'
+import type { SessionSummary, SessionGroup, SessionSurface, Subagent, Message, BatchDeleteResult, ServerMessageMap, ThinkingLevel, ImportCandidatesRequest, ImportCandidatesReply, ImportRequest, ImportReply, SessionRevokeMessageReply, SubagentEngineDefaultModelMutationReply, ArchiveSummary, SessionArchiveReply, SessionPurgeArchiveBatchReply, ResyncReason, ModelTierInput, WorkflowActionVerb } from '@taiji/shared'
 import { PI_THINKING_LEVELS } from '@taiji/shared'
 import { command } from '../request'
 import { send } from '../../ws-client'
@@ -170,6 +171,33 @@ export function getCommands(
   return command('session.getCommands', { sessionId })
 }
 
+// ── 派发模型档位域（model-tiers，session 覆盖表三 RPC）──
+// reply 复用 session.modelTiers 载荷（{ sessionId, view }，view 三态：ok/empty/invalid）。
+// 广播消费在 composable 层（events.on(sid) 捕获订阅 + updateFor(capturedSid)，ADR-0049）；
+// 广播丢失由下次打开 popover 主动拉 get 收敛（ADR-0097 拉为主）。
+
+/** 读会话生效档位表（三态 view；损坏态带 path + error，不回落）。 */
+export function getModelTiers(
+  sessionId: string,
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.getModelTiers', { sessionId })
+}
+
+/** 整表覆盖写会话档位表（校验失败 runtime 返回 error envelope reject；成功 reply 读回终态）。 */
+export function setModelTiers(
+  sessionId: string,
+  tiers: ModelTierInput[],
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.setModelTiers', { sessionId, tiers })
+}
+
+/** 恢复继承全局默认（删会话覆盖文件；无覆盖时幂等返回当前 view）。 */
+export function clearModelTiers(
+  sessionId: string,
+): Promise<ServerMessageMap['session.modelTiers']> {
+  return command('session.clearModelTiers', { sessionId })
+}
+
 /**
  * 拉取 session 的当前上下文用量（pi get_session_stats.contextUsage）。
  * 修复 broadcast 与订阅时序竞争：restoreSession 内部兜底 broadcast 早于前端订阅，renderer 主动拉取。
@@ -266,7 +294,7 @@ export function setThinkingLevel(sessionId: string, level: string): Promise<{ se
  */
 export async function getSubagents(
   sessionId: string,
-): Promise<{ subagents: SubagentRecord[]; oversize?: boolean; found?: boolean }> {
+): Promise<{ subagents: Subagent[]; oversize?: boolean; found?: boolean }> {
   return command('session.getSubagents', { sessionId })
 }
 
@@ -283,7 +311,7 @@ export async function getSubagentHistory(sessionId: string, subagentId: string):
  * 拉取 subagent 进行中流状态（B2 subagent-stream-chunk §4.1，与 getSubagentHistory 同域同模式）：
  * SubagentTee 既有内存状态的只读快照，增量 chunk 消息的失步恢复与接入首次拉取通道。
  * reply payload（同名 reply，payload 消费型）：{ found, msgSeq, lastDeltaSeq, lines }——
- * found=false = 该 record 当前无进行中流（未开始或已定稿，设计内合法回执非错误）；
+ * found=false = 该子代理当前无进行中流（未开始或已定稿，设计内合法回执非错误）；
  * found=true 时 lines = 当前消息累积全文（textAccumulated split 形态，消费端复用现有
  * 全量替换入口），lastDeltaSeq = 这份全文包含到第几条 delta（水位去重判据）。
  * 消费端接线 = chat store requestSubagentStreamState（经 ChatStoreOptions.subagentStreamPull
@@ -291,14 +319,9 @@ export async function getSubagentHistory(sessionId: string, subagentId: string):
  */
 export function getSubagentStreamState(
   sessionId: string,
-  recordId: string,
+  subagentId: string,
 ): Promise<ServerMessageMap['session.getSubagentStreamState']> {
-  return command('session.getSubagentStreamState', {
-    sessionId,
-    // [B4 wire recordId→subagentId 过渡] subagentId 新键 + recordId 旧键同写（同值，旧 runtime 读兼容）
-    subagentId: recordId,
-    recordId,
-  })
+  return command('session.getSubagentStreamState', { sessionId, subagentId })
 }
 
 /**
@@ -331,73 +354,30 @@ export function setSubagentEngineDefaultModel(
 }
 
 /**
- * 获取 session 派生的 workflow 列表（runtime 侧数据源 = events-projection 派生视图，
- * 由 v2 workflow 注册/终态条目 + record 流 fold 得出，见 runtime workflow-extractor）。
- * reply payload 是 { sessionId, workflows, oversize?, found? }——结构化返回（oversize 语义同
- * getSubagents：true = 文件过大列表不可用，恒空数组；found 语义同 getSubagents：false =
- * 会话不在册，store 保留既有分区）。
+ * 触发 workflow 生命周期操作（stop / discard / resume / setModel，词表 WorkflowActionVerb =
+ * WorkflowRunAction）。runtime control 薄转发 /workflows <verb> <runId> --__req <uuid> 到该
+ * 会话 pi 扩展 slash command（不经 LLM），并等 action-replies/<uuid>.json 执行结果回执。
+ * 语义权威在扩展侧 WorkflowService；扩展回执 ok:false（或 prompt 拒绝 / 会话断连）→ runtime
+ * 回 error envelope（透传回执 code/message）→ 本 Promise reject（Error 带 code/message）。
+ * model 仅 setModel 必填：ModelSelection（runtime control 序列化为 canonical ref
+ * 'provider/modelId[:thinkingLevel]' 注入 /workflows model 命令）。
  */
-export async function getWorkflows(
+export async function workflowAction(
   sessionId: string,
-): Promise<{ workflows: WorkflowRunRecord[]; oversize?: boolean; found?: boolean }> {
-  return command('session.getWorkflows', { sessionId })
-}
-
-/**
- * 拉取单 run 的 record 事件流原文（workflow-visualization §3.1-4 D4 事件流拉模式通道；
- * 大字段 2KB 截断 + truncatedFields 标注见 WorkflowRunEventEntry）。
- * reply = WorkflowRunEventsReply：成功 { sessionId, runId, events } / 结构化领域回执
- * { sessionId, runId, code, message }（两臂恒带 sessionId——C-comm-05；错误臂不走统一
- * error envelope——code 闭集
- * WorkflowRunEventsErrorCode，renderer 按码分流降级形态）；RPC 通道错误（service 抛错）
- * 另走 error envelope reject，两通道在 renderer 侧归一。
- */
-export async function getWorkflowRunEvents(sessionId: string, runId: string): Promise<WorkflowRunEventsReply> {
-  return command('session.getWorkflowRunEvents', { sessionId, runId })
-}
-
-/**
- * 拉取单 run 的 DAG 蓝图（workflow-visualization §3.1-5；runtime 调 subagent-core 解析器，
- * 按 runId 内存缓存、仅缓存成功结果——失败不缓存故 parse_failed 可重试）。
- * reply = WorkflowDagReply：成功 { sessionId, runId, dag } / 结构化领域回执
- * { sessionId, runId, code, message }（两臂恒带 sessionId——C-comm-05；错误臂不走统一
- * error envelope——code 闭集 WorkflowDagErrorCode 四枚举，renderer 按
- * 码分流降级形态：parse_failed 给重试解析入口、其余静态指引）；RPC 通道错误（service 抛错）
- * 另走 error envelope reject，两通道在 renderer 侧归一。
- */
-export async function getWorkflowDag(sessionId: string, runId: string): Promise<WorkflowDagReply> {
-  return command('session.getWorkflowDag', { sessionId, runId })
-}
-
-/**
- * 获取 workflow 内 agent call 的对话流历史（runtime 按 trace[].sessionId 查找 JSONL）。
- * reply payload 是 { sessionId, agentCallSessionId, messages }，解包 .messages。
- */
-export async function getAgentCallHistory(sessionId: string, agentCallSessionId: string): Promise<Message[]> {
-  const reply = await command('session.getAgentCallHistory', { sessionId, agentCallSessionId })
-  return reply.messages
-}
-
-/**
- * 解析 agent call 对话流 JSONL 绝对路径（PanelHeader overlay 文件名展示用）。
- * runtime 按 trace[].sessionId 在 subagents 目录查找，找不到返回空串（展示型功能不 throw）。
- */
-export async function getAgentCallFilePath(sessionId: string, agentCallSessionId: string): Promise<string> {
-  const reply = await command('session.getAgentCallFilePath', { sessionId, agentCallSessionId })
-  return reply.filePath
-}
-
-/**
- * 触发 workflow 生命周期操作（abort / resume；pause 已随扩展 D-2 一次性生命周期移除）。
- * runtime 经 client.prompt("/workflows <action> <runId>") 调扩展 slash command（不经 LLM）。
- * resume 仅对 interrupted 形态（既有 lifecycle 语义不扩——terminal run 由扩展侧资格校验拒绝）。
- */
-export function workflowAction(
-  sessionId: string,
-  action: 'abort' | 'resume',
+  action: WorkflowActionVerb,
   runId: string,
+  model?: ModelSelection,
 ): Promise<void> {
-  return command('session.workflowAction', { sessionId, action, runId })
+  await command('session.workflowAction', { sessionId, action, runId, ...(model !== undefined ? { model } : {}) })
+}
+
+/**
+ * workflow 域重做（next）run 列表拉取（B5/G5-3 定义、G5-4 消费）：读该会话全部 next 域 run
+ * 的派生视图（含 resumable / ops，渲染按钮集的数据源）。request/reply 同名 payload 消费型；
+ * reply WorkflowNextListReply 恒成功单臂（空会话 = 空列表）。
+ */
+export function workflowNextList(sessionId: string): Promise<ServerMessageMap['session.workflowNextList']> {
+  return command('session.workflowNextList', { sessionId })
 }
 
 /**
@@ -452,7 +432,7 @@ export function abortHandoff(sessionId: string): Promise<void> {
 
 /**
  * 撤回已送达消息（消息撤回设计 §3.3 D2/D8）：runtime 七步编排（树内回退）的 renderer 入口。
- * targetId = 消息 id 原样（live 态 `u-<uuid>` clientUuid 空间 / 基线与重开态 pi entryId 空间，
+ * targetId = 消息 id 原样（live 态 runtime messageId / 基线与重开态 pi entryId 空间，
  * 形态分派在 runtime）。reply 判别字段 revoked：成功臂 content = transcript entry 原文（含
  * 投递裸标记，剥标记与整批切条在消费侧 revoke-restore.ts）；错误臂 error 六码闭集按 D8 呈现。
  */
@@ -550,16 +530,8 @@ export function migrateImage(payload: {
 }): Promise<{ path: string }> {
   return command('session.migrateImage', payload)
 }
-/** 追加/覆盖 segments.json sidecar（atomic 写）。回执携带淘汰信息（[prune RV-10/RV2-12]：
- * sidecar 上界 drop-oldest 触发时 evicted = 本次写入淘汰的最旧条目数、reason = 淘汰原因；
- * 缺省 = 无淘汰。调用方不得丢弃回执——淘汰意味着最旧结构化段重载不再回填，消费方据此
- * 上浮可见诊断）。 */
-export function writeSegments(payload: {
-  sessionId: string
-  entry: import('@taiji/shared').SegmentsMetadataEntry
-}): Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']> {
-  return command('session.writeSegments', payload)
-}
+// [消息域重构] writeSegments 已删除：segments.json sidecar 由 runtime 受理时直写
+// （segments 快照随 delivery.submit 载荷上网），前端不再有 sidecar 写入口。
 
 /** 删除 attachments 附件文件（mobile 债务 W2：壳层移除附件后同步清理 runtime 落盘）。
  *  只收 fileName 不收 path（防路径穿越）；removed=false + reason 是 runtime 裁决不是错误。 */

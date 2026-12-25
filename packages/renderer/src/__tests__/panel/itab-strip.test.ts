@@ -7,7 +7,8 @@
  * - 关闭叉：与 role=tab 为兄弟（不嵌在 tab 内）、点击 emit close 且不误触 select；
  *   无关闭叉项不渲染关闭钮；
  * - 视觉契约：条 44（--itab-strip-h）、项 30（--itab-h）、mono 12、圆角 6、
- *   border + bg-input 底、选中 surface-hover + border-strong + neutral-fg。
+ *   border + bg-input 底、选中 surface-hover + border-border + neutral-fg（§5.3.1
+ *   tab 型基准，〔2026-12-20〕旧 --border-strong 选中边退役）。
  *
  * 运行：cd packages/renderer && TAIJI_TEST_DOMAIN=panel npx vitest run src/__tests__/panel/itab-strip.test.ts
  */
@@ -99,7 +100,7 @@ describe('ItabStrip (关闭叉兄弟结构 + 视觉常量)', () => {
     expect(close.element.parentElement).toBe(tab.element.parentElement)
   })
 
-  it('视觉常量：条 44/项 30/mono 12/圆角 6/border+bg-input 底/选中 surface-hover+border-strong+neutral-fg/关闭叉 20', () => {
+  it('视觉常量：条 44/项 30/mono 12/圆角 6/border+bg-input 底/选中 surface-hover+border-border+neutral-fg/关闭叉 20', () => {
     const wrapper = mountStrip('a', true)
     const strip = wrapper.find('[role="tablist"]').element.parentElement as HTMLElement
     expect(strip.className).toContain('h-[var(--itab-strip-h)]')
@@ -115,7 +116,7 @@ describe('ItabStrip (关闭叉兄弟结构 + 视觉常量)', () => {
         'font-mono',
         'text-[length:var(--text-xs)]',
         'border',
-        'border-border-strong',
+        'border-border',
         'bg-surface-hover',
         'text-neutral-fg',
       ]),

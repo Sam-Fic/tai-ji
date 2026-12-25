@@ -39,6 +39,7 @@ import { SmartContextConfigMessageHandler } from './smart-context-config-message
 import { NetworkProxyConfigMessageHandler } from './network-proxy-config-message-handler.js'
 import { AggregationMessageHandler } from './aggregation-message-handler.js'
 import { RetryRulesConfigMessageHandler } from './retry-rules-config-message-handler.js'
+import { ModelTiersConfigMessageHandler } from './model-tiers-message-handler.js'
 import { CodemodeMessageHandler } from './codemode-message-handler.js'
 import { McpMessageHandler } from './mcp-message-handler.js'
 import type { McpServersService } from '../services/mcp-servers-service.js'
@@ -145,6 +146,7 @@ export class SettingsMessageHandler {
   private networkProxyConfigHandler: NetworkProxyConfigMessageHandler
   private aggregationHandler: AggregationMessageHandler
   private retryRulesConfigHandler: RetryRulesConfigMessageHandler
+  private modelTiersConfigHandler: ModelTiersConfigMessageHandler
   private codemodeHandler: CodemodeMessageHandler
   /** mcp 域子 handler：mcpServersService 缺省（退化测试装配）时不构造，mcp.* 落 unknown_type。 */
   private mcpHandler: McpMessageHandler | null
@@ -163,6 +165,7 @@ export class SettingsMessageHandler {
     this.networkProxyConfigHandler = new NetworkProxyConfigMessageHandler(ctx)
     this.aggregationHandler = new AggregationMessageHandler(ctx)
     this.retryRulesConfigHandler = new RetryRulesConfigMessageHandler(ctx)
+    this.modelTiersConfigHandler = new ModelTiersConfigMessageHandler(ctx)
     this.codemodeHandler = new CodemodeMessageHandler(ctx)
     const { mcpServersService } = ctx
     this.mcpHandler = mcpServersService
@@ -235,6 +238,9 @@ export class SettingsMessageHandler {
     // ── 重试规则域（retry-rules-config-message-handler.ts，subagent-observability §3.3.12）──
     'config.getRetryRules': (msg, ws) => this.retryRulesConfigHandler.handle(msg, ws),
     'config.setRetryRules': (msg, ws) => this.retryRulesConfigHandler.handle(msg, ws),
+    // ── 派发模型档位域（model-tiers-config-message-handler → model-tiers-message-handler.ts）──
+    'config.getModelTiers': (msg, ws) => this.modelTiersConfigHandler.handle(msg, ws),
+    'config.setModelTiers': (msg, ws) => this.modelTiersConfigHandler.handle(msg, ws),
     // ── 重命名配置域（rename-config-message-handler.ts）──
     'config.setAutoRenameEnabled': (msg, ws) => this.renameConfigHandler.handle(msg, ws),
     'config.getAutoRenameEnabled': (msg, ws) => this.renameConfigHandler.handle(msg, ws),

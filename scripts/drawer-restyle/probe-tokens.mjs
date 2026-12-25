@@ -3,7 +3,8 @@
  * drawer-chrome 枝验收探针（B2）：抽屉 token 与 DESIGN 同步 + 禁止裸色/非阶梯圆角。
  *
  * 纯静态源码扫描（不加载 TS/Vue 模块），自包含可重复运行：
- * - style.css 主 :root 定义 --panel-pad:16px / --panel-head-h:48px / --itab-strip-h:44px /
+ * - style.css 主 :root 定义 --panel-pad:16px / --panel-head-h:44px（方案 C 调值）/
+ *   --itab-strip-h:44px /
  *   --itab-h:30px / --ctl-h-sm:28px，--content-max-w 保持 min(720px, 100%)；
  * - docs/DESIGN.md §4 token 表与 style.css 主 :root 同值（新增 5 token + content-max-w 自解析对账；
  *   check_css_token_ssot.py 只覆盖 13 个既有映射）；
@@ -68,7 +69,7 @@ function extractDesignSectionTokens(md, sectionStart, sectionEnd) {
 
 const EXPECTED_TOKENS = {
   '--panel-pad': '16px',
-  '--panel-head-h': '48px',
+  '--panel-head-h': '44px',
   '--itab-strip-h': '44px',
   '--itab-h': '30px',
   '--ctl-h-sm': '28px',

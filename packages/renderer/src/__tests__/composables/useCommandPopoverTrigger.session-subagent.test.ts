@@ -134,7 +134,7 @@ describe('useCommandPopoverTrigger.session-subagent', () => {
       expect(inputMock.focus).toHaveBeenCalledTimes(1)
     })
 
-    it('onCmdSelect(type=subagent) 已有 record → subagentId/slug 原样插 chip', () => {
+    it('onCmdSelect(type=subagent) 已有子代理 → subagentId/slug 原样插 chip', () => {
       const { result, inputMock } = setup()
 
       result.onCmdSelect({ type: 'subagent', name: 'x', subagentId: 'sa-1', slug: 'build-api' })
@@ -148,7 +148,7 @@ describe('useCommandPopoverTrigger.session-subagent', () => {
       result.onCmdSelect({ type: 'subagent', name: 'x', subagentId: 'sa-direct-9', slug: '' })
 
       // 与候选行显示口径一致（slug || subagentId）——chip 定向语义按 subagentId 引用，
-      // 「新任务」占位是新建项专属，不得顶替既有 record 的显示
+      // 「新任务」占位是新建项专属，不得顶替既有子代理的显示
       expect(inputMock.insertSubagentChip).toHaveBeenCalledWith('sa-direct-9', 'sa-direct-9')
     })
 

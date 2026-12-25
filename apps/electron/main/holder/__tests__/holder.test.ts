@@ -137,7 +137,7 @@ describe('holder startup disposition', () => {
     const rejected: string[] = []
     const connection: HolderConnection = {
       socket: socket as unknown as HolderConnection['socket'],
-      hello: async () => ({ type: 'hello-ok', holderPid: 100, state, instances: [] }),
+      hello: async () => ({ type: 'hello-ok', holderPid: 100, state, instances: [], holderAppVersion: '2.0.0' }),
       attach,
       close: () => socket.emit('close'),
     }

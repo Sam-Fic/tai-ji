@@ -341,7 +341,7 @@ describe('来源路由（MF-1：只有 edit 来源 auth.success 后持久化 aut
     await emitAuthSuccess('kimi-coding')
 
     // 防线⑤（设计 D1）：只传 authMethod——name/type/baseUrl 是展示派生值/快照 artifact，
-    // 回传会把 artifact 冻进 models.json override；runtime 侧「不物化空壳」防线兜底
+    // 回传会把 artifact 冻进 models.json override；runtime 侧「不写入空壳」防线兜底
     expect(configMock.setProvider).toHaveBeenCalledTimes(1)
     expect(configMock.setProvider).toHaveBeenCalledWith('kimi-coding', { authMethod: 'oauth' })
     const payload = configMock.setProvider.mock.calls[0][1] as Record<string, unknown>

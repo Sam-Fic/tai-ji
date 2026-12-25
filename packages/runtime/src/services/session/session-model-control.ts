@@ -1,6 +1,6 @@
 /**
  * SessionModelControl — 模型/思考等级控制域（S6 迁出，原 Facade 两方法逐字随迁）：
- * switchModel（set RPC + get_state 回执普查 + 三实例 markDirty 失效 + modelId 直写 +
+ * switchModel（set RPC + get_state 回执普查 + 标量/usage 实例 markDirty 失效 + modelId 直写 +
  * trace 补充拉取）与 setThinkingLevel（set RPC + 钳制生效值读回 + thinkingLevel 直写）。
  *
  * 全部依赖经既有公有面窄注入（deps）：session 定位经 lifecycle 只读查询（Registry
@@ -98,7 +98,7 @@ export type RefreshModelSnapshotOutcome =
 export interface SessionModelControlDeps {
   /** sessions Map 只读查询（lifecycle 所有者）：session 定位 + modelId/thinkingLevel 直写。 */
   getSession(sessionId: string): IManagedSessionView | undefined
-  /** 标量实例组访问器（projection）：modelId/usage/thinkingLevel 三实例的 markDirty 失效。 */
+  /** 实例组访问器（projection）：scalars/usage 实例的 markDirty 失效。 */
   getReplicatedStates(sessionId: string): SessionReplicatedStates | undefined
   /** trace 增量路径补充拉取（traceSync）：set_model/set_thinking_level 的 RPC 成功后补充拉取。 */
   syncTraceEntries(sessionId: string, trigger: string): void
@@ -341,11 +341,13 @@ export class SessionModelControl {
   /**
    * session 级状态单一 owner：切换模型的 RPC + 缓存更新 + 失效。
    *
-   * W12（data-source-governance P1.5）：广播职责归快照挂钩——markDirty modelId / usage /
-   * thinkingLevel 三实例后，各自防抖重新拉取，快照应用后经挂钩发布 session.state_changed
-   * （payload 全字段来自实例快照，见 publishStateChangedFromSnapshot）。旧 broadcastSessionState
+   * W12（data-source-governance P1.5 + message-domain 单快照改造）：广播职责归快照挂钩
+   * ——markDirty scalars / usage 两实例后，各自重新拉取，快照应用后经 onApplied 同步发布
+   * session.state_changed（payload 全字段来自实例快照，见 publishStateChangedFromSnapshot）。
+   * 旧 broadcastSessionState
    * 的「get_state 直读 thinkingLevel + resolver 窗口重算 + session.modelId 直写派生视图」中间层
-   * 已删（plan W12 步骤 3）；UI 更新延迟 = 防抖窗口 + 快照 RPC（W7 行为级验收预算 1s 内）。
+   * 已删（plan W12 步骤 3）；UI 更新延迟 = 快照 RPC（W7 行为级验收预算 1s 内；markDirty
+   * 立即拉取 + 在途合并，无防抖窗口）。
    *
    * 为什么除 config.defaults 外还要发 session.state_changed（原 model-service 注释保留）：
    * config.defaults 是全局默认（不带 sessionId），前端无法据它定位「哪个 session 换了模型」。
@@ -414,17 +416,16 @@ export class SessionModelControl {
     //（与 setThinkingLevel 的 set→get_state→effective 同款模式，PS-03/PS-01）。
     // get_state 失败 fallback 请求值（旧行为），不反噬切模型主链路。
     const effectiveModelId = await this.readEffectiveModelId(sessionId, client, newModelId)
-    // W7：switchModel RPC 成功响应 = modelId 实例的失效源（RPC 响应驱动，「事件只做失效」的
-    // 补充合法形态，D7）。markDirty 防抖重新拉取 get_state，实例快照与 pi 权威值收敛（行为级
-    // 验收：模型名 1s 内更新）。失败路径（上方 throw）不失效——pi 侧未生效，实例保持旧快照。
-    this.deps.getReplicatedStates(sessionId)?.modelId.markDirty()
+    // W7：switchModel RPC 成功响应 = scalars 单快照实例的失效源（RPC 响应驱动，「事件只做
+    // 失效」的补充合法形态，D7）。markDirty 重新拉取 get_state，实例快照与 pi 权威值收敛
+    //（行为级验收：模型名 1s 内更新）。单快照覆盖 modelId + thinkingLevel 两字段——pi 切模型
+    // 时若新模型 thinkingLevel 与当前相同则不 emit 事件（thinking_level_changed 覆盖不住），
+    // 同一次拉取顺带刷新 thinkingLevel 快照。失败路径（上方 throw）不失效——pi 侧未生效，
+    // 实例保持旧快照。
+    this.deps.getReplicatedStates(sessionId)?.scalars.markDirty()
     // W10：switchModel 重算失效 = usage 失效源（contextWindow 随模型变化——markDirty 重新拉取
     // get_session_stats 后快照持有 pi 侧按新模型窗口算出的权威值）。失败路径不失效（同上）。
     this.deps.getReplicatedStates(sessionId)?.usage.markDirty()
-    // W12：thinkingLevel 失效——pi 切模型时若新模型 thinkingLevel 与当前相同则不 emit 事件
-    //（thinking_level_changed 覆盖不住），markDirty 重新拉取 get_state 刷新快照（旧实现靠
-    // broadcastSessionState 内 get_state 直读，随该方法删除改经实例）。
-    this.deps.getReplicatedStates(sessionId)?.thinkingLevel.markDirty()
     // PR #185 S2 裁决的永久双写形态：RPC 已成功（pi 侧生效），直写让 toSummary（session
     // 列表）与 state_changed fallback（防抖 300ms + 重新拉取窗口内快照未收敛）立即读到新值；
     // 实例快照收敛后主路径照常读快照（与直写同值，无冲突）。U6：直写 get_state 读回的

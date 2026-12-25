@@ -36,7 +36,6 @@ vi.mock("@zhushanwen/subagent-core/execution/assembly/subagent-actions-core.ts",
   closeHandler: vi.fn(),
   forkFromHandler: vi.fn(),
   endedMessageGuard: vi.fn(),
-  mapExternalState: vi.fn(),
   recordToListItem: vi.fn(),
 }));
 

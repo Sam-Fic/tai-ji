@@ -40,11 +40,11 @@ gateway 侧请求参数权威：`SessionsSendParamsSchema`（`packages/gateway-p
 | ctx.schemaEnv | 无 | — | unsupported |
 | ctx.ctxModel | 无 | — | 丢弃 |
 | ctx.streamMode | bus 推送恒 stream 粒度（assistant/thinking/tool 流） | §3 | 无 coarse 开关，适配器侧自行节流 |
-| ctx.sessionRootId | 无对等（源用 sessionKey 归属） | — | 丢弃 |
+| ctx.mainSessionId | 无对等（源用 sessionKey 归属） | — | 丢弃 |
 | ctx.sessionDir | 会话文件由 gateway 按 agentId 固定布局落盘（`<state>/agents/<agentId>/sessions/`） | src/config/sessions/paths.ts:10-18 | 不可指定，忽略 |
-| resume.recordId | runId 体系：`idempotencyKey` 兼作 clientRunId | chat.ts:2968 | 关联键换成 runId |
+| resume.subagentId | runId 体系：`idempotencyKey` 兼作 clientRunId | chat.ts:2968 | 关联键换成 runId |
 | resume.sessionRef | sessions.send `key`（sessionKey 指向既有会话即原地续聊）+ `sessionId` 定位 | schema/sessions.ts:144-146；config/sessions/types.ts:207-209 | 见 §6 |
-| resume.journalPath | 无 journal 概念 | — | 缺省 |
+| resume.runLogPath | 无 运行日志 概念 | — | 缺省 |
 
 ## 3. 事件映射表
 
@@ -130,16 +130,16 @@ gateway 侧请求参数权威：`SessionsSendParamsSchema`（`packages/gateway-p
 
 ## 7. 反向通道映射
 
-源侧方向说明：openclaw 的 `sessions.steer` 是**宿主→引擎的正向消息注入**（排队语义，§8），与 taiji host/* 反向通道（引擎→宿主）方向相反，不构成对应物。6 通道逐条：
+源侧方向说明：openclaw 的 `sessions.steer` 是**宿主→引擎的正向消息注入**（排队语义，§8），与 taiji host/* 反向通道（引擎→宿主）方向相反，不构成对应物。5 通道逐条（host/handleReady 已退役——会话锚走 run 应答 handle.data.sessionRef）：
 
 | taiji 反向通道 | 源对应物 | 映射方式 |
 |---|---|---|
 | host/log{level,component,message,data?} | 无 RPC 对应；gateway 日志侧 `logs.tail` 是宿主拉取 gateway 自身日志 | 合成：适配器自身日志桥接，openclaw 内部日志不回传 |
 | host/askUser{runId,request:UiRequest} | exec 审批流：`exec.approval.request` 两相注册（`src/agents/bash-tools.exec-approval-request.ts:128-153`）+ `exec.approval.waitDecision`（`:155-170`）+ WS `exec.approval.requested/resolved` 广播（server-methods-list.ts:58-59）+ `/approve` 命令裁决；方法注册 `src/gateway/server-aux-methods.ts:4-5`、scope `operator.approvals`（`src/gateway/methods/core-descriptors.ts:59`） | **可映射部分**：confirm（approve/deny 二值 → UiResponse {confirmed}），select（含 allowlist-always 等 >2 选项时）。**降级部分**：input/editor/notify/setStatus/setWidget/setTitle/set_editor_text 无源对应（消息渠道本位系统无交互 UI 请求侧）；适配器对未支持 method 回 {unsupported:true} |
 | host/streamDelta{runId,delta} | 无对应（源是引擎正向推 `agent`/`chat` 事件给订阅端，无引擎→宿主的流加速通道需求） | 无对应：适配器空实现 |
-| host/handleReady{runId,sessionRef} | 无显式对应；runId 在 `sessions.send` 应答即返回（chat.send payload `runId`，sessions.ts:958-966），store 行随即含 sessionId/sessionFile | 合成：适配器在 run 受理后从应答 + store 行组装 sessionRef 上报 |
-| host/childSpawned{pid,recordId} | 无对应：`sessions_spawn` 产出的是子会话（store 行 `spawnedBy/spawnDepth`，config/sessions/types.ts:220-233）不是子进程，无 pid | 无对应：能力性缺失（taiji 侧 isResumable 镜像退化） |
-| host/childStateChanged{pid,recordId,state,killed,...} | 无对应（同上；终态以 `chat` 事件 state=final/error 与 store 行 status 为准） | 无对应 |
+| host/handleReady{runId,sessionRef}（已退役） | 无显式对应；runId 在 `sessions.send` 应答即返回（chat.send payload `runId`，sessions.ts:958-966），store 行随即含 sessionId/sessionFile | 通道已删：适配器在 run 终态应答的 handle.data.sessionRef 中组装 {sessionId, sessionFile} |
+| host/childSpawned{pid,subagentId} | 无对应：`sessions_spawn` 产出的是子会话（store 行 `spawnedBy/spawnDepth`，config/sessions/types.ts:220-233）不是子进程，无 pid | 无对应：能力性缺失（taiji 侧 isResumable 镜像退化） |
+| host/childStateChanged{pid,subagentId,state,killed,...} | 无对应（同上；终态以 `chat` 事件 state=final/error 与 store 行 status 为准） | 无对应 |
 
 exec.approvals.*（get/set 配置侧，`src/gateway/server-methods/exec-approvals.ts:126-190`，乐观锁 baseHash `:27-72`）映射 taiji permissionMode 配置读写，不属运行时审批。审批事件结构 `AgentApprovalEventData{phase,kind,status,command,host,scope,...}`（`src/infra/agent-events.ts:57-75`）→ UiRequest confirm 所需的 title/message 可由 `command+reason` 合成。
 
@@ -173,7 +173,7 @@ exec.approvals.*（get/set 配置侧，`src/gateway/server-methods/exec-approval
 - task.worktree（文件隔离）→ 无；task.denyTools 仅经 inheritedToolDeny patch 间接达成。
 - AgentOutcomeUsage.turns、AgentOutcome.exitCode（无进程退出码语义，常驻形态恒无）、AgentOutcome.failureKind（需适配器从 stopReason/errorMessage 分类合成）、activity（源无纯活性信号，适配器自产）。
 - host/streamDelta、host/childSpawned、host/childStateChanged 三反向通道；UiRequest 的 input/editor/notify/setStatus/setWidget/setTitle/set_editor_text。
-- task.skill/skillPath 一等参数、ctx.sessionDir/sessionRootId、idleTimeoutMs。
+- task.skill/skillPath 一等参数、ctx.sessionDir/mainSessionId、idleTimeoutMs。
 
 **语义错配**（名字近似但语义不同，映射时必须显式换算）：
 - sessionKey ≠ sessionId：sessionKey 是 `agent:<id>:<rest>` 路由键（可轮换指向新 sessionId），sessionId 是 uuidv7 transcript 身份——ResumeAnchor 必须双带（§6）。

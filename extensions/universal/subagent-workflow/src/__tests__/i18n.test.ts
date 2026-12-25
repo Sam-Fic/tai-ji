@@ -40,6 +40,7 @@ const TRAY_COPY_KEYS = [
   "tray.action.abortConfirm",
   "tray.action.resume",
   "tray.workflow.interruptedLabel",
+  "tray.workflow.cancelledLabel",
 ] as const;
 
 describe("subagent-workflow i18n（D9 消费端）", () => {

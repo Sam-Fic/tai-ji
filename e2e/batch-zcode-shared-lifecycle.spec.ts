@@ -3,7 +3,8 @@
  * A4/A7，场景 V4/V7）。
  *
  * 单场景两断言范围（一条 run 承载）：
- *  - A4/V4 zcode 懒加载单例不变：自定义模板两条 agent()（engine:"zcode"，不同名，
+ *  - A4/V4 zcode 懒加载单例不变：自定义模板两条 agent()（opts.agent 指向 fixture 经 effect
+ *    写入临时目录、frontmatter 声明 engine: zcode 的 agent .md，name 不同，
  *    各跑一段 bash sleep）顺序执行——两任务在途期的 zcode 引擎进程（wrapper 落盘
  *    `<engineDataDir>/engines/zcode/` 特征）pid 恒同（双任务同 pid + 任务间不退）。
  *    「现状行为即通过标准」：改造未动 zcode spawn 形态（shared-service 透传 registry
@@ -117,7 +118,7 @@ test('ZSL (batch real): zcode 双任务同 pid（V4 懒加载单例回归）+ ta
 
     const zcBase = zcodeProcessSnapshot()
 
-    // 派发（主 LLM 调 workflow_run 工具；zcode 引擎任务经模板 agent engine 显式指定）
+    // 派发（主 LLM 调 workflow_run 工具；zcode 引擎任务经 fixture 临时 agent .md 的 engine: zcode frontmatter 选择）
     const argsJson = JSON.stringify({ firstTask: FIRST_TASK, secondTask: SECOND_TASK })
     const prompt =
       `Use the \`workflow_run\` tool with name "${ZC_TEMPLATE}", args ${argsJson}. ` +
@@ -166,23 +167,23 @@ test('ZSL (batch real): zcode 双任务同 pid（V4 懒加载单例回归）+ ta
       1_000,
     )
     if (!r2InFlight) {
-      // 归因取证：journal 帧型 + zcode 引擎进程现场 + runtime 日志尾
+      // 归因取证：运行日志帧型 + zcode 引擎进程现场 + runtime 日志尾
       const agentDir = path.join(dataDir, 'agent')
       writeDiag('batch-zsl-r2-not-seen.json', {
         zcPid,
         zcNow: zcodeProcessSnapshot().lines,
-        journals: listFilesRecursive(agentDir, '.events.jsonl').map((f) => ({
+        runLogs: listFilesRecursive(agentDir, '.events.jsonl').map((f) => ({
           runId: path.basename(f).replace(/\.events\.jsonl$/, ''),
           types: parseJsonlLines(f).entries.map((e) => String(e['type'])),
         })),
         runtimeLogsTail: readRuntimeLogs(dataDir).slice(-3000),
       })
     }
-    expect(r2InFlight, 'r2 的 sleep 25 应出现（第二条任务在途；diag 见 journal 帧型）').toBe(true)
+    expect(r2InFlight, 'r2 的 sleep 25 应出现（第二条任务在途；diag 见运行日志帧型）').toBe(true)
     const pidsR2 = [...zcodeProcessSnapshot().pids].filter((p) => !zcBase.pids.has(p))
     expect(pidsR2.includes(zcPid), `r2 在途期引擎进程应仍是同一 pid ${zcPid}（双任务同 pid + 任务间不退；实际 ${pidsR2.join(',')}）`).toBe(true)
 
-    // run 收尾（journal completed）
+    // run 收尾（运行日志 completed）
     const agentDir = path.join(dataDir, 'agent')
     const settled = await waitUntil(
       () => listFilesRecursive(agentDir, '.events.jsonl').some((f) =>
@@ -192,7 +193,7 @@ test('ZSL (batch real): zcode 双任务同 pid（V4 懒加载单例回归）+ ta
     )
     if (!settled) {
       writeDiag('batch-zsl-not-completed.json', {
-        journals: listFilesRecursive(agentDir, '.events.jsonl').map((f) => parseJsonlLines(f).entries.map((e) => String(e['type']))),
+        runLogs: listFilesRecursive(agentDir, '.events.jsonl').map((f) => parseJsonlLines(f).entries.map((e) => String(e['type']))),
         piLogsTail: readPiLogs(dataDir).slice(-3000),
       })
     }

@@ -55,8 +55,7 @@ frontend-incremental 验收的轻量组不走真机：`scripts/perf/*.mjs` 与 `
 资产：`chat-store-driver.mjs`（store 驱动夹具）/ `streaming-identity-probe.mjs` /
 `confirmation-identity-probe.mjs` / `inflight-offset-gate-probe.mjs` / `handoff-atomicity-probe.mjs` /
 `snapshot-gate-probe.mjs` / `keyed-isolation-probe.mjs` / `file-tree-isolation-probe.mjs` /
-`mobile-warm-path-isolation-probe.mjs`（会话/隔离层）与 `probes/frontend-incremental-adr-check.mjs` /
-`probes/frontend-incremental-invariants.mjs` / `probes/no-uncached-truncate-in-store.mjs` /
+`mobile-warm-path-isolation-probe.mjs`（会话/隔离层）与 `probes/no-uncached-truncate-in-store.mjs` /
 `probes/frontend-incremental-deletions-check.mjs`（静态不变式层）。纪律与真机组同款：PASS/FAIL 只在
 断言有效后判定，前置缺失即 exit 3 拒绝弃测。
 

@@ -16,7 +16,7 @@
   <section
     v-if="result?.isRepo"
     data-testid="git-panel"
-    class="relative flex h-full flex-col gap-1.5 overflow-hidden p-3 text-[length:var(--text-xs)]"
+    class="relative flex h-full flex-col gap-1.5 overflow-hidden p-[var(--panel-pad)] text-[length:var(--text-xs)]"
     :class="result.hasConflict ? 'bg-danger-soft' : ''"
   >
     <div
@@ -26,30 +26,35 @@
       aria-hidden="true"
     />
 
-    <!-- 头部：分支 + 四态 pill + stats -->
-    <div class="flex items-center gap-2">
-      <GitBranch class="size-3 shrink-0 text-neutral-dim" />
+    <!-- 头部（方案 C G7 补头：PaneHead 原语承载，44px = --panel-head-h；旧无头自建行退役）：
+         分支 + 四态 pill + stats + 刷新 -->
+    <PaneHead>
+      <template #leading>
+        <GitBranch class="size-3 shrink-0 text-neutral-dim" />
+      </template>
       <span class="truncate font-mono text-[length:var(--text-2xs)] text-neutral-dim">{{ result.branch ?? 'detached' }}</span>
-      <span
-        data-testid="git-state-pill"
-        :data-state="state"
-        class="ml-auto rounded-sm px-1.5 py-0.5 text-[length:var(--text-3xs)] font-medium"
-        :class="pillClass"
-      >{{ pillLabel }}</span>
-      <span class="font-mono text-[length:var(--text-3xs)]">
-        <span class="text-success">+{{ result.stats.add }}</span>
-        <span class="text-danger">−{{ result.stats.del }}</span>
-      </span>
-      <Button
-        variant="ghost"
-        class="size-6 shrink-0 rounded-sm p-0 text-neutral-dim hover:text-neutral-fg"
-        :disabled="pending"
-        :title="t('panel.git.refresh')"
-        @click="refresh"
-      >
-        <RefreshCw class="size-3" :class="pending ? 'animate-spin' : ''" />
-      </Button>
-    </div>
+      <template #actions>
+        <span class="shrink-0 font-mono text-[length:var(--text-2xs)]">
+          <span class="text-success">+{{ result.stats.add }}</span>
+          <span class="text-danger">−{{ result.stats.del }}</span>
+        </span>
+        <span
+          data-testid="git-state-pill"
+          :data-state="state"
+          class="shrink-0 rounded-sm px-1.5 py-0.5 text-[length:var(--text-2xs)] font-medium"
+          :class="pillClass"
+        >{{ pillLabel }}</span>
+        <Button
+          variant="ghost"
+          class="size-6 shrink-0 rounded-sm p-0 text-neutral-dim hover:text-neutral-fg"
+          :disabled="pending"
+          :title="t('panel.git.refresh')"
+          @click="refresh"
+        >
+          <RefreshCw class="size-3" :class="pending ? 'animate-spin' : ''" />
+        </Button>
+      </template>
+    </PaneHead>
 
     <!-- 操作错误 inline 回显 -->
     <p v-if="error" data-testid="git-error" class="rounded-sm bg-danger-soft px-2 py-1 text-[length:var(--text-2xs)] text-danger">{{ error }}</p>
@@ -67,19 +72,19 @@
         >
           <span
             data-testid="git-file-status"
-            class="w-4 shrink-0 text-center font-mono text-[length:var(--text-3xs)]"
+            class="w-4 shrink-0 text-center font-mono text-[length:var(--text-2xs)]"
             :class="statusBadgeClass(f.status)"
           >{{ statusBadge(f.status) }}</span>
           <span class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg">{{ f.path }}</span>
           <span
             v-if="isStaged(f)"
             data-testid="git-file-staged"
-            class="shrink-0 text-[length:var(--text-3xs)] text-accent"
+            class="shrink-0 text-[length:var(--text-2xs)] text-accent"
           >{{ t('panel.git.stagedTag') }}</span>
           <span
             v-if="hasDiffstat(f)"
             data-testid="git-file-diffstat"
-            class="flex shrink-0 items-center gap-1 font-mono text-[length:var(--text-3xs)]"
+            class="flex shrink-0 items-center gap-1 font-mono text-[length:var(--text-2xs)]"
           >
             <span class="text-success">+{{ f.additions ?? 0 }}</span>
             <span class="text-danger">−{{ f.deletions ?? 0 }}</span>
@@ -96,18 +101,18 @@
         </li>
       </ul>
     </div>
-    <!-- 空态：工作区干净 -->
-    <div
+    <!-- 空态（StateBlock compact 档，方案 C G8）：工作区干净 -->
+    <EmptyState
       v-else
-      data-testid="git-empty"
-      class="flex min-h-[72px] flex-1 flex-col items-center justify-center gap-1 rounded-[var(--radius-sm)] bg-surface-hover px-3 py-4 text-center"
-    >
-      <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ t('panel.git.emptyClean') }}</p>
-    </div>
+      :icon="GitBranch"
+      :title="t('panel.git.emptyClean')"
+      variant="compact"
+      test-id="git-empty"
+    />
 
     <!-- 分支只读列表：当前分支 chip「当前」+ 其余分支只读行（无切换、无同步状态） -->
     <div v-if="branchRows.length > 0" data-testid="git-branch-list" class="flex shrink-0 flex-col gap-1 border-t border-hairline pt-1.5">
-      <div class="flex items-center gap-1.5 text-[length:var(--text-3xs)] uppercase tracking-[0.08em] text-neutral-dim">
+      <div class="flex items-center gap-1.5 text-[length:var(--text-2xs)] uppercase tracking-[0.08em] text-neutral-dim">
         <GitBranch class="size-3 shrink-0" />
         <span>{{ t('panel.git.branches') }}</span>
       </div>
@@ -123,7 +128,7 @@
           <span
             v-if="b === result.branch"
             data-testid="git-branch-current"
-            class="shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[length:var(--text-3xs)] text-neutral-mid"
+            class="shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[length:var(--text-2xs)] text-neutral-mid"
           >{{ t('panel.git.currentBranch') }}</span>
         </li>
       </ul>
@@ -180,7 +185,7 @@
       <CircleAlert class="size-3.5 shrink-0 text-warn" />
       <span>{{ t('panel.git.unavailableTitle') }}</span>
     </div>
-    <p class="font-mono text-[length:var(--text-3xs)] break-all opacity-70">{{ result.gitUnavailableReason }}</p>
+    <p class="font-mono text-[length:var(--text-2xs)] break-all opacity-70">{{ result.gitUnavailableReason }}</p>
     <Button
       variant="ghost"
       class="h-6 rounded-sm px-2 text-[length:var(--text-2xs)]"
@@ -195,6 +200,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { GitBranch, RefreshCw, Quote, CircleAlert } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { EmptyState, PaneHead } from '@taiji/ui'
 import { Input } from '@/components/ui/input'
 import { useGitStatusOrFail, type GitState } from '@/composables/features/file-tree/useGitStatus'
 import { useFileTreeStore } from '@/stores/fileTree'

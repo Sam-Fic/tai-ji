@@ -1142,27 +1142,27 @@ describe('useComposerShortcutActions', () => {
 // ═══════════ 来源节：queue-edit-anchor ═══════════
 
 describe('queue-edit-anchor', () => {
-function partition(clientUuid: string | null = null): QueueEditAnchorPartition {
-  return { clientUuid }
+function partition(messageId: string | null = null): QueueEditAnchorPartition {
+  return { messageId }
 }
 
 describe('startQueueEdit · 单锚定不变式（Q4 三裁决）', () => {
   it('无锚定 → started 且锚定登记', () => {
     const p = partition()
     expect(startQueueEdit(p, 'u-1')).toBe('started')
-    expect(p.clientUuid).toBe('u-1')
+    expect(p.messageId).toBe('u-1')
   })
 
   it('同一行再点 ✎ → already-editing-same（幂等 no-op：不重新 peek 不覆盖草稿）', () => {
     const p = partition('u-1')
     expect(startQueueEdit(p, 'u-1')).toBe('already-editing-same')
-    expect(p.clientUuid).toBe('u-1')
+    expect(p.messageId).toBe('u-1')
   })
 
   it('编辑 A 中点 B 行 → conflict（锚定不切换，拦截由壳层提示）', () => {
     const p = partition('u-1')
     expect(startQueueEdit(p, 'u-2')).toBe('conflict')
-    expect(p.clientUuid).toBe('u-1') // 原锚定不被覆盖
+    expect(p.messageId).toBe('u-1') // 原锚定不被覆盖
   })
 })
 
@@ -1170,14 +1170,14 @@ describe('clearQueueEdit · 解除单点', () => {
   it('解除后归 null；重复解除幂等', () => {
     const p = partition('u-1')
     clearQueueEdit(p)
-    expect(p.clientUuid).toBeNull()
+    expect(p.messageId).toBeNull()
     clearQueueEdit(p)
-    expect(p.clientUuid).toBeNull()
+    expect(p.messageId).toBeNull()
   })
 })
 
 describe('isQueueEditAlive · 帧驱动活性（Q3）', () => {
-  const rows = [{ clientUuid: 'u-1' }, { clientUuid: 'u-2' }]
+  const rows = [{ messageId: 'u-1' }, { messageId: 'u-2' }]
 
   it('锚定条目在派生队列行中（queued/in-flight/failed）→ alive', () => {
     expect(isQueueEditAlive(rows, 'u-2')).toBe(true)

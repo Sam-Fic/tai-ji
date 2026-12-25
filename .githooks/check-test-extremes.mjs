@@ -93,9 +93,9 @@ const EXEMPT = {
   'packages/core/probes/chat-log/static-scan-base.mjs': 'X1 豁免（只读 git diff 基线扫描，确定性非真进程面）',
   // resume-retry 用户取消用例（0.13.9 CI 归因改造：固定 80ms 盲等在慢 CI 上早于
   // create/send 落账 → create×0 假失败）：取消前等 fake app-server 子进程把 create/send
-  // 写进流水文件——journal 是子进程异步写，无 flush 注入点，条件轮询是唯一确定性通道；
+  // 写进流水文件——运行日志是子进程异步写，无 flush 注入点，条件轮询是唯一确定性通道；
   // 5s 预算随迁 abort-dispose 同族（等的是子进程流水非时钟）。
-  'packages/zcode-subagent-cli/src/__tests__/zcode-engine.resume-retry.test.ts': 'X3 豁免（waitFor 5s）：等 fake app-server 子进程 create/send 流水落账（journal 异步写无 flush 注入点，条件轮询是唯一确定性通道），预算随迁 abort-dispose 同族存量登记',
+  'packages/zcode-subagent-cli/src/__tests__/zcode-engine.resume-retry.test.ts': 'X3 豁免（waitFor 5s）：等 fake app-server 子进程 create/send 流水落账（运行日志异步写无 flush 注入点，条件轮询是唯一确定性通道），预算随迁 abort-dispose 同族存量登记',
   // C05-F1（prune-attacks card05）：FIFO 置换 registry.json 是被测物本身（攻击形态复现），
   // 非「真进程面」用例——mkfifo 由 spawnSync 一次调出（毫秒级确定性返回，无进程等待窗口），
   // 断言目标是 readRegistry 立即抛错不挂起（修复前的缺陷形态正是挂起）；挂集成门控会让
@@ -139,6 +139,8 @@ const EXEMPT = {
   'packages/runtime/test/test-extra1.test.ts': 'X2 误报：10_000 是断言的 openUrlInSystemBrowser 生产 execFile timeout 选项值（出站契约锁），非测试预算；execFile 全 mock',
   // —— ④ performance.now 非断言性消费：确定性时钟 mock（X4 假阳性：performance.now 被 vi.spyOn 全控，非真实计时断言） ——
   'packages/ui/src/primitives/__tests__/sheet.test.ts': 'Sheet 拖拽手势测试的时钟全控 mock——happy-dom 的 PointerEvent 构造函数自身消费 performance.now() 做 timeStamp，须 spyOn mock 后事件构造与 handler 共享同一时钟源，速度 = dy/durationMs 断言才确定性成立；是确定性化手段，非性能水位断言',
+  // 静态检查规则单测的夹具字符串（被测输入文本不是可执行代码，亦无 timing 断言）
+  'packages/subagent-core/src/workflow/__tests__/static-check.test.ts': 'X4 误报：performance.now() 是静态检查规则 clock_access 的夹具源码字符串（被测输入文本，不执行、无计时断言）',
   // transport-local.test.ts 已删（382c73f6f 用例合并入 engine-client.test.ts，该文件挂
   // 集成门控后 scanFile 直接跳过）——原豁免键随之移除，无承接豁免义务。
   // model-switch-history 的 FIFO 占位用例（G2-1 防御回归）：spawnSync('mkfifo') 只为构造
@@ -170,6 +172,7 @@ const EXEMPT = {
   'scripts/__tests__/check-prompt-outposts.test.mjs': '出站调用点检查黑盒自测（fixture 由被测脚本常量生成，spawn 亚秒级）',
   'scripts/__tests__/check-domain-type-path.test.mjs': '检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs': '宿主剥离键三方对账检查器黑盒自测（spawn 检查脚本本体，fixture 全在 tmpdir 自建自删，亚秒级确定性零外部依赖）',
+  'scripts/__tests__/check-log-level-ssot.test.mjs': '日志级别词表 SSOT 对拍检查器黑盒自测（spawn 检查脚本本体 + --root tmpdir fixture 自建自删，亚秒级确定性零外部依赖）',
   // —— X4 量级特征断言（非敏感性性能水位）：V1 批加载冷读计时看守 ——
   'packages/runtime/src/services/session/__tests__/events-projection-batch.test.ts': '量级特征断言（X4 误报类）：拦批加载抑制失效的秒级回潮（设计锚点 11-12s 形态 vs 实测 3ms），阈值取毫秒级上界×两个数量级余量——机制坏了才红、负载波动不红；系启动设计 V1 验收的 CI 看守用例，挂门控会失去看守意义',
   // —— 重写 u-foundation 新增检查器黑盒自测（同款 spawn 本体形态，2026-10-31） ——

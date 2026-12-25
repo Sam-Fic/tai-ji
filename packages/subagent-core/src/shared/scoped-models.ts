@@ -8,8 +8,12 @@
 //（`<agentDir>/config/providers.json`，runtime 写 / 扩展进程读的跨进程契约文件）。
 //
 // 归一化口径：写入侧 isModelRef 放行带 `:thinkingLevel` 后缀的条目落盘，而所有
-// 比对必须用无后缀口径——一律经 scopedModelKey 剥后缀后比较（单点，两侧共用；
-// runtime 侧 aggregateModelsWithScoped 的 Map key 同样经此归一）。
+// 比对必须用无后缀口径——派发侧一律经 scopedModelKey 剥后缀后比较。
+// 现存消费者：runtime `session-model-guards.ts` 的派发白名单断言、subagent-core
+// 派发校验、subagent-workflow 模型清单注入器。
+// runtime `model-service.ts` 的模型候选过滤/排序已迁 shared `selectModelCandidates`
+//（`@taiji/shared` model-candidates.ts，内部经 extension-protocol/model-ref 的
+// parseModelRef 剥后缀）——那条链不再调 scopedModelKey。
 
 import { parseModelSelector } from "./model-ref.ts";
 

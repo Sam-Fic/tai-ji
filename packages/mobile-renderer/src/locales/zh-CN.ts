@@ -295,6 +295,7 @@ export default {
       copied: '已复制',
       themeApplied: '主题已切换',
       fontApplied: '字号已切换',
+      answeredElsewhere: '已在其它端处理',
     },
     attachment: {
       'attach': '添加图片',
@@ -375,7 +376,7 @@ export default {
       stateFailed: '发送未确认',
       cancel: '取消发送',
       retry: '重试',
-      resyncFailed: '重试失败：{msg}',
+      retryFailed: '重试失败：{msg}',
       cancelFailed: '撤销失败：{msg}',
       cancelUnavailable: '消息已投递，无法撤销',
       cancelUnavailableWithReason: '无法撤销：{reason}',

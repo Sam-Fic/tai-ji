@@ -121,7 +121,7 @@ export {
   type ArtifactPreviewReadPort,
   type ArtifactPreviewResolution,
 } from './artifact-preview'
-export type { ChatApiPort, WriteSegmentsFn } from './api-port'
+export type { ChatApiPort } from './api-port'
 // w20 apply-entry：chat 视图态 reducer（D5 单一 reducer 双路喂入——重放侧）。
 // 自包含纯函数模块（只依赖 @taiji/shared），供 runtime wire 层与 core store（W21）共用。
 export {

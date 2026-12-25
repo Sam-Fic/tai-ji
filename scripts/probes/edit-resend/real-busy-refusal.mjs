@@ -246,7 +246,7 @@ async function callDuringBusy(protocol, sid, targetId, sessionFile, oldUserEntry
   // 此后新增请求 = 编辑尝试引发投递的证据。
   const busyReply = await protocol.call(
     'session.editAndResend',
-    { sessionId: sid, targetId, content: `编辑后的消息 ${EDITED_SENTINEL}`, clientUuid: `u-${randomUUID()}` },
+    { sessionId: sid, targetId, content: `编辑后的消息 ${EDITED_SENTINEL}`, messageId: randomUUID() },
     { timeoutMs: 60_000 },
   )
   const busyRefused =
@@ -281,15 +281,15 @@ async function waitIdle(protocol, sid, since2) {
   )
 }
 
-/** RETRY：同一请求重试（同 targetId / content，新 clientUuid）+ 受理哨兵。 */
+/** RETRY：同一请求重试（同 targetId / content，新 messageId）+ 受理哨兵。 */
 async function retryAfterIdle(protocol, sid, targetId, requests, requestsAtBusyCall) {
   const since3 = protocol.events.length
   const retryReply = await protocol.call(
     'session.editAndResend',
-    { sessionId: sid, targetId, content: `编辑后的消息 ${EDITED_SENTINEL}`, clientUuid: `u-${randomUUID()}` },
+    { sessionId: sid, targetId, content: `编辑后的消息 ${EDITED_SENTINEL}`, messageId: randomUUID() },
     { timeoutMs: 120_000 },
   )
-  const retryAccepted = retryReply?.edited === true && typeof retryReply?.submit?.clientUuid === 'string'
+  const retryAccepted = retryReply?.edited === true && typeof retryReply?.submit?.messageId === 'string'
   const end3 = await protocol.waitTurnEnd(sid, { since: since3, timeoutMs: 180_000 })
   if (!end3.ok) throw new Error(`编辑重试轮未正常收尾: ${end3.type} stop=${end3.payload?.stopReason ?? ''}`)
 

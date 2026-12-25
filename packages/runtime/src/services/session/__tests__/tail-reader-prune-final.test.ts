@@ -2,10 +2,10 @@
  * prune final 回归（.run/prune-review2-findings.json RV2-* 行为级修复的仓内锁定）：
  * RV2-1（segments.json 写路径占位处置：损坏隔离 + 收复）/ RV2-2（sidecar 异步读前置守卫）/
  * RV2-8（链签名清除收窄）/ RV2-10（超阈值按需解析 id 一致性核对）。
- * RV2-3/RV2-4 锁定在 extensions/taiji/host-internals/src/__tests__/msg-id-mapper.test.ts
- * （顺序捕获 + 惰性跳头 + 队列上限），RV2-5/RV2-6 锁定在 tail-reader-prune-wave2.test.ts
- * （A2-4 两条件回收），RV2-7 锁定在 wave2 A1-3 与既有 subscribe 门用例（sessionExists 扩宽
- * 后未知 id 拦截语义不变）。mutation 锚 = 各源文件 PRUNE5-RV2*- 标记注释。
+ * RV2-3/RV2-4 旧 msg-id-mapper 用例已随该模块删除退役；RV2-5/RV2-6 锁定在
+ * tail-reader-prune-wave2.test.ts（A2-4 两条件回收），RV2-7 锁定在 wave2 A1-3 与既有
+ * subscribe 门用例（sessionExists 扩宽后未知 id 拦截语义不变）。mutation 锚 = 各源文件
+ * PRUNE5-RV2*- 标记注释。
  */
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -204,8 +204,6 @@ describe('prune final · RV2-10 超阈值按需解析 id 一致性核对', () =>
       pathVersion: { instance: 'prune-final-test', n: 0 },
       alias: new Map(),
       aliasRevision: 0,
-      clientUuidMap: new Map(),
-      clientUuidRevision: 0,
       confirmedEntryIds: new Set<string>(),
       confirmationsRevision: 0,
       tracker: new InflightTracker(),
@@ -238,8 +236,6 @@ describe('prune final · RV2-10 超阈值按需解析 id 一致性核对', () =>
       pathVersion: { instance: 'prune-final-test', n: 0 },
       alias: new Map(),
       aliasRevision: 0,
-      clientUuidMap: new Map(),
-      clientUuidRevision: 0,
       confirmedEntryIds: new Set<string>(),
       confirmationsRevision: 0,
       tracker: new InflightTracker(),

@@ -76,7 +76,7 @@ export const DIAGNOSTICS_EXPORT_BUNDLE = 'diagnostics:export-bundle' as const
  * invoke 通道：renderer boot 层 heap-observer 在事件边界（session 切换完成 /
  * session.history 加载完成 / 窗口重新聚焦）采一拍 V8 堆水位 + 状态画像上报，main 侧
  * 落 mainLogger + 记入 per-webContents 最近一拍（render-process-gone 取证消费：
- * crashJournal lastHeapSample 回答「崩之前堆水位多少」）。零定时器零轮询（ADR-0190）。
+ * crashLog lastHeapSample 回答「崩之前堆水位多少」）。零定时器零轮询（ADR-0190）。
  *
  * **禁止复用 RENDERER_LOG 通道**——renderer-log 是错误取证通道（handler 头注释），
  * 堆采样是周期性诊断数据，混入会污染错误通道的限流语义与 source 枚举。

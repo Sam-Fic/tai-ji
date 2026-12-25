@@ -5,7 +5,7 @@
  * - 前 599 条 Message 引用 === 100% 不变（IDENTITY_599_OF_599）；
  * - fullRescan（持久层 base 全量重投影）调用 0 次（FULLRESCAN_0）；
  * - 历史 truncateToolOutput 调用 0 次（HISTORY_TRUNCATE_0）；
- * - 批内单次 joinBlockChunks（批内多 delta 只在批尾物化一次 content）。
+ * - 批内单次 joinBlockChunks（批内多 delta 只在批尾合并一次 content）。
  *
  * 验证口径（store 无公开 fullRescan/truncate 计数诊断口，ESM 具名绑定只读无法事后包装
  * truncate-tool-output 模块——故用 foldState 诊断口的构造性旁证，逐条如下）：
@@ -20,7 +20,7 @@
  *    （4KB 头 + 省略标记在位，WeakMap 缓存产物随消息引用复用）。
  * 4. 批内单次 joinBlockChunks：100 帧逐帧 1 delta → textChunks.chunks 逐帧只追加
  *    （长度 === 100，未逐帧重建）且 content === 全量 join；另以独立场景验证单帧
- *    10 delta → chunks 10 段、content 单次物化（单测同款断言）。
+ *    10 delta → chunks 10 段、content 单次合并（单测同款断言）。
  */
 import { parseArgs, makeStore, makeBaseline, resetOrdinals, nextOrdinal, hint, assertOk } from './chat-store-driver.mjs'
 
@@ -72,15 +72,15 @@ assertOk(firstTool.toolCalls !== undefined && firstTool.toolCalls[0].output.leng
 console.log('FULLRESCAN_0')
 console.log('HISTORY_TRUNCATE_0')
 
-// 批内单次 joinBlockChunks：chunks 只追加（长度 === 帧数）且 content 全量 join 一次物化
+// 批内单次 joinBlockChunks：chunks 只追加（长度 === 帧数）且 content 全量 join 一次合并
 const inflight = after[after.length - 1]
 assertOk(inflight.textChunks !== undefined && inflight.textChunks.chunks.length === FRAMES,
   `chunks 应逐帧只追加（${FRAMES} 段），实际 ${inflight.textChunks?.chunks.length}`)
 assertOk(inflight.content === 'abcd'.repeat(FRAMES) && inflight.textChunks.len === FRAMES * 4,
-  '批尾 content 应为单次 joinBlockChunks 物化的完整文本')
+  '批尾 content 应为单次 joinBlockChunks 合并的完整文本')
 console.log(`JOIN_APPEND_ONLY chunks=${inflight.textChunks.chunks.length} len=${inflight.textChunks.len}`)
 
-// 独立场景：单帧 10 delta 批内累积——批尾单次物化（单测「批内多条 delta 累积正确」同款）
+// 独立场景：单帧 10 delta 批内累积——批尾单次合并（单测「批内多条 delta 累积正确」同款）
 const SID2 = 's-batch-once'
 store.applySnapshot(SID2, { messages: [], pathVersion: { instance: PV_INSTANCE, n: 0 }, watermark: 0 })
 store.applyRecord(SID2, hint(SID2, 'message.message_start', { key: 'k1' }))
@@ -90,7 +90,7 @@ const batch = Array.from({ length: 10 }, (_, i) => ({
 store.applyRecord(SID2, hint(SID2, 'message.delta_batch', { deltas: batch }))
 const batched = store.getMessages(SID2)[0]
 assertOk(batched.content === Array.from({ length: 10 }, (_, i) => `d${i}!`).join(''),
-  '单帧 10 delta 应批尾单次 join 物化完整 content')
+  '单帧 10 delta 应批尾单次 join 合并完整 content')
 assertOk(batched.textChunks.chunks.length === 10, `单帧批内 chunks 应保留 10 段，实际 ${batched.textChunks.chunks.length}`)
 console.log('JOIN_BATCH_ONCE deltas=10 chunks=10')
 

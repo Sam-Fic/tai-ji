@@ -960,8 +960,9 @@ describe("apply-entry", () => {
       expect(state.messages[0].content).toEqual([
         { type: 'text', text: '正文标记 ' },
         { type: 'skill', name: 'a', location: '/a/SKILL.md' },
-        // 注释剥除前后各一行换行 + 块前空行分隔 = 三个换行，属块外正文保留
-        { type: 'text', text: '\n\n\n' },
+        // [消息域重构] stripMarkers 剥标记连同一紧邻分隔符（换行），剩两换行（块前空行 +
+        // 块剥除侧换行）——旧 DEFER_FLUSH 正则不剥分隔符产三换行，单源换实现后随减
+        { type: 'text', text: '\n\n' },
       ])
     })
 

@@ -453,7 +453,7 @@ describe('message-turns', () => {
   })
 
   describe('U6 D5 边界聚合 —— notifySummary 经 renderer 通路（全量构造点）产出', () => {
-    /** subagent-bg-notify 隐藏完成通知（display:false + details 单条 record） */
+    /** subagent-bg-notify 隐藏完成通知（display:false + details 单条子代理） */
     function notifyMsg(id: string, details: Record<string, unknown>): Message {
       return makeMsg({ id, role: 'system', customType: 'subagent-bg-notify', display: false, content: '', details })
     }

@@ -10,7 +10,7 @@
  * + onSessionRegistered 同步直发——直接方法调用扇出,禁异步 bus/microtask;订阅扇出
  * 不设异常隔离、异常直接传播（与迁移前 Facade 体内顺序调用等价）。S3 期订阅者是
  * Facade（组装根在 Facade 构造器,按迁移前体内顺序执行 registerReplicatedStates →
- * ensureRecordEntriesCache → reconciler）,S5/S6 后换成 projection/record 模块自身。
+ * ensureRecordEntriesCache → reconciler）,S5/S6 后换成 projection/子代理模块自身。
  *
  * 其余 Facade 协作经 ILifecycleSessionOps 窄接口（10 方法,调用点实测,见
  * session-internal.ts）;adapterFactory/send 闭包经 ISessionRegisterDeps 窄依赖注入
@@ -28,7 +28,7 @@ import { BUILTIN_PRESET_IDS } from '@taiji/shared'
 // 缺省 clientUuid 生成走 core 唯一入口（禁直调 crypto.randomUUID，secure context/Node 版本防御）
 import { randomUuid } from '@taiji/core/utils/random-uuid'
 // session 存储树根（`<dataDir>/ext-sessions`，D5 整树软删的目标树父目录）
-import { getSessionStoreDir } from '@taiji/shared/paths'
+import { getDataDir, getSessionStoreDir } from '@taiji/shared/paths'
 import type { IProcessManager, IPiEngine } from '../ports/pi-engine.js'
 import type { ILifecycleSessionOps, ISessionRegistry, ISessionRegisterDeps, IManagedSessionRecord, ManagedSession } from './session-internal.js'
 import type { IManagedSessionView, ScannedSession } from './types.js'
@@ -55,6 +55,7 @@ import { createForkedSessionFile, resolveEntryIdByTimestamp } from './session-fo
 //（session-service 值导入本文件与本文件引用的两者，反向 import 成环）。
 import { announceSessionOccupancy, userStoppedGate } from './event-interpreter.js'
 import { isGeneratingTurn } from './types.js'
+import { listBlockingWorkflowRuns } from './workflow-run-facts.js'
 // restore 附着辅助（F2/F3 归一化 + U2/D1 生效值播种 + get_state 共用解析）——
 // 自本文件迁出（max-lines 行数合规），函数体逐字节等价，见 restore-seeding.ts。
 import { normalizeInactiveSessionFileIfNeeded, readEffectiveModelFromState, seedRestoreMetaOverride } from './restore-seeding.js'
@@ -128,7 +129,7 @@ import { getPiAgentDir, getSessionsDir } from '../../infra/pi/pi-paths.js'
 // plugin sessionData 清理分发（tombstone + 分区摘除 + trash 软删除）。挂点从 removeSessionEntry
 // 汇聚点收窄到本模块 delete——汇聚点四路收殓中三路（pi 崩溃 exit / forceQuit / restore 清场）
 // session 存活，无条件清理会把存活 session 的插件数据 tombstone+trash。跨服务模块级分发
-// 模式同 getCrashJournal（plugin-service 与 session-service 互为依赖，构造注入成环）。
+// 模式同 getCrashLog（plugin-service 与 session-service 互为依赖，构造注入成环）。
 import { clearRemovedSessionData } from '../plugin-service/session-data-store.js'
 // create 幂等化（发现 B）：clientUuid 去重登记表（in-flight 共用 Promise + 成功 TTL 保留）
 import { CreateIdempotencyRegistry } from './create-idempotency.js'
@@ -1112,6 +1113,17 @@ export class SessionLifecycle implements ISessionRegistry {
         'delete_generating',
       )
     }
+    // [workflow 域重做 B6] 运行中 workflow run 拒绝门（设计 §10「删除会话（存在 live writer）
+    // → 拒绝并提示（先停 run）」）：新域 run log 磁盘事实源（status==='running' 且 owner
+    // 非 dead）。与生成中门同位（先于一切删除副作用）。
+    const blockingRuns = listBlockingWorkflowRuns(sessionId, getDataDir())
+    if (blockingRuns.length > 0) {
+      const runIds = blockingRuns.map((r) => r.runId).join(', ')
+      throw errorWithCode(
+        `会话存在运行中的 workflow run，无法删除；请先停止 run（/workflows stop <runId>）后重试 (sessionId=${sessionId}, runs=${runIds})`,
+        'delete_workflow_running',
+      )
+    }
     // D4 清理路径：delete = 彻底删除，userStopped 标记随 session 一起清理（收敛环定时器
     // 一并停——active 分支的 removeSessionEntry 只停环不清标记，本调用补齐标记清理）。
     // 两分支共用（非 active 分支不经过 removeSessionEntry 也必须清）。
@@ -1203,7 +1215,7 @@ export class SessionLifecycle implements ISessionRegistry {
     }
     // [M4-a / btw-question D4 消费面① + D9④ 线终结] deleteSession 级联支线：删主 →
     // 杀名下全部 btw 线进程 + 删 `btw/<encodeCwd>/<mainSid>/` 线目录（前端虚拟分区清理经
-    // cleanupSessionState 的 evictVirtualKeys 腿——m7/agentcall 先例同构，本处只管 runtime
+    // cleanupSessionState 的 evictVirtualKeys 腿，本处只管 runtime
     // 半边）。单入口收敛：closeAllForMain 内部逐线转调 closeLine（与 btw.remove / 批内直删
     // 同一原语），三路并发处置幂等不重复；abort 幂等 = pm.destroySession 无条目静默跳过。
     // best-effort：级联失败只 warn 不阻断主删除（P2 降级隔离）。线树回收 = closeLine

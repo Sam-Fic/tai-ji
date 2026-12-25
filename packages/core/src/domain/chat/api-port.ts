@@ -11,7 +11,7 @@
  * getHistory 返回类型用内联结构（{ messages; truncated; loadedTurns; totalTurnsEstimate }），
  * 不依赖 chat 域的 HistoryResult（保持 core 平台无关）。
  */
-import type { DeliveryFrameEntry, DeliverySubmitReply, DeliveryCancelReply, Message, Segment, SegmentsMetadataEntry, ServerMessageUnion, SessionRevokeMessageReply, SessionEditAndResendReply, BashDispatchReceipt, FileChangeRecord, InflightSnapshot, NoticeRecord, PathVersion, ResyncReason } from '@taiji/shared'
+import type { DeliveryFrameEntry, DeliverySubmitReply, DeliveryCancelReply, Message, Segment, ServerMessageUnion, SessionRevokeMessageReply, SessionEditAndResendReply, BashDispatchReceipt, FileChangeRecord, InflightSnapshot, NoticeRecord, PathVersion, ResyncReason } from '@taiji/shared'
 
 // delivery DTO 具名类型（投递所有权内核 D5，u-contracts 契约）：shared 根入口已收编
 // （u3a 落地），本文件 re-export 供域内消费方沿用既有 import 路径（./api-port）。
@@ -37,18 +37,15 @@ export interface ChatApiPort {
    */
   send(sessionId: string, promptText: string, options?: { clientUuid?: string }): Promise<void>
   /**
-   * 统一提交入口（delivery.submit，投递所有权内核 D1/D5）：乐观气泡后一律走本 RPC，
-   * lane（direct/steer/queued）由 runtime 内核判定——renderer 只提交不判定。clientUuid =
-   * 乐观气泡 id（appendUser 产物 `u-<uuid>`），内核条目 id + 出站裸标记身份源（D2）+
-   * resync 判重锚（D5②）。reply 携带初始 lane/条目态（受理确认）；权威状态演进经
-   * session.delivery 状态帧，不经过本返回值驱动 UI。
-   * segments（MF-1-2 / ADR-0043）：富消息的原始段快照，随 payload 上网由 runtime 按
-   * clientUuid 持有——cancel/drain 回草稿时随全文返回（chips 完整恢复的数据源）。
+   * 统一提交入口（delivery.submit，投递所有权内核 D1/D5；[消息域重构] 消息身份由 runtime
+   * 签发）：lane（direct/steer/queued）由 runtime 内核判定——renderer 只提交不判定。
+   * reply 携带 runtime 生成的 messageId（受理确认 + 乐观气泡上屏 id：appendUser(messageId)）。
+   * segments（ADR-0043 快照）：富消息的原始段快照随 payload 上网，runtime 受理时直写
+   * sidecar——cancel/drain 回草稿时随全文返回（chips 完整恢复的数据源）。
    */
   submitDelivery(
     sessionId: string,
     content: string,
-    clientUuid: string,
     images?: Array<{ data: string; mimeType: string }>,
     segments?: Segment[],
     /** 投递意图（B1：'after-run' = followUp 延展；缺省 = 内核缺省） */
@@ -60,7 +57,7 @@ export interface ChatApiPort {
    * subagentId+text（已开 subagent 追问），'start' 带 slug+task（新建占位 chip），'cancel' 本域
    * 不消费（stores/subagent.ts 直调，此处不省略联合成员以保持 wire 协议单点）。
    * 实现在 session 域（语义归属 session.subagentAction），经本端口暴露给 chat 域发送链路
-   * （useChat 分流点），与 writeSegments 的跨域注入同理。
+   * （useChat 分流点）。
    */
   subagentAction(
     sessionId: string,
@@ -77,8 +74,9 @@ export interface ChatApiPort {
   /**
    * 编辑重发（session.editAndResend RPC，edit-resend 设计）。实现同样在 chat 域，经本端口
    * 暴露给 chat 域编辑链路（useChat.editAndResend 的树回退路径——双态路由的已送达 / 无内核
-   * 条目分支，难点 8）。reply 判别字段 edited：成功臂 submit = 内核受理回执（受理记账数据面）；
-   * 失败臂 error 复用撤回六码闭集 + content-blocked（P-04-01 wave-1）+ reason 短句
+   * 条目分支，难点 8）。reply 判别字段 edited：成功臂 submit = 内核受理回执（[消息域重构]
+   * 携带 runtime 签发的 messageId，气泡上屏与后续撤回/编辑 target 均用它）；失败臂 error
+   * 复用撤回六码闭集 + content-blocked（P-04-01 wave-1）+ reason 短句
    *（P-05-04 wave-1，全部发生在投递之前）；hook 否决 / 内核未接线走 error
    * envelope（reject），由消费侧按 envelope 码分流收敛族。
    */
@@ -86,7 +84,6 @@ export interface ChatApiPort {
     sessionId: string,
     targetId: string,
     content: string,
-    clientUuid: string,
     segments?: Segment[],
   ): Promise<SessionEditAndResendReply>
   /**
@@ -94,7 +91,7 @@ export interface ChatApiPort {
    * 内核派生视图 state 未 delivered 的消息路由到本 RPC（两段式收回：内核删除 + clear_queue 分拣），
    * 与队列气泡 × 撤销（useQueueRows.onCancelEntry）共用同一 runtime 管道、不同 UI 消费方。
    */
-  cancelDelivery(sessionId: string, clientUuid: string): Promise<DeliveryCancelReply>
+  cancelDelivery(sessionId: string, messageId: string): Promise<DeliveryCancelReply>
   // [u5a 退役] `steer` / `followUp` 端口成员已删除：u3b 统一 submit 化后 core 编排侧对
   // `deps.chatApi.steer` / `followUp` 零调用（grep 实测），chat 域客户端封装同批删除。
   /** 中断当前回合（message.abort）*/
@@ -152,18 +149,6 @@ export interface ChatApiPort {
   streamSubscribe(sessionId: string, handler: (msg: ServerMessageUnion) => void): () => void
 }
 
-/**
- * 写 segments.json sidecar（session.writeSegments RPC）。
- *
- * 独立于 ChatApiPort：writeSegments 语义属 session 域（session.writeSegments RPC），
- * useChat 只是消费者。独立类型避免塞进 ChatApiPort 造成域语义混淆。壳侧实现：
- * renderer api/domains/session.writeSegments。
- * [defer segments 化] entry 类型改用 shared SegmentsMetadataEntry（原内联结构）——
- * defer flush 链条目写 deferEntryId（无 clientUuid），直发链仍写 clientUuid。
- * [prune RV2-12] 回执携带淘汰信息（ServerMessageMap['session.writeSegments:result']：
- * evicted / reason，缺省无淘汰）——调用方消费回执上浮可见诊断，不得 fire-and-forget 丢弃。
- */
-export type WriteSegmentsFn = (payload: {
-  sessionId: string
-  entry: SegmentsMetadataEntry
-}) => Promise<import('@taiji/shared').ServerMessageMap['session.writeSegments:result']>
+// [消息域重构] WriteSegmentsFn 已删除：session.writeSegments RPC 整体退役——segments.json
+// sidecar 由 runtime 受理时直写（segments 快照随 delivery.submit 载荷上网），前端不再有
+// sidecar 写入口，UseChatDeps.writeSegments 注入面同步摘除。

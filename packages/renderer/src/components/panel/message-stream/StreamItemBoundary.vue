@@ -60,7 +60,7 @@ const props = defineProps<{
   preview: string | (() => string)
 }>()
 
-// 占位行专用：failed 渲染分支才访问 ⇒ thunk 仅在失败路径物化（computed 懒求值）
+// 占位行专用：failed 渲染分支才访问 ⇒ thunk 仅在失败路径求值（computed 懒求值）
 // 抛错降级（B-harden）：本组件是渲染失败的最后兜底，自身不能再抛——thunk 求值失败
 // （turn 数据畸形致 previewText/turnPreview 抛错）时降级为空串，占位行只丢诊断文本、
 // 不把「单条渲染失败」升级成「占位行也渲染失败」。

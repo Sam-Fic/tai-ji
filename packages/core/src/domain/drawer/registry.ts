@@ -10,13 +10,14 @@
  * §7.7 双形态契约：注册表条目即唯一权威，ui 壳组件与 core 协调函数都读它，禁止各自文字化。
  *
  * [HISTORICAL] W0 行为不变锚（u-foundation）：数据源切换当刻条目数与显示序与旧硬编码一致（旧 10 条）。
- * 终态容器归属 = CONTAINER_REGISTRY（右 8/底 1/浮 4，§7.2；drawer workflow 条目 2026-10-19 删除）。
+ * 终态容器归属 = CONTAINER_REGISTRY（右 8/底 1/浮 5，§7.2；drawer workflow 条目 2026-10-19 删除；
+ * 浮层第 5 员 artifact 为 artifact trunk 追加）。
  * [2026-10-25] 浮层补齐 scheduler/canvas（容器扩展点统一设计 §6.11 阶段 0：注册表条目数
  * 与 OverlayContent 判别联合 4 成员对齐，消除「类型 4 员 / 注册表 2 条」的既存不一致——
  * 该不一致状态下推进注册表驱动改造会让后续验证以错误基线运行）。
  *
  * 状态：纯数据注册表，无行为实装（类型契约不实装行为）。终态容器归属 = CONTAINER_REGISTRY
- * （右 8/底 1/浮 4，§7.2）；右抽屉数组以 ContainerRegistryEntry<RightDrawerTab> 实例化——
+ * （右 8/底 1/浮 5，§7.2）；右抽屉数组以 ContainerRegistryEntry<RightDrawerTab> 实例化——
  * 容器类型去枚举（容器扩展点统一 §7.2）后 RightDrawerTab 为开放 string，内置终态 8 员由
  * registry 单测 + RIGHT_DRAWER_TAB_IDS 锚定，DrawerPanel 直接读
  * RIGHT_DRAWER_REGISTRY（CONTAINER_REGISTRY['right-drawer'] 同对象）
@@ -192,7 +193,7 @@ const ARTIFACT_OVERLAY_ENTRY: ContainerRegistryEntry = {
   emptyHintKey: 'panel.artifact.emptyHint',
 }
 
-// ── 终态容器声明（§7.2 逐字序：右 8 / 底 1 / 浮 4——浮层序与 OverlayContent 判别联合成员序一致）──
+// ── 终态容器声明（§7.2 逐字序：右 8 / 底 1 / 浮 5——浮层序与 OverlayContent 判别联合成员序一致）──
 
 /** 右抽屉（right-drawer）承接的内容类型列表（8 条，§7.2 声明序；<RightDrawerTab> = 编译层锁终态）
  * doc/detail 旧条目已合并为 files（入口归一化见 coordination/content-slots）。 */
@@ -210,8 +211,8 @@ export const RIGHT_DRAWER_REGISTRY: readonly ContainerRegistryEntry<RightDrawerT
 /** 底抽屉（bottom-drawer）承接的内容类型列表（1 条——本期只有 terminal 一种内容，不预设 tab 枚举，§7.1 YAGNI） */
 export const BOTTOM_DRAWER_REGISTRY: readonly ContainerRegistryEntry[] = [TERMINAL_ENTRY]
 
-/** 浮层（overlay）承接的内容类型列表（4 条——browser/workflow/scheduler/canvas，与
- * OverlayContent 判别联合 4 成员一一对应；单例换内容） */
+/** 浮层（overlay）承接的内容类型列表（5 条——browser/workflow/scheduler/canvas/artifact，与
+ * OverlayContent 判别联合成员一一对应；artifact 为 artifact trunk 追加；单例换内容） */
 export const OVERLAY_REGISTRY: readonly ContainerRegistryEntry[] = [
   BROWSER_ENTRY,
   WORKFLOW_OVERLAY_ENTRY,

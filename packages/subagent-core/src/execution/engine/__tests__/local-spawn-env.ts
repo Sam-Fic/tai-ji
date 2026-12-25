@@ -8,7 +8,7 @@
 // 必须显式剥除 control env（键名取 SDK 单源常量，禁手写字符串）。standalone 态
 // （无 control env，如 CI）剥除为 no-op，行为不变。
 import {
-  CONTROL_ENV_ROOT_SESSION_ID,
+  CONTROL_ENV_MAIN_SESSION_ID,
   CONTROL_ENV_SOCKET,
 } from "@zhushanwen/subagent-engine-sdk";
 
@@ -18,6 +18,6 @@ export function localSpawnEnv(
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env, ...extra };
   delete env[CONTROL_ENV_SOCKET];
-  delete env[CONTROL_ENV_ROOT_SESSION_ID];
+  delete env[CONTROL_ENV_MAIN_SESSION_ID];
   return env;
 }

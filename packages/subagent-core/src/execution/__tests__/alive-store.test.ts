@@ -36,7 +36,7 @@ import {
   removeAliveMarker,
   writeAliveMarker,
 } from "../persistence/alive-store.ts";
-import type { AliveClaim } from "../domain/record-types.ts";
+import type { AliveClaim } from "../domain/subagent-types.ts";
 
 function makeTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "alive-store-test-"));

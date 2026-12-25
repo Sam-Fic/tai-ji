@@ -6,23 +6,17 @@
  * 契约 SSOT 见 ../vid-rpc-gate.ts 模块头；解析规则本体（resolveVirtualSessionId）
  * 另有 virtual-session-id.test.ts 覆盖。
  */
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   gateVidRpcSessionId,
-  registerVidOwnerResolver,
   VidRpcRejectedError,
   VID_RPC_REJECTED_CODE,
   VID_RESOLVABLE_RPC,
-  __clearVidOwnerResolverForTest,
 } from '../vid-rpc-gate'
-import { subagentVirtualId, agentCallVirtualId } from '../virtual-session-id'
-
-afterEach(() => {
-  __clearVidOwnerResolverForTest()
-})
+import { subagentVirtualId } from '../virtual-session-id'
 
 describe('gateVidRpcSessionId — 非 vid 直通（门对正常路径零干预）', () => {
   it('真实 session id 原样返回（含已登记与未登记方法）', () => {
@@ -50,21 +44,6 @@ describe('gateVidRpcSessionId — 可解析查询类（VID_RESOLVABLE_RPC）', (
     expect(gateVidRpcSessionId('git.status', vid)).toBe('main-1')
   })
 
-  it('agentcall 两段式 vid：owner 反查命中 → owner', () => {
-    registerVidOwnerResolver((v) => (v === agentCallVirtualId('acs-9') ? 'main-2' : undefined))
-    expect(gateVidRpcSessionId('file.search', agentCallVirtualId('acs-9'))).toBe('main-2')
-  })
-
-  it('agentcall vid 无 owner 反查（未注册 / 未命中）→ unresolvable 拒绝', () => {
-    const vid = agentCallVirtualId('acs-404')
-    try {
-      gateVidRpcSessionId('file.search', vid)
-      expect.unreachable('agentcall 无归属必须拒绝')
-    } catch (e) {
-      expect(e).toBeInstanceOf(VidRpcRejectedError)
-      expect((e as VidRpcRejectedError).message).toContain('registerVidOwnerResolver')
-    }
-  })
 })
 
 describe('gateVidRpcSessionId — 未登记方法 fail-fast 拒绝', () => {

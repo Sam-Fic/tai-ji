@@ -56,8 +56,9 @@ export interface SessionFoldState {
   windowStartOrdinal: number
   pending: Map<string, Message>
   /**
-   * [filelog M2 规则 1 修订] 本地乐观气泡登记表（key = clientUuid，消息体仍住 pending）。
-   * 身份守卫承担「本地乐观气泡跨快照保留 / 乐观移除不复活 / 按键守卫」三面：
+   * [filelog M2 规则 1 修订] 本地乐观气泡登记表（key = runtime 受理回执的 messageId，消息域
+   * 重构后单一身份源；消息体仍住 pending）。身份守卫承担「本地乐观气泡跨快照保留 / 乐观移除
+   * 不复活 / 按键守卫」三面：
    * - 规则 1 快照整体替换后同 instance（允许 n 递增）按登记放回未确认气泡；
    * - truncateFrom 命中本地项置 masked（正文留待确认层供超阈值正文提升），投影跳过 masked 项；
    * - 规则 2 确认（removePendingAndInflight）与规则 3 同 key 到达（解除 masked）收口登记。
@@ -96,7 +97,7 @@ export interface SessionFoldState {
    * undefined = 本地无基线（窗口内首条 model_change 只写基线不出行——旧行为不变）。
    */
   lastModel?: { provider: string; modelId: string }
-  // ── [frontend-incremental E1 档位 1 分层增量物化] 投影派生切片（仅 store.ts 读写，
+  // ── [frontend-incremental E1 档位 1 分层增量重建] 投影派生切片（仅 store.ts 读写，
   //    随 foldStates.delete(sid) 同步销毁；初始化完整干净见 getFoldState）──
   /** 持久层投影（已截断缓存，升序）：仅 baseDirty 时重算，未变消息引用恒等复用。 */
   projectedBase: Message[]
@@ -114,7 +115,7 @@ export interface SessionFoldState {
   projectedPending: Message[]
   /** 待确认层脏位：st.pending / localUser.masked 任一写点置位。 */
   pendingDirty: boolean
-  /** 提示记录投影缓存：键 = notice key，record 引用不变时复用 message（record 每次内容
+  /** 提示记录投影缓存：键 = notice key，子代理引用不变时复用 message（子代理每次内容
    *  变化都换新对象——引用即内容恒等的失效信号，无手工比对）。 */
   projectedNotices: Map<string, { record: NoticeRecord; message: Message }>
   /** 已送达 toolResult id 累积态（applyConfirmedEntry 增量回写，替代每条确认全表 flatMap）。 */

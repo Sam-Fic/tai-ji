@@ -2,7 +2,7 @@
 //
 // TUI 终端零件 kit（post-convergence C4）：全屏视图族的共享零件单点——
 // 终端探测常量 / termRows() / 边框着色家族（b/dash/dashes/titleBorder/plainBorder/walled，
-// 自由函数形态，WorkflowsView 形态胜出）/ ANSI 可见宽度文本布局家族
+// 自由函数形态）/ ANSI 可见宽度文本布局家族
 // （truncLine/wrapText/padToVisible/segFillColored，自 format.ts 迁入）。
 //
 // 零依赖叶（D7）：不 import format.ts 与其他壳 module——边框家族的填充/对齐
@@ -24,7 +24,7 @@ const TERM_ROWS_FALLBACK = 24;
 /** PgUp/PgDn 翻页默认步长（viewport 信息缺失时兜底，防 NaN）。 */
 export const PAGE_SCROLL_DEFAULT = 10;
 
-/** terminal.rows 的最小 duck-type 面（list-shared TuiLike / WorkflowsView TuiLike 均结构兼容）。 */
+/** terminal.rows 的最小 duck-type 面（与 list-shared TuiLike 结构兼容）。 */
 export interface TerminalRowsSource {
   terminal?: { rows?: unknown };
 }

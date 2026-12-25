@@ -8,7 +8,7 @@ import {
 import { __testing } from '../../bootstrap'
 import { createLifecycleEffects } from '@taiji/core'
 import { chatStore, sessionStore } from '../app-runtime'
-import type { SubagentRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { activeSheet, resetSheetManagerForTesting } from '../sheet-manager'
@@ -16,7 +16,7 @@ import { i18n } from '../../i18n'
 import RunBand from '../../features/RunBand.vue'
 
 
-function record(overrides: Partial<SubagentRecord> & { subagentId: string }): SubagentRecord {
+function record(overrides: Partial<Subagent> & { subagentId: string }): Subagent {
   return {
     sessionFile: null,
     agent: 'general-purpose',
@@ -66,7 +66,7 @@ describe('subagent 记录分区（A9/U15）', () => {
     expect(running.map((r) => r.slug)).not.toContain('finished')
   })
 
-  it('轮收条已写（stopReason 在场）不算在跑（[subagent-observability §3.3.3⑦] 占用信号语义）；空数组推送同样非运行', () => {
+  it('轮回执已写（stopReason 在场）不算在跑（[subagent-observability §3.3.3⑦] 占用信号语义）；空数组推送同样非运行', () => {
     applySubagentRecords('sid-dead-running', [
       record({ subagentId: 'bg-1', slug: 'adopted', status: 'running', stopReason: 'failed' }),
     ])

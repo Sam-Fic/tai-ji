@@ -10,7 +10,7 @@
  *
  * 注入 seam（typed InjectionKey，见 ui/features/settings/injection-keys.ts）：
  * renderer 壳 provide `QuotaConfigureFactory`（本契约的实现工厂）→ ProviderEditBody
- * 按当前 provider 物化实例并 provide `QUOTA_CONFIGURE_MODULE_KEY` → CodingPlanSection
+ * 按当前 provider 生成实例并 provide `QUOTA_CONFIGURE_MODULE_KEY` → CodingPlanSection
  * 跨过该 seam 直接持有实例。
  *
  * 行为契约（coding-plan-quota-config-ux §7.1/§7.2，收拢前后不变）：
@@ -268,7 +268,7 @@ export interface QuotaConfigureInputs {
 /**
  * 壳层工厂入参：业务输入之外，t 由壳层包装函数统一注入（useSettingsShell provide
  * `(inputs) => useQuotaConfigure({ ...inputs, t: i18n.global.t })`），ProviderEditBody
- * 物化点保持纯业务输入、不感知 i18n 装配。
+ * 构造点保持纯业务输入、不感知 i18n 装配。
  */
 export type QuotaConfigureFactoryInputs = Omit<QuotaConfigureInputs, 't'>
 

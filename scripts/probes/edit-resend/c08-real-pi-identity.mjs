@@ -126,8 +126,10 @@ const published = []
 const messageBus = { publish: (sid, msg) => published.push(msg) }
 const svc = { ensureActive, getSessionByClient: () => view, persistSessionOutcome: () => {}, clearSessionOutcome: () => {}, getSession: () => view, removeSessionEntry: () => {}, detachSession: () => {} }
 const pm = { getClient: () => client }
+const outboxMem = new Map()
+const outboxStore = { load: (sid) => outboxMem.get(sid) ?? { pending: [], lastDelivered: null }, save: (sid, state) => { outboxMem.set(sid, state) } }
 const registry = createSessionDeliveryRegistry(
-  { getSession: (sid) => (sid === SID ? view : undefined), ensureActive, subscribeAgentSettled: () => () => {}, recordWorkspace: () => {}, getMessageBus: () => messageBus },
+  { getSession: (sid) => (sid === SID ? view : undefined), ensureActive, subscribeAgentSettled: () => () => {}, recordWorkspace: () => {}, getMessageBus: () => messageBus, outboxStore },
   { inject: async (_c, text) => ({ text, notices: [] }) },
 )
 const dispatcher = new MessageDispatcher(svc, pm, { record: () => {} }, messageBus)
@@ -173,16 +175,16 @@ try {
   const chain1 = chainOf(data.entries, data.leafId)
   const U3 = data.entries.find((e) => e.type === 'message' && e.message.role === 'user' && textOf(e).includes('EDITED-TEXT-ONE'))
   const req3 = JSON.stringify(mock.requests[2]?.messages ?? [])
-  check('S1-CONTROL ok receipt', out1?.ok === true && out1.receipt?.clientUuid === EDIT1, out1)
+  check('S1-CONTROL ok receipt (runtime-signed messageId)', out1?.ok === true && typeof out1.receipt?.messageId === 'string', out1)
   check('S1-CONTROL label taiji:edited on chain, parent = U2.parent, U2/A2 off chain', !!L1 && chain1.includes(L1.id) && L1.parentId === U2.parentId && !chain1.includes(U2.id) && !chain1.includes(A2.id), { chain: chain1 })
   check('S1-CONTROL new user under label anchor', !!U3 && U3.parentId === L1.id, { U3: U3?.id, parent: U3?.parentId, L1: L1?.id })
   check('S1-CONTROL model request #3 lacks old user/assistant, has edited text', !req3.includes('TWO-ORIGINAL') && !req3.includes('REPLY-TWO') && req3.includes('EDITED-TEXT-ONE'), { n: mock.requests.length })
   check('S1-CONTROL hold released', stepLog.includes('hold-release'))
   const snap1 = await readTreeSnapshot(client)
-  const bare = EDIT1.slice(2)
-  check('S1-IDENTITY new entry text ends with bare delivery marker', !!U3 && textOf(U3).trimEnd().endsWith(`<!--taiji:msg:${bare}-->`), { tail: textOf(U3).slice(-70) })
-  const loc1 = locateTarget(snap1, EDIT1)
-  check('S1-IDENTITY locateTarget(u-<uuid>) → new entry via channel b', loc1?.entryId === U3?.id, { located: loc1?.entryId, U3: U3?.id })
+  const editId1 = out1.receipt?.messageId
+  check('S1-IDENTITY new entry text ends with bare delivery marker (runtime-signed id)', !!U3 && typeof editId1 === 'string' && textOf(U3).trimEnd().endsWith(`<!--taiji:msg:${editId1}-->`), { tail: textOf(U3).slice(-70), id: editId1 })
+  const loc1 = locateTarget(snap1, editId1)
+  check('S1-IDENTITY locateTarget(messageId) → new entry via marker extraction', loc1?.entryId === U3?.id, { located: loc1?.entryId, U3: U3?.id })
   info('tree after S1', summarize(data.entries, data.leafId))
 
   // ── S3 攻击：label entry（S1 锚，在链上）为目标 ── P-07-2/P-04-03/A-01-06 wave-1 修复后
@@ -226,47 +228,45 @@ try {
   // S2/S3 修复后不再挪 leaf：A3 即当前 leaf → handler navigateTree 同 leaf no-op（E-01），
   // 编辑轮本就在活跃链上，S4 直接对 EDIT1 二次编辑
   check('S4-PREP navigateTree(assistant A3) no-op (leaf already at edited turn; chain includes A3)', rBack.success && chainOf(data.entries, data.leafId).includes(A3.id), { leaf: data.leafId })
-  // leaf 现为 A3 之下的 label 锚（编辑轮内容在链上）；二次编辑目标 = 编辑后 user（u- 形态）
-  const EDIT2 = 'u-dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  // leaf 现为 A3 之下的 label 锚（编辑轮内容在链上）；二次编辑目标 = 编辑后 user（entry id 直用）
   view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
-  const out4 = await orchestrator.editAndResend(SID, EDIT1, 'EDITED-TEXT-TWO', EDIT2)
+  const out4 = await orchestrator.editAndResend(SID, U3.id, 'EDITED-TEXT-TWO', 'u-dddddddd-dddd-4ddd-8ddd-dddddddddddd')
   for (let i = 0; i < 400 && mock.requests.length < 4; i++) await sleep(25)
   data = await getEntriesData()
   const chain4 = chainOf(data.entries, data.leafId)
   const U5 = data.entries.find((e) => e.type === 'message' && e.message.role === 'user' && textOf(e).includes('EDITED-TEXT-TWO'))
-  check('S4-IDENTITY second edit via channel b (u-<uuid> of edited msg) ok', out4?.ok === true && !!U5 && chain4.includes(U5.id) && !chain4.includes(U3.id), { out: out4, chain: chain4 })
+  check('S4-IDENTITY second edit of edited msg (entry id target) ok', out4?.ok === true && !!U5 && chain4.includes(U5.id) && !chain4.includes(U3.id), { out: out4, chain: chain4 })
   const req4 = JSON.stringify(mock.requests[3]?.messages ?? [])
   check('S4-IDENTITY model request #4 lacks first edited text, has second', !req4.includes('EDITED-TEXT-ONE') && req4.includes('EDITED-TEXT-TWO') && !req4.includes('TWO-ORIGINAL'), { n: mock.requests.length })
-  // 旧消息（第一次编辑稿 U3，已离链）再作为目标 → I1 拒绝 no-mapping
+  // 旧消息（第一次编辑稿 U3，S4 编辑后已离链）再作为目标 → 信令前活跃链校验拒绝 no-mapping，零树改动
   view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
-  const out5 = await orchestrator.editAndResend(SID, EDIT1, 'EDITED-TEXT-THREE', 'u-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
-  check('S5-IDENTITY re-edit of off-chain edited msg (same u-<uuid> as U3 & U5 both end with marker EDIT1) → first match wins', out5, { out: out5 })
-  const loc5 = locateTarget(await readTreeSnapshot(client), EDIT1)
-  info('S5 locateTarget(EDIT1) after two uses of same clientUuid', { located: loc5?.entryId, U3: U3?.id, U5: U5?.id })
-  // ── S6 身份链通道 a（富消息）：经内核投递带 HTML 标记的富消息 → 真 msg-id-mapper 写 custom entry →
-  //    locateTarget(u-<uuid>) 必须走通道 a 命中（识别分支在真 pi 上实际进入）
-  view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
-  const RICH = 'u-66666666-6666-4666-8666-666666666666'
-  const sent = await dispatcher.sendMessage(SID, `RICH-MSG-ONE\n<!--taiji:msg:${RICH}-->`, undefined, RICH)
-  for (let i = 0; i < 400 && mock.requests.length < 5; i++) await sleep(25)
-  await sleep(150) // mapper 在 message_start/turn_end hook 异步写映射
+  const before5 = data
+  const out5 = await orchestrator.editAndResend(SID, U3.id, 'EDITED-TEXT-THREE', 'u-eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee')
   data = await getEntriesData()
-  const mapping = data.entries.find((e) => e.type === 'custom' && e.customType === 'taiji.client-msg-id' && e.data?.clientUuid === RICH)
+  check('S5-IDENTITY re-edit of off-chain edited msg rejected pre-signal (not on active chain, zero tree mutation)', out5?.ok === false && out5?.error === 'no-mapping' && out5?.reason === 'target not on active chain' && data.entries.length === before5.entries.length && data.leafId === before5.leafId, { out: out5 })
+  const loc5 = locateTarget(await readTreeSnapshot(client), U3.id)
+  info('S5 locateTarget(U3.id) after S4 rewind (off-chain)', { located: loc5?.entryId, U3: U3?.id, U5: U5?.id })
+  // ── S6 身份链（富消息）：经内核投递 → runtime 签发 messageId，user entry 文本尾
+  //    裸 marker 落盘 → locateTarget(messageId) 按 marker 提取命中（识别分支在真 pi 上实际进入）
+  view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
+  const sent = await dispatcher.sendMessage(SID, 'RICH-MSG-ONE', undefined)
+  for (let i = 0; i < 400 && mock.requests.length < 5; i++) await sleep(25)
+  data = await getEntriesData()
   const richUser = data.entries.find((e) => e.type === 'message' && e.message.role === 'user' && textOf(e).includes('RICH-MSG-ONE'))
-  check('S6-IDENTITY-A real msg-id-mapper wrote taiji.client-msg-id mapping for kernel-delivered rich msg', !!mapping && mapping.data.userEntryId === richUser?.id, { mapping: mapping?.data, richUser: richUser?.id, sent })
-  check('S6-IDENTITY-A rich user entry text keeps bare delivery marker at end (channel b also viable)', !!richUser && textOf(richUser).trimEnd().endsWith(`<!--taiji:msg:${RICH.slice(2)}-->`), { tail: textOf(richUser).slice(-80) })
+  const richId = sent?.receipt?.messageId
+  check('S6-IDENTITY runtime signs messageId + user entry text keeps bare delivery marker at end (single identity carrier)', !!richUser && typeof richId === 'string' && textOf(richUser).trimEnd().endsWith(`<!--taiji:msg:${richId}-->`), { tail: textOf(richUser).slice(-80), id: richId })
   const snap6 = await readTreeSnapshot(client)
-  const loc6 = locateTarget(snap6, RICH)
-  check('S6-IDENTITY-A locateTarget(u-<uuid>) hits rich user via channel a (custom mapping present)', loc6?.entryId === richUser?.id, { located: loc6?.entryId, richUser: richUser?.id })
+  const loc6 = locateTarget(snap6, richId)
+  check('S6-IDENTITY locateTarget(messageId) hits rich user via marker extraction', loc6?.entryId === richUser?.id, { located: loc6?.entryId, richUser: richUser?.id })
   // 富消息再编辑：定位 → 回退 → 投递，模型请求 #6 不含 RICH-MSG-ONE
   view.occupancy = { turn: 'idle', compacting: false, bash: false, handingOff: false }
-  const out6 = await orchestrator.editAndResend(SID, RICH, 'RICH-EDITED-TWO', 'u-77777777-7777-4777-8777-777777777777')
+  const out6 = await orchestrator.editAndResend(SID, richUser.id, 'RICH-EDITED-TWO', 'u-77777777-7777-4777-8777-777777777777')
   for (let i = 0; i < 400 && mock.requests.length < 6; i++) await sleep(25)
   data = await getEntriesData()
   const chain6 = chainOf(data.entries, data.leafId)
-  check('S6-IDENTITY-A rich edit via channel a ok + old rich entry off chain', out6?.ok === true && !!richUser && !chain6.includes(richUser.id), { out: out6 })
+  check('S6-IDENTITY rich edit via marker identity ok + old rich entry off chain', out6?.ok === true && !!richUser && !chain6.includes(richUser.id), { out: out6 })
   const req6 = JSON.stringify(mock.requests[5]?.messages ?? [])
-  check('S6-IDENTITY-A model request #6 lacks RICH-MSG-ONE, has RICH-EDITED-TWO', !req6.includes('RICH-MSG-ONE') && req6.includes('RICH-EDITED-TWO'), { n: mock.requests.length })
+  check('S6-IDENTITY model request #6 lacks RICH-MSG-ONE, has RICH-EDITED-TWO', !req6.includes('RICH-MSG-ONE') && req6.includes('RICH-EDITED-TWO'), { n: mock.requests.length })
 } catch (e) {
   fatal = e
 } finally {

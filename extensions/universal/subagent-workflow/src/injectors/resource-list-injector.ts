@@ -54,7 +54,7 @@ import {
 } from "@zhushanwen/subagent-core";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
-import { collapseToSingleLine } from "../workflow2/untrusted-text.ts";
+import { collapseToSingleLine } from "../workflow/untrusted-text.ts";
 
 const logger = getLogger("injector");
 

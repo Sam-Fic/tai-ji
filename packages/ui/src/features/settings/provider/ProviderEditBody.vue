@@ -445,7 +445,7 @@ const { testModel, testingModelIds, modelTestResults, autoDiscover, canTest } = 
 // models 组：清单 CRUD（addModel 抛错由 onAddModel 捕获填 actionError）
 const { showAddModel, addModel } = models
 
-// [C1] quota configure module 实例：经注入的工厂（renderer 实现）按当前编辑体物化，
+// [C1] quota configure module 实例：经注入的工厂（renderer 实现）按当前编辑体落盘，
 // provide 给 CodingPlanSection 跨 seam 直接持有。工厂缺失（壳未接线）时不渲染该区块
 // （v-if），不留 noop 兼容层。输入里的 providerApiKeyDraft 是 §7.4「已填未保存」文案的
 // carry-in 槽位（表单草稿归 useProviderEdit，判定式含清除哨兵语义，在 module 内）。

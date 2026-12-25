@@ -549,7 +549,7 @@ describe('Actionbar 容器导航（§6.4 hostAction 交互路径，U5 验收③�
 describe('Actionbar pin 门控（D6：注入缺省 = 门控不生效；未 pin = 交互项纯展示）', () => {
   /** 交互项样本：命令按钮 + hostAction 按钮 + confirm 危险按钮 + 纯展示项 */
   const pinItems = (): Items => [
-    { id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { recordId: 'r-1' } },
+    { id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { subagentId: 'r-1' } },
     { id: 'open-1', label: '打开', hostAction: { kind: 'drawer', tabId: 'ui.subagent' } },
     { id: 'abort-1', label: '中止', kind: 'danger', commandId: 'taiji.workflowAbort', confirm: '确认中止？' },
     { id: 'stat-1', label: '共 1 项' },
@@ -575,7 +575,7 @@ describe('Actionbar pin 门控（D6：注入缺省 = 门控不生效；未 pin =
     expect(cancel.element.tagName).toBe('BUTTON')
     expect(cancel.attributes('disabled')).toBeUndefined()
     await cancel.trigger('click')
-    expect(executor.execute).toHaveBeenCalledWith('taiji.subagentCancel', { recordId: 'r-1' }, { viewSessionId: undefined })
+    expect(executor.execute).toHaveBeenCalledWith('taiji.subagentCancel', { subagentId: 'r-1' }, { viewSessionId: undefined })
     await open.trigger('click')
     expect(nav.navigate).toHaveBeenCalledTimes(1)
   })
@@ -599,7 +599,7 @@ describe('Actionbar pin 门控（D6：注入缺省 = 门控不生效；未 pin =
     const cancel = wrapper.find('[data-testid="gui-action-bar-item-cancel-1"]')
     expect(cancel.element.tagName).toBe('BUTTON')
     await cancel.trigger('click')
-    expect(executor.execute).toHaveBeenCalledWith('taiji.subagentCancel', { recordId: 'r-1' }, { viewSessionId: undefined })
+    expect(executor.execute).toHaveBeenCalledWith('taiji.subagentCancel', { subagentId: 'r-1' }, { viewSessionId: undefined })
 
     const abort = wrapper.find('[data-testid="gui-action-bar-item-abort-1"]')
     await abort.trigger('click')
@@ -1461,7 +1461,7 @@ describe('ListTree 行点击动作（§6.4 导航原语，U5 验收③④）', (
 })
 
 describe('ListTree pin 门控（D6：命令行门控，导航行不门控）', () => {
-  const drawerHostAction: HostContainerAction = { kind: 'drawer', tabId: 'ui.subagent', params: { recordId: 'r-1' } }
+  const drawerHostAction: HostContainerAction = { kind: 'drawer', tabId: 'ui.subagent', params: { subagentId: 'r-1' } }
 
   /** 行样本：导航行（hostAction）+ 命令行（commandId）+ 纯展示行 */
   const pinItems = (): TreeItem[] => [

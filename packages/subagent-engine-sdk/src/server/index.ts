@@ -37,6 +37,10 @@ export interface ReversePending { // oe-exempt:20260930:framework:SDK 协议范�
   resolve: (result: unknown) => void;
   reject: (err: Error) => void;
   method?: string;
+  /** pi 引擎：host/askUser 的请求属 dialog 类时为 true——此时 `{ack:true}` 是 ack 两阶段
+   *  第一段（等待终局结果）；非 dialog（fire-and-forget）只收一帧 `{ack:true}` 终局应答，
+   *  不得当作第一段（否则 pending 永挂：2026-12 subagent ask_user 生产静默挂起根因）。 */
+  twoPhaseAck?: boolean;
 }
 
 /** 协议错误帧载荷（`{code,message,recovery}` 三件套——宿主据此渲染恢复指引）。 */
@@ -251,7 +255,7 @@ export function initializeEngine(
 // `run` 方法两侧的**顺序骨架**（未初始化拒绝 → 建 controller → 登记在途 → 组 fullTask
 // → engine.run → 拆 handle → finally 注销）看着同形，但中段被引擎固有逻辑切开：pi 有
 // resume 帧断言 + `bindAskUser` 绑定/解绑 + 自己的 ctx 组装，zcode 的 ctx 是**内联**构造
-// （无 `buildRunContext` 方法，含 ctxModel 解析 / stream / onHandleReady 三个反向通道）。
+// （无 `buildRunContext` 方法，含 ctxModel 解析 / stream 两个反向通道）。
 // 把这些差异用 5 个钩子包成一个 `dispatchRun` 会得到一个全是 unknown 接缝的配置对象，
 // 净收益为负——故 run 段**只抽两处纯逻辑**，其余按引擎差异保留（结论登记见
 // 已归档设计档案 §2.11）。

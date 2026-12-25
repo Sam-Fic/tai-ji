@@ -78,7 +78,7 @@ export function truncate(text: string, maxChars: number): string {
 
 /**
  * 流式冻结锚点（B1）：首个非空 assistant 文本块的 (id, 长度, 前缀指纹)。
- * O(块数 + K) 成本——不物化全文 normalizeContent（那是 O(n) 的正钱），长度阈值只用块级累加。
+ * O(块数 + K) 成本——不拼接全文 normalizeContent（那是 O(n) 的正钱），长度阈值只用块级累加。
  *
  * 对齐契约（B-harden）：本函数的块级规则（首块有非空 text）与 summarizeAssistantForRail 的
  * 规范化规则（normalizeContent 后 trim 非空）并非同一判据——纯空白首块会被本函数选中、却被

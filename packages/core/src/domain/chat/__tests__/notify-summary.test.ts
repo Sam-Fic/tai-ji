@@ -59,7 +59,7 @@ describe('deriveNotifySummary · managed-session-notify 分支', () => {
     expect(summary).toMatchObject({ count: 1, outcomes: ['success'] })
   })
 
-  it('details.notifyId 缺失 / 空串 / reason 与 status 双缺席 → unparsed 降级（neutralCount+1，零 record）', () => {
+  it('details.notifyId 缺失 / 空串 / reason 与 status 双缺席 → unparsed 降级（neutralCount+1，零子代理）', () => {
     const summary = deriveNotifySummary([
       managedMsg({ reason: 'completed' }, 'm-a'), // 无 notifyId
       managedMsg({ notifyId: '', reason: 'completed' }, 'm-b'), // 空串
@@ -153,7 +153,7 @@ describe('deriveNotifySummary · quota-watch:finished 分支', () => {
     expect(summary).toMatchObject({ count: 1, outcomes: ['success'] })
   })
 
-  it('sessionId / providerId 缺失或 details 非对象 → unparsed 降级（neutralCount+1，零 record）', () => {
+  it('sessionId / providerId 缺失或 details 非对象 → unparsed 降级（neutralCount+1，零子代理）', () => {
     const summary = deriveNotifySummary([
       quotaWatchMsg({ providerId: 'p-A', reason: 'recovered' }, 'qw-a'), // 无 sessionId
       quotaWatchMsg({ sessionId: 's-1', reason: 'recovered' }, 'qw-b'), // 无 providerId
@@ -166,7 +166,7 @@ describe('deriveNotifySummary · quota-watch:finished 分支', () => {
 describe('deriveNotifySummary · subagent-group-notify 分支（subagent-domain-redesign §6.2 M2）', () => {
   const member = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
-    epoch: 0, round: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
+    reopenGeneration: 0, turn: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
   })
   const groupMsg = (details: Record<string, unknown> | null, id = 'g1'): Message =>
     systemMsg({ id, customType: 'subagent-group-notify', content: '', ...(details !== null ? { details } : {}) })
@@ -199,7 +199,7 @@ describe('deriveNotifySummary · subagent-group-notify 分支（subagent-domain-
     expect(summary).toMatchObject({ count: 2, failedCount: 0, neutralCount: 0 })
   })
 
-  it('details 解析失败（非对象 / notifyId 空串 / 成员为空 / 成员必需段缺失）→ unparsed 降级（neutralCount+1，零 record）', () => {
+  it('details 解析失败（非对象 / notifyId 空串 / 成员为空 / 成员必需段缺失）→ unparsed 降级（neutralCount+1，零子代理）', () => {
     const summary = deriveNotifySummary([
       groupMsg(null, 'g-a'),
       groupMsg(details({ notifyId: '' }), 'g-b'),
@@ -338,6 +338,74 @@ describe('deriveFoldedNoticeRows · 收纳明细行', () => {
     expect(rows[1]).toMatchObject({ type: 'workflow', summary: '', fullText: 'run-10', id: 'run-10' })
   })
 
+  it('workflow 终局 deliverSettlement 四形态：fullText 携带 content（结果/spill/错误/run log），cancelled 归 neutral 不计 failed', () => {
+    const runIds = [
+      'wf-00000000-0000-4000-8000-000000000001',
+      'wf-00000000-0000-4000-8000-000000000002',
+      'wf-00000000-0000-4000-8000-000000000003',
+      'wf-00000000-0000-4000-8000-000000000004',
+    ]
+    const makeDetails = (runId: string, reason: string, outcome: string, name = 'review-flow') => ({
+      runId,
+      name,
+      status: 'done',
+      reason,
+      traceLength: 0,
+      notifyId: `wf-done:${runId}`,
+      outcome,
+      artifactsDir: '/abs/artifacts',
+      runLogPath: `/abs/runs/${runId}.jsonl`,
+    })
+    const inlineMsg = systemMsg({
+      id: 'wf-m1',
+      customType: 'workflow-result',
+      details: makeDetails(runIds[0], 'completed', 'done'),
+      content: `Workflow 'review-flow' finished: done\nResult: {"verdict":"pass"}\nRun log: /abs/runs/${runIds[0]}.jsonl`,
+    })
+    const spillMsg = systemMsg({
+      id: 'wf-m2',
+      customType: 'workflow-result',
+      details: makeDetails(runIds[1], 'completed', 'done'),
+      content: `Workflow 'review-flow' finished: done\nResult file: /abs/spill.json\nArtifacts dir: /abs/artifacts\nRun log: /abs/runs/${runIds[1]}.jsonl`,
+    })
+    const failedMsg = systemMsg({
+      id: 'wf-m3',
+      customType: 'workflow-result',
+      details: makeDetails(runIds[2], 'failed', 'failed'),
+      content: `Workflow 'review-flow' finished: failed\nError: BOOM_DETAIL\nRun log: /abs/run.jsonl`,
+    })
+    const cancelledMsg = systemMsg({
+      id: 'wf-m4',
+      customType: 'workflow-result',
+      details: makeDetails(runIds[3], 'aborted', 'cancelled'),
+      content: `Workflow 'review-flow' finished: cancelled\nRun log: /abs/runs/${runIds[3]}.jsonl`,
+    })
+
+    const rows = deriveFoldedNoticeRows([inlineMsg, spillMsg, failedMsg, cancelledMsg])
+    expect(rows).toHaveLength(4)
+    expect(rows[0]).toMatchObject({ outcome: 'success', summary: 'review-flow' })
+    expect(rows[0].fullText).toContain('Result: {"verdict":"pass"}')
+    expect(rows[1].fullText).toContain('Result file: /abs/spill.json')
+    expect(rows[1].fullText).toContain(`Run log: /abs/runs/${runIds[1]}.jsonl`)
+    expect(rows[2].outcome).toBe('failed')
+    expect(rows[2].fullText).toContain('Error: BOOM_DETAIL')
+    expect(rows[2].fullText).toContain('Run log: /abs/run.jsonl')
+    expect(rows[3].outcome).toBe('neutral')
+
+    expect(deriveNotifySummary([inlineMsg, spillMsg, failedMsg, cancelledMsg])).toMatchObject({
+      count: 4,
+      failedCount: 1,
+      neutralCount: 1,
+      outcomes: ['success', 'success', 'failed', 'neutral'],
+    })
+    expect(deriveNotifySummary([cancelledMsg])).toMatchObject({
+      count: 1,
+      failedCount: 0,
+      neutralCount: 1,
+      outcomes: ['neutral'],
+    })
+  })
+
   it('managed-session-notify：notifyId 摘要 / completed → success', () => {
     const rows = deriveFoldedNoticeRows([
       systemMsg({
@@ -408,7 +476,7 @@ describe('deriveFoldedNoticeRows · 收纳明细行', () => {
 describe('deriveFoldedNoticeRows · subagent-group-notify 明细行', () => {
   const member = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     index: 0, subagentId: 'sa-1', slug: 'worker', agent: 'worker', status: 'ok',
-    epoch: 0, round: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
+    reopenGeneration: 0, turn: 1, chars: 10, lineStart: 1, lineEnd: 2, ...over,
   })
   const details = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     groupId: 'grp-1', delivery: 3, dispatcher: '', resultFile: '/d/subagent-group-grp-1-3.md', notifyId: 'group-done:grp-1:abc',

@@ -38,7 +38,7 @@
 - **存在理由**：冻结复用的对齐判据——只有摘要确实由锚点块产出时才可跨 delta 复用。
 
 ### `streamingRailAnchor(turn): { id, length, prefix } | null`
-- **本批新增**（@taiji/core · domain/chat）：流式冻结锚点。O(块数 + K) 成本，不物化全文 `normalizeContent`。
+- **本批新增**（@taiji/core · domain/chat）：流式冻结锚点。O(块数 + K) 成本，不拼接全文 `normalizeContent`。
 - **选取规则**：首个 `text.length > 0` 的 assistant 文本块。注意这是**块级候选规则**，与 `summarizeAssistantForRailWithSource` 的规范化规则并非同一判据（纯空白首块会被本函数选中、却被摘要函数跳过）——故锚点只作候选，冻结复用另需 `sourceId` 与锚点 id 相等。
 
 ### `isRailSummarySettled(summary: string): boolean`

@@ -3,7 +3,9 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
 import FormSheet from '../features/FormSheet.vue'
 import { i18n } from '../i18n'
-import { __testing, useMobileFormRequests } from '../shell/companion-bridge'
+import { __testing, errorBarEffects, resetCompanionChannelsForExitedSession, useMobileDialogRequests, useMobileFormRequests } from '../shell/companion-bridge'
+import { __testing as toastTesting, toastMessage } from '../shell/toast'
+import { UI_RESPONSE_REJECTED_CODES } from '@taiji/shared'
 import { activeSheet } from '../shell/sheet-manager'
 import { sessionStore } from '../shell/app-runtime'
 import { shellConnectionState , hasConnectedOnce} from '../shell/connection-view'
@@ -25,6 +27,18 @@ import App from '../App.vue'
 vi.mock('@taiji/core/transport/api/domains/extension', async () => {
   const { extensionDomainMocks } = await import('./helpers/companion-bridge-test-env')
   return extensionDomainMocks
+})
+
+// §6.20 回执通知出口：appendActionNotice 经 chat 域 notice.append RPC；mock 出站口以断言
+// 通知是否写入（保留其余 chat 域真实实现，不改变其他用例行为）
+const { mockAppendNotice } = vi.hoisted(() => ({
+  mockAppendNotice: vi.fn<(sessionId: string, text: string) => Promise<{ sessionId: string; key: string; afterOrdinal?: number }>>(
+    async (sessionId) => ({ sessionId, key: 'notice-key' }),
+  ),
+}))
+vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/chat')>()
+  return { ...actual, appendNotice: mockAppendNotice }
 })
 
 // 断言回传参数与送达布尔——mock 本体单源在 helper（本地别名保持用例体可读）
@@ -311,6 +325,74 @@ describe('移动壳 form 请求链（remote-use-mobile-v2 §6.5 FormSheet 承接
     // 错误条原因提示（不把失效请求提交成成功）
     expect(activeSheet.value).toBeNull()
     expect(wrapper.find('[data-testid="mobile-error-bar"]').exists()).toBe(true)
+  })
+
+  it('requests-invalidated reason=responded（另一平级客户端已作答）→ 静默收层 + 中性 toast，不报「已被撤销」错', async () => {
+    toastTesting.resetToastForTest()
+    try {
+      wrapper = await mountChatView('sid-form')
+      emitFormRequest(BUS, singleChoiceRequest(), 'sid-form')
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).not.toBeNull()
+
+      BUS.emit({
+        kind: 'requests-invalidated',
+        sessionId: 'sid-form',
+        requestIds: ['req-1'],
+        reason: 'responded',
+      })
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).toBeNull()
+      expect(activeSheet.value).toBeNull()
+      // 非失效（另一平级客户端已作答）→ 不弹错误条，只给中性 toast
+      expect(wrapper.find('[data-testid="mobile-error-bar"]').exists()).toBe(false)
+      expect(toastMessage.value).toBe((i18n.global.t as (key: string) => string)('mobile.toast.answeredElsewhere'))
+    } finally {
+      toastTesting.resetToastForTest()
+    }
+  })
+
+  it('requests-invalidated reason=responded 非队首被答：展示请求仍挂起 → 不收层不 toast；队首被答才收层 + toast', async () => {
+    toastTesting.resetToastForTest()
+    try {
+      wrapper = await mountChatView('sid-form')
+      emitFormRequest(BUS, singleChoiceRequest(), 'sid-form') // req-1 队首（展示中）
+      emitFormRequest(BUS, { requestId: 'req-2', ...singleChoiceRequest() }, 'sid-form')
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).not.toBeNull()
+
+      // 非队首 req-2 被其它端作答：req-1 仍展示中 → 不收层、不弹 toast、不报错
+      BUS.emit({
+        kind: 'requests-invalidated',
+        sessionId: 'sid-form',
+        requestIds: ['req-2'],
+        reason: 'responded',
+      })
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).not.toBeNull()
+      expect(activeSheet.value).toBe('form')
+      expect(toastMessage.value).toBeNull()
+      expect(wrapper.find('[data-testid="mobile-error-bar"]').exists()).toBe(false)
+
+      // 队首 req-1 被其它端作答：展示请求被摘 → 收层 + 中性 toast
+      BUS.emit({
+        kind: 'requests-invalidated',
+        sessionId: 'sid-form',
+        requestIds: ['req-1'],
+        reason: 'responded',
+      })
+      await nextTick()
+      await flushPromises()
+      expect(bodyEl('form-sheet-form-section')).toBeNull()
+      expect(activeSheet.value).toBeNull()
+      expect(toastMessage.value).toBe((i18n.global.t as (key: string) => string)('mobile.toast.answeredElsewhere'))
+    } finally {
+      toastTesting.resetToastForTest()
+    }
   })
 
   it('切 session 快照对账：权威 pending 补挂新会话请求；切回空快照剔除（差集剔除）', async () => {
@@ -611,5 +693,175 @@ describe('移动壳 dialog 通道 Sheet 化呈现（§6.5）', () => {
     // connecting 态（未连接）：无请求无槽位，浮层不渲染
     expect(bodyEl('sheet-content')).toBeNull()
     expect(activeSheet.value).toBeNull()
+  })
+})
+
+// ======================================================================
+// §6.20「已提交回答」回执锚点（pendingAnswerReceipts）与 dialog 作答回传
+// ======================================================================
+
+describe('§6.20 已提交回答回执锚点（pendingAnswerReceipts）', () => {
+  const translate = i18n.global.t as (key: string) => string
+  const SID_SUBMIT = 'sid-receipt-submit'
+  const SID_CANCEL = 'sid-receipt-cancel'
+  const SID_UNDELIVERED = 'sid-receipt-undelivered'
+  const SID_ABORT = 'sid-receipt-abort'
+  const SID_CLEAR_A = 'sid-receipt-clear-a'
+  const SID_CLEAR_B = 'sid-receipt-clear-b'
+  const ALL_SIDS = [SID_SUBMIT, SID_CANCEL, SID_UNDELIVERED, SID_ABORT, SID_CLEAR_A, SID_CLEAR_B]
+
+  beforeEach(async () => {
+    await resetCompanionTestState()
+    mockAppendNotice.mockClear()
+    for (const sid of ALL_SIDS) __testing.mobileDialogQueue.resetFor(sid)
+  })
+
+  afterEach(() => {
+    for (const sid of ALL_SIDS) __testing.mobileDialogQueue.resetFor(sid)
+  })
+
+  function emitDialog(sessionId: string, requestId: string): void {
+    BUS.emit({
+      kind: 'ui-request',
+      sessionId,
+      request: { requestId, pluginId: '', kind: 'confirm', method: 'confirm', message: '确认？' },
+    })
+  }
+
+  it('dialog 提交型作答送达 → 登记回执；收到 responded 终结帧才写「已提交回答」通知', async () => {
+    sessionStore.setActiveId(SID_SUBMIT)
+    emitDialog(SID_SUBMIT, 'req-submit')
+    const { respond } = useMobileDialogRequests()
+
+    expect(respond('req-submit', true)).toBe(true)
+    expect(mockSendResponse).toHaveBeenCalledWith(SID_SUBMIT, 'req-submit', 'confirm', true)
+    expect(mockAppendNotice).not.toHaveBeenCalled()
+
+    // requestIds 混入未登记 id（continue 分支）+ 已登记 id（命中删除 + confirmed）
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_SUBMIT,
+      requestIds: ['req-not-pending', 'req-submit'],
+      reason: 'responded',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).toHaveBeenCalledTimes(1)
+    expect(mockAppendNotice).toHaveBeenCalledWith(SID_SUBMIT, translate('mobile.notices.answerSubmitted'))
+  })
+
+  it('dialog 取消（result=null）送达 → 不登记回执，responded 终结帧不写通知', async () => {
+    sessionStore.setActiveId(SID_CANCEL)
+    emitDialog(SID_CANCEL, 'req-cancel')
+    const { respond } = useMobileDialogRequests()
+
+    expect(respond('req-cancel', null)).toBe(true)
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_CANCEL,
+      requestIds: ['req-cancel'],
+      reason: 'responded',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).not.toHaveBeenCalled()
+  })
+
+  it('dialog 作答未送达 → respond false、请求保留、不登记回执（后续 responded 帧不写通知）', async () => {
+    sessionStore.setActiveId(SID_UNDELIVERED)
+    emitDialog(SID_UNDELIVERED, 'req-undelivered')
+    mockSendResponse.mockReturnValueOnce(false)
+    const { respond } = useMobileDialogRequests()
+
+    expect(respond('req-undelivered', true)).toBe(false)
+    expect(__testing.mobileDialogQueue.hasRequest((r) => r.requestId === 'req-undelivered')).toBe(true)
+
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_UNDELIVERED,
+      requestIds: ['req-undelivered'],
+      reason: 'responded',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).not.toHaveBeenCalled()
+  })
+
+  it('非 responded 终结（turn-aborted）→ 摘除登记但不写通知；同 id 后续 responded 帧亦不再写', async () => {
+    sessionStore.setActiveId(SID_ABORT)
+    emitDialog(SID_ABORT, 'req-abort')
+    const { respond } = useMobileDialogRequests()
+
+    expect(respond('req-abort', 'ok')).toBe(true)
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_ABORT,
+      requestIds: ['req-abort'],
+      reason: 'turn-aborted',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).not.toHaveBeenCalled()
+
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_ABORT,
+      requestIds: ['req-abort'],
+      reason: 'responded',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).not.toHaveBeenCalled()
+  })
+
+  it('exited 分通道重置清待回执登记（resetCompanionChannelsForExitedSession）→ 后续 responded 帧不写通知', async () => {
+    const SID_EXITED = 'sid-receipt-exited'
+    sessionStore.setActiveId(SID_EXITED)
+    emitDialog(SID_EXITED, 'req-exited')
+    const { respond } = useMobileDialogRequests()
+    expect(respond('req-exited', true)).toBe(true)
+
+    resetCompanionChannelsForExitedSession(SID_EXITED)
+
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_EXITED,
+      requestIds: ['req-exited'],
+      reason: 'responded',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).not.toHaveBeenCalled()
+    __testing.mobileDialogQueue.resetFor(SID_EXITED)
+  })
+
+  it('handleSessionError 拒绝码按 session 清除待回执登记（同会话清、他会话保留）', async () => {
+    sessionStore.setActiveId(SID_CLEAR_A)
+    emitDialog(SID_CLEAR_A, 'req-clear-a')
+    expect(useMobileDialogRequests().respond('req-clear-a', true)).toBe(true)
+
+    sessionStore.setActiveId(SID_CLEAR_B)
+    emitDialog(SID_CLEAR_B, 'req-clear-b')
+    expect(useMobileDialogRequests().respond('req-clear-b', true)).toBe(true)
+
+    errorBarEffects.onSessionError(SID_CLEAR_A, {
+      code: UI_RESPONSE_REJECTED_CODES.unknownRequest,
+      message: 'request gone',
+    })
+
+    // sid-a 登记已清：responded 帧不写通知
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_CLEAR_A,
+      requestIds: ['req-clear-a'],
+      reason: 'responded',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).not.toHaveBeenCalled()
+
+    // sid-b 登记保留：responded 帧照常写通知
+    BUS.emit({
+      kind: 'requests-invalidated',
+      sessionId: SID_CLEAR_B,
+      requestIds: ['req-clear-b'],
+      reason: 'responded',
+    })
+    await flushPromises()
+    expect(mockAppendNotice).toHaveBeenCalledTimes(1)
+    expect(mockAppendNotice).toHaveBeenCalledWith(SID_CLEAR_B, translate('mobile.notices.answerSubmitted'))
   })
 })

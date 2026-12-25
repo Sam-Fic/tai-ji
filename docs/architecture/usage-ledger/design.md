@@ -14,7 +14,7 @@
 | G6 | 聚合在 runtime 侧做，原始记录不出 runtime（RPC 只回传聚合结果，含按来源分组的聚合视图） | 「宿主建议：聚合在 runtime 侧做，原始记录不出 runtime（RPC 只回传聚合结果）」 | 机制——分位值数组只在 runtime 内存持有；RPC 响应仅聚合视图 | B8 | brief 二节 J6 |
 | G7 | 入账时机=统计页打开时惰性入账（拉取驱动），不 watch、不轮询、不加后台任务 | 「宿主建议：入账时机 = 统计页打开时惰性入账（拉取驱动）；不 watch 文件、不轮询、不加后台任务」 | 机制——RPC 触发 ingestSync 单飞；无 watcher/interval/常驻任务（ADR-0122 合规） | B13 | brief 二节 J5 + 任务仓 AGENTS.md「ADR-0122 事实驱动」红线 |
 | G8 | 用量记录隐私语义两案显式呈现，待用户裁决（默认案B：行不带 sessionId） | 「宿主建议：用量记录不带 sessionId（隐私语义：删会话不留痕），另给「清除使用统计」入口」 | 显式取舍——设计按案B出全量细节；案A 代价全列于方案对比④，用户未裁决前不锁死 | B8 | brief 二节 J3（用户未明确回应，R4「尽量保留原始数据」与本条张力须显式呈现） |
-| G9 | subagent 会话与 workflow 派发出的 agent 消耗全部入账（用户裁决 2026-12-01：都要记录） | 「subagent 和 workflow，都是消耗的，都要记录」 | 机制——入账源清单三类：主会话 `getSessionsDir()` 两层 / subagent 会话 `agent/subagents/*/sessions/*.jsonl` / zcode 引擎消耗 `engines/zcode/session-db/db.sqlite` 的 turn_usage+tool_usage 表；workflow 自身不产生独立消耗，其消耗=派出的 agent 会话，归属键 `subagents 目录下的 records 记录文件` 的 rootSessionId+parentRunId | B14、B15、B16 | 用户裁决原句（brief 二节 J4 已更新） |
+| G9 | subagent 会话与 workflow 派发出的 agent 消耗全部入账（用户裁决 2026-12-01：都要记录） | 「subagent 和 workflow，都是消耗的，都要记录」 | 机制——入账源清单三类：主会话 `getSessionsDir()` 两层 / subagent 会话 `agent/subagents/*/sessions/*.jsonl` / zcode 引擎消耗 `engines/zcode/session-db/db.sqlite` 的 turn_usage+tool_usage 表；workflow 自身不产生独立消耗，其消耗=派出的 agent 会话，归属键 `subagents 目录下的 records 记录文件` 的 mainSessionId+parentRunId | B14、B15、B16 | 用户裁决原句（brief 二节 J4 已更新） |
 | G10 | 本运行只交付设计，暂不实施 | 「然后走 tree-plant 进行方案设计和审查，用 mid subagent。暂不实施」 | 显式取舍——产物=四文档（design/acceptance/api/fact-check），零代码改动 | 不可机验：文档交付物（root gate 核对四文档存在与章节完整） | brief R4 原句 + brief 六节「不做：任何代码实现」 |
 
 ### 适用性表
@@ -44,7 +44,7 @@
 | 候选方案 | 核心机制 | 保护范围来源 | 取舍 |
 |---|---|---|---|
 | 案A JSONL append-only 账本（**选定**） | 单文件事件行追加；游标 sidecar 记 (世代, 字节偏移, 尾哈希)；撕裂尾重建期截断；记录级去重键 k 兜底游标落后 | 保护范围来源=账本文件自身内容（append-only 追加，唯一写者=runtime 入账链路；游标可从用量记录键重建，非占位）；实验命令可改写——case 探针在 mkdtemp 夹具内自建账本自由读写以验证恢复语义（B2/B3/B4/B10），夹具隔离不触真实数据目录——**可改写（夹具内）**。游标落后窗口由记录键 k 去重兜底（B2/B4）；撕裂尾由「末尾记录无换行或 parse 失败即丢弃+截断」恢复（B3）；重建态≡增量态由等价 case 锚定（B10） | 零新依赖（打包红线：新增 npm 依赖须同步 tsup noExternal，JSONL 零风险）；人可读可手修、与仓内文本日志文化同构；复用既有 readline 流式范式（ packages/runtime/src/services/usage/usage-session-extractor.ts `createSessionLineReader` 同构）。代价=重建需全文件流式解析（1M 行估算 1.5–3s，D2 核实，论据 A2）；无随机查询能力——当前访问模式（全量顺序扫+内存聚合，实测聚合 1ms@1万行）用不到 |
-| 案B SQLite(node:sqlite) | `DatabaseSync` 单库文件；`INSERT OR IGNORE` 主键去重；SQL 聚合 | 保护范围来源=单库文件的事务原子性与主键约束（SQLite journal）；实验命令可改写（临时库文件自由读写）——**可改写（夹具内）** | 优势=去重与崩溃一致性更省心、随机查询/索引能力富余。淘汰理由：① 能力富余无需求对价（J2 实测聚合 1ms，无 join/索引/随机切片需求）；② 二进制档不可读难手修，与文本日志文化相悖；③ `DatabaseSync` 为同步 API，大扫描需分片让步事件循环，异步纪律反而更繁；④ 引入内建依赖面须验证 Electron 42 打包行为（论据 A1，仅案B 需要核实）。诚实备注：若未来出现「按任意维度随机切片查询」需求，本对比反转，届时经账本 v 字段版本做导出迁移（格式演进已预留） |
+| 案B SQLite(node:sqlite) | `DatabaseSync` 单库文件；`INSERT OR IGNORE` 主键去重；SQL 聚合 | 保护范围来源=单库文件的事务原子性与主键约束（SQLite 运行日志）；实验命令可改写（临时库文件自由读写）——**可改写（夹具内）** | 优势=去重与崩溃一致性更省心、随机查询/索引能力富余。淘汰理由：① 能力富余无需求对价（J2 实测聚合 1ms，无 join/索引/随机切片需求）；② 二进制档不可读难手修，与文本日志文化相悖；③ `DatabaseSync` 为同步 API，大扫描需分片让步事件循环，异步纪律反而更繁；④ 引入内建依赖面须验证 Electron 42 打包行为（论据 A1，仅案B 需要核实）。诚实备注：若未来出现「按任意维度随机切片查询」需求，本对比反转，届时经账本 v 字段版本做导出迁移（格式演进已预留） |
 | 案C 双写（JSONL 账本 + SQLite 派生索引） | 账本为真相源，SQLite 为查询索引 | 保护范围来源=账本为真相源（同案A append-only），SQLite 为纯派生索引可随时重建；实验命令可改写——**可改写（夹具内）** | 不采纳：违反单一事实源偏好（全局 AGENTS「架构偏好」），双写原子性引入新问题面，查询需求不存在时纯负担 |
 
 结论：**确认宿主建议（brief J2），选案A**，反驳未成立——案B 的 UPSERT 去重优势被「记录键 k + 游标可从账本内容重建」设计追平（见「入账链路」节崩溃窗口分析），而案A 在依赖面、可检视性、范式复用上占优。
@@ -158,7 +158,7 @@ c/r/u 型：按现扫描 ③④⑤ 类对应字段入账（usage 六字段同 m 
 | 源 | 路径/读取方式 | 增量机制 | 说明 |
 |---|---|---|---|
 | s-main | `getSessionsDir()` 根层 + 一层 encodeCwd 子目录（ packages/runtime/src/services/usage/usage-ingest-service.ts listSessionFiles；`.tmp-migrate-*` 排除规则同源） | per-file 游标（mtimeMs/size/tailHash） | 主会话 |
-| s-sub-pi | `getPiAgentDir()/subagents/*/sessions/*.jsonl`（pi 引擎派发的 subagent，与主会话同构，复用同一提取器） | per-file 游标（同上） | 归属取同目录 `subagents 目录下的 records 记录文件` 的 rootSessionId / parentRunId / origin / engine |
+| s-sub-pi | `getPiAgentDir()/subagents/*/sessions/*.jsonl`（pi 引擎派发的 subagent，与主会话同构，复用同一提取器） | per-file 游标（同上） | 归属取同目录 `subagents 目录下的 records 记录文件` 的 mainSessionId / parentRunId / origin / engine |
 | s-zcode | `getDataDir()/engines/zcode/session-db/db.sqlite`（只读打开）：`turn_usage` + `tool_usage` 两表 | per-table 游标（表内自增 rowid 高水位 + 行内容指纹） | zcode 引擎的消耗不落 pi 会话文件，只能读库；库文件缺失/损坏 → 视为空源并计数（fail-visible，不崩） |
 
 **zcode 源的记录映射**：`turn_usage` 一行 → 一条 m 型记录（session_id→fk、turn_id→记录键、started_at→ts、input/output/reasoning/cacheRead/cacheWrite 直接映射 usage、duration_ms→du、tool_call_count/tool_error_count→tc/to）；`tool_usage` 一行 → 一条 t 型记录（tool_name→tn、completed_at-started_at→du、status→err 判定）。模型/provider 取自 `dwf_actor`/`session` 关联（无关联时诚实回退 '(unknown)'）。zcode 库只读打开，绝不写——避免与 zcode 引擎竞争。
@@ -251,7 +251,7 @@ c/r/u 型占比小（压缩/重命名/缓存保活事件），按 m 型预算并
 | A11 | subagent + 主会话合计体量对 1GB 预算的影响（已裁决全量入账） | 探针实测：主会话 11,582 事件/1.4MB 投影 + subagent 42,183 事件/4.9MB 投影 = 53,765 事件/6.3MB，100× ≈634MB |
 | A12 | zcode 引擎 turn_usage/tool_usage 表字段与规模可支撑统计 | sqlite3 只读核对表结构与行数（turn_usage 14,089 行、tool_usage 528,943 行）+ 归属列（session_id/turn_id/tool_name/status/started_at/completed_at） |
 | A13 | pi 引擎 subagent 会话可复用主会话提取器（同构 JSONL） | 抽样核对 agent/subagents/*/sessions/*.jsonl 的消息结构与字段（assistant usage/toolCall/toolResult durationMs/isError） |
-| A14 | subagent 记录与主会话归属键可用 | 核对 subagents 目录下的 records 记录文件 的 rootSessionId/parentRunId/origin/engine 字段存在性 |
+| A14 | subagent 记录与主会话归属键可用 | 核对 subagents 目录下的 records 记录文件 的 mainSessionId/parentRunId/origin/engine 字段存在性 |
 
 ## 待用户裁决清单（D1 不停等，全部登记）
 
@@ -310,7 +310,7 @@ c/r/u 型占比小（压缩/重命名/缓存保活事件），按 m 型预算并
 | 契约与存储 | shared 类型/常量/paths（含 getUsageLedgerDir / getSubagentSessionsDir / getZcodeSessionDbPath）+ ledger store I/O（append/rebuild/撕裂尾/cursors 原子写） | — | B2、B3、B4、B9 |
 | 提取单源 | 明细提取器抽取 + scanFile 消费重构（行为保持，存量 fixture 全绿为锚） | 契约与存储 | B1、B10 |
 | 入账链路（主会话） | ingestSync 增量扫描/游标/世代/单飞/删除剪除 | 提取单源 | B5、B6、B12、B13 |
-| 入账链路（subagent） | pi subagent 会话扫描（复用提取器）+ record 归属读取（rootSessionId/parentRunId/origin/engine） | 入账链路（主会话） | B14 |
+| 入账链路（subagent） | pi subagent 会话扫描（复用提取器）+ record 归属读取（mainSessionId/parentRunId/origin/engine） | 入账链路（主会话） | B14 |
 | 入账链路（zcode） | zcode 库只读适配：turn_usage/tool_usage 映射 + 表级高水位游标 + 库缺失/损坏 fail-visible | 入账链路（subagent） | B15 |
 | 聚合与 RPC | 分析聚合（分位数/工具细分/按来源分组 groups）+ usage.getAnalysis/clearLedger + protocol | 入账链路（zcode） | B7、B8、B16、C1、C2 |
 | UI 消费 | 统计页分析区块（含来源筛选：主会话/subagent/workflow）+ 清除入口 + mock seam | 聚合与 RPC | T1、T2、T3、T4 |

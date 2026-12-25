@@ -13,41 +13,39 @@
     划选评论 = PlanCommentPopover（浮条/编辑器）→ 本组件写 planStore 草稿（D6）。
   -->
   <!-- §3.2 矩阵 #1：isActive && docs 空 && agent 活跃（isGenerating）→ pending 进行时 -->
-  <div
+  <EmptyState
     v-if="pendingGenerating"
-    data-testid="plan-docs-pending-active"
-    class="flex h-full flex-col items-center justify-center gap-1.5 p-4 text-center"
-  >
-    <Loader2 class="size-3.5 animate-spin text-neutral-dim" aria-hidden="true" />
-    <p class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('plan.drawer.pendingActive') }}</p>
-  </div>
+    :icon="Loader2"
+    :title="t('plan.drawer.pendingActive')"
+    variant="page"
+    kind="loading"
+    icon-class="animate-spin text-neutral-dim"
+    test-id="plan-docs-pending-active"
+  />
   <!-- §3.2 矩阵 #2：isActive && docs 空 && agent 空闲 → pending 等待态 + 恢复入口提示
        （交互语义 = 指引用户发消息，无独立按钮；恢复入口 = 文案指引，已随 u-drawer-gate 落地，无程序动作）
        D13⑤ 小字去 opacity 叠乘（text-2xs × dim 已压线，不再乘 0.5） -->
-  <div
+  <EmptyState
     v-else-if="pendingIdle"
-    data-testid="plan-docs-pending-idle"
-    class="flex h-full flex-col items-center justify-center gap-1.5 p-4 text-center"
-  >
-    <p class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('plan.drawer.pendingIdle') }}</p>
-    <p class="text-[length:var(--text-2xs)] leading-relaxed text-neutral-dim">
-      {{ t('plan.drawer.pendingIdleHint') }}
-    </p>
-  </div>
+    :icon="FileText"
+    :title="t('plan.drawer.pendingIdle')"
+    :description="t('plan.drawer.pendingIdleHint')"
+    variant="page"
+    test-id="plan-docs-pending-idle"
+  />
   <!-- §3.2 矩阵 #4：无 plan 状态 / !isActive 且无产物 → 空态（正常退出落此态）。
        D13⑩ 空态补图标与「输入 /plan 开始规划」指引（S13：图标 + 起步指引可见）；
        D13⑤ planHint 小字去 opacity 叠乘 -->
-  <div
+  <!-- 空态（StateBlock page 档，方案 C G8）；首拉失败就近呈现错误说明（description 槽） -->
+  <EmptyState
     v-else-if="docItems.length === 0"
-    data-testid="plan-docs-empty"
-    class="flex h-full flex-col items-center justify-center gap-1.5 p-4 text-center"
+    :icon="FileText"
+    :title="loadError !== null ? t('plan.drawer.noPlan') + ' · ' + loadError : t('plan.drawer.noPlan')"
+    :description="t('plan.drawer.planHint')"
+    :variant="'page'"
+    :kind="loadError !== null ? 'error' : 'empty'"
+    test-id="plan-docs-empty"
   >
-    <FileText class="size-5 text-neutral-faint" aria-hidden="true" />
-    <p class="text-[length:var(--text-xs)] text-neutral-dim">{{ t('plan.drawer.noPlan') }}</p>
-    <p class="text-[length:var(--text-2xs)] text-neutral-dim">{{ t('plan.drawer.planHint') }}</p>
-    <!-- 首次拉取失败（分区 loadError，u1-store 错误通路）：view 为空时状态带不渲染（isActive 门），
-         错误若只落状态带呈全面即静默降级（C-U1）——本面板空态就近呈现「错误 + 恢复指引」，
-         与 PlanModeBar 状态带错误行同款形态 -->
     <p
       v-if="loadError"
       data-testid="plan-docs-load-error"
@@ -57,7 +55,7 @@
       {{ loadError }}
       <span class="text-neutral-dim">{{ t('plan.docs.loadErrorHint') }}</span>
     </p>
-  </div>
+  </EmptyState>
   <div v-else data-testid="plan-docs-panel" class="flex h-full min-h-0 flex-col overflow-hidden">
     <!-- L2 横排文档 tab（drawer-restyle F8）：接入统一二级 tab 载体 ItabStrip——条 44 / 项 30 /
          mono 12 / 圆角 6；fileName ellipsis 截断（title 全名）+ version meta + 修订中圆点；
@@ -86,12 +84,9 @@
         />
       </template>
     </ItabStrip>
-    <!-- meta 行（替代原 phead，不重复文件名 / 版本标题）：来源 chip accent + 绝对路径（mono 12 截断）+ 修订中 chip warn + 复制路径钮 -->
-    <div
-      v-if="selectedDoc"
-      data-testid="plan-docs-meta"
-      class="flex shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap px-[var(--panel-pad)] pb-1 pt-2 font-mono text-[length:var(--text-xs)] text-neutral-mid"
-    >
+    <!-- meta 行（方案 C G7：PaneHead 原语承载，44px = --panel-head-h；旧 pt-2/pb-1 自建行退役）：
+         来源 chip accent + 绝对路径（mono 12 截断）+ 修订中 chip warn + 复制路径钮 -->
+    <PaneHead v-if="selectedDoc" test-id="plan-docs-meta" class="overflow-hidden whitespace-nowrap">
       <span
         v-if="!selectedDoc.degraded && selectedDoc.sourceSkill"
         data-testid="plan-docs-meta-skill"
@@ -99,48 +94,51 @@
       >{{ t('plan.docs.sourceLabel') }} · {{ selectedDoc.sourceSkill }}</span>
       <span
         data-testid="plan-docs-meta-path"
-        class="min-w-0 flex-1 truncate font-mono text-[length:var(--text-xs)]"
+        class="min-w-0 shrink truncate font-mono text-[length:var(--text-xs)]"
         :title="selectedDoc.absPath"
       >{{ selectedDoc.absPath }}</span>
-      <span
-        v-if="revising"
-        data-testid="plan-docs-meta-revising"
-        class="inline-flex shrink-0 items-center rounded-full bg-warn-soft px-2 py-0.5 text-[length:var(--text-2xs)] text-warn"
-      >{{ t('plan.docs.revisingBadge') }}</span>
-      <Button
-        variant="ghost"
-        data-testid="plan-docs-meta-copy-path"
-        class="h-[var(--ctl-h-sm)] w-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0"
-        :title="t('plan.docs.copyPath')"
-        @click="copyPath"
-      >
-        <Check v-if="copied === 'path'" class="size-3.5 text-accent" />
-        <Copy v-else class="size-3.5 text-neutral-dim" />
-      </Button>
-    </div>
+      <template #actions>
+        <span
+          v-if="revising"
+          data-testid="plan-docs-meta-revising"
+          class="inline-flex shrink-0 items-center rounded-full bg-warn-soft px-2 py-0.5 text-[length:var(--text-2xs)] text-warn"
+        >{{ t('plan.docs.revisingBadge') }}</span>
+        <Button
+          variant="ghost"
+          data-testid="plan-docs-meta-copy-path"
+          class="h-[var(--ctl-h-sm)] w-[var(--ctl-h-sm)] shrink-0 rounded-[var(--radius-sm)] p-0"
+          :title="t('plan.docs.copyPath')"
+          @click="copyPath"
+        >
+          <Check v-if="copied === 'path'" class="size-3.5 text-accent" />
+          <Copy v-else class="size-3.5 text-neutral-dim" />
+        </Button>
+      </template>
+    </PaneHead>
     <!-- 正文滚动区（划选评论目标 = 文档内容区 docContentEl；草稿列表区在其外，
          划选草稿引文不触发评论浮条——D13⑪） -->
     <div data-testid="plan-docs-body" class="min-h-0 flex-1 overflow-auto px-4 py-3">
       <div v-if="selectedDoc" ref="docContentEl" data-testid="plan-docs-content-area">
         <!-- E2：file.read 失败 → 占位错误态（条目不清，恢复 = agent 重新产出或用户忽略） -->
-        <div
+        <EmptyState
           v-if="loadFailed"
-          data-testid="plan-docs-error"
-          role="alert"
-          class="flex flex-col items-start gap-1.5 rounded-[var(--radius)] border border-border bg-surface p-4"
-        >
-          <p class="text-[length:var(--text-sm)] font-medium text-neutral-fg">{{ t('plan.docs.notFound') }}</p>
-          <p class="text-[length:var(--text-xs)] leading-relaxed text-neutral-dim">{{ t('plan.docs.notFoundHint') }}</p>
-        </div>
+          :icon="FileText"
+          :title="t('plan.docs.notFound')"
+          :description="t('plan.docs.notFoundHint')"
+          variant="page"
+          kind="error"
+          test-id="plan-docs-error"
+        />
         <!-- [RD-2#4] 请求在途：加载行（切换即清正文，旧文档内容不残留） -->
-        <div
+        <EmptyState
           v-else-if="isLoading"
-          data-testid="plan-docs-loading"
-          class="flex items-center justify-center gap-1.5 py-6 text-[length:var(--text-xs)] text-neutral-dim"
-        >
-          <Loader2 class="size-3 animate-spin" aria-hidden="true" />
-          {{ t('plan.docs.loading') }}
-        </div>
+          :icon="Loader2"
+          :title="t('plan.docs.loading')"
+          variant="page"
+          kind="loading"
+          icon-class="animate-spin text-neutral-dim"
+          test-id="plan-docs-loading"
+        />
         <MarkdownRenderer
           v-else-if="content !== null"
           data-testid="plan-docs-content"
@@ -221,7 +219,7 @@
 import { computed, nextTick, onMounted, onScopeDispose, provide, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, Copy, FileText, Loader2, X } from '@lucide/vue'
-import { Button, MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
+import { Button, EmptyState, MarkdownRenderer, ChatViewDepsKey, PaneHead } from '@taiji/ui'
 import type { PlanDocMeta } from '@taiji/shared'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
 import * as fileApi from '@taiji/core/transport/api/domains/file'

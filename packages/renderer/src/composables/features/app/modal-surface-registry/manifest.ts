@@ -168,6 +168,8 @@ export const MODAL_SURFACE_MANIFEST = [
     kind: 'member',
     zAnchors: [
       { file: 'packages/ui/src/primitives/popover/PopoverContent.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
+      // 托盘改模型浮卡：calc(--z-dialog + 1) 压过同层托盘 PopoverContent（后挂载 DOM 序亦在其后）
+      { file: 'packages/renderer/src/components/panel/workflow-next/WorkflowSetModelPopover.vue', form: 'class-token-calc', literal: 'calc(var(--z-dialog)+1)', count: 1 },
     ],
     basis: '§6.7 表：弹出层族（reka DismissableLayer——Esc 让位、⌘W 不让位；已收敛至 ui 包单一实现并令牌化 --z-dialog）',
   },
@@ -204,7 +206,7 @@ export const MODAL_SURFACE_MANIFEST = [
       { file: 'packages/renderer/src/components/panel/workflow-viz/overlay/OverlayShell.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
       { file: 'packages/renderer/src/components/panel/workflow-viz/overlay/WorkflowVizOverlay.vue', form: 'class-token', literal: 'var(--z-dialog)', count: 1 },
     ],
-    basis: '§6.7 末段：浮层壳自身不入聚合——它是容器不是模态，Esc 由编排器层级序管理，view 可见性受浮层内容切换/错误态支配（§7.4）。workspace 壳（WorkflowVizOverlay，testid overlay-root）与 plugin 内容载体壳（OverlayShell）同档 --z-dialog，内容 kind 互斥不叠显',
+    basis: '§6.7 末段：浮层壳自身不入聚合——它是容器不是模态，Esc 由编排器层级序管理，view 可见性受浮层内容切换/错误态支配（§7.4）。workspace 壳（WorkflowVizOverlay，testid overlay-root）与 plugin 内容载体壳（OverlayShell）同档 --z-dialog，内容 kind 互斥不叠显；workflow-next 新域 pane（WorkflowNextRunList / Detail / ActionBar）复用 workspace 壳的 L1 workflow 段，无独立浮层壳（B6 G6-2b 删旧后单一壳）',
   },
   {
     id: 'agent-stream-drawer',

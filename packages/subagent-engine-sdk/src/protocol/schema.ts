@@ -168,7 +168,7 @@ export const FORBIDDEN_CREDENTIAL_KEY_FRAGMENTS = [
  * docs/architecture/subagent-chat-run-unification.md §3.3 D3 + §5 U1/U6 行。
  *
  * [H1 U6 已切换] 键切换单批完成后本 schema 面向唯一键 `resume`（RunResumeParams：
- * recordId + 可选 ResumeAnchor），形状不变。帧级 schema（requestFrameSchema.params）
+ * subagentId + 可选 ResumeAnchor），形状不变。帧级 schema（requestFrameSchema.params）
  * 刻意不做深校验（见本文件头注释），本片段供消费方（引擎读端结构化报错 / 测试正负
  * 样本）按需深校验。
  */
@@ -177,9 +177,9 @@ export const runSessionParamsSchema = {
   title: "EngineRunSessionParams",
   type: "object",
   additionalProperties: false,
-  required: ["recordId"],
+  required: ["subagentId"],
   properties: {
-    recordId: { type: "string" },
+    subagentId: { type: "string" },
     resume: {
       type: "object",
       additionalProperties: false,
@@ -187,7 +187,6 @@ export const runSessionParamsSchema = {
       properties: {
         // ResumeAnchor.sessionRef = Record<string, string>（引擎定位键值对）
         sessionRef: { type: "object", additionalProperties: { type: "string" } },
-        eventsPath: { type: "string" },
       },
     },
   },

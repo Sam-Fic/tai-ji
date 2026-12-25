@@ -10,7 +10,7 @@
  * 数据源 = useDirectoryBrowser（core 域 RPC：file.listDir / workspace.defaultSessionDir /
  * workspace.listRecent）。选中语义 = 当前所在目录（demo 基准，VS Code 打开文件夹同款）。
  * 挂载点 = Landing（flow state==='dir-browser' 时挂载）；确认 → flow.confirmDirBrowser
- * （写 pendingCwd + F6 record 分流），取消/Esc/点外 → flow.closeOverlay()。
+ * （写 pendingCwd + F6 子代理分流），取消/Esc/点外 → flow.closeOverlay()。
  */
 import { computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'

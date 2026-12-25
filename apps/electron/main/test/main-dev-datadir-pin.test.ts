@@ -10,7 +10,7 @@
  * 本文件守护 **main.ts 的接线**（2026-09-19 起解析逻辑提取到 utils/dev-data-dir.ts
  * 纯函数，原「提取 main.ts 赋值语句执行」的行为守护随之退役，由直测纯函数替代）：
  *   ① isDev 块经 resolveDevDataDir 解析（不回归自赋值 / 裸 ?? 采信形态）
- *   ② 赋值时序早于一切 getDataDir() 消费者（initMainLogger / initCrashJournal）
+ *   ② 赋值时序早于一切 getDataDir() 消费者（initMainLogger / initCrashLog）
  *      与单实例锁（userData 派生自它）——晚于任一消费者 = 隔离失效面
  *   ③ userData 从 TAIJI_AGENT_DATA_DIR 派生（兜底树根经 shared DATA_DIR_ROOT_NAMES，
  *      不硬编码 .taiji-dev 字面量——多 worktree 并行 dev 的单实例锁隔离前提）
@@ -47,13 +47,13 @@ describe('main.ts dev 数据目录接线（受控采信，R-13 修复守护）',
   })
 
   it('时序守护：TAIJI_AGENT_DATA_DIR 解析早于 getDataDir() 消费者与单实例锁', () => {
-    // 消费锚（真实调用形态，非 import 行）：initMainLogger / initCrashJournal 内部经
+    // 消费锚（真实调用形态，非 import 行）：initMainLogger / initCrashLog 内部经
     // shared getDataDir() 动态读 env；单实例锁按 userData（自 TAIJI_AGENT_DATA_DIR 派生）
     // 区分。任一锚早于赋值 = 该消费者读到未隔离目录。
     const assignIdx = mainSource.indexOf('process.env.TAIJI_AGENT_DATA_DIR = resolveDevDataDir')
     const consumerAnchors = [
       mainSource.indexOf('initMainLogger({'),
-      mainSource.indexOf('initCrashJournal()'),
+      mainSource.indexOf('initCrashLog()'),
       mainSource.indexOf('app.requestSingleInstanceLock()'),
     ]
     expect(assignIdx).toBeGreaterThan(-1)
@@ -104,7 +104,7 @@ describe('main.ts 打包数据目录接线（缺省反转后 prod 唯一权威�
     const assignIdx = mainSource.indexOf('process.env.TAIJI_AGENT_DATA_DIR = resolvePackagedDataDir')
     const consumerAnchors = [
       mainSource.indexOf('initMainLogger({'),
-      mainSource.indexOf('initCrashJournal()'),
+      mainSource.indexOf('initCrashLog()'),
       mainSource.indexOf('app.requestSingleInstanceLock()'),
     ]
     expect(assignIdx).toBeGreaterThan(-1)

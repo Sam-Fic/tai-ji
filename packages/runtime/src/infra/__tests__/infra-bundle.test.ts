@@ -61,7 +61,7 @@ describe('parseMachinePiRows：ps 输出解析 + taiji 家族过滤', () => {
     expect(parseMachinePiRows('')).toHaveLength(0)
   })
 })
-describe('渲染：快照 section / journal digest', () => {
+describe('渲染：快照 section / 运行日志 digest', () => {
   const rows = parseMachinePiRows(PS_FIXTURE)
 
   it('快照 section：每行 [machine-pi-snapshot] 前缀 + aliveCount 显式（空集也是证据）', () => {
@@ -85,7 +85,7 @@ describe('渲染：快照 section / journal digest', () => {
     expect(section.split('\n')).toHaveLength(1 + 16 + 1)
   })
 
-  it('journal digest：alive=N 头 + [pid/ppid] 行形态，装不下的行丢弃并保留 more 尾注', () => {
+  it('运行日志 digest：alive=N 头 + [pid/ppid] 行形态，装不下的行丢弃并保留 more 尾注', () => {
     const digest = formatMachinePiDigest(rows)
     expect(digest).toMatch(/^alive=3; \[33889\/40842\] /)
     expect(digest.length).toBeLessThanOrEqual(MACHINE_PI_DIGEST_MAX_CHARS)
@@ -126,8 +126,8 @@ describe('captureMachinePiSnapshotSection：采样门 + best-effort', () => {
     expect(section).toContain('pid=33889 ppid=40842')
   })
 })
-describe('captureMachinePiDigest：journal 扩展字段采集', () => {
-  it('ps 失败返回空串（journal 字段全可空语义），不抛', () => {
+describe('captureMachinePiDigest：运行日志扩展字段采集', () => {
+  it('ps 失败返回空串（运行日志字段全可空语义），不抛', () => {
     expect(captureMachinePiDigest(() => {
       throw new Error('no ps')
     })).toBe('')

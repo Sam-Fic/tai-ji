@@ -21,7 +21,7 @@
  *         <encodeCwd>/               ← pi 按 cwd 自动分子目录（默认布局）
  *       subagents/<encodeCwd>/sessions/  ← subagent session 目录（旧布局残余读取面——
  *           仅 subagent-extractor legacy 降级链读 W16 前旧 session 存量；新会话数据在
- *           <dataDir>/ext-sessions/<rootSessionId>/subagents/，见 getSubagentSessionDir）
+ *           <dataDir>/ext-sessions/<mainSessionId>/subagents/，见 getSubagentSessionDir）
  */
 
 import {
@@ -157,9 +157,9 @@ export { encodeCwd }
  * subagent session 目录（旧布局残余读取面）：`<piAgentDir>/subagents/<encodeCwd(mainCwd)>/sessions/`。
  *
  * [session-store-layout-inversion] 布局反转后新会话的 subagent 会话 jsonl 落
- * `<dataDir>/ext-sessions/<rootSessionId>/subagents/sessions/`（subagent-core
- * path-encoding.ts 的同名 getSubagentSessionDir，分区键 = rootSessionId）。与该同名函数
- * 的语义分叉：本函数参数是 mainCwd、读旧布局；core 版参数是 rootSessionId、产新树落点。
+ * `<dataDir>/ext-sessions/<mainSessionId>/subagents/sessions/`（subagent-core
+ * path-encoding.ts 的同名 getSubagentSessionDir，分区键 = mainSessionId）。与该同名函数
+ * 的语义分叉：本函数参数是 mainCwd、读旧布局；core 版参数是 mainSessionId、产新树落点。
  *
  * 本函数现役唯一消费方 = services/session/subagent-extractor.ts 的 legacy 降级链
  * （W16 前创建的旧 session 的 sessionFile 回退查找；其存量 subagent jsonl 未迁移仍在

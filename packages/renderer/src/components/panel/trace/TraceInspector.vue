@@ -9,55 +9,41 @@
     正文可鼠标框选复制（body 容器 select-text——全局 user-select:none 下的恢复点）。
   -->
   <div v-if="row" class="flex h-full min-h-0 flex-col" data-testid="trace-inspector">
-    <!-- phead：类型徽标 + 1 基定位 + ‹ › 步进（边界禁用）+ 复制 JSON。
-         头行节奏对齐抽屉头行统一内缩（px-3.5 / pt-2 pb-1.5）。 -->
-    <div class="flex flex-shrink-0 items-center gap-1.5 border-b border-hairline px-3.5 pb-1.5 pt-2">
-      <span
-        class="shrink-0 rounded px-1.5 py-px font-mono text-[length:var(--text-3xs)] tracking-wide"
-        :class="badgeClass"
-        data-testid="trace-inspector-badge"
-      >{{ badgeLabel }}</span>
-      <span
-        class="min-w-0 truncate font-mono text-[length:var(--text-2xs)] text-neutral-fg"
-        data-testid="trace-inspector-position"
-      >#{{ row.seq }}<template v-if="block !== null"> · block {{ (blockIndex ?? 0) + 1 }} / {{ blockCount }}</template><template v-if="time"> · {{ time }}</template></span>
-      <Button
-        variant="ghost"
-        size="sm"
-        class="ml-1 h-5 w-5 shrink-0 p-0 text-neutral-dim hover:text-neutral-fg disabled:opacity-40"
-        :disabled="!canStepBlock(-1)"
-        :title="t('panel.message.aggDetailPrev')"
-        data-testid="trace-inspector-prev"
-        @click="stepBlock(-1)"
-      >
-        <ChevronLeft class="size-3" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        class="h-5 w-5 shrink-0 p-0 text-neutral-dim hover:text-neutral-fg disabled:opacity-40"
-        :disabled="!canStepBlock(1)"
-        :title="t('panel.message.aggDetailNext')"
-        data-testid="trace-inspector-next"
-        @click="stepBlock(1)"
-      >
-        <ChevronRight class="size-3" />
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        class="ml-auto h-5 gap-1 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim hover:text-neutral-fg"
-        data-testid="trace-inspector-copy"
-        @click="copy(rawJson, 'entry')"
-      >
-        <Check v-if="copied === 'entry'" class="size-3 text-success" />
-        <Copy v-else class="size-3" />
-        {{ t(copied === 'entry' ? 'panel.trace.inspectorCopied' : 'panel.trace.inspectorCopy') }}
-      </Button>
-    </div>
-    <!-- 脚注：block 态 1 基（与头部定位同基准）；其余 entry 保留来源说明 -->
+    <!-- 头行（方案 C G7：InspectorHead 原语承载，44px = --panel-head-h / px --panel-pad；
+         旧 px-3.5 pt-2 pb-1.5 ~30px 自建头退役）：类型徽标 + 1 基定位 + ‹ › 步进（边界禁用）
+         + 复制 JSON（actions 槽）；脚注合并进头行定位段（旧 13px 独占行退役，spec §4.1-11） -->
+    <InspectorHead
+      :badge="badgeLabel"
+      :badge-class="badgeClass"
+      badge-test-id="trace-inspector-badge"
+      :position="positionText"
+      position-test-id="trace-inspector-position"
+      :can-prev="canStepBlock(-1)"
+      :can-next="canStepBlock(1)"
+      :prev-label="t('panel.message.aggDetailPrev')"
+      :next-label="t('panel.message.aggDetailNext')"
+      prev-test-id="trace-inspector-prev"
+      next-test-id="trace-inspector-next"
+      @prev="stepBlock(-1)"
+      @next="stepBlock(1)"
+    >
+      <template #actions>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="h-7 gap-1 px-1.5 text-[length:var(--text-2xs)] text-neutral-dim hover:text-neutral-fg"
+          data-testid="trace-inspector-copy"
+          @click="copy(rawJson, 'entry')"
+        >
+          <Check v-if="copied === 'entry'" class="size-3 text-success" />
+          <Copy v-else class="size-3" />
+          {{ t(copied === 'entry' ? 'panel.trace.inspectorCopied' : 'panel.trace.inspectorCopy') }}
+        </Button>
+      </template>
+    </InspectorHead>
+    <!-- 脚注（与头行定位段同基准合并展示，保留独立 testid 行供既有断言；11px 档） -->
     <p
-      class="flex-shrink-0 px-3.5 pb-1.5 pt-1 text-[length:var(--text-sm)] text-neutral-mid"
+      class="flex-shrink-0 px-[var(--panel-pad)] pb-1 pt-1 text-[length:var(--text-2xs)] text-neutral-mid"
       data-testid="trace-inspector-footnote"
     >{{ block !== null ? t('panel.trace.inspectorBlockFootnote', { index: (blockIndex ?? 0) + 1, total: blockCount }) : t('panel.trace.inspectorSubtitle') }}</p>
     <!-- body：单 block / 非 block 详情（select-text：全局 user-select:none 的内容区恢复点） -->
@@ -182,8 +168,9 @@
  */
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ArrowRight, ArrowUpRight, Check, ChevronLeft, ChevronRight, Copy, FolderOpen } from '@lucide/vue'
+import { ArrowRight, ArrowUpRight, Check, Copy, FolderOpen } from '@lucide/vue'
 import { Button } from '@/components/ui/button'
+import { InspectorHead } from '@taiji/ui'
 import { selectToolCall } from '@taiji/core/domain/drawer'
 import { extractContentBlocks } from '@taiji/core/domain/session-trace'
 import type { TraceContentBlock, TraceRow } from '@taiji/core/domain/session-trace'
@@ -251,6 +238,16 @@ const blockIndex = computed<number | null>(() => selection.value?.blockIndex ?? 
 const block = computed<TraceContentBlock | null>(() => {
   const i = blockIndex.value
   return i === null ? null : blocks.value[i] ?? null
+})
+
+/** 头行定位段（InspectorHead position）：seq + block 1 基 + time（与旧自建头行文案一致）。 */
+const positionText = computed<string>(() => {
+  const currentRow = row.value
+  if (currentRow === null) return ''
+  let text = `#${currentRow.seq}`
+  if (block.value !== null) text += ` · block ${(blockIndex.value ?? 0) + 1} / ${blockCount.value}`
+  if (time.value) text += ` · ${time.value}`
+  return text
 })
 
 /** phead badge：block 态显示 block 类型（inspector 专用配色），非 block 显示 entry kind。 */

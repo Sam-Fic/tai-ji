@@ -45,13 +45,13 @@ export const PLACEMENT_BY_KIND: Record<HostContainerAction['kind'], string> = {
  * 各位置族认识的 params 键（§6.4「显式登记为对外契约的内部字段名」登记处）。
  * 键名 = 目标容器选项的字段名；新增容器选项字段须同步登记本表。
  * - drawer.tab：OpenDrawerOptions 的字段（commandName = Doc tab 命令名 / filePath = Detail
- *   tab 文件路径 / recordId = subagent tab 定位键，D3——与 doc tab 定位参数同构）
+ *   tab 文件路径 / subagentId = subagent tab 定位键，D3——与 doc tab 定位参数同构）
  * - overlay.content：openOverlayContent 的可选 params 字段（runId = workflow 内容定位键，
  *   D2——凭 runId 走参数化打开通道；canvasId 不登记：canvas 维持排除语义，需专属参数且
  *   无声明方会传）
  */
 export const KNOWN_PARAMS_KEYS_BY_PLACEMENT: Record<string, readonly string[]> = {
-  'drawer.tab': ['commandName', 'filePath', 'recordId'],
+  'drawer.tab': ['commandName', 'filePath', 'subagentId'],
   'overlay.content': ['runId'],
 } as const
 
@@ -176,6 +176,52 @@ function filterKnownParams(
   return { filtered, unknownKeys, knownDesc }
 }
 
+/** 目标解析产物：命中 = target；任一校验失败 = 结构化失败（reason + detail + 可选判定表 kind）。 */
+type TargetResolution =
+  | { ok: true; target: ContainerNavigationTarget }
+  | { ok: false; reason: ContainerNavigationFailure; detail: string; judgementKind?: SlotFailureKind }
+
+/**
+ * ②③④ 目标解析（纯函数，不触 sink）：全局 id 空间歧义/缺席、族匹配、可打开性三道
+ * 校验（§6.12 / §5.4 行 5-7，恢复动作判定表 kind 随行携带）。从 navigate 拆出——
+ * navigate 保持「校验 → 会话解析 → 动作」编排骨架，判定细节单点。
+ */
+function resolveNavigationTarget(lookup: ContainerNavigationDeps["lookup"], action: HostContainerAction): TargetResolution {
+  const targets = lookup.resolveTargets(action.tabId)
+  if (targets.length > 1) {
+    const owners = targets.map((t) => t.pluginId).join(', ')
+    return { ok: false, reason: 'ambiguous-target', detail: `目标 id 命中多条声明（归属：${owners}）——在声明里用带插件命名空间前缀的完整 id 消歧` }
+  }
+  if (targets.length === 0) {
+    // §5.4 行 5：恢复动作取自判定表（单一登记处）
+    return { ok: false, reason: 'unknown-target', detail: `容器位 '${action.tabId}' 不存在`, judgementKind: 'unknown-target' }
+  }
+  const target = targets[0]
+  // ③ 族匹配（kind 与目标位置族不匹配按「不存在」处理，warning 附实际族）
+  const expectedPlacement = PLACEMENT_BY_KIND[action.kind]
+  if (target.placement !== expectedPlacement) {
+    // §5.4 行 6：恢复动作取自判定表
+    return { ok: false, reason: 'family-mismatch', detail: `目标 '${action.tabId}' 属于 '${target.placement}' 族，与 kind='${action.kind}'（${expectedPlacement}）不匹配`, judgementKind: 'family-mismatch' }
+  }
+  // ④ 可打开性（§6.15：声明不可无数据进入且当前无数据 → 不打开空容器）
+  if (!target.openableWithoutData && !lookup.hasData(target)) {
+    // §5.4 行 7：恢复动作取自判定表
+    return { ok: false, reason: 'not-openable', detail: `目标 '${action.tabId}' 声明 openableWithoutData=false 且当前无数据`, judgementKind: 'not-openable' }
+  }
+  return { ok: true, target }
+}
+
+/**
+ * [Batch A 兼容读] 旧插件 drawer.tab 定位键 params.recordId（新键 subagentId）——
+ * 仅读侧归一，sink 与登记表只见新键。就地改写入参。
+ */
+function normalizeLegacyDrawerLocateKeys(placement: string, scalarParams: Record<string, string | number | boolean>): void {
+  if (placement === 'drawer.tab' && scalarParams.subagentId === undefined && scalarParams.recordId !== undefined) {
+    scalarParams.subagentId = scalarParams.recordId
+    delete scalarParams.recordId
+  }
+}
+
 export class ContainerNavigationExecutor {
   constructor(private readonly deps: ContainerNavigationDeps) {}
 
@@ -191,36 +237,20 @@ export class ContainerNavigationExecutor {
       return this.fail('invalid-params', action, `params 含非标量值（键：${badKeys.join(', ')}）——值只许 string/number/boolean，禁嵌套对象；插件侧修正 params 形状`)
     }
 
-    // ② 全局 id 空间解析（§6.12：歧义报错不取第一条）
-    const targets = this.deps.lookup.resolveTargets(action.tabId)
-    if (targets.length > 1) {
-      const owners = targets.map((t) => t.pluginId).join(', ')
-      return this.fail('ambiguous-target', action, `目标 id 命中多条声明（归属：${owners}）——在声明里用带插件命名空间前缀的完整 id 消歧`)
+    // ②③④ 目标解析（歧义/缺席/族匹配/可打开性——判定细节在 resolveNavigationTarget 单点）
+    const resolution = resolveNavigationTarget(this.deps.lookup, action)
+    if (!resolution.ok) {
+      return this.fail(resolution.reason, action, resolution.detail, resolution.judgementKind)
     }
-    if (targets.length === 0) {
-      // §5.4 行 5：恢复动作取自判定表（单一登记处）
-      return this.fail('unknown-target', action, `容器位 '${action.tabId}' 不存在`, 'unknown-target')
-    }
-    const target = targets[0]
-
-    // ③ 族匹配（kind 与目标位置族不匹配按「不存在」处理，warning 附实际族）
-    const expectedPlacement = PLACEMENT_BY_KIND[action.kind]
-    if (target.placement !== expectedPlacement) {
-      // §5.4 行 6：恢复动作取自判定表
-      return this.fail('family-mismatch', action, `目标 '${action.tabId}' 属于 '${target.placement}' 族，与 kind='${action.kind}'（${expectedPlacement}）不匹配`, 'family-mismatch')
-    }
-
-    // ④ 可打开性（§6.15：声明不可无数据进入且当前无数据 → 不打开空容器）
-    if (!target.openableWithoutData && !this.deps.lookup.hasData(target)) {
-      // §5.4 行 7：恢复动作取自判定表
-      return this.fail('not-openable', action, `目标 '${action.tabId}' 声明 openableWithoutData=false 且当前无数据`, 'not-openable')
-    }
+    const target = resolution.target
 
     // ⑤ 会话解析（宿主注入：视图 scope sessionId > 焦点会话；无法确定 = 校验失败）
     const sessionId = options?.viewSessionId ?? this.deps.getBoundSessionId?.() ?? null
     if (sessionId === null) {
       return this.fail('no-session', action, '无法确定归属会话（无视图会话也无焦点会话）——导航动作需要会话上下文，跳过')
     }
+
+    normalizeLegacyDrawerLocateKeys(target.placement, scalarParams)
 
     // ⑥ 全通过 → 动作：未知 params 键过滤（忽略 + 一行 warning，不阻断动作；§5.4 行 8）
     const { filtered, unknownKeys, knownDesc } = filterKnownParams(scalarParams, KNOWN_PARAMS_KEYS_BY_PLACEMENT[target.placement])

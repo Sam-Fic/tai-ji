@@ -15,7 +15,9 @@
  */
 import { toErrorMessage } from '../../utils/errors.js'
 import type { IConfigService } from '../../interfaces.js'
-import { AGGREGATION_PROVIDER_ID } from '@taiji/shared'
+import { AGGREGATION_PROVIDER_ID, type ProviderInfo } from '@taiji/shared'
+import type { ModelSelection } from '@taiji/shared/workflow-next'
+import { scopedModelKey } from '@zhushanwen/subagent-core'
 
 /**
  * 模型是否在 taiji 注册表派生视图里（`listProviders()` = catalog 合并集 + models.json override，
@@ -76,5 +78,38 @@ export function providerHasCredential(configService: IConfigService | null, prov
     console.warn(`[session-service] credential check failed (fail-open): ${provider}, ${toErrorMessage(e)}`)
     return true
   }
+}
+
+/** workflow 续跑模型可用性单轮快照（组合根每轮 listViews 读取一次往下传，避免逐 run 重读磁盘）。 */
+export type WorkflowModelAvailabilitySnapshot = {
+  providers: readonly ProviderInfo[]
+  scopedModels: readonly string[]
+  /** ProviderCredentialResolver.listCredentialBackedProviderIds() 批量凭据并集（auth.json ∪ instances ∪ models.json）。 */
+  credentialIds: ReadonlySet<string>
+}
+
+/**
+ * workflow-next Resume 的模型可用判据（对齐引擎派发可用性口径，纯函数零 IO）：
+ * - 目录：provider 与 model 均存在且 `enabled !== false`；`scopedModels` 非空时 model 经
+ *   `scopedModelKey`（剥 `:thinkingLevel` 后缀）归一命中白名单（与 model-service 同口径）；
+ * - 凭据：认批量凭据集 `credentialIds`（覆盖 custom provider 凭据只在 auth.json 而 apiKeySet=false
+ *   的形态），保留 apiKeySet 与 ambient/env_var 兼容；聚合虚拟 provider 豁免凭据（仍受目录/scoped 约束）。
+ */
+export function isWorkflowModelAvailable(
+  model: ModelSelection,
+  snapshot: WorkflowModelAvailabilitySnapshot,
+): boolean {
+  const provider = snapshot.providers.find((p) => p.id === model.provider)
+  if (!provider || provider.enabled === false) return false
+  const entry = provider.models.find((m) => m.id === model.modelId)
+  if (!entry || entry.enabled === false) return false
+  if (snapshot.scopedModels.length > 0) {
+    const key = scopedModelKey(`${model.provider}/${model.modelId}`)
+    if (!snapshot.scopedModels.some((scoped) => scopedModelKey(scoped) === key)) return false
+  }
+  if (provider.kind === 'aggregation' || model.provider === AGGREGATION_PROVIDER_ID) return true
+  if (snapshot.credentialIds.has(model.provider)) return true
+  if (provider.apiKeySet) return true
+  return provider.authMethod === 'ambient' || provider.authMethod === 'env_var'
 }
 

@@ -73,9 +73,14 @@ export const CENSUS_SNAPSHOT = {
   'packages/renderer/src/composables/panel/useLoadMoreHistory.ts': 1,
   'packages/renderer/src/composables/panel/useQueueEditAnchor.ts': 1,
   'packages/renderer/src/composables/panel/useQueueRows.ts': 1,
+  // [model-tiers wave-2] composer 档位入口 per-session 分区（E17：session/config 档位 view
+  // 拉取 + 广播 updateFor(capturedSid)，ADR-0049 Map 分区范式）
+  'packages/renderer/src/composables/panel/useModelTiers.ts': 1,
   'packages/renderer/src/composables/panel/useSkillNoticeStream.ts': 1,
   'packages/core/src/domain/artifact/artifact-store.ts': 1, // artifacts + preview + comment 基建：artifact/comment renderer 侧 per-session Map 分区（ADR-0049）
   'packages/renderer/src/stores/canvas.ts': 1, // session-store-layout-inversion u-canvas：canvas store 迁 ADR-0049 Map 分区范式
+  // [workflow-domain-redesign B5/G5-4] workflow-next 新域 store（per-session 分区：runs/byRun/loading/loadError/loaded，ADR-0049 Map 分区范式，updateFor(capturedSid) 显式写）
+  'packages/renderer/src/stores/workflow-next.ts': 1,
   'packages/renderer/src/stores/plan-store.ts': 1,
   'packages/ui/src/extension-host/dialog-request-queue.ts': 1,
 }

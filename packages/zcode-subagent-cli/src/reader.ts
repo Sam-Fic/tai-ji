@@ -50,7 +50,7 @@ export class ZcodeReaderError extends Error {
   constructor(detail: string, hint?: string) {
     super(
       `[engine_session_read_failed] zcode 原生 session 读取失败：${detail}。` +
-        (hint ?? "调用方应降级到第②级（宿主 event journal）或第③级（outcome-only）。"),
+        (hint ?? "调用方应降级到第②级（宿主 event 运行日志）或第③级（outcome-only）。"),
     );
     this.name = "ZcodeReaderError";
     this.code = "engine_session_read_failed";
@@ -96,7 +96,7 @@ function parseJsonField(raw: string, ctx: string): Record<string, unknown> | und
   } catch (err) {
     throw new ZcodeReaderError(
       `${ctx} 行 data 不是合法 JSON（${err instanceof Error ? err.message : String(err)}）`,
-      "db 内容损坏或版本不兼容——调用方应降级到第②级（宿主 event journal）。",
+      "db 内容损坏或版本不兼容——调用方应降级到第②级（宿主 event 运行日志）。",
     );
   }
 }
@@ -383,7 +383,7 @@ export async function readZcodeSessionView(dbPath: string, sessionId?: string): 
   if (typeof DatabaseSyncCtor !== "function") {
     throw new ZcodeReaderError(
       "当前 node 运行时不支持 node:sqlite（需 >=22.13）",
-      "升级 node 或改用第②级（宿主 event journal）读取。",
+      "升级 node 或改用第②级（宿主 event 运行日志）读取。",
     );
   }
   type DatabaseSyncLike = new (path: string, opts: { readOnly: boolean }) => SqliteDb & { close(): void };

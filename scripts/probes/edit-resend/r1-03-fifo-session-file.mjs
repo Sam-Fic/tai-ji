@@ -1,16 +1,14 @@
 #!/usr/bin/env node
 /**
- * R1-03 wave-3 翻转探针（复审探针 r1-03-fifo-session-file 的修复语义版）：盘面验证
- * openSync 前补 lstat 常规文件前置（镜像 session-model-tail-read.ts 既有口径）——FIFO /
- * 目录占位形态不再 openSync('r') 同步阻塞 runtime 主线程，按不确定态处置（防御性失效 +
- * nav-failed，不阻塞不挂起）。
+ * R1-03 翻转探针（盘面增信退役后的现行契约版）：复核以 pi 内存树为权威（信令 resolve 后
+ * get_entries 复核），编排不再读 session 文件——sessionFilePath 零读取，FIFO / 缺锚 / 只读
+ * 形态均不阻塞不拒绝（旧 64KB 尾读 label 锚校验 / FIFO 守卫 / stat 门全链已删）。
  *
  * 形态（子进程实跑 + 宿主超时看护，探针自身带超时）：
- *   regular-anchor  常规文件、文件尾有锚 → edited:true（盘面验证放行不变）
- *   regular-missing 常规文件、无锚      → nav-failed（盘面验证确实在跑的反证）
- *   absent          view 无 sessionFilePath → 跳过验证 edited:true（fail-open 边界不变）
- *   fifo            sessionFilePath = FIFO（无写端）→ 秒级结束、nav-failed（R1-03 翻转点：
- *                   修复前 openSync 永久阻塞，30s 看护超时 SIGKILL）
+ *   regular-anchor  常规文件 → edited:true（不读盘）
+ *   regular-missing 常规文件、无锚 → edited:true 且零 sessionFilePath 读取（盘面增信已删）
+ *   absent          view 无 sessionFilePath → edited:true
+ *   fifo            sessionFilePath = FIFO（无写端）→ 秒级结束 edited:true（不 open 不阻塞）
  *
  * 运行（cwd = packages/runtime）：
  *   pnpm exec tsx ../../scripts/probes/edit-resend/r1-03-fifo-session-file.mjs
@@ -89,19 +87,20 @@ const runChild = (mode) => {
 }
 
 const anchor = runChild('regular-anchor')
-check('正对照 regular-anchor：文件尾有锚 → 秒级结束、edited:true（盘面验证放行不变）',
-  anchor.done && !anchor.timedOut && /"ok":true/.test(anchor.reply ?? '') && anchor.pathRead, anchor)
+check('正对照 regular-anchor：常规文件 → edited:true 且零 sessionFilePath 读取（无盘面验证）',
+  anchor.done && !anchor.timedOut && /"ok":true/.test(anchor.reply ?? '') && !anchor.pathRead, anchor)
 
 const missing = runChild('regular-missing')
-check('反证 regular-missing：无锚 → nav-failed（盘面验证确实执行，非被跳过）',
-  missing.done && !missing.timedOut && /"error":"nav-failed"/.test(missing.reply ?? '') && /label anchor missing/.test(missing.reply ?? ''), missing)
+check('反证 regular-missing：文件尾无锚 → 仍 edited:true 且零 sessionFilePath 读取（盘面增信已删）',
+  missing.done && !missing.timedOut && /"ok":true/.test(missing.reply ?? '') && !missing.pathRead, missing)
 
 const absent = runChild('absent')
-check('对照 absent：无 sessionFilePath → 跳过验证、秒级结束（fail-open 边界不变）', absent.done && !absent.timedOut && /"ok":true/.test(absent.reply ?? ''), absent)
+check('对照 absent：无 sessionFilePath → edited:true（与有路径形态同契约）',
+  absent.done && !absent.timedOut && /"ok":true/.test(absent.reply ?? ''), absent)
 
 const fifo = runChild('fifo')
-check('翻转点 fifo：sessionFilePath 为 FIFO → 秒级结束（不再 openSync 阻塞）、nav-failed 防御性失效（R1-03 翻转点）',
-  fifo.done && !fifo.timedOut && /"error":"nav-failed"/.test(fifo.reply ?? '') && fifo.pathRead, fifo)
+check('翻转点 fifo：sessionFilePath 为 FIFO → 秒级结束 edited:true（不 open 不阻塞、零 sessionFilePath 读取）',
+  fifo.done && !fifo.timedOut && /"ok":true/.test(fifo.reply ?? '') && !fifo.pathRead, fifo)
 
 const failed = results.filter((r) => !r.ok)
 process.stdout.write(`SUMMARY r1-03-fifo-session-file ${results.length - failed.length}/${results.length}\n`)

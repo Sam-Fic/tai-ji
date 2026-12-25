@@ -19,7 +19,7 @@ import { createTurnLimiter, type TurnBudgetExhaustion } from "./turn-limiter.ts"
  * [U-A6] 工具执行期活性信号载体（`tool_execution_update` → onEvent 通道，不产数据）。
  *
  * 第一类 `activity` 变体已落地（F2 登记项标记完成）：协议封闭联合的专用纯活性信号——双侧
- * reducer no-op、core event-journal-wiring 豁免 append（不进持久/重放路径），语义见 SDK
+ * reducer no-op、不进任何持久化（引擎运行日志已退役），语义见 SDK
  * contract-types AgentEvent 注释。历史借用形态（usage/error 双缺省的零写入
  * message_end）见 git 历史。
  */
@@ -63,7 +63,7 @@ export interface EngineRoundErrorFact {
  *   turnsAtSettle        — 失败尝试排除后的轮数（P5：turns 计数排除失败尝试）；
  *   finalAttemptTurnBase — 最终尝试的 turns 切片基（record.turns 下标——auto_retry_start
  *                          边界处的 turnCount 快照）；收集侧据此对 usage 聚合切片，
- *                          轮收条 usage 记最终尝试值（失败尝试 usage 不静默计入）；
+ *                          轮回执 usage 记最终尝试值（失败尝试 usage 不静默计入）；
  *   retryAttempts        — auto_retry_start 帧计数（重试波次数，随 outcome 上报）；
  *   stopReason           — 最后一条 assistant 消息停因（成功轮 = 非 error/aborted 停因；
  *                          引擎停因词表展示口径 stop/error/aborted——非 error/aborted 的
@@ -194,7 +194,7 @@ function handleAssistantMessageUpdate(raw: SdkEvent, agentEvent: AgentEventSink)
  *     无进展取消并重试（设计 §3.3 决策 9 误杀面②）。
  *
  * 把「工具持续产出」计为活性信号：opts.onEvent → 宿主 EngineRunContext.onEvent →
- * 两域刷新面（workflow = SAR 的 journal.onEvent 包装；chat = ctx.onEvent →
+ * 两域刷新面（workflow = service observedEvent 转发；chat = ctx.onEvent →
  * refreshFromProtocolEvent）。逐条直接转发（原 1s 发射节流已随其原消费方
  * 「宿主无进展守护」删除而退役——本信号现为纯转发）。两条硬约束：
  *   ① 不把 partialResult 文本推给 onDelta——正文槽（text_delta 专用，见 agentEvent），
@@ -213,7 +213,7 @@ function handleToolExecutionUpdate(agentEvent: AgentEventSink): void {
  * 一次消费）。字段语义：
  *   lastStopReason / lastErrorMessage — 最后一条 assistant 消息停因事实（message_end）；
  *   pendingErrorFact — 未消费的引擎 error 事实：stopReason=error/aborted 置位，后续
- *                      非 error 停因（重试恢复后的成功响应）清除——判据不依赖 record
+ *                      非 error 停因（重试恢复后的成功响应）清除——判据不依赖子代理
  *                      lastError（reducer turn_end 会清空它，u2 归属）；
  *   rawStopReason / lastDiagnostics — 结构化输入原样透传留证（§3.3.2 停止丢弃）：
  *                      与停因事实同帧绑定（message_end 帧携带则记、不携带则清），
@@ -247,9 +247,9 @@ function queueUpdateHasItems(raw: SdkEvent): boolean {
   return (Array.isArray(steering) && steering.length > 0) || (Array.isArray(followUp) && followUp.length > 0);
 }
 
-/** auto_retry_start → journal 边界帧（[P5] 失败尝试轨迹可观测——不静默）。
+/** auto_retry_start → 事件流边界帧（[P5] 失败尝试轨迹可观测——不静默）。
  *  pi 事件不携带失败尝试的 usage 切片（usage 只随 message_end 逐轮产出），故边界帧
- *  只承载边界事实；失败尝试 usage 经 journal 内两边界帧之间的 message_end 帧可查。 */
+ *  只承载边界事实；失败尝试 usage 经事件流中两边界帧之间的 message_end 帧可查。 */
 function emitAutoRetryFrame(raw: SdkEvent, phase: "start" | "end", agentEvent: AgentEventSink): void {
   const attempt = typeof raw.attempt === "number" ? raw.attempt : 0;
   agentEvent({
@@ -281,7 +281,7 @@ function handleAgentEnd(
   // 旧 core runSpawn 的 routeAgentEnd（agent_end → 非 willRetry → 终结子进程 → close →
   // runSpawn resolve）在 W7 协议化提取时丢失，导致 run 永不终态（事件流出齐全、
   // outcome 悬挂）。此处承载轮终收敛语义：message_end/turn_end 已先于 agent_end
-  // 到达并累积进 record，run 的 resolve 挂 agent_settled（真空闲），收割在其后
+  // 到达并累积进子代理，run 的 resolve 挂 agent_settled（真空闲），收割在其后
   // （[modeless 波2] 唯一语义，无分支）。
   // 旧实现的 pending 后代 keep-alive 分支（session 文件 pending:register 差集
   // 判活 + no-progress timer + notifier steer 唤醒）未随迁移——本执行器口径是
@@ -293,7 +293,7 @@ function handleAgentEnd(
   // pi queue_update 事件（_emitQueueUpdate 在入队/出队两侧逐帧刷新，agent_end 时刻
   // 的队列状态即在流上）。中间边沿不判终（onAgentEnd/onErroredEnd 都不发——终局
   // 判定留给队列排空后的末边沿，以最新停因事实裁决；失败尝试已经 message_end 的
-  // error 事件入 journal，不静默）。已知退化边界：注册 agent_before_settle handler
+  // error 事件入事件流，不静默）。已知退化边界：注册 agent_before_settle handler
   // 时 pi 可凭 result.continue 于队列为空时强制 continue（agent-session.js
   // :1416-1439，:1428）——queueNonEmpty=false 的中间 agent_end 被误判轮终，登记与
   // 退役条件见 spawn-runner.ts resolveTerminalErrorFact 头注（当前零触发面）。
@@ -337,7 +337,7 @@ function adjudicateAbortSource(
 /**
  * agent_settled → 轮计数与 limiter 标志按轮重置 + run resolve 点回调。
  * [subagent-observability P5 计账] 快照含失败尝试排除后的轮数与 usage 切片基——
- * 失败尝试（auto_retry_start 边界之前累积的 turns）不再静默计入轮收条计数。
+ * 失败尝试（auto_retry_start 边界之前累积的 turns）不再静默计入轮回执计数。
  */
 function handleAgentSettled(
   record: ReturnType<typeof createReplayRecord>,
@@ -520,8 +520,8 @@ export function createSdkEventTranslator(
         // 计数随轮终快照上报（重试波次可见，失败尝试不再静默）。
         edge.retryAttempts += 1;
         edge.failedAttemptTurnBase = record.turnCount;
-        // [P5 journal 帧] 重试边界发帧入 journal（F1-32：失败尝试轨迹不静默——
-        // 事件经宿主 event journal 落盘，重试 usage 切片可经两边界帧之间查）。
+        // [P5 事件流帧] 重试边界发帧（F1-32：失败尝试轨迹不静默——
+        // 事件经 ctx.onEvent 转发，重试 usage 切片可经两边界帧之间查）。
         emitAutoRetryFrame(raw, "start", agentEvent);
         return;
       case "auto_retry_end":

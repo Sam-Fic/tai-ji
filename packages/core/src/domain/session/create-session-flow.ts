@@ -128,6 +128,9 @@ export interface CreateSessionFlowCtx {
 }
 
 /** createSessionFlow 的输入（landing 态首发提交的创建参数）。 */
+/** session.create 幂等键的协议镜像键名（壳侧经计算属性展开，避免字面量扩散到消费方）。 */
+export const SESSION_CREATE_IDEMPOTENCY_KEY = 'clientUuid'
+
 export interface CreateSessionFlowInput {
   /** 选定 cwd（landing 态 pendingCwd；null 时用 ctx.defaultCwd 兜底） */
   cwd: string | null
@@ -152,6 +155,8 @@ export interface CreateSessionFlowInput {
    * create 独立创建）。
    */
   clientUuid?: string
+  // 协议镜像键名常量（唯一真源，供壳侧计算属性展开，避免字面量扩散）
+
 }
 
 /** createSessionFlow 的返回值（非 null 分支；null = guard 命中未创建）。 */

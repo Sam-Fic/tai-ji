@@ -108,7 +108,7 @@ export function resolveTitlePrompt(config: RenameSessionConfig): { systemPrompt:
  * 跨包路径耦合（constraints.json C-ext-21）：`subagents` 目录布局由 taiji 的
  * `packages/subagent-core/src/execution/assembly/path-encoding.ts`（getSubagentSessionDir）
  * 定义并写入；[session-store-layout-inversion D2/D3] 布局 = `<dataDir>/ext-sessions/
- * <rootSessionId>/subagents/sessions/`（rootSessionId 树内分区，旧 encodeCwd 层消除）。
+ * <mainSessionId>/subagents/sessions/`（mainSessionId 树内分区，旧 encodeCwd 层消除）。
  * 嗅探规则「路径含 `<sep>subagents<sep>` 段」对新旧布局同构命中，无需形态分支；
  * 防误判：普通主会话（`<agentDir>/sessions/<encodeCwd>/`）与存储树内其他域目录
  * （btw / workflow / canvases 等）均不含 `subagents` 段，不会误判为 subagent 会话。

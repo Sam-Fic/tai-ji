@@ -109,7 +109,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     // 解耦后 worktree:true+fork:false 不再 throw requires fork（worktreeManager.create 只看 worktree）
     try {
       await service.execute({
-        taskPrompt: "worktree without fork (decoupled)",
+        task: "worktree without fork (decoupled)",
         slug: "test",
         worktree: true,
         fork: false,
@@ -123,10 +123,10 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
 
   it("worktree:true + fork:true → 创建 worktree 路径（不抛 'requires fork'）", async () => {
     const service = makeReadyService();
-    // 执行继续：先创建 record，然后 worktreeManager.create 调 git（测试环境无 repo → 抛与 fork 无关的错）
+    // 执行继续：先创建子代理，然后 worktreeManager.create 调 git（测试环境无 repo → 抛与 fork 无关的错）
     try {
       await service.execute({
-        taskPrompt: "worktree with fork",
+        task: "worktree with fork",
         slug: "test",
         worktree: true,
         fork: true,
@@ -144,7 +144,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     // 默认路径：runSpawn 调 child_process.spawn（测试环境无真实 pi → 抛与 fork 无关的错）
     try {
       await service.execute({
-        taskPrompt: "default path",
+        task: "default path",
         slug: "test",
         worktree: false,
         fork: false,
@@ -159,7 +159,7 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
 
   // ============================================================
   // create-await 竞态检查（Phase 2）：create 的 await 窗口内 dispose/cancel
-  // 可把 record CAS 成 closed——检查须主动 cleanup + early-failed 返回，不 kickOff。
+  // 可把子代理 CAS 成 closed——检查须主动 cleanup + early-failed 返回，不 kickOff。
   // 实现约束固化：「赋值 record.worktreeHandle → 终态检查 → 轮次 kick-off」
   // 必须同一同步段（中间禁止 await），本用例即该不变量的回归锚点。
   // ============================================================
@@ -179,15 +179,15 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     const cleanupSpy = vi.spyOn(wtm, "cleanup").mockResolvedValue(undefined);
 
     const execP = service.execute({
-      taskPrompt: "guard test",
+      task: "guard test",
       slug: "test",
       worktree: true,
       fork: false,
       ctxModel: { id: "ctx-model", name: "Ctx", provider: "p", reasoning: false },
     });
-    // 微任务推进：record 已建 + execute 挂在 pending create 上
+    // 微任务推进：子代理已建 + execute 挂在 pending create 上
     await new Promise((r) => { setTimeout(r, 0); });
-    // dispose 抢先（无需 record id）：CAS running → closed，此时 worktreeHandle 仍
+    // dispose 抢先（无需子代理 id）：CAS running → closed，此时 worktreeHandle 仍
     // undefined（dispose 的 fire-and-forget cleanup 跳过）——检查是唯一的清理点
     service.disposeAllRecords("parent-shutdown");
     resolveCreate(handle);
@@ -196,7 +196,9 @@ describe("execute() worktree 路径（worktree 与 fork 解耦）", () => {
     // 检查生效：handle 被主动清理（不等 60s reaper）
     expect(cleanupSpy).toHaveBeenCalledWith(handle);
     // 返回 early-failed 形态（details.status 已 closed），而非 kickOff 的 running 形态
-    expect(ret.mode).toBe("background");
+    // [Batch B-4] subagentId = 真实子代理 id（sa-<uuid>）——handle.mode 恒 'background'
+    // 的旧形态随 ExecutionMode 删除退役
+    expect(ret.subagentId).toMatch(/^sa-/);
     expect(ret.details).toMatchObject({ status: "idle" });
   });
 });
@@ -224,7 +226,7 @@ describe("withWorktreeCwd（worktree handle → task.cwd 合流）", () => {
 });
 
 // ── taskSpecWithModel：thinkingLevel 携带（F1-17 chat 域同形态——D5 裁决）──
-// 携带的是解析链最终产物（= record 盖章值；§6.2「跨轮档位以解析链为准」的执行通道
+// 携带的是解析链最终产物（= 子代理盖章值；§6.2「跨轮档位以解析链为准」的执行通道
 // 落地）：调用参数显式档位优先（候选链最高层语义保持），无解析档位不动原值。
 
 describe("taskSpecWithModel（thinkingLevel 携带：解析产物进执行通道）", () => {
@@ -249,19 +251,19 @@ describe("taskSpecWithModel（thinkingLevel 携带：解析产物进执行通道
     return orchestration.taskSpecWithModel(opts, model, thinkingLevel);
   }
 
-  it("解析档位在场 + 调用无显式档位 → taskSpec.thinkingLevel = 解析产物（record 盖章值进 argv）", () => {
-    const spec = specOf({ taskPrompt: "t", slug: "s" }, "p/m", "high");
+  it("解析档位在场 + 调用无显式档位 → taskSpec.thinkingLevel = 解析产物（子代理盖章值进 argv）", () => {
+    const spec = specOf({ task: "t", slug: "s" }, "p/m", "high");
     expect(spec.model).toBe("p/m");
     expect(spec.thinkingLevel).toBe("high");
   });
 
   it("调用显式档位优先于解析产物（候选链最高层语义保持，不覆写）", () => {
-    const spec = specOf({ taskPrompt: "t", slug: "s", thinkingLevel: "low" }, "p/m", "high");
+    const spec = specOf({ task: "t", slug: "s", thinkingLevel: "low" }, "p/m", "high");
     expect(spec.thinkingLevel).toBe("low");
   });
 
   it("无解析档位 → 不携带键（不动原值——引擎走自身缺省解析）", () => {
-    const spec = specOf({ taskPrompt: "t", slug: "s" }, "p/m", undefined);
+    const spec = specOf({ task: "t", slug: "s" }, "p/m", undefined);
     expect("thinkingLevel" in spec).toBe(false);
   });
 });

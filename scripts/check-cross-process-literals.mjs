@@ -5,9 +5,12 @@
  * 两组契约串的定义点分属互相不可 import 的包（runtime ↔ pi extension ↔ 桌面
  * plugin 各为独立进程/独立构建单元），编译期拦截不可行，多侧手抄仅靠注释纪律
  * 同步，无任何机器信号——本脚本把「多侧同步改」变成可机检的失败：
- *   - 'taiji.client-msg-id'：pi session custom entry，承载 userEntryId → clientUuid
- *     映射（host-internals msg-id-mapper 写入；runtime entry-tree-builder /
- *     tail-reader-file / revoke-orchestrator 读侧消费）
+ *   - '<!--taiji:msg:'：投递标记前缀（消息域重构）——shared message-identity
+ *     单源（构造/提取/剥离）与 host-internals marker-context-filter、
+ *     provider-aggregation quota-watch command 两处窄镜像（各自独立发布不依赖
+ *     @taiji/shared）；窄镜像以常量拼接构造正则（RegExp 字面量对 AST 字符串
+ *     提取不可见，故强制常量前缀形态，本组锁该前缀字面量）；剥离语义对拍由
+ *     pi-semantics-bundle-1 源码重建用例锁定
  *   - 'taiji:revoked'：LabelEntry 撤回信号，runtime 侧以 custom entry 补记失效，
  *     host-internals 扩展（host-commands 模块）消费（scheduler-manager 面板撤回镜像链
  *     已随任务库方案 B 退役，不再登记）
@@ -39,7 +42,7 @@
  *
  * 用法：node scripts/check-cross-process-literals.mjs（全量对账，毫秒级，无需
  * 增量）。import 消费导出纯函数不触发主流程（check-chat-ops-sync.mjs 同款惯例）。
- * 新增跨进程契约串（第三组及以上）时在 GROUPS 登记串值与全部生产定义点文件。
+ * 新增跨进程契约串时在 GROUPS 登记串值与全部生产定义点文件。
  */
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
@@ -61,14 +64,17 @@ const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
  */
 const GROUPS = [
   {
-    literal: 'taiji.client-msg-id',
+    // 消息身份标记前缀（消息域重构）：shared message-identity 单源与
+    // host-internals marker-context-filter、provider-aggregation quota-watch
+    // command 两处窄镜像（各自独立发布不依赖 @taiji/shared），定义点互不可
+    // import——含串断言锁字面量（窄镜像必须是常量前缀拼接，正则字面量形态对
+    // AST 字符串提取不可见）；剥除语义对拍（宽松标记体 / 前导分隔符）由
+    // pi-semantics-bundle-1 源码重建用例锁定
+    literal: '<!--taiji:msg:',
     files: [
-      'extensions/taiji/host-internals/src/msg-id-mapper.ts',
-      'packages/runtime/src/infra/pi/entry-tree-builder.ts',
-      // 2026-12-01 edit-resend：locateTarget 纯函数自 revoke-orchestrator 搬入共享模块，
-      // 消费点（CLIENT_MSG_ID_TYPE）随迁，runtime 侧登记文件随之改指（edit-resend 设计表 1 A-rt-class）
-      'packages/runtime/src/services/session/session-tree-snapshot.ts',
-      'packages/runtime/src/services/session/tail-reader-file.ts',
+      'packages/shared/src/message-identity.ts',
+      'extensions/taiji/host-internals/src/marker-context-filter.ts',
+      'extensions/universal/provider-aggregation/src/quota-watch/command.ts',
     ],
   },
   {

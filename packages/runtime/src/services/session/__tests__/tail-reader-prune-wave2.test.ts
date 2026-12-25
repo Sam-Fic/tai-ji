@@ -121,7 +121,7 @@ describe('prune wave2 · A3-1 非法 UTF-8 字节行（字节空间切行）', (
   })
 })
 
-describe('prune wave2 · A3-2 叶子核对回退可达化', () => {
+describe('prune wave2 · 叶子核对（游标失效显式处理，猜链回退已删）', () => {
   function forgedHarness(existing: string): { service: FileLogService; registry: TailReaderRegistry; file: string } {
     const file = join(root, `forged-${Math.random().toString(36).slice(2)}.jsonl`)
     writeFileSync(file, existing)
@@ -129,61 +129,89 @@ describe('prune wave2 · A3-2 叶子核对回退可达化', () => {
     return { service: new FileLogService({ tailReaders: registry }), registry, file }
   }
 
-  it('未知尾行 + lastPiEntryId 在册：退回重试 → 良性竞争不判导航、n 恒定、零重广播', async () => {
-    const forgedLine = line({ type: 'custom', customType: 'prune.forged', data: { tag: 'appended-by-tool' }, id: 'forged', parentId: 'e2', timestamp: 't' })
-    const { service, registry, file } = forgedHarness(line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
+  it('文件尾是 pi 叶子祖先 → 不判导航（fileTailIsAncestor 单条判定，零重广播）', async () => {
+    const { service } = forgedHarness(line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
+    service.ensure(SID)
     const published: string[] = []
-    let calls = 0
-    // 良性竞争形态：pi 追加 e2 → notePiEntryId('e2') 在册
-    await verifySessionLeafAfterReply(SID, service.snapshot(SID, { checkIdentity: true }), {
-      chatLog: service,
-      getPiEntries: async () => ({ entries: [{ type: 'message', id: 'e2', parentId: 'e1' }], leafId: 'e2' }),
-      publish: (sid) => { published.push(sid) },
-    })
-    expect(service.lastPiEntryId(SID)).toBe('e2')
-    appendFileSync(file, line(messageEntry('e2', 'e1', 'assistant', 'a')) + forgedLine)
-    registry.get(SID)!.tick()
-    expect(service.snapshot(SID).leafEntryId).toBe('forged')
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    for (let index = 0; index < 5; index += 1) {
+    // 同步快照 leaf=e1（落后于 pi），pi 追加 e2：e1 是 pi 叶子的祖先 = 良性竞争
+    for (let index = 0; index < 3; index += 1) {
       await verifySessionLeafAfterReply(SID, service.snapshot(SID, { checkIdentity: true }), {
         chatLog: service,
-        getPiEntries: async (_sid: string, since?: string) => {
-          calls += 1
-          if (since === 'forged') throw new Error('Entry not found: forged')
-          return { entries: [], leafId: 'e2' }
-        },
+        getPiEntries: async () => ({ entries: [messageEntry('e1', null, 'user', 'q'), messageEntry('e2', 'e1', 'assistant', 'a')], leafId: 'e2' }),
         publish: (sid) => { published.push(sid) },
       })
     }
-    expect(calls).toBe(10)
     expect(service.pathVersion(SID)!.n).toBe(0)
     expect(published.length).toBe(0)
     expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('leaf verification failed'))).toBe(false)
     warnSpy.mockRestore()
   })
 
-  it('新 runtime 无在册 id：沿文件链向上回退恢复，回填 lastPiEntryId', async () => {
-    const forgedLine = line({ type: 'custom', customType: 'prune.forged', data: { tag: 'appended-by-tool' }, id: 'forged', parentId: 'e2', timestamp: 't' })
-    const { service } = forgedHarness(line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')) + line(messageEntry('e2', 'e1', 'assistant', 'a')) + forgedLine)
+  it('游标失效（Entry not found）→ 无游标全量重拉一次（不猜父链），按 pi 返回叶子判定', async () => {
+    const { service } = forgedHarness(line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
+    service.ensure(SID)
+    const published: ServerFrame[] = []
+    const sincUsed: Array<string | undefined> = []
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // 快照 leaf 伪造成 pi 不认识的 id（pi 重建/裁剪后游标失效的真实形态）
+    const cut = service.snapshot(SID, { checkIdentity: true })
+    await verifySessionLeafAfterReply(SID, { ...cut, leafEntryId: 'forged', pathVersion: cut.pathVersion }, {
+      chatLog: service,
+      getPiEntries: async (_sid: string, since?: string) => {
+        sincUsed.push(since)
+        if (since === 'forged') throw new Error('Entry not found: forged')
+        return { entries: [messageEntry('e1', null, 'user', 'q'), messageEntry('e2', 'e1', 'assistant', 'a')], leafId: 'e2' }
+      },
+      publish: (_sid, frame) => { published.push(frame as ServerFrame) },
+    })
+    // 恰两次调用：文件尾游标（Entry not found）→ 全量重拉；无任何沿父链猜出的中间游标
+    expect(sincUsed).toEqual(['forged', undefined])
+    // 'forged' 不在 pi 叶子祖先链上 = pi 叶子明确导航：判导航（bump + 重建快照广播）
+    expect(service.pathVersion(SID)!.n).toBe(1)
+    expect(published).toHaveLength(1)
+    expect(published[0]!.type).toBe('session.snapshot')
+    warnSpy.mockRestore()
+  })
+
+  it('游标失效且全量重拉仍抛错 → 上报错误保留同步快照（不 bump 不广播）', async () => {
+    const { service } = forgedHarness(line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
     service.ensure(SID)
     let calls = 0
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    for (let index = 0; index < 3; index += 1) {
-      await verifySessionLeafAfterReply(SID, service.snapshot(SID, { checkIdentity: true }), {
-        chatLog: service,
-        getPiEntries: async (_sid: string, since?: string) => {
-          calls += 1
-          if (since === 'forged') throw new Error('Entry not found: forged')
-          return { entries: [], leafId: 'e2' }
-        },
-        publish: () => { throw new Error('no publish expected for a benign file-ahead state') },
-      })
-    }
-    expect(calls).toBe(6)
-    expect(service.lastPiEntryId(SID)).toBe('e2')
+    const cut = service.snapshot(SID, { checkIdentity: true })
+    await verifySessionLeafAfterReply(SID, { ...cut, leafEntryId: 'forged', pathVersion: cut.pathVersion }, {
+      chatLog: service,
+      getPiEntries: async (_sid: string, since?: string) => {
+        calls += 1
+        if (since === 'forged') throw new Error('Entry not found: forged')
+        throw new Error('rpc dead')
+      },
+      publish: () => { throw new Error('no publish expected when verification fails') },
+    })
+    expect(calls).toBe(2)
     expect(service.pathVersion(SID)!.n).toBe(0)
-    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('leaf verification failed'))).toBe(false)
+    expect(warnSpy.mock.calls.some((call) => String(call[0]).includes('leaf verification failed'))).toBe(true)
+    warnSpy.mockRestore()
+  })
+
+  it('游标失效且全量重拉无应答（pi 无应答）→ 同步快照原样保留', async () => {
+    const { service } = forgedHarness(line(headerLine(SID)) + line(messageEntry('e1', null, 'user', 'q')))
+    service.ensure(SID)
+    let calls = 0
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const cut = service.snapshot(SID, { checkIdentity: true })
+    await verifySessionLeafAfterReply(SID, { ...cut, leafEntryId: 'forged', pathVersion: cut.pathVersion }, {
+      chatLog: service,
+      getPiEntries: async (_sid: string, since?: string) => {
+        calls += 1
+        if (since === 'forged') throw new Error('Entry not found: forged')
+        return undefined
+      },
+      publish: () => { throw new Error('no publish expected when pi gives no answer') },
+    })
+    expect(calls).toBe(2)
+    expect(service.pathVersion(SID)!.n).toBe(0)
     warnSpy.mockRestore()
   })
 })

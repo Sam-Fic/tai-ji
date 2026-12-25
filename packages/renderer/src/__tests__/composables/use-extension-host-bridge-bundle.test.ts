@@ -4,7 +4,7 @@
  * 机械合并产物（同目录合并；源文件见各节横幅「← 原路径」）。同被测对象 initExtensionHostBridge，
  * happy-dom 环境同档；mock 面合并规则：
  * - useCommandStore 桩三处（两源文件）逐字同款 → 单工厂；
- * - '@/api' 两源工厂均为 spread actual 局部覆写且键不相交（getWorkflows /
+ * - '@/api' 两源工厂均为 spread actual 局部覆写且键不相交（workflowNextList /
  *   subagentAction / workflowAction）→ 合并为单工厂，覆写键并集；
  * - ws-client 为转发型部分 mock（send 观测后透传，真 connect/getState 保留），随
  *   host-commands 节生效于全文件——透传语义对 container-navigation 节行为零改变。
@@ -21,13 +21,13 @@ import type { GuiComponent, GuiComponentProps } from '@zhushanwen/extension-prot
 import { ACTION_EXECUTOR_KEY, CONTAINER_NAVIGATION_KEY, GuiComponentRenderer, type ActionExecutor } from '@taiji/ui/rendering-protocol'
 import { ViewHost, VIEW_HOST_SOURCE_KEY, type ViewHostSource } from '@taiji/ui/extension-host'
 import { ContainerNavigationExecutor } from '@taiji/core'
-import { bindDrawerSessionId, bindSubagentRecordLookup, getDrawerControlState, _resetDrawerForTest } from '@taiji/core/domain/drawer'
+import { bindDrawerSessionId, bindSubagentLookup, getDrawerControlState, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import { getOverlayControlState, getWorkspaceState, _resetOverlayForTest } from '@taiji/core/domain/overlay'
-import type { SubagentRecord, WorkflowRunRecord } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 import { getExtensionBus, initExtensionHostBridge, HEADER_ACTIONS_SOURCE_KEY, __testing } from '@/composables/shell/useExtensionHostBridge'
 import { useToast } from '@/composables/useToast'
 import { useSubagentStore } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 
 // ── mock 区（产物文件顶，工厂与引用变量同作用域）─────────────────────────────
 
@@ -42,12 +42,12 @@ vi.mock('@taiji/core/transport/ws-client', async (importOriginal) => {
   }
 })
 
-// @/api：spread actual 仅覆写 session 域三成员——workflow store 写权威入口 getWorkflows
-// （导航 hasData 夹具供数，缺省恒空列表）+ 薄命令分叉直调的 subagentAction/workflowAction
-// 两个生命周期 RPC。测试 env VITE_MOCK=true → actual.session 即 core mock 域；spread
-// 保留其余成员，stores 经门面对它的消费不受截断。
-const { getWorkflowsMock, subagentActionSpy, workflowActionSpy } = vi.hoisted(() => ({
-  getWorkflowsMock: vi.fn(),
+// @/api：spread actual 仅覆写 session 域三成员——workflow-next store 拉取面
+// workflowNextList（导航 hasData 夹具供数，缺省恒空列表）+ 薄命令分叉直调的
+// subagentAction/workflowAction 两个生命周期 RPC。测试 env VITE_MOCK=true →
+// actual.session 即 core mock 域；spread 保留其余成员，stores 经门面对它的消费不受截断。
+const { workflowNextListMock, subagentActionSpy, workflowActionSpy } = vi.hoisted(() => ({
+  workflowNextListMock: vi.fn(),
   subagentActionSpy: vi.fn(),
   workflowActionSpy: vi.fn(),
 }))
@@ -55,7 +55,7 @@ vi.mock('@/api', async (importActual) => {
   const actual = await importActual<typeof import('@/api')>()
   return {
     ...actual,
-    session: { ...actual.session, getWorkflows: getWorkflowsMock, subagentAction: subagentActionSpy, workflowAction: workflowActionSpy },
+    session: { ...actual.session, workflowNextList: workflowNextListMock, subagentAction: subagentActionSpy, workflowAction: workflowActionSpy },
   }
 })
 
@@ -79,9 +79,9 @@ describe('useExtensionHostBridge-container-navigation', () => {
  *   浮层内置 OVERLAY_REGISTRY 投影补解析 / 双未命中 → []（unknown-target）；
  * - lookup.hasData：workflow 唯一 openableWithoutData=false 成员的数据事实判据
  *   （焦点会话 workflow runs 分区非空才放行）；
- * - sink.openDrawerTab：剥内置前缀 + params 透传（recordId → subagent 记录反查）；
+ * - sink.openDrawerTab：剥内置前缀 + params 透传（subagentId → subagent 记录反查）；
  * - sink.openOverlayContent：scheduler 直开 / workflow 凭 runId 参数化通道；
- * - bindSubagentRecordLookup：openDrawerTab('subagent') 的 recordId 反查读 renderer
+ * - bindSubagentLookup：openDrawerTab('subagent') 的 subagentId 反查读 renderer
  *   subagent store 分区。
  *
  * 校验逻辑本体（全局 id 解析/族匹配/会话优先级）归 core 执行器，container-navigation.test.ts
@@ -115,7 +115,7 @@ function initBridgeNavigator(): InstanceType<typeof ContainerNavigationExecutor>
 
 /** running 态 subagent 记录种子（记录反查判据：subagentId 命中分区）。 */
 function seedRunningRecord(subagentId: string): void {
-  const record: SubagentRecord = {
+  const record: Subagent = {
     subagentId,
     sessionFile: null,
     agent: 'reviewer',
@@ -127,18 +127,31 @@ function seedRunningRecord(subagentId: string): void {
   useSubagentStore().applyRecords(FOCUS_SESSION, [record])
 }
 
-/** workflow run 记录种子（hasData 判据：焦点会话 runs 分区非空）。经 store 公开写权威
- *  入口 loadWorkflows 拉取（@/api mock 供夹具——生产同链写入，不直写私有分区）。 */
+/** workflow run 视图种子（hasData 判据：焦点会话 runs 分区非空）。经 store 唯一写权威
+ *  入口 refresh 拉取（@/api mock 供夹具——生产同链写入，不直写私有分区）。 */
 function seedWorkflowRun(runId: string): void {
-  const record: WorkflowRunRecord = {
-    runId,
-    scriptName: 'build',
-    status: 'running',
-    startedAt: '2026-11-03T00:00:00Z',
-    agentCalls: [],
-    stateFilePath: '/abs/state.jsonl',
-  }
-  getWorkflowsMock.mockResolvedValue({ workflows: [record] })
+  workflowNextListMock.mockResolvedValue({
+    runs: [{
+      runId,
+      mainSessionId: FOCUS_SESSION,
+      workflowName: 'build',
+      spec: { args: {}, workspace: '/tmp' },
+      artifactsDir: `/tmp/wf-test/${runId}/artifacts`,
+      runLogPath: `/tmp/wf-test/runs/${runId}.jsonl`,
+      status: 'running',
+      owner: { pid: 1 },
+      ownerAlive: true,
+      steps: [],
+      seq: 1,
+      createdAt: 0,
+      lastEventTs: 0,
+      elapsed: 0,
+      terminal: false,
+      resumable: { resumable: false, code: 'already_terminal' },
+      ops: { stop: { allowed: true }, discard: { allowed: true }, resume: { allowed: false }, setModel: { allowed: false } },
+      usageTotal: { input: 0, output: 0 },
+    }],
+  })
 }
 
 beforeEach(() => {
@@ -153,9 +166,9 @@ afterEach(() => {
   __testing.lastInitHandles?.dispose()
   __testing.lastInitHandles = null
   // 解绑 subagent 记录反查（core 域模块级绑定，防跨用例残留——测试隔离用）
-  bindSubagentRecordLookup(null)
+  bindSubagentLookup(null)
   bindDrawerSessionId(ref<string | null>(null))
-  getWorkflowsMock.mockReset()
+  workflowNextListMock.mockReset()
   vi.restoreAllMocks()
 })
 
@@ -169,11 +182,11 @@ describe('lookup.resolveTargets：内置抽屉声明 → 浮层注册表投影 �
     const result = navigator.navigate({
       kind: 'drawer',
       tabId: 'ui.subagent',
-      params: { recordId: 'sub-42' },
+      params: { subagentId: 'sub-42' },
     })
 
     expect(result.ok).toBe(true)
-    // sink.openDrawerTab → core openDrawerTab('subagent', {recordId}) → 反查命中 →
+    // sink.openDrawerTab → core openDrawerTab('subagent', {subagentId}) → 反查命中 →
     // openSubagent 编排写选中态 + 开抽屉（core 控制态真值断言）
     const drawer = getDrawerControlState()
     expect(drawer.isOpen).toBe(true)
@@ -232,7 +245,7 @@ describe('lookup.hasData：workflow 空数据也放行（列表页形态，opena
 
   it('焦点会话有 runs → 放行（workflow 凭 runId 走参数化通道——数据事实不再门禁）', async () => {
     seedWorkflowRun('run-7')
-    await useWorkflowStore().loadWorkflows(FOCUS_SESSION)
+    await useWorkflowNextStore().refresh(FOCUS_SESSION)
     const navigator = initBridgeNavigator()
 
     const result = navigator.navigate({
@@ -270,7 +283,7 @@ describe('useExtensionHostBridge-host-commands', () => {
  *
  * 被测行为（commandExecutor 分叉 + 四条 taiji.* 薄命令登记）：
  * - RL6-A（四条逐一）：action-bar commandId 命中薄命令表 → 直调 session 域 RPC
- *   （session.subagentAction / session.workflowAction），参数映射 recordId→subagentId /
+ *   （session.subagentAction / session.workflowAction），参数映射 subagentId→subagentId /
  *   slug+task / runId；不经 plugin.executeCommand（provider 链零帧）；成功后 info toast
  *   回执（目标 id 回显——终态交互样例 / V3/V4「toast 回执出现」）；
  * - 未命中：provider 插件命令照旧发 plugin.executeCommand 帧（scheduler-manager 形态，
@@ -358,8 +371,8 @@ function lastToast(): { type: string; message: string; sessionId?: string } {
 }
 
 /** running 态 subagent 记录种子（断言失败路径不乐观翻转）。 */
-function seedRunningRecord(subagentId: string): SubagentRecord {
-  const record: SubagentRecord = {
+function seedRunningRecord(subagentId: string): Subagent {
+  const record: Subagent = {
     subagentId,
     sessionFile: null,
     agent: 'reviewer',
@@ -392,10 +405,10 @@ afterEach(() => {
 // ── RL6-A：taiji.* 命中直转 session 域 RPC（四条逐一）────────────────────
 
 describe('RL6-A 宿主薄命令分叉：taiji.* 命中直转 session 域 RPC（四条逐一）', () => {
-  it('taiji.subagentCancel：args.recordId → subagentId 映射，cancel RPC 直达、provider 链零帧', async () => {
+  it('taiji.subagentCancel：args.subagentId → subagentId 映射，cancel RPC 直达、provider 链零帧', async () => {
     const executor = initBridge()
     const wrapper = mountActionBar(
-      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { recordId: 'sub-42' } }],
+      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { subagentId: 'sub-42' } }],
       executor,
     )
     // 用户可见 DOM：按钮在、可点（无 disabled 属性）、文案可见
@@ -445,7 +458,7 @@ describe('RL6-A 宿主薄命令分叉：taiji.* 命中直转 session 域 RPC（�
     wrapper.unmount()
   })
 
-  it('taiji.workflowAbort：args.runId 直达 abort RPC，provider 链零帧', async () => {
+  it('taiji.workflowAbort：args.runId 直达 stop RPC（B6 G6-2b 动词收敛），provider 链零帧', async () => {
     const executor = initBridge()
     const wrapper = mountActionBar(
       [{ id: 'abort-1', label: '中止', commandId: 'taiji.workflowAbort', args: { runId: 'run-7' } }],
@@ -459,7 +472,7 @@ describe('RL6-A 宿主薄命令分叉：taiji.* 命中直转 session 域 RPC（�
     await flush()
 
     expect(workflowActionSpy).toHaveBeenCalledTimes(1)
-    expect(workflowActionSpy).toHaveBeenCalledWith(FOCUS_SESSION, 'abort', 'run-7')
+    expect(workflowActionSpy).toHaveBeenCalledWith(FOCUS_SESSION, 'stop', 'run-7')
     expect(subagentActionSpy).not.toHaveBeenCalled()
     expect(providerFrames()).toHaveLength(0)
     expect(lastToast()).toEqual({ type: 'info', message: '已中止 run-7', sessionId: FOCUS_SESSION })
@@ -748,7 +761,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     subagentActionSpy.mockRejectedValue(new Error('runtime unavailable (ws not open)'))
 
     const wrapper = mountActionBar(
-      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { recordId: 'sub-42' } }],
+      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { subagentId: 'sub-42' } }],
       executor,
     )
     await wrapper.find('[data-testid="gui-action-bar-item-cancel-1"]').trigger('click')
@@ -760,7 +773,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
       message: '取消失败：runtime unavailable (ws not open)。请在该子代理所属的会话中重试',
       sessionId: FOCUS_SESSION,
     })
-    // 无行状态写入：种子记录原样保持（不乐观翻转——事实源是扩展 SubagentRecordStore 重推）
+    // 无行状态写入：种子记录原样保持（不乐观翻转——事实源是扩展 SubagentStore 重推）
     const records = useSubagentStore().getRecordsBySession(FOCUS_SESSION)
     expect(records).toHaveLength(1)
     expect(records[0].status).toBe('running')
@@ -786,7 +799,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
       message: '中止失败：run not found。请在该工作流所属的会话中重试',
       sessionId: FOCUS_SESSION,
     })
-    expect(useWorkflowStore().getRecordsBySession(FOCUS_SESSION)).toEqual([])
+    expect(useWorkflowNextStore().runsOf(FOCUS_SESSION).value).toEqual([])
     expect(providerFrames()).toHaveLength(0)
     wrapper.unmount()
   })
@@ -801,7 +814,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     await flush()
 
     expect(subagentActionSpy).not.toHaveBeenCalled()
-    expect(lastToast().message).toContain('按钮未提供 recordId 参数（扩展声明缺失）')
+    expect(lastToast().message).toContain('按钮未提供 subagentId 参数（扩展声明缺失）')
     expect(lastToast().type).toBe('error')
     wrapper.unmount()
   })
@@ -810,7 +823,7 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     bindDrawerSessionId(ref<string | null>(null))
     const executor = initBridge()
     const wrapper = mountActionBar(
-      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { recordId: 'sub-42' } }],
+      [{ id: 'cancel-1', label: '取消', commandId: 'taiji.subagentCancel', args: { subagentId: 'sub-42' } }],
       executor,
     )
     await wrapper.find('[data-testid="gui-action-bar-item-cancel-1"]').trigger('click')
@@ -825,19 +838,20 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     wrapper.unmount()
   })
 
-  it('confirm 项再击后 RPC reject → 在途态复位 idle（转圈消失）+ 置灰，按钮脱离永久滞留', async () => {
-    // WS 断连点击取消/中止即触发（D5 in-flight settle 的实测场景）：失败后无重推，
-    // 修复前相位滞留 in-flight（转圈 + 禁用直到下次推送）；修复后回执 reject 落地即复位
+  it('confirm 项再击后 RPC reject → 在途态复位 idle（转圈消失）不置灰可重试，错误 toast 照旧', async () => {
+    // reject 属执行失败（业务拒绝如 lock_held 或 WS 传输失败），非命令缺失：只复位在途相位，
+    // 不进 commandMissing 置灰（命令缺失 false 置灰由上方 ghost-1 用例锁定）。失败后无重推也
+    // 必须可重试，不能永久灰禁。
     const executor = initBridge()
     seedRunningRecord('sub-42')
-    subagentActionSpy.mockRejectedValue(new Error('runtime unavailable (ws not open)'))
+    subagentActionSpy.mockRejectedValueOnce(new Error('lock_held: another operation in progress'))
 
     const wrapper = mountActionBar(
       [{
         id: 'cancel-1',
         label: '取消',
         commandId: 'taiji.subagentCancel',
-        args: { recordId: 'sub-42' },
+        args: { subagentId: 'sub-42' },
         confirm: '确认取消？',
       }],
       executor,
@@ -849,17 +863,22 @@ describe('RL6-B 失败回执：execute reject → 错误 toast，无行状态写
     expect(btn.attributes('data-confirm-phase')).toBe('in-flight')
     await flush()
 
-    // settle 失败 → 相位回 idle：转圈消失，不再滞留「执行中」形态
+    // settle 失败 → 相位回 idle 且不置灰：转圈消失、可重试；错误 toast 照旧
     expect(btn.attributes('data-confirm-phase')).toBe('idle')
     expect(wrapper.find('[data-testid="gui-action-bar-item-spinner"]').exists()).toBe(false)
-    // RL2 置灰通道（render 禁用 + guard 拦再击）：失败反馈可见，零重复分派
-    expect(btn.attributes('disabled')).toBeDefined()
+    expect(btn.attributes('disabled')).toBeUndefined()
+    expect(lastToast().type).toBe('error')
+    expect(providerFrames()).toHaveLength(0)
+
+    // 恢复成功后立即重试（无重推 items）：confirm 两击重新发起第二次 RPC，settle 后回 idle
+    subagentActionSpy.mockResolvedValueOnce({ ok: true })
+    await btn.trigger('click')
     await btn.trigger('click')
     await flush()
-    expect(subagentActionSpy).toHaveBeenCalledTimes(1)
-    expect(providerFrames()).toHaveLength(0)
-    // 错误 toast 照旧（RL6 用户可见失败反馈不回退）
-    expect(lastToast().type).toBe('error')
+    expect(subagentActionSpy).toHaveBeenCalledTimes(2)
+    expect(btn.attributes('data-confirm-phase')).toBe('idle')
+    expect(btn.attributes('disabled')).toBeUndefined()
+    expect(lastToast().type).toBe('info')
     wrapper.unmount()
   })
 

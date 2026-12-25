@@ -17,6 +17,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 const fsMock = vi.hoisted(() => ({
   existsSync: vi.fn<(path: string) => boolean>(),
   lstatSync: vi.fn<(path: string) => StatsShape>(),
+  statSync: vi.fn<(path: string) => StatsShape>(),
   readFileSync: vi.fn<(path: string, enc: string) => string>(),
   renameSync: vi.fn<() => void>(),
   mkdirSync: vi.fn<() => void>(),
@@ -38,6 +39,7 @@ type StatsShape = {
 vi.mock('node:fs', () => ({
   existsSync: fsMock.existsSync,
   lstatSync: fsMock.lstatSync,
+  statSync: fsMock.statSync,
   readFileSync: fsMock.readFileSync,
   renameSync: fsMock.renameSync,
   mkdirSync: fsMock.mkdirSync,
@@ -46,7 +48,7 @@ vi.mock('node:fs', () => ({
 }))
 
 import { atomicWriteRegistry, readRegistry, serializeRegistryFile, trimTerminalEntries } from './background-task-registry-file'
-import { isRegularFileSync, specialFileKindOf } from './fs-guard.js'
+import { isRegularFileSync, regularFileGate, specialFileKindOf } from './fs-guard.js'
 import {
   PROVIDER_INSTANCES_FILENAME,
   PROVIDERS_EXTRAS_FILENAME,
@@ -377,5 +379,54 @@ describe('specialFileKindOf（非常规形态可读名词，全消费方同一�
       throw new Error('ENOENT')
     })
     expect(specialFileKindOf('/tmp/missing')).toBe('non-regular file')
+  })
+
+  it('symlink → 名词报目标本体形态（与门分类一致）；跟随失败仍归笼统名词', () => {
+    fsMock.lstatSync.mockReturnValue(statShape({ isFile: false, isSymbolicLink: true }))
+    fsMock.statSync.mockReturnValue(statShape({ isFile: false, isFIFO: true }))
+    expect(specialFileKindOf('/tmp/link-to-fifo')).toBe('FIFO')
+    fsMock.statSync.mockImplementation(() => {
+      throw new Error('ENOENT')
+    })
+    expect(specialFileKindOf('/tmp/dangling-link')).toBe('non-regular file')
+  })
+})
+
+describe('regularFileGate（三态读前门；末级 symlink 跟随，C-6 symlink 三态）', () => {
+  it('常规文件 → regular；ENOENT → missing；其他 lstat 失败 → error（存在性未知不当 missing）', () => {
+    fsMock.lstatSync.mockReturnValue(statShape({ isFile: true }))
+    expect(regularFileGate('/tmp/records.jsonl')).toEqual({ kind: 'regular' })
+    fsMock.lstatSync.mockImplementation(() => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    })
+    expect(regularFileGate('/tmp/missing')).toEqual({ kind: 'missing' })
+    fsMock.lstatSync.mockImplementation(() => {
+      throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+    })
+    expect(regularFileGate('/tmp/locked')).toMatchObject({ kind: 'error' })
+  })
+
+  it('symlink 三态：目标常规文件 → regular；目标 FIFO → special(FIFO)；悬空 symlink → error 路径', () => {
+    fsMock.lstatSync.mockReturnValue(statShape({ isFile: false, isSymbolicLink: true }))
+    fsMock.statSync.mockReturnValue(statShape({ isFile: true }))
+    expect(regularFileGate('/tmp/link-to-file')).toEqual({ kind: 'regular' })
+
+    fsMock.statSync.mockReturnValue(statShape({ isFile: false, isFIFO: true }))
+    expect(regularFileGate('/tmp/link-to-fifo')).toEqual({ kind: 'special', noun: 'FIFO' })
+
+    fsMock.statSync.mockImplementation(() => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    })
+    const dangling = regularFileGate('/tmp/dangling-link')
+    expect(dangling.kind).toBe('error')
+    if (dangling.kind === 'error') expect(dangling.reason).toContain('ENOENT')
+  })
+
+  it('isRegularFileSync 与门同源派生：symlink→常规文件 true，symlink→FIFO false', () => {
+    fsMock.lstatSync.mockReturnValue(statShape({ isFile: false, isSymbolicLink: true }))
+    fsMock.statSync.mockReturnValue(statShape({ isFile: true }))
+    expect(isRegularFileSync('/tmp/link-to-file')).toBe(true)
+    fsMock.statSync.mockReturnValue(statShape({ isFile: false, isFIFO: true }))
+    expect(isRegularFileSync('/tmp/link-to-fifo')).toBe(false)
   })
 })

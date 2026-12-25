@@ -206,7 +206,7 @@ describe('opendesignFetcher · Set-Cookie 透传', () => {
     return new Response(body, { status, headers })
   }
 
-  it('成功响应带 Set-Cookie → outcome.setCookies 透传原始行；无 Set-Cookie → 不物化空键', async () => {
+  it('成功响应带 Set-Cookie → outcome.setCookies 透传原始行；无 Set-Cookie → 不挂空键', async () => {
     const headers = new Headers({ 'content-type': 'application/json' })
     headers.append('set-cookie', 'sid=new; Path=/; HttpOnly')
     setupFetch(() => new Response(usagePayload(), { status: 200, headers }))
@@ -214,7 +214,7 @@ describe('opendesignFetcher · Set-Cookie 透传', () => {
     expect(out.ok).toBe(true)
     if (!out.ok) return
     expect(out.setCookies).toEqual(['sid=new; Path=/; HttpOnly'])
-    // 对照：无 Set-Cookie 的成功响应不带 setCookies 键（非空数组物化）
+    // 对照：无 Set-Cookie 的成功响应不带 setCookies 键（非空数组挂载）
     setupFetch(() => jsonResponse(usagePayload()))
     const out2 = await opendesignFetcher.fetchQuota('k=v', 'cookie', { quotaParams: { workspaceUrl: WORKSPACE_URL } })
     expect(out2.ok).toBe(true)

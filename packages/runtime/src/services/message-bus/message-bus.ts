@@ -43,7 +43,7 @@ import { ChatLogBusSink } from './chat-log-record-sink.js'
 import { DeltaBatchBusAdapter } from './delta-batch-bus.js'
 import type { BusClient, SessionBusState, StreamRingBuffer } from './types.js'
 import { DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS, guardOutboundPushFrame, type OutboundFrameGuardOptions } from './outbound-frame-registry.js'
-import { getCrashJournal } from '../../infra/crash-journal.js'
+import { getCrashLog } from '../../infra/crash-log.js'
 import { warnIfBacklogged } from '../../utils/backpressure-warn.js'
 // pull-push W0 观测范围：订阅生命周期 + state 类投递失败的结构化日志（R11/6c3 零日志从根源修复）。
 import {
@@ -59,22 +59,22 @@ import {
 export { DEFAULT_OUTBOUND_FRAME_GUARD_OPTIONS } from './outbound-frame-registry.js'
 
 /**
- * 条件信号事件 → 崩溃 journal（crash-forensics-and-watchdog §3.3 D1 写入点矩阵，u1e）。
+ * 条件信号事件 → 崩溃运行日志（crash-forensics-and-watchdog §3.3 D1 写入点矩阵，u1e）。
  *
  * 出站帧检查判定点与既有日志/检查行为**同点双写**：告警档 → frame-truncated(warn-tier)、
  * 契约保持式截断档 → frame-truncated(trunc-tier)、注册表 miss（含替换后仍超限）→
  * registry-miss、publish 序列化失败丢帧 → frame-unserializable（与 registry-miss 同为
- * 核心链整帧丢弃，journal 登记覆盖对称）。检查行为本身零改动（append 是 fire-and-forget 旁路，
- * writer 未初始化时 no-op 单例、内部自吞异常——journal 登记任何故障不反噬出站主链，D1
+ * 核心链整帧丢弃，运行日志登记覆盖对称）。检查行为本身零改动（append 是 fire-and-forget 旁路，
+ * writer 未初始化时 no-op 单例、内部自吞异常——运行日志登记任何故障不反噬出站主链，D1
  * best-effort 语义）。事件是评估器条件 #1/#2 的数据源（附录 A）。
  */
-function appendFrameJournal(
+function appendFrameRunLog(
   event: 'frame-truncated' | 'registry-miss' | 'frame-unserializable',
   reason: string,
   sessionId: string,
   detail: Record<string, unknown>,
 ): void {
-  getCrashJournal().append({
+  getCrashLog().append({
     layer: 'runtime',
     event,
     reason,
@@ -148,7 +148,6 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   // ring，制造主流 gap）。对账路径 = reducer 按 entry id 幂等 + 重开时 fetchAndInject
   // 快照（设计 §6.1-2「帧先于快照到达，reducer 幂等去重」）。
   'session.subagentEntriesAppended': 'state',
-  'session.workflowUpdate': 'state',
   'session.state_changed': 'state',
   // occupancy（session-occupancy-send-closure P3）：占用四维快照（turn/compacting/bash/
   // handingOff）。state topic last-value——
@@ -201,7 +200,7 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   'session.restored': 'stream',
   'session.restoreFailed': 'stream',
   // subagent live 流降级一次性信号（DC-8，subagent-control-delivery-residue）：低频（每
-  // record 至多一次）+ 需可靠送达——stream 入 ring（session.restored / terminal.writeFailed
+  // 子代理至多一次）+ 需可靠送达——stream 入 ring（session.restored / terminal.writeFailed
   // 同款理由）；消费端幂等（降级位单次翻转），回放重复帧零副作用。缺席丢失的兜底 =
   // 接入拉取（session.getSubagentStreamState 的 degraded 字段是权威来源）。
   'session.subagentStreamDegraded': 'stream',
@@ -212,6 +211,12 @@ export const TOPIC_TABLE: Readonly<Record<string, TopicKind>> = {
   // 经回放补见），stream 入 ring——与 terminal.alive/exit 同类，刻意不与 terminal.data 同为
   // transient（transient 不入 ring，断连窗口内发出的失败信号会丢）。
   'terminal.writeFailed': 'stream',
+  // workflow-next 事件增量帧（B5/G5-3，帧形状 = shared protocol 'workflowNext:event'）：
+  // 低频 run 生命周期事件 + 需可靠送达（断连重连/切回 session 经回放补见）——stream 入 ring
+  //（ring 重放按顶层 message.seq 即 per-session 全局 bus 序号；payload.seq 是 per-run 事件号）。
+  // 现行 renderer 把帧作失效提示按 sessionId 重拉 workflowNextList（服务端 listViews 每次做
+  // 磁盘 size 水位冷读收敛），不消费 payload.seq 水位。
+  'workflowNext:event': 'stream',
   'plugin:uiRequest': 'stream',
   // extension.dialog（pi1-disposition-chat-flow D6 起 dialog 族 wire 类型，SSOT = shared/protocol.ts
   // 'extension.dialog' 类型行 + payload 定义）：挂起 UI 请求帧需断连重连/切回 session 经回放补见
@@ -261,10 +266,6 @@ export function topicOf(type: string): TopicKind {
  * 模块级常量（微项 3）：避免每次 publish 重建字面量对象。
  *
  * 修正记录（相对 wave:bus-core 占位版）：
- * - `session.workflowUpdate → 'workflows'`：原映射的 `session.workflows` 是 RPC reply 类型
- *   （getWorkflows 的 reply），运行时无 publish 点、快照键永远空（ADR-0055 3c）。改为映射有
- *   真实 publish 点的广播类型 `session.workflowUpdate`。workflow 全量数据仍靠 RPC loadWorkflows
- *   回流（ADR-0055 4a 现状，不在本设计范围改变）。
  * - 补 `session.state_changed → 'state_changed'`（修 ADR-0055 3b）：重连后 Composer 工具条
  *   从 stateSnapshot 恢复，而非回退 fallback 默认值。
  *
@@ -291,7 +292,6 @@ export const STATE_TYPE_KEY_MAP: Readonly<Record<string, string>> = {
   // plan 模式状态派生视图（plan 模式重设计 D1⑤）：typeKey 'plan' 与 TOPIC_TABLE 的 state
   // 登记配对——未入本表的 state 类消息永不写快照（stateTypeKey 返回 null），派生视图链静默失效。
   'session.planState': 'plan',
-  'session.workflowUpdate': 'workflows',
   'session.state_changed': 'state_changed',
   // occupancy（session-occupancy-send-closure P3）：last-value 快照 key，重连/切回 session
   // 时 subscribe 返回的 stateSnapshot 含此帧，renderer sessionPhase 从快照恢复（G4）。
@@ -535,7 +535,7 @@ export class MessageBus implements IMessageBus {
    *
    * 广播（三类共用）：readyState===1（OPEN）的 ws 调 send(序列化文本)；单个 ws.send 抛错
    * try/catch 兜底（ES4），不影响其它 ws 与 publish 主流程。序列化失败（循环引用等不可
-   * 序列化载荷）→ seq 回滚 + 丢弃 + error 日志 + frame-unserializable journal 登记（u4a 零抛错：
+   * 序列化载荷）→ seq 回滚 + 丢弃 + error 日志 + frame-unserializable 运行日志登记（u4a 零抛错：
    * 检查设施不成为新崩溃源；原行为向调用方冒泡 stringify 异常，检查语义下收紧为有痕丢弃）。
    *
    * @param sessionId 目标 session
@@ -547,7 +547,7 @@ export class MessageBus implements IMessageBus {
     const startedAt = Date.now()
     // ── chat-log perf-batch：delta 同拍合并（batch / both 模式）────────────────
     // 逐条 delta 帧折算进待发批、延迟到拍尾；任何其他帧先把待发批冲刷掉再走原路径，
-    // 保证「delta 不晚于其后同拍发布的 record / hint」跨过消费方。
+    // 保证「delta 不晚于其后同拍发布的子代理 / hint」跨过消费方。
     // 逐条 delta 不在此单独过 C-comm-14 检查（折算后不是 wire 帧）：合并后的
     // message.delta_batch 在出站单点（DeltaBatchBusAdapter.sendTo / broadcastSelective、
     // ChatLogBusSink.broadcastLoggedRecord）由 guardSerializedOutboundFrame 做等价双档判定。
@@ -557,7 +557,7 @@ export class MessageBus implements IMessageBus {
     }
     // ── chat-log perf-batch / conflation-ack：delta 出站决策先于本帧 ────────────
     // 待发批先冲刷（或折入 ack 扣留批），再按本帧类型作废被权威体取代的扣留批——delta 的
-    // 出站决策不晚于其后同拍发布的 record / hint。
+    // 出站决策不晚于其后同拍发布的子代理 / hint。
     this.deltaBatch.beforeFrame(sessionId, message)
     const state = this.getOrCreateSession(sessionId)
     const topic = topicOf(message.type)
@@ -577,9 +577,9 @@ export class MessageBus implements IMessageBus {
       payload = JSON.stringify(message)
     } catch (e) {
       this.rollbackSeq(state, message, isTransient)
-      // M3（b21 journal 登记对称收尾）：序列化失败丢帧与 registry-miss 同为核心链整帧丢弃——
-      // error 日志之外补 journal 登记事件（评估器条件信号），append 旁路自吞不反噬本路径。
-      appendFrameJournal('frame-unserializable', 'serialize-failed', sessionId, {
+      // M3（b21 运行日志登记对称收尾）：序列化失败丢帧与 registry-miss 同为核心链整帧丢弃——
+      // error 日志之外补运行日志登记事件（评估器条件信号），append 旁路自吞不反噬本路径。
+      appendFrameRunLog('frame-unserializable', 'serialize-failed', sessionId, {
         frameType: message.type,
         channel: 'push',
       })
@@ -592,9 +592,9 @@ export class MessageBus implements IMessageBus {
       // 克隆随 spread 携带已写入的 seq），ring/快照/广播统一存截断版。
       const guarded = guardOutboundPushFrame(message, sessionId, this.guardOptions)
       if (guarded.action === 'dropped') {
-        // u1e（crash-forensics D1）：注册表 miss（含替换后仍超限）→ registry-miss journal
+        // u1e（crash-forensics D1）：注册表 miss（含替换后仍超限）→ registry-miss 运行日志
         // 登记事件（reason 保留检查 dropReason 原值区分两形态）。评估器条件 #2 出现即 tripped。
-        appendFrameJournal('registry-miss', guarded.dropReason, sessionId, {
+        appendFrameRunLog('registry-miss', guarded.dropReason, sessionId, {
           frameType: message.type,
           bytes: guarded.bytes,
           channel: 'push',
@@ -605,7 +605,7 @@ export class MessageBus implements IMessageBus {
       }
       if (guarded.action === 'replaced') {
         // u1e（crash-forensics D1）：契约保持式截断 → frame-truncated(trunc-tier)。
-        appendFrameJournal('frame-truncated', 'trunc-tier', sessionId, {
+        appendFrameRunLog('frame-truncated', 'trunc-tier', sessionId, {
           frameType: message.type,
           bytesBefore: guarded.bytesBefore,
           bytesAfter: guarded.bytesAfter,
@@ -632,9 +632,9 @@ export class MessageBus implements IMessageBus {
     if (bytes > this.guardOptions.warnBytes) {
       // u4a 告警档（8MB 哨兵）：不截断，warn 暴露（上游自截失效时先于此档可见）。
       console.warn(`[outbound-frame-guard] large outbound push frame (warn): type=${message.type} sessionId=${sessionId} bytes=${bytes}`)
-      // u1e（crash-forensics D1）：告警档 → frame-truncated(warn-tier) journal 登记事件（评估器
+      // u1e（crash-forensics D1）：告警档 → frame-truncated(warn-tier) 运行日志登记事件（评估器
       // 条件 #1 数据源，附录 A「周均 >10 次」按此事件窗口计数）。
-      appendFrameJournal('frame-truncated', 'warn-tier', sessionId, {
+      appendFrameRunLog('frame-truncated', 'warn-tier', sessionId, {
         frameType: message.type,
         bytes,
         channel: 'push',

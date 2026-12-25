@@ -19,7 +19,8 @@ export const UNSUPPORTED_ERROR_CODE = 'UPDATE_UNSUPPORTED_PLATFORM'
 
 /**
  * 升级渡口拒绝错误码前缀（main 侧 HolderSupervisor.notifyRejected 推送；后缀 reason
- * 值域 = FerryRejectionReason 协议枚举 + 'no-update-credential'，统一一条文案不细分）。
+ * 值域 = FerryRejectionReason 协议枚举 + 'no-update-credential' + 'holder-version-unsupported'
+ * （版本门拒绝，holder-crash-fix 交付新增），统一一条文案不细分）。
  */
 const FERRY_REJECTED_PREFIX = 'COMPAT_FERRY_REJECTED:'
 

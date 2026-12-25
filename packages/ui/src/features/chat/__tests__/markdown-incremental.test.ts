@@ -21,7 +21,7 @@
  * 至 ../markdown-types，IncrementalRenderCache/Result 更名 IncrementalMarkdownCache/Result）。
  * 运行：cd packages/ui && npx vitest run src/features/chat/__tests__/markdown-incremental.test.ts
  */
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import MarkdownIt from 'markdown-it'
 import type {
   IncrementalMarkdownCache,
@@ -73,7 +73,10 @@ function expectBoundaryAtLine(
 // stub shiki：避免真实语法加载（fine-grained 后入口是 shiki/core）；codeToHtml 计数同时用作「前缀零重渲染」的可观测探针
 const fakeCodeToHtml = vi.fn((code: string) => `<pre class="shiki"><code>${code}</code></pre>`)
 
-/** 每用例拿到干净的 markdown 模块（renderMarkdown 内部缓存 markdown-it 实例 + highlighter 单例） */
+/** 每用例拿到干净的 markdown 模块（renderMarkdown 内部缓存 markdown-it 实例 + highlighter 单例）。
+ * A4 收敛后仅保留给「shiki 计数 / env 签名协议」类需要零基线的用例（P1/P6/P7/P7b）；
+ * 其余 describe 经 beforeAll 共享 1 个模块实例（等价判据族/边界矩阵族不依赖干净模块
+ * 单例语义——对比的是同一实例内增量 vs 全量输出），逐用例重导入收敛为 suite 级 1 次。 */
 async function freshModule(): Promise<typeof import('../markdown-incremental')> {
   vi.resetModules()
   vi.doMock('shiki/core', () => ({
@@ -85,6 +88,9 @@ async function freshModule(): Promise<typeof import('../markdown-incremental')> 
   }))
   return await import('../markdown-incremental')
 }
+
+/** describe 级共享模块实例类型（A4：beforeAll 导入一次，describe 内全部用例复用） */
+type MarkdownModule = Awaited<ReturnType<typeof freshModule>>
 
 /** 段序列 → 可比较 HTML（mermaid/占位段映射为标记，与 renderMarkdownSegments 的拆分口径对齐） */
 function segsToHtml(segs: MarkdownSegment[]): string {
@@ -107,9 +113,9 @@ function normalizeHtml(html: string): string {
     .trim()
 }
 
-/** 拼接等价断言：增量（前缀+tail）拼接 与 全量渲染 在归一化后一致 */
-async function expectSpliceEquivalent(content: string): Promise<void> {
-  const m = await freshModule()
+/** 拼接等价断言：增量（前缀+tail）拼接 与 全量渲染 在归一化后一致（模块实例由
+ * 调用方 describe 的 beforeAll 共享实例提供，A4 收敛） */
+async function expectSpliceEquivalent(m: MarkdownModule, content: string): Promise<void> {
   const r = await m.renderIncremental(content)
   const full = await m.renderMarkdownSegments(content)
   expect(normalizeHtml(segsToHtml([...r.prefixSegments, ...r.tailSegments]))).toBe(
@@ -118,13 +124,19 @@ async function expectSpliceEquivalent(content: string): Promise<void> {
 }
 
 describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
+  // A4 收敛：纯函数族不依赖干净模块单例语义，describe 级共享 1 个模块实例；
+  // beforeEach 的 vi.resetModules() 只清后续 import 的注册表，不使已持有的引用失效。
+  let mod: MarkdownModule
+  beforeAll(async () => {
+    mod = await freshModule()
+  })
   beforeEach(() => {
     fakeCodeToHtml.mockClear()
     vi.resetModules()
   })
 
   it('M1 纯文本：已完成段落 + 进行中段落 → 进行中段落行首', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // "para one."(0-8) \n(9) \n(10) → 边界 11 = "para two streaming" 行首
     expect(findStableBoundary('para one.\n\npara two streaming')).toBe(11)
     // 单段落内换行（breaks:true 同一 <p>）不可切：边界 0（整段为 tail 的开放块）
@@ -132,7 +144,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M2 已结束 fence + 进行中文本 → 结束 fence 行尾 \\n 之后', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // ```ts(0-4) \n(5) code(6-9) \n(10) ```(11-13) \n(14) → 边界 15
     expect(findStableBoundary('```ts\ncode\n```\ntail text')).toBe(15)
     // ~~~ 变体：~~~py(0-4) \n(5) print(1)(6-13) \n(14) ~~~(15-17) \n(18) → 边界 19
@@ -140,7 +152,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M3 列表连续项 → 整个列表起始前（- b 后切分会拆成两个 <ul>）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // "para"(0-3) \n \n(5) "- a"(6-8) → 边界 6 = 列表起始
     expect(findStableBoundary('para\n\n- a\n- b\n- streaming')).toBe(6)
     // 纯列表（文档即列表）：边界 0，整个开放列表作为 tail
@@ -148,13 +160,13 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M4 表格中段（分隔行/行内续流）→ 表格起始前', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 表头未结束/行持续增长：表格行内无稳定边界 → 0
     expect(findStableBoundary('| a | b |\n|---|---|\n| 1 |')).toBe(0)
   })
 
   it('M5 blockquote：结束后（空行分隔）可切；引用内段落开放时不可切', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // "> quote"(0-6) \n(7) \n(8) → 边界 9（blockquote 已结束，tail 是独立正文段落）
     expect(findStableBoundary('> quote\n\nbody streaming')).toBe(9)
     // "> quote\n> streaming"：引用段落开放（lazy continuation 拼接不安全）→ 0
@@ -164,7 +176,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M6 未结束 fence（``` 与 ~~~ 与 mermaid）→ fence 开行之前（fence 整体进占位）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     expect(findStableBoundary('para\n\n```ts\nconst x = 1')).toBe(6)
     expect(findStableBoundary('para\n\n```mermaid\ngraph LR')).toBe(6)
     expect(findStableBoundary('para\n\n~~~py\nprint(1)')).toBe(6)
@@ -177,7 +189,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M7 缩进代码 / setext / 数学块 / 链接引用定义（续行形态拒绝）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 缩进代码结束后（空行分隔）+ 顶格正文 → 可切："    code"(0-7) \n(8) \n(9) → 10
     expect(findStableBoundary('    code\n\nbody')).toBe(10)
     // tail 以缩进行开头（缩进代码/列表内容续行）→ 拒绝 → 0
@@ -190,7 +202,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M7b 链接引用定义（文档级拒绝）：fence 外任意位置含定义行 → null 走 fallback-full', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // markdown-it 引用解析是文档级的（定义全文收集、[label] 全文消费），实测分段渲染发散：
     // def-prefix/ref-tail：全量 '[a]: /url\n\nsee [a]' 里 [a] 链接化（<a href="/url">），
     // 边界 11 切段后 tail 'see [a]' 单独渲染丢定义 → 纯文本
@@ -206,14 +218,14 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M7c CRLF：结束 fence 行尾 \\r 不阻断识别（边界推进过结束 fence）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 'para\r'(0-4) \n(5) \r(6) \n(7) ```ts\r(8-13) \n(14) code\r(15-19) \n(20) ```\r(21-24) \n(25) → 边界 26
     // （\r 不容忍时结束行匹配失败 → fence 开到 EOF → 边界退到 8）
     expect(findStableBoundary('para\r\n\r\n```ts\r\ncode\r\n```\r\ntail')).toBe(26)
   })
 
   it('M7d 反引号 fence 的 info 含反引号：按段落处理（不是 fence 开行）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // CommonMark：反引号 fence 的 info 不允许含反引号 → '``` a `b`' 是段落文本。
     // 边界 6（其前的空行后仍是结束点）；误判为 fence 时 'code' 会被吞进 fence 内容
     expect(findStableBoundary('para\n\n``` a `b`\ncode')).toBe(6)
@@ -222,7 +234,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M8 超大单行 → null 降级；超长尾段（前缀已结束）→ 边界在长行前', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 几十 KB 无 \n 的单行：唯一候选 0 被拒（无行首锚点）→ null（fallback-full）
     expect(findStableBoundary('x'.repeat(60000))).toBeNull()
     // 前缀结束 + 超长单行 tail：长行是增长中的开放段落 → 边界 6（增量路径，长度切点不在本 wave 定）
@@ -230,7 +242,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M9 空文档 / 仅空白 → 0；单行文档（无 \\n）→ null', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     expect(findStableBoundary('')).toBe(0)
     expect(findStableBoundary('   \n')).toBe(0)
     expect(findStableBoundary('hello')).toBeNull()
@@ -240,7 +252,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   // W7 复杂度重构分支锚定：scanMarkdownBlocks 状态转移 helper 拆分后的逐分支行为快照。
   // 各断言的预期值都以「重构前实现」实跑标定（特征锚定），守护转移条件不被提取改写。
   it('M10 主题分隔线自成块（--- 与 *** 变体；缩进形态仍结束段落）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 'para'(0-3) \n(4) \n(5) '---'(6-8) \n(9) \n(10) 'streaming'(11) → --- 后结束，边界 11
     expect(findStableBoundary('para\n\n---\n\nstreaming')).toBe(11)
     // *** 变体同形态
@@ -250,21 +262,21 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('M11 setext = 下划线无上方开放段落 → 按普通段落文本（不结束、不产生边界）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // '===' 前是空行（无开放段落）→ 走段落分支 paraOpen=true，'streaming' 是 lazy 续行
     // → 全文单一开放段，唯一合法边界 0（若误判 setext 结束会得到 6）
     expect(findStableBoundary('para\n\n===\nstreaming')).toBe(0)
   })
 
   it('M12 缩进 4 的 fence 标记行是段落/缩进代码形态（不是 fence 开行）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // '    ```ts' 缩进 4 > FENCE_MAX_INDENT → 不开 fence；tail 首行缩进 → 续行形态拒绝，
     // 'para' 段开放 → 边界 0（若误判 fence 开行会得到 6）
     expect(findStableBoundary('para\n\n    ```ts\nx')).toBe(0)
   })
 
   it('M13 引用行终止列表上下文：引用后的新列表标记行可作边界', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // '- a'(0-2) \n(3) ''(4) \n(5) '> q'(6-8) \n(9) ''(10) \n(11) '- b streaming'(12)
     // '> q' 顶格引用行终止列表（listOpen true→false）→ '- b streaming' 不与前缀列表续并 → 边界 10
     // （若引用不终止列表，'- b streaming' 被拒，边界退到 '> q' 行首 5）
@@ -272,7 +284,7 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
   })
 
   it('纯函数属性：同输入同输出（重复调用结果恒等）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     const inputs = [
       'para one.\n\npara two streaming',
       '```ts\ncode\n```\ntail',
@@ -288,13 +300,19 @@ describe('findStableBoundary — 9 形态矩阵（精确 offset）', () => {
 })
 
 describe('findStableBoundary — HTML 块感知（D7：markdown-it 同源常量复刻 + 配平检查）', () => {
+  // A4 收敛：HTML 块族共享模块实例（对照基准 mdHtml 本就是静态 import，同源复刻判据
+  // 不依赖干净模块单例语义）
+  let mod: MarkdownModule
+  beforeAll(async () => {
+    mod = await freshModule()
+  })
   beforeEach(() => {
     fakeCodeToHtml.mockClear()
     vi.resetModules()
   })
 
   it('H1 结束 HTML 块（type 1-7 矩阵）：边界 = md.parse html_block token 结束后的 streaming 行首', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     const blocks = [
       '<pre>\ncode\n</pre>', // type 1：结束标签行结束（结束行属于块）
       '<pre>x</pre>', // type 1：开行自身含结束序列 → 单行块
@@ -320,7 +338,7 @@ describe('findStableBoundary — HTML 块感知（D7：markdown-it 同源常量�
   })
 
   it('H2 未结束 HTML 块（到 EOF）：块内无边界，边界退到块首行首（md.parse token 首行）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     const blocks = [
       '<pre>\ncode', // type 1 未结束
       '<!-- multi', // type 2 未结束（EOF）
@@ -340,7 +358,7 @@ describe('findStableBoundary — HTML 块感知（D7：markdown-it 同源常量�
   })
 
   it('H3 type 7 段落打断约束：完整标签行不可打断段落；type 1-6 可打断（实装第三列语义）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // type 7 不打断段落：md.parse 无 html_block（三行是一个 paragraph 的 lazy 续行），
     // 扫描器同语义（paraOpen 持续）→ 边界 0
     const inPara = 'para\n<mytag>\nmore'
@@ -359,7 +377,7 @@ describe('findStableBoundary — HTML 块感知（D7：markdown-it 同源常量�
   })
 
   it('H4 配平检查：配平块设边界；不配平块（裸开标签/孤立闭标签）禁设边界，块及其后留 tail', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 配平：div±0；img（void）/br/（自结束）/注释对计数透明不计
     const balanced = '<div>\n<img src="x">\n<br/>\n<!-- c -->\n</div>\n\nstreaming'
     expect(htmlBlockRanges(balanced)).toEqual([[0, 5]])
@@ -381,7 +399,7 @@ describe('findStableBoundary — HTML 块感知（D7：markdown-it 同源常量�
   })
 
   it('H5 `<details>` 展开形态：块内空行不切块（两块均不配平 → 文档级 fallback-full）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // md.parse：两个 html_block（[0,2) 空行结束块1 / [5,6)）夹段落——行 2 空行结束块1
     // 是 type 6 语义（details 在名单）；两块各含裸 <details>(+1) / </details>(-1) 不配平
     // → poisonedFrom=0 → 无候选 → null（fallback-full：整文档单段渲染，性能换正确性——
@@ -400,52 +418,66 @@ describe('findStableBoundary — HTML 块感知（D7：markdown-it 同源常量�
 })
 
 describe('renderIncremental — 拼接等价判据（结束内容 DOM 等价）', () => {
+  // A4 收敛：等价判据族对比的是同一模块实例内增量 vs 全量输出，不依赖干净模块单例
+  // 语义——suite 级 1 次导入，21 次 expectSpliceEquivalent 不再逐次重导入（原 top1
+  // 用例单 it 内 16 次 freshModule 是本文件最大耗时点）
+  let mod: MarkdownModule
+  beforeAll(async () => {
+    mod = await freshModule()
+  })
   beforeEach(() => {
     fakeCodeToHtml.mockClear()
     vi.resetModules()
   })
 
   it('结束内容：前缀+tail 拼接与全量渲染 DOM 等价（段落/fence/列表/引用/表格/标题/setext/缩进代码/mermaid）', async () => {
-    await expectSpliceEquivalent('para one.\n\npara two.')
-    await expectSpliceEquivalent('```ts\nconst x = 1\n```\n\nafter code.')
-    await expectSpliceEquivalent('- a\n- b\n\nafter list.')
-    await expectSpliceEquivalent('> quote\n\nafter quote.')
-    await expectSpliceEquivalent('| a | b |\n|---|---|\n| 1 | 2 |\n\nafter table.')
-    await expectSpliceEquivalent('# Title\n\nbody para.')
-    await expectSpliceEquivalent('Title\n===\n\n    indented\n\nbody end.')
-    await expectSpliceEquivalent('~~~py\nprint(1)\n~~~\nafter fence.')
-    await expectSpliceEquivalent('intro\n\n```mermaid\ngraph TD;A-->B\n```\n\noutro.')
-    await expectSpliceEquivalent('para\n\n$$\n1+1\n$$\n\nafter math.')
+    await expectSpliceEquivalent(mod, 'para one.\n\npara two.')
+    await expectSpliceEquivalent(mod, '```ts\nconst x = 1\n```\n\nafter code.')
+    await expectSpliceEquivalent(mod, '- a\n- b\n\nafter list.')
+    await expectSpliceEquivalent(mod, '> quote\n\nafter quote.')
+    await expectSpliceEquivalent(mod, '| a | b |\n|---|---|\n| 1 | 2 |\n\nafter table.')
+    await expectSpliceEquivalent(mod, '# Title\n\nbody para.')
+    await expectSpliceEquivalent(mod, 'Title\n===\n\n    indented\n\nbody end.')
+    await expectSpliceEquivalent(mod, '~~~py\nprint(1)\n~~~\nafter fence.')
+    await expectSpliceEquivalent(mod, 'intro\n\n```mermaid\ngraph TD;A-->B\n```\n\noutro.')
+    await expectSpliceEquivalent(mod, 'para\n\n$$\n1+1\n$$\n\nafter math.')
     // W22 review 回归：含链接引用定义的文档走 fallback-full → 与全量渲染等价
     // （全量渲染里 [a] 链接化；分段会丢定义发散，见 M7b）
-    await expectSpliceEquivalent('[a]: /url\n\nsee [a]')
-    await expectSpliceEquivalent('see [a] now\n\nbar\n\n[a]: /url')
+    await expectSpliceEquivalent(mod, '[a]: /url\n\nsee [a]')
+    await expectSpliceEquivalent(mod, 'see [a] now\n\nbar\n\n[a]: /url')
     // W22 review 回归：CRLF 结束 fence（markdown-it 解析前归一化 \r\n，分段两侧等价）
-    await expectSpliceEquivalent('para\r\n\r\n```ts\r\ncode\r\n```\r\ntail')
+    await expectSpliceEquivalent(mod, 'para\r\n\r\n```ts\r\ncode\r\n```\r\ntail')
     // W22 review 回归：反引号 fence info 含反引号按段落处理（误判 fence 会产占位段发散）
-    await expectSpliceEquivalent('para\n\n``` a `b`\ncode')
+    await expectSpliceEquivalent(mod, 'para\n\n``` a `b`\ncode')
   })
 
   // U2（设计 D2/D7）：HTML 块形态的切段/整串全等——裸开标签「吸进」语义下两态一致的
   // 构造性验证（不配平块留 tail → tail 整段渲染与整串同语义；配平块切段前后无裸结构）
   it('HTML 块形态（D2/D7）：切段渲染与全量渲染 DOM 等价', async () => {
     // README 居中裸 div（带前缀段落：poisoned → 边界退到 div 前空行，div 及其后留 tail）
-    await expectSpliceEquivalent('para\n\n<div align=center>\n\n# 太极 TaiJi\n\nintro streaming')
+    await expectSpliceEquivalent(mod, 'para\n\n<div align=center>\n\n# 太极 TaiJi\n\nintro streaming')
     // README 居中裸 div（文档首：poisonedFrom=0 → 无候选 → fallback-full 整文档单段）
-    await expectSpliceEquivalent('<div align=center>\n\n# Title\n\npara')
+    await expectSpliceEquivalent(mod, '<div align=center>\n\n# Title\n\npara')
     // <details> 展开形态（两块不配平 → fallback-full；空行不切块）
-    await expectSpliceEquivalent('<details>\n<summary>s</summary>\n\ncontent inside\n\n</details>\n\nafter')
+    await expectSpliceEquivalent(mod, '<details>\n<summary>s</summary>\n\ncontent inside\n\n</details>\n\nafter')
     // 配平块：增量切段（前缀可含完整配平 HTML 块，段级 DOM 往返不补闭）
-    await expectSpliceEquivalent('<div>\nx\n</div>\n\nafter')
+    await expectSpliceEquivalent(mod, '<div>\nx\n</div>\n\nafter')
     // type 2 块内空行（空行是块内内容，块整体结束后才可切）
-    await expectSpliceEquivalent('<!-- multi\n\nblank inside -->\n\nafter')
+    await expectSpliceEquivalent(mod, '<!-- multi\n\nblank inside -->\n\nafter')
     // type 1 / type 7 代表形态
-    await expectSpliceEquivalent('<pre>\ncode\n</pre>\n\nafter')
-    await expectSpliceEquivalent('<mytag>\nx\n</mytag>\n\nafter')
+    await expectSpliceEquivalent(mod, '<pre>\ncode\n</pre>\n\nafter')
+    await expectSpliceEquivalent(mod, '<mytag>\nx\n</mytag>\n\nafter')
   })
 })
 
 describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
+  // A4 收敛：段/segId/降级行为族的断言全部锚定用例内自建 cache（segId 载体 = per-cache
+  // nextSegId 或 per-call localId，零模块级计数器），describe 级共享 1 个模块实例；
+  // shiki 计数 / env 签名协议类零基线用例（P1/P6/P7/P7b）保留 freshModule 干净模块语义
+  let mod: MarkdownModule
+  beforeAll(async () => {
+    mod = await freshModule()
+  })
   beforeEach(() => {
     fakeCodeToHtml.mockClear()
     vi.resetModules()
@@ -472,7 +504,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P2 边界前进：新增稳定区并入前缀缓存，历史段引用稳定', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     const r1 = await m.renderIncremental('A\n\nB', cache)
     expect(r1.stableBoundary).toBe(3)
@@ -492,7 +524,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P3 segId 单调递增稳定：帧内严格递增、跨帧不复用、前缀段 id 恒等', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     const r1 = await m.renderIncremental('A\n\nB', cache)
     const r2 = await m.renderIncremental('A\n\nB\n\nC', cache)
@@ -519,7 +551,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P4 边界回退 → fallback-full：mode 降级、输出等同全量、缓存重置、下一帧可恢复', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     const r1 = await m.renderIncremental('A\n\nB\n\nC', cache)
     expect(r1.stableBoundary).toBe(6)
@@ -541,7 +573,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P4b 前缀被改写（同边界位置内容不同）→ fallback-full', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     await m.renderIncremental('A\n\nB\n\nC', cache) // boundary 6, prefix "A\n\nB\n\n"
     // 位置 6 之前的内容被改写（B→X）：append-only 校验失败 → 降级
@@ -550,7 +582,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P5 未结束 fence 占位：语言名 + streaming 标记数据 + 已流式源码', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     const r = await m.renderIncremental('para\n\n```ts\nconst x = 1', cache)
     expect(r.mode).toBe('incremental')
@@ -614,7 +646,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   it('P6b finalize 等价：占位形态文档以 finalizeOpenFence:true 渲染，与全量渲染 segsToHtml 等价', async () => {
     // W22 review（minor）：finalize 分支缺等价测试——补「前缀 + finalize tail 拼接
     // = 全量渲染」判据（markdown-it 把文档尾未结束 fence 渲染为含已到达内容的代码块）
-    const m = await freshModule()
+    const m = mod
     const content = 'para.\n\n```ts\nconst x = 1'
     const r = await m.renderIncremental(content, m.createIncrementalRenderCache(), undefined, {
       finalizeOpenFence: true,
@@ -675,7 +707,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P8 无 cache 调用：无状态拆分渲染（一次性消费），前缀+tail 覆盖全文', async () => {
-    const m = await freshModule()
+    const m = mod
     const r: IncrementalMarkdownResult = await m.renderIncremental('A\n\nB\n\nC')
     expect(r.mode).toBe('incremental')
     expect(r.stableBoundary).toBe(6)
@@ -689,7 +721,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P9 空内容：空段 + incremental + 缓存归零', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache: IncrementalMarkdownCache = m.createIncrementalRenderCache()
     await m.renderIncremental('A\n\nB', cache)
     const r = await m.renderIncremental('', cache)
@@ -700,7 +732,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P10 超大单行 → fallback-full（mode + 全量输出 + 缓存重置）', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     await m.renderIncremental('A\n\nB', cache)
     const r = await m.renderIncremental('z'.repeat(60000), cache)
@@ -714,7 +746,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   // （预期值以「重构前实现」实跑标定，守护提取不改写分支条件与执行顺序）。
 
   it('P11 边界前进且新增稳定区全空白：只推进边界不产新段（前缀数组引用恒等）', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     const r1 = await m.renderIncremental('A\n\nB', cache)
     expect(r1.stableBoundary).toBe(3)
@@ -740,7 +772,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P12 无 cache 且边界 0：前缀空白分支（不渲染前缀）+ tail 全文从 segId 0 起', async () => {
-    const m = await freshModule()
+    const m = mod
     // 'hello\nworld' 单一开放段（breaks:true 同一 <p>）→ boundary 0，前缀空
     const r = await m.renderIncremental('hello\nworld')
     expect(r.mode).toBe('incremental')
@@ -753,7 +785,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P12b 无 cache 且 tail 全空白：tail 空白分支不渲染、不产段', async () => {
-    const m = await freshModule()
+    const m = mod
     const r = await m.renderIncremental('A\n\nB\n\n')
     expect(r.mode).toBe('incremental')
     expect(r.stableBoundary).toBe(6)
@@ -762,7 +794,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P13 空 info fence 占位：lang 归一 text、mermaid false', async () => {
-    const m = await freshModule()
+    const m = mod
     const r = await m.renderIncremental('para\n\n```\ncode streaming', m.createIncrementalRenderCache())
     expect(r.mode).toBe('incremental')
     const ph = r.tailSegments[r.tailSegments.length - 1]
@@ -773,7 +805,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   })
 
   it('P14 env 签名失效且新边界不前进：重置走正常路径（非 fallback），env 引用同步', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     const envA = { filePaths: new Set(['src/a.ts']) }
     await m.renderIncremental('A\n\nB', cache, envA)
@@ -796,7 +828,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
   // 接管（fallback-full 一帧 + 缓存重置），后续帧在裸 div 前稳定（块及其后整体留 tail，
   // 前缀永不固化被补闭的裸开标签——live ≡ reload 构造性成立）
   it('P15 裸 div 流式帧序列：不配平块结束 → 边界回退防御 fallback-full → 恢复增量', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     // 帧1：块开着（EOF 未结束）→ 边界 6（div 行首；div 是独立开放块起始）
     const f1 = await m.renderIncremental('para\n\n<div align=center>', cache)
@@ -823,7 +855,7 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
 
   // U2（设计 D7）：配平 HTML 块流式——块结束且配平后边界正常前进（前缀可含完整块）
   it('P16 配平 HTML 块流式：块结束后边界推进过块（前缀含配平块，无回退）', async () => {
-    const m = await freshModule()
+    const m = mod
     const cache = m.createIncrementalRenderCache()
     // 帧1：块开着 → 边界 6（块前）
     const f1 = await m.renderIncremental('para\n\n<div>\nx', cache)
@@ -844,31 +876,36 @@ describe('renderIncremental — 缓存协议 / segId / 降级 / 占位', () => {
 // 尾随候选 offset = content.length；② 末行无换行 → 不产尾随候选。中间候选（nl+1 =
 // 下一行行首）由 M1-M13 / P2/P11 矩阵覆盖。
 describe('findStableBoundary — 尾随换行枚举等价（特征锚定）', () => {
+  // A4 收敛：纯函数族共享模块实例（预期值以改造前实现实跑标定的特征锚定不受影响）
+  let mod: MarkdownModule
+  beforeAll(async () => {
+    mod = await freshModule()
+  })
   beforeEach(() => {
     vi.resetModules()
   })
 
   it('尾随换行 + 开放尾段落：尾随候选（文档尾）不结束，边界退到 tail 干净块起始', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 'A\n\nB\n'：候选序 [0结束, 2未结束(A段开放), 3结束(空行结束A段), 5未结束(B段开放)]
     // → 边界 3 = "B" 行首（改造前实现实跑标定）
     expect(findStableBoundary('A\n\nB\n')).toBe(3)
   })
 
   it('尾随空行：尾随候选结束，边界 = content.length', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 'A\n\nB\n\n'：空行使段落结束，候选 6（content.length）合法且最大 → 6（同 P11-r2）
     expect(findStableBoundary('A\n\nB\n\n')).toBe(6)
   })
 
   it('未结束 fence + 尾随换行：fence 开行前为边界', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 'para\n\n```ts\nconst x\n'：fence 开到 EOF → 候选 12 / 20 均不结束 → 边界 6
     expect(findStableBoundary('para\n\n```ts\nconst x\n')).toBe(6)
   })
 
   it('无尾随换行的末行：不产尾随候选（对照形态）', async () => {
-    const { findStableBoundary } = await freshModule()
+    const { findStableBoundary } = mod
     // 'A\n\nB'：B 段开放，无尾随候选 → 边界 3（同 P2-r1）
     expect(findStableBoundary('A\n\nB')).toBe(3)
   })

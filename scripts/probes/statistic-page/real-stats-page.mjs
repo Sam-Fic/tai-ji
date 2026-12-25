@@ -155,7 +155,7 @@ function defineFixture(today) {
     },
   ]
   const subagents = [
-    // 存储树无 records → 来源 subagent
+    // 存储树无子代理 → 来源 subagent
     { rootSid: sidC, name: 'stats-probe-sub', startedOffset: -1, runId: null, turns: [turn(-1, PA, 'beta', 700, 500, 50, { tools: [tool('bash', 1500)] })] },
     // 存储树带 parentRunId 记录 → 来源 workflow
     { rootSid: sidA, name: 'stats-probe-wf', startedOffset: -10, runId: 'run-stats-probe-1', turns: [turn(-10, PB, 'gamma', 900, 300, 30, { tools: [tool('write', 250)] })] },
@@ -230,9 +230,9 @@ function seedFixture(dataDir, fixture) {
     if (s.runId) {
       fs.mkdirSync(path.join(subDir, 'records'), { recursive: true })
       const record = {
-        id: `rec-${s.runId}`, agent: 'general-purpose', mode: 'background', taskPrompt: 'stats probe workflow member',
-        slug: s.name, parentRunId: s.runId, rootSessionId: s.rootSid, depth: 0,
-        startedAt: startedMs, createdAt: startedMs, endedAt: startedMs + 5000, status: 'settled',
+        id: `rec-${s.runId}`, agent: 'general-purpose', task: 'stats probe workflow member',
+        slug: s.name, parentRunId: s.runId, mainSessionId: s.rootSid, depth: 0,
+        startedAt: startedMs, createdAt: startedMs, endedAt: startedMs + 5000, status: 'closed',
       }
       fs.writeFileSync(path.join(subDir, 'records', `${stamp(startedMs)}_${s.runId}.json`), `${JSON.stringify(record, null, 2)}\n`)
     }

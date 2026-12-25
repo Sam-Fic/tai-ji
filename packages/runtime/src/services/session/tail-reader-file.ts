@@ -9,7 +9,6 @@ const INIT_WARN_MAX_ORDINALS = 20
 const NEWLINE_BYTE = 0x0a
 const UTF8_BOM = '\uFEFF'
 const LOG_IDENTITY_BUFFER = Buffer.alloc(LOG_IDENTITY_READ_BYTES)
-const CLIENT_MSG_ID_TYPE = 'taiji.client-msg-id'
 let TAIL_READ_BUFFER: Buffer | undefined
 /**
  * 超阈值行字段提取的有界窗口（filelog R6）：只在行首/行尾有界片段内取顶层字段，
@@ -126,14 +125,6 @@ export function readRegularFileSync(filePath: string): string {
 /** 剥离 UTF-8 BOM（B5-4）：带 BOM 的会话文件首行必须仍能建立日志身份。 */
 function stripUtf8Bom(text: string): string {
   return text.startsWith(UTF8_BOM) ? text.slice(UTF8_BOM.length) : text
-}
-
-export function clientMsgIdOf(line: TailLine): { userEntryId: string; clientUuid: string } | undefined {
-  const entry: unknown = line.entry
-  if (line.type !== 'custom' || !isRecord(entry) || entry['customType'] !== CLIENT_MSG_ID_TYPE) return undefined
-  const data = entry['data']
-  if (!isRecord(data) || typeof data['userEntryId'] !== 'string' || typeof data['clientUuid'] !== 'string') return undefined
-  return { userEntryId: data['userEntryId'], clientUuid: data['clientUuid'] }
 }
 
 export function rememberRecentLine(lines: TailLine[], line: TailLine): void {
@@ -323,8 +314,6 @@ export interface TailFileInitialization { // oe-exempt:20261202:framework:首次
   /** 首次全量扫描同步建立 entryId → parentId 映射，供文件链向上回溯（A3-2 叶子核对回退）。 */
   parentByEntryId: Map<string, string>
   ordinalMapComplete: boolean
-  /** userEntryId → clientUuid，来自 taiji.client-msg-id custom entry。 */
-  clientUuidByEntryId: Map<string, string>
 }
 
 interface TailScanAccumulator {
@@ -333,14 +322,12 @@ interface TailScanAccumulator {
   logIdentity?: string
   ordinalByEntryId: Map<string, number>
   parentByEntryId: Map<string, string>
-  clientUuidByEntryId: Map<string, string>
 }
 
 function createTailScanAccumulator(): TailScanAccumulator {
   return {
     ordinalByEntryId: new Map(),
     parentByEntryId: new Map(),
-    clientUuidByEntryId: new Map(),
   }
 }
 
@@ -349,8 +336,6 @@ function sessionEntryId(line: TailLine): string | undefined {
 }
 
 function accumulateTailLine(acc: TailScanAccumulator, line: TailLine, ordinal: number): void {
-  const mapping = clientMsgIdOf(line)
-  if (mapping !== undefined) acc.clientUuidByEntryId.set(mapping.userEntryId, mapping.clientUuid)
   if (line.entryId === '') return
   acc.tailEntryId = line.entryId
   acc.lastLineEntryId = line.entryId
@@ -380,7 +365,6 @@ function buildTailFileInitialization(
     ordinalByEntryId: acc.ordinalByEntryId,
     parentByEntryId: acc.parentByEntryId,
     ordinalMapComplete: true,
-    clientUuidByEntryId: acc.clientUuidByEntryId,
   }
 }
 
@@ -396,8 +380,8 @@ export function initializeTailFile(
   if (lines.at(-1) === '') lines.pop()
   const acc = createTailScanAccumulator()
   // 全量静默扫描（filelog R10/R11）：无论是否携带待确认帧，初始化都做同一件事——读 header
-  // 建立日志身份（带 pending 初始化漏读 header 会让整文件改写漏检）、建 entryId→ordinal 与
-  // clientUuid 索引、保留尾部 recentLines 作配对候选；游标定位到 EOF，不发任何确认帧
+  // 建立日志身份（带 pending 初始化漏读 header 会让整文件改写漏检）、建 entryId→ordinal
+  // 索引、保留尾部 recentLines 作配对候选；游标定位到 EOF，不发任何确认帧
   //（历史行由快照承载，首个事件是 message_end 也不会全量重放历史）。
   const malformedOrdinals: number[] = []
   for (let ordinal = 0; ordinal < lines.length; ordinal += 1) {

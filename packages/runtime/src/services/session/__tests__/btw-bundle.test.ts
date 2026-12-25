@@ -430,7 +430,7 @@ describe('P-invisible：线不出侧边栏 / 不记工作区历史（runtime 面
     expect(ids).not.toContain('linepi-invis')
   })
 
-  it('工作区历史面：btw 线经 registerSession 汇聚点注册不记工作区历史（record 零调用）', async () => {
+  it('工作区历史面：btw 线经 registerSession 汇聚点注册不记工作区历史（子代理零调用）', async () => {
     // W5：判据切 surface === 'sidebar'（读注册后记录）；btw 线显式传 'btw' 不记录
     await service.initializeManagedSession('linepi-workspace-1', {} as IPiEngine, CWD, 'line', undefined, undefined, undefined, undefined, undefined, undefined, 'btw')
     expect(workspace.record).not.toHaveBeenCalled()

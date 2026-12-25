@@ -159,12 +159,12 @@ const mainLoggerStubs = {
 vi.mock('../logs/main-logger.js', () => ({ mainLogger: mainLoggerStubs }))
 
 // 登记清单断言范围：捕获 append 调用；未 init 的真实单例 append 本就是 no-op，
-// mock 形态与 window-factory-crash-journal.test.ts 同款，不改变既有用例行为
-const crashJournalAppend = vi.hoisted(() => vi.fn())
-vi.mock('../logs/crash-journal.js', () => ({
-  crashJournal: { append: crashJournalAppend },
-  initCrashJournal: vi.fn(),
-  getCrashJournalDir: vi.fn(() => '/tmp/taiji-test/crashes'),
+// mock 形态与 window-factory-crash-log.test.ts 同款，不改变既有用例行为
+const crashLogAppend = vi.hoisted(() => vi.fn())
+vi.mock('../logs/crash-log.js', () => ({
+  crashLog: { append: crashLogAppend },
+  initCrashLog: vi.fn(),
+  getCrashLogDir: vi.fn(() => '/tmp/taiji-test/crashes'),
 }))
 
 // 取证注解 mock（F3）：.ips 查找涉及真实 fs（~/Library/Logs/DiagnosticReports），
@@ -244,7 +244,7 @@ describe('window-factory render-process-gone：详情落盘', () => {
     FakeBrowserWindow.instances.length = 0
     for (const fn of Object.values(mainLoggerStubs)) fn.mockClear()
     for (const fn of Object.values(electronStubs)) fn.mockClear()
-    crashJournalAppend.mockClear()
+    crashLogAppend.mockClear()
     annotationsStubs.findLatestSystemReport.mockClear()
     process.env.TAIJI_AGENT_DATA_DIR = FAKE_DATA_DIR
     delete process.env.TAIJI_E2E
@@ -312,8 +312,8 @@ describe('window-factory render-process-gone：详情落盘', () => {
     expect(meta.systemReport).toEqual(ips)
     expect(meta.lastHeapSample).toEqual(sample)
     expect(annotationsStubs.findLatestSystemReport).toHaveBeenCalledWith(4242)
-    // 登记清单 crash 行同字段（mainLogger meta 与 journal 行字段同步）
-    expect(crashJournalAppend).toHaveBeenNthCalledWith(1, {
+    // 登记清单 crash 行同字段（mainLogger meta 与崩溃日志行字段同步）
+    expect(crashLogAppend).toHaveBeenNthCalledWith(1, {
       layer: 'renderer',
       event: 'crash',
       sessionId: 'sid-f3',
@@ -354,7 +354,7 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     FakeBrowserWindow.instances.length = 0
     for (const fn of Object.values(mainLoggerStubs)) fn.mockClear()
     for (const fn of Object.values(electronStubs)) fn.mockClear()
-    crashJournalAppend.mockClear()
+    crashLogAppend.mockClear()
     annotationsStubs.findLatestSystemReport.mockClear()
     process.env.TAIJI_AGENT_DATA_DIR = FAKE_DATA_DIR
     delete process.env.TAIJI_E2E
@@ -374,8 +374,8 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     // prod 形态全程无 loadURL（data: URL 与 vite http 形态均已退役）
     expect(win.loadURL).not.toHaveBeenCalled()
     // 登记清单：crash 事件（F3 取证字段全量）+ 错误页进入事件（无 reload 事件、无 circuit-breaker 合成 reason）
-    expect(crashJournalAppend).toHaveBeenCalledTimes(2)
-    expect(crashJournalAppend).toHaveBeenNthCalledWith(1, {
+    expect(crashLogAppend).toHaveBeenCalledTimes(2)
+    expect(crashLogAppend).toHaveBeenNthCalledWith(1, {
       layer: 'renderer',
       event: 'crash',
       sessionId: null,
@@ -387,7 +387,7 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
       systemReport: null,
       lastHeapSample: null,
     })
-    expect(crashJournalAppend).toHaveBeenNthCalledWith(2, {
+    expect(crashLogAppend).toHaveBeenNthCalledWith(2, {
       layer: 'renderer',
       event: 'error-page-entered',
       sessionId: null,
@@ -406,8 +406,8 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     expect(mainLoggerStubs.error).toHaveBeenCalledTimes(1)
     expect(mainLoggerStubs.warn).toHaveBeenCalledTimes(1)
     // 登记清单两行同步：crash + error-page-entered
-    expect(crashJournalAppend).toHaveBeenCalledTimes(2)
-    expect(crashJournalAppend).toHaveBeenNthCalledWith(2, {
+    expect(crashLogAppend).toHaveBeenCalledTimes(2)
+    expect(crashLogAppend).toHaveBeenNthCalledWith(2, {
       layer: 'renderer',
       event: 'error-page-entered',
       sessionId: null,
@@ -432,7 +432,7 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     const win = await createProdWindow(factory, 'win-defer-dead')
     crash(win, 'oom')
     // 同拍取证已落盘（销毁发生在延拍执行前，不回退取证义务）
-    expect(crashJournalAppend).toHaveBeenCalledTimes(2)
+    expect(crashLogAppend).toHaveBeenCalledTimes(2)
     expect(mainLoggerStubs.warn).toHaveBeenCalledTimes(1)
     expect(win.loadFile).toHaveBeenCalledTimes(1) // 仅 createWindow 初始加载
     // 窗口在 render-process-gone 之后、setImmediate 执行之前被销毁
@@ -460,7 +460,7 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     // 早退：无详情落盘、无登记清单行、无错误页（prod 形态全程无 loadURL；延拍出队亦无加载）
     await flushErrorPageDeferredLoad()
     expect(mainLoggerStubs.error).not.toHaveBeenCalled()
-    expect(crashJournalAppend).not.toHaveBeenCalled()
+    expect(crashLogAppend).not.toHaveBeenCalled()
     expect(win.loadURL).not.toHaveBeenCalled()
     expect(crashPageCalls(win)).toHaveLength(0)
   })
@@ -471,15 +471,15 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     crash(win)
     await flushErrorPageDeferredLoad()
     expect(crashPageCalls(win)).toHaveLength(1)
-    const baselineJournalCalls = crashJournalAppend.mock.calls.length
+    const baselineCrashLogCalls = crashLogAppend.mock.calls.length
     // 错误页自身的程序化加载（file: 形态 crash.html）不是重试导航，不记 recovered
     win.webContents.emit('did-navigate', {}, `${CRASH_PAGE_PATH}?logsDir=x&retryUrl=y`)
     expect(mainLoggerStubs.info).not.toHaveBeenCalled()
-    expect(crashJournalAppend.mock.calls.length).toBe(baselineJournalCalls)
+    expect(crashLogAppend.mock.calls.length).toBe(baselineCrashLogCalls)
     // 用户点重试：页面发起导航回 file:// 构建产物（过 will-navigate 白名单的同一 URL 形态）
     win.webContents.emit('did-navigate', {}, `file://${APP_INDEX_HTML}?windowId=win-retry`)
     expect(mainLoggerStubs.info).toHaveBeenCalled()
-    expect(crashJournalAppend).toHaveBeenNthCalledWith(baselineJournalCalls + 1, {
+    expect(crashLogAppend).toHaveBeenNthCalledWith(baselineCrashLogCalls + 1, {
       layer: 'renderer',
       event: 'recovered',
       sessionId: null,
@@ -489,7 +489,7 @@ describe('window-factory render-process-gone：一次崩溃即显式失败（ADR
     mainLoggerStubs.info.mockClear()
     win.webContents.emit('did-navigate', {}, `file://${APP_INDEX_HTML}?windowId=win-retry`)
     expect(mainLoggerStubs.info).not.toHaveBeenCalled()
-    expect(crashJournalAppend.mock.calls.length).toBe(baselineJournalCalls + 1)
+    expect(crashLogAppend.mock.calls.length).toBe(baselineCrashLogCalls + 1)
   })
 })
 

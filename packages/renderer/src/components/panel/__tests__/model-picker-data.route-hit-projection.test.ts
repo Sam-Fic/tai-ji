@@ -6,7 +6,8 @@
  * （evaluateRouteAt）后写 hitEndpoint（命中 = 端点 provider 显示名；定义在但条件全不
  * 满足 = null「此刻无命中」；缓存无该路由 id = 标注缺席）。
  *
- * 与 ModelPickerPanel.route-hit.test.ts 的分界：该文件锁定呈现映射（模板三元），本文件
+ * 与 ModelPickerPanel.route-hit 呈现面（已并入 model-tier-row.test.ts）的分界：该节锁定
+ * 呈现映射（模板三元），本文件
  * 锁定数据求值半边（#94 缓存懒拉 + evaluateRouteAt 投影）。'@/api' config 域窄 mock
  * （getRouteView/onRouteView 两键，缓存懒拉与失效广播重拉的数据源）；模块级缓存单例
  * （routeCardsById）按测试文件隔离——本文件内两用例共享同一次首拉结果。

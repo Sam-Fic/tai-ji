@@ -9,9 +9,9 @@
     由壳内部读 workspace 单一权威；本宿主只透传开合（isOpen && current.kind==='workspace'
     单一判据）与归属会话。browser 由 BrowserOverlay 承载、plugin 载体由独立浮层内容位
     承载（三壳互斥）。
-  - 实例钻取 / run 数据链 / elapsed tick / 模型切换接线已随旧壳退役：实例页容器
-    （run/WorkflowInstancePage）接管活跃 run 编排、钻取守卫与 tick 门控；模型/思考
-    入口由 run/model/RunModelControls 承载（InstanceHeader 第二行挂载位）。
+  - 旧实例页 / 事件流 / 模型思考入口已随 workflow 域重做删除（B6 G6-2b）：workflow L1 段改由
+    workflow-next pane（WorkflowNextRunList / WorkflowNextRunDetail / ActionBar）承载，
+    视图数据来自 workflow-next store（workflowNextList 投影），run 开合锚 = workspace L2 run tab。
   - D10 回落动作序列：Guard emit fallback → 关 overlay（core 同步清空 workspace，清
     瞬态）。重开 overlay（入口每次点击）即重试（Guard :key 重挂复位 failed）。
 -->

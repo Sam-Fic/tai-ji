@@ -6,7 +6,7 @@
 // 交付面全同步（G6 / ADR-0190）：文件原子写 + 账本读 + port.deliver 无队列无定时器；
 // 失败语义见 group-delivery / group-tracker（tracker 内部兜错留痕，store 边沿链不中断）。
 
-import type { SubagentRecordView } from "../assembly/types.ts";
+import type { SubagentView } from "../assembly/types.ts";
 import { groupCollectId } from "../domain/group-types.ts";
 import { rebuildGroupMembers, GroupTracker, type TrackedGroupMember } from "./group-tracker.ts";
 import { deliverGroupResult, type GroupDeliveryDeps } from "./group-delivery.ts";
@@ -18,13 +18,13 @@ const logger = getLogger("subagents");
 
 /** 组交付面的宿主装配入参（全部惰性闭包——session 级状态运行时可变）。 */
 export interface GroupAssemblyDeps { // oe-exempt:20261214:framework:service 装配入参契约（壳薄面单点装配——域契约单实现合法）
-  /** 本进程派发者身份（归属判据 = parentRecordId === baseline；根层 undefined）。 */
-  baselineRecordId(): string | undefined;
+  /** 本进程派发者身份（归属判据 = parentSubagentId === baseline；根层 undefined）。 */
+  baselineSubagentId(): string | undefined;
   /** 主 session entries 同步读（账本 + 交付序号事实源）。 */
   readLedgerEntries(): unknown[];
   /** 成员全文读取（单一入口 getFullRecord：内存直读 / 磁盘全量重建，§6.2 不截断源）。 */
-  fullRecordOf(id: string): SubagentRecordView | undefined;
-  /** artifacts 目录（rootSessionId 树内分区，sessionArtifactsDir 同源闭包）。 */
+  fullRecordOf(id: string): SubagentView | undefined;
+  /** artifacts 目录（mainSessionId 树内分区，sessionArtifactsDir 同源闭包）。 */
   artifactsDir(): string;
   /** 组级 pending 注销宿主通道（notifyHost.emitPendingUnregister 透传）。 */
   unregisterPending(id: string, reason: string): void;
@@ -37,14 +37,14 @@ export interface GroupAssemblyDeps { // oe-exempt:20261214:framework:service 装
 export function createGroupTracker(deps: GroupAssemblyDeps): GroupTracker {
   return new GroupTracker({
     // 归属判据（G4）：根层恒 undefined（嵌套结构性不可能），仍走同一判据不特判。
-    baselineRecordId: deps.baselineRecordId,
+    baselineSubagentId: deps.baselineSubagentId,
     // 账本 + 交付序号事实源（缺席 = 空账本——对账/交付不误判已覆盖）。
     readLedgerEntries: deps.readLedgerEntries,
     deliver: (request) => {
       const deliveryDeps: GroupDeliveryDeps = {
         fullRecordOf: deps.fullRecordOf,
         artifactsDir: deps.artifactsDir,
-        dispatcherLabel: () => deps.baselineRecordId() ?? "root",
+        dispatcherLabel: () => deps.baselineSubagentId() ?? "root",
         unregisterGroupPending: (groupId) => deps.unregisterPending(groupCollectId(groupId), "completed"),
         // 端口缺席降级直发（装配异常窗兜底——notifier 降级同款语义，无判重无耐久）。
         sendDirectFallback: (message) => {
@@ -65,7 +65,7 @@ export function createGroupTracker(deps: GroupAssemblyDeps): GroupTracker {
  */
 export function runGroupSessionReconcile(
   tracker: GroupTracker,
-  deps: { recordsDir(): string; baselineRecordId(): string | undefined },
+  deps: { recordsDir(): string; baselineSubagentId(): string | undefined },
 ): void {
   let recordsDir: string;
   try {
@@ -79,7 +79,7 @@ export function runGroupSessionReconcile(
     );
     return;
   }
-  const rebuilt = rebuildGroupMembers(recordsDir, deps.baselineRecordId());
+  const rebuilt = rebuildGroupMembers(recordsDir, deps.baselineSubagentId());
   const byGroup = new Map<string, readonly TrackedGroupMember[]>();
   for (const [groupId, members] of rebuilt) byGroup.set(groupId, members);
   tracker.reconcileGroups(byGroup);

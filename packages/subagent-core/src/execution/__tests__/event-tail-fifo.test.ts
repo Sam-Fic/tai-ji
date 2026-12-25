@@ -5,8 +5,8 @@
 // （TAIJI_TEST_INTEGRATION=1 真跑；登记表 test-guard/integration-fs-pool.json）。
 //
 // 被测前置 = shared/regular-file.ts 的 openRegularFileSync（O_NONBLOCK open + 同 fd
-// fstat，与 journal-store 存储读面同一原语）。事故形态：已记偏移（offset>0）后
-// journal 被替换成同名 FIFO → 旧行为走入 truncated 全量重读臂 → readFileSync 永久
+// fstat，与 run-log-store 存储读面同一原语）。事故形态：已记偏移（offset>0）后
+// 运行日志被替换成同名 FIFO → 旧行为走入 truncated 全量重读臂 → readFileSync 永久
 // 阻塞；ADR-0190 无看门狗，修复后按「不可作为事件流」缺省家族降级（空流 + 偏移归零）。
 
 import { execFileSync, spawnSync } from "node:child_process";
@@ -31,7 +31,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`readEventTail 常规文件前置：
 		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 	});
 
-	/** 子进程探针（同 journal-store-robustness 手法）：隔离子进程里续读，返回码 0 =
+	/** 子进程探针（同 run-log-store-robustness 手法）：隔离子进程里续读，返回码 0 =
 	 *  正常返回（stdout 携带 chunk JSON），null = 20s 超时被杀（挂死回归信号）。
 	 *  event-tail 传递依赖链全部带显式 .ts 后缀，无需 strip-types resolve hook。 */
 	function probeTailInChild(fifoPath: string, offset: number): { status: number | null; stdout: string } {
@@ -53,10 +53,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`readEventTail 常规文件前置：
 		return { status: child.status, stdout: child.stdout ?? "" };
 	}
 
-	it("已记偏移后 journal 被替换成 FIFO → 空流缺省（偏移归零），不永久阻塞", () => {
+	it("已记偏移后运行日志被替换成 FIFO → 空流缺省（偏移归零），不永久阻塞", () => {
 		const filePath = join(dir, "run.jsonl");
 		writeFileSync(filePath, `${JSON.stringify({ type: "x" })}\n${JSON.stringify({ type: "y" })}\n`, "utf8");
-		// 复现事故形态：游标已推进（offset > 0），journal 随后被替换成同名 FIFO——
+		// 复现事故形态：游标已推进（offset > 0），运行日志随后被替换成同名 FIFO——
 		// 旧行为在此走入 truncated 全量重读臂 → readFileSync 无写端 FIFO 永久阻塞。
 		rmSync(filePath);
 		execFileSync("mkfifo", [filePath]);

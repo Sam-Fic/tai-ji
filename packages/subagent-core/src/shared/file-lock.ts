@@ -14,7 +14,7 @@
  * 建立只有一条路径——先在锁路径之外的暂存目录里写好完整 owner.json，再用一次
  * `renameSync(暂存目录 → 锁目录)` 发布；因此不存在「已上锁但还没写属主」的可见窗口
  * （旧协议 `mkdir` + 后写 owner.json 的两步建立，会让并发方把活属主的锁判成 ownerless
- * 残锁接管 → 双持 → 同一 seq 两条事件撕裂 journal）。
+ * 残锁接管 → 双持 → 同一 seq 两条事件撕裂运行日志）。
  *
  * 磁盘协议：
  *   - 锁 = path.resolve(目标) + '.lock' 目录；目录内恰一份 owner.json
@@ -64,6 +64,8 @@ import {
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
+
+import { GLOBAL_SLOT_KEYS } from "./global-slots.ts";
 
 /** async release 函数：释放锁目录（幂等；锁已不属于本次获取时留手）。 */
 export type LockRelease = () => Promise<void>;
@@ -142,7 +144,7 @@ type LockOwnerInfo = LockOwner & {
 
 /**
  * pid 判活（ESRCH = 已死，EPERM = 存在但属其他用户仍视为活）。
- * 导出给 journal 归属宿主判活消费（engine interruptRun 磁盘分支）——pid 存活判定
+ * 导出给运行日志归属宿主判活消费（engine interruptRun 磁盘分支）——pid 存活判定
  * 全仓单源本实现（确定性事实判定，非时间窗）。
  */
 export function isPidAlive(pid: number): boolean {
@@ -156,7 +158,7 @@ export function isPidAlive(pid: number): boolean {
 }
 
 /** 读进程 start time（epoch 秒；undefined = 进程不存在 / ps 不可用 / 输出不可解析）。 */
-function readPidStartTimeSec(pid: number): number | undefined {
+export function readPidStartTimeSec(pid: number): number | undefined {
   let result;
   try {
     result = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" });
@@ -403,24 +405,33 @@ function ownsPublishedLock(lockfilePath: string, token: string): boolean {
 
 // ── graceful exit 兜底 ────────────────────────────
 
-/** 当前进程持有的活跃锁：锁路径 → 本次获取 token。release 时同步出表。 */
-const activeLocks = new Map<string, string>();
+/** 进程内文件锁状态槽（globalThis 持有：跨 dist 主/子入口 bundle 同一份活跃锁表与退出钩）。 */
+type FileLockProcessSlot = { activeLocks: Map<string, string>; exitHookInstalled: boolean };
+const FILE_LOCK_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.fileLockProcessState);
 
-let exitHookInstalled = false;
+function getFileLockSlot(): FileLockProcessSlot {
+  let slot = Reflect.get(globalThis, FILE_LOCK_SLOT_KEY) as FileLockProcessSlot | undefined;
+  if (!slot) {
+    slot = { activeLocks: new Map<string, string>(), exitHookInstalled: false };
+    Reflect.set(globalThis, FILE_LOCK_SLOT_KEY, slot);
+  }
+  return slot;
+}
 
-/** 进程退出点配对清理（模块级注册一次；单把失败不阻断其余——残留由属主死亡事实恢复）。 */
+/** 进程退出点配对清理（进程级注册一次；单把失败不阻断其余——残留由属主死亡事实恢复）。 */
 function installExitHook(): void {
-  if (exitHookInstalled) return;
-  exitHookInstalled = true;
+  const slot = getFileLockSlot();
+  if (slot.exitHookInstalled) return;
+  slot.exitHookInstalled = true;
   process.on("exit", () => {
-    for (const [lockfilePath, token] of activeLocks) {
+    for (const [lockfilePath, token] of slot.activeLocks) {
       try {
         releaseOwnedLock(lockfilePath, token);
       } catch (err) {
         logProtocol(`exit-hook cleanup failed for ${lockfilePath}`, err);
       }
     }
-    activeLocks.clear();
+    slot.activeLocks.clear();
   });
 }
 
@@ -436,7 +447,7 @@ function installExitHook(): void {
  * 搬走后的回收目录是独占路径，删除不会与任何人竞争。
  */
 function releaseOwnedLock(lockfilePath: string, token: string): void {
-  activeLocks.delete(lockfilePath);
+  getFileLockSlot().activeLocks.delete(lockfilePath);
   const owner = readOwnerInfo(lockfilePath);
   if (owner === undefined || owner.token !== token) return;
   const start = owner.pidStartTimeSec ?? START_UNKNOWN;
@@ -507,7 +518,7 @@ function acquireLockDir(target: string): { lockfilePath: string; token: string }
     rmSync(stageDir, { recursive: true, force: true });
     throw elocked(target, lockfilePath, describeLockState(lockfilePath, lockPathKind(lockfilePath)));
   }
-  activeLocks.set(lockfilePath, token);
+  getFileLockSlot().activeLocks.set(lockfilePath, token);
   return { lockfilePath, token };
 }
 

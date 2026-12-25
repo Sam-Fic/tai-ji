@@ -30,7 +30,7 @@ const PREVIEW_MAX_CHARS = 120
  * 降级位）。turn 项携带 slot 原本现算的 canEdit / isLastTurn；每项必带 key / preview
  * （占位行数据源——**turn 项为惰性 thunk**：B1 派生归零，previewText 对 45K assistant
  * 全文的 \s+ 压平是流式期 O(n) 项，而其唯一消费点是 StreamItemBoundary 的 render 失败
- * 占位行（正常渲染零消费）⇒ 构建期不物化，占位行渲染时才求值）。
+ * 占位行（正常渲染零消费）⇒ 构建期不生成，占位行渲染时才求值）。
  */
 export type StreamViewItem =
   | { kind: 'turn'; key: string; preview: () => string; turn: MessageTurn; canEdit: boolean; isLastTurn: boolean }

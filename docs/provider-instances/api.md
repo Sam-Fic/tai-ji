@@ -158,7 +158,7 @@ models stay switchable」在该场景的残留）。差额在目录投喂删除�
 跨端一致性断言 = extensions/universal/provider-live-sync/src/__tests__/instances-bridge-pi-runtime.test.ts）。
 实例自带 `models` override 时整表覆盖该集合（存在即覆盖）；override 条目按 id 在 base **定义集**里折叠（内置快照 / 模板 ⊕ 远程元数据）
 ——条目是模型选择，端点与协议只能从定义折叠，查不到 id 就丢弃并 warn（taiji 两侧自建策略：runtime `resolveInstanceModels`
-与 pi 侧实例桥 `foldOverrideEntries`）。pi 自身对 `config.models` 逐条物化、**不按定义集过滤、不告警**（provider-composer.js:189-196
+与 pi 侧实例桥 `foldOverrideEntries`）。pi 自身对 `config.models` 逐条写入、**不按定义集过滤、不告警**（provider-composer.js:189-196
 applyExtension → :132-152 extensionModelFromDefinition 只从 defaults 借 api / baseUrl，组不出时整个 provider 组合抛错；语义登记 PS-116）。
 overlay 独有 id 因此在两侧同样选不到；全部丢弃视同缺省（回到上表的继承集）。
 
@@ -226,7 +226,7 @@ symlink；或读报错如权限不足）与损坏同一出口：读侧降级为�
 读面被列表装配 / 凭据解析 / 默认模型三条主路径消费，异常上抛会让 config.providers 帧整体装配失败、会话建不起来。
 读前先以 lstat 判常规文件（不跟随符号链接）：FIFO 的同步读不报错而是挂起调用线程，runtime 主进程与 pi
 主线程都会因此冻结，非常规文件在读之前即按不可读降级。写侧遇损坏或不可读一律拒绝写入（不基于空列表
-写回、不替换该路径），错误带同一份恢复指引。写路径的第一次 open（锁前物化空结构）之前同样以 lstat 判
+写回、不替换该路径），错误带同一份恢复指引。写路径的第一次 open（锁前落盘空结构）之前同样以 lstat 判
 「路径上没有任何条目」：悬空符号链接不算空位（existsSync 跟随链接会把它判成不存在），不沿链接在目标位置
 建文件；路径上是符号链接时首写不会把链接替换成常规文件。schema 不符 = 顶层非对象 / instances 非数组 /
 条目非对象 / 缺 id 或 instanceOf / id 含控制字符 / id 撞保留字 aggregation / 可选字段

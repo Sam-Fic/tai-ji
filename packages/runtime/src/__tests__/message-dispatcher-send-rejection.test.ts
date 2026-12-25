@@ -26,6 +26,21 @@
  *
  * 运行：cd packages/runtime && npx vitest run src/__tests__/message-dispatcher-send-rejection.test.ts
  */
+
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
+
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { MessageDispatcher } from '../services/session/message-dispatcher.js'
 import { applySessionOccupancyTransition } from '../services/session/event-interpreter.js'
@@ -49,6 +64,8 @@ import type { WorkspaceService } from '../services/workspace/workspace-service.j
 import type { SkillInjector, SkillInjectionResult } from '../services/session/skill-injector.js'
 
 /** pi 0.84.4 agent-session.js prompt() 双拒绝分支原文（PS-22 / PS-23 探针锁检查）。 */
+
+
 const PI_COMPACTING_MSG = 'Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'
 const PI_PROCESSING_MSG = "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
 
@@ -90,14 +107,19 @@ function makeMocks(opts: MockOpts = {}) {
     if (opts.promptError) throw opts.promptError
     return {}
   })
+  const piEventListeners: Array<(e: unknown) => void> = []
   const client = {
     prompt: promptFn,
     touchActivity: vi.fn(),
     getEntries: vi.fn(async () => ({ data: { entries: [] } })),
     clearQueue: vi.fn(async () => ({ steering: [], followUp: [] })),
-    onEvent: vi.fn(() => () => {}),
+    onEvent: vi.fn((cb: (e: unknown) => void) => {
+      piEventListeners.push(cb)
+      return () => {}
+    }),
   }
   const broadcasts: ServerMessage[] = []
+  const settledCalls: Array<'delivered' | 'rejected'> = []
   const bus = { publish: vi.fn((_sid: string, m: ServerMessage) => { broadcasts.push(m) }) } as unknown as IMessageBus
   const svc: IDispatcherSessionOps = {
     ensureActive: vi.fn(async () => client as unknown as IPiEngine),
@@ -119,6 +141,10 @@ function makeMocks(opts: MockOpts = {}) {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: vi.fn(),
     getMessageBus: () => bus,
+    outboxStore: memOutboxStore(),
+    onSettledMessage: (_sid, _msg, outcome) => {
+      settledCalls.push(outcome)
+    },
   }
   const registry = createSessionDeliveryRegistry(deps, injector)
   const dispatcher = new MessageDispatcher(svc, pm, workspace, bus)
@@ -126,7 +152,7 @@ function makeMocks(opts: MockOpts = {}) {
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 40; i += 1) await Promise.resolve()
   }
-  return { dispatcher, registry, session, broadcasts, promptFn, promptCalls, flush, client }
+  return { dispatcher, registry, session, broadcasts, promptFn, promptCalls, flush, client, settledCalls, piEventListeners }
 }
 
 /** 取广播中的唯一 send.rejected payload（不存在则 undefined）。 */
@@ -186,8 +212,13 @@ describe('pi busy 类拒绝的处置迁移（D6：适配器 catch 面）', () =>
     await h.flush()
     expect(result).toMatchObject({ blocked: false })
     expect(findRejected(h.broadcasts)).toBeUndefined()
-    expect(findError(h.broadcasts)).toBeUndefined() // 不进错误气泡链路
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('queued') // 持有（非 failed）
+    expect(findError(h.broadcasts)).toBeUndefined() // 不进错误气泡链路（deferred 非失败）
+    expect(h.registry.entries('s1')?.active[0]?.state).toBe('pending') // 留守（非 failed）
+
+    // compaction_end 边沿重投同 id（hold release 边沿事件化）
+    h.registry.notifyHoldRelease('s1')
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(2)
   })
 
   it('auto 压缩 / post-run 原文（processing）→ 首败即停 message.error（v3 busy 分型重试退役）', async () => {
@@ -200,9 +231,9 @@ describe('pi busy 类拒绝的处置迁移（D6：适配器 catch 面）', () =>
     // 广播链路（错因可见，用户裁决重发）
     expect(isGeneratingTurn(h.session.occupancy?.turn)).toBe(false)
     expect(h.session.occupancy?.turn).toBe('idle')
-    const err = findError(h.broadcasts)
-    expect(err).toBeDefined()
-    expect((err!.payload as { message: string }).message).toContain('Agent is already processing')
+    // 失败显式上报面 = onSettledMessage（首败 rejected；债权/帧层消费点）+ 条目留队 lastError
+    expect(h.settledCalls).toEqual(['rejected'])
+    expect(h.registry.entries('s1')?.active[0]?.lastError).toContain('Agent is already processing')
   })
 
   it('非 busy pi 错误（No model configured）→ message.error 广播（错因可见）+ 零 send.rejected', async () => {
@@ -211,10 +242,8 @@ describe('pi busy 类拒绝的处置迁移（D6：适配器 catch 面）', () =>
     await h.flush()
     expect(result).toMatchObject({ blocked: false })
     expect(findRejected(h.broadcasts)).toBeUndefined()
-    const err = findError(h.broadcasts)
-
-    expect(err).toBeDefined()
-    expect((err!.payload as { message: string }).message).toContain('No model configured')
+    expect(h.settledCalls).toEqual(['rejected'])
+    expect(h.registry.entries('s1')?.active[0]?.lastError).toContain('No model configured')
   })
 })
 
@@ -229,12 +258,14 @@ describe('正常路径行为不变', () => {
     expect(findError(h.broadcasts)).toBeUndefined()
   })
 
-  it('clientUuid 透传进入内核条目 id（renderer 消歧锚从广播挪到条目 id）', async () => {
+  it('合法 clientUuid 沿用为领域 messageId（S-1-3），出站标记携带同一 id', async () => {
     const h = makeMocks()
-    await h.dispatcher.sendMessage('s1', 'hello', undefined, 'u-11111111-1111-4111-8111-111111111111')
+    const clientUuid = '11111111-1111-4111-8111-111111111111'
+    const result = await h.dispatcher.sendMessage('s1', 'hello', undefined, clientUuid)
     await h.flush()
-    expect(h.registry.entries('s1')?.active[0]?.id).toBe('u-11111111-1111-4111-8111-111111111111')
-    expect(h.promptCalls[0]?.[0] as string).toContain('<!--taiji:msg:11111111-1111-4111-8111-111111111111-->')
+    expect(result.receipt?.messageId).toBe(clientUuid)
+    expect(h.registry.entries('s1')?.active[0]?.id).toBe(result.receipt?.messageId)
+    expect(h.promptCalls[0]?.[0] as string).toContain(`<!--taiji:msg:${result.receipt?.messageId}-->`)
   })
 })
 
@@ -272,12 +303,12 @@ describe('transport → dispatcher 端到端 clientUuid 透传（message.send ca
     const { cap, handler } = makeSendHandler()
 
     await handler.handleSessionMessage(
-      sendMsg({ sessionId: 's1', content: 'hello', clientUuid: 'u-22222222-2222-4222-8222-222222222222' }),
+      sendMsg({ sessionId: 's1', content: 'hello', clientUuid: '22222222-2222-4222-8222-222222222222' }),
       {} as never,
     )
 
     expect(cap.sendArgs).toHaveLength(1)
-    expect(cap.sendArgs[0]).toEqual(['s1', 'hello', undefined, 'u-22222222-2222-4222-8222-222222222222'])
+    expect(cap.sendArgs[0]).toEqual(['s1', 'hello', undefined, '22222222-2222-4222-8222-222222222222'])
     expect(cap.replies).toHaveLength(1)
     expect(cap.replies[0].type).toBe('message.status')
   })
@@ -351,6 +382,7 @@ function makeRaceMocks() {
 
   // wave:perf-w09（D1-2）：dispatcher 只依赖 publish 抽象（broker 双写路径已删），mock bus 收集发布消息
   const broadcasts: ServerMessage[] = []
+  const settledCalls: Array<'delivered' | 'rejected'> = []
   const bus = { publish: vi.fn((_sid: string, m: ServerMessage) => { broadcasts.push(m) }) } as unknown as IMessageBus
 
   // S2 ISP 化：结构性满足 dispatcher 窄接口（7 方法 = 消费方实际用到的全部），无强转
@@ -514,6 +546,7 @@ function makeRequireCommandHarness(opts: HarnessOptions = {}) {
   const pm = { getClient: vi.fn(() => client as unknown as IPiEngine) } as unknown as IProcessManager
   const workspace = { record: vi.fn() } as unknown as WorkspaceService
   const broadcasts: ServerMessage[] = []
+  const settledCalls: Array<'delivered' | 'rejected'> = []
   const bus = { publish: vi.fn((_sid: string, m: ServerMessage) => { broadcasts.push(m) }) } as unknown as IMessageBus
   const hookMock = vi.fn(async (): Promise<{ blocked: boolean; reason?: string; modifiedContent?: string } | null> => {
     calls.push('hook')
@@ -527,6 +560,7 @@ function makeRequireCommandHarness(opts: HarnessOptions = {}) {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: (_cwd: string) => workspace.record(_cwd),
     getMessageBus: () => bus,
+    outboxStore: memOutboxStore(),
   }
   const registry = createSessionDeliveryRegistry(deps, { inject: injectMock } as unknown as SkillInjector)
   const dispatcher = new MessageDispatcher(svc, pm, workspace, bus)
@@ -571,11 +605,9 @@ describe('requireCommand 原子校验（D6/u5a：hook 后、内核提交前）',
     expect(result.blocked).toBe(false)
     expect(result.receipt).toBeDefined()
     expect(client.prompt).toHaveBeenCalledTimes(1)
-    // [pi1-disposition-chat-flow D2①] client.getCommands 的消费方现为两个：registry 命令
-    // 清单缓存（watchClient 附着时恰 1 次）与本机制的 requireCommand 校验。requireCommand
-    // 未配置的介入面改由「无重试特征」锁定：校验若介入（命令提交）会呈 1+6 次探测形态
-    //（见上一用例），此处恰 1 次 = 仅 registry 清单拉取、零校验介入。
-    expect(calls.filter((c) => c === 'getCommands')).toHaveLength(1)
+    // 消息域收敛：非 '/' 前缀文本零 getCommands 探测（resolveSlashInput 单点；registry
+    // 命令清单缓存随 L3 重写退役）。此处 0 次 = 零校验介入。
+    expect(calls.filter((c) => c === 'getCommands')).toHaveLength(0)
   })
 
   it('未命中拒发不广播 send.rejected / message.error（回执机制是唯一反馈面，防队列误重投）', async () => {
@@ -628,6 +660,7 @@ function makePluginSendHarness() {
   const view = makePluginSendView()
   const published: ServerMessage[] = []
   const promptCalls: string[] = []
+  const piEventListeners: Array<(e: unknown) => void> = []
   const client = {
     prompt: vi.fn(async (text: string) => {
       promptCalls.push(text)
@@ -636,7 +669,10 @@ function makePluginSendHarness() {
     touchActivity: vi.fn(),
     getEntries: vi.fn(async () => ({ data: { entries: [] } })),
     clearQueue: vi.fn(async () => ({ steering: [], followUp: [] })),
-    onEvent: vi.fn(() => () => {}),
+    onEvent: vi.fn((cb: (e: unknown) => void) => {
+      piEventListeners.push(cb)
+      return () => {}
+    }),
   }
   const deps: SessionDeliveryDeps = {
     getSession: (sid) => (sid === view.id ? view : undefined),
@@ -645,6 +681,7 @@ function makePluginSendHarness() {
     recordWorkspace: vi.fn(),
     getMessageBus: () =>
       ({ publish: (_sid: string, msg: ServerMessage) => published.push(msg) }) as unknown as IMessageBus,
+    outboxStore: memOutboxStore(),
   }
   const registry = createSessionDeliveryRegistry(deps, {
     inject: async (_c: IPiEngine, text: string) => ({ text, notices: [] }),
@@ -676,12 +713,16 @@ function makePluginSendHarness() {
   const flush = async (): Promise<void> => {
     for (let i = 0; i < 40; i += 1) await Promise.resolve()
   }
-  return { registry, dispatcher, view, published, promptCalls, handlers, client, flush }
+  return { registry, dispatcher, view, published, promptCalls, handlers, client, flush, piEventListeners }
 }
 
 describe('检查点 3：plugin-service 经 dispatcher 的 {queued} 语义透明性', () => {
-  it('busy（compacting）目标：插件 sendMessage 不抛错不拒绝，消息入内核排队；compaction 结束后按序投递', async () => {
+  it('busy（compacting）目标：插件 sendMessage 不抛错不拒绝；pi 压缩拒绝 deferred 留守，compaction_end 边沿重投', async () => {
     const h = makePluginSendHarness()
+    // 压缩持有由 pi 侧拒绝驱动（TOCTOU）：受理即出站 → mock prompt 抛压缩拒绝
+    h.client.prompt.mockRejectedValueOnce(
+      new Error('Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.'),
+    )
     applySessionOccupancyTransition(h.view, null, 'compacting-start')
 
     const send = h.handlers.get('plugin.sessions.sendMessage')!
@@ -690,16 +731,12 @@ describe('检查点 3：plugin-service 经 dispatcher 的 {queued} 语义透明�
     // ① 不拒绝：RPC resolve，回执契约形态 {accepted:true}（旧语义 = send.rejected 拒绝路径，插件不可见地失败）
     await expect(send({ sessionId: 's1', role: 'user', content: '插件消息' })).resolves.toEqual({ accepted: true })
     await h.flush()
-    expect(h.promptCalls).toHaveLength(0) // 持有：pi 暂不可收
-    expect(h.published.some((m) => m.type === 'send.rejected')).toBe(false) // ③ 零 send.rejected 帧
-    expect(h.registry.entries('s1')?.active[0]?.state).toBe('queued') // 排队承接
+    expect(h.published.some((m) => m.type === 'send.rejected')).toBe(false) // 零 send.rejected 帧
+    expect(h.registry.entries('s1')?.active).toHaveLength(1) // deferred 留守（排队承接）
 
-    // ② 不丢：compaction 结束 → 内核按 FIFO 投递（含插件消息 + 裸标记身份）。
-    // [MF-1-9] 持有等待已事件化：转移后显式触发 hold 解除边沿（生产 = dispatcher bash-end /
-    // compacting-end 转移后经 notifyHoldRelease 驱动）
+    // ② 不丢：compaction_end 边沿（经 watchClient 事件自达）→ 同 id 重投 + 裸标记身份
     applySessionOccupancyTransition(h.view, null, 'compacting-end')
-    h.registry.notifyHoldRelease(h.view.id)
-    await vi.advanceTimersByTimeAsync(1)
+    for (const cb of h.piEventListeners) cb({ type: 'compaction_end' })
     await h.flush()
     expect(h.promptCalls).toHaveLength(1)
     expect(h.promptCalls[0]).toContain('插件消息')

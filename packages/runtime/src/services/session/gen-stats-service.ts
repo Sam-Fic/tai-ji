@@ -313,7 +313,7 @@ export class GenStatsService {
    * 无记录样本也是「一次真实请求」）与 context-rewrite 一次性标记的消费（**无论本次样本是否
    * 产出记录都消费**：标记只解释紧随 compaction 之后的那一次采样，证据见 classifyCacheMiss）。
    * 缓存槽归因只在「展示 0%」（store isDisplayedZeroCacheRatio，与 UI 四舍五入口径同源）时求——
-   * 它是展示层注解，不改变 record 数值本身（落盘与聚合仍用原始 [cacheRead, promptTotal]）。
+   * 它是展示层注解，不改变子代理数值本身（落盘与聚合仍用原始 [cacheRead, promptTotal]）。
    */
   private updateSessionCurrent(sid: string, modelKey: string, s: GenStatsSample): void {
     const entry = getOrCreate(this.sessionCurrent, sid, (): SessionCurrentEntry => ({}))

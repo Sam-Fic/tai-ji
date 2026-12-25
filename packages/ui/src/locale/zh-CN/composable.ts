@@ -1,6 +1,6 @@
 export default {
   sendFailed: '消息发送失败：{msg}',
-  // vid RPC 门拒绝（session_vid_rejected）：subagent/agentcall 快照视图只读，动作类 RPC
+  // vid RPC 门拒绝（session_vid_rejected）：subagent 快照视图只读，动作类 RPC
   //（编辑重发/撤回）被门拒绝——专属文案指引回主会话视图，不落通用失败文案。
   vidViewReadonly: '当前视图为会话快照，该操作仅支持在主会话视图执行',
   nextTurnSendFailed: '下轮消息发送失败：{msg}',
@@ -11,9 +11,6 @@ export default {
   compactStarted: '后台压缩已启动，可继续对话；完成后会收到结果通知。',
   compactStartFailed: '后台压缩启动失败：{msg}',
   bashFailed: 'Bash 执行失败：{msg}',
-  // [prune RV2-12] segments sidecar 上界淘汰（drop-oldest）可见诊断：最旧结构化段重载不再
-  // 回填（badge 退化占位文本）——每会话首次淘汰弹一次（warning），后续同会话淘汰只留日志
-  segmentsSidecarEvicted: '本会话的结构化消息记录已达上限，最旧的 {count} 条已在本地淘汰；更早的图片 / 文件等标记在重开后会话后将不再回显',
   // [U5 消息撤回 D8] 撤回编排 toast 文案（D8 错误规格表呈现列为 SSOT，与 core useChat 的
   // REVOKE_ERROR_TOAST_KEYS 六键一一对应）+ 在途 cancel 路径与 RPC 传输失败文案
   revokeFailed: '撤回失败：{msg}',

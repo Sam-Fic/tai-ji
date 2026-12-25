@@ -58,7 +58,7 @@ export interface ProviderExtras {
      * 凭证来源（D3，coding-plan-quota-config-ux §7.3 改动 6）：恒由 configure payload
      * 显式值经继承链落盘（键缺省 = 继承既存），写侧禁止调 resolveQuotaCredentialSource
      * 补默认——那是读侧推断（**显式值优先**），补默认的危害不是覆盖显式值，而是把未设置的
-     * 字段**物化**成推断值：setEnabled 式缺省 payload 会静默写入用户从未选择过的来源，
+     * 字段**固化**成推断值：setEnabled 式缺省 payload 会静默写入用户从未选择过的来源，
      * 此后该 provider 不再跟随推断（专属 Key 被清后 apiKeySet 变 false，读侧本应回落
      * provider，冻结的显式值会让查询走向 no-credential）。未设置时读侧按
      * resolveQuotaCredentialSource 推断（兼容历史数据：apiKeySet=true → exclusive）。
@@ -112,7 +112,7 @@ const SCHEMA_SNIPPET_MAX = 120
  * 覆盖先写者。锁冲突即拒绝：取不到锁的写请求收到 ELOCKED 错误、零文件变更，不排队、
  * 不重试、不退避（重试归调用方）。旧版锁的 onCompromised 保活检测已随锁统一移除
  * （无 compromise 检测，行为变化声明见 file-lock.ts 模块头）。锁前 ensureFileExists
- * 建空结构（写路径专用；读路径不持锁不物化文件）。
+ * 建空结构（写路径专用；读路径不持锁不落盘文件）。
  */
 async function withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
   return withFileLockAsync(
@@ -122,7 +122,7 @@ async function withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<
   )
 }
 
-/** 锁前保证文件存在（统一锁 realpath:false、加锁不依赖目标文件存在，物化空结构是
+/** 锁前保证文件存在（统一锁 realpath:false、加锁不依赖目标文件存在，创建空结构是
  * 对齐 pi 侧 ensureFileExists 惯例而非加锁前置条件，见 withFileLock 注释）。
  * 同时确保 config/ 父目录存在。 */
 function ensureFileExists(filePath: string): void {
@@ -174,7 +174,7 @@ function sanitizeScopedModels(value: unknown): string[] {
 }
 
 /**
- * 读并解析 providers.json。文件不存在返回空结构（读路径不物化文件）。
+ * 读并解析 providers.json。文件不存在返回空结构（读路径不落盘文件）。
  * 损坏（非法 JSON / version 非 1 / providers 形态不符 / routes 段形态不符）→
  * quarantineCorruptFile 隔离为 `<path>.corrupt-<ts>` 后按空配置继续（设计文档 §3.4
  * 错误规格：按空配置启动，备份坏文件供人工恢复——隔离是 rename 语义，原位置不会被
@@ -298,7 +298,7 @@ export class TaijiProviderStore {
 
   /**
    * 删除 provider 扩展条目。幂等：条目不存在时跳过写；文件不存在时直接返回
-   * （不物化 providers.json——对齐 AuthStorage.remove 的「无内容不产生文件」语义）。
+   * （不落盘 providers.json——对齐 AuthStorage.remove 的「无内容不产生文件」语义）。
    */
   async delete(providerId: string): Promise<void> {
     if (!existsSync(this.filePath)) return
@@ -312,7 +312,7 @@ export class TaijiProviderStore {
 
   /**
    * 读取顶层 scopedModels 字段（模型白名单 + 有序列表）。
-   * 文件不存在或字段缺失返回空数组（读路径不物化文件）。
+   * 文件不存在或字段缺失返回空数组（读路径不落盘文件）。
    * 损坏值（非 string[] / 条目非 x/y 格式）独立容错：过滤 + warn，不隔离文件
    * （providers 域不受影响），返回合法子集——aggregateModels 消费方永不接触损坏值。
    */
@@ -359,7 +359,7 @@ export class TaijiProviderStore {
 
   /**
    * 读顶层 routes 域（模型路由配置全集）。文件不存在 / 键缺失 / 段损坏被隔离 → 空数组
-   * （读路径不物化文件；损坏走整文件隔离 + 按空继续，对齐 readInternal 既有语义）。
+   * （读路径不落盘文件；损坏走整文件隔离 + 按空继续，对齐 readInternal 既有语义）。
    * 需要隔离呈报（「路由配置已隔离」+ 坏文件路径）的调用方走 getAggregationRoutesWithDiagnosticsSync。
    */
   getAggregationRoutesSync(): AggregationRoute[] {

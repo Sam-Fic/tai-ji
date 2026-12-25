@@ -72,7 +72,7 @@ describe('T1.10 (integration real): 数据目录与 pi 隔离 + 真实落盘', (
     // 端到端：真实文件存在
     expect(fs.existsSync(filePath)).toBe(true)
 
-    // 读回内容，解析后含刚 record 的 cwd（端到端验证落盘正确）
+    // 读回内容，解析后含刚子代理的 cwd（端到端验证落盘正确）
     const raw = fs.readFileSync(filePath, 'utf-8')
     const records = JSON.parse(raw) as Array<{ cwd: string }>
     expect(records.some(r => r.cwd === cwd)).toBe(true)
@@ -91,7 +91,7 @@ describe('E1/E2 (W0/W1 integration real): persist 失败不 crash + dirname 落�
   })
 
   // E1: W0 端到端 — 只读目录（模拟盘满/权限）下 flushAll 不 crash + console.error
-  it('E1: 只读目录下 record + flushAll 不抛异常且记 console.error（W0 真实集成）', () => {
+  it('E1: 只读目录下子代理 + flushAll 不抛异常且记 console.error（W0 真实集成）', () => {
     tmpDir = fs.mkdtempSync(join(os.tmpdir(), 'rws-real-e1-'))
     const cwd = join(tmpDir, 'project')
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -106,7 +106,7 @@ describe('E1/E2 (W0/W1 integration real): persist 失败不 crash + dirname 落�
     // 设为只读，模拟盘满/权限不足
     fs.chmodSync(tmpDir, 0o444)
 
-    // 再 record 新 cwd + flushAll → atomicWrite 内 writeFileSync(tmp) 遭 EACCES 失败
+    // 再子代理新 cwd + flushAll → atomicWrite 内 writeFileSync(tmp) 遭 EACCES 失败
     store.record(join(tmpDir, 'project-2'))
     expect(() => store.flushAll()).not.toThrow()
     // W0：console.error 记录了 flush 失败（非 crash）

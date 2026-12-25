@@ -27,8 +27,8 @@ export interface DiscoveryRoot {
 }
 
 export interface HostServices {
-  /** 数据根目录：引擎隔离池 / journal / record 派生存放的锚点。
-   *  pi 壳返回 getAgentDir()（独立 pi 用户 journal 不漂目录）；zsw 壳返回 zsw 数据根。 */
+  /** 数据根目录：引擎隔离池 / 运行日志 / 子代理派生存放的锚点。
+   *  pi 壳返回 getAgentDir()（独立 pi 用户运行日志不漂目录）；zsw 壳返回 zsw 数据根。 */
   dataRoot(): string;
   /** 结构化日志：对齐现 getLogger 调用范围（level/component/message/data）。缺省 sink 按级分化：
    *  warn/error 走 console、debug no-op（对齐 pi-extension-logger 语义，见 NULL_HOST.log）。 */
@@ -131,7 +131,10 @@ const NULL_HOST: HostServices = {
       else console.error(line, data);
       return;
     }
-    if (level === "warn") {
+    if (level === "warn" || level === "info") {
+      // info 也落 console.warn（stderr）：缺省出口无 INFO 文件落点，丢掉等于不可观测；
+      // 禁 console.log（stdout）——rpc 模式宿主进程的 stdout 是协议通道，非协议字节入
+      // stdout 会污染帧流。生产宿主（pi-host 桥）configureCore 后 info 改落文件日志。
       if (data === undefined) console.warn(line);
       else console.warn(line, data);
       return;

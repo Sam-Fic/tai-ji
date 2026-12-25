@@ -181,11 +181,11 @@ interface Matched extends Candidate {
 }
 
 // ============================================================
-// U5：subagent task/slug/agentName 匹配（manifest 索引 + P-fallback identity 回退）
+// U5：subagent task/slug/agent 匹配（manifest 索引 + P-fallback identity 回退）
 // ============================================================
 
 /**
- * 建 sessionId→RecordManifest 索引（U5：subagent task/slug/agentName 匹配用）。
+ * 建 sessionId→RecordManifest 索引（U5：subagent task/slug/agent 匹配用）。
  *
  * listRecordManifests 一次性读全部 manifest（json 小，几百字节），用 extractSessionIdFromFilename
  * 从 manifest.sessionFile 文件名提取 sessionId 作 key（与候选 header.id 同源真实 id）。无 subagent
@@ -206,10 +206,10 @@ async function buildManifestIndex(
 }
 
 /**
- * subagent 候选元数据匹配（U5）：manifest 命中走 task/slug/agentName 子串；索引未命中（P-fallback，
+ * subagent 候选元数据匹配（U5）：manifest 命中走 task/slug/agent 子串；索引未命中（P-fallback，
  * 场景 A）读尾行 identity 回退匹配 task/slug/agent。
  *
- * manifest 命中但不匹配时不再回退 identity——manifest 是权威主表，task/slug/agentName 即其提供，
+ * manifest 命中但不匹配时不再回退 identity——manifest 是权威主表，task/slug/agent 即其提供，
  * identity 同源数据回退无新信息（探针 manifest 20/20 全有 task/slug）。manifest 缺某字段（旧 manifest）
  * 时该字段 undefined，includes 自然 false，不影响其他字段。
  */
@@ -223,12 +223,12 @@ async function matchSubagentMetadata(
     return (
       (manifest.task?.includes(query) ?? false) ||
       (manifest.slug?.includes(query) ?? false) ||
-      (manifest.agentName?.includes(query) ?? false)
+      (manifest.agent?.includes(query) ?? false)
     )
   }
   // P-fallback：manifest 索引未命中 → 读尾行 identity 回退。E8（ext-simplify-04）：
   // 复用 subagents.ts 的 readTailIdentity 单实现，取 task/slug/agent 子集。行为差异 =
-  // 缺 rootSessionId 的畸形 identity 行从「可匹配」变「不匹配」（m0 契约外数据，
+  // 缺 mainSessionId 的畸形 identity 行从「可匹配」变「不匹配」（m0 契约外数据，
   // design §3.3 E8 登记为可接受）。
   const ident = await readTailIdentity(candidate.meta.path, candidate.meta.size)
   if (!ident) return false
@@ -437,7 +437,7 @@ async function matchCandidates(
   // 第一级 uuid 片段匹配（sessionId 或文件路径含 query）——cheap，已有 header。
   // 零命中才进入第二级（互斥回退，非合并排序，§6.7 子决策 1）。
   // [session-store-layout-inversion] 完整 id 精确等值短路：存储树分区目录名 =
-  // rootSessionId（`<root>/<rootSessionId>/subagents/sessions/<sid>.jsonl`），根会话 id
+  // mainSessionId（`<root>/<mainSessionId>/subagents/sessions/<sid>.jsonl`），根会话 id
   // 会出现在其全部 subagent 候选的路径里——不短路则完整 id 直查根会话被伪 multi 消歧。
   // 等值命中是 includes 命中的子集，短路只消伪 multi 不减真召回。
   const exactIdHits = candidates.filter((c) => c.ref.sessionId === query)

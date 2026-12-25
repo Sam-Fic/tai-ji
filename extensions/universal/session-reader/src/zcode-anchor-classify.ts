@@ -4,7 +4,7 @@
  * 留在 tool-handler.ts）。零 I/O 纯函数，可完全单测。
  *
  * 判定与 entry-anchor.ts 的 zcodeAnchorOfEntry 双键判据同构（v1 快照 / v2 终态条
- * 双版本门），协议字面量同值（写侧 subagent-core record-entry.ts
+ * 双版本门），协议字面量同值（写侧 subagent-core subagent-entry.ts
  * SUBAGENT_RECORD_CUSTOM_TYPE，漂移由 entry-anchor.test.ts 检查）。
  */
 import type { Entry } from '@zhushanwen/session-core'
@@ -24,7 +24,7 @@ const SUBAGENT_RECORD_ENTRY_V2 = 2
  * registered 不携带不归因；v1 全量快照形态已随兼容层删除，2026-09-30 登记 §3.3）。
  * engine 判别（D5）在此——`d.engine !== 'zcode'` 的记录（pi 形态：
  * engine 缺省、sessionRef 无 dbPath）不是「zcode 锚不完整」，返回 undefined 跳过
- * 不归因：误归因 missing-dbPath 会把「pi record 先于 manifest settle 落盘」的正常
+ * 不归因：误归因 missing-dbPath 会把「pi 子代理先于 manifest settle 落盘」的正常
  * 窗口错报成 zcode_anchor_missing（旧版本产物指引不适用）；正确归因 = undefined
  * → 上层落 zcode_record_not_found。
  */
@@ -39,7 +39,7 @@ function zcodeRecordDataOf(entry: Entry, saId: string): Record<string, unknown> 
   return d
 }
 
-/** 已匹配 zcode record 的锚完整性链：返回第一个缺失键的归因；锚完整返回 undefined。 */
+/** 已匹配 zcode 子代理的锚完整性链：返回第一个缺失键的归因；锚完整返回 undefined。 */
 function anchorMissingReasonOf(record: Record<string, unknown>): ZcodeAnchorMissingReason | undefined {
   const handle = record.engineHandle
   if (typeof handle !== 'object' || handle === null) return 'missing-engineHandle'

@@ -1,13 +1,14 @@
 /**
- * @zhushanwen/session-delivery 测试共享 mock 工厂。
+ * @zhushanwen/session-delivery 测试共享 mock 工厂（消息域收敛版内核面）。
  */
-import { afterEach, beforeEach, expect, vi } from 'vitest'
+import { expect, vi } from 'vitest'
 import type {
   DeliveryIntent,
   DeliveryMessage,
   DeliveryPort,
   DeliveryStore,
   DeliveryStoreRecord,
+  SendReceipt,
 } from '../src/types.js'
 
 export function makeMockPort(
@@ -15,26 +16,41 @@ export function makeMockPort(
 ): DeliveryPort & {
   sendCalls: { msg: DeliveryMessage; intent: DeliveryIntent }[]
   idle: boolean
+  settleEdges: Array<() => void>
+  /** 受理回执脚本：按调用序出队；空队缺省 = 受理成功（void）；Promise = 受理悬挂（测试可控释放）。 */
+  receipts: Array<SendReceipt | Error | Promise<void>>
   supportedPayloads: readonly ('text' | 'custom')[]
 } {
   const sendCalls: { msg: DeliveryMessage; intent: DeliveryIntent }[] = []
+  const settleEdges: Array<() => void> = []
+  const receipts: Array<SendReceipt | Error> = []
   let idle = true
-  const supportedPayloads: ('text' | 'custom')[] = ['text', 'custom']
 
   const port = {
     sendCalls,
+    settleEdges,
+    receipts,
     get idle() { return idle },
     set idle(v: boolean) { idle = v },
-    get supportedPayloads() { return overrides?.supportedPayloads ?? supportedPayloads },
+    get supportedPayloads() { return overrides?.supportedPayloads ?? (['text', 'custom'] as const) },
     isIdle: () => overrides?.isIdle?.() ?? idle,
-    send: vi.fn((msg: DeliveryMessage, intent: DeliveryIntent) => {
+    send: vi.fn((msg: DeliveryMessage, intent: DeliveryIntent): SendReceipt | void => {
       sendCalls.push({ msg, intent })
-      return overrides?.send?.(msg, intent) ?? undefined
+      const scripted = receipts.shift()
+      if (scripted instanceof Error) throw scripted
+      return scripted
     }),
-    ...(overrides?.subscribeSettled !== undefined && { subscribeSettled: overrides.subscribeSettled }),
+    subscribeSettled: (cb: () => void) => {
+      settleEdges.push(cb)
+      return () => {
+        const idx = settleEdges.indexOf(cb)
+        if (idx !== -1) settleEdges.splice(idx, 1)
+      }
+    },
+    ...(overrides ?? {}),
   }
 
-  return port
+  return port as typeof port & Partial<DeliveryPort> & { send: DeliveryPort['send'] }
 }
 
 export function textMsg(content: string, opts?: Partial<DeliveryMessage>): DeliveryMessage {
@@ -55,10 +71,7 @@ export function customMsg(
   }
 }
 
-/**
- * per-message settled 断言：第 index 次终态回调的 msg 为该条原始消息引用
- * （非 clone、非 composed 合批消息）。
- */
+/** per-message settled 断言：第 index 次终态回调的 msg 为该条原始消息引用。 */
 export function expectSettledMsg(
   onSettled: ReturnType<typeof vi.fn>,
   index: number,
@@ -68,84 +81,33 @@ export function expectSettledMsg(
 }
 
 /**
- * fake timers + 静音 console.warn 的标准装具（合批/重试路径测试用：fake timers 供
- * 退避推进，静音 warn 防预期的发送失败刷屏）。在 describe 体内调用一次即可；
- * afterEach 先 restoreAllMocks 再 useRealTimers（与 envelope-meta 套件同款收尾序）。
- */
-export function setupFakeTimersSilencedWarn(): void {
-  beforeEach(() => {
-    vi.useFakeTimers()
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
-  })
-  afterEach(() => {
-    vi.restoreAllMocks()
-    vi.useRealTimers()
-  })
-}
-
-// ─── v3 DeliveryStore 内存假实现（store 契约 / 判重三级 / onFailure 保留记录测试用）───
-
-/**
- * DeliveryStore 内存假实现：undelivered（Map，待投差集）+ terminals（Set，终局
- * 记录）+ okIds（Set，已证实集）三视图 + 方法调用计数（判重三级顺序断言：一级命中时
- * 三级查询计数不增）。persist 幂等覆盖：同 id 重 persist 覆盖原记录（重启重报形态）。
- * loadAll 返回全量记录（含已终局项，Map 不因 ack 删——与磁盘 store 折叠语义一致）。
+ * DeliveryStore 内存假实现（最小面 + 测试观测）：persist/ack 调用计数与到达序；
+ * ack 后记录移入终局集（loadUndelivered 差集、loadAll 全量折叠）。
  */
 export class MemoryDeliveryStore implements DeliveryStore {
-  readonly undelivered = new Map<string, DeliveryStoreRecord>()
+  readonly records = new Map<string, DeliveryStoreRecord>()
   readonly terminals = new Set<string>()
-  readonly okIds = new Set<string>()
-  /** 方法调用计数（时序 / 三级顺序断言用）。 */
-  readonly calls = { persist: 0, ack: 0, discard: 0, loadUndelivered: 0, loadTerminalIds: 0, hasTerminal: 0, loadAll: 0, markOk: 0 }
-  /** persist 到达序（persist 先于投递尝试的时序断言用）。 */
+  readonly calls = { persist: 0, ack: 0, loadUndelivered: 0, loadAll: 0 }
   readonly persistOrder: string[] = []
-  /** markOk 到达序（重放命中标记完成时序断言用）。 */
-  readonly markOkOrder: string[] = []
 
   persist(record: DeliveryStoreRecord): void {
     this.calls.persist++
     this.persistOrder.push(record.id)
-    this.undelivered.set(record.id, record)
+    this.records.set(record.id, record)
   }
 
   ack(id: string): void {
     this.calls.ack++
-    this.undelivered.delete(id)
     this.terminals.add(id)
-  }
-
-  discard(id: string): void {
-    this.calls.discard++
-    this.undelivered.delete(id)
   }
 
   loadUndelivered(): readonly DeliveryStoreRecord[] {
     this.calls.loadUndelivered++
-    return [...this.undelivered.values()]
+    return [...this.records.values()].filter((r) => !this.terminals.has(r.id))
   }
 
-  loadTerminalIds(): readonly string[] {
-    this.calls.loadTerminalIds++
-    return [...this.terminals]
-  }
-
-  hasTerminal(id: string): boolean {
-    this.calls.hasTerminal++
-    return this.terminals.has(id)
-  }
-
-  loadAll(): ReturnType<DeliveryStore['loadAll']> {
+  loadAll(): { records: readonly DeliveryStoreRecord[] } {
     this.calls.loadAll++
-    return {
-      records: [...this.undelivered.values()],
-      okIds: [...this.okIds],
-      corruptLines: 0,
-    }
-  }
-
-  markOk(id: string): void {
-    this.calls.markOk++
-    this.markOkOrder.push(id)
-    this.okIds.add(id)
+    return { records: [...this.records.values()] }
   }
 }

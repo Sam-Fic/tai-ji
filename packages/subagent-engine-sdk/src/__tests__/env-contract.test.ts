@@ -56,13 +56,13 @@ describe("buildEngineChildEnv 三层契约", () => {
       dataDir: "/data-root",
       engineNode: "/exec/node",
       electronRunAsNode: true,
-      identityEnv: { PI_SUBAGENT_ROOT_SESSION_ID: "sid", PI_SUBAGENT_DEPTH: undefined },
+      identityEnv: { PI_SUBAGENT_MAIN_SESSION_ID: "sid", PI_SUBAGENT_DEPTH: undefined },
     });
     expect(env.TAIJI_AGENT_DATA_DIR).toBe("/data-root");
     expect(env.TAIJI_AGENT_ENGINE_NODE).toBe("/exec/node");
     expect(env.ELECTRON_RUN_AS_NODE).toBe("1");
     expect(env.TAIJI_AGENT_SUBAGENT).toBe("1");
-    expect(env.PI_SUBAGENT_ROOT_SESSION_ID).toBe("sid");
+    expect(env.PI_SUBAGENT_MAIN_SESSION_ID).toBe("sid");
     expect(env.PI_SUBAGENT_DEPTH).toBeUndefined();
   });
 
@@ -145,9 +145,9 @@ describe("buildEngineChildEnv 三层契约", () => {
 
   it("[M3] L0 清单登记 control 两键；deny 面不含 control 两键（引擎/嵌套 extension 是合法读者）", () => {
     expect(ENGINE_ENV_L0_INFRA_KEYS).toContain("TAIJI_SUBAGENT_CONTROL_SOCKET");
-    expect(ENGINE_ENV_L0_INFRA_KEYS).toContain("TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID");
+    expect(ENGINE_ENV_L0_INFRA_KEYS).toContain("TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID");
     expect(ENGINE_ENV_DENY_LIST).not.toContain("TAIJI_SUBAGENT_CONTROL_SOCKET");
-    expect(ENGINE_ENV_DENY_LIST).not.toContain("TAIJI_SUBAGENT_CONTROL_ROOT_SESSION_ID");
+    expect(ENGINE_ENV_DENY_LIST).not.toContain("TAIJI_SUBAGENT_CONTROL_MAIN_SESSION_ID");
   });
 });
 
@@ -191,7 +191,7 @@ describe("常量镜像自洽", () => {
     expect(new Set(ENGINE_ENV_L0_INFRA_KEYS).size).toBe(ENGINE_ENV_L0_INFRA_KEYS.length);
   });
 
-  it("SHARED_POOL_KEY 值锚定 'shared'（存量 journal 落盘路径分段，L3 收编后改名不改值）", () => {
+  it("SHARED_POOL_KEY 值锚定 'shared'（存量运行日志落盘路径分段，L3 收编后改名不改值）", () => {
     expect(SHARED_POOL_KEY).toBe("shared");
   });
 

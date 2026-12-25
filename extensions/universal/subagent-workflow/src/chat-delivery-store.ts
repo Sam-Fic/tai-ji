@@ -2,7 +2,7 @@
 //
 // [subagent-message-steer / R10 改裁决] chat 域投递承诺存储的宿主装配（写侧）——
 // SubagentServiceInit.createChatDeliveryStore 端口的扩展宿主实现。busy 目标的
-// subagent_message 受理承诺落盘（delivery-records/<recordId>.jsonl，键 = record.id，
+// subagent_message 受理承诺落盘（delivery-records/<subagentId>.jsonl，键 = record.id，
 // 与主会话通道的 pi-sessionId 键族同目录共存——可逆转义文件名不碰撞），崩溃/断连后
 // 由 core 的启动重放（SubagentService.replayQueuedChatDeliveries）补投。
 //
@@ -49,13 +49,13 @@ function resolveTaijiDataDir(): string | undefined {
  * undefined = dataDir 缺席（裸 pi）/ 非常规文件门拦下（fail-visible 已留痕）——core
  * 侧按「端口缺席」回落忙时拒绝，不会把 undefined 误当可用端口。
  */
-export function createChatDeliveryStoreFor(recordId: string):
+export function createChatDeliveryStoreFor(subagentId: string):
 	| ReturnType<typeof createDiskDeliveryStore>
 	| undefined {
 	const dataDir = resolveTaijiDataDir();
 	if (dataDir === undefined) return undefined;
 	const dir = join(dataDir, DELIVERY_RECORDS_DIRNAME);
-	const fileName = deliveryRecordsFileName(recordId);
+	const fileName = deliveryRecordsFileName(subagentId);
 	const mainFile = join(dir, fileName);
 	// [DR-2] lstat 前置门：非常规文件不建 store 不打开（写侧同防——删则 FIFO 置换
 	// 即 persist 同步挂死，先承诺后受理契约无从谈起）。

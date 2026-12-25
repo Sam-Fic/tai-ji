@@ -39,7 +39,12 @@ set -u
 command -v git  >/dev/null 2>&1 || { echo "[oe-audit] skipped: git unavailable";  exit 0; }
 command -v grep >/dev/null 2>&1 || { echo "[oe-audit] skipped: grep unavailable"; exit 0; }
 
-SRC_FILES=$(git diff --cached --name-only --diff-filter=A -- '*.ts' '*.tsx' '*.js' '*.mjs')
+# [HISTORICAL] 排除 packages/subagent-core/workflows/project-src：该目录是构建期内联进单文件脚本的
+# TS 原料（stripTs 后 interface 全擦除，不进模块运行时导出表），脚本内类型标注用 `: Foo` 而非
+# `implements Foo`——oe-assert 的 no-reference（按 import 引用）与 single-impl（按 implements/extends）
+# 判据对这类构建模板输入系统性误报；其运行时契约由 build-project-workflows.mjs 与内置测试承担。
+OE_SRC_PATHSPEC=(-- '*.ts' '*.tsx' '*.js' '*.mjs' ':!packages/subagent-core/workflows/project-src')
+SRC_FILES=$(git diff --cached --name-only --diff-filter=A "${OE_SRC_PATHSPEC[@]}")
 [ -z "$SRC_FILES" ] && exit 0
 
 VIOLATIONS=""
@@ -111,7 +116,7 @@ $f | $sym | no-reference | 全仓零引用——删除该导出，或分步提�
 done
 
 # ---------- 断言 2：新增单实现接口（-w 整词，不用 \b） ----------
-ALL_ADDED=$(git diff --cached --diff-filter=A -U0 -- '*.ts' '*.tsx' '*.js' '*.mjs' | grep -E '^[+]' | grep -vE '^[+][+][+]')
+ALL_ADDED=$(git diff --cached --diff-filter=A -U0 "${OE_SRC_PATHSPEC[@]}" | grep -E '^[+]' | grep -vE '^[+][+][+]')
 IFACES=$(printf '%s\n' "$ALL_ADDED" | grep -oE 'interface [A-Za-z_$][A-Za-z0-9_$]*' | awk '{print $2}' | sort -u)
 for ifc in $IFACES; do
   # 部署副本特化（分叉①见头部注释区）：single-impl 是本仓预告误拦主力（ports 接口先立、

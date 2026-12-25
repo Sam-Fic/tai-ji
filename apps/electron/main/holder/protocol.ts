@@ -60,7 +60,10 @@ export type ClientFrame =
   | { type: 'attach'; appVersion: string; piBinarySha256: string; mainPid?: number }
 
 export type ServerFrame =
-  | { type: 'hello-ok'; holderPid: number; state: HolderState; instances: InstanceSnapshot[] }
+  | { type: 'hello-ok'; holderPid: number; state: HolderState; instances: InstanceSnapshot[];
+     /** holder 自报宿主版本（TAIJI_APP_VERSION，活进程事实）：main 侧版本门（
+      *  isHolderAdoptable）的事实源。旧 holder 无此字段 = 不可接管（E10/E11）。 */
+     holderAppVersion?: string }
   | { type: 'spawned'; instanceId: number; sessionId: string; pid: number }
   | { type: 'frames'; instanceId: number; from: number; to: number; lines: string[]; partial?: boolean }
   | { type: 'paused'; instanceId: number; bufferedBytes: number }

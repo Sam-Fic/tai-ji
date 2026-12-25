@@ -11,9 +11,9 @@
 // 语义边界：undefined 值的键跳过（JSON 语义）；BigInt / 循环引用抛 TypeError
 // （调用方按校验失败处置——这两类值本就不可 IPC 传输，出现在比对面即编程错误）。
 //
-// 落位 shared/（C-data-27 反向边修复 2026-12：workflow2 域成为第三消费方后，按
+// 落位 shared/（C-data-27 反向边修复：workflow 域成为第三消费方后，按
 // check-subagent-core-value-cycles 修复方向 1「符号下沉 shared/」迁移——orchestration
-// 与 workflow2 两侧都可 import 的中立层；orchestration/canonical-json.ts 保留薄
+// 与 workflow 两侧都可 import 的中立层；orchestration/canonical-json.ts 保留薄
 // re-export 壳，既有消费方 import 路径零变化。
 import { createHash } from "node:crypto";
 

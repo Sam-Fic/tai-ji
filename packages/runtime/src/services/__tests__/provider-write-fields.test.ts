@@ -354,7 +354,7 @@ describe('D4 ③：setProvider 新建撞聚合保留 id 拒绝', () => {
     await expect(
       svc.setProvider('aggregation', { name: 'My Aggregation', baseUrl: 'https://x.example.com', apiKey: 'sk-1' }),
     ).rejects.toMatchObject({ code: 'aggregation_provider_id_reserved' })
-    // 写盘前拦截：文件未被物化，或物化后（其他用例先写过）无该条目
+    // 写盘前拦截：文件未落盘，或落盘后（其他用例先写过）无该条目
     if (existsSync(join(agentDir, 'models.json'))) {
       expect(readModelsJson().providers['aggregation']).toBeUndefined()
     }
@@ -411,7 +411,7 @@ function readModelsRaw(): Record<string, Record<string, unknown>> {
 
 
 function readExtrasRaw(): Record<string, unknown> {
-  // 文件不存在 = 空扩展数据（TaijiProviderStore 读路径不物化文件）
+  // 文件不存在 = 空扩展数据（TaijiProviderStore 读路径不落盘文件）
   if (!existsSync(extrasPath)) return {}
   return JSON.parse(readFileSync(extrasPath, 'utf-8')).providers
 }
@@ -471,8 +471,8 @@ describe('QuotaService.configure 写侧切换（A1-5 路径 1）', () => {
     const svc = makeQuotaService(() => false)
     const result = await svc.configure({ providerId: 'nonexistent', enabled: true })
     expect(result.ok).toBe(false)
-    // §7.3 改动 2：存在性检查移进 modify 回调后，modify 的锁前 ensureFileExists 会物化
-    // 空的 providers.json（原检查在 modify 之前完全不触文件）——文件被物化但**无该
+    // §7.3 改动 2：存在性检查移进 modify 回调后，modify 的锁前 ensureFileExists 会落盘
+    // 空的 providers.json（原检查在 modify 之前完全不触文件）——文件被落盘但**无该
     // provider 条目**（回调抛 ProviderGoneError → 写入被跳过，僵尸条目未产生）
     expect(existsSync(extrasPath)).toBe(true)
     expect(readExtrasRaw()['nonexistent']).toBeUndefined()

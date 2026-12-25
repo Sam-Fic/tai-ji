@@ -38,7 +38,7 @@
  *    entry 即「内存有磁盘无」的超集差集成因形态）+ PS-14（首写门前条目只留内存，
  *    磁盘账整体缺位同超集方向）；pi 升级重验项见 PS-17 guard 注记（_appendEntry
  *    是否引入异步 flush/debounce）。失效条件：若本判定面未来升级为不可逆动作的输入，须切换
- *    session JSONL 磁盘读原语（@zhushanwen/pi-delivery-port session-journal-read）
+ *    session JSONL 磁盘读原语（@zhushanwen/pi-delivery-port delivery-log-read）
  *    的磁盘口径（同 pending-reconcile 行）。
  *  - 误伤边界（对抗审计收窄）：判定方向刻意「宁可放行」——漏拦只是 agent 多空等
  *    一轮（完成通知仍会唤醒），误拦是合法命令被拒、打断真实工作。因此：

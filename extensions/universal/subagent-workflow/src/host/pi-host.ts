@@ -330,6 +330,7 @@ export function createPiHostServices(): HostServices {
       const logger = getLogger(component);
       if (level === "error") logger.error(message, data);
       else if (level === "warn") logger.warn(message, data);
+      else if (level === "info") logger.info(message, data);
       else logger.debug(message, data);
     },
 

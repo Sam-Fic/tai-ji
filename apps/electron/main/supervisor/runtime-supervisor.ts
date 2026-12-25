@@ -52,7 +52,7 @@ import type { IRuntimeSupervisor } from '../interfaces.js'
 import { findAvailablePort, getPortOffset } from './port-discoverer.js'
 import { spawnRuntimeProcess, stopRuntimeProcess } from './process-control.js'
 import { writePortFile } from './port-file.js'
-import { crashJournal } from '../logs/crash-journal.js'
+import { crashLog } from '../logs/crash-log.js'
 // runtime-* 推送通道名同源 shared（ipc-channels SSOT，preload 侧同 import 消费）。
 // REMOTE_RESTART_EXIT_CODE：runtime 受控重启约定退出码（desktop-remote-connect M1），
 // classifyRuntimeExit 据它把 runtime.restart 受控退出分类为 requested-restart。
@@ -62,7 +62,7 @@ import type { RuntimeTargetSnapshot } from '@taiji/shared'
 /** onRuntimeExit 登记清单分类结果（D1 runtime 自身事件挂点的 exit 侧归宿）。
  * 滚动重启（原 planned-shutdown 退出码 86 的唯一产生方）已删，该分类随之退役；
  * requested-restart（desktop-remote-connect M1）= 远程客户端请求的受控重启。 */
-export type RuntimeExitJournalClass = 'crash' | 'suppressed' | 'requested-restart'
+export type RuntimeExitCrashLogClass = 'crash' | 'suppressed' | 'requested-restart'
 
 /**
  * runtime 退出分类判别式（crash-forensics D1 + desktop-remote-connect M1，纯函数可单测）：
@@ -82,7 +82,7 @@ export function classifyRuntimeExit(input: {
   stopping: boolean
   appQuitting: boolean
   exitCode: number | null
-}): RuntimeExitJournalClass {
+}): RuntimeExitCrashLogClass {
   if (input.appQuitting || input.stopping) return 'suppressed'
   if (input.exitCode === REMOTE_RESTART_EXIT_CODE) return 'requested-restart'
   return 'crash'
@@ -490,7 +490,7 @@ export class RuntimeSupervisor implements IRuntimeSupervisor {
       exitCode: code,
     })
     if (verdict === 'crash') {
-      crashJournal.append({ layer: 'runtime', event: 'crash', reason: 'process_exit', exitCode: code })
+      crashLog.append({ layer: 'runtime', event: 'crash', reason: 'process_exit', exitCode: code })
     }
 
     // 主动停止（app 退出 / 配置变更重启的清场）：不广播失败。appQuitting 与 stopping
@@ -502,13 +502,13 @@ export class RuntimeSupervisor implements IRuntimeSupervisor {
     }
 
     // 受控重启（desktop-remote-connect M1）：远程客户端的 runtime.restart 已被 runtime
-    // 受理（ack 先行），退出码即重启请求载体。按受控事件记 journal（auto-respawn，
+    // 受理（ack 先行），退出码即重启请求载体。按受控事件记崩溃日志（auto-respawn，
     // 不伪装 crash）；广播 runtime-restarting 让本机 renderer 进重启等待态（WS 因进程
     // 退出异常断开，否则 renderer 落 failed 终态闪失败横幅）；立即重新 spawn 经 start()
     // 串行队列（AM2：与配置变更重启并发不双 spawn）。start() 失败 = 终态广播
     // runtime-failed（closing 不变量），真因进 lastStartError 供拉取兜底。
     if (verdict === 'requested-restart') {
-      crashJournal.append({
+      crashLog.append({
         layer: 'runtime',
         event: 'auto-respawn',
         reason: 'requested-restart',

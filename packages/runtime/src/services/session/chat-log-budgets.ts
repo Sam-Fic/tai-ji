@@ -18,7 +18,7 @@ export const CHAT_LOG_SNAPSHOT_FILE_CHANGES_BUDGET_BYTES: number = OUTBOUND_FRAM
 /**
  * session.writeSegments 写入上界（[prune B6-3]，对齐 notice.append 预算形态）：
  * sidecar 是渲染端可控输入——单条超限在写入口显式拒绝（不截断）；累计条数 / 累计
- * 字节超限 drop-oldest 淘汰最旧条目（[prune RV-10]，RPC 回执带 evicted 条数）。
+ * 字节超限 drop-oldest 淘汰最旧条目（[prune RV-10]，淘汰仅 warn 留痕；无 RPC 回执——writeSegments RPC 已退役，现为 runtime 受理链 fire-and-forget 直写）。
  * 预算复核只挂在「追加新 key」路径：同 key 覆盖不重进 cap 复核（单条仍受 64KB
  * 上界约束）——累计字节上限是追加路径的常规水位，不是全文件硬不变量（理论极值
  * = 512 条 × 单条 64KB）；计量口径 = 逐条未缩进序列化字节累加，落盘带缩进实际

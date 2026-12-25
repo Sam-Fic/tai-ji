@@ -11,29 +11,51 @@
 // logger 透明切换到宿主实现，无模块加载顺序依赖（该时序契约由 logger.test.ts
 // 顶层缓存用例直接守护）。
 
+import type { LogLevel } from "@zhushanwen/subagent-engine-sdk";
 import { getHostServices } from "./host-services.ts";
+import { GLOBAL_SLOT_KEYS } from "../shared/global-slots.ts";
 
-/** 日志级别。级别集合对齐 pi-extension-logger（其 LogLevel 为包内部类型、含 info 四值；实例 API 仅 debug/warn/error 三方法，core facade 据此收窄为三值）。 */
-export type LogLevel = "debug" | "warn" | "error";
+/** 日志级别（唯一声明源 = @zhushanwen/subagent-engine-sdk 的 LogLevel，本处 re-export；
+ *  四值；info = 托管观测档（低频生命周期/人机交互事件），宿主壳桥 extension-logger 文件
+ *  日志（TAIJI_AGENT_EXT_LOG=1 落盘），不走 appendEntry（那是 warn/error 的审计通道）。
+ *  extensions 侧副本由 scripts/check-log-level-ssot.mjs 对拍）。 */
+export type { LogLevel };
 
 /** core logger 接口。与 pi-extension-logger 的 ExtensionLogger 结构兼容——
  *  u0-log 批次替换是纯 import 源替换，调用范围（方法名/参数序）逐文件等价。 */
 export interface CoreLogger {
   debug(msg: string, data?: unknown): void;
+  /** 托管观测档信息（低频、排障必读的生命周期事件；生产 EXT_LOG=1 恒注入即落盘）。 */
+  info(msg: string, data?: unknown): void;
   warn(msg: string, data?: unknown): void;
   error(msg: string, data?: unknown): void;
 }
 
 // 与 pi-extension-logger 的 getLogger singleton 惯例对齐（同 component 同引用）。
 // facade 自身无状态（解析发生在方法内），缓存只为引用稳定，不影响透明切换。
-const facadeCache = new Map<string, CoreLogger>();
+// 槽挂 globalThis[Symbol.for]：主入口与子入口 dist bundle 各持模块副本时缓存仍同一份。
+type LoggerCacheSlot = { cache: Map<string, CoreLogger> };
+const LOGGER_CACHE_SLOT_KEY = Symbol.for(GLOBAL_SLOT_KEYS.loggerFacadeCache);
+
+function getLoggerCacheSlot(): LoggerCacheSlot {
+  let slot = Reflect.get(globalThis, LOGGER_CACHE_SLOT_KEY) as LoggerCacheSlot | undefined;
+  if (!slot) {
+    slot = { cache: new Map<string, CoreLogger>() };
+    Reflect.set(globalThis, LOGGER_CACHE_SLOT_KEY, slot);
+  }
+  return slot;
+}
 
 export function getLogger(component: string): CoreLogger {
-  const existing = facadeCache.get(component);
+  const cache = getLoggerCacheSlot().cache;
+  const existing = cache.get(component);
   if (existing) return existing;
   const facade: CoreLogger = {
     debug(msg, data) {
       getHostServices().log("debug", component, msg, data);
+    },
+    info(msg, data) {
+      getHostServices().log("info", component, msg, data);
     },
     warn(msg, data) {
       getHostServices().log("warn", component, msg, data);
@@ -42,6 +64,6 @@ export function getLogger(component: string): CoreLogger {
       getHostServices().log("error", component, msg, data);
     },
   };
-  facadeCache.set(component, facade);
+  cache.set(component, facade);
   return facade;
 }

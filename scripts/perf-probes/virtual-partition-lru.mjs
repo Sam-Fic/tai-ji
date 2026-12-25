@@ -26,7 +26,7 @@
  *     （ToolCallDetailPanel），**不创建 subagent 虚拟分区**；当前渲染形态下 agentgraph 块
  *     一律收进过程段（SegmentToolRow 只有工具详情通道，SubagentRow 已不在对话流挂载链）。
  *   - 虚拟分区的真实 UI 入口 = composer 托盘 subagent widget（扩展 setWidgetDual 推树）：
- *     行声明 hostAction {kind:'drawer', tabId:'subagent', params:{recordId}} → 宿主
+ *     行声明 hostAction {kind:'drawer', tabId:'subagent', params:{subagentId}} → 宿主
  *     openDrawerTab → core openSubagent → SubagentTab fetchAndInject（虚拟分区惰性创建）。
  *   - 托盘 widget 可见性前置：pi 进程存活（session_start 推送）+ 扩展侧 RecordStore 能从
  *     子会话 identity entry 重建记录（seed 脚本已按 session-lifecycle 同形态写入）。
@@ -433,7 +433,7 @@ async function warmupTrayWidget (rt, cdp, sid, label, remaining) {
     reject('预热回合未在预算内收尾——faux 前置缺失')
   }
   // forceQuit 会让 renderer 收到 session.exited 并回落到「新建任务」占位（实测 16:32）——
-  // 托盘 widget 与抽屉 recordId 反查都按 focused session 取数，必须重新定位回目标会话。
+  // 托盘 widget 与抽屉 subagentId 反查都按 focused session 取数，必须重新定位回目标会话。
   if (!(await ensureGuiOnSessionViaLabel(cdp, sid, label, { timeoutMs: Math.min(25_000, remaining()) }))) {
     reject(`预热后 GUI 未回到目标 session ${sid}（label="${label}"）`)
   }
@@ -447,7 +447,7 @@ async function warmupTrayWidget (rt, cdp, sid, label, remaining) {
   if (!widget?.hasWidget) reject(`托盘 subagent widget 未出现（viewIds=${JSON.stringify(widget?.ids ?? [])}）——扩展推树前置缺失`)
 }
 
-/** ③ 抽屉记录反查前置：行点击的 hostAction 经 core openDrawerTab → boundSubagentRecordLookup
+/** ③ 抽屉记录反查前置：行点击的 hostAction 经 core openDrawerTab → boundSubagentLookup
  *    读 renderer subagent store；store 分区为空时导航落默认空 tab（不写选中态、不建分区）。
  *    正常态由 sidebar 切换触发 loadSubagents；此处显式补一次并校验（幂等读）。 */
 async function ensureSubagentStoreReady (cdp, sid, minSubagents) {
@@ -460,7 +460,7 @@ async function ensureSubagentStoreReady (cdp, sid, minSubagents) {
     return (sub.getRecordsBySession(${JSON.stringify(sid)}) || []).length
   })()`)
   if (!(storeCount >= minSubagents)) {
-    reject(`renderer subagent store 记录不足：${storeCount} < ${minSubagents}——抽屉 recordId 反查前置缺失`)
+    reject(`renderer subagent store 记录不足：${storeCount} < ${minSubagents}——抽屉 subagentId 反查前置缺失`)
   }
   console.log(`[probe] renderer subagent store records=${storeCount}, tray widget ready`)
 }

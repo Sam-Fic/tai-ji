@@ -28,6 +28,7 @@ import DOMPurify from 'dompurify'
 import { mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import { MAX_STREAM_LINES } from '../streaming-fence-tail'
 import { MarkdownRenderer, ChatViewDepsKey } from '@taiji/ui'
 import type { ChatViewDeps } from '@taiji/ui'
 import { createMockDeps as createMockChatDeps } from './helpers'
@@ -1587,9 +1588,56 @@ describe('W23 ②: streaming-fence 占位（语言名 + loader 行，不跑 shik
     // 占位期不跑 shiki（fakeCodeToHtml 计数 = 0）、无代码块产物
     expect(fakeCodeToHtml).not.toHaveBeenCalled()
     expect(wrapper.find('.md-codeblock').exists()).toBe(false)
-    expect(wrapper.find('pre.shiki').exists()).toBe(false)
+    expect(wrapper.find('pre.shiki').exists()).toBe(false);
+    // [机制 1] 已到达源码纯文本实时可见（此前只有 loader，整块代码在闭合时才涌出）；
+    // 文本节点渲染（code 下无 v-html 子树）、无截断提示
+    const code = placeholder.find('[data-testid="md-streaming-fence-code"]')
+    expect(code.exists()).toBe(true)
+    expect(code.text()).toBe('const a = 1')
+    expect(placeholder.find('[data-testid="md-streaming-fence-truncated"]').exists()).toBe(false)
+    // code 下无任何元素子节点（纯文本节点渲染，无 v-html 子树）
+    expect(placeholder.element.querySelector('[data-testid="md-streaming-fence-code"] code *')).toBeNull()
     // 前缀正常渲染
     expect(wrapper.text()).toContain('intro paragraph')
+  })
+
+  it('[机制 1] 流式推进：同一占位 DOM 节点跨帧复用（哨兵 key），文本节点随内容增长', async () => {
+    const { deps } = await createIncrementalDeps()
+    const wrapper = mountMd({ content: '```ts\nconst a = 1', streaming: true }, deps)
+    await flushRaf()
+    const code0 = wrapper.find('[data-testid="md-streaming-fence-code"]').element
+    await wrapper.setProps({ content: '```ts\nconst a = 1\nconst b = a + 1' } as never)
+    await flushRaf()
+    const code1 = wrapper.find('[data-testid="md-streaming-fence-code"]').element
+    expect(code1).toBe(code0)
+    expect(code1.textContent).toBe('const a = 1\nconst b = a + 1')
+    expect(fakeCodeToHtml).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('[机制 1] 超过尾部视窗上限：只呈现最后 N 行 + 省略提示', async () => {
+    const { deps } = await createIncrementalDeps()
+    const body = Array.from({ length: MAX_STREAM_LINES + 40 }, (_, i) => `line ${i + 1}`).join('\n')
+    const wrapper = mountMd({ content: `\`\`\`ts\n${body}`, streaming: true }, deps)
+    await flushRaf()
+    const shown = (wrapper.find('[data-testid="md-streaming-fence-code"]').text() as string).split('\n')
+    expect(shown).toHaveLength(MAX_STREAM_LINES)
+    expect(shown[0]).toBe('line 41')
+    const truncated = wrapper.find('[data-testid="md-streaming-fence-truncated"]')
+    expect(truncated.exists()).toBe(true)
+    expect(truncated.text()).toContain('40')
+    wrapper.unmount()
+  })
+
+  it('[机制 1] html-preview 未结束 fence 仍是 loader 占位（半截路径不渲染为代码）', async () => {
+    const { deps } = await createIncrementalDeps()
+    const wrapper = mountMd({ content: '```html-preview\n/abs/report.html', streaming: true }, deps)
+    await flushRaf()
+    const placeholder = wrapper.find('[data-testid="md-streaming-fence"]')
+    expect(placeholder.exists()).toBe(true)
+    expect(placeholder.find('[data-testid="md-streaming-fence-lang"]').text()).toBe('html-preview')
+    expect(placeholder.find('[data-testid="md-streaming-fence-code"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('未结束 mermaid fence：占位可见（lang=mermaid），不加载 mermaid', async () => {
@@ -1604,6 +1652,8 @@ describe('W23 ②: streaming-fence 占位（语言名 + loader 行，不跑 shik
     const placeholder = wrapper.find('[data-testid="md-streaming-fence"]')
     expect(placeholder.exists()).toBe(true)
     expect(placeholder.find('[data-testid="md-streaming-fence-lang"]').text()).toBe('mermaid')
+    // [机制 1] mermaid 源码同样以纯文本实时可见（complete 后才换图）
+    expect(placeholder.find('[data-testid="md-streaming-fence-code"]').text()).toBe('graph LR\nA-->B')
     // finalize 前不挂 MermaidRenderer、不调 renderMermaid
     expect(wrapper.find('mermaid-renderer-stub').exists()).toBe(false)
     expect(renderMermaid).not.toHaveBeenCalled()

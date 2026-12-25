@@ -1,5 +1,17 @@
 # @zhushanwen/pi-scheduler
 
+## 0.17.1
+
+### Patch Changes
+
+- a4ddf23092: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@2.0.0 → @zhushanwen/extension-protocol@3.0.0, @zhushanwen/pi-delivery-port@0.6.0 → @zhushanwen/pi-delivery-port@0.7.0, @zhushanwen/pi-extension-logger@0.7.3 → @zhushanwen/pi-extension-logger@0.8.0, @zhushanwen/pi-llm-shared@1.0.2 → @zhushanwen/pi-llm-shared@1.0.3)
+
+## 0.17.0
+
+### Minor Changes
+
+- a5be546086: 到期提醒的投递失败语义随消息域内核收敛改为 `retain`（留队并上报）：`deliverDispatch` 经投递端口提交时传 `onFailure: 'retain'`（原 `'forget'`），注入期失败不再丢弃条目，留册并显式上报；重试仍由 scheduler 既有的 failed 记账 + 下个 tick 重试单通道承载，不自动重投。
+
 ## 0.16.2
 
 ### Patch Changes

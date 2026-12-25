@@ -287,7 +287,7 @@ describe('A44 drawer inspector 联动（trace 一级 tab：自动打开切 tab /
     // trace 是正式一级 tab：按钮存在且高亮（选中态样式 bg-surface-2）
     const traceTab = wrapper.find('[data-testid="drawer-tab-trace"]')
     expect(traceTab.exists()).toBe(true)
-    expect(traceTab.classes()).toContain('bg-surface-2')
+    expect(traceTab.classes()).toContain('bg-surface-hover')
 
     // 清选中（外部通道）→ trace tab 空态 fallback（drawer-widget-empty）；无返回钮
     expect(wrapper.find('[data-testid="trace-inspector-back"]').exists()).toBe(false)
@@ -616,8 +616,8 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
 // ══════════ 来源：queue-bubble-s8.test.ts ══════════
 {
   /** 队列行构造（state 三态；默认 queued 投递路径行） */
-  function row(clientUuid: string, preview: string, state: QueueRow['state'] = 'queued'): QueueRow {
-    return { clientUuid, preview, state }
+  function row(messageId: string, preview: string, state: QueueRow['state'] = 'queued'): QueueRow {
+    return { messageId, preview, state }
   }
 
   /** mount 助手：rows/hint 为必传（Composer 恒传），缺省给中性值 */
@@ -724,7 +724,7 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
   })
 
   describe('QueueBubble · 行操作（撤销 / 重试）', () => {
-    it('× 撤销：点击 emit cancel(clientUuid)，title=撤销排队（卡上恒显）', async () => {
+    it('× 撤销：点击 emit cancel(messageId)，title=撤销排队（卡上恒显）', async () => {
       const wrapper = mountQB({ rows: [row('u-9', '待撤销消息')] })
       const cancel = wrapper.find('[data-testid="queue-cancel-u-9"]')
       expect(cancel.exists()).toBe(true)
@@ -741,7 +741,7 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
       expect(wrapper.emitted('cancel')).toEqual([['u-10']])
     })
 
-    it('failed 行重试：点击 emit retry(clientUuid)，title=重试发送', async () => {
+    it('failed 行重试：点击 emit retry(messageId)，title=重试发送', async () => {
       const wrapper = mountQB({ rows: [row('u-11', '失败的消息', 'failed')] })
       const retry = wrapper.find('[data-testid="queue-retry-u-11"]')
       expect(retry.attributes('title')).toBe('重试发送')
@@ -813,18 +813,18 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
 
 // ══════════ 来源：queue-bubble-edit.test.ts ══════════
 {
-  function row(clientUuid: string, preview: string, state: QueueRow['state'] = 'queued'): QueueRow {
-    return { clientUuid, preview, state }
+  function row(messageId: string, preview: string, state: QueueRow['state'] = 'queued'): QueueRow {
+    return { messageId, preview, state }
   }
 
   function mountQB(
-    overrides: { rows?: QueueRow[]; hint?: string; editingClientUuid?: string | null } = {},
+    overrides: { rows?: QueueRow[]; hint?: string; editingMessageId?: string | null } = {},
   ) {
     return mount(QueueBubble, {
       props: {
         rows: overrides.rows ?? [row('u-1', '排队的消息文本')],
         hint: '占用结束后发送',
-        ...(overrides.editingClientUuid !== undefined ? { editingClientUuid: overrides.editingClientUuid } : {}),
+        ...(overrides.editingMessageId !== undefined ? { editingMessageId: overrides.editingMessageId } : {}),
       },
     })
   }
@@ -849,8 +849,8 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
   })
 
   describe('QueueBubble · 编辑态提示条（D6）', () => {
-    it('editingClientUuid 非空 → 提示条渲染（编辑态文案 + 放弃编辑入口）', () => {
-      const wrapper = mountQB({ editingClientUuid: 'u-1' })
+    it('editingMessageId 非空 → 提示条渲染（编辑态文案 + 放弃编辑入口）', () => {
+      const wrapper = mountQB({ editingMessageId: 'u-1' })
       const banner = wrapper.find('[data-testid="queue-edit-banner"]')
       expect(banner.exists()).toBe(true)
       expect(banner.text()).toContain('正在编辑排队消息')
@@ -858,20 +858,20 @@ describe('safeJson 检查 + 损坏行行号未知降级（RD-2#5 / RD-2#6）', (
       expect(wrapper.find('[data-testid="queue-edit-abandon"]').exists()).toBe(true)
     })
 
-    it('editingClientUuid 空（缺省）→ 提示条不渲染', () => {
+    it('editingMessageId 空（缺省）→ 提示条不渲染', () => {
       const wrapper = mountQB({})
       expect(wrapper.find('[data-testid="queue-edit-banner"]').exists()).toBe(false)
     })
 
     it('提示条显隐跟随 prop 变化（条目离场由壳层解除锚定 → prop 翻空 → 提示条消失）', async () => {
-      const wrapper = mountQB({ editingClientUuid: 'u-1' })
+      const wrapper = mountQB({ editingMessageId: 'u-1' })
       expect(wrapper.find('[data-testid="queue-edit-banner"]').exists()).toBe(true)
-      await wrapper.setProps({ editingClientUuid: null })
+      await wrapper.setProps({ editingMessageId: null })
       expect(wrapper.find('[data-testid="queue-edit-banner"]').exists()).toBe(false)
     })
 
     it('「放弃编辑」点击 emit abandonEdit（解除锚定草稿保留——语义在壳层）', async () => {
-      const wrapper = mountQB({ editingClientUuid: 'u-1' })
+      const wrapper = mountQB({ editingMessageId: 'u-1' })
       await wrapper.find('[data-testid="queue-edit-abandon"]').trigger('click')
       expect(wrapper.emitted('abandonEdit')).toHaveLength(1)
     })

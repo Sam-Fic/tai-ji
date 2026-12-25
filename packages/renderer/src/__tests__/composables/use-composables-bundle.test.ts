@@ -46,16 +46,16 @@ const apiMock = vi.hoisted(() => {
       }
     }),
     send: vi.fn(() => Promise.resolve()),
-    // [u3c/D1] 统一提交入口（core submitSegments → delivery.submit）
+    // [u3c/D1] 统一提交入口（core submitSegments → delivery.submit；消息域收敛：回执携带 runtime 签发 messageId）
     submitDelivery: vi.fn(() =>
-      Promise.resolve({ clientUuid: 'u-mock', state: 'delivering' as const, lane: 'direct' as const }),
+      Promise.resolve({ messageId: 'm-mock-1', state: 'delivering' as const, lane: 'direct' as const }),
     ),
     // [edit-resend] 树回退路径 RPC（core editAndResend 已送达/无条目目标通路）
     editAndResend: vi.fn(() =>
       Promise.resolve({
         sessionId: 'ss-edit',
         edited: true as const,
-        submit: { clientUuid: 'u-mock', state: 'delivering' as const, lane: 'direct' as const },
+        submit: { messageId: 'm-mock-2', state: 'delivering' as const, lane: 'direct' as const },
       }),
     ),
     getHistory: vi.fn(() => Promise.resolve([])),
@@ -76,9 +76,7 @@ vi.mock('@/api', () => ({ project: { load: vi.fn().mockResolvedValue({ projects:
     compact: apiMock.compact,
     followUp: apiMock.followUp,
   },
-  session: {
-    writeSegments: sessionDomainMock.writeSegments,
-  },
+  session: {},
 }))
 
 // ── useAppUpdate.pending 节：markdown 桩（stub import 必须先于 app-update-mount import）──
@@ -403,23 +401,18 @@ describe('useBrowserZoom', () => {
 })
 
 // ═══ 来源：features/useChat-submit-segments.test.ts ═══
-// ── session domain mock：writeSegments 捕获 sidecar 写入（clientUuid + segments 回填用）──
-const sessionDomainMock = vi.hoisted(() => ({
-  writeSegments: vi.fn(() => Promise.resolve()),
-}))
 
 beforeEach(() => {
   setActivePinia(createPinia())
   resetChatModuleState()
   vi.clearAllMocks()
   apiMock.holder.handler = null
-  sessionDomainMock.writeSegments.mockResolvedValue(undefined)
 })
 
 // ── SS1: send(含 image) → submitSegments → chatApi.submitDelivery 路径模式 ──
 
 describe('submitSegments 统一通路：send', () => {
-  it('SS1: send(含 image) → submitDelivery(sessionId, promptText, clientUuid)，promptText 含裸路径 + clientUuid 标记', async () => {
+  it('SS1: send(含 image) → submitDelivery(sessionId, promptText, segments)，promptText 含裸路径（路径模式）+ segments 快照上网', async () => {
     const { send } = useChat()
     await send('ss-send', [
       { type: 'text', text: 'look' },
@@ -431,54 +424,36 @@ describe('submitSegments 统一通路：send', () => {
     expect(call[0]).toBe('ss-send')
     // promptText 含裸路径（图片走路径模式，对齐 pi TUI）
     expect(call[1]).toContain('/tmp/x.png')
-    // 不含匿名占位 [图片 N]（已弃用）
+    // 不含匿名占位 [图片 N]（已弃用）；不含投递标记（消息域收敛：标记归 runtime 出站侧统一附加）
     expect(call[1]).not.toContain('[图片')
-    // promptText 末尾含 clientUuid 标记（pi extension input hook 剥离 + 写 custom entry）
-    // 标记格式严格：<!--taiji:msg:u-<uuid>-->，clientUuid 是 appendUser 生成的 message id
-    expect(call[1]).toMatch(/\n<!--taiji:msg:u-[0-9a-fA-F-]{36}-->$/)
-    // 第 3 参 = clientUuid（[u3c/D1] delivery.submit 条目 id，与标记同源）；images 位不传（路径模式）
-    expect(call[2]).toEqual(expect.stringMatching(/^u-[0-9a-fA-F-]{36}$/))
-    expect(call[3]).toBeUndefined()
-    // 第 3 参与 prompt 标记里的 uuid 一致（同一 user message 的双通路标识）
-    const ss1MarkerUuid = (call[1] as string).match(/<!--taiji:msg:(u-[0-9a-fA-F-]{36})-->/)![1]
-    expect(call[2]).toBe(ss1MarkerUuid)
-
-    // writeSegmentsMetadata 被调（写 segments.json sidecar，clientUuid 关联回填用）
-    expect(sessionDomainMock.writeSegments).toHaveBeenCalledTimes(1)
-    const sidecarCall = sessionDomainMock.writeSegments.mock.calls[0]![0]
-    expect(sidecarCall.sessionId).toBe('ss-send')
-    expect(sidecarCall.entry.clientUuid).toMatch(/^u-[0-9a-fA-F-]{36}$/)
-    // sidecar 的 clientUuid 必须与 prompt 标记里的 uuid 一致（同一 user message 的映射键）
-    const markerUuid = (call[1] as string).match(/<!--taiji:msg:(u-[0-9a-fA-F-]{36})-->/)![1]
-    expect(sidecarCall.entry.clientUuid).toBe(markerUuid)
-    expect(sidecarCall.entry.segments).toHaveLength(2)
-    expect(sidecarCall.entry.timestamp).toBeTypeOf('number')
+    expect(call[1]).not.toMatch(/<!--taiji:msg:/)
+    // 第 3 参 images 不传（路径模式）；第 4 参 = segments 快照上网（runtime 受理直写 sidecar）
+    expect(call[2]).toBeUndefined()
+    expect(call[3]).toHaveLength(2)
   })
 
-  it('SS4: send(text-only) → promptText 无 clientUuid 标记 + 不写 sidecar（最小写入，clientUuid 仍透传）', async () => {
+  it('SS4: send(text-only) → promptText 原样 + segments 快照上网（消息域收敛：segments 门控退役，写不写 sidecar 由 runtime 决定）', async () => {
     const { send } = useChat()
     await send('ss-send-text', [{ type: 'text', text: '纯文本消息' }])
 
     expect(apiMock.submitDelivery).toHaveBeenCalledTimes(1)
     const call = apiMock.submitDelivery.mock.calls[0]!
     expect(call[0]).toBe('ss-send-text')
-    // 纯文本轮不加标记（textToSegments 降级与结构化回填渲染等价，无需映射）
+    // promptText 原样、无标记后缀（runtime 出站侧统一附加）
     expect(call[1]).toBe('纯文本消息')
     expect(call[1]).not.toMatch(/<!--taiji:msg:/)
-    // clientUuid 恒透传（delivery.submit 条目 id / 回执锚，纯文本轮同样必需）
-    expect(call[2]).toEqual(expect.stringMatching(/^u-[0-9a-fA-F-]{36}$/))
-    // 纯文本轮不写 sidecar（不变式：sidecar 条目存在 ⟺ 映射 custom entry 存在）
-    expect(sessionDomainMock.writeSegments).not.toHaveBeenCalled()
+    // segments 快照恒随载荷（无 needsBackfill 门控）
+    expect(call[3]).toHaveLength(1)
   })
 })
 
 // ── SS2/SS3: editAndResend 树回退通路（session.editAndResend RPC）──
 
 describe('editAndResend 树回退通路：session.editAndResend RPC（已送达 / 无内核条目目标）', () => {
-  it('SS2: editAndResend(含 image) → chatApi.editAndResend 收到标记后 promptText（裸路径不丢）+ segments 快照', async () => {
+  it('SS2: editAndResend(含 image) → chatApi.editAndResend 收到编辑后 promptText（裸路径不丢）+ segments 快照', async () => {
     const chat = useChatStore()
-    // 先注入原 user message（供 truncateFrom 操作）
-    chat.appendUser('ss-edit', [{ type: 'text', text: '原问题' }])
+    // 先注入原 user message（供 truncateFrom 操作；消息域收敛：气泡 id = runtime messageId）
+    chat.appendUser('ss-edit', [{ type: 'text', text: '原问题' }], 'm-target-1')
     const userMsg = chat.getMessages('ss-edit').find((m) => m.role === 'user')!
 
     const { editAndResend } = useChat()
@@ -491,26 +466,17 @@ describe('editAndResend 树回退通路：session.editAndResend RPC（已送达 
     const call = apiMock.editAndResend.mock.calls[0]!
     expect(call[0]).toBe('ss-edit')
     expect(call[1]).toBe(userMsg.id)
-    // promptText 含编辑后文本 + 裸路径（图片走路径模式，对齐 pi TUI）
+    // promptText 含编辑后文本 + 裸路径（图片走路径模式，对齐 pi TUI）；无标记后缀（runtime 出站侧附加）
     expect(call[2]).toContain('edited text')
     expect(call[2]).toContain('/tmp/edit.png')
-    // 富消息轮 promptText 末尾含 clientUuid 标记（msg-id-mapper 映射回填用）
-    expect(call[2]).toMatch(/\n<!--taiji:msg:u-[0-9a-fA-F-]{36}-->$/)
-    // 第 4 参 = clientUuid（内核条目 id / 出站标记身份源，与标记同源）
-    const ss2MarkerUuid = (call[2] as string).match(/<!--taiji:msg:(u-[0-9a-fA-F-]{36})-->/)![1]
-    expect(call[3]).toBe(ss2MarkerUuid)
-    // 富消息段快照上网（needsBackfill）
-    expect(call[4]).toHaveLength(2)
-    // sidecar 写入（clientUuid 关联回填用），且与标记 uuid 同源
-    expect(sessionDomainMock.writeSegments).toHaveBeenCalledTimes(1)
-    const sidecarCall = sessionDomainMock.writeSegments.mock.calls[0]![0]
-    expect(sidecarCall.sessionId).toBe('ss-edit')
-    expect(sidecarCall.entry.clientUuid).toBe(ss2MarkerUuid)
+    expect(call[2]).not.toMatch(/<!--taiji:msg:/)
+    // 第 4 参 = segments 快照上网（无 needsBackfill 门控）
+    expect(call[3]).toHaveLength(2)
   })
 
-  it('SS3: editAndResend(text-only) → promptText 无标记 + 不写 sidecar + segments 不上网（与 send 对齐）', async () => {
+  it('SS3: editAndResend(text-only) → promptText 原样 + segments 快照上网（与 send 对齐）', async () => {
     const chat = useChatStore()
-    chat.appendUser('ss-edit-text', [{ type: 'text', text: '原问题' }])
+    chat.appendUser('ss-edit-text', [{ type: 'text', text: '原问题' }], 'm-target-2')
     const userMsg = chat.getMessages('ss-edit-text').find((m) => m.role === 'user')!
 
     const { editAndResend } = useChat()
@@ -520,14 +486,11 @@ describe('editAndResend 树回退通路：session.editAndResend RPC（已送达 
     const call = apiMock.editAndResend.mock.calls[0]!
     expect(call[0]).toBe('ss-edit-text')
     expect(call[1]).toBe(userMsg.id)
-    // 纯文本轮 promptText 原样、不加 clientUuid 标记后缀（最小写入）
+    // 纯文本轮 promptText 原样、无标记后缀
     expect(call[2]).toBe('edited')
     expect(call[2]).not.toMatch(/<!--taiji:msg:/)
-    // clientUuid 恒透传（内核判重锚 / 出站标记身份源）
-    expect(call[3]).toEqual(expect.stringMatching(/^u-[0-9a-fA-F-]{36}$/))
-    // 纯文本轮 segments 不上网 + 不写 sidecar（不变式：sidecar 条目存在 ⟺ 映射 custom entry 存在）
-    expect(call[4]).toBeUndefined()
-    expect(sessionDomainMock.writeSegments).not.toHaveBeenCalled()
+    // segments 快照恒随载荷
+    expect(call[3]).toHaveLength(1)
   })
 })
 

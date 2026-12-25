@@ -83,7 +83,7 @@ describe('A1-4 验收 4：getCredential 读通道（真实 auth.json）', () => 
     expect(cred).toMatchObject({ type: 'oauth', access: 'at-token' })
   })
 
-  it('文件不存在 → undefined（不物化 auth.json）', async () => {
+  it('文件不存在 → undefined（不落盘 auth.json）', async () => {
     await expect(authService.getCredential('anyone')).resolves.toBeUndefined()
     expect(existsSync(authPath)).toBe(false)
   })
@@ -136,7 +136,7 @@ describe('A1-4 验收 3：saveCredential 写通道（唯一写入口）', () => 
   })
 })
 describe('A1-4 验收 3（全链路）：setProvider catalog apiKey → AuthService → auth.json 落盘', () => {
-  it('catalog provider 保存 apiKey 经 credentialWriter（AuthService）写 auth.json，models.json 不物化条目', async () => {
+  it('catalog provider 保存 apiKey 经 credentialWriter（AuthService）写 auth.json，models.json 不写入条目', async () => {
     // models.json 指向临时目录（隔离本机真实配置）；anthropic 是 builtin catalog provider
     setModelsPath(join(dir, 'models.json'))
     writeFileSync(join(dir, 'models.json'), JSON.stringify({ providers: {} }), 'utf-8')
@@ -149,7 +149,7 @@ describe('A1-4 验收 3（全链路）：setProvider catalog apiKey → AuthServ
 
     // 物理读 auth.json：凭据经 AuthService 唯一写入口落盘
     expect(readAuthRaw()['anthropic']).toEqual({ type: 'api_key', key: 'sk-secret' })
-    // models.json 不物化空壳条目（防线③：catalog apiKey 只归 auth.json；无既有条目 → 不落盘）
+    // models.json 不写入空壳条目（防线③：catalog apiKey 只归 auth.json；无既有条目 → 不落盘）
     const models = JSON.parse(readFileSync(join(dir, 'models.json'), 'utf-8')).providers as Record<string, Record<string, unknown>>
     expect(models.anthropic).toBeUndefined()
   })
@@ -547,16 +547,16 @@ describe('AuthService.logout', () => {
     expect(deps.authStorage.remove).toHaveBeenCalledWith('xai')
   })
 
-  it('真实 AuthStorage：无凭证 logout 幂等且不物化空 auth.json；预置凭证后 logout 移除', async () => {
+  it('真实 AuthStorage：无凭证 logout 幂等且不落盘空 auth.json；预置凭证后 logout 移除', async () => {
     // 用真实 AuthStorage（tmp 目录）断言 remove 自身 no-op 形态：auth.json 不存在时
-    // 直接返回，不经 withFileLock 的 ensureFileExists 物化空文件（auth-storage.ts remove 注释）
+    // 直接返回，不经 withFileLock 的 ensureFileExists 落盘空文件（auth-storage.ts remove 注释）
     const dir = mkdtempSync(join(tmpdir(), 'auth-service-logout-'))
     try {
       const storage = new AuthStorage(join(dir, 'auth.json'))
       const deps = makeDeps({ authStorage: storage })
       const svc = new AuthService(deps)
 
-      // 无凭证（auth.json 从未存在）：logout 不上抛、不物化文件，重复调用仍幂等
+      // 无凭证（auth.json 从未存在）：logout 不上抛、不落盘文件，重复调用仍幂等
       await svc.logout('xai')
       await svc.logout('xai')
       expect(existsSync(join(dir, 'auth.json'))).toBe(false)
@@ -654,7 +654,7 @@ describe('AuthStorage', () => {
     expect(await storage.get('a')).toBeUndefined()
   })
 
-  it('remove 在文件不存在时不物化 auth.json（从未使用 OAuth 不产生文件）', async () => {
+  it('remove 在文件不存在时不落盘 auth.json（从未使用 OAuth 不产生文件）', async () => {
     await storage.remove('never-existed')
     expect(existsSync(file)).toBe(false)
   })

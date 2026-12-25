@@ -24,7 +24,7 @@
 #   refs/heads/skills-snapshot —— refs/* 快照 ref 在 GitHub 网页不可见、
 #   clone 默认不拉取；镜像分支让 skill 实体内容在分支列表可见、clone 默认可得。
 #   两 ref 源自同一 commit，内容一致由推送形态保证；本地快照链仍只在
-#   refs/skills-snapshot 上增长，CI 物化与排障恢复通道不读镜像分支。
+#   refs/skills-snapshot 上增长，CI 还原与排障恢复通道不读镜像分支。
 # ============================================================================
 set -u
 

@@ -31,16 +31,16 @@ import { SUBAGENT_RECORD_CUSTOM_TYPE } from '@taiji/shared'
 import type {
   InboundFrameDroppedInfo,
   ServerMessage,
-  SubagentRecord,
-  WorkflowRunRecord,
+  Subagent,
 } from '@taiji/shared'
+import type { RunStatus, WorkflowRunView } from '@taiji/shared/workflow-next'
 import { dispatchGlobal } from '@taiji/core/transport/api'
 import { getLruMaxSessions } from '@taiji/core'
 // R3-1④：跨包消费 runtime extractor 真实派生视图产物构造 fixture（见 useBackgroundWork 节注释）
 import { scanSubagentEntries } from '../../../../runtime/src/services/session/subagent-extractor.js'
 import { useBackgroundWork } from '../features/chat/useBackgroundWork'
 import { useSubagentStore } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
+import { useWorkflowNextStore } from '@/stores/workflow-next'
 import { useChatStore } from '@/stores/chat'
 import { ROOT_PANEL_ID, usePanelStore } from '@/stores/panel'
 import { triggerSessionCleanups, __clearSessionCleanupRegistryForTest } from '@/composables/useSessionScopedState'
@@ -79,6 +79,15 @@ vi.mock('@taiji/core', async (importOriginal) => ({
 }))
 
 vi.mock('@/lib/ipc', () => ({ reportRendererLog: reportMock }))
+// workflow-next store 拉取面（useBackgroundWork 节 seed 分区用；默认空列表）
+const workflowNextListMock = vi.hoisted(() => vi.fn(async () => ({ runs: [] as WorkflowRunView[] })))
+vi.mock('@/api', async (importActual) => {
+  const actual = await importActual<typeof import('@/api')>()
+  return {
+    ...actual,
+    session: { ...actual.session, workflowNextList: workflowNextListMock },
+  }
+})
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 来源节：taiji-themes-swatch-sync（顶层读 style.css 保持原时序；产物与原文件同目录，
@@ -141,8 +150,8 @@ describe('主题行 swatch 快照 ↔ style.css 对拍（改 token 必同批同�
 // 来源节：useBackgroundWork（原 node 环境文件）
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** 构造最小合法 SubagentRecord（仅必填字段）。 */
-function makeSubagent(overrides: Partial<SubagentRecord>): SubagentRecord {
+/** 构造最小合法 Subagent（仅必填字段）。 */
+function makeSubagent(overrides: Partial<Subagent>): Subagent {
   return {
     subagentId: 'sub-1',
     sessionFile: null,
@@ -154,29 +163,38 @@ function makeSubagent(overrides: Partial<SubagentRecord>): SubagentRecord {
   }
 }
 
-/** 构造最小合法 WorkflowRunRecord（仅必填字段）。 */
-function makeWorkflow(overrides: Partial<WorkflowRunRecord>): WorkflowRunRecord {
+/** 构造最小合法 WorkflowRunView（仅本节目录关心的字段）。 */
+function makeWorkflow(overrides: { runId?: string; status?: RunStatus } = {}): WorkflowRunView {
+  const status = overrides.status ?? 'running'
+  const runId = overrides.runId ?? 'wf-1'
   return {
-    runId: 'wf-1',
-    scriptName: 'review',
-    status: 'running',
-    startedAt: '2026-07-01T00:00:00.000Z',
-    agentCalls: [],
-    stateFilePath: '/tmp/state.json',
-    ...overrides,
+    runId,
+    mainSessionId: 's1',
+    workflowName: 'review',
+    spec: { args: {}, workspace: '/tmp' },
+    artifactsDir: `/tmp/wf-test/${runId}/artifacts`,
+    runLogPath: `/tmp/wf-test/runs/${runId}.jsonl`,
+    status,
+    owner: status === 'running' ? { pid: 1 } : undefined,
+    ownerAlive: status === 'running',
+    steps: [],
+    seq: 1,
+    createdAt: 0,
+    lastEventTs: 0,
+    elapsed: 0,
+    terminal: status === 'completed' || status === 'failed' || status === 'cancelled',
+    resumable: { resumable: false, code: 'already_terminal' },
+    ops: { stop: { allowed: status === 'running' }, discard: { allowed: status === 'running' }, resume: { allowed: false }, setModel: { allowed: false } },
+    usageTotal: { input: 0, output: 0 },
   }
 }
 
-/**
- * 测试种数据：applyRecords 已从 workflow store 导出清单摘除（生产零直写场景），测试经
- * 分区 ref 直写——不可变替换整 Map（与 partition.apply 等价）触发 shallowRef 响应性。
- */
-function seedRecords(
-  store: ReturnType<typeof useWorkflowStore>,
-  sid: string,
-  records: WorkflowRunRecord[],
-): void {
-  store.recordsBySession = new Map(store.recordsBySession).set(sid, records)
+/** 经 store 唯一写权威入口 refresh 种分区（@/api mock 供夹具）。 */
+async function seedWorkflow(sid: string, statuses: RunStatus[]): Promise<void> {
+  workflowNextListMock.mockResolvedValueOnce({
+    runs: statuses.map((status, i) => makeWorkflow({ runId: `wf-${i}`, status })),
+  })
+  await useWorkflowNextStore().refresh(sid)
 }
 
 describe('useBackgroundWork', () => {
@@ -213,48 +231,43 @@ describe('useBackgroundWork', () => {
     expect(hasBackgroundWork('s1')).toBe(true)
   })
 
-  it('TC2: workflow running → true', () => {
-    const wf = useWorkflowStore()
-    seedRecords(wf, 's1', [makeWorkflow({ status: 'running' })])
+  it('TC2: workflow running → true', async () => {
+    await seedWorkflow('s1', ['running'])
     const { hasBackgroundWork } = useBackgroundWork()
     expect(hasBackgroundWork('s1')).toBe(true)
   })
 
-  it('TC3: workflow running → true（运行中的 run 算未完成）', () => {
-    const wf = useWorkflowStore()
-    seedRecords(wf, 's1', [makeWorkflow({ status: 'running' })])
+  it('TC3: workflow running → true（运行中的 run 算未完成）', async () => {
+    await seedWorkflow('s1', ['running'])
     const { hasBackgroundWork } = useBackgroundWork()
     expect(hasBackgroundWork('s1')).toBe(true)
   })
 
-  it('TC4: 全 done（subagent done + workflow done）→ false', () => {
+  it('TC4: 全终态（subagent done + workflow completed）→ false', async () => {
     const sub = useSubagentStore()
-    const wf = useWorkflowStore()
     sub.applyRecords('s1', [makeSubagent({ status: 'done' })])
-    seedRecords(wf, 's1', [makeWorkflow({ status: 'done' })])
+    await seedWorkflow('s1', ['completed'])
     const { hasBackgroundWork } = useBackgroundWork()
     expect(hasBackgroundWork('s1')).toBe(false)
   })
 
-  it('TC5: subagent 其它终态（failed/cancelled/crashed）+ workflow done → false', () => {
+  it('TC5: subagent 其它终态（failed/cancelled/crashed）+ workflow completed → false', async () => {
     const sub = useSubagentStore()
-    const wf = useWorkflowStore()
     sub.applyRecords('s1', [makeSubagent({ status: 'failed' })])
-    seedRecords(wf, 's1', [makeWorkflow({ status: 'done' })])
+    await seedWorkflow('s1', ['completed'])
     const { hasBackgroundWork } = useBackgroundWork()
     expect(hasBackgroundWork('s1')).toBe(false)
   })
 
-  it('TC5b: 无任何 records（未访问 session）→ false', () => {
+  it('TC5b: 无任何子代理（未访问 session）→ false', () => {
     const { hasBackgroundWork } = useBackgroundWork()
     expect(hasBackgroundWork('never-seen')).toBe(false)
   })
 
-  it('TC5c: 混合 —— subagent done 但 workflow running → true（聚合 OR 语义）', () => {
+  it('TC5c: 混合 —— subagent done 但 workflow running → true（聚合 OR 语义）', async () => {
     const sub = useSubagentStore()
-    const wf = useWorkflowStore()
     sub.applyRecords('s1', [makeSubagent({ status: 'done' })])
-    seedRecords(wf, 's1', [makeWorkflow({ status: 'running' })])
+    await seedWorkflow('s1', ['running'])
     const { hasBackgroundWork } = useBackgroundWork()
     expect(hasBackgroundWork('s1')).toBe(true)
   })
@@ -262,7 +275,7 @@ describe('useBackgroundWork', () => {
   // H2 W1（record-unification D1③）：workflow 脚本派发的 subagent（origin='workflow'）
   // 不算本 session 的后台工作——其生命周期由 workflow run 承载，混入会让主 session
   // 在 workflow 运行期间被误判 working（列表恒亮「工作中」）。
-  it('W1: 仅 workflow origin 的 subagent running → false（不被 workflow 派发 record 绑架）', () => {
+  it('W1: 仅 workflow origin 的 subagent running → false（不被 workflow 派发子代理绑架）', () => {
     const sub = useSubagentStore()
     sub.applyRecords('s1', [
       makeSubagent({ subagentId: 'sub-wf-1', status: 'running', origin: 'workflow' }),
@@ -272,7 +285,7 @@ describe('useBackgroundWork', () => {
     expect(hasBackgroundWork('s1')).toBe(false)
   })
 
-  it('W1: workflow origin + 手动 tool running 混合 → true（tool record 判定不受影响）', () => {
+  it('W1: workflow origin + 手动 tool running 混合 → true（tool 子代理判定不受影响）', () => {
     const sub = useSubagentStore()
     sub.applyRecords('s1', [
       makeSubagent({ subagentId: 'sub-wf-1', status: 'running', origin: 'workflow' }),
@@ -282,7 +295,7 @@ describe('useBackgroundWork', () => {
     expect(hasBackgroundWork('s1')).toBe(true)
   })
 
-  it('W1: origin 缺省（存量 record，undefined = tool 语义）仍参与判定（零迁移保障）', () => {
+  it('W1: origin 缺省（存量子代理，undefined = tool 语义）仍参与判定（零迁移保障）', () => {
     const sub = useSubagentStore()
     sub.applyRecords('s1', [makeSubagent({ subagentId: 'sub-legacy', status: 'running' })])
     const { hasBackgroundWork } = useBackgroundWork()
@@ -306,9 +319,9 @@ describe('useBackgroundWork × runtime extractor 真实派生视图产物（R3-1
     })
     const registeredData: Record<string, unknown> = {
       v: 2, kind: 'registered', id, agent: 'worker', task: 't', slug: 's',
-      rootSessionId: 's-proj', depth: 0, startedAt: 1000,
+      mainSessionId: 's-proj', depth: 0, startedAt: 1000,
     }
-    // origin 缺省 = 存量 record 语义（派生视图侧归一 undefined）——fixture 不代填默认值
+    // origin 缺省 = 存量子代理语义（派生视图侧归一 undefined）——fixture 不代填默认值
     if (extra.origin !== undefined) registeredData.origin = extra.origin
     const registered = wrap(registeredData, `${id}-r`)
     if (extra.status === 'idle') {
@@ -321,7 +334,7 @@ describe('useBackgroundWork × runtime extractor 真实派生视图产物（R3-1
     return [registered]
   }
 
-  it('派生视图透传 + 判定：extractor 产出的 workflow record 不绑架 hasBackgroundWork（派生视图白名单删 origin 即红）', () => {
+  it('派生视图透传 + 判定：extractor 产出的 workflow 子代理不绑架 hasBackgroundWork（派生视图白名单删 origin 即红）', () => {
     const records = scanSubagentEntries([
       ...recordEntry('sub-proj-wf', { origin: 'workflow' }),
       ...recordEntry('sub-proj-wf-idle', { origin: 'workflow', result: '轮终产出' }),
@@ -335,7 +348,7 @@ describe('useBackgroundWork × runtime extractor 真实派生视图产物（R3-1
     expect(hasBackgroundWork('s-proj')).toBe(false)
   })
 
-  it('零迁移：extractor 缺省派生视图（存量 record，origin undefined）仍判定为后台工作', () => {
+  it('零迁移：extractor 缺省派生视图（存量子代理，origin undefined）仍判定为后台工作', () => {
     const records = scanSubagentEntries([...recordEntry('sub-proj-legacy')])
     expect(records[0]?.origin).toBeUndefined()
 
@@ -379,7 +392,7 @@ describe('TC9: useSessionDerivations.derivedStatus working 态回归（useBackgr
     expect(derivedStatus(sessionId).value).toBe('done')
   })
 
-  // [review findings-confirmation #8] TC9b：subagent 轮终（record 有 result 仍 running，
+  // [review findings-confirmation #8] TC9b：subagent 轮终（子代理有 result 仍 running，
   // v4 running-resumable 设计）→ derivedStatus 不再 working（回 done）→ sessionActive
   // false → isWorkingTurn false。这是「完成注入后末位 turn 永久工作中」的核心回归：
   // live 期行为对齐重开后（record=closed → done）。
@@ -403,7 +416,7 @@ describe('TC9: useSessionDerivations.derivedStatus working 态回归（useBackgr
   })
 
   // [H2 W1] 仅 workflow origin 的 subagent running → derivedStatus 不进 working
-  //（用户可见行为：session 列表不亮「工作中」——workflow 派发 record 由 run 视图承载）。
+  //（用户可见行为：session 列表不亮「工作中」——workflow 派发子代理由 run 视图承载）。
   it('W1: 仅 workflow origin subagent running → derivedStatus = done（非 working）', async () => {
     const { useSessionDerivations, invalidateStatusCache } = await import(
       '@/composables/features/chat/useSessionDerivations'
@@ -427,15 +440,14 @@ describe('TC9: useSessionDerivations.derivedStatus working 态回归（useBackgr
     invalidateStatusCache()
 
     const { derivedStatus } = useSessionDerivations()
-    const wf = useWorkflowStore()
     const sessionId = 's-tc9b'
 
     // workflow running → working（hasBackgroundWork=true）
-    seedRecords(wf, sessionId, [makeWorkflow({ runId: 'wf-tc9b', status: 'running' })])
+    await seedWorkflow(sessionId, ['running'])
     expect(derivedStatus(sessionId).value).toBe('working')
 
-    // workflow done → 回落 done
-    seedRecords(wf, sessionId, [makeWorkflow({ runId: 'wf-tc9b', status: 'done' })])
+    // workflow completed → 回落 done
+    await seedWorkflow(sessionId, ['completed'])
     expect(derivedStatus(sessionId).value).toBe('done')
   })
 })

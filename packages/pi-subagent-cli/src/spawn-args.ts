@@ -49,7 +49,7 @@ export function buildSpawnArgs(
     agentTools: string[] | undefined;
     appendSystemPromptPath: string | undefined;
     sessionDir: string;
-    /** resume 目标 session 文件路径（--session 续写原文件）。 */
+    /** 显式 session 文件路径（--session）：fresh 宿主生成绝对路径 / resume 续写原文件。 */
     sessionFile?: string;
     forkSource: string | undefined;
     skillPaths: string[] | undefined;

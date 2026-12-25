@@ -7,7 +7,7 @@
  * ② 失效 toast + 内联提示：skill_missing → toast 含失效 skill 名 + 内联行含名字（场景 3②）；
  *    marker_malformed（skills 可空）→ 通用失效文案。
  * ③ 纯文本消息无提示（负面）：无 notice 时对话流不渲染任何 skill-notice-inline。
- * ④ 无 clientUuid 的 notice（steer/followUp）：不内联、不静默——降级类与失效类都降级为仅 toast。
+ * ④ 无 messageId 的 notice（steer/followUp）：不内联、不静默——降级类与失效类都降级为仅 toast。
  * ⑤ 多 session 隔离：session A 的提示不出现在 session B（Map 分区）；切回 A 仍在（ADR-0049 分区保留）。
  *
  * 挂载模式对齐 MessageStream-kind.test.ts：mock virtua（happy-dom 无布局）为全量渲染
@@ -163,7 +163,7 @@ function userMsg(id: string, text: string) {
 /** 构造生产 wire 形态的 session.skillNotice 帧（payload 契约见 shared protocol.ts）。 */
 function skillNoticeMsg(payload: {
   sessionId: string
-  clientUuid?: string
+  messageId?: string
   reason: SkillNoticeEntry['reason']
   skills: string[]
 }): ServerMessage<'session.skillNotice'> {
@@ -179,14 +179,14 @@ function injectNotice(payload: Parameters<typeof skillNoticeMsg>[0]): void {
   dispatchSession(payload.sessionId, skillNoticeMsg(payload))
   const chat = useChatStore()
   // key 由签名派生（生产侧 reconcile 回放重放同一帧同 key；幂等去重断言依赖这一点）
-  const key = `n-test-${payload.clientUuid ?? 'anon'}-${payload.reason}-${payload.skills.join(',')}`
+  const key = `n-test-${payload.messageId ?? 'anon'}-${payload.reason}-${payload.skills.join(',')}`
   chat.applyMessageEvent(payload.sessionId, {
     type: 'message.notice',
     payload: {
       sessionId: payload.sessionId,
       key,
       kind: 'skill',
-      details: { reason: payload.reason, skills: payload.skills, ...(payload.clientUuid !== undefined ? { clientUuid: payload.clientUuid } : {}) },
+      details: { reason: payload.reason, skills: payload.skills, ...(payload.messageId !== undefined ? { messageId: payload.messageId } : {}) },
       afterOrdinal: 0,
     },
   } as unknown as ServerMessage)
@@ -207,7 +207,7 @@ describe('skill 注入提示呈现（u5）', () => {
     const wrapper = mountStream('sess-degrade')
     await wrapper.vm.$nextTick()
 
-    injectNotice({ sessionId: 'sess-degrade', clientUuid: 'u-aaaa', reason: 'budget_exceeded', skills: ['a'] })
+    injectNotice({ sessionId: 'sess-degrade', messageId: 'u-aaaa', reason: 'budget_exceeded', skills: ['a'] })
     await wrapper.vm.$nextTick()
     await wrapper.vm.$nextTick()
 
@@ -224,7 +224,7 @@ describe('skill 注入提示呈现（u5）', () => {
     await wrapper2.vm.$nextTick()
     injectNotice({
       sessionId: 'sess-degrade-2',
-      clientUuid: 'u-bbbb',
+      messageId: 'u-bbbb',
       reason: 'context_window_unavailable',
       skills: ['a'],
     })
@@ -247,7 +247,7 @@ describe('skill 注入提示呈现（u5）', () => {
 
     injectNotice({
       sessionId: 'sess-invalid',
-      clientUuid: 'u-cccc',
+      messageId: 'u-cccc',
       reason: 'skill_missing',
       skills: ['ghost-skill'],
     })
@@ -273,7 +273,7 @@ describe('skill 注入提示呈现（u5）', () => {
     const wrapper = mountStream('sess-malformed')
     await wrapper.vm.$nextTick()
 
-    injectNotice({ sessionId: 'sess-malformed', clientUuid: 'u-dddd', reason: 'marker_malformed', skills: [] })
+    injectNotice({ sessionId: 'sess-malformed', messageId: 'u-dddd', reason: 'marker_malformed', skills: [] })
     await wrapper.vm.$nextTick()
     await wrapper.vm.$nextTick()
 
@@ -300,7 +300,7 @@ describe('skill 注入提示呈现（u5）', () => {
     wrapper.unmount()
   })
 
-  it('④ 无 clientUuid 的 notice（steer/followUp）：不内联、仅 toast，不报错不静默', async () => {
+  it('④ 无 messageId 的 notice（steer/followUp）：不内联、仅 toast，不报错不静默', async () => {
     const chat = useChatStore()
     chat.hydrate('sess-anon', [userMsg('u-ffff', 'busy 中 steer 的消息')])
     const wrapper = mountStream('sess-anon')
@@ -330,7 +330,7 @@ describe('skill 注入提示呈现（u5）', () => {
     const wrapper = mountStream('sess-iso-a')
     await wrapper.vm.$nextTick()
 
-    injectNotice({ sessionId: 'sess-iso-a', clientUuid: 'u-gggg', reason: 'skill_missing', skills: ['a-skill'] })
+    injectNotice({ sessionId: 'sess-iso-a', messageId: 'u-gggg', reason: 'skill_missing', skills: ['a-skill'] })
     await wrapper.vm.$nextTick()
     await wrapper.vm.$nextTick()
     expect(wrapper.find('[data-testid="skill-notice-inline"]').exists()).toBe(true)
@@ -358,7 +358,7 @@ describe('skill 注入提示呈现（u5）', () => {
     const wrapper = mountStream('sess-dedup')
     await wrapper.vm.$nextTick()
 
-    const payload = { sessionId: 'sess-dedup', clientUuid: 'u-iiii', reason: 'skill_missing' as const, skills: ['dup'] }
+    const payload = { sessionId: 'sess-dedup', messageId: 'u-iiii', reason: 'skill_missing' as const, skills: ['dup'] }
     injectNotice(payload)
     injectNotice(payload)
     await wrapper.vm.$nextTick()
@@ -387,9 +387,9 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
     }
     const items = [{ kind: 'turn' as const, turn }]
     const notices: SkillNoticeEntry[] = [
-      { id: 'n-1', clientUuid: 'u-1', reason: 'skill_missing', skills: ['x'] },
+      { id: 'n-1', messageId: 'u-1', reason: 'skill_missing', skills: ['x'] },
       { id: 'n-2', reason: 'skill_missing', skills: ['y'] },
-      { id: 'n-3', clientUuid: 'u-404', reason: 'budget_exceeded', skills: ['z'] },
+      { id: 'n-3', messageId: 'u-404', reason: 'budget_exceeded', skills: ['z'] },
     ]
     const out = interleaveSkillNoticeItems(items, notices)
     expect(out).toHaveLength(2)
@@ -461,11 +461,11 @@ describe('interleaveSkillNoticeItems 纯函数', () => {
       expect(btn.attributes('title')).toBe('复制路径')
     })
 
-    it('U2: 预览头直接贴在二级 tab 条下（min-height 42 + hairline），无 detail-filename / detail-copy-filename', async () => {
+    it('U2: 预览头直接贴在二级 tab 条下（PaneHead 原语，44px = --panel-head-h + 底 hairline），无 detail-filename / detail-copy-filename', async () => {
       const wrapper = await mountDetailPane()
       const head = wrapper.find('[data-testid="detail-head"]')
       expect(head.exists()).toBe(true)
-      expect(head.classes()).toEqual(expect.arrayContaining(['min-h-[42px]', 'border-b', 'border-hairline']))
+      expect(head.classes()).toEqual(expect.arrayContaining(['h-[var(--panel-head-h)]', 'border-b', 'border-hairline']))
       expect(wrapper.find('[data-testid="detail-filename"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="detail-copy-filename"]').exists()).toBe(false)
       expect(wrapper.find('[data-testid="detail-path-tooltip"]').exists()).toBe(false)

@@ -254,7 +254,7 @@ describe('terminalOutcome fromEvent 载荷来源', () => {
         on: 'run-settled',
         to: 'terminal',
         terminalOutcome: { fromEvent: 'outcome' },
-        outputs: ['journal-append'],
+        outputs: ['log-append'],
       },
     ],
     errorPolicy: 'throw',

@@ -8,40 +8,40 @@
 // 失效重算，桌面 W2 同族治理的移动壳半边）。接线位在壳扩展层非 factory 内：onSubagents 由
 // bootstrap effects 直挂本模块导出的 applySubagentRecords（factory 不含 subagent 语义，D5 去留表）。
 import { createKeyedShallowMap } from '@taiji/core/foundation/keyed-shallow-map'
-import { isSubagentRecordRunning } from '@taiji/shared'
-import type { SubagentRecord } from '@taiji/shared'
+import { isSubagentRunning } from '@taiji/shared'
+import type { Subagent } from '@taiji/shared'
 
 /**
  * per-session subagent 记录分区（createKeyedShallowMap 单键隔离：值浅持有不被深代理，
  * 更新走 set 整值替换；缺席 key 首次 set 仍能唤醒先读缺席 key 的读者——惰性分区范式保留）。
  * @data-owner #8 —— #8 subagent 列表/状态的移动壳消费副本（权威源 / 写读口 / 清理语义见登记表 #8 行）
  */
-const recordsBySession = createKeyedShallowMap<SubagentRecord[]>()
+const recordsBySession = createKeyedShallowMap<Subagent[]>()
 
 /**
  * onSubagents 直挂写入口（bootstrap effects.onSubagents）。
  * 推送是权威数据：整体替换该 sid 分区（空数组照写——对齐桌面推送路径不经 strike 检查）。
  */
-export function applySubagentRecords(sessionId: string, subagents: SubagentRecord[]): void {
+export function applySubagentRecords(sessionId: string, subagents: Subagent[]): void {
   recordsBySession.set(sessionId, subagents)
 }
 
 /**
  * 该 session 是否有真在跑的 subagent（remote-use U20/A14：移动列表状态点 working 态的
- * hasBackgroundWork 输入源）。判据本体单点 = @taiji/shared isSubagentRecordRunning
+ * hasBackgroundWork 输入源）。判据本体单点 = @taiji/shared isSubagentRunning
  *（E 程序 G8/M3 谓词下沉后删除的存量双副本——防线白名单行随之退役）。
  * 读口在调用方 computed 体内调用即建立对 recordsBySession 的响应式依赖（分区变化自动重算）。
  */
 export function hasRunningSubagents(sessionId: string): boolean {
-  return (recordsBySession.get(sessionId) ?? []).some(isSubagentRecordRunning)
+  return (recordsBySession.get(sessionId) ?? []).some(isSubagentRunning)
 }
 
 /**
  * 该 session 运行中 subagent 记录读口（remote-use-mobile-v2 §7.3 M-10 升级：RunBand 计数
  * = running 过滤消费）。与 hasRunningSubagents 同一判据同一分区（单数据源，禁第二副本）。
  */
-export function runningSubagentRecordsOf(sessionId: string): SubagentRecord[] {
-  return (recordsBySession.get(sessionId) ?? []).filter(isSubagentRecordRunning)
+export function runningSubagentRecordsOf(sessionId: string): Subagent[] {
+  return (recordsBySession.get(sessionId) ?? []).filter(isSubagentRunning)
 }
 
 /**
@@ -50,7 +50,7 @@ export function runningSubagentRecordsOf(sessionId: string): SubagentRecord[] {
  * 运行中过滤使候选常态恒空。与 runningSubagentRecordsOf 同一分区同一判据源，
  * 单数据源禁第二副本）。
  */
-export function subagentRecordsOf(sessionId: string): SubagentRecord[] {
+export function subagentRecordsOf(sessionId: string): Subagent[] {
   return recordsBySession.get(sessionId) ?? []
 }
 

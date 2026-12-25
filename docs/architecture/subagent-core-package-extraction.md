@@ -79,7 +79,7 @@
   pi 主会话进程（extension 进程内）
     ├─ src/execution/engine/{pi,zcode}/ spawn 子进程 ──→ 子进程 stdout
     ├─ record: appendEntry 写 pi 会话 JSONL（~/.pi/agent/sessions/）
-    ├─ journal/引擎池: <getDataDir()>/engines/<engineId>/<poolKey>/
+    ├─ 运行日志/引擎池: <getDataDir()>/engines/<engineId>/<poolKey>/
     └─ workflow state: pi 会话 CustomEntry（jsonl-run-store）
   taiji runtime（独立进程）
     └─ subagent-engine-history.ts: import @zhushanwen/pi-subagent-workflow/
@@ -149,7 +149,7 @@
 
 **D1：core 切面 = execution（引擎无关件）+ orchestration + shared + `workflows/` 脚本资产；准入规则用依赖闭包判据（选定）**
 
-- **采用**：core 范围为 `src/execution/`（剔除 §2.5 表中留壳件）+ `src/orchestration/`（剔除 pi 会话版 RunStore 实现）+ `src/shared/`，**外加包根 `workflows/` 脚本资产整体迁入**（workflow-redesign 换代后现存 `batch.js` / `review-fix-loop.js` 两个 workflow2 物种模板，自包含单文件；`review-fix-loop-utils.cjs` 退化为 vitest/parity 源非运行时依赖，旧内置四件 chain/parallel/map-reduce/scatter-gather 与 `_shared/` 收集内核已随旧引擎退役）——workflow 脚本是「跑在 worker 契约上的数据/脚本资产」，是 §2.2 失败模式 A 的 vendor 对象本体，不进 core 则 2a/2b 的替换无从落地、终态二「同一份实现」对 workflow 主逻辑断裂。发布形态：作为 core 的子路径资产发布（`@zhushanwen/subagent-core/workflows/*`，保持 .js 脚本形态不编译）。脚本依赖定位现状 = **自包含单文件**：workflow2 模板零本地 require（闭包红线，`.githooks/check-workflow-scripts.mjs` 把关），review-fix-loop 的 utils 以 `@@UTILS@@` 内联进主脚本，worker 契约的 `workerData.scriptPath` 仍为显式前提（沙箱 worker 宿主注入）。**附带加固（P0 落地）**：现状在 scriptPath 缺席时静默回退 `process.cwd()`（用户项目目录）拼接加载同名文件——core 化时改为 fail-fast（scriptPath 缺失即报 `core_module_load_failed` 并指出 worker 宿主的注入点），消除「从用户目录误加载/被植入同名文件」的代码加载路径侧；scriptPath 注入由此成为 worker 契约的显式前提条件（2b zcode 侧接入时核对）。准入判据一条：**core 内模块（含 workflows 脚本）的依赖闭包不得出现 pi SDK 与 pi 宿主协作件**——违者要么 port 化，要么划归宿主壳。逐文件清单是下一层产物（Phase 1 实施），本层只定判据。
+- **采用**：core 范围为 `src/execution/`（剔除 §2.5 表中留壳件）+ `src/orchestration/`（剔除 pi 会话版 RunStore 实现）+ `src/shared/`，**外加包根 `workflows/` 脚本资产整体迁入**（现存 `review-fix-loop.js` 内置沙箱脚本，自包含单文件；`review-fix-loop-utils.cjs` 退化为 vitest/parity 源非运行时依赖）——workflow 脚本是「跑在 worker 契约上的数据/脚本资产」，是 §2.2 失败模式 A 的 vendor 对象本体，不进 core 则 2a/2b 的替换无从落地、终态二「同一份实现」对 workflow 主逻辑断裂。发布形态：作为 core 的子路径资产发布（`@zhushanwen/subagent-core/workflows/*`，保持 .js 脚本形态不编译）。脚本依赖定位现状 = **自包含单文件**：沙箱脚本零本地 require（闭包红线，`.githooks/check-workflow-scripts.mjs` 把关），review-fix-loop 的 utils 以 `@@UTILS@@` 内联进主脚本，worker 契约的 `workerData.scriptPath` 仍为显式前提（沙箱 worker 宿主注入）。**附带加固（P0 落地）**：现状在 scriptPath 缺席时静默回退 `process.cwd()`（用户项目目录）拼接加载同名文件——core 化时改为 fail-fast（scriptPath 缺失即报 `core_module_load_failed` 并指出 worker 宿主的注入点），消除「从用户目录误加载/被植入同名文件」的代码加载路径侧；scriptPath 注入由此成为 worker 契约的显式前提条件（2b zcode 侧接入时核对）。准入判据一条：**core 内模块（含 workflows 脚本）的依赖闭包不得出现 pi SDK 与 pi 宿主协作件**——违者要么 port 化，要么划归宿主壳。逐文件清单是下一层产物（Phase 1 实施），本层只定判据。
 - **不采用**：①workflows/ 留在 pi extension 包、仅 src 层进 core——vendor 对象（utils.cjs）不在 core，2a「删 vendor 改 npm 依赖」无处落地，目标 1 对 review-fix-loop 主逻辑不成立；②脚本内改 require 包名（`@zhushanwen/subagent-core/...`）——pi builtin staged 布局无 node_modules 解析范围，属本项目打包事故最高发形态（关键规则 12），现状的 scriptPath 目录锚定是 staged 下的既验证模式；③逐文件硬清单在本文档定死——Phase 0 port 化会移动文件归属，硬清单立刻过时，判据 + 机器检查（D9）比静态清单稳；④workflows 脚本 TS 化、构建产出同目录 .cjs——178KB（utils 84KB + 主脚本 94KB）无类型 JS 确是 core 内防护最弱的资产（无 typecheck/lint 覆盖，vitest 只守护纯函数层），但 worker 契约（$ARGS/workerData/stdout 协议）本身无类型，TS 化收益集中在内部函数签名，且引入构建步骤会把脚本资产「src=dist 同字节直发」的零分歧形态（D4）变成新的 src/dist 分歧面；记为 P3 独立评估项（reopen 条件：worker 契约类型化先行），不绑架本设计。
 - **证据**：`extensions/universal/subagent-workflow/workflows/` 实测清单（P1 后整体迁至 `packages/subagent-core/workflows/`；workflow-redesign 换代后现存 batch.js / review-fix-loop.js 两模板）；zcode 仓 vendor 头注（§2.2 失败模式 A）；pi 内置扩展 staged 机制（关键规则 17）。
 - **效果**：目标 1/3 对 workflow 层完整成立；切面清晰使 Phase 2 的 zcode 侧替换有明确对照物；终态二「同一份 review-fix-loop」有物理载体。
@@ -160,10 +160,10 @@
 
 ```ts
 export interface HostServices {
-  /** 数据根目录：引擎隔离池 / journal / record 派生存放的锚点。
+  /** 数据根目录：引擎隔离池 / 运行日志 / record 派生存放的锚点。
    *  分段归属（计划期细化）：env 覆盖段（TAIJI_AGENT_DATA_DIR 优先）与 warn-once 留 core
    *  data-dir.ts；pi 壳 dataRoot() 仅返回 getAgentDir()（standalone pi 用户落
-   *  ~/.pi/agent——不内联则独立 pi 用户的 journal 会静默漂目录）；zsw 壳：zsw 数据根。
+   *  ~/.pi/agent——不内联则独立 pi 用户的运行日志会静默漂目录）；zsw 壳：zsw 数据根。
    *  未 configureCore 即消费 → 抛 core_host_not_configured（§3.4，错误含宿主接入示例
    *  路径）；导出 DEFAULT_DATA_ROOT（~/.subagent-core）供宿主显式采用 */
   dataRoot(): string;
@@ -207,7 +207,7 @@ interface NotifyDomainPorts {
 }
 ```
 
-  RunStore / AgentRunner / WorkerHost 三个既有 port 不动——jsonl-run-store（写 pi 会话）留 pi 壳；core 不持有 store 实现（RunStore 生产实现唯一 = 壳 JsonlRunStore，读侧统一 journal 判定核，见 ADR-0094）。
+  RunStore / AgentRunner / WorkerHost 三个既有 port 不动——jsonl-run-store（写 pi 会话）留 pi 壳；core 不持有 store 实现（RunStore 生产实现唯一 = 壳 JsonlRunStore，读侧统一 运行日志 判定核，见 ADR-0094）。
 
   **端口演进纪律（治理条款，随下一层接口契约产物固化）**：①新增宿主触点默认以**可选方法**或**独立窄端口**（RunStore/AgentRunner 先例）承载——HostServices 只收环境服务语义（数据根/日志/发现/通知），不收业务能力；②新增方法必须有 ≥1 个真实宿主触点证据，禁止推测性预留；③方法签名禁止出现宿主特有类型（pi SDK / zcode 类型泄漏即 D9 检查红线）；④方法数达 8 触发拆分评审（按域拆为独立端口）。P3 的每项演进（file: 入口 / 材料注入 / 常驻引擎）引入新触点时按此过闸。
 - **不采用**：①把 pi extension API 全量抽象成宿主接口——过度设计，CLI 宿主不需要 ask-user/GUI，端口按「core 实际触点」收尾；②HostServices 经 postMessage 传 worker thread——workflow 脚本跑在 worker，但 agent 调用经 agent-call 消息回主线程执行（AgentRunner 在主线程），worker 内无需 HostServices；③把 30 处模块顶层 `getLogger` 下沉为函数内惰性获取——改动范围大且每调用一次解析是纯噪音，facade 代理在保持既有顶层缓存惯例下达成同样的时序安全（P0 因此仍是机械替换）。
@@ -230,13 +230,13 @@ interface NotifyDomainPorts {
 
 **D5：版本与公共 API 契约（选定）**
 
-- **采用**：core 的公共 API 面 = 包 index 导出（EnginePort 及中立类型 / routeEngine / HostServices 与 configureCore 等）+ 深路径子入口（`@zhushanwen/subagent-core/engine/*` 供双端复用链；`@zhushanwen/subagent-core/workflow2` workflow2 引擎域全量出口；`@zhushanwen/subagent-core/workflows/*` 脚本资产子入口，见 D1）。**子入口谱系注记（2026-09）**：`./engines/zcode/reader`、`./engines/zcode/constants` 已随引擎协议化 H3 删除（引擎符号退出 core 公共部分，zcode 外移至 `packages/zcode-subagent-cli`）；`./engine/engine-discovery-scan` 由 W4 冷启动回退链新增；`./workflow2` 由 workflow-redesign 换代新增（旧编排域 barrel 导出 runWorkflow / abortRun / resumeRun 等随旧引擎整体删除，workflow 域消费收敛到该子入口）——现行子入口清单以 `packages/subagent-core/package.json` exports 为准。semver 纪律：breaking 走 major；zsw 壳用 `^` 区间 + 启动期版本 guard。发布通道复用现管线：正式走 changeset/main 稳定发布，zcode 侧联调用 dev-npm 预发布通道（`scripts/npm-prerelease.sh`）。
+- **采用**：core 的公共 API 面 = 包 index 导出（EnginePort 及中立类型 / routeEngine / HostServices 与 configureCore 等）+ 深路径子入口（`@zhushanwen/subagent-core/engine/*` 供双端复用链；`@zhushanwen/subagent-core/workflow` workflow 域全量出口；`@zhushanwen/subagent-core/workflows/*` 脚本资产子入口，见 D1）。**子入口谱系注记（2026-09）**：`./engines/zcode/reader`、`./engines/zcode/constants` 已随引擎协议化 H3 删除（引擎符号退出 core 公共部分，zcode 外移至 `packages/zcode-subagent-cli`）；`./engine/engine-discovery-scan` 由 W4 冷启动回退链新增；`./workflow` 由 workflow 域重做新增（旧编排域 barrel 随旧引擎整体删除，workflow 域消费收敛到该子入口）——现行子入口清单以 `packages/subagent-core/package.json` exports 为准。semver 纪律：breaking 走 major；zsw 壳用 `^` 区间 + 启动期版本 guard。发布通道复用现管线：正式走 changeset/main 稳定发布，zcode 侧联调用 dev-npm 预发布通道（`scripts/npm-prerelease.sh`）。
 - **版本跟随治理（防漂移换形态复活，终态四的承载机制）**：单权威源消灭代码分叉后，漂移会以「zsw 长期不 bump core」的版本差形态静默复活——设两道防线：①zsw 仓配置自动化依赖跟随（renovate/dependabot 或 cron 工作流：core 发新 minor/major 即自动开 bump PR，CI 跑 zsw 测试族 + golden 回放）；②滞后告警与跟进时限——core 版本落后最新 minor 超过约定窗口（2 周）时 bump PR 升级为显式待办；跟随失败（测试红）时钉住旧版并在 zsw 仓开 issue 跟踪，禁止静默无限滞后。
 - **不采用**：core 跟随 extension 的 8.x 主版本号——两个包语义不同步，版本号耦合制造假对应关系。
 - **证据**：本仓两条 npm 发布管线（main 稳定 + dev-npm 预发布）为既有机制。
 - **效果**：目标 5 成立。
 
-> **[2026-09 post-convergence 补注]** 深路径豁免终止（出处：subagent-post-convergence-architecture.md（已删，git 可追溯） §3.2 B-2 / D5-补注）——壳侧生产代码深路径归零，豁免条款不再适用：曾保留的 `./*` → src 开发态通配已删除，生产消费收敛到主入口 barrel（符号逐名可审，数量随批次演进、以 `src/index.ts` 实测为准）与上列受控子入口（现行 4 条子入口 = 语义 3 条 `./engine/paths`、`./engine/engine-discovery-scan`、`./workflow2` + 资产 `./workflows/*`；成文时 4 条，`./engines/zcode/*` 两条已随引擎协议化 H3 删除、`./engine/engine-discovery-scan` 由 W4 新增、`./workflow2` 由 workflow-redesign 新增，谱系见 D5 注记）；删通配后壳再写深路径 = tsc 编译错误（不再是风格问题）。D5「无宿主触点证据不放宽」判据由 post-convergence 收敛首次执行——补注而非推翻。
+> **[2026-09 post-convergence 补注]** 深路径豁免终止（出处：subagent-post-convergence-architecture.md（已删，git 可追溯） §3.2 B-2 / D5-补注）——壳侧生产代码深路径归零，豁免条款不再适用：曾保留的 `./*` → src 开发态通配已删除，生产消费收敛到主入口 barrel（符号逐名可审，数量随批次演进、以 `src/index.ts` 实测为准）与上列受控子入口（现行 4 条子入口 = 语义 3 条 `./engine/paths`、`./engine/engine-discovery-scan`、`./workflow` + 资产 `./workflows/*`，以 `packages/subagent-core/package.json` exports 实测为准，谱系见 D5 注记）；删通配后壳再写深路径 = tsc 编译错误（不再是风格问题）。D5「无宿主触点证据不放宽」判据由 post-convergence 收敛首次执行——补注而非推翻。
 
 > **[barrel 收窄已执行（2026-09-13 用户裁决）]** 同日死代码/未接线全面复查（四包 tsc 全绿 + barrel ~298 符号逐名 grep 消费方）曾登记如下 backlog：仓内零消费 36 / 仅测试消费 25。**用户裁决 2026-09-13 不等跨仓验证直接收窄**，当日按脚本化分类执行完毕（判定口径：词边界全仓检索，范围 = packages/*/src + extensions/**/src + apps + scripts + .githooks，排除 barrel 自身 / 定义文件 / dist / node_modules / md，注释行不计命中，`__tests__` / `*.test.ts` / `*.bench.ts` / vitest 配置归测试类；前次手工登记 36/25 与脚本实测 38/31 的差异属判定口径不同，以本次脚本实测与 commit 为准）：**A 组全死 1 个**（`createSubagentService`——连定义一并删除，`new SubagentService(init)` 直构逐字等价）、**B 组仅定义文件内部使用 37 个**（只摘 barrel 行，定义与模块内使用保留——atomic-write 类型族 / worktree-git-ops 函数与类型族 / workflow-ref 规范族 / `RecoverCrashedRunsHooks` 等）、**C 组仅测试消费 31 个**（摘 barrel 行，定义保留；经 barrel import 的仅 4 文件改深路径：`script-generate.test.ts`（3 类型 + `DEFAULT_WORKFLOW_SAVED_DIR` barrel 探针）、`record-progress.test.ts`（`projectLiveProgress`）、cold-scan / concurrent-scan 两 bench（`INDEX_FILENAME`）；其余测试本就相对深路径零改动。无「等价改写删定义」裁决——C 组不存在公共 API 等价替换面）。barrel 298 → 229 符号。**恢复通道**：zsw 仓 bump 后编译报错的符号按 git 历史（本次 commit）原样加回 barrel。弱活保留项（探针/检查脚本真实 import 消费，不算死代码）：`maxTurnsToWatchdogMs`、`loadWorkflowScriptByPath`、`normalizeWorkflowRef`、`cleanupStaleTmpFiles`、`listStaleTmpFiles`、`parseAtomicTmpPath`（scripts/probe-third-host-integration.mjs 探针）、`CORE_PACKAGE_VERSION` / `DEFAULT_DATA_ROOT` / `routeEngine`（版本一致性检查 check-subagent-core-closure + dist 冒烟 smoke-core-dist）。前次登记的 `promptTooLargeError` / `disposeEngines` 实况均不在 barrel 导出范围（仅 barrel 注释提及），无需处置；`ColdLookupDeps.register` 不在 barrel 符号名侧。
 
@@ -251,7 +251,7 @@ interface NotifyDomainPorts {
 
 - **采用**：`~/.zcode/zsw/` 旧 record 只读保留（读取兼容期），新 run 落 core 布局（dataRoot 下 engines/ 与 workflow-state/）；以 2c 合入为 break 点，在 zsw README 标注。⛔ 实施期门：2c 前调研存量 record 的读取路径与数据量，确认只读兼容的覆盖范围；降级路径：若存量读侧过大，提供一次性迁移脚本（旧 record → core 布局映射）。
 - **不采用**：静默双写——两份数据目录并行是新的漂移源。
-- **证据**：zsw record-store 的存储路径（§2.4 图）。
+- **证据**：zsw subagent-store 的存储路径（§2.4 图）。
 - **效果**：目标 4（zsw 用户不丢历史）；失败模式 A 类问题不再新增。
 
 **D8：runtime 复用链切换——直接依赖 core（选定）**
@@ -296,11 +296,11 @@ interface NotifyDomainPorts {
 │   + logger/notify 桥接         │      │   + skills（不变）                          │
 └───────────────────────────────┘      └─────────────────────────────────────────────┘
         ↑ runtime 直接依赖 core 的 reader 子入口（D8，tsup noExternal 更新）
-数据落点：引擎隔离池 / journal 两宿主统一为 `<dataRoot>/engines/<engineId>/<poolKey>/`——pi 宿主
+数据落点：引擎隔离池 / 运行日志两宿主统一为 `<dataRoot>/engines/<engineId>/<poolKey>/`——pi 宿主
   dataRoot=~/.taiji 派生（D2 三段语义注入），zcode 宿主=~/.zcode/zsw，宿主差异收敛到 dataRoot 值。
   **workflow state 不统一落点**——RunStore 是端口：pi 壳经 PiSessionRunStore 写 pi 会话 JSONL
   CustomEntry（V1 零回归要求；sessionDir 下 state 文件仅性能缓存），zsw / 未来 CLI 宿主经 core
-  经 RunStore port 注入自有实现（core 不持有 store 实现，读侧统一 journal 判定核）
+  经 RunStore port 注入自有实现（core 不持有 store 实现，读侧统一运行日志判定核）
 ```
 
 ## 4. 验收
@@ -309,7 +309,7 @@ interface NotifyDomainPorts {
 
 | # | 场景 | 步骤 | 通过标准 | 回溯 |
 |---|------|------|---------|------|
-| V1 | pi 宿主零回归 | ①抽包合入前采集基线：taiji dev 下派一个默认引擎 subagent、一个 reviewer.md 带 `engine: zcode` 的 subagent、跑一个两步 parallel workflow + 一个内置 review-fix-loop 最小 run（验证 workflows/ 资产迁移），保存 record entry JSON 快照与 GUI 关键视图截图（视图清单：对话流 / 工具面板 / record 详情三级读取页 / WorkflowsView）；②合入后重跑同四例；③standalone pi（pi CLI 直跑、非 taiji）派一个 subagent，核对 journal/record 落盘目录；④打包子系统验证：`validate-runtime-bundle.sh` + 打包产物内 workflows 目录 staged 布局与脚本 scriptPath 锚定解析探针 | record entry JSON 字段级一致；四视图与基线截图一致（逐视图人工比对）；③落 `~/.pi/agent` 派生目录（D2 三段语义未漂移）；④双验证 exit 0、staged 布局下以真实 scriptPath 注入执行一次 utils 解析成功 + scriptPath 缺席时 fail-fast（报 `core_module_load_failed`，不再 cwd 静默回退）；`pnpm extensions:typecheck && extensions:lint && extensions:test` 与 runtime vitest 全绿 | 目标 2 |
+| V1 | pi 宿主零回归 | ①抽包合入前采集基线：taiji dev 下派一个默认引擎 subagent、一个 reviewer.md 带 `engine: zcode` 的 subagent、跑一个两步 parallel workflow + 一个内置 review-fix-loop 最小 run（验证 workflows/ 资产迁移），保存 record entry JSON 快照与 GUI 关键视图截图（视图清单：对话流 / 工具面板 / record 详情三级读取页 / WorkflowsView）；②合入后重跑同四例；③standalone pi（pi CLI 直跑、非 taiji）派一个 subagent，核对运行日志/record 落盘目录；④打包子系统验证：`validate-runtime-bundle.sh` + 打包产物内 workflows 目录 staged 布局与脚本 scriptPath 锚定解析探针 | record entry JSON 字段级一致；四视图与基线截图一致（逐视图人工比对）；③落 `~/.pi/agent` 派生目录（D2 三段语义未漂移）；④双验证 exit 0、staged 布局下以真实 scriptPath 注入执行一次 utils 解析成功 + scriptPath 缺席时 fail-fast（报 `core_module_load_failed`，不再 cwd 静默回退）；`pnpm extensions:typecheck && extensions:lint && extensions:test` 与 runtime vitest 全绿 | 目标 2 |
 | V2 | 分叉点归零 | zcode 仓基于 `fix-review-fix-loop` 分支：删 `lib/workflow/review-fix-loop-utils.js` vendor 拷贝，测试改 import core；在本机真实 repo 上跑 `zsw` review-fix-loop 一轮全流程（真实 diff + 真实模型审查/修复） | 流程走通且终态 JSON 与 pi 版同 schema；`grep -r "vendor 自 pi 仓" lib/` 零残留；parity 文档分叉点登记表标记关闭 | 目标 1 |
 | V3 | zcode 侧获得路由语义 | zsw 接 core 后（2b/2c 后）：①agent .md frontmatter `engine:` 生效；②调用参数显式覆盖 frontmatter；③临时移走 zcode 二进制模拟 probe 失败，观察 frontmatter 来源任务的终态；④对比迁移前后 `zsw` 的 agent / workflow 清单输出（含一个 symlink 安装的 agent 用例，D6-⑦） | ①生效引擎正确（record 留痕）；②覆盖优先级正确；③probe 失败一律报 `engine_probe_failed`（结构化错误 + 恢复指引），**不回落其它引擎**（任何一层显式指定即严格；要换引擎须由调用方显式传 `engine:'<id>'`）；④清单 diff 一致或每项差异均有 D6-⑦ 语义归属的显式解释 | 目标 3 |
 | V4 | 修复一次双宿主生效 | 选一个真实小修（如 utils 纯函数边界修正）落在 core：①本仓 extension 跑相关测试；②`npm-prerelease.sh` 发 beta；③zcode 仓 bump beta 后跑 zsw 测试 | ①绿；②beta 可安装；③zsw 测试绿且行为体现修正 | 目标 1 |

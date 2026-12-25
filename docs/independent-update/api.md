@@ -163,7 +163,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 |---|---|
 | holder 进程 | main 以 `process.execPath` + `ELECTRON_RUN_AS_NODE=1` 派生  packages/create-taiji-plugin/src/index.cjs （与 runtime 同机制，`apps/electron/main/holder/` 打包产物，electron-builder `asarUnpack` 增加 `dist/pi-holder/**/*`）；argv：`--socket <path> --pid-file <path> --data-dir <dir>`；env 经 `buildSafeEnv`，不注入任何 token（认证靠通道隔离） |
 | stdin（生命线 + main 专属控制） | main 持写端；holder 挂 `data` 监听使流 flowing（否则 Node 不递送 'end'，事实 A14）；控制帧为一行 JSON：`{"type":"enter-ferry","appVersion":"0.14.0","expected":{"toAppVersion":"0.14.1","piBinarySha256":"<64 hex>"}}`；写端全部关闭 = EOF = 生命线结束；渡口期间升级脚本以 `stdio[3]` 共持写端（ apps/electron/main/update/platform-updater.ts:125  的 spawn 由 `stdio: 'ignore'` 改为 `['ignore','ignore','ignore', fd]`，fd 提供者由 main 启动时注入，orchestrator 零改动） |
-| stdout / stderr | holder 日志；main 以 runtime stderr sink 同形态按天分桶落盘 `<dataDir>/logs/pi-holder-stderr-<date>.log`（date+size 双策略轮转，见「运行态文件」行；pi stderr 亦经此落盘） |
+| stdout / stderr | holder 日志；spawn 期直写 holder 自持文件 `<dataDir>/logs/pi-holder-stderr.log`（打包态 stdio 第三项 = 文件 fd，main 开后即关副本，读者唯一归 holder；见「运行态文件」行；pi stderr 亦经此落盘；dev 形态 `inherit` 直通终端） |
 | 控制 socket | 经 `IpcEndpoint.addressFor(dataDir, 'pi-holder')` 构造（「跨平台端口」章）：POSIX `<dataDir>/run/pi-holder.sock`、 win32 `\\.\pipe\taiji-pi-holder-<dataDir 哈希>`，路径固定不含 pid，监听前 `assertAddressLength`；协议 = LF 分隔 JSON（与 pi rpc jsonl 同形， node_modules/@earendil-works/pi-coding-agent/dist/modes/rpc/jsonl.js:18  的对端），一行一帧；pi stdout 行作为字符串原样放在帧的 `lines[]` 内，holder 不解析 |
 | 连接角色 | runtime 连接：发协议帧（hello / resume / ack / checkpoint / stdin / spawn / kill）；main 连接（仅启动期）：发 `attach`。`enter-ferry` 不在 socket 协议内（收到即 `HOLDER_UNKNOWN_FRAME`） |
 
@@ -172,7 +172,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 | 方向 | 帧 | 语义 |
 |---|---|---|
 | runtime → holder | `hello { runtimeId }` | 握手；holder 回 `hello-ok` |
-| holder → runtime | `hello-ok { holderPid, state, instances: [ { instanceId, sessionId, pid, spawnedAt, checkpoint, head, paused, attached } ] }` | `state` ∈ normal / ferry / shutting-down；`checkpoint` = 当前续读点字节偏移，`head` = 已缓冲末尾；`attached` = 是否已有消费者 |
+| holder → runtime | `hello-ok { holderPid, state, instances: [ { instanceId, sessionId, pid, spawnedAt, checkpoint, head, paused, attached } ], holderAppVersion?: string }` | `state` ∈ normal / ferry / shutting-down；`checkpoint` = 当前续读点字节偏移，`head` = 已缓冲末尾；`attached` = 是否已有消费者；`holderAppVersion`（可选） = holder 活进程自报宿主版本（`TAIJI_APP_VERSION`），main 侧版本门（`isHolderAdoptable`）的事实源——旧 holder 无此字段；缺失 / 不可解析 = 不可接管（见「挂点」表版本门行） |
 | runtime → holder | `spawn { sessionId, cmd, args, cwd, env, sessionLogPath }` | 派生新 pi（env 由 runtime 经 `buildOutboundChildEnv` 组装后序列化传入，C-proc-09 出站契约在 runtime 侧保持）；回 `spawned { instanceId, sessionId, pid }`（instanceId 由 holder 生成，单调） |
 | runtime → holder | `resume { instanceId }` | 接管 / 续读：holder 从 `checkpoint` 起按批发 `frames`，到 `head` 后转 live；一个实例同时只允许一个 attached 消费者，否则 `HOLDER_INSTANCE_BUSY` |
 | holder → runtime | `frames { instanceId, from, to, lines: [ <pi stdout 原行> ] }` | 一批 = 当前可读到 `head` 的全部行（单批 ≤ 1 MiB）；每批之后等 `ack` 才发下一批（credit = 1，流量控制；重放恰好一次的保证） |
@@ -186,7 +186,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 | holder → 任意 | `error { code, message, instanceId? }` | 错误码见下表 |
 | main → holder | `attach { appVersion, piBinarySha256 }` | 新 main 接管（仅 state = ferry 且身份与 expected 一致时成功）；回 `attach-ok { instances[] }` / `attach-rejected { reason }` |
 
-错误码：`HOLDER_UNKNOWN_FRAME`（不认识的帧，含 socket 上的 enter-ferry）/ `HOLDER_INSTANCE_BUSY`（第二消费者）/ `HOLDER_INSTANCE_NOT_FOUND` / `HOLDER_SOCKET_UNAVAILABLE`（runtime 侧：socket 文件不存在或 connect 失败，runtime 视为致命）/ `COMPAT_FERRY_REJECTED:<reason>`（main 侧日志：异常渡口，reason ∈ version-mismatch / sha-mismatch / no-update-credential / holder-state）。
+错误码：`HOLDER_UNKNOWN_FRAME`（不认识的帧，含 socket 上的 enter-ferry）/ `HOLDER_INSTANCE_BUSY`（第二消费者）/ `HOLDER_INSTANCE_NOT_FOUND` / `HOLDER_SOCKET_UNAVAILABLE`（runtime 侧：socket 文件不存在或 connect 失败，runtime 视为致命）/ `COMPAT_FERRY_REJECTED:<reason>`（main 侧日志：异常渡口，reason ∈ version-mismatch / sha-mismatch / no-update-credential / holder-state / holder-version-unsupported——末者为 main 启动期版本门拒绝接管，非 attach 应答 reason，见「挂点」表版本门行）。
 
 ### 缓冲与水位（S3）
 
@@ -201,7 +201,7 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 |---|---|---|
 | `<dataDir>/run/pi-holder.json` | holder（唯一写者，tmp + rename，0600） | `{ holderPid, socketPath, mode: "normal" \| "ferry", appVersion, piBinarySha256, mainPid, expected?: { toAppVersion, piBinarySha256 }, instances: [ { instanceId, sessionId, pid } ], updatedAt }`；新 main 只当连接提示，处置以 `hello` 自报状态或 `ps` 身份门为准；holder 自退前删除（best-effort） |
 | `<dataDir>/run/pi-holder.sock` | holder（listen 前.unlink 旧文件） | 控制 socket；残留文件 connect 得 ECONNREFUSED → 当无 holder |
-| `<dataDir>/logs/pi-holder-stderr-<date>.log`（按天分桶） | main（stderr sink，仅打包态） | holder / pi stderr；date+size 双策略轮转复用 runtime stderr sink 策略（跨天 end 旧流惰性开新日期流不 rename；size 达 `readMainLogMaxBytes` 等旧流 flush 完成后 rename `.1` 单代）；超龄清理随 log-retention `pi-` 前缀族承接 |
+| `<dataDir>/logs/pi-holder-stderr.log`（固定名；每次 `start()` 轮转——fresh 启动与 pi-only restart 皆然，上一代改名 `.1` 单代覆盖） | holder（fd 2 直写；`HolderSupervisor.start()` 每次调用打开 fd：上一代 rename `.1` → openSync `w` 0600 → spawn stdio 第三项传入 → main 即关自己副本，仅打包态；dev 形态 `inherit` 直通终端） | holder / pi stderr；无轮转（Node 无 dup2，fd 持有者换不了文件）；不入超龄清理（log-retention 固定名排除——unlink 后写入进孤儿 inode 静默丢失）；上一代 `.1` 无写者，随 `pi-` 前缀 mtime 超龄清理。restart 亦触发轮转的取证影响：`.1` 保留窗口 = 到下一次 `start()` 为止而非按龄——pi-only 升级（`restartRuntimeOntoCachedPi` → `holder.restart()`）在同一 app 生命周期内会再轮转覆盖既有 `.1`，需要留底的 stderr 证据须在下一次 start 前取走 |
 | `<dataDir>/update/pi-holder-ferry.fifo` | —（无写方；`EnterFerry.ackFifo` 为 [HISTORICAL] 退役字段：main 不再发送，holder 解析即丢弃不回传） | 旧渡口 ack FIFO 单发机制的遗留：ack 通道已迁标志文件（下行）；残留磁盘旧 FIFO 文件无消费方，无害 |
 | `<dataDir>/update/pi-holder-ferry-ack` | 新 main（writeFerryAck，tmp+rename 原子写；失败落 updater.log 留痕） | 渡口 ack 标志文件：attach 完成事实持久化，mac 升级脚本 S5b 轮读（替代 FIFO 单发——FIFO 写有 ENXIO/ENOENT 竞态且单发丢失即永久等） |
 
@@ -210,8 +210,8 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 1. install handler 兼容支：`installUpdate` 内 `prepareUpdate` spawn 脚本带 `stdio[3] = holder stdin 写端 fd`；handler 在 `app.quit()` 前向 holder stdin 写 `enter-ferry`。
 2. mac 脚本模板：S5 `open "$APP" 3<&-`；S5b 清残留后轮读 ack 标志文件（`rm -f "$ACK_FLAG"` + `until [ -f "$ACK_FLAG" ]; do sleep 0.5; done`，无墙钟上限）；`fail()` 不变。脚本内任何长命子命令 `3<&-`（B-H28 静态断言）。linux 脚本模板不进渡口，只做 PID 等待去上限（「升级脚本模板」节，B-H29 / B-H30）。
 3. before-quit：兼容支只 `runtime.stop()`；其他退出 `runtime.stop()` 后 `holder.stdin.end()` + await holder exit。
-4. 新 main 启动早期：pid 文件 mode = ferry → connect → `attach`（身份比对）→ `attach-ok` → 写 ack 标志文件 → 派生 runtime（env `TAIJI_PI_HOLDER_SOCKET`）→ runtime `hello` / `resume`；`attach-rejected` 或无升级凭 → 杀光重启 + `COMPAT_FERRY_REJECTED`。
-5. 残留 holder（非渡口）：connect → `hello` 自报非 ferry → `ps` 身份门（cmdline 含  packages/create-taiji-plugin/src/index.cjs ）→ SIGKILL holder 与记录的 pi pid → 等 socket 关 → 新 holder。
+4. 新 main 启动早期：pid 文件 mode = ferry → connect → `hello` → 版本门（`isHolderAdoptable`，不达标 → 拒绝接管 + fresh，见「挂点」表版本门行）→ `attach`（身份比对）→ `attach-ok` → 写 ack 标志文件 → 派生 runtime（env `TAIJI_PI_HOLDER_SOCKET`）→ runtime `hello` / `resume`；`attach-rejected` 或无升级凭 → 杀光重启 + `COMPAT_FERRY_REJECTED`。
+5. 残留 holder（非渡口）：connect → `hello`（先过版本门，不达标 = `COMPAT_FERRY_REJECTED:holder-version-unsupported`）→ 自报非 ferry → `ps` 身份门（cmdline 含  packages/create-taiji-plugin/src/index.cjs ）→ SIGKILL holder 与记录的 pi pid → 等 socket 关 → 新 holder。
 
 ### 升级脚本模板（mac / linux）
 
@@ -230,6 +230,14 @@ export function parseBgNotifyDetails(details: unknown): BgNotifyDetails | null {
 | runtime 启动 IPC |  packages/runtime/src/index.ts  增加 `process.on('disconnect', shutdown)`（先例  packages/runtime/src/services/plugin-service/plugin-bootstrap-process.ts:56 ）：main 崩溃 = IPC 断 = runtime 自退（U20 行 7） |
 | 能力表 | shared 派生产物（P15，不再手写布尔）：`COMPATIBLE_RESTART_CAPABILITIES[p] = deriveCompatRestartCapabilities(deriveFsSemantics(p)).keepsPiAlive`，分发解耦前取值 darwin true / win32 false / linux false（P7 取值；P14 linux 维持），第四簇（P17）起公式改锚 `piOutsideBundle`、分发解耦落地后三平台设计层 true 已由 CI 探针实证（run 46599981808，A37 / B-PD8）；`keepsPiAlive = COMPATIBLE_RESTART_CAPABILITIES[process.platform] && compatibleRestartHandlerBound`（P1 不变，dialog 枝消费点零改动）；归因清单 `blockingTerms` 经 `deriveCompatRestartCapabilities(deriveFsSemantics(p))` 取（B-D9 / B-D11 文案可引用首个否决项） |
 | runtime ↔ holder 连接语义 | socket close 对 runtime 是致命（广播 runtime-failed 后退出，不重连不定时）；holder 死 ⇒ pi 收 EOF ⇒ reaper 兜底 |
+
+### 配置
+
+| 项 | 约定 |
+|---|---|
+| `MIN_ADOPTABLE_HOLDER_VERSION = '0.13.15'`（`apps/electron/main/holder/adoptable-version.ts`） | holder 可接管最低版本地板（main 启动期版本门的比较基准）。值 = 本修复首发版本（首个携带守卫 A 与 spawn 期文件 stderr 的 holder 版本）；发布 bump 步骤须核对该值与实际首发版本一致（首发版本变更时同步改此常量） |
+| 比较规则（`isHolderAdoptable`，唯一消费点 = 启动处置 `hello` 之后、`attach` 之前） | `major.minor.patch` 三段数值逐段比较；三段相等时预发布段低于同三段正式版（两个预发布按 semver identifier 序：数字段数值比、数字段低于字母段）；不可解析一律 fail-closed（含旧 holder 缺 `TAIJI_APP_VERSION` 时的 `'unknown'`、前导零等非法段）；字段缺失 = 不可解析 = 不可接管 |
+| 结果语义 | `true` = 可接管（随后按 `hello.state` / 升级凭据分支走 attach 或 stale 处置）；`false` = 不可接管 → `COMPAT_FERRY_REJECTED:holder-version-unsupported` → 既有 `killStaleHolder` 链 → fresh 启动（见「挂点」表版本门行） |
 
 ## 跨平台端口（执行层前置枝 platform-ports；纯重构，行为不变）
 
@@ -435,6 +443,7 @@ pi 1.0.0 实装的扩展 API 契约面清单（调研报告第 2.7 节，GRADE �
 | runtime  packages/runtime/src/infra/pi/rpc-client.ts:397 （spawn）/ `:467`（stdout 行读取）/ `:723`（sendRaw）/ `:1176`（kill） | 改经 holder socket：spawn → `spawn` 帧；行读取 → `frames`；sendRaw → `stdin` 帧；kill → `kill` 帧；`wireProcessHandlers` 的三流 'error' 接线改为 socket 'error' / 'close' 接线（close = 致命） | socket 不可用 → `HOLDER_SOCKET_UNAVAILABLE` 显式失败，不回退直连 spawn（否则两个 pi 父模型并存） |
 | runtime  packages/runtime/src/services/startup-reattach.ts:4  restore 路径 | 先 `hello` 查 holder 已持有实例，有则 `resume`（接管），无则 `spawn`（现状） | — |
 | runtime  packages/runtime/src/index.ts:1735  信号接线处 | 增加 `process.on('disconnect', () => shutdown('disconnect'))`（U20 行 7：main 崩溃 → runtime 自退） | 无 IPC 通道（CLI / 测试直跑）时事件不触发，行为不变 |
+| main 启动期（派生 runtime 之前）· holder 版本门 | `disposeHolderAtStartup` 在 `hello` 之后、`attach` 之前过版本门 `isHolderAdoptable(hello.holderAppVersion)`（事实源 = `hello-ok` 的 `holderAppVersion` 字段，见「socket 帧表」；地板与比较规则见「holder 协议 · 配置」）——对 ferry 与非 ferry 残留 holder 一视同仁（版本门在状态分支之前）；不达标（字段缺失 / 不可解析 / 低于 `MIN_ADOPTABLE_HOLDER_VERSION`）→ 拒绝接管 `COMPAT_FERRY_REJECTED:holder-version-unsupported` → 既有 `killStaleHolder` 链（身份门 + 归属门 + SIGKILL + 等 socket close；ack 标志不写——attach 未发生）→ fresh 启动 | 不达标不接管、不猜；拒绝原因经 `onRejected` / `notifyRejected` 显式上报；kill 链身份门不通过 → 抛错（启动链可见失败，不静默继续） |
 
 ### 编号对照
 

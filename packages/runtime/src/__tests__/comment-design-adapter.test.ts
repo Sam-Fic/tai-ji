@@ -1,16 +1,30 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname as pathDirname, join } from 'node:path'
 import {
   commentDeliveryMarker,
   parseCommentDeliveryId,
   type ArtifactKey,
   type CommentThread,
+  type DeliveryReceipt,
 } from '@zhushanwen/extension-protocol'
-import { DesignCommentAdapter } from '../services/comment/adapters/design/adapter'
-import type { CommentsFs } from '../services/comment/adapters/design/store'
+import { getSessionCommentsDir } from '@taiji/shared/paths'
+import { DesignCommentAdapter, type DesignCommentAdapterOptions } from '../services/comment/adapters/design/adapter'
+import {
+  CommentsStoreCorruptError,
+  DesignCommentsStore,
+  SessionDeletedError,
+  type CommentsFs,
+} from '../services/comment/adapters/design/store'
 import { CommentService } from '../services/comment/comment-service'
+import { logger } from '../infra/logger.js'
 
 class MemCommentsFs implements CommentsFs {
   files = new Map<string, string>()
+  readdirSync?: (dir: string) => string[]
+  lstatSync?: (path: string) => { isFile(): boolean }
+  sessionRootExists?: (dir: string) => boolean
   existsSync(p: string): boolean {
     return this.files.has(p)
   }
@@ -470,3 +484,616 @@ describe('A6 无变化不广播（签名比对）', () => {
 
 // 帮助确保类型在测试上下文中可用（CommentThread 未直接使用别名）
 export type _Thread = CommentThread
+
+
+// ── coverage: store 错误分支 / 崩溃残留 / 默认 fs 往返 ──────────────
+describe('DesignCommentsStore 错误分支与崩溃残留', () => {
+  const SID_STORE = 'sid-comments-store'
+  const DATA_DIR = '/virtual-store'
+  const commentsDir = getSessionCommentsDir(SID_STORE, DATA_DIR)
+  const commentsFile = join(commentsDir, 'comments.json')
+
+  function expectCorrupt(fn: () => unknown, pattern?: RegExp): CommentsStoreCorruptError {
+    try {
+      fn()
+    } catch (e) {
+      expect(e).toBeInstanceOf(CommentsStoreCorruptError)
+      if (pattern) expect((e as Error).message).toMatch(pattern)
+      return e as CommentsStoreCorruptError
+    }
+    throw new Error('expected CommentsStoreCorruptError')
+  }
+
+  const sampleThread: CommentThread = {
+    sessionId: SID_STORE,
+    providerId: 'file',
+    artifactId: `${SID_STORE}/index.html`,
+    threadId: 'th-store-1',
+    anchor: { kind: 'element', selector: '#a' },
+    baseRevision: 'r1',
+    body: 'b',
+    author: 'user',
+    state: 'open',
+    replies: [],
+    deliveries: [],
+    activeDeliveryId: null,
+    createdAt: 1,
+  }
+
+  it('path() 指向 comments.json；无主文件且无残留 → 空线程数组', () => {
+    const fs = new MemCommentsFs()
+    const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: DATA_DIR, fs })
+    expect(store.path()).toBe(commentsFile)
+    expect(store.load()).toEqual([])
+  })
+
+  it('主文件缺失但有旧固定名 tmp → comments_store_corrupt（含残留文件名）', () => {
+    const fs = new MemCommentsFs()
+    fs.files.set(`${commentsFile}.tmp`, '{}')
+    const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: DATA_DIR, fs })
+    const err = expectCorrupt(() => store.load(), /comments\.json\.tmp/)
+    expect(err.code).toBe('comments_store_corrupt')
+  })
+
+  it('主文件缺失但有进程唯一 stray tmp（readdir 扫描）→ comments_store_corrupt', () => {
+    const fs = new MemCommentsFs()
+    fs.readdirSync = () => ['comments.json.123-abcd-ef.tmp', 'notes.txt']
+    const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: DATA_DIR, fs })
+    expectCorrupt(() => store.load(), /comments\.json\.123-abcd-ef\.tmp/)
+  })
+
+  it('readdir 失败 → 残留扫描返回空（不因目录不可读误判损坏）', () => {
+    const fs = new MemCommentsFs()
+    fs.readdirSync = () => {
+      throw new Error('ENOENT')
+    }
+    const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: DATA_DIR, fs })
+    expect(store.load()).toEqual([])
+  })
+
+  it('lstat 非普通文件 → comments_store_corrupt', () => {
+    const fs = new MemCommentsFs()
+    fs.files.set(commentsFile, JSON.stringify({ schemaVersion: 1, threads: [] }))
+    fs.lstatSync = () => ({ isFile: () => false })
+    const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: DATA_DIR, fs })
+    expectCorrupt(() => store.load(), /不是普通文件/)
+  })
+
+  it('非法 JSON → comments_store_corrupt', () => {
+    const fs = new MemCommentsFs()
+    fs.files.set(commentsFile, '{oops')
+    const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: DATA_DIR, fs })
+    expectCorrupt(() => store.load(), /非法 JSON/)
+  })
+
+  it('根不是对象 / schemaVersion 未知 / threads 不是数组 → 各自可读错误', () => {
+    const cases: Array<{ raw: string; pattern: RegExp }> = [
+      { raw: '[]', pattern: /根不是对象/ },
+      { raw: '123', pattern: /根不是对象/ },
+      { raw: JSON.stringify({ schemaVersion: 2, threads: [] }), pattern: /未知 comments\.json schemaVersion: 2/ },
+      { raw: JSON.stringify({ schemaVersion: 1, threads: {} }), pattern: /threads 不是数组/ },
+    ]
+    for (const { raw, pattern } of cases) {
+      const fs = new MemCommentsFs()
+      fs.files.set(commentsFile, raw)
+      const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: DATA_DIR, fs })
+      expectCorrupt(() => store.load(), pattern)
+    }
+  })
+
+  it('会话树已删（sessionRootExists false）→ save 抛 SessionDeletedError 且不重建目录', () => {
+    const fs = new MemCommentsFs()
+    const writes: string[] = []
+    const originalWrite = fs.writeFileSync.bind(fs)
+    fs.writeFileSync = (p: string, content: string) => {
+      writes.push(p)
+      originalWrite(p, content)
+    }
+    fs.sessionRootExists = () => false
+    const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: DATA_DIR, fs })
+    let caught: unknown
+    try {
+      store.save([sampleThread])
+    } catch (e) {
+      caught = e
+    }
+    expect(caught).toBeInstanceOf(SessionDeletedError)
+    expect((caught as SessionDeletedError).code).toBe('session_not_found')
+    expect(writes).toEqual([])
+    expect(fs.files.has(commentsFile)).toBe(false)
+  })
+
+  it('默认 fs（真实磁盘 mkdtemp）save → load 往返；删主文件留 stray tmp → corrupt', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'taiji-comments-store-'))
+    try {
+      mkdirSync(pathDirname(getSessionCommentsDir(SID_STORE, tmp)), { recursive: true })
+      const store = new DesignCommentsStore({ sessionId: SID_STORE, dataDir: tmp })
+      store.save([sampleThread])
+      expect(store.load()).toEqual([sampleThread])
+      // 主文件缺失 + stray tmp：默认 fs 的 readdirSync 路径
+      rmSync(store.path())
+      writeFileSync(`${store.path()}.999-abcd.tmp`, '{}', 'utf8')
+      expectCorrupt(() => store.load(), /comments\.json\.999-abcd\.tmp/)
+    } finally {
+      rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+})
+
+// ── coverage: adapter 错误分支 / 回执边界 / 动作矩阵 ────────────────
+describe('DesignCommentAdapter 错误分支与回执边界', () => {
+  function makeAdapterWithFs(fs: MemCommentsFs, sendDelivery?: DesignCommentAdapterOptions['sendDelivery']) {
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs, sendDelivery })
+    adapter.setRevisionResolver(async () => 'r1')
+    return adapter
+  }
+
+  it('默认 sendDelivery（未配置）→ 受理后经 receiptSink 回 rejected(delivery_dispatcher_not_configured)', async () => {
+    const fs = new MemCommentsFs()
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs })
+    adapter.setRevisionResolver(async () => 'r1')
+    const receipt = new Promise<DeliveryReceipt>((resolve) => {
+      adapter.setReceiptSink(async (r) => {
+        resolve(r)
+      })
+    })
+    const add = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in add)) throw new Error('add failed')
+    const deliver = await adapter.execute({ type: 'deliver', key: KEY, threadId: add.thread.threadId })
+    expect('accepted' in deliver).toBe(true)
+    const r = await receipt
+    expect(r.status).toBe('rejected')
+    expect(r.reason).toBe('delivery_dispatcher_not_configured')
+  })
+
+  it('sendDelivery 抛 Error / 非 Error → reject 原因取消息文本；markDispatchedSink 失败被吞', async () => {
+    for (const [thrown, expected] of [[new Error('network down'), 'network down'], ['string failure', 'string failure']] as const) {
+      const fs = new MemCommentsFs()
+      const adapter = makeAdapterWithFs(fs, async () => {
+        throw thrown
+      })
+      const receipt = new Promise<DeliveryReceipt>((resolve) => {
+        adapter.setReceiptSink(async (r) => {
+          resolve(r)
+        })
+      })
+      const add = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+      if (!('thread' in add)) throw new Error('add failed')
+      await adapter.execute({ type: 'deliver', key: KEY, threadId: add.thread.threadId })
+      const r = await receipt
+      expect(r.status).toBe('rejected')
+      expect(r.reason).toBe(expected)
+    }
+    // 发送成功但 markDispatchedSink 失败：catch 吞掉不产生 unhandled rejection
+    const fsOk = new MemCommentsFs()
+    const adapterOk = makeAdapterWithFs(fsOk, async () => ({ ok: true }))
+    adapterOk.setMarkDispatchedSink(async () => {
+      throw new Error('sink failure')
+    })
+    const addOk = await adapterOk.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in addOk)) throw new Error('add failed')
+    const delivered = await adapterOk.execute({ type: 'deliver', key: KEY, threadId: addOk.thread.threadId })
+    expect('accepted' in delivered).toBe(true)
+    const cur = (await adapterOk.get(SID, addOk.thread.threadId))!
+    expect(cur.deliveries[0]!.status).toBe('accepted')
+  })
+
+  it('store 损坏：execute 返回 comments_store_corrupt（含修复路径）；list / onDeliveryReceipt 抛错；onTurnEnded 吞掉', async () => {
+    const fs = new MemCommentsFs()
+    const file = join(getSessionCommentsDir(SID, '/virtual'), 'comments.json')
+    fs.files.set(file, '{broken')
+    const adapter = new DesignCommentAdapter({ dataDir: '/virtual', fs })
+    const res = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    expect('error' in res && res.error.code).toBe('comments_store_corrupt')
+    if ('error' in res) expect(res.error.recover).toContain('comments.json')
+    await expect(adapter.list(SID)).rejects.toMatchObject({ code: 'comments_store_corrupt' })
+    await expect(
+      adapter.onDeliveryReceipt({ sessionId: SID, threadId: 'th-1', deliveryId: 'u-1', status: 'delivered' }),
+    ).rejects.toMatchObject({ code: 'comments_store_corrupt' })
+    await expect(adapter.onTurnEnded(SID)).resolves.toBeUndefined()
+  })
+
+  it('非法 sessionId：execute / onTurnEnded 原样上抛（非 corrupt 分支）', async () => {
+    const adapter = makeAdapterWithFs(new MemCommentsFs())
+    await expect(
+      adapter.execute({ type: 'add', key: { ...KEY, sessionId: 'bad/sid' }, anchor: { kind: 'element', selector: '#a' }, body: 'b' }),
+    ).rejects.toThrow('invalid sessionId')
+    await expect(adapter.onTurnEnded('bad/sid')).rejects.toThrow('invalid sessionId')
+  })
+
+  it('onDeliveryReceipt 未知线程 / 未知 deliveryId 静默忽略；非 active 回执只记记录不改状态', async () => {
+    const fs = new MemCommentsFs()
+    const adapter = makeAdapterWithFs(fs, async () => ({ ok: true }))
+    const add = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in add)) throw new Error('add failed')
+    const threadId = add.thread.threadId
+    await expect(
+      adapter.onDeliveryReceipt({ sessionId: SID, threadId: 'th-missing', deliveryId: 'u-1', status: 'delivered' }),
+    ).resolves.toBeUndefined()
+    await expect(
+      adapter.onDeliveryReceipt({ sessionId: SID, threadId, deliveryId: 'u-missing', status: 'delivered' }),
+    ).resolves.toBeUndefined()
+
+    // 非 active 回执：预置一条非 active 的 accepted 记录（active 指向另一条）
+    const fs2 = new MemCommentsFs()
+    const file2 = join(getSessionCommentsDir(SID, '/virtual'), 'comments.json')
+    const preloaded: CommentThread = {
+      ...KEY,
+      threadId: 'th-non-active',
+      anchor: { kind: 'element', selector: '#a' },
+      baseRevision: 'r1',
+      body: 'b',
+      author: 'user',
+      state: 'applying',
+      replies: [],
+      deliveries: [
+        { deliveryId: 'u-old', status: 'accepted', at: 1, dispatched: true },
+        { deliveryId: 'u-active', status: 'delivered', at: 2, dispatched: true },
+      ],
+      activeDeliveryId: 'u-active',
+      createdAt: 1,
+    }
+    fs2.files.set(file2, JSON.stringify({ schemaVersion: 1, threads: [preloaded] }))
+    const adapter2 = makeAdapterWithFs(fs2, async () => ({ ok: true }))
+    await adapter2.onDeliveryReceipt({ sessionId: SID, threadId: 'th-non-active', deliveryId: 'u-old', status: 'delivered' })
+    const cur = (await adapter2.get(SID, 'th-non-active'))!
+    expect(cur.state).toBe('applying')
+    expect(cur.activeDeliveryId).toBe('u-active')
+    expect(cur.deliveries.find((d) => d.deliveryId === 'u-old')!.status).toBe('delivered')
+  })
+
+  it('active 投递 cancelled 回执 → 回 open + 清 active + 徽标 delivery_cancelled（附 reason）', async () => {
+    const fs = new MemCommentsFs()
+    const adapter = makeAdapterWithFs(fs, async () => ({ ok: true }))
+    const add = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in add)) throw new Error('add failed')
+    const threadId = add.thread.threadId
+    const deliver = await adapter.execute({ type: 'deliver', key: KEY, threadId })
+    if (!('accepted' in deliver)) throw new Error('deliver failed')
+    await adapter.onDeliveryReceipt({
+      sessionId: SID,
+      threadId,
+      deliveryId: deliver.accepted.deliveryId,
+      status: 'cancelled',
+      reason: '用户取消',
+    })
+    const cur = (await adapter.get(SID, threadId))!
+    expect(cur.state).toBe('open')
+    expect(cur.activeDeliveryId).toBeNull()
+    const view = adapter.view(cur)
+    expect(view.badgeKey).toBe('delivery_cancelled')
+    expect(view.deliveryReason).toBe('用户取消')
+  })
+
+  it('list(sessionId, key) 按 providerId/artifactId/sessionId 过滤', async () => {
+    const fs = new MemCommentsFs()
+    const adapter = makeAdapterWithFs(fs, async () => ({ ok: true }))
+    await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    await adapter.execute({
+      type: 'add',
+      key: { ...KEY, artifactId: `${SID}/other.html` },
+      anchor: { kind: 'element', selector: '#a' },
+      body: 'b',
+    })
+    const filtered = await adapter.list(SID, KEY)
+    expect(filtered).toHaveLength(1)
+    expect(filtered[0]!.artifactId).toBe(KEY.artifactId)
+    expect(await adapter.list(SID, { ...KEY, sessionId: 'other-session' })).toHaveLength(0)
+  })
+
+  it('ownership_mismatch：同会话不同 artifactId 走 ownCheck；已知其它会话损坏不阻断归属判定', async () => {
+    const fs = new MemCommentsFs()
+    const sidBad = 'sid-comments-bad'
+    const badPath = join(getSessionCommentsDir(sidBad, '/virtual'), 'comments.json')
+    fs.files.set(badPath, '{bad')
+    const adapter = makeAdapterWithFs(fs, async () => ({ ok: true }))
+    const add = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in add)) throw new Error('add failed')
+    const threadId = add.thread.threadId
+    const wrongArtifact = await adapter.execute({
+      type: 'deliver',
+      key: { ...KEY, artifactId: `${SID}/other.html` },
+      threadId,
+    })
+    expect('error' in wrongArtifact && wrongArtifact.error.code).toBe('ownership_mismatch')
+
+    // 其它会话 store 损坏进入 knownSessions（list 抛错但会话已登记）
+    await expect(adapter.list(sidBad)).rejects.toMatchObject({ code: 'comments_store_corrupt' })
+    const unknownThread = await adapter.execute({ type: 'respond', key: KEY, threadId: 'th-missing', verdict: 'adopted' })
+    expect('error' in unknownThread && unknownThread.error.code).toBe('thread_not_found')
+  })
+
+  it('action 矩阵：resend 非 applying 拒绝 / applying 受理；未知 action；resolved 上 resolve 拒绝', async () => {
+    const fs = new MemCommentsFs()
+    const adapter = makeAdapterWithFs(fs, async () => ({ ok: true }))
+    const add = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in add)) throw new Error('add failed')
+    const threadId = add.thread.threadId
+
+    const resendOpen = await adapter.execute({ type: 'action', key: KEY, threadId, actionId: 'resend' })
+    expect('error' in resendOpen && resendOpen.error.code).toBe('invalid_transition')
+
+    const unknownAction = await adapter.execute({ type: 'action', key: KEY, threadId, actionId: 'bogus' })
+    expect('error' in unknownAction && unknownAction.error.code).toBe('invalid_transition')
+    if ('error' in unknownAction) expect(unknownAction.error.recover).toContain('未知动作 bogus')
+
+    const deliver = await adapter.execute({ type: 'deliver', key: KEY, threadId })
+    if (!('accepted' in deliver)) throw new Error('deliver failed')
+    await adapter.onDeliveryReceipt({
+      sessionId: SID,
+      threadId,
+      deliveryId: deliver.accepted.deliveryId,
+      status: 'delivered',
+    })
+    // applying 态再次 deliver 拒绝（重发走 resend）
+    const deliverAgain = await adapter.execute({ type: 'deliver', key: KEY, threadId })
+    expect('error' in deliverAgain && deliverAgain.error.code).toBe('invalid_transition')
+    // applying 态 action resend → 受理新投递
+    const resendApplying = await adapter.execute({ type: 'action', key: KEY, threadId, actionId: 'resend' })
+    expect('accepted' in resendApplying).toBe(true)
+
+    // respond → needs_review，然后 resolve（清 activeDeliveryId + turnEndedFlags）
+    const responded = await adapter.execute({ type: 'respond', key: KEY, threadId, verdict: 'adopted' })
+    if (!('thread' in responded)) throw new Error('respond failed')
+    expect(responded.thread.state).toBe('needs_review')
+    const resolved = await adapter.execute({ type: 'action', key: KEY, threadId, actionId: 'resolve' })
+    if (!('thread' in resolved)) throw new Error('resolve failed')
+    expect(resolved.thread.state).toBe('resolved')
+    expect(resolved.thread.activeDeliveryId).toBeNull()
+
+    // resolved 上 resolve：canTransition catch → invalid_transition
+    const again = await adapter.execute({ type: 'action', key: KEY, threadId, actionId: 'resolve' })
+    expect('error' in again && again.error.code).toBe('invalid_transition')
+  })
+
+  it('markDispatched：未知线程/未知 delivery 无写；非法会话被兜底（warn 留痕）', async () => {
+    const fs = new MemCommentsFs()
+    const adapter = makeAdapterWithFs(fs, async () => ({ ok: true }))
+    const add = await adapter.execute({ type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    if (!('thread' in add)) throw new Error('add failed')
+    const threadId = add.thread.threadId
+    await expect(adapter.markDispatched(SID, 'th-missing', 'u-1')).resolves.toBeUndefined()
+    await expect(adapter.markDispatched(SID, threadId, 'u-missing')).resolves.toBeUndefined()
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    try {
+      await expect(adapter.markDispatched('bad/sid', threadId, 'u-1')).resolves.toBeUndefined()
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+})
+
+
+// ── coverage: CommentService 编排全分支（adapter 路由 / 队列释放 / 回执桥 / 回查） ──
+describe('CommentService 编排分支（list 错误 / execute 错误包装 / 回执桥 / settled 回查）', () => {
+  function makeFakeAdapter(id: string, overrides: Record<string, unknown> = {}) {
+    const adapter = {
+      providerId: id,
+      list: vi.fn(async () => [] as CommentThread[]),
+      get: vi.fn(async () => null as CommentThread | null),
+      view: vi.fn(() => ({ badgeKey: 'pending_send', pendingResponse: false, turnEndedAfterDelivery: false, actions: [] })),
+      execute: vi.fn(async () => ({ thread: svcThread('th-fake') })),
+      onDeliveryReceipt: vi.fn(async () => undefined),
+      onTurnEnded: vi.fn(async () => undefined),
+      markDispatched: vi.fn(async () => undefined),
+      ...overrides,
+    }
+    return adapter
+  }
+
+  function svcThread(threadId: string, deliveries: CommentThread['deliveries'] = []): CommentThread {
+    return {
+      ...KEY,
+      threadId,
+      anchor: { kind: 'element', selector: '#a' },
+      baseRevision: 'r1',
+      body: 'b',
+      author: 'user',
+      state: 'open',
+      replies: [],
+      deliveries,
+      activeDeliveryId: null,
+      createdAt: 1,
+    }
+  }
+
+  it('getAdapter 命中/未命中；execute key.sessionId 分叉 → ownership_mismatch 零调用；notifyChanged 抛错被吞', async () => {
+    const svc = new CommentService()
+    const adapter = makeFakeAdapter('file')
+    svc.registerAdapter(adapter as never)
+    expect(svc.getAdapter('file' as never)).toBe(adapter)
+    expect(svc.getAdapter('plan-document' as never)).toBeUndefined()
+
+    const mismatch = await svc.execute(SID, { type: 'add', key: { ...KEY, sessionId: 'other' }, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    expect('error' in mismatch && mismatch.error.code).toBe('ownership_mismatch')
+    expect(adapter.execute).not.toHaveBeenCalled()
+
+    // 状态变化触发广播，但广播回调抛错不影响事务结果
+    const thread = svcThread('th-b')
+    adapter.list = vi.fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([thread])
+    adapter.execute = vi.fn(async () => ({ thread }))
+    svc.setOnChanged(() => {
+      throw new Error('broadcast down')
+    })
+    const res = await svc.execute(SID, { type: 'add', key: KEY, anchor: { kind: 'element', selector: '#a' }, body: 'b' })
+    expect('thread' in res).toBe(true)
+  })
+
+  it('list：adapter 抛错落 error（误带 code / 无 code 兜底 comments_store_corrupt）；带 key 只查目标 provider', async () => {
+    const svc = new CommentService()
+    const bad = makeFakeAdapter('plan-document', {
+      list: vi.fn(async () => {
+        throw Object.assign(new Error('disk gone'), { code: 'EACCES' })
+      }),
+    })
+    svc.registerAdapter(bad as never)
+    const res = await svc.list(SID)
+    expect(res.error).toEqual({ code: 'EACCES', recover: expect.stringContaining('disk gone') })
+
+    const svc2 = new CommentService()
+    const plainBad = makeFakeAdapter('plan-document', {
+      list: vi.fn(async () => {
+        throw new Error('plain failure')
+      }),
+    })
+    svc2.registerAdapter(plainBad as never)
+    const res2 = await svc2.list(SID)
+    expect(res2.error?.code).toBe('comments_store_corrupt')
+    expect(res2.error?.recover).toContain('plain failure')
+
+    const good = makeFakeAdapter('file', { list: vi.fn(async () => [svcThread('th-1')]) })
+    svc2.registerAdapter(good as never)
+    const keyed = await svc2.list(SID, KEY)
+    expect(good.list).toHaveBeenCalledWith(SID, KEY)
+    expect(good.view).toHaveBeenCalledTimes(1)
+    expect(keyed.threads).toHaveLength(1)
+  })
+
+  it('execute 适配器抛错：词表内 code 透传；无 code 包装 comments_store_corrupt 并并入 errno', async () => {
+    const svc = new CommentService()
+    const coded = makeFakeAdapter('file', {
+      execute: vi.fn(async () => {
+        throw Object.assign(new Error('conflict detail'), { code: 'delivery_conflict' })
+      }),
+    })
+    svc.registerAdapter(coded as never)
+    const r1 = await svc.execute(SID, { type: 'deliver', key: KEY, threadId: 'th-1' })
+    expect(r1).toEqual({ error: { code: 'delivery_conflict', recover: 'conflict detail' } })
+
+    const errno = makeFakeAdapter('file', {
+      execute: vi.fn(async () => {
+        throw Object.assign(new Error('permission denied'), { errno: -13 })
+      }),
+    })
+    const svc2 = new CommentService()
+    svc2.registerAdapter(errno as never)
+    const r2 = await svc2.execute(SID, { type: 'deliver', key: KEY, threadId: 'th-1' })
+    expect('error' in r2 && r2.error.code).toBe('comments_store_corrupt')
+    if ('error' in r2) expect(r2.error.recover).toContain('errno=-13')
+  })
+
+  it('markDispatched 队列步 reject 后释放队列（前序失败不阻断后续任务）', async () => {
+    const svc = new CommentService()
+    let calls = 0
+    const adapter = makeFakeAdapter('file', {
+      markDispatched: vi.fn(async () => {
+        calls += 1
+        if (calls === 1) throw new Error('write fail')
+      }),
+    })
+    svc.registerAdapter(adapter as never)
+    // 不先 await 第一条：第二条入队时前序链条仍在（覆盖 prev.catch 恢复路径）
+    const p1 = svc.markDispatched('file' as never, SID, 'th-1', 'u-1')
+    const p2 = svc.markDispatched('file' as never, SID, 'th-1', 'u-1')
+    await expect(p1).rejects.toThrow('write fail')
+    await expect(p2).resolves.toBeUndefined()
+    expect(adapter.markDispatched).toHaveBeenCalledTimes(2)
+    expect(adapter.markDispatched).toHaveBeenCalledWith(SID, 'th-1', 'u-1')
+  })
+
+  it('onDeliveryReceipt：adapter.get 抛错跳过并继续路由；全部未知 → ok:true 零写入（warn 留痕）', async () => {
+    const svc = new CommentService()
+    const throwing = makeFakeAdapter('plan-document', {
+      get: vi.fn(async () => {
+        throw new Error('store boom')
+      }),
+    })
+    const thread = svcThread('th-1')
+    const good = makeFakeAdapter('file', { get: vi.fn(async () => thread) })
+    svc.registerAdapter(throwing as never)
+    svc.registerAdapter(good as never)
+    const receipt: DeliveryReceipt = { sessionId: SID, threadId: 'th-1', deliveryId: 'u-1', status: 'delivered' }
+    const res = await svc.onDeliveryReceipt(receipt)
+    expect(res).toEqual({ ok: true })
+    expect(good.onDeliveryReceipt).toHaveBeenCalledWith(receipt)
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    try {
+      const svc2 = new CommentService()
+      svc2.registerAdapter(makeFakeAdapter('file', { get: vi.fn(async () => null) }) as never)
+      const res2 = await svc2.onDeliveryReceipt(receipt)
+      expect(res2).toEqual({ ok: true })
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('onSettledText：无标记早退；无 owner 记 warn 跳过；损坏 adapter 跳过、命中者收 delivered 回执', async () => {
+    const svc = new CommentService()
+    const adapter = makeFakeAdapter('file')
+    svc.registerAdapter(adapter as never)
+    await svc.onSettledText(SID, 'no marker text', 'delivered')
+    expect(adapter.list).not.toHaveBeenCalled()
+
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    try {
+      await svc.onSettledText(SID, `x ${commentDeliveryMarker('u-missing')} y`, 'delivered')
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+
+    const svc2 = new CommentService()
+    const broken = makeFakeAdapter('plan-document', {
+      list: vi.fn(async () => {
+        throw new Error('corrupt')
+      }),
+    })
+    const ownerThread = svcThread('th-own', [{ deliveryId: 'u-own', status: 'accepted', at: 1 }])
+    const owner = makeFakeAdapter('file', { list: vi.fn(async () => [ownerThread]) })
+    svc2.registerAdapter(broken as never)
+    svc2.registerAdapter(owner as never)
+    await svc2.onSettledText(SID, `prefix ${commentDeliveryMarker('u-own')} suffix`, 'delivered', 'ok')
+    expect(owner.onDeliveryReceipt).toHaveBeenCalledWith({
+      sessionId: SID,
+      threadId: 'th-own',
+      deliveryId: 'u-own',
+      status: 'delivered',
+      reason: 'ok',
+    })
+  })
+
+  it('onDeliveryRejected：owner 命中投 rejected 回执；无 owner 静默返回', async () => {
+    const svc = new CommentService()
+    const adapter = makeFakeAdapter('file', { list: vi.fn(async () => [svcThread('th-r', [{ deliveryId: 'u-r', status: 'accepted', at: 1 }])]) })
+    svc.registerAdapter(adapter as never)
+    await svc.onDeliveryRejected(SID, 'u-r', 'send failed')
+    expect(adapter.onDeliveryReceipt).toHaveBeenCalledWith({
+      sessionId: SID,
+      threadId: 'th-r',
+      deliveryId: 'u-r',
+      status: 'rejected',
+      reason: 'send failed',
+    })
+
+    const svc2 = new CommentService()
+    const empty = makeFakeAdapter('file', { list: vi.fn(async () => []) })
+    svc2.registerAdapter(empty as never)
+    await svc2.onDeliveryRejected(SID, 'u-unknown', 'x')
+    expect(empty.onDeliveryReceipt).not.toHaveBeenCalled()
+  })
+
+  it('onTurnEnded：单 adapter 抛错仅 warn，其余 adapter 照常执行', async () => {
+    const svc = new CommentService()
+    const failing = makeFakeAdapter('plan-document', {
+      onTurnEnded: vi.fn(async () => {
+        throw new Error('turn-end failed')
+      }),
+    })
+    const ok = makeFakeAdapter('file')
+    svc.registerAdapter(failing as never)
+    svc.registerAdapter(ok as never)
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    try {
+      await svc.onTurnEnded(SID)
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+    expect(ok.onTurnEnded).toHaveBeenCalledWith(SID)
+  })
+})

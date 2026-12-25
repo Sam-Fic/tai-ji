@@ -29,7 +29,7 @@
  *   - 重试：crash.html 页 `document.getElementById('retry').click()`（main 世界）→
  *     /json/list 页面 URL 回到应用源（dev = 原 http 源 / prod = file: 产物）+
  *     `#app` 有子节点（Vue 重新挂载）；
- *   - journal 链（<dataDir>/logs/crashes/main.jsonl，appendFileSync 同步落盘）：
+ *   - 运行日志链（<dataDir>/logs/crashes/main.jsonl，appendFileSync 同步落盘）：
  *     crash / error-page-entered / recovered 三类事件各新增 ≥ 5 行；
  *   - minidump：递归对比 <dataDir>/crash-dumps 下 .dmp 集合，新增文件经 tsx 子进程
  *     驱动真实 parseMinidumpAnnotations（apps/electron/main/diagnostics/
@@ -161,8 +161,8 @@ async function findCrashContextId (cdp) {
   }
 }
 
-// ── journal 与 minidump 对比 ────────────────────────────────────────────────
-function countJournalEvents (dataDir, event) {
+// ── 运行日志与 minidump 对比 ────────────────────────────────────────────────
+function countRunLogEvents (dataDir, event) {
   const f = path.join(dataDir, 'logs', 'crashes', 'main.jsonl')
   let text = ''
   try { text = fs.readFileSync(f, 'utf8') } catch { return 0 }
@@ -255,10 +255,10 @@ else {
 
 const dumpRoot = path.join(inst.dataDir, 'crash-dumps')
 const dumpsBefore = listDumps(dumpRoot)
-const journalBefore = {
-  crash: countJournalEvents(inst.dataDir, 'crash'),
-  entered: countJournalEvents(inst.dataDir, 'error-page-entered'),
-  recovered: countJournalEvents(inst.dataDir, 'recovered'),
+const runLogBefore = {
+  crash: countRunLogEvents(inst.dataDir, 'crash'),
+  entered: countRunLogEvents(inst.dataDir, 'error-page-entered'),
+  recovered: countRunLogEvents(inst.dataDir, 'recovered'),
 }
 
 // 连续崩溃循环：注入 → main 存活 → crash.html 可见 → 重试 → 应用源回归
@@ -275,7 +275,7 @@ for (let i = 1; i <= crashCount; i++) {
     // （polyfill 不落全局，两世界探 capability 皆缺）。同族替代 = 主世界 V8 OOM：
     // 无界分配 → V8 heap limit → abort → render-process-gone（reason=oom），与
     // Stage 0 场景同崩溃类（F3 主错误页验收的就是 OOM 族崩溃恢复链），恢复链断言不受
-    // 注入方式影响（main 存活 / crash.html / retry / journal / minidump ptype 全部同口径）。
+    // 注入方式影响（main 存活 / crash.html / retry / 运行日志 / minidump ptype 全部同口径）。
     console.log('[t20] preload 世界无 process.crash（沙箱 polyfill），改用主世界 V8 OOM 注入')
     cdp.send('Runtime.evaluate', {
       expression: '(function leak(){ const a = []; for (;;) { a.push(new Array(1e6).fill(0x41)); } })()',
@@ -346,26 +346,26 @@ for (let i = 1; i <= crashCount; i++) {
   console.log(`[t20] 第 ${i}/${crashCount} 次重试恢复：页面回应用源，#app 已重新挂载`)
 }
 
-// 终态：main PID 未变（没重启）且存活 + journal 三类事件各 ≥ crashes 次 + 零 browser dump
+// 终态：main PID 未变（没重启）且存活 + 运行日志三类事件各 ≥ crashes 次 + 零 browser dump
 if (!pidAlive(mainPid)) {
   console.error(`[t20] 收尾时 main PID ${mainPid} 已死亡`); process.exit(1)
 }
 console.log(`[t20] main PID ${mainPid} 全程未变且存活（${crashCount}/${crashCount} 次崩溃）`)
 
-const journalAfter = {
-  crash: countJournalEvents(inst.dataDir, 'crash'),
-  entered: countJournalEvents(inst.dataDir, 'error-page-entered'),
-  recovered: countJournalEvents(inst.dataDir, 'recovered'),
+const runLogAfter = {
+  crash: countRunLogEvents(inst.dataDir, 'crash'),
+  entered: countRunLogEvents(inst.dataDir, 'error-page-entered'),
+  recovered: countRunLogEvents(inst.dataDir, 'recovered'),
 }
-const journalProblems = []
-if (journalAfter.crash - journalBefore.crash < crashCount) journalProblems.push(`crash 新增 ${journalAfter.crash - journalBefore.crash}`)
-if (journalAfter.entered - journalBefore.entered < crashCount) journalProblems.push(`error-page-entered 新增 ${journalAfter.entered - journalBefore.entered}`)
-if (journalAfter.recovered - journalBefore.recovered < crashCount) journalProblems.push(`recovered 新增 ${journalAfter.recovered - journalBefore.recovered}`)
-if (journalProblems.length > 0) {
-  console.error(`[t20] crashes/main.jsonl 事件链不完整：${journalProblems.join('; ')}（期望各 ≥ ${crashCount}）`)
+const runLogProblems = []
+if (runLogAfter.crash - runLogBefore.crash < crashCount) runLogProblems.push(`crash 新增 ${runLogAfter.crash - runLogBefore.crash}`)
+if (runLogAfter.entered - runLogBefore.entered < crashCount) runLogProblems.push(`error-page-entered 新增 ${runLogAfter.entered - runLogBefore.entered}`)
+if (runLogAfter.recovered - runLogBefore.recovered < crashCount) runLogProblems.push(`recovered 新增 ${runLogAfter.recovered - runLogBefore.recovered}`)
+if (runLogProblems.length > 0) {
+  console.error(`[t20] crashes/main.jsonl 事件链不完整：${runLogProblems.join('; ')}（期望各 ≥ ${crashCount}）`)
   process.exit(1)
 }
-console.log(`[t20] journal 事件链完整：crash/error-page-entered/recovered 各新增 ≥ ${crashCount}`)
+console.log(`[t20] 运行日志事件链完整：crash/error-page-entered/recovered 各新增 ≥ ${crashCount}`)
 
 const dumpsAfter = listDumps(dumpRoot)
 const newDumps = [...dumpsAfter].filter((d) => !dumpsBefore.has(d))

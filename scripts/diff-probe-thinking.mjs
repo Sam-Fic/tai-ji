@@ -80,7 +80,15 @@ registerHooks({
       try {
         return nextResolve(`${specifier}.ts`, context)
       } catch {
-        // 目录 import / 真实产物存在时回退原解析
+        // 精确 .ts 不存在（目录 import / 真实产物存在）时继续目录分支或回退原解析
+      }
+      // bundler 语义的目录导入（如 shared/src 的 './artifact-bridge' → 目录含 index.ts）：
+      // Node 严格 ESM 拒绝目录导入（ERR_UNSUPPORTED_DIR_IMPORT），补目录约定解析
+      // <dir>/index.ts；仍失败才回退原解析。
+      try {
+        return nextResolve(`${specifier}/index.ts`, context)
+      } catch {
+        // 非目录或目录无 index.ts 时回退原解析
       }
     }
     return nextResolve(specifier, context)

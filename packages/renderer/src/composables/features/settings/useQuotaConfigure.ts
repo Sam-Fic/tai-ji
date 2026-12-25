@@ -613,7 +613,7 @@ const FAILURE_KINDS: Record<QuotaFetchFailureReason, QuotaFailureKind> = {
    * 参数构造严格按 §7.2 细节 4 的构造表；credentialSource 恒由 payload 显式值落盘，**写侧禁用**
    * resolveQuotaCredentialSource 推断——该函数是**显式值优先**（`quota?.credentialSource ?? …`），
    * `incoming ?? resolve(...)` 只在 incoming 为 undefined 时触发，不会覆盖显式值。真实危害是把
-   * **未设置的字段物化成推断值**：会在磁盘写入用户从未选择过的来源，此后该 provider 不再跟随推断
+   * **未设置的字段固化成推断值**：会在磁盘写入用户从未选择过的来源，此后该 provider 不再跟随推断
    * （专属 Key 被清后读侧本应回落 provider，冻结的显式值会把查询带向 no-credential）。
    * 危害与禁令的完整表述见 quota-types.ts 的 resolveQuotaCredentialSource JSDoc（SSOT）。
    *

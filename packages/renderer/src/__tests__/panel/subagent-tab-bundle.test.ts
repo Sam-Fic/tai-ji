@@ -25,12 +25,10 @@ import { createPinia, setActivePinia } from 'pinia'
 import { computed, defineComponent, h, ref } from 'vue'
 import { useChatStore } from '@/stores/chat'
 import { useSubagentStore, subagentVirtualId } from '@/stores/subagent'
-import { useWorkflowStore } from '@/stores/workflow'
 import { usePanelStore, ROOT_PANEL_ID } from '@/stores/panel'
-import { agentCallVirtualId } from '@taiji/shared'
 import { openSubagent, bindDrawerSessionId, _resetDrawerForTest } from '@taiji/core/domain/drawer'
 import SubagentTab from '@/components/panel/SubagentTab.vue'
-import type { Message, SubagentRecord, WorkflowAgentCall } from '@taiji/shared'
+import type { Message, Subagent } from '@taiji/shared'
 import * as events from '@taiji/core/transport/api'
 import { useSubagentComposerLane } from '@/composables/panel/subagent-composer-lane'
 import { useToast } from '@/composables/useToast'
@@ -44,7 +42,6 @@ vi.mock('@taiji/core/transport/api/domains/session', () => ({
   subagentAction: vi.fn().mockResolvedValue(undefined),
   getSubagents: vi.fn().mockResolvedValue({ subagents: [], oversize: false, found: false }),
   getSubagentHistory: vi.fn().mockResolvedValue([]),
-  getAgentCallHistory: vi.fn().mockResolvedValue([]),
   getSubagentStreamState: vi.fn().mockResolvedValue({ found: false, msgSeq: 0, lastDeltaSeq: 0, lines: [] }),
 }))
 vi.mock('@/api', async (importActual) => {
@@ -107,7 +104,7 @@ const MAIN_SID = 's-tab-main'
 const SUB_ID = 'sub-tab-1'
 const VIRTUAL_ID = subagentVirtualId(MAIN_SID, SUB_ID)
 
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: SUB_ID,
     sessionFile: null,
@@ -148,22 +145,27 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     usePanelStore().loadSession(ROOT_PANEL_ID, MAIN_SID)
     vi.stubGlobal('ResizeObserver', NoopResizeObserver)
     HTMLElement.prototype.scrollTo = vi.fn()
-    // records 预置（subagentMeta 标题栏读分区；不依赖 session.subagents 推送）
+    // 子代理预置（subagentMeta 标题栏读分区；不依赖 session.subagents 推送）
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord()])
   })
 
   it('帧先于打开 → 打开即完整：entry 帧写分区 + 快照替换后 DOM 渲染完整对话流', async () => {
     // ① 帧先于 drawer 打开到达（routeInbound 兜底链 → chatStore.applySubagentEntries）
     const chat = useChatStore()
+    // entry id 与快照消息 id 同源（真实 pi entry id 恒在，直读历史同 id 返回）：
+    // seedSubagentHistory 的按 id 去重合并以「live 帧与文件快照同 id」为契约前提，
+    // fixture 必须建模该 id 空间（无 id entry 会派生 e<N> 合成 id，合并时无法去重）。
     chat.applySubagentEntries(VIRTUAL_ID, [
       {
         type: 'message',
+        id: 'uuid-u1',
         parentId: null,
         timestamp: '2026-08-25T00:00:00.000Z',
         message: { role: 'user', content: [{ type: 'text', text: '分析这个仓库' }], timestamp: 1000 },
       },
       {
         type: 'message',
+        id: 'uuid-a1',
         parentId: null,
         timestamp: '2026-08-25T00:00:01.000Z',
         message: { role: 'assistant', content: [{ type: 'text', text: '第一段产出' }], timestamp: 2000 },
@@ -192,6 +194,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     chat.applySubagentEntries(VIRTUAL_ID, [
       {
         type: 'message',
+        id: 'uuid-a2',
         parentId: null,
         timestamp: '2026-08-25T00:00:02.000Z',
         message: { role: 'assistant', content: [{ type: 'text', text: '第二段产出' }], timestamp: 4000 },
@@ -206,7 +209,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  it('恒订阅（R3 消解）：非 running record 打开也注册 stream_delta 双键订阅', async () => {
+  it('恒订阅（R3 消解）：非 running 子代理打开也注册 stream_delta 双键订阅', async () => {
     // 非 running（done）record：旧逻辑 isRunning=false 不订阅；E-4 恒订阅
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
@@ -220,7 +223,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     // 双键订阅（主 sid + 虚拟分区 id，tee 帧 payload.sessionId 归属差异适配）
     expect(events.on).toHaveBeenCalledWith(MAIN_SID, expect.any(Function))
     expect(events.on).toHaveBeenCalledWith(VIRTUAL_ID, expect.any(Function))
-    // [B2 §4.3 触发点①反例] done record 无进行中流 → 不发起接入拉取（稳态冗余 RPC 不发）
+    // [B2 §4.3 触发点①反例] done 子代理无进行中流 → 不发起接入拉取（稳态冗余 RPC 不发）
     expect(sessionApi.getSubagentStreamState).not.toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -238,14 +241,14 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     return call![1] as (msg: { type?: string; payload?: unknown }) => void
   }
 
-  it('接入拉取（触发点①）：running record 打开 → 订阅建立后主动 getSubagentStreamState，详情页正常在场', async () => {
+  it('接入拉取（触发点①）：running 子代理打开 → 订阅建立后主动 getSubagentStreamState，详情页正常在场', async () => {
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
     const wrapper = mountTab()
     try {
       await settle(wrapper)
 
-      // 订阅建立完成后对运行中 record 主动拉取（recordId 口径与 tee 帧一致 = subagentId）
+      // 订阅建立完成后对运行中子代理主动拉取（subagentId 口径与 tee 帧一致 = subagentId）
       expect(sessionApi.getSubagentStreamState).toHaveBeenCalledWith(MAIN_SID, SUB_ID)
       // DOM：拉取响应 found:false（工厂默认）→ 不动作，详情页正常渲染无错误态
       expect(wrapper.find('[data-testid="drawer-subagent-tab"]').exists()).toBe(true)
@@ -257,7 +260,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
 
   it('chunk 帧分派（触发点②③端到端）：干净起步零拉取；跳号触发失步拉取，响应水位收敛后 DOM 无重复文本', async () => {
     // done record：无接入拉取（触发点①不触发，拉取计数零基线、在途去重槽无占用——
-    // running record 的接入拉取在途期间会去重掉并发失步拉取，属 §4.3 既定行为，不在本用例混排）
+    // running 子代理的接入拉取在途期间会去重掉并发失步拉取，属 §4.3 既定行为，不在本用例混排）
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
@@ -270,10 +273,10 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       expect(pulled()).toBe(0) // done record：接入拉取零调用基线
 
       // 干净起步（无状态机 + deltaSeq=0）：直接建状态机追加，不拉取（触发点②反例端到端）
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 0, delta: '首段' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 0, delta: '首段' } })
       await settle(wrapper)
       expect(pulled()).toBe(0)
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 1, delta: '+次段' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 1, delta: '+次段' } })
       await settle(wrapper)
       expect(pulled()).toBe(0)
 
@@ -281,7 +284,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       vi.mocked(sessionApi.getSubagentStreamState).mockResolvedValueOnce({
         found: true, msgSeq: 1, lastDeltaSeq: 3, lines: ['首段+次段', '晚到补齐'],
       })
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 3, delta: '晚到补齐' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 3, delta: '晚到补齐' } })
       await settle(wrapper)
       expect(pulled()).toBe(1)
       expect(sessionApi.getSubagentStreamState).toHaveBeenLastCalledWith(MAIN_SID, SUB_ID)
@@ -306,9 +309,9 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
 
       const handler = streamHandler()
       // chunk 追加 → 清除帧（R 路径携带 msgSeq=1）：置 sealedMsgSeq + finalize
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 0, delta: '定稿正文' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 0, delta: '定稿正文' } })
       await settle(wrapper)
-      handler({ type: 'subagent.stream_delta', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, lines: undefined, msgSeq: 1 } })
+      handler({ type: 'subagent.stream_delta', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, lines: undefined, msgSeq: 1 } })
       await settle(wrapper)
       expect(wrapper.text()).toContain('定稿正文')
 
@@ -316,7 +319,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       vi.mocked(sessionApi.getSubagentStreamState).mockResolvedValueOnce({
         found: true, msgSeq: 1, lastDeltaSeq: 9, lines: ['stale-不应上屏'],
       })
-      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, recordId: SUB_ID, msgSeq: 1, deltaSeq: 5, delta: 'late' } })
+      handler({ type: 'subagent.stream_chunk', payload: { sessionId: VIRTUAL_ID, subagentId: SUB_ID, msgSeq: 1, deltaSeq: 5, delta: 'late' } })
       await settle(wrapper)
       expect(sessionApi.getSubagentStreamState).toHaveBeenCalledTimes(1) // 仅本次失步（无接入拉取）
       const text = wrapper.findAll('[data-testid="turn-stub"]').map((t) => t.text()).join('|')
@@ -337,11 +340,11 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       await settle(wrapper)
 
       const handler = streamHandler()
-      handler({ type: 'subagent.stream_delta', payload: { sessionId: MAIN_SID, recordId: SUB_ID, lines: ['w-全量文本'] } })
+      handler({ type: 'subagent.stream_delta', payload: { sessionId: MAIN_SID, subagentId: SUB_ID, lines: ['w-全量文本'] } })
       await settle(wrapper)
       expect(wrapper.findAll('[data-testid="turn-stub"]').map((t) => t.text()).join('|')).toContain('w-全量文本')
 
-      handler({ type: 'subagent.stream_delta', payload: { sessionId: MAIN_SID, recordId: SUB_ID, lines: undefined } })
+      handler({ type: 'subagent.stream_delta', payload: { sessionId: MAIN_SID, subagentId: SUB_ID, lines: undefined } })
       await settle(wrapper)
       expect(sessionApi.getSubagentStreamState).not.toHaveBeenCalled()
     } finally {
@@ -349,7 +352,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     }
   })
 
-  it('DC-8 降级推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 降级提示条立即可见；recordId 过滤', async () => {
+  it('DC-8 降级推送：session.subagentStreamDegraded 帧（主 sid 路由）→ 降级提示条立即可见；subagentId 过滤', async () => {
     // done record：无接入拉取（避免拉取响应 found:false 把降级位覆盖回 false——拉取快照是权威源）
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'done' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
@@ -367,14 +370,14 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
       const bar = () => wrapper.find('[data-testid="subagent-stream-degraded"]')
       expect(bar().exists()).toBe(false)
 
-      // recordId 过滤：非本 record 的降级帧不分派（降级位保持 false）
-      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, recordId: 'sub-other' } })
+      // subagentId 过滤：非本子代理的降级帧不分派（降级位保持 false）
+      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: 'sub-other' } })
       await settle(wrapper)
       expect(bar().exists()).toBe(false)
 
-      // 命中本 record：一次性信号直写降级位 → 提示条可见（无任何 chunk/拉取参与）。
+      // 命中本子代理：一次性信号直写降级位 → 提示条可见（无任何 chunk/拉取参与）。
       // 本文件用真实 i18n（非 key 回显桩）——断言 zh-CN 实文（i18n key 锚见 SubagentTab.degraded.test.ts）
-      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, recordId: SUB_ID } })
+      handler({ type: 'session.subagentStreamDegraded', payload: { sessionId: MAIN_SID, subagentId: SUB_ID } })
       await settle(wrapper)
       expect(bar().exists()).toBe(true)
       expect(bar().text()).toContain('实时流已降级')
@@ -425,7 +428,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  it('停因词：轮收条已写的轮终（running + stopReason=failed，迁移期回落值）→ 有值即渲染', async () => {
+  it('停因词：轮回执已写的轮终（running + stopReason=failed，迁移期回落值）→ 有值即渲染', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({
         status: 'running',
@@ -443,7 +446,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  it('停因词：running（在途轮次无停因）与无 stopReason 的 record → 不渲染停因元素', async () => {
+  it('停因词：running（在途轮次无停因）与无 stopReason 的子代理 → 不渲染停因元素', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'running' })])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
@@ -458,13 +461,13 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  // ── 轮收条事实展示（subagent-observability §3.4 u8：lastRound.failure + 被接管标注）──
+  // ── 轮回执事实展示（subagent-observability §3.4 u8：lastTurn.failure + 被接管标注）──
 
-  it('轮收条失败分类：lastRound.failure 在场 → 标题栏渲染 class.kind 点拼（danger 色档）', async () => {
+  it('轮回执失败分类：lastTurn.failure 在场 → 标题栏渲染 class.kind 点拼（danger 色档）', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({
         status: 'idle',
-        lastRound: {
+        lastTurn: {
           engineStopReason: 'error',
           failure: { class: 'provider', kind: 'rate_limited', retryable: 'conditional', raw: 'rpm 101/100' },
         },
@@ -481,11 +484,11 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  it('轮收条失败分类：user.cancelled → 渲染但落中性档（用户主动中止非失败）', async () => {
+  it('轮回执失败分类：user.cancelled → 渲染但落中性档（用户主动中止非失败）', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({
         status: 'idle',
-        lastRound: {
+        lastTurn: {
           engineStopReason: 'aborted',
           failure: { class: 'user', kind: 'cancelled', retryable: false, raw: 'user aborted' },
         },
@@ -502,9 +505,9 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     wrapper.unmount()
   })
 
-  it('被接管（promptDisposition=handled）→ handled 标注渲染；lastRound 缺省 → 两元素均不渲染', async () => {
+  it('被接管（promptDisposition=handled）→ handled 标注渲染；lastTurn 缺省 → 两元素均不渲染', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
-      makeRecord({ status: 'idle', lastRound: { promptDisposition: 'handled' } }),
+      makeRecord({ status: 'idle', lastTurn: { promptDisposition: 'handled' } }),
     ])
     vi.mocked(sessionApi.getSubagentHistory).mockResolvedValue([])
     openSubagent({ virtualId: VIRTUAL_ID })
@@ -514,7 +517,7 @@ describe('SubagentTab E-4 接入（entry 帧 + 恒订阅）', () => {
     expect(wrapper.find('[data-testid="subagent-lastround-failure"]').exists()).toBe(false)
     wrapper.unmount()
 
-    // lastRound 通道缺省（u3 runtime 产出前恒 undefined）→ 均不占位
+    // lastTurn 通道缺省（u3 runtime 产出前恒 undefined）→ 均不占位
     const wrapper2 = mountTab()
     useSubagentStore().applyRecords(MAIN_SID, [makeRecord({ status: 'idle' })])
     await settle(wrapper2)
@@ -666,7 +669,7 @@ describe('SubagentTab U4：zcode 终态渲染 + 运行中 coarse 提示', () => 
 })
 
 /**
- * 非 pi 终态回填桥（status watch，D2）：运行中打开的 tab 在 record 跨越 running→终态 时经 loadSubagentData 重新拉取一次，
+ * 非 pi 终态回填桥（status watch，D2）：运行中打开的 tab 在子代理跨越 running→终态 时经 loadSubagentData 重新拉取一次，
  * 对话流自动收敛到完整内容。四检查反例（pi 零变化 / vid 切换 / 已终态不二拉）同组守护。
  */
 describe('SubagentTab 非 pi 终态回填（status watch，D2）', () => {
@@ -769,7 +772,7 @@ describe('SubagentTab 非 pi 终态回填（status watch，D2）', () => {
     wrapper.unmount()
   })
 
-  it('打开时已终态 → 首次拉取后推 records（status 不变 done→done）→ 不二次加载', async () => {
+  it('打开时已终态 → 首次拉取后推子代理（status 不变 done→done）→ 不二次加载', async () => {
     useSubagentStore().applyRecords(MAIN_SID, [
       makeRecord({ engine: 'zcode', status: 'done', result: '结果', endedAt: 2000 }),
     ])
@@ -785,71 +788,6 @@ describe('SubagentTab 非 pi 终态回填（status watch，D2）', () => {
     ])
     await settle(wrapper)
     expect(sessionApi.getSubagentHistory).toHaveBeenCalledTimes(1)
-    wrapper.unmount()
-  })
-})
-
-// ── [W0/V8] agentcall 标题 meta 锚定（findAgentCall 消费合并派生视图；显式预期变化：无值 → 有值）──
-// mock 输入按 D2-R3 契约形状（id/agent/slug/status/startedAt/sessionId、phase 可 undefined）；
-// U2 合并派生视图落地后由主 agent 复核真实形状。
-
-describe('SubagentTab [W0/V8] agentcall 标题 meta（findAgentCall 命中合并派生视图行）', () => {
-  beforeEach(() => {
-    setActivePinia(createPinia())
-    vi.clearAllMocks()
-    _resetDrawerForTest()
-    bindDrawerSessionId(ref(MAIN_SID))
-    // [subagent-detail-tabs] tab 分区键 = focusedSessionId（与 drawer 选中态分区同 sid）
-    usePanelStore().loadSession(ROOT_PANEL_ID, MAIN_SID)
-    vi.stubGlobal('ResizeObserver', NoopResizeObserver)
-    HTMLElement.prototype.scrollTo = vi.fn()
-    // findAgentCall 读 panelStore.focusedSessionId（agentcall 两段式虚拟 id 不含 mainSid）
-    usePanelStore().loadSession(ROOT_PANEL_ID, MAIN_SID)
-    useSubagentStore().applyRecords(MAIN_SID, [makeRecord()])
-  })
-
-  /** 种 workflow 分区（applyRecords 已私有化，直写分区 ref——不可变替换触发响应性） */
-  function seedWorkflowRecords(agentCalls: WorkflowAgentCall[]): void {
-    const workflowStore = useWorkflowStore()
-    workflowStore.recordsBySession = new Map(workflowStore.recordsBySession).set(MAIN_SID, [
-      {
-        runId: 'wf-v8',
-        scriptName: 'review-fix-loop',
-        status: 'running',
-        startedAt: new Date().toISOString(),
-        agentCalls,
-        stateFilePath: '',
-      },
-    ])
-  }
-
-  it('盲区窗口 record-only 行已可命中：标题 meta 显示 agent 名（旧形态 agentCalls 空 → 「subagent」兜底）', async () => {
-    seedWorkflowRecords([
-      { id: 0, agent: 'reviewer-1', status: 'running', startedAt: new Date().toISOString(), sessionId: 'acs-v8-1' },
-      { id: 1, agent: 'reviewer-2', status: 'running', startedAt: new Date().toISOString(), sessionId: 'acs-v8-2' },
-    ])
-    vi.mocked(sessionApi.getAgentCallHistory).mockResolvedValue([])
-    openSubagent({ virtualId: agentCallVirtualId('acs-v8-1') })
-
-    const wrapper = mountTab()
-    await settle(wrapper)
-    // 标题栏 agent 名来自 findAgentCall（合并派生视图 record-only 行携带 sessionId + agent）
-    expect(wrapper.text()).toContain('reviewer-1')
-    // 返回按钮已随 drawer workflow tab 删除移除（[2026-10-19]）
-    expect(wrapper.find('[data-testid="drawer-subagent-back"]').exists()).toBe(false)
-    wrapper.unmount()
-  })
-
-  it('无值形态对照：agentCalls 空（盲区旧形态）→ 标题回退「subagent」兜底，不炸', async () => {
-    seedWorkflowRecords([])
-    vi.mocked(sessionApi.getAgentCallHistory).mockResolvedValue([])
-    openSubagent({ virtualId: agentCallVirtualId('acs-v8-none') })
-
-    const wrapper = mountTab()
-    await settle(wrapper)
-    expect(wrapper.find('[data-testid="drawer-subagent-tab"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('subagent')
-    expect(wrapper.text()).not.toContain('reviewer-1')
     wrapper.unmount()
   })
 })
@@ -924,7 +862,7 @@ const MAIN_SID = 's-lane-main'
 const SUB_ID = 'sub-lane-1'
 const VID = subagentVirtualId(MAIN_SID, SUB_ID)
 
-function makeRecord(overrides: Partial<SubagentRecord> = {}): SubagentRecord {
+function makeRecord(overrides: Partial<Subagent> = {}): Subagent {
   return {
     subagentId: SUB_ID,
     sessionFile: null,
@@ -984,7 +922,7 @@ describe('subagent composer 通道', () => {
     expect(subagentAction).not.toHaveBeenCalled()
   })
 
-  it('isStreaming：record 在途（running 且无轮终）= true；中止走 cancel 通道', async () => {
+  it('isStreaming：子代理在途（running 且无轮终）= true；中止走 cancel 通道', async () => {
     const store = useSubagentStore()
     store.applyRecords(MAIN_SID, [makeRecord({ status: 'running' })])
     const lane = useSubagentComposerLane(computed(() => VID))

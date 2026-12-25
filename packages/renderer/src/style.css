@@ -202,13 +202,13 @@
   --proc-tape-rows: 12;
   --proc-tape-row-h: 24px;
   --composer-btn-size: 30px;
-  /* ── 抽屉布局尺寸（drawer-restyle G5/F9）：面板骨架与二级 tab 单源 ──
-     消费方 = DrawerPanel（一级栏左右内边距）/ ItabStrip（二级 tab 条与项）/ 各面板 phead。
-     色彩与字号复用既有 token，本组只补布局尺寸。 */
-  --panel-pad: 16px;           /* 抽屉面板左右内边距（一级栏 / 面板体同源） */
-  --panel-head-h: 48px;        /* 面板 phead 高度 */
-  --itab-strip-h: 44px;        /* 二级 tab 条高度（含底 hairline） */
-  --itab-h: 30px;              /* 二级 tab 项高度 */
+  /* ── 抽屉/浮层布局尺寸（drawer-restyle G5/F9 + overlay-drawer 方案 C 统一）：面板骨架与二级 tab 单源 ──
+     消费方 = DrawerPanel（一级栏）/ ItabStrip（二级 tab 条与项）/ 各面板 phead /
+     WorkflowVizOverlay（L1/L2 栏，方案 C 接入同组 token）。色彩与字号复用既有 token，本组只补布局尺寸。 */
+  --panel-pad: 16px;           /* 抽屉与浮层面板左右内边距（一级栏 / 面板体同源） */
+  --panel-head-h: 44px;        /* 面板 phead / 实例页页头高度（overlay 与抽屉 L1 同档） */
+  --itab-strip-h: 44px;        /* 二级 tab 条高度（含底 hairline；md 档） */
+  --itab-h: 30px;              /* 二级 tab 项高度（md 档；sm 档 36/26） */
   --ctl-h-sm: 28px;            /* 小控件高度（关闭钮 28×28 等） */
 
   /* ── diff 着色（v6 §4.5 柔化 12%：行背景 + 字符级高饱和）── */

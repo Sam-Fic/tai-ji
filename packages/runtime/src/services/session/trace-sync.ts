@@ -168,7 +168,7 @@ export function buildTraceSnapshotFromFile(
  * `new Error(msg.error)`，错误原文进 Error.message。匹配用大小写宽容的 includes
  * （防御 pi 上游微调文案大小写）+ 前缀锚定（避免误吞其他含 "entry" 字样的错误）。
  *
- * S4 起随 trace 域导出：Facade 残余的 history / record 域（getHistory 增量路径与 record
+ * S4 起随 trace 域导出：Facade 残余的 history / 子代理域（getHistory 增量路径与子代理
  * entries 游标自愈）同判 pi 该错误，import 本模块（单一定义，双向共享）。
  */
 export function isEntryNotFoundError(e: unknown): boolean {

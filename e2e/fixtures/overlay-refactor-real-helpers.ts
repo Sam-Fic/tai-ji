@@ -35,8 +35,8 @@ const PI_KILL_SCAN_GAP_MS = 500
 const ATOMIC_WAIT_BUFFER_WORDS = 4
 const SIDEBAR_EXPAND_ROUNDS = 8
 const COMPOSER_CLICK_ROUNDS = 6
-const WORKFLOW_RECORDS_TIMEOUT_MS = 60_000
-const WORKFLOW_RECORDS_POLL_MS = 500
+const WORKFLOW_LIST_TIMEOUT_MS = 60_000
+const WORKFLOW_LIST_POLL_MS = 500
 const TRAY_PANEL_REVEAL_ROUNDS = 3
 const SESSION_ID_SNIPPET_CHARS = 6
 const RUNTIME_EXIT_GRACE_MS = 10_000
@@ -255,20 +255,27 @@ export async function selectSessionInSidebar(page: Page, label: string): Promise
   await expect(composer).toBeVisible({ timeout: 30_000 })
 }
 
-/** 等 workflow store 可读到 run（容器可打开性门的数据事实前置，同 tray-entry-real） */
-export async function waitForWorkflowRecords(port: number, sessionId: string): Promise<void> {
-  const deadline = Date.now() + WORKFLOW_RECORDS_TIMEOUT_MS
+/**
+ * 等 workflow-next 列表非空（新域列表 pane 数据已拉取的事实前置）。
+ * 容器导航本身 openableWithoutData=true（空数据也可开浮层），轮询只保证后续
+ * 「列表非空 / 行可点」断言消费时数据已拉取，返回该次拉取到的 run 摘要数组。
+ */
+export async function waitForWorkflowRecords(
+  port: number,
+  sessionId: string,
+): Promise<Array<{ runId: string; status: string }>> {
+  const deadline = Date.now() + WORKFLOW_LIST_TIMEOUT_MS
   while (Date.now() < deadline) {
     const reply = await wsRoundTrip(
       port,
-      { type: 'session.getWorkflows', id: 'overlay-wf-list', payload: { sessionId } },
+      { type: 'session.workflowNextList', id: 'overlay-wf-list', payload: { sessionId } },
       'overlay-wf-list',
     )
-    const runs = (reply.payload?.workflows ?? []) as unknown[]
-    if (runs.length > 0) return
-    await new Promise((r) => setTimeout(r, WORKFLOW_RECORDS_POLL_MS))
+    const runs = (reply.payload?.runs ?? []) as Array<{ runId: string; status: string }>
+    if (runs.length > 0) return runs
+    await new Promise((r) => setTimeout(r, WORKFLOW_LIST_POLL_MS))
   }
-  throw new Error(`workflow store 60s 内未可读到 run（sessionId=${sessionId}）`)
+  throw new Error(`workflowNextList 60s 内未拉取到非空 run 列表（sessionId=${sessionId}）`)
 }
 
 // ── 浮层入口（两通道） ─────────────────────────────────────────────────────
@@ -280,7 +287,16 @@ export async function openOverlayViaTrayRow(page: Page): Promise<Locator> {
   await button.click()
   const panel = page.locator('[data-testid="tray-panel"][data-panel-key="widget:workflow"]')
   await expect(panel).toBeVisible({ timeout: 10_000 })
-  await panel.locator('[data-testid^="gui-list-tree-action-"]').first().click()
+  const row = panel.locator('[data-testid^="gui-list-tree-action-"]').first()
+  try {
+    await row.waitFor({ state: 'visible', timeout: 5_000 })
+  } catch {
+    // 短应答 run 可能已全落「已结束」段（tab-bar 只渲染本地激活段，首段 running 为空）：
+    // 切到第二段再点行——行 hostAction 对 running/ended 一致
+    await panel.locator('[data-testid="gui-tab-bar"] .tab-bar__tab').nth(1).click()
+  }
+  await row.waitFor({ state: 'visible', timeout: 15_000 })
+  await row.click()
   const overlay = page.getByTestId('overlay-root')
   await expect(overlay).toBeVisible({ timeout: 15_000 })
   return overlay

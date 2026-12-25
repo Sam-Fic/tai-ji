@@ -292,7 +292,7 @@ async function requireSpawnState(
 /**
  * 线树根目录（[session-store-layout-inversion] D5 对称挂树软删的删除单元）：
  * `<root>/<线sid>/`——线作为会话有自己的树（线派生的 subagent 记录、workflow 运行
- * 状态等以线的 id 为 rootSessionId 挂树）。分区键过 isPiSessionId fail-fast（与
+ * 状态等以线的 id 为 mainSessionId 挂树）。分区键过 isPiSessionId fail-fast（与
  * createLine 创建面同款防线；注册表条目理论已校验，删除面复读一道防注入）。
  */
 function resolveLineTreeDir(piSessionId: string): string {

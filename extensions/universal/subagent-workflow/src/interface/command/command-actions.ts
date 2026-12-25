@@ -3,7 +3,7 @@
  *
  * taiji GUI 通过 `client.prompt("/subagents cancel <id>")` 等触发生命周期操作，
  * 不经 LLM（pi 的 _tryExecuteExtensionCommand 在 agent loop 前短路）。command handler
- * 在 RPC 模式下用这两个函数解析 action 字符串，分发到对应 service/lifecycle 调用。
+ * 在 RPC 模式下用本模块函数解析 action 字符串，分发到对应 service/lifecycle 调用。
  *
  * 设计为纯函数（无 ctx / service 依赖），便于独立单测，handler 只做薄分发。
  */
@@ -11,34 +11,13 @@
 /** /subagents RPC action 判别联合。message/start 为 GUI 定向消息通道（设计 §3.3.3，
  *  仅 RPC 分支消费；missing-args 携带 missing 字段供 handler 输出指明缺什么的 usage）。 */
 export type SubagentRpcAction =
-  | { action: "cancel"; recordId: string; requestId?: string }
+  | { action: "cancel"; subagentId: string; requestId?: string }
   | { action: "cancel-missing-id" }
-  | { action: "message"; recordId: string; text: string; requestId?: string }
-  | { action: "message-missing-args"; missing: "recordId" | "text" }
+  | { action: "message"; subagentId: string; text: string; requestId?: string }
+  | { action: "message-missing-args"; missing: "subagentId" | "text" }
   | { action: "start"; slug: string; task: string }
   | { action: "start-missing-args"; missing: "slug" | "task" }
   | { action: "noop" };
-
-/** /workflows RPC action 判别联合。 */
-export type WorkflowRpcAction =
-  | { action: "abort"; runId: string }
-  | { action: "resume"; runId: string; model?: string }
-  | { action: "lifecycle-missing-id"; verb: "abort" | "resume" }
-  | { action: "lifecycle-removed"; verb: "pause" }
-  | { action: "noop" };
-
-/**
- * 已移除的 lifecycle verb 集合（pause——run 一次性生命周期化后删除，解析为
- * lifecycle-removed 提示，而非 unknown noop）。resume 不在此列：断点续跑能力
- * 落地后 resume 是一等 action（workflow-run-resume-revision U3「action 词表
- * 适配」覆盖 RPC 通道——taiji GUI 用户经 client.prompt 发 /workflows resume）。
- */
-const REMOVED_LIFECYCLE_VERBS: ReadonlySet<"pause"> = new Set(["pause"]);
-
-/** verb 是否为已移除的 lifecycle action（类型保护，收窄到 "pause"）。 */
-function isRemovedLifecycleVerb(verb: string): verb is "pause" {
-  return REMOVED_LIFECYCLE_VERBS.has(verb as "pause");
-}
 
 /**
  * 还原转义协议（设计 §3.3.3 / 探针 P3）：字面 `\n`（反斜杠 + n 两字符）→ 真实换行、
@@ -74,12 +53,12 @@ function splitFirstToken(s: string): { token: string; rest: string } | null {
  * 解析 /subagents RPC 命令字符串。
  *
  * 支持格式：
- * - `cancel <id>` → { action: "cancel", recordId }
+ * - `cancel <id>` → { action: "cancel", subagentId }
  * - `cancel`（无 id）→ { action: "cancel-missing-id" }
- * - `message <recordId> <text...>` → { action: "message", recordId, text }
+ * - `message <subagentId> <text...>` → { action: "message", subagentId, text }
  *   text 为第二 token 后的剩余全量（含空格/引号原样；字面 \n 还原为换行、字面 \\ 还原为
  *   反斜杠——composer 定向消息经此协议编码，与 runtime encodeDirectiveText 互逆，设计 §3.3.3）
- * - `message`（缺 recordId 或 text 为空白）→ { action: "message-missing-args", missing }
+ * - `message`（缺 subagentId 或 text 为空白）→ { action: "message-missing-args", missing }
  * - `start <slug> <task...>` → { action: "start", slug, task }（task 同 text 转义协议）
  * - `start`（缺 slug 或 task 为空白）→ { action: "start-missing-args", missing }
  * - 其他（空 / 未知 action / 无参）→ { action: "noop" }
@@ -101,21 +80,21 @@ export function parseSubagentRpcCommand(argsStr: string): SubagentRpcAction {
     // 手动 prompt / 旧调用方不带——缺省 = 无回执面，行为同旧）
     const req = splitFirstToken(idToken.rest);
     if (req && req.token.startsWith("--req=")) {
-      return { action: "cancel", recordId: idToken.token, requestId: req.token.slice("--req=".length) || undefined };
+      return { action: "cancel", subagentId: idToken.token, requestId: req.token.slice("--req=".length) || undefined };
     }
-    return { action: "cancel", recordId: idToken.token };
+    return { action: "cancel", subagentId: idToken.token };
   }
   if (verb === "message" || verb === "start") {
-    // message 与 start 共用解析骨架，仅结果字段名不同（recordId/text vs slug/task）
+    // message 与 start 共用解析骨架，仅结果字段名不同（subagentId/text vs slug/task）
     const isMessage = verb === "message";
-    // 第二 token：message→recordId / start→slug；其后剩余全量（还原换行转义）为 text/task
+    // 第二 token：message→subagentId / start→slug；其后剩余全量（还原换行转义）为 text/task
     const second = splitFirstToken(rest);
     if (!second) {
       return isMessage
-        ? { action: "message-missing-args", missing: "recordId" }
+        ? { action: "message-missing-args", missing: "subagentId" }
         : { action: "start-missing-args", missing: "slug" };
     }
-    // --req=<requestId> 可选标记（subagent-composer 结果文件回执；在 recordId/slug
+    // --req=<requestId> 可选标记（subagent-composer 结果文件回执；在 subagentId/slug
     // 之后、text 之前——text 是剩余全量，标记必须在它前面才可剥离）。缺省 = 无回执面。
     let requestId: string | undefined;
     let textRest = second.rest;
@@ -132,41 +111,9 @@ export function parseSubagentRpcCommand(argsStr: string): SubagentRpcAction {
         : { action: "start-missing-args", missing: "task" };
     }
     return isMessage
-      ? { action: "message", recordId: second.token, text: payload, requestId }
+      ? { action: "message", subagentId: second.token, text: payload, requestId }
       : { action: "start", slug: second.token, task: payload };
   }
   return { action: "noop" };
 }
 
-/**
- * 解析 /workflows RPC 命令字符串。
- *
- * 支持格式：
- * - `abort <runId>` → { action: "abort", runId }
- * - `abort`（无 runId）→ { action: "lifecycle-missing-id", verb: "abort" }
- * - `resume <runId> [model]` → { action: "resume", runId, model? }（断点续跑——与
- *   TUI verb、workflow tool action:"resume" 三通道同语义；model 可选 canonical ref
- *   'provider/modelId[:thinkingLevel]'，落统一覆盖记账——F1-26 后续项）
- * - `resume`（无 runId）→ { action: "lifecycle-missing-id", verb: "resume" }
- * - `pause ...`（已移除的 lifecycle verb，带或不带 runId 均同）→
- *   { action: "lifecycle-removed", verb: "pause" }——removed verb 优先于 missing-id 判定
- *  （提示语义优先：用户应得知能力已删除并获 abort 指引，而非被引导补 runId）
- * - 其他（空 / 未知 action / 无参）→ { action: "noop" }
- */
-export function parseWorkflowRpcCommand(argsStr: string): WorkflowRpcAction {
-  const args = argsStr.trim().split(/\s+/).filter(Boolean);
-  if (args.length === 0) return { action: "noop" };
-
-  const [verb, runId, model] = args;
-  if (isRemovedLifecycleVerb(verb)) {
-    return { action: "lifecycle-removed", verb };
-  }
-  // abort/resume 是 lifecycle verb 现行成员（pause 已移除，见上），直判即可，无需集合机件
-  if (verb === "abort" || verb === "resume") {
-    if (!runId) return { action: "lifecycle-missing-id", verb };
-    return verb === "abort"
-      ? { action: "abort", runId }
-      : { action: "resume", runId, ...(model !== undefined ? { model } : {}) };
-  }
-  return { action: "noop" };
-}

@@ -1,0 +1,264 @@
+// src/execution/__tests__/helpers/seed-terminal-subagent.ts
+//
+// 终态/在途子代理的事件流播种 fixture（`.state` 落定退场后的替代物）。
+//
+// 背景：终态落定（为什么停 / 何时停）的权威载体已从 `.state` sidecar 换到子代理
+// 事件流的 `subagent-settled` 事件（`<recordsDir>/<id>.events`）。测试要造「磁盘上已是
+// 终态的子代理」，就得直接写事件文件。本 helper 是该形态的唯一 fixture 入口（格式
+// 细节单源，避免各测试散落 fs.writeFileSync 手写事件）。三种形态：
+//   - 终局落定：created → settled（缺省）；
+//   - 回合落定：created → round-started → round-idle（idleTurn 入参）；
+//   - 在途无落定：created（inFlight 入参——统计/落定不派生的负向用例）。
+//   - 锚（sessionFile）入参存在时随 created 事件落盘（bound 事件退役后锚并入 created /
+//     落定类事件；本 fixture 用 created 承载）。
+//
+// 关键约束（踩过的坑）：
+//   - 头行 type 是 `subagent-events`（不是 `record-events`）；
+//   - `stopReason` 取 SubagentStopReason 值域（`completed` / `interrupted` / `disconnected`
+//     等）——写 SubagentClosedReason 与 SubagentStopReason 重名的值虽然类型上合法，但语义上「已收尾
+//     的停因」应取展示值域的显式成员，别把 legacy 死因词当停因用；
+//   - 无 `subagent-settled` / 回合落定事件 = 记录仍在途（running），别只写 created 事件
+//     就断言终态；
+//   - 无 identity entry 的引擎子文件要被扫描重建，必须带 `sessionFile`（磁盘身份反查路径
+//     identityFromFoldByFile 依赖 fold.anchor.sessionFile）。
+
+import * as fs from "node:fs";
+
+import type { SubagentAbandonedTurnMark, SubagentReopenGeneration, SubagentOrigin, SubagentStopReason } from "../../domain/subagent-types.ts";
+import {
+  subagentEventsPath,
+  toSubagentEventHeader,
+} from "../../persistence/subagent-events.ts";
+import { abandonedTurnMarkToDiskMark } from "../../persistence/subagent-events.ts";
+import type { SubagentEventInput } from "../../persistence/subagent-events.ts";
+import { IDENTITY_CUSTOM_TYPE } from "../../persistence/session-reconstructor.ts";
+
+/** 终态事件流播种载荷（身份域缺省值与 session.jsonl fixture 同款；仅本 helper 消费，故内联不抽象）。 */
+type SeedTerminalRecordInput = {
+  id: string;
+  startedAt: number;
+  /**
+   * 停因（SubagentStopReason 值域）。settled / 回合落定形态的停因；缺省 "completed"。
+   * in-flight 形态（见 {@link inFlight}）不消费本字段。
+   */
+  stopReason?: SubagentStopReason;
+  /** 终局时间（缺省 = startedAt + 1000，与 session fixture 的末条 ts 同序）。 */
+  endedAt?: number;
+  agent?: string;
+  task?: string;
+  slug?: string;
+  mainSessionId?: string;
+  parentSubagentId?: string;
+  parentRunId?: string;
+  stepIndex?: number;
+  depth?: number;
+  origin?: SubagentOrigin;
+  model?: string;
+  thinkingLevel?: string;
+  worktree?: boolean;
+  turns?: number;
+  totalTokens?: number;
+  /**
+   * created 事件携带的锚（[bound 事件退役] 锚字段并入 created）：无 identity entry
+   * 的引擎子文件必须带本锚才能被扫描重建（created 身份域 + 锚反查键）。
+   * engine 恒 "pi"（fold 身份路径不消费 engine 域）。
+   */
+  sessionFile?: string;
+  /**
+   * 回合落定形态（记录停在回合结束未终局——`subagent-settled` 的替代）：事件序 = created →
+   * [bound →] round-started → round-idle。stopReason/endedAt 入参被本形态征用为
+   * 回合落定的停因与时间（receiptStatisticsFromFold 的回合落定语义：round-idle 是
+   * 最后一条事件时 its ts 即落定时间）。
+   */
+  idleTurn?: {
+    /** 回合序号（round-started 携带）。 */
+    turn: number;
+    /** 回合落定时间（round-idle ts）。缺省 = startedAt + 1000。 */
+    ts?: number;
+    /** 回合统计快照（round-idle 载荷；缺省 0）。 */
+    turns?: number;
+    totalTokens?: number;
+    /** 回合被弃置的标记（round-idle 可选载荷）。 */
+    lastAbandonedTurn?: SubagentAbandonedTurnMark | null;
+  };
+  /**
+   * 在途形态（无落定事件）：事件序 = created，记录停在回合中/未收尾——
+   * 「无落定 → 统计不派生」负向用例的播种形态。与 idleTurn 互斥（idleTurn 优先）。
+   */
+  inFlight?: boolean;
+  /** turn-started 事件携带的写权世代（缺省 0）。 */
+  reopenGeneration?: SubagentReopenGeneration;
+};
+
+/** 播种载荷 → 事件序列（seq 自动 1..n；created 恒首事件）。 */
+function buildSeedFrames(input: SeedTerminalRecordInput): SubagentEventInput[] {
+  const endedAt = input.endedAt ?? input.startedAt + 1000;
+  const reopenGeneration = input.reopenGeneration ?? 0;
+  const stopReason = input.stopReason ?? "completed";
+  const created: SubagentEventInput = {
+    type: "subagent-created",
+    ts: input.startedAt,
+    id: input.id,
+    agent: input.agent ?? "worker",
+    task: input.task ?? "t",
+    slug: input.slug ?? "s",
+    origin: input.origin ?? "tool",
+    ...(input.parentRunId !== undefined ? { parentRunId: input.parentRunId } : {}),
+    ...(input.stepIndex !== undefined ? { stepIndex: input.stepIndex } : {}),
+    mainSessionId: input.mainSessionId ?? "",
+    ...(input.parentSubagentId !== undefined ? { parentSubagentId: input.parentSubagentId } : {}),
+    depth: input.depth ?? 0,
+    startedAt: input.startedAt,
+    // [bound 事件退役] 锚字段并入 created（sessionFile 已知时）：engine/engineHandle 同写。
+    ...(input.sessionFile !== undefined
+      ? {
+          sessionFile: input.sessionFile,
+          engine: "pi",
+          engineHandle: { sessionRef: { sessionFile: input.sessionFile } },
+        }
+      : {}),
+    reopenGeneration: 0,
+    ...(input.model !== undefined ? { model: input.model } : {}),
+    ...(input.thinkingLevel !== undefined ? { thinkingLevel: input.thinkingLevel } : {}),
+    ...(input.worktree === true ? { worktree: true } : {}),
+  };
+  if (input.idleTurn !== undefined) {
+    const idleTurn: SubagentEventInput = {
+      type: "subagent-turn-ended",
+      ts: input.idleTurn.ts ?? input.startedAt + 1000,
+      // 回合结束累计回合数（[② 读侧换源] ——fold.turn 的回合结束推进事件）。
+      turn: input.idleTurn.turn,
+      stopReason,
+      turns: input.idleTurn.turns ?? 0,
+      totalTokens: input.idleTurn.totalTokens ?? 0,
+      // [Batch B/C 改名] 事件 mark = 磁盘形状（键 reopenGeneration/turn）；内存 mark 写点映射。
+      ...(input.idleTurn.lastAbandonedTurn !== undefined
+        ? { lastAbandonedTurn: abandonedTurnMarkToDiskMark(input.idleTurn.lastAbandonedTurn) }
+        : {}),
+    };
+    return [
+      created,
+      {
+        type: "subagent-turn-started",
+        ts: input.startedAt,
+        // 回合开始回合数 = 回合结束累计 - 1（startTurn 写「已收尾回合数」的生产行为对齐）。
+        turn: Math.max(input.idleTurn.turn - 1, 0),
+        reopenGeneration,
+      },
+      idleTurn,
+    ];
+  }
+  if (input.inFlight === true) {
+    return [created];
+  }
+  const settled: SubagentEventInput = {
+    type: "subagent-settled",
+    ts: endedAt,
+    stopReason,
+    endedAt,
+    turns: input.turns ?? 0,
+    totalTokens: input.totalTokens ?? 0,
+  };
+  return [created, settled];
+}
+
+/**
+ * 播种「created + settled」两事件（可选锚 / 回合落定形态）到 `<recordsDir>/<id>.events`，
+ * 返回事件文件路径。写的是冻结形态（非 process.cwd 依赖）——所有字段来自入参，seq 自动 1..n。
+ */
+export function seedTerminalRecord(recordsDir: string, input: SeedTerminalRecordInput): string {
+  const frames = buildSeedFrames(input);
+  const file = subagentEventsPath(recordsDir, input.id);
+  fs.mkdirSync(recordsDir, { recursive: true });
+  // seq 按数组序 1..n 落盘（事件构造不含 seq——与运行日志单写者的单调分配同构）。
+  const lines = [
+    JSON.stringify(toSubagentEventHeader(input.id)),
+    ...frames.map((frame, i) => JSON.stringify({ ...frame, seq: i + 1 })),
+  ];
+  fs.writeFileSync(file, `${lines.join("\n")}\n`, "utf-8");
+  return file;
+}
+
+/** session.jsonl 里读出的身份域（`subagent-identity` custom entry 的 data 子集）。 */
+type SessionIdentity = {
+  id: string;
+  agent?: string;
+  task?: string;
+  slug?: string;
+  mainSessionId?: string;
+  parentSubagentId?: string;
+  parentRunId?: string;
+  stepIndex?: number;
+  depth?: number;
+  origin?: SubagentOrigin;
+  startedAt: number;
+  model?: string;
+  thinkingLevel?: string;
+  worktree?: boolean;
+};
+
+/**
+ * 从 session.jsonl 的 `subagent-identity` 首条目读身份域。
+ *
+ * 找不到 identity 条目 → 抛错（fixture 写错比静默播空身份好排查）。
+ */
+function readSessionIdentity(sessionFile: string): SessionIdentity {
+  for (const line of fs.readFileSync(sessionFile, "utf-8").split("\n")) {
+    if (!line.includes(IDENTITY_CUSTOM_TYPE)) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      continue; // 半写/坏行跳过（与生产读侧宽容语义同向）
+    }
+    if (typeof parsed !== "object" || parsed === null) continue;
+    const obj = parsed as { type?: unknown; customType?: unknown; data?: unknown };
+    if (obj.type !== "custom" || obj.customType !== IDENTITY_CUSTOM_TYPE) continue;
+    if (typeof obj.data !== "object" || obj.data === null) continue;
+    const data = obj.data as Record<string, unknown>;
+    if (typeof data.id !== "string" || typeof data.startedAt !== "number") continue;
+    return {
+      id: data.id,
+      agent: typeof data.agent === "string" ? data.agent : undefined,
+      task: typeof data.task === "string" ? data.task : undefined,
+      slug: typeof data.slug === "string" ? data.slug : undefined,
+      mainSessionId: typeof data.mainSessionId === "string" ? data.mainSessionId : undefined,
+      parentSubagentId: typeof data.parentSubagentId === "string" ? data.parentSubagentId : undefined,
+      parentRunId: typeof data.parentRunId === "string" ? data.parentRunId : undefined,
+      stepIndex: typeof data.stepIndex === "number" ? data.stepIndex : undefined,
+      depth: typeof data.depth === "number" ? data.depth : undefined,
+      origin: data.origin === "workflow" || data.origin === "tool" ? data.origin : undefined,
+      startedAt: data.startedAt,
+      model: typeof data.model === "string" ? data.model : undefined,
+      thinkingLevel: typeof data.thinkingLevel === "string" ? data.thinkingLevel : undefined,
+      worktree: data.worktree === true,
+    };
+  }
+  throw new Error(
+    `seed-terminal-record: no ${IDENTITY_CUSTOM_TYPE} custom entry with data.id/data.startedAt in ${sessionFile}`,
+  );
+}
+
+/**
+ * 按 sessionFile 播种终态子代理（子代理 id 与身份域取自该文件的 identity entry）。
+ *
+ * 调用点因此保持「给一个 session 文件路径」的形态，不必逐点搬运 id/身份字段——
+ * 身份域与 session fixture 天然一致（同 id、同 mainSessionId、同 startedAt）。
+ */
+export function seedTerminalRecordForSessionFile(
+  sessionFile: string,
+  recordsDir: string,
+  opts: Pick<SeedTerminalRecordInput, "stopReason" | "endedAt" | "turns" | "totalTokens" | "idleTurn" | "reopenGeneration" | "sessionFile">,
+): string {
+  const identity = readSessionIdentity(sessionFile);
+  return seedTerminalRecord(recordsDir, {
+    ...identity,
+    ...(opts.stopReason !== undefined ? { stopReason: opts.stopReason } : { stopReason: "completed" }),
+    ...(opts.endedAt !== undefined ? { endedAt: opts.endedAt } : {}),
+    ...(opts.turns !== undefined ? { turns: opts.turns } : {}),
+    ...(opts.totalTokens !== undefined ? { totalTokens: opts.totalTokens } : {}),
+    ...(opts.idleTurn !== undefined ? { idleTurn: opts.idleTurn } : {}),
+    ...(opts.reopenGeneration !== undefined ? { reopenGeneration: opts.reopenGeneration } : {}),
+    ...(opts.sessionFile !== undefined ? { sessionFile: opts.sessionFile } : {}),
+  });
+}

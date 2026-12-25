@@ -15,7 +15,6 @@ import type { ServerMessage, ClientMessage } from '@taiji/shared'
 import { SessionService } from '../../services/session/session-service.js'
 import { SessionMessageHandler } from '../../transport/session-message-handler.js'
 import { MessageBus } from '../../services/message-bus/message-bus.js'
-import { SCALAR_STATE_DEBOUNCE_MS } from '../../services/session/replicated-states.config.js'
 import type { IMessageBroker } from '../../interfaces.js'
 import type { IPiEngine, IProcessManager, PiCommandInfo } from '../../services/ports/pi-engine.js'
 import type { BusClient } from '../../services/message-bus/types.js'
@@ -115,11 +114,11 @@ describe('W1：任意触发路径的 state_changed 帧永不含 usage 三字段'
       sessionName: 'd1', thinkingLevel: 'medium', model: { id: 'model-b', provider: 'p' }, pendingMessageCount: 0,
     })
     await fx.svc.switchModel(sid, 'p' as never, 'model-b')
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
 
     // 路径 3：事件失效（turn_end 侧 applyContextUpdate 只失效 usage）
     fx.svc.applyContextUpdate(sid, 9000, 9000)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
 
     // 路径 4：thinkingLevel 失效驱动重新拉取（U6：30s 周期兜底已删，事件/RPC 响应失效替代；
     // 推进长时段验证「无失效不拉取」下不变量仍成立——帧数由路径 2/3 保证）
@@ -156,7 +155,7 @@ describe('W2：context.update 帧形态——全三字段（真值）或仅 sess
     // compact 后 tokens=null：事件失效 → 防抖重新拉取 → 空派生视图 → 占位帧
     fx.client.getSessionStats.mockResolvedValue({ contextUsage: { tokens: null, contextWindow: 128000, percent: null } })
     fx.svc.applyContextUpdate(sid, 0, 0)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
 
     const frames = publishedFrames(fx.publishSpy, 'context.update')
     expect(frames.length).toBeGreaterThanOrEqual(1)
@@ -178,7 +177,7 @@ describe('W2：context.update 帧形态——全三字段（真值）或仅 sess
     // 发占位帧会让消费方误写 no-value）
     fx.client.getSessionStats.mockRejectedValue(new Error('rpc down'))
     fx.svc.applyContextUpdate(sid, 0, 0)
-    await vi.advanceTimersByTimeAsync(SCALAR_STATE_DEBOUNCE_MS + 50)
+    await vi.advanceTimersByTimeAsync(50)
 
     expect(publishedFrames(fx.publishSpy, 'context.update')).toHaveLength(0)
   })

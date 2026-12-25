@@ -111,15 +111,13 @@ export function subagentStoreModule() {
   }
 }
 
-/** '@/stores/workflow' mock 工厂。 */
-export function workflowStoreModule() {
+/** '@/stores/workflow-next' mock 工厂（useSidebar 的 focused-workflows refresh 消费面）。 */
+export function workflowNextStoreModule() {
   return {
-    useWorkflowStore: () => ({
-      recordsOf: () => ({ value: [] }),
-      getRecordsBySession: () => [],
-      isLoading: false,
-      loadError: null,
-      loadWorkflows: vi.fn(() => Promise.resolve()),
+    useWorkflowNextStore: () => ({
+      refresh: vi.fn(() => Promise.resolve()),
+      runsOf: () => ({ value: [] }),
+      clearSession: vi.fn(),
     }),
   }
 }

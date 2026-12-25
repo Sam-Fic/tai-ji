@@ -56,7 +56,7 @@
 
 | 类别 | 帧 | 字段与语义 |
 |---|---|---|
-| 扩展（新增 timestamp） | `message.delta_batch` | `{ sessionId, seq?, deltas?, progress?, timestamp? }`，每 event-loop 拍一帧，偏移门控（ADR-0205）；`seq` 是传输簿记，仅供 `client.ack` 与出站合并，core 对话规则不读；提示可丢。`timestamp` = 出站盖章（[thinking-time-fix]）：合并帧不经 `interpreter.send`，由 delta-batch 合并器拍尾 flush 自盖（拍尾时刻，非首条 delta 时刻）；多副本投递 / 扣留释放的副本以投递 / 释放时刻重盖（尾读器观察帧戳 = 拍尾戳），core 建块起点在无 thinking_start 登记时读它回退 |
+| 扩展（新增 timestamp） | `message.delta_batch` | `{ sessionId, seq?, deltas?, progress?, timestamp? }`，每 event-loop 拍一帧（progress-only 批按字数阈值 32 跨拍合并，thinking-liveness），偏移门控（ADR-0205）；`progress[].chars/bytes` 为块内累计值；`seq` 是传输簿记，仅供 `client.ack` 与出站合并，core 对话规则不读；提示可丢。`timestamp` = 出站盖章（[thinking-time-fix]）：合并帧不经 `interpreter.send`，由 delta-batch 合并器拍尾 flush 自盖（拍尾时刻，非首条 delta 时刻）；多副本投递 / 扣留释放的副本以投递 / 释放时刻重盖（尾读器观察帧戳 = 拍尾戳），core 建块起点在无 thinking_start 登记时读它回退 |
 | 沿用 | `message.tool_call_update` | `{ key, toolCallId, outputTail, outputRawTail? }`，运行中工具输出尾窗；按 `toolCallId` 幂等更新（`closedTools` 门控），宿主已在待确认层/持久层照常应用运行态，toolResult 确认帧到达后以其为权威覆盖 [m2] |
 | 沿用 | `session.restored` / `session.exited` 等生命周期帧、`occupancy` / `subagents` 等状态主题 | 留 ring / stateSnapshot，承担 revive 与重订阅 |
 | 扩展 | `message.message_end` | 原载荷 + `{ key, ordinal?, entryId? }`；− `seq` / `epoch` / `durableKey`。同拍配对成功时带 `ordinal` 与 `entryId`，且 `entry` 替换为文件 entry（即确认，消费方按规则 2 直接进持久层）；未配对时无 `ordinal`，消费方按规则 3 进待确认层 |

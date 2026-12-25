@@ -183,10 +183,9 @@ describe('LRU 缺陷 A/B/D 集成（frontend-incremental）', () => {
     const evicted: string[] = []
     const unregister = registerSessionEviction((sid) => evicted.push(sid))
     try {
-      // plain 分区（非 filelog）以挂载 inflight / submitSeq 簿记
+      // plain 分区（非 filelog）以挂载 submitSeq 簿记（投递计数随投递计数族退役）
       store.setMessages('s-d', [msgOf('d1')])
       store.touchLru('s-d')
-      store.incrementInflight('s-d')
       store.bumpSubmitSeq('s-d')
       // 超额候选触发驱逐
       store.setMessages('s-x', [msgOf('x1')])
@@ -204,8 +203,7 @@ describe('LRU 缺陷 A/B/D 集成（frontend-incremental）', () => {
       }
       store.evictIfNeeded()
       expect(evicted).toContain('s-d')
-      // 不可重建簿记刻意不清（驱逐重进后确认基线/提交序号延续）
-      expect(store.getInflight('s-d')).toBe(1)
+      // 不可重建簿记刻意不清（驱逐重进后提交序号延续；投递计数族已退役无此面）
       expect(store.getSubmitSeq('s-d')).toBe(1)
     } finally {
       unregister()

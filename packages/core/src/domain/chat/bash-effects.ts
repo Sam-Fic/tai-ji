@@ -36,7 +36,7 @@ import { commitMessages, type MessagesRef } from './mutations'
 import { applyEntryFrameWithOverlay } from './effects/entry-overlay'
 import { shallowRef } from 'vue'
 
-/** payload 读取用宽松 record（与主文件其他 effect 一致，readers 安全窄化） */
+/** payload 读取用宽松子代理（与主文件其他 effect 一致，readers 安全窄化） */
 type Payload = Record<string, unknown>
 
 // ── executingBash：per-session ephemeral 执行态（W1 fix-chat-flow-order）──────────

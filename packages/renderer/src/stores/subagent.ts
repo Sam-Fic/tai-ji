@@ -25,7 +25,7 @@
 import { defineStore } from 'pinia'
 import { computed, getCurrentScope, onScopeDispose, reactive } from 'vue'
 import type { ComputedRef } from 'vue'
-import type { SubagentRecord, Message } from '@taiji/shared'
+import type { Subagent, Message } from '@taiji/shared'
 import { subagentVirtualId } from '@taiji/shared'
 // 虚拟 session ID 工厂 SSOT 迁至 @taiji/shared/virtual-session-id（跨层协议级约定，
 // ui chat 块 / drawer tab / runtime 均消费）。此处 re-export 保持现有 import 路径向后兼容。
@@ -48,7 +48,8 @@ import { createPartitionedLoadState, createPartitionedRecords } from '../lib/par
  *
  * W4：assistant content mutation 收敛进 chat store（applySubagentStreamDelta /
  * finalizeSubagentStream），本 store 经回调委托，不再自己 applyStreamDelta。
- * fetchAndInject 仍用 setMessages（含 IO 的历史拉取留在本 store，chat store 保持纯状态机）。
+ * fetchAndInject 经调用方注入回调写分区（含 IO 的历史拉取留在本 store，chat store 保持纯状态机；
+ * subagent 分区生产装配走 chatStore.seedSubagentHistory——历史同时种入 reducer 初始态）。
  */
 type SetMessagesFn = (virtualId: string, messages: Message[]) => void
 /** chat.applySubagentStreamDelta 注入回调（W4：streaming delta 收敛进 chat store） */
@@ -64,39 +65,36 @@ interface StreamFrame {
 
 /** stream 帧分派上下文（subscribeStream 闭包参数显式化——帧分派逻辑与订阅接线解耦）。 */
 interface StreamFrameContext {
-  recordId: string
+  subagentId: string
   virtualId: string
   chunkOps?: SubagentStreamChunkOps
   chatApplyDelta: ApplyDeltaFn
   chatFinalizeStream: FinalizeStreamFn
 }
 
-// 下方三个 apply*Frame 导出仅供 wire recordId→subagentId 双键读兼容单测（B4）——
+// 下方三个 apply*Frame 导出仅供 stream 帧分派单测——
 // 纯分派函数无 store 依赖；非公开 API，生产消费方唯一 = createStreamFrameHandler。
 
 /** R 路径增量 chunk 帧（唯一内容推送通道）→ chunkOps.applyChunk（core 状态机管线：边界
  *  推进 / 顺序追加 / 失步入缓冲 + 拉取）。分派语义权威 = subscribeStream 头注释。 */
 export function applyChunkFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
   if (ctx.chunkOps === undefined) return // chunk 通道未接线（旧调用方兼容窗口）：忽略
-  // [B4 wire recordId→subagentId 过渡] subagentId 新键权威、recordId 旧键读兼容（同写期）
-  const payload = msg.payload as { subagentId?: string; recordId?: string; msgSeq?: number; deltaSeq?: number; delta?: string }
-  const subagentId = payload.subagentId ?? payload.recordId
-  if (subagentId !== ctx.recordId) return
-  ctx.chunkOps.applyChunk(ctx.virtualId, ctx.recordId, payload.msgSeq ?? 0, payload.deltaSeq ?? 0, payload.delta ?? '')
+  const payload = msg.payload as { subagentId?: string; msgSeq?: number; deltaSeq?: number; delta?: string }
+  if (payload.subagentId !== ctx.subagentId) return
+  ctx.chunkOps.applyChunk(ctx.virtualId, ctx.subagentId, payload.msgSeq ?? 0, payload.deltaSeq ?? 0, payload.delta ?? '')
 }
 
 /** stream_delta 帧：清除帧（lines === undefined）= 单条 assistant 定稿——先置定稿水位再
  *  收尾 streaming 实体（订阅保留）；W 路径全量形态（余留）→ 全文替换原样。 */
 export function applyDeltaFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
-  const payload = msg.payload as { subagentId?: string; recordId?: string; lines?: string[] | undefined; msgSeq?: number }
-  // [B4 wire recordId→subagentId 过渡] subagentId 新键权威、recordId 旧键读兼容（同写期）
-  if ((payload.subagentId ?? payload.recordId) !== ctx.recordId) return
+  const payload = msg.payload as { subagentId?: string; lines?: string[] | undefined; msgSeq?: number }
+  if (payload.subagentId !== ctx.subagentId) return
 
   if (payload.lines === undefined) {
     // 清除帧 = 单条 assistant 定稿：R 路径携带 additive msgSeq → 先置定稿水位
     //（sealedMsgSeq 单调，拦截晚到拉取响应复活定稿消息）；W 路径无 msgSeq 不进状态机。
     if (payload.msgSeq !== undefined && ctx.chunkOps) {
-      ctx.chunkOps.seal(ctx.virtualId, ctx.recordId, payload.msgSeq)
+      ctx.chunkOps.seal(ctx.virtualId, ctx.subagentId, payload.msgSeq)
     }
     // 只收尾 streaming 实体。订阅保留（续聊轮的后续 chunk 仍可达，R1 构造性消解）；
     // 定稿内容由 entry 帧派生视图链覆盖。
@@ -108,14 +106,13 @@ export function applyDeltaFrame(msg: StreamFrame, ctx: StreamFrameContext): void
 }
 
 /** session.subagentStreamDegraded 帧（DC-8）：runtime markDegraded 的一次性推送——按
- *  recordId 过滤后写 per-(virtualId, recordId) 降级位（chunkOps.markDegraded → core 状态机
+ *  subagentId 过滤后写 per-(virtualId, subagentId) 降级位（chunkOps.markDegraded → core 状态机
  *  与拉取响应 degraded 字段同一位）。chunkOps 未接线时忽略（与 chunk 帧同款兼容形态）。 */
 export function applyDegradedFrame(msg: StreamFrame, ctx: StreamFrameContext): void {
   if (ctx.chunkOps === undefined) return
-  const payload = msg.payload as { subagentId?: string; recordId?: string }
-  // [B4 wire recordId→subagentId 过渡] subagentId 新键权威、recordId 旧键读兼容（同写期）
-  if ((payload.subagentId ?? payload.recordId) !== ctx.recordId) return
-  ctx.chunkOps.markDegraded(ctx.virtualId, ctx.recordId)
+  const payload = msg.payload as { subagentId?: string }
+  if (payload.subagentId !== ctx.subagentId) return
+  ctx.chunkOps.markDegraded(ctx.virtualId, ctx.subagentId)
 }
 
 /** 构造 stream 帧处理函数（chunk / stream_delta / degraded 三通道分派；双键订阅共用同一处理函数，
@@ -145,13 +142,13 @@ function createStreamFrameHandler(ctx: StreamFrameContext): (msg: StreamFrame) =
  */
 interface SubagentStreamChunkOps {
   /** subagent.stream_chunk 分派 → chat.applySubagentStreamChunk（边界推进/追加/失步入缓冲管线） */
-  applyChunk: (virtualId: string, recordId: string, msgSeq: number, deltaSeq: number, delta: string) => void
+  applyChunk: (virtualId: string, subagentId: string, msgSeq: number, deltaSeq: number, delta: string) => void
   /** 清除帧携带 msgSeq 时置定稿水位 → chat.sealSubagentStream（sealedMsgSeq 单调；W 路径清除帧无 msgSeq 不调） */
-  seal: (virtualId: string, recordId: string, msgSeq: number) => void
+  seal: (virtualId: string, subagentId: string, msgSeq: number) => void
   /** 触发点①接入拉取（订阅建立完成后运行中 record 主动拉取）→ chat.requestSubagentStreamState（core 在途拉取去重） */
-  requestState: (virtualId: string, recordId: string) => void
+  requestState: (virtualId: string, subagentId: string) => void
   /** session.subagentStreamDegraded 帧（DC-8）→ chat.markSubagentStreamDegraded（与拉取响应 degraded 同一位） */
-  markDegraded: (virtualId: string, recordId: string) => void
+  markDegraded: (virtualId: string, subagentId: string) => void
 }
 
 export const useSubagentStore = defineStore('subagent', () => {
@@ -161,7 +158,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * 切走不清、切回直接读 Map 分区；deleteSession 经 clearSession(sid) 精确释放。
    * 四件套实现单源在 lib/partitioned-session-records（S4 A1，行为逐字等价迁移）。
    */
-  const partition = createPartitionedRecords<SubagentRecord>()
+  const partition = createPartitionedRecords<Subagent>()
 
   /**
    * 每 session 加载态三件套（loading / loadError / oversize 分区，ADR-0049 派）。
@@ -209,8 +206,8 @@ export const useSubagentStore = defineStore('subagent', () => {
    */
   function recordsOf(
     sessionId: string,
-    opts?: { excludeOrigin?: SubagentRecord['origin'] },
-  ): ComputedRef<SubagentRecord[]> {
+    opts?: { excludeOrigin?: Subagent['origin'] },
+  ): ComputedRef<Subagent[]> {
     const base = partition.recordsOf(sessionId)
     if (opts?.excludeOrigin === undefined) return base
     const exclude = opts.excludeOrigin
@@ -218,7 +215,7 @@ export const useSubagentStore = defineStore('subagent', () => {
   }
 
   /** 非响应式读：指定 session 的 subagent 列表（不写 Map，无则空数组，对齐 command.ts getCommands） */
-  function getRecordsBySession(sessionId: string): SubagentRecord[] {
+  function getRecordsBySession(sessionId: string): Subagent[] {
     return partition.get(sessionId)
   }
 
@@ -226,7 +223,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * 该 session 是否有 subagent 仍在 running（供 derivedStatus 计算 hasBackgroundWork）。
    *
    * [two-state-convergence D2 判据单一化] 占用判据 = subagent-bucket 的严格口径 SSOT
-   * （isRunningProjection：running 且 stopReason=∅——轮收条已写 = 本轮不在途的等价
+   * （isRunningProjection：running 且 stopReason=∅——轮回执已写 = 本轮不在途的等价
    * 信号，subagent-observability §3.3.3）——本函数是 import
    * wrapper，禁止在此重组判据字段。历史背景（review findings-confirmation #8）：v4 轮终
    * 迁移故意回写 status='running'（可冷路径 resume）但已携带本轮 result，「已有轮终信号
@@ -235,7 +232,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * origin 过滤（S1 判据单源化）保留在调用点参数：调用方（如 useBackgroundWork）需排除
    * workflow 派发的 record（生命周期归 workflow run 承载，不算宿主 session 的后台工作）。
    */
-  function hasRunning(sessionId: string, opts?: { excludeOrigin?: SubagentRecord['origin'] }): boolean {
+  function hasRunning(sessionId: string, opts?: { excludeOrigin?: Subagent['origin'] }): boolean {
     return getRecordsBySession(sessionId).some(
       (s) =>
         isRunningProjection(s) &&
@@ -248,7 +245,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * @param sessionId 分区 key
    * @param list runtime 推送 / RPC 拉取的 subagent 列表
    */
-  function applyRecords(sessionId: string, list: SubagentRecord[]): void {
+  function applyRecords(sessionId: string, list: Subagent[]): void {
     partition.apply(sessionId, list)
   }
 
@@ -317,7 +314,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * [two-state-convergence D2] 宽松口径（仅 `status==='running'`），与占用判据
    * isRunningProjection 的分工是刻意设计、非重复：SubagentTab 依赖它决定是否订阅
    * 实时增量流——resumable 续轮瞬间仍有真实流活动，收紧会断数据通路。写侧翻边
-   * （Phase 2 settleRound 落 idle）后本口径与占用判据天然合流，保留订阅语义。
+   * （Phase 2 settleTurn 落 idle）后本口径与占用判据天然合流，保留订阅语义。
    */
   function isRunning(mainSessionId: string, subagentId: string): boolean {
     return getRecordsBySession(mainSessionId).find((s) => s.subagentId === subagentId)?.status === 'running'
@@ -327,7 +324,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * 指定 subagent 是否「真在流活动中」——虚拟 session working 判定 [review round2 R1-遗留-1]。
    *
    * [two-state-convergence D2 判据单一化] 本函数 = 占用判据 SSOT（isRunningProjection）
-   * 的单 record wrapper：running 且 stopReason=∅（轮收条已写 = 本轮不在途，
+   * 的单 record wrapper：running 且 stopReason=∅（轮回执已写 = 本轮不在途，
    * subagent-observability §3.3.3；轮终 running-resumable
    * 不是后台真在跑，见 hasRunning 注释）。与 isRunning 的分工（两口径并存是刻意设计）：
    * isRunning（宽松，running 即 true）供 SubagentTab 决定是否订阅增量流——resumable 续轮
@@ -435,7 +432,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    * - `subagent.stream_delta` lines 非空（W 路径全量形态，R 路径已不产生）→ chatApplyDelta
    *   全量替换原样（W 产生端不动，行为零变化）。
    * - `session.subagentStreamDegraded`（DC-8，一次性降级信号，payload.sessionId = 主 sid
-   *   经主键订阅命中）→ chunkOps.markDegraded 写 per-(virtualId, recordId) 降级位（与拉取
+   *   经主键订阅命中）→ chunkOps.markDegraded 写 per-(virtualId, subagentId) 降级位（与拉取
    *   响应 degraded 字段同一位，core 状态机单点）。chunkOps 缺省时忽略（同 chunk 帧兼容形态）。
    *
    * W4 契约保持：内容 mutation 全部经注入的 chat store 回调，store 不直接碰 chat 分区。
@@ -459,7 +456,7 @@ export const useSubagentStore = defineStore('subagent', () => {
    *
    * @param scope drawer scope token（消费方传固定常量，如 SubagentTab 的 STREAM_SCOPE）
    * @param mainSessionId 主 session ID（WS 事件订阅键：旧 widget 通道帧路由 key）
-   * @param recordId subagent record id（过滤 chunk / stream_delta payload.recordId）
+   * @param subagentId subagent record id（过滤 chunk / stream_delta payload.subagentId）
    * @param virtualId 虚拟 session ID（tee 帧路由 key + chatStore.messages 分区 key + 各收尾入口目标）
    * @param chatApplyDelta chatStore.applySubagentStreamDelta（注入，W 路径全量替换 + core 拉取响应应用复用）
    * @param chatFinalizeStream chatStore.finalizeSubagentStream（注入，清除帧收尾入口）
@@ -468,7 +465,7 @@ export const useSubagentStore = defineStore('subagent', () => {
   function subscribeStream(
     scope: string,
     mainSessionId: string,
-    recordId: string,
+    subagentId: string,
     virtualId: string,
     chatApplyDelta: ApplyDeltaFn,
     chatFinalizeStream: FinalizeStreamFn,
@@ -476,15 +473,15 @@ export const useSubagentStore = defineStore('subagent', () => {
   ): void {
     stopStream(scope)
     // 帧分派逻辑单源在模块级 createStreamFrameHandler（分派语义权威 = 本函数头注释）
-    const handler = createStreamFrameHandler({ recordId, virtualId, chunkOps, chatApplyDelta, chatFinalizeStream })
+    const handler = createStreamFrameHandler({ subagentId, virtualId, chunkOps, chatApplyDelta, chatFinalizeStream })
     // 双键：旧 widget 通道（payload.sessionId=主 sid）与 tee（payload.sessionId=虚拟分区 id）
     const unsubs = [events.on(mainSessionId, handler), events.on(virtualId, handler)]
     streamUnsub.set(scope, () => {
       for (const unsub of unsubs) unsub()
     })
     // [B2 §4.3 触发点①] 接入拉取：订阅建立完成之后对运行中 record 主动拉取一次。
-    if (chunkOps && isRunning(mainSessionId, recordId)) {
-      chunkOps.requestState(virtualId, recordId)
+    if (chunkOps && isRunning(mainSessionId, subagentId)) {
+      chunkOps.requestState(virtualId, subagentId)
     }
   }
 

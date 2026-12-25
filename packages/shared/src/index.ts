@@ -48,14 +48,13 @@ export type {
   RevokeMessageErrorCode, SessionRevokeMessageReply,
   // 编辑重发（edit-resend）：editAndResend RPC 的 reply 判别 union（错误臂复用撤回六码闭集）
   SessionEditAndResendReply,
-  // workflow 可视化（workflow-visualization U2 协议冻结）：两条拉取 RPC 的错误码
-  // 闭集 + reply 判别 union（runtime handler 落码 + renderer 错误归一跨包消费）
-  WorkflowDagErrorCode, WorkflowDagReply, WorkflowRunEventsErrorCode, WorkflowRunEventsReply,
-  // subagent.setModel 应答族（subagent-model-switch u-foundation 定形 → U1 前端域消费）：
-  // chat 两型判别 union + run 级聚合三组件（形状 SSOT = protocol.ts 具名类型段）
+  // workflow 域重做（next，B5/G5-3）：session.workflowAction 动作词表 + 两条拉取 RPC 的
+  // reply 具名类型（G5-4 renderer store / runtime queries 跨包消费；DTO 本体 SSOT =
+  // workflow-next.ts，本行只登记 protocol 侧增量）
+  WorkflowActionVerb, WorkflowNextListReply,
+  // subagent.setModel 应答族：chat 两型判别 union（形状 SSOT = protocol.ts 具名类型段）
   SubagentSetModelReply, SubagentChatSetModelReply,
   SubagentSetModelEffectiveReply, SubagentSetModelRecordedReply,
-  SubagentSetModelAggregateReply, SubagentSetModelMemberState, SubagentSetModelMemberFailure,
   // 引擎默认模型族（engine-provider-unification D5）：setSubagentEngineDefaultModel 的
   // reply 具名类型 + per-engine 模型清单条目（core api 域 / settings UI 跨包具名消费）
   SubagentEngineDefaultModelMutationReply, SubagentEngineModelInfo,
@@ -79,6 +78,10 @@ export type {
   // project.load 回执（connection-datasync-ssot u6a）：状态整表 + revision 水位——
   // core mock project 域 / renderer project store 首发命令 revision 来源，跨包共用
   ProjectLoadReply,
+  // 派发模型档位域（model-tiers）：写请求 tiers 元素 + 读回三态 view（协议面形状；
+  // 档位条目形状 SSOT 在 extension-protocol model-tiers 契约，runtime 写服务 / core
+  // mock / renderer composable 跨包具名消费）
+  ModelTierInput, ModelTiersView,
 } from './protocol'
 // 消息撤回（U3）：__taiji_nav__ 信令命令名常量——U4 runtime 编排跨包消费；
 // 本文件对 protocol.ts 是显式 allowlist（非 export *），漏登记会使常量对下游不可达。
@@ -96,10 +99,6 @@ export { CLIENT_MESSAGE_TYPES } from './protocol'
 // 的跨包消费常量（机制权威 = subagent-core model-switch.ts 处置表，词表扩位同批）。
 export { SUBAGENT_SET_MODEL_ACCOUNTED_ERROR_CODES } from './protocol'
 export type { SubagentSetModelAccountedErrorCode } from './protocol'
-// subagent.setModel run 级聚合失败名单 reason 的已知字面词表（开放值域的封闭子集——
-// 值域开放语义与三处类型同步义务登记见 protocol.ts SubagentSetModelMemberFailure）。
-export { SUBAGENT_SET_MODEL_FAILURE_REASON_CODES } from './protocol'
-export type { SubagentSetModelKnownFailureReason } from './protocol'
 // hook 否决类分类码值常量（msg-pipeline-debloat D4-2 同族）：runtime 落码点 +
 // core useChat 判别点统一引用，跨包禁止手抄字面量。
 export { MESSAGE_BLOCKED_CODE } from './protocol'
@@ -107,6 +106,14 @@ export { MESSAGE_BLOCKED_CODE } from './protocol'
 // 值域 SSOT + runtime 归一判别，core 调用点与 runtime handler 统一引用，禁手抄字面量。
 export { RESYNC_REASONS, isResyncReason } from './protocol'
 export type { ResyncReason } from './protocol'
+// 挂起 UI 请求终结原因词表（extension:requestsInvalidated.reason 值域 SSOT）：runtime 发帧侧
+// 引用成员，wire 类型 = 成员联合；核心/两壳统一经本出口消费，禁手抄字面量。
+export { PENDING_UI_TERMINATION_REASONS, isPendingUiTerminationReason } from './protocol'
+export type { PendingUiTerminationReason } from './protocol'
+// 应答被 runtime 拒绝的两条错误码（extension.ui_response 受理失败归因词表 SSOT）：runtime
+// 写侧与 @taiji/ui isUiResponseRejectedCode 读侧同引本表，跨层禁手抄字面量。
+export { UI_RESPONSE_REJECTED_CODES, isUiResponseRejectedCode } from './protocol'
+export type { UiResponseRejectedCode } from './protocol'
 // worktree 默认基线哨兵 'auto'（C-comm-22）：renderer Settings 缺省值 + runtime
 // DefaultBaseResolver 判别点统一引用，跨包禁止手抄字面量。
 export { WORKTREE_AUTO_BASE_BRANCH } from './protocol'
@@ -132,7 +139,7 @@ export type {
 export { parseSmartContextNoticeDetails, SMART_CONTEXT_NOTICE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 export type { SmartContextNoticeDetails, SmartContextUserNoticeSource } from '@zhushanwen/extension-protocol'
 export type { SkillNoticeReasonKind } from './message'
-export { parseBgNotifyDetails, parseCrossSessionSendDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, subagentDirectiveRowVisible, overrideSubagentDirectiveDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_REASONS, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, parseQuotaWatchFinishedNotify, parseSubagentGroupNotifyDetails, MSG_ID_TAG_RE, MSG_ID_TAG_BARE_RE, BARE_UUID_RE, MSG_ID_UUID_SEGMENT, MSG_ID_ADOPTED_SEGMENT, markerLiteral, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT, joinBlockChunks, isMessageClientUuid, parseManagedSessionNotify } from './message'
+export { parseBgNotifyDetails, parseCrossSessionSendDetails, COMPLETE_NOTIFY_CUSTOM_TYPES, resolveNoticeDisplay, subagentDirectiveRowVisible, overrideSubagentDirectiveDisplay, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, parseSubagentDirective, PI_RESPAWN_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_CUSTOM_TYPE, SKILL_NOTICE_REASONS, parseRespawnNoticeVariant, parseBackgroundBashDetails, parseWorkflowResultNotify, parseQuotaWatchFinishedNotify, parseSubagentGroupNotifyDetails, DELIVERY_PREVIEW_MAX_CHARS, decodeNewlineEscapes, ASSISTANT_ERROR_FALLBACK_TEXT, joinBlockChunks, parseManagedSessionNotify } from './message'
 // w21 pi-entry：pi session entry wire 类型（runtime 实时重构 ↔ core reducer ↔ protocol payload 三方共用）
 export type {
   PiEntry, PiEntryBase, PiMessageEntry, PiMessageBody,
@@ -142,17 +149,20 @@ export type {
 export type { Segment } from './segments'
 export { segmentsToText, textToSegments, segmentsToPrompt, normalizeContent, normalizeSegmentOrder, needsBoundarySpace } from './segments'
 export type { SegmentsMetadataFile, SegmentsMetadataEntry } from './message-metadata'
+// [消息域重构] sidecar 条目身份解析单点（先 messageId 后旧键只读回落）——runtime
+// attachment-store 去重判定消费（L1 落地时补 barrel 导出）
+export { segmentsEntryMessageId } from './message-metadata'
 export type {
   SessionStatus, SessionSummary, SessionGroup, SessionSurface,
 } from './session'
 // 会话列表行谓词单源（E 程序 G8/M3）：deriveSessionListStatus / isSessionListRunning /
-// hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRecordRunning /
-// isWorkflowRecordRunning / sessionSummaryEquals —— runtime
+// hasSessionBackgroundWork / hasPendingUiAsk / isSubagentRunning /
+// sessionSummaryEquals —— runtime
 // publisher、core、双壳共同 import 防副本漂移；规则本体见模块头注释，副本拦截 =
 // scripts/check-session-predicate-single-source.mjs。
 export {
   deriveSessionListStatus, isSessionListRunning, hasSessionBackgroundWork, hasPendingUiAsk,
-  isSubagentRecordRunning, isWorkflowRecordRunning, sessionSummaryEquals,
+  isSubagentRunning, sessionSummaryEquals,
 } from './session-list-predicates'
 export type { SessionListOutcome } from './session-list-predicates'
 // session 归档域共享契约（session-archive 设计 §7 D3 簿记 schema + D5 RPC 消息，
@@ -204,6 +214,10 @@ export {
 // 纯函数零 IO，barrel 安全
 export { buildProviderLabelIndex, splitCompositeModelId } from './provider-label'
 export type { CompositeModelIdParts, ProviderLabelRow } from './provider-label'
+// 模型候选过滤/排序单源（provider/model 两级 enabled + scopedModels 白名单过滤与按序重排）：
+// runtime aggregateModelsWithScoped 与 renderer 模型候选同调本函数；纯函数零 IO，barrel 安全
+export { selectModelCandidates } from './model-candidates'
+export type { ModelCandidate } from './model-candidates'
 export { isOptionalField, isPlainRecord, isRecord } from './record-guards'
 // 模型路由域（provider-aggregation U1 契约根：类型全集 + 校验/标记纯函数 SSOT；
 // runtime store 写侧、路由页编排 U9、设置页 U5、选择器 U6、pi 路由扩展 U2 共同 import，
@@ -474,19 +488,19 @@ export type { RendererHeapSample, RendererHeapSampleTrigger } from './ipc-payloa
 // 实施计划 u1a：layer/event/reason 枚举 + 字段集 + writer 接口——u1b runtime 与
 // u1c main 两 writer 共用，禁止复制定义；纯类型/常量无 node 依赖，barrel 安全）。
 export type {
-  CrashJournalLayer,
+  CrashLogLayer,
   MinidumpLayer,
-  CrashJournalEventName,
-  CrashJournalReason,
-  CrashJournalMemPressure,
-  CrashJournalSystemReport,
+  CrashRunLogEventName,
+  CrashLogReason,
+  CrashLogMemPressure,
+  CrashLogSystemReport,
   MinidumpSummary,
-  CrashJournalEvent,
-  CrashJournalFileRole,
-  CrashJournalWriterOptions,
-  CrashJournalWriter,
-} from './crash-journal-schema'
-export { CRASH_JOURNAL_LAYERS, CRASH_JOURNAL_EVENTS, CRASH_JOURNAL_KNOWN_REASONS, MINIDUMP_LAYERS } from './crash-journal-schema'
+  CrashRunLogEvent,
+  CrashLogFileRole,
+  CrashLogWriterOptions,
+  CrashLogWriter,
+} from './crash-log-schema'
+export { CRASH_LOG_LAYERS, CRASH_LOG_EVENTS, CRASH_LOG_KNOWN_REASONS, MINIDUMP_LAYERS } from './crash-log-schema'
 // 出站 env 契约 SSOT + 子进程 env 构建器（纯常量/纯函数无 node 依赖，renderer barrel 安全）。
 // main 进程 safe-env 薄封装与 runtime infra/spawn-env.ts 门面均经此消费。
 export type { BuildOutboundChildEnvOptions, SpawnEnvForwardEntry } from './spawn-env-contract'
@@ -534,16 +548,16 @@ export {
   normalizeProjectState,
 } from './project'
 // [subagent-observability §3.3.3⑤] FailureCause 族 = sdk 权威的 type-only re-export
-// （subagent.ts 内转出口；wire 载体 = SubagentRecord.lastRound.failure，renderer 红点
-// 判据与 u8 测试的数据源）。SubagentLastRound = 轮收条事实快照契约（F4）。
+// （subagent.ts 内转出口；wire 载体 = Subagent.lastTurn.failure，renderer 红点
+// 判据与 u8 测试的数据源）。SubagentLastTurn = 轮回执事实快照契约（F4）。
 export type {
-  SubagentRecord,
+  Subagent,
   SubagentStatus,
   SubagentModelSource,
   ClosedDisplayStatus,
   SubagentModelOverrideStatus,
   SubagentRecentEffectiveModel,
-  SubagentLastRound,
+  SubagentLastTurn,
   FailureCause,
   FailureCauseClass,
   FailureRetryability,
@@ -565,20 +579,13 @@ export type {
   ImportCandidatesRequest, ImportCandidatesReply, ImportCandidate, ImportCandidateDir,
   ImportRequest, ImportReply,
 } from './import-session'
-// 虚拟 session ID 工厂（subagent 三段式 / agent call 两段式）——跨层协议级 key 约定 SSOT
+// 虚拟 session ID 工厂（subagent 三段式）——跨层协议级 key 约定 SSOT
 export {
   SUBAGENT_PREFIX,
   subagentVirtualId,
   isSubagentVirtualId,
   extractSubagentId,
   extractMainSessionId,
-  // [cleanup-legacy] agentcall: 通道出口保留（runtime vid 守卫测试与 renderer 兼容
-  // 分支经 barrel 消费——通道构造点已清零，零活跃入口构造 agentcall:，本出口仅为
-  // 存量消费面的导入兼容；E23 全量联动拆除随 renderer 禁触面另行收口）
-  AGENTCALL_PREFIX,
-  agentCallVirtualId,
-  isAgentCallVirtualId,
-  extractAgentCallSessionId,
   resolveVirtualSessionId,
 } from './virtual-session-id'
 // vid RPC 门（RPC command 入口统一拦截虚拟会话 id）——core transport request / renderer boot 共用
@@ -586,8 +593,6 @@ export {
   VID_RESOLVABLE_RPC,
   VID_RPC_REJECTED_CODE,
   VidRpcRejectedError,
-  registerVidOwnerResolver,
-  __clearVidOwnerResolverForTest,
   gateVidRpcSessionId,
 } from './vid-rpc-gate'
 // 终端实例编号格式谓词（`term:<sid>:<seq>`，terminal-multi-instance §0.5 P7 精确前缀口径）——
@@ -646,75 +651,13 @@ export { cleanTextForSpeech } from './speech-text'
 // SUBAGENT_OUTCOME_PLACEHOLDER：③级占位文案（D6 三端锚点 SSOT 值，core 同值字面量 /
 // runtime 钉子断言 / renderer 思考行判据的消费入口）。
 // SUBAGENT_MODEL_SOURCE_ALL：SubagentModelSource 值全集（S-9 双侧对拍锚点——与
-// subagent-core record-model.ts 的 SUBAGENT_MODEL_SOURCES 对拍，消费方 = core 对拍单测）。
+// subagent-core subagent-model.ts 的 SUBAGENT_MODEL_SOURCES 对拍，消费方 = core 对拍单测）。
 // SUBAGENT_STOPPED_STOP_REASONS：「已停族」停因词表（G9/F21 composer 停发门单一源，
 // 值域对齐 subagent-core SubagentStopReason 全枚举，消费方 = renderer isSubagentStopped）。
 export { deriveClosedDisplay, SUBAGENT_STATUS_ALL, SUBAGENT_OUTCOME_PLACEHOLDER, SUBAGENT_MODEL_SOURCE_ALL, SUBAGENT_STOPPED_STOP_REASONS } from './subagent'
-export type {
-  WorkflowRunStatus,
-  WorkflowDoneReason,
-  WorkflowRunOutcome,
-  WorkflowAgentCall,
-  WorkflowRunRecord,
-  WorkflowRunPhaseFoldEntry,
-  WorkflowRunEventTruncatedField,
-  WorkflowRunEventType,
-  WorkflowRunEventEntryBase,
-  WorkflowRunCreatedEntry,
-  WorkflowRunPhaseStartedEntry,
-  WorkflowRunAgentStartedEntry,
-  WorkflowRunAgentRetryingEntry,
-  WorkflowRunAgentSettledEntry,
-  WorkflowRunPhaseSettledEntry,
-  WorkflowRunInterruptedEntry,
-  WorkflowRunResumedEntry,
-  WorkflowRunSettledEntry,
-  WorkflowRunWorkerLogEntry,
-  WorkflowRunEventEntry,
-  WorkflowGanttSegmentState,
-  WorkflowGanttAttemptSegment,
-  WorkflowGanttPhaseBand,
-  WorkflowGanttPhaseCard,
-  WorkflowGanttSegments,
-  WorkflowDagNodeKind,
-  WorkflowDagPhaseCertainty,
-  WorkflowDagNode,
-  WorkflowDagEdgeKind,
-  WorkflowDagEdge,
-  WorkflowDagPhase,
-  WorkflowDagParallelGroup,
-  WorkflowDagLoop,
-  WorkflowDag,
-} from './workflow'
-// [W2 D8] 状态中文显示名词表运行时常量（ALL = 值域全集 / LABELS = outcome → 中文
-// 显示名（成功/失败/已取消/已超时/部分成功），通知渲染与 tray 文案消费它 / COVERAGE_LOCK =
-// WorkflowRunOutcome 联合 ⊆ ALL 的反向完备编译锁载体）——renderer 消费入口经此
-// 包根导出清单（tray-tone workflowStatusLabel / state-tone-lock 文案断言段）。
-export {
-  WORKFLOW_RUN_OUTCOME_ALL,
-  WORKFLOW_RUN_OUTCOME_LABELS,
-  WORKFLOW_RUN_OUTCOME_COVERAGE_LOCK,
-} from './workflow'
-// [subagent-observability §3.3.8] done 终态原因值域对账锚（ALL = 六值全集 /
-// COVERAGE_LOCK = WorkflowDoneReason 联合 ⊆ ALL 的反向完备编译锁载体）——runtime
-// WORKFLOW_DONE_REASON_SET 扩值入对账（u4）与消费方全集遍历的数据源。
-export {
-  WORKFLOW_DONE_REASON_ALL,
-  WORKFLOW_DONE_REASON_COVERAGE_LOCK,
-} from './workflow'
-// [可视化 U2] workflow-visualization 协议冻结段的运行时常量（截断白名单五字段 /
-// 截断阈值 / 事件类型全集 + 反向完备编译锁）——消费入口经包根导出清单（同上先例）。
-export {
-  WORKFLOW_RUN_EVENT_TRUNCATED_FIELDS,
-  WORKFLOW_RUN_EVENT_TRUNCATE_BYTES,
-  WORKFLOW_RUN_EVENT_TYPES_ALL,
-  WORKFLOW_RUN_EVENT_ENTRY_COVERAGE_LOCK,
-} from './workflow'
-// [可视化 U2] DAG 跨侧运行时常量单源（workflow-dag.ts 纯常量模块）——workflow2
-// 骨架→兼容 DAG 派生视图（runtime workflow2-events-entry）经包根消费缺省分区名。
-// （VAR_MARKER 已随 core 解析器方言族拆除 E28 删除；'./workflow-dag' subpath 出口
-// 同步移除——唯一 subpath 消费方是已拆除的解析器。）
-export { WORKFLOW_DAG_DEFAULT_PHASE } from './workflow-dag'
+// workflow-result 完成通知的 reason 词表与运行时常量（消息域保留契约；旧 workflow 派生视图类型已删）
+export type { WorkflowDoneReason } from './message'
+export { WORKFLOW_DONE_REASON_ALL, WORKFLOW_DONE_REASON_COVERAGE_LOCK } from './message'
 // pi-preset 用具名导出（S-SH-3）：避免 export * 导致的命名冲突与 tree-shaking 不友好。
 // 所有 type / const / 运行时检查均显式列出，新增导出时同步在此登记。
 export type {
@@ -842,3 +785,5 @@ export { sanitizeLogValue } from './log-sanitize'
 
 // artifact 桥 / 发现 / 摘要（browser-safe 纯函数）
 export * from './artifact-bridge'
+export { MESSAGE_ID_UUID_SEGMENT, MESSAGE_ID_UUID_RE, MESSAGE_MARKER_PREFIX, MESSAGE_MARKER_SUFFIX, MESSAGE_MARKER_SEPARATOR, markerLiteral, appendMessageMarker, extractMessageId, stripMarkers, isMessageId } from './message-identity'
+export { extractLastMessageId } from './message-identity-last'

@@ -143,8 +143,8 @@ export interface AddWorktreeRecoveryOptions {
  * 仅入参（是否带 `-b`）与 `deleteStaleBranch` 由调用方决定。
  *
  * 删分支的安全性依据（仅 `deleteStaleBranch=true` 时走到）：分支名 = `pi-sub-<subagentId>`，
- * 而 subagentId 是 `sa-${crypto.randomUUID()}`（record-access.ts:371）产生的新 id，create
- * 只在新 record 上跑——同名分支不可能是其他 record / 他人的资产，只可能是上次 create
+ * 而 subagentId 是 `sa-${crypto.randomUUID()}`（subagent-access.ts:371）产生的新 id，create
+ * 只在新子代理上跑——同名分支不可能是其他子代理 / 他人的资产，只可能是上次 create
  * 回滚失败或 keepBranch 回收后的残留，故删除安全。
  *
  * prune 自身失败只记日志（不改变主流程：多数形态 prune 后重试即可）；走恢复分支时记
@@ -349,7 +349,7 @@ export class WorktreeManager {
    *
    * repo 定位 [S5 修复：不依赖注册表]：repoPath 由调用方传入（run-orchestration
    * 传进程 cwd——与 create() 的 mainCwd 同源：record/session/binding 全按
-   * encodeCwd(cwd) 物理分区存储，能扫到该 record 的进程其 cwd 必与创建时一致）。
+   * encodeCwd(cwd) 物理分区存储，能扫到该子代理的进程其 cwd 必与创建时一致）。
    * 旧实现按注册表 branch 反查——收尾 cleanup 已删注册表条目 → 反查恒落空 →
    * 恒 degrade-reopen（U5-D8 偏差根因，随本修复失效）。branchName / checkout
    * 路径按 create() 同款命名约定派生（`pi-sub-<subagentId>` + tmpdir/pi-subagents/

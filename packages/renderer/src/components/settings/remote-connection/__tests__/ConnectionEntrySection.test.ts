@@ -203,7 +203,7 @@ describe('空态与降级', () => {
 /**
  * ClientSection（远程连接 · 卡 2「连接其他主机」，M2 页面合并后原 RemoteLinkPage 降级）单测。
  *
- * 覆盖：主机清单渲染（名称/地址/最后连接时间/从未连接）、连接钮经 store 派发 record
+ * 覆盖：主机清单渲染（名称/地址/最后连接时间/从未连接）、连接钮经 store 派发子代理
  * 直连预填、添加主机粘贴串解析（非法报错不跳转 / 合法预填 parts / 派发后粘贴框
  * 清空）、手动输入入口、行内编辑保存透传 rlHostsSave（token 留空 = 保留原值，非空须
  * 满足 REMOTE_TOKEN_HEX64 否则行内报错不送 IPC）、移除确认透传 rlHostsRemove。
@@ -316,7 +316,7 @@ describe('主机清单卡', () => {
     expect(ipc.rlHostsList).toHaveBeenCalledTimes(3)
   })
 
-  it('连接钮：store 派发 record 直连预填（对话框打开 + record preset）', async () => {
+  it('连接钮：store 派发子代理直连预填（对话框打开 + 子代理 preset）', async () => {
     await mountPage()
     await byTestId('remote-link-connect-host-1')!.trigger('click')
     const rl = useRemoteLink()

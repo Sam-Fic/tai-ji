@@ -115,22 +115,19 @@ export function useForkActions(focusedSessionId: Ref<string | null>) {
     if (!content.trim()) return
     const segments = textToSegments(content)
     const prompt = segmentsToPrompt(segments)
-    // [fast-fork] 建立新 session 的流式订阅 + 写入用户消息 + 标记 pending（对齐正常 send 的前置编排，
-    // 但跳过 send 的错误吞没——本路径需要捕获 reject 触发回滚）。订阅幂等：ensureStreamSubscription 已防重复。
+    // [fast-fork] 建立新 session 的流式订阅 + 提交后写入用户消息 + 标记 pending（对齐正常 send
+    // 的乐观编排，但跳过 send 的错误吞没——本路径需要捕获 reject 触发回滚）。订阅幂等：
+    // ensureStreamSubscription 已防重复。
     ensureStreamSubscription(newId, chat, session)
-    // [投递所有权内核 u3c / D-10] 统一提交 + clientUuid 单源：appendUser 返回的 `u-<uuid>` 既是
-    // 本地乐观气泡 id，也作为 delivery.submit 的条目 id（内核出站裸标记身份源 D2 + 回执匹配锚）。
-    // 前身（chatApi.send 不带 clientUuid）的异源窗口：内核自造条目 id ≠ 本地气泡 id——direct
-    // 投递路径下仅表现为占位记账错位（回执 decrementInflight 落在未登记的 session 上被钳制），
-    // 非 direct 投递路径下气泡按 clientUuid 找不到 → morph 不生效 → 气泡与队列条目双显示悬挂。
-    // 迁移后 lane 判定全部形态收敛（新 session 恒 direct 的当前事实不再是前提）。
-    const clientUuid = chat.appendUser(newId, segments)
-    // inflight 占位 +1：对齐 core submitNewMessage 记账（每条统一提交挂 1，送达回执抵消），
-    // 缺席会让本条的 message_end 回执去抵消别条的配额。
-    chat.incrementInflight(newId, 1)
-    chat.addPendingSend(newId)
+    // [投递所有权内核 u3c / D-10；消息域收敛] 统一提交 + 消息身份 runtime 单点：先 submit
+    // （runtime 生成 messageId 并随回执返回）后 appendUser(reply.messageId)——乐观气泡 id =
+    // 内核条目 id（同源，无异源窗口），前端不再发号。前身（appendUser 先行本地发号 u-<uuid>）
+    // 的发号器已随消息域收敛退役。lane 判定全部形态收敛（新 session 恒 direct 的当前事实
+    // 不再是前提）。
     try {
-      await chatApi.submitDelivery(newId, prompt, clientUuid)
+      const reply = await chatApi.submitDelivery(newId, prompt)
+      chat.appendUser(newId, segments, reply.messageId)
+      chat.addPendingSend(newId)
     } catch (e) {
       // send 失败回滚：删除占位 session（runtime + 列表），避免空壳悬挂。
       // 同步拆流式订阅 + 清 chat store 的 per-session 状态（含刚 appendUser 的消息 + pendingSend timer），

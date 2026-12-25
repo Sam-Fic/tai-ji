@@ -73,9 +73,14 @@ async function runScenario(label, second) {
   const view = { id: SID, cwd: '/p', label: 'p', modelId: 'm', createdAt: 1, lastActiveAt: 1, tokenCount: 0, occupancy: { turn: 'idle', compacting: false, bash: false, handingOff: false } }
   const ensureActive = async () => client
   const messageBus = { publish: () => {} }
+  const outboxMem = new Map()
+  const outboxStore = {
+    load: (sid) => outboxMem.get(sid) ?? { pending: [], lastDelivered: null },
+    save: (sid, state) => { outboxMem.set(sid, state) },
+  }
   const svc = { ensureActive, getSessionByClient: () => view, persistSessionOutcome: () => {}, clearSessionOutcome: () => {}, getSession: () => view, removeSessionEntry: () => {}, detachSession: () => {} }
   const registry = createSessionDeliveryRegistry(
-    { getSession: () => view, ensureActive, subscribeAgentSettled: () => () => {}, recordWorkspace: () => {}, getMessageBus: () => messageBus },
+    { getSession: () => view, ensureActive, subscribeAgentSettled: () => () => {}, recordWorkspace: () => {}, getMessageBus: () => messageBus, outboxStore },
     { inject: async (_c, text) => ({ text, notices: [] }) },
   )
   const dispatcher = new MessageDispatcher(svc, { getClient: () => client }, { record: () => {} }, messageBus)

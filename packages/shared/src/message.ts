@@ -1,14 +1,11 @@
 import type { Segment } from './segments'
-// workflow-result 通知的 reason 判据词表镜像（类型级引用：workflow.ts 只导出类型、无运行时值，
-// 镜像表 WORKFLOW_DONE_REASON_OUTCOME 以 Record 穷尽性把增删值收敛到编译期）
-import type { WorkflowDoneReason } from './workflow'
 // notify 通道 customType 词表单源（extension-protocol）：生产侧（壳 sendMessage /
 // subagent-core notifier）与全部消费方 import 同一常量，双侧等值构造性成立
 // 轻量子出口：schema 直持型符号（assertDetails/CompatContractViolation 单契约常量）不经
 // CONTRACTS 全索引（94 模块）——test-growth CPU 棘轮 shared 侧装载链切断点，
 // 禁止在此文件重新引 CONTRACTS（需要全索引的查表逻辑归 extension-protocol 侧 assert.ts）
 import { assertDetails, CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, SESSION_MANAGER_CROSS_SEND_CONTRACT, QuotaWatchFinishedContract, SubagentBgNotifyRecordSchema, SUBAGENT_GROUP_NOTIFY_CONTRACT, WORKFLOW_RESULT_CONTRACT } from '@zhushanwen/extension-protocol/contracts'
-import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, SUBAGENT_DIRECTIVE_CUSTOM_TYPE, systemNoticeOf } from '@zhushanwen/extension-protocol'
+import { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE, SUBAGENT_DIRECTIVE_CUSTOM_TYPE } from '@zhushanwen/extension-protocol'
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
@@ -31,88 +28,7 @@ export type MessageRole = 'user' | 'assistant' | 'system'
  */
 export { COMPLETE_NOTIFY_CUSTOM_TYPES } from '@zhushanwen/extension-protocol/contracts'
 
-/**
- * 派生链路（可见性判别的必需输入，不是可选装饰参数）：同一条 custom_message entry 有两条
- * 互斥的派生链路，覆写判定必须知道自己正为哪一条代言——
- * - `live`：core reducer 的实时入流（message.customStart / message_end 回声构造的 entry）；
- * - `reload`：runtime mapSessionEntries 的历史映射（session JSONL / get_entries 回放）。
- *
- * 目前只有 subagent-directive 分支对链路敏感（两条链路的可见载体不同，见该分支注释）；
- * 其余分支两链路同值。参数仍强制显式传递：新增链路相关规则时不会漏改调用点，漏改即
- * 编译期红（共两处生产调用点，无隐式缺省）。
- */
-export type NoticeDisplayChannel = 'live' | 'reload'
 
-/**
- * 对话流可见性判别（登记表唯一判据）：consumer（core reducer / runtime mapper）在
- * custom_message 派生段调本函数，不各自维护 customType 集合。
- *
- * 语义：登记表的 `display` 是**作者意图**（该通道是否把握手权交给用户视野）；持久化 entry
- * 里的 display 是 pi TUI 语义的历史值，可能与之不符。真实可见性 = 登记值（未登记 →
- * 退回 entry 原值，兼容第三方扩展）。`undefined` 表示「按 entry 原值」。
- *
- * 完成通知类（audience='result'）额外恒判 false 的原因：它们的用户可见形态由 core 折叠
- * 聚合行承担，原始行必须退场（与 COMPLETE_NOTIFY_CUSTOM_TYPES 同一事实的两个视角）。
- * `details` 只被 subagent-directive 分支消费（定向气泡要求载荷可解析才可见）。两条规则按
- * customType 先后短路，不会叠加。`details` 与 `channel` 都是必填（无隐式缺省）：漏传即编译期红。
- *
- * `channel` 区分派生链路：subagent-directive 的可见气泡在 live 与 reload 由不同载体承担
- * （见分支注释），覆写只发生在 reload；其余分支与链路无关，两链路同值。
- */
-export function resolveNoticeDisplay(
-  customType: string,
-  persisted: boolean | undefined,
-  details: unknown,
-  channel: NoticeDisplayChannel,
-): boolean | undefined {
-  // 登记键是 (customType, source) 二元组：smart-context 一个 customType 承载用户行 / agent
-  // 注入 / 结果回执 / 落盘信号四类，必须按 details.source 定位，否则查不到 → 退回持久化值
-  // （真实缺口：agent 行若被持久化成 display:true 就会漏进对话流，登记表的 display:false
-  // 形同虚设）。source 取不出（畸形 details）时按「无 source」查，未命中仍回退持久化值。
-  const source = typeof details === 'object' && details !== null && !Array.isArray(details)
-    ? (details as Record<string, unknown>).source
-    : undefined
-  const entry = systemNoticeOf(customType, typeof source === 'string' ? source : undefined)
-  if (!entry) return persisted
-  // 结果语义：用户可见形态由 core 折叠聚合行承担，原始行恒隐藏
-  if (entry.audience === 'result') return false
-  // 定向消息（表内 dualReader 例外）：写侧落 display:false（pi TUI 语义），taiji 要求
-  // 「重开后仍在」。可见性覆写**只发生在 reload**——两条链路的可见载体不同：
-  // - live：可见气泡由 renderer 消费 subagent.directive 广播后 overlay 插入（store.
-  //   appendSubagentDirective）。entry 派生消息若在此放行，同一事实就有了第二条可见通路
-  //   （U2c 契约：generic 通路不可见），live 同时产出两个 systemNotice 而 reload 只有一个
-  //   ——live ≠ reload。故原样返回持久化值（写侧恒 false → 分组管线透明跳过，不产出渲染项）。
-  // - reload：无广播可消费，entry 派生消息是唯一载体 → 按登记表覆写为可见，且要求 details
-  //   可解析（畸形载荷降级隐藏，与 live 侧解析失败不广播对称）。
-  // 该判定需要 details，故本函数是 details 敏感的单一判别点。
-  if (customType === SUBAGENT_DIRECTIVE_CUSTOM_TYPE) {
-    if (channel === 'live') return persisted
-    return subagentDirectiveRowVisible(details)
-  }
-  return entry.display
-}
-
-/**
- * [m1] 定向子代理气泡可见性判别单点：details 可解析出定向载荷才可见（畸形降级隐藏）。
- * 两处调用（m1「reload 通道判别收敛单点」）：resolveNoticeDisplay 的 reload 分支与
- * overrideSubagentDirectiveDisplay——filelog 确认路径的 live 派生不再依赖广播 overlay
- * （overlay 只写投影，折叠重建即抹掉），按同一判别就地放行，确认 ≡ 快照两链路深度一致。
- */
-export function subagentDirectiveRowVisible(details: unknown): boolean {
-  return parseSubagentDirective('', details) !== null
-}
-
-/**
- * [m1] 定向子代理气泡的通道覆写单点（Message 级）：customType 命中且载荷可解析 → display
- * 置 true，其余字段原样透传。消费方 = runtime 快照装配（applyReloadTransforms）与 core
- * filelog 确认路径（applyConfirmedEntry）；legacy/mock 分区的 live 通道不经本函数
- * （resolveNoticeDisplay 'live' 保持持久化值隐藏——可见载体仍是广播 overlay，U2c 契约不动）。
- */
-export function overrideSubagentDirectiveDisplay(message: Message): Message {
-  if (message.customType !== SUBAGENT_DIRECTIVE_CUSTOM_TYPE) return message
-  if (!subagentDirectiveRowVisible(message.details)) return message
-  return { ...message, display: true }
-}
 
 // subagent-directive customType SSOT：经 extension-protocol 单源 re-export（生产侧
 // = 壳 /subagents message 留痕写点，消费侧 = parseSubagentDirective 判型 / runtime
@@ -128,27 +44,9 @@ export { SUBAGENT_DIRECTIVE_CUSTOM_TYPE }
 /** 跨会话 agent 文本 customType SSOT re-export（写侧 / UI / 测试共用同一身份）。 */
 export { SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE }
 
-/**
- * 定向消息数据——live 广播（subagent.directive payload 去掉 sessionId）与 reload 聊天流
- * 消息项（custom system message 的 content + details）的公共字段。两链路共用
- * parseSubagentDirective 单点解析，live ≡ reload 字段一致性构造性成立（关键规则 9）。
- */
-export interface SubagentDirectiveData {
-  subagentId: string
-  slug: string
-  /** 方向：'user' = 用户 → subagent（本期唯一方向，extension details.direction 同源） */
-  direction: 'user'
-  /** 定向文本原文（custom_message entry 的 content） */
-  text: string
-}
 
 // ── details 对象检查（防御解析器族共用）────────────────────────────
 /** details 收窄为 Record：非对象形态（null / 原始类型 / 数组）→ null（防御性解析，不信任运行时形状）。 */
-function asDetailsRecord(details: unknown): Record<string, unknown> | null {
-  if (!details || typeof details !== 'object' || Array.isArray(details)) return null
-  // as 安全性：上方 typeof + Array.isArray 检查已排除全部非 Record 形态。
-  return details as Record<string, unknown>
-}
 
 /**
  * 还原 runtime encodeDirectiveText（runtime session-records.ts）的定向文本转义编码：
@@ -163,194 +61,28 @@ export function decodeNewlineEscapes(s: string): string {
   return s.replace(/\\\\|\\n/g, (m) => (m === '\\\\' ? '\\' : '\n'))
 }
 
-/**
- * 防御性解析 subagent-directive custom message → 定向数据。
- *
- * 消费点（单点解析，避免多处字段读取漂移——parseBgNotifyDetails 同款范式）：
- * - runtime live：event-adapter 组装 subagent.directive 广播 payload
- * - runtime reload：session-entry-mapper 对该 customType 的 display 覆写判定
- * - renderer（U2b）：定向气泡渲染（content + details → 结构化字段）
- *
- * details 必需字段（subagentId/slug/direction==='user'）缺失或类型异常 → null（消费侧
- * 降级不崩溃）；content 非 string 时 text 归空串（details 有效则气泡仍携带去向信息）。
- */
-export function parseSubagentDirective(content: unknown, details: unknown): SubagentDirectiveData | null {
-  const d = asDetailsRecord(details)
-  if (!d) return null
-  if (typeof d.subagentId !== 'string' || typeof d.slug !== 'string' || d.direction !== 'user') return null
-  return {
-    subagentId: d.subagentId,
-    slug: d.slug,
-    direction: 'user',
-    text: typeof content === 'string' ? content : '',
-  }
-}
 
-/**
- * pi-respawn 恢复提示条 customType SSOT（D7，u8-pi-respawn）。
- *
- * pi 进程非主动退出后自动恢复（session.restored / session.restoreFailed 推送）时，
- * renderer 在对话流插入的 ephemeral 系统提示条（Message.customType = 本常量）。
- * 该提示条是 runtime 推送 session.restored / session.restoreFailed 帧、renderer
- * （core chat store appendRespawnNotice）据此插入的 live-only 提示条（pi session
- * JSONL 无对应 entry，写入点置 liveOnly:true）——重开 session 后不出现，属一次性通知语义。
- *
- * 与 SUBAGENT_DIRECTIVE_CUSTOM_TYPE 同款约定：写入方（core chat store
- * appendRespawnNotice）与渲染方（ui SystemNotice 分支）共用本常量，禁字面量漂移。
- */
-export const PI_RESPAWN_NOTICE_CUSTOM_TYPE = 'pi-respawn-notice'
+// pi-respawn / skill-notice 两通道的常量与词表本体在 ./notice-custom-types.ts（max-lines 拆分；转发导出保持 import 路径不变）。
+import type { PiRespawnNoticeVariant, SkillNoticeReasonKind } from "./notice-custom-types"
+import { asDetailsRecord } from "./details-record"
+export type {
+  NoticeDisplayChannel,
+  SubagentDirectiveData,
+} from "./notice-custom-types"
+export {
+  resolveNoticeDisplay,
+  parseSubagentDirective,
+  parseRespawnNoticeVariant,
+  subagentDirectiveRowVisible,
+  overrideSubagentDirectiveDisplay,
+} from "./notice-custom-types"
+export {
+  PI_RESPAWN_NOTICE_CUSTOM_TYPE,
+  SKILL_NOTICE_CUSTOM_TYPE,
+  SKILL_NOTICE_REASONS,
+} from "./notice-custom-types"
+export type { PiRespawnNoticeVariant, SkillNoticeReasonKind }
 
-/**
- * skill 注入提示行 customType（notice{kind:'skill'} 记录的投影载体）。投影方（core
- * notice-record）与渲染方（renderer MessageStream → SkillNoticeInline）共用本常量，
- * 禁字面量漂移；不进 system-notices 登记表：core 记录投影的 customType，不经 pi
- * sendMessage/appendEntry 通道（同表头 liveOnly 排除口径）。
- */
-export const SKILL_NOTICE_CUSTOM_TYPE = 'skill-notice'
-
-/** skill 注入提示的失效/降级 reason 词表（runtime skill-injector 产出，details.reason）。 */
-export type SkillNoticeReasonKind =
-  | 'skill_missing'
-  | 'skill_read_failed'
-  | 'marker_malformed'
-  | 'mapping_unavailable'
-  | 'budget_exceeded'
-  | 'context_window_unavailable'
-
-/** reason 词表的运行时值（core 投影门禁与 renderer 派生守卫共用，禁各写一份字面量）。 */
-export const SKILL_NOTICE_REASONS: readonly SkillNoticeReasonKind[] = [
-  'skill_missing',
-  'skill_read_failed',
-  'marker_malformed',
-  'mapping_unavailable',
-  'budget_exceeded',
-  'context_window_unavailable',
-]
-
-/** 恢复提示条形态：restored = 恢复成功（T4 文案）；restoreFailed = 熔断终态（含重试按钮）。 */
-export type PiRespawnNoticeVariant = 'restored' | 'restoreFailed'
-
-/**
- * 防御性解析 pi-respawn-notice custom message 的 details → variant。
- * 解析失败（details 畸形 / variant 非法）→ null（消费侧降级为普通 system 文本行，不崩溃）。
- */
-export function parseRespawnNoticeVariant(details: unknown): PiRespawnNoticeVariant | null {
-  const d = asDetailsRecord(details)
-  if (!d) return null
-  const v = d.variant
-  return v === 'restored' || v === 'restoreFailed' ? v : null
-}
-
-/**
- * uuid 字符结构单点（8-4-4-4-12 hex）：下方三个标记正则形态（MSG_ID_TAG_RE /
- * MSG_ID_TAG_BARE_RE / BARE_UUID_RE）的 uuid 段全部由本串构造——uuid 模式段禁止在
- * 本仓他处手写（[MF-1-11]；PS-26 探针锁定全仓单处手写体，msg-id-mapper extension
- * 的同构正则属「extension 独立发布不依赖 shared」登记豁免，不在收敛面）。
- *
- * 导出给「只认 renderer 气泡 id（uuid 形态）、不认内核收养 id」的提取方组合
- * （skill-notice-publisher 的气泡锚定 clientUuid——收养 id 无本地气泡，锚定无意义），
- * 段本体仍单点。
- */
-export const MSG_ID_UUID_SEGMENT = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-
-/**
- * 消息身份 clientUuid 全串锚定正则（`u-<uuid>` 严格小写 8-4-4-4-12，不带 i 旗标）。
- * 合法集 = core 发号器输出集（produce = judge 契约对）：uuid 段与 MSG_ID_UUID_SEGMENT
- * 单点同源；大写 hex 不是任何产生方的输出，接受它等于给同一身份开第二种拼写。
- * 不导出（R1-14 wave-3 卫生，对齐 P-07-5「全仓零外部引用不导出」同一标准）：生产消费面
- * 全部经下方谓词 isMessageClientUuid（导出单点），正则是谓词私有实现细节。
- */
-const MESSAGE_CLIENT_UUID_RE = new RegExp(`^u-${MSG_ID_UUID_SEGMENT}$`)
-
-/**
- * 消息身份 clientUuid 谓词（P-06-03 wave-2.5）：`u-<uuid>` 形态判定单点。消费方 =
- * runtime WS handler 三个签发入口（message.send / delivery.submit / session.editAndResend
- * 的 clientUuid）与 session.writeSegments 的 entry.clientUuid（sidecar 主键，同域）——
- * wire 层 fail-closed 校验，把「任意串成为内核条目 id 与出站标记身份」的边界关死；
- * 不套用到查找入口（delivery.cancel/peek/edit/resync）与定位入参 targetId（内核收养 id
- * `m-` 形态与 pi entryId 两空间是 ADR-0076 的设计前提，形态分派归 locateTarget）。
- */
-export function isMessageClientUuid(value: unknown): value is string {
-  return typeof value === 'string' && MESSAGE_CLIENT_UUID_RE.test(value)
-}
-
-/**
- * 内核收养条目 id 段（`m-<token>-<n>`，runtime registry 对无 clientUuid 提交生成的
- * 收养形态；与 session-delivery-registry DELIVERY_MARKER_ID_RE 的 `m-` 分支同构）。
- * 两个标记正则的身份段 = uuid 段 | 收养段——缺收养段时（2026-10-03 D3 验收 A8 归因，
- * 探针实证）外部 message.send 无 clientUuid 提交的回执标记在消费端构造性 miss：
- * runtime 侧派生视图正常转 delivered，前端 user-delivery ① 命中不了条目 → 观看端 live
- * 无人入流（live ≠ reload）。ADR-0077 严格/宽松二分在消费端补齐宽松半边。
- */
-export const MSG_ID_ADOPTED_SEGMENT = 'm-[0-9a-z]+-[0-9a-z]+'
-
-/** 标记身份段（uuid 形态 | 内核收养形态），MSG_ID_TAG_RE / MSG_ID_TAG_BARE_RE 共用。 */
-const MSG_ID_IDENTITY_SEGMENT = `(${MSG_ID_UUID_SEGMENT}|${MSG_ID_ADOPTED_SEGMENT})`
-
-/**
- * 投递身份标记正则（`<!--taiji:msg:<uuid>-->` 全文匹配 SSOT，双形态）：
- * `u-<uuid>`（renderer 气泡 id 写侧，msg-id-mapper TAG_MATCH 同构）与裸 `<uuid>`
- * （内核出站标记形态，刻意不被 msg-id-mapper 剥离——出站身份必须存活进 transcript
- * 供送达回执匹配）。两形态指向同一 clientUuid，回归期（renderer 拼 u- 形态 + 内核
- * 追加裸形态）首个命中即正确值。
- *
- * 捕获组：1 = 可选 `u-` 前缀；2 = 身份段（uuid 或内核收养 `m-` 形态，见
- * MSG_ID_ADOPTED_SEGMENT）。i 旗标 + 小写字符类等价覆盖大写十六进制，消费方统一
- * toLowerCase 归一。无 /g 无 lastIndex 状态，模块级单例可安全跨消费方共享。
- * （收敛自 core user-delivery.ts 与 runtime skill-notice-publisher.ts 两份已漂移手写体。）
- */
-export const MSG_ID_TAG_RE = new RegExp(`<!--taiji:msg:(u-)?${MSG_ID_IDENTITY_SEGMENT}-->`, 'i')
-
-/**
- * 裸形态标记正则（双形态中只认裸身份段，DEFER 判定专用——**不是投递身份判定
- * 正则**，后者 = runtime session-delivery-registry 的 DELIVERY_MARKER_ID_RE，其
- * `m-` 收养分支与本正则的身份段同源同构）。捕获组 1 = 裸身份段。
- *
- * 消费方（core apply-entry-convert 的 DEFER_FLUSH_MARKER_RE 面 / runtime
- * entry-tree-builder 的 deferId 提取）一律 import 本常量：身份段与 MSG_ID_TAG_RE
- * 同源（MSG_ID_IDENTITY_SEGMENT 单点），无独立派生器、无双侧同步纪律。
- * id 空间互斥语义：uuid 字符集不含字母 u，结构上不命中 `u-` 前缀标记（反之 TAG_MATCH
- * 的 u- 分支不命中裸标记）——锚定 PS-26 探针行为断言。
- */
-export const MSG_ID_TAG_BARE_RE = new RegExp(`<!--taiji:msg:${MSG_ID_IDENTITY_SEGMENT}-->`, 'i')
-
-/**
- * 裸 uuid 全串锚定正则（8-4-4-4-12 hex，i 旗标）。消费方 = runtime revoke-orchestrator
- * 的 targetId 形态分派（撤回 U8 保留原 id 子形态锚）：与 pi entryId 的 8 位 hex 形态构造性
- * 区分（无连字符不匹配）。uuid 结构与 MSG_ID_TAG_RE 同源（MSG_ID_UUID_SEGMENT 单点），
- * 禁单侧漂移。
- */
-export const BARE_UUID_RE = new RegExp(`^${MSG_ID_UUID_SEGMENT}$`, 'i')
-
-/**
- * 出站投递标记字面量唯一构造点（`<!--taiji:msg:<裸 id>-->`，msg-pipeline-debloat D5-6）。
- * 内核尾附（withDeliveryMarker）、对账 needle、尾附锚文末判定等消费方统一经本函数构造，
- * 禁手拼字面量。入参 = 裸 id 形态（`u-` 前缀由调用方先剥——runtime bareMarkerId）。
- */
-export function markerLiteral(bareId: string): string {
-  return `<!--taiji:msg:${bareId}-->`
-}
-
-/**
- * sendMessage 回执 reason 词表单点（msg-pipeline-debloat D4-6：原 runtime
- * message-dispatcher / interfaces / session-api / session-service 与 plugin-sdk 五处
- * 手写词表收敛至此，消费方一律 import 本类型）。
- *
- * 值语义（投递所有权内核架构下受理段实际产出）：
- * - 'command-missing'：requireCommand 前置校验未命中拒发（命令串不进模型）；
- * - 'hook-blocked'：BeforeSend hook 拦截；
- * - 'error'：传输/装配级失败收尾（session-api 异常收尾、plugin-rpc-setup 装配缺失等）。
- *
- * busy/compacting/bash 三退役值已删：「排队取代拒绝」后投递内核对暂不可收时态只排队
- * 不回拒，运行面只产上述三值。收窄裁决（P7 定案，非 breaking）：plugin-sdk
- * private:true 不发布 npm（词表非外部发布契约范围）+ 运行面只看 blocked/rejected 布尔
- * （reason 是诊断/文案面，插件不得依赖精确值做行为分支）。词表收窄的传播义务：
- * 仓内消费方（含插件与测试 mock）不得比较或注入退役值——出现即属收窄未同步清扫，
- * 须一并删除。
- *
- * 另一语境勿混淆：WS 广播 send.rejected 的 reason（protocol.ts，'busy' | 'compacting'
- * | 'processing'）是 bash 通道 busy 预检的防御反馈词表，不经本类型。
- */
 export type SendPromptReason = 'command-missing' | 'hook-blocked' | 'error'
 
 /**
@@ -446,6 +178,8 @@ export interface ThinkingBlock {
   /**
    * 流式进度提示（`message.delta_batch` 的 progress 段）：只喂进度 chip，不参与正文。
    * 按需订阅思考正文时（用户未点开）它是唯一可见反馈——正文不进 DOM。
+   * `chars` / `bytes` 为块内累计值（非本批增量）；每次变化 = 一次「有新内容到达」的事实，
+   * 思考行图标心跳（SegmentThinkingRow）以它为脉冲触发源。
    */
   progress?: { bytes: number; chars: number }
 }
@@ -562,25 +296,31 @@ export interface BgNotifyRecord {
    *  packages/subagent-core/src/execution/assembly/types.ts 的 SubagentClosedReason。 */
   closedReason?: string
   /**
-   * 终态三态对外语义（仅 closed 通知携带；running 轮次通知语义上无 outcome，缺省）。
-   * 写侧在 notify() 派生边界物化（closed 缺省时按 closedReason+error 派生）——消费侧
+   * 终态三态对外语义（仅 closed 通知携带；running 轮次通知语义上无终局，缺省）。
+   * 写侧在 notify() 派生边界定值（closed 缺省时按 closedReason+error 派生）——消费侧
    * 读本字段即得一等成败判定，无需自行从 closedReason 派生。
+   * [Batch B-2 改名] wire 键 outcome → turnOutcome；旧 details 的 outcome 键由
+   * parseBgNotifyDetails 归一兼容读。
    */
-  outcome?: 'completed' | 'failed' | 'cancelled'
-  /** 对话轮次计数（仅 running 轮次通知有意义，非轮次通知恒定）。dedup key 按 id:round 去重。 */
-  round?: number
+  turnOutcome?: 'completed' | 'failed' | 'cancelled'
+  /** 对话轮次计数（仅 running 轮次通知有意义，非轮次通知恒定）。dedup key 按 id:round 去重。
+   * [Batch B-3 改名] wire 键 round → turn（旧键归一兼容读）。 */
+  turn?: number
   /**
-   * 通知身份键（写侧 notify() 派生边界物化 = 去重/回执匹配键：`id` / `id:round`，
+   * 通知身份键（写侧 notify() 派生边界定值 = 去重/回执匹配键：`id` / `id:round`，
    * 世代 epoch>0 扩为 `id:epoch:round`）。凭此可跨进程识别「同一条通知的重复注入」；
    * 只进 details 不进 LLM 文案。
    */
   notifyId?: string
-  /** 当前 producer 的会话指针、世代与轮收条事实；旧记录可缺省。 */
+  /** 当前 producer 的会话指针、世代与轮回执事实；旧记录可缺省。 */
   sessionFile?: string
-  epoch?: number
+  /** [Batch C-5 改名] wire 键 epoch → reopenGeneration（旧 epoch 键读侧忽略）。 */
+  reopenGeneration?: number
   dedupKey?: string
-  totalRounds?: number
-  lastRoundFailure?: {
+  /** [Batch B-3 改名] wire 键 totalRounds → totalTurns（旧键归一兼容读）。 */
+  totalTurns?: number
+  /** [Batch B-3 改名] wire 键 lastRoundFailure → lastTurnFailure（旧键归一兼容读）。 */
+  lastTurnFailure?: {
     class: 'provider' | 'harness' | 'agent' | 'user' | 'engine'
     kind: string
     retryable: boolean | 'conditional'
@@ -588,8 +328,8 @@ export interface BgNotifyRecord {
     raw: string
     budget?: { used: number; limit: number }
   }
-  lastRoundStopReason?: 'stop' | 'error' | 'aborted'
-  lastRoundDisposition?: 'started' | 'queued' | 'handled'
+  lastTurnStopReason?: 'stop' | 'error' | 'aborted'
+  lastTurnDisposition?: 'started' | 'queued' | 'handled'
 }
 
 /**
@@ -692,22 +432,34 @@ function stringFieldWriter(field: 'model' | 'result' | 'error' | 'patchFile' | '
   }
 }
 
-function numberFieldWriter(field: 'endedAt' | 'round' | 'epoch' | 'totalRounds'): RecordFieldWriter {
+function numberFieldWriter(field: 'endedAt' | 'turn' | 'reopenGeneration' | 'totalTurns'): RecordFieldWriter {
   return (record, d) => {
     const value = asRecordNumber(d[field])
     if (value !== null) record[field] = value
   }
 }
 
-/** outcome 字面量校验：=== 链与 BgNotifyRecord.outcome 联合逐一对齐（终态三态），非法值 → null */
-function asBgNotifyOutcome(v: unknown): BgNotifyRecord['outcome'] | null {
+/** turnOutcome 字面量校验：=== 链与 BgNotifyRecord.turnOutcome 联合逐一对齐（终态三态），非法值 → null */
+function asBgNotifyTurnOutcome(v: unknown): BgNotifyRecord['turnOutcome'] | null {
   return v === 'completed' || v === 'failed' || v === 'cancelled' ? v : null
 }
 
-/** outcome 专用 writer：字面量联合不落宽 string（与 status 校验同款 === 链范式） */
-function outcomeFieldWriter(record: BgNotifyRecord, d: Record<string, unknown>): void {
-  const value = asBgNotifyOutcome(d.outcome)
-  if (value !== null) record.outcome = value
+/** turnOutcome 专用 writer（[Batch B-2] 旧键 outcome 归一兼容读 + 新键 turnOutcome）：
+ * 字面量联合不落宽 string（与 status 校验同款 === 链范式） */
+function turnOutcomeFieldWriter(record: BgNotifyRecord, d: Record<string, unknown>): void {
+  const value = asBgNotifyTurnOutcome(d.turnOutcome ?? d.outcome)
+  if (value !== null) record.turnOutcome = value
+}
+
+/** round 族改名字段的旧键归一 writer（[Batch B-3] turn/totalTurns 读旧键回落）。 */
+function renamedNumberFieldWriter(
+  field: 'turn' | 'totalTurns',
+  legacyField: 'round' | 'totalRounds',
+): RecordFieldWriter {
+  return (record, d) => {
+    const value = asRecordNumber(d[field] ?? d[legacyField])
+    if (value !== null) record[field] = value
+  }
 }
 
 /** 可选字段拷贝表：数组顺序 = record 属性写入顺序（JSON.stringify 序列化依赖属性序，重排即 WS 帧/落盘字节漂移） */
@@ -718,17 +470,23 @@ const OPTIONAL_RECORD_FIELD_WRITERS: ReadonlyArray<RecordFieldWriter> = [
   numberFieldWriter('endedAt'),
   stringFieldWriter('patchFile'),
   stringFieldWriter('closedReason'),
-  outcomeFieldWriter,
-  numberFieldWriter('round'),
+  turnOutcomeFieldWriter,
+  renamedNumberFieldWriter('turn', 'round'),
   stringFieldWriter('notifyId'),
   stringFieldWriter('sessionFile'),
-  numberFieldWriter('epoch'),
+  // 世代：[Batch C-5] 只读新键 reopenGeneration（旧 details 的 epoch 键读侧忽略——
+  // 世代归 0 语义，裁决登记见 subagent-domain-naming.md C-5）。
+  numberFieldWriter('reopenGeneration'),
   stringFieldWriter('dedupKey'),
-  numberFieldWriter('totalRounds'),
+  renamedNumberFieldWriter('totalTurns', 'totalRounds'),
   (record, d) => {
-    if (d.lastRoundFailure !== undefined) record.lastRoundFailure = d.lastRoundFailure as BgNotifyRecord['lastRoundFailure']
-    if (d.lastRoundStopReason !== undefined) record.lastRoundStopReason = d.lastRoundStopReason as BgNotifyRecord['lastRoundStopReason']
-    if (d.lastRoundDisposition !== undefined) record.lastRoundDisposition = d.lastRoundDisposition as BgNotifyRecord['lastRoundDisposition']
+    if (d.lastTurnFailure !== undefined) record.lastTurnFailure = d.lastTurnFailure as BgNotifyRecord['lastTurnFailure']
+    if (d.lastTurnStopReason !== undefined) record.lastTurnStopReason = d.lastTurnStopReason as BgNotifyRecord['lastTurnStopReason']
+    if (d.lastTurnDisposition !== undefined) record.lastTurnDisposition = d.lastTurnDisposition as BgNotifyRecord['lastTurnDisposition']
+    // [Batch B-3 改名兼容读] 旧键 lastRoundFailure/lastRoundStopReason/lastRoundDisposition 回落。
+    if (d.lastTurnFailure === undefined && d.lastRoundFailure !== undefined) record.lastTurnFailure = d.lastRoundFailure as BgNotifyRecord['lastTurnFailure']
+    if (d.lastTurnStopReason === undefined && d.lastRoundStopReason !== undefined) record.lastTurnStopReason = d.lastRoundStopReason as BgNotifyRecord['lastTurnStopReason']
+    if (d.lastTurnDisposition === undefined && d.lastRoundDisposition !== undefined) record.lastTurnDisposition = d.lastRoundDisposition as BgNotifyRecord['lastTurnDisposition']
   },
 ]
 
@@ -821,10 +579,41 @@ export function parseBackgroundBashDetails(details: unknown): BackgroundBashDeta
 export type WorkflowResultOutcome = 'completed' | 'failed' | 'neutral'
 
 /**
+ * workflow-result 完成通知的 done 终态原因词表（reason 三态判定的判据词表单源）。
+ * 与 core 值域对齐（time_limited 已随 ADR-0190 墙钟判死退役收口）。
+ */
+export type WorkflowDoneReason =
+  | 'completed'
+  | 'failed'
+  | 'aborted'
+  | 'budget_limited'
+  | 'partially_succeeded'
+
+/**
+ * WorkflowDoneReason 值全集（跨包值级等价断言的成员集合 + 消费方全集遍历数据源）。
+ * 正向（元组含非联合值）由 satisfies 拦截，反向（联合扩值漏改元组）由下方编译锁拦截。
+ */
+export const WORKFLOW_DONE_REASON_ALL = [
+  'completed',
+  'failed',
+  'aborted',
+  'budget_limited',
+  'partially_succeeded',
+] as const satisfies readonly WorkflowDoneReason[]
+
+type _WorkflowDoneReasonCoversAll = [WorkflowDoneReason] extends [
+  (typeof WORKFLOW_DONE_REASON_ALL)[number],
+]
+  ? true
+  : ['WorkflowDoneReason 扩值须同步 WORKFLOW_DONE_REASON_ALL 元组']
+
+export const WORKFLOW_DONE_REASON_COVERAGE_LOCK: _WorkflowDoneReasonCoversAll = true
+
+/**
  * reason → 三态判定镜像表。
  *
- * Record<WorkflowDoneReason, ...> 穷尽性由编译器强制：shared/workflow.ts 的
- * WorkflowDoneReason（只导出类型、无运行时值）增删值本处即编译期报错，不静默漂移。
+ * Record<WorkflowDoneReason, ...> 穷尽性由编译器强制：本文件的 WorkflowDoneReason
+ * 增删值本处即编译期报错，不静默漂移。
  */
 const WORKFLOW_DONE_REASON_OUTCOME: Record<WorkflowDoneReason, WorkflowResultOutcome> = {
   completed: 'completed',
@@ -837,6 +626,15 @@ const WORKFLOW_DONE_REASON_OUTCOME: Record<WorkflowDoneReason, WorkflowResultOut
   // GUI WORKFLOW_RUN_OUTCOME_LABELS 档 + runtime 消费链 Set 单源对账；计数档 = 本表
   // neutral（中立计数）。
   partially_succeeded: 'neutral',
+}
+
+/** deliverSettlement 直写 outcome（done / failed / cancelled）→ 三态判定：取消必须归
+ *  neutral 而非经 reason:'aborted' 冒充失败；time_limited / partially_succeeded 无独立
+ *  词时回退 reason 表。 */
+const WORKFLOW_NOTIFY_OUTCOME_MAP: Record<string, WorkflowResultOutcome> = {
+  done: 'completed',
+  failed: 'failed',
+  cancelled: 'neutral',
 }
 
 /** reason 词表成员判定（hasOwnProperty.call 检查原型链键如 toString/constructor；不用
@@ -870,7 +668,9 @@ export interface WorkflowResultNotify {
  * 失败分级（D5，消费侧落点不同）：
  * - runId 缺失 / 非 string / 空串 → null：去重键不可得，消费侧落「消息级」中性
  *   （不产出 record、只增 neutralCount）
- * - reason 缺失 / 词表外 → outcome:'neutral'：记录级中性
+ * - outcome 为 done / failed / cancelled（deliverSettlement 直写）→ 优先按 outcome 映射
+ *   （done→completed / failed→failed / cancelled→neutral）
+ * - outcome 缺席或其余值 → 回退 reason 映射；reason 也缺失 / 词表外 → outcome:'neutral'
  */
 export function parseWorkflowResultNotify(details: unknown): WorkflowResultNotify | null {
   const accepted = acceptContractRecord(WORKFLOW_RESULT_CONTRACT.schema, details)
@@ -880,10 +680,15 @@ export function parseWorkflowResultNotify(details: unknown): WorkflowResultNotif
   if (!runId) return null
   const name = asRecordString(d.name)
   const reason = asWorkflowDoneReason(d.reason)
-  if (!reason) return name ? { runId, outcome: 'neutral', name } : { runId, outcome: 'neutral' }
+  const directOutcome = typeof d.outcome === 'string' ? WORKFLOW_NOTIFY_OUTCOME_MAP[d.outcome] : undefined
+  if (!reason) {
+    const outcome = directOutcome ?? 'neutral'
+    return name ? { runId, outcome, name } : { runId, outcome }
+  }
+  const outcome = directOutcome ?? WORKFLOW_DONE_REASON_OUTCOME[reason]
   return name
-    ? { runId, outcome: WORKFLOW_DONE_REASON_OUTCOME[reason], reason, name }
-    : { runId, outcome: WORKFLOW_DONE_REASON_OUTCOME[reason], reason }
+    ? { runId, outcome, reason, name }
+    : { runId, outcome, reason }
 }
 
 export interface ManagedSessionNotify {
@@ -985,8 +790,9 @@ export interface SubagentGroupNotifyMember {
   agent: string
   status: 'ok' | 'failed' | 'cancelled'
   stopReason?: string
-  epoch: number
-  round: number
+  /** [Batch C-5/B-3 改名] 组交付成员世代 / 回合（契约 = subagent-group-notify 新键）。 */
+  reopenGeneration: number
+  turn: number
   chars: number
   lineStart: number
   lineEnd: number
@@ -1021,16 +827,17 @@ function asGroupNotifyMemberStatus(v: unknown): SubagentGroupNotifyMember['statu
   return v === 'ok' || v === 'failed' || v === 'cancelled' ? v : null
 }
 
-/** 成员必需数值段（epoch/round/chars/lineStart/lineEnd/index）——任一缺失即 null。 */
+/** 成员必需数值段（世代/回合/chars/lineStart/lineEnd/index）——任一缺失即 null。 */
 function groupNotifyMemberNumbers(m: Record<string, unknown>) {
-  const epoch = asRecordNumber(m.epoch)
-  const round = asRecordNumber(m.round)
+  // [Batch C-5/B-3 兼容读] 旧落盘通知的世代/回合键写作 epoch/round：新键优先、旧键回落。
+  const reopenGeneration = asRecordNumber(m.reopenGeneration) ?? asRecordNumber(m.epoch)
+  const turn = asRecordNumber(m.turn) ?? asRecordNumber(m.round)
   const chars = asRecordNumber(m.chars)
   const lineStart = asRecordNumber(m.lineStart)
   const lineEnd = asRecordNumber(m.lineEnd)
   const index = asRecordNumber(m.index)
-  if (epoch === null || round === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
-  return { epoch, round, chars, lineStart, lineEnd, index }
+  if (reopenGeneration === null || turn === null || chars === null || lineStart === null || lineEnd === null || index === null) return null
+  return { reopenGeneration, turn, chars, lineStart, lineEnd, index }
 }
 
 /** 单成员防御解析（必需段缺失/类型异常 → null，整帧随之判 null）。 */
@@ -1052,8 +859,8 @@ function parseSubagentGroupNotifyMember(raw: unknown): SubagentGroupNotifyMember
     slug,
     agent,
     status,
-    epoch: numbers.epoch,
-    round: numbers.round,
+    reopenGeneration: numbers.reopenGeneration,
+    turn: numbers.turn,
     chars: numbers.chars,
     lineStart: numbers.lineStart,
     lineEnd: numbers.lineEnd,
@@ -1129,45 +936,9 @@ export function parseCrossSessionSendDetails(details: unknown): CrossSessionSend
   }
 }
 
-// ── Flow-2 代码变更审查数据契约（FileChanges 通道）──────────────────
-// 依据：docs/architecture/v3-specs/flow-2-code-review/spec.md（§S3 变更集聚合 + §状态机·变更集卡）
-//      （v3 重建审计档案 wave-W11/W14 已随 .v3-audit/ 清理，需求追溯见 git 历史）
-// 本契约只定义类型，runtime 解析方案见 ADR-0024，chat store 数据流由 flow-2 完整实施落地。
-
-/**
- * 单个文件的变更状态。映射 pi 工具语义 + git A/M/D/U：
- * - write 新建文件 → added；覆盖既有文件 → modified
- * - edit 永远 → modified
- * - bash 驱动的删除/移动 → deleted（需 git 对账判定，见 ADR-0024）
- * - unmerged → git 冲突态
- *
- * 与 git.ts GitFileStatus 是两个词表、不共用：后者面向 git.status 全量派生视图，多
- * renamed/untracked 两值——file_changes 通道只消费 pi 工具语义面，不收 renamed/untracked。
- */
-export type FileChangeStatus = 'added' | 'modified' | 'deleted' | 'unmerged'
-
-/**
- * 单个文件的变更记录。挂在 assistant message 上（见 Message.fileChanges）。
- * filePath 为相对工作根的路径（pi write/edit 工具 args.path 已 resolveToCwd 归一）。
- * addLines/delLines 为可选：edit 工具可从 details.patch 解析；write 新文件无基线 diff，
- * bash 改动需 git 对账才有，故非必填。
- */
-export interface FileChange {
-  filePath: string
-  status: FileChangeStatus
-  addLines?: number
-  delLines?: number
-}
-
-/**
- * 变更集卡 5 态状态机（flow-2 spec §状态机·变更集卡）。
- * accumulating：agent 仍在改，文件数实时增长（带 loading 指示）
- * ready：agent 完成回合，等待用户审查
- * partially-reviewed：部分文件已 accept/reject
- * resolved：全部处理完，变更集卡折叠
- * superseded：agent 又改了一轮，旧变更集折叠归档
- */
-export type ChangeSetStatus = 'accumulating' | 'ready' | 'partially-reviewed' | 'resolved' | 'superseded'
+// FileChanges 通道契约本体在 ./file-changes.ts（max-lines 拆分；转发导出保持 import 路径不变）。
+import type { FileChange, FileChangeStatus, ChangeSetStatus } from "./file-changes"
+export type { FileChangeStatus, FileChange, ChangeSetStatus }
 
 /** 模型切换行数据（chat-flow-v2）：provider/modelId 是切换后的生效值，previous* 是切换前。
  *  切换来源（pi `model_select` 的 source）不在本数据：WS 帧契约未携带，来源归属已登记

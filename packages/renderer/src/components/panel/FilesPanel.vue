@@ -52,7 +52,8 @@ import { createLazyChunkRetry } from '@/components/ui/lazy-chunk-retry'
 import CommandDocPanel from '@/components/panel/CommandDocPanel.vue'
 import ItabStrip from './shared/ItabStrip.vue'
 
-interface FilesTabItem {
+/** type 别名（含隐式索引签名）——ItabStrip 扩展字段条目契约（ItabStripItem 同构） */
+type FilesTabItem = {
   key: string
   title?: string
   closable?: boolean

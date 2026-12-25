@@ -347,6 +347,13 @@
 - **判定**：接受。平台判定集中在各自的 `detect_os_arch` / `Get-HostArch`，包名映射集中在 `asset_name_for` / `Get-AssetName`。「要替换的应用正在运行时先确认再请求退出」只属于 macOS 分支：Windows 由 NSIS 安装向导处理运行中的实例，Linux 替换运行中的 AppImage 文件不影响已启动的进程。
 - **退役条件**：三平台改用同一种分发方式（例如各平台的包管理器）时，按新事实改写本条。
 
+### 7.14 workflow 宿主命令子进程的 POSIX 进程组信号终止（os-capability）
+
+- **差异**：`extensions/universal/subagent-workflow/src/workflow/effect-registry.ts` 的内置 `git.exec` / `proc.exec` effect 在 spawn 时用 `detached: process.platform !== "win32"` 让 POSIX 子进程独立成进程组，取消/超时信号经 `signalProcessGroup` 优先向负 pid 进程组发信号（`process.kill(-pid, signal)`，失败回退 `child.kill`）；win32 不做独立 detached 组信号，直接走 `child.kill(signal)`。
+- **根因**：POSIX 支持 `setsid` 独立会话/进程组与负 pid 组信号（能一次把子进程 fork 出的 git hook、shell 子命令等孙子进程一并终止）；Windows 不支持 POSIX 进程组与负 pid 信号语义（`process.kill(-pid)` 抛错或误语义）。禁止用延迟 SIGKILL 升级窗做树清理（ADR-0190 禁令）。
+- **判定**：接受（os-capability）。平台判断只存在于 `effect-registry.ts` 的 spawn 选项与 `signalProcessGroup` 两处，统一只发调用方给定的 signal（如 SIGTERM），win32 由 `child.kill` 终止直接子进程。`ChromeCapabilities` 只覆盖窗口外壳，不承载子进程生命周期语义。
+- **退役条件**：Node 跨平台进程树终止 API 或 libuv 统一了 win 与 POSIX 的子进程组信号语义时，收敛到该单一实现并删除本条与白名单条目。
+
 ---
 
 ## 八、路径与文件系统

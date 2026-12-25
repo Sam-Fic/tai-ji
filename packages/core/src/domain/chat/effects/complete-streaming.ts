@@ -212,14 +212,8 @@ export const finalizeTurnEffect: MessageEffectHandler = (ctx, sid, payload) => {
   })
   // 统一收尾（finalizeSession 幂等：entity 已改则 no-op，只清 pendingSend + timer）
   // 此处 message status 已改终态 → finalizeSession 内走「只补 toolCall 收尾」分支。
-  // [steer-bubble u2 / D4 → u3b/D10 修订] abort 只清 inflight（在 finalizeSession 之外显式
-  // 做——finalizeSession 是通用收尾，normal/error 不清）。D10：abort 不取消未送达消息——
-  // 内核 queued/in-flight 条目按原 lane 规则继续投递（对账器/回执驱动），本清零只是确认
-  // 基线复位：已显示未确认条目的 message_end 仍会到达，送达回执（① 标记匹配）按派生视图
-  // 命中消费，② 纯计数兜底见 0 钳制 no-op，不会吞掉后续投递的确认。
-  if (reason === 'aborted') {
-    ctx.clearInflight(sid)
-  }
+  // [消息域重构] abort 无需再清投递确认计数（inflight 族已退役）：D10 语义保留——abort
+  // 不取消未送达消息，queued/in-flight 条目按原 lane 规则继续投递（对账器/回执驱动）。
   finalizeSession(sid, reason)
 }
 
@@ -288,7 +282,7 @@ export function finalizeCompleteStreamingBubbles(
   // [chat-log T-b2] 停止 / 截断提示行的本地插入点已删除：runtime 在 agent_end 翻译点产
   // `message.notice{kind:'turn-stopped' | 'turn-truncated'}` 记录帧（api.md 登记表 notice 行），
   // 投影归 effects/notice-record.ts（含「本回合有无 assistant 气泡」的实体守卫）——随
-  // records 回放可达，切回 / 重连后仍在（原 liveOnly 行重开即消失）。双发期内
+  // 子代理回放可达，切回 / 重连后仍在（原 liveOnly 行重开即消失）。双发期内
   // message.complete 帧本身不再追加提示行（防同一提示两行）。
   //
   // [HISTORICAL] 原两处插入（缺陷 3 dispatching 窗口停止 / 缺陷 7 终态截断）与它们的幂等 /

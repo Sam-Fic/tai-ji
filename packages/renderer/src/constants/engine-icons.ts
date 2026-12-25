@@ -3,7 +3,7 @@
  *
  * 三分支：
  *  - engine undefined/空串 → pi icon（缺省映射：pi 分支 record.engine 保持 undefined，
- *    归属由读侧缺省表达，见 shared SubagentRecord.engine 注释）
+ *    归属由读侧缺省表达，见 shared Subagent.engine 注释）
  *  - engine 为已注册 id → 对应 icon 组件
  *  - engine 为未知非空值 → 中性圆点（@lucide/vue Circle，纯防御分支，运行期不可达）
  *
@@ -34,7 +34,7 @@ const ENGINE_ICON_REGISTRY: Record<string, Component> = {
   opencode: EngineOpencodeIcon,
 }
 
-/** 缺省引擎（record.engine 缺省时的归属，见 shared SubagentRecord.engine 注释） */
+/** 缺省引擎（record.engine 缺省时的归属，见 shared Subagent.engine 注释） */
 export const DEFAULT_ENGINE_ID = 'pi'
 
 /** 未知引擎 id 的中性兜底 icon（防御分支） */

@@ -2,7 +2,7 @@
 //
 // argv 日志脱敏共享纯函数（唯一实现；两处 argv 回显调用点 import）：
 //   ① rpc-client.ts spawn 日志（`[rpc] spawning pi:` 行）；
-//   ② reap-orphan-pi.ts 的 argv 摘要 → crash journal 的 `detailDigest`。
+//   ② reap-orphan-pi.ts 的 argv 摘要 → crash log 的 `detailDigest`。
 //
 // 设计来源：`mode-system-composer-density` §7.2「argv 日志脱敏」、
 // §7.6 写侧（runtime 日志的两条 argv 回显）与探针 P15。只堵一条等于没堵——本函数是
@@ -12,7 +12,7 @@
 // - **只遮蔽「值型 flag」的值**（`--system-prompt <value>` → `--system-prompt <N chars>`），
 //   其余 token 原样保留——诊断信息（`--mode rpc` / `--no-extensions` / `--extension <path>`，
 //   以及 reap 侧 `detailDigest` 里 `ppid=1` / `spawn marker list` 等由调用点拼装的串）不得
-//   被打掉，否则排障与既有断言（reap-orphan-pi.journal.test.ts）会同时失效；
+//   被打掉，否则排障与既有断言（reap-orphan-pi.运行日志.test.ts）会同时失效；
 // - **按词法/索引遮蔽，不做全局字符串替换**：值里恰好出现某个 flag 字面量、甚至值本身
 //   就是 flag 名时，不得被当成 flag——数组形态按索引取值，字符串形态按 token 顺序扫描；
 // - 兼容 `--flag value`（空格分隔）与 `--flag=value`（等号；防御性覆盖）两种形态；

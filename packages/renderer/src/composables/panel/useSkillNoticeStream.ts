@@ -10,10 +10,10 @@
  * - toast：订阅 session.skillNotice（payload 带 sessionId，routeInbound FALLBACK 走 session
  *   通道）；失效类（D8：skill_missing/skill_read_failed/marker_malformed/mapping_unavailable）
  *   必 toast（禁静默）；降级类（D6：budget_exceeded/context_window_unavailable）仅内联
- *   不 toast；无消息锚点（clientUuid 缺省：steer/followUp 路径）时降级类也 toast 兜底
+ *   不 toast；无消息锚点（messageId 缺省：steer/followUp 路径）时降级类也 toast 兜底
  *   （保守可用方向，实施计划 §5 合理偏差登记）。
  *
- * 幂等去重（toast 簿记）：signature = clientUuid|reason|skills——runtime 对 bus.publish 的
+ * 幂等去重（toast 簿记）：signature = messageId|reason|skills——runtime 对 bus.publish 的
  * 帧可能经 reconcile 回放重放（seq gap 回拉），双 panel 同 session 多实例也各有一条订阅；
  * 同签名只入分区一次、只 toast 一次。
  */
@@ -30,6 +30,14 @@ import { useToast } from '@/composables/useToast'
  *  不越权补登记——与 runtime skill-injector 同款单一事实源）。 */
 export type SkillNoticeReason = ServerMessageMap['session.skillNotice']['reason']
 
+/** notice 锚读取（消息域收敛读兼容单点）：锚字段 = messageId（锚值 = runtime 签发 messageId）。
+ *  L1 落地的 live wire / 旧记录 details 键名仍为 clientUuid（值已是 marker 提取的 messageId，
+ *  与 core notice-record 读侧同款回落）——本读口先读 messageId，旧键回落至协议/记录键收口后
+ *  随读兼容一并退役（退役条件 = skill-notice-publisher wire 键改名落盘）。 */
+function noticeAnchorOf(payload: { messageId?: string; clientUuid?: string }): string | undefined {
+  return payload.messageId ?? payload.clientUuid
+}
+
 /** reason 词表运行时守卫（值单源 = shared SKILL_NOTICE_REASONS）。 */
 const SKILL_NOTICE_REASON_SET: ReadonlySet<string> = new Set<string>(SKILL_NOTICE_REASONS)
 
@@ -41,9 +49,10 @@ function isSkillNoticeReason(value: string): value is SkillNoticeReason {
 export interface SkillNoticeEntry {
   /** 稳定渲染 key（virtua item key，`n-` 前缀与 renderKey 的 t-/s- 空间区分）= 记录幂等键。 */
   id: string
-  /** 消息锚点 = appendUser 生成的 user message id（runtime 从发送文本 <!--taiji:msg:<uuid>--> 提取）。
-   *  缺省 = 无锚点（steer/followUp / 纯文本消息），仅 toast 呈现不内联。 */
-  clientUuid?: string
+  /** 消息锚点 = runtime 生成的 messageId（发送文本 `<!--taiji:msg:<uuid>-->` 标记身份，标记
+   *  uuid 即 runtime messageId——消息域收敛单形态）。缺省 = 无锚点（steer/followUp / 纯文本
+   *  消息），仅 toast 呈现不内联。 */
+  messageId?: string
   reason: SkillNoticeReason
   /** 受影响 skill 名（runtime 侧已去重；marker_malformed 提取不出 name 时可为空数组）。 */
   skills: string[]
@@ -75,8 +84,8 @@ function createPartition(): SkillNoticePartition {
   return reactive({ seen: new Set<string>(), entries: [] as SkillNoticeEntry[] })
 }
 
-function signatureOf(payload: { clientUuid?: string; reason: string; skills: string[] }): string {
-  return `${payload.clientUuid ?? ''}|${payload.reason}|${[...payload.skills].join(',')}`
+function signatureOf(payload: { messageId?: string; clientUuid?: string; reason: string; skills: string[] }): string {
+  return `${noticeAnchorOf(payload) ?? ''}|${payload.reason}|${[...payload.skills].join(',')}`
 }
 
 /** 提示文案（SkillNoticeInline 与 toast 共用单一来源，禁硬编码规范 → i18n）。
@@ -129,9 +138,10 @@ export function useSkillNoticeStream(sessionId: Ref<string | null>): {
         return
       }
       part.seen.add(signature)
+      const anchor = noticeAnchorOf(payload)
       part.entries.push({
         id: `n-${signature}`,
-        ...(payload.clientUuid !== undefined ? { clientUuid: payload.clientUuid } : {}),
+        ...(anchor !== undefined ? { messageId: anchor } : {}),
         reason: payload.reason,
         skills: [...payload.skills],
       })
@@ -141,7 +151,7 @@ export function useSkillNoticeStream(sessionId: Ref<string | null>): {
     // toast 副作用（分区写入成功后执行一次）：失效类必 toast（D8 禁静默）；降级类仅在
     // 无锚点（不内联）时 toast 兜底，有锚点走内联轻量提示不弹 toast。
     if (isDegradeReason(payload.reason)) {
-      if (payload.clientUuid === undefined) {
+      if (noticeAnchorOf(payload) === undefined) {
         toast.info(skillNoticeText(payload))
       }
       return
@@ -170,8 +180,9 @@ export function interleaveSkillNoticeItems(
     out.push(item)
     if (item.kind !== 'turn' || !item.turn.user) continue
     for (const notice of notices) {
-      // 锚点匹配：clientUuid 即 appendUser 的 user message id（= turn.user.id，同一 id 空间）
-      if (notice.clientUuid !== undefined && notice.clientUuid === item.turn.user.id) {
+      // 锚点匹配：messageId 即 user message id（= turn.user.id，同一 id 空间——live 乐观气泡
+      // 与重开投影都以 messageId 为用户消息身份）
+      if (notice.messageId !== undefined && notice.messageId === item.turn.user.id) {
         out.push({ kind: 'skillNotice', entry: notice })
       }
     }
@@ -189,10 +200,11 @@ function skillNoticeEntryOfMessage(message: Message): SkillNoticeEntry | null {
   if (typeof reason !== 'string' || !isSkillNoticeReason(reason)) return null
   const rawSkills = Array.isArray(details['skills']) ? details['skills'] : []
   const skills = rawSkills.filter((s): s is string => typeof s === 'string')
-  const clientUuid = typeof details['clientUuid'] === 'string' ? details['clientUuid'] : undefined
+  // details 锚读取与 core notice-record 读侧同款回落（旧记录 details 键 clientUuid 只读兼容）
+  const rawAnchor = typeof details['messageId'] === 'string' ? details['messageId'] : typeof details['clientUuid'] === 'string' ? details['clientUuid'] : undefined
   return {
     id: message.id,
-    ...(clientUuid !== undefined ? { clientUuid } : {}),
+    ...(rawAnchor !== undefined ? { messageId: rawAnchor } : {}),
     reason,
     skills,
   }

@@ -300,6 +300,8 @@ vi.mock('@/api', () => ({
   config: {
     getGlobalSkills: vi.fn(async () => []), getProjectSkills: vi.fn(async () => []),
     onSkillCacheInvalidated: () => () => {},
+    // model-tiers 档位徽标订阅（useModelTiers，composer 档位入口 mount 链消费）
+    onModelTiers: () => () => {},
   },
 }))
 vi.mock('@/stores/session', () => ({

@@ -73,17 +73,29 @@
         {
           "slot": "week",
           "pct": {
-            "via": "usedOverLimit"
+            "path": "usages.limit_7d.used_ratio",
+            "via": "percent01to100"
           },
           "resetSec": {
-            "path": "usage.resetTime",
+            "path": "usages.limit_7d.reset_time",
             "mode": "iso"
+          }
+        },
+        {
+          "slot": "month",
+          "pct": {
+            "path": [
+              "usages.limit_month_total.used_ratio",
+              "usages.limit_month_code.used_ratio"
+            ],
+            "via": "percent01to100"
           },
-          "usedLimit": {
-            "used": "usage.used",
-            "limit": "usage.limit",
-            "remaining": "usage.remaining",
-            "unit": "requests"
+          "resetSec": {
+            "path": [
+              "usages.limit_month_total.reset_time",
+              "usages.limit_month_code.reset_time"
+            ],
+            "mode": "iso"
           }
         }
       ]

@@ -6,89 +6,87 @@
   aria-controls/aria-labelledby + roving tabindex（激活位 0 其余 -1）+ 方向键/Home/End
   循环且焦点跟随激活位（WorkflowVizOverlay 同骨架）。
 -->
+<!--
+  CanvasDetailPanel —— 右侧详情面板（problem-solve-canvas §3.1(3)：节点详情 / 审查报告 /
+  导出三 tab）。二级 tab 展示态本面板持有（纯展示维度；数据与操作全经 props/emit 上抛
+  CanvasPane 编排）。审查 tab 徽标 = 未处置 must-fix 计数（契约派生口径）。
+  三 tab a11y 对齐浮层契约（F30 用户裁决）+ overlay-drawer 方案 C 统一：SegmentedControl
+  compact 档承载（role=tablist/tab + aria-selected/aria-controls + roving tabindex +
+  方向键/Home/End 循环且焦点跟随，原语内建）；根容器 = DetailSurface 布局原语
+  （data-surface="detail" 标记 + 左 hairline + --panel-pad 体滚动区）。
+-->
 <template>
-  <aside class="flex min-h-0 w-[340px] flex-none flex-col border-l border-hairline bg-surface" data-testid="canvas-detail-panel">
-    <nav
-      class="flex flex-none items-center gap-0.5 border-b border-hairline px-2 pt-1.5"
-      role="tablist"
-      data-testid="canvas-detail-tabs"
-      @keydown="onTabsKeydown"
+  <DetailSurface as="aside" test-id="canvas-detail-panel" class="w-[340px] flex-none">
+    <template #head>
+      <SegmentedControl
+        v-model="tab"
+        :options="tabs"
+        :label="t('panel.canvas.detailTab')"
+        size="compact"
+        test-id="canvas-detail-tabs"
+        class="mx-2 my-1.5"
+        :option-attrs="canvasOptionAttrs"
+      >
+        <template #option="{ option }">
+          <span class="flex items-center gap-1 whitespace-nowrap">
+            {{ option.label }}
+            <span
+              v-if="option.value === 'review' && openMustFixCount > 0"
+              class="rounded-full bg-danger px-1.5 font-mono text-[length:var(--text-xs)] font-bold leading-4 text-danger-fg"
+              data-testid="canvas-review-tab-count"
+            >{{ openMustFixCount }}</span>
+          </span>
+        </template>
+      </SegmentedControl>
+    </template>
+    <div
+      v-show="tab === 'detail'"
+      id="canvas-detail-panel-detail"
+      role="tabpanel"
+      aria-labelledby="canvas-detail-tab-detail"
     >
-      <Button
-        v-for="seg in tabs"
-        :id="`canvas-detail-tab-${seg.value}`"
-        :key="seg.value"
-        variant="ghost"
-        size="sm"
-        role="tab"
-        class="h-7 gap-1 rounded-sm px-2.5 text-[length:var(--text-sm)]"
-        :class="tab === seg.value
-          ? 'bg-surface-hover text-neutral-fg hover:bg-surface-hover'
-          : 'text-neutral-dim hover:bg-transparent hover:text-neutral-fg'"
-        :aria-selected="tab === seg.value"
-        :aria-controls="`canvas-detail-panel-${seg.value}`"
-        :tabindex="tab === seg.value ? 0 : -1"
-        :data-testid="`canvas-detail-tab-${seg.value}`"
-        @click="tab = seg.value"
-      >
-        {{ seg.label }}
-        <span
-          v-if="seg.value === 'review' && openMustFixCount > 0"
-          class="rounded-full bg-danger px-1.5 font-mono text-[length:var(--text-xs)] font-bold leading-4 text-danger-fg"
-          data-testid="canvas-review-tab-count"
-        >{{ openMustFixCount }}</span>
-      </Button>
-    </nav>
-    <div class="min-h-0 flex-1 overflow-y-auto p-3">
-      <div
-        v-show="tab === 'detail'"
-        id="canvas-detail-panel-detail"
-        role="tabpanel"
-        aria-labelledby="canvas-detail-tab-detail"
-      >
-        <CanvasNodeDetail
-          :state="state"
-          :node-id="selectedNodeId"
-          @op="(intent) => emit('op', intent)"
-          @select="(id) => emit('select', id)"
-        />
-      </div>
-      <div
-        v-show="tab === 'review'"
-        id="canvas-detail-panel-review"
-        role="tabpanel"
-        aria-labelledby="canvas-detail-tab-review"
-      >
-        <CanvasReviewPanel
-          :state="state"
-          @op="(intent) => emit('op', intent)"
-          @select="onReviewSelect"
-          @request-review="emit('request-review')"
-        />
-      </div>
-      <div
-        v-show="tab === 'export'"
-        id="canvas-detail-panel-export"
-        role="tabpanel"
-        aria-labelledby="canvas-detail-tab-export"
-      >
-        <CanvasExportPanel
-          :state="state"
-          :rejection="rejection"
-          @export="(target) => emit('export', target)"
-          @op="(intent) => emit('op', intent)"
-          @select="(id) => emit('select', id)"
-        />
-      </div>
+      <CanvasNodeDetail
+        :state="state"
+        :node-id="selectedNodeId"
+        @op="(intent) => emit('op', intent)"
+        @select="(id) => emit('select', id)"
+      />
     </div>
-  </aside>
+    <div
+      v-show="tab === 'review'"
+      id="canvas-detail-panel-review"
+      role="tabpanel"
+      aria-labelledby="canvas-detail-tab-review"
+    >
+      <CanvasReviewPanel
+        :state="state"
+        @op="(intent) => emit('op', intent)"
+        @select="onReviewSelect"
+        @request-review="emit('request-review')"
+      />
+    </div>
+    <div
+      v-show="tab === 'export'"
+      id="canvas-detail-panel-export"
+      role="tabpanel"
+      aria-labelledby="canvas-detail-tab-export"
+    >
+      <CanvasExportPanel
+        :state="state"
+        :rejection="rejection"
+        @export="(target) => emit('export', target)"
+        @op="(intent) => emit('op', intent)"
+        @select="(id) => emit('select', id)"
+      />
+    </div>
+  </DetailSurface>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { CanvasExportTarget, CanvasState } from '@zhushanwen/extension-protocol'
-import { Button } from '@/components/ui/button'
+import { DetailSurface, SegmentedControl } from '@taiji/ui'
 import { openMustFixOf } from './canvas-display'
 import CanvasNodeDetail from './CanvasNodeDetail.vue'
 import CanvasReviewPanel from './CanvasReviewPanel.vue'
@@ -124,29 +122,17 @@ const tabs = computed<Array<{ value: DetailTab; label: string }>>(() => [
 /** 未处置 must-fix 计数（审查 tab 徽标；契约派生口径——openMustFixOf 单处实现）。 */
 const openMustFixCount = computed(() => openMustFixOf(props.state).length)
 
-// ── roving tabindex 键盘导航（F30 裁决：内部三 tab a11y 对齐浮层 tab 契约，
-//    WorkflowVizOverlay 同骨架：方向键循环 / Home / End；焦点跟随激活位——
-//    aria-selected tab 持 tabindex=0 的模式推荐形态）────────────────────────
+// ── 键盘导航归 SegmentedControl 桌面档内建（F30 裁决对齐浮层 tab 契约：方向键循环 /
+//    Home / End；焦点跟随激活位）——本面板零自建键盘处理；登记锚点经 optionAttrs 透传。
 
-function onTabsKeydown(e: KeyboardEvent): void {
-  const order = tabs.value.map((seg) => seg.value)
-  const idx = order.indexOf(tab.value)
-  const count = order.length
-  if (count === 0) return
-  const current = idx === -1 ? 0 : idx
-  let next: number | null = null
-  if (e.key === 'ArrowRight') next = (current + 1) % count
-  else if (e.key === 'ArrowLeft') next = (current + count - 1) % count
-  else if (e.key === 'Home') next = 0
-  else if (e.key === 'End') next = count - 1
-  if (next === null) return
-  e.preventDefault()
-  const target = order[next]
-  tab.value = target
-  void nextTick(() => {
-    // roving：焦点移到新激活位（键集为 tab 值，无选择器特殊字符冲突）
-    document.querySelector<HTMLElement>(`[data-testid="canvas-detail-tab-${target}"]`)?.focus()
-  })
+/** 登记锚点透传：id（canvas-detail-tab-<value>，tabpanel aria-labelledby 引用）+
+    data-testid + aria-controls（canvas-detail-panel-<value>）。 */
+function canvasOptionAttrs(option: { value: string }): Record<string, string | undefined> {
+  return {
+    id: `canvas-detail-tab-${option.value}`,
+    'data-testid': `canvas-detail-tab-${option.value}`,
+    'aria-controls': `canvas-detail-panel-${option.value}`,
+  }
 }
 
 /** 审查条目点击定位：targetId 指向节点 → 选中并切详情 tab；指向边 → 选中其终点节点。 */

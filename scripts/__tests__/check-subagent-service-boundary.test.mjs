@@ -43,9 +43,9 @@ describe('parseImport 形态矩阵', () => {
   })
 
   it('块级 type import 全部 typeOnly', () => {
-    expect(parseImport('import type { ResolvedIdentity } from "./record-access.ts";')).toEqual({
+    expect(parseImport('import type { ResolvedIdentity } from "./subagent-access.ts";')).toEqual({
       symbols: [{ name: 'ResolvedIdentity', typeOnly: true }],
-      target: './record-access.ts',
+      target: './subagent-access.ts',
     })
   })
 
@@ -106,7 +106,7 @@ function makeFixtureTree() {
   const serviceDir = join(execDir, 'service')
   mkdirSync(serviceDir, { recursive: true })
   writeFileSync(join(execDir, 'subagent-service.ts'), 'export class SubagentService {}\n')
-  writeFileSync(join(serviceDir, 'record-access.ts'), 'export interface ResolvedIdentity {}\n')
+  writeFileSync(join(serviceDir, 'subagent-access.ts'), 'export interface ResolvedIdentity {}\n')
   writeFileSync(join(serviceDir, 'service-bootstrap.ts'), 'export const boot = 1;\n')
   writeFileSync(join(serviceDir, 'service-constants.ts'), 'export const K = 1;\n')
   fixtures.push(root)
@@ -120,7 +120,7 @@ afterEach(() => {
 describe('resolveServiceTarget / isShellTarget（fixture 注入）', () => {
   it('service 内相对路径命中兄弟文件名', () => {
     const { serviceDir } = makeFixtureTree()
-    expect(resolveServiceTarget(join(serviceDir, 'run-orchestration.ts'), './record-access.ts', serviceDir)).toBe('record-access.ts')
+    expect(resolveServiceTarget(join(serviceDir, 'run-orchestration.ts'), './subagent-access.ts', serviceDir)).toBe('subagent-access.ts')
   })
 
   it('包名 import（非相对）返回 null', () => {
@@ -137,7 +137,7 @@ describe('resolveServiceTarget / isShellTarget（fixture 注入）', () => {
   it('isShellTarget：壳文件命中 / 其他相对路径放行', () => {
     const { execDir, serviceDir } = makeFixtureTree()
     expect(isShellTarget(join(serviceDir, 'a.ts'), '../subagent-service.ts', execDir)).toBe(true)
-    expect(isShellTarget(join(serviceDir, 'a.ts'), './record-access.ts', execDir)).toBe(false)
+    expect(isShellTarget(join(serviceDir, 'a.ts'), './subagent-access.ts', execDir)).toBe(false)
     expect(isShellTarget(join(serviceDir, 'a.ts'), 'node:fs', execDir)).toBe(false)
   })
 })
@@ -147,7 +147,7 @@ describe('resolveServiceTarget / isShellTarget（fixture 注入）', () => {
 describe('extractPublicSurface 导出清单抽取', () => {
   it('非 private 成员入面，private/constructor 排除', () => {
     const src = [
-      'export class RecordAccess {',
+      'export class SubagentAccess {',
       '  private readonly deps: Deps;',
       '  constructor(deps: Deps) {}',
       '  lookupRecordAnyState(id: string): void {}',
@@ -155,7 +155,7 @@ describe('extractPublicSurface 导出清单抽取', () => {
       '}',
     ].join('\n')
     const extracted = extractPublicSurface(src)
-    expect(extracted?.className).toBe('RecordAccess')
+    expect(extracted?.className).toBe('SubagentAccess')
     expect(extracted?.surface.has('lookupRecordAnyState')).toBe(true)
     expect(extracted?.surface.has('ready')).toBe(true)
     expect(extracted?.surface.has('constructor')).toBe(false)
@@ -205,14 +205,14 @@ describe('checkSupportFileImports 命中与放行', () => {
     const { execDir, serviceDir } = makeFixtureTree()
     const src = [
       'import { SubagentService } from "../subagent-service.ts";',
-      'import type { ResolvedIdentity } from "./record-access.ts";',
+      'import type { ResolvedIdentity } from "./subagent-access.ts";',
       'export const boot = (s: SubagentService, i?: ResolvedIdentity) => 0;',
     ].join('\n')
     const edges = new Map()
     const violations = []
     checkSupportFileImports('service-bootstrap.ts', src, edges, violations, { serviceDir, execDir })
     expect(violations).toHaveLength(0)
-    expect(edges.get('service-bootstrap.ts').has('record-access.ts')).toBe(true)
+    expect(edges.get('service-bootstrap.ts').has('subagent-access.ts')).toBe(true)
   })
 
   it('未登记壳边（constants→壳）命中违规', () => {
@@ -228,12 +228,12 @@ describe('checkSupportFileImports 命中与放行', () => {
 // ── 跨聚合私有访问门：命中与放行 ─────────────────────────────────────
 
 describe('checkAggregateGetterCalls 命中与放行', () => {
-  const classNames = new Set(['RecordAccess'])
-  const surfaces = new Map([['RecordAccess', new Set(['lookupRecordAnyState'])]])
+  const classNames = new Set(['SubagentAccess'])
+  const surfaces = new Map([['SubagentAccess', new Set(['lookupRecordAnyState'])]])
 
   it('deps getter 直调非 public 成员 → 命中违规', () => {
     const src = [
-      'interface Deps { readonly getQueries: () => RecordAccess; }',
+      'interface Deps { readonly getQueries: () => SubagentAccess; }',
       'run() { this.deps.getQueries().internalOnly(); }',
     ].join('\n')
     const violations = []
@@ -245,7 +245,7 @@ describe('checkAggregateGetterCalls 命中与放行', () => {
 
   it('deps getter 直调 public 成员 → 放行', () => {
     const src = [
-      'interface Deps { readonly getQueries: () => RecordAccess; }',
+      'interface Deps { readonly getQueries: () => SubagentAccess; }',
       'run() { this.deps.getQueries().lookupRecordAnyState("x"); }',
     ].join('\n')
     const violations = []
@@ -255,10 +255,10 @@ describe('checkAggregateGetterCalls 命中与放行', () => {
 
   it('extractAggregateGetters：getter 返回类型须在聚合 class 名集合内', () => {
     const getters = extractAggregateGetters(
-      'interface Deps { readonly getQueries: () => RecordAccess; readonly getOther: () => Unknown; }',
+      'interface Deps { readonly getQueries: () => SubagentAccess; readonly getOther: () => Unknown; }',
       classNames,
     )
-    expect(getters.get('getQueries')).toBe('RecordAccess')
+    expect(getters.get('getQueries')).toBe('SubagentAccess')
     expect(getters.has('getOther')).toBe(false)
   })
 })

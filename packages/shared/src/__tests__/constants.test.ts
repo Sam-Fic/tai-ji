@@ -120,7 +120,7 @@ describe('ENGINE_ENV_DENY_LIST 与预设回落 env 名 SSOT 联动', () => {
 
 describe('SUBAGENT_TOOL_NAMES / WORKFLOW_TOOL_NAMES 工具族键控集合（tool-declaration-slimming §4 影响面修正声明）', () => {
   // 原因（集合键控防静默退化）：两集合是 agentgraph 渲染分类（assistant-blocks
-  // isAgentgraphToolName）与 record 失效分流（event-interpreter）的键控源——成员被误删
+  // isAgentgraphToolName）与子代理失效分流（event-interpreter）的键控源——成员被误删
   // 时新调用静默退化为普通工具块且无报错无红灯。本组断言把「新旧名成员在集」锁成常驻
   // 防线（首验由 i-a6 真机 DOM 断言一次性承载，此处承接持续锁，先例 =
   // SUBAGENT_RECORD_CUSTOM_TYPE 双侧字面量锁）。

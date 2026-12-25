@@ -305,7 +305,6 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
     const engine = makeEngine({
       run: vi.fn(async (task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
         captured = { task, ctx };
-        ctx.onHandleReady?.({ sessionRef: HANDLE.sessionRef });
         ctx.onEvent?.({ type: "text_delta", delta: "你好" } satisfies AgentEvent);
         ctx.onEvent?.({ type: "message_end", usage: { input: 3, output: 2, cacheRead: 0, cacheWrite: 0 } });
         ctx.stream?.onDelta("你好");
@@ -331,10 +330,6 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
       },
     });
 
-    const ready = await sink.waitFor((f) => f.method === "host/handleReady", "handleReady");
-    server.handleFrame({ id: ready.id, result: { ok: true } });
-    expect(ready.params).toEqual({ runId: "run-1", sessionRef: HANDLE.sessionRef});
-
     const delta = await sink.waitFor((f) => f.method === "host/streamDelta", "streamDelta");
     server.handleFrame({ id: delta.id, result: { ok: true } });
     expect(delta.params).toEqual({ runId: "run-1", delta: "你好" });
@@ -356,7 +351,7 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
       model: "prov/m1",
       cwd: "/w",
     });
-    expect(captured?.ctx.taskId).toBe("run-1");
+    expect(captured?.ctx.subagentId).toBe("run-1");
     expect(captured?.ctx.ctxModel).toEqual({ provider: "prov", id: "ctx-model" });
     expect(captured?.ctx).not.toHaveProperty("schemaEnv");
     // 运行期引擎 fallback 已删：ctx 不得重现留痕字段（防字段名复活）
@@ -364,15 +359,46 @@ describe("run：协议载荷 → 本地 AgentCallOpts/EngineRunContext", () => {
     expect(captured?.ctx.stream).toBeDefined();
     expect(captured?.ctx.signal).toBeInstanceOf(AbortSignal);
 
-    // host/handleReady 反向请求必须先于事件到达（§3.4 不变量 3 帧序证据）
-    expect(sink.frames.indexOf(ready)).toBeLessThan(sink.frames.indexOf(ev1));
-
     // 终态应答：进程内 {data} 包装拆掉（协议 EngineRunWireResult.handle = EngineHandleData 本体）
     const resp = await sink.waitFor(
       (f) => f.id === 2 && (f.result !== undefined || f.error !== undefined),
       "run response",
     );
     expect(resp.result).toEqual({ handle: HANDLE, outcome: FAKE_OUTCOME });
+  });
+
+  it("[Batch A 兼容读] legacy wire 键：resume.recordId → subagentId、ctx.sessionRootId → mainSessionId（读侧归一进 resume 透传通道）", async () => {
+    let captured: EngineRunContext | undefined;
+    const engine = makeEngine({
+      run: vi.fn(async (_task: AgentCallOpts, ctx: EngineRunContext): Promise<EngineRunResult> => {
+        captured = ctx;
+        return { handle: { data: { ...HANDLE } }, outcome: { ...FAKE_OUTCOME } };
+      }),
+    });
+    const { server, sink } = makeServer(engine);
+    const init = await request(server, sink, 1, "initialize", INIT_PARAMS);
+    expect(init.error).toBeUndefined();
+
+    // 旧宿主 wire 帧键（SDK 新键命名前的形状）：recordId / sessionRootId
+    server.handleFrame({
+      id: 2,
+      method: "run",
+      params: {
+        runId: "run-legacy",
+        task: { prompt: "续聊" },
+        resume: { recordId: "rec-legacy-1" },
+        ctx: { sessionRootId: "root-legacy-9" },
+      } as unknown as { id: number; method: string; params: unknown },
+    });
+
+    const resp = await sink.waitFor(
+      (f) => f.id === 2 && (f.result !== undefined || f.error !== undefined),
+      "run response",
+    );
+    expect(resp.error).toBeUndefined();
+    // resume.recordId 归一：新键 subagentId 落位（与 SDK RunResumeParams 新键同形）；旧键
+    // 保留不删（兼容读不改写入参形状，消费方只读新键）
+    expect(captured?.resume).toEqual({ recordId: "rec-legacy-1", subagentId: "rec-legacy-1" });
   });
 
   it("ctx.cwd 缺省（wire 不带）→ task 不合回 cwd（additive 语义——引擎回退自身进程 cwd）", async () => {
@@ -528,7 +554,7 @@ describe("reverseRequest 客户端", () => {
       expect(resp.error).toBeUndefined();
       expect(resp.result).toEqual({ handle: HANDLE, outcome: FAKE_OUTCOME });
 
-      // warn 留痕（logger.warn 经注入 sink 写入 journal 记录，含方法名与 run 上下文）
+      // warn 留痕（logger.warn 经注入 sink 写入运行日志记录，含方法名与 run 上下文）
       expect(logs).toContainEqual(expect.objectContaining({
         level: "warn",
         component: "subagents",

@@ -48,7 +48,7 @@ const outcomeMachine = defineStateMachine<'running' | 'terminal', 'run-settled'>
       on: 'run-settled',
       to: 'terminal',
       terminalOutcome: { fromEvent: 'outcome' },
-      outputs: ['journal-append'],
+      outputs: ['log-append'],
     },
   ],
   errorPolicy: 'throw',

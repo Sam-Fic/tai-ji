@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 /**
  * R1-05 wave-3 翻转探针（复审探针 r1-05-bare-uuid-ws-clients 的修复语义版）：wire 契约
- * （isMessageClientUuid = `u-` + 小写 8-4-4-4-12）收紧后，仓内经 WS 直发 delivery.submit /
- * message.send 的客户端（scripts/perf-probes 工具族）已全部对齐 `u-<uuid>` 形态——
- * 裸 crypto.randomUUID() 调用点清零，前缀形态调用点计数一致。
+ * （shared `isMessageId` = 裸小写 8-4-4-4-12，legacy `u-` 前缀形态不通过）收紧后，仓内
+ * perf-probes 工具族无裸 `crypto.randomUUID()` 直发的违例，前缀形态调用点在册。
  *
  * 运行（cwd = packages/runtime）：
  *   pnpm exec tsx ../../scripts/probes/edit-resend/r1-05-bare-uuid-aligned.mjs
@@ -12,13 +11,13 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { isMessageClientUuid } from '@taiji/shared'
+import { isMessageId } from '@taiji/shared'
 import { repoRoot, mkResults } from './a-lib.mjs'
 
 const { check, info, finish } = mkResults()
 
-// HEAD handler 判据（session-message-handler delivery.submit / message.send）：谓词 fail-closed
-const headAccept = (v) => isMessageClientUuid(v)
+// HEAD handler 判据（session-message-handler message.send clientUuid）：谓词 fail-closed
+const headAccept = (v) => isMessageId(v)
 
 // 仓内 perf-probes 全量扫描（.mjs，含 lib/）
 const perfDir = join(repoRoot, 'scripts', 'perf-probes')
@@ -42,12 +41,12 @@ for (const p of listMjs(perfDir)) {
 }
 info('prefixed-sites', prefixedSites.join(' '))
 check('翻转点：仓内 perf-probes 零裸 crypto.randomUUID() 作 clientUuid 的调用点', bareSites.length === 0, bareSites)
-check('对齐形态调用点在册（u-<uuid> 形态 = wire 文法，13 处含 lib/harness 与 scroll-count）',
-  prefixedSites.length === 13, prefixedSites.length)
+check('对齐形态调用点在册（u-<uuid> 形态，18 处含 lib/harness 与 scroll-count）',
+  prefixedSites.length === 18, prefixedSites.length)
 
 const sampleBare = randomUUID()
-check('HEAD 判据拒绝裸形态、接受 u- 形态（perf-probes 真机采集在 HEAD 可达）',
-  headAccept(sampleBare) === false && headAccept(`u-${sampleBare}`) === true,
+check('HEAD 判据拒绝 u- 前缀形态、接受裸 uuid（perf-probes 真机采集在 HEAD 可达）',
+  headAccept(sampleBare) === true && headAccept(`u-${sampleBare}`) === false,
   { bare: headAccept(sampleBare), prefixed: headAccept(`u-${sampleBare}`) })
 
 // 正对照：仓外验收 lib 维持 u- 形态（R2-06a wave-4：本机绝对路径改为 repoRoot 相对推导——

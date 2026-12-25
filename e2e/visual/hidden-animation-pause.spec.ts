@@ -22,8 +22,12 @@ const aggregateMotionCss = readFileSync(
 
 function readScopedCss(relativePath: string): string {
   const source = readFileSync(resolve(repoRoot, relativePath), 'utf8')
+  // 清单成员可以没有样式块（动画改走 WAAPI 或上移 aggregate-motion.css 等共享文件）——无 <style>
+  // 即无 scoped CSS 可聚合，返回空串继续；每个 target 的 running/播完断言独立守护动画定义仍在。
+  if (!source.includes('<style')) return ''
   const match = source.match(/<style scoped>([\s\S]*?)<\/style>/)
-  if (!match) throw new Error(`未找到 <style scoped>：${relativePath}`)
+  // 有样式块但非 <style scoped> 字面形态（全局 style / lang 变体）：动画归属需人工核对，保持 throw
+  if (!match) throw new Error(`存在 <style> 块但非 <style scoped> 字面形态，需人工核对动画归属：${relativePath}`)
   return match[1]
 }
 

@@ -27,7 +27,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { CrashJournalEvent } from '@taiji/shared'
+import type { CrashRunLogEvent } from '@taiji/shared'
 import { getDataDir } from '@taiji/shared/paths'
 
 // ── electron mock（app 事件处理器捕获：before-quit / will-quit / window-all-closed 直调）──
@@ -91,11 +91,11 @@ vi.mock('../supervisor/runtime-supervisor.js', () => ({
 }))
 
 /** 登记清单 writer 桩：捕获 append 调用（真 writer 的落盘行为由 logs/__tests__ 覆盖）。 */
-const journalMock = vi.hoisted(() => ({ events: [] as CrashJournalEvent[] }))
-vi.mock('../logs/crash-journal.js', () => ({
-  initCrashJournal: vi.fn(),
-  crashJournal: { append: (e: CrashJournalEvent) => { journalMock.events.push(e) } },
-  CrashJournalFileWriter: class {},
+const crashLogMock = vi.hoisted(() => ({ events: [] as CrashRunLogEvent[] }))
+vi.mock('../logs/crash-log.js', () => ({
+  initCrashLog: vi.fn(),
+  crashLog: { append: (e: CrashRunLogEvent) => { crashLogMock.events.push(e) } },
+  CrashLogFileWriter: class {},
 }))
 
 // 数据目录恒等桩：electron mock 的 isPackaged=true 会让 main.ts 打包分支执行
@@ -210,7 +210,7 @@ function restoreListenerBaseline(): void {
 }
 
 beforeEach(() => {
-  journalMock.events.length = 0
+  crashLogMock.events.length = 0
   runtimeMock.isRunning = true
   runtimeMock.stopImpl = undefined
   runtimeMock.stopCalls = 0
@@ -240,7 +240,7 @@ describe('marker 生命周期（D1 main 自身 crash 行）', () => {
 
     expect(existsSync(paths.markerPath)).toBe(true)
     expect(readFileSync(paths.markerPath, 'utf8').split('\n')[0]).toBe(String(process.pid))
-    expect(journalMock.events).toEqual([]) // 首启无残留：零登记清单行
+    expect(crashLogMock.events).toEqual([]) // 首启无残留：零登记清单行
   })
 
   it('正常清（will-quit）：marker 删除', async () => {
@@ -258,8 +258,8 @@ describe('marker 生命周期（D1 main 自身 crash 行）', () => {
 
     const main = await importMain()
 
-    expect(journalMock.events).toHaveLength(1)
-    expect(journalMock.events[0]).toMatchObject({ layer: 'main', event: 'crash', reason: 'unclean-exit' })
+    expect(crashLogMock.events).toHaveLength(1)
+    expect(crashLogMock.events[0]).toMatchObject({ layer: 'main', event: 'crash', reason: 'unclean-exit' })
     // 残留被消费并改写为本实例（不是删除后不写：下次崩溃仍要能判 unclean）
     expect(readFileSync(markerPath, 'utf8').split('\n')[0]).toBe(String(process.pid))
     expect(main.resolveRunStatePaths().markerPath).toBe(markerPath)
@@ -273,7 +273,7 @@ describe('marker 生命周期（D1 main 自身 crash 行）', () => {
 
     expect(existsSync(checkpointPath)).toBe(true)
     expect(listFailedSnapshots()).toEqual([])
-    expect(journalMock.events.map((e) => e.event)).toEqual(['crash'])
+    expect(crashLogMock.events.map((e) => e.event)).toEqual(['crash'])
   })
 })
 
@@ -297,7 +297,7 @@ describe('checkpoint 冷启动可信度 + 残留隔离（D3）', () => {
 
     expect(existsSync(checkpointPath)).toBe(false)
     expect(listFailedSnapshots()).toHaveLength(1)
-    const rows = journalMock.events.filter((e) => e.event === 'reattach-skipped')
+    const rows = crashLogMock.events.filter((e) => e.event === 'reattach-skipped')
     expect(rows).toHaveLength(1)
     expect(rows[0]).toMatchObject({ layer: 'main', reason: 'stale-checkpoint-after-clean-exit' })
   })
@@ -305,11 +305,11 @@ describe('checkpoint 冷启动可信度 + 残留隔离（D3）', () => {
   it('隔离失败现场保留最近 3 份（新失败覆盖最旧）', async () => {
     const main = await importMain()
     const paths = main.resolveRunStatePaths()
-    const journal = { append: (e: CrashJournalEvent) => { journalMock.events.push(e) } }
+    const crashLog = { append: (e: CrashRunLogEvent) => { crashLogMock.events.push(e) } }
 
     for (let i = 0; i < 4; i++) {
       seedFile(checkpointPath, 'stale')
-      expect(main.isolateStaleCheckpoint(paths, journal, 1_700_000_000_000 + i * 1000)).toBe('isolated')
+      expect(main.isolateStaleCheckpoint(paths, crashLog, 1_700_000_000_000 + i * 1000)).toBe('isolated')
     }
 
     const snapshots = listFailedSnapshots()
@@ -321,9 +321,9 @@ describe('checkpoint 冷启动可信度 + 残留隔离（D3）', () => {
   it('隔离 rename 幂等：ENOENT = already-absent（视为已隔离，不抛）', async () => {
     const main = await importMain()
     const paths = main.resolveRunStatePaths()
-    const journal = { append: (e: CrashJournalEvent) => { journalMock.events.push(e) } }
+    const crashLog = { append: (e: CrashRunLogEvent) => { crashLogMock.events.push(e) } }
 
-    expect(main.isolateStaleCheckpoint(paths, journal)).toBe('already-absent')
+    expect(main.isolateStaleCheckpoint(paths, crashLog)).toBe('already-absent')
     expect(listFailedSnapshots()).toEqual([])
   })
 
@@ -402,6 +402,6 @@ describe('checkpoint 删除属主时序（D3 删除实现语义固定）', () =>
     await vi.waitFor(() => expect(appMock.quit).toHaveBeenCalled(), { interval: 1 })
 
     expect(existsSync(checkpointPath)).toBe(true)
-    expect(journalMock.events.filter((e) => e.event === 'shutdown')).toEqual([])
+    expect(crashLogMock.events.filter((e) => e.event === 'shutdown')).toEqual([])
   })
 })

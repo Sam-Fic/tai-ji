@@ -841,7 +841,7 @@ describe("message-turns.incremental [src/domain/chat/__tests__]", () => {
   // 覆盖五条验收（impl-plan U6）：hiddenNotifies 累积 / 缓存复用路径 / batch 展开（含 U9
   // 展平后单层）/ 「通知后无 assistant 填充」空 turn 折叠不变 / id 去重与三态判据。
 
-  /** subagent-bg-notify 隐藏通知（details 形态自定：单条 record / {batch,items} / 缺失畸形） */
+  /** subagent-bg-notify 隐藏通知（details 形态自定：单条子代理 / {batch,items} / 缺失畸形） */
   function bgNotify(id: string, details?: Record<string, unknown>): Message {
     return makeMsg({
       id,
@@ -880,7 +880,7 @@ describe("message-turns.incremental [src/domain/chat/__tests__]", () => {
   }
 
   describe('groupRenderInput —— R2 边界聚合派生视图 notifySummary（D5）', () => {
-    it('hiddenNotifies 累积：连续两条边界折叠复用同组，聚合覆盖两条（跨消息 record 合并）', () => {
+    it('hiddenNotifies 累积：连续两条边界折叠复用同组，聚合覆盖两条（跨消息子代理合并）', () => {
       const items = toRenderItems(
         triggerFixture(
           bgNotify('n1', bgRecord({ id: 't1', startedAt: 1000, endedAt: 2000 })),
@@ -1126,7 +1126,7 @@ describe("message-turns.incremental [src/domain/chat/__tests__]", () => {
           makeMsg({ id: 'a2', role: 'assistant' }),
         ),
       )
-      // runId 缺失 → 消息级 parse null：不产 record、不计入 count，只增 neutralCount
+      // runId 缺失 → 消息级 parse null：不产子代理、不计入 count，只增 neutralCount
       expect(turnOf(items[1]).notifySummary).toEqual({
         count: 3,
         failedCount: 1,
@@ -1135,7 +1135,7 @@ describe("message-turns.incremental [src/domain/chat/__tests__]", () => {
       })
     })
 
-    it('parse null（旧 session / 第三方写入）：不产 record、只增 neutralCount，count===0', () => {
+    it('parse null（旧 session / 第三方写入）：不产子代理、只增 neutralCount，count===0', () => {
       const items = toRenderItems(
         triggerFixture(
           bgNotify('n1'), // details 缺失
@@ -1159,7 +1159,7 @@ describe("message-turns.incremental [src/domain/chat/__tests__]", () => {
             items: [
               bgRecord({ id: 'a', startedAt: 1000, endedAt: 5000 }),
               bgRecord({ id: 'b', startedAt: 2000, endedAt: 3000 }),
-              // 无 endedAt（归档/提示类不物化）→ 不计入聚合集合，仍计入 count
+              // 无 endedAt（归档/提示类不合并）→ 不计入聚合集合，仍计入 count
               bgRecord({ id: 'c', status: 'closed', startedAt: 500 }),
               // 检查：endedAt < startedAt（时钟回拨）→ 排除。该值域刻意选在「若误纳入会把
               // max(endedAt) 从 5000 抬到 6000」处，检查失效即被本断言捕获
@@ -1603,6 +1603,23 @@ describe("use-session-scoped-state [src/foundation/__tests__]", () => {
 
       void result.current.value // current 路径重建（出列点）
       expect(result.hasPartition('cycle')).toBe(true)
+    })
+
+    it('peekFor 只读零副作用：不存在返回 null 且不惰性建分区；建立后返回同一分区对象', () => {
+      const init = vi.fn(() => ({ v: 0 }))
+      const { result } = runWithScope(() =>
+        useSessionScopedState(ref<string | null>(null), init),
+      )
+
+      expect(result.peekFor('ghost')).toBeNull()
+      expect(init).not.toHaveBeenCalled()
+      expect(result.hasPartition('ghost')).toBe(false)
+
+      result.updateFor('ghost', (s) => { s.v = 7 })
+      const p = result.peekFor('ghost')
+      expect(p).not.toBeNull()
+      expect(p?.v).toBe(7)
+      expect(result.peekFor('ghost')).toBe(p)
     })
 
     it('先查后清范式（resetFor 前置检查语义）：查询为 false 时跳过写入则不建分区', () => {

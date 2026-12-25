@@ -19,7 +19,7 @@
 //   rm -rf /tmp/bench-enc   # 跑完清理副本
 //
 // 断言（任一失败 exit 1，错误信息含下一步动作）：
-//   A1 每轮输出五元组 (id,agent,task,rootSessionId,status) 与 原始证据文档 完全一致。
+//   A1 每轮输出五元组 (id,agent,task,mainSessionId,status) 与 原始证据文档 完全一致。
 //      对比基准 = 无索引全量探测的输出（--baseline 轮 1 或本进程内的全探扫描），
 //      不是索引路径的自比
 //   A2 冷启动模式中位数 <= 300ms（基线模式只报告不设阈值）
@@ -29,7 +29,7 @@
 //      行为是记录消失，索引命中是保留，属良性差异方向）：jsonl 全部去读权限后新实例
 //      首扫仍返回全部记录（id 集与 原始证据文档 一致）；退化回读则记录消失。
 //      win32 的 chmod 000 仅映射 read-only、root 无视 000，断言会退化为恒真——跳过
-//      （与 src/__tests__/record-store-index.test.ts 的 chmodProbeIt 同款检查）
+//      （与 src/__tests__/subagent-store-index.test.ts 的 chmodProbeIt 同款检查）
 //
 // gt 文件按 sessionsDir 绝对路径哈希存 os.tmpdir()（跨两次调用共享 原始证据文档）；
 // 目录内容变化后需先重跑 --baseline 刷新（gt 记录了来源 sessionsDir，不匹配即报错）。
@@ -40,9 +40,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
 
-import { SubagentRecordStore } from "@zhushanwen/subagent-core";
+import { SubagentStore } from "@zhushanwen/subagent-core";
 import { INDEX_FILENAME } from "@zhushanwen/subagent-core/execution/persistence/sessions-index.ts";
-import type { SubagentRecordView } from "@zhushanwen/subagent-core";
+import type { SubagentView } from "@zhushanwen/subagent-core";
 import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
 
 /** 冷启动预算（设计目标 1：2.7s → ≤300ms）。 */
@@ -138,9 +138,9 @@ function parseArgs(argv: readonly string[]): { ok: true; value: ParsedArgs } | {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** 五元组派生视图：断言 A1/A4 的比较形态（顺序敏感——排序由 SubagentRecordStore 决定，确定性输入下稳定）。 */
-function projectRecords(records: readonly SubagentRecordView[]): string[] {
-	return records.map((r) => [r.id, r.agent, r.task, r.rootSessionId ?? "", r.status].join("\u0001"));
+/** 五元组派生视图：断言 A1/A4 的比较形态（顺序敏感——排序由 SubagentStore 决定，确定性输入下稳定）。 */
+function projectRecords(records: readonly SubagentView[]): string[] {
+	return records.map((r) => [r.id, r.agent, r.task, r.mainSessionId ?? "", r.status].join("\u0001"));
 }
 
 function medianOf(times: readonly number[]): number {
@@ -202,7 +202,7 @@ function rmIndexArtifacts(encDir: string): void {
 
 /**
  * 等待 fire-and-forget 索引落盘完成：索引存在且连续两个观察窗（150ms）无 tmp 残留。
- * SubagentRecordStore 的写决策在 collectRecords 同步段，扫描返回后只可能有已 dispatch 的写。
+ * SubagentStore 的写决策在 collectRecords 同步段，扫描返回后只可能有已 dispatch 的写。
  */
 async function waitIndexSettle(encDir: string, timeoutMs: number): Promise<void> {
 	const stable = (): boolean => fs.existsSync(path.join(encDir, INDEX_FILENAME)) && listIndexTmp(encDir).length === 0;
@@ -270,7 +270,7 @@ function writeGtFile(p: string, sessionsDir: string, fiveTuple: readonly string[
 	fs.writeFileSync(p, content, "utf-8");
 }
 
-/** 单轮扫描：新 SubagentRecordStore（模拟新进程冷启动）→ 计时 collectRecords → dispose。 */
+/** 单轮扫描：新 SubagentStore（模拟新进程冷启动）→ 计时 collectRecords → dispose。 */
 interface ScanResult {
 	ms: number;
 	fiveTuple: string[];
@@ -278,7 +278,7 @@ interface ScanResult {
 }
 
 function runColdScan(sessionsDir: string, limit: number): ScanResult {
-	const store = new SubagentRecordStore(() => sessionsDir);
+	const store = new SubagentStore(() => sessionsDir);
 	try {
 		const t0 = performance.now();
 		const records = store.collectRecords(limit, "all");
@@ -459,7 +459,7 @@ function runChmodProbeRound(ctx: BenchContext, gt: readonly string[]): boolean {
 				const gotCount = probe.ids.length;
 				process.stderr.write(
 					`A4 失败：chmod 000 后记录不完整（${gotCount}/${gt.length}）——索引命中路径退化为读文件内容。` +
-						`查 record-store.ts scanFile 的索引命中分支\n`,
+						`查 subagent-store.ts scanFile 的索引命中分支\n`,
 				);
 				return false;
 			}

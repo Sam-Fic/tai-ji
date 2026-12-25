@@ -67,7 +67,7 @@ config.json 位于 pi agent 目录下的 `subagents/config.json`，随环境不�
 1. 确认改动后已新建 session（配置在 `session_start` 时读取）。
 2. 让主 agent 派一个 subagent（用 `subagent_start` 派单任务并直接传 `engine` 字段；并行多任务用同 `group` 值多次派发，成员级引擎同改）。
 3. taiji composer **任务托盘**（task tray）的 Subagents 面板看该项最左的引擎 icon（pi / zcode）——这是统一验证面。
-4. journal 落点 `~/.taiji-dev/engines/<engineId>/` **仅适用非 pi 引擎**（zcode 分支建 journal）；pi 分支不建 journal，pi 任务以 icon 为验证面。
+4. 运行日志 落点 `~/.taiji-dev/engines/<engineId>/` **仅适用非 pi 引擎**（zcode 分支建 运行日志）；pi 分支不建 运行日志，pi 任务以 icon 为验证面。
 
 ## 常见错误排查
 

@@ -460,7 +460,7 @@ function v1LedgerEntry(customType: string, notifyId: string, n: number, ms: numb
 }
 
 
-/** v2 投递日志 outbox entry（pi-delivery-port journal schema：{v:2, id, timing, payload, recordedAt}）。 */
+/** v2 投递日志 outbox entry（pi-delivery-port 运行日志 schema：{v:2, id, timing, payload, recordedAt}）。 */
 function portOutboxEntry(entryId: string, n: number, ms: number): PiEntry {
   return {
     type: 'custom',

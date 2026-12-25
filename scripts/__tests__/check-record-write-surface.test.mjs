@@ -8,7 +8,7 @@
  *   - R1 命中：store 外 import writeFinalizedState 直调 / 类方法形态直写
  *   - R1 豁免：载体定义文件的 export function / async function 定义行、注释行
  *   - R2 命中：appendEntry + customType "subagent-record" 同行写形态（store 外）
- *   - R2 豁免：record-entry.ts 常量定义所在文件
+ *   - R2 豁免：subagent-entry.ts 常量定义所在文件
  *   - R3 命中：白名单外 workflow-record entry 写（字面量 + 常量双形态）
  *   - R4 命中：白名单外 toSubagentRecordEntry 调用（v1 快照派生视图构造器）
  *   - R5 命中：workflow-record 写点窗口内 v:1 / snapshot 载荷形态；
@@ -75,7 +75,7 @@ describe('collectTsFiles 遍历边界', () => {
 // ── 正则/判定原语 ──────────────────────────────────────────────────────
 
 describe('规则原语', () => {
-  it('WRITE_FN_RE 命中八名真实导出（含 .alive 写/删两名 + U2 轮收尾写点 + bound 物化写点）', () => {
+  it('WRITE_FN_RE 命中八名真实导出（含 .alive 写/删两名 + U2 轮收尾写点 + bound 落盘写点）', () => {
     for (const name of ['writeFinalizedState', 'writeCancelledState', 'writeSettledState', 'writeManifest', 'materializeBoundRecordManifest', 'saveIndex', 'writeAliveMarker', 'removeAliveMarker']) {
       expect(WRITE_FN_RE.test(`${name}(f)`)).toBe(true)
     }

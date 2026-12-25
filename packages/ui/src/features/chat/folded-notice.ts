@@ -66,3 +66,14 @@ export function foldedStatusText(row: FoldedNoticeRow, t: Translate): string {
   if (row.outcome === 'failed') return t('panel.message.noticeStatusFailed')
   return t('panel.message.noticeStatusNeutral')
 }
+
+/**
+ * 展开明细行的可见副行正文：workflow 终局通知的错误原文 / 结果 / spill 与 run log 路径
+ * 都在 fullText（= 通知 content）里，仅放 :title 时不可读——与摘要不同且不等于已单列
+ * 的 id 时返回副行文本，其余类型维持单行（副行显隐单点在此）。
+ */
+export function foldedNoticeDetailText(row: FoldedNoticeRow): string | null {
+  if (row.type !== 'workflow') return null
+  if (row.fullText === '' || row.fullText === row.summary || row.fullText === row.id) return null
+  return row.fullText
+}

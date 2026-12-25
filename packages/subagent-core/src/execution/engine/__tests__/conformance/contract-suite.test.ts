@@ -21,8 +21,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 // 集成测试门控（TAIJI_TEST_INTEGRATION）：C4 abort / C1 probe / C5 read 帧往返 /
 // W6 SIGTERM 各组 spawn 真引擎子进程（fake 引擎 CLI fixture），本地默认跳过
-// （SSOT = test-guard/integration-gate.ts）；C5 的 reducer 等价性与 journal 落盘
-// 形态两组纯逻辑用例留默认组。
+// （SSOT = test-guard/integration-gate.ts）。
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from "../../../../../../../test-guard/integration-gate.ts";
 
 /** 门控 describe 名后缀（门控关闭时显示 skip 理由，开启时零后缀）。 */
@@ -35,8 +34,6 @@ import { EngineClient } from "../../client/engine-client.ts";
 import { RemoteEngine } from "../../client/remote-engine.ts";
 import type { EngineRunContext } from "../../port.ts";
 import type { AgentEvent, EngineHandle, ProbeReport } from "../../types.ts";
-import { eventsToSessionView } from "../../common/journal-replay.ts";
-import { JournalWriter } from "../../common/event-journal.ts";
 import { localSpawnEnv } from "../local-spawn-env.ts";
 import { FAKE_CAPABILITIES } from "./fake-engine-capabilities.ts";
 
@@ -64,7 +61,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C4：abort 行为（协
   beforeEach(() => {
     dataDir = mkdtempSync(join(tmpdir(), "w10-c4-abort-"));
     // [session-store-layout-inversion] 协议 run 的 wire sessionDir 经
-    // getSubagentSessionDir(ctx.sessionRootId)（env dataDir 兜底）推导——stubEnv 把
+    // getSubagentSessionDir(ctx.mainSessionId)（env dataDir 兜底）推导——stubEnv 把
     // 推导落点收进本 mkdtemp 目录（自建自删红线）。
     process.env["TAIJI_AGENT_DATA_DIR"] = dataDir;
   });
@@ -100,11 +97,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C4：abort 行为（协
       const controller = new AbortController();
       const events: AgentEvent[] = [];
       const ctx: EngineRunContext = {
-        taskId: "w10-c4-abort",
+        subagentId: "w10-c4-abort",
         // [session-store-layout-inversion] 派发器在 active session 内注入
-        // sessionRootId（wire sessionDir 分区键的编排层权威源）——conformance 黑盒
+        // mainSessionId（wire sessionDir 分区键的编排层权威源）——conformance 黑盒
         // 同契约注入；缺席时 buildRunParams fail-fast（host 无 env 绑定形态）。
-        sessionRootId: "sid-c4-abort",
+        mainSessionId: "sid-c4-abort",
         signal: controller.signal,
         onEvent: (e) => events.push(e),
       };
@@ -117,7 +114,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C4：abort 行为（协
       // 推进到 run 受理再 abort——abort 先于受理会走 pre-aborted 短路面（cancel 帧
       // 先于 run 帧写入，覆盖不到 cancel 收敛），确定性推进两步：
       // ① 预建连接（真实信号：spawn + initialize 握手完成）；
-      await client.ensureConnected(ctx.sessionRootId !== undefined ? { rootSessionId: ctx.sessionRootId } : undefined);
+      await client.ensureConnected(ctx.mainSessionId !== undefined ? { mainSessionId: ctx.mainSessionId } : undefined);
       const runP = engine.run(task, ctx);
       // ② 跨一个宏任务边沿再 abort。连接就绪后 run() 的「ensureConnected 幂等返回 →
       // wireAbortSignal 注册 → run 帧同步写入」全链是纯微任务，宏任务边沿构造性保证
@@ -222,39 +219,24 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`conformance C1：probe 形状（协
 // ══════ 来源: contract.read-degradation.test.ts ══════
 
 // contract.read-degradation.test.ts —— conformance C5（read 降级链）：不 throw、
-// 坏 handle → 结构化降级（outcome-only）非崩溃、journal 重放与 live 一致
-// （重放等价性，§3.3.6——journal 重放与 live 通路共用同一 reducer 的断言范围）。
+// 坏 handle → 结构化降级（outcome-only）非崩溃。
 //
-// W10 协议黑盒化：read 的引擎内三级降级（①级 db / ②级 journal / ③级 outcome-only）
-// 随 W5/W7 归各引擎包（zcode zcode-engine-degrade / pi read-fallback）；core 协议层
-// 断言 = read 帧往返 + 错误帧结构化（EngineSdkError，不裸 throw 崩宿主）+ reducer
-// 重放等价性（core 侧事件→SessionView 共用通路）。
+// [引擎运行日志退役] 原②级运行日志重放与落盘形态用例已删；read 降级链收敛为
+// ①协议 read → outcome-only。core 协议层断言 = read 帧往返 + 错误帧结构化
+// （EngineSdkError，不裸 throw 崩宿主）。
 
-
-
-
-
-/** live 通路形态的事件序列（与 golden 回放同源——重放等价性的比对基准）。 */
-const liveEvents: AgentEvent[] = [
-  { type: "text_delta", delta: "part one. " },
-  { type: "text_delta", delta: "part two." },
-  { type: "message_end", usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0 } },
-  { type: "turn_end" },
-];
-
-function makeHandle(engineId: string, sessionRef: Record<string, string>, eventsPath?: string): EngineHandle {
+function makeHandle(engineId: string, sessionRef: Record<string, string>): EngineHandle {
   return {
     data: {
       v: 1,
       engineId,
       sessionRef,
-      ...(eventsPath !== undefined ? { eventsPath } : {}),
       adapterVersion: "1.0.0-test",
     },
   };
 }
 
-describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）", () => {
+describe("conformance C5：read 降级链（协议黑盒）", () => {
   let dataDir: string;
   beforeEach(() => {
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "c5-read-"));
@@ -263,16 +245,7 @@ describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）"
     fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
 
-  it("重放等价性：journal 重放 turns 与 live 累积一致（共用 updateFromEvent reducer）", () => {
-    const live = eventsToSessionView(liveEvents, "pi", "sess-x");
-    expect(live.source).toBe("journal");
-    expect(live.turns).toHaveLength(1);
-    expect(live.turns[0]?.text).toBe("part one. part two.");
-    expect(live.usage?.total).toBe(15);
-  });
-
-  // 协议帧往返两用例 spawn 真引擎子进程 → 挂集成门控（TAIJI_TEST_INTEGRATION）；
-  // reducer 等价性与 journal 落盘形态为纯逻辑，留默认组。
+  // 协议帧往返两用例 spawn 真引擎子进程 → 挂集成门控（TAIJI_TEST_INTEGRATION）。
   describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`协议 read 帧往返（真 spawn）${INTEGRATION_DESCRIBE_SUFFIX}`, () => {
   it("协议 read 帧往返：正常 handle → SessionView 结构（协议层形状）", async () => {
     const client = new EngineClient({
@@ -323,15 +296,6 @@ describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）"
     }
   });
   });
-
-  it("journal 落盘形态与 live 事件序列逐项相等（协议层回放复用的落盘通路）", async () => {
-    const eventsPath = path.join(dataDir, "journal-sa-c5.jsonl");
-    const writer = new JournalWriter({ path: eventsPath, taskId: "sa-c5", engineId: "fake" });
-    for (const ev of liveEvents) writer.append(ev);
-    await writer.close();
-    const lines = fs.readFileSync(eventsPath, "utf8").trim().split("\n");
-    expect(lines).toHaveLength(liveEvents.length);
-  });
 });
 
 // ══════ 来源: engine-crash.test.ts ══════
@@ -346,9 +310,9 @@ describe("conformance C5：read 降级链（协议黑盒 + reducer 等价性）"
 //
 //   引擎进程被外部信号终止（SIGTERM）→ 在途 run 终态 **failed**（EngineSdkError
 //   engine_crashed，message = "…exited unexpectedly: signal SIGTERM…" + stderr 尾
-//   400 字符）→ core 上层 = Continuation 失败分支收尾 settleRoundFailed（idle 可
+//   400 字符）→ core 上层 = Continuation 失败分支收尾 settleTurnFailed（idle 可
 //   恢复 + 失败通知，禁 completed 谎报）——原 adopt 链（adoptResumableAfterEngineDeath：
-//   failed 如实 + record 保持 resumable + 监督器接管）已随 subagent-observability
+//   failed 如实 + 子代理保持 resumable + 监督器接管）已随 subagent-observability
 //   u3 §3.3.3 退役删除（run-orchestration-write-lease.test.ts 头注退役注记为锚）。
 //
 // 对照既有语义：

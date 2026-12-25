@@ -94,12 +94,12 @@ describe("check-pi-subtree-shared-imports", () => {
   it("多行 import 的 from 行（说明符不在 import 行）→ 拦", () => {
     const r = run(
       makeTree({
-        "packages/subagent-core/src/execution/persistence/engine-journal-gc.ts":
+        "packages/subagent-core/src/execution/persistence/engine-artifact-gc.ts":
           'import {\n  encodeCwd,\n  getSessionStoreDir,\n} from "@taiji/shared/paths";\n',
       }),
     );
     expect(r.code).toBe(1);
-    expect(r.out).toContain("packages/subagent-core/src/execution/persistence/engine-journal-gc.ts:4");
+    expect(r.out).toContain("packages/subagent-core/src/execution/persistence/engine-artifact-gc.ts:4");
   });
 
   it("注释里引用 '@taiji/shared/paths'（现树合法文档形态）→ 不误拦", () => {

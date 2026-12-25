@@ -10,6 +10,9 @@
  *   断言 overlay 关闭 + pi 恢复 turn。注：ui_response 帧内容不可捕获——
  *   routeWebSocket 实测无法拦截 Electron renderer 的 WS（Playwright 限制），
  *   answers 无 __comment key 由 A1 + 组件层 FormOverlay.test.ts 覆盖
+ * - A4 subagent 转发：主 agent 派 subagent（model-keyed faux 脚本）→ 孙进程调 ask_user
+ *   → 主 session 广播 extension.dialog form 帧（formQuestions 完整）；锁住「引擎反向帧
+ *   → 主进程 handler → 主进程 select → runtime 广播」的整条 subagent ask_user 链路
  *
  * ── 协议事实（读代码确认，非猜测）──
  * - wire 帧（pi1-adapt U4 起）：runtime 对话框族 WS 广播帧类型 = extension.dialog
@@ -45,6 +48,7 @@ import {
   readRuntimeLogs,
   readPiLogs,
   waitForExtensionsReady,
+  type FauxStep,
 } from './fixtures/launch-app-real'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -73,6 +77,25 @@ const FAUX_SCRIPT = [
   { toolCalls: [{ name: 'ask_user', args: ASK_USER_ARGS }] },
   { text: '已收到答复，继续执行。' },
 ]
+
+/** A4 子代理模型 ref（faux 四演员的槽位演员之一；与主模型队列分键选队） */
+const A4_SUBAGENT_MODEL_REF = 'faux/faux-1-b'
+
+/**
+ * A4 faux 脚本（model-keyed）：主模型步骤 = subagent_start 派发（指定子模型 ref），
+ * 子模型步骤 = ask_user toolCall。主/孙进程共享同一 TAIJI_FAUX_SCRIPT 文件，靠 --model
+ * 选队（faux-llm-ext.ts loadScript 的对象形态）。
+ */
+const A4_FAUX_SCRIPT: Record<string, FauxStep[]> = {
+  'faux/faux-1': [
+    { toolCalls: [{ name: 'subagent_start', args: { task: '请用 ask_user tool 问用户：选择 A 还是 B？', slug: 'a4-askuser', model: A4_SUBAGENT_MODEL_REF } }] },
+    { text: 'subagent 已派发。' },
+  ],
+  [A4_SUBAGENT_MODEL_REF]: [
+    { toolCalls: [{ name: 'ask_user', args: ASK_USER_ARGS }] },
+    { text: '已收到答复，继续执行。' },
+  ],
+}
 
 /** flaky 容忍层已移除（faux 确定性触发）；失败诊断落盘保留 */
 function writeDiag(name: string, data: Record<string, unknown>): void {
@@ -356,6 +379,59 @@ test('A3: 选 Other 填自由文本提交 → overlay 关闭 + pi 恢复 turn（
     }
     expect(resume, '回写后 pi 应恢复 turn（message.message_start / message.complete）').toBeDefined()
     console.log(`[A3] UI 交互闭环验证通过：qKey="${qKey}"，Other 文本="${OTHER_TEXT}"，overlay 关闭，pi 恢复 turn via ${resume?.type}`)
+  } finally {
+    await cleanup()
+    if (!process.env.PLAYWRIGHT_DEBUG_KEEP_DATA) fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+  }
+})
+
+// ── A4: subagent 派发链路 → 孙进程 ask_user → 主 session 广播 extension.dialog form 帧 ──
+
+test('A4: 主 agent 派 subagent → 子进程调 ask_user → 主 session 广播 extension.dialog form 帧', async () => {
+  test.setTimeout(120_000)
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'taiji-real-askuser-sub-'))
+  // 关掉 auto-rename 首次启动默认开启（会触发额外 LLM 标题调用，吃掉 model-keyed 主队列步骤）
+  fs.mkdirSync(path.join(dataDir, 'agent'), { recursive: true })
+  fs.writeFileSync(path.join(dataDir, 'agent', 'auto-rename-initialized'), '')
+  const { page, cleanup } = await launchRealApp({ dataDir, faux: { responses: A4_FAUX_SCRIPT } })
+  try {
+    await expect(page).toHaveTitle(/太极/)
+    const port = await waitForRuntime(dataDir, 30_000)
+    expect(port).toBeGreaterThan(0)
+    const sessionId = await createSession(port, dataDir)
+
+    // 先开监听 WS 再发 prompt，避免 broadcast 时序竞争（R2/R3 范式）
+    const { ws: listenWs, events } = await openListenWs(port, sessionId)
+
+    await wsRoundTrip(port, {
+      type: 'message.send',
+      id: 'a4-send',
+      payload: { sessionId, content: '请派发 subagent，让它用 ask_user 问用户：选择 A 还是 B？' },
+    }, 'a4-send', 30_000)
+
+    const askUserReq = await waitForAskUserRequest(events, Date.now() + 60_000)
+    if (!askUserReq) {
+      listenWs.close()
+      writeDiag('askuser-a4-diag.json', {
+        eventCount: events.length,
+        eventTypes: [...new Set(events.map((e) => e.type))],
+        runtimeLogsTail: readRuntimeLogs(dataDir).slice(-3000),
+        piLogsTail: readPiLogs(dataDir).slice(-3000),
+      })
+    }
+    expect(askUserReq, 'subagent ask_user → 主 session 应广播 extension.dialog form 帧').toBeDefined()
+
+    // ── 断言：form 帧结构完整（与 A1 同口径；问题来自子进程 ask_user 的 args）──
+    const payload = askUserReq!.payload
+    expect(payload.sessionId).toBe(sessionId)
+    expect(payload.requestId, 'dialog 帧应带 requestId（回写用）').toBeTruthy()
+    expect(payload.dialogKind).toBe('select')
+    expect(payload.form, 'subagent ask_user 帧应带富交互标记').toBe(true)
+    const q = firstQuestion(askUserReq!)
+    expect(q.question).toBe(ASK_USER_ARGS.questions[0].question)
+    expect(Array.isArray(q.options) && q.options.length >= 2).toBe(true)
+    listenWs.close()
+    console.log(`[A4] subagent ask_user 转发验证通过：question="${q.question}"，options=${(q.options ?? []).length}`)
   } finally {
     await cleanup()
     if (!process.env.PLAYWRIGHT_DEBUG_KEEP_DATA) fs.rmSync(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

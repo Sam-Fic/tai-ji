@@ -141,9 +141,9 @@ const apiMock = vi.hoisted(() => {
       }
     }),
     send: vi.fn(() => Promise.resolve()),
-    // [u3c/D1] 统一提交入口（core submitSegments → delivery.submit）
+    // [u3c/D1] 统一提交入口（core submitSegments → delivery.submit；回执携带 runtime 签发 messageId）
     submitDelivery: vi.fn(() =>
-      Promise.resolve({ clientUuid: 'u-mock', state: 'delivering' as const, lane: 'direct' as const }),
+      Promise.resolve({ messageId: 'm-mock-1', state: 'delivering' as const, lane: 'direct' as const }),
     ),
     getHistory: vi.fn(() => Promise.resolve([])),
     abort: vi.fn(() => Promise.resolve()),
@@ -174,11 +174,10 @@ vi.mock('@/api', async (importOriginal) => {
     },
     session: {
       ...actual.session,
-      // wave:runtime-patch W2：useChat 现从 @/api import session（writeSegments），
       // useMessageBusSubscription 调 session.subscribe——补 stub 避免 not-a-function
+      // （消息域收敛：writeSegments 注入面已删，session 域 mock 不再需要该键）
       subscribe: vi.fn().mockResolvedValue({ snapshot: [], stateSnapshot: [], lastSeq: 0 }),
       unsubscribe: vi.fn().mockResolvedValue(undefined),
-      writeSegments: vi.fn().mockResolvedValue(undefined),
       subagentAction: apiMock.subagentAction,
     },
   }
@@ -335,7 +334,7 @@ describe('PanelContainer 底抽屉（panel-container-bottom-drawer 合并节）'
 
       // 用户可见：首开右抽屉是 git 内容 + git 图标高亮
       expect(wrapper.find('[data-testid="git-panel"]').exists()).toBe(true)
-      expect(wrapper.find('[data-testid="drawer-tab-git"]').classes()).toContain('bg-surface-2')
+      expect(wrapper.find('[data-testid="drawer-tab-git"]').classes()).toContain('bg-surface-hover')
       expect(wrapper.find('[data-testid="drawer-tab-terminal"]').exists()).toBe(false)
     }, 60_000)
 
@@ -1048,11 +1047,11 @@ describe('useMessageStreamFollowTriggers（数据信号主触发 + wrap RO 测�
     expect(followToBottomForce).toHaveBeenCalledTimes(1)
   })
 
-  it('morph 回执重建（user 消息尾插但提交序号不动）→ 不 force（旧 watch 的误拉回底形态已消除）', async () => {
+  it('送达回执重建（user 消息尾插但提交序号不动）→ 不 force（旧 watch 的误拉回底形态已消除）', async () => {
     const { renderItems, submitSeq, followToBottomForce } = mountTriggers()
 
-    // 验收形态（impl-plan U4「morph 回执不再强拉回底」）：用户上翻阅读中，steer 插话
-    // 注入回执到达——user-delivery 复用原 clientUuid 尾插 user 消息，submitSeq 不变。
+    // 验收形态（impl-plan U4「回执不再强拉回底」）：用户上翻阅读中，steer 插话
+    // 注入回执到达——user 消息按 messageId 命中本地气泡尾插，submitSeq 不变。
     renderItems.value = [turnItem('u1', '第一问回答', false)]
     await nextTick()
     renderItems.value = [...renderItems.value, turnItem('u2', '插话回执重建', false)] // 尾插新 turn

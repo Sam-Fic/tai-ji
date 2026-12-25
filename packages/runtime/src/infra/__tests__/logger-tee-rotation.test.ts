@@ -246,8 +246,8 @@ describe('pi tee size 轮转（D7，.1.gz 口径）', () => {
   it('subagent 形态同款：createPiSubagentLog 旋段 pi-subagent-*.jsonl.1.gz，pi- 前缀白名单覆盖保持', async () => {
     logger = await loadLogger({ TAIJI_LOG_MAX_BYTES: '150' })
     logger.initLogger(dataDir)
-    const recordId = 'subagent-rec-3'
-    const subagentLog = logger.createPiSubagentLog(recordId)
+    const subagentId = 'subagent-rec-3'
+    const subagentLog = logger.createPiSubagentLog(subagentId)
     // string 行级写入 + Uint8Array 原始字节镜像（引擎 fd3 镜像 chunk 形态）混合写入
     for (let i = 0; i < 20; i++) {
       subagentLog.write(JSON.stringify({ i, pad: 'y'.repeat(8) }))
@@ -257,7 +257,7 @@ describe('pi tee size 轮转（D7，.1.gz 口径）', () => {
     subagentLog.end()
     await logger.closeLogger()
 
-    const files = filesWithMarker(recordId)
+    const files = filesWithMarker(subagentId)
     const rolled = files.filter((f) => f.endsWith('.jsonl.1.gz'))
     const main = files.filter((f) => f.endsWith('.jsonl') && !f.endsWith('.1.gz'))
     expect(rolled).toHaveLength(1)

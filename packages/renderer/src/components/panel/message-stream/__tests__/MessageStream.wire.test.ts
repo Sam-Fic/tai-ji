@@ -669,7 +669,7 @@ describe('buildStreamViewItems — slot 表达式前置求值（RD-2#1 第一道
     expect(views.map((v) => v.key)).toEqual(['t-u1', 't-u2'])
     expect(views[0]).toMatchObject({ kind: 'turn', canEdit: false, isLastTurn: false })
     expect(views[1]).toMatchObject({ kind: 'turn', canEdit: true, isLastTurn: true })
-    // preview 是惰性 thunk（B1：构建期不物化，占位行失败路径才求值）——取值断言走调用
+    // preview 是惰性 thunk（B1：构建期不生成，占位行失败路径才求值）——取值断言走调用
     const lastView = views[1]
     if (lastView?.kind !== 'turn') throw new Error('expected turn view at index 1')
     expect(lastView.preview()).toBe('last')

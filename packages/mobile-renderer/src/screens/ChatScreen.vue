@@ -19,7 +19,7 @@
 //
 // 出错条（§6.14 / V-3 结论主路径）：回合失败（分区尾 assistant error 消息 ∧ 非活跃）时
 // 显示失败条；「重试」= 取最后一条 user 消息 id + segments 经 core editAndResend 重投
-// （truncateFrom 截断重发整轮，内部新 clientUuid = 幂等口径二）；成功后插「重试本轮…」
+// （truncateFrom 截断重发整轮，新条目身份由 runtime 生成 messageId）；成功后插「重试本轮…」
 // 动作通知（§6.20）。
 //
 // 草稿第三条边界（§7.1「返回列表即丢弃」）落位：路由离开 chat（去目的域——返回/侧滑/
@@ -140,7 +140,7 @@ const turnError = computed(() => {
 const retrying = ref(false)
 
 /** 出错回合重试（V-3 结论主路径）：最后一条 user 消息经 core editAndResend 截断重发整轮
- *  （内部新 clientUuid = 幂等口径二，两口径不混用——§7.1）。segments 还原 = user 消息
+ *  （新条目身份由 runtime 生成 messageId，前端不发号）。segments 还原 = user 消息
  *  content（Segment[] 契约）归一兜底（历史回放的纯文本形态降级单 text 段）。 */
 async function onRetryTurn(): Promise<void> {
   const sid = props.sessionId

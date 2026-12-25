@@ -1,7 +1,13 @@
 /**
- * workflow-viz overlay / DAG canvas / Gantt user-facing copy (workflow-visualization
- * U4). en-US mirror of zh-CN/workflow-viz.ts — key sets must match exactly
- * (guards: .githooks/check_i18n_locale_sync.py + locale-sync-check.test.ts).
+ * workflow-viz overlay workspace shell / scheduler / canvas list user-facing copy
+ * (overlay refactor). en-US mirror of zh-CN/workflow-viz.ts — key sets must match
+ * exactly (guards: .githooks/check_i18n_locale_sync.py + locale-sync-check.test.ts).
+ *
+ * [B6 G6-2b legacy removal] Old workflow-viz-specific copy (DAG canvas / Gantt / live
+ * panel / instance page / event stream / model-thinking entry / legacy workflow list
+ * page) is gone with the old components; workflow domain new UI copy lives in
+ * workflow-next.ts (panel.workflowNext.*). Only keys still consumed by the workspace
+ * shell and the scheduler/canvas list panes remain here.
  */
 export default {
   workflowViz: {
@@ -10,114 +16,12 @@ export default {
     overlayClose: 'Close',
     // Plugin overlay aria-label (§6.8 plugin carrier; declaration title pending registry wiring, generic word for now)
     overlayPluginTitle: 'Plugin panel',
-    overlayTabRuns: 'Runs',
     overlayTabScheduler: 'Scheduled tasks',
     overlayTabCanvas: 'Canvas',
     overlayTabArtifact: 'Artifact',
     overlayTabArtifactList: 'Review bench',
-    runStatusRunning: 'Running',
-    runStatusDone: 'Completed',
-    // Agent drawer ([2026-10-19] demo-confirmed shape: trace row -> right multi-tab drawer)
-    agentDrawerCollapse: 'Collapse drawer',
-    /** Drawer header script-name hover title (short scriptName -> absolute script path + copy) */
-    agentDrawerScriptPath: 'Script path',
-    /** Drawer tab agent-name hover title (short name -> full agent reference + copy) */
-    agentDrawerAgentRef: 'Agent reference',
     workflowNotFound: 'Workflow run "{name}" not found (it may have been cleaned up)',
-    // Click feedback for non-openable member rows (formerly silent no-op)
-    agentCallPendingHint: 'This step has not started yet — nothing to view',
-    agentCallNoSessionHint: 'No viewable conversation record for this member yet',
-    // DAG canvas
-    dagCanvasLabel: 'Workflow structure diagram (DAG)',
-    dagZoomHint: 'Scroll to zoom · Drag to pan',
-    dagBackToFit: 'Back to overview',
-    dagLoading: 'Parsing workflow structure…',
-    dagErrorLegacyFormat: 'Legacy-format runs are no longer readable (re-initiate unfinished runs to continue)',
-    dagErrorNoScriptSource: 'This run was created in a legacy format without a script blueprint',
-    dagErrorRecordNotFound: 'No run record found (it may have been cleaned up)',
-    dagErrorPathRejected: 'Run record path is not accessible',
-    dagErrorChannel: 'Failed to fetch workflow structure',
-    noAgentCalls: 'This script has no agent call sites',
-    noAgentCallsHint: 'The script only contains script steps with no call sites to show',
-    nodeRenderFailed: 'Node render failed',
-    legendStopTitle: 'Stop overlay: when a run stops, in-flight instance rows leave the running color — interrupted/cancelled turn neutral gray, failed/time-limited turn red',
-    // Call-site card (scheme C three-layer structure: neutral card, status on instance rows)
-    callPointKind: 'Call site',
-    callPointUntriggered: 'Not triggered',
-    callPointInstances: '{n} instance(s)',
-    callPointFailed: '{n} failed',
-    callPointPlaceholder: 'Not triggered · 0 instances',
-    callPointAgentRef: 'template',
-    // Two-layer canvas (branch-host-projection B12)
-    skeletonUnavailable: 'Skeleton unavailable',
-    cycleLane: 'Cycle {n}',
-    tokensUnit: 'tokens {n}',
-    tokensTotal: 'run tokens',
-    instanceCount: '{n} instance(s)',
-    fanoutConcurrency: 'parallel ×{n}',
-    unattributedGroupTitle: 'Unattributed instances ({n})',
-    unattributedReason: 'no unique static call site',
-    canvasEmpty: 'No static phases or run instances for this script',
-    // Unmatched instance groups (D2⑥: zero-hit/ambiguous instances are never dropped
-    // silently; shown in a dedicated group below the canvas)
-    unmatchedGroupTitle: 'Unmatched instances',
-    unmatchedPhaseUnknown: 'No phase',
-    unmatchedAmbiguous: 'Ambiguous (matched {n} call sites)',
-    unmatchedZeroHit: 'No call site matched',
-    // Gantt
-    ganttEmpty: 'No timeline data yet',
-    ganttBackoffTitle: 'Backoff before retry: {ms}ms',
-    ganttAttempt: 'Attempt {n}',
-    ganttStateRunning: 'Running',
-    ganttStateDone: 'Done',
-    ganttStateFailed: 'Failed',
-    ganttStateCancelled: 'Cancelled',
-    // ── Live panel (workflow-visualization U5: multi-level tabs / trace table / event
-    // stream / Gantt subpages) ──
-    subpage_trace: 'Calls',
-    subpage_events: 'Events',
-    subpage_gantt: 'Timeline',
-    traceColAgent: 'Agent',
-    traceColPhase: 'Phase',
-    traceColAttempt: 'Attempt',
-    traceColStatus: 'Status',
-    traceColStarted: 'Started',
-    traceColDuration: 'Duration',
-    traceColTokens: 'Token',
-    traceColResult: 'Result',
-    traceEmpty: 'No agent calls in this run yet',
-    statusRetrying: 'Retrying',
-    statusSkipped: 'Skipped',
-    chipRunning: 'In progress',
-    chipSettled: 'Settled',
-    statusDone: 'Done',
-    statusFailed: 'Failed',
-    statusCancelled: 'Cancelled',
-    attemptLabel: 'attempt',
-    eventsEmpty: 'No event records yet',
-    eventsNotFound: 'No event stream record for this run',
-    eventsNotFoundHint: 'The run record has been cleaned up; the event stream is unavailable',
-    eventsLegacy: 'Legacy-format runs are no longer readable',
-    eventsLegacyHint: 'This run only has a legacy record (.record.jsonl), which the current version no longer reads; re-initiate the workflow to continue',
-    eventsLoadFailed: 'Failed to load event stream',
-    eventsOversize: 'Event stream too large, unavailable',
-    eventsOversizeHint: 'This run’s record file exceeds the read limit (32 MB); the event stream cannot be shown. The run itself is unaffected',
     retry: 'Retry',
-    agentTabWaiting: 'Waiting for execution data (member record not yet created)…',
-    truncatedHint: 'Fields truncated (2KB per-field cap): {fields}. Truncated content is display-only; view the full text via the run state file',
-    ganttUnavailable: 'Timeline view unavailable; segment summary shown below',
-    ganttAttemptSegments: 'Attempt segments',
-    ganttPhaseBands: 'Phase bands',
-    ganttPhaseTurns: 'Phase turns',
-    scriptOnly: 'Script-only',
-    scriptOnlyHint: 'This phase dispatched no agent calls (script execution only)',
-    clusterStageSub: 'Stage {order} · {count} call site(s)',
-    clusterStageScript: 'Stage {order} · script-only',
-    phaseSettled: 'Settled',
-    turnCount: '{count} turns',
-    phaseEventsTitle: 'Phase events',
-    phaseEventsUnavailable: 'Event stream unavailable (retry from the Events subpage)',
-    phaseEventsEmpty: 'No events belong to this phase',
     // ── overlay two-level tab shell chrome (overlay refactor L1/L2) ──
     overlayL1Workflow: 'Workflows',
     overlayTabWorkflowList: 'Workflow list',
@@ -126,14 +30,6 @@ export default {
     l1TablistAriaLabel: 'Overlay views',
     l2TablistAriaLabel: 'Secondary tabs',
     tabClose: 'Close {title}',
-    // Workflow list page (four states + row fields)
-    workflowListTitle: 'Workflow list',
-    workflowListDesc: 'Workflow runs in this session (newest first). Click a row to open its instance page; runs of the same script are distinguished by slug.',
-    workflowListEmpty: 'No workflow runs in this session yet',
-    workflowListLoadFailed: 'Failed to load the workflow list',
-    workflowListOversize: 'Run records too large; list unavailable',
-    workflowListOversizeHint: 'This session’s run records exceed the read limit (32 MB); the list cannot be shown. Runs already dispatched are unaffected',
-    startedAtLabel: 'Started at',
     // Scheduler list page (ViewHost carries the plugin tree; container holds title/desc only)
     schedulerListTitle: 'Scheduled tasks',
     schedulerListDesc: 'Scheduled tasks of this session (plugin-pushed tree: same data and actions as the composer quick panel).',
@@ -143,19 +39,5 @@ export default {
     canvasListEmpty: 'No canvases in this session yet',
     canvasListLoadFailed: 'Failed to load the canvas list',
     canvasMustFixTag: '{n} must-fix',
-    // Model/thinking entry (run-level trigger and popover, task M copy)
-    modelTerminalTitle: 'Run finished; model switching is unavailable',
-    thinkingTerminalTitle: 'Run finished; thinking level switching is unavailable',
-    thinkingNextDispatchNote: 'Applies to the next dispatch; running members unaffected',
-    // Run details / legend / agent conversation pane (instance-page component chrome)
-    instanceDetailOff: 'Run details',
-    instanceDetailOn: 'Back to diagram',
-    legendAriaLabel: 'Instance status legend',
-    detailAriaLabel: 'Run detail subviews',
-    detailHint: 'Click an instance row to open its conversation',
-    eventsCount: '{n} event(s)',
-    agentTabsAriaLabel: 'Instance conversation tabs',
-    agentPaneCollapse: 'Collapse conversation panel',
-    agentPaneAriaLabel: 'Instance conversation panel',
   },
 }

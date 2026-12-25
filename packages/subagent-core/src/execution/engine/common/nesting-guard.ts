@@ -3,7 +3,7 @@
 // 嵌套上下文类型的 re-export shim：实现体单源 @zhushanwen/subagent-engine-sdk
 //（自本文件逐字等价移入 SDK，s4-reuse 簇 2）。core 内消费方（subagent-service 与
 // service 层聚合）消费 ExecutionNestingContext（类，值形态 per-Service 实例化）与
-// ExecutionNestingState 类型（身份归属域：parentRecordId / depth 派发身份），import
+// ExecutionNestingState 类型（身份归属域：parentSubagentId / depth 派发身份），import
 // 路径保持不变。
 //
 // 原 assertNotNestedSpawn / NestedSpawnRejectedError（检测到统一标记即拒绝递归派发）

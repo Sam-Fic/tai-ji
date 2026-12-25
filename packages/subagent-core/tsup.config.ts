@@ -14,8 +14,9 @@ const bundleOnly = process.env.npm_lifecycle_event === 'build:bundle'
 // （src/ 前缀替换为 dist/），package.json exports 的语义子入口按同形路径映射
 // （./execution/engine/paths -> dist/execution/engine/paths.cjs 等）。
 // [W11/H3] 引擎子入口（./engines/zcode/{reader,constants}）已随内建引擎删除。
-// 主入口 index 之外的 2 个 entry 即 exports 的两个语义子入口（D5 公共部分），
-// 连同主入口共 3 个 entry：
+// 主入口 index 之外的 entry 即 exports 的语义子入口（D5 公共部分）——现为 3 个
+// 语义子入口（./engine/paths、./engine/engine-discovery-scan、./workflow），
+// 连同主入口共 4 个 entry：
 // runtime 复用链（D8）与 zsw 复用链（D6）只允许经语义子入口消费这些模块，
 // 语义子入口因此必须各自成为 bundle 入口——否则它们只存在于主入口 bundle 内部，
 // 无法被独立加载（单一 bundle 不做 chunk 拆分，模块实例也会分裂成两份）。
@@ -26,9 +27,10 @@ const mainConfig = defineConfig({
     // [W4] 引擎发现器语义子入口（runtime 冷启动回退链深路径消费：
     // session-records.ts → @zhushanwen/subagent-core/engine/engine-discovery-scan）
     'execution/engine/engine-discovery-scan': 'src/execution/engine/engine-discovery-scan.ts',
-    // [workflow-redesign] workflow2 语义子入口（extension workflow2 域 / 第三宿主
-    // 探针消费 @zhushanwen/subagent-core/workflow2——exports 子路径的 bundle 对应物）
-    'workflow2/index': 'src/workflow2/index.ts',
+    // [workflow-domain-redesign] workflow 域语义子入口（engine/extension 与第三宿主
+    // 探针消费 @zhushanwen/subagent-core/workflow——exports 子路径的 bundle 对应物）；
+    // 沙箱静态检查不进 barrel；acorn 保持 external，无需追加 noExternal。
+    'workflow/index': 'src/workflow/index.ts',
   },
   format: ['esm', 'cjs'],
   dts: true,
@@ -46,7 +48,7 @@ const mainConfig = defineConfig({
   // 占位），删除即把 ESM-only 的 protocol external 化、CJS require 链断链。）
   // 降级路径（D4 既定）：bundle 边界出问题时改为全量 bundle 闭包内非 node 依赖。
   // @zhushanwen/state-machine [state-machine-infrastructure M2/F2]：本包首个 import
-  // 该包的单元是 M2（record 域翻边写点 import 机器声明，档 1 index entry 运行时
+  // 该包的单元是 M2（子代理域翻边写点 import 机器声明，档 1 index entry 运行时
   // 闭包内）。其 npm dist 对齐 extension-protocol 先例仅 ESM（exports 无 require
   // 条目）——不登记则档 1 CJS dist 把它 external 化为 require 链上的 ESM-only 依赖
   //（真实 require 断链形态，与 protocol 条目同为生效边界）。
@@ -75,8 +77,8 @@ const bundleConfig = defineConfig({
   // 2026-09-16 改发 @zhushanwen scope——npm 无 taiji org），随包名一并更新；
   // @zhushanwen/subagent-engine-sdk（W12：worktree git 出站卫生经其
   // buildOutboundChildEnv）由前缀正则覆盖，显式条目保留作冗余声明。
-  // acorn：workflow2 骨架解析器（parseCallSiteSkeleton）的解析依赖，声明位置约束 =
-  // 只在本包声明（runtime 不声明，经 bundle inline 传递）。
+  // acorn：workflow 脚本沙箱静态检查（sandbox/static-check.ts）的解析依赖，声明
+  // 位置约束 = 只在本包声明（runtime 不声明，经 bundle inline 传递）。
   noExternal: [/^@zhushanwen\//, '@zhushanwen/subagent-engine-sdk', 'ajv', 'yaml', 'acorn'],
 })
 

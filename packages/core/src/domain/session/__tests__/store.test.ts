@@ -303,7 +303,7 @@ describe("live-state-pull", () => {
     const noop = (): void => {}
     return {
       clearFileTree: noop, clearSubagent: noop, clearWorkflow: noop, clearExtensionUI: noop,
-      clearExtensionHost: noop, evictChat: noop, evictVirtualKeys: noop, clearAgentCallMapping: noop,
+      clearExtensionHost: noop, evictChat: noop, evictVirtualKeys: noop,
       disposeChat: noop, invalidateStatus: noop, browserDestroy: noop,
     }
   }
@@ -1088,7 +1088,7 @@ describe("use-session-refresh-history", () => {
     const hooks: SessionCleanupHooks = {
       clearFileTree: vi.fn(), clearSubagent: vi.fn(), clearWorkflow: vi.fn(),
       clearExtensionUI: vi.fn(), clearExtensionHost: vi.fn(), evictChat: vi.fn(),
-      evictVirtualKeys: vi.fn(), clearAgentCallMapping: vi.fn(), disposeChat: vi.fn(),
+      evictVirtualKeys: vi.fn(), disposeChat: vi.fn(),
       invalidateStatus: vi.fn(), browserDestroy: vi.fn(),
     }
     const deps: UseSessionDeps = {
@@ -1367,7 +1367,7 @@ describe("use-session", () => {
     const names = [
       'clearFileTree', 'clearSubagent', 'clearWorkflow',
       'clearExtensionUI', 'clearExtensionHost', 'evictChat', 'evictVirtualKeys',
-      'clearAgentCallMapping', 'disposeChat', 'invalidateStatus', 'browserDestroy',
+      'disposeChat', 'invalidateStatus', 'browserDestroy',
       'clearTerminalQueue', 'clearSlashCommands', 'clearForkNotices',
     ] as const
     const hooks = {} as SessionCleanupHooks & Record<string, ReturnType<typeof vi.fn>>
@@ -1720,7 +1720,7 @@ describe("use-session", () => {
       const expectedOrder = [
         'clearFileTree(del)', 'clearSubagent(del)', 'clearWorkflow(del)',
         'clearExtensionUI(del)', 'clearExtensionHost(del)', 'evictChat(del)',
-        'evictVirtualKeys(del)', 'clearAgentCallMapping(del)', 'disposeChat(del)', 'invalidateStatus(del)',
+        'evictVirtualKeys(del)', 'disposeChat(del)', 'invalidateStatus(del)',
         'browserDestroy(del)',
         'clearTerminalQueue(del)', 'clearSlashCommands(del)', 'clearForkNotices(del)',
       ]
@@ -1849,7 +1849,7 @@ describe("use-session", () => {
       const expectedOrder = [
         'clearFileTree(arc)', 'clearSubagent(arc)', 'clearWorkflow(arc)',
         'clearExtensionUI(arc)', 'clearExtensionHost(arc)', 'evictChat(arc)',
-        'evictVirtualKeys(arc)', 'clearAgentCallMapping(arc)', 'disposeChat(arc)', 'invalidateStatus(arc)',
+        'evictVirtualKeys(arc)', 'disposeChat(arc)', 'invalidateStatus(arc)',
         'browserDestroy(arc)',
         'clearTerminalQueue(arc)', 'clearSlashCommands(arc)', 'clearForkNotices(arc)',
       ]
@@ -2453,7 +2453,7 @@ describe('store upsert/remove（E 程序 branch-client，T7/T8）', () => {
         panel: makeLocalPanel(),
         navigation: { push: vi.fn() },
         chat: makeLocalChat(),
-        hooks: { clearFileTree: vi.fn(), clearSubagent: vi.fn(), clearWorkflow: vi.fn(), clearExtensionUI: vi.fn(), clearExtensionHost: vi.fn(), evictChat: vi.fn(), evictVirtualKeys: vi.fn(), clearAgentCallMapping: vi.fn(), disposeChat: vi.fn(), invalidateStatus: vi.fn(), browserDestroy: vi.fn() },
+        hooks: { clearFileTree: vi.fn(), clearSubagent: vi.fn(), clearWorkflow: vi.fn(), clearExtensionUI: vi.fn(), clearExtensionHost: vi.fn(), evictChat: vi.fn(), evictVirtualKeys: vi.fn(), disposeChat: vi.fn(), invalidateStatus: vi.fn(), browserDestroy: vi.fn() },
       }))
       expect(api.onSessionUpsert).toHaveBeenCalledTimes(1)
       expect(api.onSessionRemoved).toHaveBeenCalledTimes(1)

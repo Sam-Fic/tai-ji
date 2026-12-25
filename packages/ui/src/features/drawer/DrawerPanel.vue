@@ -42,15 +42,17 @@
       :aria-label="t('panel.sideDrawer.title')"
       data-testid="drawer-panel"
     >
-      <!-- L1 tab 栏（drawer-restyle G2/G3/F3-F6）：栏高 40px 对齐主窗口 PanelHeader 的
-           h-[40px] border-b border-hairline（36px 页签上下各 2px），左右内边距消费 --panel-pad。
-           一级 tab = 图标+文案页签（36px / 13px / 圆角 8px；选中 --surface-2 + 600，未选
-           --neutral-mid；图标 16px 描边 1.75）；roving tabindex + ArrowLeft/Right 循环 +
-           Home/End + Enter/Space 激活（移动即激活）；tabpanel 用 aria-label 不接 labelledby。
+      <!-- L1 tab 栏（drawer-restyle G2/G3/F3-F6 → overlay-drawer 方案 C L1 统一）：
+           栏高 44px（--panel-head-h，与 overlay L1 栏 / 面板 phead 同档；〔2026-12-20〕
+           旧「对齐 PanelHeader 40px 卡头底线」契约随 L1 升高退役）；左右内边距消费 --panel-pad。
+           一级 tab = 图标+文案页签（32px / 13px / 圆角 8px；选中 --surface-hover + border-border + 600
+           （§5.3.1 tab 型基准，旧 --surface-2 退役），未选 --neutral-mid；图标 16px 描边 1.75）；
+           roving tabindex + ArrowLeft/Right 循环 + Home/End + Enter/Space 激活（移动即激活）；
+           tabpanel 用 aria-label 不接 labelledby。
            tab 列可横滚 + 12px 双侧渐隐 mask；关闭钮 28×28 为 tablist 兄弟元素（不嵌在 tab 内），
            unread badge 经 header-extra slot 挂载保留。mask 颜色段仅取 alpha 语义
            （rgba(0,0,0,1)=不透明显示），非颜色令牌消费，不随主题变化，故用 rgba 形式。 -->
-      <div class="flex h-[40px] shrink-0 items-center gap-1 border-b border-hairline px-[var(--panel-pad)]">
+      <div class="flex h-[var(--panel-head-h)] shrink-0 items-center gap-1 border-b border-hairline px-[var(--panel-pad)]">
         <div
           ref="tablistRef"
           role="tablist"
@@ -66,11 +68,11 @@
             :aria-selected="activeTabMeta.key === tab.key"
             :aria-controls="activeTabMeta.key === tab.key ? `drawer-tabpanel-${activeTabMeta.key}` : undefined"
             :tabindex="activeIndex === index ? 0 : -1"
-            class="h-[36px] shrink-0 gap-1.5 rounded-[var(--radius)] px-2.5 py-0 text-[length:var(--text-sm)] font-normal"
+            class="h-[32px] shrink-0 gap-1.5 rounded-[var(--radius)] border px-2.5 py-0 text-[length:var(--text-sm)] font-normal"
             :class="
               activeTabMeta.key === tab.key
-                ? 'bg-surface-2 font-semibold text-neutral-fg hover:bg-surface-2'
-                : 'text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg'
+                ? 'border-border bg-surface-hover font-semibold text-neutral-fg hover:bg-surface-hover'
+                : 'border-transparent text-neutral-mid hover:bg-surface-hover hover:text-neutral-fg'
             "
             :title="tab.label"
             :data-testid="`drawer-tab-${tab.key}`"
@@ -104,7 +106,8 @@
         :id="`drawer-tabpanel-${activeTabMeta.key}`"
         role="tabpanel"
         :aria-label="activeTabMeta.label"
-        class="min-h-0 flex-1 overflow-auto"
+        class="min-h-0 flex-1 overflow-auto bg-surface [border-left-color:var(--hairline)]"
+        data-surface="detail"
         data-testid="drawer-content"
       >
         <!-- [HISTORICAL] 内容区曾用 <Transition mode="out-in">做 tab 切换淡入（4f8399cac），
@@ -127,17 +130,16 @@
         >
           <slot />
         </div>
-        <!-- active tab 无内容面板 → 空态占位（demo .empty：图标 24px dim 40% + e1 md 档 mid +
-             e2 sm 档 dim，均无附加透明度） -->
-        <div
+        <!-- active tab 无内容面板 → 空态占位（StateBlock page 档，方案 C G8：
+             图标 24px dim 40% + 标题 13px mid + 说明 12px dim） -->
+        <EmptyState
           v-else
-          class="flex h-full flex-col items-center justify-center gap-2 p-4 text-center"
-          data-testid="drawer-widget-empty"
-        >
-          <component :is="activeTabMeta.icon" class="size-6 text-neutral-dim opacity-40" stroke-width="1.6" />
-          <p class="text-[length:var(--text-xs)] text-neutral-mid">{{ activeTabMeta.emptyText }}</p>
-          <p class="text-[length:var(--text-2xs)] text-neutral-dim">{{ activeTabMeta.emptyHint }}</p>
-        </div>
+          :icon="activeTabMeta.icon"
+          :title="activeTabMeta.emptyText"
+          :description="activeTabMeta.emptyHint"
+          variant="page"
+          test-id="drawer-widget-empty"
+        />
       </div>
     </aside>
   </Transition>
@@ -148,7 +150,7 @@ import { Comment, computed, ref, useSlots, watch } from 'vue'
 import type { Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { X } from '@lucide/vue'
-import { Button } from '@taiji/ui'
+import { Button, EmptyState } from '@taiji/ui'
 import { drawerTabViews } from '@taiji/core/domain/drawer'
 import type { RightDrawerTab } from '@taiji/core/domain/drawer'
 import { contributionIconComponent } from '../../lib/contribution-icons'

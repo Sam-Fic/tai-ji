@@ -13,7 +13,8 @@
  *   - id 唯一且格式 E2E-<域>-<两位序号>（域 = 大写字母数字）
  *   - layer / trigger 枚举合法；serial 必须显式 boolean
  *   - scope 非空，每条 glob 可编译（受限文法 <prefix>/** 或精确路径——与
- *     scripts/select-constraints.mjs 同款零依赖匹配语义，minimatch 等价子集）
+ *     scripts/select-constraints.mjs 同款零依赖匹配语义，minimatch 等价子集）；
+ *     精确路径（无 /** 通配）必须磁盘存在（死路径 = on-diff 触发范围失效）
  *   - assets 非空，kind 枚举合法，ref 磁盘真实存在（强校验，防幽灵资产）
  *   - authority 非空且文件存在（剥离 #锚点后按仓库根解析）
  *   - ci（可选）：对象，runnable 显式 boolean；runnable=false 必须带非空
@@ -90,6 +91,13 @@ export function validateScope(rule, at, errors) {
   for (const s of rule.scope) {
     if (typeof s !== "string" || !SCOPE_GLOB_RE.test(s)) {
       errors.push(`${at}: scope 非法 glob "${s}"（只支持 <prefix>/** 或精确路径，字符集 [\\w./-]）`);
+      continue;
+    }
+    if (!s.endsWith("/**") && !existsSync(join(REPO_ROOT, s))) {
+      errors.push(
+        `${at}: scope 精确路径磁盘不存在: ${s}（文件已删/改名——换成现行载体或删除该条，` +
+          `否则 on-diff 触发范围失效）`,
+      );
     }
   }
 }

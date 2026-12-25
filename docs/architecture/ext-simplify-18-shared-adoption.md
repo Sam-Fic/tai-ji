@@ -14,7 +14,7 @@
 
 - packages/ 层副本（runtime/core/main/subagent-core 的 toErrorMessage/isRecord/isPlainObject 等）——17 号 D3 分层裁决维持（protocol 禁依赖 ext-guards 的反向分层边同理适用于全部 packages 侧）；全仓 packages 侧收敛牵涉 shared/Node 归宿架构决策，独立立项。
 - extension-protocol 发布层拆分（9 包私有依赖阻塞 universal 独立发布）、`getSessionsDir()/encodeCwdSlug` 路径推导归宿、extension-logger `rawStderr` 通道——三项为全仓 scan 识别的更大工程，各自独立 tech-design。
-- 17 号 D4 ③④ subagent-core 既有债务（record-access 孤儿防线失效 / identity entry 恒不写）——维持另行裁决。
+- 17 号 D4 ③④ subagent-core 既有债务（subagent-access 孤儿防线失效 / identity entry 恒不写）——维持另行裁决。
 
 ## 2. 现状与证据（全部 20260914 本分支实测）
 

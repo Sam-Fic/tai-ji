@@ -108,6 +108,13 @@
           "packages/renderer",
           "packages/ui"
         ]
+      },
+      {
+        "date": "2026-12-22",
+        "reason": "first-seen baseline: extensions/taiji/artifact introduced by artifact-infra wave merged from main after 2026-12-15 calibration; standing policy (user ruling 2026-12-22): first-seen = register baseline head-on, no per-occurrence user adjudication",
+        "keys": [
+          "extensions/taiji/artifact"
+        ]
       }
     ]
   },
@@ -495,6 +502,14 @@
         "range": 0
       },
       "measuredAt": "2026-12-09T02:18:27.200Z"
+    },
+    "extensions/taiji/artifact": {
+      "files": 1,
+      "cpuSeconds": {
+        "median": 1.15,
+        "range": 0
+      },
+      "measuredAt": "2026-12-22T02:45:48.763Z"
     }
   }
 }

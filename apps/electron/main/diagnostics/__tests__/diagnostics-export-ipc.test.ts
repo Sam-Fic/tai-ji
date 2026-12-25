@@ -80,7 +80,7 @@ describe('diagnostics-export-ipc（diagnostics:export-bundle）', () => {
     return handler!(undefined, payload) as Promise<DiagnosticExportBundleResult>
   }
 
-  function seedJournal(): void {
+  function seedCrashLog(): void {
     const crashesDir = join(tmpDir, 'logs', 'crashes')
     mkdirSync(crashesDir, { recursive: true })
     writeFileSync(
@@ -90,7 +90,7 @@ describe('diagnostics-export-ipc（diagnostics:export-bundle）', () => {
   }
 
   it('A3 成功路径：返回 exported + 产物路径，zip 真实落盘且携带知情文案（A4）', async () => {
-    seedJournal()
+    seedCrashLog()
     const outPath = join(tmpDir, 'diag.zip')
     saveResult = { canceled: false, filePath: outPath }
 
@@ -113,7 +113,7 @@ describe('diagnostics-export-ipc（diagnostics:export-bundle）', () => {
   })
 
   it('A3 失败路径：保存位置目录不存在 → error 三态 + 具体 errno（不 reject）', async () => {
-    seedJournal()
+    seedCrashLog()
     saveResult = { canceled: false, filePath: join(tmpDir, 'no-such-dir', 'diag.zip') }
 
     const result = await invoke()

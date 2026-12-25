@@ -1,3 +1,16 @@
+import { createEmptyOutboxState, type OutboxState, type OutboxStorage } from '@zhushanwen/session-delivery'
+
+/** 有状态内存 outbox store 替身（SessionDeliveryDeps 必需项；save 后 load 回读同态）。 */
+function memOutboxStore(): OutboxStorage {
+  const states = new Map<string, OutboxState>()
+  return {
+    load: (sid) => states.get(sid) ?? createEmptyOutboxState(),
+    save: (sid, state) => {
+      states.set(sid, state)
+    },
+  }
+}
+
 import { FsExecutor } from '../src/infra/fs-executor.js';
 import { ExtensionResolver } from '../src/infra/installers/extension-resolver.js';
 import { NpmGitInstaller } from '../src/infra/installers/npm-git-installer.js';
@@ -993,6 +1006,7 @@ function wireDeliveryKernel(deps: {
     subscribeAgentSettled: () => () => {},
     recordWorkspace: deps.record,
     getMessageBus: () => deps.bus as ReturnType<SessionDeliveryDeps['getMessageBus']>,
+    outboxStore: memOutboxStore(),
   })
 }
 
@@ -2824,7 +2838,7 @@ describe('WorkspaceMessageHandler — T1.9 RPC 贯穿', () => {
 
     await handler.handleWorkspaceMessage(msg, WS)
 
-    // record 被调传入 cwd
+    // 子代理被调传入 cwd
     expect(workspaceService.record).toHaveBeenCalledWith('/new')
     expect(workspaceService.record).toHaveBeenCalledTimes(1)
     // reply 返回刷新后的列表（一次往返完成写入+刷新）
@@ -2858,7 +2872,7 @@ describe('WorkspaceMessageHandler — T1.9 RPC 贯穿', () => {
 
     await handler.handleWorkspaceMessage(msg, WS)
 
-    // 空 cwd 不应 record（不污染最近工作区列表）
+    // 空 cwd 不应子代理（不污染最近工作区列表）
     expect(workspaceService.record).not.toHaveBeenCalled()
     // 但仍必须 reply，否则前端 pending Promise 永不 resolve（破坏 RPC 契约）
     expect(cap.replies).toHaveLength(1)
@@ -2874,7 +2888,7 @@ describe('WorkspaceMessageHandler — T1.9 RPC 贯穿', () => {
 // SessionLifecycle 不再 import readPiState（W2 已删，create 改用 client.getState()）。
 // pi-engine.js 仅剩类型导出，无需 vi.mock 运行时值。
 
-describe('SessionLifecycle — 写入时机 record', () => {
+describe('SessionLifecycle — 写入时机子代理', () => {
   it('T2.1: create 成功后 record(sessionCwd) 被调', async () => {
     // client.getState() 返回 pi session 状态（sessionId/sessionFile）
     const { SessionLifecycle } = await import('../src/services/session/session-lifecycle.js')
@@ -2914,6 +2928,7 @@ describe('SessionLifecycle — 写入时机 record', () => {
       {
         adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }),
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
         broadcastGlobal: () => {},
       } as ConstructorParameters<typeof SessionLifecycle>[5],
     )
@@ -2924,7 +2939,7 @@ describe('SessionLifecycle — 写入时机 record', () => {
     expect(workspaceRecord).toHaveBeenCalledTimes(1)
   })
 
-  it('T2.3: pi create 失败 → record 未被调', async () => {
+  it('T2.3: pi create 失败 → 子代理未被调', async () => {
     const { SessionLifecycle } = await import('../src/services/session/session-lifecycle.js')
     const workspaceRecord = vi.fn()
     const workspaceService = { record: workspaceRecord, list: vi.fn().mockReturnValue([]) }
@@ -2952,17 +2967,18 @@ describe('SessionLifecycle — 写入时机 record', () => {
       {
         adapterFactory: () => ({ attach: vi.fn(), detach: vi.fn() }),
         getMessageBus: () => null,
+        outboxStore: memOutboxStore(),
         broadcastGlobal: () => {},
       } as ConstructorParameters<typeof SessionLifecycle>[5],
     )
 
     // F7（remote-host-parity）：不存在 cwd 先于 spawn 被 resolveCreateCwd 拒（cwd_not_found），
-    // 零创建、workspace record 不触达
+    // 零创建、workspace 子代理不触达
     await expect(lifecycle.create('/test')).rejects.toMatchObject({ code: 'cwd_not_found' })
     expect(workspaceRecord).not.toHaveBeenCalled()
   })
 })
-describe('MessageDispatcher — 写入时机 record', () => {
+describe('MessageDispatcher — 写入时机子代理', () => {
   it('T2.2: sendPrompt 成功后 record(activeSession.cwd) 被调', async () => {
     const { MessageDispatcher } = await import('../src/services/session/message-dispatcher.js')
     const workspaceRecord = vi.fn()
@@ -2972,7 +2988,7 @@ describe('MessageDispatcher — 写入时机 record', () => {
     const svc = {
       ensureActive: vi.fn().mockResolvedValue(mockClient),
       getSessionByClient: vi.fn().mockReturnValue(activeSession),
-      // runAcceptance 受理成功路径清旧 outcome sidecar（dmg-r1-1）——本测试只关 record
+      // runAcceptance 受理成功路径清旧 outcome sidecar（dmg-r1-1）——本测试只关子代理
       // 时机，行为断言在 dispatcher 专项测试文件
       clearSessionOutcome: vi.fn(),
     }
@@ -2998,7 +3014,7 @@ describe('MessageDispatcher — 写入时机 record', () => {
   })
 
 
-  it('T2.4: hook blocked → record 未被调', async () => {
+  it('T2.4: hook blocked → 子代理未被调', async () => {
     const { MessageDispatcher } = await import('../src/services/session/message-dispatcher.js')
     const workspaceRecord = vi.fn()
     const workspaceService = { record: workspaceRecord, list: vi.fn().mockReturnValue([]) }
@@ -3010,7 +3026,14 @@ describe('MessageDispatcher — 写入时机 record', () => {
     const pm = { getClient: vi.fn(() => undefined) }
     // wave:perf-w09（D1-2）：dispatcher 4 参（svc/pm/workspace/bus），broker 依赖已删
     const bus = { publish: vi.fn() } as unknown as ConstructorParameters<typeof MessageDispatcher>[3]
-    const registry = wireDeliveryKernel({ getSession: () => undefined, ensureActive: svc.ensureActive, record: workspaceRecord, bus })
+    // 内核 submit 受理门（消息域收敛）：viewOf(sid) 缺席即拒——补最小在册 view（本用例
+    // 断言的是 ensureActive 失败后的副作用面，非受理拒绝面）
+    const registry = wireDeliveryKernel({
+      getSession: (sid: string) => ({ id: sid, cwd: '/tmp/fake-cwd', label: sid }),
+      ensureActive: svc.ensureActive,
+      record: workspaceRecord,
+      bus,
+    })
     const dispatcher = new MessageDispatcher(
       svc as unknown as ConstructorParameters<typeof MessageDispatcher>[0],
       pm as unknown as ConstructorParameters<typeof MessageDispatcher>[1],
@@ -3029,7 +3052,7 @@ describe('MessageDispatcher — 写入时机 record', () => {
     expect(workspaceRecord).not.toHaveBeenCalled()
   })
 
-  it('T2.5: ensureActive 失败 → record 未被调', async () => {
+  it('T2.5: ensureActive 失败 → 子代理未被调', async () => {
     const { MessageDispatcher } = await import('../src/services/session/message-dispatcher.js')
     const workspaceRecord = vi.fn()
     const workspaceService = { record: workspaceRecord, list: vi.fn().mockReturnValue([]) }
@@ -3043,7 +3066,14 @@ describe('MessageDispatcher — 写入时机 record', () => {
     const pm = { getClient: vi.fn(() => undefined) }
     // wave:perf-w09（D1-2）：dispatcher 4 参（svc/pm/workspace/bus），broker 依赖已删
     const bus = { publish: vi.fn() } as unknown as ConstructorParameters<typeof MessageDispatcher>[3]
-    const registry = wireDeliveryKernel({ getSession: () => undefined, ensureActive: svc.ensureActive, record: workspaceRecord, bus })
+    // 内核 submit 受理门（消息域收敛）：viewOf(sid) 缺席即拒——补最小在册 view（本用例
+    // 断言的是 ensureActive 失败后的副作用面，非受理拒绝面）
+    const registry = wireDeliveryKernel({
+      getSession: (sid: string) => ({ id: sid, cwd: '/tmp/fake-cwd', label: sid }),
+      ensureActive: svc.ensureActive,
+      record: workspaceRecord,
+      bus,
+    })
     const dispatcher = new MessageDispatcher(
       svc as unknown as ConstructorParameters<typeof MessageDispatcher>[0],
       pm as unknown as ConstructorParameters<typeof MessageDispatcher>[1],
@@ -3052,15 +3082,16 @@ describe('MessageDispatcher — 写入时机 record', () => {
     )
     dispatcher.setDeliveryRegistry(registry)
 
-    // [u2 受理口径 D9⑤] ensureActive 失败不再同步 reject：消息已受理入内核，
-    // 失败经 message.error 广播可见（投递终态失败路径），record（三副作用）不执行
+    // [u2 受理口径 D9⑤] ensureActive 失败不再同步 reject：消息已受理入内核；消息域收敛
+    // 后出站首败 = 承诺保留 outbox（lastError 落档）+ 启动校验同 id 重投，上报面 =
+    // send RPC envelope，不走 message.error 广播——子代理（三副作用）不执行
     const result = await dispatcher.sendMessage('s1', 'hello')
     await flushDelivery(30)
     expect(result.blocked).toBe(false)
     expect(workspaceRecord).not.toHaveBeenCalled()
     const types = (bus as unknown as { publish: { mock: { calls: unknown[][] } } }).publish.mock.calls
       .map((c) => (c[1] as { type: string }).type)
-    expect(types).toContain('message.error')
+    expect(types).not.toContain('message.error')
   })
 })
 });

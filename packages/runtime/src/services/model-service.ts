@@ -20,6 +20,7 @@
  * 不再硬编码中文错误文案。
  */
 import type { ProviderInfo, ModelInfo, ProviderId } from '@taiji/shared'
+import { selectModelCandidates } from '@taiji/shared'
 import type { IModelService, ISessionService, IConfigService, IMessageBroker } from '../interfaces.js'
 import type { IModelSource } from './ports/model.js'
 // port 类型从本源导入（ports 文件头自述消费模式；infra 仅作实现侧 re-export 不作类型消费源）
@@ -36,7 +37,6 @@ import {
   runCapabilityReconcile,
   type CapabilityDrift,
 } from './model-capability.js'
-import { scopedModelKey } from '@zhushanwen/subagent-core'
 
 /** discoverModelsFromApi 错误码（domain→文案映射归 service）。 */
 export type ModelDiscoveryErrorCode =
@@ -270,44 +270,17 @@ export class ModelService implements IModelService, ProviderConnectionTestServic
    * 「内部读白名单」已有多调用方依赖）。纯数据变换，不访问注入依赖。
    */
   aggregateModelsWithScoped(providers: ProviderInfo[], scopedModels: string[]): ModelInfo[] {
-    // W2：runtime enabled 过滤——provider.enabled===false 时其下所有 model 不进结果；
-    // model.enabled===false 时该 model 不进结果。缺省/true 视为启用（向上兼容存量）。
-    // 过滤在 listProviders 读出 ProviderInfo 之后做，config.enabled !== false 语义统一在此处收敛。
-    // （羊毛聚合特例已随 D6 插件化退役移除——羊毛条目自身持久在 config.providers，
-    // providerId 即 wool-<family>，与既有来源同管道零特例。）
-    const allModels = providers
-      .filter(p => p.enabled !== false)
-      .flatMap(p =>
-        p.models
-          .filter(m => m.enabled !== false)
-          .map(m => {
-            const info = toModelInfo(p.id, p.name, p.api, m)
-            // 模型路由标记透传（U3/D4 ①）：kind==='aggregation' 的注入条目标
-            // ModelInfo.aggregation=true——选择器分组与徽标（U6）统一消费本字段，
-            // 禁止按 providerId 字面值自行推断（判别单点在 shared isAggregationModelRef）。
-            return p.kind === 'aggregation' ? { ...info, aggregation: true } : info
-          }),
-      )
-
-    // scoped model 过滤/排序（design §3.3 D2）：scopedModels 非空时按白名单过滤 + 按序重排
-    if (scopedModels.length === 0) return allModels
-
-    // 建立 model 索引（provider/modelId → ModelInfo）。比对键经 scopedModelKey 归一
-    //（剥 :thinkingLevel 后缀）——写入侧 isModelRef 放行带后缀条目落盘，无归一的
-    // 直接全等比对会让这类条目永远 miss 静默失效。归一化单源 =
-    // @zhushanwen/subagent-core（派发校验同一口径，跨进程单源）。
-    const modelIndex = new Map<string, ModelInfo>()
-    for (const m of allModels) {
-      modelIndex.set(`${m.providerId}/${m.id}`, m)
-    }
-
-    // 按 scopedModels 序输出（跨 provider 交错序保留）
-    const result: ModelInfo[] = []
-    for (const scoped of scopedModels) {
-      const m = modelIndex.get(scopedModelKey(scoped))
-      if (m) result.push(m) // 解析不到模型的 scoped 条目静默跳过
-    }
-    return result
+    // 过滤/排序单源 = shared selectModelCandidates（renderer 模型候选同调一份）：
+    // provider/model 两级 enabled 过滤、scopedModels 白名单过滤 + 按序重排、
+    // `:thinkingLevel` 后缀归一均在该函数内，本方法只做 ModelInfo 形状映射
+    //（聚合 provider 的条目打 aggregation 标记，供选择器分组与徽标消费）。
+    return selectModelCandidates(providers, scopedModels).map(({ provider: p, model: m }) => {
+      const info = toModelInfo(p.id, p.name, p.api, m)
+      // 模型路由标记透传（U3/D4 ①）：kind==='aggregation' 的注入条目标
+      // ModelInfo.aggregation=true——选择器分组与徽标（U6）统一消费本字段，
+      // 禁止按 providerId 字面值自行推断（判别单点在 shared isAggregationModelRef）。
+      return p.kind === 'aggregation' ? { ...info, aggregation: true } : info
+    })
   }
 
   async discoverModelsFromApi(

@@ -216,7 +216,7 @@ function onSelectWorkspace(payload: { cwd: string }): void {
 }
 /**
  * onDirBrowserConfirm —— 远程目录浏览器确认出口（remote-host-parity F1/F6）：
- * flow.confirmDirBrowser 写 pendingCwd + 回 landing + 经分流入口 record（浏览器确认路径
+ * flow.confirmDirBrowser 写 pendingCwd + 回 landing + 经分流入口子代理（浏览器确认路径
  * 远程态必记录）。对话框自身不关（overlay 归 flow 状态机收口，与 CreateWorktreeModal 同律）。
  */
 function onDirBrowserConfirm(payload: { cwd: string }): void {
@@ -224,7 +224,7 @@ function onDirBrowserConfirm(payload: { cwd: string }): void {
 }
 /**
  * onSelectDefaultSession — 「默认会话」固定入口（用户裁决 2026-10-22）：选定 runtime 下发的
- * 默认会话目录，且不计入最近工作区 LRU（record:false——固定入口恒显，record 反而挤占名额）。
+ * 默认会话目录，且不计入最近工作区 LRU（子代理:false——固定入口恒显，子代理反而挤占名额）。
  */
 function onSelectDefaultSession(): void {
   const dir = deps.defaultSessionDir.value

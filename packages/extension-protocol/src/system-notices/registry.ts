@@ -402,7 +402,7 @@ export const SYSTEM_NOTICES = [
     trigger: '/subagents message（空闲路径无 deliverAs 同帧 append 留痕；streaming 路径入 pi 内存 nextTurn 队列、不落 entry）',
   },
   // fork 会话一次性提示（subagent-domain-redesign §6.6 U1）：taiji fork 是两个 pi 进程，
-  // 主会话在跑的 record 归主进程所有，fork 侧永远收不到它们的完成通知——在 fork 的首个
+  // 主会话在跑的子代理归主进程所有，fork 侧永远收不到它们的完成通知——在 fork 的首个
   // run 起手注入一条 display:false 上下文提示（你是 fork；任务在主会话；收不到结果；不用
   // 关心），让模型不按「通知还在路上」的错误前提行动。before_agent_start 返回 message
   // 落盘为 custom_message entry，禁止 systemPrompt（整段替换语义，C-pi-09）。
@@ -515,16 +515,6 @@ export const SYSTEM_NOTICES = [
     dedupe: 'none',
     owner: '@zhushanwen/pi-system-prompt-trace',
     trigger: 'system prompt 变更留痕',
-  },
-  {
-    customType: 'taiji.client-msg-id',
-    audience: 'entry',
-    channel: 'immediate',
-    display: false,
-    body: 'payload',
-    dedupe: 'none',
-    owner: '@zhushanwen/pi-host-internals',
-    trigger: 'clientUuid ↔ userEntryId 映射',
   },
   {
     customType: 'subagent-identity',

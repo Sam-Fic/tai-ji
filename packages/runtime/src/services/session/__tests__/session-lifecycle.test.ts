@@ -23,6 +23,8 @@ import type { WorkspaceService } from '../../workspace/workspace-service.js'
 import { CREATE_IDEMPOTENCY_MAX_ENTRIES, CreateIdempotencyRegistry } from '../create-idempotency.js'
 import type { ILifecycleSessionOps, ISessionRegisterDeps } from '../session-internal.js'
 import { SessionLifecycle, setMigrationGate } from '../session-lifecycle.js'
+import { RunLogWriter, currentExecutionOwner } from '@zhushanwen/subagent-core/workflow'
+import { countRunningWorkflowRuns, hasRunningWorkflowRun, listBlockingWorkflowRuns, listRunningWorkflowRuns } from '../workflow-run-facts.js'
 import type { IManagedSessionView, ScannedSession } from '../types.js'
 
 
@@ -1689,4 +1691,63 @@ describe('E. purgeArchive 挂点（tombstone 同段次序、cascade 之前；LRU
   })
 })
 
+describe('workflow-run-facts（新域 run log 事实源 + owner 活性）', () => {
+  it('只计 status=running 且过滤非法 runId；删除拦截仅排除 owner dead 的 running', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'wf-run-facts-'))
+    try {
+      const sid = 'owner-sid-1'
+      const runsDir = join(dir, 'ext-sessions', sid, 'workflow', 'runs')
+      mkdirSync(runsDir, { recursive: true })
+      const aliveId = 'wf-17000000-0000-4000-8000-000000000001'
+      const deadId = 'wf-17000000-0000-4000-8000-000000000002'
+      const stoppedId = 'wf-17000000-0000-4000-8000-000000000003'
+
+      const seed = (runId: string, extra: Array<{ type: 'run.interrupted'; reason: 'user_stop' } | { type: 'run.settled'; outcome: 'completed' }>, owner = currentExecutionOwner()) => {
+        const writer = new RunLogWriter(join(runsDir, `${runId}.jsonl`), 1)
+        writer.append({ type: 'run.created', runId, mainSessionId: sid, owner, spec: { scriptSource: 'return 1', args: {}, workspace: '/tmp' } })
+        for (const ev of extra) writer.append(ev)
+        writer.close()
+      }
+      seed(aliveId, [])
+      seed(deadId, [], { pid: 99999999, pidStartTimeSec: 1 })
+      seed(stoppedId, [{ type: 'run.interrupted', reason: 'user_stop' }])
+      // 旧格式 wf2- runId 与非 jsonl 文件均不入枚举
+      writeFileSync(join(runsDir, 'wf2-legacy.jsonl'), '{}\n')
+      writeFileSync(join(runsDir, `${aliveId}.lock`), '')
+
+      // P1-7：撤回/计数与删除门同口径排除 ownerAlive==='dead' 残留（deadId 不计入）
+      expect(hasRunningWorkflowRun(sid, dir)).toBe(true)
+      expect(countRunningWorkflowRuns(sid, dir)).toBe(1)
+      expect(listBlockingWorkflowRuns(sid, dir).map((f) => f.runId)).toEqual([aliveId])
+
+      // 仅 owner dead 的 running 残留时：hasRunningWorkflowRun 为 false、计数为 0（listRunningWorkflowRuns 原始磁盘 running 仍含它）
+      const deadOnlySid = 'owner-sid-dead-only'
+      const deadOnlyRunsDir = join(dir, 'ext-sessions', deadOnlySid, 'workflow', 'runs')
+      mkdirSync(deadOnlyRunsDir, { recursive: true })
+      const writer = new RunLogWriter(join(deadOnlyRunsDir, `${deadId}.jsonl`), 1)
+      writer.append({ type: 'run.created', runId: deadId, mainSessionId: deadOnlySid, owner: { pid: 99999999, pidStartTimeSec: 1 }, spec: { scriptSource: 'return 1', args: {}, workspace: '/tmp' } })
+      writer.close()
+      expect(hasRunningWorkflowRun(deadOnlySid, dir)).toBe(false)
+      expect(countRunningWorkflowRuns(deadOnlySid, dir)).toBe(0)
+      expect(listRunningWorkflowRuns(deadOnlySid, dir).map((f) => f.runId)).toEqual([deadId])
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+    }
+  })
+
+  it('P1-8：裸跑无 TAIJI_AGENT_DATA_DIR 时缺省回落 getDataDir() 而非抛 core_host_not_configured', () => {
+    const prev = process.env.TAIJI_AGENT_DATA_DIR
+    try {
+      delete process.env.TAIJI_AGENT_DATA_DIR
+      const sid = `nonexistent-p18-sid-${process.pid}`
+      // 缺省目录下该随机 sid 无 runs 目录 → ENOENT 归 [] 而不抛 host_not_configured
+      expect(listRunningWorkflowRuns(sid)).toEqual([])
+      expect(countRunningWorkflowRuns(sid)).toBe(0)
+      expect(hasRunningWorkflowRun(sid)).toBe(false)
+    } finally {
+      if (prev !== undefined) process.env.TAIJI_AGENT_DATA_DIR = prev
+      else delete process.env.TAIJI_AGENT_DATA_DIR
+    }
+  })
+})
 });

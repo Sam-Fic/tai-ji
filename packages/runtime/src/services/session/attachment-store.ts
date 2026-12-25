@@ -18,8 +18,8 @@ import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'no
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import type { SegmentsMetadataEntry, SegmentsMetadataFile } from '@taiji/shared'
-import { IMAGE_LIMITS } from '@taiji/shared'
+import type { SegmentsMetadataEntry, SegmentsMetadataFile, Segment } from '@taiji/shared'
+import { IMAGE_LIMITS, isMessageId, segmentsEntryMessageId } from '@taiji/shared'
 import { SEGMENTS_SIDECAR_MAX_BYTES, SEGMENTS_SIDECAR_MAX_ENTRIES, SEGMENTS_WRITE_ENTRY_MAX_BYTES } from './chat-log-budgets.js'
 import { isNotRegularFileError, readRegularFileSync } from './tail-reader-file.js'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
@@ -179,48 +179,77 @@ export class AttachmentStore {
   /**
    * 追加/覆盖一条 segments 元数据到 sidecar（segments.json）。
    *
-   * 去重（[defer segments 化 / D-A1-2] 双 key 扩展）：同 clientUuid 重发（editAndResend）
-   * → 后者覆盖前者（按 clientUuid 去重）；defer 条目按 deferEntryId 同款去重（flush
-   * 重试重提交同条目 → 覆盖）。两条 key 空间互斥（直发链 u-<uuid> / defer 链裸 uuid），
-   * 写入方二选一——按写入方自己的 key 匹配，不交叉。
-   * [prune RV-10] 返回 evicted（本次写入淘汰的最旧条目数，0 = 无淘汰）——RPC 回执据此
-   * 带原因字段；写失败仍 throw（handler sendError）。
+   * 主键契约（消息域重构）：条目身份 = messageId（runtime 受理生成的裸 uuid，见
+   * attachSegmentsSidecar 受理直写入口）；旧 clientUuid/deferEntryId 键只读兼容——去重
+   * 判定经 shared segmentsEntryMessageId 单点（先 messageId，后旧键剥前缀归一），读侧
+   * 历史条目（renderer 旧通道写入）不迁移不重写。
+   * [prune RV-10] 返回 evicted（本次写入淘汰的最旧条目数，0 = 无淘汰；调用方 fire-and-forget，无 RPC 回执）；写失败仍 throw。
    * atomic 写（tmp + rename），Windows EPERM/ENOTEMPTY 兜底 unlink+retry（原样搬自 main，TC3 零削弱）。
    */
   async writeSegmentsMetadata(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }> {
-    if (!sessionId) throw new Error('write-segments-metadata requires non-empty sessionId')
-    try {
-      // [prune B6-3] 写入侧上界（对齐 notice.append 预算形态）：sidecar 是渲染端可控输入，
-      // 单条超限显式拒绝（throw → handler sendError），不截断；累计条数 / 累计字节超限
-      // 由下方 enforceSegmentsSidecarCaps drop-oldest 淘汰（[prune RV-10]）；读侧
-      // （快照装配）因此解析体积有界。
-      const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') // PRUNE2-B6-3-WRITE-BOUNDS
-      if (entryBytes > SEGMENTS_WRITE_ENTRY_MAX_BYTES) {
-        throw new Error(`write-segments-metadata entry exceeds ${SEGMENTS_WRITE_ENTRY_MAX_BYTES} bytes (got ${entryBytes})`)
-      }
-      const dir = getAttachmentsDir(sessionId)
-      mkdirSync(dir, { recursive: true })
-      const filePath = join(dir, 'segments.json')
-      const file = readSegmentsFileForWrite(filePath)
-      // 累计上界只约束「追加新 key」；同 key 覆盖（去重重发）不因存量已满而拒绝。
-      // 去重按写入方自己的 key（两条 key 空间互斥）：defer 条目（deferEntryId 存在）按
-      // deferEntryId 匹配覆盖；直发条目按 clientUuid 匹配覆盖；新 key 追加。
-      const idx = findSegmentsEntryIndex(file, entry)
-      // [prune RV-10] 上界失败形态从「静默永久降级」改为 drop-oldest 淘汰：满 512 条 /
-      // 4MB 后的新条目不再恒被拒绝（客户端 fire-and-forget，拒绝 = 用户零可见信号、此后
-      // 全部结构化消息重载退化纯文本），而是从最旧条目起淘汰到新条目可写入，warn 一次
-      // （含淘汰原因与条数）；RPC 回执带 evicted 原因字段。badge 语义影响（最旧结构化段
-      // 不再重放）在 api.md「配置」节 segments sidecar 行声明。
-      const evicted = idx < 0 ? enforceSegmentsSidecarCaps(file, entryBytes, sessionId) : 0 // PRUNE4-RV10-SIDECAR-DROP-OLDEST
-      if (idx >= 0) file.entries[idx] = entry
-      else file.entries.push(entry)
-      writeSegmentsFileAtomic(filePath, file)
-      return { evicted }
-    } catch (err) {
-      console.error('[session-service] writeSegmentsMetadata failed:', err)
-      throw new Error('write-segments-metadata failed')
-    }
+    return writeSegmentsEntry(sessionId, entry)
   }
+}
+
+/**
+ * sidecar 写入单点（类方法与受理直写入口共用；caps 淘汰 / 去重 / atomic 写全在此）。
+ */
+async function writeSegmentsEntry(sessionId: string, entry: SegmentsMetadataEntry): Promise<{ evicted: number }> {
+  if (!sessionId) throw new Error('write-segments-metadata requires non-empty sessionId')
+  try {
+    // [prune B6-3] 写入侧上界（对齐 notice.append 预算形态）：sidecar 是渲染端可控输入，
+    // 单条超限显式拒绝（throw → handler sendError），不截断；累计条数 / 累计字节超限
+    // 由下方 enforceSegmentsSidecarCaps drop-oldest 淘汰（[prune RV-10]）；读侧
+    // （快照装配）因此解析体积有界。
+    const entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') // PRUNE2-B6-3-WRITE-BOUNDS
+    if (entryBytes > SEGMENTS_WRITE_ENTRY_MAX_BYTES) {
+      throw new Error(`write-segments-metadata entry exceeds ${SEGMENTS_WRITE_ENTRY_MAX_BYTES} bytes (got ${entryBytes})`)
+    }
+    const dir = getAttachmentsDir(sessionId)
+    mkdirSync(dir, { recursive: true })
+    const filePath = join(dir, 'segments.json')
+    const file = readSegmentsFileForWrite(filePath)
+    // 累计上界只约束「追加新 key」；同 key 覆盖（去重重发）不因存量已满而拒绝。
+    // 去重身份判定经 segmentsEntryMessageId 单点（messageId 优先，旧 clientUuid/
+    // deferEntryId 键只读兼容归一到同一裸 uuid 空间比对）。
+    const entryId = segmentsEntryMessageId(entry)
+    const idx = entryId === null
+      ? -1
+      : file.entries.findIndex((e) => segmentsEntryMessageId(e) === entryId)
+    // [prune RV-10] 上界失败形态从「静默永久降级」改为 drop-oldest 淘汰：满 512 条 /
+    // 4MB 后的新条目不再恒被拒绝（客户端 fire-and-forget，拒绝 = 用户零可见信号、此后
+    // 全部结构化消息重载退化纯文本），而是从最旧条目起淘汰到新条目可写入，warn 一次
+    // （含淘汰原因与条数，仅 warn 留痕）；fire-and-forget 直写，无 RPC 回执（原 evicted 回执
+    // 随 session.writeSegments RPC 退役）。badge 语义影响（最旧结构化段
+    // 不再重放）在 api.md「配置」节 segments sidecar 行声明。
+    const evicted = idx < 0 ? enforceSegmentsSidecarCaps(file, entryBytes, sessionId) : 0 // PRUNE4-RV10-SIDECAR-DROP-OLDEST
+    if (idx >= 0) file.entries[idx] = entry
+    else file.entries.push(entry)
+    writeSegmentsFileAtomic(filePath, file)
+    return { evicted }
+  } catch (err) {
+    console.error('[session-service] writeSegmentsMetadata failed:', err)
+    throw new Error('write-segments-metadata failed')
+  }
+}
+
+/**
+ * runtime 受理直写入口（消息域重构：segments sidecar 主键 messageId，写侧从 renderer
+ * writeSegments 通道收敛到 runtime 受理链）：投递受理（session-delivery-registry.attachSegments
+ * 受理路径）调用本函数，把原始 segments 快照按 messageId 落盘——重开/历史读链按同一
+ * messageId 回填 badge（entry-tree-builder backfillSegments 单键链，旧键只读兼容）。
+ *
+ * 调用点 = registry attachSegments（fire-and-forget，写失败 warn 不阻断投递——badge 回填
+ * 是增强面非投递正确性）；旧 renderer writeSegments RPC 通道已随消息域重构退役。
+ */
+export async function attachSegmentsSidecar(
+  sessionId: string,
+  messageId: string,
+  segments: readonly Segment[],
+): Promise<{ evicted: number }> {
+  if (!isMessageId(messageId)) throw new Error(`attach-segments-sidecar: messageId must be bare uuid form, got: ${messageId}`)
+  if (segments.length === 0) return { evicted: 0 }
+  return writeSegmentsEntry(sessionId, { messageId, segments: [...segments], timestamp: Date.now() })
 }
 
 // 读已有（文件不存在 → 空；损坏 → 隔离现场后降级为空，best-effort 不阻断写入；
@@ -249,11 +278,6 @@ function readSegmentsFileForWrite(filePath: string): SegmentsMetadataFile {
   }
 }
 
-function findSegmentsEntryIndex(file: SegmentsMetadataFile, entry: SegmentsMetadataEntry): number {
-  return entry.deferEntryId !== undefined
-    ? file.entries.findIndex((e) => e.deferEntryId === entry.deferEntryId)
-    : file.entries.findIndex((e) => e.clientUuid !== undefined && e.clientUuid === entry.clientUuid)
-}
 
 function enforceSegmentsSidecarCaps(file: SegmentsMetadataFile, entryBytes: number, sessionId: string): number {
   // 单遍计数 + 指针淘汰：本函数在每条结构化消息的写入口上（热路径），旧实现每轮 while

@@ -16,7 +16,6 @@
 import { isRunningProjection } from '@zhushanwen/extension-protocol'
 import type { SessionStatus, SessionSummary } from './session'
 import type { SessionTurnPhase } from './session-occupancy'
-import type { WorkflowRunRecord } from './workflow'
 
 /** sidecar session_end outcome 词表（SessionStatus 终态子集；runtime ports/session.ts SessionOutcome 同值域的结构镜像）。 */
 export type SessionListOutcome = Extract<SessionStatus, 'done' | 'error' | 'stopped'>
@@ -53,16 +52,7 @@ export function deriveSessionListStatus(
  * re-export（该依赖已存在，先例 provider-store-paths）：taiji 侧消费方（runtime
  * publisher / core / 双壳）一律经本符号消费，判据字面全仓仍只此一份。
  */
-export const isSubagentRecordRunning = isRunningProjection
-
-/**
- * Workflow run 记录运行判据：`status === 'running'`（interrupted 是暂停态、
- * 事件流静止无后台工作量，不计入——与桌面 workflowStore.hasRunningWorkflow D2
- * 裁决同口径；本函数是其 runtime/双壳侧单源）。
- */
-export function isWorkflowRecordRunning(w: Pick<WorkflowRunRecord, 'status'>): boolean {
-  return w.status === 'running'
-}
+export const isSubagentRunning = isRunningProjection
 
 /**
  * 列表行「后台工作」谓词：后台 subagent 运行 ∨ 后台 workflow 运行（不含 active——

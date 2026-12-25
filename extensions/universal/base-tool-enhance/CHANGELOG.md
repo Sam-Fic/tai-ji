@@ -1,5 +1,11 @@
 # @zhushanwen/pi-base-tool-enhance
 
+## 0.14.4
+
+### Patch Changes
+
+- a4ddf23092: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@2.0.0 → @zhushanwen/extension-protocol@3.0.0, @zhushanwen/pi-delivery-port@0.6.0 → @zhushanwen/pi-delivery-port@0.7.0, @zhushanwen/pi-extension-logger@0.7.3 → @zhushanwen/pi-extension-logger@0.8.0, @zhushanwen/subagent-core@5.0.0 → @zhushanwen/subagent-core@6.0.0, @zhushanwen/pi-pending-notifications@0.12.10 → @zhushanwen/pi-pending-notifications@0.13.0)
+
 ## 0.14.3
 
 ### Patch Changes

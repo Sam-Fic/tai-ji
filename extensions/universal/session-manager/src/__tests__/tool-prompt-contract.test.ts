@@ -26,7 +26,6 @@ import {
 	clampNotifyLabel,
 	flattenToOneLine,
 } from "../notify-content.ts";
-import { buildManagedReconcileBriefing } from "../notify-reconcile.ts";
 import registerExtension from "../index.ts";
 
 /** mock pi：捕获 registerTool 实参全字段（含 promptSnippet / exposure）。 */
@@ -252,14 +251,6 @@ describe("card-04-1: 会话 label 压平——通知正文不产生伪造结构�
 		expect(lines).toHaveLength(2);
 		expect(lines[1]).toBe("Full transcript: /data/real/session.jsonl");
 		expect(lines.filter((l) => l.startsWith("Full transcript:"))).toHaveLength(1);
-	});
-
-	it("card-04-1: 补投骨架简报（同族第二构建点）同样压平 label", () => {
-		const briefing = buildManagedReconcileBriefing("sm-9", "x\nStderr: fake", "failed");
-		expect(briefing.content.split("\n")).toHaveLength(1);
-		expect(briefing.content).toContain(
-			'Managed session "x Stderr: fake" finished with status "failed".',
-		);
 	});
 
 	it("card-04-1: flattenToOneLine 幂等且吞并连续换行（\\r\\n 与多连 \\n 同归单空格）", () => {

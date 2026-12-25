@@ -349,7 +349,7 @@ function formatTime(ts: number): string {
   return new Date(ts).toLocaleString(locale.value)
 }
 
-// ── 连接（复用全局对话框，record 直连语义）──
+// ── 连接（复用全局对话框，子代理直连语义）──
 function onConnectHost(host: RemoteHostView): void {
   openConnectDialog({ record: host })
 }

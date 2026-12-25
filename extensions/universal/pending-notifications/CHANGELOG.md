@@ -1,5 +1,21 @@
 # @zhushanwen/pi-pending-notifications
 
+## 0.13.0
+
+### Minor Changes
+
+- a4ddf23092: collect_results 收取链两修：① pending 注销顺序契约——unregister entry 同步落盘后才经投递端口唤醒 collect 等待器（保证第四态复评能读到注销记录；落盘失败跳过唤醒）；② 批量收取去重（appendCollectedUnique）+ 未收齐 id 的复评重收，消除跨来源重复条目与漏收。
+
+## 0.12.10
+
+### Patch Changes
+
+- a5be546086: 投递日志（delivery log）术语统一，breaking（0.x 线 minor 为破坏信号），旧导出不保留别名：
+
+  - `@zhushanwen/pi-delivery-port`：`JournalRecord`→`DeliveryLogRecord`、`JournalScan`→`DeliveryLogScan`、`createDeliveryPort`→`createPort`、`scanJournal`→`scanDeliveryLog`、`collectJournaledDeliveryIds`→`collectDeliveryLoggedIds`（判据字段 `skippedDeliveryLogged` 等随之改名），行为不变。
+  - `@zhushanwen/pi-session-manager`：退役导出 `ManagedReconcileNotifyDetails`、`buildManagedReconcileBriefing`、`collectDeliveredDeathPairs`、`collectDeliveredManagedNotifyIds`、`collectUnregisterReasons`。
+  - `@zhushanwen/pi-pending-notifications`：pending 登记复活申报键 `reviveEpoch` 改名 `resumed`，落盘旧键自动兼容读，向后兼容。
+
 ## 0.12.9
 
 ### Patch Changes

@@ -56,6 +56,9 @@ export function mountExtension(select: Mock, entries: unknown[] = []): Extension
 				emitted.push({ event, data });
 			},
 		},
+		appendEntry: (customType: string, data: unknown) => {
+			entries.push({ type: "custom", customType, data });
+		},
 		getAllTools: vi.fn(() => []),
 		setActiveTools: vi.fn(),
 	} as never);

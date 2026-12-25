@@ -58,6 +58,8 @@ vi.mock('@/api', () => ({ project: apiProjectMock(),
     getGlobalSkills: vi.fn().mockResolvedValue([]),
     getProjectSkills: getProjectSkillsMock,
     onSkillCacheInvalidated: () => () => {},
+    // model-tiers 档位徽标订阅（useModelTiers，composer 档位入口 mount 链消费）
+    onModelTiers: () => () => {},
   },
 }))
 

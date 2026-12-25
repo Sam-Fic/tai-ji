@@ -60,7 +60,7 @@ describe('redactArgv（数组形态；rpc-client spawn 日志）', () => {
   })
 })
 
-describe('redactArgvLine（字符串形态；reap-orphan-pi argv 摘要 → crash journal）', () => {
+describe('redactArgvLine（字符串形态；reap-orphan-pi argv 摘要 → crash log）', () => {
   it('保留诊断 token，遮蔽多 token 提示词值', () => {
     const line = '/opt/pi/pi --mode rpc --no-extensions --approve --system-prompt hello world --no-skills'
     const out = redactArgvLine(line)

@@ -292,6 +292,7 @@ export default {
       copied: 'Copied',
       themeApplied: 'Theme updated',
       fontApplied: 'Font size updated',
+      answeredElsewhere: 'Handled on another device',
     },
     attachment: {
       'attach': 'Add image',
@@ -372,7 +373,7 @@ export default {
       stateFailed: 'Unconfirmed',
       cancel: 'Cancel delivery',
       retry: 'Retry',
-      resyncFailed: 'Retry failed: {msg}',
+      retryFailed: 'Retry failed: {msg}',
       cancelFailed: 'Cancel failed: {msg}',
       cancelUnavailable: 'Message already delivered — cannot cancel',
       cancelUnavailableWithReason: 'Cannot cancel: {reason}',

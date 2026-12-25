@@ -20,6 +20,24 @@
 
 ---
 
+## 派发模型档位（model-tiers，2026-12 交付）
+
+### 功能概述
+
+派发模型档位：用户把「模型 + 思考等级」组合起具名档位（fast / deep），subagent / workflow / managed session 派发按名引用、spawn 边界展开为 `provider/id:level`；全局默认表 + 会话覆盖两级档位表，run 级快照保证一个 run 内解析不随文件变化。分级 P1（FEATURE-PRIORITIES §3）；四象限解析规则表与模型解析共用单一语义源（ADR-0218）。能力登记 = verify-taiji capabilities/model-tiers.md（tiers.table / tiers.composer / tiers.settings）+ P0-P1-COVERAGE 矩阵 P1 第 6 行。
+
+### 关键落点
+
+| 面 | 载体 |
+|------|------|
+| 展开 / 解析 | `packages/subagent-core/src/execution/assembly/model-tiers.ts` + `model-config-service.ts`（读侧三态、展开、run 级快照、tier_not_found / no_tiers / tier_table_invalid） |
+| 协议 | `packages/shared/src/protocol.ts` 档位域五 RPC（config.getModelTiers/setModelTiers + session 三 RPC，view `ModelTiersView`；broadcast `config.modelTiers` / `session.modelTiers`） |
+| 存储 | 全局表 `<agentDir>/config/model-tiers.json`；会话覆盖表 ext-sessions 树域 13（`packages/shared/src/paths.ts` 具名推导，删会话随整树回收） |
+| UI | composer 档位 popover（来源徽标 / 行内模型思考联动 / 恢复继承 / 窄宽图标 only）+ 设置页「模型档位」分区（renderer model-tiers 面板） |
+| 验收 | 真机探针族 `scripts/model-tiers-probe/`（T1-T4 + B1-B23，harness 自带 mock LLM）+ UI 薄壳 `e2e/model-tiers/` 七件（剧本实体在 verify-taiji scenarios/model-tiers-b1x-*.mjs）；登记对账 = e2e-map `E2E-TIERS-01`（assets 全集 28 项，B23 探针机器检查） |
+
+---
+
 ## 一、崩溃韧性中短期防治（crash-resilience D1-D7，13 单元；设计文档已删除，git 可追溯）
 
 ### 功能概述
@@ -58,7 +76,7 @@
 | checkpoint 持久化 | `packages/runtime/src/services/session/runtime-checkpoint.ts`（`lastViewedAt` 条目字段，随 checkpoint 快照写入/读取） |
 | 过滤消费 | `packages/runtime/src/services/startup-reattach.ts` `shouldReattachEntry`（`lastViewedAt` 30min 窗口；活跃窗口常量 = 同文件 `REATTACH_ACTIVE_IDLE_MS` / `REATTACH_ACTIVE_VIEWED_MS`） |
 | 已退役项 | reaper 模块 / `reclaimManagedSession` / `TAIJI_RUNTIME_PI_RECLAIM_*` 阈值与环境旋钮 / real-pi 回收集成测试均不存在（ADR-0122 保留白名单段；清查登记原 defense-mechanism-cleanup.md 已删除，git 历史可追溯） |
-| 历史字段 | `packages/shared/src/crash-journal-schema.ts` 的 `reclaimed` 事件与 `idleMs` / `lastViewedAt` 字段保留，仅供旧 journal 解析，无新写入方 |
+| 历史字段 | `packages/shared/src/crash-log-schema.ts` 的 `reclaimed` 事件与 `idleMs` / `lastViewedAt` 字段保留，仅供旧 运行日志 解析，无新写入方 |
 
 ---
 
@@ -72,7 +90,7 @@
 
 | 块 | 载体 |
 |------|------|
-| E1 崩溃登记 | `packages/shared/src/crash-journal-schema.ts`（event 20 值枚举 SSOT，v7 删 oom）+ runtime writer `packages/runtime/src/infra/crash-journal.ts`（10MB×3 段级联）+ main 双胞胎 `apps/electron/main/logs/crash-journal.ts`；写入点矩阵接线（session 生命周期 / 收割回收 / 条件信号 / supervisor 判别式四挂点 / marker 补记）；约束 C-data-21（2026-09-13 改号）|
+| E1 崩溃登记 | `packages/shared/src/crash-log-schema.ts`（event 20 值枚举 SSOT，v7 删 oom）+ runtime writer `packages/runtime/src/infra/crash-log.ts`（10MB×3 段级联）+ main 双胞胎 `apps/electron/main/logs/crash-log.ts`；写入点矩阵接线（session 生命周期 / 收割回收 / 条件信号 / supervisor 判别式四挂点 / marker 补记）；约束 C-data-21（2026-09-13 改号）|
 | 触发条件评估器 | `apps/electron/main/diagnostics/trigger-evaluator.ts`（附录 A 20 条全状态表纯函数）+ main 每日巡检（越线 WARN + trigger-review 登记事件） |
 | 诊断导出（E7） | `apps/electron/main/diagnostics/export-diagnostic-bundle.ts` + IPC（零新依赖 zip，缺文件降级）+ 设置页 SystemDiagnosticsSection + Panel.vue 死态块入口 + 知情文案三方共用 |
 | E5a checkpoint 恢复 | `packages/runtime/src/services/session/runtime-checkpoint.ts`（五契约：删除属主双轨 / staleness / tmp+rename / 失败现场保留 3 份 / 风暴防护）+ `startup-reattach.ts`（真补集过滤 + 收割 promise 等待 + 高水位即时查询延迟 + 并发 2）+ `infra/mem-pressure.ts` + main 侧冷启动可信度（resolveColdStartTrust / isolateStaleCheckpoint）；约束 C-proc-17 |

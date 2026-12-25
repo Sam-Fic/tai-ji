@@ -21,8 +21,14 @@ import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
 import { getSubagentModelSwitchResultsDir } from "@zhushanwen/subagent-core";
 
-import { registerSubagentModelCommand, runSubagentModelRpc } from "../subagent-model.ts";
+import { runSubagentModelRpc } from "../subagent-model.ts";
 import type { SubagentModelCommandDeps } from "../subagent-model.ts";
+import subagentsWorkflowExtension from "../../../index.ts";
+import { _resetWorkflowNextAssemblyForTest } from "../../../workflow/assembly-slot.ts";
+
+vi.mock("@earendil-works/pi-coding-agent", () => ({
+  getAgentDir: () => "/home/user/.pi/agent",
+}));
 
 // ── fixture ──────────────────────────────────────────────────
 
@@ -38,6 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  _resetWorkflowNextAssemblyForTest();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
 });
@@ -62,12 +69,12 @@ function stubService(): StubService {
 function deps(service: StubService | null): { deps: SubagentModelCommandDeps; resultsDir: string } {
   // [session-store-layout-inversion D2/D3] 分区键 = 根会话 id；resultsDir 即信箱新布局
   //（<root>/<rootSid>/subagents/model-switch 的 tmp 等价物——公式由 core 单源，
-  // handler 用 deps.resolveRootSessionId 推导，测试经同一 env 数据根断言同一目录）。
+  // handler 用 deps.resolveMainSessionId 推导，测试经同一 env 数据根断言同一目录）。
   const resultsDir = getSubagentModelSwitchResultsDir(ROOT_SID, root);
   return {
     deps: {
       getService: () => service as never,
-      resolveRootSessionId: () => ROOT_SID,
+      resolveMainSessionId: () => ROOT_SID,
     },
     resultsDir,
   };
@@ -85,7 +92,7 @@ function rpcCtx(mode: "rpc" | "tui" = "rpc"): { ctx: ExtensionCommandContext; no
 
 const VALID_ARGS = JSON.stringify({
   requestId: "req-abc",
-  recordId: "sa-1",
+  subagentId: "sa-1",
   provider: "zai-coding-cn",
   modelId: "glm-5.3-flash",
   thinkingLevel: "high",
@@ -116,18 +123,6 @@ describe("/subagent-model — 成功路（payload → setModel → 结果文件�
     );
     const raw = readFileSync(resultFile("req-abc"), "utf8");
     expect(JSON.parse(raw)).toEqual({ scope: "chat", reply: { kind: "recorded", notice: "已记录，下次执行生效。" } });
-  });
-
-  it("runId 目标：workflow-run 域分流（不触 getRecordForAction）", async () => {
-    const service = stubService();
-    const { deps: d } = deps(service);
-    const { ctx } = rpcCtx();
-
-    const args = JSON.stringify({ requestId: "req-run", runId: "wf-1", provider: "p", modelId: "m" });
-    await runSubagentModelRpc(d, args, ctx);
-
-    expect(service.chatActions.getRecordForAction).not.toHaveBeenCalled();
-    expect(service.setModel).toHaveBeenCalledWith({ domain: "workflow-run", runId: "wf-1" }, { provider: "p", modelId: "m" }, undefined);
   });
 
   it("handler 不抛（即使 setModel 桩 resolve 失败也不向上传播）", async () => {
@@ -188,7 +183,7 @@ describe("/subagent-model — 失败路（envelope 落盘 + 全程不抛）", ()
     const { deps: d } = deps(stubService());
     const { ctx } = rpcCtx();
 
-    const args = JSON.stringify({ requestId: "req-bad", recordId: "sa-1", modelId: "m" });
+    const args = JSON.stringify({ requestId: "req-bad", subagentId: "sa-1", modelId: "m" });
     await runSubagentModelRpc(d, args, ctx);
 
     const envelope = JSON.parse(readFileSync(resultFile("req-bad"), "utf8")) as {
@@ -198,15 +193,16 @@ describe("/subagent-model — 失败路（envelope 落盘 + 全程不抛）", ()
     expect(envelope.error.message).toContain("provider");
   });
 
-  it("recordId 与 runId 双给：invalid_payload envelope（wire 契约二选一）", async () => {
+  it("缺 subagentId：invalid_payload envelope（workflow run 级切换归 workflow_control setModel）", async () => {
     const { deps: d } = deps(stubService());
     const { ctx } = rpcCtx();
 
-    const args = JSON.stringify({ requestId: "req-both", recordId: "sa-1", runId: "wf-1", provider: "p", modelId: "m" });
+    const args = JSON.stringify({ requestId: "req-both", provider: "p", modelId: "m" });
     await runSubagentModelRpc(d, args, ctx);
 
-    const envelope = JSON.parse(readFileSync(resultFile("req-both"), "utf8")) as { error: { code: string } };
+    const envelope = JSON.parse(readFileSync(resultFile("req-both"), "utf8")) as { error: { code: string; message: string } };
     expect(envelope.error.code).toBe("invalid_payload");
+    expect(envelope.error.message).toContain("subagentId");
   });
 
   it("service 未就绪（session_start 前）：subagent_runtime_not_ready envelope", async () => {
@@ -222,7 +218,7 @@ describe("/subagent-model — 失败路（envelope 落盘 + 全程不抛）", ()
 
 // ── 注册形态 ─────────────────────────────────────────────────
 
-describe("registerSubagentModelCommand — 注册形态", () => {
+describe("注册形态 — 生产组合根（唯一注册点，workflow/commands.ts）", () => {
   interface CapturedCommand { // oe-exempt:20261006:test:测试专用命令捕获结构单实现为常态（同 commands-resume.test.ts 先例）
     name: string;
     description: string;
@@ -231,14 +227,26 @@ describe("registerSubagentModelCommand — 注册形态", () => {
 
   function captureCommand(): CapturedCommand {
     const commands: CapturedCommand[] = [];
+    const noop = (): void => {
+      /* no-op */
+    };
     const api = {
       registerCommand: (name: string, def: Omit<CapturedCommand, "name">) => {
         commands.push({ name, ...def });
       },
+      on: noop,
+      registerTool: noop,
+      registerMessageRenderer: noop,
+      appendEntry: noop,
+      sendMessage: noop,
+      events: { emit: noop, on: noop },
     };
-    registerSubagentModelCommand(api as never);
-    expect(commands).toHaveLength(1);
-    return commands[0]!;
+    _resetWorkflowNextAssemblyForTest();
+    subagentsWorkflowExtension(api as never);
+    const matched = commands.filter((c) => c.name === "subagent-model");
+    // 单注册：第二份 registerCommand 定义会被 pi loader 的 commands.set 后写覆盖。
+    expect(matched).toHaveLength(1);
+    return matched[0]!;
   }
 
   it("命令名 = subagent-model；TUI 模式 = 指引提示（内部 RPC 通道无 TUI 分支）", async () => {

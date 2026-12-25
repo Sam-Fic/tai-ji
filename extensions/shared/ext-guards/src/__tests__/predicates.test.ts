@@ -140,9 +140,9 @@ describe("isSubagentProcess", () => {
 	});
 
 	it("旧 PI_SUBAGENT_* 身份键不再命中（[HISTORICAL] D4 重锚前两键任一存在即命中；引擎协议化后无写入方，宁缺勿污）", () => {
-		expect(isSubagentProcess({ PI_SUBAGENT_ROOT_SESSION_ID: "s1" })).toBe(false);
-		expect(isSubagentProcess({ PI_SUBAGENT_SELF_RECORD_ID: "r1" })).toBe(false);
-		expect(isSubagentProcess({ PI_SUBAGENT_ROOT_SESSION_ID: "s1", PI_SUBAGENT_SELF_RECORD_ID: "r1" })).toBe(
+		expect(isSubagentProcess({ PI_SUBAGENT_MAIN_SESSION_ID: "s1" })).toBe(false);
+		expect(isSubagentProcess({ PI_SUBAGENT_SELF_SUBAGENT_ID: "r1" })).toBe(false);
+		expect(isSubagentProcess({ PI_SUBAGENT_MAIN_SESSION_ID: "s1", PI_SUBAGENT_SELF_SUBAGENT_ID: "r1" })).toBe(
 			false,
 		);
 	});

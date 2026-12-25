@@ -66,7 +66,7 @@ function readModelsRaw(): Record<string, Record<string, unknown>> {
 
 
 function readExtrasRaw(): Record<string, unknown> {
-  // 文件不存在 = 空扩展数据（TaijiProviderStore 读路径不物化文件）
+  // 文件不存在 = 空扩展数据（TaijiProviderStore 读路径不落盘文件）
   if (!existsSync(extrasPath)) return {}
   return JSON.parse(readFileSync(extrasPath, 'utf-8')).providers
 }
@@ -198,7 +198,7 @@ describe('S1: deleteProvider / removeProviderByKind 清 providers.json extras（
     expect(readExtrasRaw()['my-custom']).toBeUndefined()
   })
 
-  it('幂等：providers.json 不存在（无任何 extras）时 deleteProvider 不物化文件、不抛错', async () => {
+  it('幂等：providers.json 不存在（无任何 extras）时 deleteProvider 不落盘文件、不抛错', async () => {
     writeModelsJson({ 'my-custom': { apiKey: 'sk-old' } })
     const svc = makeSvc()
 
@@ -330,7 +330,7 @@ afterAll(() => {
   for (const d of storeDirs) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
 })
 describe('TaijiProviderStore', () => {
-  it('文件不存在时 readAll 返回空对象且不物化文件（读路径无副作用）', async () => {
+  it('文件不存在时 readAll 返回空对象且不落盘文件（读路径无副作用）', async () => {
     expect(store.readAllSync()).toEqual({})
     expect(existsSync(file)).toBe(false)
   })
@@ -402,7 +402,7 @@ describe('TaijiProviderStore', () => {
     expect(all.p3?.quota?.fetcher).toBe('f3')
   })
 
-  it('delete 删除条目且幂等；文件不存在时不物化 providers.json', async () => {
+  it('delete 删除条目且幂等；文件不存在时不落盘 providers.json', async () => {
     await store.modify('a', () => ({ authMethod: 'api_key' }))
     await store.delete('a')
     expect(store.getExtrasSync('a')).toBeUndefined()
@@ -412,7 +412,7 @@ describe('TaijiProviderStore', () => {
     await store.delete('never-existed')
     expect(store.getExtrasSync('a')).toBeUndefined()
 
-    // 文件不存在时 delete 不物化（对齐 AuthStorage.remove 语义）
+    // 文件不存在时 delete 不落盘（对齐 AuthStorage.remove 语义）
     const freshDir = mkdtempSync(join(tmpdir(), 'provider-extras-store-fresh-'))
     try {
       const freshFile = join(freshDir, 'config', 'providers.json')
@@ -732,7 +732,7 @@ describe('TaijiProviderStore', () => {
     }
 
     it('键缺失 = 空域：文件不存在与无 routes 键两形态下 getAggregationRoutesSync 返回 []', async () => {
-      // 文件不存在（读路径不物化文件）
+      // 文件不存在（读路径不落盘文件）
       expect(store.getAggregationRoutesSync()).toEqual([])
       expect(existsSync(file)).toBe(false)
       // 文件在但无 routes 键（向后兼容，不迁移不报错）

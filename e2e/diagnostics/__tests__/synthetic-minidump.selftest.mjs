@@ -59,7 +59,7 @@ const text = buildTextMinidump(args)
   assert.deepEqual(lines, ['MDMP', `ptype=${args.ptype}`, `pid=${args.pid}`, `v8-oom-location=${args.oomLocation}`, `v8-oom-stack=${args.oomStack}`, ''], '形态 B 逐行 k=v')
 }
 
-// expect 结构（journal 行字段推导规则）
+// expect 结构（运行日志行字段推导规则）
 for (const fx of [aligned.expect, text.expect]) {
   assert.equal(fx.event, 'crash')
   assert.equal(fx.reason, 'oom')
@@ -100,22 +100,22 @@ function parseWithFallbackProbe (buffer) {
   assert.equal(fallbacks.length, 0, `形态 B 是合法回退通道，非解析回退（onFallback 触发：${fallbacks.join('; ')}）`)
 }
 
-// 回填链路级：合成 dump 经 backfillMinidumpSummaries 全链（tmp pendingDir + tmp journal）
+// 回填链路级：合成 dump 经 backfillMinidumpSummaries 全链（tmp pendingDir + tmp 运行日志）
 {
   const tmp = mkdtempSync(path.join(os.tmpdir(), 't17-selftest-'))
   try {
     const pendingDir = path.join(tmp, 'pending')
-    const journalPath = path.join(tmp, 'crashes', 'main.jsonl')
-    mkdirSync(path.dirname(journalPath), { recursive: true })
+    const runLogPath = path.join(tmp, 'crashes', 'main.jsonl')
+    mkdirSync(path.dirname(runLogPath), { recursive: true })
     mkdirSync(pendingDir, { recursive: true })
     writeFileSync(path.join(pendingDir, 'case.dmp'), aligned.buffer)
     const appendedLines = []
-    // fake journal 与产品 CrashJournalFileWriter 同形：append 落单行 JSON（回填的写后
-    // 回读校验以 journalPath 在场为准，纯内存 writer 会让 appended=0）
+    // fake 运行日志与产品 CrashLogFileWriter 同形：append 落单行 JSON（回填的写后
+    // 回读校验以 runLogPath 在场为准，纯内存 writer 会让 appended=0）
     const result = mod.backfillMinidumpSummaries({
       pendingDir,
-      journalPath,
-      journal: { append: (e) => { appendedLines.push(e); appendFileSync(journalPath, JSON.stringify(e) + '\n') } },
+      runLogPath,
+      runLog: { append: (e) => { appendedLines.push(e); appendFileSync(runLogPath, JSON.stringify(e) + '\n') } },
     })
     assert.equal(result.appended, 1, '回填链路 append 1 行')
     const hit = appendedLines[0]

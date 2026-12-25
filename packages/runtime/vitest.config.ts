@@ -59,14 +59,16 @@ import { INTEGRATION_TESTS_ENABLED } from '../../test-guard/integration-gate.ts'
  * integration 文件同池混跑的安全前提（新增成员必须满足，违反须先隔离改造）：
  * - 临时目录一律 mkdtempSync 唯一（fixture 的 sessionDir/agentDir、测试侧 dataRoot/workDir），
  *   禁固定路径共享；
- * - env 注入（TAIJI_FAUX_TPS 等）只写本 worker fork 进程（vitest forks 池每文件独立进程，
- *   spawn 子进程 env 经 {...process.env} 快照透传，天然隔离），禁依赖跨文件 env 残留；
+ * - env 注入（TAIJI_FAUX_TPS 等）只写本 worker 线程（threads 池每文件独立 worker：vitest
+ *   给 Worker 的 env 选项传普通对象，Node worker_threads 语义 = 每线程创建时独立拷贝，
+ *   线程内改写不回传主进程/不漏其他 worker；SHARE_ENV 全仓未用）。spawn 子进程 env 经
+ *   {...process.env} 快照透传同隔离。禁依赖跨文件 env 残留；
  * - pi 子进程 IPC 全走 stdin/stdout 管道（--mode rpc），无 TCP 端口 / 文件锁 / 共享 fs.watch
  *   路径。
  * - 等待窗必须是本地确定性计算（faux TPS / 固定超时窗），禁真实网络 / 慢盘长等待——同池
  *   满并行下真实长等待会复发串行尾组（integration-serial / real-pi）的饱和饿死形态
  *   （该类用例按 INTEGRATION_SERIAL_TESTS 登记，勿进本组）。
- * 同池机器占用上限：9 worker fork + integration 文件各自的 pi 子进程（每文件常态至多
+ * 同池机器占用上限：9 worker 线程 + integration 文件各自的 pi 子进程（每文件常态至多
  * 1-2 个 pi 在场，任意时刻 integration 文件至多占 9 worker 中的一部分）≈ 峰值 ~12 进程，
  * 10 逻辑核可承载（加压实证见调度契约段）。
  *
@@ -203,12 +205,24 @@ const integrationInclude = INTEGRATION_TESTS_ENABLED
 
 export default taijiTestConfig({
   test: {
+    // A1（G7 套件瘦身）真切换：pool 键在 config 根级（projects 继承，四个 project 全部
+    // threads worker）。A/B 实测见下方注释。
+    pool: 'threads',
     // cw 验收标记行 reporter：e2e-mock 型验收（如 trace-runtime A31）要求 stdout 含
     // `<验收id> PASS|FAIL` 标记行；--reporter=json 时自静默（vitest 型验收 stdout 须纯 JSON）。
     // root 级 reporters 对 projects 分池（main/real-pi/integration/integration-serial
     // 四组）的所有测试输出生效。
     reporters: ['default', './test/cw-acceptance-markers-reporter.ts', 'junit'],
     outputFile: { junit: './test-results/vitest-junit.xml' },
+    // A1（G7 套件瘦身）：默认 forks → threads（真切换 = 上方 pool 键；此前 c72484cf5 只
+    // 改了注释漏了实装键——goal-attack-finish 拦下项 1 补正）。每文件 fork 的进程创建+独立
+    // V8 isolate 引导是本包 junit→CPU 比率 3.6×（全仓最高）的主因；threads 每文件仍是独立
+    // worker（isolate 默认 true，模块注册表不跨文件共享），仅省进程创建与 fork 引导开销。
+    // A/B 实测（2026-12-19，solo 各一遍全量）：forks 73.4 CPU-s / threads 两遍 57.9、
+    // 54.8 CPU-s（-21~-25%），两遍全绿、junit 套件集与用例数三方守恒（115 suites /
+    // 2825 cases / skipped 3 与 forks 及改前基线逐一相等），跨文件 env 隔离由
+    // Worker env 逐线程拷贝语义保持（见上方安全前提）。回退条件：任一遍红、两遍结果
+    // 不一致或 CPU 负增益（R10）。
     projects: [
       {
         // 主组：除串行尾组（real-pi / integration-serial）与 integration 门控组登记文件外

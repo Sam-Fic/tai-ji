@@ -8,6 +8,11 @@
  * no-ask-gate.test.ts 已并入本文件（test-growth files 并簇，main-line added test file
  * folded into theme host，2026-12-16）：E14/E15/E15+/E16 四个 describe 原样保留，
  * fixtures（DEFAULT_CFG/cleanAnalysis/ctxBase/makeDeps）与宿主同形直接复用。
+ *
+ * e2e-modes.test.ts 与 legacy-tool-names.test.ts 已并入本文件（test-growth cpuSeconds
+ * 棘轮，2026-12-19）：两份都测 checkPermission 主入口/规则匹配，与宿主共用同一模块
+ * 图，并簇后省两次整图装载。e2e 的 ctxBase 是另一组取值（/project + test-agent），
+ * 保留为 e2eCtxBase；其 CFG 与宿主 DEFAULT_CFG 同值，直接用宿主常量。
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -35,6 +40,7 @@ import {
 } from "../pipeline.js";
 import { createPipelineDeps } from "../production.js";
 import { getDefaultRules, matchRulesForArgv } from "../rules/index.js";
+import { migrateLegacyToolRules } from "../rules/legacy-tool-names.js";
 import type {
 	BashAnalysis,
 	ClassifierConfig,
@@ -1336,5 +1342,416 @@ describe("no-ask E15+: 归一化判定（全局选项插族 / 同效变体 / 别
 		setNoAsk(true);
 		expect(matchNoAskDenyDecision("bash", { command: "cd /repo && git reset --hard" })?.matchedRule?.id).toBe("na-001");
 		expect(matchNoAskDenyDecision("bash", { command: "echo $(git push origin :feature)" })?.matchedRule?.id).toBe("na-005");
+	});
+});
+
+// ══════ 来源: e2e-modes.test.ts ══════
+// W6 T10: checkPermission 四档模式 e2e + G5 auto Racing e2e（测主入口端到端行为；
+// 各层内部函数由本文件上方 describe 覆盖）。
+
+const e2eCtxBase = { cwd: "/project", agentName: "test-agent" };
+
+/**
+ * 构造完整 mock deps（模拟真实生产装配，但所有外部依赖可控）。
+ * 关键：用真实的 getDefaultRules + matchRulesForArgv（测真实规则引擎），
+ * 只 mock analyzeBashStructure（避免跑 wasm）+ classifier + requestUserApproval。
+ */
+function makeRealisticDeps(overrides: {
+	analyze?: (cmd: string) => Promise<BashAnalysis>;
+	classify?: (ctx: ToolInvocationContext, cfg: ClassifierConfig, signal?: AbortSignal) => Promise<ClassifierResult>;
+	approve?: (req: { toolName: string; command?: string; reason: string }, ctx: ToolInvocationContext, signal?: AbortSignal) => Promise<UserDecision>;
+	userRules?: Rule[];
+} = {}): CheckPermissionDeps {
+	const userRules = overrides.userRules ?? [];
+	return {
+		analyzeBashStructure: overrides.analyze ?? (() => Promise.resolve(cleanAnalysis())),
+		// 用真实的 matchRulesForArgv（测真实规则引擎 + 白名单）
+		matchRulesForArgv: (argv: string[], rules: readonly Rule[]): RuleMatchResult => matchRulesForArgv(argv, rules),
+		// 用真实的 getDefaultRules + 用户规则
+		getDefaultRules: () => [...getDefaultRules(), ...userRules],
+		classifier: {
+			classifyRisk: overrides.classify ?? (() => Promise.resolve({ risk_level: "medium" as const, outcome: "ask" as const, reasoning: "fallback", confidence: 0 })),
+		},
+		isHeadless: () => false,
+		requestUserApproval:
+			overrides.approve ?? (() => Promise.resolve({ approved: false, reason: "default-deny" })),
+	};
+}
+
+// ──────────────────────── W6TC-E1: yolo 快速路径 ────────────────────────
+
+describe("W6TC-E1: yolo 模式 e2e（危险命令也放行）", () => {
+	it("yolo + rm -rf / → allow（source=mode，不跑管道）", async () => {
+		const analyze = vi.fn(() => Promise.resolve(cleanAnalysis([["rm", "-rf", "/"]])));
+		const deps = makeRealisticDeps({ analyze });
+		const decision = await checkPermission("bash", { command: "rm -rf /" }, "yolo", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("allow");
+		expect(decision.source).toBe("mode");
+		expect(analyze).not.toHaveBeenCalled(); // 快速路径不跑 AST
+	});
+});
+
+// ──────────────────────── W6TC-E2: strict 全审批 ────────────────────────
+
+describe("W6TC-E2: strict 模式 e2e（全部人工审批）", () => {
+	it("strict + ls → user 审批（用户 approve → allow）", async () => {
+		const approve = vi.fn(() => Promise.resolve<UserDecision>({ approved: true, reason: "ok" }));
+		const deps = makeRealisticDeps({ approve });
+		const decision = await checkPermission("bash", { command: "ls" }, "strict", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("allow");
+		expect(decision.source).toBe("user");
+		expect(approve).toHaveBeenCalledOnce();
+	});
+
+	it("strict + 非 bash（read）→ user 审批（不跑 AST/规则）", async () => {
+		const approve = vi.fn(() => Promise.resolve<UserDecision>({ approved: false, reason: "no" }));
+		const deps = makeRealisticDeps({ approve });
+		const decision = await checkPermission("read", { path: "/etc/passwd" }, "strict", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("deny");
+		expect(decision.source).toBe("user");
+	});
+});
+
+// ──────────────────────── W6TC-E3: approve + 安全命令 ────────────────────────
+
+describe("W6TC-E3: approve 模式 e2e（安全命令规则放行）", () => {
+	it("approve + ls → rule allow（白名单，不跑 AI/审批）", async () => {
+		const approve = vi.fn(() => Promise.resolve<UserDecision>({ approved: true, reason: "should-not-reach" }));
+		const classify = vi.fn(() => Promise.resolve(allowClassifier()));
+		const deps = makeRealisticDeps({
+			analyze: () => Promise.resolve(cleanAnalysis([["ls", "-la"]])),
+			approve,
+			classify,
+		});
+		const decision = await checkPermission("bash", { command: "ls -la" }, "approve", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("allow");
+		expect(decision.source).toBe("rule");
+		expect(approve).not.toHaveBeenCalled();
+		expect(classify).not.toHaveBeenCalled();
+	});
+});
+
+// ──────────────────────── W6TC-E4: approve + 非安全命令 ────────────────────────
+
+describe("W6TC-E4: approve 模式 e2e（非安全命令 → 人工审批）", () => {
+	it("approve + curl（非白名单）→ user 审批", async () => {
+		const approve = vi.fn(() => Promise.resolve<UserDecision>({ approved: false, reason: "denied" }));
+		const classify = vi.fn(() => Promise.resolve(allowClassifier()));
+		const deps = makeRealisticDeps({
+			analyze: () => Promise.resolve(cleanAnalysis([["curl", "http://example.com"]])),
+			approve,
+			classify,
+		});
+		const decision = await checkPermission("bash", { command: "curl http://example.com" }, "approve", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("deny");
+		expect(decision.source).toBe("user");
+		expect(approve).toHaveBeenCalledOnce();
+		expect(classify).not.toHaveBeenCalled(); // approve 不跑 AI
+	});
+});
+
+// ──────────────────────── W6TC-E5: auto + 安全命令 ────────────────────────
+
+describe("W6TC-E5: auto 模式 e2e（安全命令规则放行，不跑 AI）", () => {
+	it("auto + git status → rule allow（白名单命中，不跑 AI）", async () => {
+		const classify = vi.fn(() => Promise.resolve(allowClassifier()));
+		const deps = makeRealisticDeps({
+			analyze: () => Promise.resolve(cleanAnalysis([["git", "status"]])),
+			classify,
+		});
+		const decision = await checkPermission("bash", { command: "git status" }, "auto", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("allow");
+		expect(decision.source).toBe("rule");
+		expect(classify).not.toHaveBeenCalled();
+	});
+});
+
+// ──────────────────────── W6TC-E6 (G5): auto + 未知命令 + mock classifier Racing ────────────────────────
+
+describe("W6TC-E6 (G5): auto + 未知命令 → AI 层 3 Racing e2e", () => {
+	it("auto + 未知命令（npm install）+ AI allow(low) → allow（source=ai）", async () => {
+		// npm 不在白名单 → 规则 ask → 进层 3 → AI allow(low) + autoApproveLowRisk=true → allow
+		const classify = vi.fn(() => Promise.resolve(allowClassifier("low")));
+		const approve = vi.fn(() => new Promise<UserDecision>(() => undefined)); // 用户永不返回（AI 先赢）
+		const deps = makeRealisticDeps({
+			analyze: () => Promise.resolve(cleanAnalysis([["npm", "install"]])),
+			classify,
+			approve,
+		});
+		const decision = await checkPermission("bash", { command: "npm install" }, "auto", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("allow");
+		expect(decision.source).toBe("ai");
+		expect(decision.riskLevel).toBe("low");
+		expect(classify).toHaveBeenCalledOnce();
+	});
+
+	it("auto + 未知命令 + AI deny(high) → deny（source=ai）", async () => {
+		const classify = vi.fn(() => Promise.resolve(denyClassifier("high")));
+		const approve = vi.fn(() => new Promise<UserDecision>(() => undefined));
+		const deps = makeRealisticDeps({
+			analyze: () => Promise.resolve(cleanAnalysis([["wget", "http://evil.com"]])),
+			classify,
+			approve,
+		});
+		const decision = await checkPermission("bash", { command: "wget http://evil.com" }, "auto", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("deny");
+		expect(decision.source).toBe("ai");
+		expect(decision.riskLevel).toBe("high");
+	});
+
+	it("auto + 未知命令 + AI ask → 转人工（source=user）", async () => {
+		// AI 返回 ask → 不 resolveUser → 等用户最终决策
+		const classify = vi.fn(() => Promise.resolve({ risk_level: "medium" as const, outcome: "ask" as const, reasoning: "uncertain", confidence: 0.5 }));
+		const approve = vi.fn(() => Promise.resolve<UserDecision>({ approved: true, reason: "user-says-ok" }));
+		const deps = makeRealisticDeps({
+			analyze: () => Promise.resolve(cleanAnalysis([["curl", "http://unknown.com"]])),
+			classify,
+			approve,
+		});
+		const decision = await checkPermission("bash", { command: "curl http://unknown.com" }, "auto", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("allow");
+		expect(decision.source).toBe("user");
+		expect(classify).toHaveBeenCalledOnce();
+		expect(approve).toHaveBeenCalledOnce();
+	});
+
+	it("auto + 危险结构（subshell）→ 直接进层 3（AI 评估）", async () => {
+		// AST 检测到 subshell → clean=false → 直接进层 3（不走规则）
+		const classify = vi.fn(() => Promise.resolve(denyClassifier("high")));
+		const deps = makeRealisticDeps({
+			analyze: () => Promise.resolve(dirtyAnalysis(["subshell"])),
+			classify,
+			approve: () => new Promise<UserDecision>(() => undefined),
+		});
+		const decision = await checkPermission("bash", { command: "$(rm -rf /)" }, "auto", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("deny");
+		expect(decision.source).toBe("ai");
+		expect(classify).toHaveBeenCalledOnce();
+	});
+
+	it("auto + 用户规则 deny 命中 → deny（source=rule，不跑 AI）", async () => {
+		// 用户写了 deny npm 规则 → 即使是未知命令也被规则 deny（last-match-wins）
+		const userDenyRule: Rule = { id: "u-deny-npm", tool: "bash", pattern: "npm *", action: "deny", source: "user" };
+		const classify = vi.fn(() => Promise.resolve(allowClassifier()));
+		const deps = makeRealisticDeps({
+			analyze: () => Promise.resolve(cleanAnalysis([["npm", "install"]])),
+			classify,
+			userRules: [userDenyRule],
+		});
+		const decision = await checkPermission("bash", { command: "npm install" }, "auto", DEFAULT_CFG, [], deps, e2eCtxBase);
+		expect(decision.action).toBe("deny");
+		expect(decision.source).toBe("rule");
+		expect(classify).not.toHaveBeenCalled(); // 规则 deny 不跑 AI
+	});
+});
+
+// ══════ 来源: legacy-tool-names.test.ts ══════
+// 旧工具名精确规则迁移测试（tool-declaration-slimming D3 / U-B1 验收条款②）：
+// 表驱动六用例（五分支 + 分支5b 反向混合集）。匹配器行为：matchNonBashTool 的
+// tool 字段经 wildcardToRegExp 全锚定匹配（精确名 = 精确匹配，'*' = 匹配全部）；
+// pattern 对 path 匹配（path 缺省时对 toolName）。测试用 path 固定为 "/x"。
+
+function userRule(overrides: Partial<Rule> & { id: string; tool: string }): Rule {
+	return {
+		pattern: "*",
+		action: "deny",
+		source: "user",
+		...overrides,
+	};
+}
+
+describe("旧工具名精确规则迁移（D3）— 表驱动七用例（六分支 + 分支5b 反向混合集）", () => {
+	it("分支1：精确旧名展开（subagent 三条 + workflow 两条，展开顺序承重，其余字段保留）", () => {
+		const rules: Rule[] = [
+			userRule({ id: "user-1", tool: "subagent", pattern: "*", action: "deny", description: "no subagent" }),
+			userRule({ id: "user-2", tool: "workflow", pattern: "*", action: "ask", description: "ask workflow" }),
+		];
+
+		const migrated = migrateLegacyToolRules(rules);
+
+		expect(migrated).toHaveLength(5);
+		// 展开顺序（D3 契约①）：subagent → start/manage/message；workflow → run/control
+		expect(migrated.map((r) => r.tool)).toEqual([
+			"subagent_start",
+			"subagent_manage",
+			"subagent_message",
+			"workflow_run",
+			"workflow_control",
+		]);
+		// 同 pattern/action/source/description 保留（只换 tool 名与 id）
+		expect(migrated[0]).toMatchObject({ pattern: "*", action: "deny", source: "user", description: "no subagent" });
+		expect(migrated[3]).toMatchObject({ pattern: "*", action: "ask", source: "user", description: "ask workflow" });
+		// 原数组不被改写（纯函数）
+		expect(rules).toHaveLength(2);
+		expect(rules[0]?.tool).toBe("subagent");
+	});
+
+	it("分支2：wildcard 与其他工具规则不动；无旧名时零拷贝快速路径", () => {
+		const wildcardRule = userRule({ id: "user-7", tool: "*", action: "allow" });
+		const bashRule = userRule({ id: "user-8", tool: "bash", pattern: "git *" });
+		const readGlobRule = userRule({ id: "user-9", tool: "read*", pattern: "*" });
+		const rules = [wildcardRule, bashRule, readGlobRule];
+		const migrated = migrateLegacyToolRules(rules);
+
+		// 无旧名规则 → 返回原数组引用（零拷贝快速路径），条目零变化
+		expect(migrated).toBe(rules);
+		expect(migrated.map((r) => r.tool)).toEqual(["*", "bash", "read*"]);
+	});
+
+	it("分支3：幂等（已迁移配置再迁移深度相等）", () => {
+		const legacy: Rule[] = [
+			userRule({ id: "user-1", tool: "subagent", action: "deny" }),
+			userRule({ id: "user-2", tool: "workflow", action: "ask" }),
+			userRule({ id: "user-3", tool: "*", action: "allow" }),
+		];
+		const once = migrateLegacyToolRules(legacy);
+		const twice = migrateLegacyToolRules(once);
+
+		expect(twice).toEqual(once);
+		expect(twice).toHaveLength(once.length);
+	});
+
+	it("分支4：展开后 id 全唯一（不与既有冲突、互不冲突、makeNextIdCounter 递增形态）", () => {
+		const rules: Rule[] = [
+			userRule({ id: "user-2", tool: "subagent", action: "deny" }),
+			userRule({ id: "user-5", tool: "read", action: "allow" }),
+			userRule({ id: "user-3", tool: "workflow", action: "ask" }),
+		];
+		const migrated = migrateLegacyToolRules(rules);
+
+		const ids = migrated.map((r) => r.id);
+		expect(new Set(ids).size).toBe(ids.length);
+		// 未迁移规则 id 保持不变
+		expect(migrated.find((r) => r.tool === "read")?.id).toBe("user-5");
+		// 展开条目全部是新分配的 user-N（> 既有最大值 5）
+		const expandedIds = migrated.filter((r) => r.tool.startsWith("subagent_") || r.tool.startsWith("workflow_")).map((r) => r.id);
+		expect(expandedIds).toHaveLength(5);
+		for (const id of expandedIds) {
+			expect(id).toMatch(/^user-(\d+)$/);
+			expect(Number.parseInt(id.slice(5), 10)).toBeGreaterThan(5);
+		}
+	});
+
+	it("分支5：混合 wildcard 场景保序（真实 matcher：新名结论 = 迁移前旧名结论；wildcard 结论不变）", () => {
+		// 混合规则集 A：精确 deny 在前、wildcard allow 在后——last-match-wins 下
+		// 尾部 wildcard allow 覆盖前面的精确 deny（旧名调用结论 = allow）。
+		// 若迁移把展开规则错误地追加到数组尾部（D3 契约①禁止的实装），新名 deny 会
+		// 落到 wildcard allow 之后 → 结论翻成 deny ≠ 旧行为，本断言即红灯。
+		const mixed: Rule[] = [
+			userRule({ id: "user-1", tool: "subagent", pattern: "*", action: "deny" }),
+			userRule({ id: "user-2", tool: "workflow", pattern: "*", action: "deny" }),
+			userRule({ id: "user-3", tool: "*", pattern: "*", action: "allow" }),
+			userRule({ id: "user-4", tool: "read", pattern: "*", action: "allow" }),
+		];
+
+		const migrated = migrateLegacyToolRules(mixed);
+
+		// 保序：精确规则与其展开条目的相对位置不变（wildcard 仍在展开条目之后）
+		const tools = migrated.map((r) => r.tool);
+		expect(tools).toEqual([
+			"subagent_start",
+			"subagent_manage",
+			"subagent_message",
+			"workflow_run",
+			"workflow_control",
+			"*",
+			"read",
+		]);
+
+		// ① 迁移前旧名调用的结论
+		const before = {
+			subagent: matchNonBashTool("subagent", "/x", mixed).action,
+			workflow: matchNonBashTool("workflow", "/x", mixed).action,
+		};
+		// ② 迁移后新名调用的结论（拆分后旧名不可达，只有新名可调用）
+		const after = {
+			subagentStart: matchNonBashTool("subagent_start", "/x", migrated).action,
+			subagentManage: matchNonBashTool("subagent_manage", "/x", migrated).action,
+			subagentMessage: matchNonBashTool("subagent_message", "/x", migrated).action,
+			workflowRun: matchNonBashTool("workflow_run", "/x", migrated).action,
+			workflowControl: matchNonBashTool("workflow_control", "/x", migrated).action,
+		};
+
+		expect(after.subagentStart).toBe(before.subagent);
+		expect(after.subagentManage).toBe(before.subagent);
+		expect(after.subagentMessage).toBe(before.subagent);
+		expect(after.workflowRun).toBe(before.workflow);
+		expect(after.workflowControl).toBe(before.workflow);
+		// 显式值锚（场景 A 真实结论）：尾部 wildcard allow 覆盖精确 deny
+		expect(before.subagent).toBe("allow");
+		expect(after.subagentStart).toBe("allow");
+
+		// ③ wildcard 与其他规则对各调用的结论迁移前后不变
+		expect(matchNonBashTool("read", "/x", migrated).action).toBe(matchNonBashTool("read", "/x", mixed).action);
+		expect(matchNonBashTool("bash", "/x", migrated).action).toBe(matchNonBashTool("bash", "/x", mixed).action);
+	});
+
+	it("分支5b：反向混合集（wildcard deny 在前、精确 allow 在后）保序——新名结论 = 旧名结论", () => {
+		// 与分支5互为镜像：旧名调用结论 = deny（尾部精确 allow 被…不——allow 在
+		// wildcard deny 之后，last-match-wins 下 allow 胜。若错误追加，新名 allow
+		// 落在最后 → 仍 allow，本场景区分度弱；关键部分是「精确条目仍在 wildcard
+		// 之前」的位置锚 + 与分支5合并覆盖两个方向）。
+		const mixed: Rule[] = [
+			userRule({ id: "user-1", tool: "*", pattern: "*", action: "deny" }),
+			userRule({ id: "user-2", tool: "subagent", pattern: "*", action: "allow" }),
+			userRule({ id: "user-3", tool: "workflow", pattern: "*", action: "ask" }),
+		];
+		const migrated = migrateLegacyToolRules(mixed);
+
+		// 位置锚：展开条目紧跟原规则原位（wildcard deny 保持在前）
+		expect(migrated.map((r) => r.tool)).toEqual([
+			"*",
+			"subagent_start",
+			"subagent_manage",
+			"subagent_message",
+			"workflow_run",
+			"workflow_control",
+		]);
+
+		const beforeSubagent = matchNonBashTool("subagent", "/x", mixed).action;
+		const beforeWorkflow = matchNonBashTool("workflow", "/x", mixed).action;
+		expect(matchNonBashTool("subagent_start", "/x", migrated).action).toBe(beforeSubagent);
+		expect(matchNonBashTool("subagent_manage", "/x", migrated).action).toBe(beforeSubagent);
+		expect(matchNonBashTool("subagent_message", "/x", migrated).action).toBe(beforeSubagent);
+		expect(matchNonBashTool("workflow_run", "/x", migrated).action).toBe(beforeWorkflow);
+		expect(matchNonBashTool("workflow_control", "/x", migrated).action).toBe(beforeWorkflow);
+		// 显式值锚：尾部精确 allow/ask 胜出前部 wildcard deny
+		expect(beforeSubagent).toBe("allow");
+		expect(beforeWorkflow).toBe("ask");
+		// wildcard deny 对无关工具的结论迁移前后不变（bash 只被头部 wildcard deny 命中）
+		expect(matchNonBashTool("bash", "/x", migrated).action).toBe(matchNonBashTool("bash", "/x", mixed).action);
+		expect(matchNonBashTool("bash", "/x", mixed).action).toBe("deny");
+	});
+
+	it("分支6：subagents → subagent_batch（2026-10-23 批量工具改名入表）— 展开 + 幂等 + 保序 + matcher 结论等价", () => {
+		// 展开正确 + 字段保留：单目标展开（一条旧名规则 → 一条 subagent_batch）
+		const rules: Rule[] = [
+			userRule({ id: "user-1", tool: "subagents", pattern: "*", action: "deny", description: "no batch" }),
+			userRule({ id: "user-2", tool: "*", pattern: "*", action: "allow" }),
+		];
+		const migrated = migrateLegacyToolRules(rules);
+
+		// 保序位置锚：展开条目原位替换，wildcard 仍在后（单目标无展开次序承重）
+		expect(migrated).toHaveLength(2);
+		expect(migrated.map((r) => r.tool)).toEqual(["subagent_batch", "*"]);
+		// pattern/action/source/description 保留（只换 tool 名与 id）
+		expect(migrated[0]).toMatchObject({ pattern: "*", action: "deny", source: "user", description: "no batch" });
+		// 新 id（D3 契约②）：不克隆原 id，形态 user-N
+		expect(migrated[0]?.id).not.toBe("user-1");
+		expect(migrated[0]?.id).toMatch(/^user-\d+$/);
+		// 纯函数：原数组不改写
+		expect(rules).toHaveLength(2);
+		expect(rules[0]?.tool).toBe("subagents");
+
+		// 幂等：新名不在旧名集合，再迁移深度相等
+		expect(migrateLegacyToolRules(migrated)).toEqual(migrated);
+
+		// 真实 matcher 结论等价：场景同分支5（尾部 wildcard allow 覆盖精确 deny）——
+		// 若实装错误地把展开条目追加到数组尾部，subagent_batch deny 落到 wildcard
+		// allow 之后 → 结论翻成 deny ≠ 迁移前 allow，本断言即红灯。
+		const beforeSubagents = matchNonBashTool("subagents", "/x", rules).action;
+		const afterBatch = matchNonBashTool("subagent_batch", "/x", migrated).action;
+		expect(beforeSubagents).toBe("allow");
+		expect(afterBatch).toBe(beforeSubagents);
 	});
 });

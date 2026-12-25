@@ -34,9 +34,9 @@
 //      - 壳→支撑：允许（装配），不检查
 //
 // [HISTORICAL] 2026-09-12 建立时现状三条合法边（D-R3-2 / D-R4-8 登记）；R6 已兑现
-// 预告——①号边（ENV_SELF_RECORD_ID）随常量归位 service-constants.ts 从登记清单删除：
-//   ② run-orchestration.ts → record-access.ts  : ResolvedIdentity（type-only 单向）
-//   ③ workflow-dispatch.ts → record-access.ts  : ResolvedIdentity（type-only 单向）
+// 预告——①号边（ENV_SELF_SUBAGENT_ID）随常量归位 service-constants.ts 从登记清单删除：
+//   ② run-orchestration.ts → subagent-access.ts  : ResolvedIdentity（type-only 单向）
+//   ③ workflow-dispatch.ts → subagent-access.ts  : ResolvedIdentity（type-only 单向）
 //
 // [阶段3 P3-3 已知盲区登记] 静态 `import/export … from` 之外的模块引用通道不检测：
 //   动态 `import()` / `require()` / `createRequire` / 指向包 barrel（../../index.ts）
@@ -59,12 +59,12 @@ const SERVICE_DIR = join(EXECUTION_DIR, "service");
  *  新增边须在此登记并注明依据（设计决策/偏差编号），未登记即红。 */
 const ALLOWED_EDGES = new Map([
   // ② D-R4-8：ResolvedIdentity type-only 单向
-  ["run-orchestration.ts|ResolvedIdentity", "record-access.ts"],
+  ["run-orchestration.ts|ResolvedIdentity", "subagent-access.ts"],
   // ③ D-R4-8：ResolvedIdentity type-only 单向
-  ["workflow-dispatch.ts|ResolvedIdentity", "record-access.ts"],
-  // ④ D-R4-8：ResolvedIdentity type-only 单向（chat-rounds 为第三消费方，
+  ["workflow-dispatch.ts|ResolvedIdentity", "subagent-access.ts"],
+  // ④ D-R4-8：ResolvedIdentity type-only 单向（chat-turns 为第三消费方，
   //   2026-09-13 补登——源码注释声称已登记但登记清单漏登，聚合边界检查显形）
-  ["chat-rounds.ts|ResolvedIdentity", "record-access.ts"],
+  ["chat-turns.ts|ResolvedIdentity", "subagent-access.ts"],
   // ⑤ subagent-model-switch D2 修复组：SetModelCapableEnginePort type-only 单向
   //   （wiring 聚合复用 U5 聚合导出的引擎端口契约类型，零运行时依赖、无环；
   //   2026-10-06 登记依据 = 一致性修复 R1 packages-subagent-core-wiring 组）
@@ -87,6 +87,11 @@ const SUPPORT_FILES = new Set([
   // core/logger，零兄弟聚合 import、零壳 import、零 deps——store 端口经构造注入），
   // 同 member-reuse-pool.ts 先例按支撑文件登记而非聚合边（2026-12-12，ADR-0216）。
   "chat-delivery-queue.ts",
+  // workflow-dispatch-helpers.ts：workflow 域派发叶子 helper（盖章单点 + 纯映射，自
+  // workflow-dispatch.ts 抽出以满足 max-lines 500 门）——只依赖 shared/engine 层类型
+  // 与纯函数，零兄弟聚合 import、零壳 import、零 deps，同 member-reuse-pool.ts 先例
+  // 按支撑文件登记而非聚合边。
+  "workflow-dispatch-helpers.ts",
 ]);
 
 /** 支撑文件→壳的合法值边登记清单（符号级）：唯一登记 = service-bootstrap 的

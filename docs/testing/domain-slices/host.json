@@ -81,7 +81,7 @@
     "apps/electron/main/test/url-scheme-validators.test.ts",
     "apps/electron/main/test/w2-main-integration.test.ts",
     "apps/electron/main/test/win-updater-cmd.test.ts",
-    "apps/electron/main/test/window-factory-crash-journal.test.ts",
+    "apps/electron/main/test/window-factory-crash-log.test.ts",
     "apps/electron/main/test/window-factory-crash-recovery.test.ts",
     "apps/electron/main/test/window-factory.test.ts",
     "apps/electron/main/test/window-state.test.ts",

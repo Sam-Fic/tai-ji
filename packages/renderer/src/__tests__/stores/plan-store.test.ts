@@ -258,6 +258,19 @@ describe('审批窗口机件（D4）', () => {
     expect(planReviewAckMarked.value).toBe(false)
   })
 
+  it('已应答标记回滚：clearPlanReviewAnswered 复位（runtime 拒绝应答时撤销乐观置起）', () => {
+    const { store, planReviewAckMarked } = mountStore()
+    store.applyFrame('A', { ...BASE_VIEW, state: 'reviewing' })
+    store.markPlanReviewAnswered('A')
+    expect(planReviewAckMarked.value).toBe(true)
+
+    store.clearPlanReviewAnswered('A')
+    expect(planReviewAckMarked.value).toBe(false)
+    // 幂等：未置起时再清不抛不抖
+    store.clearPlanReviewAnswered('A')
+    expect(planReviewAckMarked.value).toBe(false)
+  })
+
   it('新 planReview pending 登记到达同样解除标记（ready 优先于抑制）', () => {
     const { store, planReviewAckMarked } = mountStore()
     store.applyFrame('A', { ...BASE_VIEW, state: 'reviewing' })

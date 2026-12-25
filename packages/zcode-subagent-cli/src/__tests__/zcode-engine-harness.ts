@@ -159,7 +159,7 @@ export function makeTask(overrides?: Partial<AgentCallOpts>): AgentCallOpts {
 }
 
 export function makeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
-  return { taskId: "sa-appserver", ...overrides };
+  return { subagentId: "sa-appserver", ...overrides };
 }
 
 // ── fake-appserver 场景注入（引擎构造） ──

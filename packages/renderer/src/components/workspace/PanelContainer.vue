@@ -352,7 +352,7 @@ function statusOf(l: PanelLeaf) {
 }
 
 // [U7] overlay 展示层（subagentLabel / isViewingSubagent / overlaySessionFile /
-// onSubagentBack / agentCallOverlayFile watch）已随 overlay 移除。subagent/agent call 详情
+// onSubagentBack / overlay 文件 watch）已随 overlay 移除。subagent 详情
 // 走 drawer SubagentTab，PanelHeader 不再承载 overlay 标题/返回/JSONL 路径。
 /** Drawer 控制态（§6.3 点5 架构解耦）：workspace-body 单实例。
  *  读 core drawer 域当前分区（isOpen/activeTab）。分区键显式绑定 panel store 的

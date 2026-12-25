@@ -1,9 +1,9 @@
 // sandbox-host-names.test.ts — 沙箱保留名清单单源对账锁。
 //
-// WORKER_SANDBOX_HOST_NAMES（workflow2/sandbox/worker-script-builder.ts，唯一权威）与
+// WORKFLOW_FACADE_NAMES（workflow/sandbox/static-check.ts，唯一权威）与
 // WORKER_IIFE_HOST_DECLARED_NAMES（orchestration/script-syntax.ts，仓外构建器语法闸
 // 读取的对账镜像）必须逐项相等且同序；镜像漂移 = 语法闸放行真机会红的产物。
-// 另锁 builder 生成的 AsyncFunction 形参表与清单同源（形参增删忘改清单在本测试红）。
+// 另锁 worker 构建器生成的 AsyncFunction 形参表与清单同源（形参增删忘改清单在本测试红）。
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,30 +11,43 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { WORKER_IIFE_HOST_DECLARED_NAMES } from "../script-syntax.ts";
-import { WORKER_SANDBOX_HOST_NAMES, buildWorkerScript, type WorkerDataPayload } from "../../workflow2/sandbox/worker-script-builder.ts";
+import { WORKFLOW_FACADE_NAMES } from "../../workflow/sandbox/static-check.ts";
+import { buildWorkerScript, type WorkerPayload } from "../../workflow/sandbox/worker-script-builder.ts";
 
-const BUILDER_SRC = readFileSync(join(import.meta.dirname, "..", "..", "workflow2", "sandbox", "worker-script-builder.ts"), "utf8");
+const BUILDER_SRC = readFileSync(
+	join(import.meta.dirname, "..", "..", "workflow", "sandbox", "worker-script-builder.ts"),
+	"utf8",
+);
+const STATIC_CHECK_SRC = readFileSync(
+	join(import.meta.dirname, "..", "..", "workflow", "sandbox", "static-check.ts"),
+	"utf8",
+);
 
 describe("沙箱保留名清单单源对账", () => {
-	it("镜像清单与权威清单逐项相等且同序（含 branch）", () => {
-		expect([...WORKER_IIFE_HOST_DECLARED_NAMES]).toEqual([...WORKER_SANDBOX_HOST_NAMES]);
+	it("镜像清单与权威清单逐项相等且同序（含只读 fs/os/path 读通道）", () => {
+		expect([...WORKER_IIFE_HOST_DECLARED_NAMES]).toEqual([...WORKFLOW_FACADE_NAMES]);
 	});
 
-	it("权威清单恰为 8 名且含 branch（api.md §2 终态形态）", () => {
-		expect(WORKER_SANDBOX_HOST_NAMES).toHaveLength(8);
-		expect(WORKER_SANDBOX_HOST_NAMES).toContain("branch");
+	it("权威清单恰为 10 名（脚本顶层可见的宿主注入标识符面）", () => {
+		expect(WORKFLOW_FACADE_NAMES).toHaveLength(10);
+		for (const name of ["$ARGS", "$CTX", "agent", "effect", "phase", "log", "signal", "fs", "os", "path"]) {
+			expect(WORKFLOW_FACADE_NAMES).toContain(name);
+		}
 	});
 
 	it("builder 生成的 AsyncFunction 形参表与权威清单逐字一致", () => {
-		const payload: WorkerDataPayload = { scriptSource: "return 1;", args: {}, ctx: { runId: "r" } };
+		const payload: WorkerPayload = { scriptSource: "return 1;", args: {}, ctx: { runId: "r", createdAt: 1, workspace: "/tmp" } };
 		const src = buildWorkerScript(payload);
-		const m = src.match(/new _AsyncFunction\(\n([\s\S]*?)\n/);
-		expect(m).not.toBeNull();
-		const params = [...(m?.[1] ?? "").matchAll(/"([\w$]+)"/g)].map((x) => x[1]);
-		expect(params).toEqual([...WORKER_SANDBOX_HOST_NAMES]);
+		expect(src).toContain(`const __FACADE_NAMES = ${JSON.stringify([...WORKFLOW_FACADE_NAMES])}`);
+		expect(src).toContain("new __AsyncFunction(...__FACADE_NAMES, __body)");
 	});
 
-	it("builder 源码形参拼接行不含清单外的宿主名（防旁路新增形参）", () => {
-		expect(BUILDER_SRC).toContain('"$ARGS", "$CTX", "agent", "phase", "log", "signal", "require", "branch",');
+	it("builder 源码以 WORKFLOW_FACADE_NAMES 为唯一形参单源（无手抄第二份名单）", () => {
+		expect(BUILDER_SRC).toContain('import { WORKFLOW_FACADE_NAMES } from "./static-check.ts"');
+		expect(BUILDER_SRC).toContain("JSON.stringify([...WORKFLOW_FACADE_NAMES])");
+	});
+
+	it("权威清单声明形态稳定（仓外语法闸按字面数组提取镜像）", () => {
+		expect(STATIC_CHECK_SRC).toMatch(/WORKFLOW_FACADE_NAMES = \[[\s\S]*?\] as const/);
 	});
 });

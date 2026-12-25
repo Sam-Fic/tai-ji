@@ -61,15 +61,13 @@ export interface MessageEffectContext {
    */
   sealStreamingAssistants: (sessionId: string) => void
   /**
-   * 追加 user 消息（Segment[]，ADR-0043）。
-   * 可选 id：提供则气泡沿用该 id，缺省自生成 `u-<uuid>`。保留原 id 消费方 = 送达回执的两分支
-   * 入流（① morph 段 / ② 外来纯文本降级，effects/user-delivery）——重建气泡沿用提交时
-   * clientUuid，使 live 窗口（未刷新，reconcile 仅切入/重试触发）的已送达消息可按
-   * clientUuid 定位（消息撤回入口的结构前提：换号不在映射、不匹配文件末尾标记，撤回
-   * 定位双通道会构造性 miss）。乐观插入（统一提交）不传 id，保持自生成现行为。
+   * 追加 user 消息（Segment[]，ADR-0043）。id 必填 = runtime 受理回执的 messageId（消息域
+   * 重构后领域 id 单一源 = runtime；气泡 id / 待确认层键 / sidecar 主键 / 确认 key 四者
+   * 同源同值）。消费方：统一提交的乐观气泡（受理回执后）与确认链「无气泡则 append」臂
+   * （effects/user-delivery confirmDeliveryOnMessageEnd）。
    * [B1 退役] 前身 queue_update 计数路径（drainN/reconcilePending）已随投递所有权内核删除。
    */
-  appendUser: (sessionId: string, segments: Segment[], id?: string) => string
+  appendUser: (sessionId: string, segments: Segment[], id: string) => string
   /**
    * [W21] 重构 entry 喂 store 内 per-session reducer state（applyEntry）。
    * message_end / tool_call_end 等 entry 载体帧的 handler 经此把实时 feed 喂入与文件重放
@@ -81,18 +79,6 @@ export interface MessageEffectContext {
    * 读 per-session reducer state 的模型基线（最近一条生效 model_change；没有 = undefined）。
    * 派生依赖前置 state 的 entry 不能走「空 state 派生」的 overlay 骨架（effects/entry-overlay.ts
    * 适用前提），handler 用它取到与权威 state 相同的前置基线再派生本条消息。
-  /**
-   * [steer-bubble u0 / D2] per-session
-   * inflight 投递确认计数读写——语义 = **已记为待确认的投递数**（统一提交的乐观气泡其
-   * 确认帧 message_end(user) 未到）。不变式 ≥ 0（decrement 钳制，配额漂移不产生负值），
-   * 正常路径逐投递归零。实现在 store（getInflight 等）。
-   */
-  /** 读 per-session inflight 计数（无记录 = 0）。 */
-  getInflight: (sessionId: string) => number
-  /** inflight -= n（默认 1；message_end(user) 确认 / send 失败回滚）。钳制 ≥ 0，归零删条目。 */
-  decrementInflight: (sessionId: string, n?: number) => void
-  /** inflight 清零（abort（message.complete{aborted}）挂点，D4：确认基线随队列作废）。幂等。 */
-  clearInflight: (sessionId: string) => void
   /**
    * [chat-log T-a2] 回合级在途置位（design.md「回合级在途派生点改源」表）：
    * message.message_start（assistant 占位）→ true；复位统一走 finalizeSession（

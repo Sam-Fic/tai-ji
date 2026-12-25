@@ -10,7 +10,7 @@
  * - ①档 getHistoryFromFilePath：statSync 预检超 READ_PRECHECK_MAX_BYTES（32MB）→
  *   逆序分块读返回最近预算窗口（RECENT_TURNS turns × MAX_BYTES 字节帽双预算）+
  *   truncated 标记（不拒绝——通路的价值就是给内容）。
- *   消费方：getSubagentHistory / getAgentCallHistory（session-records.ts——subagent
+ *   消费方：getSubagentHistory（session-records.ts——subagent
  *   历史恰是巨型 JSONL 高发源）。[u6] getFullHistory（前端「加载更多」）消费方已随
  *   全量通路退役（D4 中期：session.history 游标翻页替代），getHistoryFromFile 包装同点删除。
  * - ②档 tailReadHistory 尾读 fallback：分块扩窗（从尾部按 1MB 块向前扩，凑够
@@ -482,7 +482,7 @@ export function convertWindowEntries(
   const scoped = entries.filter((e) => (e as { type?: unknown }).type !== 'session')
   const last = scoped[scoped.length - 1]
   const leafId = last !== undefined && typeof last.id === 'string' ? last.id : undefined
-  const { messages, entryIds, customDataEntries } = mapSessionEntries(scoped, leafId)
+  const { messages, entryIds } = mapSessionEntries(scoped, leafId)
   const baseline = hasHeader ? undefined : windowModelBaseline(scoped, leafId, windowSource)
   if (baseline !== undefined) {
     messages.unshift({ role: 'modelChange', provider: baseline.provider, modelId: baseline.modelId })
@@ -494,7 +494,7 @@ export function convertWindowEntries(
   //（backfillConvertedSegments 单源复用）。回填先于 endedAt 回填，顺序对齐全量路径
   //（convert → backfill → endTimes）。metadata 缺省 null = 不回填（现状纯文本降级）。
   if (segmentsMetadata) {
-    backfillConvertedSegments(converted, customDataEntries, scoped, segmentsMetadata)
+    backfillConvertedSegments(converted, scoped, segmentsMetadata)
   }
   applyEntryEndTimes(converted, scoped)
   return converted

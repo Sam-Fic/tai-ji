@@ -82,7 +82,7 @@ export const TRAY_BUCKETS: Record<TrayTaskKind, readonly TrayBucketValue[]> = {
 /** bash 分区形态（useBackgroundTasks 的 current；loaded/corrupted/fetchFailed 驱动面板提示条） */
 export type TrayBashPartition = UseBackgroundTasksReturn['current']['value']
 
-/** 单件计数（total = 该 session 该件全量 record 数，供外壳「有历史 dim / 全无隐藏」判定） */
+/** 单件计数（total = 该 session 该件全量子代理数，供外壳「有历史 dim / 全无隐藏」判定） */
 export interface TrayKindCounts {
   running: number
   ended: number

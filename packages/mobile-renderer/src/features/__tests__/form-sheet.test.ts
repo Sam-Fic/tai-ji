@@ -21,7 +21,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import FormSheet from '../FormSheet.vue'
 import FormRequestSection from '../FormRequestSection.vue'
-import { DIALOG_METHODS, DIALOG_METHODS_COVERAGE_LOCK, isDialogMethod } from '../dialog-methods'
+import { DIALOG_METHODS, isDialogMethod } from '../dialog-methods'
 import { i18n } from '../../i18n'
 import type { DialogRequest } from '@taiji/ui/extension-host'
 import PermissionSheet from '../PermissionSheet.vue'
@@ -188,10 +188,6 @@ describe('FormSheet dialog 四型（§6.5 泛化承接）', () => {
 describe('dialog 放行词表（§6.5 单一来源）', () => {
   it('词表 = 四型全集（confirm/select/input/editor），顺序即分发呈现序', () => {
     expect([...DIALOG_METHODS]).toEqual(['confirm', 'select', 'input', 'editor'])
-  })
-
-  it('编译锁在位（shared 扩型时反向穷举检查编译红——运行时锚定其存在防误删）', () => {
-    expect(DIALOG_METHODS_COVERAGE_LOCK).toBe(true)
   })
 
   it('isDialogMethod：四型放行、其余拒收（ERR3 只读降级分支判据）', () => {

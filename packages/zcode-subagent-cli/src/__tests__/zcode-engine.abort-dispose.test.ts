@@ -71,11 +71,11 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     engine: ZcodeEngine,
     workspace: string,
     stateFile: string,
-    taskId: string,
+    subagentId: string,
   ): Promise<{ run: Promise<EngineRunResult_>; controller: AbortController }> {
     const controller = new AbortController();
     const before = sentFrames(stateFile, "session/create").length;
-    const run = engine.run(makeTask({ cwd: workspace }), makeCtx({ taskId, signal: controller.signal }));
+    const run = engine.run(makeTask({ cwd: workspace }), makeCtx({ subagentId, signal: controller.signal }));
     await vi.waitFor(
       () => expect(sentFrames(stateFile, "session/create").length).toBeGreaterThan(before),
       { timeout: 5_000 },
@@ -296,7 +296,7 @@ async function waitForMethod(stateFile: string, method: string, timeoutMs = 5000
 }
 
 function makeDisposeCtx(overrides?: Partial<EngineRunContext>): EngineRunContext {
-  return { taskId: "sa-dispose", ...overrides };
+  return { subagentId: "sa-dispose", ...overrides };
 }
 
 // ============================================================

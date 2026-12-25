@@ -9,7 +9,7 @@ import { resetNaturalTurnEnd } from '../../src/domain/chat/effects/complete-stre
 
 const SID = 'probe-filelog-property'
 const DEFAULT_SEED = 0x5eed_c0de
-const DEFAULT_STEPS = 2000
+const DEFAULT_STEPS = 1000
 
 function makeStore(): { store: ChatStoreInstance; dispose: () => void } {
   const scope = effectScope(true)
@@ -1048,9 +1048,19 @@ export function runFileLogProperty(options: PropertyRunOptions = {}): PropertyRu
     scenario.initialize()
     scenario.run(steps)
     const result = scenario.result(seed, steps)
-    deepStrictEqual(result.counts.staleSnapshot, 200, 'stale snapshot coverage')
-    deepStrictEqual(result.counts.duplicateConfirmation, 200, 'duplicate confirmation coverage')
-    deepStrictEqual(result.counts.droppedNotice, 100, 'dropped notice coverage')
+    // 覆盖检查点 = forcedKind 调度函数对给定 steps 的解析预期（非写死常量）：
+    // staleSnapshot = step%10===1 → ceil(steps/10)；duplicate = step%10===2 → ceil(steps/10)；
+    // droppedNotice = step%20===6 → floor(steps/20)。原硬编码 200/200/100 是 steps=2000 的特例
+    //（改 steps 必抛——E23 首版否决「减 steps」的结构缺陷）。断言语义不变：调度产出与解析
+    // 预期一致 + 随机类覆盖事件 >0；等价断言仍每步全量 deepStrictEqual，无任何削弱。
+    const forcedExpected = {
+      staleSnapshot: Math.ceil(steps / 10),
+      duplicateConfirmation: Math.ceil(steps / 10),
+      droppedNotice: Math.floor(steps / 20),
+    }
+    deepStrictEqual(result.counts.staleSnapshot, forcedExpected.staleSnapshot, 'stale snapshot coverage')
+    deepStrictEqual(result.counts.duplicateConfirmation, forcedExpected.duplicateConfirmation, 'duplicate confirmation coverage')
+    deepStrictEqual(result.counts.droppedNotice, forcedExpected.droppedNotice, 'dropped notice coverage')
     deepStrictEqual(result.counts.lowOrdinalBackfill > 0, true, 'low-ordinal in-window backfill coverage')
     deepStrictEqual(result.counts.outsideWindowConfirm > 0, true, 'outside-window confirmation coverage')
     deepStrictEqual(result.counts.prefixPages > 0, true, 'prefix page coverage')

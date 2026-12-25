@@ -121,11 +121,13 @@ describe("buildEngineModelsPromptAppend（defaultEngine 开关语义）", () => 
 
   it("dynamic:true 且静态目录空的 RemoteEngine → core-aligned 声明段（B1：静态空目录 ≠ 无模型）", () => {
     // 真实 RemoteEngine（非 fake listModels）构造性证明「映射 → 注入」整链：
-    // manifest {dynamic:true, models:[]} 经 listModels 四态映射返回 null（无静态
-    // 枚举侧）→ 走「与主 agent 模型体系一致」声明段，不注入「no credentialed
-    // models」误导文案（该文案会让模型错误拒绝派发，B1 缺陷根因）。
-    // EngineClient 构造纯内存无副作用（spawn 在 ensureConnected），listModels 只读
-    // manifest 注册期快照不触协议——无需连接，也无需清理。
+    // manifest {dynamic:true, models:[]} 经 listModels 四态映射走 union 异步侧（背景
+    // RPC 尝试在同步窄化点被放弃，拒绝由 syncEngineModelList 的 no-op catch 吸收，
+    // 不成 unhandled rejection）→ 同步窄化 null（无静态枚举侧）→ 走「与主 agent 模型
+    // 体系一致」声明段，不注入「no credentialed models」误导文案（该文案会让模型
+    // 错误拒绝派发，B1 缺陷根因）。
+    // EngineClient 构造纯内存无副作用（spawn 在 ensureConnected），本用例无连接断言、
+    // 背景拒绝已吸收——无需连接，也无需清理。
     const client = new EngineClient({
       engineId: "dyn",
       command: process.execPath,

@@ -26,7 +26,7 @@ import type { VueWrapper } from '@vue/test-utils'
 
 /** extension api domain 的 mock 模块体（vi.mock factory 返回值）：
  *  - sendExtensionUIResponse 返 true = 送达（M1 环 3 后 respond 消费 boolean）
- *  - onExtensions 占位导出：[B9 agentcall LRU 联动] stores/chat 装配链把 settings.ts 的
+ *  - onExtensions 占位导出：[B9] stores/chat 装配链把 settings.ts 的
  *    re-export 带进本测试模块图，vitest 对 re-export 绑定按具名导入校验（本套件不消费） */
 export const extensionDomainMocks = {
   sendExtensionUIResponse: vi.fn((): boolean => true),

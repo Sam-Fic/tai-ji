@@ -4,8 +4,8 @@
 //   queued    → 「排队中」+ 取消 × 可点（delivery.cancel）+ 编辑可入
 //   delivering → 「投递中」，取消/编辑钮结构性不在 DOM（§11.4 表：不可取消/不可编辑——
 //               显示与事实一致；P2-3 后生产分支 v-if 同守卫，本测锁生产分支防再度逃逸）
-//   failed    → 「发送未确认」+ 重试钮 → delivery.resync(sid, [clientUuid])（复审 F6 移入）
-//               + 编辑钮禁用态在场不可入（§11.4 表 failed 可编辑：否）
+//   failed    → 「发送未确认」+ 重试钮 → cancel 取回全文 + delivery.submit 同内容重投
+//               （消息域收敛口径）+ 编辑钮禁用态在场不可入（§11.4 表 failed 可编辑：否）
 //   delivered → 不渲染（core deliveryQueueEntries 谓词滤除）；cancelled 不在快照条目状态
 //   词表（DeliveryFrameEntry.state 四值，取消即离场）——两者「不显示」均为结构性保证，
 //   本测以 DOM 负断言锁定。
@@ -16,7 +16,7 @@
 // mobile-queue-sheet-notice 仅条目已离场的契约违规（撤销成功但原文取不回）可达。
 //
 // mock 策略（对齐 v1 queue-strip.test.ts「仅 transport 出口 mock、派生视图经 core 读口直写」
-// 立场）：cancelDelivery / resyncDelivery / peekDelivery 三出口模块级 mock；行派生消费 core
+// 立场）：cancelDelivery / submitDelivery / peekDelivery 三出口模块级 mock；行派生消费 core
 // 派生视图真读口。宿主恒走生产 Sheet 分支（reka teleport 到 body，document.body 查询——
 // model-sheet.test / permission-sheet.test 先例）：plain 测试分支形态退役，防「测试盖 plain、
 // 生产分支守卫逃逸」再度发生（P2-3 教训）。
@@ -30,27 +30,27 @@ import QueueSheet from '../QueueSheet.vue'
 import { i18n } from '../../i18n'
 import { clearQueueEditFor, queueEditAnchorOf, composerInjectionStore } from '../../shell/app-runtime'
 
-const { cancelDeliveryMock, resyncDeliveryMock, peekDeliveryMock } = vi.hoisted(() => ({
+const { cancelDeliveryMock, submitDeliveryMock, peekDeliveryMock } = vi.hoisted(() => ({
   cancelDeliveryMock: vi.fn(),
-  resyncDeliveryMock: vi.fn(),
+  submitDeliveryMock: vi.fn(),
   peekDeliveryMock: vi.fn(),
 }))
 
 vi.mock('@taiji/core/transport/api/domains/chat', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@taiji/core/transport/api/domains/chat')>()
-  return { ...actual, cancelDelivery: cancelDeliveryMock, resyncDelivery: resyncDeliveryMock, peekDelivery: peekDeliveryMock }
+  return { ...actual, cancelDelivery: cancelDeliveryMock, submitDelivery: submitDeliveryMock, peekDelivery: peekDeliveryMock }
 })
 
 const SID = 'sid-queue-strip-v2'
 
 function entry(
-  clientUuid: string,
+  messageId: string,
   state: DeliveryFrameEntry['state'],
   lane: DeliveryFrameEntry['lane'],
-  preview = clientUuid,
+  preview = messageId,
   intent?: DeliveryFrameEntry['intent'],
 ): DeliveryFrameEntry {
-  return { clientUuid, preview, state, lane, ...(intent !== undefined ? { intent } : {}) }
+  return { messageId, preview, state, lane, ...(intent !== undefined ? { intent } : {}) }
 }
 
 /** 写 core 派生视图（state topic last-value 语义：每帧整体替换；W3 迁移后写口 = 单键 replace） */
@@ -89,8 +89,8 @@ function tOf(key: string, params?: Record<string, unknown>): string {
 beforeEach(() => {
   resetChatModuleStateForTest()
   cancelDeliveryMock.mockReset()
-  resyncDeliveryMock.mockReset()
-  peekDeliveryMock.mockReset().mockResolvedValue({ clientUuid: '', found: true, content: '' })
+  submitDeliveryMock.mockReset().mockResolvedValue({ messageId: 'm-new', state: 'queued' as const, lane: 'queued' as const })
+  peekDeliveryMock.mockReset().mockResolvedValue({ messageId: '', found: true, content: '' })
   clearQueueEditFor(SID)
   composerInjectionStore.clearInjection()
 })
@@ -101,7 +101,7 @@ afterEach(() => {
 
 describe('QueueSheet 五态状态机（§6.22 / 验收条款 1）', () => {
   it('queued：行渲染 + 状态徽标「排队中」+ 取消 × 在场可点 → delivery.cancel 透传；timing 徽标缺 intent 回退「—」', async () => {
-    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q1', cancelled: true, content: '排队文本' })
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'q1', cancelled: true, content: '排队文本' })
     setProjection(SID, [entry('q1', 'queued', 'queued', '排队消息甲')])
     const wrapper = await mountSheet()
 
@@ -153,8 +153,8 @@ describe('QueueSheet 五态状态机（§6.22 / 验收条款 1）', () => {
     wrapper.unmount()
   })
 
-  it('failed：状态徽标「发送未确认」+ 重试钮在场可点 → delivery.resync(sid,[uuid]) 透传；编辑钮禁用态在场不可入（§11.4 failed 可编辑：否，点击零副作用）', async () => {
-    resyncDeliveryMock.mockResolvedValue({ sessionId: SID, deduped: [] })
+  it('failed：状态徽标「发送未确认」+ 重试钮在场可点 → cancel 取回全文 + submitDelivery 同内容重投；编辑钮禁用态在场不可入（§11.4 failed 可编辑：否，点击零副作用）', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'x1', cancelled: true, content: '失败消息' })
     setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
     const wrapper = await mountSheet()
 
@@ -174,13 +174,16 @@ describe('QueueSheet 五态状态机（§6.22 / 验收条款 1）', () => {
     expect(retryBtn.text()).toContain(tOf('mobile.queueStrip.retry'))
     await retryBtn.trigger('click')
     await flushPromises()
-    expect(resyncDeliveryMock).toHaveBeenCalledTimes(1)
-    expect(resyncDeliveryMock).toHaveBeenCalledWith(SID, ['x1'])
+    expect(cancelDeliveryMock).toHaveBeenCalledTimes(1)
+    expect(cancelDeliveryMock).toHaveBeenCalledWith(SID, 'x1')
+    // 同内容重投（runtime 生成新 messageId = 新消息，UI 不承诺幂等）
+    expect(submitDeliveryMock).toHaveBeenCalledTimes(1)
+    expect(submitDeliveryMock).toHaveBeenCalledWith(SID, '失败消息', undefined, undefined)
     wrapper.unmount()
   })
 
-  it('failed 重试 RPC 失败 → 条目级错误行（就近 §9.2.6，不静默），重试钮恢复可点', async () => {
-    resyncDeliveryMock.mockRejectedValue(new Error('ws down'))
+  it('failed 重试 cancel 失败 → 条目级错误行（就近 §9.2.6，不静默），重试钮恢复可点', async () => {
+    cancelDeliveryMock.mockRejectedValue(new Error('ws down'))
     setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
     const wrapper = await mountSheet()
 
@@ -190,23 +193,24 @@ describe('QueueSheet 五态状态机（§6.22 / 验收条款 1）', () => {
     const row = rowsOf()[0]!
     const errLine = row.get('[data-testid="mobile-queue-row-error"]')
     expect(errLine.attributes('role')).toBe('alert')
-    expect(errLine.text()).toBe(tOf('mobile.queueStrip.resyncFailed', { msg: 'ws down' }))
+    expect(errLine.text()).toBe(tOf('mobile.queueStrip.retryFailed', { msg: 'ws down' }))
     // 失败后重试钮恢复（aria-disabled 翻回 false——可重试）
     expect(row.get('[data-testid="mobile-queue-retry"]').attributes('aria-disabled')).toBe('false')
     wrapper.unmount()
   })
 
-  it('重试在途防重入：resyncing 期重复点击只走一次 RPC', async () => {
-    let resolveRpc!: (v: { sessionId: string; deduped: string[] }) => void
-    resyncDeliveryMock.mockImplementation(() => new Promise((resolve) => (resolveRpc = resolve)))
+  it('重试在途防重入：retrying 期重复点击只走一次 cancel+submit 编排', async () => {
+    let resolveRpc!: (v: { messageId: string; cancelled: boolean; content?: string }) => void
+    cancelDeliveryMock.mockImplementation(() => new Promise((resolve) => (resolveRpc = resolve)))
     setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
     const wrapper = await mountSheet()
 
     await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
     await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
-    expect(resyncDeliveryMock).toHaveBeenCalledTimes(1)
-    resolveRpc({ sessionId: SID, deduped: [] })
+    expect(cancelDeliveryMock).toHaveBeenCalledTimes(1)
+    resolveRpc({ messageId: 'x1', cancelled: true, content: '失败消息' })
     await flushPromises()
+    expect(submitDeliveryMock).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 
@@ -268,7 +272,7 @@ describe('QueueSheet 取消失败三分支（§3.4 失败域拆分 + §9.2.6 就
   })
 
   it('不可撤（cancelled=false 无 reason）：条目级错误行 cancelUnavailable 文案，不回填草稿', async () => {
-    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false })
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'q9', cancelled: false })
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
     const wrapper = await mountSheet()
 
@@ -283,7 +287,7 @@ describe('QueueSheet 取消失败三分支（§3.4 失败域拆分 + §9.2.6 就
   })
 
   it('不可撤（cancelled=false 带 reason）：reason 入条目级错误行', async () => {
-    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: false, reason: 'already delivering' })
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'q9', cancelled: false, reason: 'already delivering' })
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
     const wrapper = await mountSheet()
 
@@ -297,7 +301,7 @@ describe('QueueSheet 取消失败三分支（§3.4 失败域拆分 + §9.2.6 就
   })
 
   it('cancelled=true 但回执文本缺失/空白（契约违规）：条目已离场无处就近 → Sheet 级残留提示出声，不静默回空草稿', async () => {
-    cancelDeliveryMock.mockResolvedValue({ clientUuid: 'q9', cancelled: true, content: '   ' })
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'q9', cancelled: true, content: '   ' })
     setProjection(SID, [entry('q9', 'queued', 'queued', '排队消息')])
     const wrapper = await mountSheet()
 
@@ -315,7 +319,7 @@ describe('QueueSheet 取消失败三分支（§3.4 失败域拆分 + §9.2.6 就
 
 describe('QueueSheet 行内编辑（chat-flow-consistency D6：锚定 + peek 预填 + 放弃/离场解除）', () => {
   it('点编辑钮：peek 全文 → composerInjection 注入预填 + 编辑提示条在场（锚定登记）', async () => {
-    peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: true, content: '条目全文' })
+    peekDeliveryMock.mockResolvedValue({ messageId: 'e1', found: true, content: '条目全文' })
     setProjection(SID, [entry('e1', 'queued', 'queued', '条目预览')])
     const wrapper = await mountSheet()
 
@@ -330,7 +334,7 @@ describe('QueueSheet 行内编辑（chat-flow-consistency D6：锚定 + peek 预
   })
 
   it('conflict 拦截：已锚定 e1 时点 e2 → editConflict 提示，锚定不换', async () => {
-    peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: true, content: '全文一' })
+    peekDeliveryMock.mockResolvedValue({ messageId: 'e1', found: true, content: '全文一' })
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一'), entry('e2', 'queued', 'queued', '预览二')])
     const wrapper = await mountSheet()
 
@@ -368,7 +372,7 @@ describe('QueueSheet 行内编辑（chat-flow-consistency D6：锚定 + peek 预
   })
 
   it('peek 回执 found=false / 空文本（条目已离场）：editGone + 锚定解除', async () => {
-    peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: false })
+    peekDeliveryMock.mockResolvedValue({ messageId: 'e1', found: false })
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一')])
     const wrapper = await mountSheet()
 
@@ -383,7 +387,7 @@ describe('QueueSheet 行内编辑（chat-flow-consistency D6：锚定 + peek 预
   })
 
   it('放弃编辑（提示条按钮）：锚定解除 + 提示条消失（草稿文本保留——放弃的是保位意图）', async () => {
-    peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: true, content: '条目全文' })
+    peekDeliveryMock.mockResolvedValue({ messageId: 'e1', found: true, content: '条目全文' })
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一')])
     const wrapper = await mountSheet()
 
@@ -400,7 +404,7 @@ describe('QueueSheet 行内编辑（chat-flow-consistency D6：锚定 + peek 预
   })
 
   it('条目离场自动解除（Q3 帧驱动 watch）：锚定条目从快照消失 → 锚定清空 + 提示条消失', async () => {
-    peekDeliveryMock.mockResolvedValue({ clientUuid: 'e1', found: true, content: '条目全文' })
+    peekDeliveryMock.mockResolvedValue({ messageId: 'e1', found: true, content: '条目全文' })
     setProjection(SID, [entry('e1', 'queued', 'queued', '预览一')])
     const wrapper = await mountSheet()
 
@@ -414,6 +418,94 @@ describe('QueueSheet 行内编辑（chat-flow-consistency D6：锚定 + peek 预
 
     expect(queueEditAnchorOf(SID)).toBeNull()
     expect(bodyEl('mobile-queue-edit-banner')).toBeNull()
+    wrapper.unmount()
+  })
+})
+
+// 重试编排分支补全（消息域收敛口径）：cancel 拒绝 / 全文缺失 / 重投失败 / 错误清场 /
+// 键盘路径。行级错误就近条目（§9.2.6），Sheet 级 notice 仅条目已离场契约违规可达。
+describe('QueueSheet 重试编排分支（cancel + submitDelivery 两步）', () => {
+  it('重试 cancel 拒绝（cancelled=false 带 reason）→ 行级错误 cancelUnavailableWithReason，零重投', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'x1', cancelled: false, reason: 'busy' })
+    setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
+    const wrapper = await mountSheet()
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(submitDeliveryMock).not.toHaveBeenCalled()
+    expect(rowsOf()[0]!.get('[data-testid="mobile-queue-row-error"]').text()).toBe(
+      tOf('mobile.queueStrip.cancelUnavailableWithReason', { reason: 'busy' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('重试撤销成功但全文取回为空 → Sheet 级 notice restoreContentMissing（契约违规不静默），零重投', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'x1', cancelled: true, content: '   ' })
+    setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
+    const wrapper = await mountSheet()
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(submitDeliveryMock).not.toHaveBeenCalled()
+    expect(bodyEl('mobile-queue-sheet-notice')!.textContent).toBe(tOf('mobile.queueStrip.restoreContentMissing'))
+    wrapper.unmount()
+  })
+
+  it('重试重投失败 → 失败条目已移除、全文回草稿兜底（内容不丢）+ 行级错误 retryFailed', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'x1', cancelled: true, content: '要保住的内容' })
+    submitDeliveryMock.mockRejectedValue(new Error('ws down'))
+    setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
+    const wrapper = await mountSheet()
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(submitDeliveryMock).toHaveBeenCalledWith(SID, '要保住的内容', undefined, undefined)
+    // 全文回草稿兜底（composerInjection 通道）
+    expect(composerInjectionStore.pendingInjection.value?.text).toBe('要保住的内容')
+    expect(rowsOf()[0]!.get('[data-testid="mobile-queue-row-error"]').text()).toBe(
+      tOf('mobile.queueStrip.retryFailed', { msg: 'ws down' }),
+    )
+    wrapper.unmount()
+  })
+
+  it('行级错误清场：失败残留 → 再次重试成功清除（错误键不跨重试残留）', async () => {
+    cancelDeliveryMock
+      .mockResolvedValueOnce({ messageId: 'x1', cancelled: false, reason: 'busy' })
+      .mockResolvedValueOnce({ messageId: 'x1', cancelled: true, content: '全文' })
+    setProjection(SID, [entry('x1', 'failed', 'queued', '失败消息')])
+    const wrapper = await mountSheet()
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+    expect(rowsOf()[0]!.find('[data-testid="mobile-queue-row-error"]').exists()).toBe(true)
+
+    await rowsOf()[0]!.get('[data-testid="mobile-queue-retry"]').trigger('click')
+    await flushPromises()
+    expect(rowsOf()[0]!.find('[data-testid="mobile-queue-row-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('键盘路径：retry / cancel / edit 的 keydown.enter 与 click 同编排', async () => {
+    cancelDeliveryMock.mockResolvedValue({ messageId: 'id-in', cancelled: true, content: '全文' })
+    peekDeliveryMock.mockResolvedValue({ messageId: 'q1', found: true, content: '条目全文' })
+    setProjection(SID, [entry('q1', 'queued', 'queued', '排队甲'), entry('x1', 'failed', 'queued', '失败乙')])
+    const wrapper = await mountSheet()
+
+    const rows = rowsOf()
+    await rows[1]!.get('[data-testid="mobile-queue-retry"]').trigger('keydown.enter')
+    await flushPromises()
+    expect(cancelDeliveryMock).toHaveBeenCalledWith(SID, 'x1')
+
+    await rows[0]!.get('[data-testid="mobile-queue-cancel"]').trigger('keydown.enter')
+    await flushPromises()
+    expect(cancelDeliveryMock).toHaveBeenCalledWith(SID, 'q1')
+
+    await rows[0]!.get('[data-testid="mobile-queue-edit"]').trigger('keydown.enter')
+    await flushPromises()
+    expect(peekDeliveryMock).toHaveBeenCalledWith(SID, 'q1')
     wrapper.unmount()
   })
 })

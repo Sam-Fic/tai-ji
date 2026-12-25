@@ -10,7 +10,7 @@
  * engine_open 的 launch 字段：契约 SSOT = core transport/types.ts 的 EngineLaunchSpec
  * （core 包 exports 未暴露该 deep path，runtime 以结构镜像承载——不 value import 该
  * deep path；runtime 对 core 的运行时消费限于 barrel 与语义子入口）。设计 §3.4.3 帧表把 engineId/
- * rootSessionId/parentRecordId/depth 列在顶层、§3.4.3 launch spec 接口将其收在 launch
+ * mainSessionId/parentSubagentId/depth 列在顶层、§3.4.3 launch spec 接口将其收在 launch
  * 内——解析取「launch 权威 + 顶层同名字段存在即覆盖」的并集读法，两种写法均可解析。
  */
 import { isRecord } from '@taiji/shared/record-guards'
@@ -65,16 +65,16 @@ export type EngineLaunchSpecWire = {
   args: string[]
   cwd: string
   envPrefixes: string[]
-  rootSessionId: string
-  parentRecordId?: string
+  mainSessionId: string
+  parentSubagentId?: string
   depth?: number
   /**
-   * 本通道的自申报 record id（可选 wire 扩展，设计帧表未列）：channel 树的父链挂点——
-   * 嵌套通道以 parentRecordId 指向父通道的 recordId 建树（递归收割的登记面）。缺省
+   * 本通道的自申报子代理 id（可选 wire 扩展，设计帧表未列）：channel 树的父链挂点——
+   * 嵌套通道以 parentSubagentId 指向父通道的 subagentId 建树（递归收割的登记面）。缺省
    * null：该通道无树挂点，收割依赖进程组 + 连接 fan-out 的结构性保证（嵌套 task pi
    * 死亡必关其连接）。
    */
-  recordId?: string
+  subagentId?: string
 }
 
 export type ControlHelloFrame = {
@@ -130,16 +130,16 @@ function isLaunchSpecShape(value: unknown): value is EngineLaunchSpecWire {
     && typeof value.cwd === 'string' && value.cwd.length > 0
     && isStringArray(value.args)
     && isStringArray(value.envPrefixes)
-    && typeof value.rootSessionId === 'string' && value.rootSessionId.length > 0
+    && typeof value.mainSessionId === 'string' && value.mainSessionId.length > 0
 }
 
 /** 顶层同名字段覆盖（§3.4.3 帧表写法兼容；不改变 launch 权威读法）。 */
 function mergeLaunchAliases(frame: Record<string, unknown>, launch: EngineLaunchSpecWire): EngineLaunchSpecWire {
   const merged = { ...launch }
-  if (typeof frame.rootSessionId === 'string' && frame.rootSessionId.length > 0) merged.rootSessionId = frame.rootSessionId
-  if (typeof frame.parentRecordId === 'string' && frame.parentRecordId.length > 0) merged.parentRecordId = frame.parentRecordId
+  if (typeof frame.mainSessionId === 'string' && frame.mainSessionId.length > 0) merged.mainSessionId = frame.mainSessionId
+  if (typeof frame.parentSubagentId === 'string' && frame.parentSubagentId.length > 0) merged.parentSubagentId = frame.parentSubagentId
   if (typeof frame.depth === 'number') merged.depth = frame.depth
-  if (typeof frame.recordId === 'string' && frame.recordId.length > 0) merged.recordId = frame.recordId
+  if (typeof frame.subagentId === 'string' && frame.subagentId.length > 0) merged.subagentId = frame.subagentId
   return merged
 }
 

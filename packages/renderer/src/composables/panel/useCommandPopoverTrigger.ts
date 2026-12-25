@@ -69,7 +69,7 @@ export interface CommandSelectPayload {
   sessionId?: string
   /** session 路：显示 label（人可读标题，chip 展示用） */
   label?: string
-  /** subagent 路：选中 record id；「新建」项为空串（语义由上层定） */
+  /** subagent 路：选中子代理 id；「新建」项为空串（语义由上层定） */
   subagentId?: string
   /** subagent 路：短标签；「新建」项为空串 */
   slug?: string
@@ -395,9 +395,9 @@ export function useCommandPopoverTrigger(
       const slug = payload.slug || ''
       const subagentId = payload.subagentId || ''
       if (subagentId) {
-        // 既有 record 引用（D3 顺带发现 2 收尾裁决：消费契约 = 按 subagentId 引用——
+        // 既有子代理引用（D3 顺带发现 2 收尾裁决：消费契约 = 按 subagentId 引用——
         // 与发送链分流判据同键）。显示名与候选行同口径 slug || subagentId；「新任务」
-        // 占位文案仅属新建项，不再顶替缺 slug record 的 chip 显示（directive 派发
+        // 占位文案仅属新建项，不再顶替缺 slug 子代理的 chip 显示（directive 派发
         // record agent/slug 可缺省，顶占位会让用户看到「@新任务」却实际定向旧任务）。
         inputRef.value?.insertSubagentChip(subagentId, slug || subagentId)
       } else {
