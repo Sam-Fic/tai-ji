@@ -33,7 +33,7 @@
 
 实施顺序「根治 > 取证 > 自愈」（防掩盖原则）：阶段一 E2（extension 遏制）+ E6（资源治理）→ 阶段二 E1（登记基建）+ E7（诊断导出）→ 阶段三 E3（pi respawn）+ E4（renderer 自愈）+ E5（看门狗滚动重启）。
 
-**交付状态（2026-09-13 核实）**：E1-E7 全部已交付——机制锚点：`packages/runtime/src/infra/crash-log.ts` + `packages/shared/src/crash-log-schema.ts`（E1）、ext-guards 检查原语（E2）、`packages/runtime/src/services/session/pi-respawn.ts`（E3）、main 进程 render-process-gone 崩溃恢复（E4，`window-factory-crash-recovery.test.ts`）、`packages/runtime/src/infra/watchdog.ts` + `services/session/rolling-restart.ts` + `runtime-checkpoint.ts`（E5）、tee 轮转 + `infra/mem-pressure.ts`（E6）、诊断导出（E7）。技术方案细节与武装门控（C-proc-19）见 [crash-forensics-and-watchdog.md](crash-forensics-and-watchdog.md)。
+**交付状态（2026-09-13 核实）**：E1-E7 全部已交付——机制锚点：`packages/runtime/src/infra/crash-log.ts` + `packages/shared/src/crash-log-schema.ts`（E1）、ext-guards 检查原语（E2）、`packages/runtime/src/services/session/pi-respawn.ts`（E3）、main 进程 render-process-gone 崩溃恢复（E4，`window-factory.test.ts` 崩溃链节）、`packages/runtime/src/infra/watchdog.ts` + `services/session/rolling-restart.ts` + `runtime-checkpoint.ts`（E5）、tee 轮转 + `infra/mem-pressure.ts`（E6）、诊断导出（E7）。技术方案细节与武装门控（C-proc-19）见 [crash-forensics-and-watchdog.md](crash-forensics-and-watchdog.md)。
 
 ## 附录：与既有文档的关系
 
