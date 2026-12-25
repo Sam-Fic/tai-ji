@@ -34,7 +34,6 @@
   "exclude": [
     "src/__tests__/chat-panel-bundle.test.ts",
     "src/__tests__/chat-store-reset.test.ts",
-    "src/__tests__/components/MessageStream-truncated-bar.test.ts",
     "src/__tests__/components/background-task-detail-panel.test.ts",
     "src/__tests__/components/plan-docs-panel.test.ts",
     "src/__tests__/composables/composable-logic-bundle.test.ts",
@@ -54,7 +53,6 @@
     "src/__tests__/effects/use-virtua-follow.test.ts",
     "src/__tests__/helpers/reka-ui-slim.ts",
     "src/__tests__/landing-terminal-traffic.test.ts",
-    "src/__tests__/lib/ipc.test.ts",
     "src/__tests__/new-task/flow-integration.test.ts",
     "src/__tests__/new-task/landing.test.ts",
     "src/__tests__/panel/command-popover-landing.test.ts",

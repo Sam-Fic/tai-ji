@@ -14,6 +14,15 @@ const isCoverageRun = process.argv.includes('--coverage')
 export default taijiTestConfig({
   test: {
     environment: 'happy-dom',
+    // vmThreads：每文件新 happy-dom Window + 新 VM 上下文 + 新模块求值，worker 线程按文件复用
+    // （vitest 对 vm 池强制 isolate=false）。CPU −48%（plain 口径交错配对均值 140.4 → 73.2 s；
+    // runner 口径 threads mw2 → vmThreads mw2 113 → 62 s）。代价：峰值 RSS ×6–9（6.9–10.6 GB，
+    // 按文件滞留 ≈40–70 MB/文件/worker，与 worker 数无关）——worker isolate 默认堆上限 4288 MB
+    // 在 ≈81 文件/worker（mw2）下 OOM，唯一杠杆是进程级 NODE_OPTIONS（package.json test 脚本前缀，
+    // worker 继承；`poolOptions.vmThreads.execArgv` 被 Node 拒绝、`memoryLimit` 按 heapUsed 判定
+    // 不触发回收——两者都不要写进这里）。realm 分裂（每文件新 realm）的测试写法规则见实操手册
+    // docs/testing/test-duration-optimization.md「vm 池 realm 规则」。
+    pool: 'vmThreads',
     // 默认档排除挂载渲染重型测试（round6 Wave2 范围收缩）：清单来自
     // docs/testing/domain-map.json 单一权威源（本模块只派生，不持清单），
     // 域触发档（TAIJI_TEST_DOMAIN 由 scripts/run-domain-tests.mjs 设置）不排除，
@@ -23,7 +32,14 @@ export default taijiTestConfig({
     exclude: isCoverageRun
       ? [...configDefaults.exclude]
       : [...configDefaults.exclude, ...loadDomainExclusions(__dirname, 'packages/renderer/')],
-    setupFiles: ['./src/__tests__/vitest-i18n-setup.ts', './src/__tests__/vitest-settings-transport-setup.ts'],
+    // 第一项 = vm 池垫片（文件头写明为什么）：happy-dom Window 的 12 个只读访问器在 VM 下不可被
+    // 测试赋值覆盖（forks 下 populateGlobal 的 overrideObject 语义），自有层 + BrowserWindow.prototype
+    // 层都补 setter；非 vm 池自判 no-op。必须排在其他用户 setup 之前。
+    setupFiles: [
+      './src/__tests__/vitest-vm-window-overrides-setup.ts',
+      './src/__tests__/vitest-i18n-setup.ts',
+      './src/__tests__/vitest-settings-transport-setup.ts',
+    ],
     // locale 图预注入（见 vitest-locale-global-setup.ts 文件头）：每 vitest 进程
     // import 一次 zh-CN locale 并 provide，i18n setup 每 file 只付 inject 成本。
     // factory 的防线 globalSetup 排最前，本项追后在后，均在 worker 派生前执行。
