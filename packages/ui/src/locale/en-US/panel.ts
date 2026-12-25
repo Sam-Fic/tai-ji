@@ -664,6 +664,8 @@ export default {
     autoRefreshFailed: 'Auto-refresh failed — refresh manually',
     refresh: 'Refresh',
     commentMode: 'Comment mode',
+    commentModeUnavailable: 'Unavailable until the artifact bridge negotiates',
+    pickFailed: 'Element pick failed ({reason}); comment mode exited',
     sendToAgent: 'Send to agent',
     switchArtifact: 'Switch artifact',
     draftPlaceholder: 'Write a comment…',

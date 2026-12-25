@@ -16,7 +16,7 @@
  * 被刷新函数自捕获为 listError，不影响断言面）。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { defineComponent, h, nextTick, reactive } from 'vue'
+import { defineComponent, h, nextTick, onMounted, reactive } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import type { AnchorResolveItem, AnchorSelection, ArtifactKey, ArtifactRef, CommentThread, ThreadView } from '@zhushanwen/extension-protocol'
 import { registerArtifactRenderer } from '../registry'
@@ -132,6 +132,136 @@ describe('ArtifactPane 刷新（BR3 只导航一次）', () => {
     await flushPromises()
     expect(reloadSpy).toHaveBeenCalledTimes(1)
     expect(writableArtifactPartition(SID)!.listLoading).toBe(false)
+  })
+})
+
+// ======================================================================
+// 评论模式持续拾取（armPick 循环）+ 激活态视觉 + 失败显式出声
+// ======================================================================
+const pickSpy = vi.fn()
+const cancelPickSpy = vi.fn()
+let pickResolvers: Array<(selection: AnchorSelection) => void> = []
+let pickRejects: Array<(e: Error) => void> = []
+let pickErrorCodes: string[] = []
+let pickSeq = 0
+
+const FakePickRenderer = defineComponent({
+  name: 'FakePickRenderer',
+  emits: ['bridge-ready'],
+  setup(_, { emit, expose }) {
+    expose({
+      pick: (): Promise<AnchorSelection> => {
+        pickSpy()
+        return new Promise((resolve, reject) => {
+          pickResolvers.push(resolve)
+          pickRejects.push(reject)
+        })
+      },
+      cancelPick: (): void => cancelPickSpy(),
+      highlight: (): void => {},
+      reload: (): void => {},
+    })
+    onMounted(() => emit('bridge-ready', true))
+    return () => h('div', { 'data-testid': 'fake-pick-renderer' }, [
+      h('button', { 'data-testid': 'fake-bridge-up', onClick: () => emit('bridge-ready', true) }),
+      h('button', { 'data-testid': 'fake-bridge-down', onClick: () => emit('bridge-ready', false) }),
+      h('button', {
+        'data-testid': 'fake-pick-resolve',
+        onClick: () => {
+          const seq = ++pickSeq
+          pickResolvers.shift()?.({ anchorId: `a-${seq}`, anchor: { kind: 'element', selector: `#sel-${seq}` } })
+        },
+      }),
+      h('button', {
+        'data-testid': 'fake-pick-reject',
+        onClick: () => {
+          pickRejects.shift()?.(new Error(pickErrorCodes.shift() ?? 'boom'))
+        },
+      }),
+    ])
+  },
+})
+
+registerArtifactRenderer({ kind: 'html-pick-fixture', anchorKinds: ['element'], component: FakePickRenderer })
+
+function seedPickPartition(): void {
+  const p = writableArtifactPartition(SID)!
+  p.artifacts = [{ ...KEY, kind: 'html-pick-fixture', revision: 'r1' }] as unknown as ArtifactRef[]
+  p.listLoaded = true
+  p.threads = []
+  p.viewStates.clear() // 防跨用例草稿恢复（unmount 存槽 → 下次 mount 恢复开态）
+}
+
+describe('ArtifactPane 评论模式持续拾取（armPick 循环）', () => {
+  beforeEach(() => {
+    pickSpy.mockClear()
+    cancelPickSpy.mockClear()
+    pickResolvers = []
+    pickRejects = []
+    pickErrorCodes = []
+    pickSeq = 0
+    seedPickPartition()
+  })
+
+  async function mountPickPane() {
+    const wrapper = mount(ArtifactPane, { props: { artifactKey: KEY, sessionId: SID } })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('拾取成功后自动重新武装：第二次 resolve 直接替换草稿，无需再点按钮', async () => {
+    const wrapper = await mountPickPane()
+    const btn = () => wrapper.find('[data-testid="artifact-comment-mode"]')
+    await btn().trigger('click')
+    expect(pickSpy).toHaveBeenCalledTimes(1)
+    // 激活态 = accent 实底（与 ghost 的 hover 态视觉可辨，替代旧 bg-surface-hover 同色混淆）
+    expect(btn().classes()).toContain('bg-accent')
+    // 第一次拾取成功 → 草稿出现 + 立即重新武装（循环继续，模式不变）
+    await wrapper.find('[data-testid="fake-pick-resolve"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="artifact-comment-draft"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="artifact-comment-draft-anchor"]').text()).toContain('#sel-1')
+    expect(pickSpy).toHaveBeenCalledTimes(2)
+    // 第二次拾取（点组件 #2）→ 草稿替换为新锚点 + 再次重新武装
+    await wrapper.find('[data-testid="fake-pick-resolve"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="artifact-comment-draft-anchor"]').text()).toContain('#sel-2')
+    expect(pickSpy).toHaveBeenCalledTimes(3)
+    // 切 OFF：取消拾取、不再武装、激活态回落
+    await btn().trigger('click')
+    expect(cancelPickSpy).toHaveBeenCalledTimes(1)
+    expect(btn().classes()).not.toContain('bg-accent')
+    wrapper.unmount()
+  })
+
+  it('未知拾取失败显式出声：错误条渲染原因码 + 模式退出（失败显式上报原则）', async () => {
+    const wrapper = await mountPickPane()
+    await wrapper.find('[data-testid="artifact-comment-mode"]').trigger('click')
+    pickErrorCodes.push('boom')
+    await wrapper.find('[data-testid="fake-pick-reject"]').trigger('click')
+    await flushPromises()
+    const strip = wrapper.find('[data-testid="artifact-pick-error"]')
+    expect(strip.exists()).toBe(true)
+    expect(strip.text()).toContain('boom')
+    expect(wrapper.find('[data-testid="artifact-comment-mode"]').classes()).not.toContain('bg-accent')
+    wrapper.unmount()
+  })
+
+  it('控制流拒绝（bridge_reset）静默：模式保持，桥恢复后 watch 自动补武装', async () => {
+    const wrapper = await mountPickPane()
+    await wrapper.find('[data-testid="artifact-comment-mode"]').trigger('click')
+    expect(pickSpy).toHaveBeenCalledTimes(1)
+    pickErrorCodes.push('bridge_reset')
+    await wrapper.find('[data-testid="fake-pick-reject"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="artifact-pick-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="artifact-comment-mode"]').classes()).toContain('bg-accent')
+    // 桥下行（reset 边沿）→ 恢复（hello 再协商）：bridgeReady watch 补武装
+    await wrapper.find('[data-testid="fake-bridge-down"]').trigger('click')
+    await wrapper.find('[data-testid="fake-bridge-up"]').trigger('click')
+    await flushPromises()
+    expect(pickSpy).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
   })
 })
 
@@ -547,6 +677,7 @@ type PanelProps = {
   views: Record<string, ThreadView>
   commentError: { code: string; recover: string } | null
   executeError: { code: string; recover: string; at: number; seq: number } | null
+  pickError: string | null
   draftSelection: AnchorSelection | null
   draftBody: string
   anchorBadges: Record<string, string>
@@ -581,6 +712,7 @@ function mountPanel(overrides: Partial<PanelProps> = {}): ReturnType<typeof moun
     threads: [makeThread_m1('th-1')],
     views: { 'th-1': makeView() } as Record<string, ThreadView>,    commentError: null,
     executeError: null,
+    pickError: null,
     draftSelection: null,
     draftBody: '',
     anchorBadges: {},
