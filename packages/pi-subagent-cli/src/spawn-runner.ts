@@ -649,6 +649,32 @@ function resolveTerminalErrorFact(runEnd: RunEndState, params: SpawnRunParams): 
  * 违约，进程仍活，run 终态在此合成）> 停因事实（收尾边沿 / 取消竞窗补落，死因事实
  * 优先于推断与裸退出码）> 未解释空回合（失联推断）> 退出码裸文案。
  */
+/** [pending-hold] 预算耗尽事实位 → 失败文案（undefined = 非预算耗尽形态）。文案带可操作恢复指引；数值细节在 failure.budget 结构化承载。 */
+function describeBudgetExhaustion(runEnd: RunEndState): string | undefined {
+  if (runEnd.turnBudgetExhausted !== true) return undefined;
+  const budget = runEnd.turnBudgetExhaustion;
+  return (
+    `turn budget exhausted${budget !== undefined ? ` (used ${budget.used} of limit ${budget.limit})` : ""}: ` +
+    "the round hit maxTurns while background tasks were pending; recover by resuming the subagent with a follow-up message"
+  );
+}
+
+/** [§3.3.1 P4] 未解释空回合判定（无 settled 快照、无被接管标记、零回合工作证据）。 */
+function isUnexplainedEmptyExit(
+  record: ReturnType<typeof createReplayRecord>,
+  runEnd: RunEndState,
+  exitCode: number,
+  ackFailure: PromptAckResult | undefined,
+): boolean {
+  return (
+    exitCode === 0 &&
+    ackFailure === undefined &&
+    runEnd.settledTurnCount === undefined &&
+    runEnd.promptHandledNoRun !== true &&
+    recordHasNoWork(record)
+  );
+}
+
 function deriveRunVerdict(
   record: ReturnType<typeof createReplayRecord>,
   runEnd: RunEndState,
@@ -661,32 +687,15 @@ function deriveRunVerdict(
   // 128+signo 收割口径）。文案优先序在 ackFailure 之后：送达失败是「为什么杀」的
   // 既有契约事实（S7/S7b 锁定），kill 失败是其后的杀链违约。
   const killFailed = runEnd.killFailed;
-  const unexplainedEmptyExit =
-    exitCode === 0 &&
-    ackFailure === undefined &&
-    runEnd.settledTurnCount === undefined &&
-    runEnd.promptHandledNoRun !== true &&
-    recordHasNoWork(record);
-  // [pending-hold] 预算耗尽事实位在场 = harness 主动终结（limiter SIGKILL 直杀，
-  // exit 码是杀链后果非完成证据）——held 窗拉长后该形态可达（唤醒轮撞 maxTurns，
-  // endedCleanly 是 held 轮遗留的 true），不归 success（旧行为该形态不可达，门对
-  // 既有路径零影响）。
-  const budgetExhausted = runEnd.turnBudgetExhausted === true;
+  const unexplainedEmptyExit = isUnexplainedEmptyExit(record, runEnd, exitCode, ackFailure);
+  const budgetFailure = describeBudgetExhaustion(runEnd);
   const success =
-    exitCode === 0 && ackFailure === undefined && killFailed === undefined && terminalErrorFact === undefined && !budgetExhausted && !unexplainedEmptyExit;
+    exitCode === 0 && ackFailure === undefined && killFailed === undefined && terminalErrorFact === undefined && budgetFailure === undefined && !unexplainedEmptyExit;
   if (success) return { success, error: undefined };
   if (ackFailure !== undefined) return { success, error: describePromptAckFailure(ackFailure) };
   if (killFailed !== undefined) return { success, error: describeKillFailure(killFailed) };
   if (terminalErrorFact !== undefined) return { success, error: terminalErrorFact.errorMessage };
-  if (budgetExhausted) {
-    const budget = runEnd.turnBudgetExhaustion;
-    return {
-      success,
-      error:
-        `turn budget exhausted${budget !== undefined ? ` (used ${budget.used} of limit ${budget.limit})` : ""}: ` +
-        "the round hit maxTurns while background tasks were pending; recover by resuming the subagent with a follow-up message",
-    };
-  }
+  if (budgetFailure !== undefined) return { success, error: budgetFailure };
   if (unexplainedEmptyExit) {
     return {
       success,
