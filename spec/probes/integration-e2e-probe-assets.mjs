@@ -1,6 +1,6 @@
 import { check, finish, read } from './_assert.mjs'
 
-const ps = read('packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts')
+const ps = read('packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts')
 check('PS-26 探针不再读 msg-id-mapper.ts', !ps.includes('msg-id-mapper'))
 const c08 = read('scripts/probes/edit-resend/c08-real-pi-identity.mjs')
 check('edit-resend 探针不再断言 taiji.client-msg-id 映射', !c08.includes('client-msg-id'))

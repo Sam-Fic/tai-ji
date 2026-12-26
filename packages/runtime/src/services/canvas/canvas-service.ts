@@ -31,8 +31,9 @@
  *   同源同值——同一事件回执），payload 携带归属 sessionId。回推派发（client.prompt）
  *   不在本单元（U3 transport）。
  */
-import { existsSync, mkdirSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { parseJsonl } from '../../utils/jsonl.js'
 import {
   ACTION_EVENT_MAP,
   canvasError,
@@ -50,7 +51,7 @@ import {
 } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionCanvasesDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import { randomUuid } from '@taiji/core/utils/random-uuid'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import {
   CanvasDomainError,
   applyCreate,
@@ -220,7 +221,7 @@ export class CanvasService {
     }
     const canvasId = applied.state.canvasId
     this.owners.set(canvasId, ownerSessionId)
-    mkdirSync(this.canvasDir(ownerSessionId, canvasId), { recursive: true })
+    ensureDir(this.canvasDir(ownerSessionId, canvasId))
     const persisted = this.persistEvents(ownerSessionId, canvasId, this.withOwner(applied.state, ownerSessionId), applied.events, 0)
     this.states.set(canvasId, persisted.state)
     this.lastSeq.set(canvasId, persisted.seqEnd)
@@ -387,7 +388,7 @@ export class CanvasService {
       lines.push(`${JSON.stringify({ seq, eventId, ...body } satisfies CanvasPersistedEvent)}\n`)
     }
     try {
-      mkdirSync(this.canvasDir(ownerSessionId, canvasId), { recursive: true })
+      ensureDir(this.canvasDir(ownerSessionId, canvasId))
       appendFileSync(this.eventsPath(ownerSessionId, canvasId), lines.join(''), 'utf-8')
     } catch (e: unknown) {
       // 权威写入失败：内存不得超前磁盘——摘除内存镜像（下次查询从磁盘重载），错误上抛。
@@ -431,7 +432,8 @@ export class CanvasService {
     if (!existsSync(eventsFile)) return undefined
     // 事件流单次读入（同步段内无并发写，快照锚点校验与重放共用同一份行集——拆两处
     // readFileSync + split 是纯重复计算）。
-    const lines = readFileSync(eventsFile, 'utf-8').split('\n').filter((l) => l.trim() !== '')
+    const rawEvents = readFileSync(eventsFile, 'utf-8')
+    const lines = rawEvents.split('\n').filter((l) => l.trim() !== '')
     let state: CanvasDomainState | undefined
     let anchorSeq = 0
     const snapFile = this.snapshotPath(owner, canvasId)
@@ -454,14 +456,13 @@ export class CanvasService {
       }
     }
     let lastSeq = anchorSeq
-    for (const line of lines) {
-      let ev: CanvasPersistedEvent
-      try {
-        ev = JSON.parse(line) as CanvasPersistedEvent
-      } catch (e: unknown) {
-        // 事件流是唯一权威：行损坏无更高权威可对——fail-fast 暴露，不静默跳过（跳过 = 状态丢失）。
-        throw new Error(`[canvas-service] events.jsonl 行损坏（canvasId=${canvasId}）：${String(e)}`)
-      }
+    // 事件流是唯一权威：行损坏无更高权威可对——fail-fast 暴露，不静默跳过（跳过 = 状态丢失）。
+    const events = parseJsonl(rawEvents, {
+      onMalformedLine: (_line, cause) => {
+        throw new Error(`[canvas-service] events.jsonl 行损坏（canvasId=${canvasId}）：${String(cause)}`)
+      },
+    })
+    for (const ev of events as CanvasPersistedEvent[]) {
       lastSeq = Math.max(lastSeq, ev.seq)
       if (ev.seq <= anchorSeq) continue
       // 附属事件（DirtiedPathMarked / ReviewConverged 等：type 与 ACTION_EVENT_MAP[action]
@@ -551,7 +552,7 @@ export class CanvasService {
 
   private writeExport(ownerSessionId: string, state: CanvasDomainState, params: CanvasExportParams, at: string): string {
     const exportsDir = join(this.canvasDir(ownerSessionId, state.canvasId), 'exports')
-    mkdirSync(exportsDir, { recursive: true })
+    ensureDir(exportsDir)
     const stamp = at.replace(/[:.]/g, '-')
     const fileName = params.target.target === 'planning-doc'
       ? `planning-doc-${stamp}.md`

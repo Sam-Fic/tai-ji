@@ -15,6 +15,8 @@
 - subagent 引擎自身 spawn 的 session 文件——独立文件、独立进程写（C-sw-01），主 session 树回退不触碰；runtime 侧对它们的读取点在本清单登记归类，判定理由注明文件独立性
 - pi stdout tee 日志（`infra/logger.ts`）——写流非读者（R3 锚点命中的排除项）
 - taiji 自有用量账本 `usage-ledger/ledger.jsonl`（`usage-ledger-store.ts`）——读账本产物文件非 session `.jsonl`（R3 锚点命中的排除项；2026-12-18 dev-merge-gates branch-review 第 1 轮 dmg-r1-3 补登记）
+- canvas 域事件流 `events.jsonl`（`services/canvas/canvas-service.ts`）——读 canvas 域自身的持久化事件流，非 session `.jsonl`（R1 锚点命中的排除项；2026-12-26 dev-merge 横切审查补登记）
+- 网络代理统计 `stats.jsonl`（`services/network-proxy-config.ts`）——读代理流量统计产物，非 session `.jsonl`（R1 锚点命中的排除项；2026-12-26 dev-merge 横切审查补登记）
 - extension 侧旁路数据文件（非 session .jsonl）：plan 的 `.plan/` markdown 与模板（`plan/src/compact.ts` / `command.ts` / `templates.ts` / `exec-skills.ts`）、system-prompt / system-prompt-trace baseline、llm-shared config、smart-context 的 compact sidecar 重注入（`compact-handler.ts` `readFileForReinject`）——均为配置/自产物文件读取；其中 smart-context compact sidecar 与撤回语义的交互（重启重注入是否需按活跃路径判定）属 message-revoke 设计域裁决事项，不在本普查清单判定
 
 **归类准则（G2 二分）**：
@@ -44,7 +46,7 @@ grep -rln 'readSessionFileEntries' extensions/ --include='*.ts' | grep -v '\.tes
 # E3 · extensions e2e 探针读者（2026-12-09 dev-merge branch-review 第 3 轮 dmg-r3-1 补锚：E1/E2 限 *.ts 生产码、S1 限 scripts/，extensions 各包 e2e/ 下 .mjs 探针裸 readFileSync 读 session .jsonl 拼断言面的形态在全部既有锚点射程外；`.jsonl` 字面量锚保持该读者族可检索，命中侧四探针已登记于 §4.4 末行——provider-aggregation quota-watch e2e 探针 run-reconcile / run-arm / run-detect / run-gui，当前无其他命中）
 grep -rln --include='*.mjs' '\.jsonl' extensions | grep '/e2e/'
 
-# R1 · runtime 侧 jsonl 解析原语消费（7 文件）
+# R1 · runtime 侧 jsonl 解析原语消费（12 文件；2026-12-26 dev-merge 横切审查对账修正——原写 7 文件：新增 1 读者 `transport/session-manager-notify-bridge.ts`（§4.4 照实）与 2 排除项 `services/canvas/canvas-service.ts`、`services/network-proxy-config.ts`（§1 非 session jsonl 登记），其余 9 文件已登记于 §4）
 grep -rln "utils/jsonl" packages/runtime/src --include='*.ts' | grep -v '\.test\.' | grep -v __tests__ | grep -v 'src/utils/jsonl.ts'
 
 # R2 · runtime 侧提取器/扫描器/header 函数族 + 删主会话级联入口 + turn 边界索引扫描函数族（52 文件，含消费方委托；`cascadeDeleteSessionContent` 为 2026-10-12 增补锚——session-content-cascade 的 readFileSync 直读形态不被函数族 pattern 覆盖，增补入口标识符保持该读者可检索；`scanTurnBoundariesForward|verifyTurnBoundaries` 为 2026-11-04 dev-merge branch-review 第 2 轮 dmg-r2-1 增补锚——turn-index-scanner 的 node:fs/promises open 分块读形态不被既有函数族 pattern 覆盖，增补两函数名保持该读者可检索：命中侧 scanner 本体补登于 §4.1、port 声明与 turn-index-store 编排两委托成员补登于 §4.5，history-reader 与组合根 index.ts 为既有登记命中；`findModelChangeBaselineBefore` 为 2026-11-28 dev-merge branch-review 第 1 轮 dmg-r1-1 增补锚——session-model-tail-read 的窗口模型基线读者此前仅由同模块首函数 `extractLatestModelChangeFromJsonl` 的文件级命中承载，函数级可检索性缺位（当次审查发现新读者零检出），增补函数名保持该读者可检索：命中侧本体补登于 §4.2、消费方 session-history.ts 为既有登记命中）；`verifyLabelAnchorPersisted` 为 2026-12-02 wave-3 复审 R1-09 补登锚——edit-resend 盘面验证读者的裸 openSync/readSync 尾读形态不被既有函数族 pattern 覆盖（复审机器锚点实跑 0 命中），增补函数名保持该读者可检索，命中侧本体补登于 §6 N22
@@ -159,6 +161,7 @@ grep -rnE '(readFileSync|openSync)\([^)]*[sS]essionFile' packages/subagent-core/
 | `services/archive/archive-unit-io.ts` | :105 `extractSessionName(plainPath)` 写 staging 簿记 name 字段（R2 `extractSessionName` 锚命中，函数实现见 §4.3 `infra/pi/session-file-utils.ts` 行） | 照实 | 会话名称 = 已发生事实，与 §4.4 archive-service / archive-self-heal 簿记 name 补齐同族同类；读取对象为归档明文主文件（已离场非活跃树），不注入模型上下文 | — |
 | `scripts/sweep-orphan-session-dirs.mjs` | `readSessionHeaderId` 活跃会话 id 取数源（pi 会话文件 `<dataDir>/agent/sessions/**/*.jsonl` 与 btw 线文件 `<storeRoot>/<mainSid>/btw/*.jsonl` 首行 header 取 `entry.id`，`collectPiSessionIds` / `collectBtwLineIds` 逐个调用；2026-10-25 dev-merge branch-review dmg-r1-2 补登，当次 diff 引入——scripts/ 无构建链 ESM 同语义镜像读者，§2 既有锚点族 grep 范围只覆盖 packages/runtime/src、extensions/、resources/plugins，可检索性由 S1 锚承载） | 非派生视图读者 | header id = 会话身份事实，只读首行、不消费消息内容；删除目标构造性不含带 session 文件的目录（id 命中即保留）——同 archive-self-heal header-only 口径（身份判定，非内容重建）；脚本写点登记见 data-source-registry §4 ㉑ | — |
 | `extensions/universal/provider-aggregation/e2e/{run-reconcile,run-arm,run-detect,run-gui}.mjs` | quota-watch 真机 e2e 探针族的 session 断言面四读点（run-reconcile `sessionFilesText` / `countInSessionFiles` / `countWakeMessages`，run-arm `collectSessionEvidence`，run-detect `sessionTextOf` / `hintMessagesOf`，run-gui `collectSessionText` 递归 agent 目录树——其余三探针扫 `--session-dir` 隔离目录；readdirSync + readFileSync 裸读会话 `.jsonl` 拼文，断言唤醒消息 `quota-watch:finished` custom_message 条目 / 失败消息 / hint 消息的在场与计数；裸读形态不被 E1/E2/S1 任一覆盖，可检索性由 E3 锚承载；2026-12-09 dev-merge branch-review 第 3 轮 dmg-r3-1 补登，当次 diff 引入） | 照实（e2e 断言面） | 唤醒 / 失败 / hint 消息是否落盘 = 投递已发生事实（断言面按文件事实判，重建即伪造，与 §3 通知对账读者同口径）；接入单元 = `docs/testing/e2e-map.json` E2E-QWATCH-01 e2e 清单（探针资产随 quota-watch 交付、pi bump 门禁跑面）；会话目录 mkdtemp 隔离 + teardown rmSync 自起自清，断言面不回灌模型上下文、不派生生产视图，撤回管线不触及 |
+| `transport/session-manager-notify-bridge.ts` | `countUndeliveredFromDeliveryLog`（:320/:336 `readFileSync(sessionFile)` + `parseJsonl`，扫描 `delivery-port-outbox` / `delivery-port-ack` custom entry 统计未送达通知数；R1 锚点命中 `utils/jsonl` import；2026-12-26 dev-merge 横切审查补登记） | 照实 | 投递日志 entry（outbox / ack）= 通知已投递 / 未送达的已发生事实，重建即伪造，与 §6 N17 `notify-reconcile` 同业务同口径；只读计数、不派生展示视图、不注入模型上下文；读失败返 0 不抛 |
 
 ### 4.5 消费方委托（锚点命中、自身不读文件）
 

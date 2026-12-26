@@ -18,10 +18,57 @@
  * （最后写者赢）由 flush 前的指纹校验 + .conflict- 备份兜底。勿在此文件加锁。
  */
 
-import { copyFileSync, readFileSync, readdirSync, renameSync, rmSync, mkdirSync, existsSync, statSync, unlinkSync } from 'node:fs'
+import { copyFileSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { atomicWrite } from './fs-utils.js'
+import { tryStatOrNull } from './stat-or-null.js'
+import { atomicWrite, ensureDir } from './fs-utils.js'
 import { isEnoent } from './errors.js'
+
+// ── 一次性 JSON 文件读（无缓存）───────────────────────────────────
+
+/**
+ * 读 JSON 文件的三态结果：ok = 读取并解析成功；missing = 文件不存在（ENOENT，合法未写入态）；
+ * corrupt = 读失败（EACCES/EISDIR 等）或 JSON 解析失败（cause 原样带出供调用方留痕/隔离）。
+ */
+export type JsonFileRead =
+  | { kind: 'ok'; value: unknown }
+  | { kind: 'missing' }
+  | { kind: 'corrupt'; cause: unknown }
+
+/**
+ * 一次性读 JSON 文件并分类（同步）——收口散落各处的 `try { JSON.parse(readFileSync(...)) }
+ * catch { 默认值 }` 样板。不缓存、不隔离：缓存/修复/告警策略归调用方（JsonStore 用于
+ * 需要 read-through 缓存 + 自动隔离的持久 store；本函数用于无条件重读的配置 helper）。
+ */
+export function readJsonFileSync(filePath: string): JsonFileRead {
+  let raw: string
+  try {
+    raw = readFileSync(filePath, 'utf-8')
+  } catch (error: unknown) {
+    return isEnoent(error) ? { kind: 'missing' } : { kind: 'corrupt', cause: error }
+  }
+  try {
+    return { kind: 'ok', value: JSON.parse(raw) }
+  } catch (cause: unknown) {
+    return { kind: 'corrupt', cause }
+  }
+}
+
+/** readJsonFileSync 的异步版（fs/promises readFile）。 */
+export async function readJsonFile(filePath: string): Promise<JsonFileRead> {
+  let raw: string
+  try {
+    raw = await readFile(filePath, 'utf-8')
+  } catch (error: unknown) {
+    return isEnoent(error) ? { kind: 'missing' } : { kind: 'corrupt', cause: error }
+  }
+  try {
+    return { kind: 'ok', value: JSON.parse(raw) }
+  } catch (cause: unknown) {
+    return { kind: 'corrupt', cause }
+  }
+}
 
 // ── JsonStore：read-through + revision 指纹校验 + 原子写 ────────────────
 
@@ -137,7 +184,7 @@ export class JsonStore<T> {
       return
     }
     const dir = dirname(this.path)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
     const json = JSON.stringify(value, null, this.indent)
     atomicWrite(this.path, json)
     this.cache = { value, revision: this.statRevisionSafely() }
@@ -361,11 +408,12 @@ function expandOneLevel(dir: string, seen: Set<string>): string[] {
   }
   push(dir)
   try {
-    for (const name of readdirSync(dir)) {
-      const entryPath = join(dir, name)
-      try {
-        if (statSync(entryPath).isDirectory()) push(entryPath)
-      } catch { void 0 /* 单项 stat 失败跳过 */ }
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const entryPath = join(dir, entry.name)
+      // 跟随符号链接判定目录（statSync 语义，与旧实现一致）；stat 失败跳过
+      const isDir = entry.isDirectory()
+        || (entry.isSymbolicLink() && (tryStatOrNull(entryPath)?.isDirectory() ?? false))
+      if (isDir) push(entryPath)
     }
   } catch { void 0 /* 目录不存在/不可读：no-op（启动链兜底，失败不上抛） */ }
   return out

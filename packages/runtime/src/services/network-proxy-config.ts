@@ -19,26 +19,17 @@
  * 手写，零新依赖。归因文案区分「代理不可达」与「代理可达但经代理出站失败」两种失败段，
  * 各附恢复指引。
  */
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
+import { appendFileSync, closeSync, openSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import net from 'node:net'
-import {
-  DEFAULT_NETWORK_PROXY_CONFIG,
-  NETWORK_PROXY_PROTOCOLS,
-  normalizeHostname,
-  validateNetworkProxyConfig,
-  type NetworkProxyConfig,
-  type NetworkProxyProtocol,
-  type NetworkProxyServer,
-  type NetworkProxyStats,
-  type NetworkProxyStatsRange,
-  type NetworkProxyTestResult,
-  type NetworkProxyValidationResult,
-} from '@taiji/shared'
+import { readTailChunkFromFd } from '../utils/jsonl.js'
+import { readJsonFileSync } from '../utils/json-store.js'
+import { tryStatOrNull } from '../utils/stat-or-null.js'
+import { DEFAULT_NETWORK_PROXY_CONFIG, NETWORK_PROXY_PROTOCOLS, normalizeHostname, validateNetworkProxyConfig, type NetworkProxyConfig, type NetworkProxyProtocol, type NetworkProxyServer, type NetworkProxyStats, type NetworkProxyStatsRange, type NetworkProxyTestResult, type NetworkProxyValidationResult, isPlainRecord } from '@taiji/shared'
 import { getPiAgentDir } from '../infra/pi/pi-paths.js'
 import { rmwExtConfigField } from './ext-config-rmw.js'
 import { withFileLockSync } from '../utils/file-lock.js'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { forEachReversedLineChunk } from '../utils/history-reverse-read.js'
 
 // ──────────────────────── 常量 ────────────────────────
@@ -148,22 +139,18 @@ function dedupeHostList(entries: string[]): string[] {
  * 回退语义一致）。不抛错（防御性读侧，getSmartContextConfig 同款）。
  */
 export function getNetworkProxyConfig(): NetworkProxyConfig {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(getNetworkProxyConfigPath(), 'utf-8'))
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return networkProxyDefaultBase() as unknown as NetworkProxyConfig
-    }
-    const r = parsed as Record<string, unknown>
-    return {
-      enabled: typeof r['enabled'] === 'boolean' ? r['enabled'] : DEFAULT_NETWORK_PROXY_CONFIG.enabled,
-      proxy: normalizeProxyServer(r['proxy']),
-      noProxy: normalizeHostList(r['noProxy']),
-      rules: normalizeHostList(r['rules']),
-      // 后加字段：旧配置文件无此键（undefined 非数组）→ normalizeHostList 回空数组
-      ipv4Only: normalizeHostList(r['ipv4Only']),
-    }
-  } catch {
+  const read = readJsonFileSync(getNetworkProxyConfigPath())
+  if (read.kind !== 'ok' || !isPlainRecord(read.value)) {
     return networkProxyDefaultBase() as unknown as NetworkProxyConfig
+  }
+  const r = read.value
+  return {
+    enabled: typeof r['enabled'] === 'boolean' ? r['enabled'] : DEFAULT_NETWORK_PROXY_CONFIG.enabled,
+    proxy: normalizeProxyServer(r['proxy']),
+    noProxy: normalizeHostList(r['noProxy']),
+    rules: normalizeHostList(r['rules']),
+    // 后加字段：旧配置文件无此键（undefined 非数组）→ normalizeHostList 回空数组
+    ipv4Only: normalizeHostList(r['ipv4Only']),
   }
 }
 
@@ -256,12 +243,9 @@ function badStatsLine(line: string): null {
  * @returns 是否执行了截断（供「累计」档 truncatedNote 判定）。
  */
 function truncateStatsIfOversized(statsPath: string): boolean {
-  let size: number
-  try {
-    size = statSync(statsPath).size
-  } catch {
-    return false // 文件不存在：无可截断
-  }
+  const statsStat = tryStatOrNull(statsPath)
+  if (!statsStat) return false // 文件不存在：无可截断
+  const size = statsStat.size
   if (size <= STATS_TRUNCATE_THRESHOLD_BYTES) return false
   let truncated = false
   withFileLockSync(statsPath, () => {
@@ -275,19 +259,17 @@ function truncateStatsIfOversized(statsPath: string): boolean {
       // 锁内重检 size（防外层 stat 后对端已追加/截断）
       const stat = statSync(statsPath)
       if (stat.size <= STATS_TRUNCATE_THRESHOLD_BYTES) return
-      const keepLen = Math.min(stat.size, STATS_TAIL_KEEP_BYTES)
-      const buf = Buffer.alloc(keepLen)
-      const readStart = stat.size - keepLen
-      const bytesRead = readSync(fd, buf, 0, keepLen, readStart)
-      let text = buf.subarray(0, bytesRead).toString('utf-8')
-      // 行边界对齐：保留段起点（readStart > 0 恒真——触发前提 size > 5MB > 1MB）切在
+      const tail = readTailChunkFromFd(fd, stat.size, STATS_TAIL_KEEP_BYTES)
+      let text = tail.text
+      // 行边界对齐：保留段起点（truncatedHead 恒真——触发前提 size > 5MB > 1MB）切在
       // 某行中间，丢弃首个 \n（含）前的半行段。整段无换行（单行超 1MB 的损坏形态）时
       // 丢弃全部（宁可多丢一行也不保留残行，readTailBytes INVAR-tail-3 同款取舍）。
-      const nl = text.indexOf('\n')
-      if (nl >= 0) text = text.slice(nl + 1)
-      else text = ''
+      if (tail.truncatedHead) {
+        const nl = text.indexOf('\n')
+        text = nl >= 0 ? text.slice(nl + 1) : ''
+      }
       if (stat.size > 0 && !text.endsWith('\n') && text !== '') text = `${text}\n`
-      mkdirSync(dirname(statsPath), { recursive: true })
+      ensureDir(dirname(statsPath))
       atomicWrite(statsPath, text, `truncate_${process.pid}`)
       truncated = true
     } finally {
@@ -347,7 +329,7 @@ export function getNetworkProxyStats(range: NetworkProxyStatsRange): { stats: Ne
 export function resetNetworkProxyStats(): void {
   const statsPath = getNetworkProxyStatsPath()
   withFileLockSync(statsPath, () => {
-    mkdirSync(dirname(statsPath), { recursive: true })
+    ensureDir(dirname(statsPath))
     appendFileSync(statsPath, `${JSON.stringify({ type: 'reset', ts: Date.now() })}\n`)
   })
 }

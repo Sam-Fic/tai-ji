@@ -1,61 +1,112 @@
 {
- "name": "plugin",
- "summary": "taiji 插件系统（runtime services/plugin-service 整目录 + transport/plugin-message-handler + test/plugin-* 契约族 + plugin-sdk 契约寄宿 runtime + core transport/api plugin 域 + shared plugin 契约三件；renderer PluginProviderFlow W2-B 冻结在 settings 域）",
- "layers": [
-  "runtime",
-  "core",
-  "shared"
- ],
- "scope": {
-  "runtime": [
-   "packages/runtime/src/services/plugin-service/**",
-   "packages/runtime/test/fixtures/plugins/probe-container-plugin/**",
-   "packages/runtime/src/transport/plugin-message-handler.ts"
+  "name": "plugin",
+  "summary": "taiji 插件系统（runtime services/plugin-service 整目录 + transport/plugin-message-handler + test/plugin-* 契约族 + plugin-sdk 契约寄宿 runtime + core transport/api plugin 域 + shared plugin 契约三件；renderer PluginProviderFlow W2-B 冻结在 settings 域）",
+  "layers": [
+    "runtime",
+    "core",
+    "shared"
   ],
-  "sdk": [
-   "packages/plugin-sdk/**",
-   "packages/create-taiji-plugin/**"
+  "scope": {
+    "runtime": [
+      "packages/runtime/src/services/plugin-service/**",
+      "packages/runtime/test/fixtures/plugins/probe-container-plugin/**",
+      "packages/runtime/src/transport/plugin-message-handler.ts"
+    ],
+    "sdk": [
+      "packages/plugin-sdk/**",
+      "packages/create-taiji-plugin/**"
+    ],
+    "core": [
+      "packages/core/src/transport/api/domains/plugin.ts"
+    ],
+    "shared": [
+      "packages/shared/src/plugin.ts",
+      "packages/shared/src/plugin-capability-map.ts",
+      "packages/shared/src/plugin-namespace.ts",
+      "packages/shared/src/plugin-view-scope.ts"
+    ],
+    "extensions": [
+      "extensions/taiji/host-internals/**"
+    ],
+    "renderer": [
+      "packages/renderer/src/lib/content-slots.ts"
+    ],
+    "ui": [
+      "packages/ui/src/lib/contribution-icons.ts"
+    ]
+  },
+  "tests": [
+    "extensions/taiji/host-internals/src/__tests__/agent-ext.test.ts",
+    "extensions/taiji/host-internals/src/__tests__/host-commands.test.ts",
+    "extensions/taiji/host-internals/src/__tests__/marker-context-filter.test.ts",
+    "packages/renderer/src/__tests__/composables/useExtensionHostBridge-plugin-replay.test.ts",
+    "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts",
+    "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part12.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part13.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part14.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part18.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part3.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part4.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part6.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part7.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part8.real.test.ts",
+    "packages/runtime/src/services/plugin-service/**",
+    "packages/runtime/src/services/session/__tests__/session-history.part2.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-history.part3.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-history.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part8.real.test.ts",
+    "packages/runtime/src/transport/__tests__/transport.part2.real.test.ts",
+    "packages/runtime/src/transport/__tests__/transport.part3.real.test.ts",
+    "packages/runtime/src/transport/__tests__/transport.part4.real.test.ts",
+    "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts",
+    "packages/runtime/src/transport/__tests__/transport.part6.real.test.ts",
+    "packages/runtime/src/utils/__tests__/utils.part2.real.test.ts",
+    "packages/runtime/src/utils/__tests__/utils.real.test.ts",
+    "packages/shared/src/__tests__/plugin-capability-map.test.ts",
+    "packages/shared/src/__tests__/plugin-namespace.test.ts",
+    "packages/shared/src/__tests__/plugin-view-scope.test.ts",
+    "packages/shared/src/__tests__/plugin.test.ts"
   ],
-  "core": [
-   "packages/core/src/transport/api/domains/plugin.ts"
-  ],
-  "shared": [
-   "packages/shared/src/plugin.ts",
-   "packages/shared/src/plugin-capability-map.ts",
-   "packages/shared/src/plugin-namespace.ts",
-   "packages/shared/src/plugin-view-scope.ts"
-  ],
-  "extensions": [
-   "extensions/taiji/host-internals/**"
-  ],
-  "renderer": [
-   "packages/renderer/src/lib/content-slots.ts"
-  ],
-  "ui": [
-   "packages/ui/src/lib/contribution-icons.ts"
-  ]
- },
- "tests": [
-  "extensions/taiji/host-internals/src/__tests__/agent-ext.test.ts",
-   "extensions/taiji/host-internals/src/__tests__/host-commands.test.ts",
-  "extensions/taiji/host-internals/src/__tests__/marker-context-filter.test.ts",
-  "packages/renderer/src/__tests__/composables/useExtensionHostBridge-plugin-replay.test.ts",
-  "packages/runtime/src/services/plugin-service/**",
-  "packages/runtime/test/plugin-catalog.test.ts",
-  "packages/runtime/test/plugin-host-actions.test.ts",
-  "packages/runtime/test/plugin-host-process.test.ts",
-  "packages/runtime/test/plugin-hot-reload.test.ts",
-  "packages/runtime/test/plugin-permission-approval-wake.test.ts",
-  "packages/runtime/test/plugin-permission-push.test.ts",
-  "packages/runtime/test/plugin-registry-bundle.test.ts",
-  "packages/runtime/test/plugin-rpc-bundle.test.ts",
-  "packages/runtime/test/plugin-service-bundle.test.ts",
-  "packages/shared/src/__tests__/plugin-capability-map.test.ts",
-  "packages/shared/src/__tests__/plugin-namespace.test.ts",
-  "packages/shared/src/__tests__/plugin-view-scope.test.ts",
-  "packages/shared/src/__tests__/plugin.test.ts"
- ],
- "sharedBy": {},
- "contracts": [],
- "e2eRules": []
+  "sharedBy": {
+    "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts": [
+      "chat",
+      "import"
+    ],
+    "packages/runtime/src/services/__tests__/services-misc.part12.real.test.ts": [
+      "settings"
+    ],
+    "packages/runtime/src/services/__tests__/services-misc.part13.real.test.ts": [
+      "settings"
+    ],
+    "packages/runtime/src/services/__tests__/services-misc.part14.real.test.ts": [
+      "settings"
+    ],
+    "packages/runtime/src/services/__tests__/services-misc.part18.real.test.ts": [
+      "extension-host"
+    ],
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part8.real.test.ts": [
+      "chat",
+      "import",
+      "settings",
+      "uncategorized"
+    ],
+    "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts": [
+      "settings"
+    ],
+    "packages/runtime/src/transport/__tests__/transport.part6.real.test.ts": [
+      "archive",
+      "btw",
+      "canvas",
+      "extension-host",
+      "host",
+      "remote-access",
+      "settings",
+      "usage"
+    ]
+  },
+  "contracts": [],
+  "e2eRules": []
 }

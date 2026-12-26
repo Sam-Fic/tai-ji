@@ -15,7 +15,7 @@
  *   由调用方按 sessionId 路由刷新。session 级状态隔离（架构约定 #7）的延伸：skill 变更广播
  *   也必须带 sessionId，故 _notifyGlobalChange 传整个活跃列表，上游自行过滤。
  */
-import { watch, type FSWatcher } from 'chokidar'
+import { watch, type ChokidarOptions, type FSWatcher } from 'chokidar'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -73,6 +73,11 @@ export interface SkillRegistryOptions {
    * 注入时单元测试可断言调用次数（U2 懒加载 + 缓存命中）。
    */
   _scanFn?: SkillScanFn
+  /**
+   * 测试注入：浅合并覆盖 chokidar watch 选项（缺省 = WATCH_OPTIONS 现状）。
+   * 例：真 fs watcher 集成测试注入更短轮询 interval 加速事件到达。
+   */
+  watchOptions?: ChokidarOptions
 }
 
 /** debounce 间隔（ms）：文件变动密集时合并为一次重扫，避免短时间多次扫描开销。 */
@@ -172,6 +177,8 @@ export class SkillRegistry {
    */
   private readonly pendingWatcherEvents = new Map<string, Set<string>>()
   private readonly scanFn: SkillScanFn
+  /** chokidar watch 选项（WATCH_OPTIONS + options.watchOptions 注入覆盖）。 */
+  private readonly watchOptions: ChokidarOptions
   /**
    * 进行中的 rebuildGlobal Promise，并发去重（用户快速连触 setSkillDirs 时共享同一个 Promise）。
    * 避免交错执行产生冗余 scanFn + 被 close 的 watcher + 双重广播。
@@ -182,6 +189,7 @@ export class SkillRegistry {
 
   constructor(private readonly options: SkillRegistryOptions) {
     this.scanFn = options._scanFn ?? this.defaultScanFn.bind(this)
+    this.watchOptions = { ...WATCH_OPTIONS, ...options.watchOptions }
   }
 
   /**
@@ -236,7 +244,7 @@ export class SkillRegistry {
     if (dirs.length === 0) return
     // 幂等防护：若已存在 globalWatcher（重试/重建），先 close 旧的避免泄漏。
     this.globalWatcher?.close().catch(() => {})
-    this.globalWatcher = watch(dirs, WATCH_OPTIONS)
+    this.globalWatcher = watch(dirs, this.watchOptions)
     this.setupWatcher(this.globalWatcher, 'global', GLOBAL_KEY, async () => {
       this.globalCache = await this.scanFn('')
       await this.notifyGlobalChange()
@@ -392,7 +400,7 @@ export class SkillRegistry {
    * watch 范围 = scan 范围（SSOT）：只 watch 传入的实际存在项目 skill 子目录。
    */
   private setupProjectWatcher(cwd: string, dirs: string[]): void {
-    const watcher = watch(dirs, WATCH_OPTIONS)
+    const watcher = watch(dirs, this.watchOptions)
     this.setupWatcher(watcher, `project:${cwd}`, cwd, async () => {
       this.projectCache.set(cwd, await this.scanFn(cwd))
       await this.notifyProjectChange(cwd)

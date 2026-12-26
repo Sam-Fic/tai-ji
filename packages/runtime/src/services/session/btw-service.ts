@@ -62,8 +62,10 @@
  *     已解耦（换根后补账判据对线树必误判，设计 D3 附注显式裁决不做一层化扫描）
  *   迁出符号在下方「导出面保持」块原样 re-export，外部 import 路径零改动。
  */
-import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { basename, join, sep } from 'node:path'
+import { existsSync, readdirSync, rmSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { isStrictlyUnder } from '../../utils/path-utils.js'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { SessionSurface } from '@taiji/shared'
 import { getSessionBtwDir, getSessionStoreDir } from '@taiji/shared/paths'
 // 临时 key 生成走 core 唯一入口（禁直调 crypto.randomUUID，secure context/Node 版本防御）
@@ -309,8 +311,7 @@ function resolveLineTreeDir(piSessionId: string): string {
  * 本地化为本形态（补账文件退役归删除编排收敛单元，本文件不再 import 它）。
  */
 function isInsideSessionBtwDir(target: string, mainSid: string): boolean {
-  const dir = getSessionBtwDir(mainSid)
-  return target.startsWith(dir + sep)
+  return isStrictlyUnder(getSessionBtwDir(mainSid), target)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -389,9 +390,7 @@ export class BtwService {
     if (!existsSync(root)) return rebuilt
     let sidDirs: string[]
     try {
-      sidDirs = readdirSync(root).filter(name => {
-        try { return statSync(join(root, name)).isDirectory() } catch { return false }
-      })
+      sidDirs = readdirSync(root).filter(name => tryStatOrNull(join(root, name))?.isDirectory() ?? false)
     } catch (e) {
       // best-effort 降级：存储树根不可读 = 无历史线可建（首启形态），警告后返回空表；
       // 不抛——启动链不应因 btw 重建失败挂掉（P2 降级隔离不拖垮核心）。
@@ -431,8 +430,7 @@ export class BtwService {
           continue
         }
         if (this.registry.has(sessionId)) continue // 活跃条目优先（live ≡ reload 不覆盖运行态）
-        let createdAt: number
-        try { createdAt = statSync(file).mtimeMs } catch { createdAt = this.now() }
+        const createdAt = tryStatOrNull(file)?.mtimeMs ?? this.now()
         const rec: BtwLineRecord = {
           piSessionId: sessionId,
           mainSid,

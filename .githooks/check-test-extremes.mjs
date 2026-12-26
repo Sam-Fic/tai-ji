@@ -9,7 +9,9 @@
  *      skipIf(...INTEGRATION_TESTS_ENABLED...) 实际门控包裹调用（仅 import 门控符号
  *      不免检——P1-6 绕过 C 收紧；门控符号载体 = test-guard/integration-gate.ts 或
  *      包内 local 副本）。判据第③档：真进程面必须挂 TAIJI_TEST_INTEGRATION 门控
- *      （或登记 EXEMPT 说明合法例外）。
+ *      （或登记 EXEMPT 说明合法例外）。文件头 @real-impl 块注释注解与集成
+ *      门控同等地位（P6 真测：默认档不收集、pnpm test:real / real-tests-map 调度，
+ *      注解合法性由 scripts/check-real-tests-map.mjs 校验）——scanHits 直接免检。
  *   X2 显式 timeout ≥5000ms —— `(test)?Timeout[:=]` 数值 ≥5000（含下划线数字 30_000）。
  *      预算膨胀是负载症状的止痛药；需要的不是预算，是确定性化或挂门控。
  *   X3 vi.waitFor 显式 timeout ≥1000ms —— 等待窗口无完成信号保证，1000ms 以上即第③档形态。
@@ -71,7 +73,7 @@ const STOCK = {
   'packages/pi-subagent-cli/src/__tests__/spawn-runner.test.ts': null,
   'packages/pi-subagent-cli/src/__tests__/ui-request-queue.test.ts': null,
   'packages/runtime/test/cli-error-envelope.integration.test.ts': null,
-  'packages/runtime/test/network-proxy-stats.test.ts': null,
+  'packages/runtime/src/services/__tests__/services-misc.part19.real.test.ts': null,
   'packages/subagent-core/src/execution/__tests__/execute-nesting.test.ts': null,
   'packages/subagent-core/src/execution/engine/__tests__/conformance/contract-suite.test.ts': null,
   'packages/subagent-core/src/execution/engine/__tests__/conformance/static-spawn-guard.test.ts': null,
@@ -129,14 +131,14 @@ const EXEMPT = {
   // —— STOCK 三波处置（2026-12-03）误报细目：断言的「生产超时选项值」与 mock 实例方法命中 ——
   // trash 5s 是断言的生产 execFileSync timeout 选项（锁 D4-3 量级契约），非测试预算；
   // child_process/fs/os 全 vi.mock，零真进程零真 fs（junit 实测 max 0.04s）
-  'packages/runtime/src/infra/system/trash.test.ts': 'X2 误报：5000 是断言的 trash CLI 生产 execFileSync timeout 选项值（D4-3 量级契约），非测试预算；文件内 child_process/fs 全 vi.mock',
+  'packages/runtime/src/infra/system/__tests__/system.test.ts': 'X2 误报：5000 是断言的 trash CLI 生产 execFileSync timeout 选项值（D4-3 量级契约），非测试预算；文件内 child_process/fs 全 vi.mock',
   // spawn 命中是 node-pty vi.mock 的实例方法调用（svc.spawn，pty 全 mock）；execFileSync
   // vi.fn 兜底锁零子进程；real fs 仅 tmp 小文件确定性落盘（毫秒级）
-  'packages/runtime/src/services/session/__tests__/session-cascade-bundle.test.ts': 'X1 误报：spawn 命中是 node-pty vi.mock 实例方法调用（svc.spawn），execFileSync 已 vi.fn 兜底，零真子进程；real fs 仅 tmp 小文件',
+  'packages/runtime/src/services/session/__tests__/session-lifecycle.part12.real.test.ts': 'X1 误报：spawn 命中是 node-pty vi.mock 实例方法调用（svc.spawn），execFileSync 已 vi.fn 兜底，零真子进程；real fs 仅 tmp 小文件',
   // Config API 的业务 fixture 值（configStore.set('timeout', 5000) 断言配置读写透传），非测试预算
-  'packages/runtime/src/services/plugin-service/__tests__/plugin-rpc-server.test.ts': 'X2 误报：5000 是 Config API 业务 fixture 值（configStore.set 断言读写透传），非测试预算；RPC client / worker port 全 mock',
+  'packages/runtime/src/services/plugin-service/__tests__/plugin.part14.real.test.ts': 'X2 误报：5000 是 Config API 业务 fixture 值（configStore.set 断言读写透传），非测试预算；RPC client / worker port 全 mock',
   // 10_000 是断言的 openUrlInSystemBrowser 生产 execFile timeout 选项值（出站契约锁），非测试预算
-  'packages/runtime/test/test-extra1.test.ts': 'X2 误报：10_000 是断言的 openUrlInSystemBrowser 生产 execFile timeout 选项值（出站契约锁），非测试预算；execFile 全 mock',
+  'packages/runtime/src/services/session/__tests__/session-lifecycle.part9.real.test.ts': 'X2 误报：10_000 是断言的 openUrlInSystemBrowser 生产 execFile timeout 选项值（出站契约锁），非测试预算；execFile 全 mock',
   // —— ④ performance.now 非断言性消费：确定性时钟 mock（X4 假阳性：performance.now 被 vi.spyOn 全控，非真实计时断言） ——
   'packages/ui/src/primitives/__tests__/sheet.test.ts': 'Sheet 拖拽手势测试的时钟全控 mock——happy-dom 的 PointerEvent 构造函数自身消费 performance.now() 做 timeStamp，须 spyOn mock 后事件构造与 handler 共享同一时钟源，速度 = dy/durationMs 断言才确定性成立；是确定性化手段，非性能水位断言',
   // 静态检查规则单测的夹具字符串（被测输入文本不是可执行代码，亦无 timing 断言）
@@ -147,7 +149,7 @@ const EXEMPT = {
   // 非常规文件占位本身（被测物 = findModelChangeBaselineBefore 对 FIFO 的降级路径），非
   // 集成进程依赖——同步建一个 FIFO 即返回，确定性无外部服务；挂集成门控会让默认档失去
   // 该防御回归（FIFO 挂起回归正是要在默认档常态验证的）。
-  'packages/runtime/src/__tests__/model-switch-history.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造非常规文件占位本身是被测物（FIFO 降级防御回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
+  'packages/runtime/src/services/session/__tests__/session-history.part7.real.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造非常规文件占位本身是被测物（FIFO 降级防御回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
   // 同上形态：remote-hosts 存档路径被换成 FIFO（含符号链接指向 FIFO）时 RemoteHostStore
   // 构造不得阻塞（main.ts 模块顶层构造，阻塞即应用启动卡死），被测物 = 读前 lstat 降级路径。
   'apps/electron/main/test/remote-link-host-store.test.ts': 'X1 豁免：spawnSync(mkfifo) 构造非常规文件占位本身是被测物（存档路径为 FIFO 时启动不得阻塞的降级回归），同步系统调用、确定性零外部依赖；挂集成门控会让默认档失去该防御回归',
@@ -174,7 +176,7 @@ const EXEMPT = {
   'scripts/__tests__/check-host-strip-env-keys-sync.test.mjs': '宿主剥离键三方对账检查器黑盒自测（spawn 检查脚本本体，fixture 全在 tmpdir 自建自删，亚秒级确定性零外部依赖）',
   'scripts/__tests__/check-log-level-ssot.test.mjs': '日志级别词表 SSOT 对拍检查器黑盒自测（spawn 检查脚本本体 + --root tmpdir fixture 自建自删，亚秒级确定性零外部依赖）',
   // —— X4 量级特征断言（非敏感性性能水位）：V1 批加载冷读计时看守 ——
-  'packages/runtime/src/services/session/__tests__/events-projection-batch.test.ts': '量级特征断言（X4 误报类）：拦批加载抑制失效的秒级回潮（设计锚点 11-12s 形态 vs 实测 3ms），阈值取毫秒级上界×两个数量级余量——机制坏了才红、负载波动不红；系启动设计 V1 验收的 CI 看守用例，挂门控会失去看守意义',
+  'packages/runtime/src/services/session/__tests__/session-history.part6.real.test.ts': '量级特征断言（X4 误报类）：拦批加载抑制失效的秒级回潮（设计锚点 11-12s 形态 vs 实测 3ms），阈值取毫秒级上界×两个数量级余量——机制坏了才红、负载波动不红；系启动设计 V1 验收的 CI 看守用例，挂门控会失去看守意义',
   // —— 重写 u-foundation 新增检查器黑盒自测（同款 spawn 本体形态，2026-10-31） ——
   'scripts/__tests__/check-testid-parity.test.mjs': 'testid 对账检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
   'scripts/__tests__/check-test-typecheck-coverage.test.mjs': 'typecheck 覆盖对账检查器黑盒自测（spawn 检查脚本本体，亚秒级）',
@@ -211,7 +213,7 @@ const EXEMPT = {
   'apps/electron/main/logs/__tests__/stderr-sink-rotation.test.ts': 'performance.now 作轮询 deadline 时钟（同上），非时延断言',
   // —— 既有专用门（方向 = 手动/凭证门，非集成门控） ——
   'packages/zcode-subagent-cli/src/__tests__/zcode-engine.live.test.ts': 'ENGINE_CONFORMANCE_LIVE 手动真机门（默认 skip，env 显式开启才 spawn）',
-  'packages/runtime/src/__tests__/infra/subagent-control/real-engine-integration.test.ts': 'TAIJI_SKIP_REAL_ENGINE_E2E 既有专用门（CI-only 定位，E2E-CTRL 域登记）',
+  'packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts': 'TAIJI_SKIP_REAL_ENGINE_E2E 既有专用门（CI-only 定位，E2E-CTRL 域登记）',
   'packages/runtime/src/__tests__/equivalence/session-manager-full-e2e.test.ts': 'real-pi 串行尾组 + REAL_PI_READY 凭证门（文件在 REAL_PI_TESTS 池，同步检查另有守卫）',
 }
 
@@ -242,6 +244,10 @@ const UNAMBIGUOUS_CALL_RE = /\b(spawnSync|execFileSync)\s*\(/
 // 门控 describe/test 块内的信号）不做：regex 解析不了块平衡，同文件门控区间外的
 // 信号仍随整文件放行——与一阶引用边界同级的概率防线。
 const GATED_WRAP_RE = /skipIf\s*\((?:[^()]|\([^()]*\))*?INTEGRATION_TESTS_ENABLED/
+// P6 真测 sanctioned：只认文件头部首个块注释内的 @real-impl 注解（原始 text 检测——
+// flattenWithMap 不剥注释，但注解判定按「文件头」语义限定在首个块注释，正文注释里
+// 的 @real-impl 不构成免检）。与 GATED_WRAP_RE 同等地位，命中即整文件免检。
+const REAL_IMPL_HEADER_RE = /^\s*\/\*\*([\s\S]*?)\*\//
 const TIMEOUT_RE = /\b(?:test)?[Tt]imeout\s*[:=]\s*(\d[\d_]*)/g
 const WAITFOR_TIMEOUT_RE = /waitFor\((?:[^()]|\([^()]*\))*?timeout\s*:\s*(\d[\d_]*)/g
 const PERF_RE = /\bperformance\.now\s*\(|\bprocess\.hrtime\b/
@@ -618,6 +624,8 @@ function scanHits(rel) {
   const abs = resolve(PROJECT_ROOT, rel)
   if (!existsSync(abs)) return []
   const text = readFileSync(abs, 'utf8')
+  const headerMatch = REAL_IMPL_HEADER_RE.exec(text)
+  if (headerMatch !== null && /@real-impl\b/.test(headerMatch[1])) return []
   const { flat, map } = flattenWithMap(text)
   // 门控免检 = 存在 skipIf(...INTEGRATION_TESTS_ENABLED...) 实际门控包裹调用（仅
   // import 门控符号不满足——P1-6 绕过 C 收紧）

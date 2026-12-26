@@ -22,12 +22,21 @@
     ]
   },
   "tests": [
-    "packages/runtime/src/services/git/**",
-    "packages/runtime/src/infra/system/git-head-watcher.test.ts",
-    "packages/runtime/test/git-file-bundle.test.ts",
-    "packages/runtime/test/new-task/new-task-bundle.test.ts"
+    "packages/runtime/src/infra/system/__tests__/watchers.real.test.ts",
+    "packages/runtime/src/services/__tests__/file-service.part2.real.test.ts",
+    "packages/runtime/src/services/__tests__/file-service.part3.real.test.ts",
+    "packages/runtime/src/services/__tests__/file-service.part4.real.test.ts",
+    "packages/runtime/src/services/__tests__/file-service.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part10.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part11.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts",
+    "packages/runtime/src/services/git/**"
   ],
-  "sharedBy": {},
+  "sharedBy": {
+    "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts": [
+      "plugin"
+    ]
+  },
   "contracts": [],
   "e2eRules": []
 }

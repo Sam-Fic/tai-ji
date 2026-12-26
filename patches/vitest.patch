@@ -1,8 +1,8 @@
-diff --git a/dist/chunks/cli-api.24X8XwN1.js b/dist/chunks/cli-api.24X8XwN1.js
-index 63a0164a50e1a3fc1522b122820d33c2fa22d389..8951a991260eb738a5531b515cdbf85d8255b761 100644
---- a/dist/chunks/cli-api.24X8XwN1.js
-+++ b/dist/chunks/cli-api.24X8XwN1.js
-@@ -13911,7 +13911,70 @@ class Vitest {
+diff --git a/dist/chunks/cli-api.B0Pz1_R7.js b/dist/chunks/cli-api.B0Pz1_R7.js
+index f3ac9b14803fb8bdae42ecb712f5e62db72efbcc..7d058534f716397764c0bb5f28194abd8632233a 100644
+--- a/dist/chunks/cli-api.B0Pz1_R7.js
++++ b/dist/chunks/cli-api.B0Pz1_R7.js
+@@ -13978,7 +13978,70 @@
  	}
  	/** @internal */
  	_checkUnhandledErrors(errors) {

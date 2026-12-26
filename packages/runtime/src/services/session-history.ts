@@ -26,7 +26,7 @@
  */
 
 import { readFile } from 'node:fs/promises'
-import { statSync } from 'node:fs'
+import { statOrNull } from '../utils/stat-or-null.js'
 import type { Message, SegmentsMetadataFile } from '@taiji/shared'
 import { HISTORY_BUDGET, READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 import type { ISessionStore } from './ports/session.js'
@@ -169,16 +169,12 @@ export interface HistoryFileReadResult {
 export async function getHistoryFromFilePath(filePath: string, sessionStore: ISessionStore): Promise<HistoryFileReadResult> {
   // statSync 预检（D5①）。ENOENT 与下方 readFile catch 同语义（预检与打开之间的
   // TOCTOU 删除窗口由两处共同覆盖），非 ENOENT（如 EACCES）原样上抛（现状语义不变）。
-  let fileSize: number
-  try {
-    fileSize = statSync(filePath).size
-  } catch (e) {
-    if (isEnoent(e)) {
-      console.warn(`[session-history] session file missing, returning empty history: ${filePath}`)
-      return { messages: [], truncated: false }
-    }
-    throw e
+  const fileStat = statOrNull(filePath)
+  if (fileStat === null) {
+    console.warn(`[session-history] session file missing, returning empty history: ${filePath}`)
+    return { messages: [], truncated: false }
   }
+  const fileSize = fileStat.size
 
   if (fileSize >= READ_PRECHECK_MAX_BYTES) {
     // 与②档同源透传字节预算（HISTORY_BUDGET.MAX_BYTES）：>32MB 文件的最近 20 turn 再超
@@ -564,16 +560,12 @@ export async function tailReadHistory(
   //（EACCES/EIO 等）原样上抛——压成空页会把「读不了」伪装成「历史为空」假成功
   //（RT-5#4，与上方 getHistoryFromFilePath 的 statSync 预检同款分级；打开期竞态由
   // collect 的 openFailed 语义兜底，同样不抛）
-  let fileSize: number
-  try {
-    fileSize = statSync(filePath).size
-  } catch (e) {
-    if (isEnoent(e)) {
-      console.warn(`[session-history] session file missing, returning empty window: ${filePath}`)
-      return emptyPage
-    }
-    throw e
+  const fileStat = statOrNull(filePath)
+  if (fileStat === null) {
+    console.warn(`[session-history] session file missing, returning empty window: ${filePath}`)
+    return emptyPage
   }
+  const fileSize = fileStat.size
   if (fileSize === 0) return emptyPage
 
   const loaded = collectRecentTurnEntriesFromTail(filePath, maxTurns, {

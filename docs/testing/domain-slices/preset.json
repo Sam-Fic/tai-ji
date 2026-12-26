@@ -20,10 +20,8 @@
     ]
   },
   "tests": [
-    "packages/runtime/test/preset-sidecar-io.test.ts",
-    "packages/runtime/test/preset-pi-store-bundle.test.ts",
-    "packages/shared/src/__tests__/pi-preset.test.ts",
-    "packages/renderer/src/__tests__/panel/mode-declaration-row.test.ts"
+    "packages/renderer/src/__tests__/panel/mode-declaration-row.test.ts",
+    "packages/shared/src/__tests__/pi-preset.test.ts"
   ],
   "sharedBy": {},
   "contracts": [],

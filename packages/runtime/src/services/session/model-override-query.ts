@@ -25,7 +25,8 @@
  * warn 留痕后 undefined；载荷查询故障不得炸掉面板列表读 RPC；undefined = 字段缺席
  * = 无覆盖语义，不虚构。
  */
-import { readSync, closeSync } from 'node:fs'
+import { closeSync } from 'node:fs'
+import { readTailChunkFromFd } from '../../utils/jsonl.js'
 import type { SubagentModelOverrideStatus } from '@taiji/shared'
 import {
   getSubagentRecordsDir,
@@ -94,11 +95,7 @@ function readTailFrame<T>(
   }
   let text: string
   try {
-    const readLen = Math.min(size, OVERRIDE_TAIL_WINDOW_BYTES)
-    const start = size - readLen
-    const buf = Buffer.alloc(readLen)
-    readSync(fd, buf, 0, readLen, start)
-    text = buf.toString('utf8')
+    text = readTailChunkFromFd(fd, size, OVERRIDE_TAIL_WINDOW_BYTES).text
   } catch (e) {
     console.warn(`[model-override-query] ${warnTag} tail read failed (${toErrorMessage(e)}): ${filePath}`)
     return undefined

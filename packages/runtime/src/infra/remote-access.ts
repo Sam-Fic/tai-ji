@@ -15,6 +15,7 @@
  */
 import * as fs from 'node:fs'
 import { join } from 'node:path'
+import { stripBom } from '../utils/bom.js'
 import {
   isRemoteAccessConfigShape,
   REMOTE_ACCESS_FILENAME,
@@ -31,18 +32,8 @@ import { errorCodeOf } from '../utils/errors.js'
 // 响亮：失败原因变化本身是值得注意的信号。
 let lastRemoteReadFailureCause: string | null = null
 
-/** UTF-8 BOM 首字符（stripBom 判据）：JSON.parse 不接受这个首字符。 */
-const UTF8_BOM = 0xfeff
-
-/**
- * 去 UTF-8 BOM（DR-3）：编辑器「UTF-8 with BOM」常态产物。main store 读点已同构剥除
- * （remote-access store.ts）——双读点 BOM 语义必须一致：runtime 侧不剥时，BOM 形态从
- * 「E10 自愈」变为「main 认得 / runtime fail-closed」的持久分叉（main 不重建，坏形态
- * 常驻磁盘，remote 通道永久不可用）。
- */
-function stripBom(text: string): string {
-  return text.charCodeAt(0) === UTF8_BOM ? text.slice(1) : text
-}
+// 去 UTF-8 BOM（DR-3）：共用 utils/bom.stripBom——与 main store 读点同语义，防双读点
+// 对 BOM 形态判定分叉（runtime 侧不剥时 BOM 形态从「E10 自愈」变为持久 fail-closed）。
 
 /** 频控出口：同因首次响亮 console.error，重复降为 console.debug（语义见上方注释）。 */
 function reportRemoteReadFailure(cause: string, loudMessage: string): void {

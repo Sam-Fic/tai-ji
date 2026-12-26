@@ -9,8 +9,8 @@
     "preview": "vite preview",
     "typecheck": "vue-tsc --noEmit",
     "typecheck:test": "vue-tsc --noEmit -p tsconfig.typecheck-test.json",
-    "test": "vitest run --pool=threads --maxWorkers=2",
-    "check:i18n": "vitest run src/i18n/__tests__/i18n.test.ts"
+    "test": "NODE_OPTIONS=--max-old-space-size=6144 vitest run --maxWorkers=2",
+    "check:i18n": "NODE_OPTIONS=--max-old-space-size=6144 vitest run src/i18n/__tests__/i18n.test.ts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "5.3.0",
@@ -44,7 +44,7 @@
     "@intlify/message-compiler": "10.0.8",
     "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-vue": "^6",
-    "@vitest/coverage-v8": "^4.1.9",
+    "@vitest/coverage-v8": "^4.1.12",
     "@vue/compiler-dom": "^3.5.39",
     "@vue/compiler-sfc": "^3.5.39",
     "@vue/test-utils": "^2.4.10",
@@ -54,7 +54,7 @@
     "postcss": "^8",
     "tailwindcss": "^3.4",
     "vite": "^8.0.11",
-    "vitest": "^4.1.6",
+    "vitest": "^4.1.12",
     "vue-tsc": "^2"
   }
 }

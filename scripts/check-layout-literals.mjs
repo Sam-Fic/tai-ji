@@ -59,11 +59,11 @@ export const LAYOUT_LITERAL_EXEMPT = [
       'bundled 资源同步源 join(process.cwd(), pi, agent)（app 资源布局，打包 stage 产物）+ 启动 WARN 残留探测判据（<dataDir>/pi 存在且含 agent|sessions 子目录）+ 迁移史注释——文件职责即新旧布局兼容',
   },
   {
-    file: 'packages/runtime/src/infra/pi/__tests__/pi-store-bundle.test.ts',
+    file: 'packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts',
     reason: 'WARN 残留探测 fixture 必须构造旧布局形态（pi/agent、pi/sessions 目录）——探测对象即旧布局残留，语义耦合',
   },
   {
-    file: 'packages/runtime/test/recent-workspaces-real.test.ts',
+    file: 'packages/runtime/src/services/__tests__/services-misc.part15.real.test.ts',
     reason: '负向回归断言：字面量 pi/agent 即「getConfigDir() 返回值不得含旧布局子串」的断言本体（检查同盟，非违规）',
   },
   {

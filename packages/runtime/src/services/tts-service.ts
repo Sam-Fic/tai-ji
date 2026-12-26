@@ -21,17 +21,11 @@
  * tts-cache/*.wav（可重建缓存）。
  */
 import { createHash } from 'node:crypto'
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
+import { writeSecretFileInPlace } from '../utils/secret-write.js'
+import { readJsonFileSync } from '../utils/json-store.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import type {
   InternalSpeechRequest,
   SanitizedTtsConfig,
@@ -242,9 +236,6 @@ export class TtsService {
   private readonly cacheMaxFiles: number
   private readonly cacheMaxBytes: number
   private readonly cacheRemove: ((filePath: string) => void) | undefined
-  /** 进程内 tmp 序号：同进程多次原子写的 tmp 名互不碰撞（fs-utils 同款语义，二进制版就地实现）。 */
-  private tmpSeq = 0
-
   constructor(options: TtsServiceOptions) {
     this.dataDir = options.dataDir ?? getDataDir()
     this.createDriver = options.createDriver
@@ -322,7 +313,7 @@ export class TtsService {
 
     // ⑦ 原子写 <dataDir>/tts-cache/<hash>.wav（同目录临时文件 + rename）+ 双条件 FIFO 封顶
     this.ensureDirWithMode(cacheDir)
-    this.atomicWrite(filePath, wav)
+    atomicWrite(filePath, wav)
     enforceTtsCacheFifoCap(cacheDir, {
       maxFiles: this.cacheMaxFiles,
       maxBytes: this.cacheMaxBytes,
@@ -588,30 +579,26 @@ export class TtsService {
   /** 读 tts.json：missing / parse 失败均回默认骨架（parse 失败由调用方记日志并按未配置处置）。 */
   private readTtsStore(): { store: TtsStoreShape; parseFailed: boolean } {
     const skeleton: TtsStoreShape = { activeProvider: DEFAULT_ACTIVE_PROVIDER, providers: {} }
-    const path = this.ttsConfigPath()
-    if (!existsSync(path)) return { store: skeleton, parseFailed: false }
-    try {
-      const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'))
-      if (!isPlainObject(parsed)) return { store: skeleton, parseFailed: true }
-      const store: TtsStoreShape = {
-        activeProvider: isTtsProviderId(parsed.activeProvider) ? parsed.activeProvider : DEFAULT_ACTIVE_PROVIDER,
-        providers: {},
-      }
-      if (isPlainObject(parsed.providers)) {
-        for (const id of TTS_PROVIDER_IDS) {
-          if (parsed.providers[id] !== undefined) store.providers[id] = parsed.providers[id] as TtsConfig
-        }
-      }
-      return { store, parseFailed: false }
-    } catch {
-      return { store: skeleton, parseFailed: true }
+    const read = readJsonFileSync(this.ttsConfigPath())
+    if (read.kind === 'missing') return { store: skeleton, parseFailed: false }
+    if (read.kind === 'corrupt' || !isPlainObject(read.value)) return { store: skeleton, parseFailed: true }
+    const parsed = read.value
+    const store: TtsStoreShape = {
+      activeProvider: isTtsProviderId(parsed.activeProvider) ? parsed.activeProvider : DEFAULT_ACTIVE_PROVIDER,
+      providers: {},
     }
+    if (isPlainObject(parsed.providers)) {
+      for (const id of TTS_PROVIDER_IDS) {
+        if (parsed.providers[id] !== undefined) store.providers[id] = parsed.providers[id] as TtsConfig
+      }
+    }
+    return { store, parseFailed: false }
   }
 
   /** tts.json 原子写（同目录临时文件 + rename，auth.json 先例——撕裂/半写 JSON 会使朗读与设置页双双失效）。 */
   private writeTtsStore(store: TtsStoreShape): void {
-    mkdirSync(this.dataDir, { recursive: true })
-    this.atomicWrite(this.ttsConfigPath(), JSON.stringify(store, null, TTS_JSON_INDENT_SPACES))
+    ensureDir(this.dataDir)
+    atomicWrite(this.ttsConfigPath(), JSON.stringify(store, null, TTS_JSON_INDENT_SPACES))
   }
 
   /** 读 TTS 专属 secret：文件存在且内容 trim 非空才返回（缺文件/空内容 = 未配置 Key）。 */
@@ -627,10 +614,7 @@ export class TtsService {
   }
 
   private writeSecretFile(providerId: TtsProviderId, key: string): void {
-    const path = this.secretPath(providerId)
-    writeFileSync(path, key, { encoding: 'utf-8', mode: SECRET_FILE_MODE })
-    // chmod 后置：覆盖已存在文件时 mode 选项不生效（quota 范式）
-    chmodSync(path, SECRET_FILE_MODE)
+    writeSecretFileInPlace(this.secretPath(providerId), key, SECRET_FILE_MODE)
   }
 
   /** secret 删除（幂等：文件不存在视为成功；预检是 TOCTOU，直接 unlink 按 ENOENT 判定）。 */
@@ -648,31 +632,10 @@ export class TtsService {
     if (existsSync(dir)) return
     const prevUmask = process.umask(0)
     try {
-      mkdirSync(dir, { recursive: true, mode: SECRET_DIR_MODE })
+      ensureDir(dir, { mode: SECRET_DIR_MODE })
     } finally {
       process.umask(prevUmask)
     }
   }
 
-  /** 原子写（tts.json 与 WAV 缓存共用；string/Buffer 同型——writeFileSync 对 Buffer 输入忽略
-   *  encoding，语义同 fs-utils atomicWrite 的 tmp+rename）。 */
-  private atomicWrite(filePath: string, data: string | Buffer): void {
-    const tmpPath = `${filePath}.tmp_${process.pid}-${this.nextTmpSeq()}`
-    try {
-      writeFileSync(tmpPath, data, 'utf-8')
-      renameSync(tmpPath, filePath)
-    } catch (err) {
-      try {
-        rmSync(tmpPath, { force: true })
-      } catch {
-        void 0 /* 清理失败不掩盖原错误（fs-utils 同款语义） */
-      }
-      throw err
-    }
-  }
-
-  private nextTmpSeq(): number {
-    this.tmpSeq = (this.tmpSeq + 1) % Number.MAX_SAFE_INTEGER
-    return this.tmpSeq
-  }
 }

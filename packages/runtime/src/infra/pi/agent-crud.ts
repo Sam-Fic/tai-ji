@@ -5,9 +5,9 @@
  * 强制写入目录是 getAgentsDir()（pi-paths），多目录扫描支持 discovery.json.agentDirs。
  */
 
-import { existsSync, readFileSync, readdirSync, mkdirSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, unlinkSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { getAgentsDir } from './pi-paths.js'
 import { logger } from '../logger.js'
 // W1：按 discovered 目录推断 sourceType（claude/agents/pi/custom），
@@ -102,7 +102,7 @@ export function listAgentFiles(dirs?: string[]): AgentFileEntry[] {
 export function writeAgentFile(name: string, content: string): void {
   const agentsDir = getAgentsDir()
   assertSingleSegment(name)
-  if (!existsSync(agentsDir)) mkdirSync(agentsDir, { recursive: true })
+  ensureDir(agentsDir)
   const fileName = name.endsWith('.md') ? name : `${name}.md`
   const filePath = join(agentsDir, fileName)
   atomicWrite(filePath, content)

@@ -14,8 +14,9 @@
  * settings.json（不碰 modelsStore 模块级缓存），移到本模块后 pi-provider-store 经 barrel
  * re-export 保 import 路径不变，行为 / 签名零变化。
  */
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { SkillDirConfig } from '@taiji/shared'
 import { updateSettingsFields, readSettings } from './pi-settings-store.js'
 import {
@@ -86,12 +87,8 @@ function isSkillContainer(dirPath: string): boolean {
     return false
   }
   for (const name of entries) {
-    try {
-      if (statSync(join(dirPath, name)).isDirectory() && existsSync(join(dirPath, name, 'SKILL.md'))) {
-        return true
-      }
-    } catch {
-      continue
+    if (tryStatOrNull(join(dirPath, name))?.isDirectory() && existsSync(join(dirPath, name, 'SKILL.md'))) {
+      return true
     }
   }
   return false

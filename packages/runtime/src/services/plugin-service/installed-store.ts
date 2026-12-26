@@ -28,6 +28,8 @@
 
 import { mkdir, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { isPlainRecord } from '@taiji/shared'
+import { readJsonFile } from '../../utils/json-store.js'
 import { atomicWriteAsync } from '../../utils/fs-utils.js'
 
 /** 单个插件的安装登记条目。schema 冻结：只含 installedAt（ISO 时间串）。 */
@@ -135,32 +137,27 @@ export class InstalledStore {
 
   /** 读全部登记；文件缺失或 JSON 损坏 → 空表（warn 留痕，不抛）。 */
   async load(): Promise<InstalledPluginsFile> {
-    let raw: string
-    try {
-      raw = await readFile(this.filePath, 'utf-8')
-    } catch {
+    const read = await readJsonFile(this.filePath)
+    if (read.kind !== 'ok') {
+      if (read.kind === 'corrupt' && read.cause instanceof SyntaxError) {
+        console.warn(`[installed-store] failed to parse ${INSTALLED_FILE}, treating as empty:`, read.cause)
+      }
       return {}
     }
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        console.warn(`[installed-store] ${INSTALLED_FILE} has unexpected shape, treating as empty`)
-        return {}
-      }
-      const result: InstalledPluginsFile = {}
-      for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-        const installedAt =
-          typeof value === 'object' && value !== null && typeof (value as { installedAt?: unknown }).installedAt === 'string'
-            ? (value as { installedAt: string }).installedAt
-            : undefined
-        // 条目形状不合（缺 installedAt / 非对象）按损坏丢弃该条，不影响其余条目
-        if (installedAt !== undefined) result[key] = { installedAt }
-      }
-      return result
-    } catch (err) {
-      console.warn(`[installed-store] failed to parse ${INSTALLED_FILE}, treating as empty:`, err)
+    if (!isPlainRecord(read.value)) {
+      console.warn(`[installed-store] ${INSTALLED_FILE} has unexpected shape, treating as empty`)
       return {}
     }
+    const result: InstalledPluginsFile = {}
+    for (const [key, value] of Object.entries(read.value)) {
+      const installedAt =
+        typeof value === 'object' && value !== null && typeof (value as { installedAt?: unknown }).installedAt === 'string'
+          ? (value as { installedAt: string }).installedAt
+          : undefined
+      // 条目形状不合（缺 installedAt / 非对象）按损坏丢弃该条，不影响其余条目
+      if (installedAt !== undefined) result[key] = { installedAt }
+    }
+    return result
   }
 
   /** 读禁用标记清单；容错语义与 load 对称（缺失/损坏 → 空表，warn 留痕不抛）。

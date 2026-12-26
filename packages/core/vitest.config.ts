@@ -16,6 +16,13 @@ const shared = loadZeroMockPool(__dirname, 'core')
 
 export default taijiTestConfig({
   test: {
+    // 持久化 transform 缓存（vitest 4.1.12 experimental.fsModuleCache；根级声明，两 project 继承，
+    // 不动池结构；机制与口径见 packages/renderer/vitest.config.ts 同项注释）。为什么接：threads
+    // 双池形态下 A/B 交替 3+3 轮进程树 CPU user+sys before 12.64 s（12.07–13.14）→ after 10.64 s
+    // （10.38–10.88），−15.9%，transform 段 3.1–3.4 s → 0.7 s；首轮冷缓存 12.36 s（≈ 持平 before），
+    // CI 冷缓存无收益。正确性：全绿 ×3 + junit parity 零差异。回退 = 删这一行。逐包登记见
+    // docs/testing/test-duration-optimization.md「fsModuleCache」节。
+    experimental: { fsModuleCache: true },
     projects: [
       {
         // 零特征共享池：模块图/进程跨文件复用；清单来自登记表（禁手抄）

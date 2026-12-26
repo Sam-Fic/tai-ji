@@ -36,17 +36,16 @@
     ]
   },
   "tests": [
-    "packages/runtime/src/services/canvas/__tests__/canvas-invariants.test.ts",
-    "packages/extension-protocol/src/extensions/canvas/**",
     "extensions/taiji/canvas/src/**",
-    "packages/renderer/src/components/canvas/canvas-ops.test.ts",
-    "packages/renderer/src/components/canvas/canvas-pane.test.ts",
-    "packages/renderer/src/composables/use-canvas-sync.test.ts",
-    "packages/renderer/src/stores/canvas.test.ts",
     "packages/core/src/domain/overlay/__tests__/content-slots.test.ts",
     "packages/core/src/domain/overlay/__tests__/coordination.test.ts",
     "packages/core/src/domain/overlay/__tests__/types.test.ts",
-    "packages/core/src/domain/overlay/__tests__/workspace.test.ts"
+    "packages/core/src/domain/overlay/__tests__/workspace.test.ts",
+    "packages/extension-protocol/src/extensions/canvas/**",
+    "packages/renderer/src/components/canvas/canvas-ops.test.ts",
+    "packages/renderer/src/components/canvas/canvas-pane.test.ts",
+    "packages/renderer/src/composables/use-canvas-sync.test.ts",
+    "packages/renderer/src/stores/canvas.test.ts"
   ],
   "sharedBy": {
     "packages/core/src/domain/overlay/__tests__/coordination.test.ts": [

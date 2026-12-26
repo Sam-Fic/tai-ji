@@ -34,8 +34,10 @@
  * 单例风格对齐 logger.ts：initCrashLog(dataDir) 组合根调一次；未初始化时
  * getCrashLog() 返回 no-op writer（单元测试零副作用）。
  */
-import { appendFileSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
+import { appendFileSync, renameSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tryStatOrNull } from '../utils/stat-or-null.js'
+import { ensureDir } from '../utils/fs-utils.js'
 import {
   type CrashRunLogEvent,
   type CrashLogWriter,
@@ -89,7 +91,7 @@ export function createCrashLogWriter(opts: CrashLogWriterCreateOptions): CrashLo
   const baseFile = join(dataDir, 'logs', 'crashes', `${opts.role}.jsonl`)
   let dirReady = false
   try {
-    mkdirSync(dirname(baseFile), { recursive: true })
+    ensureDir(dirname(baseFile))
     dirReady = true
   } catch {
     reportWriteFailureOnce(`crashes dir create failed: ${dirname(baseFile)}`)
@@ -256,11 +258,8 @@ let crashLogLogSink: CrashLogLogSink = NOOP_LOG_SINK
 // ─────────────────────────────────────────────────────────────────────────────
 
 function statSizeSafe(file: string): number {
-  try {
-    return statSync(file).size
-  } catch {
-    return 0 // ENOENT = 档不存在常态；其余 IO 错误按 0 降级（best-effort）
-  }
+  // ENOENT = 档不存在常态；其余 IO 错误按 0 降级（best-effort）
+  return tryStatOrNull(file)?.size ?? 0
 }
 
 /**

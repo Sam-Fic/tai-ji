@@ -1,7 +1,7 @@
 /**
- * lib/ipc 封装单测（update 方法族 + pickFile + revealInFolder，同 SUT 单文件；
- * 原 ipc-update.test.ts / ipc-pick-file.test.ts / ipc-reveal-in-folder.test.ts 并入，
- * 共享同一 resetModules + 动态 import + electronAPI stub 脚手架）。
+ * lib/ipc 单测（同 SUT 单文件；原 ipc-update.test.ts / ipc-pick-file.test.ts /
+ * ipc-reveal-in-folder.test.ts / src/lib/__tests__/ipc.test.ts 并入，共享同一 resetModules + 动态 import +
+ * electronAPI stub 脚手架；port 工厂节额外经 file-level vi.mock 固定 fileApi 回复）。
  *
  * 覆盖：
  * - update 方法族（W4TC11 / RM2.3）：web/mock 环境优雅降级形状 + electronAPI 转发透传
@@ -11,6 +11,7 @@
  *   + 转发透传（TC1a-variant「electronAPI 存在但无 pickFile」与 TC1a 同一 `!api?.pickFile`
  *   分支，已省略）
  * - revealInFolder（C2 trace MALFORMED 行「打开所在目录」）：降级静默 resolve + 透传
+ * - 产物 / 图片 port 工厂（remote-host-parity E9/E10/E15/F18，见文件末「来源节」）
  *
  * 关键：ipc.ts 顶层 `const api = window.electronAPI` 在模块加载时捕获，
  * 故每个用例需 vi.resetModules() + 动态 import 以新 module 实例读取新 stub。
@@ -18,7 +19,48 @@
  * 运行：cd packages/renderer && npx vitest run src/__tests__/lib/ipc.test.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import type { LatestReleaseInfo } from '@taiji/shared'
+import type { ImageCacheWriteImage, LatestReleaseInfo } from '@taiji/shared'
+
+// 来源节 src/lib/__tests__/ipc.test.ts 的 fileApi 固定回复：只影响 getImageSourceReadPort /
+// getArtifactPreviewReadPort / localFileRead 消费的 readBinary / readBinaryIfChanged（ipc.ts 对
+// @taiji/core/transport/api/domains/file 仅 namespace import，其余封装不触及）
+vi.mock('@taiji/core/transport/api/domains/file', () => ({
+  readBinary: vi.fn(async (_sessionId: string, path: string) => ({
+    ok: true,
+    path,
+    sha256: 'sha-full',
+    size: 3,
+    base64: 'aGk=',
+  })),
+  readBinaryIfChanged: vi.fn(async (_sessionId: string, _path: string, knownSha256: string) =>
+    knownSha256 === 'sha-known'
+      ? { ok: true, unchanged: true, sha256: knownSha256 }
+      : { ok: true, unchanged: false, path: _path, sha256: 'sha-new', size: 5, base64: 'aGVsbG8=' },
+  ),
+}))
+
+import {
+  getImageSourceReadPort,
+  getArtifactPreviewReadPort,
+  getImageCacheWritePort,
+  getArtifactCachePutPort,
+  getArtifactLoopbackUrlPort,
+  localFileRead,
+} from '@/lib/ipc'
+import { readBinary, readBinaryIfChanged } from '@taiji/core/transport/api/domains/file'
+import {
+  REMOTE_HANDLING_HINTS,
+  guardRemoteHandling,
+  remoteHandlingActive,
+  type RemoteHandlingHintKind,
+} from '@/lib/remote-mode-handling'
+
+// remote-mode-handling seam 单测（并入自 src/lib/__tests__/remote-mode-handling.test.ts）：
+// @taiji/core 仅 isRemoteProxyMode 被 seam 消费，mock 成可切状态开关。
+const coreState = vi.hoisted(() => ({ remote: false }))
+vi.mock('@taiji/core', () => ({
+  isRemoteProxyMode: () => coreState.remote,
+}))
 
 /** 测试用 LatestReleaseInfo（getPreloaded 等透传） */
 const release: LatestReleaseInfo = {
@@ -35,8 +77,9 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  // 还原 window.electronAPI（避免污染其他测试）
+  // 还原 window.electronAPI（避免污染其他测试）+ 清 fileApi mock 调用记录（port 工厂节逐用例断言）
   delete (window as { electronAPI?: unknown }).electronAPI
+  vi.clearAllMocks()
 })
 
 describe('lib/ipc update 方法 · web/mock 降级（electronAPI=undefined）', () => {
@@ -158,7 +201,7 @@ describe('lib/ipc update 方法 · 转发到 electronAPI', () => {
   })
 
   it('openExternal 转发 url', async () => {
-    const spy = vi.fn((url: string) => Promise.resolve())
+    const spy = vi.fn((_url: string) => Promise.resolve())
     ;(window as { electronAPI?: unknown }).electronAPI = { openExternal: spy }
     const ipc = await import('@/lib/ipc')
 
@@ -528,7 +571,7 @@ describe('composables/use-artifact-sync 编排', () => {
     const { isArtifactClosedByUser } = await import('@/stores/artifact')
 
     const sid = 's-artifact-sync-1'
-    const key = { sessionId: sid, providerId: 'file', artifactId: `${sid}/a.html` }
+    const key = { sessionId: sid, providerId: 'file' as const, artifactId: `${sid}/a.html` }
     const scope = effectScope()
     scope.run(() => useArtifactSync(ref(sid)))
 
@@ -550,5 +593,145 @@ describe('composables/use-artifact-sync 编排', () => {
     await nextTick()
     expect(getOverlayControlState().isOpen).toBe(false)
     scope.stop()
+  })
+})
+
+// ═══ 来源节：src/lib/__tests__/ipc.test.ts —— 产物 / 图片 port 工厂（remote-host-parity E9/E10/E15/F18）═══
+//
+// 覆盖 port 工厂的双通道映射契约（消费方 = main.ts bootstrap 装配 + core 编排层）：
+// - core transport 通道（无 electronAPI 依赖）：getImageSourceReadPort（readBinary 全量 /
+//   readBinaryIfChanged 短路双形态映射）、getArtifactPreviewReadPort（全量读映射）、
+//   localFileRead 无 IPC reject（调用方回落 cwd 通道）；
+// - electronAPI 通道（capture-at-import 的 api）：getImageCacheWritePort /
+//   getArtifactCachePutPort / getArtifactLoopbackUrlPort 在无 IPC 时返回 undefined
+//   （core 侧 no-op / 显式不可预览错误态），有 IPC 时参数透传；
+// - localFileRead 有 IPC 时透传 resolve。
+//
+// fileApi 回复由文件顶 vi.mock 固定；electronAPI 用例经 resetModules + 动态 import 让模块级
+// `api` 捕获 stub（api 在模块 import 时刻一次性读取，静态 import 场景恒无 IPC）。
+const SID = '0199aaaa-aaaa-7aaa-8aaa-aaaaaaaaaaaa'
+
+describe('getImageSourceReadPort（core transport 读通道）', () => {
+  it('无 knownSha256 → fileApi.readBinary 全量读映射（unchanged:false + 字节四元）', async () => {
+    const port = getImageSourceReadPort()
+    const result = await port(SID, '/remote/img.png')
+    expect(vi.mocked(readBinary)).toHaveBeenCalledWith(SID, '/remote/img.png')
+    expect(result).toEqual({ unchanged: false, sha256: 'sha-full', base64: 'aGk=', size: 3 })
+  })
+
+  it('knownSha256 命中 → IfChanged 短路读（unchanged:true 仅 sha256，无字节）', async () => {
+    const port = getImageSourceReadPort()
+    const result = await port(SID, '/remote/img.png', 'sha-known')
+    expect(vi.mocked(readBinaryIfChanged)).toHaveBeenCalledWith(SID, '/remote/img.png', 'sha-known')
+    expect(result).toEqual({ unchanged: true, sha256: 'sha-known' })
+  })
+
+  it('knownSha256 未命中 → IfChanged 变更形态（unchanged:false + 字节四元）', async () => {
+    const port = getImageSourceReadPort()
+    const result = await port(SID, '/remote/img.png', 'sha-stale')
+    expect(result).toEqual({ unchanged: false, sha256: 'sha-new', base64: 'aGVsbG8=', size: 5 })
+  })
+})
+
+describe('getArtifactPreviewReadPort（产物全量读通道）', () => {
+  it('fileApi.readBinary → {ok:true, base64, sha256, size} 映射', async () => {
+    const port = getArtifactPreviewReadPort()
+    const result = await port(SID, '/artifacts/x.html')
+    expect(vi.mocked(readBinary)).toHaveBeenCalledWith(SID, '/artifacts/x.html')
+    expect(result).toEqual({ ok: true, base64: 'aGk=', sha256: 'sha-full', size: 3 })
+  })
+})
+
+describe('electronAPI 通道 port（无 IPC = undefined，core 侧 no-op/显式错误态）', () => {
+  it('无 preload：write/cachePut/loopbackUrl 三 port 返回 undefined', () => {
+    expect(getImageCacheWritePort()).toBeUndefined()
+    expect(getArtifactCachePutPort()).toBeUndefined()
+    expect(getArtifactLoopbackUrlPort()).toBeUndefined()
+  })
+
+  it('无 preload：localFileRead reject（调用方回落 file.read cwd 通道）', async () => {
+    await expect(localFileRead('/abs/path')).rejects.toThrow('localFileRead unavailable')
+  })
+
+  it('有 preload：三 port 透传 electronAPI invoke（参数原样、返回值原样）', async () => {
+    const imageCacheWrite = vi.fn(async () => ({ written: 1 }))
+    const artifactCachePut = vi.fn(async () => ({ ok: true }))
+    const artifactLoopbackUrl = vi.fn(async () => ({ url: 'http://127.0.0.1:1/x' }))
+    const localFileReadInvoke = vi.fn(async (_absPath: string) => ({ content: 'body', reason: 'whitelisted' as const }))
+    ;(window as { electronAPI?: unknown }).electronAPI = {
+      imageCacheWrite,
+      artifactCachePut,
+      artifactLoopbackUrl,
+      localFileRead: localFileReadInvoke,
+    }
+    // api 在模块 import 时刻一次性捕获——resetModules + 动态 import 取捕获 stub 的新实例
+    vi.resetModules()
+    const ipc = await import('@/lib/ipc')
+
+    const images = [{ dataUrl: 'data:image/png;base64,AAAA' }] as unknown as ImageCacheWriteImage[]
+    const writePort = ipc.getImageCacheWritePort()
+    expect(writePort).toBeDefined()
+    await writePort!(SID, images)
+    expect(imageCacheWrite).toHaveBeenCalledWith({ sessionId: SID, images })
+
+    const putPayload = { sessionId: SID, relPath: 'a.html', base64: 'aGk=' }
+    const putPort = ipc.getArtifactCachePutPort()
+    expect(putPort).toBeDefined()
+    await putPort!(putPayload)
+    expect(artifactCachePut).toHaveBeenCalledWith(putPayload)
+
+    const urlPayload = { sessionId: SID, relPath: 'a.html', revision: 2 }
+    const urlPort = ipc.getArtifactLoopbackUrlPort()
+    expect(urlPort).toBeDefined()
+    await urlPort!(urlPayload)
+    expect(artifactLoopbackUrl).toHaveBeenCalledWith(urlPayload)
+
+    await expect(ipc.localFileRead('/abs/path')).resolves.toEqual({ content: 'body', reason: 'whitelisted' })
+    expect(localFileReadInvoke).toHaveBeenCalledWith('/abs/path')
+  })
+})
+
+// ===== 并入自 remote-mode-handling.test.ts（机械合并：test-growth 文件数棘轮）=====
+describe('merged:remote-mode-handling.test.ts', () => {
+  // remote-mode-handling seam 单测（remote-host-parity F25–F32 seam 判据 + 提示键登记）。
+  //
+  // lib 纯函数单测同目录归并：@taiji/core 仅 seam 图消费，本图零 core 依赖（vi.mock 打断）。
+  const ALL_KINDS = Object.keys(REMOTE_HANDLING_HINTS) as RemoteHandlingHintKind[]
+
+  describe('remote-mode-handling seam（F25–F32 判据 + 提示键登记）', () => {
+    beforeEach(() => {
+      coreState.remote = false
+    })
+
+    it('本地模式：guard 恒 false 且零通知，remoteHandlingActive false（调用方行为不变）', () => {
+      const notify = vi.fn()
+      for (const kind of ALL_KINDS) {
+        expect(guardRemoteHandling(kind, notify)).toBe(false)
+      }
+      expect(notify).not.toHaveBeenCalled()
+      expect(remoteHandlingActive()).toBe(false)
+    })
+
+    it('远程模式：guard 返回 true 并以登记键回调（九键逐一），remoteHandlingActive true', () => {
+      coreState.remote = true
+      const notify = vi.fn()
+      for (const kind of ALL_KINDS) {
+        notify.mockClear()
+        expect(guardRemoteHandling(kind, notify)).toBe(true)
+        expect(notify).toHaveBeenCalledTimes(1)
+        expect(notify).toHaveBeenCalledWith(REMOTE_HANDLING_HINTS[kind])
+      }
+      expect(remoteHandlingActive()).toBe(true)
+    })
+
+    it('登记表 keyspace 全部落在 remoteMode.* 命名空间（文案键对账锚）', () => {
+      for (const key of Object.values(REMOTE_HANDLING_HINTS)) {
+        expect(key.startsWith('remoteMode.')).toBe(true)
+      }
+      // 九个处置点一个不少（F25–F32 = exportLocalOnly / speakDisabled / attachPickGuide /
+      // extensionDirInstall / oauthCallback / quotaCookieRefresh / importScanHost /
+      // importScanLocal / revealDisabled）
+      expect(ALL_KINDS).toHaveLength(9)
+    })
   })
 })

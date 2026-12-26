@@ -22,8 +22,8 @@ const READ_TAIL_KB = 32
  * dropCount 并 warn-once，工具自身保持零日志耦合（headless 可测）。
  */
 export interface JsonlParseOptions {
-  /** 每条畸形行回调一次（行文本已 trim）。 */
-  onMalformedLine?: (line: string) => void
+  /** 每条畸形行回调一次（行文本已 trim，cause = JSON.parse 抛出的错误）。 */
+  onMalformedLine?: (line: string, cause: unknown) => void
 }
 
 /**
@@ -49,9 +49,9 @@ export function parseJsonl(raw: string, opts?: JsonlParseOptions): unknown[] {
     if (!trimmed) continue
     try {
       entries.push(JSON.parse(trimmed))
-    } catch {
+    } catch (cause: unknown) {
       // skip malformed line（观测回调在 catch 内出声——非吞错，见 JsonlParseOptions）
-      opts?.onMalformedLine?.(trimmed)
+      opts?.onMalformedLine?.(trimmed, cause)
     }
   }
   return entries
@@ -140,16 +140,9 @@ export function readTailBytes(filePath: string, maxBytes: number, opts?: JsonlPa
     return null
   }
   try {
-    const stat = fstatSync(fd)
-    const size = stat.size
+    const size = fstatSync(fd).size
     if (size === 0) return []
-    // offset = max(0, size - maxBytes)；size < maxBytes 时 offset=0 读全文件
-    const offset = Math.max(0, size - maxBytes)
-    const readLen = size - offset
-    const buf = Buffer.alloc(readLen)
-    // readSync 从 offset 读 readLen 字节到 buf
-    const bytesRead = readSync(fd, buf, 0, readLen, offset)
-    const content = buf.subarray(0, bytesRead).toString('utf-8')
+    const { text: content, truncatedHead } = readTailChunkFromFd(fd, size, maxBytes)
     const lines = content.split('\n')
     // INVAR-tail-3: offset>0 时首行是残行（被切断），丢弃不参与 parse
     // offset===0 时首行是完整行，不丢
@@ -159,20 +152,41 @@ export function readTailBytes(filePath: string, maxBytes: number, opts?: JsonlPa
     // 完整的行——即切点恰好在某行行首或上一行行尾时首行本完整，但仍按残行丢弃。这是
     // 有意权衡：宁可多丢一行也不冒险 parse 残行（残行可能 parse 成语义错误的 JSON），
     // 调用方有 fallback 全量读兜底，丢一行不丢正确性。
-    const startIdx = offset > 0 ? 1 : 0
+    const startIdx = truncatedHead ? 1 : 0
     const entries: unknown[] = []
     for (let i = startIdx; i < lines.length; i++) {
       const trimmed = lines[i].trim()
       if (!trimmed) continue
       try {
         entries.push(JSON.parse(trimmed))
-      } catch {
+      } catch (cause: unknown) {
         // skip malformed line（观测回调在 catch 内出声——非吞错，见 JsonlParseOptions）
-        opts?.onMalformedLine?.(trimmed)
+        opts?.onMalformedLine?.(trimmed, cause)
       }
     }
     return entries
   } finally {
     closeSync(fd)
   }
+}
+
+/**
+ * 从已打开的 fd 尾部读取最近 maxBytes 字节并解码为文本（尾读共用原语）。
+ *
+ * 供已自持 fd 的尾读调用方复用（model-override-query 的常规文件门 fd、
+ * network-proxy-config 的锁内 fd、readTailBytes 本体）：truncatedHead = 是否从文件
+ * 中间起读（调用方据此按 INVAR-tail-3 丢首行残段）。size 由调用方以其 fstat/stat
+ * 值传入（同 fd 语义归调用方保证）。
+ */
+export function readTailChunkFromFd(
+  fd: number,
+  size: number,
+  maxBytes: number,
+): { text: string; truncatedHead: boolean } {
+  if (size <= 0) return { text: '', truncatedHead: false }
+  const offset = Math.max(0, size - maxBytes)
+  const readLen = size - offset
+  const buf = Buffer.alloc(readLen)
+  const bytesRead = readSync(fd, buf, 0, readLen, offset)
+  return { text: buf.subarray(0, bytesRead).toString('utf-8'), truncatedHead: offset > 0 }
 }

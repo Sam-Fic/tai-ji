@@ -10,9 +10,11 @@
  * 全程 log 不抛错。差异：本模块的数据经域 guard 整体校验后才可落盘（guard 拒绝 = 整体
  * 拒用，不部分采纳——坏配置的最坏后果是停留在上次可用数据）。
  */
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { mkdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
+import { readJsonFileSync } from '../../utils/json-store.js'
+import { atomicWriteAsync } from '../../utils/fs-utils.js'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import { getDataDir } from '@taiji/shared/paths'
 import { getRemoteConfigCachePath } from '@taiji/shared/provider-store-paths'
 import { logger } from '../../infra/logger.js'
@@ -107,30 +109,30 @@ function remoteCachePath(domain: RemoteConfigDomain): string {
 /** 落盘缓存解析：文件缺失 → null；JSON/结构损坏 → null + warn（fail-safe 回退）。 */
 function parseCacheFile(domain: RemoteConfigDomain): RemoteCacheEnvelope | null {
   const path = remoteCachePath(domain)
-  try {
-    if (!existsSync(path)) return null
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'))
-    if (typeof parsed !== 'object' || parsed === null) throw new Error('not an object')
-    const env = parsed as RemoteCacheEnvelope
-    if (typeof env.checkedAt !== 'number' || !('data' in env)) throw new Error('missing fields')
-    return env
-  } catch (e) {
-    logger.warn('[remote-config] cache file unreadable, treating as absent', {
-      path,
-      error: e instanceof Error ? e.message : String(e),
-    })
-    return null
+  const read = readJsonFileSync(path)
+  if (read.kind === 'missing') return null
+  if (read.kind === 'ok') {
+    const parsed: unknown = read.value
+    if (typeof parsed === 'object' && parsed !== null) {
+      const env = parsed as RemoteCacheEnvelope
+      if (typeof env.checkedAt === 'number' && 'data' in env) return env
+    }
   }
+  logger.warn('[remote-config] cache file unreadable, treating as absent', {
+    path,
+    error: read.kind === 'corrupt'
+      ? (read.cause instanceof Error ? read.cause.message : String(read.cause))
+      : read.kind === 'ok' && typeof read.value === 'object' && read.value !== null
+        ? 'missing fields'
+        : 'not an object',
+  })
+  return null
 }
 
 /** mtime（ms），不存在返回 -1。内存缓存失效检测用（外部无写方，理论恒命中——保留对齐
  * 家族模式，成本一次 statSync）。 */
 function mtimeOf(path: string): number {
-  try {
-    return statSync(path).mtimeMs
-  } catch {
-    return -1
-  }
+  return tryStatOrNull(path)?.mtimeMs ?? -1
 }
 
 // @data-owner #68（data-source-registry.md）：remote-config 落盘缓存的读侧内存快照（mtime
@@ -152,9 +154,7 @@ function loadCache(domain: RemoteConfigDomain): RemoteCacheEnvelope | null {
 async function persistCache(domain: RemoteConfigDomain, envelope: RemoteCacheEnvelope): Promise<void> {
   const path = remoteCachePath(domain)
   await mkdir(dirname(path), { recursive: true })
-  const tmp = `${path}.tmp`
-  await writeFile(tmp, JSON.stringify(envelope, null, JSON_INDENT), 'utf-8')
-  await rename(tmp, path)
+  await atomicWriteAsync(path, JSON.stringify(envelope, null, JSON_INDENT), { fixedTmpSuffix: '.tmp' })
   cacheSnapshots.set(domain, { mtime: mtimeOf(path), envelope })
 }
 

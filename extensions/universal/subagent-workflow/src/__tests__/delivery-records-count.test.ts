@@ -21,7 +21,7 @@ import { countUnsettledDeliveriesFor } from "../delivery-records-count.ts";
 import { createChatDeliveryStoreFor } from "../chat-delivery-store.ts";
 
 // [AB-01] 键 = 目标会话 id（pi 会话 id 形态；runtime createDiskDeliveryStoreForSession
-// 同键空间——跨包契约对拍见 packages/runtime/src/__tests__/delivery-records-count-contract.test.ts）。
+// 同键空间——跨包契约对拍见 packages/runtime/src/services/session/__tests__/session-delivery.real.test.ts）。
 const SESSION_ID = "01a25fa9-8940-7783-9ad1-a3ca4dd4decc";
 // record.id 形态键（sa- 族）：与 SESSION_ID 在 isPiSessionId 宽松同域下形状不可分，
 // 本文件用它证明「键空间分离」——record.id 键解析到另一个文件，读不到 sessionId 名下记录。

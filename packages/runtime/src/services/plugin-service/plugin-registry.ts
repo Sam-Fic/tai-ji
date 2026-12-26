@@ -1,5 +1,6 @@
 import { readFile, readdir, stat } from 'node:fs/promises'
-import { join, resolve, sep } from 'node:path'
+import { join, resolve } from 'node:path'
+import { isUnderOrEqual } from '../../utils/path-utils.js'
 import type { TaijiPackageJson, PluginDescriptor, PluginState, PluginContributes, PluginSource, TaijiManifest } from './plugin-types.js'
 import { checkPluginCompatibility } from './plugin-version-checker.js'
 import { DISABLED_FILE, parseDisabledFile } from './installed-store.js'
@@ -302,7 +303,7 @@ export class PluginRegistry {
   ): { main: string; entryPath: string } | null {
     const main = manifestMain ?? 'index.js'
     const entryPath = resolve(fullPath, main)
-    if (entryPath !== fullPath && !entryPath.startsWith(fullPath + sep)) {
+    if (!isUnderOrEqual(fullPath, entryPath)) {
       console.warn(`[plugin-registry] ${dirName}: main "${main}" escapes plugin directory, skipping`)
       return null
     }

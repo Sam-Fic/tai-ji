@@ -250,8 +250,18 @@ describe('行编辑器（F10：名/模型/思考等级 + 添加/删除；改动�
 describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 + 回包不覆盖在途编辑）', () => {
   type Tier = { id: string; model: string; thinkingLevel?: string }
 
+  /**
+   * 桩侧载荷副本（替代 structuredClone）。vmThreads 池下组件载荷可能是 reactive Proxy（Vue 数组插装
+   * 对跨 realm 原始数组走 toReactive 回退），structuredClone 对 Proxy 抛 DataCloneError → async 桩 reject →
+   * 组件 drainSaves 回滚并释放锁，单飞锁断言随之失效；而宿主 structuredClone 的产物又落宿主 realm，
+   * 组件 calibrateRows 后下一次写再次触发回退。Array.from 在本 realm 建新数组，展开把每行物化为普通对象。
+   */
+  function plainTiers(tiers: Tier[]): Tier[] {
+    return Array.from(tiers, (t) => ({ ...t }))
+  }
+
   function okView(tiers: Tier[]): ModelTiersView {
-    return { status: 'ok', source: 'global', tiers: structuredClone(tiers), path: '/data/agent/config/model-tiers.json' }
+    return { status: 'ok', source: 'global', tiers: plainTiers(tiers), path: '/data/agent/config/model-tiers.json' }
   }
 
   function click(sel: string): void {
@@ -275,7 +285,7 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     let releaseFirst!: (v: { view: ModelTiersView }) => void
     let failFirst!: (e: Error) => void
     const setModelTiers = vi.fn(async (tiers: Tier[]): Promise<{ view: ModelTiersView }> => {
-      calls.push(structuredClone(tiers))
+      calls.push(plainTiers(tiers))
       if (calls.length === 1) {
         return new Promise<{ view: ModelTiersView }>((resolve, reject) => {
           releaseFirst = resolve
@@ -309,7 +319,7 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     await flushPromises()
     expect(setModelTiers).toHaveBeenCalledTimes(1) // 单飞锁：在途写未返回前不并发
 
-    release(okView(structuredClone(calls[0]!))) // 首写回包 = 陈旧终态 [b,c]
+    release(okView(calls[0]!)) // 首写回包 = 陈旧终态 [b,c]
     await flushPromises()
 
     // 排队写以执行时最新编辑集（空表）发出，不以陈旧回包整表覆盖 → 三行删光终态
@@ -340,7 +350,7 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     click('[data-testid="model-tiers-add-confirm"]') // 在途新增 → 入队
     await flushPromises()
 
-    release(okView(structuredClone(calls[0]!))) // 首写回包 = 陈旧终态 []（缺 deep）
+    release(okView(calls[0]!)) // 首写回包 = 陈旧终态 []（缺 deep）
     await flushPromises()
 
     // 排队写携带在途新增（deep），陈旧回包校准不抹掉它
@@ -352,7 +362,7 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     const calls: Tier[][] = []
     let failFirst!: (e: Error) => void
     const setModelTiers = vi.fn(async (tiers: Tier[]): Promise<{ view: ModelTiersView }> => {
-      calls.push(structuredClone(tiers))
+      calls.push(plainTiers(tiers))
       if (calls.length === 1) return new Promise<{ view: ModelTiersView }>((_r, rej) => { failFirst = rej })
       return { view: okView(tiers) }
     })
@@ -399,7 +409,7 @@ describe('在途保存与编辑合并（A-P1 回归：单飞锁 + 排队编辑 +
     }
     expect(setModelTiers).toHaveBeenCalledTimes(1)
 
-    release(okView(structuredClone(calls[0]!)))
+    release(okView(calls[0]!))
     await flushPromises()
 
     expect(setModelTiers).toHaveBeenCalledTimes(6) // 无合并：N+1 次整表写

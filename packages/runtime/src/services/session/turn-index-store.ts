@@ -30,8 +30,10 @@
  *   调用方在整树删除前触发）——设取消标记（拒绝在途构建的落盘提交）+ 清内存。标记
  *   永不清除：session id 是不复活的 uuidv7 形态，条目为一个字符串键，量级可忽略。
  */
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { statOrNull } from '../../utils/stat-or-null.js'
+import { ensureDir, atomicWrite } from '../../utils/fs-utils.js'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts 注释），
 // Node 端从子路径 import（attachment-store 同款）
 import { getSessionHistoryIndexFile } from '@taiji/shared/paths'
@@ -375,11 +377,10 @@ export class TurnIndexStore {
   private commitToDisk(sessionId: string, snapshot: TurnIndexSnapshot): void {
     if (this.deleted.has(sessionId)) return
     const finalPath = this.indexFileOf(sessionId)
-    const tmpPath = finalPath + TURN_INDEX_TMP_SUFFIX
     try {
-      mkdirSync(dirname(finalPath), { recursive: true })
-      writeFileSync(tmpPath, JSON.stringify(snapshotToTurnIndexFile(snapshot)))
-      renameSync(tmpPath, finalPath)
+      ensureDir(dirname(finalPath))
+      // 固定 tmp 后缀（TURN_INDEX_TMP_SUFFIX）为读侧契约，经 atomicWrite 的 fixedTmpSuffix 保持
+      atomicWrite(finalPath, JSON.stringify(snapshotToTurnIndexFile(snapshot)), { fixedTmpSuffix: TURN_INDEX_TMP_SUFFIX })
     } catch (error) {
       // 降级策略（设计 D5）：索引是辅助加速副本，写失败不阻断 P0 历史查看——快照已在
       // 内存返回本次请求，不自动循环重试；持久化在下次完整构建/重建（失配/touch/版本
@@ -394,13 +395,9 @@ export class TurnIndexStore {
 
   /** 主 JSONL stat；ENOENT → null（空页语义），其余错误显式上抛（设计 D5 错误分级）。 */
   private statJsonl(jsonlPath: string): JsonlStat | null {
-    try {
-      const st = statSync(jsonlPath)
-      return { size: st.size, mtimeMs: st.mtimeMs }
-    } catch (error) {
-      if (errnoOf(error) === 'ENOENT') return null
-      throw error
-    }
+    const st = statOrNull(jsonlPath)
+    if (st === null) return null
+    return { size: st.size, mtimeMs: st.mtimeMs }
   }
 
   /** sidecar 读取 + guard 收窄；反常形态就地 warn（含路径与恢复动作），missing 含残留形态。 */

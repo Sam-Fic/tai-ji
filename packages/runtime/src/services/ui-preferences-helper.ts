@@ -25,10 +25,10 @@
  * 多窗口同 app = last-write-wins（最后切换语言的窗口权威）：写路径单点、无跨窗广播，
  * 本文件只有 runtime 写（renderer 是客户端），不构成跨进程共享写侧（不进 ADR 跨进程锁表）。
  */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { UiLocale } from '@taiji/shared'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { readJsonFileSync } from '../utils/json-store.js'
+import { isPlainRecord, type UiLocale } from '@taiji/shared'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import { JSON_INDENT, uniqueTmpSuffix } from './app-config-store.js'
 
 /** 读侧缺省值：文件缺失/损坏时回落（extension 侧现状本就是英文文案，故默认 `en-US`）。 */
@@ -54,16 +54,13 @@ function isUiLocale(value: unknown): value is UiLocale {
  * 读取当前 UI 语言。文件缺失 → 静默回落；损坏/非法 → 回落 + warn。
  */
 export function readUiPreferences(configDir: string): UiLocale {
-  const path = uiPreferencesPath(configDir)
-  if (!existsSync(path)) return DEFAULT_UI_LOCALE
-  let raw: unknown
-  try {
-    raw = JSON.parse(readFileSync(path, 'utf-8'))
-  } catch (e) {
-    console.warn(`[ui-preferences] ${UI_PREFERENCES_FILE} JSON 损坏，回落默认 locale ${DEFAULT_UI_LOCALE}`, e)
+  const read = readJsonFileSync(uiPreferencesPath(configDir))
+  if (read.kind === 'missing') return DEFAULT_UI_LOCALE
+  if (read.kind === 'corrupt') {
+    console.warn(`[ui-preferences] ${UI_PREFERENCES_FILE} JSON 损坏，回落默认 locale ${DEFAULT_UI_LOCALE}`, read.cause)
     return DEFAULT_UI_LOCALE
   }
-  const locale = typeof raw === 'object' && raw !== null ? (raw as { locale?: unknown }).locale : undefined
+  const locale = isPlainRecord(read.value) ? read.value['locale'] : undefined
   if (!isUiLocale(locale)) {
     console.warn(`[ui-preferences] ${UI_PREFERENCES_FILE} locale 非法（${String(locale)}），回落默认 ${DEFAULT_UI_LOCALE}`)
     return DEFAULT_UI_LOCALE
@@ -83,7 +80,7 @@ export function writeUiPreferences(
   try {
     // 同值短路：值未变不重写（renderer 侧值检查之外的第二道，容忍其他调用方高频推送）。
     if (readUiPreferences(configDir) === locale) return { ok: true }
-    if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
+    ensureDir(configDir)
     const payload = { v: UI_PREFERENCES_VERSION, locale, updatedAt: now }
     atomicWrite(uiPreferencesPath(configDir), JSON.stringify(payload, null, JSON_INDENT), uniqueTmpSuffix())
     return { ok: true }

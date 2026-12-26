@@ -262,19 +262,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/renderer/src/components/panel/plan/__tests__/plan-bars-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
           "ref": "packages/renderer/src/__tests__/components/plan-docs-panel.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/renderer/src/components/panel/plan/__tests__/plan-bars-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/renderer/src/__tests__/composables/use-plan-sync.test.ts"
         },
         {
           "kind": "spec",
@@ -535,11 +523,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/equivalence/equivalence-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/subagent-tee.test.ts"
+          "ref": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts"
         },
         {
           "kind": "spec",
@@ -551,19 +535,11 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/equivalence/equivalence-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
           "ref": "packages/runtime/src/__tests__/equivalence/session-manager-full-e2e.test.ts"
         },
         {
           "kind": "spec",
           "ref": "packages/runtime/src/__tests__/equivalence/thinking-level-effective-e2e.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/equivalence/equivalence-bundle.test.ts"
         },
         {
           "kind": "spec",
@@ -613,18 +589,18 @@
       "id": "E2E-EQUIV-04",
       "summary": "pi-semantics-skill-expansion-golden：skill 扩展 golden 快照在 pi bump 后必须重验",
       "scope": [
-        "packages/runtime/src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts"
+        "packages/runtime/src/infra/pi/__tests__/pi-store.part5.real.test.ts"
       ],
       "layer": "L2.5",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part5.real.test.ts"
         }
       ],
       "trigger": "on-pi-bump",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/pi-store.part5.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "golden 快照锚定 pi 实装行为（runtime vitest integration project 成员 + TAIJI_TEST_INTEGRATION 门控，pi-semantics 体系的等价物兄弟件；与 E2E-INTEG-09 同资产不同触发范围）；pi bump 后 golden diff 是语义漂移的合法信号，按重验后更新快照处理"
@@ -1509,7 +1485,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/src-__tests__-extra1.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -2126,27 +2102,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/canvas/__tests__/canvas-invariants.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/services/canvas/__tests__/canvas-invariants.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/services/canvas/__tests__/canvas-invariants.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/services/canvas/__tests__/canvas-invariants.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/services/canvas/__tests__/canvas-invariants.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/services/canvas/__tests__/canvas-invariants.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part15.real.test.ts"
         },
         {
           "kind": "harness",
@@ -2154,19 +2110,11 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/transport/handler-misc-bundle.test.ts"
+          "ref": "packages/runtime/src/transport/__tests__/transport.part7.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/extension-protocol/src/extensions/canvas/__tests__/canvas-consistency.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/extension-protocol/src/extensions/canvas/__tests__/canvas-matrix.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/extension-protocol/src/extensions/canvas/__tests__/canvas-schema.test.ts"
+          "ref": "packages/extension-protocol/src/extensions/canvas/__tests__/canvas-contract.test.ts"
         },
         {
           "kind": "spec",
@@ -2198,15 +2146,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/renderer/src/components/canvas/canvas-pane.test.ts"
-        },
-        {
-          "kind": "spec",
           "ref": "packages/renderer/src/components/canvas/canvas-ops.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/renderer/src/components/canvas/canvas-pane.test.ts"
         },
         {
           "kind": "spec",
@@ -2223,10 +2163,10 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/services/canvas/__tests__/ src/transport/canvas-message-handler.test.ts && cd ../extension-protocol && npx vitest run src/extensions/canvas/__tests__/ && cd ../../extensions/taiji/canvas && npx vitest run && cd ../../../packages/core && npx vitest run src/domain/overlay/__tests__/ && cd ../renderer && npx vitest run src/components/canvas/ src/components/panel/tray/tray-canvas-panel.test.ts src/stores/canvas.test.ts src/composables/use-canvas-sync.test.ts src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay.test.ts src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-host.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/services/__tests__/ src/transport/canvas-message-handler.test.ts && cd ../extension-protocol && npx vitest run src/extensions/canvas/__tests__/ && cd ../../extensions/taiji/canvas && npx vitest run && cd ../../../packages/core && npx vitest run src/domain/overlay/__tests__/ && cd ../renderer && npx vitest run src/components/canvas/ src/components/panel/tray/tray-canvas-panel.test.ts src/stores/canvas.test.ts src/composables/use-canvas-sync.test.ts src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay.test.ts src/components/panel/workflow-viz/overlay/__tests__/workflow-viz-overlay-host.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/domain-model.md",
-      "note": "R2 态（来源 impl-plan §4「e2e 影响面圈定」末行——select-affected-e2e --base 98b1d2ac0 对账 + e2e-map 登记，执行单元 u-integration-acceptance；设计与 impl-plan 档案在 .tmp 不入库，authority 回退画布领域模型 SSOT docs/domain-model.md）。本条为 D5 终态同步登记类批次 F1-50 落地：补登记前零 canvas 条目，--check 绿灯的真实原因 = extensions/taiji/** 不在任何 rule 的 watched root 内，机器门根本不看护该目录。画布无 e2e spec 资产（e2e/ 目录核实零 canvas spec）：设计 §4 验收计划 A1-A4 = L4 agent 真机走查、A5/A7 = 验收期脚本（产物落 .tmp 不入库）、A6a = L1 单测——可持续回归测试由五层 L1 单测族承担（零 token），照 E2E-MOCK-02 引 vitest 文件为 asset 的先例登记 23 件（runtime canvas 服务 5 测试 + canvas-helpers 夹具 + transport canvas handler 1 测试 / extension-protocol canvas 契约 3 测试 / pi-canvas 扩展 5 测试 + canvas-harness 夹具 / renderer 画布组件 4 测试 + 托盘面板 + store + sync composable）。run 另含 overlay 两测试（canvas tab 挂载分支）与托盘族两测试（composer-tray / useTrayCounts 的 canvas 件）——四件落共享目录，经 run 命令执行、不登记为 asset（防聚合泛化，E2E-BATCH-07 先例）。scope 中 packages/runtime/src/**、packages/renderer/src/** 已被 E2E-MOCK-01 / E2E-REAL-01 / E2E-VISUAL-01 / E2E-ELECTRON-01 覆盖（选中的是 playwright 层），本 rule 按设计 §4 圈定清单显式列出 canvas 精确路径 = canvas 域改动选中本 rule 跑单测族；extensions/taiji/canvas/** 与 packages/extension-protocol/src/extensions/canvas/** 为本 rule 新增看护面（此前无任何 rule 覆盖，--check 对这两目录由「不看护」转为「看护且覆盖」）。packages/shared/src/protocol.ts（canvas.* 消息类型）已被 E2E-BTW-01 / E2E-TERMINAL-01 精确路径覆盖，按圈定清单同登便于 canvas 侧对账。**[2026-10-17 session-store-layout-inversion D4 会话隔离化]** 画布落位 session 存储树（`<dataDir>/ext-sessions/<ownerSessionId>/canvases/<canvasId>/`，路径即归属，1:N）：归属矩阵单测 canvas-ownership.test.ts 新增登记（跨会话 mutate/read 拒绝 forbidden + 恢复指引、清单按归属过滤、崩溃恢复回推跨实例、1:N 多画布互不串分区；级联删除项不写本族——画布随整树回收由 u-deletion commit 门补跑）；契约侧 ownerSessionId 上 CanvasState/CanvasListEntry、canvas.mutate payload sessionId 必填（破坏性协议，缺失 invalid_params）、canvas.updated 广播 payload 带归属 sessionId（broker 豁免清单 GLOBAL_BROADCAST_SESSION_ID_EXEMPT 登记帧）；renderer store 迁 per-session Map 分区（ADR-0049 范式，会话删除清分区）、use-canvas-sync 只唤起归属会话前台、托盘 canvas 件取消恒渲染豁免（零画布隐藏，裁决 4）；core overlay coordination（canvas 载荷带归属 sessionId + 删除级联）进 scope 与 run；extension-protocol canvas 四族 + runtime canvas 六族（五层 + 归属矩阵）+ renderer canvas/tray 族 + overlay 族 + pi-canvas 扩展族全部绿。"
+      "note": "R2 态（来源 impl-plan §4「e2e 影响面圈定」末行——select-affected-e2e --base 98b1d2ac0 对账 + e2e-map 登记，执行单元 u-integration-acceptance；设计与 impl-plan 档案在 .tmp 不入库，authority 回退画布领域模型 SSOT docs/domain-model.md）。本条为 D5 终态同步登记类批次 F1-50 落地：补登记前零 canvas 条目，--check 绿灯的真实原因 = extensions/taiji/** 不在任何 rule 的 watched root 内，机器门根本不看护该目录。画布无 e2e spec 资产（e2e/ 目录核实零 canvas spec）：设计 §4 验收计划 A1-A4 = L4 agent 真机走查、A5/A7 = 验收期脚本（产物落 .tmp 不入库）、A6a = L1 单测——可持续回归测试由五层 L1 单测族承担（零 token），照 E2E-MOCK-02 引 vitest 文件为 asset 的先例登记 23 件（runtime canvas 服务 5 测试 + canvas-helpers 夹具 + transport canvas handler 1 测试 / extension-protocol canvas 契约 1 测试（schema/matrix/consistency/actions-guards 四族合并为 canvas-contract.test.ts） / pi-canvas 扩展 5 测试 + canvas-harness 夹具 / renderer 画布组件 4 测试 + 托盘面板 + store + sync composable）。run 另含 overlay 两测试（canvas tab 挂载分支）与托盘族两测试（composer-tray / useTrayCounts 的 canvas 件）——四件落共享目录，经 run 命令执行、不登记为 asset（防聚合泛化，E2E-BATCH-07 先例）。scope 中 packages/runtime/src/**、packages/renderer/src/** 已被 E2E-MOCK-01 / E2E-REAL-01 / E2E-VISUAL-01 / E2E-ELECTRON-01 覆盖（选中的是 playwright 层），本 rule 按设计 §4 圈定清单显式列出 canvas 精确路径 = canvas 域改动选中本 rule 跑单测族；extensions/taiji/canvas/** 与 packages/extension-protocol/src/extensions/canvas/** 为本 rule 新增看护面（此前无任何 rule 覆盖，--check 对这两目录由「不看护」转为「看护且覆盖」）。packages/shared/src/protocol.ts（canvas.* 消息类型）已被 E2E-BTW-01 / E2E-TERMINAL-01 精确路径覆盖，按圈定清单同登便于 canvas 侧对账。**[2026-10-17 session-store-layout-inversion D4 会话隔离化]** 画布落位 session 存储树（`<dataDir>/ext-sessions/<ownerSessionId>/canvases/<canvasId>/`，路径即归属，1:N）：归属矩阵单测 canvas-ownership.test.ts 新增登记（跨会话 mutate/read 拒绝 forbidden + 恢复指引、清单按归属过滤、崩溃恢复回推跨实例、1:N 多画布互不串分区；级联删除项不写本族——画布随整树回收由 u-deletion commit 门补跑）；契约侧 ownerSessionId 上 CanvasState/CanvasListEntry、canvas.mutate payload sessionId 必填（破坏性协议，缺失 invalid_params）、canvas.updated 广播 payload 带归属 sessionId（broker 豁免清单 GLOBAL_BROADCAST_SESSION_ID_EXEMPT 登记帧）；renderer store 迁 per-session Map 分区（ADR-0049 范式，会话删除清分区）、use-canvas-sync 只唤起归属会话前台、托盘 canvas 件取消恒渲染豁免（零画布隐藏，裁决 4）；core overlay coordination（canvas 载荷带归属 sessionId + 删除级联）进 scope 与 run；extension-protocol canvas 四族 + runtime canvas 六族（五层 + 归属矩阵）+ renderer canvas/tray 族 + overlay 族 + pi-canvas 扩展族全部绿。"
     },
     {
       "id": "E2E-PIRES-01",
@@ -2296,39 +2236,11 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/channel-tree.test.ts"
+          "ref": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/control-server.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/subagent-control-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/subagent-control-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/subagent-control-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/mirror.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/sweep.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/subagent-control-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/subagent-tee.test.ts"
+          "ref": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts"
         },
         {
           "kind": "harness",
@@ -2345,15 +2257,11 @@
         {
           "kind": "spec",
           "ref": "packages/pi-subagent-cli/src/__tests__/spawn-runner.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/pi-subagent-cli/src/__tests__/spawn-runner.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm -C packages/runtime exec vitest run src/__tests__/infra/subagent-control && TAIJI_TEST_INTEGRATION=1 pnpm -C packages/pi-subagent-cli exec vitest run src/__tests__/prompt-ack.test.ts src/__tests__/spawn-runner.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm -C packages/runtime exec vitest run src/infra/subagent-control/__tests__/ && TAIJI_TEST_INTEGRATION=1 pnpm -C packages/pi-subagent-cli exec vitest run src/__tests__/prompt-ack.test.ts src/__tests__/spawn-runner.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/adr/decisions.md",
       "note": "R2 态：M3 传输契约（EngineTransport / control 消息 / 通道树 / sweep / tee / raw mirror）与回执语义（prompt ack）的机器回归测试——真实引擎子进程 + 假 pi，零 GUI/真实 LLM；A13 真机层（E2E-BATCH-01/03/04）在有人窗口按改动范围跑"
@@ -2557,16 +2465,16 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/session/__tests__/session-projection-bundle.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part4.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/session/__tests__/delivery-resync-crash-retry.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-delivery.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm -C packages/session-delivery test && pnpm -C packages/runtime exec vitest run src/services/session/__tests__/delivery-resync-crash-retry.test.ts src/services/session/__tests__/session-projection-bundle.test.ts",
+      "run": "pnpm -C packages/session-delivery test && pnpm -C packages/runtime exec vitest run src/services/session/__tests__/session-delivery.test.ts src/services/session/__tests__/session-history.part4.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "消息域两态口径的 mock 层（零 token，可进 CI）：覆盖启动单槽校验全部断言点。真实进程层 = E2E-DELIVERY-02（双层口径：双层都跑，真实进程层为「应用崩溃重启后未送达消息自动重新入队」的验收判据）"
@@ -3066,12 +2974,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part5.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/pi-store.part5.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级集成组成员（同 E2E-INTEG-01 的登记形态与门控口径）。触发条件 = scope 内 skill 注入器 / pi 引擎端口 / skill 标记构造任一 diff 命中；pi 版本 bump 的重验时机另由 E2E-EQUIV-04（on-pi-bump）承接——两条 rule 同一 asset 的触发范围拆分（trigger 单值纪律）。断言本质 = 注入器展开文本 ≡ JSONL 落盘逐字一致（golden diff 属集成回归，本地默认跳过）；serial=真 的理由同 E2E-INTEG-01。"
@@ -3087,12 +2995,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/skill-registry-watcher-real.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/skill-registry-watcher-real.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/skill-registry-watcher-real.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/__tests__/skill-registry-watcher-real.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级集成组成员（同 E2E-INTEG-01 的登记形态与门控口径）。触发条件 = scope 内 SkillRegistry（watcher 建立 / rescan / onChange 通知）diff 命中。断言本质 = 真实 fs.watch 事件 → rescan → global/project scope 通知到达；serial=真 的理由 = 真实磁盘 + 跨进程 spawn + 12s 检测 deadline，macOS fs.watch 事件到达无稳定上界，逻辑面另有假 watcher 桩的同文件兄弟用例覆盖。"
@@ -3118,12 +3026,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/control-server.test.ts"
+          "ref": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/__tests__/infra/subagent-control/control-server.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级集成组成员（2026-10-27 测试范围收缩：真 unix socket 往返 + 真实超时窗的协议编排簇随真进程治理簇一并整文件门控，路径登记 runtime vitest.config.ts INTEGRATION_TESTS、文件内全用例 describe.skipIf 包裹；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，本地不设 env 时文件不被收集）。触发条件 = scope 内 control 通道协议与进程治理链任一 diff 命中。断言本质 = 真进程下的按进程组终止收割 / kill-on-disconnect fan-out / Windows 树杀兜底（协议语义类 28 条已进程内桩化留默认组）；serial=真 的理由 = 真实引擎子进程，CPU 满载下无稳定上界。"
@@ -3141,16 +3049,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/channel-tree.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/subagent-control-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/__tests__/infra/subagent-control/channel-tree.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/subagent-control/__tests__/subagent-control.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = scope 内树遍历注册表 / 控制服务任一 diff 命中。断言本质 = 树杀图遍历在真进程上的收割传导（findDescendantIds 纯逻辑面 7 条留默认组零进程）；serial=真 的理由同 control-server 族（真引擎子进程）。"
@@ -3168,12 +3072,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/sweep.test.ts"
+          "ref": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/__tests__/infra/subagent-control/sweep.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/subagent-control/__tests__/subagent-control.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = scope 内 stale socket 扫除与孤儿收割链任一 diff 命中。断言本质 = 孤儿收割判定在真实进程事实（探活 / start time / kill 进程树 / 确认窗）下的端到端（三个分支的决策逻辑面 8 条已桩化留默认组）；serial=真 的理由 = 真实子进程存亡与 kill 信号无稳定上界。"
@@ -3191,16 +3095,16 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/real-engine-integration.test.ts"
+          "ref": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/infra/subagent-control/subagent-control-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/__tests__/infra/subagent-control/real-engine-integration.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = 控制服务或 pi-subagent-cli 引擎本体任一 diff 命中（跨包集成路径，scope 宁全勿缺含引擎包）。断言本质 = engine_open → initialize → run → engine_close 全链 + 同 subagentId 连续 run seq 接续不判 degraded；serial=真 的理由 = 双真子进程协议往返。另受 TAIJI_SKIP_REAL_ENGINE_E2E opt-out 与 bin/dist 判据正交叠加（bin 缺失硬失败契约保留）。"
@@ -3216,7 +3120,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/test-extra4.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part4.real.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -3228,7 +3132,7 @@
     },
     {
       "id": "E2E-INTEG-16",
-      "summary": "npm-installer 安装器组：真实 TCP/TLS trickle 限速传输不误杀 + timeout 旋钮真窗（TAIJI_TEST_INTEGRATION 门控）+ fetchPackageVersions 版本元数据（本地 TLS registry，默认组直跑）",
+      "summary": "npm-installer 安装器组：注入传输可控 trickle 限速流不误杀 + timeout 旋钮真窗（TAIJI_TEST_INTEGRATION 门控）+ fetchPackageVersions 版本元数据（注入传输，默认组直跑）",
       "scope": [
         "packages/runtime/src/infra/installers/npm-installer.ts"
       ],
@@ -3236,19 +3140,19 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/npm-installer-tarball-stall.test.ts"
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/npm-installer-fetch-versions.test.ts"
+          "ref": "packages/runtime/src/infra/installers/__tests__/installers.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/npm-installer-tarball-stall.test.ts test/npm-installer-fetch-versions.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/installers/__tests__/npm-installer.part3.real.test.ts src/infra/installers/__tests__/installers.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = npm 安装器 diff 命中。断言本质 = stall timer 在真实持续数据流下不误杀 + 超时旋钮真窗触发（stall 窗口语义 4 条 fake timers 面与 complete 回归 2 条留默认组）；serial=真 的理由 = 真实 ~1s 限速传输依赖网络栈墙钟。fetch-versions 资产 = fetchPackageVersions 版本下拉数据源（本地 TLS registry 回 metadata JSON，loopback 毫秒级确定性，3 用例全默认组无门控）。"
+      "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = npm 安装器 diff 命中。断言本质 = stall timer 在持续数据流下不误杀 + 超时旋钮真窗触发（stall 窗口语义 4 条 fake timers 面与 complete 回归 2 条留默认组；故障注入经 NpmInstallOptions.transport 注入可控响应流，真实定时器旋钮语义不变）；serial=真 的理由 = 真实 ~1s 限速传输依赖真实定时器墙钟。fetch-versions 资产 = fetchPackageVersions 版本下拉数据源（注入传输回 metadata JSON，毫秒级确定性，3 用例全默认组无门控）。"
     },
     {
       "id": "E2E-INTEG-17",
@@ -3263,7 +3167,199 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/domains-bundle.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/utils/__tests__/utils.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/__tests__/infra.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part10.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part11.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part12.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part3.real.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -3284,7 +3380,199 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/domains-bundle.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/utils/__tests__/utils.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/__tests__/infra.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part10.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part11.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part12.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part3.real.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -3307,38 +3595,219 @@
         "packages/runtime/src/services/plugin-service/plugin-registry.ts",
         "packages/runtime/src/services/plugin-service/plugin-types.ts",
         "packages/runtime/src/interfaces.ts",
-        "packages/runtime/test/helpers/plugin-host-inproc-stubs.ts"
+        "packages/runtime/test/helpers/plugin-host-inproc-stubs.ts",
+        "packages/runtime/test/helpers/plugin-bootstrap-bundle.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/lifecycle-races.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part18.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-host-process.test.ts"
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin-service.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-host-process.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-host-process.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.part2.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-host-process.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/domains-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/__tests__/infra.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part10.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part11.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part12.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part3.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/lifecycle-races.test.ts test/plugin-host.test.ts test/plugin-host-process.test.ts test/plugin-host-process-exit.test.ts test/plugin-host-sandbox-wiring.test.ts test/plugin-sandbox.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/__tests__/services-misc.part18.real.test.ts test/plugin-host.test.ts src/services/plugin-service/__tests__/plugin-service.test.ts test/plugin-host-process-exit.test.ts test/plugin-host-sandbox-wiring.test.ts test/plugin-sandbox.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = scope 内 fork 宿主入口与插件装载链任一 diff 命中。断言本质 = LC-U1-ENTRY 真实 IPC null/2MB 消息防御与回复归属匹配（同语义消息注入形态已 fork 桩化留默认组 13 条）；serial=真 的理由 = 真实 fork IPC 往返，满并行下复发实录在案。"
@@ -3353,7 +3822,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/test-extra4.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part4.real.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -3374,12 +3843,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/infra/system/git-head-watcher.test.ts"
+          "ref": "packages/runtime/src/infra/system/__tests__/watchers.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/system/git-head-watcher.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/system/__tests__/watchers.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = scope 内 git HEAD 监视链任一 diff 命中。断言本质 = 覆盖目录形态换 inode 的 rename 与 reftable 挂载后的真实事件到达（debounce 批次合并 / 过滤 / 放行的纯逻辑面经 watcherForTests 事件注入留默认组）；serial=真 的理由 = macOS fs.watch 事件到达迟到可达秒级且无稳定上界。"
@@ -3398,12 +3867,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/session/__tests__/session-records-reconcile.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-records.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-records-reconcile.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-records.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（文件留 main 默认组，快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）。触发条件 = scope 内对账轮（record reconcile）链任一 diff 命中。断言本质 = 稳态同值增量的对账轮耗时水位（「零帧输出」逻辑断言已 fake timers 化留默认组；生产代码另有 >100ms warn 红线兜底）；serial=真 的理由 = real timers 性能水位断言在并行组无稳定上界。"
@@ -3419,7 +3888,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin-host-bundle.test.ts"
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part14.real.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -3912,7 +4381,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/electron run test:main test/updater.test.ts",
       "owner": "apps/electron",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 用例级门控（文件留 main 默认组（legacy 池），快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）（现仅一段门控 describe：linux mv 段（4 例，无 hdiutil 依赖、CI ubuntu 可跑）；mac 真链三段（端到端/中断注入/磁盘满 P10，14 例）已整段保形拆出至独立文件 test/updater.e2e.test.ts 并独立 live 池（可手动以 --project '!live' 排除；当前全量入口 test:main 未接该旗标，env 未设时收集即 skip 的 14 条计数仍进全量输出——test:main 同时是带文件参数真跑 live 资产的唯一正确入口，接旗标会堵死该入口），走 TAIJI_E2E_UPDATER E2E 档，登记 = E2E-UPDATER-01；本文件保留单测层 bash -n 语法 3 条 + CLI 工具可用性 2 条 + mock 模板断言 12 条）。触发条件 = 升级脚本本体 diff 命中。断言本质 = 升级脚本对真实 bash 的组合行为（门控用例断言体零改动，文件级 60s 预算只辖门控组）；serial=真 的理由 = 真 bash 子进程与真实等待窗，重执行用例 1-5s。run 命令唯一正确入口 = test:main script（vitest 直跑因 config 上浮 no tests found，见 TEST-STRATEGY.md 已知坑）。CI test-main job 已带 env=1（mac 真链段在独立 live 池文件内、CI 不设 E2E env 不跑，属 E2E 档语义）。"
+      "note": "R2 态 + 用例级门控（文件留 main 默认组（legacy 池），快用例继续占默认组；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，skip 理由注入 describe 名）（现仅一段门控 describe：linux mv 段（4 例，无 hdiutil 依赖、CI ubuntu 可跑）；mac 真链三段（端到端/中断注入/磁盘满 P10，13 例）已整段保形拆出至独立文件 test/updater.e2e.test.ts 并独立 live 池（可手动以 --project '!live' 排除；当前全量入口 test:main 未接该旗标，env 未设时收集即 skip 的 13 条计数仍进全量输出——test:main 同时是带文件参数真跑 live 资产的唯一正确入口，接旗标会堵死该入口），走 TAIJI_E2E_UPDATER E2E 档，登记 = E2E-UPDATER-01；本文件保留单测层 bash -n 语法 3 条 + CLI 工具可用性 2 条 + mock 模板断言 12 条）。触发条件 = 升级脚本本体 diff 命中。断言本质 = 升级脚本对真实 bash 的组合行为（门控用例断言体零改动，文件级 60s 预算只辖门控组）；serial=真 的理由 = 真 bash 子进程与真实等待窗，重执行用例 1-5s。run 命令唯一正确入口 = test:main script（vitest 直跑因 config 上浮 no tests found，见 TEST-STRATEGY.md 已知坑）。CI test-main job 已带 env=1（mac 真链段在独立 live 池文件内、CI 不设 E2E env 不跑，属 E2E 档语义）。"
     },
     {
       "id": "E2E-PIPE-20",
@@ -3954,27 +4423,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/acceptance/acceptance-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/acceptance/acceptance-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/acceptance/item9-key-containers.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/acceptance/acceptance-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/acceptance/acceptance-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/acceptance/acceptance-bundle.test.ts"
+          "ref": "packages/runtime/test/acceptance/acceptance.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -4080,17 +4529,53 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/mcp-codemode-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/remote-config/__tests__/remote-config2-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part12.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part13.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part14.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part15.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-lifecycle.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/remote-config/__tests__/remote-config.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm -C packages/runtime exec vitest run test/retry-rules-config-message-handler.test.ts src/services/remote-config/__tests__/remote-config2-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm -C packages/runtime exec vitest run test/retry-rules-config-message-handler.test.ts src/services/remote-config/__tests__/remote-config.real.test.ts",
       "owner": "packages/runtime",
       "note": "subagent-observability §3.3.12 特性域的 mock 层（零 token，可进 CI）：断言本质 = handler 对服务层调用的消息形态契约（校验失败 sendError 不 reply 不广播 / 成功 reply 读回终态 + broadcast 同帧）+ 服务层读回退与写校验。settings UI 面由 renderer settings-transport-adapter 转发矩阵单测承接（packages/renderer，非看护目录）；真实进程层当前无登记，落建时同 commit 增补 rule（先例 E2E-DELIVERY-01/02 双层口径）。"
     },
@@ -4108,11 +4593,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin-host-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin-host-bundle.test.ts"
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part14.real.test.ts"
         },
         {
           "kind": "spec",
@@ -4154,16 +4635,16 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-catalog.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part18.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-rpc-bundle.test.ts"
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/plugin-catalog.test.ts test/plugin-catalog-rpc.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/__tests__/services-misc.part18.real.test.ts test/plugin-catalog-rpc.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（2026-10-24 u-catalog/u-protocol 交付登记）。plugin-catalog-rpc 同时覆盖 listAvailable/catalog 的 runtime 注册段（RPC 通路接线）。"
@@ -4182,24 +4663,212 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-rpc-bundle.test.ts"
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/domains-bundle.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/test-extra1.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.part2.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-host-actions.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/__tests__/infra.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part10.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part11.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part12.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-lifecycle.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin-service.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm --filter @taiji/runtime exec vitest run test/plugin-invoke-channel.test.ts test/plugin-openurl-scheme.test.ts test/plugin-ui-event-channel.test.ts test/plugin-host-actions.test.ts",
+      "run": "pnpm --filter @taiji/runtime exec vitest run test/plugin-invoke-channel.test.ts test/plugin-openurl-scheme.test.ts test/plugin-ui-event-channel.test.ts src/services/plugin-service/__tests__/plugin-service.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（2026-10-24 u-protocol 交付登记，防漏门禁补登）。ui 渲染层（TextInput 等）改动由 packages/ui 包内 vitest 子集与 A29 承接。"
@@ -4217,7 +4886,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-rpc-bundle.test.ts"
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -4243,7 +4912,199 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/domains-bundle.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/utils/__tests__/utils.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/__tests__/infra.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part10.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part11.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part12.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part3.real.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -4283,12 +5144,60 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/git-file-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/session-files.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/session-files.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/session-files.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/session-files.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/session-files.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/system/__tests__/watchers.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part10.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part11.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/file-service.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/file-service.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/file-service.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/file-service.part4.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/git-file-bundle.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/infra/pi/__tests__/session-files.real.test.ts src/infra/pi/__tests__/session-files.part2.real.test.ts src/infra/pi/__tests__/session-files.part3.real.test.ts src/infra/pi/__tests__/session-files.part4.real.test.ts src/infra/pi/__tests__/session-files.part5.real.test.ts src/infra/system/__tests__/watchers.real.test.ts src/services/__tests__/services-misc.part9.real.test.ts src/services/__tests__/services-misc.part10.real.test.ts src/services/__tests__/services-misc.part11.real.test.ts src/services/__tests__/file-service.real.test.ts src/services/__tests__/file-service.part2.real.test.ts src/services/__tests__/file-service.part3.real.test.ts src/services/__tests__/file-service.part4.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "测试整合批 2 合并产物（6 个源文件并入，来源分节注释见产物头；preset-sidecar-io 与 scan-external 两节因 mock 工厂导出集截断 / 被测对象不同未并入）。runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记。 wave3 收尾：session-file-utils.test.ts 并入 git-file-bundle.test.ts（同目录零 mock 对），asset/run 同步重指。"
@@ -4303,12 +5212,204 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/domains-bundle.test.ts"
+          "ref": "packages/runtime/src/utils/__tests__/utils.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/utils/__tests__/utils.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/utils/__tests__/utils.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/__tests__/infra.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-adapter.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part6.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part7.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part9.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part10.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part11.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part12.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part4.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/message-bus/__tests__/message-bus.part3.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/domains-bundle.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/utils/__tests__/utils.real.test.ts src/utils/__tests__/utils.part2.real.test.ts src/utils/__tests__/utils.part3.real.test.ts src/infra/__tests__/infra.real.test.ts src/infra/installers/__tests__/npm-installer.real.test.ts src/infra/installers/__tests__/npm-installer.part2.real.test.ts src/infra/installers/__tests__/npm-installer.part3.real.test.ts src/infra/pi/__tests__/pi-store.real.test.ts src/infra/pi/__tests__/pi-adapter.real.test.ts src/infra/pi/__tests__/pi-adapter.part2.real.test.ts src/infra/pi/__tests__/pi-adapter.part3.real.test.ts src/infra/pi/__tests__/pi-adapter.part4.real.test.ts src/infra/pi/__tests__/pi-adapter.part5.real.test.ts src/infra/pi/__tests__/pi-adapter.part6.real.test.ts src/infra/pi/__tests__/pi-adapter.part7.real.test.ts src/infra/pi/__tests__/pi-adapter.part8.real.test.ts src/infra/pi/__tests__/pi-adapter.part9.real.test.ts src/services/__tests__/services-misc.part2.real.test.ts src/services/__tests__/services-misc.part3.real.test.ts src/services/__tests__/services-misc.part4.real.test.ts src/services/__tests__/services-misc.part5.real.test.ts src/services/__tests__/services-misc.part6.real.test.ts src/services/__tests__/services-misc.part7.real.test.ts src/services/__tests__/services-misc.part8.real.test.ts src/services/__tests__/services-misc.part9.real.test.ts src/services/session/__tests__/session-history.real.test.ts src/services/session/__tests__/session-history.part2.real.test.ts src/services/session/__tests__/session-history.part3.real.test.ts src/services/plugin-service/__tests__/plugin.real.test.ts src/services/plugin-service/__tests__/plugin.part2.real.test.ts src/services/plugin-service/__tests__/plugin.part3.real.test.ts src/services/plugin-service/__tests__/plugin.part4.real.test.ts src/services/plugin-service/__tests__/plugin.part5.real.test.ts src/services/plugin-service/__tests__/plugin.part6.real.test.ts src/services/plugin-service/__tests__/plugin.part7.real.test.ts src/services/plugin-service/__tests__/plugin.part8.real.test.ts src/services/plugin-service/__tests__/plugin.part9.real.test.ts src/services/plugin-service/__tests__/plugin.part10.real.test.ts src/services/plugin-service/__tests__/plugin.part11.real.test.ts src/services/plugin-service/__tests__/plugin.part12.real.test.ts src/services/plugin-service/__tests__/plugin.part13.real.test.ts src/transport/__tests__/transport.real.test.ts src/transport/__tests__/transport.part2.real.test.ts src/transport/__tests__/transport.part3.real.test.ts src/transport/__tests__/transport.part4.real.test.ts src/transport/__tests__/transport.part5.real.test.ts src/services/message-bus/__tests__/message-bus.real.test.ts src/services/message-bus/__tests__/message-bus.part2.real.test.ts src/services/message-bus/__tests__/message-bus.part3.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "round5-g 收尾波合并产物（event-adapter-new-events / -extension / -message-stream / -toolresult 四源节，来源分节注释见产物头），与 src/infra/pi/__tests__/event-adapter.test.ts（C07 产物，协议翻译域）为同被测对象的两个分层产物。防漏门禁对新增文件要求 rule 覆盖而登记。"
@@ -4323,12 +5424,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-service-bundle.test.ts"
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/plugin-service-bundle.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/services/plugin-service/__tests__/plugin.part13.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "round5-g 收尾波合并产物（plugin-commands-views / plugin-modal-headeraction-contract / plugin-esm-loader-argv 三源节，来源分节注释见产物头）。防漏门禁对新增文件要求 rule 覆盖而登记。"
@@ -4402,28 +5503,7 @@
       "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/server-subagent.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 文件级集成组成员（2026-10-27 测试范围收缩：真 WS server 每例 startOnFreePort + setTimeout 兜底窗，整文件登记 runtime vitest.config.ts INTEGRATION_TESTS，文件内全用例 describe.skipIf 包裹；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，本地不设 env 时文件不被收集）。触发条件 = scope 内 message.send 转发链任一 diff 命中。断言本质 = WebSocket 连接上的 sendMessage 原文转发（全文相等，强于「不含 marker」）。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
-    },
-    {
-      "id": "E2E-INTEG-55",
-      "summary": "message.send boundary & hostile payloads：真 WS server 上 hostile payload 不注入不崩溃（TAIJI_TEST_INTEGRATION 门控）",
-      "scope": [
-        "packages/runtime/src/transport/server.ts",
-        "packages/runtime/src/services/session/session-service.ts"
-      ],
-      "layer": "L2",
-      "assets": [
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/server-subagent-boundary.test.ts"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/server-subagent-boundary.test.ts",
-      "owner": "packages/runtime",
-      "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 文件级集成组成员（2026-10-27 测试范围收缩，同 E2E-INTEG-54 形态与门控口径）。触发条件 = scope 内 message.send 转发链任一 diff 命中。断言本质 = subagent 键 null / 非对象标量 / XML 危险字符 / 超长值在真连接上原文直发、无注入点。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
+      "note": "R2 态 + 文件级集成组成员（2026-10-27 测试范围收缩：整文件登记 runtime vitest.config.ts INTEGRATION_TESTS，文件内全用例 describe.skipIf 包裹；门控 = TAIJI_TEST_INTEGRATION，SSOT = test-guard/integration-gate.ts，本地不设 env 时文件不被收集）。含原 server-subagent-boundary.test.ts 的 hostile payload 用例（同体合并，junit 用例名守恒）：每节只留 1 条真 WS 冒烟，其余进程内直调 RuntimeServer.handleMessage。触发条件 = scope 内 message.send 转发链任一 diff 命中。断言本质 = message.send 走 sendMessage 原文转发（全文相等，强于「不含 marker」），legacy subagent 键各种残缺形态（null / 标量 / XML 危险字符 / 超长值）被安全忽略。serial=真 的理由 = 真 WS server listen + 真连接吞吐在满载下无稳定上界。"
     },
     {
       "id": "E2E-INTEG-56",
@@ -4456,12 +5536,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/terminal/__tests__/terminal-service.test.ts"
+          "ref": "packages/runtime/src/services/terminal/__tests__/terminal-service.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/terminal/__tests__/terminal-service.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/terminal/__tests__/terminal-service.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级集成组成员（2026-10-27 测试范围收缩：node-pty 真伪终端进程生命周期，整文件登记 runtime INTEGRATION_TESTS，全用例 skipIf 包裹）。触发条件 = scope 内终端服务与消息总线接线任一 diff 命中。断言本质 = terminal.alive 广播 / ptyMap 持有 / write 失败 writeFailed 每实例至多一次 / 未知实例 unknown_terminal_id。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
@@ -4663,12 +5743,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/session/__tests__/btw-lifecycle.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-lifecycle.part12.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/btw-lifecycle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-lifecycle.part12.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（2026-10-27 测试范围收缩：writeFakePi 真 node 子进程 + fs.watch 事件驱动就绪检测的 btw-fork-cli describe 整体门控——ADR-0188 时间机制删除后轮询/SIGTERM 宽限升级已退役；btw-lifecycle / btw-contract-inject / btw-create-branches 三簇 mock 驱动逻辑用例留无门控默认组）。触发条件 = scope 内 fork 执行链 diff 命中。断言本质 = 线目录新 .jsonl 探测（任意事件投递先序下结果一致——fork 成败以交付物同步目录查询裁决，优先序契约，v0.13.4 CI 满载 flake 修复 2026-11-26）+ deps 装配与回落。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
@@ -4683,12 +5763,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/subagent-engine-history.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-history.part7.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/__tests__/subagent-engine-history.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-history.part7.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（2026-10-27 测试范围收缩：两簇门控——W8 runtime 协议客户端接线（真 spawn fake 引擎 CLI 协议往返）与 readEngineSubagentHistory zcode 三级降级（真 sqlite fixture 写入）；extractor 纯路由 / pi 契约 用例留无门控默认组）。触发条件 = scope 内引擎历史读取链任一 diff 命中。断言本质 = 三级发现消费与实例复用、协议 read 失败降运行日志、db 白名单外拒绝。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
@@ -4703,12 +5783,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/network-proxy-stats.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part19.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/network-proxy-stats.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/__tests__/services-misc.part19.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 用例级门控（2026-10-27 测试范围收缩：两簇门控——>5MB 保尾截断（真 5MB jsonl 写入 + 截断）与并发追加写（4 个真子进程 writer 验证 O_APPEND 单行原子性）；聚合求和 / 水位 / 坏行跳过等纯逻辑用例留无门控默认组）。触发条件 = scope 内代理统计读侧 diff 命中。断言本质 = 截断保尾行边界对齐 + 并发写全量可解析无交错坏行。serial=真 的理由 = 真进程 / 真磁盘吞吐在满载下无稳定上界。"
@@ -4811,7 +5891,8 @@
       "scope": [
         "scripts/check-integration-carriers.mjs",
         "packages/runtime/vitest.config.ts",
-        "test-guard/integration-gate.ts"
+        "test-guard/integration-gate.ts",
+        "packages/runtime/test/setup/**"
       ],
       "layer": "L1",
       "assets": [
@@ -4875,12 +5956,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/new-task/new-task-bundle.test.ts"
+          "ref": "packages/runtime/src/services/git/__tests__/git.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/new-task/new-task-bundle.test.ts",
+      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run src/services/git/__tests__/git.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：2 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -4895,12 +5976,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/plugin-registry-bundle.test.ts"
+          "ref": "packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/plugin-registry-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run src/services/plugin-service/__tests__/plugin.part13.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：9 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -4915,12 +5996,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/preset-pi-store-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part4.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/preset-pi-store-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/pi-store.part4.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：4 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -4935,12 +6016,24 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/process-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/__tests__/infra-root.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/process-manager.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/process-manager.part2.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/rpc-client.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/process-bundle.test.ts",
+      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run src/infra/__tests__/infra-root.test.ts src/infra/pi/__tests__/process-manager.test.ts src/infra/pi/__tests__/process-manager.part2.test.ts src/infra/pi/__tests__/rpc-client.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：5 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -4955,12 +6048,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/rpc-server-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/rpc-client.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_SKIP_REAL_PI=1 TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/rpc-server-bundle.test.ts",
+      "run": "TAIJI_SKIP_REAL_PI=1 TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/rpc-client.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：0 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -4975,12 +6068,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/session-lifecycle-bundle.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/session-lifecycle-bundle.test.ts",
+      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-lifecycle.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：2 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -4995,12 +6088,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/session-scanner-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/session-files.part8.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/session-scanner-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/session-files.part8.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：5 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -5015,12 +6108,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/session-service-bundle.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-service.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run test/session-service-bundle.test.ts",
+      "run": "TAIJI_SKIP_REAL_PI=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-service.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "Wave3 runtime 测试文件合并（593→250）产物：4 个来源测试文件合并，来源清单见文件头横幅；junit 用例名多重集对基线 LEAF-MATCH 全守恒。"
@@ -5157,7 +6250,7 @@
       "run": "TAIJI_E2E_UPDATER=1 pnpm --filter @taiji/electron run test:main test/updater.e2e.test.ts",
       "owner": "apps/electron",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + E2E 档（与 E2E-INTEG-53 同被测模块不同文件不同档：53 走 TAIJI_TEST_INTEGRATION 随 CI test-main job 常驻，本条门控 = TAIJI_E2E_UPDATER、CI 不设该 env 故不跑，升级脚本本体 diff 命中或手动跑）。mac 真链三段（端到端 / 中断注入 / 磁盘满 P10，14 例）已自 updater.test.ts 整段保形拆出为独立文件并独立 live 池（apps/electron/main/vitest.config.ts）：可手动以 --project '!live' 排除该池（当前全量入口 test:main 未接该旗标，env 未设时收集即 skip 的 14 条计数仍进全量输出——test:main 同时是本条 run 命令的唯一正确入口，接旗标会堵死带文件参数的真跑），显式路径 / E2E 档全文件跑不受影响；同被测模块的 linux mv 段与 mock 段留 updater.test.ts（随 53 的集成门控）。run 命令唯一正确入口 = test:main script（同 53）。断言本质 = 升级脚本对真实 DMG / 磁盘卷 / bash 的组合行为（含 P10 的 S4 ditto 落 staging 撞 ENOSPC 失败路径，四断言一条不减）；serial=真 的理由 = 真 hdiutil/ditto/bash 子进程 + 挂载点生命周期，重执行用例 3-30s。档位语义登记 = docs/TEST-STRATEGY.md「集成测试门控约定」节 E2E 档段。"
+      "note": "R2 态 + E2E 档（与 E2E-INTEG-53 同被测模块不同文件不同档：53 走 TAIJI_TEST_INTEGRATION 随 CI test-main job 常驻，本条门控 = TAIJI_E2E_UPDATER、CI 不设该 env 故不跑，升级脚本本体 diff 命中或手动跑）。mac 真链三段（端到端 / 中断注入 / 磁盘满 P10，13 例）已自 updater.test.ts 整段保形拆出为独立文件并独立 live 池（apps/electron/main/vitest.config.ts）：可手动以 --project '!live' 排除该池（当前全量入口 test:main 未接该旗标，env 未设时收集即 skip 的 13 条计数仍进全量输出——test:main 同时是本条 run 命令的唯一正确入口，接旗标会堵死带文件参数的真跑），显式路径 / E2E 档全文件跑不受影响；同被测模块的 linux mv 段与 mock 段留 updater.test.ts（随 53 的集成门控）。run 命令唯一正确入口 = test:main script（同 53）。断言本质 = 升级脚本对真实 DMG / 磁盘卷 / bash 的组合行为（含 P10 的 S4 ditto 落 staging 撞 ENOSPC 失败路径，四断言一条不减）；serial=真 的理由 = 真 hdiutil/ditto/bash 子进程 + 挂载点生命周期，重执行用例 3-30s。档位语义登记 = docs/TEST-STRATEGY.md「集成测试门控约定」节 E2E 档段。"
     },
     {
       "id": "E2E-NPM-01",
@@ -5312,12 +6405,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/skill-paths.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part16.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/skill-paths.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/__tests__/services-misc.part16.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 簇级门控（2026-11-02 测试范围收缩：session-service 真模块图（session-lifecycle / process-manager / rpc-client 全链）冷编译成本由簇内首个用例支付，runtime 全量满并行落盘 junit 实测 2.71s 超默认组 2s 阈值、单跑本文件首例 972ms 同形态；只挂首例会把冷编译成本转嫁给簇内下一例，故 SessionService 传递链 8 例整簇全挂）。触发条件 = scope 内 skillPaths 传递链 diff 命中。断言本质 = create/restoreSession spawn 参数 --skill 注入 + getSkillPaths 相对路径按 session cwd resolve 与 ~ 前缀 expandHome 过滤。serial=真 的理由 = 真模块图冷编译在满载下无稳定上界。文件头部 3 条 RpcClient 用例（spawn 全 mock、不触该模块图）留无门控默认组，其满载抖动余量由本规则文件级豁免覆盖。"
@@ -5333,12 +6426,12 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/__tests__/session-lifecycle-restore-seeding.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-lifecycle.part10.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/__tests__/session-lifecycle-restore-seeding.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-lifecycle.part10.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + describe 级门控（2026-11-02 测试范围收缩：beforeEach 经 vi.resetModules() + 动态 import 加载 session-lifecycle 真模块图，冷编译成本由场景 1 支付，runtime 全量满并行落盘 junit 实测 2.81s 超默认组 2s 阈值、单跑场景 1 788ms 同形态；只挂首例会把冷编译成本转嫁场景 2，故 U2 describe 11 例整挂）。触发条件 = scope 内 restoreSession 播种 / header cwd 降级 diff 命中。断言本质 = get_state 读回值 → 扫描 meta 值 → '' 兜底链的 metaOverride 播种（restore 任何情况不播种全局默认）+ hydrateBindingMeta restore='none' 不覆写播种值。serial=真 的理由 = 真模块图冷编译在满载下无稳定上界。同文件 applyHeaderCwdFallback describe（纯字符串变换、零 IO）留无门控默认组。"
@@ -5399,13 +6492,13 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/rpc-client-timeout-contract.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/rpc-client.part2.test.ts"
         }
       ],
       "trigger": "on-diff",
       "authority": "docs/adr/decisions.md",
       "serial": false,
-      "run": "pnpm -C packages/runtime exec vitest run test/rpc-client-timeout-contract.test.ts",
+      "run": "pnpm -C packages/runtime exec vitest run src/infra/pi/__tests__/rpc-client.part2.test.ts",
       "owner": "packages/runtime",
       "note": "ADR-0190 时间机制退役的契约锁定测试（原 event-interpreter-watchdog.test.ts 改名）：断言 rpc-client 公开方法签名与 sendCommand 契约无墙钟参数面。"
     },
@@ -5529,9 +6622,9 @@
         "scripts/acceptance/gen-stats-route/**",
         "packages/runtime/src/services/session/gen-stats-model-keys.ts",
         "packages/runtime/src/services/session/gen-stats-service.ts",
-        "packages/runtime/src/services/session/__tests__/gen-stats-service.test.ts",
+        "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts",
         "packages/runtime/src/services/session/__tests__/gen-stats-model-keys.test.ts",
-        "packages/runtime/src/services/session/__tests__/gen-stats-service-member-read.test.ts"
+        "packages/runtime/src/services/session/__tests__/session-history.part6.real.test.ts"
       ],
       "layer": "L2.5",
       "assets": [
@@ -5553,23 +6646,19 @@
       "scope": [
         "scripts/probe-opendesign-catalog.mjs",
         "packages/runtime/src/services/remote-config/remote-provider-metadata.ts",
-        "packages/runtime/src/services/remote-config/__tests__/remote-config-bundle.test.ts",
+        "packages/runtime/src/services/remote-config/__tests__/remote-config.test.ts",
         "scripts/probe-opendesign-catalog.d.mts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/remote-config/__tests__/remote-config-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/services/remote-config/__tests__/remote-config-bundle.test.ts"
+          "ref": "packages/runtime/src/services/remote-config/__tests__/remote-config.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "pnpm -C packages/runtime exec vitest run src/services/remote-config/__tests__/remote-config-bundle.test.ts",
+      "run": "pnpm -C packages/runtime exec vitest run src/services/remote-config/__tests__/remote-config.test.ts",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R3 态（2026-11-24 裁决：不在 GitHub Actions 跑——探测需要可用额度内的 key，且 ~100 次真实请求不适合放进 CI 的固定预算；改为本地/手动执行）。脚本 `scripts/probe-opendesign-catalog.mjs` 保留为手动工具：`OPENDESIGN_API_KEY=... node scripts/probe-opendesign-catalog.mjs` 有差异才写文件。判定语义由纯函数单测零 token 锁定（档位 map 三态 / input 模态映射 / 差异补丁形态）。运行时零探测（ADR-0190）：应用侧只消费 provider-model-metadata 域的 4h 节流拉取。 [2026-12-03 remote-config 合并] 探测判定用例与模板用例已机械合并进 remote-config-bundle.test.ts（JUnit 守恒 33=33），本规则 scope/assets/run 同步指向产物。"
@@ -5637,19 +6726,19 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/extension-upgrade-budget.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part18.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/npm-installer-tarball-stall.test.ts"
+          "ref": "packages/runtime/src/infra/installers/__tests__/npm-installer.part3.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/extension-upgrade-budget.test.ts test/npm-installer-tarball-stall.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/__tests__/services-misc.part18.real.test.ts src/infra/installers/__tests__/npm-installer.part3.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md",
-      "note": "R2 态：npm 安装器/升级链 diff 命中时跑。budget 用例 = fake timers 推进预算窗口（默认组快用例）；接线用例 = fake installer 捕获 installNpm opts 断言 timeout+budgetMs 同传。tarball stall 文件同 scope 复跑（默认组 6 条快用例，门控 3 条 skip 不拖时）。serial=false：无真实传输依赖，loopback header 到达有 flushIo 确定性等待。"
+      "note": "R2 态：npm 安装器/升级链 diff 命中时跑。budget 用例 = fake timers 推进预算窗口（默认组快用例）；接线用例 = fake installer 捕获 installNpm opts 断言 timeout+budgetMs 同传。tarball stall 文件同 scope 复跑（默认组 6 条快用例，门控 3 条 skip 不拖时）。serial=false：无真实网络依赖（注入传输响应流），header 到达有 flushIo 确定性等待。"
     },
     {
       "id": "E2E-ACCEPT-01",
@@ -6468,18 +7557,18 @@
       "id": "E2E-INTEG-83",
       "summary": "skill-paths 真 spawn 用例组（beforeAll 全图装载随门控下沉）",
       "scope": [
-        "packages/runtime/test/skill-paths.test.ts"
+        "packages/runtime/src/services/__tests__/services-misc.part16.real.test.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/skill-paths.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part16.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/skill-paths.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/__tests__/services-misc.part16.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；文件级 beforeAll 无条件装载 session-service 全图，已下沉进门控 describe；门关 3 过 8 跳、门开 11 全绿。"
@@ -6488,18 +7577,63 @@
       "id": "E2E-INTEG-84",
       "summary": "mcp-codemode ws-listen-hardening 节（真端口 + 真 WebSocket + 4000ms 超时窗）",
       "scope": [
-        "packages/runtime/test/mcp-codemode-bundle.test.ts"
+        "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/pi-store.part2.real.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts",
+        "packages/runtime/src/services/__tests__/services-misc.part12.real.test.ts",
+        "packages/runtime/src/services/__tests__/services-misc.part13.real.test.ts",
+        "packages/runtime/src/services/__tests__/services-misc.part14.real.test.ts",
+        "packages/runtime/src/services/__tests__/services-misc.part15.real.test.ts",
+        "packages/runtime/src/services/session/__tests__/session-lifecycle.part8.real.test.ts",
+        "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts",
+        "packages/runtime/src/transport/__tests__/transport.part6.real.test.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/mcp-codemode-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part2.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part12.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part13.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part14.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part15.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/services/session/__tests__/session-lifecycle.part8.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part5.real.test.ts"
+        },
+        {
+          "kind": "spec",
+          "ref": "packages/runtime/src/transport/__tests__/transport.part6.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/mcp-codemode-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/pi-store.real.test.ts src/infra/pi/__tests__/pi-store.part2.real.test.ts src/infra/pi/__tests__/pi-store.part3.real.test.ts src/services/__tests__/services-misc.part12.real.test.ts src/services/__tests__/services-misc.part13.real.test.ts src/services/__tests__/services-misc.part14.real.test.ts src/services/__tests__/services-misc.part15.real.test.ts src/services/session/__tests__/session-lifecycle.part8.real.test.ts src/transport/__tests__/transport.part5.real.test.ts src/transport/__tests__/transport.part6.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；真端口监听负载下无稳定上界；门关 131 过 8 跳、门开 139 全绿。"
@@ -6508,18 +7642,18 @@
       "id": "E2E-INTEG-85",
       "summary": "transport-bundle-1 真 socket 节（真连接握手 / 帧收发）",
       "scope": [
-        "packages/runtime/src/transport/__tests__/transport-bundle-1.test.ts"
+        "packages/runtime/src/transport/__tests__/transport.part6.real.test.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/transport/__tests__/transport-bundle-1.test.ts"
+          "ref": "packages/runtime/src/transport/__tests__/transport.part6.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/transport/__tests__/transport-bundle-1.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/transport/__tests__/transport.part6.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；机械合并产物内真 socket describe 逐节门控；门关 25 过 55 跳、门开 80 全绿。"
@@ -6528,18 +7662,18 @@
       "id": "E2E-INTEG-86",
       "summary": "handler-settings-bundle connection-manager.stop 子节（真 socket）",
       "scope": [
-        "packages/runtime/src/transport/handler-settings-bundle.test.ts"
+        "packages/runtime/src/transport/__tests__/handler-settings.real.test.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/transport/handler-settings-bundle.test.ts"
+          "ref": "packages/runtime/src/transport/__tests__/handler-settings.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/transport/handler-settings-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/transport/__tests__/handler-settings.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "2026-12-03 真端口/真进程/真 fs 门控批次（单测只留 mock 型裁决）；同 bundle 内 10 条 fakeWs 纯 mock 用例留默认组，仅真 socket 子节门控；门关 90 过 2 跳、门开 92 全绿。"
@@ -6688,18 +7822,18 @@
       "id": "E2E-RT-01",
       "summary": "rpc-client args 断言族 bundle（preset-args / start-args-anchor / spawn-env 机械合并产物；默认单测层，非门控资产）",
       "scope": [
-        "packages/runtime/test/rpc-client-args-bundle.test.ts"
+        "packages/runtime/src/infra/pi/__tests__/pi-rpc.real.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/rpc-client-args-bundle.test.ts"
+          "ref": "packages/runtime/src/infra/pi/__tests__/pi-rpc.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run test/rpc-client-args-bundle.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/infra/pi/__tests__/pi-rpc.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态（2026-12-03 rpc-client 族合并）：三源 spawn 参数断言同构骨架统一单工厂，JUnit 守恒 28=28；无真进程/真 IO，属默认单测层——本规则仅为防漏登记（watched root 覆盖），diff 命中即单跑 bundle。"
@@ -7747,23 +8881,23 @@
       "scope": [
         "packages/runtime/src/services/file-service.ts",
         "packages/runtime/src/transport/file-message-handler.ts",
-        "packages/runtime/test/file-listdir.test.ts",
-        "packages/runtime/test/file-listdir-real-io.test.ts"
+        "packages/runtime/src/services/__tests__/file-service.test.ts",
+        "packages/runtime/src/services/__tests__/file-listdir-real-io.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/file-listdir.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/file-service.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/file-listdir-real-io.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/file-listdir-real-io.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/file-listdir.test.ts test/file-listdir-real-io.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/services/__tests__/file-service.test.ts src/services/__tests__/file-listdir-real-io.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 LD1–LD4 四段由验收探针（运行目录 run/probes/ld-listdir-contract.mjs）承接，仓内仓外双层"
@@ -7776,38 +8910,33 @@
         "packages/runtime/src/infra/artifact-http.ts",
         "packages/runtime/src/transport/artifact-message-handler.ts",
         "packages/runtime/src/transport/connection-manager.ts",
-        "packages/runtime/test/artifact-ticket.test.ts",
-        "packages/runtime/test/artifact-ownership.test.ts",
-        "packages/runtime/test/artifact-http.test.ts",
-        "packages/runtime/test/artifact-ownership-fs.test.ts",
-        "packages/runtime/test/artifact-message-handler.test.ts"
+        "packages/runtime/src/services/artifact/__tests__/artifact.part2.test.ts",
+        "packages/runtime/src/services/artifact/__tests__/artifact.test.ts",
+        "packages/runtime/src/services/__tests__/services-misc.part17.real.test.ts",
+        "packages/runtime/src/transport/__tests__/server.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/artifact-ticket.test.ts"
+          "ref": "packages/runtime/src/services/artifact/__tests__/artifact.part2.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/artifact-ownership.test.ts"
+          "ref": "packages/runtime/src/services/artifact/__tests__/artifact.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/artifact-http.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/services-misc.part17.real.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/artifact-ownership-fs.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/artifact-message-handler.test.ts"
+          "ref": "packages/runtime/src/transport/__tests__/server.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/artifact-ticket.test.ts test/artifact-ownership.test.ts test/artifact-http.test.ts test/artifact-ownership-fs.test.ts test/artifact-message-handler.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/services/artifact/__tests__/artifact.part2.test.ts src/services/artifact/__tests__/artifact.test.ts src/services/__tests__/services-misc.part17.real.test.ts src/transport/__tests__/server.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 EP1–EP5 五段由验收探针（运行目录 run/probes/ep-endpoint.mjs + 五薄壳）承接，仓内仓外双层"
@@ -7818,23 +8947,23 @@
       "scope": [
         "packages/runtime/src/services/file-service.ts",
         "packages/runtime/src/transport/file-message-handler.ts",
-        "packages/runtime/test/file-listdir.test.ts",
-        "packages/runtime/test/file-readbinary-real-io.test.ts"
+        "packages/runtime/src/services/__tests__/file-service.test.ts",
+        "packages/runtime/src/services/__tests__/file-readbinary-real-io.test.ts"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/file-listdir.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/file-service.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/file-readbinary-real-io.test.ts"
+          "ref": "packages/runtime/src/services/__tests__/file-readbinary-real-io.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run test/file-listdir.test.ts test/file-readbinary-real-io.test.ts",
+      "run": "cd packages/runtime && TAIJI_TEST_INTEGRATION=1 npx vitest run src/services/__tests__/file-service.test.ts src/services/__tests__/file-readbinary-real-io.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#2-测试分层",
       "note": "runtime/test 资产族防漏门禁（--staged）对新增文件要求 rule 覆盖而登记；真机 IMG1/IMG2 由验收探针（运行目录 run/probes/img-readbinary-contract.mjs / img-ifchanged.mjs）承接，仓内仓外双层"
@@ -8328,9 +9457,21 @@
         "packages/runtime/src/transport/git-message-handler.ts",
         "packages/runtime/src/transport/server-routes.ts",
         "packages/runtime/src/transport/server.ts",
-        "packages/runtime/test/cwd-observe.test.ts",
-        "packages/runtime/test/git-file-bundle.test.ts",
-        "packages/runtime/src/services/git/git-state-service.test.ts",
+        "packages/runtime/src/infra/system/__tests__/system.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/session-files.real.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/session-files.part2.real.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/session-files.part3.real.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/session-files.part4.real.test.ts",
+        "packages/runtime/src/infra/pi/__tests__/session-files.part5.real.test.ts",
+        "packages/runtime/src/infra/system/__tests__/watchers.real.test.ts",
+        "packages/runtime/src/services/__tests__/services-misc.part9.real.test.ts",
+        "packages/runtime/src/services/__tests__/services-misc.part10.real.test.ts",
+        "packages/runtime/src/services/__tests__/services-misc.part11.real.test.ts",
+        "packages/runtime/src/services/__tests__/file-service.real.test.ts",
+        "packages/runtime/src/services/__tests__/file-service.part2.real.test.ts",
+        "packages/runtime/src/services/__tests__/file-service.part3.real.test.ts",
+        "packages/runtime/src/services/__tests__/file-service.part4.real.test.ts",
+        "packages/runtime/src/services/git/__tests__/git.test.ts",
         "packages/shared/src/file-changed.ts",
         "packages/shared/src/log-sanitize.ts",
         "packages/shared/src/protocol.ts",
@@ -8338,12 +9479,10 @@
         "packages/renderer/src/components/extension/BackgroundTaskDetailPanel.vue",
         "packages/renderer/src/composables/features/sidebar/**",
         "packages/runtime/src/infra/system/output-file-watcher.ts",
-        "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts",
-        "packages/runtime/src/infra/system/file-watchers.test.ts",
+        "packages/runtime/src/services/background-task/__tests__/background-task.test.ts",
         "packages/runtime/src/services/background-task/**",
         "packages/runtime/src/transport/session-message-handler.ts",
-        "packages/runtime/test/file-live-fs.integration.test.ts",
-        "packages/runtime/test/session-message-handler.test.ts"
+        "packages/runtime/src/services/__tests__/file-live-fs.integration.test.ts"
       ],
       "layer": "L2.5",
       "assets": [
@@ -8381,7 +9520,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/test/cwd-observe.test.ts"
+          "ref": "packages/runtime/src/infra/system/__tests__/system.test.ts"
         },
         {
           "kind": "script",
@@ -8457,11 +9596,7 @@
         },
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/transport/__tests__/session-message-handler-bundle.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/src/infra/system/file-watchers.test.ts"
+          "ref": "packages/runtime/src/services/background-task/__tests__/background-task.test.ts"
         },
         {
           "kind": "spec",
@@ -8490,10 +9625,6 @@
         {
           "kind": "spec",
           "ref": "packages/renderer/src/composables/features/file-tree/__tests__/visible-face-compensation.test.ts"
-        },
-        {
-          "kind": "spec",
-          "ref": "packages/runtime/test/session-message-handler.test.ts"
         }
       ],
       "trigger": "on-diff",
@@ -8533,31 +9664,6 @@
       "note": "R2 态：测试基建（ADR-0190 白名单⑤⑦同族，非运行时机制），不进产品包 / runtime bundle；行为契约（包归属规则 / 聚合退出码 / related-ok 锚 / No test files found 与 integration-fs-pool 门控 warning）定稿于脚本头注释（authority = 脚本本体）。端到端真跑 vitest related 的自检 = realtime-file-refresh acceptance T9（node scripts/test-related.mjs <三文件> → exit 0 + related-ok + 门控 warning），按需手动触发、不进 CI 固定环节。"
     },
     {
-      "id": "E2E-PIPE-40",
-      "summary": "日志级别词表（LogLevel）单一声明源对拍检查：SDK logger.ts 为唯一声明源 ↔ HostLogParams.level 引用 LogLevel ↔ core logger 从 SDK re-export ↔ extension-logger 本地副本值集逐项一致，漂移即红灯",
-      "scope": [
-        "scripts/check-log-level-ssot.mjs",
-        "scripts/__tests__/check-log-level-ssot.test.mjs"
-      ],
-      "layer": "L1",
-      "assets": [
-        {
-          "kind": "script",
-          "ref": "scripts/check-log-level-ssot.mjs"
-        },
-        {
-          "kind": "spec",
-          "ref": "scripts/__tests__/check-log-level-ssot.test.mjs"
-        }
-      ],
-      "trigger": "on-diff",
-      "serial": false,
-      "run": "node scripts/check-log-level-ssot.mjs",
-      "owner": "scripts/",
-      "authority": "scripts/check-log-level-ssot.mjs",
-      "note": "R2 态：规则本体在代码单源（SDK logger.ts 的 LogLevel 联合；四处副本对拍约束见脚本头注释），pre-commit 接线在 .githooks/install-hooks.sh 日志级别词表段，不设独立 SKIP_* 开关。单测（--root fixture × spawnSync）覆盖四处各自漂移红 / 缺声明红 / 集合顺序无关绿，证明检查非恒绿。"
-    },
-    {
       "id": "E2E-BATCH-16",
       "summary": "workflow 派发成员事实单元层：findRunningMembers 前置核实（绑定命中 + 内存 running 子集；idle / record 不可达 / 未命中排除）+ 同名成员 inFlight fail-fast（并行同名 / resume 重派双成因恢复指引）+ MF-6 record id 三出口透传（成功 / 池获取失败早退 / 引擎死亡 swallow）——L1 单测资产登记防漏；helpers 纯映射单测（restampRecordModel / outcomeToWorkflowResult / present / isDegeneratePrompt / agentLabelOf / workflowCallToExecuteOptions）同域并登记",
       "scope": [
@@ -8573,7 +9679,7 @@
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-member-facts.test.ts"
+          "ref": "packages/subagent-core/src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts"
         },
         {
           "kind": "spec",
@@ -8590,7 +9696,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-member-facts.test.ts src/execution/__tests__/workflow-window-release.test.ts src/execution/__tests__/inflight-finalize-guard.test.ts src/execution/__tests__/workflow-dispatch-helpers.test.ts",
+      "run": "cd packages/subagent-core && pnpm vitest run src/execution/__tests__/workflow-dispatch-tiers-routing.test.ts src/execution/__tests__/workflow-window-release.test.ts src/execution/__tests__/inflight-finalize-guard.test.ts src/execution/__tests__/workflow-dispatch-helpers.test.ts",
       "owner": "packages/subagent-core",
       "authority": "docs/TEST-STRATEGY.md",
       "note": "R2 态（按改动范围触发）：pre-commit e2e-map --staged 防漏登记 + on-diff 消费。mock 型 harness（workflow-dispatch-pending-harness + registerMemberRecord 注入式 io），零 mkdtemp 零门控——纯单测池资产。触发条件 = workflow-dispatch 派发链 / 成员复用绑定池任一 diff。断言本质 = resume 前置核实只判内存存活态（磁盘 stale-running 不越权猜测）+ inFlight 同名唯一 fail-fast 零 spawn + record.id 随结果透传（运行日志 step 帧 memberSubagentId 数据源）。"
@@ -8747,8 +9853,8 @@
         "packages/runtime/src/infra/artifact-http.ts",
         "packages/runtime/src/infra/pi/event-adapter.ts",
         "packages/runtime/src/transport/artifact-feature-message-handler.ts",
-        "packages/runtime/src/__tests__/artifact-file-provider.test.ts",
-        "packages/runtime/src/__tests__/comment-design-adapter.test.ts",
+        "packages/runtime/src/services/artifact/__tests__/artifact.test.ts",
+        "packages/runtime/src/services/comment/__tests__/comment-design-adapter.test.ts",
         "packages/extension-protocol/src/extensions/artifact/**",
         "packages/shared/src/artifact-bridge/**",
         "packages/ui/src/features/artifact/**",
@@ -9073,27 +10179,200 @@
       "run": "node e2e/model-tiers/<case>.mjs --repo . --artifacts-dir .run/model-tiers-artifacts/<case>（逐 case 命令见运行目录 acceptance.md case 表）"
     },
     {
+      "id": "E2E-PIPE-42",
+      "summary": "extensions 测试执行合并 runner（`extensions:test` = 单次 vitest multi-project 调用（32 包）+ 逐包回退 1 包（嵌套 projects 不展开），wall 32→21s；等价性靠 project extends 各包 config 原样加载，junit 按 testsuite name 拆回各包）",
+      "scope": [
+        "scripts/run-extensions-tests.mjs",
+        "extensions/shared/delivery-port/package.json",
+        "extensions/shared/delivery-port/vitest.config.ts",
+        "extensions/shared/exec-skills/package.json",
+        "extensions/shared/exec-skills/vitest.config.ts",
+        "extensions/shared/ext-guards/package.json",
+        "extensions/shared/ext-guards/vitest.config.ts",
+        "extensions/shared/extension-logger/package.json",
+        "extensions/shared/extension-logger/vitest.config.ts",
+        "extensions/shared/file-lock/package.json",
+        "extensions/shared/file-lock/vitest.config.ts",
+        "extensions/shared/llm-shared/package.json",
+        "extensions/shared/llm-shared/vitest.config.ts",
+        "extensions/shared/session-path/package.json",
+        "extensions/shared/session-path/vitest.config.ts",
+        "extensions/taiji/artifact/package.json",
+        "extensions/taiji/artifact/vitest.config.ts",
+        "extensions/taiji/canvas/package.json",
+        "extensions/taiji/canvas/vitest.config.ts",
+        "extensions/taiji/host-internals/package.json",
+        "extensions/taiji/host-internals/vitest.config.ts",
+        "extensions/taiji/system-prompt/package.json",
+        "extensions/taiji/system-prompt/vitest.config.ts",
+        "extensions/taiji/system-prompt-trace/package.json",
+        "extensions/taiji/system-prompt-trace/vitest.config.ts",
+        "extensions/universal/ask-user/package.json",
+        "extensions/universal/ask-user/vitest.config.ts",
+        "extensions/universal/base-tool-enhance/package.json",
+        "extensions/universal/base-tool-enhance/vitest.config.ts",
+        "extensions/universal/cache-probe/package.json",
+        "extensions/universal/cache-probe/vitest.config.ts",
+        "extensions/universal/goal/package.json",
+        "extensions/universal/goal/vitest.config.ts",
+        "extensions/universal/network-proxy/package.json",
+        "extensions/universal/network-proxy/vitest.config.ts",
+        "extensions/universal/pending-notifications/package.json",
+        "extensions/universal/pending-notifications/vitest.config.ts",
+        "extensions/universal/permission/package.json",
+        "extensions/universal/permission/vitest.config.ts",
+        "extensions/universal/plan/package.json",
+        "extensions/universal/plan/vitest.config.ts",
+        "extensions/universal/provider-aggregation/package.json",
+        "extensions/universal/provider-aggregation/vitest.config.ts",
+        "extensions/universal/provider-live-sync/package.json",
+        "extensions/universal/provider-live-sync/vitest.config.ts",
+        "extensions/universal/rename-session/package.json",
+        "extensions/universal/rename-session/vitest.config.ts",
+        "extensions/universal/retry-rules/package.json",
+        "extensions/universal/retry-rules/vitest.config.ts",
+        "extensions/universal/scheduler/package.json",
+        "extensions/universal/scheduler/vitest.config.ts",
+        "extensions/universal/session-manager/package.json",
+        "extensions/universal/session-manager/vitest.config.ts",
+        "extensions/universal/session-reader/package.json",
+        "extensions/universal/session-reader/vitest.config.ts",
+        "extensions/universal/smart-context/package.json",
+        "extensions/universal/smart-context/vitest.config.ts",
+        "extensions/universal/structured-output/package.json",
+        "extensions/universal/structured-output/vitest.config.ts",
+        "extensions/universal/subagent-workflow/package.json",
+        "extensions/universal/subagent-workflow/vitest.config.ts",
+        "extensions/universal/todo/package.json",
+        "extensions/universal/todo/vitest.config.ts",
+        "packages/pi-rpc/package.json",
+        "packages/pi-rpc/vitest.config.ts",
+        "packages/pi-subagent-cli/package.json",
+        "packages/pi-subagent-cli/vitest.config.ts"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/run-extensions-tests.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/run-extensions-tests.mjs",
+      "owner": "scripts/",
+      "authority": "scripts/run-extensions-tests.mjs",
+      "note": "R2 态：真实运行形态 = `pnpm extensions:test`（CI test-extensions 同命令；回退通道 = `extensions:test:legacy`）；等价性策略 = project extends 各包 config 原样加载 + pool 从各包 test script 字面派生写 project 片段；不可合并包回退独立调用（嵌套 projects / 非裸 vitest script / MERGE_EXCLUDED 逐条附原因）；junit 按 testsuite name 拆回各包 test-results/vitest-junit.xml（check-slow-tests / growth gate / parity 消费方同形）；零收集守卫复刻 legacy exit 1 语义；与 legacy 的有意差异 = 合并形态跑完全部 project（legacy pnpm -r bail 在首个失败包）。包内 vitest.config.ts / package.json 的 diff 会命中本 rule（合并等价性依赖两者的 test script / pool / projects 字段），按改动范围重跑全组验证。补登原因（2026-12-25 测试耗时优化批）：新脚本落 scripts/ 看护目录，零登记被 e2e-map --staged 门禁拦截，随修复同批补登"
+    },
+    {
+      "id": "E2E-PIPE-41",
+      "summary": "realm 敏感类型 instanceof 静态扫描（vmThreads 跨 realm 防线：renderer/ui 源码 `instanceof` 用于 ArrayBuffer/TypedArray 族/File/Blob 等 26 类型词表即红，剥注释与字符串，文件级 ALLOWLIST 豁免；vm 池下宿主 realm 对象跨 realm 判型恒 false，正例判型 = Object.prototype.toString）",
+      "scope": [
+        ".githooks/check-realm-type-checks.mjs",
+        "packages/renderer/src/**",
+        "packages/ui/src/**"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": ".githooks/check-realm-type-checks.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node .githooks/check-realm-type-checks.mjs",
+      "owner": ".githooks/",
+      "authority": "docs/testing/test-duration-optimization.md",
+      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（0.10 段，路径前缀预筛 renderer/ui src + 脚本自身，接线 SSOT = .githooks/install-hooks.sh；无独立 SKIP 走 SKIP_ALL_CHECKS）；本表 run = 自含冒烟（与 pre-commit 同一命令，全量 1261 文件 0.33s）。词表成员在脚本 TYPE_PATTERNS 登记表登记并同步注释；豁免在脚本文件级 ALLOWLIST（逐条带理由）。补登原因（2026-12-25 vmThreads 采纳批）：新脚本落入 .githooks 看护目录，零登记被 e2e-map --staged 门禁拦截，随修复同批补登"
+    },
+    {
+      "id": "E2E-PIPE-40",
+      "summary": "runtime 真实现测试机制（@real-impl 注解 SSOT + 生成 / 校验 / 按 diff 选择脚本）：真测文件头注解 → docs/testing/real-tests-map.json → 默认档不收集 / 按 diff 选跑 / 全量 test:real",
+      "scope": [
+        "scripts/gen-real-tests-map.mjs",
+        "scripts/check-real-tests-map.mjs",
+        "scripts/select-real-tests.mjs",
+        "scripts/lib/real-tests-core.mjs",
+        "docs/testing/real-tests-map.json"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/gen-real-tests-map.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/check-real-tests-map.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/select-real-tests.mjs"
+        },
+        {
+          "kind": "script",
+          "ref": "scripts/lib/real-tests-core.mjs"
+        },
+        {
+          "kind": "harness",
+          "ref": "docs/testing/real-tests-map.json"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-real-tests-map.mjs && node scripts/select-real-tests.mjs --base HEAD --json >/dev/null",
+      "owner": "scripts/",
+      "authority": "docs/TEST-STRATEGY.md#真实现测试real-impl-注解与按-diff-选择",
+      "note": "R2 态（P6 2026-12-24）：测试基建脚本（非运行时机制）；map 校验 6 条（路径存在 / import 图内 / 隔离层反向覆盖 / 正向发现漏注解 / map 缺失 fail-fast / map 过期双向），选择器按 changed ∩ 实现 + 反向 import 闭包选真测。pre-commit（install-hooks.sh）+ CI invariants + PR test-runtime selector 消费；恢复 = 重生成 map 并同 commit 提交。"
+    },
+    {
       "id": "E2E-INTEG-36",
       "summary": "tail-reader prune wave2 集成池（segments sidecar 真文件读写族：writeSegmentsMetadata 写入上界 drop-oldest 淘汰 / sidecar mtime+size 读缓存 / 快照 fileChanges 预算 / 确认前沿回收四族，25 用例）——集成门控资产漏 E2E-INTEG 登记致 CI slow-case 默认轨误判红（ubuntu FS 上 600 次原子写 2.4-2.9s），登记后归门控豁免轨",
       "scope": [
         "packages/runtime/src/services/session/tail-reader.ts",
         "packages/runtime/src/services/session/tail-reader-file.ts",
         "packages/runtime/src/services/session/tail-reader-frame.ts",
-        "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts"
+        "packages/runtime/src/services/session/__tests__/session-scan.part2.real.test.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "packages/runtime/src/services/session/__tests__/tail-reader-prune-wave2.test.ts"
+          "ref": "packages/runtime/src/services/session/__tests__/session-scan.part2.real.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/tail-reader-prune-wave2.test.ts",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime exec vitest run src/services/session/__tests__/session-scan.part2.real.test.ts",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
-      "note": "R2 态 + 集成池登记（mkdtemp 真文件族，test-guard/integration-fs-pool.json 已登记；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。E2E-INTEG-29 同款先例：池文件漏本表 E2E-INTEG 登记，CI slow-case 默认轨按 junit 时长判红（ubuntu runner 上 writeSegmentsMetadata 600 次原子写 2.37→2.90s，本地 mac 0.46s），登记后归门控豁免轨。serial=false（独立 mkdtemp tmp 树族）。"
+      "note": "R2 态 + 集成池登记（mkdtemp 真文件族，test-guard/integration-fs-pool.json 已登记；本地默认不收集，TAIJI_TEST_INTEGRATION=1 真跑）。E2E-INTEG-29 同款先例：池文件漏本表 E2E-INTEG 登记，CI slow-case 默认轨按 junit 时长判红（ubuntu runner 上 writeSegmentsMetadata 600 次原子写 2.37→2.90s，本地 mac 0.46s），登记后归门控豁免轨。serial=false（独立 mkdtemp tmp 树族）。P5 并簇（2026-12-26）：载体 tail-reader-prune-wave2.test.ts 已并入 session-scan.part2.real.test.ts（@real-impl 真测 + integration-fs-pool 登记），本 rule 的 scope/asset/run 随载体路径同步。"
+    },
+    {
+      "id": "E2E-PIPE-43",
+      "summary": "日志级别词表（LogLevel）单一声明源对拍检查：SDK logger.ts 为唯一声明源 ↔ HostLogParams.level 引用 LogLevel ↔ core logger 从 SDK re-export ↔ extension-logger 本地副本值集逐项一致，漂移即红灯",
+      "scope": [
+        "scripts/check-log-level-ssot.mjs",
+        "scripts/__tests__/check-log-level-ssot.test.mjs"
+      ],
+      "layer": "L1",
+      "assets": [
+        {
+          "kind": "script",
+          "ref": "scripts/check-log-level-ssot.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-log-level-ssot.test.mjs"
+        }
+      ],
+      "trigger": "on-diff",
+      "serial": false,
+      "run": "node scripts/check-log-level-ssot.mjs",
+      "owner": "scripts/",
+      "authority": "scripts/check-log-level-ssot.mjs",
+      "note": "R2 态：规则本体在代码单源（SDK logger.ts 的 LogLevel 联合；四处副本对拍约束见脚本头注释），pre-commit 接线在 .githooks/install-hooks.sh 日志级别词表段，不设独立 SKIP_* 开关。单测（--root fixture × spawnSync）覆盖四处各自漂移红 / 缺声明红 / 集合顺序无关绿，证明检查非恒绿。"
     }
   ]
 }

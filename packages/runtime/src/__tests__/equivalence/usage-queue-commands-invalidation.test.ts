@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-protocol.ts, src/interfaces.ts, src/services/ports/pi-engine.ts, src/services/session/replicated-state.ts, src/services/session/replicated-states.config.ts, src/services/session/session-service.ts */
 /**
  * W8 等价性 + 失效接线用例（data-source-governance P1.1 / P1.2 第二批）。
  *
@@ -200,17 +201,6 @@ describe('W8 usage / queue / commands 失效接线（mock RPC 层）', () => {
   })
 })
 
-/** 真实 timers 轮询等待（真实 pi 用例；fake timers 禁用于真实子进程 IO）。 */
-async function waitUntil(label: string, predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
-  const start = Date.now()
-  while (!predicate()) {
-    if (Date.now() - start >= timeoutMs) {
-      throw new Error(`waitUntil timed out after ${timeoutMs}ms: ${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 25))
-  }
-}
-
 /**
  * 等 turn 完成的上限（真实 LLM 调用）。
  * [HISTORICAL] 2026-08-20 PR #185 测试收尾：满并行全量（305 文件）+ 系统余载下真实 LLM
@@ -251,23 +241,41 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       const resp = await fx.sendCommand('get_session_stats')
       return (resp.data ?? {}) as StatsShape
     }
-    const usageState = new ReplicatedState(createUsageStateConfig(fetchStats))
+    const appliedWaiters = new Set<() => void>()
+    // 快照应用事件（config.onApplied 生产回调点）：applySnapshot 在 onApplied 之后同步清 dirty，
+    // 故等者用微任务重查谓词。
+    const notifyApplied = (): void => {
+      for (const cb of [...appliedWaiters]) queueMicrotask(cb)
+    }
+    const waitForApplied = (predicate: () => boolean, label: string, timeoutMs = TURN_TIMEOUT_MS): Promise<void> => {
+      if (predicate()) return Promise.resolve()
+      return new Promise<void>((resolve, reject) => {
+        const onApply = (): void => {
+          if (!predicate()) return
+          clearTimeout(timer)
+          appliedWaiters.delete(onApply)
+          resolve()
+        }
+        const timer = setTimeout(() => {
+          appliedWaiters.delete(onApply)
+          reject(new Error(`waitForApplied timed out after ${timeoutMs}ms: ${label}`))
+        }, timeoutMs)
+        appliedWaiters.add(onApply)
+      })
+    }
+    const usageState = new ReplicatedState({ ...createUsageStateConfig(fetchStats), onApplied: notifyApplied })
     usageState.refetch()
-    await waitUntil('seed usage snapshot', () => usageState.get() !== undefined)
+    await waitForApplied(() => usageState.get() !== undefined, 'seed usage snapshot')
 
     // 一轮真实对话（pi 侧 contextUsage 从 null/旧值更新为真实占用）——
     // 模拟丢 context.update：不喂任何事件失效给实例（生产中 applyContextUpdate 会 markDirty，
     // 此处刻意丢弃，制造「事件丢失 → 实例快照失真」窗口）。
     await fx.sendCommand('prompt', { message: 'Reply with exactly: w8-usage-round-1' })
-    await waitUntil(
-      'round-1 agent_end',
-      () => fx.collectEvents((e) => e.type === 'agent_end').length > 0,
-      TURN_TIMEOUT_MS,
-    )
+    await fx.waitForEvent((e) => e.type === 'agent_end', { timeoutMs: TURN_TIMEOUT_MS })
 
     // 事件风暴：批量 markDirty（模拟风暴期密集到达的 context 相关事件 / 重连批量失效）
     for (let i = 0; i < EVENT_STORM_SIZE; i++) usageState.markDirty()
-    await waitUntil('usage converge after storm', () => !usageState.isDirty())
+    await waitForApplied(() => !usageState.isDirty(), 'usage converge after storm')
 
     // 终态等价断言：实例快照逐字段 == 此刻权威 get_session_stats.contextUsage 派生视图
     const stats = await fetchStats()

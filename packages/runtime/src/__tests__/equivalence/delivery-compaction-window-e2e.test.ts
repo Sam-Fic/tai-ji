@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/services/session/event-interpreter.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/types.ts */
 /**
  * 压缩窗口投递 equivalence e2e（投递所有权内核 V1 的机器化形态；v3「压缩中发送按序必达」
  * 的端到端验收）——
@@ -31,8 +32,9 @@
  * 提交第二条 → pi 拒绝持有（不进 transcript）→ 关窗补投且序不乱（在第一条之后）。
  *
  * 出站路径事实（窗口结束后第二条的落点由 pi 当时状态决定，两条路径都合法）：pi 仍在
- * turn 1（faux TPS 节流制造流式窗口）→ prompt 带 steer 入 pi 队列 → turn 边界注入；pi 已
- * idle → 直投开新 turn。断言只锚终态（顺序 / 唯一性 / 标记 / delivered），不锚中间路径。
+ * turn 1（确定性门闩：流停在 done 之前直到测试释放）→ prompt 带 steer 入 pi 队列 → turn
+ * 边界注入；pi 已 idle → 直投开新 turn。断言只锚终态（顺序 / 唯一性 / 标记 / delivered），
+ * 不锚中间路径——投递路径是 pi 状态函数。
  *
  * 环境约定照抄 equivalence 族（pi-fixture.ts）。faux LLM 层（L2.5）：被测语义是
  * 「压缩窗口的持有与释放按序投递」，非模型智能；门控 = 集成测试门控
@@ -78,10 +80,8 @@ const MARK_B = 'COMPACT-WINDOW-B:'
 // shared MSG_ID_TAG_RE 派生）只认 uuid 段 + m-<base36>-<seq> 双形态——非 uuid 字面量的
 // 出站标记被 extractMarkerIds 判 0，message_end 回执命中通道失明，条目永挂 in-flight
 //（断言第 7 步 tombstone 恒空）。
-/** turn 1 的 faux 节流（tokens/s）：计数序列 ≈ 25 tokens → 25/18 ≈ 1.4s 流式窗口，覆盖
- *  第二条出站的间隔（出站时 pi 大概率仍在 turn 1 → 走 steer 分支；断言只锚终态，窗口
- *  时长不参与断言） */
-const FAUX_TPS = '18'
+/** turn 1 的确定性门闩名：流停在 done 之前，两条出站均在门闩内完成，断言不依赖窗口时长 */
+const LONG_TASK_LATCH = 'long-task'
 /** turn 1 的 faux 回复文本（计数序列——断言只锚 user entry 与标记，回复内容不参与） */
 const LONG_TASK_TEXT = Array.from({ length: 36 }, (_, i) => String(i + 1)).join('\n')
 /** turn 2 的 faux 回复（定局标记，run 尾部边沿锚点） */
@@ -156,7 +156,7 @@ async function assembleCase(dataRoot: string): Promise<CaseDriver> {
   mkdirSync(targetDir, { recursive: true })
   const fx = await spawnPiFixture({
     sessionDir: targetDir,
-    fauxResponses: [{ text: LONG_TASK_TEXT }, { text: ACK_TEXT }],
+    fauxResponses: [{ text: LONG_TASK_TEXT, latch: LONG_TASK_LATCH }, { text: ACK_TEXT }],
   })
   const state = await fx.sendCommand('get_state')
   const sessionId = (state.data as { sessionId?: string }).sessionId
@@ -167,23 +167,17 @@ async function assembleCase(dataRoot: string): Promise<CaseDriver> {
   // 前缀，SSOT = PI_REJECTION_COMPACTING），prompt 从未触达 fixture——窗口零投递结构性成立
   let windowOpen = false
 
-  // 事件泵：pi 事件流 → ①settled 边沿（内核 flush 触发点）②client.onEvent 订阅者
-  // （送达回执 message_end(user) 的转发侧 + compaction_end 重驱侧——pi-fixture 是拉取式，
-  // 故轮询转发）。50ms 轮询与 fixture waitForEvent 的 EVENT_POLL_INTERVAL_MS 同构（事件边沿驱动）。
+  // 事件订阅：pi 事件流 → ①settled 边沿（内核 flush 触发点）②client.onEvent 订阅者
+  // （送达回执 message_end(user) 的转发侧 + compaction_end 重驱侧）。
   const settledCbs: Array<(sid: string) => void> = []
   const clientEventSubs = new Set<(event: unknown) => void>()
-  let lastSeenEventIdx = 0
-  const pump = setInterval(() => {
-    const all = fx.collectEvents()
-    for (; lastSeenEventIdx < all.length; lastSeenEventIdx++) {
-      const ev = all[lastSeenEventIdx]!
-      for (const cb of [...clientEventSubs]) cb(ev)
-      if (ev.type === 'agent_settled') {
-        applySessionOccupancyTransition(view, null, 'idle')
-        for (const cb of [...settledCbs]) cb(sessionId!)
-      }
+  const unsubPump = fx.onEvent((ev) => {
+    for (const cb of [...clientEventSubs]) cb(ev)
+    if (ev.type === 'agent_settled') {
+      applySessionOccupancyTransition(view, null, 'idle')
+      for (const cb of [...settledCbs]) cb(sessionId!)
     }
-  }, 50)
+  })
 
   // 适配器单例：生产 ensureActive 返回池内缓存句柄（同实例）——测试同样必须复用同一对象，
   // 否则每次返回新字面量会被 watchClient 判为「pi handle changed（respawned）」→ 触发
@@ -241,7 +235,7 @@ async function assembleCase(dataRoot: string): Promise<CaseDriver> {
       for (const cb of [...clientEventSubs]) cb({ type: 'compaction_end' })
     },
     async dispose() {
-      clearInterval(pump)
+      unsubPump()
       registry.disposeAll()
       await fx.dispose().catch(() => {})
     },
@@ -259,7 +253,6 @@ async function readUserTexts(fx: PiFixture): Promise<string[]> {
 describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux pi${INTEGRATION_TESTS_SKIP_REASON ? `｜skip：${INTEGRATION_TESTS_SKIP_REASON}` : ''}`, () => {
   it('V1 窗内提交两条（pi 硬拒绝持有）→ 压缩窗口零投递 → compaction_end 边沿按序逐条到达（标记确认 + delivered）', { timeout: 150_000 }, async () => {
     const dataRoot = mkdtempSync(join(tmpdir(), 'cw-delivery-'))
-    process.env.TAIJI_FAUX_TPS = FAUX_TPS
     let driver: CaseDriver | undefined
     try {
       driver = await assembleCase(dataRoot)
@@ -305,6 +298,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       // watchClient 分支 flushOutbox + handle.flush——生产同一事件的另一消费侧，真实边沿路径）──
       setCompactionWindow(false)
       emitCompactionEnd()
+      // 释放门闩前先等两条出站受理完成（prompt 均已抵达 pi：第二条落入 turn 1 的 steer 队列）
+      await registry.flushOutbox(sessionId)
+      fx.releaseLatch(LONG_TASK_LATCH)
 
       // ── 5. 按序必达：两条 user entry 各恰好一次、顺序与提交序一致、各带裸标记 ──
       await waitUntil(
@@ -347,14 +343,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       expect(handle.depth(), '投递完成后内核队列清空').toBe(0)
     } finally {
       await driver?.dispose()
-      delete process.env.TAIJI_FAUX_TPS
       rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })
 
   it('对照：先提交后开窗——窗前提交受理即出站进 transcript；窗内提交拒绝持有；关窗补投且序不乱', { timeout: 150_000 }, async () => {
     const dataRoot = mkdtempSync(join(tmpdir(), 'cw-delivery-reverse-'))
-    process.env.TAIJI_FAUX_TPS = FAUX_TPS
     let driver: CaseDriver | undefined
     try {
       driver = await assembleCase(dataRoot)
@@ -390,6 +384,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       // ── 3. 关窗：compaction_end 边沿重驱，第二条补投且在第一条之后 ──
       setCompactionWindow(false)
       emitCompactionEnd()
+      // 释放门闩前先等第二条出站受理完成（pi 仍在 turn 1 → 落 steer 队列）
+      await registry.flushOutbox(sessionId)
+      fx.releaseLatch(LONG_TASK_LATCH)
       await waitUntil(
         async () => (await readUserTexts(fx)).some((t) => t.includes(MARK_B)),
         STEP_TIMEOUT_MS,
@@ -416,7 +413,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`delivery compaction window e2e faux
       expect(handle.depth(), '投递完成后内核队列清空').toBe(0)
     } finally {
       await driver?.dispose()
-      delete process.env.TAIJI_FAUX_TPS
       rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
   })

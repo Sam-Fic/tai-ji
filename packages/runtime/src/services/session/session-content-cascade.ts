@@ -61,8 +61,11 @@
  * 本体都还在，重试删除即达终态）。
  */
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, type Dirent } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, type Dirent } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { walkFiles } from '../../utils/fs-walk.js'
+import { isStrictlyUnder } from '../../utils/path-utils.js'
+import { ensureDir } from '../../utils/fs-utils.js'
 import {
   SUBAGENT_EVENTS_SUFFIX,
   SUBAGENT_RECORD_CUSTOM_TYPE,
@@ -684,24 +687,7 @@ function listDirFiles(dir: string): string[] {
 
 /** 目录树全量文件列举（递归；ENOENT = 从未落盘的合法空态跳过；其余读取失败上抛由调用方判）。 */
 function listAllFilesRecursively(dir: string): string[] {
-  const files: string[] = []
-  const stack: string[] = [dir]
-  while (stack.length > 0) {
-    const current = stack.pop() as string
-    let entries: Dirent[]
-    try {
-      entries = readdirSync(current, { withFileTypes: true })
-    } catch (e: unknown) {
-      if (isEnoent(e)) continue
-      throw e
-    }
-    for (const entry of entries) {
-      const entryPath = join(current, entry.name)
-      if (entry.isDirectory()) stack.push(entryPath)
-      else if (entry.isFile()) files.push(entryPath)
-    }
-  }
-  return files
+  return walkFiles(dir, { skipDirOn: isEnoent })
 }
 
 /**
@@ -728,7 +714,7 @@ function stageFamilies(
       const rel = relative(subagentsDir, file)
       const dest = join(stagingDir, rel)
       try {
-        mkdirSync(dirname(dest), { recursive: true })
+        ensureDir(dirname(dest))
         copyFileSync(file, dest)
         staged.entries.push({ treePath: file, stagedPath: dest })
       } catch (e: unknown) {
@@ -762,7 +748,7 @@ function restoreStagedFamilies(
   if (staging === null) return
   for (const entry of staging.entries) {
     try {
-      mkdirSync(dirname(entry.treePath), { recursive: true })
+      ensureDir(dirname(entry.treePath))
       copyFileSync(entry.stagedPath, entry.treePath)
       entry.restored = true
     } catch (e: unknown) {
@@ -824,14 +810,6 @@ function purgeSchedulerShardInCascade(
 }
 
 // ── 守卫 helpers ──────────────────────────────────────────────────────────────
-
-/** child 是否严格落在 parent 树内（resolve 归一 + 同前缀 + 非自身；session-records.ts 同式先例）。 */
-function isStrictlyUnder(parent: string, child: string): boolean {
-  const p = resolve(parent)
-  const c = resolve(child)
-  if (p === c || !isAbsolute(child)) return false
-  return c.startsWith(p + sep)
-}
 
 function toMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e)

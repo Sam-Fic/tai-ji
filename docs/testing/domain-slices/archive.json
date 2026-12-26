@@ -18,11 +18,25 @@
     ]
   },
   "tests": [
-    "packages/runtime/src/services/archive/archive-bundle.test.ts",
     "packages/renderer/src/__tests__/density-archive-bundle.test.ts",
+    "packages/runtime/src/services/archive/__tests__/archive.real.test.ts",
+    "packages/runtime/src/transport/__tests__/transport.part7.real.test.ts",
     "packages/shared/src/__tests__/archive.test.ts"
   ],
-  "sharedBy": {},
+  "sharedBy": {
+    "packages/runtime/src/transport/__tests__/transport.part7.real.test.ts": [
+      "canvas",
+      "chat",
+      "extension-host",
+      "import",
+      "plan",
+      "provider",
+      "settings",
+      "subagent",
+      "usage",
+      "workspace"
+    ]
+  },
   "contracts": [],
   "e2eRules": [
     "E2E-ARCHIVE-01"

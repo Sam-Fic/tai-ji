@@ -31,13 +31,15 @@
     "packages/renderer/src/__tests__/shell/app-nav-controls.test.ts",
     "packages/renderer/src/__tests__/shell/useGlobalShortcuts-forward-keys.test.ts",
     "packages/renderer/src/__tests__/lib/ipc.test.ts",
-    "packages/renderer/src/components/ui/__tests__/**",
-    "packages/renderer/src/lib/__tests__/ipc.test.ts"
+    "packages/renderer/src/components/ui/__tests__/**"
   ],
   "sharedBy": {
     "packages/renderer/src/__tests__/composables/key-orchestrator/is-composing.test.ts": [
       "app-shell",
       "panel"
+    ],
+    "packages/renderer/src/__tests__/lib/ipc.test.ts": [
+      "remote-access"
     ]
   },
   "contracts": [],

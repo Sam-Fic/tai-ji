@@ -35,24 +35,28 @@
   },
   "tests": [
     "packages/core/src/domain/settings/**",
+    "packages/renderer/src/__tests__/components/settings/UsagePage-stats.test.ts",
     "packages/renderer/src/__tests__/components/settings/settings-nav-derivation.test.ts",
     "packages/renderer/src/__tests__/composables/settings-domain-bundle.test.ts",
     "packages/renderer/src/__tests__/composables/use-quota-configure-bundle.test.ts",
     "packages/renderer/src/__tests__/provider-builtin-ui.test.ts",
     "packages/renderer/src/__tests__/settings/**",
-    "packages/renderer/src/components/settings/**",
-    "packages/renderer/src/features/fonts/**",
-    "packages/renderer/src/composables/shell/__tests__/useSettingsShell.test.ts",
-    "packages/renderer/src/composables/features/settings/__tests__/use-route-page-orchestration.test.ts",
-    "packages/ui/src/features/settings/**",
-    "packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts",
-    "packages/renderer/src/__tests__/components/settings/UsagePage-stats.test.ts",
-    "packages/renderer/src/components/settings/remote-connection/__tests__/ConnectionEntrySection.test.ts",
-    "packages/runtime/src/__tests__/model-tiers-message-handler.test.ts",
     "packages/renderer/src/__tests__/settings/model-tiers-settings.test.ts",
-    "packages/renderer/src/components/panel/__tests__/model-tier-row.test.ts"
+    "packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts",
+    "packages/renderer/src/components/panel/__tests__/model-tier-row.test.ts",
+    "packages/renderer/src/components/settings/**",
+    "packages/renderer/src/components/settings/remote-connection/__tests__/ConnectionEntrySection.test.ts",
+    "packages/renderer/src/composables/features/settings/__tests__/use-route-page-orchestration.test.ts",
+    "packages/renderer/src/composables/shell/__tests__/useSettingsShell.test.ts",
+    "packages/renderer/src/features/fonts/**",
+    "packages/runtime/src/services/model-tiers/__tests__/model-tiers.test.ts",
+    "packages/ui/src/features/settings/**"
   ],
-  "sharedBy": {},
+  "sharedBy": {
+    "packages/runtime/src/services/model-tiers/__tests__/model-tiers.test.ts": [
+      "subagent"
+    ]
+  },
   "contracts": [],
   "e2eRules": [],
   "w2bMountCompat": {

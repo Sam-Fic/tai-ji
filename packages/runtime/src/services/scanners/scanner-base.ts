@@ -1,5 +1,6 @@
-import { readdirSync, statSync, existsSync } from 'node:fs'
+import { readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { ScanSourceType } from '@taiji/shared'
 // expandHome 的权威定义已收敛到 utils/path-utils.ts（R4）；re-export 供 scanner 调用方沿用。
 export { expandHome } from '../../utils/path-utils.js'
@@ -55,11 +56,7 @@ export function forEachScannedDir(
     for (const name of names) {
       const dirPath = join(source, name)
       // statSync 跟随符号链接，正确处理 symlinked agent/skill 目录
-      try {
-        if (!statSync(dirPath).isDirectory()) continue
-      } catch {
-        continue
-      }
+      if (!tryStatOrNull(dirPath)?.isDirectory()) continue
       onDir(dirPath, name, sourceType)
     }
   }

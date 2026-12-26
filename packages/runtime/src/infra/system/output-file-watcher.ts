@@ -21,8 +21,9 @@
  * 单文件 watch 是否有构造后合成首事件未实测（E14 [D2b 回写]）：即便有 = 订阅时多一次
  * re-tail（幂等读尾部，无害），不做抑制。
  */
-import { existsSync, lstatSync, watch } from 'node:fs'
+import { existsSync, watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
+import { tryLstatOrNull } from '../../utils/stat-or-null.js'
 import { sanitizeLogValue } from '@taiji/shared'
 
 export interface OutputFileWatcherOptions { // oe-exempt:20261215:framework:类型契约先行——infra 模块选项契约，组合根装配 + 单测注入替身两个消费方
@@ -77,13 +78,7 @@ export class OutputFileWatcher {
     this.fileExists = options.fileExists ?? existsSync
     this.fileIsRegular =
       options.fileIsRegular ??
-      ((file) => {
-        try {
-          return lstatSync(file).isFile()
-        } catch {
-          return false
-        }
-      })
+      ((file) => tryLstatOrNull(file)?.isFile() ?? false)
   }
 
   // ── 句柄生命周期（service 持订阅表驱动）────────────────────────────────

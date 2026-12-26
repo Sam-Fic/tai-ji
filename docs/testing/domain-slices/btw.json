@@ -22,14 +22,17 @@
     ]
   },
   "tests": [
-    "packages/runtime/src/services/session/__tests__/btw-bundle.test.ts",
-    "packages/runtime/src/services/session/__tests__/btw-fork-exec-mock.test.ts",
-    "packages/runtime/src/services/session/__tests__/btw-lifecycle.test.ts",
+    "packages/renderer/src/__tests__/composables/panel/btw-line-membership.test.ts",
     "packages/renderer/src/__tests__/panel/btw-bundle.test.ts",
     "packages/renderer/src/__tests__/panel/composer-btw-button.test.ts",
-    "packages/renderer/src/__tests__/composables/panel/btw-line-membership.test.ts"
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part12.real.test.ts"
   ],
-  "sharedBy": {},
+  "sharedBy": {
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part12.real.test.ts": [
+      "chat",
+      "terminal"
+    ]
+  },
   "contracts": [],
   "e2eRules": [],
   "w2bMountCompat": {

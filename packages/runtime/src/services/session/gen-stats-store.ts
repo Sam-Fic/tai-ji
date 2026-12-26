@@ -36,12 +36,13 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { readdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { readJsonFileSync } from '../../utils/json-store.js'
 import { getDataDir } from '@taiji/shared/paths'
 import type { GenStatsCacheMiss, GenStatsDistribution } from '@taiji/shared'
 import { logger } from '../../infra/logger.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 
 // ── 类型 ─────────────────────────────────────────────────────────────
 
@@ -380,26 +381,20 @@ export function readDayRecords<T extends GenStatsRecord = GenStatsRecord>(
   filePath: string,
   expectedTupleLength: number = PAIR_RECORD_TUPLE_LENGTH,
 ): GenStatsDayRecords<T> {
-  if (!existsSync(filePath)) return {}
-
-  let raw: string
-  try {
-    raw = readFileSync(filePath, 'utf-8')
-  } catch (err) {
-    logger.warn('[gen-stats] day records read failed, treating as empty', {
-      filePath,
-      error: err instanceof Error ? err.message : String(err),
-    })
+  const read = readJsonFileSync(filePath)
+  if (read.kind === 'missing') return {}
+  if (read.kind === 'corrupt') {
+    if (read.cause instanceof SyntaxError) {
+      logger.warn('[gen-stats] day records corrupted (JSON parse failed), treating as empty', { filePath })
+    } else {
+      logger.warn('[gen-stats] day records read failed, treating as empty', {
+        filePath,
+        error: read.cause instanceof Error ? read.cause.message : String(read.cause),
+      })
+    }
     return {}
   }
-
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(raw)
-  } catch {
-    logger.warn('[gen-stats] day records corrupted (JSON parse failed), treating as empty', { filePath })
-    return {}
-  }
+  const parsed: unknown = read.value
 
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     logger.warn('[gen-stats] day records shape invalid (not an object), treating as empty', { filePath })
@@ -438,7 +433,7 @@ export function writeDayRecords<T extends GenStatsRecord>(
   filePath: string,
   records: GenStatsDayRecords<T>,
 ): GenStatsDayRecords<T> {
-  mkdirSync(dirname(filePath), { recursive: true })
+  ensureDir(dirname(filePath))
   const persisted = pruneExpiredDays(records)
   atomicWrite(filePath, JSON.stringify(persisted))
   sweepTmpOrphans(dirname(filePath))

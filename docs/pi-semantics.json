@@ -18,7 +18,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -35,7 +35,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -52,7 +52,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -69,7 +69,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -86,7 +86,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -103,7 +103,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -120,7 +120,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -137,7 +137,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -154,7 +154,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -177,7 +177,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -211,7 +211,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -423,7 +423,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -440,7 +440,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -463,7 +463,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-skill-expansion-golden.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-store.part5.real.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -516,7 +516,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -551,7 +551,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -574,7 +574,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -597,7 +597,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -620,7 +620,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -866,7 +866,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -895,7 +895,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -918,7 +918,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -964,7 +964,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -987,7 +987,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1040,7 +1040,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1183,7 +1183,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1206,7 +1206,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1235,7 +1235,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1252,7 +1252,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1362,7 +1362,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1385,7 +1385,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1414,7 +1414,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1431,7 +1431,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1454,7 +1454,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1477,7 +1477,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1500,7 +1500,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1517,7 +1517,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-store-bundle.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1534,7 +1534,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1551,7 +1551,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-store-bundle.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1574,7 +1574,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-mcp-probe.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-utils.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1643,7 +1643,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1689,7 +1689,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-store-bundle.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-store.part3.real.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1729,7 +1729,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -1752,7 +1752,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2131,7 +2131,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-virtual-route.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2166,7 +2166,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-virtual-route.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2195,7 +2195,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-virtual-route.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2218,7 +2218,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-virtual-route.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2241,7 +2241,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2276,7 +2276,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-model-channel.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.part2.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2293,7 +2293,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2310,7 +2310,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2327,7 +2327,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2344,7 +2344,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2361,7 +2361,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2384,7 +2384,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2413,7 +2413,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2470,7 +2470,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-2.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2487,7 +2487,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2504,7 +2504,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-1.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2568,7 +2568,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-filelog.test.ts"
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts"
     },
     "verifiedWith": "1.8.0"
   },
@@ -2620,7 +2620,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics-bundle-3.test.ts",
+      "test": "packages/runtime/src/infra/pi/__tests__/pi-semantics.test.ts",
       "note": "镜像对拍探针：infra/pi/prompt-template.ts 的 parseCommandArgs / substituteArgs 逐输入对拍 node_modules 实装 dist/core/prompt-templates.js（pi 升级改占位符词表或引号解析即红）；/skill: 展开格式 golden 另见 pi-semantics-skill-expansion-golden.test.ts（PS-24）"
     },
     "verifiedWith": "1.8.0"

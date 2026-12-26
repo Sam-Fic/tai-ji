@@ -17,6 +17,7 @@
 import { open, readdir as readdirAsync, stat as statAsync } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
+import { parseJsonl } from '../../utils/jsonl.js'
 // 首行字节原语（session-reader-shared-core 场景 6：runtime async 副本收敛基座单点，
 // 本模块原 readFirstLineViaHandle 删除——原注释「infra 层不能反向 import services 层抽
 // 共用」的分层阻塞随第三包（基座）出现而消解，见设计 §2.3 失败模式 B）。
@@ -353,16 +354,10 @@ async function extractNameThreeTier(fh: FileHandle, size: number): Promise<strin
  * session_info/name 非字符串）→ null。
  */
 function sessionInfoNameOfLine(line: string): string | null {
-  const trimmed = line.trim()
-  if (!trimmed) return null
-  let entry: unknown
-  try {
-    entry = JSON.parse(trimmed)
-  } catch {
-    return null
+  for (const entry of parseJsonl(line)) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const e = entry as Record<string, unknown>
+    if (e.type === 'session_info' && typeof e.name === 'string') return e.name
   }
-  if (typeof entry !== 'object' || entry === null) return null
-  const e = entry as Record<string, unknown>
-  if (e.type !== 'session_info' || typeof e.name !== 'string') return null
-  return e.name
+  return null
 }

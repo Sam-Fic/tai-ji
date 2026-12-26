@@ -28,9 +28,11 @@
  * 取保守侧（拒绝双跑）——pid 复用导致的偶发误拒符合保守取向，恢复动作见
  * 拒绝输出与 TROUBLESHOOTING；文件缺失/损坏不阻塞启动（文件非权威）。
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
+import { isPidAlive as defaultIsPidAlive } from '../utils/pid-alive.js'
+import { ensureDir, atomicWrite } from '../utils/fs-utils.js'
 import { RUNTIME_INSTANCE_FILE, type RuntimeInstanceRecord } from '@taiji/shared'
 
 // 文件名与记录形状的单一权威在 shared（supervisor port-discoverer 同源消费）；此处
@@ -139,16 +141,6 @@ export async function probeSingleInstance(
   return { blocked: false }
 }
 
-/** pid 存活判定：kill(pid, 0) 空信号探测（EPERM = 存在但无权限，也算活）。 */
-function defaultIsPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
 /**
  * 登记本实例（probe 通过后立即调用，早于 listen——并发同启时后到实例的 probe
  * 读到本登记即因 pid 存活拒绝，漏防窗口缩到单文件原子写内）。原子写（tmp + rename）
@@ -159,12 +151,10 @@ function defaultIsPidAlive(pid: number): boolean {
 export function registerRuntimeInstance(dataDir: string, port: number): void {
   const record: RuntimeInstanceRecord = { pid: process.pid, port, startedAt: new Date().toISOString() }
   const file = path.join(dataDir, RUNTIME_INSTANCE_FILE)
-  const tmp = `${file}.${process.pid}.tmp`
   try {
-    mkdirSync(dataDir, { recursive: true })
+    ensureDir(dataDir)
     // 0600 对齐 runtime-token 先例（supervisor spawn 时 0600 写入）
-    writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 })
-    renameSync(tmp, file)
+    atomicWrite(file, JSON.stringify(record), { mode: 0o600 })
   } catch (err) {
     // 降级策略：best-effort 登记——文件是 probe 候选来源之一而非权威（supervisor 的
     // runtime.port 通道仍在），写失败不阻塞启动；双通道全失效才退化为无互斥。

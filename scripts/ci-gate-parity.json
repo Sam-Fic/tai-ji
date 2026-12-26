@@ -193,6 +193,11 @@
       "kind": "infra",
       "reason": "依赖安装"
     },
+    "test-runtime::Select real tests (PR diff)": {
+      "kind": "ci-only",
+      "structural": true,
+      "reason": "PR 按 diff 选择真测的 CI 装配步骤（scripts/select-real-tests.mjs --base origin/<base>，命中时把清单注入 TAIJI_REAL_TESTS_FILES 并打开 TAIJI_TEST_INTEGRATION，选 0 条则不开门控）；本地等价执行面 = node scripts/select-real-tests.mjs --base main（按 diff 取子集）/ pnpm test:real（全量）"
+    },
     "test-runtime::Test": {
       "kind": "local",
       "surfaces": [
@@ -205,7 +210,7 @@
           "anchor": "coverage-gate.py"
         }
       ],
-      "note": "premerge TAIJI_SKIP_REAL_PI=1 与 CI 同口径；CI 额外 TAIJI_TEST_INTEGRATION=1 的池轨由 coverage-gate 同次插桩跑承接（2026-12-04 裁决 B 合并覆盖口径）"
+      "note": "premerge TAIJI_SKIP_REAL_PI=1 与 CI 同口径；PR CI 默认只跑 T1 单测（不常开集成门控），diff 命中真测时由 Select real tests (PR diff) 步写入 TAIJI_TEST_INTEGRATION=1 + TAIJI_REAL_TESTS_FILES；main push 全量真测兜底走 test-runtime-real-fallback job"
     },
     "test-runtime::Slow-case gate (default track)": {
       "kind": "local",
@@ -216,6 +221,15 @@
         }
       ],
       "note": "慢用例判据同源（默认组单用例 >2s 红；集成门控资产豁免）"
+    },
+    "test-runtime-real-fallback::Install dependencies": {
+      "kind": "infra",
+      "reason": "依赖安装（pnpm install --frozen-lockfile）"
+    },
+    "test-runtime-real-fallback::Test runtime real tests (full fallback)": {
+      "kind": "ci-only",
+      "structural": true,
+      "reason": "main push 全量真测兜底 job（test:real 自带 TAIJI_TEST_INTEGRATION=1 + TAIJI_REAL_TESTS_ALL=1，PR 事件不常驻）；本地等价 = pnpm --filter @taiji/runtime run test:real"
     },
     "test-renderer::Install dependencies": {
       "kind": "infra",

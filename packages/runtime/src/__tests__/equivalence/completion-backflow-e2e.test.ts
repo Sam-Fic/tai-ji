@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/infra/pi/jsonl-tail-read.ts, src/infra/pi/session-file-streaming.ts, src/infra/pi/session-store.ts, src/services/archive/archive-unit-io.ts, src/services/plugin-service/plugin-hot-reload.ts, src/services/session/event-interpreter.ts, src/services/session/notify-claims.ts, src/services/session/outbox-store.ts, src/infra/pi/prompt-template.ts, src/services/session/session-delivery-registry.ts, src/services/session/types.ts, src/transport/session-manager-handler.ts, src/transport/session-manager-query-helpers.ts */
 /**
  * notify-once U6-S2 迁移 e2e（faux pi，L2.5）——原 completion-backflow-e2e 的债权形态改写。
  *
