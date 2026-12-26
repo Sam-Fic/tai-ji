@@ -519,7 +519,7 @@ taste/no-silent-catch 处理：纯 console.warn 仍报（要求传播/重抛）�
 E1-E4 三视角集成测试基线（`session-active-state.test.ts`）：
 - 构建者：store.addPendingSend/setCompacting → isActive/isCompacting → deriveStatus 断言
 - 使用者：mount SessionItem/Panel 断言 DOM（composer/landing testid）
-- 观察者：状态点脉冲类 `status-dot--pulse`（`animate-pulse-accent` 已随 keyframes 退役，现行判据 = `packages/ui/src/primitives/__tests__/status-dot.test.ts` 的 `status-dot--pulse`）
+- 观察者：状态点脉冲类 `status-dot--pulse`（`animate-pulse-accent` 已随 keyframes 退役，现行判据 = `packages/ui/src/primitives/__tests__/status-pill.test.ts` 的 `status-dot--pulse`）
 
 ## pi-boundary-reliability [from: pi-boundary-reliability]
 
