@@ -1640,13 +1640,14 @@ describe("engine-query", () => {
     });
   });
 
-  // ── 零新依赖红线（任务书验收 2） ──
+  // ── 零新依赖红线（任务书验收 2）──
 
-  describe("pi-subagent-cli 零新依赖", () => {
-    it("package.json dependencies 键集 = 既有两依赖（查询范围零新依赖红线）", () => {
+  describe("pi-subagent-cli 依赖键集", () => {
+    it("package.json dependencies 键集 = 三依赖（查询范围零新依赖红线；2026-12 dev-merge CR MF 收编裁决追加 extension-protocol——收割门消费 pending 解析单点，纯算法包）", () => {
       const pkgPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json");
       const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { dependencies?: Record<string, string> };
       expect(Object.keys(pkg.dependencies ?? {}).sort()).toEqual([
+        "@zhushanwen/extension-protocol",
         "@zhushanwen/pi-rpc",
         "@zhushanwen/subagent-engine-sdk",
       ]);

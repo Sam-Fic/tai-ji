@@ -21,8 +21,10 @@
  * `.zst.tmp` / 恢复与 purge 解压 `.jsonl.tmp` / 簿记 `.archive.json.tmp`），自愈表按
  * `*.tmp` 统一清收。
  */
-import { existsSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { atomicWrite } from '../../utils/fs-utils.js'
+import { regularFileGate, type RegularFileGateRead } from '@zhushanwen/extension-protocol/fs-guard'
 import { encodeCwd, getAttachmentsDir, getImageCacheDir, getSessionArtifactsDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import type { ArchiveLedger } from '@taiji/shared'
 import { parseArchiveLedger } from '@taiji/shared'
@@ -102,11 +104,6 @@ export function archiveAssetDomainDir(unitDir: string, sessionId: string, domain
   return join(unitDir, 'assets', sessionId, domain)
 }
 
-/** tmp 中间产物（目标路径 + '.tmp'——压缩/解压原子范式的统一后缀约定）。 */
-export function tmpPathOf(targetPath: string): string {
-  return `${targetPath}.tmp`
-}
-
 /** 簿记 JSON 缩进（明文可读性——与 session 侧 sidecar 写入形态一致的两空格）。 */
 const LEDGER_JSON_INDENT = 2
 
@@ -114,25 +111,13 @@ const LEDGER_JSON_INDENT = 2
  * 簿记原子写入（tmp+rename 范式）——archive 域唯一簿记写入口（C-data-11 SSOT 对齐；
  * 服务三写点与自愈补写共用本原语）。
  *
- * C-data-11 豁免声明（不消费 utils/fs-utils atomicWrite 的理由）：本域 tmp 约定 =
- * 目标 + '.tmp'（tmpPathOf），自愈行 6 按 `*.tmp` 后缀统一清收两树残留——固定后缀使
- * 崩溃残留（写中途进程死亡）落进该清理族；fs-utils 的 pid+序号后缀（`.tmp_<pid>_<seq>`）
- * 不以 `.tmp` 结尾，逃逸该族。失败路径清理对齐 atomicWrite 的 catch-unlink 语义：
- * write/rename 失败删 tmp 再原样上抛，重试调用方拿到的错误语义不变。
+ * C-data-11 tmp 约定：本域 tmp = 目标 + '.tmp'，自愈行 6 按 `*.tmp` 后缀
+ * 统一清收两树残留——固定后缀使崩溃残留（写中途进程死亡）落进该清理族。atomicWrite 的
+ * 固定 tmp 后缀模式（fixedTmpSuffix）保持该约定，失败路径清理沿用 atomicWrite 的
+ * catch-unlink 语义：write/rename 失败删 tmp 再原样上抛，重试调用方拿到的错误语义不变。
  */
 export function writeLedgerAtomic(ledgerPath: string, ledger: ArchiveLedger): void {
-  const tmp = tmpPathOf(ledgerPath)
-  try {
-    writeFileSync(tmp, `${JSON.stringify(ledger, null, LEDGER_JSON_INDENT)}\n`)
-    renameSync(tmp, ledgerPath)
-  } catch (e: unknown) {
-    try {
-      unlinkSync(tmp)
-    } catch {
-      void 0 // 清理失败不掩盖原错误
-    }
-    throw e
-  }
+  atomicWrite(ledgerPath, `${JSON.stringify(ledger, null, LEDGER_JSON_INDENT)}\n`, { fixedTmpSuffix: '.tmp' })
 }
 
 // ── 簿记扫描（只读；列表 = 扫描派生，不建独立索引，D3）─────────────────────────
@@ -192,14 +177,12 @@ export function scanLedgers(archiveRoot: string, warn: (message: string) => void
       // DR-6：statSync 跟随符号链接（跟仓内同族读点成文先例 session-model-tail-read.ts——
       // 链接到常规文件的簿记按链接目标真实形态判定、照常读；lstat 会把链接本身判非常规
       // 误杀）。坏链接（stat 抛 ENOENT）按既有语义处理：warn + 跳过（磁盘事实保留待人工处置）。
-      let stat
-      try {
-        stat = statSync(ledgerPath)
-      } catch (e: unknown) {
-        warn(`[archive] 簿记不可 stat，跳过（磁盘事实保留，待人工处置）: ${ledgerPath} (${e instanceof Error ? e.message : String(e)})`)
+      const gate: RegularFileGateRead = regularFileGate(ledgerPath)
+      if (gate.kind === 'missing' || gate.kind === 'error') {
+        warn(`[archive] 簿记不可 stat，跳过（磁盘事实保留，待人工处置）: ${ledgerPath} (${gate.kind === 'error' ? gate.reason : 'ENOENT'})`)
         continue
       }
-      if (!stat.isFile()) {
+      if (gate.kind === 'special') {
         warn(`[archive] 簿记非常规文件（可能为 FIFO/目录占位），跳过（绝不进入读链）: ${ledgerPath}`)
         continue
       }

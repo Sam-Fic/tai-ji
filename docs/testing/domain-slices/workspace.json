@@ -25,12 +25,16 @@
   },
   "tests": [
     "packages/renderer/src/__tests__/sidebar/project-store.test.ts",
-    "packages/runtime/src/services/project/project-store.test.ts",
-    "packages/runtime/src/services/workspace/**",
-    "packages/runtime/test/recent-workspaces-real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part15.real.test.ts",
     "packages/shared/src/__tests__/project-model.test.ts"
   ],
-  "sharedBy": {},
+  "sharedBy": {
+    "packages/runtime/src/services/__tests__/services-misc.part15.real.test.ts": [
+      "canvas",
+      "plugin",
+      "settings"
+    ]
+  },
   "contracts": [],
   "e2eRules": []
 }

@@ -54,23 +54,12 @@
  * version 恒写 1、读侧不解读。
  */
 import { randomBytes } from 'node:crypto'
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-  type Stats,
-} from 'node:fs'
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, statSync, unlinkSync, type Stats } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { stripBom } from '../utils/bom.js'
+import { writeSecretFile, writeSecretFileInPlace } from '../utils/secret-write.js'
+import { isPidAlive } from '../utils/pid-alive.js'
+import { ensureDir } from '../utils/fs-utils.js'
 import {
   AGGREGATION_PROVIDER_ID,
   type ProviderInstance,
@@ -166,14 +155,13 @@ const JSON_INDENT = 2
 /** 原子写 tmp 名的随机段字节数：pid + 随机段使同进程多次写、跨进程并发写的 tmp 名互不碰撞（infra/subagent-control/pid-file.ts 同形态）。 */
 const TMP_RANDOM_BYTES = 6
 
-/** 原子写 tmp 家族的文件名形态：`<文件名>.tmp-<pid>-<随机十六进制>`。 */
-const TMP_NAME_RE = /^(.+)\.tmp-(\d+)-([0-9a-f]+)$/
+/** 原子写 tmp 家族的文件名形态：`<文件名>.tmp_<pid>-<随机十六进制>`（`[_-]` 兼容旧版
+ * `.tmp-<pid>-<hex>` 存量残片——写方已统一走 fs-utils.atomicWrite 的 uniqueSuffix）。 */
+const TMP_NAME_RE = /^(.+)\.tmp[_-](\d+)-([0-9a-f]+)$/
 
 /** 控制字符（C0 与 DEL）：身份键含控制字符按 schema 不符拒绝。 */
 const CONTROL_CHARACTERS_RE = /[\u0000-\u001F\u007F]/
 
-/** UTF-8 BOM 的码点：文件开头的 BOM 在解析前剥除（见 parseInstances）。 */
-const BYTE_ORDER_MARK = 0xFEFF
 
 /** 可选字段的声明类型：缺字段 = 默认值；字段出现则必须是声明类型（null 不算缺省）。 */
 const OPTIONAL_FIELD_TYPES: ReadonlyArray<readonly [field: string, expected: string]> = [
@@ -228,10 +216,9 @@ async function withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<
  * 已有条目（含非常规文件）时这里不落盘也不判形态，交给锁内重读 readForWrite 统一拒写。 */
 function ensureFileExists(filePath: string): void {
   const dir = dirname(filePath)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDir(dir)
   if (lstatSync(filePath, { throwIfNoEntry: false }) !== undefined) return
-  writeFileSync(filePath, JSON.stringify(EMPTY_FILE, null, JSON_INDENT), { encoding: 'utf-8', mode: OWNER_READ_WRITE_MODE })
-  chmodSync(filePath, OWNER_READ_WRITE_MODE)
+  writeSecretFileInPlace(filePath, JSON.stringify(EMPTY_FILE, null, JSON_INDENT), OWNER_READ_WRITE_MODE)
 }
 
 /**
@@ -244,35 +231,12 @@ function ensureFileExists(filePath: string): void {
  * 语义不变；清理自身失败只残留一个 tmp，不掩盖原错误）。
  */
 function writeFileAtomic(filePath: string, content: string): void {
-  const tmpPath = `${filePath}.tmp-${process.pid}-${randomBytes(TMP_RANDOM_BYTES).toString('hex')}`
-  try {
-    const fd = openSync(tmpPath, 'wx', OWNER_READ_WRITE_MODE)
-    try {
-      writeFileSync(fd, content, 'utf-8')
-      fsyncSync(fd)
-    } finally {
-      closeSync(fd)
-    }
-    renameSync(tmpPath, filePath)
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath)
-    } catch {
-      void 0 // 清理失败不掩盖原错误
-    }
-    throw error
-  }
-  chmodSync(filePath, OWNER_READ_WRITE_MODE)
-}
-
-/** pid 存活判定：kill(pid, 0) 空信号探测——ESRCH = 不存在；EPERM = 存在但无权限发信号，同样算存活。 */
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
+  writeSecretFile(filePath, content, {
+    uniqueSuffix: `${String(process.pid)}-${randomBytes(TMP_RANDOM_BYTES).toString('hex')}`,
+    mode: OWNER_READ_WRITE_MODE,
+    fsync: true,
+    exclusive: true,
+  })
 }
 
 /**
@@ -286,7 +250,7 @@ function isStaleTmp(name: string, fileBase: string): boolean {
   if (!match || match[1] !== fileBase) return false
   const pid = Number(match[2])
   if (!Number.isSafeInteger(pid) || pid < 1) return true
-  return pid !== process.pid && !isProcessAlive(pid)
+  return pid !== process.pid && !isPidAlive(pid)
 }
 
 /**
@@ -453,7 +417,7 @@ function persistDeletePending(path: string, records: InterruptedDeleteRecord[]):
     return
   }
   const dir = dirname(path)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDir(dir)
   writeFileAtomic(path, JSON.stringify({ version: DELETE_PENDING_VERSION, deletes: records }, null, JSON_INDENT))
 }
 
@@ -506,7 +470,7 @@ function warnCorrupt(filePath: string, reason: string): InstancesReadProblem {
  * store 写入的文件不带 BOM）。pi 侧实例桥读同一文件，同样剥除——两侧判定不分叉。
  */
 function parseInstances(raw: string, filePath: string): InstancesRead {
-  const text = raw.charCodeAt(0) === BYTE_ORDER_MARK ? raw.slice(1) : raw
+  const text = stripBom(raw)
   let parsed: unknown
   try {
     parsed = text.trim() === '' ? EMPTY_FILE : JSON.parse(text)
@@ -690,7 +654,7 @@ function readInstancesFile(filePath: string): InstancesRead {
  * 不含存量端点三键（stripLegacyEndpointFields 兜底剥除——正常路径入参已由读侧剥除）。 */
 function writeInternal(filePath: string, file: ProviderInstancesFile): void {
   const dir = dirname(filePath)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDir(dir)
   const instances = file.instances.map(stripLegacyEndpointFields)
   writeFileAtomic(filePath, JSON.stringify({ ...file, instances, version: 1 }, null, JSON_INDENT))
 }

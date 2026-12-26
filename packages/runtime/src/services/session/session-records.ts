@@ -27,16 +27,19 @@
  * 不变，transport/index.ts 组合根经 Facade 委托到达——u-s5 同款形态）。
  */
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
+import { readFileSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { readJsonFileSync } from '../../utils/json-store.js'
+import { isEnoent } from '../../utils/errors.js'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type {
   Subagent,
   SubagentModelOverrideStatus,
   PlanStateView,
   PlanDocMeta,
 } from '@taiji/shared'
-import { isSubagentRunning } from '@taiji/shared'
+import { isPlainRecord, isSubagentRunning } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
 // subagent-record 词表收 core 单源（runtime 派生视图经 core barrel 消费；旧 workflow-record 词表随 E28 读臂拆除退役，不再 import）；shared 的 subagent-record 副本仅剩 renderer 消费
 import {
@@ -381,14 +384,8 @@ function withConfigLock<T>(configPath: string, fn: () => T): T {
  * docstring 先例；非对象形态属实现遗漏，D5 单元补齐）。
  */
 function readConfigJsonForRmw(configPath: string): Record<string, unknown> {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(configPath, 'utf8'))
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {}
-  } catch {
-    return {}
-  }
+  const read = readJsonFileSync(configPath)
+  return read.kind === 'ok' && isPlainRecord(read.value) ? read.value : {}
 }
 
 /**
@@ -447,11 +444,8 @@ export function encodeDirectiveText(text: string): string {
  * （pi 延迟写入窗口），错误分级由下游承载。
  */
 function isSessionFileOversize(filePath: string): boolean {
-  try {
-    return statSync(filePath).size > READ_PRECHECK_MAX_BYTES
-  } catch {
-    return false
-  }
+  const stat = tryStatOrNull(filePath)
+  return stat !== null && stat.size > READ_PRECHECK_MAX_BYTES
 }
 
 export class SessionRecords {
@@ -763,12 +757,9 @@ export class SessionRecords {
     meta: QuerySessionRef | undefined,
   ): void {
     if (meta === undefined || cache.projection === null) return
-    let size: number
-    try {
-      size = statSync(meta.filePath).size
-    } catch {
-      return
-    }
+    const fileStat = tryStatOrNull(meta.filePath)
+    if (!fileStat) return
+    const size = fileStat.size
     if (size > READ_PRECHECK_MAX_BYTES) return
     const offset = cache.projectionEntryOffset
     if (offset !== null && size < offset) {
@@ -1836,13 +1827,16 @@ export class SessionRecords {
     const resultsFile = join(getSubagentMessageResultsDir(sessionId, getConfigDir()), `${requestId}.json`)
     let raw: string | undefined
     try {
-      if (resultsFile !== undefined && existsSync(resultsFile)) {
+      if (resultsFile !== undefined) {
         raw = readFileSync(resultsFile, 'utf8').slice(0, SUBAGENT_ACTION_RESULT_MAX_BYTES)
       }
     } catch (e) {
       // 降级策略：读失败（权限 / 竞态删改）时 raw 保持 undefined，下方统一按「回执缺失」
-      // 抛分型错误如实上抛（缺失语义与文件不存在的通道级失败同形）；此处只留痕底层 IO 原因。
-      console.warn(`[session-service] subagent action result file read failed: ${toErrorMessage(e)}`)
+      // 抛分型错误如实上抛（缺失语义与文件不存在的通道级失败同形）；此处只留痕底层 IO 原因
+      //（ENOENT = 无回执文件的常态，不 warn）。
+      if (!isEnoent(e)) {
+        console.warn(`[session-service] subagent action result file read failed: ${toErrorMessage(e)}`)
+      }
     } finally {
       if (resultsFile !== undefined) {
         try {

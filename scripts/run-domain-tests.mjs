@@ -35,6 +35,9 @@ const SLICES_DIR = path.join(ROOT, 'docs', 'testing', 'domain-slices')
 const MAP_PATH = path.join(ROOT, 'docs', 'testing', 'domain-map.json')
 /** 与 test-guard/domain-exclusions.ts 的 DOMAIN_GATE_ENV 同名（mjs 侧不能 import ts，字面量 + check 脚本对拍）。 */
 const DOMAIN_GATE_ENV = 'TAIJI_TEST_DOMAIN'
+const FS_POOL_FILE = path.join(ROOT, 'test-guard', 'integration-fs-pool.json')
+/** 与 test-guard/integration-gate.ts 同名同值域（mjs 侧不能 import ts，纯函数单测锁值域）。 */
+const INTEGRATION_GATE_ENV = 'TAIJI_TEST_INTEGRATION'
 
 // ---------- 纯函数（scripts/__tests__ 消费） ----------
 
@@ -129,11 +132,62 @@ export function groupFilesByPackage(root, files) {
  * node_modules（全仓 ^4.1.x 单版本线），cwd 决定 config 解析，与 pnpm exec 等价。
  * 返回 { failed, total, files }：failed = 退出码非零的包数。
  */
+/** 与 test-guard/integration-gate.ts INTEGRATION_TESTS_ENABLED 同判定式。 */
+export function isIntegrationGateOpen(env = process.env) {
+  return env[INTEGRATION_GATE_ENV] === '1' || env[INTEGRATION_GATE_ENV] === 'true'
+}
+
+/** 读 fs-pool 登记表 → 仓根相对路径集合（`${pkgDir}/${f}`）；读取失败 fail-fast 不静默漏跑。 */
+export function loadFsPoolRelPaths(filePath = FS_POOL_FILE) {
+  const raw = JSON.parse(readFileSync(filePath, 'utf-8'))
+  const out = new Set()
+  for (const [pkgDir, files] of Object.entries(raw?.packages ?? {})) {
+    for (const f of files ?? []) out.add(`${pkgDir}/${f}`)
+  }
+  return out
+}
+
+/**
+ * 按集成门控把 fs-pool 门控文件从执行清单拆出：门控关闭时 vitest 的 fsPoolExclude()
+ * 会把这些文件滤掉，域切片 tests 若把某包文件全归到门控资产（如 chat 域的 main loopback
+ * 两文件），显式路径清单被滤光 → vitest "No test files found" 假红。
+ * 纯函数：poolPaths 注入仓根相对路径集合，供单测脱离真实磁盘。
+ */
+export function partitionFsPoolByGate(byPkg, poolPaths, integrationOpen) {
+  const filteredByPkg = new Map()
+  const skippedByPkg = new Map()
+  for (const [pkg, pkgFiles] of byPkg) {
+    const keep = []
+    const skip = []
+    for (const f of pkgFiles) {
+      if (!integrationOpen && poolPaths.has(path.posix.join(pkg, f))) skip.push(f)
+      else keep.push(f)
+    }
+    if (keep.length > 0) filteredByPkg.set(pkg, keep)
+    if (skip.length > 0) skippedByPkg.set(pkg, skip)
+  }
+  return { filteredByPkg, skippedByPkg }
+}
+
 export function runPackages(byPkg, domainLabel) {
   let failed = 0
   let fileCount = 0
+  const integrationOpen = isIntegrationGateOpen()
+  const { filteredByPkg, skippedByPkg } = partitionFsPoolByGate(
+    byPkg,
+    loadFsPoolRelPaths(),
+    integrationOpen,
+  )
+  if (!integrationOpen && skippedByPkg.size > 0) {
+    const skippedTotal = [...skippedByPkg.values()].reduce((n, arr) => n + arr.length, 0)
+    console.log(`\n[run-domain-tests] 集成门控关闭（${INTEGRATION_GATE_ENV} 未设为 1/true）：跳过 ${skippedTotal} 个 fs-pool 集成门控测试文件（默认档 vitest fsPoolExclude 同样不收集它们）：`)
+    for (const [pkg, files] of skippedByPkg) {
+      console.log(`  - ${pkg}（${files.length} 个）：${files.join(', ')}`)
+    }
+    console.log(`  真跑方式：${INTEGRATION_GATE_ENV}=1 node scripts/run-domain-tests.mjs ${domainLabel}`)
+  }
   const vitestBin = path.join(ROOT, 'node_modules', 'vitest', 'vitest.mjs')
-  for (const [pkg, pkgFiles] of byPkg) {
+  for (const [pkg, pkgFiles] of filteredByPkg) {
     fileCount += pkgFiles.length
     console.log(`\n[run-domain-tests] 域 "${domainLabel}" · ${pkg} · ${pkgFiles.length} 文件`)
     const result = spawnSync(process.execPath, [vitestBin, 'run', ...pkgFiles], {
@@ -152,7 +206,7 @@ export function runPackages(byPkg, domainLabel) {
       console.error(`[run-domain-tests] ${pkg} 退出码 ${result.status}`)
     }
   }
-  return { failed, total: byPkg.size, files: fileCount }
+  return { failed, total: filteredByPkg.size, files: fileCount }
 }
 
 /**

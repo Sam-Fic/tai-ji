@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * session 切换幕布（session-switch-veil）单测：状态机（useSessionSwitchVeil）+ 编排
  * （useSidebarSessionActions.switchWithVeil / driveVeiledSwitch）。

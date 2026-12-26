@@ -28,8 +28,10 @@
  * （startup-config-declaration.test.ts，防 package.json 声明与代码默认值漂移）。
  * 约定文档：docs/extensions/extension-conventions.md「启动配置声明」节。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
+import { isUnderOrEqual } from '../utils/path-utils.js'
+import { ensureDir } from '../utils/fs-utils.js'
 import { logger } from '../infra/logger.js'
 
 /** 首建文件的 JSON 缩进（2 空格，与 extension 侧 llm-shared saveConfig 的 JSON_INDENT 一致——见文件头「首建形态」）。 */
@@ -138,8 +140,9 @@ export function ensureDeclaredStartupConfigs(
   for (const entry of readDeclaredStartupConfigs(extensionPaths)) {
     // resolve 后必须仍在 agentDir 内（path 校验的双保险：join 结果理论上已在界内，
     // 此处防御性复核，防止未来校验逻辑变动引入逃逸）
+    const agentRoot = resolve(agentDir)
     const target = resolve(join(agentDir, entry.path))
-    if (target !== resolve(agentDir) && !target.startsWith(resolve(agentDir) + sep)) {
+    if (!isUnderOrEqual(agentRoot, target)) {
       report.failed++
       logger.warn(`[extension-startup-config] path escapes agentDir, rejected: ${entry.source} -> ${entry.path}`)
       continue
@@ -149,7 +152,7 @@ export function ensureDeclaredStartupConfigs(
         report.skipped++
         continue
       }
-      mkdirSync(dirname(target), { recursive: true })
+      ensureDir(dirname(target))
       // flag 'wx'（存在即拒）：把「绝不覆盖」从 check-then-act 升级为结构性保证——
       // existsSync 与 write 之间被并发首建（extension 惰性 ensure 同窗口）时 EEXIST
       // 而非覆盖。EEXIST + target 此刻存在 = 另一写者已建同内容文件，等价跳过计

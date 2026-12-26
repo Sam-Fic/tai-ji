@@ -165,12 +165,12 @@
   },
   "devDependencies": {
     "@intlify/message-compiler": "10.0.8",
-    "@vitest/coverage-v8": "^4.1.9",
+    "@vitest/coverage-v8": "^4.1.12",
     "@vitejs/plugin-vue": "^6",
     "@vue/test-utils": "^2.4.6",
     "happy-dom": "^20.9.0",
     "typescript": "^5.8",
-    "vitest": "^4.1.6",
+    "vitest": "^4.1.12",
     "vue-tsc": "^2"
   }
 }

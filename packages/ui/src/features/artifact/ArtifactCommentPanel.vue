@@ -11,6 +11,10 @@
     <div v-if="executeError" class="px-3 py-2 text-[length:var(--text-2xs)] text-danger" data-testid="artifact-execute-error">
       {{ t('panel.artifact.executeError', { code: executeError.code, recover: executeError.recover }) }}
     </div>
+    <!-- 拾取未知失败显式条（失败出声原则；控制流类拒绝不经此呈现） -->
+    <div v-if="pickError" class="px-3 py-2 text-[length:var(--text-2xs)] text-danger" data-testid="artifact-pick-error">
+      {{ t('panel.artifact.pickFailed', { reason: pickError }) }}
+    </div>
 
     <div class="min-h-0 flex-1 overflow-y-auto p-2">
       <!-- 草稿（pick 后） -->
@@ -120,6 +124,8 @@ const props = defineProps<{
   commentError: { code: string; recover: string } | null
   /** comment.execute 错误回执（U-09：非空渲染错误条，用户再次 execute 或成功后清除） */
   executeError: CommentExecuteError | null
+  /** 拾取未知失败显式码（Pane armPick 置位，成功拾取 / 切模式 / 切产物时清除） */
+  pickError: string | null
   draftSelection: AnchorSelection | null
   draftBody: string
   anchorBadges: Record<string, string>

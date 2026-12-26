@@ -15,12 +15,10 @@
 
 import { join, dirname } from 'node:path'
 import { basename } from 'node:path'
-import { readFileSync, existsSync, mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type { RecentWorkspaceRecord } from '@taiji/shared'
-import { quarantineCorruptFile, WriteBackCache } from '../../utils/json-store.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
-import { isEnoent } from '../../utils/errors.js'
+import { quarantineCorruptFile, WriteBackCache, readJsonFileSync } from '../../utils/json-store.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 
 const MAX_RECORDS = 6
 /** pin 上限（用户裁决 2026-10-22）：已达上限的 setPinned(pin) 拒绝（service 层降级返回当前列表） */
@@ -133,35 +131,31 @@ export class RecentWorkspacesStore {
    * 避免 fail-silent（用户无法诊断「最近列表消失」）。两者都返空不抛。
    */
   private loadFromFile(): Map<string, RecentWorkspaceRecord> {
-    try {
-      if (!existsSync(this.filePath)) return new Map()
-      const raw = readFileSync(this.filePath, 'utf-8')
-      const parsed = JSON.parse(raw) as RecentWorkspaceRecord[]
-      if (!Array.isArray(parsed)) return new Map()
-      const map = new Map<string, RecentWorkspaceRecord>()
-      const home = homedir()
-      for (const record of parsed) {
-        if (record && typeof record.cwd === 'string' && record.cwd) {
-          // [方案A自愈] 跳过 homedir 条目：检查挡新子代理，此处清理存量
-          if (record.cwd === home) continue
-          map.set(record.cwd, record)
-        }
-      }
-      return map
-    } catch (e) {
-      // INV-4：文件损坏 / ENOENT 返空（不抛）。ENOENT 是首启正常态静默；
-      // 损坏必须隔离（对齐 JsonStore D1c 与 session-data-store/plugin-storage 同款）：
+    const read = readJsonFileSync(this.filePath)
+    if (read.kind === 'missing') return new Map()
+    if (read.kind === 'corrupt') {
+      // INV-4：损坏必须隔离（对齐 JsonStore D1c 与 session-data-store/plugin-storage 同款）：
       // 静默空 Map 时 loadRevision = 损坏文件指纹，下一次 flush 指纹比对判「未变」→
       // 不触发冲突备份直接覆写，原始列表无痕丢失。quarantine 后 flush 走 ENOENT
       // 放行重建，损坏数据保留 .corrupt-<ts> 副本供人工恢复。
-      if (isEnoent(e)) return new Map()
       quarantineCorruptFile(this.filePath, {
         tag: 'recent-workspaces',
         reason: 'store file corrupt/unreadable',
-        cause: e,
+        cause: read.cause,
       })
       return new Map()
     }
+    if (!Array.isArray(read.value)) return new Map()
+    const map = new Map<string, RecentWorkspaceRecord>()
+    const home = homedir()
+    for (const record of read.value as RecentWorkspaceRecord[]) {
+      if (record && typeof record.cwd === 'string' && record.cwd) {
+        // [方案A自愈] 跳过 homedir 条目：检查挡新子代理，此处清理存量
+        if (record.cwd === home) continue
+        map.set(record.cwd, record)
+      }
+    }
+    return map
   }
 
   /**
@@ -172,7 +166,7 @@ export class RecentWorkspacesStore {
    */
   private persistToFile(data: Map<string, RecentWorkspaceRecord>): void {
     const dir = dirname(this.filePath)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
     const records = Array.from(data.values())
     atomicWrite(this.filePath, JSON.stringify(records, null, JSON_INDENT))
   }

@@ -32,9 +32,9 @@
  * （observe 直带 RepoObservation，type-only import services/ports——不 value import services）。
  * 刷新语义（值变化判定 / 节流 / 广播）不属本模块，经 callbacks 上抛组合根装配的触发器。
  */
-import { watch, statSync } from 'node:fs'
-import type { FSWatcher } from 'node:fs'
+import { watch } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { RepoObservation } from '../../services/ports/git-info.js'
 
 /** debounce 窗口：首事件起算、窗口内事件合并到到点一次放行（tui WATCH_DEBOUNCE_MS 同构）。 */
@@ -55,11 +55,26 @@ export interface GitHeadWatcherCallbacks {
   /** L2 兜底周期（参数 = watcher 已登记的全部 cwd）。经同一触发器入口，两路统一。 */
 }
 
+/** watch 句柄最小面（node:fs FSWatcher 结构兼容；测试注入的确定性替身按此实现）。 */
+export interface GitHeadWatcherHandle {
+  on(event: 'error', listener: (err: NodeJS.ErrnoException) => void): unknown
+  close(): void
+}
+
+/**
+ * watch 实现注入点（缺省 node:fs.watch）：只收本模块实际消费的参数——目标目录 + 原始事件
+ * 回调，返回 error 监听/close 句柄。测试注入确定性 watcher 替身驱动事件（生产默认语义不变）。
+ */
+export type GitHeadWatcherWatchImpl = (
+  dir: string,
+  listener: (event: string, filename: string | null) => void,
+) => GitHeadWatcherHandle
+
 export interface GitHeadWatcherOptions extends GitHeadWatcherCallbacks {
   /** 测试可注入短 debounce（默认 500ms）。 */
   debounceMs?: number
-  /** 测试可注入短 L1 重试间隔（默认 5s）。 */
-  /** 测试可注入短 L2 兜底周期（默认 60s）。 */
+  /** 测试注入：替换 fs.watch 实现（默认 node:fs.watch；测试注入确定性 watcher 替身）。 */
+  watchImpl?: GitHeadWatcherWatchImpl
 }
 
 /** 从 error 事件/构造抛出的未知形态中提取 errno（结构化收窄，无断言）；无 code 返回空串。 */
@@ -73,12 +88,13 @@ function extractErrno(err: unknown): string {
 export class GitHeadWatcher {
   private readonly callbacks: GitHeadWatcherCallbacks
   private readonly debounceMs: number
+  private readonly watchImpl: GitHeadWatcherWatchImpl
 
   /** cwd → watch 目标（observe 登记 / forget 移除；observe 幂等重登记覆盖旧值）。 */
   private readonly targets = new Map<string, WatchDirEntry[]>()
   /** dir → 该 dir 受影响的 cwd 集合（多 cwd 共享同一 repo 时事件一次刷新全部）。 */
   private readonly dirCwds = new Map<string, Set<string>>()
-  private readonly watchers = new Map<string, FSWatcher>()
+  private readonly watchers = new Map<string, GitHeadWatcherHandle>()
   /** debounce 批次：窗口内事件累积的 cwd 集合，到点整体放行。 */
   private pendingCwds = new Set<string>()
   private debounceTimer: NodeJS.Timeout | null = null
@@ -87,6 +103,7 @@ export class GitHeadWatcher {
   constructor(options: GitHeadWatcherOptions) {
     this.callbacks = options
     this.debounceMs = options.debounceMs ?? HEAD_DEBOUNCE_MS
+    this.watchImpl = options.watchImpl ?? ((dir, listener) => watch(dir, { persistent: false }, listener))
   }
 
   // ── 挂载集合维护（观测器回调驱动）────────────────────────────────────
@@ -153,7 +170,7 @@ export class GitHeadWatcher {
    * 对「watch 目录被删」不保证派发 error 事件（静默丢事件形态），真实 IO 形态不可靠；
    * 注入 emit 是验收场景 A6「测试钩子注入 error 事件」同款。
    */
-  watcherForTests(dir: string): FSWatcher | undefined {
+  watcherForTests(dir: string): GitHeadWatcherHandle | undefined {
     return this.watchers.get(dir)
   }
 
@@ -162,11 +179,7 @@ export class GitHeadWatcher {
   /** 探测 gitDir 下是否存在 reftable 目录（reftable 仓库换分支改写 reftable 而非 HEAD）。 */
   private probeReftableDir(gitDir: string): string | undefined {
     const reftableDir = join(gitDir, 'reftable')
-    try {
-      return statSync(reftableDir).isDirectory() ? reftableDir : undefined
-    } catch {
-      return undefined
-    }
+    return tryStatOrNull(reftableDir)?.isDirectory() ? reftableDir : undefined
   }
 
   /** 把 cwd 记入 dir 的受影响集合，dir 尚无 watcher 则挂载（watch 构造抛 → L1）。 */
@@ -179,9 +192,9 @@ export class GitHeadWatcher {
     }
     cwds.add(cwd)
     if (this.watchers.has(dir)) return
-    let watcher: FSWatcher
+    let watcher: GitHeadWatcherHandle
     try {
-      watcher = watch(dir, { persistent: false }, (_event, filename) => {
+      watcher = this.watchImpl(dir, (_event, filename) => {
         // head 目录只认 HEAD 事件（filename null = 平台未提供名字，保守放行——tui 同构）；
         // .git 目录在 git 操作期间高频写 index/refs，不过滤会把 HEAD 读取量级的成本放大。
         if (entry.kind === 'head' && filename !== null && filename !== 'HEAD') return
@@ -278,7 +291,7 @@ export class GitHeadWatcher {
     }
   }
 
-  private closeQuietly(watcher: FSWatcher): void {
+  private closeQuietly(watcher: GitHeadWatcherHandle): void {
     try {
       watcher.close()
     // eslint-disable-next-line taste/no-silent-catch -- close 竞态失败（watcher 已死/目录已删）无害且不可恢复，tui closeWatcher 同语义

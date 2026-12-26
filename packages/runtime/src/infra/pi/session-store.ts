@@ -12,7 +12,8 @@
 import type { ISessionStore, ScannedSessionMeta, SessionOutcome, SessionHeader, SessionEndSidecarMeta, RebuiltHistory, ScanSessionsOptions, SessionJsonlOversizeMark, SessionJsonlLineTransform } from '../../services/ports/session.js'
 import type { Message, SegmentsMetadataFile } from '@taiji/shared'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { PiHistoryToolResult, PiSessionEntry } from './pi-protocol.js'
 import {
   scanPiSessions,
@@ -99,15 +100,14 @@ export class PiSessionStore implements ISessionStore {
   }
 
   readSessionJsonlText(filePath: string): string | SessionJsonlOversizeMark | null {
-    let size: number
-    try {
-      size = statSync(filePath).size
-    } catch {
+    const fileStat = tryStatOrNull(filePath)
+    if (!fileStat) {
       // 规则 6：pi 延迟写入窗口内文件不存在是常态（非错误），空态判定归调用方
       //（首次落盘条件 = 存在 user 或 assistant 消息；pi 1.0.0 起用户首条消息即建文件，
       // 但「pi 首次 flush 前」的窗口语义不变——路径有值、文件可能尚不存在）
       return null
     }
+    const size = fileStat.size
     // D5④（crash-resilience §3.3）：超读取预检阈值不读全文——返回明确 oversize 标记，
     // 不返回 null（「文件过大」≠「文件缺失」，混淆会把超大 Trace 误显示为未落盘空态）。
     if (size > READ_PRECHECK_MAX_BYTES) {

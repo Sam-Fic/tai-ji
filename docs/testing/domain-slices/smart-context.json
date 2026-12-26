@@ -20,12 +20,17 @@
   },
   "tests": [
     "extensions/universal/smart-context/src/__tests__/**",
-    "packages/runtime/src/services/__tests__/smart-context-config-default-parity.test.ts",
-    "packages/runtime/src/services/__tests__/smart-context-config-threshold-ratio.test.ts",
-    "packages/runtime/src/transport/__tests__/smart-context-config-message-handler.test.ts",
-    "packages/extension-protocol/src/extensions/smart-context/**"
+    "packages/extension-protocol/src/extensions/smart-context/**",
+    "packages/runtime/src/services/__tests__/provider-config.part2.real.test.ts"
   ],
-  "sharedBy": {},
+  "sharedBy": {
+    "packages/runtime/src/services/__tests__/provider-config.part2.real.test.ts": [
+      "provider",
+      "settings",
+      "tts",
+      "usage"
+    ]
+  },
   "contracts": [],
   "e2eRules": []
 }

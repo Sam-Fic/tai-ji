@@ -22,7 +22,6 @@
     ]
   },
   "tests": [
-    "packages/runtime/src/__tests__/scan-external.test.ts",
     "packages/renderer/src/__tests__/composables/use-import-session-close.test.ts"
   ],
   "sharedBy": {},

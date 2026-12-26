@@ -36,8 +36,9 @@
  * tail 原语只读完整行边界。
  */
 
-import { readdirSync, statSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 
 import { PLAN_STATE_CUSTOM_TYPE, type SubagentLogReport } from '@zhushanwen/extension-protocol'
 import type { Subagent } from '@taiji/shared'
@@ -465,12 +466,9 @@ export class SessionEventProjection {
       const id = subagentIdOfFilename(name)
       seen.add(id)
       if (offsets.has(id)) {
-        let size: number
-        try {
-          size = statSync(join(dir, name)).size
-        } catch {
-          continue // stat 失败：本轮跳过该文件（下轮重试；不判删档不重建）
-        }
+        const fileStat = tryStatOrNull(join(dir, name))
+        if (!fileStat) continue // stat 失败：本轮跳过该文件（下轮重试；不判删档不重建）
+        const size = fileStat.size
         if (size === offsets.get(id)) continue // 零重算零读（稳态零成本）
       }
       // 新文件全量冷读 / size 变化续读增量（截断由 readEventTail truncated 分支全量重读 + fold 重置）

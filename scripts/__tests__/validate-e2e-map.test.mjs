@@ -24,7 +24,7 @@ import {
 const POOL = {
   'packages/runtime': [
     'src/__tests__/equivalence/equivalence-bundle.test.ts',
-    'src/__tests__/infra/subagent-control/channel-tree.test.ts',
+    'src/infra/subagent-control/__tests__/subagent-control.real.test.ts',
   ],
   'packages/pi-subagent-cli': ['src/__tests__/protocol-bin-e2e.test.ts'],
 }
@@ -110,7 +110,7 @@ describe('resolvePoolHits', () => {
 
   it('packages/ 前缀仓库相对路径跨池包对账', () => {
     const hits = resolvePoolHits(
-      ['packages/runtime/src/__tests__/infra/subagent-control/channel-tree.test.ts'],
+      ['packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts'],
       [],
       POOL,
     )

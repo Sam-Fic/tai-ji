@@ -41,7 +41,8 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
+import { isUnderOrEqual } from '../../utils/path-utils.js'
 import { getConfigDir } from './pi-paths.js'
 
 /** 清单文件名（<dataDir>/run/pi-spawn-markers.json）。 */
@@ -133,11 +134,10 @@ function toSlashPath(value: string): string {
   return value.split('\\').join('/')
 }
 
-/** 值是否位于 root 子树内（词法判定；root 自身也算命中）。 */
+/** 值是否位于 root 子树内（词法判定；root 自身也算命中；两侧须为绝对路径）。 */
 function isPathUnder(value: string, root: string): boolean {
   if (!isAbsolute(value) || !isAbsolute(root)) return false
-  const rel = relative(root, value)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+  return isUnderOrEqual(root, value)
 }
 
 /**
@@ -208,7 +208,9 @@ export function writeSpawnMarkersFile(
   const finalPath = getSpawnMarkersPath(dataDir)
   // run/ 不存在时自建（recursive 幂等；首启时 <dataDir>/run 尚未产生——先例 control socket 同款）
   fsDeps.mkdirSync(dirname(finalPath), { recursive: true })
-  // tmp 必须与终态文件同目录（跨文件系统 rename 不原子）；名含 pid/时戳/序号防并发 spawn 互撞
+  // tmp 必须与终态文件同目录（跨文件系统 rename 不原子）；名含 pid/时戳/序号防并发 spawn 互撞。
+  // 写序经注入面 fsDeps（替身按调用序断言）且 tmp 名被 TMP_RESIDUE_NAME_RE 清扫族锚定，
+  // 不换 utils atomicWrite。
   const tmpPath = `${finalPath}.tmp-${process.pid}-${Date.now()}-${tmpSeq++}`
   try {
     fsDeps.writeFileSync(tmpPath, `${JSON.stringify([...entries], null, MARKERS_JSON_INDENT)}\n`, { encoding: 'utf-8' })

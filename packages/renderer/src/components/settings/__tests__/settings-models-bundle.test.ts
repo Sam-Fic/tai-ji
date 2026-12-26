@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { _resetPluginProviderSourceForTest, createPluginActionExecutor, createPluginUiEventSender, type PluginProviderSourceReturn, usePluginProviderSource } from '../provider/PluginProviderSource';
 import { BUILTIN_PREVIEW, SLUG_SYSTEM_PROMPT } from '../rename-session/rename-prompt-constants';
 import { buildConfig, emptyFormState, formStateFromConfig, perModelOf, type TtsProviderFormState } from '../tts/tts-form-model';

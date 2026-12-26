@@ -21,9 +21,10 @@
  *      该 argv 是否收编 pi-rpc spawn 常量单源（PI_SPAWN_*，startup 设计 §7.2）待本域裁决。
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, rmSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Readable } from 'node:stream'
+import { ensureDir } from '../../utils/fs-utils.js'
 // RPC 传输机制原语单源（@zhushanwen/pi-rpc 跨包协议公共层）：LF-only 行分帧 /
 // 请求-响应 pending 配对表 / 命令帧组装 / stdin 裸写策略——协议机制零独立副本
 // （同 reap-orphan-pi spawn argv 常量单源先例；登记见 runtime-layering §3④
@@ -413,7 +414,7 @@ function bootstrapFailure(exit: BootstrapExit, req: ForkViaCliRequest, stderr: s
  */
 export async function forkViaCliPi(req: ForkViaCliRequest): Promise<string> {
   // 线目录预创建：残留清理的「调用前已有文件」基线需要目录已存在（幂等）。
-  mkdirSync(req.threadDir, { recursive: true })
+  ensureDir(req.threadDir)
   const existingNames = listThreadJsonl(req.threadDir)
   if (existingNames === undefined) {
     // 基线不可知 = 删除边界①（从不触碰调用前已有的线文件）无从保证：空保护集会把

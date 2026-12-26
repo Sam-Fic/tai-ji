@@ -14,7 +14,11 @@ import { type DownStdin } from '../../../infra/subagent-control/down-queue.js'
 
 export const FAKE_ENGINE_CLI = resolve(process.cwd(), 'src/__tests__/fixtures/fake-engine-cli.mjs')
 
-/** 轮询等待条件成立（跨进程时序；30s 预算对齐跨进程集成测试的 CI 调度噪声口径）。 */
+/**
+ * 通用条件等待（跨进程存活 / 外部 fs 状态等无确定性事件源的条件）。
+ * TestAgent 的帧到达等待走事件驱动（socket data/close 触发检查），此处仅兜底
+ * 进程存亡 / 消费进展这类只能轮询观测的外部状态（30s 预算对齐跨进程 CI 调度噪声）。
+ */
 export async function waitFor(cond: () => boolean, what = 'condition', timeoutMs = 30_000): Promise<void> {
   const start = Date.now()
   while (!cond()) {
@@ -134,6 +138,10 @@ export class TestAgent {
   readonly frames: Array<Record<string, unknown>> = []
   private conn!: net.Socket
   private buffer = ''
+  /** 帧/连接活动监听器（ControlHost 等侧挂 responder：收到新帧即同步处理）。 */
+  private readonly activityListeners = new Set<() => void>()
+  /** waitFor 挂起的条件等待者（每次新帧/close 事件触发复检，满足即 resolve）。 */
+  private readonly waiters = new Set<{ pred: () => boolean; resolve: () => void }>()
   /** 客户端侧同样流式解码（否则测试客户端自身会把跨 chunk 的 CJK 撕成 U+FFFD）*/
   private readonly decoder = new StringDecoder('utf8')
   readonly opened: Promise<void>
@@ -149,6 +157,7 @@ export class TestAgent {
       this.conn.once('close', resolveClose)
     })
     this.conn.on('data', (d: Buffer) => {
+      const before = this.frames.length
       this.buffer += this.decoder.write(d)
       let nl = this.buffer.indexOf('\n')
       while (nl !== -1) {
@@ -157,7 +166,25 @@ export class TestAgent {
         if (line.trim()) this.frames.push(JSON.parse(line) as Record<string, unknown>)
         nl = this.buffer.indexOf('\n')
       }
+      if (this.frames.length !== before) this.notifyActivity()
     })
+    this.conn.on('close', () => this.notifyActivity())
+  }
+
+  /** 订阅帧/连接活动（每批新帧解析完成后同步回调；返回取消订阅函数）。 */
+  onActivity(listener: () => void): () => void {
+    this.activityListeners.add(listener)
+    return () => { this.activityListeners.delete(listener) }
+  }
+
+  /** 先通知活动监听器（让 responder 先处理新帧），再复检条件等待者（满足即 resolve）。 */
+  private notifyActivity(): void {
+    for (const listener of [...this.activityListeners]) listener()
+    for (const waiter of [...this.waiters]) {
+      let met = false
+      try { met = waiter.pred() } catch { met = false }
+      if (met) waiter.resolve()
+    }
   }
 
   send(frame: Record<string, unknown>): void {
@@ -253,13 +280,32 @@ export class TestAgent {
     return this.frames.filter((f) => f.kind === SUBAGENT_CONTROL_FRAME_KINDS.error)
   }
 
-  async waitForFrame(pred: (f: Record<string, unknown>) => boolean, what: string): Promise<Record<string, unknown>> {
-    await this.waitFor(() => this.frames.some(pred), what)
+  async waitForFrame(pred: (f: Record<string, unknown>) => boolean, what: string, timeoutMs = 30_000): Promise<Record<string, unknown>> {
+    await this.waitFor(pred, what, timeoutMs)
     return this.frames.find(pred) as Record<string, unknown>
   }
 
-  waitFor(pred: (f: Record<string, unknown>) => boolean, what: string): Promise<void> {
-    return waitFor(() => this.frames.some(pred), what)
+  /**
+   * 等帧条件成立：立即检查一次；未满足则挂 waiters，之后每次新帧到达 / 连接 close
+   * 由 notifyActivity 复检，满足即 resolve。超时只是失败兜底 deadline（不参与成功路径）。
+   */
+  waitFor(pred: (f: Record<string, unknown>) => boolean, what: string, timeoutMs = 30_000): Promise<void> {
+    if (this.frames.some(pred)) return Promise.resolve()
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.waiters.delete(waiter)
+        reject(new Error(`timeout waiting for ${what}`))
+      }, timeoutMs)
+      const waiter = {
+        pred: () => this.frames.some(pred),
+        resolve: () => {
+          clearTimeout(timer)
+          this.waiters.delete(waiter)
+          resolve()
+        },
+      }
+      this.waiters.add(waiter)
+    })
   }
 
   destroy(): void {

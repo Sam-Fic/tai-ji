@@ -33,13 +33,21 @@ export type HandleImagePasteResult =
   | { kind: 'badge'; path: string; fileName: string; displayName: string; needsMigrate: boolean }
   | { kind: 'text'; text: string }
 
+/**
+ * 跨 realm 安全的 ArrayBuffer 判型：vmThreads 测试池下 happy-dom FileReader 返回宿主 realm 的 ArrayBuffer，
+ * 对本上下文的 `ArrayBuffer` 构造 `instanceof` 为 false；toStringTag 不依赖构造所属 realm。
+ */
+function isArrayBuffer(value: unknown): value is ArrayBuffer {
+  return Object.prototype.toString.call(value) === '[object ArrayBuffer]'
+}
+
 /** File → base64（委托 ui lib 单源 bytesToBase64，分块编码防大图爆栈）。 */
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => {
       const buf = reader.result
-      if (!(buf instanceof ArrayBuffer)) {
+      if (!isArrayBuffer(buf)) {
         reject(new Error('FileReader did not return ArrayBuffer'))
         return
       }

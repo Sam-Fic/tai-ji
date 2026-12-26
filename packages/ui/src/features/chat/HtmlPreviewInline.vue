@@ -157,10 +157,15 @@
             @click="retryResolve"
           >{{ t('common.retry') }}</Button>
         </div>
-        <!-- 解析中 / 未进视口：中性加载占位（无墙钟超时——解析链失败即落错误态） -->
+        <!-- 解析中 / 未进视口：中性加载占位（无墙钟超时——解析链失败即落错误态）。
+             高度预留 = iframe 终态（480/720px，随 expanded 联动）：占位若用紧凑行高，
+             iframe 挂载瞬间的 68→480px 高度跳变会经虚拟列表测量修正（RO → spacer 重写
+             → 视口位移）放大成对话流滚动闪烁；占位即终态高度让列表首次实测就到位，
+             iframe 挂载时零高度变化。 -->
         <div
           v-else-if="!iframeMounted"
-          class="flex items-center justify-center gap-2 px-3 py-6"
+          class="flex items-center justify-center gap-2 px-3"
+          :class="expanded ? 'h-[720px]' : 'h-[480px]'"
           data-testid="html-preview-loading"
         >
           <Loader2 class="size-3.5 animate-spin text-neutral-dim opacity-60" />

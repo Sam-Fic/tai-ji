@@ -15,7 +15,7 @@
  * 注意：本文件不存放凭证明文（cookieSet/apiKeySet 只是布尔标记），无需 0600。
  * 实例模式（构造传 filePath），组合根创建单例注入消费方——与 AuthStorage 同构。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, writeFileSync } from 'node:fs'
 import { isModelRef } from '@zhushanwen/subagent-core'
 import { dirname } from 'node:path'
 import type { QuotaCredentialSource } from '@taiji/shared'
@@ -25,8 +25,8 @@ import {
   type AggregationRoutesFile,
 } from '@taiji/shared'
 import { withFileLockAsync } from '../utils/file-lock.js'
-import { atomicWrite } from '../utils/fs-utils.js'
-import { quarantineCorruptFile } from '../utils/json-store.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
+import { quarantineCorruptFile, readJsonFileSync } from '../utils/json-store.js'
 
 /** providers.json 文件结构（version 留未来迁移钩子，当前恒 1）。 */
 export interface ProviderExtrasFile {
@@ -127,7 +127,7 @@ async function withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<
  * 同时确保 config/ 父目录存在。 */
 function ensureFileExists(filePath: string): void {
   const dir = dirname(filePath)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDir(dir)
   if (!existsSync(filePath)) {
     writeFileSync(filePath, JSON.stringify(EMPTY_FILE, null, JSON_INDENT), 'utf-8')
   }
@@ -203,14 +203,13 @@ interface ReadInternalResult {
 }
 
 function readInternalWithDiagnostics(filePath: string): ReadInternalResult {
-  if (!existsSync(filePath)) return { file: { version: 1, providers: {} } }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(readFileSync(filePath, 'utf-8'))
-  } catch (cause) {
-    const quarantinePath = quarantineCorruptFile(filePath, { tag: 'provider-extras-store', reason: 'parse failed', cause })
+  const read = readJsonFileSync(filePath)
+  if (read.kind === 'missing') return { file: { version: 1, providers: {} } }
+  if (read.kind === 'corrupt') {
+    const quarantinePath = quarantineCorruptFile(filePath, { tag: 'provider-extras-store', reason: 'parse failed', cause: read.cause })
     return { file: { version: 1, providers: {} }, quarantine: { corrupted: true, corruptedFilePath: quarantinePath } }
   }
+  const parsed: unknown = read.value
   const file = parsed as ProviderExtrasFile
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
     || file.version !== 1
@@ -255,7 +254,7 @@ function readInternalWithDiagnostics(filePath: string): ReadInternalResult {
 /** 原子写（tmp + rename）+ 确保父目录。恒写 version: 1。 */
 function writeInternal(filePath: string, file: ProviderExtrasFile): void {
   const dir = dirname(filePath)
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  ensureDir(dir)
   atomicWrite(filePath, JSON.stringify({ ...file, version: 1 }, null, JSON_INDENT))
 }
 

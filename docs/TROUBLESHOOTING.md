@@ -489,7 +489,7 @@ node scripts/check-pi-resources-links.mjs --fix   # 外部 symlink → 真实复
 
 ### 30. updater-script-integration 测试偶发 waitFor 超时（S1「staging 主二进制就位」）
 
-**判定**：`apps/electron/main/test/updater-script-integration.test.ts` 的 waitFor 预算 = 30s（按 `TAIJI_WAIT_DEBUG=1` 实测耗时分布 2-6s 校准的 5x 上界，吸收系统瞬态尖峰；成本仅真死锁时失败报告晚到，成功路径立即返回）。超时错误消息携带实测等待时长，按它直接归因：贴近 30s = 系统级瞬态尖峰（hdiutil 排队/换页类外部负载），复跑即绿；数量级偏离（分钟级）= 真退化，查 hdiutil/磁盘/被测脚本变更，禁止直接放大预算。
+**判定**：`apps/electron/main/test/updater.e2e.test.ts`（mac 真链三段所在文件，独立 live 池）的 waitFor 预算 = 30s（按 `TAIJI_WAIT_DEBUG=1` 实测耗时分布 2-6s 校准的 5x 上界，吸收系统瞬态尖峰；成本仅真死锁时失败报告晚到，成功路径立即返回）。超时错误消息携带实测等待时长，按它直接归因：贴近 30s = 系统级瞬态尖峰（hdiutil 排队/换页类外部负载），复跑即绿；数量级偏离（分钟级）= 真退化，查 hdiutil/磁盘/被测脚本变更，禁止直接放大预算。
 
 **观测**：`TAIJI_WAIT_DEBUG=1` 打印该文件每次 waitFor 的成功耗时。
 
@@ -702,6 +702,26 @@ grep -o '"error":"No API provider registered for api: [^"]*"' <sessionfile>.json
 **修复与防线**：扩展侧一切 LLM 调用（压缩摘要 / 标题生成 / 权限分类器）必须经 `ctx.modelRegistry.streamSimple`（pi 的 `ModelRuntime` 门面，内部有 `if (isVirtualModel(model))` 分支先 route 到物理端点），**禁止直连 `pi-ai/compat`**；cross-mode 的 `compact(preparation, ..., streamFn)` 第 8 参必须显式传 `ctx.modelRegistry.streamSimple`（省略即回落 compat）。门禁 = PS-103 探针（`packages/runtime/src/infra/pi/__tests__/pi-semantics-model-channel.test.ts`）静态断言两通道不对称 + 运行时对拍 compat 必抛；`extensions/shared/llm-shared` 与 `smart-context` 已不再 import `pi-ai/compat`（回归：`grep -rn 'pi-ai/compat' extensions --include=*.ts` 应只剩测试夹具）。
 
 **若仍出现失败而②无输出**：读通知里的 `outcome` 与同 session 的 `smart-context:log` warn（`same-mode call failed` / `background compaction error` 的 `data.error`），那是失败原因的唯一落点（`errorMessage` 由 pi `lazyStream` 提供，消费方必须读）。
+
+### 47. 单元测试同 worker 连带失败（runtime main project `isolate:false`）
+
+**症状**：单个测试文件失败后，同一 worker 里排在后面的文件莫名红（断言拿到上一文件的模块单例状态 / fake timers 卡住挂死 / env 泄漏），单跑该文件却绿。
+
+**判定**：先看首个红文件是否**模块顶层抛错**（import 体或模块顶层语句 throw）：此时该文件的 `afterAll` 不执行，per-file 复位（`packages/runtime/test/setup/worker-state-reset.ts` 的 `afterAll`）被跳过，残余模块状态可能连带同 worker 后续文件，所以首个红文件本身才是根因（已知缺口，见下）；若首个红文件无顶层抛错，再查它是否未还原 `vi.useFakeTimers()` / `vi.stubEnv` / `vi.stubGlobal` / `vi.resetModules()`。
+
+**恢复**：修复首个红文件的顶层抛错或复位缺失；重跑该文件或全组即可恢复。
+
+**已知缺口**：曾验证「setup 模块顶层也做一次复位（每文件重新 import 兜住上一文件顶层抛错）」可兜住该形态，但顶层 `vi.resetModules()` 在 vitest 4.1.9 下会让 `rpc-client-bundle.test.ts` 等文件卡死，故当前只保留 `afterAll` 复位；遇到顶层抛错先修该文件再重跑全组。
+
+**`process.env` 直写注意**：`vi.unstubAllEnvs()` 只还原 `vi.stubEnv` 注册的键，**不还原 `process.env.KEY = ...` 直接赋值**。新增测试禁止直写 `process.env`（用 `vi.stubEnv`）；必须直写时在自身 `afterEach` / `afterAll` 还原。
+
+### 48. vm 池（vmThreads）下 fs-guard 的 env 固定槽失效（renderer 默认档，潜在非现行）
+
+**现象**：renderer 默认档（`pool: 'vmThreads'`）里，某测试文件 `delete process.env.TAIJI_AGENT_DATA_DIR` 或改写它，同 worker 后续文件读到改写后的值，**且不会出现** `[fs-guard] TAIJI_AGENT_DATA_DIR 在同 worker 前序测试文件中被改动` 告警——#47 同族的 env 泄漏检测在 vm 池下静默失效。后续文件的 `getSessionsDir()` 等按缺省解析到 `~/.taiji-dev`，若叠加文件级 `vi.mock('node:fs/promises')` 解除 fs-guard，就会静默写 dev 数据目录。
+
+**判定**：`test-guard/fs-guard-impl.ts` 的 `repinDataDirEnv` 把首见值挂在 `globalThis[Symbol.for('taiji.test-guard.dataDirEnvPin')]`——模块注册表每文件重建、`globalThis` 在 worker 内存续，isolate:false（runtime main project 与五包零特征共享池）下正是靠它把首见值带到后续文件。vm 池每个测试文件拿到**全新的 `globalThis`**（新 VM 上下文），槽每文件重建、「首见值」可能已是前序文件改坏的值，漂移检测永不命中；而 vitest 把宿主 `process` 原样挂进上下文（`context.process = process`），`process.env` 在同 worker 内跨文件共享。红集特征 = 随 `--sequence.shuffle.files` 种子漂移 + 症状是路径解析到意外目录；先 `grep` 测试文件内的 `process.env.TAIJI_AGENT_DATA_DIR` 直写与 `delete process.env`。
+
+**测试方法**：需要改该 env 的用例一律 `vi.stubEnv('TAIJI_AGENT_DATA_DIR', ...)` + `afterEach` `vi.unstubAllEnvs()`（`vi.unstubAllEnvs` 只还原 `vi.stubEnv` 注册的键，不还原直写赋值）；`env-purity` setup 每文件在新上下文重跑，仍生效。现行默认档 0 个测试文件触碰该 env，本条属潜在风险登记；池规则与 realm 规则见 [test-duration-optimization.md「vm 池（vmThreads）与 realm 规则」](testing/test-duration-optimization.md)。
 
 ## 环境变量速查
 

@@ -14,8 +14,9 @@
  * 注意：新增错误码必须论证「唯一来源是 IO 且影响限于单连接/单流」，禁止把业务异常
  * 错误码加进来当「良性」处理（那会把真 bug 静默化）。
  */
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { ensureDir } from '../../utils/fs-utils.js'
 
 /**
  * 已识别为连接/流级噪声的错误码（出现即 log 继续运行，不 shutdown）：
@@ -83,7 +84,7 @@ export function appendProcessEscapeLog(
       ? message.slice(0, ESCAPE_LOG_MESSAGE_MAX_LENGTH)
       : message
     const line = `[${now.toISOString()}] [${kind}] ${name}: ${detail}\n`
-    mkdirSync(logsDir, { recursive: true })
+    ensureDir(logsDir)
     appendFileSync(join(logsDir, `runtime-uncaught-${now.toISOString().slice(0, ISO_DATE_LENGTH)}.log`), line)
   // eslint-disable-next-line taste/no-silent-catch -- 取证 best-effort：磁盘满/权限/路径不可用等任何失败都不得在异常处置路径上再抛（递归回逃逸 handler 即放大事故）
   } catch {

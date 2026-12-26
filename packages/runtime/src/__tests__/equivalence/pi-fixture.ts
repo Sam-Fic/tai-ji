@@ -79,8 +79,6 @@ const KILL_TIMEOUT_MS = 2_000
 const STDERR_BUFFER_MAX_LINES = 50
 const STDERR_TAIL_LINES = 10
 const UNPARSEABLE_BUFFER_MAX_LINES = 20
-/** waitForEvent 的事件轮询间隔（events 数组无推送通知，靠定时重查） */
-const EVENT_POLL_INTERVAL_MS = 50
 
 /** pi AgentMessage 的宽形态（等价性断言做整体 deep equal，只声明消费到的字段） */
 export interface PiAgentMessage {
@@ -152,7 +150,8 @@ export interface PiFixtureOptions {
    *   agentDir——faux auth 恒无凭据，空目录是凭证无关的直接证明）；
    * - model 强制 FAUX_MODEL（'faux/faux-1'，覆盖 options.model——结构上排除误指定真实模型）；
    * - 步骤 JSON 写入临时 agentDir，--extension 注入 ../fixtures/faux-llm-ext.ts，
-   *   spawn env 增 TAIJI_FAUX_SCRIPT（TAIJI_FAUX_TPS 流控经 process.env 透传）；
+   *   spawn env 增 TAIJI_FAUX_SCRIPT 与 TAIJI_FAUX_LATCH_DIR（门闩释放目录 = 同
+   *   agentDir；TAIJI_FAUX_TPS 流控经 process.env 透传）；
    * - 冷启动默认上限提高到 15s（jiti 冷编译 extension + 满并行负载；显式传值则取 max）。
    * 引用方以 describe.skipIf(!FAUX_PI_READY) 包裹。
    */
@@ -170,7 +169,9 @@ export interface PiFixture {
   writeLine(line: string): void
   /** 收集至今的事件流快照（可选谓词过滤）；实时累积快照的唯一来源 */
   collectEvents(predicate?: (event: PiStreamEvent) => boolean): PiStreamEvent[]
-  /** 轮询等待首条命中谓词的事件（进程提前退出时 reject）。第二参数为选项对象：
+  /** 事件到达回调（同步派发，返回取消订阅函数）——消费方以事件驱动替代轮询。 */
+  onEvent(cb: (event: PiStreamEvent) => void): () => void
+  /** 等待首条命中谓词的事件（订阅式，无轮询；进程提前退出时 reject）。第二参数为选项对象：
    * since 为事件数组下标，只匹配下标之后的事件（事件游标/新鲜度语义，设计 D3）；
    * 缺省（undefined）保持全量历史匹配语义——刻意不翻转默认：快 turn 可能在
    * sendCommand resolve 与 waitForEvent 调用之间的毫秒级窗口内完成，默认语义翻转会让
@@ -199,6 +200,9 @@ export interface PiFixture {
   kill9(): void
   /** 等进程退出（kill9 后；超时抛错） */
   waitForExit(timeoutMs?: number): Promise<void>
+  /** 释放脚本步骤上的确定性门闩（ScriptedStep.latch 同名）：该步的 faux 流此前停在
+   * done 之前，释放后继续收尾（正常 done 或 abort 合成）。幂等；仅 faux 层可用。 */
+  releaseLatch(name: string): void
 }
 
 // PI_PATH / detectPi 已下沉 ./pi-environment.ts（叶子模块，解与 real-pi-gate 的循环依赖；
@@ -239,6 +243,10 @@ export const FAUX_PI_READY: boolean = FAUX_PI_SKIP_REASON === null
  * 见 faux-llm-ext.ts loadScript）——PiFixtureOptions.fauxResponses 恒为数组形态。
  */
 export interface ScriptedStep {
+  /** 确定性门闩名（[A-Za-z0-9_-]+）：声明后本步 faux 流在内容事件全部产出后、done 之前
+   * 停住，直到测试调 PiFixture.releaseLatch(name)。用于制造「turn 在跑」的确定性前提，
+   * 替代 TAIJI_FAUX_TPS 固定速率窗口；未声明 = 行为与既有步骤逐字节一致。 */
+  latch?: string
   /** thinking content block（fauxThinking）；与 text 可共存 */
   thinking?: string
   /** text content block；undefined = 不产出 text block（纯 toolCall 步骤） */
@@ -350,13 +358,19 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
   // agent dir 隔离（见文件头）：与 sessionDir 分开建目录，dispose 各自清理。
   // 真实层 = 凭证文件拷贝（扩展不可见）；faux 层 = 空目录 + 响应脚本 JSON（凭证无关）。
   const agentDir = mkdtempSync(join(tmpdir(), 'pi-equiv-agent-'))
-  let fauxScriptEnv: { TAIJI_FAUX_SCRIPT?: string } = {}
+  let fauxScriptEnv: { TAIJI_FAUX_SCRIPT?: string; TAIJI_FAUX_LATCH_DIR?: string } = {}
   if (fauxMode) {
+    for (const step of options.fauxResponses ?? []) {
+      if (step.latch !== undefined && !/^[A-Za-z0-9_-]+$/.test(step.latch)) {
+        throw new Error(`ScriptedStep.latch 名称非法：${JSON.stringify(step.latch)}（只允许 [A-Za-z0-9_-]+）`)
+      }
+    }
     // 脚本落 agentDir：pi 对该目录只读特定文件名（auth/models/settings），faux-responses.json
-    // 不在读侧，无扫描副作用；dispose 随 agentDir 一并清理
+    // 不在读侧，无扫描副作用；dispose 随 agentDir 一并清理。
+    // 门闩释放信号 = 同目录下 latch-<name> 文件（extension 用 fs.watch 事件监听，无轮询）。
     const scriptPath = join(agentDir, 'faux-responses.json')
     writeFileSync(scriptPath, JSON.stringify(options.fauxResponses))
-    fauxScriptEnv = { TAIJI_FAUX_SCRIPT: scriptPath }
+    fauxScriptEnv = { TAIJI_FAUX_SCRIPT: scriptPath, TAIJI_FAUX_LATCH_DIR: agentDir }
   } else if (realGate) {
     realGate.copyCredentialFiles(realGate.piAgentDir(), agentDir)
   }
@@ -392,6 +406,12 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
 
   const pending = new Map<string, PendingEntry>()
   const events: PiStreamEvent[] = []
+  const eventSubs = new Set<(event: PiStreamEvent) => void>()
+  const busyWaiters = new Set<() => void>()
+  const exitSubs = new Set<() => void>()
+  const notifyExit = (): void => {
+    for (const cb of [...exitSubs]) cb()
+  }
   // turn 生命周期状态（设计 D1）：busy 状态机——prompt 的 ack 到达置位，本轮 agent_end 清态。
   // 用事件游标推导而非 get_state 轮询 isStreaming：ack 与 streaming 翻真正先后是未实测时序断言，
   // 且每 prompt 多一轮 RPC 往返；fixture 本就全量收事件，游标判定零额外 IPC。
@@ -420,10 +440,12 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
   proc.on('error', (err) => {
     exited = true
     rejectAll(new Error(`pi spawn error: ${err.message}`))
+    notifyExit()
   })
   proc.on('exit', (code) => {
     exited = true
     rejectAll(new Error(`pi process exited with code ${code}${stderrTail()}`))
+    notifyExit()
   })
   proc.stderr?.on('data', (chunk: Buffer) => {
     const text = chunk.toString().trimEnd()
@@ -466,7 +488,9 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
       if (busy && idx >= turnStartIdx && event.type === 'agent_end') {
         busy = false
         turnStartIdx = -1
+        for (const waiter of [...busyWaiters]) waiter()
       }
+      for (const cb of [...eventSubs]) cb(event)
     }
   })
 
@@ -508,6 +532,24 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
       })
     })
 
+  /** 等 busy 清态（agent_end 事件驱动；deadline 仅作失败兜底上限）。 */
+  const waitBusyClear = (deadline: number): Promise<void> => {
+    if (!busy) return Promise.resolve()
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        busyWaiters.delete(waiter)
+        resolve()
+      }
+      const waiter = (): void => finish()
+      const timer = setTimeout(finish, Math.max(0, deadline - Date.now()))
+      busyWaiters.add(waiter)
+    })
+  }
+
   /** abort 在途 turn 并等待 drain 至清态（护栏超时与 recover 共用的兜底层）。 */
   const abortDrain = async (drainTimeoutMs: number): Promise<void> => {
     try {
@@ -515,20 +557,14 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     } catch {
       // 进程可能已退出/abort 已被处理：尽力而为，drain 循环会给出最终判定
     }
-    const deadline = Date.now() + drainTimeoutMs
-    while (busy && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, EVENT_POLL_INTERVAL_MS))
-    }
+    await waitBusyClear(Date.now() + drainTimeoutMs)
   }
 
   /** busy 护栏（G1 本体）：busy=false 直接放行零开销（P-guard-noop by construction）；
    * busy 超预算先 abort 再重试一次（D2），仍 busy 则抛带证据与恢复指引的错误。 */
   const waitIdleGuard = async (): Promise<void> => {
     if (!busy) return
-    const deadline = Date.now() + commandTimeoutMs
-    while (busy && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, EVENT_POLL_INTERVAL_MS))
-    }
+    await waitBusyClear(Date.now() + commandTimeoutMs)
     if (!busy) return
     await abortDrain(commandTimeoutMs)
     if (busy) {
@@ -561,33 +597,45 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
   ): Promise<PiStreamEvent> => {
     const timeoutMs = opts.timeoutMs ?? commandTimeoutMs
     const since = opts.since ?? 0
-    return new Promise((resolve, reject) => {
-      const startedAt = Date.now()
-      const poll = (): void => {
-        // since 游标：只匹配下标之后的事件（D3 新鲜度语义）；缺省 0 = 既有全量匹配语义不变
-        let found: PiStreamEvent | undefined
-        for (let i = since; i < events.length; i++) {
-          if (predicate(events[i]!)) {
-            found = events[i]
-            break
-          }
-        }
-        if (found) {
-          resolve(found)
-          return
-        }
-        if (exited) {
-          reject(new Error(`pi exited while waiting for event${stderrTail()}`))
-          return
-        }
-        if (Date.now() - startedAt >= timeoutMs) {
-          reject(new Error(`timed out after ${timeoutMs}ms waiting for event; seen types: ${[...new Set(events.map((e) => e.type))].join(', ') || '(none)'}`))
-          return
-        }
-        setTimeout(poll, EVENT_POLL_INTERVAL_MS)
+    // since 游标：只匹配下标之后的事件（D3 新鲜度语义）；缺省 0 = 既有全量匹配语义不变
+    const scanFrom = (from: number): PiStreamEvent | undefined => {
+      for (let i = from; i < events.length; i++) {
+        if (predicate(events[i]!)) return events[i]
       }
-      poll()
+      return undefined
+    }
+    const pre = scanFrom(since)
+    if (pre !== undefined) return Promise.resolve(pre)
+    if (exited) return Promise.reject(new Error(`pi exited while waiting for event${stderrTail()}`))
+    return new Promise((resolve, reject) => {
+      const cleanup = (): void => {
+        clearTimeout(timer)
+        eventSubs.delete(onEvent)
+        exitSubs.delete(onExit)
+      }
+      const onEvent = (event: PiStreamEvent): void => {
+        if (!predicate(event)) return
+        cleanup()
+        resolve(event)
+      }
+      const onExit = (): void => {
+        cleanup()
+        reject(new Error(`pi exited while waiting for event${stderrTail()}`))
+      }
+      const timer = setTimeout(() => {
+        cleanup()
+        reject(new Error(`timed out after ${timeoutMs}ms waiting for event; seen types: ${[...new Set(events.map((e) => e.type))].join(', ') || '(none)'}`))
+      }, timeoutMs)
+      eventSubs.add(onEvent)
+      exitSubs.add(onExit)
     })
+  }
+
+  const onEvent = (cb: (event: PiStreamEvent) => void): (() => void) => {
+    eventSubs.add(cb)
+    return () => {
+      eventSubs.delete(cb)
+    }
   }
 
   /** 当前事件下标打点：markEvents() 触发动作 … waitForEvent(…, { since: 打点 }) 三步组合的游标原语 */
@@ -666,6 +714,14 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     throw new Error(`pi 冷启动就绪等待失败（上限 ${coldStartTimeoutMs}ms${unparseableNote}）：${e instanceof Error ? e.message : String(e)}`)
   }
 
+  const releaseLatch = (name: string): void => {
+    if (!fauxMode) throw new Error('releaseLatch 仅 faux 层可用（spawnPiFixture 未传 fauxResponses）')
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) {
+      throw new Error(`releaseLatch 名称非法：${JSON.stringify(name)}（只允许 [A-Za-z0-9_-]+）`)
+    }
+    writeFileSync(join(agentDir, `latch-${name}`), 'released')
+  }
+
   return {
     piPath: PI_PATH,
     sessionDir,
@@ -675,6 +731,7 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     sendCommand,
     writeLine,
     collectEvents,
+    onEvent,
     waitForEvent,
     markEvents,
     runTurn,
@@ -682,5 +739,6 @@ export async function spawnPiFixture(options: PiFixtureOptions = {}): Promise<Pi
     dispose,
     kill9,
     waitForExit,
+    releaseLatch,
   }
 }

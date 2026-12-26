@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/services/ports/pi-engine.ts, src/services/session/event-interpreter.ts, src/services/session/message-manage-service.ts, src/services/session/outbox-store.ts, src/services/session/revoke-orchestrator.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-tree-snapshot.ts, src/services/session/types.ts */
 /**
  * 投递语义统一（unified-delivery-semantics）波 1 真机 e2e —— trunk 组。
  *
@@ -51,7 +52,7 @@ function memOutboxStore(): OutboxStorage {
   }
 }
 
-import { describe, it, expect } from 'vitest'
+import { afterAll, describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -106,18 +107,12 @@ function contentToText(content: unknown): string {
     .join('')
 }
 
-/** 轮询等待（事件/状态谓词；超时以最后一次快照报错——禁固定 sleep） */
-async function waitUntil(
-  predicate: () => Promise<boolean> | boolean,
-  timeoutMs: number,
-  describeState: () => Promise<string> | string,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  for (;;) {
-    if (await predicate()) return
-    if (Date.now() > deadline) throw new Error(`waitUntil timeout (${timeoutMs}ms)：${await describeState()}`)
-    await new Promise((r) => setTimeout(r, 100))
-  }
+/** 等待 pi 产出一条含指定文本的 assistant message_end（faux 响应到达 = 本轮 user 消息已落盘）。 */
+async function waitAssistantReply(fx: PiFixture, needle: string): Promise<void> {
+  await fx.waitForEvent(
+    (e) => e.type === 'message_end' && e.message?.role === 'assistant' && contentToText(e.message?.content).includes(needle),
+    { timeoutMs: STEP_TIMEOUT_MS },
+  )
 }
 
 /** 投递记录文件（e2e 每个 case 自己一个目录）。 */
@@ -193,18 +188,13 @@ function makePiRegistry(opts: {
   const view = makeView(opts.sessionId, opts.cwd)
   const settledCbs: Array<(sid: string) => void> = []
   const clientEventSubs = new Set<(event: unknown) => void>()
-  let lastSeenEventIdx = 0
-  const pump = setInterval(() => {
-    const all = opts.fx.collectEvents()
-    for (; lastSeenEventIdx < all.length; lastSeenEventIdx++) {
-      const ev = all[lastSeenEventIdx]!
-      for (const cb of [...clientEventSubs]) cb(ev)
-      if (ev.type === 'agent_settled') {
-        applySessionOccupancyTransition(view, null, 'idle')
-        for (const cb of [...settledCbs]) cb(opts.sessionId)
-      }
+  const unsubscribeEvents = opts.fx.onEvent((ev) => {
+    for (const cb of [...clientEventSubs]) cb(ev)
+    if (ev.type === 'agent_settled') {
+      applySessionOccupancyTransition(view, null, 'idle')
+      for (const cb of [...settledCbs]) cb(opts.sessionId)
     }
-  }, 50)
+  })
 
   // pi client 适配器（registry 与 R 组真编排共享同一 ensureActive 通道）
   const clientAdapter = {
@@ -311,8 +301,32 @@ function makePiRegistry(opts: {
       throw new Error('R 组真机不驱动 landed edit（既有编排自有测试覆盖）')
     },
   })
-  return { registry, view, manage, ensureActive, sendSystemCommand, dispose: () => clearInterval(pump) }
+  return { registry, view, manage, ensureActive, sendSystemCommand, dispose: () => unsubscribeEvents() }
 }
+
+/** 长任务 turn 的确定性门闩名（ScriptedStep.latch：流停在 done 之前直到测试侧释放） */
+const LONG_TASK_LATCH = 'long-task'
+
+/** UDS-D1c/D1d 共享 pi 进程：两条都是无在途执行的纯 idle close 断言（不触发任何 turn），
+ *  惰性创建 + 文件级 afterAll 回收，省一次真 pi spawn。 */
+let sharedCloseFx: { fx: PiFixture; root: string } | undefined
+
+async function sharedCloseFixture(): Promise<PiFixture> {
+  if (sharedCloseFx === undefined) {
+    const root = mkdtempSync(join(tmpdir(), 'uds-close-shared-'))
+    const fx = await spawnPiFixture({ sessionDir: piDirOf(root), fauxResponses: [] })
+    sharedCloseFx = { fx, root }
+  }
+  return sharedCloseFx.fx
+}
+
+afterAll(async () => {
+  if (sharedCloseFx === undefined) return
+  const { fx, root } = sharedCloseFx
+  sharedCloseFx = undefined
+  await fx.dispose().catch(() => {})
+  rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+})
 
 /** 会话记录（pi JSONL）user 条目全文列表。 */
 async function transcriptUserTexts(fx: PiFixture): Promise<string[]> {
@@ -343,19 +357,12 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const receipt = h.registry.submit(sessionId, { content: MARK })
         expect(receipt.state).toBe('pending')
 
-        // 真 pi transcript 命中（标记随正文落盘）
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
+        // 真 pi transcript 命中（标记随正文落盘）：assistant 响应到达 = user 消息已持久化
+        await waitAssistantReply(fx, 'ACK-T1')
+        expect((await transcriptUserTexts(fx)).some((t) => t.includes(MARK))).toBe(true)
 
         // message_end 回执（真 pi 事件经 watchClient → confirmByMessageEnd）→ pending 清账
-        await waitUntil(
-          () => !(h!.registry.entries(sessionId)?.active.some((e) => e.id === receipt.messageId) ?? false),
-          STEP_TIMEOUT_MS,
-          () => `kernel active = ${JSON.stringify(h!.registry.entries(sessionId)?.active)}`,
-        )
+        expect(h.registry.entries(sessionId)?.active.some((e) => e.id === receipt.messageId) ?? false).toBe(false)
         expect(h.registry.countUnsettled(sessionId)).toBe(0)
 
         // 重启语义（同 registry 启动校验）：pending 已清 → 零重投、不双投
@@ -413,11 +420,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         await h.registry.verifyOutboxOnStartup(sessionId2)
 
         // 恰好一次（补投不翻倍）
-        await waitUntil(
-          () => countUserEntriesContaining(fx2!, MARK).then((n) => n >= 1),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx2!))}`,
-        )
+        await waitAssistantReply(fx2, 'ACK-T2-RESTART')
         expect(await countUserEntriesContaining(fx2, MARK)).toBe(1)
       } finally {
         h?.dispose()
@@ -443,16 +446,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const outbox = memOutboxStore()
         h = makePiRegistry({ fx, sessionId, outboxStore: outbox, cwd: fx.sessionDir })
         const receipt = h.registry.submit(sessionId, { content: MARK })
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
-        await waitUntil(
-          () => outbox.load(sessionId).pending.length === 0,
-          STEP_TIMEOUT_MS,
-          () => `outbox pending = ${JSON.stringify(outbox.load(sessionId))}`,
-        )
+        await waitAssistantReply(fx, 'ACK-T3')
+        expect((await transcriptUserTexts(fx)).some((t) => t.includes(MARK))).toBe(true)
+        expect(outbox.load(sessionId).pending).toEqual([])
         expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
 
         // 已送达后崩
@@ -472,7 +468,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(sessionId2).toBe(sessionId)
         h = makePiRegistry({ fx: fx2, sessionId: sessionId2, outboxStore: outbox, cwd: fx2.sessionDir })
         await h.registry.verifyOutboxOnStartup(sessionId2)
-        await new Promise((resolve) => setTimeout(resolve, 200))
         expect(await countUserEntriesContaining(fx2, MARK)).toBe(1) // 不补投
       } finally {
         h?.dispose()
@@ -537,11 +532,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
-        // 长任务由 TAIJI_FAUX_TPS 节流制造 streaming 窗口（faux 层流控，非模型智能）
-        process.env.TAIJI_FAUX_TPS = '20'
+        // 长任务由确定性门闩制造「在跑」前提（流停在 done 之前直到测试侧释放）
         fx = await spawnPiFixture({
           sessionDir: piDirOf(dataRoot),
-          fauxResponses: [{ text: LONG_TASK }, { text: 'ACK-T7' }],
+          fauxResponses: [{ text: LONG_TASK, latch: LONG_TASK_LATCH }, { text: 'ACK-T7' }],
         })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
         h = makePiRegistry({ fx, sessionId, cwd: fx.sessionDir })
@@ -560,6 +554,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         // 忙时不拒；queued lane 仅 compacting/handoff 窗口）
         const receipt = h.registry.submit(sessionId, { content: MARK })
         expect(receipt.lane).toBe('steer')
+        // 等出站受理完成（steer 已入 pi 队列）再释放门闩：PROBE 在 turn 边界注入
+        await h.registry.flushOutbox(sessionId)
+        fx.releaseLatch(LONG_TASK_LATCH)
 
         // 长任务正常收尾：assistant 全文完整 + stopReason 非 aborted
         const longEnd = await fx.waitForEvent(
@@ -573,11 +570,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(stopReason ?? 'stop').not.toBe('aborted')
 
         // settled 边沿 → 内核 flush → 补投并入下一批（会话记录新 user 条目，位于长任务之后）
-        await waitUntil(
-          async () => (await transcriptUserTexts(fx!)).some((t) => t.includes(MARK)),
-          STEP_TIMEOUT_MS,
-          async () => `user entries = ${JSON.stringify(await transcriptUserTexts(fx!))}`,
-        )
+        await waitAssistantReply(fx, 'ACK-T7')
         const texts = await transcriptUserTexts(fx)
         const longIdx = texts.findIndex((t) => t.includes('Count from 1 to 40'))
         const probeIdx = texts.findIndex((t) => t.includes(MARK))
@@ -585,7 +578,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(probeIdx).toBeGreaterThan(longIdx)
         expect(await countUserEntriesContaining(fx, MARK)).toBe(1)
       } finally {
-        delete process.env.TAIJI_FAUX_TPS
         h?.dispose()
         await fx?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -600,8 +592,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
-        process.env.TAIJI_FAUX_TPS = '20'
-        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: LONG_TASK }] })
+        fx = await spawnPiFixture({
+          sessionDir: piDirOf(dataRoot),
+          fauxResponses: [{ text: LONG_TASK, latch: LONG_TASK_LATCH }],
+        })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
         const archived: string[] = []
         h = makePiRegistry({
@@ -614,7 +608,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
           isSessionArchived: (sid) => archived.includes(sid),
         })
 
-        // 在跑：长任务（faux 层流控制造 streaming 窗口）+ busy 期 queued 承诺 1 条
+        // 在跑：长任务（确定性门闩制造「在跑」前提）+ busy 期 queued 承诺 1 条
         applySessionOccupancyTransition(h.view, null, 'dispatching')
         const sendResp = await fx.sendCommand('prompt', { message: 'Count from 1 to 60, one number per line. Do not use any tools.' })
         expect(sendResp.success).toBe(true)
@@ -623,6 +617,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         })
         expect(((await fx.sendCommand('get_state')).data as { isStreaming?: boolean }).isStreaming, '在跑前提').toBe(true)
         h.registry.submit(sessionId, { content: MARK })
+        // 等出站受理完成（steer 已入 pi 队列）再 abort：被中止 turn 的队列消息不进 transcript
+        await h.registry.flushOutbox(sessionId)
 
         // close{force:true}：abort 当前执行（等 settled 边沿）→ 归档 → 回执 pending:N
         const outcome = await h.registry.closeTarget(sessionId, { force: true })
@@ -644,7 +640,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         await h.registry.verifyOutboxOnStartup(sessionId)
         expect(await countUserEntriesContaining(fx, MARK)).toBe(0)
       } finally {
-        delete process.env.TAIJI_FAUX_TPS
         h?.dispose()
         await fx?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -660,8 +655,10 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
-        process.env.TAIJI_FAUX_TPS = '20'
-        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: LONG_TASK }] })
+        fx = await spawnPiFixture({
+          sessionDir: piDirOf(dataRoot),
+          fauxResponses: [{ text: LONG_TASK, latch: LONG_TASK_LATCH }],
+        })
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
         const { store, file } = makeStore(dataRoot, 'd1b')
         store.persist({
@@ -705,14 +702,14 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(readStoreLines(file)).toEqual(before)
         expect(reports).toEqual([])
 
-        // 在跑执行未被中断：长任务正常收尾（stopReason 非 aborted）
+        // 在跑执行未被中断：释放门闩后长任务正常收尾（stopReason 非 aborted）
+        fx.releaseLatch(LONG_TASK_LATCH)
         const end = await fx.waitForEvent(
           (e) => e.type === 'message_end' && e.message?.role === 'assistant' && contentToText(e.message?.content).includes('60'),
           { timeoutMs: STEP_TIMEOUT_MS },
         )
         expect((end.message as { stopReason?: string } | undefined)?.stopReason ?? 'stop').not.toBe('aborted')
       } finally {
-        delete process.env.TAIJI_FAUX_TPS
         h?.dispose()
         await fx?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
@@ -722,10 +719,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
     it('UDS-D1c 无在途执行时 close → 立即归档（不挂起、不 abort）', { timeout: 120_000 }, async () => {
       console.log('UDS-D1c RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d1c-'))
-      let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
-        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-D1C' }] })
+        const fx = await sharedCloseFixture()
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
         const { store } = makeStore(dataRoot, 'd1c')
         const archived: string[] = []
@@ -747,7 +743,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(archived).toEqual([sessionId])
       } finally {
         h?.dispose()
-        await fx?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
       }
     })
@@ -756,10 +751,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
       console.log('UDS-D1d RAN')
       const dataRoot = mkdtempSync(join(tmpdir(), 'uds-d1d-'))
       const IDS = ['u-d1d00003-0000-4000-8000-000000000003', 'u-d1d00004-0000-4000-8000-000000000004']
-      let fx: PiFixture | undefined
       let h: ReturnType<typeof makePiRegistry> | undefined
       try {
-        fx = await spawnPiFixture({ sessionDir: piDirOf(dataRoot), fauxResponses: [{ text: 'ACK-D1D' }] })
+        const fx = await sharedCloseFixture()
         const sessionId = (await fx.sendCommand('get_state')).data?.sessionId as string
         const { store, file } = makeStore(dataRoot, 'd1d')
         for (const id of IDS) {
@@ -799,7 +793,6 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         expect(reports).toEqual([])
       } finally {
         h?.dispose()
-        await fx?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
       }
     })
@@ -857,25 +850,21 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED || !FAUX_PI_READY)(
         const promptResp = await fx.sendCommand('prompt', { message: fullTask }, STEP_TIMEOUT_MS)
         expect(promptResp.success).toBe(true)
         const sessionFile = await sessionFileOf(fx)
-        await waitUntil(
-          () => {
-            const lines = readFileSync(sessionFile, 'utf8').split('\n').filter((l) => l.trim() !== '')
-            return lines.some((l) => {
-              try {
-                const entry = JSON.parse(l) as { type?: string; message?: { role?: string; content?: unknown } }
-                return (
-                  entry.type === 'message' &&
-                  entry.message?.role === 'user' &&
-                  contentToText(entry.message?.content).includes(fullTask)
-                )
-              } catch {
-                return false
-              }
-            })
-          },
-          STEP_TIMEOUT_MS,
-          () => `sessionFile=${sessionFile}`,
-        )
+        await waitAssistantReply(fx, 'ACK-D7')
+        const lines = readFileSync(sessionFile, 'utf8').split('\n').filter((l) => l.trim() !== '')
+        const found = lines.some((l) => {
+          try {
+            const entry = JSON.parse(l) as { type?: string; message?: { role?: string; content?: unknown } }
+            return (
+              entry.type === 'message' &&
+              entry.message?.role === 'user' &&
+              contentToText(entry.message?.content).includes(fullTask)
+            )
+          } catch {
+            return false
+          }
+        })
+        expect(found, `sessionFile=${sessionFile}`).toBe(true)
       } finally {
         await fx?.dispose().catch(() => {})
         rmSync(dataRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })

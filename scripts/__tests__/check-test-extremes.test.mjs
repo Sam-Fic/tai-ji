@@ -105,6 +105,17 @@ describe('check-test-extremes 判定行为', () => {
     expect(r.status).toBe(0)
   })
 
+  it('X1 免检：文件头 @real-impl 注解（P6 真测 sanctioned）→ 放行', () => {
+    const f = writeFixture('x1-real-impl.test.ts', [
+      '/** @real-impl src/services/foo.ts */',
+      "import { spawn } from 'node:child_process'",
+      "import { describe, it } from 'vitest'",
+      "describe('x', () => { it('spawns', () => { spawn('node', ['-e', '']) }) })",
+    ])
+    const r = runChecker([f])
+    expect(r.status).toBe(0)
+  })
+
   it('绕过 C 回归：仅 import 门控符号、无实际 skipIf 包裹 → 不再整文件免检（判红）', () => {
     const f = writeFixture('gate-import-only.test.ts', [
       "import { spawn } from 'node:child_process'",

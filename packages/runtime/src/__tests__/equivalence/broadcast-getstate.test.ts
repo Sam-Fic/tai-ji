@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-protocol.ts, src/infra/stream-end-await.ts, src/services/message-bus/message-bus.ts, src/services/message-bus/types.ts, src/services/ports/pi-engine.ts, src/services/session/event-interpreter-settled-delay.ts, src/services/session/event-interpreter.ts, src/services/session/replicated-state.ts, src/services/session/replicated-states.config.ts, src/services/workflow-next/control.ts, src/services/workflow-next/run-projection.ts */
 /**
  * W22 broadcast ≡ get_state 等价性用例（data-source-governance P4.1，G3 长期回归基线）。
  *
@@ -62,17 +63,6 @@ const TURN_TIMEOUT_MS = 300_000
 const STORM_TEST_TIMEOUT_MS = 600_000
 /** it 2 = 1 个带工具调用的 turn + 全量帧投递 + get_entries */
 const STORE_TEST_TIMEOUT_MS = 600_000
-
-/** 真实 timers 轮询等待（真实 pi 用例；fake timers 禁用于真实子进程 IO——W7/W8 同款） */
-async function waitUntil(label: string, predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
-  const start = Date.now()
-  while (!predicate()) {
-    if (Date.now() - start >= timeoutMs) {
-      throw new Error(`waitUntil timed out after ${timeoutMs}ms: ${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 25))
-  }
-}
 
 /** unknown → Record 运行时检查收窄（宽 wire 形态断言用，禁 any 契约） */
 function asRecord(value: unknown): Record<string, unknown> {
@@ -151,9 +141,34 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         return Array.isArray(data.commands) ? (data.commands as PiCommandInfo[]) : []
       }
 
-      const scalarsState = new ReplicatedState(createSessionScalarsStateConfig(fetchState))
-      const usageState = new ReplicatedState(createUsageStateConfig(fetchStats))
-      const commandsState = new ReplicatedState(createCommandsStateConfig(fetchCommands))
+      const appliedWaiters = new Set<() => void>()
+      // 快照应用事件（config.onApplied 生产回调点）：applySnapshot 在 onApplied 之后同步清 dirty，
+      // 故等者用微任务重查谓词。
+      const notifyApplied = (): void => {
+        for (const cb of [...appliedWaiters]) queueMicrotask(cb)
+      }
+      const waitForApplied = (predicate: () => boolean, label: string, timeoutMs = TURN_TIMEOUT_MS): Promise<void> => {
+        if (predicate()) return Promise.resolve()
+        return new Promise<void>((resolve, reject) => {
+          const onApply = (): void => {
+            if (!predicate()) return
+            clearTimeout(timer)
+            appliedWaiters.delete(onApply)
+            resolve()
+          }
+          const timer = setTimeout(() => {
+            appliedWaiters.delete(onApply)
+            reject(new Error(`waitForApplied timed out after ${timeoutMs}ms: ${label}`))
+          }, timeoutMs)
+          appliedWaiters.add(onApply)
+        })
+      }
+      const scalarsState = new ReplicatedState({
+        ...createSessionScalarsStateConfig(fetchState),
+        onApplied: notifyApplied,
+      })
+      const usageState = new ReplicatedState({ ...createUsageStateConfig(fetchStats), onApplied: notifyApplied })
+      const commandsState = new ReplicatedState({ ...createCommandsStateConfig(fetchCommands), onApplied: notifyApplied })
       // 三实例（message-domain 单快照改造：modelId + thinkingLevel 合并 scalars 单快照；
       // label / queue 深度实例已撤销，PR #185 MF1/MF2：.get() 生产零消费——
       // label 真值 = session.renamed 帧事件 payload + setLabelCache 直写；深度真值 =
@@ -163,16 +178,13 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
       // 播种（生产：registerReplicatedStates 的 refetch）
       for (const s of states) s.refetch()
-      await waitUntil('seed instances', () => states.every((s) => s.get() !== undefined))
+      await waitForApplied(() => states.every((s) => s.get() !== undefined), 'seed instances', 30_000)
 
       // ── 事件风暴 ──
-      const agentEnds = () => fx.collectEvents((e) => e.type === 'agent_end').length
-      const agentEndsBefore = agentEnds()
       const countOf = (type: string) => fx.collectEvents((e) => e.type === type).length
       const thinkingLevelChangedBefore = countOf('thinking_level_changed')
 
-      // 第 1 轮对话（runTurn：原子化打点→prompt→只等本轮 agent_end，取代手工计数防御；
-      // agentEndsBefore 保留供第 2 轮复合断言累计口径引用）
+      // 第 1 轮对话（runTurn：原子化打点→prompt→只等本轮 agent_end，取代手工计数防御）
       await fx.runTurn({ message: 'Reply with exactly: w22-r1' }, TURN_TIMEOUT_MS)
       // 生产接线：agent_end → applyContextUpdate 汇聚点 → usage markDirty
       usageState.markDirty()
@@ -182,29 +194,21 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
       // agent_end 计数口径：followUp 在 run 内 drain（agent「本要停」时队列非空 → 继续下一 turn），
       // r2 + followup 同属一个 run = 1 个 agent_end——与 W5 探针/生产语义一致，勿按「每消息一个」计）
       await fx.sendCommand('prompt', { message: 'Reply with exactly: w22-r2' })
+      const followUpMark = fx.markEvents()
       await fx.sendCommand('follow_up', { message: 'Reply with exactly: w22-followup' })
       const queueUpdates = () => fx.collectEvents((e) => e.type === 'queue_update')
-      const queueUpdatesBefore = queueUpdates().length
-      await waitUntil('followUp queue_update', () => queueUpdates().length > queueUpdatesBefore, TURN_TIMEOUT_MS)
-      // 队列深度经帧内 pendingMessageCount 推送（PR #185 MF2：无实例失效接线，帧即深度权威推送）
-      await waitUntil(
-        'round-2(run 含 followup 投递) agent_end',
-        () => agentEnds() >= agentEndsBefore + 2,
-        TURN_TIMEOUT_MS,
+      await fx.waitForEvent(
+        (e) => e.type === 'queue_update' && Array.isArray(e.followUp) && e.followUp.length > 0,
+        { since: followUpMark, timeoutMs: TURN_TIMEOUT_MS },
       )
+      // 队列深度经帧内 pendingMessageCount 推送（PR #185 MF2：无实例失效接线，帧即深度权威推送）
+      const drainMark = fx.markEvents()
+      await fx.waitForEvent((e) => e.type === 'agent_end', { since: drainMark, timeoutMs: TURN_TIMEOUT_MS })
       // 投递证据检查：队列经历「非空 → 清空」完整生命周期（pi drain 时 dequeue + _emitQueueUpdate；
       // 清空事件必须在非空事件之后，防止 session 启动期的空队列事件造成假阳性）
-      await waitUntil(
-        'followup drain queue_update (depth back to 0)',
-        () => {
-          const all = queueUpdates()
-          const nonEmptyIdx = all.findIndex((e) => Array.isArray(e.followUp) && e.followUp.length > 0)
-          return (
-            nonEmptyIdx !== -1 &&
-            all.slice(nonEmptyIdx + 1).some((e) => Array.isArray(e.followUp) && e.followUp.length === 0)
-          )
-        },
-        TURN_TIMEOUT_MS,
+      await fx.waitForEvent(
+        (e) => e.type === 'queue_update' && Array.isArray(e.followUp) && e.followUp.length === 0,
+        { since: drainMark, timeoutMs: TURN_TIMEOUT_MS },
       )
       usageState.markDirty()
 
@@ -269,8 +273,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
         },
       })
 
-      // ── 全实例收敛（防抖 300ms + 快照 RPC，真实 timers）──
-      await waitUntil('all instances converge', () => states.every((s) => !s.isDirty()), 30_000)
+      // ── 全实例收敛（快照 RPC 应用事件驱动）──
+      await waitForApplied(() => states.every((s) => !s.isDirty()), 'all instances converge', 30_000)
 
       // ── 权威三 RPC（发布后的独立第二次拉取——与发布时无变更间隔，值必须一致）──
       const authState = await fetchState()

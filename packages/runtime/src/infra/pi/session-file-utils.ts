@@ -21,6 +21,7 @@ import { isRegularSessionFile } from './session-file-regular.js'
 // 工具落点在 u4b 领地（services/session）；工具零业务依赖，无循环引用。
 import { forEachReversedLineChunk } from '../../utils/history-reverse-read.js'
 import { join, dirname, basename } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import { getSessionsDir } from './pi-paths.js'
 // sidecar IO 骨架 + 扫描缓存治理状态（叶子模块）：骨架原属本文件，model sidecar 家族
 // 拆出后为消除 ⇄ 循环引用下沉；本文件 import 供 preset/project/agent 家族与缓存治理
@@ -368,12 +369,8 @@ export function scanJsonlFromTail(
   if (tailEntries !== null && scanEntriesReversed(scope(tailEntries), visit)) return
   // D5③ 预检分流：超阈值禁全量读（原 fallback 的 readFileSync 全量同步读是崩溃收尾
   // 路径上的内存尖峰触发器），改逆序分块扫命中即止。
-  let size = -1
-  try {
-    size = statSync(filePath).size
-  } catch {
-    return // 文件不存在/不可读：与原 readFileSync 抛错 → catch 等价（INVAR-tail-7）
-  }
+  const size = tryStatOrNull(filePath)?.size
+  if (size === undefined) return // 文件不存在/不可读：与原 readFileSync 抛错 → catch 等价（INVAR-tail-7）
   if (size > READ_PRECHECK_MAX_BYTES) {
     forEachReversedParsedEntry(filePath, visit)
     return
@@ -940,10 +937,8 @@ function buildScannedMeta(
 }
 
 function scanSessionMeta(filePath: string, degraded?: ScanDegradedStats): ScannedSessionMeta | null {
-  let fstat
-  try {
-    fstat = statSync(filePath)
-  } catch {
+  const fstat = tryStatOrNull(filePath)
+  if (!fstat) {
     // 文件不存在/不可读：清 stale 缓存条目（INVAR-cache-4），返回 null
     sessionMetaCache.delete(filePath)
     return null
@@ -1078,10 +1073,8 @@ function scanCwdGroupDir(groupDir: string, results: ScannedSessionMeta[], degrad
 /** 单个顶层目录项收录（cwd 分组子目录 / 散置 session 文件分流）；stat 失败计 statFail 跳过。 */
 function scanSessionsDirEntry(sessionsDir: string, entry: string, results: ScannedSessionMeta[], degraded: ScanDegradedStats): void {
   const entryPath = join(sessionsDir, entry)
-  let stat
-  try {
-    stat = statSync(entryPath)
-  } catch {
+  const stat = tryStatOrNull(entryPath)
+  if (!stat) {
     // RT-3#2：静默跳过 → 计数显形（权限/竞态删除，该条目未收录）
     noteScanDegraded(degraded, 'statFail', entryPath)
     return

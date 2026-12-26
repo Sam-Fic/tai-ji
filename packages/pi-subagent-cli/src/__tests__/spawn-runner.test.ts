@@ -519,7 +519,7 @@ describe("raw-mirror", () => {
     const events: string[] = [];
     const callbacks: SpawnRunCallbacks = { onEvent: () => {} };
     const identity = createSessionIdentityTracker(dir);
-    const runEnd: RunEndState = { endedCleanly: true };
+    const runEnd: RunEndState = { endedCleanly: true, bashPendingTaskIds: new Set() };
     const deps: StdoutPumpDeps = {
       child,
       subagentId: "rec-wire",
@@ -666,7 +666,7 @@ describe("spawn-run-pump-session-file-fallback", () => {
       ...overrides,
     };
     const identity = createSessionIdentityTracker(dir);
-    const runEnd: import("../spawn-run-pump.ts").RunEndState = { endedCleanly };
+    const runEnd: import("../spawn-run-pump.ts").RunEndState = { endedCleanly, bashPendingTaskIds: new Set() };
     const deps: StdoutPumpDeps = {
       child,
       subagentId: "rec-pump-test",
@@ -738,7 +738,7 @@ describe("spawn-run-pump-session-file-fallback", () => {
       const { child, fireClose } = makeFakeChild();
       const callbacks: SpawnRunCallbacks = { onEvent: () => {} };
       const identity = createSessionIdentityTracker(dir, undefined, explicit);
-      const runEnd: import("../spawn-run-pump.ts").RunEndState = { endedCleanly: true };
+      const runEnd: import("../spawn-run-pump.ts").RunEndState = { endedCleanly: true, bashPendingTaskIds: new Set() };
       const exitPromise = wireChildStdoutPump({
         child,
         subagentId: "rec-pump-explicit",

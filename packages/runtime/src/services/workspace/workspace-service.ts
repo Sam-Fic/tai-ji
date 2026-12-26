@@ -9,7 +9,7 @@
  */
 
 import { homedir } from 'node:os'
-import { mkdirSync } from 'node:fs'
+import { ensureDir } from '../../utils/fs-utils.js'
 import type { RecentWorkspaceRecord } from '@taiji/shared'
 import type { RecentWorkspacesStore } from './recent-workspaces-store.js'
 
@@ -66,7 +66,7 @@ export class WorkspaceService {
     const dir = this.defaultSessionDirProvider()
     if (!dir) return ''
     try {
-      mkdirSync(dir, { recursive: true })
+      ensureDir(dir)
       return dir
     } catch (err) {
       console.error('[workspace-service] ensure defaultSession dir failed:', err)

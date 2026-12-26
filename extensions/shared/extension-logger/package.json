@@ -28,7 +28,7 @@
     "test": "vitest run --pool=threads"
   },
   "devDependencies": {
-    "@vitest/coverage-v8": "^4.1.9",
-    "vitest": "^4.1.8"
+    "@vitest/coverage-v8": "^4.1.12",
+    "vitest": "^4.1.12"
   }
 }

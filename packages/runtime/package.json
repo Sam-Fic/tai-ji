@@ -9,6 +9,7 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/vitest-run.mjs",
+    "test:real": "TAIJI_TEST_INTEGRATION=1 TAIJI_REAL_TESTS_ALL=1 TAIJI_SKIP_REAL_PI=1 node scripts/vitest-run.mjs",
     "test:equivalence": "vitest run src/__tests__/equivalence/"
   },
   "dependencies": {
@@ -40,12 +41,12 @@
     "@types/proper-lockfile": "^4.1.4",
     "@types/semver": "^7.7.1",
     "@types/ws": "^8",
-    "@vitest/coverage-v8": "^4.1.9",
+    "@vitest/coverage-v8": "^4.1.12",
     "proper-lockfile": "4.1.2",
     "tsup": "^8.5.1",
     "tsx": "^4",
     "typescript": "^5.8",
-    "vitest": "^4.1.6",
+    "vitest": "^4.1.12",
     "vue": "^3.5"
   }
 }

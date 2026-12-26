@@ -40,7 +40,7 @@ import { taijiTestConfig, GLOBAL_SETUP_PATH, guardProjectSetup, fsPoolExclude } 
 //   真实数据目录 fail-fast）对 legacy 池仍生效。
 // - live：TAIJI_E2E_UPDATER 手动门资产（test/updater.e2e.test.ts，mac 真链三段：真
 //   hdiutil/ditto/bash 全链、env 未设时整段 skip）。独立成池使全量门禁可用
-//   --project '!live' 排除（env 未设时收集即 skip 的 14 条计数不再进门禁输出；显式
+//   --project '!live' 排除（env 未设时收集即 skip 的 13 条计数不再进门禁输出；显式
 //   路径 / E2E 档全文件跑不受影响——legacy 池已 exclude 该文件防跨池重复收集）。
 //   注意：package.json 的 test:main 入口未接该旗标——它同时是带文件参数真跑 live
 //   资产的唯一正确入口（vitest 直跑因 config 上浮 no tests found，见 TEST-STRATEGY.md），
@@ -52,6 +52,13 @@ import { taijiTestConfig, GLOBAL_SETUP_PATH, guardProjectSetup, fsPoolExclude } 
 export default taijiTestConfig({
   test: {
     globalSetup: [GLOBAL_SETUP_PATH],
+    // 持久化 transform 缓存（vitest 4.1.12 experimental.fsModuleCache；根级声明，四 project 继承，
+    // 不动池结构；机制与口径见 packages/renderer/vitest.config.ts 同项注释）。为什么接：threads
+    // 四 project 形态（pnpm test = test:main 入口）A/B 交替 3+3 轮进程树 CPU user+sys before
+    // 8.80 s（8.73–8.84）→ after 7.80 s（7.76–7.83），−11.4%，transform 段 1.5 s → 0.33 s；首轮
+    // 冷缓存 8.66 s（≈ 持平 before），CI 冷缓存无收益。正确性：全绿 ×3 + junit parity 零差异。
+    // 回退 = 删这一行。逐包登记见 docs/testing/test-duration-optimization.md「fsModuleCache」节。
+    experimental: { fsModuleCache: true },
     projects: [
       {
         test: {

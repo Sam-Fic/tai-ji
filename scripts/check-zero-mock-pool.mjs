@@ -4,9 +4,9 @@
  *
  * 机制背景（同负载 A/B 实证，测量纪律见 docs/TEST-STRATEGY.md「测试耗时优化方法」）：默认档测试按「零特征文件 →
  * 共享池（isolate:false，模块图与 worker 进程跨文件复用）；其余文件 → 隔离池
- * （isolate:true，每文件新进程）」分池执行。subagent-core / core / zcode-subagent-cli
- * 三包已接线（config 消费本表）；runtime / renderer 两包「已登记未接线」（候选清单与
- * 判据在册、config 不消费——A/B 实证接线为净负收益，占比与依据见 POOL_PKGS 注释）。
+ * （isolate:true，每文件新进程）」分池执行。subagent-core / core / zcode-subagent-cli /
+ * shared / subagent-engine-sdk 五包已接线（config 消费本表）；runtime / renderer 两包
+ * 「已登记未接线」（候选清单与判据在册、config 不消费——占比与依据见 POOL_PKGS 注释）。
  * 共享池的准入判据是文件不含 mock / 共享可变状态硬特征——本脚本是该判据的唯一派生实现
  * （登记表只存结果，判据逻辑只在此处）。
  *
@@ -19,18 +19,20 @@
  *      （ENGINE_CONFORMANCE_LIVE）文件一律不进池：其真实执行只发生在门控档，
  *      共享态语义从未验证，门控开启时也保持与分池前完全一致的隔离执行；
  *   3. main 收集范围对齐——共享池只从「默认档 main/isolated project 实际收集的文件」里
- *      选：runtime 剔除其 config 登记的 REAL_PI_TESTS + INTEGRATION_TESTS 成员
- *      （real-pi 尾组与门控组文件；后者多数另有门控标记，但 real-pi 成员的门控在
- *      fixture 内部、文件文本扫不出——session-manager-full-e2e 实例），renderer 剔除
- *      domain-map.json 登记的默认档排除文件（挂载渲染重型测试，默认档本就不收集，
- *      误入池 = 默认档凭空多跑文件）。漏剔 = 同文件被 shared 与 real-pi/integration
- *      双收集，用例双跑；
+ *      选：所有登记包统一剔除 integration-fs-pool.json 成员（工厂 guardProjectSetup
+ *      默认档注入的 exclude，门控档清空后文件须保持隔离执行），runtime 另剔除其 config
+ *      登记的 REAL_PI_TESTS + INTEGRATION_TESTS 成员与 real-tests-map.json 真测文件
+ *      （main 的 exclude 同源；real-pi 成员的门控在 fixture 内部、文件文本扫不出——
+ *      session-manager-full-e2e 实例），renderer 另剔除 domain-map.json 登记的默认档
+ *      排除文件（挂载渲染重型测试，默认档本就不收集，误入池 = 默认档凭空多跑文件；
+ *      真测成员误入池 = 门控档被 shared 与 integration 双收集）。漏剔 = 同文件被两个
+ *      project 双收集，用例双跑；
  *   4. 动态出场登记（registry 的 dynamicExclusions 表）——静态零特征但共享池实跑红过的
  *      文件出局进隔离池，附原因；池成员变更后必须重跑两轮全量动态验证（全绿 + junit
  *      用例名守恒）才能提交。
  *
  * 检查项（默认模式，红灯 = exit 1）：
- *   G1 结构：登记表 packages 覆盖五包、条目为字符串数组；
+ *   G1 结构：登记表 packages 覆盖七包、条目为字符串数组；
  *   G2 存在性：登记文件必须在盘上（改名/删除未同步登记 → 红）；
  *   G3 特征复扫：登记进池的文件命中任一静态特征 → 红（防静默污染：给池内文件新增
  *      vi.mock 等特征会让它在共享 worker 里污染同池邻居）；
@@ -57,18 +59,26 @@ const ROOT = path.resolve(SCRIPT_DIR, '..')
 const REGISTRY_PATH = path.join(ROOT, 'docs', 'testing', 'zero-mock-pool.json')
 
 /** 池化包清单：name = 仓库包目录名（登记表键）；scanDirs = 该包默认档收集的测试目录；
- *  wired = 是否接线进该包 vitest.config 的 shared project（默认 true）。
- *  runtime/renderer 两包为「已登记未接线」：候选清单与判据在册（判据 3 的 config/domain
- *  对齐解析照常维护），但 2026-10-28 A/B 实证接线为净负收益（runtime forks +0.9~1.3s /
- *  renderer forks +0.6~2.5s / renderer threads +2.9s，双 vite server 固定开销 + 组串行化
- *  > fork 复用收益；根因 = 零特征占比过低——runtime 25/235、renderer 10/113，对照
- *  subagent-core 115/194 实证 2.13x），故 config 不接线（G6 只查 wired 包）。
- *  重新接线判据：零特征文件占比显著上升（域测试改造 / mock 清理后）或 vitest project
- *  固定开销下降时，按 docs/TEST-STRATEGY.md「测试耗时优化方法」的同负载 A/B 方法重测。 */
+ *  wired 缺省 = true（接线进该包 vitest.config 的 shared project）；显式 wired:false = 已登记未接线。
+ *  runtime / renderer 两包为「已登记未接线」：候选清单与判据在册（判据 3 的 config/domain 对齐
+ *  解析照常维护），但 config 不接线（G6 只查 wired 包）——
+ *  - runtime：2026-10-28 首测净负（25/235、forks +0.9~1.3s）；2026-12-26 零特征占比升至 62/104 后
+ *    按「shared isolate:false 无复位 + main 同 groupOrder 0 同池（worker 按 project 绑定互不串用）、
+ *    main 保留 D10 isolate:false + 每文件复位」形态重测：模块图复用只再省 src 模块重复求值
+ *    （62 文件子集 −0.72 CPU-s），D10 已吃掉 worker / transform 复用大头；project 边界固定开销
+ *    （第 5 个 vite server + 3 次 worker 换新）≈ +2.1 CPU-s，清 TAIJI_* 直拉 vitest 交替 5 对全负
+ *    （before 7.81–9.47 vs after 9.28–10.76 CPU-s，中位 +9.2%；全绿 + junit parity 零差异）。
+ *  - renderer：2026-10-28 A/B 实证接线为净负收益（forks +0.6~2.5s / threads +2.9s，双 vite server
+ *    固定开销 + 组串行化 > fork 复用收益；根因 = 零特征占比过低），且已切 vmThreads，零特征池
+ *    对其不再是选项。
+ *  重新接线判据：零特征文件数增长到 project 固定开销可摊（runtime ≈175 文件量级）或 vitest
+ *  project 固定开销下降时，按 docs/TEST-STRATEGY.md「测试耗时优化方法」的同负载 A/B 方法重测。 */
 const POOL_PKGS = [
   { name: 'subagent-core', scanDirs: ['src'] },
   { name: 'core', scanDirs: ['src'] },
   { name: 'zcode-subagent-cli', scanDirs: ['src', 'test'] },
+  { name: 'shared', scanDirs: ['__tests__', 'src'] },
+  { name: 'subagent-engine-sdk', scanDirs: ['src', 'test'] },
   { name: 'runtime', scanDirs: ['src', 'test', 'scripts'], wired: false },
   { name: 'renderer', scanDirs: ['src'], wired: false },
 ]
@@ -182,50 +192,83 @@ function collectTestFiles(pkg) {
 
 /**
  * 判据 3（main 收集范围对齐）：返回该包默认档 main/isolated project 不收集的文件集合
- * （包内相对路径）——这些文件天然不是共享池候选（runtime 的 real-pi 尾组与集成门控组
- * 登记成员 / renderer 的 domain-map 默认档排除成员）。漏剔会导致同文件被 shared 与
- * real-pi/integration project 双收集（用例双跑），或默认档凭空多跑文件。
+ * （包内相对路径）——这些文件天然不是共享池候选（runtime 的 real-pi 尾组 / 集成门控组 /
+ * 真测 / fs-pool 登记成员 / renderer 的 domain-map 默认档排除成员）。漏剔会导致同文件被
+ * shared 与 real-pi/integration project 双收集（用例双跑），或默认档凭空多跑文件。
  */
+function parseJsonFile(relPath) {
+  return JSON.parse(readFileSync(path.join(ROOT, relPath), 'utf-8'))
+}
+
+/** 从 runtime vitest.config 文本提取一个数组声明的字符串成员（单一权威源 = runtime config）。 */
+function extractRuntimeConfigArray(cfg, arrName) {
+  const m = cfg.match(new RegExp(`const ${arrName} = \\[([\\s\\S]*?)\\] as const`))
+  if (!m) {
+    throw new Error(
+      `[zero-mock-pool] 解析 packages/runtime/vitest.config.ts 的 ${arrName} 失败——数组声明形态变更，须同步本检查器的提取逻辑`,
+    )
+  }
+  const items = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])
+  // REAL_PI_TESTS 允许为空：2026-12-03 起全部 real-LLM equivalence 已迁 INTEGRATION_TESTS，
+  // 数组按维护契约保留为空注册位（vitest.config.ts REAL_PI_TESTS 注释）；INTEGRATION_TESTS
+  // 空才是提取漂移信号。
+  if (arrName === 'INTEGRATION_TESTS' && items.length === 0) {
+    throw new Error(`[zero-mock-pool] packages/runtime/vitest.config.ts 的 ${arrName} 提取为空——数组非空是现状事实，提取逻辑漂移`)
+  }
+  return items
+}
+
+/** runtime：config 登记组 + 真测文件（相对 runtime 包根）。 */
+function runtimeMainExcludes() {
+  // 从 config 文本提取 REAL_PI_TESTS / INTEGRATION_TESTS 数组成员（单一权威源 =
+  // runtime config，与 main project 的 exclude 组装同源）。real-pi 成员的门控在
+  // fixture 内部，文件文本无门控标记，静态扫描原理性抓不到，必须走 config 对齐。
+  const cfg = readFileSync(path.join(ROOT, 'packages/runtime/vitest.config.ts'), 'utf-8')
+  const out = [...extractRuntimeConfigArray(cfg, 'REAL_PI_TESTS'), ...extractRuntimeConfigArray(cfg, 'INTEGRATION_TESTS')]
+  // 真测文件（main 的 exclude 同样并入 REAL_TEST_FILES）：默认档不被任何 project 收集，
+  // 门控档由 integration project 收集——误入池 = 门控档 shared 与 integration 双收集。
+  const realMap = parseJsonFile('docs/testing/real-tests-map.json')
+  for (const entry of realMap.files ?? []) {
+    const testFile = entry?.testFile
+    if (typeof testFile === 'string' && testFile.startsWith('packages/runtime/')) {
+      out.push(testFile.slice('packages/runtime/'.length))
+    }
+  }
+  return out
+}
+
+/** renderer：domain-map.json（SSOT）登记的默认档排除文件（相对 renderer 包根）。 */
+function rendererMainExcludes() {
+  // domain-map.json（SSOT）登记的默认档排除文件：挂载渲染重型测试默认档不收集。
+  // 与 test-guard/domain-exclusions.ts 的 loadDomainExclusions 同源同口径
+  // （检查器为 .mjs，直接读 JSON 过滤包前缀）。
+  const map = parseJsonFile('docs/testing/domain-map.json')
+  const prefix = 'packages/renderer/'
+  const out = new Set()
+  for (const entry of Object.values(map.domains ?? {})) {
+    for (const f of entry.files ?? []) {
+      if (typeof f === 'string' && f.startsWith(prefix)) out.add(f.slice(prefix.length))
+    }
+  }
+  return out
+}
+
 function mainPoolExcludes(pkg) {
   if (pkg.name === 'runtime') {
-    // 从 config 文本提取 REAL_PI_TESTS / INTEGRATION_TESTS 数组成员（单一权威源 =
-    // runtime config，与 main project 的 exclude 组装同源）。real-pi 成员的门控在
-    // fixture 内部，文件文本无门控标记，静态扫描原理性抓不到，必须走 config 对齐。
-    const cfg = readFileSync(path.join(ROOT, 'packages/runtime/vitest.config.ts'), 'utf-8')
-    const out = []
-    for (const arrName of ['REAL_PI_TESTS', 'INTEGRATION_TESTS']) {
-      const m = cfg.match(new RegExp(`const ${arrName} = \\[([\\s\\S]*?)\\] as const`))
-      if (!m) {
-        throw new Error(
-          `[zero-mock-pool] 解析 packages/runtime/vitest.config.ts 的 ${arrName} 失败——数组声明形态变更，须同步本检查器的提取逻辑`,
-        )
-      }
-      const items = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])
-      // REAL_PI_TESTS 允许为空：2026-12-03 起全部 real-LLM equivalence 已迁 INTEGRATION_TESTS，
-      // 数组按维护契约保留为空注册位（vitest.config.ts REAL_PI_TESTS 注释）；INTEGRATION_TESTS
-      // 空才是提取漂移信号。
-      if (arrName === 'INTEGRATION_TESTS' && items.length === 0) {
-        throw new Error(`[zero-mock-pool] packages/runtime/vitest.config.ts 的 ${arrName} 提取为空——数组非空是现状事实，提取逻辑漂移`)
-      }
-      out.push(...items)
-    }
-    return new Set(out)
+    // fs-pool 成员（与 shared / subagent-engine-sdk 分支同款）：默认档被工厂 guardProjectSetup
+    // 注入的 exclude 排除，门控档须保持隔离执行。
+    const fsPool = parseJsonFile('test-guard/integration-fs-pool.json')
+    return new Set([...runtimeMainExcludes(), ...(fsPool.packages?.['packages/runtime'] ?? [])])
   }
-  if (pkg.name === 'renderer') {
-    // domain-map.json（SSOT）登记的默认档排除文件：挂载渲染重型测试默认档不收集。
-    // 与 test-guard/domain-exclusions.ts 的 loadDomainExclusions 同源同口径
-    // （检查器为 .mjs，直接读 JSON 过滤包前缀）。
-    const map = JSON.parse(readFileSync(path.join(ROOT, 'docs/testing/domain-map.json'), 'utf-8'))
-    const prefix = 'packages/renderer/'
-    const out = new Set()
-    for (const entry of Object.values(map.domains ?? {})) {
-      for (const f of entry.files ?? []) {
-        if (typeof f === 'string' && f.startsWith(prefix)) out.add(f.slice(prefix.length))
-      }
-    }
-    return out
-  }
-  return new Set()
+  if (pkg.name === 'renderer') return rendererMainExcludes()
+  // 判据 3 的 fs-pool 对齐（全部登记包统一生效）：integration-fs-pool.json 登记成员
+  // （真文件系统协作测试，门控 TAIJI_TEST_INTEGRATION）默认档被 guardProjectSetup 的
+  // FS_POOL_EXCLUDE 排除——默认档不收集的文件不是共享池候选：漏剔 = 池清单死条目；
+  // 门控档 FS_POOL_EXCLUDE 清空后它会落进 isolate:false 共享态执行，违背判据 2
+  // 「门控文件保持隔离执行」。五包已接线包（subagent-core / core / zcode-subagent-cli /
+  // shared / subagent-engine-sdk）统一走本分支对齐。
+  const map = parseJsonFile('test-guard/integration-fs-pool.json')
+  return new Set(map.packages?.[`packages/${pkg.name}`] ?? [])
 }
 
 /**
@@ -299,7 +342,7 @@ if (process.argv.includes('--update')) {
   writeFileSync(REGISTRY_PATH, JSON.stringify(next, null, 2) + '\n')
   const counts = POOL_PKGS.map((pkg) => `${pkg.name}:${next.packages[pkg.name].length}`).join(' ')
   console.log(`[zero-mock-pool] 登记表已按派生结果重写（${counts}；dynamicExclusions ${dynamicExclusions.length} 条保留）`)
-  console.log('[zero-mock-pool] 提交前必跑：已接线包（当前 subagent-core / core / zcode-subagent-cli）各两轮全量（TAIJI_SKIP_REAL_PI=1 pnpm test）全绿 + junit 用例名守恒')
+  console.log('[zero-mock-pool] 提交前必跑：已接线包（当前 subagent-core / core / zcode-subagent-cli / shared / subagent-engine-sdk）各两轮全量（TAIJI_SKIP_REAL_PI=1 pnpm test）全绿 + junit 用例名守恒')
   process.exit(0)
 }
 
@@ -367,7 +410,7 @@ for (const entry of dynamicExclusions) {
   }
   const pkg = POOL_PKGS.find((p) => entry.file.startsWith(`packages/${p.name}/`))
   if (!pkg) {
-    failures.push(`G5 动态出场条目 "${entry.file}" 不在池化五包内——登记错位。[FIX] 移除或改到正确包`)
+    failures.push(`G5 动态出场条目 "${entry.file}" 不在池化七包内——登记错位。[FIX] 移除或改到正确包`)
     continue
   }
   const rel = entry.file.slice(`packages/${pkg.name}/`.length)

@@ -39,7 +39,8 @@
  * 依赖「reload 后队列重置」的消费者不存在（2026-09-19 排查：全部消费者中仅 skill-reload 三
  * spec 触发 reload，其余 e2e/runtime 单测均为单次加载，once 检查对其零行为差异）。
  */
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync, watch, type FSWatcher } from 'node:fs'
+import { join } from 'node:path'
 import {
   createFauxCore,
   createProvider,
@@ -65,6 +66,8 @@ interface MinimalPiExtensionApi {
 
 /** 声明式响应步骤（同构副本，SSOT 见文件头；字段语义见 pi-fixture.ts ScriptedStep 注释） */
 interface ScriptedStep {
+  /** 确定性门闩名（[A-Za-z0-9_-]+）：本步流在 done 之前停住，直到测试侧落 latch-<name> 文件 */
+  latch?: string
   thinking?: string
   text?: string
   toolCalls?: Array<{ name: string; args: Record<string, unknown> }>
@@ -132,6 +135,99 @@ function selfModelRef(): string | undefined {
   return undefined
 }
 
+const LATCH_NAME_RE = /^[A-Za-z0-9_-]+$/
+
+/** 事件驱动等门闩释放（fs.watch 监听 gate 目录，无轮询）；abort 信号到达即提前返回。 */
+function waitForLatchFile(latchDir: string, latchName: string, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  const gateFileName = `latch-${latchName}`
+  const gatePath = join(latchDir, gateFileName)
+  if (existsSync(gatePath)) return Promise.resolve()
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    let watcher: FSWatcher
+    function finish(fn: () => void): void {
+      if (settled) return
+      settled = true
+      watcher.close()
+      signal?.removeEventListener('abort', onAbort)
+      fn()
+    }
+    const onAbort = (): void => finish(resolve)
+    watcher = watch(latchDir, (_event, filename) => {
+      if (filename !== null && filename.toString() !== gateFileName) return
+      if (existsSync(gatePath)) finish(resolve)
+    })
+    watcher.on('error', (err) => finish(() => reject(err)))
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted) onAbort()
+  })
+}
+
+/**
+ * 确定性门闩流包装：内容事件原样转发，仅在 done 之前停住等门闩释放（替代 TPS 固定速率窗）。
+ * 等待期间若 pi abort（signal.aborted，或流已结束后才 abort），合成与 pi-ai 原生 abort
+ * 同形的 error(aborted) 事件并收尾——abort 语义不因门闩而丢失。
+ */
+function latchStream(
+  real: AssistantMessageEventStream,
+  signal: AbortSignal | undefined,
+  latchName: string,
+  latchDir: string,
+): AssistantMessageEventStream {
+  const wrapped = createAssistantMessageEventStream()
+  void (async () => {
+    let partial: AssistantMessage | undefined
+    try {
+      for await (const event of real) {
+        if (event.type === 'done') {
+          await waitForLatchFile(latchDir, latchName, signal)
+          if (signal?.aborted) {
+            const base = partial ?? event.message
+            const aborted: AssistantMessage = {
+              ...base,
+              stopReason: 'aborted',
+              errorMessage: 'Request was aborted',
+            }
+            wrapped.push({ type: 'error', reason: 'aborted', error: aborted })
+            wrapped.end(aborted)
+            return
+          }
+        }
+        if ('partial' in event) partial = event.partial
+        wrapped.push(event)
+      }
+      wrapped.end(await real.result())
+    } catch (error) {
+      const resolved = partial ?? (await real.result().catch(() => undefined))
+      const failed: AssistantMessage = {
+        ...(resolved ?? {
+          role: 'assistant',
+          content: [],
+          api: 'faux',
+          provider: 'faux',
+          model: 'faux-1',
+          usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          },
+          stopReason: 'error',
+          timestamp: Date.now(),
+        }),
+        stopReason: 'error',
+        errorMessage: error instanceof Error ? error.message : String(error),
+      }
+      wrapped.push({ type: 'error', reason: 'error', error: failed })
+      wrapped.end(failed)
+    }
+  })()
+  return wrapped
+}
+
 /** 声明式步骤 → faux AssistantMessage（队列元素形态，逐轮 shift 消费）。 */
 function toAssistantMessage(step: ScriptedStep): AssistantMessage {
   const blocks: Array<ReturnType<typeof fauxThinking> | { type: 'text'; text: string } | ReturnType<typeof fauxToolCall>> = []
@@ -160,6 +256,20 @@ export default function fauxLlmExtension(pi: unknown, _context: unknown): void {
   const tpsRaw = Number(process.env['TAIJI_FAUX_TPS'] ?? '0')
   const tokensPerSecond = Number.isFinite(tpsRaw) && tpsRaw > 0 ? tpsRaw : undefined
 
+  const steps = loadScript(scriptPath)
+  const latchDir = process.env['TAIJI_FAUX_LATCH_DIR'] ?? ''
+  const hasLatch = steps.some((step) => step.latch !== undefined)
+  if (hasLatch) {
+    for (const step of steps) {
+      if (step.latch === undefined) continue
+      if (!LATCH_NAME_RE.test(step.latch)) {
+        throw new Error(`faux-ext: ScriptedStep.latch 名称非法：${JSON.stringify(step.latch)}`)
+      }
+      if (latchDir === '') {
+        throw new Error('faux-ext: 脚本步骤声明了 latch 但 TAIJI_FAUX_LATCH_DIR 未设置')
+      }
+    }
+  }
   const core = createFauxCore({
     provider: 'faux',
     api: 'faux',
@@ -214,9 +324,9 @@ export default function fauxLlmExtension(pi: unknown, _context: unknown): void {
   // 新 core 空队列、后续 turn 命中 faux 耗尽 error。skill-reload 防重放语义与此相反
   // （reload 后队列必须空），两类消费者按 env 各选语义，fixture 不猜。
   if (process.env['TAIJI_FAUX_RESEED_ON_RELOAD'] === '1') {
-    core.setResponses(loadScript(scriptPath).map(toAssistantMessage))
+    core.setResponses(steps.map(toAssistantMessage))
   } else if (Reflect.get(globalThis, SEEDED_KEY) !== true) {
-    core.setResponses(loadScript(scriptPath).map(toAssistantMessage))
+    core.setResponses(steps.map(toAssistantMessage))
     Reflect.set(globalThis, SEEDED_KEY, true)
   }
   // 与 fauxProvider() 等价的 provider 组装（auth 形态照抄 pi-ai dist/providers/faux.js）
@@ -249,7 +359,17 @@ export default function fauxLlmExtension(pi: unknown, _context: unknown): void {
     })()
     return wrapped
   }
-  const streamSimple: typeof core.streamSimple = ttftMs > 0 ? streamSimpleWithTtft : core.streamSimple
+  const baseStreamSimple: typeof core.streamSimple = ttftMs > 0 ? streamSimpleWithTtft : core.streamSimple
+  // 待消费步骤下标 = core.state.callCount（core.stream 同步递增，与 pendingResponses.shift 同序；
+  // compat 通道的调用同样计数，避免下标错位）
+  const streamSimpleWithLatch: typeof core.streamSimple = (model, context, options) => {
+    const stepIndex = core.state.callCount
+    const real = baseStreamSimple(model, context, options)
+    const latchName = steps[stepIndex]?.latch
+    if (latchName === undefined) return real
+    return latchStream(real, options?.signal, latchName, latchDir)
+  }
+  const streamSimple: typeof core.streamSimple = hasLatch ? streamSimpleWithLatch : baseStreamSimple
   const provider: Provider = createProvider({
     id: core.provider,
     auth: { apiKey: { name: 'Faux', resolve: async () => ({ auth: {} }) } },

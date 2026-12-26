@@ -81,6 +81,8 @@ const SCRIPTS_GUARD_FILES = [
   'scripts/__tests__/test-growth-gate.test.mjs',
   // fs 池闭包判据单测（gen/check-integration-fs-pool 共用扫描模块；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/integration-fs-pool-scan.test.mjs',
+  // 域触发 runner fs-pool 门控拆分单测（ci.yml scripts guards run 行同位置同步）
+  'scripts/__tests__/run-domain-tests.test.mjs',
   // e2e-map env 口径机器门单测（C1：vitest 目标命中池登记须带 TAIJI_TEST_INTEGRATION=1；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/validate-e2e-map.test.mjs',
   // CI 门禁覆盖对账检查器单测（D1：ci.yml 步骤 ↔ 本地执行面登记双向差集；ci.yml scripts guards run 行需同步追加本文件）

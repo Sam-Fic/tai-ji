@@ -95,9 +95,9 @@ node scripts/verify-scheduler-e2e.cjs
 | 档 | 入口 | 内容 | 何时跑 |
 |----|------|------|--------|
 | 日常档（默认） | `pnpm test`（= `node scripts/run-daily-tests.mjs`） | 按域分流：diff → 受影响域（选择器与 `select-affected-domain` 同源纯函数，含契约闭包与 sharedBy）→ foundation/host 基础池 core 快集（92 文件；runtime / electron-main / renderer / mobile-renderer 四重包的池文件默认排除、命中对应池时升级全量，分级依据见脚本 `POOL_SLOW_PREFIXES` 注释）∪ 命中功能域全量；无变更 / 无命中仅基础池 core；广播载体（`_meta.json` broadcastCarriers）命中输出建议全量提示；junit 聚合判定退出码 | 日常开发每次验证（迭代中 / 提交前）；diff base 口径（--base > 分支 upstream > dev-X.Y.Z 远端副本 > github/main）与参数见 `node scripts/run-daily-tests.mjs --help` |
-| 全量档 | `pnpm test:all`（三段式：`test:small` 10 小包 concurrency=3 → `test:mid` 5 中包（ui / mobile-renderer / core / zcode-subagent-cli / electron）concurrency=2 → `test:heavy` 3 大包（subagent-core / runtime / renderer）串行；段内包级并发与分段依据 = 10 核机包级并发实测，见「测试耗时优化方法」节） | 全量单测层：逻辑层 + mock 冒烟，真进程 / 真 IO 用例默认跳过（门控关闭），挂载渲染重型文件默认排除（域触发档承接） | 发布前 / 日常档广播载体命中后的全量回归 / 需要全量兜底的场景；CI 各 test job 按包分 job 同口径直跑（`TAIJI_SKIP_REAL_PI=1`，不经根入口） |
-| 重型档 | `pnpm test:integration` | 与全量档同一三段调度与包内测试集合，带 `TAIJI_TEST_INTEGRATION=1`：runtime integration 组（`packages/runtime/vitest.config.ts` 的 INTEGRATION_TESTS 表）真跑 + 各包 `describe.skipIf` 门控用例真跑 | 改动触及集成门控资产时：`node scripts/select-affected-e2e.mjs --base <ref>` 命中 `E2E-INTEG-*` 规则即跑对应子集（单文件触发形态 = e2e-map 各规则的 run 命令），全量口径 = 本入口 |
-| 域触发档 | `pnpm test:domain <域>`（= `node scripts/run-domain-tests.mjs <domain>`；`--domains` 列域） | 挂载渲染重型用例按功能域触发：设 `TAIJI_TEST_DOMAIN` 取消默认档排除 + 显式文件清单精确选中，单域秒级 | 改动命中某功能域的挂载渲染文件时跑该域；全量渲染回归 = 逐域跑或临时清空排除（不回流默认档） |
+| 全量档 | `pnpm test:all`（三段式：`test:small` 10 小包 concurrency=3 → `test:mid` 5 中包（ui / mobile-renderer / core / zcode-subagent-cli / electron）concurrency=2 → `test:heavy` 3 大包（subagent-core / runtime / renderer）串行；段内包级并发与分段依据 = 10 核机包级并发实测，见「测试耗时优化方法」节） | 全量单测层：逻辑层 + mock 冒烟，runtime 真测文件由 `docs/testing/real-tests-map.json` 从默认档不收集，真进程 / 真 IO 用例默认跳过（门控关闭），挂载渲染重型文件默认排除（域触发档承接） | 发布前 / 日常档广播载体命中后的全量回归 / 需要全量兜底的场景；CI 各 test job 按包分 job 同口径直跑（`TAIJI_SKIP_REAL_PI=1`，不经根入口） |
+| 重型档 | `pnpm test:integration`（runtime 全量真测另见 `pnpm test:real`） | 与全量档同一三段调度与包内测试集合，带 `TAIJI_TEST_INTEGRATION=1`：runtime 真测文件由 `docs/testing/real-tests-map.json` 登记（`@real-impl` 注解驱动；默认不收集，选择模式 `TAIJI_REAL_TESTS_FILES` / `TAIJI_REAL_TESTS_ALL=1` 控制）真跑 + 各包 `describe.skipIf` 门控用例真跑 | 改动触及集成门控资产时：`node scripts/select-real-tests.mjs --base <ref>` / `node scripts/select-affected-e2e.mjs --base <ref>` 命中即跑对应子集（单文件触发形态 = e2e-map 各规则的 run 命令），全量口径 = 本入口或 `pnpm test:real` |
+| 域触发档 | `pnpm test:domain <域>`（= `node scripts/run-domain-tests.mjs <domain>`；`--domains` 列域） | 挂载渲染重型用例按功能域触发：设 `TAIJI_TEST_DOMAIN` 取消默认档排除 + 显式文件清单精确选中，单域秒级；fs-pool 集成门控文件随 `TAIJI_TEST_INTEGRATION` 开关处理（默认关闭时从执行清单剔除并逐包显式打印跳过清单，防显式路径被 `fsPoolExclude` 滤光报 No test files found 假红，设 `=1` 真跑） | 改动命中某功能域的挂载渲染文件时跑该域；全量渲染回归 = 逐域跑或临时清空排除（不回流默认档） |
 
 **与早期耗时目标的口径映射**：早期「第二类」对应现在的全量档；早期「第一类」对应重型档与独立 E2E 资产的合集，不等于单独某条命令。「重型档墙钟 − 全量档墙钟」只能用于归因门控用例新增的工作量，不能当作第一类总耗时。比较目标与优化收益时必须先固定档位、测试范围和负载窗口。
 
@@ -105,7 +105,7 @@ node scripts/verify-scheduler-e2e.cjs
 
 **功能域切片登记契约**（权威源 = [docs/testing/domain-slices/](testing/domain-slices/) 目录，38 域 = 35 功能域 + foundation / host / uncategorized 三池；引擎四件 = `scripts/select-affected-domain.mjs` 按变更选域、`scripts/check-domain-slices.mjs` 健康度检查、`scripts/run-domain-tests.mjs` 多域运行、`scripts/run-daily-tests.mjs` 日常档编排〔`pnpm test`：diff → 选域 → 基础池 core ∪ 命中域〕）：全部测试文件按被测模块的唯一变更原因登记进唯一 owner 域（owner 唯一保证并行登记不冲突；跨域触发的测试用 `sharedBy` 注记联跑域，键 = owner 域登记的文件路径、值 = 联跑域列表，超集方向不漏跑；域间联动义务用 `contracts` 登记）。与 domain-map 的分工：domain-map 只管挂载渲染重型文件（默认档排除 + 域触发选中），domain-slices 覆盖全量测试文件（改动了什么 → 该跑哪些域）。登记义务：新增测试文件须同 commit 登记进所属域 JSON（`coverageEnforced=true` 后检查对未覆盖文件红灯）；归属按消费方证据（被测模块 / describe 实测内容），禁文件名启发式（`new-task-bundle.test.ts` 目录名陷阱实例：实测全为 GitMessageHandler，归 git 域）。健康度机器校验 = `scripts/check-domain-slices.mjs`（结构 / 存在性 / 唯一归属 / W2-B 交叉核对 / 未覆盖强制；pre-commit 2f-4 段以注册表或三脚本任一 staged 触发）。
 
-**零特征共享池**（subagent-core / core / zcode-subagent-cli 三包接线，runtime / renderer 登记未接线；权威源 = [docs/testing/zero-mock-pool.json](testing/zero-mock-pool.json)，e2e-map 登记 = E2E-PIPE-28）：已接线三包的默认档测试按「零特征文件 → shared project（isolate:false，模块图与 worker 进程跨文件复用）；其余 → isolated project（每文件新进程，groupOrder 1 与 shared 组严格串行，vitest 4 分池调度契约见 `packages/runtime/vitest.config.ts` 文件头）」执行，入口命令不变（`pnpm test`）。准入判据四层：①静态零特征——七特征正则（vi.mock / vi.doMock / vi.resetModules / vi.useFakeTimers / vi.stubGlobal / process.env 直写 / globalThis 直写）全不命中；②非门控——集成门控（import integration-gate）与真机 live 门控（ENGINE_CONFORMANCE_LIVE）文件一律隔离，门控档执行语义只在隔离态验证过；③默认档 main 收集范围对齐——runtime 剔除 REAL_PI_TESTS / INTEGRATION_TESTS 成员，renderer 剔除 domain-map 默认档排除成员，防止同一文件被两个 project 双跑；④动态验证通过——零特征 ≠ 零污染（「正常 API 调用改写模块级单例」静态原理性漏判，core settings-store 实例），共享池实跑红过的文件出局进隔离池并登记 dynamicExclusions 附原因。维护契约：新测试文件默认落隔离池（漏登记无危害只是慢，方向安全）；池扩容 = `node scripts/check-zero-mock-pool.mjs --update` 重写登记表 → 已接线包各两轮全量动态验证（TAIJI_SKIP_REAL_PI=1 pnpm test 全绿 + junit 用例名与变更前基线守恒）→ 同 commit 提交；给池内文件引入 mock / 门控特征由机器检查 G3/G4 红灯拦截（健康度机器校验 = `scripts/check-zero-mock-pool.mjs`，G1-G7：结构 / 存在性 / 特征复扫 / 门控复扫 / 动态出场表 / 已接线包 config 消费方接线 / 未登记漂移提示）。**接线边界（同负载窗口交替 A/B 实证）**：包内零特征占比 ≥~50% 才有净收益（subagent-core 59% → 2.13x；core 1.55x）；占比 ~10% 时新增 project 的固定开销（第二个 vite server + 组串行化）反噬净慢 0.6~2.9s——runtime（25/235）、renderer（10/113）据此停在「已登记未接线」（登记表 `wired` 标记受 G6 检查约束，重新接线判据与 A/B 数据见登记表 `_meta` 与 `scripts/check-zero-mock-pool.mjs` POOL_PKGS 注释）；ui / mobile-renderer / electron-main 不登记（零特征文件过少，无提速对象）。
+**零特征共享池**（subagent-core / core / zcode-subagent-cli / shared / subagent-engine-sdk 五包接线，runtime / renderer 登记未接线——renderer 已切 vmThreads，零特征池对其不再是选项；权威源 = [docs/testing/zero-mock-pool.json](testing/zero-mock-pool.json)，e2e-map 登记 = E2E-PIPE-28）：已接线五包的默认档测试按「零特征文件 → shared project（isolate:false，模块图与 worker 进程跨文件复用）；其余 → isolated project（每文件新进程，groupOrder 1 与 shared 组严格串行，vitest 4 分池调度契约见 `packages/runtime/vitest.config.ts` 文件头）」执行，入口命令不变（`pnpm test`）。准入判据四层：①静态零特征——七特征正则（vi.mock / vi.doMock / vi.resetModules / vi.useFakeTimers / vi.stubGlobal / process.env 直写 / globalThis 直写）全不命中；②非门控——集成门控（import integration-gate）与真机 live 门控（ENGINE_CONFORMANCE_LIVE）文件一律隔离，门控档执行语义只在隔离态验证过；③默认档 main 收集范围对齐——runtime 剔除 REAL_PI_TESTS / INTEGRATION_TESTS 成员，renderer 剔除 domain-map 默认档排除成员，防止同一文件被两个 project 双跑；④动态验证通过——零特征 ≠ 零污染（「正常 API 调用改写模块级单例」静态原理性漏判，core settings-store 实例），共享池实跑红过的文件出局进隔离池并登记 dynamicExclusions 附原因。维护契约：新测试文件默认落隔离池（漏登记无危害只是慢，方向安全）；池扩容 = `node scripts/check-zero-mock-pool.mjs --update` 重写登记表 → 已接线包各两轮全量动态验证（TAIJI_SKIP_REAL_PI=1 pnpm test 全绿 + junit 用例名与变更前基线守恒）→ 同 commit 提交；给池内文件引入 mock / 门控特征由机器检查 G3/G4 红灯拦截（健康度机器校验 = `scripts/check-zero-mock-pool.mjs`，G1-G7：结构 / 存在性 / 特征复扫 / 门控复扫 / 动态出场表 / 已接线包 config 消费方接线 / 未登记漂移提示）。**接线边界（同负载窗口交替 A/B 实证）**：包内零特征占比 ≥~50% 才有净收益（subagent-core 59% → 2.13x；core 1.55x）；占比 ~10% 时新增 project 的固定开销（第二个 vite server + 组串行化）反噬净慢 0.6~2.9s——runtime（62/104，2026-12-26 交替 A/B 实测负增益 +9.2%：D10 已让 main 全体 isolate:false 复用 worker/transform，独立 shared project 只再省 src 模块重求值 −0.72s，而第 5 个 vite server + project 边界 worker 换新固定开销 ≈ +2.1s；临界零特征文件数 ≈175）、renderer（18/160，已切 vmThreads 不再是选项）据此停在「已登记未接线」（登记表 `wired` 标记受 G6 检查约束，重新接线判据与 A/B 数据见登记表 `_meta` 与 `scripts/check-zero-mock-pool.mjs` POOL_PKGS 注释）；ui / mobile-renderer / electron-main 不登记（零特征文件过少，无提速对象）。
 
 **重型档的门控与载体登记维护契约**（SSOT = `packages/runtime/vitest.config.ts` 文件头维护契约 + [下方「集成测试门控约定」](#集成测试门控约定taiji_test_integration)）：真进程 / 真 IO 用例两种门控形态（用例级 `describe.skipIf` / 文件级 INTEGRATION_TESTS 登记）的选型、载体表登记义务见该节。漏登记（成员文件内存在未包裹用例却不在 INTEGRATION_UNGATED_CARRIERS）= 门控关闭时该文件不被收集、用例静默消失——机器检查 `scripts/check-integration-carriers.mjs`（pre-commit 以 runtime vitest.config.ts / `test-guard/` / runtime 测试文件任一 staged 触发；复用 `SKIP_CODE_RULES_CHECK` 开关）。
 
@@ -117,7 +117,7 @@ node scripts/verify-scheduler-e2e.cjs
 
 **env 语义**：`TAIJI_TEST_INTEGRATION` 取值 `1` / `true` 生效，其余（含未设置）为关闭。关闭 = 门控用例本地跳过；开启 = CI 或按改动范围触发时真跑。
 
-**E2E 档专属 env（TAIJI_E2E_UPDATER）**：`apps/electron/main/test/updater.test.ts` 的全部 mac 真链段（端到端 5 例 / 状态机中断注入 8 例 / 磁盘满 P10 1 例，共 14 例）不归集成门控——门控 = `TAIJI_E2E_UPDATER`（`1` / `true` 生效，env 读取与 skip 理由都在该测试文件内），CI 不设此 env（test-main job 只带 `TAIJI_TEST_INTEGRATION`，故这些段 CI 不跑），按 e2e-map `E2E-UPDATER-01` 触发或手动跑（run 命令 = 带 env 跑整个文件，见该条目）。同文件 linux mv 段（无 hdiutil 依赖、CI ubuntu 可跑）仍归 `TAIJI_TEST_INTEGRATION`（e2e-map `E2E-INTEG-53`），mock / 语法检查 / CLI 可用性段无门控照常跑。
+**E2E 档专属 env（TAIJI_E2E_UPDATER）**：`apps/electron/main/test/updater.e2e.test.ts`（独立 live 池，全量门禁可以 `--project '!live'` 排除）的全部 mac 真链段（端到端 5 例 / 状态机中断注入 7 例 / 磁盘满 P10 1 例，共 13 例）不归集成门控——门控 = `TAIJI_E2E_UPDATER`（`1` / `true` 生效，env 读取与 skip 理由都在该测试文件内），CI 不设此 env（test-main job 只带 `TAIJI_TEST_INTEGRATION`，故这些段 CI 不跑），按 e2e-map `E2E-UPDATER-01` 触发或手动跑（run 命令 = 带 env 跑整个文件，见该条目）。同被测模块的 linux mv 段（无 hdiutil 依赖、CI ubuntu 可跑）在 `updater.test.ts`，仍归 `TAIJI_TEST_INTEGRATION`（e2e-map `E2E-INTEG-53`）；该文件的 mock / 语法检查 / CLI 可用性段无门控照常跑。
 
 **helper 与 import 写法**（skip 理由注入 describe 名，显式可见、不静默消失）：
 
@@ -160,6 +160,15 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 
 常规 pr-cr-fix / dev-merge 流程不含本协议（e2e-map 在流程内只做 select-affected-e2e 披露，不执行命令）；CI 的 e2e-on-diff job 是 on-diff 规则命令的持续执行形态，但只覆盖当次 diff 命中的规则——战役批量改动的规则必须在收口点主动全量 dry-run，不等 CI 逐条撞。
 
+### 真实现测试（@real-impl 注解与按 diff 选择）
+
+真测（依赖真实 IO / 真进程 / 真端口 / 真挂钟，旧称集成门控组）在 runtime 以文件级注解接入：测试文件首行 `/** @real-impl src/..., src/... */` 声明被测实现（runtime 相对路径）；`node scripts/gen-real-tests-map.mjs` 汇总生成 `docs/testing/real-tests-map.json`（SSOT），`node scripts/check-real-tests-map.mjs` 校验（路径存在 / import 图内 / 隔离层反向覆盖 / 正向发现漏注解 / map 缺失 fail-fast / map 过期双向；动态 spawn 与隔离层无覆盖走脚本白名单）。`packages/runtime/vitest.config.ts` 据 map 将真测文件从默认档 main exclude，`pnpm test` 默认不收集真测文件。
+
+- **按 diff 选跑**：`node scripts/select-real-tests.mjs --base <ref>` 输出应跑真测清单（changed ∩ 实现 + 反向 import 闭包；ports/interfaces/vitest.config/test-guard/shared 变更兜底全选）。PR CI 由 `Select real tests (PR diff)` 步按 base 计算，写入 `TAIJI_TEST_INTEGRATION=1` + `TAIJI_REAL_TESTS_FILES` 选跑；`main` push 由 `test-runtime-real-fallback` job 全量兜底。
+- **全量真测**：`pnpm test:real`（runtime：`TAIJI_TEST_INTEGRATION=1 TAIJI_REAL_TESTS_ALL=1 TAIJI_SKIP_REAL_PI=1 node packages/runtime/scripts/vitest-run.mjs`）。
+- **混合文件拆分**：默认档 mock 用例与 gated 真测同文件时，必须拆出 `*.real.test.ts` 并各自注解；真测文件默认不收集，不再依赖文件内 `describe.skipIf` 跳过（同文件内小段用例级门控保留用于过渡）。
+- **变更义务**：新增真测 / 修改真实现后必须重生成 map 并过 check；pre-commit 已接入（staged 命中 runtime 测试 / config / 真测脚本 / map 时运行 check；改动 runtime 生产源码打印选择器提示）。
+
 ### 新写测试判据（单测层只测逻辑、高负载下也极快）
 
 > 原则（2026-10 用户裁决）：单元测试只测逻辑正确性，不保证性能；单测应尽量简单、耗时应极短；哪怕高负载下一个 case 也应极快。任何新用例落单测层前先过三档判据；过不了的按四通道处置。本节是判据的长期权威落点；写法级反例与整治史 git 可追溯，不再另设清单文档。
@@ -189,6 +198,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 - pre-commit `.githooks/check-test-extremes.mjs`：staged 测试文件命中「真子进程调用但未挂门控 / 显式 timeout ≥5s / waitFor 显式 timeout ≥1s / performance.now 断言」任一信号即红；合法例外（锁语义需真实 pid 判定、检查器黑盒自测等）登记在该脚本的 EXEMPT 表，逐条附理由。
 - 慢用例门禁 `scripts/check-slow-tests.mjs`（提交与 CI 两级）：CI 侧各 test job 在测试步骤后解析 junit（`test-results/vitest-junit.xml` 每次运行自动落盘），默认组任一用例 >2s 即红——e2e-map `E2E-INTEG-*` 规则登记的门控资产文件豁免（其耗时属集成组语义）；pre-commit 侧 `--if-fresh`（2f-6）只查本次 staged 测试文件所属包、且 junit 新鲜（mtime ≥ staged 文件，即改完真跑过）的包，junit 缺失或陈旧的包黄字跳过不拦。本地对账入口：`node scripts/check-slow-tests.mjs`（扫当前已落盘的全部 junit）。
 - 挂载文件域登记提示 `scripts/check-domain-map.mjs` 检查项 7（warn 级）：staged 新增 .test.ts 含挂载特征且未登记 domain-map 时提示自查——静态特征区分不了重型（须登记走域触发档）与轻量（合法留默认档，存量数百个），故只提示不拦。重型实测判据以 `domain-map.json meta.criterion` 为准（单用例 ≥300ms 或文件级 tests 段 ≥1s）；慢用例门禁的 >2s 是更靠后的结果红灯，不是重型迁入的唯一阈值。
+- 跨 realm 判型 `.githooks/check-realm-type-checks.mjs`（pre-commit，无独立 SKIP 开关）：`packages/renderer/src` 与 `packages/ui/src` 的源码与测试对 `ArrayBuffer` / TypedArray 族 / `File` / `Blob` / `ImageData` / `MessagePort` / `ReadableStream` 等跨 realm 敏感类型写 `instanceof` 即红——vmThreads 池每文件新 realm，宿主侧产物（happy-dom FileReader 等）对 VM 内建类 `instanceof` 恒 false；改法 = `Object.prototype.toString` 判型。realm 三规则（判型 / Window 只读访问器用 `vi.stubGlobal` / `structuredClone` 载荷物化）见 [实操手册「vm 池（vmThreads）与 realm 规则」节](testing/test-duration-optimization.md)，新写 renderer / ui 测试前必读。
 
 **派发纪律**：向 subagent 派发涉及写测试的任务时，提示词必须附带本节三档判据与门控写法要点（或直接指路本节），防新用例把极端形态带回单测层——项目 AGENTS.md 测试节已登记此要求。
 
@@ -200,8 +210,9 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
 | `docs/testing/domain-map.json` | 挂载渲染重型文件（挂载业务组件树，且满足 `meta.criterion`：单用例 ≥300ms 或文件级 tests 段 ≥1s） | 文件落默认档拖慢全量档 | `scripts/check-domain-map.mjs`（登记质量 + 新增挂载文件提示）；`scripts/check-slow-tests.mjs`（CI >2s 最终红灯）。轻量挂载文件合法留默认档，静态特征区分不了轻重，勿反向硬卡 |
 | `docs/testing/e2e-map.json` | 门控 / live / E2E 档资产（集成门控文件、真机验收用例、updater E2E 段等） | 触发式回归（select-affected-e2e）漏跑该资产 | `select-affected-e2e --check` + `scripts/validate-e2e-map.mjs` |
 | 所在包 `vitest.config.ts` 门控表 | 文件级集成组成员（INTEGRATION_TESTS）与门控关闭仍需收集的载体（INTEGRATION_UNGATED_CARRIERS）；real-pi 组成员（REAL_PI_TESTS） | 门控关闭时非门控用例静默不收集；或同一文件双执行 | `scripts/check-integration-carriers.mjs` + `scripts/check-vitest-guard.mjs` |
-| `docs/testing/zero-mock-pool.json` | 可选提速：已接线三包的零特征新文件（`--update` 入池） | 漏登只是慢（G7 warn），方向安全 | `scripts/check-zero-mock-pool.mjs` G7 |
+| `docs/testing/zero-mock-pool.json` | 可选提速：已接线包的零特征新文件（`--update` 入池） | 漏登只是慢（G7 warn），方向安全 | `scripts/check-zero-mock-pool.mjs` G7 |
 | `.githooks/` 各 EXEMPT 表 | 极端形态合法例外（锁语义需真实 pid、检查器黑盒自测等少数） | `check-test-extremes.mjs` pre-commit 红灯 | `.githooks/check-test-extremes.mjs` |
+| `.githooks/check-realm-type-checks.mjs` 的 `ALLOWLIST` | renderer / ui 源码与测试中确需对跨 realm 敏感类型 `instanceof` 的位置（逐条附理由） | pre-commit 红灯（vmThreads 池下该判定恒 false） | `.githooks/check-realm-type-checks.mjs` |
 
 修改既有测试文件同样过此表：把 mock / 门控特征引入零特征池内文件 = G3/G4 红灯，须先移出池；把挂载文件改重 = CI 慢用例门禁红灯，须登记 domain-map；文件改名 / 移动须同步全部登记处与 e2e-map 资产路径（全表磁盘校验拦悬空引用）。
 
@@ -297,7 +308,7 @@ it('首屏渲染：<页面> DOM 含关键交互元素', () => {
 | **v6 token 落地断言（A 层）** | design-tokens 原子值在组件层正确消费（class→`var()`），双轨验证：vitest 契约（注入等价 CSS 断言消费）+ chromium 真实（加载 JIT CSS 验 computed style）。破坏=token 未落地致颜色/间距/圆角错乱 | `v6-ui-refactor-test-infra S2-W1`（happy-dom `var()` 能力探测推翻预设）`[from: S2-W1]` | `packages/renderer/src/__tests__/v6-visual/tokens.test.ts` + `scripts/token-consume-check.mjs` |
 | **v6 像素 diff baseline（C 层）** | `e2e/visual-baselines/` baseline 快照对照（**git tracked**），visual-chromium project + `maxDiffPixelRatio:0.01` + `caret:'hide'`。破坏=可见像素级回归（布局错位/元素消失） | `v6-ui-refactor-test-infra S2-W3`（snapshotDir 是 project 直接属性非 use）`[from: S2-W3]` | `e2e/visual/*.spec.ts` + `e2e/visual-baselines/` |
 | **v6 选中态二分 D8（B 层 VLM）** | sidebar 选中项 bg-surface + 蓝字（D8 二分规则：列表项型），minimax-m3 VLM 对照 v6-master-spec 语义验证。破坏=选中态视觉不符 spec（选中项无背景/颜色错） | `v6-ui-refactor-test-infra S2-W2`（VLM 三段式 task 派发+schema 内嵌）`[from: S2-W2]` | `docs/testing/visual/vlm-prompt-template.md` + `.taiji-harness/visual/` |
-| **插件系统非 mock 端到端** | 隔离 runtime（tsx 源码形态）+ 真实插件文件 + 真实 WS：sandbox 激活 / toggle 往返 / built-in 插件发现 / onBeforeSendMessage hook 真实执行。破坏=插件真实加载路径回归（mock 层不可见的 F1-F4 类 bug） | `2026-08 插件系统 F1-F4`（测试金字塔底部全 mock、真实加载路径零覆盖） | `scripts/verify-plugin-e2e.sh`（挂 `validate-runtime-bundle.sh` 第 7 步，pre-commit 于 runtime src 变更触发）+ `packages/runtime/test/plugin-registry-bundle.test.ts` TC-1-09/10/11（built-in 扫描两形态）；手册 [docs/testing/03-runtime-extensions.md](docs/testing/03-runtime-extensions.md) §3（插件系统非 mock E2E） |
+| **插件系统非 mock 端到端** | 隔离 runtime（tsx 源码形态）+ 真实插件文件 + 真实 WS：sandbox 激活 / toggle 往返 / built-in 插件发现 / onBeforeSendMessage hook 真实执行。破坏=插件真实加载路径回归（mock 层不可见的 F1-F4 类 bug） | `2026-08 插件系统 F1-F4`（测试金字塔底部全 mock、真实加载路径零覆盖） | `scripts/verify-plugin-e2e.sh`（挂 `validate-runtime-bundle.sh` 第 7 步，pre-commit 于 runtime src 变更触发）+ `packages/runtime/src/services/plugin-service/__tests__/plugin.part13.real.test.ts` TC-1-09/10/11（built-in 扫描两形态）；手册 [docs/testing/03-runtime-extensions.md](docs/testing/03-runtime-extensions.md) §3（插件系统非 mock E2E） |
 | **流式 block 双轴尾部追踪 + 折叠头截短** | thinking 折叠预览/tool 折叠头在 streaming/running 中渲染尾部行窗口且 scrollLeft 钉右（`scrollLeft >= scrollWidth - clientWidth - 1`）、完成态回落静态摘要；折叠头路径 `…/末两段` 截短但展开态/copy 全量；preview 行高恒定（virtua 高度断言依赖）。破坏=流式预览死在开头/折叠头丢命令可见性/虚拟列表行高抖动 | `cw-2026-08-25-chat-visual-font-optimize`（实测发现：pi bash 部分输出无流式增量广播，tool 接入点按预案降级静态 argPath，thinking 链路钉尾 3/3）`[from: chat-visual-font-optimize (cw-2026-08-25) §D4]` | `packages/ui/src/features/chat/composables/__tests__/useTailScroll.test.ts`（9 用例：钉右/translateY/降级/未挂载）+ `packages/ui/src/features/chat/__tests__/block-suite.test.ts`（双态 DOM 断言）+ `markdown-extras.test.ts`（shortenForHeader/tailLines 规则） |
 | **等价性测试双轨** | live ≡ reload / broadcast ≡ get_state / 混沌注入收敛等不变量断言。CI 与 PR/merge 门禁只跑凭证无关子集（mock RPC / fixture 重放，`TAIJI_SKIP_REAL_PI=1` 双侧显式声明），真实 LLM turn 用例在开发阶段按改动范围跑（详见下方「等价性测试双轨」小节） | `2026-08-19 data-source-governance P1-P4` goal-audit 问题 1（CI 无 pi 凭证，push 后 test-runtime 预期红） | `packages/runtime/src/__tests__/equivalence/` 13 文件（skip 机制 SSOT = `real-pi-gate.ts` `REAL_PI_READY`，按需 import） |
 | **pi 语义检查探针族** | 静态直读 pi dist 断言私有语义契约（pattern 引擎匹配规则 / reasoning 两级门控 / RPC 响应侧 / steer drain 窗 / settled 复位序 / entry→context 映射），pi 升级语义漂移即红；配套 `check-pi-semantics.mjs` 版本门禁（四包一致 + verifiedWith 比对）与 `diff-probe-thinking.mjs` 档位对账。破坏=pi bump 后语义假设批量过期无人知（登记≠防御：8-20 登记观察项 8-27 照样出事的实证） | `2026-08-27 事故对`（subagent 派发 429/gc + 思考等级自动变关）`[from: pi-boundary-reliability U7]` | `packages/runtime/src/infra/pi/__tests__/pi-semantics-*.test.ts`（6 文件，凭证无关 CI 可跑）+ `scripts/check-pi-semantics.mjs`（pre-commit + CI）+ `scripts/diff-probe-thinking.mjs` |
@@ -541,7 +552,7 @@ pi 边界可靠性设计的测试范围落地（2026-08-27 事故对 → 四支�
 > 记录在案来源：subagent-sync-collect 一轮「满载 flake」模式族排查。共同根因：**等待机制自身触碰被等待方持有的共享资源，或用固定 sleep 硬等真实外部事件**——开发机低载下全绿，CPU 满载/高并行下成批 flake。三条规范防复发，适用所有涉及真实子进程/文件系统/跨进程协作的测试与代码。
 
 **规范 1（F2 观察者效应）：等待机制禁止触碰被等待方的共享资源**。测试/代码中等待另一个进程或异步操作就绪时，等待机制自身不得获取/写入被等待方持有的共享资源（锁、文件等）。典型反例：用「试探性获取同一把锁」去等子进程持锁——探测本身制造竞争，满载下持锁窗口被 CPU 抢占拉长 20-250 倍，等待目标反而被探测拖死。就绪信号必须走只读/独立通道：stdout 行握手、进程内事件、挂牌文件（只读自己创建的文件）、消息式 RPC。
-`[HISTORICAL]` 案例锚：D1a 跨进程锁观察者效应（`packages/runtime/test/test-extra4.test.ts` 探测自制造竞争）→ commit `44464689a` 改 stdout 握手 + pi-faithful 重试。
+`[HISTORICAL]` 案例锚：D1a 跨进程锁观察者效应（`packages/runtime/src/infra/pi/__tests__/pi-store.part4.real.test.ts` 探测自制造竞争）→ commit `44464689a` 改 stdout 握手 + pi-faithful 重试。
 
 **规范 2（F4 固定 sleep 硬等）：等待真实外部事件必须轮询 + deadline**。等待真实外部事件（子进程退出/reap、文件落盘、WS 消息、watcher 建立基线）禁止「固定 sleep N 后单次断言」——必须轮询 + deadline（25-50ms 间隔，deadline 按最慢合理路径给足 5-10s），达到期望状态即通过。负向断言（断言某事不发生）放在对应正向条件确认之后再断言。**与 §1「timer 测试用 fake timers、禁止真实等待」的分界**：纯内存 mock 的微任务排空走 fake timers，不受本规范约束；本规范只管真实外部事件（fake 不了，只能轮询等）。E2E mock 层同族规则（禁 `page.waitForTimeout` 固定值）见 [docs/testing/00-overview.md §6.1](docs/testing/00-overview.md)。
 `[HISTORICAL]` 生产侧同族案例：manifest fire-and-forget 写盘时序屏障 → commit `6dc9d20e9`（写盘完成设为 pre-ledger barrier，时序依赖显式化）。
@@ -563,7 +574,7 @@ pi 边界可靠性设计的测试范围落地（2026-08-27 事故对 → 四支�
 
 ## 测试耗时优化方法（现行）
 
-> 适用于全量档、重型档与日常档的继续提速。先固定执行档、测试范围和机器负载，再判断瓶颈；不得用缩小收集范围、删除用例或改变计时口径制造提速数字。当前实测基线见下节。
+> 适用于全量档、重型档与日常档的继续提速。先固定执行档、测试范围和机器负载，再判断瓶颈；不得用缩小收集范围、删除用例或改变计时口径制造提速数字。当前实测基线见下节。**各项手段的具体做法、机制落点与坑（runtime 已完成改造提炼）见 [docs/testing/test-duration-optimization.md](testing/test-duration-optimization.md)（实操手册），本节是方法论与判据层。**
 
 ### 测量口径：三个数字各回答一个问题
 
@@ -585,9 +596,9 @@ pi 边界可靠性设计的测试范围落地（2026-08-27 事故对 → 四支�
 
 - 机械合并断言或用例：每例固定开销只有约 0.05–0.15ms，不是主要成本。
 - 把 `beforeEach` 机械提升为 `beforeAll`：这些钩子通常承担真实隔离职责，不能为省时改变测试语义。
-- 全池或按功能域开启 `isolate:false`：失败组合不稳定，域相关性不等于可共享；唯一稳定准入粒度是零特征登记与动态验证。
+- 裸 `isolate:false` 跨文件共享模块图（全池或按功能域）：已证伪关闭——外置包原生 ESM 缓存跨文件存活，失败集随文件组合非确定涌现，域相关性不等于可共享。复用执行环境的两个许可形态：DOM 包 vmThreads（renderer 已接线；每文件新 realm，隔离语义成立；realm 规则与内存代价见实操手册「vm 池（vmThreads）与 realm 规则」节）、node 包零特征共享池（静态零特征登记 + 动态验证仍是唯一稳定准入粒度）。
 - 在零特征占比约 10% 的包新增 shared project：第二个 vite server 与组串行化的固定开销超过复用收益。
-- `NODE_COMPILE_CACHE`、`deps.optimizer`、`fsModuleCache` 等缓存或实验性优化：既有实验未形成可采纳收益，实验性持久缓存不再投入。
+- `NODE_COMPILE_CACHE`：既有实验未形成可采纳收益，不再投入。`fsModuleCache`：逐包 A/B、CPU 收益 ≥5% 条件采纳（2026-12-25 用户裁决推翻旧否决；CI 冷缓存不计收益，口径与各包登记见实操手册「fsModuleCache」节）。`deps.optimizer` 已在 renderer 以 ssr 形态接线（数据见该包 vitest.config.ts 注释），与 vm 池共存无 CPU 交互，不构成取舍。
 - 静态测算收益低于 0.1s 的包：不单独立项，优先处理长尾文件与重包。
 
 `[HISTORICAL]` 案例锚（扫描根锚错层）：zcode capabilities 零消费方检查的 `srcRoot` 上跳 5 级落到 **workspace 父目录**，实际扫所有兄弟 worktree 全部 .ts（3.1s 且耗时随兄弟 worktree 文件量漂移）；修正为本包 src 后 4ms。对照：renderer i18n 两个检查在 `__tests__/i18n` 子目录（深 2 层），5 级跳恰好落仓库根（正确）。规则：目录内 walk 扫描的根推导层数必须按「测试文件实际深度」核对，禁止从别包抄跳层数；改完用负向探针（植入消费点确认变红）验证检查仍有效。
@@ -628,7 +639,7 @@ node scripts/check-test-junit-parity.mjs --baseline <修改前结果目录> --cu
 
 **执行形态**：分域多 agent 并行（并发 ≤2，文件集互斥），主会话统一验证与分批提交；「做完再测」——合并阶段只跑单文件自检，全量验证统一在主会话做。测试文件增删/移动必须同步全部登记处：`docs/testing/e2e-map.json`（validate 全表校验资产存在性 + 新增文件防漏登记）、`.githooks/` 各登记表（STOCK / BLIND_WAIT_EXEMPT，注意活钩子与 `.githooks/` 两处副本）、文档内路径引用。e2e-map 的全表磁盘校验会拦截并行期的任何提交——分批提交统一推迟到全部落地后修完登记再执行。
 
-**性能优化方向判据**（已裁决的边界，勿重开）：模块桶 shim 只在桶每文件求值成本 > ~70ms 时值得做（reka 286ms ✓ / lucide 63.6ms ✗）；isolate:false 全池方向已关闭（DOM 驻留红不收敛）；**域级共享池已否定**——同域文件的相关性不等于可共享（isolate:false 失败配对随文件组合涌现，两轮失败集交集仅 31%），共享池唯一稳定准入粒度是静态零特征判据；**零特征池接线有占比门槛**——包内零特征占比 ~10% 时接线净慢 0.6~2.9s（project 固定开销 > 复用收益），重新接线判据见 zero-mock-pool 登记 `_meta`；**integration 门控组并入 main 同池混跑需双窗实证**（安静三轮 + 人为饱和加压 A/B，范例与安全前提 = `packages/runtime/vitest.config.ts` 文件头），无实证的新门控组默认串行尾组；transform 持久缓存类实验特性（fsModuleCache 等）不做（2026-10-28 用户裁决）；慢池拆分门槛见「测试耗时优化方法」节；静态省额 <0.1s 的包不立项（纯函数包装载本就快）。
+**性能优化方向判据**（已裁决的边界，勿重开）：模块桶 shim 只在桶每文件求值成本 > ~70ms 时值得做（reka 286ms ✓ / lucide 63.6ms ✗）；裸 isolate:false（threads 池共享模块图）已证伪关闭（外置包原生 ESM 缓存跨文件存活，红集非确定）——DOM 驻留包的复用形态 = vmThreads（renderer 已接线，realm 规则见实操手册「vm 池」节），node 包 = 零特征共享池；**域级共享池已否定**——同域文件的相关性不等于可共享（isolate:false 失败配对随文件组合涌现，两轮失败集交集仅 31%），共享池唯一稳定准入粒度是静态零特征判据；**零特征池接线有占比门槛**——包内零特征占比 ~10% 时接线净慢 0.6~2.9s（project 固定开销 > 复用收益），重新接线判据见 zero-mock-pool 登记 `_meta`；**integration 门控组并入 main 同池混跑需双窗实证**（安静三轮 + 人为饱和加压 A/B，范例与安全前提 = `packages/runtime/vitest.config.ts` 文件头），无实证的新门控组默认串行尾组；fsModuleCache 逐包 A/B CPU 收益 ≥5% 条件采纳（2026-12-25 用户裁决推翻 2026-10-28 否决；CI 冷缓存不计收益，口径与各包登记见实操手册「fsModuleCache」节）；慢池拆分门槛见「测试耗时优化方法」节；静态省额 <0.1s 的包不立项（纯函数包装载本就快）。
 
 ## 附录：taiji 领域测试点清单
 

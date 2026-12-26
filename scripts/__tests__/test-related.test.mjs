@@ -80,8 +80,8 @@ describe('groupByPackage：按包分组 + 去重 + 保序 + 跳过清单', () =>
 describe('loadFsPoolPaths：门控登记表（零用例可见化的判据源）', () => {
   it('含 runtime git-head-watcher 测试文件；非门控文件不在集合内', () => {
     const pool = loadFsPoolPaths()
-    expect(pool.has('packages/runtime/src/infra/system/git-head-watcher.test.ts')).toBe(true)
-    expect(pool.has('packages/runtime/src/services/git/git-state-service.test.ts')).toBe(false)
+    expect(pool.has('packages/runtime/src/infra/system/__tests__/watchers.real.test.ts')).toBe(true)
+    expect(pool.has('packages/runtime/src/services/git/__tests__/git.test.ts')).toBe(false)
   })
 })
 
@@ -95,10 +95,10 @@ describe('siblingTestCandidates：源文件 → 同名测试候选（门控零�
     expect(siblingTestCandidates('src/__tests__/foo.test.mjs')).toEqual(['src/__tests__/foo.test.mjs'])
     expect(siblingTestCandidates('src/a.spec.ts')).toEqual(['src/a.spec.ts'])
   })
-  it('git-head-watcher 源文件的同名测试在门控池（T9 的 warning 判据）', () => {
+  it('git-head-watcher 合并测试在门控池、git-state-service 测试不在（T9 的 warning 判据）', () => {
     const pool = loadFsPoolPaths()
-    expect(siblingTestCandidates('src/infra/system/git-head-watcher.ts').some((c) => pool.has(`packages/runtime/${c}`))).toBe(true)
-    expect(siblingTestCandidates('src/services/git/git-state-service.ts').some((c) => pool.has(`packages/runtime/${c}`))).toBe(false)
+    expect(pool.has('packages/runtime/src/infra/system/__tests__/watchers.real.test.ts')).toBe(true)
+    expect(pool.has('packages/runtime/src/services/git/__tests__/git.test.ts')).toBe(false)
   })
 })
 

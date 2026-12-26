@@ -27,8 +27,11 @@ if (cfg !== undefined) {
   const c: BridgeCfg = cfg
   let pickMode = false
   let pickHandler: ((ev: MouseEvent) => void) | null = null
+  let hoverHandler: ((ev: MouseEvent) => void) | null = null
+  let hoverEl: Element | null = null
   const highlightStyle = document.createElement('style')
-  highlightStyle.textContent = '[data-tj-highlight="1"]{outline:2px solid #6366f1 !important;outline-offset:2px !important}'
+  // 拾取态 affordance：data-tj-hover = hover 轮廓（与锚点高亮同色）；data-tj-picking = 全文档 crosshair 光标
+  highlightStyle.textContent = '[data-tj-highlight="1"],[data-tj-hover="1"]{outline:2px solid #6366f1 !important;outline-offset:2px !important}[data-tj-picking="1"],[data-tj-picking="1"] *{cursor:crosshair !important}'
   document.head.appendChild(highlightStyle)
 
   const post = (type: string, payload: unknown, extra?: Record<string, unknown>): void => {
@@ -157,17 +160,34 @@ if (cfg !== undefined) {
       document.removeEventListener('click', pickHandler, true)
       pickHandler = null
     }
+    if (hoverHandler) {
+      document.removeEventListener('mouseover', hoverHandler, true)
+      hoverHandler = null
+    }
+    if (hoverEl) {
+      hoverEl.removeAttribute('data-tj-hover')
+      hoverEl = null
+    }
+    document.documentElement.removeAttribute('data-tj-picking')
     if (!on) return
+    document.documentElement.setAttribute('data-tj-picking', '1')
+    hoverHandler = (ev: MouseEvent): void => {
+      if (!pickMode) return
+      if (hoverEl) hoverEl.removeAttribute('data-tj-hover')
+      const t = ev.target as Element | null
+      hoverEl = t !== null && t.nodeType === 1 ? t : null
+      if (hoverEl) hoverEl.setAttribute('data-tj-hover', '1')
+    }
+    document.addEventListener('mouseover', hoverHandler, true)
     pickHandler = (ev: MouseEvent): void => {
       if (!pickMode) return
       ev.preventDefault()
       ev.stopPropagation()
       const target = ev.target as Element | null
       if (!target || target.nodeType !== 1) return
+      // 先拆除再采集：hover 标记（data-tj-hover）不得混入 htmlHint 持久化锚点数据
+      setPickMode(false)
       const selection = anchorOf(target)
-      pickMode = false
-      if (pickHandler) document.removeEventListener('click', pickHandler, true)
-      pickHandler = null
       post('element-picked', { selection })
     }
     document.addEventListener('click', pickHandler, true)

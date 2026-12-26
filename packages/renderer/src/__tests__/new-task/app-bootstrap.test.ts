@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * App 启动编排集成测试（connection-datasync-ssot §6.4 终态语义；原「一次性编排 + 重连分支
  * 手写刷新」两套编排已被域同步器收敛，本文件锁定新语义）。

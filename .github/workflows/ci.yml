@@ -1,3 +1,6 @@
+# D1（真测按 diff 选择，PR 不常驻）：PR 事件下 runtime 真测由 select-real-tests
+# 按 diff 选中子集后注入（test-runtime job 的 Select real tests 步）；未选中时默认档
+# 只跑 T1 单测。main push 由 test-runtime-real-fallback 全量真测兜底。
 name: CI
 
 on:
@@ -249,6 +252,11 @@ jobs:
   # runner 分钟数总量不变（ubuntu 充足），build gate 语义保持（任一失败不启动 build）。
   # mac 完整 main tests（updater-script-integration 的 mac 专属用例）仍由 build.yml mac 平台跑，
   # 此处 test-main 只跑 ubuntu 上能跑的子集。
+  #
+  # D1（PR 不再常驻真测，按 diff 选择；main push 全量兜底）：test-runtime 的 Test 步
+  # 默认档只跑 T1 单测（runtime 默认档不收集真测）；PR 事件先经 select-real-tests 按
+  # diff 选中真测子集注入 TAIJI_REAL_TESTS_FILES（选中非空才开 TAIJI_TEST_INTEGRATION）；
+  # main 合并后由紧邻其后的 test-runtime-real-fallback 全量真测兜底（test:real）。
   test-runtime:
     # 2 分片：本地实测（2026-09-14，523 文件）suite time Top10 占 56%，rpc-client 家族
     # （真 spawn pi 进程 ~2.5s/case）主导；且 renderer 分片后 runtime（118s）会成为
@@ -264,7 +272,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          # fetch-depth: 0 供 Select real tests 步做 merge-base 计算（diff 选择需要历史）。
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
 
@@ -278,18 +287,40 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
 
+      # D1 新口径：PR 按 diff 选择真测（scripts/select-real-tests.mjs --base origin/<base>），
+      # 选中非空时把清单注入 TAIJI_REAL_TESTS_FILES 并打开集成门控；选 0 条则不开门控，
+      # 默认档只跑 T1。select-real-tests 失败即 step 失败（set -e 默认生效，不吞错）。
+      # main push 不走本步，由下方 test-runtime-real-fallback 全量兜底。
+      - name: Select real tests (PR diff)
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --no-tags origin "${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
+          SELECTED=$(node scripts/select-real-tests.mjs --base "origin/${{ github.event.pull_request.base.ref }}")
+          if [ -n "$SELECTED" ]; then
+            echo "TAIJI_TEST_INTEGRATION=1" >> "$GITHUB_ENV"
+            echo "TAIJI_REAL_TESTS_FILES<<EOF" >> "$GITHUB_ENV"
+            echo "$SELECTED" >> "$GITHUB_ENV"
+            echo "EOF" >> "$GITHUB_ENV"
+          fi
+
+      # 跨包集成真测（如 subagent-control.part2 真引擎往返）spawn pi-subagent-cli bin，
+      # dist-first 加载 dist/main.js——缺 dist 时 bin 回退 src/main.ts 走原生 type-stripping，
+      # 撞上 extension-protocol 无后缀相对导入 ERR_MODULE_NOT_FOUND。开真测门控时须先构建。
+      - name: Build pi-subagent-cli (real tests)
+        if: env.TAIJI_TEST_INTEGRATION == '1'
+        run: pnpm --filter @zhushanwen/pi-subagent-cli build
+
       - name: Test
         # 等价性基线双轨（TEST-STRATEGY.md §4）：CI 无 pi 凭证（属用户基础设施，不注入
         # secrets），显式声明本环境只跑凭证无关子集——真实 LLM turn 用例 skip 且理由
         # 注入 describe 名（探测机制 SSOT = equivalence/pi-fixture.ts REAL_PI_READY）。
-        # 集成测试门控（SSOT = test-guard/integration-gate.ts，约定见 TEST-STRATEGY.md
-        # 「集成测试门控约定」）：本地默认跳过的真进程 / 真 IO 用例在此显式启用——CI 是
-        # 它们的常驻执行环境。登记清单 = docs/testing/e2e-map.json 的 E2E-INTEG-* 规则
-        # （on-diff / L2 / serial）；执行形态 = packages/runtime vitest.config.ts 的
-        # integration project（串行尾组，主组完整结束后才开跑）。
+        # 真测门控（D1）：本步不再恒开 TAIJI_TEST_INTEGRATION——PR 由上方 Select real
+        # tests 按 diff 选中子集注入 TAIJI_REAL_TESTS_FILES（选中非空才开门控），未选中
+        # 时默认档只跑 T1 单测；main 合并后由 test-runtime-real-fallback 全量兜底。
+        # 真测登记清单 = docs/testing/real-tests-map.json；收集语义 = packages/runtime
+        # vitest.config.ts 的 integration / integration-serial project。
         env:
           TAIJI_SKIP_REAL_PI: '1'
-          TAIJI_TEST_INTEGRATION: '1'
         # [HISTORICAL] 勿改回 `run test -- --flags` 形态：pnpm@10 恢复 npm 式 `--` 透传后，
         # flag 落在 `--` 之后被 cac 当作文件过滤器，reporter/outputFile 全部静默失效
         # （2026-09-14 排查：junit 实际写 config 定义的 test-results/vitest-junit.xml，
@@ -307,6 +338,48 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-results-runtime-${{ matrix.shard-index }}
+          path: packages/runtime/test-results/vitest-junit.xml
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # D1 兜底：main 合并后全量真测（test:real 自带 TAIJI_TEST_INTEGRATION=1 +
+  # TAIJI_REAL_TESTS_ALL=1）。PR 事件不跑本 job（if 限 push main），不进 build.needs
+  # （避免 PR 时 skipped job 阻塞）；本 job 失败仍会使 workflow run 失败。
+  test-runtime-real-fallback:
+    name: Test (runtime real tests, full fallback)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build pi-subagent-cli
+        run: pnpm --filter @zhushanwen/pi-subagent-cli build
+
+      - name: Test runtime real tests (full fallback)
+        env:
+          TAIJI_SKIP_REAL_PI: '1'
+        run: pnpm --filter @taiji/runtime run test:real
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-runtime-real-fallback
           path: packages/runtime/test-results/vitest-junit.xml
           retention-days: 7
           if-no-files-found: ignore
@@ -353,6 +426,10 @@ jobs:
           # 真进程 / 真 IO 用例（renderer 侧如 esc 消费点全仓重扫护栏）在 CI 启用；
           # 登记清单 = docs/testing/e2e-map.json 的 E2E-INTEG-* 规则
           TAIJI_TEST_INTEGRATION: '1'
+          # vmThreads 池的 worker isolate 堆上限杠杆（见 packages/renderer/vitest.config.ts 注释 /
+          # docs/testing/test-duration-optimization.md §9）：exec 直调 vitest 绕过 package.json
+          # test 脚本的 NODE_OPTIONS 前缀，CI 必须显式注入。
+          NODE_OPTIONS: --max-old-space-size=6144
 
       - name: Slow-case gate (default track)
         # 判据 = docs/TEST-STRATEGY.md「新写测试判据」：默认组单用例 >2s 红；
@@ -640,7 +717,7 @@ jobs:
       - name: Test - scripts guards
         id: scripts-guards
         continue-on-error: true
-        run: pnpm exec vitest run scripts/__tests__/check-unsafe-stream-writes.test.mjs scripts/__tests__/check-core-dist-gate.test.mjs scripts/__tests__/gitcode-release-sync.test.mjs scripts/__tests__/check-publish-surface.test.mjs scripts/__tests__/check-layout-literals.test.mjs scripts/__tests__/check-provider-credential-reads.test.mjs scripts/__tests__/vue-rules-split-justified.test.mjs scripts/__tests__/check-subagent-service-boundary.test.mjs scripts/__tests__/check-subagent-core-value-cycles.test.mjs scripts/__tests__/check-global-slot-keys.test.mjs scripts/__tests__/check-record-write-surface.test.mjs scripts/__tests__/validate-constraints.test.mjs scripts/__tests__/check-thinking-levels.test.mjs scripts/__tests__/check-ci-vitest-targets.test.mjs scripts/__tests__/check-doc-symbol-drift.test.mjs scripts/__tests__/check-guide-contract-projection.test.mjs scripts/__tests__/check-infra-services-import.test.mjs scripts/__tests__/check-workflow-scripts.test.mjs scripts/__tests__/verify-scheduler-e2e.test.mjs scripts/__tests__/render-sampling-decisions.test.mjs scripts/__tests__/check-domain-type-path.test.mjs scripts/__tests__/check-capability-allowlist-sync.test.mjs scripts/__tests__/check-artifact-dir-formula-sync.test.mjs scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs scripts/__tests__/pi-env-admission-gate.test.mjs scripts/__tests__/merge-gate.test.mjs scripts/__tests__/merge-state.test.mjs scripts/__tests__/merge-sync.test.mjs scripts/__tests__/merge-wait-for-ci.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/merge-verify-ci-release.test.mjs scripts/__tests__/changeset-versionable.test.mjs scripts/__tests__/changeset-check.test.mjs scripts/__tests__/check-test-blind-wait.test.mjs scripts/__tests__/check-mock-cycle.test.mjs scripts/__tests__/check-prompt-outposts.test.mjs scripts/__tests__/check-pi-subtree-shared-imports.test.mjs scripts/__tests__/probe-registry.test.mjs scripts/__tests__/check-repo-literal.test.mjs scripts/__tests__/quality-gates.test.mjs scripts/__tests__/check-test-extremes.test.mjs scripts/__tests__/cross-branch-overlap.test.mjs scripts/__tests__/zcode-session-db-cleanup.test.mjs scripts/__tests__/check-test-suite-wiring.test.mjs scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/check-slow-tests.test.mjs scripts/__tests__/check-test-results.test.mjs scripts/__tests__/check-test-junit-parity.test.mjs scripts/__tests__/check-testid-parity.test.mjs scripts/__tests__/check-test-typecheck-coverage.test.mjs scripts/__tests__/check-shared-module-admission.test.mjs scripts/__tests__/check-system-notice-contract.test.mjs scripts/__tests__/run-affected-e2e-ci.test.mjs scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs scripts/__tests__/validate-e2e-map.test.mjs scripts/__tests__/check-ci-gate-parity.test.mjs scripts/__tests__/run-unit-tests.test.mjs scripts/__tests__/gate-scope-map.test.mjs scripts/__tests__/gate-receipts.test.mjs scripts/__tests__/workflow-cli-base-contract.test.mjs scripts/__tests__/registry-anchor.test.mjs scripts/__tests__/install-scripts.test.mjs scripts/__tests__/orphan-process-scan.test.mjs scripts/__tests__/check-host-strip-env-keys-sync.test.mjs scripts/__tests__/test-file-patterns.test.mjs scripts/__tests__/strip-comments.test.mjs scripts/__tests__/test-related.test.mjs scripts/__tests__/check-artifact-contract.test.mjs scripts/__tests__/check-log-level-ssot.test.mjs
+        run: pnpm exec vitest run scripts/__tests__/check-unsafe-stream-writes.test.mjs scripts/__tests__/check-core-dist-gate.test.mjs scripts/__tests__/gitcode-release-sync.test.mjs scripts/__tests__/check-publish-surface.test.mjs scripts/__tests__/check-layout-literals.test.mjs scripts/__tests__/check-provider-credential-reads.test.mjs scripts/__tests__/vue-rules-split-justified.test.mjs scripts/__tests__/check-subagent-service-boundary.test.mjs scripts/__tests__/check-subagent-core-value-cycles.test.mjs scripts/__tests__/check-global-slot-keys.test.mjs scripts/__tests__/check-record-write-surface.test.mjs scripts/__tests__/validate-constraints.test.mjs scripts/__tests__/check-thinking-levels.test.mjs scripts/__tests__/check-ci-vitest-targets.test.mjs scripts/__tests__/check-doc-symbol-drift.test.mjs scripts/__tests__/check-guide-contract-projection.test.mjs scripts/__tests__/check-infra-services-import.test.mjs scripts/__tests__/check-workflow-scripts.test.mjs scripts/__tests__/verify-scheduler-e2e.test.mjs scripts/__tests__/render-sampling-decisions.test.mjs scripts/__tests__/check-domain-type-path.test.mjs scripts/__tests__/check-capability-allowlist-sync.test.mjs scripts/__tests__/check-artifact-dir-formula-sync.test.mjs scripts/__tests__/check-posix-resolve-mirror-sync.test.mjs scripts/__tests__/pi-env-admission-gate.test.mjs scripts/__tests__/merge-gate.test.mjs scripts/__tests__/merge-state.test.mjs scripts/__tests__/merge-sync.test.mjs scripts/__tests__/merge-wait-for-ci.test.mjs scripts/__tests__/merge-release.test.mjs scripts/__tests__/merge-verify-ci-release.test.mjs scripts/__tests__/changeset-versionable.test.mjs scripts/__tests__/changeset-check.test.mjs scripts/__tests__/check-test-blind-wait.test.mjs scripts/__tests__/check-mock-cycle.test.mjs scripts/__tests__/check-prompt-outposts.test.mjs scripts/__tests__/check-pi-subtree-shared-imports.test.mjs scripts/__tests__/probe-registry.test.mjs scripts/__tests__/check-repo-literal.test.mjs scripts/__tests__/quality-gates.test.mjs scripts/__tests__/check-test-extremes.test.mjs scripts/__tests__/cross-branch-overlap.test.mjs scripts/__tests__/zcode-session-db-cleanup.test.mjs scripts/__tests__/check-test-suite-wiring.test.mjs scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/check-slow-tests.test.mjs scripts/__tests__/check-test-results.test.mjs scripts/__tests__/check-test-junit-parity.test.mjs scripts/__tests__/check-testid-parity.test.mjs scripts/__tests__/check-test-typecheck-coverage.test.mjs scripts/__tests__/check-shared-module-admission.test.mjs scripts/__tests__/check-system-notice-contract.test.mjs scripts/__tests__/run-affected-e2e-ci.test.mjs scripts/__tests__/test-growth-gate.test.mjs scripts/__tests__/integration-fs-pool-scan.test.mjs scripts/__tests__/run-domain-tests.test.mjs scripts/__tests__/validate-e2e-map.test.mjs scripts/__tests__/check-ci-gate-parity.test.mjs scripts/__tests__/run-unit-tests.test.mjs scripts/__tests__/gate-scope-map.test.mjs scripts/__tests__/gate-receipts.test.mjs scripts/__tests__/workflow-cli-base-contract.test.mjs scripts/__tests__/registry-anchor.test.mjs scripts/__tests__/install-scripts.test.mjs scripts/__tests__/orphan-process-scan.test.mjs scripts/__tests__/check-host-strip-env-keys-sync.test.mjs scripts/__tests__/test-file-patterns.test.mjs scripts/__tests__/strip-comments.test.mjs scripts/__tests__/test-related.test.mjs scripts/__tests__/check-artifact-contract.test.mjs scripts/__tests__/check-log-level-ssot.test.mjs
 
       # 解掩蔽（同 lint job 聚合语义）：五个测试/门步骤并列暴露，任一非 success
       #（含 skipped）由聚合步骤判红。
@@ -1112,6 +1189,7 @@ jobs:
           node scripts/check-domain-slices.mjs
           node scripts/check-zero-mock-pool.mjs
           node scripts/check-integration-carriers.mjs
+          node scripts/check-real-tests-map.mjs
 
       # zcode-session-source bun 驱动双跑（D3 源级双跑，session-reader-shared-core U5，
       # 与 pre-commit 2h 段同源直调）：pi 扩展宿主是编译版 bun 二进制，bun:sqlite 是

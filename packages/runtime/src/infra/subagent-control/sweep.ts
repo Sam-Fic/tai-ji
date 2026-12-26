@@ -119,7 +119,7 @@ type EnginePidFileRecord = {
  * pid 原子写残片形态（`<...>.pid.tmp-<writerPid>-<hex>`，writeEnginePidFileAtomically
  * 中断产物）。返回写者 pid；不匹配该形态返回 null。
  */
-const PID_TMP_FRAGMENT_RE = /\.pid\.tmp-(\d+)-[0-9a-f]+$/
+const PID_TMP_FRAGMENT_RE = /\.pid\.tmp[_-](\d+)-[0-9a-f]+$/
 
 function pidTmpFragmentWriterPid(file: string): number | null {
   const m = PID_TMP_FRAGMENT_RE.exec(file)

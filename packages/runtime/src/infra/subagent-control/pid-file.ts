@@ -5,17 +5,8 @@
  * 不依赖通道状态机。
  */
 import { randomBytes } from 'node:crypto'
-import {
-  chmodSync,
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from 'node:fs'
+import { ensureDir, atomicWrite } from '../../utils/fs-utils.js'
+import { chmodSync } from 'node:fs'
 import { toErrorMessage } from '../../utils/errors.js'
 
 /** control 目录/文件权限（D4：run/ 0700，pid 文件 0600）。 */
@@ -30,7 +21,7 @@ const PID_TMP_RANDOM_BYTES = 6
  * 失败 fail-fast：权限面是 socket 的认证边界，早发现优于降级。
  */
 export function ensurePrivateControlDir(dir: string): void {
-  mkdirSync(dir, { recursive: true, mode: CONTROL_DIR_MODE })
+  ensureDir(dir, { mode: CONTROL_DIR_MODE })
   if (process.platform === 'win32') return
   try {
     chmodSync(dir, CONTROL_DIR_MODE)
@@ -48,32 +39,12 @@ export function ensurePrivateControlDir(dir: string): void {
  * 处理无法恢复引擎 pid 锚点。失败清理 tmp 后上抛（调用方只 warn，不阻塞 spawn）。
  */
 export function writeEnginePidFileAtomically(pidFile: string, payload: Record<string, unknown>): void {
-  const tmpFile = `${pidFile}.tmp-${String(process.pid)}-${randomBytes(PID_TMP_RANDOM_BYTES).toString('hex')}`
   const data = Buffer.from(JSON.stringify(payload), 'utf8')
-  let fd: number | null = null
-  try {
-    fd = openSync(tmpFile, 'wx', CONTROL_PID_FILE_MODE)
-    writeSync(fd, data)
-    // 可选 fsync：保证 rename 前内容已落盘（掉电形态下的原子性完整性）
-    fsyncSync(fd)
-    closeSync(fd)
-    fd = null
-    renameSync(tmpFile, pidFile)
-  } catch (e) {
-    if (fd !== null) {
-      try {
-        closeSync(fd)
-      // eslint-disable-next-line taste/no-silent-catch -- 清理路径不叠加异常（原始错误在下方 throw）
-      } catch {
-        // 忽略：原始错误在下方 throw
-      }
-    }
-    try {
-      if (existsSync(tmpFile)) unlinkSync(tmpFile)
-    // eslint-disable-next-line taste/no-silent-catch -- tmp 残片不影响 rename 语义（唯一随机后缀不复用）
-    } catch {
-      // 忽略：tmp 残片不影响 rename 语义
-    }
-    throw e
-  }
+  // fsync：保证 rename 前内容已落盘（掉电形态下的原子性完整性）；tmp 失败清理由 atomicWrite 承担
+  atomicWrite(pidFile, data, {
+    uniqueSuffix: `${String(process.pid)}-${randomBytes(PID_TMP_RANDOM_BYTES).toString('hex')}`,
+    mode: CONTROL_PID_FILE_MODE,
+    fsync: true,
+    exclusive: true,
+  })
 }

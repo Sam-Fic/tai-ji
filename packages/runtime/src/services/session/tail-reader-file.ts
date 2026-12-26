@@ -1,4 +1,5 @@
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, statSync } from 'node:fs'
+import { stripBom } from '../../utils/bom.js'
 import { HISTORY_BUDGET, type ConfirmedEntry } from '@taiji/shared'
 
 export const TAIL_READ_INLINE_MAX_BYTES = 262144
@@ -7,7 +8,6 @@ const LOG_IDENTITY_READ_BYTES = 4096
 /** 初始化畸形行 warn 的行号列举上限（超出以省略号收尾，不逐行刷屏）。 */
 const INIT_WARN_MAX_ORDINALS = 20
 const NEWLINE_BYTE = 0x0a
-const UTF8_BOM = '\uFEFF'
 const LOG_IDENTITY_BUFFER = Buffer.alloc(LOG_IDENTITY_READ_BYTES)
 let TAIL_READ_BUFFER: Buffer | undefined
 /**
@@ -120,11 +120,6 @@ function readFullyFromFd(fd: number, fileSize: number, want: number = fileSize):
  */
 export function readRegularFileSync(filePath: string): string {
   return withRegularFileFd(filePath, (fd, fileSize) => readFullyFromFd(fd, fileSize).toString('utf8'))
-}
-
-/** 剥离 UTF-8 BOM（B5-4）：带 BOM 的会话文件首行必须仍能建立日志身份。 */
-function stripUtf8Bom(text: string): string {
-  return text.startsWith(UTF8_BOM) ? text.slice(UTF8_BOM.length) : text
 }
 
 export function rememberRecentLine(lines: TailLine[], line: TailLine): void {
@@ -376,7 +371,7 @@ export function initializeTailFile(
   // 路径被 FIFO/设备/目录占位时抛 TailNotRegularFileError 走初始化失败降级出口，绝不阻塞读。
   const buffer = withRegularFileFd(filePath, (fd, fileSize) => readFullyFromFd(fd, fileSize)) // PRUNE-B5-1-FD-GUARD
   const completeEnd = buffer.lastIndexOf(NEWLINE_BYTE) + 1
-  const lines = stripUtf8Bom(buffer.subarray(0, completeEnd).toString('utf8')).split('\n')
+  const lines = stripBom(buffer.subarray(0, completeEnd).toString('utf8')).split('\n')
   if (lines.at(-1) === '') lines.pop()
   const acc = createTailScanAccumulator()
   // 全量静默扫描（filelog R10/R11）：无论是否携带待确认帧，初始化都做同一件事——读 header
@@ -421,7 +416,7 @@ export function readTailFileIdentityInfo(filePath: string | undefined): TailIden
     return withRegularFileFd(filePath, (fd) => {
       const buffer = LOG_IDENTITY_BUFFER
       const bytesRead = readSync(fd, buffer, 0, buffer.length, 0)
-      const headerText = stripUtf8Bom(buffer.toString('utf8', 0, bytesRead)) // PRUNE-B5-4-BOM-GUARD
+      const headerText = stripBom(buffer.toString('utf8', 0, bytesRead)) // PRUNE-B5-4-BOM-GUARD
       if (bytesRead === buffer.length && !headerText.includes('\n')) {
         console.warn(`[tail-reader] identity header may be truncated path=${filePath}`)
       }
@@ -487,7 +482,7 @@ export function readTailFileEntries(
     // 只读 cursor 前缀段（快照窗口 = 游标前的文件前缀，filelog 设计）。
     const buffer = withRegularFileFd(filePath, (fd, fileSize) =>
       readFullyFromFd(fd, fileSize, cursor > 0 ? Math.min(fileSize, cursor) : 0))
-    text = stripUtf8Bom(buffer.toString('utf8'))
+    text = stripBom(buffer.toString('utf8'))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: [] }
     const reason = error instanceof TailNotRegularFileError ? error.message : String(error)

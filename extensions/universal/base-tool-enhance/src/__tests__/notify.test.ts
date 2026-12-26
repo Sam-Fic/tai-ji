@@ -245,6 +245,37 @@ describe("register emit (data flow ⑤)", () => {
 		// 引用未注入（测试/极早期窗口）：emit 通路 no-op，spawn 本体不受影响
 		expect(spawned.ok).toBe(true);
 	});
+
+	it("[pending-hold] detached task (blocking:false) skips pending:register emit entirely", () => {
+		const pi = createMockPi();
+		attach(pi);
+		const spawned = spawnBackgroundTask({
+			command: "pnpm run dev",
+			cwd: process.cwd(),
+			dataDir: DATA_DIR,
+			sessionId: SESSION_ID,
+			blocking: false,
+		});
+		if (!spawned.ok) throw new Error(spawned.error);
+
+		// detached = 不进 pending 体系：无 register emit（引擎收割门不计数），
+		// spawn 本体照常（task_id / registry / bash_output 管理面不受影响）
+		expect(spawned.task.blocking).toBe(false);
+		expect(pi.events.emit).not.toHaveBeenCalledWith("pending:register", expect.anything());
+	});
+});
+
+// ── [pending-hold] detached 任务：exit 边沿跳过 pending/通知层（register 侧未登记，
+//    unregister 无意义、完成通知无消费者；bash_output 管理面照常）──
+
+describe("detached task exit edge (pending-hold)", () => {
+	it("handleTaskExit on blocking:false task: no unregister emit, no port submission, no injection", () => {
+		const host = attachPort();
+		handleTaskExit(finalizedTask({ blocking: false }));
+
+		expect(host.appendEntry).not.toHaveBeenCalled();
+		expect(host.sendMessage).not.toHaveBeenCalled();
+	});
 });
 
 describe("exit-edge notification via delivery port (⑧⑨, unified-delivery wave 3)", () => {

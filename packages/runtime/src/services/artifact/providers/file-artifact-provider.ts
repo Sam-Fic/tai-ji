@@ -6,10 +6,12 @@
  * 一律 discovered；内容变化 changed；manifest 变化 reconfigured；消失 removed。
  * reconcile 只产完整差集或显式错误（无阈值降级）；每会话顺序执行（Promise 链）。
  */
-import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
+import { walkFiles } from '../../../utils/fs-walk.js'
+import { ensureDir, atomicWrite } from '../../../utils/fs-utils.js'
 
 import {
   computeContentDigest,
@@ -57,26 +59,14 @@ const defaultFs: ArtifactProviderFs = {
   },
   async walkFiles(root) {
     if (!existsSync(root)) return []
-    const out: string[] = []
-    const walk = (dir: string): void => {
-      for (const ent of readdirSync(dir, { withFileTypes: true })) {
-        const p = join(dir, ent.name)
-        if (ent.isSymbolicLink()) continue
-        if (ent.isDirectory()) walk(p)
-        else if (ent.isFile()) out.push(p)
-      }
-    }
-    walk(root)
-    return out
+    return walkFiles(root)
   },
   async readFile(absPath) {
     return new Uint8Array(await readFile(absPath))
   },
   async writeFileAtomic(absPath, content) {
-    mkdirSync(dirname(absPath), { recursive: true })
-    const tmp = `${absPath}.${process.pid}-${randomUUID()}.tmp`
-    writeFileSync(tmp, content, 'utf8')
-    renameSync(tmp, absPath)
+    ensureDir(dirname(absPath))
+    atomicWrite(absPath, content)
   },
   lstat: (absPath) => lstatSync(absPath),
   readdir: (dir) => readdirSync(dir),
