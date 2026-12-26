@@ -123,7 +123,7 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 2. 交替配对（关 / 开 / 关 / 开），CPU 口径（§1.4），热缓存轮 = 预跑一轮后的第二轮起；两轮全绿 + junit 用例守恒。
 3. **CI 冷缓存不计入收益**：CI 每轮无缓存持久化，首跑付全价还多付写缓存，CI 收益 ≈ 0；fsModuleCache 只优化本地重复跑。收益 <5% 或只在家用热缓存成立的包不接。
 
-**extensions 不接的原因**：`extensions:test` 逐包独立 vitest 进程，单包实测 −17% CPU（transform −78%，缓存 83 MB），但 CI 每轮冷缓存重付 → CI 收益 ≈ 0，本地收益要按包各维护一份缓存；不为 extensions 单独立项。
+**extensions 不接的原因**：CI 每轮冷缓存重付 → CI 收益 ≈ 0，本地收益要按包各维护一份缓存；不为 extensions 单独立项（`extensions:test` 已合并为单次 multi-project 调用，transform 开销已随调用合并大幅摊薄）。
 
 **各包登记**（未填 = 该包未做 A/B，不接；填了「接」的包 config 必须带 `experimental.fsModuleCache: true`）：
 
