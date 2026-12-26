@@ -12,7 +12,7 @@
 | `artifact-toolbar` | ArtifactToolbar | 工具栏槽 |
 | `artifact-toolbar-title` | ArtifactToolbar | 当前产物标题 / artifactId |
 | `artifact-switch-button` / `artifact-switch-menu` / `artifact-switch-item-<artifactId>` | ArtifactToolbar | 产物切换清单 |
-| `artifact-comment-mode` | ArtifactToolbar | 评论模式开关（桥未协商时禁用） |
+| `artifact-comment-mode` | ArtifactToolbar | 评论模式开关（激活 = accent 实底变体可辨；开启期间持续拾取，拾取成功自动重新武装；桥未协商时禁用 + title 解释） |
 | `artifact-send-button` | ArtifactToolbar | 「发送给 agent」（deliver） |
 | `artifact-refresh-button` | ArtifactToolbar | 刷新（重导航新 loadId） |
 | `artifact-diagnostics-error` | ArtifactToolbar | 对账失败诊断「自动刷新失败，可手动重拉」 |
@@ -46,6 +46,7 @@
 | `artifact-thread-reason-<threadId>` | ArtifactCommentPanel | 投递原因（ThreadView.deliveryReason 非空时徽标旁 muted 小字） |
 | `artifact-thread-locate-<threadId>` | ArtifactCommentPanel | 线程卡定位命中区（可定位线程卡点击 emit locate → Pane 调渲染器 highlight；孤儿 / lost 线程不启用） |
 | `artifact-execute-error` | ArtifactCommentPanel | comment.execute 错误条（code + recover；用户再次 execute 或成功后清除） |
+| `artifact-pick-error` | ArtifactCommentPanel | 拾取未知失败错误条（原因码；成功拾取 / 切模式 / 切产物时清除；控制流类拒绝不经此呈现） |
 | `artifact-thread-unanswered-<threadId>` | ArtifactCommentPanel | 「agent 未响应」标注（pendingResponse × turnEndedAfterDelivery） |
 | `artifact-anchor-badge-<threadId>` | ArtifactCommentPanel | 锚点呈现文案（如「基于旧版本」） |
 | `artifact-thread-anchor-<threadId>` / `artifact-thread-body-<threadId>` | ArtifactCommentPanel | 锚点摘要 / 正文 |

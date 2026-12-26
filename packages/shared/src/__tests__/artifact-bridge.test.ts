@@ -238,25 +238,41 @@ describe('artifact-bridge 运行时桥脚本（bridge.ts × DOM 桩）', () => {
     onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'highlight', payload: {} } })
   })
 
-  it('render-anchors：非法选择器按 lost 处理；pick-mode 启用后点击产出 element-picked', async () => {
+  it('render-anchors：非法选择器按 lost 处理；pick-mode 启用后点击产出 element-picked（拾取态 crosshair + hover 轮廓 + 统一拆除）', async () => {
     const posted: unknown[] = []
     const parent = { postMessage: (msg: unknown) => { posted.push(msg) } }
     const chatListeners = new Map<string, (ev: unknown) => void>()
     const winListeners = new Map<string, (ev: unknown) => void>()
     const leaf = makeEl('leaf')
+    const sibling = makeEl('sibling')
     const parentEl = makeEl('parent')
     leaf.parentElement = parentEl as unknown as null
-    parentEl.children = [leaf, makeEl('sibling')]
+    parentEl.children = [leaf, sibling]
+    const leafAttrs = new Map<string, string>()
+    leaf.setAttribute = (name: string, value: string) => { leafAttrs.set(name, value) }
+    leaf.removeAttribute = (name: string) => { leafAttrs.delete(name) }
+    // outerHTML 随属性动态变化（仿真实 DOM）：锁定 hover 标记不得混入采集的 htmlHint
+    Object.defineProperty(leaf, 'outerHTML', {
+      get: () => (leafAttrs.has('data-tj-hover') ? '<div data-tj-hover="1">leaf</div>' : '<div>leaf</div>'),
+    })
+    const siblingAttrs = new Map<string, string>()
+    sibling.setAttribute = (name: string, value: string) => { siblingAttrs.set(name, value) }
+    sibling.removeAttribute = (name: string) => { siblingAttrs.delete(name) }
+    const docAttrs = new Map<string, string>()
     const documentStub = {
       currentScript: { getAttribute: (name: string) => (name === 'data-tj-bridge' ? JSON.stringify(CONFIG) : null) },
       readyState: 'complete',
       head: { appendChild: () => {} },
       body: { scrollHeight: 10, offsetHeight: 10 },
-      documentElement: { scrollHeight: 10 },
+      documentElement: {
+        scrollHeight: 10,
+        setAttribute: (name: string, value: string) => { docAttrs.set(name, value) },
+        removeAttribute: (name: string) => { docAttrs.delete(name) },
+      },
       createElement: () => ({ textContent: '' }),
       querySelector: (sel: string) => { if (sel === '###') throw new Error('bad selector'); return null },
       querySelectorAll: (sel: string) => (sel === '###' ? (() => { throw new Error('bad selector') })() : []),
-      addEventListener: (type: string, fn: (ev: unknown) => void) => { if (type === 'click') chatListeners.set(type, fn) },
+      addEventListener: (type: string, fn: (ev: unknown) => void) => { chatListeners.set(type, fn) },
       removeEventListener: (type: string) => { chatListeners.delete(type) },
     }
     const windowStub = {
@@ -271,6 +287,17 @@ describe('artifact-bridge 运行时桥脚本（bridge.ts × DOM 桩）', () => {
     const resolved = posted.find((p) => (p as { type?: string }).type === 'anchors-resolved') as { payload: { results: Array<{ match: string }> } }
     expect(resolved.payload.results[0]!.match).toBe('lost')
     onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'pick-mode', payload: { enabled: true } } })
+    // 拾取态 affordance：全文档 crosshair 标记 + hover 轮廓（随 hover 目标迁移）
+    expect(docAttrs.get('data-tj-picking')).toBe('1')
+    const hover = chatListeners.get('mouseover')!
+    expect(hover).toBeDefined()
+    hover({ target: leaf })
+    expect(leafAttrs.get('data-tj-hover')).toBe('1')
+    hover({ target: sibling })
+    expect(leafAttrs.has('data-tj-hover')).toBe(false)
+    expect(siblingAttrs.get('data-tj-hover')).toBe('1')
+    hover({ target: leaf })
+    expect(siblingAttrs.has('data-tj-hover')).toBe(false)
     const click = chatListeners.get('click')!
     expect(click).toBeDefined()
     click({ preventDefault: () => {}, stopPropagation: () => {}, target: leaf })
@@ -278,8 +305,20 @@ describe('artifact-bridge 运行时桥脚本（bridge.ts × DOM 桩）', () => {
     expect(picked.payload.selection.anchorId).toMatch(/^el-/)
     expect(picked.payload.selection.anchor.selector).toContain(':nth-of-type(1)')
     expect(picked.payload.selection.anchor.text).toBe('leaf')
-    // 关闭 pick-mode 不抛错且移除监听
+    // 先拆除再采集：hover 标记不得混入持久化锚点数据（must-fix 回归锁定）
+    expect((picked.payload.selection.anchor as { htmlHint?: string }).htmlHint).not.toContain('data-tj-hover')
+    // 拾取完成统一拆除：click/hover 监听 + 拾取态标记全清
+    expect(docAttrs.has('data-tj-picking')).toBe(false)
+    expect(leafAttrs.has('data-tj-hover')).toBe(false)
+    expect(chatListeners.has('click')).toBe(false)
+    expect(chatListeners.has('mouseover')).toBe(false)
+    // 再启用 → 关闭：同样不抛错且全量拆除
+    onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'pick-mode', payload: { enabled: true } } })
+    expect(docAttrs.get('data-tj-picking')).toBe('1')
     onMessage({ source: parent, data: { protocol: 1, ...CONFIG, type: 'pick-mode', payload: { enabled: false } } })
+    expect(docAttrs.has('data-tj-picking')).toBe(false)
+    expect(chatListeners.has('click')).toBe(false)
+    expect(chatListeners.has('mouseover')).toBe(false)
   })
 
   it('bridge cfg 非法 JSON / postMessage 抛错 / ResizeObserver 装配均不抛', async () => {
