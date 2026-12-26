@@ -5032,6 +5032,7 @@
         "scripts/select-affected-domain.mjs",
         "scripts/check-domain-slices.mjs",
         "scripts/run-domain-tests.mjs",
+        "scripts/__tests__/run-domain-tests.test.mjs",
         "docs/testing/domain-slices/**"
       ],
       "layer": "L1",
@@ -5051,6 +5052,10 @@
         {
           "kind": "spec",
           "ref": "scripts/__tests__/check-domain-slices.test.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/run-domain-tests.test.mjs"
         },
         {
           "kind": "spec",
@@ -5087,7 +5092,7 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/check-domain-slices.mjs && pnpm exec vitest run scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs",
+      "run": "node scripts/check-domain-slices.mjs && pnpm exec vitest run scripts/__tests__/select-affected-domain.test.mjs scripts/__tests__/check-domain-slices.test.mjs scripts/__tests__/run-domain-tests.test.mjs",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#测试执行四档",
       "note": "Wave4 批 A（引擎）。域注册清单漂移由 check-domain-slices 拦（pre-commit 2f-4 接线随批 D）；批 B/C/D 按 .tmp/round6/wave4-batchA-report.md §4 填写规范登记域文件。"
