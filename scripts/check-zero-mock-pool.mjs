@@ -6,8 +6,8 @@
  * 共享池（isolate:false，模块图与 worker 进程跨文件复用）；其余文件 → 隔离池
  * （isolate:true，每文件新进程）」分池执行。subagent-core / core / zcode-subagent-cli /
  * shared / subagent-engine-sdk 五包已接线（config 消费本表）；runtime / renderer 两包
- * 「已登记未接线」（候选清单与判据在册、config 不消费——A/B 实证接线为净负收益，占比与
- * 依据见 POOL_PKGS 注释）。共享池的准入判据是文件不含 mock / 共享可变状态硬特征——本脚本是该判据的唯一派生实现
+ * 「已登记未接线」（候选清单与判据在册、config 不消费——占比与依据见 POOL_PKGS 注释）。
+ * 共享池的准入判据是文件不含 mock / 共享可变状态硬特征——本脚本是该判据的唯一派生实现
  * （登记表只存结果，判据逻辑只在此处）。
  *
  * 四层判据（与 reeval 同源）：
@@ -19,12 +19,13 @@
  *      （ENGINE_CONFORMANCE_LIVE）文件一律不进池：其真实执行只发生在门控档，
  *      共享态语义从未验证，门控开启时也保持与分池前完全一致的隔离执行；
  *   3. main 收集范围对齐——共享池只从「默认档 main/isolated project 实际收集的文件」里
- *      选：runtime 剔除其 config 登记的 REAL_PI_TESTS + INTEGRATION_TESTS 成员
- *      （real-pi 尾组与门控组文件；后者多数另有门控标记，但 real-pi 成员的门控在
+ *      选：runtime 剔除其 config 登记的 REAL_PI_TESTS + INTEGRATION_TESTS 成员、
+ *      real-tests-map.json 真测文件（main 的 exclude 同源）与 integration-fs-pool.json
+ *      成员（工厂 guardProjectSetup 默认档注入的 exclude；real-pi 成员的门控在
  *      fixture 内部、文件文本扫不出——session-manager-full-e2e 实例），renderer 剔除
  *      domain-map.json 登记的默认档排除文件（挂载渲染重型测试，默认档本就不收集，
- *      误入池 = 默认档凭空多跑文件）。漏剔 = 同文件被 shared 与 real-pi/integration
- *      双收集，用例双跑；
+ *      误入池 = 默认档凭空多跑文件；真测成员误入池 = 门控档被 shared 与 integration
+ *      双收集）。漏剔 = 同文件被两个 project 双收集，用例双跑；
  *   4. 动态出场登记（registry 的 dynamicExclusions 表）——静态零特征但共享池实跑红过的
  *      文件出局进隔离池，附原因；池成员变更后必须重跑两轮全量动态验证（全绿 + junit
  *      用例名守恒）才能提交。
@@ -57,14 +58,20 @@ const ROOT = path.resolve(SCRIPT_DIR, '..')
 const REGISTRY_PATH = path.join(ROOT, 'docs', 'testing', 'zero-mock-pool.json')
 
 /** 池化包清单：name = 仓库包目录名（登记表键）；scanDirs = 该包默认档收集的测试目录；
- *  wired = 是否接线进该包 vitest.config 的 shared project（默认 true）。
- *  runtime/renderer 两包为「已登记未接线」：候选清单与判据在册（判据 3 的 config/domain
- *  对齐解析照常维护），但 2026-10-28 A/B 实证接线为净负收益（runtime forks +0.9~1.3s /
- *  renderer forks +0.6~2.5s / renderer threads +2.9s，双 vite server 固定开销 + 组串行化
- *  > fork 复用收益；根因 = 零特征占比过低——runtime 25/235、renderer 10/113，对照
- *  subagent-core 115/194 实证 2.13x），故 config 不接线（G6 只查 wired 包）。
- *  重新接线判据：零特征文件占比显著上升（域测试改造 / mock 清理后）或 vitest project
- *  固定开销下降时，按 docs/TEST-STRATEGY.md「测试耗时优化方法」的同负载 A/B 方法重测。 */
+ *  wired 缺省 = true（接线进该包 vitest.config 的 shared project）；显式 wired:false = 已登记未接线。
+ *  runtime / renderer 两包为「已登记未接线」：候选清单与判据在册（判据 3 的 config/domain 对齐
+ *  解析照常维护），但 config 不接线（G6 只查 wired 包）——
+ *  - runtime：2026-10-28 首测净负（25/235、forks +0.9~1.3s）；2026-12-26 零特征占比升至 62/104 后
+ *    按「shared isolate:false 无复位 + main 同 groupOrder 0 同池（worker 按 project 绑定互不串用）、
+ *    main 保留 D10 isolate:false + 每文件复位」形态重测：模块图复用只再省 src 模块重复求值
+ *    （62 文件子集 −0.72 CPU-s），D10 已吃掉 worker / transform 复用大头；project 边界固定开销
+ *    （第 5 个 vite server + 3 次 worker 换新）≈ +2.1 CPU-s，清 TAIJI_* 直拉 vitest 交替 5 对全负
+ *    （before 7.81–9.47 vs after 9.28–10.76 CPU-s，中位 +9.2%；全绿 + junit parity 零差异）。
+ *  - renderer：2026-10-28 A/B 实证接线为净负收益（forks +0.6~2.5s / threads +2.9s，双 vite server
+ *    固定开销 + 组串行化 > fork 复用收益；根因 = 零特征占比过低），且已切 vmThreads，零特征池
+ *    对其不再是选项。
+ *  重新接线判据：零特征文件数增长到 project 固定开销可摊（runtime ≈175 文件量级）或 vitest
+ *  project 固定开销下降时，按 docs/TEST-STRATEGY.md「测试耗时优化方法」的同负载 A/B 方法重测。 */
 const POOL_PKGS = [
   { name: 'subagent-core', scanDirs: ['src'] },
   { name: 'core', scanDirs: ['src'] },
@@ -184,9 +191,9 @@ function collectTestFiles(pkg) {
 
 /**
  * 判据 3（main 收集范围对齐）：返回该包默认档 main/isolated project 不收集的文件集合
- * （包内相对路径）——这些文件天然不是共享池候选（runtime 的 real-pi 尾组与集成门控组
- * 登记成员 / renderer 的 domain-map 默认档排除成员）。漏剔会导致同文件被 shared 与
- * real-pi/integration project 双收集（用例双跑），或默认档凭空多跑文件。
+ * （包内相对路径）——这些文件天然不是共享池候选（runtime 的 real-pi 尾组 / 集成门控组 /
+ * 真测 / fs-pool 登记成员 / renderer 的 domain-map 默认档排除成员）。漏剔会导致同文件被
+ * shared 与 real-pi/integration project 双收集（用例双跑），或默认档凭空多跑文件。
  */
 function mainPoolExcludes(pkg) {
   if (pkg.name === 'runtime') {
@@ -211,6 +218,19 @@ function mainPoolExcludes(pkg) {
       }
       out.push(...items)
     }
+    // 真测文件（main 的 exclude 同样并入 REAL_TEST_FILES）：默认档不被任何 project 收集，
+    // 门控档由 integration project 收集——误入池 = 门控档 shared 与 integration 双收集。
+    const realMap = JSON.parse(readFileSync(path.join(ROOT, 'docs/testing/real-tests-map.json'), 'utf-8'))
+    for (const entry of realMap.files ?? []) {
+      const testFile = entry?.testFile
+      if (typeof testFile === 'string' && testFile.startsWith('packages/runtime/')) {
+        out.push(testFile.slice('packages/runtime/'.length))
+      }
+    }
+    // fs-pool 成员（与 shared / subagent-engine-sdk 分支同款）：默认档被工厂 guardProjectSetup
+    // 注入的 exclude 排除，门控档须保持隔离执行。
+    const fsPool = JSON.parse(readFileSync(path.join(ROOT, 'test-guard/integration-fs-pool.json'), 'utf-8'))
+    out.push(...(fsPool.packages?.['packages/runtime'] ?? []))
     return new Set(out)
   }
   if (pkg.name === 'renderer') {

@@ -77,6 +77,14 @@ import { INTEGRATION_TESTS_ENABLED } from '../../test-guard/integration-gate.ts'
  * 10 逻辑核可承载（加压实证见调度契约段）。
  *
  * 维护契约：
+ * - 零特征共享池（docs/testing/zero-mock-pool.json 的 runtime 段，62/104 零特征）**不接线**（2026-12-26
+ *   实证）：D10 已让 main 全体 isolate:false 复用 worker / transform 缓存，独立 shared project 只能再省
+ *   src 模块重复求值（62 文件子集 A/B −0.72 CPU-s，import −15~19%），而 project 边界固定开销（第 5 个
+ *   vite server + shared→main 边界 3 次 worker 换新各付一次引导）≈ +2.1 CPU-s；清 TAIJI_* 直拉 vitest
+ *   交替 5 对全负（before 7.81–9.47 vs after 9.28–10.76 CPU-s，中位 +0.78s / +9.2%，全部 104 文件 /
+ *   3450 用例绿、junit parity 零差异、动态出场 0）。接线形态本身成立（shared isolate:false 无复位 +
+ *   main 同 groupOrder 0 同池，worker 按 project 绑定互不串用），重新接线判据 = 零特征文件数增长到固定
+ *   开销可摊（≈175 文件量级）或 vitest project 固定开销下降；登记与判据见 check-zero-mock-pool.mjs。
  * - 新增「真实 pi + 真实 LLM turn」的 equivalence 测试 → 文件路径同步加入 REAL_PI_TESTS
  *   （漏加会落回 main 满并行组，复发饿死超时）；纯 mock / fixture 重放用例不加。
  * - 新增「真进程 / 真 IO / 真实挂钟窗口」的集成用例 → 两种形态二选一：① 整文件都是真测
