@@ -19,13 +19,14 @@
  *      （ENGINE_CONFORMANCE_LIVE）文件一律不进池：其真实执行只发生在门控档，
  *      共享态语义从未验证，门控开启时也保持与分池前完全一致的隔离执行；
  *   3. main 收集范围对齐——共享池只从「默认档 main/isolated project 实际收集的文件」里
- *      选：runtime 剔除其 config 登记的 REAL_PI_TESTS + INTEGRATION_TESTS 成员、
- *      real-tests-map.json 真测文件（main 的 exclude 同源）与 integration-fs-pool.json
- *      成员（工厂 guardProjectSetup 默认档注入的 exclude；real-pi 成员的门控在
- *      fixture 内部、文件文本扫不出——session-manager-full-e2e 实例），renderer 剔除
- *      domain-map.json 登记的默认档排除文件（挂载渲染重型测试，默认档本就不收集，
- *      误入池 = 默认档凭空多跑文件；真测成员误入池 = 门控档被 shared 与 integration
- *      双收集）。漏剔 = 同文件被两个 project 双收集，用例双跑；
+ *      选：所有登记包统一剔除 integration-fs-pool.json 成员（工厂 guardProjectSetup
+ *      默认档注入的 exclude，门控档清空后文件须保持隔离执行），runtime 另剔除其 config
+ *      登记的 REAL_PI_TESTS + INTEGRATION_TESTS 成员与 real-tests-map.json 真测文件
+ *      （main 的 exclude 同源；real-pi 成员的门控在 fixture 内部、文件文本扫不出——
+ *      session-manager-full-e2e 实例），renderer 另剔除 domain-map.json 登记的默认档
+ *      排除文件（挂载渲染重型测试，默认档本就不收集，误入池 = 默认档凭空多跑文件；
+ *      真测成员误入池 = 门控档被 shared 与 integration 双收集）。漏剔 = 同文件被两个
+ *      project 双收集，用例双跑；
  *   4. 动态出场登记（registry 的 dynamicExclusions 表）——静态零特征但共享池实跑红过的
  *      文件出局进隔离池，附原因；池成员变更后必须重跑两轮全量动态验证（全绿 + junit
  *      用例名守恒）才能提交。
@@ -247,18 +248,14 @@ function mainPoolExcludes(pkg) {
     }
     return out
   }
-  if (pkg.name === 'shared' || pkg.name === 'subagent-engine-sdk') {
-    // 判据 3 的 fs-pool 对齐（2026-12 W3 接线起对本两包生效）：integration-fs-pool.json
-    // 登记成员（真文件系统协作测试，门控 TAIJI_TEST_INTEGRATION）默认档被
-    // guardProjectSetup 的 FS_POOL_EXCLUDE 排除——默认档不收集的文件不是共享池候选：
-    // 漏剔 = 池清单死条目；门控档 FS_POOL_EXCLUDE 清空后它会落进 isolate:false 共享态
-    // 执行，违背判据 2「门控文件保持隔离执行」。已接线三包（subagent-core/core/
-    // zcode-subagent-cli）与 fs-pool 的存量交集是同族缺口（门控关闭时为死条目、无害），
-    // 未在本接线批次收编——统一收编须按维护契约给三包补两轮动态验证，另行任务处理。
-    const map = JSON.parse(readFileSync(path.join(ROOT, 'test-guard/integration-fs-pool.json'), 'utf-8'))
-    return new Set(map.packages?.[`packages/${pkg.name}`] ?? [])
-  }
-  return new Set()
+  // 判据 3 的 fs-pool 对齐（全部登记包统一生效）：integration-fs-pool.json 登记成员
+  // （真文件系统协作测试，门控 TAIJI_TEST_INTEGRATION）默认档被 guardProjectSetup 的
+  // FS_POOL_EXCLUDE 排除——默认档不收集的文件不是共享池候选：漏剔 = 池清单死条目；
+  // 门控档 FS_POOL_EXCLUDE 清空后它会落进 isolate:false 共享态执行，违背判据 2
+  // 「门控文件保持隔离执行」。五包已接线包（subagent-core / core / zcode-subagent-cli /
+  // shared / subagent-engine-sdk）统一走本分支对齐。
+  const map = JSON.parse(readFileSync(path.join(ROOT, 'test-guard/integration-fs-pool.json'), 'utf-8'))
+  return new Set(map.packages?.[`packages/${pkg.name}`] ?? [])
 }
 
 /**
