@@ -22,7 +22,11 @@ export default taijiTestConfig({
     // worker 继承；`poolOptions.vmThreads.execArgv` 被 Node 拒绝、`memoryLimit` 按 heapUsed 判定
     // 不触发回收——两者都不要写进这里）。realm 分裂（每文件新 realm）的测试写法规则见实操手册
     // docs/testing/test-duration-optimization.md「vm 池 realm 规则」。
-    pool: 'vmThreads',
+    // coverage 运行（--coverage 标记 → isCoverageRun）回退 threads 池：覆盖插桩把每文件内存
+    // 推过 worker isolate 默认 4288 MB 堆上限（--maxWorkers=3 下实测 Worker exited unexpectedly，
+    // quality-gates coverage-gate 红）；coverage 是降载场景不追求极限速度，回退它是唯一不改
+    // 堆上限的修法（vmThreads 内存杠杆只有进程级 NODE_OPTIONS，见上）。
+    pool: isCoverageRun ? 'threads' : 'vmThreads',
     // 默认档排除挂载渲染重型测试（round6 Wave2 范围收缩）：清单来自
     // docs/testing/domain-map.json 单一权威源（本模块只派生，不持清单），
     // 域触发档（TAIJI_TEST_DOMAIN 由 scripts/run-domain-tests.mjs 设置）不排除，
