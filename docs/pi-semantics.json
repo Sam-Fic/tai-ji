@@ -2624,5 +2624,22 @@
       "note": "镜像对拍探针：infra/pi/prompt-template.ts 的 parseCommandArgs / substituteArgs 逐输入对拍 node_modules 实装 dist/core/prompt-templates.js（pi 升级改占位符词表或引号解析即红）；/skill: 展开格式 golden 另见 pi-semantics-skill-expansion-golden.test.ts（PS-24）"
     },
     "verifiedWith": "1.8.0"
+  },
+  {
+    "id": "PS-120",
+    "claim": "pi RPC 模式把 session 事件全量原样转发 stdout：rpc-mode rebindSession 内 session.subscribe((event) => output(toJsonEvent(event)))——订阅先于 bindExtensions（session_start 处理器 append 的 entry 事件也达客户端）；toJsonEvent 对非 message_update 事件原样透传。扩展 appendEntry（ExtensionContext API）同步 appendCustomEntry 落盘后 _emit({type:'entry_appended', entry})——因此扩展写的 custom entry（含 pending:register/unregister）以 entry_appended 事件形态出现在引擎侧 stdout pump 可消费的事件流上。taiji 消费：pi-subagent-cli 引擎收割门（pending-hold）以 entry_appended(pending:register/unregister) 维护 bash 后台任务在册集合，裁决 agent_settled 后是否挂起收割——该转发语义是收割门正确性承重面，pi 升级若改变 RPC 转发词表/过滤（如过滤 custom entry 或 entry_appended 事件）则挂起门静默失效（退化为旧「settle 即收割」行为，通知丢失回归）",
+    "piAnchor": [
+      {
+        "pkg": "pi-coding-agent",
+        "distPath": "dist/modes/rpc/rpc-mode.js",
+        "symbol": "rebindSession 的 session.subscribe 转发",
+        "note": "pi@1.8.0（node_modules 实装亲读）：:240 output(toJsonEvent(event))；:237 注释「Subscribe before binding so events emitted by session_start handlers reach the client」；toJsonEvent = dist/modes/json-event.js（非 message_update 原样返回）；appendEntry → entry_appended 实装 = dist/core/agent-session.js:2919-2925"
+      }
+    ],
+    "guard": {
+      "type": "observe",
+      "note": "收割门承重面观察位：pi-subagent-cli spawn-run-pump applyPendingEntryEvent 消费 entry_appended(pending:*) 维护 bashPendingTaskIds（单测 run-spawn.test.ts pending-hold 组锁定事件→集合→收割门全链）；pi 升级若改变 RPC stdout 转发词表（过滤 custom entry 或 entry_appended 事件），挂起门静默失效退化为旧 settle 即收割行为——升级重验项 = protocol-bin-e2e + run-spawn pending-hold 组"
+    },
+    "verifiedWith": "1.8.0"
   }
 ]

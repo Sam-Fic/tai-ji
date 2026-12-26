@@ -827,6 +827,37 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     expect(result.turns).toBe(1);
   });
 
+  it("[pending-hold] held 窗口内宿主 abort → 终态 failure + 取消停因（不翻 success）", async () => {
+    const h = makeStubHarness({
+      getStateData: { ...SUCCESS_IDENTITY },
+      onPrompt: (child) => {
+        child.writeStdoutLine({
+          type: "entry_appended",
+          entry: { id: "e1", type: "custom", customType: "pending:register", data: { id: "bt-abort", type: "bash", name: "pnpm test", registeredAt: 1, sessionId: "s1" } },
+        });
+        emitMinimalRound(child);
+      },
+    });
+
+    const controller = new AbortController();
+    const runPromise = runSpawnOnce(baseParams(h, { signal: controller.signal }), callbacksOf(h));
+    const child = await nextFakeChild();
+    await waitFor(() => h.events.some((e) => e.type === "message_end"));
+    await new Promise((r) => setTimeout(r, 30)); // settle 处理窗口（挂起生效）
+
+    // 挂起窗口内宿主停止：signal 置位 + 杀链收敛（真实链 = abort 监听 SIGTERM→
+    // SIGKILL；stub 下直接 kill 模拟杀链后果，close (null, SIGKILL) →
+    // endedCleanly 遗留 true 的归 0 短路 + resolveTerminalErrorFact 的 held 修正）
+    controller.abort();
+    child.kill("SIGKILL");
+    const result = await runPromise;
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBeDefined();
+    expect(result.engineStopReason).toBe("aborted");
+    expect(result.failure).toMatchObject({ class: "user", kind: "cancelled" });
+  });
+
   it("[sessionFile 发起即已知] fresh run 的 params.sessionFile → --session <path> 显式路径 + outcome 直接携带", async () => {
     const explicit = "/tmp/fake-sessions/sa-fresh-1.jsonl";
     const h = makeStubHarness({
@@ -1455,7 +1486,10 @@ describe("subagent-observability 判定链事实化（§3.3.1 验收）", () => 
       retryable: false,
       budget: { used: 1, limit: 1 },
     });
-    expect(result.error).toContain("137");
+    // [pending-hold] 预算耗尽文案改走专用支（可操作指引替代裸 137 退出码——budget
+    // 数值已在 failure.budget 结构化承载）；held 窗拉长后 budgetExhausted 公式门拦截
+    // endedCleanly 遗留 true 的伪成功
+    expect(result.error).toContain("turn budget exhausted");
   });
 
   // ── [kill-chain-architecture §3.3] 杀链失败语义：杀不死的子进程 ──

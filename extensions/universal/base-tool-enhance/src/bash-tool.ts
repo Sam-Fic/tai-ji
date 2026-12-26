@@ -103,7 +103,7 @@ const enhancedBashSchema = Type.Object({
 	detached: Type.Optional(
 		Type.Boolean({
 			description:
-				"With background: true: start the task detached — completion is NOT notified and it does not hold the agent round open (the engine will not wait for it before finishing the round). Use for servers/watchers whose completion nobody awaits; check progress on demand with bash_output. Default false (the task blocks the round until it finishes).",
+				"With background: true: start the task detached — completion is NOT notified and it does not hold the agent round open (the engine will not wait for it before finishing the round). Use for servers/watchers whose completion nobody awaits; check progress on demand with bash_output. Lifecycle: it is killed on graceful host shutdown, but may survive as an orphan if the host is force-killed — it is not a daemon you can rely on. Default false (the task blocks the round until it finishes).",
 		}),
 	),
 });
@@ -244,11 +244,16 @@ function forcedBackgroundReply(
 		undefined,
 		config.backgroundTimeoutSeconds ?? undefined,
 	);
-	// [pending-hold] 阻塞分类：内置 longrun 组（dev server / watch / tail -f——命令语义
-	// 上无自然退出点，完成无人等）= detached，不阻塞子代理回合收割；test 组与配置
-	// 追加组（要结果的命令）= 阻塞。组的语义边界在 force-patterns.ts 文件头，分类
-	// 不新增配置键。
-	const blocking = forceMatch.source !== "builtin-longrun";
+	// [pending-hold] 阻塞分类（与首条命中解耦）：内置 longrun 组（dev server / watch /
+	// tail -f——命令语义上无自然退出点，完成无人等）= detached；test 组 = 阻塞。
+	// 重叠命中修正（CR F-3）：longrun 先命中但 project/user 正则也命中时，配置方
+	// 「要结果」的追加意图优先于内置 detached 分类（合并序只影响命中报告，分类另判）。
+	const blocking =
+		forceMatch.source !== "builtin-longrun" ||
+		matchForceBackground(
+			args.command,
+			compileForcePatterns(config.forceBackgroundPatterns, true, loadProjectForcePatterns(ctx.cwd)),
+		) !== undefined;
 	const notes = [
 		`Forced to background: command matched force-background whitelist ${describeForceMatch(forceMatch)}.`,
 		...(blocking

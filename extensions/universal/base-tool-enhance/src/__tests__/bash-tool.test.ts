@@ -978,6 +978,33 @@ describe("G3-1 护栏接线：白名单 / 项目配置 / 截断管道 / sleep �
 		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
 	});
 
+	it("[pending-hold] sleep 轮询拦截：显式 detached 任务（blocking:false）不算可等待——任意命令形态均排除", async () => {
+		setupFactory();
+		// 自定义服务命令不命中内置 longrun 正则——blocking 字段是权威判据
+		const task = makeSpawnedTask("python server.py").task as { blocking?: boolean };
+		task.blocking = false;
+		registerSpawnedTask(task);
+		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
+		const tool = createBashOverrideToolDefinition();
+		await tool.execute("t-g31-sleep-detached", { command: "sleep 30" }, undefined, undefined, createCtx() as never);
+
+		expect(officialExecuteMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("[pending-hold] sleep 轮询拦截：blocking 任务在册仍拒绝 sleep 轮询（过滤只放行 detached）", async () => {
+		setupFactory();
+		const task = makeSpawnedTask("pnpm test") as { task: { blocking?: boolean } };
+		task.task.blocking = true;
+		registerSpawnedTask(task.task);
+		officialExecuteMock.mockResolvedValue({ content: [], details: undefined });
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute("t-g31-sleep-blocking", { command: "sleep 30" }, undefined, undefined, createCtx() as never);
+
+		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+		expect(text).toContain("Rejected");
+	});
+
 	it("sleep 轮询拦截：读其他文件的就绪循环放行", async () => {
 		setupFactory();
 		registerSpawnedTask({ ...makeSpawnedTask("npm run build").task });

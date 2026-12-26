@@ -15,6 +15,7 @@ import { getLogger, pumpNdjsonLines } from "@zhushanwen/subagent-engine-sdk";
 import { unregisterActiveChild } from "./active-children.ts";
 import { dispatchControlResponse } from "./control-responses.ts";
 import { toErrorMessage } from "./error-message.ts";
+import { classifyPendingEntryEvent } from "@zhushanwen/extension-protocol";
 import { extractGetStateFields, type GetStateResult } from "./get-state-handshake.ts";
 import type { PromptAckTracker, PromptAckResult } from "./prompt-ack.ts";
 import type { RawMirrorWriter } from "./raw-mirror.ts";
@@ -391,13 +392,12 @@ interface PendingEntryEventSlice {
 /**
  * [pending-hold] entry_appended → bash 域后台任务在册集合维护。
  *
- * 落盘唯一写点 = pending-notifications safeAppendEntry（EventBus listener 白名单重组）：
- *   - pending:register   data = { id, type: "bash", name, registeredAt, sessionId }
- *   - pending:unregister data = { id, reason, status }
- *
- * 分域判据 = register data.type === "bash"：base-tool-enhance 是唯一 bash 域 emit 方；
- * workflow/session/subagent 债权条目不入集合（它们故意长期在途，阻塞收割会永挂）。
- * unregister 不分域按 id 删（bash 任务 id 前缀 bt- 与其他域无碰撞；他域 id 删除是 no-op）。
+ * customType 分流与 id/type 提取收编协议单点 classifyPendingEntryEvent
+ * （extension-protocol pending-entries——映射段收敛决策禁消费方本地复制）；
+ * 分域判据（type === "bash"）是引擎侧消费策略：base-tool-enhance 是唯一 bash 域
+ * emit 方，workflow/session/subagent 债权条目不入集合（它们故意长期在途，阻塞
+ * 收割会永挂）。unregister 不分域按 id 删（bash 任务 id 前缀 bt- 与其他域无碰撞；
+ * 他域 id 删除是 no-op）。
  * 集合的写侧时序事实：扩展 appendEntry 同步入账先于完成通知投递（pending-reconcile
  * 文件头实证），本拦截层看到 unregister 时集合先清、完成 steer 后到——收割门在下一轮
  * settle 处重查，不依赖事件顺序。
@@ -405,18 +405,13 @@ interface PendingEntryEventSlice {
 function applyPendingEntryEvent(set: Set<string>, event: SdkEvent): void {
   const { entry } = event as PendingEntryEventSlice;
   if (entry === undefined || typeof entry !== "object") return;
-  if (typeof entry.customType !== "string") return;
-  const data = entry.data;
-  if (typeof data !== "object" || data === null) return;
-  const record = data as Record<string, unknown>;
-  if (typeof record.id !== "string") return;
-  if (entry.customType === "pending:register") {
-    if (record.type === "bash") set.add(record.id);
+  const view = classifyPendingEntryEvent(entry);
+  if (view === undefined) return;
+  if (view.kind === "register") {
+    if (view.type === "bash") set.add(view.id);
     return;
   }
-  if (entry.customType === "pending:unregister") {
-    set.delete(record.id);
-  }
+  set.delete(view.id);
 }
 
 /** 镜像上报：子进程退出态（core childStateChanged 数据源；pid 缺失不上报）。 */

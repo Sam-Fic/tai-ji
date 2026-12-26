@@ -78,6 +78,7 @@ import {
 	BACKGROUND_TASK_ID_PREFIX,
 	collectActivePendingIds,
 	mapReasonToStatus,
+	scanPendingEntries,
 } from "@zhushanwen/extension-protocol";
 import { isPidAlive } from "@zhushanwen/extension-protocol/background-task";
 import { collectDeliveryLoggedIds, getDeliveryPort, isReconcileNotifyCandidate, readSessionFileEntries, type ReconcileNotifyFacts } from "@zhushanwen/pi-delivery-port";
@@ -302,7 +303,18 @@ function deliverReapNotifications(
 	}
 	const delivered = collectDeliveredTaskIds(factEntries);
 	const deliveryLogged = collectDeliveryLoggedIds(factEntries);
+	// [pending-hold] detached 排除位（痕迹判据，终判层——预检粗筛保持 registry-only，
+	// 不改「无粗筛候选不读 session 文件」的短路设计）：合法补投候选（rejected 重提 /
+	// 孤儿收殓）在 spawn 时都写过 pending:register 落盘条目；detached 任务两侧皆无
+	// （emitPendingRegister/handleTaskExit 双侧早退）——有痕迹可查时「无 register
+	// 痕迹即排除」结构性挡掉 detached，无需把 blocking 分类序列化进 registry 契约。
+	// 痕迹不可知的边界（factEntries 空数组 = 磁盘读失败 EACCES / 文件不存在 ENOENT）
+	// 与 delivered 痕迹判据同取宽松方向（放行补投），不在降级窗内扩排除面；
+	// factEntries 非空而扫不出 register = 确定性无痕迹（detached 全程不写 register，
+	// 会话内其余消息行在场）→ 排除。方向基线：漏补投优于重复投。
+	const registered = collectRegisteredTaskIds(factEntries);
 	for (const entry of candidates) {
+		if (factEntries.length > 0 && !registered.has(entry.taskId)) continue;
 		if (!isReapNotifyCandidate(entry, delivered, deliveryLogged)) continue;
 		const receipt = deliver(
 			buildReapNotifyEnvelope(entry),
@@ -372,6 +384,20 @@ export function isReapNotifyCandidate(
 	deliveryLogged: ReadonlySet<string> = EMPTY_ID_SET,
 ): boolean {
 	return isReconcileNotifyCandidate(registryFacts(entry, delivered, deliveryLogged));
+}
+
+/**
+ * [pending-hold] 从会话 entries 提取 pending:register 落盘痕迹集合（taskId）。
+ * 单点 = extension-protocol scanPendingEntries（映射段收敛决策禁本地复制）；
+ * data.id 在扫描器侧不校验类型（registerEntries 契约），此处窄化 string。
+ */
+export function collectRegisteredTaskIds(entries: readonly unknown[]): Set<string> {
+	const ids = new Set<string>();
+	for (const registerEntry of scanPendingEntries(entries).registerEntries) {
+		const id = registerEntry.data.id;
+		if (typeof id === "string") ids.add(id);
+	}
+	return ids;
 }
 
 /** bash 域 registry 条目 → 判据骨架事实映射（预检短路与终判共用同一映射）。 */

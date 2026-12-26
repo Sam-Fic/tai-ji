@@ -59,6 +59,7 @@
 
 import { applyPendingDiff, scanPendingEntries } from "@zhushanwen/extension-protocol";
 
+import { isSubagentProcess } from "./subagent-guard.ts";
 import { FORCE_LONGRUN_PATTERN_ENTRIES } from "../force-patterns.ts";
 import { isBackgroundTaskState, isTerminalState } from "./types.ts";
 
@@ -112,7 +113,14 @@ const MAX_LISTED_TASK_IDS = 3;
 
 export type WaitableWorkInput = {
 	/** Source ①：本包 task-store 活跃任务投影（getActiveTasks() 的必要字段子集）。 */
-	tasks: ReadonlyArray<{ taskId: string; command: string; sessionId: string; state: string }>;
+	tasks: ReadonlyArray<{
+		taskId: string;
+		command: string;
+		sessionId: string;
+		state: string;
+		/** [pending-hold] detached 分类（blocking:false 不计入可等待——无通知不持回合）；缺省 true */
+		blocking?: boolean;
+	}>;
 	/** Source ②：ctx.sessionManager.getEntries() 的原始 entry 流（内存账口径——理由与失效条件见文件头「Source ② 事实源口径登记」）。 */
 	entries: readonly unknown[];
 	/** 当前会话 id（两源的归属过滤基准）。 */
@@ -312,6 +320,11 @@ export function hasWaitableActiveWork(input: WaitableWorkInput): WaitableWorkRes
 	for (const task of input.tasks) {
 		if (task.sessionId !== input.currentSessionId) continue;
 		if (isTerminalTaskState(task.state)) continue;
+		// [pending-hold] detached 任务（blocking:false）不在可等待集合：不注册 pending、
+		// 无完成通知、引擎收割门不计数——下面的释放指引（等唤醒 / collect_results）对它
+		// 三句皆假，且它不持回合（结束 turn 不需要它完成）。权威判据是 blocking 字段；
+		// isLongrunCommand 命令正则保留为旧数据的双保险（字段缺席 = blocking 缺省）。
+		if (task.blocking === false) continue;
 		if (isLongrunCommand(task.command)) continue;
 		taskIds.push(task.taskId);
 	}
@@ -334,9 +347,9 @@ export function buildSleepPollRejection(taskIds: readonly string[]): string {
 		count > 0
 			? `Rejected: ${count} background task${count === 1 ? "" : "s"} still running in this session — bash sleep polling is blocked.`
 			: "Rejected: background work is still pending in this session — bash sleep polling is blocked.";
-	// [pending-hold] 宿主语境判定：引擎 spawn 子代理时显式注入 TAIJI_AGENT_SUBAGENT=1
-	// （subagent-engine-sdk env.ts，进程内可靠事实源）
-	const inSubagent = process.env.TAIJI_AGENT_SUBAGENT === "1";
+	// [pending-hold] 宿主语境判定：走包内判据单点（ext-guards isSubagentProcess——
+	// 引擎 spawn 子代理时显式注入 TAIJI_AGENT_SUBAGENT=1，键演化时单点跟随）
+	const inSubagent = isSubagentProcess();
 	const lines = [
 		headline,
 		inSubagent

@@ -1206,6 +1206,9 @@ importers:
 
   packages/pi-subagent-cli:
     dependencies:
+      '@zhushanwen/extension-protocol':
+        specifier: workspace:*
+        version: link:../extension-protocol
       '@zhushanwen/pi-rpc':
         specifier: workspace:*
         version: link:../pi-rpc

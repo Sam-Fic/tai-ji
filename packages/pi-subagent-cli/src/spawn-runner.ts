@@ -618,7 +618,12 @@ function collectRunResult(
  */
 function resolveTerminalErrorFact(runEnd: RunEndState, params: SpawnRunParams): EngineRoundErrorFact | undefined {
   if (runEnd.terminalErrorFact !== undefined) return runEnd.terminalErrorFact;
-  if (params.signal?.aborted !== true || runEnd.settledTurnCount !== undefined) return undefined;
+  // [pending-hold] held 态下 settledTurnCount 在场 ≠ settled 先于取消到达：收割门挂起
+  // 后 run 实际未完成（killChild 是 abort 对未完成 run 的终结）——「取消晚于完成不翻案」
+  // 的豁免不再适用，否则 held 窗内宿主停止被 close 的 endedCleanly 短路翻成 success=true
+  //（取消事实被吞，违反 P9「abort 已裁决后的终态边沿不得翻成成功」）。
+  const settledBeforeAbort = runEnd.settledTurnCount !== undefined && runEnd.heldForPendingTasks !== true;
+  if (params.signal?.aborted !== true || settledBeforeAbort) return undefined;
   return {
     stopReason: "aborted",
     errorMessage: hostCancelReasonText(params.signal),
@@ -662,12 +667,26 @@ function deriveRunVerdict(
     runEnd.settledTurnCount === undefined &&
     runEnd.promptHandledNoRun !== true &&
     recordHasNoWork(record);
+  // [pending-hold] 预算耗尽事实位在场 = harness 主动终结（limiter SIGKILL 直杀，
+  // exit 码是杀链后果非完成证据）——held 窗拉长后该形态可达（唤醒轮撞 maxTurns，
+  // endedCleanly 是 held 轮遗留的 true），不归 success（旧行为该形态不可达，门对
+  // 既有路径零影响）。
+  const budgetExhausted = runEnd.turnBudgetExhausted === true;
   const success =
-    exitCode === 0 && ackFailure === undefined && killFailed === undefined && terminalErrorFact === undefined && !unexplainedEmptyExit;
+    exitCode === 0 && ackFailure === undefined && killFailed === undefined && terminalErrorFact === undefined && !budgetExhausted && !unexplainedEmptyExit;
   if (success) return { success, error: undefined };
   if (ackFailure !== undefined) return { success, error: describePromptAckFailure(ackFailure) };
   if (killFailed !== undefined) return { success, error: describeKillFailure(killFailed) };
   if (terminalErrorFact !== undefined) return { success, error: terminalErrorFact.errorMessage };
+  if (budgetExhausted) {
+    const budget = runEnd.turnBudgetExhaustion;
+    return {
+      success,
+      error:
+        `turn budget exhausted${budget !== undefined ? ` (used ${budget.used} of limit ${budget.limit})` : ""}: ` +
+        "the round hit maxTurns while background tasks were pending; recover by resuming the subagent with a follow-up message",
+    };
+  }
   if (unexplainedEmptyExit) {
     return {
       success,
