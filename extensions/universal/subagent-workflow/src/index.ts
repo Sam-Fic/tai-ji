@@ -82,6 +82,7 @@ import {
   type WorkflowNextDomainDeps,
 } from "./workflow/tools.ts";
 import { attachWorkflowNextTrayLifecycle, scheduleWorkflowNextTrayPush } from "./workflow/tray.ts";
+import { attachSubagentTrayLifecycle } from "./interface/gui/tray-widget.ts";
 // ═══ 会话生命周期装配 seam（测试可注入 fake 依赖）═══
 import { isDispatchedChildProcess, setupChildProcessLifecycle } from "./session-lifecycle.ts";
 import { getLastEngineBaseline, setLastEngineBaseline } from "./workflow/engine-baseline-state.ts";
@@ -206,6 +207,12 @@ function mountWorkflowNextDomain(pi: ExtensionAPI): void {
   // G5-1 lifecycle：session_start 探活/补投对账 + shutdown 中断；hooks = 托盘
   // 边沿束（G5-1 端口包装层经槽调 scheduleTrayPush → 本组托盘微任务合并重推）。
   setupWorkflowNextLifecycle(pi, { hooks: { scheduleTrayPush: scheduleWorkflowNextTrayPush } });
+  // [容器扩展点统一 §6.6 U9] subagent 托盘件推送器生命周期：必须在 setupWorkflowNextLifecycle
+  // 之后注册——session_start handler 按注册序执行，subagent Service 在 lifecycle handler 内
+  // 装配先行，attach 初始推送才读得到记录。历史：本调用点两度随组合根搬家丢失
+  //（workflow-events.ts 删除、workflow2 域删除各一次，托盘 icon 随之消失且单测全绿），
+  // 接线由 tray-lifecycle-wiring.test.ts 的组合根静态断言看守。
+  attachSubagentTrayLifecycle(pi);
 }
 
 // ============================================================
