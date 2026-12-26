@@ -484,3 +484,41 @@ export function resolveSettlementReason(reason: string): ResolvedSettlementReaso
  * 任一侧登记表增删键而另一侧未同批跟随时对拍断言变红。
  */
 export const SETTLEMENT_REASON_KEYS: ReadonlySet<string> = new Set(Object.keys(SETTLEMENT_REASON_MAP))
+
+/**
+ * 单条 pending entry 事件的消费侧视图（事件流增量通道用）。
+ *
+ * 背景：pi RPC 模式把 session 事件全量转发 stdout，事件流消费者（pi-subagent-cli
+ * 引擎收割门）逐条收到 entry_appended(pending:register/unregister)——全量扫描器
+ * {@link scanPendingEntries} 面向 entries 数组，不覆盖逐条通道。本视图把
+ * customType 字面量分流（register/unregister 识别 + id/type 提取）收敛到协议 SSOT，
+ * 事件流消费方禁止本地复制映射段（MF-2-1 同款纪律；register 首见锁定 /
+ * unregisterStatuses 词表过滤等全量语义仍归扫描器，逐条通道的集合语义天然幂等）。
+ */
+export interface PendingEntryEventView {
+  /** 事件种类（与 customType 一一对应）。 */
+  kind: 'register' | 'unregister'
+  /** data.id（string 才收——两侧落盘契约同款）。 */
+  id: string
+  /** register 侧 data.type 原样透传（string 才收）；unregister 侧恒 undefined。 */
+  type?: string
+}
+
+/**
+ * 单条 session custom entry → pending 事件视图（非 pending 条目 / 畸形 data 返回
+ * undefined——消费方跳过）。entry 形态 = pi session custom entry 的消费侧切片
+ * `{ customType, data }`（data 缺省按空对象容错）。
+ */
+export function classifyPendingEntryEvent(entry: unknown): PendingEntryEventView | undefined {
+  if (!entry || typeof entry !== 'object') return undefined
+  const e = entry as { customType?: unknown; data?: unknown }
+  if (e.customType !== PENDING_REGISTER_ENTRY_TYPE && e.customType !== PENDING_UNREGISTER_ENTRY_TYPE) {
+    return undefined
+  }
+  const data = (e.data ?? {}) as Record<string, unknown>
+  if (typeof data.id !== 'string') return undefined
+  if (e.customType === PENDING_REGISTER_ENTRY_TYPE) {
+    return { kind: 'register', id: data.id, ...(typeof data.type === 'string' ? { type: data.type } : {}) }
+  }
+  return { kind: 'unregister', id: data.id }
+}

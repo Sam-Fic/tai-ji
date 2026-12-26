@@ -99,7 +99,12 @@ export function reapBackgroundTasksNow(): void {
 			// pending listener 落盘）；process.on("exit") 同步路径 bus 可能已 dispose，
 			// emit throw 被 notify 内部捕获降级——残留由 session_start 对账兜底。
 			// **不 sendMessage**：进程都退了，无投递目标。
-			emitPendingUnregister(finalized.taskId, "process-exit", finalized.exitCode ?? null);
+			// [pending-hold] detached 任务跳过（register 侧未登记，补写孤儿 unregister
+			// 违反「不进 pending 体系」契约；下游无害但契约不一致）——与 handleTaskExit
+			// 的 blocking === false 早退同口径。
+			if (finalized.blocking !== false) {
+				emitPendingUnregister(finalized.taskId, "process-exit", finalized.exitCode ?? null);
+			}
 		}
 	}
 }

@@ -53,6 +53,14 @@ export interface KillingIntent {
  */
 export interface BackgroundTask {
 	taskId: string;
+	/**
+	 * 是否阻塞子代理回合收割（[pending-hold] 契约的扩展侧半面）。缺省 true（undefined
+	 * = 阻塞）；false = detached：不进 pending 体系（无完成通知、引擎收割门不计数），
+	 * 供 dev server / watch 这类无自然退出点的任务声明「完成无人等，回合不必为我开放」。
+	 * 只影响 pending/通知层；registry 登记、bash_output/bash_kill 管理面照常。运行时
+	 * 字段不序列化（registry 白名单不含，与 registryPath 同型）。
+	 */
+	blocking?: boolean;
 	pid: number;
 	/** 原始命令全文（bash_output list 展示时截前 80 字符） */
 	command: string;

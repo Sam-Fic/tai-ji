@@ -208,7 +208,10 @@ function compileAnchoredPattern(source: string, sourceType: "user" | "project"):
  *    配置按安全信任边界只允许追加 forceBackgroundPatterns，无关闭/放宽通道，用户
  *    全局配置对全部开关保持唯一权威）
  *  - 合并序 = 内置 → 项目 → 用户全局；matchForceBackground 首条生效命中，顺序只
- *    影响命中报告（describeForceMatch）呈现哪条，不改变「任一命中即转后台」的动作
+ *    影响命中报告（describeForceMatch）呈现哪条，不改变「任一命中即转后台」的动作；
+ *    但 [pending-hold] 阻塞分类（bash-tool 消费侧）与首条命中解耦——longrun 先命中时
+ *    仍独立检测 project/user 组命中（配置方追加意图优先于内置 detached 分类），
+ *    故分类不合并序裁决
  */
 export function compileForcePatterns(
 	userPatterns: readonly string[],

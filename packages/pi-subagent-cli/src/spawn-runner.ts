@@ -516,6 +516,22 @@ function buildTranslatorOpts(
         killChild();
         return;
       }
+      // [pending-hold] bash 域后台任务未清空 → 挂起收割：不 resolve、不 kill。
+      // 根因（2026-12-25 W4 事故，会话 01a2a0b7）：旧唯一终结语义 agent_settled 即
+      // killChild，而 bash 后台完成通知是进程内机制——持有任务的 pi 进程被杀后
+      // 完成事件无接收方，子代理永远不会被唤醒产出最终结果，主会话只收到一条
+      // 中间态轮完成通知后永等。修复语义：收割门 = agent_settled ∧ bash 在册集合已清；
+      // 集合非空则回合保持开放，任务完成事件（exit-collector → steer）唤醒下一轮，
+      // 下一轮 settle 处集合已清 → 走下方原收割路径。事件驱动无定时器（ADR-0190）。
+      // abort/force-close 不受影响：杀链照常收敛挂起态（挂死收终归人不变）。
+      if (runEnd.bashPendingTaskIds.size > 0) {
+        runEnd.heldForPendingTasks = true;
+        logger.warn(
+          `[session-runner] settle held: ${runEnd.bashPendingTaskIds.size} background task(s) still pending in ${params.subagentId} ` +
+            `[${[...runEnd.bashPendingTaskIds].join(", ")}] — round stays open until they finish; the completion steer wakes the next round (abort/force-close still available)`,
+        );
+        return;
+      }
       runEnd.endedCleanly = true;
       runEnd.exitResolved = true;
       runEnd.resolveChatRun?.(0);
@@ -602,7 +618,12 @@ function collectRunResult(
  */
 function resolveTerminalErrorFact(runEnd: RunEndState, params: SpawnRunParams): EngineRoundErrorFact | undefined {
   if (runEnd.terminalErrorFact !== undefined) return runEnd.terminalErrorFact;
-  if (params.signal?.aborted !== true || runEnd.settledTurnCount !== undefined) return undefined;
+  // [pending-hold] held 态下 settledTurnCount 在场 ≠ settled 先于取消到达：收割门挂起
+  // 后 run 实际未完成（killChild 是 abort 对未完成 run 的终结）——「取消晚于完成不翻案」
+  // 的豁免不再适用，否则 held 窗内宿主停止被 close 的 endedCleanly 短路翻成 success=true
+  //（取消事实被吞，违反 P9「abort 已裁决后的终态边沿不得翻成成功」）。
+  const settledBeforeAbort = runEnd.settledTurnCount !== undefined && runEnd.heldForPendingTasks !== true;
+  if (params.signal?.aborted !== true || settledBeforeAbort) return undefined;
   return {
     stopReason: "aborted",
     errorMessage: hostCancelReasonText(params.signal),
@@ -628,6 +649,32 @@ function resolveTerminalErrorFact(runEnd: RunEndState, params: SpawnRunParams): 
  * 违约，进程仍活，run 终态在此合成）> 停因事实（收尾边沿 / 取消竞窗补落，死因事实
  * 优先于推断与裸退出码）> 未解释空回合（失联推断）> 退出码裸文案。
  */
+/** [pending-hold] 预算耗尽事实位 → 失败文案（undefined = 非预算耗尽形态）。文案带可操作恢复指引；数值细节在 failure.budget 结构化承载。 */
+function describeBudgetExhaustion(runEnd: RunEndState): string | undefined {
+  if (runEnd.turnBudgetExhausted !== true) return undefined;
+  const budget = runEnd.turnBudgetExhaustion;
+  return (
+    `turn budget exhausted${budget !== undefined ? ` (used ${budget.used} of limit ${budget.limit})` : ""}: ` +
+    "the round hit maxTurns while background tasks were pending; recover by resuming the subagent with a follow-up message"
+  );
+}
+
+/** [§3.3.1 P4] 未解释空回合判定（无 settled 快照、无被接管标记、零回合工作证据）。 */
+function isUnexplainedEmptyExit(
+  record: ReturnType<typeof createReplayRecord>,
+  runEnd: RunEndState,
+  exitCode: number,
+  ackFailure: PromptAckResult | undefined,
+): boolean {
+  return (
+    exitCode === 0 &&
+    ackFailure === undefined &&
+    runEnd.settledTurnCount === undefined &&
+    runEnd.promptHandledNoRun !== true &&
+    recordHasNoWork(record)
+  );
+}
+
 function deriveRunVerdict(
   record: ReturnType<typeof createReplayRecord>,
   runEnd: RunEndState,
@@ -640,18 +687,15 @@ function deriveRunVerdict(
   // 128+signo 收割口径）。文案优先序在 ackFailure 之后：送达失败是「为什么杀」的
   // 既有契约事实（S7/S7b 锁定），kill 失败是其后的杀链违约。
   const killFailed = runEnd.killFailed;
-  const unexplainedEmptyExit =
-    exitCode === 0 &&
-    ackFailure === undefined &&
-    runEnd.settledTurnCount === undefined &&
-    runEnd.promptHandledNoRun !== true &&
-    recordHasNoWork(record);
+  const unexplainedEmptyExit = isUnexplainedEmptyExit(record, runEnd, exitCode, ackFailure);
+  const budgetFailure = describeBudgetExhaustion(runEnd);
   const success =
-    exitCode === 0 && ackFailure === undefined && killFailed === undefined && terminalErrorFact === undefined && !unexplainedEmptyExit;
+    exitCode === 0 && ackFailure === undefined && killFailed === undefined && terminalErrorFact === undefined && budgetFailure === undefined && !unexplainedEmptyExit;
   if (success) return { success, error: undefined };
   if (ackFailure !== undefined) return { success, error: describePromptAckFailure(ackFailure) };
   if (killFailed !== undefined) return { success, error: describeKillFailure(killFailed) };
   if (terminalErrorFact !== undefined) return { success, error: terminalErrorFact.errorMessage };
+  if (budgetFailure !== undefined) return { success, error: budgetFailure };
   if (unexplainedEmptyExit) {
     return {
       success,
@@ -846,7 +890,7 @@ export async function runSpawnOnce(
     // agent_settled 的 run resolve 句柄（inproc state.resolveRun 同款：
     // 声明先于 handler 装配，exitPromise executor 内落位——事件只会在 pump 启动后
     // 异步到达，无空窗）。
-    const runEnd: RunEndState = { endedCleanly: false };
+    const runEnd: RunEndState = { endedCleanly: false, bashPendingTaskIds: new Set() };
     // 身份写入口先行装配：stdout pump 的 get_state 应答回填与握手共用同一 tracker。
     // [quota-call-refresh §G2] get_state 应答带生效模型时回写 stamp：挂在
     // applyGetStateFields 单点，握手 `.then` 与 stdout 响应行同步路径共用同一写点。
