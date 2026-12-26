@@ -1,10 +1,10 @@
 /**
  * TEST_FILE_RE 单源 ↔ install-hooks.sh shell 镜像机器对账单测（branch-review dmg-r2-5）。
  *
- * install-hooks.sh 内有 4 处 TEST_FILE_RE 的 shell（grep -E）等价镜像，此前逐字手抄、
+ * install-hooks.sh 内有 7 处 TEST_FILE_RE 的 shell（grep -E）等价镜像，此前逐字手抄、
  * 零对账——单源演进时 shell 镜像静默劈叉（新测试后缀被当生产码误触发 15–30s bundle
  * 验证，或反向漏触发）。本对账把劈叉变红灯：
- *   ① 4 处镜像（含 __tests__/ 目录判据的联合形态）与 TEST_FILE_RE.source 逐字一致
+ *   ① 7 处镜像（含 __tests__/ 目录判据的联合形态）与 TEST_FILE_RE.source 逐字一致
  *   ② 除镜像与显式登记的独立口径外，install-hooks.sh 不得出现 TEST_FILE_RE 的近似变体
  *   ③ TEST_FILE_RE 自身覆盖语义锁定（.test/.spec × ts/tsx/js/jsx/mjs/cjs/mts/cts）
  *
@@ -23,8 +23,9 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const HOOKS_SRC = readFileSync(join(ROOT, '.githooks', 'install-hooks.sh'), 'utf8')
 
 /** install-hooks.sh 当前镜像处数：前端类型检查生产/测试两处分流 + runtime bundle
- * 测试排除（RUNTIME_SRC_TEST_RE）+ i18n 使用面守卫触发段。 */
-const MIRROR_COUNT = 4
+ * 测试排除（RUNTIME_SRC_TEST_RE）+ i18n 使用面守卫触发段 + 测试注册表类检查触发面
+ * （domain-slices / 零特征共享池 / e2e-map 结构校验，staged 测试文件即触发）。 */
+const MIRROR_COUNT = 7
 
 /** shell（grep -E）联合形态字面量 = __tests__/ 目录判据 ∨ TEST_FILE_RE。 */
 const EXPECTED_JOINT = `(/__tests__/|${TEST_FILE_RE.source})`

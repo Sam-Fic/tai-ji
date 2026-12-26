@@ -1,3 +1,4 @@
+/** @real-impl src/services/network-proxy-config.ts */
 import { afterEach, describe, expect, it } from 'vitest'
 import net, { AddressInfo } from 'node:net'
 import type { NetworkProxyConfig } from '@taiji/shared'

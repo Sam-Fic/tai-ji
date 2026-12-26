@@ -908,7 +908,8 @@ fi
 #     消费方 = select-affected-domain.mjs（改动→受影响域）与 run-domain-tests.mjs
 #     （域触发执行）。本块两道检查：
 #     ① 注册表健康度（死 glob / 双归属 / W2-B 交叉核对 / uncategorized 棘轮 /
-#        sharedBy 与 contracts 一致性）——staged 命中注册表或三脚本时触发；
+#        sharedBy 与 contracts 一致性）——staged 命中注册表、三脚本或任一测试文件时触发
+#        （测试文件改名/删除会让注册表条目悬空）；
 #     ② 新增文件归域门禁 select-affected-domain --staged——无条件运行（e2e 防漏
 #        门禁同款：staged 新增测试文件但漏改注册表的形态，靠「注册表被 staged」
 #        条件拦不住；watched roots 全集只存在于脚本内推导，bash 侧复刻目录判断
@@ -916,7 +917,7 @@ fi
 #     复用 SKIP_CODE_RULES_CHECK 开关（wave4 接线裁决，与 2f/2f-2/2f-3 一致）。
 # ============================================================================
 
-if echo "$STAGED_FILES" | grep -qE "^docs/testing/domain-slices/|^scripts/(select-affected-domain|check-domain-slices|run-domain-tests)\.mjs$"; then
+if echo "$STAGED_FILES" | grep -E "^docs/testing/domain-slices/|^scripts/(select-affected-domain|check-domain-slices|run-domain-tests)\.mjs$|(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)" > /dev/null; then
     print_section "[功能域切片注册表健康度检查]"
     if [ "$SKIP_CODE_RULES_CHECK" != "1" ]; then
         if [ ! -f "scripts/check-domain-slices.mjs" ]; then
@@ -953,14 +954,14 @@ fi
 #     消费方 = test-guard/zero-mock-pool.ts（五包 vitest.config.ts 的 shared
 #     project include）。检查 G1-G7：结构 / 存在性 / 池内文件特征复扫（G3：给
 #     池内文件新增 vi.mock 等特征 = 共享 worker 污染源，红）/ 门控复扫（G4）/
-#     动态出场表 / 消费方接线 / 未登记漂移提示。触发条件 = 权威源 / 检查脚本 /
-#     加载器 / 七包 config / 七包测试文件任一 staged（测试文件并入触发：池内
-#     文件被改出特征必须当场拦下；未接线两包也维护候选清单与门控排除，不能
-#     等下次登记表变更才发现漂移）。
+#     动态出场表 / 消费方接线 / 未登记漂移（已接线红 / 未接线警告）。触发条件 = 权威源 /
+#     检查脚本 / 加载器 / 七包 config / 七包测试文件任一 staged（测试文件并入触发：池内
+#     文件被改出特征必须当场拦下；已接线包新增零特征文件漏登记也会在此红）。
 #     复用 SKIP_CODE_RULES_CHECK 开关（与 2f 族一致）。
 # ============================================================================
 
-if echo "$STAGED_FILES" | grep -qE "^docs/testing/zero-mock-pool\.json$|^scripts/check-zero-mock-pool\.mjs$|^test-guard/zero-mock-pool\.ts$|^packages/(subagent-core|core|zcode-subagent-cli|shared|subagent-engine-sdk|runtime|renderer)/(vitest\.config\.ts|.+\.test\.ts)$"; then
+if echo "$STAGED_FILES" | grep -E "^docs/testing/zero-mock-pool\.json$|^scripts/check-zero-mock-pool\.mjs$|^test-guard/zero-mock-pool\.ts$|^packages/(subagent-core|core|zcode-subagent-cli|shared|subagent-engine-sdk|runtime|renderer)/vitest\.config\.ts$" > /dev/null \
+    || echo "$STAGED_FILES" | grep -E "^packages/(subagent-core|core|zcode-subagent-cli|shared|subagent-engine-sdk|runtime|renderer)/.*(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)" > /dev/null; then
     print_section "[零特征共享池健康度检查]"
     if [ "$SKIP_CODE_RULES_CHECK" != "1" ]; then
         if [ ! -f "scripts/check-zero-mock-pool.mjs" ]; then
@@ -2974,18 +2975,21 @@ fi
 
 # ============================================================================
 # e2e-map SSOT 结构校验（e2e 感知机制，消费方 scripts/select-affected-e2e.mjs）
-#   staged 命中登记表（docs/testing/e2e-map.json）/ 两个调度脚本 / 其单测时触发：
+#   staged 命中登记表（docs/testing/e2e-map.json）/ 两个调度脚本 / 其单测 / 任一测试文件时触发：
 #   ① node scripts/validate-e2e-map.mjs —— 结构校验 + asset 磁盘存在强校验
-#     （幽灵资产/死锚点/非法枚举拦在提交前）；
+#     （幽灵资产/死锚点/非法枚举拦在提交前；测试文件改名/删除会让 asset 悬空，故测试文件
+#     staged 也触发结构校验）；
 #   ② npx vitest run scripts/__tests__/select-affected-e2e.test.mjs --silent ——
-#     select 的 diff→rules 匹配逻辑回归（命中/不命中/多 glob/删除文件/--check 语义）。
+#     select 的 diff→rules 匹配逻辑回归（命中/不命中/多 glob/删除文件/--check 语义；
+#     仅登记表/脚本/其单测 staged 时跑，普通测试文件提交不付 vitest 启动成本）。
 #   触发范围并入本路径范围的 staged 删除（pathspec 清单天然含 D）：单独 staged 删除
 #   检查脚本也必须触发，下方 [ ! -f ] 存在性检查正是删除场景的防线。
 #   注：不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
 E2E_MAP_STAGED=$(git diff --cached --name-only -- docs/testing/e2e-map.json scripts/select-affected-e2e.mjs scripts/validate-e2e-map.mjs scripts/__tests__/select-affected-e2e.test.mjs scripts/__tests__/validate-e2e-map.test.mjs)
-if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/select-affected-e2e\.mjs$|^scripts/validate-e2e-map\.mjs$|^scripts/__tests__/select-affected-e2e\.test\.mjs$|^scripts/__tests__/validate-e2e-map\.test\.mjs$"; then
+E2E_MAP_STRUCT_TRIGGER=$(echo "$STAGED_FILES" | grep -E "^docs/testing/e2e-map\.json$|^scripts/(select-affected-e2e|validate-e2e-map)\.mjs$|(/__tests__/|\.(test|spec)\.[cm]?[jt]sx?$)" || true)
+if [ -n "$E2E_MAP_STRUCT_TRIGGER" ]; then
     print_section "[e2e-map SSOT 结构校验]"
     if [ ! -f "scripts/validate-e2e-map.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/validate-e2e-map.mjs（检查脚本被删除）${NC}"
@@ -2996,11 +3000,13 @@ if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/sele
         echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
         exit 1
     fi
-    echo -e "${BLUE}[INFO] 运行 select-affected-e2e 匹配逻辑与 run 命令 env 口径检查单测...${NC}"
-    if ! npx vitest run scripts/__tests__/select-affected-e2e.test.mjs scripts/__tests__/validate-e2e-map.test.mjs --silent; then
-        echo -e "${RED}[ERROR] select-affected-e2e / validate-e2e-map 单测失败——按上方失败明细修复后重试${NC}"
-        echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
-        exit 1
+    if echo "$E2E_MAP_STAGED" | grep -qE "^docs/testing/e2e-map\.json$|^scripts/select-affected-e2e\.mjs$|^scripts/validate-e2e-map\.mjs$|^scripts/__tests__/select-affected-e2e\.test\.mjs$|^scripts/__tests__/validate-e2e-map\.test\.mjs$"; then
+        echo -e "${BLUE}[INFO] 运行 select-affected-e2e 匹配逻辑与 run 命令 env 口径检查单测...${NC}"
+        if ! npx vitest run scripts/__tests__/select-affected-e2e.test.mjs scripts/__tests__/validate-e2e-map.test.mjs --silent; then
+            echo -e "${RED}[ERROR] select-affected-e2e / validate-e2e-map 单测失败——按上方失败明细修复后重试${NC}"
+            echo -e "${RED}[原则] 无论是否本次改动引入的问题，都必须当场直接修复解决，不允许跳过。${NC}"
+            exit 1
+        fi
     fi
     echo -e "${GREEN}[OK] e2e-map SSOT 结构校验通过${NC}"
 else
