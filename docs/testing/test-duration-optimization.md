@@ -135,6 +135,14 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 | runtime | threads 4 project | 11.59 → 8.38 | −27.7% | 接 |
 | pi-subagent-cli | threads | 2.37 → 2.04 | −13.9% | 接 |
 | apps/electron（`test:main` 入口） | threads 4 project | 8.80 → 7.80 | −11.4% | 接 |
+| dom-core | threads jsdom | 8.82/10.88 → 8.00/10.23（两配对） | −9.3%/−6.0% | 接 |
+| zcode-session-source | threads 2 project | 1.68 → 1.43 | −14.9% | 接 |
+| session-core | threads | 1.20 → 0.96 | −20.0% | 接 |
+| state-machine | threads | 1.21/1.46 → 1.16/1.42（两配对） | −4.1%/−2.7% | 不接 |
+| quota-fetchers | threads | 2.03/2.15 → 1.80/2.01（两配对） | −11.3%/−6.5% | 接 |
+| pi-rpc | threads | 1.70 → 1.68 | −1.2% | 不接 |
+| extension-protocol | threads | 7.58 → 5.24 | −30.9% | 接 |
+| session-delivery | threads | 1.19 → 1.04 | −12.6% | 接 |
 
 缓存失效语义（实测）：缓存键含 vitest config 文件内容——单 config 包（renderer / pi-subagent-cli）编辑 config 即整体失效重付冷价；projects 型包（subagent-core / core / runtime / electron）根 config 编辑不失效。另：`apps/electron/vitest.config.ts`（cwd 兜底挂载点，非 `pnpm test` 入口）未测未接；mobile-renderer 等其余包未做 A/B，触达时按本节口径补测。
 

@@ -41,6 +41,12 @@ const SLOW_SQLITE_TESTS = [
 
 export default taijiTestConfig({
   test: {
+    // 持久化 transform 缓存（vitest 4.1.12 experimental.fsModuleCache；根级声明，两 project 继承，
+    // 机制与口径见 packages/renderer/vitest.config.ts 同项注释）。为什么接：threads 池 A/B 交替
+    // 2+2 轮进程树 CPU user+sys before 1.68 s → after（热缓存）1.43 s，−14.9%；首轮冷缓存 ≈ 持平
+    // before，CI 冷缓存无收益。正确性：全绿 ×2 + junit parity 零差异。回退 = 删这一行。逐包登记见
+    // docs/testing/test-duration-optimization.md「fsModuleCache」节。
+    experimental: { fsModuleCache: true },
     projects: [
       {
         // 单测层：慢文件外全部测试，默认满并行 + 默认 testTimeout（与拆组前满并行行为一致）
