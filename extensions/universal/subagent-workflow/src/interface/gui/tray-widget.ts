@@ -16,7 +16,7 @@
 // per-session 分区 → composer 托盘 widget 区；TUI 走原生文本行）。渲染终点与 todo/goal
 // 同一 widget 区机制（宿主 ComposerTray widgetItems → TrayWidgetButton/TrayWidgetPanel）。
 
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   failedTurnOf,
   failureCauseLabel,
@@ -326,4 +326,37 @@ export function createSubagentTrayWidgetPusher(): SubagentTrayWidgetPusher {
       ctx = null;
     },
   };
+}
+
+// ── 生命周期挂点（组合根 factory 期注册；session_start/shutdown 驱动）──────────────
+
+/** 接线入参（测试注入点：fake pusher 观察 attach/detach 时点；生产缺省真实创建）。 */
+export interface SubagentTrayWiring {
+  trayWidgetPusher?: SubagentTrayWidgetPusher;
+}
+
+/**
+ * 托盘生命周期挂点（workflow 件 attachWorkflowNextTrayLifecycle 同 seam 同形）：
+ * session_start attach（订阅 queries.onChange + 初始推送），session_shutdown detach
+ * （退订 + 通道静默）。reload 场景 session_start 重入：attach 内先解后订幂等收敛。
+ *
+ * 注册序契约：本函数必须在 setupWorkflowNextLifecycle 的 session_start handler 注册
+ * **之后**调用——handler 按注册序 await 串行执行，subagent Service 在 lifecycle handler
+ * 内 setupSessionLifecycle 装配，先于本 handler → attach 初始推送时 collectRecords
+ * 已可读（磁盘重建覆盖冷启动历史）。装配失败（service null）时 attach 推清屏帧 =
+ * 「无数据事实」的正确投影。
+ *
+ * [装配断线教训] 本调用点两度随组合根搬家丢失（workflow-events.ts 删除、workflow2
+ * 域删除各一次），症状 = composer 托盘 subagent icon 永不出现且单测全绿（单测只覆盖
+ * pusher 行为，不覆盖组合根接线）。防线 = tray-lifecycle-wiring.test.ts 的组合根
+ * 静态断言——组合根再搬家时该测试红。
+ */
+export function attachSubagentTrayLifecycle(pi: ExtensionAPI, wiring?: SubagentTrayWiring): void {
+  const pusher = wiring?.trayWidgetPusher ?? createSubagentTrayWidgetPusher();
+  pi.on("session_start", async (_event, ctx) => {
+    pusher.attach(ctx);
+  });
+  pi.on("session_shutdown", async () => {
+    pusher.detach();
+  });
 }
