@@ -6,7 +6,7 @@
  * 源文件保持原位不删（清理由收尾任务统一做）。
  */
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, watch, writeFileSync, type FSWatcher } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -45,47 +45,6 @@ function tick(): Promise<void> {
 async function settleWrite(): Promise<void> {
   await tick()
   await tick()
-}
-
-/**
- * 事件驱动等待 fs 状态成立：立即检查；未满足则监听目标目录的 fs 事件（rename/change
- * 即轮转产物落盘）复检，满足即 resolve。超时仅作失败兜底 deadline。
- */
-async function waitForFileChange(
-  desc: string,
-  predicate: () => boolean,
-  watchDirs: string[],
-  deadlineMs = 5000,
-): Promise<void> {
-  const safe = (): boolean => {
-    try { return predicate() } catch { return false }
-  }
-  if (safe()) return
-  await new Promise<void>((resolve, reject) => {
-    const watchers: FSWatcher[] = []
-    let timer: ReturnType<typeof setTimeout>
-    const cleanup = (): void => {
-      clearTimeout(timer)
-      for (const watcher of watchers) watcher.close()
-    }
-    const check = (): void => {
-      if (!safe()) return
-      cleanup()
-      resolve()
-    }
-    timer = setTimeout(() => {
-      cleanup()
-      reject(new Error(`waitForFileChange timeout (${deadlineMs}ms): ${desc}`))
-    }, deadlineMs)
-    for (const dir of watchDirs) {
-      try {
-        watchers.push(watch(dir, { persistent: false }, () => check()))
-      } catch {
-        // 目录不存在：由超时兜底
-      }
-    }
-    check()
-  })
 }
 
 /**
@@ -247,11 +206,14 @@ describe('pi tee size 轮转（D7，.1.gz 口径）', () => {
       sessionLog.write(JSON.stringify({ i, pad: 'x'.repeat(10) }))
       await settleWrite()
     }
-    // 等 .1.gz 旋段出现且轮转续体收敛（新流已重开、窗口行已回放）
-    await waitForFileChange(
-      `.jsonl.1.gz segment for ${sid}`,
-      () => filesWithMarker('pi-', sid).some((f) => f.endsWith('.jsonl.1.gz')),
-      [logsDirPath, join(dataDir, 'ext-sessions', sid, 'logs')],
+    // 等 .1.gz 旋段出现：轮询直读盘上事实而非只靠 fs.watch 回调复检——macOS FSEvents 对同目录
+    // 高频写/临时文件 rename 会合并丢失事件（实测 .1.gz 已落盘但 watch 不再回调），导致永久漏检。
+    // timeout 2000ms < 用例 5000ms 预算，真异常时报断言现场而非笼统 Test timed out。
+    await vi.waitFor(
+      () => {
+        expect(filesWithMarker('pi-', sid).some((f) => f.endsWith('.jsonl.1.gz'))).toBe(true)
+      },
+      { interval: 1, timeout: 2000 },
     )
     await settleWrite()
     // 轮转之后的尾部行必须写进轮转后的新流（注册表 stream 引用已更新）
