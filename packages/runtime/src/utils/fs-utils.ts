@@ -141,6 +141,39 @@ export function atomicWrite(
   if (opts.enforceModeAfterRename === true && opts.mode !== undefined) chmodSync(filePath, opts.mode)
 }
 
+async function writeTmpAsync(tmpPath: string, data: string | Buffer, opts: AtomicWriteOptions): Promise<void> {
+  if (opts.fsync === true || opts.exclusive === true) {
+    const handle = await open(tmpPath, opts.exclusive === true ? 'wx' : 'w', opts.mode)
+    try {
+      if (typeof data === 'string') await handle.writeFile(data, 'utf-8')
+      else await handle.writeFile(data)
+      if (opts.fsync === true) await handle.sync()
+    } finally {
+      await handle.close()
+    }
+    return
+  }
+  await writeFile(tmpPath, data, opts.mode === undefined ? 'utf-8' : { encoding: 'utf-8', mode: opts.mode })
+}
+
+async function renameWithRetryAsync(
+  tmpPath: string,
+  filePath: string,
+  retryAfterUnlink: boolean | undefined,
+): Promise<void> {
+  try {
+    await rename(tmpPath, filePath)
+  } catch (e) {
+    if (retryAfterUnlink !== true) throw e
+    try {
+      await unlink(filePath)
+    } catch {
+      void 0 /* 目标不存在属预期（首次写入）；随后 rename 会给出真实结局 */
+    }
+    await rename(tmpPath, filePath)
+  }
+}
+
 /**
  * Atomic file write (async): 非阻塞版 `atomicWrite`，供 async 上下文使用（D2）。
  *
@@ -163,29 +196,8 @@ export async function atomicWriteAsync(
     : (uniqueSuffixOrOptions ?? {})
   const tmpPath = tmpPathFor(filePath, opts)
   try {
-    if (opts.fsync === true || opts.exclusive === true) {
-      const handle = await open(tmpPath, opts.exclusive === true ? 'wx' : 'w', opts.mode)
-      try {
-        if (typeof data === 'string') await handle.writeFile(data, 'utf-8')
-        else await handle.writeFile(data)
-        if (opts.fsync === true) await handle.sync()
-      } finally {
-        await handle.close()
-      }
-    } else {
-      await writeFile(tmpPath, data, opts.mode === undefined ? 'utf-8' : { encoding: 'utf-8', mode: opts.mode })
-    }
-    try {
-      await rename(tmpPath, filePath)
-    } catch (e) {
-      if (opts.retryRenameAfterUnlink !== true) throw e
-      try {
-        await unlink(filePath)
-      } catch {
-        void 0 /* 目标不存在属预期（首次写入）；随后 rename 会给出真实结局 */
-      }
-      await rename(tmpPath, filePath)
-    }
+    await writeTmpAsync(tmpPath, data, opts)
+    await renameWithRetryAsync(tmpPath, filePath, opts.retryRenameAfterUnlink)
   } catch (e) {
     try { await unlink(tmpPath) } catch { void 0 /* 清理失败不掩盖原错误 */ }
     throw e

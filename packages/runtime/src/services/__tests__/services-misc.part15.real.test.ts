@@ -3216,4 +3216,44 @@ describe('recent-workspaces-store', () => {
       expect(list[0].cwd).toBe('/project/dir-8')
     })
   })
+
+  // ── 合法文件读路径（真实 fs）：loadFromFile 过滤 homedir / 丢弃非法条目后建 Map ──
+
+  describe('loadFromFile 合法文件（真实 fs）', () => {
+    let loadConfigDir: string
+
+    beforeEach(async () => {
+      fsMockState.workspaceStoreMode = false
+      const realFs = await vi.importActual<typeof import('node:fs')>('node:fs')
+      mockedReadFileSync.mockImplementation(realFs.readFileSync as unknown as typeof readFileSync)
+      mockedExistsSync.mockImplementation(realFs.existsSync as unknown as typeof existsSync)
+      mockedMkdirSync.mockImplementation(realFs.mkdirSync as unknown as typeof mkdirSync)
+      loadConfigDir = mkdtempSync(join(tmpdir(), 'recent-workspaces-load-'))
+    })
+
+    afterEach(() => {
+      rmSync(loadConfigDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
+      mockedReadFileSync.mockReset()
+      mockedExistsSync.mockReset()
+      mockedMkdirSync.mockReset()
+    })
+
+    it('T1.12: 合法 recent-workspaces.json → list() 返回正常条目并跳过 homedir 条目', () => {
+      const home = os.homedir()
+      writeFileSync(
+        join(loadConfigDir, 'recent-workspaces.json'),
+        JSON.stringify([
+          { cwd: '/project/keep', lastUsedAt: 100, label: 'keep' },
+          { cwd: home, lastUsedAt: 200, label: 'home' },
+          { cwd: '/project/keep2', lastUsedAt: 50, label: 'keep2' },
+        ]),
+      )
+
+      const loaded = new RecentWorkspacesStore(loadConfigDir)
+      const cwds = loaded.list().map((r) => r.cwd)
+      expect(cwds).not.toContain(home)
+      expect(cwds.sort()).toEqual(['/project/keep', '/project/keep2'])
+      expect(loaded.list()[0].cwd).toBe('/project/keep')
+    })
+  })
 })
