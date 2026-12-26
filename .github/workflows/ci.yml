@@ -416,6 +416,10 @@ jobs:
           # 真进程 / 真 IO 用例（renderer 侧如 esc 消费点全仓重扫护栏）在 CI 启用；
           # 登记清单 = docs/testing/e2e-map.json 的 E2E-INTEG-* 规则
           TAIJI_TEST_INTEGRATION: '1'
+          # vmThreads 池的 worker isolate 堆上限杠杆（见 packages/renderer/vitest.config.ts 注释 /
+          # docs/testing/test-duration-optimization.md §9）：exec 直调 vitest 绕过 package.json
+          # test 脚本的 NODE_OPTIONS 前缀，CI 必须显式注入。
+          NODE_OPTIONS: --max-old-space-size=6144
 
       - name: Slow-case gate (default track)
         # 判据 = docs/TEST-STRATEGY.md「新写测试判据」：默认组单用例 >2s 红；
