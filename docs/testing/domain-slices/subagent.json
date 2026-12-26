@@ -92,6 +92,7 @@
     "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.part2.real.test.ts",
     "packages/runtime/src/infra/subagent-control/__tests__/subagent-control.real.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/event-contract-closure.test.ts",
+    "packages/runtime/src/services/workflow-next/__tests__/workflow-next.real.test.ts",
     "packages/runtime/src/services/workflow-next/__tests__/workflow-next.test.ts",
     "packages/shared/src/__tests__/protocol-subagent-stream.test.ts",
     "packages/shared/src/__tests__/subagent.test.ts",

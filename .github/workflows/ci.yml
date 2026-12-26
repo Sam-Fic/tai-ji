@@ -1171,6 +1171,10 @@ jobs:
 
       # 测试注册表与分池静态健康检查：本地 hook 按 staged 路径触发，CI 每次全量核对，
       # 防未触发路径上的死登记、双归属、门控载体漏登与共享池污染特征漂移。
+      # validate-e2e-map 在此与 e2e-on-diff job 双挂：后者是 PR diff 上下文专属且受
+      # paths-ignore 影响（docs/** 变更不触发），invariants 是全量兜底面。
+      # check-integration-fs-pool 同挂 invariants（test job 内的挂载依赖门控开启才收集，
+      # invariants 才是它无条件的全量兜底面）。
       - name: Test registry and pool guards
         id: registry-pools
         continue-on-error: true
@@ -1179,7 +1183,9 @@ jobs:
           node scripts/check-domain-slices.mjs
           node scripts/check-zero-mock-pool.mjs
           node scripts/check-integration-carriers.mjs
+          node scripts/check-integration-fs-pool.mjs
           node scripts/check-real-tests-map.mjs
+          node scripts/validate-e2e-map.mjs
 
       # zcode-session-source bun 驱动双跑（D3 源级双跑，session-reader-shared-core U5，
       # 与 pre-commit 2h 段同源直调）：pi 扩展宿主是编译版 bun 二进制，bun:sqlite 是
