@@ -30,6 +30,19 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function restoreFailedError(
+  backupDir: string,
+  destDir: string,
+  originalError: unknown,
+  restoreError: unknown,
+): Error {
+  return new Error(
+    `atomic replace failed and restore also failed: destDir=${destDir}, `
+    + `old version preserved at ${backupDir} (${messageOf(restoreError)}); `
+    + `original error: ${messageOf(originalError)}`,
+  )
+}
+
 function restoreOrThrow(
   backupDir: string,
   destDir: string,
@@ -44,11 +57,7 @@ function restoreOrThrow(
       opts.onRestoreError(restoreError, originalError)
       throw originalError
     }
-    throw new Error(
-      `atomic replace failed and restore also failed: destDir=${destDir}, `
-      + `old version preserved at ${backupDir} (${messageOf(restoreError)}); `
-      + `original error: ${messageOf(originalError)}`,
-    )
+    throw restoreFailedError(backupDir, destDir, originalError, restoreError)
   }
   throw originalError
 }
@@ -125,11 +134,7 @@ async function restoreOrThrowAsync(
       opts.onRestoreError(restoreError, originalError)
       throw originalError
     }
-    throw new Error(
-      `atomic replace failed and restore also failed: destDir=${destDir}, `
-      + `old version preserved at ${backupDir} (${messageOf(restoreError)}); `
-      + `original error: ${messageOf(originalError)}`,
-    )
+    throw restoreFailedError(backupDir, destDir, originalError, restoreError)
   }
   throw originalError
 }

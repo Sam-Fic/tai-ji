@@ -111,21 +111,17 @@ function parseCacheFile(domain: RemoteConfigDomain): RemoteCacheEnvelope | null 
   const path = remoteCachePath(domain)
   const read = readJsonFileSync(path)
   if (read.kind === 'missing') return null
-  if (read.kind === 'ok') {
-    const parsed: unknown = read.value
-    if (typeof parsed === 'object' && parsed !== null) {
-      const env = parsed as RemoteCacheEnvelope
-      if (typeof env.checkedAt === 'number' && 'data' in env) return env
-    }
+  let error: string
+  if (read.kind === 'corrupt') {
+    error = read.cause instanceof Error ? read.cause.message : String(read.cause)
+  } else if (typeof read.value === 'object' && read.value !== null) {
+    const env = read.value as RemoteCacheEnvelope
+    if (typeof env.checkedAt === 'number' && 'data' in env) return env
+    error = 'missing fields'
+  } else {
+    error = 'not an object'
   }
-  logger.warn('[remote-config] cache file unreadable, treating as absent', {
-    path,
-    error: read.kind === 'corrupt'
-      ? (read.cause instanceof Error ? read.cause.message : String(read.cause))
-      : read.kind === 'ok' && typeof read.value === 'object' && read.value !== null
-        ? 'missing fields'
-        : 'not an object',
-  })
+  logger.warn('[remote-config] cache file unreadable, treating as absent', { path, error })
   return null
 }
 

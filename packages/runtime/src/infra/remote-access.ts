@@ -32,9 +32,6 @@ import { errorCodeOf } from '../utils/errors.js'
 // 响亮：失败原因变化本身是值得注意的信号。
 let lastRemoteReadFailureCause: string | null = null
 
-// 去 UTF-8 BOM（DR-3）：共用 utils/bom.stripBom——与 main store 读点同语义，防双读点
-// 对 BOM 形态判定分叉（runtime 侧不剥时 BOM 形态从「E10 自愈」变为持久 fail-closed）。
-
 /** 频控出口：同因首次响亮 console.error，重复降为 console.debug（语义见上方注释）。 */
 function reportRemoteReadFailure(cause: string, loudMessage: string): void {
   if (lastRemoteReadFailureCause === cause) {
@@ -71,6 +68,7 @@ export function _resetRemoteReadGateForTest(): void {
 export function parseRemoteAccessToken(raw: string): string | null {
   let config: unknown
   try {
+    // 去 UTF-8 BOM（DR-3）：与 main store 读点同语义，防双读点对 BOM 形态判定分叉
     config = JSON.parse(stripBom(raw))
   } catch {
     reportRemoteReadFailure(

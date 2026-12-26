@@ -8,11 +8,10 @@
  * 写入点全集（设计「写入点全集与持久化时机」，本域恰三点）：
  * ① turns.json 本体——仅一次完整构建/重建算完之后提交一次；续扫只更新内存与在途
  *   Promise，不落盘（健康追加会话的磁盘索引停留在上次完整构建快照）。
- * ② 固定名 turns.json.tmp——tmp + renameSync 原子范式，hand-rolled 不经过
- *   utils/fs-utils 的 atomicWrite：其 tmpPathOf 恒产 .tmp_<pid>_<seq> 后缀，与读取侧
- *   忽略的固定名对不上（fs-utils.ts:13-17 注释记录固定 .tmp 名被放弃的多进程互踩
- *   顾虑在本域不成立——索引只由 runtime 单进程写入，同文件在途构建已由 Promise
- *   合并串行，且目录创建、tmp 写与 rename 在同一无 await 同步段内完成）。
+ * ② 固定名 turns.json.tmp——经 utils/fs-utils 的 atomicWrite（fixedTmpSuffix:
+ *   TURN_INDEX_TMP_SUFFIX）原子写入，保住读取侧忽略的固定 tmp 名；索引只由 runtime
+ *   单进程写入，同文件在途构建已由 Promise 合并串行，且目录创建与 tmp 写+rename
+ *   在同一无 await 同步段内完成。
  * ③ history-index 目录——仅首次提交前的同一同步段 mkdir 一次。
  *
  * 提交段无 await 构造性保证：commitToDisk 从取消复检到 renameSync 全同步执行，

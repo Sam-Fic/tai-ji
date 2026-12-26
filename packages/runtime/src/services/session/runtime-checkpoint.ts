@@ -271,7 +271,8 @@ export class RuntimeCheckpointStore {
       return undefined // 读失败（权限等）= 无快照（既有语义：不登记不隔离）
     }
     try {
-      return parseCheckpointValue(read.kind === 'corrupt' ? read.cause : read.value, read.kind === 'corrupt')
+      if (read.kind === 'corrupt') throw read.cause
+      return parseCheckpointValue(read.value)
     } catch (e: unknown) {
       this.reportCorruptOnce(e)
       // 失败现场：把损坏文件移出主位（可能被后续真 unclean 误配对复活旧清单）
@@ -494,13 +495,11 @@ export function getRuntimeCheckpointStore(): RuntimeCheckpointStore {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * 解析 checkpoint 文件（形状校验在解析层：未知形状 = 损坏 → 降级）。
+ * 校验已解析的 checkpoint 值（形状校验在解析层：未知形状 = 损坏 → 降级）。
  * 只做结构性校验（version / sessions 数组 / 每条的 piSessionId），字段级缺失按可空语义
  * 归一——「不知道 ≠ 没打点」同样适用于消费侧。
  */
-/** 解析 checkpoint 内容（已解析的 JSON 值；syntaxError 直通抛出，供调用方走损坏登记/隔离）。 */
-function parseCheckpointValue(parsed: unknown, syntaxError: boolean): RuntimeCheckpointFile {
-  if (syntaxError) throw parsed
+function parseCheckpointValue(parsed: unknown): RuntimeCheckpointFile {
   if (typeof parsed !== 'object' || parsed === null) throw new Error('checkpoint root is not an object')
   const root = parsed as { version?: unknown; updatedAt?: unknown; sessions?: unknown }
   if (!Array.isArray(root.sessions)) throw new Error('checkpoint sessions is not an array')

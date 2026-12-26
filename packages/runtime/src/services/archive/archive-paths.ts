@@ -104,11 +104,6 @@ export function archiveAssetDomainDir(unitDir: string, sessionId: string, domain
   return join(unitDir, 'assets', sessionId, domain)
 }
 
-/** tmp 中间产物（目标路径 + '.tmp'——压缩/解压原子范式的统一后缀约定）。 */
-export function tmpPathOf(targetPath: string): string {
-  return `${targetPath}.tmp`
-}
-
 /** 簿记 JSON 缩进（明文可读性——与 session 侧 sidecar 写入形态一致的两空格）。 */
 const LEDGER_JSON_INDENT = 2
 
@@ -116,7 +111,7 @@ const LEDGER_JSON_INDENT = 2
  * 簿记原子写入（tmp+rename 范式）——archive 域唯一簿记写入口（C-data-11 SSOT 对齐；
  * 服务三写点与自愈补写共用本原语）。
  *
- * C-data-11 tmp 约定：本域 tmp = 目标 + '.tmp'（tmpPathOf），自愈行 6 按 `*.tmp` 后缀
+ * C-data-11 tmp 约定：本域 tmp = 目标 + '.tmp'，自愈行 6 按 `*.tmp` 后缀
  * 统一清收两树残留——固定后缀使崩溃残留（写中途进程死亡）落进该清理族。atomicWrite 的
  * 固定 tmp 后缀模式（fixedTmpSuffix）保持该约定，失败路径清理沿用 atomicWrite 的
  * catch-unlink 语义：write/rename 失败删 tmp 再原样上抛，重试调用方拿到的错误语义不变。

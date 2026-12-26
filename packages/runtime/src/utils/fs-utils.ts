@@ -14,11 +14,7 @@ export interface EnsureDirOptions {
 }
 
 export function ensureDir(dir: string, opts?: EnsureDirOptions): void {
-  if (opts?.mode === undefined) {
-    mkdirSync(dir, { recursive: true })
-    return
-  }
-  mkdirSync(dir, { recursive: true, mode: opts.mode })
+  mkdirSync(dir, { recursive: true, mode: opts?.mode })
 }
 
 /**
@@ -191,9 +187,7 @@ export async function atomicWriteAsync(
   data: string | Buffer,
   uniqueSuffixOrOptions?: string | AtomicWriteOptions,
 ): Promise<void> {
-  const opts = typeof uniqueSuffixOrOptions === 'string'
-    ? { uniqueSuffix: uniqueSuffixOrOptions }
-    : (uniqueSuffixOrOptions ?? {})
+  const opts = resolveOptions(uniqueSuffixOrOptions)
   const tmpPath = tmpPathFor(filePath, opts)
   try {
     await writeTmpAsync(tmpPath, data, opts)
