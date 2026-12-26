@@ -198,6 +198,10 @@
       "structural": true,
       "reason": "PR 按 diff 选择真测的 CI 装配步骤（scripts/select-real-tests.mjs --base origin/<base>，命中时把清单注入 TAIJI_REAL_TESTS_FILES 并打开 TAIJI_TEST_INTEGRATION，选 0 条则不开门控）；本地等价执行面 = node scripts/select-real-tests.mjs --base main（按 diff 取子集）/ pnpm test:real（全量）"
     },
+    "test-runtime::Build pi-subagent-cli (real tests)": {
+      "kind": "infra",
+      "reason": "跨包集成真测（如 subagent-control.part2）spawn pi-subagent-cli bin 加载 dist/main.js，fresh checkout 无 dist 时 src 回退无法解析 extension-protocol 无后缀导入，开启真测门控时须先构建（与 test-extensions 同名构建步同型）；本地开发环境常备 dist"
+    },
     "test-runtime::Test": {
       "kind": "local",
       "surfaces": [
@@ -225,6 +229,10 @@
     "test-runtime-real-fallback::Install dependencies": {
       "kind": "infra",
       "reason": "依赖安装（pnpm install --frozen-lockfile）"
+    },
+    "test-runtime-real-fallback::Build pi-subagent-cli": {
+      "kind": "infra",
+      "reason": "main push 全量真测含 pi-subagent-cli 跨包真引擎用例，fresh checkout 须先构建 dist/main.js（同 test-runtime 构建步）；本地开发环境常备 dist"
     },
     "test-runtime-real-fallback::Test runtime real tests (full fallback)": {
       "kind": "ci-only",

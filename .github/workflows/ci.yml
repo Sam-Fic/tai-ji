@@ -303,6 +303,13 @@ jobs:
             echo "EOF" >> "$GITHUB_ENV"
           fi
 
+      # 跨包集成真测（如 subagent-control.part2 真引擎往返）spawn pi-subagent-cli bin，
+      # dist-first 加载 dist/main.js——缺 dist 时 bin 回退 src/main.ts 走原生 type-stripping，
+      # 撞上 extension-protocol 无后缀相对导入 ERR_MODULE_NOT_FOUND。开真测门控时须先构建。
+      - name: Build pi-subagent-cli (real tests)
+        if: env.TAIJI_TEST_INTEGRATION == '1'
+        run: pnpm --filter @zhushanwen/pi-subagent-cli build
+
       - name: Test
         # 等价性基线双轨（TEST-STRATEGY.md §4）：CI 无 pi 凭证（属用户基础设施，不注入
         # secrets），显式声明本环境只跑凭证无关子集——真实 LLM turn 用例 skip 且理由
@@ -359,6 +366,9 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
+
+      - name: Build pi-subagent-cli
+        run: pnpm --filter @zhushanwen/pi-subagent-cli build
 
       - name: Test runtime real tests (full fallback)
         env:

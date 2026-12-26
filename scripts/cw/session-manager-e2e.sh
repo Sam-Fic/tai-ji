@@ -48,7 +48,8 @@ case "$TEST_TYPE" in
 esac
 
 log "Testing ${desc} via vitest probe..."
-if (cd "$PROJECT_ROOT/packages/runtime" && npx vitest run src/__tests__/session-manager-e2e-probe.test.ts -t "$marker"); then
+# 载体在 real-tests-map 与 integration-fs-pool 在册（main 组排除）：须开集成门控并指定 integration 组
+if (cd "$PROJECT_ROOT/packages/runtime" && TAIJI_TEST_INTEGRATION=1 npx vitest run --project=integration src/services/session/__tests__/session-history.part5.real.test.ts -t "$marker"); then
   echo "$marker PASS"
 else
   echo "$marker FAIL"

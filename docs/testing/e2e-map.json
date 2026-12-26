@@ -1471,7 +1471,8 @@
       "id": "E2E-SESSMGR-01",
       "summary": "session-manager cw mock 剧本（U4-E1/E2/E3：create/manage/malformed 三模式，全部委托 vitest 探针驱动仓库真实实现，零 token）",
       "scope": [
-        "scripts/cw/session-manager-e2e.sh"
+        "scripts/cw/session-manager-e2e.sh",
+        "packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts"
       ],
       "layer": "L1",
       "assets": [
@@ -5880,10 +5881,10 @@
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/check-domain-map.mjs && node scripts/run-domain-tests.mjs --list",
+      "run": "node scripts/check-domain-map.mjs && node scripts/run-domain-tests.mjs chat --list",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#测试执行四档",
-      "note": "域映射清单漂移由 check-domain-map 拦（挂 pre-commit 2f-3）；改 run 脚本选文件逻辑或 exclusions 派生时跑 run 命令冒烟（--list 便宜，任选一域实跑更稳）。"
+      "note": "域映射清单漂移由 check-domain-map 拦（挂 pre-commit 2f-3）；改 run 脚本选文件逻辑或 exclusions 派生时跑 run 命令冒烟（chat --list 便宜，换域实跑更稳）。"
     },
     {
       "id": "E2E-PIPE-24",
