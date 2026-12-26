@@ -108,6 +108,13 @@
           "packages/renderer",
           "packages/ui"
         ]
+      },
+      {
+        "date": "2026-12-26",
+        "reason": "用户裁决 2026-12-25：artifact 首见包直接登记基线（1 文件 / 0.98 CPU s，来自 main 上 artifact 功能波次，非本批增长）",
+        "keys": [
+          "extensions/taiji/artifact"
+        ]
       }
     ]
   },
@@ -495,6 +502,14 @@
         "range": 0
       },
       "measuredAt": "2026-12-09T02:18:27.200Z"
+    },
+    "extensions/taiji/artifact": {
+      "files": 1,
+      "cpuSeconds": {
+        "median": 1.13,
+        "range": 0
+      },
+      "measuredAt": "2026-12-26T06:48:11.835Z"
     }
   }
 }
