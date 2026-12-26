@@ -234,6 +234,22 @@ describe('ArtifactPane 评论模式持续拾取（armPick 循环）', () => {
     wrapper.unmount()
   })
 
+  it('取消草稿关断桥端拾取态：cancelPick 被调、草稿消失、激活态回落（must-fix 回归锁定）', async () => {
+    const wrapper = await mountPickPane()
+    await wrapper.find('[data-testid="artifact-comment-mode"]').trigger('click')
+    await wrapper.find('[data-testid="fake-pick-resolve"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="artifact-comment-draft"]').exists()).toBe(true)
+    expect(pickSpy).toHaveBeenCalledTimes(2) // 持续拾取已在途（重武装）
+    await wrapper.find('[data-testid="artifact-comment-draft-cancel"]').trigger('click')
+    await flushPromises()
+    // 取消草稿与 submitDraft 对称关断：不调 cancelPick 则桥端 crosshair/吞点击残留
+    expect(cancelPickSpy).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="artifact-comment-draft"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="artifact-comment-mode"]').classes()).not.toContain('bg-accent')
+    wrapper.unmount()
+  })
+
   it('未知拾取失败显式出声：错误条渲染原因码 + 模式退出（失败显式上报原则）', async () => {
     const wrapper = await mountPickPane()
     await wrapper.find('[data-testid="artifact-comment-mode"]').trigger('click')

@@ -185,8 +185,9 @@ if (cfg !== undefined) {
       ev.stopPropagation()
       const target = ev.target as Element | null
       if (!target || target.nodeType !== 1) return
+      // 先拆除再采集：hover 标记（data-tj-hover）不得混入 htmlHint 持久化锚点数据
+      setPickMode(false)
       const selection = anchorOf(target)
-      setPickMode(false) // 统一拆除（click/hover 监听 + 拾取态标记）
       post('element-picked', { selection })
     }
     document.addEventListener('click', pickHandler, true)

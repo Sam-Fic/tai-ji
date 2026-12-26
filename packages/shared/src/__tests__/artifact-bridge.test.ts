@@ -251,6 +251,10 @@ describe('artifact-bridge 运行时桥脚本（bridge.ts × DOM 桩）', () => {
     const leafAttrs = new Map<string, string>()
     leaf.setAttribute = (name: string, value: string) => { leafAttrs.set(name, value) }
     leaf.removeAttribute = (name: string) => { leafAttrs.delete(name) }
+    // outerHTML 随属性动态变化（仿真实 DOM）：锁定 hover 标记不得混入采集的 htmlHint
+    Object.defineProperty(leaf, 'outerHTML', {
+      get: () => (leafAttrs.has('data-tj-hover') ? '<div data-tj-hover="1">leaf</div>' : '<div>leaf</div>'),
+    })
     const siblingAttrs = new Map<string, string>()
     sibling.setAttribute = (name: string, value: string) => { siblingAttrs.set(name, value) }
     sibling.removeAttribute = (name: string) => { siblingAttrs.delete(name) }
@@ -301,6 +305,8 @@ describe('artifact-bridge 运行时桥脚本（bridge.ts × DOM 桩）', () => {
     expect(picked.payload.selection.anchorId).toMatch(/^el-/)
     expect(picked.payload.selection.anchor.selector).toContain(':nth-of-type(1)')
     expect(picked.payload.selection.anchor.text).toBe('leaf')
+    // 先拆除再采集：hover 标记不得混入持久化锚点数据（must-fix 回归锁定）
+    expect((picked.payload.selection.anchor as { htmlHint?: string }).htmlHint).not.toContain('data-tj-hover')
     // 拾取完成统一拆除：click/hover 监听 + 拾取态标记全清
     expect(docAttrs.has('data-tj-picking')).toBe(false)
     expect(leafAttrs.has('data-tj-hover')).toBe(false)

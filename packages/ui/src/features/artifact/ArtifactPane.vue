@@ -278,6 +278,7 @@ async function submitDraft(body: string): Promise<void> {
   draftSelection.value = null
   draftBody.value = ''
   commentMode.value = false
+  pickError.value = null
   rendererRef.value?.cancelPick?.()
 }
 
@@ -285,6 +286,9 @@ function cancelDraft(): void {
   draftSelection.value = null
   draftBody.value = ''
   commentMode.value = false
+  pickError.value = null
+  // 与 submitDraft 对称：持续拾取语义下取消草稿必须关断桥端拾取态（否则 crosshair/吞点击残留）
+  rendererRef.value?.cancelPick?.()
 }
 
 async function onThreadAction(thread: { threadId: string; sessionId: string; providerId: ArtifactKey['providerId']; artifactId: string }, actionId: string): Promise<void> {
