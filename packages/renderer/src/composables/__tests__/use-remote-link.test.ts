@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * useRemoteLink / remote-link store 单测（desktop-remote-connect M1 renderer 流）。
  *

@@ -1,3 +1,4 @@
+// @vitest-environment node
 // remote-mode-handling seam 单测（remote-host-parity F25–F32 seam 判据 + 提示键登记）。
 //
 // lib 纯函数单测同目录归并：@taiji/core 仅 seam 图消费，本图零 core 依赖（vi.mock 打断）。

@@ -147,3 +147,38 @@ grep -o '<testcase classname="[^"]*" name="[^"]*" time="[0-9.]*"' test-results/v
 缓存失效语义（实测）：缓存键含 vitest config 文件内容——单 config 包（renderer / pi-subagent-cli）编辑 config 即整体失效重付冷价；projects 型包（subagent-core / core / runtime / electron）根 config 编辑不失效。另：`apps/electron/vitest.config.ts`（cwd 兜底挂载点，非 `pnpm test` 入口）未测未接；mobile-renderer 等其余包未做 A/B，触达时按本节口径补测。
 
 **回退**：删 `experimental.fsModuleCache`（缓存目录可直接删，无其他状态）。
+
+## 11. 未偿还债登记
+
+> 只登记已知存量测试缺陷，不修；修掉后从本节删除。数据来源 = renderer isolate:false 实验（2026-12-25，报告 14 §2/§6）。
+
+### 11.1 用例顺序脆弱文件（5 个）
+
+复现：`npx vitest run --sequence.shuffle --sequence.seed=20261225`（含用例乱序）→ 5 文件 / 18 用例红；同 seed 的 isolate:true 对照同红，与池形态无关。共性是断言依赖前序用例建立的状态（共享模块级 mock 调用计数 / 挂载残留 / pinia active 实例），用例前未复位。
+
+| 文件 | 现象（shuffle 下失败消息） | 根因指向 |
+|------|--------------------------|---------|
+| `packages/renderer/src/__tests__/stores/chat-shell-bundle.test.ts` | 2 用例红：subagent streaming 收尾的 session 级 / 子代理级清除挂点断言 `expected [ { …(6) } ] to have a length of 2 but got 1` 与 `to have a length of +0 but got 1` | 用例间共享 chunk 分区状态未在用例前清空 |
+| `packages/renderer/src/__tests__/stores/chat-store-bundle.test.ts` | 4 用例红：btw 重开线回放断言 `expected "vi.fn()" to be called 1 times, but got 44 times` / `2 times, but got 45 times` / `2 times, but got 88 times` | mock 调用计数跨用例累计，未在 beforeEach 清计数 |
+| `packages/renderer/src/__tests__/wave3/happy-dom-08-find-surface-shortcut-markdown-renderer-use-git-status.test.ts` | 10 用例红：`focusTick 自增 = FindBar 聚焦意图已送达: expected 3 to be 1`；useGitStatus 节 `getActivePinia() was called but there was no active Pinia` | 模块级 findTick 计数累计 + 前一用例的 pinia active 实例残留 |
+| `packages/renderer/src/__tests__/wave3/happy-dom-21-composer-landing-skill-reload-stream-view-items.test.ts` | 1 用例红：Composer landing 态 skill reload TC5 `expected [] to have a length of 1 but got +0` | 用例顺序依赖（断言依赖前序用例建立的状态，具体状态项未定性） |
+| `packages/renderer/src/__tests__/wave3/happy-dom-26-drawer-injection-entries-modelselectpopover-tooldetailrenderer.test.ts` | 1 用例红：ToolDetailRenderer input.offset 分段读 `Cannot call attributes on an empty DOMWrapper.` | 用例顺序依赖（依赖前序用例挂载残留的 DOM 节点，具体状态项未定性） |
+
+### 11.2 自调 `enableAutoUnmount(afterEach)` 的文件（10 个）
+
+风险：`@vue/test-utils` 的 `enableAutoUnmount` 写模块级单例开关（全模块仅可注册一次）。当前 renderer 走 vmThreads 池，每文件新 VM 上下文 + 新模块求值，VTU 模块每文件新鲜，该调用成立；一旦切到共享 worker / 共享模块图（isolate:false 变体，或 VTU 内联进 runner 后由统一复位接管卸载），卸载契约（全局 wrapper 跟踪表 + 注册权）可能被前一文件覆盖或已注册，第二个调用者直接抛 `enableAutoUnmount cannot be called more than once`（实测：规格复位 r1 的 17 红中 1 文件、裸 isolate:false 的 25 红中 2 文件即此因）。
+
+这些文件内部分用例另有自成的 afterEach / 用例内卸载（手动 `unmount()`、`mountedWrappers` 队列或文件级 afterEach 复位），与 `enableAutoUnmount` 的全局跟踪表并存：池形态或清理钩子顺序变化时，两套卸载可能相互影响——全局表会卸载他处残留 wrapper（body 已清时卸载崩，同族事故见 `session-item-message-count.test.ts` 合并注释），或与用例级卸载双重卸载。
+
+| 文件 | 既有用例级卸载 / 清理 |
+|------|---------------------|
+| `packages/renderer/src/__tests__/components/settings/settings-nav-derivation.test.ts` | 文件顶层 `enableAutoUnmount(afterEach)`，无手动 unmount |
+| `packages/renderer/src/__tests__/composables/use-plan-sync.test.ts` | 文件顶层 `enableAutoUnmount` + `mountedWrappers` 队列 afterEach 手动 unmount |
+| `packages/renderer/src/__tests__/panel/composer-band-alignment.test.ts` | 文件顶层 `enableAutoUnmount` + 用例内 `wrapper.unmount()` |
+| `packages/renderer/src/__tests__/settings/model-tiers-settings.test.ts` | 文件顶层 `enableAutoUnmount`，无手动 unmount |
+| `packages/renderer/src/__tests__/settings/settings-error-esc.test.ts` | 文件顶层 `enableAutoUnmount` + 文件级 afterEach 重置 `_resetKeyOrchestratorForTest` / `resetModalSurfaceRegistry` |
+| `packages/renderer/src/__tests__/settings/settings-modal-smoke.test.ts` | 文件顶层 `enableAutoUnmount`，无手动 unmount |
+| `packages/renderer/src/__tests__/wave3/happy-dom-06-extension-ui-bundle-logic-bundle.test.ts` | describe 包裹层内 `enableAutoUnmount` + afterEach `restoreAllMocks` |
+| `packages/renderer/src/components/panel/__tests__/model-tier-row.test.ts` | 文件顶层 `enableAutoUnmount` + 用例内 `wrapper.unmount()` |
+| `packages/renderer/src/components/ui/__tests__/AsyncErrorFallback.test.ts` | describe 包裹层内 `enableAutoUnmount` + afterEach `useRealTimers` |
+| `packages/renderer/src/composables/features/settings/__tests__/use-route-page-orchestration.test.ts` | 文件顶层 `enableAutoUnmount`，无手动 unmount |

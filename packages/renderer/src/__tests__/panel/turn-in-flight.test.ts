@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * useTurnInFlight 单测——折叠门的会话级输入（chat-turn-fold 2026-12-01 裁决 + turn 内压缩分支）。
  *

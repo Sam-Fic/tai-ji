@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * 终端字体栈 + cell 宽高实测单测（ADR-0200 等宽度量契约）。
  *

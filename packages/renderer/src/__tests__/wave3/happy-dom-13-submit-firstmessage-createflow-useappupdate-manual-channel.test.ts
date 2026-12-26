@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { markdownStubModule } from '@/__tests__/helpers/app-update-markdown-stub';
 import { ipc, controller, setupAppUpdateLifecycle, type AppUpdateControllerInternal } from '@/__tests__/helpers/app-update-mount';
 import { session as sessionApi } from '@/api';
