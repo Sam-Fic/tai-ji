@@ -100,6 +100,12 @@ const enhancedBashSchema = Type.Object({
 				"Run in background: returns a task_id immediately instead of waiting for the command to finish. Default false.",
 		}),
 	),
+	detached: Type.Optional(
+		Type.Boolean({
+			description:
+				"With background: true: start the task detached — completion is NOT notified and it does not hold the agent round open (the engine will not wait for it before finishing the round). Use for servers/watchers whose completion nobody awaits; check progress on demand with bash_output. Default false (the task blocks the round until it finishes).",
+		}),
+	),
 });
 
 /**
@@ -125,7 +131,8 @@ const ENHANCED_BASH_DESCRIPTION = [
 	"Optionally provide a timeout in seconds; an explicit timeout is respected, except when a whitelisted long-running command is force-routed to background. If no timeout is given, a configured default timeout applies when set.",
 	"",
 	"Background mode: set background: true to start the command without waiting for it. The tool returns immediately with a task_id, the pid, and an output file path.",
-	"Completion is auto-notified: when the task finishes, a steer message with its output tail wakes your next turn — DO NOT bash sleep (e.g. run `sleep 30` in another bash call) or busy-wait while it runs. Do useful non-overlapping work, otherwise just stop and let the notification arrive.",
+	"Completion is auto-notified: when the task finishes, a steer message with its output tail wakes your next turn — DO NOT bash sleep (e.g. run `sleep 30` in another bash call) or busy-wait while it runs. Do useful non-overlapping work, otherwise just stop and let the notification arrive. Ending the turn while a background task runs is safe: the agent round stays open and the completion wake resumes it (never abandon the task silently though — if the result no longer matters, bash_kill it first).",
+	"detached: true (with background: true) starts the task WITHOUT completion notification and WITHOUT holding the round open — the engine will not wait for it before finishing the round. Use only for servers/watchers whose completion nobody awaits; check progress on demand with bash_output.",
 	"bash_output {task_id} is for on-demand progress checks only (omit task_id to list known background tasks); never use it as a wait loop. Terminate a task with bash_kill {task_id}.",
 	"",
 	"Commands matching the force-background whitelist (test suites, dev servers, watch jobs and similar long-running commands) are automatically routed to background even when background was not requested; the result carries a task_id and completion auto-notifies — the same DO NOT bash sleep rule applies. Two exceptions: a built-in test entry that only runs a single test file (no --coverage/--watch) stays in the foreground; and a whitelisted command with a lossy truncating pipe (`| grep` / `| rg` / `| tail` / `| head` without `tee` in the same chain) is refused before execution — rerun it without the pipe, then grep/tail the returned Output file instead of re-running the command.",
@@ -144,6 +151,7 @@ function startBackgroundAndReply(
 	config: BaseToolEnhanceConfig,
 	timeoutSec: number | undefined,
 	extraNotes: string[] = [],
+	blocking = true,
 ) {
 	const spawned = spawnBackgroundTask({
 		command,
@@ -151,6 +159,9 @@ function startBackgroundAndReply(
 		dataDir: resolveTaijiDataDir(),
 		sessionId: ctx.sessionManager.getSessionId(),
 		timeoutSec,
+		// [pending-hold] 阻塞语义由调用分支裁决：显式 detached:true / 白名单 longrun 组
+		// → false；缺省 true（显式 background 分支与强制路径都显式传入）
+		blocking,
 	});
 	if (!spawned.ok) {
 		throw new Error(spawned.error);
@@ -163,7 +174,9 @@ function startBackgroundAndReply(
 		`task_id: ${task.taskId}  pid: ${task.pid}`,
 		`Output file: ${task.outputFile}`,
 		...extraNotes,
-		`Completion is auto-notified — DO NOT bash sleep while waiting. On-demand check: bash_output {task_id:"${task.taskId}"} (or omit task_id to list all tasks); terminate with bash_kill {task_id:"${task.taskId}"}.`,
+		task.blocking === false
+			? `Detached task: completion is NOT notified and it does not hold the agent round open. Check progress on demand: bash_output {task_id:"${task.taskId}"}; terminate with bash_kill {task_id:"${task.taskId}"}.`
+			: `Completion is auto-notified — DO NOT bash sleep while waiting. On-demand check: bash_output {task_id:"${task.taskId}"} (or omit task_id to list all tasks); terminate with bash_kill {task_id:"${task.taskId}"}.`,
 	];
 	let isError = false;
 	// BG3-02（ADR-0122⑧）：registry 登记写失败显式上报模型（此前静默吞掉，模型以
@@ -231,8 +244,18 @@ function forcedBackgroundReply(
 		undefined,
 		config.backgroundTimeoutSeconds ?? undefined,
 	);
+	// [pending-hold] 阻塞分类：内置 longrun 组（dev server / watch / tail -f——命令语义
+	// 上无自然退出点，完成无人等）= detached，不阻塞子代理回合收割；test 组与配置
+	// 追加组（要结果的命令）= 阻塞。组的语义边界在 force-patterns.ts 文件头，分类
+	// 不新增配置键。
+	const blocking = forceMatch.source !== "builtin-longrun";
 	const notes = [
 		`Forced to background: command matched force-background whitelist ${describeForceMatch(forceMatch)}.`,
+		...(blocking
+			? []
+			: [
+					"Detached (longrun): completion is not notified and does not hold the agent round open — check progress with bash_output.",
+				]),
 		...(args.timeout !== undefined
 			? [
 					`Ignored explicit timeout ${args.timeout}s for whitelisted command ` +
@@ -240,7 +263,7 @@ function forcedBackgroundReply(
 				]
 			: []),
 	];
-	return startBackgroundAndReply(args.command, ctx, config, timeoutSec, notes);
+	return startBackgroundAndReply(args.command, ctx, config, timeoutSec, notes, blocking);
 }
 
 /**
@@ -793,7 +816,7 @@ export function createBashOverrideToolDefinition() {
 		parameters: enhancedBashSchema,
 		async execute(
 			toolCallId: string,
-			args: { command: string; timeout?: number; background?: boolean },
+			args: { command: string; timeout?: number; background?: boolean; detached?: boolean },
 			signal: AbortSignal | undefined,
 			// 与官方 delegate 同型（展开透传后泛型 TDetails=BashToolDetails|undefined
 			// 随 render 面传入，execute 签名必须对齐，否则 registerTool 赋值检查不过）
@@ -841,7 +864,8 @@ export function createBashOverrideToolDefinition() {
 				// timeout 优先级：LLM 显式值 > 配置默认 > 不限；无效显式值沿用
 				// pi 内置文案抛错（注入只发生在「LLM 未填 && 配置了默认」，D4）
 				const timeoutSec = resolveBackgroundTimeoutSec(args.timeout, config.backgroundTimeoutSeconds ?? undefined);
-				return startBackgroundAndReply(args.command, ctx, config, timeoutSec);
+				// [pending-hold] detached:true → 不阻塞回合收割（无完成通知，见 schema 文案）
+				return startBackgroundAndReply(args.command, ctx, config, timeoutSec, [], args.detached !== true);
 			}
 			const delegate = getDelegate(ctx.cwd);
 			// 前台路径：只转发官方 schema 已识别的字段（command/timeout），background

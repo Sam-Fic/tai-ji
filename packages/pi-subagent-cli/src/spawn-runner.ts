@@ -516,6 +516,22 @@ function buildTranslatorOpts(
         killChild();
         return;
       }
+      // [pending-hold] bash 域后台任务未清空 → 挂起收割：不 resolve、不 kill。
+      // 根因（2026-12-25 W4 事故，会话 01a2a0b7）：旧唯一终结语义 agent_settled 即
+      // killChild，而 bash 后台完成通知是进程内机制——持有任务的 pi 进程被杀后
+      // 完成事件无接收方，子代理永远不会被唤醒产出最终结果，主会话只收到一条
+      // 中间态轮完成通知后永等。修复语义：收割门 = agent_settled ∧ bash 在册集合已清；
+      // 集合非空则回合保持开放，任务完成事件（exit-collector → steer）唤醒下一轮，
+      // 下一轮 settle 处集合已清 → 走下方原收割路径。事件驱动无定时器（ADR-0190）。
+      // abort/force-close 不受影响：杀链照常收敛挂起态（挂死收终归人不变）。
+      if (runEnd.bashPendingTaskIds.size > 0) {
+        runEnd.heldForPendingTasks = true;
+        logger.warn(
+          `[session-runner] settle held: ${runEnd.bashPendingTaskIds.size} background task(s) still pending in ${params.subagentId} ` +
+            `[${[...runEnd.bashPendingTaskIds].join(", ")}] — round stays open until they finish; the completion steer wakes the next round (abort/force-close still available)`,
+        );
+        return;
+      }
       runEnd.endedCleanly = true;
       runEnd.exitResolved = true;
       runEnd.resolveChatRun?.(0);
@@ -846,7 +862,7 @@ export async function runSpawnOnce(
     // agent_settled 的 run resolve 句柄（inproc state.resolveRun 同款：
     // 声明先于 handler 装配，exitPromise executor 内落位——事件只会在 pump 启动后
     // 异步到达，无空窗）。
-    const runEnd: RunEndState = { endedCleanly: false };
+    const runEnd: RunEndState = { endedCleanly: false, bashPendingTaskIds: new Set() };
     // 身份写入口先行装配：stdout pump 的 get_state 应答回填与握手共用同一 tracker。
     // [quota-call-refresh §G2] get_state 应答带生效模型时回写 stamp：挂在
     // applyGetStateFields 单点，握手 `.then` 与 stdout 响应行同步路径共用同一写点。

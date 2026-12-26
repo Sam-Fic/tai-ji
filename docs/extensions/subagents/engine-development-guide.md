@@ -252,6 +252,8 @@
 
 **嵌套派发拒绝义务**：引擎内不得再派发 subagent（无界递归检查）——SDK `nesting-guard.ts` 引擎侧原语（双层：跨进程 `TAIJI_AGENT_SUBAGENT=1` env 统一标记，宿主 spawn 必达；引擎 adapter 检测到即拒 `nested_spawn_rejected` + 剥离各引擎原生嵌套标记防继承泄漏；进程内 ALS 深度计数单点同一文件）——恢复指引 = 当前任务内直接做，不委派。深层原因：嵌套子 record 挂在父进程内存，父回合末回收经 `disposeAllRecords` 连带收起、父 control 通道断开触发 kill-on-disconnect（[architecture.md](architecture.md) §4 嵌套生命周期行）——嵌套子**结构性不能活过父的当前回合**，引擎放行嵌套只会制造必失败任务。
 
+**pi 引擎收割门（pending-hold，2026-12-26）：agent_settled ∧ bash 后台在册集合已清 → 收割**。旧唯一终结语义（agent_settled 即 killChild）存在通知丢失缺口：bash 后台完成通知是子进程内机制（exit-collector → delivery-port steer），模型挂着后台任务结束回合时进程被立即收割，完成事件无人接收，子代理永不被唤醒产出最终结果、父会话只收到一条中间态轮完成通知（2026-12-25 W4 事故，主会话 01a2a0b7 实录）。修复后收割门 = agent_settled ∧ `bashPendingTaskIds` 空：集合由子进程 stdout 的 `entry_appended(pending:register/unregister, type=bash)` 事件维护（pi RPC 模式全量转发 session 事件，引擎 pump 拦截层消费；pending-notifications safeAppendEntry 是落盘唯一写点）；集合非空则挂起收割（不 resolve 不 kill，warn 留第一现场），任务完成事件 steer 唤醒下一轮、下一轮 settle 处集合已清走原收割路径。全事件驱动无定时器（ADR-0190 口径）；abort/force-close 杀链照常收敛挂起态（挂死收终归人不变）。分域口径：只收 type=bash 的 register，workflow/session 债权不阻塞收割（sleep-poll-guard 同源）；detached 任务（base-tool-enhance `blocking:false`——显式 detached:true 参数或内置 longrun 组命中）不进 pending 体系，集合天然不出现。**通知契约变化**：一回合一个最终通知（模型挂后台任务的多轮工作合并为开放回合，父会话在真终态收到唯一完成通知；中间轮不再产生父可见通知）。依赖登记：收割门数据源依赖 pending-notifications 扩展落盘（taiji builtin 必装；缺装 = 退化为旧行为，与 D16 同族降级）。
+
 ## 8. 读取与 SessionView 派生视图义务
 
 **SessionView 契约**（`contract-types.ts`）：`engineId` / `sessionId?` / `turns: ReplayedTurn[]` / `usage?: AgentUsageTotal` / `source: "native" | "outcome-only"`。`source` 是 GUI 降级标记数据源；降级链两级：①引擎原生 `read` → outcome-only（只剩终态 content，`sessionRead: "outcome-only"` 引擎的事实标准形态）。[引擎事件流水退役] `source: "运行日志"` 词值与②级宿主 引擎事件流水 重放已删。

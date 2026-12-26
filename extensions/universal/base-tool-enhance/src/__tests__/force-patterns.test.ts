@@ -535,5 +535,23 @@ describe("buildSleepPollRejection：文案契约", () => {
 		expect(text).toContain("collect_results");
 		expect(text).not.toContain("task_id");
 	});
+
+	// [pending-hold] 子代理语境分流：TAIJI_AGENT_SUBAGENT=1（引擎 spawn 子代理时注入）
+	// → 文案说明「回合保持开放，完成事件唤醒下一轮」并提示 collect_results 原地等；
+	// 交互式主会话保持现行文案。测试后清 env 防跨用例残留。
+	it("[pending-hold] 子代理语境：释放指引改为回合保持开放 + collect_results 原地等", () => {
+		const prev = process.env.TAIJI_AGENT_SUBAGENT;
+		process.env.TAIJI_AGENT_SUBAGENT = "1";
+		try {
+			const text = buildSleepPollRejection(["bt-a"]);
+			expect(text).toContain("agent round stays open");
+			expect(text).toContain("completion notification will wake you");
+			expect(text).toContain("collect_results");
+			expect(/retry later|wait and retry/i.test(text)).toBe(false);
+		} finally {
+			if (prev === undefined) delete process.env.TAIJI_AGENT_SUBAGENT;
+			else process.env.TAIJI_AGENT_SUBAGENT = prev;
+		}
+	});
 });
 })

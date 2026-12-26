@@ -334,6 +334,7 @@ describe("background branch routing (M2)", () => {
 			dataDir: "/tmp/bte-fake-agent-dir",
 			sessionId: "sess-1",
 			timeoutSec: 60,
+			blocking: true,
 		});
 
 		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
@@ -383,6 +384,50 @@ describe("background branch routing (M2)", () => {
 		expect(lines[1]).toBe("task_id: bt-1724589012-m1ine  pid: 12346");
 		expect(lines[2]).toContain("Output file:");
 		expect(lines[3]).toContain("bash_output {task_id:\"bt-1724589012-m1ine\"}");
+	});
+
+	it("[pending-hold] detached:true (with background:true) → spawnBackgroundTask 收 blocking:false + 回执 Detached 契约", async () => {
+		setupFactory();
+		vi.stubEnv("TAIJI_AGENT_DATA_DIR", "/tmp/bte-fake-agent-dir");
+		spawnBackgroundTaskMock.mockReturnValue({
+			ok: true,
+			task: {
+				taskId: "bt-1724589012-d7t1",
+				pid: 12346,
+				command: "pnpm run dev",
+				outputFile: "/tmp/bte-fake-agent-dir/base-tool-enhance/sess-1/bt-1724589012-d7t1.log",
+				registryPath: "/tmp/registry.json",
+				startedAt: 1,
+				state: "running",
+				ownerPiPid: process.pid,
+				sessionId: "sess-1",
+				blocking: false,
+			},
+		});
+
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute(
+			"call-bg-detached",
+			{ command: "pnpm run dev", background: true, detached: true },
+			new AbortController().signal,
+			undefined,
+			createCtx() as never,
+		);
+
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledWith({
+			command: "pnpm run dev",
+			cwd: CWD,
+			dataDir: "/tmp/bte-fake-agent-dir",
+			sessionId: "sess-1",
+			timeoutSec: undefined,
+			blocking: false,
+		});
+		const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+		// detached 回执：不承诺自动通知（无 auto-notified 契约话术），改指 bash_output
+		expect(text).toContain("Detached task");
+		expect(text).toContain("completion is NOT notified");
+		expect(text).toContain("bash_output {task_id:\"bt-1724589012-d7t1\"}");
+		expect(text).not.toContain("Completion is auto-notified");
 	});
 
 	it("background spawn failure surfaces the error", async () => {
@@ -470,12 +515,43 @@ describe("whitelist force-background routing (M4, D3/D13)", () => {
 
 		expect(officialExecuteMock).not.toHaveBeenCalled();
 		expect(spawnBackgroundTaskMock).toHaveBeenCalledTimes(1);
+		// [pending-hold] test 组命中 = 要结果的命令 → blocking（引擎收割门计数）
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledWith(expect.objectContaining({ blocking: true }));
 		const text = resultText(result);
 		expect(text).toContain("task_id: bt-1724589012-ffff");
 		expect(text).toContain("Forced to background");
 		expect(text).toContain("matched force-background whitelist pattern 'test' (npm test)");
 		// 未带显式 timeout 时无「忽略」注记
 		expect(text).not.toContain("Ignored explicit timeout");
+	});
+
+	it("[pending-hold] 内置 longrun 组命中（pnpm run dev）→ detached：blocking:false + 回执注记", async () => {
+		setupFactory();
+		spawnBackgroundTaskMock.mockImplementation((opts: { command: string; blocking?: boolean }) => ({
+			ok: true as const,
+			task: {
+				taskId: "bt-1724589012-1rng",
+				pid: 12347,
+				command: opts.command,
+				outputFile: "/tmp/out/bt-1724589012-1rng.log",
+				registryPath: "/tmp/registry.json",
+				startedAt: 1,
+				state: "running" as const,
+				ownerPiPid: process.pid,
+				sessionId: "sess-1",
+				blocking: opts.blocking,
+			},
+		}));
+		const tool = createBashOverrideToolDefinition();
+		const result = await tool.execute("call-f-longrun", { command: "pnpm run dev" }, undefined, undefined, createCtx() as never);
+
+		expect(officialExecuteMock).not.toHaveBeenCalled();
+		// longrun 组（无自然退出点，完成无人等）→ detached：不进 pending 体系、不阻塞收割
+		expect(spawnBackgroundTaskMock).toHaveBeenCalledWith(expect.objectContaining({ blocking: false }));
+		const text = resultText(result);
+		expect(text).toContain("Detached (longrun)");
+		expect(text).toContain("Detached task");
+		expect(text).not.toContain("Completion is auto-notified");
 	});
 
 	it("D3：白名单命中无视显式 background:false", async () => {

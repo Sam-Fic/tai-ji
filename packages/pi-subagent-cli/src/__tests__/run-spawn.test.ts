@@ -751,6 +751,82 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     expect(result.sessionFile).toBe(join(h.sessionDir, "2026-09-10T01-02-03-000Z_hdr-sess.jsonl"));
   });
 
+  // ── [pending-hold] bash 后台任务在册 → 挂起收割（2026-12-25 W4 通知丢失修复）──
+
+  /** 轮事件序列（emitSuccessEventStream 的最小骨架：turn_end → message_end → agent_end → agent_settled）。 */
+  function emitMinimalRound(child: FakeChild): void {
+    child.writeStdoutLine({ type: "turn_end" });
+    child.writeStdoutLine({
+      type: "message_end",
+      message: { usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } }, stopReason: "stop" },
+    });
+    child.writeStdoutLine({ type: "agent_end", willRetry: false, reason: "end_turn" });
+    child.writeStdoutLine({ type: "agent_settled" });
+  }
+
+  it("[pending-hold] agent_settled 时 bash 后台任务在册 → 挂起收割；unregister 后下一轮 settle 正常收割", async () => {
+    const h = makeStubHarness({
+      getStateData: { ...SUCCESS_IDENTITY },
+      onPrompt: (child) => {
+        // 回合 1：任务注册（bash 域）→ 模型结束 turn → settle（应挂起，不收割）
+        child.writeStdoutLine({
+          type: "entry_appended",
+          entry: { id: "e1", type: "custom", customType: "pending:register", data: { id: "bt-1", type: "bash", name: "pnpm test", registeredAt: 1, sessionId: "s1" } },
+        });
+        emitMinimalRound(child);
+      },
+    });
+
+    let resolved = false;
+    const runPromise = runSpawnOnce(baseParams(h), callbacksOf(h)).then((r) => {
+      resolved = true;
+      return r;
+    });
+    const child = await nextFakeChild();
+    // 等到回合 1 事件流已被消费（message_end 到达 onEvent）
+    await waitFor(() => h.events.some((e) => e.type === "message_end"));
+    // 负向断言（验证「挂起」= 无 resolve 无收割，无完成信号可 await）：分片采样——
+    // 多次短 sleep 每片断言一次，CPU 忙时事件循环延迟不会越过采样边界制造假红
+    for (let i = 0; i < 5; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+      expect(resolved).toBe(false); // 挂起：不 resolve
+      expect(child.killed).toBe(false); // 挂起：不收割
+    }
+
+    // 回合 2（真实链路 = 完成事件 exit-collector → steer 唤醒）：unregister + 事件流
+    child.writeStdoutLine({
+      type: "entry_appended",
+      entry: { id: "e2", type: "custom", customType: "pending:unregister", data: { id: "bt-1", reason: "completed", status: "completed" } },
+    });
+    emitMinimalRound(child);
+    const result = await runPromise;
+
+    expect(resolved).toBe(true);
+    expect(result.success).toBe(true);
+    expect(child.killed).toBe(true); // 释放轮正常收割
+  });
+
+  it("[pending-hold] 非 bash 域 register（workflow/session 债权）不阻塞收割", async () => {
+    const h = makeStubHarness({
+      getStateData: { ...SUCCESS_IDENTITY },
+      onPrompt: (child) => {
+        child.writeStdoutLine({
+          type: "entry_appended",
+          entry: { id: "e1", type: "custom", customType: "pending:register", data: { id: "wf-1", type: "workflow", name: "w", registeredAt: 1, sessionId: "s1" } },
+        });
+        child.writeStdoutLine({
+          type: "entry_appended",
+          entry: { id: "e2", type: "custom", customType: "pending:register", data: { id: "sa-1", name: "watch", registeredAt: 1, sessionId: "s1" } },
+        });
+        emitMinimalRound(child);
+      },
+    });
+
+    const result = await runSpawnOnce(baseParams(h), callbacksOf(h));
+    expect(result.success).toBe(true); // 无 bash 域在册 → 首轮 settle 即收割
+    expect(result.turns).toBe(1);
+  });
+
   it("[sessionFile 发起即已知] fresh run 的 params.sessionFile → --session <path> 显式路径 + outcome 直接携带", async () => {
     const explicit = "/tmp/fake-sessions/sa-fresh-1.jsonl";
     const h = makeStubHarness({

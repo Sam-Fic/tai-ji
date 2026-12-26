@@ -322,6 +322,11 @@ export function hasWaitableActiveWork(input: WaitableWorkInput): WaitableWorkRes
 /**
  * 拒绝文案（英文，模型可读）：给结论 + 一步可执行的替代，不给「稍后重试」类
  * 措辞（那会诱发模型再睡一轮——正是本拦截要掐灭的盲等循环）。
+ *
+ * 释放指引按宿主语境分流（[pending-hold] 配套）：交互式主会话进程常驻，结束 turn
+ * 等完成通知是标准姿势；子代理会话在引擎收割门（pi-subagent-cli：agent_settled ∧
+ * bash 在册集合已清）下结束 turn 同样安全——回合保持开放、完成事件唤醒下一轮。
+ * 子代理额外提示 collect_results 可原地等（不想多一轮时）。
  */
 export function buildSleepPollRejection(taskIds: readonly string[]): string {
 	const count = taskIds.length;
@@ -329,9 +334,14 @@ export function buildSleepPollRejection(taskIds: readonly string[]): string {
 		count > 0
 			? `Rejected: ${count} background task${count === 1 ? "" : "s"} still running in this session — bash sleep polling is blocked.`
 			: "Rejected: background work is still pending in this session — bash sleep polling is blocked.";
+	// [pending-hold] 宿主语境判定：引擎 spawn 子代理时显式注入 TAIJI_AGENT_SUBAGENT=1
+	// （subagent-engine-sdk env.ts，进程内可靠事实源）
+	const inSubagent = process.env.TAIJI_AGENT_SUBAGENT === "1";
 	const lines = [
 		headline,
-		"End this turn now; the completion notification will wake you automatically.",
+		inSubagent
+			? "End this turn now; the agent round stays open until pending background tasks finish, and the completion notification will wake you automatically. If you need the results before doing anything else, wait inline with collect_results instead."
+			: "End this turn now; the completion notification will wake you automatically.",
 	];
 	if (count > 0) {
 		const examples = taskIds.slice(0, MAX_LISTED_TASK_IDS).map((id) => `"${id}"`).join(", ");

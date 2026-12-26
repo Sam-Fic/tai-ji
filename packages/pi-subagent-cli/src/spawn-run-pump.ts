@@ -124,6 +124,17 @@ export interface RunEndState {
    */
   settledAccounting?: { finalAttemptTurnBase: number; retryAttempts: number };
   /**
+   * [pending-hold] bash 域后台任务在册集合（pump 拦截层经 entry_appended(pending:register
+   * /pending:unregister) 事件维护，见 applyPendingEntryEvent）：agent_settled 收割前检查
+   * ——非空 = 挂起收割（不 resolve 不 kill），等完成事件 steer 唤醒的下一轮 settle（集合
+   * 已清）再收割。只收 data.type==="bash" 的 register：workflow/session 债权不阻塞收割
+   * （与 sleep-poll-guard 的分域口径同源）。detached 任务不进 pending 体系（扩展侧
+   * 跳过 emit），集合里天然不出现。
+   */
+  bashPendingTaskIds: Set<string>;
+  /** [pending-hold] 曾因 pending 挂起收割的事实位（诊断/日志引用；布尔即可）。 */
+  heldForPendingTasks?: boolean;
+  /**
    * [subagent-observability §3.3.1 turn-limiter 耗尽事实位] limiter abort 经
    * buildTranslatorOpts 的 abort 包装置位（didAbort 事实位镜像）——limiter abort
    * 是 SIGKILL 直杀路径，进程死前没有 message_end 停因可采，本位是三源判别的
@@ -322,7 +333,17 @@ function createLineConsumer(deps: StdoutPumpDeps): (line: string) => void {
       case "header":
         identity.noteHeader(parsed.header);
         return;
-      case "event":
+      case "event": {
+        // [pending-hold] bash 域后台任务在册集合维护：entry_appended 在 translator 词表外
+        // （default 丢弃），这里先于 SDK 分发拦截——它不是 agent 活动信号（不置
+        // sawAgentActivity / lastEventType，否则零 agent 活动的防伪判据会被误置位），
+        // 只驱动在册集合。落盘形态唯一写点 = pending-notifications safeAppendEntry：
+        // register data {id, type:"bash", name, registeredAt, sessionId}；
+        // unregister data {id, reason, status}。
+        if (parsed.event.type === "entry_appended") {
+          applyPendingEntryEvent(deps.runEnd.bashPendingTaskIds, parsed.event);
+          return;
+        }
         if (runCounters !== undefined) runCounters.lastEventType = parsed.event.type;
         // [subagent-observability P6 事件位预筛] 任何 run 活动 SdkEvent 在流 = 执行在途
         // 形态的事实信号（agent 事件流只在 run 执行期产生）——handled 结算的零成本
@@ -330,6 +351,7 @@ function createLineConsumer(deps: StdoutPumpDeps): (line: string) => void {
         deps.runEnd.sawAgentActivity = true;
         handleSdkEvent(parsed.event);
         return;
+      }
       case "response":
         // [M2 D3] get_state response（无论 success）证明 stdout 活着 → 五元组置位；
         // 同时分发 prompt 回执 tracker（只有 command==="prompt" 且 id 匹配才结算）。
@@ -356,6 +378,45 @@ function createLineConsumer(deps: StdoutPumpDeps): (line: string) => void {
         return;
     }
   };
+}
+
+/** entry_appended 事件的结构化切片（只取本拦截层关心的字段；pi 原样转发 session 事件）。 */
+interface PendingEntryEventSlice {
+  entry?: {
+    customType?: unknown;
+    data?: unknown;
+  };
+}
+
+/**
+ * [pending-hold] entry_appended → bash 域后台任务在册集合维护。
+ *
+ * 落盘唯一写点 = pending-notifications safeAppendEntry（EventBus listener 白名单重组）：
+ *   - pending:register   data = { id, type: "bash", name, registeredAt, sessionId }
+ *   - pending:unregister data = { id, reason, status }
+ *
+ * 分域判据 = register data.type === "bash"：base-tool-enhance 是唯一 bash 域 emit 方；
+ * workflow/session/subagent 债权条目不入集合（它们故意长期在途，阻塞收割会永挂）。
+ * unregister 不分域按 id 删（bash 任务 id 前缀 bt- 与其他域无碰撞；他域 id 删除是 no-op）。
+ * 集合的写侧时序事实：扩展 appendEntry 同步入账先于完成通知投递（pending-reconcile
+ * 文件头实证），本拦截层看到 unregister 时集合先清、完成 steer 后到——收割门在下一轮
+ * settle 处重查，不依赖事件顺序。
+ */
+function applyPendingEntryEvent(set: Set<string>, event: SdkEvent): void {
+  const { entry } = event as PendingEntryEventSlice;
+  if (entry === undefined || typeof entry !== "object") return;
+  if (typeof entry.customType !== "string") return;
+  const data = entry.data;
+  if (typeof data !== "object" || data === null) return;
+  const record = data as Record<string, unknown>;
+  if (typeof record.id !== "string") return;
+  if (entry.customType === "pending:register") {
+    if (record.type === "bash") set.add(record.id);
+    return;
+  }
+  if (entry.customType === "pending:unregister") {
+    set.delete(record.id);
+  }
 }
 
 /** 镜像上报：子进程退出态（core childStateChanged 数据源；pid 缺失不上报）。 */

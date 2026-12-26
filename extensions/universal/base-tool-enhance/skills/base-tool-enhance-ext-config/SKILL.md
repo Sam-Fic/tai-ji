@@ -66,11 +66,15 @@ description: "使用或排查 @zhushanwen/pi-base-tool-enhance 的 bash 后台/�
 
 1. **返回形态变化**：bash 返回 `task_id` + pid + 输出文件路径（不再等命令跑完直接回输出）——用 `bash_output {task_id}` 轮询进度，`bash_kill {task_id}` 终止。result 文案会注明 `Forced to background: command matched force-background whitelist ...`（内置条目报组名+标签，项目级/用户正则报字面量前 40 字符）。
 2. **显式 timeout 被忽略**：白名单命中时 LLM 显式 timeout 不生效（防止「跑测试带 timeout」的老习惯精确触发挂死问题），后台 timeout 取 `backgroundTimeoutSeconds` 配置默认，未配置 = 不限。
-3. **内置两组**：force-test（`npm test` / `pnpm run test:*` / `npx vitest` / `pytest` / `go test` / `cargo test` / `mvn test` 等测试套件命令）+ force-longrun（`npm run dev` / `npx vite` / `npx next dev` / `tsc --watch` / `nodemon` / `tail -f` / `ngrok` 等无自然退出点的长驻命令）。完整清单以扩展源码 `force-patterns.ts` 为准。
+3. **内置两组（阻塞分类 [pending-hold]）**：force-test（`npm test` / `pnpm run test:*` / `npx vitest` / `pytest` / `go test` / `cargo test` / `mvn test` 等测试套件命令）+ force-longrun（`npm run dev` / `npx vite` / `npx next dev` / `tsc --watch` / `nodemon` / `tail -f` / `ngrok` 等无自然退出点的长驻命令）。完整清单以扩展源码 `force-patterns.ts` 为准。两组的阻塞分类不同：**test 组与配置追加组 = 阻塞**（要结果的命令，完成通知照发、引擎收割门等它）；**longrun 组 = detached**（无自然退出点、完成无人等——不进 pending 体系：无完成通知、不阻塞子代理回合收割，回执注明 `Detached (longrun)`，进度用 bash_output 查）。
 4. **单文件测试运行留前台（仅内置 test 组）**：命中语句段只是单个测试文件运行（显式 `.test.` / `.spec.` 文件参数，且无 `--coverage` / `--watch`）→ 留在前台（秒级即退，转后台反而多等一轮通知）。复合命令按段复扫：同型段任一非单文件即整体转后台（`npx vitest run src/a.test.ts && npx vitest run` 照转）；glob、`--coverage`、`--watch` 不豁免；项目级与用户正则不享受本豁免（门禁脚本带测试文件参数也照转后台）。
 5. **截断管道拒绝（零执行）**：白名单命令带 `| grep` / `| rg` / `| tail` / `| head` 且同管道链内无 `tee` → 执行前直接拒收（防后台全量日志只剩过滤片段、事后只能重跑整条命令）。正确做法：去掉管道重跑，完成通知后对返回的 Output 文件做 grep/tail。
-6. **sleep 盲等轮询拒绝**：命令是裸 `sleep N` 或「任务轮询循环」（for/while 循环头引用 background-tasks/ / ps / pgrep / jobs / kill -0），且本会话存在可等待的活跃后台任务 → 执行前拒收，指引直接结束本轮——任务完成会自动唤醒，轮询只会白等。无可等待工作时放行。
+6. **sleep 盲等轮询拒绝**：命令是裸 `sleep N` 或「任务轮询循环」（for/while 循环头引用 background-tasks/ / ps / pgrep / jobs / kill -0），且本会话存在可等待的活跃后台任务 → 执行前拒收，指引直接结束本轮——任务完成会自动唤醒（子代理语境下引擎收割门会让回合保持开放直到任务完成，同样安全），轮询只会白等。无可等待工作时放行。
 7. **前台截断日志保留附注**：未命中白名单的前台命令若带截断管道且链内无 `tee`，正常结束后保留完整日志 `<taskId>.log`（保留 7 天，按龄清理）并在 result 末尾附注路径——事后检索 grep 该文件，不要重跑整条命令。
+
+**detached 参数（[pending-hold]）**：`bash {command, background: true, detached: true}` = 启动不阻塞回合的后台任务——无完成通知、引擎收割门不计数（子代理可在它运行时正常结束回合），进度用 `bash_output` 查。适用 = 显式承认「完成无人等」的服务/监听类任务；默认 false（要结果的任务不加此参）。
+
+**子代理回合收割门（引擎侧配套，pi-subagent-cli）**：阻塞型后台任务在册时模型结束 turn，子代理回合**不会**被收割——回合保持开放，任务完成事件唤醒下一轮、产出最终结果后才收割（修复旧「回合结束即杀进程 → 完成通知无人接收」的丢失缺口）。父会话语义变化：一回合只收一个最终完成通知（中间轮不再产生通知）。
 
 **timeout 优先级（非白名单路径）**：LLM 显式值 > 配置默认 > 不限。前台与后台分别取 `foregroundTimeoutSeconds` / `backgroundTimeoutSeconds`。
 
