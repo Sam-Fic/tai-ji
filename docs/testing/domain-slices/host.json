@@ -50,9 +50,9 @@
     "apps/electron/main/test/orchestrator.test.ts",
     "apps/electron/main/test/packaged-data-dir.test.ts",
     "apps/electron/main/test/pending-update.test.ts",
-    "apps/electron/main/test/pick-platform-asset.test.ts",
     "apps/electron/main/test/pi-guidance.test.ts",
     "apps/electron/main/test/pi-upgrade-disposition.test.ts",
+    "apps/electron/main/test/pick-platform-asset.test.ts",
     "apps/electron/main/test/platform-updater.test.ts",
     "apps/electron/main/test/port-discoverer.test.ts",
     "apps/electron/main/test/preloaded-update.test.ts",
@@ -81,8 +81,6 @@
     "apps/electron/main/test/url-scheme-validators.test.ts",
     "apps/electron/main/test/w2-main-integration.test.ts",
     "apps/electron/main/test/win-updater-cmd.test.ts",
-    "apps/electron/main/test/window-factory-crash-log.test.ts",
-    "apps/electron/main/test/window-factory-crash-recovery.test.ts",
     "apps/electron/main/test/window-factory.test.ts",
     "apps/electron/main/test/window-state.test.ts",
     "apps/electron/main/update/**",
@@ -91,25 +89,25 @@
     "packages/mobile-renderer/src/__tests__/mobile-companion-channels.test.ts",
     "packages/mobile-renderer/src/__tests__/mobile-package-and-delivery.test.ts",
     "packages/mobile-renderer/src/__tests__/mobile-shell-integration.test.ts",
-"packages/mobile-renderer/src/features/__tests__/tool-duration-label.test.ts",
-"packages/mobile-renderer/src/features/__tests__/turn-timer.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/tool-duration-label.test.ts",
+    "packages/mobile-renderer/src/features/__tests__/turn-timer.test.ts",
     "packages/mobile-renderer/src/shell/__tests__/app-runtime.test.ts",
     "packages/mobile-renderer/src/views/__tests__/component-render.test.ts",
     "packages/renderer/src/__tests__/composables/useAppUpdate.test.ts",
-    "packages/runtime/src/__tests__/infra/single-instance-guard.test.ts",
-    "packages/runtime/src/__tests__/infra/system/uncaught-policy.test.ts",
-    "packages/runtime/src/__tests__/process-manager-pi-path-reset.test.ts",
-    "packages/runtime/src/__tests__/process-manager-pi-version.test.ts",
-    "packages/runtime/src/__tests__/process-manager-settings-corruption-gate.test.ts",
     "packages/runtime/src/cli/__tests__/**",
-    "packages/runtime/src/infra/system/src-infra-system-extra1.test.ts",
-    "packages/runtime/src/infra/system/trash.test.ts",
-    "packages/runtime/src/services/services-root-bundle.test.ts",
-    "packages/runtime/src/services/startup-background-init.test.ts",
-    "packages/runtime/test/cli-error-envelope.integration.test.ts",
-    "packages/runtime/test/process-bundle.test.ts"
+    "packages/runtime/src/infra/system/__tests__/watchers.part2.real.test.ts",
+    "packages/runtime/src/services/__tests__/services-misc.part19.real.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-lifecycle.part14.real.test.ts",
+    "packages/runtime/test/cli-error-envelope.integration.test.ts"
   ],
-  "sharedBy": {},
+  "sharedBy": {
+    "packages/runtime/src/infra/system/__tests__/watchers.part2.real.test.ts": [
+      "worktree"
+    ],
+    "packages/runtime/src/services/__tests__/services-misc.part19.real.test.ts": [
+      "uncategorized"
+    ]
+  },
   "contracts": [],
   "e2eRules": []
 }

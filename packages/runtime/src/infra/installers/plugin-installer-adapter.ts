@@ -25,6 +25,7 @@
 import { mkdir, readFile, rename, readdir, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { atomicReplaceDir } from '../../utils/atomic-replace-dir.js'
 import { downloadPackageTarball, installDependencies, fetchPackageVersions } from './npm-installer.js'
 import { validateNamespaceBinding, NAMESPACE_MISMATCH } from '@taiji/shared/plugin-namespace'
 import type {
@@ -146,25 +147,19 @@ export class NpmPluginInstaller implements IPluginInstaller {
     const replacingPath = join(this.pluginsDir, STAGING_DIR, REPLACING_PREFIX + prepared.dirName)
     try {
       await mkdir(join(this.pluginsDir, STAGING_DIR), { recursive: true })
-      if (existsSync(targetDir)) {
-        // 更新场景：旧版本移入 replacing 位，换入失败自动移回（旧版本幸存——不存在
-        // 原地覆盖后两头空）。同名替换位残留先清（上次异常周期遗留，正式目录既已
-        // 存在说明其已无恢复价值）。replacing 位在 commit 成功后**保留**——提交后的
-        // 失败（激活失败）回滚仍需它恢复旧版本；激活终局成功后由 discardReplaced
-        // 清理，进程中断残留由 sweepStaging 收敛（正式位存在 → 删）。
-        await rm(replacingPath, { recursive: true, force: true })
-        await rename(targetDir, replacingPath)
-      }
-      try {
-        await rename(prepared.stagingPath, targetDir)
-      } catch (err) {
-        if (existsSync(replacingPath)) {
-          await rename(replacingPath, targetDir).catch((restoreErr: unknown) => {
-            console.error(`[plugin-installer] failed to restore old version after commit failure:`, restoreErr)
-          })
-        }
-        throw err
-      }
+      // 更新场景：旧版本移入 replacing 位，换入失败自动移回（旧版本幸存——不存在
+      // 原地覆盖后两头空）。同名替换位残留先清（上次异常周期遗留，正式目录既已
+      // 存在说明其已无恢复价值）。replacing 位在 commit 成功后**保留**——提交后的
+      // 失败（激活失败）回滚仍需它恢复旧版本；激活终局成功后由 discardReplaced
+      // 清理，进程中断残留由 sweepStaging 收敛（正式位存在 → 删）。
+      await atomicReplaceDir(prepared.stagingPath, targetDir, {
+        backupDir: replacingPath,
+        clearBackupFirst: true,
+        removeBackup: false,
+        onRestoreError: (restoreErr) => {
+          console.error(`[plugin-installer] failed to restore old version after commit failure:`, restoreErr)
+        },
+      })
       return { success: true, pluginId: prepared.dirName, path: targetDir }
     } catch (err) {
       return { success: false, error: toErrorMessage(err) }

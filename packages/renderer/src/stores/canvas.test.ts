@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * canvas store 单元测试（problem-solve-canvas §3.1(3) U5 验收：分区与拉取收敛 +
  * 自动唤起判定纯函数；session-store-layout-inversion D4：per-session Map 分区）。

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  classifyPendingEntryEvent,
   PENDING_REGISTER_ENTRY_TYPE,
   PENDING_UNREGISTER_ENTRY_TYPE,
   scanPendingEntries,
@@ -517,5 +518,34 @@ describe('MAPPED_PENDING_STATUSES（值集单源导出，MF-1-5）', () => {
     // 词表外 status 原先被 scan 拒收（视图缺值）；unknown 作为词表成员进入视图
     const scan = scanPendingEntries([unregStatus('bt-1', 'unknown')])
     expect(scan.unregisterStatuses.get('bt-1')).toBe('unknown')
+  })
+})
+
+
+describe('classifyPendingEntryEvent（事件流单条归类，收割门消费单点）', () => {
+  it('register：id/type 提取，type 非字符串不透传', () => {
+    expect(classifyPendingEntryEvent({ customType: 'pending:register', data: { id: 'bt-1', type: 'bash', name: 'x' } })).toEqual({
+      kind: 'register', id: 'bt-1', type: 'bash',
+    })
+    expect(classifyPendingEntryEvent({ customType: 'pending:register', data: { id: 'sa-1', name: 'watch' } })).toEqual({
+      kind: 'register', id: 'sa-1',
+    })
+    expect(classifyPendingEntryEvent({ customType: 'pending:register', data: { id: 'x', type: 42 } })).toEqual({
+      kind: 'register', id: 'x',
+    })
+  })
+
+  it('unregister：id 提取、type 恒 undefined', () => {
+    expect(classifyPendingEntryEvent({ customType: 'pending:unregister', data: { id: 'bt-1', reason: 'completed', status: 'completed' } })).toEqual({
+      kind: 'unregister', id: 'bt-1',
+    })
+  })
+
+  it('非 pending 条目 / 畸形输入 → undefined（消费方跳过）', () => {
+    expect(classifyPendingEntryEvent({ type: 'custom', customType: 'background-bash', data: { id: 'bt-1' } })).toBeUndefined()
+    expect(classifyPendingEntryEvent({ customType: 'pending:register', data: {} })).toBeUndefined()
+    expect(classifyPendingEntryEvent({ customType: 'pending:register' })).toBeUndefined()
+    expect(classifyPendingEntryEvent(null)).toBeUndefined()
+    expect(classifyPendingEntryEvent('str')).toBeUndefined()
   })
 })

@@ -139,6 +139,18 @@ describe('unregisteredWatchedFiles（--check/--staged 门禁）', () => {
     ).toEqual([])
   })
 
+  it('测试基建目录（__tests__ / runtime test helpers）下的非测试文件豁免，*.test.* 仍拦', () => {
+    expect(
+      unregisteredWatchedFiles(fixtureSlices(), roots, [
+        'packages/runtime/test/helpers/x.ts',
+        'packages/core/src/domain/chat/__tests__/helper.ts',
+      ]),
+    ).toEqual([])
+    expect(
+      unregisteredWatchedFiles(fixtureSlices(), roots, ['packages/runtime/test/helpers/x.test.ts']),
+    ).toEqual(['packages/runtime/test/helpers/x.test.ts'])
+  })
+
   it('看护域外文件不参与该门', () => {
     expect(unregisteredWatchedFiles(fixtureSlices(), roots, ['docs/testing/domain-slices/new.json'])).toEqual([])
   })

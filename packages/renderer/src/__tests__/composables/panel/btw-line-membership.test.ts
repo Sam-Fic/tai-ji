@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * btw-line-membership 单测（W4b 收编成员判别供数：喂入口径 + 负向记忆 + 失败分支）。
  *

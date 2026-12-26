@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * stores mock 域合并产物（round 6 renderer 测试压缩）：四文件同产物，环境默认
  * （happy-dom；四原文件均默认环境；fileTree 为 round5 产物）。

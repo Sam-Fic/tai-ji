@@ -23,7 +23,7 @@
  * 零真实进程可测）；piAgentDir 可注入（测试红线：禁触真实数据目录）。
  */
 
-import { statSync } from 'node:fs'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import {
   isTerminalBackgroundTaskState,
   type BackgroundTaskRegistryEntry,
@@ -332,11 +332,7 @@ export class BackgroundTaskService {
 
   /** stat registry mtime；ENOENT（垃圾 sid / 从未有任务 / 自愈 rename 走空）静默 undefined。 */
   private statMtime(sessionId: string): number | undefined {
-    try {
-      return statSync(this.registryPathFor(sessionId)).mtimeMs
-    } catch {
-      return undefined
-    }
+    return tryStatOrNull(this.registryPathFor(sessionId))?.mtimeMs
   }
 
   /**

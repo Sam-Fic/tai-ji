@@ -2956,6 +2956,12 @@ function logGreenSuiteLine(round: number, cov: ExecResult, met: ExecResult | nul
   log(`[gate-suite] coverage=${gates.coverage}${pct !== null ? `(${pct}%)` : ""} metrics=${gates.metrics} test-budget=${budget.verdict} test-growth=${gates.testGrowth}${round > 1 ? `（第 ${round} 轮收敛）` : "（首轮全绿）"}${budget.detail === "" ? "" : `\n[gate-suite] 耗时预算对账（插桩口径）：\n${budget.detail}`}${receiptNote === "" ? "" : `\n[gate-suite] 收据行（门输出原样透传）：\n${receiptNote}`}`);
 }
 
+/** 增长门状态 → 披露标签（未执行 / pass / skip）。 */
+function growthLabelOf(growth: GrowthGateVerdict | null): string {
+  if (growth === null) return "未执行（门脚本缺失，已披露）";
+  return growth.state === "pass" ? "pass" : "skip（门未执行，已披露）";
+}
+
 /** 全绿披露：gates 终态读数 + skippedSteps 登记 + 摘要日志 + PR 规模披露。 */
 async function recordGreenSuiteResult(
   round: number,
@@ -3307,11 +3313,6 @@ await step("final-gates", async () => {
     if (growth.state !== "fail") return null;
     return { exitCode: 1, stdout: `${cov.stdout}\n${met === null ? "" : `${met.stdout}\n`}[test-growth] ${growth.detail}`, stderr: "", failedGates: ["test-growth"] };
   }
-/** 增长门状态 → 披露标签（未执行 / pass / skip）。 */
-function growthLabelOf(growth: GrowthGateVerdict | null): string {
-  if (growth === null) return "未执行（门脚本缺失，已披露）";
-  return growth.state === "pass" ? "pass" : "skip（门未执行，已披露）";
-}
   /** test-growth 披露标签（脚本缺失 / 未执行 / pass / skip 四态）。 */
   function growthGateLabel(): string {
     if (!growthScriptPresent) return "未执行（门脚本缺失，已披露）";

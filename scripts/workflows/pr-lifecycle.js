@@ -538,7 +538,7 @@ async function obsCloseExecution(outcome) {
     await obsEmit("execution", null, "end", outcome);
 }
 const OBS_LAYER_SHA256 = "176ef8dfb549fe0d7e783035a9ede755e1d95b973914324958b6d13935244ee3"; // 构建注入：公共观测层安装位源（~/.agents/scripts/workflow-observability.shared.ts）内容 sha256，setup 首步现算比对
-const SKILL_VERSION = "pr-lifecycle-0673d57a"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
+const SKILL_VERSION = "pr-lifecycle-8fdeb283"; // 构建注入：观测层 skill_version 溯源常量（taiji 无 frontmatter 版本源，取 shared 源 hash 前 8 位）
 // pr-lifecycle — PR 全生命周期单 workflow 单源公共体（PR 全生命周期单脚本）
 // 单源在 packages/subagent-core/workflows/project-src/（本文件不直接发起）；zcode 与 pi
 // 两平台产物由 packages/subagent-core/scripts/build-project-workflows.mjs 从本文件 + 各平台
@@ -2913,6 +2913,12 @@ function logGreenSuiteLine(round, cov, met, budget, growth, pct) {
     const receiptNote = receiptNoteLines(cov.stdout, cov.stderr, met !== null ? met.stdout : "", met !== null ? met.stderr : "");
     log(`[gate-suite] coverage=${gates.coverage}${pct !== null ? `(${pct}%)` : ""} metrics=${gates.metrics} test-budget=${budget.verdict} test-growth=${gates.testGrowth}${round > 1 ? `（第 ${round} 轮收敛）` : "（首轮全绿）"}${budget.detail === "" ? "" : `\n[gate-suite] 耗时预算对账（插桩口径）：\n${budget.detail}`}${receiptNote === "" ? "" : `\n[gate-suite] 收据行（门输出原样透传）：\n${receiptNote}`}`);
 }
+/** 增长门状态 → 披露标签（未执行 / pass / skip）。 */
+function growthLabelOf(growth) {
+    if (growth === null)
+        return "未执行（门脚本缺失，已披露）";
+    return growth.state === "pass" ? "pass" : "skip（门未执行，已披露）";
+}
 /** 全绿披露：gates 终态读数 + skippedSteps 登记 + 摘要日志 + PR 规模披露。 */
 async function recordGreenSuiteResult(round, cov, met, budget, growth) {
     const covJson = await readCoverageJson();
@@ -3232,12 +3238,6 @@ await step("final-gates", async () => {
         if (growth.state !== "fail")
             return null;
         return { exitCode: 1, stdout: `${cov.stdout}\n${met === null ? "" : `${met.stdout}\n`}[test-growth] ${growth.detail}`, stderr: "", failedGates: ["test-growth"] };
-    }
-    /** 增长门状态 → 披露标签（未执行 / pass / skip）。 */
-    function growthLabelOf(growth) {
-        if (growth === null)
-            return "未执行（门脚本缺失，已披露）";
-        return growth.state === "pass" ? "pass" : "skip（门未执行，已披露）";
     }
     /** test-growth 披露标签（脚本缺失 / 未执行 / pass / skip 四态）。 */
     function growthGateLabel() {

@@ -751,6 +751,113 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     expect(result.sessionFile).toBe(join(h.sessionDir, "2026-09-10T01-02-03-000Z_hdr-sess.jsonl"));
   });
 
+  // ── [pending-hold] bash 后台任务在册 → 挂起收割（2026-12-25 W4 通知丢失修复）──
+
+  /** 轮事件序列（emitSuccessEventStream 的最小骨架：turn_end → message_end → agent_end → agent_settled）。 */
+  function emitMinimalRound(child: FakeChild): void {
+    child.writeStdoutLine({ type: "turn_end" });
+    child.writeStdoutLine({
+      type: "message_end",
+      message: { usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } }, stopReason: "stop" },
+    });
+    child.writeStdoutLine({ type: "agent_end", willRetry: false, reason: "end_turn" });
+    child.writeStdoutLine({ type: "agent_settled" });
+  }
+
+  it("[pending-hold] agent_settled 时 bash 后台任务在册 → 挂起收割；unregister 后下一轮 settle 正常收割", async () => {
+    const h = makeStubHarness({
+      getStateData: { ...SUCCESS_IDENTITY },
+      onPrompt: (child) => {
+        // 回合 1：任务注册（bash 域）→ 模型结束 turn → settle（应挂起，不收割）
+        child.writeStdoutLine({
+          type: "entry_appended",
+          entry: { id: "e1", type: "custom", customType: "pending:register", data: { id: "bt-1", type: "bash", name: "pnpm test", registeredAt: 1, sessionId: "s1" } },
+        });
+        emitMinimalRound(child);
+      },
+    });
+
+    let resolved = false;
+    const runPromise = runSpawnOnce(baseParams(h), callbacksOf(h)).then((r) => {
+      resolved = true;
+      return r;
+    });
+    const child = await nextFakeChild();
+    // 等到回合 1 事件流已被消费（message_end 到达 onEvent）
+    await waitFor(() => h.events.some((e) => e.type === "message_end"));
+    // 负向断言（验证「挂起」= 无 resolve 无收割，无完成信号可 await）：分片采样——
+    // 多次短 sleep 每片断言一次，CPU 忙时事件循环延迟不会越过采样边界制造假红
+    for (let i = 0; i < 5; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+      expect(resolved).toBe(false); // 挂起：不 resolve
+      expect(child.killed).toBe(false); // 挂起：不收割
+    }
+
+    // 回合 2（真实链路 = 完成事件 exit-collector → steer 唤醒）：unregister + 事件流
+    child.writeStdoutLine({
+      type: "entry_appended",
+      entry: { id: "e2", type: "custom", customType: "pending:unregister", data: { id: "bt-1", reason: "completed", status: "completed" } },
+    });
+    emitMinimalRound(child);
+    const result = await runPromise;
+
+    expect(resolved).toBe(true);
+    expect(result.success).toBe(true);
+    expect(child.killed).toBe(true); // 释放轮正常收割
+  });
+
+  it("[pending-hold] 非 bash 域 register（workflow/session 债权）不阻塞收割", async () => {
+    const h = makeStubHarness({
+      getStateData: { ...SUCCESS_IDENTITY },
+      onPrompt: (child) => {
+        child.writeStdoutLine({
+          type: "entry_appended",
+          entry: { id: "e1", type: "custom", customType: "pending:register", data: { id: "wf-1", type: "workflow", name: "w", registeredAt: 1, sessionId: "s1" } },
+        });
+        child.writeStdoutLine({
+          type: "entry_appended",
+          entry: { id: "e2", type: "custom", customType: "pending:register", data: { id: "sa-1", name: "watch", registeredAt: 1, sessionId: "s1" } },
+        });
+        emitMinimalRound(child);
+      },
+    });
+
+    const result = await runSpawnOnce(baseParams(h), callbacksOf(h));
+    expect(result.success).toBe(true); // 无 bash 域在册 → 首轮 settle 即收割
+    expect(result.turns).toBe(1);
+  });
+
+  it("[pending-hold] held 窗口内宿主 abort → 终态 failure + 取消停因（不翻 success）", async () => {
+    const h = makeStubHarness({
+      getStateData: { ...SUCCESS_IDENTITY },
+      onPrompt: (child) => {
+        child.writeStdoutLine({
+          type: "entry_appended",
+          entry: { id: "e1", type: "custom", customType: "pending:register", data: { id: "bt-abort", type: "bash", name: "pnpm test", registeredAt: 1, sessionId: "s1" } },
+        });
+        emitMinimalRound(child);
+      },
+    });
+
+    const controller = new AbortController();
+    const runPromise = runSpawnOnce(baseParams(h, { signal: controller.signal }), callbacksOf(h));
+    const child = await nextFakeChild();
+    await waitFor(() => h.events.some((e) => e.type === "message_end"));
+    await new Promise((r) => setTimeout(r, 30)); // settle 处理窗口（挂起生效）
+
+    // 挂起窗口内宿主停止：signal 置位 + 杀链收敛（真实链 = abort 监听 SIGTERM→
+    // SIGKILL；stub 下直接 kill 模拟杀链后果，close (null, SIGKILL) →
+    // endedCleanly 遗留 true 的归 0 短路 + resolveTerminalErrorFact 的 held 修正）
+    controller.abort();
+    child.kill("SIGKILL");
+    const result = await runPromise;
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBeDefined();
+    expect(result.engineStopReason).toBe("aborted");
+    expect(result.failure).toMatchObject({ class: "user", kind: "cancelled" });
+  });
+
   it("[sessionFile 发起即已知] fresh run 的 params.sessionFile → --session <path> 显式路径 + outcome 直接携带", async () => {
     const explicit = "/tmp/fake-sessions/sa-fresh-1.jsonl";
     const h = makeStubHarness({
@@ -1379,7 +1486,10 @@ describe("subagent-observability 判定链事实化（§3.3.1 验收）", () => 
       retryable: false,
       budget: { used: 1, limit: 1 },
     });
-    expect(result.error).toContain("137");
+    // [pending-hold] 预算耗尽文案改走专用支（可操作指引替代裸 137 退出码——budget
+    // 数值已在 failure.budget 结构化承载）；held 窗拉长后 budgetExhausted 公式门拦截
+    // endedCleanly 遗留 true 的伪成功
+    expect(result.error).toContain("turn budget exhausted");
   });
 
   // ── [kill-chain-architecture §3.3] 杀链失败语义：杀不死的子进程 ──

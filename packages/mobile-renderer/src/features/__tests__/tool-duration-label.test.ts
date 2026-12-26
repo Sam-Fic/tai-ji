@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * toolDurationLabel —— 工具详情 Sheet 耗时标签唯一计算点单测。
  *

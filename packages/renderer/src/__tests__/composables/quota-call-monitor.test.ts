@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * quota-call-monitor 调用计数触发测试（quota-call-refresh §G1 主路径）。
  *

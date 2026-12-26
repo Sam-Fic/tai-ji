@@ -9,10 +9,10 @@
  * 纯函数模块：不持有 ConfigService 实例引用，所有路径经 configDir 参数注入，
  * 避免暴露 ConfigService 的私有方法可见性 + 避免循环依赖。
  */
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { atomicWrite } from '../utils/fs-utils.js'
-import { quarantineCorruptFile } from '../utils/json-store.js'
+import { isPlainRecord } from '@taiji/shared'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
+import { quarantineCorruptFile, readJsonFileSync } from '../utils/json-store.js'
 
 /** JSON 序列化缩进（saveAppConfig / setSystemPromptConfig / setTerminalConfig 的 atomicWrite 共用）。 */
 export const JSON_INDENT = 2
@@ -63,31 +63,28 @@ const corruptedConfigDirs = new Map<string, { quarantinePath: string | undefined
  */
 export function loadAppConfig(configDir: string): Record<string, unknown> {
   const cp = join(configDir, 'config.json')
-  try {
-    if (existsSync(cp)) {
-      const raw = readFileSync(cp, 'utf-8')
-      const parsed = JSON.parse(raw)
-      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-        // 健康读取：清除降级态（用户已从 .corrupt 副本手工恢复的场景）
-        corruptedConfigDirs.delete(configDir)
-        return parsed as Record<string, unknown>
-      }
-      const quarantinePath = quarantineCorruptFile(cp, {
-        tag: 'config-service',
-        reason: 'top-level is not a JSON object',
-        cause: new Error(`unexpected shape: ${JSON.stringify(parsed).slice(0, SCHEMA_SNIPPET_MAX)}`),
-      })
-      corruptedConfigDirs.set(configDir, { quarantinePath })
-      console.error('[config-service] config.json is not a valid object, quarantined')
-    }
-  } catch (e) {
-    // 解析失败 = 损坏：隔离保现场 + 置降级标志（下一次 save 拒绝空骨架覆写）。
-    // existsSync 已过滤「尚无文件」的常态 ENOENT；本分支只会因真实损坏或极窄竞态进入。
-    const quarantinePath = quarantineCorruptFile(cp, { tag: 'config-service', reason: 'parse failed', cause: e })
+  const read = readJsonFileSync(cp)
+  if (read.kind === 'missing') return {}
+  if (read.kind === 'corrupt') {
+    // 读取失败 / JSON 解析失败 = 损坏：隔离保现场 + 置降级标志（下一次 save 拒绝空骨架覆写）。
+    const quarantinePath = quarantineCorruptFile(cp, { tag: 'config-service', reason: 'parse failed', cause: read.cause })
     corruptedConfigDirs.set(configDir, { quarantinePath })
-    console.error('[config-service] load config.json error:', e)
+    console.error('[config-service] load config.json error:', read.cause)
+    return {}
   }
-  return {}
+  if (!isPlainRecord(read.value)) {
+    const quarantinePath = quarantineCorruptFile(cp, {
+      tag: 'config-service',
+      reason: 'top-level is not a JSON object',
+      cause: new Error(`unexpected shape: ${JSON.stringify(read.value).slice(0, SCHEMA_SNIPPET_MAX)}`),
+    })
+    corruptedConfigDirs.set(configDir, { quarantinePath })
+    console.error('[config-service] config.json is not a valid object, quarantined')
+    return {}
+  }
+  // 健康读取：清除降级态（用户已从 .corrupt 副本手工恢复的场景）
+  corruptedConfigDirs.delete(configDir)
+  return read.value
 }
 
 /**
@@ -108,7 +105,7 @@ export function saveAppConfig(configDir: string, config: Record<string, unknown>
     }
   }
   try {
-    if (!existsSync(configDir)) mkdirSync(configDir, { recursive: true })
+    ensureDir(configDir)
     // 用唯一 tmp 后缀避免并发 saveAppConfig 撞固定 .tmp 文件（同 setSystemPromptConfig）。
     atomicWrite(
       join(configDir, 'config.json'),

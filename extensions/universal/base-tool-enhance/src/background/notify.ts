@@ -137,8 +137,14 @@ export function toPendingReason(
  * type:"bash" 经 D16 直通（process 档），**不携带 expiresAt**（该字段由 pending 侧
  * listener 按分档决定，process 档落盘省略）。引用未注入或 emit throw（旧 bus）时
  * 静默降级——pending 差集只影响通知链路，不影响任务本体。
+ *
+ * [pending-hold] detached 任务（blocking === false）不进 pending 体系、直接返回：
+ * 完成无人等的任务（dev server / watch）没有通知消费者，注册只会让引擎收割门
+ * （pi-subagent-cli bashPendingTaskIds）把子代理回合永久挂起。不注册 = 无完成通知
+ * + 引擎不计数，bash_output 管理面照常（模型侧指引见 bash 工具 detached 参数文案）。
  */
 export function emitPendingRegister(task: BackgroundTask): void {
+	if (task.blocking === false) return;
 	const pi = currentPi;
 	if (pi === undefined) return;
 	const name = redactSecrets(truncateCommand(task.command));
@@ -181,6 +187,9 @@ export function emitPendingUnregister(
  * 补投——pending-reconcile.ts）。
  */
 export function handleTaskExit(task: BackgroundTask): void {
+	// [pending-hold] detached 任务全程不进 pending 体系（register 侧未登记），
+	// unregister 无意义、完成通知无消费者——直接返回
+	if (task.blocking === false) return;
 	emitPendingUnregister(task.taskId, task.reason ?? "natural", task.exitCode ?? null);
 	if (task.reason === "killed") return;
 	deliverTaskFinishedNotification(task);

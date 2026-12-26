@@ -44,7 +44,7 @@
  *   sessionLog.end()
  *   await closeLogger()                     // shutdown：flush 所有写流后进程才可退出
  */
-import {createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, type WriteStream, unlinkSync} from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, type WriteStream, unlinkSync } from 'node:fs'
 import {dirname, join} from 'node:path'
 import { pipeline } from 'node:stream/promises'
 // [crash-resilience §3.3 D6-⑦] 保留天数两进程共读同一函数（env 覆盖 || 默认）——merge 裁决保留 shared SSOT 形态
@@ -53,6 +53,8 @@ import { readLogKeepDays } from '@taiji/shared'
 import { getSessionLogsDir, getSessionStoreDir } from '@taiji/shared/paths'
 import { isPiSessionId } from './pi/pi-paths.js'
 import { createGzip } from 'node:zlib'
+import { tryStatOrNull } from '../utils/stat-or-null.js'
+import { ensureDir } from '../utils/fs-utils.js'
 import { isPackaged } from '../utils/runtime-env.js'
 // endAndAwait 单一实现（偏差 #32①：原模块私有复刻与 crash-log 同构，收敛共享原语；
 import { endAndAwaitStream } from './stream-end-await.js'
@@ -177,7 +179,7 @@ export function initLogger(dataDir: string): void {
   if (currentLevel) return // 已初始化（幂等）
   dataDirRoot = dataDir
   logsDir = join(dataDir, 'logs')
-  mkdirSync(logsDir, { recursive: true })
+  ensureDir(logsDir)
   // dev 默认 debug（含 pi 事件流），prod 默认 info（屏蔽 pi 原始事件，避 PII/性能/磁盘）
   currentLevel = parseLevel(process.env.TAIJI_LOG_LEVEL, isPackaged() ? 'info' : 'debug')
   cleanExpiredLogs()
@@ -346,7 +348,8 @@ function openMainStream(today: string): WriteStream | undefined {
   if (!logsDir) return undefined
   const file = join(logsDir, `runtime-${today}.log`)
   try {
-    if (existsSyncSafe(file) && statSync(file).size > MAX_FILE_BYTES) {
+    const fileStat = tryStatOrNull(file)
+    if (fileStat !== null && fileStat.size > MAX_FILE_BYTES) {
       renameSync(file, `${file}.1`)
     }
   // eslint-disable-next-line taste/no-silent-catch -- 打开前滚动失败不阻塞写入；best-effort 容错
@@ -565,7 +568,7 @@ function moveLogEntries(from: string, to: string): 'skip' | 'moved' {
     return 'skip' // 旧树无 logs（无 tee 产生）→ 无需迁移
   }
   try {
-    mkdirSync(to, { recursive: true })
+    ensureDir(to)
   } catch {
     return 'skip'
   }
@@ -710,7 +713,7 @@ function sessionLogFileOrNull(sessionId: string | undefined, fileName: string): 
   if (dataDirRoot === undefined || sessionId === undefined || !isPiSessionId(sessionId)) return null
   const dir = getSessionLogsDir(sessionId, dataDirRoot)
   try {
-    mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
   // eslint-disable-next-line taste/no-silent-catch -- 目录创建失败由写流的 error 路径降级；观测路径不杀进程
   } catch {
     // no-op

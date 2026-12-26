@@ -21,7 +21,8 @@
  */
 import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs'
-import { isAbsolute, resolve, sep } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
+import { isUnderOrEqual } from '../utils/path-utils.js'
 
 import { ARTIFACT_MAX_RESPONSE_BYTES, ARTIFACT_TICKET_TTL_MS } from '@taiji/shared'
 import { getSessionArtifactsDir, isPiSessionId } from '@taiji/shared/paths'
@@ -199,7 +200,7 @@ export class ArtifactService {
     const root = this.artifactsRoot(sessionId)
     // canonical resolve：消解 `.`/`..` 段（双重编码已被 decode 层剥开，这里兜住明文 `..`）。
     const resolved = resolve(root, decoded.decoded)
-    if (resolved !== root && !resolved.startsWith(root + sep)) return { ok: false, reason: 'out_of_tree' }
+    if (!isUnderOrEqual(root, resolved)) return { ok: false, reason: 'out_of_tree' }
     // 目录形态目标：服务路径改写为 <resolved>/index.html（前置映射，理由见方法注释）。
     // 目标不存在（stat ENOENT）归 not_found，与 realpath 缺失同语义（HTTP 404）。
     let target = resolved
@@ -227,7 +228,7 @@ export class ArtifactService {
     } catch {
       return { ok: false, reason: mappedIndex ? 'index_missing' : 'not_found' }
     }
-    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
+    if (!isUnderOrEqual(realRoot, realTarget)) {
       return { ok: false, reason: 'out_of_tree' }
     }
     // 映射候选必须落为常规文件（候选不存在已由 realpath ENOENT 承接；候选是目录/fifo

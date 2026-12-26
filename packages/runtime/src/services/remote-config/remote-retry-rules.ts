@@ -14,8 +14,8 @@
  * 通道。写点：① settings 保存自定义规则（setRetryRulesCustom）；② 远程刷新生效
  * （syncRetryRulesRemote，内容变化时重写 effectiveRules 段）。
  */
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readJsonFileSync } from '../../utils/json-store.js'
 
 import {
   isRetryRulesExtConfig,
@@ -53,23 +53,20 @@ function emptyRetryRulesExtConfig(): RetryRulesExtConfig {
 /** 读 ext-config 文件（缺失/坏 JSON/形状非法 → 默认空集 + warn；读侧不抛错，network-proxy 同款）。 */
 export function readRetryRulesExtConfig(): RetryRulesExtConfig {
   const path = retryRulesExtConfigPath()
-  try {
-    if (!existsSync(path)) {
-      return emptyRetryRulesExtConfig()
-    }
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'))
-    if (!isRetryRulesExtConfig(parsed)) {
-      logger.warn('[retry-rules] ext-config failed shape guard, treating as empty', { path })
-      return emptyRetryRulesExtConfig()
-    }
-    return parsed
-  } catch (e) {
+  const read = readJsonFileSync(path)
+  if (read.kind === 'missing') return emptyRetryRulesExtConfig()
+  if (read.kind === 'corrupt') {
     logger.warn('[retry-rules] ext-config unreadable, treating as empty', {
       path,
-      error: e instanceof Error ? e.message : String(e),
+      error: read.cause instanceof Error ? read.cause.message : String(read.cause),
     })
     return emptyRetryRulesExtConfig()
   }
+  if (!isRetryRulesExtConfig(read.value)) {
+    logger.warn('[retry-rules] ext-config failed shape guard, treating as empty', { path })
+    return emptyRetryRulesExtConfig()
+  }
+  return read.value
 }
 
 // ───────────────────────── 合并视图 ─────────────────────────

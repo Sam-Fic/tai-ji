@@ -36,12 +36,12 @@
  * preparer.ts locateZcodeBuiltinCatalog 同源复制（本文件 locateZcodeBuiltinCatalogSync，
  * 语义对齐 preparer.ts:246-294；漂移防线 = u2b 侧对账）。
  */
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ProviderInstance } from '@taiji/shared'
 import type { ProviderConfigView, ModelsConfigView } from '../infra/pi/pi-provider-store.js'
-import { atomicWrite } from '../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
 import type { IConfigStore } from './ports/config.js'
 import type {
   IProviderCredentialResolver,
@@ -885,7 +885,7 @@ function writeSyncedCopy(
   try {
     // atomicWrite 不自建父目录（JsonStore 的 mkdirSync 职责在各自 store）——副本目录
     // 首次落盘时可能不存在（engines/zcode/），此处补建
-    mkdirSync(dirname(deps.paths.syncedCopyPath), { recursive: true })
+    ensureDir(dirname(deps.paths.syncedCopyPath))
     if (existsSync(deps.paths.syncedCopyPath) && readFileSync(deps.paths.syncedCopyPath, 'utf-8') === text) {
       // 权限自愈：本策略落地前写出的副本是 umask 默认（实测 0644，明文 apiKey 世界可读），
       // 同字节跳写不会重写文件、atomicWrite 的 mode 也只在新建 tmp 时生效——故在此显式对齐。

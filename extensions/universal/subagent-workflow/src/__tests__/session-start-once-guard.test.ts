@@ -169,9 +169,10 @@ function createMockPi(): {
   toolRegistrations: string[];
   commandRegistrations: string[];
   registeredEvents: string[];
+  /** 聚合执行（按注册序依次 await 全部 session_start handler——真实 pi 语义：多 handler 按注册序串行，非覆盖） */
   getSessionStartHandler: () => ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
 } {
-  let sessionStartHandler: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
+  let sessionStartHandlers: Array<(event: unknown, ctx: unknown) => Promise<void>> = [];
   const emits: Array<{ channel: string; data: unknown }> = [];
   const appendEntryCalls: Array<{ customType: string; data: unknown }> = [];
   const toolRegistrations: string[] = [];
@@ -191,7 +192,7 @@ function createMockPi(): {
         return (event: string, handler: (...args: unknown[]) => unknown) => {
           registeredEvents.push(event);
           if (event === "session_start") {
-            sessionStartHandler = handler as (event: unknown, ctx: unknown) => Promise<void>;
+            sessionStartHandlers.push(handler as (event: unknown, ctx: unknown) => Promise<void>);
           }
         };
       }
@@ -223,7 +224,18 @@ function createMockPi(): {
     toolRegistrations,
     commandRegistrations,
     registeredEvents,
-    getSessionStartHandler: () => sessionStartHandler,
+    // 聚合执行：factory 期注册的 session_start handler 有多个（lifecycle 装配 handler、
+    // workflow 托盘 attach、subagent 托盘 attach 等），真实 pi 按注册序串行执行全部——
+    // 单槽覆盖语义是失真 mock（曾掩盖后注册 handler 覆盖前注册 handler 的误判）。
+    // 惰性求值（调用时才检查数组——createMockPi 返回时 factory 尚未跑，数组仍空）。
+    getSessionStartHandler: () => {
+      if (sessionStartHandlers.length === 0) return undefined;
+      return async (event: unknown, ctx: unknown) => {
+        for (const h of sessionStartHandlers) {
+          await h(event, ctx);
+        }
+      };
+    },
   };
 }
 

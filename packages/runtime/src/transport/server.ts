@@ -914,6 +914,14 @@ export class RuntimeServer implements IMessageBroker {
 
   // ── Lifecycle ──────────────────────────────────────────────────
 
+  /**
+   * 实际监听端口（start() 后有效；listen(0) 时由内核分配，address() 是唯一真值）。
+   * 尚未 listen 时回退构造传入的端口。
+   */
+  get listeningPort(): number {
+    return this.conn.listeningPort
+  }
+
   start(): Promise<void> {
     // host 参数化（remote-access D1）：undefined 时 ConnectionManager 默认 127.0.0.1。
     return this.conn.start(this.listenHost)

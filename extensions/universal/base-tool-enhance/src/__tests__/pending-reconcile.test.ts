@@ -36,6 +36,7 @@ vi.mock("@zhushanwen/pi-extension-logger", () => ({
 }));
 
 import {
+	collectRegisteredTaskIds,
 	isReapNotifyCandidate,
 	reconcilePendingEntries,
 	type ReconcileDeliver,
@@ -412,6 +413,50 @@ describe("appendEntry failure tolerance", () => {
 // 通知的唯一生产者，载体 = port.deliver）
 // ============================================================================
 
+describe("[pending-hold] detached exclusion (register-trace judgement)", () => {
+	it("detached task (no pending:register trace in entries) → NOT re-notified even when registry terminal candidate matches", async () => {
+		const entry = makeRegistryEntry({ taskId: "bt-1700000000-dtch01", state: "orphaned" });
+		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
+		const deliver = createMockDeliver();
+		// factEntries 只有无关消息行（detached 全程不写 pending:register）→ 痕迹判据排除
+		const result = await reconcilePendingEntries(
+			createMockPi(),
+			DATA_DIR,
+			SESSION_ID,
+			[{ type: "message", id: "m1", message: { role: "user", content: "hi" } }],
+			deliver,
+		);
+		expect(deliver).not.toHaveBeenCalled();
+		expect(result.redelivered).toEqual([]);
+	});
+
+	it("blocking task (register trace present) → still re-notified (exclusion is trace-gated, not blanket)", async () => {
+		const entry = makeRegistryEntry({ taskId: "bt-1700000000-blk01", state: "orphaned" });
+		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
+		const deliver = createMockDeliver();
+		const result = await reconcilePendingEntries(
+			createMockPi(),
+			DATA_DIR,
+			SESSION_ID,
+			[registerEntry("bt-1700000000-blk01")],
+			deliver,
+		);
+		expect(deliver).toHaveBeenCalledTimes(1);
+		expect(result.redelivered).toEqual([entry.taskId]);
+	});
+
+	it("collectRegisteredTaskIds: extracts string ids from pending:register entries only", async () => {
+		const entries = [
+			registerEntry("bt-1"),
+			{ customType: "pending:register", data: { id: 42 } }, // 非 string id 不收
+			deliveredEntry("bt-1"), // 非 register 条目不收
+			{ customType: "pending:unregister", data: { id: "bt-2", reason: "completed", status: "completed" } }, // unregister 不收
+		];
+		const result = collectRegisteredTaskIds(entries);
+		expect([...result]).toEqual(["bt-1"]);
+	});
+});
+
 describe("reap-notify: candidates (reaped terminal × trace absent) via port.deliver", () => {
 	it("single orphaned: one deliver per task with id=taskId, terminated wording, NO details", async () => {
 		const entry = makeRegistryEntry({ taskId: "bt-1700000000-orph01", state: "orphaned" });
@@ -419,7 +464,7 @@ describe("reap-notify: candidates (reaped terminal × trace absent) via port.del
 		const pi = createMockPi();
 		const deliver = createMockDeliver();
 
-		const result = await reconcilePendingEntries(pi, DATA_DIR, SESSION_ID, [], deliver);
+		const result = await reconcilePendingEntries(pi, DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-orph01")], deliver);
 
 		expect(deliver).toHaveBeenCalledTimes(1);
 		const envelope = deliver.mock.calls[0][0] as DeliverEnvelope;
@@ -452,7 +497,7 @@ describe("reap-notify: candidates (reaped terminal × trace absent) via port.del
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver();
 
-		await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver);
+		await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-pexit1")], deliver);
 
 		const envelope = deliver.mock.calls[0][0] as DeliverEnvelope;
 		expect(envelope.payload.content).toContain("was terminated when the session went down");
@@ -468,7 +513,7 @@ describe("reap-notify: candidates (reaped terminal × trace absent) via port.del
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), second);
 		const deliver = createMockDeliver();
 
-		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver);
+		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-orph02"), registerEntry("bt-1700000000-pexit2")], deliver);
 
 	// 逐任务信封（旧合并单条形态退役）：port 幂等键/送达凭据/差集逐条处理完毕全链锚定
 	// 「单 id 单消息」——合并形态需造合成 id 且部分处理完毕必然双投
@@ -497,7 +542,7 @@ describe("reap-notify: rejected redelivery candidates (exited natural/timeout, m
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver();
 
-		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver);
+		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-genu01")], deliver);
 
 		// rejected 补投（completion-signal-delivery D2/D6①）：主路径受理被拒时投递日志
 		// 无条目、差集重放结构性无从覆盖——对账补投的就是主路径本要发的那条通知，
@@ -526,7 +571,7 @@ describe("reap-notify: rejected redelivery candidates (exited natural/timeout, m
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver();
 
-		await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver);
+		await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-time01")], deliver);
 
 		expect(deliver).toHaveBeenCalledTimes(1);
 		const envelope = deliver.mock.calls[0][0] as DeliverEnvelope;
@@ -541,7 +586,7 @@ describe("reap-notify: exclusion criteria (deliveryLogged/trace/killed/active ex
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver();
 
-		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver);
+		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-kill01")], deliver);
 
 		expect(deliver).not.toHaveBeenCalled();
 		expect(result.redelivered).toEqual([]);
@@ -580,14 +625,17 @@ describe("reap-notify: exclusion criteria (deliveryLogged/trace/killed/active ex
 		expect(result.redelivered).toEqual([]);
 	});
 
-	it("legacy reconciled marker present WITHOUT trace → still re-notified (marker retired; lost message re-delivered)", async () => {
+	it("legacy reconciled marker carries no judgement weight (marker retired; register trace gated re-notify)", async () => {
 		// 波 3 反向锁：旧 marker 不再是判据——「marker 写了但消息实际丢失」的旧机制
-		// 残余失败域（旧决策 6 登记边界）在痕迹判据下被顺带修复
+		// 残余失败域（旧决策 6 登记边界）在痕迹判据下被顺带修复。
+		// [pending-hold] 前提适配：候选判据现要求 pending:register 落盘痕迹（detached
+		// 排除位）——夹具补 register entry，marker 的无判据效力语义不变（有痕迹时
+		// marker 既不阻断也不促成补投）。
 		const entry = makeRegistryEntry({ taskId: "bt-1700000000-mark01", state: "orphaned" });
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver();
 
-		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [legacyMarkerEntry(entry.taskId)], deliver);
+		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry(entry.taskId), legacyMarkerEntry(entry.taskId)], deliver);
 
 		expect(deliver).toHaveBeenCalledTimes(1);
 		expect(result.redelivered).toEqual([entry.taskId]);
@@ -598,7 +646,7 @@ describe("reap-notify: exclusion criteria (deliveryLogged/trace/killed/active ex
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver();
 
-		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver);
+		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-mark01")], deliver);
 
 		expect(deliver).not.toHaveBeenCalled();
 		expect(result.reconciled).toBe(0);
@@ -611,7 +659,7 @@ describe("reap-notify: receipt handling & port absence (idempotence owned by por
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver("swallowed");
 
-		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver);
+		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-dbl001")], deliver);
 
 		expect(deliver).toHaveBeenCalledTimes(1);
 		expect(result.redelivered).toEqual([]);
@@ -626,7 +674,7 @@ describe("reap-notify: receipt handling & port absence (idempotence owned by por
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver("rejected");
 
-		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver);
+		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry("bt-1700000000-rej001")], deliver);
 
 		expect(result.redelivered).toEqual([]);
 		expect(loggerMock.warn).toHaveBeenCalledWith(
@@ -664,7 +712,9 @@ describe("RL3: triple-fact judgement truth table (four states, each owned by its
 		});
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), entry);
 		const deliver = createMockDeliver();
-		await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, entries, deliver);
+		// [pending-hold] 真实链路 spawn 时写过 pending:register（痕迹判据的候选前提）——
+		// 夹具统一补 register entry，各用例 entries 只放差异事实（痕迹/日志）
+		await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry(entry.taskId), ...entries], deliver);
 		return deliver;
 	}
 
@@ -752,8 +802,8 @@ describe("reap-notify: disk-fact delivery log source (ghost in-memory entry regr
 
 	it("ghost in-memory outbox entry (in memory, absent on disk) → re-notify (A1 regression)", async () => {
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), exitedNaturalEntry());
-		// 磁盘事实：JSONL 只含一条无关行（EACCES 实况——outbox persist 被挡，盘上无该 taskId 任何行）
-		writeSessionFile([{ type: "message", id: "m1", message: { role: "user", content: "hi" } }]);
+		// 磁盘事实：JSONL 含 register 痕迹（真实形态）+ 一条无关行（EACCES 实况——outbox persist 被挡，盘上无该 taskId 任何行）
+		writeSessionFile([registerEntry(TASK_ID), { type: "message", id: "m1", message: { role: "user", content: "hi" } }]);
 		// 内存账：幽灵 outbox entry（rejected 首败即留一条，含单次重提则两条，取其一已足命中）
 		const ghostEntries = [deliveryLogOutboxEntry(TASK_ID)];
 		const deliver = createMockDeliver();
@@ -766,7 +816,7 @@ describe("reap-notify: disk-fact delivery log source (ghost in-memory entry regr
 
 	it("ghost delivered trace (notify message in memory, absent on disk) → re-notify (delivered fact reads disk)", async () => {
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), exitedNaturalEntry());
-		writeSessionFile([]);
+		writeSessionFile([registerEntry(TASK_ID)]);
 		const ghostEntries = [deliveredEntry(TASK_ID)];
 		const deliver = createMockDeliver();
 
@@ -777,8 +827,9 @@ describe("reap-notify: disk-fact delivery log source (ghost in-memory entry regr
 	});
 
 	it("outbox entry present on disk → NOT re-notified (disk fact positive: deliveryLogged reads JSONL)", async () => {
+		// [pending-hold] 磁盘事实统一含 register 痕迹（真实形态，收割门排除位前提）
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), exitedNaturalEntry());
-		writeSessionFile([deliveryLogOutboxEntry(TASK_ID)]);
+		writeSessionFile([registerEntry(TASK_ID), deliveryLogOutboxEntry(TASK_ID)]);
 		const deliver = createMockDeliver();
 
 		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver, SESSION_FILE);
@@ -791,7 +842,7 @@ describe("reap-notify: disk-fact delivery log source (ghost in-memory entry regr
 		writeRegistryEntry(getRegistryPath(DATA_DIR, SESSION_ID), exitedNaturalEntry());
 		const deliver = createMockDeliver();
 
-		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver, SESSION_FILE);
+		const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry(TASK_ID)], deliver, SESSION_FILE);
 
 		expect(deliver).toHaveBeenCalledTimes(1);
 		expect(result.redelivered).toEqual([TASK_ID]);
@@ -803,7 +854,7 @@ describe("reap-notify: disk-fact delivery log source (ghost in-memory entry regr
 		chmodSync(SESSION_FILE, 0o000);
 		const deliver = createMockDeliver();
 		try {
-			const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [], deliver, SESSION_FILE);
+			const result = await reconcilePendingEntries(createMockPi(), DATA_DIR, SESSION_ID, [registerEntry(TASK_ID)], deliver, SESSION_FILE);
 			// 读失败按宽容口径空集（与 deliveryLogged「畸形按无条目」同向）：判据放行补投，
 			// 重投由 port 幂等预检收敛；按内存账退化则沿幽灵态静默吞补投 = 缺陷形态本身
 			expect(deliver).toHaveBeenCalledTimes(1);

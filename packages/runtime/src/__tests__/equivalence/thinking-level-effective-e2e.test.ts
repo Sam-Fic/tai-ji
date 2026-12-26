@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/interfaces.ts, src/services/ports/pi-engine.ts, src/services/session/session-service.ts */
 /**
  * G5 faux-pi 用例：思考等级生效回执端到端保险丝（pi-boundary-reliability D7-G5 / U7a，
  * L2.5 faux 层迁组：真 pi 进程 + 真 extension 加载 + 假 LLM）。

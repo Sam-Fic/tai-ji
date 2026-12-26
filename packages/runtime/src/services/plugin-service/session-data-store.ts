@@ -11,8 +11,8 @@
  */
 
 import { dirname } from 'node:path'
-import { readdirSync, existsSync, readFileSync, mkdirSync } from 'node:fs'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { readdirSync, existsSync, readFileSync } from 'node:fs'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { quarantineCorruptFile, WriteBackCache } from '../../utils/json-store.js'
 import { errorWithCode, isEnoent } from '../../utils/errors.js'
 import { PluginRpcErrorCodes } from './plugin-types.js'
@@ -316,7 +316,7 @@ export class SessionDataStore {
     // 会捕获并保留 dirty 重试（不 crash），但文件绝不会被写到目录外。
     const filePath = this.resolveSessionFilePath(sessionId)
     const dir = dirname(filePath)
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    ensureDir(dir)
     const content = JSON.stringify(Object.fromEntries(data))
     atomicWrite(filePath, content)
   }

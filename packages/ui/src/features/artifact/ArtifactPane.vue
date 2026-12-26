@@ -51,6 +51,7 @@
           :views="views"
           :comment-error="commentError"
           :execute-error="executeError"
+          :pick-error="pickError"
           :draft-selection="draftSelection"
           v-model:draftBody="draftBody"
           :anchor-badges="anchorBadges"
@@ -103,6 +104,8 @@ const bridgeReady = ref(false)
 const commentMode = ref(false)
 const draftSelection = ref<AnchorSelection | null>(null)
 const draftBody = ref('')
+/** 拾取未知失败的显式错误码（面板错误条渲染；控制流类拒绝不打扰）。 */
+const pickError = ref<string | null>(null)
 const anchorResolutions = ref<Record<string, AnchorResolution>>({})
 let navEpoch = 0
 
@@ -224,6 +227,32 @@ async function resolveThreadAnchors(): Promise<void> {
   }
 }
 
+/**
+ * 持续拾取（评论模式语义：模式开 = 点组件必出草稿）：pick 成功即重新武装，
+ * 直到切 OFF / 提交 / 取消草稿。桥端 setPickMode(true) 幂等（先拆旧监听再挂），不叠听。
+ */
+function armPick(): void {
+  const exposed = rendererRef.value
+  if (!exposed?.pick) return
+  pickError.value = null
+  void exposed
+    .pick()
+    .then((selection) => {
+      if (!commentMode.value) return // 模式已关的迟到拾取：丢弃
+      draftSelection.value = selection // 换锚点重选：旧草稿文本保留
+      armPick()
+    })
+    .catch((e: unknown) => {
+      const code = e instanceof Error ? e.message : String(e)
+      if (!commentMode.value) return // cancelPick / 桥 reset 触发的拒绝：预期控制流
+      if (code === 'pick_already_pending' || code === 'bridge_unnegotiated' || code === 'bridge_reset') {
+        return // 协商 / 槽位竞态：bridgeReady 恢复时由下方 watch 重新武装
+      }
+      pickError.value = code // 未知失败显式出声，退出模式（失败显式上报原则）
+      commentMode.value = false
+    })
+}
+
 function onToggleComment(): void {
   if (!bridgeReady.value) return
   commentMode.value = !commentMode.value
@@ -231,14 +260,14 @@ function onToggleComment(): void {
     rendererRef.value?.cancelPick?.()
     return
   }
-  const exposed = rendererRef.value
-  if (!exposed?.pick) return
-  void exposed.pick().then((selection) => {
-    draftSelection.value = selection
-  }).catch(() => {
-    commentMode.value = false
-  })
+  armPick()
 }
+
+// 桥（重）协商完成：评论模式开着时补武装拾取——导航 reset 拒绝在途 pick 后重协商不丢模式
+// 承诺；restoreCommentViewState 恢复开态时桥尚未握手，同样经此补武装
+watch(bridgeReady, (ready) => {
+  if (ready && commentMode.value) armPick()
+})
 
 async function submitDraft(body: string): Promise<void> {
   const key = props.artifactKey
@@ -249,6 +278,7 @@ async function submitDraft(body: string): Promise<void> {
   draftSelection.value = null
   draftBody.value = ''
   commentMode.value = false
+  pickError.value = null
   rendererRef.value?.cancelPick?.()
 }
 
@@ -256,6 +286,9 @@ function cancelDraft(): void {
   draftSelection.value = null
   draftBody.value = ''
   commentMode.value = false
+  pickError.value = null
+  // 与 submitDraft 对称：持续拾取语义下取消草稿必须关断桥端拾取态（否则 crosshair/吞点击残留）
+  rendererRef.value?.cancelPick?.()
 }
 
 async function onThreadAction(thread: { threadId: string; sessionId: string; providerId: ArtifactKey['providerId']; artifactId: string }, actionId: string): Promise<void> {
@@ -308,6 +341,7 @@ watch(
       activeViewKey = props.artifactKey ? { ...props.artifactKey } : null
       bridgeReady.value = false
       commentMode.value = false
+      pickError.value = null
       draftSelection.value = null
       draftBody.value = ''
       anchorResolutions.value = {}

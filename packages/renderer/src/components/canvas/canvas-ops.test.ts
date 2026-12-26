@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * canvas 用户操作链单测（problem-solve-canvas §3.1(3) U7）——对话框规格与 mutate
  * 请求构造（纯函数；params 形状对 U1 契约的落点断言）。

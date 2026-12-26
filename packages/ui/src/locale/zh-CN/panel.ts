@@ -646,6 +646,8 @@ export default {
     autoRefreshFailed: '自动刷新失败，可手动重拉',
     refresh: '刷新',
     commentMode: '评论模式',
+    commentModeUnavailable: '产物桥未协商，评论拾取暂不可用',
+    pickFailed: '组件拾取失败（{reason}），已退出评论模式',
     sendToAgent: '发送给 agent',
     switchArtifact: '切换产物',
     draftPlaceholder: '写下评论…',

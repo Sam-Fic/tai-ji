@@ -1,3 +1,4 @@
+/** @real-impl src/__tests__/equivalence/pi-fixture.ts, src/__tests__/equivalence/real-pi-gate.ts, src/infra/pi/event-adapter.ts, src/infra/pi/pi-protocol.ts, src/infra/pi/session-file-utils.ts, src/interfaces.ts, src/services/archive/archive-service.ts, src/services/session/event-interpreter.ts, src/services/session/notify-claims.ts, src/services/session/outbox-store.ts, src/services/session/session-delivery-registry.ts, src/services/session/session-lifecycle.ts, src/services/session/types.ts, src/transport/session-manager-handler.ts */
 /**
  * session-manager 全链路 e2e（faux 层 mock 化单测 7 条 + 真 LLM 层 3 条）— 设计文档
  * §7.2 场景 1 + §7.3 重启恢复 + §4 场景 9（watch 开表/晚 respond/静默，D2/D4 watch
@@ -1066,6 +1067,11 @@ interface SfiChainOptions {
   archiveEntries?: SfiArchiveLedgerStub[]
   /** 目标 faux 脚本（SFI-T02 的 ACK 定局；其余用例不驱动目标 turn） */
   targetFauxResponses?: ScriptedStep[]
+  /**
+   * 是否 spawn 目标 pi（缺省 true）。SFI-T01/T03/L01 不消费 target（脚本不引用
+   * targetSessionId、断言不触及 target fixture）→ 传 false 省一次真 pi 子进程冷启。
+   */
+  needTarget?: boolean
 }
 
 /** 归档簿记替身条目（ArchiveSummary 消费面：handler list 只读 sessionId/name/cwd/archivedAt 四字段） */
@@ -1080,6 +1086,7 @@ interface SfiArchiveLedgerStub {
 /** SFI 装配产物 */
 interface SfiChain {
   initiator: PiFixture
+  /** 目标 pi fixture（needTarget:false 的用例未 spawn：访问即抛错——只有消费 target 的用例可用） */
   target: PiFixture
   initiatorSessionId: string
   targetSessionId: string
@@ -1114,21 +1121,33 @@ interface SfiChain {
  * 替身）→ 发起方 pi（真扩展 + faux LLM）→ SessionService 内存替身（目标 = 用户创建会话
  * spawnSource 'user'；列表替身可注入）→ 真 delivery registry + ensureActive 垫片
  * （prompt 转投目标 pi stdin）→ 真 handler + EventInterpreter，发起方 stdout 的 marker
- * ui_request 经 50ms pump 增量喂入（工具调用阻塞等 select 响应，必须边 turn 边喂）。
+ * ui_request 经事件订阅增量喂入（工具调用阻塞等 select 响应，必须边 turn 边喂）。
  */
 async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
+  const needTarget = options.needTarget ?? true
   const targetDir = mkdtempSync(join(tmpdir(), 'sfi-target-'))
-  const target = await spawnPiFixture({
-    extensions: [HOST_INTERNALS_PATH],
-    sessionDir: targetDir,
-    fauxResponses: options.targetFauxResponses ?? [],
-    commandTimeoutMs: SFI_STEP_TIMEOUT_MS,
-  })
+  // 不消费 target 的用例不 spawn 目标 pi；占位 id 只填脚本/替身参数位——脚本若误用
+  // 会以工具层 not_found 失败（不静默假绿）
+  let target: PiFixture | undefined
+  let targetSessionId = 'sfi-target-not-spawned'
+  if (needTarget) {
+    target = await spawnPiFixture({
+      extensions: [HOST_INTERNALS_PATH],
+      sessionDir: targetDir,
+      fauxResponses: options.targetFauxResponses ?? [],
+      commandTimeoutMs: SFI_STEP_TIMEOUT_MS,
+    })
+    const targetState = await target.sendCommand('get_state')
+    const targetSid = (targetState.data as { sessionId?: string }).sessionId
+    if (!targetSid) throw new Error(`目标 pi get_state 未返回 sessionId: ${JSON.stringify(targetState.data)}`)
+    targetSessionId = targetSid
+  }
+  const requireTarget = (): PiFixture => {
+    if (!target) throw new Error('SFI 链未 spawn 目标 pi（needTarget:false 的用例不得消费 target）')
+    return target
+  }
   let initiator: PiFixture | undefined
   try {
-    const targetState = await target.sendCommand('get_state')
-    const targetSessionId = (targetState.data as { sessionId?: string }).sessionId
-    if (!targetSessionId) throw new Error(`目标 pi get_state 未返回 sessionId: ${JSON.stringify(targetState.data)}`)
     const findTargetJsonl = (): string => {
       const jsonlFiles = readdirSync(targetDir).filter((f) => f.endsWith('.jsonl'))
       expect(jsonlFiles, `目标 session-dir 应恰有一个 session jsonl，实际：${jsonlFiles.join(', ') || '(none)'}`).toHaveLength(1)
@@ -1195,7 +1214,7 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
         if (sid !== targetSessionId) throw new Error(`unexpected ensureActive target: ${sid}`)
         return {
           prompt: async (content: string, _sid?: unknown, streamingBehavior?: 'steer' | 'followUp') => {
-            const resp = await target.sendCommand(
+            const resp = await requireTarget().sendCommand(
               'prompt',
               { message: content, ...(streamingBehavior ? { streamingBehavior } : {}) },
               SFI_STEP_TIMEOUT_MS,
@@ -1206,7 +1225,7 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
           // 声明桥已注册（真命令由 host-internals 扩展提供），帧组装复用 pi-rpc 单源。
           getCommands: async () => [{ name: '__taiji_cross_session_send__', source: 'extension' }],
           sendCustomMessage: async (payload: { content: string; details: unknown; deliverAs?: 'steer' | 'followUp' }) => {
-            const resp = await target.sendCommand(
+            const resp = await requireTarget().sendCommand(
               'prompt',
               buildInternalCustomMessageParams(payload),
               SFI_STEP_TIMEOUT_MS,
@@ -1283,11 +1302,10 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
     })
 
     const fedIds = new Set<string>()
-    let feeding = false
-    const drainMarkers = async (): Promise<void> => {
-      if (feeding) return
-      feeding = true
-      try {
+    let drainChain: Promise<void> = Promise.resolve()
+    const drainMarkers = (): Promise<void> => {
+      // 串行化：并发调用（事件触发 / 测试显式）接力执行，后一次总能看见前一次处理后的新事件
+      drainChain = drainChain.then(async () => {
         for (;;) {
           const pending = initiatorFx.collectEvents(
             (e) =>
@@ -1303,25 +1321,27 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
             await handling
           }
         }
-      } finally {
-        feeding = false
-      }
+      })
+      return drainChain
     }
-    const pump = setInterval(() => {
-      void drainMarkers()
-    }, 50)
+    // 事件驱动增量喂入（新 marker 到达即排空；无周期泵）
+    const unsubscribeMarkers = initiatorFx.onEvent((ev) => {
+      if (ev.type === 'extension_ui_request' && ev.title === SESSION_MANAGER_MARKER) void drainMarkers()
+    })
 
     const cleanup = async (): Promise<void> => {
-      clearInterval(pump)
+      unsubscribeMarkers()
       claims.dispose()
       await initiatorFx.dispose().catch(() => {})
-      await target.dispose().catch(() => {})
+      if (target) await target.dispose().catch(() => {})
       rmSync(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     }
 
     return {
       initiator: initiatorFx,
-      target,
+      get target(): PiFixture {
+        return requireTarget()
+      },
       initiatorSessionId,
       targetSessionId,
       targetDir,
@@ -1338,7 +1358,7 @@ async function openSfiChain(options: SfiChainOptions): Promise<SfiChain> {
     }
   } catch (e) {
     await initiator?.dispose().catch(() => {})
-    await target.dispose().catch(() => {})
+    if (target) await target.dispose().catch(() => {})
     rmSync(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 })
     throw e
   }
@@ -1389,6 +1409,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
         { text: 'SFI-T1-ACK' },
       ],
       stubSessions,
+      needTarget: false,
     })
     try {
       const toolResults = await runSfiTurn(chain, 'Call the list_sessions tool now with no arguments and report its raw result. Do not explore the filesystem.')
@@ -1486,6 +1507,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
         { toolCalls: [{ name: 'read_session_history', args: { sessionId: UNKNOWN_ID } }] },
         { text: 'SFI-T3-ACK' },
       ],
+      needTarget: false,
     })
     try {
       const toolResults = await runSfiTurn(chain, `Call get_session_status then read_session_history for sessionId='${UNKNOWN_ID}' and report both raw results. Do not explore the filesystem.`)
@@ -1529,6 +1551,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       ],
       stubSessions,
       archiveEntries,
+      needTarget: false,
     })
     try {
       const toolResults = await runSfiTurn(chain, 'Call the list_sessions tool now with search="auth", includeArchived=true, limit=2 and offset=2, and report its raw result. Do not explore the filesystem.')
@@ -1589,11 +1612,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`session-manager SFI 真机行（双
       const watchEvt = await chain.initiator.waitForEvent((e) => markerActionOf(e) === 'watch', { timeoutMs: SFI_STEP_TIMEOUT_MS })
       const watchNotifyId = markerPayloadOf(watchEvt)?.params?.notifyId
       expect(typeof watchNotifyId, 'watch 请求应携带 notifyId').toBe('string')
-      for (;;) {
-        await chain.drainMarkers()
-        if (chain.claims.getClaim(chain.initiatorSessionId, watchNotifyId as string)?.watchId !== undefined) break
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
+      await chain.drainMarkers()
+      expect(chain.claims.getClaim(chain.initiatorSessionId, watchNotifyId as string)?.watchId).toBeDefined()
 
       // 目标回合真机终态事实
       await chain.target.waitForEvent((e) => e.type === 'agent_settled', { timeoutMs: SFI_STEP_TIMEOUT_MS })

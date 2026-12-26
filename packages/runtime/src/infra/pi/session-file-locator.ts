@@ -36,8 +36,9 @@
  * spawn 风险点 3 的实现约定：三支全部只读文件系统，**不 spawn 任何 pi 进程**——禁
  * `withEphemeralPi`（它会 spawn 短命 pi）。
  */
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 // paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（shared/src/index.ts 注释），
 // Node 端从子路径 import（btw-service 同款用法）。
 import { getSessionStoreDir } from '@taiji/shared/paths'
@@ -161,13 +162,7 @@ export function findBtwLineFileByLayout(piSessionId: string): BtwLineLayoutLocat
   let scannedDirCount = 0
   for (const mainSid of sidDirs) {
     if (!/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/.test(mainSid)) continue // isPiSessionId 同款正则（避免 import 环）
-    let isDir = false
-    try {
-      isDir = statSync(join(root, mainSid)).isDirectory()
-    } catch {
-      continue
-    }
-    if (!isDir) continue
+    if (!(tryStatOrNull(join(root, mainSid))?.isDirectory() ?? false)) continue
     scannedDirCount += 1
     const btwDir = join(root, mainSid, 'btw')
     let lineFiles: string[]
@@ -182,12 +177,9 @@ export function findBtwLineFileByLayout(piSessionId: string): BtwLineLayoutLocat
       // `<piSessionId>_其他.jsonl` 形态误命中。
       if (name !== `${piSessionId}.jsonl` && !name.endsWith(`_${piSessionId}.jsonl`)) continue
       const filePath = join(btwDir, name)
-      let mtimeMs: number
-      try {
-        mtimeMs = statSync(filePath).mtimeMs
-      } catch {
-        continue // 列举与 stat 之间被删的竞态残影：当作不存在
-      }
+      const fileStat = tryStatOrNull(filePath)
+      if (!fileStat) continue // 列举与 stat 之间被删的竞态残影：当作不存在
+      const mtimeMs = fileStat.mtimeMs
       if (!best || mtimeMs > best.mtimeMs) best = { path: filePath, mtimeMs }
     }
   }

@@ -1,12 +1,14 @@
 /**
- * StatusPill 原语测试（remote-use-mobile-v2 §6.9 / spec §6.5）。
+ * 状态指示原语测试（同族零 mock 并簇）：StatusPill（remote-use-mobile-v2 §6.9 / spec §6.5
+ * + overlay-drawer 方案 C，spec §4.1-5）+ StatusDot（remote-use-mobile-v2 §6.9 / spec §6.5）。
  *
- * 覆盖：六类白名单（待确认/待回答/出错/重试中/后台/已退出）渲染与配色、
+ * StatusPill 基础档：六类白名单（待确认/待回答/出错/重试中/后台/已退出）渲染与配色、
  * 白名单外常态不渲染、缺 label 不渲染、22px/12px 规格。
- * 并入桌面档（StatusBadge / StatusTag 契约，overlay-drawer 方案 C，spec §4.1-5）：
- * badge 档（min-h 20px / 12px mono 600 / border + 软底 / 可选 6px 圆点）、tag 档
- * （11px mono 600 / rounded-xs / 无边框）、tone 语义色映射、testId 透传；移动档回归锚。
- * 并入 StatusDot（同 spec §6.5 状态原语）：状态→语义色映射、aria-label、尺寸档、tone 直给档。
+ * StatusPill 桌面档：badge 档（min-h 20px / 12px mono 600 / border + 软底 / 可选 6px 圆点）、
+ * tag 档（11px mono 600 / rounded-xs / 无边框）、tone 语义色映射、testId 透传。
+ * StatusDot：状态 → 语义色映射（accent 脉冲 / warn / danger / success / dim / faint 全档）、
+ * aria-label（spec「无文字的纯点必须带 aria-label」）、尺寸档。
+ * 断言口径 = 类名与 DOM 属性（用户可见样式载体；happy-dom 无 CSS 引擎，类存在即契约）。
  *
  * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/status-pill.test.ts
  */
@@ -48,15 +50,6 @@ describe('StatusPill（spec §6.5 状态胶囊，六类白名单）', () => {
   })
 })
 
-// ── StatusPill variant 契约（自同目录 status-pill-variant.test.ts 并簇）──
-/**
- * StatusPill 桌面档（StatusBadge / StatusTag 契约）测试（overlay-drawer 方案 C，spec §4.1-5）。
- *
- * 覆盖：badge 档（min-h 20px / 12px mono 600 / border + 软底 / 可选 6px 圆点）、
- * tag 档（11px mono 600 / rounded-xs / 无边框）、tone 语义色映射、testId 透传。
- *
- * 运行：cd packages/ui && npx vitest run src/primitives/__tests__/status-pill-variant.test.ts
- */
 describe('StatusPill badge 档（StatusBadge）', () => {
   it('min-h 20px / 12px mono 600 / rounded-full / border + 软底 + 状态色', () => {
     const w = mount(StatusPill, {

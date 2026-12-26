@@ -76,7 +76,6 @@
     "packages/renderer/src/composables/__tests__/composables-host-bundle.test.ts",
     "packages/renderer/src/composables/shell/__tests__/shell-host-bundle.test.ts",
     "packages/renderer/src/i18n/__tests__/i18n.test.ts",
-    "packages/runtime/src/__tests__/crash-log-session-lifecycle-events.test.ts",
     "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
     "packages/runtime/src/__tests__/equivalence/broadcast-getstate.test.ts",
     "packages/runtime/src/__tests__/equivalence/chaos.test.ts",
@@ -91,41 +90,9 @@
     "packages/runtime/src/__tests__/equivalence/w10-usage-switchmodel-race.test.ts",
     "packages/runtime/src/__tests__/equivalence/w12-owner-snapshot-publish.test.ts",
     "packages/runtime/src/__tests__/equivalence/w18-subagent-entry-chaos.test.ts",
-    "packages/runtime/src/__tests__/services/services-bundle.test.ts",
-    "packages/runtime/src/__tests__/src-__tests__-extra1.test.ts",
-    "packages/runtime/src/__tests__/wiring-bundle.test.ts",
-    "packages/runtime/src/services/__tests__/config-service.test.ts",
-    "packages/runtime/src/services/__tests__/provider-config-bundle.test.ts",
-    "packages/runtime/src/services/background-task/background-task-bundle.test.ts",
-    "packages/runtime/src/services/background-task/background-task-service.test.ts",
-    "packages/runtime/src/services/migration/__tests__/migration-bundle.test.ts",
-    "packages/runtime/src/services/migration/__tests__/preview-cache.test.ts",
-    "packages/runtime/src/services/migration/__tests__/src-services-migration-__tests__-extra1.test.ts",
-    "packages/runtime/src/services/migration/parsers/__tests__/parsers-bundle.test.ts",
-    "packages/runtime/src/services/session/__tests__/background-task-reaper.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-cascade-bundle.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-projection-bundle.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-records-projection.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-records.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-service-background-task.test.ts",
-    "packages/runtime/src/services/session/__tests__/session-service2-bundle.test.ts",
-    "packages/runtime/src/services/session/session-root-bundle.test.ts",
-    "packages/runtime/src/transport/__tests__/transport-bundle-1.test.ts",
-    "packages/runtime/src/transport/__tests__/transport-bundle-2.test.ts",
-    "packages/runtime/src/transport/handler-misc-bundle.test.ts",
-    "packages/runtime/src/transport/handler-settings-bundle.test.ts",
-    "packages/runtime/test/acceptance/acceptance-bundle.test.ts",
-    "packages/runtime/test/acceptance/item9-key-containers.test.ts",
-    "packages/runtime/test/background-task-reaper.test.ts",
+    "packages/runtime/src/services/background-task/__tests__/background-task.real.test.ts",
+    "packages/runtime/test/acceptance/acceptance.test.ts",
     "packages/runtime/test/data-flow-integration.test.ts",
-    "packages/runtime/test/domains-bundle.test.ts",
-    "packages/runtime/test/lifecycle-races.test.ts",
-    "packages/runtime/test/mcp-codemode-bundle.test.ts",
-    "packages/runtime/test/network-proxy-stats.test.ts",
-    "packages/runtime/test/quota-model-bundle.test.ts",
-    "packages/runtime/test/test-extra1.test.ts",
-    "packages/runtime/test/test-extra3.test.ts",
-    "packages/runtime/test/test-extra4.test.ts",
     "packages/shared/src/__tests__/discovery-migrate.test.ts",
     "packages/shared/src/__tests__/llm-retry.test.ts",
     "packages/shared/src/__tests__/network-proxy.test.ts",
@@ -308,135 +275,9 @@
       "chat",
       "workspace"
     ],
-    "packages/runtime/src/transport/__tests__/transport-bundle-1.test.ts": [
-      "canvas",
-      "btw",
-      "remote-access",
-      "extension-host",
-      "archive",
-      "host"
-    ],
-    "packages/runtime/src/transport/__tests__/transport-bundle-2.test.ts": [
-      "archive",
-      "plan",
-      "subagent",
-      "chat",
-      "import"
-    ],
-    "packages/runtime/src/transport/handler-misc-bundle.test.ts": [
-      "canvas",
-      "settings",
-      "provider",
-      "usage",
-      "workspace"
-    ],
-    "packages/runtime/src/transport/handler-settings-bundle.test.ts": [
-      "terminal",
-      "settings",
-      "provider",
-      "usage",
-      "workspace",
-      "worktree"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-projection-bundle.test.ts": [
-      "chat",
-      "subagent",
-      "btw"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-records.test.ts": [
-      "chat",
-      "subagent",
-      "plan"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-records-projection.test.ts": [
-      "chat",
-      "plan"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-service2-bundle.test.ts": [
-      "chat",
-      "plan"
-    ],
-    "packages/runtime/src/services/session/__tests__/session-cascade-bundle.test.ts": [
-      "chat",
-      "terminal"
-    ],
-    "packages/runtime/src/services/session/session-root-bundle.test.ts": [
-      "session-manager",
-      "chat"
-    ],
-    "packages/runtime/src/services/__tests__/config-service.test.ts": [
-      "provider",
-      "terminal",
-      "settings",
-      "usage"
-    ],
-    "packages/runtime/src/services/__tests__/provider-config-bundle.test.ts": [
-      "tts",
-      "provider",
-      "settings"
-    ],
-    "packages/runtime/src/__tests__/services/services-bundle.test.ts": [
-      "chat",
-      "provider"
-    ],
-    "packages/runtime/src/__tests__/src-__tests__-extra1.test.ts": [
-      "chat"
-    ],
-    "packages/runtime/src/__tests__/wiring-bundle.test.ts": [
-      "import",
-      "chat"
-    ],
-    "packages/runtime/src/__tests__/crash-log-session-lifecycle-events.test.ts": [
-      "chat"
-    ],
-    "packages/runtime/test/test-extra1.test.ts": [
-      "plugin",
-      "chat"
-    ],
-    "packages/runtime/test/test-extra3.test.ts": [
-      "extension-host",
-      "preset",
-      "provider",
-      "chat"
-    ],
-    "packages/runtime/test/test-extra4.test.ts": [
-      "settings",
-      "chat",
-      "subagent"
-    ],
-    "packages/runtime/test/domains-bundle.test.ts": [
-      "plugin"
-    ],
-    "packages/runtime/test/mcp-codemode-bundle.test.ts": [
-      "settings",
-      "plugin"
-    ],
-    "packages/runtime/test/quota-model-bundle.test.ts": [
-      "usage",
-      "provider"
-    ],
     "packages/runtime/test/data-flow-integration.test.ts": [
       "extension-host",
       "plugin"
-    ],
-    "packages/runtime/test/lifecycle-races.test.ts": [
-      "plugin"
-    ],
-    "packages/runtime/src/services/migration/__tests__/migration-bundle.test.ts": [
-      "settings",
-      "provider"
-    ],
-    "packages/runtime/src/services/migration/__tests__/preview-cache.test.ts": [
-      "settings",
-      "provider"
-    ],
-    "packages/runtime/src/services/migration/__tests__/src-services-migration-__tests__-extra1.test.ts": [
-      "settings",
-      "provider"
-    ],
-    "packages/runtime/src/services/migration/parsers/__tests__/parsers-bundle.test.ts": [
-      "settings",
-      "provider"
     ],
     "packages/shared/src/__tests__/discovery-migrate.test.ts": [
       "provider"

@@ -16,9 +16,11 @@
  * 4. finishInstall() 复制选中到 extensions/ 目录
  * 5. 清理临时目录
  */
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, lstatSync, realpathSync, cpSync, rmSync, mkdtempSync, renameSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, lstatSync, realpathSync, cpSync, rmSync, mkdtempSync } from 'node:fs'
 import { join, resolve, basename, dirname, relative, isAbsolute, delimiter } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+import { atomicReplaceDirSync } from '../utils/atomic-replace-dir.js'
+import { ensureDir } from '../utils/fs-utils.js'
 import type { ExtensionInfo } from '@taiji/shared'
 import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions } from '@taiji/shared'
 import semver from 'semver'
@@ -184,7 +186,7 @@ export class ExtensionService {
       .split(delimiter)
       .map(p => p.trim())
       .filter(p => p.length > 0)
-      .map(p => p.startsWith('~') ? join(homedir(), p.slice(1)) : p)
+      .map(p => expandHome(p))
       .map(p => resolve(this.projectRoot, p))
   }
 
@@ -462,9 +464,7 @@ export class ExtensionService {
       const npmDir = this.npmDir
 
       // 确保 npm 目录有 package.json
-      if (!existsSync(npmDir)) {
-        mkdirSync(npmDir, { recursive: true })
-      }
+      ensureDir(npmDir)
       const pkgJsonPath = join(npmDir, 'package.json')
       if (!existsSync(pkgJsonPath)) {
         writeFileSync(pkgJsonPath, JSON.stringify({ private: true }), 'utf-8')
@@ -659,11 +659,8 @@ export class ExtensionService {
    * Copies to temp dir, discovers extensions, returns candidates.
    */
   async installLocalDirectory(sourcePath: string): Promise<{ tempDir: string; candidates: ExtensionInfo[] }> {
-    // 展开 ~ / ~user 为 home 目录（Node.js path.resolve 不认 ~，会当字面量拼到 cwd 上）
-    const expanded = sourcePath.startsWith('~')
-      ? join(homedir(), sourcePath.slice(1))
-      : sourcePath
-    const absPath = resolve(expanded)
+    // 展开 ~ 为 home 目录（Node.js path.resolve 不认 ~，会当字面量拼到 cwd 上）
+    const absPath = resolve(expandHome(sourcePath))
 
     if (!existsSync(absPath)) {
       throw new Error(`Source path does not exist: ${absPath}`)
@@ -691,7 +688,7 @@ export class ExtensionService {
     }
 
     const tmpParent = this.tmpDir
-    mkdirSync(tmpParent, { recursive: true })
+    ensureDir(tmpParent)
 
     const tempDir = mkdtempSync(join(tmpParent, DISCOVERY_TEMP_PREFIX))
 
@@ -728,7 +725,7 @@ export class ExtensionService {
    */
   async installGitRepository(url: string): Promise<{ tempDir: string; candidates: ExtensionInfo[] }> {
     const tmpParent = this.tmpDir
-    mkdirSync(tmpParent, { recursive: true })
+    ensureDir(tmpParent)
 
     const tempDir = mkdtempSync(join(tmpParent, DISCOVERY_TEMP_PREFIX))
 
@@ -834,7 +831,7 @@ export class ExtensionService {
     }
 
     const extensionsDir = this.extensionsDir
-    mkdirSync(extensionsDir, { recursive: true })
+    ensureDir(extensionsDir)
 
     // RT-6#1 原子换代：旧实现 rmSync(destDir) 后 cpSync（先毁后写）——中途失败 =
     // 旧扩展不可恢复 + 半目录残留。现改为「cp 到 <destDir>.tmp-<pid>-<ts> → 备份名
@@ -889,33 +886,12 @@ export class ExtensionService {
    * - 删备份失败：换代已成功，仅磁盘残留，best-effort 告警不上报。
    */
   private replaceDirAtomically(tmpDir: string, destDir: string, backupDir: string): void {
-    const hadOld = existsSync(destDir)
-    if (hadOld) {
-      renameSync(destDir, backupDir)
-    }
-    try {
-      renameSync(tmpDir, destDir)
-    } catch (e) {
-      if (hadOld) {
-        try {
-          renameSync(backupDir, destDir)
-        } catch (restoreErr) {
-          throw new Error(
-            `atomic replace failed and restore also failed: destDir=${destDir}, `
-            + `old version preserved at ${backupDir} (${toErrorMessage(restoreErr)}); `
-            + `original error: ${toErrorMessage(e)}`,
-          )
-        }
-      }
-      throw e
-    }
-    if (hadOld) {
-      try {
-        rmSync(backupDir, { recursive: true, force: true })
-      } catch (cleanupErr) {
+    atomicReplaceDirSync(tmpDir, destDir, {
+      backupDir,
+      onCleanupError: (cleanupErr) => {
         log.warn(`[extension-service] failed to cleanup backup dir ${backupDir}: ${toErrorMessage(cleanupErr)}`)
-      }
-    }
+      },
+    })
   }
 
   /**

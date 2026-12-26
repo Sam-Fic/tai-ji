@@ -6,9 +6,10 @@
  */
 
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { existsSync, readFileSync, renameSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { zstdDecompressSync } from 'node:zlib'
 import { basename, join } from 'node:path'
+import { ensureDir } from '../../utils/fs-utils.js'
 import type { ArchiveErrorCode, ArchiveLedger, ArchiveLedgerStaging } from '@taiji/shared'
 import { extractSessionName } from '../../infra/pi/session-file-utils.js'
 import { archiveEntryMachine } from './archive-entry-machine.js'
@@ -38,17 +39,6 @@ export function rollbackEventOf(
   state: 'staging' | 'archived',
 ): 'restore_rollback_to_staging' | 'restore_rollback_to_archived' {
   return state === 'staging' ? 'restore_rollback_to_staging' : 'restore_rollback_to_archived'
-}
-
-/**
- * cwd 符号链接归一（条目 27）：解析为内核真值路径；路径不存在时返回原串。
- */
-export function realpathOrSelf(cwd: string): string {
-  try {
-    return realpathSync(cwd)
-  } catch {
-    return cwd
-  }
 }
 
 export function sha256Hex(buf: Buffer): string {
@@ -82,7 +72,7 @@ export function moveAssetsToUnit(params: {
       const source = assetDomainSourceDir(sessionId, domain, dataDir)
       if (!existsSync(source)) continue
       const dest = archiveAssetDomainDir(unitDir, sessionId, domain)
-      mkdirSync(dest, { recursive: true })
+      ensureDir(dest)
       renameSync(source, dest)
     }
   } catch (e: unknown) {

@@ -31,9 +31,10 @@
  * 失败态已全部删除——没有后台全量消息结果，因此没有第二次全量精化合并。已删符号的
  * 权威清单 = 设计文档 §3.1「退役映射」段（本文件不残留任何旧符号字面，机器 grep 门可证）。
  */
-import { existsSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { open, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import type { SegmentsMetadataFile } from '@taiji/shared'
 import { HISTORY_BUDGET } from '@taiji/shared'// paths.ts 是 Node-only 模块，刻意不从 shared barrel 导出（见 shared/src/index.ts L32 注释），
 // Node 端从子路径 import
@@ -242,7 +243,7 @@ async function readEntriesAtOffset(filePath: string, startByte: number, endByte:
     }
     const text = buf.subarray(0, read).toString('utf-8')
     const malformed = makeMalformedLineWatcher(filePath)
-    const entries = filterObjectEntries(text.split('\n').flatMap((line) => (line.trim() === '' ? [] : parseJsonl(line, malformed.opts))))
+    const entries = filterObjectEntries(parseJsonl(text, malformed.opts))
     malformed.report()
     return entries
   } finally {
@@ -548,13 +549,8 @@ export class SessionHistoryReader {
  * （ENOENT = 文件未建立的常态；其余 stat 错误交 readFile 的既有错误分级，warn 文案可归因）。
  */
 function isRegularSidecarOrAbsent(filePath: string): boolean {
-  let stat: { isFile(): boolean }
-  try {
-    stat = statSync(filePath)
-  } catch {
-    return true
-  }
-  if (stat.isFile()) return true
+  const stat = tryStatOrNull(filePath)
+  if (stat === null || stat.isFile()) return true
   warnOnce(
     filePath,
     `[history-reader] segments.json sidecar 非常规文件占位，跳过异步读（防线程池阻塞），本次全降级为占位文本：${filePath}`,

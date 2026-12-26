@@ -21,15 +21,20 @@
  * 完全替换式 mock 会随 shared 新增导出静默断联（b5d3e6329 事故根因）；此处仅覆盖测试
  * 需要隔离的常量。
  */
-import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { vi } from 'vitest'
 
 import type { PiMessage, RpcClient } from '../../src/infra/pi/rpc-client.js'
 
-// 会话日志目录 = 真实可写 tmp 目录（holder tee 在其中 mkdir/写文件；fs-guard 白名单含 os.tmpdir()）
-const mockLogsDir = mkdtempSync(join(tmpdir(), 'rpc-client-mock-'))
+/** 会话日志目录：纯路径推导，不在模块求值期落盘。
+ *  [HISTORICAL] 曾在模块顶层 mkdtempSync——helper 一阶 import 的测试全被 fs-pool 闭包判据
+ *  （integration-fs-pool-scan 的 mkdtemp 标记）拉进门控。目录根取 globalSetup 注入的
+ *  TAIJI_AGENT_DATA_DIR（fs-guard 白名单内 tmp 树），缺省退回 os.tmpdir()——与 piPathsModule
+ *  getConfigDir 同一推导；消费方真落盘时自行 mkdir。 */
+function mockSessionLogsDir(): string {
+  return join(process.env.TAIJI_AGENT_DATA_DIR ?? tmpdir(), 'ext-sessions', 'mock-session', 'logs')
+}
 
 // ── 捕获状态（每测试经 resetRpcClientMock 重置）──────────────────────
 
@@ -110,7 +115,7 @@ export async function sharedModule() {
 export function sharedPathsModule() {
   return {
     getDataDir: () => '/mock/home/.taiji',
-    getSessionLogsDir: () => mockLogsDir,
+    getSessionLogsDir: () => mockSessionLogsDir(),
   }
 }
 

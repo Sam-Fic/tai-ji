@@ -31,11 +31,11 @@
       </div>
     </div>
     <Button
-      variant="ghost"
+      :variant="commentMode ? 'default' : 'ghost'"
       size="sm"
       class="h-6 rounded-sm px-2 text-[length:var(--text-2xs)]"
       :disabled="!negotiated"
-      :class="commentMode ? 'bg-surface-hover text-neutral-fg font-semibold' : ''"
+      :title="negotiated ? undefined : t('panel.artifact.commentModeUnavailable')"
       data-testid="artifact-comment-mode"
       @click="emit('toggle-comment')"
     >{{ t('panel.artifact.commentMode') }}</Button>

@@ -276,6 +276,11 @@ export interface SessionDeliveryRegistry {
   sendDirect(sessionId: string, content: string, meta?: DeliveryMeta): Promise<void>
   hasDeliveryActivity(sessionId: string): boolean
   reconcile(sessionId: string, trigger: ReconcileTrigger): Promise<void>
+  /**
+   * 触发 outbox flush 并等「本次 flush 链」落定（实际出站受理/拒收 + deferred 启动校验重查链）。
+   * 内部调用方（提交/事件边沿）忽略返回值，行为与旧 fire-and-forget 一致；测试用它替代固定等待。
+   */
+  flushOutbox(sessionId: string): Promise<void>
   verifyOutboxOnStartup(sessionId: string): Promise<void>
   countUnsettled(sessionId: string): number | undefined
   closeTarget(sessionId: string, opts?: { force?: boolean }): Promise<CloseTargetResult>
@@ -388,6 +393,11 @@ interface RegistryRuntimeState {
   deferredVerify: boolean
   verifying: boolean
   disposed: boolean
+  /**
+   * 本 session 在途出站链（port.send 返回的 Promise 的收敛副本，永不 reject）——
+   * flushOutbox 的可 await 等待源（受理回执触发的后续 pump 也经此追踪）。
+   */
+  pendingSends: Set<Promise<void>>
 }
 
 interface SessionRuntime extends RegistryRuntimeState {
@@ -546,7 +556,7 @@ export function createSessionDeliveryRegistry(
       if (e.type === 'message_end') {
         confirmByMessageEnd(sessionId, e.message)
       } else if (e.type === 'compaction_end') {
-        flushOutbox(sessionId)
+        void flushOutboxOf(sessionId)
         runtimes.get(sessionId)?.handle.flush()
       } else if (e.type === 'queue_update') {
         // pi 队列文本快照（cancel 前置判据输入；事件未到时保持 undefined → 回落 clearQueue 判定）
@@ -686,26 +696,77 @@ export function createSessionDeliveryRegistry(
     return { accepted: true }
   }
 
-  function flushOutbox(sessionId: string): void {
+  /** 追踪单次 port.send 出站链（收敛副本永 fulfill，原 Promise 仍由内核消费受理/失败）。 */
+  function trackInflightSend(state: RegistryRuntimeState, promise: Promise<unknown>): void {
+    const settled = promise.then(() => undefined, () => undefined)
+    state.pendingSends.add(settled)
+    void settled.then(() => {
+      state.pendingSends.delete(settled)
+    })
+  }
+
+  /** 排空本 session 在途出站链：每轮等当前快照，再复查（受理回执 pump 出的后续出站也在内）。 */
+  async function awaitInflightSends(state: RegistryRuntimeState): Promise<void> {
+    while (state.pendingSends.size > 0) {
+      await Promise.allSettled([...state.pendingSends])
+    }
+  }
+
+  /** port.send 实现体（独立函数：flush 追踪它返回的 Promise，async 语义与原内联箭头一致）。 */
+  async function sendFromPort(
+    sessionId: string,
+    state: RegistryRuntimeState,
+    handleRef: { handle?: DeliveryHandleV2 },
+    msg: DeliveryMessage,
+    intent: DeliveryIntent,
+  ): Promise<{ accepted: true } | { accepted: false; deferred: 'compaction-wait' } | { accepted: false; reason: string }> {
+    const handle = handleRef.handle
+    if (!handle) return { accepted: false, reason: 'runtime not ready' }
+    if (msg.payload.kind === 'custom') {
+      return await sendCustomOutbound(sessionId, state, msg, msg.payload, intent)
+    }
+    if (msg.payload.kind !== 'text') {
+      throw new Error('[session-delivery] unsupported payload kind (expected text or custom)')
+    }
+    return await sendTextOutbound(sessionId, state, msg, msg.payload, intent)
+  }
+
+  /**
+   * outbox flush：把 pending 投给内核（同步段不落 await——submit 等同步调用方的既有时序不变），
+   * 返回「本次 flush 链落定」的 Promise（在途出站链 + deferred 启动校验重查链）；永不 reject。
+   */
+  function flushOutboxOf(sessionId: string): Promise<void> {
     const rt = runtimes.get(sessionId)
-    if (!rt || rt.disposed || rt.revoking) return
+    if (!rt || rt.disposed || rt.revoking) return Promise.resolve()
     if (deps.isSessionArchived?.(sessionId) === true) {
       warn('flush skipped: session archived — records retained pending, sid=', sessionId)
-      return
+      return Promise.resolve()
     }
     const state = deps.outboxStore.load(sessionId)
     const lane = laneOf(viewOf(sessionId))
     for (const record of sortPending(state)) {
-      if (rt.disposed || rt.revoking) return
+      if (rt.disposed || rt.revoking) return Promise.resolve()
       if (rt.deferredVerify && record.attempted === true) continue
       if (rt.handle.entriesFull().active.some((e) => e.id === record.messageId)) continue
       const { message, opts } = buildOutboxSend(record)
       rt.handle.send(message, { ...opts, lane })
     }
+    let verifyChain: Promise<void> | undefined
     if (rt.deferredVerify) {
-      void verifyOutboxOnStartupOf(sessionId).catch((e: unknown) => warn('flush: startup verify re-check failed, sid=', sessionId, e))
+      verifyChain = verifyOutboxOnStartupOf(sessionId).catch((e: unknown) =>
+        warn('flush: startup verify re-check failed, sid=', sessionId, e),
+      )
     }
     rt.handle.flush()
+    return drainFlushChain(rt, verifyChain)
+  }
+
+  async function drainFlushChain(rt: SessionRuntime, verifyChain: Promise<void> | undefined): Promise<void> {
+    await awaitInflightSends(rt)
+    if (verifyChain !== undefined) {
+      await verifyChain
+      await awaitInflightSends(rt)
+    }
   }
 
   // ── 运行时装配 ──────────────────────────────────────────────────────────
@@ -726,16 +787,10 @@ export function createSessionDeliveryRegistry(
         deps.subscribeAgentSettled((sid) => {
           if (sid === sessionId) cb()
         }),
-      send: async (msg, intent) => {
-        const handle = handleRef.handle
-        if (!handle) return { accepted: false, reason: 'runtime not ready' }
-        if (msg.payload.kind === 'custom') {
-          return await sendCustomOutbound(sessionId, state, msg, msg.payload, intent)
-        }
-        if (msg.payload.kind !== 'text') {
-          throw new Error('[session-delivery] unsupported payload kind (expected text or custom)')
-        }
-        return await sendTextOutbound(sessionId, state, msg, msg.payload, intent)
+      send: (msg, intent) => {
+        const promise = sendFromPort(sessionId, state, handleRef, msg, intent)
+        trackInflightSend(state, promise)
+        return promise
       },
     }
   }
@@ -755,6 +810,7 @@ export function createSessionDeliveryRegistry(
       deferredVerify: false,
       verifying: false,
       disposed: false,
+      pendingSends: new Set(),
     }
     const handleRef: { handle?: DeliveryHandleV2 } = {}
     const handle = createDelivery(buildPort(sessionId, state, handleRef), {
@@ -828,7 +884,7 @@ export function createSessionDeliveryRegistry(
         deps.outboxStore.save(sessionId, plan.nextState)
       }
       rt.deferredVerify = plan.deferred.length > 0
-      flushOutbox(sessionId)
+      await flushOutboxOf(sessionId)
       if (plan.deferred.length > 0) {
         warn('startup verify: verdict deferred — re-check at next agent_settled edge, sid=', sessionId, plan.deferred)
       }
@@ -882,7 +938,7 @@ export function createSessionDeliveryRegistry(
         }
       }
     }
-    if (requeued) flushOutbox(sessionId)
+    if (requeued) void flushOutboxOf(sessionId)
     rt.handle.flush()
   }
 
@@ -1222,7 +1278,7 @@ export function createSessionDeliveryRegistry(
       const prev = deps.outboxStore.load(sessionId)
       applyOutbox(sessionId, prev, upsertPending(prev, record))
       ensureRuntime(sessionId)
-      flushOutbox(sessionId)
+      void flushOutboxOf(sessionId)
       return { messageId, clientUuid: messageId, state: 'pending', lane: laneOf(viewOf(sessionId)) }
     },
     async cancel(sessionId, clientUuid) {
@@ -1312,8 +1368,11 @@ export function createSessionDeliveryRegistry(
       return rt !== undefined && rt.handle.depth() > 0
     },
     async reconcile(sessionId, _trigger) {
-      flushOutbox(sessionId)
+      void flushOutboxOf(sessionId)
       runtimes.get(sessionId)?.handle.flush()
+    },
+    flushOutbox(sessionId) {
+      return flushOutboxOf(sessionId)
     },
     async verifyOutboxOnStartup(sessionId) {
       return verifyOutboxOnStartupOf(sessionId)
@@ -1363,10 +1422,10 @@ export function createSessionDeliveryRegistry(
       const rt = runtimes.get(sessionId)
       if (!rt) return
       rt.revoking = false
-      flushOutbox(sessionId)
+      void flushOutboxOf(sessionId)
     },
     notifyHoldRelease(sessionId) {
-      flushOutbox(sessionId)
+      void flushOutboxOf(sessionId)
       runtimes.get(sessionId)?.handle.flush()
     },
     dispose(sessionId) {

@@ -27,6 +27,7 @@
  */
 import { join, basename } from 'node:path'
 import { createHash } from 'node:crypto'
+import { expandHome } from '../../utils/path-utils.js'
 import {
   WorkspaceDetector,
   type FsLike,
@@ -100,8 +101,6 @@ const LOCAL_MAIN = 'main'
 /** 半成品判定：worktree 目录内 .git 入口（file，指向主仓 worktrees 元数据）。 */
 const WORKTREE_GIT_ENTRY = '.git'
 
-/** '~/…' 前缀的展开：slice 起始位置跳过 '~' 后与 $HOME 拼接。 */
-const HOME_PREFIX_SLICE_START = 2
 /** 目录名去重后缀的短 hash 长度（md5 前 N 位 hex，足以区分同 repo 冲突）。 */
 const DIR_HASH_SUFFIX_LENGTH = 6
 /**
@@ -125,13 +124,6 @@ const STDERR_LOG_TAIL_LENGTH = 2048
  * - `\/$`：以 / 结尾（git refname 禁止）
  * - `\.lock$`：.lock 后缀（git refname 保留）
  */
-
-/** 展开 ~ 前缀到 $HOME（路径字符串预处理，path.join 不展开 ~）。不处理 ~user/ 格式（仅支持当前用户的 ~）。 */
-function expandHome(p: string): string {
-  if (p === '~') return process.env['HOME'] ?? p
-  if (p.startsWith('~/')) return join(process.env['HOME'] ?? '', p.slice(HOME_PREFIX_SLICE_START))
-  return p
-}
 
 /** 为 plain-repo 模式计算 worktree 目录路径。 */
 function computePlainRepoWorktreeDir(

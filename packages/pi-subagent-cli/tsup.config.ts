@@ -14,10 +14,12 @@ import { defineConfig } from 'tsup'
 // target node22：包 engines >=22.19（bin 直跑 src 时代的下限即来自原生
 // type-stripping），与打包链 bundle-extensions.mjs 引擎 bundle 的 target 一致。
 //
-// noExternal 只有 @zhushanwen/pi-rpc：SDK 经宿主 node_modules 解析到其发布 dist
-// （版本单源），而 pi-rpc 尚无 npm 发布版本——external 化会让 npm 形态 404，故
-// 内联进本包 dist（pi-rpc 是零依赖纯 TS 包，内联无实例分裂风险；pi-rpc 发布后
-// 可切 external 对齐 SDK 做法）。
+// noExternal：@zhushanwen/pi-rpc 与 @zhushanwen/extension-protocol——SDK 经宿主
+// node_modules 解析到其发布 dist（版本单源），而 pi-rpc / extension-protocol 的
+// workspace symlink 指向 src（TS 源，无后缀相对导入 node 直跑解析不了，bin 真机
+// 形态 ERR_MODULE_NOT_FOUND）——external 化会让 npm 形态与 bin 直跑 404，故内联进
+// 本包 dist（两者均零 node 依赖纯 TS 包，内联无实例分裂风险；发布后可切 external
+// 对齐 SDK 做法）。
 // 引擎 CLI 无 vendoring 宿主场景（zsw 用存在性发现非 vendoring），按 C-proc-11
 // 自包含档（dist.bundle）仅 vendoring 需要时启用的约定不建该档。
 export default defineConfig({
@@ -30,5 +32,5 @@ export default defineConfig({
   clean: true,
   sourcemap: false,
   target: 'node22',
-  noExternal: ['@zhushanwen/pi-rpc'],
+  noExternal: ['@zhushanwen/pi-rpc', '@zhushanwen/extension-protocol'],
 })

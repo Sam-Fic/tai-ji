@@ -59,10 +59,10 @@
  * import 本模块（同 pi-settings-store）。
  */
 
-import { mkdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { withFileLockSync } from '../../utils/file-lock.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { isEnoent } from '../../utils/errors.js'
 import { isPlainRecord } from '@taiji/shared/record-guards'
 import { getMcpConfigPath } from './pi-paths.js'
@@ -479,7 +479,7 @@ function writeRawState(state: McpRawState, nextServers: Record<string, unknown>)
   const topLevel: Record<string, unknown> = { ...state.topLevel, mcpServers: nextServers }
   // 缩进探测复刻 pi editMcpServers（文件首个缩进行；无缩进或新文件 = 2 空格）
   const indent = (state.text && /^([ \t]+)\S/m.exec(state.text)?.[1]) || '  '
-  mkdirSync(dirname(filePath), { recursive: true })
+  ensureDir(dirname(filePath))
   atomicWrite(filePath, `${JSON.stringify(topLevel, null, indent)}\n`)
 }
 

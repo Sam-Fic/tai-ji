@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import {
   createEmptyOutboxState,
@@ -11,7 +11,7 @@ import { isRegularFileSync, specialFileKindOf } from '@zhushanwen/extension-prot
 import { extractLastMessageId, isMessageId } from '@taiji/shared'
 import { getSessionOutboxPath } from '@taiji/shared/paths'
 import { isEnoent } from '../../utils/errors.js'
-import { atomicWrite } from '../../utils/fs-utils.js'
+import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
 import { quarantineCorruptFile } from '../../utils/json-store.js'
 import { piContentText } from '../../infra/pi/pi-protocol.js'
 
@@ -61,7 +61,7 @@ export function createOutboxStore(options: OutboxStoreOptions = {}): OutboxStora
     save(sessionId, state) {
       const file = outboxFileOf(sessionId)
       const dir = dirname(file)
-      if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+      ensureDir(dir)
       atomicWrite(file, JSON.stringify(state, null, OUTBOX_JSON_INDENT_SPACES))
     },
   }

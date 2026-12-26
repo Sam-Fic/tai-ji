@@ -13,26 +13,17 @@
  * 组合根（packages/runtime/src/index.ts）构造，SessionService 加 setPresetService setter
  * （参考 setConfigService session-service.ts L187-189）。
  */
-import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import { tryStatOrNull } from '../utils/stat-or-null.js'
 import { resolveExtensions, dedupeLoadedExtensions, applyPresetMode } from './extension-filter.js'
 
-import {
-  BUILTIN_PRESET_IDS,
-  DEFAULT_PRESETS,
-  SYSTEM_PROMPT_MAX_LENGTH,
-  isPiLaunchPreset,
-  type PiLaunchPreset,
-  type PiPresetsFile,
-  type PresetPromptConfig,
-  type PresetPromptSegment,
-  type PresetUsageEntry,
-} from '@taiji/shared'
+import { isPlainRecord, BUILTIN_PRESET_IDS, DEFAULT_PRESETS, SYSTEM_PROMPT_MAX_LENGTH, isPiLaunchPreset, type PiLaunchPreset, type PiPresetsFile, type PresetPromptConfig, type PresetPromptSegment, type PresetUsageEntry } from '@taiji/shared'
 import type { IConfigStore } from './ports/config.js'
 import type { IExtensionService } from '../interfaces.js'
 import { logger } from '../infra/logger.js'
-import { atomicWrite } from '../utils/fs-utils.js'
-import { quarantineCorruptFile } from '../utils/json-store.js'
+import { atomicWrite, ensureDir } from '../utils/fs-utils.js'
+import { quarantineCorruptFile, readJsonFileSync } from '../utils/json-store.js'
 
 /** JSON 序列化缩进（与 config-service.ts 共用约定）。 */
 const JSON_INDENT = 2
@@ -262,10 +253,8 @@ export class PresetService {
   private loadPresetsFile(): PiPresetsFile {
     const path = this.piPresetsPath()
     // S-RT-2：先 stat 查缓存（与 session-file-utils.scanSessionMeta 同模式）
-    let stat
-    try {
-      stat = statSync(path)
-    } catch {
+    const stat = tryStatOrNull(path)
+    if (!stat) {
       // 文件不存在/不可读：清 stale 缓存（INVAR-cache-4 模式），返回空骨架兜底
       this.presetFileCache = undefined
       return { presets: [], version: 1 }
@@ -352,7 +341,7 @@ export class PresetService {
     this.assertNotCorrupted()
     const path = this.piPresetsPath()
     const cd = this.configStore.getConfigDir()
-    if (!existsSync(cd)) mkdirSync(cd, { recursive: true })
+    ensureDir(cd)
     atomicWrite(path, JSON.stringify(file, null, JSON_INDENT), uniqueTmpSuffix())
     // S-RT-2：写盘后失效缓存。下次 loadPresetsFile 会重新 stat + 读盘拿到新内容。
     this.presetFileCache = undefined
@@ -717,24 +706,23 @@ export class PresetService {
  *   - 隔离 rename 失败（目录只读等）返回 quarantinePath: undefined，原文件保留原位
  */
 function readPresetsObject(path: string): { obj: Record<string, unknown> | undefined; quarantinePath: string | undefined } {
-  let raw: unknown
-  try {
-    raw = JSON.parse(readFileSync(path, 'utf-8'))
-  } catch (e) {
-    const quarantinePath = quarantineCorruptFile(path, { tag: 'preset-service', reason: 'parse failed', cause: e })
-    console.warn(`[preset-service] pi-presets.json is not valid JSON, quarantined: ${stringifyError(e)}`)
+  const read = readJsonFileSync(path)
+  if (read.kind === 'missing') return { obj: undefined, quarantinePath: undefined }
+  if (read.kind === 'corrupt') {
+    const quarantinePath = quarantineCorruptFile(path, { tag: 'preset-service', reason: 'parse failed', cause: read.cause })
+    console.warn(`[preset-service] pi-presets.json is not valid JSON, quarantined: ${stringifyError(read.cause)}`)
     return { obj: undefined, quarantinePath }
   }
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+  if (!isPlainRecord(read.value)) {
     const quarantinePath = quarantineCorruptFile(path, {
       tag: 'preset-service',
       reason: 'top-level is not a JSON object',
-      cause: new Error(`unexpected shape: ${JSON.stringify(raw).slice(0, SCHEMA_SNIPPET_MAX)}`),
+      cause: new Error(`unexpected shape: ${JSON.stringify(read.value).slice(0, SCHEMA_SNIPPET_MAX)}`),
     })
     console.warn('[preset-service] pi-presets.json top-level is not an object, quarantined')
     return { obj: undefined, quarantinePath }
   }
-  return { obj: raw as Record<string, unknown>, quarantinePath: undefined }
+  return { obj: read.value, quarantinePath: undefined }
 }
 
 /** presets 数组逐项 coerce（coercePreset 校验失败的畸形项直接丢弃）。 */

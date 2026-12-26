@@ -5,7 +5,7 @@
 #   test-type: create | manage | malformed
 #
 # 三个模式全部委托 vitest 探针驱动仓库真实实现
-# （packages/runtime/src/__tests__/src-__tests__-extra1.test.ts：
+# （packages/runtime/src/services/session/__tests__/session-history.part5.real.test.ts：
 # 真实 event-adapter marker 翻译 + EventInterpreter + SessionManagerHandler）。
 # 探针 import 实现符号，无实现基线树上 import 即挂 → 有红阶段区分力。
 #
@@ -48,7 +48,8 @@ case "$TEST_TYPE" in
 esac
 
 log "Testing ${desc} via vitest probe..."
-if (cd "$PROJECT_ROOT/packages/runtime" && npx vitest run src/__tests__/session-manager-e2e-probe.test.ts -t "$marker"); then
+# 载体在 real-tests-map 与 integration-fs-pool 在册（main 组排除）：须开集成门控并指定 integration 组
+if (cd "$PROJECT_ROOT/packages/runtime" && TAIJI_TEST_INTEGRATION=1 npx vitest run --project=integration src/services/session/__tests__/session-history.part5.real.test.ts -t "$marker"); then
   echo "$marker PASS"
 else
   echo "$marker FAIL"

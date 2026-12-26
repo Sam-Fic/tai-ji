@@ -35,8 +35,9 @@
  * projectEngineHandle 删除。
  */
 
-import { existsSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { join, basename } from 'node:path'
+import { tryStatOrNull } from '../../utils/stat-or-null.js'
 import { getSubagentSessionDir } from '../../infra/pi/pi-paths.js'
 import { parseBgNotifyDetails } from '@taiji/shared'
 // notify 通道 customType 词表单源（extension-protocol，与壳写点同源）
@@ -720,11 +721,11 @@ function listSubagentJsonlFiles(mainCwd: string): { dir: string; files: string[]
 function findLatestSubagentFile(dir: string, files: string[]): string | null {
   let latest: { file: string; mtime: number } | null = null
   for (const f of files) {
-    try {
-      const mtime = statSync(join(dir, f)).mtimeMs
-      if (!latest || mtime > latest.mtime) latest = { file: f, mtime }
-    // eslint-disable-next-line taste/no-silent-catch -- stat 失败（文件被并发删除等），跳过该文件
-    } catch { /* skip unreadable file */ }
+    // stat 失败（文件被并发删除等），跳过该文件
+    const fileStat = tryStatOrNull(join(dir, f))
+    if (fileStat === null) continue
+    const mtime = fileStat.mtimeMs
+    if (!latest || mtime > latest.mtime) latest = { file: f, mtime }
   }
   return latest ? join(dir, latest.file) : null
 }

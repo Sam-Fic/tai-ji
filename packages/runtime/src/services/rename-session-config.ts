@@ -18,9 +18,11 @@
  *    live 求值）。只改目标字段，保留文件内其他字段（enabled/maxTitleLength/thinkingLevel
  *    及未来新增）。RMW / 锁协议走共享基建 ext-config-rmw.ts（单一实现点）。
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { RenameMode, RenameStyle } from '@taiji/shared'
+import { readJsonFileSync } from '../utils/json-store.js'
+import { ensureDir } from '../utils/fs-utils.js'
+import { isPlainRecord, type RenameMode, type RenameStyle } from '@taiji/shared'
 import { RENAME_INSTRUCTION_MAX_LENGTH } from '@taiji/shared'
 import { getPiAgentDir } from '../infra/pi/pi-paths.js'
 import { logger } from '../infra/logger.js'
@@ -60,7 +62,7 @@ export function getAutoRenameEnabled(): boolean {
 export function setAutoRenameEnabled(enabled: boolean): void {
   const filePath = getAutoRenameEnabledPath()
   if (enabled) {
-    mkdirSync(dirname(filePath), { recursive: true })
+    ensureDir(dirname(filePath))
     if (!existsSync(filePath)) {
       writeFileSync(filePath, '', 'utf-8')
     }
@@ -86,7 +88,7 @@ export function ensureAutoRenameDefault(): void {
   try {
     const initializedPath = join(getPiAgentDir(), AUTO_RENAME_INITIALIZED_FILE)
     if (existsSync(initializedPath)) return
-    mkdirSync(dirname(initializedPath), { recursive: true })
+    ensureDir(dirname(initializedPath))
     // 标记已初始化（先写标记，再开开关；即使 enabled 写失败，标记已防重复）
     writeFileSync(initializedPath, '', 'utf-8')
     setAutoRenameEnabled(true)
@@ -133,13 +135,8 @@ export function getRenameConfigPath(): string {
  * 不抛错（读异常一律当未设置，容错处理，与 getAutoRenameEnabled 一致）。
  */
 export function getRenameModel(): string {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(getRenameConfigPath(), 'utf-8'))
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return ''
-    return extractRefString(parsed as Record<string, unknown>, 'model')
-  } catch {
-    return ''
-  }
+  const read = readJsonFileSync(getRenameConfigPath())
+  return read.kind === 'ok' && isPlainRecord(read.value) ? extractRefString(read.value, 'model') : ''
 }
 
 /** RMW 只覆盖指定字段（锁协议走共享 rmwExtConfigField，与 smart-context-config.ts 的 writeSmartContextField 同形）。 */
@@ -186,14 +183,10 @@ function isRenameMode(raw: unknown): raw is RenameMode {
  * （与 extension normalizeRenameConfig 的回退语义一致）。不抛错（容错处理，与 getRenameModel 一致）。
  */
 export function getRenameMode(): RenameMode {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(getRenameConfigPath(), 'utf-8'))
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return DEFAULT_RENAME_MODE
-    const mode = (parsed as Record<string, unknown>)['mode']
-    return isRenameMode(mode) ? mode : DEFAULT_RENAME_MODE
-  } catch {
-    return DEFAULT_RENAME_MODE
-  }
+  const read = readJsonFileSync(getRenameConfigPath())
+  if (read.kind !== 'ok' || !isPlainRecord(read.value)) return DEFAULT_RENAME_MODE
+  const mode = read.value['mode']
+  return isRenameMode(mode) ? mode : DEFAULT_RENAME_MODE
 }
 
 /**
@@ -262,22 +255,16 @@ const CORRUPTED_RENAME_PROMPT: RenamePromptSnapshot = {
  * 与 extension normalizeRenameConfig 的粒度容错一致）。
  */
 export function getRenamePrompt(): RenamePromptSnapshot {
-  if (!existsSync(getRenameConfigPath())) {
+  const read = readJsonFileSync(getRenameConfigPath())
+  if (read.kind === 'missing') {
     return { style: DEFAULT_RENAME_STYLE, instruction: '', corrupted: false }
   }
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(getRenameConfigPath(), 'utf-8'))
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-      return CORRUPTED_RENAME_PROMPT
-    }
-    const obj = parsed as Record<string, unknown>
-    return {
-      style: isRenameStyle(obj['style']) ? obj['style'] : DEFAULT_RENAME_STYLE,
-      instruction: normalizeRenameInstruction(obj['customInstruction']),
-      corrupted: false,
-    }
-  } catch {
-    return CORRUPTED_RENAME_PROMPT
+  if (read.kind === 'corrupt' || !isPlainRecord(read.value)) return CORRUPTED_RENAME_PROMPT
+  const obj = read.value
+  return {
+    style: isRenameStyle(obj['style']) ? obj['style'] : DEFAULT_RENAME_STYLE,
+    instruction: normalizeRenameInstruction(obj['customInstruction']),
+    corrupted: false,
   }
 }
 
@@ -315,20 +302,16 @@ function isValidRenameMaxLength(raw: unknown): raw is number {
  * 等 IO 故障、坏 JSON）会掩盖用户已配置的值，先 logger.warn 留痕再回默认（返回语义不变）。
  */
 export function getRenameMaxLength(): number {
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(getRenameConfigPath(), 'utf-8'))
-    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return DEFAULT_RENAME_MAX_LENGTH
-    const raw = (parsed as Record<string, unknown>)['maxTitleLength']
-    return isValidRenameMaxLength(raw) ? raw : DEFAULT_RENAME_MAX_LENGTH
-  } catch (e: unknown) {
-    const code = (e as NodeJS.ErrnoException).code
-    if (code !== 'ENOENT') {
-      logger.warn(
-        `[rename-session-config] getRenameMaxLength read failed, falling back to default ${DEFAULT_RENAME_MAX_LENGTH}: ${toErrorMessage(e)}`,
-      )
-    }
+  const read = readJsonFileSync(getRenameConfigPath())
+  if (read.kind === 'corrupt') {
+    logger.warn(
+      `[rename-session-config] getRenameMaxLength read failed, falling back to default ${DEFAULT_RENAME_MAX_LENGTH}: ${toErrorMessage(read.cause)}`,
+    )
     return DEFAULT_RENAME_MAX_LENGTH
   }
+  if (read.kind !== 'ok' || !isPlainRecord(read.value)) return DEFAULT_RENAME_MAX_LENGTH
+  const raw = read.value['maxTitleLength']
+  return isValidRenameMaxLength(raw) ? raw : DEFAULT_RENAME_MAX_LENGTH
 }
 
 /**

@@ -274,8 +274,7 @@ describe('真仓回归（现仓零误报 + 白名单生效）', () => {
       'node',
       [
         SCRIPT,
-        join(REPO_ROOT, 'packages/runtime/test/rpc-server-bundle.test.ts'),
-        join(REPO_ROOT, 'packages/runtime/src/__tests__/rpc-client-bundle.test.ts'),
+        join(REPO_ROOT, 'packages/runtime/src/infra/pi/__tests__/rpc-client.test.ts'),
       ],
       { encoding: 'utf8' },
     )
@@ -289,11 +288,12 @@ describe('真仓回归（现仓零误报 + 白名单生效）', () => {
     expect(src).toContain("'packages/runtime/test/helpers/rpc-client-mock.ts'")
     // 同一 helper 确有工厂导入面（环②判定真的会到达白名单查询）：
     // 消费方测试文件工厂体内 await import 该 helper
-    const consumer = `${readFileSyncSafe('packages/runtime/test/rpc-server-bundle.test.ts')}`
-    expect(consumer).toContain("(await import('./helpers/rpc-client-mock'))")
-    // helper 确有顶层 mkdtempSync（环②形态在场，非空转）
+    const consumer = `${readFileSyncSafe('packages/runtime/src/infra/pi/__tests__/rpc-client.test.ts')}`
+    expect(consumer).toContain("(await import('../../../../test/helpers/rpc-client-mock'))")
+    // helper 现为纯路径推导（S1 去顶层 mkdtempSync，防回潮）
     const helper = `${readFileSyncSafe('packages/runtime/test/helpers/rpc-client-mock.ts')}`
-    expect(helper).toMatch(/const mockLogsDir = mkdtempSync\(/)
+    expect(helper).not.toMatch(/const mockLogsDir = mkdtempSync\(/)
+    expect(helper).toContain('function mockSessionLogsDir')
   })
 })
 

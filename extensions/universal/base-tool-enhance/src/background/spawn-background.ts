@@ -86,6 +86,12 @@ export interface SpawnBackgroundOptions {
 	sessionId: string;
 	/** LLM 显式 timeout（秒）；undefined 时若配置默认存在由调用侧注入（M4）。 */
 	timeoutSec?: number;
+	/**
+	 * [pending-hold] 是否阻塞子代理回合收割；缺省 true。false = detached：不进
+	 * pending 体系（emitPendingRegister/handleTaskExit 跳过），来源 = 模型显式
+	 * detached:true 参数或 force-background 内置 longrun 组命中（无自然退出点）。
+	 */
+	blocking?: boolean;
 }
 
 export type SpawnBackgroundResult =
@@ -174,6 +180,7 @@ export function spawnBackgroundTask(opts: SpawnBackgroundOptions): SpawnBackgrou
 		state: "running",
 		ownerPiPid: process.pid,
 		sessionId: opts.sessionId,
+		...(opts.blocking !== undefined ? { blocking: opts.blocking } : {}),
 		...(pidStartTime !== undefined ? { pidStartTime } : {}),
 		child,
 	};

@@ -60,46 +60,70 @@
     "extensions/universal/provider-aggregation/src/__tests__/quota-watch-fs.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/quota-watch-protocol-parity.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/quota-watch-store.test.ts",
-    "extensions/universal/provider-aggregation/src/__tests__/quota-watch-protocol-parity.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/retry-classification.test.ts",
     "extensions/universal/provider-aggregation/src/__tests__/route-matrix.test.ts",
     "extensions/universal/provider-live-sync/src/**",
     "extensions/universal/retry-rules/src/__tests__/pi-ai-vocabulary-parity.test.ts",
-    "packages/runtime/src/services/__tests__/aggregation-new-route-binding.test.ts",
-    "packages/runtime/src/services/__tests__/merged-catalog-three-state.test.ts",
-    "packages/runtime/src/services/__tests__/model-quota-bundle.test.ts",
     "packages/runtime/src/services/__tests__/pi-files-hygiene-scan.test.ts",
-    "packages/runtime/src/services/__tests__/provider-catalog-refresh.test.ts",
-    "packages/runtime/src/services/__tests__/provider-config-helper-builtin-bundle.test.ts",
-    "packages/runtime/src/services/__tests__/provider-config-helper-view-bundle.test.ts",
-    "packages/runtime/src/services/__tests__/provider-extras-store.test.ts",
-    "packages/runtime/src/services/__tests__/provider-importer-bundle.test.ts",
-    "packages/runtime/src/services/__tests__/provider-instance-read-side.test.ts",
-    "packages/runtime/src/services/__tests__/provider-instances-service.test.ts",
-    "packages/runtime/src/services/__tests__/provider-instances-store.test.ts",
-    "packages/runtime/src/services/__tests__/provider-write-fields.test.ts",
-    "packages/runtime/src/services/__tests__/quota-fetch-many.test.ts",
-    "packages/runtime/src/services/__tests__/quota-freshness.test.ts",
-    "packages/runtime/src/services/__tests__/route-preview-differential.test.ts",
-    "packages/runtime/src/services/__tests__/wool-provider-write-proxy.test.ts",
-    "packages/runtime/src/services/auth/__tests__/auth-bundle.test.ts",
-    "packages/runtime/src/services/auth/__tests__/device-code-flow.test.ts",
+    "packages/runtime/src/services/__tests__/provider-config.part3.real.test.ts",
+    "packages/runtime/src/services/__tests__/provider-config.real.test.ts",
+    "packages/runtime/src/services/__tests__/provider-config.test.ts",
+    "packages/runtime/src/services/__tests__/provider-instances-store.real.test.ts",
+    "packages/runtime/src/services/__tests__/provider-store.part3.real.test.ts",
+    "packages/runtime/src/services/__tests__/quota-model.test.ts",
+    "packages/runtime/src/services/__tests__/quota-usage.part3.real.test.ts",
+    "packages/runtime/src/services/auth/__tests__/auth.real.test.ts",
     "packages/runtime/src/services/auth/__tests__/oauth-flow.test.ts",
-    "packages/runtime/src/services/remote-config/__tests__/remote-config-bundle.test.ts",
-    "packages/runtime/src/services/remote-config/__tests__/remote-config2-bundle.test.ts",
-    "packages/runtime/src/transport/__tests__/aggregation-message-handler.test.ts",
-    "packages/runtime/src/transport/__tests__/provider-instances-set-enabled-handler.test.ts",
+    "packages/runtime/src/services/migration/__tests__/migration.real.test.ts",
+    "packages/runtime/src/services/migration/__tests__/provider-importer.test.ts",
+    "packages/runtime/src/services/remote-config/__tests__/remote-config.real.test.ts",
+    "packages/runtime/src/services/remote-config/__tests__/remote-config.test.ts",
+    "packages/runtime/src/transport/__tests__/handler-settings.real.test.ts",
+    "packages/runtime/src/transport/__tests__/handler-settings.test.ts",
+    "packages/runtime/src/transport/__tests__/message-handlers.test.ts",
     "packages/shared/src/__tests__/aggregation.test.ts",
     "packages/shared/src/__tests__/provider-store-paths.test.ts",
     "packages/shared/src/__tests__/provider.test.ts",
     "packages/shared/src/__tests__/wool.test.ts"
   ],
   "sharedBy": {
-    "packages/runtime/src/services/__tests__/aggregation-new-route-binding.test.ts": [
-      "chat"
+    "packages/runtime/src/services/__tests__/provider-config.real.test.ts": [
+      "settings",
+      "subagent",
+      "terminal",
+      "usage"
     ],
-    "packages/runtime/src/services/__tests__/route-preview-differential.test.ts": [
+    "packages/runtime/src/services/__tests__/quota-model.test.ts": [
+      "chat",
       "settings"
+    ],
+    "packages/runtime/src/services/__tests__/quota-usage.part3.real.test.ts": [
+      "usage"
+    ],
+    "packages/runtime/src/services/migration/__tests__/migration.real.test.ts": [
+      "settings"
+    ],
+    "packages/runtime/src/services/migration/__tests__/provider-importer.test.ts": [
+      "settings"
+    ],
+    "packages/runtime/src/transport/__tests__/handler-settings.real.test.ts": [
+      "settings",
+      "smart-context",
+      "terminal",
+      "usage",
+      "workspace",
+      "worktree"
+    ],
+    "packages/runtime/src/transport/__tests__/handler-settings.test.ts": [
+      "settings",
+      "smart-context",
+      "terminal",
+      "usage",
+      "workspace",
+      "worktree"
+    ],
+    "packages/runtime/src/transport/__tests__/message-handlers.test.ts": [
+      "session-manager"
     ]
   },
   "contracts": [],

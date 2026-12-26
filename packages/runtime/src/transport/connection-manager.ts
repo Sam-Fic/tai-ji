@@ -387,6 +387,17 @@ export class ConnectionManager {
   }
 
   /**
+   * 实际监听端口：listen(0) 时由内核分配（address().port 是唯一真值），生产固定端口恒等于
+   * 构造端口；尚未 listen（address() null）时回退构造端口。测试据此免去「先探测空闲端口再
+   * 绑定」的 TOCTOU 竞态（直接 listen(0) + 读本 getter）。
+   */
+  get listeningPort(): number {
+    const addr = this.httpServer.address()
+    if (addr !== null && typeof addr === 'object') return addr.port
+    return this.port
+  }
+
+  /**
    * 启动 HTTP + WS 监听；注册 connection 回调。
    * 绑定地址参数化（remote-access D1）：默认 127.0.0.1 纯回环（与参数化前现状逐字节一致），
    * 远程访问开态由组合根传 '0.0.0.0'。仍是同一个 HTTP+WS server、同一份连接池。
