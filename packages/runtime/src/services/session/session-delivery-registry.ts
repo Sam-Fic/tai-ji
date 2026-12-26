@@ -708,7 +708,7 @@ export function createSessionDeliveryRegistry(
   /** 排空本 session 在途出站链：每轮等当前快照，再复查（受理回执 pump 出的后续出站也在内）。 */
   async function awaitInflightSends(state: RegistryRuntimeState): Promise<void> {
     while (state.pendingSends.size > 0) {
-      await Promise.all([...state.pendingSends])
+      await Promise.allSettled([...state.pendingSends])
     }
   }
 

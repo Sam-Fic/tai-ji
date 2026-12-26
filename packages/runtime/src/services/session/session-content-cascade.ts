@@ -61,7 +61,7 @@
  * 本体都还在，重试删除即达终态）。
  */
 
-import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, type Dirent } from 'node:fs'
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { walkFiles } from '../../utils/fs-walk.js'
 import { isStrictlyUnder } from '../../utils/path-utils.js'
