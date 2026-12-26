@@ -255,77 +255,114 @@ function printStats(dir, stats, tag) {
   )
 }
 
-function main() {
-  const excludes = argValues('--exclude')
-  const onlys = argValues('--only')
-  const listOnly = process.argv.includes('--list')
-  const legacy = process.argv.includes('--legacy')
+function parseCliOptions() {
+  return {
+    excludes: argValues('--exclude'),
+    onlys: argValues('--only'),
+    listOnly: process.argv.includes('--list'),
+    legacy: process.argv.includes('--legacy'),
+  }
+}
 
-  const all = discoverPackages()
-  const selected = onlys.length ? all.filter((p) => onlys.some((f) => p.dir === f || p.dir.startsWith(f))) : all
-  if (selected.length === 0) die(`--only 过滤后无匹配包：${onlys.join(', ')}`)
-  const { merged, fallback } = planBatches(selected, { excludes, legacy })
+function selectPackages(all, onlys) {
+  if (!onlys.length) return all
+  return all.filter((p) => onlys.some((f) => p.dir === f || p.dir.startsWith(f)))
+}
 
+/** 输出选包计划；listOnly 时打印合并包清单并返回 true（调用方直接收尾）。 */
+function logPlan(selected, merged, fallback, listOnly) {
   log(
     `选中 ${selected.length} 包：合并调用 ${merged.length} 包（1 次 vitest）+ 逐包回退 ${fallback.length} 包；门控 TAIJI_TEST_INTEGRATION=${process.env.TAIJI_TEST_INTEGRATION ?? '(未设)'}`,
   )
   for (const p of fallback) log(`  回退 ${p.dir}：${p.reason}`)
-  if (listOnly) {
-    for (const p of merged) log(`  合并 ${p.dir}（pool=${p.pool}${p.passWithNoTests ? '，passWithNoTests' : ''}）`)
-    process.exit(0)
-  }
+  if (!listOnly) return false
+  for (const p of merged) log(`  合并 ${p.dir}（pool=${p.pool}${p.passWithNoTests ? '，passWithNoTests' : ''}）`)
+  return true
+}
 
+function writeOneMergedPackage(p, doc) {
+  mkdirSync(dirname(pkgJunitPath(p.dir)), { recursive: true })
+  writeFileSync(pkgJunitPath(p.dir), doc)
+  const stats = junitStats(doc)
+  printStats(p.dir, stats, 'merged')
+  // 零收集守卫 = 逐包形态「No test files found → exit 1」的等价复刻
+  if (stats.files === 0 && !p.passWithNoTests) {
+    console.error(`[ext-tests] ${p.dir} 合并形态零收集且 config 未声明 passWithNoTests（逐包形态此处 vitest exit 1）——核对 include glob / fs 池登记`)
+    return true
+  }
+  return false
+}
+
+/** 拆分合并 junit 到各包并写回；返回是否失败（unmapped 或零收集守卫）。 */
+function writeMergedPackages(merged, junitXml) {
+  const { byPkg, unmapped } = splitMergedJunit(junitXml, merged.map((p) => p.dir))
   let failed = false
-
-  // ── 合并调用 ──
-  if (merged.length > 0) {
-    mkdirSync(WORK_DIR, { recursive: true })
-    rmSync(MERGED_JUNIT, { force: true })
-    // 先清各合并包的旧 junit：合并调用若在写 junit 前崩掉，下游不会读到上一轮的陈旧件。
-    for (const p of merged) rmSync(pkgJunitPath(p.dir), { force: true })
-    writeFileSync(MERGED_CONFIG, renderMergedConfig(merged))
-    log(`vitest run --config ${relative(ROOT, MERGED_CONFIG)}（${merged.length} projects）`)
-    const startedAt = Date.now()
-    const run = spawnSync(process.execPath, [VITEST_ENTRY, 'run', '--config', MERGED_CONFIG], { cwd: ROOT, stdio: 'inherit' })
-    const wall = ((Date.now() - startedAt) / 1000).toFixed(1)
-    const rc = run.status ?? 1
-    log(`合并调用结束 rc=${rc} wall=${wall}s`)
-    if (rc !== 0) failed = true
-    if (!existsSync(MERGED_JUNIT)) {
-      console.error(`[ext-tests] 合并 junit 未落盘（${relative(ROOT, MERGED_JUNIT)}）——vitest 在写报告前退出，无法拆分与判定零收集`)
-      failed = true
-    } else {
-      const { byPkg, unmapped } = splitMergedJunit(readFileSync(MERGED_JUNIT, 'utf8'), merged.map((p) => p.dir))
-      if (unmapped.length > 0) {
-        console.error(`[ext-tests] 合并 junit 含不属于任何合并包的 testsuite（${unmapped.length}）：${unmapped.slice(0, 5).join('、')}`)
-        failed = true
-      }
-      for (const p of merged) {
-        const doc = byPkg.get(p.dir)
-        mkdirSync(dirname(pkgJunitPath(p.dir)), { recursive: true })
-        writeFileSync(pkgJunitPath(p.dir), doc)
-        const stats = junitStats(doc)
-        printStats(p.dir, stats, 'merged')
-        // 零收集守卫 = 逐包形态「No test files found → exit 1」的等价复刻
-        if (stats.files === 0 && !p.passWithNoTests) {
-          console.error(`[ext-tests] ${p.dir} 合并形态零收集且 config 未声明 passWithNoTests（逐包形态此处 vitest exit 1）——核对 include glob / fs 池登记`)
-          failed = true
-        }
-      }
-    }
+  if (unmapped.length > 0) {
+    console.error(`[ext-tests] 合并 junit 含不属于任何合并包的 testsuite（${unmapped.length}）：${unmapped.slice(0, 5).join('、')}`)
+    failed = true
   }
+  for (const p of merged) {
+    if (writeOneMergedPackage(p, byPkg.get(p.dir))) failed = true
+  }
+  return failed
+}
 
-  // ── 逐包回退（与 legacy 同一条命令；不 bail，失败面完整可见）──
+/** 合并调用（1 次 vitest）；返回是否失败。 */
+function runMerged(merged) {
+  if (merged.length === 0) return false
+  mkdirSync(WORK_DIR, { recursive: true })
+  rmSync(MERGED_JUNIT, { force: true })
+  // 先清各合并包的旧 junit：合并调用若在写 junit 前崩掉，下游不会读到上一轮的陈旧件。
+  for (const p of merged) rmSync(pkgJunitPath(p.dir), { force: true })
+  writeFileSync(MERGED_CONFIG, renderMergedConfig(merged))
+  log(`vitest run --config ${relative(ROOT, MERGED_CONFIG)}（${merged.length} projects）`)
+  const startedAt = Date.now()
+  const run = spawnSync(process.execPath, [VITEST_ENTRY, 'run', '--config', MERGED_CONFIG], { cwd: ROOT, stdio: 'inherit' })
+  const wall = ((Date.now() - startedAt) / 1000).toFixed(1)
+  const rc = run.status ?? 1
+  log(`合并调用结束 rc=${rc} wall=${wall}s`)
+  const rcFailed = rc !== 0
+  if (!existsSync(MERGED_JUNIT)) {
+    console.error(`[ext-tests] 合并 junit 未落盘（${relative(ROOT, MERGED_JUNIT)}）——vitest 在写报告前退出，无法拆分与判定零收集`)
+    return true
+  }
+  const junitFailed = writeMergedPackages(merged, readFileSync(MERGED_JUNIT, 'utf8'))
+  return rcFailed || junitFailed
+}
+
+function runOneFallback(p) {
+  rmSync(pkgJunitPath(p.dir), { force: true })
+  log(`pnpm --filter ./${p.dir} run test（${p.reason}）`)
+  const run = spawnSync('pnpm', ['--filter', `./${p.dir}`, 'run', 'test'], { cwd: ROOT, stdio: 'inherit' })
+  const rc = run.status ?? 1
+  const junit = pkgJunitPath(p.dir)
+  if (existsSync(junit)) printStats(p.dir, junitStats(readFileSync(junit, 'utf8')), `fallback rc=${rc}`)
+  else log(`${p.dir.padEnd(48)} (无 junit)  fallback rc=${rc}`)
+  return rc
+}
+
+/** 逐包回退（与 legacy 同一条命令；不 bail，失败面完整可见）；返回是否失败。 */
+function runFallback(fallback) {
+  let failed = false
   for (const p of fallback) {
-    rmSync(pkgJunitPath(p.dir), { force: true })
-    log(`pnpm --filter ./${p.dir} run test（${p.reason}）`)
-    const run = spawnSync('pnpm', ['--filter', `./${p.dir}`, 'run', 'test'], { cwd: ROOT, stdio: 'inherit' })
-    const rc = run.status ?? 1
-    if (rc !== 0) failed = true
-    const junit = pkgJunitPath(p.dir)
-    if (existsSync(junit)) printStats(p.dir, junitStats(readFileSync(junit, 'utf8')), `fallback rc=${rc}`)
-    else log(`${p.dir.padEnd(48)} (无 junit)  fallback rc=${rc}`)
+    if (runOneFallback(p) !== 0) failed = true
   }
+  return failed
+}
+
+function main() {
+  const { excludes, onlys, listOnly, legacy } = parseCliOptions()
+
+  const all = discoverPackages()
+  const selected = selectPackages(all, onlys)
+  if (selected.length === 0) die(`--only 过滤后无匹配包：${onlys.join(', ')}`)
+  const { merged, fallback } = planBatches(selected, { excludes, legacy })
+
+  if (logPlan(selected, merged, fallback, listOnly)) process.exit(0)
+
+  const mergedFailed = runMerged(merged)
+  const fallbackFailed = runFallback(fallback)
+  const failed = mergedFailed || fallbackFailed
 
   log(failed ? 'FAIL：有包失败 / 零收集守卫红（回退通道 pnpm extensions:test:legacy）' : `PASS：${selected.length} 包全绿`)
   process.exit(failed ? 1 : 0)

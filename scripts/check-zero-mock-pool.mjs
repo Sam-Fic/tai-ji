@@ -196,65 +196,78 @@ function collectTestFiles(pkg) {
  * 真测 / fs-pool 登记成员 / renderer 的 domain-map 默认档排除成员）。漏剔会导致同文件被
  * shared 与 real-pi/integration project 双收集（用例双跑），或默认档凭空多跑文件。
  */
+function parseJsonFile(relPath) {
+  return JSON.parse(readFileSync(path.join(ROOT, relPath), 'utf-8'))
+}
+
+/** 从 runtime vitest.config 文本提取一个数组声明的字符串成员（单一权威源 = runtime config）。 */
+function extractRuntimeConfigArray(cfg, arrName) {
+  const m = cfg.match(new RegExp(`const ${arrName} = \\[([\\s\\S]*?)\\] as const`))
+  if (!m) {
+    throw new Error(
+      `[zero-mock-pool] 解析 packages/runtime/vitest.config.ts 的 ${arrName} 失败——数组声明形态变更，须同步本检查器的提取逻辑`,
+    )
+  }
+  const items = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])
+  // REAL_PI_TESTS 允许为空：2026-12-03 起全部 real-LLM equivalence 已迁 INTEGRATION_TESTS，
+  // 数组按维护契约保留为空注册位（vitest.config.ts REAL_PI_TESTS 注释）；INTEGRATION_TESTS
+  // 空才是提取漂移信号。
+  if (arrName === 'INTEGRATION_TESTS' && items.length === 0) {
+    throw new Error(`[zero-mock-pool] packages/runtime/vitest.config.ts 的 ${arrName} 提取为空——数组非空是现状事实，提取逻辑漂移`)
+  }
+  return items
+}
+
+/** runtime：config 登记组 + 真测文件（相对 runtime 包根）。 */
+function runtimeMainExcludes() {
+  // 从 config 文本提取 REAL_PI_TESTS / INTEGRATION_TESTS 数组成员（单一权威源 =
+  // runtime config，与 main project 的 exclude 组装同源）。real-pi 成员的门控在
+  // fixture 内部，文件文本无门控标记，静态扫描原理性抓不到，必须走 config 对齐。
+  const cfg = readFileSync(path.join(ROOT, 'packages/runtime/vitest.config.ts'), 'utf-8')
+  const out = [...extractRuntimeConfigArray(cfg, 'REAL_PI_TESTS'), ...extractRuntimeConfigArray(cfg, 'INTEGRATION_TESTS')]
+  // 真测文件（main 的 exclude 同样并入 REAL_TEST_FILES）：默认档不被任何 project 收集，
+  // 门控档由 integration project 收集——误入池 = 门控档 shared 与 integration 双收集。
+  const realMap = parseJsonFile('docs/testing/real-tests-map.json')
+  for (const entry of realMap.files ?? []) {
+    const testFile = entry?.testFile
+    if (typeof testFile === 'string' && testFile.startsWith('packages/runtime/')) {
+      out.push(testFile.slice('packages/runtime/'.length))
+    }
+  }
+  return out
+}
+
+/** renderer：domain-map.json（SSOT）登记的默认档排除文件（相对 renderer 包根）。 */
+function rendererMainExcludes() {
+  // domain-map.json（SSOT）登记的默认档排除文件：挂载渲染重型测试默认档不收集。
+  // 与 test-guard/domain-exclusions.ts 的 loadDomainExclusions 同源同口径
+  // （检查器为 .mjs，直接读 JSON 过滤包前缀）。
+  const map = parseJsonFile('docs/testing/domain-map.json')
+  const prefix = 'packages/renderer/'
+  const out = new Set()
+  for (const entry of Object.values(map.domains ?? {})) {
+    for (const f of entry.files ?? []) {
+      if (typeof f === 'string' && f.startsWith(prefix)) out.add(f.slice(prefix.length))
+    }
+  }
+  return out
+}
+
 function mainPoolExcludes(pkg) {
   if (pkg.name === 'runtime') {
-    // 从 config 文本提取 REAL_PI_TESTS / INTEGRATION_TESTS 数组成员（单一权威源 =
-    // runtime config，与 main project 的 exclude 组装同源）。real-pi 成员的门控在
-    // fixture 内部，文件文本无门控标记，静态扫描原理性抓不到，必须走 config 对齐。
-    const cfg = readFileSync(path.join(ROOT, 'packages/runtime/vitest.config.ts'), 'utf-8')
-    const out = []
-    for (const arrName of ['REAL_PI_TESTS', 'INTEGRATION_TESTS']) {
-      const m = cfg.match(new RegExp(`const ${arrName} = \\[([\\s\\S]*?)\\] as const`))
-      if (!m) {
-        throw new Error(
-          `[zero-mock-pool] 解析 packages/runtime/vitest.config.ts 的 ${arrName} 失败——数组声明形态变更，须同步本检查器的提取逻辑`,
-        )
-      }
-      const items = [...m[1].matchAll(/'([^']+)'/g)].map((x) => x[1])
-      // REAL_PI_TESTS 允许为空：2026-12-03 起全部 real-LLM equivalence 已迁 INTEGRATION_TESTS，
-      // 数组按维护契约保留为空注册位（vitest.config.ts REAL_PI_TESTS 注释）；INTEGRATION_TESTS
-      // 空才是提取漂移信号。
-      if (arrName === 'INTEGRATION_TESTS' && items.length === 0) {
-        throw new Error(`[zero-mock-pool] packages/runtime/vitest.config.ts 的 ${arrName} 提取为空——数组非空是现状事实，提取逻辑漂移`)
-      }
-      out.push(...items)
-    }
-    // 真测文件（main 的 exclude 同样并入 REAL_TEST_FILES）：默认档不被任何 project 收集，
-    // 门控档由 integration project 收集——误入池 = 门控档 shared 与 integration 双收集。
-    const realMap = JSON.parse(readFileSync(path.join(ROOT, 'docs/testing/real-tests-map.json'), 'utf-8'))
-    for (const entry of realMap.files ?? []) {
-      const testFile = entry?.testFile
-      if (typeof testFile === 'string' && testFile.startsWith('packages/runtime/')) {
-        out.push(testFile.slice('packages/runtime/'.length))
-      }
-    }
     // fs-pool 成员（与 shared / subagent-engine-sdk 分支同款）：默认档被工厂 guardProjectSetup
     // 注入的 exclude 排除，门控档须保持隔离执行。
-    const fsPool = JSON.parse(readFileSync(path.join(ROOT, 'test-guard/integration-fs-pool.json'), 'utf-8'))
-    out.push(...(fsPool.packages?.['packages/runtime'] ?? []))
-    return new Set(out)
+    const fsPool = parseJsonFile('test-guard/integration-fs-pool.json')
+    return new Set([...runtimeMainExcludes(), ...(fsPool.packages?.['packages/runtime'] ?? [])])
   }
-  if (pkg.name === 'renderer') {
-    // domain-map.json（SSOT）登记的默认档排除文件：挂载渲染重型测试默认档不收集。
-    // 与 test-guard/domain-exclusions.ts 的 loadDomainExclusions 同源同口径
-    // （检查器为 .mjs，直接读 JSON 过滤包前缀）。
-    const map = JSON.parse(readFileSync(path.join(ROOT, 'docs/testing/domain-map.json'), 'utf-8'))
-    const prefix = 'packages/renderer/'
-    const out = new Set()
-    for (const entry of Object.values(map.domains ?? {})) {
-      for (const f of entry.files ?? []) {
-        if (typeof f === 'string' && f.startsWith(prefix)) out.add(f.slice(prefix.length))
-      }
-    }
-    return out
-  }
+  if (pkg.name === 'renderer') return rendererMainExcludes()
   // 判据 3 的 fs-pool 对齐（全部登记包统一生效）：integration-fs-pool.json 登记成员
   // （真文件系统协作测试，门控 TAIJI_TEST_INTEGRATION）默认档被 guardProjectSetup 的
   // FS_POOL_EXCLUDE 排除——默认档不收集的文件不是共享池候选：漏剔 = 池清单死条目；
   // 门控档 FS_POOL_EXCLUDE 清空后它会落进 isolate:false 共享态执行，违背判据 2
   // 「门控文件保持隔离执行」。五包已接线包（subagent-core / core / zcode-subagent-cli /
   // shared / subagent-engine-sdk）统一走本分支对齐。
-  const map = JSON.parse(readFileSync(path.join(ROOT, 'test-guard/integration-fs-pool.json'), 'utf-8'))
+  const map = parseJsonFile('test-guard/integration-fs-pool.json')
   return new Set(map.packages?.[`packages/${pkg.name}`] ?? [])
 }
 

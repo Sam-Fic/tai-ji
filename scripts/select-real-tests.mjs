@@ -100,6 +100,54 @@ function reverseClosure(reverse, start) {
   return seen
 }
 
+function normalizeChangedFiles(changedFiles, root) {
+  const normalized = []
+  for (const file of changedFiles ?? []) {
+    const rel = normalizeChangedPath(file, root)
+    if (rel !== '') normalized.push(rel)
+  }
+  return normalized
+}
+
+/** 将全部条目选中（兑底路径：接口 / 基建 / 共享配置变动）。 */
+function selectAllEntries(entries, root) {
+  const selected = new Set()
+  for (const entry of entries) {
+    selected.add(toRuntimeRelForRoot(normalizeSlashes(entry.testFile), root))
+  }
+  return [...selected].sort()
+}
+
+/** 拆分直接命中的条目（testFile / impl）与待走反向闭包的条目。 */
+function splitChangedEntries(entries, changedSet, root) {
+  const selected = new Set()
+  const pendingGraph = []
+  for (const entry of entries) {
+    const testFile = normalizeSlashes(entry.testFile)
+    if (changedSet.has(testFile) || implHitsChanged(entry.impl, changedSet)) {
+      selected.add(toRuntimeRelForRoot(testFile, root))
+      continue
+    }
+    pendingGraph.push(entry)
+  }
+  return { selected, pendingGraph }
+}
+
+/** 反向依赖闭包选测：changed 的传递导入者命中 pendingGraph 的 testFile 即选中。 */
+function selectByReverseClosure(pendingGraph, changedSet, graph, root, selected) {
+  const importGraph = graph ?? (root === ROOT ? buildRuntimeImportGraph() : new Map())
+  const reverse = buildReverseGraph(importGraph)
+  const closure = new Set()
+  for (const changed of changedSet) {
+    if (!importGraph.has(changed) && !reverse.has(changed)) continue
+    for (const node of reverseClosure(reverse, changed)) closure.add(node)
+  }
+  for (const entry of pendingGraph) {
+    const testFile = normalizeSlashes(entry.testFile)
+    if (closure.has(testFile)) selected.add(toRuntimeRelForRoot(testFile, root))
+  }
+}
+
 /**
  * 纯函数选测入口。
  * @param {{ base?: string|null, changedFiles: string[], root?: string, map?: {files: Array<{testFile: string, impl: string[]}>}, graph?: Map<string, Set<string>> }} params
@@ -108,49 +156,15 @@ function reverseClosure(reverse, start) {
 export function selectRealTests({ base = null, changedFiles, root = ROOT, map = null, graph = null } = {}) {
   void base
   const entries = map ?? loadRealTestsMap()
-  const normalized = []
-  for (const file of changedFiles ?? []) {
-    const rel = normalizeChangedPath(file, root)
-    if (rel !== '') normalized.push(rel)
-  }
+  const normalized = normalizeChangedFiles(changedFiles, root)
   if (normalized.length === 0 || entries.files.length === 0) return []
 
   const changedSet = new Set(normalized)
-  const selected = new Set()
+  if (normalized.some(isFallbackPath)) return selectAllEntries(entries.files, root)
 
-  if (normalized.some(isFallbackPath)) {
-    for (const entry of entries.files) {
-      selected.add(toRuntimeRelForRoot(normalizeSlashes(entry.testFile), root))
-    }
-    return [...selected].sort()
-  }
-
-  const pendingGraph = []
-  for (const entry of entries.files) {
-    const testFile = normalizeSlashes(entry.testFile)
-    if (changedSet.has(testFile)) {
-      selected.add(toRuntimeRelForRoot(testFile, root))
-      continue
-    }
-    if (implHitsChanged(entry.impl, changedSet)) {
-      selected.add(toRuntimeRelForRoot(testFile, root))
-      continue
-    }
-    pendingGraph.push(entry)
-  }
-
+  const { selected, pendingGraph } = splitChangedEntries(entries.files, changedSet, root)
   if (pendingGraph.length > 0) {
-    const importGraph = graph ?? (root === ROOT ? buildRuntimeImportGraph() : new Map())
-    const reverse = buildReverseGraph(importGraph)
-    const closure = new Set()
-    for (const changed of changedSet) {
-      if (!importGraph.has(changed) && !reverse.has(changed)) continue
-      for (const node of reverseClosure(reverse, changed)) closure.add(node)
-    }
-    for (const entry of pendingGraph) {
-      const testFile = normalizeSlashes(entry.testFile)
-      if (closure.has(testFile)) selected.add(toRuntimeRelForRoot(testFile, root))
-    }
+    selectByReverseClosure(pendingGraph, changedSet, graph, root, selected)
   }
 
   return [...selected].sort()

@@ -84,6 +84,140 @@ function readRuntimePoolFiles() {
   return { files, error: null }
 }
 
+/** 校验注解路径存在（判据 1）：目录前缀要求存在且是目录，普通路径要求存在。 */
+function validateImplPathExists(testFile, impl, errors) {
+  const abs = path.join(ROOT, impl)
+  if (isDirPrefix(impl)) {
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
+      errors.push(`[1] 注解路径不存在（目录）：${testFile} → ${impl}`)
+    }
+    return
+  }
+  if (!fs.existsSync(abs)) {
+    errors.push(`[1] 注解路径不存在：${testFile} → ${impl}`)
+  }
+}
+
+/** 校验单个测试条目的 impl 列表（判据 1 + 2），返回本条计数。 */
+function validateEntryImpls(entry, ctx) {
+  const { testFile } = entry
+  const implList = Array.isArray(entry.impl) ? entry.impl : []
+  let implEntries = 0
+  let dynamicWhitelistHits = 0
+  for (const rawImpl of implList) {
+    implEntries += 1
+    const impl = toRepoRel(rawImpl)
+    validateImplPathExists(testFile, impl, ctx.errors)
+
+    const whitelistReason = DYNAMIC_IMPL_WHITELIST[testFile]?.[impl]
+    if (whitelistReason !== undefined) {
+      dynamicWhitelistHits += 1
+      continue
+    }
+    const closure = ctx.getClosure(testFile)
+    if (!implCoveredByClosure(impl, closure)) {
+      ctx.errors.push(`[2] 注解路径不在测试 import 闭包内：${testFile} → ${impl}`)
+    }
+  }
+  return { implEntries, dynamicWhitelistHits }
+}
+
+/** 判据 1 + 2：注解路径存在 + 在测试静态 import 闭包内。 */
+function validateAnnotatedImpls(entries, errors) {
+  const graph = buildRuntimeImportGraph()
+  const closureCache = new Map()
+  const getClosure = (testFile) => {
+    if (!closureCache.has(testFile)) {
+      closureCache.set(testFile, computeTransitiveImports(graph, testFile))
+    }
+    return closureCache.get(testFile)
+  }
+  const ctx = { errors, getClosure }
+  let implEntries = 0
+  let dynamicWhitelistHits = 0
+  for (const entry of entries) {
+    const counts = validateEntryImpls(entry, ctx)
+    implEntries += counts.implEntries
+    dynamicWhitelistHits += counts.dynamicWhitelistHits
+  }
+  return { implEntries, dynamicWhitelistHits }
+}
+
+/** 3：反向覆盖隔离层实现（白名单放行计入 info）。 */
+function validateIsolatedImpls(entries, errors, info) {
+  const isolatedFiles = findIsolatedImplFiles()
+  let isolatedWhitelistHits = 0
+  const allImpls = entries.flatMap((entry) => (Array.isArray(entry.impl) ? entry.impl.map(toRepoRel) : []))
+  for (const file of isolatedFiles) {
+    if (allImpls.some((impl) => implCoversFile(impl, file))) continue
+    const reason = ISOLATED_IMPL_WHITELIST[file]
+    if (reason !== undefined) {
+      isolatedWhitelistHits += 1
+      info.push(`隔离层白名单放行：${file} — ${reason}`)
+      continue
+    }
+    errors.push(`[3] 隔离层实现无 @real-impl 注解覆盖：${file}`)
+  }
+  return isolatedWhitelistHits
+}
+
+function readSourceSafe(abs) {
+  try {
+    return fs.readFileSync(abs, 'utf8')
+  } catch {
+    // 读取失败不阻断其余文件扫描；后续条件按无内容处理
+    return ''
+  }
+}
+
+/** 4：正向发现漏注解（剥注释后含集成门控字符串 / 在池内的测试文件必须带注解）。 */
+function validateUnannotatedTests(annotated, pool, errors) {
+  for (const testFile of listRuntimeTestFiles()) {
+    if (annotated.has(testFile)) continue
+    const codeOnly = stripComments(readSourceSafe(path.join(ROOT, testFile)))
+    const hasEnvToken = INTEGRATION_ENV_TOKENS.some((token) => codeOnly.includes(token))
+    const inPool = pool.files.has(testFile)
+    if (!hasEnvToken && !inPool) continue
+    const reason = hasEnvToken ? '含集成门控字符串' : '在 integration-fs-pool.json 列表内'
+    errors.push(`[4] 缺 @real-impl 注解：${testFile}（${reason}）`)
+  }
+}
+
+/** 比对单个测试条目的现扫 impl 集与磁盘 impl 集。 */
+function compareFreshEntry(testFile, freshImpls, diskMap, errors) {
+  if (!diskMap.has(testFile)) {
+    errors.push(`[6] map 缺失条目（现扫存在）：${testFile} — 请运行 node scripts/gen-real-tests-map.mjs`)
+    return
+  }
+  const diskImpls = diskMap.get(testFile)
+  for (const impl of freshImpls) {
+    if (!diskImpls.has(impl)) {
+      errors.push(`[6] map 缺失 impl：${testFile} → ${impl}`)
+    }
+  }
+  for (const impl of diskImpls) {
+    if (!freshImpls.has(impl)) {
+      errors.push(`[6] map 过期/多余 impl：${testFile} → ${impl}`)
+    }
+  }
+}
+
+/** 6：map 过期双向检查（忽略 generatedAt）。 */
+function validateMapFreshness(entries, errors) {
+  const fresh = buildRealTestsMap()
+  const freshMap = new Map(fresh.files.map((entry) => [entry.testFile, new Set(entry.impl.map(toRepoRel))]))
+  const diskMap = new Map(entries.map((entry) => [entry.testFile, new Set((entry.impl ?? []).map(toRepoRel))]))
+
+  for (const [testFile, freshImpls] of freshMap) {
+    compareFreshEntry(testFile, freshImpls, diskMap, errors)
+  }
+  for (const testFile of diskMap.keys()) {
+    if (!freshMap.has(testFile)) {
+      errors.push(`[6] map 多余条目（现扫不存在）：${testFile}`)
+    }
+  }
+}
+
 /**
  * 执行全部校验，返回结构化结果（不打印、不退出），供测试复用。
  * @returns {{ errors: string[], info: string[], stats: Record<string, number> }}
@@ -104,112 +238,16 @@ export function validateRealTestsMap() {
 
   const map = loadRealTestsMap()
   const entries = map.files
-  let implEntries = 0
 
-  // 1 + 2：注解路径存在 + 在测试静态 import 闭包内
-  const graph = buildRuntimeImportGraph()
-  const closureCache = new Map()
-  const getClosure = (testFile) => {
-    if (!closureCache.has(testFile)) {
-      closureCache.set(testFile, computeTransitiveImports(graph, testFile))
-    }
-    return closureCache.get(testFile)
-  }
-  let dynamicWhitelistHits = 0
+  const { implEntries, dynamicWhitelistHits } = validateAnnotatedImpls(entries, errors)
+  const isolatedWhitelistHits = validateIsolatedImpls(entries, errors, info)
 
-  for (const entry of entries) {
-    const { testFile } = entry
-    const implList = Array.isArray(entry.impl) ? entry.impl : []
-    for (const rawImpl of implList) {
-      implEntries += 1
-      const impl = toRepoRel(rawImpl)
-      const abs = path.join(ROOT, impl)
-
-      if (isDirPrefix(impl)) {
-        if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
-          errors.push(`[1] 注解路径不存在（目录）：${testFile} → ${impl}`)
-        }
-      } else if (!fs.existsSync(abs)) {
-        errors.push(`[1] 注解路径不存在：${testFile} → ${impl}`)
-      }
-
-      const whitelistReason = DYNAMIC_IMPL_WHITELIST[testFile]?.[impl]
-      if (whitelistReason !== undefined) {
-        dynamicWhitelistHits += 1
-        continue
-      }
-      const closure = getClosure(testFile)
-      if (!implCoveredByClosure(impl, closure)) {
-        errors.push(`[2] 注解路径不在测试 import 闭包内：${testFile} → ${impl}`)
-      }
-    }
-  }
-
-  // 3：反向覆盖隔离层实现
-  const isolatedFiles = findIsolatedImplFiles()
-  let isolatedWhitelistHits = 0
-  const allImpls = entries.flatMap((entry) => (Array.isArray(entry.impl) ? entry.impl.map(toRepoRel) : []))
-  for (const file of isolatedFiles) {
-    if (allImpls.some((impl) => implCoversFile(impl, file))) continue
-    const reason = ISOLATED_IMPL_WHITELIST[file]
-    if (reason !== undefined) {
-      isolatedWhitelistHits += 1
-      info.push(`隔离层白名单放行：${file} — ${reason}`)
-      continue
-    }
-    errors.push(`[3] 隔离层实现无 @real-impl 注解覆盖：${file}`)
-  }
-
-  // 4：正向发现漏注解
   const annotated = new Set(collectRealTests().map((entry) => entry.testFile))
   const pool = readRuntimePoolFiles()
   if (pool.error !== null) errors.push(`[4] ${pool.error}`)
-  for (const testFile of listRuntimeTestFiles()) {
-    if (annotated.has(testFile)) continue
-    const abs = path.join(ROOT, testFile)
-    let source = ''
-    try {
-      source = fs.readFileSync(abs, 'utf8')
-    } catch {
-      // 读取失败不阻断其余文件扫描；后续条件按无内容处理
-    }
-    // 先剥注释再匹配：注释里提及门控字符串（如头注释的运行说明）不算真测候选
-    const codeOnly = stripComments(source)
-    const hasEnvToken = INTEGRATION_ENV_TOKENS.some((token) => codeOnly.includes(token))
-    const inPool = pool.files.has(testFile)
-    if (hasEnvToken || inPool) {
-      const reason = hasEnvToken ? '含集成门控字符串' : '在 integration-fs-pool.json 列表内'
-      errors.push(`[4] 缺 @real-impl 注解：${testFile}（${reason}）`)
-    }
-  }
+  validateUnannotatedTests(annotated, pool, errors)
 
-  // 6：map 过期双向检查（忽略 generatedAt）
-  const fresh = buildRealTestsMap()
-  const freshMap = new Map(fresh.files.map((entry) => [entry.testFile, new Set(entry.impl.map(toRepoRel))]))
-  const diskMap = new Map(entries.map((entry) => [entry.testFile, new Set((entry.impl ?? []).map(toRepoRel))]))
-
-  for (const [testFile, freshImpls] of freshMap) {
-    if (!diskMap.has(testFile)) {
-      errors.push(`[6] map 缺失条目（现扫存在）：${testFile} — 请运行 node scripts/gen-real-tests-map.mjs`)
-      continue
-    }
-    const diskImpls = diskMap.get(testFile)
-    for (const impl of freshImpls) {
-      if (!diskImpls.has(impl)) {
-        errors.push(`[6] map 缺失 impl：${testFile} → ${impl}`)
-      }
-    }
-    for (const impl of diskImpls) {
-      if (!freshImpls.has(impl)) {
-        errors.push(`[6] map 过期/多余 impl：${testFile} → ${impl}`)
-      }
-    }
-  }
-  for (const testFile of diskMap.keys()) {
-    if (!freshMap.has(testFile)) {
-      errors.push(`[6] map 多余条目（现扫不存在）：${testFile}`)
-    }
-  }
+  validateMapFreshness(entries, errors)
 
   return {
     errors,

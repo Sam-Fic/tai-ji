@@ -64,73 +64,151 @@ const BLIND_WAIT_MIN_MS = 50
 
 const STRICT_SCOPE_PREFIX = 'packages/runtime/'
 
+const QUOTE_CHARS = new Set(["'", '"', '`'])
+const OPEN_BRACKETS = new Set(['(', '[', '{'])
+const CLOSE_BRACKETS = new Set([')', ']', '}'])
+
+/** 引号/注释扫描态（五态互斥）。 */
+function initialScanState() {
+  return { quote: null, blockComment: false, lineComment: false }
+}
+
+/** 引号态内消费当前字符，返回消费的字符数（转义符连同下一字符一起消费）。 */
+function scanInQuote(state, src, i) {
+  const c = src[i]
+  if (c === '\\') return 2
+  if (c === state.quote) state.quote = null
+  return 1
+}
+
+function scanInLineComment(state, c) {
+  if (c === '\n') state.lineComment = false
+  return 1
+}
+
+function scanInBlockComment(state, c, n) {
+  if (c === '*' && n === '/') {
+    state.blockComment = false
+    return 2
+  }
+  return 1
+}
+
+/** 非字符串/注释态进入新态；返回 0 表示当前字符是普通代码字符。 */
+function scanOutsideState(state, c, n) {
+  if (QUOTE_CHARS.has(c)) {
+    state.quote = c
+    return 1
+  }
+  if (c === '/' && n === '/') {
+    state.lineComment = true
+    return 2
+  }
+  if (c === '/' && n === '*') {
+    state.blockComment = true
+    return 2
+  }
+  return 0
+}
+
+/** 在字符串/注释态推进一个字符：返回消费的字符数（0 = 普通代码字符，交由调用方处理）。 */
+function scanStateChar(state, src, i) {
+  const c = src[i]
+  const n = src[i + 1]
+  if (state.quote !== null) return scanInQuote(state, src, i)
+  if (state.lineComment) return scanInLineComment(state, c)
+  if (state.blockComment) return scanInBlockComment(state, c, n)
+  return scanOutsideState(state, c, n)
+}
+
+/** 从 '(' 位置找到配对的 ')'（字符串/注释内的括号不计入）；未闭合返回 src.length。 */
+function findCallEnd(src, start) {
+  const state = initialScanState()
+  let depth = 0
+  for (let i = start; i < src.length; ) {
+    const consumed = scanStateChar(state, src, i)
+    if (consumed > 0) {
+      i += consumed
+      continue
+    }
+    const c = src[i]
+    if (OPEN_BRACKETS.has(c)) depth++
+    else if (CLOSE_BRACKETS.has(c)) {
+      depth--
+      if (depth === 0) return i
+    }
+    i++
+  }
+  return src.length
+}
+
+/** 引号态内消费当前字符（仅字符串跟踪，不认注释——与顶层逗号扫描语义一致）。 */
+function scanQuoteOnly(state, text, i) {
+  const c = text[i]
+  if (state.quote !== null) {
+    if (c === '\\') return 2
+    if (c === state.quote) state.quote = null
+    return 1
+  }
+  if (QUOTE_CHARS.has(c)) {
+    state.quote = c
+    return 1
+  }
+  return 0
+}
+
+/** 找顶层逗号（分离第一参 callback 与第二参 options）；没有返回 -1。 */
+function findTopLevelComma(callText) {
+  const state = { quote: null }
+  let d = 0
+  for (let i = 0; i < callText.length; ) {
+    const consumed = scanQuoteOnly(state, callText, i)
+    if (consumed > 0) {
+      i += consumed
+      continue
+    }
+    const c = callText[i]
+    if (OPEN_BRACKETS.has(c)) d++
+    else if (CLOSE_BRACKETS.has(c)) d--
+    else if (c === ',' && d === 0) return i
+    i++
+  }
+  return -1
+}
+
+/** 按 options 文本判定 waitFor 违规；满足「有 options 且 interval <= 2」返回 null。 */
+function evaluateWaitForOptions(line, options) {
+  const intervalMatch = options.match(/\binterval\s*:\s*(\d+)/)
+  if (!intervalMatch) {
+    return { line, kind: 'waitFor-options', text: `vi.waitFor options 缺 interval（默认 50ms 轮询）` }
+  }
+  if (Number(intervalMatch[1]) > 2) {
+    return { line, kind: 'waitFor-interval', text: `vi.waitFor interval=${intervalMatch[1]}ms（要求 <=2 或改事件等待）` }
+  }
+  return null
+}
+
+/** 判定单处 `vi.waitFor(` 调用：返回违规条目或 null。 */
+function evaluateViWaitForCall(src, matchIndex, matchLength) {
+  const start = matchIndex + matchLength - 1 // '(' 的位置
+  const end = findCallEnd(src, start)
+  const callText = src.slice(start + 1, end)
+  const line = src.slice(0, matchIndex).split('\n').length
+  const commaAt = findTopLevelComma(callText)
+  if (commaAt === -1) {
+    return { line, kind: 'waitFor-options', text: `vi.waitFor 未传 options（默认 50ms 轮询）` }
+  }
+  return evaluateWaitForOptions(line, callText.slice(commaAt + 1))
+}
+
 /** 找 `vi.waitFor(` 的全部调用：返回每处的行号与是否满足「有 options 且 interval <= 2」。 */
 function findViWaitForViolations(src) {
   const out = []
   const re = /\bvi\.waitFor\s*\(/g
   let m
   while ((m = re.exec(src)) !== null) {
-    const start = m.index + m[0].length - 1 // '(' 的位置
-    let depth = 0
-    let end = src.length
-    let inSingle = false
-    let inDouble = false
-    let inTemplate = false
-    let inBlockComment = false
-    let inLineComment = false
-    for (let i = start; i < src.length; i++) {
-      const c = src[i]
-      const n = src[i + 1]
-      if (inLineComment) {
-        if (c === '\n') inLineComment = false
-        continue
-      }
-      if (inBlockComment) {
-        if (c === '*' && n === '/') { inBlockComment = false; i++ }
-        continue
-      }
-      if (inSingle) { if (c === '\\') i++; else if (c === "'") inSingle = false; continue }
-      if (inDouble) { if (c === '\\') i++; else if (c === '"') inDouble = false; continue }
-      if (inTemplate) { if (c === '\\') i++; else if (c === '`') inTemplate = false; continue }
-      if (c === '/' && n === '/') { inLineComment = true; i++; continue }
-      if (c === '/' && n === '*') { inBlockComment = true; i++; continue }
-      if (c === "'") { inSingle = true; continue }
-      if (c === '"') { inDouble = true; continue }
-      if (c === '`') { inTemplate = true; continue }
-      if (c === '(' || c === '[' || c === '{') depth++
-      else if (c === ')' || c === ']' || c === '}') {
-        depth--
-        if (depth === 0) { end = i; break }
-      }
-    }
-    const callText = src.slice(start + 1, end)
-    // 顶层逗号：分离第一参（callback）与第二参（options）
-    let d = 0, commaAt = -1
-    let s1 = false, s2 = false, tpl = false
-    for (let i = 0; i < callText.length; i++) {
-      const c = callText[i]
-      if (s1) { if (c === '\\') i++; else if (c === "'") s1 = false; continue }
-      if (s2) { if (c === '\\') i++; else if (c === '"') s2 = false; continue }
-      if (tpl) { if (c === '\\') i++; else if (c === '`') tpl = false; continue }
-      if (c === "'") { s1 = true; continue }
-      if (c === '"') { s2 = true; continue }
-      if (c === '`') { tpl = true; continue }
-      if (c === '(' || c === '[' || c === '{') d++
-      else if (c === ')' || c === ']' || c === '}') d--
-      else if (c === ',' && d === 0) { commaAt = i; break }
-    }
-    const line = src.slice(0, m.index).split('\n').length
-    if (commaAt === -1) {
-      out.push({ line, kind: 'waitFor-options', text: `vi.waitFor 未传 options（默认 50ms 轮询）` })
-      continue
-    }
-    const options = callText.slice(commaAt + 1)
-    const intervalMatch = options.match(/\binterval\s*:\s*(\d+)/)
-    if (!intervalMatch) {
-      out.push({ line, kind: 'waitFor-options', text: `vi.waitFor options 缺 interval（默认 50ms 轮询）` })
-    } else if (Number(intervalMatch[1]) > 2) {
-      out.push({ line, kind: 'waitFor-interval', text: `vi.waitFor interval=${intervalMatch[1]}ms（要求 <=2 或改事件等待）` })
-    }
+    const violation = evaluateViWaitForCall(src, m.index, m[0].length)
+    if (violation !== null) out.push(violation)
   }
   return out
 }

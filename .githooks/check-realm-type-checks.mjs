@@ -78,50 +78,59 @@ const ALLOWLIST = new Map([
 
 const INSTANCEOF_RE = /\binstanceof\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)/g
 
+const STRING_LITERAL_RE = /'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g
+
+/** 行注释：跳过到行尾（不吃掉换行）。 */
+function skipLineCommentEnd(src, i) {
+  let j = i
+  while (j < src.length && src[j] !== '\n') j++
+  return j
+}
+
+/** 块注释：内部换行保留到输出（保行号），返回闭合标记之后的下标。 */
+function skipBlockCommentEnd(src, i, acc) {
+  let j = i + 2
+  while (j < src.length && !(src[j] === '*' && src[j + 1] === '/')) {
+    if (src[j] === '\n') acc.out += '\n'
+    j++
+  }
+  return j + 2
+}
+
+/** 复制一个代码字符到输出（注释段整体跳过）；返回下一个待处理下标。 */
+function copyCodeChar(src, i, state, acc) {
+  const c = src[i]
+  if (state.quote !== null) {
+    acc.out += c
+    if (c === '\\') {
+      acc.out += src[i + 1] ?? ''
+      return i + 2
+    }
+    if (c === state.quote) state.quote = null
+    return i + 1
+  }
+  if (c === "'" || c === '"' || c === '`') {
+    state.quote = c
+    acc.out += c
+    return i + 1
+  }
+  const next = src[i + 1]
+  if (c === '/' && next === '/') return skipLineCommentEnd(src, i)
+  if (c === '/' && next === '*') return skipBlockCommentEnd(src, i, acc)
+  acc.out += c
+  return i + 1
+}
+
 /** 剥除注释（保留换行以维持行号）；字符串字面量（' " `）内的内容原样保留但不参与注释判定。 */
 function stripComments(src) {
-  let out = ''
+  const acc = { out: '' }
+  const state = { quote: null }
   let i = 0
-  const n = src.length
-  let quote = null
-  while (i < n) {
-    const c = src[i]
-    const next = src[i + 1]
-    if (quote) {
-      out += c
-      if (c === '\\') {
-        out += next ?? ''
-        i += 2
-        continue
-      }
-      if (c === quote) quote = null
-      i++
-      continue
-    }
-    if (c === "'" || c === '"' || c === '`') {
-      quote = c
-      out += c
-      i++
-      continue
-    }
-    if (c === '/' && next === '/') {
-      while (i < n && src[i] !== '\n') i++
-      continue
-    }
-    if (c === '/' && next === '*') {
-      i += 2
-      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {
-        if (src[i] === '\n') out += '\n'
-        i++
-      }
-      i += 2
-      continue
-    }
-    out += c
-    i++
+  while (i < src.length) {
+    i = copyCodeChar(src, i, state, acc)
   }
   // 字符串字面量替换为等长空白（保行号、防字面量内容误报）
-  return out.replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, (s) => s.replace(/[^\n]/g, ' '))
+  return acc.out.replace(STRING_LITERAL_RE, (s) => s.replace(/[^\n]/g, ' '))
 }
 
 function toRepoRel(file) {
