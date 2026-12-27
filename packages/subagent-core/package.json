@@ -142,6 +142,7 @@
   },
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
+    "@zhushanwen/session-core": "workspace:*",
     "@zhushanwen/state-machine": "workspace:*",
     "@zhushanwen/subagent-engine-sdk": "workspace:*",
     "acorn": "^8.17.0",

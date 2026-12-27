@@ -5,9 +5,12 @@ import {
   factsFromOutboxMessage,
   projectDeliveryState,
   type DeliveryEntry,
+  type DeliveryHandleV2,
   type OutboxMessage,
 } from '@zhushanwen/session-delivery'
-import { frameStateOfEntry } from '../session-delivery-topic.js'
+import { frameStateOfEntry, SessionDeliveryTopic } from '../session-delivery-topic.js'
+import type { IMessageBus } from '../../services/message-bus/message-bus.js'
+import type { SessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
 
 function outbox(over: Partial<OutboxMessage> = {}): OutboxMessage {
   return {
@@ -73,5 +76,49 @@ describe('case-a-deliv-02: 新投影 ≡ 旧 frameStateOfEntry（旧体未改）
     expect(frameStateOfEntry(entryOf(outbox({ attempted: false, lastError: 'x' })))).toBe('failed')
     expect(frameStateOfEntry(entryOf(outbox({ attempted: true })))).toBe('delivering')
     expect(frameStateOfEntry(entryOf(outbox({ attempted: false })))).toBe('queued')
+  })
+
+  it('toFrameEntry（SessionDeliveryTopic 帧装配）state ≡ 共享投影 ≡ 旧体', () => {
+    const entries: DeliveryEntry[] = [
+      entryOf(outbox({ attempted: false })),
+      entryOf(outbox({ attempted: true })),
+      entryOf(outbox({ attempted: true, lastError: 'boom' })),
+      {
+        id: 'm-delivered',
+        state: 'delivered',
+        lane: 'direct',
+        intent: 'interrupt-at-turn-boundary',
+        payload: { kind: 'text', content: 'done' },
+        createdAt: 1,
+        updatedAt: 2,
+        attempted: true,
+      },
+    ]
+    const frames: Array<{ payload: { entries: Array<{ messageId: string; state: string }> } }> = []
+    const bus = {
+      publish: (_sid: string, frame: { payload: { entries: Array<{ messageId: string; state: string }> } }) => {
+        frames.push(frame)
+      },
+    } as unknown as IMessageBus
+    const handle = {
+      onChange: () => () => {},
+      projection: () => ({ entries }),
+    } as unknown as DeliveryHandleV2
+    const registry = {
+      getDelivery: () => handle,
+      deliveryProjection: () => ({ entries }),
+      onRuntimeCreated: () => () => {},
+    } as unknown as SessionDeliveryRegistry
+    const topic = new SessionDeliveryTopic({
+      getRegistry: () => registry,
+      getBus: () => bus,
+      nextPushId: () => 'p-1',
+    })
+    topic.sync('s1')
+    expect(frames).toHaveLength(1)
+    const states = frames[0]!.payload.entries.map((e) => e.state)
+    expect(states).toEqual(entries.map((e) => projectDeliveryState(factsFromDeliveryEntry(e))))
+    expect(states).toEqual(entries.map((e) => frameStateOfEntry(e)))
+    expect(states).toEqual(['queued', 'delivering', 'failed', 'delivered'])
   })
 })

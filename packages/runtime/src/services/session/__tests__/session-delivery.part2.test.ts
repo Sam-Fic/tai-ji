@@ -994,9 +994,53 @@ describe('撤销与草稿回收', () => {
     const outcome = await h.registry.cancel('s1', target.messageId)
     expect(outcome.cancelled).toBe(true)
     expect(h.pendingOf().map((m) => m.messageId)).toEqual([other.messageId])
+    // attempted 单调：收回后重投不清 attempted 位（仍为已交过通道）
+    expect(h.pendingOf()[0]!.attempted).toBe(true)
+    expect(h.pendingOf()[0]!.lastError).toBeUndefined()
     // 非目标文本经内核同 id 重投（第三次 prompt 携带其他条目的标记）
     expect(h.promptCalls.length).toBeGreaterThanOrEqual(3)
     expect(extractMessageId(h.promptCalls[h.promptCalls.length - 1]![0] as string)).toBe(other.messageId)
+  })
+
+  it('cancel 收回重投经 resendIds 穿过 deferredVerify 跳过门（attempted=true 不挡重投）', async () => {
+    const h = makeRegistryHarness()
+    const target = h.registry.submit('s1', { content: '目标' })
+    await h.flush()
+    const other = h.registry.submit('s1', { content: '其他' })
+    await h.flush()
+    expect(h.promptCalls).toHaveLength(2)
+    // 启动校验被 pi 忙推迟 → deferredVerify=true（flushOutbox 跳过 attempted 记录）
+    h.view.occupancy = { turn: 'generating', compacting: false, bash: false, handingOff: false }
+    await h.registry.verifyOutboxOnStartup('s1')
+    const otherText = h.promptCalls[1]![0] as string
+    h.client.clearQueue.mockResolvedValue({
+      steering: [`目标 ${markerLiteral(target.messageId)}`, otherText],
+      followUp: [],
+    })
+    const outcome = await h.registry.cancel('s1', target.messageId)
+    expect(outcome.cancelled).toBe(true)
+    expect(h.promptCalls).toHaveLength(3)
+    expect(extractMessageId(h.promptCalls[2]![0] as string)).toBe(other.messageId)
+    expect(h.pendingOf().find((m) => m.messageId === other.messageId)?.attempted).toBe(true)
+  })
+
+  it('edit 清 lastError 不改 attempted（facts retryAccepted）', async () => {
+    const h = makeRegistryHarness()
+    const boot = h.registry.submit('s1', { content: '先建运行时' })
+    await h.flush()
+    h.userMessageEnd(h.promptCalls[0]![0] as string)
+    expect(h.pendingOf()).toHaveLength(0)
+    void boot
+    const id = '77777777-7777-4777-8777-777777777777'
+    h.saveOutbox('s1', {
+      pending: [outboxMessage({ messageId: id, content: '旧文本', attempted: true, lastError: 'pi rejected' })],
+      lastDelivered: null,
+    })
+    const edited = await h.registry.edit('s1', id, { content: '改正后的文本' })
+    expect(edited.edited).toBe(true)
+    const rec = h.pendingOf()[0]!
+    expect(rec.lastError).toBeUndefined()
+    expect(rec.attempted).toBe(true)
   })
 
   it('cancel 跨 await 不丢并发更新：clearQueue 在途期间 submit → 新 pending 保留', async () => {

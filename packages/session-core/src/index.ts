@@ -58,6 +58,26 @@ export type {
 export { foldTranscript } from './facet/transcript.js'
 export { readResultWindow } from './facet/result-window.js'
 export type {
+  DeliveryProjectionState,
+  DeliveryFacts,
+  DeliveryEntryLike,
+  OutboxMessageLike,
+  DeliveryStoreRecordLike,
+} from './facet/delivery-projection.js'
+export {
+  initialDeliveryFacts,
+  projectDeliveryState,
+  attemptedFacts,
+  failedFacts,
+  deferralFacts,
+  retryAcceptedFacts,
+  resendFacts,
+  deliveredFacts,
+  factsFromDeliveryEntry,
+  factsFromOutboxMessage,
+  factsFromDeliveryRecord,
+} from './facet/delivery-projection.js'
+export type {
   SessionEndpoint,
   SessionRelationKind,
   SessionRelation,

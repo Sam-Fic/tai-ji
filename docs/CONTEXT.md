@@ -450,7 +450,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 **实际注入时机（actualTiming）**：与 timing 对偶的实际发生形态——immediate（立即注入/入队）/ at-boundary（回合边界出队）/ at-run-end（运行结束出队），唯一例外 compaction-wait（压缩窗 pi 硬拒绝期间的提交侧等待，compaction_end 边沿重发同 id）。
 
-**条目状态（wire 四态派生）**：内核持久两态（outbox 有记录 = 未送达 / 无记录且 pi 文件有 = delivered）+ attempted / lastError 字段派生 wire 四态——queued（未交通道）/ delivering（已交通道）/ delivered（送达回执命中）/ failed（lastError 在，首败留队上报面）。`session.delivery` 状态广播是派生视图（`frameStateOfEntry` 唯一状态源）：pending 全量 + delivered 最近 50 条，撤销不进该派生视图（全文经 `delivery.cancel` reply 回草稿）。
+**条目状态（wire 四态派生）**：内核持久两态（outbox 有记录 = 未送达 / 无记录且 pi 文件有 = delivered）+ attempted / lastError 字段派生 wire 四态——queued（未交通道）/ delivering（已交通道）/ delivered（送达回执命中）/ failed（lastError 在，首败留队上报面）。唯一状态源 = `@zhushanwen/session-core` facet 的 `projectDeliveryState` + `factsFrom*` 转移（主会话 outbox 与子代理 chat 承诺队列共用同一台机；`session.delivery` 状态广播是派生视图，`toFrameEntry` 单点调用共享投影）：pending 全量 + delivered 最近 50 条，撤销不进该派生视图（全文经 `delivery.cancel` reply 回草稿）。attempted 一经 true 单调不回退（收回重投也不清）。
 
 **message_end 即 delivered**：送达判定 = `message_end(user)` 文本尾 marker 提取命中 outbox pending 记录 → removePending + lastDelivered 单槽换槽，即转 delivered（零 get_entries 逐条确认，用户裁决 2026-12-20）；通知路径 = `message_end` 命中 `details.deliveryId`。受理 = submit reply（runtime 签发 messageId + 初始 lane/state），受理 ≠ 送达——未送达事实由 outbox pending 承载，崩溃恢复归启动单槽校验。
 

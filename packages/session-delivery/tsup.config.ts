@@ -6,6 +6,7 @@ export default defineConfig({
   dts: true,
   clean: true,
   sourcemap: false,
-  // 零运行时依赖，不需要 external
-  external: [],
+  // 唯一运行时依赖 = @zhushanwen/session-core（ESM-only dist）：external 留住它，
+  // 由 package.json dependencies 声明（npm 消费方按依赖解析）。
+  external: ['@zhushanwen/session-core'],
 })

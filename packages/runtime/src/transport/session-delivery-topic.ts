@@ -8,7 +8,8 @@
  *    去重 + delivered 最近 50 条；outbox-only 记录的 attempted/lastError 取 outbox 记录）——flushOutbox
  *    在 deferredVerify 窗跳过的已受理记录仍在帧内；registry 缺席时回落 handle
  *    `projection()`。全量视图/内部结构不进帧。state 由两态 + attempted/lastError 派生
- *    wire 四态（见 frameStateOfEntry，唯一状态源 = 条目字段，不引入第二状态源）；
+ *    wire 四态（唯一状态机 = @zhushanwen/session-core facet 的 projectDeliveryState +
+ *    factsFromDeliveryEntry；本文件不再自判四态）；
  *    本文件只做形态转换，**不重实现窗口/过滤**（双定义即漂移源）。
  * 2. **变更驱动发布**（D7/G3）：内核 `onChange` 订阅（条目创建/迁移/终态）→ 发布一帧全量快照。
  *    **禁止轮询**——帧是 last-value 语义，每次变更发一帧即收敛；稳态额外成本 = O(1)/变更。
@@ -28,6 +29,7 @@
 import type { DeliveryFrameEntry, ServerMessage } from '@taiji/shared'
 import { DELIVERY_PREVIEW_MAX_CHARS, stripDeliveryMarkers } from '@taiji/shared'
 import type { DeliveryEntriesProjection, DeliveryEntry, DeliveryHandleV2, DeliveryLane } from '@zhushanwen/session-delivery'
+import { factsFromDeliveryEntry, projectDeliveryState } from '@zhushanwen/session-delivery'
 import type { IMessageBus } from '../services/message-bus/message-bus.js'
 import type { SessionDeliveryRegistry } from '../services/session/session-delivery-registry.js'
 
@@ -41,17 +43,8 @@ import type { SessionDeliveryRegistry } from '../services/session/session-delive
 export { stripDeliveryMarkers }
 
 /**
- * 内核条目 → wire 四态派生（消息域收敛版）：内核两态（pending/delivered，outbox「有记录
- * = 未送达」的内存投影）+ attempted/lastError 字段派生 wire 四态，**唯一状态源 = 内核
- * 条目/outbox 记录字段本身，不引入第二状态源**：
- * - delivered：已送达（outbox 无记录 / pi user entry marker 命中的投影）。
- * - failed：pending 且 lastError 在（首败留队上报的可见面；重投受理成功后内核清除
- *   lastError，派生自然回到 queued/delivering）。
- * - delivering：pending + 已交通道（attempted）。
- * - queued：pending + 未交通道（受理起点）。
- *
- * 全域函数（不返回 null）：两态收敛后无 cancelled 之类不进帧的条目，投影内每个条目
- * 都可派生出恰一个 wire 态。
+ * 内核条目 → wire 四态派生（已弃用：[HISTORICAL] 旧自判体，仅作 R4 parity 黄金参考；
+ * 生产调用点在 R4 已切 projectDeliveryState(factsFromDeliveryEntry(entry))，R6 删除）。
  */
 export function frameStateOfEntry(entry: DeliveryEntry): DeliveryFrameEntry['state'] {
   if (entry.state === 'delivered') return 'delivered'
@@ -89,7 +82,7 @@ function toFrameEntry(entry: DeliveryEntry): DeliveryFrameEntry {
     // [消息域重构] wire 字段名已收口为 messageId（值 = 内核条目 id = runtime messageId）
     messageId: entry.id,
     preview: deliveryPreview(entry.payload.content),
-    state: frameStateOfEntry(entry),
+    state: projectDeliveryState(factsFromDeliveryEntry(entry)),
     lane: FRAME_LANE_OF[entry.lane],
     // B1 透传（内核已定型 msg.intent ?? config.intent）：timing 徽标数据源，lane 不冒充 timing（§10.12）
     intent: entry.intent,

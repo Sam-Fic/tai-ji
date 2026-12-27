@@ -1,6 +1,7 @@
 {
   "name": "@zhushanwen/session-delivery",
   "version": "3.0.0",
+  "type": "module",
   "description": "Session message delivery kernel: zero-pi-dependency strategy layer for accept-time single-message dispatch, delivery-ack anchors, outbox persistence contract and startup slot verification",
   "main": "src/index.ts",
   "module": "src/index.ts",
@@ -36,6 +37,9 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run --pool=threads"
+  },
+  "dependencies": {
+    "@zhushanwen/session-core": "workspace:*"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^4.1.12",
