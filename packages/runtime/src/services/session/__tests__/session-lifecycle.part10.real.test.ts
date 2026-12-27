@@ -60,6 +60,8 @@ interface MockScannedSession { // oe-exempt:20261224:test:测试内 fixture 形�
   timestamp: string
   size: number
   outcome: 'done' | 'error' | 'stopped' | null
+  origin?: { kind: string }
+  originSource?: 'meta' | 'fallback'
 }
 
 const mocks = vi.hoisted(() => ({
