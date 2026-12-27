@@ -5,6 +5,7 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import {
+  callArtifactMarker,
   firstContentText,
   parsePlanReviewResponse,
   PLAN_REVIEW_MARKER,
@@ -13,12 +14,14 @@ import {
 } from "@zhushanwen/extension-protocol";
 import type {
   ChoiceQuestion,
+  GuiContext,
   PlanDocMeta,
   PlanReviewRequest,
 } from "@zhushanwen/extension-protocol";
 // 执行方式检测：exec-skills 已随 W3 收编为包内子目录（src/plan/exec-skills/）
 import { detectExecSkills } from "./exec-skills/index.js";
 import type { ExecSkill } from "./exec-skills/index.js";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { Type } from "typebox";
 
@@ -161,7 +164,9 @@ interface ReviewErrorDetails {
     /** 收尾①命令解散：reset 已介入、终态已落盘，收尾 no-op */
     | "cancelled"
     /** 收尾①外部解散：reviewing --review_aborted--> planning 已落盘 */
-    | "review-interrupted";
+    | "review-interrupted"
+    /** register-doc 发布产物快照失败（草稿读取 / marker publish / 应答缺 artifactId） */
+    | "publish-failed";
 }
 
 /** dismiss 搁置结果（D3）：reviewing --dismiss--> planning 已落盘，plan 模式保持、进度不变 */
@@ -719,11 +724,30 @@ function executeAbort(
  * isActive=false 时的检查与 submit-review 同风格——前置条件不满足用 tool result
  * 错误（错误即纠偏指令），不用 throw（throw 留给参数缺失类编程错误）。
  */
-function executeRegisterDoc(
+/** artifact marker 客户端所需 GuiContext 最小子集（与 canvas / artifact 工具同形）。 */
+function toArtifactGuiCtx(ctx: ExtensionContext): GuiContext {
+  return {
+    mode: ctx.mode,
+    hasUI: ctx.hasUI,
+    ui: { select: ctx.ui.select as NonNullable<GuiContext["ui"]>["select"] },
+  };
+}
+
+/** publish 应答中的 artifactId（结构守卫：不信任外部格式）。 */
+function publishedArtifactIdOf(reply: unknown): string | undefined {
+  if (typeof reply !== "object" || reply === null || Array.isArray(reply)) return undefined;
+  const ref = (reply as Record<string, unknown>).ref;
+  if (typeof ref !== "object" || ref === null || Array.isArray(ref)) return undefined;
+  const id = (ref as Record<string, unknown>).artifactId;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+async function executeRegisterDoc(
   pi: ExtensionAPI,
+  ctx: ExtensionContext,
   params: Record<string, unknown>,
   state: PlanState,
-): ActionResult {
+): Promise<ActionResult> {
   if (!state.isActive) {
     return {
       content: [{
@@ -750,12 +774,50 @@ function executeRegisterDoc(
 
   const existing = state.docs.find((d) => d.fileName === fileName);
   const version = existing ? existing.version + 1 : 1;
-  const meta: PlanDocMeta = {
-    fileName,
-    absPath: path.join(path.dirname(state.planFilePath), fileName),
-    sourceSkill,
-    version,
-  };
+  const absPath = path.join(path.dirname(state.planFilePath), fileName);
+  let meta: PlanDocMeta = { fileName, absPath, sourceSkill, version };
+  // GUI 宿主：草稿字节快照发布到会话 artifacts 树（artifacts/plan/<slugDir>/<fileName>），
+  // 发布成功才写 state（失败则 state/entry 均不动）；非 GUI / 独立 pi 保持四字段本地登记。
+  if (isTaijiGuiHost(ctx)) {
+    const slugDir = path.basename(path.dirname(state.planFilePath));
+    let content: string;
+    try {
+      content = fs.readFileSync(absPath, "utf8");
+    } catch (e) {
+      return reviewErrorResult(
+        "publish-failed",
+        `register-doc 发布失败：读不到草稿文件 ${absPath}（${toErrorMessage(e)}）。恢复动作：先把文档写入 ${absPath} 后重试 register-doc。`,
+      );
+    }
+    let reply: unknown;
+    try {
+      reply = await callArtifactMarker(toArtifactGuiCtx(ctx), {
+        action: "publish",
+        params: {
+          namespace: "plan",
+          subDir: slugDir,
+          fileName,
+          content,
+          kind: "markdown",
+          format: "markdown",
+          supportingFiles: [],
+        },
+      });
+    } catch (e) {
+      return reviewErrorResult(
+        "publish-failed",
+        `register-doc 发布失败：${toErrorMessage(e)}。恢复动作：核对 runtime 与扩展版本一致、会话 artifacts 目录可写后重试 register-doc。`,
+      );
+    }
+    const artifactId = publishedArtifactIdOf(reply);
+    if (artifactId === undefined) {
+      return reviewErrorResult(
+        "publish-failed",
+        "register-doc 发布应答缺 artifactId（协议漂移）。恢复动作：核对 runtime 与扩展版本一致后重试 register-doc。",
+      );
+    }
+    meta = { ...meta, artifactId };
+  }
 
   if (existing) {
     // 原位置覆盖：drawer 文档 tab 按产出顺序展示，重登记不改变顺序
@@ -1515,7 +1577,7 @@ export function registerPlanTool(
           return withSummary(params, executeSelectTemplate(pi, params, state, projectDir));
 
         case "register-doc":
-          return withSummary(params, executeRegisterDoc(pi, params, state));
+          return withSummary(params, await executeRegisterDoc(pi, ctx, params, state));
 
         case "submit-review":
           return withSummary(params, await executeSubmitReview(pi, ctx, state, planCtx, sessionId, projectDir, signal, params));

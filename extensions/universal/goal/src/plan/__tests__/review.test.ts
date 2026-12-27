@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // 共享 mock 布景（pi-ai / execution-notice / exec-skills / widget）：
 // 首行 import 保证注册先于 ../tool.js 加载
@@ -11,7 +14,7 @@ vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 }));
 
 import { handlePlanComplete } from "../execution-notice.js";
-import { PLAN_REVIEW_MARKER, UI_FORM_MARKER } from "@zhushanwen/extension-protocol";
+import { ARTIFACT_MARKER, PLAN_REVIEW_MARKER, UI_FORM_MARKER } from "@zhushanwen/extension-protocol";
 import { detectExecSkills } from "../exec-skills/index.js";
 import type { PlanDocMeta } from "@zhushanwen/extension-protocol";
 import type { PlanState } from "../state.js";
@@ -156,6 +159,107 @@ describe("register-doc（D10）", () => {
     const { exec } = setup();
     const res = await exec({ action: "register-doc", fileName: "design.md" });
     expect(res.details).toEqual({ action: "review-error", reason: "inactive" });
+  });
+});
+
+describe("register-doc 发布快照（GUI 宿主）", () => {
+  function setupGuiDraft(draftContent: string | null) {
+    const dir = mkdtempSync(join(tmpdir(), "plan-publish-"));
+    const planDir = join(dir, "auth");
+    mkdirSync(planDir, { recursive: true });
+    const planFilePath = join(planDir, "plan.md");
+    if (draftContent !== null) writeFileSync(join(planDir, "design.md"), draftContent, "utf8");
+    const state = { ...activeStateWithDocs(), planFilePath, docs: [] };
+    const harness = setup(state);
+    return { dir, harness };
+  }
+
+  it("GUI：先发布 artifacts/plan/<slugDir>/<fileName> 快照，成功才持久化 artifactId", async () => {
+    vi.stubEnv("TAIJI_AGENT_EXT_LOG", "1");
+    const { dir, harness } = setupGuiDraft("# 草稿正文");
+    try {
+      (harness.ctx.ui.select as ReturnType<typeof vi.fn>).mockResolvedValue(
+        JSON.stringify({ ref: { artifactId: "test-session/plan/auth/design.md", revision: "r1" } }),
+      );
+      const res = await harness.exec({ action: "register-doc", fileName: "design.md", sourceSkill: "tech-design" });
+      expect(res.details).toEqual({
+        action: "register-doc",
+        fileName: "design.md",
+        version: 1,
+        summary: "Plan doc registered: design.md",
+      });
+      const calls = (harness.ctx.ui.select as ReturnType<typeof vi.fn>).mock.calls;
+      expect(calls).toHaveLength(1);
+      const [marker, options] = calls[0] as [string, string[]];
+      expect(marker).toBe(ARTIFACT_MARKER);
+      const payload = JSON.parse(options[0]!) as { action: string; params: Record<string, unknown> };
+      expect(payload.action).toBe("publish");
+      expect(payload.params).toMatchObject({
+        namespace: "plan",
+        subDir: "auth",
+        fileName: "design.md",
+        content: "# 草稿正文",
+        kind: "markdown",
+        format: "markdown",
+        supportingFiles: [],
+      });
+      const entry = (harness.pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.at(-1)![1] as PlanState;
+      expect(entry.docs[0]).toMatchObject({
+        fileName: "design.md",
+        version: 1,
+        artifactId: "test-session/plan/auth/design.md",
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    }
+  });
+
+  it("GUI：发布失败 → review-error publish-failed，state 与 entry 均不动", async () => {
+    vi.stubEnv("TAIJI_AGENT_EXT_LOG", "1");
+    const { dir, harness } = setupGuiDraft("# 草稿正文");
+    try {
+      (harness.ctx.ui.select as ReturnType<typeof vi.fn>).mockResolvedValue(
+        JSON.stringify({ error: { code: "artifact_store_unwritable", message: "EACCES", recover: "检查写权限后重试" } }),
+      );
+      const res = await harness.exec({ action: "register-doc", fileName: "design.md" });
+      expect(res.details).toEqual({ action: "review-error", reason: "publish-failed" });
+      expect(res.content[0].text).toContain("register-doc 发布失败");
+      expect(harness.pi.appendEntry).not.toHaveBeenCalled();
+      expect(harness.sessions.get("test-session")?.docs).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    }
+  });
+
+  it("GUI：草稿文件缺失 → publish-failed（不发 marker）", async () => {
+    vi.stubEnv("TAIJI_AGENT_EXT_LOG", "1");
+    const { dir, harness } = setupGuiDraft(null);
+    try {
+      const res = await harness.exec({ action: "register-doc", fileName: "design.md" });
+      expect(res.details).toEqual({ action: "review-error", reason: "publish-failed" });
+      expect(harness.ctx.ui.select).not.toHaveBeenCalled();
+      expect(harness.pi.appendEntry).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    }
+  });
+
+  it("非 GUI：不发 marker，四字段本地登记（无 artifactId）", async () => {
+    const { dir, harness } = setupGuiDraft("# 草稿正文");
+    try {
+      const res = await harness.exec({ action: "register-doc", fileName: "design.md", sourceSkill: "tech-design" });
+      expect(res.details).toMatchObject({ action: "register-doc", fileName: "design.md", version: 1 });
+      expect(harness.ctx.ui.select).not.toHaveBeenCalled();
+      const entry = (harness.pi.appendEntry as ReturnType<typeof vi.fn>).mock.calls.at(-1)![1] as PlanState;
+      expect(entry.docs[0]).toEqual({
+        fileName: "design.md",
+        absPath: join(dir, "auth", "design.md"),
+        sourceSkill: "tech-design",
+        version: 1,
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+    }
   });
 });
 

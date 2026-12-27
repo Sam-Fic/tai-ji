@@ -63,11 +63,11 @@
          D13④ 选中态 = surface-hover 底 + border-strong 边 + neutral-fg 字（§3.4 tab 型规则）。 -->
     <ItabStrip
       :items="planItabItems"
-      :active-key="selectedDoc?.absPath ?? null"
+      :active-key="selectedDoc ? docKeyOf(selectedDoc) : null"
       :tablist-label="t('plan.drawer.tabPlan')"
       strip-test-id="plan-docs-tabs"
       item-test-id="plan-docs-tab"
-      @select="selectedAbsPath = $event"
+      @select="selectedKey = $event"
     >
       <template #default="{ index }">
         <span class="truncate">{{ docItems[index]?.fileName }}</span>
@@ -223,6 +223,9 @@ import { Button, EmptyState, MarkdownRenderer, ChatViewDepsKey, PaneHead } from 
 import type { PlanDocMeta } from '@taiji/shared'
 import { useChatViewDeps } from '@/composables/panel/useChatViewDeps'
 import * as fileApi from '@taiji/core/transport/api/domains/file'
+import { decodeArtifactBase64Text } from '@taiji/core/domain/chat'
+import { getDataDir } from '@/lib/ipc'
+import { artifactEntryAbsPath } from '@/boot/artifact-renderer-ports'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { useChatStore } from '@/stores/chat'
 import { usePlanStore, resolvePlanLifecycleState } from '@/stores/plan-store'
@@ -255,6 +258,13 @@ interface DocTabItem {
   sourceSkill: string
   version: number
   degraded: boolean
+  /** 已发布产物 id（有则读 Artifact 快照：file.readBinary 经产物树绝对路径） */
+  artifactId?: string
+}
+
+/** 条目稳定 key：已发布产物用 artifactId（重登同路径不变），旧/降级条目回落 absPath */
+function docKeyOf(doc: DocTabItem): string {
+  return doc.artifactId ?? doc.absPath
 }
 
 /** 路径末段（降级条目 fileName；兼容 / 与 \ 分隔） */
@@ -279,6 +289,7 @@ const docItems = computed<DocTabItem[]>(() => {
       sourceSkill: d.sourceSkill,
       version: d.version,
       degraded: false,
+      ...(d.artifactId !== undefined ? { artifactId: d.artifactId } : {}),
     }))
   }
   if (!v.isActive && v.planFilePath) {
@@ -313,13 +324,13 @@ const pendingIdle = computed(
  */
 const revising = computed(() => resolvePlanLifecycleState(view.value) === 'revising')
 
-/** 选中 tab（absPath 定位；未选/失效回落第一个——docs 渐进增长与重置的自然兜底） */
-const selectedAbsPath = ref<string | null>(null)
+/** 选中 tab（docKeyOf 定位；未选/失效回落第一个——docs 渐进增长与重置的自然兜底） */
+const selectedKey = ref<string | null>(null)
 const selectedDoc = computed<DocTabItem | null>(
-  () => docItems.value.find((d) => d.absPath === selectedAbsPath.value) ?? docItems.value[0] ?? null,
+  () => docItems.value.find((d) => docKeyOf(d) === selectedKey.value) ?? docItems.value[0] ?? null,
 )
-/** 二级 tab 统一载体条目（key = absPath；计划文档无关闭叉） */
-const planItabItems = computed(() => docItems.value.map((doc) => ({ key: doc.absPath, title: doc.fileName, closable: false })))
+/** 二级 tab 统一载体条目（key = artifactId ?? absPath；计划文档无关闭叉） */
+const planItabItems = computed(() => docItems.value.map((doc) => ({ key: docKeyOf(doc), title: doc.fileName, closable: false })))
 
 /** 复制当前文档绝对路径（meta 行复制钮，复用 useCopy 反馈态） */
 function copyPath(): void {
@@ -353,6 +364,17 @@ const docReload = createInflightDedup<void>({ trailing: true })
 /** 加载序号（L3 并发检查，useDetailPane.loadTokens 同形态）：切换加载 vs 失效重读后发者胜 */
 let planDocLoadSeq = 0
 
+/** 已发布产物快照读（artifactId → 产物树绝对路径 → file.readBinary 字节 → UTF-8 文本）。 */
+async function readArtifactDocText(artifactId: string): Promise<string> {
+  const sid = props.sessionId
+  if (sid === null) throw new Error('artifact doc read requires sessionId')
+  const dataDir = await getDataDir()
+  if (dataDir === undefined) throw new Error('artifact doc read requires dataDir')
+  const absPath = artifactEntryAbsPath(dataDir, sid, artifactId)
+  const res = await fileApi.readBinary(sid, absPath)
+  return decodeArtifactBase64Text(res.base64)
+}
+
 async function loadSelected(): Promise<void> {
   const doc = selectedDoc.value
   if (!doc) {
@@ -362,32 +384,41 @@ async function loadSelected(): Promise<void> {
     planDocLoadSeq += 1
     return
   }
-  const path = doc.absPath
-  if (loadingPath === path) return
-  loadingPath = path
+  const key = docKeyOf(doc)
+  if (loadingPath === key) return
+  loadingPath = key
   // [RD-2#4/P2-4] 切换清正文同清 etag（防 notModified 短路留白）
   clearDocBody()
   isLoading.value = true
   const seq = ++planDocLoadSeq
   const stale = (): boolean => seq !== planDocLoadSeq
   try {
-    const etag = docEtag?.path === path ? docEtag.etag : undefined
-    const result = await fileApi.read(path, props.sessionId ?? undefined, etag)
-    if (loadingPath !== path || stale()) return
-    if (!result.notModified) {
-      content.value = result.content
+    if (doc.artifactId !== undefined) {
+      const text = await readArtifactDocText(doc.artifactId)
+      if (loadingPath !== key || stale()) return
+      content.value = text
       loadFailed.value = false
+      isLoading.value = false
+    } else {
+      const path = doc.absPath
+      const etag = docEtag?.path === key ? docEtag.etag : undefined
+      const result = await fileApi.read(path, props.sessionId ?? undefined, etag)
+      if (loadingPath !== key || stale()) return
+      if (!result.notModified) {
+        content.value = result.content
+        loadFailed.value = false
+      }
+      if (result.etag) docEtag = { path: key, etag: result.etag }
+      isLoading.value = false
     }
-    if (result.etag) docEtag = { path, etag: result.etag }
-    isLoading.value = false
   } catch {
     // E2：文件不存在 / cwd 守门拒绝 → 占位错误态（条目不清，docs 保留）
-    if (loadingPath !== path || stale()) return
+    if (loadingPath !== key || stale()) return
     content.value = null
     loadFailed.value = true
     isLoading.value = false
   } finally {
-    if (loadingPath === path) loadingPath = null
+    if (loadingPath === key) loadingPath = null
   }
 }
 
@@ -400,7 +431,7 @@ watch(
   () => {
     const doc = selectedDoc.value
     if (!doc) return null
-    return `${doc.absPath}\u0000${doc.degraded ? 'd' : doc.version}\u0000${resolvePlanLifecycleState(view.value)}`
+    return `${docKeyOf(doc)}\u0000${doc.degraded ? 'd' : doc.version}\u0000${resolvePlanLifecycleState(view.value)}`
   },
   () => void loadSelected(),
   { immediate: true },
@@ -412,8 +443,8 @@ watch(
 // 无事件，由 F9 动作边沿补偿（design 显式不做表登记边界）。
 
 /** 静默重读：notModified → 不动正文（零成本）；全量 → 就地替换不进 loading；失败 → plan-docs-error 失败态。 */
-async function reloadPlanDoc(path: string): Promise<void> {
-  await docReload.run(`plan-doc\u0000${path}`, () => reloadPlanDocNow(path))
+async function reloadPlanDoc(key: string): Promise<void> {
+  await docReload.run(`plan-doc\u0000${key}`, () => reloadPlanDocNow(key))
 }
 
 /** 重读请求头：本地正文存在且命中文档 etag 才带 ifNoneMatch（正文缺失时带 etag 会因 notModified 留白）。 */
@@ -422,25 +453,34 @@ function reloadEtag(path: string): string | undefined {
 }
 
 /** 重读执行体（从 run 回调抽出命名函数——复杂度门禁单函数阈值内聚）。 */
-async function reloadPlanDocNow(path: string): Promise<void> {
+async function reloadPlanDocNow(key: string): Promise<void> {
+  const doc = docItems.value.find((d) => docKeyOf(d) === key) ?? null
   const seq = ++planDocLoadSeq
   const stale = (): boolean => seq !== planDocLoadSeq
-  const invalid = (): boolean => selectedDoc.value?.absPath !== path || stale()
+  const invalid = (): boolean => selectedDoc.value === null || docKeyOf(selectedDoc.value) !== key || stale()
   try {
-    let result = await fileApi.read(path, props.sessionId ?? undefined, reloadEtag(path))
-    if (invalid()) return
-    if (result.notModified && content.value === null) {
-      // 防御：本地正文缺失时不采信 notModified，无 etag 全量重读一次
-      result = await fileApi.read(path, props.sessionId ?? undefined, undefined)
+    if (doc?.artifactId !== undefined) {
+      const text = await readArtifactDocText(doc.artifactId)
       if (invalid()) return
-    }
-    if (!result.notModified) {
-      // 全量回执就地替换正文（notModified 零成本短路不动正文）
-      content.value = result.content
+      content.value = text
       loadFailed.value = false
+    } else {
+      const path = doc?.absPath ?? key
+      let result = await fileApi.read(path, props.sessionId ?? undefined, reloadEtag(key))
+      if (invalid()) return
+      if (result.notModified && content.value === null) {
+        // 防御：本地正文缺失时不采信 notModified，无 etag 全量重读一次
+        result = await fileApi.read(path, props.sessionId ?? undefined, undefined)
+        if (invalid()) return
+      }
+      if (!result.notModified) {
+        // 全量回执就地替换正文（notModified 零成本短路不动正文）
+        content.value = result.content
+        loadFailed.value = false
+      }
+      // etag 刷新在 notModified 检查之外：notModified 回执也携带最新 etag（同 useDetailPane.runLoad E5）
+      if (result.etag) docEtag = { path: key, etag: result.etag }
     }
-    // etag 刷新在 notModified 检查之外：notModified 回执也携带最新 etag（同 useDetailPane.runLoad E5）
-    if (result.etag) docEtag = { path, etag: result.etag }
   } catch {
     if (invalid()) return
     content.value = null
@@ -459,7 +499,7 @@ const unregisterPlanDocFace = registerVisibleFace({
   refresh: (sid) => {
     if (sid !== props.sessionId) return
     const doc = selectedDoc.value
-    if (doc) void reloadPlanDoc(doc.absPath)
+    if (doc) void reloadPlanDoc(docKeyOf(doc))
   },
 })
 onScopeDispose(unregisterPlanDocFace)
@@ -468,16 +508,19 @@ const onDocMessage = useSessionEvents(toRef(props, 'sessionId'))
 onDocMessage('file:changed', (msg, sid) => {
   const doc = selectedDoc.value
   if (!doc) return
+  // 已发布产物读的是 artifacts 快照（不在 cwd 观测面内），草稿改动不改变快照显示——重登记 version bump 才刷新
+  if (doc.artifactId !== undefined) return
   const cwd = useSessionStore().list.find((s) => s.id === sid)?.cwd ?? null
   const rel = cwd ? resolvePreviewPath(cwd, doc.absPath).relative : null
   if (rel === null) return
   const payload = msg.payload as { changes?: unknown; all?: unknown }
+  const key = docKeyOf(doc)
   if (payload.all === true) {
-    void reloadPlanDoc(doc.absPath)
+    void reloadPlanDoc(key)
     return
   }
   if (!Array.isArray(payload.changes)) return
-  if (payload.changes.some((c) => (c as { path?: unknown })?.path === rel)) void reloadPlanDoc(doc.absPath)
+  if (payload.changes.some((c) => (c as { path?: unknown })?.path === rel)) void reloadPlanDoc(key)
 })
 
 // ── 草稿回看消费（§3.5）：审批条评论计数点击 → 打开/聚焦 drawer 计划产物 tab 后滚动

@@ -43,9 +43,17 @@ vi.mock('@taiji/core/transport/api', () => transportApiCommandModule())
 
 // file.read mock（照 command-doc-panel.test.ts：捕获调用参数，返回预设 content）
 const readMock = vi.hoisted(() => vi.fn())
+const readBinaryMock = vi.hoisted(() => vi.fn())
 vi.mock('@taiji/core/transport/api/domains/file', () => ({
   read: vi.fn((path: string, sessionId?: string) => readMock(path, sessionId)),
+  readBinary: vi.fn((sessionId: string, path: string) => readBinaryMock(sessionId, path)),
 }))
+
+// 已发布产物快照读依赖 dataDir（artifactEntryAbsPath 拼产物树绝对路径）
+vi.mock('@/lib/ipc', async (importActual) => {
+  const actual = await importActual<Record<string, unknown>>()
+  return { ...actual, getDataDir: vi.fn(async () => '/data') }
+})
 
 // chat store mock（isGenerating per-session 派生信号——设计 §3.2 态矩阵 #1/#2 判据）。
 // useChatStore 返回窄接口照 panel-container-drawer-mode.test.ts 惯例；ref 内建照
@@ -319,6 +327,24 @@ describe('PlanDocsPanel 旧 schema 降级（D4，§3.2 矩阵 #3：!isActive 门
 })
 
 describe('PlanDocsPanel 正文加载（file.read 带 sessionId）', () => {
+  it('有 artifactId 的文档走 file.readBinary 读产物树快照（不走 file.read）', async () => {
+    const docs: PlanDocMeta[] = [
+      {
+        fileName: 'design.md',
+        absPath: '/data/A/.tmp/plans/auth/design.md',
+        sourceSkill: 'tech-design',
+        version: 1,
+        artifactId: `${SID}/plan/auth/design.md`,
+      },
+    ]
+    readBinaryMock.mockResolvedValue({ ok: true, path: '', sha256: 'x', size: 20, base64: btoa('# artifact-snapshot') })
+    const wrapper = await mountPanel(viewOf({ docs }))
+    await flushAsync()
+    expect(readMock).not.toHaveBeenCalled()
+    expect(readBinaryMock).toHaveBeenCalledWith(SID, `/data/ext-sessions/${SID}/artifacts/plan/auth/design.md`)
+    expect(wrapper.find('.md-stub').text()).toContain('# artifact-snapshot')
+  })
+
   it('选中首 tab 正文 = file.read(absPath, sessionId) + markdown 渲染', async () => {
     readMock.mockResolvedValue({ content: '# 设计文档正文', truncated: false })
     const wrapper = await mountPanel(viewOf())

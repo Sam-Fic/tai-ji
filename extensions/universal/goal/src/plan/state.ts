@@ -7,7 +7,7 @@ import type {
   PlanLifecycleState,
   PlanTransitionResult,
 } from "@zhushanwen/extension-protocol";
-import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readResumeHint, transition, truncateSelfReview } from "@zhushanwen/extension-protocol";
+import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readPlanDocMetas, readResumeHint, transition, truncateSelfReview } from "@zhushanwen/extension-protocol";
 import type { CustomEntry, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
@@ -451,18 +451,6 @@ function readSkills(data: Partial<PlanState>): string[] {
   return data.skills.filter((s): s is string => typeof s === "string");
 }
 
-/** PlanDocMeta 最小结构检查：fileName/absPath 必要字段（渲染与 file.read 的锚点） */
-function isPlanDocMeta(value: unknown): value is PlanDocMeta {
-  if (typeof value !== "object" || value === null) return false;
-  if (!("fileName" in value) || !("absPath" in value)) return false;
-  return typeof value.fileName === "string" && typeof value.absPath === "string";
-}
-
-/** docs 白名单式读取：逐项校验 PlanDocMeta 必要字段（fileName/absPath），缺字段的条目丢弃 */
-function readDocs(data: Partial<PlanState>): PlanDocMeta[] {
-  if (!Array.isArray(data.docs)) return [];
-  return data.docs.filter(isPlanDocMeta);
-}
 
 /**
  * 生命周期状态与 resumeHint 读取（D2 读方①）：readLifecycleState / readResumeHint 直引
@@ -516,7 +504,7 @@ function applyPlanStateEntry(state: PlanState, data: LegacyPlanEntryData | undef
   state.templateName = entryData.templateName ?? "";
   state.templateProvided = readTemplateProvided(entryData);
   state.skills = readSkills(entryData);
-  state.docs = readDocs(entryData);
+  state.docs = readPlanDocMetas(entryData.docs);
   // 生命周期状态：新字段直读 + 旧 reviewState 映射（isActive 兜底，D2 读方①）
   state.state = readLifecycleState(entryData, state.isActive);
   state.selfReview = readSelfReview(entryData);
