@@ -2,8 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Entry } from '@zhushanwen/session-core'
 import { foldTranscript, readResultWindow } from '@zhushanwen/session-core'
-import { rebuildResult } from '@zhushanwen/subagent-core'
-import { createSubagentState } from '@zhushanwen/subagent-core/execution/persistence/subagent-execution.ts'
+import { createSubagentState, rebuildResult } from '@zhushanwen/subagent-core/execution/persistence/subagent-execution.ts'
 import { extractFinalAssistantText } from '../result-action.js'
 
 function entry(id: string, role: 'user' | 'assistant', text: string): Entry {
