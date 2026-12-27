@@ -1,3 +1,9 @@
+/**
+ * SessionTopology 只读派生（Slice A 收窄版）：只派生 fork 与 workflowCall。
+ *
+ * agentSpawn / subagentSpawn 不再派生（旧派生保留在既有消费侧，Slice A 不改）。
+ * 端点缺失时关系保留并标 dangling:true；按 (kind, from.key, to.key) 去重。
+ */
 import type { SessionOrigin } from './session-origin.js'
 import type { SessionTranscriptRef } from './session.js'
 
@@ -37,6 +43,64 @@ export interface TopologyInput { // oe-exempt:20261227:framework:topology derive
   }>
 }
 
-export function deriveSessionRelations(_input: TopologyInput): SessionRelation[] {
-  throw new Error('not implemented')
+type TopologySession = TopologyInput['sessions'][number]
+
+function endpointOf(session: TopologySession | undefined, fallbackKey: string): SessionEndpoint {
+  const kind = session?.transcript?.kind
+  if (kind === 'zcode') return { role: 'engine', harness: 'zcode', key: session!.id }
+  return { role: 'managed', harness: 'pi', key: session?.id ?? fallbackKey }
+}
+
+export function deriveSessionRelations(input: TopologyInput): SessionRelation[] {
+  const byId = new Map(input.sessions.map((s) => [s.id, s]))
+  const seen = new Set<string>()
+  const out: SessionRelation[] = []
+
+  const push = (relation: SessionRelation) => {
+    const key = `${relation.kind}|${relation.from.key}|${relation.to.key}`
+    const existing = out.find((r) => `${r.kind}|${r.from.key}|${r.to.key}` === key)
+    if (existing) {
+      if (relation.dangling === true) existing.dangling = true
+      return
+    }
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push(relation)
+  }
+
+  // fork：origin.kind === 'fork' 且 sourceSessionId 可解析
+  for (const session of input.sessions) {
+    if (session.origin.kind !== 'fork') continue
+    const sourceId = session.origin.sourceSessionId
+    if (typeof sourceId !== 'string' || sourceId.length === 0) continue
+    const source = byId.get(sourceId)
+    const dangling = source === undefined || !source.exists || !session.exists
+    push({
+      kind: 'fork',
+      from: endpointOf(source, sourceId),
+      to: endpointOf(session, session.id),
+      ...(dangling ? { dangling: true as const } : {}),
+    })
+  }
+
+  // workflowCall：workflowRuns[].steps[].subagentId 经 subagents 映射到 sessionId
+  for (const run of input.workflowRuns) {
+    const fromSession = byId.get(run.mainSessionId)
+    for (const step of run.steps) {
+      if (step.subagentId === undefined) continue
+      const sub = input.subagents.find((s) => s.subagentId === step.subagentId)
+      if (sub === undefined) continue
+      const toSession = byId.get(sub.sessionId)
+      const dangling =
+        fromSession === undefined || !fromSession.exists || toSession === undefined || !toSession.exists
+      push({
+        kind: 'workflowCall',
+        from: endpointOf(fromSession, run.mainSessionId),
+        to: endpointOf(toSession, sub.sessionId),
+        ...(dangling ? { dangling: true as const } : {}),
+      })
+    }
+  }
+
+  return out
 }
