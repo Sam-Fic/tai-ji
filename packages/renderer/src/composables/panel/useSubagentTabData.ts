@@ -61,9 +61,9 @@ function recordEngine(record: Subagent): string {
  */
 function outcomeFallbackMessages(record: Subagent, noOutcomeText: string): Message[] {
   const base = record.startedAt ?? Date.now()
-  // result 只取 v2 终态条目全文；轮终期摘要留在 lastTurn.result（摘要通道）
-  const outcome = record.result ?? record.lastTurn?.result
-  const isErrorOutcome = outcome === undefined && record.error !== undefined
+  // 优先级：result（v2 终态全文）> error（终态失败事实，压过摘要）> lastTurn.result（轮终摘要）
+  const outcome = record.result ?? record.error ?? record.lastTurn?.result
+  const isErrorOutcome = record.result === undefined && record.error !== undefined
   const messages: Message[] = []
   if (record.task.length > 0) {
     messages.push({ id: `outcome-u-${record.subagentId}`, role: 'user', content: record.task, status: 'complete', timestamp: base })
@@ -71,7 +71,7 @@ function outcomeFallbackMessages(record: Subagent, noOutcomeText: string): Messa
   messages.push({
     id: `outcome-a-${record.subagentId}`,
     role: 'assistant',
-    content: outcome ?? record.error ?? noOutcomeText,
+    content: outcome ?? noOutcomeText,
     status: isErrorOutcome ? 'error' : 'complete',
     timestamp: record.endedAt ?? base,
   })

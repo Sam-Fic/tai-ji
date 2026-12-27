@@ -130,7 +130,7 @@ session 存储域（SessionLifecycle 写、SessionScanner 读、文件系统为�
 2. **压缩体消费前校验**：恢复与 purge 引用枚举两条路径消费压缩体前 sha256 校验必须通过（agent 引用只读簿记明文，不消费压缩体，不涉校验；purge 侧校验不过 = 引用状态不可知 → 级联 keep-all 保守保留，宁保留不误删）
 3. **列表派生**：归档列表条目恒等于 `archive/**/*.archive.json` 扫描结果——不允许存在独立登记渠道（`.restoring` 标记不在列表，恢复中条目对用户不可见）
 4. **扫描范围互斥**：归档目录永不进 SessionScanner 的 sessions 扫描范围（物理隔离，构造性保证——构造性 = 由结构本身保证、无需额外验证；两根互不为对方子树）
-5. **held 不得当空闲归档**（判据 11）：归档前置门序 = `isGenerating`（`archive_generating`）→ `isHeld`（`archive_held`）→ 簿记存在（`archive_already_archived`）→ 定位（找不到拒，普通 not found）；拒绝发生在任何 teardown 之前（零搬移 / 零簿记 / 零广播）。held 事实源 = 组合根注入（后台任务 registry 主源 running/killing + session 条目 pending bash 差集辅源，取或；`ArchiveService` 内不自建探测/缓存/定时）。`sa-` 子代理不在 active/scanned 两源 → 不可归档且不建归档单元
+5. **held 不得当空闲归档**（判据 11）：归档前置门序 = `isGenerating`（`archive_generating`）→ `isHeld`（`archive_held`）→ 簿记存在（`archive_already_archived`）→ 定位（找不到拒，普通 not found）；拒绝发生在任何 teardown 之前（零搬移 / 零簿记 / 零广播）。held 事实源 = 组合根注入（后台任务 registry 主源 running/killing + session 条目 pending bash 差集辅源，取或；`ArchiveService` 内不自建探测/缓存/定时）。辅源是磁盘事实（`pending:register` − `pending:unregister` 差集，无活性门）：死会话残留未注销的 `pending:register` 恒报 held（该会话不可归档，恢复 = 清理残留条目）。`sa-` 子代理不在 active/scanned 两源 → 不可归档且不建归档单元
 
 **归档单元状态机**（`@zhushanwen/state-machine` 声明，实现载体登记见上「状态机基建」节；表外转移一律 fail-fast）：
 
@@ -181,7 +181,7 @@ due 判定：`due := 成员非空 ∧ ∀m settled(m) ∧ ∃m: 未覆盖事实`
 ## 消息投递域
 > 机制纪律：投递规则单点在内核 `packages/session-delivery/`（条目状态机 / 判重 / 送达凭据 / `DeliveryStore` 端口，零 pi 依赖零 fs 知识），两个薄适配只做端点能力——runtime 文本投递（`packages/runtime/src/services/session/session-delivery-registry.ts`）与 pi 内通知投递（`extensions/shared/delivery-port/`）。**四态投影唯一状态机** = `@zhushanwen/session-core` facet 的 `projectDeliveryState` + `factsFrom*` 转移（`packages/session-core/src/facet/delivery-projection.ts`）：主会话 outbox 写侧与子代理 chat 承诺队列（`packages/subagent-core/src/execution/service/chat-delivery-queue.ts`）共用同一台机，`attempted` 一经 true 单调不回退（deferral/retry/resend 均保持）。统一语言词条（投递承诺 / 送达判据 / 投递记录 / 落定）见 [CONTEXT.md](CONTEXT.md)「统一投递」节。
 
-**聚合根：收件箱（Inbox）**，身份 = 目标 sessionId，职责 = 收话（受理并作出承诺）、运话（合批派发，忙则排队不打断）、对账（重启后逐条裁决，缺则补）。存储投影 = `delivery-records/` 的 per-target 分文件（聚合边界的序列化形态，不是存储决策）。投递承诺身份 = `deliveryId`，生命周期 = 五态 `queued / delivering / delivered / failed / cancelled`（`DeliveryEntryState`；状态不入盘，由投递记录行重建）。
+**聚合根：收件箱（Inbox）**，身份 = 目标 sessionId，职责 = 收话（受理并作出承诺）、运话（合批派发，忙则排队不打断）、对账（重启后逐条裁决，缺则补）。存储投影 = `delivery-records/` 的 per-target 分文件（聚合边界的序列化形态，不是存储决策）。投递承诺身份 = `deliveryId`，生命周期 = 五态 `queued / delivering / delivered / failed / cancelled`（`DeliveryEntryState`；状态不入盘，由投递记录行重建）。**与本节上方「四态投影唯一状态机」的分工**：五态是历史 `delivery-records/` 承诺记录域（`deliveryId` 通知投递语义）的概念生命周期；四态（`queued/delivering/delivered/failed`）是消息队列 / 投递条目的 wire 派生投影（内核条目两态 `pending/delivered` + outbox / 子代理 JSONL 的 attempted·lastError 事实）——两者不是同一通道，不构成两套状态机。
 
 不变量（全部可核对，违反即缺陷）：
 
