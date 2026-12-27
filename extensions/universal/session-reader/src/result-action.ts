@@ -15,9 +15,8 @@
  *     可选 limit 参数（默认 8000 字符/条，超出截断 + 提示读原文件）。
  * 定位复用既有发现机制（sa-xxx manifest 反查 / uuid 片段 / 路径），不新造目录或文件。
  */
-import type { Entry, ParseResult } from '@zhushanwen/session-core'
+import type { ParseResult } from '@zhushanwen/session-core'
 import { foldTranscript, readResultWindow } from '@zhushanwen/session-core'
-import { textBlockParts } from './core/render.js'
 import { archivedResult } from './discovery/archive-match.js'
 import type { MatchedSession } from './discovery/find.js'
 import { listRecordManifests, type RecordManifest } from './discovery/subagents.js'
@@ -45,65 +44,6 @@ export interface ResultActionDeps {
   ): Promise<ResolveResult>
   disambiguate(query: string, candidates: MatchedSession[]): ToolResult
   safeParse(fileName: string): Promise<ParseResult>
-}
-
-/**
- * 从 assistant message content 提取纯 text（text 块顺序拼接）。
- *
- * 与子代理侧 text_delta 直累积同构：同一 message 内多个 text 块无分隔拼接
- *（流式 delta 逐段 append），thinking/toolCall 块不入 record.text，此处同样排除。
- *
- * [S7 code-simplify 登记] 本变体经 E11 归一到共享核 textBlockParts（core/render.ts，
- * 块 → string[]），join 语义留在本调用点。包内完整映射（共享核 1 + 特异 3）：
- * - 共享核 textBlockParts：白名单 type==='text' 取 text；本函数（'' join）/
- *   extract.ts extractContentText（'\n' join）/ find.ts extractTextFromContent
- *   （' ' join + 空返 undefined）三个纯 text 变体均为其组合调用
- * - 特异保留 3 个（filter 集不同，不可归一）：tool-handler.ts messageReadableText
- *   （thinking/toolCall 占位）、search-across.ts searchableText（JSON 兜底）、
- *   render.ts extractText（排除法——白名单与排除法在未知 type 块上不等价）
- *
- * 本变体的 '' 无分隔拼接是 A4 取回逐字节一致锁定的硬理由（对齐 record.result 的
- * 流式 delta 无分隔累积），不可与带分隔符的变体合并——差异是行为敏感点，勿「顺手统一」。
- */
-function assistantMessageText(content: unknown): string {
-  return textBlockParts(content).join('')
-}
-
-/**
- * 从 session entries 提取最终结果正文（与完成通知 record.result 同源，A4 逐字节一致的前置）。
- *
- * 同源语义（packages/subagent-core/src/execution/persistence/subagent-execution.ts getFullText，只读参考）：
- * record.result = SubagentResult.text = getFullText(子代理) = 全部 assistant turn 文本
- * filter(非空，空白串按非空) join("\\n\\n")；pi 每 turn_end 对应一条 assistant message
- *（agent-session.js turn_end 携带 message），故文件侧重建 = 每条 assistant message 的
- * text 块顺序拼接 → 跨 message 非空过滤 join("\\n\\n")。
- *
- * 取「最后一条 user message 之后」的 assistant 文本：one-shot（单 user prompt，
- * collect:sync 的目标形态）与 join-all 逐字节一致；多轮 chatMode session 对齐
- * 「最终一轮输出」语义。
- *
- * 导出供单测白盒锁定同源重建规则（message 内 '' join / 跨 message '\n\n' join /
- * thinking 与 toolCall 排除 / 空 text 过滤 / 末 user 边界）。
- *
- * [HISTORICAL] 已弃用旧自判体（R4 已切 readResultWindow(foldTranscript(entries))——
- * 唯一实现 = session-core facet；仅作 parity 黄金参考，R6 删除）。
- */
-export function extractFinalAssistantText(entries: Entry[]): string {
-  let lastUserIdx = -1
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i]?.message?.role === 'user') {
-      lastUserIdx = i
-      break
-    }
-  }
-  const texts: string[] = []
-  for (let i = lastUserIdx + 1; i < entries.length; i++) {
-    const e = entries[i]
-    if (e?.message?.role !== 'assistant') continue
-    const text = assistantMessageText(e.message.content)
-    if (text.length > 0) texts.push(text)
-  }
-  return texts.join('\n\n')
 }
 
 /** result 单条取回结果（单条 details 与批量 details.items 共用形状）。 */
@@ -187,8 +127,8 @@ function parseResultSessionList(raw: string | undefined): string[] {
  * result：取回 subagent session 的最终结果正文（design subagent-sync-collect §3.1.3）。
  *
  * 流程：逐 id 走 resolveSessionId 三形态反查（sa-xxx manifest 精确反查 / uuid 片段 /
- * 绝对路径，multi 走既有 disambiguate）→ safeParse → extractFinalAssistantText
- *（与通知 record.result 同源）→ limit 截断。定位零新机制，不新造目录或文件。
+ * 绝对路径，multi 走既有 disambiguate）→ safeParse → readResultWindow(foldTranscript(entries))
+ *（与通知 record.result 同源，唯一实现 = session-core facet）→ limit 截断。定位零新机制，不新造目录或文件。
  *
  * content 形态：单 id = 纯正文（无包装，未截断时与 record.result 逐字节一致，A4 取回门）；
  * 批量 = 每条目 `[i/n] <原始id> (session <短id>)` 头行 + 正文，'\\n\\n---\\n\\n' join。

@@ -1,5 +1,5 @@
 /**
- * result 末 user 后窗口共享读取器（Slice A）：与旧 extractFinalAssistantText 逐字节等价。
+ * result 末 user 后窗口共享读取器（唯一实现；旧 result 提取函数 R6-1 已删）。
  *
  * 规则：找最后一条 UserMessageView（无 user 时窗口起点 = 0，与旧实现一致），其后所有
  * AssistantMessageView 的 text 块按消息内 '' 拼接、跨消息非空过滤后以 '\n\n' 连接。

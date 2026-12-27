@@ -27,7 +27,7 @@
  * 快照交 `deps.restoreDraft` 回输入框草稿（ADR-0043 Segment[] 模型）。
  *
  * 重试（§3.4 失败行；消息域收敛后口径）：重试钮入口按 failed 态派生（wire `failed` = runtime
- * 侧帧装配按条目 `lastError` 在场派生，见 session-delivery-topic `frameStateOfEntry`——前端
+ * 侧帧装配按条目 `lastError` 在场派生，见 `@zhushanwen/session-core` facet 的 `projectDeliveryState`（`session-delivery-topic` `toFrameEntry` 单点调用）——前端
  * 读派生态即读 lastError 事实，不持第二状态源）。点击 = 先 `delivery.cancel` 取回失败条目
  * 全文 + segments 快照（同时移除失败条目，防旧条目留队双投），再 `delivery.submit` 以同内容
  * 重新提交（runtime 生成新 messageId = 新消息，幂等不由前端承诺）；submit 失败时全文回草稿

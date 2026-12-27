@@ -8,7 +8,7 @@ import {
   type DeliveryHandleV2,
   type OutboxMessage,
 } from '@zhushanwen/session-delivery'
-import { frameStateOfEntry, SessionDeliveryTopic } from '../session-delivery-topic.js'
+import { SessionDeliveryTopic } from '../session-delivery-topic.js'
 import type { IMessageBus } from '../../services/message-bus/message-bus.js'
 import type { SessionDeliveryRegistry } from '../../services/session/session-delivery-registry.js'
 
@@ -38,17 +38,14 @@ function entryOf(m: OutboxMessage): DeliveryEntry {
   }
 }
 
-describe('case-a-deliv-02: 新投影 ≡ 旧 frameStateOfEntry（旧体未改）', () => {
-  it('outbox 四态逐值对拍', () => {
+describe('case-a-deliv-02 / case-r6-parity-01: 四态投影冻结字面表（旧自判投影函数 R6-1 已删）', () => {
+  it('outbox 四态冻结字面表逐值', () => {
     const fixtures: OutboxMessage[] = [
       outbox({ attempted: false }),
       outbox({ attempted: true }),
       outbox({ attempted: true, lastError: 'rejected-by-pi' }),
       outbox({ attempted: false, lastError: 'persist-failed?' }),
     ]
-    for (const m of fixtures) {
-      expect(projectDeliveryState(factsFromOutboxMessage(m))).toBe(frameStateOfEntry(entryOf(m)))
-    }
     expect(fixtures.map((m) => projectDeliveryState(factsFromOutboxMessage(m)))).toEqual([
       'queued',
       'delivering',
@@ -57,7 +54,7 @@ describe('case-a-deliv-02: 新投影 ≡ 旧 frameStateOfEntry（旧体未改）
     ])
   })
 
-  it('内核 delivered 条目对拍：旧投影 delivered', () => {
+  it('内核 delivered 条目：delivered 优先于 attempted', () => {
     const delivered: DeliveryEntry = {
       id: 'm-2',
       state: 'delivered',
@@ -68,17 +65,16 @@ describe('case-a-deliv-02: 新投影 ≡ 旧 frameStateOfEntry（旧体未改）
       updatedAt: 2,
       attempted: true,
     }
-    expect(frameStateOfEntry(delivered)).toBe('delivered')
     expect(projectDeliveryState(factsFromDeliveryEntry(delivered))).toBe('delivered')
   })
 
-  it('旧 frameStateOfEntry 语义锚定（字面表，防两侧同改自比自）', () => {
-    expect(frameStateOfEntry(entryOf(outbox({ attempted: false, lastError: 'x' })))).toBe('failed')
-    expect(frameStateOfEntry(entryOf(outbox({ attempted: true })))).toBe('delivering')
-    expect(frameStateOfEntry(entryOf(outbox({ attempted: false })))).toBe('queued')
+  it('四态字面锚定（防两侧同改自比自）', () => {
+    expect(projectDeliveryState(factsFromDeliveryEntry(entryOf(outbox({ attempted: false, lastError: 'x' }))))).toBe('failed')
+    expect(projectDeliveryState(factsFromDeliveryEntry(entryOf(outbox({ attempted: true }))))).toBe('delivering')
+    expect(projectDeliveryState(factsFromDeliveryEntry(entryOf(outbox({ attempted: false }))))).toBe('queued')
   })
 
-  it('toFrameEntry（SessionDeliveryTopic 帧装配）state ≡ 共享投影 ≡ 旧体', () => {
+  it('toFrameEntry（SessionDeliveryTopic 帧装配）state ≡ 共享投影（冻结字面表）', () => {
     const entries: DeliveryEntry[] = [
       entryOf(outbox({ attempted: false })),
       entryOf(outbox({ attempted: true })),
@@ -118,7 +114,6 @@ describe('case-a-deliv-02: 新投影 ≡ 旧 frameStateOfEntry（旧体未改）
     expect(frames).toHaveLength(1)
     const states = frames[0]!.payload.entries.map((e) => e.state)
     expect(states).toEqual(entries.map((e) => projectDeliveryState(factsFromDeliveryEntry(e))))
-    expect(states).toEqual(entries.map((e) => frameStateOfEntry(e)))
     expect(states).toEqual(['queued', 'delivering', 'failed', 'delivered'])
   })
 })

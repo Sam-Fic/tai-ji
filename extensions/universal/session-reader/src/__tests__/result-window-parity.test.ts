@@ -1,9 +1,8 @@
-/** trellis-case:case-a-result-02 */
+/** trellis-case:case-a-result-02 / case-r6-parity-02 */
 import { describe, expect, it } from 'vitest'
 import type { Entry } from '@zhushanwen/session-core'
 import { foldTranscript, readResultWindow } from '@zhushanwen/session-core'
 import { createSubagentState, rebuildResult } from '@zhushanwen/subagent-core/execution/persistence/subagent-execution.ts'
-import { extractFinalAssistantText } from '../result-action.js'
 
 function entry(id: string, role: 'user' | 'assistant', text: string): Entry {
   return {
@@ -24,17 +23,13 @@ const MULTI: Entry[] = [
   entry('a4', 'assistant', ''),
 ]
 
-describe('case-a-result-02: readResultWindow ≡ 旧 extractFinalAssistantText（旧体未改）', () => {
-  it('多轮只取末 user 后：新读取器与旧实现逐字节相等', () => {
-    const oldText = extractFinalAssistantText(MULTI)
-    const newText = readResultWindow(foldTranscript(MULTI))
-    expect(newText).toBe('第二轮回答一\n\n第二轮回答二')
-    expect(newText).toBe(oldText)
+describe('case-a-result-02 / case-r6-parity-02: readResultWindow 冻结字面表（旧 result 提取函数已删）', () => {
+  it('多轮只取末 user 后（冻结字面表逐字节）', () => {
+    expect(readResultWindow(foldTranscript(MULTI))).toBe('第二轮回答一\n\n第二轮回答二')
   })
 
-  it('单轮 fixture 与旧实现逐字节一致（空文本过滤 + \\n\\n）', () => {
+  it('单轮冻结字面表（空文本过滤 + \\n\\n 连接）', () => {
     const one: Entry[] = [entry('u1', 'user', 'q'), entry('a1', 'assistant', 'A'), entry('a2', 'assistant', ''), entry('a3', 'assistant', 'B')]
-    expect(readResultWindow(foldTranscript(one))).toBe(extractFinalAssistantText(one))
     expect(readResultWindow(foldTranscript(one))).toBe('A\n\nB')
   })
 
@@ -51,15 +46,13 @@ describe('case-a-result-02: readResultWindow ≡ 旧 extractFinalAssistantText�
     expect(readResultWindow(foldTranscript(entries))).toBe(rebuildResult(record))
   })
 
-  it('无 user 有 assistant：新读取器与旧实现逐字节一致（窗口起点 0）', () => {
+  it('无 user 有 assistant：窗口起点 0，取全部 assistant（冻结字面表）', () => {
     const noUser: Entry[] = [entry('a1', 'assistant', 'A'), entry('a2', 'assistant', 'B')]
     expect(readResultWindow(foldTranscript(noUser))).toBe('A\n\nB')
-    expect(readResultWindow(foldTranscript(noUser))).toBe(extractFinalAssistantText(noUser))
   })
 
-  it('空窗口：新读取器与旧实现均为空串', () => {
+  it('空窗口 → 空串', () => {
     const empty: Entry[] = [entry('u1', 'user', 'q')]
-    expect(extractFinalAssistantText(empty)).toBe('')
     expect(readResultWindow(foldTranscript(empty))).toBe('')
   })
 })

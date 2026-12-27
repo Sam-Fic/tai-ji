@@ -42,16 +42,6 @@ import type { SessionDeliveryRegistry } from '../services/session/session-delive
  */
 export { stripDeliveryMarkers }
 
-/**
- * 内核条目 → wire 四态派生（已弃用：[HISTORICAL] 旧自判体，仅作 R4 parity 黄金参考；
- * 生产调用点在 R4 已切 projectDeliveryState(factsFromDeliveryEntry(entry))，R6 删除）。
- */
-export function frameStateOfEntry(entry: DeliveryEntry): DeliveryFrameEntry['state'] {
-  if (entry.state === 'delivered') return 'delivered'
-  if (typeof entry.lastError === 'string' && entry.lastError !== '') return 'failed'
-  return entry.attempted === true ? 'delivering' : 'queued'
-}
-
 /** 内核投递路径 → 帧投递路径（D1；同款编译期对齐表，三值全键）。 */
 const FRAME_LANE_OF: Readonly<Record<DeliveryLane, DeliveryFrameEntry['lane']>> = {
   direct: 'direct',

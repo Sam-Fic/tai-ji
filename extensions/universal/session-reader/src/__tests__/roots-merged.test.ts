@@ -17,7 +17,7 @@ import { resolveSessionRoots, resolveStoreSubagentSessionsDir, resolveStoreSubag
 import { handleSessionRead, type SessionReadParams, type SessionReadSignals } from '../tool-handler.js'
 import { FIX_E6 } from './fixtures.js'
 import { findSessions, type SessionMetadataProvider } from '../discovery/find.js'
-import { extractFinalAssistantText } from '../result-action.js'
+import { foldTranscript, readResultWindow, type TranscriptEntryLike } from '@zhushanwen/session-core'
 import { existsSync } from 'node:fs'
 import { setPiHandle } from '@zhushanwen/pi-extension-logger'
 import { type DoctorDetails } from '../doctor.js'
@@ -1278,8 +1278,8 @@ describe("result", () => {
  * 7. 文件尚未 flush 报错（manifest 有、sessionFile 不存在——pi 延迟写入）
  *
  * 红线：vitest；fixture 全部 mkdtemp(tmpdir) 自建自删，零真实数据目录触碰。
- * extractFinalAssistantText 纯函数白盒：同源重建规则锁定（与 record.result 逐字节
- * 一致的前置，A4 取回门）。
+ * readResultWindow 纯函数白盒：同源重建规则锁定（与 record.result 逐字节
+ * 一致的前置，A4 取回门；旧 result 提取函数已随 R6-1 删除）。
  */
 
   // ---- fixture 工具（合成 subagent session，同 tool-handler.test.ts makeFixtureSubagent 结构；
@@ -1335,11 +1335,14 @@ describe("result", () => {
     return sessionFile
   }
 
-  // ---- extractFinalAssistantText 纯函数白盒（同源重建规则） ----
+  // ---- 共享 result 窗口读取器白盒（同源重建规则；旧 result 提取函数已删，R6-1） ----
 
-  describe('extractFinalAssistantText（同源语义白盒）', () => {
+  const finalText = (entries: unknown[]): string =>
+    readResultWindow(foldTranscript(entries as unknown as TranscriptEntryLike[]))
+
+  describe('readResultWindow（同源语义白盒）', () => {
     it('message 内多 text 块无分隔拼接（text_delta 直累积同构）；thinking/toolCall 排除', () => {
-      const text = extractFinalAssistantText([
+      const text = finalText([
         assistantEntry('a1', [
           { type: 'thinking', thinking: 'should not appear' },
           { type: 'text', text: 'AB' },
@@ -1351,7 +1354,7 @@ describe("result", () => {
     })
 
     it('跨 assistant message 非空过滤 join("\\n\\n")（getFullText 同构）；字符串 content 直取', () => {
-      const text = extractFinalAssistantText([
+      const text = finalText([
         assistantEntry('a1', [{ type: 'text', text: 'first' }]),
         assistantEntry('a2', []), // 空 content → 过滤
         assistantEntry('a3', 'plain string content'), // 字符串形态
@@ -1360,7 +1363,7 @@ describe("result", () => {
     })
 
     it('只取最后一条 user message 之后的 assistant 文本（多轮 session 对齐最终一轮）', () => {
-      const text = extractFinalAssistantText([
+      const text = finalText([
         assistantEntry('r1', [{ type: 'text', text: 'round one' }]),
         { type: 'message', id: 'u2', parentId: 'x', message: { role: 'user', content: [{ type: 'text', text: 'next round' }] } },
         assistantEntry('r2', [{ type: 'text', text: 'round two' }]),
@@ -1368,15 +1371,15 @@ describe("result", () => {
       expect(text).toBe('round two')
     })
 
-    it('无 user message 时计入全部 assistant（防御形态）', () => {
-      const text = extractFinalAssistantText([
+    it('无 user message 时计入全部 assistant（窗口起点 0）', () => {
+      const text = finalText([
         assistantEntry('a1', [{ type: 'text', text: 'solo' }]),
       ])
       expect(text).toBe('solo')
     })
 
     it('空 entries → 空串（空 assistant 报错路径的判定基础）', () => {
-      expect(extractFinalAssistantText([])).toBe('')
+      expect(finalText([])).toBe('')
     })
   })
 
