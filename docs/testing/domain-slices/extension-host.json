@@ -34,6 +34,7 @@
   "tests": [
     "packages/core/src/extension-host/**",
     "packages/renderer/src/__tests__/composables/useExtensionUI.test.ts",
+    "packages/runtime/src/__tests__/equivalence/slice-b-compat.test.ts",
     "packages/runtime/src/infra/installers/__tests__/installers.test.ts",
     "packages/runtime/src/services/__tests__/extension-features-settings.test.ts",
     "packages/runtime/src/services/__tests__/extension-filter-features.test.ts",

@@ -352,7 +352,7 @@ describe('ExtensionService', () => {
 
     it('infrastructure builtin 包无视 disabled 强加载', async () => {
       // pi-pending-notifications 是 infrastructure builtin（被依赖的基础包），仍无视 disabled 强加载
-      const pkgDir = join(testSettingsDir, 'npm', 'node_modules', '@zhushanwen', 'pi-pending-notifications')
+      const pkgDir = join(testSettingsDir, 'npm', 'node_modules', '@zhushanwen', 'pi-notify')
       mkdirSync(pkgDir, { recursive: true })
       writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
         name: '@zhushanwen/pi-notify',
@@ -373,7 +373,7 @@ describe('ExtensionService', () => {
 
       const paths = await service.getExtensionPaths()
       // infrastructure 包即使被 disabled 仍出现在路径中（强制加载）
-      expect(paths.some(p => p.includes('@zhushanwen') && p.includes('pi-pending-notifications'))).toBe(true)
+      expect(paths.some(p => p.includes('@zhushanwen') && p.includes('pi-notify'))).toBe(true)
     })
   })
 
