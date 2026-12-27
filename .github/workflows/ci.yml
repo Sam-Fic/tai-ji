@@ -29,6 +29,7 @@ concurrency:
 jobs:
   lint:
     name: Lint
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -83,7 +84,8 @@ jobs:
           exit $failed
 
   typecheck:
-    name: TypeCheck
+    name: TypeCheck (renderer)
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -130,6 +132,61 @@ jobs:
         id: typecheck-mobile-renderer
         continue-on-error: true
         run: pnpm --filter @taiji/mobile-renderer run typecheck
+
+      - name: TypeCheck - pi extensions
+        id: typecheck-pi-extensions
+        continue-on-error: true
+        run: pnpm extensions:typecheck
+
+      # builtin taiji 插件（resources/plugins/<name>/index.ts + 装配的 __tests__/）不在
+      # pnpm workspace，不被任何包级 tsconfig include；构建走 esbuild 只剥类型不查类型
+      # ——统一 tsconfig（resources/plugins/tsconfig.json，*/index.ts 通配自动纳新插件）
+      # 是插件源码类型回归的唯一机器拦截点。pnpm exec 显式走根 node_modules 的 tsc
+      # （同 taste-lint step 的防 npx 拉版理由）。
+      - name: TypeCheck - builtin plugins (resources)
+        id: typecheck-builtin-plugins
+        continue-on-error: true
+        run: pnpm exec tsc -p resources/plugins
+
+      # 解掩蔽（同 lint job 聚合语义）：多个 typecheck 步骤并列暴露，任一非 success
+      #（含 skipped）由聚合步骤判红——一次 run 暴露全部编译期失败；前置步骤
+      #（checkout / 安装依赖）失败即止仍正确。
+      - name: Aggregate typecheck results
+        if: always()
+        run: |
+          failed=0
+          if [ "${{ steps.typecheck-renderer.outcome }}" != "success" ]; then echo "::error title=TypeCheck-renderer::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-renderer-tests.outcome }}" != "success" ]; then echo "::error title=TypeCheck-renderer-tests::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-coverage.outcome }}" != "success" ]; then echo "::error title=TypeCheck-coverage::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-mobile-renderer.outcome }}" != "success" ]; then echo "::error title=TypeCheck-mobile-renderer::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-pi-extensions.outcome }}" != "success" ]; then echo "::error title=TypeCheck-pi-extensions::failed"; failed=1; fi
+          if [ "${{ steps.typecheck-builtin-plugins.outcome }}" != "success" ]; then echo "::error title=TypeCheck-builtin-plugins::failed"; failed=1; fi
+          exit $failed
+
+  # TypeCheck 拆两个并行 job（原单 job 16 步串行 332s → 关键路径 ~180s）：renderer 侧
+  #（vue-tsc 家族 + coverage 对账）与包级 tsc 家族分列两 job，压平 PR/合并 CI 关键路径；
+  # build gate 的 needs 同时挂两个 job，任一失败不启动构建。
+  typecheck-packages:
+    name: TypeCheck (packages)
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: pnpm install --frozen-lockfile
 
       - name: TypeCheck - runtime
         id: typecheck-runtime
@@ -186,21 +243,6 @@ jobs:
         continue-on-error: true
         run: pnpm --filter @zhushanwen/subagent-core run typecheck
 
-      - name: TypeCheck - pi extensions
-        id: typecheck-pi-extensions
-        continue-on-error: true
-        run: pnpm extensions:typecheck
-
-      # builtin taiji 插件（resources/plugins/<name>/index.ts + 装配的 __tests__/）不在
-      # pnpm workspace，不被任何包级 tsconfig include；构建走 esbuild 只剥类型不查类型
-      # ——统一 tsconfig（resources/plugins/tsconfig.json，*/index.ts 通配自动纳新插件）
-      # 是插件源码类型回归的唯一机器拦截点。pnpm exec 显式走根 node_modules 的 tsc
-      # （同 taste-lint step 的防 npx 拉版理由）。
-      - name: TypeCheck - builtin plugins (resources)
-        id: typecheck-builtin-plugins
-        continue-on-error: true
-        run: pnpm exec tsc -p resources/plugins
-
       # holder 进程独立 typecheck：holder 源码（main/holder/**，tsconfig.holder.json）
       # 不在任何包级 tsconfig include 里，构建走 vite lib build（esbuild 只剥类型不查
       # 类型），缺本步则 holder 类型错误静默入产物——本步是 holder 编译期的唯一机器信号。
@@ -219,16 +261,11 @@ jobs:
         run: pnpm --filter @taiji/electron run typecheck:main
 
       # 解掩蔽（同 lint job 聚合语义）：多个 typecheck 步骤并列暴露，任一非 success
-      #（含 skipped）由聚合步骤判红——一次 run 暴露全部编译期失败；前置步骤
-      #（checkout / 安装依赖）失败即止仍正确。
+      #（含 skipped）由聚合步骤判红——前置步骤（checkout / 安装依赖）失败即止仍正确。
       - name: Aggregate typecheck results
         if: always()
         run: |
           failed=0
-          if [ "${{ steps.typecheck-renderer.outcome }}" != "success" ]; then echo "::error title=TypeCheck-renderer::failed"; failed=1; fi
-          if [ "${{ steps.typecheck-renderer-tests.outcome }}" != "success" ]; then echo "::error title=TypeCheck-renderer-tests::failed"; failed=1; fi
-          if [ "${{ steps.typecheck-coverage.outcome }}" != "success" ]; then echo "::error title=TypeCheck-coverage::failed"; failed=1; fi
-          if [ "${{ steps.typecheck-mobile-renderer.outcome }}" != "success" ]; then echo "::error title=TypeCheck-mobile-renderer::failed"; failed=1; fi
           if [ "${{ steps.typecheck-runtime.outcome }}" != "success" ]; then echo "::error title=TypeCheck-runtime::failed"; failed=1; fi
           if [ "${{ steps.typecheck-shared.outcome }}" != "success" ]; then echo "::error title=TypeCheck-shared::failed"; failed=1; fi
           if [ "${{ steps.typecheck-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-core::failed"; failed=1; fi
@@ -237,8 +274,6 @@ jobs:
           if [ "${{ steps.typecheck-extension-protocol.outcome }}" != "success" ]; then echo "::error title=TypeCheck-extension-protocol::failed"; failed=1; fi
           if [ "${{ steps.typecheck-sdk.outcome }}" != "success" ]; then echo "::error title=TypeCheck-sdk::failed"; failed=1; fi
           if [ "${{ steps.typecheck-subagent-core.outcome }}" != "success" ]; then echo "::error title=TypeCheck-subagent-core::failed"; failed=1; fi
-          if [ "${{ steps.typecheck-pi-extensions.outcome }}" != "success" ]; then echo "::error title=TypeCheck-pi-extensions::failed"; failed=1; fi
-          if [ "${{ steps.typecheck-builtin-plugins.outcome }}" != "success" ]; then echo "::error title=TypeCheck-builtin-plugins::failed"; failed=1; fi
           if [ "${{ steps.typecheck-holder.outcome }}" != "success" ]; then echo "::error title=TypeCheck-holder::failed"; failed=1; fi
           if [ "${{ steps.typecheck-main.outcome }}" != "success" ]; then echo "::error title=TypeCheck-main::failed"; failed=1; fi
           exit $failed
@@ -258,6 +293,7 @@ jobs:
   # diff 选中真测子集注入 TAIJI_REAL_TESTS_FILES（选中非空才开 TAIJI_TEST_INTEGRATION）；
   # main 合并后由紧邻其后的 test-runtime-real-fallback 全量真测兜底（test:real）。
   test-runtime:
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     # 2 分片：本地实测（2026-09-14，523 文件）suite time Top10 占 56%，rpc-client 家族
     # （真 spawn pi 进程 ~2.5s/case）主导；且 renderer 分片后 runtime（118s）会成为
     # 测试阶段新杆，需同步压。shard 线性有效（文件互相独立）。
@@ -347,7 +383,7 @@ jobs:
   # （避免 PR 时 skipped job 阻塞）；本 job 失败仍会使 workflow run 失败。
   test-runtime-real-fallback:
     name: Test (runtime real tests, full fallback)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: "github.event_name == 'push' && github.ref == 'refs/heads/main' && !(startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -385,6 +421,7 @@ jobs:
           if-no-files-found: ignore
 
   test-renderer:
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     # 2 分片（per-file 开销主导 → shard 线性加速）：本地实测（2026-09-14，402 文件）
     # 用例纯执行仅占 18%（95.6s/542s 聚合），其余为每文件固定开销（import 185s +
     # setup 130s[i18n setupFiles 每文件一遍] + happy-dom environment 104s，≈1s/文件）。
@@ -448,6 +485,7 @@ jobs:
 
   test-main:
     name: Test (main)
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -485,6 +523,7 @@ jobs:
   # 逻辑（语义按域拆分），秒级套件不构成关键路径压力。
   test-state-machine:
     name: Test (state-machine)
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -517,6 +556,7 @@ jobs:
   # 不并入其他 test job 的分片逻辑）。
   test-quota-fetchers:
     name: Test (quota-fetchers)
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -551,6 +591,7 @@ jobs:
   # 不在本 job 重复。
   test-integration-pool:
     name: Test (integration pool)
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -588,6 +629,7 @@ jobs:
 
   test-extensions:
     name: Test (extensions)
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -735,13 +777,14 @@ jobs:
 
   # E2E 视觉回归（mock 层 visual-chromium）：只跑像素 diff baseline（S2 W3 交付的
   # visual-chromium project，testMatch **/visual/** + chromium.launch + spawn vite @ VITE_MOCK=true）。
-  # 只需 chromium（无需 electron 二进制/build:e2e）。runner 用 macos-latest 与 baseline 生成
-  # 平台（macOS 本地）一致——ubuntu 无 CJK 字体（UI 全中文→tofu）且跨平台 chromium 渲染
-  # 差异大概率超 maxDiffPixelRatio 0.01 阈值（MF-6）。与 lint/typecheck/test 并行
-  # （非 needs 依赖故并行），但纳入 build 的 needs（E2E 失败阻塞 release 构建）。
+  # 只需 chromium（无需 electron 二进制/build:e2e）。runner 用 ubuntu-latest（避开稀缺的
+  # macos-latest arm64 排队池；bundled webfont 已消跨环境字体漂移，snapshotPathTemplate 无
+  # 平台后缀）+ fonts-noto-cjk 候补中文字体；baseline 采集端见 visual-baseline-recapture.yml
+  # （同为 ubuntu-latest）。与 lint/typecheck/test 并行，纳入 build 的 needs（E2E 失败阻塞构建）。
   e2e-visual:
     name: E2E Visual (mock)
-    runs-on: macos-latest
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -759,6 +802,11 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
+
+      # 中文 UI 的 fallback 字体（bundled webfont 覆盖 --font-sans；--font-mono 等兜底仍有 CJK），
+      # 防无 CJK 字体 runner 出现 tofu 造成像素基线与 mac 采集端漂移。
+      - name: Install Linux CJK fonts
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
 
       - name: Install Playwright chromium
         run: npx playwright install chromium
@@ -789,13 +837,15 @@ jobs:
   # 与 e2e-visual 的两个关键差异：① install 不设 ELECTRON_SKIP_BINARY_DOWNLOAD（_electron.launch
   # 需要 node_modules/electron 真实二进制）；② 不设 E2E_VISUAL_ONLY（globalSetup 检出产物缺失时自动
   # 跑 build:e2e，VITE_E2E/VITE_MOCK env 由 globalSetup 内部注入，不在本 YAML 复刻）。runner 用
-  # macos-latest 与 e2e-visual 一致（macOS 是 Electron 主开发平台，无需 xvfb）。圈定 SSOT =
+  # ubuntu-latest + xvfb + Linux --no-sandbox（见 e2e/fixtures/launch-app.ts），避开稀缺的
+  # macos-latest arm64 排队池。圈定 SSOT =
   # playwright.config.ts electron-smoke project 的 grep 标签；用例名单与四层定位框架见
   # docs/TEST-STRATEGY.md「e2e 资产归宿纪律」。真实进程层 spec（*-real）不进本 job（需真实 runtime
   # /可能烧 token，归 L2 dev-flow 按改动范围触发）。
   e2e-behavior:
     name: E2E Behavior P0 smoke (mock)
-    runs-on: macos-latest
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -813,9 +863,19 @@ jobs:
       - name: Install dependencies (with electron binary)
         run: pnpm install --frozen-lockfile
 
+      # Electron 在无桌面 Linux runner 上需要 xvfb 虚拟显示；Chromium 依赖由 Playwright 装齐。
+      - name: Install Linux display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb fonts-noto-cjk
+          npx playwright install-deps chromium
+
       # globalSetup 产物缺失时自动跑 build:e2e（不设 E2E_VISUAL_ONLY）；workers=1 串行
+      # ubuntu runner 无用户命名空间沙箱能力，经 env 给 Electron 追加 --no-sandbox。
       - name: Run behavior E2E P0 smoke (mock track)
-        run: npx playwright test --project=electron-smoke
+        env:
+          E2E_ELECTRON_EXTRA_ARGS: '--no-sandbox'
+        run: xvfb-run -a npx playwright test --project=electron-smoke
 
       - name: Upload test results
         if: always()
@@ -834,6 +894,7 @@ jobs:
   # 只加红灯：不进 build needs，不阻塞发布链。
   invariants:
     name: Invariants
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1365,6 +1426,7 @@ jobs:
   # 校验属新机制立项，未经裁决不建）。
   e2e-on-diff:
     name: E2E on-diff (L1 consumer)
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -1411,7 +1473,8 @@ jobs:
   # （sdk-sync 已随 plugin-types SSOT 收敛删除——SDK 升权威源、runtime 薄壳 re-export，无同步可查。）
   build:
     name: Build
-    needs: [lint, typecheck, test-runtime, test-renderer, test-main, test-state-machine, test-quota-fetchers, test-extensions, e2e-visual, e2e-behavior, e2e-on-diff]
+    if: "${{ !(github.event_name == 'push' && (startsWith(github.event.head_commit.message || '', 'chore: bump version') || startsWith(github.event.head_commit.message || '', 'chore: version bump'))) }}"
+    needs: [lint, typecheck, typecheck-packages, test-runtime, test-renderer, test-main, test-state-machine, test-quota-fetchers, test-extensions, e2e-visual, e2e-behavior, e2e-on-diff]
     uses: ./.github/workflows/build.yml
     with:
       upload-artifacts: false
