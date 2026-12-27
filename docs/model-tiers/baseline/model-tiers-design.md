@@ -17,7 +17,7 @@
 |---|---|---|
 | 工具参数 | `extensions/universal/subagent-workflow/src/interface/tool/subagent-tool-schema.ts`（`subagent_start` / `subagent_set_model`）、`.../workflow/tools.ts`（`workflow_run` / `workflow_control`）、`extensions/universal/session/src/manager/index.ts`（`create_managed_session` / `set_session_model`） | `model` string，`thinkingLevel` 枚举 |
 | 模型解析咽喉 | `packages/subagent-core/src/execution/assembly/model-resolver.ts` `resolveModel`（四层：userOverride > paramOverride > agentConfig > ctxModel）+ `model-config-service.ts`（持 `sessionId`） | 四象限规则；档位不可用钳到同模型最高可用档 |
-| 校验 | `packages/subagent-core/src/shared/model-catalog.ts` `assertModelInCatalog`、`workflow/domain/model-resolve.ts` + `workflow/application/workflow-service.ts`、`session-manager/src/model-param.ts` | 全等 catalog 命中，假定 `provider/modelId` |
+| 校验 | `packages/subagent-core/src/shared/model-catalog.ts` `assertModelInCatalog`、`workflow/domain/model-resolve.ts` + `workflow/application/workflow-service.ts`、`extensions/universal/session/src/manager/model-param.ts` | 全等 catalog 命中，假定 `provider/modelId` |
 | 执行 | `packages/pi-subagent-cli/src/spawn-runner.ts` → `spawn-args.ts` 拼 `--model provider/id[:level]`；zcode 经 `model-ref-translation.ts` | 引擎只认具体模型 |
 | 系统提示注入 | `extensions/taiji/system-prompt/src/index.ts:468` `before_agent_start`（每 run 读盘拼 base → global → capability → append） | 注入通道 = `before_agent_start` 返回 `systemPrompt` 字符串链式累加 |
 | 动态清单范式 | `extensions/universal/subagent-workflow/src/injectors/model-list-injector.ts`（`<available_provider_models>`，每 run 从 `ctx.modelRegistry.getAvailable()` 实时渲染 + `getScopedModels()` 过滤）、`resource-list-injector.ts:257-308`（subagents/workflows 为 session_start 缓存） | 实时 vs 缓存的两种刷新语义都有现成样板；本功能选**每 run 实时**（同 model-list-injector） |
