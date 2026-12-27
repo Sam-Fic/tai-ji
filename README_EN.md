@@ -205,7 +205,6 @@ The following 18 extensions are usable standalone outside taiji (all published t
 | [`pi-notify`](extensions/universal/notify/README.md) | Async claim ledger + unified delivery port (pending_notifications / collect_results + delivery-port) |
 | [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | Bash tool enhancement |
 | [`pi-plan`](extensions/universal/plan/README.md) | Lightweight plan mode |
-| [`pi-cache-probe`](extensions/universal/cache-probe/README.md) | Cache prefix fingerprint collection |
 | [`pi-provider-live-sync`](extensions/universal/provider-live-sync/README.md) | Provider config real-time sync |
 | [`pi-network-proxy`](extensions/universal/network-proxy/README.md) | LLM network proxy (per-hostname traffic splitting + request counters) |
 | [`pi-retry-rules`](extensions/universal/retry-rules/README.md) | LLM retryable-error rules (auto-retry for provider throttling errors) |

@@ -19,8 +19,8 @@ dev-link 本地源码（live edit，推荐日常使用）：
 
 ```bash
 # 见 .agents/skills/dev-link/；或直接用 pi 指定入口
-pi --extension <repo>/extensions/universal/cache-probe/index.ts "<prompt>"
-pi --continue --extension <repo>/extensions/universal/cache-probe/index.ts "<prompt>"
+pi --extension <repo>/scripts/perf-probes/cache-probe/index.ts "<prompt>"
+pi --continue --extension <repo>/scripts/perf-probes/cache-probe/index.ts "<prompt>"
 ```
 
 探针经 `--extension` 加载位于 extension 链头（pi 固定顺序），但 spFull/toolsSent 从 `before_provider_request` 的最终请求体提取，是 LLM 实际收到的前缀，不受链位置影响。
@@ -29,7 +29,7 @@ pi --continue --extension <repo>/extensions/universal/cache-probe/index.ts "<pro
 
 ```bash
 # pi CLI 会话 + taiji runtime 会话（<dataDir>/agent/sessions，getSessionsDir 口径）
-python3 extensions/universal/cache-probe/analyze.py ~/.pi/agent/sessions ~/.taiji/agent/sessions
+python3 scripts/perf-probes/cache-probe/analyze.py ~/.pi/agent/sessions ~/.taiji/agent/sessions
 # 可选 --since YYYY-MM-DD：只分析 mtime 在该日期之后的 session
 ```
 
@@ -46,6 +46,6 @@ python3 extensions/universal/cache-probe/analyze.py ~/.pi/agent/sessions ~/.taij
 
 ## 日常维护
 
-- 校验：`cd extensions/universal/cache-probe && pnpm typecheck && pnpm test`（或仓库级 `pnpm extensions:typecheck && pnpm extensions:test`）
+- 校验：`cd scripts/perf-probes/cache-probe && pnpm typecheck && pnpm test`（或仓库级 `pnpm extensions:typecheck && pnpm extensions:test`）
 - 每日检查：跑一次 analyze.py，确认 `sessions_with_probe` 增长、`error entries` 为 0 或已知原因
 - 归因矩阵内有效 turn（analyze.py 第 3 部分 core 过滤：排除间隔>30min、模型切换、探针未覆盖的 turn）满 200 后，analyze.py 第 5 部分给出快照方案 GO/NO-GO 倾向

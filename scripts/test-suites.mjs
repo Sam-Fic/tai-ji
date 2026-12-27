@@ -118,6 +118,7 @@ const SCRIPTS_GUARD_FILES = [
   // 集合顺序无关绿；--root fixture；ci.yml scripts guards run 行需同步追加本文件）
   'scripts/__tests__/check-log-level-ssot.test.mjs',
   'scripts/__tests__/check-extension-features.test.mjs',
+  'scripts/__tests__/cache-probe.test.mjs',
 ]
 
 /**

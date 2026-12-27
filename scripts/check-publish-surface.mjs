@@ -88,7 +88,6 @@ const PUBLISHED_REGISTRY_PACKAGES = new Set([
   // extensions/universal 组（16）
   '@zhushanwen/pi-ask-user',
   '@zhushanwen/pi-base-tool-enhance',
-  '@zhushanwen/pi-cache-probe',
   '@zhushanwen/pi-goal',
   '@zhushanwen/pi-notify',
   '@zhushanwen/pi-permission',

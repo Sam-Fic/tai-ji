@@ -503,7 +503,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-cache-probe',
+    owner: 'scripts/perf-probes/cache-probe',
     trigger: '前缀指纹采集',
   },
   {

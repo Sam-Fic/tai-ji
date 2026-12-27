@@ -23,7 +23,10 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+/** 错误消息归一（探针自包含：脱离 workspace 包解析，W2 移出 extensions 后内联，语义同 pi-ext-kit/guards）。 */
+function toErrorMessage(e: unknown): string {
+	return e instanceof Error ? e.message : String(e);
+}
 
 import {
 	buildProbeEntry,

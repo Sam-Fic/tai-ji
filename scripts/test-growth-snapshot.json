@@ -181,14 +181,6 @@
       },
       "measuredAt": "2026-12-10T16:19:30.790Z"
     },
-    "extensions/universal/cache-probe": {
-      "files": 2,
-      "cpuSeconds": {
-        "median": 0.88,
-        "range": 0.02
-      },
-      "measuredAt": "2026-12-08T01:24:32.542Z"
-    },
     "extensions/universal/goal": {
       "files": 26,
       "cpuSeconds": {

@@ -6702,6 +6702,10 @@
       "layer": "L3",
       "assets": [
         {
+          "kind": "spec",
+          "ref": "scripts/__tests__/cache-probe.test.mjs"
+        },
+        {
           "kind": "harness",
           "ref": "scripts/perf-probes/lib/harness.mjs"
         },
@@ -10274,8 +10278,6 @@
         "extensions/universal/ask-user/vitest.config.ts",
         "extensions/universal/base-tool-enhance/package.json",
         "extensions/universal/base-tool-enhance/vitest.config.ts",
-        "extensions/universal/cache-probe/package.json",
-        "extensions/universal/cache-probe/vitest.config.ts",
         "extensions/universal/goal/package.json",
         "extensions/universal/goal/vitest.config.ts",
         "extensions/universal/network-proxy/package.json",

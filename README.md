@@ -205,7 +205,6 @@ taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](e
 | [`pi-notify`](extensions/universal/notify/README.md) | 异步债权账本 + 统一投递端口（pending_notifications / collect_results + delivery-port） |
 | [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | bash 工具增强 |
 | [`pi-plan`](extensions/universal/plan/README.md) | 轻量 plan 模式 |
-| [`pi-cache-probe`](extensions/universal/cache-probe/README.md) | 缓存前缀指纹采集 |
 | [`pi-provider-live-sync`](extensions/universal/provider-live-sync/README.md) | Provider 配置实时同步 |
 | [`pi-network-proxy`](extensions/universal/network-proxy/README.md) | LLM 网络代理（按域名分流 + 请求计数） |
 | [`pi-retry-rules`](extensions/universal/retry-rules/README.md) | LLM 可重试错误规则（provider 限流类错误自动重试） |

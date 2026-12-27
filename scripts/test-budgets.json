@@ -220,14 +220,6 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/cache-probe",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "extensions/universal/goal",
         "metric": "cpu-seconds",
         "tier": "coverage",

@@ -242,17 +242,6 @@
       ]
     },
     {
-      "name": "@zhushanwen/pi-cache-probe",
-      "directory": "extensions/universal/cache-probe",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage/isRecord（src/index.ts、src/fingerprint.ts top-level import，ext-simplify-18 D1/D2 采用批），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
       "name": "@zhushanwen/pi-system-prompt",
       "directory": "extensions/taiji/system-prompt",
       "dependsOn": [

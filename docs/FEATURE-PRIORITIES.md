@@ -101,7 +101,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 
 | 模块 | 关键用例组 | 受影响人群 |
 |------|-----------|-----------|
-| cache-probe | 前缀指纹采集、analyze.py 归因 | 缓存分析用户 |
+| cache-probe（scripts/perf-probes/cache-probe，非扩展包） | 前缀指纹采集、analyze.py 归因 | 缓存分析用户 |
 | goal | 目标管理 | goal 用户 |
 | scheduler | 定时调度 | 定时任务用户 |
 | session-manager | agent-managed session 8 工具 | 高级编排用户（**调度模式内置预设的工具范围承载**——8 工具全部列入该预设 allowlist，含 archive_session / delete_session，裁决见 ADR-0136 补记；调度模式不可用时仅该模式降级，8 工具本身仍属高级编排，判例 #8） |
@@ -142,7 +142,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | pi-wool-qoder（@zhushanwen/pi-wool-qoder） | universal | P2 | 羊毛 provider Qoder 家族（非 builtin，npm 按需安装）；挂掉 = IDE 额度接入面失效，对话主链路完整可用（§4 羊毛 provider 行） |
 | pi-wool-trae（@zhushanwen/pi-wool-trae） | universal | P2 | 羊毛 provider Trae 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
 | pi-wool-workbuddy（@zhushanwen/pi-wool-workbuddy） | universal | P2 | 羊毛 provider WorkBuddy 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
-| cache-probe | universal | P3 | 特定人群 |
+| cache-probe（scripts/perf-probes，非扩展包） | — | P3 | 特定人群 |
 | goal | universal | P3 | 特定人群 |
 | rename-session | universal | P3 | 低频有手动路径 |
 | scheduler | universal | P3 | 特定人群 |

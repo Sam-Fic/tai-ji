@@ -10,7 +10,10 @@
 
 import { createHash } from "node:crypto";
 
-import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
+/** 判断 value 是否为非 null、非数组的 object（探针自包含：脱离 workspace 包解析，W2 移出 extensions 后内联）。 */
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /** 指纹 hash 长度（hex 字符数）。 */
 const HASH_LEN = 16;
