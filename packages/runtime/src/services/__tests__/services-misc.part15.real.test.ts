@@ -959,6 +959,7 @@ describe('不变量 11：唯一入口（图元素增删改 / 状态转移 / 评�
       'mutateTransform',
       'persistEvents',
       'readState',
+      'releaseMutateChain',
       'replayEvent',
       'snapshotPath',
       'unbindSession',
@@ -2003,6 +2004,80 @@ describe('canvas-persistence', () => {
         expect(existsSync(join(artifactsRootOf(h.dir), 'canvas'))).toBe(false)
       } finally {
         h.dispose()
+      }
+    })
+
+    it('并发回归：export 发布挂起期间同画布 mutate 排队等待，内存态/快照/事件流重放一致', async () => {
+      const dir = makeTmpCanvasDir()
+      let releasePublish!: () => void
+      const gate = new Promise<void>((resolve) => { releasePublish = resolve })
+      const basePublisher = makeArtifactPublisher(dir)
+      const svc = new CanvasService({
+        dataDir: dir,
+        publishArtifact: async (input) => {
+          await gate
+          return basePublisher(input)
+        },
+      })
+      try {
+        const conv = await buildConvergedCanvas(svc, await createCanvas(svc))
+        const eventsPath = join(canvasesRootOf(dir), conv.canvasId, 'events.jsonl')
+        const lineCount = (): number => readFileSync(eventsPath, 'utf-8').split('\n').filter((l) => l.trim() !== '').length
+        let pad = 0
+        while (lineCount() < 40) {
+          await expectOk(svc.mutate({
+            action: 'comment',
+            params: { canvasId: conv.canvasId, anchorId: conv.rootId, text: `pad-${++pad}` },
+          }, 'user', SID))
+        }
+        // 填充评论后发起审查清空待重审路径，再重新收敛确认
+        await expectOk(svc.mutate({ action: 'review-request', params: { canvasId: conv.canvasId } }, 'agent', SID))
+        await expectOk(svc.mutate({ action: 'converge-check', params: { canvasId: conv.canvasId } }, 'user', SID))
+        // 逐条响应待响应评论（每次恰 1 事件且不脏化收敛）把事件流精确垫到 seq=49
+        const pending = svc.readState(conv.canvasId, SID).comments.filter((c) => c.status === 'pending')
+        for (const c of pending) {
+          if (lineCount() >= 49) break
+          await expectOk(svc.mutate({
+            action: 'comment-respond',
+            params: { canvasId: conv.canvasId, commentId: c.id, disposition: 'adopted', note: 'pad-ack' },
+          }, 'agent', SID))
+        }
+        expect(lineCount()).toBe(49)
+        // export 先入链并卡在 publish await（将跨过 seq=50 触发快照落盘）
+        const exportPromise = svc.mutate({
+          action: 'export',
+          params: { canvasId: conv.canvasId, target: { target: 'planning-doc' } },
+        }, 'user', SID)
+        let commentSettled = false
+        const commentPromise = svc.mutate({
+          action: 'comment',
+          params: { canvasId: conv.canvasId, anchorId: conv.rootId, text: '并发评论' },
+        }, 'user', SID).then((reply) => {
+          commentSettled = true
+          return reply
+        })
+        await Promise.resolve()
+        await Promise.resolve()
+        await Promise.resolve()
+        // 链式串行：export 未提交前，后续同画布 mutate 不得越过
+        expect(commentSettled).toBe(false)
+        releasePublish()
+        const [exportReply, commentReply] = await Promise.all([exportPromise, commentPromise])
+        expect(exportReply.ok).toBe(true)
+        expect(commentReply.ok).toBe(true)
+        // 内存态包含并发评论（无丢失）
+        const memState = svc.readState(conv.canvasId, SID)
+        expect(memState.comments.some((c) => c.text === '并发评论')).toBe(true)
+        // 新实例从磁盘重建（快照 + 增量事件重放）与内存态逐字段一致（快照未被过期 state 污染）
+        const reborn = new CanvasService({ dataDir: dir })
+        try {
+          expect(reborn.readState(conv.canvasId, SID)).toEqual(memState)
+        } finally {
+          reborn.dispose()
+        }
+      } finally {
+        svc.dispose()
+        removeDir(dir)
       }
     })
 

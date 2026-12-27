@@ -9,8 +9,9 @@
  * 职责与边界：
  * - mutate 唯一入口：actor 权限矩阵校验（契约 isActionAllowed，表外组合 fail-fast）+
  *   归属校验（非 owner → forbidden）+ 领域应用（canvas-domain.ts 同步纯函数）——
- *   「校验 + 内存应用」在同一同步段内完成（零 await），落盘与广播后置；批量 grow 的
- *   原子事务由 domain 副本应用承载。
+ *   同一画布的 mutate 经 per-canvas Promise 串行链顺序执行（事件驱动、零时间窗）：
+ *   export 的产物发布 await 也在链内，后续同画布 mutate 排队等其提交点后再基于最新
+ *   状态应用，避免过期 state 写回内存/快照；批量 grow 的原子事务由 domain 副本应用承载。
  * - 落盘：<root>/<ownerSessionId>/canvases/<canvasId>/ 下 events.jsonl（唯一持久权威，
  *   append-only 领域事件流，内容与格式不随布局反转变化只挪位置）+ canvas.json（加速
  *   快照，atomicWrite）。导出产物经 ArtifactRepository 发布到会话 artifacts 树
@@ -150,6 +151,8 @@ export class CanvasService {
   private readonly owners = new Map<string, string>()
   /** per-canvas 事件流末序号（append 编号基準）。 */
   private readonly lastSeq = new Map<string, number>()
+  /** per-canvas mutate 串行链（Promise 链，事件驱动零时间窗；键 = canvasId）。 */
+  private readonly mutateChains = new Map<string, Promise<unknown>>()
 
   constructor(deps: CanvasServiceDeps = {}) {
     this.dataDir = deps.dataDir ?? getDataDir()
@@ -194,8 +197,9 @@ export class CanvasService {
   }
 
   /**
-   * 聚合根唯一写入入口。同步方法（同步段纪律：矩阵校验 + 归属校验 + 领域应用 + 落盘 +
-   * 广播全在同步段内，零 await——「单进程串行化」由单线程同步执行构造性保证）。
+   * 聚合根唯一写入入口（async）。同一画布的 mutate 经 per-canvas Promise 串行链执行
+   * （键 = canvasId；链上前序完成才进入下一段，export 的 publish await 在链内——
+   * 后续 mutate 不会跨过它，恢复后读到的总是最新 state）；create 生成新 id 无需串行。
    * sessionId = 请求会话（归属写面：create 落 owner、transform 校验归属）。
    * 领域拒绝（不变量 / 状态机 / 矩阵 / 寻址 / 归属）→ reply 失败腿；基础设施失败
    * （磁盘 IO）→ throw。
@@ -217,7 +221,19 @@ export class CanvasService {
       return this.mutateCreate(request.params, actor, sessionId)
     }
     // TS 判别联合收窄：排除 read / list / create 后 = CanvasTransformRequest（13 个 action）。
-    return this.mutateTransform(request, actor, sessionId)
+    const canvasId = request.params.canvasId
+    const prev = this.mutateChains.get(canvasId) ?? Promise.resolve()
+    const run = prev.catch(() => undefined).then(() => this.mutateTransform(request, actor, sessionId))
+    this.mutateChains.set(canvasId, run)
+    void run.then(
+      () => this.releaseMutateChain(canvasId, run),
+      () => this.releaseMutateChain(canvasId, run),
+    )
+    return run
+  }
+
+  private releaseMutateChain(canvasId: string, run: Promise<unknown>): void {
+    if (this.mutateChains.get(canvasId) === run) this.mutateChains.delete(canvasId)
   }
 
   private mutateCreate(params: CanvasCreateParams, actor: CanvasActor, ownerSessionId: string): CanvasMutateResult {
