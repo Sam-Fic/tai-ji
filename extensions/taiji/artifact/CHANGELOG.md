@@ -1,5 +1,11 @@
 # @zhushanwen/pi-artifact
 
+## 0.2.1
+
+### Patch Changes
+
+- e606d75e52: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.0.0 → @zhushanwen/extension-protocol@3.1.0)
+
 ## 0.2.0
 
 ### Minor Changes

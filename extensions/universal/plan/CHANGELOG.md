@@ -1,5 +1,11 @@
 # @zhushanwen/pi-plan
 
+## 1.4.5
+
+### Patch Changes
+
+- e606d75e52: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.0.0 → @zhushanwen/extension-protocol@3.1.0, @zhushanwen/pi-goal@0.18.5 → @zhushanwen/pi-goal@0.18.6)
+
 ## 1.4.4
 
 ### Patch Changes

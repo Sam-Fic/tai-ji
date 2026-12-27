@@ -1,3 +1,4 @@
+/** @real-impl src/transport/settings-message-handler.ts, src/services/plugin-service/handler-registry.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/pi-settings-store.ts, src/infra/model-connection-tester.ts */
 /**
  * transport 合并目标 part 2/7（gated 真实进程层 / 真实 IO；源：test/domains-bundle.test.ts 的
  * handler-registry 节 + settings-message-handler 节）。

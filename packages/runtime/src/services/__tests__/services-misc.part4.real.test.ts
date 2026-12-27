@@ -1,3 +1,4 @@
+/** @real-impl src/infra/pi/discovery-store.ts, src/infra/pi/pi-provider-store.ts, src/infra/pi/pi-settings-store.ts */
 import { readDiscovery, setDiscoveryPath } from '../../infra/pi/discovery-store.js';
 import { getSkillPaths, migrateSettingsSkillsToDiscovery, setSkillPaths } from '../../infra/pi/pi-provider-store.js';
 import { readSettings, setSettingsPath } from '../../infra/pi/pi-settings-store.js';

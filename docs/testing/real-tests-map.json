@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-26T13:15:40.996Z",
+  "generatedAt": "2026-12-26T16:37:05.770Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -667,6 +667,12 @@
       ]
     },
     {
+      "testFile": "packages/runtime/src/services/__tests__/quota-model.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/model-connection-tester.ts"
+      ]
+    },
+    {
       "testFile": "packages/runtime/src/services/__tests__/quota-usage.part2.real.test.ts",
       "impl": [
         "packages/runtime/src/infra/logger.ts",
@@ -842,6 +848,14 @@
       ]
     },
     {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part4.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/discovery-store.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts"
+      ]
+    },
+    {
       "testFile": "packages/runtime/src/services/__tests__/services-misc.part5.real.test.ts",
       "impl": [
         "packages/runtime/src/services/workspace/recent-workspaces-store.ts",
@@ -854,6 +868,12 @@
         "packages/runtime/src/infra/pi/pi-paths.ts",
         "packages/runtime/src/services/network-proxy-config.ts",
         "packages/runtime/src/utils/fs-utils.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/__tests__/services-misc.part7.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/network-proxy-config.ts"
       ]
     },
     {
@@ -1106,6 +1126,18 @@
         "packages/runtime/src/services/remote-config/remote-provider-sync.ts",
         "packages/runtime/src/services/remote-config/remote-provider-templates.ts",
         "packages/runtime/src/services/remote-config/remote-retry-rules.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/prompt-template.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/prompt-template.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-delivery.outbox.real.test.ts",
+      "impl": [
+        "packages/runtime/src/services/session/outbox-store.ts"
       ]
     },
     {
@@ -1644,9 +1676,26 @@
       ]
     },
     {
+      "testFile": "packages/runtime/src/services/workflow-next/__tests__/workflow-next.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/workflow-next/action-reply-io.ts",
+        "packages/runtime/src/infra/workflow-next/projection-io.ts"
+      ]
+    },
+    {
       "testFile": "packages/runtime/src/transport/__tests__/handler-settings.real.test.ts",
       "impl": [
         "packages/runtime/src/transport/connection-manager.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/transport/__tests__/transport.part2.real.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/model-connection-tester.ts",
+        "packages/runtime/src/infra/pi/pi-provider-store.ts",
+        "packages/runtime/src/infra/pi/pi-settings-store.ts",
+        "packages/runtime/src/services/plugin-service/handler-registry.ts",
+        "packages/runtime/src/transport/settings-message-handler.ts"
       ]
     },
     {
