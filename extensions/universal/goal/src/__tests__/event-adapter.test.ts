@@ -422,8 +422,9 @@ describe("handleBeforeAgentStart", () => {
 		expect(all.filter((c) => c.kind === "setStatus" && c.key === "goal")).toHaveLength(1);
 	});
 
-	// ADR-002 context usage 提示（CONTEXT_USAGE_RATIO_LIMIT=0.85，保持 active）
-	it("context 使用率 > 85% → 保持 active + 注入 wrap-up 指令", async () => {
+	// [W3 行为修] 0.85 wrap-up 分支已删：窗口占用治理归 pi-smart-context；高压轮仍注入
+	// 正常 goal-context（原分支提前 return 会挤掉当轮 objective/criteria 注入）
+	it("context 使用率 > 85% → 仍注入正常 goal-context（不再有 goal-context-exceeded 分支）", async () => {
 		const { pi } = makeFakePi();
 		const { ctx } = makeFakeCtx({ contextUsage: { tokens: 9000, contextWindow: 10000 } }); // 90% > 85%
 		const session = createGoalSession();
@@ -431,8 +432,7 @@ describe("handleBeforeAgentStart", () => {
 
 		const result = await handleBeforeAgentStart(pi, session, ctx);
 
-		expect(result!.message.customType).toBe("goal-context-exceeded");
-		// ADR-002：goal 保持 active（不转 paused）
+		expect(result!.message.customType).toBe("goal-context");
 		expect(session.state!.status).toBe("active");
 	});
 

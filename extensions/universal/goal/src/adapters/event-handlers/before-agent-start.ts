@@ -1,13 +1,17 @@
 /**
- * 事件 5: before_agent_start（context wrap-up + injection）。
+ * 事件 5: before_agent_start（context injection）。
  *
  * FR-8.6。返回 message（注入到 LLM context）或 undefined（无注入）。
  *
  * 分支顺序：
  * 1. 终态：折叠 status bar（显示终态单行），清 widget——终态 goal 保留到用户
  *    /goal clear（不按轮数自动清理）
- * 2. ADR-002：Context 使用率 > 85% → 保持 active + 注入 wrap-up 指令
- * 3. 正常：注入 contextInjectionPrompt
+ * 2. 正常：注入 contextInjectionPrompt
+ *
+ * 窗口占用治理（0.85 wrap-up）已删：上下文窗口占用归 pi-smart-context（阈值提醒 +
+ * 后台自动压缩），goal 只管成本预算（tokenBudget）；原分支在高压轮提前 return 挤掉了
+ * 当轮 goal-context 注入，且与 smart-context 的提醒/压缩策略冲突。历史 JSONL 里的
+ * goal-context-exceeded 消息仍由 index.ts 的 renderer 渲染。
  *
  * 无 ESC 检查（before_agent_start 是 agent 开始前的信号，此时无 aborted 可能）。
  *
@@ -18,7 +22,6 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { CONTEXT_USAGE_RATIO_LIMIT } from "../../constants";
 import { isActiveStatus, isTerminalStatus } from "../../engine/goal";
 import { contextInjectionPrompt } from "../../projection/prompts";
 import { renderTerminalStatusLine } from "../../projection/widget";
@@ -55,10 +58,6 @@ export async function handleBeforeAgentStart(
 	}
 	if (!isActiveStatus(session.state.status)) return;
 
-	// Context 使用率检查（ADR-002：保持 active，仅注入提示）
-	const ctxResult = checkContextUsage(ctx);
-	if (ctxResult) return ctxResult;
-
 	// 正常 context injection（精简版，≤600 chars）。
 	// plan 引导 / 详尽审计（intent≠evidence、预算耗尽≠完成、Fidelity）收敛到 continuationPrompt。
 	// pending 感知由 LLM 自行调 pending_notifications tool（mandatory）查询当前活跃异步操作，
@@ -86,34 +85,4 @@ function handleTerminalStateBeforeAgent(
 	const statusText = renderTerminalStatusLine(state, buildPorts(pi, ctx).ui.theme);
 	if (statusText && ctx.hasUI) ctx.ui.setStatus("goal", statusText);
 	if (ctx.hasUI) ctx.ui.setWidget("goal", undefined);
-}
-
-/**
- * ADR-002 context usage 提示：getContextUsage 超过 CONTEXT_USAGE_RATIO_LIMIT(0.85)
- * → goal **保持 active**（不转 paused），仅注入 wrap-up 指令让 AI 自行 complete/cancel。
- * 不做状态变更、不 persist、不 tick（资源保护通过"提示"而非"状态机"实现）。
- */
-function checkContextUsage(
-	ctx: ExtensionContext,
-): BeforeAgentStartResult | undefined {
-	const usage = ctx.getContextUsage();
-	if (
-		usage &&
-		usage.contextWindow > 0 &&
-		(usage.tokens ?? 0) / usage.contextWindow > CONTEXT_USAGE_RATIO_LIMIT
-	) {
-		return {
-			message: {
-				customType: "goal-context-exceeded",
-				content:
-					"[GOAL — context space low, must wrap up now]\n" +
-					"1. Check remaining work and verify what is genuinely completed\n" +
-					"2. Only report completion for work backed by concrete evidence\n" +
-					"3. Summarize current progress and remaining work\n" +
-					"Do not start new work.",
-				display: false,
-			},
-		};
-	}
-	return undefined;
 }
