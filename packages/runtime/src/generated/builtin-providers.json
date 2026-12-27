@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-27T11:51:51.987Z",
+  "generatedAt": "2026-12-27T17:49:52.041Z",
   "piAiVersion": "1.8.0",
   "catalogGeneratedAt": 1796300214054,
   "providerCount": 44,
@@ -49927,7 +49927,7 @@
             ]
           },
           "contextWindow": 1000000,
-          "maxTokens": 128000,
+          "maxTokens": 32000,
           "thinkingLevelMap": {
             "off": "off",
             "minimal": "minimal",
@@ -50205,7 +50205,7 @@
             ]
           },
           "contextWindow": 1050000,
-          "maxTokens": 128000,
+          "maxTokens": 32000,
           "thinkingLevelMap": {
             "off": "off",
             "minimal": "minimal",
