@@ -1,5 +1,5 @@
 // 测试框架：vitest
-// 运行命令：pnpm -C extensions/universal/pending-notifications test
+// 运行命令：pnpm -C extensions/universal/notify test
 //
 // collect_results 工具单测（result-collect 设计 §3.1③ 工具面；设计 §5 拆分依据：
 // 工具面独立可测——mock port 句柄）。
