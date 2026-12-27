@@ -588,15 +588,19 @@ export class ExtensionService {
    */
   private async migrateLegacyDisabledKeys(present: ReadonlySet<string>): Promise<void> {
     const current = this.extSettings.getDisabled()
-    const { next, changed } = migrateDisabledKeys(current, present)
+    const featureDeclared = (pkg: string, feature: string): boolean =>
+      extensionFeatureDeclarationsOf(pkg).some((d) => d.id === feature)
+    const { next, changed } = migrateDisabledKeys(current, present, featureDeclared)
     if (!changed) return
     const nextSet = new Set(next)
     const currentSet = new Set(current)
-    for (const key of current) {
-      if (!nextSet.has(key)) await this.extSettings.setEnabled(key, true)
-    }
+    // 先加新键、后删旧键（失败窗口仍保持禁用 = fail-closed：中途失败最多短暂留两份禁用
+    // 记录，下次 toggle 幂等收敛；反过来「先删后加」中途失败会丢禁用事实 → fail-open）。
     for (const key of next) {
       if (!currentSet.has(key)) await this.extSettings.setEnabled(key, false)
+    }
+    for (const key of current) {
+      if (!nextSet.has(key)) await this.extSettings.setEnabled(key, true)
     }
   }
 

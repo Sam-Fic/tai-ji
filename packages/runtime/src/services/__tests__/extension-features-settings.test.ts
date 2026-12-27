@@ -166,6 +166,24 @@ describe('ExtensionService.toggleExtensionFeature（W0 子开关写路径）', (
     expect(settings.disabled).toEqual([])
   })
 
+  it('写路径迁移 fail-closed：先加新键后删旧键——删除途中失败不丢禁用事实', async () => {
+    const settings = new MemExtensionSettings()
+    settings.disabled = ['npm:@zhushanwen/pi-plan']
+    const service = makeService(settings, ['pi-goal', 'pi-canvas'])
+    const inner = settings.setEnabled.bind(settings)
+    let calls = 0
+    vi.spyOn(settings, 'setEnabled').mockImplementation(async (source: string, enabled: boolean) => {
+      calls++
+      // 第 1 次 = 加新键（成功）；之后删旧键时抛错
+      if (calls >= 2) throw new Error('disk full')
+      return inner(source, enabled)
+    })
+    await expect(service.toggleExtension('@zhushanwen/pi-canvas', false)).rejects.toThrow('disk full')
+    // 新键已落盘 + 旧键仍在 → 目标 feature 仍处禁用态（不 fail-open 丢失禁用事实）
+    expect(settings.disabled).toContain('npm:@zhushanwen/pi-goal#plan')
+    expect(settings.disabled).toContain('npm:@zhushanwen/pi-plan')
+  })
+
   it('toggleExtension 同样走钳旧键迁移', async () => {
     const settings = new MemExtensionSettings()
     settings.disabled = ['npm:@zhushanwen/pi-plan']

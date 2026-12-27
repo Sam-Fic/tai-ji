@@ -15,7 +15,12 @@ import {
   EXTENSION_FEATURES_FILE_NAME,
   type ExtensionFeaturesSnapshot,
 } from '@zhushanwen/extension-protocol/extension-features'
-import { extensionFeaturesOf, mandatoryExtensions, type ExtensionFeatureDeclaration } from '@taiji/shared'
+import {
+  extensionFeaturesOf,
+  mandatoryExtensions,
+  normalizeDisabledKey,
+  type ExtensionFeatureDeclaration,
+} from '@taiji/shared'
 
 import { PiExtensionSettings } from './pi-extension-settings.js'
 import { getConfigDir, getPiAgentDir } from './pi-paths.js'
@@ -68,20 +73,40 @@ export function writeExtensionFeaturesFile(dataDir: string, snapshot: ExtensionF
 }
 
 /**
+ * 构造 spawn 快照（含禁用键别名归一，与 UI / filter 同源）：
+ * `disabled-packages.json` 里的旧包名键先经 shared 的 `normalizeDisabledKey` 归一
+ * （present = 声明清单包名集合；带 feature 的别名要求目标包已声明该 feature，与
+ * extension-filter 的 `featureDeclaredOf` 同一判据），再派生生效布尔表。
+ * 不归一会出现「UI 显示子开关关闭（读侧归一后关闭）、spawn 快照按原始旧键查不到 →
+ * 写 true」的静默不一致（must-fix M1）。
+ */
+export function buildSpawnExtensionFeaturesSnapshot(
+  declarations: ReadonlyArray<PackageFeatureDeclarations>,
+  disabledKeys: readonly string[],
+): ExtensionFeaturesSnapshot {
+  const present = new Set(declarations.map((d) => d.pkg))
+  const declared = new Set(declarations.flatMap((d) => d.features.map((f) => `${d.pkg}#${f.id}`)))
+  const featureDeclared = (pkg: string, feature: string): boolean => declared.has(`${pkg}#${feature}`)
+  const normalized = new Set(disabledKeys.map((key) => normalizeDisabledKey(key, present, featureDeclared)))
+  return buildExtensionFeaturesSnapshot(declarations, normalized)
+}
+
+/**
  * spawn 前写快照：声明取 mandatory-extensions.json，禁用事实取 disabled-packages.json。
  * 写失败上抛（fail-visible：不静默全开，spawn 路径据此拒绝 spawn）。
  */
 export function writeSpawnExtensionFeaturesFile(options?: {
   dataDir?: string
   settingsDir?: string
+  /** 测试注入合成声明（缺省 = M 现况） */
+  declarations?: ReadonlyArray<PackageFeatureDeclarations>
 }): void {
-  const declarations: PackageFeatureDeclarations[] = mandatoryExtensions.map((ext) => ({
-    pkg: ext.name,
-    features: ext.features ?? [],
-  }))
-  const disabled = new Set(
-    new PiExtensionSettings(options?.settingsDir ?? getPiAgentDir()).getDisabled(),
-  )
-  const snapshot = buildExtensionFeaturesSnapshot(declarations, disabled)
+  const declarations: ReadonlyArray<PackageFeatureDeclarations> = options?.declarations ??
+    mandatoryExtensions.map((ext) => ({
+      pkg: ext.name,
+      features: ext.features ?? [],
+    }))
+  const disabledKeys = new PiExtensionSettings(options?.settingsDir ?? getPiAgentDir()).getDisabled()
+  const snapshot = buildSpawnExtensionFeaturesSnapshot(declarations, disabledKeys)
   writeExtensionFeaturesFile(options?.dataDir ?? getConfigDir(), snapshot)
 }

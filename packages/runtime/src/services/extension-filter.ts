@@ -135,11 +135,20 @@ function finalizeResolved(
   }
 }
 
+/**
+ * 子开关声明在场判据（别名归一的第二道在场门）：目标包在 M 已声明该 feature 才归一——
+ * 合包前的同名旧包（如 goal 尚未吞并 plan）不会把 `npm:@zhushanwen/pi-plan` 提前改写成
+ * `pi-goal#plan`（否则旧包整包禁用失效）。与 spawn 快照写侧共用同一 shared 归一入口。
+ */
+function featureDeclaredOf(pkg: string, feature: string): boolean {
+  return extensionFeatureDeclarationsOf(pkg).some((d) => d.id === feature)
+}
+
 /** 归一整个 disabled 集合（present 为空 = 恒等，返回原集合避免无谓分配）。 */
 function normalizeDisabledSetFor(disabled: DisabledSet, present: ReadonlySet<string>): DisabledSet {
   if (present.size === 0) return disabled
   const out = new Set<string>()
-  for (const key of disabled) out.add(normalizeDisabledKey(key, present))
+  for (const key of disabled) out.add(normalizeDisabledKey(key, present, featureDeclaredOf))
   return out
 }
 
@@ -256,8 +265,8 @@ export function applyPresetMode(
 ): ResolvedExtension[] {
   // allow/deny 名单经别名归一（旧包名 → 新包名；按目标包在场 gating，缺省以本次 resolved 集合为 present）
   const effectivePresent = present ?? new Set(resolved.map(r => r.name))
-  const normalizedAllow = normalizeExtensionNameList(allowlist, effectivePresent)
-  const normalizedDeny = normalizeExtensionNameList(denylist, effectivePresent)
+  const normalizedAllow = normalizeExtensionNameList(allowlist, effectivePresent, featureDeclaredOf)
+  const normalizedDeny = normalizeExtensionNameList(denylist, effectivePresent, featureDeclaredOf)
   switch (mode) {
     case 'none':
       return resolved.filter(r => !r.presetOverridable)

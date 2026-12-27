@@ -75,6 +75,29 @@ describe('resolveExtensionAlias（按目标包在场 gating）', () => {
   it('非别名包 → null', () => {
     expect(resolveExtensionAlias('@zhushanwen/pi-canvas', ALL_NEW)).toBeNull()
   })
+
+  it('带 feature 的别名需要目标包已声明该 feature（featureDeclared 第二道在场门）', () => {
+    // 合包前的同名旧包（goal 尚未声明 plan）→ 不归一（避免提前改键导致旧包禁用失效）
+    const notDeclared = () => false
+    expect(resolveExtensionAlias('@zhushanwen/pi-plan', ALL_NEW, notDeclared)).toBeNull()
+    expect(normalizeDisabledKey('npm:@zhushanwen/pi-plan', ALL_NEW, notDeclared)).toBe(
+      'npm:@zhushanwen/pi-plan',
+    )
+    // 声明后（W3 落地）→ 归一
+    const declared = (pkg: string, feature: string) =>
+      pkg === '@zhushanwen/pi-goal' && feature === 'plan'
+    expect(resolveExtensionAlias('@zhushanwen/pi-plan', ALL_NEW, declared)).toEqual({
+      pkg: '@zhushanwen/pi-goal',
+      feature: 'plan',
+    })
+    expect(normalizeDisabledKey('npm:@zhushanwen/pi-plan', ALL_NEW, declared)).toBe(
+      'npm:@zhushanwen/pi-goal#plan',
+    )
+    // 无 feature 的别名不受 featureDeclared 影响（仍按包在场 gating）
+    expect(resolveExtensionAlias('@zhushanwen/pi-pending-notifications', ALL_NEW, notDeclared)).toEqual({
+      pkg: '@zhushanwen/pi-notify',
+    })
+  })
 })
 
 describe('normalizeExtensionName / normalizeExtensionNameList', () => {

@@ -84,6 +84,17 @@ describe('resolveExtension（W0 子键 + 别名归一 + features 派生）', () 
     expect(resolved[0]!.features[0]).toEqual({ id: 'plan', label: 'Plan', enabled: false })
   })
 
+  it('别名归一（目标包在场但未声明该 feature）：恒等，旧包整包禁用仍生效', () => {
+    // pi-permission 同名旧包在场但未声明 askUser（合包 W7 才声明）→ 旧键 pi-ask-user 不归一
+    const resolved = resolveExtensions(
+      [discovered('pi-ask-user')],
+      new Set(['npm:@zhushanwen/pi-ask-user']),
+      new Set(['@zhushanwen/pi-ask-user', '@zhushanwen/pi-permission']),
+    )
+    expect(resolved[0]!.name).toBe('@zhushanwen/pi-ask-user')
+    expect(resolved[0]!.loadable).toBe(false)
+  })
+
   it('别名归一（目标包不在场）：旧键恒等，仍禁旧包', () => {
     const resolved = resolveExtensions([discovered('pi-plan')], new Set(['npm:@zhushanwen/pi-plan']))
     expect(resolved[0]!.name).toBe('@zhushanwen/pi-plan')

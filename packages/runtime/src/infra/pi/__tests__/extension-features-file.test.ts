@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   EXTENSION_FEATURES_FILE_NAME,
   buildExtensionFeaturesSnapshot,
+  buildSpawnExtensionFeaturesSnapshot,
   writeExtensionFeaturesFile,
   writeSpawnExtensionFeaturesFile,
 } from '../extension-features-file.js'
@@ -92,19 +93,57 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(`extension-features.json 读写 roun
     expect(() => writeExtensionFeaturesFile(blocker, { pkg: { f: true } })).toThrow()
   })
 
-  it('writeSpawnExtensionFeaturesFile：读 disabled-packages.json（禁用键进快照）', () => {
+  it('buildSpawnExtensionFeaturesSnapshot：旧禁用键经别名归一后进快照（与 UI/filter 同源）', () => {
+    const declarations = [
+      {
+        pkg: '@zhushanwen/pi-goal',
+        features: [
+          { id: 'plan', label: 'Plan', default: true },
+          { id: 'todo', label: 'Todo', default: true },
+        ],
+      },
+    ]
+    // 旧键 npm:@zhushanwen/pi-plan → 目标包已声明 plan → 归一为 pi-goal#plan（plan=false）
+    const snapshot = buildSpawnExtensionFeaturesSnapshot(declarations, [
+      'npm:@zhushanwen/pi-plan',
+      'npm:@zhushanwen/pi-goal#todo',
+      'npm:@zhushanwen/pi-unknown',
+    ])
+    expect(snapshot).toEqual({ '@zhushanwen/pi-goal': { plan: false, todo: false } })
+
+    // 目标包同名在场但未声明 feature（goal 未声明 plan）→ 旧键恒等，不误关新包
+    const undeclared = [{ pkg: '@zhushanwen/pi-goal', features: [] as const }]
+    expect(buildSpawnExtensionFeaturesSnapshot(undeclared, ['npm:@zhushanwen/pi-plan'])).toEqual({})
+  })
+
+  it('writeSpawnExtensionFeaturesFile：真读 disabled-packages.json + 别名归一 → 快照文件内容断言', () => {
     const settingsDir = join(dir, 'agent')
     const dataDir = join(dir, 'data')
     mkdirSync(settingsDir, { recursive: true })
     writeFileSync(
       join(settingsDir, 'disabled-packages.json'),
-      JSON.stringify({ disabled: ['npm:@zhushanwen/pi-goal#todo'] }),
+      JSON.stringify({ disabled: ['npm:@zhushanwen/pi-plan', 'npm:@zhushanwen/pi-goal#todo'] }),
       'utf-8',
     )
-    writeSpawnExtensionFeaturesFile({ dataDir, settingsDir })
+    writeSpawnExtensionFeaturesFile({
+      dataDir,
+      settingsDir,
+      declarations: [
+        {
+          pkg: '@zhushanwen/pi-goal',
+          features: [
+            { id: 'plan', label: 'Plan', default: true },
+            { id: 'todo', label: 'Todo', default: true },
+          ],
+        },
+      ],
+    })
     const written = JSON.parse(readFileSync(join(dataDir, EXTENSION_FEATURES_FILE_NAME), 'utf-8'))
-    // 现仓 M 无 features 声明 → 快照为空对象（W0 不新增声明）
-    expect(written).toEqual({})
+    expect(written).toEqual({ '@zhushanwen/pi-goal': { plan: false, todo: false } })
+
+    // 真仓 M 现况（0 声明）→ 快照为空对象（W0 不新增声明），文件仍写出
+    writeSpawnExtensionFeaturesFile({ dataDir, settingsDir })
+    expect(JSON.parse(readFileSync(join(dataDir, EXTENSION_FEATURES_FILE_NAME), 'utf-8'))).toEqual({})
   })
 
   it('spawn 顺序契约：rpc-client.start 写快照 → recordSpawnMarkers → spawn（源码顺序锁定）', () => {

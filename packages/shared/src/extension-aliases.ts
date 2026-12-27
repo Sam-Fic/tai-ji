@@ -38,20 +38,33 @@ export const EXTENSION_ALIASES: Readonly<Record<string, ExtensionAliasTarget>> =
 
 /**
  * 旧包名归一：仅当目标包在场（`presentPackages.has(alias.pkg)`）时返回目标，否则 null（恒等）。
+ *
+ * `featureDeclared`（可选）是子开关别名的第二道在场判据：带 `feature` 的别名要求目标包
+ * **已声明**该子开关（`mandatory-extensions.json` features）。原因：合包后的新包名有的
+ * 在合包前就已有同名旧包（如 `@zhushanwen/pi-goal` 今天已是 goal 扩展，尚未吞并 plan /
+ * todo / scheduler）——只看「包名在场」会把 `npm:@zhushanwen/pi-plan` 在 W0–W2 期就误归一
+ * 成 `pi-goal#plan`（旧包 pi-plan 的整包禁用失效）。以「目标包已声明该 feature」为在场
+ * 事实（声明 = 发行版事实），W3 起声明落地才归一，之前恒等。
  */
 export function resolveExtensionAlias(
   pkgName: string,
   presentPackages: ReadonlySet<string>,
+  featureDeclared?: (pkg: string, feature: string) => boolean,
 ): ExtensionAliasTarget | null {
   const alias = EXTENSION_ALIASES[pkgName]
   if (!alias) return null
   if (!presentPackages.has(alias.pkg)) return null
+  if (alias.feature !== undefined && featureDeclared && !featureDeclared(alias.pkg, alias.feature)) return null
   return alias
 }
 
 /** 扩展名归一（预设 allow/deny 用：包级名称） */
-export function normalizeExtensionName(name: string, presentPackages: ReadonlySet<string>): string {
-  const alias = resolveExtensionAlias(name, presentPackages)
+export function normalizeExtensionName(
+  name: string,
+  presentPackages: ReadonlySet<string>,
+  featureDeclared?: (pkg: string, feature: string) => boolean,
+): string {
+  const alias = resolveExtensionAlias(name, presentPackages, featureDeclared)
   return alias ? alias.pkg : name
 }
 
@@ -61,10 +74,14 @@ export function normalizeExtensionName(name: string, presentPackages: ReadonlySe
  * - `discovery:` 键与无法解析的键原样保留
  * - 目标包不在场 → 恒等
  */
-export function normalizeDisabledKey(key: string, presentPackages: ReadonlySet<string>): string {
+export function normalizeDisabledKey(
+  key: string,
+  presentPackages: ReadonlySet<string>,
+  featureDeclared?: (pkg: string, feature: string) => boolean,
+): string {
   const parsed = parseExtensionFeatureKey(key)
   if (!parsed || parsed.source !== 'npm') return key
-  const alias = resolveExtensionAlias(parsed.pkg, presentPackages)
+  const alias = resolveExtensionAlias(parsed.pkg, presentPackages, featureDeclared)
   if (!alias) return key
   const feature = parsed.feature ?? alias.feature
   return feature ? formatExtensionFeatureKey(alias.pkg, feature) : `npm:${alias.pkg}`
@@ -74,11 +91,12 @@ export function normalizeDisabledKey(key: string, presentPackages: ReadonlySet<s
 export function normalizeExtensionNameList(
   list: readonly string[],
   presentPackages: ReadonlySet<string>,
+  featureDeclared?: (pkg: string, feature: string) => boolean,
 ): string[] {
   const out: string[] = []
   const seen = new Set<string>()
   for (const name of list) {
-    const normalized = normalizeExtensionName(name, presentPackages)
+    const normalized = normalizeExtensionName(name, presentPackages, featureDeclared)
     if (seen.has(normalized)) continue
     seen.add(normalized)
     out.push(normalized)
@@ -93,11 +111,12 @@ export function normalizeExtensionNameList(
 export function migrateDisabledKeys(
   keys: readonly string[],
   presentPackages: ReadonlySet<string>,
+  featureDeclared?: (pkg: string, feature: string) => boolean,
 ): { next: string[]; changed: boolean } {
   const next: string[] = []
   const seen = new Set<string>()
   for (const key of keys) {
-    const normalized = normalizeDisabledKey(key, presentPackages)
+    const normalized = normalizeDisabledKey(key, presentPackages, featureDeclared)
     if (seen.has(normalized)) continue
     seen.add(normalized)
     next.push(normalized)
