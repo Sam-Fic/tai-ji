@@ -592,7 +592,7 @@ describe.skipIf(SKIP_REASON_m2_m2_m2_m2 !== '')(
       const messageSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'shared', 'src', 'message.ts'), 'utf-8')
       const coreSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'core', 'src', 'domain', 'chat', 'apply-entry-convert.ts'), 'utf-8')
       const rtSrc = readFileSync(join(REPO_ROOT as string, 'packages', 'runtime', 'src', 'infra', 'pi', 'entry-tree-builder.ts'), 'utf-8')
-      const extSrc = readFileSync(join(REPO_ROOT as string, 'extensions', 'taiji', 'host-internals', 'src', 'marker-context-filter.ts'), 'utf-8')
+      const extSrc = readFileSync(join(REPO_ROOT as string, 'extensions', 'taiji', 'host-bridge', 'src', 'internals', 'marker-context-filter.ts'), 'utf-8')
       const segmentDef = /export const MESSAGE_ID_UUID_SEGMENT = '(.+?)'/.exec(identitySrc)
       expect(segmentDef, 'shared MESSAGE_ID_UUID_SEGMENT 字面量提取失败——复核 packages/shared/src/message-identity.ts').not.toBeNull()
       // [MF-1-11] uuid 模式段手写体全仓单点：message-identity.ts 恰 1 处；message.ts /

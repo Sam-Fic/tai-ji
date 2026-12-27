@@ -9,7 +9,7 @@ vi.mock('@taiji/shared', async (importOriginal) => {
       { id: 'plan', label: 'Plan', default: true },
       { id: 'todo', label: 'Todo', default: false },
     ],
-    '@zhushanwen/pi-system-prompt': [{ id: 'trace', label: 'Trace', default: true }],
+    '@zhushanwen/pi-host-bridge': [{ id: 'trace', label: 'Trace', default: true }],
   }
   return {
     ...actual,
@@ -23,7 +23,7 @@ vi.mock('node:fs', async (importOriginal) => {
   const NAMES: Record<string, string> = {
     'pi-goal': '@zhushanwen/pi-goal',
     'pi-plan': '@zhushanwen/pi-plan',
-    'pi-system-prompt': '@zhushanwen/pi-system-prompt',
+    'pi-host-bridge': '@zhushanwen/pi-host-bridge',
     'pi-ask-user': '@zhushanwen/pi-ask-user',
     'pi-canvas': '@zhushanwen/pi-canvas',
     'normal-ext': 'normal-ext',
@@ -66,8 +66,8 @@ describe('resolveExtension（W0 子键 + 别名归一 + features 派生）', () 
   })
 
   it('infrastructure 包恒 loadable（整包禁用键不生效），子开关可关', () => {
-    const disabled = new Set(['npm:@zhushanwen/pi-system-prompt', 'npm:@zhushanwen/pi-system-prompt#trace'])
-    const resolved = resolveExtensions([discovered('pi-system-prompt')], disabled)
+    const disabled = new Set(['npm:@zhushanwen/pi-host-bridge', 'npm:@zhushanwen/pi-host-bridge#trace'])
+    const resolved = resolveExtensions([discovered('pi-host-bridge')], disabled)
     expect(resolved[0]!.tier).toBe('infrastructure')
     expect(resolved[0]!.loadable).toBe(true)
     expect(resolved[0]!.features).toEqual([{ id: 'trace', label: 'Trace', enabled: false }])
@@ -118,29 +118,29 @@ describe('resolveExtension（W0 子键 + 别名归一 + features 派生）', () 
 
 describe('applyPresetMode（allow/deny 别名归一）', () => {
   const resolved = resolveExtensions(
-    [discovered('pi-goal'), discovered('pi-canvas'), discovered('pi-system-prompt')],
+    [discovered('pi-goal'), discovered('pi-canvas'), discovered('pi-host-bridge')],
     new Set(),
   )
-  const present = new Set(['@zhushanwen/pi-goal', '@zhushanwen/pi-canvas', '@zhushanwen/pi-system-prompt'])
+  const present = new Set(['@zhushanwen/pi-goal', '@zhushanwen/pi-canvas', '@zhushanwen/pi-host-bridge'])
 
   it('allowlist 用旧名匹配新包（@zhushanwen/pi-plan → @zhushanwen/pi-goal）', () => {
     const out = applyPresetMode(resolved, 'allowlist', ['@zhushanwen/pi-plan'], [], present)
-    expect(out.map((r) => r.name).sort()).toEqual(['@zhushanwen/pi-goal', '@zhushanwen/pi-system-prompt'])
+    expect(out.map((r) => r.name).sort()).toEqual(['@zhushanwen/pi-goal', '@zhushanwen/pi-host-bridge'])
   })
 
   it('denylist 用旧名匹配新包', () => {
     const out = applyPresetMode(resolved, 'denylist', [], ['@zhushanwen/pi-plan'], present)
-    expect(out.map((r) => r.name).sort()).toEqual(['@zhushanwen/pi-canvas', '@zhushanwen/pi-system-prompt'])
+    expect(out.map((r) => r.name).sort()).toEqual(['@zhushanwen/pi-canvas', '@zhushanwen/pi-host-bridge'])
   })
 
   it('目标包不在场时旧名恒等（不误伤其他包）', () => {
-    const noGoal = resolveExtensions([discovered('pi-canvas'), discovered('pi-system-prompt')], new Set())
-    const out = applyPresetMode(noGoal, 'allowlist', ['@zhushanwen/pi-plan'], [], new Set(['@zhushanwen/pi-canvas', '@zhushanwen/pi-system-prompt']))
-    expect(out.map((r) => r.name)).toEqual(['@zhushanwen/pi-system-prompt'])
+    const noGoal = resolveExtensions([discovered('pi-canvas'), discovered('pi-host-bridge')], new Set())
+    const out = applyPresetMode(noGoal, 'allowlist', ['@zhushanwen/pi-plan'], [], new Set(['@zhushanwen/pi-canvas', '@zhushanwen/pi-host-bridge']))
+    expect(out.map((r) => r.name)).toEqual(['@zhushanwen/pi-host-bridge'])
   })
 
   it('present 缺省时以 resolved 集合为 present（推导）', () => {
     const out = applyPresetMode(resolved, 'allowlist', ['@zhushanwen/pi-plan'], [])
-    expect(out.map((r) => r.name).sort()).toEqual(['@zhushanwen/pi-goal', '@zhushanwen/pi-system-prompt'])
+    expect(out.map((r) => r.name).sort()).toEqual(['@zhushanwen/pi-goal', '@zhushanwen/pi-host-bridge'])
   })
 })
