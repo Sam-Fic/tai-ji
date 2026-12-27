@@ -25,6 +25,7 @@ vi.mock('node:fs', async (importOriginal) => {
   readFileSync: vi.fn(() => ''),
   // B7: session-lifecycle 直读/写 JSONL（stripSessionEnd 已删），需 mock 这些同步 fs 操作
   writeFileSync: vi.fn(),
+  renameSync: vi.fn(),
   unlinkSync: vi.fn(),
   mkdirSync: vi.fn(), }
 })

@@ -3957,7 +3957,7 @@ describe('W1/L7: switchModel fail-fast & 无 client 不假装成功', () => {
     // 「回收态/死 client → 拉起」，所以「无 client 就静默返回请求值」这一假成功分支已删。
     const { service, pm, broker, clientMap } = createService()
     // 1. 建立一个 session（会进 sessions Map 且挂 client）
-    const seedState = { sessionId: 's1', sessionFile: '/fake/s1.jsonl' }
+    const seedState = { sessionId: 's1', sessionFile: join(tmpdir(), 'taiji-pi-store-p4-s1.jsonl') }
     const client = makeClient()
     vi.mocked(client.getState).mockResolvedValue(seedState)
     vi.mocked(pm.createSession).mockResolvedValueOnce(client)
