@@ -7,8 +7,9 @@
 # 的基线在 CI 视觉层恒红（2026-09-30 v0.10.6 发布期 composer 基线事故）；该根因已由字体固定
 # 消除（机制与纪律登记见 docs/TEST-STRATEGY.md「字体固定」条目）。
 #
-# 步骤与 ci.yml e2e-visual job 同款（macos-latest + ELECTRON_SKIP_BINARY_DOWNLOAD +
-# E2E_VISUAL_ONLY），差异仅在 --update-snapshots=all 全量重录。
+# 步骤与 ci.yml e2e-visual job 同款（ubuntu-latest + ELECTRON_SKIP_BINARY_DOWNLOAD +
+# E2E_VISUAL_ONLY + fonts-noto-cjk），差异仅在 --update-snapshots=all 全量重录。
+# 基线采集 runner 必须与 CI e2e-visual runner 同 OS（ubuntu-latest），否则像素基线漂移。
 #
 # 回传提交入库流程：workflow 跑完 → Run 页面下载 visual-baselines artifact → 解包覆盖
 # 本地 e2e/visual-baselines/ → git commit（message 注明触发原因：字体族/版本变更 /
@@ -24,7 +25,7 @@ permissions:
 jobs:
   recapture:
     name: Recapture visual baselines (mock)
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +43,9 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: pnpm install --frozen-lockfile
+
+      - name: Install Linux CJK fonts
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
 
       - name: Install Playwright chromium
         run: npx playwright install chromium

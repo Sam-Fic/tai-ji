@@ -181,7 +181,12 @@ export async function launchApp(opts: { dataDir?: string } = {}): Promise<{
     env: childEnv,
     // 用 @playwright/test 自带的 electron（node_modules/.bin/electron）；
     // 不指定 executablePath 时 _electron 默认走 playwright 解析的 electron
-    args: ['.'],
+    // CI 额外启动参数（env 注入，如 Linux runner 的 `--no-sandbox`：无用户命名空间沙箱能力）；
+    // 本地默认空，保持原参数。
+    args: [
+      ...(process.env.E2E_ELECTRON_EXTRA_ARGS ?? '').split(/\s+/).filter(Boolean),
+      '.',
+    ],
   })
 
   // 等待首个窗口（ready-to-show 后 BrowserWindow.show，E2E 用 firstWindow 拿渲染页）

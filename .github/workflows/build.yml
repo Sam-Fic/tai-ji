@@ -170,6 +170,14 @@ jobs:
         shell: bash
         run: node packages/runtime/scripts/gen-builtin-providers.mjs
 
+      # mac main tests 并进 Build mac（dir-only 与 release 同）：CI 侧 mac 并发由 2 job
+      # （Build mac + Main tests mac）降为 1，Release 侧由 3 job（Build mac / mac-x64 /
+      # Main tests mac）降为 2——macos-latest arm64 runner 容量紧张，独立 job 易 15 分钟
+      # 排队取消；测试串入 Build mac 只增约 58s，换来每次 CI 少占一个稀缺 mac runner。
+      - name: Main tests (macOS)
+        if: matrix.platform == 'mac'
+        run: pnpm --filter @taiji/electron run test:main
+
       # CI 模式（dir-only=true）：用 build:dir，只产出 unpacked 目录，跳过 NSIS/DMG/AppImage 打包压缩。
       # 安装器打包配置（nsis/dmg 段）的回归交给 release.yml 完整构建覆盖。
       # 验证分层：CI 验证代码正确性（asar 打包 + runtime unpacked + smoke test），
@@ -345,36 +353,3 @@ jobs:
             apps/electron/dist/builder-output/manifest-*.json
           retention-days: 7
           if-no-files-found: error
-
-  # macOS 专属 main 进程测试独立 job（2026-09-14 从 build mac matrix 串行 step 拆出）。
-  # 动机（原 step 注释，语义不变）：ci.yml 的 test job 在 ubuntu 跑 test:main，
-  # updater-script-integration.test.ts 里 mac happy-path / sha mismatch / dmg mount-fail
-  # 回滚用例用 it.skipIf(!IS_MAC) 跳过（.app bundle 语义是 mac 特有，ubuntu 跑不了）——
-  # 这些用例必须在 mac CI 上真正执行，否则「detached bash 升级脚本」最关键的决策树
-  # （sha 校验 + 备份 + 回滚）永远没回归覆盖。
-  # 拆分理由：该 suite 纯源码 vitest（hdiutil/ditto 为 OS 内建），不依赖 build 产物，
-  # 串在 build mac 里 ~100s 全占关键路径（实测 Build mac 207-223s 中占比 ~45%，
-  # 拆出后 build 阶段关键路径 223s → ~140s，由 win job 接棒成为最长杆）。
-  # 与 build matrix 并行；本 job 失败令整个 workflow_call 失败，门禁语义保持 workflow 级。
-  main-tests-mac:
-    name: Main tests (macOS)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-
-      - name: Install dependencies
-        env:
-          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-        run: pnpm install --frozen-lockfile
-
-      - name: Test
-        run: pnpm --filter @taiji/electron run test:main
