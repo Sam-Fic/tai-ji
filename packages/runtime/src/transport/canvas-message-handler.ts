@@ -80,7 +80,7 @@ export interface CanvasHandlerContext extends MessageHandlerContext { // oe-exem
 
 /** 单个 marker action 的分发路由（params 已由 isCanvasMarkerRequest 守卫收窄）。 */
 interface CanvasMarkerRoute<P> { // oe-exempt:20261015:framework:画布域类型契约（数据形状/端口/测试 harness，非抽象接口单实现）
-  run: (sessionId: string, params: P) => unknown
+  run: (sessionId: string, params: P) => unknown | Promise<unknown>
 }
 
 export class CanvasMessageHandler {
@@ -134,7 +134,7 @@ export class CanvasMessageHandler {
     }
   }
 
-  private handleCanvasMutate(msg: Extract<ClientMessage, { type: 'canvas.mutate' }>, ws: WsType): void {
+  private async handleCanvasMutate(msg: Extract<ClientMessage, { type: 'canvas.mutate' }>, ws: WsType): Promise<void> {
     const { actor, sessionId, ...request } = msg.payload
     // payload 归属字段守卫（D4 裁决 14 破坏性协议：sessionId 必填，schema 层拒绝缺失——
     // 归属写面：create 落 owner、transform 校验归属，缺字段即 invalid_params 结构化拒绝）。
@@ -147,7 +147,7 @@ export class CanvasMessageHandler {
     // mutate 唯一入口：领域拒绝走 reply 失败腿（ok:false 结构化错误），不 throw；
     // 成功腿按 actor 判定回推——防回环（actor 维度）的构造点：marker 通道恒 agent/review
     // 不进本路径，WS 通道仅 actor='user' 回推（GUI 用户裁决驱动 agent 响应，设计 D5）。
-    const result = this.ctx.canvasService.mutate(request, actor, sessionId)
+    const result = await this.ctx.canvasService.mutate(request, actor, sessionId)
     if (result.ok && actor === 'user') {
       const canvasId = result.canvasId ?? (request.action !== 'create' ? request.params.canvasId : undefined)
       if (canvasId !== undefined) this.pushToBoundSessions(canvasId, result)
@@ -187,7 +187,7 @@ export class CanvasMessageHandler {
       return this.respond(sessionId, requestId, malformedReply)
     }
     try {
-      const result = this.dispatch(request.action, sessionId, request.params)
+      const result = await this.dispatch(request.action, sessionId, request.params)
       this.respond(sessionId, requestId, result)
     } catch (e: unknown) {
       // 领域拒绝（read/enter 的 canvas_not_found 等 CanvasDomainError）→ 结构化错误；
@@ -244,13 +244,13 @@ export class CanvasMessageHandler {
    * 不按意图判定（矩阵注释同口径）。归属 = 发起方 sessionId（dispatch 已携带）：create
    * 落 owner、transform 归属校验，均由服务层承担。
    */
-  private mutateFromMarker(sessionId: string, request: CanvasMutateRequest): CanvasMutateReply {
+  private async mutateFromMarker(sessionId: string, request: CanvasMutateRequest): Promise<CanvasMutateReply> {
     const actor: CanvasActor = request.action === 'review-append' ? 'review' : 'agent'
     return this.ctx.canvasService.mutate(request, actor, sessionId)
   }
 
   /** 泛型索引分发（correlated union 标准写法，session-manager dispatch 同款）。 */
-  private dispatch<K extends CanvasMarkerAction>(action: K, sessionId: string, params: CanvasMarkerParams[K]): unknown {
+  private async dispatch<K extends CanvasMarkerAction>(action: K, sessionId: string, params: CanvasMarkerParams[K]): Promise<unknown> {
     const route: CanvasMarkerRoute<CanvasMarkerParams[K]> = this.markerRoutes[action]
     return route.run(sessionId, params)
   }

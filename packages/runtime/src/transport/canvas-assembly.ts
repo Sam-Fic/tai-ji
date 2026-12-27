@@ -4,7 +4,7 @@
  * 装配体与 SessionManagerHandler 同款形态自包含于本文件）。
  */
 import type { ServerMessage } from '@taiji/shared'
-import { CanvasService } from '../services/canvas/canvas-service.js'
+import { CanvasService, type CanvasExportPublisher } from '../services/canvas/canvas-service.js'
 import type { ISessionService } from '../interfaces.js'
 import type { MessageHandlerContext } from './message-context.js'
 import { CanvasMessageHandler } from './canvas-message-handler.js'
@@ -15,6 +15,8 @@ export interface CanvasAssemblyDeps { // oe-exempt:20261015:framework:画布域�
   /** canvas.updated 全局广播通道（broker.broadcast——无 sid 全局帧）。 */
   broadcast: (msg: ServerMessage) => void
   nextPushId: () => string
+  /** 导出产物发布端口（ArtifactRepository 唯一写口；缺省 export 返回结构化错误）。 */
+  publishArtifact?: CanvasExportPublisher
 }
 
 export interface CanvasAssembly { // oe-exempt:20261015:framework:画布域类型契约（数据形状/端口/测试 harness，非抽象接口单实现）
@@ -31,7 +33,10 @@ export interface CanvasAssembly { // oe-exempt:20261015:framework:画布域类�
 export function assembleCanvas(deps: CanvasAssemblyDeps): CanvasAssembly {
   // 晚绑定 holder：service 构造先于 handler，广播回调经 holder 转发（handler 构造后即就绪）。
   const handlerRef: { current?: CanvasMessageHandler } = {}
-  const canvasService = new CanvasService({ onUpdated: (u) => handlerRef.current?.broadcastUpdated(u) })
+  const canvasService = new CanvasService({
+    onUpdated: (u) => handlerRef.current?.broadcastUpdated(u),
+    ...(deps.publishArtifact !== undefined ? { publishArtifact: deps.publishArtifact } : {}),
+  })
   const canvasHandler = new CanvasMessageHandler({
     ...deps.messaging,
     sessionService: deps.sessionService,

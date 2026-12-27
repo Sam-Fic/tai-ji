@@ -53,6 +53,7 @@ import { SessionManagerHandler } from './session-manager-handler.js'
 import { countUndeliveredFromDeliveryLog } from './session-manager-notify-bridge.js'
 // problem-solve-canvas U3：canvas 装配（CanvasService 构造封装在 canvas-assembly.ts）
 import { assembleCanvas } from './canvas-assembly.js'
+import type { CanvasExportPublisher } from '../services/canvas/canvas-service.js'
 import type { CanvasMessageHandler } from './canvas-message-handler.js'
 import {
   assembleRoutableHandlers,
@@ -287,6 +288,8 @@ export class RuntimeServer implements IMessageBroker {
   private canvasHandler!: CanvasMessageHandler
   /** 产物归属服务（remote-host-parity E2）：optional.artifact 注入（见 RuntimeServerOptionalServices.artifact）。 */
   private artifactService?: ArtifactService
+  /** 产物发布唯一写口：optional.artifactRepository 注入（canvas 导出发布共用）。 */
+  private artifactRepository?: ArtifactRepository
   /** 产物端点票据的 ws→连接标识映射（WeakMap：随连接对象消亡，无需显式删）。 */
   private readonly artifactConnectionIds = new WeakMap<WsType, string>()
   /** 产物端点连接标识序号（artifactConnectionIdOf 的分配器）。 */
@@ -353,7 +356,7 @@ export class RuntimeServer implements IMessageBroker {
   private assignServices(session: ISessionService, config: IConfigService, model: IModelService, optional: RuntimeServerOptionalServices): void {
     // genStats（composer-gen-stats D4）：恢复路径 RPC 路由依赖（sessionHandler ctx 读
     // this.genStatsService）；其余可选服务由 assembleOptionalHandlers 按域自行解构。
-    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive, summaryPublisher, artifact } = optional
+    const { extension, plugin, git, file, skillRegistry, handoff, importService, genStats, zcodeProviderMirrorSync, archive, summaryPublisher, artifact, artifactRepository } = optional
     this.zcodeProviderMirrorSync = zcodeProviderMirrorSync
     this.gitService = git
     this.fileService = file
@@ -389,6 +392,7 @@ export class RuntimeServer implements IMessageBroker {
     this.skillRegistry = skillRegistry
     this.importService = importService
     this.artifactService = artifact
+    this.artifactRepository = artifactRepository
     if (extension) this.extensionService = extension
     if (plugin) this.pluginService = plugin
     //（wave:perf-w09 接口收敛）plugin.setMessageBus 的 wire 已归位组合根（index.ts，
@@ -640,11 +644,19 @@ export class RuntimeServer implements IMessageBroker {
   }
 
   private assembleCanvasHandler(messaging: MessageHandlerContext): void {
+    const repo = this.artifactRepository
+    const publishArtifact = repo === undefined
+      ? undefined
+      : async (input: Parameters<CanvasExportPublisher>[0]): ReturnType<CanvasExportPublisher> => {
+        const res = await repo.publishArtifact(input)
+        return res.ok ? { ok: true, ref: res.ref } : { ok: false, error: res.error }
+      }
     this.canvasHandler = assembleCanvas({
       messaging,
       sessionService: this.sessionService,
       broadcast: (msg) => this.broker.broadcast(msg),
       nextPushId: () => this.broker.nextPushId(),
+      ...(publishArtifact !== undefined ? { publishArtifact } : {}),
     }).canvasHandler
   }
 

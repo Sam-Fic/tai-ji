@@ -13,7 +13,8 @@
  *   原子事务由 domain 副本应用承载。
  * - 落盘：<root>/<ownerSessionId>/canvases/<canvasId>/ 下 events.jsonl（唯一持久权威，
  *   append-only 领域事件流，内容与格式不随布局反转变化只挪位置）+ canvas.json（加速
- *   快照，atomicWrite）+ exports/（导出产物）。写入顺序 = 先 append 事件、后写快照——
+ *   快照，atomicWrite）。导出产物经 ArtifactRepository 发布到会话 artifacts 树
+ *   `artifacts/canvas/<canvasId>/<name>.md`（统一产物基础层，不再写私有 exports/）。写入顺序 = 先 append 事件、后写快照——
  *   快照允许滞后、永不超前（锚点 eventId ≤ 流末 eventId）；快照时机 = 每 N 条事件后
  *   （N = SNAPSHOT_INTERVAL，初值 50，纯落盘策略参数）。
  * - 重建：启动扫描 session 树全量加载（owner 从树内目录名推导——路径即归属）；单画布 =
@@ -31,7 +32,7 @@
  *   同源同值——同一事件回执），payload 携带归属 sessionId。回推派发（client.prompt）
  *   不在本单元（U3 transport）。
  */
-import { existsSync, appendFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, appendFileSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseJsonl } from '../../utils/jsonl.js'
 import {
@@ -41,7 +42,6 @@ import {
   type CanvasActor,
   type CanvasCreateParams,
   type CanvasEventType,
-  type CanvasExportParams,
   type CanvasListEntry,
   type CanvasListReply,
   type CanvasMutateReply,
@@ -49,6 +49,7 @@ import {
   type CanvasState,
   type CanvasReadReply,
 } from '@zhushanwen/extension-protocol'
+import type { ArtifactManifest, ArtifactRef } from '@zhushanwen/extension-protocol'
 import { getDataDir, getSessionCanvasesDir, getSessionStoreDir, isPiSessionId } from '@taiji/shared/paths'
 import { randomUuid } from '@taiji/core/utils/random-uuid'
 import { atomicWrite, ensureDir } from '../../utils/fs-utils.js'
@@ -111,6 +112,17 @@ export interface CanvasUpdatedBroadcast { // oe-exempt:20261015:framework:画布
   summary: string
 }
 
+/**
+ * 导出产物发布窄端口（由组合根注入 ArtifactRepository 的 publishArtifact；导出先发布
+ * 成功才 persistEvents）。缺省（未装配）→ export 返回结构化错误。
+ */
+export type CanvasExportPublisher = (input: {
+  sessionId: string
+  entry: string
+  content: string
+  manifest: ArtifactManifest
+}) => Promise<{ ok: true; ref: ArtifactRef } | { ok: false; error: { code: string; message: string; recover: string } }>
+
 export interface CanvasServiceDeps { // oe-exempt:20261015:framework:画布域类型契约（数据形状/端口/测试 harness，非抽象接口单实现）
   /**
    * 数据根目录（ext-sessions 树由 getSessionCanvasesDir(owner, dataDir) 推导——
@@ -122,12 +134,15 @@ export interface CanvasServiceDeps { // oe-exempt:20261015:framework:画布域�
   onUpdated?: (update: CanvasUpdatedBroadcast) => void
   /** 领域 id 生成（canvasId / rootNodeId / commentId）。测试注入确定性序列；缺省 randomUuid。 */
   generateId?: () => string
+  /** 导出发布端口（ArtifactRepository 唯一写口；组合根注入共享实例）。 */
+  publishArtifact?: CanvasExportPublisher
 }
 
 export class CanvasService {
   private readonly dataDir: string
   private readonly onUpdated: ((update: CanvasUpdatedBroadcast) => void) | undefined
   private readonly newId: () => string
+  private readonly publishArtifact: CanvasExportPublisher | undefined
   /** 内存态权威镜像（canvasId → 状态）；重建源 = events.jsonl。 */
   private readonly states = new Map<string, CanvasState>()
   /** 归属反查索引（canvasId → ownerSessionId）：owner 权威在落盘路径（树内一级分区），
@@ -140,6 +155,7 @@ export class CanvasService {
     this.dataDir = deps.dataDir ?? getDataDir()
     this.onUpdated = deps.onUpdated
     this.newId = deps.generateId ?? ((): string => randomUuid())
+    this.publishArtifact = deps.publishArtifact
     // 模块级解绑分发登记（B5 clearRemovedSessionData 同款形态——session-lifecycle 与本
     // 服务互不构造依赖，组合根 wiring 不在本单元领地）。dispose 摘除（测试多实例）。
     activeServices.add(this)
@@ -184,7 +200,7 @@ export class CanvasService {
    * 领域拒绝（不变量 / 状态机 / 矩阵 / 寻址 / 归属）→ reply 失败腿；基础设施失败
    * （磁盘 IO）→ throw。
    */
-  mutate(request: CanvasMutateRequest, actor: CanvasActor, sessionId: string): CanvasMutateResult {
+  async mutate(request: CanvasMutateRequest, actor: CanvasActor, sessionId: string): Promise<CanvasMutateResult> {
     if (request.action === 'read' || request.action === 'list') {
       return {
         ok: false,
@@ -229,7 +245,7 @@ export class CanvasService {
     return { ok: true, eventId: persisted.mainEventId, evType: applied.evType, summary: applied.summary, canvasId }
   }
 
-  private mutateTransform(request: CanvasTransformRequest, actor: CanvasActor, sessionId: string): CanvasMutateResult {
+  private async mutateTransform(request: CanvasTransformRequest, actor: CanvasActor, sessionId: string): Promise<CanvasMutateResult> {
     const canvasId = request.params.canvasId
     // 领域拒绝 → reply 失败腿（mutate 纪律，文件头）：格式不合法的 id 不触落盘寻址。
     if (!CANVAS_ID_PATTERN.test(canvasId)) {
@@ -263,18 +279,54 @@ export class CanvasService {
       if (isCanvasDomainError(e)) return { ok: false, error: e.detail }
       throw e
     }
-    // 导出产物落盘（副作用先行：失败即整体失败，事件未落、内存未提交——无部分写入）。
-    let exportPath: string | undefined
+    // 导出产物发布（副作用先行：先 publish 成功再 persistEvents——失败则事件未落、内存未提交；
+    // 发布走 ArtifactRepository 唯一写口，落 artifacts/canvas/<canvasId>/ 确定性 entry）。
+    let artifact: ArtifactRef | undefined
+    let summary = applied.summary
     if (request.action === 'export') {
-      exportPath = this.writeExport(owner, applied.state, request.params, at)
+      const target = request.params.target
+      const fileName = target.target === 'planning-doc' ? 'planning-doc.md' : `requirement-card-${target.leafId}.md`
+      const entry = `canvas/${canvasId}/${fileName}`
+      const content = target.target === 'planning-doc'
+        ? renderPlanningDoc(applied.state, at)
+        : renderRequirementCard(applied.state, target.leafId, at)
+      const manifest: ArtifactManifest = {
+        schemaVersion: 1,
+        kind: 'markdown',
+        format: 'markdown',
+        entry,
+        origin: { kind: 'canvas', refId: canvasId },
+        supportingFiles: [],
+      }
+      if (this.publishArtifact === undefined) {
+        return {
+          ok: false,
+          error: canvasError('artifact_publish_failed', '导出发布通道未装配：无法写入会话 artifacts 树（检查 runtime 组合根是否注入 ArtifactRepository）'),
+        }
+      }
+      const published = await this.publishArtifact({ sessionId: owner, entry, content, manifest })
+      if (!published.ok) {
+        return {
+          ok: false,
+          error: canvasError('artifact_publish_failed', `导出产物发布失败 [${published.error.code}]：${published.error.message}（${published.error.recover}）`),
+        }
+      }
+      artifact = published.ref
+      summary = `${applied.summary}（产物：${entry}）`
     }
     const startSeq = this.lastSeq.get(canvasId) ?? 0
     const persisted = this.persistEvents(owner, canvasId, this.withOwner(applied.state, owner), applied.events, startSeq)
     this.states.set(canvasId, persisted.state)
     this.lastSeq.set(canvasId, persisted.seqEnd)
-    const summary = exportPath ? `${applied.summary}（产物：${exportPath}）` : applied.summary
     this.broadcast(canvasId, owner, applied.evType, persisted.mainEventId, summary)
-    return { ok: true, eventId: persisted.mainEventId, evType: applied.evType, summary, canvasId }
+    return {
+      ok: true,
+      eventId: persisted.mainEventId,
+      evType: applied.evType,
+      summary,
+      canvasId,
+      ...(artifact !== undefined ? { artifact } : {}),
+    }
   }
 
   // ── 查询（read / list：不产事件、不在对账范围）───────────────
@@ -548,20 +600,6 @@ export class CanvasService {
       const id = `cvs-${this.newId().slice(0, CANVAS_ID_SUFFIX_LEN)}`
       if (!existsSync(this.canvasDir(ownerSessionId, id))) return id
     }
-  }
-
-  private writeExport(ownerSessionId: string, state: CanvasDomainState, params: CanvasExportParams, at: string): string {
-    const exportsDir = join(this.canvasDir(ownerSessionId, state.canvasId), 'exports')
-    ensureDir(exportsDir)
-    const stamp = at.replace(/[:.]/g, '-')
-    const fileName = params.target.target === 'planning-doc'
-      ? `planning-doc-${stamp}.md`
-      : `requirement-card-${params.target.leafId}-${stamp}.md`
-    const content = params.target.target === 'planning-doc'
-      ? renderPlanningDoc(state, at)
-      : renderRequirementCard(state, params.target.leafId, at)
-    writeFileSync(join(exportsDir, fileName), content, 'utf-8')
-    return `exports/${fileName}`
   }
 
   private broadcast(canvasId: string, ownerSessionId: string, evType: CanvasEventType, eventId: string, summary: string): void {

@@ -17,7 +17,7 @@ export interface CanvasError { // oe-exempt:20261015:framework:画布域类型�
 }
 
 /**
- * 错误码词表（封闭 16 值）。分组：
+ * 错误码词表（封闭 17 值）。分组：
  * - 寻址 / 形状：canvas_not_found / node_not_found / edge_not_found /
  *   invalid_params / unknown_action
  * - 权限：actor_not_allowed（矩阵表外组合 fail-fast）/ forbidden（画布不属当前会话——
@@ -45,6 +45,7 @@ export const CANVAS_ERROR_CODES = [
   'already_resolved',
   'review_max_rounds',
   'edge_not_found',
+  'artifact_publish_failed',
 ] as const
 
 export type CanvasErrorCode = (typeof CANVAS_ERROR_CODES)[number]
@@ -71,6 +72,7 @@ export const CANVAS_ERROR_RECOVERY: Record<CanvasErrorCode, string> = {
   entry_ref_missing: '报告条目引用的图元素 id 不存在：先 canvas_read 核对目标 id 后重试',
   already_resolved: '该条目已有处置记录（先登记先生效）：改判走下一轮审查复审，或在 GUI 以新轮次处置',
   review_max_rounds: '审查已达轮次上限：升级裁决（扩大审查范围或修改判据）后重新发起审查',
+  artifact_publish_failed: '导出产物发布失败：检查会话 artifacts 目录写权限与 runtime ArtifactRepository 装配后重试',
 }
 
 /** 构造结构化错误（recover 缺省取词表模板——每码必有恢复指引，构造性保证）。 */

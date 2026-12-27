@@ -315,6 +315,55 @@ describe("canvas_review / canvas_export / canvas_list 转译", () => {
     });
   });
 
+  it("export 成功腿带 artifact → details.artifact 透传；无 artifact 时 details 不含该键", async () => {
+    await withExtLogEnv("1", async () => {
+      const exp = toolOf(harness, "canvas_export");
+      harness.selectMock.mockResolvedValueOnce(
+        JSON.stringify({
+          ok: true,
+          eventId: "e5",
+          evType: "CanvasExported",
+          summary: "已导出（产物：canvas/c1/planning-doc.md）",
+          artifact: {
+            sessionId: "s1",
+            providerId: "file",
+            artifactId: "s1/canvas/c1/planning-doc.md",
+            kind: "markdown",
+            format: "markdown",
+            revision: "rev-1",
+            origin: { kind: "canvas", refId: "c1" },
+          },
+        }),
+      );
+      const withArtifact = (await exp.execute(
+        "t1",
+        { canvasId: "c1", target: "planning-doc" },
+        undefined,
+        undefined,
+        harness.ctx,
+      )) as { details: { summary: string; artifact?: Record<string, unknown> } };
+      expect(withArtifact.details.artifact).toMatchObject({
+        artifactId: "s1/canvas/c1/planning-doc.md",
+        providerId: "file",
+        origin: { kind: "canvas", refId: "c1" },
+      });
+      expect(withArtifact.details.summary).toBe("Exported planning-doc");
+
+      harness.selectMock.mockResolvedValueOnce(
+        JSON.stringify({ ok: true, eventId: "e6", evType: "CanvasExported", summary: "x" }),
+      );
+      const withoutArtifact = (await exp.execute(
+        "t1",
+        { canvasId: "c1", target: "planning-doc" },
+        undefined,
+        undefined,
+        harness.ctx,
+      )) as { details: { summary: string; artifact?: unknown } };
+      expect("artifact" in withoutArtifact.details).toBe(false);
+      expect(withoutArtifact.details.summary).toBe("Exported planning-doc");
+    });
+  });
+
   it("list：空参数 payload，marker 一致", async () => {
     await withExtLogEnv("1", async () => {
       harness.selectMock.mockResolvedValue(JSON.stringify({ canvases: [] }));
