@@ -7,6 +7,10 @@ export interface ArtifactItem { // oe-exempt:20261227:framework:artifact aggrega
   revision: string
 }
 
-export function artifactItemFromRef(_ref: ArtifactRef, _manifest: ArtifactManifest): ArtifactItem {
-  throw new Error('not implemented')
+export function artifactItemFromRef(ref: ArtifactRef, manifest: ArtifactManifest): ArtifactItem {
+  return {
+    key: { sessionId: ref.sessionId, providerId: ref.providerId, artifactId: ref.artifactId },
+    manifest,
+    revision: ref.revision,
+  }
 }
