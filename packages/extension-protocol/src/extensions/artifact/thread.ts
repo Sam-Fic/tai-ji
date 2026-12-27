@@ -19,6 +19,8 @@ export type CommentReply = {
 
 export type DeliveryRecordStatus = 'accepted' | 'delivered' | 'rejected' | 'cancelled'
 
+export type CommentThreadState = 'open' | 'applying' | 'needs_review' | 'resolved'
+
 export type DeliveryRecord = {
   /** = 发送链 clientUuid（与投递块内嵌裸标记同源） */
   deliveryId: string
@@ -36,11 +38,16 @@ export type CommentThread = ArtifactKey & {
   body: string
   author: 'user'
   /** adapter 定义（design：open / applying / needs_review / resolved） */
-  state: string
+  state: CommentThreadState
   replies: CommentReply[]
   deliveries: DeliveryRecord[]
   activeDeliveryId: string | null
   createdAt: number
+}
+
+/** pendingResponse 仅由 state === 'applying' 派生（线程四态机单点判定）。 */
+export function pendingResponseOf(thread: Pick<CommentThread, 'state'>): boolean {
+  return thread.state === 'applying'
 }
 
 export type ThreadView = {

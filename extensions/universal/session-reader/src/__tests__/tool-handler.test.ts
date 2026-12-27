@@ -39,6 +39,7 @@ import {
 import { createSessionCommand } from '../tui/session-command.js'
 
 // ======== 来源：summary.test.ts ========
+/** trellis-case:case-a-result-03 */
 describe("summary", () => {
   // ---- fixtures ----
 

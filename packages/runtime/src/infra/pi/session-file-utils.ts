@@ -9,6 +9,7 @@ import { existsSync, readFileSync, statSync, readdirSync, unlinkSync, writeFileS
 // 首行字节原语（session-reader-shared-core 场景 6：runtime sync 副本收敛基座单点，
 // 本文件 readFirstJsonlLine 改为其 sync 形态的薄包装，见该函数注释）。
 import { readFirstJsonlLineSync } from '@zhushanwen/session-core'
+import type { LegacyOriginFacts, SessionOriginReadResult } from '@zhushanwen/session-core'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { parseJsonlWarnOnMalformed, readTailEntries } from '../../utils/jsonl.js'
 import { READ_PRECHECK_MAX_BYTES } from '@taiji/shared'
@@ -236,6 +237,13 @@ const VALID_SESSION_OUTCOMES = ['done', 'error', 'stopped'] as const
  * @param outcome 终态：done（正常完成）/ error（LLM 出错）/ stopped（用户 abort/进程崩溃）
  * @param reason 可选人类可读原因（error 的 errorMessage / stopped 的 abort reason）
  */
+/** Slice A：meta.json additive origin 键惰性回填（唯一写点；JSONL 不存在不建 sidecar）。 */
+export function ensureSessionOrigin(filePath: string, legacy: LegacyOriginFacts): SessionOriginReadResult {
+  void legacy
+  void filePath
+  throw new Error('not implemented')
+}
+
 export function persistSessionEnd(filePath: string, outcome: SessionOutcome, reason?: string): void {
   if (!filePath) return
   if (!existsSync(filePath)) {

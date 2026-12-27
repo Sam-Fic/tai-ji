@@ -21,3 +21,44 @@ export { serializeSession } from './serialize.js'
 export { readFirstJsonlLine, readFirstJsonlLineSync } from './first-line.js'
 export { sessionIdFromFileName } from './session-id.js'
 export { normalizeZcodeRowId, ZCODE_ROW_ID_WIDTH } from './zcode-id.js'
+
+export type {
+  SessionOrigin,
+  SessionOriginCodec,
+  LegacyOriginFacts,
+  SessionOriginReadResult,
+} from './facet/session-origin.js'
+export {
+  InvalidSessionOriginMetaError,
+  parseSessionOrigin,
+  encodeSessionOrigin,
+  deriveLegacyOrigin,
+  readSessionOrigin,
+  applyOriginBackfill,
+} from './facet/session-origin.js'
+export type {
+  SessionTranscriptRef,
+  SessionOccupancy,
+  SessionFacet,
+  ManagedSessionFacetInput,
+  SubagentSessionFacetInput,
+} from './facet/session.js'
+export { buildManagedSessionFacet, buildSubagentSessionFacet } from './facet/session.js'
+export type {
+  TranscriptEntryLike,
+  AssistantMessageStatus,
+  UserMessageView,
+  AssistantMessageView,
+  SystemRecordPayload,
+  SystemRecordView,
+  TranscriptItem,
+} from './facet/transcript.js'
+export { foldTranscript } from './facet/transcript.js'
+export { readResultWindow } from './facet/result-window.js'
+export type {
+  SessionEndpoint,
+  SessionRelationKind,
+  SessionRelation,
+  TopologyInput,
+} from './facet/topology.js'
+export { deriveSessionRelations } from './facet/topology.js'

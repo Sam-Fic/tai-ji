@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-26T16:37:05.770Z",
+  "generatedAt": "2026-12-27T01:21:58.926Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -1616,6 +1616,12 @@
         "packages/runtime/src/services/workspace/workspace-service.ts",
         "packages/runtime/src/transport/session-message-handler.ts",
         "packages/runtime/src/utils/jsonl.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-origin-facet.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts"
       ]
     },
     {

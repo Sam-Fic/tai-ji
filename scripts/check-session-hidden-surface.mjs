@@ -260,6 +260,7 @@ export const SURFACE_PATTERNS = [
  * tailwind token、i18n 参数名——与「会话展示归属」同形不同义，不进登记清单。
  */
 export const SURFACE_SAME_NAME_EXCLUDE = new Map([
+  ['packages/session-core/src/facet/session-origin.ts', 'Slice A origin 读侧 legacy 事实输入类型声明（surface?: sidebar | btw；类型声明非运行时读取点，由调用方注入旧字段事实）'],
   ['packages/renderer/src/App.vue', '界面 surface id（memory-pressure-bar，modal-surface-registry 族）'],
   ['packages/renderer/src/components/extension/form/FormOverlay.vue', '界面 surface id（form-overlay）'],
   ['packages/renderer/src/components/panel/ModeDeclarationRow.vue', 'i18n 参数名 surface（toolChip 文案插值）'],

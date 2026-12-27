@@ -69,7 +69,10 @@ export {
   parseCommentDeliveryId,
   renderCommentDeliveryBlock,
 } from './thread'
-export type { CommentReply, DeliveryRecordStatus, DeliveryRecord, CommentThread, ThreadView } from './thread'
+export { pendingResponseOf } from './thread'
+export type { CommentReply, DeliveryRecordStatus, DeliveryRecord, CommentThread, CommentThreadState, ThreadView } from './thread'
+export type { ArtifactItem } from './item'
+export { artifactItemFromRef } from './item'
 export { COMMENT_ERROR_CODES, commentError } from './comment-adapter'
 export type {
   CommentErrorCode,
