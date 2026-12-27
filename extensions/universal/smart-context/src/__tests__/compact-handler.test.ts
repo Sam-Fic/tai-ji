@@ -597,10 +597,10 @@ describe("后台事件取消与独立熔断（U2 验收②：RL1）", () => {
 
 		const ctx = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
 		const launched: Array<{ release: (ok: boolean) => void; signal: AbortSignal }> = [];
-		// launch：agent_settled 启动一个挂起的任务（不 release——保持「进行中」供事件取消）
+		// launch：turn_end 启动一个挂起的任务（不 release——保持「进行中」供事件取消）
 		const launch = (): void => {
 			const gen = holdGeneration();
-			handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
+			handlers.get("turn_end")!({ type: "turn_end" }, ctx);
 			const signal = mockedCall.mock.calls[mockedCall.mock.calls.length - 1][1].signal;
 			expect(signal.aborted).toBe(false);
 			launched.push({ release: gen.release, signal });
@@ -731,6 +731,46 @@ describe("后台事件取消与独立熔断（U2 验收②：RL1）", () => {
 		await bgState.active?.done;
 		expect(bgState.failureStreak).toBe(1);
 		expect(bgState.active).toBeNull();
+	});
+});
+
+describe("自动压缩触发点 = turn_end（goal followUp 连续自跑回归）", () => {
+	function makeHook() {
+		const handlers = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
+		const hookPi = {
+			on: (name: string, handler: (event: unknown, ctx: ExtensionContext) => void) => {
+				handlers.set(name, handler);
+			},
+			getAllTools: () => [],
+			registerTool: vi.fn(), registerCommand: vi.fn(),
+			sendMessage: vi.fn(),
+			appendEntry: vi.fn(),
+		} as unknown as ExtensionAPI;
+		smartContextExtension(hookPi);
+		return handlers;
+	}
+
+	it("turn_end 触发后台压缩（agent_settled 不发生——goal 连续 followUp 自跑——仍能启动）", async () => {
+		const handlers = makeHook();
+		const ctx = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
+		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
+		const gen = holdGeneration();
+
+		handlers.get("turn_end")!({ type: "turn_end" }, ctx);
+
+		expect(mockedCall).toHaveBeenCalledTimes(1);
+		gen.release(true);
+		for (let i = 0; i < 20; i++) await Promise.resolve();
+	});
+
+	it("agent_settled 不再触发后台压缩（自动触发点唯一 = turn_end）", () => {
+		const handlers = makeHook();
+		const ctx = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
+		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
+
+		handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
+
+		expect(mockedCall).not.toHaveBeenCalled();
 	});
 });
 
@@ -1013,8 +1053,9 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		const ctx = makeBgCtx(sampleEntriesNoCompaction(), { tokens: 450_000, contextWindow: 500_000 });
 		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 
-		// 第一次 settle：越档提醒（fired 记 400K 档）+ 后台任务启动（挂起）
+		// 第一次回合边界：turn_end 触发后台压缩（挂起）+ agent_settled 越档提醒（fired 记 400K 档）
 		const gen = holdGeneration();
+		handlers.get("turn_end")!({ type: "turn_end" }, ctx);
 		handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
 		expect(mockedCall).toHaveBeenCalledTimes(1);
 		expect(sendMessage).toHaveBeenCalledTimes(1); // 第一档提醒：user 行（agent 侧记账，投递在下次 prompt）
@@ -1050,11 +1091,10 @@ describe("appendCompaction 直调链路（U3 验收②③：RL3 存在性探测 
 		expect(String(completeMessage.content)).toContain("450K"); // tokensBefore = 触发行情
 		expect(completeOptions).toEqual({ triggerTurn: false, deliverAs: "nextTurn" });
 
-		// 第二次 settle：420K 越第一档但低于触发线（450K，不启动新任务）→ fired 已清 → 同档重新提醒
-		handlers.get("agent_settled")!(
-			{ type: "agent_settled" },
-			makeBgCtx(sampleEntriesNoCompaction(), { tokens: 420_000, contextWindow: 500_000 }),
-		);
+		// 第二次回合边界：420K 越第一档但低于触发线（450K，不启动新任务）→ fired 已清 → 同档重新提醒
+		const secondCtx = makeBgCtx(sampleEntriesNoCompaction(), { tokens: 420_000, contextWindow: 500_000 });
+		handlers.get("turn_end")!({ type: "turn_end" }, secondCtx);
+		handlers.get("agent_settled")!({ type: "agent_settled" }, secondCtx);
 		expect(sendMessage).toHaveBeenCalledTimes(4); // +1（user 行；firedThresholds 清空的直接证据）
 		expect(sendMessage.mock.calls[3]![0]).toMatchObject({ details: { source: "threshold-reminder" } });
 		expect(mockedCall).toHaveBeenCalledTimes(1); // 未越触发线，不重复启动任务
@@ -1318,7 +1358,7 @@ describe("终局通知回调 onSettled（U5：D6 失败不静默、不重复）"
 		const ctx = makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE);
 		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 		mockedCall.mockResolvedValue({ ok: false, text: "", error: "boom" });
-		handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
+		handlers.get("turn_end")!({ type: "turn_end" }, ctx);
 		// 任务收尾全微任务链（生成 → 续段 → settlement → 通知）
 		for (let i = 0; i < 50; i++) await Promise.resolve();
 
@@ -1354,7 +1394,7 @@ describe("终局通知回调 onSettled（U5：D6 失败不静默、不重复）"
 		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 		mockedCall.mockResolvedValue({ ok: false, text: "", error: "boom" });
 		for (let i = 0; i < 3; i++) {
-			handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
+			handlers.get("turn_end")!({ type: "turn_end" }, ctx);
 			for (let j = 0; j < 50; j++) await Promise.resolve();
 		}
 		expect(sendMessage).toHaveBeenCalledTimes(3); // 每次失败一条，不重复不静默
@@ -1490,11 +1530,11 @@ describe("落盘段 stale ctx 防线（C-pi-17：guardStaleCtx 接入，dmg-r1-1
 		smartContextExtension(makeHookPi()); // 第 1 代
 		handlers.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 		const gen = holdGeneration();
-		handlers.get("agent_settled")!({ type: "agent_settled" }, ctx);
+		handlers.get("turn_end")!({ type: "turn_end" }, ctx);
 		expect(mockedCall).toHaveBeenCalledTimes(1);
 
 		// session 替换：pi 重跑 extension factory（模块级 sessionGeneration 递增 → 第 1 代的
-		// isCtxStale 从此判 stale；handler map 被第 2 代覆写，故第 1 代的 agent_settled 已先行取用）
+		// isCtxStale 从此判 stale；handler map 被第 2 代覆写，故第 1 代的 turn_end 已先行取用）
 		smartContextExtension(makeHookPi());
 		handlers
 			.get("session_start")!({ type: "session_start", reason: "startup" }, makeBgCtx(sampleEntriesNoCompaction(), TRIGGER_USAGE));

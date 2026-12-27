@@ -319,7 +319,7 @@ export interface FiredMarkerData {
  * 其上方的 fired marker 累加 tiers。marker 载荷畸形（非对象 / tiers 非数组 / 元素非数）
  * 逐条降级跳过——session JSONL 被截断或手改过时不抛错。
  *
- * 调用点：session_start（本代状态装配）+ agent_settled 首次使用前的兜底 seed
+ * 调用点：session_start（本代状态装配）+ agent_settled 越档检查首次使用前的兜底 seed
  * （reload 后新模块实例可能先收到 settle 再收到 session_start）。
  */
 export function deriveFiredThresholds(entries: ReadonlyArray<EntryLike>): Set<number> {

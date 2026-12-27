@@ -118,8 +118,8 @@ function fireSessionStart(mock: ReturnType<typeof createMockPi>, ctx: ExtensionC
 	mock.events.get("session_start")!({ type: "session_start", reason: "startup" }, ctx);
 }
 
-function settle(mock: ReturnType<typeof createMockPi>, ctx: ExtensionContext): void {
-	mock.events.get("agent_settled")!({ type: "agent_settled" }, ctx);
+function fireTurnEnd(mock: ReturnType<typeof createMockPi>, ctx: ExtensionContext): void {
+	mock.events.get("turn_end")!({ type: "turn_end" }, ctx);
 }
 
 /** 信号帧判据（details.source 双判据的扩展侧写点）。 */
@@ -142,7 +142,7 @@ describe("C1: 后台压缩落盘信号装配（validated 事实点发出）", ()
 		const ctx = makeCtx(entries);
 		fireSessionStart(mock, ctx);
 
-		settle(mock, ctx);
+		fireTurnEnd(mock, ctx);
 		// 后台任务落盘段全微任务：等信号帧出现（完成通知随后，nextTurn 投递）
 		await vi.waitFor(() => {
 			expect(mock.sendMessage.mock.calls.filter(isPersistSignal)).toHaveLength(1);
@@ -181,7 +181,7 @@ describe("C1: 后台压缩落盘信号装配（validated 事实点发出）", ()
 		});
 		fireSessionStart(mock, ctx);
 
-		settle(mock, ctx);
+		fireTurnEnd(mock, ctx);
 		await vi.waitFor(() => {
 			expect(mock.sendMessage.mock.calls.filter(isPersistSignal)).toHaveLength(1);
 		});
@@ -199,7 +199,7 @@ describe("C1: 后台压缩落盘信号装配（validated 事实点发出）", ()
 		const ctx = makeCtx(entries);
 		fireSessionStart(mock, ctx);
 
-		settle(mock, ctx);
+		fireTurnEnd(mock, ctx);
 		await vi.waitFor(() => {
 			expect(mock.sendMessage.mock.calls.length).toBeGreaterThanOrEqual(1);
 		});
@@ -222,7 +222,7 @@ describe("C1: 后台压缩落盘信号装配（validated 事实点发出）", ()
 			if (message?.details?.source === COMPACTION_ENTRY_APPENDED_SOURCE) throw new Error("signal boom");
 		});
 
-		settle(mock, ctx);
+		fireTurnEnd(mock, ctx);
 		await vi.waitFor(() => {
 			// 信号抛错被内吞后任务仍走 validated 终局：完成通知照常投递，且不产生失败通知
 			//（error 终局会经递增点③改投 compact-failed——成败事实被信号失败篡改的回归形态）

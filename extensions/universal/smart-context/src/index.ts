@@ -11,8 +11,13 @@
  *   抢先落盘）
  * - session_shutdown：后台任务取消（D3 第一层）
  * - session_tree：仅观测告警（不取消在途任务；回退分叉切走快照末端时由落盘前 branch-diverged 校验拒绝）
- * - agent_settled：后台压缩自动触发（D4：触发线/互斥/门控/独立熔断判定内聚 manager）
- *   + 越档检查 + marker 持久化（D15）+ 双通道一次性投放（user 即时行 / agent 记 pending）
+ * - turn_end：后台压缩自动触发（D4：触发线/互斥/门控/独立熔断判定内聚 manager）——
+ *   挂在每个模型回合边界而非 agent_settled：pi 1.8 主循环先排空 followUp 队列再
+ *   `_emitAgentSettled()`（agent-session.js `_handlePostAgentRun` → `agent.continue()`），
+ *   goal 连续 followUp 自跑期间 agent_settled 不发生，挂那里会被饿死；turn_end 每个
+ *   模型回合都触发（含连续自跑）
+ * - agent_settled：越档检查 + marker 持久化（D15）+ 双通道一次性投放（user 即时行 /
+ *   agent 记 pending）
  * - before_agent_start：agent 通道投递点（checklist / 模型切换 / downshift 三类都在投递
  *   那一刻用实时事实复核，不成立即丢弃——见该 handler 注释）
  * - registerCompactContextTool：注入 background 契约（U5——工具路径与自动触发共享
@@ -101,7 +106,7 @@ interface SessionState {
 	/** fired 是否已从 session entries seed 过（D15：每次状态重建恰好 seed 一次）。 */
 	firedSeeded: boolean;
 	/**
-	 * 待投给 **agent 通道** 的档位（agent_settled 记下，下一次 prompt 开头复核后注入）。
+	 * 待投给 **agent 通道** 的档位（越档检查时记下，下一次 prompt 开头复核后注入）。
 	 *
 	 * 为什么不在 settle 当场投：agent 通道的内容只有在下一次 prompt 才被模型读到，
 	 * 中间可能隔着一次压缩——那时「已越阈值」可能已经不成立。记下意图、在投递那一刻
@@ -528,7 +533,7 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 	});
 
 	// ── 工具注册（常驻，不可用态由 execute 运行时校验拒绝，D5）──
-	// background 注入（U5 接线残项落地）：isActive/startForTool 与 agent_settled 自动触发
+	// background 注入（U5 接线残项落地）：isActive/startForTool 与 turn_end 自动触发
 	// 共享同一 session 级互斥容器（RL1），工具路径跳过触发线与独立熔断（SI5）。
 	// 工具已无异步回调（U4 纯触发化），旧 isCtxStale 过渡字段随注入一并退役——代际
 	// 分诊仅剩事件回调内的 guardStaleCtx 消费（闭包内读变量绑定，天然 live）。
@@ -589,13 +594,20 @@ export default function smartContextExtension(pi: ExtensionAPI): void {
 		},
 	});
 
+	// ── 后台压缩自动触发（D4）：每个模型回合边界检查阈值 ──
+	// pi 1.8 主循环（agent-session.js `_handlePostAgentRun` 的 while 循环）在排空 followUp
+	// 队列后才在 finally 里 `_emitAgentSettled()`——goal 连续 followUp 自跑时 agent_settled
+	// 永不发生。turn_end 是每个 assistant 回合结束都会 emit 的边界事件（_dispatchTurnEndBoundary
+	// → finishTurn），连续自跑下同样逐轮触发；此时本轮 assistant 消息已落盘，getContextUsage
+	// 读到的是最新上下文用量。门控/互斥/独立熔断/触发线/准备数据组装判定全部内聚 maybeStart，
+	// 触发即后台执行、不阻塞本回调；互斥容器保证多轮重复触发只启一个任务。
+	pi.on("turn_end", (_event, ctx) => {
+		background.maybeStart(ctx);
+	});
+
 	// ── 阈值提醒（D3/D4）：agent_settled 越档检查 + marker 持久化 + 双通道投放（user 即时行 /
 	//    agent 记 pending 待 before_agent_start 复核投递）──
 	pi.on("agent_settled", (_event, ctx) => {
-		// 后台压缩自动触发（D4）：门控/互斥/独立熔断/触发线/准备数据组装判定全部内聚
-		// maybeStart，与下方提醒链路相互独立（触发即后台执行，不阻塞本回调）
-		background.maybeStart(ctx);
-
 		const config = loadSmartContextConfig();
 		const modelId = getCurrentModelId(ctx.model);
 		if (!isGatingActive(config, modelId)) return;

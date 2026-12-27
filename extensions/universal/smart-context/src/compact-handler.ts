@@ -12,8 +12,8 @@
  * - same-model 模式：完整上下文 + 会话原 system prompt + tools + 末尾追加压缩指令（kv-cache 前缀命中）
  * - cross-model 模式：直接调用包导出的 compact(preparation, 压缩Model, ...)（原生组装零复刻，R4 结论）
  *
- * 后台压缩路径（agent_settled 自动触发，U2）：不经过 AgentSession（D2），本文件自管——
- * - 触发判定（D4）：agent_settled + tokens 越过 ratio×窗口 + 无进行中任务 + 门控前置 + 独立熔断未开
+ * 后台压缩路径（turn_end 自动触发，U2）：不经过 AgentSession（D2），本文件自管——
+ * - 触发判定（D4）：turn_end（每个模型回合边界；agent_settled 在 goal 连续 followUp 自跑下不发生）+ tokens 越过 ratio×窗口 + 无进行中任务 + 门控前置 + 独立熔断未开
  * - 准备数据组装：pi prepareCompaction 不在包根导出清单（实测 undefined），按 D2 用包根原子函数
  *   组装等价数据（buildContextEntries → findCutPoint → sessionEntryToContextMessages）；
  *   settings 取 DEFAULT_COMPACTION_SETTINGS（ExtensionContext 无设置读取通道，AS10）。
@@ -678,7 +678,7 @@ function collectCompressedFileOps(
  * 续段钩子（落盘段跨 await 持有 ctx，见 AfterGenerationHook 注释）——注入方不传即该防线
  * 关闭（guardStaleCtx 缺省语义：仅错误文案兜底分诊）。
  *
- * 两个启动入口共享同一「进行中」单态容器（RL1）：maybeStart = agent_settled 自动触发
+ * 两个启动入口共享同一「进行中」单态容器（RL1）：maybeStart = turn_end 自动触发
  * （互斥 + 门控 + 探测 + 熔断 + 触发线 + 膨胀段全判定）；startForTool = compact_context
  * 工具显式请求（互斥 + 门控前置，跳过触发线与独立熔断——SI5：两者仅约束自动触发入口）。
  */

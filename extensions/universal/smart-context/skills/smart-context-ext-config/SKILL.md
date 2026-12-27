@@ -1,6 +1,6 @@
 ---
 name: smart-context-ext-config
-description: "配置 @zhushanwen/pi-smart-context（智能上下文压缩：agent 自决 compact_context 工具 + agent_settled 后台自动压缩 + 双模式摘要生成 + 3 档阈值提醒）时加载。含配置文件路径、schema、默认值、双模式说明、排障。触发词：smart-context 配置、压缩配置、compact 配置、上下文压缩、压缩模型、提醒阈值、排除模型、自动压缩、后台压缩。"
+description: "配置 @zhushanwen/pi-smart-context（智能上下文压缩：agent 自决 compact_context 工具 + 模型回合边界（turn_end）后台自动压缩 + 双模式摘要生成 + 3 档阈值提醒）时加载。含配置文件路径、schema、默认值、双模式说明、排障。触发词：smart-context 配置、压缩配置、compact 配置、上下文压缩、压缩模型、提醒阈值、排除模型、自动压缩、后台压缩。"
 ---
 
 # smart-context 配置指南
@@ -8,7 +8,7 @@ description: "配置 @zhushanwen/pi-smart-context（智能上下文压缩：agen
 ## 功能概览
 
 - `compact_context` 工具：agent 在「任务阶段性完成 && 压缩不影响后续 && 上下文超阈值」时自决调用
-- 后台自动压缩：`agent_settled`（agent 回合结束）时若 token 用量越过 `autoCompactThresholdRatio` × 当前模型窗口即自动触发，无需 agent 调用工具。与 `compact_context` 工具共享 session 级互斥（同一时刻只有一个压缩任务在跑）；连续失败 3 次后熔断——只停自动触发，`compact_context` 工具路径不受影响
+- 后台自动压缩：每个模型回合边界（`turn_end`，含 goal 连续 followUp 自跑）若 token 用量越过 `autoCompactThresholdRatio` × 当前模型窗口即自动触发，无需 agent 调用工具。与 `compact_context` 工具共享 session 级互斥（同一时刻只有一个压缩任务在跑）；连续失败 3 次后熔断——只停自动触发，`compact_context` 工具路径不受影响
 - 双模式摘要生成：压缩模型 = 当前模型 → same-model 模式（KV 缓存命中，成本最低质量最高）；不同 → cross-model 模式（廉价模型 + 最小输入）
 - 3 档阈值提醒：越过档位时 agent 收到一次性提示（自行判断，不强制）。投递为静默注入——只进下一轮 LLM 上下文，不触发新 turn、不进对话流；同一档位不会重复提醒（已提醒档位随 session 持久化，reload / 重启后不丢）
 - 排除模型：命中列表的会话模型整体关闭本功能（回落 pi 原生压缩）
