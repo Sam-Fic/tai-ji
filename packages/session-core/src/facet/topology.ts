@@ -1,7 +1,7 @@
 /**
  * SessionTopology 只读派生（收窄版）：只派生 fork 与 workflowCall。
  *
- * agentSpawn / subagentSpawn / handoff 不产关系（managed create 归 Session.origin，
+ * 旧 spawn 类关系（agent / subagent 派发边）与 handoff 均不产关系（managed create 归 Session.origin，
  * 委派归 Subagent；handoff 是 origin 形态不构成拓扑边）。
  * 端点缺失时关系保留并标 dangling:true；按 (kind, from.key, to.key) 去重。
  */

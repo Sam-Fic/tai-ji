@@ -150,7 +150,7 @@ describe('case-r5-topo-02: deriveSessionRelations ≡ 真实旧生产派生（se
     expect(oldProductionEdges().some((e) => e.toId === 'sess-fork-orphan')).toBe(false)
   })
 
-  it('无第三类关系（不产 agentSpawn / subagentSpawn / handoff）', () => {
+  it('无第三类关系（不产旧 spawn 类边 / handoff）', () => {
     const next = deriveSessionRelations(topologyInput())
     expect(next.every((r) => r.kind === 'fork' || r.kind === 'workflowCall')).toBe(true)
   })

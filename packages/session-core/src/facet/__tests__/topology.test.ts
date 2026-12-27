@@ -35,7 +35,7 @@ describe('case-a-topo-01: deriveSessionRelations 只派生 fork / workflowCall',
     ])
   })
 
-  it('不产 agentSpawn / subagentSpawn；handoff 不产关系', () => {
+  it('不产旧 spawn 类关系；handoff 不产关系', () => {
     const rel = deriveSessionRelations(baseInput)
     expect(rel.every((r) => r.kind === 'fork' || r.kind === 'workflowCall')).toBe(true)
     expect(rel.some((r) => r.to.key === 'agent-1')).toBe(false)
