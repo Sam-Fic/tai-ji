@@ -1846,6 +1846,7 @@ describe("'archive' 处置登记（条目 28：GUI 归档路径的收尾触发�
     writeFileSync(mainPath, `${JSON.stringify({ type: 'session', id: sid, cwd, timestamp: '2026-10-23T00:00:00.000Z' })}\n`)
     const deps: ArchiveServiceDeps = {
       isGenerating: () => false,
+      isHeld: () => false,
       getActiveSession: (s) => (s === sid ? { cwd, sessionFilePath: mainPath } : undefined),
       findScannedSession: () => undefined,
       disposeUserStopped: () => {},

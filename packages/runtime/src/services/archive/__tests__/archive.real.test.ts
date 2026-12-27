@@ -103,6 +103,7 @@ interface Fixture {  // oe-exempt:20261020:wip:归档域测试 fixture 形态类
   /** 活跃态注册（getActiveSession 返回值）。 */
   registerActive(sid: string, cwd: string, sessionFilePath: string | undefined): void
   setGenerating(sid: string | null): void
+  setHeld(sid: string | null): void
   setSummary(sid: string, summary: SessionSummary): void
   /** 建 sessions 主文件（header + 尾部 session_info）+ 可选旁挂。 */
   writeMainFile(sid: string, cwd: string, opts?: { name?: string; extraLines?: string[]; sidecars?: string[] }): string
@@ -136,9 +137,11 @@ function makeFixture_m2(opts?: { failTrashFor?: string }): Fixture {
   const summaries = new Map<string, SessionSummary>()
   const metaWaiters = new Set<() => void>()
   let generating: string | null = null
+  let held: string | null = null
 
   const deps: ArchiveServiceDeps = {
     isGenerating: (sid) => sid === generating,
+    isHeld: (sid) => sid === held,
     getActiveSession: (sid) => active.get(sid),
     findScannedSession: (sid) => scanned.get(sid),
     disposeUserStopped: (sid) => { calls.push(`userStopped:${sid}`) },
@@ -211,6 +214,7 @@ function makeFixture_m2(opts?: { failTrashFor?: string }): Fixture {
     registerScanned: (sid, cwd, filePath) => { scanned.set(sid, { cwd, filePath }) },
     registerActive: (sid, cwd, sessionFilePath) => { active.set(sid, { cwd, sessionFilePath }) },
     setGenerating: (sid) => { generating = sid },
+    setHeld: (sid) => { held = sid },
     setSummary: (sid, summary) => { summaries.set(sid, summary) },
     writeMainFile: (sid, cwd, opts = {}) => {
       const dir = join(sessionsRoot, encodeCwd(cwd))
@@ -660,7 +664,41 @@ describe('ArchiveService.archive', () => {
     expect(f.calls).toEqual([])
   })
 
-  it('门 2：已存在该 sessionId 的簿记拒绝 archive_already_archived', async () => {
+  it('门 2：held 拒绝 archive_held（零副作用：无 teardown / 无搬移 / 无簿记 / 无广播）', async () => {
+    const f = makeFixture_m2()
+    const sid = 'sess-held11'
+    const mainPath = f.writeMainFile(sid, CWD_A)
+    f.registerScanned(sid, CWD_A, mainPath)
+    f.registerActive(sid, CWD_A, mainPath)
+    f.setHeld(sid)
+
+    await expect(f.service.archive(sid)).rejects.toMatchObject({ code: 'archive_held' })
+    expect(f.calls).toEqual([])
+    expect(existsSync(mainPath)).toBe(true)
+    expect(existsSync(join(f.archiveRoot, ENC_A))).toBe(false)
+    expect(f.service.listArchiveEntries()).toHaveLength(0)
+  })
+
+  it('门 2 次序：held 与 generating 同拒时仍先报 archive_generating（既有 throw 语义优先）', async () => {
+    const f = makeFixture_m2()
+    const sid = 'sess-heldgen12'
+    const mainPath = f.writeMainFile(sid, CWD_A)
+    f.registerScanned(sid, CWD_A, mainPath)
+    f.setGenerating(sid)
+    f.setHeld(sid)
+
+    await expect(f.service.archive(sid)).rejects.toMatchObject({ code: 'archive_generating' })
+    expect(f.calls).toEqual([])
+  })
+
+  it('sa- 子代理 id 不可归档（不在 active/scanned 两源）→ 拒绝且不建归档单元', async () => {
+    const f = makeFixture_m2()
+    await expect(f.service.archive('sa-subagent01')).rejects.toThrow(/not found/)
+    expect(f.calls).toEqual([])
+    expect(existsSync(f.archiveRoot)).toBe(false)
+  })
+
+  it('门 3：已存在该 sessionId 的簿记拒绝 archive_already_archived', async () => {
     const f = makeFixture_m2()
     const sid = 'sess-dddd44'
     const mainPath = f.writeMainFile(sid, CWD_A)
@@ -671,7 +709,7 @@ describe('ArchiveService.archive', () => {
     expect(existsSync(mainPath)).toBe(false) // 第二笔零动作（主文件早已搬走）
   })
 
-  it('门 3：目标桶路径被同名文件占用（mkdir 失败）→ archive_io_error', async () => {
+  it('门 4：目标桶路径被同名文件占用（mkdir 失败）→ archive_io_error', async () => {
     const f = makeFixture_m2()
     const sid = 'sess-eeee55'
     const mainPath = f.writeMainFile(sid, CWD_A)
@@ -690,7 +728,7 @@ describe('ArchiveService.archive', () => {
     expect(f.calls).toEqual([])
   })
 
-  it('零消息 session（主文件未落盘，条目 26）：空归档成功——name 回退 sessionId、rawBytes 0、旁挂随迁、无压缩任务、幂等重入门 2', async () => {
+  it('零消息 session（主文件未落盘，条目 26）：空归档成功——name 回退 sessionId、rawBytes 0、旁挂随迁、无压缩任务、幂等重入门 3', async () => {
     const f = makeFixture_m2()
     const sid = 'sess-empty26'
     // 活跃零消息形态：sessionFilePath 有值（pi SessionManager 构造期即派生路径）但文件
@@ -722,7 +760,7 @@ describe('ArchiveService.archive', () => {
     expect(existsSync(join(unitDir, `${fileName}.zst`))).toBe(false)
     expect(f.warnings.filter((w) => w.includes('压缩'))).toEqual([])
     expect(readJson(join(unitDir, `${fileName}.archive.json`)).status).toBe('staging')
-    // 幂等：重复归档走门 2 的明确领域错误（archive_already_archived），非底层 IO 错误。
+    // 幂等：重复归档走门 3 的明确领域错误（archive_already_archived），非底层 IO 错误。
     await expect(f.service.archive(sid)).rejects.toMatchObject({ code: 'archive_already_archived' })
   })
 

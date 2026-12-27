@@ -3623,6 +3623,7 @@ describe('E. purgeArchive 挂点（tombstone 同段次序、cascade 之前；LRU
     const calls: string[] = []
     const removeSessionEntry = vi.fn()
     const service = new ArchiveService({
+      isHeld: () => false,
       isGenerating: () => false,
       getActiveSession: () => undefined,
       findScannedSession: () => undefined,

@@ -260,9 +260,10 @@ describe('归档域词表锚定集', () => {
     expect([...ARCHIVE_LEDGER_STATUSES]).toEqual(['staging', 'archived'])
   })
 
-  it('ARCHIVE_ERROR_CODES = 设计 D5/§5.2 六值闭集（防意外扩值漂移）', () => {
+  it('ARCHIVE_ERROR_CODES = 设计 D5/§5.2 七值闭集（防意外扩值漂移）', () => {
     expect([...ARCHIVE_ERROR_CODES]).toEqual([
       'archive_generating',
+      'archive_held',
       'archive_already_archived',
       'archive_restore_conflict',
       'archive_corrupted',

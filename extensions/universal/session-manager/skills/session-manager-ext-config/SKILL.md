@@ -97,6 +97,6 @@ runtime 查得到时附 `Full transcript: <sessionFilePath>` 指针行。
 | `list_sessions` | 列全部会话（最近活跃倒序分页：`limit`/`offset`，回包 `total`/`hasMore`；`search` 按 label/id/cwd 子串；默认过滤归档、`includeArchived` 打开；顺带回填 label 缓存，修复重启后的文案 label 降级） |
 | `get_session_status` | 查任意会话状态与模型信息 |
 | `abort_session` | 中止运行中的会话（终态 stopped；未运行的冷会话报 not running） |
-| `archive_session` | 归档收尾已完成的会话（任意会话可归档，AI 可主动调用；生成中会话报错 archive_generating，先 abort 或等完成；成功后 open watch 收 'exited'，用户可从归档区恢复） |
+| `archive_session` | 归档收尾已完成的会话（任意会话可归档，AI 可主动调用；生成中会话报错 archive_generating，先 abort 或等完成；持有未结束后台任务的会话报错 archive_held，等任务结束或先结束后台任务再归档；成功后 open watch 收 'exited'，用户可从归档区恢复） |
 | `delete_session` | 彻底删除会话（仅用户明示不可恢复删除时调用——USER-INITIATED ONLY；模糊整理词归 archive_session；成功后 open watch 收 'deleted'，不可恢复） |
 | `set_session_model` | 改任意会话的模型与档位（sessionId 缺省 = 自己；model 必填且须与可用目录全等；thinkingLevel 缺省 = 新模型最高可用档）。复用 runtime switchModel 编排：冷会话会被拉活（spawn pi 进程并常驻），回包为读回生效值 |

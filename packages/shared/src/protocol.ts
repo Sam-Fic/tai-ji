@@ -3606,7 +3606,7 @@ export interface ServerMessageMapBase {
   // session 归档域三 RPC reply（与 request 同名，payload 消费型）：unarchive 返回恢复后的
   // SessionSummary（前端原项目组顶部高亮置顶）；purgeArchive 在 keep-all 保守分支触发时
   // 携带 keptSubagentsDir（失败显式上报，D5 步骤 7）。领域错误走统一 error envelope
-  //（code 见 ./archive ARCHIVE_ERROR_CODES 六值词表）。
+  //（code 见 ./archive ARCHIVE_ERROR_CODES 七值词表）。
   'session.archive': SessionArchiveReply
   'session.unarchive': SessionUnarchiveReply
   'session.purgeArchive': SessionPurgeArchiveReply

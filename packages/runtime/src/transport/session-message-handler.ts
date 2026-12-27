@@ -987,7 +987,7 @@ export class SessionMessageHandler {
   // ArchiveService（transport 编排与核心分离）。摘要增量帧由 service 步骤内经 deps.notifySessionRemoved / notifySessionChanged / notifyArchivesMeta
   // 自理（archive 步骤 5 / unarchive 步骤 7 / purge 步骤 7——角标随广播即时，D5 协议变更点），
   // handler 不重复广播（双发 = 同一状态两帧的消费者歧义）。领域错误（ArchiveError，code ∈
-  // shared ARCHIVE_ERROR_CODES 六值闭集）转统一 error envelope（sessionId 随 envelope 携带，
+  // shared ARCHIVE_ERROR_CODES 七值闭集）转统一 error envelope（sessionId 随 envelope 携带，
   // ImportErrorCode 先例）；非领域码的意外 throw 归 archive_failed（不透传任意 string code——
   // fs ENOENT 等系统码不属于本域词表，泄漏即 renderer 按未知码回退，恢复指引无从谈起）。
 

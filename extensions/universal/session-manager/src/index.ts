@@ -741,7 +741,7 @@ Ids come from list_sessions — never guess; on unknown-id error re-list, don't 
 			"Archive a session to tidy the sidebar — reversible by the user; appropriate to call on your own initiative when a session's work is finished.",
 		description: `Archive a session — it leaves the active sidebar and moves to the archive area (compressed); the user can view its summary and restore it anytime. Reversible by the user.
 
-Appropriate to call on your own initiative when a session's work is finished and you want to keep its history but tidy the sidebar. The session must not be generating — abort first or wait for completion, otherwise the call errors with archive_generating. On success any open completion-watch for it resolves as 'exited'.
+Appropriate to call on your own initiative when a session's work is finished and you want to keep its history but tidy the sidebar. The session must not be generating — abort first or wait for completion, otherwise the call errors with archive_generating. The session must not hold unfinished background tasks (held) — wait for them to finish or stop them first, otherwise the call errors with archive_held. On success any open completion-watch for it resolves as 'exited'.
 
 Different from abort_session (stops the current run, session kept) and delete_session (irreversible): archiving keeps the full history and the user can restore the session anytime. An already-archived session still appears in list_sessions when includeArchived:true (marked archived:true), but it can no longer be addressed by id — archiving it again errors with 'target session not found'; do not retry. Archived sessions are managed by the user in the archive list.
 

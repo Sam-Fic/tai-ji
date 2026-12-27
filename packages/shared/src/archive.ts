@@ -323,10 +323,11 @@ export type ArchiveSummary =
  * 本词表——archive_failed（handler 对词表外意外 throw 的归一兜底，杜绝 fs 系统码
  * 泄漏到 renderer）与 archive_unsupported（archiveService 未注入的防御码，生产组合
  * 根恒注入、仅测试最小 mock 可达）。值语义与触发 RPC：
- * - archive_generating：session.archive——会话生成中（isGenerating），前置三门
- *   之首（防 RPC 绕过前端禁用后杀 pi 丢尾部未落盘 entry）。
+ * - archive_generating：session.archive——会话生成中（isGenerating），前置三门之一（防 RPC 绕过前端禁用后杀 pi 丢尾部未落盘 entry）。
+ * - archive_held：session.archive——会话被未终局后台任务持有（held：后台任务 registry 主源 + session 条目 pending 差集辅源）——
+ *   held 会话不得当空闲归档（判据 11）；恢复指引 = 等后台任务结束或先结束后台任务再归档。
  * - archive_already_archived：session.archive——归档目录已存在该 sessionId 的
- *   簿记（前置三门之二）。
+ *   簿记（前置三门之三）。
  * - archive_restore_conflict：session.unarchive——sessions/ 原路径已存在同名主
  *   文件（staging 与 archived 统一冲突检测，fs.rename 静默覆盖故检测前置；簿记
  *   归位，原件不动）。
@@ -339,6 +340,7 @@ export type ArchiveSummary =
  */
 export type ArchiveErrorCode =
   | 'archive_generating'
+  | 'archive_held'
   | 'archive_already_archived'
   | 'archive_restore_conflict'
   | 'archive_corrupted'
@@ -348,6 +350,7 @@ export type ArchiveErrorCode =
 /** 错误码值全集（handler 落码测试 / renderer 判别的锚定集，禁止手抄字面量）。 */
 export const ARCHIVE_ERROR_CODES = [
   'archive_generating',
+  'archive_held',
   'archive_already_archived',
   'archive_restore_conflict',
   'archive_corrupted',

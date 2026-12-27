@@ -130,6 +130,7 @@ session 存储域（SessionLifecycle 写、SessionScanner 读、文件系统为�
 2. **压缩体消费前校验**：恢复与 purge 引用枚举两条路径消费压缩体前 sha256 校验必须通过（agent 引用只读簿记明文，不消费压缩体，不涉校验；purge 侧校验不过 = 引用状态不可知 → 级联 keep-all 保守保留，宁保留不误删）
 3. **列表派生**：归档列表条目恒等于 `archive/**/*.archive.json` 扫描结果——不允许存在独立登记渠道（`.restoring` 标记不在列表，恢复中条目对用户不可见）
 4. **扫描范围互斥**：归档目录永不进 SessionScanner 的 sessions 扫描范围（物理隔离，构造性保证——构造性 = 由结构本身保证、无需额外验证；两根互不为对方子树）
+5. **held 不得当空闲归档**（判据 11）：归档前置门序 = `isGenerating`（`archive_generating`）→ `isHeld`（`archive_held`）→ 簿记存在（`archive_already_archived`）→ 定位（找不到拒，普通 not found）；拒绝发生在任何 teardown 之前（零搬移 / 零簿记 / 零广播）。held 事实源 = 组合根注入（后台任务 registry 主源 running/killing + session 条目 pending bash 差集辅源，取或；`ArchiveService` 内不自建探测/缓存/定时）。`sa-` 子代理不在 active/scanned 两源 → 不可归档且不建归档单元
 
 **归档单元状态机**（`@zhushanwen/state-machine` 声明，实现载体登记见上「状态机基建」节；表外转移一律 fail-fast）：
 

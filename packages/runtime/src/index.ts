@@ -37,7 +37,7 @@ import { clearRemovedSessionData } from './services/plugin-service/session-data-
 // 对齐 delete 活跃分支原语（见下方装配注释）。
 import { ArchiveService } from './services/archive/archive-service.js'
 import { userStoppedGate } from './services/session/event-interpreter.js'
-import { reapSessionBackgroundTasks } from './services/session/background-task-reaper.js'
+import { reapSessionBackgroundTasks, getSessionRegistryPath, readRegistryEntriesWithStatus } from './services/session/background-task-reaper.js'
 import { unbindCanvasOnSessionDeleted } from './services/canvas/canvas-service.js'
 import { findPiExecutable } from './infra/pi/find-pi-executable.js'
 import { GenStatsService } from './services/session/gen-stats-service.js'
@@ -60,6 +60,8 @@ import {
 // notify-once D5：respawn 终态命运（熔断发声 / 恢复静默）——pi-respawn 模块级订阅。
 import { onRespawnFate } from './services/session/pi-respawn.js'
 import type { SessionManagerWatchRespondPayload } from '@zhushanwen/extension-protocol'
+import { isActiveBackgroundTaskState, pendingBashTaskIdsOf } from '@zhushanwen/extension-protocol'
+import { parseJsonl } from './utils/jsonl.js'
 import { fanOutSettled } from './services/session/agent-settled-fanout.js'
 // D4（rename-session-three-modes）：session-renamed 扇出处理体（label 回写 + 整表广播）。
 import { createSessionRenamedHandler } from './services/session/session-rename-fanout.js'
@@ -1874,8 +1876,34 @@ async function main(): Promise<void> {
   // 原样上抛保持可恢复形态）。getActiveSession 映射 getSession（IManagedSessionView 含
   // cwd/sessionFilePath/occupancy，ArchiveService 消费的最小字段集）。
   // [chat-flow-consistency D1] isGenerating 供给端迁移：isGeneratingTurn(occupancy.turn)。
+  // [domain-model r5 判据 11] held 判定（held 会话不得当空闲归档）：两个既有事实源取或——
+  // ① 后台任务 registry（主源）：只有 running/killing 算活（死会话残留可被收殓归终态，
+  //    不会永久堵住归档）；② session 条目 pending 差集（辅源）：bash 域未清空同样视为 held。
+  // 同步事实读、零缓存零定时；读失败按无 held 处理 + warn（不伪造 held）。
+  const isSessionHeld = (sessionId: string): boolean => {
+    try {
+      const registryPath = getSessionRegistryPath(configService.getPiAgentDir(), sessionId)
+      const { entries } = readRegistryEntriesWithStatus(registryPath)
+      if (entries.some((e) => isActiveBackgroundTaskState(e.state))) return true
+    } catch (e) {
+      console.warn('[archive] held probe: background task registry read failed', sessionId, e)
+    }
+    const sessionFile =
+      sessionService.getSession(sessionId)?.sessionFilePath ??
+      sessionService.findScannedSession(sessionId)?.filePath
+    if (sessionFile === undefined) return false
+    try {
+      if (!fs.existsSync(sessionFile)) return false
+      const entries = parseJsonl(fs.readFileSync(sessionFile, 'utf8'))
+      return pendingBashTaskIdsOf(entries).length > 0
+    } catch (e) {
+      console.warn('[archive] held probe: session entries read failed', sessionId, e)
+      return false
+    }
+  }
   const archiveService = new ArchiveService({
     isGenerating: (sid) => isGeneratingTurn(sessionService.getSession(sid)?.occupancy?.turn),
+    isHeld: isSessionHeld,
     getActiveSession: (sid) => sessionService.getSession(sid),
     findScannedSession: (sid) => sessionService.findScannedSession(sid),
     disposeUserStopped: (sid) => userStoppedGate.disposeForDelete(sid),

@@ -63,6 +63,7 @@ export default {
   // operation-level generic template with the runtime message.
   error: {
     generating: 'Archive failed: the session is still generating (archive_generating). Wait for generation to finish, then archive again',
+    held: 'Archive failed: the session holds unfinished background tasks (archive_held). Wait for the tasks to finish, or stop the background tasks first, then archive again',
     alreadyArchived: 'Archive failed: this session already has an archive record (archive_already_archived). Restore or permanently delete it in the archive list first',
     restoreConflict: 'Restore failed: a session file with the same name already exists at the original path (archive_restore_conflict). Handle that session (delete or archive it) before restoring this one',
     corrupted: 'Restore failed: archive data checksum mismatch (archive_corrupted). The archive is corrupted and cannot be restored; the original archive is kept, please report the issue',
