@@ -8,10 +8,12 @@
  */
 import type { ArtifactFormat, ArtifactKind, ArtifactTarget } from './manifest'
 import { PROVIDER_IDS } from './provider'
+import type { GuiContext } from '../../core/gui-context'
+import { callMarkerRpc, formatChannelErrorText, isChannelErrorResult } from '../../core/select-rpc'
 
 export const ARTIFACT_MARKER = '\x00TAIJI_ARTIFACT'
 
-export const ARTIFACT_MARKER_ACTIONS = ['register', 'present', 'comments_list', 'comment_respond'] as const
+export const ARTIFACT_MARKER_ACTIONS = ['register', 'present', 'comments_list', 'comment_respond', 'publish'] as const
 export type ArtifactMarkerAction = (typeof ARTIFACT_MARKER_ACTIONS)[number]
 
 export type ArtifactMarkerKeyInput = {
@@ -32,6 +34,23 @@ export type ArtifactMarkerParams = {
   present: { key: ArtifactMarkerKeyInput }
   comments_list: { key?: ArtifactMarkerKeyInput }
   comment_respond: { thread_id?: string; verdict: 'adopted' | 'rejected'; note?: string }
+  /**
+   * publish = runtime ArtifactRepository 唯一发布写口（plan 草稿 / canvas 导出发布快照）。
+   * 目标 entry 由 namespace + subDir + fileName 拼出（确定性无时间戳 → 重登同路径
+   * artifactId 不变、revision 变）；sidecar 最后落盘作提交点。origin 由 namespace/subDir 派生。
+   */
+  publish: {
+    namespace: 'plan' | 'canvas'
+    subDir?: string
+    fileName: string
+    content: string
+    kind: ArtifactKind
+    format?: ArtifactFormat
+    target?: ArtifactTarget
+    title?: string
+    supportingFiles?: string[]
+    present?: boolean
+  }
 }
 
 export type ArtifactMarkerRequest =
@@ -39,6 +58,7 @@ export type ArtifactMarkerRequest =
   | { action: 'present'; params: ArtifactMarkerParams['present'] }
   | { action: 'comments_list'; params: ArtifactMarkerParams['comments_list'] }
   | { action: 'comment_respond'; params: ArtifactMarkerParams['comment_respond'] }
+  | { action: 'publish'; params: ArtifactMarkerParams['publish'] }
 
 const ACTION_SET: ReadonlySet<string> = new Set(ARTIFACT_MARKER_ACTIONS)
 
@@ -80,6 +100,22 @@ function guardParams(action: string, params: unknown): boolean {
       if (params.note !== undefined && typeof params.note !== 'string') return false
       return true
     }
+    case 'publish': {
+      if (params.namespace !== 'plan' && params.namespace !== 'canvas') return false
+      if (params.subDir !== undefined && (typeof params.subDir !== 'string' || params.subDir.trim() === '')) return false
+      if (typeof params.fileName !== 'string' || params.fileName.trim() === '') return false
+      if (typeof params.content !== 'string') return false
+      if (typeof params.kind !== 'string' || params.kind.trim() === '') return false
+      if (params.format !== undefined && typeof params.format !== 'string') return false
+      if (params.target !== undefined && typeof params.target !== 'string') return false
+      if (params.title !== undefined && typeof params.title !== 'string') return false
+      if (params.supportingFiles !== undefined) {
+        if (!Array.isArray(params.supportingFiles)) return false
+        if (!params.supportingFiles.every((f) => typeof f === 'string')) return false
+      }
+      if (params.present !== undefined && typeof params.present !== 'boolean') return false
+      return true
+    }
     default:
       return false
   }
@@ -104,4 +140,44 @@ export function isArtifactMarkerPayload(v: unknown): v is ArtifactMarkerRequest 
   if (!isRecord(v)) return false
   if (typeof v.action !== 'string' || !ACTION_SET.has(v.action)) return false
   return guardParams(v.action, v.params)
+}
+
+/**
+ * artifact marker 通道客户端（唯一出口）：序列化请求 → callMarkerRpc → 解析 JSON 应答
+ * → 折叠通道错误 / 结构化拒绝为带恢复动作的 Error。artifact 工具门面与 plan 发布共用。
+ */
+export async function callArtifactMarker(
+  ctx: GuiContext,
+  request: ArtifactMarkerRequest,
+  opts?: { log?: (msg: string, detail?: object) => void },
+): Promise<unknown> {
+  const action = request.action
+  if (!isArtifactMarkerPayload(request)) {
+    throw new Error(`artifact ${action}: params 不在契约形状内（核对 @zhushanwen/extension-protocol artifact marker 契约）`)
+  }
+  const result = await callMarkerRpc(ctx, ARTIFACT_MARKER, JSON.stringify(request), {
+    ...(opts?.log !== undefined ? { log: (msg, detail) => opts.log!(msg, { ...detail, action }) } : {}),
+  })
+  if (!result.ok) {
+    throw new Error(
+      result.reason === 'non-json'
+        ? `artifact ${action}: non-JSON response from runtime (protocol mismatch — redeploy same-version runtime + extension).`
+        : `artifact ${action}: cancelled or channel error.`,
+    )
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(result.value)
+  } catch (e) {
+    throw new Error(`artifact ${action}: 应答不是合法 JSON — ${e instanceof Error ? e.message : String(e)}`)
+  }
+  if (isChannelErrorResult(parsed)) throw new Error(formatChannelErrorText(parsed))
+  if (typeof parsed === 'object' && parsed !== null && (parsed as Record<string, unknown>).error !== undefined) {
+    const err = (parsed as Record<string, unknown>).error as Record<string, unknown>
+    const code = typeof err.code === 'string' ? err.code : 'artifact_error'
+    const msg = typeof err.message === 'string' ? err.message : ''
+    const recover = typeof err.recover === 'string' ? err.recover : ''
+    throw new Error(`artifact ${action} 被拒绝 [${code}] ${msg}${recover !== '' ? ` 恢复动作：${recover}` : ''}`)
+  }
+  return parsed
 }

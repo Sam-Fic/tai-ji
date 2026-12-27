@@ -154,6 +154,7 @@ export {
   PLAN_STATE_CUSTOM_TYPE,
   readLifecycleState,
   readResumeHint,
+  readPlanDocMetas,
 } from './extensions/plan/legacy-entries'
 
 // ── ./extensions/ui-form：统一提问表单协议（plan / scheduler / ask-user 三方提问的统一入口：select 通道 + marker + 类型化问题集；设计 ui-presentation-protocol，ask-user / scheduler-create 两定制协议随 u5/u6 迁移退役）──

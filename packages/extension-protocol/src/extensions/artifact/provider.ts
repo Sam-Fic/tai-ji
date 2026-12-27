@@ -9,7 +9,7 @@
  * reconcile 是 file provider 的能力（见 FileArtifactProvider），只产完整差集或显式错误，
  * 不返回隐含漏报的 partial success。
  */
-import type { ArtifactFormat, ArtifactKind, ArtifactTarget } from './manifest'
+import type { ArtifactFormat, ArtifactKind, ArtifactOrigin, ArtifactTarget } from './manifest'
 
 export const PROVIDER_IDS = ['file', 'canvas-graph', 'plan-document'] as const
 export type ProviderId = (typeof PROVIDER_IDS)[number]
@@ -26,6 +26,8 @@ export type ArtifactRef = ArtifactKey & {
   title?: string
   target?: ArtifactTarget
   revision: string
+  /** 产物来源（可选；旧产物无该字段） */
+  origin?: ArtifactOrigin
 }
 
 export type ArtifactInvalidationCause = 'discovered' | 'changed' | 'reconfigured' | 'removed'

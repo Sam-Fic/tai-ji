@@ -18,6 +18,7 @@ import {
   parseCommentDeliveryId,
   isArtifactMarkerRequest,
   isArtifactMarkerPayload,
+  callArtifactMarker,
   commentError,
 } from '../index'
 import { canvasGraphRenderer } from '../extensions/artifact/__fixtures__/canvas-graph-renderer.shape-check'
@@ -65,6 +66,59 @@ describe('artifact 契约（形状检查与纯函数）', () => {
     expect(parseArtifactManifest({ schemaVersion: 1, kind: 'nope', entry: 'a.html' })).toBeNull()
     expect(parseArtifactManifest({ schemaVersion: 1, kind: 'html', entry: '../a.html' })).toBeNull()
     expect(inferKindAndFormat('index.html')).toEqual({ kind: 'html', format: 'html' })
+  })
+
+  it('manifest origin 可选透传与旧 sidecar 兼容', () => {
+    const plain = parseArtifactManifest({ schemaVersion: 1, kind: 'markdown', entry: 'plan/a/design.md', supportingFiles: [] })
+    expect(plain?.origin).toBeUndefined()
+    expect(plain?.supportingFiles).toEqual([])
+    const withOrigin = parseArtifactManifest({
+      schemaVersion: 1,
+      kind: 'markdown',
+      entry: 'plan/a/design.md',
+      origin: { kind: 'plan', refId: 'a' },
+    })
+    expect(withOrigin?.origin).toEqual({ kind: 'plan', refId: 'a' })
+    expect(parseArtifactManifest({ schemaVersion: 1, kind: 'markdown', entry: 'a.md', origin: { kind: 'nope' } })).toBeNull()
+    expect(parseArtifactManifest({ schemaVersion: 1, kind: 'markdown', entry: 'a.md', origin: { kind: 'plan', refId: 1 } })).toBeNull()
+  })
+
+  it('publish action 词表与 params 守卫', () => {
+    expect(ARTIFACT_MARKER_ACTIONS).toContain('publish')
+    const ok = {
+      action: 'publish',
+      params: {
+        namespace: 'plan',
+        subDir: 'slug-a',
+        fileName: 'design.md',
+        content: '# hi',
+        kind: 'markdown',
+        format: 'markdown',
+        supportingFiles: [],
+      },
+    }
+    expect(isArtifactMarkerPayload(ok)).toBe(true)
+    expect(isArtifactMarkerPayload({ ...ok, params: { ...ok.params, namespace: 'other' } })).toBe(false)
+    expect(isArtifactMarkerPayload({ ...ok, params: { ...ok.params, content: 1 } })).toBe(false)
+    expect(isArtifactMarkerPayload({ ...ok, params: { ...ok.params, present: 'yes' } })).toBe(false)
+  })
+
+  it('callArtifactMarker 解析应答并折叠结构化拒绝', async () => {
+    const ctx = {
+      mode: 'rpc' as const,
+      hasUI: true,
+      ui: { select: async () => JSON.stringify({ ref: { artifactId: 's/plan/a/design.md' } }) },
+    }
+    const reply = await callArtifactMarker(ctx, { action: 'present', params: { key: { providerId: 'file', artifactId: 'a' } } })
+    expect(reply).toEqual({ ref: { artifactId: 's/plan/a/design.md' } })
+    const rejecting = {
+      mode: 'rpc' as const,
+      hasUI: true,
+      ui: { select: async () => JSON.stringify({ error: { code: 'invalid_params', message: 'bad', recover: 'retry' } }) },
+    }
+    await expect(
+      callArtifactMarker(rejecting, { action: 'present', params: { key: { providerId: 'file', artifactId: 'a' } } }),
+    ).rejects.toThrow(/invalid_params.*bad.*retry/)
   })
 
   it('parseBridgeNotify 校验 protocol / 词表 / 限界', () => {
@@ -134,8 +188,8 @@ describe('artifact 契约（形状检查与纯函数）', () => {
     expect(commentError('invalid_transition', 'recover').code).toBe('invalid_transition')
   })
 
-  it('四个工具对应四个 marker action 且 snake_case', () => {
-    expect(ARTIFACT_MARKER_ACTIONS).toEqual(['register', 'present', 'comments_list', 'comment_respond'])
+  it('四个工具对应四个 marker action 且 snake_case（publish 为 runtime 发布写口动作，不对应模型工具）', () => {
+    expect(ARTIFACT_MARKER_ACTIONS).toEqual(['register', 'present', 'comments_list', 'comment_respond', 'publish'])
     for (const action of ARTIFACT_MARKER_ACTIONS) {
       expect(/^[a-z0-9_]+$/.test(`artifact_${action}`)).toBe(true)
     }

@@ -12,7 +12,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { PLAN_LIFECYCLE_STATES } from './state-machine'
-import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readResumeHint } from './legacy-entries'
+import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readResumeHint, readPlanDocMetas } from './legacy-entries'
 
 describe('PLAN_STATE_CUSTOM_TYPE 字面量冻结锚', () => {
   it("恒为 'plan-state'（扩展写侧落盘与 runtime 派生视图链共用判别键，改即历史会话失联）", () => {
@@ -83,5 +83,28 @@ describe('readResumeHint', () => {
 
   it("resumeHint 垃圾值不挡 reviewStateSource 映射（与原两份拷贝逐字同构的次序锁定）", () => {
     expect(readResumeHint({ resumeHint: 'bogus', reviewStateSource: 'resubmit' })).toBe('resubmit')
+  })
+})
+
+describe('readPlanDocMetas：docs 白名单重建（读方①②共用单源）', () => {
+  it('旧 entry 四字段输出（缺 sourceSkill/version 归默认值，不落 artifactId 键）', () => {
+    expect(readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md' }])).toEqual([
+      { fileName: 'a.md', absPath: '/p/a.md', sourceSkill: '', version: 1 },
+    ])
+    expect('artifactId' in readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md', sourceSkill: 'x', version: 2 }])[0]!).toBe(false)
+  })
+
+  it('artifactId 为 string 时透传；非 string / 空串不透传', () => {
+    expect(
+      readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md', sourceSkill: 'x', version: 2, artifactId: 's/plan/a/a.md' }])[0]?.artifactId,
+    ).toBe('s/plan/a/a.md')
+    expect(readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md', sourceSkill: '', version: 1, artifactId: '' }])[0]?.artifactId).toBeUndefined()
+    expect(readPlanDocMetas([{ fileName: 'a.md', absPath: '/p/a.md', sourceSkill: '', version: 1, artifactId: 3 }])[0]?.artifactId).toBeUndefined()
+  })
+
+  it('缺 fileName/absPath 或非数组输入丢弃/空', () => {
+    expect(readPlanDocMetas([{ absPath: '/p/a.md' }, null, { fileName: 'b.md', absPath: '/p/b.md', sourceSkill: 's', version: 1 }])).toHaveLength(1)
+    expect(readPlanDocMetas('nope')).toEqual([])
+    expect(readPlanDocMetas(undefined)).toEqual([])
   })
 })

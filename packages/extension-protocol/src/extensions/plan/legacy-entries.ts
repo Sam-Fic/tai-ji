@@ -18,6 +18,7 @@
  */
 import { PLAN_MACHINE } from './state-machine'
 import type { PlanLifecycleState } from './state-machine'
+import type { PlanDocMeta } from '../../core/types'
 
 /**
  * plan-state entry 的 customType（pi appendEntry custom entry 判别键）。磁盘形态冻结：
@@ -56,4 +57,28 @@ export function readResumeHint(
 ): 'resubmit' | undefined {
   if (data.resumeHint === 'resubmit') return 'resubmit'
   return data.reviewStateSource === 'resubmit' ? 'resubmit' : undefined
+}
+
+/**
+ * plan-state entry 的 docs 读取（读方①②共用单源）：逐项白名单重建 PlanDocMeta。
+ * 规则：fileName/absPath 非 string 丢弃；sourceSkill 非 string 归 ''；version 非 number 归 1；
+ * artifactId 仅 string 且非空时透传（缺失不落键——旧 entry 输出四字段与旧读侧逐字同构）。
+ */
+export function readPlanDocMetas(input: unknown): PlanDocMeta[] {
+  if (!Array.isArray(input)) return []
+  const out: PlanDocMeta[] = []
+  for (const item of input) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const d = item as Record<string, unknown>
+    if (typeof d.fileName !== 'string' || typeof d.absPath !== 'string') continue
+    const meta: PlanDocMeta = {
+      fileName: d.fileName,
+      absPath: d.absPath,
+      sourceSkill: typeof d.sourceSkill === 'string' ? d.sourceSkill : '',
+      version: typeof d.version === 'number' ? d.version : 1,
+    }
+    if (typeof d.artifactId === 'string' && d.artifactId !== '') meta.artifactId = d.artifactId
+    out.push(meta)
+  }
+  return out
 }

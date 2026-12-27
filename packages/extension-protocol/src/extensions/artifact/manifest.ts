@@ -23,6 +23,21 @@ export type ArtifactFormat = (typeof ARTIFACT_FORMATS)[number]
 export const ARTIFACT_TARGETS = ['desktop', 'phone', 'tablet'] as const
 export type ArtifactTarget = (typeof ARTIFACT_TARGETS)[number]
 
+/**
+ * 产物来源（可选，additive）：标记产物由谁发布。旧 sidecar 无该字段原样可读。
+ * - manual：agent/用户直接 artifact_register
+ * - plan：plan 文档发布快照（refId = slugDir）
+ * - canvas：画布导出（refId = canvasId）
+ * - import：外部导入
+ */
+export const ARTIFACT_ORIGIN_KINDS = ['manual', 'plan', 'canvas', 'import'] as const
+export type ArtifactOriginKind = (typeof ARTIFACT_ORIGIN_KINDS)[number]
+
+export type ArtifactOrigin = {
+  kind: ArtifactOriginKind
+  refId?: string
+}
+
 export type ArtifactManifest = {
   schemaVersion: 1
   kind: ArtifactKind
@@ -33,11 +48,14 @@ export type ArtifactManifest = {
   entry: string
   /** 支撑文件（变更归属声明；归一化相对路径、限 artifacts 树内） */
   supportingFiles?: string[]
+  /** 产物来源（可选；旧 sidecar 无该字段） */
+  origin?: ArtifactOrigin
 }
 
 const KIND_SET: ReadonlySet<string> = new Set(ARTIFACT_KINDS)
 const FORMAT_SET: ReadonlySet<string> = new Set(ARTIFACT_FORMATS)
 const TARGET_SET: ReadonlySet<string> = new Set(ARTIFACT_TARGETS)
+const ORIGIN_KIND_SET: ReadonlySet<string> = new Set(ARTIFACT_ORIGIN_KINDS)
 
 /**
  * 归一化并校验 artifacts 树内相对路径（POSIX 形态）。
@@ -99,6 +117,14 @@ export function parseArtifactManifest(json: unknown): ArtifactManifest | null {
     }
     supportingFiles = normalized
   }
+  let origin: ArtifactOrigin | undefined
+  if (obj.origin !== undefined) {
+    if (typeof obj.origin !== 'object' || obj.origin === null || Array.isArray(obj.origin)) return null
+    const o = obj.origin as Record<string, unknown>
+    if (typeof o.kind !== 'string' || !ORIGIN_KIND_SET.has(o.kind)) return null
+    if (!isOptionalString(o.refId)) return null
+    origin = { kind: o.kind as ArtifactOriginKind, ...(typeof o.refId === 'string' ? { refId: o.refId } : {}) }
+  }
   const manifest: ArtifactManifest = {
     schemaVersion: 1,
     kind: obj.kind as ArtifactKind,
@@ -107,6 +133,7 @@ export function parseArtifactManifest(json: unknown): ArtifactManifest | null {
     ...(typeof obj.target === 'string' ? { target: obj.target as ArtifactTarget } : {}),
     ...(typeof obj.title === 'string' ? { title: obj.title } : {}),
     ...(supportingFiles !== undefined ? { supportingFiles } : {}),
+    ...(origin !== undefined ? { origin } : {}),
   }
   return manifest
 }

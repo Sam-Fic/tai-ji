@@ -5,13 +5,14 @@ export {
   ARTIFACT_KINDS,
   ARTIFACT_FORMATS,
   ARTIFACT_TARGETS,
+  ARTIFACT_ORIGIN_KINDS,
   validateArtifactRelPath,
   sidecarPathFor,
   parseArtifactManifest,
   inferKindAndFormat,
   isHtmlFamilyFile,
 } from './manifest'
-export type { ArtifactKind, ArtifactFormat, ArtifactTarget, ArtifactManifest } from './manifest'
+export type { ArtifactKind, ArtifactFormat, ArtifactTarget, ArtifactManifest, ArtifactOriginKind, ArtifactOrigin } from './manifest'
 export { PROVIDER_IDS, isValidArtifactKey } from './provider'
 export type {
   ProviderId,
@@ -87,6 +88,7 @@ export {
   ARTIFACT_MARKER_ACTIONS,
   isArtifactMarkerRequest,
   isArtifactMarkerPayload,
+  callArtifactMarker,
 } from './marker'
 export type {
   ArtifactMarkerAction,
