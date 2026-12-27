@@ -173,6 +173,12 @@ export interface ILifecycleSessionOps {
    * SessionService 实现 = 经 historyReader 转发到 reader 自持的 TurnIndexStore。
    */
   onSessionDeleted?(sessionId: string): void
+  /**
+   * output-stall-guard：输出速率判卡自动中断编排转发（lifecycle attach 点检测器回调消费）。
+   * 可选成员：既有测试 svc fake 不实现 = no-op；生产 SessionService 实现 = 转发 dispatcher
+   * 同名方法（abort + notice + 分片引导 prompt 三步序列）。
+   */
+  abortForOutputStall?(sessionId: string, opts?: { stallCount: number }): Promise<void>
 }
 
 /**

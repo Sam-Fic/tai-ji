@@ -5,6 +5,26 @@
       "id": "opendesign",
       "models": [
         {
+          "id": "deepseek-v4-flash",
+          "maxTokens": 32000
+        },
+        {
+          "id": "deepseek-v4-flash-vision-exp",
+          "maxTokens": 32000
+        },
+        {
+          "id": "deepseek-v4-pro",
+          "maxTokens": 32000
+        },
+        {
+          "id": "deepseek-v4.1-flash",
+          "maxTokens": 32000
+        },
+        {
+          "id": "deepseek-v4.1-flash-eco",
+          "maxTokens": 32000
+        },
+        {
           "id": "deepseek-v4.1-flash-1214",
           "contextWindow": 1048000,
           "maxTokens": 32000,

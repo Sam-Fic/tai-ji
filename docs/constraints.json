@@ -2826,7 +2826,7 @@
     },
     {
       "id": "C-data-25",
-      "summary": "投递所有权单一所有者：全部发送方（composer / session_manager send / completion-backflow / plugin / landing 首发）一律经 runtime 投递所有权内核（`packages/session-delivery` 状态机 + `session-delivery-registry.ts` 适配层）提交；lane（direct/steer/queued）判定单一源 = runtime 权威 occupancy 派生视图（C-data-19）+ 内核队列态，renderer 与 extension 禁做投递路径判定（`resolveSendRoute` 仅为发送位 UI 预测）；条目终态以送达回执（`message_end(user)` 标记命中）为准——受理（prompt 受理 / 文本入 pi 槽位）≠ 送达，只拿受理的条目由对账器兜底；内核条目判重按裸标记 id 精确匹配、跨 runtime 重启回落 transcript 标记扫描；唯一登记豁免 = canvas 回推——失效提示语义非交互投递（runtime transport 层 WS mutate actor=user 成功路径对活跃绑定 session 直投 `client.prompt(text, undefined, 'followUp')`，通知文本只是 agent 重新 canvas_read 的触发器，画布状态权威在 events.jsonl、回推丢失不损状态），不经内核提交、at-most-once 丢失窗为设计已接受代价，丢失恢复 = 用户重试裁决 / agent 重开 enter，重新评估条件 = 通知承载离开画布即不可恢复的结果语义（详录 pi-boundary-reliability.md 附录 E canvas 回推豁免条目）",
+      "summary": "投递所有权单一所有者：全部发送方（composer / session_manager send / completion-backflow / plugin / landing 首发）一律经 runtime 投递所有权内核（`packages/session-delivery` 状态机 + `session-delivery-registry.ts` 适配层）提交；lane（direct/steer/queued）判定单一源 = runtime 权威 occupancy 派生视图（C-data-19）+ 内核队列态，renderer 与 extension 禁做投递路径判定（`resolveSendRoute` 仅为发送位 UI 预测）；条目终态以送达回执（`message_end(user)` 标记命中）为准——受理（prompt 受理 / 文本入 pi 槽位）≠ 送达，只拿受理的条目由对账器兜底；内核条目判重按裸标记 id 精确匹配、跨 runtime 重启回落 transcript 标记扫描；登记豁免 = canvas 回推——失效提示语义非交互投递（runtime transport 层 WS mutate actor=user 成功路径对活跃绑定 session 直投 `client.prompt(text, undefined, 'followUp')`，通知文本只是 agent 重新 canvas_read 的触发器，画布状态权威在 events.jsonl、回推丢失不损状态），；第二豁免 = output-stall 判卡引导注入（2026-12-27）——runtime 判卡自动中断后的分片引导 prompt 为 runtime 自产固定模板（非用户内容，check_prompt_outposts.py 豁免登记同源），属检测器动作面而非交互投递，abort 后 client 必空闲（await 回执时序，agent-session waitForIdle）无 busy 竞态面；用户停止意图经 userStoppedGate 检查兜住（标记在场则不注入，不覆盖停止决策）；丢失代价 = 引导未达（notice 如实反馈「引导注入失败」+ 手动路径仍在），重新评估条件 = 判卡场景出现 busy 拒绝实测再收敛入内核——失效提示语义非交互投递（runtime transport 层 WS mutate actor=user 成功路径对活跃绑定 session 直投 `client.prompt(text, undefined, 'followUp')`，通知文本只是 agent 重新 canvas_read 的触发器，画布状态权威在 events.jsonl、回推丢失不损状态），不经内核提交、at-most-once 丢失窗为设计已接受代价，丢失恢复 = 用户重试裁决 / agent 重开 enter，重新评估条件 = 通知承载离开画布即不可恢复的结果语义（详录 pi-boundary-reliability.md 附录 E canvas 回推豁免条目）",
       "scope": [
         "packages/session-delivery/src/**",
         "packages/runtime/src/**",
@@ -3832,7 +3832,7 @@
         },
         {
           "type": "machine",
-          "hook": "packages/runtime/src/services/message-bus/message-bus.test.ts"
+          "hook": "packages/runtime/src/services/message-bus/__tests__/message-bus.test.ts"
         },
         {
           "type": "review",
@@ -3862,7 +3862,7 @@
       "enforcement": [
         {
           "type": "machine",
-          "hook": "packages/runtime/src/services/message-bus/message-bus.test.ts"
+          "hook": "packages/runtime/src/services/message-bus/__tests__/message-bus.test.ts"
         },
         {
           "type": "machine",

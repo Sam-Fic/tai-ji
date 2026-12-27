@@ -42,6 +42,7 @@ import {
 import type { PresetClientOptions } from './launch-params.js'
 // [M4-a / btw-question D5+V7④] registerSession 订阅者豁免（checkpoint 不为 btw 建档）。
 import { getRuntimeCheckpointStore } from './runtime-checkpoint.js'
+import { createOutputStallDetector } from './output-stall-detector.js'
 import type { PresetResolution } from '../preset-service.js'
 import type { IConfigStore } from '../ports/config.js'
 import type { ISessionStore } from '../ports/session.js'
@@ -481,6 +482,32 @@ export class SessionLifecycle implements ISessionRegistry {
     // #8 G1：传 cwd 给 EventAdapter（write added/modified 判定 + agent_end git 对账用）
     const adapter = this.registerDeps.adapterFactory(id, send, cwd)
     adapter.attach(client)
+    // output-stall-guard：输出速率判卡检测器接线（纯测量件，动作经 Facade 转发
+    // dispatcher 编排）。与 event-adapter 并行的独立 onEvent listener——纯只读旁路，不触碰
+    // 事件流翻译。onEvent 存在性防御与 session-delivery-registry 同款先例：测试 fake
+    // client 可能缺 onEvent（IPiEngine 部分实现），缺位 = 留痕降级不接线（生产 client 恒有）。
+    // detector 随 client 生命周期（client 死即静止，无需显式 detach）；unsubscribe 落变量
+    // 供重挂形态复用（当前 registerSession 每 client 单次挂载，多播 Set 不覆盖先注册者）。
+    const stallUnsub: Array<() => void> = []
+    const stallDetector = createOutputStallDetector({
+      handlers: {
+        onStall: (info) => {
+          // 判卡动作链在 pi 事件分发 listener 内触发——fire-and-forget，失败已在
+          // dispatcher 内部吞错留痕，不侵入 rpc-client 分发循环；.catch 防 unhandled
+          // rejection（publish 等 sync 段之外的异步路径）。
+          this.svc
+            .abortForOutputStall?.(id, { stallCount: info.stallCount })
+            ?.catch((err: unknown) => {
+              console.warn(`[session-lifecycle] output-stall action failed: sid=${id}:`, err)
+            })
+        },
+      },
+    })
+    if (typeof client.onEvent === 'function') {
+      stallUnsub.push(client.onEvent(stallDetector.feedEvent))
+    } else {
+      console.warn(`[session-lifecycle] output-stall guard not wired: client.onEvent missing, sid=${id}`)
+    }
     // Staging Mode（ADR-0056）：modelOverride 优先写入 session 元数据，让前端 composer chip
     // 正确显示用户选定的模型（create/fork/handoff 路径透传 effectiveModel）。pi 进程的模型
     // 已由 createSession 时 client options.model 设定，此处只补齐元数据层缺口。

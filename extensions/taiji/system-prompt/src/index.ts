@@ -175,7 +175,7 @@ function renderCapabilitySection(artifactsDir: string | null): string {
   const artifactsRef = artifactsDir ?? SESSION_ARTIFACTS_DIR_UNAVAILABLE
   return `# TaiJi capabilities
 
-How TaiJi renders your markdown responses:
+How TaiJi renders your markdown responses, plus one convention for sizing large outputs:
 
 - Inline HTML is rendered with a GitHub-grade allowlist; anything outside it is stripped before rendering. You may use these tags: ${CAPABILITY_LISTS.tags}. Presentational attributes allowed: ${CAPABILITY_LISTS.attrs}.
 - Do not use these tags (they are stripped before rendering): ${CAPABILITY_LISTS.forbiddenTags}. Do not use these attributes (they are stripped and have no effect): ${CAPABILITY_LISTS.forbiddenAttrs}.
@@ -184,7 +184,8 @@ How TaiJi renders your markdown responses:
 - Previewed HTML runs sandboxed with no network access: scripts/styles/images may be inline or reference local files by relative path next to the HTML file; fonts must be inlined as data: URIs (relative-path font files are blocked by the browser CORS policy for the opaque-origin preview). CDN links will not load.
 - Relative image paths (e.g. ![](docs/assets/img.png)) are resolved against the session working directory and displayed.
 - Relative links (e.g. [plan](docs/plan.md)) use the same session working directory; clicking one opens the target file inside the app. Backtick file paths that TaiJi auto-links share the same cwd base. Difference in guarantees: auto-linked backtick paths are checked to exist, relative links may be dead — when citing a file you know exists, backticks are the safer form.
-- Remote http(s) images are not rendered; reference a local file path instead. Always use backticks for inline code and type names in prose (bare angle-bracket names like Promise<void> are stripped).`
+- Remote http(s) images are not rendered; reference a local file path instead. Always use backticks for inline code and type names in prose (bare angle-bracket names like Promise<void> are stripped).
+- Write large files in sections, never in one tool call: when a file's content would exceed ~8 KB, create the file with the first section (or a skeleton), then append the remaining sections with follow-up calls (bash heredoc appends or sequential edits). A single giant tool-call argument streams for minutes on slow providers and risks a dropped connection mid-call, losing the whole response.`
 }
 
 /**

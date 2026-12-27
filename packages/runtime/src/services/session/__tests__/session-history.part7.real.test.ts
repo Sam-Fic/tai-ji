@@ -1411,6 +1411,9 @@ describe('session-model-bundle', () => {
     const client = {
       getState,
       setSessionName: vi.fn(async () => undefined),
+      // 对齐真实 rpc-client 形态：lifecycle attach 需 onEvent 挂载 output-stall guard，
+      // 缺位会触发降级留痕 warn 而污染本 describe 的 warn 次数断言。
+      onEvent: vi.fn(),
     }
     const createSession = vi.fn(async (_id: string, _cwd: string, _opts?: unknown) => client)
     const pm = {
