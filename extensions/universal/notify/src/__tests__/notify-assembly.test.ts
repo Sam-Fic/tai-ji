@@ -161,7 +161,7 @@ describe("pi-notify session_start 装配统一投递端口（W2 归位：原 bas
 		) as { exports: Record<string, { import: string }> };
 		expect(pkg.exports["./delivery-port"]?.import).toBe("./src/delivery-port/index.ts");
 		const consumer = readFileSync(
-			join(REPO_ROOT, "extensions/universal/session-manager/src/notify-delivery.ts"),
+			join(REPO_ROOT, "extensions/universal/session/src/manager/notify-delivery.ts"),
 			"utf-8",
 		);
 		expect(consumer).toContain('from "@zhushanwen/pi-notify/delivery-port"');

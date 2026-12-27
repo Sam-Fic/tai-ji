@@ -40,7 +40,7 @@ export interface SessionManagerCreateParams {
    *
    * 存在性校验**不在本协议层**：权威清单 = 子进程实际解析的模型目录（与发起方 pi 进程
    * 同 agentDir 派生），在 extension 侧对 ctx.modelRegistry 全等校验后才会进本载荷
-   * （见 pi-session-manager src/model-param.ts）。本层只做类型范围检查（optional
+   * （见 pi-session src/manager/model-param.ts）。本层只做类型范围检查（optional
    * string）——畸形值仍走 error envelope，不静默流入 sessionService。
    *
    * additive 演进：旧 runtime 不读本字段 = 按默认模型创建，回包 modelId 恒为生效真值，

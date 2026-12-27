@@ -187,7 +187,7 @@ Agent 能力通过 pi 扩展机制实现，涵盖权限控制、定时任务、�
 
 taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](extensions/)（20 个扩展包 + `shared/` 共享库 1 个，合计 21 个 `@zhushanwen/pi-*` 包），其中 20 个随应用打包（15 个通用扩展 + 5 个 TaiJi 集成专用，以 `packages/shared/src/mandatory-extensions.json` 清单为准）。
 
-以下 14 个扩展可脱离 taiji 独立使用（全部经 npm 发布，也可 `--extension` 直接加载）。注意：5 个包的低频工具标记 `exposure: "deferred"`（subagent-workflow / session-manager 除 create_managed_session 外的七件 / session-reader / rename-session / base-tool-enhance），需 pi 内置 `tool_search` 按需激活——独立 pi 使用在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀保留默认工具集），否则这些工具对模型不可见，激活说明见各包 README 的「工具激活」节：
+以下 14 个扩展可脱离 taiji 独立使用（全部经 npm 发布，也可 `--extension` 直接加载）。注意：5 个包的低频工具标记 `exposure: "deferred"`（subagent-workflow / pi-session 除 create_managed_session 等四件 direct 外的七件 / base-tool-enhance），需 pi 内置 `tool_search` 按需激活——独立 pi 使用在 `<agentDir>/settings.json`（默认 `~/.pi/agent/settings.json`）加 `"defaultTools": ["+tool_search"]`（`+` 前缀保留默认工具集），否则这些工具对模型不可见，激活说明见各包 README 的「工具激活」节：
 
 | 扩展 | 用途 |
 |------|------|
@@ -195,9 +195,7 @@ taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](e
 | [`pi-goal`](extensions/universal/goal/README.md) | `/goal` 持久目标驱动自治循环 + plan 模式 + todo 列表 + 定时调度（W3 合包） |
 | [`pi-ask-user`](extensions/universal/ask-user/README.md) | 结构化多问题输入 |
 | [`pi-permission`](extensions/universal/permission/README.md) | 四档权限模式 + 三层判定管道 |
-| [`pi-session-reader`](extensions/universal/session-reader/README.md) | 读取 / 查询 session 历史 |
-| [`pi-session-manager`](extensions/universal/session-manager/README.md) | Agent 托管子会话 |
-| [`pi-rename-session`](extensions/universal/rename-session/README.md) | 自动生成会话标题 |
+| [`pi-session`](extensions/universal/session/README.md) | 跨 harness 读取 / 查询 session 历史 + Agent 托管子会话 + 自动生成会话标题（W5 合包） |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent 自决上下文压缩 |
 | [`pi-structured-output`](extensions/universal/structured-output/README.md) | 结构化输出（JSON Schema） |
 | [`pi-notify`](extensions/universal/notify/README.md) | 异步债权账本 + 统一投递端口（pending_notifications / collect_results + delivery-port） |

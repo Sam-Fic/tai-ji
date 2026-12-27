@@ -168,7 +168,7 @@ ALLOWLIST: dict[str, str] = {
     # 兼并均为 renameSync 搬移）；writeFile 仅 provider 三件套 keyed union 的
     # tmp+rename 原子写与 sessionDir 清除写回（写目标为 agent/ 下 provider 配置，
     # 非 session JSONL 本体，pi 唯一写方原则不破）。前置步骤 0b 进程检测 fail-fast
-    # 保证运行时无 pi 并发写方。设计锚：extensions/universal/session-reader/docs/
+    # 保证运行时无 pi 并发写方。设计锚：extensions/universal/session/docs/reader/
     # 2026-09-10-session-root-discovery-and-env-transparency.md §6.11。
     # db-isolation W5a 清理工具（dev-0.9.16 侧登记，registry §4 对应条目锚见该侧）：
     # 残留清单/操作凭证落盘两写点，原行号键 :445/:464 转文件级。
@@ -233,7 +233,7 @@ ALLOWLIST: dict[str, str] = {
     # shared getSessionStoreDir 同公式镜像，对拍机检锚点 check-artifact-dir-formula-sync）——
     # 零写调用的读侧路径推导（探针扫描①命中 = join 参数 agentDir 与 'sessions' 字面量同现），
     # 非 pi 直写点（§4 ⑦ 同族非写点注记）。
-    "extensions/universal/session-reader/src/discovery/roots.ts": "session-reader 存储树路径公式（只读发现层，非写点）",
+    "extensions/universal/session/src/reader/discovery/roots.ts": "session-reader 存储树路径公式（只读发现层，非写点）",
 }
 
 # ---------------------------------------------------------------------------

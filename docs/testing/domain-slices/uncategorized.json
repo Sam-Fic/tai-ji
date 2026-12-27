@@ -26,11 +26,6 @@
     "extensions/universal/network-proxy/src/__tests__/network-proxy-bundle.test.ts",
     "extensions/universal/network-proxy/src/__tests__/socks5-guard.test.ts",
     "extensions/universal/network-proxy/src/__tests__/startup-config-declaration.test.ts",
-    "extensions/universal/rename-session/src/__tests__/index.test.ts",
-    "extensions/universal/rename-session/src/__tests__/llm.test.ts",
-    "extensions/universal/rename-session/src/__tests__/pure.test.ts",
-    "extensions/universal/rename-session/src/__tests__/render.test.ts",
-    "extensions/universal/rename-session/src/__tests__/startup-config-declaration.test.ts",
     "extensions/universal/retry-rules/src/__tests__/config-message-end-bundle.test.ts",
     "extensions/universal/retry-rules/src/__tests__/retry-rules-validation-parity.test.ts",
     "extensions/universal/retry-rules/src/__tests__/rules.test.ts",
@@ -297,7 +292,7 @@
     ],
     "packages/runtime/src/__tests__/equivalence/equivalence-bundle.test.ts": [
       "goal",
-      "session-manager"
+      "session"
     ],
     "packages/runtime/src/__tests__/equivalence/thinking-level-effective-e2e.test.ts": [
       "chat",
@@ -327,7 +322,6 @@
   "pendingDomains": {
     "network-proxy": "ext 11 件 + runtime network-proxy-config/network-proxy-stats + shared network-proxy 契约——代理功能域候选",
     "retry-rules": "ext 5 件 + runtime remote-config/remote-retry-rules + shared retry-rules/llm-retry——LLM 重试规则功能域候选",
-    "rename-session": "ext 6 件——会话重命名功能域候选",
     "structured-output": "ext 2 件",
     "msg-id-mapper": "ext 1 件",
     "agent-ext": "ext 1 件",

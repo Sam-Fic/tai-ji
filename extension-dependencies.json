@@ -127,49 +127,33 @@
       ]
     },
     {
-      "name": "@zhushanwen/pi-rename-session",
-      "directory": "extensions/universal/rename-session",
+      "name": "@zhushanwen/pi-session",
+      "directory": "extensions/universal/session",
       "dependsOn": [
         {
           "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "top-level 静态 import callLLM/resolveModel/loadConfig/saveConfig/isThinkingLevel/normalizeModelSelector/joinTextBlocks（src/pure.ts、src/llm.ts），缺失即模块加载抛 Cannot find module；代码层静态 import isRecord 排数组严版（src/llm.ts top-level import，extractUserPromptText/extractFinalText/extractMessageText 三消费点）与 isEnoentError（src/pure.ts top-level import，ext-simplify-18 D3），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger/setPiHandle（src/index.ts、src/llm.ts、src/landing.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-session-reader",
-      "directory": "extensions/universal/session-reader",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import toErrorMessage/isRecord（src/tool-handler.ts、src/core/workflow.ts top-level import，ext-simplify-18 D1/D2 采用批），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import getLogger（src/tool-handler.ts top-level import——zcode 读链的 degradations 留痕与 L2/L3 恢复成功结构化日志走「事后排查」通道，不进 LLM 可见部分），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import toErrorMessage/isRecord（src/reader/tool-handler.ts、src/reader/core/workflow.ts top-level import，ext-simplify-18 D1/D2 采用批）、isEnoentError（src/rename/pure.ts top-level import，ext-simplify-18 D3）、callLLM/resolveModel/loadConfig/saveConfig/isThinkingLevel/normalizeModelSelector/joinTextBlocks（src/rename/pure.ts、src/rename/llm.ts）、isFeatureEnabled（根 index.ts 子开关门）；静态 import getLogger/setPiHandle（src/reader/tool-handler.ts、src/reader/index.ts、src/manager/index.ts、src/rename/index.ts、src/rename/llm.ts、src/rename/landing.ts top-level import）与 toErrorMessage（src/manager/notify-delivery.ts）。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/session-core",
           "type": "package",
-          "reason": "代码层静态 import readFirstJsonlLine/readFirstJsonlLineSync/parseSessionFile/parseSessionContent 与类型 Entry/ParseResult/SessionHeader（src/discovery/session-header.ts、src/tool-handler.ts、src/search-across.ts、src/result-action.ts、src/discovery/workflows.ts、src/core/{family,turns,toolcall,tree,render}.ts 等 top-level import，session-reader-shared-core Phase 1 基座化），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import readFirstJsonlLine/readFirstJsonlLineSync/parseSessionFile/parseSessionContent 与类型 Entry/ParseResult/SessionHeader（src/reader/discovery/session-header.ts、src/reader/tool-handler.ts、src/reader/search-across.ts、src/reader/result-action.ts、src/reader/discovery/workflows.ts、src/reader/core/{family,turns,toolcall,tree,render}.ts 等 top-level import）以及 ./port 跨 harness 端口契约（src/harness/*.ts、src/reader/tool-handler.ts 能力门与结构化错误）。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/zcode-session-source",
           "type": "package",
-          "reason": "代码层静态 import readZcodeSession 读链面 openZcodeSessionDb/convertZcodeTranscript/zcodeImportDbAllowlist 与错误类 SqliteUnreadableError/ZcodeSchemaDriftError（src/discovery/whitelist.ts、src/tool-handler.ts top-level import，session-reader-shared-core Phase 3 路由接线——zcode subagent 经 manifest.engine 判别走 zcode 库读链），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import readZcodeSession 读链面 openZcodeSessionDb/convertZcodeTranscript/zcodeImportDbAllowlist 与错误类 SqliteUnreadableError/ZcodeSchemaDriftError（src/reader/discovery/whitelist.ts、src/reader/tool-handler.ts top-level import，zcode subagent 经 manifest.engine 判别走 zcode 库读链）。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import firstContentText（src/reader/index.ts、src/rename/index.ts renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费）与 SESSION_MANAGER_MARKER/callMarkerRpc/isNoAskActive 等 marker 通道契约（src/manager/index.ts top-level import）。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
-          "package": "@zhushanwen/subagent-core",
+          "package": "@zhushanwen/pi-notify",
           "type": "package",
-          "reason": "测试层等价性断言消费（src/__tests__/path-encoding.test.ts 经 @zhushanwen/subagent-core barrel import SubagentStore/SubagentService/ModelConfigService/SubagentView 等符号，并按包名 .ts 深路径 import manifest-store/model-resolver/path-encoding/subagent-execution，与 core 共享同一份存储与投影实现；生产代码零 import）。消除幻影测试依赖：曾经 vitest alias 深路径读 core src 物理文件绕过包解析，改 barrel 后走 exports 正常解析，需 dependencies 声明 + 本条登记"
+          "reason": "代码层静态 import getDeliveryPort（src/manager/notify-delivery.ts recordManagedNotify 投递——unified-delivery 波 2 切换，managed-session-notify 外部通道逐条）与 onDeliveryPortReady/subscribeResumeReconcile（src/manager/index.ts 端口就绪边沿与恢复对账订阅）。缺失即模块加载抛 Cannot find module，是强依赖"
         }
       ]
     },
@@ -202,27 +186,6 @@
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
           "reason": "代码层静态 import firstContentText（renderResult 展开态 content 文本提取，details.summary 收起态摘要契约的 TUI 侧消费），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-session-manager",
-      "directory": "extensions/universal/session-manager",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（src/index.ts top-level import），select 通道 catch 留痕 + appendEntry 日志通道），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import toErrorMessage（src/notify-delivery.ts top-level import，port 缺席/rejected 降级 warn 留痕），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import SESSION_MANAGER_MARKER（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/pi-notify",
-          "type": "package",
-          "reason": "代码层静态 import getDeliveryPort（src/notify-delivery.ts recordManagedNotify 投递——unified-delivery 波 2 切换，managed-session-notify 外部通道逐条），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },

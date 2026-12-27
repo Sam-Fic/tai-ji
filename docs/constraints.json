@@ -2212,10 +2212,10 @@
       "summary": "rename-session 的 isSubagentSession 靠嗅探 sessionDir 含 <sep>subagents<sep> 段识别 subagent 会话并跳过重命名，与 subagent-core path-encoding.ts getSubagentSessionDir 的布局互为跨包隐式契约——session-store-layout-inversion（ADR-0151）后布局 = <dataDir>/ext-sessions/<mainSessionId>/subagents/sessions/（分区键 mainSessionId，旧 encodeCwd 层消除），嗅探规则「含 <sep>subagents<sep> 段」对新布局同构命中无需形态分支；改任一端路径形态另一端必同步（改 path-encoding 布局须核对 llm.ts 嗅探仍同构命中；改嗅探须核对实际布局）；三模式入口（turn_end / message_end / rename_session 工具）均复用该检查",
       "scope": [
         "packages/subagent-core/src/execution/assembly/path-encoding.ts",
-        "extensions/universal/rename-session/**"
+        "extensions/universal/session/src/rename/**"
       ],
       "authority": [
-        "../extensions/universal/rename-session/src/llm.ts"
+        "../extensions/universal/session/src/rename/llm.ts"
       ],
       "dimensions": [
         "arch-boundary"

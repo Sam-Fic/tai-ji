@@ -45,7 +45,7 @@
  * BackgroundTaskService 经 shared 函数推导）与 extension 写侧落点错位（收殓读不到、
  * 任务清单空转）。
  *
- * 【第六组断言（域 6）】session-reader 导出文件公式：`extensions/universal/session-reader/
+ * 【第六组断言（域 6）】session-reader 导出文件公式：`extensions/universal/session/src/reader/
  * src/tool-handler.ts` 的 doExport 落盘段自述「零 shared 依赖……公式与 shared
  * getSessionViewPath 同字面镜像」，裸字面量形态（树根段 'ext-sessions' + 导出文件段
  * 'session-view.md' + 内联 sessionId 校验正则，与第一/五组的常量声明形态不同）。对拍三字面量
@@ -140,10 +140,10 @@ const BASE_TOOL_ENHANCE_REGISTRY_SRC = join(
   ROOT, 'extensions', 'universal', 'base-tool-enhance', 'src', 'background', 'registry.ts',
 )
 const SESSION_READER_TOOL_HANDLER_SRC = join(
-  ROOT, 'extensions', 'universal', 'session-reader', 'src', 'tool-handler.ts',
+  ROOT, 'extensions', 'universal', 'session', 'src', 'reader', 'tool-handler.ts',
 )
 const SESSION_READER_ARCHIVE_LEDGER_SRC = join(
-  ROOT, 'extensions', 'universal', 'session-reader', 'src', 'discovery', 'archive-ledger.ts',
+  ROOT, 'extensions', 'universal', 'session', 'src', 'reader', 'discovery', 'archive-ledger.ts',
 )
 const RUNTIME_ARCHIVE_PATHS_SRC = join(
   ROOT, 'packages', 'runtime', 'src', 'services', 'archive', 'archive-paths.ts',
@@ -211,7 +211,7 @@ export const SR_VIEW_FN_ANCHOR = 'async function doExport('
 export const SHARED_SUBAGENTS_FN = 'getSessionSubagentsDir'
 /** 镜像侧源文件（session-reader discovery roots）。 */
 export const SR_DISCOVERY_ROOTS_SRC = join(
-  ROOT, 'extensions', 'universal', 'session-reader', 'src', 'discovery', 'roots.ts',
+  ROOT, 'extensions', 'universal', 'session', 'src', 'reader', 'discovery', 'roots.ts',
 )
 /** 镜像侧树根段常量名（与 shared 同名）。 */
 export const SR_DISCOVERY_STORE_SEGMENT_CONST = 'SESSION_STORE_DIR_SEGMENT'

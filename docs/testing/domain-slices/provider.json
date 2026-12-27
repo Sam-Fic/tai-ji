@@ -128,7 +128,7 @@
       "worktree"
     ],
     "packages/runtime/src/transport/__tests__/message-handlers.test.ts": [
-      "session-manager"
+      "session"
     ]
   },
   "contracts": [],

@@ -622,7 +622,7 @@ export class SessionLifecycle implements ISessionRegistry {
    *
    * 派生 label **不调 RPC**——display-only：含 basename(cwd) 与前端 prompt 预览名
    *（createSessionFlow 派生的首条 prompt 前 10 码点，2026-08-24 前曾被误当显式名持久化，
-   * 踩死 pi-rename-session 防覆盖守卫 getSessionName() 非空即 skip → auto-rename 全量
+   * 踩死 pi-session 改名子扩展防覆盖守卫 getSessionName() 非空即 skip → auto-rename 全量
    * 失效，v0.9.3 起）。显示由内存 session.label + 既有 scanner fallback（extractSessionName
    * 返回 null → basename(cwd)）承担；pi 内存 sessionName 保持空，auto-rename 守卫照常通过。
    * 代价：auto-rename 未跑（禁用/失败）时重启，侧边栏从预览名回退 basename（窗口极小）。

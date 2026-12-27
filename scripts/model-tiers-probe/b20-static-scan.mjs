@@ -142,7 +142,7 @@ const featureSurfaces = [
   join(ROOT, 'packages/extension-protocol/src'),
   join(ROOT, 'packages/subagent-core/src'),
   join(ROOT, 'extensions/universal/subagent-workflow/src'),
-  join(ROOT, 'extensions/universal/session-manager/src'),
+  join(ROOT, 'extensions/universal/session/src/manager'),
 ]
 const featureFiles = featureSurfaces.flatMap((r) => collectSrcFiles(r))
 const featureViolations = featureFiles.filter((f) => {

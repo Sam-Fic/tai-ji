@@ -1026,7 +1026,7 @@ function makeWatchFixture(
 describe('SessionManagerHandler', () => {
   // 红阶段检查：验证 session-manager extension 存在（区分力检查）
   it('session-manager extension 存在（红阶段检查）', () => {
-    const extensionPath = resolve(process.cwd(), '../../extensions/universal/session-manager/package.json')
+    const extensionPath = resolve(process.cwd(), '../../extensions/universal/session/package.json')
     expect(existsSync(extensionPath), `session-manager extension should exist at ${extensionPath}`).toBe(true)
   })
 

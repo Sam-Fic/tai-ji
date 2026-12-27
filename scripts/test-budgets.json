@@ -236,31 +236,7 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/rename-session",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "extensions/universal/retry-rules",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/session-manager",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/universal/session-reader",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,

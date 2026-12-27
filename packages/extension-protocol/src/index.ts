@@ -174,7 +174,7 @@ export type {
 } from './extensions/ui-form/helpers'
 export { isFormQuestion, isFormAnswers } from './extensions/ui-form/guards'
 
-// ── ./extensions/session-manager：agent-managed session 协议（select 通道 + marker；实现在 extensions/universal/session-manager）──
+// ── ./extensions/session-manager：agent-managed session 协议（select 通道 + marker；实现在 extensions/universal/session/src/manager）──
 export type {
   SessionManagerAction,
   SessionManagerParams,

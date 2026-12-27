@@ -393,7 +393,7 @@ describe('脱敏（D4「明文不出 runtime」；回读载荷无 Key 本体字�
 
 /**
  * 内置词表跨包镜像的字面同值锁定：BUILTIN_PREVIEW / SLUG_SYSTEM_PROMPT 与 extension 侧
- * extensions/universal/rename-session/src/llm.ts 的 BUILTIN_TEMPLATES（经 RENAME_INSTRUCTION /
+ * extensions/universal/session/src/rename/llm.ts 的 BUILTIN_TEMPLATES（经 RENAME_INSTRUCTION /
  * SENTENCE_INSTRUCTION / EMOJI_INSTRUCTION）及 RENAME_SYSTEM_PROMPT 同值（跨包不 import 的
  * 手写镜像，漂移只影响 GUI 预览与实际生效 prompt 不一致）。
  *

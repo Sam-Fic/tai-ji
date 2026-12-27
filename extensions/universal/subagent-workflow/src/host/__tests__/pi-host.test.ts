@@ -436,7 +436,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       // pi-goal 为 W3 合并包（goal + plan + todo + scheduler）：整包剔除（原 pi-plan /
       // pi-scheduler 独立包已消失）
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-goal",
-      "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-session-manager",
+      "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-session",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-network-proxy",
       "--extension", "/app/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-canvas",
       "--extension", "/Users/u/.pi/agent/extensions/opendesign-ipv4",
@@ -459,7 +459,7 @@ describe("resolveGrandchildExtensionPaths / createPiHostServices.extensionPaths�
       "--extension", "/repo/extensions/universal/network-proxy",
       "--extension", "/repo/extensions/taiji/canvas",
       "--extension", "/repo/extensions/universal/goal",
-      "--extension", "/repo/extensions/universal/session-manager",
+      "--extension", "/repo/extensions/universal/session",
       "--extension", "/repo/extensions/taiji/system-prompt",
     ];
     expect(resolveGrandchildExtensionPaths(argv, () => undefined)).toEqual([

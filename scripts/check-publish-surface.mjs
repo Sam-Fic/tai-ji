@@ -83,16 +83,15 @@ const SIZE_WARN_BYTES = 5 * 1024 * 1024
 const PUBLISHED_REGISTRY_PACKAGES = new Set([
   // extensions/taiji 组：W4 合包后 @zhushanwen/pi-host-bridge 待首次 publish 后按上方
   // 维护纪律登记（禁预登——未发布先登 = 假绿）。
-  // extensions/universal 组（13；pi-plan / pi-scheduler / pi-todo 已随 W3 并入 pi-goal，旧包名从清单移除）
+  // extensions/universal 组（12；pi-plan / pi-scheduler / pi-todo 已随 W3 并入 pi-goal；
+  // pi-session-reader / pi-session-manager / pi-rename-session 已随 W5 并入 pi-session，
+  // 新包 @zhushanwen/pi-session 待首次 publish 后按维护纪律登记）
   '@zhushanwen/pi-ask-user',
   '@zhushanwen/pi-base-tool-enhance',
   '@zhushanwen/pi-goal',
   '@zhushanwen/pi-notify',
   '@zhushanwen/pi-permission',
   '@zhushanwen/pi-provider-live-sync',
-  '@zhushanwen/pi-rename-session',
-  '@zhushanwen/pi-session-manager',
-  '@zhushanwen/pi-session-reader',
   '@zhushanwen/pi-smart-context',
   '@zhushanwen/pi-structured-output',
   '@zhushanwen/pi-subagent-workflow',

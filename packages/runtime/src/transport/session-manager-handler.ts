@@ -398,7 +398,7 @@ export class SessionManagerHandler {
     // 持久化且防 auto-rename 覆盖；未传 label 则 no-op（见 session-lifecycle persistExplicitLabel）
     // projectId：undefined 时空值检查（persistCreateSidecars）跳过 sidecar 落盘 = 落默认项目。
     // modelOverride：extension 侧已对 ctx.modelRegistry 全等校验（同 agentDir 派生，与子进程
-    // 同目录——见 pi-session-manager src/model-param.ts）；此处只透传，语义 = C-RL-6 最高优先
+    // 同目录——见 pi-session src/manager/model-param.ts）；此处只透传，语义 = C-RL-6 最高优先
     // （agent-managed create 不携 presetId，preset 档不可达），经 buildPresetClientOptions
     // 落 pi spawn --model + readBackCreateState 的生效值播种与 L2 对账探针。
     // 缺省（undefined）= 全局默认模型档，与既有行为逐字节一致。

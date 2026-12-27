@@ -189,14 +189,6 @@
       },
       "measuredAt": "2026-12-08T01:26:08.823Z"
     },
-    "extensions/universal/rename-session": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 2.64,
-        "range": 0.25
-      },
-      "measuredAt": "2026-12-08T01:26:23.151Z"
-    },
     "extensions/universal/retry-rules": {
       "files": 4,
       "cpuSeconds": {
@@ -204,22 +196,6 @@
         "range": 0.24
       },
       "measuredAt": "2026-12-08T01:26:33.555Z"
-    },
-    "extensions/universal/session-manager": {
-      "files": 14,
-      "cpuSeconds": {
-        "median": 8.87,
-        "range": 0.9
-      },
-      "measuredAt": "2026-12-08T01:27:06.668Z"
-    },
-    "extensions/universal/session-reader": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 1.47,
-        "range": 0.13
-      },
-      "measuredAt": "2026-12-08T01:27:15.970Z"
     },
     "extensions/universal/smart-context": {
       "files": 14,

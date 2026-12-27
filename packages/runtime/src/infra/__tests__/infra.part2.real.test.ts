@@ -203,7 +203,7 @@ describe('B · spawn-markers 三根登记规则', () => {
       ]
       expect(selectSpawnMarkerPaths(values, dataDir)).toEqual(values)
       // ① 打包段链中间命中（.app 不在首段也可）
-      expect(isStagedMarkerPath('/Volumes/X/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-rename-session', dataDir)).toBe(true)
+      expect(isStagedMarkerPath('/Volumes/X/TaiJi.app/Contents/Resources/extensions/@zhushanwen/pi-session', dataDir)).toBe(true)
       // ③ 根目录自身形态也命中（isPathUnder 允许 rel === ''）
       expect(isStagedMarkerPath(join(dataDir, 'npm'), dataDir)).toBe(true)
     } finally {
@@ -234,14 +234,14 @@ describe('B · spawn-markers 三根登记规则', () => {
       const repo = '/Users/dev/work/taiji'
       // resolver dev 分支产出形态：分组层恒在（scanDirectory 只扫分组目录下的包）
       const values = [
-        `${repo}/extensions/universal/session-reader`,
+        `${repo}/extensions/universal/session`,
         // [pi1-disposition-chat-flow D7①] 原 fixture 路径 extensions/taiji/plugin-bridge 随包退役删除，
         // 换现存 taiji 组包（dev 分支断言只认分组形态，包名无语义）
         `${repo}/extensions/taiji/host-bridge`,
       ]
       expect(selectSpawnMarkerPaths(values, dataDir)).toEqual(values)
       // discovery 深层形态（包目录下入口文件）同样收录
-      expect(isStagedMarkerPath(`${repo}/extensions/universal/session-reader/index.ts`, dataDir)).toBe(true)
+      expect(isStagedMarkerPath(`${repo}/extensions/universal/session/index.ts`, dataDir)).toBe(true)
       // 用户世界 .pi/extensions（extensions 段后无子层）不误吸
       expect(isStagedMarkerPath('/Users/dev/.pi/agent/extensions/user-ext', dataDir)).toBe(false)
       expect(isStagedMarkerPath('/proj/.pi/extensions/proj-ext', dataDir)).toBe(false)

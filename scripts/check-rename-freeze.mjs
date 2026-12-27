@@ -102,8 +102,8 @@ const FROZEN_ITEMS = [
     migration: "读侧接受任意前缀 + 写侧新前缀双跑；session-reader 描述与提示词同步换代",
     anchors: [
       { file: "packages/subagent-core/src/execution/service/subagent-access.ts", contains: "const id = `sa-${crypto.randomUUID()}`;" },
-      { file: "extensions/universal/session-reader/src/index.ts", contains: "subagent id (sa-xxx)" },
-      { file: "extensions/universal/session-reader/src/index.ts", contains: "'sa- ids route transparently" },
+      { file: "extensions/universal/session/src/reader/index.ts", contains: "subagent id (sa-xxx)" },
+      { file: "extensions/universal/session/src/reader/index.ts", contains: "'sa- ids route transparently" },
     ],
   },
   {

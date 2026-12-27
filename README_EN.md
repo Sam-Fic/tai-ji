@@ -195,9 +195,7 @@ The following 14 extensions are usable standalone outside taiji (all published t
 | [`pi-goal`](extensions/universal/goal/README.md) | `/goal` persistent goal-driven autonomous loop + plan mode + todo list + scheduler (merged) |
 | [`pi-ask-user`](extensions/universal/ask-user/README.md) | Structured multi-question input |
 | [`pi-permission`](extensions/universal/permission/README.md) | Four permission modes + three-layer decision pipeline |
-| [`pi-session-reader`](extensions/universal/session-reader/README.md) | Read / query session history |
-| [`pi-session-manager`](extensions/universal/session-manager/README.md) | Agent-managed child sessions |
-| [`pi-rename-session`](extensions/universal/rename-session/README.md) | Auto-generate session titles |
+| [`pi-session`](extensions/universal/session/README.md) | Read / query session history across harnesses + agent-managed child sessions + auto session titles (W5 merged) |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent-driven context compaction |
 | [`pi-structured-output`](extensions/universal/structured-output/README.md) | Structured output (JSON Schema) |
 | [`pi-notify`](extensions/universal/notify/README.md) | Async claim ledger + unified delivery port (pending_notifications / collect_results + delivery-port) |

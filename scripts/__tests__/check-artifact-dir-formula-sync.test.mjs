@@ -567,7 +567,7 @@ const runtimeOutboxStoreSrc = ({ useShared = true, inlineFormula = false } = {})
 /**
  * tmp mirror 工厂：目录布局对齐守卫 ROOT 相对路径（packages/shared/src、extensions/taiji/
  * system-prompt/src、packages/runtime/src/infra/pi、extensions/universal/base-tool-enhance/
- * src/background、extensions/universal/session-reader/src、packages/renderer/src、
+ * src/background、extensions/universal/session/src/reader、packages/renderer/src、
  * packages/subagent-core/src）。
  * overrides 覆盖任一侧公式（漂移注入点），missing 指定不落盘的文件。root/落盘/清理/
  * 守卫副本装置见 guard-mirror.mjs。
@@ -581,10 +581,10 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
       'extensions/taiji/host-bridge/src/system-prompt/index.ts': mirrorSystemPromptSrc(mirror),
       'packages/runtime/src/infra/pi/pi-paths.ts': runtimePiPathsSrc(runtime),
       'extensions/universal/base-tool-enhance/src/background/registry.ts': bteRegistrySrc(bte),
-      'extensions/universal/session-reader/src/tool-handler.ts': sessionReaderViewSrc(sr),
-      'extensions/universal/session-reader/src/discovery/roots.ts': sessionReaderDiscoveryRootsSrc(srRoots),
+      'extensions/universal/session/src/reader/tool-handler.ts': sessionReaderViewSrc(sr),
+      'extensions/universal/session/src/reader/discovery/roots.ts': sessionReaderDiscoveryRootsSrc(srRoots),
       'packages/shared/src/archive.ts': sharedArchiveSchemaSrc(sharedArchive),
-      'extensions/universal/session-reader/src/discovery/archive-ledger.ts': srArchiveLedgerSrc(srLedger),
+      'extensions/universal/session/src/reader/discovery/archive-ledger.ts': srArchiveLedgerSrc(srLedger),
       'packages/runtime/src/services/archive/archive-paths.ts': runtimeArchivePathsSrc(runtimeArchive),
       'packages/renderer/src/components/archive/agent-reference-format.ts': rendererArchiveReferenceSrc(rendererRef),
       'packages/renderer/src/boot/artifact-renderer-ports.ts': rendererMainSrc(rendererMain),
@@ -979,7 +979,7 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
   })
 
   it('域 6 镜像源文件缺失 → exit 1，报 session-reader tool-handler 缺失路径', () => {
-    const fx = makeMirror({ missing: ['extensions/universal/session-reader/src/tool-handler.ts'] })
+    const fx = makeMirror({ missing: ['extensions/universal/session/src/reader/tool-handler.ts'] })
     try {
       const r = fx.run()
       expect(r.status).toBe(1)
@@ -990,7 +990,7 @@ describe('CLI 集成（守卫脚本 × tmp mirror）', () => {
   })
 
   it('域 9 镜像源文件缺失 → exit 1，报 session-reader discovery roots 缺失路径', () => {
-    const fx = makeMirror({ missing: ['extensions/universal/session-reader/src/discovery/roots.ts'] })
+    const fx = makeMirror({ missing: ['extensions/universal/session/src/reader/discovery/roots.ts'] })
     try {
       const r = fx.run()
       expect(r.status).toBe(1)

@@ -37,9 +37,26 @@
     "tier": "feature"
   },
   {
-    "name": "@zhushanwen/pi-session-reader",
-    "description": "Read pi session JSONL for subagent/workflow discovery (session tree, family, execution tree)",
-    "tier": "infrastructure"
+    "name": "@zhushanwen/pi-session",
+    "description": "Session reading across harnesses (session_read 11 actions: pi JSONL + zcode sqlite), nine host-orchestrated managed-session tools, and session rename / auto-title",
+    "tier": "infrastructure",
+    "features": [
+      {
+        "id": "manage",
+        "label": "Managed sessions",
+        "default": true
+      },
+      {
+        "id": "rename",
+        "label": "Manual rename",
+        "default": true
+      },
+      {
+        "id": "autoTitle",
+        "label": "Auto session title",
+        "default": true
+      }
+    ]
   },
   {
     "name": "@zhushanwen/pi-structured-output",
@@ -49,11 +66,6 @@
   {
     "name": "@zhushanwen/pi-permission",
     "description": "Permission tool for tool execution approval/denial",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-rename-session",
-    "description": "Auto-generate session title after first successful round",
     "tier": "feature"
   },
   {
@@ -76,11 +88,6 @@
   {
     "name": "@zhushanwen/pi-smart-context",
     "description": "Agent-driven context compaction: compact_context tool, dual-mode summary takeover, tiered reminders",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-session-manager",
-    "description": "Agent-managed sessions: create, message, monitor, abort, archive, delete child sessions via select+marker channel to runtime handler",
     "tier": "feature"
   },
   {

@@ -266,11 +266,11 @@
     ],
     "packages/runtime/src/services/session/__tests__/session-lifecycle.part10.real.test.ts": [
       "goal",
-      "session-manager"
+      "session"
     ],
     "packages/runtime/src/services/session/__tests__/session-lifecycle.part13.real.test.ts": [
       "file-tree",
-      "session-manager"
+      "session"
     ],
     "packages/runtime/src/services/session/__tests__/session-lifecycle.part2.real.test.ts": [
       "import"
@@ -313,7 +313,7 @@
       "uncategorized"
     ],
     "packages/runtime/src/services/session/__tests__/session-tree.test.ts": [
-      "session-manager"
+      "session"
     ],
     "packages/runtime/src/transport/__tests__/transport.real.test.ts": [
       "import",

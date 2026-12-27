@@ -1,0 +1,55 @@
+{
+  "name": "session",
+  "summary": "会话读取与命名 + 托管会话（extensions/universal/session 整包：reader/manager/rename 三子上下文 + packages/session-core 与 zcode-session-source 读取基座 + 协议 session-manager + runtime notify-claims 债权/watch 桥与 session-manager-handler/send-queue；renderer TraySessionPanel 测试 W2-B 冻结在 panel/tray 域）",
+  "layers": [
+    "extension",
+    "protocol",
+    "runtime",
+    "shared"
+  ],
+  "scope": {
+    "extension": [
+      "extensions/universal/session/**"
+    ],
+    "protocol": [
+      "packages/extension-protocol/src/extensions/session-manager/**"
+    ],
+    "runtime": [
+      "packages/runtime/src/transport/session-manager-handler.ts",
+      "packages/runtime/src/transport/session-manager-notify-bridge.ts",
+      "packages/runtime/src/transport/session-manager-query-helpers.ts",
+      "packages/runtime/src/services/session/notify-claims.ts",
+      "packages/runtime/src/services/session/session-mutation-guard.ts"
+    ],
+    "shared": [
+      "packages/session-core/**",
+      "packages/zcode-session-source/**"
+    ]
+  },
+  "tests": [
+    "extensions/universal/session/**",
+    "packages/extension-protocol/src/extensions/session-manager/**",
+    "packages/session-core/**",
+    "packages/zcode-session-source/**",
+    "packages/runtime/src/__tests__/equivalence/session-manager-full-e2e.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-delivery.part2.real.test.ts"
+  ],
+  "sharedBy": {},
+  "contracts": [
+    {
+      "carrier": "packages/runtime/src/services/session/notify-claims.ts",
+      "on": [
+        "subagent"
+      ],
+      "note": "通知债权 watch 桥：SETTLEMENT_REASONS 结清词表与 subagent-core run-vocabulary 双处对齐，改债权登记/结清语义需联跑 subagent 域（domain-slicing-analysis §3.2 例证 3）"
+    },
+    {
+      "carrier": "packages/zcode-session-source/**",
+      "on": [
+        "import"
+      ],
+      "note": "runtime import-source-zcode 与 session 扩展（reader + zcode harness 只读适配）消费同一 zcode 读取源，改读取源需联跑 import 域"
+    }
+  ],
+  "e2eRules": []
+}

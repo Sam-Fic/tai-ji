@@ -383,7 +383,10 @@ export function createPiHostServices(): HostServices {
  * - 交互决策类（canvas / pi-goal 合并包）：需要人类在 GUI 裁决，孙进程无人可问，
  *   加载后只会多出挂起等待的工具入口（pi-goal 合并包同时承载 plan/todo/scheduler，
  *   W3 合包后整包剔除——原 plan / scheduler 单独段随包消失）；
- * - 会话管理类（session-manager）：managed session 是主 agent 专属能力，孙进程不得创建或接管。
+ * - 会话管理类（pi-session，W5 合并包：session-reader + session-manager + rename-session）：
+ *   managed session 是主 agent 专属能力，孙进程不得创建或接管；合包后整包剔除（两形态段集
+ *   改指 pi-session / universal/session）——孙进程不再继承 session_read / rename_session
+ *   （锁定终案已核：subagent-core 与 pi-subagent-cli 不把 session_read 当孙进程工具）。
  *
  * 组成唯一登记处（runtime 侧受管集全量下发、本层三根镜像判定 + 名单收窄，无第二份
  * 判据副本——改剔除项只改此处并同步 pi-host.test.ts 用例，以及 spawn-runner.ts
@@ -402,9 +405,10 @@ const GRANDCHILD_EXCLUDED_PKG_SEGMENTS: readonly (readonly string[])[] = [
   // 随合包删除，goal 组段已命中整包目录）
   ["@zhushanwen", "pi-goal"],
   ["universal", "goal"],
-  // session-manager：managed session 工具仅限主 agent，孙进程不得继承
-  ["@zhushanwen", "pi-session-manager"],
-  ["universal", "session-manager"],
+  // pi-session（W5 合并包：reader + manager + rename）：managed session 工具仅限主 agent，
+  // 孙进程不得继承；整包剔除同时覆盖 session_read / rename_session（原 session-manager 段集随合包替换）
+  ["@zhushanwen", "pi-session"],
+  ["universal", "session"],
 ];
 
 /** structured-output 包名（包组 peerDep 解析锚点与诊断文案用；匹配判据见排除名单）。 */

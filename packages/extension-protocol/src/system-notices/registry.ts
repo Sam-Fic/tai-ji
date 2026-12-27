@@ -261,7 +261,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'payload',
     dedupe: 'none',
-    owner: 'pi-session-manager',
+    owner: '@zhushanwen/pi-session',
     trigger: 'rpc-command:__taiji_cross_session_send__',
   },
   // ── result：结果语义（用户可见 + 模型可见）──────────────────────────────
@@ -308,7 +308,7 @@ export const SYSTEM_NOTICES = [
     display: true,
     body: 'phrase',
     dedupe: 'port-ledger',
-    owner: '@zhushanwen/pi-session-manager',
+    owner: '@zhushanwen/pi-session',
     trigger: 'watch 应答 settle / 死亡',
   },
   // quota-watch 完成通知（provider-aggregation 守望）：结果语义走投递端口确认式送达

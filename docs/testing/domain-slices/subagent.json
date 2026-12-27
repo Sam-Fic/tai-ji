@@ -109,7 +109,7 @@
     {
       "carrier": "packages/subagent-core/src/shared/run-vocabulary.ts",
       "on": [
-        "session-manager",
+        "session",
         "pending-notifications"
       ],
       "note": "SETTLEMENT_REASONS 双源对齐（extension-protocol/pending-entries.ts ↔ subagent-core/run-vocabulary.ts，CONTEXT.md 明言）：结清词表改动 → session-manager 债权/watch 桥与 pending-notifications 域联动"

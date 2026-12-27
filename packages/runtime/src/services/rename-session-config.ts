@@ -1,5 +1,5 @@
 /**
- * rename-session 配置域（pi-rename-session extension 的全部 runtime 侧配置范围）。
+ * rename-session 配置域（pi-session 改名子扩展的全部 runtime 侧配置范围）。
  *
  * 从 worktree-config-helper.ts 抽出（P1-7 名实拆分：原文件名只对应 worktree 偏好域，
  * 本域与其落盘路径/契约对象均不同）。本模块两部分落盘形态不同，注意区分：
@@ -7,7 +7,7 @@
  * 1. auto-rename 开关标志文件（getAutoRenameEnabled / setAutoRenameEnabled /
  *    getAutoRenameEnabledPath / ensureAutoRenameDefault）：不经 AppConfigAccessors、
  *    不落 config.json，直接读写 ${PI_CODING_AGENT_DIR}/auto-rename-enabled 独立标志
- *    文件（与 pi-rename-session extension 契约对齐，extensions/universal/rename-session
+ *    文件（与 pi-session 改名子扩展契约对齐，extensions/universal/session/src/rename
  *    pure.ts AUTO_RENAME_FLAG_FILE：文件存在=开，不存在=关）。
  *
  * 2. rename-session ext-config（getRenameModel / setRenameModel / getRenameMode /
@@ -100,12 +100,12 @@ export function ensureAutoRenameDefault(): void {
 
 // ── rename-session 模型配置（config/rename-session-ext-config.json 的 model 字段）──
 
-/** 配置文件相对路径（与 pi-rename-session 的 llm-shared getConfigPath('rename-session') 契约一致）。 */
+/** 配置文件相对路径（与 pi-session 改名子扩展的 llm-shared getConfigPath('rename-session') 契约一致）。 */
 const RENAME_SESSION_CONFIG_REL = join('config', 'rename-session-ext-config.json')
 
 /**
  * 文件缺失/损坏时的回退默认值（与 extension 的 DEFAULT_RENAME_CONFIG 一致：
- * extensions/universal/rename-session/src/pure.ts）。三处默认值真相同批收敛（设计
+ * extensions/universal/session/src/rename/pure.ts）。三处默认值真相同批收敛（设计
  * rename-session-three-modes u5）：pure.ts DEFAULT / package.json startupConfig.content /
  * 本镜像。仅 setRenameModel / setRenameMode 落盘时用作基底。
  */
@@ -153,7 +153,7 @@ function writeRenameField(apply: (base: Record<string, unknown>) => void): void 
  *
  * 🔒 跨进程锁（D1e，integrity-hardening.md §3.1）：RMW 全程持 withFileLockSync
  * （lockfile 路径 = <rename-session-ext-config.json>.lock，锁目标文件自身）。
- * 该文件被 runtime 与 pi-rename-session extension 双方 RMW——extension 侧
+ * 该文件被 runtime 与 pi-session 改名子扩展双方 RMW——extension 侧
  * （extensions/shared/ext-kit/src/config saveConfig）W4 起已持同一把锁（@zhushanwen/pi-ext-kit/file-lock
  * withFileLockSync，协议与本侧逐字对齐），双端闭环；extension 侧锁失败返回
  * success:false 不降级（对端持锁时无锁写会交错丢字段）。见登记表 §6 rename-session 行。

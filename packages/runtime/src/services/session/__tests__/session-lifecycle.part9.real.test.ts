@@ -709,7 +709,7 @@ describe('SessionLifecycle · W1 label 链路切 pi set_session_name RPC', () =>
       await env.lifecycle.create(tmpDir, '修复登录bu…')
 
       // A'（2026-08-24）：前端派生预览名不持久化——pi 内存 sessionName 保持空，
-      // pi-rename-session 防覆盖检查照常通过（W1 曾持久化预览名致 auto-rename 全量失效）
+      // pi-session 改名子扩展防覆盖检查照常通过（W1 曾持久化预览名致 auto-rename 全量失效）
       expect(client.setSessionName).not.toHaveBeenCalled()
     })
 

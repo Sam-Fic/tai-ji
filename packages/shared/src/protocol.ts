@@ -950,7 +950,7 @@ export type BatchDeleteResult = {
 
 /**
  * rename-session 触发模式（设计 rename-session-three-modes §3.3 D1）。与 extension 侧
- * extensions/universal/rename-session/src/pure.ts 的 RenameMode 值域同构——跨包不 import，
+ * extensions/universal/session/src/rename/pure.ts 的 RenameMode 值域同构——跨包不 import，
  * 本处是协议层声明，供 runtime settings 通路（config.get/setRenameMode）与 renderer
  * 模式 Select 共用；默认 first-stop（三处默认值真相：pure.ts DEFAULT_RENAME_CONFIG /
  * package.json startupConfig.content / runtime rename-session-config.ts 镜像）。
@@ -959,7 +959,7 @@ export type RenameMode = 'first-prompt' | 'first-stop' | 'agent-tool'
 
 /**
  * rename-session 标题提示词风格（设计 rename-prompt-config）。与 extension 侧
- * extensions/universal/rename-session/src/pure.ts 的 RenameStyle 值域同构——跨包不 import，
+ * extensions/universal/session/src/rename/pure.ts 的 RenameStyle 值域同构——跨包不 import，
  * 本处是协议层声明，供 runtime settings 通路（config.get/setRenamePrompt）与 renderer
  * RenameSessionPage 消费。三处默认值真相同批收敛（extension pure.ts DEFAULT /
  * runtime rename-session-config.ts 镜像 / 本协议类型）。

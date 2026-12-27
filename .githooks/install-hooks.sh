@@ -1089,7 +1089,7 @@ fi
 #     不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-if echo "$STAGED_FILES" | grep -qE "^packages/zcode-session-source/|^extensions/universal/session-reader/|^scripts/check-pbundle\.mjs$"; then
+if echo "$STAGED_FILES" | grep -qE "^packages/zcode-session-source/|^extensions/universal/session/|^scripts/check-pbundle\.mjs$"; then
     print_section "[P-bundle 门（staged 驱动 spec 运行期解析形态）]"
 
     if ! node scripts/check-pbundle.mjs --rebuild; then
@@ -2238,7 +2238,7 @@ fi
 # remote-retry-rules 写侧 / pi-subagent-cli 引擎读侧 / llm-shared config /
 # retry-rules package.json）——对拍源文件被删除也必须触发，脚本对文件缺失自带
 # fail 分支。不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
-if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-artifact-dir-formula-sync\.mjs$|^packages/shared/src/paths\.ts$|^packages/shared/src/session-store-paths\.ts$|^extensions/taiji/host-bridge/src/system-prompt/index\.ts$|^packages/runtime/src/infra/pi/pi-paths\.ts$|^extensions/universal/base-tool-enhance/src/background/registry\.ts$|^extensions/universal/session-reader/src/tool-handler\.ts$|^extensions/universal/session-reader/src/discovery/roots\.ts$|^extensions/universal/session-reader/src/discovery/archive-ledger\.ts$|^packages/runtime/src/services/archive/archive-paths\.ts$|^packages/shared/src/archive\.ts$|^packages/renderer/src/components/archive/agent-reference-format\.ts$|^packages/runtime/src/services/remote-config/remote-retry-rules\.ts$|^packages/pi-subagent-cli/src/retry-rules-classification\.ts$|^extensions/shared/ext-kit/src/config/config\.ts$|^extensions/universal/retry-rules/package\.json$"; then
+if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-artifact-dir-formula-sync\.mjs$|^packages/shared/src/paths\.ts$|^packages/shared/src/session-store-paths\.ts$|^extensions/taiji/host-bridge/src/system-prompt/index\.ts$|^packages/runtime/src/infra/pi/pi-paths\.ts$|^extensions/universal/base-tool-enhance/src/background/registry\.ts$|^extensions/universal/session/src/reader/tool-handler\.ts$|^extensions/universal/session/src/reader/discovery/roots\.ts$|^extensions/universal/session/src/reader/discovery/archive-ledger\.ts$|^packages/runtime/src/services/archive/archive-paths\.ts$|^packages/shared/src/archive\.ts$|^packages/renderer/src/components/archive/agent-reference-format\.ts$|^packages/runtime/src/services/remote-config/remote-retry-rules\.ts$|^packages/pi-subagent-cli/src/retry-rules-classification\.ts$|^extensions/shared/ext-kit/src/config/config\.ts$|^extensions/universal/retry-rules/package\.json$"; then
     echo -e "${BLUE}[INFO] 产物目录公式文件有变更，运行公式对拍检查...${NC}"
     if [ ! -f "scripts/check-artifact-dir-formula-sync.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-artifact-dir-formula-sync.mjs（D7 对拍机器检查交付物缺失）${NC}"
@@ -2560,8 +2560,8 @@ fi
 #   判定，不依赖 staged 上下文；CI invariants 面全量兜底。不设独立 SKIP_* 开关
 #   （R1 后惯例，SKIP_ALL_CHECKS 总开关兜底）。
 # ============================================================================
-RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)packages/runtime/src/services/workflow-next/**' ':(glob)extensions/universal/session-reader/src/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
-if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/(session|workflow-next)/|^extensions/universal/(session-reader|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
+RENAME_FREEZE_STAGED=$(git diff --cached --name-only -- packages/subagent-core/src/ packages/shared/src/ packages/extension-protocol/src/ packages/subagent-engine-sdk/src/ ':(glob)packages/runtime/src/services/session/**' ':(glob)packages/runtime/src/services/workflow-next/**' ':(glob)extensions/universal/session/src/reader/**' ':(glob)extensions/universal/subagent-workflow/src/**' scripts/check-rename-freeze.mjs)
+if echo "$RENAME_FREEZE_STAGED" | grep -qE "^packages/(subagent-core|shared|extension-protocol|subagent-engine-sdk)/src/|^packages/runtime/src/services/(session|workflow-next)/|^extensions/universal/(session|subagent-workflow)/src/|^scripts/check-rename-freeze\.mjs$"; then
     print_section "[改名冻结白名单检查]"
     if [ ! -f "scripts/check-rename-freeze.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-rename-freeze.mjs（B0 检查交付物缺失）${NC}"

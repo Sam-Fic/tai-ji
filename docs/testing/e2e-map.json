@@ -485,7 +485,7 @@
         "packages/runtime/src/transport/session-manager-handler.ts",
         "packages/runtime/src/transport/server.ts",
         "packages/extension-protocol/src/extensions/session-manager/**",
-        "extensions/universal/session-manager/src/**",
+        "extensions/universal/session/src/manager/**",
         "packages/session-delivery/**",
         "packages/core/src/domain/chat/**",
         "packages/runtime/src/__tests__/equivalence/**",
@@ -563,7 +563,7 @@
       "run": "TAIJI_SKIP_REAL_PI=1 TAIJI_TEST_INTEGRATION=1 pnpm --filter @taiji/runtime test:equivalence",
       "owner": "packages/runtime",
       "authority": "docs/TEST-STRATEGY.md#等价性测试双轨真实-llm-turn-基线开发阶段按改动范围跑",
-      "note": "收录清单记 13 文件为 TEST-STRATEGY 历史快照，磁盘实际为 18 个 .test.ts（2026-09-16 盘点），按目录现状全量收录；目录内增删文件由 scope glob 覆盖、不要求改本表。同目录真实 LLM 子集（skip 机制 SSOT = real-pi-gate.ts REAL_PI_READY——2026-09-27 自 pi-fixture.ts 拆出，凭证探测独立模块）属开发阶段按改动范围空载串行执行，无 CI/门禁触发范围，不在本表登记独立 rule。[2026-09-22 btw-question M4-b 评估结论更新] 设计 §4 登记对账段：btw 不新增 entry 类型，重载链复用 applyEntry 全量回放 → **btw 分区纳入等价性覆盖范围（live≡reload 构造性成立）**；btw 回放/驱逐语义的承接单测 = packages/renderer/src/__tests__/stores/btw-replay.test.ts（回放接线 + live≡reload 等价口径 describe）+ packages/core/src/domain/chat/__tests__/chat-lru-btw.test.ts（主驱逐不联动 btw 分区 + btw 驱逐同驱派生键）。scope 核对：btw 改动范围（services/session/**、core/domain/chat/**）已在本 rule scope 内，无需扩；本 rule 保持不跑真实 LLM 面（equivalence real-pi 池按改动范围开发期另行执行）。[2026-09-24 notify-once scope 扩展] completion-backflow / send-queue / session-manager-full 三资产（均属本 rule）的 watch/ClaimLedger 路径纳入触发范围：watch 路由与 respond 传导（transport/session-manager-handler.ts + transport/server.ts）、watch 协议范围（extension-protocol session-manager dir）、watch extension 侧（extensions/universal/session-manager/src/**——full-e2e 真加载该扩展源）、ClaimLedger envelope meta（packages/session-delivery/**，notifyId 穿 envelope）；ClaimLedger 本体 notify-claims.ts 落 services/session/** 已在原 scope 内。[2026-10-03 pi 1.0.0 升级补登记] scripts/prepare-pi-resources.sh 纳入 scope：pi binary 版本/下载源变化 = 真实 pi 子进程基线变化，等价性层（faux 层 + real-pi 按改动范围）为对应回归测试。"
+      "note": "收录清单记 13 文件为 TEST-STRATEGY 历史快照，磁盘实际为 18 个 .test.ts（2026-09-16 盘点），按目录现状全量收录；目录内增删文件由 scope glob 覆盖、不要求改本表。同目录真实 LLM 子集（skip 机制 SSOT = real-pi-gate.ts REAL_PI_READY——2026-09-27 自 pi-fixture.ts 拆出，凭证探测独立模块）属开发阶段按改动范围空载串行执行，无 CI/门禁触发范围，不在本表登记独立 rule。[2026-09-22 btw-question M4-b 评估结论更新] 设计 §4 登记对账段：btw 不新增 entry 类型，重载链复用 applyEntry 全量回放 → **btw 分区纳入等价性覆盖范围（live≡reload 构造性成立）**；btw 回放/驱逐语义的承接单测 = packages/renderer/src/__tests__/stores/btw-replay.test.ts（回放接线 + live≡reload 等价口径 describe）+ packages/core/src/domain/chat/__tests__/chat-lru-btw.test.ts（主驱逐不联动 btw 分区 + btw 驱逐同驱派生键）。scope 核对：btw 改动范围（services/session/**、core/domain/chat/**）已在本 rule scope 内，无需扩；本 rule 保持不跑真实 LLM 面（equivalence real-pi 池按改动范围开发期另行执行）。[2026-09-24 notify-once scope 扩展] completion-backflow / send-queue / session-manager-full 三资产（均属本 rule）的 watch/ClaimLedger 路径纳入触发范围：watch 路由与 respond 传导（transport/session-manager-handler.ts + transport/server.ts）、watch 协议范围（extension-protocol session-manager dir）、watch extension 侧（extensions/universal/session/src/manager/**——full-e2e 真加载该扩展源）、ClaimLedger envelope meta（packages/session-delivery/**，notifyId 穿 envelope）；ClaimLedger 本体 notify-claims.ts 落 services/session/** 已在原 scope 内。[2026-10-03 pi 1.0.0 升级补登记] scripts/prepare-pi-resources.sh 纳入 scope：pi binary 版本/下载源变化 = 真实 pi 子进程基线变化，等价性层（faux 层 + real-pi 按改动范围）为对应回归测试。"
     },
     {
       "id": "E2E-EQUIV-02",
@@ -660,47 +660,47 @@
       "id": "E2E-RENAME-01",
       "summary": "rename-session e2e faux 场景 A1/A3-A7（真 pi 进程 + faux 演员，触发时机/内容证据链/标题入库契约）",
       "scope": [
-        "extensions/universal/rename-session/**"
+        "extensions/universal/session/**"
       ],
       "layer": "L2.5",
       "assets": [
         {
           "kind": "harness",
-          "ref": "extensions/universal/rename-session/e2e/harness.mjs"
+          "ref": "extensions/universal/session/e2e/harness.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/rename-session/e2e/run-a1.mjs"
+          "ref": "extensions/universal/session/e2e/run-a1.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/rename-session/e2e/run-a3.mjs"
+          "ref": "extensions/universal/session/e2e/run-a3.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/rename-session/e2e/run-a4.mjs"
+          "ref": "extensions/universal/session/e2e/run-a4.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/rename-session/e2e/run-a5.mjs"
+          "ref": "extensions/universal/session/e2e/run-a5.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/rename-session/e2e/run-a6.mjs"
+          "ref": "extensions/universal/session/e2e/run-a6.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/rename-session/e2e/run-a7.mjs"
+          "ref": "extensions/universal/session/e2e/run-a7.mjs"
         },
         {
           "kind": "script",
-          "ref": "extensions/universal/rename-session/e2e/run-all.mjs"
+          "ref": "extensions/universal/session/e2e/run-all.mjs"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node extensions/universal/rename-session/e2e/run-a1.mjs && node extensions/universal/rename-session/e2e/run-a3.mjs && node extensions/universal/rename-session/e2e/run-a4.mjs && node extensions/universal/rename-session/e2e/run-a5.mjs && node extensions/universal/rename-session/e2e/run-a6.mjs && node extensions/universal/rename-session/e2e/run-a7.mjs",
-      "owner": "extensions/universal/rename-session",
+      "run": "node extensions/universal/session/e2e/run-a1.mjs && node extensions/universal/session/e2e/run-a3.mjs && node extensions/universal/session/e2e/run-a4.mjs && node extensions/universal/session/e2e/run-a5.mjs && node extensions/universal/session/e2e/run-a6.mjs && node extensions/universal/session/e2e/run-a7.mjs",
+      "owner": "extensions/universal/session",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "收录清单原记 L2，按磁盘实际状态修正为 L2.5——各 run-ax.mjs 头注均为「[L2.5 faux 迁组，2026-09-15]」（真 pi 进程 + faux LLM 演员，凭证无关）。禁用 run-all 跑本组：其默认全量含 A2 真 LLM 轮"
     },
@@ -708,20 +708,20 @@
       "id": "E2E-RENAME-02",
       "summary": "rename-session e2e A2：slug 标题风格 ×3 prompt（全仓唯一真依赖模型智能的用例，真 LLM）",
       "scope": [
-        "extensions/universal/rename-session/src/llm.ts",
-        "extensions/universal/rename-session/e2e/run-a2.mjs"
+        "extensions/universal/session/src/rename/llm.ts",
+        "extensions/universal/session/e2e/run-a2.mjs"
       ],
       "layer": "L3",
       "assets": [
         {
           "kind": "script",
-          "ref": "extensions/universal/rename-session/e2e/run-a2.mjs"
+          "ref": "extensions/universal/session/e2e/run-a2.mjs"
         }
       ],
       "trigger": "on-pi-bump",
       "serial": true,
-      "run": "node extensions/universal/rename-session/e2e/run-a2.mjs",
-      "owner": "extensions/universal/rename-session",
+      "run": "node extensions/universal/session/e2e/run-a2.mjs",
+      "owner": "extensions/universal/session",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "run-a2.mjs 头注登记的人工触发条件：rename prompt 改动、默认模型切换、pi 版本 bump；scope 覆盖 prompt 生成链（llm.ts buildTitleMessages / systemPrompt）"
     },
@@ -753,7 +753,7 @@
       "scope": [
         "extensions/universal/subagent-workflow/src/interface/tool/subagent-tool-schema.ts",
         "packages/subagent-core/src/execution/persistence/**",
-        "extensions/universal/session-reader/src/**"
+        "extensions/universal/session/src/reader/**"
       ],
       "layer": "L2.5",
       "assets": [
@@ -1525,23 +1525,23 @@
       "id": "E2E-SESSMGR-03",
       "summary": "managed session 死亡通知真机层（watch → port → 注入）：watch-coordinator 检测托管 session 进程死亡 → recordManagedNotify 经投递端口入账（外部通道逐条不合批）→ details-id 送达凭据命中边界注入",
       "scope": [
-        "extensions/universal/session-manager/src/**"
+        "extensions/universal/session/src/manager/**"
       ],
       "layer": "L3",
       "assets": [
         {
           "kind": "harness",
-          "ref": "extensions/universal/session-manager/src/watch-coordinator.ts"
+          "ref": "extensions/universal/session/src/manager/watch-coordinator.ts"
         },
         {
           "kind": "harness",
-          "ref": "extensions/universal/session-manager/src/notify-delivery.ts"
+          "ref": "extensions/universal/session/src/manager/notify-delivery.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
       "run": "（A11 真机脚本未落建：能力本体锚登记态——脚本落建后同 commit 回填 run 与 spec asset，先例 E2E-BTASK-01）",
-      "owner": "extensions/universal/session-manager",
+      "owner": "extensions/universal/session",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态（统一投递波 2 / A11 依赖此登记）：断言口径 = watch-coordinator 检测托管 session 进程死亡（watch 上游不变，微窗批身份重建，D3 裁决 4）→ recordManagedNotify 经 port.deliver 入账（managed-session-notify 外部通道逐条不合批，port 批组隔离原生承载）→ details-id 送达凭据命中边界注入；port 缺席降级 = warn + 放弃该条（unified-delivery 设计 §6 e2e 影响面第 3 项）。可降级 L1（mock 层为主 + 真机抽样，impl-plan A11 优化档——机器判不了的部分 = 真实 pi 进程死亡时序）。assets 以被验能力本体登记（真机脚本未落建——validate 强校验 asset 磁盘存在，落建后同 commit 回填，先例 E2E-BTASK-01）。执行口径：空载串行（AGENTS.md e2e 执行准则），真机执行时点 = impl-plan A11（u3 committed 后跑）"
     },
@@ -10283,14 +10283,14 @@
         "extensions/universal/provider-aggregation/vitest.config.ts",
         "extensions/universal/provider-live-sync/package.json",
         "extensions/universal/provider-live-sync/vitest.config.ts",
-        "extensions/universal/rename-session/package.json",
-        "extensions/universal/rename-session/vitest.config.ts",
+        "extensions/universal/session/package.json",
+        "extensions/universal/session/vitest.config.ts",
         "extensions/universal/retry-rules/package.json",
         "extensions/universal/retry-rules/vitest.config.ts",
-        "extensions/universal/session-manager/package.json",
-        "extensions/universal/session-manager/vitest.config.ts",
-        "extensions/universal/session-reader/package.json",
-        "extensions/universal/session-reader/vitest.config.ts",
+        "extensions/universal/session/package.json",
+        "extensions/universal/session/vitest.config.ts",
+        "extensions/universal/session/package.json",
+        "extensions/universal/session/vitest.config.ts",
         "extensions/universal/smart-context/package.json",
         "extensions/universal/smart-context/vitest.config.ts",
         "extensions/universal/structured-output/package.json",

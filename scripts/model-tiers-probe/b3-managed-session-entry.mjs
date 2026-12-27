@@ -80,7 +80,7 @@ async function main() {
     agentDir: dirs.agentDir,
     dataDir: dirs.dataDir,
     label: 'b3',
-    extensions: [join(repoRoot(), 'extensions/universal/session-manager')],
+    extensions: [join(repoRoot(), 'extensions/universal/session')],
   })
   pi.onUiRequest(markerResponder)
 
