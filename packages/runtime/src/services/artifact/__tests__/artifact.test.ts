@@ -1876,3 +1876,126 @@ describe('RuntimeServer 产物域接线（remote-host-parity E2-E5）', () => {
     expect(frame.payload.code).toBe('unknown_type')
   })
 })
+
+describe('ARTIFACT_MARKER publish：ArtifactRepository 唯一发布写口', () => {
+  function makePublishCtx() {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA_FP, fs })
+    const registry = new ArtifactProviderRegistry()
+    registry.registerProvider(provider)
+    const base = makeCtx()
+    const ctx: ArtifactFeatureHandlerContext = {
+      ...base.ctx,
+      providerRegistry: registry,
+      fileProvider: provider,
+    }
+    const handler = new ArtifactFeatureMessageHandler(ctx)
+    const publish = async (params: Record<string, unknown>) => {
+      await handler.handleMarker('req-pub', SID_FP, 'publish', params)
+      return base.markerResponses.at(-1)?.data as
+        | { ok?: boolean; error?: { code: string; message: string; recover: string }; ref?: { artifactId: string; revision: string; origin?: unknown; kind: string }; manifest?: Record<string, unknown> }
+        | undefined
+    }
+    return { fs, provider, publish, root: getSessionArtifactsDir(SID_FP, DATA_FP) }
+  }
+
+  it('发布 plan 快照：写内容 + sidecar（origin 派生 + supportingFiles 显式 []）+ reconcile + 读回 ref', async () => {
+    const { publish, fs, root } = makePublishCtx()
+    const res = await publish({
+      namespace: 'plan',
+      subDir: 'slug-a',
+      fileName: 'design.md',
+      content: '# v1',
+      kind: 'markdown',
+      format: 'markdown',
+      supportingFiles: [],
+    })
+    expect(res?.error).toBeUndefined()
+    expect(res?.ref?.artifactId).toBe(`${SID_FP}/plan/slug-a/design.md`)
+    expect(res?.ref?.origin).toEqual({ kind: 'plan', refId: 'slug-a' })
+    expect(res?.manifest?.supportingFiles).toEqual([])
+    expect(fs.files.get(`${root}/plan/slug-a/design.md`)?.toString('utf8')).toBe('# v1')
+    expect(fs.files.has(`${root}/plan/slug-a/design.md.artifact.json`)).toBe(true)
+  })
+
+  it('重登同路径：artifactId 不变、revision 变；同目录兄弟文档互不串 revision（supportingFiles:[] 生效）', async () => {
+    const { publish } = makePublishCtx()
+    const a1 = await publish({ namespace: 'plan', subDir: 's', fileName: 'a.md', content: 'A1', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    const b1 = await publish({ namespace: 'plan', subDir: 's', fileName: 'b.md', content: 'B1', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    const a2 = await publish({ namespace: 'plan', subDir: 's', fileName: 'a.md', content: 'A2', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    expect(a1?.ref?.artifactId).toBe(a2?.ref?.artifactId)
+    expect(a2?.ref?.revision).not.toBe(a1?.ref?.revision)
+    // 发布 b 不改变 a 的 revision（同目录无 sidecar 归属串扰）
+    const { publish: p2 } = makePublishCtx()
+    const x1 = await p2({ namespace: 'plan', subDir: 's', fileName: 'x.md', content: 'X', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    const y = await p2({ namespace: 'plan', subDir: 's', fileName: 'y.md', content: 'Y', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    const x2 = await p2({ namespace: 'plan', subDir: 's', fileName: 'x.md', content: 'X', kind: 'markdown', format: 'markdown', supportingFiles: [] })
+    expect(y?.ref?.artifactId).toBe(`${SID_FP}/plan/s/y.md`)
+    expect(x2?.ref?.revision).toBe(x1?.ref?.revision)
+    expect(b1?.ref?.artifactId).toBe(`${SID_FP}/plan/s/b.md`)
+  })
+
+  it('canvas 命名空间：origin refId = canvasId；present:true 触发 artifact.present 广播', async () => {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA_FP, fs })
+    const registry = new ArtifactProviderRegistry()
+    registry.registerProvider(provider)
+    const base = makeCtx()
+    const ctx: ArtifactFeatureHandlerContext = { ...base.ctx, providerRegistry: registry, fileProvider: provider }
+    const handler = new ArtifactFeatureMessageHandler(ctx)
+    await handler.handleMarker('req-pub', SID_FP, 'publish', {
+      namespace: 'canvas',
+      subDir: 'cvs-abc12345',
+      fileName: 'planning-doc.md',
+      content: '# doc',
+      kind: 'markdown',
+      format: 'markdown',
+      supportingFiles: [],
+      present: true,
+    })
+    const data = base.markerResponses[0]?.data as { ref?: { artifactId: string; origin?: unknown } }
+    expect(data.ref?.artifactId).toBe(`${SID_FP}/canvas/cvs-abc12345/planning-doc.md`)
+    expect(data.ref?.origin).toEqual({ kind: 'canvas', refId: 'cvs-abc12345' })
+    expect(base.broadcasts.some((b) => b.type === 'artifact.present')).toBe(true)
+  })
+
+  it('路径穿越 / 非法 namespace / 词表外 kind 拒绝且不写盘', async () => {
+    const { publish, fs } = makePublishCtx()
+    const badName = await publish({ namespace: 'plan', subDir: 's', fileName: '../x.md', content: 'x', kind: 'markdown' })
+    expect(badName?.error?.code).toBe('entry_out_of_scope')
+    const badSub = await publish({ namespace: 'plan', subDir: '../s', fileName: 'x.md', content: 'x', kind: 'markdown' })
+    expect(badSub?.error?.code).toBe('entry_out_of_scope')
+    const badNs = await publish({ namespace: 'other', subDir: 's', fileName: 'x.md', content: 'x', kind: 'markdown' })
+    expect(badNs?.error?.code).toBe('invalid_params')
+    const badKind = await publish({ namespace: 'plan', subDir: 's', fileName: 'x.md', content: 'x', kind: 'nope' })
+    expect(badKind?.error?.code).toBe('manifest_invalid')
+    expect(fs.files.size).toBe(0)
+  })
+
+  it('reconcile 失败显式返回结构化错误（不冒充成功）', async () => {
+    const fs = new MemFs()
+    const provider = new FileArtifactProvider({ dataDir: DATA_FP, fs })
+    const origPersist = provider.persistManifest.bind(provider)
+    provider.persistManifest = async (...args) => {
+      const res = await origPersist(...args)
+      fs.failWalk = true
+      return res
+    }
+    const base = makeCtx()
+    const handler = new ArtifactFeatureMessageHandler({
+      ...base.ctx,
+      providerRegistry: new ArtifactProviderRegistry(),
+      fileProvider: provider,
+    })
+    await handler.handleMarker('req-pub', SID_FP, 'publish', {
+      namespace: 'plan',
+      subDir: 's',
+      fileName: 'x.md',
+      content: 'X',
+      kind: 'markdown',
+    })
+    const data = base.markerResponses[0]?.data as { ok?: boolean; error?: { code: string } }
+    expect(data.ok).toBe(false)
+    expect(data.error?.code).toBe('artifact_scan_failed')
+  })
+})

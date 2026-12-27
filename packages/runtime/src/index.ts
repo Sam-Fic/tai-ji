@@ -12,6 +12,7 @@ import { createArtifactHttpHandler } from './infra/artifact-http.js'
 import { ArtifactService } from './services/artifact-service.js'
 import { FileArtifactProvider } from './services/artifact/providers/file-artifact-provider.js'
 import { ArtifactProviderRegistry } from './services/artifact/artifact-provider-registry.js'
+import { ArtifactRepository } from './services/artifact/artifact-repository.js'
 import { CommentService } from './services/comment/comment-service.js'
 import { DesignCommentAdapter } from './services/comment/adapters/design/adapter.js'
 import { createSubagentModelSwitchGateway } from './infra/subagent-model-gateway.js'
@@ -930,6 +931,7 @@ async function main(): Promise<void> {
   // FileArtifactProvider（artifacts 树）+ provider 注册表 + invalidation → artifact.updated 广播；
   // CommentService（adapter 路由 + per-session mutation 队列）+ DesignCommentAdapter。
   const artifactFileProvider = new FileArtifactProvider({ dataDir: getDataDir() })
+  const artifactRepository = new ArtifactRepository(artifactFileProvider)
   const artifactProviderRegistry = new ArtifactProviderRegistry()
   artifactProviderRegistry.registerProvider(artifactFileProvider)
   artifactProviderRegistry.onInvalidation((inv) => {
@@ -2033,6 +2035,7 @@ async function main(): Promise<void> {
     artifact: artifactService,
     artifactRegistry: artifactProviderRegistry,
     fileArtifactProvider: artifactFileProvider,
+    artifactRepository,
     commentService,
     workspace: workspaceService,
     appInfo,

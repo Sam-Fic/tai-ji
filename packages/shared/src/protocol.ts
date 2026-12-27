@@ -2942,6 +2942,8 @@ export interface PlanDocMeta {
   sourceSkill: string
   /** 修订版本，从 1 起，每次修订重新登记 +1（前端凭 version 变化重新拉取 file.read） */
   version: number
+  /** 发布到会话 artifacts 树后的产物 id（`<sid>/plan/<slugDir>/<fileName>`）；旧 entry 无该字段 */
+  artifactId?: string
 }
 
 /**

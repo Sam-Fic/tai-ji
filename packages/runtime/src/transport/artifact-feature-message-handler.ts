@@ -12,13 +12,16 @@ import {
   ARTIFACT_MARKER_ACTIONS,
   ARTIFACT_TARGETS,
   isArtifactMarkerPayload,
+  validateArtifactRelPath,
   type ArtifactKey,
   type ArtifactManifest,
   type ArtifactMarkerAction,
+  type ArtifactOrigin,
   type CommentCommand,
   type DeliveryReceipt,
 } from '@zhushanwen/extension-protocol'
 import type { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry.js'
+import { ArtifactRepository } from '../services/artifact/artifact-repository.js'
 import type { FileArtifactProvider } from '../services/artifact/providers/file-artifact-provider.js'
 import type { CommentService } from '../services/comment/comment-service.js'
 import type { MessageHandlerContext } from './message-context.js'
@@ -27,6 +30,8 @@ import { toErrorMessage } from '../utils/errors.js'
 export type ArtifactFeatureHandlerContext = MessageHandlerContext & {
   providerRegistry: ArtifactProviderRegistry
   fileProvider: FileArtifactProvider
+  /** 发布唯一写口（缺省由 fileProvider 现场构造，生产组合根注入共享实例） */
+  artifactRepository?: ArtifactRepository
   commentService: CommentService
   sendExtensionUiResponse: (sessionId: string, requestId: string, response: unknown, method?: string) => boolean | void
   broadcast: (msg: ServerMessage) => void
@@ -45,9 +50,11 @@ function markerErr(code: string, message: string, recover: string): MarkerError 
 export class ArtifactFeatureMessageHandler {
   readonly handles: ClientMessageType[]
   private readonly ctx: ArtifactFeatureHandlerContext
+  private readonly artifactRepository: ArtifactRepository
 
   constructor(ctx: ArtifactFeatureHandlerContext) {
     this.ctx = ctx
+    this.artifactRepository = ctx.artifactRepository ?? new ArtifactRepository(ctx.fileProvider)
     // 测试钩子只在非打包态注册（打包构建无该 handler 登记）
     this.handles = [
       'artifact.list',
@@ -142,6 +149,9 @@ export class ArtifactFeatureMessageHandler {
         case 'comment_respond':
           result = await this.markerCommentRespond(sessionId, params as never)
           break
+        case 'publish':
+          result = await this.markerPublish(sessionId, params as never)
+          break
       }
       respond(result)
     } catch (e) {
@@ -202,7 +212,7 @@ export class ArtifactFeatureMessageHandler {
       ...(params.format !== undefined ? { format: params.format as ArtifactManifest['format'] } : {}),
       ...(params.target !== undefined ? { target: params.target as ArtifactManifest['target'] } : {}),
       ...(params.title !== undefined ? { title: params.title } : {}),
-      ...(supportingFiles.length > 0 ? { supportingFiles } : {}),
+      supportingFiles,
     }
     let ref: unknown
     try {
@@ -216,6 +226,87 @@ export class ArtifactFeatureMessageHandler {
     }
     await this.ctx.fileProvider.reconcile(sessionId)
     return { ref, manifest }
+  }
+
+  /**
+   * publish：ArtifactRepository 唯一发布写口（plan / canvas 发布快照）。
+   * entry 由 namespace + subDir + fileName 确定性拼出（无时间戳 → 重登同路径 artifactId 不变、
+   * revision 随内容变）；origin 由 namespace/subDir 派生；supportingFiles 显式保留（含 []）。
+   */
+  private async markerPublish(
+    sessionId: string,
+    params: {
+      namespace: 'plan' | 'canvas'
+      subDir?: string
+      fileName: string
+      content: string
+      kind: string
+      format?: string
+      target?: string
+      title?: string
+      supportingFiles?: string[]
+      present?: boolean
+    },
+  ): Promise<unknown> {
+    if (params.namespace !== 'plan' && params.namespace !== 'canvas') {
+      return markerErr('invalid_params', `publish namespace 非法：${String(params.namespace)}`, 'namespace 取值须为 plan / canvas 之一')
+    }
+    const fileName = validateArtifactRelPath(params.fileName)
+    if (fileName === null || fileName.includes('/')) {
+      return markerErr('entry_out_of_scope', `publish fileName 非法：${params.fileName}`, 'fileName 须为单一文件名（无 /、..、绝对路径）')
+    }
+    let subDir: string | undefined
+    if (params.subDir !== undefined) {
+      const rel = validateArtifactRelPath(params.subDir)
+      if (rel === null) {
+        return markerErr('entry_out_of_scope', `publish subDir 非法：${params.subDir}`, 'subDir 须为 artifacts 树内相对 POSIX 路径（无 .. / 绝对路径）')
+      }
+      subDir = rel
+    }
+    const entryRaw = subDir !== undefined ? `${params.namespace}/${subDir}/${fileName}` : `${params.namespace}/${fileName}`
+    const entry = validateArtifactRelPath(entryRaw)
+    if (entry === null) {
+      return markerErr('entry_out_of_scope', `publish 目标路径非法：${entryRaw}`, '检查 namespace / subDir / fileName 后重试')
+    }
+    if (!(ARTIFACT_KINDS as readonly string[]).includes(params.kind)) {
+      return markerErr('manifest_invalid', `manifest kind 非法：${params.kind}`, `kind 取值须为 ${ARTIFACT_KINDS.join(' / ')} 之一`)
+    }
+    if (params.format !== undefined && !(ARTIFACT_FORMATS as readonly string[]).includes(params.format)) {
+      return markerErr('manifest_invalid', `manifest format 非法：${params.format}`, `format 取值须为 ${ARTIFACT_FORMATS.join(' / ')} 之一`)
+    }
+    if (params.target !== undefined && !(ARTIFACT_TARGETS as readonly string[]).includes(params.target)) {
+      return markerErr('manifest_invalid', `manifest target 非法：${params.target}`, `target 取值须为 ${ARTIFACT_TARGETS.join(' / ')} 之一`)
+    }
+    const supportingFiles: string[] = []
+    for (const item of params.supportingFiles ?? []) {
+      const rel = validateArtifactRelPath(item)
+      if (rel === null) {
+        return markerErr('supporting_file_out_of_scope', `supportingFiles 路径越界：${item}`, 'supportingFiles 必须是 artifacts 树内相对 POSIX 路径')
+      }
+      supportingFiles.push(rel)
+    }
+    const origin: ArtifactOrigin = { kind: params.namespace, ...(subDir !== undefined ? { refId: subDir } : {}) }
+    const manifest: ArtifactManifest = {
+      schemaVersion: 1,
+      kind: params.kind as ArtifactManifest['kind'],
+      entry,
+      origin,
+      ...(params.format !== undefined ? { format: params.format as ArtifactManifest['format'] } : {}),
+      ...(params.target !== undefined ? { target: params.target as ArtifactManifest['target'] } : {}),
+      ...(params.title !== undefined ? { title: params.title } : {}),
+      supportingFiles,
+    }
+    const published = await this.artifactRepository.publishArtifact({ sessionId, entry, content: params.content, manifest })
+    if (!published.ok) {
+      return markerErr(published.error.code, published.error.message, published.error.recover)
+    }
+    let presentOutcome: unknown
+    if (params.present === true) {
+      presentOutcome = await this.markerPresent(sessionId, {
+        key: { providerId: 'file', artifactId: published.ref.artifactId },
+      })
+    }
+    return { ref: published.ref, manifest: published.manifest, ...(presentOutcome !== undefined ? { present: presentOutcome } : {}) }
   }
 
   private async markerPresent(sessionId: string, params: { key: { sessionId?: string; providerId: string; artifactId: string } }): Promise<unknown> {

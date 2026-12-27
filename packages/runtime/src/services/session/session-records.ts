@@ -2007,7 +2007,8 @@ function planDocListEquals(a: PlanDocMeta[] | undefined, b: PlanDocMeta[] | unde
     return doc.fileName === other.fileName &&
       doc.absPath === other.absPath &&
       doc.sourceSkill === other.sourceSkill &&
-      doc.version === other.version
+      doc.version === other.version &&
+      doc.artifactId === other.artifactId
   })
 }
 

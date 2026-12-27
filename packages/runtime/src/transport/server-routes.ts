@@ -182,6 +182,7 @@ function assembleFeatureHandlers(deps: AssembleRoutableHandlersDeps) {
           ...messaging,
           providerRegistry: optional.artifactRegistry,
           fileProvider: optional.fileArtifactProvider,
+          ...(optional.artifactRepository !== undefined ? { artifactRepository: optional.artifactRepository } : {}),
           commentService: optional.commentService,
           sendExtensionUiResponse: (sessionId, requestId, response, method) =>
             deps.sessionService.getRpcClient(sessionId)?.sendExtensionUiResponse(requestId, response, method) ?? false,

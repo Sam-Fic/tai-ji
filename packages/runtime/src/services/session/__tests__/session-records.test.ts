@@ -1636,3 +1636,31 @@ describe('WorkflowNextProjection frontierReleased 按 subagentId 精确判定联
     expect(projection.listViews(SESSION)[0]!.resumable).toEqual({ resumable: true })
   })
 })
+
+describe('plan docs artifactId 变更触发发布（planDocListEquals 补比 artifactId）', () => {
+  beforeEach(() => { dataDirRef.dir = join(tmpdir(), `session-records-reconcile-void-${process.pid}`) })
+  afterEach(() => { dataDirRef.dir = '' })
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  it('docs 仅 artifactId 不同 → 发布新 planState 帧；同值零帧', async () => {
+    const { records, publish, client } = makeRecords()
+    const fire = registerSession(records)
+    const base = fullPlanData('awaiting')
+    const doc = { fileName: 'design.md', absPath: '/tmp/taiji-plan/auth/design.md', sourceSkill: 'tech-design', version: 1 }
+    await seedRound(records, fire, client, [
+      planStateEntry({ ...base, docs: [{ ...doc, artifactId: 's1/plan/auth/design.md' }] }, 'e1'),
+    ], 'e1')
+    expect(framesOf(publish, 'session.planState')).toHaveLength(1)
+
+    await seedRound(records, fire, client, [
+      planStateEntry({ ...base, docs: [{ ...doc, artifactId: 's1/plan/auth/design.md' }] }, 'e2'),
+    ], 'e2')
+    expect(framesOf(publish, 'session.planState')).toHaveLength(1)
+
+    await seedRound(records, fire, client, [
+      planStateEntry({ ...base, docs: [{ ...doc, artifactId: 's1/plan/other/design.md' }] }, 'e3'),
+    ], 'e3')
+    expect(framesOf(publish, 'session.planState')).toHaveLength(2)
+  })
+})

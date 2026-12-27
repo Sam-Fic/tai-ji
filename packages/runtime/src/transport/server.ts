@@ -43,6 +43,7 @@ import { ConnectionManager, type ConnectionManagerOptions, type ArtifactHttpHand
 import type { ArtifactService } from '../services/artifact-service.js'
 import type { ArtifactProviderRegistry } from '../services/artifact/artifact-provider-registry.js'
 import type { FileArtifactProvider } from '../services/artifact/providers/file-artifact-provider.js'
+import type { ArtifactRepository } from '../services/artifact/artifact-repository.js'
 import type { CommentService } from '../services/comment/comment-service.js'
 import { ServerMessageBroker } from './message-broker.js'
 import { SettingsMessageHandler } from './settings-message-handler.js'
@@ -139,6 +140,8 @@ export interface RuntimeServerOptionalServices {
   /** artifacts + preview + comment 基建：provider 注册表 / file provider / comment service（组合根注入）。 */
   artifactRegistry?: ArtifactProviderRegistry
   fileArtifactProvider?: FileArtifactProvider
+  /** 产物发布唯一写口（缺省由 fileArtifactProvider 构造；组合根注入共享实例） */
+  artifactRepository?: ArtifactRepository
   commentService?: CommentService
   handoff?: HandoffService
   preset?: PresetService

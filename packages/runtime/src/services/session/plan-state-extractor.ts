@@ -41,12 +41,13 @@
  * entry data 按防御式逐字段检查消费；extension-protocol 是包依赖（tsup noExternal 已打包，
  * 与 event-adapter 的 marker 常量同引法）。
  */
-import type { PlanDocMeta, PlanStateView } from '@taiji/shared'
+import type { PlanStateView } from '@taiji/shared'
 // 生命周期值域与 legacy entry 映射 canonical = extension-protocol（包依赖，非 extensions/
 // 源码——tsup noExternal 已打包该包，与 event-adapter 的 marker 常量同引法）
 import {
   PLAN_STATE_CUSTOM_TYPE,
   readLifecycleState,
+  readPlanDocMetas,
   readResumeHint,
 } from '@zhushanwen/extension-protocol'
 // 活跃路径裁剪（message-revoke U6d）：U6a 导出的 SSOT 纯函数（live 全量重建传 leafId 的
@@ -170,7 +171,7 @@ function applyOptionalPlanFields(view: PlanStateView, d: Record<string, unknown>
     view.skills = d.skills
   }
   if (Array.isArray(d.docs)) {
-    view.docs = d.docs.map(parsePlanDocMeta).filter((doc): doc is PlanDocMeta => doc !== null)
+    view.docs = readPlanDocMetas(d.docs)
   }
   // View 恒携带 state（D2 读方②）：新 entry 直读、旧 entry 经 reviewState 映射——映射
   // 实现单源直引 extension-protocol legacy-entries（D-B4-1 下沉，扩展读方①同引一份）
@@ -186,20 +187,3 @@ function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((item) => typeof item === 'string')
 }
 
-/**
- * docs 元素逐字段检查 → PlanDocMeta（shared 契约四字段；坏元素返回 null 被过滤——
- * 单文档元数据损坏不拖垮整组产物清单，未损坏部分照常显示）。
- */
-function parsePlanDocMeta(v: unknown): PlanDocMeta | null {
-  if (typeof v !== 'object' || v === null) return null
-  const d = v as Record<string, unknown>
-  if (
-    typeof d.fileName !== 'string' ||
-    typeof d.absPath !== 'string' ||
-    typeof d.sourceSkill !== 'string' ||
-    typeof d.version !== 'number'
-  ) {
-    return null
-  }
-  return { fileName: d.fileName, absPath: d.absPath, sourceSkill: d.sourceSkill, version: d.version }
-}
