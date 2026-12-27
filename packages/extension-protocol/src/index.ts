@@ -462,6 +462,7 @@ export {
   scanPendingFields,
   applyPendingDiff,
   collectActivePendingIds,
+  pendingBashTaskIdsOf,
   mapReasonToStatus,
   MAPPED_PENDING_STATUSES,
   SETTLEMENT_REASONS,

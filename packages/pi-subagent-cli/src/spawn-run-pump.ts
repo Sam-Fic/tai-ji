@@ -15,7 +15,7 @@ import { getLogger, pumpNdjsonLines } from "@zhushanwen/subagent-engine-sdk";
 import { unregisterActiveChild } from "./active-children.ts";
 import { dispatchControlResponse } from "./control-responses.ts";
 import { toErrorMessage } from "./error-message.ts";
-import { classifyPendingEntryEvent } from "@zhushanwen/extension-protocol";
+import { classifyPendingEntryEvent, pendingBashTaskIdsOf } from "@zhushanwen/extension-protocol";
 import { extractGetStateFields, type GetStateResult } from "./get-state-handshake.ts";
 import type { PromptAckTracker, PromptAckResult } from "./prompt-ack.ts";
 import type { RawMirrorWriter } from "./raw-mirror.ts";
@@ -133,6 +133,12 @@ export interface RunEndState {
    * 跳过 emit），集合里天然不出现。
    */
   bashPendingTaskIds: Set<string>;
+  /**
+   * [pending-hold R3] entry_appended 拦截层累计的 pending 原始条目（仅 pending 两类）——
+   * 在册集合不再由增量 Set 维护，而是每次由共享投影 `pendingBashTaskIdsOf(累计)` 现算
+   * （单源 = extension-protocol 差集规则）。只供 pump 内部使用。
+   */
+  pendingEntrySlices?: unknown[];
   /** [pending-hold] 曾因 pending 挂起收割的事实位（诊断/日志引用；布尔即可）。 */
   heldForPendingTasks?: boolean;
   /**
@@ -342,7 +348,7 @@ function createLineConsumer(deps: StdoutPumpDeps): (line: string) => void {
         // register data {id, type:"bash", name, registeredAt, sessionId}；
         // unregister data {id, reason, status}。
         if (parsed.event.type === "entry_appended") {
-          applyPendingEntryEvent(deps.runEnd.bashPendingTaskIds, parsed.event);
+          applyPendingEntryEvent(deps.runEnd, parsed.event);
           return;
         }
         if (runCounters !== undefined) runCounters.lastEventType = parsed.event.type;
@@ -402,16 +408,16 @@ interface PendingEntryEventSlice {
  * 文件头实证），本拦截层看到 unregister 时集合先清、完成 steer 后到——收割门在下一轮
  * settle 处重查，不依赖事件顺序。
  */
-function applyPendingEntryEvent(set: Set<string>, event: SdkEvent): void {
+function applyPendingEntryEvent(runEnd: RunEndState, event: SdkEvent): void {
   const { entry } = event as PendingEntryEventSlice;
   if (entry === undefined || typeof entry !== "object") return;
-  const view = classifyPendingEntryEvent(entry);
-  if (view === undefined) return;
-  if (view.kind === "register") {
-    if (view.type === "bash") set.add(view.id);
-    return;
-  }
-  set.delete(view.id);
+  if (classifyPendingEntryEvent(entry) === undefined) return;
+  const acc = (runEnd.pendingEntrySlices ??= []);
+  acc.push(entry);
+  // 在册集合 = 共享投影现算（与 core 侧 settleTurn 门同一投影函数：差集单源）。
+  const ids = pendingBashTaskIdsOf(acc);
+  runEnd.bashPendingTaskIds.clear();
+  for (const id of ids) runEnd.bashPendingTaskIds.add(id);
 }
 
 /** 镜像上报：子进程退出态（core childStateChanged 数据源；pid 缺失不上报）。 */

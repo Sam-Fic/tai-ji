@@ -522,3 +522,24 @@ export function classifyPendingEntryEvent(entry: unknown): PendingEntryEventView
   }
   return { kind: 'unregister', id: data.id }
 }
+
+/**
+ * bash 域 pending 在册投影（R3 / 判据 11 唯一差集入口）：统一 Session 的原始 custom
+ * entries（`pending:register` / `pending:unregister`）→ 活跃 register 中 `data.type === 'bash'`
+ * 的 id 列表（保持 register 顺序）。
+ *
+ * 差集规则单源 = scanPendingEntries + applyPendingDiff（本函数不复制抵消/去重/世代判据）；
+ * 域过滤是消费策略（workflow / session / subagent 债权故意长期在途，不阻塞收割）。
+ * 纯投影、不落盘：`Subagent.pendingBashTaskIds` 每次由条目现算（PR-R3-1）。
+ */
+export function pendingBashTaskIdsOf(entries: readonly unknown[]): string[] {
+  const active = applyPendingDiff(scanPendingEntries(entries))
+  const ids: string[] = []
+  for (const { data } of active) {
+    const id = data.id
+    if (typeof id !== 'string' || id === '') continue
+    if (data.type !== 'bash') continue
+    ids.push(id)
+  }
+  return ids
+}

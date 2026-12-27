@@ -1,3 +1,4 @@
+/** trellis-case:case-r3-02 */
 // run-spawn.test.ts —— pi-subagent-cli C02 簇合并产物（round5-G）。
 // 共同被测业务模块：`src/spawn-runner.ts`。mock 相容：单侧 mock @zhushanwen/subagent-engine-sdk——合并后 mock 全文件生效，未 mock 方用例经产物自检全绿核对。
 // 顶层正文按来源包 describe 纯前缀分节，it 层名零改动。
@@ -16,6 +17,7 @@ import { afterEach, describe, expect, it, afterAll, vi } from 'vitest'
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from './integration-gate.local.ts'
 import { killAllActiveChildren, runSpawnOnce, type SpawnRunCallbacks, type SpawnRunParams, type SpawnRunResult, getActiveChild } from '../spawn-runner.ts'
 import { EventEmitter } from 'node:events'
+import { pendingBashTaskIdsOf } from '@zhushanwen/extension-protocol'
 import { PassThrough } from 'node:stream'
 import { type ChildProcess } from 'node:child_process'
 
@@ -825,6 +827,44 @@ describe("runSpawnOnce 集成（stub 子进程翻译/分诊）", () => {
     const result = await runSpawnOnce(baseParams(h), callbacksOf(h));
     expect(result.success).toBe(true); // 无 bash 域在册 → 首轮 settle 即收割
     expect(result.turns).toBe(1);
+  });
+
+  it("case-r3-02: 泵侧在册判定与 pendingBashTaskIdsOf 投影逐值相等（bash 域，单源一致性）", async () => {
+    const entries = [
+      { id: "e1", type: "custom", customType: "pending:register", data: { id: "bt-1", type: "bash", name: "t1", registeredAt: 1, sessionId: "s1" } },
+      { id: "e2", type: "custom", customType: "pending:register", data: { id: "bt-2", type: "bash", name: "t2", registeredAt: 1, sessionId: "s1" } },
+      { id: "e3", type: "custom", customType: "pending:unregister", data: { id: "bt-1", reason: "completed", status: "completed" } },
+    ];
+    expect(pendingBashTaskIdsOf(entries)).toEqual(["bt-2"]);
+    const h = makeStubHarness({
+      getStateData: { ...SUCCESS_IDENTITY },
+      onPrompt: (child) => {
+        for (const entry of entries) child.writeStdoutLine({ type: "entry_appended", entry });
+        emitMinimalRound(child);
+      },
+    });
+    let resolved = false;
+    const runPromise = runSpawnOnce(baseParams(h), callbacksOf(h)).then((r) => {
+      resolved = true;
+      return r;
+    });
+    const child = await nextFakeChild();
+    await waitFor(() => h.events.some((e) => e.type === "message_end"));
+    // bt-2 仍在册（投影同值）→ 挂起收割（不 resolve、不 kill）
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+      expect(resolved).toBe(false);
+      expect(child.killed).toBe(false);
+    }
+    // 清空剩余任务 → 下一轮 settle 正常收割
+    child.writeStdoutLine({
+      type: "entry_appended",
+      entry: { id: "e4", type: "custom", customType: "pending:unregister", data: { id: "bt-2", reason: "completed", status: "completed" } },
+    });
+    emitMinimalRound(child);
+    const result = await runPromise;
+    expect(resolved).toBe(true);
+    expect(result.success).toBe(true);
   });
 
   it("[pending-hold] held 窗口内宿主 abort → 终态 failure + 取消停因（不翻 success）", async () => {
