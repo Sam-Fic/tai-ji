@@ -12,7 +12,7 @@
 
 ### 现状机制
 
-- 到期投递：tick（30s）扫描到期任务 → `backend.sendMessage({ content: task.prompt, customType: '<前缀>dispatched', display: true }, { deliverAs: 'steer', triggerTurn: true })`（`extensions/universal/scheduler/src/runtime.ts:470-473`）——agent 忙时插入当前 run、空闲时开新 turn。
+- 到期投递：tick（30s）扫描到期任务 → `backend.sendMessage({ content: task.prompt, customType: '<前缀>dispatched', display: true }, { deliverAs: 'steer', triggerTurn: true })`（`extensions/universal/goal/src/scheduler/runtime.ts:470-473`）——agent 忙时插入当前 run、空闲时开新 turn。
 - 受理即记账：await 返回即推进（recurring 写 advance entry / once 写 delete entry，`runtime.ts` `onDispatchSuccess` :503-533）；sendMessage 同步抛错 → failed 记账 + pending 保留 → 下个 tick 重试（`runtime.ts` `dispatchTaskInner` catch 段 :474-495）。
 - 该形态是 2026-09-14 用户裁决（`docs/architecture/scheduler-steer-direct-dispatch.md`）：提醒类注入应立即 steer 打断、不需要「必达 + 合批 + 不打断」，据此整体删除投递中间层（防重标记 / TTL / settled 回调 / 内核队列，净删约 -150 行）。
 - 调度记账（runCount / nextRunAt）走 scheduler 自有 append-only 存储，与投递通道解耦。

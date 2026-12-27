@@ -13,8 +13,8 @@
   `plan-unreadable` / `no-steps` / `init-refused` / `internal-error`（同包不可达的
   `goal-unavailable` 已删）。
 - `NO_ASK_SLOT_KEY`（`@zhushanwen/pi-goal.noAsk`）保留：合并包外的 permission / ask-user /
-  scheduler 外的消费方仍经 `extension-protocol` 的 `isNoAskActive()` 读该 slot；同包内 plan
-  不再经 slot，改为直读 `GoalSession` 状态（`planCtx.isNoAskActive`）。
+  session-manager / canvas 仍经 `extension-protocol` 的 `isNoAskActive()` 读该 slot；同包内
+  scheduler 也经该谓词读同一 slot，plan 改为直读 `GoalSession` 状态（`planCtx.isNoAskActive`）。
 - 槽键 / customType / 命令字面量（`goal-state`、`goal-history`、`goal:log`、`goal-context`、
   `plan-state`、`plan-context`、`todo-context`、`pi-scheduler:dispatched`、`/goal`、`/no-ask`、
   `/plan`、`/todos`、`/schedule`）逐字不变，回放兼容不受合包影响。
