@@ -117,7 +117,7 @@ import { AlertCircle, Bot, ListChecks, Zap } from '@lucide/vue'
 import type { WorkflowStepView } from '@taiji/shared/workflow-next'
 import { getSettingsStore } from '@taiji/core'
 import { EmptyState, StatusDot } from '@taiji/ui'
-import { deriveWorkflowDagLayout, type WorkflowDagNode } from './workflow-dag-layout'
+import { deriveWorkflowDagLayout, stepNodeKey, type WorkflowDagNode } from './workflow-dag-layout'
 import { workflowStepStatusTone } from './workflow-next-status'
 import { formatModelWithThinking } from './workflow-model-display'
 import { formatCompactDuration, MS_PER_SECOND } from '@/lib/duration-format'
@@ -157,7 +157,7 @@ function isFailed(step: WorkflowStepView): boolean {
 }
 
 function isSelected(step: WorkflowStepView): boolean {
-  return props.selectedKey === `${step.stepIndex}:${step.attempt}`
+  return props.selectedKey === stepNodeKey(step)
 }
 
 function nodeClass(step: WorkflowStepView): string[] {

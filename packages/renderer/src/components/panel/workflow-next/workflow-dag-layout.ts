@@ -24,6 +24,14 @@ const PAD_BOTH_SIDES = 2
 /** 几何中点与贝塞尔控制点的半程换算分母。 */
 const MIDPOINT_DIVISOR = 2
 
+/**
+ * 节点标识单源：`${stepIndex}:${attempt}`（resume 重派 attempt 变化即 key 变化）。
+ * DAG 节点 / 选中态 / 父 pane 的 selectedKey 三处共用同一公式，防各自手写漂移。
+ */
+export function stepNodeKey(step: Pick<WorkflowStepView, 'stepIndex' | 'attempt'>): string {
+  return `${step.stepIndex}:${step.attempt}`
+}
+
 export interface WorkflowDagNode { // oe-exempt:20261227:framework:DAG 布局返回形状（组件与单测双消费的纯数据契约）
   /** `${stepIndex}:${attempt}`（resume 重派 attempt 变化时 key 随之变化）。 */
   key: string
@@ -96,7 +104,7 @@ export function deriveWorkflowDagLayout(steps: readonly WorkflowStepView[]): Wor
     const colNodes: WorkflowDagNode[] = []
     wave.items.forEach((step, row) => {
       const node: WorkflowDagNode = {
-        key: `${step.stepIndex}:${step.attempt}`,
+        key: stepNodeKey(step),
         step,
         x: DAG_PAD + col * (DAG_NODE_WIDTH + DAG_GAP_X),
         y: startY + row * (DAG_NODE_HEIGHT + DAG_GAP_Y),

@@ -68,6 +68,30 @@ const OUTPUT_STALL_GUIDANCE_PROMPT = [
   '- 不要重复已完成的工作，从中断处继续；回复正文尽量精简。',
 ].join('\n')
 
+/** 判卡 notice 文案的事实分档入参（动作落定后按实际结果出文案，ADR-0122 ⑨不乐观回显）。 */
+interface OutputStallNoticeFacts {
+  abortedOk: boolean
+  injectGuidance: boolean
+  injectedOk: boolean
+  userStopped: boolean
+  stallCount: number
+}
+
+function outputStallNoticeText(facts: OutputStallNoticeFacts): string {
+  if (!facts.abortedOk) {
+    return '输出速率持续过低（<10 tokens/s 超过 3 分钟），但回合已不在运行——未执行中断，请观察输出或手动停止。'
+  }
+  if (facts.injectGuidance) {
+    return facts.injectedOk
+      ? '输出速率持续过低（<10 tokens/s 超过 3 分钟），已自动中断本轮，并已注入分片输出引导。'
+      : '输出速率持续过低，已自动中断本轮；但分片引导注入失败——请手动继续任务并分片输出（单次写入 ≤ 8KB）。'
+  }
+  if (facts.userStopped) {
+    return '输出速率持续过低，已自动中断本轮；检测到本会话有手动停止记录，未注入引导——请按需手动继续。'
+  }
+  return `输出速率持续过低（第 ${facts.stallCount} 次判卡），已自动中断本轮，不再自动注入引导——请手动处理：停止任务或切换模型/渠道。`
+}
+
 /**
  * abort 发起方分型（U2 修复）：userStopped 拦截链复用 abort 完整链时区分「用户操作」
  * 与「runtime 自动拦截」的终态语义。默认 'user'（全部既有调用方零改动保持用户语义）；
@@ -740,15 +764,7 @@ export class MessageDispatcher {
     }
 
     // notice 最后发（动作全部落定后），文案跟随事实：中断成败 × 注入分界各自有准确表述。
-    const text = !abortedOk
-      ? '输出速率持续过低（<10 tokens/s 超过 3 分钟），但回合已不在运行——未执行中断，请观察输出或手动停止。'
-      : injectGuidance && injectedOk
-        ? '输出速率持续过低（<10 tokens/s 超过 3 分钟），已自动中断本轮，并已注入分片输出引导。'
-        : injectGuidance
-          ? '输出速率持续过低，已自动中断本轮；但分片引导注入失败——请手动继续任务并分片输出（单次写入 ≤ 8KB）。'
-          : userStopped
-            ? '输出速率持续过低，已自动中断本轮；检测到本会话有手动停止记录，未注入引导——请按需手动继续。'
-            : `输出速率持续过低（第 ${stallCount} 次判卡），已自动中断本轮，不再自动注入引导——请手动处理：停止任务或切换模型/渠道。`
+    const text = outputStallNoticeText({ abortedOk, injectGuidance, injectedOk, userStopped, stallCount })
     try {
       this.messageBus?.publish(
         sessionId,

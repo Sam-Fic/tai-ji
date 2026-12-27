@@ -486,9 +486,7 @@ export class SessionLifecycle implements ISessionRegistry {
     // dispatcher 编排）。与 event-adapter 并行的独立 onEvent listener——纯只读旁路，不触碰
     // 事件流翻译。onEvent 存在性防御与 session-delivery-registry 同款先例：测试 fake
     // client 可能缺 onEvent（IPiEngine 部分实现），缺位 = 留痕降级不接线（生产 client 恒有）。
-    // detector 随 client 生命周期（client 死即静止，无需显式 detach）；unsubscribe 落变量
-    // 供重挂形态复用（当前 registerSession 每 client 单次挂载，多播 Set 不覆盖先注册者）。
-    const stallUnsub: Array<() => void> = []
+    // detector 随 client 生命周期（client 死即静止，无需显式 detach；多播 Set 不覆盖先注册者）。
     const stallDetector = createOutputStallDetector({
       handlers: {
         onStall: (info) => {
@@ -504,7 +502,7 @@ export class SessionLifecycle implements ISessionRegistry {
       },
     })
     if (typeof client.onEvent === 'function') {
-      stallUnsub.push(client.onEvent(stallDetector.feedEvent))
+      client.onEvent(stallDetector.feedEvent)
     } else {
       console.warn(`[session-lifecycle] output-stall guard not wired: client.onEvent missing, sid=${id}`)
     }

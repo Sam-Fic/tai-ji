@@ -141,6 +141,7 @@ import { Button } from '@/components/ui/button'
 import { EmptyState, StatusPill } from '@taiji/ui'
 import WorkflowNextActionBar from './WorkflowNextActionBar.vue'
 import WorkflowNextDag from './WorkflowNextDag.vue'
+import { stepNodeKey } from './workflow-dag-layout'
 import WorkflowRunModelControl from './WorkflowRunModelControl.vue'
 import WorkflowStepConversationPane from './WorkflowStepConversationPane.vue'
 import { workflowNextStatusTone } from './workflow-next-status'
@@ -194,10 +195,6 @@ function backToList(): void {
 
 // ── DAG 选中态（key = stepIndex:attempt；run 切换重置；视图里找不到自动为 null）──
 
-function stepKey(step: WorkflowStepView): string {
-  return `${step.stepIndex}:${step.attempt}`
-}
-
 const selectedKey = ref<string | null>(null)
 
 watch(() => props.runId, () => {
@@ -208,13 +205,13 @@ const selectedStep = computed<WorkflowStepView | null>(() => {
   const current = view.value
   const key = selectedKey.value
   if (current === null || key === null) return null
-  return current.steps.find((step) => stepKey(step) === key) ?? null
+  return current.steps.find((step) => stepNodeKey(step) === key) ?? null
 })
 
 /** 仅 agent 节点触发选中（effect 节点在 DAG 侧已不可发 select，此处再兜一层）。 */
 function onSelectStep(step: WorkflowStepView): void {
   if (step.kind !== 'agent') return
-  selectedKey.value = stepKey(step)
+  selectedKey.value = stepNodeKey(step)
 }
 
 function closeConversation(): void {

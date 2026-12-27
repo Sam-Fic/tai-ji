@@ -377,15 +377,13 @@ export class ConfigService implements IConfigService {
     })
     // opendesign 免 key 模板发现缓存（展示层第三路数据源）：best-effort 刷新，缓存 providers
     // 内容变化时把 opendesign 并入 updatedProviders，驱动既有 broadcastProviderList 广播闭环。
-    const templateRefresh = await refreshDiscoveryTemplateCache()
-      .then(r => ({ changed: r.changed }))
-      .catch(e => {
-        console.warn(
-          '[config-service] discovery template cache refresh failed:',
-          e instanceof Error ? e.message : String(e),
-        )
-        return { changed: false }
-      })
+    const templateRefresh = await refreshDiscoveryTemplateCache().catch(e => {
+      console.warn(
+        '[config-service] discovery template cache refresh failed:',
+        e instanceof Error ? e.message : String(e),
+      )
+      return { changed: false }
+    })
     return {
       updatedProviders: [
         ...new Set([
