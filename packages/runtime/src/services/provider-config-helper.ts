@@ -17,7 +17,7 @@ import type {
 } from '@taiji/shared'
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_PROVIDER_ID_RESERVED, PI_THINKING_LEVELS } from '@taiji/shared'
 import { annotateDanglingMembers, collectOrphanAggregationRefs } from '@taiji/shared'
-import { isCatalogProvider, deriveEnabled, getBaseDefinitionModels, getInstanceVisibleModels, getMergedCatalogModels, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels } from './provider-catalog.js'
+import { isCatalogProvider, deriveEnabled, getBaseDefinitionModels, getInstanceVisibleModels, getMergedCatalogModels, getMergedCatalogModelsWithDiscovery, isTaijiExtraProvider, getTaijiExtraTemplateModels, getTaijiExtraProviderEnvVars, hasUsableInstanceApiKey, isUsableCredentialValue, resolveInstanceModels } from './provider-catalog.js'
 // coding-plan 额度显示自动开启（新增即默认同意）：判定 + 落盘与导入路径（provider-importer）共用
 import { autoEnableQuotaDisplayOnCreate, isPlaintextCredential, resolveCreateMatchIdentity } from './quota-auto-enable.js'
 // U6①：模型项 id 谓词（写侧与启动清洗侧共享单点，分层说明见该模块 JSDoc）
@@ -64,6 +64,8 @@ function toProviderModel(
     maxTokens: m.maxTokens ?? undefined,
     thinkingLevelMap: m.thinkingLevelMap ?? undefined,
     compat: m.compat ?? undefined,
+    // 官网目录直拉发现标记透传（D8 展示层）：设置页徽章 + 单条添加入口消费；候选过滤同字段排除
+    ...(m.discoveredFromCatalog === true ? { discoveredFromCatalog: true as const } : {}),
     ...(stateEnabled !== undefined ? { enabled: stateEnabled } : m.enabled !== undefined ? { enabled: m.enabled } : {}),
   }
 }
@@ -108,6 +110,9 @@ function toUserInfoModel(
     // 凭据词根键出线脱敏（ISSUES-2 ⑨ 同形透传点：模型级 headers 与 provider 级同帧出线）
     headers: redactSensitiveHeaders(m.headers),
     enabled: modelStates?.[m.id]?.enabled ?? (m.enabled !== false),
+    // 锁定标记读侧透传（官网目录直拉域 D8）：UI 模型行锁 toggle 的回显源；显式布尔才带键
+    //（缺键 = 未锁定，undefined 消费方按缺省处理向后兼容）。
+    ...(typeof m.userLocked === 'boolean' ? { userLocked: m.userLocked } : {}),
     ...pickModelCapabilityFields(m),
   }
 }
@@ -302,9 +307,11 @@ function buildCatalogProviderModels(
   modelStates?: Record<string, { enabled: boolean }>,
 ): ProviderInfo['models'] {
   const overrideIds = new Set(overrideModels.map(m => m.id))
-  const mergedCatalog = getMergedCatalogModels(providerId)
+  // 展示合并视图 ⊕ 第三路（opendesign 免 key 模板发现，D8）：发现条目带 discoveredFromCatalog
+  // 标记，仅展示（候选过滤同字段排除）；校验视图不走此源（见 provider-catalog 取数函数注释）。
+  const mergedModels = getMergedCatalogModelsWithDiscovery(providerId)
   const mergedBuiltin = new Map<string, BuiltinProviderTemplate['models'][number]>(
-    (mergedCatalog?.models ?? builtinP.models ?? []).map(m => [m.id, m]),
+    (mergedModels ?? builtinP.models ?? []).map(m => [m.id, m]),
   )
   const builtinNotOverridden = [...mergedBuiltin.values()].filter(m => !overrideIds.has(m.id))
   return [
@@ -1406,6 +1413,10 @@ function applyModelBaseFields(
     // buildMap() returned undefined (all passthrough) → remove from model
     delete model.thinkingLevelMap
   }
+  // 锁定标记放行（官网目录直拉域覆盖豁免判据，寄生字段）：显式布尔才写（true/false 双态
+  // 都落盘，false 与缺键等价）；缺键不写 → base spread 保留既有值（行锁 toggle 不被无关
+  // 保存路径意外重置）。pi schema 未知键透传合法（model-config.js 实装，见 PiModelDefinition.userLocked）
+  if (typeof m.userLocked === 'boolean') model.userLocked = m.userLocked
 }
 
 /** model 级 enabled 收集到 modelStatesUpdates（G3 写侧切换；显式传值才记录，id 为空跳过）。 */

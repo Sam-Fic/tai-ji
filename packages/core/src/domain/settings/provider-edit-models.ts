@@ -203,6 +203,9 @@ export function buildModelsPayload(models: LocalModel[]): NonNullable<SetProvide
     ...(m.headers !== undefined ? { headers: m.headers } : {}),
     compat: m.compat,
     enabled: m.enabled,
+    // 锁定标记回传（官网目录直拉域 D8）：与写链「显式布尔才写」约定同构——true/false 双态
+    // 都回传（false = 显式解锁，缺键 = 不变），undefined（手动新加条目出厂未锁）不传键。
+    ...(typeof m.userLocked === 'boolean' ? { userLocked: m.userLocked } : {}),
   }))
 }
 
@@ -247,6 +250,11 @@ export interface ProviderEditModelsModule {
   updateCtx(m: LocalModel, value: number): void
   /** 行级思考策略（Select → 写 thinkingLevelMap；D9② reasoning 救回规则在此） */
   pickStrategy(m: LocalModel, strategy: ThinkingStrategy): void
+  /**
+   * 行级锁定 toggle（官网目录直拉域 D8）：写 userLocked 显式布尔——锁定 true / 解锁 false
+   * （双态都落盘，解锁不留缺键；isDirty 经 modelsJson 对比自动触发，走既有保存通道落盘）。
+   */
+  toggleLocked(m: LocalModel): void
   /** 从 thinkingLevelMap 反推策略预设（Select 回显） */
   getStrategyFromMap(map?: Record<string, string | null>): ThinkingStrategy
   /**
@@ -261,6 +269,12 @@ export interface ProviderEditModelsModule {
   toggleCompatExpand(modelId: string): void
   /** discover 结果合并入清单（去重 + D9①；返回计数供结果文案） */
   mergeDiscovered(discovered: DiscoveredModel[]): { total: number; addedCount: number }
+  /**
+   * 官网目录直拉发现条目预填（D8 模板发现通道单条添加）：id 进新增表单草稿（addModel 以
+   * name 兼作 id，预填 id 防止官方显示名被误建为 id），其余草稿位回出厂默认可改；调用方
+   * 负责展开表单（showAddModel）。
+   */
+  prefillAddForm(modelId: string): void
   /** provider 切换/打开时的清单载入（null = 新增态清空） */
   applyProvider(p: ProviderInfo | null): void
   /** 瞬态 UI 状态重置（面板展开态） */
@@ -309,6 +323,11 @@ export function createProviderEditModels(input: { t: Translate }): ProviderEditM
 
   function updateCtx(m: LocalModel, value: number): void {
     m.contextWindow = value
+  }
+
+  /** 行级锁定 toggle（D8 锁定语义，见接口注释）：显式布尔双态落盘，解锁不回退缺键。 */
+  function toggleLocked(m: LocalModel): void {
+    m.userLocked = m.userLocked !== true
   }
 
   /**
@@ -371,6 +390,12 @@ export function createProviderEditModels(input: { t: Translate }): ProviderEditM
     return { total, addedCount: added.length }
   }
 
+  /** 发现条目预填（D8 单条添加，见接口注释）：草稿回出厂默认后仅覆写 name 位为 id。 */
+  function prefillAddForm(modelId: string): void {
+    resetNewModelDraft()
+    newModel.name = modelId
+  }
+
   function applyProvider(p: ProviderInfo | null): void {
     localModels.value = p ? toEditableModels(p) : []
   }
@@ -392,11 +417,13 @@ export function createProviderEditModels(input: { t: Translate }): ProviderEditM
     toggleNewInput,
     updateCtx,
     pickStrategy,
+    toggleLocked,
     getStrategyFromMap,
     addModel,
     removeModel,
     toggleCompatExpand,
     mergeDiscovered,
+    prefillAddForm,
     applyProvider,
     resetTransient,
   }

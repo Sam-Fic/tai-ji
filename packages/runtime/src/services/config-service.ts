@@ -127,9 +127,10 @@ import {
   type CatalogRefreshResult,
 } from './provider-catalog-refresh.js'
 import { syncRemoteProviderModels } from './remote-config/remote-provider-sync.js'
+import { syncCatalogDiscovery } from './provider-catalog-discovery.js'
 // G-extra 存量刷新：附加段 provider 的 models.json 实例 → 快照模板（⊕ 域 5 远程补丁）同步
 // （无新定时器，挂在 refreshRemoteProviders 的既有两个触发点上）。
-import { syncTaijiExtraProviderModels } from './provider-extra-model-sync.js'
+import { syncBuiltinProviderModels } from './provider-extra-model-sync.js'
 import {
   DOMAIN as PROVIDER_METADATA_DOMAIN,
   isProviderModelMetadataConfig,
@@ -181,7 +182,7 @@ export class ConfigService implements IConfigService {
      * I8：deleteProvider 时同步清 auth.json（防 OAuth token 永久残留）。
      * 可选注入：未注入时两处清理 no-op（测试/无 OAuth 场景）。
      */
-    private authStorage?: Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>,
+    private authStorage?: Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds' | 'get'>,
     /**
      * providers.json 存储全量能力（A1-5 写侧切换 + A1-3 读源切换 + scoped-model + 删除链）：
      * 写 setProvider 的 authMethod；listProviders 聚合读 authMethod/quota/modelStates（双读
@@ -348,19 +349,41 @@ export class ConfigService implements IConfigService {
     // compat / contextWindow / maxTokens / cost）。必须在下面的实例同步**之前**落写——
     // 同步读侧走 loadRemoteConfig 纯缓存，晚拉一拍会让本次写入用上一轮补丁。
     await refreshRemoteConfig(PROVIDER_METADATA_DOMAIN, isProviderModelMetadataConfig)
-    // taiji 附加段实例模型同步（G-extra 存量刷新半边）：快照模板（⊕ 域 5 补丁）是附加段
-    // provider 模型清单的权威，但播种只在「条目无 models」时执行一次——存量实例会永远停在
-    // 播种时的快照版本，快照里修正的 reasoning / thinkingLevelMap / compat / contextWidth
-    // 对老用户无效。语义与上面的远程清单合并链同源（同 id 覆盖 + 新 id 追加 + 不删除
-    // 本地），数据源换成编译期快照 ⊕ 远程补丁。无变化零写盘，故挂在启动/进页两个既有
-    // 触发点的代价可忽略。
-    const extraSync = await syncTaijiExtraProviderModels({
+    // builtin provider 实例模型模板同步（G-extra 存量刷新半边，M4 起圈定 = 快照全集 taijiExtra
+    // ∪ catalog）：快照模板（⊕ 域 5 补丁）是该 provider 模型清单的权威，但播种只在「条目无
+    // models」时执行一次——存量实例会永远停在播种时的快照版本，快照里修正的 reasoning /
+    // thinkingLevelMap / compat / contextWindow / maxTokens 对老用户无效。语义与上面的远程清单
+    // 合并链同源（同 id 覆盖 + 新 id 追加 + 不删除本地，锁定条目豁免），数据源换成编译期快照
+    // ⊕ 远程补丁。无变化零写盘，故挂在启动/进页两个既有触发点的代价可忽略。
+    const extraSync = await syncBuiltinProviderModels({
       configStore: this.configStore,
       extrasStore: this.providerExtrasStore,
       setProvider,
     })
+    // 官网目录直拉（进设置 Provider 页 / 启动 30s 同批触发；checkedAt 1h 节流内建）：
+    // 有可用凭据的 provider 从官网拉模型目录，新 id 保守条目追加进实例（锁定豁免 + 快照
+    // 收录退位）。best-effort 降级形态与上方域同步一致：内部已按 provider 逐个 catch +
+    // warn，失败零写盘回退，不阻断本方法返回。
+    const discoverySync = await syncCatalogDiscovery({
+      configStore: this.configStore,
+      setProvider,
+      readAuthKey: async providerId => {
+        const cred = await this.authStorage?.get(providerId)
+        return cred?.type === 'api_key' && typeof cred.key === 'string' && cred.key.trim() !== ''
+          ? cred.key
+          : undefined
+      },
+    }).catch(e => {
+      console.warn(
+        '[config-service] catalog discovery sync failed (untouched):',
+        e instanceof Error ? e.message : String(e),
+      )
+      return { updatedProviders: [] as string[] }
+    })
     return {
-      updatedProviders: [...new Set([...result.updatedProviders, ...extraSync.updatedProviders])],
+      updatedProviders: [
+        ...new Set([...result.updatedProviders, ...extraSync.updatedProviders, ...discoverySync.updatedProviders]),
+      ],
     }
   }
 

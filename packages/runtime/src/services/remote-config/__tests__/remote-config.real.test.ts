@@ -2,7 +2,7 @@
 /**
  * remote-config 家族合并产物（remote-config-fetch 双源拉取 / remote-provider-metadata
  * 附加段元数据 / remote-provider-sync 清单 sync / remote-retry-rules 域 /
- * provider-extra-model-sync taijiExtra 存量刷新——同族模块图，首载只付一次）。
+ * provider-extra-model-sync builtin 模板存量刷新——同族模块图，首载只付一次）。
  *
  * 机械合并产物（同目录合并，vi.mock 相对路径不变——本组零 vi.mock）；源文件见各节横幅，
  * 重名顶层标识符（dataDir / loadFresh / makeConfigStore 等）因外层 describe 作用域隔离。
@@ -21,6 +21,7 @@ import type { RetryableErrorRule } from '@taiji/shared'
 import type { IConfigStore } from '../../ports/config.js'
 import type { ProviderExtras } from '../../provider-extras-store.js'
 import type { ProviderExtrasAccessors, ProviderExtrasServiceDeps, SetProviderInput } from '../../provider-config-helper.js'
+import builtinSnapshot from '../../../generated/builtin-providers.json'
 
 // ======================================================================
 // ← src/services/remote-config/__tests__/remote-config-fetch.test.ts
@@ -683,7 +684,7 @@ describe('runtime 实现 ↔ provider-live-sync 扩展侧镜像对拍（附加�
   it('合并：扩展侧 mergeTemplateModels ≡ runtime applyProviderModelMetadata → 剥 null → 滤空 id', async () => {
     const mod = await loadFresh()
     const sync = await import('../../provider-extra-model-sync.js')
-    // runtime 侧三步链原样复刻自 syncTaijiExtraProviderModels（内联表达式，无单一函数可 import）
+    // runtime 侧三步链原样复刻自 syncBuiltinProviderModels（内联表达式，无单一函数可 import）
     const runtimePipeline = (template: Array<Record<string, unknown>>, entry: RuntimeEntry | undefined) =>
       mod
         .applyProviderModelMetadata(template, entry)
@@ -1298,7 +1299,7 @@ async function syncViaSetProvider(mod: typeof import('../../provider-extra-model
   const extrasStore = makeExtrasStore()
   const { setProvider } = await import('../../provider-config-helper.js')
   const passthrough = (providerId: string, data: SetProviderInput) => setProvider(configStore, undefined, extrasStore, undefined, providerId, data)
-  return mod.syncTaijiExtraProviderModels({ configStore, extrasStore, setProvider: passthrough })
+  return mod.syncBuiltinProviderModels({ configStore, extrasStore, setProvider: passthrough })
 }
 
 // 首载成本预热（同 remote-config 家族测试注释）：本模块经 provider-catalog 连带装载
@@ -1310,7 +1311,7 @@ beforeAll(async () => {
   await loadFresh()
 }, 60_000)
 
-describe('syncTaijiExtraProviderModels', () => {
+describe('syncBuiltinProviderModels', () => {
   it('存量条目 reasoning:false → 用快照模板覆盖为 reasoning:true 且带 thinkingLevelMap/compat/cost', async () => {
     const { store, upserts } = makeConfigStore({
       opendesign: {
@@ -1364,7 +1365,7 @@ describe('syncTaijiExtraProviderModels', () => {
     }
   })
 
-  it('非 taijiExtra provider 不触碰（custom provider 的模型原样保留、零写盘）', async () => {
+  it('快照外 provider 不触碰（用户自建 custom provider 的模型原样保留、零写盘）', async () => {
     const { store, upserts } = makeConfigStore({
       'my-custom': { models: [{ id: 'x', name: 'X', api: 'openai-completions', reasoning: false, input: ['text'], contextWindow: 1000, maxTokens: 100 }] },
     })
@@ -1372,6 +1373,72 @@ describe('syncTaijiExtraProviderModels', () => {
     const result = await syncViaSetProvider(mod, store)
     expect(result.updatedProviders).toEqual([])
     expect(upserts).toHaveLength(0)
+  })
+
+  it('锁定条目（userLocked:true）不被模板覆盖且 log 留痕，未锁定条目照常覆盖（D10）', async () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { store, upserts } = makeConfigStore({
+      opendesign: {
+        models: [
+          // 锁定：字段与模板不同 → 必须保留现场值（模板对 deepseek-v4-pro 的 reasoning/name/contextWindow 均不同）
+          { id: 'deepseek-v4-pro', name: 'My Tuned', reasoning: false, contextWindow: 500, userLocked: true },
+          // 未锁定：reasoning 与模板（true）不同 → 覆盖为模板值
+          { id: 'glm-5.3-flashx', reasoning: false },
+        ],
+      },
+    })
+    const mod = await loadFresh()
+    const result = await syncViaSetProvider(mod, store)
+
+    expect(result.updatedProviders).toEqual(['opendesign'])
+    const models = upserts[0].entry.models as Array<Record<string, unknown>>
+    const locked = models.find((m) => m.id === 'deepseek-v4-pro')!
+    expect(locked.userLocked).toBe(true)
+    expect(locked.name).toBe('My Tuned')
+    expect(locked.reasoning).toBe(false)
+    expect(locked.contextWindow).toBe(500)
+    // 未锁定条目跟随模板权威维护（32k 案例同形态：默认未锁定 → 域 5 修正照常下发）
+    const refreshed = models.find((m) => m.id === 'glm-5.3-flashx')!
+    expect(refreshed.reasoning).toBe(true)
+    // 锁定跳过 log 留痕（排障通道）
+    expect(logSpy.mock.calls.some((args) => String(args[0]).includes('locked model(s) skipped'))).toBe(true)
+    logSpy.mockRestore()
+  })
+
+  it('锁定条目豁免不触发无谓写盘：唯一差异是锁定条目时零写盘（no-op 判定含锁定豁免）', async () => {
+    const snapshot = (builtinSnapshot as { providers: Array<{ id: string; models: Array<Record<string, unknown>> }> })
+      .providers.find((p) => p.id === 'opendesign')!
+    const template = snapshot.models
+    const current = template.map((m, i) => ({
+      ...structuredClone(m),
+      userLocked: true,
+      // 唯一与模板不同的字段（锁定条目上）——旧行为（不判锁定）会因此写盘
+      ...(i === 0 ? { contextWindow: 42 } : {}),
+    }))
+    const { store, upserts } = makeConfigStore({ opendesign: { models: current } })
+    const mod = await loadFresh()
+    const result = await syncViaSetProvider(mod, store)
+    expect(result.updatedProviders).toEqual([])
+    expect(upserts).toHaveLength(0)
+  })
+
+  it('快照内非附加段 provider（deepseek）已存在实例被圈定（M4 扩展）：未锁定同 id 条目被模板覆盖 + 快照新 id 追加', async () => {
+    const { store, upserts } = makeConfigStore({
+      deepseek: {
+        models: [
+          { id: 'deepseek-flash', reasoning: false, contextWindow: 1000 },
+        ],
+      },
+    })
+    const mod = await loadFresh()
+    const result = await syncViaSetProvider(mod, store)
+
+    expect(result.updatedProviders).toEqual(['deepseek'])
+    const models = upserts[0].entry.models as Array<Record<string, unknown>>
+    const flash = models.find((m) => m.id === 'deepseek-flash')!
+    expect(flash.reasoning).toBe(true)
+    expect(flash.maxTokens).toBe(384000)
+    expect(models.some((m) => m.id === 'deepseek-v4-pro')).toBe(true)
   })
 
   it('models.json 无该 provider 条目 → 不创建（未添加的 provider 不出现在 pi 加载源）', async () => {

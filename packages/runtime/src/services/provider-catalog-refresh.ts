@@ -74,15 +74,25 @@ export function getTaijiExtraProviderEnvVars(providerId: string): string[] {
 }
 
 /**
- * 附加段 provider 的快照模板模型清单（实例播种数据源；非附加段 id 返回空数组）。
- * 模板元素即快照 summarizeModel 的 11 键形态，与 models.json 模型条目同构。
+ * 快照 provider 的原始模板模型清单（快照全集：taijiExtra 附加段 ∪ pi catalog；非快照 id
+ * 返回空数组）。模板元素即快照 summarizeModel 的 11 键形态，与 models.json 模型条目同构。
+ * 消费方：附加段播种（getTaijiExtraTemplateModels 泛化源）+ G-extra 模板同步
+ * （provider-extra-model-sync，M4 起圈定扩到快照全集——精修/模板权威对全部 builtin
+ * 已存在实例生效，域 5 补丁与快照修正不再只惠及附加段）。
  */
-export function getTaijiExtraTemplateModels(providerId: string): Array<Record<string, unknown>> {
-  if (!isTaijiExtraProvider(providerId)) return []
+export function getBuiltinTemplateModels(providerId: string): Array<Record<string, unknown>> {
   const p = ((builtinData.providers ?? []) as Array<{ id: string; models?: Array<Record<string, unknown>> }>).find(
     x => x.id === providerId,
   )
   return p?.models ?? []
+}
+
+/**
+ * 附加段 provider 的快照模板模型清单（实例播种数据源；非附加段 id 返回空数组）。
+ */
+export function getTaijiExtraTemplateModels(providerId: string): Array<Record<string, unknown>> {
+  if (!isTaijiExtraProvider(providerId)) return []
+  return getBuiltinTemplateModels(providerId)
 }
 
 /** overlay 条目模型（pi.dev 返回形状的宽松子集，仅要求 merge/展示所需字段存在）。 */

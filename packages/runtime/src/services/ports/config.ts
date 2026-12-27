@@ -62,6 +62,11 @@ export interface ConfigModelDefinition {
   /** model 级自定义请求头（pi ModelDefinitionSchema 内字段，B-4b 白名单）。 */
   headers?: Record<string, string>
   compat?: Record<string, unknown>
+  /**
+   * 锁定标记（官网目录直拉域覆盖豁免判据，寄生字段）：true = 系统自动写对本条目
+   * 一律跳过；缺键 = 未锁定。与 PiModelDefinition.userLocked 同语义（infra 对齐类型）。
+   */
+  userLocked?: boolean
 }
 
 /** pi models.json 的 service 视图。 */

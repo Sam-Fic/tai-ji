@@ -257,10 +257,27 @@
             >
               <span class="font-medium text-neutral-fg">{{ m.name || m.id }}</span>
               <span class="text-[length:var(--text-3xs)] text-neutral-dim">{{ m.id }}</span>
+              <!-- 官网目录直拉发现条目（D8）：「官网新模型」徽章替代「内置」徽章 + 单条添加入口
+                   （点击 → 既有 override 手动表单预填 id，contextWindow 留默认可改；保存前不落盘） -->
               <span
+                v-if="m.discoveredFromCatalog"
+                data-testid="model-badge-discovered"
+                class="ml-auto shrink-0 rounded-sm bg-accent-soft px-1.5 py-0.5 text-[9px] font-medium text-accent"
+              >{{ t('settings.providerEdit.modelSourceDiscovered') }}</span>
+              <span
+                v-else
                 data-testid="model-badge-builtin"
                 class="ml-auto shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[9px] font-medium text-neutral-mid"
               >{{ t('settings.providerEdit.modelSourceBuiltin') }}</span>
+              <Button
+                v-if="m.discoveredFromCatalog"
+                variant="ghost"
+                class="h-auto shrink-0 p-0 text-[length:var(--text-2xs)] text-accent hover:bg-transparent hover:underline"
+                data-testid="model-add-discovered-btn"
+                :aria-label="t('settings.providerEdit.addDiscoveredHint')"
+                :title="t('settings.providerEdit.addDiscoveredHint')"
+                @click="onAddDiscovered(m)"
+              >{{ t('settings.providerEdit.addDiscoveredBtn') }}</Button>
               <!-- 行内测试（2026-10-21 per-model 入口）：只读条目同样可测（测试不改配置） -->
               <ModelTestButton :model-id="m.id" />
             </li>
@@ -444,6 +461,13 @@ const {
 const { testModel, testingModelIds, modelTestResults, autoDiscover, canTest } = discover
 // models 组：清单 CRUD（addModel 抛错由 onAddModel 捕获填 actionError）
 const { showAddModel, addModel } = models
+
+/** 发现条目单条添加（D8）：预填 id 进既有手动表单（其余草稿位出厂默认可改）并展开表单；
+ *  预填不落盘——用户点「添加」进清单后仍要走保存才写 models.json（与手动添加同一链路）。 */
+function onAddDiscovered(m: { id: string }): void {
+  models.prefillAddForm(m.id)
+  showAddModel.value = true
+}
 
 // [C1] quota configure module 实例：经注入的工厂（renderer 实现）按当前编辑体落盘，
 // provide 给 CodingPlanSection 跨 seam 直接持有。工厂缺失（壳未接线）时不渲染该区块
