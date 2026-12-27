@@ -1,6 +1,6 @@
 /** trellis-case:case-a-topo-01 */
 import { describe, expect, it } from 'vitest'
-import { deriveSessionRelations, type SessionRelation, type TopologyInput } from '../../index.js'
+import { deriveSessionRelations, type TopologyInput } from '../../index.js'
 
 const baseInput: TopologyInput = {
   sessions: [
@@ -19,42 +19,20 @@ const baseInput: TopologyInput = {
   ],
 }
 
-function legacyRelations(input: TopologyInput): SessionRelation[] {
-  // 旧派生（session-reader family / subagent 记录拼装口径）：
-  // - fork：header.parentSession → 源 session
-  // - workflowCall：workflow run step.bound.subagentId → subagent.sessionId，源 = mainSessionId
-  // - subagentSpawn：无 parentRunId 的子代理（本切片不再派生）
-  const out: Array<{ kind: string; fromId: string; toId: string }> = []
-  for (const s of input.sessions) {
-    if (s.origin.kind === 'fork' && s.origin.sourceSessionId) {
-      out.push({ kind: 'fork', fromId: s.origin.sourceSessionId, toId: s.id })
-    }
-  }
-  const bySubagent = new Map(input.subagents.map((s) => [s.subagentId, s]))
-  for (const run of input.workflowRuns) {
-    for (const step of run.steps) {
-      if (!step.subagentId) continue
-      const sub = bySubagent.get(step.subagentId)
-      if (sub) out.push({ kind: 'workflowCall', fromId: run.mainSessionId, toId: sub.sessionId })
-    }
-  }
-  for (const sub of input.subagents) {
-    if (!sub.parentRunId) out.push({ kind: 'subagentSpawn', fromId: sub.mainSessionId, toId: sub.sessionId })
-  }
-  return out
-    .filter((r) => r.kind === 'fork' || r.kind === 'workflowCall')
-    .map((r) => ({
-      kind: r.kind as 'fork' | 'workflowCall',
-      from: { role: 'managed' as const, harness: 'pi' as const, key: r.fromId },
-      to: { role: 'managed' as const, harness: 'pi' as const, key: r.toId },
-    }))
-}
-
 describe('case-a-topo-01: deriveSessionRelations 只派生 fork / workflowCall', () => {
-  it('新派生 ≡ 旧派生过滤 fork/workflowCall', () => {
-    const next = deriveSessionRelations(baseInput)
-    const legacy = legacyRelations(baseInput)
-    expect(next).toEqual(legacy)
+  it('字面期望表：fork / workflowCall 边逐值（真实旧生产对拍 = session-reader topology-parity.test.ts）', () => {
+    expect(deriveSessionRelations(baseInput)).toEqual([
+      {
+        kind: 'fork',
+        from: { role: 'managed', harness: 'pi', key: 'main' },
+        to: { role: 'managed', harness: 'pi', key: 'fork-1' },
+      },
+      {
+        kind: 'workflowCall',
+        from: { role: 'managed', harness: 'pi', key: 'main' },
+        to: { role: 'managed', harness: 'pi', key: 'sub-1' },
+      },
+    ])
   })
 
   it('不产 agentSpawn / subagentSpawn；handoff 不产关系', () => {

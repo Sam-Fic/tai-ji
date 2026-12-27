@@ -1,7 +1,8 @@
 /**
- * SessionTopology 只读派生（Slice A 收窄版）：只派生 fork 与 workflowCall。
+ * SessionTopology 只读派生（收窄版）：只派生 fork 与 workflowCall。
  *
- * agentSpawn / subagentSpawn 不再派生（旧派生保留在既有消费侧，Slice A 不改）。
+ * agentSpawn / subagentSpawn / handoff 不产关系（managed create 归 Session.origin，
+ * 委派归 Subagent；handoff 是 origin 形态不构成拓扑边）。
  * 端点缺失时关系保留并标 dangling:true；按 (kind, from.key, to.key) 去重。
  */
 import type { SessionOrigin } from './session-origin.js'
