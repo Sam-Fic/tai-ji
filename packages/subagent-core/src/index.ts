@@ -189,6 +189,7 @@ export { registerNativeSessionReader } from "./execution/engine/common/session-v
 // 的步骤状态映射按词表判定（消费方引用常量，勿手抄字面量清单）。
 export { CLOSED_REASONS, NEW_STOP_REASONS, TURN_TERMINAL_STOP_REASONS, STOP_REASONS, ReopenDeniedError } from "./execution/domain/subagent-types.ts";
 export { DEFAULT_AGENT_NAME } from "./execution/domain/subagent-model.ts";
+export { subagentSessionIdOf } from "./execution/domain/subagent-session-ref.ts";
 export type { AgentEventLogEntry, BgResponse, CancelResponse, CloseResponse, DisplayItem, ForkFromResponse, ListResponse, MessageResponse, SubagentListItem, SubagentView, SubagentToolResult } from "./execution/assembly/types.ts";
 export type { SubagentClosedReason, TurnOutcome, SubagentStatus, SubagentProjectedOutcome, SubagentReopenGeneration } from "./execution/domain/subagent-types.ts";
 export type { SubagentState, ModelOverride } from "./execution/domain/subagent-model.ts";

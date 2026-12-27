@@ -52,7 +52,7 @@ import { settleWorkflowRecord } from "../persistence/subagent-execution.ts";
 import { killRecordChildWithEscalation } from "../engine/host/spawned-children.ts";
 import { doFinalizeRecord } from "../persistence/subagent-finalize.ts";
 // [AB-01] 计数键派生单源（pi 会话文件名 → sessionId；与角色 sidecar 写点同源）。
-import { sessionIdOfPiSessionFile } from "../persistence/agent-binding-sidecar.ts";
+import { subagentSessionIdOf } from "../domain/subagent-session-ref.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { NotifyHost, PiLike } from "../notify/notify-host.ts";
 import type { SubagentStore } from "../persistence/subagent-store.ts";
@@ -288,7 +288,7 @@ export class SubagentLifecycle {
     // 不可知 → 省略（不回落 record.id——回落即重犯键空间错位）。
     // [subagent-message-steer] 本通道分量（record.id 键承诺队列）与主通道分量各自
     // 未知不虚构 0，都在场时求和（两类未结清承诺同报）。
-    const sessionId = record.sessionFile !== undefined ? sessionIdOfPiSessionFile(record.sessionFile) : undefined;
+    const sessionId = subagentSessionIdOf(record);
     const mainChannel = sessionId === undefined ? undefined : this.deps.countUnsettledDeliveries?.(sessionId);
     const chatChannel = this.deps.countQueuedChatMessages?.(record.id);
     const parts: number[] = [];

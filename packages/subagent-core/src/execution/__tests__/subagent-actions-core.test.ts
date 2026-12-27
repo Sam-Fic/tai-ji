@@ -1,3 +1,4 @@
+/** trellis-case:case-r3-06 */
 // src/execution/__tests__/subagent-actions-core.test.ts
 //
 // ⛔4 行为快照等值测试（sink 设计 docs/design/subagent-core-sink-design.md（已删，git 可追溯） §5.4 ⛔4 /
@@ -2735,5 +2736,100 @@ describe("[U4] buildReopenSummaryPrompt 模板契约", () => {
     const p = buildReopenSummaryPrompt({ id: "sa-y", task: "t", agent: "a", turn: 0 });
     expect(p).not.toContain("- Usage so far:"); // 用量缺省整行省略
     expect(p).toContain("- Last delivered result: (not retained)");
+  });
+});
+
+// ============================================================
+// [R3 case-r3-06] 拒绝不变式回归（append 前拒绝、零副作用）
+// ============================================================
+describe("case-r3-06: 拒绝不变式回归（foreign-live / direct-parent / worktree 在 append 前拒绝）", () => {
+  let agentDir: string;
+  let sessionsDir: string;
+  let recordsDir: string;
+  let service: SubagentService;
+  let store: SubagentStore;
+  let fake: FakePiEnginePort;
+  const rejectDirs: string[] = [];
+
+  beforeEach(() => {
+    for (const k of IDENTITY_ENV_KEYS) delete process.env[k];
+    agentDir = fs.mkdtempSync(path.join(os.tmpdir(), "r3-reject-"));
+    rejectDirs.push(agentDir);
+    vi.stubEnv("TAIJI_AGENT_DATA_DIR", agentDir);
+    sessionsDir = getSubagentSessionDir("root-session", agentDir);
+    recordsDir = getSubagentRecordsDir("root-session", agentDir);
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    const modelService = new ModelConfigService({ agentDir, cwd: agentDir });
+    service = new SubagentService({ cwd: agentDir, modelService });
+    service.initSession({ pi: makePi(), sessionId: "root-session" });
+    store = (service as unknown as ServiceInternals).store;
+    fake = registerFakePiEngine();
+  });
+
+  afterEach(() => {
+    service.dispose();
+    clearEngines();
+    vi.unstubAllEnvs();
+    for (const k of IDENTITY_ENV_KEYS) delete process.env[k];
+  });
+
+  afterAll(() => {
+    for (const d of rejectDirs) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  it("① foreign-live：磁盘 .alive 他进程在写 → message 在 append 前被拒（ReopenDeniedError，零副作用）", async () => {
+    const file = writeResumeSessionJsonl(sessionsDir, { id: "sa-foreign-live", mainSessionId: "root-session" });
+    seedTerminalRecordForSessionFile(file, recordsDir, { stopReason: "disconnected" });
+    writeAliveMarkerFixture(file, FOREIGN_LIVE_PID, Date.now());
+    const before = fs.readFileSync(file, "utf-8");
+    const err = await messageHandler(service, { subagentId: "sa-foreign-live", text: "hi" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ReopenDeniedError);
+    expect(fs.readFileSync(file, "utf-8")).toBe(before);
+    expect(fake.runs.length).toBe(0);
+    expect(service.queries.findRecord("sa-foreign-live")).toBeUndefined();
+  });
+
+  it("② direct-parent 归属不符（主进程身份操作孙级）→ 拒（owned by its direct parent），record 不变、无新条目", async () => {
+    const rec = createSubagentState("sa-nested", {
+      agent: "general-purpose",
+      model: "m",
+      task: "t",
+      slug: "nested",
+      startedAt: 1000,
+      mainSessionId: "root-session",
+      parentSubagentId: "sa-parent",
+      depth: 2,
+    });
+    rec.status = "running";
+    await store.register(rec);
+    const before = { status: rec.status, turnIndex: rec.turnIndex, result: rec.result };
+    const eventsPath = path.join(sessionsDir, "sa-nested.events");
+    const eventsBefore = fs.existsSync(eventsPath) ? fs.readFileSync(eventsPath, "utf-8") : "";
+
+    const err = await messageHandler(service, { subagentId: "sa-nested", text: "hi" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toMatch(/direct parent/);
+    expect({ status: rec.status, turnIndex: rec.turnIndex, result: rec.result }).toEqual(before);
+    expect(fs.existsSync(eventsPath) ? fs.readFileSync(eventsPath, "utf-8") : "").toBe(eventsBefore);
+    expect(fake.runs.length).toBe(0);
+  });
+
+  it("③ worktree 绑定丢失 → message / close 均被拒（ReopenDeniedError），文件与 record 无副作用", async () => {
+    const file = writeSessionJsonl(sessionsDir, {
+      id: "sa-wt-r3",
+      mainSessionId: "root-session",
+      worktree: true,
+    });
+    const before = fs.readFileSync(file, "utf-8");
+
+    const msgErr = await messageHandler(service, { subagentId: "sa-wt-r3", text: "hi" }).catch((e: unknown) => e);
+    expect(msgErr).toBeInstanceOf(ReopenDeniedError);
+    expect((msgErr as Error).message).toMatch(/worktree isolation/);
+    expect(fs.readFileSync(file, "utf-8")).toBe(before);
+
+    const closeErr = await closeHandler(service, { subagentId: "sa-wt-r3", force: false }).catch((e: unknown) => e);
+    expect(closeErr).toBeInstanceOf(ReopenDeniedError);
+    expect(fs.readFileSync(file, "utf-8")).toBe(before);
+    expect(fake.runs.length).toBe(0);
   });
 });
