@@ -10,9 +10,11 @@ import {
   type UserMessageView,
 } from '@zhushanwen/session-core'
 import {
+  factsFromDeliveryEntry,
   factsFromDeliveryRecord,
   factsFromOutboxMessage,
   projectDeliveryState,
+  type DeliveryEntry,
   type DeliveryStoreRecord,
   type OutboxMessage,
 } from '@zhushanwen/session-delivery'
@@ -126,10 +128,20 @@ describe('case-a-parity-01: 跨包对拍（new ≡ old / live ≡ reload / 两�
     expect(fromOutbox).toBe('delivering')
     expect(fromSubagent).toBe(fromOutbox)
 
-    const deliveredOutbox = projectDeliveryState(factsFromOutboxMessage({ ...outboxMsg, attempted: true }))
+    const deliveredEntry: DeliveryEntry = {
+      id: 'm-1',
+      state: 'delivered',
+      lane: 'direct',
+      intent: 'interrupt-at-turn-boundary',
+      payload: { kind: 'text', content: 'x' },
+      createdAt: 1,
+      updatedAt: 2,
+      attempted: true,
+    }
+    const deliveredFromEntry = projectDeliveryState(factsFromDeliveryEntry(deliveredEntry))
     const deliveredSubagent = projectDeliveryState(factsFromDeliveryRecord(plainRecord, { terminal: true }))
     expect(deliveredSubagent).toBe('delivered')
-    expect(deliveredSubagent).toBe(deliveredOutbox)
+    expect(deliveredSubagent).toBe(deliveredFromEntry)
 
     // 无终局事实不伪 delivered
     expect(projectDeliveryState(factsFromDeliveryRecord(plainRecord, { terminal: false }))).toBe('queued')
