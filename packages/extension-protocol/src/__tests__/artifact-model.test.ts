@@ -49,6 +49,36 @@ describe('case-a-artifact-01: ArtifactItem / CommentThread 模型准确化', () 
     expect(pendingResponseOf({ state: 'resolved' })).toBe(false)
   })
 
+  it('ArtifactItem 字段仅 key / manifest / revision（无内嵌 threads / deliveries）', () => {
+    const item = artifactItemFromRef(ref, manifest)
+    expect(Object.keys(item).sort()).toEqual(['key', 'manifest', 'revision'])
+    expect('threads' in item).toBe(false)
+    expect('deliveries' in item).toBe(false)
+  })
+
+  it('CommentThread 是独立聚合：自带 ArtifactKey 外键（独立存储），不内嵌在 ArtifactItem', () => {
+    const key: ArtifactKey = { sessionId: 'sid-1', providerId: 'file', artifactId: 'sid-1/e-1' }
+    const thread: CommentThread = {
+      ...key,
+      threadId: 'th-1',
+      anchor: { kind: 'block', blockId: 'b1' },
+      baseRevision: 'rev-abc',
+      body: '评论',
+      author: 'user',
+      state: 'open',
+      replies: [],
+      deliveries: [],
+      activeDeliveryId: null,
+      createdAt: 1,
+    }
+    expect(Object.keys(thread)).toEqual(
+      expect.arrayContaining(['sessionId', 'providerId', 'artifactId', 'threadId', 'deliveries']),
+    )
+    const item = artifactItemFromRef(ref, manifest)
+    expect('threads' in item).toBe(false)
+    expect('deliveries' in item).toBe(false)
+  })
+
   it('评论变化不改 Artifact revision（独立聚合，评论不参与 revision）', () => {
     const key: ArtifactKey = { sessionId: 'sid-1', providerId: 'file', artifactId: 'sid-1/e-1' }
     const item = artifactItemFromRef(ref, manifest)

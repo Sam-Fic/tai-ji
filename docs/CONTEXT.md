@@ -652,7 +652,11 @@ record 的执行单位：一次「派发 → 回收」= 一回合。`subagent-tu
 
 ### 回合落定（lastTurn）
 
-一回合结束后留下的执行事实快照（`Subagent.lastTurn`，wire 载荷形状 `SubagentLastTurn`，`packages/shared/src/subagent.ts`；写点 = `subagent-store-turns.ts` settleTurn 经 `subagent-turn-ended` 事件承载）：`engineStopReason`（引擎停因原值 stop/error/aborted）+ `failure`（失败分类，成功回合/被接管回合不写）+ `result`（结果正文，空串 = 无文本输出非异常）+ `turns` / `usage`（最终尝试值，失败尝试不计入——经 `retryAttempts` 计数与 auto_retry 事件可查）+ `promptDisposition`（被接管标注）+ `observations`（观察性事实数组，如「结构化输出未调用」）。回合落定**只存事实，推断词只派生不存储**（[ADR-0158](adr/decisions.md)）：查询入口（`subagent_manage list`）、回合应答通知、renderer 失败红点判据（红 = `lastTurn.failure` 非空且非 `user.cancelled`，SSOT `packages/renderer/src/lib/subagent-bucket.ts`）全部读回合落定事实字段；占用判据 = `running && stopReason === undefined`（回合落定已写 = 本回合不在途的等价信号）。运行时行为断言先验证红线：任何「回合落定会写 X」的声称以 `subagent-store-turns.ts` 实装为准。
+一回合结束后留下的执行事实快照（`Subagent.lastTurn`，wire 载荷形状 `SubagentLastTurn`，`packages/shared/src/subagent.ts`；写点 = `subagent-store-turns.ts` settleTurn 经 `subagent-turn-ended` 事件承载）：`engineStopReason`（引擎停因原值 stop/error/aborted）+ `failure`（失败分类，成功回合/被接管回合不写）+ `result`（结果摘要锚，≤200 字；空串 = 无文本输出非异常——轮终展示摘要通道，全文只经 `Subagent.result` 的 v2 终态条目）+ `turns` / `usage`（最终尝试值，失败尝试不计入——经 `retryAttempts` 计数与 auto_retry 事件可查）+ `promptDisposition`（被接管标注）+ `observations`（观察性事实数组，如「结构化输出未调用」）。回合落定**只存事实，推断词只派生不存储**（[ADR-0158](adr/decisions.md)）：查询入口（`subagent_manage list`）、回合应答通知、renderer 失败红点判据（红 = `lastTurn.failure` 非空且非 `user.cancelled`，SSOT `packages/renderer/src/lib/subagent-bucket.ts`）全部读回合落定事实字段；占用判据 = `running && stopReason === undefined`（回合落定已写 = 本回合不在途的等价信号）。运行时行为断言先验证红线：任何「回合落定会写 X」的声称以 `subagent-store-turns.ts` 实装为准。
+
+### 结果（Subagent.result）
+
+子代理会话的最终结果全文（`Subagent.result`，wire 字段）：唯一来源 = v2 终态条目 `result`（**末 user 后窗口**规则，与 `session_read {action:"result"}` 及冷重建 `reconstructFromFile` 同源——`@zhushanwen/session-core` facet `readResultWindow(foldTranscript(entries))` 是唯一实现）。轮终 200 字 `resultSummary` **不冒充** `result`（轮终未 settled 时 `result` 为 undefined，摘要只经 `Subagent.lastTurn.result`）。多轮续聊只含末轮正文；无 user 时窗口起点 0（取全部 assistant）。
 
 ### 失败分类（FailureCause）
 

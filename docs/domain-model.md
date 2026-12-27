@@ -159,9 +159,10 @@ subagent 体系的领域模型在「会话 + 执行 + 债权」框架下组织�
 
 1. **record 事件流 append-only**，历史不可改写——派生层禁止反写事实源（失败事实只追加进回合级 `errors: ErrorFact[]`，`lastError` 由「最后一个非空回合失败」派生，`applyTurnEnd` 不清空）
 2. **回合成败判定只产自引擎收尾边沿**（看见 stopReason / exitCode / 引擎 error 事件的层）——最后一条 assistant 消息停因 ∈ {error, aborted} 或存在未消费引擎 error 事件 → 回合失败；`agent_settled` 是 run 结束信号不是成功证据，不构成任何置成功依据；aborted 三源判别（用户/run 取消 → user.cancelled；turn 预算耗尽 → harness.turn_budget_exhausted；其余引擎异常 → engine.*），禁止把中止一律记失败
-3. **回合落定只存事实**（引擎停因原值 + FailureCause + 结果正文），推断词只派生不存储——「completed」这类「没报错=成功」的推断只允许作为展示层派生词（引擎停因 = stop 且无失败分类 → 派生「正常收尾」）；被接管回合（promptDisposition=handled）无停因、构造性不满足派生判据，不产生假成功
+3. **回合落定只存事实**（引擎停因原值 + FailureCause + 结果摘要 ≤200 字），推断词只派生不存储——「completed」这类「没报错=成功」的推断只允许作为展示层派生词（引擎停因 = stop 且无失败分类 → 派生「正常收尾」）；被接管回合（promptDisposition=handled）无停因、构造性不满足派生判据，不产生假成功
 4. **派生视图只读事实源**（manifest / 通知文案 / list 字段 / 展示词 / renderer 失败红点判据全部消费回合落定事实字段，禁止自建成败推断）
 5. **债权结清状态如实**（SettlementReason 封闭五值 completed/failed/cancelled/lost/no_result，fail-visible——词表外解析缺省 unknown，「遇未知按成功」的 fail-open 方向废除）；run 终局如实吸收成员交付（partially_succeeded 入 RunOutcome 值域，一半失败不再显示 done）
+6. **结果语义（Subagent.result）**：`result` 只取 v2 终态条目全文（末 user 后窗口，唯一实现 = `@zhushanwen/session-core` facet `readResultWindow(foldTranscript(entries))`，与 `session_read(result)` 及冷重建 `reconstructFromFile` 同源）；轮终 `resultSummary` 摘要只经 `lastTurn.result`，不冒充 `result`
 
 ## subagent 组交付域（subagent-domain-redesign，2026-12）
 > 机制纪律：组**不是聚合根**——是派发者维度上的派生投影：成员集合 ← 事件流 `subagent-created.groupId`（无组注册表文件、无组级状态）；落定态 ← 成员两态（running/idle）；交付历史 ← 主 session entries 的 `subagent-group-notify` 账本（port 确认式送达，幂等键判重）。实现 = `packages/subagent-core/src/execution/domain/group-types.ts`（纯判据叶子）+ `notify/group-tracker.ts`（边沿事实累积表）+ `notify/group-delivery.ts`（交付执行）；声明域机检 = `scripts/check-subagent-group-contract.mjs`（登记表即 SSOT）。
