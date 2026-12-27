@@ -117,6 +117,18 @@ const EXTERNAL = [
 	"undici",
 ];
 
+/**
+ * 引擎包 external：在 EXTERNAL 基础上剔除 pi 运行时 virtualModules（typebox 等）。
+ * 引擎 CLI（pi-subagent-cli）由普通 Node 执行器运行（runtime sidecar = Electron-as-Node，
+ * pi 扩展宿主 = TAIJI_AGENT_ENGINE_NODE），不是 pi 进程，pi binary 不会注入 virtualModules；
+ * 打包态 engines/<id>/ 下也没有可回溯的 node_modules。若沿用 EXTERNAL 把 typebox 留作
+ * external，打包版引擎启动即 ERR_MODULE_NOT_FOUND（Cannot find package 'typebox'），
+ * 表现为 subagent 引擎 pi 全程启动失败。因此引擎包必须内联 typebox。
+ */
+const ENGINE_EXTERNAL = EXTERNAL.filter(
+	(m) => m !== "typebox" && !m.startsWith("typebox/") && !m.startsWith("@sinclair/typebox"),
+);
+
 /** 包名 @zhushanwen/pi-<x> → 源码目录 extensions/<group>/<x>/（group = taiji | universal，见 docs/extensions/extension-conventions.md 分组约定） */
 function srcDirFor(pkgName) {
 	const short = pkgName.replace(/^@zhushanwen\/pi-/, "");
@@ -629,7 +641,7 @@ async function bundleEngines() {
 			target: "node22",
 			sourcemap: true,
 			keepNames: true,
-			external: EXTERNAL,
+			external: ENGINE_EXTERNAL,
 			outfile: join(outDir, "index.js"),
 			banner: { js: "#!/usr/bin/env node" },
 			logLevel: "warning",
