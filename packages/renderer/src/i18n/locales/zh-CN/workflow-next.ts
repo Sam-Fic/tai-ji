@@ -46,8 +46,6 @@ export default {
       tree: '会话树收拢',
       owner_process_exited: 'owner 进程已退出',
     },
-    /** 已改模型事实行标签 */
-    modelOverrideLabel: '已改模型',
     /** 操作按钮文案（词表 = WORKFLOW_RUN_ACTIONS 四值） */
     op: {
       stop: '停止',
@@ -57,10 +55,25 @@ export default {
     },
     /** 操作失败 inline 留痕 */
     opFailed: '操作失败：{error}',
-    /** setModel 选择器占位 */
-    setModelPlaceholder: '选择模型',
-    /** setModel 无可用模型占位 */
-    setModelUnavailable: '暂无可用模型',
+    /** run 级模型控件 aria-label */
+    modelControlAria: '切换运行模型与思考等级',
+    /** 用户覆盖模型 badge */
+    overrideBadge: '用户覆盖中',
+    /** 思考等级缺省且模型目录未知时的显示文案 */
+    thinkingDefault: '默认',
+    /** step kind 徽标（词表 = STEP_KINDS 两值） */
+    kind: {
+      agent: '子代理',
+      effect: '副作用',
+    },
+    /** 运行详情 DAG 容器 aria-label */
+    detailDagAria: '工作流运行 DAG 图',
+    /** 半屏对话流等待 subagent 绑定文案 */
+    conversationWaiting: '等待子代理会话绑定',
+    /** 半屏对话流加载失败文案 */
+    conversationLoadFailed: '对话流加载失败',
+    /** 半屏对话流关闭钮 aria-label */
+    conversationClose: '关闭对话流',
     /** 步骤状态词（词表 = STEP_STATUSES 五值） */
     stepStatus: {
       running: '运行中',
@@ -69,13 +82,13 @@ export default {
       failed: '已失败',
       cancelled: '已取消',
     },
-    /** 步骤列表空态 */
+    /** 步骤空态 */
     emptySteps: '暂无步骤',
     /** run 结果区标签 */
     resultLabel: '运行结果',
     /** 结果溢出指针文案 */
     resultSpillNote: '结果已无损外置，结果文件位于 {ref}',
-    /** 托盘「改模型」双下拉浮卡 */
+    /** 「改模型」双下拉浮卡 */
     setModelDialog: {
       title: '切换模型与思考等级',
       currentModel: '当前生效模型',

@@ -56,11 +56,18 @@ check('详情 pane：操作条挂载（WorkflowNextActionBar）', detailPane.inc
 check('详情 pane：ownerAlive 三态展示（含 unknown 显式标注路径）', detailPane.includes('wf-next-owner-alive') && detailPane.includes('ownerAlive') && detailPane.includes("'unknown'"))
 
 const actionBar = readNext('WorkflowNextActionBar.vue')
+const modelControl = readNext('WorkflowRunModelControl.vue')
+const dag = readNext('WorkflowNextDag.vue')
+const convPane = readNext('WorkflowStepConversationPane.vue')
 check('操作条：按钮集 = WORKFLOW_RUN_ACTIONS.filter(op => run.ops[op].allowed)', actionBar.includes('WORKFLOW_RUN_ACTIONS.filter') && actionBar.includes('.allowed'))
 check('操作条：按钮 testid = wf-next-op-<op>', actionBar.includes('wf-next-op-${op}') || actionBar.includes(':data-testid="`wf-next-op-${op}`"'))
-check('操作条：setModel 走 @taiji/ui Select（惰性拉 listProviders）', actionBar.includes('listProviders(') && actionBar.includes('<Select'))
+check('操作条：排除 setModel（入口迁至 run 模型控件）', actionBar.includes("op !== 'setModel'"))
 check('操作条：派发走 store.runAction（不直调 ws.send）', actionBar.includes('store.runAction(') && !actionBar.includes('ws.send'))
 check('操作条：失败 inline 留痕锚点', actionBar.includes('wf-next-op-error'))
+check('run 模型控件：setModel 触发钮受 ops.allowed 驱动并打开全局浮卡', modelControl.includes('wf-next-op-setModel') && modelControl.includes('ops.setModel.allowed') && modelControl.includes('openForRun('))
+check('详情 pane：DAG 与半屏对话流挂载', detailPane.includes('<WorkflowNextDag') && detailPane.includes('<WorkflowStepConversationPane') && detailPane.includes('wf-next-detail-dag'))
+check('DAG：纯函数布局 + agent 节点可选中、effect 非交互', dag.includes('deriveWorkflowDagLayout') && dag.includes("step.kind === 'agent'") && dag.includes('wf-next-dag'))
+check('半屏对话流：复用 useSubagentTabData + MessageStream', convPane.includes('useSubagentTabData(') && convPane.includes('MessageStream') && convPane.includes('wf-next-conv-pane'))
 
 // ── 3. workflow-viz-overlay 控制器（workspace 口径 + 旧缓存删除）──────────────
 const controller = read('overlay/workflow-viz-overlay.ts')
@@ -143,8 +150,12 @@ const testidAnchors = [
   ['wf-next-owner-alive', detailPane],
   ['wf-next-action-bar', actionBar],
   ['wf-next-op-error', actionBar],
-  ['wf-next-setmodel-trigger', actionBar],
   ['wf-next-owner-unknown', actionBar],
+  ['wf-next-op-setModel', modelControl],
+  ['wf-next-run-model', modelControl],
+  ['wf-next-detail-dag', detailPane],
+  ['wf-next-dag', dag],
+  ['wf-next-conv-pane', convPane],
 ]
 for (const [tid, src] of testidAnchors) {
   check(`testid 在册：${tid}`, src.includes(`"${tid}"`) || src.includes(`\`${tid}`) || src.includes(`'${tid}`) || src.includes(`\`${tid}\${`))

@@ -47,8 +47,6 @@ export default {
       tree: 'Session tree collapsed',
       owner_process_exited: 'Owner process exited',
     },
-    /** Model override fact row label */
-    modelOverrideLabel: 'Model overridden',
     /** Operation button labels (vocabulary = WORKFLOW_RUN_ACTIONS four values) */
     op: {
       stop: 'Stop',
@@ -58,10 +56,25 @@ export default {
     },
     /** Inline failure note for ops */
     opFailed: 'Operation failed: {error}',
-    /** setModel selector placeholder */
-    setModelPlaceholder: 'Select a model',
-    /** setModel no-available-model placeholder */
-    setModelUnavailable: 'No models available',
+    /** Run-level model control aria-label */
+    modelControlAria: 'Change run model and thinking level',
+    /** User model override badge */
+    overrideBadge: 'Overridden by user',
+    /** Fallback label when thinking level is unset and model catalog is unknown */
+    thinkingDefault: 'Default',
+    /** Step kind badges (vocabulary = STEP_KINDS two values) */
+    kind: {
+      agent: 'Agent',
+      effect: 'Effect',
+    },
+    /** Run detail DAG container aria-label */
+    detailDagAria: 'Workflow run DAG graph',
+    /** Half-pane conversation waiting for subagent binding */
+    conversationWaiting: 'Waiting for subagent session binding',
+    /** Half-pane conversation load failure */
+    conversationLoadFailed: 'Failed to load conversation',
+    /** Half-pane conversation close button aria-label */
+    conversationClose: 'Close conversation',
     /** Step status labels (vocabulary = STEP_STATUSES five values) */
     stepStatus: {
       running: 'Running',
@@ -73,10 +86,10 @@ export default {
     /** Steps empty state */
     emptySteps: 'No steps',
     /** Run result section label */
-    resultLabel: 'Result',
-    /** Result spill pointer copy */
-    resultSpillNote: 'Result spilled losslessly; result file is at {ref}',
-    /** Tray set-model dual-select popover */
+    resultLabel: 'Run result',
+    /** Result spill pointer note */
+    resultSpillNote: 'Result was externalized losslessly; result file is at {ref}',
+    /** Set-model dual-select popover */
     setModelDialog: {
       title: 'Switch model and thinking level',
       currentModel: 'Current model',

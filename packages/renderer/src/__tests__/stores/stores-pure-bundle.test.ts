@@ -51,7 +51,7 @@ import type {
   SessionGroup,
 } from '@taiji/shared'
 import type { WorkflowRunView } from '@taiji/shared/workflow-next'
-import WorkflowNextActionBar from '@/components/panel/workflow-next/WorkflowNextActionBar.vue'
+import WorkflowRunModelControl from '@/components/panel/workflow-next/WorkflowRunModelControl.vue'
 import WorkflowSetModelPopoverHost from '@/components/panel/workflow-next/WorkflowSetModelPopoverHost.vue'
 import {
   makeRunView,
@@ -1834,7 +1834,7 @@ describe('workflow-next store / set-model popover（默认档并簇）', () => {
         expect(api.session.workflowAction).not.toHaveBeenCalled()
         expect(toast.info).not.toHaveBeenCalled()
         expect(el('wf-set-model-popover').textContent).toContain('切换模型与思考等级')
-        expect(el('wf-set-model-current').textContent).toContain('p-alpha/m-all (high)')
+        expect(el('wf-set-model-current').textContent).toContain('p-alpha/m-all · 高 (high)')
         expect(el('wf-set-model-popover').style.left).toBe(`${560 - 352}px`)
         expect(el('wf-set-model-popover').style.top).toBe(`${126 + 6}px`)
       })
@@ -1931,7 +1931,7 @@ describe('workflow-next store / set-model popover（默认档并簇）', () => {
         expect(toast.error).toHaveBeenCalledTimes(1)
       })
 
-      it('非 setModel 薄命令不打开 Popover；ops.setModel.allowed=false 时操作条不渲染 setModel 按钮', async () => {
+      it('非 setModel 薄命令不打开 Popover；ops.setModel.allowed=false 时 run 模型控件不渲染 setModel 按钮', async () => {
         const ok = await executeHostThinCommand('taiji.workflowAbort', { runId: RUN_ID })
         expect(ok).toBe(true)
         expect(api.session.workflowAction).toHaveBeenCalledWith(POP_SID, 'stop', RUN_ID)
@@ -1945,12 +1945,13 @@ describe('workflow-next store / set-model popover（默认档并簇）', () => {
           },
         })
         expect(runningView.ops.setModel.allowed).toBe(false)
-        const bar = mount(WorkflowNextActionBar, {
+        const control = mount(WorkflowRunModelControl, {
           props: { sessionId: POP_SID, run: runningView },
           global: { plugins: [pinia] },
         })
-        wrappers.push(bar)
-        expect(bar.find('[data-testid="wf-next-op-setModel"]').exists()).toBe(false)
+        wrappers.push(control)
+        expect(control.find('[data-testid="wf-next-op-setModel"]').exists()).toBe(false)
+        expect(control.find('[data-testid="wf-next-run-model"]').exists()).toBe(true)
         expect(document.body.querySelector(POPOVER_SELECTOR)).toBeNull()
       })
     })
@@ -2293,7 +2294,7 @@ describe('workflow-next store / set-model popover（默认档并簇）', () => {
         api.session.workflowNextList.mockResolvedValue({ runs: [view] })
         await mountHostAndOpen()
 
-        expect(el('wf-set-model-current').textContent).toContain('p-beta/m-two (high)')
+        expect(el('wf-set-model-current').textContent).toContain('p-beta/m-two · 高 (high)')
         expect(el('wf-set-model-provider').textContent).toBe('p-beta')
         expect(el('wf-set-model-trigger').textContent).toContain('m-two')
       })

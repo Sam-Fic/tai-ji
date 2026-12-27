@@ -196,7 +196,7 @@
             :data-testid="`wf-set-model-level-option-${opt.level}`"
             @click="selectLevel(opt.level)"
           >
-            <span class="min-w-0 truncate">{{ levelText(opt.level) }}</span>
+            <span class="min-w-0 truncate">{{ formatThinkingText(opt.level, t) }}</span>
             <span
               v-if="providersLoaded && !providersLoading && !isLevelSupported(opt.level)"
               class="shrink-0 font-sans text-[length:var(--text-2xs)] text-neutral-dim"
@@ -252,8 +252,10 @@ import { useI18n } from 'vue-i18n'
 import { Check, ChevronDown, Loader2 } from '@lucide/vue'
 import type { ModelSelection } from '@taiji/shared/workflow-next'
 import { selectModelCandidates } from '@taiji/shared'
+import { getSettingsStore } from '@taiji/core'
 import {
   THINKING_LEVELS,
+  highestAvailableLevel,
   isThinkingLevel,
   normalizeSupportedLevels,
 } from '@taiji/core/domain/composer/thinking-levels'
@@ -271,6 +273,7 @@ import {
   computeSetModelPopoverPosition,
   useWorkflowSetModelStore,
 } from '@/stores/workflow-set-model'
+import { effectiveRunModel, formatModelWithThinking, formatThinkingText, modelRefText, thinkingDisplayOf } from './workflow-model-display'
 
 interface ModelOption {
   key: string
@@ -292,14 +295,16 @@ const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
 const workflowNextStore = useWorkflowNextStore()
 const popoverStore = useWorkflowSetModelStore()
+const settingsStore = getSettingsStore()
 
 const view = computed(() => workflowNextStore.runViewOf(props.sessionId, props.runId).value)
-/** run 级当前生效模型 = modelOverride 优先、回落 spec.initialModel、再回落末步执行模型 */
+/** run 级当前生效模型 = override > initialModel > 最高 stepIndex 的 step.model（单源 helper） */
 const currentModel = computed<ModelSelection | undefined>(() => {
   const v = view.value
   if (!v) return undefined
-  return v.modelOverride ?? v.spec.initialModel ?? v.steps[v.steps.length - 1]?.model
+  return effectiveRunModel(v)
 })
+const providers = computed(() => settingsStore.providers.value)
 
 const draftProvider = ref(currentModel.value?.provider ?? '')
 const draftModelId = ref(currentModel.value?.modelId ?? '')
@@ -341,7 +346,19 @@ const draftModelKey = computed(() =>
 const currentModelText = computed(() => {
   const model = currentModel.value
   if (!model) return t('panel.workflowNext.setModelDialog.noModel')
-  return model.thinkingLevel ? `${model.provider}/${model.modelId} (${model.thinkingLevel})` : `${model.provider}/${model.modelId}`
+  // 思考等级显示 resolved 值：settings store 目录命中直接派最高档；浮卡自身已拉到的
+  // modelOptions 命中时也补查（settings store 可能尚未同步）；都未知才显示「默认」。
+  const fromStore = thinkingDisplayOf(model, providers.value)
+  if (fromStore !== undefined) {
+    return `${modelRefText(model)} · ${formatThinkingText(fromStore, t)}`
+  }
+  const option = modelOptions.value.find(
+    (o) => o.provider === model.provider && o.modelId === model.modelId,
+  )
+  if (option !== undefined) {
+    return `${modelRefText(model)} · ${formatThinkingText(highestAvailableLevel(option.thinkingLevels), t)}`
+  }
+  return formatModelWithThinking(model, providers.value, t)
 })
 
 function levelPlainLabel(level: string): string {
@@ -350,13 +367,8 @@ function levelPlainLabel(level: string): string {
   return option ? t(option.labelKey) : level
 }
 
-function levelText(level: string): string {
-  const plain = levelPlainLabel(level)
-  return plain === level ? level : `${plain} (${level})`
-}
-
 const draftLevelText = computed(() =>
-  draftLevel.value ? levelText(draftLevel.value) : t('panel.workflowNext.setModelDialog.levelDefault'),
+  draftLevel.value ? formatThinkingText(draftLevel.value, t) : t('panel.workflowNext.setModelDialog.levelDefault'),
 )
 
 /**

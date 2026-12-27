@@ -5,7 +5,7 @@
  * 输入是 runtime 投影下发的 RunStatus 视图字段（redesign §8.1），本文件只做展示层
  * 映射（view 字段 → tone 词），不产生任何视图模型字段（零派生纪律的展示层边界）。
  */
-import type { RunStatus } from '@taiji/shared/workflow-next'
+import type { RunStatus, StepStatus } from '@taiji/shared/workflow-next'
 import type { StatusPillTone } from '@taiji/ui'
 
 /**
@@ -26,4 +26,12 @@ export function workflowNextStatusTone(status: RunStatus): StatusPillTone {
     case 'cancelled':
       return 'neutral'
   }
+}
+
+/**
+ * step 状态 → 语义 tone：step 词表比 run 词表多 'done'（settled 成功），映射到语义相同的
+ * 'completed' 后复用 run 映射；其余四词两表同值直通。
+ */
+export function workflowStepStatusTone(status: StepStatus): StatusPillTone {
+  return workflowNextStatusTone(status === 'done' ? 'completed' : status)
 }
