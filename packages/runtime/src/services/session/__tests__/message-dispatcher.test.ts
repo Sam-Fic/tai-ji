@@ -2851,3 +2851,44 @@ describe('deliverText 显式投递清标记（u3b 补线）', () => {
   })
 })
 
+
+// ════════════════ output-stall-guard（输出速率判卡自动中断编排） ════════════════
+
+describe('MessageDispatcher.abortForOutputStall（output-stall-guard 动作段）', () => {
+  it('判卡编排三步序列：stall 留痕 abort → stream-warn notice → 分片引导 prompt', async () => {
+    const h = makeHarness({
+      sessionByClient: { occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } },
+    })
+    await h.dispatcher.abortForOutputStall('s1')
+    await h.flush()
+    // ① abort 走 stall 分型留痕（完整编排：occupancy 复位 + complete 广播同 user 路径）。
+    expect(h.svc.persistSessionOutcome).toHaveBeenCalledWith('s1', 'stopped', 'Output stall auto-abort')
+    expect(h.published.some((m) => m.type === 'message.complete')).toBe(true)
+    // ② notice 帧落地（stream-warn kind 复用 + 分片语义文案）。
+    const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { kind: string; text?: string } } | undefined
+    expect(notice).toBeDefined()
+    expect(notice?.payload.kind).toBe('stream-warn')
+    expect(notice?.payload.text).toContain('分片')
+    // ③ 引导 prompt 到达 client（含分片写指令与续跑指令）。
+    expect(h.client.prompt).toHaveBeenCalledTimes(1)
+    const guidance = String(h.promptArgs()[0])
+    expect(guidance).toContain('分')
+    expect(guidance).toContain('中断')
+  })
+
+  it('abort 抛错不阻断 notice 与 prompt（逐步吞错）', async () => {
+    const h = makeHarness()
+    h.client.abort.mockRejectedValueOnce(new Error('abort channel dead'))
+    await expect(h.dispatcher.abortForOutputStall('s1')).resolves.not.toThrow()
+    await h.flush()
+    expect(h.published.some((m) => m.type === 'message.notice')).toBe(true)
+    expect(h.client.prompt).toHaveBeenCalledTimes(1)
+  })
+
+  it('prompt 抛错不炸调用方（回调链安全）', async () => {
+    const h = makeHarness({ promptError: new Error('session gone') })
+    await expect(h.dispatcher.abortForOutputStall('s1')).resolves.not.toThrow()
+    await h.flush()
+    expect(h.published.some((m) => m.type === 'message.notice')).toBe(true)
+  })
+})

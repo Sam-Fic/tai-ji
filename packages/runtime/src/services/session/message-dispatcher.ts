@@ -49,11 +49,24 @@ import type { IMessageBus } from '../message-bus/message-bus.js'
 import { toErrorMessage } from '../../utils/errors.js'
 import { createInflightDedup } from '@taiji/core/foundation/create-inflight-dedup'
 import { applySessionOccupancyTransition, IDLE_SESSION_OCCUPANCY, userStoppedGate } from './event-interpreter.js'
+import { buildNoticeFrame } from '@taiji/shared'
 import type { SessionDeliveryRegistry, DeliverySubmitResult } from './session-delivery-registry.js'
 import type { DeliveryIntent } from '@zhushanwen/session-delivery'
 import type { DeliveryFrameEntry, SendPromptReason } from '@taiji/shared'
 import { BashDispatcher, type InternalBashDispatchReceipt } from './bash-dispatcher.js'
 import { expandPromptTemplateIfNeeded } from '../../infra/pi/prompt-template.js'
+
+/**
+ * 判卡自动中断后的分片引导文案（output-stall-guard 动作段，模型可见 user 消息）。
+ * 单点消费（仅 abortForOutputStall），故常量留在本文件而非 shared——引导语义与 runtime
+ * 动作编排同源演化，非跨包契约。
+ */
+const OUTPUT_STALL_GUIDANCE_PROMPT = [
+  '[自动中断] 上一轮输出速率持续过低（疑似单轮输出过大导致），已被系统中断。',
+  '请继续完成任务，并把剩余输出分片：',
+  '- 大文件分多次写：每次工具调用只写一节（单次内容 ≤ 8KB），用追加方式续写；',
+  '- 不要重复已完成的工作，从中断处继续；回复正文尽量精简。',
+].join('\n')
 
 /**
  * abort 发起方分型（U2 修复）：userStopped 拦截链复用 abort 完整链时区分「用户操作」
@@ -66,7 +79,7 @@ import { expandPromptTemplateIfNeeded } from '../../infra/pi/prompt-template.js'
  * 通路）——协作式收尾，终态写区分性文案（agent 主动停止不是用户操作，写用户分型文案
  * = 终态谎报）。
  */
-export type AbortSource = 'user' | 'convergence' | 'agent'
+export type AbortSource = 'user' | 'convergence' | 'agent' | 'stall'
 
 // sendMessage 回执 reason 词表 SSOT = shared SendPromptReason（msg-pipeline-debloat
 // D4-6 单点收敛，原 5 处手写词表归一；busy/compacting/bash 退役值收窄裁决与值语义见
@@ -597,6 +610,9 @@ export class MessageDispatcher {
     } else if (source === 'agent') {
       console.warn(`[message-dispatcher] agent abort accepted (session_manager tool), sid=${sessionId}`)
       this.svc.persistSessionOutcome(sessionId, 'stopped', 'Agent aborted (session_manager)')
+    } else if (source === 'stall') {
+      console.warn(`[message-dispatcher] output-stall auto-abort accepted, sid=${sessionId}`)
+      this.svc.persistSessionOutcome(sessionId, 'stopped', 'Output stall auto-abort')
     } else {
       console.warn(`[message-dispatcher] user abort accepted, sid=${sessionId}`)
       this.svc.persistSessionOutcome(sessionId, 'stopped', 'User aborted')
@@ -675,6 +691,43 @@ export class MessageDispatcher {
     // 对账器本轮回收 pi 槽位滞留（abort 不清 pi 队列，F5）并立即重投，避免用户消息滞留
     // 等下一次发送才被顺带取走（故事 B 形态）。fire-and-forget（对账内部自节流/幂等）。
     void this.delivery?.reconcile(sessionId, 'abort-idle')
+  }
+
+  /**
+   * 输出速率判卡自动中断编排（output-stall-guard 动作段）：abort → notice 提示行 →
+   * 分片引导 prompt 注入。检测器在 infra 层（output-stall-detector.ts），动作集中在此：
+   * ① abort 走 abort(sid,'stall') 全编排（终态留痕 + message.complete 广播 + occupancy
+   *    复位 + 对账），不绕行 client.abort 裸调；② notice 复用 stream-warn kind（core
+   *    投影链现成，零前端改动），details 承载结构化信息；③ 引导 prompt 在 abort await
+   *    之后发（此时 client 必空闲，默认忙时抛错语义不会误拒）。
+   *
+   * 每步独立吞错：判卡动作的任何一步失败都不应级联炸掉检测器回调链（回调方在 pi 事件
+   * 流 listener 内同步调用，抛错会侵入 rpc-client 分发循环）。
+   */
+  async abortForOutputStall(sessionId: string): Promise<void> {
+    try {
+      await this.abort(sessionId, 'stall')
+    } catch (err) {
+      // best-effort 降级：判卡序列不因单步失败中断（见方法 docstring 逐步吞错约定），
+      // 失败已留痕（console.warn），用户仍会收到 notice 与引导。
+      console.warn(`[message-dispatcher] output-stall abort failed: sid=${sessionId}:`, toErrorMessage(err))
+    }
+    this.messageBus?.publish(
+      sessionId,
+      buildNoticeFrame(sessionId, {
+        kind: 'stream-warn',
+        text: '输出速率持续过低（<10 tokens/s 超过 3 分钟），已自动中断本轮，并已注入分片输出引导。',
+        details: { reason: 'output-stall-auto-abort' },
+      }),
+    )
+    try {
+      const client = this.getClientOrThrow(sessionId)
+      await client.prompt(OUTPUT_STALL_GUIDANCE_PROMPT)
+    } catch (err) {
+      // best-effort 降级：client 已死/忙时 prompt 被拒——notice 已发，人工路径（停止/换模型）
+      // 仍可达，不再重抛炸掉检测器回调链。
+      console.warn(`[message-dispatcher] output-stall guidance prompt failed: sid=${sessionId}:`, toErrorMessage(err))
+    }
   }
 
   /**

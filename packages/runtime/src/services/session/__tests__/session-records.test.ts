@@ -1636,3 +1636,45 @@ describe('WorkflowNextProjection frontierReleased 按 subagentId 精确判定联
     expect(projection.listViews(SESSION)[0]!.resumable).toEqual({ resumable: true })
   })
 })
+
+// ════════════════ output-stall-guard 接线（registerSession 检测器挂载 + 判卡全链） ════════════════
+
+describe('session-lifecycle output-stall-guard 接线', () => {
+  it('client.onEvent 在场时检测器挂载；连续 3 慢桶驱动 Facade.abortForOutputStall 全链（abort + notice + 引导 prompt）', async () => {
+    vi.useFakeTimers()
+    try {
+      const fx = makeFixture()
+      const client = fx.client as unknown as Record<string, unknown> & { onEvent: ReturnType<typeof vi.fn>; abort: ReturnType<typeof vi.fn>; prompt: ReturnType<typeof vi.fn> }
+      client.onEvent = vi.fn(() => () => {})
+      client.abort = vi.fn(async () => ({}))
+      client.prompt = vi.fn(async () => ({}))
+      await fx.svc.initializeManagedSession('stall-sid', fx.client as never, '/tmp', 'test')
+      const ws = createMockWs()
+      fx.bus.subscribe('stall-sid', ws)
+
+      // 检测器已挂（onEvent 恰一次注册：adapter 之外本 guard 是唯一另一订阅方——
+      // adapter.attach 被 fixture mock 为 no-op，故 calls 长度 1 即本 guard）。
+      expect(client.onEvent).toHaveBeenCalledTimes(1)
+      const listener = client.onEvent.mock.calls[0][0] as (raw: unknown) => void
+
+      // 驱动连续 3 个慢桶（每桶窗宽 60s，桶内字符量远低于 30 chars/s 阈值）。
+      const delta = () => listener({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'x' } })
+      for (let bucket = 0; bucket < 3; bucket += 1) {
+        delta()
+        await vi.advanceTimersByTime(60_000)
+        delta()
+      }
+      await vi.advanceTimersByTimeAsync(1)
+
+      // 全链到达：stall 留痕 abort（occupancy fake 会话无 generating turn → 型 3 no-op 不广播
+      // complete，但 stall 分型留痕仍走 persistSessionOutcome）→ notice → 引导 prompt。
+      expect(client.prompt).toHaveBeenCalledTimes(1)
+      expect(String(client.prompt.mock.calls[0][0])).toContain('分片')
+      // notice 走真实 MessageBus → 订阅 ws 捕获（fixture bus 非 mock）。
+      const notices = received(ws, 'message.notice') as Array<{ payload: { kind: string; text?: string } }>
+      expect(notices.some((m) => m.payload.kind === 'stream-warn' && (m.payload.text ?? '').includes('分片'))).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

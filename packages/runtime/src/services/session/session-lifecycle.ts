@@ -42,6 +42,8 @@ import {
 import type { PresetClientOptions } from './launch-params.js'
 // [M4-a / btw-question D5+V7④] registerSession 订阅者豁免（checkpoint 不为 btw 建档）。
 import { getRuntimeCheckpointStore } from './runtime-checkpoint.js'
+import { createOutputStallDetector } from './output-stall-detector.js'
+import { buildNoticeFrame } from '@taiji/shared'
 import type { PresetResolution } from '../preset-service.js'
 import type { IConfigStore } from '../ports/config.js'
 import type { ISessionStore } from '../ports/session.js'
@@ -481,6 +483,32 @@ export class SessionLifecycle implements ISessionRegistry {
     // #8 G1：传 cwd 给 EventAdapter（write added/modified 判定 + agent_end git 对账用）
     const adapter = this.registerDeps.adapterFactory(id, send, cwd)
     adapter.attach(client)
+    // output-stall-guard：输出速率判卡检测器接线（infra 纯测量件，动作经 Facade 转发
+    // dispatcher 编排）。与 event-adapter 并行的独立 onEvent listener——纯只读旁路，不触碰
+    // 事件流翻译。detector 随 client 生命周期（client 死即静止，无需显式 detach）。
+    // onEvent 存在性防御与 session-delivery-registry 同款先例：测试 fake client 可能缺
+    // onEvent（IPiEngine 部分实现），缺位 = 静默不接线（生产 client 恒有）。
+    const stallDetector = createOutputStallDetector({
+      handlers: {
+        onAutoAbort: () => {
+          // 判卡动作链在 pi 事件分发 listener 内触发——fire-and-forget，失败已在
+          // dispatcher 内部吞错留痕，不侵入 rpc-client 分发循环。
+          void this.svc.abortForOutputStall?.(id)
+        },
+        onLimitExceeded: (info) => {
+          // 超限只告警归人（每 run 一次，由 detector 有界逻辑保证）：run 仍在爬行，
+          // 用户需手动停止/换模型。
+          send(buildNoticeFrame(id, {
+            kind: 'stream-warn',
+            text: '输出速率持续过低，自动中断已达上限（每回合 2 次）。请手动停止并考虑切换模型或渠道。',
+            details: { reason: 'output-stall-limit-exceeded', ...info },
+          }))
+        },
+      },
+    })
+    if (typeof client.onEvent === 'function') {
+      client.onEvent(stallDetector.feedEvent)
+    }
     // Staging Mode（ADR-0056）：modelOverride 优先写入 session 元数据，让前端 composer chip
     // 正确显示用户选定的模型（create/fork/handoff 路径透传 effectiveModel）。pi 进程的模型
     // 已由 createSession 时 client options.model 设定，此处只补齐元数据层缺口。
