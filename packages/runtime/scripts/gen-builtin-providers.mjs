@@ -169,8 +169,8 @@ function opendesignModel({ id, input, contextWindow, maxTokens, cost, omitLevels
 // 模型清单 2026-11-22 从 GET /v1/models 实测（14 个，全 enabled）+ 公开价格表。
 // contextWindow = metadata.context_limit；maxTokens = metadata.output_budget；
 // cost = model-prices（USD / 1M tokens）；claude-haiku-5.5 与 gpt-6-luna 带 longContext 阶梯。
-// deepseek 系 maxTokens 统一收敛 32000（2026-12-27 裁决）：端点 output_budget 报 128K，
-// 但单轮超大输出在慢渠道下会长时间爬行直至断连（ECONNRESET）——128K 上限形同无限。
+// opendesign 全部模型 maxTokens 统一收敛 32000（2026-12-27 裁决，2026-12-28 扩至 claude-haiku-5.5 / gpt-6-luna）：
+// 端点 output_budget 报 128K，但单轮超大输出在慢渠道下会长时间爬行直至断连（ECONNRESET）——128K 上限形同无限。
 // 32K 与同网关 glm/hy4/kimi/mimo 家族既有档位一致。
 // ⚠ 联动义务：改本处 maxTokens 后必须重跑 pnpm gen:builtin-providers 与
 // extensions/universal/provider-live-sync/scripts/gen-taiji-extra-templates.mjs（镜像消费方），
@@ -181,7 +181,7 @@ const OPENDESIGN_MODELS = [
     id: 'claude-haiku-5.5',
     input: ['text', 'image'],
     contextWindow: 1000000,
-    maxTokens: 128000,
+    maxTokens: 32000,
     cost: opendesignCost({
       input: 0.1,
       output: 0.5,
@@ -245,7 +245,7 @@ const OPENDESIGN_MODELS = [
     id: 'gpt-6-luna',
     input: ['text', 'image'],
     contextWindow: 1050000,
-    maxTokens: 128000,
+    maxTokens: 32000,
     cost: opendesignCost({
       input: 0.1,
       output: 0.5,
