@@ -48,17 +48,15 @@
 //    FileRunStore 查无 state 文件 → 「不存在 → 补注销」判据会把活跃 claim 误销
 //    （G2 查询范围破坏），故在分流前拦下，不调任何判据。
 
-import * as fs from "node:fs";
-
 import {
   applyPendingDiff,
   mapReasonToStatus,
-  PENDING_REGISTER_ENTRY_TYPE,
   PENDING_UNREGISTER_ENTRY_TYPE,
   scanPendingEntries,
 } from "@zhushanwen/extension-protocol";
 
 import { getLogger } from "../../core/logger.ts";
+import { readSessionEntriesFromFile } from "../notify/notify-reconcile.ts";
 
 const logger = getLogger("subagents");
 
@@ -235,30 +233,10 @@ interface ActiveRegisterEntry {
  * （append 中途崩溃的截断行）。
  */
 export function collectActiveRegisterEntries(sessionFile: string): ActiveRegisterEntry[] {
-  let content: string;
-  try {
-    content = fs.readFileSync(sessionFile, "utf-8");
-  } catch {
-    return [];
-  }
-  const entries: unknown[] = [];
-  for (const line of content.split("\n")) {
-    // 快速路径（对齐 session-pending S-4 按值匹配）：只解析含 pending 值的行。
-    // 带引号字面量 = JSON 序列化形态（防止 reason 等值字符串撞车），由协议常量拼装。
-    if (
-      !line.includes(`"${PENDING_REGISTER_ENTRY_TYPE}"`) &&
-      !line.includes(`"${PENDING_UNREGISTER_ENTRY_TYPE}"`)
-    ) {
-      continue;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue; // 坏行跳过
-    }
-    if (typeof parsed === "object" && parsed !== null) entries.push(parsed);
-  }
+  // [R3 S-2] 整文件读复用 notify 域既有读原语（readSessionEntriesFromFile：ENOENT 静默空、
+  // 其余读错误 warn 留痕、坏行跳过）——单一整文件读实现 + 单一差集本体
+  // （applyPendingDiff + scanPendingEntries），本函数只做类型投影。
+  const entries = readSessionEntriesFromFile(sessionFile);
   const active: ActiveRegisterEntry[] = [];
   for (const { data } of applyPendingDiff(scanPendingEntries(entries))) {
     const id = data.id;

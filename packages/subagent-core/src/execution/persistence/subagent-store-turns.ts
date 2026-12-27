@@ -227,7 +227,16 @@ export function startTurnImpl(id: string, ctx: TurnsCtx, gate?: SubagentTurnWrit
   // [state-machine-infrastructure M2 机器管辖外登记] 本门是 throw 语义、endedAt
   // 不是 SubagentStatus 的函数（两态词表表达不了）——留原语层、先于机器判定执行
   //（false 与 throw 是两种拒绝形态，不折算混同，D6-M2 边界声明）。
+  if (rec.endedAt !== undefined) {
+    throw new Error(
+      `startTurn(${id}): terminal bookkeeping already frozen ` +
+        `(status: ${rec.status}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
+        `turn-start would re-enter a finalized record. ` +
+        `Recovery: caller must gate on record.status before dispatching a turn; resumed records must clear endedAt via markResumed/resumeOrThrow first.`,
+    );
+  }
   // [R3 写点 CAS] 陈旧 (generation, turn) 的回合开始被拒（warn + false，零副作用）。
+  // 位置在 endedAt 冻结 throw 之后（与 settleTurnImpl 同序：throw 语义先于机器/门判定）。
   if (gate?.expect !== undefined && expectationMismatch(rec, gate.expect)) {
     logger.warn("[subagents] startTurn: CAS rejected (stale reopenGeneration/turn)", {
       detail: {
@@ -237,14 +246,6 @@ export function startTurnImpl(id: string, ctx: TurnsCtx, gate?: SubagentTurnWrit
       },
     });
     return false;
-  }
-  if (rec.endedAt !== undefined) {
-    throw new Error(
-      `startTurn(${id}): terminal bookkeeping already frozen ` +
-        `(status: ${rec.status}${rec.closedReason !== undefined ? `/${rec.closedReason}` : ""}, endedAt: ${rec.endedAt}) — ` +
-        `turn-start would re-enter a finalized record. ` +
-        `Recovery: caller must gate on record.status before dispatching a turn; resumed records must clear endedAt via markResumed/resumeOrThrow first.`,
-    );
   }
   // [state-machine-infrastructure M2 迁移] 翻边判定走机器（turn-started 双态可达，
   // 机器两行承载：idle 源 = 翻边执行 / running 源 = 幂等重申自环——被机器表外拒绝
