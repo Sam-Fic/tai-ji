@@ -89,3 +89,11 @@ export function buildSubagentSessionFacet(input: SubagentSessionFacetInput): Ses
     },
   }
 }
+
+/**
+ * 侧栏归属唯一谓词：managed 且 origin 非 btw。子代理（sa-）不进主侧栏；
+ * active / 磁盘扫描两条路径共用本谓词（由 origin 单源派生 surface）。
+ */
+export function sessionBelongsToSidebar(facet: Pick<SessionFacet, 'kind' | 'origin'>): boolean {
+  return facet.kind === 'managed' && facet.origin.kind !== 'btw'
+}

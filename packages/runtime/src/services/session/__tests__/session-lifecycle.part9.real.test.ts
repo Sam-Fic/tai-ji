@@ -753,6 +753,7 @@ describe('SessionLifecycle · W1 label 链路切 pi set_session_name RPC', () =>
       vi.mocked(env.svc.findScannedSession).mockReturnValue({
         id: 'src-1', filePath: sourceFile, cwd: tmpDir, name: 'src',
         lastModified: Date.now(), timestamp: new Date().toISOString(), size: 0, outcome: null,
+        origin: { kind: 'direct' }, originSource: 'meta',
       })
       const { createForkedSessionFile } = await import('../session-fork.js')
       vi.mocked(createForkedSessionFile).mockResolvedValue({ filePath: forkedFile, sessionId: 'fork-1', sourceFilePath: sourceFile })
@@ -797,6 +798,7 @@ describe('SessionLifecycle · W1 label 链路切 pi set_session_name RPC', () =>
       vi.mocked(env.svc.findScannedSession).mockReturnValue({
         id: 'src-2', filePath: sourceFile, cwd: tmpDir, name: 'src',
         lastModified: Date.now(), timestamp: new Date().toISOString(), size: 0, outcome: null,
+        origin: { kind: 'direct' }, originSource: 'meta',
       })
       const { createForkedSessionFile } = await import('../session-fork.js')
       vi.mocked(createForkedSessionFile).mockResolvedValue({ filePath: forkedFile, sessionId: 'fork-2', sourceFilePath: sourceFile })
@@ -818,6 +820,7 @@ describe('SessionLifecycle · W1 label 链路切 pi set_session_name RPC', () =>
       vi.mocked(env.svc.findScannedSession).mockReturnValue({
         id: 'scan-1', filePath: file, cwd: tmpDir, name: null,
         lastModified: Date.now(), timestamp: new Date().toISOString(), size: 0, outcome: null,
+        origin: { kind: 'direct' }, originSource: 'meta',
       })
 
       await env.lifecycle.renameSession('scan-1', '短命 pi 改名')
@@ -836,6 +839,7 @@ describe('SessionLifecycle · W1 label 链路切 pi set_session_name RPC', () =>
       vi.mocked(env.svc.findScannedSession).mockReturnValue({
         id: 'scan-err', filePath: join(tmpDir, 'missing.jsonl'), cwd: tmpDir, name: null,
         lastModified: Date.now(), timestamp: new Date().toISOString(), size: 0, outcome: null,
+        origin: { kind: 'direct' }, originSource: 'meta',
       })
       vi.mocked(env.pm.withEphemeralPi).mockRejectedValueOnce(
         new Error('Ephemeral pi attach timed out after 5000ms'))
@@ -2100,7 +2104,7 @@ function makeIdempotencyCreateEnv(opts?: { failGetStateOnce?: boolean }) {
             failNextGetState = false
             throw new Error('get_state boom')
           }
-          return { sessionId: sid, sessionFile: '/tmp/s.jsonl' }
+          return { sessionId: sid, sessionFile: join(tmpdir(), 'taiji-sl-p9-s.jsonl') }
         }),
         setSessionName,
       }
@@ -2305,7 +2309,7 @@ describe('CreateIdempotencyRegistry 回收策略（登记清单有界）', () =>
 function makeLabelCreateEnv() {
   const setSessionName = vi.fn(async (_name: string) => ({ success: true }))
   const client = {
-    getState: vi.fn(async () => ({ sessionId: 'pi-sid-1', sessionFile: '/tmp/s.jsonl' })),
+    getState: vi.fn(async () => ({ sessionId: 'pi-sid-1', sessionFile: join(tmpdir(), 'taiji-sl-p9-s.jsonl') })),
     setSessionName,
   }
   const pm = {
@@ -2371,7 +2375,7 @@ describe('SessionLifecycle.create label 持久化分流（A\')', () => {
     const session = lifecycle.get('pi-sid-1')
     expect(session?.label).toBe('修复登录bu…')
     expect(session?.cwd).toBe(cwd)
-    expect(session?.sessionFilePath).toBe('/tmp/s.jsonl')
+    expect(session?.sessionFilePath).toBe(join(tmpdir(), 'taiji-sl-p9-s.jsonl'))
   })
 
   it('persistLabel=true（handoff/agent-managed 语义名）→ setSessionName(label) 恰调一次', async () => {
@@ -2608,7 +2612,7 @@ function makeSurfaceCreateEnv() {
       const sid = `pi-sid-${seq}`
       return {
         exited: false,
-        getState: vi.fn(async () => ({ sessionId: sid, sessionFile: '/tmp/s.jsonl' })),
+        getState: vi.fn(async () => ({ sessionId: sid, sessionFile: join(tmpdir(), 'taiji-sl-p9-s.jsonl') })),
         setSessionName,
       }
     }),

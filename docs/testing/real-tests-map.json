@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-27T01:21:58.926Z",
+  "generatedAt": "2026-12-27T15:27:33.854Z",
   "files": [
     {
       "testFile": "packages/runtime/src/__tests__/equivalence/attach-lifecycle.test.ts",
@@ -1619,6 +1619,13 @@
       ]
     },
     {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-origin-create.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/session/session-service.ts"
+      ]
+    },
+    {
       "testFile": "packages/runtime/src/services/session/__tests__/session-origin-facet.test.ts",
       "impl": [
         "packages/runtime/src/infra/pi/session-file-utils.ts"
@@ -1672,6 +1679,14 @@
         "packages/runtime/src/services/session/tail-reader-snapshot.ts",
         "packages/runtime/src/services/session/tail-reader.ts",
         "packages/runtime/src/transport/session-message-handler.ts"
+      ]
+    },
+    {
+      "testFile": "packages/runtime/src/services/session/__tests__/session-sidebar-origin.test.ts",
+      "impl": [
+        "packages/runtime/src/infra/pi/session-file-utils.ts",
+        "packages/runtime/src/services/session/session-scanner.ts",
+        "packages/runtime/src/services/session/session-summary.ts"
       ]
     },
     {

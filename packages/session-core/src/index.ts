@@ -27,12 +27,14 @@ export type {
   SessionOriginCodec,
   LegacyOriginFacts,
   SessionOriginReadResult,
+  CreateOriginInput,
 } from './facet/session-origin.js'
 export {
   InvalidSessionOriginMetaError,
   parseSessionOrigin,
   encodeSessionOrigin,
   deriveLegacyOrigin,
+  deriveCreateOrigin,
   readSessionOrigin,
   applyOriginBackfill,
 } from './facet/session-origin.js'
@@ -43,7 +45,7 @@ export type {
   ManagedSessionFacetInput,
   SubagentSessionFacetInput,
 } from './facet/session.js'
-export { buildManagedSessionFacet, buildSubagentSessionFacet } from './facet/session.js'
+export { buildManagedSessionFacet, buildSubagentSessionFacet, sessionBelongsToSidebar } from './facet/session.js'
 export type {
   TranscriptEntryLike,
   AssistantMessageStatus,

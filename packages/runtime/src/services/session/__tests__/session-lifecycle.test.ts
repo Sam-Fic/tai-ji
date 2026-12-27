@@ -35,6 +35,7 @@ vi.mock('node:fs', async (importOriginal) => {
     existsSync: fsMock.existsSync,
     readFileSync: vi.fn(() => '{"type":"session","id":"s1"}\n'),
     writeFileSync: vi.fn(),
+    renameSync: vi.fn(),
     unlinkSync: vi.fn(),
     mkdirSync: vi.fn(),
     statSync: vi.fn(() => ({ size: 100, mtimeMs: 0 })),

@@ -7,6 +7,7 @@
  */
 
 import type { Message, SegmentsMetadataFile } from '@taiji/shared'
+import type { SessionOrigin } from '@zhushanwen/session-core'
 
 /** scanPiSessions 返回的 session 元信息（持久化会话扫描结果）。 */
 export interface ScannedSessionMeta {
@@ -19,6 +20,10 @@ export interface ScannedSessionMeta {
   size: number
   /** session 终态（W4，ADR 0042）；无 session_end entry（历史/未结束）→ null。 */
   outcome: SessionOutcome | null
+  /** R2：唯一权威身份来源（meta.origin 在场即认它；缺键走 fallback 推导）。 */
+  origin: SessionOrigin
+  /** origin 读侧溯源（不落盘、不上 wire）。 */
+  originSource: 'meta' | 'fallback'
   /** 父 session 血缘键（FR-3，与 infra/pi/session-file-utils 版本对齐）。 */
   parentSession?: string
   /** fork 锚点 entry id（FR-3，与 infra/pi/session-file-utils 版本对齐）。 */

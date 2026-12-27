@@ -111,3 +111,32 @@ export function applyOriginBackfill(
   if (Object.prototype.hasOwnProperty.call(meta, 'origin')) return meta
   return { ...meta, origin: codec }
 }
+
+export interface CreateOriginInput { // oe-exempt:20261227:framework:create-time origin derivation input contract
+  spawnSource?: 'user' | 'agent'
+  forkSourceSessionId?: string
+  handoffSourceSessionId?: string
+  btw?: boolean
+}
+
+/**
+ * 创建期 origin 派生（唯一序）：btw → handoff → fork → spawnSource==='agent' → direct。
+ * handoff 的 sourceSessionId 必填非空（新写不得缺源）；空串/缺省不产 handoff（显式抛错，
+ * 不静默降级成 direct——「从哪来」的事实不得靠猜）。
+ */
+export function deriveCreateOrigin(input: CreateOriginInput): SessionOrigin {
+  if (input.btw === true) return { kind: 'btw' }
+  if (input.handoffSourceSessionId !== undefined) {
+    if (!nonEmptyString(input.handoffSourceSessionId)) {
+      throw new Error('deriveCreateOrigin: handoff origin requires a non-empty sourceSessionId')
+    }
+    return { kind: 'handoff', sourceSessionId: input.handoffSourceSessionId }
+  }
+  if (input.forkSourceSessionId !== undefined) {
+    return nonEmptyString(input.forkSourceSessionId)
+      ? { kind: 'fork', sourceSessionId: input.forkSourceSessionId }
+      : { kind: 'fork' }
+  }
+  if (input.spawnSource === 'agent') return { kind: 'agent' }
+  return { kind: 'direct' }
+}

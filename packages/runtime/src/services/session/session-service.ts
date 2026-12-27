@@ -28,7 +28,7 @@
  * 先行 → tombstone → dropPartition → trash」的跨文件顺序 + B5 禁止挂回本汇聚链）在该
  * 文件头**;本文件保留公开 wrapper（调用点与测试锁定侧不变）。
  */
-import { existsSync, unlinkSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { getDataDir } from '@taiji/shared/paths'
 import { countRunningWorkflowRuns, hasRunningWorkflowRun } from './workflow-run-facts.js'
 import type {
@@ -64,6 +64,8 @@ import { buildSessionSummary, type SessionSummaryProjectionExtras } from './sess
 import type { SessionSummaryPublisher } from './session-summary-publisher.js'
 import { createProjectionBusView } from './projection-bus-view.js'
 // D1 运行日志登记（crash-forensics §3.3 D1）：crash / deleted 事件的 runtime 侧双写源。
+import { clearSessionOutcomeFields } from '../../infra/pi/session-file-utils.js'
+import type { SessionOrigin } from '@zhushanwen/session-core'
 import { getCrashLog } from '../../infra/crash-log.js'
 import { captureMachinePiDigest } from '../../infra/crash-correlation.js'
 // crash-forensics 运行日志登记挂点域（D1 detailDigest 格式化 + D3 checkpoint / D5 mirror 的
@@ -1675,9 +1677,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   clearSessionOutcome(sessionId: string): void {
     const session = this.lifecycle.get(sessionId)
     if (!session?.sessionFilePath) return
-    try { unlinkSync(session.sessionFilePath + '.meta.json') } catch { void 0 }
-    this.sessionStore.invalidateMetaCache(session.sessionFilePath)
-    this.sessionStore.invalidateScanCache()
+    // R2 W6：只清终态键（type/outcome/reason/timestamp），origin 与未知键逐字节保留；
+    // 原语内部负责 meta/scan 双层缓存失效（与 persistSessionEnd 写后失效同源）。
+    clearSessionOutcomeFields(session.sessionFilePath)
   }
 
   /**
@@ -1869,8 +1871,9 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
     metaOverride?: { modelId?: string; thinkingLevel?: string },
     spawnExtensionPaths?: readonly string[],
     surface?: SessionSurface,
+    origin?: SessionOrigin,
   ): Promise<IManagedSessionView> {
-    return this.lifecycle.registerSession(id, client, cwd, label, sessionFilePath, parentSession, forkEntryId, modelOverride, metaOverride, spawnExtensionPaths, surface)
+    return this.lifecycle.registerSession(id, client, cwd, label, sessionFilePath, parentSession, forkEntryId, modelOverride, metaOverride, spawnExtensionPaths, surface, origin)
   }
 
   // ── 私有协作者 ────────────────────────────────────────────────

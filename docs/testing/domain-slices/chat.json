@@ -196,6 +196,8 @@
     "packages/runtime/src/services/session/__tests__/session-lifecycle.test.ts",
     "packages/runtime/src/services/session/__tests__/session-model-virtual.test.ts",
     "packages/runtime/src/services/session/__tests__/session-origin-facet.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-origin-create.test.ts",
+    "packages/runtime/src/services/session/__tests__/session-sidebar-origin.test.ts",
     "packages/runtime/src/services/session/__tests__/session-projection.test.ts",
     "packages/runtime/src/services/session/__tests__/session-records.real.test.ts",
     "packages/runtime/src/services/session/__tests__/session-records.test.ts",

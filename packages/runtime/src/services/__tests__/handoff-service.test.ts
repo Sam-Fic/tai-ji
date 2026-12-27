@@ -1,3 +1,4 @@
+/** trellis-case:case-r2-04 */
 /**
  * HandoffService（服务协议 / handoff-prompt / MessageBus 集成 BLOCKER-1）合并测试。
  *
@@ -533,6 +534,13 @@ describe('HandoffService', () => {
       const opts = createOptions()
       expect(opts.modelOverride).toBe('p/flash')
       expect(opts.thinkingOverride).toBe('high')
+    })
+
+    it('case-r2-04: runHandoff 向 create 传入 handoff origin（sourceSessionId = 源 session id）', async () => {
+      await runWithAgentEnd()
+
+      const opts = createOptions()
+      expect(opts.origin).toEqual({ kind: 'handoff', sourceSessionId: 'src-1' })
     })
 
     it('TC-D6b: staging override 优先——传了不覆盖（fork-ask 暂存值 > 源生效值）', async () => {

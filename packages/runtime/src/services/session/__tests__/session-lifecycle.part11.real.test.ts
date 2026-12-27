@@ -35,6 +35,8 @@ import type { SkillRegistry } from '../../skill-registry.js'
 import type { PluginService } from '../../plugin-service/plugin-service.js'
 import type { AuthStorage } from '../../auth/auth-storage.js'
 
+const FAKE_ROOT = join(tmpdir(), 'taiji-sl-p11-fake')
+
 // ── 合并的 hoisted mock 状态（三个 session-service 源文件各自的状态合一）──────────
 const hoisted = vi.hoisted(() => ({
   scanned: [] as Array<{
@@ -255,7 +257,7 @@ function createSetup() {
       const client = makeMockClient({
         // W2 收尾后 create 用 client.getState()（返回归一后的 state 对象）
         getState: vi.fn<() => Promise<Record<string, unknown> | undefined>>().mockResolvedValue({
-          sessionId: piSid, sessionFile: `/fake/${piSid}.jsonl`,
+          sessionId: piSid, sessionFile: `${FAKE_ROOT}/${piSid}.jsonl`,
         }),
       })
       clientMap.set(piSid, client)
@@ -319,7 +321,7 @@ function createSetup() {
     const client = makeMockClient({
       // W2 收尾后 create 用 client.getState()（返回归一后的 state 对象）
       getState: vi.fn<() => Promise<Record<string, unknown> | undefined>>().mockResolvedValue({
-        sessionId: piSid, sessionFile: opts.sessionFile ?? `/fake/${piSid}.jsonl`,
+        sessionId: piSid, sessionFile: opts.sessionFile ?? `${FAKE_ROOT}/${piSid}.jsonl`,
       }),
     })
     vi.mocked(pm.createSession).mockResolvedValueOnce(client as unknown as IPiEngine)
@@ -489,7 +491,7 @@ describe('SessionService · W3 E2：完整 pi 事件流集成', () => {
         const client = makeMockClient({
           // W2 收尾后 create 用 client.getState()
           getState: vi.fn<() => Promise<Record<string, unknown> | undefined>>().mockResolvedValue({
-            sessionId: piSid, sessionFile: `/fake/${piSid}.jsonl`,
+            sessionId: piSid, sessionFile: `${FAKE_ROOT}/${piSid}.jsonl`,
           }),
         })
         clientMap.set(piSid, client)
@@ -559,7 +561,7 @@ describe('SessionService · W3 E2：完整 pi 事件流集成', () => {
     const client = makeMockClient({
       // W2 收尾后 create 用 client.getState()
       getState: vi.fn<() => Promise<Record<string, unknown> | undefined>>().mockResolvedValue({
-        sessionId: piSid, sessionFile: `/fake/${piSid}.jsonl`,
+        sessionId: piSid, sessionFile: `${FAKE_ROOT}/${piSid}.jsonl`,
       }),
       // W10：get_session_stats 是 usage 唯一数据源——E2 断言的 inputTokens
       // 派生自 usage 实例快照（agent_end 事件 usage 与此快照口径同源，tokens 一致）。
@@ -684,7 +686,7 @@ describe('fork handler 单次 scanSessions（W26 微项 12 find 合并）', () =
     // ── SessionService 构造（基建同 session-service.test.ts createSetup 精简版）──
     const pm = {
       createSession: vi.fn(async (_id: string, _cwd: string) => ({
-        getState: vi.fn(async () => ({ sessionId: `pi-fork-1`, sessionFile: `/fake/pi-fork-1.jsonl` })),
+        getState: vi.fn(async () => ({ sessionId: `pi-fork-1`, sessionFile: `${FAKE_ROOT}/pi-fork-1.jsonl` })),
         switchSession: vi.fn(async () => {}),
         prompt: vi.fn(async () => ({})),
       })),

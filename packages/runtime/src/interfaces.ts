@@ -141,6 +141,8 @@ export interface SessionCreateOptions {
    * 预览名 display-only（2026-08-24 A' 修正，见 session-lifecycle persistExplicitLabel）。
    */
   persistLabel?: boolean
+  /** R2：身份来源（缺省按 spawnSource 派生；handoff 承接传 {kind:'handoff', sourceSessionId}）。 */
+  origin?: import('@zhushanwen/session-core').SessionOrigin
 }
 
 /** Session lifecycle: creation, deletion, messaging, history. */

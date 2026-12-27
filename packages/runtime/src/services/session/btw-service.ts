@@ -71,6 +71,7 @@ import { getSessionBtwDir, getSessionStoreDir } from '@taiji/shared/paths'
 // 临时 key 生成走 core 唯一入口（禁直调 crypto.randomUUID，secure context/Node 版本防御）
 import { randomUuid } from '@taiji/core/utils/random-uuid'
 import { assertPiSessionFile } from '../../infra/pi/session-attach-assert.js'
+import { persistCreatedOrigin } from '../../infra/pi/session-file-utils.js'
 import { getBtwThreadDir, isPiSessionId } from '../../infra/pi/pi-paths.js'
 import type { IPiEngine, IProcessManager } from '../ports/pi-engine.js'
 import { toErrorMessage } from '../../utils/errors.js'
@@ -566,6 +567,8 @@ export class BtwService {
         this.deps.processes.rekey(tempKey, piSessionId)
         registeredKey = piSessionId
       }
+      // R2：btw 线创建期 origin 一次写死（{kind:'btw'}；同原语、零新增文件）。
+      persistCreatedOrigin(sessionFilePath, { kind: 'btw' })
       // W3 双写：registerSession 尾部 surface 显式传 'btw'（只改 registerSession 尾部
       // 传不到 btw 线——线不经 create 链路，走本直注册链；三处签名同批扩参）。
       // W4a：注册 id = piSessionId（线的唯一键；lifecycle.sessions 与本 registry 同一键空间）。

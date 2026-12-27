@@ -116,7 +116,7 @@ describe('SessionLifecycle — 写入时机子代理', () => {
     const workspaceRecord = vi.fn()
     const workspaceService = { record: workspaceRecord, list: vi.fn().mockReturnValue([]) }
     const mockClient = {
-      getState: vi.fn().mockResolvedValue({ sessionId: 's1', sessionFile: '/tmp/s1.jsonl' }),
+      getState: vi.fn().mockResolvedValue({ sessionId: 's1', sessionFile: join(tmpdir(), 'taiji-sl-p8-s1.jsonl') }),
       onEvent: vi.fn().mockReturnValue(() => {}),
     }
     const svc = {

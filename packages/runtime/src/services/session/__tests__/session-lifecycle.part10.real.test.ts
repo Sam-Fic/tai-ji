@@ -45,6 +45,9 @@ import { WarmupPiSlot, WARMUP_SLOT_SESSION_ID, isPiProcessAlive, type WarmupSlot
 import { flushDelivery } from '../../../../test/helpers/flush-delivery.js'
 import { createSetup as createSetup_z2 } from './helpers/session-service-setup.js'
 
+const TEST_SESSION_FILE = join(tmpdir(), 'taiji-sl-p10', 'test-session-id.jsonl')
+const FAKE_ROOT = join(tmpdir(), 'taiji-sl-p10-fake')
+
 // ── vi.hoisted：在 vi.mock 工厂执行前就绪的 mock 句柄 ───────────────
 
 /** scanPiSessions mock 的行形状（pushScannedSession helper 与 hoisted 声明共用）。 */
@@ -686,7 +689,7 @@ function makeSessionStore(): ISessionStore {
 function makeScannedSession(overrides: Record<string, unknown> = {}) {
   return {
     id: 'test-session-id',
-    filePath: '/test/sessions/test-session-id.jsonl',
+    filePath: TEST_SESSION_FILE,
     cwd: '/test',
     timestamp: new Date().toISOString(),
     name: 'test-session',
@@ -721,7 +724,7 @@ function makePm(clientStateData?: Record<string, unknown> | Error): IProcessMana
     switchSession: vi.fn(async () => {}),
     getState: vi.fn(async () => {
       if (clientStateData instanceof Error) throw clientStateData
-      return clientStateData ?? { sessionId: 'test-session-id', sessionFile: '/test/sessions/test-session-id.jsonl' }
+      return clientStateData ?? { sessionId: 'test-session-id', sessionFile: TEST_SESSION_FILE }
     }),
     setSessionName: vi.fn(async () => {}),
   }
@@ -3280,7 +3283,7 @@ function createSetup(opts?: { turnIndexScanner?: ITurnIndexScanner }): Setup {
       const client = makeMockClient({
         // W2 收尾后 create 用 client.getState()（返回归一后的 state 对象）
         getState: vi.fn<() => Promise<Record<string, unknown> | undefined>>().mockResolvedValue({
-          sessionId: piSid, sessionFile: `/fake/${piSid}.jsonl`,
+          sessionId: piSid, sessionFile: `${FAKE_ROOT}/${piSid}.jsonl`,
         }),
       })
       clientMap.set(piSid, client)
@@ -3386,7 +3389,7 @@ function createSetup(opts?: { turnIndexScanner?: ITurnIndexScanner }): Setup {
     const client = makeMockClient({
       // W2 收尾后 create 用 client.getState()（返回归一后的 state 对象）
       getState: vi.fn<() => Promise<Record<string, unknown> | undefined>>().mockResolvedValue({
-        sessionId: piSid, sessionFile: opts.sessionFile ?? `/fake/${piSid}.jsonl`,
+        sessionId: piSid, sessionFile: opts.sessionFile ?? `${FAKE_ROOT}/${piSid}.jsonl`,
       }),
       getCommands: vi.fn<() => Promise<unknown>>().mockResolvedValue(opts.commands ?? []),
     })
@@ -3398,7 +3401,7 @@ function createSetup(opts?: { turnIndexScanner?: ITurnIndexScanner }): Setup {
       // btw 归属条目走兼容委托直注册（与 btw 直注册链同形态）
       await service.initializeManagedSession(
         piSid, client as unknown as IPiEngine, opts.cwd ?? tmpdir(), opts.label ?? 'seed',
-        opts.sessionFile ?? `/fake/${piSid}.jsonl`, undefined, undefined, undefined, undefined, undefined, 'btw',
+        opts.sessionFile ?? `${FAKE_ROOT}/${piSid}.jsonl`, undefined, undefined, undefined, undefined, undefined, 'btw',
       )
     } else {
       await service.create(opts.cwd ?? tmpdir(), opts.label ?? 'seed')
@@ -3497,6 +3500,8 @@ function pushScannedSession(input: {
     timestamp: input.timestamp ?? new Date().toISOString(),
     size: 0,
     outcome: null,
+    origin: { kind: 'direct' },
+    originSource: 'meta',
   }
   mockScannedSessions.push(row)
   return row
@@ -3957,7 +3962,7 @@ describe('SessionService · lifecycle', () => {
 
   describe('renameSession', () => {
     it('active session：新名经 pi set_session_name RPC 持久化（W1：不再直写 session JSONL）', async () => {
-      const { id, client } = await setup.seedSession({ sessionFile: '/fake/x.jsonl' })
+      const { id, client } = await setup.seedSession({ sessionFile: `${FAKE_ROOT}/x.jsonl` })
       await setup.service.renameSession(id, 'new name')
       // W1 接口契约：活跃分支唯一写入口 = setSessionName RPC（seedSession 的 create 显式
       // label 也走同一 RPC，故断言最后一次调用是 rename 的新名）
@@ -3968,7 +3973,7 @@ describe('SessionService · lifecycle', () => {
     })
 
     it('active session：pi client 不可用（崩溃窗口）时 throw，不静默丢写', async () => {
-      const { id } = await setup.seedSession({ sessionFile: '/fake/x.jsonl' })
+      const { id } = await setup.seedSession({ sessionFile: `${FAKE_ROOT}/x.jsonl` })
       // 模拟 pi 崩溃：clientMap 移除该 session 的 client（pm.getClient 返回 undefined）
       setup.clientMap.delete(id)
       await expect(setup.service.renameSession(id, 'new name')).rejects.toThrow('pi process is not available')
@@ -3977,13 +3982,13 @@ describe('SessionService · lifecycle', () => {
     })
 
     it('non-active session：短命 pi 附着后 set_session_name RPC（W11：直写全删）', async () => {
-      pushScannedSession({ id: 'scan-ren', filePath: '/fake/scan-ren.jsonl', cwd: tmpdir() })
+      pushScannedSession({ id: 'scan-ren', filePath: `${FAKE_ROOT}/scan-ren.jsonl`, cwd: tmpdir() })
       const ephemeral = makeMockClient()
       vi.mocked(setup.pm.withEphemeralPi).mockImplementationOnce(async (_f, fn) =>
         fn(ephemeral as unknown as IPiEngine))
       await setup.service.renameSession('scan-ren', 'renamed')
       // 非活跃分支经短命 pi 附着目标文件后 RPC（taiji 不再直写 session JSONL）
-      expect(setup.pm.withEphemeralPi).toHaveBeenCalledWith('/fake/scan-ren.jsonl', expect.any(Function))
+      expect(setup.pm.withEphemeralPi).toHaveBeenCalledWith(`${FAKE_ROOT}/scan-ren.jsonl`, expect.any(Function))
       expect(ephemeral.setSessionName).toHaveBeenCalledWith('renamed')
     })
   })
@@ -4013,7 +4018,7 @@ describe('SessionService · lifecycle', () => {
     })
 
     it('throws when no default model configured', async () => {
-      pushScannedSession({ id: 'persist-2', filePath: '/fake/p2.jsonl', cwd: tmpdir() })
+      pushScannedSession({ id: 'persist-2', filePath: `${FAKE_ROOT}/p2.jsonl`, cwd: tmpdir() })
       mocks.defaultModel.value = null
       await expect(setup.service.restoreSession('persist-2')).rejects.toThrow('No model configured')
     })
@@ -4715,9 +4720,9 @@ describe('SessionService · Facade', () => {
 
   describe('listPersistedSessions', () => {
     it('groups persisted sessions by cwd', () => {
-      pushScannedSession({ id: 'a', filePath: '/fake/a.jsonl', cwd: '/proj', lastModified: 1, timestamp: '' })
-      pushScannedSession({ id: 'b', filePath: '/fake/b.jsonl', cwd: '/proj', lastModified: 2, timestamp: '' })
-      pushScannedSession({ id: 'c', filePath: '/fake/c.jsonl', cwd: '/other', lastModified: 3, timestamp: '' })
+      pushScannedSession({ id: 'a', filePath: `${FAKE_ROOT}/a.jsonl`, cwd: '/proj', lastModified: 1, timestamp: '' })
+      pushScannedSession({ id: 'b', filePath: `${FAKE_ROOT}/b.jsonl`, cwd: '/proj', lastModified: 2, timestamp: '' })
+      pushScannedSession({ id: 'c', filePath: `${FAKE_ROOT}/c.jsonl`, cwd: '/other', lastModified: 3, timestamp: '' })
       const groups = setup.service.listPersistedSessions() as SessionGroup[]
       const projGroup = groups.find(g => g.cwd === '/proj')
       expect(projGroup?.sessions.map(s => s.id).sort()).toEqual(['a', 'b'])
@@ -4725,8 +4730,8 @@ describe('SessionService · Facade', () => {
     })
 
     it('includes active sessions and excludes their duplicate file entries', async () => {
-      const { id } = await setup.seedSession({ sessionFile: '/fake/dup.jsonl', cwd: tmpdir() })
-      pushScannedSession({ id, filePath: '/fake/dup.jsonl', cwd: tmpdir(), lastModified: 1, timestamp: '' })
+      const { id } = await setup.seedSession({ sessionFile: `${FAKE_ROOT}/dup.jsonl`, cwd: tmpdir() })
+      pushScannedSession({ id, filePath: `${FAKE_ROOT}/dup.jsonl`, cwd: tmpdir(), lastModified: 1, timestamp: '' })
       const groups = setup.service.listPersistedSessions()
       const allIds = groups.flatMap(g => g.sessions.map(s => s.id))
       // 活跃 session 出现一次，持久化副本被过滤
@@ -4992,7 +4997,7 @@ describe('SessionService · onSessionExit callback', () => {
     const client = makeMockClient({
       // W2 收尾后 create 用 client.getState()，返回归一后的 state 对象
       getState: vi.fn<() => Promise<Record<string, unknown> | undefined>>().mockResolvedValue({
-        sessionId: piSid, sessionFile: `/fake/${piSid}.jsonl`,
+        sessionId: piSid, sessionFile: `${FAKE_ROOT}/${piSid}.jsonl`,
       }),
     })
     stubNextCreatedClient(localSetup, client, { clientMapId: piSid })
@@ -5444,6 +5449,8 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     vi.doMock('../../../infra/pi/session-file-utils.js', () => ({
       normalizeSessionFileInPlace: normalizeSessionFileInPlaceMock,
       cleanupMigrateResidues: vi.fn(),
+      persistCreatedOrigin: vi.fn(),
+      clearSessionOutcomeFields: vi.fn(),
     }))
     // mock session-binding-fields（hydrateBindingMeta 实际行为——restore='none' 时 skip modelId/thinkingLevel）
     vi.doMock('../../../infra/pi/session-binding-fields.js', () => ({
@@ -5505,7 +5512,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it('场景 1: get_state 读回成功 → metaOverride 播种真值', async () => {
     const { session } = await runRestore({
       sessionId: 'test-session-id',
-      sessionFile: '/test/sessions/test-session-id.jsonl',
+      sessionFile: TEST_SESSION_FILE,
       model: { id: 'glm-5.3', provider: 'zai-coding-cn' },
       thinkingLevel: 'high',
     })
@@ -5530,7 +5537,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it('场景 2a: 读回仅 thinkingLevel，modelId 回落扫描 meta 值（r3 校准按字段链）', async () => {
     // get_state 只返回 thinkingLevel（无 model/modelId 字段）→ modelId 走扫描 meta 值
     const { session } = await runRestore(
-      { sessionId: 'test-session-id', sessionFile: '/test/sessions/test-session-id.jsonl', thinkingLevel: 'high' },
+      { sessionId: 'test-session-id', sessionFile: TEST_SESSION_FILE, thinkingLevel: 'high' },
       { modelId: 'zai-coding-cn/glm-5.3-flash' },
     )
 
@@ -5545,7 +5552,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const { session } = await runRestore(
       {
         sessionId: 'test-session-id',
-        sessionFile: '/test/sessions/test-session-id.jsonl',
+        sessionFile: TEST_SESSION_FILE,
         model: { id: 'glm-5.3', provider: 'zai-coding-cn' },
       },
       {},
@@ -5591,7 +5598,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     // hydrateBindingMeta restore='none' 跳过 modelId/thinkingLevel 回填
     const { session } = await runRestore({
       sessionId: 'test-session-id',
-      sessionFile: '/test/sessions/test-session-id.jsonl',
+      sessionFile: TEST_SESSION_FILE,
       model: { id: 'glm-5.3', provider: 'zai-coding-cn' },
       thinkingLevel: 'max',
     })
@@ -5605,7 +5612,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it('registerSession metaOverride 优先级高于 modelOverride', async () => {
     const pm = makePm({
       sessionId: 'test-session-id',
-      sessionFile: '/test/sessions/test-session-id.jsonl',
+      sessionFile: TEST_SESSION_FILE,
     })
     const configStore = makeConfigStore()
     const sessionStore = makeSessionStore()
@@ -5619,7 +5626,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const client = await pm.createSession('test-session-id', '/test') as IPiEngine
     const session = await (lifecycle as unknown as { registerSession: Function }).registerSession(
       'test-session-id', client, '/test', 'test',
-      '/test/sessions/test-session-id.jsonl',
+      TEST_SESSION_FILE,
       undefined, undefined,
       'preset-model',  // modelOverride (8th，W5 hidden 形参删除后左移一参)
       { modelId: 'real-model', thinkingLevel: 'low' },  // metaOverride (9th)
@@ -5633,7 +5640,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it('registerSession 无 metaOverride 时 fallback 到 modelOverride', async () => {
     const pm = makePm({
       sessionId: 'test-session-id',
-      sessionFile: '/test/sessions/test-session-id.jsonl',
+      sessionFile: TEST_SESSION_FILE,
     })
     const configStore = makeConfigStore()
     const sessionStore = makeSessionStore()
@@ -5646,7 +5653,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const client = await pm.createSession('test-session-id', '/test') as IPiEngine
     const session = await (lifecycle as unknown as { registerSession: Function }).registerSession(
       'test-session-id', client, '/test', 'test',
-      '/test/sessions/test-session-id.jsonl',
+      TEST_SESSION_FILE,
       undefined, undefined,
       'preset-model',  // modelOverride（W5 hidden 形参删除后左移一参）
       undefined,  // metaOverride not provided
@@ -5659,7 +5666,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
   it('registerSession 两者都无时 fallback 到全局默认', async () => {
     const pm = makePm({
       sessionId: 'test-session-id',
-      sessionFile: '/test/sessions/test-session-id.jsonl',
+      sessionFile: TEST_SESSION_FILE,
     })
     const configStore = makeConfigStore({ provider: 'default-p', modelId: 'default-m' })
     const sessionStore = makeSessionStore()
@@ -5672,7 +5679,7 @@ describe.skipIf(!INTEGRATION_TESTS_ENABLED)(
     const client = await pm.createSession('test-session-id', '/test') as IPiEngine
     const session = await (lifecycle as unknown as { registerSession: Function }).registerSession(
       'test-session-id', client, '/test', 'test',
-      '/test/sessions/test-session-id.jsonl',
+      TEST_SESSION_FILE,
       undefined, undefined, undefined,
       undefined,  // modelOverride
       undefined,  // metaOverride
