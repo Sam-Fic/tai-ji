@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { _resetDeliveryPortForTest, getDeliveryPort } from "../delivery-port/index.ts";
+import { _resetDeliveryPortForTest, getDeliveryPort, onDeliveryPortReady } from "../delivery-port/index.ts";
 import notifyExtension from "../index.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../../../..");
@@ -129,10 +129,30 @@ describe("pi-notify session_start 装配统一投递端口（W2 归位：原 bas
 
 	it("base-tool-enhance 不再装配（无 bindDeliveryPort / createPiDeliveryPortHost 调用）", () => {
 		const source = readFileSync(join(REPO_ROOT, "extensions/universal/base-tool-enhance/src/index.ts"), "utf-8");
-		expect(source).not.toContain("bindDeliveryPort");
+		expect(source).not.toContain("bindDeliveryPort(");
 		expect(source).not.toContain("createPiDeliveryPortHost");
 		// 保留 dispatchResumeReconcile 消费点（切回边沿槽派发）
 		expect(source).toContain("dispatchResumeReconcile");
+	});
+
+	it("onDeliveryPortReady：订阅先于装配 → bind 时同步回调；已装配 → 立即回调；退订生效", () => {
+		const pi = createMockPi();
+		notifyExtension(pi as unknown as ExtensionAPI);
+		const fire = (): void => fireSessionStart(pi, createMockCtx([]));
+
+		// 先订阅后装配（消费方扩展先于 notify 加载的场景）
+		const calls: string[] = [];
+		const unsubscribe = onDeliveryPortReady(() => calls.push("ready"));
+		expect(calls).toEqual([]);
+		fire();
+		expect(calls).toEqual(["ready"]);
+		unsubscribe();
+
+		// 已装配时订阅 → 立即回调一次（不保留订阅）
+		const immediate: string[] = [];
+		onDeliveryPortReady(() => immediate.push("now"));
+		expect(immediate).toEqual(["now"]);
+		_resetDeliveryPortForTest();
 	});
 
 	it("消费方经 @zhushanwen/pi-notify/delivery-port 取到同一槽（包 exports ./delivery-port 指向实现）", () => {

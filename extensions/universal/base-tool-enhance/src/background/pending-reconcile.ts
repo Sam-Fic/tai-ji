@@ -147,8 +147,10 @@ export interface ReconcileResult {
  * 对账主体（session_start 维护链入口）。收殓补投先于差集收尾；差集收尾无条件执行。
  * 每个僵尸任务 appendEntry 一次（唯一权威写路径）。
  *
- * deliver 缺省取进程级槽当前实例（session_start 已装配 port——index.ts 装配点先于
- * 本链执行）；显式传参供测试注入。sessionFile = 当前 session JSONL 路径（pi
+ * deliver 缺省取进程级槽当前实例（调用时求值；端口装配归 pi-notify 的 session_start，
+ * 本扩展 index.ts 的 session_start 在端口缺席时已改为「登记待办 + 端口就绪边沿触发」
+ * ——不依赖扩展加载顺序，正常路径不会落到本函数的 undefined 分支）；显式传参供测试
+ * 注入。sessionFile = 当前 session JSONL 路径（pi
  * sessionManager.getSessionFile()）——补投判据事实源（送达痕迹 / 投递日志）读它
  * 的落盘条目（磁盘事实）；undefined（no-persist 形态）退化内存 entries（现状行为）
  * + warn，见 deliverReapNotifications。

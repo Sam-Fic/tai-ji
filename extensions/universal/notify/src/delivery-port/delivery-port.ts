@@ -88,6 +88,7 @@ export function bindDeliveryPort(host: DeliveryPortHost): DeliveryPortHandle {
   const sessionId = host.sessionId();
   if (slot.instance && slot.sessionId === sessionId && !slot.instanceDisposed) {
     slot.instance.rewire(host);
+    notifyDeliveryPortReady(slot.proxy!, host);
     return slot.proxy!;
   }
   slot.instance?.handle.dispose();
@@ -96,7 +97,60 @@ export function bindDeliveryPort(host: DeliveryPortHost): DeliveryPortHandle {
   slot.proxy ??= createSlotProxy(slot);
   slot.sessionId = sessionId;
   slot.instanceDisposed = false;
+  notifyDeliveryPortReady(slot.proxy, host);
   return slot.proxy;
+}
+
+/** 端口就绪监听清单的进程级槽键（同 Symbol.for + globalThis，防 jiti 多实例槽分裂）。 */
+const DELIVERY_PORT_READY_SLOT_KEY = Symbol.for("@zhushanwen/pi-delivery-port.readyListeners");
+
+type DeliveryPortReadyListener = (port: DeliveryPortHandle) => void;
+
+function getReadyListeners(): DeliveryPortReadyListener[] {
+  let list = Reflect.get(globalThis, DELIVERY_PORT_READY_SLOT_KEY) as DeliveryPortReadyListener[] | undefined;
+  if (!list) {
+    list = [];
+    Reflect.set(globalThis, DELIVERY_PORT_READY_SLOT_KEY, list);
+  }
+  return list;
+}
+
+/**
+ * 订阅「投递端口已装配」边沿（事件驱动：零轮询、零定时）。
+ *
+ * 为什么存在：pi 按 `--extension` 顺序依次 await 各扩展的 session_start handler，扩展加载
+ * 顺序来自 resolver 的目录扫描（readdir），`base-tool-enhance` 等消费方可能排在
+ * `pi-notify`（装配归属）之前——消费方启动期维护链若在 session_start 当场取端口会拿到
+ * undefined 并误告警。本订阅把「端口就绪」显式化为事件：
+ * - 端口已装配 → 立刻以当前端口同步回调一次（不保留订阅，返回 noop）；
+ * - 尚未装配 → 登记监听；下一次 `bindDeliveryPort` 成功后逐个回调（此后每次重新绑定
+ *   都会再次回调——订户按需自行退订）。
+ */
+export function onDeliveryPortReady(listener: DeliveryPortReadyListener): () => void {
+  const existing = getSlot().proxy;
+  if (existing !== undefined) {
+    listener(existing);
+    return () => {};
+  }
+  const list = getReadyListeners();
+  list.push(listener);
+  return () => {
+    const i = list.indexOf(listener);
+    if (i >= 0) list.splice(i, 1);
+  };
+}
+
+/** 广播端口就绪（绑定成功后同步调用；逐监听方围栏——单个订阅方抛错不影响绑定与其他订阅方）。 */
+function notifyDeliveryPortReady(port: DeliveryPortHandle, host: DeliveryPortHost): void {
+  for (const listener of [...getReadyListeners()]) {
+    try {
+      listener(port);
+    } catch (err) {
+      host.logger.warn("delivery port ready listener failed", {
+        detail: { err: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
 }
 
 /** 消费入口：未装配（缺席窗口）→ undefined——调用方按缺席语义降级直发 + warn。 */

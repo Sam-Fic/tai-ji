@@ -37,7 +37,7 @@ import type {
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { setActiveBackgroundTaskQuery } from "@zhushanwen/extension-protocol";
-import { dispatchResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
+import { dispatchResumeReconcile, getDeliveryPort, onDeliveryPortReady } from "@zhushanwen/pi-notify/delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { getSubagentService } from "@zhushanwen/subagent-core";
@@ -56,7 +56,28 @@ import { registerUserBashInterceptor } from "./user-bash-interceptor.ts";
 
 const logger = getLogger("base-tool-enhance");
 
+/**
+ * 「端口就绪前到达的 session_start」待办维护链（单槽，最近一次 session 为准）。
+ * 背景：pi 按 `--extension` 顺序依次 await 各扩展的 session_start handler，本扩展目录名
+ * 排在 `pi-notify`（投递端口装配归属，session_start 内 bindDeliveryPort）之前 → 本扩展
+ * 的 session_start 先跑时端口尚未装配。此时不判异常、不跳过：登记待办，由
+ * `onDeliveryPortReady` 边沿（notify 绑定成功即同步回调）触发同一条维护链——事件驱动，
+ * 零轮询零定时，与扩展加载顺序无关。
+ */
+let pendingStartupReconcile: { pi: ExtensionAPI; ctx: ExtensionContext; reason: SessionStartEvent["reason"] } | null =
+	null;
+let portReadyUnsub: (() => void) | null = null;
+
 export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
+	// 端口就绪边沿订阅（factory 二调先退订旧订阅，防同进程重复 load 累积——同 notify
+	// 工厂入口 unsubscribers 处理口径）
+	portReadyUnsub?.();
+	portReadyUnsub = onDeliveryPortReady(() => {
+		if (pendingStartupReconcile === null) return;
+		const pending = pendingStartupReconcile;
+		pendingStartupReconcile = null;
+		void runReconcileMaintenance(pending.pi, pending.ctx, pending.reason);
+	});
 	// D17 pi 引用刷新：同进程 session 替换（/fork、选择器切换、RPC session.*）→ 新
 	// ResourceLoader/eventBus + extension 重新 load → 本调用把通知通路（notify.ts
 	// 模块级引用）切到新 pi——任务发起于旧 session 而完成通知投递新 session。
@@ -105,6 +126,14 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 		// G3-1 ②：会话启动清一次超龄残留 .log（前台截断保留日志无登记条目，唯一回收
 		// 边沿；ADR-0190 白名单 ③）。best-effort 不抛，不影响启动链
 		reapStaleTaskLogs(resolveTaijiDataDir(), ctx.sessionManager.getSessionId());
+		if (getDeliveryPort() === undefined) {
+			// 端口装配属 pi-notify 的 session_start；本扩展可能先于 notify 加载（加载顺序 =
+			// --extension argv 顺序，来自 resolver 目录扫描，不可假设）→ 登记待办，由
+			// onDeliveryPortReady 边沿触发同一条维护链（不误报异常、不跳过启动期 reap 补投）。
+			pendingStartupReconcile = { pi, ctx, reason: event.reason };
+			return;
+		}
+		pendingStartupReconcile = null;
 		return runReconcileMaintenance(pi, ctx, event.reason);
 	});
 	// agent_settled 回合收尾边沿对账（completion-signal-delivery D2/D7②）：进程存活

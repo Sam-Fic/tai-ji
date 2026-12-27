@@ -20,7 +20,7 @@ import {
 	type SessionManagerAction,
 } from "@zhushanwen/extension-protocol";
 import { MODEL_TIER_USAGE_HINT, expandTierParam, tierMissHintLine, type ExpandTierParamOutcome } from "@zhushanwen/extension-protocol/model-tiers";
-import { subscribeResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
+import { getDeliveryPort, onDeliveryPortReady, subscribeResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 import { Type, type Static, type TObject } from "typebox";
 
@@ -411,6 +411,16 @@ export default function sessionManagerExtension(pi: ExtensionAPI): void {
 	// 活跃集回归基线；每 entry 独立 handler（禁串行 await）在 coordinator 内保证。
 	pi.on("session_start", (_event: SessionStartEvent, ctx: ExtensionContext) => {
 		coordinator.recoverStaleRegisters(ctx);
+		if (getDeliveryPort() === undefined) {
+			// 投递端口装配归 pi-notify 的 session_start（本扩展加载顺序可能在其之前）→
+			// 端口就绪边沿补跑一次（one-shot 自行退订，防后续重绑重复触发）；不依赖加载顺序。
+			let off: (() => void) | null = null;
+			off = onDeliveryPortReady(() => {
+				off?.();
+				runNotifyReconcileSafely(pi, ctx, "session_start");
+			});
+			return;
+		}
 		runNotifyReconcileSafely(pi, ctx, "session_start");
 	});
 

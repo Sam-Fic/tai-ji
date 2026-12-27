@@ -42,6 +42,11 @@ vi.mock("../background/pending-reconcile.ts", () => ({
 }));
 
 import type { ExtensionAPI, SessionStartEvent } from "@earendil-works/pi-coding-agent";
+import {
+	_resetDeliveryPortForTest,
+	bindDeliveryPort,
+	type DeliveryPortHost,
+} from "@zhushanwen/pi-notify/delivery-port";
 
 // 顶层静态导入（index.test.ts / delivery-port-assembly.test.ts 同款）：extension 模块图
 // 的一次性加载在文件作用域完成，不被记入首个用例的 junit 用例耗时（check-slow-tests
@@ -83,7 +88,27 @@ function makeCtx() {
 	};
 }
 
+/** 投递端口在 session_start 前已装配（生产由 pi-notify 的 session_start 或端口就绪边沿保证；
+ *  本文件只验维护链编排面，端口缺席的延迟边沿行为见 reconcile-port-ready.test.ts）。 */
+function bindFakePort(): void {
+	_resetDeliveryPortForTest();
+	const host: DeliveryPortHost = {
+		appendEntry: vi.fn(),
+		readSessionEntries: () => [],
+		sessionId: () => "sid-once",
+		sendMessage: vi.fn(),
+		onMessageEnd: () => () => {},
+		onAgentSettled: () => () => {},
+		onSessionBeforeCompact: () => () => {},
+		onSessionCompact: () => () => {},
+		onSessionCompactFailed: () => () => {},
+		logger: loggerMock,
+	};
+	bindDeliveryPort(host);
+}
+
 beforeEach(() => {
+	bindFakePort();
 	reconcileMock.mockReset();
 	// 维护链 dataDir 来源 = resolveTaijiDataDir()（env，session-store-layout-inversion 域 5）：
 	// getAgentDir mock 已随换根退役，改 stub env（dataDirRef.dir 仍是断言与 stub 的同一值源）
@@ -103,6 +128,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	_resetDeliveryPortForTest();
 	// env stub 逐用例还原（防同 worker 跨文件残留）
 	vi.unstubAllEnvs();
 });

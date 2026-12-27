@@ -49,6 +49,7 @@ export {
   DELIVERY_PORT_SLOT_KEY,
   createPort,
   getDeliveryPort,
+  onDeliveryPortReady,
 } from "./delivery-port.ts";
 
 export {
