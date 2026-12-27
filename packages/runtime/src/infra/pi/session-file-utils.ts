@@ -286,6 +286,10 @@ function isSubagentSessionPath(filePath: string): boolean {
  * 不检查 JSONL 存在性（创建期 origin 写点先于 pi 首次 flush，见 persistCreatedOrigin）。
  */
 function writeOriginCodecIfAbsent(filePath: string, codec: SessionOriginCodec): boolean {
+  // 写前 codec 校验（S-3）：非法 codec（如 handoff 空 sourceSessionId）不得落盘——
+  // 否则下次扫描 readSessionOrigin 抛 InvalidSessionOriginMetaError 被计 scanFail，
+  // 会话从列表静默消失。
+  if (parseSessionOrigin(codec) === null) throw new InvalidSessionOriginMetaError()
   const meta = readMetaSidecarObject(filePath)
   if (Object.prototype.hasOwnProperty.call(meta, 'origin')) {
     if (parseSessionOrigin(meta.origin) === null) throw new InvalidSessionOriginMetaError()
@@ -340,12 +344,16 @@ export function clearSessionOutcomeFields(filePath: string): void {
   try {
     parsed = JSON.parse(raw) as unknown
   } catch {
-    parsed = undefined
+    // S-4：损坏 JSON 保持文件不动（留痕跳过）——不整份删除（避免连未知键一并丢），
+    // 与「origin 键非法 fail-visible」同口径留痕。
+    console.warn(`[session-file-utils] clearSessionOutcomeFields skipped: corrupt meta sidecar: ${filePath}.meta.json`)
+    return
   }
-  const meta: Record<string, unknown> =
-    parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? { ...(parsed as Record<string, unknown>) }
-      : {}
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    console.warn(`[session-file-utils] clearSessionOutcomeFields skipped: meta sidecar is not an object: ${filePath}.meta.json`)
+    return
+  }
+  const meta: Record<string, unknown> = { ...(parsed as Record<string, unknown>) }
   if (Object.prototype.hasOwnProperty.call(meta, 'origin') && parseSessionOrigin(meta.origin) === null) {
     throw new InvalidSessionOriginMetaError()
   }
@@ -1052,10 +1060,14 @@ function buildScannedMeta(
     meta: readMetaSidecarObject(filePath),
     legacy,
   })
-  if (facet.originSource === 'fallback') ensureSessionOrigin(filePath, legacy)
+  let originSource: 'meta' | 'fallback' = facet.originSource
+  if (facet.originSource === 'fallback') {
+    // S-5：回填成功才报 meta（文件消失等未写盘形态保留 fallback 溯源）。
+    originSource = ensureSessionOrigin(filePath, legacy).source
+  }
   return {
     origin: facet.origin,
-    originSource: 'meta',
+    originSource,
     id: header.id,
     filePath,
     cwd: header.cwd,
