@@ -33,7 +33,7 @@ const REPO_ROOT = join(TEST_DIR, '..', '..')
 // ── 真实仓库比对面（绿 fixture 的成员源；提取失败 = 环境/源文件形态变化，直接红）────
 
 const readReal = (rel) => readFileSync(join(REPO_ROOT, rel), 'utf-8')
-const realSystemPrompt = readReal('extensions/taiji/system-prompt/src/index.ts')
+const realSystemPrompt = readReal('extensions/taiji/host-bridge/src/system-prompt/index.ts')
 const realSanitize = readReal('packages/ui/src/features/chat/markdown-sanitize.ts')
 
 const mustValues = (result, label) => {
@@ -98,7 +98,7 @@ const sanitizeSrc = ({ tags, attrs, allowData = true, allowAria = true }) => {
 }
 
 /**
- * tmp mirror 工厂：目录布局对齐检查的 ROOT 相对路径（extensions/taiji/system-prompt/src、
+ * tmp mirror 工厂：目录布局对齐检查的 ROOT 相对路径（extensions/taiji/host-bridge/src/system-prompt、
  * packages/ui/src/features/chat）。overrides 覆盖任一侧成员集或净化配置锚点（漂移
  * 注入点），missing 指定不落盘的文件。root/落盘/清理/检查副本装置见 guard-mirror.mjs。
  */
@@ -115,7 +115,7 @@ function makeMirror({
 } = {}) {
   const { root, writeAt, cleanup } = createMirrorRoot('cap-allowlist-fx-')
   const files = {
-    'extensions/taiji/system-prompt/src/index.ts': systemPromptSrc({
+    'extensions/taiji/host-bridge/src/system-prompt/index.ts': systemPromptSrc({
       tags: capTags,
       attrs: capAttrs,
       forbiddenTags,

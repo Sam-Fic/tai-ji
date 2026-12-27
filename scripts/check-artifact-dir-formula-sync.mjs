@@ -10,7 +10,7 @@
  * 直接 throw）：
  *   ① 权威侧 shared：`packages/shared/src/paths.ts` 的 `getSessionArtifactsDir`
  *      （runtime / main 消费）；
- *   ② 镜像侧 system-prompt 扩展：`extensions/taiji/system-prompt/src/index.ts` 的
+ *   ② 镜像侧 system-prompt 扩展：`extensions/taiji/host-bridge/src/system-prompt/index.ts` 的
  *      `SESSION_STORE_DIR_SEGMENT` + `SESSION_ARTIFACTS_DIR_SEGMENT` +
  *      `resolveSessionArtifactsDir`（每 turn 注入产物目录绝对路径）。
  * 两侧任一漂移（段名改了 / 校验正则松紧不一）= agent 收到的路径与实际目录不符（写偏或
@@ -134,7 +134,7 @@ const SHARED_PATHS_SRC = join(ROOT, 'packages', 'shared', 'src', 'paths.ts')
 /** shared 存储树纯公式模块（SESSION_STORE_DIR_SEGMENT / PI_SESSION_ID_PATTERN 与
  *  存储树函数族 join 域段的提取源——公式本体自 C-ext-31 拆分起在此文件）。 */
 const SHARED_STORE_SRC = join(ROOT, 'packages', 'shared', 'src', 'session-store-paths.ts')
-const SYSTEM_PROMPT_SRC = join(ROOT, 'extensions', 'taiji', 'system-prompt', 'src', 'index.ts')
+const SYSTEM_PROMPT_SRC = join(ROOT, 'extensions', 'taiji', 'host-bridge', 'src', 'system-prompt', 'index.ts')
 const RUNTIME_PI_PATHS_SRC = join(ROOT, 'packages', 'runtime', 'src', 'infra', 'pi', 'pi-paths.ts')
 const BASE_TOOL_ENHANCE_REGISTRY_SRC = join(
   ROOT, 'extensions', 'universal', 'base-tool-enhance', 'src', 'background', 'registry.ts',

@@ -10,8 +10,8 @@
  *   EDIT_LABEL_PASSTHROUGH     taiji:edited → label 透传且 summarize:false
  *   NAV_PROMISE_CHAINED        handler 返回 promise 在 navigateTree settle 前不 settle
  *
- * 运行（acceptance B11 命令，cwd = extensions/taiji/host-internals）：
- *   pnpm --filter @zhushanwen/pi-host-internals exec tsx ../../../scripts/probes/edit-resend/host-command-label.mjs
+ * 运行（acceptance B11 命令，cwd = extensions/taiji/host-bridge）：
+ *   pnpm --filter @zhushanwen/pi-host-bridge exec tsx ../../../scripts/probes/edit-resend/host-command-label.mjs
  *
  * 退出码契约：0 = 四哨兵全 PASS；1 = 任一 FAIL（逐条输出后统一退出）。
  */

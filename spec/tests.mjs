@@ -15,7 +15,7 @@ export const testGlobs = [ // oe-exempt:20261220:framework:tree-plant 规格导�
   "packages/core/src/transport/mock/__tests__/**",
   "packages/core/probes/**",
   "packages/runtime/probes/**",
-  "extensions/taiji/host-internals/src/__tests__/**",
+  "extensions/taiji/host-bridge/src/internals/__tests__/**",
   "extensions/universal/notify/src/delivery-port/__tests__/**",
   "extensions/universal/session-manager/src/__tests__/**",
   "extensions/universal/notify/src/__tests__/**",

@@ -578,7 +578,7 @@ function makeMirror({ shared = {}, mirror = {}, runtime = {}, bte = {}, sr = {},
     files: {
       'packages/shared/src/paths.ts': sharedPathsSrc(shared),
       'packages/shared/src/session-store-paths.ts': sharedStorePathsSrc(shared),
-      'extensions/taiji/system-prompt/src/index.ts': mirrorSystemPromptSrc(mirror),
+      'extensions/taiji/host-bridge/src/system-prompt/index.ts': mirrorSystemPromptSrc(mirror),
       'packages/runtime/src/infra/pi/pi-paths.ts': runtimePiPathsSrc(runtime),
       'extensions/universal/base-tool-enhance/src/background/registry.ts': bteRegistrySrc(bte),
       'extensions/universal/session-reader/src/tool-handler.ts': sessionReaderViewSrc(sr),

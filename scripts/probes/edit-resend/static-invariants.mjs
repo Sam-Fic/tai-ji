@@ -51,9 +51,9 @@ const RUNTIME_SRC_PREFIX = 'packages/runtime/src/'
 const WHOLE_FILE_PATHS = [
   'packages/runtime/src/services/session/edit-resend-orchestrator.ts',
   'packages/runtime/src/services/session/session-tree-snapshot.ts',
-  'extensions/taiji/host-internals/src/host-commands.ts',
+  'extensions/taiji/host-bridge/src/internals/host-commands.ts',
 ]
-const HOST_COMMANDS_PATH = 'extensions/taiji/host-internals/src/host-commands.ts'
+const HOST_COMMANDS_PATH = 'extensions/taiji/host-bridge/src/internals/host-commands.ts'
 /** NO_TIMER 词表：setTimeout/setInterval/Date.now 调用形态 + timeout 裸词（词边界，
  *  setTimeout 自身不被 timeout 规则二次命中——同一词内无词边界） */
 const TIMER_PATTERNS = [

@@ -36,7 +36,7 @@ export const layers = [
       id: "l1-host-internals-filter",
       goal: "承接 l0-identity-contract：host-internals 删 msg-id-mapper 换 context 钩子过滤 marker，quota-watch 窄镜像与 extension-protocol 契约同步",
       writes: [
-        "extensions/taiji/host-internals/**",
+        "extensions/taiji/host-bridge/src/internals/**",
         "extensions/universal/provider-aggregation/src/quota-watch/command.ts",
         "packages/extension-protocol/src/contracts/**",
         "packages/extension-protocol/src/system-notices/registry.ts",
