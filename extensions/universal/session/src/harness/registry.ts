@@ -17,6 +17,9 @@ import type {
   SessionHarnessPort,
   SessionPortError,
   SessionReadAction,
+  SessionReadContext,
+  SessionReadQuery,
+  SessionRef,
 } from "@zhushanwen/session-core/port";
 import { supportsAction, unsupportedCapabilityError } from "@zhushanwen/session-core/port";
 
@@ -24,7 +27,7 @@ import { executeResolvedAction } from "../reader/tool-handler.ts";
 import { bindPiHarnessHandle, createPiHarnessPort, PI_HARNESS, PI_CAPABILITIES } from "./pi.ts";
 import { createZcodeHarnessPort, ZCODE_CAPABILITIES, ZCODE_HARNESS, ZCODE_UNSUPPORTED_RECOVER } from "./zcode.ts";
 
-const execute = (query: Parameters<typeof executeResolvedAction>[0], ref: Parameters<typeof executeResolvedAction>[1], context: Parameters<typeof executeResolvedAction>[2]) =>
+const execute = (query: SessionReadQuery, ref: SessionRef, context: SessionReadContext) =>
   executeResolvedAction(query, ref, context);
 
 /** 内置 harness 端口静态表。 */
@@ -63,7 +66,13 @@ export function unsupportedActionError(
     };
   }
   if (supportsAction(port.capabilities(), action)) return undefined;
-  return unsupportedCapabilityError(kind, action, ZCODE_UNSUPPORTED_RECOVER);
+  // 恢复指引只对 zcode 成立（「改用 outline / detail 读该会话内容」）；pi 的不支持项
+  // （宿主层 doctor 不会进门）不带误导性提示。
+  return unsupportedCapabilityError(
+    kind,
+    action,
+    kind === ZCODE_HARNESS ? ZCODE_UNSUPPORTED_RECOVER : undefined,
+  );
 }
 
 export { bindPiHarnessHandle, PI_CAPABILITIES, PI_HARNESS, ZCODE_CAPABILITIES, ZCODE_HARNESS };

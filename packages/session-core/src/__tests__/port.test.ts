@@ -14,6 +14,8 @@ import { describe, expect, it } from 'vitest'
 
 import {
   SESSION_CONTENT_ACTIONS,
+  SESSION_HARNESS_ACTIONS,
+  SESSION_HOST_ACTIONS,
   SESSION_PI_ONLY_ACTIONS,
   SESSION_PORT_ACTIONS,
   SESSION_READ_ACTIONS,
@@ -29,7 +31,7 @@ import {
 const ALL_ACTIONS = [...SESSION_READ_ACTIONS]
 
 const PI_CAPABILITIES: SessionCapabilities = defineSessionCapabilities({
-  actions: ALL_ACTIONS,
+  actions: [...SESSION_HARNESS_ACTIONS],
   rename: true,
 })
 
@@ -39,29 +41,36 @@ const ZCODE_CAPABILITIES: SessionCapabilities = defineSessionCapabilities({
 })
 
 describe('port 常量分片', () => {
-  it('11 个 action 闭集 + 内容 7 + 跨 harness 8 + 仅 pi 2', () => {
+  it('11 个 action 闭集 + 内容 7 + 跨 harness 8 + 仅 pi 2 + 宿主层 1', () => {
     expect(SESSION_READ_ACTIONS).toHaveLength(11)
     expect(SESSION_CONTENT_ACTIONS).toHaveLength(7)
     expect(SESSION_PORT_ACTIONS).toEqual([...SESSION_CONTENT_ACTIONS, 'family'])
     expect(SESSION_PORT_ACTIONS).toHaveLength(8)
     expect(SESSION_PI_ONLY_ACTIONS).toEqual(['find', 'workflow'])
-    // 内容 7 + family + 仅 pi 2 + doctor 1 = 11（分片不重不漏）
+    expect(SESSION_HOST_ACTIONS).toEqual(['doctor'])
+    // 宿主层 action（doctor）不进任何 harness 能力面：能力面全集 = 11 - doctor
+    expect(SESSION_HARNESS_ACTIONS).toHaveLength(10)
+    expect(SESSION_HARNESS_ACTIONS).not.toContain('doctor')
+    // 内容 7 + family + 仅 pi 2 + 宿主层 1 = 11（分片不重不漏）
     const covered = new Set<string>([
       ...SESSION_PORT_ACTIONS,
       ...SESSION_PI_ONLY_ACTIONS,
-      'doctor',
+      ...SESSION_HOST_ACTIONS,
     ])
     expect([...covered].sort()).toEqual([...SESSION_READ_ACTIONS].sort())
+    expect([...SESSION_HARNESS_ACTIONS].sort()).toEqual(
+      [...SESSION_READ_ACTIONS].filter((a) => a !== 'doctor').sort(),
+    )
   })
 })
 
 describe('defineSessionCapabilities（能力单源 = actions + rename）', () => {
-  it('全 11 action + rename → readFamily/readContent 均派生为 true', () => {
+  it('pi 能力面 10 action（不含宿主层 doctor）+ rename → readFamily/readContent 均派生为 true', () => {
     expect(PI_CAPABILITIES).toEqual({
       readFamily: true,
       readContent: true,
       rename: true,
-      actions: ALL_ACTIONS,
+      actions: [...SESSION_HARNESS_ACTIONS],
     })
   })
 
@@ -94,10 +103,11 @@ describe('defineSessionCapabilities（能力单源 = actions + rename）', () =>
 })
 
 describe('supportsAction 能力矩阵', () => {
-  it('pi 支持全部 11 个 action', () => {
-    for (const action of SESSION_READ_ACTIONS) {
+  it('pi 支持 harness 能力面全部 10 个 action；宿主层 doctor 不进能力面', () => {
+    for (const action of SESSION_HARNESS_ACTIONS) {
       expect(supportsAction(PI_CAPABILITIES, action)).toBe(true)
     }
+    expect(supportsAction(PI_CAPABILITIES, 'doctor')).toBe(false)
   })
 
   it('zcode 支持内容 7 + family，不支持 find / workflow / doctor', () => {

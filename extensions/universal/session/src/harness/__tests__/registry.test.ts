@@ -7,6 +7,7 @@
  */
 import {
   SESSION_CONTENT_ACTIONS,
+  SESSION_HARNESS_ACTIONS,
   SESSION_READ_ACTIONS,
   supportsAction,
 } from "@zhushanwen/session-core/port";
@@ -36,10 +37,11 @@ describe("harness 注册表（静态对象表）", () => {
 });
 
 describe("能力声明（单源 = actions + rename）", () => {
-  it("pi：全 11 action + 可改名 + readFamily/readContent 派生 true", () => {
+  it("pi：harness 能力面 10 action（不含宿主层 doctor）+ 可改名 + readFamily/readContent 派生 true", () => {
     const caps = HARNESS_PORTS.pi.capabilities();
     expect(caps).toBe(PI_CAPABILITIES);
-    expect(caps.actions).toEqual([...SESSION_READ_ACTIONS]);
+    expect(caps.actions).toEqual([...SESSION_HARNESS_ACTIONS]);
+    expect(caps.actions).not.toContain("doctor");
     expect(caps.rename).toBe(true);
     expect(caps.readFamily).toBe(true);
     expect(caps.readContent).toBe(true);
@@ -62,11 +64,19 @@ describe("能力声明（单源 = actions + rename）", () => {
 });
 
 describe("能力门矩阵（supportsAction / unsupportedActionError）", () => {
-  it("pi 支持全部 11 action，能力门恒放行", () => {
-    for (const action of SESSION_READ_ACTIONS) {
+  it("pi 支持 harness 能力面 10 action（能力门放行）；宿主层 doctor 不属能力面（工具层直接分派，不进能力门）", () => {
+    for (const action of SESSION_HARNESS_ACTIONS) {
       expect(supportsAction(PI_CAPABILITIES, action)).toBe(true);
       expect(unsupportedActionError(PI_HARNESS, action)).toBeUndefined();
     }
+    expect(supportsAction(PI_CAPABILITIES, "doctor")).toBe(false);
+    expect(unsupportedActionError(PI_HARNESS, "doctor")).toMatchObject({
+      code: "unsupported_capability",
+      harness: "pi",
+      action: "doctor",
+    });
+    // 11 action 全集 = harness 能力面 10 + 宿主层 doctor
+    expect([...SESSION_HARNESS_ACTIONS, "doctor"].sort()).toEqual([...SESSION_READ_ACTIONS].sort());
   });
 
   it("zcode 支持内容 7 + family，能力门放行", () => {

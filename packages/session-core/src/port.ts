@@ -64,6 +64,25 @@ export type SessionPortAction = (typeof SESSION_PORT_ACTIONS)[number]
  * run log）。落到 zcode harness 的组合由能力门显式拒绝（`unsupported_capability`）。
  * `doctor` 是宿主环境自检（无会话引用、不属于任何 harness 能力面）。
  */
+export const SESSION_HOST_ACTIONS = ['doctor'] as const satisfies readonly SessionReadAction[]
+
+/**
+ * 可进入 harness 能力面（`SessionCapabilities.actions`）的 action 全集 = 11 action 去掉
+ * 宿主层 action（`doctor`）。适配器的 `actions` 声明只能从这个集合取：`doctor` 由
+ * `session_read` 在解析/能力门之前直接分派（宿主环境自检，与 harness 无关）。
+ */
+export const SESSION_HARNESS_ACTIONS = [
+  'find',
+  'family',
+  'outline',
+  'expand',
+  'detail',
+  'search',
+  'export',
+  'extract',
+  'workflow',
+  'result',
+] as const satisfies readonly SessionReadAction[]
 export const SESSION_PI_ONLY_ACTIONS = [
   'find',
   'workflow',
