@@ -55,6 +55,7 @@ import {
   type ChatDeliveryStoreRecord,
   type ChatDeliveryTailFs,
 } from "../service/chat-delivery-queue.ts";
+import { initialDeliveryFacts, projectDeliveryState } from "@zhushanwen/session-core";
 import { createNotifier, type BgNotifyRecord } from "../notify/notifier.ts";
 import { configureNotifyDomain, resetNotifyDomainForTests, type DeliveryPortHandle } from "../../core/notify-ports.ts";
 import type { AgentOutcome, EngineCapabilities, EngineHandle } from "../engine/types.ts";
@@ -2516,6 +2517,59 @@ describe("ChatDeliveryQueue — verdict 裁决（只认会话记录）", () => {
     };
     expect(() => q.markDelivered(id)).not.toThrow();
     expect(q.pendingCount()).toBe(1);
+  });
+});
+
+describe("ChatDeliveryQueue — 统一投递状态机（facts 转移，与主会话 outbox 同一台机）", () => {
+  it("enqueue → queued；markSteered → delivering；demoteSteered（deferral）不回退到 queued", () => {
+    const store = makeMemoryStore();
+    const q = new ChatDeliveryQueue("sa-1", store);
+    const { id } = q.enqueue("hello");
+    expect(q.stateOf(id)).toBe("queued");
+    expect(q.stateOf(id)).toBe(projectDeliveryState({ ...initialDeliveryFacts(), present: true }));
+    q.markSteered(id, 10);
+    expect(q.stateOf(id)).toBe("delivering");
+    // steer 落空 / verdict 未消费 / 无锚 / 读失败 = deferral（恒等）：attempted 已登记 → 仍 delivering
+    q.demoteSteered(id);
+    expect(q.stateOf(id)).toBe("delivering");
+    // 重复 deferral 也不回退
+    q.demoteSteered(id);
+    expect(q.stateOf(id)).toBe("delivering");
+  });
+
+  it("steer 落空（未 markSteered 前的 demote）不产 failed（该通道无 reason 事实）", () => {
+    const store = makeMemoryStore();
+    const q = new ChatDeliveryQueue("sa-1", store);
+    const { id } = q.enqueue("hello");
+    q.demoteSteered(id);
+    expect(q.stateOf(id)).toBe("queued");
+  });
+
+  it("ack 抛错不伪 delivered：保留已登记 attempted 事实（仍 delivering）", () => {
+    const store = makeMemoryStore();
+    const q = new ChatDeliveryQueue("sa-1", store);
+    const { id } = q.enqueue("hello");
+    q.markSteered(id, 0);
+    store.ack = () => {
+      throw new Error("ack write failed");
+    };
+    q.markDelivered(id);
+    expect(q.stateOf(id)).toBe("delivering");
+  });
+
+  it("ack 成功 → delivered（唯一终局）；重载新实例：终局 = delivered，非终局回 queued（at-least-once 重投）", () => {
+    const store = makeMemoryStore();
+    const q = new ChatDeliveryQueue("sa-1", store);
+    const a = q.enqueue("delivered one");
+    const b = q.enqueue("pending one");
+    q.markSteered(a.id, 0);
+    q.markDelivered(a.id);
+    expect(q.stateOf(a.id)).toBe("delivered");
+    expect(q.stateOf(b.id)).toBe("queued");
+    // 重载（宿主重启后的新实例，无内存事实）——终局事实取持久终局集，attempted 不落盘
+    const reloaded = new ChatDeliveryQueue("sa-1", store);
+    expect(reloaded.stateOf(a.id)).toBe("delivered");
+    expect(reloaded.stateOf(b.id)).toBe("queued");
   });
 });
 

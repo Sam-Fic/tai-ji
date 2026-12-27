@@ -351,8 +351,9 @@ export class ConversationContinuation {
           if (issued) {
             this.queue?.markSteered(id, steerOffset);
           } else {
-            // 写入落空（无活跃子进程 / stdin 死 / 协议错误）：承诺留守 queued 形态
-            //（下一回合边界 / 启动重放补投），留痕在宿主 issueChatSteer 侧。
+            // 写入落空（无活跃子进程 / stdin 死 / 协议错误）= deferral 事实（恒等转移：不
+            // 回退 attempted、不产 failed——本通道无 reason 事实），承诺留守待下一回合边界 /
+            // 启动重放补投，留痕在宿主 issueChatSteer 侧。
             this.queue?.demoteSteered(id);
           }
         });
