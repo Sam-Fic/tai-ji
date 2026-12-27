@@ -188,7 +188,7 @@ pi 进程内无法直接渲染，只能用 `ctx.ui.select(title, options)` 这�
 | `UI_FORM_MARKER` | `pi-ask-user` / `pi-scheduler` / `pi-plan` | → 统一提问表单 |
 | `SCHEDULE_CREATE_MARKER` | `pi-scheduler` | → 定时建任务表单 |
 | `PLAN_REVIEW_MARKER` | `pi-plan` | → 计划三键审阅条 |
-| `SESSION_MANAGER_MARKER` | `pi-session-manager` | runtime 内部消费（无降级） |
+| `SESSION_MANAGER_MARKER` | `@zhushanwen/pi-session` | runtime 内部消费（无降级） |
 | `CANVAS_MARKER` | `pi-canvas` | runtime 内部消费（画布服务） |
 | `SUBAGENT_INFLIGHT_MARKER` | `pi-subagent-workflow` | 就地消费 + ack（不广播） |
 | `SUBAGENT_LOG_MARKER` | `pi-subagent-workflow` | 就地消费 → 事件推送通道 |

@@ -32,6 +32,8 @@
 
 | 概念 | 定义 |
 |------|------|
+> 与本文件的 SessionImportSource SPI 分职：SPI 是「把外部 harness 会话一次性导入成 pi session」（写侧，产物是 pi session）；跨 harness「读/检索活会话（+ pi 侧改名）」的端口契约在 `packages/session-core/src/port.ts`（`@zhushanwen/session-core/port`，W5：pi JSONL / zcode sqlite 只读适配器在 `@zhushanwen/pi-session` 的 `src/harness/`）。两者共用 `@zhushanwen/zcode-session-source` 底座，接口不合并。
+
 | **pi session JSONL** | pi 引擎的会话持久化格式（= 太极会话的通用格式）：首行 header `{type:'session',version:3,id,timestamp(ISO),cwd}`，其后每行一个 entry `{type,id,parentId,timestamp,message\|...}`。append-only。类型权威：`node_modules/@earendil-works/pi-coding-agent/dist/core/session-manager.d.ts` |
 | **导入源（ImportSource）** | 一个 coding-agent 的会话读取+转换实现，实现 §3 的 SPI。现役：`pi`（外部 pi JSONL 原样复制）、`zcode`（宿主 sqlite 库 → pi JSONL 转换） |
 | **幂等键** | 目标产物的 `header.id`。同一源会话二次导入 → `import_already_imported` 拒绝。编排层用它对 `scanPiSessions()` 全量扫描集判重 |

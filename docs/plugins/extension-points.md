@@ -197,7 +197,7 @@ Renderer 层是三处里**最成熟也最不平衡**的：容器机制（挂载�
 | P23 | `UI_FORM_MARKER` | ask-user / scheduler / plan | 统一表单 | `已达` |
 | P24 | `SCHEDULE_CREATE_MARKER` | `pi-scheduler` | 定时表单 | `已达` |
 | P25 | `PLAN_REVIEW_MARKER` | `pi-plan` | 审阅条 | `已达` |
-| P26 | `SESSION_MANAGER_MARKER` | `pi-session-manager` | runtime 内部消费 | `缺失` 无降级 |
+| P26 | `SESSION_MANAGER_MARKER` | `@zhushanwen/pi-session` | runtime 内部消费 | `缺失` 无降级 |
 | P27 | `CANVAS_MARKER` | `pi-canvas` | runtime 画布服务 | `缺失` 无降级 |
 | P28 | `SUBAGENT_INFLIGHT_MARKER` | `pi-subagent-workflow` | 镜像 + ack，不广播 | `缺失` |
 | P29 | `SUBAGENT_LOG_MARKER` | `pi-subagent-workflow` | 运行日志 路由 | `缺失` |

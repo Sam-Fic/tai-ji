@@ -75,7 +75,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | 自动更新 | 更新检查、下载、安装（update-e2e） |
 | 通知系统 | 桌面通知、pending-notifications 汇聚、collect_results 批量收取（agent 一次收割并行后台任务结果） |
 | zcode 引擎 | app-server RPC、会话库隔离、凭据注入（边界判例 #4） |
-| session-reader | 通知链 session_read 指针解析、跨进程读（pi 与 zcode 引擎 subagent 均覆盖） |
+| session（reader 子上下文） | 通知链 session_read 指针解析、跨进程读（pi 与 zcode 引擎 subagent 均覆盖；`@zhushanwen/pi-session` 子开关恒开） |
 | smart-context | 自动压缩（后台化：触发立即返回、执行期对话不受限、完成下次请求自动切换，ADR-0182；/compact 与溢出恢复保持同步）、双模式摘要接管、分档提醒 |
 | structured-output / plan / todo 面板 | workflow 结构化输出、计划面板（审批闸口三决策：修订/执行/搁置 + 降级「重新提交审批」），todo 渲染、plan 执行方式选择（无 plan-exec 技能时直通不弹表单；goal 桥派发 / plan-exec skill / goal） |
 | i18n | zh/en 切换、消息键完整（边界判例 #1） |
@@ -104,8 +104,8 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | cache-probe（scripts/perf-probes/cache-probe，非扩展包） | 前缀指纹采集、analyze.py 归因 | 缓存分析用户 |
 | goal | 目标管理 | goal 用户 |
 | scheduler | 定时调度 | 定时任务用户 |
-| session-manager | agent-managed session 8 工具 | 高级编排用户（**调度模式内置预设的工具范围承载**——8 工具全部列入该预设 allowlist，含 archive_session / delete_session，裁决见 ADR-0136 补记；调度模式不可用时仅该模式降级，8 工具本身仍属高级编排，判例 #8） |
-| rename-session | 会话重命名 | 全体但低频、有手动路径 |
+| session（manager 子上下文，`manage` 子开关） | agent-managed session 9 工具 | 高级编排用户（**调度模式内置预设的工具范围承载**——8 工具全部列入该预设 allowlist，含 archive_session / delete_session，裁决见 ADR-0136 补记；调度模式不可用时仅该模式降级，8 工具本身仍属高级编排，判例 #8） |
+| session（rename / autoTitle 子开关） | 会话重命名 / 自动标题 | 全体但低频、有手动路径 |
 | system-prompt-trace | taiji:system-prompt 留痕 | 观测/调试 |
 | 用量统计页 | Settings → 用量 W1-W5 | 配额敏感用户 |
 | 视觉细节与动画 | 过渡动画、traffic light 布局数值；跨平台窗口外壳（win/linux 自绘圆点交互态/拖拽条带/圆角策略/窗口尺寸持久化） | 全体但纯视觉 |
@@ -133,7 +133,7 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | system-prompt | taiji | P1 | 挂了 agent 裸人格、所有会话质量崩 |
 | notify（@zhushanwen/pi-notify） | universal | P2 | 通知汇聚 + collect_results 批量收取（一次阻塞等待批量收割并行后台任务终态）。挂掉后果：批量收取面失效，agent 失去 collect_results——后台任务结果退回逐条 push 唤醒，N 任务 = N 轮碎片 turn（result-collect phase 2 交付）。**活跃差集是 goal 防线的输入**（挂掉 = goal 在后台任务运行中仍催 continuation，见 ADR-0202） |
 | goal（@zhushanwen/pi-goal，W3 合并包：goal + plan + todo + scheduler） | universal | P2（子功能 plan P2 / todo P2 / goal P3 / scheduler P3） | 合并包（子开关 plan / todo / scheduler，goal 本体恒开）：plan 面板能力 + 审批闸口（修订/执行/搁置 + 降级重新提交）+ 执行方式选择；todo 面板能力；goal 目标管理；scheduler 定时调度 |
-| session-reader | universal | P2 | 通知链依赖（2026-09-21 起覆盖 zcode 引擎 subagent 回读；挂掉后果不变，zcode 引擎自身 P2 封顶） |
+| session（reader 子上下文） | universal | P2 | 通知链依赖（2026-09-21 起覆盖 zcode 引擎 subagent 回读；挂掉后果不变，zcode 引擎自身 P2 封顶） |
 | smart-context | universal | P2 | 压缩生成接管 + 后台化（ADR-0182）。挂掉后果：压缩退回 pi 原生同步行为——阻塞对话但功能不丢（接管失效时 pi 内置自动压缩兜底） |
 | structured-output | universal | P2 | workflow 模式依赖 |
 | canvas（@zhushanwen/pi-canvas） | taiji | P2 | 问题解决画布（tech-design-wf 之前的方向规划层）；挂掉 = 对话与 subagent/workflow 派发主链完整可用，用户回到无画布状态（同 btw 口径） |
@@ -142,8 +142,8 @@ harness 必备能力（业务价值视角，2026-09-12 用户裁决）：
 | pi-wool-trae（@zhushanwen/pi-wool-trae） | universal | P2 | 羊毛 provider Trae 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
 | pi-wool-workbuddy（@zhushanwen/pi-wool-workbuddy） | universal | P2 | 羊毛 provider WorkBuddy 家族（非 builtin，npm 按需安装）；挂掉后果同 pi-wool-qoder（§4 羊毛 provider 行） |
 | cache-probe（scripts/perf-probes，非扩展包） | — | P3 | 特定人群 |
-| rename-session | universal | P3 | 低频有手动路径 |
-| session-manager | universal | P3 | 高级编排人群 |
+| session（rename 子上下文） | universal | P3 | 低频有手动路径 |
+| session（manager 子上下文） | universal | P3 | 高级编排人群 |
 | system-prompt-trace | taiji | P3 | 观测留痕 |
 | unified-hooks（deprecated） | universal | — | 已废弃，残留安装需先卸载 |
 
