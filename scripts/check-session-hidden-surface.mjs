@@ -286,7 +286,9 @@ export const SURFACE_SAME_NAME_EXCLUDE = new Map([
  * IManagedSessionView → SessionSummary 的透传，非读取点）。
  */
 export const SURFACE_PASSTHROUGH_EXCLUDE = new Set([
-  'packages/runtime/src/services/session/session-summary.ts:61',
+  // R2：buildSessionSummary 的 origin 缺省 fallback 读取（旧构造点兼容，origin 在场时不读）；
+  // 正常写侧载体见下方 WRITE_SIDE_FILES 的 session-summary.ts 登记。
+  'packages/runtime/src/services/session/session-summary.ts:53',
 ])
 
 /**
@@ -355,6 +357,8 @@ export const SURFACE_WRITE_SIDE_FILES = new Set([
   'packages/runtime/src/services/session/session-lifecycle.ts',
   'packages/runtime/src/services/session/session-list-query.ts',
   'packages/runtime/src/services/session/session-scanner.ts',
+  // R2：active 路径 summary 投影写侧（surface / spawnSource 由 origin 单源派生）。
+  'packages/runtime/src/services/session/session-summary.ts',
   'packages/runtime/src/services/session/session-state-projection.ts',
   'packages/runtime/src/transport/message-broker.ts',
   'packages/runtime/src/transport/session-message-handler.ts',
