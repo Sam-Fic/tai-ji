@@ -106,7 +106,7 @@ import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../
 // import.meta.url 失效（架构约定 #12），check_runtime_meta_url.py 只扫 src 不拦测试。
 const EXTENSION_PATH = fileURLToPath(new URL('../../../../../extensions/universal/session-manager', import.meta.url))
 /** card-09-2 目标侧内部命令桥扩展（注册 /__taiji_cross_session_send__ + custom_message 落盘） */
-const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-internals', import.meta.url))
+const HOST_INTERNALS_PATH = fileURLToPath(new URL('../../../../../extensions/taiji/host-bridge/src/internals/index.ts', import.meta.url))
 /** 单步等待上限（任务护栏：真 LLM 层每步最多 60s） */
 const STEP_TIMEOUT_MS = 60_000
 /** mock 层固定父 session id（无真 pi get_state；归属校验与断言以它为权威源） */

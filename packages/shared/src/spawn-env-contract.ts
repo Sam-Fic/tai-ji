@@ -182,7 +182,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
       + 'plugin-host.ts pluginHostPiAgentDirEnv（fork 与 Worker 两宿主，值经 shared '
       + 'getPiAgentDir() 现算，extras/spread 后置覆盖 ambient 值）',
     piConsumerAnchors: [
-      'extensions/taiji/system-prompt/src/index.ts:77（process.env.PI_CODING_AGENT_DIR 直读，上推两级同源推导 dataDir）',
+      'extensions/taiji/host-bridge/src/system-prompt/index.ts:77（process.env.PI_CODING_AGENT_DIR 直读，上推两级同源推导 dataDir）',
       '全 extensions 面经 pi 导出的 getAgentDir() 间接消费（如 llm-shared/src/config.ts:8 注释点名禁止自实现路径推导，须尊重 PI_CODING_AGENT_DIR）',
       'pi-subagent-cli engine-query.ts resolvePiAgentDir（引擎查询范围数据目录）',
     ],
@@ -205,7 +205,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     name: 'TAIJI_GLOBAL_AGENTS_DIR',
     injectionPath: 'B3 白名单放行（裸 TAIJI_ 前缀）',
     piConsumerAnchors: [
-      'extensions/taiji/system-prompt/src/index.ts:91（resolveGlobalAgentsDir 全局 agents 目录 override）',
+      'extensions/taiji/host-bridge/src/system-prompt/index.ts:91（resolveGlobalAgentsDir 全局 agents 目录 override）',
     ],
   },
   {
@@ -235,7 +235,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
   {
     // F1b（设计 `mode-system-composer-density` §7.5 E4 的 trace 披露面）：
     // 模式定义不可得、本次回落 builtin:full 启动的事实（原悬空 id + 回落目标），随 spawn
-    // 出站 env 传到 pi 子进程，由 @zhushanwen/pi-system-prompt-trace 写入
+    // 出站 env 传到 pi 子进程，由 @zhushanwen/pi-host-bridge（trace 子开关）写入
     // `taiji:system-prompt` entry 的 presetFallback 字段。非回落路径写空串显式清除
     // （防白名单继承的父 env 陈旧值造成假披露）。
     name: `${PRESET_FALLBACK_ENV_KEYS.FROM} / ${PRESET_FALLBACK_ENV_KEYS.TO}`,
@@ -244,7 +244,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
       + 'ProcessManager.createSession → rpc-client start → buildPiOutboundEnv → buildOutboundChildEnv）；'
       + '名 SSOT = shared constants.ts PRESET_FALLBACK_ENV_KEYS（extension 侧按字面量镜像）',
     piConsumerAnchors: [
-      'extensions/taiji/system-prompt-trace/src/index.ts:readPresetFallbackFromEnv 读 process.env'
+      'extensions/taiji/host-bridge/src/trace/index.ts:readPresetFallbackFromEnv 读 process.env'
       + '（经 TraceEnv.getPresetFallback DI 进 trace.ts，回落时写入 entry.presetFallback）',
     ],
   },

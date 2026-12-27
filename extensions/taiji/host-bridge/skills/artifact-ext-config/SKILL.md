@@ -1,11 +1,11 @@
 ---
 name: artifact-ext-config
-description: "使用或排查 @zhushanwen/pi-artifact（四个 artifact_* deferred 工具：register / present / comments_list / comment_respond）时加载。含 select 通道挂起语义（无墙钟超时、不重试）、comment_respond 为 applying 态唯一出口、宿主检测（isTaijiGuiHost 不满足时的恢复动作）、artifacts 树与 manifest sidecar 布局、错误码与排障入口。触发词：artifact、artifact_register、artifact_present、artifact_comments_list、artifact_comment_respond、产物登记、产物展示、评论线程、applying、thread_not_found、ambiguous_thread、manifest_invalid、artifact 排障。"
+description: "使用或排查 @zhushanwen/pi-host-bridge（artifact 子开关）（四个 artifact_* deferred 工具：register / present / comments_list / comment_respond）时加载。含 select 通道挂起语义（无墙钟超时、不重试）、comment_respond 为 applying 态唯一出口、宿主检测（isTaijiGuiHost 不满足时的恢复动作）、artifacts 树与 manifest sidecar 布局、错误码与排障入口。触发词：artifact、artifact_register、artifact_present、artifact_comments_list、artifact_comment_respond、产物登记、产物展示、评论线程、applying、thread_not_found、ambiguous_thread、manifest_invalid、artifact 排障。"
 ---
 
 # artifact 产物工具使用与排障指南
 
-> @zhushanwen/pi-artifact：artifact 工具面。四个 `artifact_*` 工具（全部 deferred，需先 `tool_search` 检索激活）：`artifact_register`（登记产物）、`artifact_present`（在 taiji 评审台展示）、`artifact_comments_list`（列出待响应评论线程）、`artifact_comment_respond`（响应评论线程）。
+> @zhushanwen/pi-host-bridge（artifact 子开关）：artifact 工具面。四个 `artifact_*` 工具（全部 deferred，需先 `tool_search` 检索激活）：`artifact_register`（登记产物）、`artifact_present`（在 taiji 评审台展示）、`artifact_comments_list`（列出待响应评论线程）、`artifact_comment_respond`（响应评论线程）。
 
 **本扩展无磁盘配置文件**——没有 `<agentDir>/config/artifact-ext-config.json`，行为不可经文件配置。它的「配置面」就是宿主注入的环境变量（见排障节）；不要去找或创建配置 JSON。
 

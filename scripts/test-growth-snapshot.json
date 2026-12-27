@@ -133,30 +133,6 @@
       },
       "measuredAt": "2026-12-08T01:23:32.225Z"
     },
-    "extensions/taiji/host-internals": {
-      "files": 3,
-      "cpuSeconds": {
-        "median": 1.53,
-        "range": 0.11
-      },
-      "measuredAt": "2026-12-08T01:23:41.951Z"
-    },
-    "extensions/taiji/system-prompt": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 0.815,
-        "range": 0.02
-      },
-      "measuredAt": "2026-12-08T01:23:48.355Z"
-    },
-    "extensions/taiji/system-prompt-trace": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 1.16,
-        "range": 0.06
-      },
-      "measuredAt": "2026-12-08T01:23:57.426Z"
-    },
     "extensions/universal/ask-user": {
       "files": 17,
       "cpuSeconds": {
@@ -412,14 +388,6 @@
         "range": 0
       },
       "measuredAt": "2026-12-09T02:18:27.200Z"
-    },
-    "extensions/taiji/artifact": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 1.13,
-        "range": 0
-      },
-      "measuredAt": "2026-12-26T06:48:11.835Z"
     }
   }
 }

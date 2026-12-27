@@ -1231,7 +1231,7 @@ export default {
     defaultOn: 'Default On',
     defaultOff: 'Default Off',
     noExtensions: 'No extensions',
-    builtinExtensionHint: "Note: 2 built-in extensions ({'@'}zhushanwen/pi-host-internals / {'@'}zhushanwen/pi-system-prompt) are always loaded and not affected by extension policies.",
+    builtinExtensionHint: "Note: the built-in extension ({'@'}zhushanwen/pi-host-bridge) is always loaded and not affected by extension policies.",
     summaryAll: 'All available',
     summaryNone: 'All disabled',
     summaryAllowlist: 'Allowlist {count} item(s)',

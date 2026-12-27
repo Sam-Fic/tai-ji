@@ -8,10 +8,22 @@
     "skipLibCheck": true,
     "allowImportingTsExtensions": true,
     "isolatedModules": true,
-    "lib": ["ES2022"],
-    "types": ["node", "vitest/globals"],
+    "lib": [
+      "ES2022"
+    ],
+    "types": [
+      "node",
+      "vitest/globals"
+    ],
     "noEmit": true
   },
-  "include": ["."],
-  "exclude": ["node_modules", "**/__tests__", "vitest.config.ts"]
+  "include": [
+    "."
+  ],
+  "exclude": [
+    "node_modules",
+    "**/__tests__",
+    "vitest.config.ts",
+    "probes"
+  ]
 }

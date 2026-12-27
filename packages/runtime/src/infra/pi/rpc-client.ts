@@ -163,7 +163,7 @@ const STDERR_CRASH_MAX_BYTES = 1_000_000
 /** 错误消息 / exitCallback 载荷里的 stderr 尾部行数（展示路径，D4 后语义不变） */
 const STDERR_TAIL_LINES = 10
 const HOLDER_LOG_DATE_LENGTH = 10
-/** card-09-2 内部命令名（写侧注册在 extensions/taiji/host-internals；此处只读探测）。 */
+/** card-09-2 内部命令名（写侧注册在 extensions/taiji/host-bridge/src/internals；此处只读探测）。 */
 const CROSS_SESSION_SEND_COMMAND = '__taiji_cross_session_send__'
 
 /** pi stdout 行分帧等场景的未知值 → 字符串数组归一（非数组 / 非字符串元素一律丢弃）。 */

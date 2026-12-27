@@ -26,7 +26,9 @@
       "packages/shared/src/plugin-view-scope.ts"
     ],
     "extensions": [
-      "extensions/taiji/host-internals/**"
+      "extensions/taiji/host-bridge/src/internals/**",
+      "extensions/taiji/host-bridge/src/system-prompt/**",
+      "extensions/taiji/host-bridge/src/trace/**"
     ],
     "renderer": [
       "packages/renderer/src/lib/content-slots.ts"
@@ -36,9 +38,9 @@
     ]
   },
   "tests": [
-    "extensions/taiji/host-internals/src/__tests__/agent-ext.test.ts",
-    "extensions/taiji/host-internals/src/__tests__/host-commands.test.ts",
-    "extensions/taiji/host-internals/src/__tests__/marker-context-filter.test.ts",
+    "extensions/taiji/host-bridge/src/internals/__tests__/agent-ext.test.ts",
+    "extensions/taiji/host-bridge/src/internals/__tests__/host-commands.test.ts",
+    "extensions/taiji/host-bridge/src/internals/__tests__/marker-context-filter.test.ts",
     "packages/renderer/src/__tests__/composables/useExtensionHostBridge-plugin-replay.test.ts",
     "packages/runtime/src/infra/installers/__tests__/npm-installer.part2.real.test.ts",
     "packages/runtime/src/infra/installers/__tests__/npm-installer.real.test.ts",

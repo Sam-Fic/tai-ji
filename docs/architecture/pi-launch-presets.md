@@ -52,7 +52,7 @@ export const BUILTIN_TOOLS = ['read', 'write', 'bash', 'edit', 'grep', 'find', '
 // 迁移（2026-08）删除。现行 builtin 扩展 = @zhushanwen/pi-* npm 包，清单 SSOT =
 // packages/shared/src/mandatory-extensions.json（tier: infrastructure / feature 两级），
 // 打包经 scripts/bundle-extensions.mjs staging 到 apps/electron/resources/extensions/。
-// infrastructure 级（pi-system-prompt / pi-host-internals 等）不受
+// infrastructure 级（pi-host-bridge（system-prompt / internals）等）不受
 // extensionMode 影响；feature 级（pi-goal / pi-notify 等）与用户扩展同受筛选——见 §2.3。
 
 /** Pi 启动参数预设 */
@@ -260,8 +260,8 @@ rpc-client.ts:128 当前**硬编码** `--no-extensions --approve`，所有 exten
 > **[产品决策，已确认；机制已随 builtin→npm 迁移演进（2026-08）]** 设计期为「3 个 builtin 文件型 extension（`taiji-extension.js` / `taiji-system-prompt-extension.js` / `taiji-client-msg-id-mapper.js`）永远注入，不受任何 `extensionMode` 影响」。现行形态：builtin 扩展 = `@zhushanwen/pi-*` npm 包（清单 SSOT = `packages/shared/src/mandatory-extensions.json`，tier 两级），「永远注入」语义收窄到 **infrastructure 级**——feature 级 builtin 与用户扩展同受 preset 筛选与禁用。
 
 **现行理由（按原文件型三件套的继承者）**：
-- `@zhushanwen/pi-system-prompt`（infrastructure）实现「系统提示词追加注入 + 全局 AGENTS.md 注入」，屏蔽它整个系统提示词机制失效
-- `@zhushanwen/pi-host-internals`（infrastructure）提供 session 树导航内部命令与 msg id 映射，屏蔽后者会导致前端消息路由错乱
+- `@zhushanwen/pi-host-bridge`（infrastructure）的 system-prompt 子模块实现「系统提示词追加注入 + 全局 AGENTS.md 注入」，屏蔽它整个系统提示词机制失效
+- `@zhushanwen/pi-host-bridge`（infrastructure）的 internals 子模块提供 session 树导航内部命令与 msg id 映射，屏蔽后者会导致前端消息路由错乱
 
 **现行实现**（设计期的 `getBuiltinExtensionPaths()` + 手工前置注入链路已删，builtin 与用户扩展统一走同一发现/过滤管线）：
 
@@ -334,7 +334,7 @@ prompt?: {
 | 段 | pi flag | 取值优先级 |
 |---|---|---|
 | `replace` | `--system-prompt <text>` | **模式 replace（启用且非空）> 全局替换 > pi 默认** |
-| `append` | `--append-system-prompt <text>` | **模式 append（启用且非空）> 不传**（全局追加由 `@zhushanwen/pi-system-prompt` 扩展独立处理，两者共存不互斥） |
+| `append` | `--append-system-prompt <text>` | **模式 append（启用且非空）> 不传**（全局追加由 `@zhushanwen/pi-host-bridge`（system-prompt 子模块）独立处理，两者共存不互斥） |
 
 取值集中在 `resolveEffectiveSystemPrompt` / `resolveAppendSystemPrompt`（`packages/runtime/src/services/session/launch-params.ts`），create / restoreSession / forkSession 三处 spawn 共用（避免一处改了另两处漏）。argv 拼装在 `packages/pi-rpc/src/spawn-args.ts`；内联值统一**前置一个 `\n`**（`toInlinePromptValue`）——pi 对两个 flag 的值先 `existsSync(值)`（基准 = 会话 cwd），命中即把该文件内容当提示词；含换行的值不可能命中真实路径，从而构造性区分「字面文本」与「文件路径」（否则用户文案恰为项目内文件名如 `AGENTS.md` 时会被静默替换成文件内容）。该前缀覆盖两条通道 × 两条来路（模式值 / 全局值），不会漏加。
 

@@ -2730,7 +2730,7 @@ export interface SessionSetProjectMutationReply {
 /**
  * `__taiji_nav__` internal command 名（消息撤回设计 D1 信令通道）：runtime 编排经
  * sendSystemCommand 直连 `client.prompt('/__taiji_nav__ <entryId>')` 触发 pi
- * navigateTree；注册方 = extensions/taiji/host-internals（mandatory infrastructure，不可禁）。
+ * navigateTree；注册方 = extensions/taiji/host-bridge（internals 子模块）（mandatory infrastructure，不可禁）。
  * `__` 前缀经 internal-command-filter 过滤，不出现在用户 slash 浮层；command 不进模型、
  * 无 turn（P2 前提），故不走用户消息链路（不经 hook / 不经内核）。
  */

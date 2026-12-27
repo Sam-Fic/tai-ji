@@ -8,7 +8,7 @@ import {
   ARTIFACT_TARGETS,
   PROVIDER_IDS,
 } from '@zhushanwen/extension-protocol'
-import artifactExtension from '../../index.js'
+import artifactExtension from '../index.js'
 
 interface RegisteredTool { // oe-exempt:20261223:test:测试夹具接口（单文件局部 mock 形状契约）
   name: string

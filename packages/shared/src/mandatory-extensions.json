@@ -57,19 +57,21 @@
     "tier": "feature"
   },
   {
-    "name": "@zhushanwen/pi-host-internals",
-    "description": "Internal host protocol facilities: host commands (system prompt fetch, session tree nav for message revoke) and client UUID ↔ user entry ID mapping",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-system-prompt",
-    "description": "System prompt injection extension",
-    "tier": "infrastructure"
-  },
-  {
-    "name": "@zhushanwen/pi-system-prompt-trace",
-    "description": "System prompt trace: append taiji:system-prompt entries when the effective system prompt is established or changes",
-    "tier": "feature"
+    "name": "@zhushanwen/pi-host-bridge",
+    "description": "taiji host bridge: internal host commands, system prompt injection, system prompt trace and artifact tool facade",
+    "tier": "infrastructure",
+    "features": [
+      {
+        "id": "trace",
+        "label": "System prompt trace",
+        "default": true
+      },
+      {
+        "id": "artifact",
+        "label": "Artifact tools",
+        "default": true
+      }
+    ]
   },
   {
     "name": "@zhushanwen/pi-smart-context",
@@ -109,11 +111,6 @@
   {
     "name": "@zhushanwen/pi-provider-aggregation",
     "description": "Model aggregation routing: one virtual model backed by multiple provider endpoints, routed per request by time-window / quota / retry rules",
-    "tier": "feature"
-  },
-  {
-    "name": "@zhushanwen/pi-artifact",
-    "description": "Artifact tools: register / present / comments_list / comment_respond via the ARTIFACT_MARKER channel",
     "tier": "feature"
   }
 ]

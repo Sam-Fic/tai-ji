@@ -180,30 +180,6 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/taiji/host-internals",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/taiji/system-prompt",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/taiji/system-prompt-trace",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "extensions/universal/ask-user",
         "metric": "cpu-seconds",
         "tier": "coverage",

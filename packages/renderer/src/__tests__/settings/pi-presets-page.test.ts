@@ -352,6 +352,6 @@ describe('PiPresetsPage 内置扩展提示', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('2 个内置扩展')
-    expect(wrapper.text()).toContain('@zhushanwen/pi-host-internals')
+    expect(wrapper.text()).toContain('@zhushanwen/pi-host-bridge')
   })
 })

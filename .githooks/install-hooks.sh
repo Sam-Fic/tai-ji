@@ -2208,7 +2208,7 @@ fi
 # 与 thinking 档位检查同型（读双侧源文件字面量对拍），触发范围：检查脚本自身 /
 # system-prompt 源 / 渲染净化源（文件被删除也必须触发，脚本对文件缺失自带 fail 分支）。
 # 不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
-if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-capability-allowlist-sync\.mjs$|^extensions/taiji/system-prompt/src/index\.ts$|^packages/ui/src/features/chat/markdown-sanitize\.ts$"; then
+if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-capability-allowlist-sync\.mjs$|^extensions/taiji/host-bridge/src/system-prompt/index\.ts$|^packages/ui/src/features/chat/markdown-sanitize\.ts$"; then
     echo -e "${BLUE}[INFO] capability 清单/渲染白名单文件有变更，运行清单对拍检查...${NC}"
     if [ ! -f "scripts/check-capability-allowlist-sync.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-capability-allowlist-sync.mjs（D1 对拍机器检查交付物缺失）${NC}"
@@ -2238,7 +2238,7 @@ fi
 # remote-retry-rules 写侧 / pi-subagent-cli 引擎读侧 / llm-shared config /
 # retry-rules package.json）——对拍源文件被删除也必须触发，脚本对文件缺失自带
 # fail 分支。不设独立 SKIP_* 开关（R1 后惯例，总开关 SKIP_ALL_CHECKS 兜底）。
-if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-artifact-dir-formula-sync\.mjs$|^packages/shared/src/paths\.ts$|^packages/shared/src/session-store-paths\.ts$|^extensions/taiji/system-prompt/src/index\.ts$|^packages/runtime/src/infra/pi/pi-paths\.ts$|^extensions/universal/base-tool-enhance/src/background/registry\.ts$|^extensions/universal/session-reader/src/tool-handler\.ts$|^extensions/universal/session-reader/src/discovery/roots\.ts$|^extensions/universal/session-reader/src/discovery/archive-ledger\.ts$|^packages/runtime/src/services/archive/archive-paths\.ts$|^packages/shared/src/archive\.ts$|^packages/renderer/src/components/archive/agent-reference-format\.ts$|^packages/runtime/src/services/remote-config/remote-retry-rules\.ts$|^packages/pi-subagent-cli/src/retry-rules-classification\.ts$|^extensions/shared/ext-kit/src/config/config\.ts$|^extensions/universal/retry-rules/package\.json$"; then
+if echo "$PI_SYNC_TRIGGER_FILES" | grep -qE "^scripts/check-artifact-dir-formula-sync\.mjs$|^packages/shared/src/paths\.ts$|^packages/shared/src/session-store-paths\.ts$|^extensions/taiji/host-bridge/src/system-prompt/index\.ts$|^packages/runtime/src/infra/pi/pi-paths\.ts$|^extensions/universal/base-tool-enhance/src/background/registry\.ts$|^extensions/universal/session-reader/src/tool-handler\.ts$|^extensions/universal/session-reader/src/discovery/roots\.ts$|^extensions/universal/session-reader/src/discovery/archive-ledger\.ts$|^packages/runtime/src/services/archive/archive-paths\.ts$|^packages/shared/src/archive\.ts$|^packages/renderer/src/components/archive/agent-reference-format\.ts$|^packages/runtime/src/services/remote-config/remote-retry-rules\.ts$|^packages/pi-subagent-cli/src/retry-rules-classification\.ts$|^extensions/shared/ext-kit/src/config/config\.ts$|^extensions/universal/retry-rules/package\.json$"; then
     echo -e "${BLUE}[INFO] 产物目录公式文件有变更，运行公式对拍检查...${NC}"
     if [ ! -f "scripts/check-artifact-dir-formula-sync.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-artifact-dir-formula-sync.mjs（D7 对拍机器检查交付物缺失）${NC}"
@@ -3437,9 +3437,9 @@ fi
 #   staged 命中任一登记定义文件或检查脚本自身时触发：
 #   scripts/check-cross-process-literals.mjs —— 断言六组跨进程契约串的全部
 #   生产定义点同串：'<!--taiji:msg:'（shared message-identity 单源 ×
-#   host-internals 扩展 marker-context-filter 与 provider-aggregation quota-watch
+#   host-bridge internals 扩展 marker-context-filter 与 provider-aggregation quota-watch
 #   command 两处窄镜像）与 'taiji:revoked' /
-#   'taiji:edited'（revoke-orchestrator 或 shared/protocol.ts × host-internals 扩展的
+#   'taiji:edited'（revoke-orchestrator 或 shared/protocol.ts × host-bridge internals 扩展的
 #   host-commands 模块）；
 #   'taiji' / 'in-flight' / 'reverted-to:'（remote-access /health 自报 app 标识
 #   与换绑 ack detail 机器标记）值已收 shared/remote-link.ts 常量，按定义点
@@ -3454,9 +3454,9 @@ fi
 #   总开关 SKIP_ALL_CHECKS 兜底）。
 # ============================================================================
 
-CROSS_PROC_LIT_PATHS="packages/shared/src/message-identity.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-internals/src/host-commands.ts extensions/taiji/host-internals/src/marker-context-filter.ts extensions/universal/provider-aggregation/src/quota-watch/command.ts scripts/check-cross-process-literals.mjs"
+CROSS_PROC_LIT_PATHS="packages/shared/src/message-identity.ts packages/runtime/src/services/session/revoke-orchestrator.ts packages/shared/src/protocol.ts packages/shared/src/remote-link.ts extensions/taiji/host-bridge/src/internals/host-commands.ts extensions/taiji/host-bridge/src/internals/marker-context-filter.ts extensions/universal/provider-aggregation/src/quota-watch/command.ts scripts/check-cross-process-literals.mjs"
 CROSS_PROC_LIT_STAGED=$(git diff --cached --name-only -- $CROSS_PROC_LIT_PATHS)
-if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/shared/src/message-identity\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-internals/src/host-commands\.ts$|^extensions/taiji/host-internals/src/marker-context-filter\.ts$|^extensions/universal/provider-aggregation/src/quota-watch/command\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
+if echo "$CROSS_PROC_LIT_STAGED" | grep -qE "^packages/shared/src/message-identity\.ts$|^packages/runtime/src/services/session/revoke-orchestrator\.ts$|^packages/shared/src/protocol\.ts$|^packages/shared/src/remote-link\.ts$|^extensions/taiji/host-bridge/src/internals/host-commands\.ts$|^extensions/taiji/host-bridge/src/internals/marker-context-filter\.ts$|^extensions/universal/provider-aggregation/src/quota-watch/command\.ts$|^scripts/check-cross-process-literals\.mjs$"; then
     print_section "[跨进程契约字面量对账]"
     if [ ! -f "scripts/check-cross-process-literals.mjs" ]; then
         echo -e "${RED}[ERROR] 找不到 scripts/check-cross-process-literals.mjs（检查脚本被删除）${NC}"

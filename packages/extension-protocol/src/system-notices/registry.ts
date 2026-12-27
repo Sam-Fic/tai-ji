@@ -513,7 +513,7 @@ export const SYSTEM_NOTICES = [
     display: false,
     body: 'payload',
     dedupe: 'none',
-    owner: '@zhushanwen/pi-system-prompt-trace',
+    owner: '@zhushanwen/pi-host-bridge',
     trigger: 'system prompt 变更留痕',
   },
   {

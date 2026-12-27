@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import registerExtension from '../../src/index.ts'
+import registerExtension from '../../src/internals/index.ts'
 
 // severity 1 断言化探针（E2E-CHATLOG-12）：输入钩子剥多标记（伪造标记不命中、末个真标记
 // 取胜），U1 恢复写入后 clientUuid 以 `taiji.client-msg-id` custom entry 承载（不再写消息体

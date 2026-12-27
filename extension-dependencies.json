@@ -174,40 +174,18 @@
       ]
     },
     {
-      "name": "@zhushanwen/pi-system-prompt",
-      "directory": "extensions/taiji/system-prompt",
+      "name": "@zhushanwen/pi-host-bridge",
+      "directory": "extensions/taiji/host-bridge",
       "dependsOn": [
         {
           "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
-          "reason": "代码层静态 import getLogger（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-host-internals",
-      "directory": "extensions/taiji/host-internals",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "package.json 依赖声明暂留：原强依赖载体（消息身份映射模块，import getLogger）已随身份链收敛删除，本包源码现零 import getLogger——声明清理归 host-internals 身份节点收尾，届时本登记条目随声明同步删除"
+          "reason": "代码层静态 import：logger 的 getLogger/setPiHandle（src/artifact/index.ts、src/system-prompt/index.ts、src/trace/index.ts top-level import）、config 的 isFeatureEnabled（根 index.ts 子开关读取）、guards 的 isRecord（src/trace/types.ts、src/trace/baseline.ts）与 isTaijiGuiHost（src/artifact/index.ts）——缺失时模块加载即抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/extension-protocol",
           "type": "package",
-          "reason": "代码层静态 import SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE 与 assertCrossSessionSendDetails（src/host-commands.ts top-level import），缺失时模块加载与 esbuild 打包即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-system-prompt-trace",
-      "directory": "extensions/taiji/system-prompt-trace",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import isRecord（src/types.ts、src/baseline.ts top-level import，ext-simplify-18 D2 采用批），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import setPiHandle（src/index.ts）与 getLogger（src/trace.ts）（ top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import ARTIFACT_MARKER/callMarkerRpc 与 marker 守卫（src/artifact/index.ts）以及 SESSION_MANAGER_CROSS_SEND_CUSTOM_TYPE / assertCrossSessionSendDetails（src/internals/host-commands.ts，含 ./contracts 子路径），缺失时模块加载与 esbuild 打包即抛 Cannot find module，是强依赖"
         }
       ]
     },
@@ -376,22 +354,6 @@
           "package": "@zhushanwen/pi-ext-kit",
           "type": "package",
           "reason": "代码层静态 import loadConfig（src/config.ts:24 读 retry-rules-ext-config.json，llm-shared getConfigPath 推导 + mtime 热重载契约）；代码层静态 import getLogger/setPiHandle（src/index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        }
-      ]
-    },
-    {
-      "name": "@zhushanwen/pi-artifact",
-      "directory": "extensions/taiji/artifact",
-      "dependsOn": [
-        {
-          "package": "@zhushanwen/pi-ext-kit",
-          "type": "package",
-          "reason": "代码层静态 import getLogger/setPiHandle（index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖；代码层静态 import isTaijiGuiHost（index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
-        },
-        {
-          "package": "@zhushanwen/extension-protocol",
-          "type": "package",
-          "reason": "代码层静态 import ARTIFACT_MARKER/callMarkerRpc 与 marker 守卫（index.ts top-level import），缺失时模块加载即抛 Cannot find module，是强依赖"
         }
       ]
     },

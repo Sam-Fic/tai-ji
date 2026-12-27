@@ -260,7 +260,7 @@ def check_env_literal_mirrors() -> list[str]:
         re.sub(r'/\*.*?\*/', '', ssot_text, flags=re.DOTALL),
         re.DOTALL,
     )
-    trace_types = PROJECT_ROOT / 'extensions/taiji/system-prompt-trace/src/types.ts'
+    trace_types = PROJECT_ROOT / 'extensions/taiji/host-bridge/src/trace/types.ts'
     if m_preset is None:
         errors.append('[ERROR] SSOT 未定义 PRESET_FALLBACK_ENV_KEYS，规则 3 A8 无法锚定')
     elif trace_types.exists():

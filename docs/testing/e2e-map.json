@@ -1952,9 +1952,9 @@
       "trigger": "on-diff",
       "serial": false,
       "run": "node scripts/check-capability-allowlist-sync.mjs",
-      "owner": "extensions/taiji/system-prompt",
+      "owner": "extensions/taiji/host-bridge",
       "authority": "scripts/check-capability-allowlist-sync.mjs",
-      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（触发范围 = 本脚本自身 + extensions/taiji/system-prompt/src/index.ts + packages/renderer/src/composables/logic/markdown-sanitize.ts，见 .githooks/install-hooks.sh 同名段；看护对象是两清单载体文件而非本脚本；退出码契约 0=一致 / 非 0=漂移或输入故障）；本表 run = 自含冒烟（与 pre-commit 同一命令）；纯函数自检（--self-test）与检查非恒绿证明（清单多出/缺失 + 文件缺失各一例红）由 scripts/__tests__/check-capability-allowlist-sync.test.mjs 回归测试覆盖（同处登记 scope）。新清单成员在常量登记表登记并同步触发范围 pathspec；无独立约束/ADR 登记，设计决策（清单以结构化常量承载 + 文案由常量渲染 + 双侧字面量对拍而非 import）记录在脚本头注释块与设计文档 §6.1 D1，故 authority 自指呈报骨架（✓/✗ 行 + 失败旗标 + 集合对拍呈报 + 汇总出口）与 tmp-mirror 装置共享于 scripts/lib/guard-report.mjs + scripts/__tests__/helpers/guard-mirror.mjs（同处登记，检查与单测经相对 import 消费）。"
+      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（触发范围 = 本脚本自身 + extensions/taiji/host-bridge/src/system-prompt/index.ts + packages/renderer/src/composables/logic/markdown-sanitize.ts，见 .githooks/install-hooks.sh 同名段；看护对象是两清单载体文件而非本脚本；退出码契约 0=一致 / 非 0=漂移或输入故障）；本表 run = 自含冒烟（与 pre-commit 同一命令）；纯函数自检（--self-test）与检查非恒绿证明（清单多出/缺失 + 文件缺失各一例红）由 scripts/__tests__/check-capability-allowlist-sync.test.mjs 回归测试覆盖（同处登记 scope）。新清单成员在常量登记表登记并同步触发范围 pathspec；无独立约束/ADR 登记，设计决策（清单以结构化常量承载 + 文案由常量渲染 + 双侧字面量对拍而非 import）记录在脚本头注释块与设计文档 §6.1 D1，故 authority 自指呈报骨架（✓/✗ 行 + 失败旗标 + 集合对拍呈报 + 汇总出口）与 tmp-mirror 装置共享于 scripts/lib/guard-report.mjs + scripts/__tests__/helpers/guard-mirror.mjs（同处登记，检查与单测经相对 import 消费）。"
     },
     {
       "id": "E2E-ARTDIR-01",
@@ -1977,7 +1977,7 @@
       "run": "node scripts/check-artifact-dir-formula-sync.mjs",
       "owner": "packages/runtime",
       "authority": "scripts/check-artifact-dir-formula-sync.mjs",
-      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（触发范围 = 本脚本自身 + packages/shared/src/paths.ts + extensions/taiji/system-prompt/src/index.ts，见 .githooks/install-hooks.sh 同名段；看护对象是两侧公式载体文件而非本脚本；退出码契约 0=一致 / 非 0=漂移或输入故障）；本表 run = 自含冒烟（与 pre-commit 同一命令，均为不带 --self-test 的常规校验）；三条比较的非恒绿证明（段名漂移/正则漂移/镜像旁路字面量/文件缺失各一例红）由 scripts/__tests__/check-artifact-dir-formula-sync.test.mjs 回归测试覆盖（同处登记 scope）。公式段名/校验正则变更须双侧同步并同步触发范围；无独立约束/ADR 登记，设计决策（为何镜像而非 import：extensions 包边界 + shared getDataDir 对打包态 pi 进程 throw）记录在脚本头注释块与设计文档 §6.7 D7，故 authority 自指呈报骨架（✓/✗ 行 + 失败旗标 + 集合对拍呈报 + 汇总出口）与 tmp-mirror 装置共享于 scripts/lib/guard-report.mjs + scripts/__tests__/helpers/guard-mirror.mjs（同处登记，检查与单测经相对 import 消费）。"
+      "note": "R2 态：真实运行形态 = pre-commit 按路径触发（触发范围 = 本脚本自身 + packages/shared/src/paths.ts + extensions/taiji/host-bridge/src/system-prompt/index.ts，见 .githooks/install-hooks.sh 同名段；看护对象是两侧公式载体文件而非本脚本；退出码契约 0=一致 / 非 0=漂移或输入故障）；本表 run = 自含冒烟（与 pre-commit 同一命令，均为不带 --self-test 的常规校验）；三条比较的非恒绿证明（段名漂移/正则漂移/镜像旁路字面量/文件缺失各一例红）由 scripts/__tests__/check-artifact-dir-formula-sync.test.mjs 回归测试覆盖（同处登记 scope）。公式段名/校验正则变更须双侧同步并同步触发范围；无独立约束/ADR 登记，设计决策（为何镜像而非 import：extensions 包边界 + shared getDataDir 对打包态 pi 进程 throw）记录在脚本头注释块与设计文档 §6.7 D7，故 authority 自指呈报骨架（✓/✗ 行 + 失败旗标 + 集合对拍呈报 + 汇总出口）与 tmp-mirror 装置共享于 scripts/lib/guard-report.mjs + scripts/__tests__/helpers/guard-mirror.mjs（同处登记，检查与单测经相对 import 消费）。"
     },
     {
       "id": "E2E-PISYNC-01",
@@ -8259,7 +8259,7 @@
       "id": "E2E-CHATLOG-06",
       "summary": "chat-log 身份链真机核验（消息域两态口径）：faux 一轮含 toolUse + text 的回合（composer 真实路径下发带哨兵 prompt，runtime 出站文本尾附单形态 marker）→ pi 会话文件 user entry 文本尾含 marker，UI 用户气泡 key = marker 提取 messageId 且与 pi 会话文件 user entry 对齐；每个 assistant message_end 记录键 = marker 提取；分区内键唯一；pi 文件零 taiji.client-msg-id / 零 taiji:assistant-entry-id custom entry（身份唯一载体 = 文本尾 marker；真 Electron + 真 pi + faux LLM 零 token）",
       "scope": [
-        "extensions/taiji/host-internals/src/**",
+        "extensions/taiji/host-bridge/src/internals/**",
         "packages/core/src/**",
         "packages/runtime/src/**",
         "packages/shared/src/**",
@@ -8280,7 +8280,7 @@
         "skipReason": "真 Electron 窗口 + 真 pi 子进程 + faux 装配：需桌面环境与按 worktree 名派生的空闲端口段，CI ubuntu 无图形会话；归 R2 按改动范围触发"
       },
       "run": "node e2e/chat-log/identity-bind.mjs --repo . --artifacts-dir .run/chat-log-artifacts/identity-bind",
-      "owner": "extensions/taiji/host-internals/src",
+      "owner": "extensions/taiji/host-bridge/src/internals",
       "authority": "docs/chat-log-filelog/acceptance.md",
       "note": "R2 态；资源 app-instance，与其它 chat-log 真机串行。F-I1 按 D-31 验证 live assistant key、live/reload user key = marker 提取 messageId、piEntryId 对齐、消息体零 taijiMsgId/taijiEntryId/taiji:assistant-entry-id、pi 文件零 custom entry 身份通道（含 taiji.client-msg-id 在内的历史通道不得复活）、乐观气泡恰一份与 Trace 可定位。会话激活按 sid。剧本实体住 .agents/skills/verify-taiji/scenarios/chat-log-identity-bind.mjs（未入 git），仓内文件是薄壳。"
     },
@@ -9940,7 +9940,7 @@
         "packages/core/src/domain/comment/**",
         "packages/renderer/src/composables/use-artifact-sync.ts",
         "packages/renderer/src/stores/artifact.ts",
-        "extensions/taiji/artifact/**",
+        "extensions/taiji/host-bridge/src/artifact/**",
         "scripts/check-artifact-contract.mjs",
         "scripts/gen-artifact-bridge.mjs",
         "scripts/__tests__/check-artifact-contract.test.mjs",
@@ -10263,16 +10263,12 @@
         "scripts/run-extensions-tests.mjs",
         "extensions/shared/ext-kit/package.json",
         "extensions/shared/ext-kit/vitest.config.ts",
-        "extensions/taiji/artifact/package.json",
-        "extensions/taiji/artifact/vitest.config.ts",
+        "extensions/taiji/host-bridge/package.json",
+        "extensions/taiji/host-bridge/vitest.config.ts",
         "extensions/taiji/canvas/package.json",
         "extensions/taiji/canvas/vitest.config.ts",
-        "extensions/taiji/host-internals/package.json",
-        "extensions/taiji/host-internals/vitest.config.ts",
-        "extensions/taiji/system-prompt/package.json",
-        "extensions/taiji/system-prompt/vitest.config.ts",
-        "extensions/taiji/system-prompt-trace/package.json",
-        "extensions/taiji/system-prompt-trace/vitest.config.ts",
+        "extensions/taiji/host-bridge/package.json",
+        "extensions/taiji/host-bridge/vitest.config.ts",
         "extensions/universal/ask-user/package.json",
         "extensions/universal/ask-user/vitest.config.ts",
         "extensions/universal/base-tool-enhance/package.json",

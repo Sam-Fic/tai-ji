@@ -14,9 +14,9 @@
     ]
   },
   "tests": [
-    "extensions/taiji/system-prompt-trace/src/__tests__/baseline-wiring-bundle.test.ts",
-    "extensions/taiji/system-prompt-trace/src/__tests__/trace.a11.test.ts",
-    "extensions/taiji/system-prompt/src/__tests__/system-prompt.test.ts",
+    "extensions/taiji/host-bridge/src/trace/__tests__/baseline-wiring-bundle.test.ts",
+    "extensions/taiji/host-bridge/src/trace/__tests__/trace.a11.test.ts",
+    "extensions/taiji/host-bridge/src/system-prompt/__tests__/system-prompt.test.ts",
     "extensions/universal/network-proxy/src/__tests__/dispatcher-construction.test.ts",
     "extensions/universal/network-proxy/src/__tests__/dispatcher.test.ts",
     "extensions/universal/network-proxy/src/__tests__/fetch-wrapper.test.ts",
@@ -329,8 +329,6 @@
     "retry-rules": "ext 5 件 + runtime remote-config/remote-retry-rules + shared retry-rules/llm-retry——LLM 重试规则功能域候选",
     "rename-session": "ext 6 件——会话重命名功能域候选",
     "structured-output": "ext 2 件",
-    "system-prompt-trace": "ext 4 件",
-    "system-prompt": "ext 1 件",
     "msg-id-mapper": "ext 1 件",
     "agent-ext": "ext 1 件",
     "migration": "runtime services/migration 4 件 + shared discovery-migrate（settings/provider 旧配置导入器横切，sharedBy 注记对侧域）"
