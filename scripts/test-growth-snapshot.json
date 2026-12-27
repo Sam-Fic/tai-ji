@@ -125,14 +125,6 @@
       },
       "measuredAt": "2026-12-10T16:19:30.790Z"
     },
-    "extensions/shared/delivery-port": {
-      "files": 5,
-      "cpuSeconds": {
-        "median": 1.76,
-        "range": 0.21
-      },
-      "measuredAt": "2026-12-08T01:22:33.217Z"
-    },
     "extensions/shared/exec-skills": {
       "files": 1,
       "cpuSeconds": {
@@ -212,14 +204,6 @@
         "range": 0.3
       },
       "measuredAt": "2026-12-08T01:25:02.207Z"
-    },
-    "extensions/universal/pending-notifications": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 2.945,
-        "range": 0.34
-      },
-      "measuredAt": "2026-12-08T01:25:13.636Z"
     },
     "extensions/universal/permission": {
       "files": 25,

@@ -31,7 +31,7 @@
  *    terminated 简报形态（无业务 details——「不谎报」既有裁决：收殓时点不存在时长/
  *    成败事实，且不存在可对齐的「主路径同一条通知」）。
  * 判据、幂等与 payload 分层的完整语义登记 = 设计文档 §3.3 D1/D2/D6/D7；判据骨架的
- * 跨域共享落点 = @zhushanwen/pi-delivery-port reconcile-judgement.ts（判据链收编
+ * 跨域共享落点 = @zhushanwen/pi-notify/delivery-port reconcile-judgement.ts（判据链收编
  * 单源；本域送达痕迹提取留 notify-reconcile-judgement.ts）。
  * killed 终态排除于候选（成因排除位——kill 发令方当次交互已同步获知，补投是重复
  * 刺激；kill 路径通知不入账的单点归属规则见 notify.ts 文件头）。
@@ -81,7 +81,7 @@ import {
 	scanPendingEntries,
 } from "@zhushanwen/extension-protocol";
 import { isPidAlive } from "@zhushanwen/extension-protocol/background-task";
-import { collectDeliveryLoggedIds, getDeliveryPort, isReconcileNotifyCandidate, readSessionFileEntries, type ReconcileNotifyFacts } from "@zhushanwen/pi-delivery-port";
+import { collectDeliveryLoggedIds, getDeliveryPort, isReconcileNotifyCandidate, readSessionFileEntries, type ReconcileNotifyFacts } from "@zhushanwen/pi-notify/delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
@@ -107,7 +107,7 @@ export interface ReconcilePi {
 }
 
 /**
- * port.deliver 的结构最小子集（与 @zhushanwen/pi-delivery-port 的
+ * port.deliver 的结构最小子集（与 @zhushanwen/pi-notify/delivery-port 的
  * DeliveryPortHandle.deliver 结构兼容——调用方传 getDeliveryPort()!.deliver 直接
  * 赋值合法；本模块不 import port 包运行时对象，缺省值单点在 reconcilePendingEntries
  * 参数缺省表达式）。
@@ -246,7 +246,7 @@ function settledPendingReason(
 	return "cancelled";
 }
 
-// readSessionFileEntries 已收编 @zhushanwen/pi-delivery-port 单源
+// readSessionFileEntries 已收编 @zhushanwen/pi-notify/delivery-port 单源
 // （delivery-log-read.ts，barrel import）——原 bash 域物理副本随判据链收编
 // 退役；容错口径（ENOENT 常态空 / 读错误 warn + [] / 脏行单行跳过）与退化语义
 // 登记见该函数头注与文件头「判据事实源磁盘化」段（PS-97）。
@@ -367,7 +367,7 @@ type ReapNotifyEnvelope = Parameters<ReconcileDeliver>[0];
 /**
  * 补投候选判据（D2 三重事实：终态 ∧ 送达痕迹未命中 ∧ 投递日志无该幂等键条目）。
  * 判据单一导出（RL12 行为锁：三个边沿入口对同一事实状态产出同一判定——判据本体
- * = @zhushanwen/pi-delivery-port reconcile-judgement.isReconcileNotifyCandidate
+ * = @zhushanwen/pi-notify/delivery-port reconcile-judgement.isReconcileNotifyCandidate
  * 骨架，本函数是 bash 域
  * registry 事实映射；delivered/deliveryLogged 缺省 = 空（只查 registry 侧事实），即
  * deliverReapNotifications ① 的预检短路形态，不另立第二套真值）。

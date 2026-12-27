@@ -2,13 +2,13 @@
 // （unified-delivery D3 裁决 1，现行登记处 = ADR-0074 与 docs/CONTEXT.md『统一投递』段）：collectDeliveredTaskIds 五形态（正常消息/fork 副本/
 // 缺 details 旧消息/非 bash 通知/killed 无痕迹任务）+ content 双落盘形态容错。
 // 原骨架段（collectDeliveryLoggedIds / isReconcileNotifyCandidate 真值）已随判据
-// 链收编迁 @zhushanwen/pi-delivery-port reconcile-judgement.test.ts；旧补投标记
+// 链收编迁 @zhushanwen/pi-notify/delivery-port reconcile-judgement.test.ts；旧补投标记
 // （background-bash:reconciled）随波 3 补投机制退役：防双投由 port 幂等
 // 接管，marker 判据/读写形态及其测试一并删除（反向锁见 pending-reconcile.test.ts
 // 「legacy reconciled marker present WITHOUT trace → still re-notified」用例）
 import { describe, expect, it } from "vitest";
 
-import { scanDeliveryLog } from "@zhushanwen/pi-delivery-port";
+import { scanDeliveryLog } from "@zhushanwen/pi-notify/delivery-port";
 
 import { BACKGROUND_BASH_CUSTOM_TYPE } from "../background/notify.ts";
 import { collectDeliveredTaskIds } from "../background/notify-reconcile-judgement.ts";
@@ -110,7 +110,7 @@ describe("collectDeliveredTaskIds: content落盘形态与脏数据容错", () =>
 });
 
 // ── 投递日志幂等键提取（collectDeliveryLoggedIds）与骨架真值
-//（isReconcileNotifyCandidate）已随判据链收编迁 @zhushanwen/pi-delivery-port
+//（isReconcileNotifyCandidate）已随判据链收编迁 @zhushanwen/pi-notify/delivery-port
 // reconcile-judgement.test.ts 单点锁定；deliveryLogOutboxEntry helper 保留——
 // 下方 RL2 compaction 上游行为守护段仍消费。──
 

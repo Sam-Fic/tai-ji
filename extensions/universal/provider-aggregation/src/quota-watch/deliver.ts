@@ -11,7 +11,7 @@
  */
 
 import { assertDetails, QuotaWatchFinishedContract } from '@zhushanwen/extension-protocol/contracts'
-import { getDeliveryPort } from '@zhushanwen/pi-delivery-port'
+import { getDeliveryPort } from '@zhushanwen/pi-notify/delivery-port'
 import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 import { QUOTA_WATCH_KEY_PREFIX } from './quota-watch-constants.ts'

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { SESSION_MANAGER_MARKER } from "@zhushanwen/extension-protocol";
 // logger mock helper 必须先于 extension-harness（其 import 链触发被 mock 模块加载）
 import { createLoggerModuleMock, getLoggerMock } from "./helpers/logger-mock.ts";
-import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-delivery-port";
+import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-notify/delivery-port";
 import {
 	flushMicrotasks,
 	makeRespondWatch,

@@ -2,7 +2,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 
-import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-delivery-port";
+import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-notify/delivery-port";
 
 const { loggerMock } = vi.hoisted(() => ({
 	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },

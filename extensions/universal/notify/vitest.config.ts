@@ -7,7 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default taijiTestConfig({
 	test: {
-		include: ["src/__tests__/**/*.test.ts"],
+		include: ["src/__tests__/**/*.test.ts", "src/delivery-port/__tests__/**/*.test.ts"],
 		root: __dirname,
 	},
 	resolve: {

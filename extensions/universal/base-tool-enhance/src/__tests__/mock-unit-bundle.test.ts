@@ -103,10 +103,10 @@ vi.mock("@zhushanwen/subagent-core", () => ({
 	getSubagentService: () => subagentServiceRef.current,
 }));
 
-vi.mock("@zhushanwen/pi-delivery-port", async (importOriginal) => {
+vi.mock("@zhushanwen/pi-notify/delivery-port", async (importOriginal) => {
 	// 部分替身：bindDeliveryPort / createPiDeliveryPortHost 等保真（session_start
 	// 装配链依赖），只替 dispatchResumeReconcile（本测试面的观察点）。
-	const actual = await importOriginal<typeof import("@zhushanwen/pi-delivery-port")>();
+	const actual = await importOriginal<typeof import("@zhushanwen/pi-notify/delivery-port")>();
 	return { ...actual, dispatchResumeReconcile: dispatchResumeReconcileMock };
 });
 

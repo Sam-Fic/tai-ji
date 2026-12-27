@@ -15,7 +15,7 @@
 //
 
 import { CompatContractViolation, MANAGED_SESSION_NOTIFY_CONTRACT, assertDetails } from "@zhushanwen/extension-protocol/contracts";
-import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
+import { getDeliveryPort } from "@zhushanwen/pi-notify/delivery-port";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 

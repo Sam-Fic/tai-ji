@@ -5,7 +5,7 @@
 // 工具面独立可测——mock port 句柄）。
 //
 // 测试策略：
-// - vi.mock("@zhushanwen/pi-delivery-port") 全模块 mock：工具经进程级槽消费投递端口，
+// - vi.mock("../delivery-port/index.ts") 全模块 mock：工具经进程级槽消费投递端口，
 //   测试注入 mock handle（collectArm/consume/collectRelease/onCollectArrival 四方法 +
 //   存量面），与 u-p-port 实装解耦（不加载 delivery-port.ts 真实模块）
 // - mock 手法与 pending-notifications.test.ts 同款：最小 mock ExtensionAPI /
@@ -23,7 +23,7 @@ import {
 	_resetDeliveryPortForTest,
 	bindDeliveryPort,
 	type DeliveryPortHost,
-} from "@zhushanwen/pi-delivery-port";
+} from "../delivery-port/index.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import pendingNotificationsExtension from "../index";
@@ -36,8 +36,8 @@ const portMocks = vi.hoisted(() => ({
 	getDeliveryPort: vi.fn<() => unknown>(),
 }));
 
-vi.mock("@zhushanwen/pi-delivery-port", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@zhushanwen/pi-delivery-port")>();
+vi.mock("../delivery-port/index.ts", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../delivery-port/index.ts")>();
 	return { ...actual, getDeliveryPort: portMocks.getDeliveryPort };
 });
 

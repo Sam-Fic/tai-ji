@@ -1,4 +1,4 @@
-# @zhushanwen/pi-pending-notifications
+# @zhushanwen/pi-notify
 
 跨 extension 的异步操作注册/查询机制：workflow / subagent / bash 后台任务等长耗时异步操作在启动与结束时经 Pi EventBus 广播事件，本扩展监听事件并将注册/注销落盘为 session entries，同时提供 `pending_notifications` 工具供 LLM 查询当前活跃的异步操作（数量或列表）。
 
@@ -34,13 +34,13 @@
 
 ```bash
 # npm 方式（正式）
-pi install npm:@zhushanwen/pi-pending-notifications
+pi install npm:@zhushanwen/pi-notify
 ```
 
 本地开发可用 `--extension` 直接加载：
 
 ```bash
-pi --extension <repo>/extensions/universal/pending-notifications/index.ts "<prompt>"
+pi --extension <repo>/extensions/universal/notify/index.ts "<prompt>"
 ```
 
 ## 使用示例

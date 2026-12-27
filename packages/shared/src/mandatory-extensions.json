@@ -15,7 +15,7 @@
     "tier": "feature"
   },
   {
-    "name": "@zhushanwen/pi-pending-notifications",
+    "name": "@zhushanwen/pi-notify",
     "description": "Cross-extension async operation registration/query",
     "tier": "infrastructure"
   },

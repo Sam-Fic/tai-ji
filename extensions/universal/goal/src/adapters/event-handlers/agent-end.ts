@@ -39,7 +39,7 @@ import {
 	deriveNoAskEffective,
 } from "@zhushanwen/extension-protocol";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
-import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
+import { countActiveFromEntries } from "@zhushanwen/pi-notify";
 
 import { checkBudgetOnTurnEnd } from "../../engine/budget";
 import { isActiveStatus, isTerminalStatus, transitionStatus } from "../../engine/goal";

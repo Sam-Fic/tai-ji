@@ -109,7 +109,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 })
 /** 投递端口默认无绑定（端口缺席 → 不直发，未送达留对账补送）；port 用例内覆写。 */
 const deliveryPortMock = vi.hoisted(() => vi.fn(() => undefined))
-vi.mock('@zhushanwen/pi-delivery-port', () => ({
+vi.mock('@zhushanwen/pi-notify/delivery-port', () => ({
   getDeliveryPort: deliveryPortMock,
 }))
 vi.mock('../quota-watch/cli-path.ts', () => ({

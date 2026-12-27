@@ -1,5 +1,5 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
-import { getDeliveryPort } from '@zhushanwen/pi-delivery-port'
+import { getDeliveryPort } from '@zhushanwen/pi-notify/delivery-port'
 import {
   readSchedulerStore,
   writeSchedulerStore,

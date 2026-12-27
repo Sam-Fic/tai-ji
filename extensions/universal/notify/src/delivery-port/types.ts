@@ -1,6 +1,6 @@
 // src/types.ts
 //
-// @zhushanwen/pi-delivery-port 契约（设计 .tmp/tech-design/unified-delivery.md
+// @zhushanwen/pi-notify/delivery-port 契约（设计 .tmp/tech-design/unified-delivery.md
 // §3.7 pi 半区组件表 / §3.4 提交选项缺省值表）。
 //
 // extensions 层消费方与本包同层直依（package.json dependencies）；packages 层

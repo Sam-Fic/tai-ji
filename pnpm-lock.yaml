@@ -129,31 +129,6 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(patch_hash=5c89c72690f45c7e87405ee98eb6e24d2e5e25d12350d51639ed9aa8edeb637d)(@opentelemetry/api@1.9.0)(@types/node@24.13.2)(@vitest/coverage-v8@4.1.12)(happy-dom@20.10.6)(jsdom@29.1.1(@noble/hashes@2.2.0))(vite@8.1.3(@types/node@24.13.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.0)(yaml@2.9.0))
 
-  extensions/shared/delivery-port:
-    dependencies:
-      '@zhushanwen/extension-protocol':
-        specifier: workspace:*
-        version: link:../../../packages/extension-protocol
-      '@zhushanwen/pi-ext-kit':
-        specifier: workspace:*
-        version: link:../ext-kit
-    devDependencies:
-      '@earendil-works/pi-coding-agent':
-        specifier: 1.8.0
-        version: 1.8.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.0)(zod@3.25.76)
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.13.2
-      '@vitest/coverage-v8':
-        specifier: ^4.1.12
-        version: 4.1.12(vitest@4.1.12)
-      '@zhushanwen/session-delivery':
-        specifier: workspace:*
-        version: link:../../../packages/session-delivery
-      vitest:
-        specifier: ^4.1.12
-        version: 4.1.12(patch_hash=5c89c72690f45c7e87405ee98eb6e24d2e5e25d12350d51639ed9aa8edeb637d)(@opentelemetry/api@1.9.0)(@types/node@24.13.2)(@vitest/coverage-v8@4.1.12)(happy-dom@20.10.6)(jsdom@29.1.1(@noble/hashes@2.2.0))(vite@8.1.3(@types/node@24.13.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.0)(yaml@2.9.0))
-
   extensions/shared/exec-skills:
     dependencies:
       '@zhushanwen/pi-ext-kit':
@@ -350,15 +325,12 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol
-      '@zhushanwen/pi-delivery-port':
-        specifier: workspace:*
-        version: link:../../shared/delivery-port
       '@zhushanwen/pi-ext-kit':
         specifier: workspace:*
         version: link:../../shared/ext-kit
-      '@zhushanwen/pi-pending-notifications':
+      '@zhushanwen/pi-notify':
         specifier: workspace:*
-        version: link:../pending-notifications
+        version: link:../notify
       '@zhushanwen/subagent-core':
         specifier: workspace:*
         version: link:../../../packages/subagent-core
@@ -406,9 +378,6 @@ importers:
       '@zhushanwen/pi-ext-kit':
         specifier: workspace:*
         version: link:../../shared/ext-kit
-      '@zhushanwen/pi-pending-notifications':
-        specifier: workspace:*
-        version: link:../pending-notifications
       '@zhushanwen/state-machine':
         specifier: workspace:*
         version: link:../../../packages/state-machine
@@ -422,6 +391,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^4.1.12
         version: 4.1.12(vitest@4.1.12)
+      '@zhushanwen/pi-notify':
+        specifier: workspace:*
+        version: link:../notify
       fast-check:
         specifier: ^4.9.0
         version: 4.9.0
@@ -451,27 +423,30 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(patch_hash=5c89c72690f45c7e87405ee98eb6e24d2e5e25d12350d51639ed9aa8edeb637d)(@opentelemetry/api@1.9.0)(@types/node@24.13.2)(@vitest/coverage-v8@4.1.12)(happy-dom@20.10.6)(jsdom@29.1.1(@noble/hashes@2.2.0))(vite@8.1.3(@types/node@24.13.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.0)(yaml@2.9.0))
 
-  extensions/universal/pending-notifications:
+  extensions/universal/notify:
     dependencies:
+      '@zhushanwen/extension-protocol':
+        specifier: workspace:*
+        version: link:../../../packages/extension-protocol
+      '@zhushanwen/pi-ext-kit':
+        specifier: workspace:*
+        version: link:../../shared/ext-kit
+      '@zhushanwen/session-delivery':
+        specifier: workspace:*
+        version: link:../../../packages/session-delivery
+      typebox:
+        specifier: 1.3.27
+        version: 1.3.27
+    devDependencies:
       '@earendil-works/pi-coding-agent':
         specifier: 1.8.0
         version: 1.8.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(ws@8.21.0)(zod@3.25.76)
       '@earendil-works/pi-tui':
         specifier: 1.8.0
         version: 1.8.0
-      '@zhushanwen/extension-protocol':
-        specifier: workspace:*
-        version: link:../../../packages/extension-protocol
-      '@zhushanwen/pi-delivery-port':
-        specifier: workspace:*
-        version: link:../../shared/delivery-port
-      '@zhushanwen/pi-ext-kit':
-        specifier: workspace:*
-        version: link:../../shared/ext-kit
-      typebox:
-        specifier: 1.3.27
-        version: 1.3.27
-    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.13.2
       '@vitest/coverage-v8':
         specifier: ^4.1.12
         version: 4.1.12(vitest@4.1.12)
@@ -552,12 +527,12 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol
-      '@zhushanwen/pi-delivery-port':
-        specifier: workspace:*
-        version: link:../../shared/delivery-port
       '@zhushanwen/pi-ext-kit':
         specifier: workspace:*
         version: link:../../shared/ext-kit
+      '@zhushanwen/pi-notify':
+        specifier: workspace:*
+        version: link:../notify
       '@zhushanwen/state-machine':
         specifier: workspace:*
         version: link:../../../packages/state-machine
@@ -670,12 +645,12 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol
-      '@zhushanwen/pi-delivery-port':
-        specifier: workspace:*
-        version: link:../../shared/delivery-port
       '@zhushanwen/pi-ext-kit':
         specifier: workspace:*
         version: link:../../shared/ext-kit
+      '@zhushanwen/pi-notify':
+        specifier: workspace:*
+        version: link:../notify
       croner:
         specifier: ^9.0.0
         version: 9.1.0
@@ -707,12 +682,12 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol
-      '@zhushanwen/pi-delivery-port':
-        specifier: workspace:*
-        version: link:../../shared/delivery-port
       '@zhushanwen/pi-ext-kit':
         specifier: workspace:*
         version: link:../../shared/ext-kit
+      '@zhushanwen/pi-notify':
+        specifier: workspace:*
+        version: link:../notify
       typebox:
         specifier: 1.3.27
         version: 1.3.27
@@ -843,15 +818,12 @@ importers:
       '@zhushanwen/extension-protocol':
         specifier: workspace:*
         version: link:../../../packages/extension-protocol
-      '@zhushanwen/pi-delivery-port':
-        specifier: workspace:*
-        version: link:../../shared/delivery-port
       '@zhushanwen/pi-ext-kit':
         specifier: workspace:*
         version: link:../../shared/ext-kit
-      '@zhushanwen/pi-pending-notifications':
+      '@zhushanwen/pi-notify':
         specifier: workspace:*
-        version: link:../pending-notifications
+        version: link:../notify
       '@zhushanwen/pi-structured-output':
         specifier: workspace:*
         version: link:../structured-output

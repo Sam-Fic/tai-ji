@@ -5,7 +5,7 @@
 //
 // 本文件属壳侧（shell），不进 core 切面——对 pi SDK 与 pi 宿主协作件
 // （@earendil-works/pi-coding-agent / @zhushanwen/pi-ext-kit/logger /
-// @zhushanwen/pi-pending-notifications / @zhushanwen/pi-delivery-port）的运行时
+// @zhushanwen/pi-notify / @zhushanwen/pi-notify/delivery-port）的运行时
 // import 收敛在此层，core 闭包（D9 检查对象）不得出现这些包。
 //
 // 端口语义：
@@ -26,7 +26,7 @@
 //   - countActiveFromEntries 适配：pi 侧真函数返回 CountActiveResult 对象，core
 //     端口契约是 number（core 消费方只读 .count，notify-ports.ts 契约注释）——
 //     foundation 单元登记给本单元的适配责任。
-//   - getDeliveryPort 透传：@zhushanwen/pi-delivery-port 的进程级槽访问器本体直传
+//   - getDeliveryPort 透传：@zhushanwen/pi-notify/delivery-port 的进程级槽访问器本体直传
 //     （core 闭包红线禁 import 该包，经 NotifyDomainPorts.getDeliveryPort 端口注入
 //     访问器——notifier 消费点每次即到即读，禁缓存实例引用）。core 侧
 //     DeliveryPortHandle 转写类型与其返回结构逐字段结构兼容——结构兼容由本注入点
@@ -42,8 +42,8 @@ import { fileURLToPath } from "node:url";
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
-import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
-import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
+import { countActiveFromEntries } from "@zhushanwen/pi-notify";
+import { getDeliveryPort } from "@zhushanwen/pi-notify/delivery-port";
 
 import type { DiscoveryRoot, HostServices, ResourceSource } from "@zhushanwen/subagent-core";
 import type { LogLevel } from "@zhushanwen/subagent-core";

@@ -11,7 +11,7 @@ const loggerMock = getLoggerMock();
 import { recordManagedNotify } from "../notify-delivery.ts";
 import type { ManagedNotifyDetails } from "../notify-content.ts";
 import { CompatContractViolation } from "@zhushanwen/extension-protocol/contracts";
-import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-delivery-port";
+import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-notify/delivery-port";
 
 // pi-delivery-port 进程级槽（C-ext-06；recordManagedNotify 的消费入口）。
 const PORT_SLOT_KEY = DELIVERY_PORT_SLOT_KEY;

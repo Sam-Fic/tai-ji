@@ -244,14 +244,6 @@
         "status": "pending-calibration"
       },
       {
-        "key": "extensions/universal/pending-notifications",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
         "key": "extensions/universal/permission",
         "metric": "cpu-seconds",
         "tier": "coverage",
@@ -349,14 +341,6 @@
       },
       {
         "key": "extensions/universal/todo",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/delivery-port",
         "metric": "cpu-seconds",
         "tier": "coverage",
         "maxWorkers": 3,

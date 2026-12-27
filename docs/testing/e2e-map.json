@@ -2436,7 +2436,7 @@
       "summary": "bash 完成通知全链真机层（完成 → port 入账 → 边界注入 → 崩溃重启重放）：background-bash 通知经投递端口的 outbox/凭据/重放端到端",
       "scope": [
         "extensions/universal/base-tool-enhance/src/background/**",
-        "extensions/shared/delivery-port/src/**"
+        "extensions/universal/notify/src/delivery-port/**"
       ],
       "layer": "L3",
       "assets": [
@@ -10256,8 +10256,6 @@
       "summary": "extensions 测试执行合并 runner（`extensions:test` = 单次 vitest multi-project 调用（32 包）+ 逐包回退 1 包（嵌套 projects 不展开），wall 32→21s；等价性靠 project extends 各包 config 原样加载，junit 按 testsuite name 拆回各包）",
       "scope": [
         "scripts/run-extensions-tests.mjs",
-        "extensions/shared/delivery-port/package.json",
-        "extensions/shared/delivery-port/vitest.config.ts",
         "extensions/shared/exec-skills/package.json",
         "extensions/shared/exec-skills/vitest.config.ts",
         "extensions/shared/ext-kit/package.json",
@@ -10282,8 +10280,8 @@
         "extensions/universal/goal/vitest.config.ts",
         "extensions/universal/network-proxy/package.json",
         "extensions/universal/network-proxy/vitest.config.ts",
-        "extensions/universal/pending-notifications/package.json",
-        "extensions/universal/pending-notifications/vitest.config.ts",
+        "extensions/universal/notify/package.json",
+        "extensions/universal/notify/vitest.config.ts",
         "extensions/universal/permission/package.json",
         "extensions/universal/permission/vitest.config.ts",
         "extensions/universal/plan/package.json",

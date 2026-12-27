@@ -33,7 +33,7 @@ import {
   workflowRunsDir,
   type WorkflowRun,
 } from "@zhushanwen/subagent-core/workflow";
-import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
+import { subscribeResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 

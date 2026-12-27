@@ -244,7 +244,7 @@ export const layers = [
       id: "l5-delivery-port",
       goal: "承接 l4-protocol-transport 与 l4-core-fold：delivery-port 日志单状态机（通知域去通用内核适配、删 no-op store 与平行索引、bind 幂等复用 + 稳定代理句柄、删交接/单次重提）",
       writes: [
-        "extensions/shared/delivery-port/**",
+        "extensions/universal/notify/src/delivery-port/**",
         "extensions/universal/session-manager/src/notify-delivery.ts",
       ],
       sourceRefs: ["intent-19", "intent-20"],
@@ -254,7 +254,7 @@ export const layers = [
       goal: "承接 l4-core-fold 与 l4-renderer-mobile-ui：notify-reconcile 重写（删三重判据/死亡对/5 遍扫描、意图先落盘）、ClaimLedger 缩为传输映射、deathSlots 持久键（pending:register 扩 deathSeq）与 session-manager 接线",
       writes: [
         "extensions/universal/session-manager/**",
-        "extensions/universal/pending-notifications/**",
+        "extensions/universal/notify/**",
         "packages/runtime/src/services/session/notify-claims.ts",
         "packages/runtime/src/transport/session-manager-notify-bridge.ts",
         "packages/runtime/src/transport/session-manager-handler.ts",

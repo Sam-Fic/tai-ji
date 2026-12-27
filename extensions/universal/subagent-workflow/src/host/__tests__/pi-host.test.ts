@@ -42,8 +42,8 @@ const deliveryPortMock = vi.hoisted(() => ({
 
 vi.mock("@earendil-works/pi-coding-agent", () => piCodingAgentMock);
 vi.mock("@zhushanwen/pi-ext-kit/logger", () => extensionLoggerMock);
-vi.mock("@zhushanwen/pi-pending-notifications", () => pendingNotificationsMock);
-vi.mock("@zhushanwen/pi-delivery-port", () => deliveryPortMock);
+vi.mock("@zhushanwen/pi-notify", () => pendingNotificationsMock);
+vi.mock("@zhushanwen/pi-notify/delivery-port", () => deliveryPortMock);
 
 // 端到端用例（P5 staged 入扫描范围）隔离真实用户目录：resource-discovery 用 homedir()
 // 推导 user-agents 根（~/.agents/workflows），不 mock 会让「内置条目存在/两次一致」
@@ -66,8 +66,8 @@ import { clearFileCache } from "@zhushanwen/subagent-core/shared/resource-discov
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
-import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
-import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
+import { countActiveFromEntries } from "@zhushanwen/pi-notify";
+import { getDeliveryPort } from "@zhushanwen/pi-notify/delivery-port";
 
 import { createPiHostServices, createPiNotifyDomainPorts, DISCOVERY_AGENT_DIRS_ENV, resolveGrandchildExtensionPaths } from "../pi-host.ts";
 
@@ -670,8 +670,8 @@ describe("createPiNotifyDomainPorts.countActiveFromEntries（适配读 .count）
 	// 后置覆盖，与该钩子不冲突）。基准来源 [F1]：core 读侧按「被读 entries 所属
 	// session」提供——本装配在扩展启动时一次定型，factory 定型表达不了 per-call 基准。
 	beforeEach(async () => {
-		const actual = await vi.importActual<typeof import("@zhushanwen/pi-pending-notifications")>(
-			"@zhushanwen/pi-pending-notifications",
+		const actual = await vi.importActual<typeof import("@zhushanwen/pi-notify")>(
+			"@zhushanwen/pi-notify",
 		);
 		vi.mocked(countActiveFromEntries).mockImplementation(actual.countActiveFromEntries);
 	});

@@ -62,7 +62,7 @@ import {
 import {
   isReconcileNotifyCandidate as isReconcileNotifyCandidateViaDeliveryPort,
   type ReconcileNotifyFacts as DeliveryPortReconcileNotifyFacts,
-} from "../../../../../../extensions/shared/delivery-port/src/reconcile-judgement.ts";
+} from "../../../../../../extensions/universal/notify/src/delivery-port/reconcile-judgement.ts";
 import { createNotifyHost, type NotifyHostDeps } from "../notify-host.ts";
 
 // ─── 替身构造 ────────────────────────────────────────────────────────────────

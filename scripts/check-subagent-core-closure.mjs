@@ -61,7 +61,7 @@ const PKG_FILE = join(CORE_DIR, 'package.json')
 const BANNED_PREFIXES = ['@earendil-works/']
 const BANNED_EXACT = new Set([
   '@zhushanwen/pi-ext-kit',
-  '@zhushanwen/pi-pending-notifications',
+  '@zhushanwen/pi-notify',
   '@zhushanwen/session-delivery',
 ])
 // 精确项双口径：裸名精确相等 或 子路径 import（如 ".../pi-ext-kit/logger"）。

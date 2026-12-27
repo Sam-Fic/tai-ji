@@ -71,7 +71,6 @@
       "packages/ui/src/primitives/detail-surface/**"
     ],
     "extension": [
-      "extensions/shared/delivery-port/src/**",
       "extensions/shared/exec-skills/src/**",
       "extensions/shared/ext-kit/src/**"
     ],
@@ -100,7 +99,6 @@
   },
   "tests": [
     "apps/electron/main/test/sound-handlers.test.ts",
-    "extensions/shared/delivery-port/src/**",
     "extensions/shared/exec-skills/src/**",
     "extensions/shared/ext-kit/src/**",
     "packages/core/src/__tests__/bootstrap.test.ts",

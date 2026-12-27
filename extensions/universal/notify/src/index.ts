@@ -9,11 +9,13 @@ import {
 	scanPendingFields,
 } from "@zhushanwen/extension-protocol";
 import {
+	bindDeliveryPort,
+	createPiDeliveryPortHost,
 	getDeliveryPort,
 	type CollectedEntry,
 	type CollectSnapshot,
 	type DeliveryPortHandle,
-} from "@zhushanwen/pi-delivery-port";
+} from "./delivery-port/index.ts";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { Type } from "typebox";
 
@@ -256,10 +258,21 @@ export default function pendingNotificationsExtension(pi: ExtensionAPI): void {
 		}
 	}));
 
-	// ── session_start：仅记录当前 session（entries 现算，无状态重建） ─────
+	// ── session_start：记录当前 session（entries 现算，无状态重建）+ 统一投递端口装配 ─────
 	pi.on("session_start", (_event, ctx: ExtensionContext) => {
 		sessionManager = ctx.sessionManager;
 		currentSessionId = ctx.sessionManager.getSessionId();
+		// 统一投递端口装配（unified-delivery 波 2 装配点；W2 归位：原在 base-tool-enhance 的
+		// session_start，语义归属 delivery-port / pi-notify——infrastructure 档必载，装配义务
+		// 恒在）。每次 session_start 重绑（dispose 旧实例 + 新实例 recover 差集重放）。消费方
+		// 经 @zhushanwen/pi-notify/delivery-port 的 getDeliveryPort() 进程级槽获取（C-ext-06），
+		// 缺席时按各自兜底 + warn。投递行为与槽键 / customType 字面量不变。
+		bindDeliveryPort(
+			createPiDeliveryPortHost(pi, ctx, {
+				component: "pi-notify",
+				logger,
+			}),
+		).recover();
 	});
 
 	// ── 查询 tool ─────────────────────────────────────────

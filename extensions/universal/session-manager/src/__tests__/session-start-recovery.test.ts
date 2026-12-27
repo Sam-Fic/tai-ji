@@ -10,7 +10,7 @@
 // watch-only select（非 watch action 即抛）为本文件域行为，留在本地。
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-delivery-port";
+import { DELIVERY_PORT_SLOT_KEY } from "@zhushanwen/pi-notify/delivery-port";
 import {
 	flushMicrotasks,
 	makeRespondWatch,
@@ -178,7 +178,7 @@ import {
 	_resetResumeReconcileForTest,
 	dispatchResumeReconcile,
 	type ResumeReconcileContext,
-} from "@zhushanwen/pi-delivery-port";
+} from "@zhushanwen/pi-notify/delivery-port";
 import registerExtension from "../index.ts";
 
 function makeMockPi() {

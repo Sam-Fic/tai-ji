@@ -199,7 +199,7 @@ vi.mock('node:fs', async (importOriginal) => {
     if (__p4mode.value === 'b') {
       const pathArg = args[0]
       const p = typeof pathArg === 'string' ? pathArg : ''
-      if (p.includes('pi-pending-notifications')) return JSON.stringify({ name: '@zhushanwen/pi-pending-notifications' })
+      if (p.includes('pi-pending-notifications')) return JSON.stringify({ name: '@zhushanwen/pi-notify' })
       if (p.includes('pi-goal')) return JSON.stringify({ name: '@zhushanwen/pi-goal' })
       if (p.includes('normal-a')) return JSON.stringify({ name: 'normal-a' })
       if (p.includes('normal-b')) return JSON.stringify({ name: 'normal-b' })
@@ -434,7 +434,7 @@ describe('preset-service', () => {
  */
 /**
  * vi.mock node:fs：只拦截 extension 相关路径（resolveExtensions 内 readPkgMeta 读 package.json），
- * 让假路径返回真实包名（@zhushanwen/pi-pending-notifications 等），使 resolveExtensions 真正走
+ * 让假路径返回真实包名（@zhushanwen/pi-notify 等），使 resolveExtensions 真正走
  * infrastructure/feature 分支。其他文件（pi-presets.json/settings.json）透传 actual.readFileSync，
  * 保证 wave1 / 其他 wave2 测试的真实 fs 读取不受影响。
  */
@@ -743,7 +743,7 @@ describe('PresetService · wave 2 resolve', () => {
     const result = await svcWithMock.resolve(
       makePreset({
         extensionMode: 'denylist',
-        deniedExtensions: ['@zhushanwen/pi-pending-notifications', '@zhushanwen/pi-goal', 'normal-a'],
+        deniedExtensions: ['@zhushanwen/pi-notify', '@zhushanwen/pi-goal', 'normal-a'],
       }),
       '/cwd',
     )

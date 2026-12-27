@@ -70,7 +70,7 @@ vi.mock('node:fs', async (importOriginal) => {
     const dir = typeof path === 'string' ? path : ''
     // infrastructure mandatory
     if (dir.includes('pi-pending-notifications')) {
-      return JSON.stringify({ name: '@zhushanwen/pi-pending-notifications', version: '1.0.0' })
+      return JSON.stringify({ name: '@zhushanwen/pi-notify', version: '1.0.0' })
     }
     if (dir.includes('pi-structured-output')) {
       return JSON.stringify({ name: '@zhushanwen/pi-structured-output', version: '1.0.0' })
@@ -1004,13 +1004,13 @@ describe('resolveExtensions', () => {
     const discovered: DiscoveredExtension[] = [
       { path: '/ext/pi-pending-notifications', source: 'npm' },
     ]
-    const disabled = new Set(['npm:@zhushanwen/pi-pending-notifications'])
+    const disabled = new Set(['npm:@zhushanwen/pi-notify'])
     const result = resolveExtensions(discovered, disabled)
     expect(result).toHaveLength(1)
     expect(result[0]!.loadable).toBe(true)
     expect(result[0]!.presetOverridable).toBe(false)
     expect(result[0]!.tier).toBe('infrastructure')
-    expect(result[0]!.name).toBe('@zhushanwen/pi-pending-notifications')
+    expect(result[0]!.name).toBe('@zhushanwen/pi-notify')
   })
 
   it('infrastructure 包 pi-structured-output 同样强加载', () => {
@@ -1159,7 +1159,7 @@ describe('resolveExtensions', () => {
     ]
     // 即使把它们加入 disabled（discovery: 前缀），也应当被排除（不当 mandatory 强加载）
     const disabled = new Set([
-      'discovery:@zhushanwen/pi-pending-notifications',
+      'discovery:@zhushanwen/pi-notify',
       'discovery:@zhushanwen/pi-goal',
     ])
     const result = resolveExtensions(discovered, disabled)
@@ -1180,7 +1180,7 @@ describe('resolveExtensions', () => {
       { path: '/npm/pi-goal', source: 'npm' }, // feature
     ]
     const disabled = new Set([
-      'npm:@zhushanwen/pi-pending-notifications',
+      'npm:@zhushanwen/pi-notify',
       'npm:@zhushanwen/pi-goal',
     ])
     const result = resolveExtensions(discovered, disabled)
@@ -1201,7 +1201,7 @@ describe('resolveExtensions', () => {
       { path: '/settings/pi-goal', source: 'settings' }, // feature
     ]
     const disabled = new Set([
-      'npm:@zhushanwen/pi-pending-notifications',
+      'npm:@zhushanwen/pi-notify',
       'npm:@zhushanwen/pi-goal',
     ])
     const result = resolveExtensions(discovered, disabled)
@@ -1235,7 +1235,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'none', [], [])
     expect(result).toHaveLength(1)
     expect(result[0]!.tier).toBe('infrastructure')
-    expect(result[0]!.name).toBe('@zhushanwen/pi-pending-notifications')
+    expect(result[0]!.name).toBe('@zhushanwen/pi-notify')
     // 不含 feature / normal
     expect(result.some(r => r.name === '@zhushanwen/pi-goal')).toBe(false)
     expect(result.some(r => r.name === 'normal-ext')).toBe(false)
@@ -1246,7 +1246,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'all', [], [])
     expect(result).toHaveLength(3)
     expect(result.map(r => r.name)).toEqual([
-      '@zhushanwen/pi-pending-notifications',
+      '@zhushanwen/pi-notify',
       '@zhushanwen/pi-goal',
       'normal-ext',
     ])
@@ -1258,7 +1258,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'allowlist', ['normal-ext'], [])
     const names = result.map(r => r.name)
     // infra 存活（不在 allowlist 也留）
-    expect(names).toContain('@zhushanwen/pi-pending-notifications')
+    expect(names).toContain('@zhushanwen/pi-notify')
     // normal-ext 在 allowlist 内
     expect(names).toContain('normal-ext')
     // feature（pi-goal）不在 allowlist → 被排除
@@ -1271,7 +1271,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'allowlist', ['@zhushanwen/pi-goal', 'normal-ext'], [])
     expect(result).toHaveLength(3)
     expect(result.map(r => r.name)).toEqual([
-      '@zhushanwen/pi-pending-notifications',
+      '@zhushanwen/pi-notify',
       '@zhushanwen/pi-goal',
       'normal-ext',
     ])
@@ -1281,13 +1281,13 @@ describe('applyPresetMode', () => {
     const resolved = makeResolvedFixture()
     // 三个都 deny
     const result = applyPresetMode(resolved, 'denylist', [], [
-      '@zhushanwen/pi-pending-notifications',
+      '@zhushanwen/pi-notify',
       '@zhushanwen/pi-goal',
       'normal-ext',
     ])
     const names = result.map(r => r.name)
     // infra 扛住 denylist（即使被列入也留）
-    expect(names).toContain('@zhushanwen/pi-pending-notifications')
+    expect(names).toContain('@zhushanwen/pi-notify')
     // feature / normal 被 deny
     expect(names).not.toContain('@zhushanwen/pi-goal')
     expect(names).not.toContain('normal-ext')
@@ -1299,7 +1299,7 @@ describe('applyPresetMode', () => {
     const result = applyPresetMode(resolved, 'denylist', [], ['@zhushanwen/pi-goal'])
     const names = result.map(r => r.name)
     // infra + normal 留；feature 被 deny
-    expect(names).toContain('@zhushanwen/pi-pending-notifications')
+    expect(names).toContain('@zhushanwen/pi-notify')
     expect(names).toContain('normal-ext')
     expect(names).not.toContain('@zhushanwen/pi-goal')
     expect(result).toHaveLength(2)
@@ -1319,7 +1319,7 @@ describe('applyPresetMode', () => {
     const modes = ['none', 'allowlist', 'denylist', 'all'] as const
     for (const mode of modes) {
       // denylist 故意把 infra 也列进去，验证它扛住
-      const result = applyPresetMode(resolved, mode, [], ['@zhushanwen/pi-pending-notifications'])
+      const result = applyPresetMode(resolved, mode, [], ['@zhushanwen/pi-notify'])
       const paths = result.map(r => r.path)
       expect(paths).toContain(infraPath)
     }

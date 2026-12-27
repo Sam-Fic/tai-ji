@@ -22,7 +22,7 @@ import {
   ACK_CUSTOM_TYPE,
   OUTBOX_CUSTOM_TYPE,
   type DeliveryPortHost,
-} from '@zhushanwen/pi-delivery-port'
+} from '@zhushanwen/pi-notify/delivery-port'
 
 // Mock 共享 logger，让 deliverDispatch 缺席兜底的 warn 可被 spy
 const { loggerMock } = vi.hoisted(() => ({

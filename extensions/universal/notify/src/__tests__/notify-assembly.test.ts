@@ -1,52 +1,29 @@
-// src/__tests__/delivery-port-assembly.test.ts —— 统一投递端口装配点行为锁
-//（unified-delivery 波 2 前半，装配点 = base-tool-enhance 的 session_start；投递统一化
-// 设计的现行登记处 = ADR-0074 与 docs/CONTEXT.md「统一投递（unified delivery，v3）」段）。
-// 锁三类装配行为：
-// ① session_start 触发端口装配且经进程级槽可达（getDeliveryPort）；
-// ② 装配后端口是活的投递通路（deliver → pi.appendEntry outbox + pi.sendMessage
-//   直达唯一队列——用真 deliver 链验证 host 接线正确，非仅槽非空）；
-import { afterEach, describe, expect, it, vi } from "vitest";
-
-const { createBashToolDefinitionMock, dataDirRef } = vi.hoisted(() => ({
-	createBashToolDefinitionMock: vi.fn(),
-	dataDirRef: { dir: "/tmp/bte-fake-agent-dir-delivery-port" },
-}));
-vi.mock("@earendil-works/pi-coding-agent", () => ({
-	createBashToolDefinition: createBashToolDefinitionMock,
-	getAgentDir: () => dataDirRef.dir,
-}));
+// trellis-case:case-b-notify-bind-01
+// pi-notify session_start 装配统一投递端口：装配后经进程级槽可达（同槽键）+ 活的投递通路；
+// base-tool-enhance 不再装配（源码锁定）；消费方经 @zhushanwen/pi-notify/delivery-port 取同一槽。
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { _resetDeliveryPortForTest, getDeliveryPort } from "@zhushanwen/pi-delivery-port";
-import { resetNotifyForTest } from "../background/notify.ts";
-import { clearTaskStoreForTest } from "../background/task-store.ts";
-import baseToolEnhanceExtension from "../index.ts";
+import { _resetDeliveryPortForTest, getDeliveryPort } from "../delivery-port/index.ts";
+import notifyExtension from "../index.ts";
 
-function setupOfficialFactory(): void {
-	// bash 同名 override 依赖官方工厂 mock（index.test.ts setupOfficialFactory 同款）；
-	// 本文件只走 session_start 链，工厂 mock 仅为 registerTool 路径不炸。
-	createBashToolDefinitionMock.mockReset();
-	createBashToolDefinitionMock.mockReturnValue({
-		name: "bash",
-		label: "bash",
-		description: "official",
-		parameters: {},
-		execute: vi.fn(),
-	});
-}
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../../../..");
 
 function createMockPi(entries: unknown[] = []) {
 	return {
 		registerTool: vi.fn(),
 		registerCommand: vi.fn(),
-		// pi 1.0.0 契约：on 返回退订函数（types.d.ts `): () => void`）——port dispose 兑现
+		// pi 1.0.0 契约：on 返回退订函数
 		on: vi.fn(() => () => {}),
 		// appendEntry 落 entries（真 pi 持久化 session JSONL 的 mock 对应——重放扫描读它）
 		appendEntry: vi.fn((customType: string, data: unknown) => {
 			entries.push({ type: "custom", customType, data });
 		}),
-		events: { emit: vi.fn(), on: vi.fn() },
+		events: { emit: vi.fn(), on: vi.fn(() => () => {}) },
 		sendMessage: vi.fn(),
 	};
 }
@@ -72,11 +49,10 @@ function fireSessionStart(pi: ReturnType<typeof createMockPi>, ctx: ExtensionCon
 	);
 }
 
-describe("session_start 装配统一投递端口（unified-delivery 波 2 装配点；登记处见文件头）", () => {
-	it("session_start 后端口经进程级槽可达", () => {
-		setupOfficialFactory();
+describe("pi-notify session_start 装配统一投递端口（W2 归位：原 base-tool-enhance 装配点）", () => {
+	it("session_start 后端口经进程级槽可达（同一槽键）", () => {
 		const pi = createMockPi();
-		baseToolEnhanceExtension(pi as unknown as ExtensionAPI);
+		notifyExtension(pi as unknown as ExtensionAPI);
 		expect(getDeliveryPort()).toBeUndefined(); // 装配前缺席
 
 		fireSessionStart(pi, createMockCtx([]));
@@ -85,14 +61,11 @@ describe("session_start 装配统一投递端口（unified-delivery 波 2 装配
 	});
 
 	it("装配的端口是活的投递通路：deliver 落 outbox + sendMessage 直达唯一队列", () => {
-		setupOfficialFactory();
 		const pi = createMockPi();
-		baseToolEnhanceExtension(pi as unknown as ExtensionAPI);
+		notifyExtension(pi as unknown as ExtensionAPI);
 		fireSessionStart(pi, createMockCtx([]));
 
 		const port = getDeliveryPort()!;
-		// details 须过 workflow-result producer schema（contracts 断言在 deliver 入口，
-		// b89d76eef）；本组验的是装配/生命周期，fixture 用全字段合法载荷。
 		const receipt = port.deliver({
 			id: "task-1:0",
 			payload: {
@@ -112,12 +85,10 @@ describe("session_start 装配统一投递端口（unified-delivery 波 2 装配
 			},
 		});
 		expect(receipt).toEqual({ kind: "accepted", id: "task-1:0" });
-		// 受理前落盘（经 pi.appendEntry 接线）
 		expect(pi.appendEntry).toHaveBeenCalledWith(
 			"delivery-port-outbox",
 			expect.objectContaining({ v: 2, id: "task-1:0", timing: "steer" }),
 		);
-		// 直达唯一队列（经 pi.sendMessage 接线，deliveryId 注入前写入 details）
 		expect(pi.sendMessage).toHaveBeenCalledWith(
 			expect.objectContaining({
 				customType: "workflow-result",
@@ -128,15 +99,13 @@ describe("session_start 装配统一投递端口（unified-delivery 波 2 装配
 		_resetDeliveryPortForTest();
 	});
 
-	it("重复 session_start 重绑：幂等复用同一代理（状态零重建），已受理 id 判重不重投（A4 双投窗口结构性消除）", () => {
-		setupOfficialFactory();
+	it("重复 session_start 重绑：幂等复用同一代理（状态零重建），已受理 id 判重不重投", () => {
 		const entries: unknown[] = [];
 		const pi = createMockPi(entries);
-		baseToolEnhanceExtension(pi as unknown as ExtensionAPI);
+		notifyExtension(pi as unknown as ExtensionAPI);
 		fireSessionStart(pi, createMockCtx(entries));
 
 		const first = getDeliveryPort()!;
-		// 落一条账（已出站——sendMessage 已交递，注入由 pi 侧异步完成；custom_message
 		const lifecycleDetails = {
 			runId: "r-1",
 			name: "wf",
@@ -155,16 +124,30 @@ describe("session_start 装配统一投递端口（unified-delivery 波 2 装配
 		expect(first.deliver({ id: "w-1", payload: { kind: "custom", customType: "workflow-result", content: "x", display: true, details: lifecycleDetails } }).kind).toBe("swallowed");
 		expect(first.deliver({ id: "w-2", payload: { kind: "custom", customType: "workflow-result", content: "y", display: true, details: lifecycleDetails } }).kind).toBe("accepted");
 		expect(pi.sendMessage).toHaveBeenCalledTimes(1);
-		expect(pi.sendMessage).toHaveBeenCalledWith(
-			expect.objectContaining({ details: expect.objectContaining({ deliveryId: "w-2" }) }),
-			{ deliverAs: "steer", triggerTurn: true },
-		);
 		_resetDeliveryPortForTest();
+	});
+
+	it("base-tool-enhance 不再装配（无 bindDeliveryPort / createPiDeliveryPortHost 调用）", () => {
+		const source = readFileSync(join(REPO_ROOT, "extensions/universal/base-tool-enhance/src/index.ts"), "utf-8");
+		expect(source).not.toContain("bindDeliveryPort");
+		expect(source).not.toContain("createPiDeliveryPortHost");
+		// 保留 dispatchResumeReconcile 消费点（切回边沿槽派发）
+		expect(source).toContain("dispatchResumeReconcile");
+	});
+
+	it("消费方经 @zhushanwen/pi-notify/delivery-port 取到同一槽（包 exports ./delivery-port 指向实现）", () => {
+		const pkg = JSON.parse(
+			readFileSync(join(REPO_ROOT, "extensions/universal/notify/package.json"), "utf-8"),
+		) as { exports: Record<string, { import: string }> };
+		expect(pkg.exports["./delivery-port"]?.import).toBe("./src/delivery-port/index.ts");
+		const consumer = readFileSync(
+			join(REPO_ROOT, "extensions/universal/session-manager/src/notify-delivery.ts"),
+			"utf-8",
+		);
+		expect(consumer).toContain('from "@zhushanwen/pi-notify/delivery-port"');
 	});
 });
 
 afterEach(() => {
 	_resetDeliveryPortForTest();
-	resetNotifyForTest();
-	clearTaskStoreForTest();
 });

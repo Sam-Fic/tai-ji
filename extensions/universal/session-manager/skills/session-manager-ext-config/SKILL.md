@@ -54,7 +54,7 @@ runtime 查得到时附 `Full transcript: <sessionFilePath>` 指针行。
 通知记录与恢复不依赖独立磁盘文件，复用 pi session 文件本身（pi session append-only
 契约：entry 只追加不删改，compaction 不清 entry）：
 
-- **outbox entry = session 文件自定义 entry**：通知经 `@zhushanwen/pi-delivery-port`
+- **outbox entry = session 文件自定义 entry**：通知经 `@zhushanwen/pi-notify/delivery-port`
   的 `port.deliver` 提交（id = notifyId 幂等键，managed-session-notify 外部通道逐条），
   受理前先 `pi.appendEntry` 写 outbox entry（delivery-port-outbox，plain custom entry
   不进 LLM 上下文）——先落盘后投递，进程崩溃后债权不丢。

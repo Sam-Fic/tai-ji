@@ -90,7 +90,7 @@ const PUBLISHED_REGISTRY_PACKAGES = new Set([
   '@zhushanwen/pi-base-tool-enhance',
   '@zhushanwen/pi-cache-probe',
   '@zhushanwen/pi-goal',
-  '@zhushanwen/pi-pending-notifications',
+  '@zhushanwen/pi-notify',
   '@zhushanwen/pi-permission',
   '@zhushanwen/pi-plan',
   '@zhushanwen/pi-provider-live-sync',

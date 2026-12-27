@@ -886,6 +886,6 @@ describe("reap-notify: disk-fact delivery log source (ghost in-memory entry regr
 	});
 });
 
-// readSessionFileEntries 容错段已随判据链收编迁 @zhushanwen/pi-delivery-port
+// readSessionFileEntries 容错段已随判据链收编迁 @zhushanwen/pi-notify/delivery-port
 // reconcile-judgement.test.ts 单点锁定（三域物理副本退役）；域侧经「session file
 // 不可读 → 盘事实按空 + warn」编排用例（deliverReapNotifications 段）覆盖组合行为。

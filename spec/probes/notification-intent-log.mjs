@@ -4,7 +4,7 @@ const nr = read('extensions/universal/session-manager/src/notify-reconcile.ts')
 for (const sym of ['collectDeliveredDeathPairs', 'collectUnregisterReasons', 'buildManagedReconcileBriefing', 'prefilterManagedCandidates']) {
   check(`notify-reconcile 判据链已删：${sym}`, !nr.includes(sym))
 }
-const dp = read('extensions/shared/delivery-port/src/delivery-port.ts')
+const dp = read('extensions/universal/notify/src/delivery-port/delivery-port.ts')
 check('delivery-port 去通用内核适配（不再 import createDelivery）', !dp.includes('createDelivery'))
 check('delivery-port 删 no-op store 适配（无 createKernelAssembly）', !dp.includes('createKernelAssembly'))
 check('delivery-port 以日志为单一状态机（delivery-log）', dp.includes('delivery-log') || dp.includes('scanDeliveryLog'))

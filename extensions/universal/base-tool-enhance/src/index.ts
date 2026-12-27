@@ -37,7 +37,7 @@ import type {
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import { setActiveBackgroundTaskQuery } from "@zhushanwen/extension-protocol";
-import { bindDeliveryPort, createPiDeliveryPortHost, dispatchResumeReconcile } from "@zhushanwen/pi-delivery-port";
+import { dispatchResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
 import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { getSubagentService } from "@zhushanwen/subagent-core";
@@ -102,21 +102,6 @@ export default function baseToolEnhanceExtension(pi: ExtensionAPI): void {
 	// handler 消费该 promise，runner.js:632），
 	// promise 由其消费不产生 unhandled rejection；错误在维护链内 async 捕获
 	pi.on("session_start", (event: SessionStartEvent, ctx: ExtensionContext) => {
-		// 统一投递端口装配（unified-delivery 波 2 装配点，现行登记处 = ADR-0074 与
-		// docs/CONTEXT.md「统一投递（unified delivery，v3）」段）：custom 投递路径
-		// 唯一执行者、恒装配（本扩展为 infrastructure 档必载——两套装配并存违背
-		// 装配单一归属）。每次 session_start 重绑（dispose 旧实例 + 新实例
-		// recover 差集重放）；消费方（notifier / session-manager / workflow，
-		// bash 随波 3）经 getDeliveryPort() 进程级槽获取（C-ext-06），缺席时按
-		// 各自兜底 + warn。
-		bindDeliveryPort(
-			createPiDeliveryPortHost(pi, ctx, {
-				component: "base-tool-enhance",
-				logger,
-				// [subagent-observability §3.3.7③] 原 hasRunningBackground（攒批条件谓词）
-				// 已随攒批窗整机制退役删除——投递边沿即投，装配宿主无合批控制面。
-			}),
-		).recover();
 		// G3-1 ②：会话启动清一次超龄残留 .log（前台截断保留日志无登记条目，唯一回收
 		// 边沿；ADR-0190 白名单 ③）。best-effort 不抛，不影响启动链
 		reapStaleTaskLogs(resolveTaijiDataDir(), ctx.sessionManager.getSessionId());

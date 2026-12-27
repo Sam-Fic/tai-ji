@@ -141,7 +141,7 @@ import { CTX_MODEL, CTX_MODEL as ctxModel, emptyRegistry } from "./helpers/model
 
 // 相对路径源码消费（5 层上溯到仓库根；来源文件 6 层，载体位置少一层）：state.ts 是零
 // 依赖纯函数（不触 Pi 运行时）——来源文件头注原样适用于本区块。
-import { countActiveFromEntries } from "../../../../../extensions/universal/pending-notifications/src/state.ts";
+import { countActiveFromEntries } from "../../../../../extensions/universal/notify/src/state.ts";
 
 // ══════ 来源: src/execution/__tests__/config.test.ts ══════
 
@@ -7674,7 +7674,7 @@ afterEach(() => {
 // + impl-plan §5 偏差 #4（W4 交接：goal 检查消费点未传基准，W6 实测裁决是否需
 // goal 侧两行传参）。
 //
-// 被测函数 = `extensions/universal/pending-notifications/src/state.ts` 的导出纯函数
+// 被测函数 = `extensions/universal/notify/src/state.ts` 的导出纯函数
 // （零依赖、不触 Pi 运行时——文件头注自证；经相对路径源码消费，subagent-core 无该
 // workspace 依赖声明，不加 phantom dep）。分工：
 //   - 过滤函数本体 / pending_notifications 工具派生视图（entries 现算）的两口径行为：

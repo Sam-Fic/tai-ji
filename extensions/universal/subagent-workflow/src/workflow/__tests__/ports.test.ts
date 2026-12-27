@@ -48,8 +48,8 @@ const deliveryState = vi.hoisted(() => ({
   port: undefined as undefined | { deliver: ReturnType<typeof vi.fn> },
 }));
 
-vi.mock("@zhushanwen/pi-delivery-port", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@zhushanwen/pi-delivery-port")>();
+vi.mock("@zhushanwen/pi-notify/delivery-port", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@zhushanwen/pi-notify/delivery-port")>();
   return {
     ...actual,
     getDeliveryPort: () => deliveryState.port,

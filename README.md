@@ -202,7 +202,7 @@ taiji 的 Agent 能力通过 pi 扩展机制实现，源码在 [`extensions/`](e
 | [`pi-rename-session`](extensions/universal/rename-session/README.md) | 自动生成会话标题 |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent 自决上下文压缩 |
 | [`pi-structured-output`](extensions/universal/structured-output/README.md) | 结构化输出（JSON Schema） |
-| [`pi-pending-notifications`](extensions/universal/pending-notifications/README.md) | 跨扩展异步操作管理 |
+| [`pi-notify`](extensions/universal/notify/README.md) | 异步债权账本 + 统一投递端口（pending_notifications / collect_results + delivery-port） |
 | [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | bash 工具增强 |
 | [`pi-plan`](extensions/universal/plan/README.md) | 轻量 plan 模式 |
 | [`pi-cache-probe`](extensions/universal/cache-probe/README.md) | 缓存前缀指纹采集 |

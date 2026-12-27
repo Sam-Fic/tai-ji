@@ -10,7 +10,7 @@ custom 消息注入点唯一性检查（C-ext-19，pi-boundary-reliability §3.3
   与 *.test.ts / *.d.ts——测试模拟串不拦，同 install-hooks.sh EXTENSION_FILES 的
   __tests__|\.test\. 排除先例），deliverAs:"steer"/"followUp"/"nextTurn" 字面量不得
   出现在 delivery-port 白名单外——custom 投递路径唯一执行者 =
-  extensions/shared/delivery-port（port.deliver → 内核受理 → pi.sendMessage 直达
+  extensions/universal/notify/src/delivery-port（port.deliver → 内核受理 → pi.sendMessage 直达
   pi 唯一队列，受理前落 session entry 投递日志 + details-id 送达凭据 + session_start
   差集重放）。deliverAs 字面量注入点在检查层面收敛——字面量形态结构性排除，
   变量传参形态不在射程（goal/plan 等经参数传递的注入由端口迁移波次收敛）；
@@ -53,8 +53,8 @@ PKG_SRC_SUFFIX = f"{PKG_PREFIX}/src"
 # 直达唯一队列）——全项目通知唯一出口（统一投递设计 §3.7）。
 # 其余条目 = 逐文件定性豁免；后续包经 port 迁移时对应条目摘除（清单单调收缩）。
 WHITELIST_DELIVERAS = {
-    "shared/delivery-port/src/delivery-port.ts",
-    "shared/delivery-port/src/pi-host.ts",
+    "universal/notify/src/delivery-port/delivery-port.ts",
+    "universal/notify/src/delivery-port/pi-host.ts",
     # port 缺席降级直发（设计 §3.7 缺席语义：装配异常窗口的 at-most-once 兜底 +
     # warn 留痕；主路径本体经 port.deliver 入账——统一投递波 3）。
     "universal/base-tool-enhance/src/background/notify.ts",
@@ -190,7 +190,7 @@ def main() -> int:
         print("修复指引：")
         print("  - 结果语义通知（任务/作业完成类）→ 经投递端口入账：getDeliveryPort().deliver(")
         print("    {id: <幂等键>, timing: 'steer'|'followUp', payload: {kind:'custom', ...}})")
-        print("    （extensions/shared/delivery-port——受理前落投递日志 + details-id 送达凭据 +")
+        print("    （extensions/universal/notify/src/delivery-port——受理前落投递日志 + details-id 送达凭据 +")
         print("    session_start 差集重放；禁依赖 pi 内存队列的 at-most-once 投递）")
         print("  - 模型身份引用 → shared/model-ref.ts（assertCanonicalModelRef）；argv 拼装只许白名单模块")
         print("  - 白名单定义处：.githooks/check_subagent_channels.py 顶部 WHITELIST_*（扩白名单须给职责定性注释）")

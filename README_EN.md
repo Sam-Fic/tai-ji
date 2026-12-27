@@ -202,7 +202,7 @@ The following 18 extensions are usable standalone outside taiji (all published t
 | [`pi-rename-session`](extensions/universal/rename-session/README.md) | Auto-generate session titles |
 | [`pi-smart-context`](extensions/universal/smart-context/README.md) | Agent-driven context compaction |
 | [`pi-structured-output`](extensions/universal/structured-output/README.md) | Structured output (JSON Schema) |
-| [`pi-pending-notifications`](extensions/universal/pending-notifications/README.md) | Cross-extension async operation management |
+| [`pi-notify`](extensions/universal/notify/README.md) | Async claim ledger + unified delivery port (pending_notifications / collect_results + delivery-port) |
 | [`pi-base-tool-enhance`](extensions/universal/base-tool-enhance/README.md) | Bash tool enhancement |
 | [`pi-plan`](extensions/universal/plan/README.md) | Lightweight plan mode |
 | [`pi-cache-probe`](extensions/universal/cache-probe/README.md) | Cache prefix fingerprint collection |

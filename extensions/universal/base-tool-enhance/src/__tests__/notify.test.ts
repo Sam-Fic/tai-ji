@@ -30,7 +30,7 @@ import {
 	_resetDeliveryPortForTest,
 	bindDeliveryPort,
 	type DeliveryPortHost,
-} from "@zhushanwen/pi-delivery-port";
+} from "@zhushanwen/pi-notify/delivery-port";
 import {
 	BACKGROUND_BASH_CUSTOM_TYPE,
 	buildNotificationContent,

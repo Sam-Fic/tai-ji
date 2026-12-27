@@ -12,7 +12,7 @@
 // - 调 pendingNotificationsExtension(pi) 触发工厂注册 handler
 // - 手动触发 session_start / events / tool，断言 entries 差集与 appendEntry
 
-/* eslint-disable taste/no-unsafe-cast */
+/* eslint-disable taste/no-unsafe-cast -- 测试桩用最小面 mock ExtensionAPI/ExtensionContext/Theme（既有断言形态，W2 随包搬迁） */
 
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
