@@ -79,7 +79,7 @@ import type { IProviderCredentialResolver } from './services/ports/provider-cred
 import { PresetService } from './services/preset-service.js'
 import { ModelService } from './services/model-service.js'
 
-import { mandatoryExtensions } from '@taiji/shared'
+import { mandatoryExtensions, validateExtensionFeatureDeclarations } from '@taiji/shared'
 import type { ImportSourceKind } from '@taiji/shared'
 import { getDataDir, getDefaultSessionDir } from '@taiji/shared/paths'
 import { initLogger, closeLogger, logger } from './infra/logger.js'
@@ -319,6 +319,26 @@ function exitIfMandatoryExtensionTierInvalid(): void {
   }
 }
 
+/**
+ * mandatory 扩展清单 features 声明结构校验（boot fail-fast，W0）：声明是发行版事实，
+ * 结构非法（非 camelCase id / 重复 id / 缺 label / default 非布尔 / 未知字段）在启动期
+ * 列出全部违规条目后 exit(1)（与 tier 值域校验同形态；脚本侧 = scripts/lib/extension-features.mjs）。
+ */
+function exitIfMandatoryExtensionFeaturesInvalid(): void {
+  const problems: string[] = []
+  for (const ext of mandatoryExtensions) {
+    for (const problem of validateExtensionFeatureDeclarations(ext.features)) {
+      problems.push(`${ext.name}: ${problem}`)
+    }
+  }
+  if (problems.length > 0) {
+    console.error(
+      `[runtime] fatal: mandatory-extensions.json has invalid features declaration(s):\n  - ${problems.join('\n  - ')}\nfix packages/shared/src/mandatory-extensions.json and retry`,
+    )
+    process.exit(1)
+  }
+}
+
 /** 单实例互斥检查判定：同数据目录已有活实例则打印定位信息并拒绝启动（exit(1)）——双 runtime
  *  会 reattach 并销毁对方 sessions/subagents。检查语义与判据见 single-instance-guard.ts 模块头注。 */
 function exitIfInstanceConflict(guardProbe: Awaited<ReturnType<typeof probeSingleInstance>>): void {
@@ -478,6 +498,7 @@ async function main(): Promise<void> {
   // mandatory 扩展清单 tier 值域校验（boot fail-fast）：先于一切装配/自动安装链消费
   // mandatoryExtensions——坏清单在启动即拦截，不带病安装。
   exitIfMandatoryExtensionTierInvalid()
+  exitIfMandatoryExtensionFeaturesInvalid()
 
   // perf W29（D8-1）启动耗时分解探针（06 §5 m-7）：listen 前各段打点，
   // 输出进日志文件供 D8 价值评估（基线实测：getPiVersion 1.1-1.3s 主导 listen 延迟）。

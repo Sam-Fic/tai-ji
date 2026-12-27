@@ -1337,6 +1337,7 @@ describe('applyPresetMode', () => {
       tier: undefined,
       loadable: false,
       presetOverridable: true,
+      features: [],
     }
     // all 模式：applyPresetMode 全保留，不过滤 loadable
     const result = applyPresetMode([disabledExt], 'all', [], [])
@@ -1354,6 +1355,7 @@ describe('applyPresetMode', () => {
       tier: undefined,
       loadable: false,
       presetOverridable: true,
+      features: [],
     }
     // allowlist 含 disabled-ext name → preset 层放行（presetOverridable 且 name 在 allowlist）
     // 但 loadable=false（disabled 层排除），两者正交

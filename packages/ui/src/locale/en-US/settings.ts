@@ -904,6 +904,8 @@ export default {
     upToDateToast: 'Already up to date',
     upgradeFailed: 'Upgrade failed: {msg}',
     loadRecommendedFailed: 'Failed to load recommended extensions: {msg}',
+    featuresTitle: 'Sub-features',
+    featureToggleFailed: 'Failed to toggle sub-feature: {msg}',
     autoUpgradeFailed: 'Failed to set auto-upgrade: {msg}',
     cancelInstallTempHint: ' (temp files may not be cleaned)',
     // Plugin contributions sub-page (M16, scenario E)

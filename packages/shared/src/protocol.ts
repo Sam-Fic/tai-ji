@@ -330,7 +330,7 @@ export type ClientMessageType =
   | 'extension.install' | 'extension.uninstall'
   | 'extension.installDir' | 'extension.installGit' | 'extension.finishInstall' | 'extension.cancelInstall'
   | 'extension.recommended'
-  | 'extension.upgrade' | 'extension.setAutoUpgrade'
+  | 'extension.upgrade' | 'extension.setAutoUpgrade' | 'extension.toggleFeature'
   | 'extension.getPendingRequests'
   | 'ping'
   // client.ack（chat-log 方案 A，docs/chat-log/api.md「命令」节）：消费方每应用一批记录 /
@@ -597,7 +597,7 @@ export const CLIENT_MESSAGE_TYPES = [
   // ── extension 域 ──
   'extension.cancelInstall', 'extension.finishInstall', 'extension.getPendingRequests', 'extension.install',
   'extension.installDir', 'extension.installGit', 'extension.list', 'extension.recommended',
-  'extension.setAutoUpgrade', 'extension.toggle', 'extension.ui_response', 'extension.uninstall',
+  'extension.setAutoUpgrade', 'extension.toggle', 'extension.toggleFeature', 'extension.ui_response', 'extension.uninstall',
   'extension.upgrade',
   // ── file 域 ──
   'file.listDir', 'file.read', 'file.readBinary', 'file.readBinaryIfChanged', 'file.search', 'file.search.cwd',
@@ -1614,6 +1614,7 @@ export interface ClientMessageMap {
   'tool.always_allow': { sessionId: string; toolName?: string }
   'extension.ui_response': { sessionId: string; requestId: string; method: string; result: boolean | string | null }
   'extension.toggle': { name: string; enabled: boolean }
+  'extension.toggleFeature': { name: string; featureId: string; enabled: boolean }
   'extension.list': Record<string, never>
   'extension.install': { source: string }
   'extension.uninstall': { name: string }
@@ -4935,6 +4936,7 @@ export interface ReplyPayloadMap {
   'extension.list': void          // reply config.extensions
   'extension.setAutoUpgrade': void // reply config.extensions
   'extension.toggle': { extensions: ExtensionInfo[] }  // reply config.extensions（前端消费 reply 刷新 store；RPC reply 命中 pending 不走 dispatchGlobal）
+  'extension.toggleFeature': { extensions: ExtensionInfo[] }  // reply config.extensions（同 extension.toggle 形态；features[].enabled 随 reply 刷新）
   'extension.uninstall': void     // reply config.extensions
   'extension.upgrade': { extensions: ExtensionInfo[]; upgradeResult?: ExtensionUpgradeResult }  // reply config.extensions（upgradeResult = upgradeExtension 返回值，upgraded=false = 已是最新未安装）
   'git.checkout': void            // reply message.status

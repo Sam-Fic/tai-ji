@@ -1733,18 +1733,23 @@
       "id": "E2E-EXTDEPS-01",
       "summary": "extension 分组检查自回归（L0 检查脚本）：taiji.role 分组一致性校验逻辑变更 → 检查自跑 exit 0（改检查须自证不破坏分组校验）",
       "scope": [
-        "scripts/check-extension-dependencies.mjs"
+        "scripts/check-extension-dependencies.mjs",
+        "scripts/lib/extension-features.mjs"
       ],
       "layer": "L1",
       "assets": [
         {
           "kind": "script",
           "ref": "scripts/check-extension-dependencies.mjs"
+        },
+        {
+          "kind": "spec",
+          "ref": "scripts/__tests__/check-extension-features.test.mjs"
         }
       ],
       "trigger": "on-diff",
       "serial": false,
-      "run": "node scripts/check-extension-dependencies.mjs",
+      "run": "node scripts/check-extension-dependencies.mjs && pnpm exec vitest run scripts/__tests__/check-extension-features.test.mjs",
       "owner": "scripts/",
       "authority": "docs/TEST-STRATEGY.md#e2e-资产归宿纪律三态-r1r2r32026-09-15",
       "note": "R2 态：**触发条件 = scripts/check-extension-dependencies.mjs 自身 diff 命中**时开发期执行 run（检查自跑，零 token 秒级）。归宿裁决（2026-09-24 plan-mode-state-machine D-5）：L0 pre-commit 检查类**无需 e2e 用例**——select-affected-e2e.mjs 无独立豁免机制（watched root 下文件只有「scope/asset 覆盖」与「修订 watched-root 登记」两条出路，后者会解除 scripts/ 看护、违背防漏登记本意），故按登记机制以检查自回归 rule 表达（check-rfl-parity.mjs 并入 E2E-BATCH-07 run 的同款先例）；检查本体由 pre-commit（SKIP_EXTENSION_LINT 段）常态执行，PR/merge/CI 门禁不重复跑"

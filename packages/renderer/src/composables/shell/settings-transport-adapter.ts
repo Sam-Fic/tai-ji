@@ -134,6 +134,7 @@ export function createSettingsTransport(): SettingsTransport {
     updatePreset: (p) => preset.update(p),
     removePreset: (presetId) => preset.remove(presetId),
     toggleExtension: (name, enabled) => extension.toggle(name, enabled),
+    toggleExtensionFeature: (name, featureId, enabled) => extension.toggleFeature(name, featureId, enabled),
     installExtension: (source) => extension.install(source),
     uninstallExtension: (name) => extension.uninstall(name),
     installExtensionDir: (path) => extension.installDir(path),

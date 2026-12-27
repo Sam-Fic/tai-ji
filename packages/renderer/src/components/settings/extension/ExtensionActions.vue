@@ -38,6 +38,29 @@
         <Trash2 />
       </Button>
     </div>
+    <!-- 子开关行（W0 完整子开关机制）：声明了 features 的 builtin 包逐项渲染（label + Switch）。
+         infrastructure 包整包开关隐藏时子开关仍可见可关；生效时机 = 下次 spawn（列表顶 restartHint 已提示）。 -->
+    <div
+      v-if="ext.features?.length"
+      data-testid="extension-features"
+      class="flex flex-col items-end gap-1"
+    >
+      <div
+        v-for="f in ext.features"
+        :key="f.id"
+        class="flex items-center gap-2"
+        :data-testid="`extension-feature-${ext.name}-${f.id}`"
+      >
+        <span class="text-[length:var(--text-xs)] text-neutral-mid">{{ f.label }}</span>
+        <Switch
+          :model-value="f.enabled"
+          class="shrink-0"
+          :disabled="toggling.has(featureKey(ext.name, f.id))"
+          :aria-label="f.label"
+          @update:model-value="onToggleFeature(ext, f.id, $event)"
+        />
+      </div>
+    </div>
     <!-- 操作失败就近反馈（非静默吞，AGENTS.md 规则 #3） -->
     <div v-if="error" class="flex max-w-[220px] items-center gap-1 text-[length:var(--text-2xs)] text-danger">
       <AlertCircle class="size-[12px] shrink-0" />
@@ -104,6 +127,24 @@ async function onToggle(ext: ExtensionItem, enabled: boolean) {
     // 故手动用 reply 的权威扫描结果刷新列表（替代不可靠的广播）。乐观值与权威值一致时幂等。
     onSuccess: (reply) => { settingsStore.extensions.value = reply.extensions },
     formatError: (e) => (e instanceof Error ? e.message : String(e)),
+  })
+}
+
+/** 子开关防双击 key：同一扩展的多个子开关互不阻塞 */
+function featureKey(name: string, featureId: string): string {
+  return `${name}#${featureId}`
+}
+
+/** 子开关 → 乐观更新 store（features[].enabled 即时滑动）+ extension.toggleFeature 持久化。
+ *  失败回滚乐观值并就近错误；成功以 reply 的权威扩展列表刷新 store（同启用开关编排）。 */
+async function onToggleFeature(ext: ExtensionItem, featureId: string, enabled: boolean) {
+  await toggleFlag(featureKey(ext.name, featureId), enabled, {
+    setFlag: (v) => settingsStore.setExtensionFeatureEnabled(ext.name, featureId, v),
+    persist: () => getSettingsTransport().toggleExtensionFeature(ext.name, featureId, enabled),
+    onSuccess: (reply) => { settingsStore.extensions.value = reply.extensions },
+    formatError: (e) => t('settings.extension.featureToggleFailed', {
+      msg: e instanceof Error ? e.message : String(e),
+    }),
   })
 }
 

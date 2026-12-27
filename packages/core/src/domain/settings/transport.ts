@@ -418,6 +418,8 @@ export interface SettingsTransport {
   // ── 扩展 ──
   /** 切换扩展启用/禁用（reply 携带最新扩展列表快照） */
   toggleExtension(name: string, enabled: boolean): Promise<{ extensions: ExtensionInfo[] }>
+  /** 切换某包的子开关（`npm:<pkg>#<featureId>` 键）；reply 携带最新扩展列表快照 */
+  toggleExtensionFeature(name: string, featureId: string, enabled: boolean): Promise<{ extensions: ExtensionInfo[] }>
   /** npm 包名直装（单步） */
   installExtension(source: string): Promise<void>
   uninstallExtension(name: string): Promise<void>

@@ -2185,6 +2185,23 @@ export const extension = {
     return { extensions: snapshot }
   },
   /**
+   * 切换子开关（W0）：mock 写 fixture features[].enabled 并广播 + 返回权威快照
+   * （同 toggle 形态；reply 供前端刷新 store）。
+   */
+  async toggleFeature(
+    name: string,
+    featureId: string,
+    enabled: boolean,
+  ): Promise<{ extensions: ReturnType<typeof toCandidate>[] }> {
+    await sleep(TIMING.ack)
+    const target = fixtureExtensions.find((e) => e.name === name)
+    const feature = target?.features?.find((f) => f.id === featureId)
+    if (feature) feature.enabled = enabled
+    const snapshot = fixtureExtensions.map(toCandidate)
+    broadcastExtensions()
+    return { extensions: snapshot }
+  },
+  /**
    * npm 直装（mock：剥 npm: 前缀后以真实包名加入 fixture 并广播刷新）。
    * 对齐 runtime installExtension 语义：source 形如 "npm:@scope/pkg"，runtime 用
    * pkgName（剥前缀）install，scanExtensions 读出的 name 是 package.json 的真实包名。

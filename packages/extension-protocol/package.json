@@ -54,6 +54,10 @@
     "./session-path": {
       "types": "./src/session-path.ts",
       "import": "./src/session-path.ts"
+    },
+    "./extension-features": {
+      "types": "./src/extension-features.ts",
+      "import": "./src/extension-features.ts"
     }
   },
   "publishConfig": {
@@ -108,6 +112,10 @@
       "./session-path": {
         "types": "./dist/session-path.d.ts",
         "import": "./dist/session-path.js"
+      },
+      "./extension-features": {
+        "types": "./dist/extension-features.d.ts",
+        "import": "./dist/extension-features.js"
       }
     }
   },

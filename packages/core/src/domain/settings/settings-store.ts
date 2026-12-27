@@ -224,6 +224,23 @@ export function createSettingsStore() {
   }
 
   /**
+   * 乐观切换 extension 子开关（features[].enabled）。
+   * @returns 旧值（供回滚用）；扩展或 feature 找不到时返回 false
+   */
+  function setExtensionFeatureEnabled(name: string, featureId: string, enabled: boolean): boolean {
+    const idx = extensions.value.findIndex((e) => e.name === name)
+    if (idx === -1) return false
+    const ext = extensions.value[idx]
+    const features = ext.features ?? []
+    const fIdx = features.findIndex((f) => f.id === featureId)
+    if (fIdx === -1) return false
+    const old = features[fIdx].enabled
+    const nextFeatures = features.map((f, i) => (i === fIdx ? { ...f, enabled } : f))
+    extensions.value[idx] = { ...ext, features: nextFeatures }
+    return old
+  }
+
+  /**
    * 乐观切换 extension autoUpgrade。
    * @returns 旧值（供回滚用）
    */
@@ -267,6 +284,7 @@ export function createSettingsStore() {
     setProviderEnabled,
     setModelEnabled,
     setExtensionEnabled,
+    setExtensionFeatureEnabled,
     setExtensionAutoUpgrade,
   }
 }

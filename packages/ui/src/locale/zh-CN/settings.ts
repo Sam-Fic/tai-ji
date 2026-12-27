@@ -909,6 +909,8 @@ export default {
     upToDateToast: '已是最新版本',
     upgradeFailed: '升级失败: {msg}',
     loadRecommendedFailed: '加载推荐扩展失败: {msg}',
+    featuresTitle: '子功能',
+    featureToggleFailed: '切换子功能失败: {msg}',
     autoUpgradeFailed: '设置自动升级失败: {msg}',
     cancelInstallTempHint: '（临时文件可能未清理）',
     // ── 插件贡献子页（M16，场景 E）──

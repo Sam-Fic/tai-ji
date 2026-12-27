@@ -69,6 +69,10 @@ const EXPECTED_SYMBOLS: Record<string, readonly string[]> = {
 		"saveConfig",
 		"clearConfigCache",
 		"migrateLegacyConfig",
+		"readExtensionFeatures",
+		"isFeatureEnabled",
+		"_resetExtensionFeaturesCacheForTest",
+		"ExtensionFeaturesFileError",
 	],
 };
 

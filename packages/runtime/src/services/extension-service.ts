@@ -22,7 +22,7 @@ import { homedir, tmpdir } from 'node:os'
 import { atomicReplaceDirSync } from '../utils/atomic-replace-dir.js'
 import { ensureDir } from '../utils/fs-utils.js'
 import type { ExtensionInfo } from '@taiji/shared'
-import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions } from '@taiji/shared'
+import { recommendedExtensions, isMandatoryExtension, isBuiltinExtension, isInfrastructureBuiltin, mandatoryExtensions, extensionFeatureDeclarationsOf, formatExtensionFeatureKey, migrateDisabledKeys } from '@taiji/shared'
 import semver from 'semver'
 import type { IInstaller, IExtensionResolver, DiscoveredExtension } from './ports/installer.js'
 import { resolveExtensions, dedupeLoadedExtensions, readPkgMeta, type ResolvedExtension } from './extension-filter.js'
@@ -330,6 +330,8 @@ export class ExtensionService {
         source: isUserInstalled ? 'user-installed' : ext.source === 'discovery' ? 'discovery' : 'built-in',
         autoUpgrade: isAutoUpgrade,
         ...(tools && { tools }),
+        // W0 子开关派生视图：仅声明了 features 的 builtin 包携带（未声明时字段省略）
+        ...(resolved.features.length > 0 && { features: resolved.features }),
       })
     }
 
@@ -555,7 +557,47 @@ export class ExtensionService {
     }
     // #2：disabled key 按 source 命名空间隔离（discovery 扩展用 'discovery:' 前缀，避免与 npm 扩展串扰）
     const disabledKey = source === 'discovery' ? `discovery:${name}` : `npm:${name}`
+    // 写路径迁移：旧包名键（目标包在场时）先归一替换为新键（只读归一 + 写路径迁移，不做启动批量改写）
+    await this.migrateLegacyDisabledKeys(new Set(extensions.map(e => e.name)))
     await this.extSettings.setEnabled(disabledKey, enabled)
+  }
+
+  /**
+   * 切换某个包的子开关（`npm:<pkg>#<featureId>` 键，W0）。
+   * 校验 featureId 在该包的 mandatory-extensions.json 声明内（未声明 → unknown_feature 显式错误）；
+   * 只写子键，不触整包键（整包禁用与子开关正交；infrastructure 包整包仍不可禁，子开关可关）。
+   */
+  async toggleExtensionFeature(name: string, featureId: string, enabled: boolean): Promise<void> {
+    const declared = extensionFeatureDeclarationsOf(name).some((f) => f.id === featureId)
+    if (!declared) {
+      throw new ExtensionInstallError(
+        'unknown_feature',
+        `Unknown extension feature: ${name}#${featureId}`,
+        'The feature id is not declared in mandatory-extensions.json features.',
+      )
+    }
+    const extensions = await this.scanExtensions()
+    // 写路径迁移（PR-B2 决策①）：旧包名键在 toggle 时替换为新键（目标包在场才归一）
+    await this.migrateLegacyDisabledKeys(new Set(extensions.map(e => e.name)))
+    await this.extSettings.setEnabled(formatExtensionFeatureKey(name, featureId), enabled)
+  }
+
+  /**
+   * 旧 disabled 键写路径迁移（别名表按目标包在场 gating）：把清单里的旧包名键替换为
+   * `npm:<new>` / `npm:<new>#<feature>`（保序去重，未知键原样保留）。幂等：无旧键时无写盘。
+   */
+  private async migrateLegacyDisabledKeys(present: ReadonlySet<string>): Promise<void> {
+    const current = this.extSettings.getDisabled()
+    const { next, changed } = migrateDisabledKeys(current, present)
+    if (!changed) return
+    const nextSet = new Set(next)
+    const currentSet = new Set(current)
+    for (const key of current) {
+      if (!nextSet.has(key)) await this.extSettings.setEnabled(key, true)
+    }
+    for (const key of next) {
+      if (!currentSet.has(key)) await this.extSettings.setEnabled(key, false)
+    }
   }
 
   /**

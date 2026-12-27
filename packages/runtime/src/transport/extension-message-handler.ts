@@ -43,7 +43,7 @@ export class ExtensionMessageHandler {
 
   /** D1: 本 handler 认领的 ClientMessageType 清单。 */
   readonly handles: ClientMessageType[] = [
-    'extension.ui_response', 'extension.list', 'extension.toggle', 'extension.install', 'extension.uninstall',
+    'extension.ui_response', 'extension.list', 'extension.toggle', 'extension.toggleFeature', 'extension.install', 'extension.uninstall',
     'extension.installDir', 'extension.installGit', 'extension.finishInstall', 'extension.cancelInstall',
     'extension.recommended',
     'extension.upgrade', 'extension.setAutoUpgrade',
@@ -59,6 +59,7 @@ export class ExtensionMessageHandler {
     'extension.list': (msg, ws) => this.handleExtensionList(msg, ws),
     'extension.recommended': (msg, ws) => this.handleExtensionRecommended(msg, ws),
     'extension.toggle': (msg, ws) => this.handleExtensionToggle(msg, ws),
+    'extension.toggleFeature': (msg, ws) => this.handleExtensionToggleFeature(msg, ws),
     'extension.install': (msg, ws) => this.handleExtensionInstall(msg, ws),
     'extension.uninstall': (msg, ws) => this.handleExtensionUninstall(msg, ws),
     'extension.installDir': (msg, ws) => this.handleExtensionInstallDir(msg, ws),
@@ -185,6 +186,19 @@ export class ExtensionMessageHandler {
       // 透传 ExtensionInstallError 的 code/hint（如 infrastructure_cannot_disable），
       // 与 install 路径对称；非领域错误 fallback 到 toggle_failed。
       return sendHandlerError(this.ctx, ws, ExtensionInstallError, 'toggle_failed', e, msg.id, (matched) => matched.hint ? { hint: matched.hint } : undefined)
+    }
+  }
+
+  private async handleExtensionToggleFeature(msg: Extract<ClientMessage, { type: 'extension.toggleFeature' }>, ws: WsType): Promise<void> {
+    const ext = this.requireExt(ws, msg.id)
+    if (!ext) return
+    try {
+      await ext.toggleExtensionFeature(msg.payload.name, msg.payload.featureId, msg.payload.enabled)
+      const extensions = await ext.scanExtensions()
+      return this.ctx.reply(ws, msg.id, 'config.extensions', { extensions })
+    } catch (e) {
+      // 未声明 feature → unknown_feature 显式错误 reply（不静默）；透传 code/hint 同 toggle 路径。
+      return sendHandlerError(this.ctx, ws, ExtensionInstallError, 'toggle_feature_failed', e, msg.id, (matched) => matched.hint ? { hint: matched.hint } : undefined)
     }
   }
 
