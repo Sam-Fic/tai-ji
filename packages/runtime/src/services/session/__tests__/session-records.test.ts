@@ -172,6 +172,7 @@ function makeFixture(sessionMeta: Array<{ id: string; filePath: string }> = []) 
   const pm = {
     onSessionExit: vi.fn(),
     getClient: vi.fn(() => client as unknown as IPiEngine),
+    getSessionIdByClient: vi.fn(() => 'fixture-sid'),
   } as unknown as IProcessManager
   const bus = new MessageBus()
   const svc = new SessionService(
@@ -1666,8 +1667,8 @@ describe('session-lifecycle output-stall-guard 接线', () => {
       }
       await vi.advanceTimersByTimeAsync(1)
 
-      // 全链到达：stall 留痕 abort（occupancy fake 会话无 generating turn → 型 3 no-op 不广播
-      // complete，但 stall 分型留痕仍走 persistSessionOutcome）→ notice → 引导 prompt。
+      // 全链到达：判卡 → Facade 转发 dispatcher → abort（fixture 会话无 generating turn →
+      // 型 3 no-op，不写终态不广播 complete）→ 首次判卡注入引导 prompt → notice 事实化文案。
       expect(client.prompt).toHaveBeenCalledTimes(1)
       expect(String(client.prompt.mock.calls[0][0])).toContain('分片')
       // notice 走真实 MessageBus → 订阅 ws 捕获（fixture bus 非 mock）。

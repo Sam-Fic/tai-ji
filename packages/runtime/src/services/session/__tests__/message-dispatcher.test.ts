@@ -2892,3 +2892,75 @@ describe('MessageDispatcher.abortForOutputStall（output-stall-guard 动作段�
     expect(h.published.some((m) => m.type === 'message.notice')).toBe(true)
   })
 })
+
+describe('MessageDispatcher.abortForOutputStall — 判卡动作分界与事实化 notice', () => {
+  it('首次判卡（stallCount=1 缺省）：abort + 引导注入 + notice 文案含分片指引', async () => {
+    const h = makeHarness({
+      sessionByClient: { occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } },
+    })
+    await h.dispatcher.abortForOutputStall('s1', { stallCount: 1 })
+    await h.flush()
+    expect(h.svc.persistSessionOutcome).toHaveBeenCalledWith('s1', 'stopped', 'Output stall auto-abort')
+    expect(h.client.prompt).toHaveBeenCalledTimes(1)
+    const guidance = String(h.promptArgs()[0])
+    expect(guidance).toContain('[自动中断]')
+    expect(guidance).toContain('8KB')
+    const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { kind: string; text?: string; details?: Record<string, unknown> } } | undefined
+    expect(notice?.payload.kind).toBe('stream-warn')
+    expect(notice?.payload.text).toContain('已注入分片输出引导')
+    expect(notice?.payload.details).toMatchObject({ stallCount: 1, abortedOk: true, guidanceInjected: true })
+  })
+
+  it('第二次判卡（stallCount=2）：只中断不再注入引导（guard 不自产新 run），notice 明示归人', async () => {
+    const h = makeHarness({
+      sessionByClient: { occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } },
+    })
+    await h.dispatcher.abortForOutputStall('s1', { stallCount: 2 })
+    await h.flush()
+    expect(h.client.prompt).not.toHaveBeenCalled()
+    const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { text?: string; details?: Record<string, unknown> } } | undefined
+    expect(notice?.payload.text).toContain('不再自动注入引导')
+    expect(notice?.payload.details).toMatchObject({ stallCount: 2, guidanceInjected: false })
+  })
+
+  it('用户停止标记在场（userStoppedGate）：首次判卡也不注入（尊重用户停止意图）', async () => {
+    const h = makeHarness({
+      sessionByClient: { occupancy: { turn: 'generating', compacting: false, bash: false, handingOff: false } },
+    })
+    // gate 是模块级单例，读 marks 需先 configure（与生产 SessionService.configure 同形态）
+    userStoppedGate.configure({ marks: makeMarkStore(), abortSession: vi.fn(async () => {}) })
+    userStoppedGate.markUserStopped('s1', 'user_force_quit')
+    try {
+      await h.dispatcher.abortForOutputStall('s1', { stallCount: 1 })
+      await h.flush()
+      expect(h.client.prompt).not.toHaveBeenCalled()
+      const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { text?: string } } | undefined
+      expect(notice?.payload.text).toContain('手动停止记录')
+    } finally {
+      userStoppedGate.resetForTest()
+    }
+  })
+
+  it('client.abort 内部失败被 handleAbortFailure 收敛为已收尾：动作链继续（prompt 失败不炸）', async () => {
+    const h = makeHarness({ promptError: new Error('session gone') })
+    h.client.abort.mockRejectedValueOnce(new Error('abort channel dead'))
+    await expect(h.dispatcher.abortForOutputStall('s1', { stallCount: 1 })).resolves.not.toThrow()
+    await h.flush()
+    // abort 内部失败由 handleAbortFailure 收敛：error 帧显式上报 + stopped 终态留痕（非 complete）。
+    expect(h.published.some((m) => m.type === 'message.error')).toBe(true)
+    expect(h.svc.persistSessionOutcome).toHaveBeenCalledWith('s1', 'stopped', expect.stringContaining('Abort failed'))
+    // 引导注入仍尝试（injectGuidance 不受 abort 内部失败影响），失败后 notice 如实反映。
+    const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { text?: string; details?: Record<string, unknown> } } | undefined
+    expect(notice?.payload.text).toContain('引导注入失败')
+    expect(notice?.payload.details).toMatchObject({ abortedOk: true, guidanceInjected: false })
+  })
+
+  it('首次判卡注入失败（prompt 被拒）：notice 如实「引导注入失败」并给出手动路径', async () => {
+    const h = makeHarness({ promptError: new Error('session gone') })
+    await h.dispatcher.abortForOutputStall('s1', { stallCount: 1 })
+    await h.flush()
+    const notice = h.published.find((m) => m.type === 'message.notice') as { payload: { text?: string; details?: Record<string, unknown> } } | undefined
+    expect(notice?.payload.text).toContain('引导注入失败')
+    expect(notice?.payload.details).toMatchObject({ abortedOk: true, guidanceInjected: false })
+  })
+})

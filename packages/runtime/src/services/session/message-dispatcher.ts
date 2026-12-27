@@ -694,39 +694,78 @@ export class MessageDispatcher {
   }
 
   /**
-   * 输出速率判卡自动中断编排（output-stall-guard 动作段）：abort → notice 提示行 →
-   * 分片引导 prompt 注入。检测器在 infra 层（output-stall-detector.ts），动作集中在此：
+   * 输出速率判卡自动中断编排（output-stall-guard 动作段）：abort → 引导注入（仅首次判卡）→
+   * notice。检测器在 services/session（output-stall-detector.ts，与本件同层），动作集中在此：
    * ① abort 走 abort(sid,'stall') 全编排（终态留痕 + message.complete 广播 + occupancy
    *    复位 + 对账），不绕行 client.abort 裸调；② notice 复用 stream-warn kind（core
-   *    投影链现成，零前端改动），details 承载结构化信息；③ 引导 prompt 在 abort await
-   *    之后发（此时 client 必空闲，默认忙时抛错语义不会误拒）。
+   *    投影链现成，零前端改动）；③ 引导 prompt 在 abort await 之后发（此时 client 必空闲，
+   *    默认忙时抛错语义不会误拒）；④ notice 在全部动作落定后按各步实际结果出文案
+   *   （ADR-0122 ⑨成功才呈现，不乐观回显）。
+   *
+   * 有界性（output-stall-detector.ts 头注「有界性」的同侧约束）：引导注入仅首次判卡
+   * （stallCount === 1）执行——后续判卡只中断不再注入，guard 不自产新 run，循环天然
+   * 终止；再推进必须由用户输入驱动。判卡计数跨 run 累积由检测器负责。
    *
    * 每步独立吞错：判卡动作的任何一步失败都不应级联炸掉检测器回调链（回调方在 pi 事件
    * 流 listener 内同步调用，抛错会侵入 rpc-client 分发循环）。
    */
-  async abortForOutputStall(sessionId: string): Promise<void> {
+  async abortForOutputStall(sessionId: string, opts?: { stallCount: number }): Promise<void> {
+    const stallCount = opts?.stallCount ?? 1
+    // 引导注入分界：仅首次判卡注入（第二次起只中断不再喂新 run）；且尊重用户停止意图——
+    // userStoppedGate 在场（用户手动停止过）时不注入，避免覆盖用户的停止决策。
+    const userStopped = userStoppedGate.hasUserStoppedMark(sessionId)
+    const injectGuidance = stallCount === 1 && !userStopped
+
+    let abortedOk = false
     try {
       await this.abort(sessionId, 'stall')
+      abortedOk = true
     } catch (err) {
       // best-effort 降级：判卡序列不因单步失败中断（见方法 docstring 逐步吞错约定），
-      // 失败已留痕（console.warn），用户仍会收到 notice 与引导。
+      // 失败已留痕（console.warn），notice 按实际结果出文案。
       console.warn(`[message-dispatcher] output-stall abort failed: sid=${sessionId}:`, toErrorMessage(err))
     }
-    this.messageBus?.publish(
-      sessionId,
-      buildNoticeFrame(sessionId, {
-        kind: 'stream-warn',
-        text: '输出速率持续过低（<10 tokens/s 超过 3 分钟），已自动中断本轮，并已注入分片输出引导。',
-        details: { reason: 'output-stall-auto-abort' },
-      }),
-    )
+
+    let injectedOk = false
+    if (injectGuidance) {
+      try {
+        const client = this.getClientOrThrow(sessionId)
+        await client.prompt(OUTPUT_STALL_GUIDANCE_PROMPT)
+        injectedOk = true
+      } catch (err) {
+        // best-effort 降级：client 已死/忙时 prompt 被拒——notice 按实际结果出文案，
+        // 不重抛炸掉检测器回调链。
+        console.warn(`[message-dispatcher] output-stall guidance prompt failed: sid=${sessionId}:`, toErrorMessage(err))
+      }
+    }
+
+    // notice 最后发（动作全部落定后），文案跟随事实：中断成败 × 注入分界各自有准确表述。
+    const text = !abortedOk
+      ? '输出速率持续过低（<10 tokens/s 超过 3 分钟），但回合已不在运行——未执行中断，请观察输出或手动停止。'
+      : injectGuidance && injectedOk
+        ? '输出速率持续过低（<10 tokens/s 超过 3 分钟），已自动中断本轮，并已注入分片输出引导。'
+        : injectGuidance
+          ? '输出速率持续过低，已自动中断本轮；但分片引导注入失败——请手动继续任务并分片输出（单次写入 ≤ 8KB）。'
+          : userStopped
+            ? '输出速率持续过低，已自动中断本轮；检测到本会话有手动停止记录，未注入引导——请按需手动继续。'
+            : `输出速率持续过低（第 ${stallCount} 次判卡），已自动中断本轮，不再自动注入引导——请手动处理：停止任务或切换模型/渠道。`
     try {
-      const client = this.getClientOrThrow(sessionId)
-      await client.prompt(OUTPUT_STALL_GUIDANCE_PROMPT)
+      this.messageBus?.publish(
+        sessionId,
+        buildNoticeFrame(sessionId, {
+          kind: 'stream-warn',
+          text,
+          details: {
+            reason: 'output-stall-auto-abort',
+            stallCount,
+            abortedOk,
+            guidanceInjected: injectedOk,
+          },
+        }),
+      )
     } catch (err) {
-      // best-effort 降级：client 已死/忙时 prompt 被拒——notice 已发，人工路径（停止/换模型）
-      // 仍可达，不再重抛炸掉检测器回调链。
-      console.warn(`[message-dispatcher] output-stall guidance prompt failed: sid=${sessionId}:`, toErrorMessage(err))
+      // 通知发布失败（bus 已清空等收尾竞态）不影响动作已落定的事实，留痕即可。
+      console.warn(`[message-dispatcher] output-stall notice publish failed: sid=${sessionId}:`, toErrorMessage(err))
     }
   }
 

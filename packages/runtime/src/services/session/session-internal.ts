@@ -178,7 +178,7 @@ export interface ILifecycleSessionOps {
    * 可选成员：既有测试 svc fake 不实现 = no-op；生产 SessionService 实现 = 转发 dispatcher
    * 同名方法（abort + notice + 分片引导 prompt 三步序列）。
    */
-  abortForOutputStall?(sessionId: string): Promise<void>
+  abortForOutputStall?(sessionId: string, opts?: { stallCount: number }): Promise<void>
 }
 
 /**

@@ -175,7 +175,7 @@ function renderCapabilitySection(artifactsDir: string | null): string {
   const artifactsRef = artifactsDir ?? SESSION_ARTIFACTS_DIR_UNAVAILABLE
   return `# TaiJi capabilities
 
-How TaiJi renders your markdown responses:
+How TaiJi renders your markdown responses, plus one convention for sizing large outputs:
 
 - Inline HTML is rendered with a GitHub-grade allowlist; anything outside it is stripped before rendering. You may use these tags: ${CAPABILITY_LISTS.tags}. Presentational attributes allowed: ${CAPABILITY_LISTS.attrs}.
 - Do not use these tags (they are stripped before rendering): ${CAPABILITY_LISTS.forbiddenTags}. Do not use these attributes (they are stripped and have no effect): ${CAPABILITY_LISTS.forbiddenAttrs}.

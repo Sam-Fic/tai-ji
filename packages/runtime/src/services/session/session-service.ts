@@ -1201,7 +1201,7 @@ export class SessionService implements ISessionService, ILifecycleSessionOps, ID
   // agent 发起的 abort 不是用户操作，终态写区分性文案（transport 层唯一非缺省调用点）。
   async abort(sessionId: string, source?: 'agent'): Promise<void> { return this.dispatcher.abort(sessionId, source) }
   /** 输出速率判卡自动中断编排转发（output-stall-guard；检测器在 session-lifecycle attach 点接线）。 */
-  abortForOutputStall(sessionId: string): Promise<void> { return this.dispatcher.abortForOutputStall(sessionId) }
+  abortForOutputStall(sessionId: string, opts?: { stallCount: number }): Promise<void> { return this.dispatcher.abortForOutputStall(sessionId, opts) }
   /** 强制退出卡死 session（sidebar 右键入口，杀 pi 进程 + stopped 收敛）。 */
   async forceQuit(sessionId: string): Promise<void> { return this.dispatcher.forceQuit(sessionId) }
   /** bash 投递回执（started/settled/rejected + 可选失败原因），1:1 透传 dispatcher（翻译层在 transport）。 */
