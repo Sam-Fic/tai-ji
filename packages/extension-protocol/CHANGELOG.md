@@ -1,5 +1,13 @@
 # @zhushanwen/extension-protocol
 
+## 3.1.0
+
+### Minor Changes
+
+- e606d75e52: pending-entries: add classifyPendingEntryEvent single-point primitive for event-stream consumers
+
+  New `classifyPendingEntryEvent(entry)` + `PendingEntryEventView` — per-entry classification (customType dispatch + id/type extraction) for incremental event-stream consumers (pi-subagent-cli harvest gate consumes it via stdout `entry_appended` events). CustomType literals stay in this protocol SSOT; consumers must not copy the mapping locally (same discipline as `scanPendingEntries`). Pure algorithm, zero deps.
+
 ## 3.0.0
 
 ### Major Changes

@@ -1,5 +1,11 @@
 # @zhushanwen/pi-provider-live-sync
 
+## 0.7.5
+
+### Patch Changes
+
+- e606d75e52: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.0.0 → @zhushanwen/extension-protocol@3.1.0)
+
 ## 0.7.4
 
 ### Patch Changes

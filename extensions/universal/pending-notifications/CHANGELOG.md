@@ -1,5 +1,11 @@
 # @zhushanwen/pi-pending-notifications
 
+## 0.13.1
+
+### Patch Changes
+
+- e606d75e52: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.0.0 → @zhushanwen/extension-protocol@3.1.0, @zhushanwen/pi-delivery-port@0.7.0 → @zhushanwen/pi-delivery-port@0.7.1)
+
 ## 0.13.0
 
 ### Minor Changes

@@ -1,5 +1,11 @@
 # @zhushanwen/pi-session-reader
 
+## 0.18.1
+
+### Patch Changes
+
+- e606d75e52: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.0.0 → @zhushanwen/extension-protocol@3.1.0)
+
 ## 0.18.0
 
 ### Minor Changes

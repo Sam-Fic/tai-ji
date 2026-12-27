@@ -1,5 +1,11 @@
 # @zhushanwen/pi-subagent-workflow
 
+## 13.0.1
+
+### Patch Changes
+
+- e606d75e52: fix: composer tray subagent icon never showing — tray widget pusher lifecycle wiring lost in workflow-next cutover; re-attach on session_start/shutdown with a wiring guard test
+
 ## 13.0.0
 
 ### Major Changes

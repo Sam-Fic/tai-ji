@@ -1,5 +1,11 @@
 # @zhushanwen/pi-smart-context
 
+## 0.6.9
+
+### Patch Changes
+
+- e606d75e52: chore: refresh dependency range (triggered by @zhushanwen/extension-protocol@3.0.0 → @zhushanwen/extension-protocol@3.1.0)
+
 ## 0.6.8
 
 ### Patch Changes
