@@ -67,7 +67,7 @@
 
 ### pi 壳（workspace 引用）
 
-活例：本仓 `extensions/universal/subagent-workflow/src/host/pi-host.ts`（`createPiHostServices`）。要点：`dataRoot` / `discoveryRoots` 每次调用现取 `getAgentDir()`（禁模块级缓存——pi 实例按 session dir 隔离），log 桥接 `@zhushanwen/pi-extension-logger`，notify 桥接 `@zhushanwen/session-delivery` + `@zhushanwen/pi-notify`。扩展初始化最早处：
+活例：本仓 `extensions/universal/subagent-workflow/src/host/pi-host.ts`（`createPiHostServices`）。要点：`dataRoot` / `discoveryRoots` 每次调用现取 `getAgentDir()`（禁模块级缓存——pi 实例按 session dir 隔离），log 桥接 `@zhushanwen/pi-ext-kit/logger`，notify 桥接 `@zhushanwen/session-delivery` + `@zhushanwen/pi-notify`。扩展初始化最早处：
 
 ```ts
 import { configureCore, configureNotifyDomain } from "@zhushanwen/subagent-core";

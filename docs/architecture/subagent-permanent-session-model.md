@@ -335,7 +335,7 @@ RECONNECTABLE_FINAL_REASONS = ["disconnected","parent-shutdown"]   (types.ts:99)
 | ~~寻回~~（机制已删，2026-09-16 裁决） | — | message 到「已结束」record 直接续聊（万物可续判据不变，见事件表 idle--message 行）——原「intent 翻回 active」随意愿位删除消亡，无列表翻位发生 | 无 | 无 |
 | 显式 delete | （无此动作） | **不新增**——回收交给资源保留期 | — | — |
 
-**通知词表对齐**：pending-notifications 扩展侧的 `mapReasonToStatus`（extensions/universal/pending-notifications/src/index.ts:338-349）词表现值 completed/failed/cancelled/expired/time_limited/budget_limited/aborted——新 stopReason 词映射：`interrupted / interrupted-by-restart / interrupted-by-parent → aborted`、`reopened → completed`（词表扩展或映射声明在 U8 实施，防止新词落 default 被记为 completed）。
+**通知词表对齐**：pending-notifications 扩展侧的 `mapReasonToStatus`（extensions/universal/notify/src/index.ts:338-349）词表现值 completed/failed/cancelled/expired/time_limited/budget_limited/aborted——新 stopReason 词映射：`interrupted / interrupted-by-restart / interrupted-by-parent → aborted`、`reopened → completed`（词表扩展或映射声明在 U8 实施，防止新词落 default 被记为 completed）。
 
 > cancel 与 close 的产品边界（写死在语义层，不靠技术 gate 兜底）：cancel 回答「这一轮先停下」——秒级、可立即续聊、资源不动；close 回答「这件事告一段落」——worktree 释放、record 归「已结束」桶、message 仍可续聊（2026-09-16 裁决后 close 不再隐藏列表）。两者的会话记忆（transcript）保留期完全相同。
 

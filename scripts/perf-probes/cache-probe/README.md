@@ -1,4 +1,4 @@
-# @zhushanwen/pi-cache-probe
+# cache-probe（scripts/perf-probes/cache-probe，非扩展包）
 
 前缀稳定性长期数据采集 extension。零行为影响：只在 system prompt / tools 指纹变化时向 session JSONL 写 `cache-probe` custom entry（不进 LLM 上下文），配合 `analyze.py` 把 turn 首笔 cache miss 归因为「前缀变化（可修）」vs「服务端淘汰（不可修）」。
 
@@ -46,6 +46,6 @@ python3 scripts/perf-probes/cache-probe/analyze.py ~/.pi/agent/sessions ~/.taiji
 
 ## 日常维护
 
-- 校验：`cd scripts/perf-probes/cache-probe && pnpm typecheck && pnpm test`（或仓库级 `pnpm extensions:typecheck && pnpm extensions:test`）
+- 校验：`pnpm exec vitest run scripts/__tests__/cache-probe.test.mjs`（探针移出 `extensions/` 后不再进 `extensions:test` 包组；CI 挂 `scripts-guards` 显式清单）
 - 每日检查：跑一次 analyze.py，确认 `sessions_with_probe` 增长、`error entries` 为 0 或已知原因
 - 归因矩阵内有效 turn（analyze.py 第 3 部分 core 过滤：排除间隔>30min、模型切换、探针未覆盖的 turn）满 200 后，analyze.py 第 5 部分给出快照方案 GO/NO-GO 倾向

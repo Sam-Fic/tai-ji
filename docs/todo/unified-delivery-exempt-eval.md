@@ -2,9 +2,9 @@
 
 状态：已裁决（2026-10-23）：smart-context=不迁（确认）；steering mode=维持 one-at-a-time 不覆写（确认；覆写复评项已关闭 2026-10-24——攒批窗整机制退役后 collect 批量语义由挂起分流承载，复评前提消失，见第三节）；scheduler=迁移（用户裁决推翻本文件评估结论）。**迁移已落地（2026-10-25 实施，feat-scheduler-delivery-migration 分支）**：到期 dispatch 经 `PiSchedulerBackend.deliverDispatch` 接入 delivery-port（幂等键每轮唯一 `${taskId}:${epoch}`、失败语义 forget、port 缺席直发兜底），终态与关键形态见 [need-design.md](need-design.md) scheduler 条目（来源登记文档已删，内容以该条目为准）。**第二节的 smart-context 形态陈述是评估时点的历史记录**（2026-11-29 通道重构后已变：用户行走即时 append、常驻类 agent 内容改在 `before_agent_start` 复核投递、只有一次性事实回执仍走 nextTurn；"不迁"裁决不因此改变——迁移前提是「nextTurn 语义能否等价承载」，而现在常驻内容根本不需要 nextTurn）。
 
-评估依据：unified-delivery 设计（设计档案已随 .tmp 清理；§9 非目标 5 / §3.9 / 附录 C）+ impl-plan 单元 u6-exempt-eval（A17）；port 接口以 u2 已交付实装为准（`extensions/shared/delivery-port`）。全部现状陈述以本仓实码与 pi 实装（`node_modules/@earendil-works/pi-coding-agent/dist`）为依据。
+评估依据：unified-delivery 设计（设计档案已随 .tmp 清理；§9 非目标 5 / §3.9 / 附录 C）+ impl-plan 单元 u6-exempt-eval（A17）；port 接口以 u2 已交付实装为准（`extensions/universal/notify/src/delivery-port`）。全部现状陈述以本仓实码与 pi 实装（`node_modules/@earendil-works/pi-coding-agent/dist`）为依据。
 
-背景一句话：统一消息投递重构已建投递端口（delivery-port，`extensions/shared/delivery-port`——custom 通知通道的唯一执行者：受理前写投递日志（session entry）、注入直达 pi 原生 steer/followUp 队列、送达回执命中后 ack、pi 崩溃重启后差集重放）。scheduler 与 smart-context 是设计 §9 登记的两个豁免域（默认不迁），本评估按各自现状实码逐项核对迁移收益与代价。
+背景一句话：统一消息投递重构已建投递端口（delivery-port，`extensions/universal/notify/src/delivery-port`——custom 通知通道的唯一执行者：受理前写投递日志（session entry）、注入直达 pi 原生 steer/followUp 队列、送达回执命中后 ack、pi 崩溃重启后差集重放）。scheduler 与 smart-context 是设计 §9 登记的两个豁免域（默认不迁），本评估按各自现状实码逐项核对迁移收益与代价。
 
 ## 一、scheduler（结论作废：2026-10-23 用户裁决迁移，本节保留作评估记录）
 
@@ -19,13 +19,13 @@
 
 ### port 后形态
 
-dispatch 改为 `port.deliver({ payload: custom, timing: 'steer', id })`：受理前 appendEntry 写投递日志 → 内核受理 → `pi.sendMessage({ deliverAs: 'steer', triggerTurn: true })`（`extensions/shared/delivery-port/src/delivery-port.ts:241-249`）——注入参数与现状逐字一致；新增投递日志与 ack 两类 plain entry（不进 LLM 上下文）、送达回执（message_end + details.deliveryId 命中）、pi 崩溃重启后 session_start 差集重放、提交侧 compaction 等待。
+dispatch 改为 `port.deliver({ payload: custom, timing: 'steer', id })`：受理前 appendEntry 写投递日志 → 内核受理 → `pi.sendMessage({ deliverAs: 'steer', triggerTurn: true })`（`extensions/universal/notify/src/delivery-port/delivery-port.ts:241-249`）——注入参数与现状逐字一致；新增投递日志与 ack 两类 plain entry（不进 LLM 上下文）、送达回执（message_end + details.deliveryId 命中）、pi 崩溃重启后 session_start 差集重放、提交侧 compaction 等待。
 
 ### 行为变化
 
 1. 注入形态零变化（同参数直达同一 pi API）；scheduler 的 customType 不在 port 默认合批组（subagent-bg-notify），按批组隔离规则恒逐条（`delivery-port.ts:24-25`）——与现状「无合批」一致。
 2. 失败语义出现分叉需裁决：port 缺省 retain（留账重投）与 scheduler 既有「failed 记账 + 下个 tick 重试」构成双通道重试——选 forget 则耐久收益打折；选 retain 则「受理即记账」时点须从「sendMessage 返回」改为「deliver 返回 accepted」，并接受 port 层重投（scheduler 无感知，表现为提醒延迟送达而非丢失）。
-3. 幂等键陷阱（迁移必须处理）：port 的 id 参与判重且已完结 id 恒吞（`extensions/shared/delivery-port/src/types.ts:40`）——taskId 每轮 dispatch 恒定，直接作 id 会从第二轮起被判重吞掉、该任务此后永不再提醒；须改为每轮唯一（taskId + runCount 之类）。
+3. 幂等键陷阱（迁移必须处理）：port 的 id 参与判重且已完结 id 恒吞（`extensions/universal/notify/src/delivery-port/types.ts:40`）——taskId 每轮 dispatch 恒定，直接作 id 会从第二轮起被判重吞掉、该任务此后永不再提醒；须改为每轮唯一（taskId + runCount 之类）。
 4. compaction 窗口行为变化：现状手动 compaction 窗口内到期的 dispatch 走 pi `sendCustomMessage` 的 triggerTurn 分支，该分支无 isCompacting 检查、直接 `_runAgentPrompt` 与进行中的 compaction 并发（pi 实装核实；unified-delivery 设计 §3.8 登记的危险形态）——port 提交侧 compaction 等待可消除该窗口（compaction 事件标记挂起）。
 
 ### 收益
@@ -59,7 +59,7 @@ dispatch 改为 `port.deliver({ payload: custom, timing: 'steer', id })`：受�
 
 ### port 后形态（假设迁移）
 
-port 通道模型只有两档：`DeliveryTiming = 'steer' | 'followUp'`（`extensions/shared/delivery-port/src/types.ts:26`），且 `triggerTurn` 恒 true（`types.ts:125`、`delivery-port/src/pi-host.ts:44`）——nextTurn 不在枚举内。迁移只能走 steer 档：agent 忙时在下一轮边界注入（早于「下一次用户 prompt」）；agent 空闲时 triggerTurn:true 自起新 run。
+port 通道模型只有两档：`DeliveryTiming = 'steer' | 'followUp'`（`extensions/universal/notify/src/delivery-port/types.ts:26`），且 `triggerTurn` 恒 true（`types.ts:125`、`delivery-port/src/pi-host.ts:44`）——nextTurn 不在枚举内。迁移只能走 steer 档：agent 忙时在下一轮边界注入（早于「下一次用户 prompt」）；agent 空闲时 triggerTurn:true 自起新 run。
 
 ### 行为变化
 

@@ -82,7 +82,7 @@ pi 自身没有文件 watcher、也没有 refresh RPC。因此「会话开着 �
 
 ## 日志与排障
 
-日志走 `@zhushanwen/pi-extension-logger`（前缀 `[provider-live-sync]`，不写 pi 不捕获的 stderr）：
+日志走 `@zhushanwen/pi-ext-kit/logger`（前缀 `[provider-live-sync]`，不写 pi 不捕获的 stderr）：
 
 - **warn / error 行** → session JSONL 的 `provider-live-sync:log` custom entry（持久化、
   不进 LLM 上下文，重开会话可 grep）+ `TAIJI_AGENT_DEBUG=1` / `TAIJI_AGENT_EXT_LOG=1` 时落

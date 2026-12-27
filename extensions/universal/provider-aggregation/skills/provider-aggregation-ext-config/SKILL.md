@@ -161,7 +161,7 @@ advanced 组合条件、特殊日期覆盖、simple 最小形态的完整 routes
 
 ## 日志与排障
 
-日志走 `@zhushanwen/pi-extension-logger`（前缀 `[provider-aggregation]`）；warn / error 行 →
+日志走 `@zhushanwen/pi-ext-kit/logger`（前缀 `[provider-aggregation]`）；warn / error 行 →
 session JSONL 的 `provider-aggregation:log` custom entry（持久化、不进 LLM 上下文，重开会话可 grep）+
 `TAIJI_AGENT_DEBUG=1` / `TAIJI_AGENT_EXT_LOG=1` 时落 `<agentDir>/logs/provider-aggregation-YYYY-MM-DD.log`。
 

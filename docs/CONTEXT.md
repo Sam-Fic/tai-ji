@@ -59,9 +59,9 @@ session-manager extension 与 taiji runtime 之间的长挂应答事件通道（
 
 ### pending type 'session'
 
-`pending_notifications` 查询范围的注册类型之一：managed session 债权在挂期间以三键 `{id: notifyId, type: 'session', name}` 注册（P4 既有 emit 契约零改动；lifetime 同类——每子会话 1 条 register，随终局死亡 unregister，写侧每 session 共 2 行 entry）。词表真身 = `extensions/universal/pending-notifications/src/state.ts`（`PendingType` 扩值 + `normalizePendingType` 放行，否则写侧归一成 'workflow' 展示错标）；`reconcile-sweep` 按 raw type 分流时对 `session` 跳过（不入 workflow run-state 判据，防误销活跃 claim）；注销 reason 经 `mapReasonToStatus` 族映射（stopped→aborted、exited/deleted/orphaned→cancelled），**不扩共享词表**——精确状态由通知正文与 `get_session_status` 承载。消费方 `countActiveFromEntries()` 不传 type 过滤，managed session 计入活跃集 = 有意为之（goal continuation 检查在子会话未收尾时不误判「已干完」）。
+`pending_notifications` 查询范围的注册类型之一：managed session 债权在挂期间以三键 `{id: notifyId, type: 'session', name}` 注册（P4 既有 emit 契约零改动；lifetime 同类——每子会话 1 条 register，随终局死亡 unregister，写侧每 session 共 2 行 entry）。词表真身 = `extensions/universal/notify/src/state.ts`（`PendingType` 扩值 + `normalizePendingType` 放行，否则写侧归一成 'workflow' 展示错标）；`reconcile-sweep` 按 raw type 分流时对 `session` 跳过（不入 workflow run-state 判据，防误销活跃 claim）；注销 reason 经 `mapReasonToStatus` 族映射（stopped→aborted、exited/deleted/orphaned→cancelled），**不扩共享词表**——精确状态由通知正文与 `get_session_status` 承载。消费方 `countActiveFromEntries()` 不传 type 过滤，managed session 计入活跃集 = 有意为之（goal continuation 检查在子会话未收尾时不误判「已干完」）。
 
-**代码映射**: `extensions/universal/pending-notifications/src/state.ts`（词表）；`packages/extension-protocol/src/pending-entries.ts`（族映射）；`packages/subagent-core/src/execution/round-supervisor/reconcile-sweep.ts`（skip 分支）。
+**代码映射**: `extensions/universal/notify/src/state.ts`（词表）；`packages/extension-protocol/src/pending-entries.ts`（族映射）；`packages/subagent-core/src/execution/round-supervisor/reconcile-sweep.ts`（skip 分支）。
 
 ### Session 切入链
 用户在侧栏点选一个 session 后，前端按固定顺序执行的 13 步动作序列：`cancelActiveFlow → switchSession RPC → setActiveId → clearUnread → ensureStreamSubscription → touchRecency → syncSessionToPanel → navigation.push → getHistory（hydrate/reconcile）→ preloadFileTree → touchRecency(panel 绑定 session) → evictLru → refreshLiveState`。其中步 9 的 getHistory 已不串行等待：selectSession 在步 2 switchSession **之前并行发出**（索引窗口读取不依赖 pi 执行进程——turn-boundary-index 终态，session-history 按 `history-index/turns.json` 索引直接读窗、索引缺失时本次请求完成首次边界扫描后返回，无后台补齐与第二次精化；session-cold-switch-perf §3.3-4 最小切口的并行发出结构保留），链内步 9 仅 await 同一 promise——两种到达顺序收敛到同一终态；switchSession 失败时后续步骤全部短路（现状失败语义），并行发出的 getHistory 不受短路影响、reply 独立写入 store。
@@ -440,7 +440,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 ### 统一投递（unified delivery，v3）
 
-全部消息发送的统一投递服务：**一个内核 + 两个薄适配 + 唯一队列在 pi**。内核 = `packages/session-delivery/`（出站通道原语：lane / 受理出站 / 送达凭据申报 / 失败留队，零 pi 依赖零 fs 知识）；两个薄适配 = runtime 适配（`packages/runtime/src/services/session/session-delivery-registry.ts`，文本投递路径：submit 受理 + outbox 两态持久 + 撤销/编辑编排 + GUI 状态源）与 pi 内投递端口 DeliveryPort（`extensions/shared/delivery-port/`，custom 通知投递路径唯一执行者：通知提交 + 投递日志 + 送达凭据 + 启动差集重放）。文本消息域持久态 = **outbox 两态**（未送达 pending / 已 delivered 无副本，见「outbox 单槽」词条）；通知域持久态 = 投递日志 session entry。**唯一队列 = pi 原生 steer / followUp 队列**（每 session 一份）——文本 `prompt(streamingBehavior)` 与通知 `sendMessage(deliverAs)` 同队 FIFO，忙时入队不拒；两档注入时机由 pi 队列原生出队承载，taiji 侧零时机代码。renderer 交互能力 = 提交（`delivery.submit`）、编辑预填只读取回（`delivery.peek`，返回条目全文 + segments 快照——队列行 preview 是截断文本，禁止当全文消费）、锚定原位编辑（`delivery.edit`，替换条目内容且排队位置保持不变）与渲染（`session.delivery` 状态广播），不做投递判定。
+全部消息发送的统一投递服务：**一个内核 + 两个薄适配 + 唯一队列在 pi**。内核 = `packages/session-delivery/`（出站通道原语：lane / 受理出站 / 送达凭据申报 / 失败留队，零 pi 依赖零 fs 知识）；两个薄适配 = runtime 适配（`packages/runtime/src/services/session/session-delivery-registry.ts`，文本投递路径：submit 受理 + outbox 两态持久 + 撤销/编辑编排 + GUI 状态源）与 pi 内投递端口 DeliveryPort（`extensions/universal/notify/src/delivery-port/`，custom 通知投递路径唯一执行者：通知提交 + 投递日志 + 送达凭据 + 启动差集重放）。文本消息域持久态 = **outbox 两态**（未送达 pending / 已 delivered 无副本，见「outbox 单槽」词条）；通知域持久态 = 投递日志 session entry。**唯一队列 = pi 原生 steer / followUp 队列**（每 session 一份）——文本 `prompt(streamingBehavior)` 与通知 `sendMessage(deliverAs)` 同队 FIFO，忙时入队不拒；两档注入时机由 pi 队列原生出队承载，taiji 侧零时机代码。renderer 交互能力 = 提交（`delivery.submit`）、编辑预填只读取回（`delivery.peek`，返回条目全文 + segments 快照——队列行 preview 是截断文本，禁止当全文消费）、锚定原位编辑（`delivery.edit`，替换条目内容且排队位置保持不变）与渲染（`session.delivery` 状态广播），不做投递判定。
 
 **投递方式判定（lane，runtime 单点）**：每条消息的投递路径判定 = runtime `laneOf`（session-delivery-registry.ts），判定源 = occupancy 派生——「回合进行中」（turn ∈ `ACTIVE_TURN_PHASES` = dispatching / generating / settling，shared 单点常量）→ steer；持有期 → queued（持有结束后自动投出），其中压缩窗口（occupancy.compacting）与交接在途（occupancy.handingOff）来自 occupancy 派生，撤回编排走 registry 私有 revoking 标志（session-delivery-registry.ts `currentHold`，不进 occupancy 派生视图通道）、同归 queued 非 occupancy 派生；其余空闲 → direct（立即成为对话流气泡）。settling（收尾中）纳入「回合进行中」由探针 P1 实测背书（pi settling 窗口 steer 受理正确）——回合结束瞬间的追问与生成中的行为一致，进队列区。
 
@@ -464,7 +464,7 @@ Session 级状态，表示 pi 进程正在工作（从用户发送消息到 agen
 
 **启动单槽校验（verifyOutboxOnStartup）**：文本投递路径唯一恢复通道——读 outbox（pending + lastDelivered 单槽）按 messageId 查 pi entries / 会话文件：命中 → 删记录 / 清槽；缺失 → 重发同 id；查不到定论（pi 存活且忙）→ 推迟到下一 agent_settled 边沿重查（无时间窗，ADR-0190）。运行中残余不一致的边沿通道 = compaction_end（deferred 条目重发）与 agent_settled（deferred 校验重查），事件驱动非定时器。
 
-**差集重放（replay，通知域）**：重启后按投递日志差集把未送达通知重新注入的恢复机制（通知域专有；文本路径恢复 = 启动单槽校验）——DeliveryPort 的 session_start 差集扫描（投递日志未终局条目重放）+ notify-reconcile 单遍驱动器（意图 entry 由扩展在 handleRespond 写、写序 = 意图→注销；`port.recover()` 差集补投，事件驱动非定时器）。切回边沿的跨域转发 = `extensions/shared/delivery-port/src/reconcile-edge.ts`（共同依赖包内进程级注册槽）。
+**差集重放（replay，通知域）**：重启后按投递日志差集把未送达通知重新注入的恢复机制（通知域专有；文本路径恢复 = 启动单槽校验）——DeliveryPort 的 session_start 差集扫描（投递日志未终局条目重放）+ notify-reconcile 单遍驱动器（意图 entry 由扩展在 handleRespond 写、写序 = 意图→注销；`port.recover()` 差集补投，事件驱动非定时器）。切回边沿的跨域转发 = `extensions/universal/notify/src/delivery-port/reconcile-edge.ts`（共同依赖包内进程级注册槽）。
 
 **投递日志（delivery log）**：通知投递路径耐久侧 = 待投记录 / 已投回执两列 session entry（port 经 appendEntry 写，schema v2 + v1 记录集存量兼容读）；持久化承诺先于投递尝试（受理前落盘）。
 
@@ -564,7 +564,7 @@ pi session 文件（JSONL）中通过 `parentId` 构建的逻辑树结构。同�
 
 ### resume 世代（resumed 申报键；[Batch C-6] 原申报键 reviveEpoch，磁盘旧键读侧回落一代）
 
-pending:register entry 的可选布尔申报键（ADR-0202）：写侧自述「本条是该 id 的**复活登记**」——终态翻活续跑（subagent record 冷查复活 / message 续聊翻边 / workflow 同名成员复用 / run resume）复用同一 id 重新进入运行态时的第二次及以后登记。差集判据据此分两档：申报条目按世代抵消（世号 = 该 id 第 n 条 register；注销上界 = 注销落盘时点已登记世数；覆盖 = 上界 ≥ 世号），未申报条目保持历史全局抵消逐字兼容。为什么需要：注册表早年按「id 全局唯一 ⇒ register 只出现一次」建设，复活登记被去重门吞掉 + 早先注销全局抵消 ⇒ 差集漏计运行中实体，goal 的 agent_end 防线据此放行 continuation（「有空闲就催、催了停不下来」死循环）。规则本体单点 = `packages/extension-protocol/src/pending-entries.ts`（落盘契约 + 世代判据）；写侧申报点 = `packages/subagent-core`（回合开始 startRound / workflow 成员复用 / run resume；close 与 model-switch 冷查**不申报**——不跑回合无配对注销）；listener 落盘透传 + 「id 仍活跃时申报视为同世重复广播」守卫 = `extensions/universal/pending-notifications/src/index.ts`。
+pending:register entry 的可选布尔申报键（ADR-0202）：写侧自述「本条是该 id 的**复活登记**」——终态翻活续跑（subagent record 冷查复活 / message 续聊翻边 / workflow 同名成员复用 / run resume）复用同一 id 重新进入运行态时的第二次及以后登记。差集判据据此分两档：申报条目按世代抵消（世号 = 该 id 第 n 条 register；注销上界 = 注销落盘时点已登记世数；覆盖 = 上界 ≥ 世号），未申报条目保持历史全局抵消逐字兼容。为什么需要：注册表早年按「id 全局唯一 ⇒ register 只出现一次」建设，复活登记被去重门吞掉 + 早先注销全局抵消 ⇒ 差集漏计运行中实体，goal 的 agent_end 防线据此放行 continuation（「有空闲就催、催了停不下来」死循环）。规则本体单点 = `packages/extension-protocol/src/pending-entries.ts`（落盘契约 + 世代判据）；写侧申报点 = `packages/subagent-core`（回合开始 startRound / workflow 成员复用 / run resume；close 与 model-switch 冷查**不申报**——不跑回合无配对注销）；listener 落盘透传 + 「id 仍活跃时申报视为同世重复广播」守卫 = `extensions/universal/notify/src/index.ts`。
 
 ### 待回答条（pending form bar）
 聊天输入区上方的待办入口条（remote-use-mobile-v2 §6.5/§7.1 输入区固定顺序之一）：form/planReview/dialog 三型请求任一在场时呈现（黄色提示色），点击打开 FormSheet 作答；ask-user 表单在场时 Composer 隐藏（互斥面仅 ask-user，planReview/dialog 与 Composer 并存）。数据源与「进行中」页聚合区、底部导航计数消费同一份待办状态（sessions-runtime 待回答覆盖读口 + companion-bridge 分区，同源构造性一致）；作答回传通道与桌面一致（extension.ui_response / dialog queue 双源路由）。

@@ -233,7 +233,7 @@ function runSync(options: RunSyncOptions): SingleResult {
 旧 subagent 工具的 `collect` 批量收集参数已随 D3 工具拆分退役删除——批量派发的并行聚合通道是
 `subagent_start` 的 `group` 组追加机制（同 `group` 值多次派发自动成组，全部成员落定即合并交付），
 `subagent_batch` 工具已随 subagent-domain-redesign M3 整体退役。实现见
-`packages/subagent-core` 与 `extensions/universal/pending-notifications` 源码。本指南不维护
+`packages/subagent-core` 与 `extensions/universal/notify` 源码。本指南不维护
 内部状态文件布局文档（历史版本的 tmpdir 布局与 watcher 机制章节因无对应实现已删除，git 可
 追溯）——布局与机制以源码为准。
 
