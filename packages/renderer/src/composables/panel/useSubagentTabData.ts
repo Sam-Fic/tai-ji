@@ -61,7 +61,9 @@ function recordEngine(record: Subagent): string {
  */
 function outcomeFallbackMessages(record: Subagent, noOutcomeText: string): Message[] {
   const base = record.startedAt ?? Date.now()
-  const isErrorOutcome = record.result === undefined && record.error !== undefined
+  // result 只取 v2 终态条目全文；轮终期摘要留在 lastTurn.result（摘要通道）
+  const outcome = record.result ?? record.lastTurn?.result
+  const isErrorOutcome = outcome === undefined && record.error !== undefined
   const messages: Message[] = []
   if (record.task.length > 0) {
     messages.push({ id: `outcome-u-${record.subagentId}`, role: 'user', content: record.task, status: 'complete', timestamp: base })
@@ -69,7 +71,7 @@ function outcomeFallbackMessages(record: Subagent, noOutcomeText: string): Messa
   messages.push({
     id: `outcome-a-${record.subagentId}`,
     role: 'assistant',
-    content: record.result ?? record.error ?? noOutcomeText,
+    content: outcome ?? record.error ?? noOutcomeText,
     status: isErrorOutcome ? 'error' : 'complete',
     timestamp: record.endedAt ?? base,
   })
@@ -120,7 +122,7 @@ export function useSubagentTabData(deps: SubagentTabDataDeps) {
       record &&
       recordEngine(record) !== DEFAULT_ENGINE_ID &&
       chatStore.getMessages(vid).length === 0 &&
-      (record.result !== undefined || record.error !== undefined)
+      (record.result !== undefined || record.lastTurn?.result !== undefined || record.error !== undefined)
     ) {
       chatStore.setMessages(vid, outcomeFallbackMessages(record, deps.noOutcomeText()))
     }

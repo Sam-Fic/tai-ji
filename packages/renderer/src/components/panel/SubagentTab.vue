@@ -274,12 +274,13 @@ const coarseHintEngine = computed<string>(() => {
 
 /**
  * 加载失败时的 outcome 摘要文案（A8 不白屏）：非 pi 子代理且有 result/error 时
- * 在错误态面板中展示，详情页至少有任务结果可读。
+ * 在错误态面板中展示，详情页至少有任务结果可读。轮终期 result 未落（全文只在 v2
+ * 终态条目）时回落摘要通道 lastTurn.result。
  */
 const outcomeSummaryText = computed<string | null>(() => {
   const record = currentRecord.value
   if (!record || recordEngine(record) === DEFAULT_ENGINE_ID) return null
-  const outcome = record.result ?? record.error
+  const outcome = record.result ?? record.lastTurn?.result ?? record.error
   return outcome !== undefined ? outcome : null
 })
 

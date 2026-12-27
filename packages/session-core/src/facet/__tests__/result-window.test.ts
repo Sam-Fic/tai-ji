@@ -30,6 +30,14 @@ describe('case-a-result-01: readResultWindow 末 user 后窗口', () => {
     expect(readResultWindow(items)).toBe('AB')
   })
 
+  it('无 user 有 assistant → 窗口起点 0（取全部 assistant 文本）', () => {
+    const items = foldTranscript([
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'A' }], stopReason: 'stop' } },
+      { type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: 'B' }], stopReason: 'stop' } },
+    ])
+    expect(readResultWindow(items)).toBe('A\n\nB')
+  })
+
   it('空窗口 / 无 assistant → 空串', () => {
     expect(readResultWindow([])).toBe('')
     expect(readResultWindow(foldTranscript([{ type: 'message', message: { role: 'user', content: 'q' } }]))).toBe('')

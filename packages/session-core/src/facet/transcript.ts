@@ -22,7 +22,15 @@ export interface TranscriptEntryLike { // oe-exempt:20261227:framework:pi entry 
     timestamp?: number
     [key: string]: unknown
   }
-  [key: string]: unknown
+  /** compaction / branch_summary / custom_message / model_change 条目载荷字段（按条型可选）。 */
+  summary?: unknown
+  tokensBefore?: number
+  customType?: string
+  content?: string
+  display?: boolean
+  details?: unknown
+  provider?: string
+  modelId?: string
 }
 
 export type AssistantMessageStatus = 'streaming' | 'complete' | 'error'

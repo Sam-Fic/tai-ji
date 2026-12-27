@@ -4633,10 +4633,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(record.stopReason).toBe('reopened')
   })
 
-  // [W1 / F1-46 轮终 result] subagent-turn-ended 携带 result 摘要锚（D3 词表裁决①）：
-  // 轮终粒度的 result 断供修复——承接 v1 U8b 轮终 result 显示信号（「轮终等待续聊」
-  // 的展示侧），终局全文仍只在 v2 终态条目一次性写（D1）。
-  it('轮终摘要透传：round-idle.resultSummary 在场（无终态条目）→ result 取轮终摘要', () => {
+  // [domain-model r4 轮终期语义] Subagent.result 只取 v2 终态条目全文；200 字轮终摘要
+  // 不再冒充 result（摘要只经 lastTurn.result 透出）。轮终未 settled 时 result = undefined。
+  it('轮终摘要不冒充 result：round-idle.resultSummary 在场（无终态条目）→ result=undefined，lastTurn.result=摘要', () => {
     const turnReceipt = {
       type: 'subagent-turn-ended' as const,
       turn: 1,
@@ -4661,10 +4660,11 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       lastEvent: turnReceipt,
     }
     const record = projectV2Subagent(registered, undefined, fold)!
-    expect(record.result).toBe('本轮正文摘要')
+    expect(record.result).toBeUndefined()
+    expect(record.lastTurn?.result).toBe('本轮正文摘要')
   })
 
-  it('reopened 续跑后的新轮终摘要胜过旧终局条目全文（fresh round-idle 胜出）', () => {
+  it('reopened 续跑：result 仍取终态条目全文（摘要经 lastTurn.result 透出）', () => {
     const turnReceipt = {
       type: 'subagent-turn-ended' as const,
       turn: 2,
@@ -4689,10 +4689,11 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       status: 'idle' as const,
     }
     const record = projectV2Subagent(registered, settledEntry, fold)!
-    expect(record.result).toBe('new round summary')
+    expect(record.result).toBe('full result text')
+    expect(record.lastTurn?.result).toBe('new round summary')
   })
 
-  it('终局条目优先：settled 在场（晚于 round-idle）→ 条目全文 / 终局摘要锚', () => {
+  it('终局条目是 result 唯一全文落点：无条目 result=undefined；条目在场 result=全文', () => {
     const fold = {
       identity: createdEvent('sa-1'),
       anchor: undefined,
@@ -4715,8 +4716,9 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
       lastEvent: undefined,
       status: 'idle' as const,
     }
-    // 无条目：终局摘要锚
-    expect(projectV2Subagent(registered, undefined, fold)!.result).toBe('settled summary')
+    // 无条目：settled 摘要锚不再充当 result（摘要只在 lastTurn.result 通道）
+    expect(projectV2Subagent(registered, undefined, fold)!.result).toBeUndefined()
+    expect(projectV2Subagent(registered, undefined, fold)!.lastTurn?.result).toBe('stale round summary')
     // 条目全文在场：全文优先（D1 唯一全文落点）
     expect(projectV2Subagent(registered, settledEntry, fold)!.result).toBe('full result text')
   })

@@ -51,6 +51,12 @@ describe('case-a-result-02: readResultWindow ≡ 旧 extractFinalAssistantText�
     expect(readResultWindow(foldTranscript(entries))).toBe(rebuildResult(record))
   })
 
+  it('无 user 有 assistant：新读取器与旧实现逐字节一致（窗口起点 0）', () => {
+    const noUser: Entry[] = [entry('a1', 'assistant', 'A'), entry('a2', 'assistant', 'B')]
+    expect(readResultWindow(foldTranscript(noUser))).toBe('A\n\nB')
+    expect(readResultWindow(foldTranscript(noUser))).toBe(extractFinalAssistantText(noUser))
+  })
+
   it('空窗口：新读取器与旧实现均为空串', () => {
     const empty: Entry[] = [entry('u1', 'user', 'q')]
     expect(extractFinalAssistantText(empty)).toBe('')

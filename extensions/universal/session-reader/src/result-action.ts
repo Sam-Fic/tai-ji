@@ -16,6 +16,7 @@
  * 定位复用既有发现机制（sa-xxx manifest 反查 / uuid 片段 / 路径），不新造目录或文件。
  */
 import type { Entry, ParseResult } from '@zhushanwen/session-core'
+import { foldTranscript, readResultWindow } from '@zhushanwen/session-core'
 import { textBlockParts } from './core/render.js'
 import { archivedResult } from './discovery/archive-match.js'
 import type { MatchedSession } from './discovery/find.js'
@@ -83,6 +84,9 @@ function assistantMessageText(content: unknown): string {
  *
  * 导出供单测白盒锁定同源重建规则（message 内 '' join / 跨 message '\n\n' join /
  * thinking 与 toolCall 排除 / 空 text 过滤 / 末 user 边界）。
+ *
+ * [HISTORICAL] 已弃用旧自判体（R4 已切 readResultWindow(foldTranscript(entries))——
+ * 唯一实现 = session-core facet；仅作 parity 黄金参考，R6 删除）。
  */
 export function extractFinalAssistantText(entries: Entry[]): string {
   let lastUserIdx = -1
@@ -215,7 +219,7 @@ export async function doResult(
       return archivedResult(resolved)
     }
     const { entries } = await deps.safeParse(resolved.fileName)
-    const text = extractFinalAssistantText(entries)
+    const text = readResultWindow(foldTranscript(entries))
     if (text.length === 0) {
       throw err(
         `session "${id}" 尚无 assistant 输出（运行中或文件尚未 flush 完整）。` +
