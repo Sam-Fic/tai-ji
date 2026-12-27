@@ -143,7 +143,7 @@
         {
           "package": "@zhushanwen/zcode-session-source",
           "type": "package",
-          "reason": "代码层静态 import readZcodeSession 读链面 openZcodeSessionDb/convertZcodeTranscript/zcodeImportDbAllowlist 与错误类 SqliteUnreadableError/ZcodeSchemaDriftError（src/reader/discovery/whitelist.ts、src/reader/tool-handler.ts top-level import，zcode subagent 经 manifest.engine 判别走 zcode 库读链）。缺失即模块加载抛 Cannot find module，是强依赖"
+          "reason": "代码层静态 import readZcodeSession 读链面 openZcodeSessionDb/convertZcodeTranscript/zcodeImportDbAllowlist 与错误类 SqliteUnreadableError/ZcodeSchemaDriftError（src/reader/discovery/whitelist.ts、src/reader/tool-handler.ts、src/harness/zcode.ts top-level import，zcode subagent 经 manifest.engine 判别走 zcode 库读链与 zcode harness 只读适配（resolve 开库核验））。缺失即模块加载抛 Cannot find module，是强依赖"
         },
         {
           "package": "@zhushanwen/extension-protocol",

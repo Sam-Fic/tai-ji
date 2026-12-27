@@ -4,6 +4,7 @@ import { StringEnum } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
 import type { Static } from '@earendil-works/pi-schema'
 import { setPiHandle } from '@zhushanwen/pi-ext-kit/logger'
+import { bindPiHarnessHandle } from '../harness/pi.js'
 import type { SessionMetadataProvider } from './discovery/find.js'
 import { withResultSummary } from './summary.js'
 import { handleSessionRead, type SessionReadParams, type SessionReadSignals } from './tool-handler.js'
@@ -192,6 +193,8 @@ export default function sessionReaderExtension(pi: ExtensionAPI): void {
   // zcode 读链的结构化日志走「事后排查」通道（appendEntry，不进 LLM 上下文不显 TUI）：
   // 最早期注入 pi handle——tool-handler 的 getLogger('session-reader') 由此生效（U9）。
   setPiHandle(pi)
+  // W5 跨 harness 端口：pi 适配器的 rename 能力绑定本 pi 宿主句柄（setSessionName）
+  bindPiHarnessHandle(pi)
   // u11（design 2026-09-10 §6.6）：标题元数据走 pi 的 SessionManager.listAll(dir)——
   // session_info name 提取、首消息采集与并发解析由 pi 维护。注入范式同 §6.2 信号包：
   // pi 类型只在本层出现（SessionInfo 对发现层 SessionMetadataEntry 结构兼容，直接透传），

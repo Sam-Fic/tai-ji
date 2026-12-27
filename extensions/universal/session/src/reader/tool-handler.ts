@@ -71,6 +71,22 @@ import { segmentTurns } from './core/turns.js'
 import { renderOutline, renderExpand, renderDetail, type OutlineOptions } from './core/render.js'
 import type { Family, SessionRef, WorkflowRef } from './core/family.js'
 import { doResult } from './result-action.js'
+import {
+  SESSION_READ_ACTIONS,
+  formatPortError,
+  portErr,
+  portOk,
+  supportsAction,
+  unsupportedCapabilityError,
+  type HarnessKind,
+  type SessionPortError,
+  type SessionPortResult,
+  type SessionReadAction as PortSessionReadAction,
+  type SessionReadPayload,
+  type SessionReadQuery,
+  type SessionRef as PortSessionRef,
+} from '@zhushanwen/session-core/port'
+import { getHarnessPort } from '../harness/registry.js'
 
 // result action 主体在 result-action.ts（max-lines 拆分轮机械提取，零行为变更）。
 import {
@@ -149,51 +165,13 @@ const logger = getLogger('session-reader')
 // 公共类型（与 index.ts 的 TypeBox schema 对齐）
 // ---------------------------------------------------------------------------
 
-export type SessionReadAction =
-  | 'find'
-  | 'family'
-  | 'outline'
-  | 'expand'
-  | 'detail'
-  | 'search'
-  | 'export'
-  | 'extract'
-  | 'workflow'
-  | 'result'
-  | 'doctor'
+export type SessionReadAction = PortSessionReadAction
 
-export interface SessionReadParams {
-  action: SessionReadAction
-  session?: string
-  query?: string
-  turns?: string
-  turn?: string
-  pattern?: string
-  scope?: 'all' | 'user' | 'assistant' | 'toolResult'
-  format?: 'outline' | 'full' | 'family'
-  includeToolResult?: boolean
-  includeThinking?: boolean
-  allBranches?: boolean
-  granularity?: 'turn' | 'entry'
-  cwd?: string
-  /** find/resolveSessionId: 按来源过滤。"main" = sessions/、"subagent" = subagents/。默认两者合并。 */
-  source?: 'main' | 'subagent'
-  /** workflow action: 可选，聚焦单个 runId（多 run 消歧）。不传 → 全部 run 概览。 */
-  runId?: string
-  limit?: number
-  /** extract action: 素材类型（必填）。其他 action 忽略。 */
-  what?: 'user-messages' | 'commands' | 'files' | 'commits' | 'tool-results'
-  /** extract action: 过滤 commands/tool-results 的工具名（可选）。 */
-  tool?: string
-  /** family action: 返回嵌套执行树（任意深度 subagent↔workflow-call 相互嵌套）。默认 false（flat family）。 */
-  recursive?: boolean
-  /**
-   * doctor action: 是否同时扫描 subagent 根（产文件数）。默认 false——subagent 根在纯 pi
-   * 下可达数千文件，doctor 可能被反复询问（design 2026-09-10 §6.3 成本控制），默认只列
-   * 路径与可扫性（exists）。
-   */
-  includeSubagents?: boolean
-}
+/**
+ * session_read 参数（W5 起契约单源 = `@zhushanwen/session-core/port` 的 SessionReadQuery；
+ * 本别名保持既有消费方 import 名不变）。
+ */
+export type SessionReadParams = SessionReadQuery
 
 export interface ToolResult {
   content: Array<{ type: 'text'; text: string }>
@@ -221,6 +199,13 @@ export type ResolveResult =
        * 可选字段不改变既有消费方的 pi 行为（toEqual 语义下 undefined 键不可见）。
        */
       zcodeAnchor?: ZcodeAnchor
+      /**
+       * harness 种类（W5 跨 harness 端口路由）：zcode 路由命中 = 'zcode'；pi 路径缺省
+       * （undefined ≡ 'pi'——可选字段不改变既有消费方 toEqual 语义）。
+       */
+      harness?: HarnessKind
+      /** 路由锚（zcode 路由 = manifest sa-id；pi 路径缺省） */
+      anchor?: string
     }
   | { kind: 'multi'; query: string; candidates: MatchedSession[] }
   /**
@@ -230,6 +215,9 @@ export type ResolveResult =
    * （agent 区分摘要与完整历史的硬契约）。
    */
   | ArchiveResolve
+
+/** ResolveResult 的成功支（已解析到唯一会话；端口分派与 resolved 执行器共用）。 */
+export type OkResolve = Extract<ResolveResult, { kind: 'ok' }>
 
 // readSessionHeaderIdSync（同步读首行 header 取 id，resolveSessionId 形态①/②消费）
 // 在 discovery/session-header.ts（基座 readFirstJsonlLineSync 的谓词/降级薄包装，G2 单源）。
@@ -406,12 +394,19 @@ async function resolveZcodeRoute(
     // 枚举未含该 id（直读命中与枚举之间 manifest 被迁移的极端窗口）→ 退回锚 sessionId，
     // 后续 byId 查不到走既有 not-found 错误范围（不静默伪造家族）
     if (mainSessionId === undefined) {
-      return { kind: 'ok', sessionId: anchor.sessionId, fileName: '' }
+      return { kind: 'ok', sessionId: anchor.sessionId, fileName: '', harness: 'zcode', anchor: saId }
     }
     const rootFile = await findSessionFileById(mainSessionId, agentDir, liveSessionDir)
-    return { kind: 'ok', sessionId: mainSessionId, fileName: rootFile ?? '' }
+    return { kind: 'ok', sessionId: mainSessionId, fileName: rootFile ?? '', harness: 'zcode', anchor: saId }
   }
-  return { kind: 'ok', sessionId: anchor.sessionId, fileName: anchor.dbPath, zcodeAnchor: anchor }
+  return {
+    kind: 'ok',
+    sessionId: anchor.sessionId,
+    fileName: anchor.dbPath,
+    zcodeAnchor: anchor,
+    harness: 'zcode',
+    anchor: saId,
+  }
 }
 
 /**
@@ -732,15 +727,18 @@ async function doFamily(
   params: SessionReadParams,
   agentDir: string,
   liveSessionDir?: string,
+  resolvedOverride?: OkResolve,
 ): Promise<ToolResult> {
-  const resolved = await resolveSessionId(
-    params.session,
-    'family',
-    agentDir,
-    params.source,
-    undefined,
-    liveSessionDir,
-  )
+  const resolved =
+    resolvedOverride ??
+    (await resolveSessionId(
+      params.session,
+      'family',
+      agentDir,
+      params.source,
+      undefined,
+      liveSessionDir,
+    ))
   // non-ok 支统一分发（multi 消歧 / 归档态两支，[session-archive D7] 归并点）
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
 
@@ -780,15 +778,18 @@ async function doOutline(
   params: SessionReadParams,
   agentDir: string,
   liveSessionDir?: string,
+  resolvedOverride?: OkResolve,
 ): Promise<ToolResult> {
-  const resolved = await resolveSessionId(
-    params.session,
-    'outline',
-    agentDir,
-    params.source,
-    undefined,
-    liveSessionDir,
-  )
+  const resolved =
+    resolvedOverride ??
+    (await resolveSessionId(
+      params.session,
+      'outline',
+      agentDir,
+      params.source,
+      undefined,
+      liveSessionDir,
+    ))
   // non-ok 支统一分发（multi 消歧 / 归档态两支，[session-archive D7] 归并点）
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
   const { entries, totalBytes, skippedLines } = await loadParsed(resolved, agentDir)
@@ -817,15 +818,18 @@ async function doExpand(
   params: SessionReadParams,
   agentDir: string,
   liveSessionDir?: string,
+  resolvedOverride?: OkResolve,
 ): Promise<ToolResult> {
-  const resolved = await resolveSessionId(
-    params.session,
-    'expand',
-    agentDir,
-    params.source,
-    undefined,
-    liveSessionDir,
-  )
+  const resolved =
+    resolvedOverride ??
+    (await resolveSessionId(
+      params.session,
+      'expand',
+      agentDir,
+      params.source,
+      undefined,
+      liveSessionDir,
+    ))
   // non-ok 支统一分发（multi 消歧 / 归档态两支，[session-archive D7] 归并点）
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
   const turnIdx = parseTurnIndex(requireStr(params.turn, 'turn', 'expand'))
@@ -851,15 +855,18 @@ async function doDetail(
   params: SessionReadParams,
   agentDir: string,
   liveSessionDir?: string,
+  resolvedOverride?: OkResolve,
 ): Promise<ToolResult> {
-  const resolved = await resolveSessionId(
-    params.session,
-    'detail',
-    agentDir,
-    params.source,
-    undefined,
-    liveSessionDir,
-  )
+  const resolved =
+    resolvedOverride ??
+    (await resolveSessionId(
+      params.session,
+      'detail',
+      agentDir,
+      params.source,
+      undefined,
+      liveSessionDir,
+    ))
   // non-ok 支统一分发（multi 消歧 / 归档态两支，[session-archive D7] 归并点）
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
   const range = parseTurnsRange(requireStr(params.turns, 'turns', 'detail'))
@@ -895,6 +902,7 @@ async function doSearch(
   signals: SessionReadSignals,
   signal?: AbortSignal,
   metadataProvider?: SessionMetadataProvider,
+  resolvedOverride?: OkResolve,
 ): Promise<ToolResult> {
   const pattern = requireStr(params.pattern, 'pattern', 'search')
   const rawSession = params.session
@@ -911,14 +919,16 @@ async function doSearch(
     })
   }
   const agentDir = signals.agentDir
-  const resolved = await resolveSessionId(
-    rawSession,
-    'search',
-    agentDir,
-    params.source,
-    undefined,
-    signals.liveSessionDir,
-  )
+  const resolved =
+    resolvedOverride ??
+    (await resolveSessionId(
+      rawSession,
+      'search',
+      agentDir,
+      params.source,
+      undefined,
+      signals.liveSessionDir,
+    ))
   // non-ok 支统一分发（multi 消歧 / 归档态两支，[session-archive D7] 归并点）
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
   const scope = params.scope ?? 'all'
@@ -944,16 +954,19 @@ async function doExport(
   params: SessionReadParams,
   agentDir: string,
   liveSessionDir?: string,
+  resolvedOverride?: OkResolve,
 ): Promise<ToolResult> {
   const format = params.format ?? 'outline'
-  const resolved = await resolveSessionId(
-    params.session,
-    'export',
-    agentDir,
-    params.source,
-    undefined,
-    liveSessionDir,
-  )
+  const resolved =
+    resolvedOverride ??
+    (await resolveSessionId(
+      params.session,
+      'export',
+      agentDir,
+      params.source,
+      undefined,
+      liveSessionDir,
+    ))
   // non-ok 支统一分发（multi 消歧 / 归档态两支，[session-archive D7] 归并点）
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
 
@@ -1053,15 +1066,18 @@ async function doExtract(
   params: SessionReadParams,
   agentDir: string,
   liveSessionDir?: string,
+  resolvedOverride?: OkResolve,
 ): Promise<ToolResult> {
-  const resolved = await resolveSessionId(
-    params.session,
-    'extract',
-    agentDir,
-    params.source,
-    undefined,
-    liveSessionDir,
-  )
+  const resolved =
+    resolvedOverride ??
+    (await resolveSessionId(
+      params.session,
+      'extract',
+      agentDir,
+      params.source,
+      undefined,
+      liveSessionDir,
+    ))
   // non-ok 支统一分发（multi 消歧 / 归档态两支，[session-archive D7] 归并点）
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
   const { entries } = await loadParsed(resolved, agentDir)
@@ -1291,15 +1307,18 @@ async function doWorkflow(
   params: SessionReadParams,
   agentDir: string,
   liveSessionDir?: string,
+  resolvedOverride?: OkResolve,
 ): Promise<ToolResult> {
-  const resolved = await resolveSessionId(
-    params.session,
-    'workflow',
-    agentDir,
-    params.source,
-    undefined,
-    liveSessionDir,
-  )
+  const resolved =
+    resolvedOverride ??
+    (await resolveSessionId(
+      params.session,
+      'workflow',
+      agentDir,
+      params.source,
+      undefined,
+      liveSessionDir,
+    ))
   // non-ok 支统一分发（multi 消歧 / 归档态两支，[session-archive D7] 归并点）
   if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
 
@@ -1371,73 +1390,287 @@ export async function handleSessionRead(
   signal?: AbortSignal,
   metadataProvider?: SessionMetadataProvider,
 ): Promise<ToolResult> {
-  const agentDir = signals.agentDir
   // u11：指纹缓存包装在注入边界（策略 ③，metadata 缓存独立实例）；仅 find/search 消费。
   const cachedProvider =
     metadataProvider === undefined ? undefined : withMetadataCache(metadataProvider)
   switch (params.action) {
+    // 宿主层 action（无会话引用 / 不属于任何 harness 能力面）：
+    // - find：发现层扫描 pi session 根（pi-only action，声明在能力表，不落在任何会话的 harness 上）
+    // - doctor：环境判定 + 根表自检
     case 'find':
       return doFind(params, signals, cachedProvider)
-    case 'family':
-      return doFamily(params, agentDir, signals.liveSessionDir)
-    case 'outline':
-      return doOutline(params, agentDir, signals.liveSessionDir)
-    case 'expand':
-      return doExpand(params, agentDir, signals.liveSessionDir)
-    case 'detail':
-      return doDetail(params, agentDir, signals.liveSessionDir)
-    case 'search':
-      return doSearch(params, signals, signal, cachedProvider)
-    case 'export':
-      return doExport(params, agentDir, signals.liveSessionDir)
-    case 'extract':
-      return doExtract(params, agentDir, signals.liveSessionDir)
-    case 'workflow':
-      return doWorkflow(params, agentDir, signals.liveSessionDir)
-    case 'result': {
-      // per-call 构造注入点（仅剩 tool-handler 文件私有 helper，纯函数经 handler-utils
-      // 直接 import——ext-simplify-04 E5）：resolveSessionId 包装把信号包中的
-      // liveSessionDir 闭包进解析调用（ResultActionDeps 接口签名固定 5 参，包装保持
-      // 同形、末位补传），result 的片段形态与 find/outline 消费同一 roots
-      //（sa-/绝对路径分支在 resolveSessionId 内不受影响）。
-      // U9 zcode 路由：deps.safeParse 只认 fileName 字符串，而 zcode 内容源是库——
-      // per-call Map 按 fileName（=锚库路径）携带锚，safeParse 包装分流到 zcode 读链
-      //（pi 路径 Map 未命中 → 原样 safeParse，行为零变化）。
-      const zcodeByFile = new Map<string, ZcodeAnchor>()
-      return doResult(params, agentDir, {
-        resolveSessionId: async (rawSession, action, ad, source, prefetchedManifests) => {
-          const resolved = await resolveSessionId(
-            rawSession,
-            action,
-            ad,
-            source,
-            prefetchedManifests,
-            signals.liveSessionDir,
-          )
-          if (resolved.kind === 'ok' && resolved.zcodeAnchor !== undefined) {
-            zcodeByFile.set(resolved.fileName, resolved.zcodeAnchor)
-          }
-          return resolved
-        },
-        disambiguate,
-        safeParse: (fileName) => {
-          const anchor = zcodeByFile.get(fileName)
-          if (anchor !== undefined) {
-            return loadZcodeParsed(anchor, agentDir)
-          }
-          return safeParse(fileName)
-        },
-      })
-    }
     case 'doctor':
       return doDoctor(params, signals)
-    default: {
-      // exhaustive guard：switch 覆盖全部 11 action，此处 params.action 收窄为 never；
-      // 仅防御运行时非法 action（schema 正常校验下不可达）
-      const exhaustive: never = params.action
-      throw err(
-        `未知 action "${JSON.stringify(exhaustive)}"。👉 合法 action: find/family/outline/expand/detail/search/export/extract/workflow/result/doctor。`,
-      )
+    case 'result': {
+      // result 批量（逗号分隔 ≤10）跨多个 SessionRef：逐 id 解析 + 逐 id 能力门 + 既有 per-id 读链；
+      // 单 id 走跨 harness 端口分派（与其余会话类 action 同一条能力门 + 端口执行路径）。
+      if (isMultiSessionParam(params.session)) {
+        return doResultBatch(params, signals)
+      }
+      return dispatchPortAction(params, signals, signal, cachedProvider)
     }
+    case 'search': {
+      // 跨会话检索（session 逗号分隔 ≤10）：候选集经 pi 根扫描窄化（find 同源），
+      // 不经单会话端口（一个查询跨多个 SessionRef）；单会话 search 走端口分派。
+      if (isMultiSessionParam(params.session)) {
+        return doSearch(params, signals, signal, cachedProvider)
+      }
+      return dispatchPortAction(params, signals, signal, cachedProvider)
+    }
+    default: {
+      // 未知 action（schema 校验外绕过 / 未来新值未接线）：保持既有穷尽报错文案
+      if (!(SESSION_READ_ACTIONS as readonly string[]).includes(params.action)) {
+        throw err(
+          `未知 action "${JSON.stringify(params.action)}"。👉 合法 action: find/family/outline/expand/detail/search/export/extract/workflow/result/doctor。`,
+        )
+      }
+      // 其余 8 个 action（family / 内容 7 / workflow）走跨 harness 端口：
+      // 解析 → harness 判定 → 能力门（capabilities()）→ port.read 结构化结果
+      return dispatchPortAction(params, signals, signal, cachedProvider)
+    }
+  }
+}
+
+// ===========================================================================
+// W5 跨 harness 端口分派（session-core/port 契约）
+// ===========================================================================
+
+/** 能力门拒绝时的恢复指引（面向 agent：该 harness 不支持的 action 怎么绕）。 */
+const UNSUPPORTED_ACTION_RECOVER =
+  '该 action 仅 pi 会话支持；改用 outline / detail / search 读该会话内容'
+
+/** 解析结果 → 会话引用（端口寻址句柄）：harness / sessionId / 内容源 / 路由锚。 */
+function sessionRefOf(resolved: OkResolve): PortSessionRef {
+  const harness: HarnessKind = resolved.harness ?? (resolved.zcodeAnchor !== undefined ? 'zcode' : 'pi')
+  return {
+    harness,
+    sessionId: resolved.sessionId,
+    ...(resolved.fileName !== '' ? { file: resolved.fileName } : {}),
+    ...(resolved.anchor !== undefined ? { anchor: resolved.anchor } : {}),
+  }
+}
+
+/**
+ * 会话引用 → 解析结果（端口 read 执行器入口）：与 sessionRefOf 互逆。
+ * zcode 内容类 action 需要 zcodeAnchor（内容源 = sqlite 库）；family 不携带（家族树由
+ * pi JSONL 文件构建——zcode 节点挂在 mainSessionId 下）；pi 路径恒无 anchor。
+ */
+function resolvedFromRef(ref: PortSessionRef, action: SessionReadAction): OkResolve {
+  const zcodeAnchor: ZcodeAnchor | undefined =
+    ref.harness === 'zcode' && action !== 'family' && ref.file !== undefined
+      ? { sessionId: ref.sessionId, dbPath: ref.file }
+      : undefined
+  return {
+    kind: 'ok',
+    sessionId: ref.sessionId,
+    fileName: ref.file ?? '',
+    ...(zcodeAnchor !== undefined ? { zcodeAnchor } : {}),
+    ...(ref.harness !== 'pi' ? { harness: ref.harness } : {}),
+    ...(ref.anchor !== undefined ? { anchor: ref.anchor } : {}),
+  }
+}
+
+/** 能力门断言（不通过即抛结构化 unsupported_capability 文案）。 */
+function assertHarnessSupports(resolved: OkResolve, action: SessionReadAction): void {
+  const ref = sessionRefOf(resolved)
+  const port = getHarnessPort(ref.harness)
+  if (port === undefined) {
+    throw err(
+      formatPortError({
+        code: 'unsupported_capability',
+        harness: ref.harness,
+        action,
+        message: `unknown harness "${ref.harness}"`,
+      }),
+    )
+  }
+  if (!supportsAction(port.capabilities(), action)) {
+    throw err(formatPortError(unsupportedCapabilityError(ref.harness, action, UNSUPPORTED_ACTION_RECOVER)))
+  }
+}
+
+/** 端口结构化错误 → 工具层异常：unsupported_capability 走结构化文案；其余保留原始
+ * 错误文本（F1-F6 既有文案逐字不变），recover 另起一行 👉。 */
+function portErrorToException(error: SessionPortError): Error {
+  if (error.code === 'unsupported_capability') return err(formatPortError(error))
+  const recover = error.recover !== undefined ? `\n👉 ${error.recover}` : ''
+  return err(`${error.message}${recover}`)
+}
+
+/** 端口 payload → ToolResult（content 单 text + details 原样）。 */
+function payloadToToolResult(payload: SessionReadPayload): ToolResult {
+  return {
+    content: [{ type: 'text', text: payload.text }],
+    details: payload.details,
+  }
+}
+
+/** 多会话参数判定（session 含逗号 = 批量 result / 跨会话 search；单 id 走端口分派）。 */
+function isMultiSessionParam(rawSession: string | undefined): boolean {
+  return rawSession !== undefined && rawSession.includes(',')
+}
+
+/**
+ * 跨 harness 端口分派（W5）：解析 → harness 判定 → 能力门（capabilities()）→ port.read。
+ * 不支持的 harness×action 组合（如 zcode + workflow）在调用前被能力门显式拒绝
+ * （结构化 unsupported_capability），不进执行器。
+ */
+async function dispatchPortAction(
+  params: SessionReadParams,
+  signals: SessionReadSignals,
+  signal?: AbortSignal,
+  metadataProvider?: SessionMetadataProvider,
+): Promise<ToolResult> {
+  const action = params.action
+  const resolved = await resolveSessionId(
+    params.session,
+    action,
+    signals.agentDir,
+    params.source,
+    undefined,
+    signals.liveSessionDir,
+  )
+  if (resolved.kind !== 'ok') return resolveNonOkResult(resolved)
+  const ref = sessionRefOf(resolved)
+  const port = getHarnessPort(ref.harness)
+  if (port === undefined) {
+    throw err(
+      formatPortError({
+        code: 'unsupported_capability',
+        harness: ref.harness,
+        action,
+        message: `unknown harness "${ref.harness}"`,
+      }),
+    )
+  }
+  if (!supportsAction(port.capabilities(), action)) {
+    throw err(formatPortError(unsupportedCapabilityError(ref.harness, action, UNSUPPORTED_ACTION_RECOVER)))
+  }
+  const outcome = await port.read(params, ref, {
+    agentDir: signals.agentDir,
+    liveSessionDir: signals.liveSessionDir,
+    signal,
+    metadataProvider,
+  })
+  if (!outcome.ok) throw portErrorToException(outcome.error)
+  return payloadToToolResult(outcome.value)
+}
+
+/** result 批量路径：逐 id 解析 + 逐 id 能力门（zcode 批量可取结果）+ 既有 per-id 读链。 */
+async function doResultBatch(
+  params: SessionReadParams,
+  signals: SessionReadSignals,
+): Promise<ToolResult> {
+  const agentDir = signals.agentDir
+  const zcodeByFile = new Map<string, ZcodeAnchor>()
+  return doResult(params, agentDir, {
+    resolveSessionId: async (rawSession, action, ad, source, prefetchedManifests) => {
+      const resolved = await resolveSessionId(
+        rawSession,
+        action,
+        ad,
+        source,
+        prefetchedManifests,
+        signals.liveSessionDir,
+      )
+      if (resolved.kind === 'ok') {
+        assertHarnessSupports(resolved, action)
+        if (resolved.zcodeAnchor !== undefined) zcodeByFile.set(resolved.fileName, resolved.zcodeAnchor)
+      }
+      return resolved
+    },
+    disambiguate,
+    safeParse: (fileName) => {
+      const anchor = zcodeByFile.get(fileName)
+      if (anchor !== undefined) {
+        return loadZcodeParsed(anchor, agentDir)
+      }
+      return safeParse(fileName)
+    },
+  })
+}
+
+/**
+ * 端口 read 执行器（harness 适配器注入的执行体）：把已解析到唯一会话引用的 action 交给
+ * 既有 action 实现（do* 带 resolvedOverride），结果包装成结构化 `SessionPortResult`
+ * （成功 = text + details；失败 = `read_failed` 携带原始错误文案，不抛异常）。
+ */
+export async function executeResolvedAction(
+  query: SessionReadQuery,
+  ref: PortSessionRef,
+  context: { agentDir?: string; liveSessionDir?: string; signal?: AbortSignal; metadataProvider?: SessionMetadataProvider },
+): Promise<SessionPortResult<SessionReadPayload>> {
+  const action = query.action
+  const agentDir = context.agentDir
+  if (agentDir === undefined || agentDir === '') {
+    return portErr({
+      code: 'invalid_input',
+      harness: ref.harness,
+      action,
+      message: 'harness read executor requires context.agentDir',
+    })
+  }
+  const resolved = resolvedFromRef(ref, action)
+  const signals: SessionReadSignals = {
+    agentDir,
+    ...(context.liveSessionDir !== undefined ? { liveSessionDir: context.liveSessionDir } : {}),
+  }
+  try {
+    const result = await runResolvedAction(query, action, resolved, signals, context.signal, context.metadataProvider)
+    const details = result.details
+    return portOk({
+      text: result.content.map((c) => c.text).join('\n'),
+      ...(typeof details === 'object' && details !== null && !Array.isArray(details)
+        ? { details: details as Readonly<Record<string, unknown>> }
+        : {}),
+    })
+  } catch (e) {
+    return portErr({
+      code: 'read_failed',
+      harness: ref.harness,
+      action,
+      message: toErrorMessage(e),
+    })
+  }
+}
+
+async function runResolvedAction(
+  params: SessionReadParams,
+  action: SessionReadAction,
+  resolved: OkResolve,
+  signals: SessionReadSignals,
+  signal?: AbortSignal,
+  metadataProvider?: SessionMetadataProvider,
+): Promise<ToolResult> {
+  switch (action) {
+    case 'family':
+      return doFamily(params, signals.agentDir, signals.liveSessionDir, resolved)
+    case 'outline':
+      return doOutline(params, signals.agentDir, signals.liveSessionDir, resolved)
+    case 'expand':
+      return doExpand(params, signals.agentDir, signals.liveSessionDir, resolved)
+    case 'detail':
+      return doDetail(params, signals.agentDir, signals.liveSessionDir, resolved)
+    case 'search':
+      return doSearch(params, signals, signal, metadataProvider, resolved)
+    case 'export':
+      return doExport(params, signals.agentDir, signals.liveSessionDir, resolved)
+    case 'extract':
+      return doExtract(params, signals.agentDir, signals.liveSessionDir, resolved)
+    case 'workflow':
+      return doWorkflow(params, signals.agentDir, signals.liveSessionDir, resolved)
+    case 'result': {
+      // 单 id result（批量已在上层分流）：pinned 解析 + 绑定内容源 safeParse
+      const pinned = resolved
+      return doResult(params, signals.agentDir, {
+        resolveSessionId: async () => pinned,
+        disambiguate,
+        safeParse: () => loadParsed(pinned, signals.agentDir),
+      })
+    }
+    default:
+      throw err(
+        `未知 action "${JSON.stringify(action)}"（端口执行器只承接 family / 内容 7 / workflow / result）。`,
+      )
   }
 }

@@ -133,14 +133,30 @@ export type SessionReadQuery = {
 }
 
 /**
+ * 标题元数据条目（pi `SessionInfo` 的消费子集结构投影；与扩展侧 `SessionMetadataEntry`
+ * 逐字段同形——`metadataProvider` 是宿主注入的标题检索元数据来源，find / 跨会话 search 消费）。
+ */
+export type SessionMetadataEntryLike = {
+  path: string
+  id: string
+  cwd: string
+  name?: string
+  modified: Date
+  firstMessage?: string
+}
+
+export type SessionMetadataProvider = (dir: string) => Promise<SessionMetadataEntryLike[]>
+
+/**
  * 端口读取上下文（宿主提供的只读环境，适配器不消费未知字段）。
  * `agentDir` 是数据根（pi agentDir / zcode 库路径白名单派生基准）；`signal` 只被长扫描
- * action（search）消费。
+ * action（search）消费；`metadataProvider` 是宿主标题元数据注入（缺省 = 标题检索不可用）。
  */
 export type SessionReadContext = {
   agentDir?: string
   liveSessionDir?: string
   signal?: AbortSignal
+  metadataProvider?: SessionMetadataProvider
 }
 
 /**
@@ -185,8 +201,14 @@ export type SessionPortResult<T> =
 export type SessionHarnessPort = {
   readonly harness: HarnessKind
   capabilities(): SessionCapabilities
-  /** 核验并定位一个会话引用；找不到返回 `not_found` 结构化错误（不抛异常） */
-  resolve(ref: SessionRef): Promise<SessionPortResult<ResolvedSession>>
+  /**
+   * 核验并定位一个会话引用；找不到返回 `not_found` 结构化错误（不抛异常）。
+   * `context` 提供数据根等只读环境（zcode 库路径白名单派生需要 `agentDir`）。
+   */
+  resolve(
+    ref: SessionRef,
+    context?: SessionReadContext,
+  ): Promise<SessionPortResult<ResolvedSession>>
   /** 执行一个已解析会话的读取（调用前须经 `supportsAction` 能力门） */
   read(
     query: SessionReadQuery,
