@@ -28,7 +28,7 @@
  */
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { isRecord } from "@zhushanwen/pi-ext-guards";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 import { Type } from "typebox";
 
 import { executeStructuredOutput, isObjectRootSchema } from "./execute.js";

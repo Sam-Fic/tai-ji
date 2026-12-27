@@ -47,8 +47,8 @@
  */
 
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { guardStaleCtx, isSubagentProcess, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { guardStaleCtx, isSubagentProcess, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 
 import {
 	createBackgroundCompactionManager,

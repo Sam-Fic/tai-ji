@@ -1,4 +1,4 @@
-import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
+import { toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
 
 import { formatRelativeTime, formatSchedule } from './format.js'
 import { toTaskParams } from './i18n.js'

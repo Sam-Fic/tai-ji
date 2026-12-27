@@ -26,7 +26,7 @@ import { Check } from 'typebox/value'
 import { SQLITE_DRIVER_UNSUPPORTED_MARK, ZCODE_DB_MISSING_MARK, zcodeReadErrorMessage } from '../tool-format.js'
 import { SqliteUnreadableError } from '@zhushanwen/zcode-session-source'
 import sessionReaderExtension from '../index.js'
-import { setPiHandle } from '@zhushanwen/pi-extension-logger'
+import { setPiHandle } from '@zhushanwen/pi-ext-kit/logger'
 import type { AutocompleteProvider } from '@earendil-works/pi-tui'
 import {
   extractHashFragment,

@@ -4,7 +4,7 @@
 //
 // 使用方式（测试文件内）：
 //   import { createLoggerModuleMock, getLoggerMock } from "./helpers/logger-mock.ts";
-//   vi.mock("@zhushanwen/pi-extension-logger", () => createLoggerModuleMock());
+//   vi.mock("@zhushanwen/pi-ext-kit/logger", () => createLoggerModuleMock());
 //   const loggerMock = getLoggerMock();
 //
 // 初始化顺序约束（同 subagent-workflow injector-test-mocks 先例）：本文件只有

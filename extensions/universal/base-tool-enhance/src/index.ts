@@ -38,8 +38,8 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { setActiveBackgroundTaskQuery } from "@zhushanwen/extension-protocol";
 import { bindDeliveryPort, createPiDeliveryPortHost, dispatchResumeReconcile } from "@zhushanwen/pi-delivery-port";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { getSubagentService } from "@zhushanwen/subagent-core";
 
 import { createBashOutputToolDefinition } from "./bash-output-tool.ts";

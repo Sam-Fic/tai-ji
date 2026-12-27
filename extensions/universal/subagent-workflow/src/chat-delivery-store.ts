@@ -27,7 +27,7 @@ import {
 } from "@zhushanwen/session-delivery";
 import { isRegularFileSync, specialFileKindOf } from "@zhushanwen/extension-protocol/fs-guard";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("subagents");
 

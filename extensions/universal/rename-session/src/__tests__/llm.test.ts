@@ -4,7 +4,7 @@
 const { loggerMock } = vi.hoisted(() => ({
 	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 	createLogger: () => loggerMock,
 	setPiHandle: vi.fn(),
@@ -16,8 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // 只 override resolveModel + callLLM（callRenameLLM 的依赖）；保留 loadConfig/saveConfig 等
 // 真实实现，pure.ts 顶层 import 不受影响。vi.mock 被提升到文件顶部执行。
-vi.mock("@zhushanwen/pi-llm-shared", async (importActual) => {
-	const actual = await importActual<typeof import("@zhushanwen/pi-llm-shared")>();
+vi.mock("@zhushanwen/pi-ext-kit/llm", async (importActual) => {
+	const actual = await importActual<typeof import("@zhushanwen/pi-ext-kit/llm")>();
 	return { ...actual, resolveModel: vi.fn(), callLLM: vi.fn() };
 });
 
@@ -29,7 +29,7 @@ vi.mock("../pure.js", async (importActual) => {
 });
 
 // 被测模块须在 vi.mock 之后 import
-import { callLLM, resolveModel } from "@zhushanwen/pi-llm-shared";
+import { callLLM, resolveModel } from "@zhushanwen/pi-ext-kit/llm";
 
 import {
 	BUILTIN_TEMPLATES,

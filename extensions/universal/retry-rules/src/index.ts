@@ -24,7 +24,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 
 import { loadRetryRulesConfig } from "./config.js";
 import { appendRetryMarker, evaluateRetryRules } from "./rules.js";

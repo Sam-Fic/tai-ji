@@ -13,4 +13,4 @@
  * 后该键族无写入方，判据失效态（降级实际从未生效），20260914 真机探针双断言证实
  * 后随 D4 重锚。
  */
-export { isSubagentProcess } from "@zhushanwen/pi-ext-guards";
+export { isSubagentProcess } from "@zhushanwen/pi-ext-kit/guards";

@@ -102,11 +102,8 @@ const PUBLISHED_REGISTRY_PACKAGES = new Set([
   '@zhushanwen/pi-structured-output',
   '@zhushanwen/pi-subagent-workflow',
   '@zhushanwen/pi-todo',
-  // extensions/shared 组（4）
-  '@zhushanwen/pi-ext-guards',
-  '@zhushanwen/pi-extension-logger',
-  '@zhushanwen/pi-file-lock',
-  '@zhushanwen/pi-llm-shared',
+  // extensions/shared 组（1）
+  '@zhushanwen/pi-ext-kit',
   // packages 组（9）
   // extension-protocol / session-delivery：原 @taiji/* scope（npm 无 taiji org，
   // 2026-09-16 改发 @zhushanwen），随 npm-extension-protocol-first 首发登记

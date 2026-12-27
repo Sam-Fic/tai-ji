@@ -6,7 +6,7 @@
  * 泛型 config）+ 扩展入口接线（index.ts 工厂）。两段共用同一 PI_CODING_AGENT_DIR 临时目录
  * 夹具形态，合并为单一 beforeEach/afterEach（每用例终态与原各文件独立运行逐项一致：
  * mkdtemp 新目录 + env 指向 + config/ 子目录预建 + clearConfigCache + 用后恢复原 env 值）。
- * mock 相容：config 段的 @zhushanwen/pi-extension-logger mock 保持文件级——extension 段经
+ * mock 相容：config 段的 @zhushanwen/pi-ext-kit/logger mock 保持文件级——extension 段经
  * index.ts 的 logger.warn 消费面同样落 mock（该段无 logger 断言，行为不变）。顶层正文按
  * 来源文件 describe 纯前缀分节，it 层名零改动。
  *
@@ -23,7 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { loggerMock } = vi.hoisted(() => ({
 	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 	createLogger: () => loggerMock,
 	setPiHandle: vi.fn(),

@@ -21,7 +21,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 
 import { getSubagentService } from "@zhushanwen/subagent-core";
 import { WorkflowOpError, decodeWorkflowModelArg, isWorkflowRunId, workflowActionReplyPath } from "@zhushanwen/subagent-core/workflow";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { runSubagentModelRpc } from "../interface/command/subagent-model.ts";
 import { runTotalTokens, settledStepCount, type WorkflowNextDomainDeps, type WorkflowRunView } from "./tools.ts";

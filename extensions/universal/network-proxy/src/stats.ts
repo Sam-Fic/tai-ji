@@ -17,9 +17,9 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { withFileLockSync } from "@zhushanwen/pi-file-lock";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { withFileLockSync } from "@zhushanwen/pi-ext-kit/file-lock";
 
 const logger = getLogger("network-proxy");
 

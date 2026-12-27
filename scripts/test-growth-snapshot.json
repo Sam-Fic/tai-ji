@@ -4,9 +4,7 @@
     "note": "增长快照基线（schema v3，进程树 CPU 口径）：由 node scripts/test-growth-gate.mjs --calibrate 在标定机逐包连测生成，CPU 负载无关无安静窗；schema 语义见 scripts/test-growth-gate.mjs 头注释。",
     "machineClass": "Mac16,10",
     "rounds": 10,
-    "skipPkgs": [
-      "extensions/shared/extension-logger"
-    ],
+    "skipPkgs": [],
     "calibratedAt": "2026-12-08",
     "updates": [
       {
@@ -142,38 +140,6 @@
         "range": 0.08
       },
       "measuredAt": "2026-12-08T01:22:39.605Z"
-    },
-    "extensions/shared/ext-guards": {
-      "files": 4,
-      "cpuSeconds": {
-        "median": 1.095,
-        "range": 0.09
-      },
-      "measuredAt": "2026-12-08T01:22:46.129Z"
-    },
-    "extensions/shared/file-lock": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 0.83,
-        "range": 0.04
-      },
-      "measuredAt": "2026-12-08T01:22:57.935Z"
-    },
-    "extensions/shared/llm-shared": {
-      "files": 3,
-      "cpuSeconds": {
-        "median": 1.43,
-        "range": 0.13
-      },
-      "measuredAt": "2026-12-08T01:23:07.659Z"
-    },
-    "extensions/shared/session-path": {
-      "files": 1,
-      "cpuSeconds": {
-        "median": 0.78,
-        "range": 0.09
-      },
-      "measuredAt": "2026-12-08T01:23:14.051Z"
     },
     "extensions/taiji/canvas": {
       "files": 7,

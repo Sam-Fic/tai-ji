@@ -30,7 +30,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const { loggerMock } = vi.hoisted(() => ({
   loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn(), info: vi.fn() },
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
   getLogger: () => loggerMock,
   setPiHandle: vi.fn(),
 }));

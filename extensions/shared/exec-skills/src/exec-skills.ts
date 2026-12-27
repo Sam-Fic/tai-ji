@@ -9,7 +9,7 @@ import {
   parseFrontmatter,
 } from "@earendil-works/pi-coding-agent";
 import type { Skill } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("pi-exec-skills");
 

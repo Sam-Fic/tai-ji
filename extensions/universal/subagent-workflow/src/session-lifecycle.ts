@@ -20,8 +20,8 @@ import * as path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { oncePerProcess, toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { oncePerProcess, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 // ═══ core 宿主端口消费（随迁块的依赖；production 默认实现住本文件） ═══
 import { getOrCreateChannelRegistry } from "@zhushanwen/subagent-core";
 import { DialogGlobalQueue } from "@zhushanwen/subagent-core";

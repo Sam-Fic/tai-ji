@@ -30,8 +30,8 @@ import {
   type GuiContext,
   type MarkerRpcResult,
 } from "@zhushanwen/extension-protocol";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("pi-canvas");
 

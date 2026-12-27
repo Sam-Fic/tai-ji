@@ -46,7 +46,7 @@ vi.mock("../background/subagent-guard.ts", () => ({
 	isSubagentProcess: isSubagentMock,
 }));
 
-import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { clearConfigCache } from "@zhushanwen/pi-ext-kit/config";
 
 import { createBashOverrideToolDefinition } from "../bash-tool.ts";
 import { clearExitWatchesForTest } from "../background/exit-watch.ts";

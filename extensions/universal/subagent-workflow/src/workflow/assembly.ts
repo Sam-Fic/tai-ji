@@ -12,7 +12,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { configureCore } from "@zhushanwen/subagent-core";
 import type { OwnerProbes, RunEventPublisherInput, WorkflowEngineOptions } from "@zhushanwen/subagent-core/workflow";
 import { WorkflowEngine, type WorkflowEffectRegistry } from "@zhushanwen/subagent-core/workflow";

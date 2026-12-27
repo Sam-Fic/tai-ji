@@ -42,8 +42,8 @@ import type {
 import { createBashToolDefinition } from "@earendil-works/pi-coding-agent";
 import { getProcessStartTimeSec, isPidAlive } from "@zhushanwen/extension-protocol/background-task";
 import { Type } from "typebox";
-import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { truncateCommand } from "./background/command-display.ts";
 import { redactSecrets } from "./background/redact.ts";

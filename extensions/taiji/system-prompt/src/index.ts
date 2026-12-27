@@ -35,7 +35,7 @@ import path from 'node:path'
 import { homedir } from 'node:os'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import type { ExtensionAPI, BeforeAgentStartEvent, ExtensionContext } from '@earendil-works/pi-coding-agent'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 const logger = getLogger('taiji-system-prompt-extension')
 

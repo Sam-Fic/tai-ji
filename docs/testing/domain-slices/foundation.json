@@ -37,6 +37,7 @@
       "packages/extension-protocol/src/index.ts",
       "packages/extension-protocol/src/output-tail.ts",
       "packages/extension-protocol/src/pending-entries.ts",
+      "packages/extension-protocol/src/session-path.ts",
       "packages/extension-protocol/src/system-notices/**",
       "packages/extension-protocol/src/extensions/no-ask.ts",
       "packages/extension-protocol/src/extensions/no-ask-git.ts"
@@ -69,11 +70,7 @@
     "extension": [
       "extensions/shared/delivery-port/src/**",
       "extensions/shared/exec-skills/src/**",
-      "extensions/shared/ext-guards/src/**",
-      "extensions/shared/extension-logger/src/**",
-      "extensions/shared/file-lock/src/**",
-      "extensions/shared/llm-shared/src/**",
-      "extensions/shared/session-path/src/**"
+      "extensions/shared/ext-kit/src/**"
     ],
     "runtime": [
       "packages/state-machine/src/**",
@@ -102,11 +99,7 @@
     "apps/electron/main/test/sound-handlers.test.ts",
     "extensions/shared/delivery-port/src/**",
     "extensions/shared/exec-skills/src/**",
-    "extensions/shared/ext-guards/src/**",
-    "extensions/shared/extension-logger/src/**",
-    "extensions/shared/file-lock/src/**",
-    "extensions/shared/llm-shared/src/**",
-    "extensions/shared/session-path/src/**",
+    "extensions/shared/ext-kit/src/**",
     "packages/core/src/__tests__/bootstrap.test.ts",
     "packages/core/src/assembly/__tests__/**",
     "packages/core/src/coordination/**",
@@ -130,6 +123,7 @@
     "packages/extension-protocol/src/integration-fs-bundle.test.ts",
     "packages/extension-protocol/src/pending-entries.test.ts",
     "packages/extension-protocol/src/__tests__/pending-bash-projection.test.ts",
+    "packages/extension-protocol/src/__tests__/session-path.test.ts",
     "packages/extension-protocol/src/system-notices/**",
     "packages/pi-rpc/src/__tests__/**",
     "packages/runtime/src/infra/__tests__/**",

@@ -138,7 +138,7 @@ vi.mock('@zhushanwen/subagent-engine-sdk', async (importOriginal) => {
 })
 /** 扩展 logger 捕获（card-05-4 单行告警断言用；其余用例不断言日志内容）。 */
 const armLoggerWarn = vi.hoisted(() => vi.fn())
-vi.mock('@zhushanwen/pi-extension-logger', () => ({
+vi.mock('@zhushanwen/pi-ext-kit/logger', () => ({
   getLogger: () => ({ warn: armLoggerWarn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
 }))
 

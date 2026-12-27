@@ -1,5 +1,5 @@
-import { guardStaleCtx, toErrorMessage } from '@zhushanwen/pi-ext-guards'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { guardStaleCtx, toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 import type { SchedulerBackend } from './backend.js'
 import { autoName, generateTaskId } from './format.js'

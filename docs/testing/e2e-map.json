@@ -3119,7 +3119,7 @@
       "summary": "file-lock 跨进程互斥探针（S3）：runtime 侧与 extension 侧双实现真子进程 RMW 互操作（TAIJI_TEST_INTEGRATION 门控）",
       "scope": [
         "packages/runtime/src/utils/file-lock.ts",
-        "extensions/shared/file-lock/src/file-lock.ts"
+        "extensions/shared/ext-kit/src/file-lock/file-lock.ts"
       ],
       "layer": "L2",
       "assets": [
@@ -4347,24 +4347,24 @@
       "id": "E2E-INTEG-51",
       "summary": "file-lock 跨进程 RMW 真互斥 + exit hook 清锁层：双子进程各 5 次锁内读改写终值零丢失 + graceful exit 兜底无需等 stale（预编译 JS worker + 真子进程，TAIJI_TEST_INTEGRATION 门控 + 文件级集成组，E2E-INTEG-52 并入）",
       "scope": [
-        "extensions/shared/file-lock/src/file-lock.ts",
-        "extensions/shared/file-lock/src/lock-core.ts"
+        "extensions/shared/ext-kit/src/file-lock/file-lock.ts",
+        "extensions/shared/ext-kit/src/file-lock/lock-core.ts"
       ],
       "layer": "L2",
       "assets": [
         {
           "kind": "spec",
-          "ref": "extensions/shared/file-lock/src/__tests__/lock-protocol-bundle.test.ts"
+          "ref": "extensions/shared/ext-kit/src/file-lock/__tests__/lock-protocol-bundle.test.ts"
         },
         {
           "kind": "spec",
-          "ref": "extensions/shared/file-lock/src/__tests__/lock-core-mock.test.ts"
+          "ref": "extensions/shared/ext-kit/src/file-lock/__tests__/lock-core-mock.test.ts"
         }
       ],
       "trigger": "on-diff",
       "serial": true,
-      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter @zhushanwen/pi-file-lock exec vitest run src/__tests__/lock-protocol-bundle.test.ts",
-      "owner": "extensions/shared/file-lock",
+      "run": "TAIJI_TEST_INTEGRATION=1 pnpm --filter ./extensions/shared/ext-kit exec vitest run src/file-lock/__tests__/lock-protocol-bundle.test.ts",
+      "owner": "extensions/shared/ext-kit",
       "authority": "docs/TEST-STRATEGY.md#集成测试门控约定taiji_test_integration",
       "note": "R2 态 + 文件级集成组成员（登记进该包 vitest.config.ts 的 integration 串行尾组：include + unit exclude + guardProjectSetup 双防线）+ 用例级 describe 门控。触发条件 = 锁实现本体或锁核心 diff 命中。断言本质 = 跨进程 mkdir 锁互斥零丢失（参数对照 / 单进程互斥留默认组；worker 经 esbuild 预编译，esbuild 为该包 devDep）+ 子进程持锁退出后 exit hook 清锁需真实退出（原 E2E-INTEG-52 的 lock-core 门控组随合并并入载体 lock-protocol-bundle.test.ts）；serial=真 的理由 = 双真子进程锁竞争 + 一次 esbuild 编译 + 真子进程 spawn（真跑 ~1.4s + exit hook 段）。CI test-extensions job 已带 env=1。 默认档 mock 型同伴（lock-core-mock.test.ts，fs 全替身，2026-12-04 覆盖率门补齐新增行测量面）不随合并入池，继续留默认档并同挂本 rule assets。"
     },
@@ -10255,16 +10255,8 @@
         "extensions/shared/delivery-port/vitest.config.ts",
         "extensions/shared/exec-skills/package.json",
         "extensions/shared/exec-skills/vitest.config.ts",
-        "extensions/shared/ext-guards/package.json",
-        "extensions/shared/ext-guards/vitest.config.ts",
-        "extensions/shared/extension-logger/package.json",
-        "extensions/shared/extension-logger/vitest.config.ts",
-        "extensions/shared/file-lock/package.json",
-        "extensions/shared/file-lock/vitest.config.ts",
-        "extensions/shared/llm-shared/package.json",
-        "extensions/shared/llm-shared/vitest.config.ts",
-        "extensions/shared/session-path/package.json",
-        "extensions/shared/session-path/vitest.config.ts",
+        "extensions/shared/ext-kit/package.json",
+        "extensions/shared/ext-kit/vitest.config.ts",
         "extensions/taiji/artifact/package.json",
         "extensions/taiji/artifact/vitest.config.ts",
         "extensions/taiji/canvas/package.json",

@@ -8,7 +8,7 @@
 // 修复 = 登记路径（spawnBackgroundTask / registerConvertedTask）消费写失败并显式上抛
 // 到模型可见结果（ADR-0122⑧ 失败显式上报；不做自动重试——时间平抑红线）。
 //
-// 注入形态：vi.mock @zhushanwen/pi-file-lock 让 withFileLockSync 抛 ELOCKED（锁冲突
+// 注入形态：vi.mock @zhushanwen/pi-ext-kit/file-lock 让 withFileLockSync 抛 ELOCKED（锁冲突
 // 注入点 = registry.ts 锁壳），登记链其余全真（内存表 / pending emit / 守望挂接）。
 // 用例形态判据（TEST-STRATEGY「新写测试判据」）：进程内逻辑 + 锁壳 stub，零真实并发
 // 进程、零真实等待窗口；真实并发场景由 prune-attacks 攻击探针（E2E 形态）承载。
@@ -38,11 +38,11 @@ const { withFileLockSyncMock } = vi.hoisted(() => ({
 		throw Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" });
 	}),
 }));
-vi.mock("@zhushanwen/pi-file-lock", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/file-lock", () => ({
 	withFileLockSync: withFileLockSyncMock,
 }));
 
-import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { clearConfigCache } from "@zhushanwen/pi-ext-kit/config";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import { createBashOverrideToolDefinition, registerConvertedTask } from "../bash-tool.ts";

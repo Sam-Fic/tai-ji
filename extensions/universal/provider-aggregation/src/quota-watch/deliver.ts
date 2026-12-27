@@ -12,7 +12,7 @@
 
 import { assertDetails, QuotaWatchFinishedContract } from '@zhushanwen/extension-protocol/contracts'
 import { getDeliveryPort } from '@zhushanwen/pi-delivery-port'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 import { QUOTA_WATCH_KEY_PREFIX } from './quota-watch-constants.ts'
 import { PROVIDER_ID_DISPLAY_MAX_CHARS, flattenSingleLine, redactSecrets } from './display-text.ts'

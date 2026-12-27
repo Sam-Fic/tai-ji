@@ -82,8 +82,8 @@ import {
 } from "@zhushanwen/extension-protocol";
 import { isPidAlive } from "@zhushanwen/extension-protocol/background-task";
 import { collectDeliveryLoggedIds, getDeliveryPort, isReconcileNotifyCandidate, readSessionFileEntries, type ReconcileNotifyFacts } from "@zhushanwen/pi-delivery-port";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { collectDeliveredTaskIds } from "./notify-reconcile-judgement.ts";
 import {

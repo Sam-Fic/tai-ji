@@ -11,7 +11,7 @@ import {
 	NO_ASK_INTERCEPT_TEXT,
 	uiFormInteract,
 } from "@zhushanwen/extension-protocol";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import { createAskUserChannelHandler } from "./channel-handler";
 import { internalToFormQuestions } from "./form-adapter";

@@ -20,7 +20,7 @@
 
 import type { ValidateFunction } from "ajv";
 
-import { isRecord } from "@zhushanwen/pi-ext-guards";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 
 import { getOrCompileValidator } from "./ajv-validator.js";
 import {

@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 
 import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("pi-system-prompt-trace");
 import { mapReasonForFirstWrite, SYSTEM_PROMPT_CUSTOM_TYPE } from "./types.js";

@@ -121,7 +121,7 @@
  * 判常规文件：FIFO 的同步读会阻塞 pi 主线程且无日志可见，非常规文件（FIFO / 目录 /
  * socket / 设备 / symlink）读前即按不可读降级，不进入 readFileSync。
  *
- * 日志通道 = @zhushanwen/pi-extension-logger 的 provider-live-sync 具名 singleton
+ * 日志通道 = @zhushanwen/pi-ext-kit/logger 的 provider-live-sync 具名 singleton
  * （与 src/index.ts 同一实例）；只记 id / 计数 / 失败原因，不记
  * apiKey 与文件内容。文件来源的字符串（id / baseId）与 pi 报错原文内插日志前经
  * flattenForLog 压平：文件日志是行式拼接，内容里的换行会伪造出独立行。
@@ -138,7 +138,7 @@ import {
 	getBuiltinProviders,
 	type BuiltinProvider,
 } from "@earendil-works/pi-ai/providers/all";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { AGGREGATION_PROVIDER_ID } from "@zhushanwen/extension-protocol/aggregation";
 import { getProviderInstancesPath } from "@zhushanwen/extension-protocol/provider-store-paths";
 

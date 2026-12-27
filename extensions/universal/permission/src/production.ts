@@ -19,8 +19,8 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { callLLM, resolveModel as resolveModelShared, type ModelSelector } from "@zhushanwen/pi-llm-shared";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { callLLM, resolveModel as resolveModelShared, type ModelSelector } from "@zhushanwen/pi-ext-kit/llm";
 
 import { type ApprovalContext, requestUserApproval } from "./approval.js";
 import { isNoAskActive } from "@zhushanwen/extension-protocol";

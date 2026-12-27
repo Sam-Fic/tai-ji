@@ -5,7 +5,7 @@
  * 数据形状见 SystemPromptTraceEntryData。
  */
 
-import { isRecord } from "@zhushanwen/pi-ext-guards";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 import type { SessionStartEvent } from "@earendil-works/pi-coding-agent";
 
 /** 留痕 entry 的 customType（taiji: 前缀 = taiji 自定义命名空间）。 */

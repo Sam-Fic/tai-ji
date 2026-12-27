@@ -22,7 +22,7 @@ import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { readGlobalConfig, type GlobalConfigReadResult } from "@zhushanwen/subagent-core";
 import { normalizeEngineId } from "@zhushanwen/subagent-core";

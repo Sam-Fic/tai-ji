@@ -31,8 +31,8 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname, isAbsolute } from 'node:path'
 import { homedir } from 'node:os'
-import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 import { convertZcodeTranscript, openZcodeSessionDb } from '@zhushanwen/zcode-session-source'
 import {
   buildSessionFileIndex,

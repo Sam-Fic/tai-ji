@@ -30,7 +30,7 @@ import {
 	SESSION_MANAGER_MARKER,
 	type MarkerRpcResult,
 } from "@zhushanwen/extension-protocol";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { Type, type Static } from "typebox";
 
 // 模块级 logger（通道异常留痕；default export 首行 setPiHandle 注入后自动走

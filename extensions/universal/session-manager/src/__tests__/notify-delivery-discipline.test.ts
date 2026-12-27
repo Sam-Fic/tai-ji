@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLoggerModuleMock, getLoggerMock } from "./helpers/logger-mock.ts";
 
-vi.mock("@zhushanwen/pi-extension-logger", () => createLoggerModuleMock());
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => createLoggerModuleMock());
 
 const loggerMock = getLoggerMock();
 

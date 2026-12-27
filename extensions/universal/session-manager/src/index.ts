@@ -21,7 +21,7 @@ import {
 } from "@zhushanwen/extension-protocol";
 import { MODEL_TIER_USAGE_HINT, expandTierParam, tierMissHintLine, type ExpandTierParamOutcome } from "@zhushanwen/extension-protocol/model-tiers";
 import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
-import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 import { Type, type Static, type TObject } from "typebox";
 
 import { renderSessionManagerResult } from "./render.ts";

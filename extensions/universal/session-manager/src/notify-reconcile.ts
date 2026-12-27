@@ -3,7 +3,7 @@
 //
 
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("session-manager");
 

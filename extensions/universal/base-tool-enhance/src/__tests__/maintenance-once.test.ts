@@ -26,13 +26,13 @@ const { reconcileMock, loggerMock, officialBashFactoryMock, dataDirRef } =
 vi.mock("@earendil-works/pi-coding-agent", () => ({
 	createBashToolDefinition: officialBashFactoryMock,
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 }));
 // 检查形态 = mock 工厂缺键：包入口已删除的 async 锁导出不在工厂注册——维护链若
 // 误回流，对已删导出的任何访问（调用与 typeof 均计）即抛错（vitest mock 缺键语义；
 // 模块导入本身不抛）。withFileLockSync 哨兵保留：registry 写路径误入维护链即抛
-vi.mock("@zhushanwen/pi-file-lock", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/file-lock", () => ({
 	withFileLockSync: vi.fn(() => {
 		throw new Error("unexpected registry write in maintenance chain");
 	}),

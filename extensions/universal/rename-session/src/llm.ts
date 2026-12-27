@@ -3,9 +3,9 @@ import path from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Message, Usage } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isRecord } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { callLLM, joinTextBlocks, resolveModel } from "@zhushanwen/pi-llm-shared";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { callLLM, joinTextBlocks, resolveModel } from "@zhushanwen/pi-ext-kit/llm";
 
 import { type RenameSessionConfig, type RenameStyle, cleanTitle, truncateCodePoints } from "./pure.js";
 

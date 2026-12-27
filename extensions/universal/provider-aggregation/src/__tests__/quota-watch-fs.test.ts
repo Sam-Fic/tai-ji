@@ -28,7 +28,7 @@ import { getProviderExtrasPath, getQuotaWatchDir, getQuotaWatchLogPath, getQuota
 
 /** logger 捕获（card-05-7 静默断言用；其余用例不断言日志内容）。 */
 const loggerWarn = vi.hoisted(() => vi.fn())
-vi.mock('@zhushanwen/pi-extension-logger', () => ({
+vi.mock('@zhushanwen/pi-ext-kit/logger', () => ({
   getLogger: () => ({ warn: loggerWarn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
 }))
 

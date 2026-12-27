@@ -19,7 +19,7 @@
  *  - 原子写 temp+rename、损坏读取防御（解析失败重命名 .corrupt 保留现场 + 按空表
  *    重建）、终态条目 LRU 上限 50 均由 protocol 原语承担；诊断日志（corrupt 隔离
  *    warn 等）经 onLog 注入本包 logger，落盘通道不变
- *  - 锁内 RMW（@zhushanwen/pi-file-lock withFileLockSync）——同 sessionId 目录可能
+ *  - 锁内 RMW（@zhushanwen/pi-ext-kit/file-lock withFileLockSync）——同 sessionId 目录可能
  *    被桌面端 ephemeral 附着进程与发起进程并发写，跨进程互斥只依赖同一 lockfile
  *    （runtime 收殓器写终态用 taiji 统一锁，与该 lockfile 互斥）
  *  - 锁获取失败不降级无锁写：返回 {success:false}，条目停留 running 由 runtime
@@ -38,9 +38,9 @@ import {
 	trimTerminalEntries,
 	type RegistryFileLogFn,
 } from "@zhushanwen/extension-protocol/background-task";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { withFileLockSync } from "@zhushanwen/pi-file-lock";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { withFileLockSync } from "@zhushanwen/pi-ext-kit/file-lock";
 
 import type { BackgroundTask, RegistryEntry } from "./types.ts";
 

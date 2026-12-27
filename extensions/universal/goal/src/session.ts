@@ -11,7 +11,7 @@
  * FR-3: 崩溃后保持原状态（active 重启计时；paused/blocked 保持；终态保持）
  */
 
-import { filterActivePath } from "@zhushanwen/pi-session-path";
+import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 
 import type { GoalRuntimeState } from "./engine/types";
 import { deserializeState, ENTRY_TYPE } from "./persistence";
@@ -55,7 +55,7 @@ export interface ActivePathSessionView {
 }
 
 // 活跃路径裁剪（leafId 沿 parentId 回溯，撤回后被撤子树的 goal-state entry 不进
-// 重建输入）收敛于 @zhushanwen/pi-session-path 单一实现（四包同构副本收编，防御
+// 重建输入）收敛于 @zhushanwen/extension-protocol/session-path 单一实现（四包同构副本收编，防御
 // 语义与回退口径见该包 filterActivePath 注释；runtime 侧 entry-tree-builder 保持
 // 独立——extension 不能 import runtime 包）。
 

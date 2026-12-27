@@ -15,7 +15,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createLoggerModuleMock, getLoggerMock } from "./helpers/logger-mock.ts";
 import { createToolHarness, expectToolRejects, runToolForText } from "./helpers/extension-harness.ts";
 
-vi.mock("@zhushanwen/pi-extension-logger", () => createLoggerModuleMock());
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => createLoggerModuleMock());
 
 const loggerMock = getLoggerMock();
 

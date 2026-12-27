@@ -30,7 +30,7 @@ import type { ExtensionAPI, ExtensionContext, ExtensionVirtualModel, ModelRouteR
 import type { AssistantMessage, Message, Model } from "@earendil-works/pi-ai";
 import { getProcessStartTimeSec } from "@zhushanwen/extension-protocol/background-task";
 import { getQuotaWatchDir } from "@zhushanwen/extension-protocol/provider-store-paths";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { AGGREGATION_PROVIDER_ID, AGGREGATION_QUOTA_FRESHNESS_MS, type AggregationTimeWindowTable } from "@taiji/shared";
 
 import { writeWatchState } from "../quota-watch/watch-store.ts";

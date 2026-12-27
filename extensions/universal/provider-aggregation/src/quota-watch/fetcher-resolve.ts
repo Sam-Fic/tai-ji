@@ -20,7 +20,7 @@ import { join } from 'node:path'
 
 import type { QuotaPreset } from '@taiji/shared/quota-presets'
 import { resolveQuotaFetcherId } from '@taiji/shared/quota-refresh-targets'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 import { probeReadableFile } from './fs-read-guard.ts'
 import { configFileReadFailureDetail, quotaConfigFileReadFaultText, type QuotaConfigFileReadFault, type ProviderQuotaConfig } from './provider-quota-config.ts'

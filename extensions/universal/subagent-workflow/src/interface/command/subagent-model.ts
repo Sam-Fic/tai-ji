@@ -28,8 +28,8 @@ import {
   writeAtomicFileSync,
 } from "@zhushanwen/subagent-core";
 import type { ModelSwitchTarget, SetModelReply } from "@zhushanwen/subagent-core";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 const logger = getLogger("subagents");
 

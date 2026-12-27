@@ -18,8 +18,8 @@
 
 import { readFileSync } from "node:fs";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 const logger = getLogger("pi-delivery-port");
 

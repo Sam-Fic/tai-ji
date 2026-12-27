@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { isRecord } from "@zhushanwen/pi-ext-guards";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 
 import {
 	compileForcePatterns,

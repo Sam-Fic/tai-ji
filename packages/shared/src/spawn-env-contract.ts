@@ -197,7 +197,7 @@ export const SPAWN_ENV_FORWARD_REFERENCE: readonly SpawnEnvForwardEntry[] = [
     name: 'TAIJI_AGENT_DEBUG',
     injectionPath: 'B3 白名单放行（裸 TAIJI_ 前缀）',
     piConsumerAnchors: [
-      'extensions/shared/extension-logger/src/index.ts:342（fileLog gate：process.env.TAIJI_AGENT_DEBUG !== "1" 即 no-op）',
+      'extensions/shared/ext-kit/src/logger/index.ts:342（fileLog gate：process.env.TAIJI_AGENT_DEBUG !== "1" 即 no-op）',
       'extensions/universal/subagent-workflow/src/execution/subagent-service.ts:392（debug 分支启用）',
     ],
   },

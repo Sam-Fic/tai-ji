@@ -3,7 +3,7 @@
  * batch-small-b）。
  *
  * 共同被测业务模块：同一扩展的 fs 承载行为两半边——基线跨重启恢复（trace.ts + baseline.ts）
- * 与 index.ts wiring SDK 契约。mock 相容：wiring 段的 @zhushanwen/pi-extension-logger mock
+ * 与 index.ts wiring SDK 契约。mock 相容：wiring 段的 @zhushanwen/pi-ext-kit/logger mock
  * （getLogger / createLogger / setPiHandle 三导出）保持文件级——baseline 段经 trace.ts 的
  * logger.error 消费面同样落 mock（该段无 logger 断言，行为不变）。顶层正文按来源文件
  * describe 纯前缀分节，it 层名零改动；两段原文件级 beforeEach/afterEach（mkdtemp 夹具 +
@@ -34,7 +34,7 @@ const { loggerMock, setPiHandleMock } = vi.hoisted(() => {
 	const mock = { debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
 	return { loggerMock: mock, setPiHandleMock: vi.fn() };
 })
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 	createLogger: () => loggerMock,
 	setPiHandle: setPiHandleMock,

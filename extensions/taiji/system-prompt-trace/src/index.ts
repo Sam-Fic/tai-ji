@@ -14,7 +14,7 @@ import type {
 	TurnStartEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import { setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 
 import { readLastPromptFromSessionFile } from "./baseline.js";
 import { createSystemPromptTrace } from "./trace.js";

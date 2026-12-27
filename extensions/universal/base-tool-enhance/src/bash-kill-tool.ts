@@ -27,8 +27,8 @@ import type { AgentToolResult, ExtensionContext, Theme } from "@earendil-works/p
 import { getProcessStartTimeSec, isPidAlive, killProcessTree } from "@zhushanwen/extension-protocol/background-task";
 import { Type } from "typebox";
 
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { getRegistryPath, readRegistry, resolveTaijiDataDir, taskToRegistryEntry, writeRegistryEntry } from "./background/registry.ts";
 import { getAllTasks, markKillingIntent, markResultSettled } from "./background/task-store.ts";

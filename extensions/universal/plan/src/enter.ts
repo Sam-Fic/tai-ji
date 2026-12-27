@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isErrnoWithCode } from "@zhushanwen/pi-ext-guards";
+import { isErrnoWithCode } from "@zhushanwen/pi-ext-kit/guards";
 
 // 技能执行门禁（resolveSkills + SkillResolution）单源在 ADR-0096 共享包
 // @zhushanwen/pi-exec-skills（plan-mode-audit-remediation 批次 4②b 迁入，含空请求

@@ -12,7 +12,7 @@
 
 import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent'
 import { PROVIDER_ID_PATTERN } from '@zhushanwen/extension-protocol/provider-store-paths'
-import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
+import { toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
 
 import { receipt, type QuotaWatchReceipt, type QuotaWatchService } from './arm.ts'
 import { SAFE_ECHO_MAX_CHARS, safeEcho } from './display-text.ts'

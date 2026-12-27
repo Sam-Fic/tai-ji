@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionCommandContext } from '@earendil-works/pi-coding-agent'
-import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
+import { toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
 
 import { formatSchedule } from './format.js'
 import { readUiLocale, renderResult, renderResultText, type ServiceMessageParamsMap } from './i18n.js'

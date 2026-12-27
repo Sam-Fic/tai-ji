@@ -1,5 +1,5 @@
-import { DEFAULT_UI_LOCALE, readUiLocale } from '@zhushanwen/pi-llm-shared/ui-locale'
-import { createUiDictionary } from '@zhushanwen/pi-llm-shared/ui-dictionary'
+import { DEFAULT_UI_LOCALE, readUiLocale } from '@zhushanwen/pi-ext-kit/llm/ui-locale'
+import { createUiDictionary } from '@zhushanwen/pi-ext-kit/llm/ui-dictionary'
 
 import { formatRelativeTime, formatSchedule } from './format.js'
 import type { UiLocale } from './format.js'
@@ -13,7 +13,7 @@ export { DEFAULT_UI_LOCALE, readUiLocale }
  *
  * 语言归属原则：跨边界只走数据——renderer 是语言权威，进程只读派生态。
  * 读取器（readUiLocale + mtime+size 双键读缓存 + 降级）下沉在
- * `@zhushanwen/pi-llm-shared` 单一实现（@data-owner #39 注解随实现持有）；
+ * `@zhushanwen/pi-ext-kit/llm` 单一实现（@data-owner #39 注解随实现持有）；
  * 需求方（本包与 plan 的 i18n 层）经 import 消费，不再各自就地实现。
  *
  * 三个渲染入口按受众分工（双受众：L4 tool result 用英文 `message` / L2 呈现层走词典）：
@@ -247,7 +247,7 @@ const EN_US: Dictionary = {
 }
 
 // 词典机制（DICTIONARIES 映射 / dictionaryKeys / t / interpolate）下沉在
-// `@zhushanwen/pi-llm-shared` ui-dictionary 单一实现（与 plan / subagent-workflow 同源），
+// `@zhushanwen/pi-ext-kit/llm` ui-dictionary 单一实现（与 plan / subagent-workflow 同源），
 // 本模块只持有词典数据；回落链当前 locale → en-US → 键名（**禁返回空串**——防「空标题在
 // nullish 渲染范围显示空白段头」从词典后门回潮，`meta.title` 依赖本保证）。
 const { t, dictionaryKeys } = createUiDictionary({ 'zh-CN': ZH_CN, 'en-US': EN_US })

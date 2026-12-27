@@ -122,7 +122,7 @@ export interface DeliveryPortMetrics { // oe-exempt:20261017:framework:分桶诊
 
 // ─── host 端口（装配点接线点）───────────────────────────────
 
-/** host logger 最小接口（@zhushanwen/pi-extension-logger 的 ExtensionLogger 结构性满足）。 */
+/** host logger 最小接口（@zhushanwen/pi-ext-kit/logger 的 ExtensionLogger 结构性满足）。 */
 export interface DeliveryPortLogger { // oe-exempt:20261017:framework:日志注入契约（宿主提供实现）
   warn(msg: string, data?: unknown): void;
   debug(msg: string, data?: unknown): void;

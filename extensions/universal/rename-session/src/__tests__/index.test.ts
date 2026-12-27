@@ -4,7 +4,7 @@
 const { loggerMock } = vi.hoisted(() => ({
 	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 	createLogger: () => loggerMock,
 	setPiHandle: vi.fn(),
@@ -18,8 +18,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // loadConfig/saveConfig 等保留真实实现（pure.ts 顶层 import 不受影响）。
 // 竞态/编排用例在此 mock callLLM 为 deferred promise 制造 LLM 调用窗口（mock 架构方案 B：
 // 不 mock llm.js——LTC8-12 走真实 callRenameLLM 全链路）。
-vi.mock("@zhushanwen/pi-llm-shared", async (importActual) => {
-	const actual = await importActual<typeof import("@zhushanwen/pi-llm-shared")>();
+vi.mock("@zhushanwen/pi-ext-kit/llm", async (importActual) => {
+	const actual = await importActual<typeof import("@zhushanwen/pi-ext-kit/llm")>();
 	return { ...actual, resolveModel: vi.fn(), callLLM: vi.fn() };
 });
 
@@ -31,7 +31,7 @@ vi.mock("../pure.js", async (importActual) => {
 });
 
 // 被测模块须在 vi.mock 之后 import（vitest 提升 vi.mock）
-import { callLLM, resolveModel } from "@zhushanwen/pi-llm-shared";
+import { callLLM, resolveModel } from "@zhushanwen/pi-ext-kit/llm";
 
 import renameSessionExtension from "../index";
 import { type RenameSessionConfig, loadRenameConfig } from "../pure.js";

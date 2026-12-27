@@ -81,7 +81,7 @@
  * `packages/runtime/src/services/remote-config/remote-retry-rules.ts` 的
  * `RETRY_RULES_CONFIG_REL`（join 单引号形态）↔ 引擎读侧
  * `packages/pi-subagent-cli/src/retry-rules-classification.ts` 同名常量（path.join
- * 双引号形态）↔ extension 读侧 `extensions/shared/llm-shared/src/config.ts` 的
+ * 双引号形态）↔ extension 读侧 `extensions/shared/ext-kit/src/config/config.ts` 的
  * getConfigPath 泛化公式（`join(getAgentDir(), "config", \`${pkg}-ext-config.json\`)`
  * 模板形态，pkg 实参 = retry-rules extension 的 CONFIG_PKG）↔
  * `extensions/universal/retry-rules/package.json` 的 taiji.startupConfig[0].path
@@ -230,7 +230,7 @@ export const ENGINE_RETRY_RULES_SRC = join(
   ROOT, 'packages', 'pi-subagent-cli', 'src', 'retry-rules-classification.ts',
 )
 /** extension 读侧泛化公式源文件（llm-shared getConfigPath，<pkg>-ext-config.json 模板）。 */
-export const LLM_SHARED_CONFIG_SRC = join(ROOT, 'extensions', 'shared', 'llm-shared', 'src', 'config.ts')
+export const LLM_SHARED_CONFIG_SRC = join(ROOT, 'extensions', 'shared', 'ext-kit', 'src', 'config', 'config.ts')
 /** retry-rules extension 包清单（taiji.startupConfig 启动占位写点声明）。 */
 export const RETRY_RULES_EXT_PKG_JSON = join(ROOT, 'extensions', 'universal', 'retry-rules', 'package.json')
 /** 写侧 / 引擎读侧同名的 ext-config 相对路径常量名。 */
@@ -429,7 +429,7 @@ export function extractConfigRelJoinSegments(text, constName) {
 
 /**
  * 从 getConfigPath 函数块提取泛化公式 `join(getAgentDir(), '<段>', \`${param}<后缀>\`)`
- * （模板字面量形态——llm-shared 读侧按 pkg 参数化）。返回 { configSeg, pkgParam, fileSuffix }。
+ * （模板字面量形态——ext-kit config 读侧按 pkg 参数化）。返回 { configSeg, pkgParam, fileSuffix }。
  */
 export function extractConfigPathTemplateSegments(blockText) {
   const m = blockText.match(/join\(getAgentDir\(\),\s*(['"])([^'"]+)\1,\s*`\$\{(\w+)\}([^`]*)`\)/)
@@ -1546,7 +1546,7 @@ function main() {
     [RENDERER_ARCHIVE_REFERENCE_SRC, 'renderer 归档预检正文源文件'],
     [RUNTIME_RETRY_RULES_SRC, 'runtime retry-rules 写侧源文件'],
     [ENGINE_RETRY_RULES_SRC, '引擎 retry-rules 读侧源文件'],
-    [LLM_SHARED_CONFIG_SRC, 'llm-shared config 源文件'],
+    [LLM_SHARED_CONFIG_SRC, 'ext-kit config 源文件'],
     [RETRY_RULES_EXT_PKG_JSON, 'retry-rules extension package.json'],
     [PROVIDER_STORE_PATHS_SRC, 'extension-protocol provider-store-paths 源文件'],
     [CORE_SESSION_ARTIFACTS_DIR_SRC, 'subagent-core session-artifacts-dir 源文件'],

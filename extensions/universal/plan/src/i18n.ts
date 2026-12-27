@@ -6,12 +6,12 @@
  *
  * locale 读取（readUiLocale）与词典模板渲染机制（t / dictionaryKeys，回落链当前
  * locale → en-US → 键名，scheduler r4 S1 同款禁返回空串）下沉在
- * `@zhushanwen/pi-llm-shared` 单一实现（@data-owner #39 注解随实现持有），本包
+ * `@zhushanwen/pi-ext-kit/llm` 单一实现（@data-owner #39 注解随实现持有），本包
  * 经 createUiDictionary 消费机制、只持有词典数据；env `TAIJI_AGENT_DATA_DIR` 缺失 /
  * 文件缺失 / JSON 损坏 → 回落 `en-US`（与 runtime readUiPreferences 的降级口径一致）。
  */
-import { DEFAULT_UI_LOCALE, readUiLocale } from "@zhushanwen/pi-llm-shared/ui-locale";
-import { createUiDictionary } from "@zhushanwen/pi-llm-shared/ui-dictionary";
+import { DEFAULT_UI_LOCALE, readUiLocale } from "@zhushanwen/pi-ext-kit/llm/ui-locale";
+import { createUiDictionary } from "@zhushanwen/pi-ext-kit/llm/ui-dictionary";
 
 export { DEFAULT_UI_LOCALE, readUiLocale };
 

@@ -16,7 +16,7 @@
 // 纯 globalThis 反射实现：不静态 import pi-statusline（permission 的可选 peerDep，
 // 未安装时静态 import 会致整个 permission 加载失败），运行时结构兼容即可。
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { MODE_LABELS, type PermissionMode } from "./types.js";
 import type { PermissionPalette } from "./statusline-palette.js";
 

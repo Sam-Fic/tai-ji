@@ -34,8 +34,8 @@ import {
   type WorkflowRun,
 } from "@zhushanwen/subagent-core/workflow";
 import { subscribeResumeReconcile } from "@zhushanwen/pi-delivery-port";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import { getOrCreateDialogQueue, setupSessionLifecycle, type SessionLifecycleResult } from "../session-lifecycle.ts";
 import { processSlot, setWorkflowNextHostHooks, unbindMainSessionId, type WorkflowNextHostHooks } from "./assembly-slot.ts";

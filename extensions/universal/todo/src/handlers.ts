@@ -4,8 +4,8 @@
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { filterActivePath } from "@zhushanwen/pi-session-path";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 
 import {
 	migrateTodo,
@@ -52,7 +52,7 @@ export function buildBeforeAgentStartMessage(state: TodoSessionState): { message
 // ── 状态重建 ────────────────────────────────────────
 
 // 活跃路径裁剪（leafId 沿 parentId 回溯，撤回后被撤子树的 todo 快照不进重建输入）
-// 收敛于 @zhushanwen/pi-session-path 单一实现（四包同构副本收编，防御语义与回退
+// 收敛于 @zhushanwen/extension-protocol/session-path 单一实现（四包同构副本收编，防御语义与回退
 // 口径见该包 filterActivePath 注释；runtime 侧 entry-tree-builder 保持独立——
 // extension 不能 import runtime 包）。
 

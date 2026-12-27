@@ -30,8 +30,8 @@ import {
 	type SessionManagerWatchRespondPayload,
 	type SessionManagerWatchReason,
 } from "@zhushanwen/extension-protocol";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import type { ManagedSessionNotifyProducer } from "@zhushanwen/extension-protocol/contracts";
 import { buildManagedNotifyContent, type ManagedNotifyDetails } from "./notify-content.ts";

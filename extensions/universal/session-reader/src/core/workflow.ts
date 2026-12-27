@@ -12,7 +12,7 @@
 // status 五值（running / interrupted / completed / failed / cancelled）与事件语义对齐
 // 新域状态机；workflowName 从 spec.scriptSource 的 @pi-meta name 解析（失败回落 runId）。
 
-import { isRecord } from '@zhushanwen/pi-ext-guards'
+import { isRecord } from '@zhushanwen/pi-ext-kit/guards'
 
 /** 字符串截断（超 max 加省略号）。step 行渲染用。 */
 function truncate(s: string, max: number): string {

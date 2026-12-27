@@ -65,10 +65,10 @@ import type {
 	SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { guardStaleCtx, isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { createLogger } from "@zhushanwen/pi-extension-logger";
-import { resolveModel } from "@zhushanwen/pi-llm-shared";
-import { filterActivePath } from "@zhushanwen/pi-session-path";
+import { guardStaleCtx, isRecord, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { createLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { resolveModel } from "@zhushanwen/pi-ext-kit/llm";
+import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 import { readFileSync } from "node:fs";
 
 import { callSameModelCompaction, projectTools } from "./llm.js";
@@ -1002,7 +1002,7 @@ async function runBackgroundTask(
 }
 
 
-/** 统一 logger（@zhushanwen/pi-extension-logger：debug 文件日志 / warn 走 appendEntry 持久化）。 */
+/** 统一 logger（@zhushanwen/pi-ext-kit/logger：debug 文件日志 / warn 走 appendEntry 持久化）。 */
 const logger = createLogger("smart-context");
 
 /** 开发调试日志（TAIJI_AGENT_DEBUG=1 时写文件，默认 no-op；logging-conventions 统一通道）。 */

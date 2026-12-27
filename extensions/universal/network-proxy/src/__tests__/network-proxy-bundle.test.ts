@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { clearConfigCache } from "@zhushanwen/pi-ext-kit/config";
 
 import {
 	DEFAULT_NETWORK_PROXY_CONFIG,
@@ -61,7 +61,7 @@ vi.mock("node:fs", async (importOriginal) => {
 const { loggerMock } = vi.hoisted(() => ({
 	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 	createLogger: () => loggerMock,
 	setPiHandle: vi.fn(),

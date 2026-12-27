@@ -40,7 +40,7 @@ import { type SettingsHandlerContext } from '../../../transport/settings-message
 import { ToolPermissionsMessageHandler } from '../../../transport/tool-permissions-message-handler.js';
 import { execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { withFileLockSync as extWithFileLockSync } from '../../../../../../extensions/shared/file-lock/src/file-lock.js';
+import { withFileLockSync as extWithFileLockSync } from '../../../../../../extensions/shared/ext-kit/src/file-lock/file-lock.js';
 import { INTEGRATION_TESTS_ENABLED, INTEGRATION_TESTS_SKIP_REASON } from '../../../../../../test-guard/integration-gate.ts';
 import { PiAgentEndEvent, PiAgentSettledEvent, PiAutoRetryEndEvent, PiAutoRetryStartEvent, PiCompactionEndEvent, PiCompactionStartEvent, PiEntryAppendedEvent, PiExtensionErrorEvent, PiQueueUpdateEvent, PiSessionInfoChangedEvent, PiThinkingLevelChangedEvent, PiToolExecutionEndEvent, PiToolExecutionResult, PiToolExecutionUpdateEvent, PiTurnEndEvent, PiUsage, type PiEvent } from '../pi-protocol.js';
 import { PiSessionStore } from '../session-store.js';
@@ -219,8 +219,8 @@ vi.mock('../../logger.js', async (importOriginal) => {
   }
 })
 
-vi.mock('@zhushanwen/pi-file-lock/core', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@zhushanwen/pi-file-lock/core')>()
+vi.mock('@zhushanwen/pi-ext-kit/file-lock/core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@zhushanwen/pi-ext-kit/file-lock/core')>()
   return {
     ...actual,
     acquireLockSync: (filePath: string) => {
@@ -3442,7 +3442,7 @@ describe('RT-7#1 RPC 错误透传：损坏态回包为 error 信封带 code', ()
 // 真实现——首个获取请求撞窗 ELOCKED → busy-wait 重试 → 释放后真实获取，锁等待语义
 // （ELOCKED→重试→获取成功→锁内重读）全程真实磁盘协议。默认（holderOnce = null）全透传。
 const lockSim = vi.hoisted(() => ({
-  actual: null as null | typeof import('@zhushanwen/pi-file-lock/core'),
+  actual: null as null | typeof import('@zhushanwen/pi-ext-kit/file-lock/core'),
   holderOnce: null as null | ((filePath: string) => void),
 }))
 

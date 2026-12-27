@@ -34,7 +34,7 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { resultContentText } from "@zhushanwen/extension-protocol";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { type Static, Type } from "typebox";
 
 import { SHORT_ID_LENGTH } from "../constants";
@@ -122,7 +122,7 @@ const logger = getLogger("goal");
  * 调用点全部位于核心副作用（createGoal / finalizeAndPersist / persistState）之后——
  * 状态已落盘，UI 通道故障不能翻转工具结果（与 base-tool-enhance notify.ts 的接入点
  * 降级同构）。错误串格式化内联（Error message / String）而非复用
- * @zhushanwen/pi-ext-guards 的 toErrorMessage——不为一个一行 helper 引入运行时依赖。
+ * @zhushanwen/pi-ext-kit/guards 的 toErrorMessage——不为一个一行 helper 引入运行时依赖。
  */
 function runUiChannelSafe(action: GoalControlDetails["action"], goalId: string, fn: () => void): void {
 	try {

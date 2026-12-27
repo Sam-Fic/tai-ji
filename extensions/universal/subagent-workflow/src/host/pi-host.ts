@@ -4,7 +4,7 @@
 // docs/architecture/subagent-core-package-extraction.md §3.3 D2（含计划期契约细化 3 条）。
 //
 // 本文件属壳侧（shell），不进 core 切面——对 pi SDK 与 pi 宿主协作件
-// （@earendil-works/pi-coding-agent / @zhushanwen/pi-extension-logger /
+// （@earendil-works/pi-coding-agent / @zhushanwen/pi-ext-kit/logger /
 // @zhushanwen/pi-pending-notifications / @zhushanwen/pi-delivery-port）的运行时
 // import 收敛在此层，core 闭包（D9 检查对象）不得出现这些包。
 //
@@ -41,14 +41,14 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 
 import type { DiscoveryRoot, HostServices, ResourceSource } from "@zhushanwen/subagent-core";
 import type { LogLevel } from "@zhushanwen/subagent-core";
 import type { NotifyDomainPorts } from "@zhushanwen/subagent-core";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 // ── taiji 设置页 agent 扫描目录（agent-dir-bridge） ──
 

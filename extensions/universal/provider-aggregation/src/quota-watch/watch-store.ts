@@ -46,7 +46,7 @@ import {
   getQuotaWatchResultPath,
   getQuotaWatchStatePath,
 } from '@zhushanwen/extension-protocol/provider-store-paths'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 import { irregularKindDescription, probeFile } from './fs-read-guard.ts'
 import { WATCH_LOG_MAX_BYTES } from './quota-watch-constants.ts'

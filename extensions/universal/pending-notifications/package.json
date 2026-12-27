@@ -45,7 +45,7 @@
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
     "@zhushanwen/pi-delivery-port": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*"
+    "@zhushanwen/pi-ext-kit": "workspace:*"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-tui": {

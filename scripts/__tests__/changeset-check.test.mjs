@@ -37,7 +37,7 @@ describe('extractChangedPkgs：registry 目录匹配 + src 过滤 + 去重 + 最
   const entries = [
     { name: '@zhushanwen/pi-todo', dir: 'extensions/universal/todo' },
     { name: '@zhushanwen/pi-system-prompt', dir: 'extensions/taiji/system-prompt' },
-    { name: '@zhushanwen/pi-file-lock', dir: 'extensions/shared/file-lock' },
+    { name: '@zhushanwen/pi-ext-kit/file-lock', dir: 'extensions/shared/file-lock' },
     { name: '@zhushanwen/session-delivery', dir: 'packages/session-delivery' },
   ]
 
@@ -51,7 +51,7 @@ describe('extractChangedPkgs：registry 目录匹配 + src 过滤 + 去重 + 最
     expect(extractChangedPkgs(files, entries)).toEqual([
       '@zhushanwen/pi-todo',
       '@zhushanwen/pi-system-prompt',
-      '@zhushanwen/pi-file-lock',
+      '@zhushanwen/pi-ext-kit/file-lock',
       '@zhushanwen/session-delivery',
     ])
   })

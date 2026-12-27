@@ -27,7 +27,7 @@ import type { BashOperations, ExtensionContext, UserBashEvent } from "@earendil-
 import { createBashToolDefinition, createLocalBashOperations, truncateTail } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { clearConfigCache } from "@zhushanwen/pi-ext-kit/config";
 
 import { createBashOverrideToolDefinition } from "../bash-tool.ts";
 import { resetNotifyForTest } from "../background/notify.ts";

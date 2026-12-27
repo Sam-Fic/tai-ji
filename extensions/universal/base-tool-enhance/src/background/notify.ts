@@ -65,8 +65,8 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { assertDetails, BACKGROUND_BASH_CONTRACT } from "@zhushanwen/extension-protocol/contracts";
 import type { DeliveryDeliverOptions, DeliveryEnvelope } from "@zhushanwen/pi-delivery-port";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { flattenToSingleLine, truncateCommand } from "./command-display.ts";
 import { redactSecrets } from "./redact.ts";

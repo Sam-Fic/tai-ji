@@ -25,8 +25,8 @@
 import { existsSync, readFileSync, statSync, type Stats } from "node:fs";
 import path from "node:path";
 
-import { isEnoentError, isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { isEnoentError, isRecord, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 const logger = getLogger("base-tool-enhance");
 

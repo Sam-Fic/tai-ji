@@ -32,7 +32,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { PLAN_SELF_REVIEW_MAX_BYTES, UI_FORM_MARKER } from "@zhushanwen/extension-protocol";
 import { Text } from "@earendil-works/pi-tui";
 import { detectExecSkills } from "@zhushanwen/pi-exec-skills";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { extractPlanSteps, handlePlanComplete } from "../execution-notice.js";
 import { DEFAULT_UI_LOCALE, dictionaryKeys, readUiLocale, t } from "../i18n.js";

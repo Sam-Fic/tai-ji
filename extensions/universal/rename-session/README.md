@@ -107,7 +107,7 @@ rename 是 best-effort 副作用，任何失败静默跳过、绝不阻断 agent
 
 ### 日志通道（appendEntry 常开 + debug 文件日志）
 
-所有日志经 `@zhushanwen/pi-extension-logger` 输出，两个通道：
+所有日志经 `@zhushanwen/pi-ext-kit/logger` 输出，两个通道：
 
 - **appendEntry（session entry，常开）**：`logger.warn` / `logger.error` 写入 session JSONL 的 custom entry（`type: "custom"`、`customType: "rename-session:log"`），不进 LLM 上下文、不显 TUI。`data.message` 由 logger 自动补 `[rename-session]` 前缀，格式为 `msg + 结构化 data`（error 等详情在 entry `data.data` 字段，不冒号拼接进 message）。extension-logger 对同 key 重复文案有 60s 窗口 ×10 条限流（超限抑制，窗口过期后补一条聚合摘要；文案含变量值如 `count=<n>` 时 key 不同，不触及）。
 - **文件日志（`TAIJI_AGENT_DEBUG=1` 时）**：`<agentDir>/logs/rename-session-<date>.log`。

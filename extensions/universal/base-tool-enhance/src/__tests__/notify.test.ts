@@ -58,7 +58,7 @@ const { moduleLoggerMock } = vi.hoisted(() => ({
 	moduleLoggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
 
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => moduleLoggerMock,
 }));
 

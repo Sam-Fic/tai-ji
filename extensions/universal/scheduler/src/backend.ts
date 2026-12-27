@@ -4,7 +4,7 @@ import {
   readSchedulerStore,
   writeSchedulerStore,
 } from '@zhushanwen/extension-protocol/scheduler-store'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 import type { ScheduledTask } from './types.js'
 

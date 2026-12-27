@@ -10,7 +10,7 @@
 
 import { createHash } from "node:crypto";
 
-import { isRecord } from "@zhushanwen/pi-ext-guards";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 
 /** 指纹 hash 长度（hex 字符数）。 */
 const HASH_LEN = 16;

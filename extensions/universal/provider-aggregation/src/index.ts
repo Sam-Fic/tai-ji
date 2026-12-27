@@ -45,12 +45,12 @@
  * 本次无法作为返回目标，按「不可解析」落选并继续下一候选。这是返回值构造的结构约束，
  * 不是供给侧预判：我们不读凭据状态、不因 provider 禁用拦截（AS16）。
  *
- * 日志通道 = @zhushanwen/pi-extension-logger（error 落 pi.appendEntry 持久化 +
+ * 日志通道 = @zhushanwen/pi-ext-kit/logger（error 落 pi.appendEntry 持久化 +
  * TAIJI_AGENT_DEBUG/TAIJI_AGENT_EXT_LOG 文件日志——pi 不捕获 extension stderr）。
  */
 
 import type { ExtensionAPI, ExtensionContext, ExtensionVirtualModel, ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
-import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 import { assertDetails, QuotaWatchHintContract } from "@zhushanwen/extension-protocol/contracts";
 import type { AggregationRoute } from "@zhushanwen/extension-protocol/aggregation";
 import { RoutesConfigReader, type ConsumedRoutesSectionRead } from "./config-store.ts";

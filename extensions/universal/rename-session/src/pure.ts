@@ -3,14 +3,9 @@ import { dirname, join } from "node:path";
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 
-import { isEnoentError } from "@zhushanwen/pi-ext-guards";
-import {
-	normalizeThinkingLevel,
-	loadConfig,
-	normalizeModelSelector,
-	saveConfig,
-	type ModelSelector,
-} from "@zhushanwen/pi-llm-shared";
+import { isEnoentError } from "@zhushanwen/pi-ext-kit/guards";
+import { normalizeThinkingLevel, normalizeModelSelector, type ModelSelector } from "@zhushanwen/pi-ext-kit/llm";
+import { loadConfig, saveConfig } from "@zhushanwen/pi-ext-kit/config";
 
 // ──────────────────────── 配置 ────────────────────────
 

@@ -20,8 +20,8 @@ import {
   type GuiContext,
   type MarkerRpcResult,
 } from '@zhushanwen/extension-protocol'
-import { isTaijiGuiHost } from '@zhushanwen/pi-ext-guards'
-import { getLogger, setPiHandle } from '@zhushanwen/pi-extension-logger'
+import { isTaijiGuiHost } from '@zhushanwen/pi-ext-kit/guards'
+import { getLogger, setPiHandle } from '@zhushanwen/pi-ext-kit/logger'
 
 const logger = getLogger('pi-artifact')
 

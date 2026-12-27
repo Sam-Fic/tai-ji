@@ -4,7 +4,7 @@
  *
  * 共同被测业务模块：retry-rules 扩展配置加载（config.ts 复制体校验 + loadConfig 热重载）
  * + message_end 钩子消费配置（index.ts rewriteMessageForRetry + pi.on 装配 + 降级告警）。
- * mock 相容：config 段的 @zhushanwen/pi-extension-logger mock（getLogger / createLogger /
+ * mock 相容：config 段的 @zhushanwen/pi-ext-kit/logger mock（getLogger / createLogger /
  * setPiHandle）保持文件级——message-end 段经 index.ts 的 getLogger("retry-rules") 拿到的
  * 是同一 loggerMock，vi.spyOn(logger, "warn") 计数语义不变（每用例新建 spy，spy 生命周期
  * 外的调用不进计数）。顶层正文按来源文件 describe 纯前缀分节，it 层名零改动；两段原
@@ -25,8 +25,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { clearConfigCache } from "@zhushanwen/pi-ext-kit/config";
 
 import { RETRY_RULES_DOMAIN, RETRY_RULE_KINDS_BY_CLASS } from "@taiji/shared";
 
@@ -56,7 +56,7 @@ import retryRulesExtension, { rewriteMessageForRetry } from "../index.ts";
 const { loggerMock } = vi.hoisted(() => ({
 	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 	createLogger: () => loggerMock,
 	setPiHandle: vi.fn(),

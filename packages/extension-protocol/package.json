@@ -50,6 +50,10 @@
     "./fs-guard": {
       "types": "./src/fs-guard-entry.ts",
       "import": "./src/fs-guard-entry.ts"
+    },
+    "./session-path": {
+      "types": "./src/session-path.ts",
+      "import": "./src/session-path.ts"
     }
   },
   "publishConfig": {
@@ -100,6 +104,10 @@
       "./fs-guard": {
         "types": "./dist/fs-guard-entry.d.ts",
         "import": "./dist/fs-guard-entry.js"
+      },
+      "./session-path": {
+        "types": "./dist/session-path.d.ts",
+        "import": "./dist/session-path.js"
       }
     }
   },

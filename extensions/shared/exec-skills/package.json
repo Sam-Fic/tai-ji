@@ -32,7 +32,7 @@
     "test": "vitest run --pool=threads"
   },
   "dependencies": {
-    "@zhushanwen/pi-extension-logger": "workspace:*"
+    "@zhushanwen/pi-ext-kit": "workspace:*"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "^1.8.0"

@@ -10,7 +10,7 @@
  * keyword-less schema（{} / {a:1} 这种会被 ajv 静默放行）。
  */
 
-import { isRecord } from "@zhushanwen/pi-ext-guards";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
 
 /** JSON Schema draft-07 识别 keyword。只要 schema 含其一就认为是"真 schema"。 */
 export const SCHEMA_KEYWORDS = [

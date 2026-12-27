@@ -16,7 +16,7 @@
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import { WorkflowGate } from "./loop-gate.js";
 // 截断原语与错误块预算来自 text-primitives（共享叶节点，导出复用勿复制）。

@@ -23,7 +23,7 @@ const REPO_ROOT = join(dirname(SCRIPT), '..')
 const SDK_LOGGER_REL = 'packages/subagent-engine-sdk/src/logger.ts'
 const SDK_REVERSE_REL = 'packages/subagent-engine-sdk/src/protocol/reverse-channels.ts'
 const CORE_LOGGER_REL = 'packages/subagent-core/src/core/logger.ts'
-const EXT_LOGGER_REL = 'extensions/shared/extension-logger/src/index.ts'
+const EXT_LOGGER_REL = 'extensions/shared/ext-kit/src/logger/index.ts'
 
 /** 测试夹具用的 interface 声明头（拼接构造：避免新增文件里的字面量被 oe-assert 单实现检查误判为真实接口声明）。 */
 const HOST_LOG_PARAMS_IFACE = 'export interface ' + 'HostLogParams'

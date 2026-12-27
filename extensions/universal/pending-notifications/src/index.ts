@@ -14,7 +14,7 @@ import {
 	type CollectSnapshot,
 	type DeliveryPortHandle,
 } from "@zhushanwen/pi-delivery-port";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { Type } from "typebox";
 
 import {

@@ -35,7 +35,7 @@ vi.mock("../background/spawn-background.ts", async (importOriginal) => {
 	return { ...orig, spawnBackgroundTask: spawnBackgroundTaskMock };
 });
 
-import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { clearConfigCache } from "@zhushanwen/pi-ext-kit/config";
 
 import { createBashOverrideToolDefinition } from "../bash-tool.ts";
 import { resetNotifyForTest } from "../background/notify.ts";

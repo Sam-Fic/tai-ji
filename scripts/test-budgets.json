@@ -370,46 +370,6 @@
         "maxWorkers": 3,
         "machineClass": "Mac16,10",
         "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/ext-guards",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/extension-logger",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/file-lock",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/llm-shared",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
-      },
-      {
-        "key": "extensions/shared/session-path",
-        "metric": "cpu-seconds",
-        "tier": "coverage",
-        "maxWorkers": 3,
-        "machineClass": "Mac16,10",
-        "status": "pending-calibration"
       }
     ]
   }

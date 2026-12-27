@@ -18,7 +18,7 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { clearConfigCache, getConfigPath } from "@zhushanwen/pi-llm-shared";
+import { clearConfigCache, getConfigPath } from "@zhushanwen/pi-ext-kit/config";
 
 import { executeAutoRenameCommand } from "../commands.js";
 import {

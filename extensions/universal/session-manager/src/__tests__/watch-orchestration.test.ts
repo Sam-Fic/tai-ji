@@ -23,7 +23,7 @@ import {
 	type WatchInvocation,
 } from "./helpers/extension-harness.ts";
 
-vi.mock("@zhushanwen/pi-extension-logger", () => createLoggerModuleMock());
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => createLoggerModuleMock());
 
 const loggerMock = getLoggerMock();
 

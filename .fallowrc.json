@@ -12,7 +12,7 @@
       ]
     },
     {
-      "file": "extensions/shared/file-lock/src/file-lock.ts",
+      "file": "extensions/shared/ext-kit/src/file-lock/file-lock.ts",
       "exports": [
         "DEFAULT_RETRY_BUDGET_MS",
         "DEFAULT_RETRY_DELAY_MS",

@@ -699,7 +699,7 @@ grep -o '"error":"No API provider registered for api: [^"]*"' <sessionfile>.json
 
 ② 命中 `pi-virtual` = 通道选错（旧版扩展）；② 无输出则按失败通知的 `outcome` 分流：`empty` 且无错误文本 = 生成返回空、查 provider 侧；`error` = 通知文案里已带原始错误。
 
-**修复与防线**：扩展侧一切 LLM 调用（压缩摘要 / 标题生成 / 权限分类器）必须经 `ctx.modelRegistry.streamSimple`（pi 的 `ModelRuntime` 门面，内部有 `if (isVirtualModel(model))` 分支先 route 到物理端点），**禁止直连 `pi-ai/compat`**；cross-mode 的 `compact(preparation, ..., streamFn)` 第 8 参必须显式传 `ctx.modelRegistry.streamSimple`（省略即回落 compat）。门禁 = PS-103 探针（`packages/runtime/src/infra/pi/__tests__/pi-semantics-model-channel.test.ts`）静态断言两通道不对称 + 运行时对拍 compat 必抛；`extensions/shared/llm-shared` 与 `smart-context` 已不再 import `pi-ai/compat`（回归：`grep -rn 'pi-ai/compat' extensions --include=*.ts` 应只剩测试夹具）。
+**修复与防线**：扩展侧一切 LLM 调用（压缩摘要 / 标题生成 / 权限分类器）必须经 `ctx.modelRegistry.streamSimple`（pi 的 `ModelRuntime` 门面，内部有 `if (isVirtualModel(model))` 分支先 route 到物理端点），**禁止直连 `pi-ai/compat`**；cross-mode 的 `compact(preparation, ..., streamFn)` 第 8 参必须显式传 `ctx.modelRegistry.streamSimple`（省略即回落 compat）。门禁 = PS-103 探针（`packages/runtime/src/infra/pi/__tests__/pi-semantics-model-channel.test.ts`）静态断言两通道不对称 + 运行时对拍 compat 必抛；`extensions/shared/ext-kit/src/llm` 与 `smart-context` 已不再 import `pi-ai/compat`（回归：`grep -rn 'pi-ai/compat' extensions --include=*.ts` 应只剩测试夹具）。
 
 **若仍出现失败而②无输出**：读通知里的 `outcome` 与同 session 的 `smart-context:log` warn（`same-mode call failed` / `background compaction error` 的 `data.error`），那是失败原因的唯一落点（`errorMessage` 由 pi `lazyStream` 提供，消费方必须读）。
 
@@ -802,7 +802,7 @@ pi 升级（`PI_VERSION` bump）或触碰相关模块时逐条重验；锚点均
 ### 3. U1：pi-ai/compat 入口是上游自声明的临时模块（时间炸弹）（PS-15）
 
 - **pi 锚点**：`pi-ai dist/compat.js` 头注释——"This module is deleted with the coding-agent ModelManager migration"（随 coding-agent ModelManager 迁移完成而删除）
-- **机制**：`extensions/shared/llm-shared/src/call.ts:16-20` 顶层静态 `import { completeSimple, ... } from "@earendil-works/pi-ai/compat"`。上游删除该入口后加载期即炸，波及所有经 llm-shared 调 LLM 的 pi-* extension（goal / scheduler / structured-output 等）
+- **机制**：`extensions/shared/ext-kit/src/llm/call.ts` 顶层静态 `import { completeSimple, ... } from "@earendil-works/pi-ai/compat"`。上游删除该入口后加载期即炸，波及所有经 pi-ext-kit/llm 调 LLM 的 pi-* extension（goal / scheduler / structured-output 等）
 - **触发条件**：升级到「ModelManager 迁移完成」版本的 pi-ai（无明确时间表，以 changelog / package.json exports 为准）
 - **处置建议**：每次 pi 升级 PR 必查两项——`node -e "require.resolve('@earendil-works/pi-ai/package.json')"` 的 exports 是否仍含 `./compat`、pi-ai changelog 是否提及 ModelManager 迁移；命中时将 llm-shared 迁移到新 API（`createModels()` + provider factories），迁移前禁止发布依赖旧入口的 extension 版本
 

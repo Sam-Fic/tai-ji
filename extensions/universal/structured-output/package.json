@@ -31,7 +31,7 @@
   ],
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
-    "@zhushanwen/pi-ext-guards": "workspace:*",
+    "@zhushanwen/pi-ext-kit": "workspace:*",
     "ajv": "^8.17.0"
   },
   "peerDependencies": {

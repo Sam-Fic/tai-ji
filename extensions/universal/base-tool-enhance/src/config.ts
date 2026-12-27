@@ -10,9 +10,9 @@
  * warn 落日志并指向配置文件路径。
  */
 
-import { getConfigPath as getLlmSharedConfigPath, loadConfig } from "@zhushanwen/pi-llm-shared";
-import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getConfigPath as getLlmSharedConfigPath, loadConfig } from "@zhushanwen/pi-ext-kit/config";
+import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import {
 	DEFAULT_IDLE_BACKGROUND_SEC,
 	normalizeIdleBackgroundSec as normalizeIdleBackgroundSecShared,

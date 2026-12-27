@@ -25,7 +25,7 @@ import { dirname, join } from "node:path";
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { clearConfigCache } from "@zhushanwen/pi-ext-kit/config";
 
 import { createBashOverrideToolDefinition, registerConvertedTask, resolveFgWrapScriptPath } from "../bash-tool.ts";
 import { createBashKillToolDefinition } from "../bash-kill-tool.ts";
@@ -87,7 +87,7 @@ const {
 
 // logger mock 并集：config 断言「单键回退默认 + warn」的可证伪性（真实 logger 行为不在
 // 验证面）；task-store 淘汰留痕断言（N4）warn 逐条可数——不得静默丢弃未读结果
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => ({ debug: debugMock, warn: warnMock, error: errorMock }),
 }));
 

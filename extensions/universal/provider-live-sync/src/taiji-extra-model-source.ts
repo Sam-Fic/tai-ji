@@ -27,7 +27,7 @@
 
 import { readFileSync, statSync } from "node:fs";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { getRemoteConfigCachePath } from "@zhushanwen/extension-protocol/provider-store-paths";
 
 import {

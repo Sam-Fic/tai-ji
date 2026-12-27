@@ -49,8 +49,7 @@
     "test": "vitest run --pool=threads"
   },
   "dependencies": {
-    "@zhushanwen/pi-extension-logger": "workspace:*",
-    "@zhushanwen/pi-llm-shared": "workspace:*"
+    "@zhushanwen/pi-ext-kit": "workspace:*"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.8.0",

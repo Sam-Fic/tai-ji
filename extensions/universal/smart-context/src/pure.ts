@@ -5,9 +5,10 @@
  */
 
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
-import { isRecord } from "@zhushanwen/pi-ext-guards";
-import type { ModelSelector } from "@zhushanwen/pi-llm-shared";
-import { loadConfig, normalizeModelSelector } from "@zhushanwen/pi-llm-shared";
+import { isRecord } from "@zhushanwen/pi-ext-kit/guards";
+import type { ModelSelector } from "@zhushanwen/pi-ext-kit/llm";
+import { loadConfig } from "@zhushanwen/pi-ext-kit/config";
+import { normalizeModelSelector } from "@zhushanwen/pi-ext-kit/llm";
 
 // ──────────────────────── 配置 schema（D8） ────────────────────────
 
@@ -108,7 +109,7 @@ export function loadSmartContextConfig(): SmartContextConfig {
 // ──────────────────────── 门控判定（D5 矩阵） ────────────────────────
 
 // 当前模型 ID 拼接口径单点在 llm-shared
-export { getCurrentModelId } from "@zhushanwen/pi-llm-shared";
+export { getCurrentModelId } from "@zhushanwen/pi-ext-kit/llm";
 
 /**
  * 门控是否放行（D5 矩阵第一列）：enabled 且当前模型未精准命中排除列表。

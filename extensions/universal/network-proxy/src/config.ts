@@ -13,7 +13,7 @@
  * loadNetworkProxyConfig，禁止上层闭包缓存（llm-shared 头注热重载契约）。
  */
 
-import { loadConfig } from "@zhushanwen/pi-llm-shared";
+import { loadConfig } from "@zhushanwen/pi-ext-kit/config";
 
 import { matchesHostPattern } from "./match.js";
 

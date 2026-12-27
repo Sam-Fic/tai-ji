@@ -31,7 +31,7 @@ import {
 	isFormQuestion,
 	uiFormInteract,
 } from "@zhushanwen/extension-protocol";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { AskUserComponent } from "./component";
 import { encodeAnswer } from "./answer-codec";

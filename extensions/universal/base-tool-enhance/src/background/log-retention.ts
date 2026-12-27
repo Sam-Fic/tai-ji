@@ -17,7 +17,7 @@
 import { lstatSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { isEnoentError, toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { isEnoentError, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 /**
  * `tee` 作为命令词出现（锚定命令位：命令开头 / `;` / `&&` / `||` / `|` / 换行之后，

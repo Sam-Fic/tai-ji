@@ -13,8 +13,8 @@
  * tool-handler → 本模块，无循环）。
  */
 import { dirname } from 'node:path'
-import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 import {
   SqliteUnreadableError,
   ZcodeSchemaDriftError,

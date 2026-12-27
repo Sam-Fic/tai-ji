@@ -65,7 +65,7 @@ def check_file(path: str) -> list[str]:
         is_ext_ts = path.startswith("extensions/") and path.endswith(".ts")
         console_rule_applies = is_ext_ts and not path.startswith(ALLOWED_CONSOLE_PREFIXES)
         if console_rule_applies and CONSOLE_RE.search(added):
-            violations.append(f"{path}: 新增行含 console.warn/error（extensions 日志统一接 @zhushanwen/pi-extension-logger，见 docs/extensions/logging-conventions.md）")
+            violations.append(f"{path}: 新增行含 console.warn/error（extensions 日志统一接 @zhushanwen/pi-ext-kit/logger，见 docs/extensions/logging-conventions.md）")
         if path.endswith((".ts", ".vue", ".mjs")) and path not in ALLOWED_DISABLE_PATHS and DISABLE_RE.search(added):
             # eslint-disable 后须带 `-- 说明`（AGENTS.md 禁静默 disable）
             after = added.split("--", 1)

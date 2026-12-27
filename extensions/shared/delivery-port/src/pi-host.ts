@@ -21,7 +21,7 @@ import type { DeliveryPortHost } from "./types.ts";
 export interface CreatePiDeliveryPortHostOptions { // oe-exempt:20261017:framework:pi 半区装配契约接口（宿主注入侧，适配层持久契约）
   /** warn/debug 归因标签（建议装配扩展名，如 "base-tool-enhance"）。 */
   component: string;
-  /** 降级与诊断出口（@zhushanwen/pi-extension-logger 的 ExtensionLogger）。 */
+  /** 降级与诊断出口（@zhushanwen/pi-ext-kit/logger 的 ExtensionLogger）。 */
   logger: DeliveryPortHost["logger"];
 }
 

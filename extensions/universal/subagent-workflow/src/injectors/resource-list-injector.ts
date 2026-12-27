@@ -39,7 +39,7 @@ import type {
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { getHostServices } from "@zhushanwen/subagent-core";
 
@@ -52,7 +52,7 @@ import {
 	sortByCodepoint,
 	type InvalidResource,
 } from "@zhushanwen/subagent-core";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 import { collapseToSingleLine } from "../workflow/untrusted-text.ts";
 

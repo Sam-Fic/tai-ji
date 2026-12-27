@@ -25,7 +25,7 @@ vi.mock("typebox", async () => {
   const { typeboxStub } = await import("../../../__tests__/mocks/runtime-stubs.ts");
   return typeboxStub;
 });
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
   getLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock("@zhushanwen/subagent-core/execution/assembly/subagent-actions-core.ts", () => ({

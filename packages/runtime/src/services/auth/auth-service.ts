@@ -115,7 +115,7 @@ export class AuthService implements IAuthService {
   /**
    * 写 auth.json 凭证（A1-4 写收敛）：全 runtime 的 auth.json 写入只剩本方法背后那一个
    * 写通道（catalog apiKey 保存 / provider 导入 / legacy 迁移 / OAuth 登录全部经此）。
-   * AuthStorage 的锁语义（@zhushanwen/pi-file-lock/core 统一 mkdir 锁 + 原子写 + 0600）不变，
+   * AuthStorage 的锁语义（@zhushanwen/pi-ext-kit/file-lock/core 统一 mkdir 锁 + 原子写 + 0600）不变，
    * 只是调用点收拢；实例占用守卫（实例文件写锁内裁决）在注入的写通道上。
    */
   async saveCredential(providerId: string, credential: Credential): Promise<void> {

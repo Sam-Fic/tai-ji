@@ -30,7 +30,7 @@ import { dirname } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getQuotaCachePath as sharedGetQuotaCachePath } from "@zhushanwen/extension-protocol/provider-store-paths";
 import { isAggregationQuotaDataFresh, type AggregationQuotaFreshnessProbe } from "@zhushanwen/extension-protocol/aggregation";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import type { RouteQuotaSnapshot } from "./router.ts";
 

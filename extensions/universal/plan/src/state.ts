@@ -9,9 +9,9 @@ import type {
 } from "@zhushanwen/extension-protocol";
 import { PLAN_STATE_CUSTOM_TYPE, readLifecycleState, readResumeHint, transition, truncateSelfReview } from "@zhushanwen/extension-protocol";
 import type { CustomEntry, ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
-import { filterActivePath } from "@zhushanwen/pi-session-path";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
+import { filterActivePath } from "@zhushanwen/extension-protocol/session-path";
 
 const logger = getLogger("pi-plan");
 
@@ -110,7 +110,7 @@ export const PLAN_CONTEXT_CUSTOM_TYPE = "plan-context";
 export type PlanSessionMap = Map<string, PlanState>;
 
 /**
- * taiji GUI 宿主谓词（isTaijiGuiHost）单点在 @zhushanwen/pi-ext-guards（dmg-r1-7
+ * taiji GUI 宿主谓词（isTaijiGuiHost）单点在 @zhushanwen/pi-ext-kit/guards（dmg-r1-7
  * 自本模块与 canvas host.ts 双实现收敛，本处 re-export 供 tool.ts / index.ts 原通道
  * import）：env 信号（TAIJI_AGENT_EXT_LOG === "1"，taiji runtime 恒注入）+
  * ctx.mode === "rpc"。D9 宿主分流的 plan 侧语义不变——非 GUI 宿主无 marker 路由
@@ -119,7 +119,7 @@ export type PlanSessionMap = Map<string, PlanState>;
  * env 双语义耦合登记 SSOT（名义语义 = 扩展日志开关，拆专用宿主信号的退役条件）
  * 随谓词收敛迁至 ext-guards 分节注释，不再在本模块维护。
  */
-export { isTaijiGuiHost } from "@zhushanwen/pi-ext-guards";
+export { isTaijiGuiHost } from "@zhushanwen/pi-ext-kit/guards";
 
 /**
  * 挂起 select 的解散来源直传原语（D-B1-2，取代旧世代计数推断）：判别所需信息
@@ -510,7 +510,7 @@ function applyPlanStateEntry(state: PlanState, data: LegacyPlanEntryData | undef
 }
 
 // 活跃路径裁剪（leafId 沿 parentId 回溯，撤回后被撤子树的 plan-state entry 不进
-// 重建输入）收敛于 @zhushanwen/pi-session-path 单一实现（四包同构副本收编，防御
+// 重建输入）收敛于 @zhushanwen/extension-protocol/session-path 单一实现（四包同构副本收编，防御
 // 语义与回退口径见该包 filterActivePath 注释；runtime 侧 plan-state 提取器保持
 // 独立——extension 不能 import runtime 包）。
 

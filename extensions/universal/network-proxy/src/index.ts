@@ -18,9 +18,9 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { fetch as undiciFetch } from "undici";
 
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
-import { getConfigPath } from "@zhushanwen/pi-llm-shared";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
+import { getConfigPath } from "@zhushanwen/pi-ext-kit/config";
 
 import { loadNetworkProxyConfig } from "./config.js";
 import { buildIpv4Dispatcher, buildProxyDispatcher } from "./dispatcher.js";

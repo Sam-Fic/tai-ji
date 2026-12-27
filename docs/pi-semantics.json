@@ -643,7 +643,7 @@
     ],
     "guard": {
       "type": "probe",
-      "test": "extensions/shared/ext-guards/src/__tests__/pi-semantics-stale-ctx-wording.test.ts"
+      "test": "extensions/shared/ext-kit/src/guards/__tests__/pi-semantics-stale-ctx-wording.test.ts"
     },
     "verifiedWith": "1.8.0"
   },

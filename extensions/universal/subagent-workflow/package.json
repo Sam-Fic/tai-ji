@@ -69,9 +69,7 @@
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
     "@zhushanwen/pi-delivery-port": "workspace:*",
-    "@zhushanwen/pi-ext-guards": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*",
-    "@zhushanwen/pi-llm-shared": "workspace:*",
+    "@zhushanwen/pi-ext-kit": "workspace:*",
     "@zhushanwen/pi-subagent-cli": "workspace:*",
     "@zhushanwen/session-delivery": "workspace:*",
     "@zhushanwen/subagent-core": "workspace:*",

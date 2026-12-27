@@ -25,7 +25,7 @@
  * 后续可重试性判定，前置门关闭后改写不触发任何重试——停用即自然回落失败如实分类。
  */
 
-import { loadConfig } from "@zhushanwen/pi-llm-shared";
+import { loadConfig } from "@zhushanwen/pi-ext-kit/config";
 
 import type { RetryableErrorRule, RetryRuleMatch, RetryRuleSource, RetryRuleVerdict } from "./rules.js";
 

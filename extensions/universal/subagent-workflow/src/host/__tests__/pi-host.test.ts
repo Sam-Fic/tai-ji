@@ -41,7 +41,7 @@ const deliveryPortMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@earendil-works/pi-coding-agent", () => piCodingAgentMock);
-vi.mock("@zhushanwen/pi-extension-logger", () => extensionLoggerMock);
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => extensionLoggerMock);
 vi.mock("@zhushanwen/pi-pending-notifications", () => pendingNotificationsMock);
 vi.mock("@zhushanwen/pi-delivery-port", () => deliveryPortMock);
 
@@ -65,7 +65,7 @@ import { discoverResources } from "@zhushanwen/subagent-core";
 import { clearFileCache } from "@zhushanwen/subagent-core/shared/resource-discovery.ts";
 
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { countActiveFromEntries } from "@zhushanwen/pi-pending-notifications";
 import { getDeliveryPort } from "@zhushanwen/pi-delivery-port";
 

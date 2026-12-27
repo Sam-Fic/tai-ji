@@ -6,7 +6,7 @@ import "./test-setup-mocks";
 
 // 条目 7 降级锚：unknown-decision 的版本错配 warn 留痕经 extension-logger，捕获断言要点
 const { loggerWarn } = vi.hoisted(() => ({ loggerWarn: vi.fn() }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
   getLogger: () => ({ warn: loggerWarn, error: vi.fn() }),
 }));
 

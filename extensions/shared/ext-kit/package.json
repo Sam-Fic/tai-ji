@@ -1,0 +1,87 @@
+{
+  "name": "@zhushanwen/pi-ext-kit",
+  "version": "0.1.0",
+  "description": "Shared library kit for Pi extensions — guards / logger / file-lock / llm / config subpath exports (shared library, not a Pi extension).",
+  "type": "module",
+  "main": "src/guards/index.ts",
+  "exports": {
+    "./guards": {
+      "types": "./src/guards/index.ts",
+      "import": "./src/guards/index.ts"
+    },
+    "./logger": {
+      "types": "./src/logger/index.ts",
+      "import": "./src/logger/index.ts"
+    },
+    "./file-lock": {
+      "types": "./src/file-lock/index.ts",
+      "import": "./src/file-lock/index.ts"
+    },
+    "./file-lock/core": {
+      "types": "./src/file-lock/lock-core.ts",
+      "import": "./src/file-lock/lock-core.ts"
+    },
+    "./llm": {
+      "types": "./src/llm/index.ts",
+      "import": "./src/llm/index.ts"
+    },
+    "./llm/ui-locale": {
+      "types": "./src/llm/ui-locale.ts",
+      "import": "./src/llm/ui-locale.ts"
+    },
+    "./llm/ui-dictionary": {
+      "types": "./src/llm/ui-dictionary.ts",
+      "import": "./src/llm/ui-dictionary.ts"
+    },
+    "./config": {
+      "types": "./src/config/index.ts",
+      "import": "./src/config/index.ts"
+    }
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "shared",
+    "guards",
+    "logger",
+    "lock",
+    "llm",
+    "config"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/zhushanwen321/tai-ji.git",
+    "directory": "extensions/shared/ext-kit"
+  },
+  "files": [
+    "src/"
+  ],
+  "scripts": {
+    "typecheck": "npx tsc --noEmit",
+    "test": "vitest run --pool=threads"
+  },
+  "dependencies": {
+    "@zhushanwen/extension-protocol": "workspace:*"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-ai": {
+      "optional": true
+    },
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "@types/node": "^24.0.0",
+    "@vitest/coverage-v8": "^4.1.12",
+    "esbuild": "^0.28.2",
+    "vitest": "^4.1.12"
+  }
+}

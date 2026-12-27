@@ -7,13 +7,13 @@
  * 「后写者基于旧快照覆盖先写者」。
  *
  * 锁原语统一（D1-A）：本模块不再本地封装 proper-lockfile，改从
- * `@zhushanwen/pi-file-lock/core` 引入零依赖自实现 mkdir 锁单次原语
+ * `@zhushanwen/pi-ext-kit/file-lock/core` 引入零依赖自实现 mkdir 锁单次原语
  * （acquireLock / acquireLockSync；磁盘协议逐字段照抄 proper-lockfile@4.1.2——
  * 与 pi 内嵌 proper-lockfile 互斥同一把锁的兼容性权威源，协议细节见该包
  * lock-core.ts 头注释）。本文件职责 = 本地签名适配层（导出清单与旧版逐项
  * 一致，调用方零改动）。锁冲突（ELOCKED）不重试不等待，直接抛错——
  * 持锁方崩溃遗留的锁由人工删除锁目录恢复。
- * extension 侧 @zhushanwen/pi-file-lock 与本模块同源 lock-core，两侧协议一致
+ * extension 侧 @zhushanwen/pi-ext-kit/file-lock 与本模块同源 lock-core，两侧协议一致
  * 由构造保证。
  *
  * realpath:false 统一：core 的路径规范化仅做字符串绝对化（path.resolve），
@@ -41,7 +41,7 @@
  * 同一把 lockfile `<目标文件>.lock` 互斥）。
  */
 
-import { acquireLock, acquireLockSync, type LockRelease } from '@zhushanwen/pi-file-lock/core'
+import { acquireLock, acquireLockSync, type LockRelease } from '@zhushanwen/pi-ext-kit/file-lock/core'
 
 /**
  * 同步跨进程文件锁内执行 fn：acquireLockSync（realpath:false）单次获取，

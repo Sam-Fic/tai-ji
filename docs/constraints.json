@@ -2385,9 +2385,9 @@
     },
     {
       "id": "C-pi-17",
-      "summary": "extension 异步回调 stale ctx 检查：跨 session 生命周期存活的异步回调（compact 的 onComplete/onError、timer tick、延迟回调）禁止裸调捕获的 pi/ctx——必须经 ext-guards guardStaleCtx 包裹（前置代际检查 isCtxStale 主判 + pi stale 错误文案 'stale after session replacement' 兜底分诊；stale 静默降级走 onStale 观测，非 stale 原样上抛不吞真实 bug）；接入包须在 ext-guards/docs/stale-ctx-audit.md 登记「stale 静默语义」判定（stale 静默意味着什么 + 用户出路）。文案是 pi 语义断言（PS-30），随 pi 版本门禁自动重验，文案变更时检查退化为全部上抛（有痕，门禁报红）；【2026-09-12 恢复登记】原 C-pi-15 被 dev-0.9.17 合并对侧重写顶出（该号现被 mutation reply 约束占用），改登 C-pi-16；【2026-09-13 合并改号】原编号 C-pi-16 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
+      "summary": "extension 异步回调 stale ctx 检查：跨 session 生命周期存活的异步回调（compact 的 onComplete/onError、timer tick、延迟回调）禁止裸调捕获的 pi/ctx——必须经 pi-ext-kit/guards guardStaleCtx 包裹（前置代际检查 isCtxStale 主判 + pi stale 错误文案 'stale after session replacement' 兜底分诊；stale 静默降级走 onStale 观测，非 stale 原样上抛不吞真实 bug）；接入包须在 extensions/shared/ext-kit/src/guards/docs/stale-ctx-audit.md 登记「stale 静默语义」判定（stale 静默意味着什么 + 用户出路）。文案是 pi 语义断言（PS-30），随 pi 版本门禁自动重验，文案变更时检查退化为全部上抛（有痕，门禁报红）；【2026-09-12 恢复登记】原 C-pi-15 被 dev-0.9.17 合并对侧重写顶出（该号现被 mutation reply 约束占用），改登 C-pi-16；【2026-09-13 合并改号】原编号 C-pi-16 与 dev-0.9.19 重排编号撞车（dev 侧同名条目语义不同且保留原 id），本条改号原样保留",
       "scope": [
-        "extensions/shared/ext-guards/**",
+        "extensions/shared/ext-kit/src/guards/**",
         "extensions/universal/smart-context/**",
         "extensions/universal/plan/**",
         "extensions/universal/provider-live-sync/**",
@@ -2507,9 +2507,9 @@
     },
     {
       "id": "C-build-10",
-      "summary": "thinking 档位词表跟随检查（ext-simplify-17 D5 + ext-simplify-18 D6 扩大范围）：scripts/check-thinking-levels.mjs 在 pre-commit 按路径触发（llm-shared resolve.ts / pi-rpc types.ts / subagent-core model-ref.ts / pnpm-lock.yaml / 脚本自身），从 pi-ai dist types.d.ts 递归展开 ModelThinkingLevel 联合成员与 llm-shared THINKING_LEVELS + pi-rpc THINKING_LEVELS + subagent-core THINKING_ORDER 三副本双向比对，不一致非零退出（pi 版本 bump 引起联合变化时红灯指向副本同步）；subagent-core THINKING_ORDER 为 T3 比对面（ext-simplify-18 D6：成员集合一致性，不判低→高顺序——顺序语义由 subagent-core 自身测试锚定）",
+      "summary": "thinking 档位词表跟随检查（ext-simplify-17 D5 + ext-simplify-18 D6 扩大范围）：scripts/check-thinking-levels.mjs 在 pre-commit 按路径触发（ext-kit llm resolve.ts / pi-rpc types.ts / subagent-core model-ref.ts / pnpm-lock.yaml / 脚本自身），从 pi-ai dist types.d.ts 递归展开 ModelThinkingLevel 联合成员与 ext-kit llm THINKING_LEVELS + pi-rpc THINKING_LEVELS + subagent-core THINKING_ORDER 三副本双向比对，不一致非零退出（pi 版本 bump 引起联合变化时红灯指向副本同步）；subagent-core THINKING_ORDER 为 T3 比对面（ext-simplify-18 D6：成员集合一致性，不判低→高顺序——顺序语义由 subagent-core 自身测试锚定）",
       "scope": [
-        "extensions/shared/llm-shared/src/resolve.ts",
+        "extensions/shared/ext-kit/src/llm/resolve.ts",
         "packages/pi-rpc/src/types.ts",
         "scripts/check-thinking-levels.mjs",
         "packages/subagent-core/src/shared/model-ref.ts"
@@ -3832,7 +3832,7 @@
         },
         {
           "type": "machine",
-          "hook": "packages/runtime/src/services/message-bus/message-bus.test.ts"
+          "hook": "packages/runtime/src/services/message-bus/__tests__/message-bus.test.ts"
         },
         {
           "type": "review",
@@ -3862,7 +3862,7 @@
       "enforcement": [
         {
           "type": "machine",
-          "hook": "packages/runtime/src/services/message-bus/message-bus.test.ts"
+          "hook": "packages/runtime/src/services/message-bus/__tests__/message-bus.test.ts"
         },
         {
           "type": "machine",

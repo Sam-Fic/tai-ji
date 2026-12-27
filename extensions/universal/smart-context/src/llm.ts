@@ -31,7 +31,7 @@ import type {
 	Tool as LlmTool,
 } from "@earendil-works/pi-ai";
 import type { ExtensionContext, ToolInfo } from "@earendil-works/pi-coding-agent";
-import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { isRecord, toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 
 /**
  * ToolInfo → pi-ai Tool 派生视图：三字段直取。parameters 是 typebox schema（主会话同源对象，

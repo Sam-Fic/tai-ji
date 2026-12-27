@@ -32,7 +32,7 @@ import {
   callMarkerRpc,
   isLogReportAck,
 } from "@zhushanwen/extension-protocol";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { GLOBAL_SLOT_KEYS } from "@zhushanwen/subagent-core";
 import type { RunEventPublisherInput } from "@zhushanwen/subagent-core/workflow";
 

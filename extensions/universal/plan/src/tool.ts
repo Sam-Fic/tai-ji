@@ -20,7 +20,7 @@ import type {
 // 执行方式检测单源自 ADR-0096 共享包（plan-mode-audit-remediation 批次 4②b 迁入）
 import { detectExecSkills } from "@zhushanwen/pi-exec-skills";
 import type { ExecSkill } from "@zhushanwen/pi-exec-skills";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 import { Type } from "typebox";
 
 import { GOAL_FAILURE_RECOVERY, handlePlanComplete } from "./execution-notice.js";

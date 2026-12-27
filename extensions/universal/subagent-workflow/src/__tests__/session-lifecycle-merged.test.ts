@@ -81,7 +81,7 @@ vi.mock(
 // ── import 被测模块（模块图静态加载一次，beforeEach 显式重置模块级状态） ──
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { _resetOncePerProcessForTest } from "@zhushanwen/pi-ext-guards";
+import { _resetOncePerProcessForTest } from "@zhushanwen/pi-ext-kit/guards";
 import { IDENTITY_CUSTOM_TYPE } from "@zhushanwen/subagent-core";
 import { getSubagentRecordsDir, resolvePiWorkflowRunsDir } from "@zhushanwen/subagent-core";
 // 保留窗口 env 通道仅测试消费，深路径直取（对齐 retention 测试先例）

@@ -32,7 +32,7 @@ const { loggerMock, officialBashFactoryMock, reconcileMock } = vi.hoisted(() => 
 vi.mock("@earendil-works/pi-coding-agent", () => ({
 	createBashToolDefinition: officialBashFactoryMock,
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 }));
 // 对账维护链 spy（session_start handler 的另一半；本文件只断言清理链，对账编排面

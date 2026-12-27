@@ -189,7 +189,7 @@ export const RENAME_LOG_CUSTOM_TYPE = "rename-session:log";
  *     data: { timestamp: <epoch ms>, level: "warn"|"error",
  *             message: "[rename-session] t=... <文案>", data?: unknown },
  *     id, parentId, timestamp: <ISO> }
- * （权威源：extensions/shared/extension-logger/src/index.ts + pi dist/core/session-manager.js）
+ * （权威源：extensions/shared/ext-kit/src/logger/index.ts + pi dist/core/session-manager.js）
  *
  * @param {string[]} lines session JSONL 行数组（坏行跳过）
  * @returns {Array<{t: number, level: string, message: string}>} 按文件行序（= append 时序）；

@@ -42,7 +42,6 @@
     "vitest": "^4.1.12"
   },
   "dependencies": {
-    "@zhushanwen/pi-ext-guards": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*"
+    "@zhushanwen/pi-ext-kit": "workspace:*"
   }
 }

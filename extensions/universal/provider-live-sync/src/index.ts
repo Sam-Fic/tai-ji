@@ -62,14 +62,14 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { REFRESH_MODELS_COMMAND } from "@zhushanwen/extension-protocol";
-import { getLogger, setPiHandle } from "@zhushanwen/pi-extension-logger";
+import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
 import { injectProviderInstances } from "./instances-bridge.ts";
 
 /** pi 的 models.json 授权源文件名（加载时同步的存在性护栏判据）。 */
 const MODELS_JSON = "models.json";
 
 /**
- * 日志出口 = @zhushanwen/pi-extension-logger（logging-conventions.md 三层通道分类）。
+ * 日志出口 = @zhushanwen/pi-ext-kit/logger（logging-conventions.md 三层通道分类）。
  * pi 自身不捕获 extension 的 stderr——`process.stderr.write` 直写在独立 pi 用户形态下
  * 不落任何文件（taiji 托管形态的落盘链也只是 runtime rpc-client 转发），故不走 stderr：
  * - error（config 消失 / 引擎拒绝配置 / refresh 报错 / 同步异常）→ pi.appendEntry 持久化

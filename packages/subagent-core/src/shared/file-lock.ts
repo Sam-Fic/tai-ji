@@ -1,10 +1,10 @@
 /**
  * 引擎中立跨进程目录锁（workflow-redesign trunk，E8）。
  *
- * 算法移植自 extensions/shared/file-lock/src/lock-core.ts（零依赖目录锁；属主死亡经
+ * 算法移植自 extensions/shared/ext-kit/src/file-lock/lock-core.ts（零依赖目录锁；属主死亡经
  * 确定性事实接管，无时间窗）。移植 = 逐段同构镜像，镜像漂移属缺陷。
  *
- * 为什么下沉到本包而非 import @zhushanwen/pi-file-lock：
+ * 为什么下沉到本包而非 import @zhushanwen/pi-ext-kit/file-lock：
  * scripts/check-subagent-core-closure.mjs:62 将该包列入 BANNED_EXACT（依赖闭包红线）。
  * 本文件只用 node:fs / node:path / node:child_process / node:crypto 内置调用，
  * 天然免疫模块系统包装，且规避 proper-lockfile 的「stale 钳位 2s 时间夺锁」违规

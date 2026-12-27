@@ -175,8 +175,8 @@ for (const pkg of reverseCheckTargets) {
 // 3b 只防「声明了不登记」，防不了「登记了但 package.json 已不再声明」——依赖在
 // package.json 侧删除后（重构收敛、依赖搬迁），登记条目无人拦截地静默留存，
 // extension-dependencies.json 与磁盘事实单向漂移（scheduler 的
-// @zhushanwen/pi-session-path 即此形态：backend.ts 的该 import 与 package.json
-// dependencies 同删，登记及其 reason 仍指原状）。故对 type=package 的登记补
+// 旧实例：某共享库的 import 与 package.json dependencies 同删，登记及其 reason
+// 仍指原状）。故对 type=package 的登记补
 // 「仍声明」校验，与 3b 合成声明 ↔ 登记的双向闭环。
 //
 // 只覆盖 type=package：runtime 型登记本就「代码层零 import、不体现于

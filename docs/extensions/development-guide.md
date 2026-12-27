@@ -842,13 +842,13 @@ export function setHub(hub: Hub): void {
 
 - 统一放 `<agentDir>/config/`，文件名 `<extension简名>-ext-config.json`；
 - `<agentDir>` = pi 的 `getAgentDir()`（`PI_CODING_AGENT_DIR` 覆盖，默认 `~/.pi/agent`；taiji 隔离环境 `~/.taiji/agent`）；
-- 路径必须经 `@zhushanwen/pi-llm-shared` 的 `getConfigPath(pkgName)` 生成，调用方不自拼文件名，禁止语义名/无后缀简写/`<名>-config.json` 变体。
+- 路径必须经 `@zhushanwen/pi-ext-kit/config` 的 `getConfigPath(pkgName)` 生成，调用方不自拼文件名，禁止语义名/无后缀简写/`<名>-config.json` 变体。
 
 ### 8.2 加载模式 🔵
 
 ```typescript
 import { existsSync, readFileSync } from "node:fs";
-import { getConfigPath } from "@zhushanwen/pi-llm-shared";
+import { getConfigPath } from "@zhushanwen/pi-ext-kit/config";
 
 export function loadConfig<T extends Record<string, unknown>>(
   defaults: T,
@@ -958,13 +958,13 @@ Pi 的 extension loader 使用 [jiti](https://github.com/unjs/jiti) 加载 TypeS
 
 ## 10. 日志与诊断输出 **[规范]**
 
-> **现行口径 SSOT = [logging-conventions.md](./logging-conventions.md)**（三层通道分类 + `@zhushanwen/pi-extension-logger` 用法 + 迁移指南 + 事故教训）。本节只留红线速查，细节、示例与迁移对照以该文档为准。
+> **现行口径 SSOT = [logging-conventions.md](./logging-conventions.md)**（三层通道分类 + `@zhushanwen/pi-ext-kit/logger` 用法 + 迁移指南 + 事故教训）。本节只留红线速查，细节、示例与迁移对照以该文档为准。
 
 背景一句话：extension 的 `console.*` 直写 pi 主进程 stdout/stderr——TUI alternate-screen 下 raw stderr 越过渲染层污染 input 区，且 pi 既不捕获也不落盘。
 
 **红线速查**（详释见 logging-conventions「关键约束」）：
 
-1. **禁止一切裸 `console.*`**（`log` / `info` / `warn` / `error`），无论是否本次引入，必须当场直接修复，统一接 `@zhushanwen/pi-extension-logger`
+1. **禁止一切裸 `console.*`**（`log` / `info` / `warn` / `error`），无论是否本次引入，必须当场直接修复，统一接 `@zhushanwen/pi-ext-kit/logger`
 2. **日志按受众选唯一通道**：AI 实时感知 = tool result / `return { block: true, reason }`；事后排查 = `logger.warn`/`error` → `pi.appendEntry`；托管观测 = `logger.info` 文件日志（低频生命周期 / 人机交互事件，`TAIJI_AGENT_EXT_LOG=1` 落盘；不进 appendEntry）；开发者调试 = `logger.debug` 文件日志（`TAIJI_AGENT_DEBUG=1` 全量 / `TAIJI_AGENT_EXT_LOG=1` INFO 级）；用户操作反馈 = `ctx.ui.notify`
 3. **禁止新增 per-extension 的 `PI_*_DEBUG` / `<EXT>_DEBUG` 变量**——开关统一走上一条的两个变量
 4. **不可恢复错误用 `throw`**——由 Pi 框架的 `ExtensionRunner.onError()` 捕获并渲染到 TUI，不用 console 输出
@@ -1778,7 +1778,7 @@ src/
 - [ ] 配置加载失败抛有意义错误
 - [ ] 反序列化向后兼容旧 Entry 格式
 - [ ] 无模块级 global let 变量
-- [ ] 无 `console.log` / `console.info` / `console.warn` / `console.error`（`console.*` 全禁，统一接 `@zhushanwen/pi-extension-logger`；用户操作反馈用 `ctx.ui.notify`）
+- [ ] 无 `console.log` / `console.info` / `console.warn` / `console.error`（`console.*` 全禁，统一接 `@zhushanwen/pi-ext-kit/logger`；用户操作反馈用 `ctx.ui.notify`）
 - [ ] Worker 线程拦截 `console.*`（不泄漏到输入区域）
 - [ ] 热重载安全：globalThis 存储清理函数，新实例先清理旧资源（见 §6.4）
 

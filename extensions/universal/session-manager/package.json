@@ -41,8 +41,7 @@
   "dependencies": {
     "@zhushanwen/extension-protocol": "workspace:*",
     "@zhushanwen/pi-delivery-port": "workspace:*",
-    "@zhushanwen/pi-ext-guards": "workspace:*",
-    "@zhushanwen/pi-extension-logger": "workspace:*"
+    "@zhushanwen/pi-ext-kit": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

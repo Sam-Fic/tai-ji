@@ -15,7 +15,7 @@ import {
 import { createGoalSession } from "../session";
 
 // ── mock：logger + updateWidget（与 rpc 测试同款 no-op）──
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => ({ warn: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
 vi.mock("../projection/widget", () => ({ updateWidget: vi.fn() }));

@@ -28,7 +28,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { THINKING_ORDER } from "@zhushanwen/subagent-core";
 import { WorkflowOpError, isWorkflowRunId } from "@zhushanwen/subagent-core/workflow";
 import type { WorkflowService } from "@zhushanwen/subagent-core/workflow";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import type { WorkflowModelParams } from "./model-params.ts";
 import { ID_PREVIEW_LENGTH } from "../interface/format/id-preview.ts";

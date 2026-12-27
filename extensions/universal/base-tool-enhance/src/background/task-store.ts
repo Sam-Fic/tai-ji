@@ -36,8 +36,8 @@
 import { rmSync } from "node:fs";
 
 import { trimTerminalEntries } from "@zhushanwen/extension-protocol/background-task";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import {
 	isActiveState,

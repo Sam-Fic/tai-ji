@@ -31,7 +31,7 @@
     "analyze.py"
   ],
   "dependencies": {
-    "@zhushanwen/pi-ext-guards": "workspace:*"
+    "@zhushanwen/pi-ext-kit": "workspace:*"
   },
   "devDependencies": {
     "@vitest/coverage-v8": "^4.1.12",

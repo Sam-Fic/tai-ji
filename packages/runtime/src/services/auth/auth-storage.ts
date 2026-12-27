@@ -2,7 +2,7 @@
  * auth.json 凭据存储（OAuth 路径 B 自实现）。
  *
  * 镜像 pi FileAuthStorageBackend 的 RMW 语义（写前重读最新文件，防丢更新），
- * 跨进程锁用统一 mkdir 锁 @zhushanwen/pi-file-lock/core（磁盘协议与 pi 内嵌锁兼容，
+ * 跨进程锁用统一 mkdir 锁 @zhushanwen/pi-ext-kit/file-lock/core（磁盘协议与 pi 内嵌锁兼容，
  * 同一把锁、同一路径语义：<auth.json>.lock）——
  * pi 侧 resolveStoredOAuth 在 token 过期时持锁刷新并写回 auth.json，与 taiji
  * login 写入是真实跨进程并发写场景；进程内 mutex 只能串行化本进程写入，无跨进程锁时

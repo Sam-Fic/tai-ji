@@ -36,7 +36,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 }));
 
 import { getProcessStartTimeSec, pidStartMatchesRegistered } from "@zhushanwen/extension-protocol/background-task";
-import { clearConfigCache } from "@zhushanwen/pi-llm-shared";
+import { clearConfigCache } from "@zhushanwen/pi-ext-kit/config";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 import {

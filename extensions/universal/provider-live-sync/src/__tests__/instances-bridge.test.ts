@@ -13,7 +13,7 @@
  * 隔离方式：
  * - env：`TAIJI_AGENT_DATA_DIR` 各用例指一个 mkdtemp 真实目录（vitest 防线的
  *   global-setup 恒把它钉到 tmp，故显式覆盖并在 afterAll 还原）；
- * - logger：mock `@zhushanwen/pi-extension-logger` 的 `getLogger` 返回 spy 三元组——
+ * - logger：mock `@zhushanwen/pi-ext-kit/logger` 的 `getLogger` 返回 spy 三元组——
  *   debug/warn/error 的分级正是 R2/R4 的断言对象；
  * - pi：fake `{ registerProvider, unregisterProvider }` spy——R4 的「抛错不扩散」靠它
  *   按实例选择性抛错来驱动。
@@ -41,7 +41,7 @@ const loggerMocks = vi.hoisted(() => ({
   info: vi.fn(),
 }))
 
-vi.mock('@zhushanwen/pi-extension-logger', () => ({
+vi.mock('@zhushanwen/pi-ext-kit/logger', () => ({
   getLogger: () => loggerMocks,
   setPiHandle: () => {},
   createLogger: () => loggerMocks,

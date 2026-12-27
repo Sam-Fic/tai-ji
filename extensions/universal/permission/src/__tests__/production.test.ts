@@ -25,7 +25,7 @@ import { createPipelineDeps, createProductionClassifier, toSelector } from "../p
 const { loggerMock } = vi.hoisted(() => ({
 	loggerMock: { debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
-vi.mock("@zhushanwen/pi-extension-logger", () => ({
+vi.mock("@zhushanwen/pi-ext-kit/logger", () => ({
 	getLogger: () => loggerMock,
 	createLogger: () => loggerMock,
 	setPiHandle: vi.fn(),
@@ -33,8 +33,8 @@ vi.mock("@zhushanwen/pi-extension-logger", () => ({
 
 // vi.mock 必须在 import 之前（vitest hoisting）。替换 llm-shared 的 resolveModel + callLLM
 // 为可控 mock，默认透传 actual（真实实现），单测用 mockImplementation/mockResolvedValue 精确控制。
-vi.mock("@zhushanwen/pi-llm-shared", async (importOriginal) => {
-	const actual = await importOriginal<typeof import("@zhushanwen/pi-llm-shared")>();
+vi.mock("@zhushanwen/pi-ext-kit/llm", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@zhushanwen/pi-ext-kit/llm")>();
 	return {
 		...actual,
 		resolveModel: vi.fn(actual.resolveModel),
@@ -43,7 +43,7 @@ vi.mock("@zhushanwen/pi-llm-shared", async (importOriginal) => {
 });
 
 // mock 后再 import，拿到的是 mock 版（用于单测配置返回值）
-const { resolveModel: resolveModelShared, callLLM: callLLMShared } = await import("@zhushanwen/pi-llm-shared");
+const { resolveModel: resolveModelShared, callLLM: callLLMShared } = await import("@zhushanwen/pi-ext-kit/llm");
 
 // ──────────────────────── fixtures ────────────────────────
 
@@ -156,7 +156,7 @@ describe("resolveModel 装配（resolveModel + callLLM）", () => {
 		expect(source).not.toMatch(/import\s*\{[^}]*getApiProvider/);
 		// classifier LLM 调用收敛到 llm-shared callLLM（注入闭包捕获 ctx）
 		expect(source).toMatch(/callLLM\s*:/);
-		expect(source).toContain('from "@zhushanwen/pi-llm-shared"');
+		expect(source).toContain('from "@zhushanwen/pi-ext-kit/llm"');
 	});
 
 	it("TC4（装配）: ref resolveModel 命中 → callLLM 收到 model → ok:true 正常分类（收敛链路通）", async () => {

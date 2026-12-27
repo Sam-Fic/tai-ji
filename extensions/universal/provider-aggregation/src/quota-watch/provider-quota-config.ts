@@ -15,7 +15,7 @@
 import { readFileSync } from 'node:fs'
 
 import { getProviderExtrasPath } from '@zhushanwen/extension-protocol/provider-store-paths'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 import { probeReadableFile } from './fs-read-guard.ts'
 

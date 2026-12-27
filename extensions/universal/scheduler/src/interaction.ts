@@ -6,8 +6,8 @@ import {
   type ScheduleFormResult,
   type ScheduleKind,
 } from '@zhushanwen/extension-protocol'
-import { toErrorMessage } from '@zhushanwen/pi-ext-guards'
-import { getLogger } from '@zhushanwen/pi-extension-logger'
+import { toErrorMessage } from '@zhushanwen/pi-ext-kit/guards'
+import { getLogger } from '@zhushanwen/pi-ext-kit/logger'
 
 import { ScheduleCreateComponent, type ThemeLike } from './create-form-component.js'
 import { readUiLocale, renderResult, renderResultText } from './i18n.js'

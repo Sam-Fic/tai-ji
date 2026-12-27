@@ -10,9 +10,9 @@ import * as fs from "node:fs";
 import { basename, dirname } from "node:path";
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { toErrorMessage } from "@zhushanwen/pi-ext-guards";
+import { toErrorMessage } from "@zhushanwen/pi-ext-kit/guards";
 import type { GoalInitFn } from "@zhushanwen/pi-goal";
-import { getLogger } from "@zhushanwen/pi-extension-logger";
+import { getLogger } from "@zhushanwen/pi-ext-kit/logger";
 
 import { t } from "./i18n.js";
 import type { PlanState } from "./state.js";
