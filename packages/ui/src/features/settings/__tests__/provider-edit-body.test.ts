@@ -1377,3 +1377,45 @@ describe('实例行编辑体（provider-instances 设计）：保存走 updatePr
     expect(wrapper.emitted('saved')).toBeUndefined()
   })
 })
+
+describe('builtin 行锁定入口（BL-7 缺口 1 / F10）', () => {
+  it('catalog builtin 只读行渲染锁按钮；点击暂存锁定并随保存写入 payload', async () => {
+    const w = mountBody(APIKEY_P)
+    const rows = w.findAll('[data-testid="builtin-model-row"]')
+    const row = rows.find(r => r.text().includes('glm-5.3'))
+    if (!row) throw new Error('builtin row glm-5.3 not found')
+    const toggle = row.find('[data-testid="builtin-model-lock-toggle"]')
+    expect(toggle.exists()).toBe(true)
+    await toggle.trigger('click')
+    await w.find('[data-testid="provider-save-btn"]').trigger('click')
+    await flushPromises()
+    expect(setProviderSpy).toHaveBeenCalled()
+    const payload = setProviderSpy.mock.calls[0][1]
+    const models = payload.models as Array<{ id: string; userLocked?: boolean }>
+    expect(models.map(m => m.id).sort()).toEqual(['glm-5.3', 'my-glm-alias'])
+    expect(models.find(m => m.id === 'glm-5.3')?.userLocked).toBe(true)
+  })
+
+  it('discoveredFromCatalog 展示条目与 instance 行不渲染 builtin 锁按钮', () => {
+    const w = mountBody({
+      ...APIKEY_P,
+      models: [{ id: 'od-disc', name: 'Disc', source: 'builtin', discoveredFromCatalog: true }],
+    })
+    expect(w.find('[data-testid="builtin-model-lock-toggle"]').exists()).toBe(false)
+  })
+})
+
+describe('发现条目单条添加入口（onAddDiscovered）', () => {
+  it('点击添加按钮预填 id 到手动表单并展开表单', async () => {
+    const w = mountBody({
+      ...APIKEY_P,
+      models: [{ id: 'od-disc-1', name: 'Disc 1', source: 'builtin', discoveredFromCatalog: true }],
+    })
+    const btn = w.find('[data-testid="model-add-discovered-btn"]')
+    expect(btn.exists()).toBe(true)
+    await btn.trigger('click')
+    const input = w.find('input[placeholder="settings.providerEdit.modelNamePlaceholder"]')
+    expect(input.exists()).toBe(true)
+    expect((input.element as HTMLInputElement).value).toBe('od-disc-1')
+  })
+})

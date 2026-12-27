@@ -666,7 +666,7 @@ test('T6 demo-v2.html 样式基准、方向键与焦点、CanvasPane 内部三 t
     await page.setViewportSize({ width: 840, height: 900 })
     const minDetail = page.getByTestId('wf-next-detail')
     await expect(minDetail).toBeVisible({ timeout: 15_000 })
-    await expect(page.getByTestId('wf-next-detail-steps')).toBeVisible()
+    await expect(page.getByTestId('wf-next-detail-dag')).toBeVisible()
     const detailOverflow = await minDetail.evaluate((el) => el.scrollWidth > el.clientWidth + 1)
     expect(detailOverflow, '最小窗 840 详情容器无横向溢出').toBe(false)
     const docOverflow = await page.evaluate(

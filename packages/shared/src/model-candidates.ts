@@ -38,6 +38,10 @@ export function selectModelCandidates(
     if (provider.enabled === false) continue
     for (const model of provider.models) {
       if (model.enabled === false) continue
+      // 官网目录直拉发现条目（D8 模板发现通道）不进候选：它只是设置页展示层增量，
+      // 未写进 models.json / pi 执行配置——列进选择器会造出「选中即 Model not found」的死项。
+      // 单条添加（预填手动表单→落盘）后才具候选资格。
+      if (model.discoveredFromCatalog === true) continue
       all.push({ key: `${provider.id}/${model.id}`, provider, model })
     }
   }

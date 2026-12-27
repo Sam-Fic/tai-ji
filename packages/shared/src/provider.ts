@@ -58,6 +58,12 @@ export interface BuiltinModelSummary {
   thinkingLevelMap?: Record<string, string | null> | null
   /** OpenAI 兼容协议覆写（forceAdaptiveThinking / supportsStrictMode 等）。 */
   compat?: Record<string, unknown> | null
+  /**
+   * 官网目录直拉发现标记（模板发现通道，D8）：仅展示层——条目未进执行配置（models.json），
+   * 候选过滤（selectModelCandidates）据此排除，设置页据此显「官网新模型」徽章 + 单条添加
+   * 入口。快照/overlay 条目恒缺省。
+   */
+  discoveredFromCatalog?: boolean
 }
 
 /**
@@ -180,6 +186,14 @@ export interface ProviderInfo {
     /** model 级启停（W2）。省略时默认 true，供 aggregateModels 过滤判断。 */
     enabled?: boolean
     /**
+     * 用户锁定标记（官网目录直拉域，D8 锁定语义）：true = 该条目对一切系统自动写
+     * （官网直拉覆盖 / 域 5 精修修正 / 快照发版收录退位）豁免——用户手动编辑永远自由，
+     * 锁定的对抗方是系统自动写。缺键/false = 未锁定（跟随权威源维护）。写链「显式布尔
+     * 才写」约定见 runtime applyModelBaseFields；落盘形态 = models.json 条目级字段
+     * （pi schema 无 additionalProperties 约束，未知键合法透传）。
+     */
+    userLocked?: boolean
+    /**
      * 条目来源标注（B-2 聚合层配合，design §3.6）：catalog provider 的混合模型列表区分
      * builtin catalog 副本条目与 models.json override 条目（同 id 被 override 覆盖的也标
      * 'override'——它已被用户定义覆盖）。custom provider 的模型全部是用户定义，不标（省略）。
@@ -196,6 +210,12 @@ export interface ProviderInfo {
      * 过渡兜底，正常链路不应命中。
      */
     supportedLevels?: string[]
+    /**
+     * 官网目录直拉发现标记（模板发现通道，D8，展示层用不进 models.json）：设置页据此
+     * 显「官网新模型」徽章 + 单条添加入口；候选过滤（selectModelCandidates）据此排除
+     * （条目未落盘，pi 执行侧不可选）。快照/override 条目恒缺省。
+     */
+    discoveredFromCatalog?: boolean
   }>
   enabled?: boolean
   /**

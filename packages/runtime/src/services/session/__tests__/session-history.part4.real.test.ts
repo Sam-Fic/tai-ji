@@ -4505,6 +4505,40 @@ describe('projectV2Subagent（事件源胜出 / 窗外兜底）', () => {
     expect(none.modelSource).toBeUndefined()
   })
 
+  it('running 期思考档位回落 created 帧留痕（settled 条目缺席）+ model 行为不变', () => {
+    const fold = {
+      ...emptyFold(),
+      identity: createdEvent('sa-1', 1, {
+        model: 'zai-coding-plan/GLM-5.3',
+        modelSource: 'explicit',
+        thinkingLevel: 'high',
+      }),
+    }
+    const record = projectV2Subagent(registered, undefined, fold)!
+    expect(record.thinkingLevel).toBe('high')
+    expect(record.model).toBe('zai-coding-plan/GLM-5.3')
+    expect(record.modelSource).toBe('explicit')
+  })
+
+  it('思考档位 settled 条目优先（含 undefined 值时回落 created 帧）', () => {
+    // settled 条目携带值 → 条目胜出（即使 created 帧不同）
+    const settledWins = projectV2Subagent(
+      registered,
+      { ...settledEntry, thinkingLevel: 'low' },
+      { ...emptyFold(), identity: createdEvent('sa-1', 1, { thinkingLevel: 'high' }) },
+    )!
+    expect(settledWins.thinkingLevel).toBe('low')
+    // settled 条目的 thinkingLevel 为 undefined → 回落 created 帧
+    const fallback = projectV2Subagent(
+      registered,
+      { ...settledEntry, thinkingLevel: undefined },
+      { ...emptyFold(), identity: createdEvent('sa-1', 1, { thinkingLevel: 'high' }) },
+    )!
+    expect(fallback.thinkingLevel).toBe('high')
+    // 两源皆缺（仅注册条目 / fold 缺席）→ undefined
+    expect(projectV2Subagent(registered, undefined, undefined)!.thinkingLevel).toBeUndefined()
+  })
+
   // [F1-38 轮终形态] v1 语义：轮终翻边写 idle（写侧 settleTurn 落 idle + v1
   // 权威词同源）——v2 派生视图须延续（轮终等待续聊的子代理不得显示 running，否则
   // running + stopReason 矛盾组合且可能被用户误 cancel）。

@@ -1,24 +1,33 @@
 /**
- * taiji 远程配置 — provider 模型元数据域（域 5）：远程下发/覆盖 taiji 附加段 provider 的
- * 模型清单与字段，免发版修模型元数据。
+ * taiji 远程配置 — provider 模型元数据域（域 5）：远程下发/覆盖 taiji builtin provider
+ * （快照全集：附加段 ∪ pi catalog）的模型清单与字段，免发版修模型元数据。
  *
  * ── 为什么需要这个域 ────────────────────────────────────────────────
- * 附加段 provider（快照 taijiExtra 标记，当前仅 opendesign）的模型清单写在构建期快照
+ * builtin provider 的模型清单写在构建期快照
  * （`gen-builtin-providers.mjs`）。上游模型目录按天级变化（新模型上架、思考档位调整、价格
  * 变动），而快照只能随发版更新——登记在案的代价是「配置源 commit main 即发布」这条热更新
  * 承诺在模型元数据上不成立。
  *
  * 本域把它补上：远程 JSON 按 `providerId + modelId` 下发字段补丁（省略 = 不覆盖），由
- * `provider-extra-model-sync` 合并进快照模板后投影到 models.json——**执行侧与展示侧吃同一份
- * 合并结果**（pi 的唯一加载源就是 models.json，只改 UI 等于「看着新、跑着旧」）。
+ * `provider-extra-model-sync`（syncBuiltinProviderModels）合并进快照模板后投影到
+ * models.json——**执行侧与展示侧吃同一份合并结果**（pi 的唯一加载源就是 models.json，
+ * 只改 UI 等于「看着新、跑着旧」）。
+ *
+ * ── 圈定条件（M4 扩展后）─────────────────────────────────
+ * sync 侧圈定 = **全部快照 builtin provider（isCatalogProvider：taijiExtra 附加段 ∪ pi
+ * catalog）的已存在实例**。物化投影（provider-extra-model-sync）：taijiExtra 全量模板
+ * ⊕ 补丁落 models.json；非 taijiExtra 的 catalog 实例只物化补丁覆盖的 id（models[].id ∪
+ * removeModels），无补丁零写盘以保持 override-only 层语义。同 id 覆盖以条目级
+ * userLocked 为唯一豁免判据（锁定条目跳过 + log，未锁定照常下发）。
  *
  * ── 与域 1（builtin-providers）的分工 ───────────────────────────────
  * 域 1 的契约是「远程 provider 清单 = 用户可添加的模板」，其写路径绑定 `remoteSource` 标记
- * 与 `setProvider` 合并语义，且对快照已存在的 id 有撞名守卫（整条丢弃）。附加段 provider
- * 恰恰**就在快照里**（isCatalogProvider 命中），走域 1 会被守卫静默丢弃，且会给 catalog
- * provider 写 `remoteSource` 误标（模型被远程清单覆盖的既有风险面被放大到全量模型）。
+ * 与 `setProvider` 合并语义，且对快照已存在的 id 有撞名守卫（整条丢弃）。快照 builtin
+ * provider 恰恰**就在快照里**（isCatalogProvider 命中），走域 1 会被守卫静默丢弃，且会给
+ * catalog provider 写 `remoteSource` 误标（模型被远程清单覆盖的既有风险面被放大到全量
+ * 模型）。
  * 故本域只做「已存在实例的模型字段补丁」，不创建 provider、不改 provider 级字段、不碰
- * 用户自建 provider（`isTaijiExtraProvider` 判定是唯一圈定条件）。
+ * 用户自建 provider（快照外 id 不进 sync 圈定，isCatalogProvider 圈定见上）。
  *
  * ── fail-visible 纪律 ──────────────────────────────────────────────
  * guard 拒绝 = 整域拒用（不部分采纳）：坏配置的最坏后果是停留在上次可用数据，绝不产出

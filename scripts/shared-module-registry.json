@@ -348,6 +348,10 @@
     {
       "file": "notice-custom-types.ts",
       "purpose": "system-notice 通道身份常量/词表与 notice-display 判别解析家族（resolveNoticeDisplay/parseSubagentDirective/parseRespawnNoticeVariant 等；core reducer 与 renderer/ui 两包消费，max-lines 自 message.ts 拆分，经 message.ts 转发导出保持 import 路径不变）。"
+    },
+    {
+      "file": "provider-catalog-discovery.ts",
+      "purpose": "Provider 官网目录直拉域纯语义 SSOT：解析 profile 词表 + per-provider 直拉登记表 + 全 null 打底黑名单档位默认表 + parseCatalog/buildDiscoveredEntry/mergeDiscoveryIntoInstance 纯函数（追加落 discoveredFromCatalog 来源标记 / rich 已有条目仅更显式字段 / id-only 不动已有 / 锁定跳过）+ isUserLocked 判定。消费方 = runtime provider-catalog-discovery 同步服务与 provider-catalog 展示合并；条目字段类型契约经 shared provider.ts 供 core/ui 消费。"
     }
   ]
 }

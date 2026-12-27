@@ -172,8 +172,9 @@ function resolveSubagentModelFields(
  *   终态条目落盘，终态单独在场属半写残形态。
  * - 运行态（status/stopReason/统计/engine 绑定）：事件 fold 优先；事件 fold 缺席
  *   （窗外）时终态条目兜底。
- * - 仅条目有的字段（model/thinkingLevel/result 全文）：条目填充——事件文件只存
- *   result 摘要锚（D3），全文唯一落点是 v2 终态条目。
+ * - 仅条目有的字段（result 全文）：条目填充——事件文件只存 result 摘要锚（D3），
+ *   全文唯一落点是 v2 终态条目。model / thinkingLevel 终态条目盖章值优先、回落
+ *   created 事件留痕（运行期即可展示）。
  */
 export function projectV2Subagent(
   registered: SubagentRegisteredEntryData | undefined,
@@ -202,7 +203,9 @@ export function projectV2Subagent(
     totalTokens: stats.totalTokens,
     model: modelFields.model,
     modelSource: modelFields.modelSource,
-    thinkingLevel: settledEntry?.thinkingLevel,
+    // 思考档位：与 model 同口径——settled 条目盖章值优先，running 期回落 created
+    // 事件留痕（created 事件携带，注册条目不带该字段）。
+    thinkingLevel: settledEntry?.thinkingLevel ?? fold?.identity?.thinkingLevel,
     startedAt,
     endedAt,
     elapsedSeconds: deriveElapsedSeconds(startedAt, endedAt),

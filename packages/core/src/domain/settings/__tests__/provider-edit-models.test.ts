@@ -453,3 +453,67 @@ describe('save 回传规则（buildModelsPayload：B-2 只回传编辑副本 + B
     expect((payload as Array<{ id: string }>).map((x) => x.id)).toEqual(['o1'])
   })
 })
+
+describe('userLocked 锁定契约（D8 + BL-7 缺口 1）', () => {
+  it('toggleLocked 三态翻转 + buildModelsPayload 显式布尔回传 / undefined 不传键', () => {
+    const m = mountModels()
+    m.applyProvider(makeProvider({ kind: 'custom', models: [{ id: 'a', name: 'A' }] }))
+    const row = m.localModels.value[0]
+    m.toggleLocked(row)
+    expect(row.userLocked).toBe(true)
+    m.toggleLocked(row)
+    expect(row.userLocked).toBe(false)
+    const lockedPayload = buildModelsPayload([{ id: 'a', userLocked: true }, { id: 'b', userLocked: false }, { id: 'c' }])
+    expect(lockedPayload[0]).toMatchObject({ id: 'a', userLocked: true })
+    expect(lockedPayload[1]).toMatchObject({ id: 'b', userLocked: false })
+    expect(lockedPayload[2]).not.toHaveProperty('userLocked')
+  })
+
+  it('builtin 只读行 toggleLocked：暂存进 localModels（持久为 override 锁定条目），未保存再点解锁撤回', () => {
+    const m = mountModels()
+    const builtin = { id: 'b1', name: 'B1', contextWindow: 200_000, source: 'builtin' as const }
+    m.applyProvider(makeProvider({ kind: 'catalog', models: [builtin, { id: 'o1', source: 'override' }] }))
+    expect(m.localModels.value.map(x => x.id)).toEqual(['o1'])
+
+    m.toggleLocked(builtin)
+    expect(m.localModels.value.map(x => x.id)).toEqual(['o1', 'b1'])
+    expect(m.localModels.value[1].userLocked).toBe(true)
+    expect(buildModelsPayload(m.localModels.value).some(x => typeof x === 'object' && x.id === 'b1' && x.userLocked === true)).toBe(true)
+
+    m.toggleLocked(builtin)
+    expect(m.localModels.value.map(x => x.id)).toEqual(['o1'])
+  })
+
+  it('staged 条目（非 builtin）命中同 id 翻转时改写暂存副本而非入参对象', () => {
+    const m = mountModels()
+    m.applyProvider(makeProvider({ kind: 'custom', models: [{ id: 'a', name: 'A', userLocked: false }] }))
+    const staged = m.localModels.value[0]
+    // 传入同 id 的另一个对象（组件行对象与清单副本不同引用时命中 staged 分支）
+    const other: LocalModel = { id: 'a', name: 'A', userLocked: false }
+    m.toggleLocked(other)
+    expect(staged.userLocked).toBe(true)
+    expect(other.userLocked).toBe(false)
+    m.toggleLocked(other)
+    expect(staged.userLocked).toBe(false)
+    expect(m.localModels.value).toHaveLength(1)
+  })
+})
+
+describe('prefillAddForm（D8 模板发现单条添加预填）', () => {
+  it('草稿回到出厂默认且 name 覆写为 modelId', () => {
+    const m = mountModels()
+    m.newModel.name = '残留'
+    m.newModel.contextWindow = 128_000
+    m.newModel.inputTypes = ['text']
+    m.newModel.thinking = 'on-off'
+    m.newModel.reasoning = false
+
+    m.prefillAddForm('vendor-model-x')
+
+    expect(m.newModel.name).toBe('vendor-model-x')
+    expect(m.newModel.contextWindow).toBe(DEFAULT_NEW_MODEL.contextWindow)
+    expect(m.newModel.inputTypes).toEqual([...DEFAULT_NEW_MODEL.inputTypes])
+    expect(m.newModel.thinking).toBe(DEFAULT_NEW_MODEL.thinking)
+    expect(m.newModel.reasoning).toBe(DEFAULT_NEW_MODEL.reasoning)
+  })
+})

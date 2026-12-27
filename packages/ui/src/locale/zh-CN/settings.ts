@@ -561,6 +561,13 @@ export default {
     textInputTitle: '文本输入',
     imageInputTitle: '图片输入',
     removeModel: '移除模型',
+    // 锁定 toggle（官网目录直拉域 D8）：锁定 = 条目对系统自动写豁免
+    modelLockTitle: '锁定：系统自动更新（官网目录直拉 / 精修修正）将跳过此模型',
+    modelUnlockTitle: '解锁：跟随官网目录与精修修正自动更新',
+    // 模板发现条目（D8）：可选列表「官网新模型」徽章 + 单条添加入口
+    modelSourceDiscovered: '官网新模型',
+    addDiscoveredBtn: '添加',
+    addDiscoveredHint: '添加此官网新模型：预填模型 ID，参数可改，保存后生效',
     cancel: '取消',
     save: '保存',
     saving: '保存中…',

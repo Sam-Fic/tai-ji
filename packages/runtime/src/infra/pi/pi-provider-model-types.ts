@@ -21,6 +21,15 @@ export interface PiModelDefinition { // oe-exempt:20261202:framework:pi models.j
   cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
   compat?: Record<string, unknown>
   thinkingLevelMap?: Record<string, string | null>
+  /**
+   * 锁定标记（官网目录直拉域覆盖豁免判据，寄生字段）：true = 系统自动写（直拉覆盖 /
+   * 快照收录退位 / 精修下发）对本条目一律跳过，用户手动编辑不受限。缺键 = 未锁定。
+   * 实装依据（pi 1.8.0 model-config.js）：models.json 全部 schema 无 additionalProperties
+   * 约束，未知键合法透传，pi 运行时只读——字段不丢不被拒载。
+   */
+  userLocked?: boolean
+  /** 直拉来源持久标记（仅 models.json 写侧来源判别用；已落盘条目可执行，不经 ProviderInfo 展示排除）。 */
+  discoveredFromCatalog?: boolean
 }
 
 export interface PiProviderConfig { // oe-exempt:20261202:framework:pi models.json schema 对齐类型（对齐外部 pi 形态的 SSOT，消费方经 barrel re-export）

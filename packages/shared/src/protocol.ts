@@ -837,6 +837,10 @@ export interface SetProviderData {
     cost?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; tiers?: Array<{ inputTokensAbove: number; input: number; output: number; cacheRead: number; cacheWrite: number }> }
     /** model 级启停（W2）。省略时默认 true，与 PiModelDefinition 同构。 */
     enabled?: boolean
+    /** 锁定标记：显式布尔落盘（true=豁免系统自动写，false=显式解锁）；undefined = 保留 base 既有值。 */
+    userLocked?: boolean
+    /** 直拉来源标记：显式布尔落盘（仅直拉追加条目为 true，退位只删该标记条目）；undefined = 保留 base 既有值。 */
+    discoveredFromCatalog?: boolean
   }>
   enabled?: boolean
 }

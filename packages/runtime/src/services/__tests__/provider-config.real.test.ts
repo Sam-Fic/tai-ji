@@ -296,7 +296,7 @@ describe('config-service-catalog', () => {
  * A1-4 收敛：catalog apiKey 写入经 credentialWriter（AuthService.saveCredential 的窄
  * 接口），不再直接持有 authStorage.set——断言对象同步切换。
  */
-type AuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>
+type AuthPick = Pick<AuthStorage, 'remove' | 'get' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>
 
 function makeStore() {
   return {
@@ -314,6 +314,7 @@ function makeStore() {
 function makeAuth(): AuthPick {
   return {
     listCredentialIds: vi.fn(() => []),
+    get: vi.fn(async () => undefined),
     hasCredentialSync: vi.fn(() => false),
     remove: vi.fn().mockResolvedValue(undefined),
     hasOAuth: vi.fn(() => false),
@@ -506,10 +507,11 @@ function mockFetchByDomain() {
 
 function makeService(): ConfigService {
   // refreshRemoteProviders 经 syncRemoteProviderModels（remoteSource 圈定，extrasStore 未注入
-  // 即早退）与 syncTaijiExtraProviderModels（readModels 枚举 models.json 里的 taijiExtra 实例）
+  // 即早退）与 syncBuiltinProviderModels（readModels 枚举 models.json 里的快照 builtin 实例）
   // 两处消费 configStore；这里只需 readModels 返回空 providers——无附加段实例 ⇒ 同步零动作。
   return new ConfigService('/tmp/project', {
     readModels: () => ({ providers: {} }),
+    getProviderConfig: () => undefined,
   } as unknown as IConfigStore)
 }
 
@@ -588,6 +590,35 @@ describe('ConfigService.refreshRemoteProviders — 域 2（quota-fetchers）拉�
     expect(existsSync(quotaCachePath())).toBe(true)
     expect(JSON.parse(readFileSync(providersCachePath(), 'utf-8')).data).toEqual(PROVIDERS_BODY)
     expect(JSON.parse(readFileSync(quotaCachePath(), 'utf-8')).data).toEqual(QUOTA_BODY)
+  })
+})
+
+describe('ConfigService.refreshRemoteProviders — opendesign 模板发现缓存接线（MF-4/F4）', () => {
+  it('refreshRemoteProviders 触发价格表拉取并落发现缓存；缓存变化纳入 updatedProviders，内容不变不再触发', async () => {
+    const pricesUrl = 'https://amr-api.open-design.ai/api/v1/public/model-prices'
+    const fetchFn = vi.fn(async (url: unknown) => {
+      const href = String(url)
+      const body = href.endsWith('/quota-fetchers.json')
+        ? QUOTA_BODY
+        : href === pricesUrl
+          ? { data: [{ model: 'brand-new-template-model' }] }
+          : PROVIDERS_BODY
+      return { ok: true, status: 200, json: async () => body, body: null, headers: { get: () => null } }
+    })
+    vi.stubGlobal('fetch', fetchFn)
+
+    const r1 = await makeService().refreshRemoteProviders()
+    const urls1 = fetchFn.mock.calls.map(c => String(c[0]))
+    expect(urls1).toContain(pricesUrl)
+    expect(existsSync(join(dataDir, 'provider-catalog-discovery.json'))).toBe(true)
+    expect(r1.updatedProviders).toContain('opendesign')
+
+    // 越过 1h 模板节流窗，但价格表内容不变 → changed:false，不再把 opendesign 标为更新
+    const statePath = join(dataDir, 'provider-catalog-discovery-state.json')
+    const state = JSON.parse(readFileSync(statePath, 'utf-8')) as { templateCheckedAt: number }
+    writeFileSync(statePath, JSON.stringify({ ...state, templateCheckedAt: Date.now() - 4_000_000 }), 'utf-8')
+    const r2 = await makeService().refreshRemoteProviders()
+    expect(r2.updatedProviders).not.toContain('opendesign')
   })
 })
 })
@@ -762,7 +793,7 @@ describe('ConfigService auth 清理（I9 清理① + I8，T6）', () => {
       // M5-05：deleteProvider 现调 cleanEnabledModelsResidue（决策 4 不变式），mock 必须提供
       cleanEnabledModelsResidue: vi.fn(),
     } as unknown as IConfigStore
-    const svc = new ConfigService('/tmp/project', mockStore, authStorage as unknown as Pick<AuthStorage, 'set' | 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>)
+    const svc = new ConfigService('/tmp/project', mockStore, authStorage as unknown as Pick<AuthStorage, 'set' | 'remove' | 'get' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>)
     return { svc, mockStore, authStorage }
   }
 
@@ -891,7 +922,7 @@ describe('ConfigService 实例 id 写侧守卫', () => {
       remove: vi.fn().mockResolvedValue(undefined),
       hasOAuth: vi.fn(() => false),
       hasOAuthSync: vi.fn(() => false),
-    } as unknown as Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>
+    } as unknown as Pick<AuthStorage, 'remove' | 'get' | 'hasOAuth' | 'hasOAuthSync' | 'hasCredentialSync' | 'listCredentialIds'>
     const writer: CredentialWriter & { saveCredential: ReturnType<typeof vi.fn> } = { saveCredential: vi.fn().mockResolvedValue(undefined) }
     const svc = new ConfigService(
       '/tmp/project', mockStore, auth, undefined, undefined, undefined, undefined, undefined,

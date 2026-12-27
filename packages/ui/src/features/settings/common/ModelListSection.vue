@@ -109,6 +109,20 @@
               data-testid="model-badge-custom"
               class="shrink-0 rounded-sm bg-surface-hover px-1.5 py-0.5 text-[9px] font-medium text-neutral-mid"
             >{{ props.badgeText }}</span>
+            <!-- 锁定 toggle（官网目录直拉域 D8）：锁定 = 对系统自动写（官网覆盖/精修修正/快照退位）
+                 豁免；未锁 = 跟随权威源维护。显式布尔双态落盘，经 module toggleLocked + 既有保存通道。 -->
+            <Button
+              variant="ghost"
+              class="h-auto shrink-0 rounded-sm p-0.5 hover:bg-transparent [&_svg]:size-3"
+              :class="m.userLocked ? 'text-accent' : 'text-neutral-dim opacity-50 hover:opacity-100'"
+              data-testid="model-lock-toggle"
+              :aria-label="m.userLocked ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
+              :title="m.userLocked ? t('settings.providerEdit.modelUnlockTitle') : t('settings.providerEdit.modelLockTitle')"
+              @click.stop="deps.toggleLocked(m)"
+            >
+              <Lock v-if="m.userLocked" />
+              <LockOpen v-else />
+            </Button>
           </span>
           <!-- 输入类型 icon 按钮 -->
           <div class="flex w-14 items-center justify-center gap-1">
@@ -197,7 +211,7 @@
 import { Button, Input, Label, Select, SelectTrigger, SelectValue, SelectContent, SelectItem, Switch } from '@taiji/ui'
 import { unref, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { FileText, ImageIcon, X, Settings2 } from '@lucide/vue'
+import { FileText, ImageIcon, X, Settings2, Lock, LockOpen } from '@lucide/vue'
 
 import CompatEditor from '../compat/CompatEditor.vue'
 import ModelTestButton from './ModelTestButton.vue'

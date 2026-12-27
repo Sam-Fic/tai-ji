@@ -1400,6 +1400,18 @@ SIGTERM→SIGKILL 升级窗（pi-fixture.ts KILL_TIMEOUT_MS = 2s，dispose 与 a
 事件驱动收割 → worker 被强杀后的残留按 ppid 事实收割）；测试进程非运行时机制（同第⑤项 e2e 断言
 语义超时的归属口径），退出收终归人不变；新增收割路径一律事件驱动，本升级窗只登记不扩大。
 
+**例外登记（2026-12-27 用户裁决，output-stall-guard，事故 01a2b660）⑧：LLM 流式输出速率判卡**（编号对齐
+AGENTS.md「时间阈值判死/等待机制禁令」保留白名单 ①-⑦ 序列）：runtime 对 LLM 流式 delta 做 60s 桶字符
+速率计量（`packages/runtime/src/services/session/output-stall-detector.ts`，纯只读旁观 rpc-client 事件流），
+<30 字符/s 连续 3 桶判卡后主动 abort 当前轮（新 AbortSource 'stall'）并注入分片输出引导。合规性：判据是
+确定性速率测量事实而非墙钟猜测（时间只做分桶防抖，无任何「等 N 分钟就杀」分支）；动作有界——引导注入仅
+首次判卡（stallCount===1），guard 不自产后续 run，循环天然终止，后续判卡只中断并 notice 归人；检测面
+scope = delta 在推进的爬行形态（事故形态），零 delta 静默停滞不在检测范围仍归人。事故背景：慢渠道下单轮
+超大输出（16K thinking + 27KB write 参数）以 0.6~17 字符/s 爬行 54~84 分钟后 ECONNRESET/用户 abort，自动
+重试原样重来回圈 3 次。根因修复同分支落地（opendesign deepseek 系 maxTokens 128k→32k：快照 + 远程补丁
+双通道）+ system-prompt 分片写约定（治本层）。退役条件：端点 output_budget 收敛被快照/补丁稳定覆盖后，
+慢渠道判卡不再复现可退役。挂死与真死的收终归人不变。
+
 **例外登记（2026-12-14 用户裁决，dev-merge review 残留 dmg-r1-7 收口）**：dev 装配器父死自清
 不走白名单、也不留轮询——用户裁决「不用轮询，正面解决」。根因链（为什么发起方异常死亡会让
 dev 树挂夜，2026-12-08 三棵树挂 23h 实证）：① Unix 父进程死亡默认不发信号给子进程（只发生过

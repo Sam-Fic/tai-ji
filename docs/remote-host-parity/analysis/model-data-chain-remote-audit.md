@@ -85,7 +85,7 @@
 - 域 2（quota-fetchers）：`config-service.ts:343`；
 - 域 4（retry-rules）：`remote-retry-rules.ts:146`；
 - 域 5（provider-model-metadata，附加段模型元数据补丁）：`config-service.ts:350`（`remote-provider-metadata.ts`；必须在实例同步前落写）；
-- 附加段存量实例模型同步（快照 ⊕ 域 5 补丁 → 老实例刷新）：`config-service.ts:358-365`（syncTaijiExtraProviderModels）；
+- builtin 存量实例模型模板同步（快照 ⊕ 域 5 补丁 → 老实例刷新，M4 起圈定 = 快照全集）：`config-service.ts:358-365`（syncBuiltinProviderModels）；
 - 触发点（两处，都在**远程 runtime 进程**）：① 远程 runtime 启动 +30s 单次（`packages/runtime/src/index.ts:2032-2045`）；② 进 Provider 页（`provider-message-handler.ts:155-160`，handleRefreshProviderCatalogs 尾部追加 refreshRemoteProviders）。
 
 **判定：全远程**（拉取网络出口与缓存都在远程机器；远程机器需能访问 GitHub raw/GitCode，客户端断网不影响）。更新有变化时 `broadcastProviderList` 推给客户端。

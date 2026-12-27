@@ -65,7 +65,7 @@ describe('provider-config-bundle', () => {
 // ← provider-config-helper.test.ts
 // ======================================================================
 
-type FullAuthPick = Pick<AuthStorage, 'remove' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
+type FullAuthPick = Pick<AuthStorage, 'remove' | 'get' | 'hasOAuth' | 'hasOAuthSync' | 'set' | 'hasCredentialSync' | 'listCredentialIds' | 'getAllSync'>
 
 
 let dir: string
@@ -102,6 +102,7 @@ function makeStore() {
 function makeAuth(): FullAuthPick {
   return {
     listCredentialIds: vi.fn(() => []),
+    get: vi.fn(async () => undefined),
     hasCredentialSync: vi.fn(() => false),
     // resolver 同步判定读条目内容（RX2-01 收口）；具体条目在各用例按需 mockReturnValue
     getAllSync: vi.fn(() => ({})),

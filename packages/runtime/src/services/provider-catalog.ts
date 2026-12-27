@@ -37,6 +37,8 @@ import {
   getProviderMetadataEntry,
   loadProviderModelMetadata,
 } from './remote-config/remote-provider-metadata.js'
+import { OPENDESIGN_DISCOVERY } from '@taiji/shared/provider-catalog-discovery'
+import { loadDiscoveryTemplateCache, type DiscoveryTemplateCache } from './provider-catalog-discovery.js'
 
 // taiji 附加段判据的对外消费面（实现在本层下游 provider-catalog-refresh——本模块
 // import 它，反向成环；判据与刷新守卫共用同一实现，此处 re-export 保持单一 import 点）。
@@ -384,6 +386,45 @@ export function getMergedCatalogModels(providerId: string): MergedCatalogView | 
   if (!snapshot) return undefined
   const overlayState = getCatalogOverlayState(providerId)
   return { models: mergeSnapshotWithOverlay(snapshot, overlayState), overlayState }
+}
+
+/**
+ * 展示层合并视图 ⊕ 第三路（opendesign 免 key 模板发现缓存，D8 两通道分离的展示半边）。
+ *
+ * 只供 **listProviders 展示装配**（provider-config-helper buildCatalogProviderModels）消费：
+ * 快照 ⊕ overlay 之上按 id 差集合入发现条目（快照/overlay 已有的 id 不重复），条目带
+ * discoveredFromCatalog: true 展示标记。校验视图（默认模型裁定 / 实例可执行集）**不得**
+ * 改走本函数——发现条目未写进 models.json / pi 执行配置，进校验会把 pi 侧不存在的模型
+ * 判成合法候选（与 pi store 可执行集的收窄理由同源）。
+ *
+ * 展示层铁律（provider-catalog-refresh 头注释同源）：全部 IO fail-safe——发现缓存缺失 /
+ * 损坏 / provider 段畸形一律回退快照 ⊕ overlay，不抛错拖垮 Settings。
+ */
+export function getMergedCatalogModelsWithDiscovery(
+  providerId: string,
+  injectedCache?: DiscoveryTemplateCache,
+): CatalogModel[] | undefined {
+  const merged = getMergedCatalogModels(providerId)
+  if (merged === undefined) return undefined
+  if (providerId !== OPENDESIGN_DISCOVERY.providerId) return merged.models
+  try {
+    // 发现缓存只验顶层形状（loadDiscoveryTemplateCache），provider 段 models 再守一道形状门
+    const discovered = (injectedCache ?? loadDiscoveryTemplateCache())?.providers[OPENDESIGN_DISCOVERY.providerId]?.models
+    if (!Array.isArray(discovered) || discovered.length === 0) return merged.models
+    const known = new Set(merged.models.map(m => m.id))
+    const extras = discovered
+      .filter(m => typeof m?.id === 'string' && m.id.trim() !== '' && !known.has(m.id))
+      // 透传缓存中已有的 DiscoveredModel 富字段（name/contextWindow/reasoning 等），不硬传仅 {id}
+      .map(m => ({ ...looseModelToCatalogModel({ ...m }), discoveredFromCatalog: true as const }))
+    if (extras.length === 0) return merged.models
+    return [...merged.models, ...extras]
+  } catch (e) {
+    console.warn(
+      '[provider-catalog] discovery template cache merge failed, falling back to snapshot ⊕ overlay:',
+      e instanceof Error ? e.message : String(e),
+    )
+    return merged.models
+  }
 }
 
 // ── 实例的 pi 执行侧可执行集（G8：实例模型清单跟随 base，按注册形态分型）────────

@@ -32,7 +32,8 @@ export function isModelInRegistry(
   try {
     const info = configService.listProviders().find((p) => p.id === provider)
     if (!info) return false
-    return info.models.some((m) => m.id === modelId)
+    // 排除未落盘纯展示发现条目（discoveredFromCatalog）：未写进 models.json 不可执行，不算已注册
+    return info.models.some((m) => m.id === modelId && m.discoveredFromCatalog !== true)
   } catch (e) {
     console.warn(`[session-service] model registry check failed (fail-open): ${provider}/${modelId}, ${toErrorMessage(e)}`)
     return true
@@ -101,7 +102,8 @@ export function isWorkflowModelAvailable(
 ): boolean {
   const provider = snapshot.providers.find((p) => p.id === model.provider)
   if (!provider || provider.enabled === false) return false
-  const entry = provider.models.find((m) => m.id === model.modelId)
+  // 排除未落盘纯展示发现条目（discoveredFromCatalog）：workflow 预检不得放行未写入执行配置的模型
+  const entry = provider.models.find((m) => m.id === model.modelId && m.discoveredFromCatalog !== true)
   if (!entry || entry.enabled === false) return false
   if (snapshot.scopedModels.length > 0) {
     const key = scopedModelKey(`${model.provider}/${model.modelId}`)

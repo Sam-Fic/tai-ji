@@ -787,3 +787,27 @@ export { sanitizeLogValue } from './log-sanitize'
 export * from './artifact-bridge'
 export { MESSAGE_ID_UUID_SEGMENT, MESSAGE_ID_UUID_RE, MESSAGE_MARKER_PREFIX, MESSAGE_MARKER_SUFFIX, MESSAGE_MARKER_SEPARATOR, markerLiteral, appendMessageMarker, extractMessageId, stripMarkers, isMessageId } from './message-identity'
 export { extractLastMessageId } from './message-identity-last'
+// Provider 官网目录直拉域（类型 + per-provider 配置 SSOT + 解析/合并纯函数；runtime discovery
+// 服务与设置页锁定 toggle 共用，覆盖语义矩阵全文见模块头注释）
+export type {
+  CatalogDiscoveryProfile,
+  DiscoveredModel,
+  ProviderDiscoveryConfig,
+  InstanceModelEntryLike,
+  DiscoveryMergeResult,
+} from './provider-catalog-discovery'
+export {
+  PROVIDER_CATALOG_DISCOVERY,
+  OPENDESIGN_DISCOVERY,
+  DISCOVERY_TIER_MAPS,
+  resolveTierMap,
+  resolveDiscoveryConfig,
+  resolveModelsEndpoint,
+  discoveryAuthHeaderFor,
+  isExcludedModelId,
+  applyExclusions,
+  parseCatalog,
+  isUserLocked,
+  buildDiscoveredEntry,
+  mergeDiscoveryIntoInstance,
+} from './provider-catalog-discovery'
