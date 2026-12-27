@@ -483,4 +483,37 @@ describe('userLocked 锁定契约（D8 + BL-7 缺口 1）', () => {
     m.toggleLocked(builtin)
     expect(m.localModels.value.map(x => x.id)).toEqual(['o1'])
   })
+
+  it('staged 条目（非 builtin）命中同 id 翻转时改写暂存副本而非入参对象', () => {
+    const m = mountModels()
+    m.applyProvider(makeProvider({ kind: 'custom', models: [{ id: 'a', name: 'A', userLocked: false }] }))
+    const staged = m.localModels.value[0]
+    // 传入同 id 的另一个对象（组件行对象与清单副本不同引用时命中 staged 分支）
+    const other: LocalModel = { id: 'a', name: 'A', userLocked: false }
+    m.toggleLocked(other)
+    expect(staged.userLocked).toBe(true)
+    expect(other.userLocked).toBe(false)
+    m.toggleLocked(other)
+    expect(staged.userLocked).toBe(false)
+    expect(m.localModels.value).toHaveLength(1)
+  })
+})
+
+describe('prefillAddForm（D8 模板发现单条添加预填）', () => {
+  it('草稿回到出厂默认且 name 覆写为 modelId', () => {
+    const m = mountModels()
+    m.newModel.name = '残留'
+    m.newModel.contextWindow = 128_000
+    m.newModel.inputTypes = ['text']
+    m.newModel.thinking = 'on-off'
+    m.newModel.reasoning = false
+
+    m.prefillAddForm('vendor-model-x')
+
+    expect(m.newModel.name).toBe('vendor-model-x')
+    expect(m.newModel.contextWindow).toBe(DEFAULT_NEW_MODEL.contextWindow)
+    expect(m.newModel.inputTypes).toEqual([...DEFAULT_NEW_MODEL.inputTypes])
+    expect(m.newModel.thinking).toBe(DEFAULT_NEW_MODEL.thinking)
+    expect(m.newModel.reasoning).toBe(DEFAULT_NEW_MODEL.reasoning)
+  })
 })
