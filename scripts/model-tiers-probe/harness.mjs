@@ -448,6 +448,9 @@ async function assemblePi({ agentDir, dataDir, extensions, detached, sessionDir,
         PI_CODING_AGENT_DIR: agentDir,
         TAIJI_AGENT_DATA_DIR: dataDir,
         TAIJI_AGENT_PI_EXECUTABLE: piExecutable,
+        // 探针自身是 taiji GUI 宿主模拟（--mode rpc + markerResponder 应答 SESSION_MANAGER_MARKER）：
+        // 显式声明宿主 env 腿（isTaijiGuiHost 判据），不依赖外层 shell 污染。
+        TAIJI_AGENT_EXT_LOG: '1',
         // 引擎根指向仓内 packages：hoisted 布局下 @zhushanwen workspace 包链接在
         // 消费方本地 node_modules（extensions/universal/.../node_modules/@zhushanwen/），
         // 根 node_modules 无该 scope——L2 从 argv[1]（.bin/pi）上溯只能命中根层，
