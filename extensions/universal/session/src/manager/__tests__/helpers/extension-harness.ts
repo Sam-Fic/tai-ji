@@ -9,6 +9,7 @@
 // ./logger-mock.ts 再 import 本文件（见 logger-mock.ts 文件头）。
 
 import { expect, vi, type Mock } from "vitest";
+import { TAIJI_GUI_HOST_ENV } from "@zhushanwen/pi-ext-kit/guards";
 
 import registerExtension from "../../index.ts";
 
@@ -43,6 +44,10 @@ export interface ToolHarness extends ExtensionHarness { // oe-exempt:20260930:te
  * watch 级 deferred（各 watch 测试文件自建后传入）。
  */
 export function mountExtension(select: Mock, entries: unknown[] = []): ExtensionHarness {
+	// W5 宿主门：工具 execute 与 session_start watch 恢复都以 isTaijiGuiHost(ctx) 为前置
+	// （env 腿 TAIJI_AGENT_EXT_LOG=1 + ctx.mode==='rpc'）——挂载即把 env 置为 taiji GUI 宿主
+	// 形态，避免用例依赖运行宿主的进程环境；非 GUI 形态的用例显式 vi.stubEnv(..., '')。
+	vi.stubEnv(TAIJI_GUI_HOST_ENV, "1");
 	const registered: RegisteredTool[] = [];
 	const emitted: EmittedEvent[] = [];
 	const handlers: ExtensionHarness["handlers"] = {};

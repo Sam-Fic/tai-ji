@@ -18,7 +18,7 @@
  *
  * 框架：vitest（禁 node:test）。
  */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
 	NOTIFY_LABEL_BUDGET,
@@ -26,6 +26,7 @@ import {
 	clampNotifyLabel,
 	flattenToOneLine,
 } from "../notify-content.ts";
+import { TAIJI_GUI_HOST_ENV } from "@zhushanwen/pi-ext-kit/guards";
 import registerExtension from "../index.ts";
 
 /** mock pi：捕获 registerTool 实参全字段（含 promptSnippet / exposure）。 */
@@ -41,6 +42,16 @@ function createMockPi() {
 	};
 	return { pi, registered };
 }
+
+// W5 宿主门：本文件大部分用例只查注册面；唯一走 execute 的用例（card-06-2 list 回显）
+// 需要 GUI 宿主 env 腿——文件级 beforeEach 统一置位，避免依赖运行宿主进程环境。
+beforeEach(() => {
+	vi.stubEnv(TAIJI_GUI_HOST_ENV, "1");
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
 
 const { pi, registered } = createMockPi();
 registerExtension(pi as never);

@@ -4,10 +4,13 @@
 // 正常 return 的 isError 也被尊重（同文件 :579 `isError: result.isError === true`，0.84.4 才是
 // 硬编码 false）——本包失败恒走 throw，两版语义等价（语义登记 PS-56）
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import { createToolHarness, expectToolRejects, runToolForText } from "./helpers/extension-harness.ts";
 
 describe("U5-A4 tool-error-handling", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
 	beforeEach(() => {
 		vi.clearAllMocks();
 	});

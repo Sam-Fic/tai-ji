@@ -8,10 +8,13 @@ import {
 	NO_ASK_SLOT_KEY,
 	SESSION_MANAGER_MARKER,
 } from "@zhushanwen/extension-protocol";
+import { TAIJI_GUI_HOST_ENV } from "@zhushanwen/pi-ext-kit/guards";
 import registerExtension from "../index.ts";
 
 /** Capture registered tools and provide a mock ctx.ui.select. */
 function createHarness() {
+	// W5 宿主门 env 腿（TAIJI_AGENT_EXT_LOG=1）——见 helpers/extension-harness.ts 同注
+	vi.stubEnv(TAIJI_GUI_HOST_ENV, "1");
 	const registered: Array<{ name: string; execute: Function }> = [];
 	const selectMock = vi.fn().mockResolvedValue('{"ok":true}');
 	const pi = {
@@ -114,6 +117,7 @@ function setNoAsk(active: boolean): void {
 }
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	Reflect.deleteProperty(globalThis, NO_ASK_SLOT_KEY);
 });
 

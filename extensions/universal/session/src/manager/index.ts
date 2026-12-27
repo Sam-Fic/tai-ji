@@ -22,6 +22,7 @@ import {
 import { MODEL_TIER_USAGE_HINT, expandTierParam, tierMissHintLine, type ExpandTierParamOutcome } from "@zhushanwen/extension-protocol/model-tiers";
 import { getDeliveryPort, onDeliveryPortReady, subscribeResumeReconcile } from "@zhushanwen/pi-notify/delivery-port";
 import { getLogger, setPiHandle } from "@zhushanwen/pi-ext-kit/logger";
+import { isTaijiGuiHost } from "@zhushanwen/pi-ext-kit/guards";
 import { Type, type Static, type TObject } from "typebox";
 
 import { renderSessionManagerResult } from "./render.ts";
@@ -346,6 +347,14 @@ function registerSessionTool<S extends TObject>(pi: ExtensionAPI, cfg: SessionTo
 			// pi 1.0.0：ToolDefinition.execute 第 5 参 ctx 收窄为 ExtensionToolContext
 			ctx: ExtensionToolContext,
 		) {
+			// 宿主门（W5）：9 个宿主编排工具经 marker select 通道与 taiji runtime 通信——独立
+			// pi TUI 没有 marker 应答方，ctx.ui.select 会把请求 JSON 当选项回显假回包（还可能挂起）。
+			// 门关闭 = 明确不可用（throw → isError 工具结果），不发起通道调用、不挂起。
+			if (!isTaijiGuiHost(ctx)) {
+				throw new Error(
+					`${cfg.name} requires the taiji GUI host (runtime marker channel unavailable; standalone pi has no marker responder)`,
+				);
+			}
 			// no-ask 全托管拦截（E23/F20）：仅 delete_session 单点——不可逆删除的
 			// USER-INITIATED ONLY 约束在无人值守下失去执行主体（description/promptSnippet
 			// 双锚词只是文案约束），代码级拦截补上机器执行主体；其余 7 工具不拦（机器
@@ -410,6 +419,8 @@ export default function sessionManagerExtension(pi: ExtensionAPI): void {
 	// 逐条重开 watch（入参 = entry id 即 notifyId），应答经 watch 处理链静默注销，
 	// 活跃集回归基线；每 entry 独立 handler（禁串行 await）在 coordinator 内保证。
 	pi.on("session_start", (_event: SessionStartEvent, ctx: ExtensionContext) => {
+		// 宿主门（W5）：watch 恢复经 marker select 通道发起——独立 pi 无 marker 应答方，跳过
+		if (!isTaijiGuiHost(ctx)) return;
 		coordinator.recoverStaleRegisters(ctx);
 		if (getDeliveryPort() === undefined) {
 			// 投递端口装配归 pi-notify 的 session_start（本扩展加载顺序可能在其之前）→

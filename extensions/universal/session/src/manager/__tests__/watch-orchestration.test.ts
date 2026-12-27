@@ -153,6 +153,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	vi.useRealTimers();
 	Reflect.deleteProperty(globalThis, PORT_SLOT_KEY);
 });

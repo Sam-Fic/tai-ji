@@ -2,12 +2,14 @@
 // renderSessionManagerResult 两态（折叠态一行摘要 / 展开态原始 content 文本）。
 
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
+import { TAIJI_GUI_HOST_ENV } from "@zhushanwen/pi-ext-kit/guards";
 import registerExtension from "../index.ts";
 import { renderSessionManagerResult } from "../render.ts";
 
 /** Capture registered tools and provide a mock ctx.ui.select. */
 function createHarness() {
+	vi.stubEnv(TAIJI_GUI_HOST_ENV, "1");
 	const registered: Array<{ name: string; execute: Function; renderResult?: Function }> = [];
 	const selectMock = vi.fn().mockResolvedValue('{"ok":true}');
 	const pi = {
@@ -24,6 +26,10 @@ function createHarness() {
 	registerExtension(pi as never);
 	return { registered, selectMock, ctx };
 }
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+});
 
 // mock theme（fg 直通，便于断言纯文本；todo render.test.ts 同款）
 const mockTheme = {

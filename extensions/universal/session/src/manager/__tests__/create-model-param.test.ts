@@ -20,9 +20,10 @@
 // 档位解析器经进程级槽注入假 resolver（session-manager 不依赖 subagent-core——生产形态
 // 槽闭包由 subagent-core session_start 注册；快照语义由槽提供方测试锚定）。
 
-import { afterEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { SESSION_MANAGER_MARKER } from "@zhushanwen/extension-protocol";
 import { registerModelTierResolver } from "@zhushanwen/extension-protocol/model-tiers";
+import { TAIJI_GUI_HOST_ENV } from "@zhushanwen/pi-ext-kit/guards";
 import registerExtension from "../index.ts";
 
 const CATALOG = [
@@ -31,6 +32,11 @@ const CATALOG = [
 ];
 
 /** 带 modelRegistry 的 harness（ctx 最小面 = registerSessionTool execute 实际消费的成员）。 */
+// W5 宿主门：本文件多处以独立 ctx 直调 execute——统一在 beforeEach 置 GUI 宿主 env 腿
+beforeEach(() => {
+	vi.stubEnv(TAIJI_GUI_HOST_ENV, "1");
+});
+
 function createHarness() {
 	const registered: Array<{ name: string; execute: Function }> = [];
 	const selectMock = vi.fn().mockResolvedValue('{"sessionId":"s1","modelId":"deepseek/deepseek-v4-pro"}');
@@ -104,6 +110,7 @@ function registerTierResolverOver(table = TIERS) {
 }
 
 afterEach(() => {
+	vi.unstubAllEnvs();
 	// 进程级槽拆除（防跨文件泄漏；槽是 Symbol.for 全局单例）
 	registerModelTierResolver(undefined);
 });

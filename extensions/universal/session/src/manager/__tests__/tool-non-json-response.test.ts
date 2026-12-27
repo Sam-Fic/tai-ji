@@ -10,7 +10,7 @@
 // 1.0.0 起正常 return 的 isError 也被尊重（同文件 :579，0.84.4 才硬编码 false），本包
 // 失败恒走 throw、两版语义等价（语义登记 PS-56）。
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 // logger mock helper 必须先于 extension-harness（其 import 链触发被 mock 模块加载）
 import { createLoggerModuleMock, getLoggerMock } from "./helpers/logger-mock.ts";
 import { createToolHarness, expectToolRejects, runToolForText } from "./helpers/extension-harness.ts";
@@ -20,6 +20,9 @@ vi.mock("@zhushanwen/pi-ext-kit/logger", () => createLoggerModuleMock());
 const loggerMock = getLoggerMock();
 
 describe("D8 行为微变①：非 JSON 回包 → throw + 留痕", () => {
+	afterEach(() => {
+		vi.unstubAllEnvs();
+	});
 	beforeEach(() => {
 		vi.clearAllMocks();
 	});
