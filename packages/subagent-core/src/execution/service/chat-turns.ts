@@ -56,6 +56,7 @@ import type { ChatDeliveryQueue } from "./chat-delivery-queue.ts";
 import { bestEffort } from "../assembly/best-effort.ts";
 import { updateFromEvent } from "../persistence/subagent-execution.ts";
 import { settleTurnToIdle, type SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
+import { pendingBashTaskIdsForSessionFile, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 // [W1/R1 方案 A] 锚派生单点（reopenRecord 闭包分派）+ zcode 新锚 binding 补写原语
 //（D1b 边界③根治——回填点补写对齐 pi 链 writeBindingForRecord）。
 import { transcriptAnchorOf } from "../assembly/cold-lookup.ts";
@@ -584,7 +585,7 @@ export class ChatTurns {
       record,
       {
         dispatchChatTurn: (rec, input) => this.dispatchChatTurnForContinuation(rec, input),
-        finalizeTurnOutcome: (rec, outcome) => this.finalizeTurnToIdle(rec, outcome),
+        finalizeTurnOutcome: (rec, outcome, gate) => this.finalizeTurnToIdle(rec, outcome, gate),
         notifyComplete: (rec) => this.deps.getNotifyHost().notifyComplete(rec),
         notifyRecord: (n) => this.deps.getNotifyHost().notify(n),
         killStaleChild: (id) => this.killStaleChildBeforeDispatch(id),
@@ -615,8 +616,8 @@ export class ChatTurns {
           return this.deps.getStore().markReopened(rec, anchor);
         },
         // [U2b 修复回合/D2] 回合开始簿记（store.startTurn）——Continuation 的唯一回合开始写点。
-        startTurn: (rec) => {
-          this.deps.getStore().startTurn(rec.id);
+        startTurn: (rec, gate) => {
+          this.deps.getStore().startTurn(rec.id, gate);
         },
         // [U5 / §3.2.5] worktree 绑定丢失自动重建（三失败形态在 outcome 判别联合内）。
         // [S5 修复] repoPath 传进程 cwd——与 create() 的 mainCwd 同源（record/session/
@@ -879,7 +880,12 @@ export class ChatTurns {
   async finalizeTurnToIdle(
     record: SubagentState,
     outcome: SubagentTurnSettlementOutcome,
+    gate?: SubagentTurnWriteGate,
   ): Promise<void> {
+    const resolvedGate: SubagentTurnWriteGate = {
+      ...(gate ?? {}),
+      pendingBashTaskIds: gate?.pendingBashTaskIds ?? pendingBashTaskIdsForSessionFile(record.sessionFile),
+    };
     // [§1.4 (a)] 回合结束收尾的「句柄就绪」现读判定：pi 绑定可用 → 条目写落进当前权威
     // session（正常路径完成写）；作废（会话替换窗）/ 未注入 → null（下方 FinalizeDeps.pi
     // 走可选链跳过 pi 写，磁盘运行日志/manifest 面不受影响）。headless / 纯内存测试
@@ -897,6 +903,7 @@ export class ChatTurns {
       },
       record,
       outcome,
+      resolvedGate,
     );
     void disposeWorkflowWindowEngineState(record.id, outcome.kind, "chat turn idle (finalizeTurnToIdle)");
   }

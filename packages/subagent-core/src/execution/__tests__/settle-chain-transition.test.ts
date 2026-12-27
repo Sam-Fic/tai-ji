@@ -1,3 +1,4 @@
+/** trellis-case:case-r3-07 */
 // src/execution/__tests__/settle-chain-transition.test.ts
 //
 // [P1b-1] settle 链收尾测试（run 显式状态机 D5 的 settle 接线批次）。
@@ -57,7 +58,8 @@ import {
   checkSubagentStatusProjection,
   deriveSubagentStatusFromEvents,
 } from "../domain/subagent-status-projection.ts";
-import { foldSubagentEvents, type SubagentEvent } from "../persistence/subagent-events.ts";
+import { foldSubagentEvents, parseSubagentEventFileLine, subagentEventsPath, type SubagentEvent } from "../persistence/subagent-events.ts";
+import { SubagentStore } from "../persistence/subagent-store.ts";
 import * as rebuildModule from "../persistence/subagent-store-rebuild.ts";
 import { v2Entries, v2RegisteredEntry, v2SettledEntry } from "./helpers/v2-subagent-entry.ts";
 import { RunOrchestration } from "../service/run-orchestration.ts";
@@ -1302,5 +1304,106 @@ describe("跨域对拍：v2 条目定界与事件流投影边界语义等价（�
     const content = entryLine(registered) + "\n";
     expect(entryStatus(content)).toBe("running");
     expect(entryStatus(content)).toBe(deriveSubagentStatusFromEvents(events));
+  });
+});
+
+describe("case-r3-07: Subagent.status 与 Session.activity 独立 + 状态投影一致性", () => {
+  let dir: string;
+  let store: SubagentStore;
+  let seq = 0;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "r3-status-"));
+    store = new SubagentStore(() => dir, undefined, undefined, () => dir);
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  });
+
+  function makeRec(id: string): ReturnType<typeof createSubagentState> {
+    return createSubagentState(id, {
+      agent: "general-purpose",
+      model: "m",
+      task: "t",
+      slug: "s",
+      startedAt: 1000,
+      mainSessionId: "root-session",
+      controller: new AbortController(),
+    });
+  }
+
+  function readStatusFromEvents(id: string): string {
+    const raw = fs.readFileSync(subagentEventsPath(dir, id), "utf8");
+    const events = raw
+      .split("\n")
+      .map((line) => parseSubagentEventFileLine(line))
+      .filter((e): e is SubagentEvent => e !== undefined);
+    return deriveSubagentStatusFromEvents(events);
+  }
+
+  it("① Session.activity 四维占用翻变后 Subagent.status / record 零变化", async () => {
+    const id = `sa-act-${++seq}`;
+    const rec = makeRec(id);
+    await store.register(rec);
+    store.startTurn(id);
+    expect(rec.status).toBe("running");
+    // 外部占用四维（Session.activity）翻变：turn / compacting / bash / handingOff
+    const withActivity = rec as unknown as { occupancy?: Record<string, unknown> };
+    withActivity.occupancy = { turn: "generating", compacting: true, bash: true, handingOff: true };
+    expect(rec.status).toBe("running");
+    withActivity.occupancy = { turn: "idle", compacting: false, bash: false, handingOff: false };
+    expect(rec.status).toBe("running");
+    expect(rec.turnIndex ?? 0).toBe(0);
+  });
+
+  it("② settleTurn / startTurn 不写 occupancy（sentinel 引用与值均不变）", async () => {
+    const id = `sa-occ-${++seq}`;
+    const rec = makeRec(id);
+    await store.register(rec);
+    const sentinel = { turn: "idle", compacting: false, bash: false, handingOff: false };
+    (rec as unknown as { occupancy?: unknown }).occupancy = sentinel;
+    store.startTurn(id);
+    expect((rec as unknown as { occupancy?: unknown }).occupancy).toBe(sentinel);
+    store.settleTurn(id, { kind: "success", content: "ok" });
+    expect((rec as unknown as { occupancy?: unknown }).occupancy).toBe(sentinel);
+    expect(sentinel).toEqual({ turn: "idle", compacting: false, bash: false, handingOff: false });
+  });
+
+  it("③ 状态投影一致性：门路径与无门路径下 deriveSubagentStatusFromEvents 与 record.status 相等", async () => {
+    // 无门路径
+    const idA = `sa-proj-a-${++seq}`;
+    const recA = makeRec(idA);
+    await store.register(recA);
+    store.startTurn(idA);
+    expect(readStatusFromEvents(idA)).toBe(recA.status);
+    store.settleTurn(idA, { kind: "success", content: "ok" });
+    expect(readStatusFromEvents(idA)).toBe(recA.status);
+
+    // 有门路径：陈旧 (generation, turn) 拒绝后投影仍与 record 相等；合法结算后一致
+    const idB = `sa-proj-b-${++seq}`;
+    const recB = makeRec(idB);
+    await store.register(recB);
+    recB.reopenGeneration = 1;
+    recB.turnIndex = 0;
+    store.startTurn(idB, { expect: { reopenGeneration: 1, turn: 0 } });
+    expect(readStatusFromEvents(idB)).toBe(recB.status);
+    expect(
+      store.settleTurn(idB, { kind: "success", content: "stale" }, { expect: { reopenGeneration: 0, turn: 0 } }),
+    ).toBe(false);
+    expect(readStatusFromEvents(idB)).toBe(recB.status);
+    expect(recB.status).toBe("running");
+    expect(
+      store.settleTurn(idB, { kind: "success", content: "ok" }, { expect: { reopenGeneration: 1, turn: 0 } }),
+    ).toBe(true);
+    expect(readStatusFromEvents(idB)).toBe(recB.status);
+    expect(recB.status).toBe("idle");
+    // 显式投影一致性断言（assertStatusProjection 单点）
+    const events = fs
+      .readFileSync(subagentEventsPath(dir, idB), "utf8")
+      .split("\n")
+      .map((line) => parseSubagentEventFileLine(line))
+      .filter((e): e is SubagentEvent => e !== undefined);
+    expect(() => assertStatusProjection(recB, events)).not.toThrow();
   });
 });

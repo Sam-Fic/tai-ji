@@ -28,6 +28,7 @@ import type { AgentUsageTotal } from "@zhushanwen/subagent-engine-sdk";
 import { completeLegacyClosed } from "./subagent-execution.ts";
 import type { ModelConfigService } from "../assembly/model-config-service.ts";
 import type { SubagentStore } from "./subagent-store.ts";
+import type { SubagentTurnWriteGate } from "./subagent-store-turns.ts";
 // [B2 反查原语共享] findSessionFileBySubagentIdentity 本体已提为 session-file-lookup
 // 共享模块（store 读侧惰性反查回填同源消费）——本文件只保留终态链序言接线。
 import { findSessionFileBySubagentIdentity } from "./session-file-lookup.ts";
@@ -280,6 +281,7 @@ export async function settleTurnToIdle(
   deps: FinalizeDeps,
   record: SubagentState,
   outcome: SubagentTurnSettlementOutcome,
+  gate?: SubagentTurnWriteGate,
 ): Promise<void> {
   // 簿记①-⑫归属（含 A3 硬断言与⑨ reportSessionTransition entry 上报；⑩ stopReason
   // 展示位 / ⑪ 回合结束磁盘写点为 A-lite 增补 / ⑫ 回合结束 manifest 派生视图（B2 修复，
@@ -287,7 +289,7 @@ export async function settleTurnToIdle(
   // 返回 false = 子代理不在 store 内存（debug 留痕，无副作用）——两构造性调用点
   //（Continuation 回合末分流 / settleOneShotTurn SP-5）的子代理均在内存，false 即
   // 调用方 bug，留痕足够。
-  deps.store.settleTurn(record.id, outcome);
+  deps.store.settleTurn(record.id, outcome, gate);
 
   // [W4 发射点②] pending 注销（进程已死，从活跃后代差集移除）已随 U5 收尾进
   // settleTurn 簿记⑧——SubagentService 构造点经 setPendingUnregister 注入

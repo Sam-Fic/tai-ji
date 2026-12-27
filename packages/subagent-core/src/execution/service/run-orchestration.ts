@@ -107,6 +107,7 @@ import { DEFAULT_AGENT_NAME } from "../domain/subagent-model.ts";
 import { PRIORITY_BACKGROUND } from "./service-constants.ts";
 import type { AgentStreamSink } from "../../shared/agent-stream.ts";
 import type { SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
+import { pendingBashTaskIdsForSessionFile, type SubagentTurnExpectation, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 
 const logger = getLogger("subagents");
 
@@ -732,6 +733,11 @@ export class RunOrchestration {
     stream?: AgentStreamSink,
   ): Promise<SubagentResult> {
     const pooled = true; // [Batch B-4] 原 record.mode === "background" 恒真（唯一形态），常量化。
+    // [R3 写点 CAS] 派发期捕获回合期望元组（与结算透传同一元组）。
+    const turnExpectation: SubagentTurnExpectation = {
+      reopenGeneration: record.reopenGeneration ?? 0,
+      turn: record.turnIndex ?? 0,
+    };
     let acquired = false;
     if (pooled) {
       const acquireFailure = await this.acquirePoolOrFinalize(record, signal, priority);
@@ -794,7 +800,7 @@ export class RunOrchestration {
     }
 
     // v4 B-1: status 恒为 closed。cancelled 折入 closed（closedReason='cancelled'）。
-    await this.settleOneShotTurn(record, result, signal?.aborted === true);
+    await this.settleOneShotTurn(record, result, signal?.aborted === true, turnExpectation);
     // [D3-A4] one-shot 窗口收尾（record.id 键）：executeAndAwait 语义 = 单次执行等
     // 结果、无续聊对端（结果直接返回调用方，不经 chat kick-off）——子代理终态后窗口
     // 引擎无消费方，与 ChatTurns 的「round idle dispose」同款（续聊经窗口解析单点
@@ -835,6 +841,7 @@ export class RunOrchestration {
     record: SubagentState,
     result: SubagentResult,
     aborted: boolean,
+    expectation?: SubagentTurnExpectation,
   ): Promise<void> {
     // [H2 W2 / D7 例外族维持现状（§1.4 out-of-scope）] workflow origin 成功 = 立即
     // 终态化（closed/"gc"）；aborted/失败 = closed+cancelled/gc——workflow agent 结果
@@ -860,6 +867,10 @@ export class RunOrchestration {
       this.deps.getStore().settleSession(record, "interrupted");
       return;
     }
+    const writeGate: SubagentTurnWriteGate = {
+      ...(expectation !== undefined ? { expect: expectation } : {}),
+      pendingBashTaskIds: pendingBashTaskIdsForSessionFile(record.sessionFile),
+    };
     if (result.success) {
       // [SP-5] one-shot 成功完成 → 落 idle 等待 message 触发升级
       //（[two-state-convergence U4/D3] 翻边后 idle 即 resumable，SP-5 寻址/升级链不查 status）。
@@ -871,7 +882,7 @@ export class RunOrchestration {
         content: result.text,
         // [§3.3.3] 引擎停因原值随回合落定落盘（正常收尾派生判据的事实输入）。
         ...turnReceiptCommonFields(result),
-      });
+      }, writeGate);
     } else {
       // [U5] 失败回合 settle（不终态化——旧一次性销毁退役，失败回合同样可续聊）。
       // [§3.3.3] 失败分类与引擎停因原值随回合落定落盘（判定链事实不再止步于 reason
@@ -881,7 +892,7 @@ export class RunOrchestration {
         reason: result.error ?? "round failed",
         ...(result.failure !== undefined ? { failure: result.failure } : {}),
         ...turnReceiptCommonFields(result),
-      });
+      }, writeGate);
     }
     // [subagent-observability §3.3.7② one-shot 通道放行] 非 workflow origin 的一次性
     // 成员（executeAndAwait 域——G9 核实的现役调用点 canvas reviewer 等）回合结束后发

@@ -35,6 +35,7 @@ import { tryEnterRunning } from "../persistence/subagent-execution.ts";
 // 回合结束 outcome 入参（权威定义在 subagent-finalize.ts，本文件 re-export 供 host 契约引用；
 // subagent-finalize 不反向依赖本模块，无循环）。
 import { type SubagentTurnSettlementOutcome } from "../persistence/subagent-finalize.ts";
+import { pendingBashTaskIdsForSessionFile, type SubagentTurnExpectation, type SubagentTurnWriteGate } from "../persistence/subagent-store-turns.ts";
 export type { SubagentTurnSettlementOutcome };
 import { engineConversationMessageUnsupportedError } from "../engine/common/capability-gate.ts";
 import { resolveEngineRouteId } from "../engine/common/session-view-service.ts";
@@ -177,8 +178,8 @@ export interface ContinuationHost {
   /** 泛化派发主干（D6：kickOffChatTurn 共享部分——pool acquire / stream / chat 键
    *  组装），应答经 handlers 回流。 */
   dispatchChatTurn(record: SubagentState, input: ContinuationDispatchInput): void;
-  /** 回合结束记录（settleTurnToIdle wrapper，D7 outcome 入参）。 */
-  finalizeTurnOutcome(record: SubagentState, outcome: SubagentTurnSettlementOutcome): Promise<void>;
+  /** 回合结束记录（settleTurnToIdle wrapper，D7 outcome 入参 + R3 写点门）。 */
+  finalizeTurnOutcome(record: SubagentState, outcome: SubagentTurnSettlementOutcome, gate?: SubagentTurnWriteGate): Promise<void>;
   /** 成功完成通知（toNotifyRecord 检查映射 + notify——正文权威 = record.result）。
    *  [collect 退役] 原 collectCoordinator.route（async 直通/sync 批缓冲双路）收敛为
    *  单一 async 直通路径。 */
@@ -202,7 +203,7 @@ export interface ContinuationHost {
   /** 回合开始簿记（store.startTurn：status=running + result/stopReason 清除 +
    *  迁移上报 entry 落盘——[U2b 修复回合/D2] 收敛原 dispatchTurnAsync 三行现场写；
    *  [U6/D4] stopReason 清点随回合开始清点族扩字段）。 */
-  startTurn(record: SubagentState): void;
+  startTurn(record: SubagentState, gate?: SubagentTurnWriteGate): void;
   /**
    * [U5 / §3.2.5 worktree 续聊重建] 绑定丢失的自动重建（worktree-manager reconstruct）：
    * 三失败形态在 outcome 判别联合内表达（形态③ IO 错 = throw 响亮）。
@@ -432,7 +433,7 @@ export class ConversationContinuation {
    * dispatchTurnAsync isStaleTurnArrival）先行拦截迟到应答——本方法到达的应答
    * 已保证属于当前在途回合。
    */
-  onRunSettled(outcome: AgentOutcome): void {
+  onRunSettled(outcome: AgentOutcome, expectation?: SubagentTurnExpectation): void {
     this.clearActiveTurn();
     // [subagent-message-steer] 落定边沿 steer 消费裁决（终态检查之前——已终态化
     // record 的已消费承诺也要兑现，close 回执 pending:N 才不虚报）：已消费 → 兑现，
@@ -446,22 +447,22 @@ export class ConversationContinuation {
       // → 回合落定 rec.lastTurn）——判定分类、「正常收尾」派生判据、接管三态、usage 快照
       // 与观察性事实不因 chat 域载体丢失。
       voidTurnFinalChain(
-        this.settleTurnFailed(outcome.error, settlementFactsOf(outcome)),
+        this.settleTurnFailed(outcome.error, settlementFactsOf(outcome), expectation),
         "settleTurnFailed (onRunSettled)",
       );
       return;
     }
-    voidTurnFinalChain(this.settleTurnSuccess(outcome), "settleTurnSuccess (onRunSettled)");
+    voidTurnFinalChain(this.settleTurnSuccess(outcome, expectation), "settleTurnSuccess (onRunSettled)");
   }
 
   /** run reject（prepare 期失败——进程创建前）：合成失败回合末分流。 */
-  onTurnRejected(err: unknown): void {
+  onTurnRejected(err: unknown, expectation?: SubagentTurnExpectation): void {
     this.clearActiveTurn();
     // [subagent-message-steer] 落定边沿 steer 消费裁决（prepare 期失败同样可能已
     // 发生 steer 等待窗——裁决同 onRunSettled 口径）。
     this.queue?.settleVerdict(piAnchorSessionFile(this.record));
     if (this.record.status !== "running") return;
-    voidTurnFinalChain(this.settleTurnFailed(toErrorMessage(err)), "settleTurnFailed (onTurnRejected)");
+    voidTurnFinalChain(this.settleTurnFailed(toErrorMessage(err), undefined, expectation), "settleTurnFailed (onTurnRejected)");
   }
 
   /** acquire 被打断/排队窗取消（无 run 产生）：不终态化、不通知（无后续派发）。 */
@@ -622,7 +623,12 @@ export class ConversationContinuation {
     // 落盘让 GUI 派生缓存失效、从 waiting 切回 spinner。U1 原语簿记为原三行现场写
     // 的超集，多出 notifyChange 刷新）。record 不在 store 内存的形态 = false 旁路
     // debug 留痕（生产链路 Continuation 绑定的 record 恒在册）。
-    this.host.startTurn(record);
+    // [R3 写点 CAS] 回合期望元组在回合启动处捕获（与结算透传同一元组）。
+    const turnExpectation: SubagentTurnExpectation = {
+      reopenGeneration: record.reopenGeneration ?? 0,
+      turn: record.turnIndex ?? 0,
+    };
+    this.host.startTurn(record, { expect: turnExpectation });
     const concludeTurn = (): void => {
       recordSignal.removeEventListener("abort", onRecordAbort);
     };
@@ -661,12 +667,12 @@ export class ConversationContinuation {
           onSettled: (outcome) => {
             concludeTurn();
             if (isStaleTurnArrival("onSettled")) return;
-            this.onRunSettled(outcome);
+            this.onRunSettled(outcome, turnExpectation);
           },
           onRejected: (err) => {
             concludeTurn();
             if (isStaleTurnArrival("onRejected")) return;
-            this.onTurnRejected(err);
+            this.onTurnRejected(err, turnExpectation);
           },
           onAbandoned: () => {
             concludeTurn();
@@ -786,7 +792,14 @@ export class ConversationContinuation {
 
   /** 成功分支：回合结束记录（success）→ notifyGate 三元组门 → route（次序：route 晚于簿记）
    *  （v13.1 D1：closeAfterRound 归档消费已删——close 改忙时拒绝，无收尾回合归档）。 */
-  private async settleTurnSuccess(outcome: AgentOutcome): Promise<void> {
+  private turnGate(expectation: SubagentTurnExpectation | undefined): SubagentTurnWriteGate {
+    return {
+      ...(expectation !== undefined ? { expect: expectation } : {}),
+      pendingBashTaskIds: pendingBashTaskIdsForSessionFile(this.record.sessionFile),
+    };
+  }
+
+  private async settleTurnSuccess(outcome: AgentOutcome, expectation?: SubagentTurnExpectation): Promise<void> {
     const record = this.record;
     await this.host.finalizeTurnOutcome(record, {
       kind: "success",
@@ -796,7 +809,7 @@ export class ConversationContinuation {
       // settleTurn handled 分支（stopReason 不写 + 结清 no_result + 通知接管
       // 分支）由此可达。
       ...settlementFactsOf(outcome),
-    });
+    }, this.turnGate(expectation));
     // 成功通知：「门 → 直发」双闸（[v13.1 D1] closeAfterRound 挂起机制已删——
     // 归档只发生在 close 的立即路径（idle / 无在途执行 / force），本通知与归档无
     // 时序耦合；正文权威 = record.result = 本回合 content）。
@@ -818,13 +831,14 @@ export class ConversationContinuation {
   private async settleTurnFailed(
     reason: string,
     facts?: SubagentSettlementFacts,
+    expectation?: SubagentTurnExpectation,
   ): Promise<void> {
     const record = this.record;
     await this.host.finalizeTurnOutcome(record, {
       kind: "failed",
       reason,
       ...(facts ?? {}),
-    });
+    }, this.turnGate(expectation));
     if (!notifyGateAllowsDelivery(record)) {
       return;
     }
