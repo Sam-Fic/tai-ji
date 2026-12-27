@@ -1,4 +1,12 @@
-import type { LegacyOriginFacts, SessionOrigin } from './session-origin.js'
+/**
+ * 统一 SessionFacet 读视图（managed 与 subagent 产出同一形状）。
+ *
+ * 读侧规格自加字段（用户已裁决 PR-1 um-3「允许」，不落盘）：
+ * - kind：读侧来源区分（managed 列表 vs subagent 记录）；
+ * - originSource：读侧溯源（是否走存量 fallback）；
+ * - subagentRef：Subagent.sessionId 单向映射的读侧投影（不反写 origin）。
+ */
+import { readSessionOrigin, type LegacyOriginFacts, type SessionOrigin } from './session-origin.js'
 
 export type SessionTranscriptRef =
   | { kind: 'pi'; sessionFile?: string }
@@ -47,10 +55,37 @@ export interface SubagentSessionFacetInput { // oe-exempt:20261227:framework:sub
   meta?: unknown
 }
 
-export function buildManagedSessionFacet(_input: ManagedSessionFacetInput): SessionFacet {
-  throw new Error('not implemented')
+export function buildManagedSessionFacet(input: ManagedSessionFacetInput): SessionFacet {
+  const read = readSessionOrigin(input.meta, input.legacy)
+  return {
+    id: input.id,
+    kind: 'managed',
+    origin: read.origin,
+    originSource: read.source,
+    ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+    ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
+    ...(input.transcript !== undefined ? { transcript: input.transcript } : {}),
+    ...(input.activity !== undefined ? { activity: input.activity } : {}),
+  }
 }
 
-export function buildSubagentSessionFacet(_input: SubagentSessionFacetInput): SessionFacet {
-  throw new Error('not implemented')
+export function buildSubagentSessionFacet(input: SubagentSessionFacetInput): SessionFacet {
+  // 子代理会话的 origin 恒为 subagent（不变量）；meta 在场且含非法 origin 时 fail-visible
+  const read = readSessionOrigin(input.meta ?? {}, { isSubagentSession: true })
+  const origin: SessionOrigin = { kind: 'subagent' }
+  return {
+    id: input.sessionId,
+    kind: 'subagent',
+    origin,
+    originSource: read.source,
+    ...(input.label !== undefined ? { label: input.label } : {}),
+    ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
+    ...(input.transcript !== undefined ? { transcript: input.transcript } : {}),
+    subagentRef: {
+      subagentId: input.subagentId,
+      mainSessionId: input.mainSessionId,
+      ...(input.parentSubagentId !== undefined ? { parentSubagentId: input.parentSubagentId } : {}),
+    },
+  }
 }

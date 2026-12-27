@@ -8,7 +8,7 @@
 import { existsSync, readFileSync, statSync, readdirSync, unlinkSync, writeFileSync, renameSync } from 'node:fs'
 // 首行字节原语（session-reader-shared-core 场景 6：runtime sync 副本收敛基座单点，
 // 本文件 readFirstJsonlLine 改为其 sync 形态的薄包装，见该函数注释）。
-import { readFirstJsonlLineSync } from '@zhushanwen/session-core'
+import { readFirstJsonlLineSync, readSessionOrigin, applyOriginBackfill } from '@zhushanwen/session-core'
 import type { LegacyOriginFacts, SessionOriginReadResult } from '@zhushanwen/session-core'
 import { atomicWrite } from '../../utils/fs-utils.js'
 import { parseJsonlWarnOnMalformed, readTailEntries } from '../../utils/jsonl.js'
@@ -237,11 +237,44 @@ const VALID_SESSION_OUTCOMES = ['done', 'error', 'stopped'] as const
  * @param outcome 终态：done（正常完成）/ error（LLM 出错）/ stopped（用户 abort/进程崩溃）
  * @param reason 可选人类可读原因（error 的 errorMessage / stopped 的 abort reason）
  */
-/** Slice A：meta.json additive origin 键惰性回填（唯一写点；JSONL 不存在不建 sidecar）。 */
+/** 读 `.meta.json` 对象（不存在 / 解析失败 / 非对象 → 空对象：读失败按无旧值处理）。 */
+function readMetaSidecarObject(filePath: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(readFileSync(filePath + '.meta.json', 'utf-8')) as unknown
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    return {}
+  } catch {
+    return {}
+  }
+}
+
+/** subagent 会话文件判定（存储树路径：`.../subagents/sessions/<id>.jsonl`）。 */
+function isSubagentSessionPath(filePath: string): boolean {
+  return /[\\/]subagents[\\/]sessions[\\/]/.test(filePath)
+}
+
+/**
+ * Slice A：meta.json additive origin 键惰性回填（唯一写点，用户裁决 PR-2「允许（仅此两处）」）。
+ *
+ * - meta 已有合法 origin → 不写，返回 source='meta'；
+ * - meta.origin 非法 → 抛 InvalidSessionOriginMetaError（fail-visible，不覆写）；
+ * - 缺键 → 按 fallback 推导并只新增 `origin` 键写回（旧键全保留），写后缓存失效
+ *   （与 persistSessionEnd 同一纪律），返回 source='meta'；
+ * - JSONL 不存在 → 不创建 sidecar（规则 #6）；
+ * - 写失败 → 显式上抛（设施错误）。
+ */
 export function ensureSessionOrigin(filePath: string, legacy: LegacyOriginFacts): SessionOriginReadResult {
-  void legacy
-  void filePath
-  throw new Error('not implemented')
+  if (!filePath || !existsSync(filePath)) return readSessionOrigin({}, legacy)
+  const meta = readMetaSidecarObject(filePath)
+  const result = readSessionOrigin(meta, legacy)
+  if (result.source === 'meta' || result.backfill === null) return result
+  const merged = applyOriginBackfill(meta, result.backfill)
+  atomicWrite(filePath + '.meta.json', JSON.stringify(merged), `meta-${Date.now()}`)
+  sessionMetaCache.delete(filePath)
+  invalidateScanDirCache()
+  return { origin: result.origin, source: 'meta', backfill: null }
 }
 
 export function persistSessionEnd(filePath: string, outcome: SessionOutcome, reason?: string): void {
@@ -250,7 +283,7 @@ export function persistSessionEnd(filePath: string, outcome: SessionOutcome, rea
     // 文件不存在（pi 延迟写入窗口 / 首 turn 前崩溃）：绝不创建文件，直接跳过。
     return
   }
-  const meta = { type: 'session_end', outcome, reason, timestamp: new Date().toISOString() }
+  const meta = { ...readMetaSidecarObject(filePath), type: 'session_end', outcome, reason, timestamp: new Date().toISOString() }
   try {
     // 原子写（tmpfile + rename）：与 sidecar 家族各写点一致，防止并发读读到半写的 sidecar。
     // （[HISTORICAL] 原注释参照 patchSessionCwd——该直写函数已随 W11 删除。）
@@ -921,6 +954,14 @@ function buildScannedMeta(
   const projectId = readProjectBinding(filePath)
   // 第六读：agent binding sidecar（agent-managed-session），同批次提取进 meta.spawnSource / parentAgentSessionId。
   const agentBinding = readAgentBinding(filePath)
+  // Slice A 读侧 origin 接入：meta.origin 唯一权威；缺键走 fallback + 惰性回填（写后缓存失效）。
+  const legacy: LegacyOriginFacts = {
+    isSubagentSession: isSubagentSessionPath(filePath),
+    spawnSource: agentBinding?.spawnSource,
+    parentSession: header.parentSession,
+  }
+  const originResult = readSessionOrigin(readMetaSidecarObject(filePath), legacy)
+  if (originResult.source === 'fallback') ensureSessionOrigin(filePath, legacy)
   return {
     id: header.id,
     filePath,
